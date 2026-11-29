@@ -235,6 +235,7 @@ export function createHero(
   let flightRequest=0;
   let travelBounds:Box=[-34000,-19000,13000,20000];
   let orbitObstruction: ((x:number,z:number)=>number) | undefined;
+  let orbitCanopy: ((x:number,z:number)=>number) | undefined;
   let terrainRecenter: ((c: { x: number; z: number },anchored?:boolean) => void) | null = null;
   // Kyoto's terrain yields Osaka Bay to the regional ground once its patches are drawn.
   const bayHandoff = { value: 0 };
@@ -756,11 +757,8 @@ export function createHero(
         void forest.refreshExclusions().then(() => shadow.invalidate()).catch(error => console.warn('Forest update failed', error));
       });
     };
-    orbitObstruction = (x,z) => {
-      const center=landscapeCenter(VIEW);
-      const canopy=Math.hypot(x-center.x,z-center.z)>24 && forest.contains(x,z);
-      return hf.height(x,z)+(canopy?24:4);
-    };
+    orbitObstruction = (x,z) => hf.height(x,z)+4;
+    orbitCanopy = (x,z) => forest.contains(x,z) ? 20 : 0;
     // Start initial ground relief (nearby paddies/banks) right after forest setup so it fetches while roads/water build.
     const groundRelief = createGroundRelief(env, terrain.uniforms,
       (x, z) => groundAt ? groundAt(x, z) : hf.height(x, z),
@@ -1515,7 +1513,7 @@ export function createHero(
 
   function cityPose(t: number, out = pose) {
     if (VIEW.orbit) {
-      const p = landmarkOrbit(VIEW.orbit,eye,lookDrag.yaw,lookDrag.pitch,groundAt ?? (()=>40),orbitObstruction);
+      const p = landmarkOrbit(VIEW.orbit,eye,lookDrag.yaw,lookDrag.pitch,groundAt ?? (()=>40),orbitObstruction,orbitCanopy);
       out.pos.set(p.pos.x,p.pos.y,p.pos.z);
       out.target.set(p.target.x,p.target.y,p.target.z);
       return out;

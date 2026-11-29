@@ -48,3 +48,29 @@ test('a narrow ridge and off-axis hillside cannot surround the camera',()=>{
   assert.ok(hillside.pos.y>=92,'clear the terrain beside the near view');
   assert.deepEqual(hillside.target,{x:12,y:16,z:-30});
 });
+
+test('crowns around the landmark do not lift the eye; crowns at the eye still do', () => {
+  const free = landmarkOrbit(site,eye,0,-12,flat);
+  const wood = (x,z) => Math.hypot(x-12,z+30) < 55 ? 20 : 0;
+  const framed = landmarkOrbit(site,eye,0,-12,flat,undefined,wood);
+  assert.equal(framed.pos.y,free.pos.y,'a wood around the landmark is part of the view');
+  const atEye = (x) => x > 90 ? 20 : 0;
+  const lifted = landmarkOrbit(site,eye,0,-12,flat,undefined,atEye);
+  assert.ok(lifted.pos.y >= 32,'the eye clears crowns right beside it');
+  assert.deepEqual(lifted.target,free.target);
+});
+
+test('turning past crowns next to the landmark keeps a steady height', () => {
+  // Clumps of trees 30-40 m out, with a gap every 20 degrees.
+  const clumps = (x,z) => {
+    const r = Math.hypot(x-12,z+30), a = (Math.atan2(z+30,x-12)*180/Math.PI+360)%20;
+    return r > 30 && r < 40 && a < 12 ? 20 : 0;
+  };
+  let previous = null, worst = 0;
+  for (let yaw = 0; yaw <= 360; yaw++) {
+    const y = landmarkOrbit(site,eye,yaw,-12,flat,undefined,clumps).pos.y;
+    if (previous !== null) worst = Math.max(worst, Math.abs(y-previous));
+    previous = y;
+  }
+  assert.ok(worst < .5,`height steps ${worst.toFixed(2)} m per degree`);
+});

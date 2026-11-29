@@ -12,6 +12,7 @@ export function landmarkOrbit(
   pitch: number,
   ground: (x: number, z: number) => number,
   obstruction: (x: number, z: number) => number = (x,z) => ground(x,z)+4,
+  canopy: (x: number, z: number) => number = () => 0,
 ) {
   const rad = Math.PI / 180;
   const target = { ...site.center, y: ground(site.center.x, site.center.z) + site.targetHeight };
@@ -25,17 +26,25 @@ export function landmarkOrbit(
   // Sample more densely than the 10 m local elevation grid. A fixed eight-point
   // test can miss the narrow ridge immediately behind a temple.
   const samples = Math.max(16,Math.min(128,Math.ceil(radius/48)*8));
+  // Tree cover around the landmark belongs to the scene being framed (a park, a temple
+  // wood). Only the eye's end of the sightline has to clear it: requiring the centre point
+  // to show over a crown a few dozen metres away lifted the eye by up to hundreds of metres
+  // whenever turning moved a tree into or out of the sightline. Terrain is always cleared.
+  const reach = Math.max(60, radius * .35);
   for (let i = 0; i < samples; i++) {
     const t = i / samples;
-    const h = obstruction(pos.x + (target.x - pos.x) * t, pos.z + (target.z - pos.z) * t);
-    pos.y = Math.max(pos.y, (h - target.y * t) / (1 - t));
+    const x = pos.x + (target.x - pos.x) * t, z = pos.z + (target.z - pos.z) * t;
+    const fromTarget = Math.hypot(x - target.x, z - target.z);
+    const cover = fromTarget > reach ? canopy(x, z) * Math.min(1, (fromTarget - reach) / reach) : 0;
+    pos.y = Math.max(pos.y, (obstruction(x, z) + cover - target.y * t) / (1 - t));
   }
   // Keep the near view clear on both sides as well as directly beneath the eye.
   // This avoids a hillside occupying the whole screen while the centre ray is clear.
   const clearance=Math.max(12,Math.min(80,distance*.12));
   for(let i=0;i<8;i++) {
     const a=i*Math.PI/4;
-    pos.y=Math.max(pos.y,obstruction(pos.x+Math.cos(a)*clearance,pos.z+Math.sin(a)*clearance)+8);
+    const x=pos.x+Math.cos(a)*clearance,z=pos.z+Math.sin(a)*clearance;
+    pos.y=Math.max(pos.y,obstruction(x,z)+canopy(x,z)+8);
   }
   return { pos, target };
 }
