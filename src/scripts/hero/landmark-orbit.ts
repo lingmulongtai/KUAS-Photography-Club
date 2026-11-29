@@ -23,6 +23,7 @@ export function landmarkOrbit(
   const elevation = Math.max(5, Math.min(89, Math.atan2(dy, horizontal) / rad + pitch)) * rad;
   const radius = Math.cos(elevation) * distance;
   const pos = { x: target.x + Math.sin(azimuth) * radius, y: target.y + Math.sin(elevation) * distance, z: target.z - Math.cos(azimuth) * radius };
+  const free = pos.y;
   // Sample more densely than the 10 m local elevation grid. A fixed eight-point
   // test can miss the narrow ridge immediately behind a temple.
   const samples = Math.max(16,Math.min(128,Math.ceil(radius/48)*8));
@@ -46,5 +47,6 @@ export function landmarkOrbit(
     const x=pos.x+Math.cos(a)*clearance,z=pos.z+Math.sin(a)*clearance;
     pos.y=Math.max(pos.y,obstruction(x,z)+canopy(x,z)+8);
   }
-  return { pos, target };
+  /** How far the eye was raised above its free orbit to clear terrain and trees. */
+  return { pos, target, lift: pos.y - free };
 }

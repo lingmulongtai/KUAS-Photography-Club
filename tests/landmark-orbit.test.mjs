@@ -54,9 +54,11 @@ test('crowns around the landmark do not lift the eye; crowns at the eye still do
   const wood = (x,z) => Math.hypot(x-12,z+30) < 55 ? 20 : 0;
   const framed = landmarkOrbit(site,eye,0,-12,flat,undefined,wood);
   assert.equal(framed.pos.y,free.pos.y,'a wood around the landmark is part of the view');
+  assert.equal(framed.lift,0);
   const atEye = (x) => x > 90 ? 20 : 0;
   const lifted = landmarkOrbit(site,eye,0,-12,flat,undefined,atEye);
   assert.ok(lifted.pos.y >= 32,'the eye clears crowns right beside it');
+  assert.ok(Math.abs(lifted.lift-(lifted.pos.y-free.pos.y))<1e-9);
   assert.deepEqual(lifted.target,free.target);
 });
 
