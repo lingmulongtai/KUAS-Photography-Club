@@ -192,6 +192,13 @@ function insideBox(x: number, z: number, box: Box) {
   return x >= box[0] && x <= box[2] && z >= box[1] && z <= box[3];
 }
 
+/**
+ * How long a better slot has to stay free before a label that still fits where it is moves there.
+ * Without it, a pin squeezed between UI and other labels (the Osaka plain under the header from
+ * Mt. Ikoma) hopped right, left, top and back within half a second as the camera turned.
+ */
+const SLOT_HOLD_MS = 600;
+
 const SLOT_CLASSES: Record<PinSlot, string> = {
   top: '',
   right: 'pin-slot-right',
@@ -320,6 +327,9 @@ export function createLabels(
       ground: new THREE.Vector3(p.x, groundY, p.z),
       shown: false,
       slot: 'top' as PinSlot,
+      /** A better slot the label could move to, and since when it has been free. */
+      nextSlot: null as PinSlot | null,
+      nextAt: 0,
       far: false,
       x: 0,
       y: 0,
@@ -409,6 +419,7 @@ export function createLabels(
 
       const maxVisible = width < 900 ? 7 : 12;
       let visibleCount = 0;
+      const now = performance.now();
 
       for (const it of order) {
         const muted = it.node.classList.contains('is-muted');
@@ -438,18 +449,24 @@ export function createLabels(
               }
               px = ((v.x + 1) / 2) * width;
               py = ((1 - v.y) / 2) * height;
-              const choice = choosePinSlot(
-                px,
-                py,
-                it.labelWidth,
-                it.labelHeight,
-                width,
-                height,
-                placed,
-                blocks,
-                it.shown ? it.slot : null,
-                it.def.action ? ACTION_SLOTS : DEFAULT_SLOTS,
-              );
+              const previous = it.shown ? it.slot : null;
+              const slots = it.def.action ? ACTION_SLOTS : DEFAULT_SLOTS;
+              const place = (hold: boolean) =>
+                choosePinSlot(px, py, it.labelWidth, it.labelHeight, width, height, placed, blocks, previous, slots, hold);
+              let choice = place(false);
+              if (choice && previous && choice.slot !== previous) {
+                // A move the label is not forced into waits until the new slot has stayed free.
+                const kept = place(true);
+                if (kept?.slot === previous) {
+                  if (it.nextSlot !== choice.slot) {
+                    it.nextSlot = choice.slot;
+                    it.nextAt = now;
+                  }
+                  if (now - it.nextAt < SLOT_HOLD_MS) choice = kept;
+                }
+              } else {
+                it.nextSlot = null;
+              }
               if (choice) {
                 show = true;
                 chosenSlot = choice.slot;

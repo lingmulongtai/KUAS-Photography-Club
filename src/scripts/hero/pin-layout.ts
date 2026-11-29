@@ -95,7 +95,8 @@ export const ENTER_COMFORT = 8;
  * Prefers 'top' (with extra comfort margin before switching back from a fallback slot to avoid jitter),
  * then tries to keep the previous frame's slot, then tests the remaining cardinal directions.
  * A pin entering the screen (no previous slot) needs ENTER_COMFORT more room in every slot, so one at
- * the edge of free space does not appear for a frame or two and vanish.
+ * the edge of free space does not appear for a frame or two and vanish. With `holdPreferred` the
+ * previous slot is kept for as long as it still fits: a label that just moved does not hop again.
  */
 export function choosePinSlot(
   x: number,
@@ -108,6 +109,7 @@ export function choosePinSlot(
   blocks: readonly ScreenRect[],
   preferredSlot?: PinSlot | null,
   allowedSlots: readonly PinSlot[] = DEFAULT_SLOTS,
+  holdPreferred = false,
 ): SlotChoice | null {
   const margin = 8;
   const blockPad = 8;
@@ -127,6 +129,11 @@ export function choosePinSlot(
     };
     return { slot, rects, box };
   };
+
+  if (holdPreferred && preferredSlot && allowedSlots.includes(preferredSlot)) {
+    const choice = canPlace(preferredSlot);
+    if (choice) return choice;
+  }
 
   const enter = preferredSlot ? 0 : ENTER_COMFORT;
   if (allowedSlots.includes('top')) {
