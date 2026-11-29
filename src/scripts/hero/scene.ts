@@ -235,6 +235,7 @@ export function createHero(
   let flightRequest=0;
   let travelBounds:Box=[-34000,-19000,13000,20000];
   let orbitObstruction: ((x:number,z:number)=>number) | undefined;
+  let orbitCanopy: ((x:number,z:number)=>number) | undefined;
   let terrainRecenter: ((c: { x: number; z: number },anchored?:boolean) => void) | null = null;
   // Kyoto's terrain yields Osaka Bay to the regional ground once its patches are drawn.
   const bayHandoff = { value: 0 };
@@ -756,11 +757,10 @@ export function createHero(
         void forest.refreshExclusions().then(() => shadow.invalidate()).catch(error => console.warn('Forest update failed', error));
       });
     };
-    orbitObstruction = (x,z) => {
-      const center=landscapeCenter(VIEW);
-      const canopy=Math.hypot(x-center.x,z-center.z)>24 && forest.contains(x,z);
-      return hf.height(x,z)+(canopy?24:4);
-    };
+    // Sightlines clear the ground actually drawn there: outside Kyoto that is the regional
+    // survey, not Kyoto's elevation grid clamped at its edge.
+    orbitObstruction = (x,z) => (groundAt ? groundAt(x,z) : hf.height(x,z))+4;
+    orbitCanopy = (x,z) => forest.contains(x,z) ? 20 : 0;
     // Start initial ground relief (nearby paddies/banks) right after forest setup so it fetches while roads/water build.
     const groundRelief = createGroundRelief(env, terrain.uniforms,
       (x, z) => groundAt ? groundAt(x, z) : hf.height(x, z),
@@ -1442,6 +1442,9 @@ export function createHero(
   let baseFov = camera.fov;
   const updateZoom = () => { camera.fov = zoom.fov(baseFov); camera.updateProjectionMatrix(); updatePointScale(); };
   const lookDrag = rotation.state;
+  // Lift applied to an orbiting eye this frame, eased so terrain and tree crowns crossing the
+  // sightline raise the camera smoothly instead of in steps as it turns.
+  let orbitPoseLift = 0, orbitLift: number | null = null;
   const stopIntroCamera = () => {
     const offset = introCamera.stop();
     lookDrag.yaw += offset.yaw;
@@ -1515,7 +1518,8 @@ export function createHero(
 
   function cityPose(t: number, out = pose) {
     if (VIEW.orbit) {
-      const p = landmarkOrbit(VIEW.orbit,eye,lookDrag.yaw,lookDrag.pitch,groundAt ?? (()=>40),orbitObstruction);
+      const p = landmarkOrbit(VIEW.orbit,eye,lookDrag.yaw,lookDrag.pitch,groundAt ?? (()=>40),orbitObstruction,orbitCanopy);
+      orbitPoseLift = p.lift;
       out.pos.set(p.pos.x,p.pos.y,p.pos.z);
       out.target.set(p.target.x,p.target.y,p.target.z);
       return out;
@@ -1655,6 +1659,7 @@ export function createHero(
     rotation.step(dt, opts.reducedMotion ?? false);
     const now=performance.now(),inputDt=Math.min(.1,(now-lastInput)/1000);lastInput=now;
     if(exploring){
+      orbitLift = null;
       const pressed=(...codes:string[])=>codes.some(code=>keys.has(code))?1:0;
       const axis=(value:number)=>Math.max(-1,Math.min(1,value));
       moveExplorer(freePosition,freeBearing+lookDrag.yaw,axis(pressed('KeyW','ArrowUp')-pressed('KeyS','ArrowDown')+touchMove.forward),
@@ -1673,6 +1678,7 @@ export function createHero(
         shadow.setRegion(shadowRegion(VIEW,freePosition));
       }
     }else if (flight) {
+      orbitLift = null;
       flight.t = opts.reducedMotion ? 1 : Math.min(1, flight.t + dt / flight.dur);
       const e = ease(flight.t);
       const u = 1 - e;
@@ -1705,6 +1711,13 @@ export function createHero(
     } else {
       const p = mode === 'city' ? cityPose(t) : campusPose(t);
       camera.position.copy(p.pos);
+      if (mode === 'city' && VIEW.orbit) {
+        // Rise quickly so the eye never sinks into a crest, settle back down slowly.
+        const raw = orbitPoseLift;
+        orbitLift = orbitLift === null || opts.reducedMotion ? raw
+          : orbitLift + (raw - orbitLift) * (1 - Math.exp(-dt / (raw > orbitLift ? .12 : .6)));
+        camera.position.y += orbitLift - raw;
+      } else orbitLift = null;
       lastTarget.copy(p.target);
     }
     camera.lookAt(lastTarget);
