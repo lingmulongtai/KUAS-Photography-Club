@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
+import { NIGHT_ROOMS_GLSL } from './landmark-night';
 
 export type RGB = [number, number, number];
 export type Vec3 = [number, number, number];
@@ -287,6 +288,7 @@ export function finalizeLandmarkGroup(b: LandmarkBuilder, env: Env, name: string
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${NIGHT_ROOMS_GLSL}
       varying vec3 vWorld, vNormal, vColor;
       varying float vEmit, vGlass, vStyle;
       void main(){
@@ -344,11 +346,12 @@ export function finalizeLandmarkGroup(b: LandmarkBuilder, env: Env, name: string
           vec3 mullionCol = vec3(.22, .25, .29);
           col = mix(mullionCol, col * (.38 + .14 * floorVar), win);
           vec2 id = vec2(floor(along / 4.4), floor(vWorld.y / 4.0));
-          float rHash = hash12(id * vec2(1.9, 3.1) + 7.1);
-          float fHash = hash12(vec2(id.y * 2.3, 4.7));
-          float roomOn = step(.48, rHash) * step(.30, fHash);
+          // Rooms and whole floors are lit by the hour, as the city's windows are: the share follows
+          // uLit and each room keeps its own staggered shifts, so the lit windows change through the night.
+          float share = roomsLitShare(0.);
+          float roomLit = roomOn(id, 7.1, share * .85) * roomOn(vec2(id.y, 4.7), 11.3, .8);
           warmRoom = step(.58, hash12(id + 19.3));
-          nightPattern = mix(roomOn * bandY * bandX, (.24 + .18 * macro), smoothstep(.6, 2.8, fp * .2));
+          nightPattern = mix(roomLit * bandY * bandX, share * .6 * (.6 + .4 * macro), smoothstep(.6, 2.8, fp * .2));
         } else if (st == 0. && abs(n.y) < .5) {
           // Architectural cladding / stone & metal facade joints
           float grid = smoothstep(.04, .10, min(fract(vWorld.y / 4.2), 1. - fract(vWorld.y / 4.2)));
@@ -367,6 +370,8 @@ export function finalizeLandmarkGroup(b: LandmarkBuilder, env: Env, name: string
           }
           nightPattern = .78;
         }
+        // Floodlit walls and facades are lit from the street: their roofs stay dark at night.
+        if ((st == 0. || st == 4.) && n.y > .5) nightPattern = .04;
 
         vec3 lit = shade(seasonalSurface(col, n, vWorld), n, vWorld, sh);
         if (vGlass > .05) {
@@ -384,6 +389,8 @@ export function finalizeLandmarkGroup(b: LandmarkBuilder, env: Env, name: string
                       : st == 4. ? mix(vec3(1.0, .74, .42), pow(vColor, vec3(1.4)), .35)
                       : mix(vec3(.68, .82, .98), vec3(.98, .76, .46), warmRoom);
         float emitScale = st == 3. ? .64 : st == 2. ? .40 : st == 4. ? .32 : .30;
+        // Atria and observatories dim once the evening crowd has gone home.
+        if (st == 2.) emitScale *= .35 + .65 * smoothstep(.1, .5, roomsLitShare(0.));
         vec3 emit = emitTint * vEmit * nightPattern * emitScale * uCity * cityLightShimmer(vWorld);
         gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.);
       }

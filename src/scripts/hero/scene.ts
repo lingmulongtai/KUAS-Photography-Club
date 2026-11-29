@@ -1393,6 +1393,7 @@ export function createHero(
     env.uCloudLight.value.copy(look.cloud).multiplyScalar(look.cloudAmt * (1 + .24 * summerDay));
     env.uCity.value = look.city;
     env.uLit.value = windowsLit(minutes);
+    env.uClock.value = minutes / 60;
     env.uVenus.value = THREE.MathUtils.smoothstep(alt, -8, -2) * (1 - THREE.MathUtils.smoothstep(alt, 1, 5));
 
     const moon = moonPosition(date);

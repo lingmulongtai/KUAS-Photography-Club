@@ -25,6 +25,8 @@ export function createEnv() {
     uCity: { value: 0 },
     /** share of windows lit */
     uLit: { value: 0.3 },
+    /** hour of the shown day in Japan, 0..24 (opening hours of offices, museums and halls) */
+    uClock: { value: 21 },
     /** pink band opposite the sun at twilight */
     uVenus: { value: 0 },
     /** haze: density at the basin floor (1/m) and how fast it thins with height (1/m) */
@@ -94,6 +96,7 @@ uniform vec3 uCloudLight;
 uniform float uStars;
 uniform float uCity;
 uniform float uLit;
+uniform float uClock;
 uniform float uVenus;
 uniform float uFogDensity;
 uniform float uFogFalloff;
