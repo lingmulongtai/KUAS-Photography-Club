@@ -370,6 +370,8 @@ export function finalizeLandmarkGroup(b: LandmarkBuilder, env: Env, name: string
           }
           nightPattern = .78;
         }
+        // Floodlit walls and facades are lit from the street: their roofs stay dark at night.
+        if ((st == 0. || st == 4.) && n.y > .5) nightPattern = .04;
 
         vec3 lit = shade(seasonalSurface(col, n, vWorld), n, vWorld, sh);
         if (vGlass > .05) {
