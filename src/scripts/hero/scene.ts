@@ -757,7 +757,9 @@ export function createHero(
         void forest.refreshExclusions().then(() => shadow.invalidate()).catch(error => console.warn('Forest update failed', error));
       });
     };
-    orbitObstruction = (x,z) => hf.height(x,z)+4;
+    // Sightlines clear the ground actually drawn there: outside Kyoto that is the regional
+    // survey, not Kyoto's elevation grid clamped at its edge.
+    orbitObstruction = (x,z) => (groundAt ? groundAt(x,z) : hf.height(x,z))+4;
     orbitCanopy = (x,z) => forest.contains(x,z) ? 20 : 0;
     // Start initial ground relief (nearby paddies/banks) right after forest setup so it fetches while roads/water build.
     const groundRelief = createGroundRelief(env, terrain.uniforms,
