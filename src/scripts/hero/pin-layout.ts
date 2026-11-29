@@ -87,10 +87,15 @@ export interface SlotChoice {
   box: ScreenRect;
 }
 
+/** Extra label clearance a hidden pin needs before it appears. */
+export const ENTER_COMFORT = 8;
+
 /**
  * Pick the cleanest non-overlapping slot around (x, y).
  * Prefers 'top' (with extra comfort margin before switching back from a fallback slot to avoid jitter),
  * then tries to keep the previous frame's slot, then tests the remaining cardinal directions.
+ * A pin entering the screen (no previous slot) needs ENTER_COMFORT more room in every slot, so one at
+ * the edge of free space does not appear for a frame or two and vanish.
  */
 export function choosePinSlot(
   x: number,
@@ -123,8 +128,9 @@ export function choosePinSlot(
     return { slot, rects, box };
   };
 
+  const enter = preferredSlot ? 0 : ENTER_COMFORT;
   if (allowedSlots.includes('top')) {
-    const comfort = preferredSlot && preferredSlot !== 'top' ? 6 : 0;
+    const comfort = preferredSlot && preferredSlot !== 'top' ? 6 : enter;
     const choice = canPlace('top', comfort);
     if (choice) return choice;
   }
@@ -136,7 +142,7 @@ export function choosePinSlot(
 
   for (const slot of allowedSlots) {
     if (slot === 'top' || slot === preferredSlot) continue;
-    const choice = canPlace(slot);
+    const choice = canPlace(slot, enter);
     if (choice) return choice;
   }
   return null;
