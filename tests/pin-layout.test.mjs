@@ -54,6 +54,22 @@ test('choosePinSlot keeps its fallback slot until top has comfortable hysteresis
   assert.equal(kept.slot, 'right', 'holds previous fallback slot to avoid frame-to-frame jitter');
 });
 
+test('a hidden pin needs extra room to appear where a shown pin keeps its place', () => {
+  // The normal top label starts at y 256; this block (8 px padding included) ends 4 px above it.
+  const block = [{ x: 400, y: 214, w: 200, h: 30 }];
+  assert.equal(choosePinSlot(500, 300, 100, 26, 1280, 720, [], block, 'top')?.slot, 'top');
+  const entering = choosePinSlot(500, 300, 100, 26, 1280, 720, [], block, null);
+  assert.ok(entering);
+  assert.notEqual(entering.slot, 'top', 'an entering label does not take a slot it would lose a frame later');
+});
+
+test('choosePinSlot holds the previous slot on request until it stops fitting', () => {
+  assert.equal(choosePinSlot(500, 300, 100, 26, 1280, 720, [], [], 'right')?.slot, 'top');
+  assert.equal(choosePinSlot(500, 300, 100, 26, 1280, 720, [], [], 'right', undefined, true)?.slot, 'right');
+  const wall = [{ x: 560, y: 250, w: 200, h: 100 }];
+  assert.equal(choosePinSlot(500, 300, 100, 26, 1280, 720, [], wall, 'right', undefined, true)?.slot, 'left');
+});
+
 test('nearby foreground pins outrank distant landmarks while panoramas preserve rank hierarchy', () => {
   // Close to Kyoto Station (rank 4, 500 m) with KUAS (rank 0, 5.5 km) in the distance: foreground wins.
   assert.ok(effectivePinPriority(4, 500) < effectivePinPriority(0, 5500));
