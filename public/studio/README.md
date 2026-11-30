@@ -1,8 +1,9 @@
 # Photo studio assets
 
 Used by the 3D photo studio on `/learn/` (`src/scripts/studio/`). All files are CC0 (public
-domain) from [Poly Haven](https://polyhaven.com/), unchanged except that the tone-mapped panoramas
-were resized to 4096×2048 JPEG and 640×320 thumbnails.
+domain) from [Poly Haven](https://polyhaven.com/). The tone-mapped panoramas were resized to
+4096×2048 JPEG and 640×320 thumbnails. The tea set and classic camera include only the meshes
+visible in the studio composition. Their retained geometry, materials and textures use the source data.
 
 Models (1k textures, glTF): `marble_bust_01`, `horse_statue_01`, `tea_set_01`, `food_apple_01`,
 `food_pomegranate_01`, `Camera_01`, `chess_set`.
