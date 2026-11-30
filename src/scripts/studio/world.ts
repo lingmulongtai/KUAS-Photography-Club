@@ -5,6 +5,7 @@ import { BACKDROPS, canvasTexture, loadHdr, loadPanorama, type Backdrop, type Ba
 import { buildSubject, type Subject, type SubjectId } from './subjects';
 import { isLowPower, type Exposable } from './pipeline';
 import { FlowerField } from './flowers';
+import { setShadowActive } from './shadows';
 import { StarSky } from './stars';
 
 export interface WorldOptions {
@@ -247,6 +248,7 @@ export class World implements Exposable {
     if (this.snow) this.snow.visible = !!b.snow;
     this.sun.color.set(b.sun.color);
     this.sun.intensity = b.sun.intensity;
+    setShadowActive(this.sun, b.sun.intensity > 0, 2048);
     const sunDir = b.sun.auto && this.flareSource ? this.flareSource.dir.clone().setY(Math.max(0.12, this.flareSource.dir.y)).normalize() : new THREE.Vector3(...b.sun.dir).normalize();
     this.sun.position.copy(sunDir).multiplyScalar(7);
     this.sun.position.y += 0.6;

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { cameraEV } from './optics';
+import { setShadowActive } from './shadows';
 import type { World } from './world';
 import type { Text } from './i18n';
 
@@ -77,7 +78,7 @@ export class Lighting {
   constructor(private world: World) {
     const scene = world.scene;
     this.flash.castShadow = true;
-    this.flash.shadow.mapSize.set(1024, 1024);
+    setShadowActive(this.flash, false, 1024);
     this.flash.shadow.bias = -0.0004;
     this.flash.shadow.camera.near = 0.05;
     scene.add(this.flash, this.flash.target);
@@ -85,7 +86,7 @@ export class Lighting {
     for (let i = 0; i < MAX_LIGHTS; i++) {
       const light = new THREE.SpotLight('#ffffff', 0, 0, 0.6, 0.9, 2);
       light.castShadow = true;
-      light.shadow.mapSize.set(1024, 1024);
+      setShadowActive(light, false, 1024);
       light.shadow.bias = -0.0004;
       light.shadow.camera.near = 0.1;
       const { body, face } = stand();
@@ -104,6 +105,7 @@ export class Lighting {
     const slot = this.slots.find((s) => !s.spec);
     if (!slot) return null;
     slot.spec = { id: this.nextId++, kind: 'soft', x: -1.2, z: 1.2, level: 1, color: 'day', ...partial };
+    setShadowActive(slot.light, true, 1024);
     slot.body.visible = true;
     return slot.spec;
   }
@@ -113,6 +115,7 @@ export class Lighting {
     if (!slot) return;
     slot.spec = null;
     slot.light.intensity = 0;
+    setShadowActive(slot.light, false, 1024);
     slot.body.visible = false;
   }
 
@@ -181,6 +184,8 @@ export class Lighting {
     // flash energy is a fixed amount of light, so its scene intensity scales with 1/t
     this.flashIntensity = st.mode === 'off' ? 0 : (power * hss * E_REF * GUIDE_NUMBER * GUIDE_NUMBER) / 2 ** ev / Math.max(shot.t, 1e-4);
     this.flash.intensity = this.flashIntensity;
+    // Rear-curtain flash still needs a shadow map from the first subframe.
+    setShadowActive(this.flash, this.flashIntensity > 0, 1024);
   }
 
   /** The flash fires in only the first (front curtain) or last (rear curtain) subframe. */
@@ -188,6 +193,7 @@ export class Lighting {
     if (!this.flashIntensity) return;
     const fire = this.state.curtain === 'front' ? i === 0 : i === n - 1;
     this.flash.intensity = fire ? this.flashIntensity * n : 0;
+    this.flash.shadow.intensity = fire ? 1 : 0;
   }
 }
 
