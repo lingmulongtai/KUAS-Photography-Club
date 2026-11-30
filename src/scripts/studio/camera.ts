@@ -208,9 +208,11 @@ export class StudioCamera {
     return this.filter.polarizer ? Math.cos(THREE.MathUtils.degToRad(this.settings.plAngle)) ** 2 : 0;
   }
 
-  render(time: number, to: THREE.WebGLRenderTarget | null = null, viewport?: Viewport) {
+  render(time: number, purpose: 'preview' | 'capture' = 'preview', target: THREE.WebGLRenderTarget | null = null, viewport?: Viewport) {
     this.world.polarizer = this.plStrength;
-    this.pipeline.render(this.world, this.camera, this.shot, time, viewport, to);
+    const shot = this.shot;
+    if (purpose === 'capture') shot.peaking = false;
+    this.pipeline.render(this.world, this.camera, shot, time, viewport, target);
   }
 
   resize(w: number, h: number, dpr: number) {

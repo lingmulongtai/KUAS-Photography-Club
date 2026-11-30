@@ -829,7 +829,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
           while (run.done < run.total) {
             const k = run.done;
             prepare();
-            cam.render(run.now + k * step, run.target);
+            cam.render(run.now + k * step, 'capture', run.target);
             run.meteors += meteorsInFrame();
             stacker.add();
             run.done++;
@@ -870,7 +870,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
           // a new stretch of night for every exposure, so meteors are luck, not timing
           world.stars.epoch += s.t + 1;
         }
-        cam.render(time);
+        cam.render(time, take ? 'capture' : 'preview');
         if (take) {
           take = false;
           const meteors = meteorsInFrame();
