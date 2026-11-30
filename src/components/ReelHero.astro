@@ -518,4 +518,9 @@ const t = en
     }
   }
 
+
+  @media (prefers-reduced-motion: reduce) {
+    .front img, .loader, .col::before, .skip, .copy, .controls { transition: none; }
+    .reel-card[href]:hover .front img, .reel-card:focus-visible .front img { transform: none; }
+  }
 </style>

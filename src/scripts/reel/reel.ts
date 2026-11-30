@@ -29,6 +29,7 @@ export function mountReel(root: HTMLElement) {
   const digits = Array.from(root.querySelectorAll<HTMLElement>('[data-digit]'));
   const caption = root.querySelector<HTMLElement>('[data-scramble]');
   const skip = root.querySelector<HTMLButtonElement>('[data-skip]');
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
   if (!photos.length || !slots.length) return;
 
   let layout: ReelLayout = layoutFor(stage.clientWidth || 1280);
@@ -110,6 +111,7 @@ export function mountReel(root: HTMLElement) {
   progress();
 
   /* ---- entrance ---- */
+  let stopScramble: (() => void) | undefined;
   const begin = (now: number) => {
     start = now;
     root.classList.add('is-entering');
@@ -121,8 +123,13 @@ export function mountReel(root: HTMLElement) {
     const timer = setInterval(() => {
       tick++;
       caption.textContent = [...word].map((c, i) => (c === ' ' || i < tick / 2 ? c : glyphs[(Math.random() * glyphs.length) | 0])).join('');
-      if (tick / 2 >= word.length) clearInterval(timer);
+      if (tick / 2 >= word.length) stopScramble?.();
     }, 45);
+    stopScramble = () => {
+      clearInterval(timer);
+      caption.textContent = word;
+      stopScramble = undefined;
+    };
   };
   const finishEntrance = () => {
     if (phase !== 'open') {
@@ -131,8 +138,10 @@ export function mountReel(root: HTMLElement) {
       expansion = 1;
     }
     root.classList.add('is-open');
+    if (skip) skip.hidden = true;
+    stopScramble?.();
   };
-  skip?.addEventListener('click', finishEntrance);
+  skip?.addEventListener('click', () => { finishEntrance(); stage.focus({ preventScroll: true }); });
   // only while the deal is playing on screen: a key pressed elsewhere on the page must not spend it
   const onKey = (e: KeyboardEvent) => {
     if (start && phase !== 'open' && (e.key === 'Escape' || e.key === 'Tab')) finishEntrance();
@@ -160,6 +169,7 @@ export function mountReel(root: HTMLElement) {
     lastX = e.clientX;
     moved += Math.abs(dx);
     target += dx * pxToAngle();
+    run();
   });
   const endDrag = () => {
     if (!dragging) return;
@@ -169,6 +179,7 @@ export function mountReel(root: HTMLElement) {
     // land on a card in the current ring, including after rotating a phone
     const step = TAU / layout.count;
     target = Math.round(target / step) * step;
+    run();
   };
   stage.addEventListener('pointerup', endDrag);
   stage.addEventListener('pointercancel', endDrag);
@@ -185,11 +196,13 @@ export function mountReel(root: HTMLElement) {
     if (phase !== 'open' || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
     e.preventDefault();
     target -= e.deltaX * pxToAngle();
+    run();
     idleUntil = performance.now() + 2500;
   }, { passive: false });
   const turn = (by: number) => {
     const step = TAU / layout.count;
     target = Math.round(target / step) * step + by * step;
+    run();
     idleUntil = performance.now() + 4000;
   };
   root.querySelector('[data-prev]')?.addEventListener('click', () => turn(1));
@@ -207,16 +220,18 @@ export function mountReel(root: HTMLElement) {
     el.addEventListener('focus', () => {
       const p = cardPose(i, layout, { formation, expansion, spin });
       target = spin - p.angle;
+      run();
       idleUntil = performance.now() + 4000;
     }),
   );
 
   addEventListener('resize', () => {
     layout = layoutFor(stage.clientWidth || 1280);
+    run();
   });
 
   /* ---- frame loop, paused while off screen ---- */
-  let visible = true;
+  let visible = false;
   let running = false;
   const run = () => {
     if (running || !visible) return;
@@ -226,7 +241,7 @@ export function mountReel(root: HTMLElement) {
   };
   new IntersectionObserver(([entry]) => {
     visible = entry.isIntersecting;
-    if (!start && entry.intersectionRatio >= START_RATIO) begin(performance.now());
+    if (phase === 'deal' && !start && entry.intersectionRatio >= START_RATIO) begin(performance.now());
     run();
   }, { threshold: [0, START_RATIO] }).observe(root);
 
@@ -255,8 +270,9 @@ export function mountReel(root: HTMLElement) {
       if (x >= 1) finishEntrance();
     }
     if (phase !== 'deal') {
-      if (!dragging && !hover && now > idleUntil && !root.contains(document.activeElement)) target -= AUTO_SPIN * dt;
-      spin += (target - spin) * (1 - Math.exp(-dt * 6));
+      if (!motion.matches && !dragging && !hover && now > idleUntil && !root.contains(document.activeElement)) target -= AUTO_SPIN * dt;
+      if (motion.matches) spin = target;
+      else spin += (target - spin) * (1 - Math.exp(-dt * 6));
     }
 
     const r = ringPose(layout, expansion);
@@ -297,7 +313,16 @@ export function mountReel(root: HTMLElement) {
       if (el.tabIndex !== (front ? 0 : -1)) el.tabIndex = front ? 0 : -1;
       el.toggleAttribute('aria-hidden', !front);
     }
-    requestAnimationFrame(frame);
+    if (motion.matches) running = false;
+    else requestAnimationFrame(frame);
   }
-  run();
+  const updateMotion = () => {
+    if (motion.matches) {
+      target = spin;
+      finishEntrance();
+    }
+    run();
+  };
+  motion.addEventListener('change', updateMotion);
+  updateMotion();
 }
