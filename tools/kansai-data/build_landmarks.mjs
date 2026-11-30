@@ -23,7 +23,7 @@ const manifest=[];
 const oldFetch=globalThis.fetch;
 globalThis.fetch=async url=>typeof url==='string'&&url.startsWith('/kyoto/')?
   new Response(await fs.readFile(new URL(url.slice(7),kyoto))):oldFetch(url);
-function glb(parts){
+function glb(parts, selectedAttributes){
   const p=[],normal=[],color=[],indices=[],min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity];
   const tiled=parts.some(part=>part.tiles),uv=[],roofIndices=[];
   for(const {geo,color:rgb,tiles} of parts){
@@ -73,7 +73,7 @@ function glb(parts){
     doc.materials.push({...doc.materials[0],name:'Fired tile courses',normalTexture:{index:0}});
   }
   doc.buffers=[{byteLength:offset}];
-  return {data: packLandmark(doc, Buffer.concat(chunks)), min, max};
+  return {data: packLandmark(doc, Buffer.concat(chunks), selectedAttributes), min, max};
 }
 try{
   const {LANDMARKS}=await load('landmarks'),{imperialPalace}=await load('imperial-palace'),{nijoCastle}=await load('nijo-castle');
@@ -85,8 +85,8 @@ try{
   const meta=JSON.parse(await fs.readFile(new URL('terrain.json',kyoto)));
   const hf=await loadHeightfield(meta),ground=(x,z)=>hf.height(x,z);
   await fs.mkdir(output,{recursive:true});
-  async function save(id,parts,lon,lat,masks,pref='26',approaches){
-    const {data,min,max}=glb(parts),dx=M_PER_DEG_LON,dy=M_PER_DEG_LAT;
+  async function save(id,parts,lon,lat,masks,pref='26',{approaches,selectedAttributes}={}){
+    const {data,min,max}=glb(parts,selectedAttributes),dx=M_PER_DEG_LON,dy=M_PER_DEG_LAT;
     await fs.writeFile(new URL(id+'.glb',output),data);
     const rings=masks??[rect(lon+min[0]/dx,lat-max[2]/dy,lon+max[0]/dx,lat-min[2]/dy)];
     manifest.push({id,pref,lon,lat,file:'/kansai/landmarks/'+id+'.glb',rings,approaches});
@@ -119,7 +119,7 @@ try{
   }));
   await save('inari',inari,...geo(anchor.x,anchor.z),inariMasks);
   for(const station of mayaStations()){
-    await save(station.id,station.parts,station.lon,station.lat,[station.ring],'28',station.approaches);
+    await save(station.id,station.parts,station.lon,station.lat,[station.ring],'28',{approaches:station.approaches});
   }
   await save('kobe-port-tower',portTower(),135.1867241,34.6826279,undefined,'28');
   const hotel=JSON.parse(await fs.readFile(new URL('harbor-hotel.json',import.meta.url)));
@@ -129,9 +129,11 @@ try{
   const museumRing=maritimeMuseum.outline.map(([x,z])=>[maritimeMuseum.lon+x/91644,maritimeMuseum.lat-z/110940]);
   await save('kobe-maritime-museum',museumParts(),maritimeMuseum.lon,maritimeMuseum.lat,[museumRing],'28');
   const {block}=await load('compound-models'),{roof}=await load('temple-models');
+  // The gates retain smaller Brotli transfers when their positions and normals stay uncompressed.
+  const districtAttributes = new Set(['COLOR_0']);
   for(const site of JSON.parse(await fs.readFile(new URL('nankinmachi.json',output)))){
     const {id,parts}=districtModel(site,block);
-    await save(id,parts,...site.center,[site.ring],'28');
+    await save(id,parts,...site.center,[site.ring],'28',{selectedAttributes:districtAttributes});
   }
   await save('todaiji',greatBuddhaHall(block,roof),135.83987322,34.68899310,undefined,'29');
   const gateOutline=[[135.84009871,34.68590614],[135.84010139,34.68569441],[135.83965212,34.68569110],[135.83964944,34.68590173]];
