@@ -167,17 +167,19 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
   };
 
   lazyStage(stage, (renderer) => {
-    const world = new World(renderer, { backdrop: 'garden', subject: 'bust', pinwheel: true });
+    const missionId = new URLSearchParams(location.search).get('mission');
+    const initialMission = MISSIONS.find(m => m.id === missionId);
+    let place: BackdropId = initialMission?.setup.place ?? 'garden';
+    let subject: SubjectId = initialMission?.setup.subject ?? 'bust';
+    const world = new World(renderer, { backdrop: place, subject, pinwheel: true });
     world.pinwheelVisible = false;
     const cam = new StudioCamera(renderer, world, { lens: 'std', mm: 50, N: 4, t: 1 / 250, iso: 100, hold: 'tripod' });
     const lighting = new Lighting(world);
     const stacker = new Stacker(renderer);
     whenReady(stage, world.ready);
-    let place: BackdropId = 'garden';
-    let subject: SubjectId = 'bust';
     /** Meter readings left in which to settle the exposure by itself (after a change of scene). */
     let autoExpose = 3;
-    cam.place.dist = SUBJECT_DIST.bust;
+    cam.place.dist = SUBJECT_DIST[subject];
     cam.snap();
 
     // ---------- controls ----------
@@ -371,6 +373,8 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     // ---------- places and subjects ----------
     const selectPlace = bindSegments(root, 'place', (v) => void setPlace(v as BackdropId));
     const selectSubject = bindSegments(root, 'subject', (v) => void setSubject(v as SubjectId));
+    selectPlace(place);
+    selectSubject(subject);
     async function setSubject(id: SubjectId, move = true) {
       subject = id;
       selectSubject(id);
@@ -430,7 +434,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
       lighting.state = { mode: 'off', power: 1 / 4, fec: 0, curtain: 'front', ...st.flash };
       cam.set({ focusMode: 'af', mf: 3, filter: 'none', plAngle: 0, peaking: false, ...st.settings });
       if (st.subject !== subject) await setSubject(st.subject, false);
-      await setPlace(st.place, false);
+      if (st.place !== place) await setPlace(st.place, false);
       cam.place.dist = st.dist;
       cam.place.angle = st.angle ?? 'level';
       cam.place.yaw = st.yaw ?? 0;
@@ -451,21 +455,20 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
       setToggle('pinwheel', pinwheelOn);
     };
     const missionHtml = (m: Mission) => `<b>${t('お題：', 'Challenge: ')}${tr(m.title, lang)}</b><br>${tr(m.goal, lang)}`;
-    root.querySelectorAll<HTMLButtonElement>('[data-start-mission]').forEach((b) =>
-      b.addEventListener('click', async () => {
-        const m = MISSIONS.find((x) => x.id === b.dataset.startMission)!;
-        mission = m;
-        paintMissions();
-        missionBar.hidden = false;
-        missionBar.innerHTML = missionHtml(m);
-        await applySetup(m.setup);
-        stage.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        showToast(missionHtml(m), false);
-      }),
-    );
-    // the topic pages link to /learn/?mission=<id>#studio
-    const asked = new URLSearchParams(location.search).get('mission');
-    if (asked) void world.ready.then(() => root.querySelector<HTMLButtonElement>(`[data-start-mission="${CSS.escape(asked)}"]`)?.click());
+    async function startMission(m: Mission) {
+      mission = m;
+      paintMissions();
+      missionBar.hidden = false;
+      missionBar.innerHTML = missionHtml(m);
+      await applySetup(m.setup);
+      stage.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      showToast(missionHtml(m), false);
+    }
+    root.querySelectorAll<HTMLButtonElement>('[data-start-mission]').forEach(b => {
+      const m = MISSIONS.find(x => x.id === b.dataset.startMission)!;
+      b.addEventListener('click', () => void startMission(m));
+    });
+    if (initialMission) void startMission(initialMission);
     const judge = (f: ShotFacts) => {
       if (!mission) return;
       const missing = mission.check(f, t);
