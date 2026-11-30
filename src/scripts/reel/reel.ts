@@ -229,7 +229,15 @@ export function mountReel(root: HTMLElement) {
   );
 
   addEventListener('resize', () => {
-    layout = layoutFor(stage.clientWidth || 1280);
+    const next = layoutFor(stage.clientWidth || 1280);
+    if (next.count !== layout.count) {
+      // Keep the same place in the catalogue as the spacing between cards changes.
+      const scale = layout.count / next.count;
+      spin *= scale;
+      target *= scale;
+      shown.fill(-1);
+    }
+    layout = next;
     run();
   });
 
