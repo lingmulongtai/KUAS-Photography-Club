@@ -55,15 +55,29 @@ export function createForest(
   };
   const contains = (x:number,z:number) => density(x,z) > .25 && !excluded(x,z);
 
-  function* trees(eye: { x: number; z: number }) {
+  function* treeTiles(eye: { x: number; z: number }) {
     const r = rng(4242);
-    const pos: number[] = [];
-    const size: number[] = [];
-    const tint: number[] = [];
-    const kind: number[] = [];
-    const lods: number[] = [];
-    const shapes: number[] = [];
-    const season:number[]=[];
+    const tiles = new Map<string, { shape: THREE.BufferGeometry; bounds: THREE.Box3; values: number[] }>();
+    // Nearby crowns use small tiles for culling. Sparse outer stands share larger draws.
+    const tileWidths = [96, 384, 1536, 3072, 8192];
+    let total = 0;
+    const add = (x: number, y: number, z: number, radius: number, height: number,
+      profile: ReturnType<typeof treeProfile>, tint: number[], cedar: boolean, lod: number, blossom: number) => {
+      const width = tileWidths[lod];
+      const key = `${Math.floor(x / width)},${Math.floor(z / width)},${lod < 3 && cedar ? 1 : 0},${lod}`;
+      let tile = tiles.get(key);
+      if (!tile) {
+        tile = { shape: (cedar ? cedarLods : crownLods)[lod], bounds: new THREE.Box3(), values: [] };
+        tiles.set(key, tile);
+      }
+      tile.values.push(x, y, z, radius, height, tint[0], tint[1], tint[2],
+        profile.aspect, profile.lean, profile.crown, cedar ? 0 : 1, blossom);
+      const { min, max } = tile.bounds;
+      const extent = radius * 1.9;
+      min.x = Math.min(min.x, x - extent); min.y = Math.min(min.y, y); min.z = Math.min(min.z, z - extent);
+      max.x = Math.max(max.x, x + extent); max.y = Math.max(max.y, y + height * 1.6); max.z = Math.max(max.z, z + extent);
+      total++;
+    };
     let scanned=0;
     const spread = [1.25, 1.55, 2.1, 3.1, 4.3, 5.5];
     for (const { x, z, lod, level, seed } of forestCells(eye, quality, hf.bounds)) {
@@ -73,7 +87,6 @@ export function createForest(
         const y = hf.height(x, z);
         const profile = treeProfile(x,z);
         const cedar = profile.cedar;
-        pos.push(x, y - 0.5, z);
         const radius = (cedar ? 2.6 : 4.2) * profile.width;
         let cluster = lod === 0 ? 1 : spread[level];
         if (lod >= 2) {
@@ -82,28 +95,18 @@ export function createForest(
           const edge = radius * cluster;
           if (density(x-edge,z) < .3 || density(x+edge,z) < .3 || density(x,z-edge) < .3 || density(x,z+edge) < .3) cluster = 1;
         }
-        size.push(radius * cluster, (cedar ? 15 : 10.5) * profile.height);
         const c = sample(x,z) ?? profile.tint;
-        tint.push(...profile.tint.map((v,i)=>v*.8+Math.min(c[i],.45)*.2));
-        kind.push(cedar ? 1 : 0);
-        // A representative stand crown blends its share of blossom; a single tree flowers or not.
+        const tint = profile.tint.map((v, i) => v * .8 + Math.min(c[i], .45) * .2);
+        // A representative stand blends its blossom share; a single tree flowers or not.
         const blossom = cedar ? 0 : cherryShare(x,z);
-        season.push(cedar?0:1, lod >= 2 ? blossom : cherryPick(x,z) < blossom ? 1 : 0);
-        lods.push(lod);
-        shapes.push(profile.aspect,profile.lean,profile.crown);
+        add(x, y - .5, z, radius * cluster, (cedar ? 15 : 10.5) * profile.height, profile, tint,
+          cedar, lod, lod >= 2 ? blossom : cherryPick(x,z) < blossom ? 1 : 0);
     }
     for (const t of extra) {
       const s = 0.7 + r() * 0.35;
-      pos.push(t.x, t.y - 0.5, t.z);
-      size.push(3.4 * s, 9 * s);
-      tint.push(0.2, 0.3, 0.15);
-      kind.push(0);
-      season.push(1,t.cherry?1:0);
-      lods.push(0);
-      const profile=treeProfile(t.x,t.z);
-      shapes.push(profile.aspect,profile.lean,profile.crown);
+      add(t.x, t.y - .5, t.z, 3.4 * s, 9 * s, treeProfile(t.x, t.z), [.2, .3, .15], false, 0, t.cherry ? 1 : 0);
     }
-    return { pos, size, tint, kind, lods, shapes,season };
+    return { tiles, total };
   }
 
   // Keep the stepped silhouette through the middle distance. Only the horizon
@@ -248,27 +251,13 @@ export function createForest(
       populations.delete(key);populations.set(key,cached);
       replace(cached.meshes,eye);count=cached.count;return;
     }
-    const { pos, size, tint, kind, lods, shapes,season } = yield* trees(eye);
-    const chunks = new Map<string, number[]>();
-    // Small near tiles cull whole high-detail crowns behind the eye. Sparse outer
-    // trees can share larger draws without changing their shapes or positions.
-    const tileWidth = [96, 384, 1536, 3072, 8192];
-    for(let i=0;i<kind.length;i++) {
-      if(i && i%2048===0) yield;
-      const k=lods[i] < 3 ? kind[i] : 0;
-      const width = tileWidth[lods[i]];
-      const key = `${Math.floor(pos[i * 3] / width)},${Math.floor(pos[i * 3 + 2] / width)},${k},${lods[i]}`;
-      if (!chunks.has(key)) chunks.set(key, []);
-      chunks.get(key)!.push(i);
-    }
+    const { tiles, total } = yield* treeTiles(eye);
     const meshes:THREE.Mesh[]=[];
     let committed=false,chunkCount=0;
     try {
-    for (const idx of chunks.values()) {
+    for (const [key, tile] of tiles) {
       if(++chunkCount%12===0) yield;
-      const first = idx[0];
-      const shapesByLod = kind[first] === 1 ? cedarLods : crownLods;
-      const shape = shapesByLod[lods[first]];
+      const { shape, bounds, values } = tile;
       const geo = new THREE.InstancedBufferGeometry();
       geo.setIndex(shape.index);
       geo.setAttribute('position', shape.getAttribute('position'));
@@ -276,30 +265,14 @@ export function createForest(
       geo.setAttribute('aBark', shape.getAttribute('aBark'));
       geo.setAttribute('aVox', shape.getAttribute('aVox'));
       // All five attributes advance once per tree. Upload each tile's instances together.
-      const instances = new THREE.InstancedInterleavedBuffer(new Float32Array(idx.length * 13), 13);
-      const values = instances.array;
-      const bounds = new THREE.Box3();
-      for (let j=0;j<idx.length;j++) {
-        const i = idx[j], p = i * 3, s = i * 2, out = j * instances.stride;
-        for (let k = 0; k < 3; k++) {
-          values[out + k] = pos[p + k];
-          values[out + 5 + k] = tint[p + k];
-          values[out + 8 + k] = shapes[p + k];
-        }
-        values[out + 3] = size[s];
-        values[out + 4] = size[s + 1];
-        values[out + 11] = season[s];
-        values[out + 12] = season[s + 1];
-        const x=pos[p],y=pos[p+1],z=pos[p+2],radius=size[s]*1.9;
-        bounds.min.x=Math.min(bounds.min.x,x-radius);bounds.min.y=Math.min(bounds.min.y,y);bounds.min.z=Math.min(bounds.min.z,z-radius);
-        bounds.max.x=Math.max(bounds.max.x,x+radius);bounds.max.y=Math.max(bounds.max.y,y+size[s+1]*1.6);bounds.max.z=Math.max(bounds.max.z,z+radius);
-      }
+      const instances = new THREE.InstancedInterleavedBuffer(new Float32Array(values), 13);
+      tiles.delete(key);
       geo.setAttribute('iPos', new THREE.InterleavedBufferAttribute(instances, 3, 0));
       geo.setAttribute('iSize', new THREE.InterleavedBufferAttribute(instances, 2, 3));
       geo.setAttribute('iTint', new THREE.InterleavedBufferAttribute(instances, 3, 5));
       geo.setAttribute('iShape', new THREE.InterleavedBufferAttribute(instances, 3, 8));
       geo.setAttribute('iSeason', new THREE.InterleavedBufferAttribute(instances, 2, 11));
-      geo.instanceCount = idx.length;
+      geo.instanceCount = instances.count;
       geo.boundingBox = bounds;
       geo.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
       const mesh = new THREE.Mesh(geo, material);
@@ -307,7 +280,7 @@ export function createForest(
       mesh.userData.depthMaterial = depthMaterial;
       meshes.push(mesh);
     }
-    replace(meshes,eye);count=kind.length;
+    replace(meshes,eye);count=total;
     populations.set(key,{meshes,count});committed=true;
     if(populations.size>3) {
       const oldest=populations.keys().next().value!;
