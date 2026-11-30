@@ -31,6 +31,25 @@ for(const root of document.querySelectorAll<HTMLElement>('[data-calendar-root]')
   }
   const content=root.querySelector<HTMLElement>('[data-calendar-content]')!,status=root.querySelector<HTMLElement>('[data-calendar-status]')!;
   let last = '';
+  let markedFallbackDay = '';
+  function markFallbackDates(today: string) {
+    if (markedFallbackDay === today) return;
+    for (const month of content.querySelectorAll<HTMLElement>('.month[data-month]')) {
+      const current = month.dataset.month === today.slice(0, 7);
+      month.classList.toggle('is-now', current);
+      for (const el of month.querySelectorAll<HTMLElement>('[data-date]')) {
+        const date = el.dataset.date!;
+        el.classList.toggle('today', date === today);
+        el.classList.toggle('past', date < today);
+        const cell = el.closest('td');
+        if (date === today) cell?.setAttribute('aria-current', 'date');
+        else cell?.removeAttribute('aria-current');
+      }
+      if (current && !markedFallbackDay && !location.hash) month.scrollIntoView({ block: 'start' });
+    }
+    markedFallbackDay = today;
+  }
+
   let pending: symbol | undefined;
   const fallback = compact ? Array.from(content.childNodes) : [];
   // the standing row for the usual weekly meeting stays first in the short list
@@ -121,6 +140,7 @@ for(const root of document.querySelectorAll<HTMLElement>('[data-calendar-root]')
           const cell=row.insertCell(),d=i-lead+1;if(d<1||d>days)continue;
           const date=month+'-'+String(d).padStart(2,'0');cell.textContent=String(d);
           cell.className=date===today?'today':i%7===5?'sat':i%7===6?'sun':'';
+          if (date === today) cell.setAttribute('aria-current', 'date');
           const dots = dotsByDate.get(date);
           if (dots) cell.append(dots);
         }
@@ -132,6 +152,7 @@ for(const root of document.querySelectorAll<HTMLElement>('[data-calendar-root]')
   }
   async function refresh() {
     if (pending || document.hidden) return;
+    if (!compact && !last) markFallbackDates(dayString(new Date()));
     status.hidden = false;
     const request = pending = Symbol();
     try {
