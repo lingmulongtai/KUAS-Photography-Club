@@ -161,7 +161,7 @@ export function mountReel(root: HTMLElement) {
     dragging = true;
     moved = 0;
     lastX = e.clientX;
-    stage.setPointerCapture(e.pointerId);
+    (e.target as Element).setPointerCapture(e.pointerId);
     root.classList.add('is-dragging');
   });
   stage.addEventListener('pointermove', (e) => {
@@ -186,7 +186,7 @@ export function mountReel(root: HTMLElement) {
   stage.addEventListener('pointercancel', endDrag);
   // a drag is not a click on the card under the pointer
   stage.addEventListener('click', (e) => {
-    if (moved > 6) {
+    if (moved > 6 && e.detail !== 0) {
       e.preventDefault();
       e.stopPropagation();
     }
