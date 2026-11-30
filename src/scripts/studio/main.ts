@@ -181,6 +181,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     whenReady(stage, world.ready);
     /** Meter readings left in which to settle the exposure by itself (after a change of scene). */
     let autoExpose = 3;
+    let placeRevision = 0;
     cam.place.dist = SUBJECT_DIST[subject];
     cam.snap();
 
@@ -377,25 +378,28 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     const selectSubject = bindSegments(root, 'subject', (v) => void setSubject(v as SubjectId));
     selectPlace(place);
     selectSubject(subject);
-    async function setSubject(id: SubjectId, move = true) {
+    function setSubject(id: SubjectId, move = true) {
       subject = id;
       selectSubject(id);
-      await world.setSubject(id);
       cam.afPoint = null;
       cam.look.x = cam.look.y = 0;
       if (move) {
         cam.place.dist = SUBJECT_DIST[id];
         ladders.dist.set(cam.place.dist);
       }
+      return world.setSubject(id);
     }
     async function setPlace(id: BackdropId, auto = true) {
+      const revision = ++placeRevision;
       place = id;
       selectPlace(id);
-      // a cosmos belongs in the flower field, a lone tree under the stars
-      if (id === 'flowers' && subject !== 'flower') await setSubject('flower');
-      else if (id === 'stars' && subject !== 'tree') await setSubject('tree');
-      await world.setBackdrop(id);
-      if (!auto) return;
+      // Start both loads in selection order. A slow subject must never issue a later backdrop change.
+      let companion: Promise<void> | undefined;
+      if (id === 'flowers' && subject !== 'flower') companion = setSubject('flower');
+      else if (id === 'stars' && subject !== 'tree') companion = setSubject('tree');
+      const ready = Promise.all([world.setBackdrop(id), companion]);
+      if (!auto) { await ready; return; }
+      autoExpose = 0;
       if (id === 'stars') {
         const mm = cam.lens.min <= 24 ? cam.lens.min : s.mm;
         cam.set({ mm, N: widest(cam.lens, mm), t: 20, iso: 3200, hold: 'tripod', focusMode: 'mf', mf: 1000 });
@@ -409,9 +413,10 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
         cam.set({ iso: id === 'lightroom' ? 400 : ev < 9 ? 1600 : 100 });
         const evIso = ev + Math.log2(s.iso / 100);
         cam.set({ t: nearest([...SHUTTER_FULL], (s.N * s.N) / 2 ** evIso) });
-        autoExpose = 3;
       }
       syncAll();
+      await ready;
+      if (revision === placeRevision && id !== 'stars') autoExpose = 3;
     }
 
     // ---------- お題 ----------
@@ -435,8 +440,10 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
       selectLight(null);
       lighting.state = { mode: 'off', power: 1 / 4, fec: 0, curtain: 'front', ...st.flash };
       cam.set({ focusMode: 'af', mf: 3, filter: 'none', plAngle: 0, peaking: false, ...st.settings });
-      if (st.subject !== subject) await setSubject(st.subject, false);
-      if (st.place !== place) await setPlace(st.place, false);
+      // A challenge sets its own exposure, even if the same backdrop is still loading.
+      placeRevision++;
+      const subjectReady = st.subject !== subject ? setSubject(st.subject, false) : undefined;
+      const placeReady = st.place !== place ? setPlace(st.place, false) : undefined;
       cam.place.dist = st.dist;
       cam.place.angle = st.angle ?? 'level';
       cam.place.yaw = st.yaw ?? 0;
@@ -455,16 +462,18 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
       autoExpose = 0;
       syncAll();
       setToggle('pinwheel', pinwheelOn);
+      await Promise.all([subjectReady, placeReady]);
     };
     const missionHtml = (m: Mission) => `<b>${t('お題：', 'Challenge: ')}${tr(m.title, lang)}</b><br>${tr(m.goal, lang)}`;
-    async function startMission(m: Mission) {
+    function startMission(m: Mission) {
       mission = m;
       paintMissions();
       missionBar.hidden = false;
       missionBar.innerHTML = missionHtml(m);
-      await applySetup(m.setup);
+      const ready = applySetup(m.setup);
       stage.scrollIntoView({ behavior: 'smooth', block: 'start' });
       showToast(missionHtml(m), false);
+      return ready;
     }
     root.querySelectorAll<HTMLButtonElement>('[data-start-mission]').forEach(b => {
       const m = MISSIONS.find(x => x.id === b.dataset.startMission)!;
