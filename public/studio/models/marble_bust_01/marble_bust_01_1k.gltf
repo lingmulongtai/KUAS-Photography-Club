@@ -126,24 +126,64 @@
   ],
   "bufferViews": [
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 116952,
-      "byteOffset": 0
+      "byteOffset": 0,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 0,
+          "byteLength": 89740,
+          "byteStride": 12,
+          "count": 9746,
+          "mode": "ATTRIBUTES"
+        }
+      }
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 116952,
-      "byteOffset": 116952
+      "byteOffset": 116952,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 89740,
+          "byteLength": 97599,
+          "byteStride": 12,
+          "count": 9746,
+          "mode": "ATTRIBUTES"
+        }
+      }
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 77968,
-      "byteOffset": 233904
+      "byteOffset": 233904,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 187340,
+          "byteLength": 58918,
+          "byteStride": 8,
+          "count": 9746,
+          "mode": "ATTRIBUTES"
+        }
+      }
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 104736,
-      "byteOffset": 311872
+      "byteOffset": 311872,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 246260,
+          "byteLength": 97165,
+          "byteStride": 2,
+          "count": 52368,
+          "mode": "INDICES"
+        }
+      }
     }
   ],
   "samplers": [
@@ -154,8 +194,22 @@
   ],
   "buffers": [
     {
-      "byteLength": 416608,
+      "byteLength": 343428,
       "uri": "marble_bust_01.bin"
+    },
+    {
+      "byteLength": 416608,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "fallback": true
+        }
+      }
     }
+  ],
+  "extensionsUsed": [
+    "EXT_meshopt_compression"
+  ],
+  "extensionsRequired": [
+    "EXT_meshopt_compression"
   ]
 }

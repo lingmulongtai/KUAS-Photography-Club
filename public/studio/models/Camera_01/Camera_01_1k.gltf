@@ -4,7 +4,8 @@
     "version": "2.0"
   },
   "extensionsUsed": [
-    "KHR_materials_transmission"
+    "KHR_materials_transmission",
+    "EXT_meshopt_compression"
   ],
   "scene": 0,
   "scenes": [
@@ -370,69 +371,109 @@
       "byteOffset": 147072
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 47544,
-      "byteOffset": 196096
+      "byteOffset": 0,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 196096,
+          "byteLength": 24582,
+          "byteStride": 2,
+          "count": 23772,
+          "mode": "INDICES"
+        }
+      }
     },
     {
       "buffer": 0,
       "byteLength": 35844,
-      "byteOffset": 243640
+      "byteOffset": 220680
     },
     {
       "buffer": 0,
       "byteLength": 35844,
-      "byteOffset": 279484
+      "byteOffset": 256524
     },
     {
       "buffer": 0,
       "byteLength": 23896,
-      "byteOffset": 315328
+      "byteOffset": 292368
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 28956,
-      "byteOffset": 339224
+      "byteOffset": 47544,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 316264,
+          "byteLength": 14803,
+          "byteStride": 2,
+          "count": 14478,
+          "mode": "INDICES"
+        }
+      }
     },
     {
       "buffer": 0,
       "byteLength": 90576,
-      "byteOffset": 368180
+      "byteOffset": 331068
     },
     {
       "buffer": 0,
       "byteLength": 90576,
-      "byteOffset": 458756
+      "byteOffset": 421644
     },
     {
       "buffer": 0,
       "byteLength": 60384,
-      "byteOffset": 549332
+      "byteOffset": 512220
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 49302,
-      "byteOffset": 609716
+      "byteOffset": 76500,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 572604,
+          "byteLength": 26178,
+          "byteStride": 2,
+          "count": 24651,
+          "mode": "INDICES"
+        }
+      }
     },
     {
       "buffer": 0,
       "byteLength": 12672,
-      "byteOffset": 659020
+      "byteOffset": 598784
     },
     {
       "buffer": 0,
       "byteLength": 12672,
-      "byteOffset": 671692
+      "byteOffset": 611456
     },
     {
       "buffer": 0,
       "byteLength": 8448,
-      "byteOffset": 684364
+      "byteOffset": 624128
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 8112,
-      "byteOffset": 692812
+      "byteOffset": 125804,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 632576,
+          "byteLength": 4172,
+          "byteStride": 2,
+          "count": 4056,
+          "mode": "INDICES"
+        }
+      }
     }
   ],
   "samplers": [
@@ -443,8 +484,19 @@
   ],
   "buffers": [
     {
-      "byteLength": 700924,
+      "byteLength": 636748,
       "uri": "Camera_01_studio.bin"
+    },
+    {
+      "byteLength": 133916,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "fallback": true
+        }
+      }
     }
+  ],
+  "extensionsRequired": [
+    "EXT_meshopt_compression"
   ]
 }

@@ -186,12 +186,26 @@ export const BACKDROPS: Record<BackdropId, Backdrop> = {
 export const STUDIO_PLACES: BackdropId[] = ['garden', 'flowers', 'autumn', 'snow', 'sunset', 'night', 'street', 'neon', 'lightroom', 'stars'];
 export const backdropThumb = (id: BackdropId) => (BACKDROPS[id].kind === 'stars' ? `${BASE}/backgrounds/stars_thumb.jpg` : `${BASE}/backgrounds/${BACKDROPS[id].file}_thumb.jpg`);
 
+async function studioMeshDecoder() {
+  if (typeof WebAssembly === 'object') {
+    try {
+      const { MeshoptDecoder } = await import('three/addons/libs/meshopt_decoder.module.js');
+      await MeshoptDecoder.ready;
+      return MeshoptDecoder;
+    } catch {
+      // WebAssembly compilation can be disabled even when WebGL is available.
+    }
+  }
+  const { MeshoptDecoder } = await import('meshoptimizer/reference');
+  return { ...MeshoptDecoder, useWorkers() {} };
+}
+
 const gltfCache = new Map<string, Promise<GLTF>>();
 export function loadGltf(name: string) {
   let p = gltfCache.get(name);
   if (!p) {
-    p = import('three/addons/loaders/GLTFLoader.js').then(({ GLTFLoader }) =>
-      new GLTFLoader().loadAsync(`${BASE}/models/${name}/${name}_1k.gltf`),
+    p = Promise.all([import('three/addons/loaders/GLTFLoader.js'), studioMeshDecoder()]).then(([{ GLTFLoader }, decoder]) =>
+      new GLTFLoader().setMeshoptDecoder(decoder).loadAsync(`${BASE}/models/${name}/${name}_1k.gltf`),
     );
     p.catch(() => gltfCache.delete(name));
     gltfCache.set(name, p);

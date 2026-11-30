@@ -4,7 +4,7 @@ Used by the 3D photo studio on `/learn/` (`src/scripts/studio/`). All files are 
 domain) from [Poly Haven](https://polyhaven.com/). The tone-mapped panoramas were resized to
 4096×2048 JPEG and 640×320 thumbnails. The tea set and classic camera include only the meshes
 visible in the studio composition. The chess pieces share identical vertex and index buffers.
-Their retained geometry, materials and texture pixels use the source data.
+The model buffers use lossless meshopt compression. Their decoded geometry, materials and texture pixels use the source data.
 
 Models (1k textures, glTF): `marble_bust_01`, `horse_statue_01`, `tea_set_01`, `food_apple_01`,
 `food_pomegranate_01`, `Camera_01`, `chess_set`.
