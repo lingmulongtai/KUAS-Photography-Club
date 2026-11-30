@@ -36,18 +36,18 @@ const year = new Date().getFullYear();
       <p class="label">CONTACT</p>
       <ul class="links small">
         <li><a href={club.instagram.url} rel="noopener" target="_blank">Instagram @{club.instagram.handle}</a></li>
-        <li><a href={local('/join/')}>{en ? 'Visit / Join' : '見学・入部'}</a></li>
         <li><a href={local('/faq/')}>{en ? 'FAQ' : 'よくある質問'}</a></li>
         <li><a href={local('/contact/')}>{en ? 'Contact / Photography requests' : '撮影依頼・協賛などのお問い合わせ'}</a></li>
       </ul>
     </div>
 
-    <div class="pages">
+    <nav class="pages" id="site-pages" aria-label={en ? 'Site navigation' : 'サイト内ナビゲーション'} tabindex="-1">
       <p class="label">PAGES</p>
       <ul class="links small">
         {nav.map((item) => <li><a href={local(item.href)}>{en ? item.en : item.ja}</a></li>)}
+        <li><a href={local('/join/')}>{en ? 'Visit / Join' : '見学・入部'}</a></li>
       </ul>
-    </div>
+    </nav>
   </div>
 
   <div class="wrap base">

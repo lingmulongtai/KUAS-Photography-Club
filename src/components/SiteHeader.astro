@@ -31,7 +31,11 @@ const isCurrent = (href: string) => path === href || path.startsWith(href);
 
     <ThemePicker lang={lang} />
 
-    <button class="menu-btn" type="button" aria-expanded="false" aria-controls="site-nav" aria-label={en ? 'Main menu' : 'メインメニュー'}>
+    <a class="menu-btn" href="#site-pages" aria-label={en ? 'Site navigation' : 'サイト内ナビゲーション'}>
+      <span class="menu-icon" aria-hidden="true"><i></i><i></i></span>
+      <span class="menu-label">MENU</span>
+    </a>
+    <button class="menu-btn" hidden type="button" aria-expanded="false" aria-controls="site-nav" aria-label={en ? 'Main menu' : 'メインメニュー'}>
       <span class="menu-icon" aria-hidden="true"><i></i><i></i></span>
       <span class="menu-label">MENU</span>
     </button>
@@ -59,7 +63,8 @@ const isCurrent = (href: string) => path === href || path.startsWith(href);
 
 <script>
   const header = document.querySelector<HTMLElement>('.site-header');
-  const btn = header?.querySelector<HTMLButtonElement>('.menu-btn');
+  const btn = header?.querySelector<HTMLButtonElement>('button.menu-btn');
+  const menuLink = header?.querySelector<HTMLAnchorElement>('a.menu-btn');
   const navEl = header?.querySelector<HTMLElement>('.nav');
   const indicator = header?.querySelector<HTMLElement>('.indicator');
   const links = Array.from(header?.querySelectorAll<HTMLAnchorElement>('.nav a:not(.cta)') ?? []);
@@ -70,7 +75,11 @@ const isCurrent = (href: string) => path === href || path.startsWith(href);
     btn.setAttribute('aria-expanded', String(open));
     document.documentElement.classList.toggle('menu-open', open);
   };
-  btn?.addEventListener('click', () => setOpen(!header?.classList.contains('open')));
+  if (btn && menuLink) {
+    btn.addEventListener('click', () => setOpen(!header?.classList.contains('open')));
+    btn.hidden = false;
+    menuLink.hidden = true;
+  }
   header?.addEventListener('focusout', (event) => {
     if (header.classList.contains('open') && event.relatedTarget instanceof Node && !header.contains(event.relatedTarget)) {
       setOpen(false);
@@ -269,6 +278,7 @@ const isCurrent = (href: string) => path === href || path.startsWith(href);
   .menu-btn {
     display: none;
     appearance: none;
+    text-decoration: none;
     background: none;
     border: 1.5px solid currentColor;
     border-radius: 999px;
@@ -329,7 +339,7 @@ const isCurrent = (href: string) => path === href || path.startsWith(href);
 
   @media (max-width: 1120px) {
     .bar { gap: 12px; }
-    .menu-btn {
+    .menu-btn:not([hidden]) {
       display: inline-flex;
     }
 
