@@ -210,10 +210,21 @@ export function mountReel(root: HTMLElement) {
   root.querySelector('[data-prev]')?.addEventListener('click', () => turn(1));
   root.querySelector('[data-next]')?.addEventListener('click', () => turn(-1));
   stage.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowLeft') turn(1);
-    else if (e.key === 'ArrowRight') turn(-1);
-    else return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
+    const direction = e.key === 'ArrowRight' ? 1 : -1;
+    const focused = slots.indexOf(document.activeElement as HTMLAnchorElement);
+    if (focused < 0 || phase !== 'open') {
+      turn(-direction);
+      return;
+    }
+    const next = (focused + direction + layout.count) % layout.count;
+    if (!frontSlots[next]) {
+      // Repeated keys can outrun the spring. Expose the neighbour before moving focus.
+      spin -= cardPose(focused, layout, { formation, expansion, spin }).angle;
+      render();
+    }
+    slots[next].focus({ preventScroll: true });
   });
   stage.addEventListener('pointerenter', () => (hover = true));
   stage.addEventListener('pointerleave', () => { hover = false; run(); });
@@ -223,6 +234,7 @@ export function mountReel(root: HTMLElement) {
     el.addEventListener('focus', () => {
       const p = cardPose(i, layout, { formation, expansion, spin });
       target = spin - p.angle;
+      if (motion.matches) { spin = target; render(); }
       run();
       idleUntil = performance.now() + 4000;
     }),
@@ -271,35 +283,7 @@ export function mountReel(root: HTMLElement) {
     if (front) el.removeAttribute('aria-hidden');
     else el.setAttribute('aria-hidden', 'true');
   };
-  let prev = performance.now();
-  function frame(now: number) {
-    if (!visible) {
-      running = false;
-      return;
-    }
-    const dt = Math.min(0.1, (now - prev) / 1000);
-    prev = now;
-    if (phase === 'deal' && start) {
-      formation = Math.min(1, (now - start) / DEAL_MS);
-      if (formation >= 1 && (ready || now - start > WAIT_MS)) {
-        phase = 'reveal';
-        revealAt = now;
-      }
-    }
-    if (phase === 'reveal') {
-      const x = Math.min(1, (now - revealAt) / REVEAL_MS);
-      expansion = easeOutQuart(x);
-      if (x > 0.55) root.classList.add('is-open');
-      if (x >= 1) finishEntrance();
-    }
-    const autoSpin = !motion.matches && !dragging && !hover && !root.contains(document.activeElement);
-    if (phase !== 'deal') {
-      if (autoSpin && now >= idleUntil) target -= AUTO_SPIN * dt;
-      // Card transforms are rounded to four decimal places in radians.
-      if (motion.matches || Math.abs(target - spin) < 0.00005) spin = target;
-      else spin += (target - spin) * (1 - Math.exp(-dt * 6));
-    }
-
+  function render() {
     const r = ringPose(layout, expansion);
     const set = (key: keyof typeof last, el: HTMLElement, prop: string, value: string) => {
       if (last[key] !== value) {
@@ -337,6 +321,37 @@ export function mountReel(root: HTMLElement) {
         el.style.visibility = pose.visible ? '' : 'hidden';
       }
     }
+  }
+  let prev = performance.now();
+  function frame(now: number) {
+    if (!visible) {
+      running = false;
+      return;
+    }
+    const dt = Math.min(0.1, (now - prev) / 1000);
+    prev = now;
+    if (phase === 'deal' && start) {
+      formation = Math.min(1, (now - start) / DEAL_MS);
+      if (formation >= 1 && (ready || now - start > WAIT_MS)) {
+        phase = 'reveal';
+        revealAt = now;
+      }
+    }
+    if (phase === 'reveal') {
+      const x = Math.min(1, (now - revealAt) / REVEAL_MS);
+      expansion = easeOutQuart(x);
+      if (x > 0.55) root.classList.add('is-open');
+      if (x >= 1) finishEntrance();
+    }
+    const autoSpin = !motion.matches && !dragging && !hover && !root.contains(document.activeElement);
+    if (phase !== 'deal') {
+      if (autoSpin && now >= idleUntil) target -= AUTO_SPIN * dt;
+      // Card transforms are rounded to four decimal places in radians.
+      if (motion.matches || Math.abs(target - spin) < 0.00005) spin = target;
+      else spin += (target - spin) * (1 - Math.exp(-dt * 6));
+    }
+
+    render();
     if (!motion.matches && (phase !== 'open' || spin !== target || (autoSpin && now >= idleUntil))) {
       requestAnimationFrame(frame);
     } else {
