@@ -23,6 +23,8 @@ test('language pairs round trip and guidelines retain their existing English URL
     assert.equal(languagePath(en, 'ja'), ja);
     assert.equal(languagePath(en, 'en'), en);
   }
+  assert.equal(languagePath('/map-sources/', 'en'), '/en/map-sources/');
+  assert.equal(supportsLanguagePreference('/map-sources/'), true);
   assert.equal(languagePath('/guidelines/', 'en'), '/guidelines/en/');
   assert.equal(languagePath('/guidelines/en/', 'ja'), '/guidelines/');
   assert.equal(supportsLanguagePreference('/admin/'), false);
