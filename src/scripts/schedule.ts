@@ -70,9 +70,20 @@ for(const root of document.querySelectorAll<HTMLElement>('[data-calendar-root]')
     return list;
   }
   function render(data:LiveSchedule) {
-    const today=dayString(new Date()),key=today+JSON.stringify(data.events);
-    if(key===last)return;last=key;
-    const events=compact?data.events.filter(e=>e.date>=today).slice(0,Number(root.dataset.count)||4):data.events;
+    const today = dayString(new Date());
+    let events = data.events;
+    if (compact) {
+      const limit = Math.trunc(Number(root.dataset.count) || 4);
+      events = [];
+      for (let i = 0; i < data.events.length && events.length !== limit; i++) {
+        const event = data.events[i];
+        if (event.date >= today) events.push(event);
+      }
+      if (limit < 0) events = events.slice(0, limit);
+    }
+    const key = (compact ? '' : today) + JSON.stringify(events);
+    if (key === last) return;
+    last = key;
     const fragment=document.createDocumentFragment();
     if(compact)fragment.append(shortList(events));
     else {
