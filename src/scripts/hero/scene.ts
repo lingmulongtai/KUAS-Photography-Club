@@ -935,8 +935,21 @@ export function createHero(
       return prepare(railways.group);
     }).catch(error=>{console.warn('Railway scenery unavailable',error);});
     const trafficView=new THREE.Frustum(),trafficProjection=new THREE.Matrix4(),streetView=createTrafficView();
+    let carStepAcc=0;
     driveCars=(dt)=>{
-      if(!kyotoDetailVisible && !regionalDrive)return;
+      const kyotoNearby=kyotoDetailVisible && camera.position.lengthSq()<18000*18000;
+      cars.group.visible=kyotoNearby;
+      if(!kyotoNearby && !regionalDrive)return;
+      // Cap CPU traffic simulation at ~60 Hz so 120 Hz+ ProMotion displays keep frame headroom
+      // while preserving every-frame updates at 60 Hz and immediate updates on time scrubs (dt === 0).
+      if(dt>0){
+        carStepAcc+=dt;
+        if(carStepAcc<1/62)return;
+        dt=Math.min(0.1,carStepAcc);
+        carStepAcc=0;
+      }else{
+        carStepAcc=0;
+      }
       camera.updateMatrixWorld();
       trafficProjection.copy(camera.projectionMatrix);
       // Include the glow of headlights centred just outside the viewport.
@@ -944,7 +957,7 @@ export function createHero(
       trafficProjection.elements[5]/=1+24/Math.max(1,height);
       streetView.update(camera,trafficProjection);
       trafficView.setFromProjectionMatrix(trafficProjection.multiply(camera.matrixWorldInverse));
-      if(kyotoDetailVisible){cars.update(dt,trafficView,streetView.contains);railDrive?.(dt);}
+      if(kyotoNearby){cars.update(dt,trafficView,streetView.contains);railDrive?.(dt);}
       regionalDrive?.(dt,trafficView,streetView.contains);
     };
     const overviews:((region:CityRegion|null)=>void)[]=[];
