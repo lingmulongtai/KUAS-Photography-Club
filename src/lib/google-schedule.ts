@@ -57,10 +57,13 @@ export async function parseGoogleSchedule(text:string,now=new Date()):Promise<Li
       // End is exclusive for all-day events. Show ongoing multi-day events on each day.
       const last=instance.isFullDay?floatingDate(new Date(+instance.end-1)):jstDate(new Date(Math.max(+instance.start,+instance.end-1)));
       const allDayRange = instance.isFullDay && first < last ? { start: first, endExclusive: floatingDate(instance.end) } : undefined;
-      const endDate=jstDate(instance.end);
-      const time=first===endDate
-        ? jstTime(instance.start)+(+instance.end>+instance.start?'–'+jstTime(instance.end):'')
-        : first+' '+jstTime(instance.start)+' – '+endDate+' '+jstTime(instance.end);
+      let time: string | undefined;
+      if (!instance.isFullDay) {
+        const endDate = jstDate(instance.end);
+        time = first === endDate
+          ? jstTime(instance.start) + (+instance.end > +instance.start ? '–' + jstTime(instance.end) : '')
+          : first + ' ' + jstTime(instance.start) + ' – ' + endDate + ' ' + jstTime(instance.end);
+      }
       const kind = isMeetingCancellation({kind:'other',title}) || /中止|cancel/i.test(title) ? 'other'
         : /ミーティング|定例会|meeting/i.test(title) ? 'meeting'
         : /撮影会|photo outing|photowalk/i.test(title) ? 'trip'
@@ -69,7 +72,7 @@ export async function parseGoogleSchedule(text:string,now=new Date()):Promise<Li
       const visibleFirst = first < windowStart ? windowStart : first;
       let date = visibleFirst;
       for (let day = Date.parse(visibleFirst + 'T00:00:00Z'); date <= last && date < windowEnd; ) {
-        events.push({date,title,kind,...(allDayRange?{allDayRange}:{}),...(!instance.isFullDay?{time}:{}),...(place?{place}:{})});
+        events.push({date,title,kind,...(allDayRange?{allDayRange}:{}),...(time?{time}:{}),...(place?{place}:{})});
         day += 86400000;
         date = new Date(day).toISOString().slice(0,10);
         if(events.length>2000)throw new Error('Calendar event limit exceeded');
