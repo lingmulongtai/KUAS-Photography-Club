@@ -2,7 +2,7 @@
 /** One month: a Monday-first calendar with the events marked, and the list of events below it. */
 import {scheduleText} from '../lib/schedule-display';
 import SampleBadge from './SampleBadge.astro';
-import { calendarCells, formatDay, kindLabel, kindLabelEn, renderNotes, weekday, type ScheduleMonth } from '../lib/schedule';
+import { calendarCells, formatDay, kindLabel, kindLabelEn, renderNotes, type ScheduleMonth } from '../lib/schedule';
 
 interface Props {
   month: ScheduleMonth;
@@ -11,6 +11,7 @@ interface Props {
 const { month, lang = 'ja' } = Astro.props;
 const en = lang === 'en';
 const cells = calendarCells(month.year, month.month);
+const weeks = Array.from({ length: cells.length / 7 }, (_, week) => cells.slice(week * 7, week * 7 + 7));
 const byDate = new Map<string, typeof month.events>();
 for (const e of month.events) byDate.set(e.date, [...(byDate.get(e.date) ?? []), e]);
 const { Content } = await renderNotes(month);
@@ -24,21 +25,29 @@ const heads = en ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] : ['月', '
   </header>
 
   <div class="layout">
-    <div class="cal" role="grid" aria-label={`${month.year}年${month.month}月のカレンダー`}>
-      {heads.map((h, i) => <div class:list={['wd', { sat: i === 5, sun: i === 6 }]} role="columnheader">{h}</div>)}
-      {cells.map((date) =>
-        date ? (
-          <div class:list={['day', { sat: weekday(date) === 6, sun: weekday(date) === 0 }]} data-date={date} role="gridcell">
-            <span class="n">{Number(date.slice(8))}</span>
-            <span class="dots">
-              {(byDate.get(date) ?? []).map((e) => <i class={`k-${e.kind}`} title={e.title}></i>)}
-            </span>
-          </div>
-        ) : (
-          <div class="day empty" role="gridcell"></div>
-        ),
-      )}
-    </div>
+    <table class="cal" aria-labelledby={`t-${month.id}`}>
+      <thead>
+        <tr>{heads.map((h, i) => <th scope="col" class:list={['wd', { sat: i === 5, sun: i === 6 }]}>{h}</th>)}</tr>
+      </thead>
+      <tbody>
+        {weeks.map(week => (
+          <tr>
+            {week.map((date, i) => (
+              <td>
+                {date && (
+                  <div class:list={['day', { sat: i === 5, sun: i === 6 }]} data-date={date}>
+                    <span class="n">{Number(date.slice(8))}</span>
+                    <span class="dots">
+                      {(byDate.get(date) ?? []).map(e => <i class={`k-${e.kind}`} title={scheduleText(e.title,e.titleEn,lang)}></i>)}
+                    </span>
+                  </div>
+                )}
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
 
     <ol class="list">
       {month.events.map((e) => (
@@ -103,11 +112,12 @@ const heads = en ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] : ['月', '
   }
 
   .cal {
-    display: grid;
-    grid-template-columns: repeat(7, 1fr);
-    gap: 4px;
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: separate;
+    border-spacing: 4px;
     background: var(--raise);
-    padding: 12px;
+    padding: 8px;
     border-radius: var(--radius);
     box-shadow: var(--shadow);
   }
@@ -131,8 +141,9 @@ const heads = en ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] : ['月', '
     background: var(--raise-2);
   }
 
-  .day.empty {
-    background: transparent;
+  .cal td {
+    padding: 0;
+    vertical-align: top;
   }
 
   .n {
