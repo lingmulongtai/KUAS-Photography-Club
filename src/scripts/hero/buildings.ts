@@ -967,6 +967,7 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
     const beacons = aviationBeaconPoints(new Float32Array(beaconPos), new Float32Array(beaconMeta), beaconMat);
     if (beacons) group.add(beacons);
   }
+  let lastPanoramaScale = 0;
   complete=true;
   return {
     group, overview, fallback,
@@ -985,13 +986,16 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
     updateLod(eye: { x: number; y: number; z: number }, panoramaFocalPixels = 0,
       scheduleDetail?:(distance:number,build:()=>void)=>void) {
       let changed = false;
-      for (const block of blocks) {
-        // Keep full geometry where a 1.5 m detail still spans a screen pixel.
-        const use = panoramaFocalPixels > 0 && block.distance > 1.5 * panoramaFocalPixels;
-        if (use === block.proxy.visible) continue;
-        block.proxy.visible = use;
-        // Layer 1 still draws the measured buildings into the sun shadow map.
-        for (const mesh of block.originals) if (use) mesh.layers.disable(0); else mesh.layers.enable(0);
+      if (panoramaFocalPixels !== lastPanoramaScale) {
+        lastPanoramaScale = panoramaFocalPixels;
+        for (const block of blocks) {
+          // Keep full geometry where a 1.5 m detail still spans a screen pixel.
+          const use = panoramaFocalPixels > 0 && block.distance > 1.5 * panoramaFocalPixels;
+          if (use === block.proxy.visible) continue;
+          block.proxy.visible = use;
+          // Layer 1 still draws the measured buildings into the sun shadow map.
+          for (const mesh of block.originals) if (use) mesh.layers.disable(0); else mesh.layers.enable(0);
+        }
       }
       for (const l of roofLods) {
         const dx = l.x - eye.x, dz = l.z - eye.z;
