@@ -223,6 +223,8 @@ export function createPost(
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
   const finish = new ShaderPass(FinishShader);
+  // The full-screen finish replaces both the color and depth of the previous canvas frame.
+  finish.material.depthFunc = THREE.AlwaysDepth;
   composer.addPass(finish);
 
   const renderScene = () => {
@@ -236,7 +238,10 @@ export function createPost(
   };
   const compose = (time: number) => {
     finish.uniforms.uTime.value = time;
-    composer.render();
+    const autoClear = renderer.autoClear;
+    renderer.autoClear = false;
+    try { composer.render(); }
+    finally { renderer.autoClear = autoClear; }
   };
 
   return {
