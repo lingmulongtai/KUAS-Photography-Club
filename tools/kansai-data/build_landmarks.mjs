@@ -37,28 +37,45 @@ function glb(parts){
     if(geo.index)for(const i of geo.index.array)faces.push(start+i);
     else for(let i=0;i<pos.count;i++)faces.push(start+i);
   }
-  const arrays=[new Float32Array(p),new Float32Array(normal),new Uint8Array(color),new Uint32Array(indices)];
-  if(tiled)arrays.push(new Float32Array(uv),new Uint32Array(roofIndices));
+  const views=[], accessors=[], chunks=[];
   let offset=0;
-  const views=arrays.map(a=>{const v={buffer:0,byteOffset:offset,byteLength:a.byteLength};offset+=a.byteLength;return v;});
-  const doc={asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{attributes:{POSITION:0,NORMAL:1,COLOR_0:2},indices:3,material:0}]}],
-    materials:[{doubleSided:true,pbrMetallicRoughness:{metallicFactor:0,roughnessFactor:.88}}],buffers:[{byteLength:offset}],bufferViews:views,
-    accessors:[{bufferView:0,componentType:5126,count:p.length/3,type:'VEC3',min,max},
-      {bufferView:1,componentType:5126,count:p.length/3,type:'VEC3'},{bufferView:2,componentType:5121,normalized:true,count:p.length/3,type:'VEC4'},
-      {bufferView:3,componentType:5125,count:indices.length,type:'SCALAR'}]};
+  function accessor(array, componentType, type, components, extra={}) {
+    const bufferView=views.length;
+    views.push({buffer:0,byteOffset:offset,byteLength:array.byteLength});
+    const padding=(4-array.byteLength%4)%4;
+    chunks.push(Buffer.from(array.buffer),Buffer.alloc(padding));
+    offset+=array.byteLength+padding;
+    return accessors.push({bufferView,componentType,count:array.length/components,type,...extra})-1;
+  }
+  const attributes={
+    POSITION:accessor(new Float32Array(p),5126,'VEC3',3,{min,max}),
+    NORMAL:accessor(new Float32Array(normal),5126,'VEC3',3),
+    COLOR_0:accessor(new Uint8Array(color),5121,'VEC4',4,{normalized:true}),
+  };
+  function primitive(attributes, faces, material) {
+    if(faces.length===p.length/3 && faces.every((index,i)=>index===i))return {attributes,material};
+    // glTF reserves the largest value of each index type for primitive restart.
+    const short=faces.every(index=>index<65535);
+    const indices=accessor(short?new Uint16Array(faces):new Uint32Array(faces),short?5123:5125,'SCALAR',1);
+    return {attributes,material,indices};
+  }
+  const primitives=[primitive(attributes,indices,0)];
+  const doc={asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives}],
+    materials:[{doubleSided:true,pbrMetallicRoughness:{metallicFactor:0,roughnessFactor:.88}}],
+    bufferViews:views,accessors};
   if(tiled){
-    doc.accessors.push({bufferView:4,componentType:5126,count:uv.length/2,type:'VEC2'},
-      {bufferView:5,componentType:5125,count:roofIndices.length,type:'SCALAR'});
+    const texcoord=accessor(new Float32Array(uv),5126,'VEC2',2);
+    primitives.push(primitive({...attributes,TEXCOORD_0:texcoord},roofIndices,1));
     doc.images=[{uri:roofNormalUri}];
     doc.samplers=[{magFilter:9729,minFilter:9987,wrapS:10497,wrapT:10497}];
     doc.textures=[{source:0,sampler:0}];
     doc.materials.push({...doc.materials[0],name:'Fired tile courses',normalTexture:{index:0}});
-    doc.meshes[0].primitives.push({attributes:{POSITION:0,NORMAL:1,COLOR_0:2,TEXCOORD_0:4},indices:5,material:1});
   }
+  doc.buffers=[{byteLength:offset}];
   const text=Buffer.from(JSON.stringify(doc)),n=(text.length+3)&~3,header=Buffer.alloc(20),chunk=Buffer.alloc(8);
   header.write('glTF');header.writeUInt32LE(2,4);header.writeUInt32LE(28+n+offset,8);header.writeUInt32LE(n,12);header.write('JSON',16);
   chunk.writeUInt32LE(offset);chunk.writeUInt32LE(0x004e4942,4);
-  return {data:Buffer.concat([header,text,Buffer.alloc(n-text.length,32),chunk,...arrays.map(a=>Buffer.from(a.buffer))]),min,max};
+  return {data:Buffer.concat([header,text,Buffer.alloc(n-text.length,32),chunk,...chunks]),min,max};
 }
 try{
   const {LANDMARKS}=await load('landmarks'),{imperialPalace}=await load('imperial-palace'),{nijoCastle}=await load('nijo-castle');
