@@ -17,7 +17,8 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   depth.compareFunction = THREE.LessEqualCompare;
   depth.minFilter = THREE.LinearFilter;
   depth.magFilter = THREE.LinearFilter;
-  const target = new THREE.WebGLRenderTarget(size, size, { depthTexture: depth, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+  // Three requires a color attachment. Only the comparison depth texture is sampled.
+  const target = new THREE.WebGLRenderTarget(size, size, { format: THREE.RedFormat, depthTexture: depth, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 4000);
   camera.layers.set(SHADOW_LAYER);
   const fallback = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
@@ -35,8 +36,6 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   const center = new THREE.Vector3();
   const corner = new THREE.Vector3();
   const last = new THREE.Vector3(0, -1, 0);
-  const white = new THREE.Color(1, 1, 1);
-  const prevClear = new THREE.Color();
   let dirty = true;
   let lastRender = 0;
   const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
@@ -117,19 +116,21 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
         m.material = (o.userData.depthMaterial as THREE.Material | undefined) ?? fallback;
       });
       const prevTarget = renderer.getRenderTarget();
-      const prevAlpha = renderer.getClearAlpha();
-      renderer.getClearColor(prevClear);
       const prevAutoClear = renderer.autoClear;
-      renderer.setRenderTarget(target);
-      renderer.setClearColor(white, 1);
-      renderer.autoClear = true;
-      renderer.clear();
-      renderer.render(scene, camera);
-      for (const [m, mat] of swapped) m.material = mat;
-      swapped.length = 0;
-      renderer.setRenderTarget(prevTarget);
-      renderer.setClearColor(prevClear, prevAlpha);
-      renderer.autoClear = prevAutoClear;
+      try {
+        renderer.setRenderTarget(target);
+        // The draw buffer selection belongs to this framebuffer. Casters still run their discard tests.
+        const gl = renderer.getContext();
+        gl.drawBuffers([gl.NONE]);
+        renderer.autoClear = false;
+        renderer.clear(false, true, false);
+        renderer.render(scene, camera);
+      } finally {
+        for (const [mesh, material] of swapped) mesh.material = material;
+        swapped.length = 0;
+        renderer.setRenderTarget(prevTarget);
+        renderer.autoClear = prevAutoClear;
+      }
     },
   };
 }
