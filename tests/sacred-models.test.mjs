@@ -45,6 +45,9 @@ test('procedural sacred models build valid geometry with slope skirts for all se
     }
     assert.ok(minY < 41, `${name} should carry a below-ground slope skirt (minY=${minY})`);
     assert.ok(maxY > 42 + h * 0.85, `${name} should reach target height (maxY=${maxY})`);
+    const sphere = geo.boundingSphere.clone();
+    geo.computeBoundingSphere();
+    assert.deepEqual(sphere, geo.boundingSphere);
     geo.dispose();
   }
 });

@@ -497,7 +497,18 @@ class SacredBuilder {
     geometry.setAttribute('aColorIndex', new THREE.BufferAttribute(this.col[range](0, this.count), 1));
     geometry.setAttribute('aGlow', new THREE.BufferAttribute(this.glw[range](0, this.count), 1));
     geometry.computeBoundingBox();
-    geometry.computeBoundingSphere();
+    // Three also measures the box for its sphere. Reuse the centre already computed above.
+    const sphere = new THREE.Sphere();
+    geometry.boundingBox!.getCenter(sphere.center);
+    const { x, y, z } = sphere.center;
+    let radiusSq = 0;
+    const positions = this.pos;
+    for (let i = 0; i < this.count * 3; i += 3) {
+      const dx = x - positions[i], dy = y - positions[i + 1], dz = z - positions[i + 2];
+      radiusSq = Math.max(radiusSq, dx * dx + dy * dy + dz * dz);
+    }
+    sphere.radius = Math.sqrt(radiusSq);
+    geometry.boundingSphere = sphere;
     return geometry;
   }
 }
