@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {finishSteps} from '../hero/task-yield.ts';
 import {ENV_GLSL,SHADOW_GLSL,type Env} from '../hero/env.ts';
 import {HOME_BOUNDARY,type boundaryUniforms} from '../hero/regional-boundary.ts';
 
@@ -473,8 +474,9 @@ class SacredBuilder {
     this.box(Math.max(0.28, w * 0.11), Math.max(0.45, h * 0.16), r * 1.1, 0, h * 0.79, 0, stone ? STONE : SHUTTER, 0.28);
   }
 
-  build(records: readonly SacredBuilding[], ground: (x: number, z: number) => number, ownBuffers = false): THREE.BufferGeometry | null {
+  *buildSteps(records: readonly SacredBuilding[], ground: (x: number, z: number) => number, ownBuffers = false): Generator<void, THREE.BufferGeometry | null> {
     this.count = 0;
+    let completed = 0;
     for (const b of records) {
       const y = ground(b.x, b.z);
       this.setFrame(b.x, y, b.z, b.angle);
@@ -487,6 +489,7 @@ class SacredBuilder {
         case SACRED.torii: this.torii(b, false); break;
         case SACRED.toriiStone: this.torii(b, true); break;
       }
+      if (++completed % 8 === 0) yield;
     }
     if (!this.count) return null;
     // City blocks keep only their used vertices while the next block reuses the scratch arrays.
@@ -514,11 +517,11 @@ class SacredBuilder {
 }
 
 export function buildSacredGeometry(records: readonly SacredBuilding[], ground: (x: number, z: number) => number) {
-  return new SacredBuilder().build(records, ground);
+  return finishSteps(new SacredBuilder().buildSteps(records, ground));
 }
 
 /** Keep whole buildings together so a view or a shadow pass can cull distant city blocks. */
-export function buildSacredBlocks(records: readonly SacredBuilding[], ground: (x: number, z: number) => number, material: THREE.Material) {
+export function* buildSacredBlockSteps(records: readonly SacredBuilding[], ground: (x: number, z: number) => number, material: THREE.Material) {
   const blocks = new Map<string, SacredBuilding[]>();
   for (const building of records) {
     const key = `${Math.floor(building.x / 1000)},${Math.floor(building.z / 1000)}`;
@@ -529,8 +532,9 @@ export function buildSacredBlocks(records: readonly SacredBuilding[], ground: (x
   const group = new THREE.Group();
   const builder = new SacredBuilder();
   for (const block of blocks.values()) {
-    const geometry = builder.build(block, ground, true);
+    const geometry = yield* builder.buildSteps(block, ground, true);
     if (geometry) group.add(new THREE.Mesh(geometry, material));
+    yield;
   }
   return group;
 }

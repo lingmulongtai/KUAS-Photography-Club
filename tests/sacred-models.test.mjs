@@ -3,8 +3,9 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {gunzipSync} from 'node:zlib';
 import { MeshBasicMaterial } from 'three';
+import {finishSteps} from '../src/scripts/hero/task-yield.ts';
 import {tileXY} from '../src/scripts/kansai/coordinates.ts';
-import {SACRED,buildSacredBlocks,buildSacredGeometry} from '../src/scripts/kansai/sacred-models.ts';
+import {SACRED,buildSacredBlockSteps,buildSacredGeometry} from '../src/scripts/kansai/sacred-models.ts';
 import {decodeSacredTile,insideSacredFootprint,sacredMatcher} from '../src/scripts/kansai/sacred-sites.ts';
 
 const sacredRoot = new URL('../public/kansai/sacred/', import.meta.url);
@@ -57,7 +58,7 @@ test('city block culling preserves whole buildings at negative coordinates and a
   const site = { w: 18, d: 14, h: 11, angle: 0.35, kind: SACRED.shrine };
   const sites = [-1, 1, 999, 1001].map(x => ({ ...site, x, z: -2 }));
   const material = new MeshBasicMaterial();
-  const group = buildSacredBlocks(sites, ground, material);
+  const group = finishSteps(buildSacredBlockSteps(sites, ground, material));
   assert.equal(group.children.length, 3);
   for (const [i, block] of [[sites[0]], sites.slice(1, 3), [sites[3]]].entries()) {
     const expected = buildSacredGeometry(block, ground);
@@ -72,6 +73,21 @@ test('city block culling preserves whole buildings at negative coordinates and a
     expected.dispose();
     mesh.geometry.dispose();
   }
+  material.dispose();
+});
+
+test('dense temple blocks can release the main thread before the whole block is built', () => {
+  const site = { x: 8, z: 2, w: 14, d: 14, h: 10, angle: 0, kind: SACRED.temple };
+  const records = Array.from({ length: 48 }, (_, i) => ({ ...site, x: site.x + i }));
+  const material = new MeshBasicMaterial();
+  let sampled = 0;
+  const steps = buildSacredBlockSteps(records, () => { sampled++; return 0; }, material);
+  assert.equal(steps.next().done, false);
+  assert.ok(sampled > 0 && sampled < records.length);
+  const group = finishSteps(steps);
+  assert.equal(group.children.length, 1);
+  assert.equal(sampled, records.length);
+  group.children[0].geometry.dispose();
   material.dispose();
 });
 
