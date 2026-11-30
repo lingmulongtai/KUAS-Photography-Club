@@ -97,7 +97,7 @@ const pinTrips = completeSpotPreviews((await getTrips())
     <div class="copy">
       <!-- the next meeting from the club calendar; the usual weekly time until it answers -->
       <a class="next-chip" href={local('/schedule/')} data-next-meeting="chip" data-lang={lang} data-room={club.meetings.room}>
-        <span class="next-dot" aria-hidden="true"></span><span data-next-text>{en ? `Meetings: ${club.meetings.dayEn} ${club.meetings.times[0].replace('〜', '')} · ${club.meetings.room}` : `ミーティング ${club.meetings.day} ${club.meetings.times[0]} · ${club.meetings.room}`}</span>
+        <span class="next-dot" aria-hidden="true"></span><span data-usual-meeting>{en ? `Meetings: ${club.meetings.dayEn} ${club.meetings.times[0].replace('〜', '')} · ${club.meetings.room}` : `ミーティング ${club.meetings.day} ${club.meetings.times[0]} · ${club.meetings.room}`}</span><span data-next-text hidden></span>
       </a>
       <p class="edge eyebrow">KYOTO ▸ <span data-status>{en ? 'Current sky' : 'いまの空'}</span></p>
       <h1 id="hero-title">{en ? <>Photography,<br />under Kyoto’s sky.</> : <>京都先端科学大学<br />写真部</>}</h1>

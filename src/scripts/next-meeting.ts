@@ -20,33 +20,43 @@ function text(next: NextMeeting, lang: 'ja' | 'en', kind: string, room: string) 
 }
 
 const nodes = [...document.querySelectorAll<HTMLElement>('[data-next-meeting]')];
+function show(node: HTMLElement, next: NextMeeting) {
+  const lang = node.dataset.lang === 'en' ? 'en' : 'ja';
+  const label = text(next, lang, node.dataset.nextMeeting ?? 'chip', node.dataset.room ?? '');
+  const target = node.querySelector<HTMLElement>('[data-next-text]')!;
+  const usual = node.querySelector<HTMLElement>('[data-usual-meeting]');
+  target.textContent = label ?? '';
+  target.hidden = !label;
+  if (usual) usual.hidden = !!label;
+  node.dataset.state = label ? next.state : 'usual';
+  if (node.hasAttribute('data-hide-usual')) node.hidden = !label;
+}
+
+let generation = 0;
 async function refresh() {
+  if (document.hidden) return;
+  const request = ++generation;
   for (const lang of ['ja', 'en'] as const) {
-    const mine = nodes.filter((node) => (node.dataset.lang === 'en' ? 'en' : 'ja') === lang);
+    const mine = nodes.filter(node => node.dataset.lang === lang);
     if (!mine.length) continue;
     try {
       const data = await loadSchedule(lang);
-      for (const node of mine) {
-        if ((node.dataset.lang === 'en' ? 'en' : 'ja') !== lang) continue;
-        const room = node.dataset.room ?? '';
-        const next = nextMeeting(data.events, kyotoDay(new Date()), room);
-        const label = text(next, lang, node.dataset.nextMeeting ?? 'chip', room);
-        const target = node.querySelector<HTMLElement>('[data-next-text]') ?? node;
-        if (label) target.textContent = label;
-        node.dataset.state = label ? next.state : 'usual';
-        if (node.hasAttribute('data-hide-usual')) node.hidden = !label;
-      }
-    } catch { /* keep the usual weekly time */ }
+      if (request !== generation) return;
+      const today = kyotoDay(new Date());
+      for (const node of mine) show(node, nextMeeting(data.events, today, node.dataset.room ?? ''));
+    } catch {
+      if (request !== generation) return;
+      for (const node of mine) show(node, { state: 'unknown' });
+    }
   }
 }
 if (nodes.length) {
   void refresh();
   document.addEventListener('home:language', () => {
-    for (const node of nodes) {
-      node.dataset.state = 'usual';
-      if (node.hasAttribute('data-hide-usual')) node.hidden = true;
-    }
+    generation++;
+    for (const node of nodes) show(node, { state: 'unknown' });
     void refresh();
   });
+  window.setInterval(() => void refresh(), 60000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh(); });
 }
