@@ -73,10 +73,10 @@ export function createCloudBlur(renderer: THREE.WebGLRenderer, camera: THREE.Cam
   const localWind = new THREE.Vector3();
   const viewRotation = new THREE.Matrix3();
   const savedDepthRes = new THREE.Vector2();
-  let failed = false, verified = false;
+  let failed = false, verified = false, fboVerified = false, verifiedW = 0, verifiedH = 0;
   return {
     compositeMesh:new THREE.Mesh(clouds.geometry,material),
-    restored() { failed = verified = false; },
+    restored() { failed = verified = fboVerified = false; verifiedW = verifiedH = 0; },
     render(blur: readonly [number, number], width: number, height: number, dpr: number, draw: () => void) {
       const strength = Math.hypot(...blur);
       if (failed || !Number.isFinite(strength)) { draw(); return; }
@@ -103,7 +103,15 @@ export function createCloudBlur(renderer: THREE.WebGLRenderer, camera: THREE.Cam
       try {
         renderer.setRenderTarget(target);
         const gl = renderer.getContext();
-        if ((!verified || resized) && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('Cloud framebuffer is incomplete');
+        // Avoid synchronous checkFramebufferStatus GPU-process flushes when adaptive DPR shrinks
+        // or restores within an already-verified half-float framebuffer size.
+        const grew = tw > verifiedW || th > verifiedH;
+        if ((!fboVerified || grew) && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          throw new Error('Cloud framebuffer is incomplete');
+        }
+        fboVerified = true;
+        if (tw > verifiedW) verifiedW = tw;
+        if (th > verifiedH) verifiedH = th;
         renderer.setClearColor(0, 0);
         renderer.clear(true, false, false);
         original.uniforms.uVolumeOnly.value = !moving;

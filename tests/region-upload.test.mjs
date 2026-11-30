@@ -68,26 +68,41 @@ test('uploadObjectTextures initializes unique standard and shader textures and s
   }
 });
 
-test('prepareRegionBuffers pre-uploads off-frustum meshes so mid-flight models do not stall on arrival', async () => {
-  const geo = new THREE.BoxGeometry(2, 2, 2);
-  geo.computeBoundingSphere();
-  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial());
-  // Place mesh strictly behind the camera so frustum culling would otherwise skip it.
-  mesh.position.set(0, 0, 500);
-  const group = new THREE.Group().add(mesh);
+test('prepareRegionBuffers reuses probe target/material per renderer and skips off-frustum meshes', async () => {
+  const nearGeo = new THREE.BoxGeometry(2, 2, 2);
+  nearGeo.computeBoundingSphere();
+  const nearMesh = new THREE.Mesh(nearGeo, new THREE.MeshBasicMaterial());
+  nearMesh.position.set(0, 0, -20);
+  const farGeo = new THREE.BoxGeometry(2, 2, 2);
+  farGeo.computeBoundingSphere();
+  const farMesh = new THREE.Mesh(farGeo, new THREE.MeshBasicMaterial());
+  farMesh.position.set(0, 0, 500);
+  const group = new THREE.Group().add(nearMesh, farMesh);
   const camera = new THREE.PerspectiveCamera(50, 1, 1, 100);
   camera.lookAt(0, 0, -100);
-  let draws = 0;
+  const seenTargets = new Set();
+  const seenMaterials = new Set();
+  const seenGeos = [];
+  let curTarget = null;
   const renderer = {
-    getRenderTarget: () => null,
-    setRenderTarget() {},
-    render() { draws++; },
+    getRenderTarget: () => curTarget,
+    setRenderTarget(t) { curTarget = t; },
+    render(scene) {
+      seenTargets.add(curTarget);
+      seenMaterials.add(scene.children[0].material);
+      seenGeos.push(scene.children[0].geometry);
+    },
   };
   try {
     await prepareRegionBuffers(renderer, camera, group, () => true);
-    assert.equal(draws, 1, 'off-frustum visible geometry is still pre-uploaded before scene mount');
+    await prepareRegionBuffers(renderer, camera, group, () => true);
+    assert.deepEqual(seenGeos, [nearGeo, nearGeo], 'only frustum-visible geometry is pre-uploaded');
+    assert.equal(seenTargets.size, 1, 'probe render target is reused across uploads');
+    assert.equal(seenMaterials.size, 1, 'probe material is reused across uploads to prevent shader eviction');
   } finally {
-    geo.dispose();
-    mesh.material.dispose();
+    nearGeo.dispose();
+    farGeo.dispose();
+    nearMesh.material.dispose();
+    farMesh.material.dispose();
   }
 });
