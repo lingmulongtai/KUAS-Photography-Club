@@ -77,7 +77,12 @@ for(const root of document.querySelectorAll<HTMLElement>('[data-calendar-root]')
     if(compact)fragment.append(shortList(events));
     else {
       const months=new Map<string,ScheduleEvent[]>([[today.slice(0,7),[]]]);
-      for(const e of events){const month=e.date.slice(0,7);months.set(month,[...(months.get(month)??[]),e]);}
+      for (const event of events) {
+        const month = event.date.slice(0, 7);
+        const items = months.get(month);
+        if (items) items.push(event);
+        else months.set(month, [event]);
+      }
       for(const [month,items] of [...months].sort(([a],[b])=>a.localeCompare(b))) {
         const [year,m]=month.split('-').map(Number),section=element('section','calendar-month');
         section.id='calendar-'+month;section.dataset.month=month;
@@ -87,14 +92,25 @@ for(const root of document.querySelectorAll<HTMLElement>('[data-calendar-root]')
         const header=table.createTHead().insertRow();
         for(const name of en?['Mon','Tue','Wed','Thu','Fri','Sat','Sun']:['月','火','水','木','金','土','日']){const th=element('th','',name);th.scope='col';header.append(th);}
         const body=table.createTBody(),lead=(new Date(Date.UTC(year,m-1,1)).getUTCDay()+6)%7,days=new Date(Date.UTC(year,m,0)).getUTCDate();
+        const dotsByDate = new Map<string, HTMLElement>();
+        for (const event of items) {
+          let dots = dotsByDate.get(event.date);
+          if (!dots) {
+            dots = element('span', 'calendar-dots');
+            dotsByDate.set(event.date, dots);
+          }
+          const dot = element('i');
+          dot.title = event.title;
+          dots.append(dot);
+        }
         let row=body.insertRow();
         for(let i=0;i<Math.ceil((lead+days)/7)*7;i++) {
           if(i&&i%7===0)row=body.insertRow();
           const cell=row.insertCell(),d=i-lead+1;if(d<1||d>days)continue;
           const date=month+'-'+String(d).padStart(2,'0');cell.textContent=String(d);
           cell.className=date===today?'today':i%7===5?'sat':i%7===6?'sun':'';
-          const dayEvents=items.filter(e=>e.date===date);
-          if(dayEvents.length){const dots=element('span','calendar-dots');for(const e of dayEvents){const dot=element('i');dot.title=e.title;dots.append(dot);}cell.append(dots);}
+          const dots = dotsByDate.get(date);
+          if (dots) cell.append(dots);
         }
         layout.append(table,items.length?eventList(items,today):element('p','muted',en?'No confirmed dates yet.':'確定した予定はまだありません。'));section.append(heading,layout);fragment.append(section);
       }
