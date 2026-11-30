@@ -57,22 +57,15 @@ export class FloorMap {
     const r = this.canvas.getBoundingClientRect();
     const px = e.clientX - r.left;
     const py = e.clientY - r.top;
-    return { x: this.center.x + (px - r.width / 2) / this.scale, z: this.center.z + (py - r.height / 2) / this.scale, px, py };
-  }
-
-  private toScreen(x: number, z: number) {
-    const r = this.canvas.getBoundingClientRect();
-    return { x: r.width / 2 + (x - this.center.x) * this.scale, y: r.height / 2 + (z - this.center.z) * this.scale };
+    return { x: this.center.x + (px - r.width / 2) / this.scale, z: this.center.z + (py - r.height / 2) / this.scale };
   }
 
   private down(e: PointerEvent) {
     const s = this.last;
     if (!s) return;
     const p = this.toWorld(e);
-    const near = (x: number, z: number, r: number) => {
-      const q = this.toScreen(x, z);
-      return Math.hypot(q.x - p.px, q.y - p.py) < r;
-    };
+    const near = (x: number, z: number, radius: number) =>
+      Math.hypot(x - p.x, z - p.z) * this.scale < radius;
     const light = s.lights.find((l) => near(l.x, l.z, 18));
     if (light) {
       this.drag = { kind: 'light', id: light.id };
@@ -119,6 +112,11 @@ export class FloorMap {
       c.height = Math.round(h * dpr);
       this.dpr = dpr;
     }
+    const rect = c.getBoundingClientRect();
+    const toScreen = (x: number, z: number) => ({
+      x: rect.width / 2 + (x - this.center.x) * this.scale,
+      y: rect.height / 2 + (z - this.center.z) * this.scale,
+    });
     const g = this.g;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);
@@ -145,12 +143,12 @@ export class FloorMap {
     const z0 = this.center.z - h / 2 / this.scale;
     g.beginPath();
     for (let x = Math.ceil(x0 / stepM) * stepM; x < x0 + w / this.scale; x += stepM) {
-      const sx = this.toScreen(x, 0).x;
+      const sx = toScreen(x, 0).x;
       g.moveTo(sx, 0);
       g.lineTo(sx, h);
     }
     for (let z = Math.ceil(z0 / stepM) * stepM; z < z0 + h / this.scale; z += stepM) {
-      const sy = this.toScreen(0, z).y;
+      const sy = toScreen(0, z).y;
       g.moveTo(0, sy);
       g.lineTo(w, sy);
     }
@@ -159,14 +157,14 @@ export class FloorMap {
     if (s.dots) {
       g.fillStyle = 'rgba(214,96,150,.55)';
       for (let i = 0; i < s.dots.length; i += 2) {
-        const q = this.toScreen(s.dots[i], s.dots[i + 1]);
+        const q = toScreen(s.dots[i], s.dots[i + 1]);
         if (q.x < -4 || q.y < -4 || q.x > w + 4 || q.y > h + 4) continue;
         g.fillRect(q.x - 1, q.y - 1, 2, 2);
       }
     }
 
     // the camera's angle of view
-    const cam = this.toScreen(s.camera.x, s.camera.z);
+    const cam = toScreen(s.camera.x, s.camera.z);
     const L = Math.max(w, h) * 1.5;
     const a0 = s.camera.heading - s.camera.hfov / 2;
     const a1 = s.camera.heading + s.camera.hfov / 2;
@@ -187,8 +185,8 @@ export class FloorMap {
 
     // lights and their beams
     for (const l of s.lights) {
-      const p = this.toScreen(l.x, l.z);
-      const t = this.toScreen(s.aim.x, s.aim.z);
+      const p = toScreen(l.x, l.z);
+      const t = toScreen(s.aim.x, s.aim.z);
       const ang = Math.atan2(t.y - p.y, t.x - p.x);
       const col = LIGHT_COLORS[l.color][0];
       // daylight is near white: draw its beam warmer so it shows on a light plan
@@ -219,7 +217,7 @@ export class FloorMap {
     }
 
     // subject
-    const sp = this.toScreen(s.aim.x, s.aim.z);
+    const sp = toScreen(s.aim.x, s.aim.z);
     g.fillStyle = P.ink;
     g.beginPath();
     g.arc(sp.x, sp.y, 7, 0, Math.PI * 2);
