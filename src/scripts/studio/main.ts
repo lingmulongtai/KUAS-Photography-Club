@@ -807,15 +807,17 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
           // interval shooting: render as many frames as fit in this animation frame, then show the stack
           const started = performance.now();
           const step = s.t + 1;
-          do {
+          const previous = run.done;
+          while (run.done < run.total) {
             const k = run.done;
             prepare();
             cam.render(run.now + k * step, run.target);
             run.meteors += meteorsInFrame();
             stacker.add();
             run.done++;
-          } while (run.done < run.total && performance.now() - started < 24);
-          stacker.show();
+            if (performance.now() - started >= 24) break;
+          }
+          if (run.done > previous) stacker.show();
           const mins = Math.round((run.done * step) / 60);
           setText($('[data-progress-text]'), t(`インターバル撮影中 ${run.done} / ${run.total} 枚（実際なら ${mins} 分経過）`, `Interval shooting ${run.done} / ${run.total} (${mins} min for real)`));
           $('[data-progress-fill]')!.style.width = `${(run.done / Math.max(1, run.total)) * 100}%`;
