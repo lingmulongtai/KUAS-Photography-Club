@@ -49,7 +49,7 @@ async function verifyDistrictAsset(filename, compression = 'EXT_meshopt_compress
 
 test('every station profile retains the surveyed district, embedded photos and plaza', async () => {
   const full = await verifyDistrictAsset('kyoto-station-district.glb');
-  const compact = await verifyDistrictAsset('kyoto-station-district-compact.glb');
+  const compact = await verifyDistrictAsset('kyoto-station-district-compact.glb', 'KHR_meshopt_compression');
   const far = await verifyDistrictAsset('kyoto-station-district-far.glb', 'KHR_meshopt_compression');
   assert.ok(compact.bytes < full.bytes * .85, 'the compact detail profile reduces the download');
   assert.ok(far.bytes < full.bytes * .3, 'the distant profile is a fraction of the detail download');
