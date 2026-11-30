@@ -44,7 +44,15 @@ const pinTrips = completeSpotPreviews((await getTrips())
     </script>
     <canvas aria-label={en ? 'Explore Kyoto, Shiga, Osaka, Nara and Hyogo using real terrain and building data. Drag to look around or select a place to fly there.' : '京都・滋賀・大阪・奈良・兵庫の地形と街並みを巡る3D風景。ドラッグで見回し、地点を選ぶと移動できます。'}></canvas>
     <nav class="views" aria-label={en ? 'Scenic viewpoints' : '展望地点'}>
-      <span class="views-label">VIEW</span>
+      <button type="button" class="camera-motion" disabled
+        data-pause={en ? 'Pause automatic camera movement' : 'カメラの自動回転を止める'}
+        data-resume={en ? 'Resume automatic camera movement' : 'カメラの自動回転を再開'}
+        aria-label={en ? 'Pause automatic camera movement' : 'カメラの自動回転を止める'}>
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="currentColor">
+          <path class="pause-symbol" d="M3 2h4v12H3zm6 0h4v12H9z" />
+          <path class="play-symbol" d="m4 2 9 6-9 6z" />
+        </svg>
+      </button>
       <div class="view-options">
         <span class="view-lens" aria-hidden="true"></span>
         {PANORAMA_VIEWS.map(view => <button type="button" data-view={view} aria-pressed="false" disabled>{VIEWS[view][lang]}</button>)}
@@ -262,13 +270,11 @@ const pinTrips = completeSpotPreviews((await getTrips())
     display: none;
   }
 
-  .views-label {
-    flex: none;
-    padding: 0 8px 0 10px;
-    font: 700 10px/1 var(--latin);
-    letter-spacing: 0.2em;
-    color: var(--brand);
-  }
+  .views .camera-motion { display: grid; place-items: center; min-width: 34px; min-height: 34px; padding: 6px; color: var(--brand); }
+  .camera-motion .play-symbol, .camera-motion.is-paused .pause-symbol { display: none; }
+  .camera-motion.is-paused .play-symbol { display: inline; }
+  .is-exploring .camera-motion { display: none; }
+  @media (prefers-reduced-motion: reduce) { .views .camera-motion { display: none; } }
 
   .view-options { position: relative; display: flex; flex: none; align-items: center; gap: 4px; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
   .view-lens { position: absolute; top: 0; left: 0; height: 100%; border-radius: 999px; pointer-events: none; background: rgba(255,255,255,.2); box-shadow: inset 0 0 0 .5px rgba(255,255,255,.18), 0 1px 3px rgba(0,0,0,.16); transition: transform .35s cubic-bezier(.2,.8,.2,1), width .35s cubic-bezier(.2,.8,.2,1), background-color .15s; }

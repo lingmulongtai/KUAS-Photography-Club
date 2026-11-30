@@ -74,6 +74,25 @@ export function startHome(driver?: SceneDriver) {
   const card = hero.querySelector<HTMLElement>('.campus-card')!;
   const back = card.querySelector<HTMLButtonElement>('.back')!;
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  const cameraButton = hero.querySelector<HTMLButtonElement>('.camera-motion')!;
+  const pauseKey = 'kuas-camera-paused';
+  let cameraPaused = false;
+  try { cameraPaused = localStorage.getItem(pauseKey) === '1'; } catch { /* Storage is optional. */ }
+  function updateCameraButton() {
+    const label = cameraPaused ? cameraButton.dataset.resume! : cameraButton.dataset.pause!;
+    cameraButton.classList.toggle('is-paused', cameraPaused);
+    cameraButton.title = label;
+    cameraButton.setAttribute('aria-label', label);
+  }
+  updateCameraButton();
+  cameraButton.addEventListener('click', () => {
+    cameraPaused = !cameraPaused;
+    updateCameraButton();
+    try {
+      if (cameraPaused) localStorage.setItem(pauseKey, '1');
+      else localStorage.removeItem(pauseKey);
+    } catch { /* The preference still applies to this visit. */ }
+  });
   const exploreGuide=hero.querySelector<HTMLElement>('.explore-guide')!;
   const exploreHelp=hero.querySelector<HTMLButtonElement>('.explore-help')!;
   const mobileExplore=matchMedia('(max-width: 900px)');
@@ -323,11 +342,13 @@ export function startHome(driver?: SceneDriver) {
         lang: en?'en':'ja',
         trips: JSON.parse(stage.dataset.trips ?? '[]'),
         get reducedMotion() { return motion.matches; },
+        get cameraPaused() { return cameraPaused; },
         onStatus,
         get onFrameSubmitted() { return onFrameSubmitted; },
         onProgress: progress => document.dispatchEvent(new CustomEvent('hero:progress', {detail:progress})),
         onReady: () => {
           hero.classList.add('is-ready'); spotSelect.disabled=false;exploreToggle.disabled=false;timeSlider.disabled=false;skyToggle.disabled=false;
+          cameraButton.disabled=false;
           viewButtons.forEach(b=>b.disabled=false);
           setView('city',true,true);
           try { localStorage.setItem(openingKey,panorama); } catch { /* Random selection still works. */ }
@@ -402,6 +423,7 @@ export function startHome(driver?: SceneDriver) {
   document.addEventListener('home:language', () => {
     en = hero.dataset.lang === 'en';
     demo?.setLanguage(en ? 'en' : 'ja');
+    updateCameraButton();
     labelExplore(demo?.exploring ?? false);
     if (sceneReady && demo) describeView(demo.mode, viewArrived);
     showTimeStatus(shown());

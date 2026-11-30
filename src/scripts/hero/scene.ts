@@ -125,6 +125,7 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   /** The camera started moving to (or arrived at) a view. */
   onMode?: (mode: HeroMode, arrived: boolean) => void;
   reducedMotion?: boolean;
+  cameraPaused?: boolean;
   /** Length of the flight to the campus, seconds. */
   flightSeconds?: number;
   /** Screen areas (stage pixels) the place pins should keep out of, such as the headline. */
@@ -1668,7 +1669,7 @@ export function createHero(
     rotation.step(dt, opts.reducedMotion ?? false);
     const focus = document.activeElement;
     const readingPin = labels?.reading || (focus && labels?.layer.contains(focus) && focus.matches(':focus-visible'));
-    if (opts.reducedMotion || flight || waitingForGround || exploring || heldPointers.size || readingPin ||
+    if (opts.reducedMotion || opts.cameraPaused || flight || waitingForGround || exploring || heldPointers.size || readingPin ||
         document.documentElement.classList.contains('hero-intro-open')) {
       idleCamera.pause();
     } else {
