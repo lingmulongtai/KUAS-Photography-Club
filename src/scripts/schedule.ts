@@ -9,10 +9,26 @@ const element=<K extends keyof HTMLElementTagNameMap>(tag:K,cls='',text='')=>{
 };
 const dayString=(date:Date)=>new Date(+date+9*3600000).toISOString().slice(0,10);
 const kinds={ja:{meeting:'ミーティング',trip:'撮影会',event:'イベント',deadline:'締切',other:'お知らせ'},en:{meeting:'Meeting',trip:'Photo outing',event:'Event',deadline:'Deadline',other:'Notice'}};
+const dateStyles = {
+  shortDay: { day: 'numeric', month: 'short', timeZone: 'UTC' },
+  weekday: { weekday: 'short', timeZone: 'UTC' },
+  event: { month: 'numeric', day: 'numeric', weekday: 'short', timeZone: 'UTC' },
+  month: { month: 'long', year: 'numeric', timeZone: 'UTC' },
+  checked: { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tokyo' },
+} as const;
 for(const root of document.querySelectorAll<HTMLElement>('[data-calendar-root]')) {
   let lang: 'ja' | 'en' = root.dataset.lang === 'en' ? 'en' : 'ja';
   let en = lang === 'en';
   const compact = root.dataset.compact === 'true';
+  const formats = new Map<keyof typeof dateStyles, Intl.DateTimeFormat>();
+  function formatDate(style: keyof typeof dateStyles, date: Date) {
+    let format = formats.get(style);
+    if (!format) {
+      format = new Intl.DateTimeFormat(en ? 'en-GB' : 'ja-JP', dateStyles[style]);
+      formats.set(style, format);
+    }
+    return format.format(date);
+  }
   const content=root.querySelector<HTMLElement>('[data-calendar-content]')!,status=root.querySelector<HTMLElement>('[data-calendar-status]')!;
   let last = '';
   let pending: symbol | undefined;
@@ -27,8 +43,8 @@ for(const root of document.querySelectorAll<HTMLElement>('[data-calendar-root]')
       const li=element('li','calendar-event k-'+event.kind);li.dataset.date=event.date;
       const date=new Date(event.date+'T00:00:00Z');
       const when=element('span','ev-date');
-      when.append(element('b','',en?new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',timeZone:'UTC'}).format(date):(date.getUTCMonth()+1)+'/'+date.getUTCDate()),
-        element('small','',new Intl.DateTimeFormat(en?'en-GB':'ja-JP',{weekday:'short',timeZone:'UTC'}).format(date)));
+      when.append(element('b','',en?formatDate('shortDay',date):(date.getUTCMonth()+1)+'/'+date.getUTCDate()),
+        element('small','',formatDate('weekday',date)));
       const body=element('span','ev-body'),text=scheduleText(event.title,event.titleEn,lang);
       const title=element('b','',text);title.lang=en&&event.titleEn?'en':'ja';
       body.append(element('span','calendar-kind',kinds[lang][event.kind]),title);
@@ -45,7 +61,7 @@ for(const root of document.querySelectorAll<HTMLElement>('[data-calendar-root]')
     for(const event of events) {
       const li=element('li','calendar-event k-'+event.kind+(event.date<today?' past':''));li.dataset.date=event.date;
       const date=new Date(event.date+'T00:00:00Z');
-      li.append(element('span','calendar-date',new Intl.DateTimeFormat(en?'en-GB':'ja-JP',{month:'numeric',day:'numeric',weekday:'short',timeZone:'UTC'}).format(date)),element('span','calendar-kind',kinds[lang][event.kind]));
+      li.append(element('span','calendar-date',formatDate('event',date)),element('span','calendar-kind',kinds[lang][event.kind]));
       const title=element('b','',scheduleText(event.title,event.titleEn,lang));
       title.lang=en&&event.titleEn?'en':'ja';li.append(title);
       if(event.time||event.place)li.append(element('span','calendar-meta',[event.time,event.place].filter(Boolean).join(' · ')));
@@ -65,7 +81,7 @@ for(const root of document.querySelectorAll<HTMLElement>('[data-calendar-root]')
       for(const [month,items] of [...months].sort(([a],[b])=>a.localeCompare(b))) {
         const [year,m]=month.split('-').map(Number),section=element('section','calendar-month');
         section.id='calendar-'+month;section.dataset.month=month;
-        const heading=element('h2','',en?new Intl.DateTimeFormat('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(month+'-01T00:00:00Z')):year+'年 '+m+'月');
+        const heading=element('h2','',en?formatDate('month',new Date(month+'-01T00:00:00Z')):year+'年 '+m+'月');
         heading.id=section.id+'-title';section.setAttribute('aria-labelledby',heading.id);
         const layout=element('div','calendar-layout'),table=element('table','calendar-grid');table.setAttribute('aria-label',heading.textContent!);
         const header=table.createTHead().insertRow();
@@ -93,7 +109,7 @@ for(const root of document.querySelectorAll<HTMLElement>('[data-calendar-root]')
       const data=await loadSchedule(lang);
       if (pending !== request) return;
       render(data);
-      const time=new Intl.DateTimeFormat(en?'en-GB':'ja-JP',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Tokyo'}).format(new Date(data.updatedAt));
+      const time=formatDate('checked',new Date(data.updatedAt));
       status.textContent=en?'Google Calendar · checked '+time+' JST · '+(data.translationStatus==='partial'?'Some titles could not be translated; original text is shown.':'Event titles may be automatically translated.'):'Googleカレンダー連携 · '+time+' 更新';
     }catch{
       if (pending === request) status.textContent=en?'Calendar could not be refreshed. Check Google Calendar for the latest dates.':'カレンダーを更新できませんでした。最新の予定はGoogleカレンダーでご確認ください。';
@@ -108,6 +124,7 @@ for(const root of document.querySelectorAll<HTMLElement>('[data-calendar-root]')
     document.addEventListener('home:language', () => {
       lang = root.dataset.lang === 'en' ? 'en' : 'ja';
       en = lang === 'en';
+      formats.clear();
       void refresh();
     });
   }
