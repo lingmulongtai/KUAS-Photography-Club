@@ -30,6 +30,7 @@ const tabs: [string, string][] = [
   ['drive', t('連写・合成', 'Drive')],
 ];
 const slider = (ctl: string, label: string) => ({ ctl, label, id: `sl-${ctl}` });
+const loadingText = t('3D を読み込んでいます…', 'Loading the 3D studio…');
 const main = [
   slider('mm', t('焦点距離', 'Focal length')),
   slider('N', t('絞り（F値）', 'Aperture')),
@@ -40,8 +41,12 @@ const main = [
 <div class="sl" data-studio data-lang={lang}>
   <div class="sl-top">
     <div class="sl-main">
-      <div class="stage sl-stage" data-loading={t('3D を読み込んでいます…', 'Loading the 3D studio…')} data-failed={t('3D 素材を読み込めませんでした', 'The 3D studio could not be loaded')}>
+      <div class="stage sl-stage" aria-busy="true" data-loading={loadingText} data-failed={t('3D 素材を読み込めませんでした', 'The 3D studio could not be loaded')}>
         <canvas aria-label={t('カメラの設定を変えて撮影できる3Dの撮影スタジオ。ドラッグで構図を動かし、タップでピントを合わせます', 'A 3D photo studio where you change the camera settings and take pictures. Drag to frame, tap to focus')}></canvas>
+        <div class="sl-scene-status">
+          <span role="status" data-scene-status>{loadingText}</span>
+          <button type="button" data-scene-retry hidden>{t('もう一度読み込む', 'Try again')}</button>
+        </div>
         <div class="vf">
           <div class="corners"></div>
           <span class="af" data-af style="left:50%;top:50%"></span>
@@ -74,7 +79,7 @@ const main = [
             </div>
           ))}
         </div>
-        <button type="button" class="sl-shutter" data-shutter aria-label={t('シャッターを切る（撮った写真は下に並びます）', 'Take a picture (it appears below)')}><span></span></button>
+        <button type="button" class="sl-shutter" data-shutter disabled aria-label={t('シャッターを切る（撮った写真は下に並びます）', 'Take a picture (it appears below)')}><span></span></button>
       </div>
 
       <div class="sl-card sl-tabs">
@@ -572,13 +577,14 @@ const main = [
     -webkit-user-select: none;
   }
 
-  .sl-stage::before {
-    content: attr(data-loading);
+  .sl-scene-status {
     position: absolute;
     inset: 0;
     z-index: 3;
     display: grid;
-    place-items: center;
+    place-content: center;
+    justify-items: center;
+    gap: 12px;
     font: 500 13px/1.4 var(--mono);
     color: var(--hud);
     background:
@@ -588,12 +594,19 @@ const main = [
     pointer-events: none;
   }
 
-  .sl-stage:global(.is-ready)::before {
+  .sl-stage:global(.is-ready) .sl-scene-status {
     opacity: 0;
+    visibility: hidden;
   }
 
-  .sl-stage:global(.is-failed)::before {
-    content: attr(data-failed);
+  .sl-scene-status button {
+    pointer-events: auto;
+    cursor: pointer;
+    color: inherit;
+    background: transparent;
+    border: 1px solid currentColor;
+    border-radius: var(--radius-sm);
+    padding: 6px 14px;
   }
 
   /* the viewfinder drawn over the picture */
@@ -892,7 +905,12 @@ const main = [
     transition: transform 0.08s, background-color 0.2s, border-radius 0.2s, width 0.2s, height 0.2s;
   }
 
-  .sl-shutter:hover span {
+  .sl-shutter:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .sl-shutter:enabled:hover span {
     background: var(--brand-deep);
   }
 

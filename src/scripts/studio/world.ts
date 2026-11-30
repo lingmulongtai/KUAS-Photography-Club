@@ -7,6 +7,7 @@ import { isLowPower, type Exposable } from './pipeline';
 import { FlowerField } from './flowers';
 import { setShadowActive } from './shadows';
 import { StarSky } from './stars';
+import { SceneAsset } from './scene-asset';
 
 export interface WorldOptions {
   backdrop: BackdropId;
@@ -33,7 +34,8 @@ export class World implements Exposable {
   gain = 1;
   backdrop: Backdrop;
   subject: Subject | null = null;
-  ready: Promise<void>;
+  private subjectAsset: SceneAsset<SubjectId>;
+  private backdropAsset: SceneAsset<BackdropId>;
   /** Called after the backdrop or the subject changes. */
   onChange: (() => void) | null = null;
   private renderer: THREE.WebGLRenderer;
@@ -99,7 +101,13 @@ export class World implements Exposable {
       this.scene.add(this.pinwheel);
     }
     if (opts.leaves) this.makeLeaves();
-    this.ready = Promise.all([this.setBackdrop(opts.backdrop), this.setSubject(opts.subject)]).then(() => undefined);
+    this.backdropAsset = new SceneAsset(id => this.loadBackdrop(id), opts.backdrop);
+    this.subjectAsset = new SceneAsset(id => this.loadSubject(id), opts.subject);
+  }
+
+  /** Resolves once both parts of the currently selected scene have been applied. */
+  get ready() {
+    return Promise.all([this.backdropAsset.ready, this.subjectAsset.ready]).then(() => undefined);
   }
 
   /** Show or hide the panorama (top views draw a plain floor instead). */
@@ -169,7 +177,11 @@ export class World implements Exposable {
     this.scene.add(sky);
   }
 
-  async setBackdrop(id: BackdropId) {
+  setBackdrop(id: BackdropId) {
+    return this.backdropAsset.select(id);
+  }
+
+  private async loadBackdrop(id: BackdropId) {
     const token = ++this.backdropToken;
     const b = BACKDROPS[id];
     const kind = b.kind ?? 'pano';
@@ -259,7 +271,11 @@ export class World implements Exposable {
     this.onChange?.();
   }
 
-  async setSubject(id: SubjectId) {
+  setSubject(id: SubjectId) {
+    return this.subjectAsset.select(id);
+  }
+
+  private async loadSubject(id: SubjectId) {
     const token = ++this.subjectToken;
     let pending = this.subjects.get(id);
     if (!pending) {

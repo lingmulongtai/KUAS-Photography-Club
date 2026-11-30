@@ -5,7 +5,7 @@ import { Stacker } from './pipeline';
 import { BACKDROPS, type BackdropId } from './assets';
 import { SUBJECT_NAMES, type SubjectId } from './subjects';
 import { APERTURE_STOPS, FOCAL_LADDER, ISO_LADDER, SHUTTER_FULL, apertureText, depthOfField, distanceText, focusedFov, nearest, shutterText } from './optics';
-import { bindSegments, drawHistogram, evText, lazyStage, setText, whenReady } from './ui';
+import { bindSegments, drawHistogram, evText, lazyStage, setText } from './ui';
 import { StudioCamera, type Angle, type Hold } from './camera';
 import { Lighting, ambientStops, type FlashMode, type LightColor, type LightKind } from './lights';
 import { closestFocus, filterById, widest, type FilterId, type LensId } from './gear';
@@ -179,7 +179,40 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     const cam = new StudioCamera(renderer, world, { lens: 'std', mm: 50, N: 4, t: 1 / 250, iso: 100, hold: 'tripod' });
     const lighting = new Lighting(world);
     const stacker = new Stacker(renderer);
-    whenReady(stage, world.ready);
+    const retry = $<HTMLButtonElement>('[data-scene-retry]')!;
+    const sceneStatus = $('[data-scene-status]')!;
+    let sceneRevision = 0;
+    let sceneReady = false;
+    let take = false;
+    function watchScene() {
+      const revision = ++sceneRevision;
+      sceneReady = false;
+      take = false;
+      shutter.disabled = true;
+      stage.classList.remove('is-ready', 'is-failed');
+      stage.setAttribute('aria-busy', 'true');
+      setText(sceneStatus, stage.dataset.loading!);
+      retry.hidden = true;
+      return world.ready.then(() => {
+        if (revision !== sceneRevision) return;
+        sceneReady = true;
+        shutter.disabled = false;
+        stage.classList.add('is-ready');
+        stage.setAttribute('aria-busy', 'false');
+      }, () => {
+        if (revision !== sceneRevision) return;
+        stage.classList.add('is-failed');
+        stage.setAttribute('aria-busy', 'false');
+        setText(sceneStatus, stage.dataset.failed!);
+        retry.hidden = false;
+      });
+    }
+    retry.addEventListener('click', () => {
+      world.setBackdrop(place);
+      world.setSubject(subject);
+      void watchScene();
+    });
+    void watchScene();
     /** Meter readings left in which to settle the exposure by itself (after a change of scene). */
     let autoExpose = 3;
     let placeRevision = 0;
@@ -389,17 +422,18 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
         cam.place.dist = SUBJECT_DIST[id];
         ladders.dist.set(cam.place.dist);
       }
-      return world.setSubject(id);
+      world.setSubject(id);
+      return watchScene();
     }
     async function setPlace(id: BackdropId, auto = true) {
       const revision = ++placeRevision;
       place = id;
       selectPlace(id);
       // Start both loads in selection order. A slow subject must never issue a later backdrop change.
-      let companion: Promise<void> | undefined;
-      if (id === 'flowers' && subject !== 'flower') companion = setSubject('flower');
-      else if (id === 'stars' && subject !== 'tree') companion = setSubject('tree');
-      const ready = Promise.all([world.setBackdrop(id), companion]);
+      if (id === 'flowers' && subject !== 'flower') void setSubject('flower');
+      else if (id === 'stars' && subject !== 'tree') void setSubject('tree');
+      world.setBackdrop(id);
+      const ready = watchScene();
       if (!auto) { await ready; return; }
       autoExpose = 0;
       if (id === 'stars') {
@@ -418,7 +452,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
       }
       syncAll();
       await ready;
-      if (revision === placeRevision && id !== 'stars') autoExpose = 3;
+      if (revision === placeRevision && id !== 'stars' && world.backdrop.id === id) autoExpose = 3;
     }
 
     // ---------- お題 ----------
@@ -444,8 +478,10 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
       cam.set({ focusMode: 'af', mf: 3, filter: 'none', plAngle: 0, peaking: false, ...st.settings });
       // A challenge sets its own exposure, even if the same backdrop is still loading.
       placeRevision++;
-      const subjectReady = st.subject !== subject ? setSubject(st.subject, false) : undefined;
-      const placeReady = st.place !== place ? setPlace(st.place, false) : undefined;
+      if (st.subject !== subject) void setSubject(st.subject, false);
+      else world.setSubject(subject);
+      if (st.place !== place) void setPlace(st.place, false);
+      else world.setBackdrop(place);
       cam.place.dist = st.dist;
       cam.place.angle = st.angle ?? 'level';
       cam.place.yaw = st.yaw ?? 0;
@@ -464,7 +500,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
       autoExpose = 0;
       syncAll();
       setToggle('pinwheel', pinwheelOn);
-      await Promise.all([subjectReady, placeReady]);
+      await watchScene();
     };
     const missionHtml = (m: Mission) => `<b>${t('お題：', 'Challenge: ')}${tr(m.title, lang)}</b><br>${tr(m.goal, lang)}`;
     function startMission(m: Mission) {
@@ -522,10 +558,11 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     });
 
     // ---------- shooting ----------
-    let take = false;
     let run: { total: number; done: number; mode: 'lighten' | 'average'; now: number; meteors: number; target: THREE.WebGLRenderTarget } | null = null;
     let stageTime = 0;
+    const sceneButtons = root.querySelectorAll<HTMLButtonElement>('[data-seg="place"], [data-seg="subject"], [data-start-mission]');
     shutter.addEventListener('click', () => {
+      if (!sceneReady) return;
       if (run) {
         run.total = run.done;
         return;
@@ -534,6 +571,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
         const { w, h } = cam.pipeline.size;
         run = { total: ladders.frames.value, done: 0, mode: blend, now: stageTime, meteors: 0, target: stacker.begin(w, h, blend) };
         shutter.setAttribute('data-busy', '');
+        sceneButtons.forEach(button => { button.disabled = true; });
         progress.hidden = false;
       } else take = true;
     });
@@ -762,6 +800,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
       t0: 1,
       resize: (w, h, dpr) => cam.resize(w, h, dpr),
       render(time, dt) {
+        if (!sceneReady) return;
         stageTime = time;
         frame++;
         if (run) {
@@ -784,6 +823,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
             const r = run;
             run = null;
             shutter.removeAttribute('data-busy');
+            sceneButtons.forEach(button => { button.disabled = false; });
             progress.hidden = true;
             if (r.done > 0) {
               const url = stacker.toDataURL();

@@ -33,16 +33,6 @@ export function lazyStage(el: HTMLElement, factory: (renderer: THREE.WebGLRender
   io.observe(el);
 }
 
-/** Hide the loading veil once the scene's assets are in. */
-export function whenReady(el: HTMLElement, ready: Promise<unknown>) {
-  ready
-    .then(() => el.classList.add('is-ready'))
-    .catch((err) => {
-      console.error(err);
-      el.classList.add('is-failed');
-    });
-}
-
 export function setText(el: Element | null | undefined, text: string) {
   if (el && el.textContent !== text) el.textContent = text;
 }
