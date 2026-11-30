@@ -117,7 +117,7 @@ projected = projected_roofs(bpy.context.scene.objects)
 source_area = Counter(value-1 for value in projected[0] if value)
 packed = (folder / 'buildings.bin').read_bytes()
 raw = gzip.decompress(packed) if packed[:2] == b'\x1f\x8b' else packed
-result = {'buildingsSha256': sha256(packed).hexdigest(), 'boxes': [], 'polys': []}
+result = {'decodedBuildingsSha256': sha256(raw).hexdigest(), 'boxes': [], 'polys': []}
 for typ, i, ring in old_footprints(folder, raw):
     area, hits = intersect(ring, projected)
     if not hits:

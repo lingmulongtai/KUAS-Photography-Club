@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
+import {gunzipSync} from 'node:zlib';
 import {plazaSurface,replacesKyotoStation} from '../src/scripts/hero/kyoto-station.ts';
 import {loadBuildings} from '../src/scripts/hero/buildings-data.ts';
 
@@ -70,7 +71,7 @@ test('plaza layers take street surfaces instead of their survey display colours'
 test('the station replacement indices match the shipped city footprints', async () => {
   const matches = JSON.parse(await readFile(new URL('../src/data/kyoto-station-replacements.json', import.meta.url), 'utf8'));
   const file = await readFile(new URL('../public/kyoto/buildings.bin', import.meta.url));
-  assert.equal(createHash('sha256').update(file).digest('hex'), matches.buildingsSha256);
+  assert.equal(createHash('sha256').update(gunzipSync(file)).digest('hex'), matches.decodedBuildingsSha256);
   assert.equal(matches.boxes.length + matches.polys.length, 211);
   assert.ok(matches.boxes.some(([,survey]) => survey === 26));
   assert.ok(matches.polys.some(([,survey]) => survey === 95));
