@@ -793,7 +793,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
             }
           }
         }
-        if (hist && frame % 12 === 3) drawHistogram(hist, cam.pipeline.histogram(48));
+        if (frame % 12 === 3 && hist?.offsetWidth) drawHistogram(hist, cam.pipeline.histogram(48));
         if (frame % 10 === 1) {
           paintAdvice();
           paintInfo();
