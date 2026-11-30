@@ -38,6 +38,8 @@ export class World implements Exposable {
   /** Called after the backdrop or the subject changes. */
   onChange: (() => void) | null = null;
   private sky: GroundedSkybox | null = null;
+  // Keep the current and previous photograph on the GPU in small-device sessions.
+  private recentPanoramas = isLowPower() ? new Map<THREE.Texture, THREE.Texture>() : null;
   /** The sun (or a street lamp) itself: the panorama's JPEG clips it, so it is drawn again at full strength. */
   private sunDisc: THREE.Mesh | null = null;
   private skyUniforms = { skyGain: { value: 1 }, lift: { value: 1 } };
@@ -148,7 +150,19 @@ export class World implements Exposable {
   }
 
   private addPanorama(pano: THREE.Texture, b: Backdrop, yaw: number) {
-    const sky = new GroundedSkybox(pano, b.height, 60, 96);
+    const cache = this.recentPanoramas;
+    let map = pano;
+    if (cache) {
+      map = cache.get(pano) ?? pano.clone();
+      cache.delete(pano);
+      cache.set(pano, map);
+      if (cache.size > 2) {
+        const oldest = cache.keys().next().value!;
+        cache.get(oldest)!.dispose();
+        cache.delete(oldest);
+      }
+    }
+    const sky = new GroundedSkybox(map, b.height, 60, 96);
     const mat = sky.material as THREE.MeshBasicMaterial;
     mat.depthWrite = true;
     this.skyUniforms.skyGain.value = b.sky;
@@ -206,6 +220,10 @@ export class World implements Exposable {
     this.flareSource = null;
     if (this.sunDisc) this.sunDisc.visible = this.sunDisc.userData.on = false;
     if (pano) this.addPanorama(pano, b, yaw);
+    else if (this.recentPanoramas) {
+      for (const texture of this.recentPanoramas.values()) texture.dispose();
+      this.recentPanoramas.clear();
+    }
     if (hdr) {
       // The renderer rebuilds filtered reflections from the HDR pixels after context restoration.
       this.scene.environment = hdr;
