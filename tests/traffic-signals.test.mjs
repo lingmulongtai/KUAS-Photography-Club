@@ -83,7 +83,7 @@ test('culling packs the same moving bodies, paint and lamps and preserves traffi
   const code=buildSync({entryPoints:['src/scripts/hero/cars.ts'],bundle:true,format:'cjs',platform:'node',packages:'external',write:false}).outputFiles[0].text;
   const mod={exports:{}};new Function('require','module','exports',code)(createRequire(import.meta.url),mod,mod.exports);
   const lines=[{kind:LINE.road,attr:4,pts:new Float32Array([-500,0,500,0])}];
-  const make=()=>mod.exports.buildCars({uTime:{value:10}},{height:()=>10},lines,1);
+  const make=()=>mod.exports.buildCars({uTime:{value:10},uCity:{value:1}},{height:()=>10},lines,1);
   const full=make(),clipped=make(),view={intersectsSphere:s=>s.center.x>0};
   full.update(.1);clipped.update(.1,view);
   const [bodies,lamps]=clipped.group.children.map(o=>o.geometry);
@@ -98,7 +98,18 @@ test('culling packs the same moving bodies, paint and lamps and preserves traffi
     assert.equal(bodies.getAttribute('iColor').getY(drawn),original.getAttribute('iColor').getY(id));
     assert.equal(lamps.getAttribute('aLightPosition').getX(2*drawn),originalLamps.getAttribute('aLightPosition').getX(2*id));
   }
+  const lightPosition = lamps.getAttribute('aLightPosition');
+  const version = lightPosition.version;
+  clipped.uniforms.uCity.value = 0;
   full.update(.1);clipped.update(.1);
+  assert.equal(lamps.instanceCount, 0);
+  assert.equal(clipped.group.children[1].visible, false);
+  assert.equal(lightPosition.version, version);
+  clipped.uniforms.uCity.value = .001;
+  full.update(.1);clipped.update(.1);
+  assert.equal(lamps.instanceCount, 2 * bodies.instanceCount);
+  assert.equal(clipped.group.children[1].visible, true);
+  assert.deepEqual(lightPosition.array, originalLamps.getAttribute('aLightPosition').array);
   assert.deepEqual(bodies.getAttribute('iPos').array,original.getAttribute('iPos').array);
 });
 
