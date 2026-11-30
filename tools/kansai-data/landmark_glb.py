@@ -1,6 +1,8 @@
-"""Compact tightly packed triangle index views before trimesh assembles a GLB."""
+"""Lossless GLB packing for generated landmarks."""
 
+import subprocess
 from collections import Counter
+from pathlib import Path
 
 import numpy as np
 
@@ -28,3 +30,13 @@ def compact_triangle_indices(buffers, tree):
         compact = values.astype('<u2').tobytes()
         buffers[key] = compact + bytes(-len(compact) % 4)
         accessor['componentType'] = 5123
+
+
+def pack_landmark(glb, *attributes):
+    packer = Path(__file__).with_name('pack-landmark.mjs')
+    return subprocess.run(['node', str(packer), *attributes], input=glb, stdout=subprocess.PIPE, check=True).stdout
+
+
+def export_landmark(scene, path):
+    glb = scene.export(file_type='glb', include_normals=True, buffer_postprocessor=compact_triangle_indices)
+    path.write_bytes(pack_landmark(glb))

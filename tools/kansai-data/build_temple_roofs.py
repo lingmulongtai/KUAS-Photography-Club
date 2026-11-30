@@ -16,7 +16,7 @@ from PIL import Image
 from pyproj import Transformer
 from shapely.geometry import shape, box
 
-from compact_gltf_indices import compact_triangle_indices
+from landmark_glb import export_landmark
 
 
 SOURCE = Path(__file__).with_name('kyoto-roof-surveys')
@@ -261,7 +261,7 @@ def roof_model(info):
         lengths=np.linalg.norm(normals,axis=1)
         normals[lengths<1e-12]=[0,1,0]
         part.vertex_normals=normals/np.maximum(np.linalg.norm(normals,axis=1)[:,None],1e-12)
-    scene.export(TARGET/(info['site']+'.glb'), include_normals=True, buffer_postprocessor=compact_triangle_indices)
+    export_landmark(scene, TARGET/(info['site']+'.glb'))
     print(info['site'],len(faces),'surveyed roof triangles')
     return {'id':info['site'],'pref':'26','lon':lon,'lat':lat,'file':'/kansai/landmarks/'+info['site']+'.glb',
             'rings':[list(footprint.exterior.coords)[:-1]]}

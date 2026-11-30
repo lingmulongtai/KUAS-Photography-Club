@@ -187,7 +187,7 @@ test('Katsura only loads photographed 2024 roofs with a unique 2025 building mat
   assert.equal(targets.size,0);
 });
 
-test('the Kyoto laser-survey roofs have a registered footprint, camera-lit normals and a photograph',()=>{
+test('the Kyoto laser-survey roofs have a registered footprint, camera-lit normals and a photograph',async()=>{
   const catalogue=json('landmarks/index.json'), roofs=json('landmarks/temple-roofs.json');
   assert.equal(roofs.length,8);
   for(const roof of roofs){
@@ -206,6 +206,15 @@ test('the Kyoto laser-survey roofs have a registered footprint, camera-lit norma
     assert.equal(doc.accessors[surface.attributes.TEXCOORD_0].count,positions.count);
     assert.ok(doc.materials[surface.material].pbrMetallicRoughness.baseColorTexture);
     assert.ok(doc.images[0].bufferView!==undefined);
+    for (const mesh of doc.meshes) {
+      const primitive = mesh.primitives[0];
+      const accessor = doc.accessors[primitive.indices];
+      const vertices = doc.accessors[primitive.attributes.POSITION].count;
+      const indices = await viewBytes(bytes, bytes.readUInt32LE(12), doc.bufferViews[accessor.bufferView]);
+      assert.equal(accessor.componentType, 5123);
+      assert.equal(indices.byteLength, accessor.count * 2);
+      for (let i = 0; i < accessor.count; i++) assert.ok(indices.readUInt16LE(i * 2) < vertices, roof.id);
+    }
   }
 });
 

@@ -24,8 +24,12 @@ export function packLandmark(doc, binary, selectedAttributes) {
   const raw = glb(doc, binary);
   const byView = new Map();
   function select(index, mode) {
-    const {bufferView, count} = doc.accessors[index];
-    byView.set(bufferView, {count, mode});
+    const {bufferView, count, componentType, type} = doc.accessors[index];
+    const components = {SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4}[type];
+    const width = {5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4}[componentType];
+    const byteStride = components * width;
+    if (mode === 'INDICES' ? ![2, 4].includes(byteStride) : !byteStride || byteStride % 4) return;
+    byView.set(bufferView, {count, mode, byteStride});
   }
   for (const mesh of doc.meshes) {
     for (const primitive of mesh.primitives) {
@@ -46,12 +50,13 @@ export function packLandmark(doc, binary, selectedAttributes) {
     let payload = source;
     let result = {...view, byteOffset: length};
     if (stream) {
-      const {count, mode} = stream;
-      const byteStride = view.byteLength / count;
-      payload = MeshoptEncoder.encodeGltfBuffer(source, count, byteStride, mode);
+      const {count, mode, byteStride} = stream;
+      // Trimesh includes alignment padding in a view with an odd number of 16-bit indices.
+      const byteLength = count * byteStride;
+      payload = MeshoptEncoder.encodeGltfBuffer(source.subarray(0, byteLength), count, byteStride, mode);
       const extension = {buffer: 0, byteOffset: length, byteLength: payload.length, byteStride, count, mode};
-      result = {...view, buffer: 1, byteOffset: decodedLength, extensions: {[extensionName]: extension}};
-      decodedLength += (view.byteLength + 3) & ~3;
+      result = {...view, buffer: 1, byteOffset: decodedLength, byteLength, extensions: {[extensionName]: extension}};
+      decodedLength += (byteLength + 3) & ~3;
     }
     const padding = Buffer.alloc((-payload.length) & 3);
     chunks.push(payload, padding);
