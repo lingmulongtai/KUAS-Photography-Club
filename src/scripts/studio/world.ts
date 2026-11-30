@@ -26,6 +26,25 @@ type PrepareHook = (camera: THREE.PerspectiveCamera, open: number, close: number
 
 const lightPeaks = new WeakMap<THREE.DataTexture, ReturnType<typeof brightest>>();
 
+/** The World owns these wrappers; downloaded source pixels stay available to every studio. */
+function backdropTexture(source: THREE.Texture | null, cache: Map<THREE.Texture, THREE.Texture> | null) {
+  if (!cache) return source;
+  if (!source) {
+    for (const texture of cache.values()) texture.dispose();
+    cache.clear();
+    return null;
+  }
+  const texture = cache.get(source) ?? source.clone();
+  cache.delete(source);
+  cache.set(source, texture);
+  if (cache.size > 2) {
+    const oldest = cache.keys().next().value!;
+    cache.get(oldest)!.dispose();
+    cache.delete(oldest);
+  }
+  return texture;
+}
+
 /** The photo set: a real panorama projected onto the ground, a subject on a plinth, and props. */
 export class World implements Exposable {
   readonly scene = new THREE.Scene();
@@ -40,6 +59,7 @@ export class World implements Exposable {
   private sky: GroundedSkybox | null = null;
   // Keep the current and previous photograph on the GPU in small-device sessions.
   private recentPanoramas = isLowPower() ? new Map<THREE.Texture, THREE.Texture>() : null;
+  private recentEnvironments = this.recentPanoramas ? new Map<THREE.Texture, THREE.Texture>() : null;
   /** The sun (or a street lamp) itself: the panorama's JPEG clips it, so it is drawn again at full strength. */
   private sunDisc: THREE.Mesh | null = null;
   private skyUniforms = { skyGain: { value: 1 }, lift: { value: 1 } };
@@ -149,19 +169,7 @@ export class World implements Exposable {
     for (const h of this.subframeHooks) h(i, n);
   }
 
-  private addPanorama(pano: THREE.Texture, b: Backdrop, yaw: number) {
-    const cache = this.recentPanoramas;
-    let map = pano;
-    if (cache) {
-      map = cache.get(pano) ?? pano.clone();
-      cache.delete(pano);
-      cache.set(pano, map);
-      if (cache.size > 2) {
-        const oldest = cache.keys().next().value!;
-        cache.get(oldest)!.dispose();
-        cache.delete(oldest);
-      }
-    }
+  private addPanorama(map: THREE.Texture, b: Backdrop, yaw: number) {
     const sky = new GroundedSkybox(map, b.height, 60, 96);
     const mat = sky.material as THREE.MeshBasicMaterial;
     mat.depthWrite = true;
@@ -219,14 +227,11 @@ export class World implements Exposable {
     }
     this.flareSource = null;
     if (this.sunDisc) this.sunDisc.visible = this.sunDisc.userData.on = false;
-    if (pano) this.addPanorama(pano, b, yaw);
-    else if (this.recentPanoramas) {
-      for (const texture of this.recentPanoramas.values()) texture.dispose();
-      this.recentPanoramas.clear();
-    }
+    const photograph = backdropTexture(pano, this.recentPanoramas);
+    if (photograph) this.addPanorama(photograph, b, yaw);
+    // Disposing a local HDR wrapper also releases its renderer-generated reflection map.
+    this.scene.environment = backdropTexture(hdr, this.recentEnvironments);
     if (hdr) {
-      // The renderer rebuilds filtered reflections from the HDR pixels after context restoration.
-      this.scene.environment = hdr;
       this.scene.environmentIntensity = b.env;
       this.scene.environmentRotation.set(0, yaw + Math.PI / 2, 0);
       let peak = lightPeaks.get(hdr);
@@ -252,8 +257,6 @@ export class World implements Exposable {
           if (!disc.parent) this.scene.add(disc);
         }
       }
-    } else {
-      this.scene.environment = null;
     }
     this.scene.background = new THREE.Color(kind === 'room' ? '#0b0c0e' : '#20242a');
     // the paper sweep of the dark studio
