@@ -87,7 +87,7 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
   const mapping = new THREE.Matrix4(), corner = new THREE.Vector4();
   const savedColor = new THREE.Color(), lastEye = new THREE.Vector3(), lastTurn = new THREE.Quaternion();
   let present: SkyImage | undefined, past: SkyImage | undefined, writing: SkyImage | undefined;
-  let strip = 0, strips = MIN_STRIPS, frameSeconds = .05, failed = false, verified = false;
+  let strip = 0, strips = MIN_STRIPS, frameSeconds = .05, failed = false, verified = false, fboVerified = false;
   let weather: object | undefined, lastTravel = NaN, lastDate = NaN, lastFov = NaN, lastW = 0, lastH = 0;
 
   function reset() { past = present = writing = undefined; strip = 0; }
@@ -149,8 +149,13 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
     try {
       renderer.setRenderTarget(target);
       if (!image.checked) {
-        const gl = renderer.getContext();
-        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('Incomplete cloud framebuffer');
+        // checkFramebufferStatus forces a synchronous GPU-process IPC flush on Chromium/ANGLE;
+        // once half-float completeness passes for this context, avoid re-stalling on every view arrival.
+        if (!fboVerified) {
+          const gl = renderer.getContext();
+          if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('Incomplete cloud framebuffer');
+          fboVerified = true;
+        }
         image.checked = true;
       }
       renderer.autoClear = false;
@@ -174,7 +179,7 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
   return {
     compositeMesh:new THREE.Mesh(mesh.geometry,composite),
     invalidate,
-    restored() { reset(); weather = undefined; failed = verified = false; for (const image of images) image.checked = false; },
+    restored() { reset(); weather = undefined; failed = verified = fboVerified = false; for (const image of images) image.checked = false; },
     render(w: number, h: number, currentWeather: object, travel: number, date: number, draw: () => void, elapsed = .05) {
       if (failed) return false;
       let paddedW = w + 2 * Math.ceil(w / 8), paddedH = h + 2 * Math.ceil(h / 8);

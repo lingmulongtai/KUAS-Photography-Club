@@ -143,7 +143,10 @@ test('a full-HD viewport keeps its native sampling within the memory budget and 
   h.history.invalidate();
   h.history.invalidate();
   assert.equal(released, 3);
+  let fboChecksAfterInvalidate = 0;
+  h.gl.checkFramebufferStatus = () => { fboChecksAfterInvalidate++; return 2; };
   h.warmSeed();
+  assert.equal(fboChecksAfterInvalidate, 0, 'verified context skips redundant checkFramebufferStatus after view invalidation');
 });
 
 test('the high-density panorama spends fewer rays outside the viewport and covers a continuous 18-degree turn', () => {
