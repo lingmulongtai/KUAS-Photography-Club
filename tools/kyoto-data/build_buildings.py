@@ -17,6 +17,7 @@ houses there are a pixel or two across. Layout (all little-endian, int16 streams
     uint8  n, h, kind; int8 ground
     uint16 dx, dz          outline steps modulo 65536, 0.25 m (each outline starts from the previous one's last point)
 """
+import gzip
 import json
 import math
 import os
@@ -42,11 +43,12 @@ USAGE = {
 
 def heightfield():
     """The same blended terrain the browser uses (heightfield.ts), to store ground offsets."""
-    meta = json.load(open(os.path.join(OUT, 'terrain.json')))
-    import gzip
+    with open(os.path.join(OUT, 'terrain.json'), encoding='utf-8') as stream:
+        meta = json.load(stream)
 
     def load(m):
-        b = gzip.decompress(open(os.path.join(OUT, m['file']), 'rb').read())
+        with gzip.open(os.path.join(OUT, m['file']), 'rb') as stream:
+            b = stream.read()
         n = m['nx'] * m['nz']
         lo = np.frombuffer(b[:n], np.uint8).astype(np.uint16)
         hi = np.frombuffer(b[n:2 * n], np.uint8).astype(np.uint16)
@@ -266,15 +268,18 @@ def export_buildings(buildings, *, box=R.BUILDINGS, stem='buildings', ground_at=
     out += bytes(np.array(pn, np.uint8)) + bytes(np.array(ph, np.uint8)) + bytes(np.array(pk, np.uint8)) + np.array(pg, np.int8).tobytes()
     out += planes(pdx) + planes(pdz)
     size = write_gz(stem+'.bin', out)
-    json.dump({'box': box, 'q': Q, 'boxes': len(bq), 'polys': len(polys), 'points': int(len(pdx))},
-              open(os.path.join(OUT, stem+'.json'), 'w'))
+    with open(os.path.join(OUT, stem+'.json'), 'w', encoding='utf-8') as stream:
+        json.dump({'box': box, 'q': Q, 'boxes': len(bq), 'polys': len(polys), 'points': int(len(pdx))}, stream)
     if stem=='buildings':
-        json.dump(names, open(os.path.join(CACHE, 'building-names.json'), 'w'), ensure_ascii=False, indent=0)
+        with open(os.path.join(CACHE, 'building-names.json'), 'w', encoding='utf-8') as stream:
+            json.dump(names, stream, ensure_ascii=False, indent=0)
     print(f'{len(bq)} boxes, {len(polys)} polygons ({len(pdx)} points), {dropped} left out; raw {len(out)} gz {size}')
 
 
 def main():
-    export_buildings(pickle.load(open(os.path.join(CACHE,'buildings.pkl'),'rb')))
+    with open(os.path.join(CACHE, 'buildings.pkl'), 'rb') as stream:
+        records = pickle.load(stream)
+    export_buildings(records)
 
 
 if __name__ == '__main__':
