@@ -104,7 +104,10 @@ const isCurrent = (href: string) => path === href || path.startsWith(href);
   const settle = () => moveTo(current, true);
   settle();
   document.fonts?.ready.then(settle);
-  window.addEventListener('resize', settle);
+  window.addEventListener('resize', () => {
+    if (header?.classList.contains('open') && btn && !btn.getClientRects().length) setOpen(false);
+    settle();
+  });
 
   const onScroll = () => header?.classList.toggle('scrolled', window.scrollY > 24);
   onScroll();
