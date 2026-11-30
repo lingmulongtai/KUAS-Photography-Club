@@ -32,6 +32,12 @@ python3 build_buildings.py
 python3 -m unittest discover -s . -p 'test_*.py'
 ```
 
+After regenerating the startup assets, use libdeflate-gzip 1.18 on PATH to reproduce their smaller gzip streams. From the repository root run
+
+```sh
+python tools/kyoto-data/repack_gzip.py public/kyoto/buildings.bin public/kyoto/terrain-far.bin public/kyoto/terrain-near.bin public/kyoto/tree-cover.bin public/kyoto/woodland.json.gz
+```
+
 From the repository root, run `node --experimental-strip-types tools/kyoto-data/build-southern-night-lights.mjs` after updating terrain grids, regional roads or tunnels. The light map uses surface road length and width. Where regional sheets overlap, it follows the same priority as the 3D scene.
 
 The building exporter keeps houses of at least 14m² within 1km of the KUAS--Togetsukyo
