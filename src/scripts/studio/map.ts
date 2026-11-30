@@ -100,7 +100,7 @@ export class FloorMap {
     };
   }
 
-  draw(s: MapState) {
+  draw(s: MapState, smooth = true) {
     this.last = s;
     const P = this.palette();
     const c = this.canvas;
@@ -130,9 +130,10 @@ export class FloorMap {
       const cz = (Math.min(...zs) + Math.max(...zs)) / 2;
       const extent = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs), 0.5);
       const want = Math.min(w, h) / (extent * 1.6 + 0.4);
-      this.scale += (want - this.scale) * 0.15;
-      this.center.x += (cx - this.center.x) * 0.15;
-      this.center.z += (cz - this.center.z) * 0.15;
+      const step = smooth ? 0.15 : 1;
+      this.scale += (want - this.scale) * step;
+      this.center.x += (cx - this.center.x) * step;
+      this.center.z += (cz - this.center.z) * step;
     }
 
     // grid: 10 cm, 1 m or 5 m depending on the zoom

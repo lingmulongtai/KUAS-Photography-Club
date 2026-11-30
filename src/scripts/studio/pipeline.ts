@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { SENSOR_H, cameraEV, vfov, type Shot } from './optics';
+import { SENSOR_H, cameraEV, focusedFov, type Shot } from './optics';
 
 /**
  * A small "camera" renderer: the scene is rendered in linear HDR, averaged over the
@@ -475,9 +475,7 @@ export class Pipeline {
     const crop = shot.crop ?? 1;
     const f = shot.mm / 1000;
     const focus = Math.max(shot.focus, f * 1.5);
-    // focusing close moves the lens away from the sensor, which narrows the view ("breathing")
-    const imageDist = shot.breathing ? (focus * f) / (focus - f) : f;
-    camera.fov = (vfov(imageDist * 1000, crop) * 180) / Math.PI;
+    camera.fov = (focusedFov(shot) * 180) / Math.PI;
     camera.updateProjectionMatrix();
     world.prepare?.(camera, now - shot.t, now, THREE.MathUtils.degToRad(camera.fov) / this.h);
 

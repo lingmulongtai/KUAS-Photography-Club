@@ -35,6 +35,8 @@ interface StageState {
   h: number;
 }
 
+export const stageVisibility = { rootMargin: '160px 0px' };
+
 const stages = new Map<HTMLElement, StageState>();
 let frameId: number | null = null;
 let last = 0;
@@ -73,7 +75,7 @@ function getObserver() {
         }
         syncLoop();
       },
-      { rootMargin: '160px 0px' },
+      stageVisibility,
     );
   }
   return observer;

@@ -1,9 +1,10 @@
 import * as THREE from 'three';
+import { stageVisibility } from '../gl/stage';
 import { World } from './world';
 import { Stacker } from './pipeline';
 import { BACKDROPS, type BackdropId } from './assets';
 import { SUBJECT_NAMES, type SubjectId } from './subjects';
-import { APERTURE_STOPS, FOCAL_LADDER, ISO_LADDER, SHUTTER_FULL, apertureText, depthOfField, distanceText, nearest, shutterText } from './optics';
+import { APERTURE_STOPS, FOCAL_LADDER, ISO_LADDER, SHUTTER_FULL, apertureText, depthOfField, distanceText, focusedFov, nearest, shutterText } from './optics';
 import { bindSegments, drawHistogram, evText, lazyStage, setText, whenReady } from './ui';
 import { StudioCamera, type Angle, type Hold } from './camera';
 import { Lighting, ambientStops, type FlashMode, type LightColor, type LightKind } from './lights';
@@ -364,7 +365,8 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
       if (selected !== null) lighting.remove(selected);
       selectLight(lighting.lights[0]?.id ?? null);
     });
-    const map = new FloorMap($<HTMLCanvasElement>('[data-map]')!, {
+    const mapCanvas = $<HTMLCanvasElement>('[data-map]')!;
+    const map = new FloorMap(mapCanvas, {
       camera: (x, z) => {
         cam.standAt(x, z);
         ladders.dist.set(cam.place.dist);
@@ -695,10 +697,10 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
       af.style.left = `${Math.max(3, Math.min(97, u * 100))}%`;
       af.style.top = `${Math.max(4, Math.min(96, v * 100))}%`;
     };
-    const paintMap = () => {
+    const paintMap = (smooth = true) => {
       const c = cam.camera;
       const fwd = c.getWorldDirection(new THREE.Vector3());
-      const vf = THREE.MathUtils.degToRad(c.fov);
+      const vf = smooth ? THREE.MathUtils.degToRad(c.fov) : focusedFov(cam.shot);
       const src = world.flareSource;
       map.draw({
         aim: { x: cam.aim.x, z: cam.aim.z },
@@ -709,8 +711,39 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
         sun: src && src.dir.y > -0.05 && place !== 'lightroom' ? { x: src.dir.x, z: src.dir.z } : null,
         north: place === 'stars',
         dots: place === 'flowers' ? world.flowers?.dots ?? null : null,
+      }, smooth);
+    };
+
+    // On narrow screens the plan and viewfinder can be several screens apart.
+    let mapVisible = false;
+    let previewVisible = false;
+    let mapFrame: number | null = null;
+    const requestMap = () => {
+      if (!mapVisible || previewVisible || document.hidden || mapFrame !== null) return;
+      mapFrame = requestAnimationFrame(() => {
+        mapFrame = null;
+        if (!mapVisible || previewVisible || document.hidden) return;
+        cam.update(0);
+        paintMap(false);
       });
     };
+    const mapObserver = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.target === mapCanvas) mapVisible = entry.isIntersecting;
+        else previewVisible = entry.isIntersecting;
+      }
+      requestMap();
+    }, stageVisibility);
+    mapObserver.observe(mapCanvas);
+    mapObserver.observe(stage);
+    new ResizeObserver(requestMap).observe(mapCanvas);
+    new MutationObserver(requestMap).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    world.onChange = requestMap;
+    document.addEventListener('visibilitychange', requestMap);
+    root.addEventListener('input', requestMap);
+    root.addEventListener('click', requestMap);
+    for (const event of ['pointerdown', 'pointerup', 'pointercancel']) mapCanvas.addEventListener(event, requestMap);
+    mapCanvas.addEventListener('pointermove', event => { if (event.buttons) requestMap(); });
 
     const prepare = () => {
       // the flash and lamps are set for the picture about to be taken
@@ -810,7 +843,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
           paintInfo();
         }
         paintAf();
-        if (frame % 2 === 0) paintMap();
+        if (mapVisible && frame % 2 === 0) paintMap();
       },
     };
   });
