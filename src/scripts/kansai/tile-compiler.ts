@@ -58,7 +58,8 @@ export function tileCompiler(){
     const corners:Point[]=[nw,se,[west,south],[east,north]];
 
     const ground=terrainSampler(elevations,west,south,east,north);
-    const [tile,fields,tags,canopy,surfaces,edges,lidar,heightsByBuilding,survey,sacredSites]=await Promise.all([sources.network(x,y),sources.fields(key,slot),sources.tags(key,slot),
+    const [tile,fields,tags,canopy,surfaces,edges,lidar,heightsByBuilding,survey,sacredSites]=await Promise.all([sources.network(x,y),
+      datum==='orthometric'?[]:sources.fields(key,slot),sources.tags(key,slot),
       includeTrees?sources.canopy(corners):null,sources.surfaces(x>>1,y>>1),sources.edges(x,y),
       hyogoHeights(x,y),heightSources(x,y,corners),roofSurvey(x>>4,y>>4),
       datum==='orthometric'?sacredForZ16(x,y):Promise.resolve([] as SacredSite[])]);
@@ -278,15 +279,15 @@ export function tileCompiler(){
       }
       drawRailPolyline(groundMesh,job.pts,bounds,ground,xyz,job.opts);
     }
-    if(datum!=='orthometric')for(const f of fields){
-        for(const rings of polygons(f,x>>4,y>>4,12)){
-          const color:RGB=f.properties.kind===1?[128,128,84]:[141,119,81];
-          // Trace the real bunds above the aerial image so field crops retain their photographed colour.
-          for(const ring of rings)for(let j=0;j<ring.length;j++){
-            const a=ring[j],b=ring[(j+1)%ring.length];
-            strip(groundMesh,xyz(a,ground(a)+.55),xyz(b,ground(b)+.55),1.15,color,.4);
-          }
+    for(const f of fields){
+      for(const rings of polygons(f,x>>4,y>>4,12)){
+        const color:RGB=f.properties.kind===1?[128,128,84]:[141,119,81];
+        // Trace the real bunds above the aerial image so field crops retain their photographed colour.
+        for(const ring of rings)for(let j=0;j<ring.length;j++){
+          const a=ring[j],b=ring[(j+1)%ring.length];
+          strip(groundMesh,xyz(a,ground(a)+.55),xyz(b,ground(b)+.55),1.15,color,.4);
         }
+      }
     }
     const side=28;
     if(canopy)for(let i=0;i<side;i++)for(let j=0;j<side;j++){
