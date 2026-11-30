@@ -1,5 +1,4 @@
-import { mountStage } from '../gl/stage';
-import { createHero, type HeroMode, type HeroStatus, type HeroView } from './scene';
+import type { HeroMode, HeroStatus, HeroView } from './scene';
 import { createLook, kelvin, lookAt, phaseName } from './palette';
 import { jstDateAt, jstMinutes, jstParts, moonPhaseName, moonPosition, moonTimes, sunPosition } from './astro';
 import { createSkyTime, wrapDay } from './sky-time';
@@ -9,9 +8,15 @@ import { SPOTS, type SpotId } from '../../data/spots';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, PANORAMA_VIEWS, VIEWS, spotDestination } from './views';
 import type {Season} from './seasons';
 
-const stage = document.querySelector<HTMLElement>('.stage[data-demo="hero"]');
-const hero = stage?.closest<HTMLElement>('.hero');
-if (stage && hero) {
+interface SceneDriver {
+  mountStage: typeof import('../gl/stage').mountStage;
+  createHero: typeof import('./scene').createHero;
+}
+
+export function startHome(driver?: SceneDriver) {
+  const stage = document.querySelector<HTMLElement>('.stage[data-demo="hero"]');
+  const hero = stage?.closest<HTMLElement>('.hero');
+  if (!stage || !hero) return;
   let en = hero.dataset.lang === 'en';
   const framePanel = hero.querySelector<HTMLElement>('[data-frame-panel]')!;
   let onFrameSubmitted: (() => void) | undefined;
@@ -289,7 +294,7 @@ if (stage && hero) {
   const cores = navigator.hardwareConcurrency || 4;
   const quality = coarse || cores < 6 || window.innerWidth < 900 ? 0.55 : 1;
 
-  let demo: ReturnType<typeof createHero> | null = null;
+  let demo: ReturnType<SceneDriver['createHero']> | null = null;
   const touchControls = createExploreButtons(exploreTouch, movement => demo?.setTouchMove(movement.forward,movement.side,movement.up,movement.fast));
   let stopRefraction: (() => void)[] = [];
   const removeRefraction = () => { stopRefraction.forEach(stop => stop()); stopRefraction = []; };
@@ -307,10 +312,10 @@ if (stage && hero) {
     document.dispatchEvent(new Event('hero:error'));
   };
   let mounted = null;
-  try { mounted = mountStage(
+  try { mounted = driver?.mountStage(
     stage,
     (renderer, el) =>
-      (demo = createHero(renderer, el, {
+      (demo = driver.createHero(renderer, el, {
         previousOpening, requestedOpening:new URLSearchParams(location.search).get('view'),
         now: () => (sky.live && !sky.transitioning ? new Date() : jstDateAt(new Date(), wrapDay(shown()))),
         cloudTravelMinutes: () => sky.clouds(performance.now()),
@@ -393,7 +398,7 @@ if (stage && hero) {
     // The scene already uses a multisampled HDR target. Its final full-screen quad
     // needs no second antialiasing buffer on the default framebuffer.
     { maxDpr: quality < 1 ? 1.5 : 2, alwaysOn: false, antialias: false },
-  ); } catch (error) { console.warn('Kyoto scene unavailable', error); }
+  ) ?? null; } catch (error) { console.warn('Kyoto scene unavailable', error); }
 
   document.addEventListener('home:language', () => {
     en = hero.dataset.lang === 'en';
@@ -499,6 +504,7 @@ if (stage && hero) {
   });
 
   if (!mounted) {
+    stage.classList.add('no-gl');
     fallback();
   }
 }
