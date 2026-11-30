@@ -41,7 +41,7 @@ const main = [
 <div class="sl" data-studio data-lang={lang}>
   <div class="sl-top">
     <div class="sl-main">
-      <div class="stage sl-stage" data-loading={loadingText}
+      <div class="stage sl-stage" role="group" aria-label={t('撮影スタジオ', 'Photo studio')} tabindex="-1" data-loading={loadingText}
         data-failed={t('3D 素材を読み込めませんでした', 'The 3D studio could not be loaded')}
         data-unavailable={t('このブラウザーでは3D撮影スタジオを開始できませんでした。', 'The 3D studio could not start in this browser.')}>
         <canvas aria-label={t('カメラの設定を変えて撮影できる3Dの撮影スタジオ。ドラッグで構図を動かし、タップでピントを合わせます', 'A 3D photo studio where you change the camera settings and take pictures. Drag to frame, tap to focus')}></canvas>

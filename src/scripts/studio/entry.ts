@@ -41,6 +41,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach(root => {
     button.addEventListener('click', () => {
       const id = button.dataset.startMission!;
       setMission(id);
+      stage.focus({ preventScroll: true });
       showStage();
       chooseMission?.(id);
     });
