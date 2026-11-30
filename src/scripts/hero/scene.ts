@@ -55,7 +55,7 @@ import { decodeTreeCover } from './tree-cover';
 import { infrastructureMask } from './forest-infrastructure';
 import { buildDaimonji, fireClearing } from './daimonji';
 import { landmarkOrbit } from './landmark-orbit';
-import { createIntroCameraMotion } from './intro-camera';
+import { createIdleCamera } from './idle-camera';
 import { createSharedPhotoSlot } from './shared-photo';
 import { VIEWS, flightLift, openingPanorama, viewBelowClouds, type ViewDef, type HeroView, type HeroDestination } from './views';
 import { openingPriorities } from './opening-priority';
@@ -125,8 +125,6 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   /** The camera started moving to (or arrived at) a view. */
   onMode?: (mode: HeroMode, arrived: boolean) => void;
   reducedMotion?: boolean;
-  /** Let the camera drift slowly over the city (off on touch screens, where it makes fine detail shimmer). */
-  drift?: boolean;
   /** Length of the flight to the campus, seconds. */
   flightSeconds?: number;
   /** Screen areas (stage pixels) the place pins should keep out of, such as the headline. */
@@ -234,6 +232,7 @@ export function createHero(
   let kyotoLamps:THREE.Object3D|undefined;
   let ensureRegionalGround:(()=>Promise<void>)|undefined;
   let flightRequest=0;
+  let waitingForGround=false;
   let travelBounds:Box=[-34000,-19000,13000,20000];
   let orbitObstruction: ((x:number,z:number)=>number) | undefined;
   let orbitCanopy: ((x:number,z:number)=>number) | undefined;
@@ -1444,7 +1443,7 @@ export function createHero(
   /* ---------- camera: the view from Shogunzuka, and a flight to the campus ---------- */
 
   const rotation = createLookRotation();
-  const introCamera = createIntroCameraMotion();
+  const idleCamera = createIdleCamera();
   const zoom = createViewZoom();
   let baseFov = camera.fov;
   const updateZoom = () => { camera.fov = zoom.fov(baseFov); camera.updateProjectionMatrix(); updatePointScale(); };
@@ -1452,25 +1451,27 @@ export function createHero(
   // Lift applied to an orbiting eye this frame, eased so terrain and tree crowns crossing the
   // sightline raise the camera smoothly instead of in steps as it turns.
   let orbitPoseLift = 0, orbitLift: number | null = null;
-  const stopIntroCamera = () => {
-    const offset = introCamera.stop();
-    lookDrag.yaw += offset.yaw;
-    lookDrag.pitch += offset.pitch;
-  };
-  // Let manual input take over at the angle the visitor was already seeing.
   const heroControls = el.closest<HTMLElement>('.hero') ?? el;
-  heroControls.addEventListener('pointerdown', () => { stopIntroCamera(); warmRegionalOnInteract?.(); }, true);
+  const heldPointers = new Set<number>();
+  heroControls.addEventListener('pointerdown', event => {
+    heldPointers.add(event.pointerId);
+    idleCamera.pause();
+    warmRegionalOnInteract?.();
+  }, true);
+  const releasePointer = (event: PointerEvent) => {
+    if (heldPointers.delete(event.pointerId)) idleCamera.pause();
+  };
+  window.addEventListener('pointerup', releasePointer, true);
+  window.addEventListener('pointercancel', releasePointer, true);
   heroControls.addEventListener('keydown', event => {
-    if (['Enter', ' ', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'w', 'a', 's', 'd', 'q', 'e'].includes(event.key)) {
-      stopIntroCamera();
-      warmRegionalOnInteract?.();
-    }
+    idleCamera.pause();
+    if (['Enter', ' ', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'w', 'a', 's', 'd', 'q', 'e'].includes(event.key)) warmRegionalOnInteract?.();
   }, true);
   let exploring=false,freeBearing=0,freePitch=0,lastInput=performance.now(),nextAreaCheck=0;
   const freePosition=new THREE.Vector3(),freeCenter=new THREE.Vector3();
   const keys=new Set<string>();
   const touchMove={forward:0,side:0,up:0,fast:false};
-  const clearKeys=()=>{ keys.clear(); touchMove.forward=touchMove.side=touchMove.up=0; touchMove.fast=false; };
+  const clearKeys=()=>{ heldPointers.clear(); idleCamera.pause(); keys.clear(); touchMove.forward=touchMove.side=touchMove.up=0; touchMove.fast=false; };
   window.addEventListener('blur',clearKeys);
   document.addEventListener('visibilitychange',()=>{if(document.hidden)clearKeys();});
   el.addEventListener('keydown',e=>{
@@ -1497,7 +1498,6 @@ export function createHero(
     if (ray.ray.direction.y > .01) meteors.burst(1);
   },()=>!flight,()=>!exploring&&(mode==='campus'||!!VIEW.orbit),(ratio)=>{ zoom.pinch(ratio); updateZoom(); },()=>true);
 
-  let modeSince = 0;
   let flight: {
     to: HeroMode;
     t: number;
@@ -1514,7 +1514,7 @@ export function createHero(
     regrow: boolean;
   } | null = null;
   env.uCampus.value.set(CAMPUS_CENTER.x, CAMPUS_CENTER.z);
-  const ORBIT = { radius: 230, height: 165, start: 25 * RAD, speed: 0.03 };
+  const ORBIT = { radius: 230, height: 165, start: 25 * RAD };
   const pose = { pos: new THREE.Vector3(), target: new THREE.Vector3() };
   const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
 
@@ -1524,7 +1524,7 @@ export function createHero(
     p2.lerpVectors(p0,p3,.75).y+=lift*.7;
   }
 
-  function cityPose(t: number, out = pose) {
+  function cityPose(out = pose) {
     if (VIEW.orbit) {
       const p = landmarkOrbit(VIEW.orbit,eye,lookDrag.yaw,lookDrag.pitch,groundAt ?? (()=>40),orbitObstruction,orbitCanopy);
       orbitPoseLift = p.lift;
@@ -1532,18 +1532,17 @@ export function createHero(
       out.target.set(p.target.x,p.target.y,p.target.z);
       return out;
     }
-    const drift = opts.reducedMotion || opts.drift === false ? 0 : Math.sin(t * 0.05) * 0.8;
     const focus=VIEW.focusBearing??VIEW.bearing;
     const framing=THREE.MathUtils.clamp(camera.aspect/1.35,.35,1);
-    const b = (focus + (VIEW.bearing-focus)*framing + drift + lookDrag.yaw + introCamera.offset.yaw) * RAD;
-    const p = THREE.MathUtils.clamp(VIEW.pitch + lookDrag.pitch + introCamera.offset.pitch, -80, 89) * RAD;
+    const b = (focus + (VIEW.bearing-focus)*framing + lookDrag.yaw) * RAD;
+    const p = THREE.MathUtils.clamp(VIEW.pitch + lookDrag.pitch, -80, 89) * RAD;
     out.pos.copy(eye);
     out.target.set(eye.x + Math.sin(b) * Math.cos(p) * 1000, eye.y + Math.sin(p) * 1000, eye.z - Math.cos(b) * Math.cos(p) * 1000);
     return out;
   }
 
-  function campusPose(t: number, out = pose) {
-    const a = ORBIT.start - (opts.reducedMotion ? 0 : (t - modeSince) * ORBIT.speed) + lookDrag.yaw * RAD;
+  function campusPose(out = pose) {
+    const a = ORBIT.start + lookDrag.yaw * RAD;
     out.target.copy(campus).setY(campus.y);
     // A spherical orbit reaches an overhead view without passing through the ground.
     const elevation = THREE.MathUtils.clamp(Math.atan2(ORBIT.height, ORBIT.radius) / RAD + lookDrag.pitch, 5, 89) * RAD;
@@ -1564,21 +1563,25 @@ export function createHero(
   }
 
   /** Fly to the campus, or to one of the viewpoints over the city. */
-  function flyTo(target: 'campus' | HeroView, t: number) {
+  function flyTo(target: 'campus' | HeroView) {
     warmRegionalOnInteract?.();
+    idleCamera.pause();
+    if(waitingForGround){waitingForGround=false;opts.onAreaLoading?.(false);}
     const request=++flightRequest;
     const needsRegional = target.startsWith('region-') || target === 'hikone' || target === 'yogo' || target === 'todaiji' || target === 'kasuga' || target === 'heijoPalace'
       || target === 'kix' || target === 'itami' || target === 'kobeAirport'
       || target === 'abenoHarukas' || target === 'umedaSky' || target === 'tsutenkaku' || target === 'osakaStation' || target === 'usj';
     if(needsRegional && !regional && ensureRegionalGround){
+      waitingForGround=true;
       opts.onAreaLoading?.(true);
       void ensureRegionalGround().then(()=>{
+        if(request!==flightRequest)return;
+        waitingForGround=false;
         opts.onAreaLoading?.(false);
-        if(regional && request===flightRequest)flyTo(target,clock);
+        if(regional)flyTo(target);
       });
       return;
     }
-    stopIntroCamera();
     const fromExplorer=exploring?{pos:camera.position.clone(),target:lastTarget.clone()}:null;
     if(exploring){exploring=false;clearKeys();el.removeAttribute('tabindex');opts.onExplore?.(false);labels?.invalidateLayout();}
     zoom.reset();
@@ -1603,10 +1606,9 @@ export function createHero(
     cancelTerrainRecenter?.();
     cancelTreePlanting?.();
     const blank = () => ({ pos: new THREE.Vector3(), target: new THREE.Vector3() });
-    const from = fromExplorer ?? (flight ? { pos: camera.position.clone(), target: lastTarget.clone() } : mode === 'city' ? cityPose(t, blank()) : campusPose(t, blank()));
+    const from = fromExplorer ?? (flight ? { pos: camera.position.clone(), target: lastTarget.clone() } : mode === 'city' ? cityPose(blank()) : campusPose(blank()));
     resetLook();
     const seconds = opts.flightSeconds ?? 5;
-    modeSince = t + seconds;
     const viewChanged = nextView !== view;
     const locationChanged = viewChanged || mode !== to || !!flight || !!fromExplorer;
     if (viewChanged) {
@@ -1632,7 +1634,6 @@ export function createHero(
       }
       flight = null;
       mode = to;
-      modeSince = t;
       env.uHighlight.value = to === 'campus' ? 1 : 0;
       opts.onMode?.(to, false);
       opts.onMode?.(to, true);
@@ -1640,7 +1641,7 @@ export function createHero(
       return;
     }
 
-    const end = to === 'city' ? cityPose(t, blank()) : campusPose(modeSince, blank());
+    const end = to === 'city' ? cityPose(blank()) : campusPose(blank());
     const p0 = from.pos;
     const p3 = end.pos;
     flight = {
@@ -1663,10 +1664,16 @@ export function createHero(
 
   const lastTarget = new THREE.Vector3();
   const bez = new THREE.Vector3();
-  function placeCamera(t: number, dt: number) {
-    if (opts.reducedMotion) stopIntroCamera();
-    else introCamera.step(dt, loading.canDraw && !document.documentElement.classList.contains('hero-intro-open') && !flight && !exploring && mode === 'city' && view === 'shogunzuka', false);
+  function placeCamera(dt: number) {
     rotation.step(dt, opts.reducedMotion ?? false);
+    const focus = document.activeElement;
+    const readingPin = labels?.reading || (focus && labels?.layer.contains(focus) && focus.matches(':focus-visible'));
+    if (opts.reducedMotion || flight || waitingForGround || exploring || heldPointers.size || readingPin ||
+        document.documentElement.classList.contains('hero-intro-open')) {
+      idleCamera.pause();
+    } else {
+      idleCamera.step(dt, lookDrag, mode === 'campus' ? undefined : VIEW.sweep);
+    }
     const now=performance.now(),inputDt=Math.min(.1,(now-lastInput)/1000);lastInput=now;
     if(exploring){
       orbitLift = null;
@@ -1696,7 +1703,7 @@ export function createHero(
         .addScaledVector(flight.p1, 3 * u * u * e)
         .addScaledVector(flight.p2, 3 * u * e * e)
         .addScaledVector(flight.p3, e * e * e);
-      const end = flight.to === 'city' ? cityPose(t) : campusPose(Math.max(t, modeSince));
+      const end = flight.to === 'city' ? cityPose() : campusPose();
       // look ahead a little sooner than we move
       const te = ease(Math.min(1, flight.t * 1.2));
       lastTarget.copy(flight.t0).lerp(end.target, te);
@@ -1715,12 +1722,11 @@ export function createHero(
       if (flight.t >= 1) {
         mode = flight.to;
         flight = null;
-        modeSince = t;
         opts.onMode?.(mode, true);
         labels?.invalidateLayout();
       }
     } else {
-      const p = mode === 'city' ? cityPose(t) : campusPose(t);
+      const p = mode === 'city' ? cityPose() : campusPose();
       camera.position.copy(p.pos);
       if (mode === 'city' && VIEW.orbit) {
         // Rise quickly so the eye never sinks into a crest, settle back down slowly.
@@ -1769,7 +1775,7 @@ export function createHero(
     /** Send a few shooting stars at once. */
     burst: (n: number) => meteors.burst(n),
     /** Fly to the campus or back to the view from Shogunzuka. */
-    flyTo: (to: 'campus' | HeroView) => flyTo(to, clock),
+    flyTo,
     setSeason(value){season=value;},
     setLanguage(language) {
       labelLanguage = language;
@@ -1782,15 +1788,16 @@ export function createHero(
     setExploring(enabled){
       if(exploring===enabled)return;
       if(enabled)warmRegionalOnInteract?.();
-      stopIntroCamera();
+      idleCamera.pause();
       if(enabled){
+        if(waitingForGround){++flightRequest;waitingForGround=false;opts.onAreaLoading?.(false);}
         flight=null;resetLook();freePosition.copy(camera.position);freeCenter.copy(freePosition);
         terrainRecenter?.(freePosition,true);shadow.invalidate();
         const d=lastTarget.clone().sub(camera.position).normalize();freeBearing=Math.atan2(d.x,-d.z)/RAD;freePitch=Math.asin(d.y)/RAD;
         ensureCityRegion?.(freePosition,freeBearing);nextAreaCheck=performance.now()+250;
         exploring=true;env.uHighlight.value=1;el.tabIndex=0;el.focus({preventScroll:true});opts.onExplore?.(true);
         labels?.invalidateLayout();
-      }else {flyTo(mode==='campus'?'campus':view,clock);labels?.invalidateLayout();}
+      }else {flyTo(mode==='campus'?'campus':view);labels?.invalidateLayout();}
     },
     get exploring(){return exploring;},
     get mode() {
@@ -1824,7 +1831,7 @@ export function createHero(
       const cloudSeconds=cloudClock.step(travel,dt,opts.reducedMotion);
       const cloudFrame=cloudMotion.step(cloudSeconds,dt,clouds.weather.wind,opts.reducedMotion);
       clouds.uniforms.uWind.value.set(cloudFrame.seconds*clouds.weather.wind[0],cloudFrame.seconds*clouds.weather.wind[1]);
-      placeCamera(t, dt);
+      placeCamera(dt);
       updateBasinLod?.();
       if(kyotoLamps)kyotoLamps.visible=env.uCity.value>0.01 && camera.position.lengthSq()<65000*65000;
       updateFireworks?.(camera,dt,pxPerM);

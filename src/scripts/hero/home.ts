@@ -323,7 +323,6 @@ export function startHome(driver?: SceneDriver) {
         lang: en?'en':'ja',
         trips: JSON.parse(stage.dataset.trips ?? '[]'),
         get reducedMotion() { return motion.matches; },
-        drift: !coarse,
         onStatus,
         get onFrameSubmitted() { return onFrameSubmitted; },
         onProgress: progress => document.dispatchEvent(new CustomEvent('hero:progress', {detail:progress})),
