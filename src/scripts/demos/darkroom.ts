@@ -71,7 +71,7 @@ const FS = /* glsl */ `
  * A print developing in a tray under a red safelight (concept B).
  * Each sheet goes developer → stop → fix; touching the tray stirs the liquid.
  */
-export function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, sources: string[]): Demo {
+export function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, sources: string[], invalidate: () => void): Demo {
   const steps = pageLanguage() === 'en' ? ['DEVELOP', 'STOP', 'FIX'] : ['現像 DEV', '停止 STOP', '定着 FIX'];
   const loader = new THREE.TextureLoader();
   const textures = new Map<string, THREE.Texture>();
@@ -80,7 +80,7 @@ export function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, s
     if (!src) return null;
     let texture = textures.get(src);
     if (!texture) {
-      texture = loader.load(src, undefined, undefined, () => textures.delete(src));
+      texture = loader.load(src, invalidate, undefined, () => textures.delete(src));
       textures.set(src, texture);
     }
     return texture;
@@ -114,6 +114,7 @@ export function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, s
     rip[ri].set((e.clientX - r.left) / r.width, 1 - (e.clientY - r.top) / r.height, curT, strength);
     ri = (ri + 1) % rip.length;
     lastRip = lastUser = curT;
+    invalidate();
   };
   el.addEventListener('pointerdown', (e) => addRipple(e, 1.3));
   el.addEventListener('pointermove', (e) => {
@@ -127,6 +128,7 @@ export function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, s
 
   return {
     t0: 5.2,
+    stillOnDemand: true,
     resize(w, h, dpr) {
       mat.uniforms.uRes.value.set(w * dpr, h * dpr);
     },

@@ -8,12 +8,14 @@ import * as THREE from 'three';
 export interface Demo {
   /** Clock value (seconds) to start from, so the first still frame looks good. */
   t0?: number;
+  /** In reduced motion, redraw only after resize, visibility changes or an explicit invalidation. */
+  stillOnDemand?: boolean;
   resize(width: number, height: number, dpr: number): void;
   /** `dt` is 0 for still frames (first paint, resize, reduced motion). */
   render(t: number, dt: number): void;
 }
 
-export type DemoFactory = (renderer: THREE.WebGLRenderer, el: HTMLElement) => Demo;
+export type DemoFactory = (renderer: THREE.WebGLRenderer, el: HTMLElement, invalidate: () => void) => Demo;
 
 export interface StageOptions {
   maxDpr?: number;
@@ -30,6 +32,7 @@ interface StageState {
   demo: Demo;
   t: number;
   visible: boolean;
+  needsRender: boolean;
   alwaysOn: boolean;
   w: number;
   h: number;
@@ -42,19 +45,32 @@ let frameId: number | null = null;
 let last = 0;
 let observer: IntersectionObserver | null = null;
 
+function wantsFrame(st: StageState, still: boolean) {
+  return (st.visible || st.alwaysOn) && (!still || !st.demo.stillOnDemand || st.needsRender);
+}
+
 function frame(now: number) {
-  const dt = reducedMotion() ? 0 : Math.min(0.05, (now - last) / 1000);
+  const still = reducedMotion();
+  const dt = still ? 0 : Math.min(0.05, (now - last) / 1000);
   last = now;
+  let continuous = false;
   for (const st of stages.values()) {
-    if (!st.visible && !st.alwaysOn) continue;
+    if (!wantsFrame(st, still)) continue;
+    st.needsRender = false;
     st.t += dt;
     st.demo.render(st.t, dt);
+    continuous ||= !still || !st.demo.stillOnDemand;
   }
-  frameId = requestAnimationFrame(frame);
+  if (continuous) frameId = requestAnimationFrame(frame);
+  else {
+    frameId = null;
+    syncLoop();
+  }
 }
 
 function syncLoop() {
-  const active = !document.hidden && Array.from(stages.values()).some(st => st.visible || st.alwaysOn);
+  const still = reducedMotion();
+  const active = !document.hidden && Array.from(stages.values()).some(st => wantsFrame(st, still));
   if (active && frameId === null) {
     last = performance.now();
     frameId = requestAnimationFrame(frame);
@@ -67,11 +83,15 @@ function syncLoop() {
 function getObserver() {
   if (!observer) {
     document.addEventListener('visibilitychange', syncLoop);
+    motionPreference?.addEventListener('change', syncLoop);
     observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
           const st = stages.get(entry.target as HTMLElement);
-          if (st) st.visible = entry.isIntersecting;
+          if (st) {
+            st.visible = entry.isIntersecting;
+            if (st.visible) st.needsRender = true;
+          }
         }
         syncLoop();
       },
@@ -102,7 +122,13 @@ export function mountStage(el: HTMLElement, factory: DemoFactory, options: Stage
 
   let demo: Demo;
   try {
-    demo = factory(renderer, el);
+    demo = factory(renderer, el, () => {
+      const st = stages.get(el);
+      if (st && reducedMotion()) {
+        st.needsRender = true;
+        syncLoop();
+      }
+    });
   } catch (err) {
     console.error(err);
     el.classList.add('no-gl');
@@ -110,7 +136,7 @@ export function mountStage(el: HTMLElement, factory: DemoFactory, options: Stage
     return null;
   }
 
-  const st: StageState = { el, demo, t: demo.t0 ?? 0, visible: false, alwaysOn: !!options.alwaysOn, w: 0, h: 0 };
+  const st: StageState = { el, demo, t: demo.t0 ?? 0, visible: false, needsRender: false, alwaysOn: !!options.alwaysOn, w: 0, h: 0 };
   stages.set(el, st);
 
   const fit = () => {

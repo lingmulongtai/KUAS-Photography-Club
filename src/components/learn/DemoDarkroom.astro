@@ -38,7 +38,7 @@ const en = lang === 'en';
   import { createDarkroom } from '../../scripts/demos/darkroom';
   document.querySelectorAll<HTMLElement>('.stage[data-demo="darkroom"]').forEach((el) => {
     const photos = JSON.parse(el.dataset.photos ?? '[]') as string[];
-    mountStage(el, (renderer, stage) => createDarkroom(renderer, stage, photos));
+    mountStage(el, (renderer, stage, invalidate) => createDarkroom(renderer, stage, photos, invalidate));
   });
 </script>
 
