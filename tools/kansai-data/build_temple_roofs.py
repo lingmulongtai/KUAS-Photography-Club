@@ -1,6 +1,6 @@
 """Model surveyed Kyoto roofs using the prefecture's 0.5 m DCHM + GSI aerials.
 
-Requires numpy, rasterio, pyproj, shapely >= 2.1, Pillow and trimesh >= 4.
+Requires numpy, rasterio, pyproj, shapely >= 2.1, Pillow, trimesh >= 4 and the repository's npm dependencies.
 The source crops, image tile hashes, footprint IDs and reuse conditions live in
 kyoto-roof-surveys/. PLATEAU gives the maximum height. The sheltered timber
 frames are reconstructions; the laser returns describe the exposed roof only.
@@ -261,7 +261,7 @@ def roof_model(info):
         lengths=np.linalg.norm(normals,axis=1)
         normals[lengths<1e-12]=[0,1,0]
         part.vertex_normals=normals/np.maximum(np.linalg.norm(normals,axis=1)[:,None],1e-12)
-    export_landmark(scene, TARGET/(info['site']+'.glb'))
+    export_landmark(scene, TARGET/(info['site']+'.glb'), photo_textures=True)
     print(info['site'],len(faces),'surveyed roof triangles')
     return {'id':info['site'],'pref':'26','lon':lon,'lat':lat,'file':'/kansai/landmarks/'+info['site']+'.glb',
             'rings':[list(footprint.exterior.coords)[:-1]]}
