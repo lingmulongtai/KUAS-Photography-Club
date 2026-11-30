@@ -33,7 +33,10 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach(root => {
     syncLanguageLink();
   }
 
-  const showStage = () => stage.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const showStage = () => {
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    stage.scrollIntoView({ behavior: reduceMotion ? 'instant' : 'smooth', block: 'start' });
+  };
   for (const button of buttons) {
     button.addEventListener('click', () => {
       const id = button.dataset.startMission!;
