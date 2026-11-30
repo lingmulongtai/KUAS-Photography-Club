@@ -106,7 +106,7 @@ test('culling packs the same moving bodies, paint and lamps and preserves traffi
   assert.equal(clipped.group.children[1].visible, false);
   assert.equal(lightPosition.version, version);
   clipped.uniforms.uCity.value = .001;
-  full.update(.1);clipped.update(.1);
+  full.update(0);clipped.update(0);
   assert.equal(lamps.instanceCount, 2 * bodies.instanceCount);
   assert.equal(clipped.group.children[1].visible, true);
   assert.deepEqual(lightPosition.array, originalLamps.getAttribute('aLightPosition').array);

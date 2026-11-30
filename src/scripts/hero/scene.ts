@@ -249,6 +249,7 @@ export function createHero(
   let cancelTreePlanting: (() => void) | null = null;
   let updateGroundRelief: ((x:number,z:number) => void) | undefined;
   let updateStation: (() => void) | undefined;
+  let lastTrafficLights: boolean | undefined;
   let driveCars: ((dt: number) => void) | null = null;
   let warmRegionalOnInteract: (() => void) | undefined;
   /** Cities whose roofs switch to stepped blocks near the camera. */
@@ -1843,7 +1844,12 @@ export function createHero(
       if(expo && expoDistance>11000){expo.dispose();expo=undefined;}
       else if(expo){camera.updateMatrixWorld();expo.update();}
       clouds.prepareField(renderer,camera.position);
-      if (dt > 0) driveCars?.(dt);
+      const trafficLights = env.uCity.value > 0;
+      // The clock can move across dusk even when reduced motion holds cars still.
+      if (driveCars && (dt > 0 || lastTrafficLights !== trafficLights)) {
+        driveCars(dt);
+        lastTrafficLights = trafficLights;
+      }
       if (dt > 0 && !opts.reducedMotion) aircraft.update(dt);
       const half = Math.atan(Math.tan((camera.fov * RAD) / 2) * camera.aspect);
       camera.getWorldDirection(forward);
