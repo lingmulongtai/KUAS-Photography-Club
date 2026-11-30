@@ -19,26 +19,49 @@ function glb(doc, binary) {
   return Buffer.concat([header, json, padding, chunk, binary]);
 }
 
-/** Each landmark accessor owns one tightly packed buffer view. Preserve every attribute and triangle index. */
-export function packLandmark(doc, binary) {
+/** The generators give each accessor a tightly packed view. Keep images and unselected attributes verbatim. */
+export function packLandmark(doc, binary, selectedAttributes) {
   const raw = glb(doc, binary);
+  const byView = new Map();
+  function select(index, mode) {
+    const {bufferView, count} = doc.accessors[index];
+    byView.set(bufferView, {count, mode});
+  }
+  for (const mesh of doc.meshes) {
+    for (const primitive of mesh.primitives) {
+      if (primitive.indices !== undefined) select(primitive.indices, 'INDICES');
+      for (const [name, index] of Object.entries(primitive.attributes)) {
+        if (!selectedAttributes || selectedAttributes.has(name)) select(index, 'ATTRIBUTES');
+      }
+    }
+  }
+  const extensionName = 'EXT_meshopt_compression';
   const chunks = [];
   let length = 0;
+  let decodedLength = 0;
   const bufferViews = doc.bufferViews.map((view, i) => {
-    const {count, type} = doc.accessors[i];
-    const byteStride = view.byteLength / count;
-    const mode = type === 'SCALAR' ? 'INDICES' : 'ATTRIBUTES';
-    const source = binary.subarray(view.byteOffset, view.byteOffset + view.byteLength);
-    const encoded = MeshoptEncoder.encodeGltfBuffer(source, count, byteStride, mode);
-    const extension = {buffer: 0, byteOffset: length, byteLength: encoded.length, byteStride, count, mode};
-    const padding = Buffer.alloc((-encoded.length) & 3);
-    chunks.push(encoded, padding);
-    length += encoded.length + padding.length;
-    return {...view, buffer: 1, extensions: {EXT_meshopt_compression: extension}};
+    const start = view.byteOffset ?? 0;
+    const source = binary.subarray(start, start + view.byteLength);
+    const stream = byView.get(i);
+    let payload = source;
+    let result = {...view, byteOffset: length};
+    if (stream) {
+      const {count, mode} = stream;
+      const byteStride = view.byteLength / count;
+      payload = MeshoptEncoder.encodeGltfBuffer(source, count, byteStride, mode);
+      const extension = {buffer: 0, byteOffset: length, byteLength: payload.length, byteStride, count, mode};
+      result = {...view, buffer: 1, byteOffset: decodedLength, extensions: {[extensionName]: extension}};
+      decodedLength += (view.byteLength + 3) & ~3;
+    }
+    const padding = Buffer.alloc((-payload.length) & 3);
+    chunks.push(payload, padding);
+    length += payload.length + padding.length;
+    return result;
   });
-  const extensionName = 'EXT_meshopt_compression';
-  const packed = glb({...doc, bufferViews, extensionsUsed: [extensionName], extensionsRequired: [extensionName],
-    buffers: [{byteLength: length}, {byteLength: binary.length, extensions: {EXT_meshopt_compression: {fallback: true}}}],
+  const packed = glb({...doc, bufferViews,
+    extensionsUsed: [...(doc.extensionsUsed ?? []), extensionName],
+    extensionsRequired: [...(doc.extensionsRequired ?? []), extensionName],
+    buffers: [{byteLength: length}, {byteLength: decodedLength, extensions: {[extensionName]: {fallback: true}}}],
   }, Buffer.concat(chunks));
 
   // Repetitive façades can already be smaller with ordinary HTTP compression.

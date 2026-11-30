@@ -1,4 +1,4 @@
-"""Extract textured Osaka districts from PLATEAU Osaka 2025 (DracoPy, NumPy, Pillow, pyproj, Shapely 2).
+"""Extract textured Osaka districts from PLATEAU Osaka 2025 (DracoPy, NumPy, Pillow, pyproj, Shapely 2 and npm dependencies).
 
 Each site gathers every LOD2/LOD3 building whose footprint centre lies inside its outline
 from the finest (geometric error 0) tiles of a ward's 3D Tiles survey, and writes one GLB in
@@ -14,6 +14,7 @@ from hashlib import sha256
 import json
 import math
 import struct
+import subprocess
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import urljoin
@@ -283,6 +284,8 @@ def write_glb(site, parts, sources, axes, origin, lon0, lat0, height):
     text += b' ' * (-len(text) % 4)
     header = struct.pack('<4sIIII', b'glTF', 2, 28 + len(text) + len(binary), len(text), 0x4e4f534a)
     glb = header + text + struct.pack('<I4s', len(binary), b'BIN\0') + binary
+    packer = Path(__file__).with_name('pack-osaka-survey.mjs')
+    glb = subprocess.run(['node', str(packer)], input=glb, stdout=subprocess.PIPE, check=True).stdout
     record = dict(id=site['id'], pref='27', lon=round(lon0, 7), lat=round(lat0, 7), ellipsoidHeight=height,
                   file='/kansai/landmarks/' + site['id'] + '.glb', rings=rings)
     print(site['id'], 'buildings', sum(len(s['features']) for s in sources), 'tiles', len(sources),

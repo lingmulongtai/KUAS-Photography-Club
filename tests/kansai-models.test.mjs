@@ -26,6 +26,35 @@ async function viewBytes(glb, jsonLength, view) {
   return data;
 }
 
+test('each surveyed Osaka triangle retains one building facade seed', async () => {
+  for (const {id} of json('landmarks/osaka-surveys.json')) {
+    const glb = readFileSync(new URL('landmarks/' + id + '.glb', root));
+    const length = glb.readUInt32LE(12);
+    const doc = JSON.parse(glb.toString('utf8', 20, 20 + length));
+    const buildings = new Set();
+    for (const primitive of doc.meshes[0].primitives) {
+      const feature = doc.accessors[primitive.attributes._FEATURE];
+      const index = doc.accessors[primitive.indices];
+      const seeds = await viewBytes(glb, length, doc.bufferViews[feature.bufferView]);
+      const faces = await viewBytes(glb, length, doc.bufferViews[index.bufferView]);
+      assert.equal(feature.componentType, 5126);
+      assert.ok(index.componentType === 5123 || index.componentType === 5125);
+      const stride = index.componentType === 5123 ? 2 : 4;
+      for (let i = 0; i < index.count; i += 3) {
+        const a = faces.readUIntLE(i * stride, stride);
+        const b = faces.readUIntLE((i + 1) * stride, stride);
+        const c = faces.readUIntLE((i + 2) * stride, stride);
+        const seed = seeds.readFloatLE(a * 4);
+        assert.ok(seed >= 0 && seed <= 1);
+        assert.equal(seeds.readFloatLE(b * 4), seed);
+        assert.equal(seeds.readFloatLE(c * 4), seed);
+        buildings.add(seed);
+      }
+    }
+    assert.ok(buildings.size > 1, id);
+  }
+});
+
 test('Todaiji roofs and landmark masks remain aligned with the two surveyed buildings',()=>{
   for(const [id,lat,lon,height] of [['todaiji',34.68899310,135.83987322,48.742],
                                      ['todaiji-nandaimon',34.68579835,135.83987561,26.21]]){
