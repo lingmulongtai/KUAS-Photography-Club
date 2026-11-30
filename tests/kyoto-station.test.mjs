@@ -13,12 +13,13 @@ test('only the station main block is replaced; platform roofs are retained',asyn
   assert.ok(data.polys.some(p=>p.ring[0]>-250&&p.ring[0]<180&&p.ring[1]>2080&&p.ring[1]<2140&&!replacesKyotoStation(p.ring)));
 });
 
-async function verifyDistrictAsset(filename) {
+async function verifyDistrictAsset(filename, compression = 'EXT_meshopt_compression') {
   const file = await readFile(new URL('../public/kyoto/' + filename, import.meta.url));
   assert.equal(file.toString('ascii', 0, 4), 'glTF');
   assert.equal(file.readUInt32LE(8), file.length);
   const model = JSON.parse(file.toString('utf8', 20, 20 + file.readUInt32LE(12)));
-  assert.ok(model.extensionsRequired.includes('EXT_meshopt_compression'));
+  assert.ok(model.extensionsRequired.includes(compression));
+  assert.ok(model.bufferViews.some(view => view.extensions?.[compression]));
   assert.ok(model.images.every(image => image.mimeType === 'image/webp' && Number.isInteger(image.bufferView)));
   assert.equal(model.images.length, 10);
   let triangles = 0;
@@ -49,7 +50,7 @@ async function verifyDistrictAsset(filename) {
 test('every station profile retains the surveyed district, embedded photos and plaza', async () => {
   const full = await verifyDistrictAsset('kyoto-station-district.glb');
   const compact = await verifyDistrictAsset('kyoto-station-district-compact.glb');
-  const far = await verifyDistrictAsset('kyoto-station-district-far.glb');
+  const far = await verifyDistrictAsset('kyoto-station-district-far.glb', 'KHR_meshopt_compression');
   assert.ok(compact.bytes < full.bytes * .85, 'the compact detail profile reduces the download');
   assert.ok(far.bytes < full.bytes * .3, 'the distant profile is a fraction of the detail download');
   assert.ok(far.triangles < full.triangles * .35, 'the distant profile is simplified from the detail model');
