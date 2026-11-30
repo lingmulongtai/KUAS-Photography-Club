@@ -132,6 +132,7 @@ for(const root of document.querySelectorAll<HTMLElement>('[data-calendar-root]')
   }
   async function refresh() {
     if (pending || document.hidden) return;
+    status.hidden = false;
     const request = pending = Symbol();
     try {
       const data=await loadSchedule(lang);

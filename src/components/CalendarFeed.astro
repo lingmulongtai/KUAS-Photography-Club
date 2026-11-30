@@ -5,7 +5,7 @@ const {lang='ja',compact=false,count=4}=Astro.props;
 const en=lang==='en';
 ---
 <div class="calendar-feed" data-calendar-root data-lang={lang} data-compact={String(compact)} data-count={count}>
-  <p class="calendar-source small"><span data-calendar-status role="status">{en?'Loading the club calendar…':'部のカレンダーを読み込んでいます…'}</span> · <a href={PUBLIC_CALENDAR_URL} target="_blank" rel="noopener">{en?'Open Google Calendar':'Googleカレンダーを見る'} ↗</a></p>
+  <p class="calendar-source small"><span data-calendar-status role="status" hidden>{en?'Loading the club calendar…':'部のカレンダーを読み込んでいます…'}</span> <a href={PUBLIC_CALENDAR_URL} target="_blank" rel="noopener">{en?'Open Google Calendar':'Googleカレンダーを見る'} ↗</a></p>
   <div data-calendar-content><slot /></div>
   <noscript><p class="muted small">{en?'Open Google Calendar above for the latest dates.':'最新の予定は上のGoogleカレンダーからご確認ください。'}</p></noscript>
 </div>
@@ -13,6 +13,7 @@ const en=lang==='en';
 <style is:global>
   .calendar-feed { padding-bottom: 24px; }
   .calendar-feed .calendar-source { color: var(--muted); margin-bottom: 18px; }
+  .calendar-source [data-calendar-status]:not([hidden])::after { content: ' ·'; }
   .calendar-feed .calendar-source a { color: var(--accent); }
   .calendar-feed .calendar-month { border-top: 1px solid var(--line); padding-block: 32px; display: grid; gap: 20px; scroll-margin-top: calc(var(--header-h) + 16px); }
   .calendar-feed h2 { font-size: var(--step-3); }
