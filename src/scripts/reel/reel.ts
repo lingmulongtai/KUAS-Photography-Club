@@ -140,7 +140,6 @@ export function mountReel(root: HTMLElement) {
   addEventListener('keydown', onKey);
 
   /* ---- turning it ---- */
-  const step = TAU / layout.count;
   let dragging = false;
   let moved = 0;
   let lastX = 0;
@@ -167,7 +166,8 @@ export function mountReel(root: HTMLElement) {
     dragging = false;
     idleUntil = performance.now() + 2500;
     root.classList.remove('is-dragging');
-    // land on a card
+    // land on a card in the current ring, including after rotating a phone
+    const step = TAU / layout.count;
     target = Math.round(target / step) * step;
   };
   stage.addEventListener('pointerup', endDrag);
@@ -188,6 +188,7 @@ export function mountReel(root: HTMLElement) {
     idleUntil = performance.now() + 2500;
   }, { passive: false });
   const turn = (by: number) => {
+    const step = TAU / layout.count;
     target = Math.round(target / step) * step + by * step;
     idleUntil = performance.now() + 4000;
   };
@@ -280,7 +281,7 @@ export function mountReel(root: HTMLElement) {
         continue;
       }
       const pose = cardPose(i, layout, { formation, expansion, spin }, r);
-      if (!pose.visible) show(i, photoFor(i, pose.cycle, layout.count, photos.length));
+      if (shown[i] === -1 || !pose.visible) show(i, photoFor(i, pose.cycle, layout.count, photos.length));
       if (transforms[i] !== pose.transform) {
         transforms[i] = pose.transform;
         el.style.transform = pose.transform;
