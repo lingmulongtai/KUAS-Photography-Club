@@ -72,7 +72,9 @@ class Ladder {
   }
 
   private paint() {
-    if (this.out) this.out.textContent = this.fmt(this.value);
+    const label = this.fmt(this.value);
+    this.input.setAttribute('aria-valuetext', label);
+    if (this.out) this.out.textContent = label;
     this.wrap.style.setProperty('--p', String(Number(this.input.value) / Math.max(1, this.stops.length - 1)));
   }
 }
