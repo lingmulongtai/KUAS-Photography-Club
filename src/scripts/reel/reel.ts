@@ -30,7 +30,8 @@ export function mountReel(root: HTMLElement) {
   const caption = root.querySelector<HTMLElement>('[data-scramble]');
   const skip = root.querySelector<HTMLButtonElement>('[data-skip]');
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
-  if (!photos.length || !slots.length) return;
+  if (!photos.length || !slots.length || !('IntersectionObserver' in window)) return;
+  root.classList.add('is-mounted');
 
   let layout: ReelLayout = layoutFor(stage.clientWidth || 1280);
   let phase: 'deal' | 'reveal' | 'open' = 'deal';
