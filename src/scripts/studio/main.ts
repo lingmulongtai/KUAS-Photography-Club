@@ -105,8 +105,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
   const toast = $('[data-toast]')!;
   const missionBar = $('[data-mission-bar]')!;
   const missionId = new URLSearchParams(location.search).get('mission');
-  const initialMission = MISSIONS.find(m => m.id === missionId);
-  let mission: Mission | null = initialMission ?? null;
+  let mission: Mission | null = MISSIONS.find(m => m.id === missionId) ?? null;
   const languageLink = document.querySelector<HTMLAnchorElement>('.site-header .language-switch');
   function syncLanguageLink() {
     if (!languageLink) return;
@@ -132,6 +131,16 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     if (url.href !== location.href) history.replaceState(history.state, '', url);
     syncLanguageLink();
   }
+
+  let applyMission: ((m: Mission) => void) | undefined;
+  root.querySelectorAll<HTMLButtonElement>('[data-start-mission]').forEach(button => {
+    const selected = MISSIONS.find(m => m.id === button.dataset.startMission)!;
+    button.addEventListener('click', () => {
+      setMission(selected);
+      stage.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      applyMission?.(selected);
+    });
+  });
 
   // tabs
   const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-tab]'));
@@ -219,8 +228,8 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
 
   lazyStage(stage, (renderer, _el, invalidate) => {
     lb.addEventListener('close', invalidate);
-    let place: BackdropId = initialMission?.setup.place ?? 'garden';
-    let subject: SubjectId = initialMission?.setup.subject ?? 'bust';
+    let place: BackdropId = mission?.setup.place ?? 'garden';
+    let subject: SubjectId = mission?.setup.subject ?? 'bust';
     const world = new World(renderer, { backdrop: place, subject, pinwheel: true });
     world.pinwheelVisible = false;
     const cam = new StudioCamera(renderer, world, { lens: 'std', mm: 50, N: 4, t: 1 / 250, iso: 100, hold: 'tripod' });
@@ -549,21 +558,18 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
       await watchScene();
     };
     const missionHtml = (m: Mission) => `<b>${t('お題：', 'Challenge: ')}${tr(m.title, lang)}</b><br>${tr(m.goal, lang)}`;
-    function startMission(m: Mission) {
-      setMission(m);
+    applyMission = m => {
       paintMissions();
       missionBar.hidden = false;
       missionBar.innerHTML = missionHtml(m);
-      const ready = applySetup(m.setup);
-      stage.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      void applySetup(m.setup);
       showToast(missionHtml(m), false);
-      return ready;
+    };
+    if (mission) {
+      setMission(mission);
+      applyMission(mission);
+      stage.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-    root.querySelectorAll<HTMLButtonElement>('[data-start-mission]').forEach(b => {
-      const m = MISSIONS.find(x => x.id === b.dataset.startMission)!;
-      b.addEventListener('click', () => void startMission(m));
-    });
-    if (initialMission) void startMission(initialMission);
     const judge = (f: ShotFacts) => {
       if (!mission) return;
       const missing = mission.check(f, t);
