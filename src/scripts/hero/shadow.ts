@@ -13,12 +13,12 @@ export const SHADOW_LAYER = 1;
  * texture with hardware comparison, which gives bilinear-filtered shadow edges.
  */
 export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scene, env: Env, size: number) {
-  const depth = new THREE.DepthTexture(size, size);
+  const depth = new THREE.DepthTexture(1, 1);
   depth.compareFunction = THREE.LessEqualCompare;
   depth.minFilter = THREE.LinearFilter;
   depth.magFilter = THREE.LinearFilter;
   // Three requires a color attachment. Only the comparison depth texture is sampled.
-  const target = new THREE.WebGLRenderTarget(size, size, { format: THREE.RedFormat, depthTexture: depth, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+  const target = new THREE.WebGLRenderTarget(1, 1, { format: THREE.RedFormat, depthTexture: depth, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 4000);
   camera.layers.set(SHADOW_LAYER);
   const fallback = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
@@ -114,6 +114,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
       lastRender = now;
       dirty = false;
       last.copy(sunDir);
+      if (target.width !== size) target.setSize(size, size);
       fit(sunDir);
       scene.traverse((o) => {
         const m = o as THREE.Mesh;
