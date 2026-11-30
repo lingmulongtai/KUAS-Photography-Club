@@ -100,7 +100,8 @@ for(const root of document.querySelectorAll<HTMLElement>('[data-calendar-root]')
             dotsByDate.set(event.date, dots);
           }
           const dot = element('i');
-          dot.title = event.title;
+          dot.title = scheduleText(event.title, event.titleEn, lang);
+          dot.lang = en && event.titleEn ? 'en' : 'ja';
           dots.append(dot);
         }
         let row=body.insertRow();
