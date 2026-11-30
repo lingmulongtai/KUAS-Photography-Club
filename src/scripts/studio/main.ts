@@ -113,6 +113,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
 
   // the lightbox
   const photos: Photo[] = [];
+  let shotNumber = 0;
   const lb = $<HTMLDialogElement>('[data-lightbox]')!;
   let lbIndex = 0;
   const openPhoto = (i: number) => {
@@ -125,7 +126,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     setText($('[data-lb-detail]'), p.detail);
     const save = $<HTMLAnchorElement>('[data-lb-save]')!;
     save.href = p.url;
-    save.download = `kuas-studio-${photos.length - i}.jpg`;
+    save.download = `kuas-studio-${shotNumber - i}.jpg`;
     if (!lb.open) lb.showModal();
   };
   $('[data-lb-prev]')?.addEventListener('click', () => openPhoto(Math.max(0, lbIndex - 1)));
@@ -139,21 +140,22 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     if (e.key === 'ArrowRight') openPhoto(Math.min(photos.length - 1, lbIndex + 1));
   });
   const addPhoto = (p: Photo, open = false) => {
+    const number = ++shotNumber;
     photos.unshift(p);
-    if (photos.length > 24) photos.pop();
-    sheet.querySelectorAll('button').forEach((b) => b.remove());
-    photos.forEach((ph, i) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      const img = new Image();
-      img.src = ph.url;
-      img.alt = ph.title;
-      const cap = document.createElement('span');
-      cap.textContent = ph.title;
-      b.append(img, cap);
-      b.addEventListener('click', () => openPhoto(i));
-      sheet.append(b);
-    });
+    if (photos.length > 24) {
+      photos.pop();
+      sheet.querySelector('button:last-of-type')?.remove();
+    }
+    const button = document.createElement('button');
+    button.type = 'button';
+    const img = new Image();
+    img.src = p.url;
+    img.alt = p.title;
+    const cap = document.createElement('span');
+    cap.textContent = p.title;
+    button.append(img, cap);
+    button.addEventListener('click', () => openPhoto(shotNumber - number));
+    sheet.prepend(button);
     if (open) openPhoto(0);
   };
 
