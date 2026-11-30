@@ -176,6 +176,12 @@ const toc = [
 <script>
   // the table of contents marks the section being read
   const links = new Map([...document.querySelectorAll<HTMLAnchorElement>('[data-toc-link]')].map((a) => [a.dataset.tocLink!, a]));
+  const languageSwitch = document.querySelector<HTMLAnchorElement>('.site-header .language-switch');
+  function syncSection() {
+    if (languageSwitch) languageSwitch.hash = links.get(location.hash.slice(1))?.hash ?? '';
+  }
+  syncSection();
+  window.addEventListener('hashchange', syncSection);
   const toc = document.querySelector<HTMLElement>('[data-about-toc]');
   const intro = document.querySelector('[data-about-intro]');
   if ('IntersectionObserver' in window) {

@@ -111,7 +111,8 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     const target = new URL(languageLink.href);
     if (mission) target.searchParams.set('mission', mission.id);
     else target.searchParams.delete('mission');
-    target.hash = mission || location.hash === '#studio' ? '#studio' : '';
+    if (mission) target.hash = '#studio';
+    else target.hash = ['#studio', '#triangle', '#topics'].includes(location.hash) ? location.hash : '';
     languageLink.href = target.href;
   }
   syncLanguageLink();
