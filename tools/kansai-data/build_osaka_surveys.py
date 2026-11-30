@@ -227,10 +227,14 @@ def write_glb(site, parts, sources, axes, origin, lon0, lat0, height):
         return len(doc['bufferViews']) - 1
 
     def accessor(array, kind, position=False):
-        numeric = array.astype('<u4' if kind == 'SCALAR' else '<f4')
+        dtype, component = '<f4', 5126
+        if kind == 'SCALAR':
+            # glTF reserves the largest index of each component type for primitive restart.
+            dtype, component = ('<u2', 5123) if array.max() < 65535 else ('<u4', 5125)
+        numeric = array.astype(dtype)
         kind = 'SCALAR' if kind == 'SCALAR_F' else kind
         assert np.isfinite(numeric).all()
-        fields = dict(bufferView=view(numeric.tobytes()), componentType=5125 if numeric.dtype == np.dtype('<u4') else 5126,
+        fields = dict(bufferView=view(numeric.tobytes()), componentType=component,
                       type=kind, count=len(numeric))
         if position:
             fields.update(min=numeric.min(axis=0).tolist(), max=numeric.max(axis=0).tolist())
