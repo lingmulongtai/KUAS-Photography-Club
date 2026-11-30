@@ -76,6 +76,7 @@ export class World implements Exposable {
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.bias = -0.0003;
     sun.shadow.normalBias = 0.01;
+    renderer.domElement.addEventListener('webglcontextrestored', () => { sun.shadow.needsUpdate = true; });
     const sc = sun.shadow.camera;
     sc.left = sc.bottom = -2.2;
     sc.right = sc.top = 2.2;
@@ -137,6 +138,12 @@ export class World implements Exposable {
 
   prepare(camera: THREE.PerspectiveCamera, open: number, close: number, pxAngle: number) {
     for (const h of this.prepareHooks) h(camera, open, close, pxAngle);
+    const shadow = this.sun.shadow;
+    if (shadow.intensity > 0) {
+      // A new backdrop or a previously moving caster needs one last pass before the shadow can rest.
+      shadow.needsUpdate ||= shadow.autoUpdate || !shadow.map;
+      shadow.autoUpdate = this.moving;
+    }
   }
 
   subframe(i: number, n: number) {
@@ -289,6 +296,7 @@ export class World implements Exposable {
     this.subject = s;
     this.scene.add(s.group);
     this.sun.target.position.copy(s.focus).setY(s.focus.y * 0.6);
+    if (this.sun.shadow.intensity > 0) this.sun.shadow.needsUpdate = true;
     if (this.pinwheel) {
       this.pinwheel.position.copy(s.focus).add(new THREE.Vector3(0.3, -0.22, -0.16));
       if (id === 'camera') this.pinwheel.position.copy(s.focus).add(new THREE.Vector3(0.16, 0.02, -0.05));
