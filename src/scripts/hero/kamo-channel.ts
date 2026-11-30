@@ -4,12 +4,32 @@ import type {Box} from './geo.ts';
 
 export const KAMO_BOX:Box=[450,-3600,1650,1500];
 type Polygon={outer:Float32Array;holes:Float32Array[];box:Box};
-const inside=(p:Float32Array,x:number,z:number)=>{
-  let hit=false;
-  for(let i=0,j=p.length-2;i<p.length;j=i,i+=2)
-    if((p[i+1]>z)!==(p[j+1]>z)&&x<(p[j]-p[i])*(z-p[i+1])/(p[j+1]-p[i+1])+p[i])hit=!hit;
-  return hit;
-};
+/** A horizontal ray can only cross edges in the same north-south band. */
+function indexRing(ring:Float32Array) {
+  const bandSize=48;
+  const bands=new Map<number,number[]>();
+  for(let i=0,j=ring.length-2;i<ring.length;j=i,i+=2) {
+    const z=ring[i+1],otherZ=ring[j+1];
+    if(z===otherZ)continue;
+    const first=Math.floor(Math.max(KAMO_BOX[1],Math.min(z,otherZ))/bandSize);
+    const last=Math.floor(Math.min(KAMO_BOX[3],Math.max(z,otherZ))/bandSize);
+    for(let band=first;band<=last;band++) {
+      const edges=bands.get(band);
+      if(edges)edges.push(i,j);
+      else bands.set(band,[i,j]);
+    }
+  }
+  return (x:number,z:number)=>{
+    const edges=bands.get(Math.floor(z/bandSize));
+    if(!edges)return false;
+    let hit=false;
+    for(let k=0;k<edges.length;k+=2) {
+      const i=edges[k],j=edges[k+1];
+      if((ring[i+1]>z)!==(ring[j+1]>z)&&x<(ring[j]-ring[i])*(z-ring[i+1])/(ring[j+1]-ring[i+1])+ring[i])hit=!hit;
+    }
+    return hit;
+  };
+}
 
 /** One gently descending water level across each cross-section. Shore DEM
  * samples include embankments and bridges, so they cannot define the water surface.
@@ -41,8 +61,11 @@ export function createKamoChannel(lines:LineFeature[],ground:(x:number,z:number)
     polygons.splice(0,polygons.length,main);
   }
   const owns=(ring:Float32Array)=>polygons.some(p=>p.outer===ring);
-  const contains=(x:number,z:number)=>inBounds(x,z)&&polygons.some(p=>
-    x>=p.box[0]&&x<=p.box[2]&&z>=p.box[1]&&z<=p.box[3]&&inside(p.outer,x,z)&&!p.holes.some(h=>inside(h,x,z)));
+  const main=polygons[0];
+  const outer=main && indexRing(main.outer);
+  const holes=main?.holes.map(indexRing) ?? [];
+  const contains=(x:number,z:number)=>!!outer&&inBounds(x,z)&&
+    x>=main.box[0]&&x<=main.box[2]&&z>=main.box[1]&&z<=main.box[3]&&outer(x,z)&&!holes.some(inside=>inside(x,z));
   const step=25,count=Math.round((box[3]-box[1])/step)+1,raw:number[]=[];
   for(let i=0;i<count;i++) {
     const z=box[1]+i*step,heights:number[]=[];
