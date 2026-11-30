@@ -32,7 +32,7 @@ python3 build_buildings.py
 python3 -m unittest discover -s . -p 'test_*.py'
 ```
 
-After regenerating the startup assets, use libdeflate-gzip 1.18 on PATH to reproduce their smaller gzip streams. From the repository root run
+After regenerating assets, pass their gzip files to the repacker with libdeflate-gzip 1.18 on PATH. For example, to repack the initial terrain, buildings and forest data, run this from the repository root.
 
 ```sh
 python tools/kyoto-data/repack_gzip.py public/kyoto/buildings.bin public/kyoto/terrain-far.bin public/kyoto/terrain-near.bin public/kyoto/tree-cover.bin public/kyoto/woodland.json.gz
