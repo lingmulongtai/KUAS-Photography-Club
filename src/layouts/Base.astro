@@ -33,6 +33,7 @@ const {
   noindex = false,
 } = Astro.props;
 
+const fontStylesheet = 'https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Quicksand:wght@500;600;700&family=Yomogi&family=Zen+Kaku+Gothic+New:wght@400;500;700;900&display=swap';
 const siteName = lang === 'en' ? club.name : club.nameJa;
 const fullTitle = documentTitle ?? (title ? `${title} | ${siteName}` : `${siteName} | ${lang === 'en' ? club.nameJa : club.name}`);
 const canonical = new URL(canonicalPath, Astro.site);
@@ -109,11 +110,11 @@ const hasLanguagePair = languagePath(englishPath, 'ja') === japanesePath;
     <link
       rel="preload"
       as="style"
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Quicksand:wght@500;600;700&family=Yomogi&family=Zen+Kaku+Gothic+New:wght@300;400;500;700;900&display=swap"
+      href={fontStylesheet}
     />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Quicksand:wght@500;600;700&family=Yomogi&family=Zen+Kaku+Gothic+New:wght@300;400;500;700;900&display=swap"
+      href={fontStylesheet}
       media="print"
       data-async-fonts
     />
@@ -129,7 +130,7 @@ const hasLanguagePair = languagePath(englishPath, 'ja') === japanesePath;
     <noscript>
       <link
         rel="stylesheet"
-        href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Quicksand:wght@500;600;700&family=Yomogi&family=Zen+Kaku+Gothic+New:wght@300;400;500;700;900&display=swap"
+        href={fontStylesheet}
       />
     </noscript>
     <script>import '../scripts/language';</script>
