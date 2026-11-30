@@ -52,4 +52,12 @@ test('scrubbing across twilight keeps direct sunlight paired with a current shad
   update(45, 1);
   assert.equal(draws, 4, 'restoring the context refreshes the shadow even when the sun stays still');
   assert.ok(grazingBias > env.uShadowBias.value, 'low-sun twilight widens shadow bias against grazing acne');
+
+  // Streaming-driven deferred invalidations coalesce within 250 ms instead of redrawing every frame.
+  shadow.invalidate(false);
+  update(45, 1);
+  assert.equal(draws, 4, 'deferred invalidation waits inside the 250 ms coalesce window');
+  now += 250;
+  update(45, 1);
+  assert.equal(draws, 5, 'deferred invalidation flushes once the coalesce window elapses');
 });

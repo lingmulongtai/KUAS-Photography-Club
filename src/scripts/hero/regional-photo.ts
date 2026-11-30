@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import {lonLat,tileXY} from '../kansai/coordinates';
 import expo from '../../../public/kansai/expo-imagery/index.json';
 import {M_PER_DEG_LAT,M_PER_DEG_LON,ORIGIN,toLocal,type Box} from './geo';
+import {decodedTexture} from './data';
+import {hasFrameBudget,yieldFrameWork} from './task-yield';
 
 export interface RegionalPhoto {photo:THREE.Texture;box:Box;raw?:boolean}
 export type RegionalPhotoRadius = 1 | 2 | 3;
@@ -134,6 +136,7 @@ export function regionalPhoto(
   aniso: number,
   onCloseChange: (sheet: RegionalPhoto | null) => void,
   onMidChange?: (sheet: RegionalPhoto | null) => void,
+  upload?: (photo: THREE.Texture, needed: () => boolean) => Promise<void>,
 ) {
   const tileCache = createTileCache(320);
   const close = createLayerState();
@@ -178,22 +181,47 @@ export function regionalPhoto(
     for (let y = 0; y < grid; y++) for (let x = 0; x < grid; x++) tiles.push({ x, y });
     tiles.sort((a, b) => Math.hypot(a.x - radius, a.y - radius) - Math.hypot(b.x - radius, b.y - radius));
     let count = 0;
+    let sliceStart = performance.now();
     async function read() {
       while (!signal.aborted && tiles.length) {
         const { x, y } = tiles.shift()!;
         if (await tileCache.drawTile(context, x * TILE_PX, y * TILE_PX, zoom, west + x, north + y, signal)) count++;
+        const elapsed = performance.now() - sliceStart;
+        if (!hasFrameBudget(elapsed)) {
+          await yieldFrameWork(elapsed);
+          sliceStart = performance.now();
+        }
       }
     }
     const workerCount = radius >= 3 ? 6 : radius >= 2 ? 5 : 3;
     const workers = Array.from({ length: workerCount }, () => read());
     await Promise.all(workers);
-    if (signal.aborted) return;
+    if (signal.aborted) { canvas.width = canvas.height = 0; return; }
     state.inFlightKey = '';
     state.inFlightZoom = 0;
-    if (!count) return;
-    const photo = new THREE.CanvasTexture(canvas);
+    if (!count) { canvas.width = canvas.height = 0; return; }
+    let photo: THREE.Texture;
+    const bitmap = typeof createImageBitmap === 'function'
+      ? await createImageBitmap(canvas, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' }).catch(() => null)
+      : null;
+    if (signal.aborted) { bitmap?.close(); canvas.width = canvas.height = 0; return; }
+    if (bitmap) {
+      canvas.width = canvas.height = 0;
+      photo = new THREE.Texture(bitmap);
+      photo.flipY = false;
+      photo.addEventListener('dispose', () => bitmap.close());
+    } else {
+      photo = new THREE.CanvasTexture(canvas);
+    }
     photo.colorSpace = THREE.SRGBColorSpace;
     photo.anisotropy = aniso;
+    photo.generateMipmaps = true;
+    photo.minFilter = THREE.LinearMipmapLinearFilter;
+    photo.needsUpdate = true;
+    if (upload) {
+      await upload(photo, () => !signal.aborted);
+      if (signal.aborted) { photo.dispose(); return; }
+    }
     const a = lonLat(west, north, zoom), b = lonLat(west + grid, north + grid, zoom);
     const nw = toLocal(a[1], a[0]), se = toLocal(b[1], b[0]);
     install(state, { photo, box: [nw.x, nw.z, se.x, se.z], raw: true }, notify, zoom, cx, cy);
@@ -265,11 +293,16 @@ export function regionalPhoto(
       if (close.inFlightKey === 'expo' || (close.active && close.activeZoom === 99) || now < close.retryAt) return;
       close.controller?.abort();
       close.inFlightKey = close.candidate = 'expo';
-      void new THREE.TextureLoader().loadAsync('/kansai/expo-imagery/home.webp').then((photo) => {
+      void decodedTexture('/kansai/expo-imagery/home.webp').then(async (photo) => {
         if (close.inFlightKey !== 'expo') { photo.dispose(); return; }
-        close.inFlightKey = '';
         photo.colorSpace = THREE.SRGBColorSpace;
         photo.anisotropy = aniso;
+        photo.generateMipmaps = true;
+        photo.minFilter = THREE.LinearMipmapLinearFilter;
+        photo.needsUpdate = true;
+        if (upload) await upload(photo, () => close.inFlightKey === 'expo');
+        if (close.inFlightKey !== 'expo') { photo.dispose(); return; }
+        close.inFlightKey = '';
         const nw = toLocal(n, w), se = toLocal(s, e);
         install(close, { photo, box: [nw.x, nw.z, se.x, se.z] }, onCloseChange, 99, 0, 0);
       }).catch(() => {

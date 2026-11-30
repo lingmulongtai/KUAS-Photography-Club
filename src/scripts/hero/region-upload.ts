@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 
 /** Populate the real geometry buffers before swapping a whole Kyoto district into the visible scene. */
-export async function prepareRegionBuffers(renderer:THREE.WebGLRenderer,camera:THREE.Camera,group:THREE.Group,current:()=>boolean){
-  group.updateMatrixWorld();
+export async function prepareRegionBuffers(renderer:THREE.WebGLRenderer,camera:THREE.Camera,group:THREE.Object3D,current:()=>boolean){
+  group.updateMatrixWorld(true);
   camera.updateMatrixWorld();
   const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
   const geometries=new Set<THREE.BufferGeometry>();

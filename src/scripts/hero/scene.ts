@@ -11,7 +11,7 @@ import { createFrameQueue } from './frame-queue';
 import { loadHeightfield, type Heightfield } from './heightfield';
 import { buildTerrain, normalTexture } from './terrain';
 import {prepareRegionBuffers} from './region-upload';
-import {uploadPhoto} from './upload-photo';
+import {uploadObjectTextures,uploadPhoto} from './upload-photo';
 import {createGroundRelief} from './ground-relief';
 import { initialNormals } from './initial-normals';
 import { normalMapBytes } from './normal-map';
@@ -225,6 +225,30 @@ export function createHero(
   const prepare = (object: THREE.Object3D) => post.prepare(object).catch(error => {
     console.warn('Scene shaders will compile on first draw', error);
   });
+  // Serialize GPU buffer/texture commits for streamed regional models so arriving at a dense city
+  // never uploads multiple heavy tiles, landmarks and orthophotos inside the same frame.
+  let gpuUploadQueue: Promise<unknown> = Promise.resolve();
+  const uploadModel = (model: THREE.Object3D, current: () => boolean) => {
+    const job = gpuUploadQueue.then(async () => {
+      if (!current()) return;
+      await uploadObjectTextures(renderer, model, current);
+      if (!current()) return;
+      await prepareRegionBuffers(renderer, camera, model, current);
+    });
+    gpuUploadQueue = job.catch(() => {});
+    return job;
+  };
+  const uploadLiveTexture = (photo: THREE.Texture, needed: () => boolean) => {
+    if (!loading.canDraw) return Promise.resolve();
+    const job = gpuUploadQueue.then(async () => {
+      if (!needed()) return;
+      await nextAnimationFrame();
+      if (!needed()) return;
+      await uploadPhoto(renderer, photo, needed);
+    });
+    gpuUploadQueue = job.catch(() => {});
+    return job;
+  };
   let preparingExpo=false,retryExpoAt=0;
   let updateFireworks:ReturnType<typeof import('./regional-fireworks').regionalFireworks>|undefined;
   let updateBasinLod:(()=>void)|undefined;
@@ -501,6 +525,7 @@ export function createHero(
       async()=>{
         const progressive=!lite&&!heroOpened;
         const photo=await loadTexture(lite||progressive?meta.tennozan!.mobile.file:meta.tennozan!.file,aniso);
+        await uploadLiveTexture(photo,()=>true);
         if(progressive){
           schedulePostOpenUpgrade(async()=>{
             const full=await loadTexture(meta.tennozan!.file,aniso,'low');
@@ -520,7 +545,8 @@ export function createHero(
       if (!job) {
         const progressive = !lite && !heroOpened;
         const file = lite || progressive ? r.meta.mobile.file : r.meta.file;
-        job = loadTexture(file, aniso).then(photo => {
+        job = loadTexture(file, aniso).then(async photo => {
+          await uploadLiveTexture(photo, () => true);
           if (i === sharedPhoto && sharedSlot) sharedSlot.setFallback({ photo, box: r.meta.box });
           else terrain.setPhoto(i + 1, photo, r.meta.box);
           if (progressive) {
@@ -557,7 +583,11 @@ export function createHero(
     let localPhoto:Sheet|null=null,regionalPhoto:Sheet|null=null;
     const closePhotos=createNearbyPhotos(
       async()=> (await loadJSON<{photos:PhotoSheet[]}>('photos-osaka.json')).photos,
-      async sheet=>({photo:await loadTexture(lite?sheet.mobile.file:sheet.file,aniso),box:sheet.box}),
+      async sheet=>{
+        const photo=await loadTexture(lite?sheet.mobile.file:sheet.file,aniso);
+        await uploadLiveTexture(photo,()=>true);
+        return {photo,box:sheet.box};
+      },
       photo=>{localPhoto=photo;sharedSlot?.setOverride(regionalPhoto??localPhoto);},value=>value.photo.dispose(),
       error=>console.warn('Close transport imagery unavailable; retaining regional photo',error),
       meta.otokuni?[meta.otokuni]:[],
@@ -592,7 +622,7 @@ export function createHero(
     }
     const inKyoto=(p:{x:number;z:number})=>p.x>=hf.bounds[0] && p.z>=hf.bounds[1] && p.x<=hf.bounds[2] && p.z<=hf.bounds[3];
     terrainRecenter = (center,anchored=false)=>{
-      if(inKyoto(center))void terrain.recenterAsync(center,()=>shadow.invalidate(),anchored);
+      if(inKyoto(center))void terrain.recenterAsync(center,()=>shadow.invalidate(!flight),anchored);
       else terrain.cancelRecenter();
     };
     cancelTerrainRecenter = terrain.cancelRecenter;
@@ -759,7 +789,7 @@ export function createHero(
       forestRefreshPending=true;
       queueMicrotask(()=>{
         forestRefreshPending=false;
-        void forest.refreshExclusions().then(() => shadow.invalidate()).catch(error => console.warn('Forest update failed', error));
+        void forest.refreshExclusions().then(() => shadow.invalidate(false)).catch(error => console.warn('Forest update failed', error));
       });
     };
     // Sightlines clear the ground actually drawn there: outside Kyoto that is the regional
@@ -780,7 +810,7 @@ export function createHero(
     await forest.plantAsync(landscapeCenter(VIEW), VIEW.bearing);
     loading.step();
     const planted = (work: Promise<void> | undefined) => {
-      void work?.then(() => shadow.invalidate()).catch(error => console.warn('Forest planting failed',error));
+      void work?.then(() => shadow.invalidate(false)).catch(error => console.warn('Forest planting failed',error));
     };
     plantTreesAsync = (eye,bearing) => {if(regional || inKyoto(eye))planted(forest.plantAsync(eye,bearing));};
     followForest = (eye,bearing) => {if(regional || inKyoto(eye))planted(forest.follow(eye,bearing));};
@@ -836,7 +866,10 @@ export function createHero(
         }
       } else if (distanceSq < 1250 * 1250 && !stationLoading && performance.now() >= retryStationAt) {
         stationLoading = true;
-        void stationDetailModule.then(m => m.loadStationDetail(env, hf, station, lite ? 'compact' : 'full')).then(detail => {
+        void stationDetailModule.then(m => m.loadStationDetail(env, hf, station, lite ? 'compact' : 'full')).then(async detail => {
+          // Pre-compile station shaders and stream its 10 textures + 10 MB buffers before swapping it in.
+          await prepare(detail.group);
+          await uploadModel(detail.group, () => true);
           stationDetail = detail;
           detail.group.visible = false;
           scene.add(detail.group);
@@ -1026,6 +1059,8 @@ export function createHero(
       mask=await createBuildingMaskAsync(data.buildings.boxes,data.buildings.polys,step);
       infrastructure=infrastructureMask(data.lines,r.box,data.forest);
       await programs;
+      await uploadLiveTexture(data.photo, current);
+      if(!current())throw new Error('Region superseded');
       await prepareRegionBuffers(renderer,camera,group,current);
       await step();
       } catch(error) {
@@ -1262,7 +1297,7 @@ export function createHero(
             terrain.setPhoto(0,backdrop?.photo??null,backdrop?.box);
           }
           regionalPhoto=detail??base;sharedSlot?.setOverride(regionalPhoto??localPhoto);
-        },prepare,(photo,needed)=>uploadPhoto(renderer,photo,needed),shadow.invalidate);
+        },prepare,(photo,needed)=>uploadPhoto(renderer,photo,needed),()=>shadow.invalidate(false),uploadModel);
       })
       .then(async result=>{
         regional=result;
@@ -1299,7 +1334,7 @@ export function createHero(
           updateFireworks=regionalFireworks(scene,env,result.ground,!!opts.reducedMotion,prepare);
         }).catch(error=>console.warn('Regional fireworks unavailable',error));
         void Promise.all([cityRegions,import('./regional-city')]).then(([index,module])=>
-          module.regionalCity(scene,env,landmarkLights,result.ground,[BUILDINGS_BOX,...index.regions.filter(r=>r.id!=='osaka').map(r=>r.box)],lite,prepare,shadow.invalidate)
+          module.regionalCity(scene,env,landmarkLights,result.ground,[BUILDINGS_BOX,...index.regions.filter(r=>r.id!=='osaka').map(r=>r.box)],lite,prepare,()=>shadow.invalidate(false),uploadModel)
         ).then(city=>{
           regionalCity=city;
           regionalCityReady=true;
@@ -1773,11 +1808,16 @@ export function createHero(
     clouds.mesh.position.copy(camera.position);
     let roofsChanged = false;
     const panorama = mode === 'city' && view === 'shogunzuka' && !flight && !exploring && camera.fov >= baseFov * .82;
+    let detailPick: { distance: number; build?: () => void } = { distance: Infinity };
+    const scheduleDetail = (distance: number, build: () => void) => {
+      if (!flight && distance < detailPick.distance) detailPick = { distance, build };
+    };
     for (const c of cityLods) {
       if (c === kyotoCity && !kyotoDetailVisible) continue;
-      roofsChanged = c.updateLod(camera.position, panorama ? pxPerM : 0) || roofsChanged;
+      roofsChanged = c.updateLod(camera.position, panorama ? pxPerM : 0, scheduleDetail) || roofsChanged;
     }
-    if (roofsChanged) shadow.invalidate();
+    if (!flight) detailPick.build?.();
+    if (roofsChanged) shadow.invalidate(!flight);
   }
 
   const forward = new THREE.Vector3();

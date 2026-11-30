@@ -251,7 +251,7 @@ const fragmentShader = `
     gl_FragColor=vec4(fadeHorizon(applyHaze(lit,emit,vWorld),vWorld),1.);
   }`;
 
-export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,aniso:number,legacy:Box[],onPhoto:(base:RegionalPhoto|null,detail:RegionalPhoto|null)=>void,prepare:(model:THREE.Object3D)=>Promise<unknown>,upload:(photo:THREE.Texture,needed:()=>boolean)=>Promise<void>,onShadowDirty?:()=>void) {
+export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,aniso:number,legacy:Box[],onPhoto:(base:RegionalPhoto|null,detail:RegionalPhoto|null)=>void,prepare:(model:THREE.Object3D)=>Promise<unknown>,upload:(photo:THREE.Texture,needed:()=>boolean)=>Promise<void>,onShadowDirty?:()=>void,uploadMesh?:(model:THREE.Object3D,needed:()=>boolean)=>Promise<void>) {
   const [{grid,patches},surveys]=await Promise.all([loadJSON<GroundSurvey>('kansai/ground.json'),loadJSON<District[]>('kansai/districts/index.json')]);
   const [heights,boundary,cover,fine]=await Promise.all([
     loadGrid(grid),boundaryUniforms().then(async uniforms=>{
@@ -331,6 +331,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       uMidPhotoMatch.value=sheet?.raw?1:0;
       onPhoto(broad??liveMid,inset??live);
     },
+    async(photo,needed)=>{await preparePhoto(photo,needed);},
   );
   let shaderReady:Promise<unknown>|undefined;
   let running=0,last= -Infinity;
@@ -381,6 +382,8 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
         const mesh=new THREE.Mesh(geometry,material);
         mesh.layers.enable(SHADOW_LAYER);
         await (shaderReady??=prepare(mesh));
+        if(state.distance>activeUnload){mesh.geometry.dispose();material.dispose();photo.dispose();return;}
+        if(uploadMesh)await uploadMesh(mesh,()=>state.distance<=activeUnload);
         if(state.distance>activeUnload){mesh.geometry.dispose();material.dispose();photo.dispose();return;}
         mesh.name='regional-ground';
         state.mesh=mesh;

@@ -48,7 +48,7 @@ function useSurveyFacades(model:THREE.Object3D,env:Env,groundY:number){
   for(const source of made.keys())source.dispose();
 }
 
-export async function regionalLandmarks(scene:THREE.Scene,env:Env,_lights:{sun:THREE.DirectionalLight;sky:THREE.HemisphereLight},ground:(x:number,z:number)=>number,prepare:(model:THREE.Object3D)=>Promise<unknown>){
+export async function regionalLandmarks(scene:THREE.Scene,env:Env,_lights:{sun:THREE.DirectionalLight;sky:THREE.HemisphereLight},ground:(x:number,z:number)=>number,prepare:(model:THREE.Object3D)=>Promise<unknown>,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>){
   const catalogue=await json<Record[]>('landmarks/index.json');
   const excludesTree=landmarkClearings(catalogue.filter(r=>r.approaches?.length));
   const rows=catalogue.filter(row=>!kyoto.has(row.id)).map(row=>({...row,...toLocal(row.lat,row.lon),group:null as THREE.Object3D|null,
@@ -67,9 +67,11 @@ export async function regionalLandmarks(scene:THREE.Scene,env:Env,_lights:{sun:T
       if(request.signal.aborted)return;
       if(SURVEY_DISTRICTS.has(r.id))useSurveyFacades(model,env,ground(r.x,r.z));
       else prepareLandmarkNight(model,r.id,env,ground(r.x,r.z));
+      model.position.set(r.x,ground(r.x,r.z),r.z);
       await prepare(model);
       if(request.signal.aborted)return;
-      model.position.set(r.x,ground(r.x,r.z),r.z);
+      if(uploadModel)await uploadModel(model,()=>!request.signal.aborted);
+      if(request.signal.aborted)return;
       model.name=r.id;
       scene.add(model);r.group=model;revision++;
     }catch(error){

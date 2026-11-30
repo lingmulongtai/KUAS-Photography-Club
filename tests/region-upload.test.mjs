@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {prepareRegionBuffers} from '../src/scripts/hero/region-upload.ts';
+import {uploadObjectTextures} from '../src/scripts/hero/upload-photo.ts';
 
 test('a district upload shares the final buffers and restores the visible draw even on failure',async()=>{
   const geometry=new THREE.InstancedBufferGeometry();
@@ -38,5 +39,31 @@ test('a district upload shares the final buffers and restores the visible draw e
     else delete globalThis.requestAnimationFrame;
     geometry.dispose();
     group.children[0].material.dispose();
+  }
+});
+
+test('uploadObjectTextures initializes unique standard and shader textures and stops when cancelled', async () => {
+  const texA = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  const texB = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
+  const group = new THREE.Group();
+  const geo = new THREE.BufferGeometry();
+  const mat1 = new THREE.MeshStandardMaterial({ map: texA });
+  const mat2 = new THREE.ShaderMaterial({ uniforms: { uPhoto: { value: texB }, uDup: { value: texA } } });
+  group.add(new THREE.Mesh(geo, mat1), new THREE.Mesh(geo, mat2));
+  const uploaded = [];
+  const renderer = { initTexture(t) { uploaded.push(t); } };
+  try {
+    await uploadObjectTextures(renderer, group, () => true);
+    assert.deepEqual(uploaded, [texA, texB], 'each unique texture is initialized once');
+    uploaded.length = 0;
+    let alive = true;
+    await uploadObjectTextures({ initTexture(t) { uploaded.push(t); alive = false; } }, group, () => alive);
+    assert.deepEqual(uploaded, [texA], 'stops uploading once needed() becomes false');
+  } finally {
+    geo.dispose();
+    mat1.dispose();
+    mat2.dispose();
+    texA.dispose();
+    texB.dispose();
   }
 });

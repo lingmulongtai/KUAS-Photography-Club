@@ -19,7 +19,7 @@ const district=(x:number,y:number)=>x+'/'+y;
 
 // A district draws its flat and pitched roofs from the same 8-byte footprint records.
 export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:number,z:number)=>number,
-  lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>){
+  lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>){
   const {tiles,profiled=[]}=await json<{tiles:Record<string,number>;profiled?:string[]}>('neighborhoods/index.json');
   const survey=new Set(profiled);
   const activeBox={value:new THREE.Vector4(1,1,0,0)};
@@ -76,7 +76,10 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
         await ready.get(pitched);
       }
       if(!wanted.has(t.key)){dispose(batch);return;}
-      maskFor(t,mask);scene.add(batch.group);loaded.set(t.key,batch);
+      maskFor(t,mask);
+      if(uploadModel)await uploadModel(batch.group,()=>wanted.has(t.key));
+      if(!wanted.has(t.key)){dispose(batch);return;}
+      scene.add(batch.group);loaded.set(t.key,batch);
     }catch(error){dispose(batch);throw error;}
   }
   function setNear(keys:Set<string>){

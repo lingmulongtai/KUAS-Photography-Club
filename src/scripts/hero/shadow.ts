@@ -38,10 +38,12 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   const corner = new THREE.Vector3();
   const last = new THREE.Vector3(0, -1, 0);
   let dirty = true;
+  let softDirty = false;
   renderer.domElement.addEventListener('webglcontextlost', () => target.dispose());
   renderer.domElement.addEventListener('webglcontextrestored', () => {
     clearShadow();
     dirty = true;
+    softDirty = false;
   });
   let lastRender = 0;
   const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
@@ -92,27 +94,31 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
       region.copy(box);
       dirty = true;
     },
-    invalidate() {
-      dirty = true;
+    invalidate(immediate = true) {
+      if (immediate) dirty = true;
+      else softDirty = true;
     },
     /** The first directly lit frame needs the current shadow, including below the horizon at twilight. */
     update(sunDir: THREE.Vector3, directSun: number) {
       env.uShadowOn.value = directSun > 0 ? 1 : 0;
       if (directSun <= 0) {
         dirty = true;
+        softDirty = false;
         return;
       }
       const alignment = last.dot(sunDir);
-      if (!dirty && alignment > Math.cos(0.0012)) return;
+      const now = performance.now();
+      const softDue = softDirty && now - lastRender >= 250;
+      if (!dirty && !softDue && alignment > Math.cos(0.0012)) return;
       // Small movements can reuse a recent map. A time-slider jump needs the
       // new direction immediately, especially for long shadows at low sun.
-      const now = performance.now();
       const lowSun = sunDir.y < 0.14;
       const minInterval = lowSun ? 50 : 200;
       const minJump = lowSun ? 0.45 * Math.PI / 180 : 2 * Math.PI / 180;
-      if (!dirty && now - lastRender < minInterval && alignment > Math.cos(minJump)) return;
+      if (!dirty && !softDue && now - lastRender < minInterval && alignment > Math.cos(minJump)) return;
       lastRender = now;
       dirty = false;
+      softDirty = false;
       last.copy(sunDir);
       if (target.width !== size) target.setSize(size, size);
       fit(sunDir);

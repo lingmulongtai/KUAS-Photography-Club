@@ -6,6 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { HASH } from '../gl/shaders';
+import { nextAnimationFrame } from './task-yield';
 
 /** Alpha-blends depth-aware clouds onto composer.readBuffer after sceneTarget resolves its depth texture. */
 class CloudOverlayPass extends Pass {
@@ -252,6 +253,8 @@ export function createPost(
     finally { renderer.autoClear = autoClear; }
   };
 
+  let compileQueue = Promise.resolve();
+
   return {
     composer,
     bloom,
@@ -259,16 +262,31 @@ export function createPost(
     get width() { return sceneTarget.width; },
     get height() { return sceneTarget.height; },
     async prepare(object: THREE.Object3D) {
-      if (!renderer.extensions.has('KHR_parallel_shader_compile')) return;
-      // RenderPass uses a linear HDR target. Compiling against the canvas would cache a
-      // different tone-mapping and output-colour variant from the one the hero draws.
-      const previous = renderer.getRenderTarget();
-      try {
-        renderer.setRenderTarget(sceneTarget);
-        return renderer.compileAsync(object, camera, scene);
-      } finally {
-        renderer.setRenderTarget(previous);
+      if (renderer.extensions.has('KHR_parallel_shader_compile')) {
+        // RenderPass uses a linear HDR target. Compiling against the canvas would cache a
+        // different tone-mapping and output-colour variant from the one the hero draws.
+        const previous = renderer.getRenderTarget();
+        try {
+          renderer.setRenderTarget(sceneTarget);
+          return renderer.compileAsync(object, camera, scene);
+        } finally {
+          renderer.setRenderTarget(previous);
+        }
       }
+      // Without KHR_parallel_shader_compile (e.g. WebKit/Safari), pace pre-compiles one object per
+      // animation frame so arriving at a new region never stalls a frame with multiple compiles.
+      const job = compileQueue.then(async () => {
+        await nextAnimationFrame();
+        const previous = renderer.getRenderTarget();
+        try {
+          renderer.setRenderTarget(sceneTarget);
+          renderer.compile(object, camera, scene);
+        } finally {
+          renderer.setRenderTarget(previous);
+        }
+      });
+      compileQueue = job.catch(() => {});
+      return job;
     },
     /** how much of a bright pixel's light the bloom takes (see BrightPassShader) */
     bloomWhole: bright.uniforms.uWhole,
