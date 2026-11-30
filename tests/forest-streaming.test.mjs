@@ -38,8 +38,21 @@ test('incremental forest matches synchronous trees and leaves the old forest vis
     const old=[...asyncForest.group.children],pending=asyncForest.plantAsync(next,0);
     assert.deepEqual(asyncForest.group.children,old,'the old forest remains displayed during preparation');
     await pending;assert.equal(asyncForest.count,sync.count);
-    const attrs=forest=>forest.group.children.map(mesh=>['iPos','iSize','iTint','iShape','iSeason'].map(name=>Array.from(mesh.geometry.getAttribute(name).array)));
-    assert.deepEqual(attrs(asyncForest),attrs(sync));
+    const names = ['iPos', 'iSize', 'iTint', 'iShape', 'iSeason'];
+    assert.equal(asyncForest.group.children.length, sync.group.children.length);
+    asyncForest.group.children.forEach((mesh, index) => {
+      for (const name of names) {
+        const actual = mesh.geometry.getAttribute(name);
+        const expected = sync.group.children[index].geometry.getAttribute(name);
+        assert.equal(actual.count, expected.count);
+        assert.equal(actual.itemSize, expected.itemSize);
+        for (let i = 0; i < actual.count; i++) {
+          for (let c = 0; c < actual.itemSize; c++) {
+            assert.equal(actual.getComponent(i, c), expected.getComponent(i, c));
+          }
+        }
+      }
+    });
     const current=[...asyncForest.group.children],stale=asyncForest.plantAsync({x:1600,z:400},0);
     asyncForest.cancelPlant();await stale;
     assert.deepEqual(asyncForest.group.children,current,'cancelled work never replaces the current forest');

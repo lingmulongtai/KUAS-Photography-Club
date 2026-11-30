@@ -275,22 +275,30 @@ export function createForest(
       geo.setAttribute('normal', shape.getAttribute('normal'));
       geo.setAttribute('aBark', shape.getAttribute('aBark'));
       geo.setAttribute('aVox', shape.getAttribute('aVox'));
-      const positions=new Float32Array(idx.length*3),sizes=new Float32Array(idx.length*2),
-        tints=new Float32Array(idx.length*3),treeShapes=new Float32Array(idx.length*3),seasons=new Float32Array(idx.length*2);
+      // All five attributes advance once per tree. Upload each tile's instances together.
+      const instances = new THREE.InstancedInterleavedBuffer(new Float32Array(idx.length * 13), 13);
+      const values = instances.array;
       const bounds = new THREE.Box3();
       for (let j=0;j<idx.length;j++) {
-        const i=idx[j],p=i*3,s=i*2,pOut=j*3,sOut=j*2;
-        for(let k=0;k<3;k++){positions[pOut+k]=pos[p+k];tints[pOut+k]=tint[p+k];treeShapes[pOut+k]=shapes[p+k];}
-        sizes[sOut]=size[s];sizes[sOut+1]=size[s+1];seasons[sOut]=season[s];seasons[sOut+1]=season[s+1];
+        const i = idx[j], p = i * 3, s = i * 2, out = j * instances.stride;
+        for (let k = 0; k < 3; k++) {
+          values[out + k] = pos[p + k];
+          values[out + 5 + k] = tint[p + k];
+          values[out + 8 + k] = shapes[p + k];
+        }
+        values[out + 3] = size[s];
+        values[out + 4] = size[s + 1];
+        values[out + 11] = season[s];
+        values[out + 12] = season[s + 1];
         const x=pos[p],y=pos[p+1],z=pos[p+2],radius=size[s]*1.9;
         bounds.min.x=Math.min(bounds.min.x,x-radius);bounds.min.y=Math.min(bounds.min.y,y);bounds.min.z=Math.min(bounds.min.z,z-radius);
         bounds.max.x=Math.max(bounds.max.x,x+radius);bounds.max.y=Math.max(bounds.max.y,y+size[s+1]*1.6);bounds.max.z=Math.max(bounds.max.z,z+radius);
       }
-      geo.setAttribute('iPos', new THREE.InstancedBufferAttribute(positions, 3));
-      geo.setAttribute('iSize', new THREE.InstancedBufferAttribute(sizes, 2));
-      geo.setAttribute('iTint', new THREE.InstancedBufferAttribute(tints, 3));
-      geo.setAttribute('iShape', new THREE.InstancedBufferAttribute(treeShapes, 3));
-      geo.setAttribute('iSeason',new THREE.InstancedBufferAttribute(seasons,2));
+      geo.setAttribute('iPos', new THREE.InterleavedBufferAttribute(instances, 3, 0));
+      geo.setAttribute('iSize', new THREE.InterleavedBufferAttribute(instances, 2, 3));
+      geo.setAttribute('iTint', new THREE.InterleavedBufferAttribute(instances, 3, 5));
+      geo.setAttribute('iShape', new THREE.InterleavedBufferAttribute(instances, 3, 8));
+      geo.setAttribute('iSeason', new THREE.InterleavedBufferAttribute(instances, 2, 11));
       geo.instanceCount = idx.length;
       geo.boundingBox = bounds;
       geo.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
