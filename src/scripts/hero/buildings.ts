@@ -968,6 +968,7 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
     if (beacons) group.add(beacons);
   }
   let lastPanoramaScale = 0;
+  let lastRoofX = NaN, lastRoofZ = NaN;
   complete=true;
   return {
     group, overview, fallback,
@@ -997,13 +998,18 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
           for (const mesh of block.originals) if (use) mesh.layers.disable(0); else mesh.layers.enable(0);
         }
       }
-      for (const l of roofLods) {
-        const dx = l.x - eye.x, dz = l.z - eye.z;
-        const near = dx * dx + dz * dz < STEPPED_NEAR * STEPPED_NEAR;
-        if (l.near.visible === near) continue;
-        l.near.visible = near;
-        l.far.visible = !near;
-        changed = true;
+      // A stationary panorama can turn or zoom without changing its distance to the roofs.
+      if (eye.x !== lastRoofX || eye.z !== lastRoofZ) {
+        lastRoofX = eye.x;
+        lastRoofZ = eye.z;
+        for (const l of roofLods) {
+          const dx = l.x - eye.x, dz = l.z - eye.z;
+          const near = dx * dx + dz * dz < STEPPED_NEAR * STEPPED_NEAR;
+          if (l.near.visible === near) continue;
+          l.near.visible = near;
+          l.far.visible = !near;
+          changed = true;
+        }
       }
       // one tile's details are modelled per frame, the nearest first, so flying into a new area never stalls
       let next: Tile | null = null, nextDistanceSq = detailMidSq;
