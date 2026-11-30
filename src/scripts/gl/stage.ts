@@ -22,8 +22,8 @@ export interface StageOptions {
   alwaysOn?: boolean;
 }
 
-export const reducedMotion = (): boolean =>
-  typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+const motionPreference = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+export const reducedMotion = (): boolean => motionPreference?.matches ?? false;
 
 interface StageState {
   el: HTMLElement;
@@ -36,38 +36,42 @@ interface StageState {
 }
 
 const stages = new Map<HTMLElement, StageState>();
-let loopStarted = false;
+let frameId: number | null = null;
+let last = 0;
 let observer: IntersectionObserver | null = null;
 
-function startLoop() {
-  if (loopStarted) return;
-  loopStarted = true;
-  let last = performance.now();
-  const frame = (now: number) => {
-    const dt = Math.min(0.05, (now - last) / 1000);
-    last = now;
-    if (!document.hidden) {
-      const still = reducedMotion();
-      stages.forEach((st) => {
-        if (!st.visible && !st.alwaysOn) return;
-        const d = still ? 0 : dt;
-        st.t += d;
-        st.demo.render(st.t, d);
-      });
-    }
-    requestAnimationFrame(frame);
-  };
-  requestAnimationFrame(frame);
+function frame(now: number) {
+  const dt = reducedMotion() ? 0 : Math.min(0.05, (now - last) / 1000);
+  last = now;
+  for (const st of stages.values()) {
+    if (!st.visible && !st.alwaysOn) continue;
+    st.t += dt;
+    st.demo.render(st.t, dt);
+  }
+  frameId = requestAnimationFrame(frame);
+}
+
+function syncLoop() {
+  const active = !document.hidden && Array.from(stages.values()).some(st => st.visible || st.alwaysOn);
+  if (active && frameId === null) {
+    last = performance.now();
+    frameId = requestAnimationFrame(frame);
+  } else if (!active && frameId !== null) {
+    cancelAnimationFrame(frameId);
+    frameId = null;
+  }
 }
 
 function getObserver() {
   if (!observer) {
+    document.addEventListener('visibilitychange', syncLoop);
     observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
           const st = stages.get(entry.target as HTMLElement);
           if (st) st.visible = entry.isIntersecting;
         }
+        syncLoop();
       },
       { rootMargin: '160px 0px' },
     );
@@ -122,7 +126,7 @@ export function mountStage(el: HTMLElement, factory: DemoFactory, options: Stage
   new ResizeObserver(fit).observe(el);
   getObserver().observe(el);
   el.classList.add('live');
-  startLoop();
+  syncLoop();
   return demo;
 }
 
