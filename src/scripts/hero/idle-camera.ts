@@ -1,3 +1,9 @@
+// Integrate a two-second linear acceleration so the path is independent of frame rate.
+function easedTime(seconds: number) {
+  if (seconds <= 0) return 0;
+  return seconds < 2 ? seconds * seconds / 4 : seconds - 1;
+}
+
 /** Move the same angles that the drag controls edit, so grabbing the scene never changes its pose. */
 export function createIdleCamera() {
   const wait = 4;
@@ -16,8 +22,7 @@ export function createIdleCamera() {
       elapsed += dt;
       const moving = elapsed - wait;
       if (moving <= 0) return;
-      // Ease into motion for two seconds after arrival or release.
-      const step = Math.min(dt, moving) * Math.min(1, moving / 2);
+      const step = easedTime(moving) - easedTime(moving - dt);
       if (!sweep) {
         look.yaw += 2.4 * step;
         return;

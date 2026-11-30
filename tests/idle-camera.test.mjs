@@ -60,3 +60,16 @@ test('manual look holds its heading before easing back into the nearest equivale
   for (let i = 0; i < 600; i++) camera.step(0, look, sweep);
   assert.deepEqual(look, before);
 });
+
+test('a slow device follows the same sweep and orbit as a fast display after equal time', () => {
+  for (const sweep of [undefined, [-8, 12]]) {
+    function afterThirtySeconds(fps) {
+      const camera = createIdleCamera(), look = {yaw: 0, pitch: 0};
+      for (let frame = 0; frame < 30 * fps; frame++) camera.step(1 / fps, look, sweep);
+      return look.yaw;
+    }
+    const reference = afterThirtySeconds(60);
+    assert.ok(Math.abs(reference - afterThirtySeconds(8)) < 1e-8);
+    if (!sweep) assert.ok(Math.abs(reference - 60) < 1e-8);
+  }
+});

@@ -1667,15 +1667,19 @@ export function createHero(
   const bez = new THREE.Vector3();
   function placeCamera(dt: number) {
     rotation.step(dt, opts.reducedMotion ?? false);
+    const now = performance.now();
+    const frameSeconds = (now - lastInput) / 1000;
+    lastInput = now;
+    const inputDt = Math.min(.1, frameSeconds);
     const focus = document.activeElement;
     const readingPin = labels?.reading || (focus && labels?.layer.contains(focus) && focus.matches(':focus-visible'));
-    if (opts.reducedMotion || opts.cameraPaused || flight || waitingForGround || exploring || heldPointers.size || readingPin ||
+    if (frameSeconds > 1 || opts.reducedMotion || opts.cameraPaused || flight || waitingForGround || exploring || heldPointers.size || readingPin ||
         document.documentElement.classList.contains('hero-intro-open')) {
       idleCamera.pause();
     } else {
-      idleCamera.step(dt, lookDrag, mode === 'campus' ? undefined : VIEW.sweep);
+      // The animation clock caps long frames; camera speed follows real time while the scene is visible.
+      idleCamera.step(frameSeconds, lookDrag, mode === 'campus' ? undefined : VIEW.sweep);
     }
-    const now=performance.now(),inputDt=Math.min(.1,(now-lastInput)/1000);lastInput=now;
     if(exploring){
       orbitLift = null;
       const pressed=(...codes:string[])=>codes.some(code=>keys.has(code))?1:0;
