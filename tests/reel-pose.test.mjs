@@ -62,6 +62,19 @@ test('photos change only while a card is out of sight, and every photo comes rou
   assert.equal(photoFor(3, 0, 16, 0), -1);
 });
 
+test('turning the reel visits the photo catalogue in order across ring boundaries', () => {
+  for (const layout of [phone, desktop]) {
+    for (const photos of [5, layout.count, 21, 30]) {
+      for (let step = -2 * photos; step <= 2 * photos; step++) {
+        const slot = ((step % layout.count) + layout.count) % layout.count;
+        const pose = cardPose(slot, layout, { formation: 1, expansion: 1, spin: -step * TAU / layout.count });
+        const expected = ((step % photos) + photos) % photos;
+        assert.equal(photoFor(slot, pose.cycle, layout.count, photos), expected);
+      }
+    }
+  }
+});
+
 test('poses stay finite for any spin', () => {
   for (const spin of [-1e4, -3.2, 0, Math.PI, 1e4]) {
     for (let i = 0; i < phone.count; i++) {

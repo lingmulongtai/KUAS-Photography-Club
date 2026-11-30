@@ -94,7 +94,8 @@ export function mountReel(root: HTMLElement) {
     if (loaded >= firstCount) ready = true;
   };
   for (let i = 0; i < firstCount; i++) {
-    show(i, photoFor(i, 0, layout.count, photos.length));
+    const index = photoFor(i, Math.round(i / layout.count), layout.count, photos.length);
+    show(i, index);
     const img = slots[i].querySelector('img')!;
     const done = () => {
       if (counted.has(img)) return;
@@ -103,7 +104,7 @@ export function mountReel(root: HTMLElement) {
       progress();
     };
     // drawn cards have nothing to load
-    if (!photos[photoFor(i, 0, layout.count, photos.length)].src || (img.complete && img.naturalWidth)) done();
+    if (!photos[index].src || (img.complete && img.naturalWidth)) done();
     else {
       img.addEventListener('load', done, { once: true });
       img.addEventListener('error', done, { once: true });
