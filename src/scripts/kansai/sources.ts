@@ -1,3 +1,4 @@
+import {openTilePack} from './tile-pack.ts';
 import {rasterPixels} from './raster.ts';
 import {VectorTile,type VectorTileFeature} from '@mapbox/vector-tile';
 import Pbf from 'pbf';
@@ -44,15 +45,14 @@ async function packedTiles(folder:string){
     if(!owners.has(key))owners.set(key,[]);
     owners.get(key)!.push(pref);
   }
-  const pack=cache(12,async key=>new Uint8Array(await (await response(folder+'/'+key+'.bin')).arrayBuffer()));
+  const pack=cache(12,key=>openTilePack(root+folder+'/'+key+'.bin',span));
   const read=cache(90,async name=>{
     const [x,y]=name.split('/').map(Number);
     const key=Math.floor(x/span)+'/'+Math.floor(y/span),slot=(y%span)*span+x%span;
     for(const code of owners.get(key)??[]){
-      const bytes=await pack(code+'/'+key.replace('/','-'));
-      const table=new DataView(bytes.buffer,bytes.byteOffset,(span*span+1)*4);
-      const start=table.getUint32(4*slot,true),end=table.getUint32(4*slot+4,true);
-      if(end>start)return new VectorTile(new Pbf(new Uint8Array(await inflate(bytes.subarray(start,end)))));
+      const readSlot=await pack(code+'/'+key.replace('/','-'));
+      const bytes=await readSlot(slot);
+      if(bytes.length)return new VectorTile(new Pbf(new Uint8Array(await inflate(bytes))));
     }
   });
   return (x:number,y:number)=>read(x+'/'+y);
