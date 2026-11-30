@@ -72,3 +72,55 @@ test('floating Kyoto meetings keep their local time, exclusions and rescheduled 
   ),now);
   assert.deepEqual(feed.events.map(e=>[e.date,e.time]),[['2026-11-06','18:00–19:30'],['2026-11-21','09:00–10:00']]);
 });
+
+test('extra meeting dates honor real changes, exclusions and separate times on the same day', async () => {
+  const master = ['UID:extra', 'SUMMARY:Meeting', 'LOCATION:S306', 'DTSTART:20261106T180000', 'DTEND:20261106T193000'];
+  const change = ['UID:extra', 'RECURRENCE-ID:20261120T180000', 'SUMMARY:Moved', 'DTSTART:20261121T090000', 'DTEND:20261121T100000'];
+  for (const rules of [[], ['RRULE:FREQ=WEEKLY;COUNT=2']]) {
+    const feed = await parseGoogleSchedule(calendar(
+      [...master, ...rules, 'RDATE:20261106T180000,20261113T180000,20261120T180000,20261127T180000',
+        'RDATE:20261127T110000Z', 'EXDATE:20261113T090000Z'],
+      change,
+      ['UID:extra', 'RECURRENCE-ID:20261127T180000', 'DTSTART:20261127T180000', 'CLASS:PRIVATE', 'SUMMARY:Hidden'],
+    ), now);
+    assert.deepEqual(feed.events.map(e => [e.date, e.time, e.title, e.place]), [
+      ['2026-11-06', '18:00–19:30', 'Meeting', 'S306'],
+      ['2026-11-21', '09:00–10:00', 'Moved', undefined],
+      ['2026-11-27', '20:00–21:30', 'Meeting', 'S306'],
+    ]);
+  }
+});
+
+test('explicit periods replace duplicate starts and carry their own end across the calendar window', async () => {
+  const feed = await parseGoogleSchedule(calendar([
+    'UID:period', 'SUMMARY:Night', 'DTSTART:20261106T090000Z', 'DTEND:20261106T100000Z',
+    'RRULE:FREQ=WEEKLY;COUNT=2', 'RDATE;VALUE=PERIOD:20261027T140000Z/20261101T010000Z,20261113T090000Z/PT8H',
+    'RDATE;TZID=Asia/Tokyo:20261113T180000',
+  ]), now);
+  assert.deepEqual(feed.events.map(e => [e.date, e.time]), [
+    ['2026-11-01', '2026-10-27 23:00 – 2026-11-01 10:00'],
+    ['2026-11-06', '18:00–19:00'],
+    ['2026-11-13', '2026-11-13 18:00 – 2026-11-14 02:00'],
+    ['2026-11-14', '2026-11-13 18:00 – 2026-11-14 02:00'],
+  ]);
+});
+
+test('explicit all-day camps retain their length and omitted dates across the year boundary', async () => {
+  const feed = await parseGoogleSchedule(calendar([
+    'UID:camp', 'SUMMARY:Camp', 'DTSTART;VALUE=DATE:20261201', 'DTEND;VALUE=DATE:20261203',
+    'RDATE;VALUE=DATE:20261215,20261231', 'EXDATE;VALUE=DATE:20261215',
+  ]), now);
+  assert.deepEqual(feed.events.map(e => e.date), ['2026-12-01', '2026-12-02', '2026-12-31', '2027-01-01']);
+  assert.deepEqual(feed.events.at(-1).allDayRange, { start: '2026-12-31', endExclusive: '2027-01-02' });
+});
+
+test('explicit dates respect the calendar time zone definition and the existing recurrence budget', async () => {
+  const event = ['UID:zone', 'SUMMARY:Meeting', 'DTSTART:20261106T090000Z', 'DTEND:20261106T100000Z'];
+  const zone = ['BEGIN:VTIMEZONE', 'TZID:Customized Time Zone', 'BEGIN:STANDARD', 'DTSTART:19700101T000000',
+    'TZOFFSETFROM:+0545', 'TZOFFSETTO:+0545', 'END:STANDARD', 'END:VTIMEZONE'].join('\r\n');
+  const ics = calendar([...event, 'RDATE;TZID=Customized Time Zone:20261113T180000']).replace('BEGIN:VEVENT', zone + '\r\nBEGIN:VEVENT');
+  const feed = await parseGoogleSchedule(ics, now);
+  assert.equal(feed.events.at(-1).time, '21:15–22:15');
+  const oversized = Array(2001).fill('20261113T180000').join(',');
+  await assert.rejects(parseGoogleSchedule(calendar([...event, 'RDATE:' + oversized]), now), /limit exceeded/);
+});
