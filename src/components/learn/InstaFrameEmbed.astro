@@ -57,6 +57,9 @@ const url = 'https://lingmulongtai.github.io/InstaFrame/';
     background: var(--raise);
     box-shadow: 0 16px 36px rgba(27, 54, 61, 0.12);
   }
+  @media (scripting: none) {
+    iframe[data-instaframe] { display: none; }
+  }
   @media (max-width: 600px) {
     iframe { height: 82svh; min-height: 520px; border-radius: 8px; }
   }
