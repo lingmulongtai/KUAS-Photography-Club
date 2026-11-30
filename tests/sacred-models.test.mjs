@@ -26,11 +26,12 @@ test('procedural sacred models build valid geometry with slope skirts for all se
     assert.ok(geo, `expected geometry for ${name}`);
     const pos = geo.getAttribute('position');
     const nrm = geo.getAttribute('normal');
-    const col = geo.getAttribute('aColor');
+    const col = geo.getAttribute('aColorIndex');
     const glow = geo.getAttribute('aGlow');
     assert.ok(pos.count >= 36, `${name} should have enough triangles`);
     assert.equal(nrm.count, pos.count);
     assert.equal(col.count, pos.count);
+    assert.ok(col.array instanceof Uint8Array);
     assert.equal(glow.count, pos.count);
     let minY = Infinity, maxY = -Infinity;
     for (let i = 0; i < pos.count; i++) {
