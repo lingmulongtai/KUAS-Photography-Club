@@ -231,6 +231,7 @@ export function createHero(
   let kyotoDetailVisible=true;
   let kyotoCity:ReturnType<typeof buildCity>|undefined;
   let kyotoLamps:THREE.Object3D|undefined;
+  let bonfirePoints: THREE.Points | undefined;
   let ensureRegionalGround:(()=>Promise<void>)|undefined;
   let flightRequest=0;
   let waitingForGround=false;
@@ -724,7 +725,8 @@ export function createHero(
     await yieldToBrowser();
     const bonfires = buildDaimonji(env,hf);
     pointLayers.push(bonfires.uniforms);
-    scene.add(bonfires.points);
+    bonfirePoints = bonfires.points;
+    scene.add(bonfirePoints);
     // the water mask is too coarse for garden islands, so they are tested on their outlines
     const island = islandMask(lines.filter((f) => f.kind === LINE.waterHole).map((f) => f.pts));
     const garden=landmarks.positions.ryoanji;
@@ -1400,6 +1402,7 @@ export function createHero(
     shadow.update(env.uSunDir.value, directSun);
     env.uCloudLight.value.copy(look.cloud).multiplyScalar(look.cloudAmt * (1 + .24 * summerDay));
     env.uCity.value = look.city;
+    if (bonfirePoints) bonfirePoints.visible = look.city > 0;
     env.uLit.value = windowsLit(minutes);
     env.uClock.value = minutes / 60;
     env.uVenus.value = THREE.MathUtils.smoothstep(alt, -8, -2) * (1 - THREE.MathUtils.smoothstep(alt, 1, 5));
