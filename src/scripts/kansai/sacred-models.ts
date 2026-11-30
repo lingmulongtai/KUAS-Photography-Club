@@ -473,7 +473,8 @@ class SacredBuilder {
     this.box(Math.max(0.28, w * 0.11), Math.max(0.45, h * 0.16), r * 1.1, 0, h * 0.79, 0, stone ? STONE : SHUTTER, 0.28);
   }
 
-  build(records: readonly SacredBuilding[], ground: (x: number, z: number) => number): THREE.BufferGeometry | null {
+  build(records: readonly SacredBuilding[], ground: (x: number, z: number) => number, ownBuffers = false): THREE.BufferGeometry | null {
+    this.count = 0;
     for (const b of records) {
       const y = ground(b.x, b.z);
       this.setFrame(b.x, y, b.z, b.angle);
@@ -488,11 +489,13 @@ class SacredBuilder {
       }
     }
     if (!this.count) return null;
+    // City blocks keep only their used vertices while the next block reuses the scratch arrays.
+    const range = ownBuffers ? 'slice' : 'subarray';
     const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(this.pos.subarray(0, this.count * 3), 3));
-    geometry.setAttribute('normal', new THREE.BufferAttribute(this.nrm.subarray(0, this.count * 3), 3));
-    geometry.setAttribute('aColorIndex', new THREE.BufferAttribute(this.col.subarray(0, this.count), 1));
-    geometry.setAttribute('aGlow', new THREE.BufferAttribute(this.glw.subarray(0, this.count), 1));
+    geometry.setAttribute('position', new THREE.BufferAttribute(this.pos[range](0, this.count * 3), 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(this.nrm[range](0, this.count * 3), 3));
+    geometry.setAttribute('aColorIndex', new THREE.BufferAttribute(this.col[range](0, this.count), 1));
+    geometry.setAttribute('aGlow', new THREE.BufferAttribute(this.glw[range](0, this.count), 1));
     geometry.computeBoundingBox();
     geometry.computeBoundingSphere();
     return geometry;
@@ -513,8 +516,9 @@ export function buildSacredBlocks(records: readonly SacredBuilding[], ground: (x
     else blocks.set(key, [building]);
   }
   const group = new THREE.Group();
+  const builder = new SacredBuilder();
   for (const block of blocks.values()) {
-    const geometry = buildSacredGeometry(block, ground);
+    const geometry = builder.build(block, ground, true);
     if (geometry) group.add(new THREE.Mesh(geometry, material));
   }
   return group;

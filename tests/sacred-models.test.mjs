@@ -61,7 +61,9 @@ test('city block culling preserves whole buildings at negative coordinates and a
     const mesh = group.children[i];
     assert.equal(mesh.material, material);
     for (const key of Object.keys(expected.attributes)) {
-      assert.deepEqual(mesh.geometry.getAttribute(key).array, expected.getAttribute(key).array);
+      const array = mesh.geometry.getAttribute(key).array;
+      assert.equal(array.buffer.byteLength, array.byteLength);
+      assert.deepEqual(array, expected.getAttribute(key).array);
     }
     assert.deepEqual(mesh.geometry.boundingSphere, expected.boundingSphere);
     expected.dispose();
