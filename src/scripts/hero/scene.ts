@@ -23,7 +23,7 @@ import { loadBuildings } from './buildings-data';
 import { buildingCutout } from './building-cutout';
 import { buildCity, buildCityAsync, buildCitySteps, buildResidentCity, prepareCityMaterials } from './buildings';
 import { SHADOW_LAYER, createSunShadow } from './shadow';
-import {prepareSteps} from './task-yield';
+import {nextAnimationFrame,prepareSteps,recordRenderCpu,setLiveScene} from './task-yield';
 import { buildLampsSteps,type buildLamps } from './lights';
 import { buildCarsSteps,type buildCars } from './cars';
 import { buildRoadField } from './roads';
@@ -1246,6 +1246,7 @@ export function createHero(
     const shadersReady = Promise.all([...earlyPrograms, scenePrograms, streetPrograms]).then(() => loading.step());
     await Promise.all([skylinesReady, shadersReady]);
     loading.built();
+    setLiveScene(true);
     let regionalLoad:Promise<void>|undefined;
     ensureRegionalGround=()=>regionalLoad??=import('./regional-ground')
       .then(async({regionalGround})=>{
@@ -1263,22 +1264,18 @@ export function createHero(
           regionalPhoto=detail??base;sharedSlot?.setOverride(regionalPhoto??localPhoto);
         },prepare,(photo,needed)=>uploadPhoto(renderer,photo,needed),shadow.invalidate);
       })
-      .then(result=>{
+      .then(async result=>{
         regional=result;
         if(regionLoader.id==='osaka')void regionLoader.request(null);
+        // Pace heavy regional ensemble builds across separate animation frames so first-interaction travel never hitches.
+        await nextAnimationFrame();
         biwaMesh?.refit(result.ground);
         aircraft.setGround(result.ground);
         void osakaWaterSurface(env,terrain.uniforms,result.ground).then(async osakaWater=>{
           await prepare(osakaWater);
+          await prepareRegionBuffers(renderer,camera,osakaWater,()=>true);
           scene.add(osakaWater);
         }).catch(error=>console.warn('Osaka river & bay water unavailable',error));
-        const airports=buildKansaiAirports(env,result.ground);
-        void prepare(airports).then(()=>{scene.add(airports);});
-        const osakaIcons=buildOsakaLandmarks(env,result.ground);
-        void prepare(osakaIcons).then(()=>{scene.add(osakaIcons);casts(osakaIcons);shadow.invalidate();});
-        void import('./regional-fireworks').then(({regionalFireworks})=>{
-          updateFireworks=regionalFireworks(scene,env,result.ground,!!opts.reducedMotion,prepare);
-        }).catch(error=>console.warn('Regional fireworks unavailable',error));
         // moveExplorer keeps a 500 m safety margin inside its camera bounds.
         const [w,n,e,s]=result.bounds;
         travelBounds=[w-500,n-500,e+500,s+500];
@@ -1286,6 +1283,21 @@ export function createHero(
         labels?.setGround(result.ground,result.bounds);
         terrain.uniforms.uTerrainBounds.value.set(...result.bounds);
         terrain.uniforms.uSurveyOn.value=1;
+        void (async()=>{
+          await nextAnimationFrame();
+          const airports=buildKansaiAirports(env,result.ground);
+          await prepare(airports);
+          await prepareRegionBuffers(renderer,camera,airports,()=>true);
+          scene.add(airports);
+          await nextAnimationFrame();
+          const osakaIcons=buildOsakaLandmarks(env,result.ground);
+          await prepare(osakaIcons);
+          await prepareRegionBuffers(renderer,camera,osakaIcons,()=>true);
+          scene.add(osakaIcons);casts(osakaIcons);shadow.invalidate();
+        })().catch(error=>console.warn('Regional landmarks unavailable',error));
+        void import('./regional-fireworks').then(({regionalFireworks})=>{
+          updateFireworks=regionalFireworks(scene,env,result.ground,!!opts.reducedMotion,prepare);
+        }).catch(error=>console.warn('Regional fireworks unavailable',error));
         void Promise.all([cityRegions,import('./regional-city')]).then(([index,module])=>
           module.regionalCity(scene,env,landmarkLights,result.ground,[BUILDINGS_BOX,...index.regions.filter(r=>r.id!=='osaka').map(r=>r.box)],lite,prepare,shadow.invalidate)
         ).then(city=>{
@@ -1837,6 +1849,7 @@ export function createHero(
       // The poster covers startup. Avoid rendering an invisible, incomplete scene
       // while the page is already usable; draw once after the complete scene is built.
       if (!loading.canDraw || (!mustPaint && !frameQueue.available())) return;
+      const frameCpuStart = performance.now();
       // Apply deferred adaptive-DPR resizes before drawing so setSize() never wipes a finished frame.
       if (pendingPixelRatio !== null) {
         const nextRatio = pendingPixelRatio;
@@ -1920,6 +1933,7 @@ export function createHero(
         cloudBlur.render(cloudFrame.blur, width, height, pixelRatio, compose);
       }
       frameQueue.submitted();
+      recordRenderCpu(performance.now() - frameCpuStart);
       opts.onFrameSubmitted?.();
       labels?.update(camera, width, height);
       loading.frame();

@@ -7,6 +7,7 @@ import {facadeKind} from '../kansai/city-footprint';
 import type {PlacedHouse} from './panorama-blocks';
 import {ORIGIN,M_PER_DEG_LAT,M_PER_DEG_LON,toLocal,type Box} from './geo';
 import {regionalBudgetForTier,type RegionalQualityBudget} from './adaptive-quality';
+import {hasFrameBudget,yieldFrameWork} from './task-yield';
 
 type Tile={key:string;x:number;y:number};
 type Batch={group:THREE.Group;batches:{mesh:Awaited<ReturnType<typeof residentHouseBatch>>;count:number}[];mask:THREE.DataTexture};
@@ -42,6 +43,7 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
     let stride=1597;
     function gcd(a:number,b:number):number{return b?gcd(b,a%b):a;}
     while(gcd(stride,count)!==1)stride++;
+    let sliceStart=performance.now();
     for(let i=0;i<count;i++){
       const k=((i*stride)%count)*strideBytes,u=data.getUint16(k,true)/65535,v=data.getUint16(k+2,true)/65535;
       const [lon,lat]=lonLat(t.x+u,t.y+v,12),{x,z}=toLocal(lat,lon);
@@ -54,7 +56,10 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
       const b={x,z,w,d,h,kind,angle,ground:0,roof};
       batch.houses.push({b,y:base,seed:(u*71.31+v*13.17)%1});
       batch.slots.push(Math.min(15,Math.floor(v*16))*16+Math.min(15,Math.floor(u*16)));
-      if(i%2048===2047){await new Promise(r=>setTimeout(r,0));if(!wanted.has(t.key))return;}
+      if((i&255)===255){
+        const elapsed=performance.now()-sliceStart;
+        if(!hasFrameBudget(elapsed)){await yieldFrameWork(elapsed);sliceStart=performance.now();if(!wanted.has(t.key))return;}
+      }
     }
     const mask=new THREE.DataTexture(new Uint8Array(256),16,16,THREE.RedFormat);
     mask.minFilter=mask.magFilter=THREE.NearestFilter;

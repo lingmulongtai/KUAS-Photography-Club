@@ -8,6 +8,7 @@ import { forestCells, woodland, seasonalWoodland } from './forest-layout';
 import { treeProfile, standDensity } from './tree-profile';
 import { SHADOW_LAYER } from './shadow';
 import { cherryPick, cherryShare } from './cherry-groves';
+import { hasFrameBudget, yieldFrameWork } from './task-yield';
 
 /** Ground photographs tint the crowns. The planting map is independent of the visited views. */
 export function createForest(
@@ -300,9 +301,9 @@ export function createForest(
     const request=++generation,steps=plantSteps({x:eye.x,z:eye.z},bearing);
     try {
       while(request===generation) {
-        const deadline=performance.now()+5;
-        do { if(steps.next().done)return; } while(request===generation && performance.now()<deadline);
-        await new Promise<void>(resolve=>setTimeout(resolve,0));
+        const start=performance.now();
+        do { if(steps.next().done)return; } while(request===generation && hasFrameBudget(performance.now()-start));
+        await yieldFrameWork(performance.now()-start);
       }
     } finally { steps.return(); }
   }

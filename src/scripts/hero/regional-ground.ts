@@ -10,6 +10,7 @@ import {districtImagery,districtSampling,type District} from './regional-distric
 import {regionalBudgetForTier,type RegionalQualityBudget} from './adaptive-quality';
 import {SHADOW_LAYER} from './shadow';
 import {applyYogoLakebed,YOGO_REFINE_BOX} from './yogo-shoreline';
+import {hasFrameBudget,yieldFrameWork} from './task-yield';
 
 interface Patch {box: Box; file: string}
 interface GroundSurvey {grid: GridMeta; patches: Patch[]}
@@ -41,10 +42,10 @@ async function patchGeometry(box:Box, kyoto:Box, ground:Ground,fine:Grid[],curre
   const columns=xs.length,rows=zs.length,vertices=rows*columns;
   const indices=vertices>65535?new Uint32Array(6*(columns-1)*(rows-1)):new Uint16Array(6*(columns-1)*(rows-1));
   const normal=new Float32Array(vertices*3);
-  let offset=0,minimum=Infinity,maximum=-Infinity,deadline=performance.now()+3;
+  let offset=0,minimum=Infinity,maximum=-Infinity,sliceStart=performance.now();
   const giveFrame=async()=>{
-    await new Promise<void>(resolve=>setTimeout(resolve,0));
-    deadline=performance.now()+3;
+    await yieldFrameWork(performance.now()-sliceStart);
+    sliceStart=performance.now();
     return current();
   };
   for(let j=0;j<rows;j++){
@@ -60,7 +61,7 @@ async function patchGeometry(box:Box, kyoto:Box, ground:Ground,fine:Grid[],curre
       if(inKyoto && !osakaBayOverlap)continue;
       indices.set([k,k+columns,k+1,k+1,k+columns,k+columns+1],offset);offset+=6;
     }
-    if(performance.now()>=deadline && !await giveFrame())return null;
+    if(!hasFrameBudget(performance.now()-sliceStart) && !await giveFrame())return null;
   }
   for(let j=0;j<rows;j++){
     const north=Math.max(0,j-1),south=Math.min(rows-1,j+1);
@@ -71,7 +72,7 @@ async function patchGeometry(box:Box, kyoto:Box, ground:Ground,fine:Grid[],curre
       const inv=1/Math.hypot(dx,1,dz),k=(j*columns+i)*3;
       normal[k]=dx*inv;normal[k+1]=inv;normal[k+2]=dz*inv;
     }
-    if(performance.now()>=deadline && !await giveFrame())return null;
+    if(!hasFrameBudget(performance.now()-sliceStart) && !await giveFrame())return null;
   }
   const geometry=new THREE.BufferGeometry();
   geometry.setAttribute('position',new THREE.BufferAttribute(pos,3));
