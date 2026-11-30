@@ -26,7 +26,10 @@ export function lazyStage(el: HTMLElement, factory: (renderer: THREE.WebGLRender
     (entries) => {
       if (!entries.some((e) => e.isIntersecting)) return;
       io.disconnect();
-      mountStage(el, factory, { maxDpr: 1.5, antialias: false });
+      if (!mountStage(el, factory, { maxDpr: 1.5, antialias: false })) {
+        setText(el.querySelector('[data-scene-status]'), el.dataset.unavailable!);
+        el.setAttribute('aria-busy', 'false');
+      }
     },
     { rootMargin: '400px 0px' },
   );
