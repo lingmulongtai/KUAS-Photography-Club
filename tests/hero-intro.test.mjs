@@ -10,9 +10,11 @@ const classes=()=>{
   const set=new Set();
   return {add:value=>set.add(value),remove:value=>set.delete(value),contains:value=>set.has(value)};
 };
-function mount({unsupported=false,throws=false,reduced=true,animated=false,userAgent='Mozilla/5.0',hostname='kuas-photography-club.vercel.app',hash=''}={}) {
+function mount({unsupported=false,throws=false,reduced=true,animated=false,userAgent='Mozilla/5.0',hostname='kuas-photography-club.vercel.app',hash='',phrases=[],readyPhrase='ピント合いました'}={}) {
   const document=new EventTarget(),button=new EventTarget(),attributes=new Map(),styles=new Map(),percent={textContent:'00%'};
-  const animations=[],ring=[];
+  const flavor={textContent:phrases[0]??'',animate:animated?(_frames,options)=>{flavorAnimations.push(options);return {cancel(){}};}:undefined};
+  const statusRow={classList:classes()};
+  const animations=[],flavorAnimations=[],ring=[];
   const animate=(_frames,options)=>{animations.push(options);return {finished:new Promise(()=>{}),cancel(){}};};
   const flash={animate};
   const element=()=>({style:{setProperty(){}},animate:animated?animate:undefined});
@@ -22,12 +24,13 @@ function mount({unsupported=false,throws=false,reduced=true,animated=false,userA
   const turns={'.is-low .intro-turn':turn(),'.is-high .intro-turn':turn(),'.intro-ring-dot':turn()};
   const progress={setAttribute:(key,value)=>attributes.set(key,value),getBoundingClientRect:()=>({left:100,top:100,width:120,height:120})};
   class Dialog extends EventTarget {
-    dataset={languageSwitchHash:HOME_LANGUAGE_SWITCH_HASH};
+    dataset={languageSwitchHash:HOME_LANGUAGE_SWITCH_HASH,flavorPhrases:JSON.stringify(phrases),flavorReady:readyPhrase};
     open=false;closed=0;classList=classes();style={setProperty:(key,value)=>styles.set(key,value)};
     animate=animated?animate:undefined;
     showModal(){if(throws)throw Error('unsupported state');this.open=true;}
     close(){this.open=false;this.closed++;this.dispatchEvent(new Event('close'));}
-    querySelector(selector){return selector==='button'?button:selector==='.intro-percent'?percent:selector==='.intro-flash'?flash:
+    querySelector(selector){return selector==='button'?button:selector==='.intro-percent'?percent:selector==='.intro-flavor'?flavor:
+      selector==='.intro-status'?statusRow:selector==='.intro-flash'?flash:
       selector==='.intro-iris'?iris:parts[selector]??turns[selector]??progress;}
   }
   const intro=new Dialog();if(unsupported)intro.showModal=undefined;
@@ -52,7 +55,7 @@ function mount({unsupported=false,throws=false,reduced=true,animated=false,userA
   // play display frames at 60 fps
   const run=seconds=>{for(let i=0;i<Math.round(seconds*60);i++){const due=frames;frames=[];advance(1000/60);due.forEach(frame=>frame(clock));}};
   const expire=()=>{const due=[...timers.values()].sort((a,b)=>a.at-b.at)[0];if(due)advance(due.at-clock);};
-  return {intro,document,button,attributes,styles,percent,animations,ring,turns,emit,run,advance,get delay(){return delay;},get scheduledTimers(){return nextTimer;},expire,get cleared(){return cleared;}};
+  return {intro,document,button,attributes,styles,percent,flavor,statusRow,animations,flavorAnimations,ring,turns,emit,run,advance,get delay(){return delay;},get scheduledTimers(){return nextTimer;},get pendingTimers(){return timers.size;},expire,get cleared(){return cleared;}};
 }
 
 test('deployment screenshots use the still scene while normal browsers retain the intro',()=>{
