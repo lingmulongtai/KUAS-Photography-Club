@@ -1,11 +1,11 @@
 import * as THREE from 'three';
-import { stageVisibility } from '../gl/stage';
+import { mountStage, stageVisibility } from '../gl/stage';
 import { World } from './world';
 import { Stacker } from './pipeline';
 import { BACKDROPS, type BackdropId } from './assets';
 import { SUBJECT_NAMES, type SubjectId } from './subjects';
 import { APERTURE_STOPS, FOCAL_LADDER, ISO_LADDER, SHUTTER_FULL, apertureText, depthOfField, distanceText, focusedFov, nearest, shutterText } from './optics';
-import { bindSegments, drawHistogram, evText, lazyStage, setText } from './ui';
+import { bindSegments, drawHistogram, evText, setText } from './ui';
 import { StudioCamera, type Angle, type Hold } from './camera';
 import { Lighting, ambientStops, type FlashMode, type LightColor, type LightKind } from './lights';
 import { closestFocus, filterById, widest, type FilterId, type LensId } from './gear';
@@ -85,7 +85,7 @@ interface Photo {
   detail: string;
 }
 
-document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
+export function mountStudio(root: HTMLElement, initialMissionId: string | null, onMissionComplete: () => void) {
   const $ = <T extends Element = HTMLElement>(sel: string) => root.querySelector<T>(sel);
   const lang: Lang = root.dataset.lang === 'en' ? 'en' : 'ja';
   const t = picker(lang);
@@ -104,70 +104,8 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
   const progress = $('[data-progress]')!;
   const toast = $('[data-toast]')!;
   const missionBar = $('[data-mission-bar]')!;
-  const missionId = new URLSearchParams(location.search).get('mission');
-  let mission: Mission | null = MISSIONS.find(m => m.id === missionId) ?? null;
-  const languageLink = document.querySelector<HTMLAnchorElement>('.site-header .language-switch');
-  function syncLanguageLink() {
-    if (!languageLink) return;
-    const target = new URL(languageLink.href);
-    if (mission) target.searchParams.set('mission', mission.id);
-    else target.searchParams.delete('mission');
-    if (mission) target.hash = '#studio';
-    else target.hash = ['#studio', '#triangle', '#topics'].includes(location.hash) ? location.hash : '';
-    languageLink.href = target.href;
-  }
-  syncLanguageLink();
-  window.addEventListener('hashchange', syncLanguageLink);
-
-  function setMission(next: Mission | null) {
-    mission = next;
-    const url = new URL(location.href);
-    if (next) {
-      url.searchParams.set('mission', next.id);
-      url.hash = 'studio';
-    } else {
-      url.searchParams.delete('mission');
-    }
-    if (url.href !== location.href) history.replaceState(history.state, '', url);
-    syncLanguageLink();
-  }
-
-  let applyMission: ((m: Mission) => void) | undefined;
-  root.querySelectorAll<HTMLButtonElement>('[data-start-mission]').forEach(button => {
-    const selected = MISSIONS.find(m => m.id === button.dataset.startMission)!;
-    button.addEventListener('click', () => {
-      setMission(selected);
-      stage.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      applyMission?.(selected);
-    });
-  });
-
-  // tabs
-  const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-tab]'));
-  const panels = root.querySelectorAll<HTMLElement>('[data-panel]');
-  const activateTab = (tab: HTMLButtonElement) => {
-    tabs.forEach(item => {
-      item.setAttribute('aria-selected', String(item === tab));
-      item.tabIndex = item === tab ? 0 : -1;
-    });
-    panels.forEach(panel => { panel.hidden = panel.dataset.panel !== tab.dataset.tab; });
-  };
-  tabs.forEach((tab, index) => {
-    tab.addEventListener('click', () => activateTab(tab));
-    tab.addEventListener('keydown', event => {
-      let next: number;
-      switch (event.key) {
-        case 'ArrowRight': next = (index + 1) % tabs.length; break;
-        case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
-        case 'Home': next = 0; break;
-        case 'End': next = tabs.length - 1; break;
-        default: return;
-      }
-      event.preventDefault();
-      activateTab(tabs[next]);
-      tabs[next].focus();
-    });
-  });
+  let mission = MISSIONS.find(m => m.id === initialMissionId) ?? null;
+  let chooseMission: ((id: string) => void) | undefined;
 
   // the lightbox
   const photos: Photo[] = [];
@@ -226,7 +164,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     toastTimer = window.setTimeout(() => (toast.hidden = true), ok ? 4200 : 5200);
   };
 
-  lazyStage(stage, (renderer, _el, invalidate) => {
+  const mounted = mountStage(stage, (renderer, _el, invalidate) => {
     lb.addEventListener('close', invalidate);
     let place: BackdropId = mission?.setup.place ?? 'garden';
     let subject: SubjectId = mission?.setup.subject ?? 'bust';
@@ -558,18 +496,19 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
       await watchScene();
     };
     const missionHtml = (m: Mission) => `<b>${t('お題：', 'Challenge: ')}${tr(m.title, lang)}</b><br>${tr(m.goal, lang)}`;
-    applyMission = m => {
+    const applyMission = (m: Mission) => {
+      mission = m;
       paintMissions();
       missionBar.hidden = false;
       missionBar.innerHTML = missionHtml(m);
       void applySetup(m.setup);
       showToast(missionHtml(m), false);
     };
-    if (mission) {
-      setMission(mission);
-      applyMission(mission);
-      stage.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+    chooseMission = id => {
+      const selected = MISSIONS.find(m => m.id === id);
+      if (selected) applyMission(selected);
+    };
+    if (mission) applyMission(mission);
     const judge = (f: ShotFacts) => {
       if (!mission) return;
       const missing = mission.check(f, t);
@@ -581,7 +520,8 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
           /* private mode */
         }
         showToast(t(`🎉 クリア！「${mission.title.ja}」`, `🎉 Done: “${mission.title.en}”`), true);
-        setMission(null);
+        mission = null;
+        onMissionComplete();
         missionBar.hidden = true;
         paintMissions();
       } else showToast(t(`あと少し：${missing.join('・')}`, `Almost: ${missing.join('; ')}`), false);
@@ -942,6 +882,6 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
         if (mapVisible && frame % 2 === 0) paintMap();
       },
     };
-  });
-});
-
+  }, { maxDpr: 1.5, antialias: false });
+  return mounted ? chooseMission : undefined;
+}

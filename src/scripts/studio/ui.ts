@@ -1,5 +1,3 @@
-import { mountStage, type DemoFactory } from '../gl/stage';
-
 /** Flash compensation and the like: +1, −0.7, ±0. */
 export const evText = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(v).toFixed(Number.isInteger(v) ? 0 : 1)}`;
 
@@ -17,22 +15,6 @@ export function bindSegments(root: ParentNode, name: string, onChange: (value: s
     const b = buttons.find((x) => x.dataset.value === value);
     if (b) select(b);
   };
-}
-
-/** Mount a WebGL demo on `el` when it first comes near the viewport. */
-export function lazyStage(el: HTMLElement, factory: DemoFactory) {
-  const io = new IntersectionObserver(
-    (entries) => {
-      if (!entries.some((e) => e.isIntersecting)) return;
-      io.disconnect();
-      if (!mountStage(el, factory, { maxDpr: 1.5, antialias: false })) {
-        setText(el.querySelector('[data-scene-status]'), el.dataset.unavailable!);
-        el.setAttribute('aria-busy', 'false');
-      }
-    },
-    { rootMargin: '400px 0px' },
-  );
-  io.observe(el);
 }
 
 export function setText(el: Element | null | undefined, text: string) {
