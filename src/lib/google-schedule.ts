@@ -19,6 +19,7 @@ export async function parseGoogleSchedule(text:string,now=new Date()):Promise<Li
   const today=jstDate(now),[year,month]=today.split('-').map(Number);
   const from=new Date(Date.UTC(year,month-1,1)-9*3600000);
   const to=new Date(Date.UTC(year,month+11,1)-9*3600000);
+  const windowStart = jstDate(from), windowEnd = jstDate(to);
   const data=await ical.async.parseICS(text),events:ScheduleEvent[]=[];
   for(const component of Object.values(data)) {
     if(component?.type!=='VEVENT'||component.recurrenceid||component.status==='CANCELLED'||component.class==='PRIVATE'||component.class==='CONFIDENTIAL')continue;
@@ -41,11 +42,13 @@ export async function parseGoogleSchedule(text:string,now=new Date()):Promise<Li
         : /ミーティング|定例会|meeting/i.test(title) ? 'meeting'
         : /撮影会|photo outing|photowalk/i.test(title) ? 'trip'
         : /定例/.test(title) ? 'meeting' : /締切|deadline/i.test(title) ? 'deadline' : 'event';
-      const visibleFirst=first<jstDate(from)?jstDate(from):first;
-      for(let day=new Date(visibleFirst+'T00:00:00Z'),i=0;i<370&&day.toISOString().slice(0,10)<=last&&day.toISOString().slice(0,10)<jstDate(to);i++,day=new Date(+day+86400000)) {
-        const date=day.toISOString().slice(0,10);
-        if(date<jstDate(from)||date>=jstDate(to))continue;
-        events.push({date,title,kind,...(allDayRange?{allDayRange}:{}),...(!instance.isFullDay?{time}:{}),...(plain(event.location)?{place:plain(event.location)}:{})});
+      const place = plain(event.location);
+      const visibleFirst = first < windowStart ? windowStart : first;
+      let date = visibleFirst;
+      for (let day = Date.parse(visibleFirst + 'T00:00:00Z'); date <= last && date < windowEnd; ) {
+        events.push({date,title,kind,...(allDayRange?{allDayRange}:{}),...(!instance.isFullDay?{time}:{}),...(place?{place}:{})});
+        day += 86400000;
+        date = new Date(day).toISOString().slice(0,10);
         if(events.length>2000)throw new Error('Calendar event limit exceeded');
       }
     }
@@ -61,7 +64,7 @@ export async function parseGoogleSchedule(text:string,now=new Date()):Promise<Li
   }
   const unique=[...new Map(events.map(e=>[JSON.stringify([e.date,e.title,e.time??'',e.place??'',e.allDayRange]),e])).values()];
   unique.sort((a,b)=>a.date.localeCompare(b.date)||(a.time??'').localeCompare(b.time??'')||a.title.localeCompare(b.title));
-  return {events:unique,updatedAt:now.toISOString(),from:jstDate(from),to:jstDate(to)};
+  return {events:unique,updatedAt:now.toISOString(),from:windowStart,to:windowEnd};
 }
 
 /** Fixed public source only: no caller-supplied URL, tokens or private ICS addresses. */
