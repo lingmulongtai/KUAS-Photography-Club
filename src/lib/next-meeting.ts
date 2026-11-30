@@ -9,7 +9,13 @@ export type NextMeeting =
   | { state: 'cancelled'; date: string }
   | { state: 'unknown' };
 
-const CANCELLED = /休会|中止|cancel/i;
+/** The calendar also posts cancellation notices for outings and other events. */
+export function isMeetingCancellation(event: Pick<ScheduleEvent, 'kind' | 'title'>) {
+  const { title, kind } = event;
+  if (/休会|\bno (?:regular |club )?meeting\b/i.test(title)) return true;
+  const meeting = kind === 'meeting' || /ミーティング|定例会|\bmeetings?\b/i.test(title);
+  return meeting && /中止|\bcancell?ed\b|\bcancellation\b|(?:ミーティング|定例会|は|[\s（(：:])お?休み(?:です)?(?:$|[\s。！!（）()])/i.test(title);
+}
 
 /** Today in Kyoto, as YYYY-MM-DD. */
 export const kyotoDay = (now: Date) => new Date(+now + 9 * 3600000).toISOString().slice(0, 10);
@@ -21,8 +27,8 @@ export const kyotoDay = (now: Date) => new Date(+now + 9 * 3600000).toISOString(
  */
 export function nextMeeting(events: readonly ScheduleEvent[], today: string, room: string): NextMeeting {
   const upcoming = events.filter((e) => e.date >= today);
-  const cancelled = new Set(upcoming.filter((e) => e.kind !== 'meeting' && CANCELLED.test(e.title)).map((e) => e.date));
-  const meetings = upcoming.filter((e) => e.kind === 'meeting' && !CANCELLED.test(e.title));
+  const cancelled = new Set(upcoming.filter(isMeetingCancellation).map((e) => e.date));
+  const meetings = upcoming.filter((e) => e.kind === 'meeting' && !isMeetingCancellation(e));
   const dates = [...new Set([...cancelled, ...meetings.map((e) => e.date)])].sort();
   const date = dates[0];
   if (!date) return { state: 'unknown' };

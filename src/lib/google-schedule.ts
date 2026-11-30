@@ -1,6 +1,7 @@
 import ical from 'node-ical';
 import { PUBLIC_CALENDAR_ICS } from '../data/public-calendar.ts';
 import type { ScheduleEvent } from './schedule.ts';
+import { isMeetingCancellation } from './next-meeting.ts';
 
 export interface LiveSchedule { events:ScheduleEvent[]; updatedAt:string; from:string; to:string; translationStatus?:'complete'|'partial'; }
 const jstDate = (date:Date) => new Date(+date+9*3600000).toISOString().slice(0,10);
@@ -35,7 +36,10 @@ export async function parseGoogleSchedule(text:string,now=new Date()):Promise<Li
       const time=first===endDate
         ? jstTime(instance.start)+(+instance.end>+instance.start?'–'+jstTime(instance.end):'')
         : first+' '+jstTime(instance.start)+' – '+endDate+' '+jstTime(instance.end);
-      const kind=/休会|中止|cancel/i.test(title)?'other':/ミーティング|定例|meeting/i.test(title)?'meeting':/撮影会|photo outing|photowalk/i.test(title)?'trip':/締切|deadline/i.test(title)?'deadline':'event';
+      const kind = isMeetingCancellation({kind:'other',title}) || /中止|cancel/i.test(title) ? 'other'
+        : /ミーティング|定例会|meeting/i.test(title) ? 'meeting'
+        : /撮影会|photo outing|photowalk/i.test(title) ? 'trip'
+        : /定例/.test(title) ? 'meeting' : /締切|deadline/i.test(title) ? 'deadline' : 'event';
       const visibleFirst=first<jstDate(from)?jstDate(from):first;
       for(let day=new Date(visibleFirst+'T00:00:00Z'),i=0;i<370&&day.toISOString().slice(0,10)<=last&&day.toISOString().slice(0,10)<jstDate(to);i++,day=new Date(+day+86400000)) {
         const date=day.toISOString().slice(0,10);
@@ -49,7 +53,7 @@ export async function parseGoogleSchedule(text:string,now=new Date()):Promise<Li
   // calendar entry accidentally includes it. No other meetings are synthesized.
   if(today<='2026-10-23') {
     for(let i=events.length-1;i>=0;i--)if(events[i].date==='2026-10-23'&&events[i].kind==='meeting')events.splice(i,1);
-    if(!events.some(e=>e.date==='2026-10-23'&&/休会|中止|cancel/i.test(e.title)))events.push({
+    if(!events.some(e=>e.date==='2026-10-23'&&isMeetingCancellation(e)))events.push({
       date:'2026-10-23',title:'龍尾祭準備のため、通常の定例ミーティングは休会',
       titleEn:'Regular meeting cancelled for campus festival preparations',kind:'other',
     });

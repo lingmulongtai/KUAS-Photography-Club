@@ -30,7 +30,9 @@ test('private and cancelled events and attendee details never enter the public r
   assert.ok(!JSON.stringify(s).includes('private'));assert.ok(!JSON.stringify(s).includes('note'));
 });
 test('the confirmed October 23 cancellation overrides an accidental regular meeting',async()=>{
-  const s=await parseGoogleSchedule(calendar(['UID:meeting','DTSTAMP:20261001T000000Z','SUMMARY:定例ミーティング','DTSTART:20261023T090000Z','DTEND:20261023T100000Z']),new Date('2026-10-20T00:00:00Z'));
+  const base=['DTSTAMP:20261001T000000Z','DTSTART:20261023T090000Z','DTEND:20261023T100000Z'];
+  const s=await parseGoogleSchedule(calendar(['UID:meeting','SUMMARY:定例ミーティング',...base],
+    ['UID:outing','SUMMARY:撮影会中止',...base]),new Date('2026-10-20T00:00:00Z'));
   assert.ok(!s.events.some(e=>e.date==='2026-10-23'&&e.kind==='meeting'));
   assert.ok(s.events.some(e=>e.date==='2026-10-23'&&e.titleEn));
 });
