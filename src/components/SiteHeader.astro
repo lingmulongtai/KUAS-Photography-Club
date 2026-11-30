@@ -13,7 +13,8 @@ const en = lang === 'en';
 const local = (href: string) => languagePath(href, en ? 'en' : 'ja');
 const path = languagePath(Astro.url.pathname, 'ja');
 const otherLanguage = en ? 'ja' : 'en';
-const languageHref = languagePath(Astro.url.pathname, otherLanguage) + (path === '/' ? HOME_LANGUAGE_SWITCH_HASH : '');
+// The destination must also record the choice when opened through the browser's new-tab menu.
+const languageHref = languagePath(Astro.url.pathname, otherLanguage) + (path === '/' ? HOME_LANGUAGE_SWITCH_HASH : '?lang=' + otherLanguage);
 const isCurrent = (href: string) => path === href || path.startsWith(href);
 ---
 <header class:list={['site-header', { overlay }]}>
