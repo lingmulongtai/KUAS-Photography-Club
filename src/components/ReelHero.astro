@@ -59,7 +59,7 @@ const t = en
   <div class="reel-stage" data-reel-stage tabindex="0" role="group" aria-roledescription={en ? 'carousel' : 'カルーセル'} aria-label={t.ring}>
     <div class="reel-ring" data-reel-ring>
       {Array.from({ length: SLOTS }, (_, i) => (
-        <a class="reel-card" data-slot={i} tabindex="-1" draggable="false">
+        <a class="reel-card" data-slot={i} tabindex="-1" aria-hidden="true" draggable="false">
           <span class="face front">
             <img alt="" loading="lazy" decoding="async" draggable="false" />
             <span class="art" data-art hidden aria-hidden="true"><span class="art-name" data-art-name></span></span>

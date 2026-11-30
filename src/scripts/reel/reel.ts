@@ -249,6 +249,16 @@ export function mountReel(root: HTMLElement) {
   const last = { tilt: '', roll: '', p: '', w: '' };
   const transforms = slots.map(() => '');
   const opacities = slots.map(() => '');
+  const frontSlots = slots.map(() => false);
+  const setFront = (slot: number, front: boolean) => {
+    if (frontSlots[slot] === front) return;
+    frontSlots[slot] = front;
+    const el = slots[slot];
+    if (!front && document.activeElement === el) stage.focus({ preventScroll: true });
+    el.tabIndex = front ? 0 : -1;
+    if (front) el.removeAttribute('aria-hidden');
+    else el.setAttribute('aria-hidden', 'true');
+  };
   let prev = performance.now();
   function frame(now: number) {
     if (!visible) {
@@ -290,14 +300,17 @@ export function mountReel(root: HTMLElement) {
     for (let i = 0; i < slots.length; i++) {
       const el = slots[i];
       if (i >= layout.count) {
+        setFront(i, false);
         if (opacities[i] !== '0') {
           opacities[i] = '0';
           el.style.visibility = 'hidden';
-          el.tabIndex = -1;
         }
         continue;
       }
       const pose = cardPose(i, layout, { formation, expansion, spin }, r);
+      // only the cards in front can take focus
+      const front = phase === 'open' && pose.visible && Math.abs(pose.angle) < 0.9;
+      setFront(i, front);
       if (shown[i] === -1 || !pose.visible) show(i, photoFor(i, pose.cycle, layout.count, photos.length));
       if (transforms[i] !== pose.transform) {
         transforms[i] = pose.transform;
@@ -309,10 +322,6 @@ export function mountReel(root: HTMLElement) {
         el.style.opacity = o;
         el.style.visibility = pose.visible ? '' : 'hidden';
       }
-      // only the cards in front can take focus
-      const front = phase === 'open' && pose.visible && Math.abs(pose.angle) < 0.9;
-      if (el.tabIndex !== (front ? 0 : -1)) el.tabIndex = front ? 0 : -1;
-      el.toggleAttribute('aria-hidden', !front);
     }
     if (motion.matches) running = false;
     else requestAnimationFrame(frame);
