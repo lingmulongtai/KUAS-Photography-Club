@@ -1813,6 +1813,7 @@ export function createHero(
       width = w;
       height = h;
       camera.aspect = w / h;
+      labels?.invalidateLayout();
       // about 68° across on a wide screen: Kyoto Tower and Toji on the left to Nijo Castle and Atago on the right
       baseFov = THREE.MathUtils.clamp((2 * Math.atan(Math.tan(34 * RAD) / camera.aspect)) / RAD, 36, 66);
       updateZoom();

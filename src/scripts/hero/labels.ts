@@ -351,6 +351,10 @@ export function createLabels(
   let frame = 0;
   let forceAvoid = true;
   let forceMeasure = true;
+  const invalidateLayout = () => { forceAvoid = true; };
+  // The HUD moves with the page and viewport. Turning the 3D camera only moves the pins.
+  window.addEventListener('scroll', invalidateLayout, { passive: true });
+  window.addEventListener('resize', invalidateLayout);
   const v = new THREE.Vector3();
   const lastCam = new THREE.Vector3(Infinity, 0, 0);
   const occluded = new Map<string, boolean>();
@@ -374,6 +378,7 @@ export function createLabels(
     setLanguage(language: 'ja' | 'en') {
       items.forEach((item) => item.translate(language));
       forceMeasure = true;
+      invalidateLayout();
     },
     /** Upgrade ground elevations and occlusion sampling once the Kansai survey finishes loading. */
     setGround(nextGround: (x: number, z: number) => number, bounds: Box) {
@@ -389,9 +394,7 @@ export function createLabels(
       occluded.clear();
       lastCam.set(Infinity, 0, 0);
     },
-    invalidateLayout() {
-      forceAvoid = true;
-    },
+    invalidateLayout,
     /** Show only some pins (for the campus view). */
     filter(ids: string[] | null) {
       for (const it of items) it.node.classList.toggle('is-muted', !!ids && !ids.includes(it.def.id));
@@ -405,7 +408,7 @@ export function createLabels(
       }
       placed.length = 0;
       const periodic = frame++ % 20 === 0;
-      if (avoid && (forceAvoid || periodic || moved)) {
+      if (avoid && (forceAvoid || periodic)) {
         blocks = avoid();
         forceAvoid = false;
       }
