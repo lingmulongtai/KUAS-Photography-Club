@@ -254,3 +254,41 @@ test('without compositor animations the ring is still placed every frame and hid
   state.emit('hero:progress',.7);state.run(2);
   assert.equal(state.turns['.is-high .intro-turn'].style.opacity,'1');
 });
+
+test('playful loading phrases rotate smoothly while loading, settle on ready, and clean up timers on exit',()=>{
+  const phrases=['レンズの曇りを拭き取り中…','京都の空気を現像中…','ちょうどいい雲を探し中…'];
+  const state=mount({reduced:false,animated:true,phrases,readyPhrase:'ピント合いました'});
+  assert.ok(phrases.includes(state.flavor.textContent),'initial phrase comes from the curated pool');
+  const seen=new Set([state.flavor.textContent]);
+  state.advance(1500);seen.add(state.flavor.textContent);
+  state.advance(1500);seen.add(state.flavor.textContent);
+  assert.equal(seen.size,3,'cycles through every phrase without repeating prematurely');
+  assert.equal(state.flavorAnimations.length,2,'animates each phrase swap');
+  assert.equal(state.statusRow.classList.contains('is-focused'),false);
+
+  state.emit('hero:ready');
+  assert.equal(state.flavor.textContent,'ピント合いました');
+  assert.equal(state.statusRow.classList.contains('is-focused'),true);
+  state.run(.8);
+  assert.equal(state.intro.open,false);
+  assert.equal(state.pendingTimers,0,'all timers are cleared after dismissal');
+
+  // Skipping immediately clears both the stall watchdog and flavor rotation timer.
+  const skipped=mount({reduced:false,phrases,readyPhrase:'In focus'});
+  skipped.button.dispatchEvent(new Event('click'));
+  assert.equal(skipped.pendingTimers,0);
+
+  // Reduced motion keeps a steady initial phrase without rotating until ready.
+  const calm=mount({reduced:true,phrases,readyPhrase:'In focus'});
+  const initial=calm.flavor.textContent;
+  calm.advance(4500);
+  assert.equal(calm.flavor.textContent,initial);
+  calm.emit('hero:ready');
+  assert.equal(calm.flavor.textContent,'In focus');
+  assert.equal(calm.pendingTimers,0);
+
+  // Source template ships both Japanese and English phrase pools and accessible calm status.
+  assert.match(source,/レンズの曇りを拭き取り中…/);
+  assert.match(source,/Polishing the lens…/);
+  assert.match(source,/role="status"/);
+});
