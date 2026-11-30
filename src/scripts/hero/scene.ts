@@ -39,7 +39,7 @@ import { createAdaptiveQuality } from './adaptive-quality';
 import { createLabels, type HeroTrip } from './labels';
 import { createForest } from './trees';
 import { buildMeteors } from './meteors';
-import { buildCampus, campusTreeSpots } from './campus';
+import { buildCampusSteps, campusTreeSpots } from './campus';
 import { buildClouds } from './clouds';
 import { cloudVolumeScale, createCloudBlur } from './cloud-blur';
 import { createCloudHistory } from './cloud-history';
@@ -201,6 +201,7 @@ export function createHero(
   let labelLanguage = opts.lang ?? 'ja';
   let labels: ReturnType<typeof createLabels> | null = null;
   let campusModel: THREE.Mesh | null = null;
+  let ensureCampusModel: (()=>void) | undefined;
   /** Pixels per metre at 1 m distance, so point lights can size themselves. */
   const updatePointScale = () => {
     const k = (height * pixelRatio) / (2 * Math.tan((camera.fov * RAD) / 2));
@@ -783,10 +784,15 @@ export function createHero(
     cancelTreePlanting = forest.cancelPlant;
     scene.add(forest.group);
     warmProgram(forest.group);
-    campusModel = buildCampus(env, hf).mesh;
-    scene.add(campusModel);
-    casts(campusModel);
-    warmProgram(campusModel);
+    ensureCampusModel = () => {
+      ensureCampusModel = undefined;
+      void prepareSteps(buildCampusSteps(env,hf)).then(async ({mesh}) => {
+        casts(mesh);
+        await prepare(mesh);
+        scene.add(mesh);
+        campusModel = mesh;
+      }).catch(error => console.warn('Campus detail unavailable', error));
+    };
     basinLod.detail.add(city.group);
     scene.add(landmarks.mesh);
     const station = new THREE.Vector3(STATION_CENTER.x, hf.height(STATION_CENTER.x, STATION_CENTER.z), STATION_CENTER.z);
@@ -1497,6 +1503,7 @@ export function createHero(
     to: HeroMode;
     t: number;
     dur: number;
+    fromHighlight: number;
     p0: THREE.Vector3;
     t0: THREE.Vector3;
     p1: THREE.Vector3;
@@ -1574,7 +1581,7 @@ export function createHero(
     }
     stopIntroCamera();
     const fromExplorer=exploring?{pos:camera.position.clone(),target:lastTarget.clone()}:null;
-    if(exploring){exploring=false;clearKeys();el.removeAttribute('tabindex');env.uHighlight.value=mode==='campus'?1:0;opts.onExplore?.(false);labels?.invalidateLayout();}
+    if(exploring){exploring=false;clearKeys();el.removeAttribute('tabindex');opts.onExplore?.(false);labels?.invalidateLayout();}
     zoom.reset();
     updateZoom();
     const to: HeroMode = target === 'campus' ? 'campus' : 'city';
@@ -1584,7 +1591,8 @@ export function createHero(
     const farJump=Math.hypot(destCenter.x-camera.position.x,destCenter.z-camera.position.z)>=4000;
     // Prefetch the destination silently immediately, but wait until the mid-flight arc to unload
     // the departure region on long jumps so the nearby view stays crisp as the camera lifts off.
-    if(target!=='campus')prefetchCityRegion?.(destCenter,nextView);
+    if(target==='campus')ensureCampusModel?.();
+    else prefetchCityRegion?.(destCenter,nextView);
     if(opts.reducedMotion || !farJump)ensureCityRegion?.(destCenter);
     if (!fromExplorer && !flight && mode === to && (to === 'campus' || nextView === view)) {
       resetLook();
@@ -1640,6 +1648,7 @@ export function createHero(
       to,
       t: 0,
       dur: seconds,
+      fromHighlight: env.uHighlight.value,
       p0,
       t0: from.target,
       p1: new THREE.Vector3(),
@@ -1701,8 +1710,9 @@ export function createHero(
         plantTreesAsync?.(center, VIEW.bearing);
         shadow.invalidate();
       }
-      const h = flight.to === 'campus' ? THREE.MathUtils.smoothstep(flight.t, 0.4, 1) : 1 - THREE.MathUtils.smoothstep(flight.t, 0, 0.5);
-      env.uHighlight.value = h;
+      env.uHighlight.value = flight.to === 'campus'
+        ? THREE.MathUtils.lerp(flight.fromHighlight,1,THREE.MathUtils.smoothstep(flight.t,0.4,1))
+        : flight.fromHighlight*(1-THREE.MathUtils.smoothstep(flight.t,0,0.5));
       if (flight.t >= 1) {
         mode = flight.to;
         flight = null;
@@ -1726,6 +1736,7 @@ export function createHero(
     updateStation?.();
     updateGroundRelief?.(camera.position.x,camera.position.z);
     const detail = env.uHighlight.value > 0.02;
+    if(detail)ensureCampusModel?.();
     if (campusModel && campusModel.visible !== detail) {
       campusModel.visible = detail;
       env.uCampusDetail.value = detail ? 1 : 0;

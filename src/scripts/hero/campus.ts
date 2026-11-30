@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
 import type { Heightfield } from './heightfield';
+import { finishSteps } from './task-yield';
 import { CAMPUS_OUTLINE, inCampus } from './geo';
 import { CLASS } from './buildings-data';
-import { campusArchitecture, CampusBuilder, CAMPUS_TREES } from './campus-architecture';
+import { campusArchitectureSteps, CampusBuilder, CAMPUS_TREES } from './campus-architecture';
 
 /*
  * Source-backed architecture replaces the campus's coarse PLATEAU LOD1 blocks up close.
@@ -16,7 +17,7 @@ export function isDetailed(kind: number, h: number, x: number, z: number) {
   return inCampus(x,z) && (futureCenter || ((kind & 3)===CLASS.sturdy && h>=9 && x < -3680));
 }
 
-export function buildCampus(env: Env, hf: Heightfield) {
+export function* buildCampusSteps(env: Env, hf: Heightfield) {
   const pos: number[] = [];
   const nrm: number[] = [];
   const mat: number[] = [];
@@ -35,7 +36,7 @@ export function buildCampus(env: Env, hf: Heightfield) {
     }
   }
 
-  const architecture=campusArchitecture(hf.height(-3755,-700)+.25);
+  const architecture=yield* campusArchitectureSteps(hf.height(-3755,-700)+.25);
   const geo = new THREE.BufferGeometry();
   // Prepend the small plaza directly to the completed building buffers.
   for(const [prefix,name] of [[pos,'position'],[nrm,'normal'],[mat,'aMat'],[cell,'aCell']] as const) {
@@ -49,6 +50,10 @@ export function buildCampus(env: Env, hf: Heightfield) {
   const mesh=createCampusMesh(env,geo);
   mesh.visible=false;
   return {mesh,count:4};
+}
+
+export function buildCampus(env: Env, hf: Heightfield) {
+  return finishSteps(buildCampusSteps(env,hf));
 }
 
 /** The same architectural material and transparent guardrails serve both campuses. */

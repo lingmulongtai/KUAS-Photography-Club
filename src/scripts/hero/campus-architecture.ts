@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CAMPUS_CENTER } from './geo.ts';
+import { finishSteps } from './task-yield.ts';
 
 /** Metres in the campus drawing frame: u east, v south, y above the common ground floor.
  * The PLATEAU roof edges give the 1.58 degree rotation; its basement-inclusive LOD1 heights
@@ -492,6 +493,15 @@ export function addFutureCenter(b:CampusBuilder) {
   });
 }
 
+export function* campusArchitectureSteps(ground:number) {
+  const builder=new CampusBuilder(ground);
+  for(const add of [addNorthEast,addBridges,addWest,addSouth,addSouthStairs,addCourtyard,addFutureCenter]) {
+    add(builder);
+    yield;
+  }
+  return builder.geometry();
+}
+
 export function campusArchitecture(ground:number) {
-  const b=new CampusBuilder(ground);addNorthEast(b);addBridges(b);addWest(b);addSouth(b);addSouthStairs(b);addCourtyard(b);addFutureCenter(b);return b.geometry();
+  return finishSteps(campusArchitectureSteps(ground));
 }
