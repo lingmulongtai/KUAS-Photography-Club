@@ -49,6 +49,14 @@ export const distanceText = (d: number) => (d >= 10 ? `${Math.round(d)}m` : d >=
 
 /** Vertical field of view (radians). */
 export const vfov = (mm: number, crop = 1) => 2 * Math.atan(SENSOR_H / crop / 2 / (mm / 1000));
+
+/** Vertical field of view at the current focus, including lens breathing. */
+export function focusedFov(shot: Pick<Shot, 'mm' | 'focus' | 'breathing' | 'crop'>) {
+  const f = shot.mm / 1000;
+  const focus = Math.max(shot.focus, f * 1.5);
+  const imageDist = shot.breathing ? (focus * f) / (focus - f) : f;
+  return vfov(imageDist * 1000, shot.crop);
+}
 /** Diagonal field of view in degrees, as lens charts give it. */
 export const diagonalDeg = (mm: number, crop = 1) => (2 * Math.atan(0.04327 / crop / 2 / (mm / 1000)) * 180) / Math.PI;
 /** Distance at which `frameH` metres fill the frame height. */

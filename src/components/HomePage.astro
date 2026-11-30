@@ -81,6 +81,23 @@ const reel = await reelPhotos(lang);
   <StickyJoin lang={lang} />
 </Base>
 
+<script>
+  import '../scripts/next-meeting';
+  import { canRenderWebGL } from '../scripts/gl/capability';
+
+  // Static deployment captures use the landscape poster without loading WebGL.
+  if (!document.documentElement.classList.contains('screenshot-preview')) {
+    const canvas = document.querySelector<HTMLCanvasElement>('.hero-stage > canvas');
+    const startup = canRenderWebGL(canvas, false)
+      ? import('../scripts/hero/home-scene')
+      : import('../scripts/hero/home').then(({ startHome }) => startHome());
+    void startup.catch(() => {
+      document.querySelector('.hero')?.classList.add('is-ready', 'no-3d');
+      document.dispatchEvent(new Event('hero:error'));
+    });
+  }
+</script>
+
 <style>
   .soft {
     background: var(--brand-pale);

@@ -126,4 +126,4 @@ export function cardPose(i: number, layout: ReelLayout, scene: ReelScene, ring: 
 
 /** Which photo slot i shows: slots pick up the next photos each time they pass behind the viewer. */
 export const photoFor = (i: number, cycle: number, count: number, photos: number) =>
-  photos > 0 ? (((i + cycle * count) % photos) + photos) % photos : -1;
+  photos > 0 ? (((i - cycle * count) % photos) + photos) % photos : -1;

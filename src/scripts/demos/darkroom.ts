@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { setText, type Demo } from '../gl/stage';
+import { mountStage, setText, type Demo } from '../gl/stage';
 import { HASH, VS_QUAD, fullscreenQuad, quadCamera } from '../gl/shaders';
+import { isLowPower } from '../gl/low-power';
 import { pageLanguage } from '../../lib/i18n';
 
 const FS = /* glsl */ `
@@ -71,10 +72,29 @@ const FS = /* glsl */ `
  * A print developing in a tray under a red safelight (concept B).
  * Each sheet goes developer → stop → fix; touching the tray stirs the liquid.
  */
-export function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, sources: string[]): Demo {
+export function mountDarkroom(el: HTMLElement) {
+  const photos = JSON.parse(el.dataset.photos ?? '[]') as string[];
+  mountStage(el, (renderer, stage, invalidate) => createDarkroom(renderer, stage, photos, invalidate));
+}
+
+function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, sources: string[], invalidate: () => void): Demo {
   const steps = pageLanguage() === 'en' ? ['DEVELOP', 'STOP', 'FIX'] : ['現像 DEV', '停止 STOP', '定着 FIX'];
   const loader = new THREE.TextureLoader();
-  const textures = sources.map((src) => loader.load(src));
+  const textures = new Map<string, THREE.Texture>();
+  const releasePrevious = isLowPower();
+  const photo = (index: number) => {
+    const src = sources[index];
+    if (!src) return null;
+    let texture = textures.get(src);
+    if (!texture) {
+      texture = loader.load(src, invalidate, undefined, () => textures.delete(src));
+      textures.set(src, texture);
+    }
+    return texture;
+  };
+  let cycle: number | undefined;
+  let current: THREE.Texture | null = null;
+  let prefetched = false;
   const rip = [0, 1, 2, 3].map(() => new THREE.Vector4(0, 0, -100, 0));
   let ri = 0;
   let curT = 0;
@@ -82,7 +102,7 @@ export function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, s
   let lastUser = -10;
   const mat = new THREE.ShaderMaterial({
     uniforms: {
-      tPhoto: { value: textures[0] },
+      tPhoto: { value: null as THREE.Texture | null },
       uDev: { value: 0 },
       uFade: { value: 0 },
       uTime: { value: 0 },
@@ -101,6 +121,7 @@ export function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, s
     rip[ri].set((e.clientX - r.left) / r.width, 1 - (e.clientY - r.top) / r.height, curT, strength);
     ri = (ri + 1) % rip.length;
     lastRip = lastUser = curT;
+    invalidate();
   };
   el.addEventListener('pointerdown', (e) => addRipple(e, 1.3));
   el.addEventListener('pointermove', (e) => {
@@ -114,6 +135,7 @@ export function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, s
 
   return {
     t0: 5.2,
+    stillOnDemand: true,
     resize(w, h, dpr) {
       mat.uniforms.uRes.value.set(w * dpr, h * dpr);
     },
@@ -121,10 +143,24 @@ export function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, s
       curT = t;
       const cyc = Math.floor(t / CYCLE);
       const lt = t - cyc * CYCLE;
-      const idx = ((cyc % textures.length) + textures.length) % textures.length;
+      const idx = sources.length ? ((cyc % sources.length) + sources.length) % sources.length : 0;
+      if (cycle !== cyc) {
+        cycle = cyc;
+        current = photo(idx);
+        prefetched = false;
+      }
+      // While the current print is fixing, prepare the next one for the tray.
+      if (dt > 0 && lt >= 9.6 && !prefetched && sources.length > 1) {
+        prefetched = true;
+        photo((idx + 1) % sources.length);
+      }
       const dv = Math.min(1, Math.max(0, (lt - 1.2) / 7.3));
       const u = mat.uniforms;
-      u.tPhoto.value = textures[idx];
+      if (current?.image && u.tPhoto.value !== current) {
+        // Keep the decoded photo for the next cycle, but release its GPU allocation on smaller devices.
+        if (releasePrevious) u.tPhoto.value?.dispose();
+        u.tPhoto.value = current;
+      }
       u.uFade.value = lt < 1.2 ? lt / 1.2 : lt > 11 ? Math.max(0, 12 - lt) : 1;
       u.uDev.value = 1 - Math.pow(1 - dv, 1.6);
       u.uRot.value = -0.03 + 0.02 * Math.sin(cyc * 2.1);
@@ -150,7 +186,7 @@ export function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, s
       }
       setText(stepEl, step);
       setText(timerEl, `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, '0')}`);
-      setText(countEl, `${idx + 1} / ${textures.length}`);
+      setText(countEl, `${sources.length ? idx + 1 : 0} / ${sources.length}`);
     },
   };
 }

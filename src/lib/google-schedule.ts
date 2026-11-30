@@ -1,12 +1,12 @@
 import ical from 'node-ical';
+import { floatingDate, parseClubCalendar } from './schedule-ics.ts';
 import { PUBLIC_CALENDAR_ICS } from '../data/public-calendar.ts';
 import type { ScheduleEvent } from './schedule.ts';
+import { isMeetingCancellation } from './next-meeting.ts';
 
 export interface LiveSchedule { events:ScheduleEvent[]; updatedAt:string; from:string; to:string; translationStatus?:'complete'|'partial'; }
 const jstDate = (date:Date) => new Date(+date+9*3600000).toISOString().slice(0,10);
 const jstTime = (date:Date) => new Date(+date+9*3600000).toISOString().slice(11,16);
-// node-ical represents floating DATE values at midnight in the host timezone.
-const floatingDate = (date:Date) => [date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
 const plain = (value:unknown):string => {
   const raw=typeof value==='string'?value:value&&typeof value==='object'&&'val' in value?String(value.val):'';
   return raw.replace(/<[^>]*>/g,'').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'').trim().slice(0,500);
@@ -18,7 +18,8 @@ export async function parseGoogleSchedule(text:string,now=new Date()):Promise<Li
   const today=jstDate(now),[year,month]=today.split('-').map(Number);
   const from=new Date(Date.UTC(year,month-1,1)-9*3600000);
   const to=new Date(Date.UTC(year,month+11,1)-9*3600000);
-  const data=await ical.async.parseICS(text),events:ScheduleEvent[]=[];
+  const windowStart = jstDate(from), windowEnd = jstDate(to);
+  const data = await parseClubCalendar(text), events:ScheduleEvent[]=[];
   for(const component of Object.values(data)) {
     if(component?.type!=='VEVENT'||component.recurrenceid||component.status==='CANCELLED'||component.class==='PRIVATE'||component.class==='CONFIDENTIAL')continue;
     // A club schedule never needs hundreds of thousands of minute/second instances.
@@ -31,16 +32,25 @@ export async function parseGoogleSchedule(text:string,now=new Date()):Promise<Li
       const first=instance.isFullDay?floatingDate(instance.start):jstDate(instance.start);
       // End is exclusive for all-day events. Show ongoing multi-day events on each day.
       const last=instance.isFullDay?floatingDate(new Date(+instance.end-1)):jstDate(new Date(Math.max(+instance.start,+instance.end-1)));
-      const endDate=jstDate(instance.end);
-      const time=first===endDate
-        ? jstTime(instance.start)+(+instance.end>+instance.start?'–'+jstTime(instance.end):'')
-        : first+' '+jstTime(instance.start)+' – '+endDate+' '+jstTime(instance.end);
-      const kind=/休会|中止|cancel/i.test(title)?'other':/ミーティング|定例|meeting/i.test(title)?'meeting':/撮影会|photo outing|photowalk/i.test(title)?'trip':/締切|deadline/i.test(title)?'deadline':'event';
-      const visibleFirst=first<jstDate(from)?jstDate(from):first;
-      for(let day=new Date(visibleFirst+'T00:00:00Z'),i=0;i<370&&day.toISOString().slice(0,10)<=last&&day.toISOString().slice(0,10)<jstDate(to);i++,day=new Date(+day+86400000)) {
-        const date=day.toISOString().slice(0,10);
-        if(date<jstDate(from)||date>=jstDate(to))continue;
-        events.push({date,title,kind,...(!instance.isFullDay?{time}:{}),...(plain(event.location)?{place:plain(event.location)}:{})});
+      const allDayRange = instance.isFullDay && first < last ? { start: first, endExclusive: floatingDate(instance.end) } : undefined;
+      let time: string | undefined;
+      if (!instance.isFullDay) {
+        const endDate = jstDate(instance.end);
+        time = first === endDate
+          ? jstTime(instance.start) + (+instance.end > +instance.start ? '–' + jstTime(instance.end) : '')
+          : first + ' ' + jstTime(instance.start) + ' – ' + endDate + ' ' + jstTime(instance.end);
+      }
+      const kind = isMeetingCancellation({kind:'other',title}) || /中止|cancel/i.test(title) ? 'other'
+        : /ミーティング|定例会|meeting/i.test(title) ? 'meeting'
+        : /撮影会|photo outing|photowalk/i.test(title) ? 'trip'
+        : /定例/.test(title) ? 'meeting' : /締切|deadline/i.test(title) ? 'deadline' : 'event';
+      const place = plain(event.location);
+      const visibleFirst = first < windowStart ? windowStart : first;
+      let date = visibleFirst;
+      for (let day = Date.parse(visibleFirst + 'T00:00:00Z'); date <= last && date < windowEnd; ) {
+        events.push({date,title,kind,...(allDayRange?{allDayRange}:{}),...(time?{time}:{}),...(place?{place}:{})});
+        day += 86400000;
+        date = new Date(day).toISOString().slice(0,10);
         if(events.length>2000)throw new Error('Calendar event limit exceeded');
       }
     }
@@ -49,14 +59,14 @@ export async function parseGoogleSchedule(text:string,now=new Date()):Promise<Li
   // calendar entry accidentally includes it. No other meetings are synthesized.
   if(today<='2026-10-23') {
     for(let i=events.length-1;i>=0;i--)if(events[i].date==='2026-10-23'&&events[i].kind==='meeting')events.splice(i,1);
-    if(!events.some(e=>e.date==='2026-10-23'&&/休会|中止|cancel/i.test(e.title)))events.push({
+    if(!events.some(e=>e.date==='2026-10-23'&&isMeetingCancellation(e)))events.push({
       date:'2026-10-23',title:'龍尾祭準備のため、通常の定例ミーティングは休会',
       titleEn:'Regular meeting cancelled for campus festival preparations',kind:'other',
     });
   }
-  const unique=[...new Map(events.map(e=>[JSON.stringify([e.date,e.title,e.time??'',e.place??'']),e])).values()];
+  const unique=[...new Map(events.map(e=>[JSON.stringify([e.date,e.title,e.time??'',e.place??'',e.allDayRange]),e])).values()];
   unique.sort((a,b)=>a.date.localeCompare(b.date)||(a.time??'').localeCompare(b.time??'')||a.title.localeCompare(b.title));
-  return {events:unique,updatedAt:now.toISOString(),from:jstDate(from),to:jstDate(to)};
+  return {events:unique,updatedAt:now.toISOString(),from:windowStart,to:windowEnd};
 }
 
 /** Fixed public source only: no caller-supplied URL, tokens or private ICS addresses. */

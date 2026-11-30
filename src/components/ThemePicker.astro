@@ -36,8 +36,11 @@ const choices = [
   document.addEventListener('click', event => {
     if (picker && event.target instanceof Node && !picker.contains(event.target)) picker.open = false;
   });
-  document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && picker?.open) { picker.open = false; picker.querySelector('summary')?.focus(); }
+  picker?.addEventListener('focusout', event => {
+    if (event.relatedTarget instanceof Node && !picker.contains(event.relatedTarget)) picker.open = false;
+  });
+  picker?.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && picker.open) { picker.open = false; picker.querySelector('summary')?.focus(); }
   });
   window.addEventListener('storage', event => { if (event.key === THEME_KEY || event.key === null) apply(event.newValue); });
 </script>

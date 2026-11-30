@@ -46,7 +46,13 @@ export class StudioCamera {
   /** Extra look from dragging the picture. */
   look = { x: 0, y: 0 };
   /** Tap-to-focus point (0..1 on the picture, y down), or null to focus on the subject. */
-  afPoint: { u: number; v: number } | null = null;
+  private point: { u: number; v: number } | null = null;
+  get afPoint() { return this.point; }
+  set afPoint(point: { u: number; v: number } | null) {
+    this.point = point;
+    this.afDistance = null;
+    this.afAge = 0;
+  }
   /** Focus distance actually used in the last picture. */
   focus = 2;
   /** Wanted focus was closer than the lens can focus. */
@@ -156,7 +162,7 @@ export class StudioCamera {
     return (this.world.subject?.focus ?? this.aim).distanceTo(this.camera.position);
   }
 
-  /** Distance to whatever is under a point of the picture (0..1, y down). */
+  /** Depth along the optical axis at a point of the picture (0..1, y down). */
   pick(u: number, v: number) {
     this.ray.setFromCamera(new THREE.Vector2(u * 2 - 1, 1 - v * 2), this.camera);
     // the panorama counts too: its ground is at its real distance, its sky far away
@@ -173,7 +179,7 @@ export class StudioCamera {
       const mat = m.material as THREE.Material;
       return !!mat && !mat.transparent && !(mat instanceof THREE.ShadowMaterial);
     });
-    return hit ? hit.distance : null;
+    return hit ? -hit.point.applyMatrix4(this.camera.matrixWorldInverse).z : null;
   }
 
   get shot(): Shot {
@@ -202,9 +208,11 @@ export class StudioCamera {
     return this.filter.polarizer ? Math.cos(THREE.MathUtils.degToRad(this.settings.plAngle)) ** 2 : 0;
   }
 
-  render(time: number, to: THREE.WebGLRenderTarget | null = null, viewport?: Viewport) {
+  render(time: number, purpose: 'preview' | 'capture' = 'preview', target: THREE.WebGLRenderTarget | null = null, viewport?: Viewport) {
     this.world.polarizer = this.plStrength;
-    this.pipeline.render(this.world, this.camera, this.shot, time, viewport, to);
+    const shot = this.shot;
+    if (purpose === 'capture') shot.peaking = false;
+    this.pipeline.render(this.world, this.camera, shot, time, viewport, target);
   }
 
   resize(w: number, h: number, dpr: number) {

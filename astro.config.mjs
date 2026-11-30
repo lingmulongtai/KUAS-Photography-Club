@@ -1,5 +1,6 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
+import { fileURLToPath } from 'node:url';
 import vercel from '@astrojs/vercel';
 import sitemap from '@astrojs/sitemap';
 
@@ -15,6 +16,12 @@ export default defineConfig({
   trailingSlash: 'ignore',
   build: { format: 'directory' },
   vite: {
+    resolve: {
+      alias: {
+        // The package ships its JavaScript decoder alongside its public WebAssembly entry.
+        'meshoptimizer/reference': fileURLToPath(new URL('meshopt_decoder_reference.js', import.meta.resolve('meshoptimizer'))),
+      },
+    },
     build: {
       // three.js is a large single dependency; it is only loaded by pages that use WebGL.
       chunkSizeWarningLimit: 900,

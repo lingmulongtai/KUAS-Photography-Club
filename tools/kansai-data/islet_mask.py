@@ -11,6 +11,11 @@ SAMPLES = 32768
 QUANTIZE = 4_000_000_000
 
 
+def save_mask(pixels, path):
+    # Each RGB byte encodes ownership or an offset into another table.
+    Image.fromarray(pixels).save(path, lossless=True, quality=100, method=6, exact=True)
+
+
 def indices(geom):
     w, s, e, n = geom.bounds
     x, y = np.floor(([w, s]-ORIGIN)*SAMPLES).astype(int)
@@ -73,7 +78,7 @@ def pack_islets(path:Path, parts):
             cache[name]=start
         return cache[name]
 
-    coarse, middle, fine = (np.asarray(Image.open(path/(f+'.png')).convert('RGB')).copy()
+    coarse, middle, fine = (np.asarray(Image.open(path/(f+'.webp')).convert('RGB')).copy()
                             for f in ('prefectures','districts','edges'))
     blocks = []
     for block,key in enumerate(keys):
@@ -124,6 +129,6 @@ def pack_islets(path:Path, parts):
     for n,b in enumerate(blocks):
         y=rows-(n//16+1)*16
         image[y:y+16,n%16*16:n%16*16+16]=b
-    Image.fromarray(middle).save(path/'districts.png',optimize=True)
-    Image.fromarray(image).save(path/'islets.png',optimize=True)
+    save_mask(middle, path/'districts.webp')
+    save_mask(image, path/'islets.webp')
     print(len(tiny),'small or narrow islets and',len(cells),'coastal samples in',len(blocks),'blocks')

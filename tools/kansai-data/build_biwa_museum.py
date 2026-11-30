@@ -3,7 +3,7 @@
 The two georeferenced outer outlines and four openings are from OSM. Roof breaks
 are traced in the GSI source photograph. The museum's construction section sets
 the 15 m envelope; intermediate roof and facade levels are reconstructions.
-Requires numpy, pyproj, shapely >= 2.1, Pillow and trimesh.
+Requires numpy, pyproj, shapely >= 2.1, Pillow, trimesh and the repository's npm dependencies.
 """
 import json
 import math
@@ -16,6 +16,8 @@ import trimesh
 from PIL import Image
 from pyproj import Geod
 from shapely.geometry import Polygon, Point
+
+from landmark_glb import export_landmark
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = Path(__file__).with_name('biwa-museum')
@@ -196,5 +198,5 @@ for mesh in scene.geometry.values():
     norm = np.linalg.norm(normals,axis=1)
     normals[norm<1e-12] = [0,1,0]
     mesh.vertex_normals = normals/np.maximum(norm[:,None],1e-12)
-scene.export(OUT/'biwa-museum.glb',include_normals=True)
+export_landmark(scene, OUT/'biwa-museum.glb', attributes=(), photo_textures=True)
 print('Lake Biwa Museum:',len(main.interiors),'mapped openings,',len(faces),'textured roof triangles')

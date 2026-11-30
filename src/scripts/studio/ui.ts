@@ -1,6 +1,3 @@
-import type * as THREE from 'three';
-import { mountStage, type Demo } from '../gl/stage';
-
 /** Flash compensation and the like: +1, −0.7, ±0. */
 export const evText = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(v).toFixed(Number.isInteger(v) ? 0 : 1)}`;
 
@@ -18,29 +15,6 @@ export function bindSegments(root: ParentNode, name: string, onChange: (value: s
     const b = buttons.find((x) => x.dataset.value === value);
     if (b) select(b);
   };
-}
-
-/** Mount a WebGL demo on `el` when it first comes near the viewport. */
-export function lazyStage(el: HTMLElement, factory: (renderer: THREE.WebGLRenderer, el: HTMLElement) => Demo) {
-  const io = new IntersectionObserver(
-    (entries) => {
-      if (!entries.some((e) => e.isIntersecting)) return;
-      io.disconnect();
-      mountStage(el, factory, { maxDpr: 1.5, antialias: false });
-    },
-    { rootMargin: '400px 0px' },
-  );
-  io.observe(el);
-}
-
-/** Hide the loading veil once the scene's assets are in. */
-export function whenReady(el: HTMLElement, ready: Promise<unknown>) {
-  ready
-    .then(() => el.classList.add('is-ready'))
-    .catch((err) => {
-      console.error(err);
-      el.classList.add('is-failed');
-    });
 }
 
 export function setText(el: Element | null | undefined, text: string) {

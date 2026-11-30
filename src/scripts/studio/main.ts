@@ -1,10 +1,11 @@
 import * as THREE from 'three';
+import { mountStage, stageVisibility } from '../gl/stage';
 import { World } from './world';
 import { Stacker } from './pipeline';
 import { BACKDROPS, type BackdropId } from './assets';
 import { SUBJECT_NAMES, type SubjectId } from './subjects';
-import { APERTURE_STOPS, FOCAL_LADDER, ISO_LADDER, SHUTTER_FULL, apertureText, depthOfField, distanceText, nearest, shutterText } from './optics';
-import { bindSegments, drawHistogram, evText, lazyStage, setText, whenReady } from './ui';
+import { APERTURE_STOPS, FOCAL_LADDER, ISO_LADDER, SHUTTER_FULL, apertureText, depthOfField, distanceText, focusedFov, nearest, shutterText } from './optics';
+import { bindSegments, drawHistogram, evText, setText } from './ui';
 import { StudioCamera, type Angle, type Hold } from './camera';
 import { Lighting, ambientStops, type FlashMode, type LightColor, type LightKind } from './lights';
 import { closestFocus, filterById, widest, type FilterId, type LensId } from './gear';
@@ -71,7 +72,9 @@ class Ladder {
   }
 
   private paint() {
-    if (this.out) this.out.textContent = this.fmt(this.value);
+    const label = this.fmt(this.value);
+    this.input.setAttribute('aria-valuetext', label);
+    if (this.out) this.out.textContent = label;
     this.wrap.style.setProperty('--p', String(Number(this.input.value) / Math.max(1, this.stops.length - 1)));
   }
 }
@@ -82,7 +85,7 @@ interface Photo {
   detail: string;
 }
 
-document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
+export function mountStudio(root: HTMLElement, initialMissionId: string | null, onMissionComplete: () => void) {
   const $ = <T extends Element = HTMLElement>(sel: string) => root.querySelector<T>(sel);
   const lang: Lang = root.dataset.lang === 'en' ? 'en' : 'ja';
   const t = picker(lang);
@@ -101,18 +104,12 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
   const progress = $('[data-progress]')!;
   const toast = $('[data-toast]')!;
   const missionBar = $('[data-mission-bar]')!;
-
-  // tabs
-  const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-tab]'));
-  tabs.forEach((b) =>
-    b.addEventListener('click', () => {
-      tabs.forEach((x) => x.setAttribute('aria-selected', String(x === b)));
-      root.querySelectorAll<HTMLElement>('[data-panel]').forEach((p) => (p.hidden = p.dataset.panel !== b.dataset.tab));
-    }),
-  );
+  let mission = MISSIONS.find(m => m.id === initialMissionId) ?? null;
+  let chooseMission: ((id: string) => void) | undefined;
 
   // the lightbox
   const photos: Photo[] = [];
+  let shotNumber = 0;
   const lb = $<HTMLDialogElement>('[data-lightbox]')!;
   let lbIndex = 0;
   const openPhoto = (i: number) => {
@@ -125,7 +122,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     setText($('[data-lb-detail]'), p.detail);
     const save = $<HTMLAnchorElement>('[data-lb-save]')!;
     save.href = p.url;
-    save.download = `kuas-studio-${photos.length - i}.jpg`;
+    save.download = `kuas-studio-${shotNumber - i}.jpg`;
     if (!lb.open) lb.showModal();
   };
   $('[data-lb-prev]')?.addEventListener('click', () => openPhoto(Math.max(0, lbIndex - 1)));
@@ -139,21 +136,22 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     if (e.key === 'ArrowRight') openPhoto(Math.min(photos.length - 1, lbIndex + 1));
   });
   const addPhoto = (p: Photo, open = false) => {
+    const number = ++shotNumber;
     photos.unshift(p);
-    if (photos.length > 24) photos.pop();
-    sheet.querySelectorAll('button').forEach((b) => b.remove());
-    photos.forEach((ph, i) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      const img = new Image();
-      img.src = ph.url;
-      img.alt = ph.title;
-      const cap = document.createElement('span');
-      cap.textContent = ph.title;
-      b.append(img, cap);
-      b.addEventListener('click', () => openPhoto(i));
-      sheet.append(b);
-    });
+    if (photos.length > 24) {
+      photos.pop();
+      sheet.querySelector('button:last-of-type')?.remove();
+    }
+    const button = document.createElement('button');
+    button.type = 'button';
+    const img = new Image();
+    img.src = p.url;
+    img.alt = p.title;
+    const cap = document.createElement('span');
+    cap.textContent = p.title;
+    button.append(img, cap);
+    button.addEventListener('click', () => openPhoto(shotNumber - number));
+    sheet.prepend(button);
     if (open) openPhoto(0);
   };
 
@@ -166,18 +164,53 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     toastTimer = window.setTimeout(() => (toast.hidden = true), ok ? 4200 : 5200);
   };
 
-  lazyStage(stage, (renderer) => {
-    const world = new World(renderer, { backdrop: 'garden', subject: 'bust', pinwheel: true });
+  const mounted = mountStage(stage, (renderer, _el, invalidate) => {
+    lb.addEventListener('close', invalidate);
+    let place: BackdropId = mission?.setup.place ?? 'garden';
+    let subject: SubjectId = mission?.setup.subject ?? 'bust';
+    const world = new World(renderer, { backdrop: place, subject, pinwheel: true });
     world.pinwheelVisible = false;
     const cam = new StudioCamera(renderer, world, { lens: 'std', mm: 50, N: 4, t: 1 / 250, iso: 100, hold: 'tripod' });
     const lighting = new Lighting(world);
     const stacker = new Stacker(renderer);
-    whenReady(stage, world.ready);
-    let place: BackdropId = 'garden';
-    let subject: SubjectId = 'bust';
+    const retry = $<HTMLButtonElement>('[data-scene-retry]')!;
+    const sceneStatus = $('[data-scene-status]')!;
+    let sceneRevision = 0;
+    let sceneReady = false;
+    let take = false;
+    function watchScene() {
+      const revision = ++sceneRevision;
+      sceneReady = false;
+      take = false;
+      shutter.disabled = true;
+      stage.classList.remove('is-ready', 'is-failed');
+      stage.setAttribute('aria-busy', 'true');
+      setText(sceneStatus, stage.dataset.loading!);
+      retry.hidden = true;
+      return world.ready.then(() => {
+        if (revision !== sceneRevision) return;
+        sceneReady = true;
+        shutter.disabled = false;
+        stage.classList.add('is-ready');
+        stage.setAttribute('aria-busy', 'false');
+      }, () => {
+        if (revision !== sceneRevision) return;
+        stage.classList.add('is-failed');
+        stage.setAttribute('aria-busy', 'false');
+        setText(sceneStatus, stage.dataset.failed!);
+        retry.hidden = false;
+      });
+    }
+    retry.addEventListener('click', () => {
+      world.setBackdrop(place);
+      world.setSubject(subject);
+      void watchScene();
+    });
+    void watchScene();
     /** Meter readings left in which to settle the exposure by itself (after a change of scene). */
     let autoExpose = 3;
-    cam.place.dist = SUBJECT_DIST.bust;
+    let placeRevision = 0;
+    cam.place.dist = SUBJECT_DIST[subject];
     cam.snap();
 
     // ---------- controls ----------
@@ -359,7 +392,8 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
       if (selected !== null) lighting.remove(selected);
       selectLight(lighting.lights[0]?.id ?? null);
     });
-    const map = new FloorMap($<HTMLCanvasElement>('[data-map]')!, {
+    const mapCanvas = $<HTMLCanvasElement>('[data-map]')!;
+    const map = new FloorMap(mapCanvas, {
       camera: (x, z) => {
         cam.standAt(x, z);
         ladders.dist.set(cam.place.dist);
@@ -371,25 +405,31 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     // ---------- places and subjects ----------
     const selectPlace = bindSegments(root, 'place', (v) => void setPlace(v as BackdropId));
     const selectSubject = bindSegments(root, 'subject', (v) => void setSubject(v as SubjectId));
-    async function setSubject(id: SubjectId, move = true) {
+    selectPlace(place);
+    selectSubject(subject);
+    function setSubject(id: SubjectId, move = true) {
       subject = id;
       selectSubject(id);
-      await world.setSubject(id);
       cam.afPoint = null;
       cam.look.x = cam.look.y = 0;
       if (move) {
         cam.place.dist = SUBJECT_DIST[id];
         ladders.dist.set(cam.place.dist);
       }
+      world.setSubject(id);
+      return watchScene();
     }
     async function setPlace(id: BackdropId, auto = true) {
+      const revision = ++placeRevision;
       place = id;
       selectPlace(id);
-      // a cosmos belongs in the flower field, a lone tree under the stars
-      if (id === 'flowers' && subject !== 'flower') await setSubject('flower');
-      else if (id === 'stars' && subject !== 'tree') await setSubject('tree');
-      await world.setBackdrop(id);
-      if (!auto) return;
+      // Start both loads in selection order. A slow subject must never issue a later backdrop change.
+      if (id === 'flowers' && subject !== 'flower') void setSubject('flower');
+      else if (id === 'stars' && subject !== 'tree') void setSubject('tree');
+      world.setBackdrop(id);
+      const ready = watchScene();
+      if (!auto) { await ready; return; }
+      autoExpose = 0;
       if (id === 'stars') {
         const mm = cam.lens.min <= 24 ? cam.lens.min : s.mm;
         cam.set({ mm, N: widest(cam.lens, mm), t: 20, iso: 3200, hold: 'tripod', focusMode: 'mf', mf: 1000 });
@@ -403,13 +443,13 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
         cam.set({ iso: id === 'lightroom' ? 400 : ev < 9 ? 1600 : 100 });
         const evIso = ev + Math.log2(s.iso / 100);
         cam.set({ t: nearest([...SHUTTER_FULL], (s.N * s.N) / 2 ** evIso) });
-        autoExpose = 3;
       }
       syncAll();
+      await ready;
+      if (revision === placeRevision && id !== 'stars' && world.backdrop.id === id) autoExpose = 3;
     }
 
     // ---------- お題 ----------
-    let mission: Mission | null = null;
     const cleared = new Set<string>();
     try {
       JSON.parse(localStorage.getItem('kuas-studio-missions') ?? '[]').forEach((id: string) => cleared.add(id));
@@ -429,8 +469,12 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
       selectLight(null);
       lighting.state = { mode: 'off', power: 1 / 4, fec: 0, curtain: 'front', ...st.flash };
       cam.set({ focusMode: 'af', mf: 3, filter: 'none', plAngle: 0, peaking: false, ...st.settings });
-      if (st.subject !== subject) await setSubject(st.subject, false);
-      await setPlace(st.place, false);
+      // A challenge sets its own exposure, even if the same backdrop is still loading.
+      placeRevision++;
+      if (st.subject !== subject) void setSubject(st.subject, false);
+      else world.setSubject(subject);
+      if (st.place !== place) void setPlace(st.place, false);
+      else world.setBackdrop(place);
       cam.place.dist = st.dist;
       cam.place.angle = st.angle ?? 'level';
       cam.place.yaw = st.yaw ?? 0;
@@ -449,23 +493,22 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
       autoExpose = 0;
       syncAll();
       setToggle('pinwheel', pinwheelOn);
+      await watchScene();
     };
     const missionHtml = (m: Mission) => `<b>${t('お題：', 'Challenge: ')}${tr(m.title, lang)}</b><br>${tr(m.goal, lang)}`;
-    root.querySelectorAll<HTMLButtonElement>('[data-start-mission]').forEach((b) =>
-      b.addEventListener('click', async () => {
-        const m = MISSIONS.find((x) => x.id === b.dataset.startMission)!;
-        mission = m;
-        paintMissions();
-        missionBar.hidden = false;
-        missionBar.innerHTML = missionHtml(m);
-        await applySetup(m.setup);
-        stage.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        showToast(missionHtml(m), false);
-      }),
-    );
-    // the topic pages link to /learn/?mission=<id>#studio
-    const asked = new URLSearchParams(location.search).get('mission');
-    if (asked) void world.ready.then(() => root.querySelector<HTMLButtonElement>(`[data-start-mission="${CSS.escape(asked)}"]`)?.click());
+    const applyMission = (m: Mission) => {
+      mission = m;
+      paintMissions();
+      missionBar.hidden = false;
+      missionBar.innerHTML = missionHtml(m);
+      void applySetup(m.setup);
+      showToast(missionHtml(m), false);
+    };
+    chooseMission = id => {
+      const selected = MISSIONS.find(m => m.id === id);
+      if (selected) applyMission(selected);
+    };
+    if (mission) applyMission(mission);
     const judge = (f: ShotFacts) => {
       if (!mission) return;
       const missing = mission.check(f, t);
@@ -478,6 +521,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
         }
         showToast(t(`🎉 クリア！「${mission.title.ja}」`, `🎉 Done: “${mission.title.en}”`), true);
         mission = null;
+        onMissionComplete();
         missionBar.hidden = true;
         paintMissions();
       } else showToast(t(`あと少し：${missing.join('・')}`, `Almost: ${missing.join('; ')}`), false);
@@ -506,10 +550,11 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     });
 
     // ---------- shooting ----------
-    let take = false;
     let run: { total: number; done: number; mode: 'lighten' | 'average'; now: number; meteors: number; target: THREE.WebGLRenderTarget } | null = null;
     let stageTime = 0;
+    const sceneButtons = root.querySelectorAll<HTMLButtonElement>('[data-seg="place"], [data-seg="subject"], [data-start-mission]');
     shutter.addEventListener('click', () => {
+      if (!sceneReady) return;
       if (run) {
         run.total = run.done;
         return;
@@ -518,6 +563,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
         const { w, h } = cam.pipeline.size;
         run = { total: ladders.frames.value, done: 0, mode: blend, now: stageTime, meteors: 0, target: stacker.begin(w, h, blend) };
         shutter.setAttribute('data-busy', '');
+        sceneButtons.forEach(button => { button.disabled = true; });
         progress.hidden = false;
       } else take = true;
     });
@@ -681,10 +727,10 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
       af.style.left = `${Math.max(3, Math.min(97, u * 100))}%`;
       af.style.top = `${Math.max(4, Math.min(96, v * 100))}%`;
     };
-    const paintMap = () => {
+    const paintMap = (smooth = true) => {
       const c = cam.camera;
       const fwd = c.getWorldDirection(new THREE.Vector3());
-      const vf = THREE.MathUtils.degToRad(c.fov);
+      const vf = smooth ? THREE.MathUtils.degToRad(c.fov) : focusedFov(cam.shot);
       const src = world.flareSource;
       map.draw({
         aim: { x: cam.aim.x, z: cam.aim.z },
@@ -695,8 +741,40 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
         sun: src && src.dir.y > -0.05 && place !== 'lightroom' ? { x: src.dir.x, z: src.dir.z } : null,
         north: place === 'stars',
         dots: place === 'flowers' ? world.flowers?.dots ?? null : null,
+      }, smooth);
+    };
+
+    // On narrow screens the plan and viewfinder can be several screens apart.
+    let mapVisible = false;
+    let previewVisible = false;
+    let mapFrame: number | null = null;
+    const requestMap = () => {
+      if (lb.open || !mapVisible || previewVisible || document.hidden || mapFrame !== null) return;
+      mapFrame = requestAnimationFrame(() => {
+        mapFrame = null;
+        if (lb.open || !mapVisible || previewVisible || document.hidden) return;
+        cam.update(0);
+        paintMap(false);
       });
     };
+    const mapObserver = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.target === mapCanvas) mapVisible = entry.isIntersecting;
+        else previewVisible = entry.isIntersecting;
+      }
+      requestMap();
+    }, stageVisibility);
+    mapObserver.observe(mapCanvas);
+    mapObserver.observe(stage);
+    new ResizeObserver(requestMap).observe(mapCanvas);
+    new MutationObserver(requestMap).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    world.onChange = requestMap;
+    document.addEventListener('visibilitychange', requestMap);
+    lb.addEventListener('close', requestMap);
+    root.addEventListener('input', requestMap);
+    root.addEventListener('click', requestMap);
+    for (const event of ['pointerdown', 'pointerup', 'pointercancel']) mapCanvas.addEventListener(event, requestMap);
+    mapCanvas.addEventListener('pointermove', event => { if (event.buttons) requestMap(); });
 
     const prepare = () => {
       // the flash and lamps are set for the picture about to be taken
@@ -713,23 +791,27 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
 
     return {
       t0: 1,
+      get paused() { return lb.open && !run && !take; },
       resize: (w, h, dpr) => cam.resize(w, h, dpr),
       render(time, dt) {
+        if (!sceneReady) return;
         stageTime = time;
         frame++;
         if (run) {
           // interval shooting: render as many frames as fit in this animation frame, then show the stack
           const started = performance.now();
           const step = s.t + 1;
-          do {
+          const previous = run.done;
+          while (run.done < run.total) {
             const k = run.done;
             prepare();
-            cam.render(run.now + k * step, run.target);
+            cam.render(run.now + k * step, 'capture', run.target);
             run.meteors += meteorsInFrame();
             stacker.add();
             run.done++;
-          } while (run.done < run.total && performance.now() - started < 24);
-          stacker.show();
+            if (performance.now() - started >= 24) break;
+          }
+          if (run.done > previous) stacker.show();
           const mins = Math.round((run.done * step) / 60);
           setText($('[data-progress-text]'), t(`インターバル撮影中 ${run.done} / ${run.total} 枚（実際なら ${mins} 分経過）`, `Interval shooting ${run.done} / ${run.total} (${mins} min for real)`));
           $('[data-progress-fill]')!.style.width = `${(run.done / Math.max(1, run.total)) * 100}%`;
@@ -737,6 +819,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
             const r = run;
             run = null;
             shutter.removeAttribute('data-busy');
+            sceneButtons.forEach(button => { button.disabled = false; });
             progress.hidden = true;
             if (r.done > 0) {
               const url = stacker.toDataURL();
@@ -763,7 +846,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
           // a new stretch of night for every exposure, so meteors are luck, not timing
           world.stars.epoch += s.t + 1;
         }
-        cam.render(time);
+        cam.render(time, take ? 'capture' : 'preview');
         if (take) {
           take = false;
           const meteors = meteorsInFrame();
@@ -790,15 +873,15 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
             }
           }
         }
-        if (hist && frame % 12 === 3) drawHistogram(hist, cam.pipeline.histogram(48));
+        if (frame % 12 === 3 && hist?.offsetWidth) drawHistogram(hist, cam.pipeline.histogram(48));
         if (frame % 10 === 1) {
           paintAdvice();
           paintInfo();
         }
         paintAf();
-        if (frame % 2 === 0) paintMap();
+        if (mapVisible && frame % 2 === 0) paintMap();
       },
     };
-  });
-});
-
+  }, { maxDpr: 1.5, antialias: false });
+  return mounted ? chooseMission : undefined;
+}

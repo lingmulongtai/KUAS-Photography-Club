@@ -4,7 +4,7 @@ import {regionalNeighborhoods} from './regional-neighborhoods';
 import * as THREE from 'three';
 import {lonLat, tileMetresPerDegree, tileXY, type Point} from '../kansai/coordinates';
 import {tileQueue} from '../kansai/tile-queue';
-import {type CompiledTile} from '../kansai/tile-compiler';
+import type {CompiledTile} from '../kansai/tile-compiler';
 import {buildSacredGeometry,sacredMaterial} from '../kansai/sacred-models';
 import {boundaryUniforms,clipCityMaterial,HOME_BOUNDARY} from './regional-boundary';
 import {regionalLandmarks} from './regional-landmarks';

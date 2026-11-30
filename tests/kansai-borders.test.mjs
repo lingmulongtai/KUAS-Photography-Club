@@ -49,7 +49,7 @@ test('switching prefectures hides resident glass, restores footprints and discar
 });
 
 async function readImage(name){
-  const {data,info}=await sharp(readFileSync(new URL('borders/'+name+'.png',base))).raw().toBuffer({resolveWithObject:true});
+  const {data,info}=await sharp(readFileSync(new URL('borders/'+name+'.webp',base))).raw().toBuffer({resolveWithObject:true});
   const pixel=(x,y)=>{const at=(y*info.width+x)*info.channels;return data.subarray(at,at+3);};
   return Object.assign(pixel,{height:info.height});
 }

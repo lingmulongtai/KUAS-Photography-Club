@@ -74,6 +74,8 @@ function corolla(count: number, len: number, width: number, cup: number, detail:
 
 /** Add wind to a material: `weight` is a GLSL expression of the local `position` (0 at the root, 1 at the top). */
 function sway(mat: THREE.Material, uniforms: { uTime: THREE.IUniform; uSway: THREE.IUniform }, weight: string) {
+  // Three.js must distinguish the GLSL injected for stems, petals and grass.
+  mat.customProgramCacheKey = () => weight;
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
@@ -121,8 +123,11 @@ export class FlowerField {
     const discs = new THREE.InstancedMesh(
       new THREE.CylinderGeometry(0.0085, 0.007, 0.006, 12).translate(0, 0.003, 0),
       sway(new THREE.MeshStandardMaterial({ color: '#e8b021', roughness: 0.8 }), this.uniforms, '1.'),
-      count,
+      0,
     );
+    // Each centre follows its petals exactly, including rotation and scale.
+    discs.instanceMatrix = heads.instanceMatrix;
+    discs.count = heads.count;
     const stems = new THREE.InstancedMesh(
       new THREE.CylinderGeometry(0.0018, 0.0026, 1, 5, 4).translate(0, 0.5, 0),
       sway(new THREE.MeshStandardMaterial({ color: '#5d8a3a', roughness: 0.7 }), this.uniforms, 'position.y * position.y'),
@@ -147,7 +152,6 @@ export class FlowerField {
       q.setFromEuler(e);
       m.compose(new THREE.Vector3(x, h, z), q, new THREE.Vector3(s, s, s));
       heads.setMatrixAt(n, m);
-      discs.setMatrixAt(n, m);
       heads.setColorAt(n, color.set(COLORS[Math.floor(rand() * COLORS.length)]));
       m.compose(new THREE.Vector3(x, 0, z), new THREE.Quaternion(), new THREE.Vector3(1, h, 1));
       stems.setMatrixAt(n, m);

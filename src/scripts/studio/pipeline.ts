@@ -1,5 +1,8 @@
 import * as THREE from 'three';
-import { SENSOR_H, cameraEV, vfov, type Shot } from './optics';
+import { isLowPower } from '../gl/low-power';
+import { SENSOR_H, cameraEV, focusedFov, type Shot } from './optics';
+
+export { isLowPower };
 
 /**
  * A small "camera" renderer: the scene is rendered in linear HDR, averaged over the
@@ -307,6 +310,7 @@ export class Pipeline {
   private rtAccum: THREE.WebGLRenderTarget;
   private rtDof: THREE.WebGLRenderTarget;
   private rtQ: THREE.WebGLRenderTarget;
+  private quarterReady = false;
   private rtQ2: THREE.WebGLRenderTarget;
   private rtGlow: THREE.WebGLRenderTarget;
   private rtE: THREE.WebGLRenderTarget;
@@ -314,6 +318,9 @@ export class Pipeline {
   private rtStreak: THREE.WebGLRenderTarget;
   private rtSmall: THREE.WebGLRenderTarget | null = null;
   private rtMeter: THREE.WebGLRenderTarget | null = null;
+  private histogramPixels?: Uint8Array<ArrayBuffer>;
+  private meterPixels?: Uint8Array<ArrayBuffer>;
+  private meterPattern?: { weights: Float64Array; sum: number; u?: number; v?: number };
   private quad: THREE.Mesh;
   private ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private accum: THREE.ShaderMaterial;
@@ -446,6 +453,12 @@ export class Pipeline {
     this.renderer.render(this.quad, this.ortho);
   }
 
+  private prepareQuarterFrame() {
+    if (this.quarterReady) return;
+    this.pass(this.compose, this.rtQ);
+    this.quarterReady = true;
+  }
+
   private blurInto(src: THREE.WebGLRenderTarget, tmp: THREE.WebGLRenderTarget, dst: THREE.WebGLRenderTarget, spread: number) {
     const u = this.blur.uniforms;
     u.tSrc.value = src.texture;
@@ -465,9 +478,7 @@ export class Pipeline {
     const crop = shot.crop ?? 1;
     const f = shot.mm / 1000;
     const focus = Math.max(shot.focus, f * 1.5);
-    // focusing close moves the lens away from the sensor, which narrows the view ("breathing")
-    const imageDist = shot.breathing ? (focus * f) / (focus - f) : f;
-    camera.fov = (vfov(imageDist * 1000, crop) * 180) / Math.PI;
+    camera.fov = (focusedFov(shot) * 180) / Math.PI;
     camera.updateProjectionMatrix();
     world.prepare?.(camera, now - shot.t, now, THREE.MathUtils.degToRad(camera.fov) / this.h);
 
@@ -540,17 +551,18 @@ export class Pipeline {
     // 4. The exposed picture at quarter size: glow, streaks and the light meter start here.
     this.compose.uniforms.tSharp.value = color;
     this.compose.uniforms.exposure.value = exposure;
-    this.pass(this.compose, this.rtQ);
+    this.quarterReady = false;
     const useGlow = !!filter && filter.glow + filter.haze + filter.bloom + filter.lift > 0;
+    // a stopped-down aperture draws points of light as stars; a cross filter does it at any aperture
+    const sunstar = blades >= 5 ? Math.min(1, Math.max(0, (shot.N - 5) / 11)) : 0;
+    const cross = filter?.cross ?? 0;
+    const useStreak = cross > 0 || sunstar > 0;
+    if (useGlow || useStreak) this.prepareQuarterFrame();
     if (useGlow) {
       this.blurInto(this.rtQ, this.rtQ2, this.rtGlow, 1.2);
       this.blurInto(this.rtGlow, this.rtE, this.rtE2, 1);
       this.blurInto(this.rtE2, this.rtE, this.rtE2, 1.6);
     }
-    // a stopped-down aperture draws points of light as stars; a cross filter does it at any aperture
-    const sunstar = blades >= 5 ? Math.min(1, Math.max(0, (shot.N - 5) / 11)) : 0;
-    const cross = filter?.cross ?? 0;
-    const useStreak = cross > 0 || sunstar > 0;
     if (useStreak) {
       const su = this.streak.uniforms;
       su.px.value.set(1 / this.rtQ.width, 1 / this.rtQ.height).multiplyScalar(this.rtQ.height / 135);
@@ -648,7 +660,7 @@ export class Pipeline {
     this.renderer.setRenderTarget(this.rtSmall);
     this.renderer.render(this.quad, this.ortho);
     this.renderer.setRenderTarget(null);
-    const px = new Uint8Array(96 * 64 * 4);
+    const px = this.histogramPixels ??= new Uint8Array(96 * 64 * 4);
     this.renderer.readRenderTargetPixels(this.rtSmall, 0, 0, 96, 64, px);
     const out = new Float32Array(bins);
     for (let i = 0; i < px.length; i += 4) {
@@ -666,38 +678,49 @@ export class Pipeline {
   meter(focus?: { u: number; v: number }): MeterReading {
     const W = 48;
     const H = 32;
+    this.prepareQuarterFrame();
     if (!this.rtMeter) this.rtMeter = new THREE.WebGLRenderTarget(W, H);
     this.meterMat.uniforms.px.value.set(1 / this.rtQ.width, 1 / this.rtQ.height);
     this.pass(this.meterMat, this.rtMeter);
     this.renderer.setRenderTarget(null);
-    const px = new Uint8Array(W * H * 4);
+    const px = this.meterPixels ??= new Uint8Array(W * H * 4);
     this.renderer.readRenderTargetPixels(this.rtMeter, 0, 0, W, H, px);
-    let sum = 0;
-    let wsum = 0;
-    let clipped = 0;
-    let crushed = 0;
-    for (let j = 0; j < H; j++) {
-      for (let i = 0; i < W; i++) {
-        const k = (j * W + i) * 4;
-        const e = (px[k] + px[k + 1] / 255) / 255;
-        const l = e * 20 - 14;
-        // center-weighted, and weighted again round the focus point (as evaluative metering does)
-        const dx = (i + 0.5) / W - 0.5;
-        const dy = (j + 0.5) / H - 0.5;
-        let w = 1 + 1.5 * Math.exp(-(dx * dx + dy * dy) / 0.04);
-        if (focus) {
-          const fx = (i + 0.5) / W - focus.u;
-          const fy = (j + 0.5) / H - (1 - focus.v);
-          w += 4 * Math.exp(-(fx * fx + fy * fy) / 0.012);
+    // The metering pattern changes only when the focus point moves.
+    const pattern = this.meterPattern ??= { weights: new Float64Array(W * H), sum: 0 };
+    if (!pattern.sum || pattern.u !== focus?.u || pattern.v !== focus?.v) {
+      pattern.u = focus?.u;
+      pattern.v = focus?.v;
+      pattern.sum = 0;
+      for (let j = 0; j < H; j++) {
+        for (let i = 0; i < W; i++) {
+          const u = (i + 0.5) / W;
+          const v = (j + 0.5) / H;
+          const dx = u - 0.5;
+          const dy = v - 0.5;
+          let w = 1 + 1.5 * Math.exp(-(dx * dx + dy * dy) / 0.04);
+          if (focus) {
+            const fx = u - focus.u;
+            const fy = v - (1 - focus.v);
+            w += 4 * Math.exp(-(fx * fx + fy * fy) / 0.012);
+          }
+          pattern.weights[j * W + i] = w;
+          pattern.sum += w;
         }
-        // a few very bright pixels (the sun) should not swing the meter
-        sum += Math.min(l, 2.5) * w;
-        wsum += w;
-        if (l > 1.6) clipped++;
-        if (l < -7.5) crushed++;
       }
     }
-    return { stops: sum / wsum - Math.log2(0.18) + METER_BIAS, clipped: clipped / (W * H), crushed: crushed / (W * H) };
+    let sum = 0;
+    let clipped = 0;
+    let crushed = 0;
+    for (let i = 0; i < pattern.weights.length; i++) {
+      const k = i * 4;
+      const e = (px[k] + px[k + 1] / 255) / 255;
+      const l = e * 20 - 14;
+      // A few very bright pixels (the sun) should not swing the meter.
+      sum += Math.min(l, 2.5) * pattern.weights[i];
+      if (l > 1.6) clipped++;
+      if (l < -7.5) crushed++;
+    }
+    return { stops: sum / pattern.sum - Math.log2(0.18) + METER_BIAS, clipped: clipped / (W * H), crushed: crushed / (W * H) };
   }
 
   dispose() {
@@ -807,9 +830,4 @@ export class Stacker {
     this.sum.dispose();
     this.out?.dispose();
   }
-}
-
-export function isLowPower() {
-  if (typeof window === 'undefined') return false;
-  return matchMedia('(max-width: 720px)').matches || (navigator.hardwareConcurrency ?? 8) <= 4;
 }

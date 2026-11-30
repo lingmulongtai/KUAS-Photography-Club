@@ -29,7 +29,9 @@ export function mountReel(root: HTMLElement) {
   const digits = Array.from(root.querySelectorAll<HTMLElement>('[data-digit]'));
   const caption = root.querySelector<HTMLElement>('[data-scramble]');
   const skip = root.querySelector<HTMLButtonElement>('[data-skip]');
-  if (!photos.length || !slots.length) return;
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  if (!photos.length || !slots.length || !('IntersectionObserver' in window)) return;
+  root.classList.add('is-mounted');
 
   let layout: ReelLayout = layoutFor(stage.clientWidth || 1280);
   let phase: 'deal' | 'reveal' | 'open' = 'deal';
@@ -92,7 +94,8 @@ export function mountReel(root: HTMLElement) {
     if (loaded >= firstCount) ready = true;
   };
   for (let i = 0; i < firstCount; i++) {
-    show(i, photoFor(i, 0, layout.count, photos.length));
+    const index = photoFor(i, Math.round(i / layout.count), layout.count, photos.length);
+    show(i, index);
     const img = slots[i].querySelector('img')!;
     const done = () => {
       if (counted.has(img)) return;
@@ -101,7 +104,7 @@ export function mountReel(root: HTMLElement) {
       progress();
     };
     // drawn cards have nothing to load
-    if (!photos[photoFor(i, 0, layout.count, photos.length)].src || (img.complete && img.naturalWidth)) done();
+    if (!photos[index].src || (img.complete && img.naturalWidth)) done();
     else {
       img.addEventListener('load', done, { once: true });
       img.addEventListener('error', done, { once: true });
@@ -110,6 +113,7 @@ export function mountReel(root: HTMLElement) {
   progress();
 
   /* ---- entrance ---- */
+  let stopScramble: (() => void) | undefined;
   const begin = (now: number) => {
     start = now;
     root.classList.add('is-entering');
@@ -121,8 +125,13 @@ export function mountReel(root: HTMLElement) {
     const timer = setInterval(() => {
       tick++;
       caption.textContent = [...word].map((c, i) => (c === ' ' || i < tick / 2 ? c : glyphs[(Math.random() * glyphs.length) | 0])).join('');
-      if (tick / 2 >= word.length) clearInterval(timer);
+      if (tick / 2 >= word.length) stopScramble?.();
     }, 45);
+    stopScramble = () => {
+      clearInterval(timer);
+      caption.textContent = word;
+      stopScramble = undefined;
+    };
   };
   const finishEntrance = () => {
     if (phase !== 'open') {
@@ -131,8 +140,10 @@ export function mountReel(root: HTMLElement) {
       expansion = 1;
     }
     root.classList.add('is-open');
+    if (skip) skip.hidden = true;
+    stopScramble?.();
   };
-  skip?.addEventListener('click', finishEntrance);
+  skip?.addEventListener('click', () => { finishEntrance(); stage.focus({ preventScroll: true }); run(); });
   // only while the deal is playing on screen: a key pressed elsewhere on the page must not spend it
   const onKey = (e: KeyboardEvent) => {
     if (start && phase !== 'open' && (e.key === 'Escape' || e.key === 'Tab')) finishEntrance();
@@ -140,7 +151,6 @@ export function mountReel(root: HTMLElement) {
   addEventListener('keydown', onKey);
 
   /* ---- turning it ---- */
-  const step = TAU / layout.count;
   let dragging = false;
   let moved = 0;
   let lastX = 0;
@@ -152,7 +162,7 @@ export function mountReel(root: HTMLElement) {
     dragging = true;
     moved = 0;
     lastX = e.clientX;
-    stage.setPointerCapture(e.pointerId);
+    (e.target as Element).setPointerCapture(e.pointerId);
     root.classList.add('is-dragging');
   });
   stage.addEventListener('pointermove', (e) => {
@@ -161,20 +171,23 @@ export function mountReel(root: HTMLElement) {
     lastX = e.clientX;
     moved += Math.abs(dx);
     target += dx * pxToAngle();
+    run();
   });
   const endDrag = () => {
     if (!dragging) return;
     dragging = false;
     idleUntil = performance.now() + 2500;
     root.classList.remove('is-dragging');
-    // land on a card
+    // land on a card in the current ring, including after rotating a phone
+    const step = TAU / layout.count;
     target = Math.round(target / step) * step;
+    run();
   };
   stage.addEventListener('pointerup', endDrag);
   stage.addEventListener('pointercancel', endDrag);
   // a drag is not a click on the card under the pointer
   stage.addEventListener('click', (e) => {
-    if (moved > 6) {
+    if (moved > 6 && e.detail !== 0) {
       e.preventDefault();
       e.stopPropagation();
     }
@@ -185,53 +198,143 @@ export function mountReel(root: HTMLElement) {
     if (phase !== 'open' || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
     e.preventDefault();
     target -= e.deltaX * pxToAngle();
+    run();
     idleUntil = performance.now() + 2500;
   }, { passive: false });
   const turn = (by: number) => {
+    const step = TAU / layout.count;
     target = Math.round(target / step) * step + by * step;
+    run();
     idleUntil = performance.now() + 4000;
   };
   root.querySelector('[data-prev]')?.addEventListener('click', () => turn(1));
   root.querySelector('[data-next]')?.addEventListener('click', () => turn(-1));
   stage.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowLeft') turn(1);
-    else if (e.key === 'ArrowRight') turn(-1);
-    else return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
+    const direction = e.key === 'ArrowRight' ? 1 : -1;
+    const focused = slots.indexOf(document.activeElement as HTMLAnchorElement);
+    if (focused < 0 || phase !== 'open') {
+      turn(-direction);
+      return;
+    }
+    const next = (focused + direction + layout.count) % layout.count;
+    if (!frontSlots[next]) {
+      // Repeated keys can outrun the spring. Expose the neighbour before moving focus.
+      spin -= cardPose(focused, layout, { formation, expansion, spin }).angle;
+      render();
+    }
+    slots[next].focus({ preventScroll: true });
   });
   stage.addEventListener('pointerenter', () => (hover = true));
-  stage.addEventListener('pointerleave', () => (hover = false));
+  stage.addEventListener('pointerleave', () => { hover = false; run(); });
+  root.addEventListener('focusout', () => run());
   // bring a card that gets keyboard focus round to the front
   slots.forEach((el, i) =>
     el.addEventListener('focus', () => {
       const p = cardPose(i, layout, { formation, expansion, spin });
       target = spin - p.angle;
+      if (motion.matches) { spin = target; render(); }
+      run();
       idleUntil = performance.now() + 4000;
     }),
   );
 
   addEventListener('resize', () => {
-    layout = layoutFor(stage.clientWidth || 1280);
+    const next = layoutFor(stage.clientWidth || 1280);
+    let focusedPlace: number | undefined;
+    if (next.count !== layout.count) {
+      const slot = slots.indexOf(document.activeElement as HTMLAnchorElement);
+      if (slot >= 0) {
+        const { cycle } = cardPose(slot, layout, { formation, expansion, spin });
+        focusedPlace = slot - cycle * layout.count;
+      }
+      // Keep the same place in the catalogue as the spacing between cards changes.
+      const scale = layout.count / next.count;
+      spin *= scale;
+      target *= scale;
+      shown.fill(-1);
+    }
+    layout = next;
+    if (focusedPlace !== undefined) {
+      // The same place may now occupy another physical slot.
+      spin = target = -focusedPlace * TAU / layout.count;
+      render();
+      const slot = ((focusedPlace % layout.count) + layout.count) % layout.count;
+      slots[slot].focus({ preventScroll: true });
+    }
+    run();
   });
 
   /* ---- frame loop, paused while off screen ---- */
-  let visible = true;
+  let visible = false;
   let running = false;
+  let wakeTimer: number | undefined;
   const run = () => {
-    if (running || !visible) return;
+    window.clearTimeout(wakeTimer);
+    if (running || !visible || (phase === 'deal' && !start)) return;
     running = true;
     prev = performance.now();
     requestAnimationFrame(frame);
   };
   new IntersectionObserver(([entry]) => {
     visible = entry.isIntersecting;
-    if (!start && entry.intersectionRatio >= START_RATIO) begin(performance.now());
+    if (phase === 'deal' && !start && entry.intersectionRatio >= START_RATIO) begin(performance.now());
     run();
   }, { threshold: [0, START_RATIO] }).observe(root);
 
   const last = { tilt: '', roll: '', p: '', w: '' };
   const transforms = slots.map(() => '');
   const opacities = slots.map(() => '');
+  const frontSlots = slots.map(() => false);
+  const setFront = (slot: number, front: boolean) => {
+    if (frontSlots[slot] === front) return;
+    frontSlots[slot] = front;
+    const el = slots[slot];
+    if (!front && document.activeElement === el) stage.focus({ preventScroll: true });
+    el.tabIndex = front ? 0 : -1;
+    if (front) el.removeAttribute('aria-hidden');
+    else el.setAttribute('aria-hidden', 'true');
+  };
+  function render() {
+    const r = ringPose(layout, expansion);
+    const set = (key: keyof typeof last, el: HTMLElement, prop: string, value: string) => {
+      if (last[key] !== value) {
+        last[key] = value;
+        el.style.setProperty(prop, value);
+      }
+    };
+    set('tilt', ring, '--tilt', `${r.tilt.toFixed(3)}deg`);
+    set('roll', ring, '--roll', `${r.roll.toFixed(3)}deg`);
+    set('p', stage, '--p', `${r.perspective.toFixed(1)}px`);
+    set('w', root, '--card-w', `${layout.width}px`);
+    for (let i = 0; i < slots.length; i++) {
+      const el = slots[i];
+      if (i >= layout.count) {
+        setFront(i, false);
+        if (opacities[i] !== '0') {
+          opacities[i] = '0';
+          el.style.visibility = 'hidden';
+        }
+        continue;
+      }
+      const pose = cardPose(i, layout, { formation, expansion, spin }, r);
+      // only the cards in front can take focus
+      const front = phase === 'open' && pose.visible && Math.abs(pose.angle) < 0.9;
+      setFront(i, front);
+      if (shown[i] === -1 || !pose.visible) show(i, photoFor(i, pose.cycle, layout.count, photos.length));
+      if (transforms[i] !== pose.transform) {
+        transforms[i] = pose.transform;
+        el.style.transform = pose.transform;
+      }
+      const o = pose.visible ? pose.opacity.toFixed(3) : '0';
+      if (opacities[i] !== o) {
+        opacities[i] = o;
+        el.style.opacity = o;
+        el.style.visibility = pose.visible ? '' : 'hidden';
+      }
+    }
+  }
   let prev = performance.now();
   function frame(now: number) {
     if (!visible) {
@@ -253,50 +356,30 @@ export function mountReel(root: HTMLElement) {
       if (x > 0.55) root.classList.add('is-open');
       if (x >= 1) finishEntrance();
     }
+    const autoSpin = !motion.matches && !dragging && !hover && !root.contains(document.activeElement);
     if (phase !== 'deal') {
-      if (!dragging && !hover && now > idleUntil && !root.contains(document.activeElement)) target -= AUTO_SPIN * dt;
-      spin += (target - spin) * (1 - Math.exp(-dt * 6));
+      if (autoSpin && now >= idleUntil) target -= AUTO_SPIN * dt;
+      // Card transforms are rounded to four decimal places in radians.
+      if (motion.matches || Math.abs(target - spin) < 0.00005) spin = target;
+      else spin += (target - spin) * (1 - Math.exp(-dt * 6));
     }
 
-    const r = ringPose(layout, expansion);
-    const set = (key: keyof typeof last, el: HTMLElement, prop: string, value: string) => {
-      if (last[key] !== value) {
-        last[key] = value;
-        el.style.setProperty(prop, value);
-      }
-    };
-    set('tilt', ring, '--tilt', `${r.tilt.toFixed(3)}deg`);
-    set('roll', ring, '--roll', `${r.roll.toFixed(3)}deg`);
-    set('p', stage, '--p', `${r.perspective.toFixed(1)}px`);
-    set('w', root, '--card-w', `${layout.width}px`);
-    for (let i = 0; i < slots.length; i++) {
-      const el = slots[i];
-      if (i >= layout.count) {
-        if (opacities[i] !== '0') {
-          opacities[i] = '0';
-          el.style.visibility = 'hidden';
-          el.tabIndex = -1;
-        }
-        continue;
-      }
-      const pose = cardPose(i, layout, { formation, expansion, spin }, r);
-      if (!pose.visible) show(i, photoFor(i, pose.cycle, layout.count, photos.length));
-      if (transforms[i] !== pose.transform) {
-        transforms[i] = pose.transform;
-        el.style.transform = pose.transform;
-      }
-      const o = pose.visible ? pose.opacity.toFixed(3) : '0';
-      if (opacities[i] !== o) {
-        opacities[i] = o;
-        el.style.opacity = o;
-        el.style.visibility = pose.visible ? '' : 'hidden';
-      }
-      // only the cards in front can take focus
-      const front = phase === 'open' && pose.visible && Math.abs(pose.angle) < 0.9;
-      if (el.tabIndex !== (front ? 0 : -1)) el.tabIndex = front ? 0 : -1;
-      el.toggleAttribute('aria-hidden', !front);
+    render();
+    if (!motion.matches && (phase !== 'open' || spin !== target || (autoSpin && now >= idleUntil))) {
+      requestAnimationFrame(frame);
+    } else {
+      running = false;
+      // Resume when a manual turn's pause expires, even without another pointer event.
+      if (phase === 'open' && autoSpin && now < idleUntil) wakeTimer = window.setTimeout(run, Math.ceil(idleUntil - now));
     }
-    requestAnimationFrame(frame);
   }
-  run();
+  const updateMotion = () => {
+    if (motion.matches) {
+      target = spin;
+      finishEntrance();
+    }
+    run();
+  };
+  motion.addEventListener('change', updateMotion);
+  updateMotion();
 }

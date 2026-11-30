@@ -91,7 +91,7 @@ def photo_atlas(source, uv, faces):
             atlas.paste(source.crop((*a, *b)), tuple(a + delta))
     assert np.isfinite(mapped).all() and (mapped >= 0).all() and (mapped <= atlas.size).all()
     encoded = BytesIO()
-    atlas.save(encoded, format='PNG', optimize=True)
+    atlas.save(encoded, format='WEBP', lossless=True, method=6, exact=True)
     return mapped / atlas.size, encoded.getvalue()
 
 
@@ -138,7 +138,9 @@ def extract(site, tile):
     binary = bytearray()
     doc = dict(asset={'version':'2.0', 'copyright':'Project PLATEAU / Kyoto City 2025, CC BY 4.0'},
                scene=0, scenes=[{'nodes':[0]}], nodes=[{'mesh':0}], meshes=[{'primitives':[]}],
-               materials=src['materials'], samplers=src['samplers'], textures=[{'source':0, 'sampler':0}],
+               materials=src['materials'], samplers=src['samplers'],
+               extensionsUsed=['EXT_texture_webp'], extensionsRequired=['EXT_texture_webp'],
+               textures=[{'sampler':0, 'extensions':{'EXT_texture_webp':{'source':0}}}],
                bufferViews=[], accessors=[], extras={'gmlId':gml_id, 'lod':actual_lod, 'source':BASE+prefix+SURVEY+tail})
 
     def view(raw):
@@ -165,8 +167,8 @@ def extract(site, tile):
         if uv is not None:
             assert not doc.get('images') and len(src['images']) == len(src['textures']) == 1
             image = Image.open(BytesIO(read_view(src['images'][0]['bufferView'])))
-            remapped, png = photo_atlas(image, uv, faces)
-            doc['images'] = [{'bufferView':view(png), 'mimeType':'image/png'}]
+            remapped, webp = photo_atlas(image, uv, faces)
+            doc['images'] = [{'bufferView':view(webp), 'mimeType':'image/webp'}]
             attrs['TEXCOORD_0'] = accessor(remapped, 'VEC2')
         doc['meshes'][0]['primitives'].append(dict(attributes=attrs, indices=accessor(faces.ravel(), 'SCALAR'), material=material))
     # The exterior masks replace the same surveyed feature, including its original shell.

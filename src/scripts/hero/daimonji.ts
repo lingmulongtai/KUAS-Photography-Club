@@ -25,18 +25,31 @@ export function buildDaimonji(env:Env,hf:Heightfield) {
   const positions=FIRE_BEDS.flatMap(p=>[p.x,hf.height(p.x,p.z)+4,p.z]);
   const geometry=new THREE.BufferGeometry();
   geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
-  const material=new THREE.ShaderMaterial({uniforms:env,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,
-    vertexShader:`${ENV_GLSL}
-      varying vec3 vWorld;
-      void main(){vWorld=position;vec4 p=viewMatrix*vec4(position,1.);gl_Position=projectionMatrix*p;
-        gl_PointSize=clamp(6000./max(20.,-p.z),2.,32.);}`,
-    fragmentShader:`${ENV_GLSL}
-      varying vec3 vWorld;
-      void main(){float r=length(gl_PointCoord-.5)*2.;float light=exp(-r*r*6.);
-        gl_FragColor=vec4(vec3(2.4,.015,.004)*light,light*uCity);
+  const uniforms = { ...env, uScale: {value: 1}, uDpr: {value: 1} };
+  const material = new THREE.ShaderMaterial({
+    uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: `${ENV_GLSL}
+      uniform float uScale;
+      uniform float uDpr;
+      varying float vLight;
+      void main() {
+        vec4 eye = viewMatrix * vec4(position, 1.);
+        gl_Position = projectionMatrix * eye;
+        float diameter = 4.5 * uScale / max(1., -eye.z);
+        gl_PointSize = max(1., clamp(diameter, 1.5 * uDpr, 15. * uDpr));
+        // A distant fire covers only a fraction of the rasterized point.
+        float coverage = min(1., diameter / gl_PointSize);
+        vLight = coverage * coverage * hazeTransmittance(position) * uCity;
+      }`,
+    fragmentShader: `
+      varying float vLight;
+      void main() {
+        vec2 offset = (gl_PointCoord - .5) * 2.;
+        float ember = exp(-8. * dot(offset, offset));
+        gl_FragColor = vec4(vec3(.85, .27, .07), ember * vLight);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
   });
-  return new THREE.Points(geometry,material);
+  return { points: new THREE.Points(geometry, material), uniforms };
 }

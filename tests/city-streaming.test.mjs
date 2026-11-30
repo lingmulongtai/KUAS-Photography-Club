@@ -40,6 +40,21 @@ test('the Shogunzuka overview only replaces distant camera surfaces and retains 
   assert.equal(buildCity({}, hf, data).overview, null);
 });
 
+test('roof shadows update on crossing the horizontal detail range and stay stable when zooming', () => {
+  const house = {x:0, z:0, w:12, d:8, h:6, angle:0, ground:0, kind:0, roof:{type:1, rh:2}};
+  const city = buildCity({}, {height:() => 0}, {boxes:[house], polys:[]});
+  const [far, near] = city.group.children.filter(mesh => mesh.isMesh);
+  assert.ok(far.visible && !near.visible);
+  assert.equal(city.updateLod({x:0, y:40, z:0}), true);
+  assert.ok(near.visible && !far.visible);
+  assert.equal(city.updateLod({x:0, y:400, z:0}, 800), false);
+  assert.equal(city.updateLod({x:0, y:400, z:3000}), true);
+  assert.ok(far.visible && !near.visible);
+  assert.equal(city.updateLod({x:0, y:400, z:3000}), false);
+  assert.equal(city.updateLod({x:0, y:40, z:0}), true);
+  assert.ok(near.visible && !far.visible);
+});
+
 // Compare raw bytes: deepEqual walks large typed arrays element by element and exhausts memory on small runners.
 const same=(a,b)=>assert.ok(a.length===b.length&&Buffer.from(a.buffer,a.byteOffset,a.byteLength).equals(Buffer.from(b.buffer,b.byteOffset,b.byteLength)),'geometry attributes match');
 

@@ -35,7 +35,8 @@ export function landmarkOrbit(
   for (let i = 0; i < samples; i++) {
     const t = i / samples;
     const x = pos.x + (target.x - pos.x) * t, z = pos.z + (target.z - pos.z) * t;
-    const fromTarget = Math.hypot(x - target.x, z - target.z);
+    // The sample is a fraction t of the way from the eye to the centre.
+    const fromTarget = radius * (1 - t);
     const cover = fromTarget > reach ? canopy(x, z) * Math.min(1, (fromTarget - reach) / reach) : 0;
     pos.y = Math.max(pos.y, (obstruction(x, z) + cover - target.y * t) / (1 - t));
   }

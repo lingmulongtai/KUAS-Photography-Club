@@ -26,7 +26,7 @@ const { href, label, pending = 'フォームは準備中です。それまでは
       <span class="k">Instagram</span>
       <a href={club.instagram.url} target="_blank" rel="noopener">@{club.instagram.handle} に DM を送る</a>
     </li>
-    <li>
+    <li data-email-contact>
       <span class="k">メール</span>
       <span class="select">{club.email}</span>
       <button class="copy" type="button" data-copy={club.email}>コピー</button>
@@ -35,19 +35,7 @@ const { href, label, pending = 'フォームは準備中です。それまでは
 </div>
 
 <script>
-  document.querySelectorAll<HTMLButtonElement>('.form-link .copy').forEach((b) =>
-    b.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(b.dataset.copy ?? '');
-        b.textContent = 'コピーしました';
-      } catch {
-        const el = b.previousElementSibling;
-        if (el) window.getSelection()?.selectAllChildren(el);
-        b.textContent = '選択しました';
-      }
-      setTimeout(() => (b.textContent = 'コピー'), 2000);
-    }),
-  );
+  import '../scripts/copy-address';
 </script>
 
 <style>

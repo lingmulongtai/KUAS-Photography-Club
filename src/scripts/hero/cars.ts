@@ -296,6 +296,7 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
   const carBounds=new THREE.Sphere(new THREE.Vector3(),4);
   function update(dt: number, frustum?:THREE.Frustum, inHorizontalView?:(x:number,z:number,margin:number)=>boolean) {
     planMovement(dt);
+    const lampsLit = env.uCity.value > 0;
     let drawn=0;
     for (let i = 0; i < count; i++) {
       let path = paths[pathOf[i]];
@@ -353,6 +354,7 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
       pos[dst * 3 + 2] = z;
       fwd[dst * 2] = ux;
       fwd[dst * 2 + 1] = uz;
+      if (!lampsLit) continue;
       const o = dst * 6;
       lp[o] = x + ux * 2.3;
       lp[o + 1] = y + 0.75;
@@ -366,8 +368,9 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
       ld[dst * 4 + 3] = uz;
     }
     geo.instanceCount=drawn;
-    lgeo.instanceCount=drawn*2;
-    for(const [attribute,instances] of [[iPos,drawn],[iDir,drawn],[iColor,drawn],[lpos,drawn*2],[ldir,drawn*2]] as const){
+    lgeo.instanceCount = lampsLit ? drawn * 2 : 0;
+    points.visible = lgeo.instanceCount > 0;
+    for(const [attribute,instances] of [[iPos,drawn],[iDir,drawn],[iColor,drawn],[lpos,lgeo.instanceCount],[ldir,lgeo.instanceCount]] as const){
       attribute.clearUpdateRanges();
       if(instances){
         attribute.addUpdateRange(0,instances*attribute.itemSize);

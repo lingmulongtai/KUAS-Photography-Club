@@ -59,7 +59,7 @@ const t = en
   <div class="reel-stage" data-reel-stage tabindex="0" role="group" aria-roledescription={en ? 'carousel' : 'カルーセル'} aria-label={t.ring}>
     <div class="reel-ring" data-reel-ring>
       {Array.from({ length: SLOTS }, (_, i) => (
-        <a class="reel-card" data-slot={i} tabindex="-1" draggable="false">
+        <a class="reel-card" data-slot={i} tabindex="-1" aria-hidden="true" draggable="false">
           <span class="face front">
             <img alt="" loading="lazy" decoding="async" draggable="false" />
             <span class="art" data-art hidden aria-hidden="true"><span class="art-name" data-art-name></span></span>
@@ -408,6 +408,11 @@ const t = en
     transition: opacity 0.8s 0.1s, transform 0.9s 0.1s cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 
+  .reel:not(.is-mounted) :is(.reel-stage, .loader, .skip, .controls) {
+    display: none;
+  }
+
+  .reel:not(.is-mounted) .copy,
   .is-open .copy {
     opacity: 1;
     transform: none;
@@ -431,6 +436,7 @@ const t = en
     justify-self: start;
   }
 
+  .reel:not(.is-mounted) .copy .more,
   .is-open .copy .more {
     pointer-events: auto;
   }
@@ -518,4 +524,15 @@ const t = en
     }
   }
 
+
+  @media (scripting: none) {
+    .reel, .reel.is-section { height: auto; }
+    .copy { position: relative; padding: clamp(64px, 8vw, 112px) 0; }
+    .copy .wrap { padding-right: 0; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .front img, .loader, .col::before, .skip, .copy, .controls { transition: none; }
+    .reel-card[href]:hover .front img, .reel-card:focus-visible .front img { transform: none; }
+  }
 </style>

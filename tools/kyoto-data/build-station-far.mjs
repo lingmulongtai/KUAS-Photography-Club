@@ -107,9 +107,11 @@ function unitNormals({accessor, data}) {
 const source = readGlb(SOURCE);
 const {json} = source;
 const node = json.nodes.find(n => n.mesh !== undefined);
+const outputExtensions = list => list.map(name =>
+  name === 'EXT_meshopt_compression' ? 'KHR_meshopt_compression' : name);
 const out = {
   asset: {...json.asset, extras: {source: 'kyoto-station-district.glb', error: ERROR, textureScale: TEXTURE_SCALE}},
-  extensionsUsed: json.extensionsUsed, extensionsRequired: json.extensionsRequired,
+  extensionsUsed: outputExtensions(json.extensionsUsed), extensionsRequired: outputExtensions(json.extensionsRequired),
   buffers: [{byteLength: 0}], bufferViews: [], accessors: [],
   samplers: json.samplers, images: [], textures: json.textures, materials: json.materials,
   meshes: [], nodes: json.nodes, scenes: json.scenes, scene: json.scene,
@@ -131,12 +133,12 @@ let fallback = 0;
 function pushStream(array, count, mode, target) {
   const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
   const stride = bytes.byteLength / count;
-  const encoded = MeshoptEncoder.encodeGltfBuffer(bytes, count, stride, mode);
+  const encoded = MeshoptEncoder.encodeGltfBuffer(bytes, count, stride, mode, 1);
   const index = pushBytes(encoded);
   const view = out.bufferViews[index];
   fallback = Math.max(fallback, bytes.byteLength);
   out.bufferViews[index] = {buffer: 1, byteOffset: 0, byteLength: bytes.byteLength, ...(mode !== 'TRIANGLES' && {byteStride: stride}), target,
-    extensions: {EXT_meshopt_compression: {buffer: 0, byteOffset: view.byteOffset, byteLength: view.byteLength, byteStride: stride, mode, count}}};
+    extensions: {KHR_meshopt_compression: {buffer: 0, byteOffset: view.byteOffset, byteLength: view.byteLength, byteStride: stride, mode, count}}};
   return index;
 }
 
@@ -199,7 +201,7 @@ for (const image of json.images) {
 }
 
 out.buffers[0].byteLength = offset;
-out.buffers.push({byteLength: fallback, extensions: {EXT_meshopt_compression: {fallback: true}}});
+out.buffers.push({byteLength: fallback, extensions: {KHR_meshopt_compression: {fallback: true}}});
 
 const text = Buffer.from(JSON.stringify(out));
 const jsonChunk = Buffer.concat([text, Buffer.alloc((4 - text.length % 4) % 4, 0x20)]);

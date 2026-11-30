@@ -26,7 +26,7 @@ def official(archives, code):
 
 
 def read(name):
-    with Image.open(ROOT/'borders'/f'{name}.png') as image:
+    with Image.open(ROOT/'borders'/f'{name}.webp') as image:
         return np.asarray(image.convert('RGB'))
 
 

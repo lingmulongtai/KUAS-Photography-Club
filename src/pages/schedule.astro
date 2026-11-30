@@ -26,21 +26,6 @@ const kinds = Object.keys(kindLabel) as EventKind[];
   </div>
 </Base>
 
-<script>
-  // mark today, dim what is past and jump to this month
-  const now = new Date(Date.now() + 9 * 3600000);
-  const today = now.toISOString().slice(0, 10);
-  const thisMonth = today.slice(0, 7);
-  document.querySelectorAll<HTMLElement>('[data-date]').forEach((el) => {
-    const d = el.dataset.date!;
-    if (d === today) el.classList.add('today');
-    else if (d < today) el.classList.add('past');
-  });
-  const current = document.querySelector<HTMLElement>(`[data-month="${thisMonth}"]`);
-  current?.classList.add('is-now');
-  if (current && !location.hash) current.scrollIntoView({ block: 'start' });
-</script>
-
 <style>
   .legend {
     list-style: none;

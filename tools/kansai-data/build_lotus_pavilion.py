@@ -3,7 +3,7 @@
 The atrium roof folds are interpreted from GSI seamless aerial photography.
 The park's floor guide identifies the two octagonal halls and interior exhibits.
 The height profile, glazing divisions and planted pools are reconstructions.
-Requires numpy, pyproj, shapely >= 2.1 and trimesh.
+Requires numpy, pyproj, shapely >= 2.1, trimesh and the repository's npm dependencies.
 """
 import json
 from collections import defaultdict
@@ -15,6 +15,8 @@ import trimesh
 from pyproj import Geod
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import split
+
+from landmark_glb import export_landmark
 
 OUT = Path(__file__).resolve().parents[2] / 'public/kansai/landmarks'
 origin = [135.9404719, 35.0736969]
@@ -211,5 +213,5 @@ for kind, meshes in pieces.items():
         alphaMode='BLEND' if kind=='Glazing' else 'OPAQUE', doubleSided=True)
     mesh.visual = trimesh.visual.TextureVisuals(material=material)
     scene.add_geometry(mesh, node_name=kind, geom_name=kind)
-scene.export(OUT/'lotus-pavilion.glb', include_normals=True)
+export_landmark(scene, OUT/'lotus-pavilion.glb', attributes=())
 print('Lotus Pavilion:',len(features),'footprints,',sum(len(m.faces) for m in scene.geometry.values()),'triangles')

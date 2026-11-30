@@ -138,6 +138,7 @@ const topics = learnTopics.filter((t) => t.slug !== exclude);
   .cards .demo i { animation-play-state: paused; animation-fill-mode: both; }
   .cards .card:is(:hover, :focus-visible, .is-playing) .demo i { animation-play-state: running; }
 
+  @media (hover: none) { .cards .demo i { animation-iteration-count: 1; } }
   @media (prefers-reduced-motion: reduce) { .demo i { animation: none !important; opacity: 0; } }
 
   /* the home page on a phone: one row to swipe through instead of four tall cards */

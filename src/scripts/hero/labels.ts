@@ -221,6 +221,7 @@ export function createLabels(
 ) {
   const layer = document.createElement('div');
   layer.className = 'hero-labels';
+  let openPopup: HTMLElement | null = null;
   el.appendChild(layer);
 
   let groundFn = (x: number, z: number) => hf.height(x, z);
@@ -262,6 +263,7 @@ export function createLabels(
       clearTimeout(leaveTimer);
       if (popup.hidden) return;
       popup.hidden = true;
+      if (openPopup === popup) openPopup = null;
       node.classList.remove('is-open');
     };
     const open = () => {
@@ -270,6 +272,7 @@ export function createLabels(
         if (other !== node) other.dispatchEvent(new Event('close-pin'));
       });
       popup.hidden = false;
+      openPopup = popup;
       node.classList.add('is-open');
     };
     trigger.addEventListener('click', () => { close(); onAction(d.destination); });
@@ -348,13 +351,17 @@ export function createLabels(
   let frame = 0;
   let forceAvoid = true;
   let forceMeasure = true;
+  const invalidateLayout = () => { forceAvoid = true; };
+  // The HUD moves with the page and viewport. Turning the 3D camera only moves the pins.
+  window.addEventListener('scroll', invalidateLayout, { passive: true });
+  window.addEventListener('resize', invalidateLayout);
   const v = new THREE.Vector3();
   const lastCam = new THREE.Vector3(Infinity, 0, 0);
   const occluded = new Map<string, boolean>();
 
-  if (typeof document !== 'undefined' && document.fonts?.ready) {
-    void document.fonts.ready.then(() => { forceMeasure = true; });
-  }
+  // Font loads, viewport changes and translated text can each resize the labels.
+  const labelSizes = new ResizeObserver(() => { forceMeasure = true; });
+  for (const item of items) labelSizes.observe(item.text, { box: 'border-box' });
 
   function applySlot(it: (typeof items)[number], slot: PinSlot) {
     if (it.slot === slot) return;
@@ -367,9 +374,11 @@ export function createLabels(
 
   return {
     layer,
+    get reading() { return openPopup !== null; },
     setLanguage(language: 'ja' | 'en') {
       items.forEach((item) => item.translate(language));
       forceMeasure = true;
+      invalidateLayout();
     },
     /** Upgrade ground elevations and occlusion sampling once the Kansai survey finishes loading. */
     setGround(nextGround: (x: number, z: number) => number, bounds: Box) {
@@ -385,9 +394,7 @@ export function createLabels(
       occluded.clear();
       lastCam.set(Infinity, 0, 0);
     },
-    invalidateLayout() {
-      forceAvoid = true;
-    },
+    invalidateLayout,
     /** Show only some pins (for the campus view). */
     filter(ids: string[] | null) {
       for (const it of items) it.node.classList.toggle('is-muted', !!ids && !ids.includes(it.def.id));
@@ -395,14 +402,17 @@ export function createLabels(
     },
     update(camera: THREE.PerspectiveCamera, width: number, height: number) {
       const moved = lastCam.distanceToSquared(camera.position) > 1;
-      if (moved) lastCam.copy(camera.position);
+      if (moved) {
+        lastCam.copy(camera.position);
+        occluded.clear();
+      }
       placed.length = 0;
       const periodic = frame++ % 20 === 0;
-      if (avoid && (forceAvoid || periodic || moved)) {
+      if (avoid && (forceAvoid || periodic)) {
         blocks = avoid();
         forceAvoid = false;
       }
-      if (forceMeasure || frame % 30 === 1) {
+      if (forceMeasure) {
         forceMeasure = false;
         for (const it of items) {
           it.labelWidth = it.text.offsetWidth;
@@ -438,7 +448,7 @@ export function createLabels(
           const onScreen = v.z > -1 && v.z < 1 && Math.abs(v.x) < 0.96 && v.y < 0.92 && v.y > -0.96;
           if (onScreen) {
             let blocked = occluded.get(it.def.id);
-            if (moved || blocked === undefined) {
+            if (blocked === undefined) {
               blocked = isSightlineBlocked(cam, it.ground, it.def.above, groundFn);
               occluded.set(it.def.id, blocked);
             }
@@ -477,10 +487,6 @@ export function createLabels(
           }
         }
 
-        if (!show && it.node.contains(document.activeElement)) {
-          el.querySelector<HTMLElement>('.spot-select, .views [aria-pressed="true"]')?.focus({ preventScroll: true });
-        }
-
         if (show) {
           const x = Math.round(px);
           const y = Math.round(py);
@@ -502,13 +508,20 @@ export function createLabels(
         }
 
         if (show !== it.shown) {
+          if (!show) {
+            if (it.node.contains(document.activeElement)) {
+              const control = el.querySelector<HTMLElement>('.views button[aria-pressed="true"]:enabled')
+                ?? el.closest('.hero')?.querySelector<HTMLElement>('.spot-select:enabled');
+              control?.focus({ preventScroll: true });
+            }
+            it.close();
+          }
           it.shown = show;
           it.node.classList.toggle('is-shown', show);
           it.node.inert = !show;
           it.trigger.tabIndex = show ? 0 : -1;
           it.node.setAttribute('aria-hidden', String(!show));
         }
-        if (!show) it.close();
       }
     },
   };

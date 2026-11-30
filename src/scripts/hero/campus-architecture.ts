@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CAMPUS_CENTER } from './geo.ts';
+import { finishSteps } from './task-yield.ts';
 
 /** Metres in the campus drawing frame: u east, v south, y above the common ground floor.
  * The PLATEAU roof edges give the 1.58 degree rotation; its basement-inclusive LOD1 heights
@@ -22,38 +23,49 @@ export class CampusBuilder {
   readonly ground:number;
   readonly center:{x:number;z:number};
   readonly yaw:number;
-  constructor(ground:number,center=CAMPUS_CENTER,yaw=CAMPUS_YAW) { this.ground=ground;this.center=center;this.yaw=yaw; }
+  private readonly cosYaw:number;
+  private readonly sinYaw:number;
+  private readonly edge=new THREE.Vector3();
+  private readonly crossEdge=new THREE.Vector3();
+  private readonly normal=new THREE.Vector3();
+  private readonly worldPoint:P=[0,0,0];
+  constructor(ground:number,center=CAMPUS_CENTER,yaw=CAMPUS_YAW) {
+    this.ground=ground;this.center=center;this.yaw=yaw;
+    this.cosYaw=Math.cos(yaw);this.sinYaw=Math.sin(yaw);
+  }
 
-  point([u,y,v]:P):P {
-    const c=Math.cos(this.yaw),s=Math.sin(this.yaw);
-    return [this.center.x+c*u-s*v,this.ground+y,this.center.z+s*u+c*v];
+  point([u,y,v]:P,out:P=[0,0,0]):P {
+    out[0]=this.center.x+this.cosYaw*u-this.sinYaw*v;
+    out[1]=this.ground+y;
+    out[2]=this.center.z+this.sinYaw*u+this.cosYaw*v;
+    return out;
   }
   part(name:string,build:()=>void) {
     const start=this.materials.length;build();
     this.parts.push({name,start,count:this.materials.length-start});
   }
   quad(a:P,b:P,c:P,d:P,m:Material) {
-    const edge=new THREE.Vector3(...b).sub(new THREE.Vector3(...a));
-    const n=edge.cross(new THREE.Vector3(...c).sub(new THREE.Vector3(...a))).normalize();
-    if(n.lengthSq()<.5)throw new Error('Degenerate campus surface');
-    const ca=Math.cos(this.yaw),sa=Math.sin(this.yaw);
-    const normal=[ca*n.x-sa*n.z,n.y,sa*n.x+ca*n.z];
-    // Physical face coordinates keep bricks and glazing stable on vertical and inclined faces.
-    const horizontal=Math.abs(n.y)>.8;
-    const along=new THREE.Vector3(...b).sub(new THREE.Vector3(...a)).normalize();
-    for(const p of [a,b,c,a,c,d]) {
-      this.positions.push(...this.point(p));this.normals.push(...normal);this.materials.push(m);
-      this.cells.push(horizontal?p[0]:p[0]*along.x+p[2]*along.z,horizontal?p[2]:p[1]);
-    }
+    this.face(a,b,c,d,m);
   }
   triangle(a:P,b:P,c:P,m:Material) {
-    const along=new THREE.Vector3(...b).sub(new THREE.Vector3(...a)).normalize();
-    const n=new THREE.Vector3(...b).sub(new THREE.Vector3(...a)).cross(new THREE.Vector3(...c).sub(new THREE.Vector3(...a))).normalize();
+    this.face(a,b,c,undefined,m);
+  }
+  private face(a:P,b:P,c:P,d:P|undefined,m:Material) {
+    const along=this.edge.set(b[0]-a[0],b[1]-a[1],b[2]-a[2]);
+    const across=this.crossEdge.set(c[0]-a[0],c[1]-a[1],c[2]-a[2]);
+    const n=this.normal.crossVectors(along,across).normalize();
     if(n.lengthSq()<.5)throw new Error('Degenerate campus surface');
-    const ca=Math.cos(this.yaw),sa=Math.sin(this.yaw);
-    for(const p of [a,b,c]){
-      this.positions.push(...this.point(p));this.normals.push(ca*n.x-sa*n.z,n.y,sa*n.x+ca*n.z);this.materials.push(m);
-      this.cells.push(Math.abs(n.y)>.8?p[0]:p[0]*along.x+p[2]*along.z,Math.abs(n.y)>.8?p[2]:p[1]);
+    along.normalize();
+    const nx=this.cosYaw*n.x-this.sinYaw*n.z,nz=this.sinYaw*n.x+this.cosYaw*n.z;
+    // Physical face coordinates keep bricks and glazing stable on vertical and inclined faces.
+    const horizontal=Math.abs(n.y)>.8;
+    const world=this.worldPoint;
+    for(const p of d?[a,b,c,a,c,d]:[a,b,c]) {
+      this.point(p,world);
+      this.positions.push(world[0],world[1],world[2]);
+      this.normals.push(nx,n.y,nz);
+      this.materials.push(m);
+      this.cells.push(horizontal?p[0]:p[0]*along.x+p[2]*along.z,horizontal?p[2]:p[1]);
     }
   }
   box(u0:number,u1:number,v0:number,v1:number,y0:number,y1:number,m:Material) {
@@ -492,6 +504,15 @@ export function addFutureCenter(b:CampusBuilder) {
   });
 }
 
+export function* campusArchitectureSteps(ground:number) {
+  const builder=new CampusBuilder(ground);
+  for(const add of [addNorthEast,addBridges,addWest,addSouth,addSouthStairs,addCourtyard,addFutureCenter]) {
+    add(builder);
+    yield;
+  }
+  return builder.geometry();
+}
+
 export function campusArchitecture(ground:number) {
-  const b=new CampusBuilder(ground);addNorthEast(b);addBridges(b);addWest(b);addSouth(b);addSouthStairs(b);addCourtyard(b);addFutureCenter(b);return b.geometry();
+  return finishSteps(campusArchitectureSteps(ground));
 }

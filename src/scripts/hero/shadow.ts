@@ -13,31 +13,36 @@ export const SHADOW_LAYER = 1;
  * texture with hardware comparison, which gives bilinear-filtered shadow edges.
  */
 export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scene, env: Env, size: number) {
-  const depth = new THREE.DepthTexture(size, size);
+  const depth = new THREE.DepthTexture(1, 1);
   depth.compareFunction = THREE.LessEqualCompare;
   depth.minFilter = THREE.LinearFilter;
   depth.magFilter = THREE.LinearFilter;
-  const target = new THREE.WebGLRenderTarget(size, size, { depthTexture: depth, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+  // Three requires a color attachment. Only the comparison depth texture is sampled.
+  const target = new THREE.WebGLRenderTarget(1, 1, { format: THREE.RedFormat, depthTexture: depth, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 4000);
   camera.layers.set(SHADOW_LAYER);
   const fallback = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
   env.uShadowMap.value = depth;
-  // allocate the depth texture now: until it exists, every shader that samples it would fail to draw
-  {
+  // Even an unlit frame needs a complete depth texture bound to the shadow sampler.
+  function clearShadow() {
     const prev = renderer.getRenderTarget();
     renderer.setRenderTarget(target);
     renderer.clear(false, true, false);
     renderer.setRenderTarget(prev);
   }
+  clearShadow();
   env.uShadowTexel.value.set(1 / size, 1 / size);
 
   const region = new THREE.Box3(new THREE.Vector3(-7500, 0, -6000), new THREE.Vector3(3200, 450, 6000));
   const center = new THREE.Vector3();
   const corner = new THREE.Vector3();
   const last = new THREE.Vector3(0, -1, 0);
-  const white = new THREE.Color(1, 1, 1);
-  const prevClear = new THREE.Color();
   let dirty = true;
+  renderer.domElement.addEventListener('webglcontextlost', () => target.dispose());
+  renderer.domElement.addEventListener('webglcontextrestored', () => {
+    clearShadow();
+    dirty = true;
+  });
   let lastRender = 0;
   const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
 
@@ -109,6 +114,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
       lastRender = now;
       dirty = false;
       last.copy(sunDir);
+      if (target.width !== size) target.setSize(size, size);
       fit(sunDir);
       scene.traverse((o) => {
         const m = o as THREE.Mesh;
@@ -117,19 +123,21 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
         m.material = (o.userData.depthMaterial as THREE.Material | undefined) ?? fallback;
       });
       const prevTarget = renderer.getRenderTarget();
-      const prevAlpha = renderer.getClearAlpha();
-      renderer.getClearColor(prevClear);
       const prevAutoClear = renderer.autoClear;
-      renderer.setRenderTarget(target);
-      renderer.setClearColor(white, 1);
-      renderer.autoClear = true;
-      renderer.clear();
-      renderer.render(scene, camera);
-      for (const [m, mat] of swapped) m.material = mat;
-      swapped.length = 0;
-      renderer.setRenderTarget(prevTarget);
-      renderer.setClearColor(prevClear, prevAlpha);
-      renderer.autoClear = prevAutoClear;
+      try {
+        renderer.setRenderTarget(target);
+        // The draw buffer selection belongs to this framebuffer. Casters still run their discard tests.
+        const gl = renderer.getContext() as WebGL2RenderingContext;
+        gl.drawBuffers([gl.NONE]);
+        renderer.autoClear = false;
+        renderer.clear(false, true, false);
+        renderer.render(scene, camera);
+      } finally {
+        for (const [mesh, material] of swapped) mesh.material = material;
+        swapped.length = 0;
+        renderer.setRenderTarget(prevTarget);
+        renderer.autoClear = prevAutoClear;
+      }
     },
   };
 }

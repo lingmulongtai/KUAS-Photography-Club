@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
+import {gunzipSync} from 'node:zlib';
 import {plazaSurface,replacesKyotoStation} from '../src/scripts/hero/kyoto-station.ts';
 import {loadBuildings} from '../src/scripts/hero/buildings-data.ts';
 
@@ -13,12 +14,13 @@ test('only the station main block is replaced; platform roofs are retained',asyn
   assert.ok(data.polys.some(p=>p.ring[0]>-250&&p.ring[0]<180&&p.ring[1]>2080&&p.ring[1]<2140&&!replacesKyotoStation(p.ring)));
 });
 
-async function verifyDistrictAsset(filename) {
+async function verifyDistrictAsset(filename, compression = 'EXT_meshopt_compression') {
   const file = await readFile(new URL('../public/kyoto/' + filename, import.meta.url));
   assert.equal(file.toString('ascii', 0, 4), 'glTF');
   assert.equal(file.readUInt32LE(8), file.length);
   const model = JSON.parse(file.toString('utf8', 20, 20 + file.readUInt32LE(12)));
-  assert.ok(model.extensionsRequired.includes('EXT_meshopt_compression'));
+  assert.ok(model.extensionsRequired.includes(compression));
+  assert.ok(model.bufferViews.some(view => view.extensions?.[compression]));
   assert.ok(model.images.every(image => image.mimeType === 'image/webp' && Number.isInteger(image.bufferView)));
   assert.equal(model.images.length, 10);
   let triangles = 0;
@@ -48,8 +50,8 @@ async function verifyDistrictAsset(filename) {
 
 test('every station profile retains the surveyed district, embedded photos and plaza', async () => {
   const full = await verifyDistrictAsset('kyoto-station-district.glb');
-  const compact = await verifyDistrictAsset('kyoto-station-district-compact.glb');
-  const far = await verifyDistrictAsset('kyoto-station-district-far.glb');
+  const compact = await verifyDistrictAsset('kyoto-station-district-compact.glb', 'KHR_meshopt_compression');
+  const far = await verifyDistrictAsset('kyoto-station-district-far.glb', 'KHR_meshopt_compression');
   assert.ok(compact.bytes < full.bytes * .85, 'the compact detail profile reduces the download');
   assert.ok(far.bytes < full.bytes * .3, 'the distant profile is a fraction of the detail download');
   assert.ok(far.triangles < full.triangles * .35, 'the distant profile is simplified from the detail model');
@@ -69,7 +71,7 @@ test('plaza layers take street surfaces instead of their survey display colours'
 test('the station replacement indices match the shipped city footprints', async () => {
   const matches = JSON.parse(await readFile(new URL('../src/data/kyoto-station-replacements.json', import.meta.url), 'utf8'));
   const file = await readFile(new URL('../public/kyoto/buildings.bin', import.meta.url));
-  assert.equal(createHash('sha256').update(file).digest('hex'), matches.buildingsSha256);
+  assert.equal(createHash('sha256').update(gunzipSync(file)).digest('hex'), matches.decodedBuildingsSha256);
   assert.equal(matches.boxes.length + matches.polys.length, 211);
   assert.ok(matches.boxes.some(([,survey]) => survey === 26));
   assert.ok(matches.polys.some(([,survey]) => survey === 95));

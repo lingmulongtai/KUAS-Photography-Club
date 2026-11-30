@@ -180,6 +180,10 @@ const embedUrl = new URL('embed/', `${club.instagram.url.replace(/\/$/, '')}/`);
     border: 0;
   }
 
+  @media (scripting: none) {
+    iframe[data-instagram-embed] { display: none; }
+  }
+
   @media (max-width: 860px) {
     .grid {
       grid-template-columns: 1fr;

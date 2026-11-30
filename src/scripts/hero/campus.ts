@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
 import type { Heightfield } from './heightfield';
+import { finishSteps } from './task-yield';
 import { CAMPUS_OUTLINE, inCampus } from './geo';
 import { CLASS } from './buildings-data';
-import { campusArchitecture, CampusBuilder, CAMPUS_TREES } from './campus-architecture';
+import { campusArchitectureSteps, CampusBuilder, CAMPUS_TREES } from './campus-architecture';
 
 /*
  * Source-backed architecture replaces the campus's coarse PLATEAU LOD1 blocks up close.
@@ -16,7 +17,7 @@ export function isDetailed(kind: number, h: number, x: number, z: number) {
   return inCampus(x,z) && (futureCenter || ((kind & 3)===CLASS.sturdy && h>=9 && x < -3680));
 }
 
-export function buildCampus(env: Env, hf: Heightfield) {
+export function* buildCampusSteps(env: Env, hf: Heightfield) {
   const pos: number[] = [];
   const nrm: number[] = [];
   const mat: number[] = [];
@@ -35,30 +36,41 @@ export function buildCampus(env: Env, hf: Heightfield) {
     }
   }
 
-  const architecture=campusArchitecture(hf.height(-3755,-700)+.25);
-  for(const [target,name] of [[pos,'position'],[nrm,'normal'],[mat,'aMat'],[cell,'aCell']] as const)
-    for(const value of architecture.getAttribute(name).array)target.push(value);
-  architecture.dispose();
+  const architecture=yield* campusArchitectureSteps(hf.height(-3755,-700)+.25);
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
-  geo.setAttribute('aMat', new THREE.Float32BufferAttribute(mat, 1));
-  geo.setAttribute('aCell', new THREE.Float32BufferAttribute(cell, 2));
+  // Prepend the small plaza directly to the completed building buffers.
+  for(const [prefix,name] of [[pos,'position'],[nrm,'normal'],[mat,'aMat'],[cell,'aCell']] as const) {
+    const attribute=architecture.getAttribute(name);
+    const values=new Float32Array(prefix.length+attribute.array.length);
+    values.set(prefix);
+    values.set(attribute.array,prefix.length);
+    geo.setAttribute(name,new THREE.BufferAttribute(values,attribute.itemSize));
+  }
+  architecture.dispose();
   const mesh=createCampusMesh(env,geo);
   mesh.visible=false;
   return {mesh,count:4};
+}
+
+export function buildCampus(env: Env, hf: Heightfield) {
+  return finishSteps(buildCampusSteps(env,hf));
 }
 
 /** The same architectural material and transparent guardrails serve both campuses. */
 export function createCampusMesh(env:Env,geo:THREE.BufferGeometry){
   // Sort the draw ranges once, so glass guardrails use depth-tested transparency without
   // putting the opaque building into the transparent render queue. Two static draw calls.
-  const opaque:number[]=[],glass:number[]=[];
   const mat=geo.getAttribute('aMat').array;
-  for(let i=0;i<mat.length;i++)(mat[i]===8?glass:opaque).push(i);
-  const indices=new Uint32Array(opaque.length+glass.length);indices.set(opaque);indices.set(glass,opaque.length);
+  let opaqueCount=0;
+  for(let i=0;i<mat.length;i++)if(mat[i]!==8)opaqueCount++;
+  const indices=mat.length<=65535?new Uint16Array(mat.length):new Uint32Array(mat.length);
+  let opaque=0,glass=opaqueCount;
+  for(let i=0;i<mat.length;i++) {
+    if(mat[i]===8)indices[glass++]=i;
+    else indices[opaque++]=i;
+  }
   geo.setIndex(new THREE.BufferAttribute(indices,1));
-  geo.addGroup(0,opaque.length,0);geo.addGroup(opaque.length,glass.length,1);
+  geo.addGroup(0,opaqueCount,0);geo.addGroup(opaqueCount,mat.length-opaqueCount,1);
   geo.computeBoundingSphere();
 
   const material = new THREE.ShaderMaterial({

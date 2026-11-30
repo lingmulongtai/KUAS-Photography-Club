@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'vite';
+import {packLandmark} from './landmark-glb.mjs';
 import {roofNormalUri,tileCoordinates} from './roof-tile-material.mjs';
 import {maritimeMuseum,museumParts} from './maritime-museum.mjs';
 import {cityMuseum,cityMuseumParts,cityMuseumRing} from './kobe-city-museum.mjs';
@@ -22,7 +23,7 @@ const manifest=[];
 const oldFetch=globalThis.fetch;
 globalThis.fetch=async url=>typeof url==='string'&&url.startsWith('/kyoto/')?
   new Response(await fs.readFile(new URL(url.slice(7),kyoto))):oldFetch(url);
-function glb(parts){
+function glb(parts, selectedAttributes){
   const p=[],normal=[],color=[],indices=[],min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity];
   const tiled=parts.some(part=>part.tiles),uv=[],roofIndices=[];
   for(const {geo,color:rgb,tiles} of parts){
@@ -37,28 +38,42 @@ function glb(parts){
     if(geo.index)for(const i of geo.index.array)faces.push(start+i);
     else for(let i=0;i<pos.count;i++)faces.push(start+i);
   }
-  const arrays=[new Float32Array(p),new Float32Array(normal),new Uint8Array(color),new Uint32Array(indices)];
-  if(tiled)arrays.push(new Float32Array(uv),new Uint32Array(roofIndices));
+  const views=[], accessors=[], chunks=[];
   let offset=0;
-  const views=arrays.map(a=>{const v={buffer:0,byteOffset:offset,byteLength:a.byteLength};offset+=a.byteLength;return v;});
-  const doc={asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{attributes:{POSITION:0,NORMAL:1,COLOR_0:2},indices:3,material:0}]}],
-    materials:[{doubleSided:true,pbrMetallicRoughness:{metallicFactor:0,roughnessFactor:.88}}],buffers:[{byteLength:offset}],bufferViews:views,
-    accessors:[{bufferView:0,componentType:5126,count:p.length/3,type:'VEC3',min,max},
-      {bufferView:1,componentType:5126,count:p.length/3,type:'VEC3'},{bufferView:2,componentType:5121,normalized:true,count:p.length/3,type:'VEC4'},
-      {bufferView:3,componentType:5125,count:indices.length,type:'SCALAR'}]};
+  function accessor(array, componentType, type, components, extra={}) {
+    const bufferView=views.length;
+    views.push({buffer:0,byteOffset:offset,byteLength:array.byteLength});
+    const padding=(4-array.byteLength%4)%4;
+    chunks.push(Buffer.from(array.buffer),Buffer.alloc(padding));
+    offset+=array.byteLength+padding;
+    return accessors.push({bufferView,componentType,count:array.length/components,type,...extra})-1;
+  }
+  const attributes={
+    POSITION:accessor(new Float32Array(p),5126,'VEC3',3,{min,max}),
+    NORMAL:accessor(new Float32Array(normal),5126,'VEC3',3),
+    COLOR_0:accessor(new Uint8Array(color),5121,'VEC4',4,{normalized:true}),
+  };
+  function primitive(attributes, faces, material) {
+    if(faces.length===p.length/3 && faces.every((index,i)=>index===i))return {attributes,material};
+    // glTF reserves the largest value of each index type for primitive restart.
+    const short=faces.every(index=>index<65535);
+    const indices=accessor(short?new Uint16Array(faces):new Uint32Array(faces),short?5123:5125,'SCALAR',1);
+    return {attributes,material,indices};
+  }
+  const primitives=[primitive(attributes,indices,0)];
+  const doc={asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives}],
+    materials:[{doubleSided:true,pbrMetallicRoughness:{metallicFactor:0,roughnessFactor:.88}}],
+    bufferViews:views,accessors};
   if(tiled){
-    doc.accessors.push({bufferView:4,componentType:5126,count:uv.length/2,type:'VEC2'},
-      {bufferView:5,componentType:5125,count:roofIndices.length,type:'SCALAR'});
+    const texcoord=accessor(new Float32Array(uv),5126,'VEC2',2);
+    primitives.push(primitive({...attributes,TEXCOORD_0:texcoord},roofIndices,1));
     doc.images=[{uri:roofNormalUri}];
     doc.samplers=[{magFilter:9729,minFilter:9987,wrapS:10497,wrapT:10497}];
     doc.textures=[{source:0,sampler:0}];
     doc.materials.push({...doc.materials[0],name:'Fired tile courses',normalTexture:{index:0}});
-    doc.meshes[0].primitives.push({attributes:{POSITION:0,NORMAL:1,COLOR_0:2,TEXCOORD_0:4},indices:5,material:1});
   }
-  const text=Buffer.from(JSON.stringify(doc)),n=(text.length+3)&~3,header=Buffer.alloc(20),chunk=Buffer.alloc(8);
-  header.write('glTF');header.writeUInt32LE(2,4);header.writeUInt32LE(28+n+offset,8);header.writeUInt32LE(n,12);header.write('JSON',16);
-  chunk.writeUInt32LE(offset);chunk.writeUInt32LE(0x004e4942,4);
-  return {data:Buffer.concat([header,text,Buffer.alloc(n-text.length,32),chunk,...arrays.map(a=>Buffer.from(a.buffer))]),min,max};
+  doc.buffers=[{byteLength:offset}];
+  return {data: packLandmark(doc, Buffer.concat(chunks), selectedAttributes), min, max};
 }
 try{
   const {LANDMARKS}=await load('landmarks'),{imperialPalace}=await load('imperial-palace'),{nijoCastle}=await load('nijo-castle');
@@ -70,8 +85,8 @@ try{
   const meta=JSON.parse(await fs.readFile(new URL('terrain.json',kyoto)));
   const hf=await loadHeightfield(meta),ground=(x,z)=>hf.height(x,z);
   await fs.mkdir(output,{recursive:true});
-  async function save(id,parts,lon,lat,masks,pref='26',approaches){
-    const {data,min,max}=glb(parts),dx=M_PER_DEG_LON,dy=M_PER_DEG_LAT;
+  async function save(id,parts,lon,lat,masks,pref='26',{approaches,selectedAttributes}={}){
+    const {data,min,max}=glb(parts,selectedAttributes),dx=M_PER_DEG_LON,dy=M_PER_DEG_LAT;
     await fs.writeFile(new URL(id+'.glb',output),data);
     const rings=masks??[rect(lon+min[0]/dx,lat-max[2]/dy,lon+max[0]/dx,lat-min[2]/dy)];
     manifest.push({id,pref,lon,lat,file:'/kansai/landmarks/'+id+'.glb',rings,approaches});
@@ -103,8 +118,9 @@ try{
     const a=b.angle*Math.PI/180;return geo(b.x+x*Math.cos(a)-z*Math.sin(a),b.z+x*Math.sin(a)+z*Math.cos(a));
   }));
   await save('inari',inari,...geo(anchor.x,anchor.z),inariMasks);
+  const indicesOnly = new Set();
   for(const station of mayaStations()){
-    await save(station.id,station.parts,station.lon,station.lat,[station.ring],'28',station.approaches);
+    await save(station.id,station.parts,station.lon,station.lat,[station.ring],'28',{approaches:station.approaches,selectedAttributes:indicesOnly});
   }
   await save('kobe-port-tower',portTower(),135.1867241,34.6826279,undefined,'28');
   const hotel=JSON.parse(await fs.readFile(new URL('harbor-hotel.json',import.meta.url)));
@@ -114,18 +130,20 @@ try{
   const museumRing=maritimeMuseum.outline.map(([x,z])=>[maritimeMuseum.lon+x/91644,maritimeMuseum.lat-z/110940]);
   await save('kobe-maritime-museum',museumParts(),maritimeMuseum.lon,maritimeMuseum.lat,[museumRing],'28');
   const {block}=await load('compound-models'),{roof}=await load('temple-models');
+  // The gates retain smaller Brotli transfers when their positions and normals stay uncompressed.
+  const districtAttributes = new Set(['COLOR_0']);
   for(const site of JSON.parse(await fs.readFile(new URL('nankinmachi.json',output)))){
     const {id,parts}=districtModel(site,block);
-    await save(id,parts,...site.center,[site.ring],'28');
+    await save(id,parts,...site.center,[site.ring],'28',{selectedAttributes:districtAttributes});
   }
   await save('todaiji',greatBuddhaHall(block,roof),135.83987322,34.68899310,undefined,'29');
   const gateOutline=[[135.84009871,34.68590614],[135.84010139,34.68569441],[135.83965212,34.68569110],[135.83964944,34.68590173]];
   await save('todaiji-nandaimon',nandaimon(block,roof),135.83987561,34.68579835,[gateOutline],'29');
   const kasuga=JSON.parse(await fs.readFile(new URL('kasuga-footprints.geojson',output)));
   for(const {id,parts,lon,lat,ring} of kasugaBuildings(kasuga.features,block)){
-    await save(id,parts,lon,lat,[ring],'29');
+    await save(id,parts,lon,lat,[ring],'29',{selectedAttributes:indicesOnly});
   }
-  await save('hikone-keep',hikoneKeep(block,roof),136.25184170,35.27645385,undefined,'25');
+  await save('hikone-keep',hikoneKeep(block,roof),136.25184170,35.27645385,undefined,'25',{selectedAttributes:indicesOnly});
   // build_osaka_keep.py retains the source ellipsoid height of the surveyed keep.
   manifest.push({id:'osaka-keep',pref:'27',lon:135.525856,lat:34.687373,ellipsoidHeight:68.477,
     file:'/kansai/landmarks/osaka-keep.glb',rings:[rect(135.525608,34.687154,135.526093,34.687592)]});

@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {gunzipSync} from 'node:zlib';
+import { MeshBasicMaterial } from 'three';
+import {finishSteps} from '../src/scripts/hero/task-yield.ts';
 import {tileXY} from '../src/scripts/kansai/coordinates.ts';
-import {SACRED,buildSacredGeometry} from '../src/scripts/kansai/sacred-models.ts';
+import {SACRED,buildSacredBlockSteps,buildSacredGeometry,sacredMaterial} from '../src/scripts/kansai/sacred-models.ts';
 import {decodeSacredTile,insideSacredFootprint,sacredMatcher} from '../src/scripts/kansai/sacred-sites.ts';
 
 const sacredRoot = new URL('../public/kansai/sacred/', import.meta.url);
@@ -26,12 +28,11 @@ test('procedural sacred models build valid geometry with slope skirts for all se
     assert.ok(geo, `expected geometry for ${name}`);
     const pos = geo.getAttribute('position');
     const nrm = geo.getAttribute('normal');
-    const col = geo.getAttribute('aColor');
-    const glow = geo.getAttribute('aGlow');
+    const surfaces = geo.getAttribute('aSurfaceIndex');
     assert.ok(pos.count >= 36, `${name} should have enough triangles`);
     assert.equal(nrm.count, pos.count);
-    assert.equal(col.count, pos.count);
-    assert.equal(glow.count, pos.count);
+    assert.equal(surfaces.count, pos.count);
+    assert.ok(surfaces.array instanceof Uint8Array);
     let minY = Infinity, maxY = -Infinity;
     for (let i = 0; i < pos.count; i++) {
       const y = pos.getY(i);
@@ -43,8 +44,66 @@ test('procedural sacred models build valid geometry with slope skirts for all se
     }
     assert.ok(minY < 41, `${name} should carry a below-ground slope skirt (minY=${minY})`);
     assert.ok(maxY > 42 + h * 0.85, `${name} should reach target height (maxY=${maxY})`);
+    const sphere = geo.boundingSphere.clone();
+    geo.computeBoundingSphere();
+    assert.deepEqual(sphere, geo.boundingSphere);
     geo.dispose();
   }
+});
+
+test('streamed torii keep their original timber, stone and floodlight values in shared materials', () => {
+  const first = sacredMaterial({});
+  const table = first.uniforms.uSacredSurfaces.value;
+  const build = kind => buildSacredGeometry([{ x: 0, z: 0, w: 8, d: 2, h: 7, angle: 0, kind }], () => 0);
+  const colorAt = (geometry, vertex) => {
+    const offset = geometry.getAttribute('aSurfaceIndex').getX(vertex) * 4;
+    return table.slice(offset, offset + 4);
+  };
+  const stone = build(SACRED.toriiStone);
+  const timber = build(SACRED.torii);
+  const second = sacredMaterial({});
+  assert.equal(second.uniforms.uSacredSurfaces.value, table);
+  assert.deepEqual(colorAt(stone, 0), new Float32Array([0.36, 0.35, 0.32, 0.18]));
+  assert.deepEqual(colorAt(timber, 0), new Float32Array([0.56, 0.072, 0.026, 0.45]));
+  stone.dispose(); timber.dispose(); first.dispose(); second.dispose();
+});
+
+test('city block culling preserves whole buildings at negative coordinates and across cell edges', () => {
+  const ground = (x, z) => 20 + x / 400 + z / 100;
+  const site = { w: 18, d: 14, h: 11, angle: 0.35, kind: SACRED.shrine };
+  const sites = [-1, 1, 999, 1001].map(x => ({ ...site, x, z: -2 }));
+  const material = new MeshBasicMaterial();
+  const group = finishSteps(buildSacredBlockSteps(sites, ground, material));
+  assert.equal(group.children.length, 3);
+  for (const [i, block] of [[sites[0]], sites.slice(1, 3), [sites[3]]].entries()) {
+    const expected = buildSacredGeometry(block, ground);
+    const mesh = group.children[i];
+    assert.equal(mesh.material, material);
+    for (const key of Object.keys(expected.attributes)) {
+      const array = mesh.geometry.getAttribute(key).array;
+      assert.equal(array.buffer.byteLength, array.byteLength);
+      assert.deepEqual(array, expected.getAttribute(key).array);
+    }
+    assert.deepEqual(mesh.geometry.boundingSphere, expected.boundingSphere);
+    expected.dispose();
+    mesh.geometry.dispose();
+  }
+  material.dispose();
+});
+
+test('dense temple blocks can release the main thread before the whole block is built', () => {
+  const site = { x: 8, z: 2, w: 14, d: 14, h: 10, angle: 0, kind: SACRED.temple };
+  const records = Array.from({ length: 48 }, (_, i) => ({ ...site, x: site.x + i }));
+  const material = new MeshBasicMaterial();
+  let sampled = 0;
+  const steps = buildSacredBlockSteps(records, () => { sampled++; return 0; }, material);
+  assert.equal(steps.next().done, false);
+  assert.ok(sampled > 0 && sampled < records.length);
+  const group = finishSteps(steps);
+  assert.equal(group.children.length, 1);
+  assert.equal(sampled, records.length);
+  group.children[0].geometry.dispose();
+  material.dispose();
 });
 
 test('sacred footprint matcher replaces hall footprints and leaves buildings under torii intact', () => {

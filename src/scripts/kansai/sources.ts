@@ -1,3 +1,4 @@
+import {openTilePack} from './tile-pack.ts';
 import {rasterPixels} from './raster.ts';
 import {VectorTile,type VectorTileFeature} from '@mapbox/vector-tile';
 import Pbf from 'pbf';
@@ -44,26 +45,27 @@ async function packedTiles(folder:string){
     if(!owners.has(key))owners.set(key,[]);
     owners.get(key)!.push(pref);
   }
-  const pack=cache(12,async key=>new Uint8Array(await (await response(folder+'/'+key+'.bin')).arrayBuffer()));
+  const pack=cache(12,key=>openTilePack(root+folder+'/'+key+'.bin',span));
   const read=cache(90,async name=>{
     const [x,y]=name.split('/').map(Number);
     const key=Math.floor(x/span)+'/'+Math.floor(y/span),slot=(y%span)*span+x%span;
     for(const code of owners.get(key)??[]){
-      const bytes=await pack(code+'/'+key.replace('/','-'));
-      const table=new DataView(bytes.buffer,bytes.byteOffset,(span*span+1)*4);
-      const start=table.getUint32(4*slot,true),end=table.getUint32(4*slot+4,true);
-      if(end>start)return new VectorTile(new Pbf(new Uint8Array(await inflate(bytes.subarray(start,end)))));
+      const readSlot=await pack(code+'/'+key.replace('/','-'));
+      const bytes=await readSlot(slot);
+      if(bytes.length)return new VectorTile(new Pbf(new Uint8Array(await inflate(bytes))));
     }
   });
   return (x:number,y:number)=>read(x+'/'+y);
 }
 export async function modelSources(){
-  const [network,surfaces,edges,cover,fields,attributes]=await Promise.all([
-    packedTiles('network'),packedTiles('surfaces'),packedTiles('surfaces/edges'),json<GridIndex>('landcover/index.json'),
-    json<GridIndex>('fields/index.json'),json<{tiles:string[]}>('building-attributes/index.json'),
+  const [network,surfaces,edges,attributes]=await Promise.all([
+    packedTiles('network'),packedTiles('surfaces'),packedTiles('surfaces/edges'),
+    json<{tiles:string[]}>('building-attributes/index.json'),
   ]);
-  const treeTiles=new Set(cover.tiles.map(([x,y])=>x+'-'+y));
-  const fieldTiles=new Set(fields.tiles.map(([x,y])=>x+'/'+y));
+  const gridTiles=cache(2,async folder=>{
+    const index=await json<GridIndex>(folder+'/index.json');
+    return new Set(index.tiles.map(([x,y])=>x+'/'+y));
+  });
   const tagTiles=new Set(attributes.tiles);
   const field=cache(8,async key=>{
     const bytes=await inflate(new Uint8Array(await (await response('fields/'+key+'.pbf.gz')).arrayBuffer()));
@@ -92,19 +94,20 @@ export async function modelSources(){
     return bins;
   });
   const raster=cache(8,async key=>{
-    const bitmap=await createImageBitmap(await (await response('landcover/'+key+'.png')).blob());
+    const bitmap=await createImageBitmap(await (await response('landcover/'+key.replace('/','-')+'.png')).blob());
     return rasterPixels(bitmap);
   });
   return {
     network,surfaces,edges,
-    fields:async(key:string,slot:number)=>fieldTiles.has(key)?(await field(key)).get(slot)??[]:[],
+    fields:async(key:string,slot:number)=>(await gridTiles('fields')).has(key)?(await field(key)).get(slot)??[]:[],
     tags:async(key:string,slot:number)=>tagTiles.has(key)?(await tags(key)).get(slot)??[]:[],
     async canopy(bounds:Point[]){
+      const treeTiles=await gridTiles('landcover');
       const cells=new Map<string,ImageData>();
-      const keys=new Set(bounds.map(([x,y])=>Math.floor(x*8)+'-'+Math.floor((90-y)*8)));
+      const keys=new Set(bounds.map(([x,y])=>Math.floor(x*8)+'/'+Math.floor((90-y)*8)));
       await Promise.all([...keys].filter(k=>treeTiles.has(k)).map(async k=>cells.set(k,await raster(k))));
       return ([lon,lat]:Point)=>{
-        const x=lon*8,y=(90-lat)*8,data=cells.get(Math.floor(x)+'-'+Math.floor(y));
+        const x=lon*8,y=(90-lat)*8,data=cells.get(Math.floor(x)+'/'+Math.floor(y));
         if(!data)return 0;
         return data.data[4*(Math.floor((y%1)*data.height)*data.width+Math.floor((x%1)*data.width))]/255;
       };

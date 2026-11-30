@@ -256,64 +256,144 @@
   ],
   "bufferViews": [
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 147060,
-      "byteOffset": 0
+      "byteOffset": 0,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 0,
+          "byteLength": 109596,
+          "byteStride": 12,
+          "count": 12255,
+          "mode": "ATTRIBUTES"
+        }
+      }
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 147060,
-      "byteOffset": 147060
+      "byteOffset": 147060,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 109596,
+          "byteLength": 128397,
+          "byteStride": 12,
+          "count": 12255,
+          "mode": "ATTRIBUTES"
+        }
+      }
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 98040,
-      "byteOffset": 294120
+      "byteOffset": 294120,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 237996,
+          "byteLength": 75014,
+          "byteStride": 8,
+          "count": 12255,
+          "mode": "ATTRIBUTES"
+        }
+      }
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 131448,
-      "byteOffset": 392160
+      "byteOffset": 392160,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 313012,
+          "byteLength": 122063,
+          "byteStride": 2,
+          "count": 65724,
+          "mode": "INDICES"
+        }
+      }
     },
     {
       "buffer": 0,
       "byteLength": 147060,
-      "byteOffset": 523608
+      "byteOffset": 435076
     },
     {
       "buffer": 0,
       "byteLength": 147060,
-      "byteOffset": 670668
+      "byteOffset": 582136
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 4044,
-      "byteOffset": 817728
+      "byteOffset": 523608,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 729196,
+          "byteLength": 2323,
+          "byteStride": 12,
+          "count": 337,
+          "mode": "ATTRIBUTES"
+        }
+      }
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 4044,
-      "byteOffset": 821772
+      "byteOffset": 527652,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 731520,
+          "byteLength": 2964,
+          "byteStride": 12,
+          "count": 337,
+          "mode": "ATTRIBUTES"
+        }
+      }
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 2696,
-      "byteOffset": 825816
+      "byteOffset": 531696,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 734484,
+          "byteLength": 2158,
+          "byteStride": 8,
+          "count": 337,
+          "mode": "ATTRIBUTES"
+        }
+      }
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 2880,
-      "byteOffset": 828512
+      "byteOffset": 534392,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 736644,
+          "byteLength": 1517,
+          "byteStride": 2,
+          "count": 1440,
+          "mode": "INDICES"
+        }
+      }
     },
     {
       "buffer": 0,
       "byteLength": 4044,
-      "byteOffset": 831392
+      "byteOffset": 738164
     },
     {
       "buffer": 0,
       "byteLength": 4044,
-      "byteOffset": 835436
+      "byteOffset": 742208
     }
   ],
   "samplers": [
@@ -324,8 +404,22 @@
   ],
   "buffers": [
     {
-      "byteLength": 839480,
+      "byteLength": 746252,
       "uri": "horse_statue_01.bin"
+    },
+    {
+      "byteLength": 537272,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "fallback": true
+        }
+      }
     }
+  ],
+  "extensionsUsed": [
+    "EXT_meshopt_compression"
+  ],
+  "extensionsRequired": [
+    "EXT_meshopt_compression"
   ]
 }

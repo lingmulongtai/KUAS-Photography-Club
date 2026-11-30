@@ -5,7 +5,9 @@ import { BACKDROPS, canvasTexture, loadHdr, loadPanorama, type Backdrop, type Ba
 import { buildSubject, type Subject, type SubjectId } from './subjects';
 import { isLowPower, type Exposable } from './pipeline';
 import { FlowerField } from './flowers';
+import { setShadowActive } from './shadows';
 import { StarSky } from './stars';
+import { SceneAsset } from './scene-asset';
 
 export interface WorldOptions {
   backdrop: BackdropId;
@@ -22,7 +24,26 @@ export interface WorldOptions {
 
 type PrepareHook = (camera: THREE.PerspectiveCamera, open: number, close: number, pxAngle: number) => void;
 
-const envCache = new WeakMap<THREE.WebGLRenderer, Map<string, THREE.Texture>>();
+const lightPeaks = new WeakMap<THREE.DataTexture, ReturnType<typeof brightest>>();
+
+/** The World owns these wrappers; downloaded source pixels stay available to every studio. */
+function backdropTexture(source: THREE.Texture | null, cache: Map<THREE.Texture, THREE.Texture> | null) {
+  if (!cache) return source;
+  if (!source) {
+    for (const texture of cache.values()) texture.dispose();
+    cache.clear();
+    return null;
+  }
+  const texture = cache.get(source) ?? source.clone();
+  cache.delete(source);
+  cache.set(source, texture);
+  if (cache.size > 2) {
+    const oldest = cache.keys().next().value!;
+    cache.get(oldest)!.dispose();
+    cache.delete(oldest);
+  }
+  return texture;
+}
 
 /** The photo set: a real panorama projected onto the ground, a subject on a plinth, and props. */
 export class World implements Exposable {
@@ -31,11 +52,14 @@ export class World implements Exposable {
   gain = 1;
   backdrop: Backdrop;
   subject: Subject | null = null;
-  ready: Promise<void>;
+  private subjectAsset: SceneAsset<SubjectId>;
+  private backdropAsset: SceneAsset<BackdropId>;
   /** Called after the backdrop or the subject changes. */
   onChange: (() => void) | null = null;
-  private renderer: THREE.WebGLRenderer;
   private sky: GroundedSkybox | null = null;
+  // Keep the current and previous photograph on the GPU in small-device sessions.
+  private recentPanoramas = isLowPower() ? new Map<THREE.Texture, THREE.Texture>() : null;
+  private recentEnvironments = this.recentPanoramas ? new Map<THREE.Texture, THREE.Texture>() : null;
   /** The sun (or a street lamp) itself: the panorama's JPEG clips it, so it is drawn again at full strength. */
   private sunDisc: THREE.Mesh | null = null;
   private skyUniforms = { skyGain: { value: 1 }, lift: { value: 1 } };
@@ -44,6 +68,7 @@ export class World implements Exposable {
   private leaves: THREE.InstancedMesh | null = null;
   private leafSeeds: Float32Array | null = null;
   private dummy = new THREE.Object3D();
+  private subjects = new Map<SubjectId, Promise<Subject>>();
   private subjectToken = 0;
   private backdropToken = 0;
   private sweep: THREE.Group | null = null;
@@ -60,7 +85,6 @@ export class World implements Exposable {
   private plUniforms = { plDir: { value: new THREE.Vector3(0, 1, 0) }, plAmt: { value: 0 } };
 
   constructor(renderer: THREE.WebGLRenderer, private opts: WorldOptions) {
-    this.renderer = renderer;
     this.backdrop = BACKDROPS[opts.backdrop];
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -71,12 +95,15 @@ export class World implements Exposable {
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.bias = -0.0003;
     sun.shadow.normalBias = 0.01;
+    renderer.domElement.addEventListener('webglcontextrestored', () => { sun.shadow.needsUpdate = true; });
     const sc = sun.shadow.camera;
     sc.left = sc.bottom = -2.2;
     sc.right = sc.top = 2.2;
     sc.near = 0.5;
     sc.far = 14;
-    this.scene.add(sun, sun.target);
+    // Move the shadow camera with the subject while preserving the panorama's light direction.
+    sun.target.add(sun);
+    this.scene.add(sun.target);
 
     const catcher = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), new THREE.ShadowMaterial({ opacity: 0.42 }));
     catcher.rotation.x = -Math.PI / 2;
@@ -94,7 +121,13 @@ export class World implements Exposable {
       this.scene.add(this.pinwheel);
     }
     if (opts.leaves) this.makeLeaves();
-    this.ready = Promise.all([this.setBackdrop(opts.backdrop), this.setSubject(opts.subject)]).then(() => undefined);
+    this.backdropAsset = new SceneAsset(id => this.loadBackdrop(id), opts.backdrop);
+    this.subjectAsset = new SceneAsset(id => this.loadSubject(id), opts.subject);
+  }
+
+  /** Resolves once both parts of the currently selected scene have been applied. */
+  get ready() {
+    return Promise.all([this.backdropAsset.ready, this.subjectAsset.ready]).then(() => undefined);
   }
 
   /** Show or hide the panorama (top views draw a plain floor instead). */
@@ -124,17 +157,64 @@ export class World implements Exposable {
 
   prepare(camera: THREE.PerspectiveCamera, open: number, close: number, pxAngle: number) {
     for (const h of this.prepareHooks) h(camera, open, close, pxAngle);
+    const shadow = this.sun.shadow;
+    if (shadow.intensity > 0) {
+      // A new backdrop or a previously moving caster needs one last pass before the shadow can rest.
+      shadow.needsUpdate ||= shadow.autoUpdate || !shadow.map;
+      shadow.autoUpdate = this.moving;
+    }
   }
 
   subframe(i: number, n: number) {
     for (const h of this.subframeHooks) h(i, n);
   }
 
-  async setBackdrop(id: BackdropId) {
+  private addPanorama(map: THREE.Texture, b: Backdrop, yaw: number) {
+    const sky = new GroundedSkybox(map, b.height, 60, 96);
+    const mat = sky.material as THREE.MeshBasicMaterial;
+    mat.depthWrite = true;
+    this.skyUniforms.skyGain.value = b.sky;
+    this.skyUniforms.lift.value = b.highlights;
+    mat.onBeforeCompile = (shader) => {
+      Object.assign(shader.uniforms, this.skyUniforms, this.plUniforms);
+      shader.vertexShader = shader.vertexShader
+        .replace('void main() {', 'varying vec3 vSkyDir;\nvoid main() {')
+        .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvSkyDir = (modelMatrix * vec4(position, 1.)).xyz - cameraPosition;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('void main() {', 'uniform float skyGain; uniform float lift; uniform vec3 plDir; uniform float plAmt; varying vec3 vSkyDir;\nvoid main() {')
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+          float hl = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
+          diffuseColor.rgb *= skyGain * (1. + lift * pow(smoothstep(.5, 1., hl), 3.));
+          if (plAmt > 0.) {
+            // a polariser darkens blue sky most at 90 degrees from the sun
+            vec3 sd = normalize(vSkyDir);
+            float c = dot(sd, plDir);
+            float blue = smoothstep(.0, .25, diffuseColor.b - diffuseColor.r) * smoothstep(-.05, .15, sd.y);
+            diffuseColor.rgb *= 1. - plAmt * .7 * (1. - c * c) * blue;
+          }`,
+        );
+    };
+    sky.position.y = b.height;
+    sky.rotation.y = yaw;
+    sky.userData.isSky = true;
+    this.sky = sky;
+    this.scene.add(sky);
+  }
+
+  setBackdrop(id: BackdropId) {
+    return this.backdropAsset.select(id);
+  }
+
+  private async loadBackdrop(id: BackdropId) {
     const token = ++this.backdropToken;
     const b = BACKDROPS[id];
     const kind = b.kind ?? 'pano';
-    const loaded = kind === 'stars' ? null : await Promise.all([loadPanorama(id), loadHdr(id)]);
+    const [pano, hdr] = await Promise.all([
+      kind === 'pano' && !this.opts.cyclorama ? loadPanorama(id) : null,
+      kind === 'stars' ? null : loadHdr(id),
+    ]);
     if (token !== this.backdropToken) return;
     this.backdrop = b;
     this.ev = b.ev;
@@ -142,57 +222,23 @@ export class World implements Exposable {
     if (this.sky) {
       this.scene.remove(this.sky);
       this.sky.geometry.dispose();
+      this.sky.material.dispose();
       this.sky = null;
     }
     this.flareSource = null;
     if (this.sunDisc) this.sunDisc.visible = this.sunDisc.userData.on = false;
-    if (loaded) {
-      const [pano, hdr] = loaded;
-      let byRenderer = envCache.get(this.renderer);
-      if (!byRenderer) envCache.set(this.renderer, (byRenderer = new Map()));
-      let env = byRenderer.get(b.file);
-      if (!env) {
-        const pmrem = new THREE.PMREMGenerator(this.renderer);
-        env = pmrem.fromEquirectangular(hdr).texture;
-        pmrem.dispose();
-        byRenderer.set(b.file, env);
-      }
-      this.scene.environment = env;
+    const photograph = backdropTexture(pano, this.recentPanoramas);
+    if (photograph) this.addPanorama(photograph, b, yaw);
+    // Disposing a local HDR wrapper also releases its renderer-generated reflection map.
+    this.scene.environment = backdropTexture(hdr, this.recentEnvironments);
+    if (hdr) {
       this.scene.environmentIntensity = b.env;
       this.scene.environmentRotation.set(0, yaw + Math.PI / 2, 0);
-      const sky = new GroundedSkybox(pano, b.height, 60, 96);
-      const mat = sky.material as THREE.MeshBasicMaterial;
-      mat.depthWrite = true;
-      this.skyUniforms.skyGain.value = b.sky;
-      this.skyUniforms.lift.value = b.highlights;
-      mat.onBeforeCompile = (shader) => {
-        Object.assign(shader.uniforms, this.skyUniforms, this.plUniforms);
-        shader.vertexShader = shader.vertexShader
-          .replace('void main() {', 'varying vec3 vSkyDir;\nvoid main() {')
-          .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvSkyDir = (modelMatrix * vec4(position, 1.)).xyz - cameraPosition;');
-        shader.fragmentShader = shader.fragmentShader
-          .replace('void main() {', 'uniform float skyGain; uniform float lift; uniform vec3 plDir; uniform float plAmt; varying vec3 vSkyDir;\nvoid main() {')
-          .replace(
-            '#include <map_fragment>',
-            `#include <map_fragment>
-            float hl = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
-            diffuseColor.rgb *= skyGain * (1. + lift * pow(smoothstep(.5, 1., hl), 3.));
-            if (plAmt > 0.) {
-              // a polariser darkens blue sky most at 90 degrees from the sun
-              vec3 sd = normalize(vSkyDir);
-              float c = dot(sd, plDir);
-              float blue = smoothstep(.0, .25, diffuseColor.b - diffuseColor.r) * smoothstep(-.05, .15, sd.y);
-              diffuseColor.rgb *= 1. - plAmt * .7 * (1. - c * c) * blue;
-            }`,
-          );
-      };
-      sky.position.y = b.height;
-      sky.rotation.y = yaw;
-      sky.userData.isSky = true;
-      this.sky = sky;
-      sky.visible = !this.opts.cyclorama && kind === 'pano';
-      this.scene.add(sky);
-      const peak = brightest(hdr);
+      let peak = lightPeaks.get(hdr);
+      if (peak === undefined) {
+        peak = brightest(hdr);
+        lightPeaks.set(hdr, peak);
+      }
       if (peak) {
         // the sky sphere maps u to a direction as SphereGeometry does (mirrored in z by
         // GroundedSkybox), then turns by `yaw`
@@ -201,7 +247,7 @@ export class World implements Exposable {
         if (peak.lat > -0.05) this.flareSource = { dir, power: peak.power };
         this.plUniforms.plDir.value.copy(dir);
         // a real sun or lamp is a small point far brighter than the sky around it
-        if (peak.lat > -0.05 && peak.power > 2000 && sky.visible) {
+        if (peak.lat > -0.05 && peak.power > 2000 && pano) {
           const disc = this.sunDisc ?? (this.sunDisc = new THREE.Mesh(new THREE.CircleGeometry(0.3, 24), new THREE.MeshBasicMaterial({ depthWrite: false })));
           const centre = new THREE.Vector3(0, b.height, 0);
           disc.position.copy(centre).addScaledVector(dir, 55);
@@ -211,8 +257,6 @@ export class World implements Exposable {
           if (!disc.parent) this.scene.add(disc);
         }
       }
-    } else {
-      this.scene.environment = null;
     }
     this.scene.background = new THREE.Color(kind === 'room' ? '#0b0c0e' : '#20242a');
     // the paper sweep of the dark studio
@@ -236,10 +280,10 @@ export class World implements Exposable {
     if (this.snow) this.snow.visible = !!b.snow;
     this.sun.color.set(b.sun.color);
     this.sun.intensity = b.sun.intensity;
+    setShadowActive(this.sun, b.sun.intensity > 0, 2048);
     const sunDir = b.sun.auto && this.flareSource ? this.flareSource.dir.clone().setY(Math.max(0.12, this.flareSource.dir.y)).normalize() : new THREE.Vector3(...b.sun.dir).normalize();
     this.sun.position.copy(sunDir).multiplyScalar(7);
     this.sun.position.y += 0.6;
-    this.sun.position.add(this.sun.target.position);
     if (this.leaves) {
       this.leaves.visible = !!b.leaves;
       if (b.leaves) (this.leaves.material as THREE.MeshStandardMaterial).color.set(b.leaves);
@@ -247,14 +291,25 @@ export class World implements Exposable {
     this.onChange?.();
   }
 
-  async setSubject(id: SubjectId) {
+  setSubject(id: SubjectId) {
+    return this.subjectAsset.select(id);
+  }
+
+  private async loadSubject(id: SubjectId) {
     const token = ++this.subjectToken;
-    const s = await buildSubject(id);
+    let pending = this.subjects.get(id);
+    if (!pending) {
+      pending = buildSubject(id);
+      this.subjects.set(id, pending);
+      pending.catch(() => this.subjects.delete(id));
+    }
+    const s = await pending;
     if (token !== this.subjectToken) return;
     if (this.subject) this.scene.remove(this.subject.group);
     this.subject = s;
     this.scene.add(s.group);
     this.sun.target.position.copy(s.focus).setY(s.focus.y * 0.6);
+    if (this.sun.shadow.intensity > 0) this.sun.shadow.needsUpdate = true;
     if (this.pinwheel) {
       this.pinwheel.position.copy(s.focus).add(new THREE.Vector3(0.3, -0.22, -0.16));
       if (id === 'camera') this.pinwheel.position.copy(s.focus).add(new THREE.Vector3(0.16, 0.02, -0.05));

@@ -15,6 +15,8 @@ export interface ViewDef {
   bearing: number;
   /** Centre a close landmark more tightly as the horizontal field narrows. */
   focusBearing?: number;
+  /** Left and right scenic bearings, in degrees relative to the opening composition. */
+  sweep?: readonly [number, number];
   /** Object-centred camera instead of turning at a fixed observation point. */
   orbit?: OrbitSite;
   pitch: number;
@@ -93,17 +95,18 @@ const regionalViews=Object.fromEntries(REGIONAL_PLACES.map(p=>{
 export const VIEWS = {
   ...regionalViews,
   /** From just in front of the Shogunzuka stage, so the temple grounds stay out of frame. */
-  shogunzuka: { ja: '将軍塚', en: 'Shogunzuka', eye: ahead(PLACES.shogunzuka, 265, 120), ref: PLACES.shogunzuka, above: 44, bearing: 265, pitch: -5 },
-  inariRidge: { ja:'稲荷山・京都一望', en:'Mt. Inari / Kyoto panorama', eye:INARI_EAST, ref:INARI_EAST, above:612, bearing:314.7, pitch:-9.3 },
+  shogunzuka: { ja: '将軍塚', en: 'Shogunzuka', eye: ahead(PLACES.shogunzuka, 265, 120), ref: PLACES.shogunzuka, above: 44, bearing: 265, sweep: [-18, 18], pitch: -5 },
+  inariRidge: { ja:'稲荷山・京都一望', en:'Mt. Inari / Kyoto panorama', eye:INARI_EAST, ref:INARI_EAST, above:612, bearing:314.7, sweep: [-15, 17], pitch:-9.3 },
   /** The stage of Kiyomizu-dera, over the Otowa valley toward Kyoto Tower. */
   kiyomizu: { ja: '清水の舞台', en: 'Kiyomizu Stage', eye: ahead(KIYOMIZU, 130, 110), ref: KIYOMIZU, above: 48, bearing: 303, orbit: {center:KIYOMIZU,targetHeight:16}, pitch: -13 },
   /** Across the firebed towards the western skyline, with Kiyomizu on the left. */
-  daimonji: { ja: '大文字山', en: 'Mt. Daimonji', eye: ahead(DAIMONJI, 80, 1704), ref: DAIMONJI, above: 834, bearing: 250.74, pitch: -8.55 },
+  daimonji: { ja: '大文字山', en: 'Mt. Daimonji', eye: ahead(DAIMONJI, 80, 1704), ref: DAIMONJI, above: 834, bearing: 250.74, sweep: [-17, 12], pitch: -8.55 },
   daimonjiFirebed: spotOrbit('daimonji',430,150,270,0),
   /** An exterior composition: the whole tower against the northern city and mountains. */
   tower: { ja: '京都タワー', en: 'Kyoto Tower', eye: ahead(TOWER, 180, 260), ref: TOWER, above: 112, bearing: 350, orbit: {center:TOWER,targetHeight:70}, pitch: -9 },
-  arashiyama: { ja: '嵐山・大悲閣', en: 'Arashiyama', eye: ahead(SENKOJI, 82, 20), ref: SENKOJI, above: 105, bearing: 100, pitch: -7 },
-  atago: { ja: '愛宕山', en: 'Mt. Atago', eye: ATAGO_RIDGE, ref: ATAGO_RIDGE, above: 542, bearing: 127.05, pitch: -5.36 },
+  arashiyama: { ja: '嵐山・大悲閣', en: 'Arashiyama', eye: ahead(SENKOJI, 82, 20), ref: SENKOJI, above: 105, bearing: 100, sweep: [-8, 12], pitch: -7 },
+  atago: { ja: '愛宕山', en: 'Mt. Atago', eye: ATAGO_RIDGE, ref: ATAGO_RIDGE, above: 542, bearing: 127.05, sweep: [-19, 19], pitch: -5.36 },
+  atagoSummit: spotOrbit('atago',850,430,135,12),
   kinkaku: { ja: '金閣寺', en: 'Golden Pavilion', eye: ahead(KINKAKU, 220, 105), ref: KINKAKU, above: 27, bearing: 40, orbit: {center:KINKAKU,targetHeight:6}, pitch: -10 },
   station: spotOrbit('station',520,280,0,25),
   toji: spotOrbit('toji',300,180,180,22),
@@ -120,8 +123,8 @@ export const VIEWS = {
   ryoanji: spotOrbit('ryoanji',110,65,180,7),
   togetsukyo: spotOrbit('arashiyama',330,160,180,8),
   kameoka:spotOrbit('kameoka',820,540,240,15),
-  kameokaTerrace:{ja:'かめおか霧のテラス',en:'Kameoka Kiri Terrace',eye:KAMEOKA_RIDGE,ref:KAMEOKA_RIDGE,above:152,bearing:346.79,pitch:-7.42},
-  tennozan:{ja:'天王山',en:'Mt. Tennozan',eye:CONFLUENCE,ref:CONFLUENCE,above:894,bearing:22.14,pitch:-8.34},
+  kameokaTerrace:{ja:'かめおか霧のテラス',en:'Kameoka Kiri Terrace',eye:KAMEOKA_RIDGE,ref:KAMEOKA_RIDGE,above:152,bearing:346.79, sweep: [-10, 12],pitch:-7.42},
+  tennozan:{ja:'天王山',en:'Mt. Tennozan',eye:CONFLUENCE,ref:CONFLUENCE,above:894,bearing:22.14, sweep: [-16, 17],pitch:-8.34},
   sonobe:spotOrbit('sonobe',1100,650,180,8),
   yamashina:spotOrbit('yamashina',1000,650,180,8),
   fushimi:spotOrbit('fushimi',1100,650,180,8),
@@ -192,6 +195,7 @@ export function flightLift(from:number,to:number,distance:number,cloudBase:numbe
 export function spotDestination(id: SpotId): HeroDestination {
   if (id==='kuas') return 'campus';
   if (id==='arashiyama') return 'togetsukyo';
+  if (id==='atago') return 'atagoSummit';
   if (id==='daimonji') return 'daimonjiFirebed';
   return id;
 }

@@ -357,13 +357,17 @@ table.data th.num {
 }
 
 .stage.no-gl::after {
-  content: "このブラウザでは 3D 表示ができないため、静止画で表示しています";
+  content: "このブラウザーでは3D表示を開始できませんでした。";
   position: absolute;
   left: 14px;
   right: 14px;
   bottom: 14px;
   font: 500 12px/1.5 var(--mono);
   color: var(--hud);
+}
+
+.stage.no-gl:lang(en)::after {
+  content: "The 3D view could not start in this browser.";
 }
 
 .hud {
@@ -481,7 +485,7 @@ table.data th.num {
   *::before,
   *::after {
     scroll-behavior: auto !important;
-    transition-duration: 0.01ms !important;
+    transition: none !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
   }

@@ -795,8 +795,8 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
   if (replaceable) group.add(fallback);
   const detailMat = detailMaterial(env, VOXEL);
   // beyond these the parts are thinner than a pixel
-  const detailMid = quality > 0.75 ? 950 : 650;
-  const detailNear = quality > 0.75 ? 450 : 300;
+  const detailMidSq = (quality > 0.75 ? 950 : 650) ** 2;
+  const detailNearSq = (quality > 0.75 ? 450 : 300) ** 2;
   const instMat = new THREE.ShaderMaterial({ uniforms: env, vertexShader: INSTANCE_VS, fragmentShader: BUILDING_FS });
   const polyMat = new THREE.ShaderMaterial({ uniforms: env, vertexShader: POLY_VS, fragmentShader: BUILDING_FS });
   const instDepth = new THREE.ShaderMaterial({ uniforms:env, vertexShader: INSTANCE_VS, fragmentShader: DEPTH_FS });
@@ -967,6 +967,8 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
     const beacons = aviationBeaconPoints(new Float32Array(beaconPos), new Float32Array(beaconMeta), beaconMat);
     if (beacons) group.add(beacons);
   }
+  let lastPanoramaScale = 0;
+  let lastRoofX = NaN, lastRoofZ = NaN;
   complete=true;
   return {
     group, overview, fallback,
@@ -985,41 +987,51 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
     updateLod(eye: { x: number; y: number; z: number }, panoramaFocalPixels = 0,
       scheduleDetail?:(distance:number,build:()=>void)=>void) {
       let changed = false;
-      for (const block of blocks) {
-        // Keep full geometry where a 1.5 m detail still spans a screen pixel.
-        const use = panoramaFocalPixels > 0 && block.distance > 1.5 * panoramaFocalPixels;
-        if (use === block.proxy.visible) continue;
-        block.proxy.visible = use;
-        // Layer 1 still draws the measured buildings into the sun shadow map.
-        for (const mesh of block.originals) if (use) mesh.layers.disable(0); else mesh.layers.enable(0);
+      if (panoramaFocalPixels !== lastPanoramaScale) {
+        lastPanoramaScale = panoramaFocalPixels;
+        for (const block of blocks) {
+          // Keep full geometry where a 1.5 m detail still spans a screen pixel.
+          const use = panoramaFocalPixels > 0 && block.distance > 1.5 * panoramaFocalPixels;
+          if (use === block.proxy.visible) continue;
+          block.proxy.visible = use;
+          // Layer 1 still draws the measured buildings into the sun shadow map.
+          for (const mesh of block.originals) if (use) mesh.layers.disable(0); else mesh.layers.enable(0);
+        }
       }
-      for (const l of roofLods) {
-        const near = Math.hypot(l.x - eye.x, l.z - eye.z) < STEPPED_NEAR;
-        if (l.near.visible === near) continue;
-        l.near.visible = near;
-        l.far.visible = !near;
-        changed = true;
+      // A stationary panorama can turn or zoom without changing its distance to the roofs.
+      if (eye.x !== lastRoofX || eye.z !== lastRoofZ) {
+        lastRoofX = eye.x;
+        lastRoofZ = eye.z;
+        for (const l of roofLods) {
+          const dx = l.x - eye.x, dz = l.z - eye.z;
+          const near = dx * dx + dz * dz < STEPPED_NEAR * STEPPED_NEAR;
+          if (l.near.visible === near) continue;
+          l.near.visible = near;
+          l.far.visible = !near;
+          changed = true;
+        }
       }
       // one tile's details are modelled per frame, the nearest first, so flying into a new area never stalls
-      let next: Tile | null = null, nextD = detailMid;
+      let next: Tile | null = null, nextDistanceSq = detailMidSq;
       for (const t of tiles.values()) {
         if (!t.parent.visible) continue;
-        const d = Math.hypot(t.x - eye.x, t.y - eye.y, t.z - eye.z);
-        if (!t.done && d < nextD) {
+        const dx = t.x - eye.x, dy = t.y - eye.y, dz = t.z - eye.z;
+        const distanceSq = dx * dx + dy * dy + dz * dz;
+        if (!t.done && distanceSq < nextDistanceSq) {
           next = t;
-          nextD = d;
+          nextDistanceSq = distanceSq;
         }
-        if (t.mid) t.mid.visible = d < detailMid;
-        if (t.near) t.near.visible = d < detailNear;
+        if (t.mid) t.mid.visible = distanceSq < detailMidSq;
+        if (t.near) t.near.visible = distanceSq < detailNearSq;
       }
       if (next) {
         const tile=next;
         const build=()=>{
           modelDetails(tile);
           if (tile.mid) tile.mid.visible = true;
-          if (tile.near) tile.near.visible = nextD < detailNear;
+          if (tile.near) tile.near.visible = nextDistanceSq < detailNearSq;
         };
-        if(scheduleDetail)scheduleDetail(nextD,build);else build();
+        if(scheduleDetail)scheduleDetail(Math.sqrt(nextDistanceSq),build);else build();
       }
       return changed;
     },

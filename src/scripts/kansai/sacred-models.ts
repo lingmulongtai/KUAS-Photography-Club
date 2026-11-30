@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {finishSteps} from '../hero/task-yield.ts';
 import {ENV_GLSL,SHADOW_GLSL,type Env} from '../hero/env.ts';
 import {HOME_BOUNDARY,type boundaryUniforms} from '../hero/regional-boundary.ts';
 
@@ -30,21 +31,41 @@ export interface SacredBuilding {
   seed?: number;
 }
 
-type Color = readonly [number, number, number];
-const WOOD_DARK: Color = [0.11, 0.06, 0.028];
-const WOOD_HINOKI: Color = [0.23, 0.145, 0.075];
-const PLASTER: Color = [0.56, 0.53, 0.45];
-const PLASTER_WARM: Color = [0.47, 0.43, 0.35];
-const STONE: Color = [0.24, 0.23, 0.2];
-const STONE_PALE: Color = [0.36, 0.35, 0.32];
-const SHUTTER: Color = [0.032, 0.026, 0.02];
-const VERMILION: Color = [0.56, 0.072, 0.026];
-const KAWARA_DARK: Color = [0.048, 0.052, 0.056];
-const KAWARA_SLATE: Color = [0.065, 0.068, 0.072];
-const BARK_ROOF: Color = [0.088, 0.065, 0.046];
-const COPPER_GREEN: Color = [0.065, 0.145, 0.105];
-const BRONZE: Color = [0.075, 0.068, 0.045];
-const GOLD: Color = [0.58, 0.4, 0.09];
+// Each architectural surface combines an authored linear RGB colour with a floodlight intensity.
+const palette: { rgb: readonly number[]; surfaces: Map<number, number> }[] = [];
+function swatch(r: number, g: number, b: number) {
+  return palette.push({ rgb: [r, g, b], surfaces: new Map() }) - 1;
+}
+const WOOD_DARK = swatch(0.11, 0.06, 0.028);
+const WOOD_HINOKI = swatch(0.23, 0.145, 0.075);
+const PLASTER = swatch(0.56, 0.53, 0.45);
+const PLASTER_WARM = swatch(0.47, 0.43, 0.35);
+const STONE = swatch(0.24, 0.23, 0.2);
+const STONE_PALE = swatch(0.36, 0.35, 0.32);
+const SHUTTER = swatch(0.032, 0.026, 0.02);
+const VERMILION = swatch(0.56, 0.072, 0.026);
+const KAWARA_DARK = swatch(0.048, 0.052, 0.056);
+const KAWARA_SLATE = swatch(0.065, 0.068, 0.072);
+const BARK_ROOF = swatch(0.088, 0.065, 0.046);
+const COPPER_GREEN = swatch(0.065, 0.145, 0.105);
+const BRONZE = swatch(0.075, 0.068, 0.045);
+const GOLD = swatch(0.58, 0.4, 0.09);
+// Stable indices let newly streamed buildings share the same table as the Kyoto centre.
+const surfaceCapacity = 128;
+const surfaceUniform = { value: new Float32Array(surfaceCapacity * 4) };
+let surfaceCount = 0;
+function surfaceIndex(color: number, glow: number) {
+  const { rgb, surfaces } = palette[color];
+  const intensity = Math.fround(glow);
+  const existing = surfaces.get(intensity);
+  if (existing !== undefined) return existing;
+  if (surfaceCount === surfaceCapacity) throw new Error('Sacred surface palette is full');
+  const index = surfaceCount++;
+  surfaceUniform.value.set(rgb, index * 4);
+  surfaceUniform.value[index * 4 + 3] = intensity;
+  surfaces.set(intensity, index);
+  return index;
+}
 
 /** Skirt depth below the centre ground sample so hillside shrines and temples never float. */
 const SKIRT = 3.2;
@@ -54,8 +75,7 @@ class SacredBuilder {
   private count = 0;
   private pos = new Float32Array(this.cap * 3);
   private nrm = new Float32Array(this.cap * 3);
-  private col = new Float32Array(this.cap * 3);
-  private glw = new Float32Array(this.cap);
+  private surfaces = new Uint8Array(this.cap);
 
   private ox = 0;
   private oy = 0;
@@ -69,11 +89,11 @@ class SacredBuilder {
     let next = this.cap;
     while (next < need) next <<= 1;
     const grow3 = (src: Float32Array) => { const dst = new Float32Array(next * 3); dst.set(src.subarray(0, this.count * 3)); return dst; };
-    const grow1 = (src: Float32Array) => { const dst = new Float32Array(next); dst.set(src.subarray(0, this.count)); return dst; };
     this.pos = grow3(this.pos);
     this.nrm = grow3(this.nrm);
-    this.col = grow3(this.col);
-    this.glw = grow1(this.glw);
+    const surfaces = new Uint8Array(next);
+    surfaces.set(this.surfaces.subarray(0, this.count));
+    this.surfaces = surfaces;
     this.cap = next;
   }
 
@@ -85,7 +105,7 @@ class SacredBuilder {
     this.sin = Math.sin(angle);
   }
 
-  tri(ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number, color: Color, glow = 0.16) {
+  tri(ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number, color: number, glow = 0.16) {
     const ox = this.ox, oy = this.oy, oz = this.oz, cs = this.cos, sn = this.sin;
     const wax = ox + cs * ax - sn * az, way = oy + ay, waz = oz + sn * ax + cs * az;
     const wbx = ox + cs * bx - sn * bz, wby = oy + by, wbz = oz + sn * bx + cs * bz;
@@ -97,20 +117,16 @@ class SacredBuilder {
     if (len < 1e-6) return;
     const inv = 1 / len;
     const enx = nx * inv, eny = ny * inv, enz = nz * inv;
-    const r = color[0], g = color[1], b = color[2];
     this.ensure(3);
     const o3 = this.count * 3, o1 = this.count;
-    const pos = this.pos, nrm = this.nrm, col = this.col, glw = this.glw;
+    const pos = this.pos, nrm = this.nrm;
     pos[o3] = wax; pos[o3 + 1] = way; pos[o3 + 2] = waz;
     pos[o3 + 3] = wbx; pos[o3 + 4] = wby; pos[o3 + 5] = wbz;
     pos[o3 + 6] = wcx; pos[o3 + 7] = wcy; pos[o3 + 8] = wcz;
     nrm[o3] = enx; nrm[o3 + 1] = eny; nrm[o3 + 2] = enz;
     nrm[o3 + 3] = enx; nrm[o3 + 4] = eny; nrm[o3 + 5] = enz;
     nrm[o3 + 6] = enx; nrm[o3 + 7] = eny; nrm[o3 + 8] = enz;
-    col[o3] = r; col[o3 + 1] = g; col[o3 + 2] = b;
-    col[o3 + 3] = r; col[o3 + 4] = g; col[o3 + 5] = b;
-    col[o3 + 6] = r; col[o3 + 7] = g; col[o3 + 8] = b;
-    glw[o1] = glow; glw[o1 + 1] = glow; glw[o1 + 2] = glow;
+    this.surfaces[o1] = this.surfaces[o1 + 1] = this.surfaces[o1 + 2] = surfaceIndex(color, glow);
     this.count += 3;
   }
 
@@ -119,13 +135,13 @@ class SacredBuilder {
     bx: number, by: number, bz: number,
     cx: number, cy: number, cz: number,
     dx: number, dy: number, dz: number,
-    color: Color, glow = 0.16,
+    color: number, glow = 0.16,
   ) {
     this.tri(ax, ay, az, bx, by, bz, cx, cy, cz, color, glow);
     this.tri(ax, ay, az, cx, cy, cz, dx, dy, dz, color, glow);
   }
 
-  box(w: number, h: number, d: number, cx: number, cy: number, cz: number, color: Color, glow = 0.16) {
+  box(w: number, h: number, d: number, cx: number, cy: number, cz: number, color: number, glow = 0.16) {
     if (w < 1e-5 || h < 1e-5 || d < 1e-5) return;
     const x0 = cx - w * 0.5, x1 = cx + w * 0.5;
     const y0 = this.oy + cy - h * 0.5, y1 = this.oy + cy + h * 0.5;
@@ -137,9 +153,9 @@ class SacredBuilder {
     const x11 = ox + cs * x1 - sn * z1, z11 = oz + sn * x1 + cs * z1;
     const x01 = ox + cs * x0 - sn * z1, z01 = oz + sn * x0 + cs * z1;
     this.ensure(36);
-    const pos = this.pos, nrm = this.nrm, col = this.col, glw = this.glw;
-    const r = color[0], g = color[1], b = color[2];
-    let o3 = this.count * 3, o1 = this.count;
+    const pos = this.pos, nrm = this.nrm;
+    let o3 = this.count * 3;
+    this.surfaces.fill(surfaceIndex(color, glow), this.count, this.count + 36);
     const face = (
       ax: number, ay: number, az: number,
       bx: number, by: number, bz: number,
@@ -155,11 +171,8 @@ class SacredBuilder {
       pos[o3 + 15] = dx; pos[o3 + 16] = dy; pos[o3 + 17] = dz;
       for (let k = 0; k < 18; k += 3) {
         nrm[o3 + k] = nx; nrm[o3 + k + 1] = ny; nrm[o3 + k + 2] = nz;
-        col[o3 + k] = r; col[o3 + k + 1] = g; col[o3 + k + 2] = b;
       }
-      glw[o1] = glow; glw[o1 + 1] = glow; glw[o1 + 2] = glow;
-      glw[o1 + 3] = glow; glw[o1 + 4] = glow; glw[o1 + 5] = glow;
-      o3 += 18; o1 += 6;
+      o3 += 18;
     };
     // +Z front, -Z back, +X right, -X left, +Y top, -Y bottom
     face(x01, y0, z01, x11, y0, z11, x11, y1, z11, x01, y1, z01, -sn, 0, cs);
@@ -172,7 +185,7 @@ class SacredBuilder {
   }
 
   /** Curved Japanese sweeping roof (irimoya/yosemune/pyramidal) with upturned eaves and ridge beam. */
-  curvedRoof(w: number, d: number, h: number, y: number, color: Color, pyramidal = false, glow = 0.18) {
+  curvedRoof(w: number, d: number, h: number, y: number, color: number, pyramidal = false, glow = 0.18) {
     const outline: [number, number][] = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]];
     const profile: [number, number][] = [[1, 0], [0.92, 0.045], [0.78, 0.19], [0.58, 0.46], [0.36, 0.78], [0.22, 1]];
     const rings = new Float64Array(profile.length * 8 * 3);
@@ -220,7 +233,7 @@ class SacredBuilder {
   }
 
   /** Curved gabled shrine roof (nagare-zukuri / shinmei-zukuri) with chigi finials and katsuogi billets. */
-  shrineRoof(w: number, d: number, h: number, y: number, roofColor: Color, trimColor: Color, glow = 0.2) {
+  shrineRoof(w: number, d: number, h: number, y: number, roofColor: number, trimColor: number, glow = 0.2) {
     const profile: [number, number][] = [[1.0, 0], [0.85, 0.1], [0.62, 0.34], [0.34, 0.68], [0, 1.0]];
     const halfW = w * 0.52;
     const halfD = d * 0.54;
@@ -468,7 +481,9 @@ class SacredBuilder {
     this.box(Math.max(0.28, w * 0.11), Math.max(0.45, h * 0.16), r * 1.1, 0, h * 0.79, 0, stone ? STONE : SHUTTER, 0.28);
   }
 
-  build(records: readonly SacredBuilding[], ground: (x: number, z: number) => number): THREE.BufferGeometry | null {
+  *buildSteps(records: readonly SacredBuilding[], ground: (x: number, z: number) => number, ownBuffers = false): Generator<void, THREE.BufferGeometry | null> {
+    this.count = 0;
+    let completed = 0;
     for (const b of records) {
       const y = ground(b.x, b.z);
       this.setFrame(b.x, y, b.z, b.angle);
@@ -481,21 +496,53 @@ class SacredBuilder {
         case SACRED.torii: this.torii(b, false); break;
         case SACRED.toriiStone: this.torii(b, true); break;
       }
+      if (++completed % 8 === 0) yield;
     }
     if (!this.count) return null;
+    // City blocks keep only their used vertices while the next block reuses the scratch arrays.
+    const range = ownBuffers ? 'slice' : 'subarray';
     const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(this.pos.subarray(0, this.count * 3), 3));
-    geometry.setAttribute('normal', new THREE.BufferAttribute(this.nrm.subarray(0, this.count * 3), 3));
-    geometry.setAttribute('aColor', new THREE.BufferAttribute(this.col.subarray(0, this.count * 3), 3));
-    geometry.setAttribute('aGlow', new THREE.BufferAttribute(this.glw.subarray(0, this.count), 1));
+    geometry.setAttribute('position', new THREE.BufferAttribute(this.pos[range](0, this.count * 3), 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(this.nrm[range](0, this.count * 3), 3));
+    geometry.setAttribute('aSurfaceIndex', new THREE.BufferAttribute(this.surfaces[range](0, this.count), 1));
     geometry.computeBoundingBox();
-    geometry.computeBoundingSphere();
+    // Three also measures the box for its sphere. Reuse the centre already computed above.
+    const sphere = new THREE.Sphere();
+    geometry.boundingBox!.getCenter(sphere.center);
+    const { x, y, z } = sphere.center;
+    let radiusSq = 0;
+    const positions = this.pos;
+    for (let i = 0; i < this.count * 3; i += 3) {
+      const dx = x - positions[i], dy = y - positions[i + 1], dz = z - positions[i + 2];
+      radiusSq = Math.max(radiusSq, dx * dx + dy * dy + dz * dz);
+    }
+    sphere.radius = Math.sqrt(radiusSq);
+    geometry.boundingSphere = sphere;
     return geometry;
   }
 }
 
 export function buildSacredGeometry(records: readonly SacredBuilding[], ground: (x: number, z: number) => number) {
-  return new SacredBuilder().build(records, ground);
+  return finishSteps(new SacredBuilder().buildSteps(records, ground));
+}
+
+/** Keep whole buildings together so a view or a shadow pass can cull distant city blocks. */
+export function* buildSacredBlockSteps(records: readonly SacredBuilding[], ground: (x: number, z: number) => number, material: THREE.Material) {
+  const blocks = new Map<string, SacredBuilding[]>();
+  for (const building of records) {
+    const key = `${Math.floor(building.x / 1000)},${Math.floor(building.z / 1000)}`;
+    const block = blocks.get(key);
+    if (block) block.push(building);
+    else blocks.set(key, [building]);
+  }
+  const group = new THREE.Group();
+  const builder = new SacredBuilder();
+  for (const block of blocks.values()) {
+    const geometry = yield* builder.buildSteps(block, ground, true);
+    if (geometry) group.add(new THREE.Mesh(geometry, material));
+    yield;
+  }
+  return group;
 }
 
 type Boundary = Awaited<ReturnType<typeof boundaryUniforms>>;
@@ -503,10 +550,10 @@ type Boundary = Awaited<ReturnType<typeof boundaryUniforms>>;
 /** Shared lighting & shadow material for procedural shrine and temple architecture. */
 export function sacredMaterial(env: Env, boundary?: Boundary) {
   return new THREE.ShaderMaterial({
-    uniforms: boundary ? { ...env, ...boundary } : env,
+    uniforms: { ...env, ...boundary, uSacredSurfaces: surfaceUniform },
     vertexShader: /* glsl */ `
-      attribute vec3 aColor;
-      attribute float aGlow;
+      attribute float aSurfaceIndex;
+      uniform vec4 uSacredSurfaces[${surfaceCapacity}];
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vColor;
@@ -515,8 +562,9 @@ export function sacredMaterial(env: Env, boundary?: Boundary) {
         vec4 wp = modelMatrix * vec4(position, 1.);
         vWorld = wp.xyz;
         vNormal = normalize(mat3(modelMatrix) * normal);
-        vColor = aColor;
-        vGlow = aGlow;
+        vec4 surface = uSacredSurfaces[int(aSurfaceIndex)];
+        vColor = surface.rgb;
+        vGlow = surface.a;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,

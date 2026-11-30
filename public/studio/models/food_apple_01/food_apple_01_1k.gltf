@@ -121,24 +121,64 @@
   ],
   "bufferViews": [
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 48228,
-      "byteOffset": 0
+      "byteOffset": 0,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 0,
+          "byteLength": 39298,
+          "byteStride": 12,
+          "count": 4019,
+          "mode": "ATTRIBUTES"
+        }
+      }
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 48228,
-      "byteOffset": 48228
+      "byteOffset": 48228,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 39300,
+          "byteLength": 41657,
+          "byteStride": 12,
+          "count": 4019,
+          "mode": "ATTRIBUTES"
+        }
+      }
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 32152,
-      "byteOffset": 96456
+      "byteOffset": 96456,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 80960,
+          "byteLength": 25908,
+          "byteStride": 8,
+          "count": 4019,
+          "mode": "ATTRIBUTES"
+        }
+      }
     },
     {
-      "buffer": 0,
+      "buffer": 1,
       "byteLength": 42072,
-      "byteOffset": 128608
+      "byteOffset": 128608,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "buffer": 0,
+          "byteOffset": 106868,
+          "byteLength": 26833,
+          "byteStride": 2,
+          "count": 21036,
+          "mode": "INDICES"
+        }
+      }
     }
   ],
   "samplers": [
@@ -149,8 +189,22 @@
   ],
   "buffers": [
     {
-      "byteLength": 170680,
+      "byteLength": 133704,
       "uri": "food_apple_01.bin"
+    },
+    {
+      "byteLength": 170680,
+      "extensions": {
+        "EXT_meshopt_compression": {
+          "fallback": true
+        }
+      }
     }
+  ],
+  "extensionsUsed": [
+    "EXT_meshopt_compression"
+  ],
+  "extensionsRequired": [
+    "EXT_meshopt_compression"
   ]
 }
