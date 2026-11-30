@@ -118,8 +118,9 @@ try{
     const a=b.angle*Math.PI/180;return geo(b.x+x*Math.cos(a)-z*Math.sin(a),b.z+x*Math.sin(a)+z*Math.cos(a));
   }));
   await save('inari',inari,...geo(anchor.x,anchor.z),inariMasks);
+  const indicesOnly = new Set();
   for(const station of mayaStations()){
-    await save(station.id,station.parts,station.lon,station.lat,[station.ring],'28',{approaches:station.approaches});
+    await save(station.id,station.parts,station.lon,station.lat,[station.ring],'28',{approaches:station.approaches,selectedAttributes:indicesOnly});
   }
   await save('kobe-port-tower',portTower(),135.1867241,34.6826279,undefined,'28');
   const hotel=JSON.parse(await fs.readFile(new URL('harbor-hotel.json',import.meta.url)));
@@ -140,9 +141,9 @@ try{
   await save('todaiji-nandaimon',nandaimon(block,roof),135.83987561,34.68579835,[gateOutline],'29');
   const kasuga=JSON.parse(await fs.readFile(new URL('kasuga-footprints.geojson',output)));
   for(const {id,parts,lon,lat,ring} of kasugaBuildings(kasuga.features,block)){
-    await save(id,parts,lon,lat,[ring],'29');
+    await save(id,parts,lon,lat,[ring],'29',{selectedAttributes:indicesOnly});
   }
-  await save('hikone-keep',hikoneKeep(block,roof),136.25184170,35.27645385,undefined,'25');
+  await save('hikone-keep',hikoneKeep(block,roof),136.25184170,35.27645385,undefined,'25',{selectedAttributes:indicesOnly});
   // build_osaka_keep.py retains the source ellipsoid height of the surveyed keep.
   manifest.push({id:'osaka-keep',pref:'27',lon:135.525856,lat:34.687373,ellipsoidHeight:68.477,
     file:'/kansai/landmarks/osaka-keep.glb',rings:[rect(135.525608,34.687154,135.526093,34.687592)]});
