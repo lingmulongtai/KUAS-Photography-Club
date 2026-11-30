@@ -722,7 +722,9 @@ export function createHero(
       Math.max(a[2],b[2]),Math.max(a[3],b[3])],BUILDINGS_BOX);
     const roadsAndWater = infrastructureMask(lines, forestMaskBox,await coreForestBits);
     await yieldToBrowser();
-    scene.add(buildDaimonji(env,hf));
+    const bonfires = buildDaimonji(env,hf);
+    pointLayers.push(bonfires.uniforms);
+    scene.add(bonfires.points);
     // the water mask is too coarse for garden islands, so they are tested on their outlines
     const island = islandMask(lines.filter((f) => f.kind === LINE.waterHole).map((f) => f.pts));
     const garden=landmarks.positions.ryoanji;
