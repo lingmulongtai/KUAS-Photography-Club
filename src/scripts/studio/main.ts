@@ -120,6 +120,19 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
   syncLanguageLink();
   window.addEventListener('hashchange', syncLanguageLink);
 
+  function setMission(next: Mission | null) {
+    mission = next;
+    const url = new URL(location.href);
+    if (next) {
+      url.searchParams.set('mission', next.id);
+      url.hash = 'studio';
+    } else {
+      url.searchParams.delete('mission');
+    }
+    if (url.href !== location.href) history.replaceState(history.state, '', url);
+    syncLanguageLink();
+  }
+
   // tabs
   const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-tab]'));
   const panels = root.querySelectorAll<HTMLElement>('[data-panel]');
@@ -537,8 +550,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     };
     const missionHtml = (m: Mission) => `<b>${t('お題：', 'Challenge: ')}${tr(m.title, lang)}</b><br>${tr(m.goal, lang)}`;
     function startMission(m: Mission) {
-      mission = m;
-      syncLanguageLink();
+      setMission(m);
       paintMissions();
       missionBar.hidden = false;
       missionBar.innerHTML = missionHtml(m);
@@ -563,8 +575,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
           /* private mode */
         }
         showToast(t(`🎉 クリア！「${mission.title.ja}」`, `🎉 Done: “${mission.title.en}”`), true);
-        mission = null;
-        syncLanguageLink();
+        setMission(null);
         missionBar.hidden = true;
         paintMissions();
       } else showToast(t(`あと少し：${missing.join('・')}`, `Almost: ${missing.join('; ')}`), false);
