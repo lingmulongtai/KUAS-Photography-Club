@@ -105,5 +105,11 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach(root => {
       showUnavailable();
     }
   }, { rootMargin: '400px 0px' });
-  observer.observe(stage);
+  const observeStage = () => observer.observe(stage);
+  if (['#topics', '#triangle'].includes(location.hash) && document.readyState !== 'complete') {
+    // Let the browser position the initial lesson fragment before checking the viewfinder.
+    window.addEventListener('pageshow', observeStage, { once: true });
+  } else {
+    observeStage();
+  }
 });
