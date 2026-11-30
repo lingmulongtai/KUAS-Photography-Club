@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {gunzipSync} from 'node:zlib';
+import {createHash} from 'node:crypto';
 import {loadLines} from '../src/scripts/hero/lines-data.ts';
 import {applyWaterDetails,waterChecksum} from '../src/scripts/hero/water-detail.ts';
 
@@ -12,7 +13,10 @@ test('Kamo and Arashiyama shoreline patches combine without touching roads or ra
   const base=await loadLines();
   const details=await Promise.all(['water-arashiyama.json.gz','water-kamo.json.gz'].map(async name=>
     JSON.parse(gunzipSync(await readFile(new URL(name,root))))));
-  const checksum=waterChecksum(gunzipSync(await readFile(new URL('lines.bin',root))));
+  const packed=await readFile(new URL('lines.bin',root));
+  const sourceHash=createHash('sha256').update(packed).digest('hex');
+  for(const detail of details) assert.equal(detail.baseSha256,sourceHash);
+  const checksum=waterChecksum(gunzipSync(packed));
   const combined=applyWaterDetails(base,details,checksum);
   assert.deepEqual(combined.filter(f=>f.kind<2),base.filter(f=>f.kind<2));
   assert.ok(combined.filter(f=>f.kind===2&&f.attr===2).length>10);
