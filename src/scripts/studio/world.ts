@@ -78,7 +78,9 @@ export class World implements Exposable {
     sc.right = sc.top = 2.2;
     sc.near = 0.5;
     sc.far = 14;
-    this.scene.add(sun, sun.target);
+    // Move the shadow camera with the subject while preserving the panorama's light direction.
+    sun.target.add(sun);
+    this.scene.add(sun.target);
 
     const catcher = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), new THREE.ShadowMaterial({ opacity: 0.42 }));
     catcher.rotation.x = -Math.PI / 2;
@@ -248,7 +250,6 @@ export class World implements Exposable {
     const sunDir = b.sun.auto && this.flareSource ? this.flareSource.dir.clone().setY(Math.max(0.12, this.flareSource.dir.y)).normalize() : new THREE.Vector3(...b.sun.dir).normalize();
     this.sun.position.copy(sunDir).multiplyScalar(7);
     this.sun.position.y += 0.6;
-    this.sun.position.add(this.sun.target.position);
     if (this.leaves) {
       this.leaves.visible = !!b.leaves;
       if (b.leaves) (this.leaves.material as THREE.MeshStandardMaterial).color.set(b.leaves);
