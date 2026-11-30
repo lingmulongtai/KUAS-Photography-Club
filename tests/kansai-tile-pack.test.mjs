@@ -57,6 +57,26 @@ test('a changed deployment uses its new table even for previously cached rows', 
   assert.equal(fetch.mock.callCount(), 3);
 });
 
+test('an outstanding old row resolves against the replacement received by a neighbouring row', async t => {
+  const changed = Buffer.from(pack);
+  changed[offset(slot)] ^= 255;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url, {headers}) => {
+    const request = ++calls;
+    if (request === 2) await gate;
+    return request === 3 ? new Response(changed) : partial(headers);
+  });
+  const read = await openTilePack('/pack.bin', span);
+  const old = read(slot);
+  const later = Array.from({length: span * span}, (_, i) => i).find(i => i >= slot + span && tile(i).length);
+  await read(later);
+  release();
+  assert.equal((await old)[0], changed[offset(slot)]);
+  assert.equal(calls, 3);
+});
+
 test('a weak validator uses one whole response for all outstanding rows', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async (_url, init) =>
     init ? partial(init.headers, 'W/"v1"') : new Response(pack));

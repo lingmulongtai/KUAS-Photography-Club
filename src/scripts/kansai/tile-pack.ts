@@ -76,7 +76,6 @@ export async function openTilePack(url: string, span: number) {
       pending = readRow(row, etag).catch(error => { rows.delete(row); throw error; });
       rows.set(row, pending);
     }
-    const read = await pending;
-    return (await (whole ?? read))(slot);
+    return pending.then(async read => whole ? (await whole)(slot) : read(slot));
   };
 }
