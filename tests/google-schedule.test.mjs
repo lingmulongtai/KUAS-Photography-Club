@@ -64,3 +64,11 @@ test('all-day links preserve the full outing even on a shared day or across the 
   assert.deepEqual(feed.events.filter(e=>e.date==='2027-01-01').map(dates).sort(),['20261230/20270103','20270101/20270102']);
   assert.equal(dates(feed.events.find(e=>e.date==='2027-01-02')),'20261230/20270103');
 });
+
+test('floating Kyoto meetings keep their local time, exclusions and rescheduled date',async()=>{
+  const feed=await parseGoogleSchedule(calendar(
+    ['UID:local','DTSTAMP:20261001T000000Z','SUMMARY:Meeting','DTSTART:20261106T180000','DTEND:20261106T193000','RRULE:FREQ=WEEKLY;COUNT=3','EXDATE:20261113T180000'],
+    ['UID:local','DTSTAMP:20261001T000000Z','SUMMARY:Moved','RECURRENCE-ID:20261120T180000','DTSTART:20261121T090000','DTEND:20261121T100000'],
+  ),now);
+  assert.deepEqual(feed.events.map(e=>[e.date,e.time]),[['2026-11-06','18:00–19:30'],['2026-11-21','09:00–10:00']]);
+});

@@ -13,6 +13,29 @@ const plain = (value:unknown):string => {
   return raw.replace(/<[^>]*>/g,'').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'').trim().slice(0,500);
 };
 
+// Floating event times belong to the Kyoto club, regardless of the server's time zone.
+function useClubTimeZone(ics: string) {
+  const components: string[] = [];
+  const lines = ics.replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const boundary = /^(BEGIN|END):([A-Z0-9-]+)$/i.exec(line);
+    if (boundary) {
+      if (boundary[1].toUpperCase() === 'BEGIN') components.push(boundary[2].toUpperCase());
+      else components.pop();
+      continue;
+    }
+    if (components.at(-1) !== 'VEVENT' || !/^(DTSTART|DTEND|EXDATE|RECURRENCE-ID)[;:]/i.test(line)) continue;
+    // A quoted parameter can contain a colon. The date-time value itself cannot.
+    const colon = line.lastIndexOf(':');
+    const value = line.slice(colon + 1);
+    if (!/^\d{8}T\d{6}(,\d{8}T\d{6})*$/i.test(value)) continue;
+    const property = line.slice(0, colon);
+    if (!/;TZID=/i.test(property.replace(/"[^"]*"/g, ''))) lines[i] = property + ';TZID=Asia/Tokyo:' + value;
+  }
+  return lines.join('\r\n');
+}
+
 /** A bounded year of dates. DATE values stay calendar dates; timed events use JST. */
 export async function parseGoogleSchedule(text:string,now=new Date()):Promise<LiveSchedule> {
   if(!text.includes('BEGIN:VCALENDAR'))throw new Error('Invalid calendar');
@@ -20,7 +43,7 @@ export async function parseGoogleSchedule(text:string,now=new Date()):Promise<Li
   const from=new Date(Date.UTC(year,month-1,1)-9*3600000);
   const to=new Date(Date.UTC(year,month+11,1)-9*3600000);
   const windowStart = jstDate(from), windowEnd = jstDate(to);
-  const data=await ical.async.parseICS(text),events:ScheduleEvent[]=[];
+  const data=await ical.async.parseICS(useClubTimeZone(text)),events:ScheduleEvent[]=[];
   for(const component of Object.values(data)) {
     if(component?.type!=='VEVENT'||component.recurrenceid||component.status==='CANCELLED'||component.class==='PRIVATE'||component.class==='CONFIDENTIAL')continue;
     // A club schedule never needs hundreds of thousands of minute/second instances.
