@@ -45,7 +45,7 @@ const toc = [
   { id: 'club-visit', label: en ? 'Visit' : '見学・お問い合わせ' },
 ];
 ---
-<section class="intro" aria-labelledby="club-about-heading" data-about-intro>
+<section class="intro" aria-labelledby="club-about-heading">
   <div class="wrap intro-grid">
     <div class="intro-copy">
       <p class="edge">ABOUT / KUAS PHOTOGRAPHY CLUB</p>
@@ -183,21 +183,21 @@ const toc = [
   syncSection();
   window.addEventListener('hashchange', syncSection);
   const toc = document.querySelector<HTMLElement>('[data-about-toc]');
-  const intro = document.querySelector('[data-about-intro]');
   if ('IntersectionObserver' in window) {
-    const current = new IntersectionObserver((entries) => {
+    const visibleSections = new Set<string>();
+    const current = new IntersectionObserver(entries => {
       for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        links.forEach((a, id) => a.toggleAttribute('aria-current', id === entry.target.id));
+        if (entry.isIntersecting) visibleSections.add(entry.target.id);
+        else visibleSections.delete(entry.target.id);
       }
+      const active = [...links.keys()].find(id => visibleSections.has(id));
+      for (const [id, link] of links) {
+        if (id === active) link.setAttribute('aria-current', 'location');
+        else link.removeAttribute('aria-current');
+      }
+      toc?.classList.toggle('is-past', active !== undefined);
     }, { rootMargin: '-35% 0px -60% 0px' });
     links.forEach((_, id) => { const section = document.getElementById(id); if (section) current.observe(section); });
-    // on a wide screen the contents float beside the page once the opening is scrolled past
-    // nothing is marked while the opening is still on screen
-    if (toc && intro) new IntersectionObserver(([entry]) => {
-      toc.classList.toggle('is-past', !entry.isIntersecting);
-      if (entry.isIntersecting) links.forEach((a) => a.removeAttribute('aria-current'));
-    }, { rootMargin: '0px 0px -55% 0px' }).observe(intro);
 
     // sections still below the screen rise into place as they arrive; everything is visible without this
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
