@@ -24,8 +24,7 @@ export interface WorldOptions {
 
 type PrepareHook = (camera: THREE.PerspectiveCamera, open: number, close: number, pxAngle: number) => void;
 
-type Environment = { texture: THREE.Texture; peak: ReturnType<typeof brightest> };
-const envCache = new WeakMap<THREE.WebGLRenderer, Map<string, Environment>>();
+const lightPeaks = new WeakMap<THREE.DataTexture, ReturnType<typeof brightest>>();
 
 /** The photo set: a real panorama projected onto the ground, a subject on a plinth, and props. */
 export class World implements Exposable {
@@ -38,7 +37,6 @@ export class World implements Exposable {
   private backdropAsset: SceneAsset<BackdropId>;
   /** Called after the backdrop or the subject changes. */
   onChange: (() => void) | null = null;
-  private renderer: THREE.WebGLRenderer;
   private sky: GroundedSkybox | null = null;
   /** The sun (or a street lamp) itself: the panorama's JPEG clips it, so it is drawn again at full strength. */
   private sunDisc: THREE.Mesh | null = null;
@@ -65,7 +63,6 @@ export class World implements Exposable {
   private plUniforms = { plDir: { value: new THREE.Vector3(0, 1, 0) }, plAmt: { value: 0 } };
 
   constructor(renderer: THREE.WebGLRenderer, private opts: WorldOptions) {
-    this.renderer = renderer;
     this.backdrop = BACKDROPS[opts.backdrop];
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -210,20 +207,15 @@ export class World implements Exposable {
     if (this.sunDisc) this.sunDisc.visible = this.sunDisc.userData.on = false;
     if (pano) this.addPanorama(pano, b, yaw);
     if (hdr) {
-      let byRenderer = envCache.get(this.renderer);
-      if (!byRenderer) envCache.set(this.renderer, (byRenderer = new Map()));
-      let env = byRenderer.get(b.file);
-      if (!env) {
-        const pmrem = new THREE.PMREMGenerator(this.renderer);
-        const texture = pmrem.fromEquirectangular(hdr).texture;
-        pmrem.dispose();
-        env = { texture, peak: brightest(hdr) };
-        byRenderer.set(b.file, env);
-      }
-      this.scene.environment = env.texture;
+      // The renderer rebuilds filtered reflections from the HDR pixels after context restoration.
+      this.scene.environment = hdr;
       this.scene.environmentIntensity = b.env;
       this.scene.environmentRotation.set(0, yaw + Math.PI / 2, 0);
-      const { peak } = env;
+      let peak = lightPeaks.get(hdr);
+      if (peak === undefined) {
+        peak = brightest(hdr);
+        lightPeaks.set(hdr, peak);
+      }
       if (peak) {
         // the sky sphere maps u to a direction as SphereGeometry does (mirrored in z by
         // GroundedSkybox), then turns by `yaw`
