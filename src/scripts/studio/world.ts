@@ -22,7 +22,8 @@ export interface WorldOptions {
 
 type PrepareHook = (camera: THREE.PerspectiveCamera, open: number, close: number, pxAngle: number) => void;
 
-const envCache = new WeakMap<THREE.WebGLRenderer, Map<string, THREE.Texture>>();
+type Environment = { texture: THREE.Texture; peak: ReturnType<typeof brightest> };
+const envCache = new WeakMap<THREE.WebGLRenderer, Map<string, Environment>>();
 
 /** The photo set: a real panorama projected onto the ground, a subject on a plinth, and props. */
 export class World implements Exposable {
@@ -192,14 +193,15 @@ export class World implements Exposable {
       let env = byRenderer.get(b.file);
       if (!env) {
         const pmrem = new THREE.PMREMGenerator(this.renderer);
-        env = pmrem.fromEquirectangular(hdr).texture;
+        const texture = pmrem.fromEquirectangular(hdr).texture;
         pmrem.dispose();
+        env = { texture, peak: brightest(hdr) };
         byRenderer.set(b.file, env);
       }
-      this.scene.environment = env;
+      this.scene.environment = env.texture;
       this.scene.environmentIntensity = b.env;
       this.scene.environmentRotation.set(0, yaw + Math.PI / 2, 0);
-      const peak = brightest(hdr);
+      const { peak } = env;
       if (peak) {
         // the sky sphere maps u to a direction as SphereGeometry does (mirrored in z by
         // GroundedSkybox), then turns by `yaw`
