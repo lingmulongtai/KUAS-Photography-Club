@@ -74,6 +74,8 @@ function corolla(count: number, len: number, width: number, cup: number, detail:
 
 /** Add wind to a material: `weight` is a GLSL expression of the local `position` (0 at the root, 1 at the top). */
 function sway(mat: THREE.Material, uniforms: { uTime: THREE.IUniform; uSway: THREE.IUniform }, weight: string) {
+  // Three.js must distinguish the GLSL injected for stems, petals and grass.
+  mat.customProgramCacheKey = () => weight;
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
