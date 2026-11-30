@@ -105,12 +105,30 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
 
   // tabs
   const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-tab]'));
-  tabs.forEach((b) =>
-    b.addEventListener('click', () => {
-      tabs.forEach((x) => x.setAttribute('aria-selected', String(x === b)));
-      root.querySelectorAll<HTMLElement>('[data-panel]').forEach((p) => (p.hidden = p.dataset.panel !== b.dataset.tab));
-    }),
-  );
+  const panels = root.querySelectorAll<HTMLElement>('[data-panel]');
+  const activateTab = (tab: HTMLButtonElement) => {
+    tabs.forEach(item => {
+      item.setAttribute('aria-selected', String(item === tab));
+      item.tabIndex = item === tab ? 0 : -1;
+    });
+    panels.forEach(panel => { panel.hidden = panel.dataset.panel !== tab.dataset.tab; });
+  };
+  tabs.forEach((tab, index) => {
+    tab.addEventListener('click', () => activateTab(tab));
+    tab.addEventListener('keydown', event => {
+      let next: number;
+      switch (event.key) {
+        case 'ArrowRight': next = (index + 1) % tabs.length; break;
+        case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
+        case 'Home': next = 0; break;
+        case 'End': next = tabs.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      activateTab(tabs[next]);
+      tabs[next].focus();
+    });
+  });
 
   // the lightbox
   const photos: Photo[] = [];

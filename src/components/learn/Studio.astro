@@ -88,7 +88,7 @@ const main = [
       <div class="sl-card sl-tabs">
         <div class="sl-tablist" role="tablist" aria-label={t('カメラの設定', 'Camera settings')}>
           {tabs.map(([id, name], i) => (
-            <button type="button" role="tab" id={`tab-${id}`} aria-controls={`panel-${id}`} aria-selected={i === 0 ? 'true' : 'false'} data-tab={id}>{name}</button>
+            <button type="button" role="tab" id={`tab-${id}`} aria-controls={`panel-${id}`} tabindex={i === 0 ? 0 : -1} aria-selected={i === 0 ? 'true' : 'false'} data-tab={id}>{name}</button>
           ))}
         </div>
 
