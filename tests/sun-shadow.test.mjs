@@ -13,6 +13,7 @@ test('scrubbing across twilight keeps direct sunlight paired with a current shad
   scene.add(terrain);
   const renderer = {
     getRenderTarget: () => null, setRenderTarget() {}, clear() {},
+    domElement: new EventTarget(),
     getContext: () => ({NONE: 0, drawBuffers: buffers => assert.deepEqual(buffers, [0])}),
     render(_s, cam) {
       draws++;
@@ -44,5 +45,9 @@ test('scrubbing across twilight keeps direct sunlight paired with a current shad
   assert.equal(draws, 2);
   update(45, 1);
   assert.equal(draws, 3, 'returning from darkness refreshes even inside the throttle interval');
+  renderer.domElement.dispatchEvent(new Event('webglcontextlost'));
+  renderer.domElement.dispatchEvent(new Event('webglcontextrestored'));
+  update(45, 1);
+  assert.equal(draws, 4, 'restoring the context refreshes the shadow even when the sun stays still');
   assert.ok(grazingBias > env.uShadowBias.value, 'low-sun twilight widens shadow bias against grazing acne');
 });

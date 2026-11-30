@@ -23,13 +23,14 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   camera.layers.set(SHADOW_LAYER);
   const fallback = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
   env.uShadowMap.value = depth;
-  // allocate the depth texture now: until it exists, every shader that samples it would fail to draw
-  {
+  // Even an unlit frame needs a complete depth texture bound to the shadow sampler.
+  function clearShadow() {
     const prev = renderer.getRenderTarget();
     renderer.setRenderTarget(target);
     renderer.clear(false, true, false);
     renderer.setRenderTarget(prev);
   }
+  clearShadow();
   env.uShadowTexel.value.set(1 / size, 1 / size);
 
   const region = new THREE.Box3(new THREE.Vector3(-7500, 0, -6000), new THREE.Vector3(3200, 450, 6000));
@@ -37,6 +38,11 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   const corner = new THREE.Vector3();
   const last = new THREE.Vector3(0, -1, 0);
   let dirty = true;
+  renderer.domElement.addEventListener('webglcontextlost', () => target.dispose());
+  renderer.domElement.addEventListener('webglcontextrestored', () => {
+    clearShadow();
+    dirty = true;
+  });
   let lastRender = 0;
   const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
 
