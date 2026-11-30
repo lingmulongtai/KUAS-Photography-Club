@@ -477,10 +477,6 @@ export function createLabels(
           }
         }
 
-        if (!show && it.node.contains(document.activeElement)) {
-          el.querySelector<HTMLElement>('.spot-select, .views [aria-pressed="true"]')?.focus({ preventScroll: true });
-        }
-
         if (show) {
           const x = Math.round(px);
           const y = Math.round(py);
@@ -502,13 +498,20 @@ export function createLabels(
         }
 
         if (show !== it.shown) {
+          if (!show) {
+            if (it.node.contains(document.activeElement)) {
+              const control = el.querySelector<HTMLElement>('.views button[aria-pressed="true"]:enabled')
+                ?? el.closest('.hero')?.querySelector<HTMLElement>('.spot-select:enabled');
+              control?.focus({ preventScroll: true });
+            }
+            it.close();
+          }
           it.shown = show;
           it.node.classList.toggle('is-shown', show);
           it.node.inert = !show;
           it.trigger.tabIndex = show ? 0 : -1;
           it.node.setAttribute('aria-hidden', String(!show));
         }
-        if (!show) it.close();
       }
     },
   };
