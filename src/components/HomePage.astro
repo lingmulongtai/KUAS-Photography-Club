@@ -83,19 +83,12 @@ const reel = await reelPhotos(lang);
 
 <script>
   import '../scripts/next-meeting';
+  import { canRenderWebGL } from '../scripts/gl/capability';
 
   // Static deployment captures use the landscape poster without loading WebGL.
   if (!document.documentElement.classList.contains('screenshot-preview')) {
     const canvas = document.querySelector<HTMLCanvasElement>('.hero-stage > canvas');
-    let available = false;
-    try {
-      // Use this same canvas in Three's renderer so the browser only allocates one context.
-      available = typeof WebGL2RenderingContext !== 'undefined' && !!canvas?.getContext('webgl2', {
-        alpha: true, depth: true, stencil: false, antialias: false, premultipliedAlpha: true,
-        preserveDrawingBuffer: false, powerPreference: 'high-performance', failIfMajorPerformanceCaveat: false,
-      });
-    } catch { /* Some privacy settings disable context creation. */ }
-    const startup = available
+    const startup = canRenderWebGL(canvas, false)
       ? import('../scripts/hero/home-scene')
       : import('../scripts/hero/home').then(({ startHome }) => startHome());
     void startup.catch(() => {

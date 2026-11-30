@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { setText, type Demo } from '../gl/stage';
+import { mountStage, setText, type Demo } from '../gl/stage';
 import { HASH, VS_QUAD, fullscreenQuad, quadCamera } from '../gl/shaders';
 import { pageLanguage } from '../../lib/i18n';
 
@@ -71,7 +71,12 @@ const FS = /* glsl */ `
  * A print developing in a tray under a red safelight (concept B).
  * Each sheet goes developer → stop → fix; touching the tray stirs the liquid.
  */
-export function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, sources: string[], invalidate: () => void): Demo {
+export function mountDarkroom(el: HTMLElement) {
+  const photos = JSON.parse(el.dataset.photos ?? '[]') as string[];
+  mountStage(el, (renderer, stage, invalidate) => createDarkroom(renderer, stage, photos, invalidate));
+}
+
+function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, sources: string[], invalidate: () => void): Demo {
   const steps = pageLanguage() === 'en' ? ['DEVELOP', 'STOP', 'FIX'] : ['現像 DEV', '停止 STOP', '定着 FIX'];
   const loader = new THREE.TextureLoader();
   const textures = new Map<string, THREE.Texture>();

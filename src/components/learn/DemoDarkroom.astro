@@ -34,12 +34,23 @@ const en = lang === 'en';
 </figure>
 
 <script>
-  import { mountStage } from '../../scripts/gl/stage';
-  import { createDarkroom } from '../../scripts/demos/darkroom';
-  document.querySelectorAll<HTMLElement>('.stage[data-demo="darkroom"]').forEach((el) => {
-    const photos = JSON.parse(el.dataset.photos ?? '[]') as string[];
-    mountStage(el, (renderer, stage, invalidate) => createDarkroom(renderer, stage, photos, invalidate));
-  });
+  import { canRenderWebGL } from '../../scripts/gl/capability';
+
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const el = entry.target as HTMLElement;
+      observer.unobserve(el);
+      if (canRenderWebGL(el.querySelector('canvas'), true)) {
+        void import('../../scripts/demos/darkroom')
+          .then(({ mountDarkroom }) => mountDarkroom(el))
+          .catch(() => el.classList.add('no-gl'));
+      } else {
+        el.classList.add('no-gl');
+      }
+    }
+  }, { rootMargin: '96px 0px' });
+  document.querySelectorAll('.stage[data-demo="darkroom"]').forEach(el => observer.observe(el));
 </script>
 
 <style>
