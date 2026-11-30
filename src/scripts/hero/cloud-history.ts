@@ -196,7 +196,8 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
       if (elapsed > 0 && elapsed < .15) frameSeconds += (elapsed - frameSeconds) * .12;
       weather = currentWeather; lastTravel = travel; lastDate = date; lastW = w; lastH = h; lastFov = camera.fov;
       lastEye.copy(camera.position); lastTurn.copy(camera.quaternion);
-      if (cut || (present && coverage(present) > .995)) { reset(); return false; }
+      const activeSource = present ?? writing;
+      if (cut || (activeSource && coverage(activeSource) > .995)) { reset(); return false; }
 
       let shaderFailed = false;
       const oldHandler = renderer.debug.onShaderError,diagnostics=renderer.debug.checkShaderErrors;
@@ -205,10 +206,22 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
       try {
         try {
           if (!present || !past) {
-            const first = images[0];
-            begin(first, w, h, tw, th, paddedW, paddedH);
-            capture(first, 0, 1);
-            present = past = first;
+            // Build the first high-resolution cloud field progressively across vertical strips while
+            // cloudBlur keeps drawing smooth frames, avoiding a full-screen raymarch spike on arrival.
+            if (!writing || strip === 0) {
+              writing = images[0];
+              strip = 0;
+              begin(writing, w, h, tw, th, paddedW, paddedH);
+              const margin = Math.min(paddedW / w - 1, paddedH / h - 1);
+              const angle = Math.atan(margin * Math.tan(THREE.MathUtils.degToRad(camera.fov) * .5) * Math.min(1, camera.aspect));
+              const turnLimit = Math.floor(.65 * angle / Math.max(turn, .0001));
+              strips = THREE.MathUtils.clamp(Math.min(Math.round(.30 / frameSeconds), turnLimit), MIN_STRIPS, MAX_STRIPS);
+            }
+            capture(writing, strip++, strips);
+            if (strip < strips) return false;
+            present = past = writing;
+            writing = undefined;
+            strip = 0;
           } else {
             if (strip === 0) {
               writing = images.find(image => image !== past && image !== present)!;
