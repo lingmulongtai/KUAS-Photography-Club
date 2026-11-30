@@ -4,6 +4,7 @@
  * with a language switcher and a table of contents.
  */
 import { render, type CollectionEntry } from 'astro:content';
+import { languagePath, type SiteLanguage } from '../lib/i18n';
 import { guidelineLanguages } from '../data/languages';
 
 interface Props {
@@ -14,7 +15,7 @@ const { Content, headings } = await render(entry);
 const current = guidelineLanguages.find((l) => l.id === entry.id) ?? guidelineLanguages[0];
 const rtl = 'rtl' in current && current.rtl;
 const toc = headings.filter((h) => h.depth === 2);
-const href = (id: string) => (id === 'ja' ? '/guidelines/' : `/guidelines/${id}/`);
+const href = (lang: SiteLanguage) => `${languagePath('/guidelines/', lang)}?lang=${lang}`;
 ---
 <div class="wrap guide">
   <nav class="langs" aria-label="言語 / Language">
