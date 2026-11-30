@@ -41,12 +41,13 @@ const main = [
 <div class="sl" data-studio data-lang={lang}>
   <div class="sl-top">
     <div class="sl-main">
-      <div class="stage sl-stage" aria-busy="true" data-loading={loadingText}
+      <div class="stage sl-stage" data-loading={loadingText}
         data-failed={t('3D 素材を読み込めませんでした', 'The 3D studio could not be loaded')}
         data-unavailable={t('このブラウザーでは3D撮影スタジオを開始できませんでした。', 'The 3D studio could not start in this browser.')}>
         <canvas aria-label={t('カメラの設定を変えて撮影できる3Dの撮影スタジオ。ドラッグで構図を動かし、タップでピントを合わせます', 'A 3D photo studio where you change the camera settings and take pictures. Drag to frame, tap to focus')}></canvas>
         <div class="sl-scene-status">
-          <span role="status" data-scene-status>{loadingText}</span>
+          <span role="status" data-scene-status></span>
+          <noscript>{t('撮影スタジオはJavaScriptを使います。', 'The photo studio requires JavaScript.')}</noscript>
           <a class="sl-lessons" href="#topics">{t('写真の基礎を読む', 'Read the photography lessons')}</a>
           <button type="button" data-scene-retry hidden>{t('もう一度読み込む', 'Try again')}</button>
         </div>
@@ -602,13 +603,12 @@ const main = [
     visibility: hidden;
   }
 
-  .sl-lessons,
+  .sl-stage[aria-busy='true'] .sl-lessons,
   .sl-stage:global(.no-gl)::after {
     display: none;
   }
 
-  .sl-stage:global(.no-gl) .sl-lessons {
-    display: inline;
+  .sl-lessons {
     pointer-events: auto;
     color: inherit;
     text-decoration: underline;

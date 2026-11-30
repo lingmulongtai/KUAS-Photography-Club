@@ -2,6 +2,7 @@ import { canRenderWebGL } from '../gl/capability';
 
 document.querySelectorAll<HTMLElement>('[data-studio]').forEach(root => {
   const stage = root.querySelector<HTMLElement>('.sl-stage')!;
+  const status = stage.querySelector<HTMLElement>('[data-scene-status]')!;
   const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-start-mission]'));
   const requested = new URLSearchParams(location.search).get('mission');
   let missionId = buttons.some(button => button.dataset.startMission === requested) ? requested : null;
@@ -72,7 +73,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach(root => {
   function showUnavailable(message = stage.dataset.unavailable!) {
     stage.classList.add('no-gl');
     stage.setAttribute('aria-busy', 'false');
-    stage.querySelector<HTMLElement>('[data-scene-status]')!.textContent = message;
+    status.textContent = message;
   }
 
   const observer = new IntersectionObserver(async entries => {
@@ -82,6 +83,8 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach(root => {
       showUnavailable();
       return;
     }
+    stage.setAttribute('aria-busy', 'true');
+    status.textContent = stage.dataset.loading!;
     const runtime = await import('./main').catch(() => null);
     if (!runtime) {
       showUnavailable(stage.dataset.failed!);
