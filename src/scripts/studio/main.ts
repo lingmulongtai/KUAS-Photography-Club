@@ -102,6 +102,20 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
   const progress = $('[data-progress]')!;
   const toast = $('[data-toast]')!;
   const missionBar = $('[data-mission-bar]')!;
+  const missionId = new URLSearchParams(location.search).get('mission');
+  const initialMission = MISSIONS.find(m => m.id === missionId);
+  let mission: Mission | null = initialMission ?? null;
+  const languageLink = document.querySelector<HTMLAnchorElement>('.site-header .language-switch');
+  function syncLanguageLink() {
+    if (!languageLink) return;
+    const target = new URL(languageLink.href);
+    if (mission) target.searchParams.set('mission', mission.id);
+    else target.searchParams.delete('mission');
+    target.hash = mission || location.hash === '#studio' ? '#studio' : '';
+    languageLink.href = target.href;
+  }
+  syncLanguageLink();
+  window.addEventListener('hashchange', syncLanguageLink);
 
   // tabs
   const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-tab]'));
@@ -189,8 +203,6 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
 
   lazyStage(stage, (renderer, _el, invalidate) => {
     lb.addEventListener('close', invalidate);
-    const missionId = new URLSearchParams(location.search).get('mission');
-    const initialMission = MISSIONS.find(m => m.id === missionId);
     let place: BackdropId = initialMission?.setup.place ?? 'garden';
     let subject: SubjectId = initialMission?.setup.subject ?? 'bust';
     const world = new World(renderer, { backdrop: place, subject, pinwheel: true });
@@ -475,7 +487,6 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     }
 
     // ---------- お題 ----------
-    let mission: Mission | null = null;
     const cleared = new Set<string>();
     try {
       JSON.parse(localStorage.getItem('kuas-studio-missions') ?? '[]').forEach((id: string) => cleared.add(id));
@@ -524,6 +535,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     const missionHtml = (m: Mission) => `<b>${t('お題：', 'Challenge: ')}${tr(m.title, lang)}</b><br>${tr(m.goal, lang)}`;
     function startMission(m: Mission) {
       mission = m;
+      syncLanguageLink();
       paintMissions();
       missionBar.hidden = false;
       missionBar.innerHTML = missionHtml(m);
@@ -549,6 +561,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
         }
         showToast(t(`🎉 クリア！「${mission.title.ja}」`, `🎉 Done: “${mission.title.en}”`), true);
         mission = null;
+        syncLanguageLink();
         missionBar.hidden = true;
         paintMissions();
       } else showToast(t(`あと少し：${missing.join('・')}`, `Almost: ${missing.join('; ')}`), false);
