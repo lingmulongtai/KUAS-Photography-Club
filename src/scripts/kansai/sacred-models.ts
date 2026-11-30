@@ -503,6 +503,23 @@ export function buildSacredGeometry(records: readonly SacredBuilding[], ground: 
   return new SacredBuilder().build(records, ground);
 }
 
+/** Keep whole buildings together so a view or a shadow pass can cull distant city blocks. */
+export function buildSacredBlocks(records: readonly SacredBuilding[], ground: (x: number, z: number) => number, material: THREE.Material) {
+  const blocks = new Map<string, SacredBuilding[]>();
+  for (const building of records) {
+    const key = `${Math.floor(building.x / 1000)},${Math.floor(building.z / 1000)}`;
+    const block = blocks.get(key);
+    if (block) block.push(building);
+    else blocks.set(key, [building]);
+  }
+  const group = new THREE.Group();
+  for (const block of blocks.values()) {
+    const geometry = buildSacredGeometry(block, ground);
+    if (geometry) group.add(new THREE.Mesh(geometry, material));
+  }
+  return group;
+}
+
 type Boundary = Awaited<ReturnType<typeof boundaryUniforms>>;
 
 /** Shared lighting & shadow material for procedural shrine and temple architecture. */

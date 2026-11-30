@@ -93,7 +93,7 @@ import {katsuraStation} from './katsura-station';
 import {replacesByodoin,BYODOIN_CENTER} from './byodoin';
 import {inRing,type Ring} from '../kansai/coordinates';
 import {json as kansaiJson} from '../kansai/sources';
-import {buildSacredGeometry,sacredMaterial} from '../kansai/sacred-models';
+import {buildSacredBlocks,buildSacredGeometry,sacredMaterial} from '../kansai/sacred-models';
 import {sacredForBox,sacredMatcher,type SacredSite} from '../kansai/sacred-sites';
 
 export interface HeroStatus {
@@ -689,13 +689,12 @@ export function createHero(
         ...buildings.polys.filter(p => replacesKyotoStation(p.ring))]),
     );
     if (!city) throw new Error('Initial city preparation cancelled');
-    const coreSacredGeo = buildSacredGeometry(coreSacred, (x, z) => hf.height(x, z));
-    if (coreSacredGeo) {
-      const sacredMesh = new THREE.Mesh(coreSacredGeo, kyotoSacredMat);
-      sacredMesh.name = 'kyoto-sacred-buildings';
-      basinLod.detail.add(sacredMesh);
-      casts(sacredMesh);
-      warmProgram(sacredMesh);
+    const sacredBlocks = buildSacredBlocks(coreSacred, (x, z) => hf.height(x, z), kyotoSacredMat);
+    if (sacredBlocks.children.length) {
+      sacredBlocks.name = 'kyoto-sacred-buildings';
+      basinLod.detail.add(sacredBlocks);
+      casts(sacredBlocks);
+      warmProgram(sacredBlocks);
     }
     warmProgram(city.group);
     if (city.overview) warmProgram(city.overview);

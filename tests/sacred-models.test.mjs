@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {gunzipSync} from 'node:zlib';
+import { MeshBasicMaterial } from 'three';
 import {tileXY} from '../src/scripts/kansai/coordinates.ts';
-import {SACRED,buildSacredGeometry} from '../src/scripts/kansai/sacred-models.ts';
+import {SACRED,buildSacredBlocks,buildSacredGeometry} from '../src/scripts/kansai/sacred-models.ts';
 import {decodeSacredTile,insideSacredFootprint,sacredMatcher} from '../src/scripts/kansai/sacred-sites.ts';
 
 const sacredRoot = new URL('../public/kansai/sacred/', import.meta.url);
@@ -46,6 +47,27 @@ test('procedural sacred models build valid geometry with slope skirts for all se
     assert.ok(maxY > 42 + h * 0.85, `${name} should reach target height (maxY=${maxY})`);
     geo.dispose();
   }
+});
+
+test('city block culling preserves whole buildings at negative coordinates and across cell edges', () => {
+  const ground = (x, z) => 20 + x / 400 + z / 100;
+  const site = { w: 18, d: 14, h: 11, angle: 0.35, kind: SACRED.shrine };
+  const sites = [-1, 1, 999, 1001].map(x => ({ ...site, x, z: -2 }));
+  const material = new MeshBasicMaterial();
+  const group = buildSacredBlocks(sites, ground, material);
+  assert.equal(group.children.length, 3);
+  for (const [i, block] of [[sites[0]], sites.slice(1, 3), [sites[3]]].entries()) {
+    const expected = buildSacredGeometry(block, ground);
+    const mesh = group.children[i];
+    assert.equal(mesh.material, material);
+    for (const key of Object.keys(expected.attributes)) {
+      assert.deepEqual(mesh.geometry.getAttribute(key).array, expected.getAttribute(key).array);
+    }
+    assert.deepEqual(mesh.geometry.boundingSphere, expected.boundingSphere);
+    expected.dispose();
+    mesh.geometry.dispose();
+  }
+  material.dispose();
 });
 
 test('sacred footprint matcher replaces hall footprints and leaves buildings under torii intact', () => {
