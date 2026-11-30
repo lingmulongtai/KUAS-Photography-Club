@@ -27,6 +27,7 @@ const pinTrips = completeSpotPreviews((await getTrips())
   <HeroFramePanel en={en} />
   <div class="stage hero-stage" data-demo="hero" data-trips={JSON.stringify(pinTrips)}>
     <picture>
+      <source type="image/avif" srcset="/brand/kyoto-preview-640.avif 640w, /brand/kyoto-preview-960.avif 960w, /brand/kyoto-preview-1250.avif 1250w" sizes="100vw" />
       <source type="image/webp" srcset="/brand/kyoto-preview-640.webp 640w, /brand/kyoto-preview-960.webp 960w, /brand/kyoto-preview-1250.webp 1250w" sizes="100vw" />
       <img class="hero-poster" src="/brand/kyoto-thumbnail.jpg" width="1250" height="710" alt="" fetchpriority="high" decoding="async" />
     </picture>
