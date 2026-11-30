@@ -24,11 +24,13 @@ const env=createEnv();env.uSnow.value=1;env.uSpring.value=1;env.uAutumn.value=1;
 const depth=new THREE.DepthTexture(1,1,THREE.UnsignedIntType);depth.compareFunction=THREE.LessEqualCompare;depth.needsUpdate=true;env.uShadowMap.value=depth;
 const built=new THREE.DataTexture(new Uint8Array([0,0,0,0]),1,1);built.needsUpdate=true;env.uBuilt.value=built;
 const image=document.createElement('canvas');image.width=image.height=32;const ctx=image.getContext('2d');ctx.fillStyle='#22551e';ctx.fillRect(0,0,32,32);
-const hf={height:()=>0,normal:(_x,_z,_step,out)=>Object.assign(out,{x:0,y:1,z:0})};
-const box=[-11000,-11000,11000,11000],photo=new THREE.CanvasTexture(image);
+const box=[-11000,-11000,11000,11000];
+const hf={bounds:box,height:()=>0,normal:(_x,_z,_step,out)=>Object.assign(out,{x:0,y:1,z:0})};
+const photo=new THREE.CanvasTexture(image);
 const normal=new THREE.DataTexture(new Uint8Array([128,255,128,255]),1,1);normal.needsUpdate=true;
 const terrain=buildTerrain(env,{...hf,bounds:box},{x:0,z:0},{aerialWide:photo,aerialWideBox:box,aerialCity:photo,aerialCityBox:box,normalFar:normal,normalFarBox:box,normalNear:normal,normalNearBox:box,photos:[box]},16);terrain.setPhoto(0,photo);
-const forest=createForest(env,hf,image,[-11000,-11000,11000,11000],.55,[{x:0,y:0,z:0,cherry:true}]);forest.plant({x:0,z:0},0);
+const makeForest=(quality,extra=[])=>createForest(env,hf,quality,[{photo:image,box}],()=>1,()=>false,extra);
+const forest=makeForest(.55,[{x:0,y:0,z:0,cherry:true}]);forest.plant({x:0,z:0},0);
 const snow=buildSnow(env,.55),rail=buildRailways(env,()=>0,${JSON.stringify(rails.routes)}),beam=buildKiyomizuBeam(env,()=>0);
 const aircraft=buildAircraft(env);
 const camera=new THREE.PerspectiveCamera(60,4/3,1,60000);camera.position.set(0,80,130);camera.lookAt(0,0,0);
@@ -36,13 +38,18 @@ window.runSceneryChecks=async()=>{
  const stats=[];
  const south=await buildSouthOverview(env,[[0,0,20,15,14,.3,0]],()=>0);
  for(const quality of [.55,1]){
-  const canopy=createForest(env,hf,image,[-11000,-11000,11000,11000],quality);canopy.plant({x:0,z:0},0);
+  const canopy=makeForest(quality);canopy.plant({x:0,z:0},0);
   let farInstances=0,triangles=0;
   for(const mesh of canopy.group.children){
-   const geo=mesh.geometry,pos=geo.getAttribute('iPos'),vox=geo.getAttribute('aVox'),faces=geo.getAttribute('position').count/3;
+   const geo=mesh.geometry,pos=geo.getAttribute('iPos'),vox=geo.getAttribute('aVox'),faces=geo.index.count/3;
    if(!Array.from(vox.array).every(v=>v>0))throw Error('Round canopy returned in a forest LOD');
    triangles+=faces*geo.instanceCount;
-   for(let i=0;i<pos.count;i++)if(Math.hypot(pos.getX(i),pos.getZ(i))>=1200){if(faces>12)throw Error('Far canopy exceeded its box budget');farInstances++;}
+   for(let i=0;i<pos.count;i++){
+     const distance=Math.hypot(pos.getX(i),pos.getZ(i));
+     if(distance>=240 && faces>24)throw Error('Canopy exceeded its two-block budget beyond individual crowns');
+     // The 6.2 km stand boundary is staggered by up to ten percent.
+     if(distance>=6820){if(faces>12)throw Error('Far canopy exceeded its box budget');farInstances++;}
+   }
    geo.dispose();
   }
   if(farInstances<100)throw Error('Distant forest was not covered');
@@ -56,7 +63,7 @@ window.runSceneryChecks=async()=>{
  }
  for(const quality of [.55,1]) for(const [climate,seed] of [['winter',7919],['winter',31676],['winter',39595],['summer',7919],['summer',31676],['summer',79190]]){
   const clouds=buildClouds(env,seed,quality,climate),scene=new THREE.Scene();scene.add(clouds.mesh);
-  camera.lookAt(0,1800,0);renderer.info.reset();renderer.render(scene,camera);
+  camera.lookAt(0,1800,0);clouds.prepareField(renderer,camera.position);renderer.info.reset();renderer.render(scene,camera);
   const error=renderer.getContext().getError();if(error)throw Error('Cloud GPU error '+error);
   if(renderer.info.render.calls<1)throw Error('Cloud layer was not drawn');
   stats.push({name:'cloud-'+climate+'-'+clouds.weather.style,quality,calls:renderer.info.render.calls});
@@ -64,9 +71,9 @@ window.runSceneryChecks=async()=>{
    // Run the shipped density function on fixed world positions, varying only its LOD distance.
    // The old 6/14 km cut-offs produced large density jumps even for an infinitesimal move.
    const fragment=clouds.mesh.material.fragmentShader.split('      void main(){')[0];
-   const probe=new THREE.ShaderMaterial({defines:clouds.mesh.material.defines,uniforms:{...clouds.uniforms,uCover:{value:.9},uClear:{value:0},uProbeDistance:{value:0}},
+   const probe=new THREE.ShaderMaterial({defines:clouds.mesh.material.defines,uniforms:{...clouds.mesh.material.uniforms,uProbeDistance:{value:0}},
     vertexShader:'void main(){gl_Position=vec4(position.xy,0.,1.);}',
-    fragmentShader:fragment+'uniform float uProbeDistance; void main(){vec3 pos=vec3((gl_FragCoord.x/64.-.5)*32000.,uBase+(uTop-uBase)*.35,(gl_FragCoord.y/32.-.5)*32000.);gl_FragColor=vec4(density(pos,uProbeDistance),0.,0.,1.);}'});
+    fragmentShader:fragment+'uniform float uProbeDistance; void main(){vec3 pos=vec3((gl_FragCoord.x/64.-.5)*32000.,uBase+(uTop-uBase)*.35,(gl_FragCoord.y/32.-.5)*32000.);gl_FragColor=vec4(density(pos,uProbeDistance,coarse(pos)),0.,0.,1.);}'});
    const geo=new THREE.PlaneGeometry(2,2),quad=new THREE.Mesh(geo,probe),probes=new THREE.Scene();quad.frustumCulled=false;probes.add(quad);
    const target=new THREE.WebGLRenderTarget(64,32,{type:THREE.FloatType,depthBuffer:false});
    const a=new Float32Array(64*32*4),b=new Float32Array(a.length);let maxJump=0,maxDensity=0;
@@ -94,7 +101,8 @@ window.runSceneryChecks=async()=>{
    let changed=0;for(let i=0;i<sharp.length;i++)if(Math.abs(sharp[i]-moving[i])>2)changed++;
    const gpuError=renderer.getContext().getError();
    renderer.setRenderTarget(null);renderer.setClearColor(oldColor,oldAlpha);renderer.info.autoReset=oldReset;out.dispose();blur.dispose();
-   if(gpuError||stillCalls!==1||movingCalls!==2||changed<20)throw Error('Cloud blur failed: '+JSON.stringify({gpuError,stillCalls,movingCalls,changed}));
+   // Both paths integrate the volume and then composite it at display resolution.
+   if(gpuError||stillCalls!==2||movingCalls!==2||changed<20)throw Error('Cloud blur failed: '+JSON.stringify({gpuError,stillCalls,movingCalls,changed}));
    stats.push({name:'cloud-motion-blur',quality,stillCalls,movingCalls,changed});
   }
   clouds.mesh.geometry.dispose();clouds.mesh.material.dispose();
