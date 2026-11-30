@@ -326,7 +326,7 @@
    "buildings": {
     "meta": "buildings-south.json",
     "file": "buildings-south.bin",
-    "bytes": 469781
+    "bytes": 443619
    },
    "lines": {
     "file": "lines-south.bin",

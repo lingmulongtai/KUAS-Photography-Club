@@ -38,6 +38,8 @@ After regenerating assets, pass their gzip files to the repacker with libdeflate
 python tools/kyoto-data/repack_gzip.py public/kyoto/buildings.bin public/kyoto/terrain-far.bin public/kyoto/terrain-near.bin public/kyoto/tree-cover.bin public/kyoto/woodland.json.gz
 ```
 
+For regional assets that declare a download size in `terrain.json` or `regions.json`, set the matching `bytes` field to the repacked file size.
+
 From the repository root, run `node --experimental-strip-types tools/kyoto-data/build-southern-night-lights.mjs` after updating terrain grids, regional roads or tunnels. The light map uses surface road length and width. Where regional sheets overlap, it follows the same priority as the 3D scene.
 
 The building exporter keeps houses of at least 14m² within 1km of the KUAS--Togetsukyo

@@ -91,11 +91,11 @@
    "nx": 401,
    "nz": 401,
    "file": "terrain-arashiyama.bin",
-   "bytes": 161533
+   "bytes": 158159
   },
   "water": {
    "file": "water-arashiyama.json.gz",
-   "bytes": 45611,
+   "bytes": 39211,
    "baseSha256": "1b872ebeb2e78d0d1a375a84bf37c9b470c2210cd338bc85457b1d3727f94ce6"
   }
  },
@@ -133,7 +133,7 @@
   "nx": 491,
   "nz": 561,
   "file": "terrain-outer.bin",
-  "bytes": 321126,
+  "bytes": 311336,
   "unmodelledMargin": {
    "box": [
     -35000,
@@ -525,7 +525,7 @@
    13300
   ],
   "q": 0.5,
-  "bytes": 249334,
+  "bytes": 238635,
   "features": 38320,
   "trackBox": [
    -5480,
