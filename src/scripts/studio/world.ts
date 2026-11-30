@@ -44,6 +44,7 @@ export class World implements Exposable {
   private leaves: THREE.InstancedMesh | null = null;
   private leafSeeds: Float32Array | null = null;
   private dummy = new THREE.Object3D();
+  private subjects = new Map<SubjectId, Promise<Subject>>();
   private subjectToken = 0;
   private backdropToken = 0;
   private sweep: THREE.Group | null = null;
@@ -255,7 +256,13 @@ export class World implements Exposable {
 
   async setSubject(id: SubjectId) {
     const token = ++this.subjectToken;
-    const s = await buildSubject(id);
+    let pending = this.subjects.get(id);
+    if (!pending) {
+      pending = buildSubject(id);
+      this.subjects.set(id, pending);
+      pending.catch(() => this.subjects.delete(id));
+    }
+    const s = await pending;
     if (token !== this.subjectToken) return;
     if (this.subject) this.scene.remove(this.subject.group);
     this.subject = s;
