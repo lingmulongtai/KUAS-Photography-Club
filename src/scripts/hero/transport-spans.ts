@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type {Env} from './env';
 import {ENV_GLSL} from './env';
-import {yieldTask} from './task-yield';
+import {hasFrameBudget,yieldFrameWork} from './task-yield';
 import {bridgeFrame, type Bridge} from './bridges';
 import {RAIL_BALLAST} from './rail-ballast';
 
@@ -48,9 +48,10 @@ export async function buildTransportSpans(env:Env,source:TransportSpan[],ground:
       void main(){vec3 n=normalize(cross(dFdx(vWorld),dFdy(vWorld)));
       gl_FragColor=vec4(applyHaze(shade(vColor,n,vWorld,1.),vec3(0.),vWorld),1.);}`});
   const replacements=[...custom,{x:-7461,z:-1029,angle:84.2,length:158,width:13}]; // Togetsukyo has a dedicated model.
-  let deadline=performance.now()+5;
+  let sliceStart=performance.now();
   for(const path of source){
-    if(performance.now()>deadline){await yieldTask();deadline=performance.now()+5;}
+    const elapsed=performance.now()-sliceStart;
+    if(!hasFrameBudget(elapsed)){await yieldFrameWork(elapsed);sliceStart=performance.now();}
     const p=path.points,rail=path.kind==='rail',w=path.width/2;
     const cum=[0];
     for(let i=1;i<p.length;i++)cum.push(cum[i-1]+Math.hypot(p[i][0]-p[i-1][0],p[i][1]-p[i-1][1]));

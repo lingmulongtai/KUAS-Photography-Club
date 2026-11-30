@@ -1,14 +1,16 @@
 import * as THREE from 'three';
+import { hasFrameBudget, nextAnimationFrame } from './task-yield.ts';
 
-/** Populate the real geometry buffers before swapping a whole Kyoto district into the visible scene. */
+/** Populate geometry vertex/index buffers incrementally before swapping a model into the visible scene. */
 export async function prepareRegionBuffers(renderer:THREE.WebGLRenderer,camera:THREE.Camera,group:THREE.Object3D,current:()=>boolean){
   group.updateMatrixWorld(true);
   camera.updateMatrixWorld();
-  const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
   const geometries=new Set<THREE.BufferGeometry>();
+  // Upload every visible geometry regardless of current camera frustum so mid-flight models
+  // do not defer multi-megabyte bufferData stalls to the arrival frame when the camera turns.
   group.traverseVisible(object=>{
     const mesh=object as THREE.Mesh;
-    if(mesh.geometry && (!mesh.frustumCulled||!mesh.geometry.boundingSphere||frustum.intersectsObject(mesh)))geometries.add(mesh.geometry);
+    if(mesh.geometry)geometries.add(mesh.geometry);
   });
   if(!geometries.size)return;
   const scratch=new THREE.Scene(),target=new THREE.WebGLRenderTarget(1,1,{depthBuffer:false,stencilBuffer:false});
@@ -18,12 +20,12 @@ export async function prepareRegionBuffers(renderer:THREE.WebGLRenderer,camera:T
   scratch.add(probe);
   const uploaded=new Set<THREE.BufferAttribute | THREE.InterleavedBuffer>();
   try{
-    let budget=0,deadline=0;
+    let budget=0,sliceStart=0;
     for(const geometry of geometries){
-      if(budget<=0||performance.now()>=deadline){
-        await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+      if(budget<=0||!hasFrameBudget(performance.now()-sliceStart)){
+        await nextAnimationFrame();
         if(!current())return;
-        budget=1024*1024;deadline=performance.now()+3;
+        budget=256*1024;sliceStart=performance.now();
       }
       const attributes=[...Object.values(geometry.attributes),geometry.index];
       for(const attribute of attributes){

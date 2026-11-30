@@ -67,3 +67,27 @@ test('uploadObjectTextures initializes unique standard and shader textures and s
     texB.dispose();
   }
 });
+
+test('prepareRegionBuffers pre-uploads off-frustum meshes so mid-flight models do not stall on arrival', async () => {
+  const geo = new THREE.BoxGeometry(2, 2, 2);
+  geo.computeBoundingSphere();
+  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial());
+  // Place mesh strictly behind the camera so frustum culling would otherwise skip it.
+  mesh.position.set(0, 0, 500);
+  const group = new THREE.Group().add(mesh);
+  const camera = new THREE.PerspectiveCamera(50, 1, 1, 100);
+  camera.lookAt(0, 0, -100);
+  let draws = 0;
+  const renderer = {
+    getRenderTarget: () => null,
+    setRenderTarget() {},
+    render() { draws++; },
+  };
+  try {
+    await prepareRegionBuffers(renderer, camera, group, () => true);
+    assert.equal(draws, 1, 'off-frustum visible geometry is still pre-uploaded before scene mount');
+  } finally {
+    geo.dispose();
+    mesh.material.dispose();
+  }
+});

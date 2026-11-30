@@ -23,7 +23,7 @@ import { loadBuildings } from './buildings-data';
 import { buildingCutout } from './building-cutout';
 import { buildCity, buildCityAsync, buildCitySteps, buildResidentCity, prepareCityMaterials } from './buildings';
 import { SHADOW_LAYER, createSunShadow } from './shadow';
-import {nextAnimationFrame,prepareSteps,recordRenderCpu,setLiveScene} from './task-yield';
+import {nextAnimationFrame,prepareSteps,recordRenderCpu,setLiveScene,yieldFrameWork} from './task-yield';
 import { buildLampsSteps,type buildLamps } from './lights';
 import { buildCarsSteps,type buildCars } from './cars';
 import { buildRoadField } from './roads';
@@ -31,8 +31,8 @@ import { BUILDINGS_BOX, CAMPUS_CENTER } from './geo';
 import { buildBeacons, buildLandmarks } from './landmarks';
 import { biwaSurface, buildWaterAsync, osakaWaterSurface, waterSteps, type BiwaSurface } from './water';
 import { buildBiwaBridges } from './biwa-bridges';
-import { buildKansaiAirports } from './airports';
-import { buildOsakaLandmarks, inLandmarkTreeExclusion } from './osaka-landmarks';
+import { buildKansaiAirportsAsync } from './airports';
+import { buildOsakaLandmarksAsync, inLandmarkTreeExclusion } from './osaka-landmarks';
 import { inYogoLake } from './yogo-shoreline';
 import { inAirportClearing } from './airports-data';
 import { createAdaptiveQuality } from './adaptive-quality';
@@ -641,6 +641,10 @@ export function createHero(
       biwaMesh=lake;
       const biwaBridges=buildBiwaBridges(env);
       await Promise.all([prepare(lake),prepare(biwaBridges)]);
+      if(loading.canDraw){
+        await uploadModel(lake,()=>true);
+        await uploadModel(biwaBridges,()=>true);
+      }
       scene.add(lake,biwaBridges);
       return true;
     }).catch(error=>{lakeReady=undefined;console.warn('Lake survey unavailable',error);return false;});
@@ -863,7 +867,7 @@ export function createHero(
           showDistantStation(!visible);
           shadow.invalidate();
         }
-        if (distanceSq > 2600 * 2600) {
+        if (distanceSq > 6500 * 6500) {
           scene.remove(group);
           stationDetail.dispose();
           stationDetail = undefined;
@@ -1012,7 +1016,7 @@ export function createHero(
     },async(r,data,current,releasePrevious)=>{
       const group=new THREE.Group();group.name=`region-${r.id}`;
       const step=async()=>{
-        if(loading.canDraw)await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+        if(loading.canDraw)await yieldFrameWork(0);
         else await yieldToBrowser();
         if(!current())throw new Error('Region superseded');
       };
@@ -1067,7 +1071,7 @@ export function createHero(
       await programs;
       await uploadLiveTexture(data.photo, current);
       if(!current())throw new Error('Region superseded');
-      await prepareRegionBuffers(renderer,camera,group,current);
+      await uploadModel(group,current);
       await step();
       } catch(error) {
         disposeGroup(group);road?.dispose();built?.dispose();campusNormal?.dispose();
@@ -1201,13 +1205,14 @@ export function createHero(
       southOuterRemove = installOverview(next);
     };
 
-    const residentYield = () => loading.canDraw ? new Promise<void>(resolve => requestAnimationFrame(() => resolve())) : yieldToBrowser();
+    const residentYield = () => loading.canDraw ? yieldFrameWork(0) : yieldToBrowser();
     let residentSouthJob: Promise<boolean> | undefined;
     const ensureResidentSouth = (priority?: RequestPriority) => residentSouthJob ??= getSouthSurvey(priority).then(async survey=>{
       if(!survey)return false;
       const skyline=await buildResidentCity(env,hf,survey.buildings,survey.region.box,residentYield);
       skyline.mesh.name='southern-basin-buildings';
       await prepare(skyline.mesh);
+      if(loading.canDraw)await uploadModel(skyline.mesh,()=>true);
       basinLod.register(survey.buildings);
       installOverview(skyline,basinLod.detail);
       clearSouthSample();
@@ -1219,6 +1224,7 @@ export function createHero(
       const skyline=await buildResidentCity(env,hf,survey.buildings,undefined,residentYield);
       skyline.mesh.name='yamashina-survey';
       await prepare(skyline.mesh);
+      if(loading.canDraw)await uploadModel(skyline.mesh,()=>true);
       const update=(region:CityRegion|null)=>{skyline.mesh.visible=region?.id!=='yamashina';};
       basinLod.register(survey.buildings);
       update(detailRegion);overviews.push(update);basinLod.detail.add(skyline.mesh);
@@ -1229,6 +1235,7 @@ export function createHero(
       const skyline=await buildResidentCity(env,hf,data,undefined,residentYield);
       skyline.mesh.name='yamashina-basin';
       await prepare(skyline.mesh);
+      if(loading.canDraw)await uploadModel(skyline.mesh,()=>true);
       basinLod.register(data);basinLod.detail.add(skyline.mesh);
     }).catch(error=>console.warn('Yamashina basin outlines unavailable',error));
     const residentWestJobs: Partial<Record<'otokuni' | 'otokuni-tennozan', Promise<((x: number, z: number) => boolean) | null>>> = {};
@@ -1239,6 +1246,7 @@ export function createHero(
         const skyline=await buildResidentCity(env,hf,data,undefined,residentYield);
         skyline.mesh.name=name;
         await prepare(skyline.mesh);
+        if(loading.canDraw)await uploadModel(skyline.mesh,()=>true);
         if(name==='otokuni-tennozan'){
           // Only these footprints have a counterpart in the detailed confluence survey.
           // The southern ward rectangle also covers Muko but supplies no houses there.
@@ -1312,13 +1320,7 @@ export function createHero(
         if(regionLoader.id==='osaka')void regionLoader.request(null);
         // Pace heavy regional ensemble builds across separate animation frames so first-interaction travel never hitches.
         await nextAnimationFrame();
-        biwaMesh?.refit(result.ground);
         aircraft.setGround(result.ground);
-        void osakaWaterSurface(env,terrain.uniforms,result.ground).then(async osakaWater=>{
-          await prepare(osakaWater);
-          await prepareRegionBuffers(renderer,camera,osakaWater,()=>true);
-          scene.add(osakaWater);
-        }).catch(error=>console.warn('Osaka river & bay water unavailable',error));
         // moveExplorer keeps a 500 m safety margin inside its camera bounds.
         const [w,n,e,s]=result.bounds;
         travelBounds=[w-500,n-500,e+500,s+500];
@@ -1327,16 +1329,23 @@ export function createHero(
         terrain.uniforms.uTerrainBounds.value.set(...result.bounds);
         terrain.uniforms.uSurveyOn.value=1;
         void (async()=>{
+          if(biwaMesh)await biwaMesh.refitAsync(result.ground);
+          const osakaWater=await osakaWaterSurface(env,terrain.uniforms,result.ground);
+          await prepare(osakaWater);
+          await uploadModel(osakaWater,()=>true);
+          scene.add(osakaWater);
+        })().catch(error=>console.warn('Osaka river & bay water unavailable',error));
+        void (async()=>{
           await nextAnimationFrame();
-          const airports=buildKansaiAirports(env,result.ground);
+          const airports=await buildKansaiAirportsAsync(env,result.ground);
           await prepare(airports);
-          await prepareRegionBuffers(renderer,camera,airports,()=>true);
+          await uploadModel(airports,()=>true);
           scene.add(airports);
           await nextAnimationFrame();
-          const osakaIcons=buildOsakaLandmarks(env,result.ground);
+          const osakaIcons=await buildOsakaLandmarksAsync(env,result.ground);
           casts(osakaIcons);
           await prepare(osakaIcons);
-          await prepareRegionBuffers(renderer,camera,osakaIcons,()=>true);
+          await uploadModel(osakaIcons,()=>true);
           scene.add(osakaIcons);shadow.invalidate(false);
         })().catch(error=>console.warn('Regional landmarks unavailable',error));
         void import('./regional-fireworks').then(({regionalFireworks})=>{
