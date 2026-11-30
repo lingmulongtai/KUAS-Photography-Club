@@ -1462,17 +1462,16 @@ export function createHero(
   heroControls.addEventListener('pointerdown', event => {
     heldPointers.add(event.pointerId);
     idleCamera.pause();
-    warmRegionalOnInteract?.();
+    const target = event.target as Element;
+    // A press on the landscape can start a look gesture. Navigation preloads in flyTo and setExploring.
+    if (el.contains(target) && !target.closest('.views')) warmRegionalOnInteract?.();
   }, true);
   const releasePointer = (event: PointerEvent) => {
     if (heldPointers.delete(event.pointerId)) idleCamera.pause();
   };
   window.addEventListener('pointerup', releasePointer, true);
   window.addEventListener('pointercancel', releasePointer, true);
-  heroControls.addEventListener('keydown', event => {
-    idleCamera.pause();
-    if (['Enter', ' ', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'w', 'a', 's', 'd', 'q', 'e'].includes(event.key)) warmRegionalOnInteract?.();
-  }, true);
+  heroControls.addEventListener('keydown', () => idleCamera.pause(), true);
   let exploring=false,freeBearing=0,freePitch=0,lastInput=performance.now(),nextAreaCheck=0;
   const freePosition=new THREE.Vector3(),freeCenter=new THREE.Vector3();
   const keys=new Set<string>();
