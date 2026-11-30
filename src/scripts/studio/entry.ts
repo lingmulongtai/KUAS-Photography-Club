@@ -69,10 +69,10 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach(root => {
     });
   });
 
-  function showUnavailable() {
+  function showUnavailable(message = stage.dataset.unavailable!) {
     stage.classList.add('no-gl');
     stage.setAttribute('aria-busy', 'false');
-    stage.querySelector<HTMLElement>('[data-scene-status]')!.textContent = stage.dataset.unavailable!;
+    stage.querySelector<HTMLElement>('[data-scene-status]')!.textContent = message;
   }
 
   const observer = new IntersectionObserver(async entries => {
@@ -82,9 +82,17 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach(root => {
       showUnavailable();
       return;
     }
+    const runtime = await import('./main').catch(() => null);
+    if (!runtime) {
+      showUnavailable(stage.dataset.failed!);
+      const retry = stage.querySelector<HTMLButtonElement>('[data-scene-retry]')!;
+      retry.hidden = false;
+      // A failed module import stays cached for this document.
+      retry.addEventListener('click', () => location.reload(), { once: true });
+      return;
+    }
     try {
-      const { mountStudio } = await import('./main');
-      chooseMission = mountStudio(root, missionId, () => setMission(null));
+      chooseMission = runtime.mountStudio(root, missionId, () => setMission(null));
       if (!chooseMission) showUnavailable();
       else if (missionId) {
         setMission(missionId);
