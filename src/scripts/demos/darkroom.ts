@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mountStage, setText, type Demo } from '../gl/stage';
 import { HASH, VS_QUAD, fullscreenQuad, quadCamera } from '../gl/shaders';
+import { isLowPower } from '../gl/low-power';
 import { pageLanguage } from '../../lib/i18n';
 
 const FS = /* glsl */ `
@@ -80,6 +81,7 @@ function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, sources:
   const steps = pageLanguage() === 'en' ? ['DEVELOP', 'STOP', 'FIX'] : ['現像 DEV', '停止 STOP', '定着 FIX'];
   const loader = new THREE.TextureLoader();
   const textures = new Map<string, THREE.Texture>();
+  const releasePrevious = isLowPower();
   const photo = (index: number) => {
     const src = sources[index];
     if (!src) return null;
@@ -154,7 +156,11 @@ function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, sources:
       }
       const dv = Math.min(1, Math.max(0, (lt - 1.2) / 7.3));
       const u = mat.uniforms;
-      if (current?.image) u.tPhoto.value = current;
+      if (current?.image && u.tPhoto.value !== current) {
+        // Keep the decoded photo for the next cycle, but release its GPU allocation on smaller devices.
+        if (releasePrevious) u.tPhoto.value?.dispose();
+        u.tPhoto.value = current;
+      }
       u.uFade.value = lt < 1.2 ? lt / 1.2 : lt > 11 ? Math.max(0, 12 - lt) : 1;
       u.uDev.value = 1 - Math.pow(1 - dv, 1.6);
       u.uRot.value = -0.03 + 0.02 * Math.sin(cyc * 2.1);

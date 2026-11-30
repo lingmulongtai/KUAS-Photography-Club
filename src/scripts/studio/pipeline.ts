@@ -1,5 +1,8 @@
 import * as THREE from 'three';
+import { isLowPower } from '../gl/low-power';
 import { SENSOR_H, cameraEV, focusedFov, type Shot } from './optics';
+
+export { isLowPower };
 
 /**
  * A small "camera" renderer: the scene is rendered in linear HDR, averaged over the
@@ -827,9 +830,4 @@ export class Stacker {
     this.sum.dispose();
     this.out?.dispose();
   }
-}
-
-export function isLowPower() {
-  if (typeof window === 'undefined') return false;
-  return matchMedia('(max-width: 720px)').matches || (navigator.hardwareConcurrency ?? 8) <= 4;
 }
