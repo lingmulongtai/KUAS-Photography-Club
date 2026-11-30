@@ -352,9 +352,9 @@ export function createLabels(
   const lastCam = new THREE.Vector3(Infinity, 0, 0);
   const occluded = new Map<string, boolean>();
 
-  if (typeof document !== 'undefined' && document.fonts?.ready) {
-    void document.fonts.ready.then(() => { forceMeasure = true; });
-  }
+  // Font loads, viewport changes and translated text can each resize the labels.
+  const labelSizes = new ResizeObserver(() => { forceMeasure = true; });
+  for (const item of items) labelSizes.observe(item.text, { box: 'border-box' });
 
   function applySlot(it: (typeof items)[number], slot: PinSlot) {
     if (it.slot === slot) return;
@@ -402,7 +402,7 @@ export function createLabels(
         blocks = avoid();
         forceAvoid = false;
       }
-      if (forceMeasure || frame % 30 === 1) {
+      if (forceMeasure) {
         forceMeasure = false;
         for (const it of items) {
           it.labelWidth = it.text.offsetWidth;
