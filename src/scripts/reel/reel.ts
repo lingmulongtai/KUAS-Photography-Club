@@ -142,7 +142,7 @@ export function mountReel(root: HTMLElement) {
     if (skip) skip.hidden = true;
     stopScramble?.();
   };
-  skip?.addEventListener('click', () => { finishEntrance(); stage.focus({ preventScroll: true }); });
+  skip?.addEventListener('click', () => { finishEntrance(); stage.focus({ preventScroll: true }); run(); });
   // only while the deal is playing on screen: a key pressed elsewhere on the page must not spend it
   const onKey = (e: KeyboardEvent) => {
     if (start && phase !== 'open' && (e.key === 'Escape' || e.key === 'Tab')) finishEntrance();
@@ -215,7 +215,8 @@ export function mountReel(root: HTMLElement) {
     e.preventDefault();
   });
   stage.addEventListener('pointerenter', () => (hover = true));
-  stage.addEventListener('pointerleave', () => (hover = false));
+  stage.addEventListener('pointerleave', () => { hover = false; run(); });
+  root.addEventListener('focusout', () => run());
   // bring a card that gets keyboard focus round to the front
   slots.forEach((el, i) =>
     el.addEventListener('focus', () => {
@@ -234,8 +235,10 @@ export function mountReel(root: HTMLElement) {
   /* ---- frame loop, paused while off screen ---- */
   let visible = false;
   let running = false;
+  let wakeTimer: number | undefined;
   const run = () => {
-    if (running || !visible) return;
+    window.clearTimeout(wakeTimer);
+    if (running || !visible || (phase === 'deal' && !start)) return;
     running = true;
     prev = performance.now();
     requestAnimationFrame(frame);
@@ -280,9 +283,11 @@ export function mountReel(root: HTMLElement) {
       if (x > 0.55) root.classList.add('is-open');
       if (x >= 1) finishEntrance();
     }
+    const autoSpin = !motion.matches && !dragging && !hover && !root.contains(document.activeElement);
     if (phase !== 'deal') {
-      if (!motion.matches && !dragging && !hover && now > idleUntil && !root.contains(document.activeElement)) target -= AUTO_SPIN * dt;
-      if (motion.matches) spin = target;
+      if (autoSpin && now >= idleUntil) target -= AUTO_SPIN * dt;
+      // Card transforms are rounded to four decimal places in radians.
+      if (motion.matches || Math.abs(target - spin) < 0.00005) spin = target;
       else spin += (target - spin) * (1 - Math.exp(-dt * 6));
     }
 
@@ -323,8 +328,13 @@ export function mountReel(root: HTMLElement) {
         el.style.visibility = pose.visible ? '' : 'hidden';
       }
     }
-    if (motion.matches) running = false;
-    else requestAnimationFrame(frame);
+    if (!motion.matches && (phase !== 'open' || spin !== target || (autoSpin && now >= idleUntil))) {
+      requestAnimationFrame(frame);
+    } else {
+      running = false;
+      // Resume when a manual turn's pause expires, even without another pointer event.
+      if (phase === 'open' && autoSpin && now < idleUntil) wakeTimer = window.setTimeout(run, Math.ceil(idleUntil - now));
+    }
   }
   const updateMotion = () => {
     if (motion.matches) {
