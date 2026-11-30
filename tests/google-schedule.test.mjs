@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {parseGoogleSchedule,fetchGoogleSchedule} from '../src/lib/google-schedule.ts';
+import {addToCalendarUrl} from '../src/lib/calendar-link.ts';
 const now=new Date('2026-11-01T00:00:00Z');
 const calendar=(...events)=>'BEGIN:VCALENDAR\r\nVERSION:2.0\r\n'+events.map(e=>'BEGIN:VEVENT\r\n'+e.join('\r\n')+'\r\nEND:VEVENT\r\n').join('')+'END:VCALENDAR';
 
@@ -51,4 +52,15 @@ test('old ongoing all-day events are clipped to the current viewing window',asyn
 });
 test('minute-frequency recurrences are rejected before allocating their instances',async()=>{
   await assert.rejects(parseGoogleSchedule(calendar(['UID:dense','DTSTAMP:20261001T000000Z','SUMMARY:Dense','DTSTART:20261106T090000Z','DTEND:20261106T090100Z','RRULE:FREQ=MINUTELY;COUNT=3000']),now),/frequency/);
+});
+
+test('all-day links preserve the full outing even on a shared day or across the display boundary',async()=>{
+  const base=['DTSTAMP:20261001T000000Z','SUMMARY:Camp','LOCATION:Kyoto'];
+  const feed=await parseGoogleSchedule(calendar(
+    ['UID:long',...base,'DTSTART;VALUE=DATE:20261230','DTEND;VALUE=DATE:20270103'],
+    ['UID:one',...base,'DTSTART;VALUE=DATE:20270101','DTEND;VALUE=DATE:20270102'],
+  ),new Date('2027-01-01T03:00:00Z'));
+  const dates=event=>new URL(addToCalendarUrl(event)).searchParams.get('dates');
+  assert.deepEqual(feed.events.filter(e=>e.date==='2027-01-01').map(dates).sort(),['20261230/20270103','20270101/20270102']);
+  assert.equal(dates(feed.events.find(e=>e.date==='2027-01-02')),'20261230/20270103');
 });

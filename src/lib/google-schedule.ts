@@ -32,6 +32,7 @@ export async function parseGoogleSchedule(text:string,now=new Date()):Promise<Li
       const first=instance.isFullDay?floatingDate(instance.start):jstDate(instance.start);
       // End is exclusive for all-day events. Show ongoing multi-day events on each day.
       const last=instance.isFullDay?floatingDate(new Date(+instance.end-1)):jstDate(new Date(Math.max(+instance.start,+instance.end-1)));
+      const allDayRange = instance.isFullDay && first < last ? { start: first, endExclusive: floatingDate(instance.end) } : undefined;
       const endDate=jstDate(instance.end);
       const time=first===endDate
         ? jstTime(instance.start)+(+instance.end>+instance.start?'–'+jstTime(instance.end):'')
@@ -44,7 +45,7 @@ export async function parseGoogleSchedule(text:string,now=new Date()):Promise<Li
       for(let day=new Date(visibleFirst+'T00:00:00Z'),i=0;i<370&&day.toISOString().slice(0,10)<=last&&day.toISOString().slice(0,10)<jstDate(to);i++,day=new Date(+day+86400000)) {
         const date=day.toISOString().slice(0,10);
         if(date<jstDate(from)||date>=jstDate(to))continue;
-        events.push({date,title,kind,...(!instance.isFullDay?{time}:{}),...(plain(event.location)?{place:plain(event.location)}:{})});
+        events.push({date,title,kind,...(allDayRange?{allDayRange}:{}),...(!instance.isFullDay?{time}:{}),...(plain(event.location)?{place:plain(event.location)}:{})});
         if(events.length>2000)throw new Error('Calendar event limit exceeded');
       }
     }
@@ -58,7 +59,7 @@ export async function parseGoogleSchedule(text:string,now=new Date()):Promise<Li
       titleEn:'Regular meeting cancelled for campus festival preparations',kind:'other',
     });
   }
-  const unique=[...new Map(events.map(e=>[JSON.stringify([e.date,e.title,e.time??'',e.place??'']),e])).values()];
+  const unique=[...new Map(events.map(e=>[JSON.stringify([e.date,e.title,e.time??'',e.place??'',e.allDayRange]),e])).values()];
   unique.sort((a,b)=>a.date.localeCompare(b.date)||(a.time??'').localeCompare(b.time??'')||a.title.localeCompare(b.title));
   return {events:unique,updatedAt:now.toISOString(),from:jstDate(from),to:jstDate(to)};
 }

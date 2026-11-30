@@ -5,6 +5,8 @@ export type EventKind = 'meeting' | 'trip' | 'event' | 'deadline' | 'other';
 
 export interface ScheduleEvent {
   date: string;
+  /** Original date-only bounds when a multi-day event appears on several calendar rows. */
+  allDayRange?: { start: string; endExclusive: string };
   title: string;
   titleEn?: string;
   kind: EventKind;
