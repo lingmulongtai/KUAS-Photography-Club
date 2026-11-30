@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'vite';
+import {packLandmark} from './landmark-glb.mjs';
 import {roofNormalUri,tileCoordinates} from './roof-tile-material.mjs';
 import {maritimeMuseum,museumParts} from './maritime-museum.mjs';
 import {cityMuseum,cityMuseumParts,cityMuseumRing} from './kobe-city-museum.mjs';
@@ -72,10 +73,7 @@ function glb(parts){
     doc.materials.push({...doc.materials[0],name:'Fired tile courses',normalTexture:{index:0}});
   }
   doc.buffers=[{byteLength:offset}];
-  const text=Buffer.from(JSON.stringify(doc)),n=(text.length+3)&~3,header=Buffer.alloc(20),chunk=Buffer.alloc(8);
-  header.write('glTF');header.writeUInt32LE(2,4);header.writeUInt32LE(28+n+offset,8);header.writeUInt32LE(n,12);header.write('JSON',16);
-  chunk.writeUInt32LE(offset);chunk.writeUInt32LE(0x004e4942,4);
-  return {data:Buffer.concat([header,text,Buffer.alloc(n-text.length,32),chunk,...chunks]),min,max};
+  return {data: packLandmark(doc, Buffer.concat(chunks)), min, max};
 }
 try{
   const {LANDMARKS}=await load('landmarks'),{imperialPalace}=await load('imperial-palace'),{nijoCastle}=await load('nijo-castle');

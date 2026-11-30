@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync,existsSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
+import {MeshoptDecoder} from 'meshoptimizer';
 import {VectorTile} from '@mapbox/vector-tile';
 import Pbf from 'pbf';
 import {KANSAI} from '../src/data/kansai.ts';
@@ -13,6 +14,17 @@ import {railStructure} from '../src/scripts/kansai/rail.ts';
 const root=new URL('../public/kansai/',import.meta.url);
 const json=file=>JSON.parse(readFileSync(new URL(file,root),'utf8'));
 const owner=prefectureLookup(json('prefectures.json').features);
+
+async function viewBytes(glb, jsonLength, view) {
+  const bin = glb.subarray(28 + jsonLength);
+  const encoded = view.extensions?.EXT_meshopt_compression;
+  if (!encoded) return bin.subarray(view.byteOffset, view.byteOffset + view.byteLength);
+  await MeshoptDecoder.ready;
+  const data = Buffer.alloc(view.byteLength);
+  const {byteOffset, byteLength, byteStride, count, mode} = encoded;
+  MeshoptDecoder.decodeGltfBuffer(data, count, byteStride, bin.subarray(byteOffset, byteOffset + byteLength), mode);
+  return data;
+}
 
 test('Todaiji roofs and landmark masks remain aligned with the two surveyed buildings',()=>{
   for(const [id,lat,lon,height] of [['todaiji',34.68899310,135.83987322,48.742],
@@ -232,7 +244,7 @@ test('pitched roof planes retain the courtyard opening and meet at the recorded 
   }
 });
 
-test('Maya cable stations follow their two distinct footprints and the upper clock pavilion stands above the arcade',()=>{
+test('Maya cable stations follow their two distinct footprints and the upper clock pavilion stands above the arcade',async()=>{
   for(const [id,lat,lon] of [['maya-cable-station',34.7199073,135.2161210],['maya-cable-niji',34.7272595,135.2122112]]){
     const b=json('landmarks/index.json').find(row=>row.id===id);
     assert.equal(b.pref,'28');
@@ -241,12 +253,12 @@ test('Maya cable stations follow their two distinct footprints and the upper clo
     const length=bytes.readUInt32LE(12),gltf=JSON.parse(bytes.toString('utf8',20,20+length));
     const pos=gltf.accessors[gltf.meshes[0].primitives[0].attributes.POSITION];
     if(id==='maya-cable-niji'){
-      const offset=28+length+(gltf.bufferViews[pos.bufferView].byteOffset??0),peak=pos.max[1];
+      const vertices=await viewBytes(bytes,length,gltf.bufferViews[pos.bufferView]),peak=pos.max[1];
       assert.ok(peak>11 && peak<13);
       let topX=0,topZ=0,count=0;
       for(let i=0;i<pos.count;i++){
-        if(Math.abs(bytes.readFloatLE(offset+i*12+4)-peak)>.01)continue;
-        topX+=bytes.readFloatLE(offset+i*12);topZ+=bytes.readFloatLE(offset+i*12+8);count++;
+        if(Math.abs(vertices.readFloatLE(i*12+4)-peak)>.01)continue;
+        topX+=vertices.readFloatLE(i*12);topZ+=vertices.readFloatLE(i*12+8);count++;
       }
       // The four-sided clock is on the uphill half, behind the southwest-facing entrance.
       const angle=324.9*Math.PI/180,x=topX/count,z=topZ/count;
@@ -258,15 +270,15 @@ test('Maya cable stations follow their two distinct footprints and the upper clo
   }
 });
 
-test('the Old Settlement museum replaces its footprint with six eastern columns and a higher western vault',()=>{
+test('the Old Settlement museum replaces its footprint with six eastern columns and a higher western vault',async()=>{
   const row=json('landmarks/index.json').find(r=>r.id==='kobe-city-museum');
   assert.equal(row.pref,'28');assert.ok(inPolygon([135.19292572,34.68728169],row.rings));
   const bytes=readFileSync(new URL('landmarks/kobe-city-museum.glb',root));
   const length=bytes.readUInt32LE(12),gltf=JSON.parse(bytes.toString('utf8',20,20+length));
-  const p=gltf.accessors[0],offset=28+length+gltf.bufferViews[p.bufferView].byteOffset,ang=1.9*Math.PI/180;
+  const p=gltf.accessors[0],vertices=await viewBytes(bytes,length,gltf.bufferViews[p.bufferView]),ang=1.9*Math.PI/180;
   const columns=new Set();let westTop=0,eastTop=0;
   for(let i=0;i<p.count;i++){
-    const px=bytes.readFloatLE(offset+i*12),y=bytes.readFloatLE(offset+i*12+4),pz=bytes.readFloatLE(offset+i*12+8);
+    const px=vertices.readFloatLE(i*12),y=vertices.readFloatLE(i*12+4),pz=vertices.readFloatLE(i*12+8);
     const x=px*Math.cos(ang)+pz*Math.sin(ang),z=pz*Math.cos(ang)-px*Math.sin(ang);
     if(x>26.58 && Math.abs(y-8.9)<.01)columns.add(Math.round(z/3)*3);
     if(x<0)westTop=Math.max(westTop,y);
