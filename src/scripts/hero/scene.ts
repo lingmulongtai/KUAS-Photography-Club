@@ -641,10 +641,6 @@ export function createHero(
       biwaMesh=lake;
       const biwaBridges=buildBiwaBridges(env);
       await Promise.all([prepare(lake),prepare(biwaBridges)]);
-      if(loading.canDraw){
-        await uploadModel(lake,()=>true);
-        await uploadModel(biwaBridges,()=>true);
-      }
       scene.add(lake,biwaBridges);
       return true;
     }).catch(error=>{lakeReady=undefined;console.warn('Lake survey unavailable',error);return false;});
@@ -1213,7 +1209,6 @@ export function createHero(
       const next = await buildSouthOverview(env, filtered, (x, z) => hf.height(x, z));
       next.mesh.name = 'south-overview';
       await prepare(next.mesh);
-      await uploadModel(next.mesh, () => true);
       southOuterRemove?.();
       southOuterRemove = installOverview(next);
     };
@@ -1225,7 +1220,6 @@ export function createHero(
       const skyline=await buildResidentCity(env,hf,survey.buildings,survey.region.box,residentYield);
       skyline.mesh.name='southern-basin-buildings';
       await prepare(skyline.mesh);
-      if(loading.canDraw)await uploadModel(skyline.mesh,()=>true);
       basinLod.register(survey.buildings);
       installOverview(skyline,basinLod.detail);
       clearSouthSample();
@@ -1237,7 +1231,6 @@ export function createHero(
       const skyline=await buildResidentCity(env,hf,survey.buildings,undefined,residentYield);
       skyline.mesh.name='yamashina-survey';
       await prepare(skyline.mesh);
-      if(loading.canDraw)await uploadModel(skyline.mesh,()=>true);
       const update=(region:CityRegion|null)=>{skyline.mesh.visible=region?.id!=='yamashina';};
       basinLod.register(survey.buildings);
       update(detailRegion);overviews.push(update);basinLod.detail.add(skyline.mesh);
@@ -1248,7 +1241,6 @@ export function createHero(
       const skyline=await buildResidentCity(env,hf,data,undefined,residentYield);
       skyline.mesh.name='yamashina-basin';
       await prepare(skyline.mesh);
-      if(loading.canDraw)await uploadModel(skyline.mesh,()=>true);
       basinLod.register(data);basinLod.detail.add(skyline.mesh);
     }).catch(error=>console.warn('Yamashina basin outlines unavailable',error));
     const residentWestJobs: Partial<Record<'otokuni' | 'otokuni-tennozan', Promise<((x: number, z: number) => boolean) | null>>> = {};
@@ -1259,7 +1251,6 @@ export function createHero(
         const skyline=await buildResidentCity(env,hf,data,undefined,residentYield);
         skyline.mesh.name=name;
         await prepare(skyline.mesh);
-        if(loading.canDraw)await uploadModel(skyline.mesh,()=>true);
         if(name==='otokuni-tennozan'){
           // Only these footprints have a counterpart in the detailed confluence survey.
           // The southern ward rectangle also covers Muko but supplies no houses there.
@@ -1341,26 +1332,25 @@ export function createHero(
         labels?.setGround(result.ground,result.bounds);
         terrain.uniforms.uTerrainBounds.value.set(...result.bounds);
         terrain.uniforms.uSurveyOn.value=1;
+        // Wait for any active camera flight to finish before building distant Kansai water, airports
+        // and Osaka/Nara landmarks so the flight animation itself stays free of background geometry churn.
+        const waitForFlight = async () => { while (flight) await nextAnimationFrame(); };
         void (async()=>{
+          await waitForFlight();
           if(biwaMesh)await biwaMesh.refitAsync(result.ground);
           const osakaWater=await osakaWaterSurface(env,terrain.uniforms,result.ground);
           await prepare(osakaWater);
-          await uploadModel(osakaWater,()=>true);
           scene.add(osakaWater);
-        })().catch(error=>console.warn('Osaka river & bay water unavailable',error));
-        void (async()=>{
-          await nextAnimationFrame();
+          await waitForFlight();
           const airports=await buildKansaiAirportsAsync(env,result.ground);
           await prepare(airports);
-          await uploadModel(airports,()=>true);
           scene.add(airports);
-          await nextAnimationFrame();
+          await waitForFlight();
           const osakaIcons=await buildOsakaLandmarksAsync(env,result.ground);
           casts(osakaIcons);
           await prepare(osakaIcons);
-          await uploadModel(osakaIcons,()=>true);
           scene.add(osakaIcons);shadow.invalidate(false);
-        })().catch(error=>console.warn('Regional landmarks unavailable',error));
+        })().catch(error=>console.warn('Regional ensembles unavailable',error));
         void import('./regional-fireworks').then(({regionalFireworks})=>{
           updateFireworks=regionalFireworks(scene,env,result.ground,!!opts.reducedMotion,prepare);
         }).catch(error=>console.warn('Regional fireworks unavailable',error));

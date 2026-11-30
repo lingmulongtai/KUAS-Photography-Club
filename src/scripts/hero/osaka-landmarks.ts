@@ -5,8 +5,8 @@ import { OUTLINES } from './landmark-outlines';
 import { inRing, inset, ringOf } from './landmark-kit';
 import { buildAbenoHarukas } from './abeno-harukas';
 import { buildTsutenkaku } from './tsutenkaku-tower';
-import { buildUsj, inUsjClearing, inUsjModel } from './osaka-usj';
-import { buildHeijoPalace, inHeijoClearing, inHeijoModel } from './nara-heijo';
+import { buildUsj, buildUsjSteps, inUsjClearing, inUsjModel } from './osaka-usj';
+import { buildHeijoPalace, buildHeijoPalaceSteps, inHeijoClearing, inHeijoModel } from './nara-heijo';
 import { yieldFrameWork } from './task-yield';
 
 // Generic survey buildings inside these outlines give way to the bespoke models.
@@ -44,17 +44,27 @@ export async function buildOsakaLandmarksAsync(
   extras: readonly ((b: LandmarkBuilder, ground: GroundFn) => void)[] = [],
 ): Promise<THREE.Group> {
   const b = createLandmarkBuilder();
-  const tasks: (() => void)[] = [
-    () => buildAbenoHarukas(b, ground),
-    () => buildTsutenkaku(b, ground),
-    () => buildUsj(b, ground),
-    () => buildHeijoPalace(b, ground),
-    ...extras.map(addEnsemble => () => addEnsemble(b, ground)),
-  ];
-  for (const task of tasks) {
+  const runStep = async (fn: () => void) => {
     const start = performance.now();
-    task();
+    fn();
     await yieldFrameWork(performance.now() - start);
+  };
+  await runStep(() => buildAbenoHarukas(b, ground));
+  await runStep(() => buildTsutenkaku(b, ground));
+  const usj = buildUsjSteps(b, ground);
+  for (;;) {
+    const start = performance.now();
+    const step = usj.next();
+    await yieldFrameWork(performance.now() - start);
+    if (step.done) break;
   }
+  const heijo = buildHeijoPalaceSteps(b, ground);
+  for (;;) {
+    const start = performance.now();
+    const step = heijo.next();
+    await yieldFrameWork(performance.now() - start);
+    if (step.done) break;
+  }
+  for (const addEnsemble of extras) await runStep(() => addEnsemble(b, ground));
   return finalizeLandmarkGroup(b, env, 'osaka-skyline-landmarks');
 }

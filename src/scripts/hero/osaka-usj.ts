@@ -57,16 +57,20 @@ const SLATE: RGB = [.20, .25, .31];
 const ROCK: RGB = [.34, .31, .28];
 const WARM: RGB = [.95, .72, .42];
 
-export function buildUsj(b: LandmarkBuilder, ground: GroundFn) {
+export function* buildUsjSteps(b: LandmarkBuilder, ground: GroundFn): Generator<void, void, void> {
   const random = rng(20011);
   const lagoonY = ground(-29890, 37565) + .35;
   for (const ring of waters) water(b, ring, Math.min(lagoonY, ground(centroid(ring).x, centroid(ring).z) + .35));
 
   hogwarts(b, ground, random);
+  yield;
   nintendo(b, ground);
+  yield;
   globeAndGate(b, ground);
+  yield;
   jurassic(b, ground);
   amity(b, ground);
+  yield;
 
   const skip = (x: number, z: number) => waters.some(r => inRing(inset(r, -3), x, z)) ||
     Math.hypot(x - castleCentre.x, z - castleCentre.z) < 45;
@@ -89,14 +93,21 @@ export function buildUsj(b: LandmarkBuilder, ground: GroundFn) {
   ];
   for (const [name, style, setback] of rows) {
     for (const line of lines[name]) for (const side of [-1, 1]) facadeRow(b, ground, line, side, setback, style, random, skip);
+    yield;
   }
 
   const glow = (r: number, g: number, bl: number): RGB => [r, g, bl];
   coaster(b, ground, COASTERS.hollywoodDream, { peak: 43, rail: [.92, .92, .95], spine: [.80, .80, .84], support: [.82, .82, .85],
     glow: glow(1, .45, .85) });
+  yield;
   coaster(b, ground, COASTERS.flyingDinosaur, { peak: 37, rail: [.22, .42, .26], spine: [.20, .38, .24], support: [.30, .42, .30], gauge: .7 });
+  yield;
   coaster(b, ground, COASTERS.hippogriff, { peak: 12, rail: [.40, .30, .22], spine: [.32, .26, .20], support: [.36, .30, .24] });
   coaster(b, ground, COASTERS.mineCart, { peak: 9, rail: [.55, .38, .20], spine: [.42, .28, .16], support: [.50, .36, .22] });
+}
+
+export function buildUsj(b: LandmarkBuilder, ground: GroundFn) {
+  for (const _ of buildUsjSteps(b, ground)) { /* synchronous completion */ }
 }
 
 /** Hogwarts: a crag of stacked rock, a curtain wall on the mapped outline and spired towers. */
