@@ -333,7 +333,6 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     },
     async(photo,needed)=>{await preparePhoto(photo,needed);},
   );
-  let shaderReady:Promise<unknown>|undefined;
   let running=0,last= -Infinity;
   const fallbackBudget=regionalBudgetForTier(2);
   let activeUnload=fallbackBudget.groundUnload;
@@ -381,7 +380,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
         const material=new THREE.ShaderMaterial({uniforms:{...env,...boundary,uPhoto:{value:photo},uMidPhoto,uMidPhotoBox,uMidPhotoMatch,uClose,uCloseBox,uCloseMatch,uGroundFar,uDistrict,uDistrictBox,uInset,uInsetBox,uKyotoBox},vertexShader,fragmentShader,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
         const mesh=new THREE.Mesh(geometry,material);
         mesh.layers.enable(SHADOW_LAYER);
-        await (shaderReady??=prepare(mesh));
+        await prepare(mesh);
         if(state.distance>activeUnload){mesh.geometry.dispose();material.dispose();photo.dispose();return;}
         if(uploadMesh)await uploadMesh(mesh,()=>state.distance<=activeUnload);
         if(state.distance>activeUnload){mesh.geometry.dispose();material.dispose();photo.dispose();return;}

@@ -270,7 +270,7 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
   const sacredMat=sacredMaterial(env,boundary);
   const warmStreetMaterials=[...streetMaterials,sacredMat];
   let shadowDirty=false,nextShadow=0;
-  let skylineReady:Promise<unknown>|undefined,streetReady:Promise<unknown>|undefined,cityReady:Promise<unknown>|undefined;
+  let streetReady:Promise<unknown>|undefined,cityReady:Promise<unknown>|undefined;
 
   const loaded=new Map<string,Entry>(),loading=new Set<string>(),retry=new Map<string,number>();
   let wanted=new Map<string,Layer>(),last='',next=0;
@@ -357,7 +357,8 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
           if(t.zoom===16){
             await (streetReady??=prepareCityMaterials(warmStreetMaterials,prepare));
             if('cityMaterials' in result && result.cityMaterials)await (cityReady??=prepareCityMaterials(result.cityMaterials,prepare));
-          }else await (skylineReady??=prepare(result.mesh));
+          }
+          await prepare(result.mesh);
           if(uploadModel && wanted.has(id))await uploadModel(result.mesh,()=>wanted.has(id));
         }
         if(!wanted.has(id)){result?.dispose?.();return;}

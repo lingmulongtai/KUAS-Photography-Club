@@ -61,3 +61,42 @@ test('scrubbing across twilight keeps direct sunlight paired with a current shad
   update(45, 1);
   assert.equal(draws, 5, 'deferred invalidation flushes once the coalesce window elapses');
 });
+
+test('shadow.prepare precompiles custom and fallback depth materials without mutating live mesh materials', async () => {
+  const scene = new Scene();
+  const liveMat = new MeshBasicMaterial();
+  const customDepth = new MeshBasicMaterial();
+  const meshA = new Mesh(new BoxGeometry(1, 1, 1), liveMat);
+  meshA.layers.enable(SHADOW_LAYER);
+  const meshB = new Mesh(new BoxGeometry(1, 1, 1), liveMat);
+  meshB.userData.depthMaterial = customDepth;
+  scene.add(meshA, meshB);
+  const seen = [];
+  let targetBound = null;
+  const renderer = {
+    extensions: { has: name => name === 'KHR_parallel_shader_compile' },
+    getRenderTarget: () => null,
+    setRenderTarget(value) { targetBound = value; },
+    clear() {},
+    domElement: new EventTarget(),
+    getContext: () => ({ NONE: 0, drawBuffers() {} }),
+    render() {},
+    compileAsync(obj) {
+      obj.traverse(o => { if (o.isMesh) seen.push(o.material); });
+      assert.ok(targetBound, 'shadow target is bound while compiling depth shaders');
+      return Promise.resolve();
+    },
+  };
+  const env = {
+    uShadowMap: {}, uShadowOn: {}, uShadowTexel: { value: new Vector2() },
+    uShadowMatrix: { value: new Matrix4() }, uShadowBias: {}, uShadowWorld: {},
+  };
+  const shadow = createSunShadow(renderer, scene, env, 64);
+  await shadow.prepare(scene);
+  assert.equal(seen.length, 2);
+  assert.notEqual(seen[0], liveMat, 'SHADOW_LAYER mesh compiles with fallback depth material');
+  assert.equal(seen[1], customDepth, 'custom userData.depthMaterial compiles directly');
+  assert.equal(meshA.material, liveMat, 'meshA live material is restored');
+  assert.equal(meshB.material, liveMat, 'meshB live material is restored');
+  assert.equal(targetBound, null, 'previous render target is restored');
+});

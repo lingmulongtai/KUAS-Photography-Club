@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Env } from './env';
+import { nextAnimationFrame } from './task-yield.ts';
 
 /** Layer for everything that casts a sun shadow. */
 export const SHADOW_LAYER = 1;
@@ -46,6 +47,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
     softDirty = false;
   });
   let lastRender = 0;
+  let compileQueue = Promise.resolve();
   const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
 
   const shadowDir = new THREE.Vector3();
@@ -89,6 +91,37 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   }
 
   return {
+    /** Precompile shadow-pass depth shaders (custom depthMaterial or fallback) before first sunlit render. */
+    async prepare(object: THREE.Object3D) {
+      const casters: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
+      object.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh || (!o.layers.isEnabled(SHADOW_LAYER) && !o.userData.depthMaterial)) return;
+        casters.push([m, m.material]);
+      });
+      if (!casters.length) return;
+      const runCompile = (asyncMode: boolean) => {
+        const prevTarget = renderer.getRenderTarget();
+        for (const [m] of casters) m.material = (m.userData.depthMaterial as THREE.Material | undefined) ?? fallback;
+        try {
+          renderer.setRenderTarget(target);
+          return asyncMode ? renderer.compileAsync(object, camera, scene) : renderer.compile(object, camera, scene);
+        } finally {
+          for (const [m, original] of casters) m.material = original;
+          renderer.setRenderTarget(prevTarget);
+        }
+      };
+      if (renderer.extensions?.has?.('KHR_parallel_shader_compile') && typeof renderer.compileAsync === 'function') {
+        return runCompile(true);
+      }
+      if (typeof renderer.compile !== 'function') return;
+      const job = compileQueue.then(async () => {
+        await nextAnimationFrame();
+        runCompile(false);
+      });
+      compileQueue = job.catch(() => {});
+      return job;
+    },
     /** Fit the shadow to a new part of the world (for the campus view). */
     setRegion(box: THREE.Box3) {
       region.copy(box);

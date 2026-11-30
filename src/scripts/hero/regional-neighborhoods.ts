@@ -24,7 +24,7 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
   const survey=new Set(profiled);
   const activeBox={value:new THREE.Vector4(1,1,0,0)};
   const loaded=new Map<string,Batch>(),pending=new Set<string>(),retry=new Map<string,number>();
-  let wanted=new Map<string,Tile>(),previous='',next=0,near=new Set<string>(),ready=new Map<boolean,Promise<unknown>>();
+  let wanted=new Map<string,Tile>(),previous='',next=0,near=new Set<string>();
   const maskFor=({x,y}:Tile,mask:THREE.DataTexture)=>{
     const data=mask.image.data as Uint8Array;
     for(let i=0;i<256;i++)data[i]=near.has('16/'+(x*16+i%16)+'/'+(y*16+(i>>4)))?255:0;
@@ -72,8 +72,8 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
         const mesh=await residentHouseBatch(env,houses,pitched,slots,mask,activeBox);
         batch.group.add(mesh);batch.batches.push({mesh,count:houses.length});
         if(!wanted.has(t.key)){dispose(batch);return;}
-        if(!ready.has(pitched))ready.set(pitched,prepare(mesh).catch(error=>{ready.delete(pitched);throw error;}));
-        await ready.get(pitched);
+        // Always warm via prepare(): if earlier neighborhood batches were disposed, Three may have evicted the cached program.
+        await prepare(mesh);
       }
       if(!wanted.has(t.key)){dispose(batch);return;}
       maskFor(t,mask);

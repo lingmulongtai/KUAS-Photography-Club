@@ -222,7 +222,10 @@ export function createHero(
   let regionalCity:Awaited<ReturnType<typeof import('./regional-city').regionalCity>>|undefined;
   const expoAnchor=toLocal(EXPO.lat,EXPO.lon);
   let expo:ReturnType<typeof import('./regional-expo').expoGrounds>|undefined;
-  const prepare = (object: THREE.Object3D) => post.prepare(object).catch(error => {
+  const prepare = (object: THREE.Object3D) => Promise.all([
+    post.prepare(object),
+    shadow.prepare(object),
+  ]).catch(error => {
     console.warn('Scene shaders will compile on first draw', error);
   });
   // Serialize GPU buffer/texture commits for streamed regional models so arriving at a dense city
@@ -396,14 +399,15 @@ export function createHero(
       if (!region) return null;
       const progressive = !lite && !heroOpened;
       const file = lite || progressive ? region.photo.mobile.file : region.photo.file;
-      eastTexture ??= loadTexture(file, aniso, priority).then(photo => {
+      eastTexture ??= loadTexture(file, aniso, priority).then(async photo => {
+        await uploadLiveTexture(photo, () => true);
         eastBackdrop = { photo, box: region.photo.box };
         applyEastBackdrop?.(photo, region.photo.box);
         if (progressive && !eastPhotoUpgraded) {
           eastPhotoUpgraded = true;
           schedulePostOpenUpgrade(async () => {
             const full = await loadTexture(region.photo.file, aniso, 'low');
-            await uploadPhoto(renderer, full, () => true);
+            await uploadLiveTexture(full, () => true);
             const prev = eastBackdrop?.photo;
             eastBackdrop = { photo: full, box: region.photo.box };
             eastTexture = Promise.resolve(full);
@@ -529,7 +533,7 @@ export function createHero(
         if(progressive){
           schedulePostOpenUpgrade(async()=>{
             const full=await loadTexture(meta.tennozan!.file,aniso,'low');
-            await uploadPhoto(renderer,full,()=>true);
+            await uploadLiveTexture(full,()=>true);
             tennozanSlot?.setChosen({photo:full,box:meta.tennozan!.box});
             photo.dispose();
           },0);
@@ -552,7 +556,7 @@ export function createHero(
           if (progressive) {
             schedulePostOpenUpgrade(async () => {
               const full = await loadTexture(r.meta.file, aniso, 'low');
-              await uploadPhoto(renderer, full, () => true);
+              await uploadLiveTexture(full, () => true);
               if (i === sharedPhoto && sharedSlot) sharedSlot.setFallback({ photo: full, box: r.meta.box });
               else terrain.setPhoto(i + 1, full, r.meta.box);
               photo.dispose();
@@ -602,21 +606,21 @@ export function createHero(
     if (basin.atlas && targetBasinVariant && initialBasinVariant && targetBasinVariant !== initialBasinVariant) {
       schedulePostOpenUpgrade(async () => {
         const full = await loadTexture(targetBasinVariant.file, aniso, 'low');
-        await uploadPhoto(renderer, full, () => true);
+        await uploadLiveTexture(full, () => true);
         terrain.setAerialCity(full, targetBasinVariant.sheets);
       }, 1);
     }
     if (fullWideFile !== initialWideFile) {
       schedulePostOpenUpgrade(async () => {
         const full = await loadTexture(fullWideFile, aniso, 'low');
-        await uploadPhoto(renderer, full, () => true);
+        await uploadLiveTexture(full, () => true);
         terrain.setAerialWide(full);
       }, 2);
     }
     if (outer && fullOuterFile !== initialOuterFile) {
       schedulePostOpenUpgrade(async () => {
         const full = await loadTexture(fullOuterFile, aniso, 'low');
-        await uploadPhoto(renderer, full, () => true);
+        await uploadLiveTexture(full, () => true);
         terrain.setOuterPhoto(full);
       }, 3);
     }
@@ -977,7 +981,8 @@ export function createHero(
       const progressive=r.id!=='yamashina'&&!lite&&!heroOpened;
       const file=lite||progressive?r.photo.mobile.file:r.photo.file;
       if(r.id!=='yamashina')return {photo:await loadTexture(file,aniso),upgradeFile:progressive?r.photo.file:null};
-      const photo=await (eastTexture??=loadTexture(file,aniso).then(loaded=>{
+      const photo=await (eastTexture??=loadTexture(file,aniso).then(async loaded=>{
+        await uploadLiveTexture(loaded,()=>true);
         eastBackdrop={photo:loaded,box:r.photo.box};
         if(!detailRegion && !districtBase)terrain.setPhoto(0,loaded,r.photo.box);
         return loaded;
@@ -1053,6 +1058,7 @@ export function createHero(
       await step();
       road=buildRoadField(renderer,data.lines,lite?2048:4096,r.box);
       await step();
+      casts(city.group);
       const programs=prepare(group);
       built=data.coverage?occlusionTexture(data.coverage,builtSize,coreBuilt):buildOcclusion(data.buildings,r.box,builtSize,coreBuilt);
       await step();
@@ -1102,7 +1108,7 @@ export function createHero(
           if(released)return;
           const full=await loadTexture(upgradeFile,aniso,'low');
           if(released){full.dispose();return;}
-          await uploadPhoto(renderer,full,()=>!released);
+          await uploadLiveTexture(full,()=>!released);
           if(released){full.dispose();return;}
           data.setPhoto(full);
           terrain.setPhoto(0,full,r.photo.box);
@@ -1189,6 +1195,8 @@ export function createHero(
       const filtered = source.filter(([x, z]) => !mask(x, z));
       const next = await buildSouthOverview(env, filtered, (x, z) => hf.height(x, z));
       next.mesh.name = 'south-overview';
+      await prepare(next.mesh);
+      await uploadModel(next.mesh, () => true);
       southOuterRemove?.();
       southOuterRemove = installOverview(next);
     };
@@ -1326,9 +1334,10 @@ export function createHero(
           scene.add(airports);
           await nextAnimationFrame();
           const osakaIcons=buildOsakaLandmarks(env,result.ground);
+          casts(osakaIcons);
           await prepare(osakaIcons);
           await prepareRegionBuffers(renderer,camera,osakaIcons,()=>true);
-          scene.add(osakaIcons);casts(osakaIcons);shadow.invalidate();
+          scene.add(osakaIcons);shadow.invalidate(false);
         })().catch(error=>console.warn('Regional landmarks unavailable',error));
         void import('./regional-fireworks').then(({regionalFireworks})=>{
           updateFireworks=regionalFireworks(scene,env,result.ground,!!opts.reducedMotion,prepare);
