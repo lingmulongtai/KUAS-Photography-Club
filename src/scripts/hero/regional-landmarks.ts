@@ -52,32 +52,53 @@ export async function regionalLandmarks(scene:THREE.Scene,env:Env,_lights:{sun:T
   const catalogue=await json<Record[]>('landmarks/index.json');
   const excludesTree=landmarkClearings(catalogue.filter(r=>r.approaches?.length));
   const rows=catalogue.filter(row=>!kyoto.has(row.id)).map(row=>({...row,...toLocal(row.lat,row.lon),group:null as THREE.Object3D|null,
-    distance:Infinity,pending:false,retry:0}));
+    distance:Infinity,request:null as AbortController|null,retry:0}));
   const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-  let revision=0,pending=0,next=0;
+  let revision=0,next=0;
+
+  async function load(r:typeof rows[number],request:AbortController){
+    let model:THREE.Object3D|undefined;
+    try{
+      const response=await fetch(r.file,{signal:request.signal});
+      if(!response.ok)throw new Error(r.file+' '+response.status);
+      const bytes=await response.arrayBuffer();
+      if(request.signal.aborted)return;
+      model=(await loader.parseAsync(bytes,THREE.LoaderUtils.extractUrlBase(r.file))).scene;
+      if(request.signal.aborted)return;
+      if(SURVEY_DISTRICTS.has(r.id))useSurveyFacades(model,env,ground(r.x,r.z));
+      else prepareLandmarkNight(model,r.id,env,ground(r.x,r.z));
+      await prepare(model);
+      if(request.signal.aborted)return;
+      model.position.set(r.x,ground(r.x,r.z),r.z);
+      model.name=r.id;
+      scene.add(model);r.group=model;revision++;
+    }catch(error){
+      if(!request.signal.aborted){
+        r.retry=performance.now()/1000+20;
+        console.warn('Landmark model unavailable',r.id,error);
+      }
+    }finally{
+      if(model && model!==r.group)dispose(model);
+      if(r.request===request)r.request=null;
+    }
+  }
   function update(x:number,z:number,now:number){
     if(now<next)return;
     next=now+.2;
+    let pending=0;
     for(const r of rows){
       r.distance=Math.hypot(r.x-x,r.z-z);
-      if(r.group && r.distance>6200){
-        scene.remove(r.group);dispose(r.group);r.group=null;revision++;
+      if(r.distance>6200){
+        r.request?.abort();r.request=null;
+        if(r.group){scene.remove(r.group);dispose(r.group);r.group=null;revision++;}
       }
+      if(r.request)pending++;
     }
     for(const r of rows.sort((a,b)=>a.distance-b.distance)){
       if(pending>=2 || r.distance>4800)break;
-      if(r.group || r.pending || r.retry>now)continue;
-      r.pending=true;pending++;
-      void loader.loadAsync(r.file).then(async({scene:model})=>{
-        if(SURVEY_DISTRICTS.has(r.id))useSurveyFacades(model,env,ground(r.x,r.z));
-        else prepareLandmarkNight(model,r.id,env,ground(r.x,r.z));
-        await prepare(model);
-        if(r.distance>6200){dispose(model);return;}
-        model.position.set(r.x,ground(r.x,r.z),r.z);
-        model.name=r.id;
-        scene.add(model);r.group=model;revision++;
-      }).catch(e=>{r.retry=performance.now()/1000+20;console.warn('Landmark model unavailable',r.id,e);})
-        .finally(()=>{r.pending=false;pending--;});
+      if(r.group || r.request || r.retry>now)continue;
+      r.request=new AbortController();pending++;
+      void load(r,r.request);
     }
   }
   const siteAt=(p:Point)=>rows.find(r=>Math.abs(r.lon-p[0])<.008 && Math.abs(r.lat-p[1])<.007 && r.rings.some(ring=>inRing(p,ring)));
