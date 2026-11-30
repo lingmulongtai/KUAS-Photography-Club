@@ -170,7 +170,7 @@
    "buildings": {
     "meta": "buildings-kameoka.json",
     "file": "buildings-kameoka.bin",
-    "bytes": 420225
+    "bytes": 401112
    },
    "lines": {
     "file": "lines-kameoka.bin",
@@ -181,7 +181,7 @@
      4000
     ],
     "q": 0.5,
-    "bytes": 158792,
+    "bytes": 151721,
     "features": 14613
    },
    "photo": {
@@ -274,7 +274,7 @@
    "buildings": {
     "meta": "buildings-yamashina.json",
     "file": "buildings-yamashina.bin",
-    "bytes": 214599
+    "bytes": 199350
    },
    "lines": {
     "file": "lines-yamashina.bin",
