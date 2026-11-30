@@ -58,9 +58,13 @@ const FinishShader = {
     varying vec2 vUv;
     void main(){
       vec3 c = texture2D(tDiffuse, vUv).rgb;
+      bool ok = c.r < 1e20 && c.g < 1e20 && c.b < 1e20 && c.r > -1e20 && c.g > -1e20 && c.b > -1e20;
+      if (!ok || any(isnan(c))) c = vec3(0.);
       vec2 px = 1. / uRes;
       vec3 around = texture2D(tDiffuse, vUv + vec2(px.x, 0.)).rgb + texture2D(tDiffuse, vUv - vec2(px.x, 0.)).rgb
                   + texture2D(tDiffuse, vUv + vec2(0., px.y)).rgb + texture2D(tDiffuse, vUv - vec2(0., px.y)).rgb;
+      bool aroundOk = around.r < 1e20 && around.g < 1e20 && around.b < 1e20 && around.r > -1e20 && around.g > -1e20 && around.b > -1e20;
+      if (!aroundOk || any(isnan(around))) around = c * 4.;
       // limited, so a lone bright light does not get a dark ring
       c = clamp(c + clamp(c - around * .25, -.08, .08) * uSharp * 4., 0., 1.);
       float l = dot(c, vec3(.299, .587, .114));
@@ -142,6 +146,10 @@ const BrightPassShader = {
     varying vec2 vUv;
     vec3 bright(vec2 uv){
       vec3 c = textureLod(tDiffuse, uv, 0.).rgb;
+      // CloudOverlayPass runs after SanitizeShader; guard bloom input so no cloud NaN/Inf can flash the screen black.
+      bool ok = c.r < 1e20 && c.g < 1e20 && c.b < 1e20 && c.r > -1e20 && c.g > -1e20 && c.b > -1e20;
+      if (!ok || any(isnan(c))) return vec3(0.);
+      c = clamp(c, 0., 2000.);
       float l = dot(c, vec3(.2126, .7152, .0722));
       float t = luminosityThreshold, k = t * .6 + 1e-4;
       float soft = clamp(l - t + k, 0., 2. * k);
@@ -154,7 +162,7 @@ const BrightPassShader = {
       if (uWhole < 1. && halo > 0.) {
         float depth = textureLod(uDepth, uv, 0.).r;
         vec4 view = uViewFromClip * vec4(uv*2.-1., depth*2.-1., 1.);
-        float distanceM = length(view.xyz) / view.w;
+        float distanceM = length(view.xyz) / max(abs(view.w), 1e-6);
         float nightGain = mix(.22, 1., smoothstep(150., 1050., distanceM));
         halo *= mix(nightGain, 1., uWhole);
       }

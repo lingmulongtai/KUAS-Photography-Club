@@ -69,13 +69,18 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
         float sceneDist = cloudSceneDist();
         float t0 = cloudSlabEntry(cameraPosition, rd, uBase, uTop);
         float slabVis = uUseDepth ? smoothstep(t0, t0 + 40., sceneDist) : 1.;
-        vec2 past = vPast.xy / vPast.z;
-        vec4 a = texture2D(uCloudPast, .5 + .5 * past);
-        vec4 b = texture2D(uCloudPresent, .5 + .5 * vPresent.xy / vPresent.z);
-        float edge = smoothstep(.96, .995, max(abs(past.x), abs(past.y)));
+        bool pastOk = vPast.z > 1e-4;
+        bool presOk = vPresent.z > 1e-4;
+        vec2 past = pastOk ? vPast.xy / vPast.z : vec2(2.);
+        vec2 pres = presOk ? vPresent.xy / vPresent.z : vec2(2.);
+        vec4 a = pastOk ? texture2D(uCloudPast, .5 + .5 * past) : vec4(0.);
+        vec4 b = presOk ? texture2D(uCloudPresent, .5 + .5 * pres) : vec4(0.);
+        float edge = pastOk ? smoothstep(.96, .995, max(abs(past.x), abs(past.y))) : 1.;
         vec4 c = mix(a, b, max(uCloudMix, edge)) * slabVis;
-        c += (1.-c.a) * highClouds(cameraPosition, rd, sceneDist);
-        gl_FragColor = vec4(c.a > .00001 ? c.rgb / c.a : vec3(0.), c.a);
+        c += (1. - clamp(c.a, 0., 1.)) * highClouds(cameraPosition, rd, sceneDist);
+        vec3 rgb = c.a > .00001 ? c.rgb / c.a : vec3(0.);
+        bool ok = rgb.r < 1e20 && rgb.g < 1e20 && rgb.b < 1e20 && rgb.r > -1e20 && rgb.g > -1e20 && rgb.b > -1e20 && c.a >= 0. && c.a <= 1.001;
+        gl_FragColor = ok && !any(isnan(rgb)) && !isnan(c.a) ? vec4(clamp(rgb, 0., 2000.), clamp(c.a, 0., 1.)) : vec4(0.);
       }
     `,
   });

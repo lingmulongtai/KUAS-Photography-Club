@@ -1770,6 +1770,8 @@ export function createHero(
 
   const forward = new THREE.Vector3();
   let clock = 0;
+  let pendingPixelRatio: number | null = null;
+  let mustPaint = false;
   function setResolution(d: number) {
     pixelRatio = d;
     renderer.setPixelRatio(d);
@@ -1826,12 +1828,22 @@ export function createHero(
       baseFov = THREE.MathUtils.clamp((2 * Math.atan(Math.tan(34 * RAD) / camera.aspect)) / RAD, 36, 66);
       updateZoom();
       adaptiveQuality.setMaxDpr(d);
+      pendingPixelRatio = null;
       setResolution(adaptiveQuality.pixelRatio);
+      // Resizing the drawing buffer clears it to transparent; the immediate follow-up render must never be skipped.
+      mustPaint = true;
     },
     render(t) {
       // The poster covers startup. Avoid rendering an invisible, incomplete scene
       // while the page is already usable; draw once after the complete scene is built.
-      if (!loading.canDraw || !frameQueue.available()) return;
+      if (!loading.canDraw || (!mustPaint && !frameQueue.available())) return;
+      // Apply deferred adaptive-DPR resizes before drawing so setSize() never wipes a finished frame.
+      if (pendingPixelRatio !== null) {
+        const nextRatio = pendingPixelRatio;
+        pendingPixelRatio = null;
+        if (Math.abs(nextRatio - pixelRatio) > 0.01) setResolution(nextRatio);
+      }
+      mustPaint = false;
       const dt = Math.min(0.1, Math.max(0, t - lastT));
       lastT = t;
       clock = t;
@@ -1912,10 +1924,11 @@ export function createHero(
       labels?.update(camera, width, height);
       loading.frame();
       // Dynamically adjust pixel ratio and regional draw-distance tier bidirectionally with live FPS.
+      // Defer the canvas resize to the start of the next frame so the buffer just drawn is never cleared.
       if (dt > 0) {
         const qualityState = adaptiveQuality.step(dt, regionalTime, fullPanorama && clock < 8);
         if (qualityState.dprChanged && Math.abs(qualityState.pixelRatio - pixelRatio) > 0.01) {
-          setResolution(qualityState.pixelRatio);
+          pendingPixelRatio = qualityState.pixelRatio;
         }
       }
     },
