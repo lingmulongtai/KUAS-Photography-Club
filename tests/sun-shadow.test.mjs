@@ -13,7 +13,7 @@ test('scrubbing across twilight keeps direct sunlight paired with a current shad
   scene.add(terrain);
   const renderer = {
     getRenderTarget: () => null, setRenderTarget() {}, clear() {},
-    getClearAlpha: () => 1, getClearColor() {}, setClearColor() {},
+    getContext: () => ({NONE: 0, drawBuffers: buffers => assert.deepEqual(buffers, [0])}),
     render(_s, cam) {
       draws++;
       lastCam = cam.position.clone();

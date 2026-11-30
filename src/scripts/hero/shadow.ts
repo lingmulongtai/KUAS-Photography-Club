@@ -120,7 +120,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
       try {
         renderer.setRenderTarget(target);
         // The draw buffer selection belongs to this framebuffer. Casters still run their discard tests.
-        const gl = renderer.getContext();
+        const gl = renderer.getContext() as WebGL2RenderingContext;
         gl.drawBuffers([gl.NONE]);
         renderer.autoClear = false;
         renderer.clear(false, true, false);
