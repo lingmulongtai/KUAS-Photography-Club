@@ -31,6 +31,17 @@ const pinTrips = completeSpotPreviews((await getTrips())
       <source type="image/webp" srcset="/brand/kyoto-preview-640.webp 640w, /brand/kyoto-preview-960.webp 960w, /brand/kyoto-preview-1250.webp 1250w" sizes="100vw" />
       <img class="hero-poster" src="/brand/kyoto-thumbnail.jpg" width="1250" height="710" alt="" fetchpriority="high" decoding="async" />
     </picture>
+    <script is:inline>
+      (() => {
+        const picture = document.currentScript.previousElementSibling;
+        const poster = picture.querySelector('img');
+        const useOriginal = () => {
+          if (poster.currentSrc !== poster.src) picture.querySelectorAll('source').forEach(source => source.remove());
+        };
+        poster.addEventListener('error', useOriginal, { once: true });
+        if (poster.complete && !poster.naturalWidth) useOriginal();
+      })();
+    </script>
     <canvas aria-label={en ? 'Explore Kyoto, Shiga, Osaka, Nara and Hyogo using real terrain and building data. Drag to look around or select a place to fly there.' : '京都・滋賀・大阪・奈良・兵庫の地形と街並みを巡る3D風景。ドラッグで見回し、地点を選ぶと移動できます。'}></canvas>
     <nav class="views" aria-label={en ? 'Scenic viewpoints' : '展望地点'}>
       <span class="views-label">VIEW</span>
@@ -720,7 +731,7 @@ const pinTrips = completeSpotPreviews((await getTrips())
   .is-ready:not(.no-3d) .hero-stage > canvas { opacity: 1; }
   .is-ready:not(.no-3d) .hero-poster { opacity: 0; }
   :global(html.screenshot-preview) .hero-stage {
-    background: #172332 url('/brand/kyoto-thumbnail.jpg') center / cover no-repeat;
+    background: #172332;
   }
   :global(html.screenshot-preview) .hero-stage > canvas,
   :global(html.screenshot-preview) .sky-chip { display: none; }
