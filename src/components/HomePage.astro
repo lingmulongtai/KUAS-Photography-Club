@@ -81,6 +81,18 @@ const reel = await reelPhotos(lang);
   <StickyJoin lang={lang} />
 </Base>
 
+<script>
+  import '../scripts/next-meeting';
+
+  // Static deployment captures use the landscape poster without loading WebGL.
+  if (!document.documentElement.classList.contains('screenshot-preview')) {
+    void import('../scripts/hero/home').catch(() => {
+      document.querySelector('.hero')?.classList.add('is-ready', 'no-3d');
+      document.dispatchEvent(new Event('hero:error'));
+    });
+  }
+</script>
+
 <style>
   .soft {
     background: var(--brand-pale);
