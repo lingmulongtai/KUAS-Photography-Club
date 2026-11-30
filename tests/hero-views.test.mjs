@@ -140,7 +140,6 @@ test('every map spot has a camera destination and landmarks stay centred', () =>
     if (spot.id==='kuas') { assert.equal(id,'campus'); continue; }
     const view=VIEWS[id];
     assert.ok(view,`Missing camera for ${spot.id}`);
-    if (spot.id==='atago') { assert.equal(id,'atago'); continue; }
     assert.ok(view.orbit,`Map destination must orbit ${spot.id}`);
     // Kiyomizu's pin is its pagoda, while its existing camera frames the main stage.
     if (spot.id!=='kiyomizu') assert.deepEqual(view.orbit.center,toLocal(spot.lat,spot.lon));

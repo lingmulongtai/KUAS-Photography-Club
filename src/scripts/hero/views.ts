@@ -104,6 +104,7 @@ export const VIEWS = {
   tower: { ja: '京都タワー', en: 'Kyoto Tower', eye: ahead(TOWER, 180, 260), ref: TOWER, above: 112, bearing: 350, orbit: {center:TOWER,targetHeight:70}, pitch: -9 },
   arashiyama: { ja: '嵐山・大悲閣', en: 'Arashiyama', eye: ahead(SENKOJI, 82, 20), ref: SENKOJI, above: 105, bearing: 100, pitch: -7 },
   atago: { ja: '愛宕山', en: 'Mt. Atago', eye: ATAGO_RIDGE, ref: ATAGO_RIDGE, above: 542, bearing: 127.05, pitch: -5.36 },
+  atagoSummit: spotOrbit('atago',850,430,135,12),
   kinkaku: { ja: '金閣寺', en: 'Golden Pavilion', eye: ahead(KINKAKU, 220, 105), ref: KINKAKU, above: 27, bearing: 40, orbit: {center:KINKAKU,targetHeight:6}, pitch: -10 },
   station: spotOrbit('station',520,280,0,25),
   toji: spotOrbit('toji',300,180,180,22),
@@ -192,6 +193,7 @@ export function flightLift(from:number,to:number,distance:number,cloudBase:numbe
 export function spotDestination(id: SpotId): HeroDestination {
   if (id==='kuas') return 'campus';
   if (id==='arashiyama') return 'togetsukyo';
+  if (id==='atago') return 'atagoSummit';
   if (id==='daimonji') return 'daimonjiFirebed';
   return id;
 }
