@@ -10,6 +10,8 @@ export interface Demo {
   t0?: number;
   /** In reduced motion, redraw only after resize, visibility changes or an explicit invalidation. */
   stillOnDemand?: boolean;
+  /** Suppress frames while covered. Call invalidate when the stage can draw again. */
+  readonly paused?: boolean;
   resize(width: number, height: number, dpr: number): void;
   /** `dt` is 0 for still frames (first paint, resize, reduced motion). */
   render(t: number, dt: number): void;
@@ -46,7 +48,7 @@ let last = 0;
 let observer: IntersectionObserver | null = null;
 
 function wantsFrame(st: StageState, still: boolean) {
-  return (st.visible || st.alwaysOn) && (!still || !st.demo.stillOnDemand || st.needsRender);
+  return (st.visible || st.alwaysOn) && !st.demo.paused && (!still || !st.demo.stillOnDemand || st.needsRender);
 }
 
 function frame(now: number) {
@@ -124,7 +126,7 @@ export function mountStage(el: HTMLElement, factory: DemoFactory, options: Stage
   try {
     demo = factory(renderer, el, () => {
       const st = stages.get(el);
-      if (st && reducedMotion()) {
+      if (st && (reducedMotion() || frameId === null)) {
         st.needsRender = true;
         syncLoop();
       }
@@ -148,7 +150,7 @@ export function mountStage(el: HTMLElement, factory: DemoFactory, options: Stage
     st.h = h;
     renderer.setSize(w, h, false);
     demo.resize(w, h, dpr);
-    demo.render(st.t, 0);
+    if (!demo.paused) demo.render(st.t, 0);
   };
   fit();
   new ResizeObserver(fit).observe(el);

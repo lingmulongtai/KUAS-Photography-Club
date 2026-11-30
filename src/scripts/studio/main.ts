@@ -187,7 +187,8 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     toastTimer = window.setTimeout(() => (toast.hidden = true), ok ? 4200 : 5200);
   };
 
-  lazyStage(stage, (renderer) => {
+  lazyStage(stage, (renderer, _el, invalidate) => {
+    lb.addEventListener('close', invalidate);
     const missionId = new URLSearchParams(location.search).get('mission');
     const initialMission = MISSIONS.find(m => m.id === missionId);
     let place: BackdropId = initialMission?.setup.place ?? 'garden';
@@ -775,10 +776,10 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     let previewVisible = false;
     let mapFrame: number | null = null;
     const requestMap = () => {
-      if (!mapVisible || previewVisible || document.hidden || mapFrame !== null) return;
+      if (lb.open || !mapVisible || previewVisible || document.hidden || mapFrame !== null) return;
       mapFrame = requestAnimationFrame(() => {
         mapFrame = null;
-        if (!mapVisible || previewVisible || document.hidden) return;
+        if (lb.open || !mapVisible || previewVisible || document.hidden) return;
         cam.update(0);
         paintMap(false);
       });
@@ -796,6 +797,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
     new MutationObserver(requestMap).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     world.onChange = requestMap;
     document.addEventListener('visibilitychange', requestMap);
+    lb.addEventListener('close', requestMap);
     root.addEventListener('input', requestMap);
     root.addEventListener('click', requestMap);
     for (const event of ['pointerdown', 'pointerup', 'pointercancel']) mapCanvas.addEventListener(event, requestMap);
@@ -816,6 +818,7 @@ document.querySelectorAll<HTMLElement>('[data-studio]').forEach((root) => {
 
     return {
       t0: 1,
+      get paused() { return lb.open && !run && !take; },
       resize: (w, h, dpr) => cam.resize(w, h, dpr),
       render(time, dt) {
         if (!sceneReady) return;
