@@ -87,6 +87,23 @@ test('Nara Park places four Kasuga sanctuaries and the open dance hall on their 
   }
 });
 
+test('the conservatory and museum roof materials reference their embedded photographs', () => {
+  for (const id of ['kitayama-conservatory', 'biwa-museum']) {
+    const bytes = readFileSync(new URL('landmarks/' + id + '.glb', root));
+    const length = bytes.readUInt32LE(12);
+    const doc = JSON.parse(bytes.toString('utf8', 20, 20 + length));
+    const roof = doc.materials.find(m => m.pbrMetallicRoughness.baseColorTexture);
+    const texture = doc.textures[roof.pbrMetallicRoughness.baseColorTexture.index];
+    const image = doc.images[texture.extensions.EXT_texture_webp.source];
+    assert.equal(image.mimeType, 'image/webp');
+    assert.ok(doc.extensionsRequired.includes('EXT_texture_webp'));
+    const view = doc.bufferViews[image.bufferView];
+    const start = 28 + length + view.byteOffset;
+    assert.equal(bytes.toString('ascii', start, start + 4), 'RIFF');
+    assert.equal(bytes.toString('ascii', start + 8, start + 12), 'WEBP');
+  }
+});
+
 test('Lake Biwa Museum keeps the design height, roof materials and the mapped atrium detail',()=>{
   const model=json('landmarks/index.json').find(b=>b.id==='biwa-museum');
   const outlines=json('landmarks/biwa-museum.geojson').features;

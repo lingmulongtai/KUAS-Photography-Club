@@ -3,7 +3,7 @@
 The prefecture's facility plan specifies 14.80 m overall. GSI orthophotography
 locates the roof ridges and the pond-facing lobe; their curvature, glazing bars
 and sheltered planting are interpretations. Requires numpy, Pillow, pyproj,
-Shapely 2.1 and trimesh.
+Shapely 2.1, trimesh and the repository's npm dependencies.
 """
 from collections import defaultdict
 import json
@@ -16,6 +16,9 @@ from pyproj import Geod, Transformer
 import shapely
 from shapely.geometry import LineString, Point, Polygon, box, shape
 import trimesh
+
+from landmark_glb import export_landmark
+
 
 OUT = Path(__file__).resolve().parents[2] / 'public/kansai/landmarks'
 SOURCE = Path(__file__).with_name('kitayama-conservatory')
@@ -179,5 +182,5 @@ for name, points in positions.items():
     normals[~valid] = [0,1,0]
     mesh.vertex_normals = normals
     scene.add_geometry(mesh,node_name=name,geom_name=name)
-scene.export(OUT/'kitayama-conservatory.glb',include_normals=True)
+export_landmark(scene, OUT/'kitayama-conservatory.glb', attributes=(), photo_textures=True)
 print('Kitayama conservatory:',len(footprints),'surveyed sections,',sum(len(m.faces) for m in scene.geometry.values()),'triangles')

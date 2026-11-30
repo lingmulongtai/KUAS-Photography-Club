@@ -286,7 +286,7 @@ def write_glb(site, parts, sources, axes, origin, lon0, lat0, height):
     header = struct.pack('<4sIIII', b'glTF', 2, 28 + len(text) + len(binary), len(text), 0x4e4f534a)
     glb = header + text + struct.pack('<I4s', len(binary), b'BIN\0') + binary
     # Facade seeds and indices compress well alongside the original survey coordinates and photographs.
-    glb = pack_landmark(glb, '_FEATURE')
+    glb = pack_landmark(glb, ('_FEATURE',))
     record = dict(id=site['id'], pref='27', lon=round(lon0, 7), lat=round(lat0, 7), ellipsoidHeight=height,
                   file='/kansai/landmarks/' + site['id'] + '.glb', rings=rings)
     print(site['id'], 'buildings', sum(len(s['features']) for s in sources), 'tiles', len(sources),
