@@ -31,12 +31,10 @@ export interface SacredBuilding {
   seed?: number;
 }
 
-// Every material uses one of these authored linear RGB colours.
-const palette: number[] = [];
+// Each architectural surface combines an authored linear RGB colour with a floodlight intensity.
+const palette: { rgb: readonly number[]; surfaces: Map<number, number> }[] = [];
 function swatch(r: number, g: number, b: number) {
-  const index = palette.length / 3;
-  palette.push(r, g, b);
-  return index;
+  return palette.push({ rgb: [r, g, b], surfaces: new Map() }) - 1;
 }
 const WOOD_DARK = swatch(0.11, 0.06, 0.028);
 const WOOD_HINOKI = swatch(0.23, 0.145, 0.075);
@@ -52,7 +50,22 @@ const BARK_ROOF = swatch(0.088, 0.065, 0.046);
 const COPPER_GREEN = swatch(0.065, 0.145, 0.105);
 const BRONZE = swatch(0.075, 0.068, 0.045);
 const GOLD = swatch(0.58, 0.4, 0.09);
-const paletteUniform = { value: new Float32Array(palette) };
+// Stable indices let newly streamed buildings share the same table as the Kyoto centre.
+const surfaceCapacity = 128;
+const surfaceUniform = { value: new Float32Array(surfaceCapacity * 4) };
+let surfaceCount = 0;
+function surfaceIndex(color: number, glow: number) {
+  const { rgb, surfaces } = palette[color];
+  const intensity = Math.fround(glow);
+  const existing = surfaces.get(intensity);
+  if (existing !== undefined) return existing;
+  if (surfaceCount === surfaceCapacity) throw new Error('Sacred surface palette is full');
+  const index = surfaceCount++;
+  surfaceUniform.value.set(rgb, index * 4);
+  surfaceUniform.value[index * 4 + 3] = intensity;
+  surfaces.set(intensity, index);
+  return index;
+}
 
 /** Skirt depth below the centre ground sample so hillside shrines and temples never float. */
 const SKIRT = 3.2;
@@ -62,8 +75,7 @@ class SacredBuilder {
   private count = 0;
   private pos = new Float32Array(this.cap * 3);
   private nrm = new Float32Array(this.cap * 3);
-  private col = new Uint8Array(this.cap);
-  private glw = new Float32Array(this.cap);
+  private surfaces = new Uint8Array(this.cap);
 
   private ox = 0;
   private oy = 0;
@@ -77,13 +89,11 @@ class SacredBuilder {
     let next = this.cap;
     while (next < need) next <<= 1;
     const grow3 = (src: Float32Array) => { const dst = new Float32Array(next * 3); dst.set(src.subarray(0, this.count * 3)); return dst; };
-    const grow1 = (src: Float32Array) => { const dst = new Float32Array(next); dst.set(src.subarray(0, this.count)); return dst; };
     this.pos = grow3(this.pos);
     this.nrm = grow3(this.nrm);
-    const colors = new Uint8Array(next);
-    colors.set(this.col.subarray(0, this.count));
-    this.col = colors;
-    this.glw = grow1(this.glw);
+    const surfaces = new Uint8Array(next);
+    surfaces.set(this.surfaces.subarray(0, this.count));
+    this.surfaces = surfaces;
     this.cap = next;
   }
 
@@ -109,15 +119,14 @@ class SacredBuilder {
     const enx = nx * inv, eny = ny * inv, enz = nz * inv;
     this.ensure(3);
     const o3 = this.count * 3, o1 = this.count;
-    const pos = this.pos, nrm = this.nrm, col = this.col, glw = this.glw;
+    const pos = this.pos, nrm = this.nrm;
     pos[o3] = wax; pos[o3 + 1] = way; pos[o3 + 2] = waz;
     pos[o3 + 3] = wbx; pos[o3 + 4] = wby; pos[o3 + 5] = wbz;
     pos[o3 + 6] = wcx; pos[o3 + 7] = wcy; pos[o3 + 8] = wcz;
     nrm[o3] = enx; nrm[o3 + 1] = eny; nrm[o3 + 2] = enz;
     nrm[o3 + 3] = enx; nrm[o3 + 4] = eny; nrm[o3 + 5] = enz;
     nrm[o3 + 6] = enx; nrm[o3 + 7] = eny; nrm[o3 + 8] = enz;
-    col[o1] = col[o1 + 1] = col[o1 + 2] = color;
-    glw[o1] = glow; glw[o1 + 1] = glow; glw[o1 + 2] = glow;
+    this.surfaces[o1] = this.surfaces[o1 + 1] = this.surfaces[o1 + 2] = surfaceIndex(color, glow);
     this.count += 3;
   }
 
@@ -144,9 +153,9 @@ class SacredBuilder {
     const x11 = ox + cs * x1 - sn * z1, z11 = oz + sn * x1 + cs * z1;
     const x01 = ox + cs * x0 - sn * z1, z01 = oz + sn * x0 + cs * z1;
     this.ensure(36);
-    const pos = this.pos, nrm = this.nrm, col = this.col, glw = this.glw;
-    let o3 = this.count * 3, o1 = this.count;
-    col.fill(color, o1, o1 + 36);
+    const pos = this.pos, nrm = this.nrm;
+    let o3 = this.count * 3;
+    this.surfaces.fill(surfaceIndex(color, glow), this.count, this.count + 36);
     const face = (
       ax: number, ay: number, az: number,
       bx: number, by: number, bz: number,
@@ -163,9 +172,7 @@ class SacredBuilder {
       for (let k = 0; k < 18; k += 3) {
         nrm[o3 + k] = nx; nrm[o3 + k + 1] = ny; nrm[o3 + k + 2] = nz;
       }
-      glw[o1] = glow; glw[o1 + 1] = glow; glw[o1 + 2] = glow;
-      glw[o1 + 3] = glow; glw[o1 + 4] = glow; glw[o1 + 5] = glow;
-      o3 += 18; o1 += 6;
+      o3 += 18;
     };
     // +Z front, -Z back, +X right, -X left, +Y top, -Y bottom
     face(x01, y0, z01, x11, y0, z11, x11, y1, z11, x01, y1, z01, -sn, 0, cs);
@@ -497,8 +504,7 @@ class SacredBuilder {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(this.pos[range](0, this.count * 3), 3));
     geometry.setAttribute('normal', new THREE.BufferAttribute(this.nrm[range](0, this.count * 3), 3));
-    geometry.setAttribute('aColorIndex', new THREE.BufferAttribute(this.col[range](0, this.count), 1));
-    geometry.setAttribute('aGlow', new THREE.BufferAttribute(this.glw[range](0, this.count), 1));
+    geometry.setAttribute('aSurfaceIndex', new THREE.BufferAttribute(this.surfaces[range](0, this.count), 1));
     geometry.computeBoundingBox();
     // Three also measures the box for its sphere. Reuse the centre already computed above.
     const sphere = new THREE.Sphere();
@@ -544,11 +550,10 @@ type Boundary = Awaited<ReturnType<typeof boundaryUniforms>>;
 /** Shared lighting & shadow material for procedural shrine and temple architecture. */
 export function sacredMaterial(env: Env, boundary?: Boundary) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...env, ...boundary, uSacredColors: paletteUniform },
+    uniforms: { ...env, ...boundary, uSacredSurfaces: surfaceUniform },
     vertexShader: /* glsl */ `
-      attribute float aColorIndex;
-      uniform vec3 uSacredColors[${palette.length / 3}];
-      attribute float aGlow;
+      attribute float aSurfaceIndex;
+      uniform vec4 uSacredSurfaces[${surfaceCapacity}];
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vColor;
@@ -557,8 +562,9 @@ export function sacredMaterial(env: Env, boundary?: Boundary) {
         vec4 wp = modelMatrix * vec4(position, 1.);
         vWorld = wp.xyz;
         vNormal = normalize(mat3(modelMatrix) * normal);
-        vColor = uSacredColors[int(aColorIndex)];
-        vGlow = aGlow;
+        vec4 surface = uSacredSurfaces[int(aSurfaceIndex)];
+        vColor = surface.rgb;
+        vGlow = surface.a;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,

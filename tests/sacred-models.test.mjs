@@ -5,7 +5,7 @@ import {gunzipSync} from 'node:zlib';
 import { MeshBasicMaterial } from 'three';
 import {finishSteps} from '../src/scripts/hero/task-yield.ts';
 import {tileXY} from '../src/scripts/kansai/coordinates.ts';
-import {SACRED,buildSacredBlockSteps,buildSacredGeometry} from '../src/scripts/kansai/sacred-models.ts';
+import {SACRED,buildSacredBlockSteps,buildSacredGeometry,sacredMaterial} from '../src/scripts/kansai/sacred-models.ts';
 import {decodeSacredTile,insideSacredFootprint,sacredMatcher} from '../src/scripts/kansai/sacred-sites.ts';
 
 const sacredRoot = new URL('../public/kansai/sacred/', import.meta.url);
@@ -28,13 +28,11 @@ test('procedural sacred models build valid geometry with slope skirts for all se
     assert.ok(geo, `expected geometry for ${name}`);
     const pos = geo.getAttribute('position');
     const nrm = geo.getAttribute('normal');
-    const col = geo.getAttribute('aColorIndex');
-    const glow = geo.getAttribute('aGlow');
+    const surfaces = geo.getAttribute('aSurfaceIndex');
     assert.ok(pos.count >= 36, `${name} should have enough triangles`);
     assert.equal(nrm.count, pos.count);
-    assert.equal(col.count, pos.count);
-    assert.ok(col.array instanceof Uint8Array);
-    assert.equal(glow.count, pos.count);
+    assert.equal(surfaces.count, pos.count);
+    assert.ok(surfaces.array instanceof Uint8Array);
     let minY = Infinity, maxY = -Infinity;
     for (let i = 0; i < pos.count; i++) {
       const y = pos.getY(i);
@@ -51,6 +49,23 @@ test('procedural sacred models build valid geometry with slope skirts for all se
     assert.deepEqual(sphere, geo.boundingSphere);
     geo.dispose();
   }
+});
+
+test('streamed torii keep their original timber, stone and floodlight values in shared materials', () => {
+  const first = sacredMaterial({});
+  const table = first.uniforms.uSacredSurfaces.value;
+  const build = kind => buildSacredGeometry([{ x: 0, z: 0, w: 8, d: 2, h: 7, angle: 0, kind }], () => 0);
+  const colorAt = (geometry, vertex) => {
+    const offset = geometry.getAttribute('aSurfaceIndex').getX(vertex) * 4;
+    return table.slice(offset, offset + 4);
+  };
+  const stone = build(SACRED.toriiStone);
+  const timber = build(SACRED.torii);
+  const second = sacredMaterial({});
+  assert.equal(second.uniforms.uSacredSurfaces.value, table);
+  assert.deepEqual(colorAt(stone, 0), new Float32Array([0.36, 0.35, 0.32, 0.18]));
+  assert.deepEqual(colorAt(timber, 0), new Float32Array([0.56, 0.072, 0.026, 0.45]));
+  stone.dispose(); timber.dispose(); first.dispose(); second.dispose();
 });
 
 test('city block culling preserves whole buildings at negative coordinates and across cell edges', () => {
