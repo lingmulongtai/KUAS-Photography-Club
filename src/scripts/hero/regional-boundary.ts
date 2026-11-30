@@ -6,7 +6,7 @@ import {M_PER_DEG_LAT,M_PER_DEG_LON,ORIGIN} from './geo.ts';
 const names={coarse:'prefectures',districts:'districts',edges:'edges',islets:'islets'};
 async function textures(){
   const entries=await Promise.all(Object.entries(names).map(async([key,name])=>{
-    const texture=await decodedTexture('/kansai/borders/'+name+'.png');
+    const texture=await decodedTexture('/kansai/borders/'+name+'.webp');
     texture.magFilter=texture.minFilter=THREE.NearestFilter;
     texture.generateMipmaps=false;
     return [key,{value:texture}] as const;

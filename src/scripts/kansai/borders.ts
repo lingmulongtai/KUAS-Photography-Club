@@ -10,7 +10,7 @@ export async function prefectureCutout(widget:CesiumWidget,initial:string){
   canvas.style.visibility='hidden';
   if(!widget.scene.pickPositionSupported)throw new Error('The prefecture boundary needs a depth texture.');
   const [coarse,districts,edges,islets]=await Promise.all(['prefectures','districts','edges','islets'].map(async name=>{
-    const image=new Image();image.src='/kansai/borders/'+name+'.png';
+    const image=new Image();image.src='/kansai/borders/'+name+'.webp';
     await image.decode();return image;
   }));
   if(widget.isDestroyed())return ()=>{};

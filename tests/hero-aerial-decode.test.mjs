@@ -49,7 +49,7 @@ test('prefecture lookup texels keep their byte values and image orientation',asy
     return {width:2,height:2,close(){}};
   };
   t.after(()=>{if(original)globalThis.createImageBitmap=original;else delete globalThis.createImageBitmap;});
-  const texture=await decodedTexture('/kansai/borders/edges.png');
+  const texture=await decodedTexture('/kansai/borders/edges.webp');
   assert.equal(texture.colorSpace,NoColorSpace);
   assert.equal(texture.flipY,false);
   texture.dispose();

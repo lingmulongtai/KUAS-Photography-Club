@@ -2,19 +2,18 @@
 
 A one-byte value identifies land ownership. Cells intersecting a border point to
 a finer block. The final sample spacing is 1/32768 degree (about 2.8 x 3.4 m).
-The PNGs use south-to-north rows just like the lookup grid; texelFetch reverses
+The lossless WebP images use south-to-north rows just like the lookup grid; texelFetch reverses
 the image upload's vertical flip. No IDs pass through colour interpolation.
 """
 import json
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
 from affine import Affine
 from rasterio.features import rasterize
 from shapely import STRtree, box, get_parts, intersects, prepare, union_all
 from shapely.geometry import shape
-from islet_mask import pack_islets
+from islet_mask import pack_islets, save_mask
 
 DATA = Path(__file__).resolve().parents[2] / 'public/kansai'
 WEST, SOUTH, WIDTH, HEIGHT = 134, 33.75, 160, 136
@@ -33,7 +32,7 @@ def atlas(path, blocks, columns):
     for n, block in enumerate(blocks):
         x, y = n % columns * width, n // columns * height
         image[y:y+height, x:x+width] = block
-    Image.fromarray(image).save(path, optimize=True)
+    save_mask(image, path)
 
 
 def main():
@@ -78,9 +77,9 @@ def main():
     assert max(len(detail), len(fine)) < 6 * 65536
     out = DATA / 'borders'
     out.mkdir(exist_ok=True)
-    Image.fromarray(coarse).save(out / 'prefectures.png')
-    atlas(out / 'districts.png', detail, BLOCKS_PER_ROW)
-    atlas(out / 'edges.png', fine, 256)
+    save_mask(coarse, out / 'prefectures.webp')
+    atlas(out / 'districts.webp', detail, BLOCKS_PER_ROW)
+    atlas(out / 'edges.webp', fine, 256)
     pack_islets(out, parts)
     print(len(detail), 'boundary cells and', len(fine), 'survey edge blocks')
 
