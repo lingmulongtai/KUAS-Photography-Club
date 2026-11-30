@@ -395,7 +395,10 @@ export function createLabels(
     },
     update(camera: THREE.PerspectiveCamera, width: number, height: number) {
       const moved = lastCam.distanceToSquared(camera.position) > 1;
-      if (moved) lastCam.copy(camera.position);
+      if (moved) {
+        lastCam.copy(camera.position);
+        occluded.clear();
+      }
       placed.length = 0;
       const periodic = frame++ % 20 === 0;
       if (avoid && (forceAvoid || periodic || moved)) {
@@ -438,7 +441,7 @@ export function createLabels(
           const onScreen = v.z > -1 && v.z < 1 && Math.abs(v.x) < 0.96 && v.y < 0.92 && v.y > -0.96;
           if (onScreen) {
             let blocked = occluded.get(it.def.id);
-            if (moved || blocked === undefined) {
+            if (blocked === undefined) {
               blocked = isSightlineBlocked(cam, it.ground, it.def.above, groundFn);
               occluded.set(it.def.id, blocked);
             }
