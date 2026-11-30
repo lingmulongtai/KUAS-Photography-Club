@@ -242,7 +242,13 @@ export function mountReel(root: HTMLElement) {
 
   addEventListener('resize', () => {
     const next = layoutFor(stage.clientWidth || 1280);
+    let focusedPlace: number | undefined;
     if (next.count !== layout.count) {
+      const slot = slots.indexOf(document.activeElement as HTMLAnchorElement);
+      if (slot >= 0) {
+        const { cycle } = cardPose(slot, layout, { formation, expansion, spin });
+        focusedPlace = slot - cycle * layout.count;
+      }
       // Keep the same place in the catalogue as the spacing between cards changes.
       const scale = layout.count / next.count;
       spin *= scale;
@@ -250,6 +256,13 @@ export function mountReel(root: HTMLElement) {
       shown.fill(-1);
     }
     layout = next;
+    if (focusedPlace !== undefined) {
+      // The same place may now occupy another physical slot.
+      spin = target = -focusedPlace * TAU / layout.count;
+      render();
+      const slot = ((focusedPlace % layout.count) + layout.count) % layout.count;
+      slots[slot].focus({ preventScroll: true });
+    }
     run();
   });
 
