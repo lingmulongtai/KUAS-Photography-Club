@@ -6,6 +6,7 @@ import { mountGlassRefraction } from './glisse-refraction';
 import { createExploreButtons } from './explore-touch';
 import { SPOTS, type SpotId } from '../../data/spots';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, PANORAMA_VIEWS, VIEWS, spotDestination } from './views';
+import type { HeroTrip } from './labels';
 import type {Season} from './seasons';
 
 interface SceneDriver {
@@ -241,25 +242,30 @@ export function startHome(driver?: SceneDriver) {
     if (rect.bottom >= 0 && rect.top <= window.innerHeight) showTimeStatus(jstMinutes(new Date()));
   }, 30_000);
 
+  const stageTrips = JSON.parse(stage.dataset.trips ?? '[]') as HeroTrip[];
   let viewArrived = false;
   const describeView = (mode: HeroMode, arrived: boolean) => {
     const selected=SPOTS.find(spot=>spotDestination(spot.id)===(mode==='campus'?'campus':demo?.view));
+    const viewId = mode === 'campus' ? 'campus' : demo?.view;
+    const pinId = viewId?.startsWith('region-') ? viewId.slice(7) : EXTRA_LANDMARKS.some((m) => m.id === viewId) ? viewId : undefined;
+    const regionalTrip = !selected && pinId ? stageTrips.find((t) => t.spot === pinId && !t.sample) : undefined;
     if (selected) spotRecords.href=en?'/en/trips/':`/trips/spots/${selected.id}/`;
+    else if (regionalTrip) spotRecords.href=en?'/en/trips/':regionalTrip.href;
     const placeName=selected?.[en?'en':'ja']??VIEWS[demo?.view??'shogunzuka'][en?'en':'ja'];
     placeStatus.textContent=arrived
       ? (en ? `Now viewing ${placeName}.` : `${placeName}を表示しています。`)
       : (en ? 'Moving to the selected place.' : '選んだ地点へ移動しています。');
-    return selected;
+    return { selected, hasRecords: Boolean(selected || regionalTrip) };
   };
   const setView = (mode: HeroMode, arrived: boolean, opening=false) => {
     hero.dataset.view = mode;
     const atPanorama=mode==='city' && PANORAMA_VIEWS.some(id=>id===demo?.view);
     if (atPanorama && demo) panorama=demo.view;
     viewArrived = arrived;
-    const selected = describeView(mode, arrived);
+    const { selected, hasRecords } = describeView(mode, arrived);
     spotSelect.value=atPanorama?'':selected?.id??(demo?.view.startsWith('region-')||EXTRA_LANDMARKS.some(m=>m.id===demo?.view)?demo?.view??'':'');
     spotReturn.hidden=mode==='campus'||atPanorama;
-    spotRecords.hidden=spotReturn.hidden||!selected;
+    spotRecords.hidden=spotReturn.hidden||!hasRecords;
     viewButtons.forEach(b=>b.setAttribute('aria-pressed',String(mode==='city' && b.dataset.view===demo?.view)));
     const activeView = viewButtons.find(b => b.getAttribute('aria-pressed') === 'true');
     moveLens(activeView,opening);

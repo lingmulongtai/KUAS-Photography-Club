@@ -1,5 +1,5 @@
 import { parse, stringify } from 'yaml';
-import { SPOT_IDS } from '../../data/spots.ts';
+import { PIN_SPOT_IDS } from '../../data/pin-spots.ts';
 
 /* Markdown for trips and monthly schedules, in the same shape as the files in src/content/. */
 
@@ -51,7 +51,7 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH = /^\d{4}-\d{2}$/;
 export function cleanSpot(value: unknown) {
   if (value === undefined || value === null || value === '') return undefined;
-  if (typeof value !== 'string' || !SPOT_IDS.includes(value as typeof SPOT_IDS[number])) throw new Error('場所のピンを選び直してください');
+  if (typeof value !== 'string' || !PIN_SPOT_IDS.includes(value as typeof PIN_SPOT_IDS[number])) throw new Error('場所のピンを選び直してください');
   return value;
 }
 const KINDS = ['meeting', 'trip', 'event', 'deadline', 'other'];

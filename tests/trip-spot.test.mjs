@@ -9,6 +9,8 @@ const front = (md) => parse(md.split('---')[1]);
 test('new trips serialize only recognized optional place pins', () => {
   assert.equal(front(tripMarkdown(trip)).spot, undefined);
   assert.equal(front(tripMarkdown({...trip,spot:'kawaramachi'})).spot, 'kawaramachi');
+  assert.equal(front(tripMarkdown({...trip,spot:'biwako-fireworks'})).spot, 'biwako-fireworks');
+  assert.equal(front(tripMarkdown({...trip,spot:'kawabe-forest'})).spot, 'kawabe-forest');
   assert.throws(() => tripMarkdown({...trip,spot:'<script>'}), /ピン/);
   assert.throws(() => cleanSpot({id:'gion'}), /ピン/);
 });

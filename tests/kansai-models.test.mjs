@@ -256,8 +256,8 @@ test('both GSI rail representations keep underground lines out of the rose garde
 });
 
 test('all outing cameras land inside the named prefecture, including the Mt. Ikoma border',()=>{
-  assert.equal(OUTINGS.length,34);
-  assert.equal(new Set(OUTINGS.map(p=>p.id)).size,34);
+  assert.equal(OUTINGS.length,40);
+  assert.equal(new Set(OUTINGS.map(p=>p.id)).size,40);
   for(const p of OUTINGS)assert.equal(owner([p.lon,p.lat]),p.pref,p.ja);
   assert.equal(owner([134.897,34.343]),'28','Awaji Island');
   assert.equal(owner([139.75,35.68]),undefined);

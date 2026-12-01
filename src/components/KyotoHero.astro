@@ -13,14 +13,11 @@ interface Props { lang?: 'ja' | 'en'; }
 const { lang = 'ja' } = Astro.props;
 const en = lang === 'en';
 const local = (href: string) => languagePath(href, lang);
-import { credit, getTrips } from '../lib/trips';
+import { getTrips, pinTripsFrom } from '../lib/trips';
 import { completeSpotPreviews } from '../data/spot-samples';
 import { SPOTS } from '../data/spots';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, PANORAMA_VIEWS, VIEWS } from '../scripts/hero/views';
-const pinTrips = completeSpotPreviews((await getTrips())
-  .filter((t) => t.data.spot)
-  .sort((a, b) => b.data.date.getTime() - a.data.date.getTime())
-  .map((t) => ({ spot: t.data.spot!, title: t.data.title, href: `/trips/${encodeURIComponent(t.id)}/`, src: t.data.photos[0].src, alt: t.data.photos[0].alt, credit: credit(t.data.photos[0], t.data.date), sample: t.data.sample })));
+const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
 ---
 <HeroIntro lang={lang} />
 <section class="hero" aria-labelledby="hero-title" data-view="city" data-lang={lang}>

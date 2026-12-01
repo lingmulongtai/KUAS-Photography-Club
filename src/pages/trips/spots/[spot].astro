@@ -6,7 +6,7 @@ export function getStaticPaths() {
   return SPOTS.map(spot=>({params:{spot:spot.id},props:{spot}}));
 }
 const {spot}=Astro.props;
-const related=(await getTrips()).filter(t=>t.data.spot===spot.id);
+const related=(await getTrips()).filter(t=>t.data.spot===spot.id || t.data.photos.some(p=>p.spot===spot.id));
 ---
 <Base title={`${spot.ja}の撮影会`} description={`${spot.ja}の活動記録。公開できる記録を準備中です。`}>
   <section class="wrap section spot-sample">

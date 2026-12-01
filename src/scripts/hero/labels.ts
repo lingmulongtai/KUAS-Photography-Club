@@ -39,7 +39,7 @@ export interface MapPinDef {
   /** Metres above ground where the pin points. */
   above: number;
   /** Optional spot ID for club outing records and badges. */
-  spotId?: SpotId;
+  spotId?: string;
   /** Highlight the campus destination. */
   action?: boolean;
 }
@@ -62,6 +62,12 @@ const REGIONAL_PIN_STYLE: Record<string, RegionalPinStyle> = {
   'biwa-museum': { rank: 2, above: 26 },
   mizunomori: { rank: 3, above: 18, ja: 'みずの森', en: 'Mizunomori Garden' },
   miyagahama: { rank: 2, above: 24, ja: '近江八幡', en: 'Ohmi-Hachiman' },
+  'kawabe-forest': { rank: 2, above: 24 },
+  'shina-kogan': { rank: 2, above: 20, ja: '湖岸緑地 志那1', en: 'Shina-1 Lakeshore' },
+  'nagisa-park': { rank: 2, above: 20, ja: '第1なぎさ公園', en: 'Nagisa Park' },
+  'moriyama-station': { rank: 3, above: 28, ja: '守山駅', en: 'Moriyama Sta.' },
+  'kusatsu-station': { rank: 2, above: 32, ja: '草津駅', en: 'Kusatsu Sta.' },
+  'otsu-kiryu': { rank: 3, above: 24, ja: '大津・桐生', en: 'Kiryu · Otsu' },
   // Osaka
   'osaka-castle': { rank: 1, above: 65 },
   'expo-2025': { rank: 1, above: 45, ja: '大阪・関西万博', en: 'Expo 2025 · Yumeshima' },
@@ -135,6 +141,7 @@ export const ALL_PINS: readonly MapPinDef[] = [
       lat: p.lat,
       lon: p.lon,
       above: style.above,
+      spotId: p.id,
     };
   }),
   ...EXTRA_LANDMARKS.map((m): MapPinDef => ({
@@ -146,6 +153,7 @@ export const ALL_PINS: readonly MapPinDef[] = [
     lat: m.lat,
     lon: m.lon,
     above: EXTRA_PIN_STYLE[m.id].above,
+    spotId: m.id,
   })),
 ];
 

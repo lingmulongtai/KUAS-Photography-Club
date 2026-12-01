@@ -11,9 +11,11 @@ test('sample trip records never replace neutral destinations',()=>{
   const sample={...SPOT_SAMPLES[0],href:'/trips/fabricated/',src:'/photos/samples/test.jpg'};
   assert.deepEqual(completeSpotPreviews([sample]),completeSpotPreviews([]));
 });
-test('published records replace design samples for their spot',()=>{
+test('published records replace design samples for their spot and keep regional pin records',()=>{
   const real={...SPOT_SAMPLES[0],sample:false,href:'/trips/real/'};
-  const previews=completeSpotPreviews([SPOT_SAMPLES[0],real]);
+  const regional={spot:'kawabe-forest',title:'滋賀の自然',href:'/trips/shiga/',src:'/photos/shiga/01.jpg',alt:'森',credit:'© Ryuta',sample:false};
+  const previews=completeSpotPreviews([SPOT_SAMPLES[0],real,regional]);
   assert.deepEqual(previews.filter(t=>t.spot===real.spot),[real]);
-  assert.equal(new Set(previews.map(t=>t.spot)).size,SPOTS.length);
+  assert.deepEqual(previews.filter(t=>t.spot==='kawabe-forest'),[regional]);
+  assert.equal(new Set(previews.map(t=>t.spot)).size,SPOTS.length+1);
 });

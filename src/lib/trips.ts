@@ -3,6 +3,7 @@ import { club } from '../data/club';
 import { isPublicContent } from './public-content';
 import { spotPlaceholders, type ReelCard } from '../data/reel-placeholders';
 import { memberPhotos } from '../data/member-photos';
+import type { HeroTrip } from '../scripts/hero/labels';
 
 export type Trip = CollectionEntry<'trips'>;
 export type TripPhoto = Trip['data']['photos'][number];
@@ -62,4 +63,29 @@ export async function reelPhotos(lang: 'ja' | 'en' = 'ja'): Promise<{ photos: Re
   const photos: ReelCard[] = [];
   for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length) photos.push(l[i]);
   return { photos, placeholder: false };
+}
+
+/** Build 3D map pin previews from trips, honoring per-photo `spot` overrides before the roll's `spot`. */
+export function pinTripsFrom(trips: Trip[]): HeroTrip[] {
+  const ordered = [...trips].sort((a, b) => b.data.date.getTime() - a.data.date.getTime());
+  const out: HeroTrip[] = [];
+  for (const trip of ordered) {
+    const firstByPin = new Map<string, TripPhoto>();
+    for (const photo of trip.data.photos) {
+      const pin = photo.spot ?? trip.data.spot;
+      if (pin && !firstByPin.has(pin)) firstByPin.set(pin, photo);
+    }
+    for (const [pin, photo] of firstByPin) {
+      out.push({
+        spot: pin,
+        title: trip.data.title,
+        href: `/trips/${encodeURIComponent(trip.id)}/`,
+        src: photo.src,
+        alt: photo.alt,
+        credit: credit(photo, trip.data.date),
+        sample: trip.data.sample,
+      });
+    }
+  }
+  return out;
 }
