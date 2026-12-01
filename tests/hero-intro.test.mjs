@@ -288,7 +288,7 @@ test('playful loading phrases rotate smoothly while loading, settle on ready, an
   assert.equal(calm.pendingTimers,0);
 
   // Source template ships both Japanese and English phrase pools and accessible calm status.
-  assert.match(source,/レンズの曇りを拭き取り中…/);
-  assert.match(source,/Polishing the lens…/);
+  assert.match(source,/東山三十六峰をなぞっています…/);
+  assert.match(source,/Tracing Higashiyama’s 36 peaks…/);
   assert.match(source,/role="status"/);
 });
