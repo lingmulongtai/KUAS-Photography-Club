@@ -48,10 +48,10 @@ test('manual look holds its heading before easing back into the nearest equivale
   look.yaw = 917; look.pitch = 14;
   for (let i = 0; i < 240; i++) camera.step(1 / 60, look, sweep);
   assert.deepEqual(look, {yaw:917, pitch:14});
-  for (let i = 0; i < 40 * 60; i++) {
+  for (let i = 0; i < 60 * 60; i++) {
     const previous = look.yaw;
     camera.step(1 / 60, look, sweep);
-    assert.ok(Math.abs(look.yaw - previous) <= 8.01 / 60);
+    assert.ok(Math.abs(look.yaw - previous) <= 4.01 / 60, 'returns gently, not in a rush');
   }
   assert.ok(look.yaw >= 1080 - 8 && look.yaw <= 1080 + 12);
   assert.equal(look.pitch, 0);
@@ -59,6 +59,29 @@ test('manual look holds its heading before easing back into the nearest equivale
   const before = {...look};
   for (let i = 0; i < 600; i++) camera.step(0, look, sweep);
   assert.deepEqual(look, before);
+});
+
+test('a look outside the sector glides into the sweep without stopping or jerking', () => {
+  for (const start of [60, -75, 170]) {
+    const camera = createIdleCamera(), sweep = [-18, 18], look = {yaw: start, pitch: 25};
+    for (let i = 0; i < 4 * 60; i++) camera.step(1 / 60, look, sweep);
+    let yawSpeed = 0, pitchSpeed = 0, reachedFarEdge = false;
+    const heading = -Math.sign(start);
+    for (let i = 0; i < 90 * 60 && !reachedFarEdge; i++) {
+      const before = {...look};
+      camera.step(1 / 60, look, sweep);
+      const yaw = (look.yaw - before.yaw) * 60, pitch = (look.pitch - before.pitch) * 60;
+      // the speed changes gradually: no rush, no sudden stop at the sector's edge
+      assert.ok(Math.abs(yaw - yawSpeed) < .06, `${start}: yaw speed jumps from ${yawSpeed} to ${yaw}`);
+      if (Math.abs(before.pitch) > .01) assert.ok(Math.abs(pitch - pitchSpeed) < .06, `${start}: pitch speed jumps`);
+      // once under way it keeps heading back until it has crossed to the far side of the sweep
+      if (i > 60) assert.ok(Math.sign(yaw) === heading && Math.abs(yaw) > .3, `${start}: stalls at ${look.yaw}`);
+      yawSpeed = yaw; pitchSpeed = pitch;
+      reachedFarEdge = heading * (look.yaw - 360 * Math.round(look.yaw / 360)) > 17;
+    }
+    assert.ok(reachedFarEdge, `${start}: joins the sweep`);
+    assert.equal(look.pitch, 0);
+  }
 });
 
 test('a slow device follows the same sweep and orbit as a fast display after equal time', () => {
