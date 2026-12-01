@@ -24,7 +24,7 @@ function mount({unsupported=false,throws=false,reduced=true,animated=false,userA
   const turns={'.is-low .intro-turn':turn(),'.is-high .intro-turn':turn(),'.intro-ring-dot':turn()};
   const progress={setAttribute:(key,value)=>attributes.set(key,value),getBoundingClientRect:()=>({left:100,top:100,width:120,height:120})};
   class Dialog extends EventTarget {
-    dataset={languageSwitchHash:HOME_LANGUAGE_SWITCH_HASH,flavorPhrases:JSON.stringify(phrases),flavorReady:readyPhrase};
+    dataset={languageSwitchHash:HOME_LANGUAGE_SWITCH_HASH,flavorPhrases:JSON.stringify(phrases),flavorReady:JSON.stringify([].concat(readyPhrase))};
     open=false;closed=0;classList=classes();style={setProperty:(key,value)=>styles.set(key,value)};
     animate=animated?animate:undefined;
     showModal(){if(throws)throw Error('unsupported state');this.open=true;}
@@ -286,6 +286,13 @@ test('playful loading phrases rotate smoothly while loading, settle on ready, an
   calm.emit('hero:ready');
   assert.equal(calm.flavor.textContent,'In focus');
   assert.equal(calm.pendingTimers,0);
+
+  // The ready line is drawn from its own pool each visit.
+  const cues=['ピント、合いました','現像、上がりました','カシャッ'];
+  const shown=new Set();
+  for(let i=0;i<40;i++){const visit=mount({reduced:true,phrases,readyPhrase:cues});visit.emit('hero:ready');shown.add(visit.flavor.textContent);}
+  assert.ok([...shown].every(text=>cues.includes(text)));
+  assert.ok(shown.size>1,'more than one ready line appears across visits');
 
   // Source template ships both Japanese and English phrase pools and accessible calm status.
   assert.match(source,/東山三十六峰をなぞっています…/);

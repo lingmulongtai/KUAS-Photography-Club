@@ -131,14 +131,47 @@ const flavorPhrases = en
       'SDカードの空きを確かめています…',
       'マジックアワーを引き延ばしています…',
     ];
-const readyPhrase = en ? 'In focus' : 'ピント、合いました';
+// One of these shows as the iris opens, so they stay short.
+const readyPhrases = en
+  ? [
+      'In focus',
+      'Exposure locked',
+      'Composition locked',
+      'Developed',
+      'The light is right',
+      'Horizon level',
+      'Opening the aperture',
+      'The decisive moment',
+      'Click',
+      'First frame, here we go',
+      'Good light',
+      'Prints are dry',
+      'Shutter ready',
+      'Thanks for waiting',
+    ]
+  : [
+      'ピント、合いました',
+      '露出、決まりました',
+      '構図、決まりました',
+      '現像、上がりました',
+      '光が回りました',
+      '水平、取れました',
+      '絞り、開けます',
+      '決定的瞬間です',
+      'カシャッ',
+      '一枚目、いきます',
+      'いい光です',
+      '印画紙、乾きました',
+      'シャッターチャンスです',
+      'お待たせしました',
+    ];
 ---
 <dialog
   class="hero-intro"
   aria-labelledby="intro-title"
   data-language-switch-hash={HOME_LANGUAGE_SWITCH_HASH}
   data-flavor-phrases={JSON.stringify(flavorPhrases)}
-  data-flavor-ready={readyPhrase}
+  data-flavor-ready={JSON.stringify(readyPhrases)}
 >
   <div class="intro-head">
     <div class="intro-emblem" role="progressbar" aria-label={en ? 'Preparing the Kyoto scenery' : '京都の景色の準備状況'} aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -217,11 +250,14 @@ const readyPhrase = en ? 'In focus' : 'ピント、合いました';
     let timeout;
     let flavorTimer;
     let deadline = 0;
-    let phrases = [];
-    try {
-      const parsed = JSON.parse(intro.dataset.flavorPhrases || '[]');
-      if (Array.isArray(parsed)) phrases = parsed.filter(item => typeof item === 'string' && item.length > 0);
-    } catch {}
+    const pool = key => {
+      try {
+        const parsed = JSON.parse(intro.dataset[key] || '[]');
+        return Array.isArray(parsed) ? parsed.filter(item => typeof item === 'string' && item.length > 0) : [];
+      } catch { return []; }
+    };
+    const phrases = pool('flavorPhrases');
+    const readyPhrases = pool('flavorReady');
     for (let i = phrases.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [phrases[i], phrases[j]] = [phrases[j], phrases[i]];
@@ -405,7 +441,7 @@ const readyPhrase = en ? 'In focus' : 'ピント、合いました';
       progress.setAttribute('aria-valuenow', '100');
       stopFlavor();
       statusRow?.classList?.add('is-focused');
-      showFlavor(intro.dataset.flavorReady, true);
+      showFlavor(readyPhrases[Math.floor(Math.random() * readyPhrases.length)], true);
       if (motion.matches) return dismiss();
       // Finish the ring glide promptly once the real 3D scene has rendered cleanly.
       closing = true;
