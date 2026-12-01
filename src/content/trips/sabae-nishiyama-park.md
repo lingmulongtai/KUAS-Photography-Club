@@ -1,0 +1,74 @@
+---
+title: 福井・西山公園のレッサーパンダ
+date: '2026-10-25'
+place: 福井県鯖江市（西山公園）
+summary: 福井県鯖江市・西山公園で撮影したレッサーパンダ全15枚の記録。
+photos:
+- src: /photos/sabae-nishiyama-park/01.jpg
+  alt: コンクリートの道を歩くレッサーパンダ
+  by: Ryuta
+  caption: ILCE-6400 · 196.0mm · f/6.3 · 1/320s · ISO 640
+  portrait: true
+- src: /photos/sabae-nishiyama-park/02.jpg
+  alt: 口を開けたレッサーパンダ
+  by: Ryuta
+  caption: ILCE-6400 · 167.0mm · f/6.3 · 1/320s · ISO 1250
+- src: /photos/sabae-nishiyama-park/03.jpg
+  alt: レッサーパンダが木の丸太の上を歩いています
+  by: Ryuta
+  caption: ILCE-6400 · 76.0mm · f/5.6 · 1/250s · ISO 400
+- src: /photos/sabae-nishiyama-park/04.jpg
+  alt: 木製の台の上のレッサーパンダ
+  by: Ryuta
+  caption: ILCE-6400 · 55.0mm · f/4.5 · 1/100s · ISO 100
+  portrait: true
+- src: /photos/sabae-nishiyama-park/05.jpg
+  alt: レッサーパンダが木製の構造物の上を歩いている
+  by: Ryuta
+  caption: ILCE-6400 · 176.0mm · f/6.3 · 1/320s · ISO 1000
+- src: /photos/sabae-nishiyama-park/06.jpg
+  alt: レッサーパンダが木造の構造物から降り立つ
+  by: Ryuta
+  caption: ILCE-6400 · 210.0mm · f/6.3 · 1/400s · ISO 1600
+- src: /photos/sabae-nishiyama-park/07.jpg
+  alt: レッサーパンダが木製の構造物の上を歩いている
+  by: Ryuta
+  caption: ILCE-6400 · 176.0mm · f/6.3 · 1/320s · ISO 1000
+- src: /photos/sabae-nishiyama-park/08.jpg
+  alt: レッサーパンダが木製のスロープを歩く
+  by: Ryuta
+  caption: ILCE-6400 · 176.0mm · f/6.3 · 1/320s · ISO 1000
+- src: /photos/sabae-nishiyama-park/09.jpg
+  alt: レッサーパンダが木製のスロープを歩く
+  by: Ryuta
+  caption: ILCE-6400 · 176.0mm · f/6.3 · 1/320s · ISO 1000
+- src: /photos/sabae-nishiyama-park/10.jpg
+  alt: コンクリートの道を歩くレッサーパンダ
+  by: Ryuta
+  caption: ILCE-6400 · 196.0mm · f/6.3 · 1/320s · ISO 640
+  portrait: true
+- src: /photos/sabae-nishiyama-park/11.jpg
+  alt: 口を開けたレッドパンダの横顔
+  by: Ryuta
+  caption: ILCE-6400 · 210.0mm · f/6.3 · 1/400s · ISO 1250
+- src: /photos/sabae-nishiyama-park/12.jpg
+  alt: 木製の台の上のレッサーパンダ
+  by: Ryuta
+  caption: ILCE-6400 · 68.0mm · f/5.0 · 1/125s · ISO 160
+  portrait: true
+- src: /photos/sabae-nishiyama-park/13.jpg
+  alt: 木造の構造物に登るレッサーパンダ
+  by: Ryuta
+  caption: ILCE-6400 · 55.0mm · f/4.5 · 1/160s · ISO 160
+- src: /photos/sabae-nishiyama-park/14.jpg
+  alt: レッサーパンダが木の梁の上を歩く
+  by: Ryuta
+  caption: ILCE-6400 · 119.0mm · f/5.6 · 1/200s · ISO 320
+  portrait: true
+- src: /photos/sabae-nishiyama-park/15.jpg
+  alt: 木製の登山構造物の上のレッドパンダ
+  by: Ryuta
+  caption: ILCE-6400 · 55.0mm · f/4.5 · 1/160s · ISO 160
+---
+
+西山公園のレッサーパンダたちの表情や木登りの様子を収めた写真記録です。

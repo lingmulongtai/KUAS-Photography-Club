@@ -1,0 +1,548 @@
+---
+title: 滋賀の自然と街（湖岸・河辺の森・大津・守山・草津）
+date: '2025-06-29'
+place: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）
+summary: 河辺いきものの森、琵琶湖岸（志那1・第1なぎさ公園）、大津市桐生、守山駅・草津駅周辺など滋賀県内の記録。
+photos:
+- src: /photos/shiga-nature-towns/01.jpg
+  alt: 人の足はスケートボードの上にあります
+  by: Ryuta
+  caption: ILCE-6400 · 1/500s · ISO 320
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/02.jpg
+  alt: 水辺のスケートボードに人が座っています
+  by: Ryuta
+  caption: ILCE-6400 · 1/160s · ISO 100
+  portrait: true
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/03.jpg
+  alt: 屋外の小道でスケートボードをする人
+  by: Ryuta
+  caption: ILCE-6400 · 1/400s · ISO 320
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/04.jpg
+  alt: 野原の黄色い花のクローズアップ
+  by: Ryuta
+  caption: ILCE-6400 · 1/125s · ISO 100
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/05.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）のスナップ写真
+  by: Ryuta
+  caption: ILCE-6400 · 210.0mm · f/8.0 · 1/640s · ISO 400
+  portrait: true
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/06.jpg
+  alt: 草むらの近くの水面に鳥が立っています
+  by: Ryuta
+  caption: ILCE-6400 · 210.0mm · f/8.0 · 1/640s · ISO 400
+  portrait: true
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/07.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）のスナップ写真
+  by: Ryuta
+  caption: ILCE-6400 · 55.0mm · f/8.0 · 1/4000s · ISO 400
+  portrait: true
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/08.jpg
+  alt: 背景に山がある大きな水域
+  by: Ryuta
+  caption: ILCE-6400 · 180.0mm · f/8.0 · 1/1250s · ISO 400
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/09.jpg
+  alt: 背景に山がある大きな水域
+  by: Ryuta
+  caption: ILCE-6400 · 111.0mm · f/8.0 · 1/800s · ISO 400
+  portrait: true
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/10.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）のスナップ写真
+  by: Ryuta
+  caption: ILCE-6400 · 78.0mm · f/8.0 · 1/2500s · ISO 400
+  portrait: true
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/11.jpg
+  alt: 木々や山々を背景にした雪に覆われた野原
+  by: Ryuta
+  caption: ILCE-6400 · 177.0mm · f/8.0 · 1/400s · ISO 400
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/12.jpg
+  alt: 水の中の岩の上に立つ鳥
+  by: Ryuta
+  caption: ILCE-6400 · 129.0mm · f/7.1 · 1/200s · ISO 100
+  portrait: true
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/13.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）のスナップ写真
+  by: Ryuta
+  caption: ILCE-6400 · 74.0mm · f/8.0 · 1/1250s · ISO 400
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/14.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）のスナップ写真
+  by: Ryuta
+  caption: ILCE-6400 · 1/125s · ISO 100
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/15.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）のスナップ写真
+  by: Ryuta
+  caption: ILCE-6400 · 1/125s · ISO 100
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/16.jpg
+  alt: 野原の黄色い花のクローズアップ
+  by: Ryuta
+  caption: ILCE-6400 · 1/125s · ISO 100
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/17.jpg
+  alt: 水域の近くの野原にある一本の木
+  by: Ryuta
+  caption: ILCE-6400 · 77.0mm · f/8.0 · 1/640s · ISO 400
+  portrait: true
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/18.jpg
+  alt: 湖の上に浮かぶアヒルの群れ
+  by: Ryuta
+  caption: ILCE-6400 · 210.0mm · f/8.0 · 1/1250s · ISO 400
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/19.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）のスナップ写真
+  by: Ryuta
+  caption: ILCE-6400 · 205.0mm · f/6.3 · 1/125s · ISO 100
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/20.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）のスナップ写真
+  by: Ryuta
+  caption: ILCE-6400 · 1/125s · ISO 100
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/21.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）のスナップ写真
+  by: Ryuta
+  caption: ILCE-6400 · 210.0mm · f/6.3 · 1/800s · ISO 320
+  portrait: true
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/22.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）のスナップ写真
+  by: Ryuta
+  caption: ILCE-6400 · 99.0mm · f/8.0 · 1/800s · ISO 400
+  portrait: true
+  spot: nagisa-park
+- src: /photos/shiga-nature-towns/23.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）のスナップ写真
+  by: Ryuta
+  caption: ILCE-6400 · 1/1250s · ISO 640
+  portrait: true
+  spot: otsu-kiryu
+- src: /photos/shiga-nature-towns/24.jpg
+  alt: 木の葉の間から差し込む太陽
+  by: Ryuta
+  caption: ILCE-6400 · 1/250s · ISO 640
+  portrait: true
+  spot: otsu-kiryu
+- src: /photos/shiga-nature-towns/25.jpg
+  alt: 木の葉が色を変えている
+  by: Ryuta
+  caption: ILCE-6400 · 1/250s · ISO 640
+  portrait: true
+  spot: otsu-kiryu
+- src: /photos/shiga-nature-towns/26.jpg
+  alt: 木の葉のクローズアップ
+  by: Ryuta
+  caption: ILCE-6400 · 1/250s · ISO 640
+  spot: otsu-kiryu
+- src: /photos/shiga-nature-towns/27.jpg
+  alt: 背の高い草の上を空を飛ぶ鳥
+  by: Ryuta
+  caption: ILCE-6400 · 210.0mm · f/6.3 · 1/2000s · ISO 1250
+  portrait: true
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/28.jpg
+  alt: 手前にトラクター背景に山がある畑
+  by: Ryuta
+  caption: ILCE-6400 · 174.0mm · f/6.3 · 1/1000s · ISO 1250
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/29.jpg
+  alt: 街の真ん中にそびえ立つ高い塔
+  by: Ryuta
+  caption: ILCE-6400 · 149.0mm · f/7.1 · 1/1250s · ISO 125
+  portrait: true
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/30.jpg
+  alt: 青空の下交通量の多い通り
+  by: Ryuta
+  caption: ILCE-6400 · 55.0mm · f/7.1 · 1/320s · ISO 125
+  portrait: true
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/31.jpg
+  alt: 山を背景にした野原にトラックが停まっています
+  by: Ryuta
+  caption: ILCE-6400 · 59.0mm · f/7.1 · 1/200s · ISO 125
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/32.jpg
+  alt: 背景に山がある大きな水域
+  by: Ryuta
+  caption: ILCE-6400 · 123.0mm · f/6.3 · 1/1250s · ISO 1250
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/33.jpg
+  alt: 夕暮れ時に水辺に立っている男性
+  by: Ryuta
+  caption: ILCE-6400 · 86.0mm · f/5 · 1/800s · ISO 1250
+  portrait: true
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/34.jpg
+  alt: 背景に山がある大きな水域
+  by: Ryuta
+  caption: ILCE-6400 · 144.0mm · f/5.6 · 1/80s · ISO 1600
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/35.jpg
+  alt: 未舗装の道路を犬の散歩をしている人
+  by: Ryuta
+  caption: ILCE-6400 · 127.0mm · f/6.3 · 1/250s · ISO 320
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/36.jpg
+  alt: 山を背景にした水域
+  by: Ryuta
+  caption: ILCE-6400 · 78.0mm · f/6.3 · 1/500s · ISO 1250
+  portrait: true
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/37.jpg
+  alt: 飛行機が空高く飛んでいる
+  by: Ryuta
+  caption: ILCE-6400 · 210.0mm · f/6.3 · 1/1250s · ISO 1250
+  portrait: true
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/38.jpg
+  alt: 太陽は野原の温室の後ろに沈んでいます
+  by: Ryuta
+  caption: ILCE-6400 · 55.0mm · f/6.3 · 1/3200s · ISO 1250
+  portrait: true
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/39.jpg
+  alt: 空を背景に山の上空を飛ぶ飛行機
+  by: Ryuta
+  caption: ILCE-6400 · 210.0mm · f/6.3 · 1/1600s · ISO 1250
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/40.jpg
+  alt: 夕暮れ時に湖のほとりに佇む男性
+  by: Ryuta
+  caption: ILCE-6400 · 55.0mm · f/4.5 · 1/800s · ISO 1250
+  portrait: true
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/41.jpg
+  alt: 山々を背景にした街の風景
+  by: Ryuta
+  caption: ILCE-6400 · 161.0mm · f/7.1 · 1/500s · ISO 125
+  portrait: true
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/42.jpg
+  alt: 道路脇に車が停まっています
+  by: Ryuta
+  caption: ILCE-6400 · 55.0mm · f/7.1 · 1/125s · ISO 125
+  portrait: true
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/43.jpg
+  alt: 夕暮れ時の木の前の道路標識
+  by: Ryuta
+  caption: ILCE-6400 · 55.0mm · f/4.5 · 1/800s · ISO 1250
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/44.jpg
+  alt: 背景に山がある大きな水域
+  by: Ryuta
+  caption: ILCE-6400 · 55.0mm · f/4.5 · 1/640s · ISO 1250
+  portrait: true
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/45.jpg
+  alt: 夕暮れ時にボートが水上に座っています
+  by: Ryuta
+  caption: ILCE-6400 · 55.0mm · f/4.5 · 1/30s · ISO 400
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/46.jpg
+  alt: 背景に橋がある大きな水域
+  by: Ryuta
+  caption: ILCE-6400 · 162.0mm · f/6.3 · 1/1600s · ISO 1250
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/47.jpg
+  alt: 森の隣の砂利道に座っている猫
+  by: Ryuta
+  caption: ILCE-6400 · 210.0mm · f/6.3 · 1/160s · ISO 1250
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/48.jpg
+  alt: 空を背景にした丘の上にある灯台
+  by: Ryuta
+  caption: ILCE-6400 · 210.0mm · f/6.3 · 1/500s · ISO 1250
+  portrait: true
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/49.jpg
+  alt: 前景に木々が生い茂る水域
+  by: Ryuta
+  caption: ILCE-6400 · 55.0mm · f/4.5 · 1/1250s · ISO 1250
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/50.jpg
+  alt: 山を背景にした農地
+  by: Ryuta
+  caption: ILCE-6400 · 174.0mm · f/6.3 · 1/1000s · ISO 1250
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/51.jpg
+  alt: 背景に山がある大きな水域
+  by: Ryuta
+  caption: ILCE-6400 · 55.0mm · f/6.3 · 1/500s · ISO 1250
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/52.jpg
+  alt: 夕暮れ時に水面を飛ぶ鳥
+  by: Ryuta
+  caption: ILCE-6400 · 55.0mm · f/4.5 · 1/30s · ISO 400
+  portrait: true
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/53.jpg
+  alt: 太陽が水面に沈んでいる
+  by: Ryuta
+  caption: ILCE-6400 · 55.0mm · f/4.5 · 1/30s · ISO 400
+  portrait: true
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/54.jpg
+  alt: 青空の下交通量の多い街並み
+  by: Ryuta
+  caption: ILCE-6400 · 55.0mm · f/7.1 · 1/800s · ISO 125
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/55.jpg
+  alt: 草原の真ん中に咲く赤い花
+  by: Ryuta
+  caption: ILCE-6400 · 16.0mm · f/3.5 · 1/1250s · ISO 100
+  portrait: true
+  spot: otsu-kiryu
+- src: /photos/shiga-nature-towns/56.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）のスナップ写真
+  by: Ryuta
+  caption: ILCE-6400 · 33.0mm · f/5 · 1/500s · ISO 125
+  portrait: true
+  spot: otsu-kiryu
+- src: /photos/shiga-nature-towns/57.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）のスナップ写真
+  by: Ryuta
+  caption: ILCE-6400 · 16.0mm · f/3.5 · 1/640s · ISO 125
+  portrait: true
+  spot: otsu-kiryu
+- src: /photos/shiga-nature-towns/58.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）のスナップ写真
+  by: Ryuta
+  caption: ILCE-6400 · 50.0mm · f/5.6 · 1/800s · ISO 100
+  portrait: true
+  spot: otsu-kiryu
+- src: /photos/shiga-nature-towns/59.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）のスナップ写真
+  by: Ryuta
+  caption: ILCE-6400 · 16.0mm · f/3.5 · 1/640s · ISO 125
+  spot: otsu-kiryu
+- src: /photos/shiga-nature-towns/60.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）のスナップ写真
+  by: Ryuta
+  caption: ILCE-6400 · 16.0mm · f/3.5 · 1/640s · ISO 125
+  portrait: true
+  spot: otsu-kiryu
+- src: /photos/shiga-nature-towns/61.jpg
+  alt: 滋賀県守山市勝部６丁目１ 守山駅の写真
+  by: Ryuta
+  caption: ILCE-6400 · 1/1000s · ISO 100
+  portrait: true
+  spot: moriyama-station
+- src: /photos/shiga-nature-towns/62.jpg
+  alt: 滋賀県守山市勝部６丁目１ 守山駅の写真
+  by: Ryuta
+  caption: ILCE-6400 · 1/250s · ISO 160
+  portrait: true
+  spot: moriyama-station
+- src: /photos/shiga-nature-towns/63.jpg
+  alt: 滋賀県東近江市建部北町５３１ 河辺いきものの森の写真
+  by: Ryuta
+  caption: ILCE-5000 · 210.0mm · f/6.3 · 1/500s · ISO 400
+  spot: kawabe-forest
+- src: /photos/shiga-nature-towns/64.jpg
+  alt: 滋賀県東近江市建部北町５３１ 河辺いきものの森の写真
+  by: Ryuta
+  caption: ILCE-5000 · 130.0mm · f/5.6 · 1/500s · ISO 200
+  spot: kawabe-forest
+- src: /photos/shiga-nature-towns/65.jpg
+  alt: 滋賀県東近江市建部北町５３１ 河辺いきものの森の写真
+  by: Ryuta
+  caption: ILCE-5000 · 117.0mm · f/5.6 · 1/640s · ISO 160
+  portrait: true
+  spot: kawabe-forest
+- src: /photos/shiga-nature-towns/66.jpg
+  alt: ピンクの花と緑の芝生が咲き乱れる畑
+  by: Ryuta
+  caption: ILCE-5000 · 210.0mm · f/6.3 · 1/1000s · ISO 800
+  spot: kawabe-forest
+- src: /photos/shiga-nature-towns/67.jpg
+  alt: 滋賀県大津市瀬田１丁目２７ 瀬田の唐橋の写真
+  by: Ryuta
+  caption: ILCE-6400 · 24.0mm · f/5.6 · 15s · ISO 100
+  portrait: true
+  spot: setagawa
+- src: /photos/shiga-nature-towns/68.jpg
+  alt: 滋賀県大津市瀬田の写真
+  by: Ryuta
+  caption: ILCE-6400 · 210.0mm · f/6.3 · 1/400s · ISO 640
+  portrait: true
+  spot: setagawa
+- src: /photos/shiga-nature-towns/69.jpg
+  alt: 入道雲を背景にクレーンがある
+  by: Ryuta
+  caption: ILCE-6400 · 210.0mm · f/6.3 · 1/2000s · ISO 100
+  portrait: true
+  spot: moriyama-station
+- src: /photos/shiga-nature-towns/70.jpg
+  alt: 建物の前に鎮座する赤い郵便受け
+  by: Ryuta
+  caption: ILCE-6400 · 1/100s · ISO 320
+- src: /photos/shiga-nature-towns/71.jpg
+  alt: 窓越しに線路を眺める
+  by: Ryuta
+  caption: ILCE-6400 · 16.0mm · f/4.5 · 1/4000s · ISO 1250
+  portrait: true
+- src: /photos/shiga-nature-towns/72.jpg
+  alt: 滋賀県守山市三宅町１０ 市民運動公園内 ほたるの森資料館の写真
+  by: Ryuta
+  caption: ILCE-6400 · 16.0mm · f/3.5 · 15s · ISO 640
+  portrait: true
+  spot: moriyama-station
+- src: /photos/shiga-nature-towns/73.jpg
+  alt: 緑の葉を持つピンクの花の茂み
+  by: Ryuta
+  caption: ILCE-6400 · 1/320s · ISO 200
+  spot: moriyama-station
+- src: /photos/shiga-nature-towns/74.jpg
+  alt: 滋賀県草津市大路２丁目４−１１ de愛ひろばの写真
+  by: Ryuta
+  caption: ILCE-6400 · 1/160s · ISO 640
+  portrait: true
+  spot: kusatsu-station
+- src: /photos/shiga-nature-towns/75.jpg
+  alt: 滋賀県草津市大路２丁目４−１１ de愛ひろばの写真
+  by: Ryuta
+  caption: ILCE-6400 · 1/80s · ISO 640
+  portrait: true
+  spot: kusatsu-station
+- src: /photos/shiga-nature-towns/76.jpg
+  alt: 公園の小川に架かる木の橋
+  by: Ryuta
+  caption: ILCE-6400 · 1/10s · ISO 100
+  spot: kawabe-forest
+- src: /photos/shiga-nature-towns/77.jpg
+  alt: 木の切り株から生えている茂み
+  by: Ryuta
+  caption: ILCE-6400 · 144.0mm · f/5.6 · 1/100s · ISO 160
+  spot: kawabe-forest
+- src: /photos/shiga-nature-towns/78.jpg
+  alt: カメラと三脚を持った人
+  by: Ryuta
+  caption: ILCE-6400 · 196.0mm · f/6.3 · 1/200s · ISO 160
+  spot: kawabe-forest
+- src: /photos/shiga-nature-towns/79.jpg
+  alt: 森の中の苔むした丸太の上の緑の葉
+  by: Ryuta
+  caption: ILCE-6400 · 165.0mm · f/6.3 · 1/100s · ISO 160
+  portrait: true
+  spot: kawabe-forest
+- src: /photos/shiga-nature-towns/80.jpg
+  alt: 森の中の小川に架かる木の橋
+  by: Ryuta
+  caption: ILCE-6400 · 1/250s · ISO 100
+  spot: kawabe-forest
+- src: /photos/shiga-nature-towns/81.jpg
+  alt: 木々を背景に苔むした屋根
+  by: Ryuta
+  caption: ILCE-6400 · 132.0mm · f/5.6 · 1/125s · ISO 400
+  spot: kawabe-forest
+- src: /photos/shiga-nature-towns/82.jpg
+  alt: 水面の上に立つ白い鳥
+  by: Ryuta
+  caption: ILCE-6400 · 210.0mm · f/6.3 · 1/100s · ISO 100
+  portrait: true
+  spot: kawabe-forest
+- src: /photos/shiga-nature-towns/83.jpg
+  alt: 石山駅前にて
+  by: Ryuta
+  caption: ILCE-6400 · 1/30s · ISO 400
+  portrait: true
+- src: /photos/shiga-nature-towns/84.jpg
+  alt: 石山駅前にて
+  by: Ryuta
+  caption: ILCE-6400 · 1/50s · ISO 1600
+  portrait: true
+- src: /photos/shiga-nature-towns/85.jpg
+  alt: 高層ビルを通り過ぎる緑と白の列車
+  by: Ryuta
+  caption: ILCE-6400 · 1/20s · ISO 200
+- src: /photos/shiga-nature-towns/86.jpg
+  alt: 滋賀県 琵琶湖の写真
+  by: Ryuta
+  caption: ILCE-6400 · 1/6s · ISO 200
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/87.jpg
+  alt: 水たまりに映る建物
+  by: Ryuta
+  caption: ILCE-6400 · 1/1250s · ISO 100
+  portrait: true
+- src: /photos/shiga-nature-towns/88.jpg
+  alt: 水上空に花火がライトアップされる
+  by: Ryuta
+  portrait: true
+  spot: setagawa
+- src: /photos/shiga-nature-towns/89.jpg
+  alt: 滋賀県 琵琶湖の写真
+  by: Ryuta
+  caption: ILCE-6400 · 210.0mm · f/6.3 · 1/125s · ISO 800
+  portrait: true
+  spot: shina-kogan
+- src: /photos/shiga-nature-towns/90.jpg
+  alt: 木造の構造物からぶら下がっているガラス玉の束
+  by: Ryuta
+  caption: ILCE-6400 · 43.0mm · f/5.6 · 1/100s · ISO 100
+  portrait: true
+- src: /photos/shiga-nature-towns/91.jpg
+  alt: 駅を背景にした線路
+  by: Ryuta
+  caption: ILCE-6400 · 1/800s · ISO 100
+  portrait: true
+- src: /photos/shiga-nature-towns/92.jpg
+  alt: 飛行機が日没時に建物の上を飛んでいる
+  by: Ryuta
+  caption: ILCE-5000 · 55.0mm · f/4.5 · 1/4000s · ISO 100
+  spot: kusatsu-station
+- src: /photos/shiga-nature-towns/93.jpg
+  alt: ジェット機が建物の上空を飛んでいる
+  by: Ryuta
+  caption: ILCE-5000 · 210.0mm · f/6.3 · 1/4000s · ISO 100
+  portrait: true
+  spot: kusatsu-station
+- src: /photos/shiga-nature-towns/94.jpg
+  alt: セメントの壁の上に座っている数羽の鳥
+  by: Ryuta
+  caption: ILCE-5000 · 103.0mm · f/10.0 · 1/100s · ISO 100
+  portrait: true
+- src: /photos/shiga-nature-towns/95.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）の写真
+  by: Ryuta
+  portrait: true
+  spot: biwa-museum
+- src: /photos/shiga-nature-towns/96.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）の写真
+  by: Ryuta
+  portrait: true
+  spot: kusatsu-station
+- src: /photos/shiga-nature-towns/97.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）の写真
+  by: Ryuta
+  portrait: true
+  spot: biwa-museum
+- src: /photos/shiga-nature-towns/98.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）の写真
+  by: Ryuta
+  spot: miyagahama
+- src: /photos/shiga-nature-towns/99.jpg
+  alt: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）の写真
+  by: Ryuta
+  caption: ILCE-5000 · 183.0mm · f/6.3 · 1/4000s · ISO 500
+  portrait: true
+---
+
+滋賀県内の森・湖岸・駅周辺などで撮影した写真を集めたロールです。
+
+3Dマップ上では、河辺いきものの森・湖岸緑地 志那1・第1なぎさ公園・守山駅周辺・草津駅周辺・大津市桐生・瀬田の唐橋・琵琶湖博物館・近江八幡の各ピンに分けて紐づけています。
