@@ -291,4 +291,6 @@ test('playful loading phrases rotate smoothly while loading, settle on ready, an
   assert.match(source,/東山三十六峰をなぞっています…/);
   assert.match(source,/Tracing Higashiyama’s 36 peaks…/);
   assert.match(source,/role="status"/);
+  // The phrase sits under the club name in the centred head, not in the footer.
+  assert.match(source,/class="intro-name"[^<]*<\/p>\s*<p class="intro-flavor"[^>]*>[^<]*<\/p>\s*<\/div>\s*<div class="intro-city"/);
 });

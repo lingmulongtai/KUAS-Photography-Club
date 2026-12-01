@@ -160,6 +160,7 @@ const readyPhrase = en ? 'In focus' : 'ピント、合いました';
     </div>
     <p id="intro-title" class:list={['intro-title', { 'is-latin': en }]} tabindex="-1" autofocus>{en ? 'KUAS Photography Club' : '写真部'}</p>
     <p class="intro-name">{en ? '— Kyoto University of Advanced Science —' : '— KUAS Photography Club —'}</p>
+    <p class="intro-flavor" aria-hidden="true">{flavorPhrases[0]}</p>
   </div>
   <div class="intro-city" aria-hidden="true">
     <svg viewBox="0 0 1200 200" preserveAspectRatio="xMidYMax slice"><g class="intro-ghost">{city.map((line) => <path class={line.kind} d={line.d} />)}</g></svg>
@@ -176,7 +177,6 @@ const readyPhrase = en ? 'In focus' : 'ピント、合いました';
           <path d="M8 2.2 10.6 6.8M13 5.1 9.4 8.7M13 10.9 8.4 9.5M8 13.8 5.4 9.2M3 10.9 6.6 7.3M3 5.1 7.6 6.5" />
         </svg>
       </span>
-      <span class="intro-flavor" aria-hidden="true">{flavorPhrases[0]}</span>
       <span class="intro-percent" aria-hidden="true">00%</span>
     </p>
     <button type="button" class="intro-skip">{en ? 'Enter the site now' : '待たずにサイトを見る'} <span aria-hidden="true">↗</span></button>
@@ -467,6 +467,8 @@ const readyPhrase = en ? 'In focus' : 'ピント、合いました';
 
   .intro-head {
     display: grid;
+    /* lets the one-line phrase shrink to the screen and end in an ellipsis instead of overflowing */
+    grid-template-columns: minmax(0, 1fr);
     justify-items: center;
     align-content: center;
     padding: max(24px, env(safe-area-inset-top)) var(--gutter) 12px;
@@ -500,6 +502,19 @@ const readyPhrase = en ? 'In focus' : 'ピント、合いました';
   .intro-title.is-latin { font: 600 clamp(24px, 4.4vw, 38px)/1.2 var(--latin); letter-spacing: .06em; text-indent: .06em; text-wrap: balance; }
   .is-latin + .intro-name { letter-spacing: .08em; }
   .intro-name { margin-top: 10px; font: 600 12px/1.6 var(--latin); letter-spacing: .14em; }
+  /* Always one line: the head is centred, so a taller swap would nudge the logo. */
+  .intro-flavor {
+    max-width: 100%;
+    margin-top: clamp(16px, 3.2vh, 30px);
+    font: 500 clamp(14px, 1.2vw, 16px)/1.6 var(--body);
+    letter-spacing: .08em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-shadow: 0 1px 10px rgb(27 54 61 / .25);
+    will-change: opacity, transform;
+  }
+  :global(:root[data-theme]:not([data-theme="light"])) .intro-flavor { text-shadow: none; }
 
   /* at least a sixth of its width tall, so a wide, short screen crops only empty sky */
   .intro-city { position: relative; display: block; width: 100%; height: max(var(--city), 13.5vw); }
@@ -532,8 +547,7 @@ const readyPhrase = en ? 'In focus' : 'ピント、合いました';
   .intro-status { display: inline-flex; align-items: center; gap: .55em; min-height: 1.6em; }
   .intro-aperture { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; flex: none; opacity: .88; }
   .intro-aperture svg { display: block; will-change: transform; }
-  .intro-flavor { display: inline-block; will-change: opacity, transform; }
-  .intro-percent { margin-left: .25em; font: 500 12px/1 var(--mono); font-variant-numeric: tabular-nums; opacity: .88; }
+  .intro-percent { font: 500 12px/1 var(--mono); font-variant-numeric: tabular-nums; opacity: .88; }
   .intro-skip {
     min-height: 44px;
     padding: 8px 18px;
@@ -553,12 +567,13 @@ const readyPhrase = en ? 'In focus' : 'ピント、合いました';
     .hero-intro { --emblem: clamp(84px, 26vh, 140px); --city: clamp(70px, 20vh, 110px); }
     .intro-title { margin-top: 10px; font-size: clamp(24px, 8vh, 34px); }
     .intro-name { display: none; }
+    .intro-flavor { margin-top: 8px; font-size: 13px; }
   }
 
   @media (prefers-reduced-motion: no-preference) {
     .hero-intro:is([open], .is-leaving)::before { animation: intro-light 2.6s ease-out both; }
     .hero-intro:is([open], .is-leaving) .intro-emblem { animation: intro-in 1.2s cubic-bezier(.22, .61, .36, 1) both; }
-    .hero-intro:is([open], .is-leaving) .intro-title, .hero-intro:is([open], .is-leaving) .intro-name { animation: intro-in 1.1s .15s cubic-bezier(.22, .61, .36, 1) both; }
+    .hero-intro:is([open], .is-leaving) :is(.intro-title, .intro-name, .intro-flavor) { animation: intro-in 1.1s .15s cubic-bezier(.22, .61, .36, 1) both; }
     .hero-intro:is([open], .is-leaving) .intro-foot { animation: intro-in 1s .2s cubic-bezier(.22, .61, .36, 1) both; }
     .hero-intro:is([open], .is-leaving) .intro-city { animation: intro-city-in 2.6s cubic-bezier(.22, .61, .36, 1) both; transform-origin: 50% 100%; }
     @supports (clip-path: inset(0)) {
