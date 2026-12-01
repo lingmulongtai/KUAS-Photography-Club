@@ -193,7 +193,7 @@ const readyPhrases = en
     </div>
     <p id="intro-title" class:list={['intro-title', { 'is-latin': en }]} tabindex="-1" autofocus>{en ? 'KUAS Photography Club' : '写真部'}</p>
     <p class="intro-name">{en ? '— Kyoto University of Advanced Science —' : '— KUAS Photography Club —'}</p>
-    <p class="intro-flavor" aria-hidden="true">{flavorPhrases[0]}</p>
+    <p class="intro-flavor" aria-hidden="true">{[flavorPhrases[0]].flat()[0]}</p>
   </div>
   <div class="intro-city" aria-hidden="true">
     <svg viewBox="0 0 1200 200" preserveAspectRatio="xMidYMax slice"><g class="intro-ghost">{city.map((line) => <path class={line.kind} d={line.d} />)}</g></svg>
@@ -250,10 +250,11 @@ const readyPhrases = en
     let timeout;
     let flavorTimer;
     let deadline = 0;
+    // A line is text, or [text, punchline] when it pays itself off once the scene is ready.
     const pool = key => {
       try {
         const parsed = JSON.parse(intro.dataset[key] || '[]');
-        return Array.isArray(parsed) ? parsed.filter(item => typeof item === 'string' && item.length > 0) : [];
+        return Array.isArray(parsed) ? parsed.map(item => [].concat(item)).filter(item => item.length > 0 && item.every(text => typeof text === 'string' && text.length > 0)) : [];
       } catch { return []; }
     };
     const phrases = pool('flavorPhrases');
@@ -284,7 +285,7 @@ const readyPhrases = en
         flavorTimer = undefined;
         if (finished || closing) return;
         phraseIndex = (phraseIndex + 1) % phrases.length;
-        showFlavor(phrases[phraseIndex], true);
+        showFlavor(phrases[phraseIndex][0], true);
         scheduleFlavor();
       }, FLAVOR_INTERVAL_MS);
     };
@@ -441,7 +442,7 @@ const readyPhrases = en
       progress.setAttribute('aria-valuenow', '100');
       stopFlavor();
       statusRow?.classList?.add('is-focused');
-      showFlavor(readyPhrases[Math.floor(Math.random() * readyPhrases.length)], true);
+      showFlavor(phrases[phraseIndex]?.[1] ?? readyPhrases[Math.floor(Math.random() * readyPhrases.length)]?.[0], true);
       if (motion.matches) return dismiss();
       // Finish the ring glide promptly once the real 3D scene has rendered cleanly.
       closing = true;
@@ -462,7 +463,7 @@ const readyPhrases = en
       intro.showModal();
       openedAt = performance.now();
       root.classList.add('hero-intro-open');
-      if (phrases.length) showFlavor(phrases[0], false);
+      if (phrases.length) showFlavor(phrases[0][0], false);
       scheduleFlavor();
       // Release if startup stalls with no progress, while letting active loads finish cleanly.
       armTimeout(STALL_TIMEOUT_MS);

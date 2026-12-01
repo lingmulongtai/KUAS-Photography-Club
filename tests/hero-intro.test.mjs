@@ -294,6 +294,19 @@ test('playful loading phrases rotate smoothly while loading, settle on ready, an
   assert.ok([...shown].every(text=>cues.includes(text)));
   assert.ok(shown.size>1,'more than one ready line appears across visits');
 
+  // A line with its own punchline pays it off on ready; a plain line draws a ready cue.
+  const pairs=[['レンズキャップをまた探しています…','ありました。ポケットに'],['猫を撮ろうとして逃げられています…','猫、振り向きました']];
+  for(let i=0;i<10;i++){
+    const visit=mount({reduced:true,phrases:pairs,readyPhrase:'ピント、合いました'});
+    const pair=pairs.find(([line])=>line===visit.flavor.textContent);
+    assert.ok(pair,'shows the setup, not the punchline');
+    visit.emit('hero:ready');
+    assert.equal(visit.flavor.textContent,pair[1]);
+  }
+  const plain=mount({reduced:true,phrases:['光が回るのを待っています…'],readyPhrase:'ピント、合いました'});
+  plain.emit('hero:ready');
+  assert.equal(plain.flavor.textContent,'ピント、合いました');
+
   // Source template ships both Japanese and English phrase pools and accessible calm status.
   assert.match(source,/東山三十六峰をなぞっています…/);
   assert.match(source,/Tracing Higashiyama’s 36 peaks…/);
