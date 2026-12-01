@@ -5,6 +5,7 @@ import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
 import type { Heightfield } from './heightfield';
 import { SHADOW_LAYER } from './shadow';
 import { plazaSurface } from './kyoto-station';
+import { hasFrameBudget, yieldFrameWork } from './task-yield';
 
 function stationMaterial(source: THREE.MeshStandardMaterial, env: Env, groundY: number) {
   const map = source.map;
@@ -183,8 +184,10 @@ export async function loadStationDetail(env: Env, hf: Heightfield, center: THREE
   const geometries = new Set<THREE.BufferGeometry>();
   const textures = new Set<THREE.Texture>();
   group.updateMatrixWorld(true);
-  group.traverse(obj => {
-    if (!(obj instanceof THREE.Mesh)) return;
+  const meshes: THREE.Mesh[] = [];
+  group.traverse(obj => { if (obj instanceof THREE.Mesh) meshes.push(obj); });
+  let sliceStart = performance.now();
+  for (const obj of meshes) {
     const source = obj.material as THREE.MeshStandardMaterial;
     geometries.add(obj.geometry);
     if (source.name.startsWith('Plaza-')) {
@@ -198,6 +201,13 @@ export async function loadStationDetail(env: Env, hf: Heightfield, center: THREE
         point.fromBufferAttribute(attr, i).applyMatrix4(obj.matrixWorld);
         point.y += hf.height(center.x + point.x, center.z + point.z) - center.y + .16;
         point.applyMatrix4(inverse).toArray(adjusted, i * 3);
+        if ((i & 511) === 511) {
+          const elapsed = performance.now() - sliceStart;
+          if (!hasFrameBudget(elapsed)) {
+            await yieldFrameWork(elapsed);
+            sliceStart = performance.now();
+          }
+        }
       }
       obj.geometry.setAttribute('position', new THREE.BufferAttribute(adjusted, 3));
       obj.geometry.computeBoundingBox();
@@ -212,7 +222,7 @@ export async function loadStationDetail(env: Env, hf: Heightfield, center: THREE
     }
     obj.material = material;
     if (!material.transparent) obj.layers.enable(SHADOW_LAYER);
-  });
+  }
   group.name = profile === 'far' ? 'Kyoto station distant' : 'Kyoto station detail';
   group.position.copy(center);
   return { group, dispose() {

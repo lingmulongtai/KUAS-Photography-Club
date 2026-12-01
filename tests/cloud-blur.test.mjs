@@ -88,3 +88,15 @@ test('depth-aware cloud blur scales uDepthRes for offscreen volume sampling and 
   assert.deepEqual(compositeRes,[1200,800]);
   h.blur.dispose();
 });
+
+test('adaptive DPR shrink/restore inside verified cloud-blur bounds skips redundant checkFramebufferStatus',()=>{
+  const h=setup(1);
+  let checks=0;
+  h.renderer.getContext().checkFramebufferStatus=()=>{checks++;return 2;};
+  h.blur.render([0,0],1280,800,1.5,()=>{});
+  assert.equal(checks,1,'initial render verifies FBO completeness once');
+  h.blur.render([0,0],1280,800,1.0,()=>{});
+  h.blur.render([0,0],1280,800,1.5,()=>{});
+  assert.equal(checks,1,'shrinking and restoring DPR within verified bounds avoids GPU-sync FBO checks');
+  h.blur.dispose();
+});

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Env } from './env';
+import { nextAnimationFrame } from './task-yield.ts';
 
 /** Layer for everything that casts a sun shadow. */
 export const SHADOW_LAYER = 1;
@@ -38,12 +39,15 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   const corner = new THREE.Vector3();
   const last = new THREE.Vector3(0, -1, 0);
   let dirty = true;
+  let softDirty = false;
   renderer.domElement.addEventListener('webglcontextlost', () => target.dispose());
   renderer.domElement.addEventListener('webglcontextrestored', () => {
     clearShadow();
     dirty = true;
+    softDirty = false;
   });
   let lastRender = 0;
+  let compileQueue = Promise.resolve();
   const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
 
   const shadowDir = new THREE.Vector3();
@@ -87,32 +91,67 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   }
 
   return {
+    /** Precompile shadow-pass depth shaders (custom depthMaterial or fallback) before first sunlit render. */
+    async prepare(object: THREE.Object3D) {
+      const casters: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
+      object.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh || (!o.layers.isEnabled(SHADOW_LAYER) && !o.userData.depthMaterial)) return;
+        casters.push([m, m.material]);
+      });
+      if (!casters.length) return;
+      const runCompile = (asyncMode: boolean) => {
+        const prevTarget = renderer.getRenderTarget();
+        for (const [m] of casters) m.material = (m.userData.depthMaterial as THREE.Material | undefined) ?? fallback;
+        try {
+          renderer.setRenderTarget(target);
+          return asyncMode ? renderer.compileAsync(object, camera, scene) : renderer.compile(object, camera, scene);
+        } finally {
+          for (const [m, original] of casters) m.material = original;
+          renderer.setRenderTarget(prevTarget);
+        }
+      };
+      if (renderer.extensions?.has?.('KHR_parallel_shader_compile') && typeof renderer.compileAsync === 'function') {
+        return runCompile(true);
+      }
+      if (typeof renderer.compile !== 'function') return;
+      const job = compileQueue.then(async () => {
+        await nextAnimationFrame();
+        runCompile(false);
+      });
+      compileQueue = job.catch(() => {});
+      return job;
+    },
     /** Fit the shadow to a new part of the world (for the campus view). */
     setRegion(box: THREE.Box3) {
       region.copy(box);
       dirty = true;
     },
-    invalidate() {
-      dirty = true;
+    invalidate(immediate = true) {
+      if (immediate) dirty = true;
+      else softDirty = true;
     },
     /** The first directly lit frame needs the current shadow, including below the horizon at twilight. */
     update(sunDir: THREE.Vector3, directSun: number) {
       env.uShadowOn.value = directSun > 0 ? 1 : 0;
       if (directSun <= 0) {
         dirty = true;
+        softDirty = false;
         return;
       }
       const alignment = last.dot(sunDir);
-      if (!dirty && alignment > Math.cos(0.0012)) return;
+      const now = performance.now();
+      const softDue = softDirty && now - lastRender >= 250;
+      if (!dirty && !softDue && alignment > Math.cos(0.0012)) return;
       // Small movements can reuse a recent map. A time-slider jump needs the
       // new direction immediately, especially for long shadows at low sun.
-      const now = performance.now();
       const lowSun = sunDir.y < 0.14;
       const minInterval = lowSun ? 50 : 200;
       const minJump = lowSun ? 0.45 * Math.PI / 180 : 2 * Math.PI / 180;
-      if (!dirty && now - lastRender < minInterval && alignment > Math.cos(minJump)) return;
+      if (!dirty && !softDue && now - lastRender < minInterval && alignment > Math.cos(minJump)) return;
       lastRender = now;
       dirty = false;
+      softDirty = false;
       last.copy(sunDir);
       if (target.width !== size) target.setSize(size, size);
       fit(sunDir);

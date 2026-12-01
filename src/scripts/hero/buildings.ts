@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {finishSteps,prepareSteps,yieldTask} from './task-yield';
+import {finishSteps,hasFrameBudget,prepareSteps,yieldFrameWork} from './task-yield';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
 import type { Heightfield } from './heightfield';
 import { CLASS, type BoxBuilding, type PolyBuilding } from './buildings-data';
@@ -1069,9 +1069,9 @@ export async function buildCityAsync(env:Env,hf:Pick<Heightfield,'height'>,data:
   const steps=buildCitySteps(env,hf,data,keep,quality,dressed,panoramaEye,replaceable,emitBeacons);
   try {
     while(current()){
-      const deadline=performance.now()+5;
-      do {const step=steps.next();if(step.done)return step.value;} while(current()&&performance.now()<deadline);
-      await yieldTask();
+      const start=performance.now();
+      do {const step=steps.next();if(step.done)return step.value;} while(current()&&hasFrameBudget(performance.now()-start));
+      await yieldFrameWork(performance.now()-start);
     }
     return null;
   } finally {steps.return(undefined as never);}
@@ -1079,7 +1079,7 @@ export async function buildCityAsync(env:Env,hf:Pick<Heightfield,'height'>,data:
 
 /** Resident rooflines use the same outlines, roof shapes and night windows as the core.
  * Only nearby regional models need individual balconies, stepped tiles and shadow-map submissions. */
-export async function buildResidentCity(env:Env,hf:Pick<Heightfield,'height'>,data:CityData,extent?:Box,step:()=>Promise<void>=yieldTask) {
+export async function buildResidentCity(env:Env,hf:Pick<Heightfield,'height'>,data:CityData,extent?:Box,step?:()=>Promise<void>) {
   const mesh=new THREE.Group();
   const uniforms={...env,uDetailBox:{value:new THREE.Vector4()}};
   const material=(vertexShader:string)=>new THREE.ShaderMaterial({
@@ -1095,16 +1095,20 @@ export async function buildResidentCity(env:Env,hf:Pick<Heightfield,'height'>,da
     if(!t){t={flat:[],pitched:[],polys:[]};tiles.set(key,t);}
     return t;
   };
-  let deadline=performance.now()+5;
+  let sliceStart=performance.now();
+  const checkSlice=async()=>{
+    const elapsed=performance.now()-sliceStart;
+    if(!hasFrameBudget(elapsed)){await yieldFrameWork(elapsed,step);sliceStart=performance.now();}
+  };
   for(const [i,b] of data.boxes.entries()){
     const tile=tileAt(b.x,b.z);
     (roofFor(b).type?tile.pitched:tile.flat).push({b,y:hf.height(b.x,b.z)+b.ground,seed:hash1(i*7+3)});
-    if(performance.now()>deadline){await step();deadline=performance.now()+5;}
+    if((i&127)===127)await checkSlice();
   }
   for(const [i,p] of data.polys.entries()){
     const x=p.ring[0],z=p.ring[1];
     tileAt(x,z).polys.push({p,y:hf.height(x,z)+p.ground,seed:hash1(i*13+5)});
-    if(performance.now()>deadline){await step();deadline=performance.now()+5;}
+    if((i&127)===127)await checkSlice();
   }
   const batches:THREE.Mesh[]=[];
   for(const t of tiles.values()){
@@ -1115,10 +1119,10 @@ export async function buildResidentCity(env:Env,hf:Pick<Heightfield,'height'>,da
       for(;;){
         const next=steps.next();
         if(next.done){batches.push(new THREE.Mesh(next.value,polygons));break;}
-        if(performance.now()>deadline){await step();deadline=performance.now()+5;}
+        await checkSlice();
       }
     }
-    if(performance.now()>deadline){await step();deadline=performance.now()+5;}
+    await checkSlice();
   }
   for(const batch of batches){
     if(!batch.geometry.boundingBox)batch.geometry.computeBoundingBox();

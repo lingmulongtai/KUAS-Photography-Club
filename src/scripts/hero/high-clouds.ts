@@ -38,7 +38,7 @@ export const HIGH_CLOUD_GLSL = /* glsl */ `
   uniform vec2 uOffset, uWind;
   /** Henyey-Greenstein phase, times 4π so isotropic scattering is 1. */
   float hg(float mu, float g){
-    float d = 1. + g * g - 2. * g * mu;
+    float d = max(1. + g * g - 2. * g * mu, 1e-5);
     return (1. - g * g) / (d * sqrt(d));
   }
 

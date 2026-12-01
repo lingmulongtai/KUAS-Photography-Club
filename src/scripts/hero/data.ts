@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {expandGzip} from './gzip.ts';
+import {hasFrameBudget,yieldFrameWork} from './task-yield.ts';
 import type { Box } from './geo';
 
 /** Everything the scene loads from public/kyoto/ (written by tools/kyoto-data). */
@@ -108,6 +109,7 @@ export async function loadGrid(meta: GridMeta) {
   const d = int16Planes(bytes, 0, n);
   const h = new Float32Array(n);
   let rowStart = 0;
+  let sliceStart = performance.now();
   for (let j = 0; j < meta.nz; j++) {
     const o = j * meta.nx;
     rowStart = j === 0 ? d[0] : rowStart + d[o];
@@ -116,6 +118,13 @@ export async function loadGrid(meta: GridMeta) {
     for (let i = 1; i < meta.nx; i++) {
       v += d[o + i];
       h[o + i] = v / 10;
+    }
+    if ((j & 63) === 63) {
+      const elapsed = performance.now() - sliceStart;
+      if (!hasFrameBudget(elapsed)) {
+        await yieldFrameWork(elapsed);
+        sliceStart = performance.now();
+      }
     }
   }
   return h;

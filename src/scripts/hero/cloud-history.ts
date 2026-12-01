@@ -69,20 +69,25 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
         float sceneDist = cloudSceneDist();
         float t0 = cloudSlabEntry(cameraPosition, rd, uBase, uTop);
         float slabVis = uUseDepth ? smoothstep(t0, t0 + 40., sceneDist) : 1.;
-        vec2 past = vPast.xy / vPast.z;
-        vec4 a = texture2D(uCloudPast, .5 + .5 * past);
-        vec4 b = texture2D(uCloudPresent, .5 + .5 * vPresent.xy / vPresent.z);
-        float edge = smoothstep(.96, .995, max(abs(past.x), abs(past.y)));
+        bool pastOk = vPast.z > 1e-4;
+        bool presOk = vPresent.z > 1e-4;
+        vec2 past = pastOk ? vPast.xy / vPast.z : vec2(2.);
+        vec2 pres = presOk ? vPresent.xy / vPresent.z : vec2(2.);
+        vec4 a = pastOk ? texture2D(uCloudPast, .5 + .5 * past) : vec4(0.);
+        vec4 b = presOk ? texture2D(uCloudPresent, .5 + .5 * pres) : vec4(0.);
+        float edge = pastOk ? smoothstep(.96, .995, max(abs(past.x), abs(past.y))) : 1.;
         vec4 c = mix(a, b, max(uCloudMix, edge)) * slabVis;
-        c += (1.-c.a) * highClouds(cameraPosition, rd, sceneDist);
-        gl_FragColor = vec4(c.a > .00001 ? c.rgb / c.a : vec3(0.), c.a);
+        c += (1. - clamp(c.a, 0., 1.)) * highClouds(cameraPosition, rd, sceneDist);
+        vec3 rgb = c.a > .00001 ? c.rgb / c.a : vec3(0.);
+        bool ok = rgb.r < 1e20 && rgb.g < 1e20 && rgb.b < 1e20 && rgb.r > -1e20 && rgb.g > -1e20 && rgb.b > -1e20 && c.a >= 0. && c.a <= 1.001;
+        gl_FragColor = ok && !any(isnan(rgb)) && !isnan(c.a) ? vec4(clamp(rgb, 0., 2000.), clamp(c.a, 0., 1.)) : vec4(0.);
       }
     `,
   });
   const mapping = new THREE.Matrix4(), corner = new THREE.Vector4();
   const savedColor = new THREE.Color(), lastEye = new THREE.Vector3(), lastTurn = new THREE.Quaternion();
   let present: SkyImage | undefined, past: SkyImage | undefined, writing: SkyImage | undefined;
-  let strip = 0, strips = MIN_STRIPS, frameSeconds = .05, failed = false, verified = false;
+  let strip = 0, strips = MIN_STRIPS, frameSeconds = .05, failed = false, verified = false, fboVerified = false;
   let weather: object | undefined, lastTravel = NaN, lastDate = NaN, lastFov = NaN, lastW = 0, lastH = 0;
 
   function reset() { past = present = writing = undefined; strip = 0; }
@@ -144,8 +149,13 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
     try {
       renderer.setRenderTarget(target);
       if (!image.checked) {
-        const gl = renderer.getContext();
-        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('Incomplete cloud framebuffer');
+        // checkFramebufferStatus forces a synchronous GPU-process IPC flush on Chromium/ANGLE;
+        // once half-float completeness passes for this context, avoid re-stalling on every view arrival.
+        if (!fboVerified) {
+          const gl = renderer.getContext();
+          if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('Incomplete cloud framebuffer');
+          fboVerified = true;
+        }
         image.checked = true;
       }
       renderer.autoClear = false;
@@ -169,7 +179,7 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
   return {
     compositeMesh:new THREE.Mesh(mesh.geometry,composite),
     invalidate,
-    restored() { reset(); weather = undefined; failed = verified = false; for (const image of images) image.checked = false; },
+    restored() { reset(); weather = undefined; failed = verified = fboVerified = false; for (const image of images) image.checked = false; },
     render(w: number, h: number, currentWeather: object, travel: number, date: number, draw: () => void, elapsed = .05) {
       if (failed) return false;
       let paddedW = w + 2 * Math.ceil(w / 8), paddedH = h + 2 * Math.ceil(h / 8);
@@ -191,7 +201,8 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
       if (elapsed > 0 && elapsed < .15) frameSeconds += (elapsed - frameSeconds) * .12;
       weather = currentWeather; lastTravel = travel; lastDate = date; lastW = w; lastH = h; lastFov = camera.fov;
       lastEye.copy(camera.position); lastTurn.copy(camera.quaternion);
-      if (cut || (present && coverage(present) > .995)) { reset(); return false; }
+      const activeSource = present ?? writing;
+      if (cut || (activeSource && coverage(activeSource) > .995)) { reset(); return false; }
 
       let shaderFailed = false;
       const oldHandler = renderer.debug.onShaderError,diagnostics=renderer.debug.checkShaderErrors;
@@ -200,10 +211,22 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
       try {
         try {
           if (!present || !past) {
-            const first = images[0];
-            begin(first, w, h, tw, th, paddedW, paddedH);
-            capture(first, 0, 1);
-            present = past = first;
+            // Build the first high-resolution cloud field progressively across vertical strips while
+            // cloudBlur keeps drawing smooth frames, avoiding a full-screen raymarch spike on arrival.
+            if (!writing || strip === 0) {
+              writing = images[0];
+              strip = 0;
+              begin(writing, w, h, tw, th, paddedW, paddedH);
+              const margin = Math.min(paddedW / w - 1, paddedH / h - 1);
+              const angle = Math.atan(margin * Math.tan(THREE.MathUtils.degToRad(camera.fov) * .5) * Math.min(1, camera.aspect));
+              const turnLimit = Math.floor(.65 * angle / Math.max(turn, .0001));
+              strips = THREE.MathUtils.clamp(Math.min(Math.round(.30 / frameSeconds), turnLimit), MIN_STRIPS, MAX_STRIPS);
+            }
+            capture(writing, strip++, strips);
+            if (strip < strips) return false;
+            present = past = writing;
+            writing = undefined;
+            strip = 0;
           } else {
             if (strip === 0) {
               writing = images.find(image => image !== past && image !== present)!;

@@ -7,6 +7,7 @@ import {facadeKind} from '../kansai/city-footprint';
 import type {PlacedHouse} from './panorama-blocks';
 import {ORIGIN,M_PER_DEG_LAT,M_PER_DEG_LON,toLocal,type Box} from './geo';
 import {regionalBudgetForTier,type RegionalQualityBudget} from './adaptive-quality';
+import {hasFrameBudget,yieldFrameWork} from './task-yield';
 
 type Tile={key:string;x:number;y:number};
 type Batch={group:THREE.Group;batches:{mesh:Awaited<ReturnType<typeof residentHouseBatch>>;count:number}[];mask:THREE.DataTexture};
@@ -18,12 +19,12 @@ const district=(x:number,y:number)=>x+'/'+y;
 
 // A district draws its flat and pitched roofs from the same 8-byte footprint records.
 export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:number,z:number)=>number,
-  lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>){
+  lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>){
   const {tiles,profiled=[]}=await json<{tiles:Record<string,number>;profiled?:string[]}>('neighborhoods/index.json');
   const survey=new Set(profiled);
   const activeBox={value:new THREE.Vector4(1,1,0,0)};
   const loaded=new Map<string,Batch>(),pending=new Set<string>(),retry=new Map<string,number>();
-  let wanted=new Map<string,Tile>(),previous='',next=0,near=new Set<string>(),ready=new Map<boolean,Promise<unknown>>();
+  let wanted=new Map<string,Tile>(),previous='',next=0,near=new Set<string>();
   const maskFor=({x,y}:Tile,mask:THREE.DataTexture)=>{
     const data=mask.image.data as Uint8Array;
     for(let i=0;i<256;i++)data[i]=near.has('16/'+(x*16+i%16)+'/'+(y*16+(i>>4)))?255:0;
@@ -42,6 +43,7 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
     let stride=1597;
     function gcd(a:number,b:number):number{return b?gcd(b,a%b):a;}
     while(gcd(stride,count)!==1)stride++;
+    let sliceStart=performance.now();
     for(let i=0;i<count;i++){
       const k=((i*stride)%count)*strideBytes,u=data.getUint16(k,true)/65535,v=data.getUint16(k+2,true)/65535;
       const [lon,lat]=lonLat(t.x+u,t.y+v,12),{x,z}=toLocal(lat,lon);
@@ -54,7 +56,10 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
       const b={x,z,w,d,h,kind,angle,ground:0,roof};
       batch.houses.push({b,y:base,seed:(u*71.31+v*13.17)%1});
       batch.slots.push(Math.min(15,Math.floor(v*16))*16+Math.min(15,Math.floor(u*16)));
-      if(i%2048===2047){await new Promise(r=>setTimeout(r,0));if(!wanted.has(t.key))return;}
+      if((i&255)===255){
+        const elapsed=performance.now()-sliceStart;
+        if(!hasFrameBudget(elapsed)){await yieldFrameWork(elapsed);sliceStart=performance.now();if(!wanted.has(t.key))return;}
+      }
     }
     const mask=new THREE.DataTexture(new Uint8Array(256),16,16,THREE.RedFormat);
     mask.minFilter=mask.magFilter=THREE.NearestFilter;
@@ -67,11 +72,14 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
         const mesh=await residentHouseBatch(env,houses,pitched,slots,mask,activeBox);
         batch.group.add(mesh);batch.batches.push({mesh,count:houses.length});
         if(!wanted.has(t.key)){dispose(batch);return;}
-        if(!ready.has(pitched))ready.set(pitched,prepare(mesh).catch(error=>{ready.delete(pitched);throw error;}));
-        await ready.get(pitched);
+        // Always warm via prepare(): if earlier neighborhood batches were disposed, Three may have evicted the cached program.
+        await prepare(mesh);
       }
       if(!wanted.has(t.key)){dispose(batch);return;}
-      maskFor(t,mask);scene.add(batch.group);loaded.set(t.key,batch);
+      maskFor(t,mask);
+      if(uploadModel)await uploadModel(batch.group,()=>wanted.has(t.key));
+      if(!wanted.has(t.key)){dispose(batch);return;}
+      scene.add(batch.group);loaded.set(t.key,batch);
     }catch(error){dispose(batch);throw error;}
   }
   function setNear(keys:Set<string>){

@@ -59,7 +59,9 @@ export function createCloudBlur(renderer: THREE.WebGLRenderer, camera: THREE.Cam
           c += (texture2D(uCloud, uv + 2. * uStep) + texture2D(uCloud, uv - 2. * uStep)) * .0625;
           c *= slabVis;
         }
-        gl_FragColor = vec4(c.a > .0005 ? c.rgb / c.a : vec3(0.), c.a);
+        vec3 rgb = c.a > .0005 ? c.rgb / c.a : vec3(0.);
+        bool ok = rgb.r < 1e20 && rgb.g < 1e20 && rgb.b < 1e20 && rgb.r > -1e20 && rgb.g > -1e20 && rgb.b > -1e20 && c.a >= 0. && c.a <= 1.001;
+        gl_FragColor = ok && !any(isnan(rgb)) && !isnan(c.a) ? vec4(clamp(rgb, 0., 2000.), clamp(c.a, 0., 1.)) : vec4(0.);
       }
     `,
     transparent: true,
@@ -71,10 +73,10 @@ export function createCloudBlur(renderer: THREE.WebGLRenderer, camera: THREE.Cam
   const localWind = new THREE.Vector3();
   const viewRotation = new THREE.Matrix3();
   const savedDepthRes = new THREE.Vector2();
-  let failed = false, verified = false;
+  let failed = false, verified = false, fboVerified = false, verifiedW = 0, verifiedH = 0;
   return {
     compositeMesh:new THREE.Mesh(clouds.geometry,material),
-    restored() { failed = verified = false; },
+    restored() { failed = verified = fboVerified = false; verifiedW = verifiedH = 0; },
     render(blur: readonly [number, number], width: number, height: number, dpr: number, draw: () => void) {
       const strength = Math.hypot(...blur);
       if (failed || !Number.isFinite(strength)) { draw(); return; }
@@ -101,7 +103,15 @@ export function createCloudBlur(renderer: THREE.WebGLRenderer, camera: THREE.Cam
       try {
         renderer.setRenderTarget(target);
         const gl = renderer.getContext();
-        if ((!verified || resized) && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('Cloud framebuffer is incomplete');
+        // Avoid synchronous checkFramebufferStatus GPU-process flushes when adaptive DPR shrinks
+        // or restores within an already-verified half-float framebuffer size.
+        const grew = tw > verifiedW || th > verifiedH;
+        if ((!fboVerified || grew) && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          throw new Error('Cloud framebuffer is incomplete');
+        }
+        fboVerified = true;
+        if (tw > verifiedW) verifiedW = tw;
+        if (th > verifiedH) verifiedH = th;
         renderer.setClearColor(0, 0);
         renderer.clear(true, false, false);
         original.uniforms.uVolumeOnly.value = !moving;

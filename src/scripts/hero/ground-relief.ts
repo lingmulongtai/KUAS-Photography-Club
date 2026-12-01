@@ -7,7 +7,7 @@ import {BANK, PADDY, RELIEF_CELL, groundSheet, readGroundSheet, type GroundFeatu
 import {addBank, addField, addPaddyBanks, GroundGeometry, type Elevation} from './ground-relief-geometry';
 import {createFieldInteriors} from './field-interiors';
 import {createRegionalFields} from './regional-fields';
-import {yieldTask} from './task-yield';
+import {hasFrameBudget,yieldFrameWork} from './task-yield';
 
 type RoadUniforms = Pick<ReturnType<typeof buildTerrain>['uniforms'],
   'uRoads'|'uRoadBox'|'uRoadsOn'|'uRegionRoads'|'uRegionRoadBox'|'uRegionRoadsOn'>;
@@ -151,7 +151,7 @@ export function createGroundRelief(env: Env, roads: RoadUniforms, ground: Elevat
     }
     const out = new GroundGeometry();
     const parcels:GroundFeature['paths'][]=[];
-    let deadline = performance.now()+4;
+    let sliceStart = performance.now();
     for (const list of sources) {
       for (const feature of list) {
         if(cell.layer==='edges') {
@@ -161,10 +161,11 @@ export function createGroundRelief(env: Env, roads: RoadUniforms, ground: Elevat
           addField(out,feature,ground,cell.layer==='rows',false);
           if(cell.layer==='surface')parcels.push(feature.paths);
         }
-        if (performance.now()>=deadline) {
-          await yieldTask();
+        const elapsed = performance.now() - sliceStart;
+        if (!hasFrameBudget(elapsed)) {
+          await yieldFrameWork(elapsed);
           if (!desired.has(cell.key)) return;
-          deadline=performance.now()+4;
+          sliceStart = performance.now();
         }
       }
     }
@@ -213,7 +214,7 @@ export function createGroundRelief(env: Env, roads: RoadUniforms, ground: Elevat
           failed.set(failKey(cell),performance.now()+5000);
           console.warn('Ground sheet unavailable: '+failKey(cell),error);
         }
-        await yieldTask();
+        await yieldFrameWork(0);
       }
     } catch (error) {
       manifestRetry=performance.now()+5000;

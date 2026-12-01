@@ -40,22 +40,35 @@ function setup() {
     assert.equal(mesh.material, material);
     return result;
   }
-  return { camera, material, captures, frames, gl, renderer, state, step, history };
+  function warmSeed(callback = draw) {
+    // Frame 0 after a cut resets; subsequent frames capture vertical strips until the seed image completes.
+    assert.equal(step(callback), false);
+    let warmup = 0;
+    while (!step(callback)) {
+      warmup++;
+      assert.ok(warmup < 16, 'seed warmup completes within bounded strips');
+    }
+    return warmup + 1;
+  }
+  return { camera, material, captures, frames, gl, renderer, state, step, warmSeed, history };
 }
 
 test('a slow pan reprojects full-density clouds and shows only complete snapshots', () => {
   const h = setup();
-  assert.equal(h.step(), false); // a cut always draws the direct sky
-  assert.equal(h.step(), true);
-  const seed = h.captures[0];
-  assert.ok(seed.rect.width >= 960 * 1.25 && seed.rect.height >= 600 * 1.25);
+  const seedStrips = h.warmSeed();
+  assert.ok(seedStrips >= 6 && seedStrips <= 12, `initial seed spreads across strips: ${seedStrips}`);
+  const seedCaptures = h.captures.slice(0, seedStrips);
+  const seed = seedCaptures[0];
+  assert.ok(seed.target.width >= 960 * 1.25 && seed.target.height >= 600 * 1.25);
+  assert.ok(seedCaptures.every(c => c.rect.width < seed.target.width), 'no single frame captures the full width');
+  assert.equal(seedCaptures.reduce((sum, c) => sum + c.rect.width, 0), seed.target.width);
   assert.equal(h.frames[0].past, h.frames[0].present);
   for (let i = 1; i <= 36; i++) {
     h.camera.rotateY(THREE.MathUtils.degToRad(.5));
     h.material.uniforms.wind.value.x = i;
     assert.equal(h.step(), true, `pan frame ${i}`);
   }
-  const strips = h.captures.slice(1, 7);
+  const strips = h.captures.slice(seedStrips, seedStrips + 6);
   let x = 0;
   for (const strip of strips) {
     assert.equal(strip.wind, 1);
@@ -65,7 +78,7 @@ test('a slow pan reprojects full-density clouds and shows only complete snapshot
     assert.equal(strip.eye.angleTo(seed.eye), 0);
     x += strip.rect.width;
   }
-  assert.equal(x, seed.rect.width);
+  assert.equal(x, seed.target.width);
   assert.deepEqual(h.frames.slice(1, 7).map(frame => frame.weight), [1, 2, 3, 4, 5, 6].map(i => i / 6));
   assert.equal(h.frames[6].present, seed.target.texture);
   assert.equal(h.frames[7].past, seed.target.texture);
@@ -82,8 +95,8 @@ test('view changes, time jumps, and weather changes start with a fresh direct fr
     () => { h.state.date += 5000; }, () => { h.state.w = 970; }, () => h.history.invalidate(),
   ]) {
     change();
-    assert.equal(h.step(), false);
-    assert.equal(h.step(), true);
+    const seedStrips = h.warmSeed();
+    assert.ok(seedStrips >= 6);
     assert.equal(h.frames.at(-1).present, h.frames.at(-1).past);
   }
   h.state.w = 5000; h.state.h = 3000;
@@ -94,7 +107,7 @@ test('view changes, time jumps, and weather changes start with a fresh direct fr
 test('faster frames spread the same full image across more frames with a bounded refresh interval', () => {
   const h = setup();
   h.state.elapsed = 1 / 36;
-  h.step();
+  h.warmSeed();
   let source, width = 0, count = 0;
   for (let i = 0; i < 80; i++) {
     assert.ok(h.step());
@@ -115,8 +128,7 @@ test('a full-HD viewport keeps its native sampling within the memory budget and 
   const h = setup();
   h.state.w = 1920; h.state.h = 1080;
   h.camera.aspect = 1920 / 1080; h.camera.updateProjectionMatrix();
-  assert.equal(h.step(), false);
-  assert.equal(h.step(), true);
+  h.warmSeed();
   const { target } = h.captures[0];
   assert.ok(target.width >= 1920 * 1.125 && target.height >= 1080 * 1.125);
   assert.ok(target.width * target.height * 3 * 8 <= 64 * 1024 * 1024);
@@ -131,15 +143,17 @@ test('a full-HD viewport keeps its native sampling within the memory budget and 
   h.history.invalidate();
   h.history.invalidate();
   assert.equal(released, 3);
-  assert.equal(h.step(), false);
-  assert.equal(h.step(), true);
+  let fboChecksAfterInvalidate = 0;
+  h.gl.checkFramebufferStatus = () => { fboChecksAfterInvalidate++; return 2; };
+  h.warmSeed();
+  assert.equal(fboChecksAfterInvalidate, 0, 'verified context skips redundant checkFramebufferStatus after view invalidation');
 });
 
 test('the high-density panorama spends fewer rays outside the viewport and covers a continuous 18-degree turn', () => {
   const h = setup();
   h.state.w = 1440; h.state.h = 810; h.state.elapsed = 1 / 30;
   h.camera.aspect = 16 / 9; h.camera.updateProjectionMatrix();
-  assert.equal(h.step(),false); assert.ok(h.step());
+  h.warmSeed();
   const {target} = h.captures[0];
   assert.equal(target.width, Math.floor((1440 + 2 * Math.ceil(1440 / 16)) * 1.125));
   for (let i = 0; i < 150; i++) {
@@ -163,12 +177,17 @@ test('allocation and shader failures restore the live scene and allow context re
     let errors = 0;
     const handler = () => { errors++; };
     h.renderer.debug.onShaderError = handler;
-    assert.equal(h.step(() => h.renderer.debug.onShaderError()), false);
+    // Complete warmup strips, then fail the composite shader on the promoted frame.
+    let promoted = false;
+    for (let i = 0; i < 12; i++) {
+      if (h.step(() => { promoted = true; h.renderer.debug.onShaderError(); })) break;
+      if (promoted) break;
+    }
+    assert.equal(promoted, true);
     assert.equal(errors, 1);
     assert.equal(h.renderer.debug.onShaderError, handler);
     assert.equal(h.step(), false);
     h.history.restored();
-    assert.equal(h.step(), false);
-    assert.equal(h.step(), true);
+    h.warmSeed();
   } finally { console.warn = old; }
 });

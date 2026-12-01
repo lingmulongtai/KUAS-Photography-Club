@@ -6,6 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { HASH } from '../gl/shaders';
+import { nextAnimationFrame } from './task-yield';
 
 /** Alpha-blends depth-aware clouds onto composer.readBuffer after sceneTarget resolves its depth texture. */
 class CloudOverlayPass extends Pass {
@@ -58,9 +59,13 @@ const FinishShader = {
     varying vec2 vUv;
     void main(){
       vec3 c = texture2D(tDiffuse, vUv).rgb;
+      bool ok = c.r < 1e20 && c.g < 1e20 && c.b < 1e20 && c.r > -1e20 && c.g > -1e20 && c.b > -1e20;
+      if (!ok || any(isnan(c))) c = vec3(0.);
       vec2 px = 1. / uRes;
       vec3 around = texture2D(tDiffuse, vUv + vec2(px.x, 0.)).rgb + texture2D(tDiffuse, vUv - vec2(px.x, 0.)).rgb
                   + texture2D(tDiffuse, vUv + vec2(0., px.y)).rgb + texture2D(tDiffuse, vUv - vec2(0., px.y)).rgb;
+      bool aroundOk = around.r < 1e20 && around.g < 1e20 && around.b < 1e20 && around.r > -1e20 && around.g > -1e20 && around.b > -1e20;
+      if (!aroundOk || any(isnan(around))) around = c * 4.;
       // limited, so a lone bright light does not get a dark ring
       c = clamp(c + clamp(c - around * .25, -.08, .08) * uSharp * 4., 0., 1.);
       float l = dot(c, vec3(.299, .587, .114));
@@ -142,6 +147,10 @@ const BrightPassShader = {
     varying vec2 vUv;
     vec3 bright(vec2 uv){
       vec3 c = textureLod(tDiffuse, uv, 0.).rgb;
+      // CloudOverlayPass runs after SanitizeShader; guard bloom input so no cloud NaN/Inf can flash the screen black.
+      bool ok = c.r < 1e20 && c.g < 1e20 && c.b < 1e20 && c.r > -1e20 && c.g > -1e20 && c.b > -1e20;
+      if (!ok || any(isnan(c))) return vec3(0.);
+      c = clamp(c, 0., 2000.);
       float l = dot(c, vec3(.2126, .7152, .0722));
       float t = luminosityThreshold, k = t * .6 + 1e-4;
       float soft = clamp(l - t + k, 0., 2. * k);
@@ -154,7 +163,7 @@ const BrightPassShader = {
       if (uWhole < 1. && halo > 0.) {
         float depth = textureLod(uDepth, uv, 0.).r;
         vec4 view = uViewFromClip * vec4(uv*2.-1., depth*2.-1., 1.);
-        float distanceM = length(view.xyz) / view.w;
+        float distanceM = length(view.xyz) / max(abs(view.w), 1e-6);
         float nightGain = mix(.22, 1., smoothstep(150., 1050., distanceM));
         halo *= mix(nightGain, 1., uWhole);
       }
@@ -244,6 +253,8 @@ export function createPost(
     finally { renderer.autoClear = autoClear; }
   };
 
+  let compileQueue = Promise.resolve();
+
   return {
     composer,
     bloom,
@@ -251,16 +262,31 @@ export function createPost(
     get width() { return sceneTarget.width; },
     get height() { return sceneTarget.height; },
     async prepare(object: THREE.Object3D) {
-      if (!renderer.extensions.has('KHR_parallel_shader_compile')) return;
-      // RenderPass uses a linear HDR target. Compiling against the canvas would cache a
-      // different tone-mapping and output-colour variant from the one the hero draws.
-      const previous = renderer.getRenderTarget();
-      try {
-        renderer.setRenderTarget(sceneTarget);
-        return renderer.compileAsync(object, camera, scene);
-      } finally {
-        renderer.setRenderTarget(previous);
+      if (renderer.extensions.has('KHR_parallel_shader_compile')) {
+        // RenderPass uses a linear HDR target. Compiling against the canvas would cache a
+        // different tone-mapping and output-colour variant from the one the hero draws.
+        const previous = renderer.getRenderTarget();
+        try {
+          renderer.setRenderTarget(sceneTarget);
+          return renderer.compileAsync(object, camera, scene);
+        } finally {
+          renderer.setRenderTarget(previous);
+        }
       }
+      // Without KHR_parallel_shader_compile (e.g. WebKit/Safari), pace pre-compiles one object per
+      // animation frame so arriving at a new region never stalls a frame with multiple compiles.
+      const job = compileQueue.then(async () => {
+        await nextAnimationFrame();
+        const previous = renderer.getRenderTarget();
+        try {
+          renderer.setRenderTarget(sceneTarget);
+          renderer.compile(object, camera, scene);
+        } finally {
+          renderer.setRenderTarget(previous);
+        }
+      });
+      compileQueue = job.catch(() => {});
+      return job;
     },
     /** how much of a bright pixel's light the bloom takes (see BrightPassShader) */
     bloomWhole: bright.uniforms.uWhole,

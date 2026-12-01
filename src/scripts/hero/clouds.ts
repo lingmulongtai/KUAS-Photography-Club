@@ -153,7 +153,7 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
         }
         // Soft frothy edge feathering with dense sunlit upper interiors.
         float densityProfile = mix(.70, 1.24, smoothstep(.05, .42, h));
-        return clamp(pow(d, 1.15) * densityProfile, 0., 1.);
+        return clamp(pow(max(d, 0.), 1.15) * densityProfile, 0., 1.);
       }
 
       void main(){
@@ -353,8 +353,10 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
         // Behind the low clouds: altocumulus, then feathered cirrus (occluded by closer peaks).
         vec4 high = uVolumeOnly ? vec4(0.) : highClouds(ro, rd, sceneDist);
         vec3 C = L + high.rgb * (1. - lowA);
-        float A = lowA + high.a * (1. - lowA);
-        gl_FragColor = vec4(A > .0005 ? C / A : vec3(0.), A);
+        float A = clamp(lowA + high.a * (1. - lowA), 0., 1.);
+        vec3 rgb = A > .0005 ? C / A : vec3(0.);
+        bool ok = rgb.r < 1e20 && rgb.g < 1e20 && rgb.b < 1e20 && rgb.r > -1e20 && rgb.g > -1e20 && rgb.b > -1e20;
+        gl_FragColor = ok && !any(isnan(rgb)) && !isnan(A) ? vec4(clamp(rgb, 0., 2000.), A) : vec4(0.);
       }
     `,
     transparent: true,

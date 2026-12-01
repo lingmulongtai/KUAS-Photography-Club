@@ -163,7 +163,7 @@ function site(o: { c: XZ; angle: number }, ground: GroundFn, lift = 0): LocalSit
   return frame(o.c.x, o.c.z, ground(o.c.x, o.c.z) - .4 + lift, o.angle);
 }
 
-export function buildHeijoPalace(b: LandmarkBuilder, ground: GroundFn) {
+export function* buildHeijoPalaceSteps(b: LandmarkBuilder, ground: GroundFn): Generator<void, void, void> {
   // Daigokuden: a double-roofed hall of 9 × 4 bays on a stone terrace.
   {
     const f = site(HALL, ground), box2 = localBounds(f, HALL.ring);
@@ -177,6 +177,7 @@ export function buildHeijoPalace(b: LandmarkBuilder, ground: GroundFn) {
     addParts(b, parts, f);
     for (const x of [-W * .45, W * .45]) addLight(b, at(f, x, 1, -D * .55), [1, .78, .5], 2.2);
   }
+  yield;
   // Daigokumon with its corridor wings and the East Tower; the West Tower is still under a works shed.
   {
     const f = site(GATE, ground), g = localBounds(f, GATE.ring), parts: Part[] = [];
@@ -208,6 +209,7 @@ export function buildHeijoPalace(b: LandmarkBuilder, ground: GroundFn) {
     const w = site(WEST, ground), wb = localBounds(w, WEST.ring);
     block(b, w, wb.x0 + 3, wb.x1 - 3, 0, 24, wb.z0 + 3, wb.z1 - 3, [.74, .75, .74], { style: 0, topRgb: [.62, .64, .66] });
   }
+  yield;
   // Suzakumon and the earthen walls with their tiled copings.
   {
     const f = site(SUZAKU, ground), s = localBounds(f, SUZAKU.ring), parts: Part[] = [];
@@ -220,6 +222,7 @@ export function buildHeijoPalace(b: LandmarkBuilder, ground: GroundFn) {
     addParts(b, parts, f);
     for (const x of [-9, 9]) addLight(b, at(f, x, 1, -8), [1, .8, .55], 2);
   }
+  yield;
   // Kentoshi ship: a flat-bottomed hull, deckhouse, two masts with matting sails.
   {
     const f = site(SHIP, ground, 1.2), parts: Part[] = [];
@@ -252,4 +255,8 @@ export function buildHeijoPalace(b: LandmarkBuilder, ground: GroundFn) {
     for (const z of [-1, 1]) for (let i = 0; i <= 5; i++) box(parts, .12, .8, .12, -5 + i * 2, 1.45, z, VERMILION, .4);
     addParts(b, parts, f);
   }
+}
+
+export function buildHeijoPalace(b: LandmarkBuilder, ground: GroundFn) {
+  for (const _ of buildHeijoPalaceSteps(b, ground)) { /* synchronous completion */ }
 }

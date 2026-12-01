@@ -11,6 +11,7 @@ import type { BasinSheet, GridMeta } from './data';
 import type {KamoChannel} from './kamo-channel';
 import { terrainPositions, terrainPositionsAsync } from './terrain-grid';
 import { terrainTiles } from './terrain-tiles';
+import { yieldFrameWork } from './task-yield';
 
 /**
  * A normal map baked from an elevation grid, so slopes are lit per pixel no matter how coarse
@@ -470,7 +471,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
   const recenterAsync = async (c: { x: number; z: number }, onReady: () => void,anchored=true) => {
     const request = ++generation, target = { x: c.x, z: c.z }, key = `${anchored?'travel:':''}${target.x},${target.z}`;
     const prepared = cache.get(key) ?? await terrainPositionsAsync(hf, target, segments, channel,
-      () => request === generation, () => new Promise<void>(resolve => setTimeout(resolve, 0)),anchored);
+      () => request === generation, (elapsed = 0) => yieldFrameWork(elapsed), anchored);
     if (!prepared || request !== generation) return;
     activeCenter = target;activeAnchored=anchored;
     cache.delete(key);cache.set(key,prepared);

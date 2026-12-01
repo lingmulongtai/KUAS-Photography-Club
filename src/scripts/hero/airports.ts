@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { ENV_GLSL, type Env } from './env';
 import { toLocal } from './geo';
 import { AIRPORT_RUNWAYS, ATC_TOWERS, HELIPADS } from './airports-data';
+import { yieldFrameWork } from './task-yield';
 export { AIRPORT_RUNWAYS, ATC_TOWERS, HELIPADS, inAirportBuildingMask, type AtcTowerSpec, type RunwaySpec, type HelipadSpec } from './airports-data';
 
 type RGB = [number, number, number];
@@ -575,7 +576,7 @@ function pushHelipad(b: MeshBuilder, lat: number, lon: number, ground: GroundFn,
  * and Kobe Airport (UKB). Real GSI aerial orthophotos and surveyed GSI/PLATEAU buildings render the
  * islands, aprons, terminals, finger piers, rail stations and hangars directly at 0 m offset.
  */
-export function buildKansaiAirports(env: Env, ground: GroundFn): THREE.Group {
+export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator<void, THREE.Group, void> {
   const b = createBuilder();
   const islandGround: GroundFn = (x, z) => Math.max(0.5, ground(x, z));
 
@@ -640,6 +641,7 @@ export function buildKansaiAirports(env: Env, ground: GroundFn): THREE.Group {
     // 3.75 km Sky Gate Bridge R (関西国際空港連絡橋) — aligned to exact GSI RailCL / orthophoto span
     pushAccessBridge(b, [34.4376, 135.2636], [34.4138, 135.2948], 0, 30, 29, 28, true);
   }
+  yield;
 
   // =========================================================================
   // 2. 大阪国際空港・伊丹空港 (Itami Airport — ITM)
@@ -672,6 +674,7 @@ export function buildKansaiAirports(env: Env, ground: GroundFn): THREE.Group {
     }
     pushApronGlow(b, f32R, 40, 290, 1180, 260, [0.46, 0.42, 0.34], 0.6);
   }
+  yield;
 
   // =========================================================================
   // 3. 神戸空港 (Kobe Airport — UKB)
@@ -700,6 +703,7 @@ export function buildKansaiAirports(env: Env, ground: GroundFn): THREE.Group {
     // 1.2 km Kobe Sky Bridge (神戸スカイブリッジ) — curved cleanly along the real Port Island -> Airport span
     pushAccessBridge(b, [34.6396, 135.2328], [34.6514, 135.2279], 0, 24, 24, 14, false, [34.6458, 135.2320]);
   }
+  yield;
 
   // =========================================================================
   // 4. Surveyed ATC Control Towers (KIX 86 m, Itami 50 m, Kobe 46 m)
@@ -714,6 +718,7 @@ export function buildKansaiAirports(env: Env, ground: GroundFn): THREE.Group {
   for (const pad of HELIPADS) {
     pushHelipad(b, pad.lat, pad.lon, ground, pad.deckOffset);
   }
+  yield;
 
   const group = new THREE.Group();
   group.name = 'kansai-airports';
@@ -956,4 +961,22 @@ export function buildKansaiAirports(env: Env, ground: GroundFn): THREE.Group {
   group.add(lights);
 
   return group;
+}
+
+export function buildKansaiAirports(env: Env, ground: GroundFn): THREE.Group {
+  const steps = buildKansaiAirportsSteps(env, ground);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+export async function buildKansaiAirportsAsync(env: Env, ground: GroundFn): Promise<THREE.Group> {
+  const steps = buildKansaiAirportsSteps(env, ground);
+  for (;;) {
+    const start = performance.now();
+    const step = steps.next();
+    if (step.done) return step.value;
+    await yieldFrameWork(performance.now() - start);
+  }
 }

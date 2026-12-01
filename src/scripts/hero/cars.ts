@@ -264,6 +264,8 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
   const ld = ldir.array as Float32Array;
   const deckPath = new Int32Array(count).fill(-1), deckDistance = new Float32Array(count);
   const deckHeight = new Float32Array(count).fill(-Infinity);
+  const groundPath = new Int32Array(count).fill(-1), groundDistance = new Float32Array(count);
+  const groundHeight = new Float32Array(count);
   function planMovement(dt: number) {
     for (let i = 0; i < count; i++) {
       advance[i] = Math.min(speed[i], velocity[i] + 2.6 * dt) * dt;
@@ -336,7 +338,12 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
       const fraction=trafficLaneFraction(cx,cz,uz*lane[i],-ux*lane[i]);
       const x = cx + uz * lane[i]*fraction;
       const z = cz - ux * lane[i]*fraction;
-      const ground = hf.height(x, z);
+      if (groundPath[i] !== pathOf[i] || Math.abs(groundDistance[i] - dist[i]) > 3) {
+        groundHeight[i] = hf.height(x, z);
+        groundDistance[i] = dist[i];
+        groundPath[i] = pathOf[i];
+      }
+      const ground = groundHeight[i];
       // On a deck follow its slope every step. On ordinary streets, repeat the
       // spatial lookup only after the car has moved another two metres.
       if (roadHeight && (deckHeight[i] > ground || deckPath[i] !== pathOf[i] || Math.abs(deckDistance[i] - dist[i]) > 2)) {

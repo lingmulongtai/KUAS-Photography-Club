@@ -10,9 +10,11 @@ const classes=()=>{
   const set=new Set();
   return {add:value=>set.add(value),remove:value=>set.delete(value),contains:value=>set.has(value)};
 };
-function mount({unsupported=false,throws=false,reduced=true,animated=false,userAgent='Mozilla/5.0',hostname='kuas-photography-club.vercel.app',hash=''}={}) {
+function mount({unsupported=false,throws=false,reduced=true,animated=false,userAgent='Mozilla/5.0',hostname='kuas-photography-club.vercel.app',hash='',phrases=[],readyPhrase='ピント合いました'}={}) {
   const document=new EventTarget(),button=new EventTarget(),attributes=new Map(),styles=new Map(),percent={textContent:'00%'};
-  const animations=[],ring=[];
+  const flavor={textContent:phrases[0]??'',animate:animated?(_frames,options)=>{flavorAnimations.push(options);return {cancel(){}};}:undefined};
+  const statusRow={classList:classes()};
+  const animations=[],flavorAnimations=[],ring=[];
   const animate=(_frames,options)=>{animations.push(options);return {finished:new Promise(()=>{}),cancel(){}};};
   const flash={animate};
   const element=()=>({style:{setProperty(){}},animate:animated?animate:undefined});
@@ -22,12 +24,13 @@ function mount({unsupported=false,throws=false,reduced=true,animated=false,userA
   const turns={'.is-low .intro-turn':turn(),'.is-high .intro-turn':turn(),'.intro-ring-dot':turn()};
   const progress={setAttribute:(key,value)=>attributes.set(key,value),getBoundingClientRect:()=>({left:100,top:100,width:120,height:120})};
   class Dialog extends EventTarget {
-    dataset={languageSwitchHash:HOME_LANGUAGE_SWITCH_HASH};
+    dataset={languageSwitchHash:HOME_LANGUAGE_SWITCH_HASH,flavorPhrases:JSON.stringify(phrases),flavorReady:readyPhrase};
     open=false;closed=0;classList=classes();style={setProperty:(key,value)=>styles.set(key,value)};
     animate=animated?animate:undefined;
     showModal(){if(throws)throw Error('unsupported state');this.open=true;}
     close(){this.open=false;this.closed++;this.dispatchEvent(new Event('close'));}
-    querySelector(selector){return selector==='button'?button:selector==='.intro-percent'?percent:selector==='.intro-flash'?flash:
+    querySelector(selector){return selector==='button'?button:selector==='.intro-percent'?percent:selector==='.intro-flavor'?flavor:
+      selector==='.intro-status'?statusRow:selector==='.intro-flash'?flash:
       selector==='.intro-iris'?iris:parts[selector]??turns[selector]??progress;}
   }
   const intro=new Dialog();if(unsupported)intro.showModal=undefined;
@@ -52,7 +55,7 @@ function mount({unsupported=false,throws=false,reduced=true,animated=false,userA
   // play display frames at 60 fps
   const run=seconds=>{for(let i=0;i<Math.round(seconds*60);i++){const due=frames;frames=[];advance(1000/60);due.forEach(frame=>frame(clock));}};
   const expire=()=>{const due=[...timers.values()].sort((a,b)=>a.at-b.at)[0];if(due)advance(due.at-clock);};
-  return {intro,document,button,attributes,styles,percent,animations,ring,turns,emit,run,advance,get delay(){return delay;},get scheduledTimers(){return nextTimer;},expire,get cleared(){return cleared;}};
+  return {intro,document,button,attributes,styles,percent,flavor,statusRow,animations,flavorAnimations,ring,turns,emit,run,advance,get delay(){return delay;},get scheduledTimers(){return nextTimer;},get pendingTimers(){return timers.size;},expire,get cleared(){return cleared;}};
 }
 
 test('deployment screenshots use the still scene while normal browsers retain the intro',()=>{
@@ -250,4 +253,42 @@ test('without compositor animations the ring is still placed every frame and hid
   assert.equal(state.turns['.is-high .intro-turn'].style.opacity,'0');
   state.emit('hero:progress',.7);state.run(2);
   assert.equal(state.turns['.is-high .intro-turn'].style.opacity,'1');
+});
+
+test('playful loading phrases rotate smoothly while loading, settle on ready, and clean up timers on exit',()=>{
+  const phrases=['レンズの曇りを拭き取り中…','京都の空気を現像中…','ちょうどいい雲を探し中…'];
+  const state=mount({reduced:false,animated:true,phrases,readyPhrase:'ピント合いました'});
+  assert.ok(phrases.includes(state.flavor.textContent),'initial phrase comes from the curated pool');
+  const seen=new Set([state.flavor.textContent]);
+  state.advance(1500);seen.add(state.flavor.textContent);
+  state.advance(1500);seen.add(state.flavor.textContent);
+  assert.equal(seen.size,3,'cycles through every phrase without repeating prematurely');
+  assert.equal(state.flavorAnimations.length,2,'animates each phrase swap');
+  assert.equal(state.statusRow.classList.contains('is-focused'),false);
+
+  state.emit('hero:ready');
+  assert.equal(state.flavor.textContent,'ピント合いました');
+  assert.equal(state.statusRow.classList.contains('is-focused'),true);
+  state.run(.8);
+  assert.equal(state.intro.open,false);
+  assert.equal(state.pendingTimers,0,'all timers are cleared after dismissal');
+
+  // Skipping immediately clears both the stall watchdog and flavor rotation timer.
+  const skipped=mount({reduced:false,phrases,readyPhrase:'In focus'});
+  skipped.button.dispatchEvent(new Event('click'));
+  assert.equal(skipped.pendingTimers,0);
+
+  // Reduced motion keeps a steady initial phrase without rotating until ready.
+  const calm=mount({reduced:true,phrases,readyPhrase:'In focus'});
+  const initial=calm.flavor.textContent;
+  calm.advance(4500);
+  assert.equal(calm.flavor.textContent,initial);
+  calm.emit('hero:ready');
+  assert.equal(calm.flavor.textContent,'In focus');
+  assert.equal(calm.pendingTimers,0);
+
+  // Source template ships both Japanese and English phrase pools and accessible calm status.
+  assert.match(source,/レンズの曇りを拭き取り中…/);
+  assert.match(source,/Polishing the lens…/);
+  assert.match(source,/role="status"/);
 });

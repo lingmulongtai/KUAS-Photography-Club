@@ -5,8 +5,9 @@ import { OUTLINES } from './landmark-outlines';
 import { inRing, inset, ringOf } from './landmark-kit';
 import { buildAbenoHarukas } from './abeno-harukas';
 import { buildTsutenkaku } from './tsutenkaku-tower';
-import { buildUsj, inUsjClearing, inUsjModel } from './osaka-usj';
-import { buildHeijoPalace, inHeijoClearing, inHeijoModel } from './nara-heijo';
+import { buildUsj, buildUsjSteps, inUsjClearing, inUsjModel } from './osaka-usj';
+import { buildHeijoPalace, buildHeijoPalaceSteps, inHeijoClearing, inHeijoModel } from './nara-heijo';
+import { yieldFrameWork } from './task-yield';
 
 // Generic survey buildings inside these outlines give way to the bespoke models.
 const MODELLED = [OUTLINES.harukasTower, OUTLINES.harukasWing, OUTLINES.tsutenkaku].map(o => inset(ringOf(o), -3));
@@ -33,5 +34,37 @@ export function buildOsakaLandmarks(
   buildUsj(b, ground);
   buildHeijoPalace(b, ground);
   for (const addEnsemble of extras) addEnsemble(b, ground);
+  return finalizeLandmarkGroup(b, env, 'osaka-skyline-landmarks');
+}
+
+/** Cooperative frame-paced builder so constructing Kansai's bespoke landmarks never spikes a live frame. */
+export async function buildOsakaLandmarksAsync(
+  env: Env,
+  ground: GroundFn,
+  extras: readonly ((b: LandmarkBuilder, ground: GroundFn) => void)[] = [],
+): Promise<THREE.Group> {
+  const b = createLandmarkBuilder();
+  const runStep = async (fn: () => void) => {
+    const start = performance.now();
+    fn();
+    await yieldFrameWork(performance.now() - start);
+  };
+  await runStep(() => buildAbenoHarukas(b, ground));
+  await runStep(() => buildTsutenkaku(b, ground));
+  const usj = buildUsjSteps(b, ground);
+  for (;;) {
+    const start = performance.now();
+    const step = usj.next();
+    await yieldFrameWork(performance.now() - start);
+    if (step.done) break;
+  }
+  const heijo = buildHeijoPalaceSteps(b, ground);
+  for (;;) {
+    const start = performance.now();
+    const step = heijo.next();
+    await yieldFrameWork(performance.now() - start);
+    if (step.done) break;
+  }
+  for (const addEnsemble of extras) await runStep(() => addEnsemble(b, ground));
   return finalizeLandmarkGroup(b, env, 'osaka-skyline-landmarks');
 }

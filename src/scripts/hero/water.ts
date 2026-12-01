@@ -7,7 +7,7 @@ import {refineWaterSurfaceSteps} from './water-surface';
 import {toLocal} from './geo';
 import {tidalWeight} from './osaka-tidal';
 import {loadBinary} from './data';
-import {yieldTask} from './task-yield';
+import {hasFrameBudget,yieldFrameWork} from './task-yield';
 import type {KamoChannel} from './kamo-channel';
 import {LAKE_YOGO_HOLES,LAKE_YOGO_OUTER,YOGO_WATER_LEVEL} from './yogo-shoreline';
 
@@ -332,7 +332,10 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
   return material;
 }
 
-export type BiwaSurface = THREE.Group & { refit: (ground: (x: number, z: number) => number) => void };
+export type BiwaSurface = THREE.Group & {
+  refit: (ground: (x: number, z: number) => number) => void;
+  refitAsync: (ground: (x: number, z: number) => number) => Promise<void>;
+};
 
 // Recursively bisect river triangles whose longest edge exceeds maxEdge so refit(ground)
 // tracks interior DEM bulges across wide channels instead of letting terrain poke through up close.
@@ -361,6 +364,43 @@ function subdivideWaterTriangles(raw: Float32Array, maxEdge: number | ((x: numbe
       } else {
         const mx = (cx + ax) * 0.5, mz = (cz + az) * 0.5;
         stack.push(ax, az, bx, bz, mx, mz, bx, bz, cx, cz, mx, mz);
+      }
+    }
+  }
+  return new Float32Array(out);
+}
+
+async function subdivideWaterTrianglesAsync(raw: Float32Array, maxEdge: number | ((x: number, z: number) => number), defaultY: number): Promise<Float32Array<ArrayBuffer>> {
+  const out: number[] = [];
+  const stack: number[] = [];
+  let sliceStart = performance.now();
+  let ops = 0;
+  for (let i = 0; i < raw.length; i += 9) {
+    stack.push(raw[i], raw[i + 2], raw[i + 3], raw[i + 5], raw[i + 6], raw[i + 8]);
+    while (stack.length) {
+      const cz = stack.pop()!, cx = stack.pop()!;
+      const bz = stack.pop()!, bx = stack.pop()!;
+      const az = stack.pop()!, ax = stack.pop()!;
+      const limit = typeof maxEdge === 'number' ? maxEdge : maxEdge((ax + bx + cx) / 3, (az + bz + cz) / 3);
+      const maxSq = limit * limit;
+      const ab = (bx - ax) * (bx - ax) + (bz - az) * (bz - az);
+      const bc = (cx - bx) * (cx - bx) + (cz - bz) * (cz - bz);
+      const ca = (ax - cx) * (ax - cx) + (az - cz) * (az - cz);
+      if (ab <= maxSq && bc <= maxSq && ca <= maxSq) {
+        out.push(ax, defaultY, az, bx, defaultY, bz, cx, defaultY, cz);
+      } else if (ab >= bc && ab >= ca) {
+        const mx = (ax + bx) * 0.5, mz = (az + bz) * 0.5;
+        stack.push(ax, az, mx, mz, cx, cz, mx, mz, bx, bz, cx, cz);
+      } else if (bc >= ca) {
+        const mx = (bx + cx) * 0.5, mz = (bz + cz) * 0.5;
+        stack.push(ax, az, bx, bz, mx, mz, ax, az, mx, mz, cx, cz);
+      } else {
+        const mx = (cx + ax) * 0.5, mz = (cz + az) * 0.5;
+        stack.push(ax, az, bx, bz, mx, mz, bx, bz, cx, cz, mx, mz);
+      }
+      if ((++ops & 255) === 0 && !hasFrameBudget(performance.now() - sliceStart)) {
+        await yieldFrameWork(performance.now() - sliceStart);
+        sliceStart = performance.now();
       }
     }
   }
@@ -413,16 +453,21 @@ export async function biwaSurface(env:Env,roads:WaterRoads,initialGround?:(x:num
   for(const [i,profile] of [[0,[2,.83,.56]],[1,[1,-.16,.987]]] as const){
     const count=view.getUint32(4*i,true);
     let positions=new Float32Array(count*3);
+    let sliceStart = performance.now();
     for(let n=0;n<count;n++){
       positions[n*3]=view.getFloat32(offset,true);
       positions[n*3+1]=85;
       positions[n*3+2]=view.getFloat32(offset+4,true);
       offset+=8;
+      if((n&1023)===1023 && !hasFrameBudget(performance.now()-sliceStart)){
+        await yieldFrameWork(performance.now()-sliceStart);
+        sliceStart=performance.now();
+      }
     }
     const isRiver=i===1;
     // Subdivide river triangles adaptively: 24 m across coarse-DEM Seta Gorge (x > 7000) and
     // 38 m across the finer 30 m Kyoto DEM (Uji River, Three-River Confluence, upper Yodo River).
-    if(isRiver)positions=subdivideWaterTriangles(positions,(x)=>x>7000?24:38,85);
+    if(isRiver)positions=await subdivideWaterTrianglesAsync(positions,(x)=>x>7000?24:38,85);
     const geometry=new THREE.BufferGeometry();
     geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
     if(isRiver){
@@ -431,6 +476,7 @@ export async function biwaSurface(env:Env,roads:WaterRoads,initialGround?:(x:num
       const vCount=positions.length/3;
       const stable=new Float32Array(vCount);
       const flow=new Float32Array(vCount*3);
+      sliceStart=performance.now();
       for(let n=0;n<vCount;n++){
         const vx=positions[n*3],vz=positions[n*3+2];
         const dBridge=karahashiDist(vx,vz);
@@ -439,6 +485,10 @@ export async function biwaSurface(env:Env,roads:WaterRoads,initialGround?:(x:num
         if(vx>11500 && vz<9800){fx=-0.08;fz=0.997;} // Seta upper & Nango: south
         else if(vx>1500){fx=-0.85;fz=-0.52;} // Amagase / Uji River: west-northwest
         flow[n*3]=1;flow[n*3+1]=fx;flow[n*3+2]=fz;
+        if((n&1023)===1023 && !hasFrameBudget(performance.now()-sliceStart)){
+          await yieldFrameWork(performance.now()-sliceStart);
+          sliceStart=performance.now();
+        }
       }
       geometry.setAttribute('aStable',new THREE.BufferAttribute(stable,1));
       geometry.setAttribute('aWater',new THREE.BufferAttribute(flow,3));
@@ -474,51 +524,64 @@ export async function biwaSurface(env:Env,roads:WaterRoads,initialGround?:(x:num
     group.add(mesh);
     parts.push({geometry,kind:'yogo'});
   }
+  const refitVertex=(arr:Float32Array,i:number,kind:'biwa'|'seta'|'yogo',ground:(x:number,z:number)=>number)=>{
+    if(kind==='seta'){
+      const x=arr[i],z=arr[i+2];
+      const g0=ground(x,z);
+      // Sample at half the subdivided triangle edge (14 m) and bound the lift so coarse
+      // 100 m DEM creases stay submerged without ever climbing steep gorge walls.
+      const gx=0.5*(ground(x-14,z)+ground(x+14,z));
+      const gz=0.5*(ground(x,z-14)+ground(x,z+14));
+      const coarseSeta=x>7000;
+      const chord=Math.min(g0+(coarseSeta?1.2:0.55),Math.max(g0,gx,gz));
+      // Match Lake Biwa's 85 m floor exclusively at the upper Seta River exit (x > 11000).
+      const lakeBlend=x>11000?1-smooth01((z-2400)/1800):0;
+      const lift=coarseSeta?0.72:0.48;
+      let y=Math.max(g0+lift,chord+(coarseSeta?0.55:0.40));
+      if(lakeBlend>0)y=Math.max(y,85*lakeBlend+(g0+lift)*(1-lakeBlend));
+      // Keep water cleanly below Seta-no-Karahashi's 88.37-88.43 m deck in the immediate 26 m bridge corridor.
+      const dBridge=karahashiDist(x,z);
+      if(dBridge<76){
+        const under=Math.min(87.98,Math.max(87.65,g0+0.25));
+        y=under+(y-under)*smooth01((dBridge-26)/50);
+      }
+      arr[i+1]=y;
+    }else{
+      const base=kind==='yogo'?YOGO_WATER_LEVEL:85;
+      const cap=kind==='yogo'?YOGO_WATER_LEVEL+0.45:86.2;
+      const lift=kind==='yogo'?0.35:.25;
+      const g=ground(arr[i],arr[i+2]);
+      arr[i+1]=Math.min(cap,Math.max(base,g+lift));
+    }
+  };
   const refit=(ground:(x:number,z:number)=>number)=>{
     for(const {geometry,kind} of parts){
       const attr=geometry.getAttribute('position') as THREE.BufferAttribute;
       const arr=attr.array as Float32Array;
-      if(kind==='seta'){
-        // Conform smoothly above terrain chords all the way from Lake Biwa (85 m) down through
-        // Seta River, Nango Weir, Shishitobi Gorge, Amagase Reservoir, Uji River, Three-River
-        // Confluence, and upper Yodo River (joining osaka-water.bin seamlessly at Hirakata).
-        for(let i=0;i<arr.length;i+=3){
-          const x=arr[i],z=arr[i+2];
-          const g0=ground(x,z);
-          // Sample at half the subdivided triangle edge (14 m) and bound the lift so coarse
-          // 100 m DEM creases stay submerged without ever climbing steep gorge walls.
-          const gx=0.5*(ground(x-14,z)+ground(x+14,z));
-          const gz=0.5*(ground(x,z-14)+ground(x,z+14));
-          const coarseSeta=x>7000;
-          const chord=Math.min(g0+(coarseSeta?1.2:0.55),Math.max(g0,gx,gz));
-          // Match Lake Biwa's 85 m floor exclusively at the upper Seta River exit (x > 11000).
-          const lakeBlend=x>11000?1-smooth01((z-2400)/1800):0;
-          const lift=coarseSeta?0.72:0.48;
-          let y=Math.max(g0+lift,chord+(coarseSeta?0.55:0.40));
-          if(lakeBlend>0)y=Math.max(y,85*lakeBlend+(g0+lift)*(1-lakeBlend));
-          // Keep water cleanly below Seta-no-Karahashi's 88.37-88.43 m deck in the immediate 26 m bridge corridor.
-          const dBridge=karahashiDist(x,z);
-          if(dBridge<76){
-            const under=Math.min(87.98,Math.max(87.65,g0+0.25));
-            y=under+(y-under)*smooth01((dBridge-26)/50);
-          }
-          arr[i+1]=y;
-        }
-      }else{
-        const base=kind==='yogo'?YOGO_WATER_LEVEL:85;
-        const cap=kind==='yogo'?YOGO_WATER_LEVEL+0.45:86.2;
-        const lift=kind==='yogo'?0.35:.25;
-        for(let i=0;i<arr.length;i+=3){
-          const g=ground(arr[i],arr[i+2]);
-          arr[i+1]=Math.min(cap,Math.max(base,g+lift));
+      for(let i=0;i<arr.length;i+=3)refitVertex(arr,i,kind,ground);
+      attr.needsUpdate=true;
+      geometry.computeBoundingSphere();
+    }
+  };
+  const refitAsync=async(ground:(x:number,z:number)=>number)=>{
+    let sliceStart=performance.now();
+    for(const {geometry,kind} of parts){
+      const attr=geometry.getAttribute('position') as THREE.BufferAttribute;
+      const arr=attr.array as Float32Array;
+      for(let i=0;i<arr.length;i+=3){
+        refitVertex(arr,i,kind,ground);
+        if(((i/3)&255)===255 && !hasFrameBudget(performance.now()-sliceStart)){
+          await yieldFrameWork(performance.now()-sliceStart);
+          sliceStart=performance.now();
         }
       }
       attr.needsUpdate=true;
       geometry.computeBoundingSphere();
     }
   };
-  if(initialGround)refit(initialGround);
+  if(initialGround)await refitAsync(initialGround);
   group.refit=refit;
+  group.refitAsync=refitAsync;
   return group;
 }
 
@@ -531,7 +594,7 @@ export async function osakaWaterSurface(env:Env,roads:WaterRoads,initialGround?:
   group.name='osaka-bay-and-rivers';
   const parts:{geometry:THREE.BufferGeometry;isBay:boolean}[]=[];
 
-  let offset=8;
+  let offset=8,sliceStart=performance.now();
   // Part 0: Osaka Bay / harbor basins (code 5100) — skip offshore KIX & Kobe Airport triangles
   // where regional-ground.ts renderSea() already renders seamless open ocean without polygon color steps.
   if(bayVerts>0){
@@ -544,6 +607,10 @@ export async function osakaWaterSurface(env:Env,roads:WaterRoads,initialGround?:
       const cx=(x0+x1+x2)/3,cz=(z0+z1+z2)/3;
       if(cz>55000 || (cx<-44500 && cz>37200))continue;
       kept.push(x0,0.35,z0,x1,0.35,z1,x2,0.35,z2);
+      if(((n/3)&511)===511 && !hasFrameBudget(performance.now()-sliceStart)){
+        await yieldFrameWork(performance.now()-sliceStart);
+        sliceStart=performance.now();
+      }
     }
     offset=8+bayVerts*8;
     if(kept.length){
@@ -582,6 +649,10 @@ export async function osakaWaterSurface(env:Env,roads:WaterRoads,initialGround?:
       profiles[n*3+1]=fx/len;
       profiles[n*3+2]=fz/len;
       tidal[n]=tidalWeight(positions[n*3],positions[n*3+2]);
+      if((n&511)===511 && !hasFrameBudget(performance.now()-sliceStart)){
+        await yieldFrameWork(performance.now()-sliceStart);
+        sliceStart=performance.now();
+      }
     }
     const geometry=new THREE.BufferGeometry();
     geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
@@ -611,8 +682,26 @@ export async function osakaWaterSurface(env:Env,roads:WaterRoads,initialGround?:
       geometry.computeBoundingSphere();
     }
   };
-  if(initialGround)refit(initialGround);
+  const refitAsync=async(ground:(x:number,z:number)=>number)=>{
+    let start=performance.now();
+    for(const {geometry,isBay} of parts){
+      const attr=geometry.getAttribute('position') as THREE.BufferAttribute;
+      const arr=attr.array as Float32Array;
+      for(let i=0;i<arr.length;i+=3){
+        const g=ground(arr[i],arr[i+2]);
+        arr[i+1]=isBay?Math.min(1.6,Math.max(0.25,g+0.35)):Math.max(0.35,g+0.48);
+        if(((i/3)&255)===255 && !hasFrameBudget(performance.now()-start)){
+          await yieldFrameWork(performance.now()-start);
+          start=performance.now();
+        }
+      }
+      attr.needsUpdate=true;
+      geometry.computeBoundingSphere();
+    }
+  };
+  if(initialGround)await refitAsync(initialGround);
   group.refit=refit;
+  group.refitAsync=refitAsync;
   return group;
 }
 
@@ -628,9 +717,9 @@ export async function buildWaterAsync(env:Env,hf:Heightfield,lines:LineFeature[]
   const steps=waterSteps(env,hf,lines,roads,regionalEdge,channel,regionalSurface);
   try {
     while(current()){
-      const deadline=performance.now()+5;
-      do {const step=steps.next();if(step.done)return step.value;} while(current()&&performance.now()<deadline);
-      await yieldTask();
+      const start=performance.now();
+      do {const step=steps.next();if(step.done)return step.value;} while(current()&&hasFrameBudget(performance.now()-start));
+      await yieldFrameWork(performance.now()-start);
     }
     return null;
   } finally {steps.return(undefined as never);}

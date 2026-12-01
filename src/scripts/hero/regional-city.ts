@@ -256,11 +256,11 @@ function skylineMesh(g:Skyline,material:THREE.Material,beaconMat:THREE.ShaderMat
   return {mesh,mask,dispose:()=>{geometry.dispose();beacons?.geometry.dispose();}};
 }
 
-export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.DirectionalLight;sky:THREE.HemisphereLight},ground:Ground,legacy:Box[],lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>,invalidateShadow:()=>void){
+export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.DirectionalLight;sky:THREE.HemisphereLight},ground:Ground,legacy:Box[],lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>,invalidateShadow:()=>void,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>){
   const [{tiles},{prefectures},architecture,boundary,neighborhoods]=await Promise.all([
     json<{tiles:string[]}>('skyline/index.json'),
     json<{prefectures:Record<string,string[]>}>('network/index.json'),
-    regionalLandmarks(scene,env,lights,ground,prepare),boundaryUniforms(),regionalNeighborhoods(scene,env,ground,lite,prepare),
+    regionalLandmarks(scene,env,lights,ground,prepare,uploadModel),boundaryUniforms(),regionalNeighborhoods(scene,env,ground,lite,prepare,uploadModel),
   ]);
   const skyline=new Set(tiles),packs=new Set(Object.values(prefectures).flat());
   const readSkyline=skylineReader(ground);
@@ -270,7 +270,7 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
   const sacredMat=sacredMaterial(env,boundary);
   const warmStreetMaterials=[...streetMaterials,sacredMat];
   let shadowDirty=false,nextShadow=0;
-  let skylineReady:Promise<unknown>|undefined,streetReady:Promise<unknown>|undefined,cityReady:Promise<unknown>|undefined;
+  let streetReady:Promise<unknown>|undefined,cityReady:Promise<unknown>|undefined;
 
   const loaded=new Map<string,Entry>(),loading=new Set<string>(),retry=new Map<string,number>();
   let wanted=new Map<string,Layer>(),last='',next=0;
@@ -357,7 +357,9 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
           if(t.zoom===16){
             await (streetReady??=prepareCityMaterials(warmStreetMaterials,prepare));
             if('cityMaterials' in result && result.cityMaterials)await (cityReady??=prepareCityMaterials(result.cityMaterials,prepare));
-          }else await (skylineReady??=prepare(result.mesh));
+          }
+          await prepare(result.mesh);
+          if(uploadModel && wanted.has(id))await uploadModel(result.mesh,()=>wanted.has(id));
         }
         if(!wanted.has(id)){result?.dispose?.();return;}
         if(t.zoom===16 && result){result.mask?.(near);shadowDirty=true;}
