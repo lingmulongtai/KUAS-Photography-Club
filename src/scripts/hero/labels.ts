@@ -221,7 +221,6 @@ export function createLabels(
 ) {
   const layer = document.createElement('div');
   layer.className = 'hero-labels';
-  let openPopup: HTMLElement | null = null;
   el.appendChild(layer);
 
   let groundFn = (x: number, z: number) => hf.height(x, z);
@@ -263,7 +262,6 @@ export function createLabels(
       clearTimeout(leaveTimer);
       if (popup.hidden) return;
       popup.hidden = true;
-      if (openPopup === popup) openPopup = null;
       node.classList.remove('is-open');
     };
     const open = () => {
@@ -272,7 +270,6 @@ export function createLabels(
         if (other !== node) other.dispatchEvent(new Event('close-pin'));
       });
       popup.hidden = false;
-      openPopup = popup;
       node.classList.add('is-open');
     };
     trigger.addEventListener('click', () => { close(); onAction(d.destination); });
@@ -374,7 +371,6 @@ export function createLabels(
 
   return {
     layer,
-    get reading() { return openPopup !== null; },
     setLanguage(language: 'ja' | 'en') {
       items.forEach((item) => item.translate(language));
       forceMeasure = true;

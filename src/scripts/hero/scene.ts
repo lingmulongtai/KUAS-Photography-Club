@@ -1744,7 +1744,8 @@ export function createHero(
     lastInput = now;
     const inputDt = Math.min(.1, frameSeconds);
     const focus = document.activeElement;
-    const readingPin = labels?.reading || (focus && labels?.layer.contains(focus) && focus.matches(':focus-visible'));
+    // Only a keyboard visit to a pin holds the camera; a mouse brushing past one must not.
+    const readingPin = focus && labels?.layer.contains(focus) && focus.matches(':focus-visible');
     if (frameSeconds > 1 || opts.reducedMotion || opts.cameraPaused || flight || waitingForGround || exploring || heldPointers.size || readingPin ||
         document.documentElement.classList.contains('hero-intro-open')) {
       idleCamera.pause();
