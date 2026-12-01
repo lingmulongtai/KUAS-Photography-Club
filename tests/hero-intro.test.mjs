@@ -303,6 +303,11 @@ test('playful loading phrases rotate smoothly while loading, settle on ready, an
     visit.emit('hero:ready');
     assert.equal(visit.flavor.textContent,pair[1]);
   }
+  // The punchline holds the intro open long enough to be read, then it closes.
+  const joke=mount({reduced:false,phrases:pairs});
+  joke.emit('hero:progress',.9);joke.run(1);joke.emit('hero:ready');
+  joke.run(.6);assert.equal(joke.intro.open,true,'punchline is still on screen');
+  joke.run(.5);assert.equal(joke.intro.open,false);
   const plain=mount({reduced:true,phrases:['光が回るのを待っています…'],readyPhrase:'ピント、合いました'});
   plain.emit('hero:ready');
   assert.equal(plain.flavor.textContent,'ピント、合いました');
