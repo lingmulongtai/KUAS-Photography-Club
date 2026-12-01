@@ -24,7 +24,7 @@ function mount({unsupported=false,throws=false,reduced=true,animated=false,userA
   const turns={'.is-low .intro-turn':turn(),'.is-high .intro-turn':turn(),'.intro-ring-dot':turn()};
   const progress={setAttribute:(key,value)=>attributes.set(key,value),getBoundingClientRect:()=>({left:100,top:100,width:120,height:120})};
   class Dialog extends EventTarget {
-    dataset={languageSwitchHash:HOME_LANGUAGE_SWITCH_HASH,flavorPhrases:JSON.stringify(phrases),flavorReady:readyPhrase};
+    dataset={languageSwitchHash:HOME_LANGUAGE_SWITCH_HASH,flavorPhrases:JSON.stringify(phrases),flavorReady:JSON.stringify([].concat(readyPhrase))};
     open=false;closed=0;classList=classes();style={setProperty:(key,value)=>styles.set(key,value)};
     animate=animated?animate:undefined;
     showModal(){if(throws)throw Error('unsupported state');this.open=true;}
@@ -287,8 +287,35 @@ test('playful loading phrases rotate smoothly while loading, settle on ready, an
   assert.equal(calm.flavor.textContent,'In focus');
   assert.equal(calm.pendingTimers,0);
 
+  // The ready line is drawn from its own pool each visit.
+  const cues=['ピント、合いました','現像、上がりました','カシャッ'];
+  const shown=new Set();
+  for(let i=0;i<40;i++){const visit=mount({reduced:true,phrases,readyPhrase:cues});visit.emit('hero:ready');shown.add(visit.flavor.textContent);}
+  assert.ok([...shown].every(text=>cues.includes(text)));
+  assert.ok(shown.size>1,'more than one ready line appears across visits');
+
+  // A line with its own punchline pays it off on ready; a plain line draws a ready cue.
+  const pairs=[['レンズキャップをまた探しています…','ありました。ポケットに'],['猫を撮ろうとして逃げられています…','猫、振り向きました']];
+  for(let i=0;i<10;i++){
+    const visit=mount({reduced:true,phrases:pairs,readyPhrase:'ピント、合いました'});
+    const pair=pairs.find(([line])=>line===visit.flavor.textContent);
+    assert.ok(pair,'shows the setup, not the punchline');
+    visit.emit('hero:ready');
+    assert.equal(visit.flavor.textContent,pair[1]);
+  }
+  // The punchline holds the intro open long enough to be read, then it closes.
+  const joke=mount({reduced:false,phrases:pairs});
+  joke.emit('hero:progress',.9);joke.run(1);joke.emit('hero:ready');
+  joke.run(.6);assert.equal(joke.intro.open,true,'punchline is still on screen');
+  joke.run(.5);assert.equal(joke.intro.open,false);
+  const plain=mount({reduced:true,phrases:['光が回るのを待っています…'],readyPhrase:'ピント、合いました'});
+  plain.emit('hero:ready');
+  assert.equal(plain.flavor.textContent,'ピント、合いました');
+
   // Source template ships both Japanese and English phrase pools and accessible calm status.
-  assert.match(source,/レンズの曇りを拭き取り中…/);
-  assert.match(source,/Polishing the lens…/);
+  assert.match(source,/東山三十六峰をなぞっています…/);
+  assert.match(source,/Tracing Higashiyama’s 36 peaks…/);
   assert.match(source,/role="status"/);
+  // The phrase sits under the club name in the centred head, not in the footer.
+  assert.match(source,/class="intro-name"[^<]*<\/p>\s*<p class="intro-flavor"[^>]*>[^<]*<\/p>\s*<\/div>\s*<div class="intro-city"/);
 });
