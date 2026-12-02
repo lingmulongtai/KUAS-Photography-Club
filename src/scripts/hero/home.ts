@@ -74,6 +74,15 @@ export function startHome(driver?: SceneDriver) {
   };
   const card = hero.querySelector<HTMLElement>('.campus-card')!;
   const back = card.querySelector<HTMLButtonElement>('.back')!;
+  const spotCard = hero.querySelector<HTMLElement>('[data-spot-card]')!;
+  const spotBack = spotCard.querySelector<HTMLButtonElement>('[data-spot-back]')!;
+  const spotMore = spotCard.querySelector<HTMLAnchorElement>('[data-spot-more]')!;
+  const spotMoreLabel = spotCard.querySelector<HTMLElement>('[data-spot-more-label]')!;
+  const spotEdge = spotCard.querySelector<HTMLElement>('[data-spot-edge]')!;
+  const spotTitle = spotCard.querySelector<HTMLElement>('[data-spot-title]')!;
+  const spotMeta = spotCard.querySelector<HTMLElement>('[data-spot-meta]')!;
+  const spotThumbs = spotCard.querySelector<HTMLElement>('[data-spot-thumbs]')!;
+  let currentAtSpot = false;
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   const cameraButton = hero.querySelector<HTMLButtonElement>('.camera-motion')!;
   const pauseKey = 'kuas-camera-paused';
@@ -245,39 +254,96 @@ export function startHome(driver?: SceneDriver) {
   const stageTrips = JSON.parse(stage.dataset.trips ?? '[]') as HeroTrip[];
   let viewArrived = false;
   const describeView = (mode: HeroMode, arrived: boolean) => {
-    const selected=SPOTS.find(spot=>spotDestination(spot.id)===(mode==='campus'?'campus':demo?.view));
     const viewId = mode === 'campus' ? 'campus' : demo?.view;
-    const pinId = viewId?.startsWith('region-') ? viewId.slice(7) : EXTRA_LANDMARKS.some((m) => m.id === viewId) ? viewId : undefined;
-    const regionalTrip = !selected && pinId ? stageTrips.find((t) => t.spot === pinId && !t.sample) : undefined;
-    if (selected) spotRecords.href=en?'/en/trips/':`/trips/spots/${selected.id}/`;
-    else if (regionalTrip) spotRecords.href=en?'/en/trips/':regionalTrip.href;
-    const placeName=selected?.[en?'en':'ja']??VIEWS[demo?.view??'shogunzuka'][en?'en':'ja'];
-    placeStatus.textContent=arrived
-      ? (en ? `Now viewing ${placeName}.` : `${placeName}を表示しています。`)
-      : (en ? 'Moving to the selected place.' : '選んだ地点へ移動しています。');
-    return { selected, hasRecords: Boolean(selected || regionalTrip) };
+    const atPanorama = mode === 'city' && PANORAMA_VIEWS.some((id) => id === demo?.view);
+    const atSpot = mode === 'city' && !atPanorama;
+    currentAtSpot = atSpot;
+    const selected = SPOTS.find((spot) => spotDestination(spot.id) === viewId);
+    const pinId = viewId?.startsWith('region-')
+      ? viewId.slice(7)
+      : EXTRA_LANDMARKS.some((m) => m.id === viewId)
+        ? viewId
+        : undefined;
+    const activeSpotId = selected?.id ?? pinId;
+    const realTrips = activeSpotId ? stageTrips.filter((t) => t.spot === activeSpotId && !t.sample) : [];
+    const totalPhotos = realTrips.reduce((sum, t) => sum + (t.photoCount ?? (t.src ? 1 : 0)), 0);
+    const galleryHref =
+      realTrips.length === 1 && realTrips[0].dedicated
+        ? realTrips[0].href
+        : realTrips.length >= 1 && activeSpotId
+          ? `/trips/spots/${encodeURIComponent(activeSpotId)}/`
+          : en
+            ? '/en/trips/'
+            : '/trips/';
+    if (selected || realTrips.length) spotRecords.href = en && !realTrips.length ? '/en/trips/' : galleryHref;
+    const placeName = selected?.[en ? 'en' : 'ja'] ?? VIEWS[demo?.view ?? 'shogunzuka'][en ? 'en' : 'ja'];
+    placeStatus.textContent = arrived
+      ? en
+        ? `Now viewing ${placeName}.`
+        : `${placeName}を表示しています。`
+      : en
+        ? 'Moving to the selected place.'
+        : '選んだ地点へ移動しています。';
+    if (atSpot) {
+      spotEdge.textContent = totalPhotos > 0 ? (en ? `PHOTO SPOT ▸ ${totalPhotos} PHOTOS` : `PHOTO SPOT ▸ 全${totalPhotos}枚`) : 'PHOTO SPOT';
+      spotTitle.textContent = placeName;
+      spotMeta.textContent =
+        realTrips.length === 1
+          ? realTrips[0].title
+          : realTrips.length > 1
+            ? en
+              ? `${realTrips.length} outing records`
+              : `${realTrips.length}件の撮影会記録`
+            : en
+              ? 'No published outing photos for this spot yet.'
+              : 'この場所の撮影会記録はまだ掲載されていません。';
+      const previews = realTrips
+        .flatMap((t) => (t.photos?.length ? t.photos : t.src ? [{ src: t.src, alt: t.alt, credit: t.credit }] : []))
+        .slice(0, 6);
+      spotThumbs.replaceChildren(
+        ...previews.map((p) => {
+          const link = document.createElement('a');
+          link.className = 'spot-thumb';
+          link.href = galleryHref;
+          link.setAttribute('aria-label', `${placeName} · ${p.alt}`);
+          const im = document.createElement('img');
+          im.src = p.src;
+          im.alt = p.alt;
+          im.loading = 'lazy';
+          im.decoding = 'async';
+          link.appendChild(im);
+          return link;
+        }),
+      );
+      spotThumbs.hidden = previews.length === 0;
+      spotThumbs.classList.toggle('is-single', previews.length === 1);
+      spotMore.href = galleryHref;
+      spotMoreLabel.textContent = realTrips.length > 0 ? (en ? 'View gallery' : '詳しく見る') : en ? 'All outings' : '撮影会一覧へ';
+      spotBack.textContent = en ? '← Back to view' : '← 街の眺めに戻る';
+    }
+    return { selected, hasRecords: Boolean(selected || realTrips.length), atPanorama, atSpot };
   };
-  const setView = (mode: HeroMode, arrived: boolean, opening=false) => {
-    hero.dataset.view = mode;
-    const atPanorama=mode==='city' && PANORAMA_VIEWS.some(id=>id===demo?.view);
-    if (atPanorama && demo) panorama=demo.view;
+  const setView = (mode: HeroMode, arrived: boolean, opening = false) => {
+    const { selected, hasRecords, atPanorama, atSpot } = describeView(mode, arrived);
+    hero.dataset.view = mode === 'campus' ? 'campus' : atSpot ? 'spot' : 'city';
+    if (atPanorama && demo) panorama = demo.view;
     viewArrived = arrived;
-    const { selected, hasRecords } = describeView(mode, arrived);
-    spotSelect.value=atPanorama?'':selected?.id??(demo?.view.startsWith('region-')||EXTRA_LANDMARKS.some(m=>m.id===demo?.view)?demo?.view??'':'');
-    spotReturn.hidden=mode==='campus'||atPanorama;
-    spotRecords.hidden=spotReturn.hidden||!hasRecords;
-    viewButtons.forEach(b=>b.setAttribute('aria-pressed',String(mode==='city' && b.dataset.view===demo?.view)));
-    const activeView = viewButtons.find(b => b.getAttribute('aria-pressed') === 'true');
-    moveLens(activeView,opening);
-    revealView(activeView,opening);
-    if (mode === 'campus') {
-      if (!hero.classList.contains('is-exploring') && skyOpen) setSkyOpen(false);
-      card.hidden = false;
-      if (arrived) back.focus({ preventScroll: true });
-    } else if (!arrived) card.hidden = true;
+    spotSelect.value = atPanorama ? '' : selected?.id ?? (demo?.view.startsWith('region-') || EXTRA_LANDMARKS.some((m) => m.id === demo?.view) ? demo?.view ?? '' : '');
+    spotReturn.hidden = mode === 'campus' || atPanorama;
+    spotRecords.hidden = spotReturn.hidden || !hasRecords;
+    viewButtons.forEach((b) => b.setAttribute('aria-pressed', String(mode === 'city' && b.dataset.view === demo?.view)));
+    const activeView = viewButtons.find((b) => b.getAttribute('aria-pressed') === 'true');
+    moveLens(activeView, opening);
+    revealView(activeView, opening);
+    const exploring = hero.classList.contains('is-exploring');
+    if ((mode === 'campus' || atSpot) && !exploring && skyOpen) setSkyOpen(false);
+    card.hidden = mode !== 'campus' || exploring;
+    spotCard.hidden = !atSpot || exploring;
+    if (mode === 'campus' && arrived && !exploring) back.focus({ preventScroll: true });
     if (opening) return;
-    if (arrived && !atPanorama && mode==='city') spotSelect.focus({preventScroll:true});
-    if (arrived && atPanorama && !hero.querySelector('.time-control')?.contains(document.activeElement)) viewButtons.find(b=>b.dataset.view===panorama)?.focus({preventScroll:true});
+    if (arrived && !atPanorama && mode === 'city') spotSelect.focus({ preventScroll: true });
+    if (arrived && atPanorama && !hero.querySelector('.time-control')?.contains(document.activeElement))
+      viewButtons.find((b) => b.dataset.view === panorama)?.focus({ preventScroll: true });
   };
 
   const labelExplore = (enabled: boolean) => {
@@ -373,6 +439,7 @@ export function startHome(driver?: SceneDriver) {
           if (!enabled) touchControls.reset();
           else if (mobileExplore.matches) hero.scrollIntoView({block:'start',behavior:'instant'});
           card.hidden=enabled||demo?.mode!=='campus';
+          spotCard.hidden=enabled||!currentAtSpot;
         },
         onAction: (target) => demo?.flyTo(target),
         onMode: setView,
@@ -380,8 +447,9 @@ export function startHome(driver?: SceneDriver) {
           const base = stage.getBoundingClientRect();
           const isExploring = hero.classList.contains('is-exploring');
           const isCampus = hero.dataset.view === 'campus';
-          const copyVisible = !isExploring && !isCampus;
-          const skyVisible = !isCampus || isExploring;
+          const isSpot = hero.dataset.view === 'spot';
+          const copyVisible = !isExploring && !isCampus && !isSpot;
+          const skyVisible = (!isCampus && !isSpot) || isExploring;
           const rectOf = (el: Element | null, tightText = false) => {
             if (!el) return null;
             const cs = getComputedStyle(el);
@@ -413,6 +481,7 @@ export function startHome(driver?: SceneDriver) {
             rectOf(skyToggle),
             exploreGuide.hidden ? null : rectOf(exploreGuide),
             card.hidden ? null : rectOf(card),
+            spotCard.hidden ? null : rectOf(spotCard),
             rectOf(document.querySelector('.site-header')),
             rectOf(hero.querySelector('.views')),
             rectOf(hero.querySelector('.spot-nav')),
@@ -447,6 +516,7 @@ export function startHome(driver?: SceneDriver) {
   seasonPills.forEach(btn=>btn.addEventListener('click',()=>applySeason(btn.dataset.seasonPill as Season)));
   exploreToggle.addEventListener('click',()=>demo?.setExploring(!demo.exploring));
   back.addEventListener('click', returnToPanorama);
+  spotBack.addEventListener('click', returnToPanorama);
   spotReturn.addEventListener('click', returnToPanorama);
   spotSelect.addEventListener('change',()=>{
     if (REGIONAL_PLACES.some(p=>'region-'+p.id===spotSelect.value) || EXTRA_LANDMARKS.some(m=>m.id===spotSelect.value)) demo?.flyTo(spotSelect.value as HeroView);

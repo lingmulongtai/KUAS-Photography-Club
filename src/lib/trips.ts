@@ -79,20 +79,34 @@ export function pinTripsFrom(trips: Trip[]): HeroTrip[] {
   const ordered = [...trips].sort((a, b) => b.data.date.getTime() - a.data.date.getTime());
   const out: HeroTrip[] = [];
   for (const trip of ordered) {
-    const firstByPin = new Map<string, TripPhoto>();
+    const photosByPin = new Map<string, TripPhoto[]>();
     for (const photo of trip.data.photos) {
       const pin = photo.spot ?? trip.data.spot;
-      if (pin && !firstByPin.has(pin)) firstByPin.set(pin, photo);
+      if (!pin) continue;
+      let list = photosByPin.get(pin);
+      if (!list) {
+        list = [];
+        photosByPin.set(pin, list);
+      }
+      list.push(photo);
     }
-    for (const [pin, photo] of firstByPin) {
+    for (const [pin, matching] of photosByPin) {
+      const first = matching[0];
       out.push({
         spot: pin,
         title: trip.data.title,
         href: `/trips/${encodeURIComponent(trip.id)}/`,
-        src: photo.src,
-        alt: photo.alt,
-        credit: credit(photo, trip.data.date),
+        src: first.src,
+        alt: first.alt,
+        credit: credit(first, trip.data.date),
         sample: trip.data.sample,
+        photos: matching.slice(0, 6).map((p) => ({
+          src: p.src,
+          alt: p.alt,
+          credit: credit(p, trip.data.date),
+        })),
+        photoCount: matching.length,
+        dedicated: matching.length === trip.data.photos.length,
       });
     }
   }

@@ -158,6 +158,12 @@ export const ALL_PINS: readonly MapPinDef[] = [
   })),
 ];
 
+export interface HeroTripPhoto {
+  src: string;
+  alt: string;
+  credit: string;
+}
+
 export interface HeroTrip {
   spot: string;
   title: string;
@@ -166,6 +172,9 @@ export interface HeroTrip {
   alt: string;
   credit: string;
   sample: boolean;
+  photos?: HeroTripPhoto[];
+  photoCount?: number;
+  dedicated?: boolean;
 }
 
 /** Check whether the terrain blocks the sightline from the camera to a visible upper landmark point. */
@@ -314,11 +323,26 @@ export function createLabels(
     if (records.length) {
       popup.setAttribute('role', 'region');
       node.appendChild(popup);
-      node.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') open(); });
-      node.addEventListener('pointerleave', () => { leaveTimer = setTimeout(close, 180); });
-      node.addEventListener('focusin', open);
-      node.addEventListener('focusout', (e) => { if (!node.contains(e.relatedTarget as Node | null)) close(); });
-      node.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); trigger.focus(); close(); } });
+      const canHoverPopup = () => window.innerWidth > 900 && matchMedia('(hover: hover)').matches;
+      node.addEventListener('pointerenter', (e) => {
+        if (e.pointerType === 'mouse' && canHoverPopup()) open();
+      });
+      node.addEventListener('pointerleave', () => {
+        leaveTimer = setTimeout(close, 180);
+      });
+      node.addEventListener('focusin', (e) => {
+        if (canHoverPopup() && (e.target as Element | null)?.matches?.(':focus-visible')) open();
+      });
+      node.addEventListener('focusout', (e) => {
+        if (!node.contains(e.relatedTarget as Node | null)) close();
+      });
+      node.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          trigger.focus();
+          close();
+        }
+      });
       node.addEventListener('close-pin', close);
     }
     layer.appendChild(node);

@@ -181,6 +181,17 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
     </div>
   </div>
 
+  <div class="spot-card" role="region" data-spot-card aria-labelledby="spot-card-title" hidden>
+    <p class="edge" data-spot-edge>PHOTO SPOT</p>
+    <h2 id="spot-card-title" data-spot-title></h2>
+    <p class="small spot-card-meta" data-spot-meta></p>
+    <div class="spot-thumbs" data-spot-thumbs hidden></div>
+    <div class="card-actions">
+      <a class="btn btn--primary" data-spot-more href={local('/trips/')}><span data-spot-more-label>{en ? 'View gallery' : '詳しく見る'}</span><span class="arrow" aria-hidden="true">→</span></a>
+      <button class="btn btn--glass back" type="button" data-spot-back>{en ? '← Back to view' : '← 街の眺めに戻る'}</button>
+    </div>
+  </div>
+
   <div class="swipe-hint" aria-hidden="true" hidden>
     <div class="swipe-card">
       <svg viewBox="0 0 64 50">
@@ -564,13 +575,14 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
     opacity: 0.75;
   }
 
-  /* campus view */
-  .campus-card {
+  /* campus & spot view cards */
+  .campus-card,
+  .spot-card {
     position: absolute;
     z-index: 3;
     right: max(var(--gutter), calc((100vw - var(--maxw)) / 2));
     bottom: clamp(40px, 6vw, 72px);
-    width: min(360px, calc(100% - var(--gutter) * 2));
+    width: min(380px, calc(100% - var(--gutter) * 2));
     display: grid;
     gap: 10px;
     padding: 22px;
@@ -580,10 +592,11 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
     user-select: text;
     -webkit-user-select: text;
     box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
-    animation: card-in 0.7s 0.6s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    animation: card-in 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) both;
   }
 
-  .campus-card[hidden] {
+  .campus-card[hidden],
+  .spot-card[hidden] {
     display: none;
   }
 
@@ -594,9 +607,49 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
     }
   }
 
-  .campus-card h2 {
+  .campus-card h2,
+  .spot-card h2 {
     font-size: 22px;
     line-height: 1.4;
+  }
+  .spot-card-meta {
+    margin: 0;
+    color: var(--muted);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .spot-thumbs {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+    touch-action: pan-x;
+    scrollbar-width: none;
+    padding: 2px 0;
+  }
+  .spot-thumbs::-webkit-scrollbar { display: none; }
+  .spot-thumbs[hidden] { display: none; }
+  .spot-thumbs :global(.spot-thumb) {
+    flex: 0 0 144px;
+    height: 100px;
+    border-radius: 8px;
+    overflow: hidden;
+    scroll-snap-align: start;
+    display: block;
+    background: var(--rebate);
+  }
+  .spot-thumbs.is-single :global(.spot-thumb) {
+    flex: 1 1 100%;
+    height: 128px;
+  }
+  .spot-thumbs :global(.spot-thumb img) {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
   }
   .campus-angles button { color: var(--ink); border-color: var(--line); }
   .landmark-angles[hidden] { display: none; }
@@ -631,28 +684,33 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
     margin-top: 4px;
   }
 
-  .campus-card .back {
+  .campus-card .back,
+  .spot-card .back {
     color: var(--ink);
     background: transparent;
     border-color: var(--ink);
   }
 
-  .campus-card .back:hover {
+  .campus-card .back:hover,
+  .spot-card .back:hover {
     background: var(--ink);
     color: var(--on-ink);
   }
 
-  .hero[data-view='campus']:not(.is-exploring) .hero-inner {
+  .hero[data-view='campus']:not(.is-exploring) .hero-inner,
+  .hero[data-view='spot']:not(.is-exploring) .hero-inner {
     opacity: 0;
     transform: translateY(12px);
     pointer-events: none;
   }
 
-  .hero[data-view='campus']:not(.is-exploring) .hero-inner * {
+  .hero[data-view='campus']:not(.is-exploring) .hero-inner *,
+  .hero[data-view='spot']:not(.is-exploring) .hero-inner * {
     pointer-events: none;
   }
 
-  .hero[data-view='campus'] .scrim {
+  .hero[data-view='campus'] .scrim,
+  .hero[data-view='spot'] .scrim {
     opacity: 0.4;
   }
 
@@ -1029,7 +1087,8 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
     .hero.is-exploring .sky-toggle,
     .hero.is-sky-open .sky-toggle,
     .hero.no-3d .sky-toggle,
-    .hero[data-view='campus'] .sky-toggle { display: none; }
+    .hero[data-view='campus'] .sky-toggle,
+    .hero[data-view='spot'] .sky-toggle { display: none; }
 
     .scrim {
       grid-row: 1;
@@ -1152,21 +1211,44 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
     }
     .hero.is-sky-open .sky-chip .season-pills button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
 
-    .campus-card {
+    .spot-return,
+    .spot-records {
+      display: none;
+    }
+
+    .campus-card,
+    .spot-card {
       left: var(--gutter);
       right: var(--gutter);
       bottom: auto;
       top: calc(62svh - 60px);
       width: auto;
+      padding: 18px;
+      gap: 8px;
     }
 
-    .hero[data-view='campus']:not(.is-exploring) .hero-inner {
+    .spot-thumbs :global(.spot-thumb) {
+      flex: 0 0 132px;
+      height: 88px;
+    }
+    .spot-thumbs.is-single :global(.spot-thumb) {
+      height: 112px;
+    }
+
+    .hero[data-view='campus']:not(.is-exploring) .hero-inner,
+    .hero[data-view='spot']:not(.is-exploring) .hero-inner {
       opacity: 0.15;
     }
 
     .credit,
     .scroll-cue {
       display: none;
+    }
+  }
+
+  @media (max-width: 900px), (hover: none) {
+    .hero :global(.pin-trips) {
+      display: none !important;
     }
   }
 </style>
