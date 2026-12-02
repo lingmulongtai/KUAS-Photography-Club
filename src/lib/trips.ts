@@ -92,10 +92,11 @@ export function pinTripsFrom(trips: Trip[]): HeroTrip[] {
     }
     for (const [pin, matching] of photosByPin) {
       const first = matching[0];
+      const dedicated = matching.length === trip.data.photos.length;
       out.push({
         spot: pin,
         title: trip.data.title,
-        href: `/trips/${encodeURIComponent(trip.id)}/`,
+        href: dedicated ? `/trips/${encodeURIComponent(trip.id)}/` : `/trips/spots/${encodeURIComponent(pin)}/`,
         src: first.src,
         alt: first.alt,
         credit: credit(first, trip.data.date),
@@ -106,7 +107,7 @@ export function pinTripsFrom(trips: Trip[]): HeroTrip[] {
           credit: credit(p, trip.data.date),
         })),
         photoCount: matching.length,
-        dedicated: matching.length === trip.data.photos.length,
+        dedicated,
       });
     }
   }

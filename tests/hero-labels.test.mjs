@@ -1,8 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { parse } from 'yaml';
 import { SPOTS } from '../src/data/spots.ts';
 import { EXTRA_LANDMARK_IDS } from '../src/data/pin-spots.ts';
+import { completeSpotPreviews } from '../src/data/spot-samples.ts';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, VIEWS } from '../src/scripts/hero/views.ts';
 
 const require = createRequire(import.meta.url);
@@ -13,7 +16,7 @@ async function loadLabelsModule() {
   const result = await build({
     stdin: {
       resolveDir: process.cwd(),
-      contents: `export { ALL_PINS, LABELS, isSightlineBlocked } from './src/scripts/hero/labels.ts';`,
+      contents: `export { ALL_PINS, LABELS, isSightlineBlocked, pinRelatedTrips } from './src/scripts/hero/labels.ts';`,
     },
     bundle: true,
     platform: 'node',
@@ -75,4 +78,23 @@ test('isSightlineBlocked clears hillside landmarks up close while still hiding p
     isSightlineBlocked({ x: 0, y: 100, z: 0 }, { x: 120, y: 80, z: 0 }, 24, () => 110),
     false,
   );
+});
+
+test('pinRelatedTrips suppresses sample placeholders so unvisited pins like kuas never open empty popups', async () => {
+  const { pinRelatedTrips } = await loadLabelsModule();
+  assert.deepEqual(pinRelatedTrips('kuas', completeSpotPreviews([])), []);
+
+  const kameokaReal = {
+    spot: 'kameoka',
+    title: '亀岡キャンパスの桜',
+    href: '/trips/kameoka-campus-spring/',
+    src: '/photos/kameoka-campus-spring/01.jpg',
+    alt: '桜',
+    credit: '© Ryuta',
+    sample: false,
+  };
+  assert.deepEqual(pinRelatedTrips('kameoka', completeSpotPreviews([kameokaReal])), [kameokaReal]);
+
+  const front = parse(readFileSync('src/content/trips/kyoto-city-landmarks.md', 'utf8').split('---')[1]);
+  assert.equal(front.photos.filter((p) => p.spot === 'kuas').length, 0);
 });

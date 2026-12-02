@@ -18,6 +18,11 @@ import { completeSpotPreviews } from '../data/spot-samples';
 import { SPOTS } from '../data/spots';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, PANORAMA_VIEWS, VIEWS } from '../scripts/hero/views';
 const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
+const kuasRealTrips = pinTrips.filter((t) => t.spot === 'kuas' && !t.sample);
+const kuasGalleryHref =
+  kuasRealTrips.length === 1 && kuasRealTrips[0].dedicated
+    ? kuasRealTrips[0].href
+    : '/trips/spots/kuas/';
 ---
 <HeroIntro lang={lang} />
 <section class="hero" aria-labelledby="hero-title" data-view="city" data-lang={lang}>
@@ -175,6 +180,9 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
       <div><dt>{en ? 'Usual room' : '通常の教室'}</dt><dd>{club.meetings.room}</dd></div>
     </dl>
     <a class="small" href={local('/schedule/')}>{en ? 'Check cancellations and room changes' : '休会・教室変更の最新案内を確認'}</a>
+    {kuasRealTrips.length > 0 && (
+      <a class="small" href={kuasGalleryHref}>{en ? 'View Uzumasa Campus photos →' : '太秦キャンパスの写真を見る →'}</a>
+    )}
     <div class="card-actions">
       <a class="btn btn--primary" href={local('/join/')}>{en ? 'Plan a visit' : '見学に行く'}<span class="arrow" aria-hidden="true">→</span></a>
       <button class="btn btn--glass back" type="button">{en ? '← Back to Kyoto' : '← 街の眺めに戻る'}</button>
@@ -868,10 +876,8 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
   .hero :global(.hero-pin.pin-slot-bottom .pin-text)::after { left: 50%; top: auto; bottom: 100%; width: 1px; height: 8px; transform: none; }
   .hero :global(.hero-pin.pin-slot-right button.pin-trigger .pin-text) { left: 36px; right: auto; bottom: auto; top: 22px; transform: translateY(-50%); text-align: left; }
   .hero :global(.hero-pin.pin-slot-right .pin-text)::after { left: -10px; right: auto; top: 50%; bottom: auto; width: 8px; height: 1px; transform: translateY(-50%); }
-  .hero :global(.hero-pin.pin-slot-right .pin-visited) { margin-left: 0; margin-right: auto; }
   .hero :global(.hero-pin.pin-slot-left button.pin-trigger .pin-text) { left: auto; right: 36px; bottom: auto; top: 22px; transform: translateY(-50%); text-align: right; }
   .hero :global(.hero-pin.pin-slot-left .pin-text)::after { left: auto; right: -10px; top: 50%; bottom: auto; width: 8px; height: 1px; transform: translateY(-50%); }
-  .hero :global(.hero-pin.pin-slot-left .pin-visited) { margin-left: auto; margin-right: 0; }
   .hero :global(.hero-pin.is-linked) { pointer-events: auto; }
   .hero :global(.hero-pin.is-open) { z-index: 5; }
   .hero :global(.pin-trips) {
@@ -924,22 +930,10 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
     text-shadow: 0 1px 8px rgba(0, 0, 0, 0.85);
   }
 
-  /* a place with a published outing: a warm dot and a small "outing" tag */
+  /* a place with published photos: a warm dot */
   .hero :global(.hero-pin.is-visited .pin-dot) {
     background: #ffc46b;
     box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.9), 0 0 14px rgba(255, 196, 107, 0.95);
-  }
-  .hero :global(.pin-visited) {
-    display: block;
-    width: max-content;
-    margin: 0 auto 3px;
-    padding: 2px 7px;
-    border-radius: 999px;
-    background: rgba(255, 196, 107, 0.92);
-    color: #2b1a05;
-    font: 700 9.5px/1.4 var(--body);
-    letter-spacing: 0.06em;
-    text-shadow: none;
   }
 
   .hero :global(.pin-text small) {

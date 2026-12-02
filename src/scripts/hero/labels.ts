@@ -224,6 +224,11 @@ const SLOT_CLASSES: Record<PinSlot, string> = {
   bottom: 'pin-slot-bottom',
 };
 
+/** Real published outing previews for a map pin; excludes `sample` placeholders so unvisited pins show no popup. */
+export function pinRelatedTrips(spotId: string | undefined, trips: readonly HeroTrip[]): HeroTrip[] {
+  return spotId ? trips.filter((t) => t.spot === spotId && !t.sample).slice(0, 3) : [];
+}
+
 /**
  * Pins that follow their places on screen. They adaptively place labels without overlapping
  * each other or UI controls, prioritize nearby landmarks over distant ones, and update ground
@@ -248,7 +253,7 @@ export function createLabels(
     const p = toLocal(d.lat, d.lon);
     const inBounds = insideBox(p.x, p.z, activeBounds);
     const groundY = inBounds ? groundFn(p.x, p.z) : 0;
-    const related = d.spotId ? trips.filter((t) => t.spot === d.spotId).slice(0, 3) : [];
+    const related = pinRelatedTrips(d.spotId, trips);
     const outings = d.spotId ? trips.filter((t) => t.spot === d.spotId && !t.sample).length : 0;
     const node = document.createElement('div');
     node.className = `hero-pin is-linked${d.action ? ' is-action' : ''}${outings ? ' is-visited' : ''}`;
@@ -262,11 +267,6 @@ export function createLabels(
     trigger.className = 'pin-trigger';
     trigger.innerHTML = '<span class="pin-dot" aria-hidden="true"></span><span class="pin-text"></span>';
     const text = trigger.querySelector<HTMLElement>('.pin-text')!;
-    const badge = outings ? document.createElement('span') : null;
-    if (badge) {
-      badge.className = 'pin-visited';
-      text.append(badge);
-    }
     const name = document.createTextNode('');
     const subtitle = document.createElement('small');
     text.append(name, subtitle);
@@ -307,16 +307,14 @@ export function createLabels(
       const en = language === 'en';
       name.data = d[language];
       subtitle.textContent = en ? d.ja : d.en;
-      if (badge) badge.textContent = (en ? 'Outing' : '撮影会') + (outings > 1 ? ` ×${outings}` : '');
       trigger.setAttribute('aria-label', en
         ? `Explore ${d.en} in 3D${outings ? ' (club outing here)' : ''}`
         : `${d.ja}へ近づく${outings ? '（撮影会の記録あり）' : ''}`);
       if (records.length) popup.setAttribute('aria-label', en ? `Outing records near ${d.en}` : `${d.ja}の撮影会`);
       for (const { trip, link, title, credit } of records) {
-        const englishPreview = en && trip.sample;
-        link.href = englishPreview ? '/en/trips/' : trip.href;
-        title.textContent = englishPreview ? 'Activity records' : trip.title;
-        credit.textContent = englishPreview ? 'Records are being prepared' : trip.credit;
+        link.href = trip.href;
+        title.textContent = trip.title;
+        credit.textContent = trip.credit;
       }
     }
     translate(lang);
