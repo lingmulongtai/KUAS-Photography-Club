@@ -18,6 +18,11 @@ import { completeSpotPreviews } from '../data/spot-samples';
 import { SPOTS } from '../data/spots';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, PANORAMA_VIEWS, VIEWS } from '../scripts/hero/views';
 const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
+const kuasRealTrips = pinTrips.filter((t) => t.spot === 'kuas' && !t.sample);
+const kuasGalleryHref =
+  kuasRealTrips.length === 1 && kuasRealTrips[0].dedicated
+    ? kuasRealTrips[0].href
+    : '/trips/spots/kuas/';
 ---
 <HeroIntro lang={lang} />
 <section class="hero" aria-labelledby="hero-title" data-view="city" data-lang={lang}>
@@ -175,6 +180,9 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
       <div><dt>{en ? 'Usual room' : '通常の教室'}</dt><dd>{club.meetings.room}</dd></div>
     </dl>
     <a class="small" href={local('/schedule/')}>{en ? 'Check cancellations and room changes' : '休会・教室変更の最新案内を確認'}</a>
+    {kuasRealTrips.length > 0 && (
+      <a class="small" href={kuasGalleryHref}>{en ? 'View Uzumasa Campus photos →' : '太秦キャンパスの写真を見る →'}</a>
+    )}
     <div class="card-actions">
       <a class="btn btn--primary" href={local('/join/')}>{en ? 'Plan a visit' : '見学に行く'}<span class="arrow" aria-hidden="true">→</span></a>
       <button class="btn btn--glass back" type="button">{en ? '← Back to Kyoto' : '← 街の眺めに戻る'}</button>
