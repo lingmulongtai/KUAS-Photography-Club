@@ -117,7 +117,7 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
         <span class="next-dot" aria-hidden="true"></span><span data-usual-meeting>{en ? `Meetings: ${club.meetings.dayEn} ${club.meetings.times[0].replace('〜', '')} · ${club.meetings.room}` : `ミーティング ${club.meetings.day} ${club.meetings.times[0]} · ${club.meetings.room}`}</span><span data-next-text hidden></span>
       </a>
       <p class="edge eyebrow">KYOTO ▸ <span data-status>{en ? 'Current sky' : 'いまの空'}</span></p>
-      <h1 id="hero-title">{en ? <>Photography,<br />under Kyoto’s sky.</> : <>京都先端科学大学<br />写真部</>}</h1>
+      <h1 id="hero-title">{en ? <>Photography,<br class="title-br" />under Kyoto’s sky.</> : <>京都先端科学大学<br class="title-br" /><span class="club-sub">写真部</span></>}</h1>
       <!-- A wide screen has room for the club's whole profile; a phone gets one sentence and the traits as chips. -->
       <p class="lead lead-full">
         {en ? 'We are the photography club at Kyoto University of Advanced Science. Members plan photo outings together. A smartphone is enough to take part.' : homeJa.biography.split('\n').map((line, index) => <>{index > 0 && <br />}{line}</>)}
@@ -1010,7 +1010,7 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
       height: auto;
       min-height: 100svh;
       display: grid;
-      grid-template-rows: minmax(62svh, 1fr) auto;
+      grid-template-rows: minmax(74svh, 1fr) auto;
       background: #0b1424;
     }
 
@@ -1019,6 +1019,33 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
       inset: auto;
       grid-row: 1;
       grid-column: 1;
+    }
+    .views {
+      top: calc(var(--header-h) + 6px);
+      padding: 3px;
+    }
+    .views .camera-motion {
+      min-width: 30px;
+      min-height: 30px;
+      padding: 4px;
+    }
+    .views button {
+      padding: 5px 11px;
+      font-size: 11.5px;
+    }
+    .spot-nav {
+      top: calc(var(--header-h) + 46px);
+      gap: 5px;
+    }
+    .spot-select,
+    .explore-toggle,
+    .explore-help {
+      min-height: 32px;
+      padding: 5px 11px;
+      font-size: 11.5px;
+    }
+    .spot-select {
+      width: clamp(112px, 38vw, 168px);
     }
     .is-exploring .views { top: calc(env(safe-area-inset-top, 0px) + 8px); }
     .is-exploring .spot-nav { top: calc(env(safe-area-inset-top, 0px) + 55px); }
@@ -1059,12 +1086,12 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
       z-index: 4;
       align-self: end;
       justify-self: end;
-      margin: 0 var(--gutter) 86px 0;
+      margin: 0 var(--gutter) 54px 0;
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      min-height: 36px;
-      padding: 6px 12px;
+      min-height: 32px;
+      padding: 4px 10px;
       border: 1px solid rgba(190, 239, 240, 0.45);
       border-radius: 999px;
       background: linear-gradient(150deg, rgba(146, 225, 227, 0.2), rgba(255, 255, 255, 0.05)), rgba(10, 20, 32, 0.72);
@@ -1097,7 +1124,7 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
       inset: auto;
       height: auto;
       align-self: end;
-      min-height: 35%;
+      min-height: 28%;
       /* fade all the way into the hero's own background, or the stage ends in a hard line
          through the headline */
       background: linear-gradient(rgba(11, 20, 36, 0), rgba(11, 20, 36, 0.55) 45%, #0b1424);
@@ -1109,20 +1136,61 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
       grid-row: 2;
       grid-column: 1;
       grid-template-columns: 1fr;
-      gap: 12px;
-      margin-top: -72px;
-      padding-bottom: 36px;
+      gap: 7px;
+      margin-top: -48px;
+      padding-bottom: 20px;
     }
 
     .copy { display: contents; }
     .is-exploring .copy { display: none; }
-    .copy .next-chip { order: -4; }
-    .copy .eyebrow { order: -3; }
-    .copy h1 { order: -2; }
-    /* one sentence, the traits and the buttons first; the scenery controls float live over the bottom when opened */
+    .copy .next-chip {
+      order: -4;
+      max-width: 100%;
+      min-height: 28px;
+      padding: 4px 11px;
+      font-size: 11.5px;
+      overflow: hidden;
+      white-space: nowrap;
+    }
+    .copy .next-chip > span:not(.next-dot) {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .copy .eyebrow {
+      order: -3;
+      font-size: 11px;
+    }
+    .copy h1 {
+      order: -2;
+      font-size: clamp(20px, 5.8vw, 28px);
+      line-height: 1.25;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+    .copy h1 .title-br { display: none; }
+    .copy h1 .club-sub { margin-left: 0.28em; }
+    :global(html[lang='en']) .copy h1 {
+      white-space: normal;
+      font-size: clamp(22px, 6vw, 30px);
+    }
+    :global(html[lang='en']) .copy h1 .title-br { display: inline; }
+    /* keep mobile intro compact so more of the 3D scene stays in view */
     .lead-full { display: none; }
-    .lead-short { display: block; font-size: 15px; }
-    .traits { display: flex; }
+    .lead-short {
+      display: block;
+      font-size: 13.5px;
+      line-height: 1.55;
+    }
+    .traits { display: none; }
+    .ctas {
+      gap: 8px;
+      margin-top: 2px;
+    }
+    .hero .ctas .btn {
+      padding: 10px 16px;
+      font-size: 13.5px;
+    }
 
     .sky-chip {
       display: none;
@@ -1220,10 +1288,10 @@ const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
     .spot-card {
       left: var(--gutter);
       right: var(--gutter);
-      bottom: auto;
-      top: calc(62svh - 60px);
+      top: auto;
+      bottom: max(16px, env(safe-area-inset-bottom, 0px));
       width: auto;
-      padding: 18px;
+      padding: 16px 18px;
       gap: 8px;
     }
 
