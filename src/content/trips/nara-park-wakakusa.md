@@ -1,9 +1,11 @@
 ---
-title: 奈良公園・若草山の鹿と夕景
-date: '2026-10-25'
-place: 奈良県奈良市（奈良公園・若草山周辺）
+title: 奈良公園・若草山
+date: '2026-10-10'
+kind: outing
+outing: 18
+place: 奈良市（奈良公園・若草山）
 spot: nara-park
-summary: 木漏れ日の中の鹿たちと、若草山・奈良公園から見下ろす夕暮れの市街地と夜景の記録。
+summary: 第18回撮影会で奈良公園と若草山を訪れたときの写真（全10枚）。
 photos:
 - src: /photos/nara-park-wakakusa/01.jpg
   alt: 奈良公園の写真
@@ -61,35 +63,6 @@ photos:
   caption: Galaxy S25 Ultra · 6.3mm · f/1.7 · 1/5656s · ISO 80
   portrait: true
   spot: wakakusa
-- src: /photos/nara-park-wakakusa/11.jpg
-  alt: 奈良の写真
-  by: Ryuta
-  unsplash: https://unsplash.com/photos/kM_DTSrEvtg
-  caption: ILCE-5000 · 27.0mm · f/5.6 · 1/100s · ISO 160
-- src: /photos/nara-park-wakakusa/12.jpg
-  alt: 奈良の写真
-  by: Ryuta
-  unsplash: https://unsplash.com/photos/o1ACye0F-hQ
-  caption: ILCE-5000 · 55.0mm · f/5.6 · 1/100s · ISO 320
-  portrait: true
-- src: /photos/nara-park-wakakusa/13.jpg
-  alt: 水域の隣の草の上で草を食む黒い動物
-  by: Ryuta
-  unsplash: https://unsplash.com/photos/a-black-animal-grazing-on-grass-next-to-a-body-of-water-uBYPE75EKoQ
-  caption: ILCE-5000 · 171.0mm · f/6.3 · 1/160s · ISO 800
-  portrait: true
-- src: /photos/nara-park-wakakusa/14.jpg
-  alt: 奈良の写真
-  by: Ryuta
-  unsplash: https://unsplash.com/photos/fjIOAqTyIr0
-  caption: ILCE-5000 · 139.0mm · f/5.6 · 1/160s · ISO 800
-  portrait: true
-- src: /photos/nara-park-wakakusa/15.jpg
-  alt: 奈良の写真
-  by: Ryuta
-  unsplash: https://unsplash.com/photos/lLAVAqmbw-E
-  caption: ILCE-5000 · 61.0mm · f/4.5 · 1/1250s · ISO 200
-  portrait: true
 ---
 
-奈良公園の鹿や夕暮れの街並み、若草山方面の眺望を収めた記録です。
+第18回撮影会（2026年10月10日）で、奈良公園と若草山を訪れ、鹿や夕景を撮影したときの写真です。

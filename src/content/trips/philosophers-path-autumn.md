@@ -1,6 +1,7 @@
 ---
 title: 哲学の道・琵琶湖疏水の紅葉
 date: '2025-11-24'
+kind: personal
 place: 京都市左京区（哲学の道・琵琶湖疏水沿い）
 spot: philosopher
 summary: 琵琶湖疏水沿いの小道と頭上を覆うモミジを収めた、哲学の道周辺の紅葉記録（全27枚）。
