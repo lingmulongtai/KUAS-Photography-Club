@@ -80,7 +80,7 @@ export async function reelPhotos(
       src: p.src,
       alt: p.alt,
       title: t.data.title,
-      meta: `${formatDate(t.data.date)} · ${t.data.place}`,
+      meta: t.data.kind === 'personal' ? t.data.place : `${rollLabel(t, lang)} · ${formatDate(t.data.date)}`,
       href: `/trips/${t.id}/`,
     })),
   );

@@ -2,37 +2,70 @@
 import Base from '../../layouts/Base.astro';
 import ReelHero from '../../components/ReelHero.astro';
 import TripRow from '../../components/TripRow.astro';
-import { getTrips, reelPhotos } from '../../lib/trips';
+import { getOutings, getTrips, reelPhotos } from '../../lib/trips';
 
-const trips = await getTrips();
-const photoCount = trips.reduce((n, t) => n + t.data.photos.length, 0);
-const reel = await reelPhotos('ja');
+const outings = await getOutings();
+const personal = (await getTrips()).filter((t) => t.data.kind === 'personal');
+const photoCount = outings.reduce((n, t) => n + t.data.photos.length, 0);
+const reel = await reelPhotos('ja', { outingsOnly: true });
 ---
-<Base title="撮影会の記録" description="KUAS Photography Club の撮影会の記録。京都の街や近くの府県で撮った写真を、撮影会ごとに1本のフィルムとして残しています。">
+<Base title="撮影会の記録" description="京都先端科学大学写真部の撮影会の記録。部の撮影会で撮った写真を、撮影会ごとにまとめています。">
   <ReelHero
     photos={reel.photos}
     placeholder={reel.placeholder}
-    edge={`PHOTO TRIPS ▸ ${trips.length} ROLLS ▸ ${photoCount} FRAMES`}
+    edge={`PHOTO TRIPS ▸ ${outings.length} ROLLS ▸ ${photoCount} FRAMES`}
     title="撮影会の記録"
-    lead="部員で相談しながら撮影会を企画しています。公開できる活動記録は、準備ができ次第掲載します。"
+    lead="部の撮影会で撮った写真を、撮影会ごとにまとめています。これまでの撮影会やイベントの一覧は「活動の記録」にあります。"
   />
 
   <section class="section">
     <div class="wrap">
-      <div class="section-head">
-        <p class="edge">ARCHIVE</p>
-        <h2>撮影会のアーカイブ</h2>
+      <div class="head-row">
+        <div class="section-head">
+          <p class="edge">ARCHIVE</p>
+          <h2>撮影会のアーカイブ</h2>
+        </div>
+        <div class="links">
+          <a class="link-arrow" href="/activities/">活動の記録（全撮影会の一覧） →</a>
+          <a class="link-arrow" href="/gallery/">フォトギャラリー →</a>
+        </div>
       </div>
-      {trips.length === 0 && <p class="muted">活動記録を準備中です。</p>}
+      {outings.length === 0 && <p class="muted">撮影会の写真を準備中です。</p>}
       <div class="list">
-        {trips.map((trip, i) => <TripRow trip={trip} roll={trips.length - i} />)}
+        {outings.map((trip) => <TripRow trip={trip} />)}
       </div>
+      {personal.length > 0 && (
+        <p class="personal-note">
+          撮影会以外で部員が個人で撮った写真（{personal.length}件のコレクション）は、
+          <a href="/gallery/?show=personal">フォトギャラリーの「個人撮影」</a>で見られます。
+        </p>
+      )}
     </div>
   </section>
 </Base>
 
 <style>
+  .head-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: end;
+    gap: 12px 24px;
+    margin-bottom: 8px;
+  }
+
+  .links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 24px;
+  }
+
   .list {
     border-bottom: 1px solid var(--line);
+  }
+
+  .personal-note {
+    margin-top: 28px;
+    color: var(--muted);
   }
 </style>

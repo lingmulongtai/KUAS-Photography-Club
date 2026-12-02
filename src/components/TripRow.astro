@@ -1,14 +1,12 @@
 ---
 /** One trip in the archive, laid out like a strip of negatives in a sleeve. */
 import SampleBadge from './SampleBadge.astro';
-import { formatDate, type Trip } from '../lib/trips';
+import { formatDate, rollLabel, type Trip } from '../lib/trips';
 
 interface Props {
   trip: Trip;
-  /** Roll number, counted from the club's first trip. */
-  roll: number;
 }
-const { trip, roll } = Astro.props;
+const { trip } = Astro.props;
 const { title, date, place, members, summary, photos, sample } = trip.data;
 const href = `/trips/${trip.id}/`;
 const unsplashCount = photos.filter((p) => Boolean(p.unsplash)).length;
@@ -22,7 +20,7 @@ const freeLabel =
 <article class="trip">
   <a class="cover-link" href={href} aria-label={`${title}（${formatDate(date)}）の記録を見る`}></a>
   <div class="meta">
-    <p class="edge">ROLL {String(roll).padStart(2, '0')} ▸ {formatDate(date)}</p>
+    <p class="edge">{rollLabel(trip)} ▸ {formatDate(date)}</p>
     <h3>{title}</h3>
     <p class="place small muted">{place}{members ? ` · ${members}人` : ''} · {photos.length}枚{freeLabel}</p>
     <p class="summary">{summary}</p>

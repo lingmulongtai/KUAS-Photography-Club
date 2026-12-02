@@ -1,25 +1,36 @@
 ---
 import Base from '../../layouts/Base.astro';
 import ReelHero from '../../components/ReelHero.astro';
-import { getTrips, reelPhotos } from '../../lib/trips';
-const trips = await getTrips();
-const photoCount = trips.reduce((n, t) => n + t.data.photos.length, 0);
-const reel = await reelPhotos('en');
+import { getOutings, getTrips, reelPhotos, rollLabel, type Trip } from '../../lib/trips';
+const outings = await getOutings();
+const personal = (await getTrips()).filter((t) => t.data.kind === 'personal');
+const photoCount = outings.reduce((n, t) => n + t.data.photos.length, 0);
+const reel = await reelPhotos('en', { outingsOnly: true });
+const freeNote = (trip: Trip) => {
+  const free = trip.data.photos.filter((p) => Boolean(p.unsplash)).length;
+  if (!free) return '';
+  return free === trip.data.photos.length ? ' · Free to use via Unsplash' : ' · Selected photos free via Unsplash';
+};
 ---
-<Base lang="en" title="Photo outing records" description="KUAS Photography Club outing records. Public records are being prepared.">
+<Base lang="en" title="Photo outing records" description="KUAS Photography Club photo outing records, with photos from each outing.">
   <ReelHero
     lang="en"
     photos={reel.photos}
     placeholder={reel.placeholder}
-    edge={`PHOTO TRIPS ▸ ${trips.length} ROLLS ▸ ${photoCount} FRAMES`}
+    edge={`PHOTO TRIPS ▸ ${outings.length} ROLLS ▸ ${photoCount} FRAMES`}
     title="Photo outing records"
-    lead="Members plan photo outings together. Records will be published when ready for public viewing."
+    lead="Photos from our club photo outings, one roll per outing. The full list of outings and events is in the activity log."
   />
-  <section class="wrap section"><p>{trips.length ? 'Available outing records (Japanese):' : 'Activity records are being prepared.'}</p>{trips.map((trip) => {
-    const uCount = trip.data.photos.filter((p) => Boolean(p.unsplash)).length;
-    const allFree = trip.data.photos.length > 0 && uCount === trip.data.photos.length;
-    const someFree = uCount > 0 && !allFree;
-    const suffix = allFree ? ' (Japanese · Free to use via Unsplash)' : someFree ? ' (Japanese · Selected photos free via Unsplash)' : ' (Japanese)';
-    return <p><a href={`/trips/${trip.id}/`} lang="ja">{trip.data.title}</a>{suffix}</p>;
-  })}<p><a class="link-arrow" href="/en/schedule/">See confirmed upcoming dates →</a></p></section>
+  <section class="wrap section">
+    <p><a class="link-arrow" href="/en/activities/">Activity log (all outings and events) →</a> <a class="link-arrow" href="/en/gallery/">Photo gallery →</a></p>
+    <h2>Club outings</h2>
+    {outings.length ? outings.map((trip) => (
+      <p><a href={`/trips/${trip.id}/`} lang="ja">{trip.data.title}</a> ({rollLabel(trip, 'en')}, Japanese{freeNote(trip)})</p>
+    )) : <p>Activity records are being prepared.</p>}
+    {personal.length > 0 && <>
+      <h2>Members’ personal shoots</h2>
+      {personal.map((trip) => <p><a href={`/trips/${trip.id}/`} lang="ja">{trip.data.title}</a> (Japanese{freeNote(trip)})</p>)}
+    </>}
+    <p><a class="link-arrow" href="/en/schedule/">See confirmed upcoming dates →</a></p>
+  </section>
 </Base>

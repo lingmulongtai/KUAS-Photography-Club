@@ -4,24 +4,26 @@ import Base from '../../layouts/Base.astro';
 import FilmStrip from '../../components/FilmStrip.astro';
 import PhotoGallery from '../../components/PhotoGallery.astro';
 import SampleBadge from '../../components/SampleBadge.astro';
-import { formatDate, formatDateJa, getTrips, type Trip } from '../../lib/trips';
+import { formatDate, formatDateJa, getTrips, rollLabel, type Trip } from '../../lib/trips';
 
 export async function getStaticPaths() {
   const trips = await getTrips();
-  return trips.map((trip, i) => ({
-    params: { slug: trip.id },
-    props: { trip, newer: trips[i - 1] ?? null, older: trips[i + 1] ?? null, roll: trips.length - i },
-  }));
+  return trips.map((trip) => {
+    // Older/newer links stay within the same kind of roll (club outings, or personal shoots).
+    const peers = trips.filter((t) => (t.data.kind === 'personal') === (trip.data.kind === 'personal'));
+    const i = peers.indexOf(trip);
+    return { params: { slug: trip.id }, props: { trip, newer: peers[i - 1] ?? null, older: peers[i + 1] ?? null } };
+  });
 }
 
 interface Props {
   trip: Trip;
   newer: Trip | null;
   older: Trip | null;
-  roll: number;
 }
-const { trip, newer, older, roll } = Astro.props;
-const { title, date, place, members, summary, photos, sample } = trip.data;
+const { trip, newer, older } = Astro.props;
+const { title, date, place, members, summary, photos, sample, kind } = trip.data;
+const personal = kind === 'personal';
 const { Content } = await render(trip);
 const strip = photos.map((p) => ({ src: p.src, date, portrait: p.portrait }));
 const unsplashCount = photos.filter((p) => Boolean(p.unsplash)).length;
@@ -30,10 +32,12 @@ const someUnsplash = unsplashCount > 0 && !allUnsplash;
 ---
 <Base title={title} description={summary}>
   <header class="wrap head">
-    <p class="edge"><a href="/trips/">PHOTO TRIPS</a> ▸ ROLL {String(roll).padStart(2, '0')} ▸ {formatDate(date)}</p>
+    <p class="edge">{personal
+      ? <a href="/gallery/?show=personal">PHOTO GALLERY</a>
+      : <a href="/trips/">PHOTO TRIPS</a>} ▸ {rollLabel(trip)}{!personal && <> ▸ {formatDate(date)}</>}</p>
     <h1>{title}</h1>
     <dl class="facts">
-      <div><dt>日付</dt><dd>{formatDateJa(date)}</dd></div>
+      <div><dt>{personal ? '公開日' : '日付'}</dt><dd>{formatDateJa(date)}</dd></div>
       <div><dt>場所</dt><dd>{place}</dd></div>
       {members && <div><dt>参加</dt><dd>{members}人</dd></div>}
       <div><dt>写真</dt><dd>{photos.length}枚</dd></div>
