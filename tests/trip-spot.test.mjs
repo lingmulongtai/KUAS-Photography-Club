@@ -25,3 +25,12 @@ test('adding photos preserves a pin unless explicitly changed or cleared', () =>
   assert.equal(front(appendPhotos(md,trip.slug,[],null)).spot, undefined);
   assert.throws(() => appendPhotos(md,trip.slug,[],'missing'), /ピン/);
 });
+test('new trips and appended admin photos omit Unsplash free-use flag while preserving existing tags', () => {
+  const created = front(tripMarkdown({ ...trip, photos: [{ ...photo, unsplash: 'https://unsplash.com/photos/should-ignore' }] }));
+  assert.equal(created.photos[0].unsplash, undefined);
+  const existingMd = `---\ntitle: 既存ロール\ndate: 2025-11-24\nplace: 京都\nsummary: 記録\nphotos:\n  - src: /photos/test-trip/01.jpg\n    alt: 既存の紅葉\n    by: Ryuta\n    unsplash: https://unsplash.com/photos/Dte5NvgjbYY\n---\n\n本文\n`;
+  const updated = front(appendPhotos(existingMd, 'test-trip', [{ name: '02.jpg', alt: '今後追加する部員写真', by: '部員A' }]));
+  assert.equal(updated.photos.length, 2);
+  assert.equal(updated.photos[0].unsplash, 'https://unsplash.com/photos/Dte5NvgjbYY');
+  assert.equal(updated.photos[1].unsplash, undefined);
+});

@@ -11,13 +11,20 @@ interface Props {
 const { trip, roll } = Astro.props;
 const { title, date, place, members, summary, photos, sample } = trip.data;
 const href = `/trips/${trip.id}/`;
+const unsplashCount = photos.filter((p) => Boolean(p.unsplash)).length;
+const freeLabel =
+  photos.length > 0 && unsplashCount === photos.length
+    ? ' · Unsplash公開（フリー利用可）'
+    : unsplashCount > 0
+      ? ' · 一部Unsplash公開'
+      : '';
 ---
 <article class="trip">
   <a class="cover-link" href={href} aria-label={`${title}（${formatDate(date)}）の記録を見る`}></a>
   <div class="meta">
     <p class="edge">ROLL {String(roll).padStart(2, '0')} ▸ {formatDate(date)}</p>
     <h3>{title}</h3>
-    <p class="place small muted">{place}{members ? ` · ${members}人` : ''} · {photos.length}枚</p>
+    <p class="place small muted">{place}{members ? ` · ${members}人` : ''} · {photos.length}枚{freeLabel}</p>
     <p class="summary">{summary}</p>
     {sample && <SampleBadge />}
   </div>

@@ -24,6 +24,9 @@ const { trip, newer, older, roll } = Astro.props;
 const { title, date, place, members, summary, photos, sample } = trip.data;
 const { Content } = await render(trip);
 const strip = photos.map((p) => ({ src: p.src, date, portrait: p.portrait }));
+const unsplashCount = photos.filter((p) => Boolean(p.unsplash)).length;
+const allUnsplash = photos.length > 0 && unsplashCount === photos.length;
+const someUnsplash = unsplashCount > 0 && !allUnsplash;
 ---
 <Base title={title} description={summary}>
   <header class="wrap head">
@@ -49,9 +52,19 @@ const strip = photos.map((p) => ({ src: p.src, date, portrait: p.portrait }));
       </div>
       <aside class="aside">
         <p class="edge">TRIP NOTE</p>
-        <p class="small muted">
-          写真の著作権は撮影者にあります。写真の利用には、撮影者や写っている方、施設等の条件を個別に確認してください。掲載についてのご相談は、写真部の運営までご連絡ください。
-        </p>
+        {allUnsplash ? (
+          <p class="small muted">
+            この記録の写真はすべて <a href="https://unsplash.com/@srtgraphy" target="_blank" rel="noopener noreferrer">Unsplash</a> で公開されており、<a href="https://unsplash.com/license" target="_blank" rel="noopener noreferrer">Unsplash ライセンス</a>の範囲でフリーに利用できます（※「Unsplash公開・フリー利用可」表示のない他の撮影会・今後追加される写真は対象外です）。写っている人物や施設・商標への配慮は引き続きご確認ください。
+          </p>
+        ) : someUnsplash ? (
+          <p class="small muted">
+            この記録のうち「Unsplash公開・フリー利用可」と表示がある写真のみ、<a href="https://unsplash.com/license" target="_blank" rel="noopener noreferrer">Unsplash ライセンス</a>の範囲でフリーに利用できます。表示のない写真の著作権は各撮影者にあり、利用には個別の確認が必要です。
+          </p>
+        ) : (
+          <p class="small muted">
+            写真の著作権は撮影者にあります。写真の利用には、撮影者や写っている方、施設等の条件を個別に確認してください。掲載についてのご相談は、写真部の運営までご連絡ください。
+          </p>
+        )}
         <a class="link-arrow" href="/guidelines/#6-著作権肖像権写真の取り扱い">写真の取り扱いルール →</a>
       </aside>
     </div>

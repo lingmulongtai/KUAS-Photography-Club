@@ -15,5 +15,11 @@ const reel = await reelPhotos('en');
     title="Photo outing records"
     lead="Members plan photo outings together. Records will be published when ready for public viewing."
   />
-  <section class="wrap section"><p>{trips.length ? 'Available outing records (Japanese):' : 'Activity records are being prepared.'}</p>{trips.map(trip => <p><a href={`/trips/${trip.id}/`} lang="ja">{trip.data.title} (Japanese)</a></p>)}<p><a class="link-arrow" href="/en/schedule/">See confirmed upcoming dates →</a></p></section>
+  <section class="wrap section"><p>{trips.length ? 'Available outing records (Japanese):' : 'Activity records are being prepared.'}</p>{trips.map((trip) => {
+    const uCount = trip.data.photos.filter((p) => Boolean(p.unsplash)).length;
+    const allFree = trip.data.photos.length > 0 && uCount === trip.data.photos.length;
+    const someFree = uCount > 0 && !allFree;
+    const suffix = allFree ? ' (Japanese · Free to use via Unsplash)' : someFree ? ' (Japanese · Selected photos free via Unsplash)' : ' (Japanese)';
+    return <p><a href={`/trips/${trip.id}/`} lang="ja">{trip.data.title}</a>{suffix}</p>;
+  })}<p><a class="link-arrow" href="/en/schedule/">See confirmed upcoming dates →</a></p></section>
 </Base>

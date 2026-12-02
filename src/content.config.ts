@@ -32,6 +32,8 @@ const trips = defineCollection({
           portrait: z.boolean().default(false),
           /** Optional per-photo 3D map pin override when one roll spans multiple pins. */
           spot: z.enum(PIN_SPOT_IDS).optional(),
+          /** Unsplash photo page URL when published under the Unsplash License (free to use); omitted for standard member photos. */
+          unsplash: z.url().optional(),
         }),
       )
       .min(1),

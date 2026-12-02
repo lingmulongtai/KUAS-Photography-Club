@@ -20,6 +20,10 @@ const sections = related
   }))
   .filter((s) => s.photos.length > 0);
 const totalPhotos = sections.reduce((sum, s) => sum + s.photos.length, 0);
+const unsplashTotal = sections.reduce(
+  (sum, s) => sum + s.photos.filter((p) => Boolean(p.unsplash)).length,
+  0,
+);
 ---
 <Base
   title={`${spot.ja}の撮影会`}
@@ -36,6 +40,13 @@ const totalPhotos = sections.reduce((sum, s) => sum + s.photos.length, 0);
           ? `この場所で撮影した写真（${sections.length}回の撮影記録・全${totalPhotos}枚）を掲載しています。`
           : 'この場所の実際の撮影会記録はまだありません。'}
       </p>
+      {unsplashTotal > 0 && (
+        <p class="small muted">
+          {unsplashTotal === totalPhotos
+            ? '現在ここに掲載している写真はすべて Unsplash で公開されており、Unsplash ライセンスの範囲でフリーに利用できます（※表示のない今後追加分の写真は対象外です）。'
+            : '「Unsplash公開・フリー利用可」表示がある写真のみ Unsplash ライセンスの範囲でフリーに利用できます（表示のない写真は各撮影者に著作権があります）。'}
+        </p>
+      )}
       <div class="spot-links">
         <a class="link-arrow" href="/trips/">すべての撮影会を見る →</a>
         <a class="link-arrow" href="/">京都の眺めに戻る →</a>
