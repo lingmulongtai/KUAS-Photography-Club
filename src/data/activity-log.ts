@@ -44,7 +44,7 @@ export const activityLog: readonly Activity[] = [
   outing(4, '2025-05-31', '京都府立植物園', 'Kyoto Botanical Gardens', 'kyoto-botanical-garden'),
   outing(5, '2025-07-06', '伊丹空港（千里川土手）', 'Itami Airport (Senri River embankment)', 'itami-senrigawa'),
   outing(6, '2025-08-06', 'BBQ（休暇村近江八幡）', 'Barbecue at Kyukamura Omi-Hachiman', '2025-08-06-omihachiman-bbq'),
-  outing(7, '2025-08-17', '建部大社船幸祭花火大会（瀬田川）', 'Takebe Taisha Senko-sai fireworks (Seta River)'),
+  outing(7, '2025-08-17', '建部大社船幸祭花火大会（瀬田川）', 'Takebe Taisha Senko-sai fireworks (Seta River)', '2025-08-17-seta-fireworks'),
   outing(8, '2025-09-12', '貴船・鞍馬', 'Kibune and Kurama', '2025-09-12-kibune-kurama'),
   {
     date: '2025-09-22', kind: 'recruiting',
@@ -78,7 +78,7 @@ export const activityLog: readonly Activity[] = [
     title: { ja: '第1回新入生歓迎会', en: 'Welcome party for new members #1' },
   },
   {
-    date: '2026-06-21', kind: 'member-outing',
+    date: '2026-06-21', kind: 'member-outing', outing: 1, trip: '2026-06-21-itami-senrigawa',
     title: { ja: '第1回個人企画撮影会', en: 'Member-planned outing #1' },
     detail: { ja: '伊丹空港（千里川土手）', en: 'Itami Airport (Senri River embankment)' },
   },

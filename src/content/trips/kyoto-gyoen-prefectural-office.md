@@ -5,7 +5,7 @@ kind: outing
 outing: 14
 place: 京都市上京区（京都御苑・京都府庁旧本館）
 spot: gosho
-summary: 第14回撮影会で京都御苑と京都府庁旧本館を訪れたときの写真（全26枚）。
+summary: 第14回撮影会で京都御苑と京都府庁旧本館を訪れたときの写真（全27枚）。
 photos:
 - src: /photos/kyoto-gyoen-prefectural-office/01.jpg
   alt: 春には裸の枝にピンクの桜が咲きます
@@ -159,6 +159,12 @@ photos:
   caption: ILCE-6400 · 11.0mm · f/1.8 · 1/160s · ISO 100
   portrait: true
   spot: old-office
+- src: /photos/kyoto-gyoen-prefectural-office/27.jpg
+  alt: 白いsuvがレンガ造りの教会の建物の前を通り過ぎます
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/white-suv-drives-past-a-brick-church-building-0SoSYuiV66I
+  caption: ILCE-6400 · 11.0mm · f/2.2 · 1/1600s · ISO 100
+  portrait: true
 ---
 
 第14回撮影会（2026年3月15日）で、京都御苑の梅・桜と京都府庁旧本館を撮影したときの写真です。

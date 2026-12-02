@@ -3,9 +3,9 @@ title: 京都水族館
 date: '2025-05-02'
 kind: outing
 outing: 2
-place: 京都市下京区（京都水族館）
+place: 京都市下京区（京都水族館・梅小路公園）
 spot: aquarium
-summary: 第2回撮影会で京都水族館を訪れたときの写真（全5枚）。
+summary: 第2回撮影会で京都水族館と梅小路公園を訪れたときの写真（全6枚）。
 photos:
 - src: /photos/kyoto-aquarium-umekoji/01.jpg
   alt: 光るクラゲが暗い水の中を泳ぎます
@@ -35,6 +35,11 @@ photos:
   by: Ryuta
   unsplash: https://unsplash.com/photos/bubbles-rise-in-dark-blue-underwater-irCO97g9u1w
   caption: ILCE-6400 · 86.0mm · f/5.0 · 1/250s · ISO 1250
+- src: /photos/kyoto-aquarium-umekoji/06.jpg
+  alt: 公園には昔ながらの路面電車が停まっています
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/an-old-fashioned-tram-stands-still-in-a-park-sHJSQlINnrM
+  caption: ILCE-6400 · 55.0mm · f/4.5 · 1/1000s · ISO 100
 ---
 
-第2回撮影会（2025年5月2日）で、京都水族館を訪れたときの写真です。
+第2回撮影会（2025年5月2日）で、京都水族館と梅小路公園を訪れたときの写真です。

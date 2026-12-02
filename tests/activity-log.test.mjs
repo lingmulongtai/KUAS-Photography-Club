@@ -27,7 +27,7 @@ test('activities with photos link to the matching club outing roll', () => {
   for (const a of activityLog.filter((x) => x.trip)) {
     const roll = rolls[a.trip];
     assert.ok(roll, `roll ${a.trip} exists`);
-    assert.equal(roll.kind, 'outing', `${a.trip} is a club outing`);
+    assert.equal(roll.kind, a.kind, `${a.trip} is a ${a.kind}`);
     assert.equal(roll.outing, a.outing, `${a.trip} has outing number ${a.outing}`);
     assert.equal(day(roll.date), a.date, `${a.trip} is dated on the outing day`);
   }

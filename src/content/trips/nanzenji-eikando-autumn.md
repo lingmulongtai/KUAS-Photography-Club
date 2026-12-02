@@ -3,9 +3,9 @@ title: 南禅寺・永観堂・将軍塚
 date: '2025-11-22'
 kind: outing
 outing: 11
-place: 京都市左京区・東山区（南禅寺・永観堂・将軍塚）
+place: 京都市左京区・東山区（南禅寺・永観堂・哲学の道・将軍塚・知恩院）
 spot: nanzenji
-summary: 第11回撮影会で南禅寺・永観堂・将軍塚を巡ったときの写真（全57枚）。
+summary: 第11回撮影会で南禅寺・永観堂・哲学の道・将軍塚・知恩院周辺を巡ったときの写真（全86枚）。
 photos:
 - src: /photos/nanzenji-eikando-autumn/01.jpg
   alt: 人々は秋の木々が生えた古いレンガの水道橋の下を歩きます
@@ -301,69 +301,267 @@ photos:
   portrait: true
   spot: eikando
 - src: /photos/nanzenji-eikando-autumn/48.jpg
+  alt: 秋の木々が穏やかな運河の小道に映る
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/autumn-trees-reflect-in-a-calm-canal-path-aWbTkQ_Fz0k
+  caption: ILCE-6400 · 1/200s · ISO 640
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/49.jpg
+  alt: 京都市左京区（哲学の道・琵琶湖疏水沿い）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/SGIr452nX5k
+  caption: Galaxy S25 Ultra · 7.9mm · f/2.4 · 1/900s · ISO 50
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/50.jpg
+  alt: 京都市左京区（哲学の道・琵琶湖疏水沿い）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/ULMSAiznODk
+  caption: Galaxy S25 Ultra · 6.3mm · f/1.7 · 1/1600s · ISO 80
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/51.jpg
+  alt: 京都市左京区（哲学の道・琵琶湖疏水沿い）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/r3Jz2EVdxvg
+  caption: Galaxy S25 Ultra · 6.3mm · f/1.7 · 1/120s · ISO 20
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/52.jpg
+  alt: 京都市左京区（哲学の道・琵琶湖疏水沿い）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/k8wj_6E2i34
+  caption: Galaxy S25 Ultra · 18.6mm · f/3.4 · 1/230s · ISO 64
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/53.jpg
+  alt: 京都市左京区（哲学の道・琵琶湖疏水沿い）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/7jiCxiDU670
+  caption: Galaxy S25 Ultra · 6.3mm · f/1.7 · 1/8000s · ISO 64
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/54.jpg
+  alt: 京都市左京区（哲学の道・琵琶湖疏水沿い）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/rNVLVRXU1Fw
+  caption: Galaxy S25 Ultra · 18.6mm · f/3.4 · 1/2100s · ISO 64
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/55.jpg
+  alt: 京都市左京区（哲学の道・琵琶湖疏水沿い）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/FLiUz7wzRbw
+  caption: Galaxy S25 Ultra · 2.2mm · f/1.9 · 1/460s · ISO 40
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/56.jpg
+  alt: 京都市左京区（哲学の道・琵琶湖疏水沿い）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/1_CKNXc3ik8
+  caption: Galaxy S25 Ultra · 2.2mm · f/1.9 · 1/60s · ISO 20
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/57.jpg
+  alt: 京都市左京区（哲学の道・琵琶湖疏水沿い）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/PsNneL1ibgc
+  caption: Galaxy S25 Ultra · 6.3mm · f/1.7 · 1/120s · ISO 12
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/58.jpg
+  alt: 京都市左京区（哲学の道・琵琶湖疏水沿い）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/8vy-4JhO-64
+  caption: Galaxy S25 Ultra · 18.6mm · f/3.4 · 1/120s · ISO 64
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/59.jpg
+  alt: 京都市左京区（哲学の道・琵琶湖疏水沿い）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/2q33bK1Qr9Q
+  caption: Galaxy S25 Ultra · 7.9mm · f/2.4 · 1/120s · ISO 50
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/60.jpg
+  alt: 京都市左京区（哲学の道・琵琶湖疏水沿い）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/sXWgJyLkYDs
+  caption: Galaxy S25 Ultra · 2.2mm · f/1.9 · 1/1200s · ISO 40
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/61.jpg
+  alt: 京都市左京区（哲学の道・琵琶湖疏水沿い）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/WZjR2s3xrSc
+  caption: Galaxy S25 Ultra · 6.3mm · f/1.7 · 1/1600s · ISO 80
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/62.jpg
+  alt: 京都市左京区（哲学の道・琵琶湖疏水沿い）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/NAcFt1n-LO8
+  caption: Galaxy S25 Ultra · 7.9mm · f/2.4 · 1/240s · ISO 50
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/63.jpg
+  alt: 京都市左京区（哲学の道・琵琶湖疏水沿い）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/dSNH1WJX_Xg
+  caption: Galaxy S25 Ultra · 6.3mm · f/1.7 · 1/160s · ISO 12
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/64.jpg
+  alt: 鮮やかな秋のカエデの葉が暖かく輝く色彩を放ちます
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/vibrant-autumn-maple-leaves-in-warm-glowing-colors-YjB8DhzO0qk
+  caption: ILCE-6400 · 11.0mm · f/1.8 · 1/2500s · ISO 500
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/65.jpg
+  alt: 秋の木々が並ぶ小道を歩く人々
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/people-walking-on-a-path-lined-with-autumn-trees-OgaSu8cfXK4
+  caption: ILCE-6400 · 11.0mm · f/1.8 · 1/2500s · ISO 500
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/66.jpg
+  alt: 狭い運河に映る秋の葉
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/autumn-leaves-reflected-in-a-narrow-canal-tLHovLMCfNM
+  caption: ILCE-6400 · 1/2500s · ISO 400
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/67.jpg
+  alt: 秋の紅葉近くで自転車を乗せている人
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/person-with-bicycle-near-autumn-foliage-6aPfFHf8J0M
+  caption: ILCE-6400 · 1/640s · ISO 640
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/68.jpg
+  alt: 枝に咲く鮮やかな赤とオレンジの秋の葉
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/vibrant-red-and-orange-autumn-leaves-on-branches-N4aSmUcCva8
+  caption: ILCE-6400 · 11.0mm · f/1.8 · 1/4000s · ISO 400
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/69.jpg
+  alt: 秋の葉が狭い運河の道に映っている
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/autumn-leaves-reflect-on-a-narrow-canal-path-9ovJehKvpUg
+  caption: ILCE-6400 · 1/400s · ISO 400
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/70.jpg
+  alt: 木々には鮮やかな赤と黄色の秋の葉が咲いています
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/vibrant-red-and-yellow-autumn-leaves-on-trees-qPB0ZdsQVFE
+  caption: ILCE-6400 · 11.0mm · f/1.8 · 1/4000s · ISO 400
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/71.jpg
+  alt: 鮮やかな赤とオレンジの秋のカエデの葉
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/vibrant-red-and-orange-autumn-maple-leaves-b1AMr_K8izI
+  caption: ILCE-6400 · 1/640s · ISO 640
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/72.jpg
+  alt: 鮮やかなオレンジと赤の色合いの秋の葉
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/autumn-leaves-in-vibrant-orange-and-red-hues-JvlFrLVyW-E
+  caption: Galaxy S25 Ultra · 6.3mm · f/1.7 · 1/140s · ISO 12
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/73.jpg
+  alt: 真っ青な空を背景に紅葉
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/autumn-leaves-against-a-bright-blue-sky-2Ecfjj1qBxo
+  caption: ILCE-6400 · 1/640s · ISO 640
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/74.jpg
+  alt: 小さな小川が石垣のある村を流れています
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/a-small-stream-flows-through-a-village-with-stone-walls-vX7-XtkCy2A
+  caption: ILCE-6400 · 1/1000s · ISO 400
+  portrait: true
+  spot: philosopher
+- src: /photos/nanzenji-eikando-autumn/75.jpg
   alt: 夕暮れの三日月の下で街の灯りが輝く
   by: Ryuta
   unsplash: https://unsplash.com/photos/city-lights-glow-under-a-crescent-moon-at-dusk-GGiMLWzk7zQ
   caption: ILCE-6400 · 1/100s · ISO 3200
   spot: shogunzuka
-- src: /photos/nanzenji-eikando-autumn/49.jpg
+- src: /photos/nanzenji-eikando-autumn/76.jpg
   alt: 遠くの夕暮れの街のスカイラインと山のシルエット
   by: Ryuta
   unsplash: https://unsplash.com/photos/distant-city-skyline-at-sunset-with-mountain-silhouette-IPc0EavOaNM
   caption: ILCE-6400 · 1/640s · ISO 640
   spot: shogunzuka
-- src: /photos/nanzenji-eikando-autumn/50.jpg
+- src: /photos/nanzenji-eikando-autumn/77.jpg
   alt: 京都市山科区・東山区（将軍塚青龍殿大舞台）のスナップ写真
   by: Ryuta
   unsplash: https://unsplash.com/photos/8EBq8g6LQE4
   caption: Galaxy S25 Ultra · 7.9mm · f/2.4 · 1/3000s · ISO 50
   spot: shogunzuka
-- src: /photos/nanzenji-eikando-autumn/51.jpg
+- src: /photos/nanzenji-eikando-autumn/78.jpg
   alt: 京都市山科区・東山区（将軍塚青龍殿大舞台）のスナップ写真
   by: Ryuta
   unsplash: https://unsplash.com/photos/77nr1PSyd48
   caption: Galaxy S25 Ultra · 7.9mm · f/2.4 · 1/3000s · ISO 50
   spot: shogunzuka
-- src: /photos/nanzenji-eikando-autumn/52.jpg
+- src: /photos/nanzenji-eikando-autumn/79.jpg
   alt: 京都市山科区・東山区（将軍塚青龍殿大舞台）のスナップ写真
   by: Ryuta
   unsplash: https://unsplash.com/photos/Jjp6y5XJe-4
   caption: Galaxy S25 Ultra · 6.3mm · f/1.7 · 1/2500s · ISO 80
   spot: shogunzuka
-- src: /photos/nanzenji-eikando-autumn/53.jpg
+- src: /photos/nanzenji-eikando-autumn/80.jpg
   alt: 京都市山科区・東山区（将軍塚青龍殿大舞台）のスナップ写真
   by: Ryuta
   unsplash: https://unsplash.com/photos/aosJUJpfLzE
   caption: Galaxy S25 Ultra · 2.2mm · f/1.9 · 5s · ISO 400
   spot: shogunzuka
-- src: /photos/nanzenji-eikando-autumn/54.jpg
+- src: /photos/nanzenji-eikando-autumn/81.jpg
   alt: 京都市山科区・東山区（将軍塚青龍殿大舞台）のスナップ写真
   by: Ryuta
   unsplash: https://unsplash.com/photos/moEJNo7u0r8
   caption: Galaxy S25 Ultra · 6.3mm · f/1.7 · 2s · ISO 400
   portrait: true
   spot: shogunzuka
-- src: /photos/nanzenji-eikando-autumn/55.jpg
+- src: /photos/nanzenji-eikando-autumn/82.jpg
   alt: 京都市山科区・東山区（将軍塚青龍殿大舞台）のスナップ写真
   by: Ryuta
   unsplash: https://unsplash.com/photos/XX_a_KasCVY
   caption: Galaxy S25 Ultra · 18.6mm · f/3.4 · 1/750s · ISO 64
   portrait: true
   spot: shogunzuka
-- src: /photos/nanzenji-eikando-autumn/56.jpg
+- src: /photos/nanzenji-eikando-autumn/83.jpg
   alt: 三日月が差し込む薄明かりの空の下で街の灯りが輝いている
   by: Ryuta
   unsplash: https://unsplash.com/photos/city-lights-glow-under-a-twilight-sky-with-crescent-moon-x_acVvREfSA
   caption: ILCE-6400 · 1/100s · ISO 3200
   portrait: true
   spot: shogunzuka
-- src: /photos/nanzenji-eikando-autumn/57.jpg
+- src: /photos/nanzenji-eikando-autumn/84.jpg
   alt: 夕暮れ時の街のスカイラインと鮮やかなオレンジ色の夕焼け
   by: Ryuta
   unsplash: https://unsplash.com/photos/city-skyline-at-dusk-with-vibrant-orange-sunset-sFIHDNj220E
   caption: ILCE-6400 · 1/640s · ISO 640
   portrait: true
   spot: shogunzuka
+- src: /photos/nanzenji-eikando-autumn/85.jpg
+  alt: 京都市東山区（知恩院・八坂周辺）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/CvL0ZRgh9y8
+  caption: Galaxy S25 Ultra · 6.3mm · f/1.7 · 1/30s · ISO 1600
+  portrait: true
+  spot: yasaka
+- src: /photos/nanzenji-eikando-autumn/86.jpg
+  alt: 京都市東山区（知恩院・八坂周辺）のスナップ写真
+  by: Ryuta
+  unsplash: https://unsplash.com/photos/DdepxgoinLg
+  caption: Galaxy S25 Ultra · 6.3mm · f/1.7 · 1/13s · ISO 3200
+  portrait: true
+  spot: yasaka
 ---
 
-第11回撮影会（2025年11月22日）で、南禅寺・永観堂の紅葉と将軍塚からの夕景・夜景を撮影したときの写真です。
+第11回撮影会（2025年11月22日）で、南禅寺・永観堂と哲学の道の紅葉、将軍塚からの夕景・夜景、知恩院周辺の夜を撮影したときの写真です。
