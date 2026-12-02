@@ -14,8 +14,8 @@ export async function getTrips(): Promise<Trip[]> {
   return trips.sort((a, b) => b.data.date.getTime() - a.data.date.getTime());
 }
 
-/** A club photo outing (第N回撮影会), as opposed to event photography or a member's personal shoot. */
-export const isOuting = (trip: Trip) => trip.data.kind === 'outing';
+/** A club photo outing (第N回撮影会 or a member-planned one), as opposed to event photography or a personal shoot. */
+export const isOuting = (trip: Trip) => trip.data.kind === 'outing' || trip.data.kind === 'member-outing';
 
 /** Club photo outings only, newest first. */
 export async function getOutings(): Promise<Trip[]> {
@@ -28,6 +28,10 @@ export function rollLabel(trip: Trip, lang: 'ja' | 'en' = 'ja') {
   const en = lang === 'en';
   if (kind === 'personal') return en ? 'Personal shoot' : '個人撮影';
   if (kind === 'event') return en ? 'Event photography' : 'イベント撮影';
+  if (kind === 'member-outing') {
+    if (outing) return en ? `Member-planned outing #${outing}` : `第${outing}回個人企画撮影会`;
+    return en ? 'Member-planned outing' : '個人企画撮影会';
+  }
   if (outing) return en ? `Club outing #${outing}` : `第${outing}回撮影会`;
   return en ? 'Club outing' : '撮影会';
 }

@@ -14,9 +14,9 @@ const trips = defineCollection({
     title: z.string(),
     /** Outing day for club outings; for personal shoots, the day the photos were published. */
     date: z.coerce.date(),
-    /** `outing`: a club photo outing. `event`: club event photography. `personal`: a member's own shoot. */
-    kind: z.enum(['outing', 'event', 'personal']).default('outing'),
-    /** Club outing number (第N回撮影会), when known. */
+    /** `outing`: a club photo outing. `member-outing`: an outing planned by a member (個人企画撮影会). `event`: club event photography. `personal`: a member's own shoot. */
+    kind: z.enum(['outing', 'member-outing', 'event', 'personal']).default('outing'),
+    /** Outing number (第N回撮影会, or 第N回個人企画撮影会 for member outings), when known. */
     outing: z.number().int().positive().optional(),
     place: z.string(),
     spot: z.enum(PIN_SPOT_IDS).optional(),
@@ -42,7 +42,8 @@ const trips = defineCollection({
           unsplash: z.url().optional(),
         }),
       )
-      .min(1),
+      // An outing record can be created before its photos are added (写真準備中).
+      .default([]),
   }),
 });
 

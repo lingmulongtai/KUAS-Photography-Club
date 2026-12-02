@@ -15,7 +15,7 @@ import { homeJa } from '../data/home-ja';
 interface Props { lang: 'ja' | 'en'; }
 const { lang } = Astro.props;
 const en = lang === 'en';
-const latest = (await getOutings()).slice(0, 3);
+const latest = (await getOutings()).filter((t) => t.data.photos.length > 0).slice(0, 3);
 const reel = await reelPhotos(lang, { outingsOnly: true });
 ---
 <Base lang={lang} canonicalPath={en ? '/en/' : '/'} overlayHeader documentTitle={en ? undefined : homeJa.title}

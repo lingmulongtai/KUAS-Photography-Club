@@ -40,14 +40,16 @@ const someUnsplash = unsplashCount > 0 && !allUnsplash;
       <div><dt>{personal ? '公開日' : '日付'}</dt><dd>{formatDateJa(date)}</dd></div>
       <div><dt>場所</dt><dd>{place}</dd></div>
       {members && <div><dt>参加</dt><dd>{members}人</dd></div>}
-      <div><dt>写真</dt><dd>{photos.length}枚</dd></div>
+      <div><dt>写真</dt><dd>{photos.length ? `${photos.length}枚` : '準備中'}</dd></div>
     </dl>
     {sample && <SampleBadge long />}
   </header>
 
-  <section class="wrap" aria-label="この撮影会のフィルム">
-    <FilmStrip strips={[strip]} label={`${title}で撮った写真が並んだフィルム`} />
-  </section>
+  {photos.length > 0 && (
+    <section class="wrap" aria-label="この撮影会のフィルム">
+      <FilmStrip strips={[strip]} label={`${title}で撮った写真が並んだフィルム`} />
+    </section>
+  )}
 
   <section class="section report">
     <div class="wrap cols">
@@ -80,7 +82,9 @@ const someUnsplash = unsplashCount > 0 && !allUnsplash;
         <p class="edge">CONTACT SHEET</p>
         <h2 id="gallery-title">写真</h2>
       </div>
-      <PhotoGallery photos={photos} date={date} />
+      {photos.length > 0
+        ? <PhotoGallery photos={photos} date={date} />
+        : <p class="muted empty">この撮影会の写真は準備中です。</p>}
     </div>
   </section>
 

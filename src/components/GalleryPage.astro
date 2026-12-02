@@ -45,7 +45,7 @@ const filters = [
   { id: 'personal', label: en ? 'Personal shoots' : '個人撮影', count: personalCount },
 ];
 const collections = (group: 'club' | 'personal') =>
-  trips.filter((t) => groupOf(t) === group).map((t) => ({
+  trips.filter((t) => groupOf(t) === group && t.data.photos.length > 0).map((t) => ({
     href: `/trips/${encodeURIComponent(t.id)}/`,
     title: t.data.title,
     label: rollLabel(t, lang),

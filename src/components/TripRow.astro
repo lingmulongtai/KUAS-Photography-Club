@@ -2,6 +2,7 @@
 /** One trip in the archive, laid out like a strip of negatives in a sleeve. */
 import SampleBadge from './SampleBadge.astro';
 import { formatDate, rollLabel, type Trip } from '../lib/trips';
+import { thumbOf } from '../lib/thumbs';
 
 interface Props {
   trip: Trip;
@@ -22,7 +23,7 @@ const freeLabel =
   <div class="meta">
     <p class="edge">{rollLabel(trip)} ▸ {formatDate(date)}</p>
     <h3>{title}</h3>
-    <p class="place small muted">{place}{members ? ` · ${members}人` : ''} · {photos.length}枚{freeLabel}</p>
+    <p class="place small muted">{place}{members ? ` · ${members}人` : ''} · {photos.length ? `${photos.length}枚` : '写真準備中'}{freeLabel}</p>
     <p class="summary">{summary}</p>
     {sample && <SampleBadge />}
   </div>
@@ -31,10 +32,12 @@ const freeLabel =
     <div class="frames">
       {photos.slice(0, 5).map((p) => (
         <span class:list={['frame', { portrait: p.portrait }]}>
-          <img src={p.src} alt="" loading="lazy" decoding="async" width="300" height="200" />
+          <img src={thumbOf(p.src)} alt="" loading="lazy" decoding="async" width="300" height="200" />
         </span>
       ))}
+      {photos.length === 0 && Array.from({ length: 5 }, () => <span class="frame blank"></span>)}
     </div>
+    {photos.length === 0 && <span class="pending">写真準備中</span>}
     <div class="holes"></div>
   </div>
 </article>
@@ -82,10 +85,26 @@ const freeLabel =
   }
 
   .sleeve {
+    position: relative;
     background: var(--rebate);
     border-radius: 2px;
     overflow: hidden;
     transition: transform 0.4s;
+  }
+
+  /* an outing recorded before its photos are added */
+  .frame.blank {
+    background: #241d19;
+  }
+
+  .pending {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: rgba(255, 246, 230, 0.75);
+    font: 700 13px/1 var(--body);
+    letter-spacing: 0.2em;
   }
 
   .trip:hover .sleeve {

@@ -23,7 +23,7 @@ const entries = activityLog.map((a) => {
   return {
     ...a,
     when: when(a),
-    photos: trip
+    photos: trip && trip.data.photos.length > 0
       ? {
           href: `/trips/${encodeURIComponent(trip.id)}/`,
           count: trip.data.photos.length,
