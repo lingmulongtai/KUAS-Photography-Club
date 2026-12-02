@@ -1,7 +1,7 @@
 import { defineCollection } from 'astro:content';
 import { glob } from 'astro/loaders';
 import { z } from 'astro/zod';
-import { SPOT_IDS } from './data/spots';
+import { PIN_SPOT_IDS } from './data/pin-spots';
 
 /**
  * One Markdown file per photo trip in src/content/trips/.
@@ -13,7 +13,7 @@ const trips = defineCollection({
     title: z.string(),
     date: z.coerce.date(),
     place: z.string(),
-    spot: z.enum(SPOT_IDS).optional(),
+    spot: z.enum(PIN_SPOT_IDS).optional(),
     /** How many members came. */
     members: z.number().int().positive().optional(),
     /** One sentence for lists and link previews. */
@@ -30,6 +30,8 @@ const trips = defineCollection({
           by: z.string(),
           caption: z.string().optional(),
           portrait: z.boolean().default(false),
+          /** Optional per-photo 3D map pin override when one roll spans multiple pins. */
+          spot: z.enum(PIN_SPOT_IDS).optional(),
         }),
       )
       .min(1),

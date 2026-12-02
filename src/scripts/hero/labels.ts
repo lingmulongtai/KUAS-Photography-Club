@@ -39,7 +39,7 @@ export interface MapPinDef {
   /** Metres above ground where the pin points. */
   above: number;
   /** Optional spot ID for club outing records and badges. */
-  spotId?: SpotId;
+  spotId?: string;
   /** Highlight the campus destination. */
   action?: boolean;
 }
@@ -62,6 +62,12 @@ const REGIONAL_PIN_STYLE: Record<string, RegionalPinStyle> = {
   'biwa-museum': { rank: 2, above: 26 },
   mizunomori: { rank: 3, above: 18, ja: 'みずの森', en: 'Mizunomori Garden' },
   miyagahama: { rank: 2, above: 24, ja: '近江八幡', en: 'Ohmi-Hachiman' },
+  'kawabe-forest': { rank: 2, above: 24 },
+  'shina-kogan': { rank: 2, above: 20, ja: '湖岸緑地 志那1', en: 'Shina-1 Lakeshore' },
+  'nagisa-park': { rank: 2, above: 20, ja: '第1なぎさ公園', en: 'Nagisa Park' },
+  'moriyama-station': { rank: 3, above: 28, ja: '守山駅', en: 'Moriyama Sta.' },
+  'kusatsu-station': { rank: 2, above: 32, ja: '草津駅', en: 'Kusatsu Sta.' },
+  'otsu-kiryu': { rank: 3, above: 24, ja: '大津・桐生', en: 'Kiryu · Otsu' },
   // Osaka
   'osaka-castle': { rank: 1, above: 65 },
   'expo-2025': { rank: 1, above: 45, ja: '大阪・関西万博', en: 'Expo 2025 · Yumeshima' },
@@ -82,6 +88,7 @@ const REGIONAL_PIN_STYLE: Record<string, RegionalPinStyle> = {
   botanical: { rank: 2, above: 24 },
   nanzenji: { rank: 2, above: 28, ja: '南禅寺', en: 'Nanzen-ji' },
   eikando: { rank: 3, above: 26, ja: '永観堂', en: 'Eikan-do' },
+  shogunzuka: { rank: 2, above: 30, ja: '将軍塚', en: 'Shogunzuka' },
   shimogamo: { rank: 2, above: 26 },
   delta: { rank: 3, above: 16 },
   'old-office': { rank: 3, above: 24, en: 'Old Kyoto Pref. Office' },
@@ -135,6 +142,7 @@ export const ALL_PINS: readonly MapPinDef[] = [
       lat: p.lat,
       lon: p.lon,
       above: style.above,
+      spotId: p.id,
     };
   }),
   ...EXTRA_LANDMARKS.map((m): MapPinDef => ({
@@ -146,8 +154,15 @@ export const ALL_PINS: readonly MapPinDef[] = [
     lat: m.lat,
     lon: m.lon,
     above: EXTRA_PIN_STYLE[m.id].above,
+    spotId: m.id,
   })),
 ];
+
+export interface HeroTripPhoto {
+  src: string;
+  alt: string;
+  credit: string;
+}
 
 export interface HeroTrip {
   spot: string;
@@ -157,6 +172,9 @@ export interface HeroTrip {
   alt: string;
   credit: string;
   sample: boolean;
+  photos?: HeroTripPhoto[];
+  photoCount?: number;
+  dedicated?: boolean;
 }
 
 /** Check whether the terrain blocks the sightline from the camera to a visible upper landmark point. */
@@ -305,11 +323,26 @@ export function createLabels(
     if (records.length) {
       popup.setAttribute('role', 'region');
       node.appendChild(popup);
-      node.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') open(); });
-      node.addEventListener('pointerleave', () => { leaveTimer = setTimeout(close, 180); });
-      node.addEventListener('focusin', open);
-      node.addEventListener('focusout', (e) => { if (!node.contains(e.relatedTarget as Node | null)) close(); });
-      node.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); trigger.focus(); close(); } });
+      const canHoverPopup = () => window.innerWidth > 900 && matchMedia('(hover: hover)').matches;
+      node.addEventListener('pointerenter', (e) => {
+        if (e.pointerType === 'mouse' && canHoverPopup()) open();
+      });
+      node.addEventListener('pointerleave', () => {
+        leaveTimer = setTimeout(close, 180);
+      });
+      node.addEventListener('focusin', (e) => {
+        if (canHoverPopup() && (e.target as Element | null)?.matches?.(':focus-visible')) open();
+      });
+      node.addEventListener('focusout', (e) => {
+        if (!node.contains(e.relatedTarget as Node | null)) close();
+      });
+      node.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          trigger.focus();
+          close();
+        }
+      });
       node.addEventListener('close-pin', close);
     }
     layer.appendChild(node);

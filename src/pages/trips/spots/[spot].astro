@@ -1,26 +1,96 @@
 ---
 import Base from '../../../layouts/Base.astro';
-import { SPOTS } from '../../../data/spots';
-import { getTrips } from '../../../lib/trips';
+import PhotoGallery from '../../../components/PhotoGallery.astro';
+import SampleBadge from '../../../components/SampleBadge.astro';
+import { ALL_PIN_PLACES } from '../../../data/pin-spots';
+import { formatDateJa, getTrips } from '../../../lib/trips';
+
 export function getStaticPaths() {
-  return SPOTS.map(spot=>({params:{spot:spot.id},props:{spot}}));
+  return ALL_PIN_PLACES.map((spot) => ({ params: { spot: spot.id }, props: { spot } }));
 }
-const {spot}=Astro.props;
-const related=(await getTrips()).filter(t=>t.data.spot===spot.id);
+
+const { spot } = Astro.props;
+const related = (await getTrips()).filter(
+  (t) => t.data.spot === spot.id || t.data.photos.some((p) => p.spot === spot.id),
+);
+const sections = related
+  .map((trip) => ({
+    trip,
+    photos: trip.data.photos.filter((p) => (p.spot ?? trip.data.spot) === spot.id),
+  }))
+  .filter((s) => s.photos.length > 0);
+const totalPhotos = sections.reduce((sum, s) => sum + s.photos.length, 0);
 ---
-<Base title={`${spot.ja}の撮影会`} description={`${spot.ja}の活動記録。公開できる記録を準備中です。`}>
-  <section class="wrap section spot-sample">
-    <p class="edge">PHOTO TRIPS ▸ {spot.en}</p>
-    <h1>{spot.ja}の撮影会</h1>
-    {related.some(t=>!t.data.sample) ? <p>この場所の撮影会記録をご覧ください。</p> : <p>この場所の実際の撮影会記録はまだありません。</p>}
-    {related.map(t=><p><a class="link-arrow" href={`/trips/${encodeURIComponent(t.id)}/`}>{t.data.title}{t.data.sample ? '（サンプル）' : ''} →</a></p>)}
-    <p><a class="link-arrow" href="/trips/">撮影会の一覧を見る →</a></p>
-    <p><a class="link-arrow" href="/">京都の眺めに戻る →</a></p>
+<Base
+  title={`${spot.ja}の撮影会`}
+  description={totalPhotos > 0
+    ? `${spot.ja}で撮影した写真（全${totalPhotos}枚）。KUAS 写真部の撮影会アーカイブ。`
+    : `${spot.ja}の活動記録。公開できる記録を準備中です。`}
+>
+  <section class="wrap section spot-page">
+    <header class="spot-head">
+      <p class="edge">PHOTO SPOT ▸ {spot.en}</p>
+      <h1>{spot.ja}</h1>
+      <p class="muted">
+        {totalPhotos > 0
+          ? `この場所で撮影した写真（${sections.length}回の撮影記録・全${totalPhotos}枚）を掲載しています。`
+          : 'この場所の実際の撮影会記録はまだありません。'}
+      </p>
+      <div class="spot-links">
+        <a class="link-arrow" href="/trips/">すべての撮影会を見る →</a>
+        <a class="link-arrow" href="/">京都の眺めに戻る →</a>
+      </div>
+    </header>
+
+    {sections.map(({ trip, photos }) => (
+      <article class="spot-roll">
+        <div class="roll-head">
+          <div>
+            <p class="edge">{formatDateJa(trip.data.date)} · {trip.data.place} · {photos.length}枚</p>
+            <h2>{trip.data.title}</h2>
+            {trip.data.sample && <SampleBadge />}
+          </div>
+          <a class="link-arrow" href={`/trips/${encodeURIComponent(trip.id)}/`}>
+            この撮影会の全記録（{trip.data.photos.length}枚）→
+          </a>
+        </div>
+        <PhotoGallery photos={photos} date={trip.data.date} />
+      </article>
+    ))}
   </section>
 </Base>
+
 <style>
-  .spot-sample { display: grid; gap: 22px; padding-top: calc(var(--header-h) + 64px); }
-  figure { margin: 0; max-width: 800px; }
-  img { display: block; width: 100%; height: auto; aspect-ratio: 16/9; object-fit: cover; border-radius: var(--radius); }
-  figcaption { margin-top: 12px; font-size: 13px; color: var(--muted); }
+  .spot-page {
+    display: grid;
+    gap: 40px;
+    padding-top: calc(var(--header-h) + 56px);
+  }
+  .spot-head {
+    display: grid;
+    gap: 12px;
+  }
+  .spot-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 24px;
+    margin-top: 4px;
+  }
+  .spot-roll {
+    display: grid;
+    gap: 20px;
+    padding-top: 28px;
+    border-top: 1px solid var(--line);
+  }
+  .roll-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 12px 24px;
+  }
+  .roll-head h2 {
+    margin-top: 4px;
+    font-size: var(--step-2);
+  }
 </style>

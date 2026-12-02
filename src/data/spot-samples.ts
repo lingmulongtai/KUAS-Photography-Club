@@ -9,9 +9,12 @@ export const SPOT_SAMPLES: HeroTrip[]=SPOTS.map(spot=>({
 }));
 
 export function completeSpotPreviews(trips:HeroTrip[]):HeroTrip[] {
-  return SPOT_SAMPLES.flatMap(sample=>{
+  const coreSpots = new Set<string>(SPOTS.map((s) => s.id));
+  const core = SPOT_SAMPLES.flatMap(sample=>{
     const related=trips.filter(t=>t.spot===sample.spot);
     const real=related.filter(t=>!t.sample);
     return real.length ? real : [sample];
   });
+  const regional = trips.filter((t) => !t.sample && !coreSpots.has(t.spot));
+  return [...core, ...regional];
 }

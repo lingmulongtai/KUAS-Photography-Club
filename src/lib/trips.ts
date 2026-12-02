@@ -3,6 +3,7 @@ import { club } from '../data/club';
 import { isPublicContent } from './public-content';
 import { spotPlaceholders, type ReelCard } from '../data/reel-placeholders';
 import { memberPhotos } from '../data/member-photos';
+import type { HeroTrip } from '../scripts/hero/labels';
 
 export type Trip = CollectionEntry<'trips'>;
 export type TripPhoto = Trip['data']['photos'][number];
@@ -27,6 +28,8 @@ export function stripsFrom(trips: Trip[], perStrip = 8, count = 3) {
   const strips = Array.from({ length: count }, (_, i) => all.slice(i * perStrip, (i + 1) * perStrip));
   return strips.filter((s) => s.length > 0);
 }
+
+export const MAX_REEL_PHOTOS = 36;
 
 /**
  * Cards for the reel at the top of the trips page: published photos, one from each trip in turn
@@ -60,6 +63,52 @@ export async function reelPhotos(lang: 'ja' | 'en' = 'ja'): Promise<{ photos: Re
     })),
   );
   const photos: ReelCard[] = [];
-  for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length) photos.push(l[i]);
+  for (let i = 0; lists.some((l) => i < l.length) && photos.length < MAX_REEL_PHOTOS; i++) {
+    for (const l of lists) {
+      if (i < l.length) {
+        photos.push(l[i]);
+        if (photos.length >= MAX_REEL_PHOTOS) break;
+      }
+    }
+  }
   return { photos, placeholder: false };
+}
+
+/** Build 3D map pin previews from trips, honoring per-photo `spot` overrides before the roll's `spot`. */
+export function pinTripsFrom(trips: Trip[]): HeroTrip[] {
+  const ordered = [...trips].sort((a, b) => b.data.date.getTime() - a.data.date.getTime());
+  const out: HeroTrip[] = [];
+  for (const trip of ordered) {
+    const photosByPin = new Map<string, TripPhoto[]>();
+    for (const photo of trip.data.photos) {
+      const pin = photo.spot ?? trip.data.spot;
+      if (!pin) continue;
+      let list = photosByPin.get(pin);
+      if (!list) {
+        list = [];
+        photosByPin.set(pin, list);
+      }
+      list.push(photo);
+    }
+    for (const [pin, matching] of photosByPin) {
+      const first = matching[0];
+      out.push({
+        spot: pin,
+        title: trip.data.title,
+        href: `/trips/${encodeURIComponent(trip.id)}/`,
+        src: first.src,
+        alt: first.alt,
+        credit: credit(first, trip.data.date),
+        sample: trip.data.sample,
+        photos: matching.slice(0, 6).map((p) => ({
+          src: p.src,
+          alt: p.alt,
+          credit: credit(p, trip.data.date),
+        })),
+        photoCount: matching.length,
+        dedicated: matching.length === trip.data.photos.length,
+      });
+    }
+  }
+  return out;
 }

@@ -34,6 +34,13 @@ export const OUTINGS = [
   {id:'ikoma', pref:'29', ja:'生駒山', en:'Mt. Ikoma', lon:135.6791, lat:34.6784, range:1300, heading:255},
   {id:'osaka-castle', pref:'27', ja:'大阪城', en:'Osaka Castle', lon:135.525856, lat:34.687373, targetHeight:35, range:265, heading:18},
   {id:'nakanoshima', pref:'27', ja:'中之島バラ園', en:'Nakanoshima Rose Garden', lon:135.507847, lat:34.6924, range:160, heading:286},
+  {id:'kawabe-forest', pref:'25', ja:'河辺いきものの森', en:'Kawabe Forest Nature Park', lon:136.20767, lat:35.12915, range:520, heading:330},
+  {id:'shina-kogan', pref:'25', ja:'湖岸緑地 志那1', en:'Kogan Park Shina-1 · Lake Biwa', lon:135.91875, lat:35.05036, range:780, heading:315},
+  {id:'nagisa-park', pref:'25', ja:'第1なぎさ公園', en:'Daiichi Nagisa Park · Moriyama', lon:135.95060, lat:35.12660, range:680, heading:305},
+  {id:'moriyama-station', pref:'25', ja:'守山駅周辺', en:'Moriyama Station area', lon:135.99568, lat:35.05041, range:620, heading:320},
+  {id:'kusatsu-station', pref:'25', ja:'草津駅周辺', en:'Kusatsu Station area', lon:135.96164, lat:35.02240, range:640, heading:315},
+  {id:'otsu-kiryu', pref:'25', ja:'大津市桐生', en:'Kiryu · Otsu', lon:135.98966, lat:34.96106, range:740, heading:330},
+  {id:'shogunzuka', pref:'26', ja:'東山・将軍塚', en:'Higashiyama · Shogunzuka', lon:135.7874304, lat:35.0022428, range:420, heading:265},
 ] as const;
 
 // The Expo is an archive exhibit. The outings list records places the club visited.
