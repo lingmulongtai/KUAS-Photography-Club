@@ -14,7 +14,7 @@ const PAGE = 48;
 
 const trips = await getTrips();
 const groupOf = (t: Trip) => (t.data.kind === 'personal' ? 'personal' : 'club');
-const items = trips.flatMap((t) =>
+const perRoll = trips.map((t) =>
   t.data.photos.map((p) => ({
     group: groupOf(t),
     src: p.src,
@@ -30,6 +30,11 @@ const items = trips.flatMap((t) =>
     date: t.data.kind === 'personal' ? '' : formatDate(t.data.date),
   })),
 );
+// Deal one photo from each roll in turn (newest roll first) so no single roll fills the wall.
+const items: (typeof perRoll)[number] = [];
+for (let i = 0; perRoll.some((r) => i < r.length); i++) {
+  for (const r of perRoll) if (i < r.length) items.push(r[i]);
+}
 const clubCount = items.filter((i) => i.group === 'club').length;
 const personalCount = items.length - clubCount;
 const hasEvents = trips.some((t) => t.data.kind === 'event');
@@ -477,6 +482,9 @@ const local = (path: string) => (en ? `/en${path}` : path);
   }
 
   .gw-lb-roll {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 6px;
     font: 700 12px/1.5 var(--body);
     color: var(--brand);
     letter-spacing: 0.04em;
