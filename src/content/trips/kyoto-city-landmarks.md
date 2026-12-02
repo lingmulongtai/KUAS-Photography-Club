@@ -190,19 +190,16 @@ photos:
   by: Ryuta
   unsplash: https://unsplash.com/photos/a-statue-of-a-woman-on-top-of-a-building-Zf3taymmfvc
   portrait: true
-  spot: kuas
 - src: /photos/kyoto-city-landmarks/33.jpg
   alt: 京都府京都市右京区太秦東蜂岡町１０ 東映太秦映画村の写真
   by: Ryuta
   unsplash: https://unsplash.com/photos/8fp6RNtIgg4
   portrait: true
-  spot: kuas
 - src: /photos/kyoto-city-landmarks/34.jpg
-  alt: 京都市内各地（下京・伏見・北・東山・左京・右京・西京）のスナップ写真
+  alt: 東映太秦映画村のエヴァンゲリオン初号機像
   by: Ryuta
   unsplash: https://unsplash.com/photos/UKU879pLZR4
   portrait: true
-  spot: kuas
 - src: /photos/kyoto-city-landmarks/35.jpg
   alt: 京都府京都市下京区東塩小路町７２１−１ 京都タワーの写真
   by: Ryuta
@@ -227,4 +224,4 @@ photos:
 
 京都市内の名所や日常の街並みを記録したスナップ集です。
 
-京都タワー・京都駅・祇園・鴨川・伏見稲荷大社・金閣寺・太秦・京都府立植物園の写真は、それぞれ3Dマップの対応ピンに紐づいています。
+京都タワー・京都駅・祇園・鴨川・伏見稲荷大社・金閣寺・京都府立植物園の写真は、それぞれ3Dマップの対応ピンに紐づいています。
