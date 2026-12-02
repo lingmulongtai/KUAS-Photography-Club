@@ -267,11 +267,6 @@ export function createLabels(
     trigger.className = 'pin-trigger';
     trigger.innerHTML = '<span class="pin-dot" aria-hidden="true"></span><span class="pin-text"></span>';
     const text = trigger.querySelector<HTMLElement>('.pin-text')!;
-    const badge = outings ? document.createElement('span') : null;
-    if (badge) {
-      badge.className = 'pin-visited';
-      text.append(badge);
-    }
     const name = document.createTextNode('');
     const subtitle = document.createElement('small');
     text.append(name, subtitle);
@@ -312,7 +307,6 @@ export function createLabels(
       const en = language === 'en';
       name.data = d[language];
       subtitle.textContent = en ? d.ja : d.en;
-      if (badge) badge.textContent = (en ? 'Outing' : '撮影会') + (outings > 1 ? ` ×${outings}` : '');
       trigger.setAttribute('aria-label', en
         ? `Explore ${d.en} in 3D${outings ? ' (club outing here)' : ''}`
         : `${d.ja}へ近づく${outings ? '（撮影会の記録あり）' : ''}`);
