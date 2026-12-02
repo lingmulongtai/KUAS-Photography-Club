@@ -4,14 +4,20 @@ import { z } from 'astro/zod';
 import { PIN_SPOT_IDS } from './data/pin-spots';
 
 /**
- * One Markdown file per photo trip in src/content/trips/.
- * The body is the trip report; `photos` lists the pictures shown on the film strip and in the gallery.
+ * One Markdown file per photo roll in src/content/trips/.
+ * `kind` separates club photo outings (第N回撮影会) from members' personal shoots; both appear in the gallery.
+ * The body is the report; `photos` lists the pictures shown on the film strip and in the gallery.
  */
 const trips = defineCollection({
   loader: glob({ pattern: '*.md', base: './src/content/trips' }),
   schema: z.object({
     title: z.string(),
+    /** Outing day for club outings; for personal shoots, the day the photos were published. */
     date: z.coerce.date(),
+    /** `outing`: a club photo outing. `event`: club event photography. `personal`: a member's own shoot. */
+    kind: z.enum(['outing', 'event', 'personal']).default('outing'),
+    /** Club outing number (第N回撮影会), when known. */
+    outing: z.number().int().positive().optional(),
     place: z.string(),
     spot: z.enum(PIN_SPOT_IDS).optional(),
     /** How many members came. */

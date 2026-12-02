@@ -14,6 +14,24 @@ export async function getTrips(): Promise<Trip[]> {
   return trips.sort((a, b) => b.data.date.getTime() - a.data.date.getTime());
 }
 
+/** A club photo outing (第N回撮影会), as opposed to event photography or a member's personal shoot. */
+export const isOuting = (trip: Trip) => trip.data.kind === 'outing';
+
+/** Club photo outings only, newest first. */
+export async function getOutings(): Promise<Trip[]> {
+  return (await getTrips()).filter(isOuting);
+}
+
+/** Short label for a roll: 「第5回撮影会」, 「個人撮影」… */
+export function rollLabel(trip: Trip, lang: 'ja' | 'en' = 'ja') {
+  const { kind, outing } = trip.data;
+  const en = lang === 'en';
+  if (kind === 'personal') return en ? 'Personal shoot' : '個人撮影';
+  if (kind === 'event') return en ? 'Event photography' : 'イベント撮影';
+  if (outing) return en ? `Club outing #${outing}` : `第${outing}回撮影会`;
+  return en ? 'Club outing' : '撮影会';
+}
+
 export const formatDate = (d: Date) =>
   `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
 
@@ -36,8 +54,12 @@ export const MAX_REEL_PHOTOS = 36;
  * so neighbouring cards come from different outings. Until something is published, drawn cards
  * for the places the club photographs stand in (see reel-placeholders.ts).
  */
-export async function reelPhotos(lang: 'ja' | 'en' = 'ja'): Promise<{ photos: ReelCard[]; placeholder: boolean; members?: boolean }> {
-  const published = await getTrips();
+export async function reelPhotos(
+  lang: 'ja' | 'en' = 'ja',
+  { outingsOnly = false }: { outingsOnly?: boolean } = {},
+): Promise<{ photos: ReelCard[]; placeholder: boolean; members?: boolean }> {
+  const all = await getTrips();
+  const published = outingsOnly ? all.filter(isOuting) : all;
   if (!published.length && memberPhotos.length) {
     // members' photos stand in until outing records are published (see member-photos.ts)
     return {
