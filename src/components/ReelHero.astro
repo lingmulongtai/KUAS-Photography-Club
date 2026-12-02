@@ -29,8 +29,11 @@ interface Props {
   counter?: boolean;
   /** a note under the lead, e.g. that the cards are members' photos */
   note?: string;
+  /** faint editorial backdrop photograph behind the ring */
+  backdropSrc?: string;
 }
-const { photos, edge, title, lead, placeholder = false, lang = 'ja', heading = 'h1', link, id, counter = true, note } = Astro.props;
+const { photos, edge, title, lead, placeholder = false, lang = 'ja', heading = 'h1', link, id, counter = true, note, backdropSrc } = Astro.props;
+const bgSrc = backdropSrc ?? (!placeholder ? '/photos/arashiyama-sagano-spring/01.jpg' : undefined);
 const en = lang === 'en';
 const Heading = heading;
 const SLOTS = 16;
@@ -55,13 +58,18 @@ const t = en
     };
 ---
 <section id={id} class:list={['reel', { 'is-section': heading === 'h2', 'no-counter': !counter }]} data-reel data-photos={JSON.stringify(photos)} aria-labelledby="reel-title">
+  {bgSrc && (
+    <div class="reel-bg" aria-hidden="true">
+      <img src={bgSrc} alt="" loading="lazy" decoding="async" draggable="false" />
+    </div>
+  )}
   <div class="motif" aria-hidden="true"><span class="dot"></span></div>
   <div class="reel-stage" data-reel-stage tabindex="0" role="group" aria-roledescription={en ? 'carousel' : 'カルーセル'} aria-label={t.ring}>
     <div class="reel-ring" data-reel-ring>
       {Array.from({ length: SLOTS }, (_, i) => (
         <a class="reel-card" data-slot={i} tabindex="-1" aria-hidden="true" draggable="false">
           <span class="face front">
-            <img alt="" loading="lazy" decoding="async" draggable="false" />
+            <img data-front-img alt="" decoding="async" draggable="false" />
             <span class="art" data-art hidden aria-hidden="true"><span class="art-name" data-art-name></span></span>
             <span class="cap">
               {placeholder && <span class="badge">PHOTO SPOT</span>}
@@ -69,7 +77,10 @@ const t = en
               <small data-meta></small>
             </span>
           </span>
-          <span class="face back" aria-hidden="true"><span class="mark">KUAS<br />PHOTO</span></span>
+          <span class="face back" aria-hidden="true">
+            <img data-back-img alt="" decoding="async" draggable="false" hidden />
+            <span class="mark">KUAS<br />PHOTO</span>
+          </span>
         </a>
       ))}
     </div>
@@ -127,10 +138,48 @@ const t = en
     border-top: 1px solid var(--line);
   }
 
+  .reel-bg {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    overflow: hidden;
+  }
+
+  .reel-bg img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 38% 38%;
+    transform: scale(1.06);
+    opacity: 0.24;
+    filter: saturate(0.9) blur(1.2px);
+  }
+
+  :global(:root[data-theme="dark"]) .reel-bg img,
+  :global(:root[data-theme="black"]) .reel-bg img {
+    opacity: 0.18;
+    filter: saturate(0.85) brightness(0.75) blur(1.2px);
+  }
+
+  .reel-bg::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      to bottom,
+      var(--reel-ground) 0%,
+      color-mix(in srgb, var(--reel-ground) 35%, transparent) 22%,
+      color-mix(in srgb, var(--reel-ground) 30%, transparent) 66%,
+      var(--reel-ground) 96%
+    );
+  }
+
   /* the dot of the logo's open circle; the ring itself is the circle */
   .motif {
     position: absolute;
     inset: 0;
+    z-index: 1;
     pointer-events: none;
   }
 
@@ -147,6 +196,7 @@ const t = en
   .reel-stage {
     position: absolute;
     inset: 0;
+    z-index: 1;
     perspective: var(--p, 900px);
     perspective-origin: 50% 40%;
     touch-action: pan-y;
@@ -272,6 +322,11 @@ const t = en
     background: linear-gradient(to top, rgba(8, 14, 16, 0.78), rgba(8, 14, 16, 0));
     color: var(--hud);
     text-align: left;
+    transition: opacity 0.25s;
+  }
+
+  .reel-card:not(.is-art):not(.is-loaded) .cap {
+    opacity: 0;
   }
 
   .cap b {
@@ -292,7 +347,7 @@ const t = en
     border-radius: 3px;
   }
 
-  /* the back of a card: plain card stock with the logo's open circle */
+  /* the back of a card: show the mirrored photograph once published, or the stock logo for placeholders */
   .back {
     transform: rotateY(180deg);
     display: grid;
@@ -302,6 +357,22 @@ const t = en
       radial-gradient(circle at 50% 46%, transparent 0 27%, var(--brand) 27.5% 29%, transparent 29.5%),
       var(--raise);
     box-shadow: 0 10px 30px rgba(16, 39, 44, 0.12);
+  }
+
+  .back img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transform: scaleX(-1);
+    filter: brightness(0.78) saturate(0.9);
+  }
+
+  .back img[hidden] {
+    display: none;
+  }
+
+  .reel-card:not(.is-art) .back .mark {
+    display: none;
   }
 
   .mark {
@@ -315,6 +386,7 @@ const t = en
   .loader {
     position: absolute;
     inset: auto var(--gutter) clamp(20px, 4vw, 40px);
+    z-index: 2;
     display: flex;
     justify-content: space-between;
     align-items: flex-end;
@@ -532,7 +604,7 @@ const t = en
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .front img, .loader, .col::before, .skip, .copy, .controls { transition: none; }
+    .front img, .cap, .loader, .col::before, .skip, .copy, .controls { transition: none; }
     .reel-card[href]:hover .front img, .reel-card:focus-visible .front img { transform: none; }
   }
 </style>
