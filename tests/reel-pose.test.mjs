@@ -1,6 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { TAU, cardPose, dealProgress, layoutFor, photoFor, ringPose, wrapAngle } from '../src/scripts/reel/pose.ts';
+import {
+  AUTO_SPIN,
+  TAU,
+  cardPose,
+  dealProgress,
+  layoutFor,
+  photoFor,
+  pxToSpin,
+  ringPose,
+  stepSpinVelocity,
+  wrapAngle,
+} from '../src/scripts/reel/pose.ts';
 
 const desktop = layoutFor(1280);
 const phone = layoutFor(390);
@@ -81,5 +92,26 @@ test('poses stay finite for any spin', () => {
       const p = cardPose(i, phone, { formation: 1, expansion: 0.5, spin });
       assert.ok(Number.isFinite(p.depth) && Number.isFinite(p.opacity) && !p.transform.includes('NaN'));
     }
+  }
+});
+
+test('phone swipes turn at least one card within 105px and flick velocity eases continuously to auto-spin', () => {
+  const cardStep = TAU / phone.count;
+  assert.ok(Math.abs(pxToSpin(105, phone, true)) >= cardStep, 'light touch sensitivity');
+  assert.ok(Math.abs(pxToSpin(105, phone, true)) > Math.abs(pxToSpin(105, phone, false)));
+
+  for (const startVel of [-4.0, 3.0]) {
+    let vel = startVel;
+    let maxStep = 0;
+    let prev = vel;
+    for (let i = 0; i < 180; i++) {
+      vel = stepSpinVelocity(vel, 1 / 60);
+      maxStep = Math.max(maxStep, Math.abs(vel - prev));
+      if (startVel < 0) assert.ok(vel >= prev && vel <= -AUTO_SPIN + 1e-6);
+      else assert.ok(vel <= prev && vel >= -AUTO_SPIN - 1e-6);
+      prev = vel;
+    }
+    assert.ok(maxStep < 0.25, `smooth velocity change ${maxStep}`);
+    assert.ok(Math.abs(vel - -AUTO_SPIN) < 0.02, `settled near auto-spin: ${vel}`);
   }
 });

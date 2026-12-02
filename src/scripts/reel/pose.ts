@@ -9,6 +9,17 @@
  */
 
 export const TAU = Math.PI * 2;
+export const AUTO_SPIN = 0.16;
+export const DRAG_CARDS_TOUCH = 0.52;
+export const DRAG_CARDS_MOUSE = 0.75;
+
+/** Convert horizontal pointer travel (px) to ring rotation (rad). */
+export const pxToSpin = (dx: number, layout: ReelLayout, touch: boolean) =>
+  (dx * (TAU / layout.count)) / (layout.width * (touch ? DRAG_CARDS_TOUCH : DRAG_CARDS_MOUSE));
+
+/** Ease current angular velocity continuously toward the target idle spin without stopping or jerking. */
+export const stepSpinVelocity = (vel: number, dt: number, targetVel = -AUTO_SPIN, rate = 2.6) =>
+  vel + (targetVel - vel) * (1 - Math.exp(-Math.max(0, dt) * rate));
 
 export interface ReelLayout {
   /** cards on the ring */

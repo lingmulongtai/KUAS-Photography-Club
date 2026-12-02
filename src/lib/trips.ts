@@ -29,6 +29,8 @@ export function stripsFrom(trips: Trip[], perStrip = 8, count = 3) {
   return strips.filter((s) => s.length > 0);
 }
 
+export const MAX_REEL_PHOTOS = 36;
+
 /**
  * Cards for the reel at the top of the trips page: published photos, one from each trip in turn
  * so neighbouring cards come from different outings. Until something is published, drawn cards
@@ -61,7 +63,14 @@ export async function reelPhotos(lang: 'ja' | 'en' = 'ja'): Promise<{ photos: Re
     })),
   );
   const photos: ReelCard[] = [];
-  for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length) photos.push(l[i]);
+  for (let i = 0; lists.some((l) => i < l.length) && photos.length < MAX_REEL_PHOTOS; i++) {
+    for (const l of lists) {
+      if (i < l.length) {
+        photos.push(l[i]);
+        if (photos.length >= MAX_REEL_PHOTOS) break;
+      }
+    }
+  }
   return { photos, placeholder: false };
 }
 

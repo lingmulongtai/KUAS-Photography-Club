@@ -1,25 +1,26 @@
-import { TAU, cardPose, easeOutQuart, layoutFor, photoFor, ringPose, type ReelLayout } from './pose';
+import {
+  AUTO_SPIN,
+  TAU,
+  cardPose,
+  easeOutQuart,
+  layoutFor,
+  photoFor,
+  pxToSpin,
+  ringPose,
+  stepSpinVelocity,
+  type ReelLayout,
+} from './pose';
 import type { ReelCard } from '../../data/reel-placeholders';
 
 /*
- * The photo reel. When it comes into view the cards are dealt round
- * a small ring while a counter shows how many photos have loaded; once both are done the ring
- * opens around the viewer and keeps turning slowly. It plays the same way on every visit and
- * every device. Drag, swipe, the arrow keys or the buttons turn
- * it; a spring follows so it never snaps. Sixteen cards (twelve on phones) show any number of
- * photos: each card takes the next photo while it is behind the viewer.
- *
- * Plain CSS 3D transforms. Card poses come from pose.ts.
+ * The photo reel. When it comes into view the cards deal out while initial photos load, then the
+ * ring opens around the viewer and keeps turning smoothly. Touch swipe, drag, trackpad scroll,
+ * arrow keys or buttons turn it effortlessly with momentum that glides back into auto-spin.
  */
 
-
-const DEAL_MS = 1500;
-const REVEAL_MS = 1700;
-/** reveal anyway if photos are this slow */
-const WAIT_MS = 4500;
-const AUTO_SPIN = 0.07;
-/** how much of the reel must be on screen before the deal starts */
-const START_RATIO = 0.3;
+const START_RATIO = 0.2;
+const LOOKAHEAD = 6;
+const MAX_FLICK_VEL = 6.5;
 
 export function mountReel(root: HTMLElement) {
   let photos = JSON.parse(root.dataset.photos ?? '[]') as ReelCard[];
@@ -33,35 +34,85 @@ export function mountReel(root: HTMLElement) {
   if (!photos.length || !slots.length || !('IntersectionObserver' in window)) return;
   root.classList.add('is-mounted');
 
+  const noCounter = root.classList.contains('no-counter');
+  const dealMs = noCounter ? 650 : 1100;
+  const revealMs = noCounter ? 950 : 1300;
+  const waitMs = noCounter ? 500 : 1500;
+
   let layout: ReelLayout = layoutFor(stage.clientWidth || 1280);
   let phase: 'deal' | 'reveal' | 'open' = 'deal';
   let formation = 0;
   let expansion = 0;
   let spin = 0;
-  let target = 0;
+  let vel = -AUTO_SPIN;
+  let pendingTurn = 0;
   /** when the deal began; 0 until the reel is far enough on screen */
   let start = 0;
   let revealAt = 0;
 
+  /* ---- image preloading & decode cache ---- */
+  const preloaded = new Map<string, Promise<void>>();
+  const preload = (src: string): Promise<void> => {
+    if (!src) return Promise.resolve();
+    const cached = preloaded.get(src);
+    if (cached) return cached;
+    const job = new Promise<void>((resolve) => {
+      const im = new Image();
+      im.decoding = 'async';
+      const settle = () => {
+        if (typeof im.decode === 'function') im.decode().catch(() => {}).finally(resolve);
+        else resolve();
+      };
+      im.addEventListener('load', settle, { once: true });
+      im.addEventListener('error', () => resolve(), { once: true });
+      im.src = src;
+      if (im.complete) settle();
+    });
+    preloaded.set(src, job);
+    return job;
+  };
+
   /* ---- what each slot shows ---- */
   const shown = slots.map(() => -1);
-  const show = (slot: number, index: number, refresh = false) => {
-    if (!refresh && shown[slot] === index) return;
+  const desired = slots.map(() => -1);
+
+  const applyPhoto = (slot: number, index: number) => {
     shown[slot] = index;
     const p = photos[index];
     const el = slots[slot];
-    const img = el.querySelector('img')!;
+    const img = el.querySelector<HTMLImageElement>('[data-front-img]') ?? el.querySelector('img')!;
+    const backImg = el.querySelector<HTMLImageElement>('[data-back-img]');
     const art = el.querySelector<HTMLElement>('[data-art]')!;
     el.classList.toggle('is-art', !p.src);
     if (p.src) {
       img.hidden = false;
-      if (img.getAttribute('src') !== p.src) img.src = p.src;
+      if (img.getAttribute('src') !== p.src) {
+        el.classList.remove('is-loaded');
+        img.addEventListener(
+          'load',
+          () => {
+            if (shown[slot] === index) el.classList.add('is-loaded');
+          },
+          { once: true },
+        );
+        img.src = p.src;
+      }
+      el.classList.toggle('is-loaded', img.complete && img.naturalWidth > 0);
       img.alt = p.alt;
+      if (backImg) {
+        backImg.hidden = false;
+        if (backImg.getAttribute('src') !== p.src) backImg.src = p.src;
+      }
       art.hidden = true;
     } else {
+      el.classList.remove('is-loaded');
       img.hidden = true;
       img.removeAttribute('src');
       img.alt = '';
+      if (backImg) {
+        backImg.hidden = true;
+        backImg.removeAttribute('src');
+      }
       art.hidden = false;
       art.style.setProperty('--art', p.art ?? '');
       art.querySelector('[data-art-name]')!.textContent = p.title;
@@ -71,6 +122,28 @@ export function mountReel(root: HTMLElement) {
     if (p.href) el.href = p.href;
     else el.removeAttribute('href');
     el.setAttribute('aria-label', `${p.title} ${p.meta}`);
+  };
+
+  const show = (slot: number, index: number, refresh = false, waitDecode = false) => {
+    if (!refresh && desired[slot] === index && shown[slot] === index) return;
+    desired[slot] = index;
+    const p = photos[index];
+    if (waitDecode && p.src) {
+      void preload(p.src).then(() => {
+        if (desired[slot] === index) applyPhoto(slot, index);
+      });
+      return;
+    }
+    applyPhoto(slot, index);
+  };
+
+  const warmPool = (centerIdx: number) => {
+    const n = photos.length;
+    for (let offset = -LOOKAHEAD; offset <= LOOKAHEAD; offset++) {
+      const idx = (((centerIdx + offset) % n) + n) % n;
+      const src = photos[idx]?.src;
+      if (src) void preload(src);
+    }
   };
 
   document.addEventListener('home:language', () => {
@@ -96,14 +169,13 @@ export function mountReel(root: HTMLElement) {
   for (let i = 0; i < firstCount; i++) {
     const index = photoFor(i, Math.round(i / layout.count), layout.count, photos.length);
     show(i, index);
-    const img = slots[i].querySelector('img')!;
+    const img = slots[i].querySelector<HTMLImageElement>('[data-front-img]') ?? slots[i].querySelector('img')!;
     const done = () => {
       if (counted.has(img)) return;
       counted.add(img);
       loaded++;
       progress();
     };
-    // drawn cards have nothing to load
     if (!photos[index].src || (img.complete && img.naturalWidth)) done();
     else {
       img.addEventListener('load', done, { once: true });
@@ -112,19 +184,29 @@ export function mountReel(root: HTMLElement) {
   }
   progress();
 
+  new IntersectionObserver(
+    (entries, obs) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      warmPool(0);
+      obs.disconnect();
+    },
+    { rootMargin: '600px 0px' },
+  ).observe(root);
+
   /* ---- entrance ---- */
   let stopScramble: (() => void) | undefined;
   const begin = (now: number) => {
     start = now;
     root.classList.add('is-entering');
-    // the caption types itself in from scrambled letters
     if (!caption) return;
     const word = caption.textContent ?? '';
     const glyphs = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
     let tick = 0;
     const timer = setInterval(() => {
       tick++;
-      caption.textContent = [...word].map((c, i) => (c === ' ' || i < tick / 2 ? c : glyphs[(Math.random() * glyphs.length) | 0])).join('');
+      caption.textContent = [...word]
+        .map((c, i) => (c === ' ' || i < tick / 2 ? c : glyphs[(Math.random() * glyphs.length) | 0]))
+        .join('');
       if (tick / 2 >= word.length) stopScramble?.();
     }, 45);
     stopScramble = () => {
@@ -143,72 +225,138 @@ export function mountReel(root: HTMLElement) {
     if (skip) skip.hidden = true;
     stopScramble?.();
   };
-  skip?.addEventListener('click', () => { finishEntrance(); stage.focus({ preventScroll: true }); run(); });
-  // only while the deal is playing on screen: a key pressed elsewhere on the page must not spend it
+  skip?.addEventListener('click', () => {
+    finishEntrance();
+    stage.focus({ preventScroll: true });
+    run();
+  });
   const onKey = (e: KeyboardEvent) => {
     if (start && phase !== 'open' && (e.key === 'Escape' || e.key === 'Tab')) finishEntrance();
   };
   addEventListener('keydown', onKey);
 
-  /* ---- turning it ---- */
+  /* ---- turning it: continuous auto-spin + light touch flick + direction-locked drag ---- */
+  let activePointerId: number | null = null;
+  let gesture: 'none' | 'pending' | 'horiz' | 'vert' = 'none';
   let dragging = false;
   let moved = 0;
+  let startX = 0;
+  let startY = 0;
   let lastX = 0;
-  let hover = false;
-  let idleUntil = 0;
-  const pxToAngle = () => 1 / (layout.perspective * 1.15);
+  let lastMoveAt = 0;
+  let dragVel = 0;
+
+  const keyboardFocused = () => {
+    const active = document.activeElement;
+    return active instanceof HTMLAnchorElement && slots.includes(active) && active.matches(':focus-visible');
+  };
+
   stage.addEventListener('pointerdown', (e) => {
-    if (phase !== 'open' || (e.target as HTMLElement).closest('button')) return;
-    dragging = true;
+    if ((e.target as HTMLElement).closest('button')) return;
+    if (activePointerId !== null) return;
+    if (phase !== 'open') finishEntrance();
+    activePointerId = e.pointerId;
+    gesture = e.pointerType === 'mouse' ? 'horiz' : 'pending';
+    dragging = e.pointerType === 'mouse';
     moved = 0;
+    startX = e.clientX;
+    startY = e.clientY;
     lastX = e.clientX;
-    (e.target as Element).setPointerCapture(e.pointerId);
-    root.classList.add('is-dragging');
+    lastMoveAt = performance.now();
+    dragVel = 0;
+    if (dragging) {
+      try {
+        stage.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic events or unsupported targets ignore capture.
+      }
+      root.classList.add('is-dragging');
+    }
   });
+
   stage.addEventListener('pointermove', (e) => {
-    if (!dragging) return;
+    if (e.pointerId !== activePointerId || gesture === 'vert' || gesture === 'none') return;
+    const now = performance.now();
+    if (gesture === 'pending') {
+      const dxTotal = e.clientX - startX;
+      const dyTotal = e.clientY - startY;
+      if (Math.hypot(dxTotal, dyTotal) < 6) return;
+      if (Math.abs(dxTotal) >= Math.abs(dyTotal) * 0.8) {
+        gesture = 'horiz';
+        dragging = true;
+        try {
+          stage.setPointerCapture(e.pointerId);
+        } catch {
+          // Synthetic events ignore capture.
+        }
+        root.classList.add('is-dragging');
+      } else {
+        gesture = 'vert';
+        activePointerId = null;
+        return;
+      }
+    }
     const dx = e.clientX - lastX;
     lastX = e.clientX;
     moved += Math.abs(dx);
-    target += dx * pxToAngle();
+    const dtMove = Math.max(0.004, (now - lastMoveAt) / 1000);
+    lastMoveAt = now;
+    const dSpin = pxToSpin(dx, layout, e.pointerType === 'touch');
+    spin += dSpin;
+    pendingTurn = 0;
+    const instVel = Math.max(-MAX_FLICK_VEL, Math.min(MAX_FLICK_VEL, dSpin / dtMove));
+    dragVel = dragVel * 0.45 + instVel * 0.55;
+    render();
     run();
   });
-  const endDrag = () => {
-    if (!dragging) return;
-    dragging = false;
-    idleUntil = performance.now() + 2500;
-    root.classList.remove('is-dragging');
-    // land on a card in the current ring, including after rotating a phone
-    const step = TAU / layout.count;
-    target = Math.round(target / step) * step;
-    run();
+
+  const endDrag = (e: PointerEvent) => {
+    if (e.pointerId !== activePointerId) return;
+    if (dragging) {
+      if (performance.now() - lastMoveAt > 85) dragVel = 0;
+      vel = Math.max(-MAX_FLICK_VEL, Math.min(MAX_FLICK_VEL, dragVel * 1.15));
+      dragging = false;
+      root.classList.remove('is-dragging');
+      run();
+    }
+    gesture = 'none';
+    activePointerId = null;
   };
   stage.addEventListener('pointerup', endDrag);
   stage.addEventListener('pointercancel', endDrag);
-  // a drag is not a click on the card under the pointer
-  stage.addEventListener('click', (e) => {
-    if (moved > 6 && e.detail !== 0) {
+
+  stage.addEventListener(
+    'click',
+    (e) => {
+      if (moved > 8 && e.detail !== 0) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      moved = 0;
+    },
+    true,
+  );
+
+  // Sideways wheel (trackpads) imparts smooth rotational velocity without hijacking vertical scroll.
+  stage.addEventListener(
+    'wheel',
+    (e) => {
+      if (phase !== 'open' || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
       e.preventDefault();
-      e.stopPropagation();
-    }
-    moved = 0;
-  }, true);
-  // sideways wheel (trackpads) turns the ring; vertical wheel still scrolls the page
-  stage.addEventListener('wheel', (e) => {
-    if (phase !== 'open' || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
-    e.preventDefault();
-    target -= e.deltaX * pxToAngle();
-    run();
-    idleUntil = performance.now() + 2500;
-  }, { passive: false });
+      vel = Math.max(-5, Math.min(5, vel - pxToSpin(e.deltaX, layout, false) * 14));
+      run();
+    },
+    { passive: false },
+  );
+
   const turn = (by: number) => {
-    const step = TAU / layout.count;
-    target = Math.round(target / step) * step + by * step;
+    if (phase !== 'open') finishEntrance();
+    pendingTurn += by * (TAU / layout.count);
     run();
-    idleUntil = performance.now() + 4000;
   };
   root.querySelector('[data-prev]')?.addEventListener('click', () => turn(1));
   root.querySelector('[data-next]')?.addEventListener('click', () => turn(-1));
+
   stage.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
@@ -220,23 +368,25 @@ export function mountReel(root: HTMLElement) {
     }
     const next = (focused + direction + layout.count) % layout.count;
     if (!frontSlots[next]) {
-      // Repeated keys can outrun the spring. Expose the neighbour before moving focus.
       spin -= cardPose(focused, layout, { formation, expansion, spin }).angle;
       render();
     }
     slots[next].focus({ preventScroll: true });
   });
-  stage.addEventListener('pointerenter', () => (hover = true));
-  stage.addEventListener('pointerleave', () => { hover = false; run(); });
+
   root.addEventListener('focusout', () => run());
-  // bring a card that gets keyboard focus round to the front
+
   slots.forEach((el, i) =>
     el.addEventListener('focus', () => {
+      if (!el.matches(':focus-visible')) return;
       const p = cardPose(i, layout, { formation, expansion, spin });
-      target = spin - p.angle;
-      if (motion.matches) { spin = target; render(); }
+      pendingTurn = -p.angle;
+      if (motion.matches) {
+        spin += pendingTurn;
+        pendingTurn = 0;
+        render();
+      }
       run();
-      idleUntil = performance.now() + 4000;
     }),
   );
 
@@ -249,16 +399,16 @@ export function mountReel(root: HTMLElement) {
         const { cycle } = cardPose(slot, layout, { formation, expansion, spin });
         focusedPlace = slot - cycle * layout.count;
       }
-      // Keep the same place in the catalogue as the spacing between cards changes.
       const scale = layout.count / next.count;
       spin *= scale;
-      target *= scale;
+      pendingTurn *= scale;
       shown.fill(-1);
+      desired.fill(-1);
     }
     layout = next;
     if (focusedPlace !== undefined) {
-      // The same place may now occupy another physical slot.
-      spin = target = -focusedPlace * TAU / layout.count;
+      spin = (-focusedPlace * TAU) / layout.count;
+      pendingTurn = 0;
       render();
       const slot = ((focusedPlace % layout.count) + layout.count) % layout.count;
       slots[slot].focus({ preventScroll: true });
@@ -269,24 +419,29 @@ export function mountReel(root: HTMLElement) {
   /* ---- frame loop, paused while off screen ---- */
   let visible = false;
   let running = false;
-  let wakeTimer: number | undefined;
+  let lastWarmFront = -1;
+
   const run = () => {
-    window.clearTimeout(wakeTimer);
     if (running || !visible || (phase === 'deal' && !start)) return;
     running = true;
     prev = performance.now();
     requestAnimationFrame(frame);
   };
-  new IntersectionObserver(([entry]) => {
-    visible = entry.isIntersecting;
-    if (phase === 'deal' && !start && entry.intersectionRatio >= START_RATIO) begin(performance.now());
-    run();
-  }, { threshold: [0, START_RATIO] }).observe(root);
+
+  new IntersectionObserver(
+    ([entry]) => {
+      visible = entry.isIntersecting;
+      if (phase === 'deal' && !start && entry.intersectionRatio >= START_RATIO) begin(performance.now());
+      run();
+    },
+    { threshold: [0, START_RATIO] },
+  ).observe(root);
 
   const last = { tilt: '', roll: '', p: '', w: '' };
   const transforms = slots.map(() => '');
   const opacities = slots.map(() => '');
   const frontSlots = slots.map(() => false);
+
   const setFront = (slot: number, front: boolean) => {
     if (frontSlots[slot] === front) return;
     frontSlots[slot] = front;
@@ -296,6 +451,7 @@ export function mountReel(root: HTMLElement) {
     if (front) el.removeAttribute('aria-hidden');
     else el.setAttribute('aria-hidden', 'true');
   };
+
   function render() {
     const r = ringPose(layout, expansion);
     const set = (key: keyof typeof last, el: HTMLElement, prop: string, value: string) => {
@@ -308,6 +464,10 @@ export function mountReel(root: HTMLElement) {
     set('roll', ring, '--roll', `${r.roll.toFixed(3)}deg`);
     set('p', stage, '--p', `${r.perspective.toFixed(1)}px`);
     set('w', root, '--card-w', `${layout.width}px`);
+
+    let frontIdx = -1;
+    let bestAbsAngle = Infinity;
+
     for (let i = 0; i < slots.length; i++) {
       const el = slots[i];
       if (i >= layout.count) {
@@ -319,10 +479,17 @@ export function mountReel(root: HTMLElement) {
         continue;
       }
       const pose = cardPose(i, layout, { formation, expansion, spin }, r);
-      // only the cards in front can take focus
       const front = phase === 'open' && pose.visible && Math.abs(pose.angle) < 0.9;
       setFront(i, front);
-      if (shown[i] === -1 || !pose.visible) show(i, photoFor(i, pose.cycle, layout.count, photos.length));
+      const targetIdx = photoFor(i, pose.cycle, layout.count, photos.length);
+      if (shown[i] === -1) show(i, targetIdx, false, false);
+      else if (!pose.visible) show(i, targetIdx, false, true);
+
+      if (Math.abs(pose.angle) < bestAbsAngle) {
+        bestAbsAngle = Math.abs(pose.angle);
+        frontIdx = targetIdx;
+      }
+
       if (transforms[i] !== pose.transform) {
         transforms[i] = pose.transform;
         el.style.transform = pose.transform;
@@ -334,7 +501,13 @@ export function mountReel(root: HTMLElement) {
         el.style.visibility = pose.visible ? '' : 'hidden';
       }
     }
+
+    if (frontIdx >= 0 && frontIdx !== lastWarmFront) {
+      lastWarmFront = frontIdx;
+      warmPool(frontIdx);
+    }
   }
+
   let prev = performance.now();
   function frame(now: number) {
     if (!visible) {
@@ -343,39 +516,55 @@ export function mountReel(root: HTMLElement) {
     }
     const dt = Math.min(0.1, (now - prev) / 1000);
     prev = now;
+
     if (phase === 'deal' && start) {
-      formation = Math.min(1, (now - start) / DEAL_MS);
-      if (formation >= 1 && (ready || now - start > WAIT_MS)) {
+      formation = Math.min(1, (now - start) / dealMs);
+      if (formation >= 1 && (ready || now - start > waitMs)) {
         phase = 'reveal';
         revealAt = now;
       }
     }
     if (phase === 'reveal') {
-      const x = Math.min(1, (now - revealAt) / REVEAL_MS);
+      const x = Math.min(1, (now - revealAt) / revealMs);
       expansion = easeOutQuart(x);
       if (x > 0.55) root.classList.add('is-open');
       if (x >= 1) finishEntrance();
     }
-    const autoSpin = !motion.matches && !dragging && !hover && !root.contains(document.activeElement);
-    if (phase !== 'deal') {
-      if (autoSpin && now >= idleUntil) target -= AUTO_SPIN * dt;
-      // Card transforms are rounded to four decimal places in radians.
-      if (motion.matches || Math.abs(target - spin) < 0.00005) spin = target;
-      else spin += (target - spin) * (1 - Math.exp(-dt * 6));
+
+    const pausedByFocus = keyboardFocused();
+    if (!motion.matches) {
+      if (!dragging) {
+        const targetVel = pausedByFocus ? 0 : -AUTO_SPIN;
+        vel = stepSpinVelocity(vel, dt, targetVel);
+        spin += vel * dt;
+        if (Math.abs(pendingTurn) > 0.0001) {
+          const stepDelta = pendingTurn * (1 - Math.exp(-dt * 8));
+          spin += stepDelta;
+          pendingTurn -= stepDelta;
+        } else {
+          pendingTurn = 0;
+        }
+      }
+    } else {
+      vel = 0;
+      spin += pendingTurn;
+      pendingTurn = 0;
     }
 
     render();
-    if (!motion.matches && (phase !== 'open' || spin !== target || (autoSpin && now >= idleUntil))) {
+    const stillTurning =
+      !motion.matches &&
+      (phase !== 'open' || !pausedByFocus || Math.abs(vel) > 0.0005 || Math.abs(pendingTurn) > 0.0002);
+    if (stillTurning) {
       requestAnimationFrame(frame);
     } else {
       running = false;
-      // Resume when a manual turn's pause expires, even without another pointer event.
-      if (phase === 'open' && autoSpin && now < idleUntil) wakeTimer = window.setTimeout(run, Math.ceil(idleUntil - now));
     }
   }
+
   const updateMotion = () => {
     if (motion.matches) {
-      target = spin;
+      vel = 0;
       finishEntrance();
     }
     run();
