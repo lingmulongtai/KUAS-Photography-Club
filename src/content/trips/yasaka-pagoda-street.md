@@ -8,20 +8,24 @@ photos:
 - src: /photos/yasaka-pagoda-street/01.jpg
   alt: 京都府京都市東山区八坂上町 法観寺五重塔（八坂の塔）の写真
   by: Ryuta
+  unsplash: https://unsplash.com/photos/aUq3e5AP9s4
   caption: ILCE-5000 · 26.0mm · f/4.5 · 1/1250s · ISO 320
   portrait: true
 - src: /photos/yasaka-pagoda-street/02.jpg
   alt: 京都府京都市東山区小松町 八坂通りの写真
   by: Ryuta
+  unsplash: https://unsplash.com/photos/rVnJWI2EJjU
   caption: ILCE-5000 · 16.0mm · f/3.5 · 1/800s · ISO 800
   portrait: true
 - src: /photos/yasaka-pagoda-street/03.jpg
   alt: 色とりどりのゴム製のアヒルの大きな山
   by: Ryuta
+  unsplash: https://unsplash.com/photos/a-large-pile-of-colorful-rubber-ducks-Ry4eG06Gudg
   caption: ILCE-5000 · 16.0mm · f/3.5 · 1/800s · ISO 800
 - src: /photos/yasaka-pagoda-street/04.jpg
   alt: 脇に建物や木々がある通り
   by: Ryuta
+  unsplash: https://unsplash.com/photos/a-street-with-buildings-and-trees-on-the-side-70_-IN4oPk0
   caption: ILCE-5000 · 26.0mm · f/4.5 · 1/1250s · ISO 320
   portrait: true
 ---
