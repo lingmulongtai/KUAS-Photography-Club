@@ -19,7 +19,14 @@ const { photos, date } = Astro.props;
       </button>
       <figcaption>
         {p.caption && <span class="cap">{p.caption}</span>}
-        <span class="credit">{credit(p, date)}</span>
+        <span class="credit-row">
+          <span class="credit">{credit(p, date)}</span>
+          {p.unsplash && (
+            <a class="unsplash-badge" href={p.unsplash} target="_blank" rel="noopener noreferrer">
+              Unsplash公開・フリー利用可 ↗
+            </a>
+          )}
+        </span>
       </figcaption>
     </figure>
   ))}
@@ -27,7 +34,13 @@ const { photos, date } = Astro.props;
   <dialog class="lightbox" aria-label="写真を拡大表示">
     <div class="lb-inner">
       <img class="lb-img" alt="" />
-      <p class="lb-meta"><span class="lb-cap"></span><span class="lb-credit"></span></p>
+      <p class="lb-meta">
+        <span class="lb-cap"></span>
+        <span class="lb-credit-row">
+          <span class="lb-credit"></span>
+          <a class="lb-unsplash" target="_blank" rel="noopener noreferrer" hidden>Unsplash公開・フリー利用可 ↗</a>
+        </span>
+      </p>
       <div class="lb-nav">
         <button type="button" class="btn" data-step="-1" aria-label="前の写真">←</button>
         <span class="lb-count num"></span>
@@ -37,7 +50,7 @@ const { photos, date } = Astro.props;
     </div>
   </dialog>
 
-  <script type="application/json" data-photos set:html={JSON.stringify(photos.map((p) => ({ src: p.src, alt: p.alt, caption: p.caption ?? '', credit: credit(p, date) })))} />
+  <script type="application/json" data-photos set:html={JSON.stringify(photos.map((p) => ({ src: p.src, alt: p.alt, caption: p.caption ?? '', credit: credit(p, date), unsplash: p.unsplash ?? '' })))} />
 </div>
 
 <script>
@@ -46,6 +59,7 @@ const { photos, date } = Astro.props;
     alt: string;
     caption: string;
     credit: string;
+    unsplash?: string;
   }
   document.querySelectorAll<HTMLElement>('[data-gallery]').forEach((root) => {
     const items = JSON.parse(root.querySelector('[data-photos]')?.textContent ?? '[]') as Item[];
@@ -53,6 +67,7 @@ const { photos, date } = Astro.props;
     const img = dialog.querySelector<HTMLImageElement>('.lb-img')!;
     const cap = dialog.querySelector('.lb-cap')!;
     const cred = dialog.querySelector('.lb-credit')!;
+    const unsp = dialog.querySelector<HTMLAnchorElement>('.lb-unsplash')!;
     const count = dialog.querySelector('.lb-count')!;
     let index = 0;
     let opener: HTMLElement | null = null;
@@ -64,6 +79,13 @@ const { photos, date } = Astro.props;
       img.alt = it.alt;
       cap.textContent = it.caption;
       cred.textContent = it.credit;
+      if (it.unsplash) {
+        unsp.href = it.unsplash;
+        unsp.hidden = false;
+      } else {
+        unsp.removeAttribute('href');
+        unsp.hidden = true;
+      }
       count.textContent = `${index + 1} / ${items.length}`;
     };
 
@@ -131,6 +153,32 @@ const { photos, date } = Astro.props;
     font: 600 11px/1.5 var(--latin);
     color: var(--muted);
     letter-spacing: 0.02em;
+  }
+
+  .credit-row,
+  .lb-credit-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+  }
+
+  .unsplash-badge {
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    white-space: nowrap;
+  }
+
+  .lb-unsplash {
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--brand);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    white-space: nowrap;
   }
 
   .lightbox {
