@@ -15,7 +15,8 @@ const path = languagePath(Astro.url.pathname, 'ja');
 const otherLanguage = en ? 'ja' : 'en';
 // The destination must also record the choice when opened through the browser's new-tab menu.
 const languageHref = languagePath(Astro.url.pathname, otherLanguage) + (path === '/' ? HOME_LANGUAGE_SWITCH_HASH : '?lang=' + otherLanguage);
-const isCurrent = (href: string) => path === href || path.startsWith(href);
+// Outing and roll pages belong to the gallery section.
+const isCurrent = (href: string) => path === href || path.startsWith(href) || (href === '/gallery/' && path.startsWith('/trips/'));
 ---
 <header class:list={['site-header', { overlay }]}>
   <div class="bar">

@@ -42,7 +42,8 @@ export const forms = {
 };
 
 export const nav = [
-  { href: '/trips/', ja: '撮影会', en: 'Trips' },
+  { href: '/gallery/', ja: 'ギャラリー', en: 'Gallery' },
+  { href: '/activities/', ja: '活動の記録', en: 'Activities' },
   { href: '/schedule/', ja: 'スケジュール', en: 'Schedule' },
   { href: '/learn/', ja: '写真を学ぶ', en: 'Learn' },
   { href: '/about/', ja: '写真部について', en: 'About' },

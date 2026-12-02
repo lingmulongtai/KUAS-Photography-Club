@@ -308,9 +308,9 @@ export function createLabels(
       name.data = d[language];
       subtitle.textContent = en ? d.ja : d.en;
       trigger.setAttribute('aria-label', en
-        ? `Explore ${d.en} in 3D${outings ? ' (club outing here)' : ''}`
-        : `${d.ja}へ近づく${outings ? '（撮影会の記録あり）' : ''}`);
-      if (records.length) popup.setAttribute('aria-label', en ? `Outing records near ${d.en}` : `${d.ja}の撮影会`);
+        ? `Explore ${d.en} in 3D${outings ? ' (photos from here)' : ''}`
+        : `${d.ja}へ近づく${outings ? '（写真あり）' : ''}`);
+      if (records.length) popup.setAttribute('aria-label', en ? `Photos near ${d.en}` : `${d.ja}の写真`);
       for (const { trip, link, title, credit } of records) {
         link.href = trip.href;
         title.textContent = trip.title;
