@@ -88,6 +88,7 @@ const REGIONAL_PIN_STYLE: Record<string, RegionalPinStyle> = {
   botanical: { rank: 2, above: 24 },
   nanzenji: { rank: 2, above: 28, ja: '南禅寺', en: 'Nanzen-ji' },
   eikando: { rank: 3, above: 26, ja: '永観堂', en: 'Eikan-do' },
+  shogunzuka: { rank: 2, above: 30, ja: '将軍塚', en: 'Shogunzuka' },
   shimogamo: { rank: 2, above: 26 },
   delta: { rank: 3, above: 16 },
   'old-office': { rank: 3, above: 24, en: 'Old Kyoto Pref. Office' },

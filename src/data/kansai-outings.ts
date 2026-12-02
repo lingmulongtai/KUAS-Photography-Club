@@ -40,6 +40,7 @@ export const OUTINGS = [
   {id:'moriyama-station', pref:'25', ja:'守山駅周辺', en:'Moriyama Station area', lon:135.99568, lat:35.05041, range:620, heading:320},
   {id:'kusatsu-station', pref:'25', ja:'草津駅周辺', en:'Kusatsu Station area', lon:135.96164, lat:35.02240, range:640, heading:315},
   {id:'otsu-kiryu', pref:'25', ja:'大津市桐生', en:'Kiryu · Otsu', lon:135.98966, lat:34.96106, range:740, heading:330},
+  {id:'shogunzuka', pref:'26', ja:'東山・将軍塚', en:'Higashiyama · Shogunzuka', lon:135.7874304, lat:35.0022428, range:420, heading:265},
 ] as const;
 
 // The Expo is an archive exhibit. The outings list records places the club visited.

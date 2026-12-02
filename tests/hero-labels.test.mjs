@@ -45,7 +45,7 @@ test('ALL_PINS covers core spots, regional outings and extra landmarks with vali
 
   // Representative pins span Kyoto, Shiga, Osaka, Nara and Hyogo.
   assert.deepEqual(EXTRA_LANDMARKS.map((m) => m.id), [...EXTRA_LANDMARK_IDS]);
-  for (const expected of ['tower', 'kuas', 'region-biwako-fireworks', 'region-setagawa', 'region-kawabe-forest', 'region-shina-kogan', 'region-nagisa-park', 'region-moriyama-station', 'region-kusatsu-station', 'region-otsu-kiryu', 'hikone', 'yogo', 'hiei', 'todaiji', 'kasuga', 'heijoPalace', 'region-osaka-castle', 'region-expo-2025', 'osakaStation', 'usj', 'abenoHarukas', 'umedaSky', 'tsutenkaku', 'region-nara-park', 'region-meriken', 'region-aquarium', 'region-nanzenji']) {
+  for (const expected of ['tower', 'kuas', 'region-biwako-fireworks', 'region-setagawa', 'region-kawabe-forest', 'region-shina-kogan', 'region-nagisa-park', 'region-moriyama-station', 'region-kusatsu-station', 'region-otsu-kiryu', 'hikone', 'yogo', 'hiei', 'todaiji', 'kasuga', 'heijoPalace', 'region-osaka-castle', 'region-expo-2025', 'osakaStation', 'usj', 'abenoHarukas', 'umedaSky', 'tsutenkaku', 'region-nara-park', 'region-meriken', 'region-aquarium', 'region-nanzenji', 'region-eikando', 'region-shogunzuka']) {
     const pin = ALL_PINS.find((p) => p.id === expected);
     assert.ok(pin, `expected 3D pin ${expected} is registered`);
     assert.ok(pin.spotId, `3D pin ${expected} carries a spotId`);
