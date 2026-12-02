@@ -3,7 +3,7 @@ import Base from '../../../layouts/Base.astro';
 import PhotoGallery from '../../../components/PhotoGallery.astro';
 import SampleBadge from '../../../components/SampleBadge.astro';
 import { ALL_PIN_PLACES } from '../../../data/pin-spots';
-import { formatDateJa, getTrips } from '../../../lib/trips';
+import { formatDateJa, getTrips, rollLabel } from '../../../lib/trips';
 
 export function getStaticPaths() {
   return ALL_PIN_PLACES.map((spot) => ({ params: { spot: spot.id }, props: { spot } }));
@@ -48,7 +48,7 @@ const unsplashTotal = sections.reduce(
         </p>
       )}
       <div class="spot-links">
-        <a class="link-arrow" href="/trips/">すべての撮影会を見る →</a>
+        <a class="link-arrow" href="/gallery/">フォトギャラリーを見る →</a>
         <a class="link-arrow" href="/">京都の眺めに戻る →</a>
       </div>
     </header>
@@ -57,12 +57,12 @@ const unsplashTotal = sections.reduce(
       <article class="spot-roll">
         <div class="roll-head">
           <div>
-            <p class="edge">{formatDateJa(trip.data.date)} · {trip.data.place} · {photos.length}枚</p>
+            <p class="edge">{rollLabel(trip)}{trip.data.kind !== 'personal' && ` · ${formatDateJa(trip.data.date)}`} · {trip.data.place} · {photos.length}枚</p>
             <h2>{trip.data.title}</h2>
             {trip.data.sample && <SampleBadge />}
           </div>
           <a class="link-arrow" href={`/trips/${encodeURIComponent(trip.id)}/`}>
-            この撮影会の全記録（{trip.data.photos.length}枚）→
+            この記録のすべての写真（{trip.data.photos.length}枚）→
           </a>
         </div>
         <PhotoGallery photos={photos} date={trip.data.date} />

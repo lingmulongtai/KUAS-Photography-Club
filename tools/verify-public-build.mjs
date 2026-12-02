@@ -31,6 +31,7 @@ for (const path of ['index.html','en/index.html']) {
   assert.deepEqual([...select.matchAll(/<option\b[^>]*value="([^"]+)"/g)].map(m=>m[1]),[...SPOTS.map(s=>s.id),...REGIONAL_PLACES.map(p=>'region-'+p.id),...EXTRA_LANDMARKS.map(m=>m.id)], `Unreachable map spot: ${path}`);
 }
 for (const route of ['index.html', 'about/index.html', 'join/index.html', 'schedule/index.html', 'trips/index.html',
+  'gallery/index.html', 'activities/index.html', 'en/gallery/index.html', 'en/activities/index.html',
   'contact/index.html', 'guidelines/index.html', 'guidelines/en/index.html', 'learn/index.html',
   'learn/editing/index.html', 'en/learn/editing/index.html',
   'en/index.html', 'en/about/index.html', 'en/join/index.html', 'en/schedule/index.html', 'en/trips/index.html', 'en/contact/index.html']) {

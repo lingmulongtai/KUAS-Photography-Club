@@ -1,0 +1,325 @@
+---
+/** The club's activity log as a year-by-year timeline, with photos linked where they are published. */
+import Base from '../layouts/Base.astro';
+import { ACTIVITY_KIND_LABEL, activityLog, type Activity } from '../data/activity-log';
+import { getTrips } from '../lib/trips';
+import { thumbOf } from '../lib/thumbs';
+
+interface Props { lang: 'ja' | 'en' }
+const { lang } = Astro.props;
+const en = lang === 'en';
+const local = (path: string) => (en ? `/en${path}` : path);
+
+const trips = new Map((await getTrips()).map((t) => [t.id, t]));
+const dot = (d: string) => d.replaceAll('-', '.');
+const when = (a: Activity) => {
+  if (!a.end) return dot(a.date);
+  const [y, m] = a.date.split('-');
+  const [ey, em, ed] = a.end.split('-');
+  return y === ey && m === em ? `${dot(a.date)}–${ed}` : `${dot(a.date)}–${dot(a.end)}`;
+};
+const entries = activityLog.map((a) => {
+  const trip = a.trip ? trips.get(a.trip) : undefined;
+  return {
+    ...a,
+    when: when(a),
+    photos: trip && trip.data.photos.length > 0
+      ? {
+          href: `/trips/${encodeURIComponent(trip.id)}/`,
+          count: trip.data.photos.length,
+          thumbs: trip.data.photos.slice(0, 4).map((p) => ({ src: thumbOf(p.src), alt: p.alt })),
+        }
+      : null,
+  };
+});
+const years = [...new Set(entries.map((e) => e.date.slice(0, 4)))];
+const outings = activityLog.filter((a) => a.kind === 'outing').length;
+const festivals = activityLog.filter((a) => a.kind === 'festival').length;
+const withPhotos = entries.filter((e) => e.photos).length;
+const first = activityLog[0].date.slice(0, 4);
+const last = activityLog[activityLog.length - 1].date.slice(0, 4);
+---
+<Base
+  lang={lang}
+  title={en ? 'Activity log' : '活動の記録'}
+  description={en
+    ? 'A timeline of KUAS Photography Club activities since May 2025: photo outings, campus festivals, events and recruiting.'
+    : '京都先端科学大学写真部の活動の記録。2025年5月からの撮影会、学園祭での展示、イベント撮影、部員勧誘などを年表にまとめています。'}
+>
+  <section class="wrap act-page">
+    <header class="act-head">
+      <p class="edge">ACTIVITY LOG ▸ {first}–{last}</p>
+      <h1>{en ? 'Activity log' : '活動の記録'}</h1>
+      <p class="lead">
+        {en
+          ? 'Everything we have done together since we started as a photography circle in May 2025: photo outings, festivals, events and recruiting.'
+          : '2025年5月に写真同好会として活動を始めてからの、撮影会・学園祭・イベント・部員勧誘などの記録です。'}
+      </p>
+      <dl class="act-stats">
+        <div><dt>{en ? 'Photo outings' : '撮影会'}</dt><dd class="num">{outings}<span>{en ? '' : '回'}</span></dd></div>
+        <div><dt>{en ? 'Campus festivals' : '学園祭'}</dt><dd class="num">{festivals}<span>{en ? '' : '回'}</span></dd></div>
+        <div><dt>{en ? 'All activities' : '活動の総数'}</dt><dd class="num">{activityLog.length}<span>{en ? '' : '件'}</span></dd></div>
+      </dl>
+      <div class="act-links">
+        <a class="link-arrow" href={local('/gallery/')}>{en ? 'Photo gallery →' : 'フォトギャラリー →'}</a>
+        <a class="link-arrow" href="/trips/">{en ? 'Club outing records (Japanese) →' : '撮影会の記録 →'}</a>
+      </div>
+      {withPhotos > 0 && (
+        <p class="small muted">
+          {en
+            ? `Photos are published for ${withPhotos} of these activities so far.`
+            : `写真を掲載している活動には「写真を見る」を付けています（現在${withPhotos}件）。`}
+        </p>
+      )}
+    </header>
+
+    {years.map((year) => (
+      <section class="act-year" aria-labelledby={`act-${year}`}>
+        <h2 id={`act-${year}`} class="act-year-title num">{year}</h2>
+        <ol class="act-list">
+          {entries.filter((e) => e.date.startsWith(year)).map((e) => (
+            <li class="act-item" data-kind={e.kind}>
+              <time class="act-date num" datetime={e.date}>{e.when}</time>
+              <div class="act-body">
+                <p class="act-kind"><span class="act-chip">{ACTIVITY_KIND_LABEL[e.kind][lang]}</span></p>
+                <h3 class="act-title">{e.title[lang]}</h3>
+                {e.detail && <p class="act-detail">{e.detail[lang]}</p>}
+                {e.photos && (
+                  <a class="act-photos" href={e.photos.href}>
+                    <span class="act-thumbs" aria-hidden="true">
+                      {e.photos.thumbs.map((t) => <img src={t.src} alt="" loading="lazy" decoding="async" width="96" height="96" />)}
+                    </span>
+                    <span class="act-photos-label">{en ? `See photos (${e.photos.count}) →` : `写真を見る（${e.photos.count}枚）→`}</span>
+                  </a>
+                )}
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
+    ))}
+  </section>
+</Base>
+
+<style>
+  .act-page {
+    display: grid;
+    gap: clamp(36px, 5vw, 56px);
+    padding-top: clamp(40px, 6vw, 80px);
+    padding-bottom: clamp(56px, 8vw, 96px);
+  }
+
+  .act-head {
+    display: grid;
+    gap: 14px;
+    max-width: 46rem;
+  }
+
+  .act-head h1 {
+    font-size: var(--step-5);
+  }
+
+  .act-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 36px;
+    margin: 4px 0 0;
+  }
+
+  .act-stats div {
+    display: grid;
+  }
+
+  .act-stats dt {
+    font: 700 12px/1.4 var(--body);
+    color: var(--muted);
+    letter-spacing: 0.08em;
+  }
+
+  .act-stats dd {
+    margin: 0;
+    font: 700 clamp(28px, 4vw, 38px)/1.1 var(--latin);
+    color: var(--ink);
+  }
+
+  .act-stats dd span {
+    margin-left: 2px;
+    font: 700 14px/1 var(--body);
+  }
+
+  .act-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 24px;
+  }
+
+  .act-year {
+    display: grid;
+    grid-template-columns: clamp(4.5rem, 10vw, 7rem) minmax(0, 1fr);
+    gap: 0 clamp(16px, 3vw, 36px);
+    align-items: start;
+  }
+
+  .act-year-title {
+    position: sticky;
+    top: calc(var(--header-h) + 16px);
+    margin: 0;
+    font: 700 clamp(26px, 4vw, 40px)/1 var(--latin);
+    color: var(--accent);
+  }
+
+  .act-list {
+    list-style: none;
+    margin: 0;
+    padding: 0 0 0 22px;
+    border-left: 2px solid var(--line);
+    display: grid;
+  }
+
+  .act-item {
+    position: relative;
+    display: grid;
+    grid-template-columns: 7.5rem minmax(0, 1fr);
+    gap: 4px 20px;
+    padding: 16px 0 18px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .act-item:last-child {
+    border-bottom: 0;
+  }
+
+  .act-item::before {
+    content: '';
+    position: absolute;
+    left: -29px;
+    top: 22px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--raise);
+    border: 2px solid var(--line-strong);
+  }
+
+  .act-item[data-kind='outing']::before {
+    background: var(--brand);
+    border-color: var(--brand);
+  }
+
+  .act-item[data-kind='festival']::before,
+  .act-item[data-kind='camp']::before {
+    background: #ffc46b;
+    border-color: #ffc46b;
+  }
+
+  .act-date {
+    padding-top: 2px;
+    font: 600 14px/1.5 var(--latin);
+    color: var(--muted);
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+
+  .act-body {
+    display: grid;
+    gap: 4px;
+    justify-items: start;
+  }
+
+  .act-kind {
+    margin: 0;
+  }
+
+  .act-chip {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: var(--brand-pale);
+    color: var(--accent);
+    font: 700 11.5px/1.5 var(--body);
+    letter-spacing: 0.04em;
+  }
+
+  .act-item[data-kind='festival'] .act-chip,
+  .act-item[data-kind='camp'] .act-chip {
+    background: var(--warning-bg);
+    color: #7a4a00;
+  }
+
+  .act-item[data-kind='recruiting'] .act-chip,
+  .act-item[data-kind='welcome'] .act-chip {
+    background: transparent;
+    border: 1px solid var(--line-strong);
+    color: var(--muted);
+  }
+
+  .act-title {
+    margin: 0;
+    font-size: var(--step-1);
+    line-height: 1.5;
+  }
+
+  .act-detail {
+    margin: 0;
+    color: var(--ink);
+  }
+
+  .act-photos {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    margin-top: 8px;
+    color: var(--accent);
+    font-weight: 700;
+    text-decoration: none;
+  }
+
+  .act-thumbs {
+    display: flex;
+    gap: 4px;
+  }
+
+  .act-thumbs img {
+    width: 64px;
+    height: 64px;
+    object-fit: cover;
+    border-radius: var(--radius-sm);
+    background: var(--brand-pale);
+  }
+
+  .act-photos:hover .act-photos-label {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+
+  @media (max-width: 720px) {
+    .act-year {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+    }
+
+    .act-year-title {
+      position: static;
+    }
+
+    .act-list {
+      padding-left: 18px;
+    }
+
+    .act-item {
+      grid-template-columns: minmax(0, 1fr);
+      padding: 14px 0 16px;
+    }
+
+    .act-item::before {
+      left: -25px;
+      top: 20px;
+    }
+
+    .act-thumbs img {
+      width: 56px;
+      height: 56px;
+    }
+  }
+</style>

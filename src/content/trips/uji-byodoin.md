@@ -1,6 +1,7 @@
 ---
 title: 宇治・平等院鳳凰堂
 date: '2023-10-04'
+kind: personal
 place: 京都府宇治市（平等院・宇治周辺）
 spot: byodoin
 summary: 平等院鳳凰堂の建築や阿字池のリフレクション、宇治の街並みを撮った記録。

@@ -273,9 +273,9 @@ export function startHome(driver?: SceneDriver) {
         : realTrips.length >= 1 && activeSpotId
           ? `/trips/spots/${encodeURIComponent(activeSpotId)}/`
           : en
-            ? '/en/trips/'
-            : '/trips/';
-    if (selected || realTrips.length) spotRecords.href = en && !realTrips.length ? '/en/trips/' : galleryHref;
+            ? '/en/gallery/'
+            : '/gallery/';
+    if (selected || realTrips.length) spotRecords.href = en && !realTrips.length ? '/en/gallery/' : galleryHref;
     const placeName = selected?.[en ? 'en' : 'ja'] ?? VIEWS[demo?.view ?? 'shogunzuka'][en ? 'en' : 'ja'];
     placeStatus.textContent = arrived
       ? en
@@ -292,11 +292,11 @@ export function startHome(driver?: SceneDriver) {
           ? realTrips[0].title
           : realTrips.length > 1
             ? en
-              ? `${realTrips.length} outing records`
-              : `${realTrips.length}件の撮影会記録`
+              ? `${realTrips.length} photo records`
+              : `${realTrips.length}件の写真記録`
             : en
-              ? 'No published outing photos for this spot yet.'
-              : 'この場所の撮影会記録はまだ掲載されていません。';
+              ? 'No published photos for this spot yet.'
+              : 'この場所の写真はまだ掲載されていません。';
       const previews = realTrips
         .flatMap((t) => (t.photos?.length ? t.photos : t.src ? [{ src: t.src, alt: t.alt, credit: t.credit }] : []))
         .slice(0, 6);
@@ -318,7 +318,7 @@ export function startHome(driver?: SceneDriver) {
       spotThumbs.hidden = previews.length === 0;
       spotThumbs.classList.toggle('is-single', previews.length === 1);
       spotMore.href = galleryHref;
-      spotMoreLabel.textContent = realTrips.length > 0 ? (en ? 'View gallery' : '詳しく見る') : en ? 'All outings' : '撮影会一覧へ';
+      spotMoreLabel.textContent = realTrips.length > 0 ? (en ? 'View gallery' : '詳しく見る') : en ? 'Photo gallery' : 'ギャラリーへ';
       spotBack.textContent = en ? '← Back to view' : '← 街の眺めに戻る';
     }
     return { selected, hasRecords: Boolean(selected || realTrips.length), atPanorama, atSpot };

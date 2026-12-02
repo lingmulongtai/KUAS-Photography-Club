@@ -1,6 +1,7 @@
 ---
 title: 八坂の塔・八坂通り
 date: '2023-02-22'
+kind: personal
 place: 京都市東山区（法観寺五重塔・八坂通り・八坂庚申堂）
 spot: yasaka
 summary: 八坂通りから望む法観寺五重塔（八坂の塔）と、八坂庚申堂の風景。

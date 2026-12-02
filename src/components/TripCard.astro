@@ -1,6 +1,6 @@
 ---
 import SampleBadge from './SampleBadge.astro';
-import { credit, formatDate, type Trip } from '../lib/trips';
+import { credit, formatDate, rollLabel, type Trip } from '../lib/trips';
 interface Props { trip: Trip }
 const { trip } = Astro.props;
 const { title, date, place, summary, photos, sample } = trip.data;
@@ -10,7 +10,7 @@ const photo = photos[0];
   <a href={`/trips/${trip.id}/`} aria-label={`${title}（${formatDate(date)}）の記録を見る`}>
     <div class="photo"><img src={photo.src} alt={photo.alt} width="600" height="400" loading="lazy" decoding="async" /></div>
     <div class="body">
-      <p class="edge"><time datetime={date.toISOString().slice(0, 10)}>{formatDate(date)}</time> · {photos.length}枚</p>
+      <p class="edge">{rollLabel(trip)} · <time datetime={date.toISOString().slice(0, 10)}>{formatDate(date)}</time> · {photos.length}枚</p>
       <h3>{title}</h3>
       <p class="small muted">{place}</p>
       <p>{summary}</p>

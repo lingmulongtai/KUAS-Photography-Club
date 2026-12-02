@@ -1,0 +1,634 @@
+---
+/**
+ * Every published photo in one wall: club photo outings and members' personal shoots, filterable.
+ * Tiles load small thumbnails; selecting one opens the full photo with its roll, credit and licence.
+ */
+import Base from '../layouts/Base.astro';
+import { credit, formatDate, getTrips, rollLabel, type Trip } from '../lib/trips';
+import { thumbOf } from '../lib/thumbs';
+
+interface Props { lang: 'ja' | 'en' }
+const { lang } = Astro.props;
+const en = lang === 'en';
+const PAGE = 48;
+
+const trips = await getTrips();
+const groupOf = (t: Trip) => (t.data.kind === 'personal' ? 'personal' : 'club');
+const perRoll = trips.map((t) =>
+  t.data.photos.map((p) => ({
+    group: groupOf(t),
+    src: p.src,
+    thumb: thumbOf(p.src),
+    alt: p.alt,
+    caption: p.caption ?? '',
+    credit: credit(p, t.data.date),
+    unsplash: p.unsplash ?? '',
+    title: t.data.title,
+    href: `/trips/${encodeURIComponent(t.id)}/`,
+    label: rollLabel(t, lang),
+    badge: t.data.kind === 'outing' && t.data.outing ? (en ? `#${t.data.outing}` : `第${t.data.outing}回`) : '',
+    date: t.data.kind === 'personal' ? '' : formatDate(t.data.date),
+  })),
+);
+// Deal one photo from each roll in turn (newest roll first) so no single roll fills the wall.
+const items: (typeof perRoll)[number] = [];
+for (let i = 0; perRoll.some((r) => i < r.length); i++) {
+  for (const r of perRoll) if (i < r.length) items.push(r[i]);
+}
+const clubCount = items.filter((i) => i.group === 'club').length;
+const personalCount = items.length - clubCount;
+const hasEvents = trips.some((t) => t.data.kind === 'event');
+const clubName = en ? (hasEvents ? 'Outings & events' : 'Club outings') : hasEvents ? '撮影会・イベント' : '撮影会';
+const filters = [
+  { id: 'all', label: en ? 'All' : 'すべて', count: items.length },
+  { id: 'club', label: clubName, count: clubCount },
+  { id: 'personal', label: en ? 'Personal shoots' : '個人撮影', count: personalCount },
+];
+const collections = (group: 'club' | 'personal') =>
+  trips.filter((t) => groupOf(t) === group && t.data.photos.length > 0).map((t) => ({
+    href: `/trips/${encodeURIComponent(t.id)}/`,
+    title: t.data.title,
+    label: rollLabel(t, lang),
+    date: group === 'club' ? formatDate(t.data.date) : '',
+    count: t.data.photos.length,
+    cover: thumbOf(t.data.photos[0].src),
+    alt: t.data.photos[0].alt,
+  }));
+const local = (path: string) => (en ? `/en${path}` : path);
+---
+<Base
+  lang={lang}
+  title={en ? 'Photo gallery' : 'フォトギャラリー'}
+  description={en
+    ? 'Photos from KUAS Photography Club outings and members’ personal shoots, in one gallery.'
+    : '京都先端科学大学写真部のフォトギャラリー。部の撮影会で撮った写真と、部員が個人で撮った写真をまとめています。'}
+>
+  <section class="wrap gallery-page" data-gallery-wall data-page={PAGE} data-lang={lang}>
+    <header class="gw-head">
+      <p class="edge">PHOTO GALLERY ▸ {items.length} FRAMES</p>
+      <h1>{en ? 'Photo gallery' : 'フォトギャラリー'}</h1>
+      <p class="lead">
+        {en
+          ? 'Photos from our club photo outings and from members’ own shoots. Photos taken at a club outing carry its number.'
+          : '部の撮影会で撮った写真と、部員が個人で撮った写真を集めました。撮影会の写真には、第何回の撮影会かを表示しています。'}
+      </p>
+      <div class="gw-links">
+        <a class="link-arrow" href="/trips/">{en ? 'Club outing records (Japanese) →' : '撮影会の記録 →'}</a>
+        <a class="link-arrow" href={local('/activities/')}>{en ? 'Activity log →' : '活動の記録 →'}</a>
+      </div>
+    </header>
+
+    <div class="gw-bar">
+      <div class="gw-filters" role="group" aria-label={en ? 'Show photos' : '表示する写真'}>
+        {filters.map((f) => (
+          <button type="button" class="gw-filter" data-filter={f.id} aria-pressed={f.id === 'all' ? 'true' : 'false'}>
+            {f.label}<span class="gw-filter-count num">{f.count}</span>
+          </button>
+        ))}
+      </div>
+      <p class="gw-status small muted" aria-live="polite" data-status
+        data-template={en ? 'Showing {shown} of {total} photos' : '{total}枚中 {shown}枚を表示'}>
+        {en ? `Showing ${Math.min(PAGE, items.length)} of ${items.length} photos` : `${items.length}枚中 ${Math.min(PAGE, items.length)}枚を表示`}
+      </p>
+    </div>
+
+    <ul class="gw-wall" role="list">
+      {items.map((it, i) => (
+        <li class="gw-tile" data-group={it.group} hidden={i >= PAGE}>
+          <button
+            type="button"
+            class="gw-open"
+            data-src={it.src}
+            data-alt={it.alt}
+            data-title={it.title}
+            data-href={it.href}
+            data-label={it.label}
+            data-date={it.date}
+            data-caption={it.caption}
+            data-credit={it.credit}
+            data-unsplash={it.unsplash}
+            aria-label={en ? `Enlarge: ${it.alt} (${it.label}, ${it.title})` : `拡大して見る：${it.alt}（${it.label}・${it.title}）`}
+          >
+            <img src={it.thumb} alt={it.alt} loading="lazy" decoding="async" width="300" height="300" />
+            {it.badge && <span class="gw-badge" aria-hidden="true">{it.badge}</span>}
+          </button>
+        </li>
+      ))}
+    </ul>
+
+    <div class="gw-more-row">
+      <button type="button" class="btn gw-more" data-more data-template={en ? 'Show more ({rest} left)' : 'もっと見る（残り{rest}枚）'} hidden={items.length <= PAGE}>
+        {en ? `Show more (${items.length - PAGE} left)` : `もっと見る（残り${items.length - PAGE}枚）`}
+      </button>
+    </div>
+
+    <dialog class="gw-lightbox" aria-label={en ? 'Enlarged photo' : '写真を拡大表示'}>
+      <div class="gw-lb-inner">
+        <img class="gw-lb-img" alt="" />
+        <div class="gw-lb-meta">
+          <p class="gw-lb-roll">
+            <span class="gw-lb-label"></span>
+            <span class="gw-lb-date num"></span>
+          </p>
+          <a class="gw-lb-title"></a>
+          <p class="gw-lb-caption"></p>
+          <p class="gw-lb-credit-row">
+            <span class="gw-lb-credit"></span>
+            <a class="gw-lb-unsplash" target="_blank" rel="noopener noreferrer" hidden>{en ? 'Published on Unsplash · free to use ↗' : 'Unsplash公開・フリー利用可 ↗'}</a>
+          </p>
+        </div>
+        <div class="gw-lb-nav">
+          <button type="button" class="btn" data-step="-1" aria-label={en ? 'Previous photo' : '前の写真'}>←</button>
+          <span class="gw-lb-count num"></span>
+          <button type="button" class="btn" data-step="1" aria-label={en ? 'Next photo' : '次の写真'}>→</button>
+          <button type="button" class="btn gw-lb-close" aria-label={en ? 'Close' : '閉じる'}>{en ? 'Close ✕' : '閉じる ✕'}</button>
+        </div>
+      </div>
+    </dialog>
+  </section>
+
+  {(['club', 'personal'] as const).map((group) => {
+    const list = collections(group);
+    if (!list.length) return null;
+    return (
+      <section class="section gw-collections" aria-labelledby={`gw-${group}`}>
+        <div class="wrap">
+          <div class="gw-collections-head">
+            <div class="section-head">
+              <p class="edge">{group === 'club' ? 'CLUB OUTINGS' : 'PERSONAL SHOOTS'}</p>
+              <h2 id={`gw-${group}`}>{group === 'club' ? (en ? 'Club outing records' : '撮影会の記録') : (en ? 'Personal collections' : '個人撮影のコレクション')}</h2>
+            </div>
+            {group === 'club' && <a class="link-arrow" href="/trips/">{en ? 'All club outings →' : 'すべての撮影会 →'}</a>}
+          </div>
+          <ul class="gw-cards" role="list">
+            {list.map((c) => (
+              <li>
+                <a class="gw-card" href={c.href}>
+                  <span class="gw-card-photo"><img src={c.cover} alt="" loading="lazy" decoding="async" width="320" height="220" /></span>
+                  <span class="gw-card-body">
+                    <span class="gw-card-label">{c.label}{c.date && <span class="num"> · {c.date}</span>}</span>
+                    <span class="gw-card-title" lang={en ? 'ja' : undefined}>{c.title}</span>
+                    <span class="gw-card-count small muted">{en ? `${c.count} photos` : `${c.count}枚`}</span>
+                  </span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </section>
+    );
+  })}
+</Base>
+
+<script>
+  document.querySelectorAll<HTMLElement>('[data-gallery-wall]').forEach((root) => {
+    const page = Number(root.dataset.page) || 48;
+    const tiles = Array.from(root.querySelectorAll<HTMLLIElement>('.gw-tile'));
+    const filterButtons = Array.from(root.querySelectorAll<HTMLButtonElement>('.gw-filter'));
+    const status = root.querySelector<HTMLElement>('[data-status]')!;
+    const more = root.querySelector<HTMLButtonElement>('[data-more]')!;
+    let filter = 'all';
+    let limit = page;
+
+    const matches = (tile: HTMLElement) => filter === 'all' || tile.dataset.group === filter;
+    const apply = () => {
+      let seen = 0;
+      for (const tile of tiles) {
+        const ok = matches(tile);
+        tile.hidden = !ok || seen >= limit;
+        if (ok) seen++;
+      }
+      const shown = Math.min(seen, limit);
+      status.textContent = (status.dataset.template ?? '').replace('{shown}', String(shown)).replace('{total}', String(seen));
+      more.hidden = seen <= limit;
+      more.textContent = (more.dataset.template ?? '').replace('{rest}', String(seen - limit));
+    };
+
+    const setFilter = (id: string) => {
+      filter = filterButtons.some((b) => b.dataset.filter === id) ? id : 'all';
+      limit = page;
+      filterButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filter === filter)));
+      apply();
+    };
+    filterButtons.forEach((b) =>
+      b.addEventListener('click', () => {
+        setFilter(b.dataset.filter ?? 'all');
+        const url = new URL(location.href);
+        if (filter === 'all') url.searchParams.delete('show');
+        else url.searchParams.set('show', filter);
+        history.replaceState(null, '', url);
+      }),
+    );
+    more.addEventListener('click', () => {
+      const firstNew = tiles.filter(matches)[limit];
+      limit += page;
+      apply();
+      firstNew?.querySelector<HTMLButtonElement>('.gw-open')?.focus({ preventScroll: true });
+    });
+    setFilter(new URLSearchParams(location.search).get('show') ?? 'all');
+
+    // lightbox over the tiles currently shown
+    const dialog = root.querySelector<HTMLDialogElement>('.gw-lightbox')!;
+    const img = dialog.querySelector<HTMLImageElement>('.gw-lb-img')!;
+    const label = dialog.querySelector('.gw-lb-label')!;
+    const date = dialog.querySelector('.gw-lb-date')!;
+    const title = dialog.querySelector<HTMLAnchorElement>('.gw-lb-title')!;
+    const caption = dialog.querySelector('.gw-lb-caption')!;
+    const cred = dialog.querySelector('.gw-lb-credit')!;
+    const unsplash = dialog.querySelector<HTMLAnchorElement>('.gw-lb-unsplash')!;
+    const count = dialog.querySelector('.gw-lb-count')!;
+    let list: HTMLButtonElement[] = [];
+    let index = 0;
+    let opener: HTMLButtonElement | null = null;
+
+    const show = (i: number) => {
+      index = (i + list.length) % list.length;
+      const d = list[index].dataset;
+      img.src = d.src ?? '';
+      img.alt = d.alt ?? '';
+      label.textContent = d.label ?? '';
+      date.textContent = d.date ? `· ${d.date}` : '';
+      title.textContent = `${d.title ?? ''} →`;
+      title.href = d.href ?? '#';
+      caption.textContent = d.caption ?? '';
+      cred.textContent = d.credit ?? '';
+      if (d.unsplash) {
+        unsplash.href = d.unsplash;
+        unsplash.hidden = false;
+      } else {
+        unsplash.removeAttribute('href');
+        unsplash.hidden = true;
+      }
+      count.textContent = `${index + 1} / ${list.length}`;
+    };
+    root.querySelector('.gw-wall')?.addEventListener('click', (e) => {
+      const button = (e.target as Element).closest<HTMLButtonElement>('.gw-open');
+      if (!button) return;
+      list = tiles.filter((t) => !t.hidden).map((t) => t.querySelector<HTMLButtonElement>('.gw-open')!);
+      opener = button;
+      show(list.indexOf(button));
+      dialog.showModal();
+    });
+    dialog.querySelectorAll<HTMLButtonElement>('[data-step]').forEach((b) => b.addEventListener('click', () => show(index + Number(b.dataset.step))));
+    dialog.querySelector('.gw-lb-close')?.addEventListener('click', () => dialog.close());
+    dialog.addEventListener('click', (e) => {
+      if (e.target === dialog) dialog.close();
+    });
+    dialog.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight') show(index + 1);
+      if (e.key === 'ArrowLeft') show(index - 1);
+    });
+    let touchX = 0;
+    dialog.addEventListener('touchstart', (e) => { touchX = e.touches[0].clientX; }, { passive: true });
+    dialog.addEventListener('touchend', (e) => {
+      const dx = e.changedTouches[0].clientX - touchX;
+      if (Math.abs(dx) > 50) show(index + (dx < 0 ? 1 : -1));
+    });
+    dialog.addEventListener('close', () => {
+      img.removeAttribute('src');
+      opener?.focus();
+    });
+  });
+</script>
+
+<style>
+  .gallery-page {
+    display: grid;
+    gap: 22px;
+    padding-top: clamp(40px, 6vw, 80px);
+    padding-bottom: clamp(32px, 5vw, 56px);
+  }
+
+  .gw-head {
+    display: grid;
+    gap: 14px;
+    max-width: 46rem;
+  }
+
+  .gw-head h1 {
+    font-size: var(--step-5);
+  }
+
+  .gw-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 24px;
+  }
+
+  .gw-bar {
+    position: sticky;
+    top: var(--header-h);
+    z-index: 5;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 18px;
+    padding-block: 10px;
+    background: color-mix(in srgb, var(--base) 92%, transparent);
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .gw-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .gw-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 8px 16px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: var(--raise);
+    color: var(--ink);
+    font: 700 14px/1.2 var(--body);
+    cursor: pointer;
+    transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+  }
+
+  .gw-filter:hover {
+    border-color: var(--accent);
+  }
+
+  .gw-filter[aria-pressed='true'] {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--on-ink);
+  }
+
+  .gw-filter-count {
+    font-size: 12px;
+    opacity: 0.7;
+  }
+
+  .gw-status {
+    margin: 0;
+  }
+
+  .gw-wall {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 6px;
+  }
+
+  .gw-tile[hidden] {
+    display: none;
+  }
+
+  .gw-open {
+    position: relative;
+    display: block;
+    width: 100%;
+    aspect-ratio: 1;
+    padding: 0;
+    border: 0;
+    border-radius: 2px;
+    overflow: hidden;
+    background: var(--brand-pale);
+    cursor: zoom-in;
+  }
+
+  .gw-open img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transition: transform 0.5s, filter 0.3s;
+  }
+
+  .gw-open:hover img {
+    transform: scale(1.04);
+  }
+
+  .gw-open:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .gw-badge {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(8, 14, 18, 0.72);
+    color: #fff;
+    font: 700 11px/1.5 var(--body);
+    letter-spacing: 0.04em;
+    pointer-events: none;
+  }
+
+  .gw-more-row {
+    display: flex;
+    justify-content: center;
+  }
+
+  .gw-more[hidden] {
+    display: none;
+  }
+
+  .gw-lightbox {
+    width: min(96vw, 1400px);
+    max-height: 96vh;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius);
+    background: var(--rebate);
+    color: var(--hud);
+  }
+
+  .gw-lightbox::backdrop {
+    background: rgba(3, 4, 6, 0.88);
+  }
+
+  .gw-lightbox .btn {
+    border-color: var(--hud-line);
+    color: var(--hud);
+  }
+
+  .gw-lightbox .btn:hover {
+    background: var(--hud);
+    color: var(--rebate);
+  }
+
+  .gw-lb-inner {
+    display: grid;
+    gap: 12px;
+    padding: 14px;
+  }
+
+  .gw-lb-img {
+    width: 100%;
+    max-height: 72vh;
+    object-fit: contain;
+  }
+
+  .gw-lb-meta {
+    display: grid;
+    gap: 3px;
+    font-size: 14px;
+  }
+
+  .gw-lb-meta p {
+    margin: 0;
+  }
+
+  .gw-lb-roll {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 6px;
+    font: 700 12px/1.5 var(--body);
+    color: var(--brand);
+    letter-spacing: 0.04em;
+  }
+
+  .gw-lb-title {
+    color: var(--hud);
+    font-weight: 700;
+    text-underline-offset: 4px;
+  }
+
+  .gw-lb-caption {
+    opacity: 0.8;
+  }
+
+  .gw-lb-credit-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    font: 600 12px/1.5 var(--latin);
+  }
+
+  .gw-lb-credit {
+    opacity: 0.7;
+  }
+
+  .gw-lb-unsplash {
+    color: var(--brand);
+    text-underline-offset: 3px;
+  }
+
+  .gw-lb-nav {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .gw-lb-count {
+    min-width: 5em;
+    text-align: center;
+    color: var(--brand);
+  }
+
+  .gw-lb-close {
+    margin-left: auto;
+  }
+
+  .gw-collections-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: end;
+    gap: 12px 24px;
+    margin-bottom: 24px;
+  }
+
+  .gw-cards {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 18px;
+  }
+
+  .gw-card {
+    display: grid;
+    height: 100%;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow: hidden;
+    background: var(--raise);
+    color: var(--ink);
+    text-decoration: none;
+    transition: transform 0.25s, box-shadow 0.25s;
+  }
+
+  .gw-card:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow);
+  }
+
+  .gw-card-photo {
+    display: block;
+    aspect-ratio: 16 / 10;
+    overflow: hidden;
+    background: var(--brand-pale);
+  }
+
+  .gw-card-photo img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .gw-card-body {
+    display: grid;
+    gap: 4px;
+    padding: 14px 16px 16px;
+  }
+
+  .gw-card-label {
+    font: 700 12px/1.4 var(--body);
+    color: var(--accent);
+    letter-spacing: 0.04em;
+  }
+
+  .gw-card-title {
+    font-weight: 700;
+    line-height: 1.5;
+  }
+
+  .gw-card:hover .gw-card-title {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+
+  @media (max-width: 640px) {
+    .gw-wall {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 3px;
+    }
+
+    .gw-badge {
+      left: 4px;
+      bottom: 4px;
+      padding: 1px 6px;
+      font-size: 10px;
+    }
+
+    .gw-filter {
+      min-height: 36px;
+      padding: 6px 12px;
+      font-size: 13px;
+    }
+
+    .gw-cards {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .gw-card-body {
+      padding: 10px 12px 12px;
+    }
+  }
+</style>
