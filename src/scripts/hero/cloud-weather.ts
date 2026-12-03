@@ -104,3 +104,82 @@ export function createCloudMotion() {
     },
   };
 }
+
+/**
+ * Critically-damped shadow tracker for time travel: glides ~1.8-2.2 s behind sun & wind shifts
+ * and outputs a projected ground-space shutter streak (in weather-map units) for soft motion blur.
+ */
+export function createCloudShadowMotion() {
+  const OMEGA = 1.75;
+  const K_H = 1500 * 0.00011; // reference cloud height (1500 m) * WEATHER_SCALE
+  const DEADBAND = 0.002;
+  const MAX_BLUR = 0.2;
+  let initialized = false;
+  let windX = 0, windY = 0, velX = 0, velY = 0;
+  let sunX = 0, sunY = 1, sunZ = 0, sunVx = 0, sunVy = 0, sunVz = 0;
+
+  const normalize = (x: number, y: number, z: number): readonly [number, number, number] => {
+    const len = Math.hypot(x, y, z) || 1;
+    return [x / len, y / len, z / len];
+  };
+  const proj = (x: number, y: number, z: number): readonly [number, number] => {
+    const s = Math.max(y, 0.08);
+    return [x / s, z / s];
+  };
+  const springStep = (cur: number, target: number, vel: number, h: number): readonly [number, number] => {
+    const decay = Math.exp(-OMEGA * h);
+    const diff = cur - target;
+    const temp = (vel + OMEGA * diff) * h;
+    return [target + (diff + temp) * decay, (vel - OMEGA * temp) * decay];
+  };
+
+  return {
+    step(
+      targetSeconds: number,
+      dt: number,
+      wind: readonly [number, number],
+      sunDir: { x: number; y: number; z: number },
+      reducedMotion = false,
+    ) {
+      const tx = Number.isFinite(targetSeconds) ? targetSeconds * wind[0] : windX;
+      const ty = Number.isFinite(targetSeconds) ? targetSeconds * wind[1] : windY;
+      const [sx, sy, sz] = normalize(sunDir.x, sunDir.y, sunDir.z);
+      if (!initialized || reducedMotion) {
+        initialized = true;
+        windX = tx; windY = ty; velX = velY = 0;
+        sunX = sx; sunY = sy; sunZ = sz; sunVx = sunVy = sunVz = 0;
+        return {
+          wind: [windX, windY] as const,
+          sunDir: [sunX, sunY, sunZ] as const,
+          blur: [0, 0] as const,
+        };
+      }
+      const h = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0;
+      const [prevPx, prevPz] = proj(sunX, sunY, sunZ);
+      if (h > 0) {
+        [windX, velX] = springStep(windX, tx, velX, h);
+        [windY, velY] = springStep(windY, ty, velY, h);
+        [sunX, sunVx] = springStep(sunX, sx, sunVx, h);
+        [sunY, sunVy] = springStep(sunY, sy, sunVy, h);
+        [sunZ, sunVz] = springStep(sunZ, sz, sunVz, h);
+        [sunX, sunY, sunZ] = normalize(sunX, sunY, sunZ);
+      }
+      const [curPx, curPz] = proj(sunX, sunY, sunZ);
+      const [targetPx, targetPz] = proj(sx, sy, sz);
+      const dPxDt = h > 0 ? (curPx - prevPx) / h : 0;
+      const dPzDt = h > 0 ? (curPz - prevPz) / h : 0;
+      const remX = tx - windX - (targetPx - curPx) * K_H;
+      const remY = ty - windY - (targetPz - curPz) * K_H;
+      const rawX = velX - dPxDt * K_H + 0.32 * remX;
+      const rawY = velY - dPzDt * K_H + 0.32 * remY;
+      const mag = Math.hypot(rawX, rawY);
+      const amt = Math.min(MAX_BLUR, Math.max(0, (mag - DEADBAND) * 1.25));
+      const scale = mag > 0 && amt > 0 ? amt / mag : 0;
+      return {
+        wind: [windX, windY] as const,
+        sunDir: [sunX, sunY, sunZ] as const,
+        blur: [rawX * scale, rawY * scale] as const,
+      };
+    },
+  };
+}

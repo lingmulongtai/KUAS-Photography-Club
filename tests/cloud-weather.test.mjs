@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {CLOUD_STYLES,cloudWeather,createCloudClock,createCloudMotion} from '../src/scripts/hero/cloud-weather.ts';
+import {CLOUD_STYLES,cloudWeather,createCloudClock,createCloudMotion,createCloudShadowMotion} from '../src/scripts/hero/cloud-weather.ts';
 const style=name=>CLOUD_STYLES.indexOf(name);
 const visits=(climate,n=300)=>Array.from({length:n},(_,i)=>cloudWeather(i*7919+1,climate));
 test('weather is stable per visit and each season has its own mix of cloud characters',()=>{
@@ -76,4 +76,29 @@ test('clouds drift with the westerlies, from west to east',()=>{
   }
   const speed=w=>Math.hypot(...w.wind),mean=c=>visits(c,100).reduce((a,w)=>a+speed(w),0)/100;
   assert.ok(mean('winter')>mean('summer'),'the winter jet stream is faster');
+});
+test('cloud shadow motion keeps 1x drift sharp, lags smoothly with strong directional blur on time scrubs, and snaps on reduced motion',()=>{
+  const sky=createCloudMotion(),sh=createCloudShadowMotion(),wind=[.001,.0002];
+  const sunA={x:.6,y:.7,z:.387},sunB={x:-.5,y:.7,z:.51};
+  sh.step(0,0,wind,sunA);sky.step(0,0,wind);
+  for(let i=1;i<=30;i++){
+    const f=sh.step(i/60,1/60,wind,sunA);
+    assert.deepEqual(f.blur,[0,0]);
+  }
+  let skyMid,shMid;
+  for(let i=0;i<12;i++){
+    skyMid=sky.step(14400,1/60,wind);
+    shMid=sh.step(14400,1/60,wind,sunB);
+  }
+  assert.ok(shMid.wind[0]<skyMid.seconds*wind[0]*.9,'shadow trails sky motion during a time jump');
+  const mag=Math.hypot(...shMid.blur);
+  assert.ok(mag>.01&&mag<=.2000001,'emits strong bounded directional blur during scrub: '+mag);
+  assert.ok(shMid.sunDir[0]<sunA.x&&shMid.sunDir[0]>sunB.x,'shadow sun direction eases midway');
+  let settled=shMid;
+  for(let i=0;i<480;i++)settled=sh.step(14400,1/60,wind,sunB);
+  assert.ok(Math.abs(settled.wind[0]-14400*wind[0])<.001);
+  assert.deepEqual(settled.blur,[0,0]);
+  const snapped=sh.step(28800,1/60,wind,sunA,true);
+  assert.ok(Math.abs(snapped.wind[0]-28800*wind[0])<1e-9);
+  assert.deepEqual(snapped.blur,[0,0]);
 });
