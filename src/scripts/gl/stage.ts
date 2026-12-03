@@ -82,9 +82,18 @@ function syncLoop() {
   }
 }
 
+function onVisibilityChange() {
+  if (!document.hidden) {
+    for (const st of stages.values()) {
+      if (st.visible || st.alwaysOn) st.needsRender = true;
+    }
+  }
+  syncLoop();
+}
+
 function getObserver() {
   if (!observer) {
-    document.addEventListener('visibilitychange', syncLoop);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     motionPreference?.addEventListener('change', syncLoop);
     observer = new IntersectionObserver(
       (entries) => {
@@ -108,16 +117,17 @@ export function mountStage(el: HTMLElement, factory: DemoFactory, options: Stage
   const canvas = el.querySelector('canvas');
   if (!canvas) return null;
   let renderer: THREE.WebGLRenderer;
+  const antialias = options.antialias ?? true;
   try {
-    renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: options.antialias ?? true,
-      powerPreference: 'high-performance',
-    });
-  } catch (err) {
-    console.warn('WebGL unavailable', err);
-    el.classList.add('no-gl');
-    return null;
+    renderer = new THREE.WebGLRenderer({ canvas, antialias, powerPreference: 'high-performance' });
+  } catch {
+    try {
+      renderer = new THREE.WebGLRenderer({ canvas, antialias });
+    } catch (err) {
+      console.warn('WebGL unavailable', err);
+      el.classList.add('no-gl');
+      return null;
+    }
   }
   const dpr = Math.min(window.devicePixelRatio || 1, options.maxDpr ?? 1.75);
   renderer.setPixelRatio(dpr);
@@ -126,7 +136,7 @@ export function mountStage(el: HTMLElement, factory: DemoFactory, options: Stage
   try {
     demo = factory(renderer, el, () => {
       const st = stages.get(el);
-      if (st && (reducedMotion() || frameId === null)) {
+      if (st) {
         st.needsRender = true;
         syncLoop();
       }

@@ -244,6 +244,7 @@ export function startHome(driver?: SceneDriver) {
     const altitude = sunPosition(date).altitude * 180 / Math.PI;
     onStatus({ minutes, altitude, phase: phaseName(altitude, minutes), kelvin: kelvin(altitude), moonAge: moonPosition(date).age });
   };
+  showTimeStatus(shown());
   // Keep the visible clock live even when the scene has paused outside the viewport.
   window.setInterval(() => {
     if (!sky.live || sky.transitioning || document.hidden) return;
@@ -358,6 +359,7 @@ export function startHome(driver?: SceneDriver) {
   let introGone = !intro || (!intro.open && !intro.classList.contains('is-leaving'));
   let sceneReady = false;
   let hinted = false;
+  if (introGone && driver) hero.classList.add('is-finishing-3d');
   const offerSwipeHint = () => {
     if (hinted || !coarse || !introGone || !sceneReady || hero.classList.contains('no-3d') || scrollY > hero.offsetHeight / 3) return;
     hinted = true;
@@ -381,7 +383,11 @@ export function startHome(driver?: SceneDriver) {
     swipeHint.hidden = false;
     requestAnimationFrame(() => requestAnimationFrame(() => swipeHint.classList.add('is-shown')));
   };
-  document.addEventListener('hero:intro-done', () => { introGone = true; offerSwipeHint(); }, { once: true });
+  document.addEventListener('hero:intro-done', () => {
+    introGone = true;
+    if (!sceneReady && !hero.classList.contains('no-3d') && driver) hero.classList.add('is-finishing-3d');
+    offerSwipeHint();
+  }, { once: true });
   const cores = navigator.hardwareConcurrency || 4;
   const quality = coarse || cores < 6 || window.innerWidth < 900 ? 0.55 : 1;
 
@@ -391,6 +397,7 @@ export function startHome(driver?: SceneDriver) {
   const removeRefraction = () => { stopRefraction.forEach(stop => stop()); stopRefraction = []; };
   window.addEventListener('pagehide', event => { if (!event.persisted) removeRefraction(); });
   const fallback = () => {
+    hero.classList.remove('is-finishing-3d');
     removeRefraction();
     setSkyOpen(false);
     hero.classList.remove('is-exploring');
@@ -405,7 +412,7 @@ export function startHome(driver?: SceneDriver) {
   let mounted = null;
   try { mounted = driver?.mountStage(
     stage,
-    (renderer, el) =>
+    (renderer, el, invalidate) =>
       (demo = driver.createHero(renderer, el, {
         previousOpening, requestedOpening:new URLSearchParams(location.search).get('view'),
         now: () => (sky.live && !sky.transitioning ? new Date() : jstDateAt(new Date(), wrapDay(shown()))),
@@ -418,10 +425,13 @@ export function startHome(driver?: SceneDriver) {
         onStatus,
         get onFrameSubmitted() { return onFrameSubmitted; },
         onProgress: progress => document.dispatchEvent(new CustomEvent('hero:progress', {detail:progress})),
+        onBuilt: invalidate,
         onReady: () => {
+          hero.classList.remove('is-finishing-3d');
           hero.classList.add('is-ready'); spotSelect.disabled=false;exploreToggle.disabled=false;timeSlider.disabled=false;skyToggle.disabled=false;
           cameraButton.disabled=false;
           viewButtons.forEach(b=>b.disabled=false);
+          invalidate();
           setView('city',true,true);
           try { localStorage.setItem(openingKey,panorama); } catch { /* Random selection still works. */ }
           if (!stopRefraction.length) stopRefraction = [mountGlassRefraction(viewBar), mountGlassRefraction(hero.querySelector<HTMLElement>('.time-thumb')!)];

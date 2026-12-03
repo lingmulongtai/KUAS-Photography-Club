@@ -131,6 +131,8 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   flightSeconds?: number;
   /** Screen areas (stage pixels) the place pins should keep out of, such as the headline. */
   avoid?: () => { x: number; y: number; w: number; h: number }[];
+  /** Called immediately once scene building completes so the stage loop paints without delay. */
+  onBuilt?: () => void;
 }
 
 export type HeroMode = 'city' | 'campus';
@@ -237,6 +239,7 @@ export function createHero(
   // never uploads multiple heavy tiles, landmarks and orthophotos inside the same frame.
   let gpuUploadQueue: Promise<unknown> = Promise.resolve();
   const uploadModel = (model: THREE.Object3D, current: () => boolean) => {
+    if (!loading.canDraw) return Promise.resolve();
     const job = gpuUploadQueue.then(async () => {
       if (!current()) return;
       await uploadObjectTextures(renderer, model, current);
@@ -325,6 +328,7 @@ export function createHero(
     postOpenUpgrades.push({ priority, order: upgradeOrder++, task });
     if (heroOpened) drainPostOpenUpgrades();
   };
+  let mustPaint = false;
   const loading = createHeroLoading({
     ...opts,
     onReady: () => {
@@ -332,7 +336,7 @@ export function createHero(
       opts.onReady?.();
       setTimeout(drainPostOpenUpgrades, 0);
     },
-  }, 16, 1);
+  }, 20, 1);
   // A task boundary lets the intro paint and accept input between expensive setup steps.
   const yieldToBrowser = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
@@ -361,7 +365,10 @@ export function createHero(
     const cityCoverage = coverageFor('buildings.bin');
     const coreForestBits = forestBits('lines.bin');
     const landmarkCatalogPromise = kansaiJson<{id:string;lon:number;lat:number;rings:Ring[]}[]>('landmarks/index.json').catch(() => []);
-    const coreSacredPromise = sacredForBox(BUILDINGS_BOX);
+    const coreSacredPromise = sacredForBox(BUILDINGS_BOX).catch(error => {
+      console.warn('Core sacred footprints unavailable', error);
+      return [] as SacredSite[];
+    });
     // Kyoto Station at every distance beyond its detail model, derived from the same survey.
     const stationDetailModule = import('./station-detail');
     const stationFarBytes = loadBinary('kyoto-station-district-far.glb').catch(error => {
@@ -1040,7 +1047,7 @@ export function createHero(
       let mask:ReturnType<typeof createBuildingMask>,infrastructure:ReturnType<typeof infrastructureMask>;
       try {
       const detailedCampus=r.id==='kameoka-campus';
-      const regionSacred=(await sacredForBox(r.box)).filter(s=>!replacesByodoin(s.x,s.z)&&!isCatalogLandmark(s)&&(!detailedCampus||!isKameokaBuilding(s.x,s.z)));
+      const regionSacred=(await sacredForBox(r.box).catch(() => [] as SacredSite[])).filter(s=>!replacesByodoin(s.x,s.z)&&!isCatalogLandmark(s)&&(!detailedCampus||!isKameokaBuilding(s.x,s.z)));
       const replacesRegionSacred=sacredMatcher(regionSacred);
       const polys=detailedCampus?data.buildings.polys.filter(p=>{
         let x=0,z=0;for(let i=0;i<p.ring.length;i+=2){x+=p.ring[i];z+=p.ring[i+1];}return !isKameokaBuilding(x/(p.ring.length/2),z/(p.ring.length/2));
@@ -1294,17 +1301,25 @@ export function createHero(
         if (item.tier !== 'opening' && (!item.kyotoOnly || !farFromKyoto)) void item.run();
       }
     };
-    const openingRegion=ensureCityRegion(landscapeCenter(VIEW));
+    const openingRegion=(ensureCityRegion(landscapeCenter(VIEW)) ?? Promise.resolve()).finally(() => loading.step());
     prefetchCityRegion(landscapeCenter(VIEW),view);
-    const skylinesReady = Promise.all([
-      openingRegion, openingRegionalPhoto, eastBackdropReady, openingLake, railwaysReady, initialRelief, stationFarReady,
+    const openingSurveysReady = Promise.all([
+      openingRegionalPhoto, eastBackdropReady, openingLake, initialRelief, stationFarReady,
       ...openingSurveys,
-      loadOverview('south'), loadOverview('osaka'), loadOverview('north'), loadOverview('tamba'),
-    ]).then(() => loading.step());
-    const shadersReady = Promise.all([...earlyPrograms, scenePrograms, streetPrograms]).then(() => loading.step());
+    ]).finally(() => loading.step());
+    const overviewsReady = Promise.all([
+      railwaysReady, loadOverview('south'), loadOverview('osaka'), loadOverview('north'), loadOverview('tamba'),
+    ]).finally(() => loading.step());
+    const skylinesReady = Promise.all([openingRegion, openingSurveysReady, overviewsReady]);
+    const earlyProgramsReady = Promise.all(earlyPrograms).finally(() => loading.step());
+    const sceneProgramsReady = scenePrograms.finally(() => loading.step());
+    const streetProgramsReady = streetPrograms.finally(() => loading.step());
+    const shadersReady = Promise.all([earlyProgramsReady, sceneProgramsReady, streetProgramsReady]);
     await Promise.all([skylinesReady, shadersReady]);
     loading.built();
     setLiveScene(true);
+    mustPaint = true;
+    opts.onBuilt?.();
     let regionalLoad:Promise<void>|undefined;
     ensureRegionalGround=()=>regionalLoad??=import('./regional-ground')
       .then(async({regionalGround})=>{
@@ -1850,7 +1865,6 @@ export function createHero(
   const forward = new THREE.Vector3();
   let clock = 0;
   let pendingPixelRatio: number | null = null;
-  let mustPaint = false;
   function setResolution(d: number) {
     pixelRatio = d;
     renderer.setPixelRatio(d);

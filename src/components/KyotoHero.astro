@@ -89,6 +89,7 @@ const kuasGalleryHref =
         </dl>
       </aside>
   </div>
+  <p class="scene-finishing" role="status" aria-live="polite">{en ? 'Loading 3D Kyoto scenery…' : '京都の3D風景を読み込んでいます…'}</p>
   <div class="scrim" aria-hidden="true"></div>
 
   <div class="explore-touch" role="group" aria-label={en ? 'Move in free explore' : '自由散策の移動操作'} hidden>
@@ -383,6 +384,31 @@ const kuasGalleryHref =
     .explore-touch:not([hidden]) { justify-content: flex-start; gap: 24px; }
   }
   .no-3d .views, .no-3d .spot-nav { display: none; }
+  .no-3d .time-control, .no-3d .season-picker, .no-3d .season-pills { display: none; }
+  .scene-finishing {
+    position: absolute;
+    z-index: 3;
+    top: calc(var(--header-h) + 14px);
+    left: max(var(--gutter), calc((100% - var(--maxw)) / 2));
+    margin: 0;
+    padding: 7px 14px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, .18);
+    background: rgba(10, 20, 32, .72);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+    color: var(--on-dark);
+    font: 600 12px/1.3 var(--body);
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(-4px);
+    transition: opacity .35s, transform .35s;
+  }
+  .is-finishing-3d:not(.is-ready):not(.no-3d) .scene-finishing {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  :global(html.screenshot-preview) .scene-finishing { display: none; }
   .spot-select, .spot-return, .spot-records {
     min-height: 36px;
     padding: 8px 10px;

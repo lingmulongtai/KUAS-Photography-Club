@@ -30,12 +30,39 @@ function binaryWorker(){
   return decoder;
 }
 
+const TRANSIENT_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+const RETRY_DELAYS_MS = [160, 400];
+
+/** Retry transient network and edge HTTP failures during startup asset loads. */
+export async function fetchWithRetry(
+  url: string,
+  init?: RequestInit,
+  attempts = 3,
+  fetchImpl: typeof fetch = fetch,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<Response> {
+  const maxAttempts = Math.max(1, attempts);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const res = await fetchImpl(url, init);
+      if (res.ok || !TRANSIENT_STATUSES.has(res.status) || attempt === maxAttempts - 1) return res;
+      lastError = new Error(`${url}: ${res.status}`);
+    } catch (error) {
+      lastError = error;
+      if (attempt === maxAttempts - 1) throw error;
+    }
+    await sleep(RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)]);
+  }
+  throw lastError;
+}
+
 /**
  * Fetch a gzip-compressed .bin file and return its bytes. Some servers send such files with
  * Content-Encoding: gzip and the browser has already unpacked them, so check the magic bytes.
  */
 export async function loadBinary(file: string,priority?:RequestPriority) {
-  const res = await fetch(BASE + file,priority?{priority}:undefined);
+  const res = await fetchWithRetry(BASE + file, priority ? { priority } : undefined);
   if (!res.ok) throw new Error(`${file}: ${res.status}`);
   const bytes = new Uint8Array(await res.arrayBuffer());
   if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
@@ -139,7 +166,7 @@ export async function decodedTexture(url:string,priority?:RequestPriority){
   };
   let texture:THREE.Texture;
   if(typeof createImageBitmap==='function'){
-    const res=await (priority?fetch(url,{priority}):fetch(url));
+    const res=await fetchWithRetry(url, priority ? { priority } : undefined);
     if(!res.ok)throw new Error(url+' '+res.status);
     const blob=await res.blob();
     // WebGL unpack flags do not flip an ImageBitmap. Apply the same orientation as TextureLoader here.
@@ -171,7 +198,7 @@ export async function loadTexture(file:string,maxAniso:number,priority?:RequestP
 }
 
 export async function loadJSON<T>(file: string): Promise<T> {
-  const res = await fetch(BASE + file);
+  const res = await fetchWithRetry(BASE + file);
   if (!res.ok) throw new Error(`${file}: ${res.status}`);
   return res.json() as Promise<T>;
 }
