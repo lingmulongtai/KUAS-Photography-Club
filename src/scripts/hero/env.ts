@@ -1,5 +1,16 @@
 import * as THREE from 'three';
 
+/** Weather-map units per metre: one unit is about 9 km. Shared between volumetric clouds and ground shadows. */
+export const WEATHER_SCALE = 0.00011;
+const CLOUD_GRID = 1 / (96 * WEATHER_SCALE);
+
+/** 1x1 zero column map bound before clouds.prepareField() runs so uCloudShadowColumns is always complete. */
+export const EMPTY_CLOUD_COLUMNS = (() => {
+  const tex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
+  tex.needsUpdate = true;
+  return tex;
+})();
+
 /**
  * Uniforms shared by every material in the hero scene.
  * Materials reference these same objects, so updating a value here updates the whole scene.
@@ -54,6 +65,23 @@ export function createEnv() {
     uBuiltTexel: { value: 8 },
     uRegionBuiltBox: { value: new THREE.Vector4() },
     uRegionBuiltTexel: { value: 0 },
+    /** Volumetric cloud shadow projection across terrain, buildings, trees and water. */
+    uCloudShadowColumns: { value: EMPTY_CLOUD_COLUMNS as THREE.Texture },
+    uCloudShadowAnchor: { value: new THREE.Vector2() },
+    uCloudShadowEye: { value: new THREE.Vector2() },
+    uCloudShadowReady: { value: 0 },
+    uCloudShadowOn: { value: 0 },
+    uCloudShadowStyle: { value: 0 },
+    uCloudShadowCover: { value: 0.4 },
+    uCloudShadowClear: { value: 0.6 },
+    uCloudShadowBase: { value: 1400 },
+    uCloudShadowTop: { value: 2400 },
+    uCloudShadowAlto: { value: 0 },
+    uCloudShadowOffset: { value: new THREE.Vector2() },
+    uCloudShadowWind: { value: new THREE.Vector2() },
+    uCloudShadowSun: { value: new THREE.Vector3(0, 1, 0) },
+    uCloudShadowBlur: { value: new THREE.Vector2() },
+    uSunbreak: { value: 0 },
   };
 }
 
@@ -104,6 +132,7 @@ uniform float uFogBase;
 uniform float uHighlight;
 uniform vec2 uCampus;
 uniform float uCampusDetail;
+uniform float uSunbreak;
 
 #include <packing>
 ${NOISE_GLSL}
@@ -194,12 +223,20 @@ vec3 skyLight(vec3 n){
   return c * (.6 + .4 * n.y) * (1. + .18 * uCity) + vec3(.012, .007, .004) * uCity * (1. - n.y);
 }
 
-/* Diffuse lighting from sun (with shadows), moon, sky dome and ground bounce. */
+/* Diffuse lighting from sun (with shadows), moon, sky dome and ground bounce.
+ * Sunbreaks inside partial cloud cover receive warmer, richer direct sunlight, sunlit-pool bounce,
+ * and a subtle solar sheen so lit patches glow naturally beside cool cloud shade. */
 vec3 shade(vec3 albedo, vec3 n, vec3 wp, float sh){
   float sun = max(dot(n, uSunDir), 0.) * sh;
   float moon = max(dot(n, uMoonDir), 0.);
   vec3 bounce = (uSunLight * max(uSunDir.y, 0.) * .06 + uHorizon * .04) * (.5 - .5 * n.y);
-  return albedo * (uSunLight * sun + uMoonLight * moon + skyLight(n) + bounce);
+  float sunPatch = smoothstep(.62, .96, sh) * uSunbreak;
+  vec3 sunIrrad = uSunLight * mix(vec3(1.), vec3(1.13, 1.04, .91), sunPatch) * (sun * (1. + .36 * sunPatch));
+  vec3 poolBounce = uSunLight * max(uSunDir.y, 0.) * (.105 * sunPatch) * (.42 + .58 * max(n.y, 0.));
+  vec3 halfV = normalize(uSunDir + normalize(cameraPosition - wp));
+  float sheen = pow(max(dot(n, halfV), 0.), 12.) * max(dot(n, uSunDir), 0.);
+  vec3 sunSheen = uSunLight * vec3(1.08, 1.01, .90) * sheen * (.065 * sunPatch) * mix(.4, 1., clamp(dot(albedo, vec3(.333)) * 2.2, 0., 1.));
+  return albedo * (sunIrrad + uMoonLight * moon + skyLight(n) + bounce + poolBounce) + sunSheen;
 }
 
 /* A light dusting on upward-facing surfaces, strongest in the higher hills. */
@@ -218,11 +255,140 @@ vec3 seasonalSurface(vec3 albedo,vec3 n,vec3 wp){
 `;
 
 /**
+ * Volumetric cloud shadows projected along uSunDir, for fragment shaders only (include after ENV_GLSL).
+ * Uses only explicit textureLod(…, 0.) and hash noise, so callers can invoke it in any control flow.
+ */
+export const CLOUD_SHADOW_GLSL = /* glsl */ `
+uniform sampler2D uCloudShadowColumns;
+uniform vec2 uCloudShadowAnchor;
+uniform vec2 uCloudShadowEye;
+uniform float uCloudShadowReady;
+uniform float uCloudShadowOn;
+uniform float uCloudShadowStyle;
+uniform float uCloudShadowCover;
+uniform float uCloudShadowClear;
+uniform float uCloudShadowBase;
+uniform float uCloudShadowTop;
+uniform float uCloudShadowAlto;
+uniform vec2 uCloudShadowOffset;
+uniform vec2 uCloudShadowWind;
+uniform vec3 uCloudShadowSun;
+uniform vec2 uCloudShadowBlur;
+
+vec3 cloudShadowColumnFallback(vec2 p){
+  float n = vnoise(p * 3.8 + 5.5) * .65 + vnoise(p * 9.5 - 2.2) * .35;
+  float th = 1. - uCloudShadowCover * .95 + uCloudShadowClear * .25;
+  float c = clamp((n - th) / max(1. - th, .05), 0., 1.);
+  return c > 0.
+    ? vec3(.25 + .75 * sqrt(c), smoothstep(0., .45, c), abs(uCloudShadowStyle - 4.) < .5 ? smoothstep(0., .5, c) : 0.)
+    : vec3(0.);
+}
+
+vec3 cloudShadowColumn(vec2 p){
+  vec2 local = p * ${CLOUD_GRID.toFixed(7)} - uCloudShadowAnchor;
+  float r = max(abs(local.x), abs(local.y));
+  float edge = uCloudShadowReady > .5 ? smoothstep(464., 510., r) : 1.;
+  vec3 baked = vec3(0.);
+  if (edge < 1.) {
+    vec2 fromEye = abs(local - uCloudShadowEye);
+    float farWeight = smoothstep(128., 148., max(fromEye.x, fromEye.y));
+    vec2 uvScale = vec2(1. / 2048., 1. / 1024.);
+    vec3 nearCol = vec3(0.);
+    if (farWeight < 1.) {
+      nearCol = textureLod(uCloudShadowColumns, clamp((3. * local + 512.) * uvScale, vec2(.00025, .0005), vec2(.49975, .9995)), 0.).rgb;
+    }
+    if (farWeight <= 0.) {
+      baked = nearCol;
+    } else {
+      vec2 outer = local + vec2(1536., 512.);
+      baked = mix(nearCol, textureLod(uCloudShadowColumns, clamp(outer * uvScale, vec2(.50025, .0005), vec2(.99975, .9995)), 0.).rgb, farWeight);
+    }
+  }
+  if (edge <= 0.) return baked;
+  return mix(baked, cloudShadowColumnFallback(p), edge);
+}
+
+float cloudColOcc(vec2 p, bool upper){
+  vec3 col = cloudShadowColumn(p);
+  if (!upper) return col.g * smoothstep(0., .58, col.r);
+  float turret = smoothstep(.42, .76, col.r) * col.g;
+  return max(turret, col.b * .58);
+}
+
+float sampleSoftCloudOcc(vec2 pCenter, float penumbra, vec2 blurVec, bool upper){
+  float blurLen = length(blurVec);
+  vec2 dir = blurLen > 1e-5 ? blurVec / blurLen : vec2(1., 0.);
+  vec2 perp = vec2(-dir.y, dir.x);
+  vec2 along = dir * (penumbra + blurLen);
+  vec2 across = perp * penumbra;
+  float occ;
+  if (blurLen <= .0025) {
+    vec2 d0 = (along + across) * .7;
+    vec2 d1 = (along - across) * .7;
+    occ = .28 * cloudColOcc(pCenter, upper)
+        + .18 * (cloudColOcc(pCenter + d0, upper) + cloudColOcc(pCenter - d0, upper)
+               + cloudColOcc(pCenter + d1, upper) + cloudColOcc(pCenter - d1, upper));
+  } else {
+    occ = .09 * cloudColOcc(pCenter - along - across * .35, upper)
+        + .14 * cloudColOcc(pCenter - along * .64 + across * .45, upper)
+        + .18 * cloudColOcc(pCenter - along * .30 - across * .25, upper)
+        + .18 * cloudColOcc(pCenter, upper)
+        + .18 * cloudColOcc(pCenter + along * .30 + across * .25, upper)
+        + .14 * cloudColOcc(pCenter + along * .64 - across * .45, upper)
+        + .09 * cloudColOcc(pCenter + along + across * .35, upper);
+  }
+  return smoothstep(.02, .88, occ);
+}
+
+/* 1 = full direct sunlight, < 1 = softly feathered attenuation under drifting clouds along the sun ray. */
+float cloudShadow(vec3 wp){
+  if (uCloudShadowOn < .5 || uSunDir.y <= .01) return 1.;
+  float sunSin = max(uCloudShadowSun.y, .065);
+  float horizonFade = smoothstep(.015, .11, min(uSunDir.y, uCloudShadowSun.y));
+  float distFade = 1. - .38 * smoothstep(42000., 68000., length(wp - cameraPosition));
+  float blurLen = length(uCloudShadowBlur);
+  float occ = 0.;
+  if (wp.y < uCloudShadowTop) {
+    float slab = max(uCloudShadowTop - uCloudShadowBase, 100.);
+    float yBase = uCloudShadowBase + min(slab * .24, 420.);
+    vec2 hitBase = wp.xz + uCloudShadowSun.xz * (max(yBase - wp.y, 0.) / sunSin);
+    float penumbra = clamp((yBase - wp.y) * .48, 560., 1180.) * ${WEATHER_SCALE};
+    vec2 pBase = hitBase * ${WEATHER_SCALE} - uCloudShadowWind + uCloudShadowOffset;
+    float belowTop = smoothstep(uCloudShadowTop, uCloudShadowBase, wp.y);
+    occ = sampleSoftCloudOcc(pBase, penumbra, uCloudShadowBlur, false) * belowTop;
+    bool tower = abs(uCloudShadowStyle - 3.) < .5 || abs(uCloudShadowStyle - 4.) < .5;
+    if (tower) {
+      float yUpper = uCloudShadowBase + slab * .62;
+      vec2 hitUpper = wp.xz + uCloudShadowSun.xz * (max(yUpper - wp.y, 0.) / sunSin);
+      vec2 pUpper = hitUpper * ${WEATHER_SCALE} - uCloudShadowWind + uCloudShadowOffset;
+      float belowUpper = smoothstep(uCloudShadowTop, uCloudShadowBase + slab * .45, wp.y);
+      float upperOcc = sampleSoftCloudOcc(pUpper, penumbra * 1.35, uCloudShadowBlur * .65, true) * belowUpper;
+      occ = 1. - (1. - occ) * (1. - upperOcc * .65);
+    }
+  }
+  float altoDim = 0.;
+  if (uCloudShadowAlto > .01 && wp.y < 4600.) {
+    vec2 hitAlto = wp.xz + uCloudShadowSun.xz * (max(4600. - wp.y, 0.) / sunSin);
+    vec2 pAlto = hitAlto * ${(WEATHER_SCALE * 0.6).toFixed(7)} - uCloudShadowWind * 1.6 + uCloudShadowOffset * 1.7;
+    vec2 sAlto = mat2(.8, -.6, .6, .8) * pAlto;
+    float field = smoothstep(.38, .78, vnoise(pAlto * 1.7 + 4.));
+    altoDim = field * (.65 + .35 * vnoise(sAlto * 12.)) * uCloudShadowAlto * .22;
+  }
+  bool fair = abs(uCloudShadowStyle - 1.) < .5;
+  bool heavy = abs(uCloudShadowStyle - 3.) < .5 || abs(uCloudShadowStyle - 4.) < .5 || abs(uCloudShadowStyle - 5.) < .5;
+  float maxDim = (fair ? .42 : heavy ? .60 : .52) * (1. - .18 * smoothstep(.015, .16, blurLen));
+  float dim = (1. - (1. - occ * maxDim) * (1. - altoDim)) * horizonFade * distFade;
+  return clamp(1. - dim, .34, 1.);
+}
+`;
+
+/**
  * Sun shadows, for fragment shaders only. Include after ENV_GLSL.
  * sunShadow() takes screen-space derivatives, so call it from uniform control flow
  * (not inside an if that depends on the fragment).
  */
 export const SHADOW_GLSL = /* glsl */ `
+${CLOUD_SHADOW_GLSL}
 uniform highp sampler2DShadow uShadowMap;
 uniform mat4 uShadowMatrix;
 uniform float uShadowOn;
@@ -240,9 +406,10 @@ float sunShadow(vec3 wp, vec3 n){
   vec3 dx = dFdx(wp);
   vec3 dy = dFdy(wp);
   if (uShadowOn < .5) return 1.;
+  float csh = cloudShadow(wp);
   vec4 sc = uShadowMatrix * vec4(wp + n * uShadowWorld * 1.5, 1.);
   vec3 p = sc.xyz / sc.w * .5 + .5;
-  if (p.x <= 0. || p.x >= 1. || p.y <= 0. || p.y >= 1. || p.z >= 1.) return 1.;
+  if (p.x <= 0. || p.x >= 1. || p.y <= 0. || p.y >= 1. || p.z >= 1.) return csh;
   // the pixel's footprint on the shadow map (the sun's camera is orthographic), at least a texel
   vec2 ax = (uShadowMatrix * vec4(dx, 0.)).xy * .5;
   vec2 ay = (uShadowMatrix * vec4(dy, 0.)).xy * .5;
@@ -262,6 +429,6 @@ float sunShadow(vec3 wp, vec3 n){
     + textureLod(uShadowMap,vec3(p.xy+ax-ay,z),0.)
     + textureLod(uShadowMap,vec3(p.xy+ax,z),0.)
     + textureLod(uShadowMap,vec3(p.xy+ax+ay,z),0.);
-  return s / 9.;
+  return (s / 9.) * csh;
 }
 `;

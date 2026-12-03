@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type {Env} from './env';
-import {ENV_GLSL} from './env';
+import {CLOUD_SHADOW_GLSL,ENV_GLSL} from './env';
 import {hasFrameBudget,yieldFrameWork} from './task-yield';
 import {bridgeFrame, type Bridge} from './bridges';
 import {RAIL_BALLAST} from './rail-ballast';
@@ -44,9 +44,9 @@ export async function buildTransportSpans(env:Env,source:TransportSpan[],ground:
   const material=new THREE.ShaderMaterial({uniforms:env,side:THREE.DoubleSide,
     vertexShader:`attribute vec3 aColor; varying vec3 vWorld;varying vec3 vColor;
       void main(){vWorld=position;vColor=aColor;gl_Position=projectionMatrix*viewMatrix*vec4(position,1.);}`,
-    fragmentShader:`${ENV_GLSL} varying vec3 vWorld;varying vec3 vColor;
+    fragmentShader:`${ENV_GLSL} ${CLOUD_SHADOW_GLSL} varying vec3 vWorld;varying vec3 vColor;
       void main(){vec3 n=normalize(cross(dFdx(vWorld),dFdy(vWorld)));
-      gl_FragColor=vec4(applyHaze(shade(vColor,n,vWorld,1.),vec3(0.),vWorld),1.);}`});
+      gl_FragColor=vec4(applyHaze(shade(vColor,n,vWorld,cloudShadow(vWorld)),vec3(0.),vWorld),1.);}`});
   const replacements=[...custom,{x:-7461,z:-1029,angle:84.2,length:158,width:13}]; // Togetsukyo has a dedicated model.
   let sliceStart=performance.now();
   for(const path of source){

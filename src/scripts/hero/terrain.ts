@@ -27,6 +27,67 @@ export function normalTexture(meta: GridMeta, data: Uint8Array) {
   return tex;
 }
 
+export function packLocalNormals(near: THREE.Texture, regional?: THREE.Texture): THREE.DataArrayTexture {
+  const nearImg = near.image as { data?: Uint8Array; width?: number; height?: number } | undefined;
+  const w = Math.max(1, nearImg?.width ?? 1);
+  const h = Math.max(1, nearImg?.height ?? 1);
+  const bytes = new Uint8Array(w * h * 4 * 2);
+  const layerBytes = w * h * 4;
+  if (nearImg?.data && nearImg.data.length >= layerBytes) {
+    bytes.set(nearImg.data.subarray(0, layerBytes), 0);
+  } else {
+    for (let i = 0; i < layerBytes; i += 4) {
+      bytes[i] = 128; bytes[i + 1] = 255; bytes[i + 2] = 128; bytes[i + 3] = 255;
+    }
+  }
+  const regImg = regional?.image as { data?: Uint8Array; width?: number; height?: number } | undefined;
+  const rw = regImg?.width ?? 0;
+  const rh = regImg?.height ?? 0;
+  if (regImg?.data && rw > 0 && rh > 0 && regImg.data.length >= rw * rh * 4) {
+    const src = regImg.data;
+    if (rw === w && rh === h) {
+      bytes.set(src.subarray(0, layerBytes), layerBytes);
+    } else {
+      for (let y = 0; y < h; y++) {
+        const v = ((y + 0.5) / h) * rh - 0.5;
+        const y0 = Math.max(0, Math.min(rh - 1, Math.floor(v)));
+        const y1 = Math.max(0, Math.min(rh - 1, y0 + 1));
+        const fy = Math.max(0, Math.min(1, v - y0));
+        for (let x = 0; x < w; x++) {
+          const u = ((x + 0.5) / w) * rw - 0.5;
+          const x0 = Math.max(0, Math.min(rw - 1, Math.floor(u)));
+          const x1 = Math.max(0, Math.min(rw - 1, x0 + 1));
+          const fx = Math.max(0, Math.min(1, u - x0));
+          const i00 = (y0 * rw + x0) * 4;
+          const i10 = (y0 * rw + x1) * 4;
+          const i01 = (y1 * rw + x0) * 4;
+          const i11 = (y1 * rw + x1) * 4;
+          const dst = layerBytes + (y * w + x) * 4;
+          for (let c = 0; c < 4; c++) {
+            const top = src[i00 + c] + (src[i10 + c] - src[i00 + c]) * fx;
+            const bot = src[i01 + c] + (src[i11 + c] - src[i01 + c]) * fx;
+            bytes[dst + c] = Math.round(top + (bot - top) * fy);
+          }
+        }
+      }
+    }
+  } else {
+    for (let i = layerBytes; i < bytes.length; i += 4) {
+      bytes[i] = 128; bytes[i + 1] = 255; bytes[i + 2] = 128; bytes[i + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataArrayTexture(bytes, w, h, 2);
+  tex.format = THREE.RGBAFormat;
+  tex.type = THREE.UnsignedByteType;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export interface TerrainTextures {
   aerialWide: THREE.Texture;
   aerialWideBox: Box;
@@ -56,6 +117,9 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
   const kinkaku = toLocal(35.0395092, 135.7284548), kiyomizu = toLocal(34.9946668, 135.7849382);
   const pos = terrainPositions(hf, center, segments);
 
+  let currentRegionalNormal: THREE.Texture | null = tex.regional?.normal ?? null;
+  const localNormals = packLocalNormals(tex.normalNear, currentRegionalNormal ?? undefined);
+
   const sheets=tex.sheets??[{id:"city",box:tex.aerialCityBox,uv:[0,0,1,1] as Box}];
   const uniforms = {
     ...env,
@@ -74,10 +138,9 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
     uTempleGrounds: { value: new THREE.Vector4(kinkaku.x,kinkaku.z,kiyomizu.x,kiyomizu.z) },
     uNormalFar: { value: tex.normalFar },
     uNormalFarBox: { value: v4(tex.normalFarBox) },
-    uNormalNear: { value: tex.normalNear },
+    uLocalNormals: { value: localNormals },
     uNormalNearBox: { value: v4(tex.normalNearBox) },
     uRegionalBox: {value:v4(tex.regional?.box??tex.normalFarBox)},
-    uRegionalNormal: {value:tex.regional?.normal??tex.normalFar},
     uRegionalOn: {value:tex.regional?1:0},
     uOuterNormal: {value:tex.outer?.normal??tex.normalFar},
     uOuterPhoto: {value:tex.outer?.photo??tex.aerialWide},
@@ -129,10 +192,9 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
       uniform vec4 uTempleGrounds;
       uniform sampler2D uNormalFar;
       uniform vec4 uNormalFarBox;
-      uniform sampler2D uNormalNear;
+      uniform highp sampler2DArray uLocalNormals;
       uniform vec4 uNormalNearBox;
       uniform vec4 uRegionalBox;
-      uniform sampler2D uRegionalNormal;
       uniform float uRegionalOn;
       uniform sampler2D uOuterNormal;
       uniform sampler2D uOuterPhoto;
@@ -185,13 +247,13 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         vec4 basinSurface = texture2D(uNormalFar, boxUv(uNormalFarBox, p));
         vec4 outerSurface = texture2D(uOuterNormal, boxUv(uOuterBox, p));
         vec3 nf = basinSurface.xyz * 2. - 1.;
-        vec3 nn = texture2D(uNormalNear, boxUv(uNormalNearBox, p)).xyz * 2. - 1.;
+        vec3 nn = texture(uLocalNormals, vec3(boxUv(uNormalNearBox, p), 0.)).xyz * 2. - 1.;
         vec3 no = outerSurface.xyz * 2. - 1.;
         float basin = inside(uNormalFarBox,p,300.);
         nf=mix(nf,mix(no,nf,basin),uOuterOn);
         vec3 n = normalize(mix(nf, nn, inside(uNormalNearBox, p, 300.)));
         float regional = inside(uRegionalBox,p,120.)*uRegionalOn;
-        vec3 nr=texture2D(uRegionalNormal,boxUv(uRegionalBox,p)).xyz*2.-1.;
+        vec3 nr=texture(uLocalNormals,vec3(boxUv(uRegionalBox,p),1.)).xyz*2.-1.;
         n=normalize(mix(n,nr,regional));
 
         // aerial photo: the sharper city sheet where we have it
@@ -364,6 +426,8 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         albedo=mix(albedo,albedo*vec3(.82,1.18,.78),green*uSummer*.72);
         albedo=seasonalSurface(albedo,n,vWorld);
         float sh = sunShadow(vWorld, n);
+        float litLift = 1. + .13 * smoothstep(.64, .96, sh) * uSunbreak;
+        albedo *= litLift;
         vec3 col = shade(albedo, n, vWorld, sh);
 
         vec3 emit = vec3(0.);
@@ -431,7 +495,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
           // exact surveyedGroundAlbedo and live sunShadow so z=36000 shows zero color or shadow seam.
           float outerBlend=1.-inside(uAerialWideBox,p,1200.);
           if(outerBlend>0.){
-            vec3 albedoOuter=seasonalSurface(surveyedGroundAlbedo(surveyPhoto),n,vWorld);
+            vec3 albedoOuter=seasonalSurface(surveyedGroundAlbedo(surveyPhoto),n,vWorld)*litLift;
             col=mix(col,shade(albedoOuter,n,vWorld,sh),outerBlend);
           }
         }
@@ -526,5 +590,22 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
     channel=next;uniforms.uKamoMask.value=mask;uniforms.uKamoBox.value.set(...next.box);uniforms.uKamoOn.value=1;
     cache.clear();recenter(activeCenter,activeAnchored);
   };
-  return { mesh, position, setDistant, uniforms, recenter, recenterAsync, cancelRecenter, prepare, setPhoto, setAerialWide, setAerialCity, setOuterPhoto, setChannel };
+  const getRegionalNormal = () => ({
+    normal: currentRegionalNormal,
+    box: uniforms.uRegionalBox.value.clone(),
+    on: uniforms.uRegionalOn.value,
+  });
+  const setRegionalNormal = (normal: THREE.Texture | null, box?: Box | THREE.Vector4, on = normal ? 1 : 0) => {
+    currentRegionalNormal = normal;
+    const prev = uniforms.uLocalNormals.value;
+    const next = packLocalNormals(tex.normalNear, normal ?? undefined);
+    uniforms.uLocalNormals.value = next;
+    if (box) {
+      if (Array.isArray(box)) uniforms.uRegionalBox.value.set(box[0], box[1], box[2], box[3]);
+      else uniforms.uRegionalBox.value.copy(box);
+    }
+    uniforms.uRegionalOn.value = on;
+    if (prev !== next) prev.dispose();
+  };
+  return { mesh, position, setDistant, uniforms, recenter, recenterAsync, cancelRecenter, prepare, setPhoto, setAerialWide, setAerialCity, setOuterPhoto, setChannel, getRegionalNormal, setRegionalNormal };
 }

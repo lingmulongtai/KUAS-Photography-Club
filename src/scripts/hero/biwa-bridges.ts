@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ENV_GLSL, type Env } from './env';
+import { CLOUD_SHADOW_GLSL, ENV_GLSL, type Env } from './env';
 import { toLocal } from './geo';
 import { LAKE_BRIDGES } from './biwa-bridges-data';
 
@@ -144,11 +144,12 @@ export function buildBiwaBridges(env: Env): THREE.Mesh {
     `,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
+      ${CLOUD_SHADOW_GLSL}
       varying vec3 vWorld, vNormal, vColor;
       varying float vEmit;
       void main(){
         vec3 n = normalize(vNormal);
-        vec3 lit = shade(seasonalSurface(vColor, n, vWorld), n, vWorld, 1.);
+        vec3 lit = shade(seasonalSurface(vColor, n, vWorld), n, vWorld, cloudShadow(vWorld));
         // Subtle warm bridge streetlamp ribbon along the span at night.
         float lamp = .55 + .45 * sin((vWorld.x + vWorld.z) * .16);
         vec3 emit = vec3(1., .76, .46) * vEmit * lamp * .22 * uCity;

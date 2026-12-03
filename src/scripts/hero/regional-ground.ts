@@ -146,20 +146,22 @@ const fragmentShader = `
       vec3 cCol=mix(uCloudLight*.88+uHorizon*.25,uHorizon*.45,uCity);
       sky=mix(sky,cCol,cMask*.4);
     }
+    float csh=cloudShadow(wp);
+    float sunSpark=csh*(1.+.32*smoothstep(.64,.96,csh)*uSunbreak);
     float az=atan(rn.x,rn.z);
     float ridge=.04+.035*vnoise(vec2(az*3.2+q.x*.00003,q.y*.00003+3.7));
     float sill=1.-smoothstep(ridge*.6,ridge*1.15+.015,rn.y);
-    vec3 shoreCol=vec3(.09,.10,.11)*(skyLight(vec3(0.,.7,.7))+uSunLight*max(uSunDir.y,0.)*.5);
+    vec3 shoreCol=vec3(.09,.10,.11)*(skyLight(vec3(0.,.7,.7))+uSunLight*max(uSunDir.y,0.)*.5*csh);
     if(uCity>.01){
       float glow=exp(-rn.y*16.)*(.45+.55*vnoise(vec2(az*12.+q.x*.0003,q.y*.0003)));
       shoreCol+=vec3(1.,.64,.32)*glow*uCity*.24;
     }
     vec3 envRefl=mix(sky,shoreCol,sill*.48);
-    vec3 ambient=skyLight(vec3(0.,1.,0.))+uSunLight*max(uSunDir.y,0.);
+    vec3 ambient=skyLight(vec3(0.,1.,0.))+uSunLight*max(uSunDir.y,0.)*(csh+.16*sunSpark);
     vec3 col=mix(vec3(.009,.031,.047)*ambient,envRefl,fres);
     float sunDot=max(dot(rn,uSunDir),0.);
     float moonDot=max(dot(rn,uMoonDir),0.);
-    col+=uSunLight*(pow(sunDot,170.)*.55+pow(sunDot,24.)*.065);
+    col+=uSunLight*sunSpark*(pow(sunDot,170.)*.55+pow(sunDot,24.)*.065);
     col+=uMoonLight*(pow(moonDot,170.)*2.8+pow(moonDot,24.)*.28);
     return fadeHorizon(applyHaze(col,vec3(0.),wp),wp);
   }

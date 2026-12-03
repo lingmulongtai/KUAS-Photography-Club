@@ -79,6 +79,10 @@ export function setLiveScene(live: boolean) {
   }
 }
 
+export function isLiveScene(): boolean {
+  return liveScene;
+}
+
 /** Feed recent frame render CPU time so low-end devices tighten background work automatically. */
 export function recordRenderCpu(ms: number) {
   if (!Number.isFinite(ms) || ms < 0) return;
@@ -86,13 +90,27 @@ export function recordRenderCpu(ms: number) {
   renderCpuMs = renderCpuMs > 0 ? renderCpuMs * 0.8 + clamped * 0.2 : clamped;
 }
 
-/** Wait for the next animation frame (falling back to yieldTask in headless/background environments). */
+/** Wait for the next animation frame (falling back to yieldTask if the tab hides or rAF stalls). */
 export function nextAnimationFrame(): Promise<void> {
   if (typeof requestAnimationFrame !== 'function' || (typeof document !== 'undefined' && document.hidden)) {
     return yieldTask();
   }
   return new Promise<void>(resolve => {
-    requestAnimationFrame(() => resolve());
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.hidden) finish();
+    };
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
+      resolve();
+    };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+    timer = setTimeout(finish, 250);
+    requestAnimationFrame(finish);
   });
 }
 

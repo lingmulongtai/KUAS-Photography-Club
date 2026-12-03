@@ -6,7 +6,8 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { HASH } from '../gl/shaders';
-import { nextAnimationFrame } from './task-yield';
+import { isLiveScene, nextAnimationFrame, yieldTask } from './task-yield';
+import { compileWithTimeout } from './shader-compile.ts';
 
 /** Alpha-blends depth-aware clouds onto composer.readBuffer after sceneTarget resolves its depth texture. */
 class CloudOverlayPass extends Pass {
@@ -188,6 +189,7 @@ export function createPost(
   camera: THREE.Camera,
   samples = 4,
   cloudOverlay?: THREE.Mesh,
+  sunRaysPass?: Pass,
 ) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   const sceneTarget = new THREE.WebGLRenderTarget(1, 1, {
@@ -203,6 +205,7 @@ export function createPost(
   sanitize.uniforms.sceneHDR.value = sceneTarget.texture;
   composer.addPass(sanitize);
   if (cloudOverlay) composer.addPass(new CloudOverlayPass(cloudOverlay, camera));
+  if (sunRaysPass) composer.addPass(sunRaysPass);
   const bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.7, 0.5, 0.85);
   const bright = new THREE.ShaderMaterial(BrightPassShader);
   bright.uniforms.uDepth.value = sceneTarget.depthTexture;
@@ -237,8 +240,8 @@ export function createPost(
   composer.addPass(finish);
 
   const renderScene = () => {
-    // Always resolve depth when depth-aware clouds or nocturnal bright-pass read sceneTarget.depthTexture.
-    const needsDepth = Boolean(cloudOverlay) || bright.uniforms.uWhole.value < 1;
+    // Always resolve depth when depth-aware clouds, sun rays, or nocturnal bright-pass read sceneTarget.depthTexture.
+    const needsDepth = Boolean(cloudOverlay) || Boolean(sunRaysPass) || bright.uniforms.uWhole.value < 1;
     sceneTarget.resolveDepthBuffer = needsDepth;
     sceneTarget.storeMultisampledDepthBuffer = needsDepth;
     const previous = renderer.getRenderTarget();
@@ -266,17 +269,19 @@ export function createPost(
         // RenderPass uses a linear HDR target. Compiling against the canvas would cache a
         // different tone-mapping and output-colour variant from the one the hero draws.
         const previous = renderer.getRenderTarget();
+        let compiled: Promise<unknown>;
         try {
           renderer.setRenderTarget(sceneTarget);
-          return renderer.compileAsync(object, camera, scene);
+          compiled = renderer.compileAsync(object, camera, scene);
         } finally {
           renderer.setRenderTarget(previous);
         }
+        return compileWithTimeout(() => compiled, renderer.getContext());
       }
-      // Without KHR_parallel_shader_compile (e.g. WebKit/Safari), pace pre-compiles one object per
-      // animation frame so arriving at a new region never stalls a frame with multiple compiles.
+      // Without KHR_parallel_shader_compile (e.g. Firefox or WebKit/Safari), yield immediately via
+      // tasks behind the intro modal and pace one object per animation frame once the live scene opens.
       const job = compileQueue.then(async () => {
-        await nextAnimationFrame();
+        await (isLiveScene() ? nextAnimationFrame() : yieldTask());
         const previous = renderer.getRenderTarget();
         try {
           renderer.setRenderTarget(sceneTarget);

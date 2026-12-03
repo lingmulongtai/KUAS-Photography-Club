@@ -18,6 +18,7 @@ import { normalMapBytes } from './normal-map';
 import { applySouthernNightLights } from './southern-night-lights';
 import { buildCelestial, buildSkyDome } from './sky';
 import { createPost } from './post';
+import { createSunRays } from './sun-rays';
 import { createPanoramaCity } from './panorama-city';
 import { loadBuildings } from './buildings-data';
 import { buildingCutout } from './building-cutout';
@@ -43,7 +44,7 @@ import { buildCampusSteps, campusTreeSpots } from './campus';
 import { buildClouds } from './clouds';
 import { cloudVolumeScale, createCloudBlur } from './cloud-blur';
 import { createCloudHistory } from './cloud-history';
-import {createCloudClock,createCloudMotion} from './cloud-weather';
+import {createCloudClock,createCloudMotion,createCloudShadowMotion} from './cloud-weather';
 import { createLookRotation, createViewZoom, mountLookControls, wheelZoomRatio } from './look-controls';
 import {createKamoChannel,kamoMask} from './kamo-channel';
 import {buildBridges} from './bridges';
@@ -130,6 +131,8 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   flightSeconds?: number;
   /** Screen areas (stage pixels) the place pins should keep out of, such as the headline. */
   avoid?: () => { x: number; y: number; w: number; h: number }[];
+  /** Called immediately once scene building completes so the stage loop paints without delay. */
+  onBuilt?: () => void;
 }
 
 export type HeroMode = 'city' | 'campus';
@@ -179,13 +182,17 @@ export function createHero(
   const clouds = buildClouds(env, Number.isInteger(cloudSeed)&&cloudSeed>0?cloudSeed:undefined, opts.quality, climateOf('auto',jstParts(opts.now()).month));
   const cloudClock=createCloudClock();
   const cloudMotion=createCloudMotion();
+  const cloudShadowMotion=createCloudShadowMotion();
   const cloudBlur=createCloudBlur(renderer,camera,clouds.mesh,opts.quality);
   const cloudHistory = createCloudHistory(renderer, camera, clouds.mesh);
+  const sunRays = createSunRays(env, camera, opts.quality);
   renderer.domElement.addEventListener('webglcontextrestored', clouds.restored);
   renderer.domElement.addEventListener('webglcontextrestored', cloudBlur.restored);
   renderer.domElement.addEventListener('webglcontextrestored', cloudHistory.restored);
+  renderer.domElement.addEventListener('webglcontextrestored', sunRays.restored);
   scene.add(sky.mesh, celestial.group, meteors.group);
-  const post = createPost(renderer, scene, camera, opts.quality > 0.75 ? 4 : 2, clouds.mesh);
+  const post = createPost(renderer, scene, camera, opts.quality > 0.75 ? 4 : 2, clouds.mesh, sunRays.pass);
+  sunRays.setDepthTexture(post.depthTexture);
   const frameQueue = createFrameQueue(renderer.getContext());
   renderer.domElement.addEventListener('webglcontextrestored', frameQueue.restored);
   const shadow = createSunShadow(renderer, scene, env, opts.quality > 0.75 ? 4096 : 2048);
@@ -232,6 +239,7 @@ export function createHero(
   // never uploads multiple heavy tiles, landmarks and orthophotos inside the same frame.
   let gpuUploadQueue: Promise<unknown> = Promise.resolve();
   const uploadModel = (model: THREE.Object3D, current: () => boolean) => {
+    if (!loading.canDraw) return Promise.resolve();
     const job = gpuUploadQueue.then(async () => {
       if (!current()) return;
       await uploadObjectTextures(renderer, model, current);
@@ -320,6 +328,7 @@ export function createHero(
     postOpenUpgrades.push({ priority, order: upgradeOrder++, task });
     if (heroOpened) drainPostOpenUpgrades();
   };
+  let mustPaint = false;
   const loading = createHeroLoading({
     ...opts,
     onReady: () => {
@@ -327,7 +336,7 @@ export function createHero(
       opts.onReady?.();
       setTimeout(drainPostOpenUpgrades, 0);
     },
-  }, 16, 1);
+  }, 20, 1);
   // A task boundary lets the intro paint and accept input between expensive setup steps.
   const yieldToBrowser = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
@@ -356,7 +365,10 @@ export function createHero(
     const cityCoverage = coverageFor('buildings.bin');
     const coreForestBits = forestBits('lines.bin');
     const landmarkCatalogPromise = kansaiJson<{id:string;lon:number;lat:number;rings:Ring[]}[]>('landmarks/index.json').catch(() => []);
-    const coreSacredPromise = sacredForBox(BUILDINGS_BOX);
+    const coreSacredPromise = sacredForBox(BUILDINGS_BOX).catch(error => {
+      console.warn('Core sacred footprints unavailable', error);
+      return [] as SacredSite[];
+    });
     // Kyoto Station at every distance beyond its detail model, derived from the same survey.
     const stationDetailModule = import('./station-detail');
     const stationFarBytes = loadBinary('kyoto-station-district-far.glb').catch(error => {
@@ -1035,7 +1047,7 @@ export function createHero(
       let mask:ReturnType<typeof createBuildingMask>,infrastructure:ReturnType<typeof infrastructureMask>;
       try {
       const detailedCampus=r.id==='kameoka-campus';
-      const regionSacred=(await sacredForBox(r.box)).filter(s=>!replacesByodoin(s.x,s.z)&&!isCatalogLandmark(s)&&(!detailedCampus||!isKameokaBuilding(s.x,s.z)));
+      const regionSacred=(await sacredForBox(r.box).catch(() => [] as SacredSite[])).filter(s=>!replacesByodoin(s.x,s.z)&&!isCatalogLandmark(s)&&(!detailedCampus||!isKameokaBuilding(s.x,s.z)));
       const replacesRegionSacred=sacredMatcher(regionSacred);
       const polys=detailedCampus?data.buildings.polys.filter(p=>{
         let x=0,z=0;for(let i=0;i<p.ring.length;i+=2){x+=p.ring[i];z+=p.ring[i+1];}return !isKameokaBuilding(x/(p.ring.length/2),z/(p.ring.length/2));
@@ -1088,7 +1100,7 @@ export function createHero(
       }
       const detailedCampus=r.id==='kameoka-campus';
       releasePrevious();
-      const oldNormal=terrain.uniforms.uRegionalNormal.value,oldNormalBox=terrain.uniforms.uRegionalBox.value.clone(),oldNormalOn=terrain.uniforms.uRegionalOn.value;
+      const oldRegional=terrain.getRegionalNormal();
       let forestMaskChanged=false,released=false;
       const release=(releaseData=true)=>{
         released=true;
@@ -1105,12 +1117,10 @@ export function createHero(
         outerExcluded=()=>false;
         if(forestMaskChanged)refreshForest();
         road.dispose();built.dispose();if(releaseData)data.dispose();shadow.invalidate();
-        if(campusNormal){terrain.uniforms.uRegionalNormal.value=oldNormal;terrain.uniforms.uRegionalBox.value.copy(oldNormalBox);
-          terrain.uniforms.uRegionalOn.value=oldNormalOn;campusNormal.dispose();}
+        if(campusNormal){terrain.setRegionalNormal(oldRegional.normal,oldRegional.box,oldRegional.on);campusNormal.dispose();}
       };
       try {
-      if(campusNormal && meta.kameokaCampus){terrain.uniforms.uRegionalNormal.value=campusNormal;
-        terrain.uniforms.uRegionalBox.value.set(...meta.kameokaCampus.box);terrain.uniforms.uRegionalOn.value=1;}
+      if(campusNormal && meta.kameokaCampus){terrain.setRegionalNormal(campusNormal,meta.kameokaCampus.box,1);}
       terrain.uniforms.uRegionRoads.value=road.texture;
       terrain.uniforms.uRegionRoadBox.value.set(...r.box);
       terrain.uniforms.uRegionRoadsOn.value=1;
@@ -1291,17 +1301,25 @@ export function createHero(
         if (item.tier !== 'opening' && (!item.kyotoOnly || !farFromKyoto)) void item.run();
       }
     };
-    const openingRegion=ensureCityRegion(landscapeCenter(VIEW));
+    const openingRegion=(ensureCityRegion(landscapeCenter(VIEW)) ?? Promise.resolve()).finally(() => loading.step());
     prefetchCityRegion(landscapeCenter(VIEW),view);
-    const skylinesReady = Promise.all([
-      openingRegion, openingRegionalPhoto, eastBackdropReady, openingLake, railwaysReady, initialRelief, stationFarReady,
+    const openingSurveysReady = Promise.all([
+      openingRegionalPhoto, eastBackdropReady, openingLake, initialRelief, stationFarReady,
       ...openingSurveys,
-      loadOverview('south'), loadOverview('osaka'), loadOverview('north'), loadOverview('tamba'),
-    ]).then(() => loading.step());
-    const shadersReady = Promise.all([...earlyPrograms, scenePrograms, streetPrograms]).then(() => loading.step());
+    ]).finally(() => loading.step());
+    const overviewsReady = Promise.all([
+      railwaysReady, loadOverview('south'), loadOverview('osaka'), loadOverview('north'), loadOverview('tamba'),
+    ]).finally(() => loading.step());
+    const skylinesReady = Promise.all([openingRegion, openingSurveysReady, overviewsReady]);
+    const earlyProgramsReady = Promise.all(earlyPrograms).finally(() => loading.step());
+    const sceneProgramsReady = scenePrograms.finally(() => loading.step());
+    const streetProgramsReady = streetPrograms.finally(() => loading.step());
+    const shadersReady = Promise.all([earlyProgramsReady, sceneProgramsReady, streetProgramsReady]);
     await Promise.all([skylinesReady, shadersReady]);
     loading.built();
     setLiveScene(true);
+    mustPaint = true;
+    opts.onBuilt?.();
     let regionalLoad:Promise<void>|undefined;
     ensureRegionalGround=()=>regionalLoad??=import('./regional-ground')
       .then(async({regionalGround})=>{
@@ -1468,6 +1486,8 @@ export function createHero(
     const directSun = look.sunAmt * THREE.MathUtils.smoothstep(alt, -1.2, 1.2) * (1 + .18 * summerDay);
     env.uSunLight.value.copy(look.sun).multiplyScalar(directSun);
     shadow.update(env.uSunDir.value, directSun);
+    env.uCloudShadowOn.value = directSun > 0 ? 1 : 0;
+    env.uSunbreak.value = directSun > 0 ? THREE.MathUtils.clamp(clouds.weather.cover * 1.55, .35, .85) * THREE.MathUtils.smoothstep(alt, 1.5, 16) : 0;
     env.uCloudLight.value.copy(look.cloud).multiplyScalar(look.cloudAmt * (1 + .24 * summerDay));
     env.uCity.value = look.city;
     if (bonfirePoints) bonfirePoints.visible = look.city > 0;
@@ -1845,7 +1865,6 @@ export function createHero(
   const forward = new THREE.Vector3();
   let clock = 0;
   let pendingPixelRatio: number | null = null;
-  let mustPaint = false;
   function setResolution(d: number) {
     pixelRatio = d;
     renderer.setPixelRatio(d);
@@ -1928,6 +1947,10 @@ export function createHero(
       const cloudSeconds=cloudClock.step(travel,dt,opts.reducedMotion);
       const cloudFrame=cloudMotion.step(cloudSeconds,dt,clouds.weather.wind,opts.reducedMotion);
       clouds.uniforms.uWind.value.set(cloudFrame.seconds*clouds.weather.wind[0],cloudFrame.seconds*clouds.weather.wind[1]);
+      const shadowFrame=cloudShadowMotion.step(cloudSeconds,dt,clouds.weather.wind,env.uSunDir.value,opts.reducedMotion);
+      env.uCloudShadowWind.value.set(shadowFrame.wind[0],shadowFrame.wind[1]);
+      env.uCloudShadowSun.value.set(shadowFrame.sunDir[0],shadowFrame.sunDir[1],shadowFrame.sunDir[2]);
+      env.uCloudShadowBlur.value.set(shadowFrame.blur[0],shadowFrame.blur[1]);
       placeCamera(dt);
       updateBasinLod?.();
       if(kyotoLamps)kyotoLamps.visible=env.uCity.value>0.01 && camera.position.lengthSq()<65000*65000;

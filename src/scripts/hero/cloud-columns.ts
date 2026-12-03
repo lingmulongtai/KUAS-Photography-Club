@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { NOISE_GLSL } from './env.ts';
+import { NOISE_GLSL, WEATHER_SCALE } from './env.ts';
 
-export const WEATHER_SCALE = .00011;
+export { WEATHER_SCALE };
 const SIZE = 1024, CELL_METRES = 96;
 const GRID = 1 / (CELL_METRES * WEATHER_SCALE);
 const RECENTER = 16; // outer texels; leaves room for storm overhangs and light probes.

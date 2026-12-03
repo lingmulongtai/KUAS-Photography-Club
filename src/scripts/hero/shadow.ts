@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Env } from './env';
-import { nextAnimationFrame } from './task-yield.ts';
+import { isLiveScene, nextAnimationFrame, yieldTask } from './task-yield.ts';
+import { compileWithTimeout } from './shader-compile.ts';
 
 /** Layer for everything that casts a sun shadow. */
 export const SHADOW_LAYER = 1;
@@ -112,11 +113,12 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
         }
       };
       if (renderer.extensions?.has?.('KHR_parallel_shader_compile') && typeof renderer.compileAsync === 'function') {
-        return runCompile(true);
+        const compiled = runCompile(true) as Promise<unknown>;
+        return compileWithTimeout(() => compiled, renderer.getContext?.());
       }
       if (typeof renderer.compile !== 'function') return;
       const job = compileQueue.then(async () => {
-        await nextAnimationFrame();
+        await (isLiveScene() ? nextAnimationFrame() : yieldTask());
         runCompile(false);
       });
       compileQueue = job.catch(() => {});

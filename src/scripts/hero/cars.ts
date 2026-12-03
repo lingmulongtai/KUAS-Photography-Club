@@ -1,6 +1,6 @@
 import {finishSteps} from './task-yield';
 import * as THREE from 'three';
-import { ENV_GLSL, type Env } from './env';
+import { CLOUD_SHADOW_GLSL, ENV_GLSL, type Env } from './env';
 import type { Heightfield } from './heightfield';
 import { LINE, type LineFeature } from './lines-data';
 import { ROAD_WIDTH } from './roads';
@@ -182,6 +182,7 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
     `,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
+      ${CLOUD_SHADOW_GLSL}
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vLocal;
@@ -199,7 +200,7 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
         // lamps: two headlights at the front, a red bar at the back
         if (!cabin && abs(vLocal.z) > .45 && vLocal.y > .6 && vLocalN.x > .5) emit += vec3(1., .92, .78) * 3. * uCity;
         if (!cabin && vLocal.y > .6 && vLocalN.x < -.5) emit += vec3(1., .05, .02) * (.25 + 1.6 * uCity);
-        vec3 col = shade(alb, n, vWorld, 1.);
+        vec3 col = shade(alb, n, vWorld, cloudShadow(vWorld));
         // a little sky in the glass and paint
         vec3 v = normalize(vWorld - cameraPosition);
         col += skyColor(reflect(v, n)) * (cabin && vLocalN.y < .5 ? .12 : .05);

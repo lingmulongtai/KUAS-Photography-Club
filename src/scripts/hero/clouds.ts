@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { ENV_GLSL, type Env } from './env';
-import { cloudWeather } from './cloud-weather';
+import { EMPTY_CLOUD_COLUMNS, ENV_GLSL, type Env } from './env';
+import { cloudWeather, type CloudWeather } from './cloud-weather';
 import { CLOUD_COLUMN_LOOKUP, createCloudColumns, WEATHER_SCALE } from './cloud-columns.ts';
 import { cloudNoiseTexture } from './cloud-noise.ts';
 import type { Climate } from './seasons';
@@ -16,6 +16,16 @@ const FAR = 44000;
  */
 export function buildClouds(env: Env, seed = Math.floor(Math.random() * 4294967296), quality = 1, climate: Climate = 'spring') {
   let weather = cloudWeather(seed, climate);
+  const syncShadowEnv = (w: CloudWeather) => {
+    env.uCloudShadowStyle.value = w.style;
+    env.uCloudShadowCover.value = w.cover;
+    env.uCloudShadowClear.value = w.clear;
+    env.uCloudShadowBase.value = w.base;
+    env.uCloudShadowTop.value = w.top;
+    env.uCloudShadowAlto.value = w.alto;
+    env.uCloudShadowOffset.value.set(...w.offset);
+  };
+  syncShadowEnv(weather);
 
   const detail = quality > .75 ? 2 : 1;
   const uniforms = {
@@ -30,7 +40,7 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
     uTop: { value: weather.top },
     uCirrus: { value: weather.cirrus },
     uAlto: { value: weather.alto },
-    uOffset: { value: new THREE.Vector2(...weather.offset) },
+    uOffset: env.uCloudShadowOffset,
     uWind: { value: new THREE.Vector2() },
     uSceneDepth: { value: null as THREE.Texture | null },
     uViewFromClip: { value: new THREE.Matrix4() },
@@ -372,10 +382,19 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
   mesh.frustumCulled = false;
   let shown = climate;
   return {
-    mesh, uniforms, columnMesh: columns.mesh, restored: columns.restored,
+    mesh, uniforms, columnMesh: columns.mesh,
+    restored() {
+      columns.restored();
+      env.uCloudShadowReady.value = 0;
+      env.uCloudShadowColumns.value = EMPTY_CLOUD_COLUMNS;
+    },
     prepareField(renderer: THREE.WebGLRenderer, eye: THREE.Vector3) {
       columns.update(renderer, eye.x * WEATHER_SCALE - uniforms.uWind.value.x + weather.offset[0],
         eye.z * WEATHER_SCALE - uniforms.uWind.value.y + weather.offset[1], weather);
+      env.uCloudShadowAnchor.value.copy(columns.uniforms.uColumnAnchor.value);
+      env.uCloudShadowEye.value.copy(columns.uniforms.uColumnEye.value);
+      env.uCloudShadowReady.value = columns.uniforms.uColumnsReady.value ? 1 : 0;
+      env.uCloudShadowColumns.value = columns.uniforms.uCloudColumns.value ?? EMPTY_CLOUD_COLUMNS;
     },
     get weather() { return weather; },
     /** Redraw the sky for another season (the same visit keeps its seed). */
@@ -391,6 +410,7 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
       uniforms.uCirrus.value = weather.cirrus;
       uniforms.uAlto.value = weather.alto;
       uniforms.uOffset.value.set(...weather.offset);
+      syncShadowEnv(weather);
     },
   };
 }
