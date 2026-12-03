@@ -7,7 +7,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { HASH } from '../gl/shaders';
 import { isLiveScene, nextAnimationFrame, yieldTask } from './task-yield';
-import { compileWithTimeout } from './shader-compile';
+import { compileWithTimeout } from './shader-compile.ts';
 
 /** Alpha-blends depth-aware clouds onto composer.readBuffer after sceneTarget resolves its depth texture. */
 class CloudOverlayPass extends Pass {

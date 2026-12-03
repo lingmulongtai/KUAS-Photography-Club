@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Env } from './env';
 import { isLiveScene, nextAnimationFrame, yieldTask } from './task-yield.ts';
-import { compileWithTimeout } from './shader-compile';
+import { compileWithTimeout } from './shader-compile.ts';
 
 /** Layer for everything that casts a sun shadow. */
 export const SHADOW_LAYER = 1;
