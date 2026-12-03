@@ -234,8 +234,17 @@ test('Studio Pipeline uses 4x MSAA with TBDR depth flags on low-power devices an
     assert.equal(pipeline.rtDof.storeMultisampledDepthBuffer, false);
     assert.equal(pipeline.rtDof.resolveDepthBuffer, false);
 
-    assert.match(pipeline.compose.fragmentShader, /if\s*\(useDof\s*<\s*\.5\)/);
-    assert.match(pipeline.final.fragmentShader, /if\s*\(useDof\s*<\s*\.5\)/);
+    assert.match(pipeline.compose.fragmentShader, /if\s*\(useDof\s*>=\s*\.5\)/);
+    assert.match(pipeline.final.fragmentShader, /if\s*\(useDof\s*>=\s*\.5\)/);
+    assert.doesNotMatch(pipeline.compose.fragmentShader, /\breturn\s*;/);
+    const finalSrc = pipeline.final.fragmentShader;
+    const baseFn = finalSrc.match(/vec3 base\(vec2 uv\)\{[\s\S]*?\n\}/)?.[0] ?? '';
+    const softenedFn = finalSrc.match(/vec3 softened\(vec2 uv, vec2 off\)\{[\s\S]*?\n\}/)?.[0] ?? '';
+    const lensFn = finalSrc.match(/vec3 lens\(vec2 uv\)\{[\s\S]*?\n\}/)?.[0] ?? '';
+    assert.equal((baseFn.match(/\breturn\b/g) ?? []).length, 1);
+    assert.equal((softenedFn.match(/\breturn\b/g) ?? []).length, 1);
+    assert.equal((lensFn.match(/\breturn\b/g) ?? []).length, 1);
+    assert.match(lensFn, /if\s*\(ca\s*<=\s*0\.\)\s*\{\s*c\s*=\s*softened\(uv,\s*off\);/);
 
     pipeline.setSize(800, 520); // rtDof becomes 400x260 (halfH = 260)
     const world = { scene: new THREE.Scene(), ev: 13, gain: 1, moving: false, step() {} };
