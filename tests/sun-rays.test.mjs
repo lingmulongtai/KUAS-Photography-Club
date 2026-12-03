@@ -217,7 +217,7 @@ test('sun-ray shader binds env.uSummer and tempers summer basin fog and high-sun
   h.writeBuffer.dispose();
 });
 
-test('sun-ray pass scales RAY_STEPS by quality tier, hoists phase/sunCol, early-returns, and keeps uniform loop bounds', () => {
+test('sun-ray pass scales RAY_STEPS by quality tier, hoists phase/sunCol, uses uniform-only early return, and avoids X3595 loop divergence', () => {
   for (const [quality, expectedSteps, expectedRes] of [
     [1, 24, [720, 450]],
     [0.85, 20, [720, 450]],
@@ -231,12 +231,18 @@ test('sun-ray pass scales RAY_STEPS by quality tier, hoists phase/sunCol, early-
     assert.deepEqual(h.rays.compositeMesh.material.uniforms.uRayRes.value.toArray(), expectedRes);
 
     const frag = mat.fragmentShader;
-    const loopStart = frag.indexOf('for (int i = 0; i < RAY_STEPS; i++)');
-    assert.ok(loopStart > 0);
-    const beforeLoop = frag.slice(0, loopStart);
-    assert.match(beforeLoop, /tEnd\s*<=\s*tStart\s*\+\s*1\.0/);
-    assert.match(beforeLoop, /uCloudShadowTop/);
-    assert.match(beforeLoop, /gl_FragColor\s*=\s*vec4\(0\.\);\s*return;/);
+    const mainStart = frag.indexOf('void main(){');
+    const rawDepthStart = frag.indexOf('float rawDepth =', mainStart);
+    const loopStart = frag.indexOf('for (int i = 0; i < RAY_STEPS; i++)', mainStart);
+    assert.ok(mainStart > 0 && rawDepthStart > mainStart && loopStart > rawDepthStart);
+    const uniformPrefix = frag.slice(mainStart, rawDepthStart);
+    assert.match(uniformPrefix, /camVis\s*<=\s*\.001/);
+    assert.match(uniformPrefix, /altFade\s*<=\s*1e-6/);
+    assert.match(uniformPrefix, /cloudPresent\s*<=\s*1e-6/);
+    assert.match(uniformPrefix, /gl_FragColor\s*=\s*vec4\(0\.\);\s*return;/);
+    const varyingPrefix = frag.slice(rawDepthStart, loopStart);
+    assert.doesNotMatch(varyingPrefix, /\breturn\b/, 'no pixel-varying return may precede uShadowMap loop (prevents X3595)');
+    const beforeLoop = frag.slice(mainStart, loopStart);
     assert.match(beforeLoop, /\bphase\b/);
     assert.match(beforeLoop, /\bsunCol\b/);
     const loopEnd = frag.indexOf('float beam =', loopStart);
