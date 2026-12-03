@@ -35,6 +35,27 @@ function withPatchedGlobals(patches, fn) {
   }
 }
 
+async function withPatchedGlobalsAsync(patches, fn) {
+  const previous = new Map();
+  for (const [key, value] of Object.entries(patches)) {
+    previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, {
+      value,
+      configurable: true,
+      writable: true,
+      enumerable: true,
+    });
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [key, desc] of previous.entries()) {
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else delete globalThis[key];
+    }
+  }
+}
+
 function loadBundled(entry, exportList, threeImpl = THREE) {
   const compiled = buildSync({
     stdin: {
@@ -342,9 +363,170 @@ test('Mobile OLED quality pipeline configures 0.85 quality, 2.0x DPR, 3072px tig
   assert.match(scene, /opts\.quality\s*>=\s*0\.95\s*\?\s*4096\s*:\s*opts\.quality\s*>\s*0\.75\s*\?\s*3072\s*:\s*2048/);
   assert.match(scene, /opts\.quality\s*>=\s*0\.95\s*\?\s*640\s*:\s*opts\.quality\s*>\s*0\.75\s*\?\s*576\s*:\s*400/);
   assert.match(scene, /opts\.quality\s*>=\s*0\.95\s*&&\s*maxTextureSize\s*>=\s*4096\s*\?\s*atlas\s*:\s*opts\.quality\s*>\s*0\.75\s*&&\s*maxTextureSize\s*>=\s*4096\s*\?\s*atlas\.compact\s*:\s*atlas\.mobile/);
-  assert.match(scene, /terrain\.setAerialCity\(full,\s*targetBasinVariant\.sheets\);\s*basin\.texture\.dispose\(\);/);
-  assert.match(scene, /terrain\.setAerialWide\(full\);\s*wide\.dispose\(\);/);
+  assert.match(scene, /terrain\.setAerialCity\(full,\s*targetBasinVariant\.sheets\);/);
+  assert.doesNotMatch(scene, /basin\.texture\.dispose\(\)/);
+  assert.match(scene, /terrain\.setAerialWide\(full\);/);
+  assert.doesNotMatch(scene, /wide\.dispose\(\)/);
+  assert.doesNotMatch(scene, /outer\.dispose\(\)/);
   assert.match(scene, /const fullPanorama\s*=\s*steadySky\s*&&\s*!exploring;/);
   assert.match(scene, /invalidateLabels\(\)\s*\{\s*labels\?\.invalidateLayout\(\);/);
   assert.match(scene, /if\s*\(v\.orbit\s*&&\s*!isExploring\)\s*\{[\s\S]*?Math\.max\(2200,\s*Math\.round\(orbitRadius\s*\*\s*5\.5\)\)[\s\S]*?750/);
+  assert.match(scene, /const MAX_CLOUD_HISTORY_PIXELS\s*=\s*2_140_000;/);
+  assert.match(scene, /cloudHistory\.render\(cloudW,\s*cloudH,/);
+
+  // Verify cloudHistory sizing math keeps Mobile 2x & 1080p native while clamping 2880x1800 within MAX_CLOUD_HISTORY_PIXELS.
+  const fitCloudDims = (w, h, ratio) => {
+    const MAX_CLOUD_HISTORY_PIXELS = 2_140_000;
+    const rawCloudW = w * ratio;
+    const rawCloudH = h * ratio;
+    const cloudFit = rawCloudW * rawCloudH > MAX_CLOUD_HISTORY_PIXELS
+      ? Math.sqrt(MAX_CLOUD_HISTORY_PIXELS / (rawCloudW * rawCloudH))
+      : 1;
+    return {
+      cloudFit,
+      cloudW: Math.max(1, Math.floor(rawCloudW * cloudFit)),
+      cloudH: Math.max(1, Math.floor(rawCloudH * cloudFit)),
+    };
+  };
+  const mobile = fitCloudDims(390, 693, 2);
+  assert.equal(mobile.cloudFit, 1);
+  assert.deepEqual([mobile.cloudW, mobile.cloudH], [780, 1386]);
+  const fhd = fitCloudDims(1920, 1080, 1);
+  assert.equal(fhd.cloudFit, 1);
+  assert.deepEqual([fhd.cloudW, fhd.cloudH], [1920, 1080]);
+  const desktopRetina = fitCloudDims(1440, 900, 2);
+  assert.ok(desktopRetina.cloudFit < 1);
+  assert.ok(desktopRetina.cloudW * desktopRetina.cloudH <= 2_140_000);
+});
+
+test('uploadPhoto and uploadObjectTextures skip invalid/render-target sources and abort cleanly on mid-stripe dispose', async () => {
+  class FakeImageBitmap {
+    constructor(width, height) {
+      this.width = width;
+      this.height = height;
+    }
+    close() {
+      this.width = 0;
+      this.height = 0;
+    }
+  }
+
+  await withPatchedGlobalsAsync({ ImageBitmap: FakeImageBitmap }, async () => {
+    const { hasValidSource, uploadPhoto, uploadObjectTextures } = loadBundled(
+      './src/scripts/hero/upload-photo.ts',
+      ['hasValidSource', 'uploadPhoto', 'uploadObjectTextures'],
+    );
+
+    const initCalls = [];
+    const copyCalls = [];
+    let throwOnCopy = false;
+    const renderer = {
+      initTexture(tex) { initCalls.push(tex); },
+      copyTextureToTexture(src, dst, region, offset) {
+        copyCalls.push({ src, dst, region: region.clone(), offset: offset.clone() });
+        if (throwOnCopy) throw new Error('driver copy failure');
+      },
+    };
+
+    const emptyTex = new THREE.Texture();
+    const closedBitmap = new FakeImageBitmap(0, 0);
+    const closedTex = new THREE.Texture(closedBitmap);
+    const rt = new THREE.WebGLRenderTarget(64, 64);
+    const validDataTex = new THREE.DataTexture(new Uint8Array(16), 2, 2);
+
+    assert.equal(hasValidSource(emptyTex), false);
+    assert.equal(hasValidSource(closedTex), false);
+    assert.equal(hasValidSource(rt.texture), false);
+    assert.equal(hasValidSource(validDataTex), true);
+
+    await uploadPhoto(renderer, emptyTex, () => true);
+    await uploadPhoto(renderer, closedTex, () => true);
+    await uploadPhoto(renderer, rt.texture, () => true);
+    assert.equal(initCalls.length, 0);
+    assert.equal(copyCalls.length, 0);
+
+    // Chunked bitmap (> 512x512) that is disposed mid-stripe during nextAnimationFrame must abort without fallback initTexture.
+    const bigBitmap = new FakeImageBitmap(1024, 1024);
+    const chunkedTex = new THREE.Texture(bigBitmap);
+    chunkedTex.flipY = false;
+    chunkedTex.addEventListener('dispose', () => bigBitmap.close());
+
+    const uploadJob = uploadPhoto(renderer, chunkedTex, () => true);
+    // Pre-alloc initTexture runs synchronously before first nextAnimationFrame; dispose before stripe 0 runs.
+    assert.equal(initCalls.length, 1);
+    chunkedTex.dispose();
+    await uploadJob;
+    assert.equal(copyCalls.length, 0, 'disposed chunked texture never runs copyTextureToTexture');
+    assert.equal(initCalls.length, 1, 'disposed chunked texture never falls back to initTexture');
+
+    // Also verify if copyTextureToTexture throws after dispose event, catch path skips fallback initTexture.
+    const bigBitmap2 = new FakeImageBitmap(1024, 1024);
+    const chunkedTex2 = new THREE.Texture(bigBitmap2);
+    chunkedTex2.flipY = false;
+    chunkedTex2.addEventListener('dispose', () => bigBitmap2.close());
+    throwOnCopy = true;
+    const rendererThrowsAndDisposes = {
+      initTexture(tex) { initCalls.push(tex); },
+      copyTextureToTexture() {
+        chunkedTex2.dispose();
+        throw new Error('detached source');
+      },
+    };
+    await uploadPhoto(rendererThrowsAndDisposes, chunkedTex2, () => true);
+    assert.equal(initCalls.length, 2, 'only pre-alloc initTexture ran, never catch fallback initTexture');
+
+    // uploadObjectTextures filters invalid/RT textures and skips textures disposed while yielding.
+    initCalls.length = 0;
+    const validBitmapA = new FakeImageBitmap(64, 64);
+    const validTexA = new THREE.Texture(validBitmapA);
+    const validBitmapB = new FakeImageBitmap(64, 64);
+    const validTexB = new THREE.Texture(validBitmapB);
+    validTexB.addEventListener('dispose', () => validBitmapB.close());
+
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uEmpty: { value: emptyTex },
+        uClosed: { value: closedTex },
+        uRt: { value: rt.texture },
+        uValidA: { value: validTexA },
+        uValidB: { value: validTexB },
+      },
+    });
+    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), mat);
+    const objJob = uploadObjectTextures(renderer, mesh, () => true);
+    validTexB.dispose();
+    await objJob;
+    assert.deepEqual(initCalls, [validTexA]);
+    rt.dispose();
+  });
+});
+
+test('campus.ts builds guardrail ShaderMaterial directly without cloning env render-target uniforms', () => {
+  const campusSrc = read('src/scripts/hero/campus.ts');
+  assert.doesNotMatch(campusSrc, /material\.clone\(\)/);
+  assert.match(campusSrc, /const guardrail\s*=\s*new THREE\.ShaderMaterial\(\{\s*uniforms:\s*env,/);
+
+  const { createCampusMesh } = loadBundled('./src/scripts/hero/campus.ts', ['createCampusMesh']);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0, 2, 1, 0, 1, 2, 0], 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
+  geo.setAttribute('aMat', new THREE.Float32BufferAttribute([1, 1, 1, 8, 8, 8], 1));
+  geo.setAttribute('aCell', new THREE.Float32BufferAttribute(new Array(12).fill(0), 2));
+
+  const rt = new THREE.WebGLRenderTarget(16, 16);
+  const env = { uCloudShadowColumns: { value: rt.texture } };
+  const mesh = createCampusMesh(env, geo);
+  assert.ok(Array.isArray(mesh.material) && mesh.material.length === 2);
+  const [opaqueMat, guardrailMat] = mesh.material;
+  assert.equal(opaqueMat.uniforms, env);
+  assert.equal(guardrailMat.uniforms, env);
+  assert.equal(guardrailMat.uniforms.uCloudShadowColumns.value, rt.texture);
+  assert.equal(guardrailMat.transparent, true);
+  assert.equal(guardrailMat.depthWrite, false);
+  assert.equal(guardrailMat.side, THREE.DoubleSide);
+  assert.equal(guardrailMat.forceSinglePass, true);
+  rt.dispose();
+  geo.dispose();
+  opaqueMat.dispose();
+  guardrailMat.dispose();
 });
