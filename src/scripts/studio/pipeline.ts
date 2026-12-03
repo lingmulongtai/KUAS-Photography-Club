@@ -126,10 +126,12 @@ void main(){
 const COMPOSE_FRAG = /* glsl */ `
 uniform sampler2D tSharp, tDof; uniform float exposure, useDof; varying vec2 vUv;
 void main(){
-  vec3 sharp = texture2D(tSharp, vUv).rgb;
-  if (useDof < .5) { gl_FragColor = vec4(sharp * exposure, 1.); return; }
-  vec4 d = texture2D(tDof, vUv);
-  gl_FragColor = vec4(mix(sharp, d.rgb, d.a) * exposure, 1.);
+  vec3 c = texture2D(tSharp, vUv).rgb;
+  if (useDof >= .5) {
+    vec4 d = texture2D(tDof, vUv);
+    c = mix(c, d.rgb, d.a);
+  }
+  gl_FragColor = vec4(c * exposure, 1.);
 }`;
 
 const BLUR_FRAG = /* glsl */ `
@@ -186,22 +188,35 @@ float hash(vec2 p){ vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.
 float gauss(vec2 p){ return (hash(p) + hash(p + 17.13) + hash(p + 41.7) - 1.5) * 2.; }
 float luma(vec3 c){ return dot(c, vec3(.2126, .7152, .0722)); }
 vec3 base(vec2 uv){
-  vec3 s = texture2D(tSharp, uv).rgb;
-  if (useDof < .5) return s;
-  vec4 d = texture2D(tDof, uv);
-  return mix(s, d.rgb, d.a);
+  vec3 c = texture2D(tSharp, uv).rgb;
+  if (useDof >= .5) {
+    vec4 d = texture2D(tDof, uv);
+    c = mix(c, d.rgb, d.a);
+  }
+  return c;
 }
 vec3 softened(vec2 uv, vec2 off){
   vec3 c = base(uv);
-  if (soft <= 0.) return c;
-  return c * .4 + .15 * (base(uv + off) + base(uv - off) + base(uv + vec2(off.x, -off.y)) + base(uv - vec2(off.x, -off.y)));
+  if (soft > 0.) {
+    c = c * .4 + .15 * (base(uv + off) + base(uv - off) + base(uv + vec2(off.x, -off.y)) + base(uv - vec2(off.x, -off.y)));
+  }
+  return c;
 }
 vec3 lens(vec2 uv){
-  if (ca <= 0. && soft <= 0.) return base(uv);
-  vec2 q = uv - .5;
-  float r2 = dot(q * vec2(res.x / res.y, 1.), q * vec2(res.x / res.y, 1.)) * 2.;
-  vec2 off = soft * (.35 + r2) / res;
-  return vec3(softened(.5 + q * (1. + ca), off).r, softened(uv, off).g, softened(.5 + q * (1. - ca), off).b);
+  vec3 c = vec3(0.);
+  if (ca <= 0. && soft <= 0.) {
+    c = base(uv);
+  } else {
+    vec2 q = uv - .5;
+    float r2 = dot(q * vec2(res.x / res.y, 1.), q * vec2(res.x / res.y, 1.)) * 2.;
+    vec2 off = soft * (.35 + r2) / res;
+    if (ca <= 0.) {
+      c = softened(uv, off);
+    } else {
+      c = vec3(softened(.5 + q * (1. + ca), off).r, softened(uv, off).g, softened(.5 + q * (1. - ca), off).b);
+    }
+  }
+  return c;
 }
 float ghost(vec2 p, float r){
   float a = atan(p.y, p.x);
