@@ -199,3 +199,20 @@ test('sun-ray pass fails gracefully on FBO or shader error and recovers on resto
   h.readBuffer.dispose();
   h.writeBuffer.dispose();
 });
+
+test('sun-ray shader binds env.uSummer and tempers summer basin fog and high-sun scatter within uniform sampler limits', () => {
+  const h = setup(1);
+  h.env.uSummer.value = 1;
+  const mat = h.rays.rayMesh.material;
+  assert.equal(mat.uniforms.uSummer, h.env.uSummer);
+  assert.equal(mat.uniforms.uSummer.value, 1);
+  assert.ok(countSamplers(mat.fragmentShader) <= 4);
+  assert.match(mat.fragmentShader, /uniform\s+float\s+uSummer\s*;/);
+  assert.match(mat.fragmentShader, /highSunTaper/);
+  assert.match(mat.fragmentShader, /sideFloor/);
+  assert.match(mat.fragmentShader, /isnan\(rgb\)/);
+  assert.match(mat.fragmentShader, /max\(abs\(vp\.w\),\s*1e-6\)/);
+  h.rays.dispose();
+  h.readBuffer.dispose();
+  h.writeBuffer.dispose();
+});
