@@ -124,10 +124,12 @@ void main(){
 
 // The exposed picture at quarter size, for glow, streaks and the light meter.
 const COMPOSE_FRAG = /* glsl */ `
-uniform sampler2D tSharp, tDof; uniform float exposure; varying vec2 vUv;
+uniform sampler2D tSharp, tDof; uniform float exposure, useDof; varying vec2 vUv;
 void main(){
+  vec3 sharp = texture2D(tSharp, vUv).rgb;
+  if (useDof < .5) { gl_FragColor = vec4(sharp * exposure, 1.); return; }
   vec4 d = texture2D(tDof, vUv);
-  gl_FragColor = vec4(mix(texture2D(tSharp, vUv).rgb, d.rgb, d.a) * exposure, 1.);
+  gl_FragColor = vec4(mix(sharp, d.rgb, d.a) * exposure, 1.);
 }`;
 
 const BLUR_FRAG = /* glsl */ `
@@ -173,7 +175,7 @@ void main(){
 const FINAL_FRAG = /* glsl */ `
 uniform sampler2D tSharp, tDof, tGlow, tHaze, tStreak; uniform vec2 res;
 uniform float exposure, shotGain, readNoise, chroma, time, vignette, peaking, zebra, grain, fullCoc;
-uniform float ca, soft, useGlow, glow, haze, bloom, lift, useStreak, sat;
+uniform float ca, soft, useDof, useGlow, glow, haze, bloom, lift, useStreak, sat;
 uniform vec2 flareSrc; uniform float flareAmt, veil, blades, bladeRot;
 uniform vec3 flareTint;
 varying vec2 vUv;
@@ -183,7 +185,12 @@ vec3 srgb(vec3 c){ return mix(c * 12.92, 1.055 * pow(c, vec3(1. / 2.4)) - .055, 
 float hash(vec2 p){ vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float gauss(vec2 p){ return (hash(p) + hash(p + 17.13) + hash(p + 41.7) - 1.5) * 2.; }
 float luma(vec3 c){ return dot(c, vec3(.2126, .7152, .0722)); }
-vec3 base(vec2 uv){ vec4 d = texture2D(tDof, uv); return mix(texture2D(tSharp, uv).rgb, d.rgb, d.a); }
+vec3 base(vec2 uv){
+  vec3 s = texture2D(tSharp, uv).rgb;
+  if (useDof < .5) return s;
+  vec4 d = texture2D(tDof, uv);
+  return mix(s, d.rgb, d.a);
+}
 vec3 softened(vec2 uv, vec2 off){
   vec3 c = base(uv);
   if (soft <= 0.) return c;
@@ -273,7 +280,12 @@ function target(w: number, h: number, depth: boolean, samples = 0) {
     type: THREE.HalfFloatType,
     samples,
     depthBuffer: depth,
+    stencilBuffer: false,
+    resolveDepthBuffer: depth,
+    storeMultisampledDepthBuffer: false,
   });
+  rt.storeMultisampledDepthBuffer = false;
+  rt.resolveDepthBuffer = depth;
   if (depth) {
     rt.depthTexture = new THREE.DepthTexture(w, h);
     rt.depthTexture.type = THREE.UnsignedIntType;
@@ -302,6 +314,15 @@ export interface MeterReading {
   /** Share of the picture that is blown out / blocked up. */
   clipped: number;
   crushed: number;
+}
+
+export function computeDofSettings(cocScale: number, halfH: number, maxCocLimit: number) {
+  const effectiveMaxCoc = cocScale * 1.6;
+  if (effectiveMaxCoc < 0.45) {
+    return { useDof: false as const, effectiveMaxCoc, maxCoc: 1 };
+  }
+  const maxCoc = Math.min(maxCocLimit * (halfH / 540) ** 0.5, effectiveMaxCoc + 0.75);
+  return { useDof: true as const, effectiveMaxCoc, maxCoc: Math.max(1, maxCoc) };
 }
 
 export class Pipeline {
@@ -345,10 +366,10 @@ export class Pipeline {
     const low = isLowPower();
     this.opts = {
       maxSubframes: options.maxSubframes ?? (low ? 5 : 10),
-      maxCoc: options.maxCoc ?? (low ? 14 : 22),
+      maxCoc: options.maxCoc ?? (low ? 18 : 22),
       vignette: options.vignette ?? 0.35,
     };
-    this.rtScene = target(2, 2, true, low ? 0 : 4);
+    this.rtScene = target(2, 2, true, 4);
     this.rtAccum = target(2, 2, false);
     this.rtDof = target(2, 2, false);
     this.rtQ = target(2, 2, false);
@@ -377,7 +398,7 @@ export class Pipeline {
       bladeRot: { value: 0.3 },
       bladeAmt: { value: 0 },
     });
-    this.compose = pass(COMPOSE_FRAG, { tSharp: { value: null }, tDof: { value: this.rtDof.texture }, exposure: { value: 1 } });
+    this.compose = pass(COMPOSE_FRAG, { tSharp: { value: null }, tDof: { value: this.rtDof.texture }, exposure: { value: 1 }, useDof: { value: 1 } });
     this.blur = pass(BLUR_FRAG, { tSrc: { value: null }, dir: { value: new THREE.Vector2() } });
     this.streak = pass(STREAK_FRAG, {
       tSrc: { value: this.rtQ.texture },
@@ -409,6 +430,7 @@ export class Pipeline {
       fullCoc: { value: 2 },
       ca: { value: 0 },
       soft: { value: 0 },
+      useDof: { value: 1 },
       useGlow: { value: 0 },
       glow: { value: 0 },
       haze: { value: 0 },
@@ -519,24 +541,29 @@ export class Pipeline {
     const cocDiameter = (f * f) / (shot.N * (focus - f)) / (SENSOR_H / crop);
     const halfH = this.rtDof.height;
     const cocScale = 0.5 * cocDiameter * halfH;
-    const maxCoc = Math.min(this.opts.maxCoc * (halfH / 540) ** 0.5, cocScale * 1.6 + 1);
+    const { useDof, maxCoc } = computeDofSettings(cocScale, halfH, this.opts.maxCoc);
+    const useDofValue = useDof ? 1 : 0;
+    this.compose.uniforms.useDof.value = useDofValue;
     for (const m of [this.dof, this.final]) {
       m.uniforms.near.value = camera.near;
       m.uniforms.far.value = camera.far;
       m.uniforms.focus.value = focus;
       m.uniforms.cocScale.value = cocScale;
-      m.uniforms.maxCoc.value = Math.max(1, maxCoc);
+      m.uniforms.maxCoc.value = maxCoc;
       m.uniforms.tDepth.value = this.rtScene.depthTexture;
     }
-    const du = this.dof.uniforms;
-    du.tColor.value = color;
-    du.res.value.set(this.rtDof.width, this.rtDof.height);
-    du.radScale.value = Math.max(0.55, (maxCoc * maxCoc) / (2 * 150));
+    this.final.uniforms.useDof.value = useDofValue;
     const blades = shot.blades ?? 9;
-    du.blades.value = blades;
-    // a wide open lens is round; stopping down shows the blades
-    du.bladeAmt.value = blades ? Math.min(1, Math.max(0, (Math.log2(shot.N) - 1) / 2.2)) : 0;
-    this.pass(this.dof, this.rtDof);
+    if (useDof) {
+      const du = this.dof.uniforms;
+      du.tColor.value = color;
+      du.res.value.set(this.rtDof.width, this.rtDof.height);
+      du.radScale.value = Math.max(0.55, (maxCoc * maxCoc) / (2 * 150));
+      du.blades.value = blades;
+      // a wide open lens is round; stopping down shows the blades
+      du.bladeAmt.value = blades ? Math.min(1, Math.max(0, (Math.log2(shot.N) - 1) / 2.2)) : 0;
+      this.pass(this.dof, this.rtDof);
+    }
 
     // 3. Exposure. Close focusing also dims the picture (the effective f-number grows).
     const mag = shot.breathing ? f / (focus - f) : 0;
