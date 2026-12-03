@@ -32,7 +32,7 @@ const data = strips.map((s) => s.map((p) => ({ src: p.src, stamp: stamp(p.date),
 
   document.querySelectorAll<HTMLElement>('.stage[data-demo="film"]').forEach((el) => {
     const strips = JSON.parse(el.dataset.strips ?? '[]') as FilmPhoto[][];
-    mountStage(el, (renderer, stage) => createFilmStrip(renderer, stage, strips));
+    mountStage(el, (renderer, stage) => createFilmStrip(renderer, stage, strips), { maxDpr: 2, antialias: false });
   });
 </script>
 
