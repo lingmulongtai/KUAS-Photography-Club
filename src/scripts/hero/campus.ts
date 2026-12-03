@@ -161,8 +161,15 @@ export function createCampusMesh(env:Env,geo:THREE.BufferGeometry){
       }
     `,
   });
-  const guardrail=material.clone();guardrail.uniforms=env;
-  guardrail.transparent=true;guardrail.depthWrite=false;guardrail.side=THREE.DoubleSide;guardrail.forceSinglePass=true;
+  const guardrail = new THREE.ShaderMaterial({
+    uniforms: env,
+    vertexShader: material.vertexShader,
+    fragmentShader: material.fragmentShader,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    forceSinglePass: true,
+  });
   const mesh = new THREE.Mesh(geo, [material,guardrail]);
   mesh.userData.depthMaterial=new THREE.ShaderMaterial({
     vertexShader:`attribute float aMat;varying float vMat;void main(){vMat=aMat;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,

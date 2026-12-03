@@ -230,25 +230,32 @@ vec3 shade(vec3 albedo, vec3 n, vec3 wp, float sh){
   float sun = max(dot(n, uSunDir), 0.) * sh;
   float moon = max(dot(n, uMoonDir), 0.);
   vec3 bounce = (uSunLight * max(uSunDir.y, 0.) * .06 + uHorizon * .04) * (.5 - .5 * n.y);
-  float sunPatch = smoothstep(.62, .96, sh) * uSunbreak;
-  vec3 sunIrrad = uSunLight * mix(vec3(1.), vec3(1.13, 1.04, .91), sunPatch) * (sun * (1. + .36 * sunPatch));
-  vec3 poolBounce = uSunLight * max(uSunDir.y, 0.) * (.105 * sunPatch) * (.42 + .58 * max(n.y, 0.));
-  vec3 halfV = normalize(uSunDir + normalize(cameraPosition - wp));
-  float sheen = pow(max(dot(n, halfV), 0.), 12.) * max(dot(n, uSunDir), 0.);
-  vec3 sunSheen = uSunLight * vec3(1.08, 1.01, .90) * sheen * (.065 * sunPatch) * mix(.4, 1., clamp(dot(albedo, vec3(.333)) * 2.2, 0., 1.));
+  vec3 sunIrrad = uSunLight * sun;
+  vec3 poolBounce = vec3(0.);
+  vec3 sunSheen = vec3(0.);
+  if (sh > .62 && uSunbreak > .005) {
+    float sunPatch = smoothstep(.62, .96, sh) * uSunbreak;
+    sunIrrad = uSunLight * mix(vec3(1.), vec3(1.13, 1.04, .91), sunPatch) * (sun * (1. + .36 * sunPatch));
+    poolBounce = uSunLight * max(uSunDir.y, 0.) * (.105 * sunPatch) * (.42 + .58 * max(n.y, 0.));
+    vec3 halfV = normalize(uSunDir + normalize(cameraPosition - wp));
+    float sheen = pow(max(dot(n, halfV), 0.), 12.) * max(dot(n, uSunDir), 0.);
+    sunSheen = uSunLight * vec3(1.08, 1.01, .90) * sheen * (.065 * sunPatch) * mix(.4, 1., clamp(dot(albedo, vec3(.333)) * 2.2, 0., 1.));
+  }
   return albedo * (sunIrrad + uMoonLight * moon + skyLight(n) + bounce + poolBounce) + sunSheen;
 }
 
 /* A light dusting on upward-facing surfaces, strongest in the higher hills. */
 vec3 surveyedGroundAlbedo(vec3 photo){
-  float green=smoothstep(.006,.035,photo.g-min(photo.r,photo.b));
   float luma=dot(photo,vec3(.2126,.7152,.0722));
   float neutral=1.-smoothstep(.04,.19,max(photo.r,max(photo.g,photo.b))-min(photo.r,min(photo.g,photo.b)));
   float shoulder=1.-.30*neutral*smoothstep(.14,.68,luma);
+  if (uAutumn <= .001 && uSummer <= .001) return photo * (.68 * shoulder);
+  float green=smoothstep(.006,.035,photo.g-min(photo.r,photo.b));
   vec3 tint=mix(vec3(1.),vec3(1.65,.72,.38),green*uAutumn*.6)*mix(vec3(1.),vec3(.82,1.18,.78),green*uSummer*.72);
   return photo*.68*shoulder*tint;
 }
 vec3 seasonalSurface(vec3 albedo,vec3 n,vec3 wp){
+  if (uSnow <= .001) return albedo;
   float cover=uSnow*smoothstep(.4,.85,n.y)*(.3+.7*smoothstep(100.,550.,wp.y));
   return mix(albedo,vec3(.67,.72,.76),cover*(.75+.25*vnoise(wp.xz*.025)));
 }
@@ -342,7 +349,7 @@ float sampleSoftCloudOcc(vec2 pCenter, float penumbra, vec2 blurVec, bool upper)
 
 /* 1 = full direct sunlight, < 1 = softly feathered attenuation under drifting clouds along the sun ray. */
 float cloudShadow(vec3 wp){
-  if (uCloudShadowOn < .5 || uSunDir.y <= .01) return 1.;
+  if (uCloudShadowOn < .5 || uSunDir.y <= .01 || uCloudShadowCover <= .005) return 1.;
   float sunSin = max(uCloudShadowSun.y, .065);
   float horizonFade = smoothstep(.015, .11, min(uSunDir.y, uCloudShadowSun.y));
   float distFade = 1. - .38 * smoothstep(42000., 68000., length(wp - cameraPosition));
@@ -406,29 +413,37 @@ float sunShadow(vec3 wp, vec3 n){
   vec3 dx = dFdx(wp);
   vec3 dy = dFdy(wp);
   if (uShadowOn < .5) return 1.;
-  float csh = cloudShadow(wp);
   vec4 sc = uShadowMatrix * vec4(wp + n * uShadowWorld * 1.5, 1.);
   vec3 p = sc.xyz / sc.w * .5 + .5;
-  if (p.x <= 0. || p.x >= 1. || p.y <= 0. || p.y >= 1. || p.z >= 1.) return csh;
-  // the pixel's footprint on the shadow map (the sun's camera is orthographic), at least a texel
-  vec2 ax = (uShadowMatrix * vec4(dx, 0.)).xy * .5;
-  vec2 ay = (uShadowMatrix * vec4(dy, 0.)).xy * .5;
-  float t = uShadowTexel.x;
-  float lx = length(ax), ly = length(ay);
-  ax *= clamp(lx, t, t * 12.) / max(lx, 1e-7);
-  ay *= clamp(ly, t, t * 12.) / max(ly, 1e-7);
-  float z = p.z - uShadowBias;
-  // Explicit taps avoid ANGLE's divergent-loop gradient path for shadow samplers.
-  ax *= .45; ay *= .45;
-  float s = textureLod(uShadowMap,vec3(p.xy-ax-ay,z),0.)
-    + textureLod(uShadowMap,vec3(p.xy-ax,z),0.)
-    + textureLod(uShadowMap,vec3(p.xy-ax+ay,z),0.)
-    + textureLod(uShadowMap,vec3(p.xy-ay,z),0.)
-    + textureLod(uShadowMap,vec3(p.xy,z),0.)
-    + textureLod(uShadowMap,vec3(p.xy+ay,z),0.)
-    + textureLod(uShadowMap,vec3(p.xy+ax-ay,z),0.)
-    + textureLod(uShadowMap,vec3(p.xy+ax,z),0.)
-    + textureLod(uShadowMap,vec3(p.xy+ax+ay,z),0.);
-  return (s / 9.) * csh;
+  float s = 1.;
+  if (p.x > 0. && p.x < 1. && p.y > 0. && p.y < 1. && p.z < 1.) {
+    // the pixel's footprint on the shadow map (the sun's camera is orthographic), at least a texel
+    vec2 ax = (uShadowMatrix * vec4(dx, 0.)).xy * .5;
+    vec2 ay = (uShadowMatrix * vec4(dy, 0.)).xy * .5;
+    float t = uShadowTexel.x;
+    float lx = length(ax), ly = length(ay);
+    ax *= clamp(lx, t, t * 12.) / max(lx, 1e-7);
+    ay *= clamp(ly, t, t * 12.) / max(ly, 1e-7);
+    float z = p.z - uShadowBias;
+    // Explicit taps avoid ANGLE's divergent-loop gradient path for shadow samplers.
+    // Sample center + 4 corners first so full umbra and full sunlight skip the 4 cross taps
+    // (and full umbra skips the single cloudShadow() call below). Keep negative dot(n, uSunDir)
+    // intact because trees.ts uses sh for backlit leaf translucency.
+    ax *= .45; ay *= .45;
+    float s5 = textureLod(uShadowMap, vec3(p.xy, z), 0.)
+      + textureLod(uShadowMap, vec3(p.xy - ax - ay, z), 0.)
+      + textureLod(uShadowMap, vec3(p.xy - ax + ay, z), 0.)
+      + textureLod(uShadowMap, vec3(p.xy + ax - ay, z), 0.)
+      + textureLod(uShadowMap, vec3(p.xy + ax + ay, z), 0.);
+    if (s5 <= .0005) return 0.;
+    if (s5 < 4.9995) {
+      float s4 = textureLod(uShadowMap, vec3(p.xy - ax, z), 0.)
+        + textureLod(uShadowMap, vec3(p.xy + ax, z), 0.)
+        + textureLod(uShadowMap, vec3(p.xy - ay, z), 0.)
+        + textureLod(uShadowMap, vec3(p.xy + ay, z), 0.);
+      s = (s5 + s4) / 9.;
+    }
+  }
+  return s * cloudShadow(wp);
 }
 `;

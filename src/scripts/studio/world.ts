@@ -57,8 +57,11 @@ export class World implements Exposable {
   /** Called after the backdrop or the subject changes. */
   onChange: (() => void) | null = null;
   private sky: GroundedSkybox | null = null;
-  // Keep the current and previous photograph on the GPU in small-device sessions.
-  private recentPanoramas = isLowPower() ? new Map<THREE.Texture, THREE.Texture>() : null;
+  // Keep the current and previous photograph on the GPU in small-device or narrow-viewport sessions.
+  private recentPanoramas =
+    isLowPower() || (typeof matchMedia === 'function' && matchMedia('(max-width: 900px)').matches)
+      ? new Map<THREE.Texture, THREE.Texture>()
+      : null;
   private recentEnvironments = this.recentPanoramas ? new Map<THREE.Texture, THREE.Texture>() : null;
   /** The sun (or a street lamp) itself: the panorama's JPEG clips it, so it is drawn again at full strength. */
   private sunDisc: THREE.Mesh | null = null;
@@ -272,7 +275,7 @@ export class World implements Exposable {
     }
     if (this.stars) this.stars.group.visible = kind === 'stars';
     if (id === 'flowers' && !this.flowers) {
-      this.flowers = new FlowerField(isLowPower());
+      this.flowers = new FlowerField(typeof navigator !== 'undefined' && (navigator.hardwareConcurrency ?? 8) <= 2);
       this.scene.add(this.flowers.group);
     }
     if (this.flowers) this.flowers.group.visible = id === 'flowers';

@@ -236,10 +236,12 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
       void main(){
         vec2 p = vWorld.xz;
         float dist = length(vWorld - cameraPosition);
+        vec2 dx = dFdx(p), dy = dFdy(p);
         // ground covered by one pixel, in metres (the longer side of its footprint)
-        float fp = max(length(dFdx(p)), length(dFdy(p)));
+        float fp = max(length(dx), length(dy));
         // Two meshes with different triangulations at sea level fight for depth in thin triangles.
-        if (uBayHandoff > .5 && p.x < ${BAY_HANDOFF.x}. && p.y > ${BAY_HANDOFF.z}.) discard;
+        // Defer discard until after all screen-space derivatives and sunShadow() run.
+        bool bayDiscard = uBayHandoff > .5 && p.x < ${BAY_HANDOFF.x}. && p.y > ${BAY_HANDOFF.z}.;
         vec2 riverUv=boxUv(uKamoBox,p);
         vec2 river=texture2D(uKamoMask,riverUv).rg*inside(uKamoBox,p,1.)*uKamoOn;
 
@@ -260,7 +262,6 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         // Composite front to back. An opaque local sheet completely covers the coarser samples.
         vec3 photo=vec3(0.);
         float remaining=1.,coverage=0.;
-        vec2 dx=dFdx(p),dy=dFdy(p);
         vec2 finePoint=p;
         for(int i=${sheets.length-1};i>=0;i--){
           vec4 box=uSheetBoxes[i],rect=uSheetUVs[i];
@@ -422,8 +423,10 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         float contact = builtAt(p, 9.);
         albedo *= 1. - .5 * smoothstep(.05, .6, contact) - .22 * urban;
 
-        albedo=mix(albedo,albedo*vec3(1.65,.72,.38),green*uAutumn*.6);
-        albedo=mix(albedo,albedo*vec3(.82,1.18,.78),green*uSummer*.72);
+        if (uAutumn > .001 || uSummer > .001) {
+          if (uAutumn > .001) albedo=mix(albedo,albedo*vec3(1.65,.72,.38),green*uAutumn*.6);
+          if (uSummer > .001) albedo=mix(albedo,albedo*vec3(.82,1.18,.78),green*uSummer*.72);
+        }
         albedo=seasonalSurface(albedo,n,vWorld);
         float sh = sunShadow(vWorld, n);
         float litLift = 1. + .13 * smoothstep(.64, .96, sh) * uSunbreak;
@@ -489,7 +492,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         }
         // Discard after screen derivatives and shadows, so shoreline pixels keep
         // valid derivatives. Physical bridge decks cover the river independently.
-        if(river.r>.5)discard;
+        if (river.r > .5 || bayDiscard) discard;
         if(uSurveyOn*uOuterOn>.5){
           // Outside Kyoto's inner aerialWideBox (Osaka, Mt. Ikoma, Nara, Otsu), match regional-ground's
           // exact surveyedGroundAlbedo and live sunShadow so z=36000 shows zero color or shadow seam.

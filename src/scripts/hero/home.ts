@@ -1,4 +1,5 @@
 import type { HeroMode, HeroStatus, HeroView } from './scene';
+import { detectHeroQuality } from './adaptive-quality';
 import { createLook, kelvin, lookAt, phaseName } from './palette';
 import { jstDateAt, jstMinutes, jstParts, moonPhaseName, moonPosition, moonTimes, sunPosition } from './astro';
 import { createSkyTime, wrapDay } from './sky-time';
@@ -115,6 +116,7 @@ export function startHome(driver?: SceneDriver) {
     exploreHelp.setAttribute('aria-expanded',String(visible));
     if (visible) stage.setAttribute('aria-describedby','explore-guide');
     else stage.removeAttribute('aria-describedby');
+    demo?.invalidateLabels?.();
   };
   const exploreTouch=hero.querySelector<HTMLElement>('.explore-touch')!;
   const exploreTime=hero.querySelector<HTMLButtonElement>('.explore-time')!;
@@ -130,6 +132,7 @@ export function startHome(driver?: SceneDriver) {
     if (skyOpen && !hero.classList.contains('is-exploring') && window.scrollY > 40) {
       window.scrollTo({ top: 0, behavior: motion.matches ? 'instant' : 'smooth' });
     }
+    demo?.invalidateLabels?.();
   };
   exploreHelp.addEventListener('click',()=>{
     mobileGuideOpen=!mobileGuideOpen;
@@ -369,6 +372,7 @@ export function startHome(driver?: SceneDriver) {
     for (const btn of cardTabButtons) btn.setAttribute('aria-pressed', String(btn.dataset.cardTab === tab));
     for (const pane of cardPanes) pane.hidden = pane.dataset.cardPane !== tab;
     for (const el of cardInfoOnly) el.hidden = tab !== 'info';
+    demo?.invalidateLabels?.();
   };
   for (const btn of cardTabButtons) {
     btn.addEventListener('click', () => {
@@ -398,6 +402,7 @@ export function startHome(driver?: SceneDriver) {
     if ((mode === 'campus' || atSpot) && !exploring && skyOpen) setSkyOpen(false);
     card.hidden = mode !== 'campus' || exploring;
     spotCard.hidden = !atSpot || exploring;
+    demo?.invalidateLabels?.();
     const focusedInCard = card.contains(document.activeElement) || spotCard.contains(document.activeElement);
     if (mode === 'campus' && arrived && !exploring && !focusedInCard) back.focus({ preventScroll: true });
     if (opening) return;
@@ -448,7 +453,12 @@ export function startHome(driver?: SceneDriver) {
     offerSwipeHint();
   }, { once: true });
   const cores = navigator.hardwareConcurrency || 4;
-  const quality = coarse || cores < 6 || window.innerWidth < 900 ? 0.55 : 1;
+  const quality = detectHeroQuality({
+    coarse,
+    cores,
+    memoryGb: (navigator as { deviceMemory?: number }).deviceMemory,
+    width: window.innerWidth,
+  });
 
   let demo: ReturnType<SceneDriver['createHero']> | null = null;
   const touchControls = createExploreButtons(exploreTouch, movement => demo?.setTouchMove(movement.forward,movement.side,movement.up,movement.fast));
@@ -510,6 +520,7 @@ export function startHome(driver?: SceneDriver) {
           else if (mobileExplore.matches) hero.scrollIntoView({block:'start',behavior:'instant'});
           card.hidden=enabled||demo?.mode!=='campus';
           spotCard.hidden=enabled||!currentAtSpot;
+          demo?.invalidateLabels?.();
         },
         onAction: (target) => demo?.flyTo(target),
         onMode: setView,
@@ -562,7 +573,7 @@ export function startHome(driver?: SceneDriver) {
       })),
     // The scene already uses a multisampled HDR target. Its final full-screen quad
     // needs no second antialiasing buffer on the default framebuffer.
-    { maxDpr: quality < 1 ? 1.5 : 2, alwaysOn: false, antialias: false },
+    { maxDpr: quality < 0.75 ? 1.5 : coarse ? 2.0 : 2.25, alwaysOn: false, antialias: false },
   ) ?? null; } catch (error) { console.warn('Kyoto scene unavailable', error); }
 
   document.addEventListener('home:language', () => {
@@ -572,7 +583,17 @@ export function startHome(driver?: SceneDriver) {
     labelExplore(demo?.exploring ?? false);
     if (sceneReady && demo) describeView(demo.mode, viewArrived);
     showTimeStatus(shown());
+    demo?.invalidateLabels?.();
   });
+
+  let scrollRaf = 0;
+  window.addEventListener('scroll', () => {
+    if (scrollRaf || !demo) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = 0;
+      demo?.invalidateLabels?.();
+    });
+  }, { passive: true });
 
   const returnToPanorama=()=>demo?.flyTo(panorama);
   const seasonSelect=hero.querySelector<HTMLSelectElement>('[data-season]')!;

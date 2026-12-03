@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { createCloudBlur } from '../src/scripts/hero/cloud-blur.ts';
+import { cloudVolumeScale, createCloudBlur } from '../src/scripts/hero/cloud-blur.ts';
 
 function setup(quality=1) {
   const camera=new THREE.PerspectiveCamera();
@@ -30,7 +30,8 @@ test('time-lapse blurs both cloud layers in one bounded pass',()=>{
 });
 
 test('still skies sample only the low volume offscreen and compose high clouds at output resolution',()=>{
-  for (const [quality,scale] of [[1,.625],[.6,.5]]) {
+  for (const [quality,scale] of [[1,.625],[.85,.625],[.6,.5]]) {
+    assert.equal(cloudVolumeScale(quality),scale);
     const h=setup(quality);
     h.renderer.render=()=>assert.equal(h.original.uniforms.uVolumeOnly.value,true);
     h.blur.render([0,0],1200,800,1,()=>{
@@ -98,5 +99,25 @@ test('adaptive DPR shrink/restore inside verified cloud-blur bounds skips redund
   h.blur.render([0,0],1280,800,1.0,()=>{});
   h.blur.render([0,0],1280,800,1.5,()=>{});
   assert.equal(checks,1,'shrinking and restoring DPR within verified bounds avoids GPU-sync FBO checks');
+  h.blur.dispose();
+});
+
+test('filter shader provides a single-tap zero-blur fast path when uStep is zero',()=>{
+  const h=setup(.85);
+  let zeroStepOk=false,blurStepOk=false;
+  h.blur.render([.0015,0],1000,500,2,()=>{
+    const {uStep}=h.mesh.material.uniforms;
+    const frag=h.mesh.material.fragmentShader;
+    assert.match(frag,/dot\(uStep,\s*uStep\)\s*<\s*1e-12/);
+    assert.equal(uStep.value.x*uStep.value.x+uStep.value.y*uStep.value.y,0);
+    zeroStepOk=true;
+  });
+  h.blur.render([.03,0],1000,500,2,()=>{
+    const {uStep}=h.mesh.material.uniforms;
+    assert.ok(uStep.value.x*uStep.value.x+uStep.value.y*uStep.value.y>1e-12);
+    blurStepOk=true;
+  });
+  assert.equal(zeroStepOk,true);
+  assert.equal(blurStepOk,true);
   h.blur.dispose();
 });

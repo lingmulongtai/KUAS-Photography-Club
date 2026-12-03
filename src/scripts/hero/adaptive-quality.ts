@@ -101,6 +101,24 @@ export interface HardwareSpec {
 const SOFTWARE_RENDERER = /swiftshader|llvmpipe|softpipe|software|microsoft basic render/i;
 const STRONG_GPU = /\b(rtx|gtx\s*(?:10[78]|16[6]|20|30|40|50)|radeon\s*(?:rx|pro)|apple\s*m[1-9]|arc\s*a[57]|quadro|geforce)\b/i;
 
+export interface HeroQualityInput {
+  coarse: boolean;
+  cores: number;
+  memoryGb?: number;
+  width: number;
+}
+
+/** Pick initial Hero rendering quality scale from input modality and static hardware hints. */
+export function detectHeroQuality({ coarse, cores, memoryGb, width }: HeroQualityInput): number {
+  if ((memoryGb !== undefined && memoryGb <= 2) || cores <= 2) {
+    return 0.58;
+  }
+  if (coarse || width < 900 || (memoryGb !== undefined && memoryGb <= 4) || cores <= 4) {
+    return 0.85;
+  }
+  return 1.0;
+}
+
 /** Pick starting and ceiling quality tiers from static hardware hints before live FPS is observed. */
 export function detectQualityRange(spec: HardwareSpec): { initial: QualityTier; max: QualityTier } {
   const renderer = spec.renderer ?? '';
@@ -109,7 +127,10 @@ export function detectQualityRange(spec: HardwareSpec): { initial: QualityTier; 
   }
   const lowRam = spec.memoryGb !== undefined && spec.memoryGb <= 2;
   const midRam = spec.memoryGb !== undefined && spec.memoryGb <= 4;
-  if (lowRam || (spec.coarse && spec.cores <= 4)) {
+  if (spec.coarse && spec.quality >= 0.8 && spec.cores > 2 && (spec.memoryGb === undefined || spec.memoryGb >= 4)) {
+    return { initial: 1, max: 2 };
+  }
+  if (lowRam || spec.cores <= 2 || (spec.coarse && (spec.cores <= 4 || spec.quality < 0.75))) {
     return { initial: 0, max: 1 };
   }
   if (spec.coarse || spec.width < 900 || spec.quality < 0.75 || midRam) {
@@ -136,18 +157,20 @@ export interface AdaptiveQualityState {
  */
 export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number) {
   const { initial, max: maxTier } = detectQualityRange(spec);
+  const renderer = spec.renderer ?? '';
   let tier: QualityTier = initial;
-  let maxDpr = Math.max(0.75, initialMaxDpr);
+  const minDpr = !SOFTWARE_RENDERER.test(renderer) && initialMaxDpr >= 1.75 && spec.quality >= 0.8 ? 1.25 : 0.75;
+  let maxDpr = Math.max(minDpr, initialMaxDpr);
   let pixelRatio = maxDpr;
   let emaMs = 16.67;
   let slowSeconds = 0;
   let fastSeconds = 0;
   let lastChangeAt = -Infinity;
-  let promoteCooldown = 8;
+  let promoteCooldown = 6;
   let startedAt: number | undefined;
 
-  const minDpr = 0.75;
-  const dprStep = 0.25;
+  const dprStep = 0.125;
+  const activeMinDpr = () => (maxDpr >= 1.75 ? minDpr : 0.75);
 
   function snapshot(tierChanged = false, dprChanged = false): AdaptiveQualityState {
     return {
@@ -165,13 +188,17 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
     get pixelRatio() { return pixelRatio; },
     get budget() { return regionalBudgetForTier(tier); },
     setMaxDpr(nextMax: number) {
-      const clamped = Math.max(minDpr, nextMax);
+      const floor = nextMax >= 1.75 ? minDpr : 0.75;
+      const clamped = Math.max(floor, nextMax);
       const prevMax = maxDpr;
       maxDpr = clamped;
       if (pixelRatio > clamped) {
         pixelRatio = clamped;
       } else if (Math.abs(pixelRatio - prevMax) < 1e-3) {
         pixelRatio = clamped;
+      }
+      if (pixelRatio < floor) {
+        pixelRatio = floor;
       }
       return pixelRatio;
     },
@@ -213,8 +240,9 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
           tier = (tier - 1) as QualityTier;
           return snapshot(true, false);
         }
-        if (pixelRatio > minDpr + 1e-3) {
-          pixelRatio = Math.max(minDpr, Math.round((pixelRatio - dprStep) * 100) / 100);
+        const floorDpr = activeMinDpr();
+        if (pixelRatio > floorDpr + 1e-3) {
+          pixelRatio = Math.max(floorDpr, Math.round((pixelRatio - dprStep) * 1000) / 1000);
           return snapshot(false, true);
         }
         if (tier > 0) {
@@ -224,13 +252,13 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
       }
 
       // Recover sharpness first, then promote regional draw-distance tier when headroom is steady.
-      if (fastSeconds >= 4.0 && nowSec - lastChangeAt >= promoteCooldown) {
+      if (fastSeconds >= 3.0 && nowSec - lastChangeAt >= promoteCooldown) {
         fastSeconds = 0;
         slowSeconds = 0;
         lastChangeAt = nowSec;
-        promoteCooldown = Math.max(8, promoteCooldown * 0.85);
+        promoteCooldown = Math.max(6, promoteCooldown * 0.85);
         if (pixelRatio < maxDpr - 1e-3) {
-          pixelRatio = Math.min(maxDpr, Math.round((pixelRatio + dprStep) * 100) / 100);
+          pixelRatio = Math.min(maxDpr, Math.round((pixelRatio + dprStep) * 1000) / 1000);
           return snapshot(false, true);
         }
         if (tier < maxTier && emaMs < 18.5) {

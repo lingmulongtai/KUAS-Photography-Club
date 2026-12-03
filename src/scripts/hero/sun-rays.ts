@@ -33,7 +33,7 @@ const createFallbackShadowDepth = () => {
  * time-scrub motion blur, and shadow-map occlusion around ridges and skyscrapers.
  */
 export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
-  const steps = quality > 0.75 ? 24 : 14;
+  const steps = quality >= 0.95 ? 24 : quality > 0.75 ? 20 : 14;
   const maxScale = quality > 0.75 ? 0.5 : 0.4;
   const rayTarget = new THREE.WebGLRenderTarget(1, 1, {
     type: THREE.HalfFloatType,
@@ -153,6 +153,17 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
       }
 
       void main(){
+        // Uniform-only early return before any per-pixel divergence keeps ANGLE D3D11's SampleCmp loop warning-free (0 X3595).
+        float camVis = smoothstep(uCloudShadowTop, uCloudShadowBase - 60., uCameraPos.y);
+        vec3 sunDir = normalize(uCloudShadowSun);
+        float highSunTaper = mix(1., .32, smoothstep(.46, .86, sunDir.y)) * mix(1., .64, uSummer * smoothstep(.36, .76, sunDir.y));
+        float altFade = smoothstep(.015, .13, min(uSunDir.y, sunDir.y)) * highSunTaper;
+        float cloudPresent = smoothstep(.04, .22, uCloudShadowCover);
+        if (camVis <= .001 || altFade <= 1e-6 || cloudPresent <= 1e-6) {
+          gl_FragColor = vec4(0.);
+          return;
+        }
+
         float rawDepth = textureLod(uSceneDepth, vUv, 0.).r;
         vec4 vp = uViewFromClip * vec4(vUv * 2. - 1., rawDepth * 2. - 1., 1.);
         float sceneDist = rawDepth >= .99999 ? 1e9 : length(vp.xyz) / max(abs(vp.w), 1e-6);
@@ -162,35 +173,48 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
         vec3 viewDir = normalize(viewFar.xyz / max(abs(viewFar.w), 1e-6));
         vec3 rd = normalize((uWorldFromView * vec4(viewDir, 0.)).xyz);
 
-        float camVis = smoothstep(uCloudShadowTop, uCloudShadowBase - 60., uCameraPos.y);
         float slab = max(uCloudShadowTop - uCloudShadowBase, 100.);
         float yCloud = uCloudShadowBase + min(slab * .22, 360.);
         float yCeil = uCloudShadowBase + min(slab * .28, 340.);
         float tCeil = rd.y > 1e-5 ? max(0., (yCeil - uCameraPos.y) / rd.y) : 22000.;
         float tStart = 55.;
-        float rawTEnd = min(sceneDist, min(tCeil, 22000.));
-        float linDepth = clamp(min(sceneDist, 40000.) / 40000., 0., 1.);
-        float validRay = step(.001, camVis) * smoothstep(tStart + 5., tStart + 65., rawTEnd);
-        float span = max(rawTEnd - tStart, 1.);
+        float tEnd = min(sceneDist, min(tCeil, 22000.));
+        float y0 = uCameraPos.y + rd.y * tStart;
+        float y1 = uCameraPos.y + rd.y * tEnd;
+        float rayInSlab = step(0., max(y0, y1)) * step(min(y0, y1), uCloudShadowTop);
 
-        vec3 sunDir = normalize(uCloudShadowSun);
+        float linDepth = clamp(min(sceneDist, 40000.) / 40000., 0., 1.);
+        float validRay = rayInSlab * smoothstep(tStart + 5., tStart + 65., tEnd);
+        float span = max(tEnd - tStart, 1.);
+
+        float mu = dot(rd, sunDir);
+        float sunward = smoothstep(-.18, .62, mu);
+        float sideFloor = mix(.11, .04, uSummer) * mix(.42, 1., sunward);
+        float phase = sideFloor + (.95 * clamp(hg(mu, .75) * .28, 0., 1.65) + .42 * pow(max(mu, 0.), 4.)) * mix(.55, 1., sunward);
+        float rayWeight = phase * altFade * cloudPresent * camVis * validRay;
+        vec3 rayTint = mix(vec3(1.06, .95, .78), vec3(1.02, .99, .94), smoothstep(.12, .55, sunDir.y));
+        vec3 sunSrc = min(uSunLight, vec3(3.05));
+        vec3 sunCol = (sunSrc * .76 + min(uCloudLight, vec3(1.2)) * .20) * rayTint;
+
         float sunSin = max(sunDir.y, .065);
         float blurLen = length(uCloudShadowBlur);
         vec2 crossSun = normalize(vec2(-sunDir.z, sunDir.x) + vec2(1e-5, 0.));
         vec2 blurDir = blurLen > 1e-5 ? uCloudShadowBlur / blurLen : crossSun;
         float sunLag = clamp(1. - length(uSunDir - sunDir) * 3.5, 0., 1.) * uShadowOn;
         float jitter = ign(gl_FragCoord.xy);
-        float sunFocus = smoothstep(.12, .90, dot(rd, sunDir));
-        float cloudPresent = smoothstep(.04, .22, uCloudShadowCover);
+        float sunFocus = smoothstep(.12, .90, mu);
         float blurDamp = smoothstep(.01, .13, blurLen);
         float falloff = max(uFogFalloff, .00025);
+        float sunSpokesScale = sunFocus * smoothstep(.10, .34, uCloudShadowCover) * .28 * mix(1., .65, uSummer);
+        float basinBase = mix(.22, .09, uSummer);
+        float invSteps = 1. / float(RAY_STEPS);
 
         float scatter = 0.;
         float camTrans = 1.;
         for (int i = 0; i < RAY_STEPS; i++) {
-          float u = (float(i) + jitter) / float(RAY_STEPS);
+          float u = (float(i) + jitter) * invSteps;
           float t = tStart + span * (.32 * u + .68 * u * u);
-          float dt = span * (.32 + 1.36 * u) / float(RAY_STEPS);
+          float dt = span * (.32 + 1.36 * u) * invSteps;
           vec3 pos = uCameraPos + rd * t;
           if (pos.y > uCloudShadowBase) {
             float selfOcc = outerCloudOcc(pos.xz * ${WEATHER_SCALE} - uCloudShadowWind + uCloudShadowOffset);
@@ -225,7 +249,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
                           + vnoise(vec2(sCoord * 58., aCoord * 15.) - 6.1) * .38;
           float stripes = pow(smoothstep(.26, .84, microBeam), 1.72);
           float stripesDamped = mix(stripes, .50, blurDamp);
-          float sunSpokes = sunFocus * smoothstep(.10, .34, uCloudShadowCover) * stripesDamped * .28 * lit * mix(1., .65, uSummer);
+          float sunSpokes = sunSpokesScale * stripesDamped * lit;
           float rayClear = framedGap * mix(.035, 1.42, stripesDamped) + sunSpokes;
 
           float groundVis = 1.;
@@ -240,23 +264,15 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
           float aboveFloor = max(pos.y - uFogBase, 0.);
           float subCloud = mix(.60, 1., smoothstep(uCloudShadowBase - 950., uCloudShadowBase + 60., pos.y))
                          * exp(-max(pos.y - uCloudShadowBase, 0.) * .0035);
-          float basin = mix(.22, .09, uSummer) * exp(-aboveFloor * falloff * .85);
+          float basin = basinBase * exp(-aboveFloor * falloff * .85);
           float nearFade = smoothstep(55., 460., t);
           float stepWeight = (subCloud + basin) * nearFade * exp(-t * .000056) * (dt / 11000.);
           scatter += rayClear * groundVis * clamp(camTrans, 0., 1.) * stepWeight;
         }
 
-        float mu = dot(rd, sunDir);
-        float sunward = smoothstep(-.18, .62, mu);
-        float sideFloor = mix(.11, .04, uSummer) * mix(.42, 1., sunward);
-        float phase = sideFloor + (.95 * clamp(hg(mu, .75) * .28, 0., 1.65) + .42 * pow(max(mu, 0.), 4.)) * mix(.55, 1., sunward);
-        float highSunTaper = mix(1., .32, smoothstep(.46, .86, sunDir.y)) * mix(1., .64, uSummer * smoothstep(.36, .76, sunDir.y));
-        float altFade = smoothstep(.015, .13, min(uSunDir.y, sunDir.y)) * highSunTaper;
-        float beam = scatter * phase * altFade * cloudPresent * camVis * validRay;
+        float beam = scatter * rayWeight;
         float energy = (beam * 2.15) / (1. + beam * 1.45);
-        vec3 rayTint = mix(vec3(1.06, .95, .78), vec3(1.02, .99, .94), smoothstep(.12, .55, sunDir.y));
-        vec3 sunSrc = min(uSunLight, vec3(3.05));
-        vec3 rgb = (sunSrc * .76 + min(uCloudLight, vec3(1.2)) * .20) * rayTint * energy;
+        vec3 rgb = sunCol * energy;
         bool ok = rgb.r < 1e20 && rgb.g < 1e20 && rgb.b < 1e20 && rgb.r > -1e20 && rgb.g > -1e20 && rgb.b > -1e20;
         if (!ok || any(isnan(rgb))) rgb = vec3(0.);
         gl_FragColor = vec4(clamp(rgb, 0., 16.), linDepth);

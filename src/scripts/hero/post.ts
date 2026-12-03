@@ -63,12 +63,18 @@ const FinishShader = {
       bool ok = c.r < 1e20 && c.g < 1e20 && c.b < 1e20 && c.r > -1e20 && c.g > -1e20 && c.b > -1e20;
       if (!ok || any(isnan(c))) c = vec3(0.);
       vec2 px = 1. / uRes;
-      vec3 around = texture2D(tDiffuse, vUv + vec2(px.x, 0.)).rgb + texture2D(tDiffuse, vUv - vec2(px.x, 0.)).rgb
-                  + texture2D(tDiffuse, vUv + vec2(0., px.y)).rgb + texture2D(tDiffuse, vUv - vec2(0., px.y)).rgb;
+      vec3 n = texture2D(tDiffuse, vUv + vec2(0., px.y)).rgb;
+      vec3 s = texture2D(tDiffuse, vUv - vec2(0., px.y)).rgb;
+      vec3 e = texture2D(tDiffuse, vUv + vec2(px.x, 0.)).rgb;
+      vec3 w = texture2D(tDiffuse, vUv - vec2(px.x, 0.)).rgb;
+      vec3 around = n + s + e + w;
       bool aroundOk = around.r < 1e20 && around.g < 1e20 && around.b < 1e20 && around.r > -1e20 && around.g > -1e20 && around.b > -1e20;
-      if (!aroundOk || any(isnan(around))) around = c * 4.;
-      // limited, so a lone bright light does not get a dark ring
-      c = clamp(c + clamp(c - around * .25, -.08, .08) * uSharp * 4., 0., 1.);
+      if (!aroundOk || any(isnan(around))) { n = s = e = w = c; around = c * 4.; }
+      // CAS-style local min/max neighborhood clamp sharpens roofs, trusses, and windows without haloing.
+      vec3 minNeighbor = min(c, min(min(n, s), min(e, w)));
+      vec3 maxNeighbor = max(c, max(max(n, s), max(e, w)));
+      vec3 sharpened = c + (c - around * .25) * (uSharp * 4.);
+      c = clamp(clamp(sharpened, minNeighbor - .02, maxNeighbor + .02), 0., 1.);
       float l = dot(c, vec3(.299, .587, .114));
       // daylight print look: a touch more contrast and colour, cool shade, warm highlights,
       // so the grey city under a flat sky reads like a photograph rather than a model
@@ -193,7 +199,7 @@ export function createPost(
 ) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   const sceneTarget = new THREE.WebGLRenderTarget(1, 1, {
-    type: THREE.HalfFloatType, samples, resolveDepthBuffer: true, storeMultisampledDepthBuffer: true,
+    type: THREE.HalfFloatType, samples, resolveDepthBuffer: true, storeMultisampledDepthBuffer: false,
     depthTexture: new THREE.DepthTexture(1, 1),
   });
   const scenePass = new RenderPass(scene, camera);
@@ -220,9 +226,11 @@ export function createPost(
   let cssHeight = 1;
   const sizeBloom = bloom.setSize.bind(bloom);
   bloom.setSize = (w: number, h: number) => {
-    sizeBloom(cssWidth, cssHeight);
+    const bw = Math.min(cssWidth, 1280);
+    const bh = Math.min(cssHeight, Math.max(1, Math.round(1280 * cssHeight / Math.max(1, cssWidth))));
+    sizeBloom(bw, bh);
     bright.uniforms.uTexel.value.set(1 / w, 1 / h);
-    bright.uniforms.uSpan.value = w / Math.max(1, Math.round(cssWidth / 2));
+    bright.uniforms.uSpan.value = w / Math.max(1, Math.round(bw / 2));
   };
   // Bloom targets have no mipmaps. Explicit level-zero sampling keeps ANGLE from
   // estimating undefined gradients inside the separable blur's filter loop.
@@ -243,7 +251,7 @@ export function createPost(
     // Always resolve depth when depth-aware clouds, sun rays, or nocturnal bright-pass read sceneTarget.depthTexture.
     const needsDepth = Boolean(cloudOverlay) || Boolean(sunRaysPass) || bright.uniforms.uWhole.value < 1;
     sceneTarget.resolveDepthBuffer = needsDepth;
-    sceneTarget.storeMultisampledDepthBuffer = needsDepth;
+    sceneTarget.storeMultisampledDepthBuffer = false;
     const previous = renderer.getRenderTarget();
     try { scenePass.render(renderer, sceneTarget, sceneTarget, 0, false); }
     finally { renderer.setRenderTarget(previous); }

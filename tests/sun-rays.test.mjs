@@ -216,3 +216,43 @@ test('sun-ray shader binds env.uSummer and tempers summer basin fog and high-sun
   h.readBuffer.dispose();
   h.writeBuffer.dispose();
 });
+
+test('sun-ray pass scales RAY_STEPS by quality tier, hoists phase/sunCol, uses uniform-only early return, and avoids X3595 loop divergence', () => {
+  for (const [quality, expectedSteps, expectedRes] of [
+    [1, 24, [720, 450]],
+    [0.85, 20, [720, 450]],
+    [0.58, 14, [576, 360]],
+  ]) {
+    const h = setup(quality);
+    const mat = h.rays.rayMesh.material;
+    assert.equal(mat.defines.RAY_STEPS, expectedSteps);
+    h.rays.pass.setSize(1440, 900);
+    h.rays.pass.render(h.renderer, h.writeBuffer, h.readBuffer);
+    assert.deepEqual(h.rays.compositeMesh.material.uniforms.uRayRes.value.toArray(), expectedRes);
+
+    const frag = mat.fragmentShader;
+    const mainStart = frag.indexOf('void main(){');
+    const rawDepthStart = frag.indexOf('float rawDepth =', mainStart);
+    const loopStart = frag.indexOf('for (int i = 0; i < RAY_STEPS; i++)', mainStart);
+    assert.ok(mainStart > 0 && rawDepthStart > mainStart && loopStart > rawDepthStart);
+    const uniformPrefix = frag.slice(mainStart, rawDepthStart);
+    assert.match(uniformPrefix, /camVis\s*<=\s*\.001/);
+    assert.match(uniformPrefix, /altFade\s*<=\s*1e-6/);
+    assert.match(uniformPrefix, /cloudPresent\s*<=\s*1e-6/);
+    assert.match(uniformPrefix, /gl_FragColor\s*=\s*vec4\(0\.\);\s*return;/);
+    const varyingPrefix = frag.slice(rawDepthStart, loopStart);
+    assert.doesNotMatch(varyingPrefix, /\breturn\b/, 'no pixel-varying return may precede uShadowMap loop (prevents X3595)');
+    const beforeLoop = frag.slice(mainStart, loopStart);
+    assert.match(beforeLoop, /\bphase\b/);
+    assert.match(beforeLoop, /\bsunCol\b/);
+    const loopEnd = frag.indexOf('float beam =', loopStart);
+    assert.ok(loopEnd > loopStart);
+    const loopBody = frag.slice(loopStart, loopEnd);
+    assert.doesNotMatch(loopBody, /\bbreak\b/);
+    assert.doesNotMatch(loopBody, /\btexture2D\b|\bdFdx\b|\bdFdy\b/);
+
+    h.rays.dispose();
+    h.readBuffer.dispose();
+    h.writeBuffer.dispose();
+  }
+});
