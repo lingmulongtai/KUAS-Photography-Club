@@ -445,21 +445,6 @@ export const BUILDING_FS = /* glsl */ `
         wall *= 1. + midMask * (.08 * colBay + .07 * ribbon4);
       }
 
-      // Glass reflection: mirror sky, clouds, horizon glow & solar/lunar specular glints on modern towers.
-      float ndotv = clamp(dot(-v, n), 0., 1.);
-      float fresnel = pow(1. - ndotv, 3.4);
-      vec3 reflDir = reflect(v, n);
-      reflDir.y = clamp(reflDir.y + .06, -.1, 1.);
-      vec3 rNorm = normalize(reflDir);
-      vec3 skyRefl = skyColor(rNorm);
-      // Subtle reflected clouds & lower city horizon tone on vertical glass panes.
-      if (rNorm.y > .04) {
-        vec2 cUv = vWorld.xz * .000045 + rNorm.xz / max(rNorm.y + .22, .24) * .65 + vec2(uTime * .0014, 0.);
-        float cBand = smoothstep(.46, .78, fbm(cUv * 2.1)) * smoothstep(.04, .32, rNorm.y);
-        skyRefl = mix(skyRefl, mix(uCloudLight * .88 + uHorizon * .24, uHorizon * .45, uCity), cBand * .38);
-      } else {
-        skyRefl = mix(skyRefl, uHorizon * .42 + vec3(.03, .035, .04), smoothstep(.04, -.08, rNorm.y) * .65);
-      }
       // Per-pane & per-floor glass tint variation (distinct blue-teal, slate-grey, bronze-tinted towers).
       float paneVar = mix(.85 + .30 * hash12(id + seed * 19.3), .92 + .16 * hash12(floor(id * vec2(.25, .5)) + seed * 13.7), tiny);
       vec3 towerGlass = pick4(fract(seed * 37.9), vec3(.018, .036, .056), vec3(.024, .034, .042), vec3(.036, .032, .028), vec3(.016, .044, .052));
@@ -471,49 +456,68 @@ export const BUILDING_FS = /* glsl */ `
       albedo = mix(wall, glass, paneCoverage);
       albedo = mix(albedo, wall * (.42 + .2 * max(n.y, 0.)), reveal * (1. - curtain * .7));
 
-      // Direct specular reflection added after diffuse shading so curtain-wall & mid-rise windows genuinely mirror the sky & sun.
-      float skyscraperBoost = 1. + .38 * smoothstep(46., 110., H) * modernGlass;
-      float reflAmt = mix(.06 + .24 * fresnel, .18 + .64 * fresnel, modernGlass) * paneCoverage * (1. - mullion * .7) * skyscraperBoost;
-      float sunGlint = pow(max(dot(rNorm, uSunDir), 0.), mix(90., 42., modernGlass)) * (.16 + .58 * modernGlass) * skyscraperBoost;
-      float moonGlint = pow(max(dot(rNorm, uMoonDir), 0.), 60.) * (1.1 + 1.8 * modernGlass);
-      specRefl = skyRefl * reflAmt * paneVar * mix(1., .86, tiny)
-               + (uSunLight * sunGlint + uMoonLight * moonGlint) * paneCoverage * (1. - mullion * .7) * sh;
+      // Glass reflection: mirror sky, clouds, horizon glow & solar/lunar specular glints on modern towers.
+      if (paneCoverage > .001) {
+        float ndotv = clamp(dot(-v, n), 0., 1.);
+        float fresnel = pow(1. - ndotv, 3.4);
+        vec3 reflDir = reflect(v, n);
+        reflDir.y = clamp(reflDir.y + .06, -.1, 1.);
+        vec3 rNorm = normalize(reflDir);
+        vec3 skyRefl = skyColor(rNorm);
+        // Subtle reflected clouds & lower city horizon tone on vertical glass panes.
+        if (rNorm.y > .04) {
+          vec2 cUv = vWorld.xz * .000045 + rNorm.xz / max(rNorm.y + .22, .24) * .65 + vec2(uTime * .0014, 0.);
+          float cBand = smoothstep(.46, .78, fbm(cUv * 2.1)) * smoothstep(.04, .32, rNorm.y);
+          skyRefl = mix(skyRefl, mix(uCloudLight * .88 + uHorizon * .24, uHorizon * .45, uCity), cBand * .38);
+        } else {
+          skyRefl = mix(skyRefl, uHorizon * .42 + vec3(.03, .035, .04), smoothstep(.04, -.08, rNorm.y) * .65);
+        }
+        // Direct specular reflection added after diffuse shading so curtain-wall & mid-rise windows genuinely mirror the sky & sun.
+        float skyscraperBoost = 1. + .38 * smoothstep(46., 110., H) * modernGlass;
+        float reflAmt = mix(.06 + .24 * fresnel, .18 + .64 * fresnel, modernGlass) * paneCoverage * (1. - mullion * .7) * skyscraperBoost;
+        float sunGlint = pow(max(dot(rNorm, uSunDir), 0.), mix(90., 42., modernGlass)) * (.16 + .58 * modernGlass) * skyscraperBoost;
+        float moonGlint = pow(max(dot(rNorm, uMoonDir), 0.), 60.) * (1.1 + 1.8 * modernGlass);
+        specRefl = skyRefl * reflAmt * paneVar * mix(1., .86, tiny)
+                 + (uSunLight * sunGlint + uMoonLight * moonGlint) * paneCoverage * (1. - mullion * .7) * sh;
+      }
 
       // Lit windows at night: crisp amber homes/hotels and cool offices across near, mid, AND far skylines
       // calibrated against the 0.12 night bloom threshold so cities sparkle vividly without fogging out.
-      float awake = step(.16, fract(seed * 5.31));
-      float urbanTall = smoothstep(14., 38., H);
-      float effLit = max(uLit, .22);
-      float rate = effLit * (wooden ? .48 : (.56 + .22 * urbanTall)) * (use == 4. ? 1.18 : 1.) * awake;
-      // Multi-scale window-cluster LOD: preserve crisp illuminated window dashes/points across every distance
-      // (1x1 near -> 2x1 -> 4x2 -> 8x2 far) without collapsing brightness or causing bloom whiteout.
-      float cells = max(fw.x, fw.y);
-      rate *= mix(1., .36, smoothstep(.2, 1.4, cells));
-      float lod = clamp(log2(max(cells * 2.8, 1.)), 0., 3.);
-      vec2 k0 = vec2(exp2(floor(lod)), 1.), k1 = vec2(min(k0.x * 2., 8.), 1.);
-      k0.y = max(1., min(2., k0.x * .5)); k1.y = max(1., min(2., k1.x * .5));
-      float lit0 = step(hash12(floor(id / k0) * vec2(1.7, 3.1) + seed * 31. + (k0.x - 1.) * .37), rate);
-      float lit1 = step(hash12(floor(id / k1) * vec2(1.7, 3.1) + seed * 31. + (k1.x - 1.) * .37), rate);
-      float lit = mix(lit0, lit1, fract(lod));
-      lit = mix(lit, rate * .52, smoothstep(3.0, 6.5, cells));
-      float coolMix = ((use == 4. || urbanTall > .45) ? .68 : .18) * mix(step(.38, hash12(id + seed)), .58, tiny);
-      float litPane = mix(pane, max(pane, .64 * valid), smoothstep(.18, .55, cells));
-      float farBoost = 1. + .16 * smoothstep(.25, 1.2, cells) * (wooden ? .2 : .75);
-      emit += cityWindowRadiance(coolMix, wooden) * lit * litPane * (1. - mullion) * farBoost * .58;
-      // Street-level commercial shopfronts & hotel/office lobbies glow warmly along urban blocks.
-      float groundFloor = 1. - smoothstep(floorH * 1.1 - fwWall.y, floorH * 1.1 + fwWall.y, vWall.y - .4);
-      bool commercialFront = (use == 3. || use == 5.) || (!wooden && H >= 7. && fract(seed * 11.37) > .42);
-      if (commercialFront) {
-        float shopFade = mix(.42, .09, smoothstep(.2, 1.6, cells));
-        emit += WARM_WINDOW * groundFloor * mix(smoothstep(.1, .5, f.y), .75, tinyY) * step(0., vWall.y) * shopFade * uCity;
+      if (uCity > .001) {
+        float awake = step(.16, fract(seed * 5.31));
+        float urbanTall = smoothstep(14., 38., H);
+        float effLit = max(uLit, .22);
+        float rate = effLit * (wooden ? .48 : (.56 + .22 * urbanTall)) * (use == 4. ? 1.18 : 1.) * awake;
+        // Multi-scale window-cluster LOD: preserve crisp illuminated window dashes/points across every distance
+        // (1x1 near -> 2x1 -> 4x2 -> 8x2 far) without collapsing brightness or causing bloom whiteout.
+        float cells = max(fw.x, fw.y);
+        rate *= mix(1., .36, smoothstep(.2, 1.4, cells));
+        float lod = clamp(log2(max(cells * 2.8, 1.)), 0., 3.);
+        vec2 k0 = vec2(exp2(floor(lod)), 1.), k1 = vec2(min(k0.x * 2., 8.), 1.);
+        k0.y = max(1., min(2., k0.x * .5)); k1.y = max(1., min(2., k1.x * .5));
+        float lit0 = step(hash12(floor(id / k0) * vec2(1.7, 3.1) + seed * 31. + (k0.x - 1.) * .37), rate);
+        float lit1 = step(hash12(floor(id / k1) * vec2(1.7, 3.1) + seed * 31. + (k1.x - 1.) * .37), rate);
+        float lit = mix(lit0, lit1, fract(lod));
+        lit = mix(lit, rate * .52, smoothstep(3.0, 6.5, cells));
+        float coolMix = ((use == 4. || urbanTall > .45) ? .68 : .18) * mix(step(.38, hash12(id + seed)), .58, tiny);
+        float litPane = mix(pane, max(pane, .64 * valid), smoothstep(.18, .55, cells));
+        float farBoost = 1. + .16 * smoothstep(.25, 1.2, cells) * (wooden ? .2 : .75);
+        emit += cityWindowRadiance(coolMix, wooden) * lit * litPane * (1. - mullion) * farBoost * .58;
+        // Street-level commercial shopfronts & hotel/office lobbies glow warmly along urban blocks.
+        float groundFloor = 1. - smoothstep(floorH * 1.1 - fwWall.y, floorH * 1.1 + fwWall.y, vWall.y - .4);
+        bool commercialFront = (use == 3. || use == 5.) || (!wooden && H >= 7. && fract(seed * 11.37) > .42);
+        if (commercialFront) {
+          float shopFade = mix(.42, .09, smoothstep(.2, 1.6, cells));
+          emit += WARM_WINDOW * groundFloor * mix(smoothstep(.1, .5, f.y), .75, tinyY) * step(0., vWall.y) * shopFade * uCity;
+        }
+        // Select tall skyscrapers (>=52 m) get subtle architectural parapet/crown accent uplighting at night.
+        if (!wooden && H >= 52. && fract(seed * 17.31) > .56) {
+          float crownAccent = smoothstep(H - 2.6, H - .5, vWall.y);
+          vec3 crownCol = fract(seed * 41.7) > .45 ? vec3(.86, .92, 1.0) : vec3(1.0, .82, .56);
+          emit += crownCol * crownAccent * .18 * uCity;
+        }
+        emit *= cityLightShimmer(vWorld);
       }
-      // Select tall skyscrapers (>=52 m) get subtle architectural parapet/crown accent uplighting at night.
-      if (!wooden && H >= 52. && fract(seed * 17.31) > .56) {
-        float crownAccent = smoothstep(H - 2.6, H - .5, vWall.y);
-        vec3 crownCol = fract(seed * 41.7) > .45 ? vec3(.86, .92, 1.0) : vec3(1.0, .82, .56);
-        emit += crownCol * crownAccent * .18 * uCity;
-      }
-      emit *= cityLightShimmer(vWorld);
     }
 
     albedo *= voxShade;
@@ -898,6 +902,7 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
     for (const e of c.flat) { if(++tiled%512===0)yield; if (!inCampus(e.b.x, e.b.z) && !dressed(e.b)) tileOf(e.b.x, e.b.z, c.parent).flat.push(e); }
     for (const e of c.polys) { if(++tiled%512===0)yield; if (!inCampus(e.p.ring[0], e.p.ring[1]) && !dressed(e.p)) tileOf(e.p.ring[0], e.p.ring[1], c.parent).polys.push(e); }
   }
+  const tileList = Array.from(tiles.values());
   const modelDetails = (t: Tile) => {
     const lists = { near: new DetailList(), mid: new DetailList() };
     for (const { b, y, seed } of t.flat) {
@@ -969,6 +974,8 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
   }
   let lastPanoramaScale = 0;
   let lastRoofX = NaN, lastRoofZ = NaN;
+  let lastTileX = NaN, lastTileY = NaN, lastTileZ = NaN;
+  let lastGroupVis = false, lastFallbackVis = false, hasPendingTile = true;
   complete=true;
   return {
     group, overview, fallback,
@@ -989,20 +996,25 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
       let changed = false;
       if (panoramaFocalPixels !== lastPanoramaScale) {
         lastPanoramaScale = panoramaFocalPixels;
-        for (const block of blocks) {
+        for (let i = 0; i < blocks.length; i++) {
+          const block = blocks[i];
           // Keep full geometry where a 1.5 m detail still spans a screen pixel.
           const use = panoramaFocalPixels > 0 && block.distance > 1.5 * panoramaFocalPixels;
           if (use === block.proxy.visible) continue;
           block.proxy.visible = use;
           // Layer 1 still draws the measured buildings into the sun shadow map.
-          for (const mesh of block.originals) if (use) mesh.layers.disable(0); else mesh.layers.enable(0);
+          for (let j = 0; j < block.originals.length; j++) {
+            const mesh = block.originals[j];
+            if (use) mesh.layers.disable(0); else mesh.layers.enable(0);
+          }
         }
       }
       // A stationary panorama can turn or zoom without changing its distance to the roofs.
       if (eye.x !== lastRoofX || eye.z !== lastRoofZ) {
         lastRoofX = eye.x;
         lastRoofZ = eye.z;
-        for (const l of roofLods) {
+        for (let i = 0; i < roofLods.length; i++) {
+          const l = roofLods[i];
           const dx = l.x - eye.x, dz = l.z - eye.z;
           const near = dx * dx + dz * dz < STEPPED_NEAR * STEPPED_NEAR;
           if (l.near.visible === near) continue;
@@ -1012,26 +1024,35 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
         }
       }
       // one tile's details are modelled per frame, the nearest first, so flying into a new area never stalls
-      let next: Tile | null = null, nextDistanceSq = detailMidSq;
-      for (const t of tiles.values()) {
-        if (!t.parent.visible) continue;
-        const dx = t.x - eye.x, dy = t.y - eye.y, dz = t.z - eye.z;
-        const distanceSq = dx * dx + dy * dy + dz * dz;
-        if (!t.done && distanceSq < nextDistanceSq) {
-          next = t;
-          nextDistanceSq = distanceSq;
+      const groupVis = group.visible;
+      const fallbackVis = !replaceable || fallback.visible;
+      const eyeMoved = eye.x !== lastTileX || eye.y !== lastTileY || eye.z !== lastTileZ;
+      if (eyeMoved || groupVis !== lastGroupVis || fallbackVis !== lastFallbackVis || hasPendingTile) {
+        lastTileX = eye.x; lastTileY = eye.y; lastTileZ = eye.z;
+        lastGroupVis = groupVis; lastFallbackVis = fallbackVis;
+        let next: Tile | null = null, nextDistanceSq = detailMidSq;
+        for (let i = 0; i < tileList.length; i++) {
+          const t = tileList[i];
+          if (!t.parent.visible) continue;
+          const dx = t.x - eye.x, dy = t.y - eye.y, dz = t.z - eye.z;
+          const distanceSq = dx * dx + dy * dy + dz * dz;
+          if (!t.done && distanceSq < nextDistanceSq) {
+            next = t;
+            nextDistanceSq = distanceSq;
+          }
+          if (t.mid) t.mid.visible = distanceSq < detailMidSq;
+          if (t.near) t.near.visible = distanceSq < detailNearSq;
         }
-        if (t.mid) t.mid.visible = distanceSq < detailMidSq;
-        if (t.near) t.near.visible = distanceSq < detailNearSq;
-      }
-      if (next) {
-        const tile=next;
-        const build=()=>{
-          modelDetails(tile);
-          if (tile.mid) tile.mid.visible = true;
-          if (tile.near) tile.near.visible = nextDistanceSq < detailNearSq;
-        };
-        if(scheduleDetail)scheduleDetail(Math.sqrt(nextDistanceSq),build);else build();
+        hasPendingTile = next !== null;
+        if (next) {
+          const tile=next;
+          const build=()=>{
+            modelDetails(tile);
+            if (tile.mid) tile.mid.visible = true;
+            if (tile.near) tile.near.visible = nextDistanceSq < detailNearSq;
+          };
+          if(scheduleDetail)scheduleDetail(Math.sqrt(nextDistanceSq),build);else build();
+        }
       }
       return changed;
     },

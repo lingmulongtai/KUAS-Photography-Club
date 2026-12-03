@@ -71,10 +71,11 @@ export function createPanoramaCity(roots: THREE.Group[], origin: Eye, terrain?: 
     entries.push({ mesh: object as BuildingMesh, ancestors });
   });
   let signature: BuildingMesh[] = [], ready = false, worker: Worker | undefined;
+  const scratch: BuildingMesh[] = [];
   let terrainPositions: Float32Array | undefined;
   const clear = () => {
-    for (const child of group.children) {
-      const g = (child as THREE.Mesh).geometry;
+    for (let i = 0; i < group.children.length; i++) {
+      const g = (group.children[i] as THREE.Mesh).geometry;
       // The original city owns the shared vertex buffers, including after a zoom or resize.
       for (const name of Object.keys(g.attributes)) if (!perHouse.includes(name)) g.deleteAttribute(name);
       g.dispose();
@@ -86,9 +87,9 @@ export function createPanoramaCity(roots: THREE.Group[], origin: Eye, terrain?: 
     worker?.terminate();
     worker = undefined;
     clear();
-    signature = active;
+    signature = active.slice();
     terrainPositions = terrain?.position.array as Float32Array | undefined;
-    if (!active.length || typeof Worker === 'undefined') return;
+    if (!signature.length || typeof Worker === 'undefined') return;
     try {
       const job = new Worker(new URL('./panorama-visibility.worker.ts', import.meta.url), { type: 'module' });
       worker = job;
@@ -96,26 +97,37 @@ export function createPanoramaCity(roots: THREE.Group[], origin: Eye, terrain?: 
         if (worker !== job) return;
         job.terminate(); worker = undefined;
         for (let i = 0; i < data.length; i++) {
-          for (const mesh of visibleMeshes(active[i], data[i])) group.add(mesh);
+          for (const mesh of visibleMeshes(signature[i], data[i])) group.add(mesh);
         }
         ready = true;
       };
       job.onerror = () => { job.terminate(); if (worker === job) worker = undefined; };
       // Clone the inputs. Their GPU buffers remain live while the worker builds the colour mesh.
       const ground: PanoramaTerrain | undefined = terrain && terrainPositions ? { positions: terrainPositions, river: terrain.river } : undefined;
-      job.postMessage({ eye: { x: origin.x, y: origin.y, z: origin.z }, sources: active.map(snapshot), terrain: ground });
+      job.postMessage({ eye: { x: origin.x, y: origin.y, z: origin.z }, sources: signature.map(snapshot), terrain: ground });
     } catch {
       worker?.terminate(); worker = undefined;
     }
   }
   function prepareVisible(){
-    const active: BuildingMesh[] = [];
-    for (const { mesh, ancestors } of entries) {
-      if (mesh.visible && mesh.layers.isEnabled(0) && ancestors.every(parent => parent.visible)) active.push(mesh);
+    scratch.length = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const { mesh, ancestors } = entries[i];
+      if (!mesh.visible || !mesh.layers.isEnabled(0)) continue;
+      let visible = true;
+      for (let j = 0; j < ancestors.length; j++) {
+        if (!ancestors[j].visible) { visible = false; break; }
+      }
+      if (visible) scratch.push(mesh);
     }
-    if (terrain?.position.array !== terrainPositions || active.length !== signature.length ||
-        active.some((mesh, i) => mesh !== signature[i])) prepare(active);
-    return active;
+    let changed = terrain?.position.array !== terrainPositions || scratch.length !== signature.length;
+    if (!changed) {
+      for (let i = 0; i < scratch.length; i++) {
+        if (scratch[i] !== signature[i]) { changed = true; break; }
+      }
+    }
+    if (changed) prepare(scratch);
+    return signature;
   }
   return { group, prepare:prepareVisible, render(camera: THREE.PerspectiveCamera, draw: () => void) {
     const eye = camera.position;
@@ -124,12 +136,15 @@ export function createPanoramaCity(roots: THREE.Group[], origin: Eye, terrain?: 
     if (!ready) { draw(); return; }
     projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
     frustum.setFromProjectionMatrix(projection);
-    for (const part of group.children) part.visible = !part.userData.sector || frustum.intersectsBox(part.userData.sector);
-    for (const mesh of active) mesh.visible = false;
+    for (let i = 0; i < group.children.length; i++) {
+      const part = group.children[i];
+      part.visible = !part.userData.sector || frustum.intersectsBox(part.userData.sector);
+    }
+    for (let i = 0; i < active.length; i++) active[i].visible = false;
     group.visible = true;
     try { draw(); } finally {
       group.visible = false;
-      for (const mesh of active) mesh.visible = true;
+      for (let i = 0; i < active.length; i++) active[i].visible = true;
     }
   } };
 }
