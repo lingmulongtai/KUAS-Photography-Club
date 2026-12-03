@@ -216,3 +216,37 @@ test('sun-ray shader binds env.uSummer and tempers summer basin fog and high-sun
   h.readBuffer.dispose();
   h.writeBuffer.dispose();
 });
+
+test('sun-ray pass scales RAY_STEPS by quality tier, hoists phase/sunCol, early-returns, and keeps uniform loop bounds', () => {
+  for (const [quality, expectedSteps, expectedRes] of [
+    [1, 24, [720, 450]],
+    [0.85, 20, [720, 450]],
+    [0.58, 14, [576, 360]],
+  ]) {
+    const h = setup(quality);
+    const mat = h.rays.rayMesh.material;
+    assert.equal(mat.defines.RAY_STEPS, expectedSteps);
+    h.rays.pass.setSize(1440, 900);
+    h.rays.pass.render(h.renderer, h.writeBuffer, h.readBuffer);
+    assert.deepEqual(h.rays.compositeMesh.material.uniforms.uRayRes.value.toArray(), expectedRes);
+
+    const frag = mat.fragmentShader;
+    const loopStart = frag.indexOf('for (int i = 0; i < RAY_STEPS; i++)');
+    assert.ok(loopStart > 0);
+    const beforeLoop = frag.slice(0, loopStart);
+    assert.match(beforeLoop, /tEnd\s*<=\s*tStart\s*\+\s*1\.0/);
+    assert.match(beforeLoop, /uCloudShadowTop/);
+    assert.match(beforeLoop, /gl_FragColor\s*=\s*vec4\(0\.\);\s*return;/);
+    assert.match(beforeLoop, /\bphase\b/);
+    assert.match(beforeLoop, /\bsunCol\b/);
+    const loopEnd = frag.indexOf('float beam =', loopStart);
+    assert.ok(loopEnd > loopStart);
+    const loopBody = frag.slice(loopStart, loopEnd);
+    assert.doesNotMatch(loopBody, /\bbreak\b/);
+    assert.doesNotMatch(loopBody, /\btexture2D\b|\bdFdx\b|\bdFdy\b/);
+
+    h.rays.dispose();
+    h.readBuffer.dispose();
+    h.writeBuffer.dispose();
+  }
+});
