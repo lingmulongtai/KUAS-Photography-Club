@@ -149,7 +149,7 @@ export function createHero(
   renderer: THREE.WebGLRenderer,
   el: HTMLElement,
   opts: HeroOptions,
-): Demo & { burst(n: number): void; flyTo(to: 'campus' | HeroView): void;setSeason(season:Season):void; setLanguage(lang: 'ja' | 'en'): void; setExploring(enabled:boolean):void; setTouchMove(forward:number,side:number,up:number,fast:boolean):void; readonly exploring:boolean; readonly mode: HeroMode; readonly view: HeroView; readonly orbiting:boolean } {
+): Demo & { burst(n: number): void; flyTo(to: 'campus' | HeroView): void;setSeason(season:Season):void; setLanguage(lang: 'ja' | 'en'): void; setExploring(enabled:boolean):void; setTouchMove(forward:number,side:number,up:number,fast:boolean):void; invalidateLabels():void; readonly exploring:boolean; readonly mode: HeroMode; readonly view: HeroView; readonly orbiting:boolean } {
   // Reading shader diagnostic logs synchronously can drain the GPU queue on the first district draw.
   if(import.meta.env.PROD)renderer.debug.checkShaderErrors=false;
   const env = createEnv();
@@ -160,14 +160,15 @@ export function createHero(
   const gl=renderer.getContext();
   const debugInfo=gl.getExtension('WEBGL_debug_renderer_info');
   const gpuRenderer=String((debugInfo?gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER))??'');
+  const coarse = typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)').matches : false;
   const adaptiveQuality=createAdaptiveQuality({
     cores:typeof navigator!=='undefined'?(navigator.hardwareConcurrency||4):4,
     memoryGb:typeof navigator!=='undefined'?(navigator as {deviceMemory?:number}).deviceMemory:undefined,
-    coarse:typeof matchMedia==='function'?matchMedia('(pointer: coarse)').matches:false,
+    coarse,
     width:typeof window!=='undefined'?window.innerWidth:1440,
     quality:opts.quality,
     renderer:gpuRenderer,
-  },opts.quality<1?1.5:2);
+  },opts.quality<0.75?1.5:coarse?2.0:2.25);
   // the near plane sits as far out as the closest views allow: depth precision in the city 5 km
   // away depends on it, and too little of it makes neighbouring rooftops flicker
   // Keep near as far out as close views allow for depth precision, and far well beyond
@@ -195,7 +196,7 @@ export function createHero(
   sunRays.setDepthTexture(post.depthTexture);
   const frameQueue = createFrameQueue(renderer.getContext());
   renderer.domElement.addEventListener('webglcontextrestored', frameQueue.restored);
-  const shadow = createSunShadow(renderer, scene, env, opts.quality > 0.75 ? 4096 : 2048);
+  const shadow = createSunShadow(renderer, scene, env, opts.quality >= 0.95 ? 4096 : opts.quality > 0.75 ? 3072 : 2048);
   const casts = (o: THREE.Object3D) => o.traverse((c) => (c as THREE.Mesh).isMesh && c.layers.enable(SHADOW_LAYER));
   const look = createLook();
 
@@ -460,7 +461,8 @@ export function createHero(
       : Promise.resolve(null));
     const waterFiles=[...(meta.arashiyama?[meta.arashiyama.water.file]:[]),'water-kamo.json.gz'];
     const atlas=meta.aerialBasin;
-    const targetBasinVariant=atlas && (renderer.capabilities.maxTextureSize < 4096 ? atlas.mobile : lite ? atlas.compact : atlas);
+    const maxTextureSize=renderer.capabilities.maxTextureSize;
+    const targetBasinVariant=atlas && (opts.quality >= 0.95 && maxTextureSize >= 4096 ? atlas : opts.quality > 0.75 && maxTextureSize >= 4096 ? atlas.compact : atlas.mobile);
     const initialBasinVariant=atlas ? atlas.mobile : undefined;
     const citySheet={id:'city',box:meta.aerialCity.box,uv:[0,0,1,1] as Box};
     const basinPhoto=loading.track(initialBasinVariant
@@ -530,7 +532,7 @@ export function createHero(
       outer: outer && meta.outer && outerNormal ? {box:meta.outer.box,normal:outerNormal,photo:outer} : undefined,
       // The regional base is composited first; local imagery stays sharper on top.
       photos: [meta.far.box,...regions.map((r) => r.meta.box)],
-    }, opts.quality > 0.75 ? 640 : 400);
+    }, opts.quality >= 0.95 ? 640 : opts.quality > 0.75 ? 576 : 400);
     terrain.uniforms.uBayHandoff = bayHandoff;
     const regionalPhotos: (Promise<unknown> | undefined)[] = [];
     // Tennozan and Arashiyama are disjoint, so reuse one sampler to stay within
@@ -620,6 +622,7 @@ export function createHero(
         const full = await loadTexture(targetBasinVariant.file, aniso, 'low');
         await uploadLiveTexture(full, () => true);
         terrain.setAerialCity(full, targetBasinVariant.sheets);
+        basin.texture.dispose();
       }, 1);
     }
     if (fullWideFile !== initialWideFile) {
@@ -627,6 +630,7 @@ export function createHero(
         const full = await loadTexture(fullWideFile, aniso, 'low');
         await uploadLiveTexture(full, () => true);
         terrain.setAerialWide(full);
+        wide.dispose();
       }, 2);
     }
     if (outer && fullOuterFile !== initialOuterFile) {
@@ -634,6 +638,7 @@ export function createHero(
         const full = await loadTexture(fullOuterFile, aniso, 'low');
         await uploadLiveTexture(full, () => true);
         terrain.setOuterPhoto(full);
+        outer.dispose();
       }, 3);
     }
     const inKyoto=(p:{x:number;z:number})=>p.x>=hf.bounds[0] && p.z>=hf.bounds[1] && p.x<=hf.bounds[2] && p.z<=hf.bounds[3];
@@ -1650,8 +1655,14 @@ export function createHero(
     return out;
   }
 
-  /** Region the sun shadows cover for a view: the city out in front of it. */
-  function shadowRegion(_v: ViewDef, e: THREE.Vector3) {
+  /** Region the sun shadows cover for a view: tight around spot orbits, wider for panoramas and Free Explore. */
+  function shadowRegion(v: ViewDef, e: THREE.Vector3, isExploring = exploring) {
+    if (v.orbit && !isExploring) {
+      const orbitRadius = Math.hypot(v.eye.x - v.orbit.center.x, v.eye.z - v.orbit.center.z);
+      const r = Math.max(2200, Math.round(orbitRadius * 5.5));
+      const { x, z } = v.orbit.center;
+      return new THREE.Box3(new THREE.Vector3(x - r, 0, z - r), new THREE.Vector3(x + r, 750, z + r));
+    }
     return new THREE.Box3(new THREE.Vector3(e.x - 7000, 0, e.z - 7000), new THREE.Vector3(e.x + 7000, 900, e.z + 7000));
   }
 
@@ -1790,7 +1801,7 @@ export function createHero(
       if(freeCenter.distanceTo(freePosition)>600){
         freeCenter.copy(freePosition);terrainRecenter?.(freePosition,true);
         prefetchCityRegion?.({x:freePosition.x+Math.sin(yaw)*1200,z:freePosition.z-Math.cos(yaw)*1200});
-        shadow.setRegion(shadowRegion(VIEW,freePosition));
+        shadow.setRegion(shadowRegion(VIEW,freePosition,true));
       }
     }else if (flight) {
       orbitLift = null;
@@ -1885,6 +1896,9 @@ export function createHero(
       labelLanguage = language;
       labels?.setLanguage(language);
     },
+    invalidateLabels() {
+      labels?.invalidateLayout();
+    },
     setTouchMove(forward,side,up,fast){
       const axis=(value:number)=>exploring&&Number.isFinite(value)?Math.max(-1,Math.min(1,value)):0;
       touchMove.forward=axis(forward);touchMove.side=axis(side);touchMove.up=axis(up);touchMove.fast=exploring&&fast;
@@ -1896,7 +1910,7 @@ export function createHero(
       if(enabled){
         if(waitingForGround){++flightRequest;waitingForGround=false;opts.onAreaLoading?.(false);}
         flight=null;resetLook();freePosition.copy(camera.position);freeCenter.copy(freePosition);
-        terrainRecenter?.(freePosition,true);shadow.invalidate();
+        terrainRecenter?.(freePosition,true);shadow.setRegion(shadowRegion(VIEW,freePosition,true));
         const d=lastTarget.clone().sub(camera.position).normalize();freeBearing=Math.atan2(d.x,-d.z)/RAD;freePitch=Math.asin(d.y)/RAD;
         ensureCityRegion?.(freePosition,freeBearing);nextAreaCheck=performance.now()+250;
         exploring=true;env.uHighlight.value=1;el.tabIndex=0;el.focus({preventScroll:true});opts.onExplore?.(true);
@@ -2010,7 +2024,7 @@ export function createHero(
       const steadySky = mode === 'city' && !flight &&
         cloudFrame.blur[0] === 0 && cloudFrame.blur[1] === 0 &&
         camera.position.y < clouds.weather.base - 150 && clouds.weather.base > 1050;
-      const fullPanorama = steadySky && view === 'shogunzuka' && !exploring;
+      const fullPanorama = steadySky && !exploring;
       const cloudRatio = pixelRatio * (fullPanorama ? 1 : cloudVolumeScale(opts.quality));
       if (!steadySky) cloudHistory.invalidate();
       if (!steadySky || !cloudHistory.render(Math.round(width * cloudRatio), Math.round(height * cloudRatio),
