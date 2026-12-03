@@ -188,6 +188,7 @@ export function createPost(
   camera: THREE.Camera,
   samples = 4,
   cloudOverlay?: THREE.Mesh,
+  sunRaysPass?: Pass,
 ) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   const sceneTarget = new THREE.WebGLRenderTarget(1, 1, {
@@ -203,6 +204,7 @@ export function createPost(
   sanitize.uniforms.sceneHDR.value = sceneTarget.texture;
   composer.addPass(sanitize);
   if (cloudOverlay) composer.addPass(new CloudOverlayPass(cloudOverlay, camera));
+  if (sunRaysPass) composer.addPass(sunRaysPass);
   const bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.7, 0.5, 0.85);
   const bright = new THREE.ShaderMaterial(BrightPassShader);
   bright.uniforms.uDepth.value = sceneTarget.depthTexture;
@@ -237,8 +239,8 @@ export function createPost(
   composer.addPass(finish);
 
   const renderScene = () => {
-    // Always resolve depth when depth-aware clouds or nocturnal bright-pass read sceneTarget.depthTexture.
-    const needsDepth = Boolean(cloudOverlay) || bright.uniforms.uWhole.value < 1;
+    // Always resolve depth when depth-aware clouds, sun rays, or nocturnal bright-pass read sceneTarget.depthTexture.
+    const needsDepth = Boolean(cloudOverlay) || Boolean(sunRaysPass) || bright.uniforms.uWhole.value < 1;
     sceneTarget.resolveDepthBuffer = needsDepth;
     sceneTarget.storeMultisampledDepthBuffer = needsDepth;
     const previous = renderer.getRenderTarget();
