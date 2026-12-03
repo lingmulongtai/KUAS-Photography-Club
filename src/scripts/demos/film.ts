@@ -285,9 +285,22 @@ export function createFilmStrip(renderer: THREE.WebGLRenderer, el: HTMLElement, 
       cam.aspect = w / h;
       cam.position.z = w / h < 1 ? 7.4 : 9;
       cam.updateProjectionMatrix();
-      rt?.dispose();
-      rt = new THREE.WebGLRenderTarget(Math.round(w * dpr), Math.round(h * dpr), { samples: 4 });
-      comp.uniforms.uRes.value.set(w * dpr, h * dpr);
+      const rw = Math.max(2, Math.round(w * dpr));
+      const rh = Math.max(2, Math.round(h * dpr));
+      if (!rt) {
+        rt = new THREE.WebGLRenderTarget(rw, rh, {
+          samples: 4,
+          depthBuffer: true,
+          stencilBuffer: false,
+          storeMultisampledDepthBuffer: false,
+          resolveDepthBuffer: false,
+        });
+        rt.storeMultisampledDepthBuffer = false;
+        rt.resolveDepthBuffer = false;
+      } else if (rt.width !== rw || rt.height !== rh) {
+        rt.setSize(rw, rh);
+      }
+      comp.uniforms.uRes.value.set(rw, rh);
     },
     render(t, dt) {
       const k = Math.min(1, dt * 3);
