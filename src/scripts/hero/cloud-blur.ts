@@ -49,10 +49,12 @@ export function createCloudBlur(renderer: THREE.WebGLRenderer, camera: THREE.Cam
         float t0 = cloudSlabEntry(cameraPosition, rd, uBase, uTop);
         float slabVis = uUseDepth ? smoothstep(t0, t0 + 40., sceneDist) : 1.;
         vec4 c;
-        if (uFullResHigh) {
+        if (uFullResHigh || dot(uStep, uStep) < 1e-12) {
           c = texture2D(uCloud, uv) * slabVis;
-          vec4 high = highClouds(cameraPosition, rd, sceneDist);
-          c += (1.-c.a)*high;
+          if (uFullResHigh) {
+            vec4 high = highClouds(cameraPosition, rd, sceneDist);
+            c += (1.-c.a)*high;
+          }
         } else {
           c = texture2D(uCloud, uv) * .375;
           c += (texture2D(uCloud, uv + uStep) + texture2D(uCloud, uv - uStep)) * .25;
