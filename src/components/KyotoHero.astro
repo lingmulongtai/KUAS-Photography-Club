@@ -173,30 +173,84 @@ const kuasGalleryHref =
   </div>
 
   <div class="campus-card" role="region" aria-label={en ? 'Uzumasa Campus' : '太秦キャンパス'} hidden>
-    <p class="edge">OUR CAMPUS</p>
+    <div class="card-head">
+      <p class="edge">OUR CAMPUS</p>
+      <div class="card-mode-switch" role="group" aria-label={en ? 'Card view' : 'カード表示の切り替え'}>
+        <button type="button" class="card-mode-btn" data-card-tab="info" aria-pressed="true">{en ? 'Info' : '案内'}</button>
+        <button type="button" class="card-mode-btn" data-card-tab="sky" aria-pressed="false"><span class="num" data-card-clock>--:--</span><span>{en ? 'Time' : '時間・季節'}</span></button>
+      </div>
+    </div>
     <h2>{en ? <>Kyoto University of Advanced Science<br />Uzumasa Campus</> : <>京都先端科学大学<br />太秦キャンパス</>}</h2>
-    <p class="small">{en ? 'Our usual meeting place.' : '写真部はここで集まっています。'}</p>
-    <dl>
-      <div><dt>{en ? 'Meeting' : 'ミーティング'}</dt><dd>{en ? 'Fridays' : club.meetings.day} {club.meetings.times.join(' / ')}</dd></div>
-      <div><dt>{en ? 'Usual room' : '通常の教室'}</dt><dd>{club.meetings.room}</dd></div>
-    </dl>
-    <a class="small" href={local('/schedule/')}>{en ? 'Check cancellations and room changes' : '休会・教室変更の最新案内を確認'}</a>
-    {kuasRealTrips.length > 0 && (
-      <a class="small" href={kuasGalleryHref}>{en ? 'View Uzumasa Campus photos →' : '太秦キャンパスの写真を見る →'}</a>
-    )}
+    <div class="card-pane card-info-pane" data-card-pane="info">
+      <p class="small">{en ? 'Our usual meeting place.' : '写真部はここで集まっています。'}</p>
+      <dl>
+        <div><dt>{en ? 'Meeting' : 'ミーティング'}</dt><dd>{en ? 'Fridays' : club.meetings.day} {club.meetings.times.join(' / ')}</dd></div>
+        <div><dt>{en ? 'Usual room' : '通常の教室'}</dt><dd>{club.meetings.room}</dd></div>
+      </dl>
+      <a class="small" href={local('/schedule/')}>{en ? 'Check cancellations and room changes' : '休会・教室変更の最新案内を確認'}</a>
+      {kuasRealTrips.length > 0 && (
+        <a class="small" href={kuasGalleryHref}>{en ? 'View Uzumasa Campus photos →' : '太秦キャンパスの写真を見る →'}</a>
+      )}
+    </div>
+    <div class="card-pane card-sky-pane" data-card-pane="sky" hidden>
+      <div class="card-sky-head">
+        <div class="card-sky-now"><span class="card-sky-clock num" data-card-sky-clock>--:--</span><span class="card-sky-phase" data-card-sky-phase>—</span></div>
+        <button type="button" class="card-now-btn" data-card-time="now" aria-pressed="true">{en ? 'Now' : 'いま'}</button>
+      </div>
+      <div class="card-time-slider" style="--progress: 0.5">
+        <span class="card-time-track" aria-hidden="true"><span class="card-time-fill"></span></span>
+        <span class="card-time-thumb" aria-hidden="true"></span>
+        <input type="range" min="0" max="1439" step="1" value="720" data-card-sky-time aria-label={en ? 'Time in Kyoto' : '京都の時間'} aria-valuetext="12:00" disabled />
+      </div>
+      <div class="card-time-marks" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+      <div class="card-season-pills" role="group" aria-label={en ? 'Seasonal scenery' : '季節の演出'}>
+        <button type="button" data-season-pill="auto" aria-pressed="true">{en ? 'Now' : 'いま'}</button>
+        <button type="button" data-season-pill="spring" aria-pressed="false">{en ? 'Spring' : '春'}</button>
+        <button type="button" data-season-pill="summer" aria-pressed="false">{en ? 'Summer' : '夏'}</button>
+        <button type="button" data-season-pill="autumn" aria-pressed="false">{en ? 'Autumn' : '秋'}</button>
+        <button type="button" data-season-pill="winter" aria-pressed="false">{en ? 'Winter' : '冬'}</button>
+      </div>
+    </div>
     <div class="card-actions">
-      <a class="btn btn--primary" href={local('/join/')}>{en ? 'Plan a visit' : '見学に行く'}<span class="arrow" aria-hidden="true">→</span></a>
+      <a class="btn btn--primary" data-card-info-only href={local('/join/')}>{en ? 'Plan a visit' : '見学に行く'}<span class="arrow" aria-hidden="true">→</span></a>
       <button class="btn btn--glass back" type="button">{en ? '← Back to Kyoto' : '← 街の眺めに戻る'}</button>
     </div>
   </div>
 
   <div class="spot-card" role="region" data-spot-card aria-labelledby="spot-card-title" hidden>
-    <p class="edge" data-spot-edge>PHOTO SPOT</p>
+    <div class="card-head">
+      <p class="edge" data-spot-edge>PHOTO SPOT</p>
+      <div class="card-mode-switch" role="group" aria-label={en ? 'Card view' : 'カード表示の切り替え'}>
+        <button type="button" class="card-mode-btn" data-card-tab="info" aria-pressed="true">{en ? 'Photos' : '写真・案内'}</button>
+        <button type="button" class="card-mode-btn" data-card-tab="sky" aria-pressed="false"><span class="num" data-card-clock>--:--</span><span>{en ? 'Time' : '時間・季節'}</span></button>
+      </div>
+    </div>
     <h2 id="spot-card-title" data-spot-title></h2>
-    <p class="small spot-card-meta" data-spot-meta></p>
-    <div class="spot-thumbs" data-spot-thumbs hidden></div>
+    <div class="card-pane card-info-pane" data-card-pane="info">
+      <p class="small spot-card-meta" data-spot-meta></p>
+      <div class="spot-thumbs" data-spot-thumbs hidden></div>
+    </div>
+    <div class="card-pane card-sky-pane" data-card-pane="sky" hidden>
+      <div class="card-sky-head">
+        <div class="card-sky-now"><span class="card-sky-clock num" data-card-sky-clock>--:--</span><span class="card-sky-phase" data-card-sky-phase>—</span></div>
+        <button type="button" class="card-now-btn" data-card-time="now" aria-pressed="true">{en ? 'Now' : 'いま'}</button>
+      </div>
+      <div class="card-time-slider" style="--progress: 0.5">
+        <span class="card-time-track" aria-hidden="true"><span class="card-time-fill"></span></span>
+        <span class="card-time-thumb" aria-hidden="true"></span>
+        <input type="range" min="0" max="1439" step="1" value="720" data-card-sky-time aria-label={en ? 'Time in Kyoto' : '京都の時間'} aria-valuetext="12:00" disabled />
+      </div>
+      <div class="card-time-marks" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+      <div class="card-season-pills" role="group" aria-label={en ? 'Seasonal scenery' : '季節の演出'}>
+        <button type="button" data-season-pill="auto" aria-pressed="true">{en ? 'Now' : 'いま'}</button>
+        <button type="button" data-season-pill="spring" aria-pressed="false">{en ? 'Spring' : '春'}</button>
+        <button type="button" data-season-pill="summer" aria-pressed="false">{en ? 'Summer' : '夏'}</button>
+        <button type="button" data-season-pill="autumn" aria-pressed="false">{en ? 'Autumn' : '秋'}</button>
+        <button type="button" data-season-pill="winter" aria-pressed="false">{en ? 'Winter' : '冬'}</button>
+      </div>
+    </div>
     <div class="card-actions">
-      <a class="btn btn--primary" data-spot-more href={local('/trips/')}><span data-spot-more-label>{en ? 'View gallery' : '詳しく見る'}</span><span class="arrow" aria-hidden="true">→</span></a>
+      <a class="btn btn--primary" data-card-info-only data-spot-more href={local('/trips/')}><span data-spot-more-label>{en ? 'View gallery' : '詳しく見る'}</span><span class="arrow" aria-hidden="true">→</span></a>
       <button class="btn btn--glass back" type="button" data-spot-back>{en ? '← Back to view' : '← 街の眺めに戻る'}</button>
     </div>
   </div>
@@ -645,6 +699,229 @@ const kuasGalleryHref =
   .spot-card h2 {
     font-size: 22px;
     line-height: 1.4;
+  }
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .card-mode-switch {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--raise-2);
+  }
+  .card-mode-btn {
+    appearance: none;
+    border: 0;
+    border-radius: 999px;
+    padding: 5px 10px;
+    background: transparent;
+    color: var(--muted);
+    font: 700 11px/1.2 var(--body);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color 0.18s, color 0.18s;
+  }
+  .card-mode-btn:hover {
+    color: var(--ink);
+  }
+  .card-mode-btn[aria-pressed='true'] {
+    background: var(--brand);
+    color: var(--on-accent);
+  }
+  .card-mode-btn:focus-visible,
+  .card-now-btn:focus-visible,
+  .card-season-pills button:focus-visible {
+    outline: 2px solid var(--brand-deep);
+    outline-offset: 2px;
+  }
+  .card-pane[hidden] {
+    display: none;
+  }
+  .card-info-pane {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+  }
+  .card-sky-pane {
+    display: grid;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: var(--raise-2);
+  }
+  .card-sky-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .card-sky-now {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+  .card-sky-clock {
+    font-size: 22px;
+    font-weight: 700;
+    line-height: 1;
+    color: var(--ink);
+  }
+  .card-sky-phase {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .card-now-btn {
+    appearance: none;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    padding: 4px 11px;
+    background: var(--raise);
+    color: var(--ink);
+    font: 600 11px/1.2 var(--body);
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .card-now-btn[aria-pressed='true'] {
+    background: var(--brand);
+    border-color: var(--brand);
+    color: var(--on-accent);
+  }
+  .card-time-slider {
+    position: relative;
+    height: 34px;
+  }
+  .card-time-track {
+    position: absolute;
+    inset: 14px 0 auto;
+    height: 6px;
+    overflow: hidden;
+    border-radius: 3px;
+    background: var(--line);
+    pointer-events: none;
+  }
+  .card-time-fill {
+    display: block;
+    height: 100%;
+    background: var(--brand-deep);
+    transform: scaleX(var(--progress));
+    transform-origin: left;
+  }
+  .card-time-thumb {
+    position: absolute;
+    top: 6px;
+    left: calc((100% - 30px) * var(--progress));
+    width: 30px;
+    height: 22px;
+    border-radius: 999px;
+    pointer-events: none;
+    background: var(--raise);
+    border: 1px solid var(--line-strong);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+    transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .card-time-slider.is-held .card-time-thumb {
+    transform: scale(1.16);
+  }
+  .card-time-slider input {
+    position: relative;
+    z-index: 1;
+    display: block;
+    width: 100%;
+    height: 34px;
+    margin: 0;
+    background: transparent;
+    outline: none;
+    cursor: pointer;
+    appearance: none;
+    -webkit-appearance: none;
+    touch-action: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .card-time-slider input::-webkit-slider-runnable-track {
+    height: 6px;
+    background: transparent;
+  }
+  .card-time-slider input::-webkit-slider-thumb {
+    width: 30px;
+    height: 34px;
+    margin-top: -14px;
+    border: 0;
+    background: transparent;
+    opacity: 0;
+    touch-action: none;
+    appearance: none;
+    -webkit-appearance: none;
+  }
+  .card-time-slider input::-moz-range-track {
+    height: 6px;
+    background: transparent;
+  }
+  .card-time-slider input::-moz-range-thumb {
+    width: 30px;
+    height: 34px;
+    border: 0;
+    background: transparent;
+    opacity: 0;
+  }
+  .card-time-slider:has(input:focus-visible) .card-time-thumb {
+    outline: 2px solid var(--brand-deep);
+    outline-offset: 2px;
+  }
+  .card-time-slider:has(input:disabled) {
+    opacity: 0.45;
+  }
+  .card-time-marks {
+    display: flex;
+    justify-content: space-between;
+    font: 600 10px/1 var(--latin);
+    color: var(--muted);
+  }
+  .card-season-pills {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 4px;
+    margin-top: 2px;
+  }
+  .card-season-pills button {
+    appearance: none;
+    min-height: 28px;
+    padding: 3px 4px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: var(--raise);
+    color: var(--ink);
+    font: 600 11px/1 var(--body);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color 0.18s, border-color 0.18s, color 0.18s;
+  }
+  .card-season-pills button[aria-pressed='true'] {
+    background: var(--brand);
+    border-color: var(--brand);
+    color: var(--on-accent);
+  }
+  .card-actions [hidden] {
+    display: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .card-time-thumb {
+      transition: none;
+    }
   }
   .spot-card-meta {
     margin: 0;

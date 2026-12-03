@@ -191,32 +191,63 @@ export function startHome(driver?: SceneDriver) {
   const timeSlider = hero.querySelector<HTMLInputElement>('#sky-time')!;
   const timeTrack = hero.querySelector<HTMLElement>('.time-slider')!;
   const nowButton = hero.querySelector<HTMLButtonElement>('[data-time="now"]')!;
+  const cardClocks = Array.from(hero.querySelectorAll<HTMLElement>('[data-card-clock]'));
+  const cardSkyClocks = Array.from(hero.querySelectorAll<HTMLElement>('[data-card-sky-clock]'));
+  const cardSkyPhases = Array.from(hero.querySelectorAll<HTMLElement>('[data-card-sky-phase]'));
+  const cardTimeSliders = Array.from(hero.querySelectorAll<HTMLInputElement>('input[data-card-sky-time]'));
+  const cardTimeTracks = Array.from(hero.querySelectorAll<HTMLElement>('.card-time-slider'));
+  const cardNowButtons = Array.from(hero.querySelectorAll<HTMLButtonElement>('button[data-card-time="now"]'));
+  const allNowButtons = [nowButton, ...cardNowButtons];
   let adjustingTime = false;
   let timeAnimation = 0;
+  const syncNowButtons = (pressed: boolean) => {
+    const val = String(pressed);
+    for (const btn of allNowButtons) btn.setAttribute('aria-pressed', val);
+  };
   const updateSlider = (minutes: number) => {
     const value = Math.min(1439, Math.floor(wrapDay(minutes)));
-    timeSlider.value = String(value);
-    timeSlider.setAttribute('aria-valuetext', hhmm(value));
-    timeTrack.style.setProperty('--progress', String(value / 1439));
+    const str = String(value);
+    const label = hhmm(value);
+    const progress = String(value / 1439);
+    timeSlider.value = str;
+    timeSlider.setAttribute('aria-valuetext', label);
+    timeTrack.style.setProperty('--progress', progress);
+    for (const slider of cardTimeSliders) {
+      slider.value = str;
+      slider.setAttribute('aria-valuetext', label);
+    }
+    for (const track of cardTimeTracks) track.style.setProperty('--progress', progress);
   };
-  timeSlider.addEventListener('pointerdown', () => { adjustingTime = true; timeTrack.classList.add('is-held'); });
-  const releaseTime = () => { adjustingTime = false; timeTrack.classList.remove('is-held'); };
-  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) timeSlider.addEventListener(event, releaseTime);
-  window.addEventListener('pointerup', releaseTime);
-  window.addEventListener('blur', releaseTime);
-  timeSlider.addEventListener('input', () => {
-    cancelAnimationFrame(timeAnimation); timeAnimation = 0;
-    const value = Number(timeSlider.value);
-    sky.scrub(value, jstMinutes(new Date()), performance.now());
-    nowButton.setAttribute('aria-pressed', 'false');
-    updateSlider(value);
-    showTimeStatus(value);
+  const bindTimeSlider = (slider: HTMLInputElement, track: HTMLElement) => {
+    slider.addEventListener('pointerdown', () => { adjustingTime = true; track.classList.add('is-held'); });
+    const release = () => { adjustingTime = false; track.classList.remove('is-held'); };
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) slider.addEventListener(event, release);
+    slider.addEventListener('input', () => {
+      cancelAnimationFrame(timeAnimation); timeAnimation = 0;
+      const value = Number(slider.value);
+      sky.scrub(value, jstMinutes(new Date()), performance.now());
+      syncNowButtons(false);
+      updateSlider(value);
+      showTimeStatus(value);
+    });
+  };
+  bindTimeSlider(timeSlider, timeTrack);
+  cardTimeSliders.forEach((slider, index) => {
+    const track = cardTimeTracks[index];
+    if (track) bindTimeSlider(slider, track);
   });
-  nowButton.addEventListener('click', () => {
+  const releaseAllTime = () => {
+    adjustingTime = false;
+    timeTrack.classList.remove('is-held');
+    cardTimeTracks.forEach(track => track.classList.remove('is-held'));
+  };
+  window.addEventListener('pointerup', releaseAllTime);
+  window.addEventListener('blur', releaseAllTime);
+  const activateNow = () => {
     const real = jstMinutes(new Date());
     cancelAnimationFrame(timeAnimation);
     sky.select(real, true, real, performance.now(), motion.matches);
-    nowButton.setAttribute('aria-pressed', 'true');
+    syncNowButtons(true);
     let lastMinute = -1;
     const animateTime = () => {
       const minutes = sky.shown(jstMinutes(new Date()), performance.now());
@@ -225,15 +256,19 @@ export function startHome(driver?: SceneDriver) {
       timeAnimation = sky.transitioning ? requestAnimationFrame(animateTime) : 0;
     };
     animateTime();
-  });
+  };
+  for (const btn of allNowButtons) btn.addEventListener('click', activateNow);
 
   const onStatus = (s: HeroStatus) => {
     const timeText = hhmm(s.minutes);
     if (out.clock) out.clock.textContent = timeText;
     if (out.clockMini) out.clockMini.textContent = timeText;
+    for (const el of cardClocks) el.textContent = timeText;
+    for (const el of cardSkyClocks) el.textContent = timeText;
     if (!adjustingTime) updateSlider(s.minutes);
     const phase = en ? (s.altitude < -12 ? 'Night' : s.altitude < 0 ? 'Twilight' : s.altitude < 20 ? 'Low sunlight' : 'Day') : s.phase;
     if (out.phase) out.phase.textContent = phase;
+    for (const el of cardSkyPhases) el.textContent = phase;
     if (out.moon) out.moon.textContent = `${en ? 'Moon age' : '月齢'} ${s.moonAge.toFixed(1)} ${moonPhaseName(s.moonAge, en)}`;
     if (out.moonTimes) out.moonTimes.textContent = moonTimesText();
     if (out.status) out.status.textContent = `${sky.live ? (en ? 'Now' : 'いま') : (en ? 'Viewing' : '表示中')} ${hhmm(s.minutes)} · ${phase}`;
@@ -248,7 +283,7 @@ export function startHome(driver?: SceneDriver) {
   // Keep the visible clock live even when the scene has paused outside the viewport.
   window.setInterval(() => {
     if (!sky.live || sky.transitioning || document.hidden) return;
-    const rect = timeTrack.getBoundingClientRect();
+    const rect = hero.getBoundingClientRect();
     if (rect.bottom >= 0 && rect.top <= window.innerHeight) showTimeStatus(jstMinutes(new Date()));
   }, 30_000);
 
@@ -324,11 +359,34 @@ export function startHome(driver?: SceneDriver) {
     }
     return { selected, hasRecords: Boolean(selected || realTrips.length), atPanorama, atSpot };
   };
+  const cardTabButtons = Array.from(hero.querySelectorAll<HTMLButtonElement>('button[data-card-tab]'));
+  const cardPanes = Array.from(hero.querySelectorAll<HTMLElement>('[data-card-pane]'));
+  const cardInfoOnly = Array.from(hero.querySelectorAll<HTMLElement>('[data-card-info-only]'));
+  let cardTab: 'info' | 'sky' = 'info';
+  let lastCardTarget: string | null = null;
+  const setCardTab = (tab: 'info' | 'sky') => {
+    cardTab = tab;
+    for (const btn of cardTabButtons) btn.setAttribute('aria-pressed', String(btn.dataset.cardTab === tab));
+    for (const pane of cardPanes) pane.hidden = pane.dataset.cardPane !== tab;
+    for (const el of cardInfoOnly) el.hidden = tab !== 'info';
+  };
+  for (const btn of cardTabButtons) {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.cardTab === 'sky' ? 'sky' : 'info';
+      if (next === cardTab) return;
+      setCardTab(next);
+    });
+  }
   const setView = (mode: HeroMode, arrived: boolean, opening = false) => {
     const { selected, hasRecords, atPanorama, atSpot } = describeView(mode, arrived);
     hero.dataset.view = mode === 'campus' ? 'campus' : atSpot ? 'spot' : 'city';
     if (atPanorama && demo) panorama = demo.view;
     viewArrived = arrived;
+    const targetKey = mode === 'campus' ? 'campus' : atSpot ? (demo?.view ?? 'spot') : null;
+    if (targetKey !== lastCardTarget) {
+      lastCardTarget = targetKey;
+      if (cardTab !== 'info') setCardTab('info');
+    }
     spotSelect.value = atPanorama ? '' : selected?.id ?? (demo?.view.startsWith('region-') || EXTRA_LANDMARKS.some((m) => m.id === demo?.view) ? demo?.view ?? '' : '');
     spotReturn.hidden = mode === 'campus' || atPanorama;
     spotRecords.hidden = spotReturn.hidden || !hasRecords;
@@ -340,9 +398,10 @@ export function startHome(driver?: SceneDriver) {
     if ((mode === 'campus' || atSpot) && !exploring && skyOpen) setSkyOpen(false);
     card.hidden = mode !== 'campus' || exploring;
     spotCard.hidden = !atSpot || exploring;
-    if (mode === 'campus' && arrived && !exploring) back.focus({ preventScroll: true });
+    const focusedInCard = card.contains(document.activeElement) || spotCard.contains(document.activeElement);
+    if (mode === 'campus' && arrived && !exploring && !focusedInCard) back.focus({ preventScroll: true });
     if (opening) return;
-    if (arrived && !atPanorama && mode === 'city') spotSelect.focus({ preventScroll: true });
+    if (arrived && !atPanorama && mode === 'city' && !focusedInCard) spotSelect.focus({ preventScroll: true });
     if (arrived && atPanorama && !hero.querySelector('.time-control')?.contains(document.activeElement))
       viewButtons.find((b) => b.dataset.view === panorama)?.focus({ preventScroll: true });
   };
@@ -429,6 +488,7 @@ export function startHome(driver?: SceneDriver) {
         onReady: () => {
           hero.classList.remove('is-finishing-3d');
           hero.classList.add('is-ready'); spotSelect.disabled=false;exploreToggle.disabled=false;timeSlider.disabled=false;skyToggle.disabled=false;
+          cardTimeSliders.forEach(s => { s.disabled = false; });
           cameraButton.disabled=false;
           viewButtons.forEach(b=>b.disabled=false);
           invalidate();
