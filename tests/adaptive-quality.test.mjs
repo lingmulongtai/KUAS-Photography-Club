@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createAdaptiveQuality,
+  detectHeroQuality,
   detectQualityRange,
   regionalBudgetForTier,
 } from '../src/scripts/hero/adaptive-quality.ts';
@@ -23,6 +24,23 @@ test('detectQualityRange classifies software, mobile, desktop and high-spec GPUs
     detectQualityRange({ cores: 12, memoryGb: 16, coarse: false, width: 1920, quality: 1, renderer: 'ANGLE (NVIDIA GeForce RTX 4070 Direct3D11)' }),
     { initial: 3, max: 3 },
   );
+  // Modern phones (quality >= 0.8, >= 4GB or Safari undefined memory) start at tier 1 (photoMaxZoom 17) up to tier 2.
+  const modernPhone = detectQualityRange({ cores: 4, memoryGb: undefined, coarse: true, width: 390, quality: 0.85 });
+  assert.deepEqual(modernPhone, { initial: 1, max: 2 });
+  assert.equal(regionalBudgetForTier(modernPhone.initial).photoMaxZoom, 17);
+  assert.deepEqual(
+    detectQualityRange({ cores: 8, memoryGb: 4, coarse: true, width: 390, quality: 0.85 }),
+    { initial: 1, max: 2 },
+  );
+});
+
+test('detectHeroQuality separates constrained hardware, modern mobile, and desktop tiers', () => {
+  assert.equal(detectHeroQuality({ coarse: true, cores: 2, memoryGb: 4, width: 390 }), 0.58);
+  assert.equal(detectHeroQuality({ coarse: false, cores: 8, memoryGb: 2, width: 1440 }), 0.58);
+  assert.equal(detectHeroQuality({ coarse: true, cores: 6, memoryGb: undefined, width: 390 }), 0.85);
+  assert.equal(detectHeroQuality({ coarse: false, cores: 8, memoryGb: 8, width: 800 }), 0.85);
+  assert.equal(detectHeroQuality({ coarse: false, cores: 4, memoryGb: 8, width: 1440 }), 0.85);
+  assert.equal(detectHeroQuality({ coarse: false, cores: 8, memoryGb: 8, width: 1440 }), 1.0);
 });
 
 test('regionalBudgetForTier strictly grows draw distances and keeps groundLoad well beyond groundFar', () => {
@@ -102,4 +120,44 @@ test('brief loading stutter never permanently lowers quality', () => {
   }
   assert.equal(aq.tier, 2);
   assert.equal(aq.pixelRatio, 2.0);
+});
+
+test('Retina devices use 0.125 DPR steps, never drop below 1.25x, and recover faster when steady', () => {
+  const aq = createAdaptiveQuality(
+    { cores: 6, memoryGb: undefined, coarse: true, width: 390, quality: 0.85, renderer: 'Apple GPU' },
+    2.0,
+  );
+  assert.equal(aq.tier, 1);
+  assert.equal(aq.pixelRatio, 2.0);
+
+  let now = 0;
+  for (let i = 0; i < 240; i++) {
+    now += 1 / 60;
+    aq.step(1 / 60, now);
+  }
+
+  // Sustained slow frames (~22 FPS) drop tier 1 -> 0, then step DPR by 0.125 down to floor 1.25 (never 0.75).
+  for (let i = 0; i < 900; i++) {
+    now += 0.045;
+    aq.step(0.045, now);
+  }
+  assert.equal(aq.tier, 0);
+  assert.equal(aq.pixelRatio, 1.25);
+
+  // Returning to 60 FPS recovers sharpness in 0.125 increments after >= 3s fastSeconds + cooldown.
+  let promoted = false;
+  for (let i = 0; i < 900; i++) {
+    now += 1 / 60;
+    const state = aq.step(1 / 60, now);
+    if (state.dprChanged) {
+      assert.equal(aq.pixelRatio, 1.375);
+      promoted = true;
+      break;
+    }
+  }
+  assert.ok(promoted, 'pixel ratio promotes by 0.125 once steady headroom returns');
+
+  // Switching to a 1x non-Retina monitor should still allow setMaxDpr(1.0) without forcing 1.25x supersampling.
+  assert.equal(aq.setMaxDpr(1.0), 1.0);
+  assert.equal(aq.pixelRatio, 1.0);
 });
