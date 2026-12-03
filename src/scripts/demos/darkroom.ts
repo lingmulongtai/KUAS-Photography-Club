@@ -74,7 +74,7 @@ const FS = /* glsl */ `
  */
 export function mountDarkroom(el: HTMLElement) {
   const photos = JSON.parse(el.dataset.photos ?? '[]') as string[];
-  mountStage(el, (renderer, stage, invalidate) => createDarkroom(renderer, stage, photos, invalidate));
+  mountStage(el, (renderer, stage, invalidate) => createDarkroom(renderer, stage, photos, invalidate), { maxDpr: 2, antialias: false });
 }
 
 function createDarkroom(renderer: THREE.WebGLRenderer, el: HTMLElement, sources: string[], invalidate: () => void): Demo {
