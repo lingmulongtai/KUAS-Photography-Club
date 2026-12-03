@@ -12,6 +12,69 @@ import {prefectureCutout} from './borders';
 import {primeTerrainPrograms} from './terrain-programs';
 import {loadBrdfTable} from './brdf-table';
 
+export function cesiumResolutionScale(dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1) {
+  const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  const fullScale = Math.min(safeDpr, 2);
+  const moveScale = fullScale > 1.35 ? Math.max(1.25, Math.round(fullScale * 0.72 * 100) / 100) : fullScale;
+  return { fullScale, moveScale };
+}
+
+export function attachDynamicResolution(
+  widget: Pick<import('cesium').CesiumWidget, 'resolutionScale' | 'isDestroyed' | 'destroy' | 'scene'>,
+  win: Pick<Window, 'devicePixelRatio' | 'addEventListener' | 'removeEventListener'> = window,
+) {
+  const { scene } = widget;
+  let { fullScale, moveScale } = cesiumResolutionScale(win.devicePixelRatio || 1);
+  let moving = false;
+  let disposed = false;
+  widget.resolutionScale = fullScale;
+
+  const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
+    win.removeEventListener('resize', onResize);
+    removeMoveStart();
+    removeMoveEnd();
+  };
+
+  const onResize = () => {
+    if (disposed || widget.isDestroyed()) {
+      cleanup();
+      return;
+    }
+    ({ fullScale, moveScale } = cesiumResolutionScale(win.devicePixelRatio || 1));
+    const target = moving ? moveScale : fullScale;
+    if (widget.resolutionScale !== target) {
+      widget.resolutionScale = target;
+      scene.requestRender();
+    }
+  };
+
+  const onMoveStart = () => {
+    if (disposed || widget.isDestroyed()) return;
+    moving = true;
+    if (widget.resolutionScale !== moveScale) widget.resolutionScale = moveScale;
+  };
+
+  const onMoveEnd = () => {
+    if (disposed || widget.isDestroyed()) return;
+    moving = false;
+    if (widget.resolutionScale !== fullScale) widget.resolutionScale = fullScale;
+    scene.requestRender();
+  };
+
+  const removeMoveStart = scene.camera.moveStart.addEventListener(onMoveStart);
+  const removeMoveEnd = scene.camera.moveEnd.addEventListener(onMoveEnd);
+  win.addEventListener('resize', onResize, { passive: true });
+
+  const baseDestroy = widget.destroy.bind(widget);
+  widget.destroy = () => {
+    cleanup();
+    baseDestroy();
+  };
+  return cleanup;
+}
+
 export async function startMap(root:HTMLElement){
   const en=root.lang==='en',status=root.querySelector<HTMLElement>('[role=status]')!;
   const prefecture=root.querySelector<HTMLSelectElement>('#map-prefecture')!,outing=root.querySelector<HTMLSelectElement>('#map-outing')!;
@@ -23,8 +86,10 @@ export async function startMap(root:HTMLElement){
   const imagery=new C.UrlTemplateImageryProvider({url:'https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg',
     rectangle:C.Rectangle.fromDegrees(133.7,33.4,137,36.4),minimumLevel:2,maximumLevel:18,credit:'国土地理院（全国最新写真）'});
   const widget=new C.CesiumWidget(container,{baseLayer:new C.ImageryLayer(imagery),scene3DOnly:true,requestRenderMode:true,
-    maximumRenderTimeChange:Infinity,shouldAnimate:false,showRenderLoopErrors:false});
+    maximumRenderTimeChange:Infinity,shouldAnimate:false,showRenderLoopErrors:false,useBrowserRecommendedResolution:true});
   const scene=widget.scene,terrainPrograms=primeTerrainPrograms(scene.canvas);
+  scene.postProcessStages.fxaa.enabled=true;
+  const stopResolution=attachDynamicResolution(widget);
   void loadBrdfTable(widget);
   // The Expo archive captures the six surveyed ground sheets during the fair.
   void json<{bounds:[number,number,number,number];columns:number;rows:number;width:number;height:number;maximumLevel:number}>('expo-imagery/index.json')
@@ -98,11 +163,14 @@ export async function startMap(root:HTMLElement){
   void visit(selected);
   const dispose=()=>{
     sequence++;
+    stopResolution();
+    window.removeEventListener('pagehide',onPageHide);
     for(const event of ['pointerdown','wheel'])container.removeEventListener(event,beginNavigation);
     const release=close;close=undefined;
     try{terrainPrograms.dispose();display.dispose();release?.();}finally{if(!widget.isDestroyed())widget.destroy();}
   };
-  window.addEventListener('pagehide',event=>{if(!event.persisted)dispose();});
+  const onPageHide=(event:PageTransitionEvent)=>{if(!event.persisted)dispose();};
+  window.addEventListener('pagehide',onPageHide);
   scene.renderError.addEventListener((_scene:unknown,error:unknown)=>{
     if(renderFailed)return;
     renderFailed=true;queueMicrotask(dispose);
