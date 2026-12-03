@@ -415,31 +415,35 @@ float sunShadow(vec3 wp, vec3 n){
   if (uShadowOn < .5) return 1.;
   vec4 sc = uShadowMatrix * vec4(wp + n * uShadowWorld * 1.5, 1.);
   vec3 p = sc.xyz / sc.w * .5 + .5;
-  if (p.x <= 0. || p.x >= 1. || p.y <= 0. || p.y >= 1. || p.z >= 1.) return cloudShadow(wp);
-  // the pixel's footprint on the shadow map (the sun's camera is orthographic), at least a texel
-  vec2 ax = (uShadowMatrix * vec4(dx, 0.)).xy * .5;
-  vec2 ay = (uShadowMatrix * vec4(dy, 0.)).xy * .5;
-  float t = uShadowTexel.x;
-  float lx = length(ax), ly = length(ay);
-  ax *= clamp(lx, t, t * 12.) / max(lx, 1e-7);
-  ay *= clamp(ly, t, t * 12.) / max(ly, 1e-7);
-  float z = p.z - uShadowBias;
-  // Explicit taps avoid ANGLE's divergent-loop gradient path for shadow samplers.
-  // Sample center + 4 corners first so full umbra and full sunlight skip the 4 cross taps
-  // (and full umbra skips cloudShadow() completely). Keep negative dot(n, uSunDir) intact
-  // because trees.ts uses sh for backlit leaf translucency.
-  ax *= .45; ay *= .45;
-  float s5 = textureLod(uShadowMap, vec3(p.xy, z), 0.)
-    + textureLod(uShadowMap, vec3(p.xy - ax - ay, z), 0.)
-    + textureLod(uShadowMap, vec3(p.xy - ax + ay, z), 0.)
-    + textureLod(uShadowMap, vec3(p.xy + ax - ay, z), 0.)
-    + textureLod(uShadowMap, vec3(p.xy + ax + ay, z), 0.);
-  if (s5 <= .0005) return 0.;
-  if (s5 >= 4.9995) return cloudShadow(wp);
-  float s4 = textureLod(uShadowMap, vec3(p.xy - ax, z), 0.)
-    + textureLod(uShadowMap, vec3(p.xy + ax, z), 0.)
-    + textureLod(uShadowMap, vec3(p.xy - ay, z), 0.)
-    + textureLod(uShadowMap, vec3(p.xy + ay, z), 0.);
-  return ((s5 + s4) / 9.) * cloudShadow(wp);
+  float s = 1.;
+  if (p.x > 0. && p.x < 1. && p.y > 0. && p.y < 1. && p.z < 1.) {
+    // the pixel's footprint on the shadow map (the sun's camera is orthographic), at least a texel
+    vec2 ax = (uShadowMatrix * vec4(dx, 0.)).xy * .5;
+    vec2 ay = (uShadowMatrix * vec4(dy, 0.)).xy * .5;
+    float t = uShadowTexel.x;
+    float lx = length(ax), ly = length(ay);
+    ax *= clamp(lx, t, t * 12.) / max(lx, 1e-7);
+    ay *= clamp(ly, t, t * 12.) / max(ly, 1e-7);
+    float z = p.z - uShadowBias;
+    // Explicit taps avoid ANGLE's divergent-loop gradient path for shadow samplers.
+    // Sample center + 4 corners first so full umbra and full sunlight skip the 4 cross taps
+    // (and full umbra skips the single cloudShadow() call below). Keep negative dot(n, uSunDir)
+    // intact because trees.ts uses sh for backlit leaf translucency.
+    ax *= .45; ay *= .45;
+    float s5 = textureLod(uShadowMap, vec3(p.xy, z), 0.)
+      + textureLod(uShadowMap, vec3(p.xy - ax - ay, z), 0.)
+      + textureLod(uShadowMap, vec3(p.xy - ax + ay, z), 0.)
+      + textureLod(uShadowMap, vec3(p.xy + ax - ay, z), 0.)
+      + textureLod(uShadowMap, vec3(p.xy + ax + ay, z), 0.);
+    if (s5 <= .0005) return 0.;
+    if (s5 < 4.9995) {
+      float s4 = textureLod(uShadowMap, vec3(p.xy - ax, z), 0.)
+        + textureLod(uShadowMap, vec3(p.xy + ax, z), 0.)
+        + textureLod(uShadowMap, vec3(p.xy - ay, z), 0.)
+        + textureLod(uShadowMap, vec3(p.xy + ay, z), 0.);
+      s = (s5 + s4) / 9.;
+    }
+  }
+  return s * cloudShadow(wp);
 }
 `;
