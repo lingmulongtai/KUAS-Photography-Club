@@ -89,13 +89,14 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
   const junctions=trafficJunctions(paths);
   yield;
   const approaches = signalApproaches(paths, junctions, ROAD_WIDTH, (x,z,dx,dz) =>
-    !!roadHeight && roadHeight(x,z,dx,dz) > hf.height(x,z) + 1, quality > .75 ? 520 : 260);
+    !!roadHeight && roadHeight(x,z,dx,dz) > hf.height(x,z) + 1, quality >= 0.95 ? 520 : quality > 0.75 ? 420 : 260);
   const controlled = new Int32Array(paths.length * 2).fill(-1);
   const queues = approaches.map((arm, index) => {
     controlled[arm.path * 2 + arm.end] = index;
     return LANES[arm.rank].map(() => [] as number[]);
   });
-  const count = Math.round(Math.min(total, quality > 0.75 ? 12000 : 4000) * Math.min(1, quality * 1.1));
+  const countCap = quality >= 0.95 ? 12000 : quality > 0.75 ? 7800 : 4000;
+  const count = Math.round(Math.min(total, countCap) * Math.min(1, quality * 1.1));
   // pick roads in proportion to how many cars they carry
   const cumW = new Float64Array(weight.length);
   weight.reduce((acc, w, i) => (cumW[i] = acc + w), 0);
@@ -297,36 +298,98 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
   }
   // Traffic continues to simulate around the city. Stream just the bodies and lamps in view.
   const carBounds=new THREE.Sphere(new THREE.Vector3(),4);
+  let initialized = false;
+  let lastLampsLit = false;
+  let lastHadFrustum = false;
+  let lastHadPlanes = false;
+  let lastHorizontal: ((x: number, z: number, margin: number) => boolean) | undefined = undefined;
+  const lastPlanes = new Float64Array(24);
+  function planesMatch(frustum: THREE.Frustum) {
+    const planes = (frustum as { planes?: THREE.Plane[] }).planes;
+    if (!planes || planes.length !== 6) return false;
+    for (let p = 0; p < 6; p++) {
+      const pl = planes[p], o = p * 4;
+      if (pl.normal.x !== lastPlanes[o] || pl.normal.y !== lastPlanes[o + 1] ||
+          pl.normal.z !== lastPlanes[o + 2] || pl.constant !== lastPlanes[o + 3]) return false;
+    }
+    return true;
+  }
+  function recordCulling(frustum?: THREE.Frustum, inHorizontalView?: (x: number, z: number, margin: number) => boolean) {
+    lastHadFrustum = !!frustum;
+    lastHorizontal = inHorizontalView;
+    const planes = (frustum as { planes?: THREE.Plane[] } | undefined)?.planes;
+    if (planes && planes.length === 6) {
+      lastHadPlanes = true;
+      for (let p = 0; p < 6; p++) {
+        const pl = planes[p], o = p * 4;
+        lastPlanes[o] = pl.normal.x;
+        lastPlanes[o + 1] = pl.normal.y;
+        lastPlanes[o + 2] = pl.normal.z;
+        lastPlanes[o + 3] = pl.constant;
+      }
+    } else {
+      lastHadPlanes = false;
+    }
+  }
+  function cullingUnchanged(frustum?: THREE.Frustum, inHorizontalView?: (x: number, z: number, margin: number) => boolean) {
+    if (!frustum && !inHorizontalView) return !lastHadFrustum && !lastHorizontal;
+    const planes = (frustum as { planes?: THREE.Plane[] } | undefined)?.planes;
+    if (planes && planes.length === 6) {
+      return lastHadPlanes && inHorizontalView === lastHorizontal && planesMatch(frustum!);
+    }
+    return false;
+  }
+  function uploadAttr(attribute: THREE.InstancedBufferAttribute, instances: number) {
+    attribute.clearUpdateRanges();
+    if (instances) {
+      attribute.addUpdateRange(0, instances * attribute.itemSize);
+      attribute.needsUpdate = true;
+    }
+  }
   function update(dt: number, frustum?:THREE.Frustum, inHorizontalView?:(x:number,z:number,margin:number)=>boolean) {
-    planMovement(dt);
     const lampsLit = env.uCity.value > 0;
+    const sameCulling = initialized && dt === 0 && cullingUnchanged(frustum, inHorizontalView);
+    if (sameCulling) {
+      if (lampsLit === lastLampsLit) return;
+      if (!lampsLit) {
+        lgeo.instanceCount = 0;
+        points.visible = false;
+        lastLampsLit = false;
+        return;
+      }
+    }
+    const lightsOnly = sameCulling && lampsLit && !lastLampsLit;
+    if (!lightsOnly) planMovement(dt);
     let drawn=0;
     for (let i = 0; i < count; i++) {
       let path = paths[pathOf[i]];
       let n = path.cum.length;
-      dist[i] += dir[i] * advance[i];
-      if (dt > 0) velocity[i] = advance[i] / dt;
-      if (dist[i] < 0 || dist[i] > path.cum[n - 1]) {
-        const end=dir[i]>0?1:0,pts=path.pts,a=end?pts.length-4:2,b=end?pts.length-2:0;
-        const dx=pts[b]-pts[a],dz=pts[b+1]-pts[a+1],len=Math.hypot(dx,dz)||1;
-        const next=chooseConnection(junctions[pathOf[i]][end],dx/len,dz/len,r());
-        if(next){
-          const overflow=end?dist[i]-path.cum[n-1]:-dist[i];
-          pathOf[i]=next.path;path=paths[next.path];n=path.cum.length;dir[i]=next.end?-1:1;
-          dist[i]=next.end?Math.max(0,path.cum[n-1]-overflow):Math.min(path.cum[n-1],overflow);
-          segOf[i]=next.end?n-2:0;
-          const lanes=LANES[path.rank], width=ROAD_WIDTH[path.rank];
-          let best=0;
-          for(let l=1;l<lanes.length;l++)if(Math.abs(lanes[l]*width-lane[i])<Math.abs(lanes[best]*width-lane[i]))best=l;
-          laneNumber[i]=best; lane[i]=lanes[best]*width;
-        }else place(i, false);
-        path = paths[pathOf[i]];
-        n = path.cum.length;
+      if (!lightsOnly) {
+        dist[i] += dir[i] * advance[i];
+        if (dt > 0) velocity[i] = advance[i] / dt;
+        if (dist[i] < 0 || dist[i] > path.cum[n - 1]) {
+          const end=dir[i]>0?1:0,pts=path.pts,a=end?pts.length-4:2,b=end?pts.length-2:0;
+          const dx=pts[b]-pts[a],dz=pts[b+1]-pts[a+1],len=Math.hypot(dx,dz)||1;
+          const next=chooseConnection(junctions[pathOf[i]][end],dx/len,dz/len,r());
+          if(next){
+            const overflow=end?dist[i]-path.cum[n-1]:-dist[i];
+            pathOf[i]=next.path;path=paths[next.path];n=path.cum.length;dir[i]=next.end?-1:1;
+            dist[i]=next.end?Math.max(0,path.cum[n-1]-overflow):Math.min(path.cum[n-1],overflow);
+            segOf[i]=next.end?n-2:0;
+            const lanes=LANES[path.rank], width=ROAD_WIDTH[path.rank];
+            let best=0;
+            for(let l=1;l<lanes.length;l++)if(Math.abs(lanes[l]*width-lane[i])<Math.abs(lanes[best]*width-lane[i]))best=l;
+            laneNumber[i]=best; lane[i]=lanes[best]*width;
+          }else place(i, false);
+          path = paths[pathOf[i]];
+          n = path.cum.length;
+        }
+        let s = segOf[i];
+        while (s < n - 2 && path.cum[s + 1] < dist[i]) s++;
+        while (s > 0 && path.cum[s] > dist[i]) s--;
+        segOf[i] = s;
       }
-      let s = segOf[i];
-      while (s < n - 2 && path.cum[s + 1] < dist[i]) s++;
-      while (s > 0 && path.cum[s] > dist[i]) s--;
-      segOf[i] = s;
+      const s = segOf[i];
       const p = path.pts;
       const ax = p[s * 2], az = p[s * 2 + 1], bx = p[s * 2 + 2], bz = p[s * 2 + 3];
       const len = path.cum[s + 1] - path.cum[s] || 1;
@@ -356,12 +419,14 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
       carBounds.center.set(x,y+.8,z);
       if(frustum&&!frustum.intersectsSphere(carBounds))continue;
       const dst=drawn++;
-      iColor.setXYZ(dst,color[3*i],color[3*i+1],color[3*i+2]);
-      pos[dst * 3] = x;
-      pos[dst * 3 + 1] = y;
-      pos[dst * 3 + 2] = z;
-      fwd[dst * 2] = ux;
-      fwd[dst * 2 + 1] = uz;
+      if (!lightsOnly) {
+        iColor.setXYZ(dst,color[3*i],color[3*i+1],color[3*i+2]);
+        pos[dst * 3] = x;
+        pos[dst * 3 + 1] = y;
+        pos[dst * 3 + 2] = z;
+        fwd[dst * 2] = ux;
+        fwd[dst * 2 + 1] = uz;
+      }
       if (!lampsLit) continue;
       const o = dst * 6;
       lp[o] = x + ux * 2.3;
@@ -375,16 +440,19 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
       ld[dst * 4 + 2] = ux;
       ld[dst * 4 + 3] = uz;
     }
-    geo.instanceCount=drawn;
+    initialized = true;
+    lastLampsLit = lampsLit;
+    recordCulling(frustum, inHorizontalView);
     lgeo.instanceCount = lampsLit ? drawn * 2 : 0;
     points.visible = lgeo.instanceCount > 0;
-    for(const [attribute,instances] of [[iPos,drawn],[iDir,drawn],[iColor,drawn],[lpos,lgeo.instanceCount],[ldir,lgeo.instanceCount]] as const){
-      attribute.clearUpdateRanges();
-      if(instances){
-        attribute.addUpdateRange(0,instances*attribute.itemSize);
-        attribute.needsUpdate=true;
-      }
+    if (!lightsOnly) {
+      geo.instanceCount = drawn;
+      uploadAttr(iPos, drawn);
+      uploadAttr(iDir, drawn);
+      uploadAttr(iColor, drawn);
     }
+    uploadAttr(lpos, lgeo.instanceCount);
+    uploadAttr(ldir, lgeo.instanceCount);
   }
   update(0);
 
