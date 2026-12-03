@@ -882,6 +882,6 @@ export function mountStudio(root: HTMLElement, initialMissionId: string | null, 
         if (mapVisible && frame % 2 === 0) paintMap();
       },
     };
-  }, { maxDpr: 1.5, antialias: false });
+  }, { maxDpr: 2, antialias: false });
   return mounted ? chooseMission : undefined;
 }
