@@ -170,8 +170,9 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
         vec3 ro = cameraPosition;
         vec3 rd = normalize(vWorld - ro);
         float mu = dot(rd, uSunDir);
-        vec3 cityGlow = vec3(.052, .027, .011) * uCity;
-        vec3 moon = uMoonLight * .36;
+        bool hasNightLight = uCity > .001 || dot(uMoonLight, uMoonLight) > 1e-6;
+        vec3 cityGlow = hasNightLight ? vec3(.052, .027, .011) * uCity : vec3(0.);
+        vec3 moon = hasNightLight ? uMoonLight * .36 : vec3(0.);
 
         vec3 L = vec3(0.);
         float T = 1.;
@@ -221,7 +222,7 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
           int bisectSteps = min(uMarchSteps, 2);
           int sunSteps = min(uMarchSteps, ${detail > 1 ? 4 : 3});
           for (int i = 0; i < MAX_ITERS; ++i) {
-            if (T < .004 || t >= t1) break;
+            if (T < .005 || t >= t1) break;
             if (useCeilings && !fineMode && t >= nextBlock) {
               float run;
               bool empty = emptyColumnRun(uColumnEye + rd.xz * t / outerColumnMetres, rd.xz,
@@ -335,7 +336,10 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
             float skyVis = mix(bellyFloor, 1.08, smoothstep(0., .70, h)) * mix(1.0, .78, clamp(d * 1.05, 0., 1.));
             vec3 skyTint = mix(mix(uHorizon, uZenith, .54), mix(uHorizon, uZenith, .74), h);
             vec3 sky = skyTint * skyVis * (1.06 - .54 * uCity) * (isStyle(5.) ? .74 : 1.0);
-            vec3 below = cityGlow * (1. - h) * (1. - h) * 1.65 + moon * exp(-od * .55);
+            vec3 below = vec3(0.);
+            if (hasNightLight) {
+              below = cityGlow * (1. - h) * (1. - h) * 1.65 + moon * exp(-od * .55);
+            }
             vec3 col = (sun + sky + below) * (isStyle(5.) ? .66 : 1.);
 
             float sigma = d * extinction;
