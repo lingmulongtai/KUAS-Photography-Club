@@ -47,4 +47,10 @@ test('bloom bright-pass, finish pass, and cloud passes sanitize non-finite value
 
   const highClouds = read('src/scripts/hero/high-clouds.ts');
   assert.match(highClouds, /float d = max\(1\. \+ g \* g - 2\. \* g \* mu,\s*1e-5\);/);
+
+  const sunRays = read('src/scripts/hero/sun-rays.ts');
+  assert.match(sunRays, /isnan\(rgb\)/);
+  assert.match(sunRays, /max\(abs\(vp\.w\),\s*1e-6\)/);
+  assert.match(sunRays, /max\(abs\(viewFar\.w\),\s*1e-6\)/);
+  assert.match(sunRays, /max\(abs\(sc\.w\),\s*1e-6\)/);
 });

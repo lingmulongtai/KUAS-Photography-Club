@@ -17,6 +17,7 @@ import {buildAircraft} from './src/scripts/hero/aircraft.ts';
 import {buildSouthOverview} from './src/scripts/hero/south-overview.ts';
 import {buildClouds} from './src/scripts/hero/clouds.ts';
 import {createCloudBlur} from './src/scripts/hero/cloud-blur.ts';
+import {createSunRays} from './src/scripts/hero/sun-rays.ts';
 import {buildTerrain} from './src/scripts/hero/terrain.ts';
 const renderer=new THREE.WebGLRenderer({antialias:false});renderer.setSize(320,240);document.body.append(renderer.domElement);
 renderer.debug.onShaderError=(gl,program,vs,fs)=>{throw Error(gl.getProgramInfoLog(program)+' '+gl.getShaderInfoLog(vs)+' '+gl.getShaderInfoLog(fs));};
@@ -87,6 +88,48 @@ window.runSceneryChecks=async()=>{
   if(gpuError||maxS<=.95||minS>=.80||shifted<20||var2>=var0)throw Error('Cloud shadow probe failed: '+JSON.stringify({gpuError,minS,blurMinS,maxS,shifted,var0,var2}));
   stats.push({name:'cloud-shadow-ground-probe',minS,blurMinS,maxS,shifted,var0,var2});
   env.uCloudShadowWind.value.set(0,0);env.uCloudShadowBlur.value.set(0,0);
+ }
+ {
+  const rayCam=new THREE.PerspectiveCamera(45,4/3,20,100000);
+  rayCam.position.set(0,260,0);rayCam.lookAt(-4000,320,-6000);rayCam.updateMatrixWorld();
+  probeClouds.prepareField(renderer,rayCam.position);
+  const savedSun=env.uSunDir.value.clone(),savedShadowSun=env.uCloudShadowSun.value.clone();
+  const savedSunLight=env.uSunLight.value.clone(),savedCloudLight=env.uCloudLight.value.clone(),savedOn=env.uCloudShadowOn.value;
+  env.uSunDir.value.set(-.55,.38,-.74).normalize();env.uCloudShadowSun.value.copy(env.uSunDir.value);
+  env.uSunLight.value.setRGB(2.6,2.3,1.9);env.uCloudLight.value.setRGB(1.1,1.1,1.1);env.uCloudShadowOn.value=1;
+  const depthTarget=new THREE.WebGLRenderTarget(128,96,{depthBuffer:true,depthTexture:new THREE.DepthTexture(128,96)});
+  const hdrTarget=new THREE.WebGLRenderTarget(128,96,{type:THREE.FloatType,depthBuffer:false});
+  const zeroTarget=new THREE.WebGLRenderTarget(128,96,{type:THREE.FloatType,depthBuffer:false});
+  const writeDummy=new THREE.WebGLRenderTarget(128,96,{type:THREE.FloatType,depthBuffer:false});
+  const oldTarget=renderer.getRenderTarget(),oldColor=renderer.getClearColor(new THREE.Color()).clone(),oldAlpha=renderer.getClearAlpha();
+  const sunRays=createSunRays(env,rayCam,1);
+  sunRays.pass.setSize(128,96);sunRays.setDepthTexture(depthTarget.depthTexture);
+  const depthScene=new THREE.Scene();
+  const ground=new THREE.Mesh(new THREE.PlaneGeometry(32000,32000),new THREE.MeshBasicMaterial());
+  ground.rotation.x=-Math.PI/2;depthScene.add(ground);
+  renderer.setRenderTarget(depthTarget);renderer.setClearColor(0,1);renderer.clear(true,true,false);renderer.render(depthScene,rayCam);
+  renderer.setRenderTarget(hdrTarget);renderer.setClearColor(0,0);renderer.clear(true,false,false);
+  sunRays.pass.render(renderer,writeDummy,hdrTarget);
+  const litPixels=new Float32Array(128*96*4);renderer.readRenderTargetPixels(hdrTarget,0,0,128,96,litPixels);
+  env.uCloudShadowOn.value=0;
+  renderer.setRenderTarget(zeroTarget);renderer.setClearColor(0,0);renderer.clear(true,false,false);
+  sunRays.pass.render(renderer,writeDummy,zeroTarget);
+  const nightPixels=new Float32Array(litPixels.length);renderer.readRenderTargetPixels(zeroTarget,0,0,128,96,nightPixels);
+  renderer.setRenderTarget(oldTarget);renderer.setClearColor(oldColor,oldAlpha);
+  let maxRay=0,minRay=Infinity,maxNight=0;
+  for(let i=0;i<litPixels.length;i+=4){
+   const lum=.2126*litPixels[i]+.7152*litPixels[i+1]+.0722*litPixels[i+2];
+   const nlum=Math.abs(nightPixels[i])+Math.abs(nightPixels[i+1])+Math.abs(nightPixels[i+2]);
+   if(!Number.isFinite(lum)||lum<0||!Number.isFinite(nlum))throw Error('Non-finite sun ray pixel');
+   if(lum>maxRay)maxRay=lum;if(lum<minRay)minRay=lum;if(nlum>maxNight)maxNight=nlum;
+  }
+  const gpuError=renderer.getContext().getError();
+  sunRays.dispose();depthTarget.dispose();hdrTarget.dispose();zeroTarget.dispose();writeDummy.dispose();
+  ground.geometry.dispose();ground.material.dispose();
+  env.uSunDir.value.copy(savedSun);env.uCloudShadowSun.value.copy(savedShadowSun);
+  env.uSunLight.value.copy(savedSunLight);env.uCloudLight.value.copy(savedCloudLight);env.uCloudShadowOn.value=savedOn;
+  if(gpuError||maxRay<=.008||maxRay<=minRay*1.4||maxNight>1e-5)throw Error('Sun ray probe failed: '+JSON.stringify({gpuError,minRay,maxRay,maxNight}));
+  stats.push({name:'volumetric-sun-rays',minRay,maxRay,maxNight});
  }
  probeClouds.mesh.geometry.dispose();probeClouds.mesh.material.dispose();
  for(const quality of [.55,1]) for(const [climate,seed] of [['winter',7919],['winter',31676],['winter',39595],['summer',7919],['summer',31676],['summer',79190]]){
