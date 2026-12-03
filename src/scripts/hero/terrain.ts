@@ -426,6 +426,8 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         albedo=mix(albedo,albedo*vec3(.82,1.18,.78),green*uSummer*.72);
         albedo=seasonalSurface(albedo,n,vWorld);
         float sh = sunShadow(vWorld, n);
+        float litLift = 1. + .13 * smoothstep(.64, .96, sh) * uSunbreak;
+        albedo *= litLift;
         vec3 col = shade(albedo, n, vWorld, sh);
 
         vec3 emit = vec3(0.);
@@ -493,7 +495,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
           // exact surveyedGroundAlbedo and live sunShadow so z=36000 shows zero color or shadow seam.
           float outerBlend=1.-inside(uAerialWideBox,p,1200.);
           if(outerBlend>0.){
-            vec3 albedoOuter=seasonalSurface(surveyedGroundAlbedo(surveyPhoto),n,vWorld);
+            vec3 albedoOuter=seasonalSurface(surveyedGroundAlbedo(surveyPhoto),n,vWorld)*litLift;
             col=mix(col,shade(albedoOuter,n,vWorld,sh),outerBlend);
           }
         }

@@ -43,7 +43,7 @@ import { buildCampusSteps, campusTreeSpots } from './campus';
 import { buildClouds } from './clouds';
 import { cloudVolumeScale, createCloudBlur } from './cloud-blur';
 import { createCloudHistory } from './cloud-history';
-import {createCloudClock,createCloudMotion} from './cloud-weather';
+import {createCloudClock,createCloudMotion,createCloudShadowMotion} from './cloud-weather';
 import { createLookRotation, createViewZoom, mountLookControls, wheelZoomRatio } from './look-controls';
 import {createKamoChannel,kamoMask} from './kamo-channel';
 import {buildBridges} from './bridges';
@@ -179,6 +179,7 @@ export function createHero(
   const clouds = buildClouds(env, Number.isInteger(cloudSeed)&&cloudSeed>0?cloudSeed:undefined, opts.quality, climateOf('auto',jstParts(opts.now()).month));
   const cloudClock=createCloudClock();
   const cloudMotion=createCloudMotion();
+  const cloudShadowMotion=createCloudShadowMotion();
   const cloudBlur=createCloudBlur(renderer,camera,clouds.mesh,opts.quality);
   const cloudHistory = createCloudHistory(renderer, camera, clouds.mesh);
   renderer.domElement.addEventListener('webglcontextrestored', clouds.restored);
@@ -1467,6 +1468,7 @@ export function createHero(
     env.uSunLight.value.copy(look.sun).multiplyScalar(directSun);
     shadow.update(env.uSunDir.value, directSun);
     env.uCloudShadowOn.value = directSun > 0 ? 1 : 0;
+    env.uSunbreak.value = directSun > 0 ? THREE.MathUtils.clamp(clouds.weather.cover * 1.55, .35, .85) * THREE.MathUtils.smoothstep(alt, 1.5, 16) : 0;
     env.uCloudLight.value.copy(look.cloud).multiplyScalar(look.cloudAmt * (1 + .24 * summerDay));
     env.uCity.value = look.city;
     if (bonfirePoints) bonfirePoints.visible = look.city > 0;
@@ -1927,6 +1929,10 @@ export function createHero(
       const cloudSeconds=cloudClock.step(travel,dt,opts.reducedMotion);
       const cloudFrame=cloudMotion.step(cloudSeconds,dt,clouds.weather.wind,opts.reducedMotion);
       clouds.uniforms.uWind.value.set(cloudFrame.seconds*clouds.weather.wind[0],cloudFrame.seconds*clouds.weather.wind[1]);
+      const shadowFrame=cloudShadowMotion.step(cloudSeconds,dt,clouds.weather.wind,env.uSunDir.value,opts.reducedMotion);
+      env.uCloudShadowWind.value.set(shadowFrame.wind[0],shadowFrame.wind[1]);
+      env.uCloudShadowSun.value.set(shadowFrame.sunDir[0],shadowFrame.sunDir[1],shadowFrame.sunDir[2]);
+      env.uCloudShadowBlur.value.set(shadowFrame.blur[0],shadowFrame.blur[1]);
       placeCamera(dt);
       updateBasinLod?.();
       if(kyotoLamps)kyotoLamps.visible=env.uCity.value>0.01 && camera.position.lengthSq()<65000*65000;

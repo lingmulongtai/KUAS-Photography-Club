@@ -20,7 +20,7 @@ import {createCloudBlur} from './src/scripts/hero/cloud-blur.ts';
 import {buildTerrain} from './src/scripts/hero/terrain.ts';
 const renderer=new THREE.WebGLRenderer({antialias:false});renderer.setSize(320,240);document.body.append(renderer.domElement);
 renderer.debug.onShaderError=(gl,program,vs,fs)=>{throw Error(gl.getProgramInfoLog(program)+' '+gl.getShaderInfoLog(vs)+' '+gl.getShaderInfoLog(fs));};
-const env=createEnv();env.uSnow.value=1;env.uSpring.value=1;env.uAutumn.value=1;env.uSunDir.value.set(.3,.8,.3).normalize();env.uSunLight.value.setRGB(1,1,1);env.uShadowOn.value=1;env.uCloudShadowOn.value=1;
+const env=createEnv();env.uSnow.value=1;env.uSpring.value=1;env.uAutumn.value=1;env.uSunDir.value.set(.3,.8,.3).normalize();env.uSunLight.value.setRGB(1,1,1);env.uShadowOn.value=1;env.uCloudShadowOn.value=1;env.uCloudShadowSun.value.copy(env.uSunDir.value);env.uSunbreak.value=.75;
 const depth=new THREE.DepthTexture(1,1,THREE.UnsignedIntType);depth.compareFunction=THREE.LessEqualCompare;depth.needsUpdate=true;env.uShadowMap.value=depth;
 const built=new THREE.DataTexture(new Uint8Array([0,0,0,0]),1,1);built.needsUpdate=true;env.uBuilt.value=built;
 const image=document.createElement('canvas');image.width=image.height=32;const ctx=image.getContext('2d');ctx.fillStyle='#22551e';ctx.fillRect(0,0,32,32);
@@ -67,22 +67,26 @@ window.runSceneryChecks=async()=>{
    fragmentShader:ENV_GLSL+CLOUD_SHADOW_GLSL+'void main(){vec3 pos=vec3((gl_FragCoord.x/64.-.5)*24000.,40.,(gl_FragCoord.y/64.-.5)*24000.);gl_FragColor=vec4(cloudShadow(pos),0.,0.,1.);}'});
   const geo=new THREE.PlaneGeometry(2,2),quad=new THREE.Mesh(geo,probeMat),probeScene=new THREE.Scene();quad.frustumCulled=false;probeScene.add(quad);
   const target=new THREE.WebGLRenderTarget(64,64,{type:THREE.FloatType,depthBuffer:false});
-  const s0=new Float32Array(64*64*4),s1=new Float32Array(s0.length);
+  const s0=new Float32Array(64*64*4),s1=new Float32Array(s0.length),s2=new Float32Array(s0.length);
   renderer.setRenderTarget(target);
-  probeClouds.uniforms.uWind.value.set(0,0);probeClouds.prepareField(renderer,camera.position);renderer.render(probeScene,camera);renderer.readRenderTargetPixels(target,0,0,64,64,s0);
-  probeClouds.uniforms.uWind.value.set(.04,.01);probeClouds.prepareField(renderer,camera.position);renderer.render(probeScene,camera);renderer.readRenderTargetPixels(target,0,0,64,64,s1);
+  env.uCloudShadowWind.value.set(0,0);env.uCloudShadowBlur.value.set(0,0);probeClouds.prepareField(renderer,camera.position);renderer.render(probeScene,camera);renderer.readRenderTargetPixels(target,0,0,64,64,s0);
+  env.uCloudShadowWind.value.set(.04,.01);env.uCloudShadowBlur.value.set(0,0);probeClouds.prepareField(renderer,camera.position);renderer.render(probeScene,camera);renderer.readRenderTargetPixels(target,0,0,64,64,s1);
+  env.uCloudShadowWind.value.set(0,0);env.uCloudShadowBlur.value.set(.14,.03);probeClouds.prepareField(renderer,camera.position);renderer.render(probeScene,camera);renderer.readRenderTargetPixels(target,0,0,64,64,s2);
   renderer.setRenderTarget(null);target.dispose();geo.dispose();probeMat.dispose();
-  let minS=Infinity,maxS=-Infinity,shifted=0;
+  let minS=Infinity,maxS=-Infinity,blurMinS=Infinity,shifted=0,sum0=0,sum0Sq=0,sum2=0,sum2Sq=0;
+  const n=s0.length/4;
   for(let i=0;i<s0.length;i+=4){
-   const a=s0[i],b=s1[i];
-   if(!Number.isFinite(a)||a<.079||a>1.001||!Number.isFinite(b)||b<.079||b>1.001)throw Error('Invalid cloudShadow probe value: '+a+' / '+b);
-   if(a<minS)minS=a;if(a>maxS)maxS=a;
-   if(Math.abs(a-b)>.02)shifted++;
+   const a=s0[i],b=s1[i],c=s2[i];
+   if(!Number.isFinite(a)||a<.339||a>1.001||!Number.isFinite(b)||b<.339||b>1.001||!Number.isFinite(c)||c<.339||c>1.001)throw Error('Invalid cloudShadow probe value: '+a+' / '+b+' / '+c);
+   if(a<minS)minS=a;if(a>maxS)maxS=a;if(c<blurMinS)blurMinS=c;
+   if(Math.abs(a-b)>.015)shifted++;
+   sum0+=a;sum0Sq+=a*a;sum2+=c;sum2Sq+=c*c;
   }
+  const var0=sum0Sq/n-(sum0/n)**2,var2=sum2Sq/n-(sum2/n)**2;
   const gpuError=renderer.getContext().getError();
-  if(gpuError||maxS<=.95||minS>=.45||shifted<20)throw Error('Cloud shadow probe failed: '+JSON.stringify({gpuError,minS,maxS,shifted}));
-  stats.push({name:'cloud-shadow-ground-probe',minS,maxS,shifted});
-  probeClouds.uniforms.uWind.value.set(0,0);
+  if(gpuError||maxS<=.95||minS>=.80||shifted<20||var2>=var0)throw Error('Cloud shadow probe failed: '+JSON.stringify({gpuError,minS,blurMinS,maxS,shifted,var0,var2}));
+  stats.push({name:'cloud-shadow-ground-probe',minS,blurMinS,maxS,shifted,var0,var2});
+  env.uCloudShadowWind.value.set(0,0);env.uCloudShadowBlur.value.set(0,0);
  }
  probeClouds.mesh.geometry.dispose();probeClouds.mesh.material.dispose();
  for(const quality of [.55,1]) for(const [climate,seed] of [['winter',7919],['winter',31676],['winter',39595],['summer',7919],['summer',31676],['summer',79190]]){

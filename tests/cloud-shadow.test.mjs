@@ -107,10 +107,15 @@ test('buildClouds syncs shared cloud-shadow uniforms across field preparation, w
   assert.equal(env.uCloudShadowAlto.value, clouds.weather.alto);
   assert.deepEqual(env.uCloudShadowOffset.value.toArray(), [...clouds.weather.offset]);
 
-  // Wind and offset share Vector2 instances with the cloud shader uniforms.
+  // Offset stays shared while shadow wind, sun projection and directional blur are driven independently.
+  assert.equal(typeof env.uSunbreak.value, 'number');
+  assert.ok(env.uCloudShadowSun.value.isVector3);
+  assert.ok(env.uCloudShadowBlur.value.isVector2);
+  clouds.uniforms.uOffset.value.set(1.5, 2.5);
+  assert.equal(env.uCloudShadowOffset.value.x, 1.5);
+  assert.equal(env.uCloudShadowOffset.value.y, 2.5);
   clouds.uniforms.uWind.value.set(0.12, -0.04);
-  assert.equal(env.uCloudShadowWind.value.x, 0.12);
-  assert.equal(env.uCloudShadowWind.value.y, -0.04);
+  assert.notEqual(clouds.uniforms.uWind.value, env.uCloudShadowWind.value);
 
   const original = {};
   let active = original;

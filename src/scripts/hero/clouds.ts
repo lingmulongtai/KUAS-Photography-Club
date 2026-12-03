@@ -41,7 +41,7 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
     uCirrus: { value: weather.cirrus },
     uAlto: { value: weather.alto },
     uOffset: env.uCloudShadowOffset,
-    uWind: env.uCloudShadowWind,
+    uWind: { value: new THREE.Vector2() },
     uSceneDepth: { value: null as THREE.Texture | null },
     uViewFromClip: { value: new THREE.Matrix4() },
     uDepthRes: { value: new THREE.Vector2(1, 1) },

@@ -79,6 +79,9 @@ export function createEnv() {
     uCloudShadowAlto: { value: 0 },
     uCloudShadowOffset: { value: new THREE.Vector2() },
     uCloudShadowWind: { value: new THREE.Vector2() },
+    uCloudShadowSun: { value: new THREE.Vector3(0, 1, 0) },
+    uCloudShadowBlur: { value: new THREE.Vector2() },
+    uSunbreak: { value: 0 },
   };
 }
 
@@ -129,6 +132,7 @@ uniform float uFogBase;
 uniform float uHighlight;
 uniform vec2 uCampus;
 uniform float uCampusDetail;
+uniform float uSunbreak;
 
 #include <packing>
 ${NOISE_GLSL}
@@ -219,12 +223,20 @@ vec3 skyLight(vec3 n){
   return c * (.6 + .4 * n.y) * (1. + .18 * uCity) + vec3(.012, .007, .004) * uCity * (1. - n.y);
 }
 
-/* Diffuse lighting from sun (with shadows), moon, sky dome and ground bounce. */
+/* Diffuse lighting from sun (with shadows), moon, sky dome and ground bounce.
+ * Sunbreaks inside partial cloud cover receive warmer, richer direct sunlight, sunlit-pool bounce,
+ * and a subtle solar sheen so lit patches glow naturally beside cool cloud shade. */
 vec3 shade(vec3 albedo, vec3 n, vec3 wp, float sh){
   float sun = max(dot(n, uSunDir), 0.) * sh;
   float moon = max(dot(n, uMoonDir), 0.);
   vec3 bounce = (uSunLight * max(uSunDir.y, 0.) * .06 + uHorizon * .04) * (.5 - .5 * n.y);
-  return albedo * (uSunLight * sun + uMoonLight * moon + skyLight(n) + bounce);
+  float sunPatch = smoothstep(.62, .96, sh) * uSunbreak;
+  vec3 sunIrrad = uSunLight * mix(vec3(1.), vec3(1.13, 1.04, .91), sunPatch) * (sun * (1. + .36 * sunPatch));
+  vec3 poolBounce = uSunLight * max(uSunDir.y, 0.) * (.105 * sunPatch) * (.42 + .58 * max(n.y, 0.));
+  vec3 halfV = normalize(uSunDir + normalize(cameraPosition - wp));
+  float sheen = pow(max(dot(n, halfV), 0.), 12.) * max(dot(n, uSunDir), 0.);
+  vec3 sunSheen = uSunLight * vec3(1.08, 1.01, .90) * sheen * (.065 * sunPatch) * mix(.4, 1., clamp(dot(albedo, vec3(.333)) * 2.2, 0., 1.));
+  return albedo * (sunIrrad + uMoonLight * moon + skyLight(n) + bounce + poolBounce) + sunSheen;
 }
 
 /* A light dusting on upward-facing surfaces, strongest in the higher hills. */
@@ -260,6 +272,8 @@ uniform float uCloudShadowTop;
 uniform float uCloudShadowAlto;
 uniform vec2 uCloudShadowOffset;
 uniform vec2 uCloudShadowWind;
+uniform vec3 uCloudShadowSun;
+uniform vec2 uCloudShadowBlur;
 
 vec3 cloudShadowColumnFallback(vec2 p){
   float n = vnoise(p * 3.8 + 5.5) * .65 + vnoise(p * 9.5 - 2.2) * .35;
@@ -294,51 +308,77 @@ vec3 cloudShadowColumn(vec2 p){
   return mix(baked, cloudShadowColumnFallback(p), edge);
 }
 
-/* 1 = full direct sunlight, < 1 = attenuated under drifting clouds along the sun ray. */
+float cloudColOcc(vec2 p, bool upper){
+  vec3 col = cloudShadowColumn(p);
+  if (!upper) return col.g * smoothstep(0., .58, col.r);
+  float turret = smoothstep(.42, .76, col.r) * col.g;
+  return max(turret, col.b * .58);
+}
+
+float sampleSoftCloudOcc(vec2 pCenter, float penumbra, vec2 blurVec, bool upper){
+  float blurLen = length(blurVec);
+  vec2 dir = blurLen > 1e-5 ? blurVec / blurLen : vec2(1., 0.);
+  vec2 perp = vec2(-dir.y, dir.x);
+  vec2 along = dir * (penumbra + blurLen);
+  vec2 across = perp * penumbra;
+  float occ;
+  if (blurLen <= .0025) {
+    vec2 d0 = (along + across) * .7;
+    vec2 d1 = (along - across) * .7;
+    occ = .28 * cloudColOcc(pCenter, upper)
+        + .18 * (cloudColOcc(pCenter + d0, upper) + cloudColOcc(pCenter - d0, upper)
+               + cloudColOcc(pCenter + d1, upper) + cloudColOcc(pCenter - d1, upper));
+  } else {
+    occ = .09 * cloudColOcc(pCenter - along - across * .35, upper)
+        + .14 * cloudColOcc(pCenter - along * .64 + across * .45, upper)
+        + .18 * cloudColOcc(pCenter - along * .30 - across * .25, upper)
+        + .18 * cloudColOcc(pCenter, upper)
+        + .18 * cloudColOcc(pCenter + along * .30 + across * .25, upper)
+        + .14 * cloudColOcc(pCenter + along * .64 - across * .45, upper)
+        + .09 * cloudColOcc(pCenter + along + across * .35, upper);
+  }
+  return smoothstep(.02, .88, occ);
+}
+
+/* 1 = full direct sunlight, < 1 = softly feathered attenuation under drifting clouds along the sun ray. */
 float cloudShadow(vec3 wp){
   if (uCloudShadowOn < .5 || uSunDir.y <= .01) return 1.;
-  float sunSin = max(uSunDir.y, .065);
-  float horizonFade = smoothstep(.015, .10, uSunDir.y);
+  float sunSin = max(uCloudShadowSun.y, .065);
+  float horizonFade = smoothstep(.015, .11, min(uSunDir.y, uCloudShadowSun.y));
   float distFade = 1. - .38 * smoothstep(42000., 68000., length(wp - cameraPosition));
+  float blurLen = length(uCloudShadowBlur);
   float occ = 0.;
   if (wp.y < uCloudShadowTop) {
     float slab = max(uCloudShadowTop - uCloudShadowBase, 100.);
     float yBase = uCloudShadowBase + min(slab * .24, 420.);
-    vec2 hitBase = wp.xz + uSunDir.xz * (max(yBase - wp.y, 0.) / sunSin);
-    vec3 colBase = cloudShadowColumn(hitBase * ${WEATHER_SCALE} - uCloudShadowWind + uCloudShadowOffset);
-    if (colBase.g > .001 && colBase.r > .001) {
-      vec2 driftBase = hitBase - uCloudShadowWind * ${(1 / WEATHER_SCALE).toFixed(2)};
-      float billow = vnoise(driftBase * .0018 + 3.7) * .65 + vnoise(driftBase * .0043 - 8.1) * .35;
-      float core = colBase.g * smoothstep(.04, .42, colBase.r);
-      float puff = smoothstep(1. - core * 1.18, 1. - core * .45 + .14, billow * .42 + core * .78);
-      float crown = smoothstep(.04, .52, colBase.r);
-      float belowTop = smoothstep(uCloudShadowTop, uCloudShadowBase, wp.y);
-      occ = clamp(mix(core, puff, .62) * (.55 + .45 * crown) * belowTop, 0., 1.);
-    }
+    vec2 hitBase = wp.xz + uCloudShadowSun.xz * (max(yBase - wp.y, 0.) / sunSin);
+    float penumbra = clamp((yBase - wp.y) * .48, 560., 1180.) * ${WEATHER_SCALE};
+    vec2 pBase = hitBase * ${WEATHER_SCALE} - uCloudShadowWind + uCloudShadowOffset;
+    float belowTop = smoothstep(uCloudShadowTop, uCloudShadowBase, wp.y);
+    occ = sampleSoftCloudOcc(pBase, penumbra, uCloudShadowBlur, false) * belowTop;
     bool tower = abs(uCloudShadowStyle - 3.) < .5 || abs(uCloudShadowStyle - 4.) < .5;
     if (tower) {
       float yUpper = uCloudShadowBase + slab * .62;
-      vec2 hitUpper = wp.xz + uSunDir.xz * (max(yUpper - wp.y, 0.) / sunSin);
-      vec3 colUpper = cloudShadowColumn(hitUpper * ${WEATHER_SCALE} - uCloudShadowWind + uCloudShadowOffset);
-      float turret = smoothstep(.46, .74, colUpper.r) * colUpper.g;
-      float anvil = colUpper.b * .62;
+      vec2 hitUpper = wp.xz + uCloudShadowSun.xz * (max(yUpper - wp.y, 0.) / sunSin);
+      vec2 pUpper = hitUpper * ${WEATHER_SCALE} - uCloudShadowWind + uCloudShadowOffset;
       float belowUpper = smoothstep(uCloudShadowTop, uCloudShadowBase + slab * .45, wp.y);
-      occ = max(occ, max(turret, anvil) * belowUpper);
+      float upperOcc = sampleSoftCloudOcc(pUpper, penumbra * 1.35, uCloudShadowBlur * .65, true) * belowUpper;
+      occ = 1. - (1. - occ) * (1. - upperOcc * .65);
     }
   }
   float altoDim = 0.;
   if (uCloudShadowAlto > .01 && wp.y < 4600.) {
-    vec2 hitAlto = wp.xz + uSunDir.xz * (max(4600. - wp.y, 0.) / sunSin);
+    vec2 hitAlto = wp.xz + uCloudShadowSun.xz * (max(4600. - wp.y, 0.) / sunSin);
     vec2 pAlto = hitAlto * ${(WEATHER_SCALE * 0.6).toFixed(7)} - uCloudShadowWind * 1.6 + uCloudShadowOffset * 1.7;
     vec2 sAlto = mat2(.8, -.6, .6, .8) * pAlto;
     float field = smoothstep(.38, .78, vnoise(pAlto * 1.7 + 4.));
-    altoDim = field * (.65 + .35 * vnoise(sAlto * 12.)) * uCloudShadowAlto * .30;
+    altoDim = field * (.65 + .35 * vnoise(sAlto * 12.)) * uCloudShadowAlto * .22;
   }
   bool fair = abs(uCloudShadowStyle - 1.) < .5;
   bool heavy = abs(uCloudShadowStyle - 3.) < .5 || abs(uCloudShadowStyle - 4.) < .5 || abs(uCloudShadowStyle - 5.) < .5;
-  float maxDim = fair ? .70 : heavy ? .88 : .82;
+  float maxDim = (fair ? .42 : heavy ? .60 : .52) * (1. - .18 * smoothstep(.015, .16, blurLen));
   float dim = (1. - (1. - occ * maxDim) * (1. - altoDim)) * horizonFade * distFade;
-  return clamp(1. - dim, .08, 1.);
+  return clamp(1. - dim, .34, 1.);
 }
 `;
 

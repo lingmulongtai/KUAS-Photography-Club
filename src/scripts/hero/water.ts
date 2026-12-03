@@ -238,6 +238,7 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
           sky = mix(sky, cCol, cMask * .4);
         }
         float csh = cloudShadow(vWorld);
+        float sunSpark = csh * (1. + .32 * smoothstep(.64, .96, csh) * uSunbreak);
         float az = atan(rn.x, rn.z);
         float ridge = .04 + .035 * vnoise(vec2(az * 3.2 + q.x * .00003, q.y * .00003 + 3.7));
         float sill = 1. - smoothstep(ridge * .6, ridge * 1.15 + .015, rn.y);
@@ -247,11 +248,11 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
           shoreCol += vec3(1., .64, .32) * glow * uCity * .24;
         }
         vec3 envRefl = mix(sky, shoreCol, sill * .48);
-        vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * csh;
+        vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * (csh + .16 * sunSpark);
         vec3 col = mix(vec3(.009, .031, .047) * ambient, envRefl, fres);
         float sunDot = max(dot(rn, uSunDir), 0.);
         float moonDot = max(dot(rn, uMoonDir), 0.);
-        col += uSunLight * csh * (pow(sunDot, 170.) * .55 + pow(sunDot, 24.) * .065);
+        col += uSunLight * sunSpark * (pow(sunDot, 170.) * .55 + pow(sunDot, 24.) * .065);
         col += uMoonLight * (pow(moonDot, 170.) * 2.8 + pow(moonDot, 24.) * .28);
         return col;
       }
@@ -311,10 +312,11 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
         vec3 rn = normalize(r);
 
         float csh = cloudShadow(vWorld);
+        float sunSpark = csh * (1. + .32 * smoothstep(.64, .96, csh) * uSunbreak);
         float facing = clamp(dot(-view, n), 0., 1.);
         float fres = .04 + .90 * pow(1. - facing, 4.6);
         vec3 deep = lake ? vec3(.009, .032, .045) : river ? vec3(.020, .039, .033) : vec3(.016, .032, .024);
-        vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * csh;
+        vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * (csh + .16 * sunSpark);
         vec3 envRefl = reflectScenery(rn, vWorld, lake, river, csh);
         vec3 col = mix(deep * ambient, envRefl, fres);
 
@@ -323,7 +325,7 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
         float moonDot = max(dot(rn, uMoonDir), 0.);
         float tight = lake ? 180. : river ? 120. : 240.;
         float broadGloss = lake ? 26. : river ? 20. : 38.;
-        col += uSunLight * csh * (pow(sunDot, tight) * .55 + pow(sunDot, broadGloss) * .065);
+        col += uSunLight * sunSpark * (pow(sunDot, tight) * .55 + pow(sunDot, broadGloss) * .065);
         col += uMoonLight * (pow(moonDot, tight) * 2.8 + pow(moonDot, broadGloss) * .28);
         // Tidal reaches take on the sea's surface towards their mouths.
         if (vTidal > .001) col = mix(col, seaSurface(q, footprint), vTidal);
