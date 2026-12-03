@@ -29,7 +29,7 @@ export function buildSnow(env: Env, quality: number) {
         float h1 = fract(position.x * 91.7 + position.z * 37.3);
         float h2 = fract(position.y * 53.1 + position.x * 19.9);
         vFade = step(h1, uSnow);
-        bool nearTier = fract(position.y * 17.3 + position.z * 43.9) < .36;
+        bool nearTier = fract(position.y * 17.3 + position.z * 43.9) < .44;
         vec3 box = nearTier ? vec3(220., 160., 220.) : vec3(860., 440., 860.);
         float fallSpeed = mix(3.4, 6.2, h2);
         float phase = uTime * (.65 + h1 * .55) + h2 * 6.2831853;
@@ -46,8 +46,8 @@ export function buildSnow(env: Env, quality: number) {
         vec4 mv = viewMatrix * vec4(vWorld, 1.);
         float nearFade = smoothstep(21., 42., -mv.z);
         vFade *= boxFade * altFade * nearFade;
-        float flakeSize = nearTier ? (.13 + h2 * .16) : (.17 + h2 * .22);
-        gl_PointSize = clamp(uSnowScale * flakeSize / max(20., -mv.z), 1., nearTier ? 6.5 : 5.5);
+        float flakeSize = nearTier ? (.20 + h2 * .24) : (.22 + h2 * .28);
+        gl_PointSize = clamp(uSnowScale * flakeSize / max(20., -mv.z), 1.5, nearTier ? 9.5 : 6.5);
         gl_Position = projectionMatrix * mv;
       }
     `,
@@ -59,13 +59,15 @@ export function buildSnow(env: Env, quality: number) {
         float r = length(gl_PointCoord - .5);
         if (r > .5 || vFade < .01) discard;
         float tr = hazeTransmittance(vWorld);
-        vec3 skyAmb = skyLight(vec3(0., 1., 0.)) * .75;
-        vec3 direct = uSunLight * (.35 + .45 * max(uSunDir.y, 0.));
-        vec3 lampGlow = vec3(1., .68, .36) * (.18 * uCity * smoothstep(220., 30., vWorld.y));
-        vec3 col = clamp(vec3(.55, .64, .76) * skyAmb + direct * .65 + mix(vec3(.45, .54, .66), vec3(.95), clamp(uSunDir.y * 2., 0., 1.)) * .45 + lampGlow, 0., 2.2);
-        col = mix(hazeColor(normalize(vWorld - cameraPosition + vec3(0., 0., 1e-4))), col, mix(.35, 1., tr));
-        float alpha = (1. - smoothstep(.08, .5, r)) * vFade * (.52 + .28 * tr);
-        gl_FragColor = vec4(col, clamp(alpha, 0., .85));
+        float sunLift = length(uSunLight) * .58;
+        vec3 daySnow = vec3(.94, .97, 1.) * (.85 + .62 * sunLift) + uHorizon * .35;
+        vec3 nightSnow = skyLight(vec3(0., 1., 0.)) * 1.35 + vec3(1., .72, .42) * (.32 * uCity * smoothstep(260., 25., vWorld.y));
+        float dayMix = smoothstep(-.04, .08, uSunDir.y);
+        vec3 col = clamp(mix(nightSnow, daySnow, dayMix), 0., 3.4);
+        col = mix(hazeColor(normalize(vWorld - cameraPosition + vec3(0., 0., 1e-4))), col, mix(.45, 1., tr));
+        float core = 1. - smoothstep(.06, .5, r);
+        float alpha = core * vFade * (.68 + .26 * tr);
+        gl_FragColor = vec4(col, clamp(alpha, 0., .92));
       }
     `,
   });

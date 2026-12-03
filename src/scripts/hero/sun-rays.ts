@@ -33,7 +33,7 @@ const createFallbackShadowDepth = () => {
  * time-scrub motion blur, and shadow-map occlusion around ridges and skyscrapers.
  */
 export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
-  const steps = quality > 0.75 ? 18 : 12;
+  const steps = quality > 0.75 ? 24 : 14;
   const maxScale = quality > 0.75 ? 0.5 : 0.4;
   const rayTarget = new THREE.WebGLRenderTarget(1, 1, {
     type: THREE.HalfFloatType,
@@ -58,6 +58,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
     uFogFalloff: env.uFogFalloff,
     uCloudShadowColumns: env.uCloudShadowColumns,
     uCloudShadowAnchor: env.uCloudShadowAnchor,
+    uCloudShadowEye: env.uCloudShadowEye,
     uCloudShadowReady: env.uCloudShadowReady,
     uCloudShadowStyle: env.uCloudShadowStyle,
     uCloudShadowCover: env.uCloudShadowCover,
@@ -95,6 +96,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
       uniform float uFogBase;
       uniform float uFogFalloff;
       uniform vec2 uCloudShadowAnchor;
+      uniform vec2 uCloudShadowEye;
       uniform float uCloudShadowReady;
       uniform float uCloudShadowStyle;
       uniform float uCloudShadowCover;
@@ -128,12 +130,24 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
 
       float outerCloudOcc(vec2 p){
         vec2 local = p * ${CLOUD_GRID.toFixed(7)} - uCloudShadowAnchor;
+        float occ = 0.;
         if (uCloudShadowReady > .5 && max(abs(local.x), abs(local.y)) < 510.) {
-          vec2 uv = clamp((local + vec2(1536., 512.)) * vec2(1. / 2048., 1. / 1024.), vec2(.50025, .0005), vec2(.99975, .9995));
-          vec3 col = textureLod(uCloudShadowColumns, uv, 0.).rgb;
-          return col.g * smoothstep(0., .54, col.r);
+          vec2 fromEye = abs(local - uCloudShadowEye);
+          float farWeight = smoothstep(128., 148., max(fromEye.x, fromEye.y));
+          vec2 uvScale = vec2(1. / 2048., 1. / 1024.);
+          vec3 col = vec3(0.);
+          if (farWeight < 1.) {
+            col = textureLod(uCloudShadowColumns, clamp((3. * local + 512.) * uvScale, vec2(.00025, .0005), vec2(.49975, .9995)), 0.).rgb;
+          }
+          if (farWeight > 0.) {
+            vec3 farCol = textureLod(uCloudShadowColumns, clamp((local + vec2(1536., 512.)) * uvScale, vec2(.50025, .0005), vec2(.99975, .9995)), 0.).rgb;
+            col = mix(col, farCol, farWeight);
+          }
+          occ = col.g * smoothstep(0., .54, col.r);
+        } else {
+          occ = cloudColFallbackOcc(p);
         }
-        return cloudColFallbackOcc(p);
+        return occ;
       }
 
       void main(){
@@ -147,94 +161,94 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
         vec3 rd = normalize((uWorldFromView * vec4(viewDir, 0.)).xyz);
 
         float camVis = smoothstep(uCloudShadowTop, uCloudShadowBase - 60., uCameraPos.y);
-        if (camVis <= .001) {
-          gl_FragColor = vec4(0., 0., 0., 1.);
-          return;
-        }
-
         float slab = max(uCloudShadowTop - uCloudShadowBase, 100.);
         float yCloud = uCloudShadowBase + min(slab * .22, 360.);
         float yCeil = uCloudShadowBase + min(slab * .28, 340.);
-        float tCeil = rd.y > 1e-5 ? max(0., (yCeil - uCameraPos.y) / rd.y) : 26000.;
+        float tCeil = rd.y > 1e-5 ? max(0., (yCeil - uCameraPos.y) / rd.y) : 22000.;
         float tStart = 55.;
-        float tEnd = min(sceneDist, min(tCeil, 26000.));
+        float rawTEnd = min(sceneDist, min(tCeil, 22000.));
         float linDepth = clamp(min(sceneDist, 40000.) / 40000., 0., 1.);
-        if (tEnd <= tStart + 5.) {
-          gl_FragColor = vec4(0., 0., 0., linDepth);
-          return;
-        }
+        float validRay = step(.001, camVis) * smoothstep(tStart + 5., tStart + 65., rawTEnd);
+        float span = max(rawTEnd - tStart, 1.);
 
         vec3 sunDir = normalize(uCloudShadowSun);
         float sunSin = max(sunDir.y, .065);
         float blurLen = length(uCloudShadowBlur);
-        vec2 blurDir = blurLen > 1e-5 ? uCloudShadowBlur / blurLen : normalize(vec2(-sunDir.z, sunDir.x) + vec2(1e-5, 0.));
+        vec2 crossSun = normalize(vec2(-sunDir.z, sunDir.x) + vec2(1e-5, 0.));
+        vec2 blurDir = blurLen > 1e-5 ? uCloudShadowBlur / blurLen : crossSun;
         float sunLag = clamp(1. - length(uSunDir - sunDir) * 3.5, 0., 1.) * uShadowOn;
-        float dt = (tEnd - tStart) / float(RAY_STEPS);
         float jitter = ign(gl_FragCoord.xy);
-        float sunFocus = smoothstep(.15, .92, dot(rd, sunDir));
-        float cloudPresent = smoothstep(.04, .24, uCloudShadowCover);
-        float jitterFringe = mix(1., .35, smoothstep(.01, .14, blurLen));
+        float sunFocus = smoothstep(.12, .90, dot(rd, sunDir));
+        float cloudPresent = smoothstep(.04, .22, uCloudShadowCover);
+        float blurDamp = smoothstep(.01, .13, blurLen);
         float falloff = max(uFogFalloff, .00025);
 
         float scatter = 0.;
         float camTrans = 1.;
         for (int i = 0; i < RAY_STEPS; i++) {
-          float t = tStart + (float(i) + jitter) * dt;
+          float u = (float(i) + jitter) / float(RAY_STEPS);
+          float t = tStart + span * (.32 * u + .68 * u * u);
+          float dt = span * (.32 + 1.36 * u) / float(RAY_STEPS);
           vec3 pos = uCameraPos + rd * t;
           if (pos.y > uCloudShadowBase) {
             float selfOcc = outerCloudOcc(pos.xz * ${WEATHER_SCALE} - uCloudShadowWind + uCloudShadowOffset);
-            camTrans *= 1. - .65 * selfOcc;
-            if (camTrans <= .02) break;
+            camTrans *= 1. - .62 * selfOcc;
           }
 
           float dy = max(yCloud - pos.y, 0.);
           vec2 hit = pos.xz + sunDir.xz * (dy / sunSin);
           vec2 pBase = hit * ${WEATHER_SCALE} - uCloudShadowWind + uCloudShadowOffset;
-          float penumbra = clamp(dy * .16, 120., 340.) * ${WEATHER_SCALE};
+          float penumbra = clamp(dy * .06, 35., 120.) * ${WEATHER_SCALE};
 
           float occ;
           if (blurLen <= .004) {
             vec2 off = blurDir * penumbra;
-            occ = .5 * outerCloudOcc(pBase) + .25 * (outerCloudOcc(pBase + off) + outerCloudOcc(pBase - off));
+            occ = .70 * outerCloudOcc(pBase) + .15 * (outerCloudOcc(pBase + off) + outerCloudOcc(pBase - off));
           } else {
-            vec2 span = blurDir * (penumbra + blurLen * .85);
-            occ = .4 * outerCloudOcc(pBase) + .3 * (outerCloudOcc(pBase + span) + outerCloudOcc(pBase - span));
+            vec2 spanVec = blurDir * (penumbra + blurLen * .85);
+            occ = .4 * outerCloudOcc(pBase) + .3 * (outerCloudOcc(pBase + spanVec) + outerCloudOcc(pBase - spanVec));
           }
-          float lit = pow(clamp(1. - occ, 0., 1.), 1.75);
+          float lit = smoothstep(.46, .04, occ);
 
           float ang = float(i) * 2.3999632;
+          vec2 rot = vec2(cos(ang), sin(ang));
           float nearOcc = max(
-            outerCloudOcc(pBase + vec2(cos(ang), sin(ang)) * .16),
-            outerCloudOcc(pBase - vec2(cos(ang), sin(ang)) * .16)
+            max(outerCloudOcc(pBase + crossSun * .085), outerCloudOcc(pBase - crossSun * .085)),
+            max(outerCloudOcc(pBase + rot * .21), outerCloudOcc(pBase - rot * .21))
           );
-          float edgeFactor = smoothstep(.06, .52, nearOcc) * smoothstep(.88, .18, occ);
-          float cloudGate = mix(.18 + .52 * sunFocus, 1., edgeFactor);
-          float fringe = 1. - jitterFringe * (.22 * vnoise(pBase * 15.5 + 3.1) + .14 * vnoise(pBase * 33. - 7.4));
-          float rayClear = lit * cloudGate * mix(.92, fringe, edgeFactor);
+          float framedGap = smoothstep(.06, .38, nearOcc) * lit;
+          float sCoord = dot(pBase, crossSun);
+          float aCoord = dot(pBase, sunDir.xz);
+          float microBeam = vnoise(vec2(sCoord * 26., aCoord * 7.) + 2.7) * .62
+                          + vnoise(vec2(sCoord * 58., aCoord * 15.) - 6.1) * .38;
+          float stripes = pow(smoothstep(.20, .82, microBeam), 1.45);
+          float stripesDamped = mix(stripes, .62, blurDamp);
+          float sunSpokes = sunFocus * smoothstep(.10, .34, uCloudShadowCover) * stripesDamped * .28 * lit;
+          float rayClear = framedGap * mix(.30, 1.35, stripesDamped) + sunSpokes;
 
           float groundVis = 1.;
           if (sunLag > .02) {
             vec4 sc = uShadowMatrix * vec4(pos, 1.);
             vec3 sp = sc.xyz / max(abs(sc.w), 1e-6) * .5 + .5;
-            if (sp.x > .002 && sp.x < .998 && sp.y > .002 && sp.y < .998 && sp.z > 0. && sp.z < .999) {
-              groundVis = mix(1., textureLod(uShadowMap, vec3(sp.xy, sp.z - uShadowBias * 2.), 0.), sunLag);
-            }
+            float inBox = step(.002, sp.x) * step(sp.x, .998) * step(.002, sp.y) * step(sp.y, .998) * step(0., sp.z) * step(sp.z, .999);
+            float smp = textureLod(uShadowMap, vec3(clamp(sp.xy, vec2(.002), vec2(.998)), clamp(sp.z - uShadowBias * 2., 0., 1.)), 0.);
+            groundVis = mix(1., smp, sunLag * inBox);
           }
 
           float aboveFloor = max(pos.y - uFogBase, 0.);
-          float subCloud = mix(.55, 1., smoothstep(uCloudShadowBase - 950., uCloudShadowBase + 60., pos.y))
+          float subCloud = mix(.60, 1., smoothstep(uCloudShadowBase - 950., uCloudShadowBase + 60., pos.y))
                          * exp(-max(pos.y - uCloudShadowBase, 0.) * .0035);
-          float basin = .45 * exp(-aboveFloor * falloff * .65);
+          float basin = .48 * exp(-aboveFloor * falloff * .65);
           float nearFade = smoothstep(55., 460., t);
-          float stepWeight = (subCloud + basin) * nearFade * exp(-t * .000058) * (dt / 11500.);
-          scatter += rayClear * groundVis * camTrans * stepWeight;
+          float stepWeight = (subCloud + basin) * nearFade * exp(-t * .000056) * (dt / 11000.);
+          scatter += rayClear * groundVis * clamp(camTrans, 0., 1.) * stepWeight;
         }
 
         float mu = dot(rd, sunDir);
-        float phase = .28 + .68 * clamp(hg(mu, .74) * .24, 0., 1.4) + .30 * pow(max(mu, 0.), 5.);
-        float altFade = smoothstep(.015, .14, min(uSunDir.y, sunDir.y)) * mix(1., .76, smoothstep(.45, .85, sunDir.y));
-        float beam = scatter * phase * altFade * cloudPresent * camVis;
-        float energy = (beam * .68) / (1. + beam * 1.35);
+        float phase = .42 + .85 * clamp(hg(mu, .72) * .26, 0., 1.55) + .36 * pow(max(mu, 0.), 4.);
+        float altFade = smoothstep(.015, .13, min(uSunDir.y, sunDir.y)) * mix(1., .82, smoothstep(.48, .88, sunDir.y));
+        float beam = scatter * phase * altFade * cloudPresent * camVis * validRay;
+        float energy = (beam * 2.15) / (1. + beam * 1.45);
         vec3 rayTint = mix(vec3(1.06, .95, .78), vec3(1.02, .99, .94), smoothstep(.12, .55, sunDir.y));
         vec3 rgb = (uSunLight * .78 + uCloudLight * .22) * rayTint * energy;
         bool ok = rgb.r < 1e20 && rgb.g < 1e20 && rgb.b < 1e20 && rgb.r > -1e20 && rgb.g > -1e20 && rgb.b > -1e20;

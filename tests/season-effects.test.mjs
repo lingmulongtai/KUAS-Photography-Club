@@ -12,7 +12,7 @@ const smoothstep = (e0, e1, x) => {
 };
 
 function evalSnowVertex(pos, cameraPos, time) {
-  const nearTier = fract(pos[1] * 17.3 + pos[2] * 43.9) < 0.36;
+  const nearTier = fract(pos[1] * 17.3 + pos[2] * 43.9) < 0.44;
   const box = nearTier ? [220, 160, 220] : [860, 440, 860];
   const h1 = fract(pos[0] * 91.7 + pos[2] * 37.3);
   const h2 = fract(pos[1] * 53.1 + pos[0] * 19.9);
