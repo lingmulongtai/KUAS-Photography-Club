@@ -376,7 +376,6 @@ export function createLabels(
   const order = [...items];
   const placed: ScreenRect[] = [];
   let blocks: ScreenRect[] = [];
-  let frame = 0;
   let forceAvoid = true;
   let forceMeasure = true;
   const invalidateLayout = () => { forceAvoid = true; };
@@ -385,11 +384,17 @@ export function createLabels(
   window.addEventListener('resize', invalidateLayout);
   const v = new THREE.Vector3();
   const lastCam = new THREE.Vector3(Infinity, 0, 0);
+  const lastCamPos = new THREE.Vector3(Infinity, 0, 0);
+  const lastCamQuat = new THREE.Quaternion();
+  let lastWidth = 0;
+  let lastHeight = 0;
+  let lastFov = -1;
+  let hasPendingSlot = false;
   const occluded = new Map<string, boolean>();
 
   // Font loads, viewport changes and translated text can each resize the labels.
-  const labelSizes = new ResizeObserver(() => { forceMeasure = true; });
-  for (const item of items) labelSizes.observe(item.text, { box: 'border-box' });
+  const labelSizes = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { forceMeasure = true; }) : null;
+  if (labelSizes) for (const item of items) labelSizes.observe(item.text, { box: 'border-box' });
 
   function applySlot(it: (typeof items)[number], slot: PinSlot) {
     if (it.slot === slot) return;
@@ -420,6 +425,8 @@ export function createLabels(
       }
       occluded.clear();
       lastCam.set(Infinity, 0, 0);
+      lastCamPos.set(Infinity, 0, 0);
+      forceAvoid = true;
     },
     invalidateLayout,
     /** Show only some pins (for the campus view). */
@@ -428,15 +435,34 @@ export function createLabels(
       forceAvoid = true;
     },
     update(camera: THREE.PerspectiveCamera, width: number, height: number) {
+      const fov = camera.fov ?? 40;
+      if (
+        !forceAvoid &&
+        !forceMeasure &&
+        !hasPendingSlot &&
+        width === lastWidth &&
+        height === lastHeight &&
+        Math.abs(fov - lastFov) < 1e-4 &&
+        camera.position.distanceToSquared(lastCamPos) < 0.04 &&
+        camera.quaternion.angleTo(lastCamQuat) < 0.0004
+      ) {
+        return;
+      }
+      lastCamPos.copy(camera.position);
+      lastCamQuat.copy(camera.quaternion);
+      lastWidth = width;
+      lastHeight = height;
+      lastFov = fov;
+      hasPendingSlot = false;
+
       const moved = lastCam.distanceToSquared(camera.position) > 1;
       if (moved) {
         lastCam.copy(camera.position);
         occluded.clear();
       }
       placed.length = 0;
-      const periodic = frame++ % 20 === 0;
-      if (avoid && (forceAvoid || periodic)) {
-        blocks = avoid();
+      if (forceAvoid) {
+        blocks = avoid ? avoid() : [];
         forceAvoid = false;
       }
       if (forceMeasure) {
@@ -499,7 +525,14 @@ export function createLabels(
                     it.nextSlot = choice.slot;
                     it.nextAt = now;
                   }
-                  if (now - it.nextAt < SLOT_HOLD_MS) choice = kept;
+                  if (now - it.nextAt < SLOT_HOLD_MS) {
+                    choice = kept;
+                    hasPendingSlot = true;
+                  } else {
+                    it.nextSlot = null;
+                  }
+                } else {
+                  it.nextSlot = null;
                 }
               } else {
                 it.nextSlot = null;
@@ -532,6 +565,8 @@ export function createLabels(
             it.node.style.setProperty('--stage-w', `${width}px`);
             it.node.classList.toggle('opens-below', y < 240);
           }
+        } else {
+          it.nextSlot = null;
         }
 
         if (show !== it.shown) {
