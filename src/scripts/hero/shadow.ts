@@ -20,7 +20,16 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   depth.minFilter = THREE.LinearFilter;
   depth.magFilter = THREE.LinearFilter;
   // Three requires a color attachment. Only the comparison depth texture is sampled.
-  const target = new THREE.WebGLRenderTarget(1, 1, { format: THREE.RedFormat, depthTexture: depth, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+  const target = new THREE.WebGLRenderTarget(1, 1, {
+    format: THREE.RedFormat,
+    type: THREE.UnsignedByteType,
+    depthTexture: depth,
+    minFilter: THREE.NearestFilter,
+    magFilter: THREE.NearestFilter,
+    generateMipmaps: false,
+    depthBuffer: true,
+    stencilBuffer: false,
+  });
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 4000);
   camera.layers.set(SHADOW_LAYER);
   const fallback = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
@@ -50,6 +59,17 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   let lastRender = 0;
   let compileQueue = Promise.resolve();
   const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
+
+  function visitVisible(node: THREE.Object3D) {
+    if (!node.visible) return;
+    const m = node as THREE.Mesh;
+    if (m.isMesh && node.layers.isEnabled(SHADOW_LAYER)) {
+      swapped.push([m, m.material]);
+      m.material = (node.userData.depthMaterial as THREE.Material | undefined) ?? fallback;
+    }
+    const children = node.children;
+    for (let i = 0; i < children.length; i++) visitVisible(children[i]);
+  }
 
   const shadowDir = new THREE.Vector3();
 
@@ -157,12 +177,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
       last.copy(sunDir);
       if (target.width !== size) target.setSize(size, size);
       fit(sunDir);
-      scene.traverse((o) => {
-        const m = o as THREE.Mesh;
-        if (!m.isMesh || !o.layers.isEnabled(SHADOW_LAYER)) return;
-        swapped.push([m, m.material]);
-        m.material = (o.userData.depthMaterial as THREE.Material | undefined) ?? fallback;
-      });
+      visitVisible(scene);
       const prevTarget = renderer.getRenderTarget();
       const prevAutoClear = renderer.autoClear;
       try {
