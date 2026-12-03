@@ -38,6 +38,7 @@ interface StageState {
   alwaysOn: boolean;
   w: number;
   h: number;
+  dpr: number;
 }
 
 export const stageVisibility = { rootMargin: '160px 0px' };
@@ -129,8 +130,9 @@ export function mountStage(el: HTMLElement, factory: DemoFactory, options: Stage
       return null;
     }
   }
-  const dpr = Math.min(window.devicePixelRatio || 1, options.maxDpr ?? 1.75);
-  renderer.setPixelRatio(dpr);
+  const maxDpr = options.maxDpr ?? 2;
+  const initialDpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+  renderer.setPixelRatio(initialDpr);
 
   let demo: Demo;
   try {
@@ -148,22 +150,42 @@ export function mountStage(el: HTMLElement, factory: DemoFactory, options: Stage
     return null;
   }
 
-  const st: StageState = { el, demo, t: demo.t0 ?? 0, visible: false, needsRender: false, alwaysOn: !!options.alwaysOn, w: 0, h: 0 };
+  const st: StageState = { el, demo, t: demo.t0 ?? 0, visible: false, needsRender: false, alwaysOn: !!options.alwaysOn, w: 0, h: 0, dpr: initialDpr };
   stages.set(el, st);
 
   const fit = () => {
     const r = el.getBoundingClientRect();
     const w = Math.max(2, Math.round(r.width));
     const h = Math.max(2, Math.round(r.height));
-    if (w === st.w && h === st.h) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, options.maxDpr ?? 2);
+    if (w === st.w && h === st.h && dpr === st.dpr) return;
     st.w = w;
     st.h = h;
+    st.dpr = dpr;
+    renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
     demo.resize(w, h, dpr);
     if (!demo.paused) demo.render(st.t, 0);
   };
+  let dprMedia: MediaQueryList | null = null;
+  const onDprChange = () => {
+    fit();
+    watchDpr();
+  };
+  const watchDpr = () => {
+    dprMedia?.removeEventListener?.('change', onDprChange);
+    dprMedia = null;
+    if (typeof matchMedia === 'function') {
+      dprMedia = matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      dprMedia?.addEventListener?.('change', onDprChange, { once: true });
+    }
+  };
   fit();
   new ResizeObserver(fit).observe(el);
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('resize', fit);
+  }
+  watchDpr();
   getObserver().observe(el);
   el.classList.add('live');
   syncLoop();
