@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {BoxGeometry, DoubleSide, Matrix4, Mesh, MeshBasicMaterial, Scene, Vector2, Vector3} from 'three';
+import {BoxGeometry, DoubleSide, Group, Matrix4, Mesh, MeshBasicMaterial, Scene, UnsignedByteType, Vector2, Vector3} from 'three';
 import {SHADOW_LAYER, createSunShadow} from '../src/scripts/hero/shadow.ts';
 
 test('scrubbing across twilight keeps direct sunlight paired with a current shadow map', t => {
@@ -99,4 +99,60 @@ test('shadow.prepare precompiles custom and fallback depth materials without mut
   assert.equal(meshA.material, liveMat, 'meshA live material is restored');
   assert.equal(meshB.material, liveMat, 'meshB live material is restored');
   assert.equal(targetBound, null, 'previous render target is restored');
+});
+
+test('shadow.update configures a slim target and skips invisible subtrees without touching hidden materials', () => {
+  const scene = new Scene();
+  const visibleMat = new MeshBasicMaterial();
+  const hiddenMat = new MeshBasicMaterial();
+  const visibleMesh = new Mesh(new BoxGeometry(1, 1, 1), visibleMat);
+  visibleMesh.layers.enable(SHADOW_LAYER);
+  const hiddenGroup = new Group();
+  hiddenGroup.visible = false;
+  const hiddenChild = new Mesh(new BoxGeometry(1, 1, 1), hiddenMat);
+  hiddenChild.layers.enable(SHADOW_LAYER);
+  hiddenGroup.add(hiddenChild);
+  const hiddenLeaf = new Mesh(new BoxGeometry(1, 1, 1), hiddenMat);
+  hiddenLeaf.layers.enable(SHADOW_LAYER);
+  hiddenLeaf.visible = false;
+  scene.add(visibleMesh, hiddenGroup, hiddenLeaf);
+
+  let shadowTarget = null;
+  let seenVisibleMat = null;
+  let seenHiddenChildMat = null;
+  let seenHiddenLeafMat = null;
+  const renderer = {
+    getRenderTarget: () => null,
+    setRenderTarget(value) { if (value) shadowTarget = value; },
+    clear() {},
+    domElement: new EventTarget(),
+    getContext: () => ({ NONE: 0, drawBuffers() {} }),
+    render() {
+      seenVisibleMat = visibleMesh.material;
+      seenHiddenChildMat = hiddenChild.material;
+      seenHiddenLeafMat = hiddenLeaf.material;
+    },
+  };
+  const env = {
+    uShadowMap: {}, uShadowOn: {}, uShadowTexel: { value: new Vector2() },
+    uShadowMatrix: { value: new Matrix4() }, uShadowBias: {}, uShadowWorld: {},
+  };
+  const shadow = createSunShadow(renderer, scene, env, 64);
+  assert.equal(shadowTarget.texture.type, UnsignedByteType);
+  assert.equal(shadowTarget.texture.generateMipmaps, false);
+  assert.equal(shadowTarget.depthBuffer, true);
+  assert.equal(shadowTarget.stencilBuffer, false);
+
+  const sun = new Vector3(0.4, 0.8, 0.3).normalize();
+  shadow.update(sun, 1);
+  assert.notEqual(seenVisibleMat, visibleMat, 'visible caster swaps to depth material during render');
+  assert.equal(seenHiddenChildMat, hiddenMat, 'descendant inside visible=false group is skipped');
+  assert.equal(seenHiddenLeafMat, hiddenMat, 'directly hidden mesh is skipped');
+  assert.equal(visibleMesh.material, visibleMat, 'visible caster material is restored');
+
+  hiddenGroup.visible = true;
+  shadow.invalidate(true);
+  shadow.update(sun, 1);
+  assert.notEqual(seenHiddenChildMat, hiddenMat, 'child swaps once ancestor becomes visible');
+  assert.equal(hiddenChild.material, hiddenMat, 'child material is restored');
 });
