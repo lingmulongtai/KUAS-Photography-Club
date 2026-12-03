@@ -54,6 +54,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
     uSunDir: env.uSunDir,
     uSunLight: env.uSunLight,
     uCloudLight: env.uCloudLight,
+    uSummer: env.uSummer,
     uFogBase: env.uFogBase,
     uFogFalloff: env.uFogFalloff,
     uCloudShadowColumns: env.uCloudShadowColumns,
@@ -93,6 +94,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
       uniform vec3 uSunDir;
       uniform vec3 uSunLight;
       uniform vec3 uCloudLight;
+      uniform float uSummer;
       uniform float uFogBase;
       uniform float uFogFalloff;
       uniform vec2 uCloudShadowAnchor;
@@ -213,18 +215,18 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
           float ang = float(i) * 2.3999632;
           vec2 rot = vec2(cos(ang), sin(ang));
           float nearOcc = max(
-            max(outerCloudOcc(pBase + crossSun * .085), outerCloudOcc(pBase - crossSun * .085)),
-            max(outerCloudOcc(pBase + rot * .21), outerCloudOcc(pBase - rot * .21))
+            max(outerCloudOcc(pBase + crossSun * .072), outerCloudOcc(pBase - crossSun * .072)),
+            max(outerCloudOcc(pBase + rot * .15), outerCloudOcc(pBase - rot * .15))
           );
           float framedGap = smoothstep(.06, .38, nearOcc) * lit;
           float sCoord = dot(pBase, crossSun);
           float aCoord = dot(pBase, sunDir.xz);
           float microBeam = vnoise(vec2(sCoord * 26., aCoord * 7.) + 2.7) * .62
                           + vnoise(vec2(sCoord * 58., aCoord * 15.) - 6.1) * .38;
-          float stripes = pow(smoothstep(.20, .82, microBeam), 1.45);
-          float stripesDamped = mix(stripes, .62, blurDamp);
-          float sunSpokes = sunFocus * smoothstep(.10, .34, uCloudShadowCover) * stripesDamped * .28 * lit;
-          float rayClear = framedGap * mix(.30, 1.35, stripesDamped) + sunSpokes;
+          float stripes = pow(smoothstep(.26, .84, microBeam), 1.72);
+          float stripesDamped = mix(stripes, .50, blurDamp);
+          float sunSpokes = sunFocus * smoothstep(.10, .34, uCloudShadowCover) * stripesDamped * .28 * lit * mix(1., .65, uSummer);
+          float rayClear = framedGap * mix(.035, 1.42, stripesDamped) + sunSpokes;
 
           float groundVis = 1.;
           if (sunLag > .02) {
@@ -238,19 +240,23 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
           float aboveFloor = max(pos.y - uFogBase, 0.);
           float subCloud = mix(.60, 1., smoothstep(uCloudShadowBase - 950., uCloudShadowBase + 60., pos.y))
                          * exp(-max(pos.y - uCloudShadowBase, 0.) * .0035);
-          float basin = .48 * exp(-aboveFloor * falloff * .65);
+          float basin = mix(.22, .09, uSummer) * exp(-aboveFloor * falloff * .85);
           float nearFade = smoothstep(55., 460., t);
           float stepWeight = (subCloud + basin) * nearFade * exp(-t * .000056) * (dt / 11000.);
           scatter += rayClear * groundVis * clamp(camTrans, 0., 1.) * stepWeight;
         }
 
         float mu = dot(rd, sunDir);
-        float phase = .42 + .85 * clamp(hg(mu, .72) * .26, 0., 1.55) + .36 * pow(max(mu, 0.), 4.);
-        float altFade = smoothstep(.015, .13, min(uSunDir.y, sunDir.y)) * mix(1., .82, smoothstep(.48, .88, sunDir.y));
+        float sunward = smoothstep(-.18, .62, mu);
+        float sideFloor = mix(.11, .04, uSummer) * mix(.42, 1., sunward);
+        float phase = sideFloor + (.95 * clamp(hg(mu, .75) * .28, 0., 1.65) + .42 * pow(max(mu, 0.), 4.)) * mix(.55, 1., sunward);
+        float highSunTaper = mix(1., .32, smoothstep(.46, .86, sunDir.y)) * mix(1., .64, uSummer * smoothstep(.36, .76, sunDir.y));
+        float altFade = smoothstep(.015, .13, min(uSunDir.y, sunDir.y)) * highSunTaper;
         float beam = scatter * phase * altFade * cloudPresent * camVis * validRay;
         float energy = (beam * 2.15) / (1. + beam * 1.45);
         vec3 rayTint = mix(vec3(1.06, .95, .78), vec3(1.02, .99, .94), smoothstep(.12, .55, sunDir.y));
-        vec3 rgb = (uSunLight * .78 + uCloudLight * .22) * rayTint * energy;
+        vec3 sunSrc = min(uSunLight, vec3(3.05));
+        vec3 rgb = (sunSrc * .76 + min(uCloudLight, vec3(1.2)) * .20) * rayTint * energy;
         bool ok = rgb.r < 1e20 && rgb.g < 1e20 && rgb.b < 1e20 && rgb.r > -1e20 && rgb.g > -1e20 && rgb.b > -1e20;
         if (!ok || any(isnan(rgb))) rgb = vec3(0.);
         gl_FragColor = vec4(clamp(rgb, 0., 16.), linDepth);
