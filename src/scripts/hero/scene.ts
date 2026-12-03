@@ -622,7 +622,6 @@ export function createHero(
         const full = await loadTexture(targetBasinVariant.file, aniso, 'low');
         await uploadLiveTexture(full, () => true);
         terrain.setAerialCity(full, targetBasinVariant.sheets);
-        basin.texture.dispose();
       }, 1);
     }
     if (fullWideFile !== initialWideFile) {
@@ -630,7 +629,6 @@ export function createHero(
         const full = await loadTexture(fullWideFile, aniso, 'low');
         await uploadLiveTexture(full, () => true);
         terrain.setAerialWide(full);
-        wide.dispose();
       }, 2);
     }
     if (outer && fullOuterFile !== initialOuterFile) {
@@ -638,7 +636,6 @@ export function createHero(
         const full = await loadTexture(fullOuterFile, aniso, 'low');
         await uploadLiveTexture(full, () => true);
         terrain.setOuterPhoto(full);
-        outer.dispose();
       }, 3);
     }
     const inKyoto=(p:{x:number;z:number})=>p.x>=hf.bounds[0] && p.z>=hf.bounds[1] && p.x<=hf.bounds[2] && p.z<=hf.bounds[3];
@@ -2026,8 +2023,15 @@ export function createHero(
         camera.position.y < clouds.weather.base - 150 && clouds.weather.base > 1050;
       const fullPanorama = steadySky && !exploring;
       const cloudRatio = pixelRatio * (fullPanorama ? 1 : cloudVolumeScale(opts.quality));
+      const MAX_CLOUD_HISTORY_PIXELS = 2_140_000;
+      const rawCloudW = width * cloudRatio, rawCloudH = height * cloudRatio;
+      const cloudFit = rawCloudW * rawCloudH > MAX_CLOUD_HISTORY_PIXELS
+        ? Math.sqrt(MAX_CLOUD_HISTORY_PIXELS / (rawCloudW * rawCloudH))
+        : 1;
+      const cloudW = Math.max(1, Math.floor(rawCloudW * cloudFit));
+      const cloudH = Math.max(1, Math.floor(rawCloudH * cloudFit));
       if (!steadySky) cloudHistory.invalidate();
-      if (!steadySky || !cloudHistory.render(Math.round(width * cloudRatio), Math.round(height * cloudRatio),
+      if (!steadySky || !cloudHistory.render(cloudW, cloudH,
         clouds.weather, travel, date.getTime(), compose, dt)) {
         cloudBlur.render(cloudFrame.blur, width, height, pixelRatio, compose);
       }
