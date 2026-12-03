@@ -1088,7 +1088,7 @@ export function createHero(
       }
       const detailedCampus=r.id==='kameoka-campus';
       releasePrevious();
-      const oldNormal=terrain.uniforms.uRegionalNormal.value,oldNormalBox=terrain.uniforms.uRegionalBox.value.clone(),oldNormalOn=terrain.uniforms.uRegionalOn.value;
+      const oldRegional=terrain.getRegionalNormal();
       let forestMaskChanged=false,released=false;
       const release=(releaseData=true)=>{
         released=true;
@@ -1105,12 +1105,10 @@ export function createHero(
         outerExcluded=()=>false;
         if(forestMaskChanged)refreshForest();
         road.dispose();built.dispose();if(releaseData)data.dispose();shadow.invalidate();
-        if(campusNormal){terrain.uniforms.uRegionalNormal.value=oldNormal;terrain.uniforms.uRegionalBox.value.copy(oldNormalBox);
-          terrain.uniforms.uRegionalOn.value=oldNormalOn;campusNormal.dispose();}
+        if(campusNormal){terrain.setRegionalNormal(oldRegional.normal,oldRegional.box,oldRegional.on);campusNormal.dispose();}
       };
       try {
-      if(campusNormal && meta.kameokaCampus){terrain.uniforms.uRegionalNormal.value=campusNormal;
-        terrain.uniforms.uRegionalBox.value.set(...meta.kameokaCampus.box);terrain.uniforms.uRegionalOn.value=1;}
+      if(campusNormal && meta.kameokaCampus){terrain.setRegionalNormal(campusNormal,meta.kameokaCampus.box,1);}
       terrain.uniforms.uRegionRoads.value=road.texture;
       terrain.uniforms.uRegionRoadBox.value.set(...r.box);
       terrain.uniforms.uRegionRoadsOn.value=1;

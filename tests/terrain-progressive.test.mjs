@@ -86,6 +86,23 @@ test('progressive terrain texture upgrades retarget placeholders and dispose rep
   assert.equal(terrain.uniforms.uAerialCity.value, cityHigh);
   assert.deepEqual(terrain.uniforms.uSheetUVs.value[0].toArray(), [0, 0.55, 1, 1]);
 
+  // Near and regional normal maps are packed into one 2-layer DataArrayTexture to stay under 16 samplers.
+  const packed = terrain.uniforms.uLocalNormals.value;
+  assert.equal(packed.isDataArrayTexture, true);
+  assert.equal(packed.image.depth, 2);
+  let packedDisposed = false;
+  const origPackedDispose = packed.dispose.bind(packed);
+  packed.dispose = () => { packedDisposed = true; origPackedDispose(); };
+  const regionalHigh = trackedTexture('regional-high');
+  terrain.setRegionalNormal(regionalHigh, [-2000, -2000, -1000, -1000], 1);
+  assert.equal(packedDisposed, true);
+  assert.notEqual(terrain.uniforms.uLocalNormals.value, packed);
+  assert.equal(terrain.getRegionalNormal().normal, regionalHigh);
+  assert.equal(terrain.getRegionalNormal().on, 1);
+  terrain.setRegionalNormal(null, [-1000, -1000, 1000, 1000], 0);
+  assert.equal(terrain.getRegionalNormal().normal, null);
+  assert.equal(terrain.getRegionalNormal().on, 0);
+
   // Upgrading outer photo disposes outerLow.
   terrain.setOuterPhoto(outerHigh);
   assert.equal(outerLow.disposed, true);
