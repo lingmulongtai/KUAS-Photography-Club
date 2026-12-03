@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ENV_GLSL, type Env } from './env';
+import { CLOUD_SHADOW_GLSL, ENV_GLSL, type Env } from './env';
 import { toLocal } from './geo';
 import { AIRPORT_RUNWAYS, ATC_TOWERS, HELIPADS } from './airports-data';
 import { yieldFrameWork } from './task-yield';
@@ -756,6 +756,7 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
     `,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
+      ${CLOUD_SHADOW_GLSL}
       varying vec3 vWorld, vNormal, vColor;
       varying float vEmit, vGlass, vSurf;
       void main(){
@@ -807,7 +808,8 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
           baseCol = pow(baseCol, vec3(1.9)) * (.86 + .18 * rib);
         }
 
-        vec3 lit = shade(seasonalSurface(baseCol, n, vWorld), n, vWorld, 1.);
+        float sh = cloudShadow(vWorld);
+        vec3 lit = shade(seasonalSurface(baseCol, n, vWorld), n, vWorld, sh);
         if (vGlass > .05) {
           vec3 v = normalize(vWorld - cameraPosition);
           vec3 r = reflect(v, n);
@@ -815,7 +817,7 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
           vec3 rn = normalize(r);
           float fres = .08 + .32 * pow(1. - clamp(dot(-v, n), 0., 1.), 3.4);
           lit += skyColor(rn) * fres * vGlass * windowBand;
-          lit += uSunLight * pow(max(dot(rn, uSunDir), 0.), 52.) * .42 * vGlass * windowBand;
+          lit += uSunLight * sh * pow(max(dot(rn, uSunDir), 0.), 52.) * .42 * vGlass * windowBand;
         }
         vec3 emitCol = mix(vec3(1., .82, .56), vec3(.72, .86, 1.), vGlass * .45);
         vec3 emit = emitCol * vEmit * (.20 + .22 * windowBand) * uCity;

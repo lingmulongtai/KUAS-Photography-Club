@@ -4,7 +4,7 @@ import {GLTFExtensionsPlugin,UpdateOnChangePlugin} from '3d-tiles-renderer/three
 import {KTX2Loader} from 'three/addons/loaders/KTX2Loader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {EXPO} from '../../data/kansai-outings';
-import {ENV_GLSL,type Env} from './env';
+import {CLOUD_SHADOW_GLSL,ENV_GLSL,type Env} from './env';
 import {toLocal} from './geo';
 
 const anchor=toLocal(EXPO.lat,EXPO.lon);
@@ -134,11 +134,12 @@ function buildGrandRingTimber(env:Env):THREE.Mesh{
     `,
     fragmentShader:/* glsl */`
       ${ENV_GLSL}
+      ${CLOUD_SHADOW_GLSL}
       varying vec3 vWorld,vNormal,vColor;
       varying float vEmit;
       void main(){
         vec3 n=normalize(vNormal);
-        vec3 lit=shade(seasonalSurface(vColor,n,vWorld),n,vWorld,1.);
+        vec3 lit=shade(seasonalSurface(vColor,n,vWorld),n,vWorld,cloudShadow(vWorld));
         // Warm architectural uplighting along the wooden colonnade at night.
         vec3 emit=vec3(1.,.74,.42)*vEmit*.68*uCity;
         gl_FragColor=vec4(applyHaze(lit,emit,vWorld),1.);

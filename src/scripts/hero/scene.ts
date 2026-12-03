@@ -1466,6 +1466,7 @@ export function createHero(
     const directSun = look.sunAmt * THREE.MathUtils.smoothstep(alt, -1.2, 1.2) * (1 + .18 * summerDay);
     env.uSunLight.value.copy(look.sun).multiplyScalar(directSun);
     shadow.update(env.uSunDir.value, directSun);
+    env.uCloudShadowOn.value = directSun > 0 ? 1 : 0;
     env.uCloudLight.value.copy(look.cloud).multiplyScalar(look.cloudAmt * (1 + .24 * summerDay));
     env.uCity.value = look.city;
     if (bonfirePoints) bonfirePoints.visible = look.city > 0;

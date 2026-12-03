@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ENV_GLSL, type Env } from './env';
+import { CLOUD_SHADOW_GLSL, ENV_GLSL, type Env } from './env';
 import type { Heightfield } from './heightfield';
 import { LINE, type LineFeature } from './lines-data';
 import { ROAD_GLSL } from './roads';
@@ -136,6 +136,7 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
     `,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
+      ${CLOUD_SHADOW_GLSL}
       ${ROAD_GLSL}
       varying vec3 vWorld;
       varying float vStable;
@@ -169,7 +170,7 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
 
       // Environment reflection: sky dome, reflected cloud wisps, seasonal mountain/shoreline
       // silhouette near the horizon, and warm nighttime bank/city light reflections.
-      vec3 reflectScenery(vec3 r, vec3 wp, bool lake, bool river){
+      vec3 reflectScenery(vec3 r, vec3 wp, bool lake, bool river, float csh){
         vec3 sky = skyColor(r);
         // Reflected cloud wisps in the upper sky.
         if (r.y > .04) {
@@ -191,7 +192,7 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
         hillBase = mix(hillBase, vec3(.22, .24, .27), uSnow * .65);
         vec3 cityTone = vec3(.11, .12, .13);
         float urbanMix = river ? .55 : (lake ? .32 : .42);
-        vec3 landCol = mix(hillBase, cityTone, urbanMix) * (skyLight(vec3(0., .7, .7)) + uSunLight * max(uSunDir.y, 0.) * .55);
+        vec3 landCol = mix(hillBase, cityTone, urbanMix) * (skyLight(vec3(0., .7, .7)) + uSunLight * max(uSunDir.y, 0.) * .55 * csh);
         // Subtle warm city / shoreline glow reflected across water at night.
         if (uCity > .01) {
           float shoreBand = exp(-r.y * 18.) * (.45 + .55 * vnoise(vec2(az * 14. + wp.x * .0004, wp.z * .0004)));
@@ -236,20 +237,21 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
           vec3 cCol = mix(uCloudLight * .88 + uHorizon * .25, uHorizon * .45, uCity);
           sky = mix(sky, cCol, cMask * .4);
         }
+        float csh = cloudShadow(vWorld);
         float az = atan(rn.x, rn.z);
         float ridge = .04 + .035 * vnoise(vec2(az * 3.2 + q.x * .00003, q.y * .00003 + 3.7));
         float sill = 1. - smoothstep(ridge * .6, ridge * 1.15 + .015, rn.y);
-        vec3 shoreCol = vec3(.09, .10, .11) * (skyLight(vec3(0., .7, .7)) + uSunLight * max(uSunDir.y, 0.) * .5);
+        vec3 shoreCol = vec3(.09, .10, .11) * (skyLight(vec3(0., .7, .7)) + uSunLight * max(uSunDir.y, 0.) * .5 * csh);
         if (uCity > .01) {
           float glow = exp(-rn.y * 16.) * (.45 + .55 * vnoise(vec2(az * 12. + q.x * .0003, q.y * .0003)));
           shoreCol += vec3(1., .64, .32) * glow * uCity * .24;
         }
         vec3 envRefl = mix(sky, shoreCol, sill * .48);
-        vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.);
+        vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * csh;
         vec3 col = mix(vec3(.009, .031, .047) * ambient, envRefl, fres);
         float sunDot = max(dot(rn, uSunDir), 0.);
         float moonDot = max(dot(rn, uMoonDir), 0.);
-        col += uSunLight * (pow(sunDot, 170.) * .55 + pow(sunDot, 24.) * .065);
+        col += uSunLight * csh * (pow(sunDot, 170.) * .55 + pow(sunDot, 24.) * .065);
         col += uMoonLight * (pow(moonDot, 170.) * 2.8 + pow(moonDot, 24.) * .28);
         return col;
       }
@@ -308,11 +310,12 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
         r.y = clamp(abs(r.y) + (lake ? .025 : river ? .04 : .012), .012, 1.);
         vec3 rn = normalize(r);
 
+        float csh = cloudShadow(vWorld);
         float facing = clamp(dot(-view, n), 0., 1.);
         float fres = .04 + .90 * pow(1. - facing, 4.6);
         vec3 deep = lake ? vec3(.009, .032, .045) : river ? vec3(.020, .039, .033) : vec3(.016, .032, .024);
-        vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.);
-        vec3 envRefl = reflectScenery(rn, vWorld, lake, river);
+        vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * csh;
+        vec3 envRefl = reflectScenery(rn, vWorld, lake, river, csh);
         vec3 col = mix(deep * ambient, envRefl, fres);
 
         // Dual-lobe solar & lunar specular sparkle.
@@ -320,7 +323,7 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
         float moonDot = max(dot(rn, uMoonDir), 0.);
         float tight = lake ? 180. : river ? 120. : 240.;
         float broadGloss = lake ? 26. : river ? 20. : 38.;
-        col += uSunLight * (pow(sunDot, tight) * .55 + pow(sunDot, broadGloss) * .065);
+        col += uSunLight * csh * (pow(sunDot, tight) * .55 + pow(sunDot, broadGloss) * .065);
         col += uMoonLight * (pow(moonDot, tight) * 2.8 + pow(moonDot, broadGloss) * .28);
         // Tidal reaches take on the sea's surface towards their mouths.
         if (vTidal > .001) col = mix(col, seaSurface(q, footprint), vTidal);
