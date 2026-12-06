@@ -194,6 +194,8 @@ export function startHome(driver?: SceneDriver) {
   const timeSlider = hero.querySelector<HTMLInputElement>('#sky-time')!;
   const timeTrack = hero.querySelector<HTMLElement>('.time-slider')!;
   const nowButton = hero.querySelector<HTMLButtonElement>('[data-time="now"]')!;
+  const starlightToggle = hero.querySelector<HTMLButtonElement>('[data-starlight-toggle]');
+  let starlightOn = false;
   const cardClocks = Array.from(hero.querySelectorAll<HTMLElement>('[data-card-clock]'));
   const cardSkyClocks = Array.from(hero.querySelectorAll<HTMLElement>('[data-card-sky-clock]'));
   const cardSkyPhases = Array.from(hero.querySelectorAll<HTMLElement>('[data-card-sky-phase]'));
@@ -500,6 +502,7 @@ export function startHome(driver?: SceneDriver) {
         onReady: () => {
           hero.classList.remove('is-finishing-3d');
           hero.classList.add('is-ready'); spotSelect.disabled=false;exploreToggle.disabled=false;timeSlider.disabled=false;skyToggle.disabled=false;
+          if (starlightToggle) starlightToggle.disabled = false;
           cardTimeSliders.forEach(s => { s.disabled = false; });
           cameraButton.disabled=false;
           viewButtons.forEach(b=>b.disabled=false);
@@ -607,6 +610,12 @@ export function startHome(driver?: SceneDriver) {
   };
   seasonSelect.addEventListener('change',()=>applySeason(seasonSelect.value as Season));
   seasonPills.forEach(btn=>btn.addEventListener('click',()=>applySeason(btn.dataset.seasonPill as Season)));
+  const applyStarlight = (enabled: boolean) => {
+    starlightOn = enabled;
+    starlightToggle?.setAttribute('aria-pressed', String(enabled));
+    demo?.setStarlight(enabled);
+  };
+  starlightToggle?.addEventListener('click', () => applyStarlight(!starlightOn));
   exploreToggle.addEventListener('click',()=>demo?.setExploring(!demo.exploring));
   back.addEventListener('click', returnToPanorama);
   spotBack.addEventListener('click', returnToPanorama);

@@ -16,7 +16,8 @@ import {createGroundRelief} from './ground-relief';
 import { initialNormals } from './initial-normals';
 import { normalMapBytes } from './normal-map';
 import { applySouthernNightLights } from './southern-night-lights';
-import { buildCelestial, buildSkyDome } from './sky';
+import { buildCelestial, buildSkyDome, moonTint, RADIUS as SKY_RADIUS } from './sky';
+import { parseStarCatalog } from './stars-data';
 import { createPost } from './post';
 import { createSunRays } from './sun-rays';
 import { createPanoramaCity } from './panorama-city';
@@ -149,7 +150,7 @@ export function createHero(
   renderer: THREE.WebGLRenderer,
   el: HTMLElement,
   opts: HeroOptions,
-): Demo & { burst(n: number): void; flyTo(to: 'campus' | HeroView): void;setSeason(season:Season):void; setLanguage(lang: 'ja' | 'en'): void; setExploring(enabled:boolean):void; setTouchMove(forward:number,side:number,up:number,fast:boolean):void; invalidateLabels():void; readonly exploring:boolean; readonly mode: HeroMode; readonly view: HeroView; readonly orbiting:boolean } {
+): Demo & { burst(n: number): void; flyTo(to: 'campus' | HeroView): void;setSeason(season:Season):void; setStarlight(enabled:boolean):void; readonly starlight:boolean; setLanguage(lang: 'ja' | 'en'): void; setExploring(enabled:boolean):void; setTouchMove(forward:number,side:number,up:number,fast:boolean):void; invalidateLabels():void; readonly exploring:boolean; readonly mode: HeroMode; readonly view: HeroView; readonly orbiting:boolean } {
   // Reading shader diagnostic logs synchronously can drain the GPU queue on the first district draw.
   if(import.meta.env.PROD)renderer.debug.checkShaderErrors=false;
   const env = createEnv();
@@ -365,6 +366,10 @@ export function createHero(
     const railwaysData = loadBinary('railways.json.gz');
     const cityCoverage = coverageFor('buildings.bin');
     const coreForestBits = forestBits('lines.bin');
+    const maxCatalogStars = opts.quality >= 0.9 ? undefined : opts.quality >= 0.75 ? 5000 : 3200;
+    void loadBinary('stars.bin')
+      .then((bytes) => celestial.setCatalog(parseStarCatalog(bytes, SKY_RADIUS * 0.9, maxCatalogStars)))
+      .catch((err) => console.warn('BSC5 star catalog unavailable; using procedural stars', err));
     const landmarkCatalogPromise = kansaiJson<{id:string;lon:number;lat:number;rings:Ring[]}[]>('landmarks/index.json').catch(() => []);
     const coreSacredPromise = sacredForBox(BUILDINGS_BOX).catch(error => {
       console.warn('Core sacred footprints unavailable', error);
@@ -1440,11 +1445,13 @@ export function createHero(
   let lastStatus = '';
 
   let season:Season='auto';
+  let starlightEnabled=false;
+  let starlightMix=0;
   const SUMMER_ZENITH=new THREE.Color('#0a44b8');
   const SUMMER_MID=new THREE.Color('#3288e0');
   const SUMMER_HORIZON=new THREE.Color('#c8e8fa');
   const SUMMER_DUSK_HORIZON=new THREE.Color('#ff8446');
-  function applyTime(date: Date, t: number) {
+  function applyTime(date: Date, t: number, dt = 0) {
     const sun = sunPosition(date);
     const alt = sun.altitude / RAD;
     lookAt(alt, look);
@@ -1500,10 +1507,14 @@ export function createHero(
     const moon = moonPosition(date);
     env.uMoonDir.value.set(...directionFrom(moon));
     const moonUp = THREE.MathUtils.smoothstep(moon.altitude, -0.02, 0.03);
+    const mTint = moonTint(moon.altitude / RAD);
+    sky.uniforms.uMoonTint.value.set(mTint[0], mTint[1], mTint[2]);
     const dark = look.stars;
     sky.uniforms.uMoonVis.value = moonUp * (0.3 + 0.7 * dark);
     sky.uniforms.uMoonIllum.value = moon.illumination;
-    env.uMoonLight.value.setRGB(0.5, 0.58, 0.78).multiplyScalar(0.07 * moon.illumination * moonUp * dark);
+    env.uMoonLight.value
+      .setRGB(0.5 * (0.4 + 0.6 * mTint[0]), 0.58 * (0.35 + 0.65 * mTint[1]), 0.78 * (0.3 + 0.7 * mTint[2]))
+      .multiplyScalar(0.07 * moon.illumination * moonUp * dark);
     // Keep Three.js PBR lights (used by Expo 3D Tiles and regional GLB landmarks) evenly balanced across all angles.
     landmarkLights.sun.color.copy(env.uSunLight.value).add(env.uMoonLight.value);
     landmarkLights.sun.position.copy(directSun > 0 ? env.uSunDir.value : env.uMoonDir.value);
@@ -1514,9 +1525,13 @@ export function createHero(
     // moon new or down the sky fills with faint stars
     const moonlight = Math.pow(moon.illumination, 2) * moonUp;
     env.uStars.value = dark * (1.3 - 0.65 * moonlight);
+    const mixStep = opts.reducedMotion || dt <= 0 ? 1 : Math.min(1, dt * 2.5);
+    starlightMix += ((starlightEnabled ? 1 : 0) - starlightMix) * mixStep;
+    const starlightNight = starlightMix * THREE.MathUtils.smoothstep(alt, -1, -9);
+    celestial.setBoost(starlightNight);
     celestial.setSidereal(localSiderealAngle(date, KYOTO.lon));
 
-    renderer.toneMappingExposure = look.exposure * (1 + .05 * summerDay);
+    renderer.toneMappingExposure = look.exposure * (1 + .05 * summerDay + .18 * starlightNight);
     // after dusk the threshold drops below the lamps and windows, so every light (the far towns
     // included) glows by its own brightness; by day and at sunset only the brightest highlights pass
     const night = THREE.MathUtils.smoothstep(look.city, .55, 1);
@@ -1889,6 +1904,8 @@ export function createHero(
     /** Fly to the campus or back to the view from Shogunzuka. */
     flyTo,
     setSeason(value){season=value;},
+    setStarlight(enabled){starlightEnabled=Boolean(enabled);mustPaint=true;},
+    get starlight(){return starlightEnabled;},
     setLanguage(language) {
       labelLanguage = language;
       labels?.setLanguage(language);
@@ -1953,7 +1970,7 @@ export function createHero(
       lastT = t;
       clock = t;
       const date=opts.now();
-      applyTime(date, t);
+      applyTime(date, t, dt);
       const travel = opts.cloudTravelMinutes?.() ?? 0;
       const cloudSeconds=cloudClock.step(travel,dt,opts.reducedMotion);
       const cloudFrame=cloudMotion.step(cloudSeconds,dt,clouds.weather.wind,opts.reducedMotion);
