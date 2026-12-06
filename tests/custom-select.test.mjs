@@ -118,6 +118,8 @@ test('enhanceSelect syncs options, dispatches change on click & keyboard, transl
   });
 
   const parent = new MockNode('div');
+  const labelEl = new MockNode('label');
+  labelEl.textContent = 'Explore a place in 3D';
   const select = new MockSelect([
     { value: '', disabled: true, textContent: 'Choose place' },
     { value: 'kiyomizu', disabled: false, textContent: 'Kiyomizu' },
@@ -126,22 +128,25 @@ test('enhanceSelect syncs options, dispatches change on click & keyboard, transl
   select.id = 'hero-spot';
   select.value = '';
   select.disabled = true;
-  select.setAttribute('aria-label', 'Explore a place in 3D');
+  select.labels = [labelEl];
   parent.appendChild(select);
 
-  const ctrl = enhanceSelect(select, { className: 'cs-spot' });
+  let closed = 0;
+  const ctrl = enhanceSelect(select, { className: 'cs-spot', onClose: () => { closed++; } });
   assert.equal(ctrl.trigger.disabled, true);
   assert.equal(ctrl.trigger.children[0].textContent, 'Choose place');
   assert.ok(ctrl.trigger.classList.contains('cs-placeholder'));
   assert.equal(ctrl.trigger.getAttribute('aria-label'), 'Explore a place in 3D');
 
-  // Enable and translate option labels via sync().
+  // Enable and translate option labels + <label> via sync().
   select.disabled = false;
+  labelEl.textContent = '3Dで近づくスポット';
   select.options[0].textContent = 'スポットへ移動';
   select.options[1].textContent = '清水寺';
   select.options[2].textContent = '金閣寺';
   ctrl.sync();
   assert.equal(ctrl.trigger.disabled, false);
+  assert.equal(ctrl.trigger.getAttribute('aria-label'), '3Dで近づくスポット');
   assert.equal(ctrl.trigger.children[0].textContent, 'スポットへ移動');
 
   const wrap = select.parentNode;
@@ -149,24 +154,30 @@ test('enhanceSelect syncs options, dispatches change on click & keyboard, transl
   assert.equal(menu.children.length, 2);
   assert.equal(menu.children[0].textContent, '清水寺');
 
-  // Keyboard navigation opens menu and chooses second option ('kinkaku').
+  // Keyboard navigation opens menu, preserves active highlight on sync(), and chooses second option.
   let changes = 0;
   select.addEventListener('change', () => { changes++; });
   ctrl.trigger.dispatchEvent({ type: 'keydown', key: 'ArrowDown' });
   assert.equal(menu.hidden, false);
   assert.equal(ctrl.trigger.getAttribute('aria-expanded'), 'true');
   ctrl.trigger.dispatchEvent({ type: 'keydown', key: 'ArrowDown' });
+  ctrl.sync();
+  assert.ok(menu.children[1].classList.contains('cs-active'), 'sync() keeps active highlight while open');
   ctrl.trigger.dispatchEvent({ type: 'keydown', key: 'Enter' });
   assert.equal(select.value, 'kinkaku');
   assert.equal(changes, 1);
+  assert.equal(closed, 1);
   assert.equal(menu.hidden, true);
   assert.equal(ctrl.trigger.children[0].textContent, '金閣寺');
 
-  // Clicking trigger + Escape closes menu cleanly.
-  ctrl.trigger.dispatchEvent({ type: 'click' });
+  // Space opens on keyup (Firefox click-suppression safety) and Escape closes firing onClose.
+  ctrl.trigger.dispatchEvent({ type: 'keydown', key: ' ' });
+  assert.equal(menu.hidden, true);
+  ctrl.trigger.dispatchEvent({ type: 'keyup', key: ' ' });
   assert.equal(menu.hidden, false);
   ctrl.trigger.dispatchEvent({ type: 'keydown', key: 'Escape' });
   assert.equal(menu.hidden, true);
+  assert.equal(closed, 2);
 
   ctrl.destroy();
   assert.equal(docListeners.get('pointerdown')?.size ?? 0, 0);

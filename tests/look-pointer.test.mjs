@@ -191,10 +191,26 @@ test('two-finger twist rotates past deadzone while radial pinch keeps twists qui
   // Pure radial move: no twist fired.
   h.send('pointermove', 260, 100, { ...touch, pointerId: 2, isPrimary: false });
   assert.equal(h.twists.length, 0);
-  // Rotate finger 2 counterclockwise/downward smoothly past deadzone.
+  // Rotate finger 2 screen-space clockwise past deadzone.
   h.send('pointermove', 200, 130, { ...touch, pointerId: 2, isPrimary: false });
   h.send('pointermove', 190, 160, { ...touch, pointerId: 2, isPrimary: false });
   assert.ok(h.twists.reduce((s, v) => s + v, 0) > 10);
+});
+
+test('right clicks and double clicks never trigger onTap', (t) => {
+  let exploreOn = true;
+  const h = setup(t, () => true, () => false, () => exploreOn, {
+    explorePan: {
+      active: () => exploreOn,
+      onPan: () => {},
+      onPanEnd: () => {},
+    },
+  });
+  h.send('pointerdown', 200, 200, { button: 2 });
+  h.send('pointerup', 200, 200, { button: 2 });
+  h.send('pointerdown', 200, 200, { button: 0, detail: 2 });
+  h.send('pointerup', 200, 200, { button: 0, detail: 2 });
+  assert.equal(h.taps(), 0);
 });
 
 test('free explore left-drags pan ground, right/Shift-drags rotate, suppresses contextmenu, and supports dblclick', (t) => {

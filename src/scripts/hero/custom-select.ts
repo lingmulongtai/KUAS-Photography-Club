@@ -1,6 +1,7 @@
 export interface CustomSelectOptions {
   className?: string;
   align?: 'left' | 'right';
+  onClose?: () => void;
 }
 
 export interface CustomSelectController {
@@ -58,8 +59,15 @@ export function enhanceSelect(select: HTMLSelectElement, opts: CustomSelectOptio
   menu.hidden = true;
   trigger.setAttribute('aria-controls', menuId);
 
-  const ariaLabel = select.getAttribute('aria-label');
-  if (ariaLabel) trigger.setAttribute('aria-label', ariaLabel);
+  const docLabel =
+    select.id && typeof document.querySelector === 'function'
+      ? document.querySelector<HTMLLabelElement>(`label[for="${select.id}"]`)?.textContent?.trim()
+      : undefined;
+  const initialAria =
+    select.getAttribute('aria-label') ||
+    select.labels?.[0]?.textContent?.trim() ||
+    docLabel;
+  if (initialAria) trigger.setAttribute('aria-label', initialAria);
 
   select.parentNode?.insertBefore(wrap, select);
   wrap.appendChild(select);
@@ -98,6 +106,7 @@ export function enhanceSelect(select: HTMLSelectElement, opts: CustomSelectOptio
     trigger.removeAttribute('aria-activedescendant');
     wrap.classList.remove('is-open', 'cs-up');
     activeIndex = -1;
+    opts.onClose?.();
   }
 
   function open() {
@@ -125,7 +134,14 @@ export function enhanceSelect(select: HTMLSelectElement, opts: CustomSelectOptio
   }
 
   function sync() {
-    const nativeAria = select.getAttribute('aria-label');
+    const labelText =
+      select.id && typeof document.querySelector === 'function'
+        ? document.querySelector<HTMLLabelElement>(`label[for="${select.id}"]`)?.textContent?.trim()
+        : undefined;
+    const nativeAria =
+      select.getAttribute('aria-label') ||
+      select.labels?.[0]?.textContent?.trim() ||
+      labelText;
     if (nativeAria) trigger.setAttribute('aria-label', nativeAria);
 
     trigger.disabled = select.disabled;
@@ -159,6 +175,7 @@ export function enhanceSelect(select: HTMLSelectElement, opts: CustomSelectOptio
       menu.appendChild(li);
       optionItems.push(li);
     }
+    if (isOpen) updateActive(activeIndex >= 0 ? activeIndex : 0);
   }
 
   const onTriggerClick = () => {
@@ -182,7 +199,9 @@ export function enhanceSelect(select: HTMLSelectElement, opts: CustomSelectOptio
     } else if (e.key === 'End' && isOpen) {
       e.preventDefault();
       updateActive(optionItems.length - 1);
-    } else if (e.key === 'Enter' || e.key === ' ') {
+    } else if (e.key === ' ') {
+      e.preventDefault();
+    } else if (e.key === 'Enter') {
       e.preventDefault();
       if (!isOpen) open();
       else if (activeIndex >= 0 && optionItems[activeIndex]?.dataset.value !== undefined) {
@@ -197,12 +216,22 @@ export function enhanceSelect(select: HTMLSelectElement, opts: CustomSelectOptio
     }
   };
 
+  const onTriggerKeyup = (e: KeyboardEvent) => {
+    if (select.disabled || e.key !== ' ') return;
+    e.preventDefault();
+    if (!isOpen) open();
+    else if (activeIndex >= 0 && optionItems[activeIndex]?.dataset.value !== undefined) {
+      choose(optionItems[activeIndex].dataset.value!);
+    }
+  };
+
   const onDocPointerDown = (e: Event) => {
     if (isOpen && !wrap.contains(e.target as Node)) close();
   };
 
   trigger.addEventListener('click', onTriggerClick);
   trigger.addEventListener('keydown', onTriggerKeydown);
+  trigger.addEventListener('keyup', onTriggerKeyup);
   select.addEventListener('change', sync);
   document.addEventListener('pointerdown', onDocPointerDown, true);
 
@@ -217,6 +246,7 @@ export function enhanceSelect(select: HTMLSelectElement, opts: CustomSelectOptio
       close();
       trigger.removeEventListener('click', onTriggerClick);
       trigger.removeEventListener('keydown', onTriggerKeydown);
+      trigger.removeEventListener('keyup', onTriggerKeyup);
       select.removeEventListener('change', sync);
       document.removeEventListener('pointerdown', onDocPointerDown, true);
     },

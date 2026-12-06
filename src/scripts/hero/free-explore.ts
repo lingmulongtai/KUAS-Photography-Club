@@ -35,12 +35,14 @@ export function panExplorerOnGround(
   dtSec: number,
   ground: (x: number, z: number) => number,
   bounds: Box = [-34000, -19000, 13000, 20000],
+  pitchDeg = -35,
 ): { vx: number; vz: number } {
   const agl = Math.max(25, p.y - ground(p.x, p.z));
   const mpp = Math.min(18, ((2 * agl * Math.tan((fovDeg * Math.PI) / 360)) / Math.max(1, viewportHeight)) * 1.15);
+  const foreshorten = 1 / Math.max(Math.sin(Math.abs((pitchDeg * Math.PI) / 180)), 0.25);
   const a = (yawDeg * Math.PI) / 180;
   const moveRight = -dxPx * mpp;
-  const moveForward = dyPx * mpp;
+  const moveForward = dyPx * mpp * foreshorten;
   const prevX = p.x;
   const prevZ = p.z;
   p.x += Math.sin(a) * moveForward + Math.cos(a) * moveRight;

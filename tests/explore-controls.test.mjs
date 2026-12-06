@@ -18,6 +18,7 @@ test('scene.ts exports HeroTelemetry and wires MapLibre free-explore pan/zoom, t
   assert.match(sceneSrc, /function setAnglePreset\(/);
   assert.match(sceneSrc, /function setAltitudePreset\(/);
   assert.match(sceneSrc, /get autoOrbit\s*\(\)/);
+  assert.match(sceneSrc, /rotation\.state\.yaw\s*-=\s*deltaDeg;/);
 });
 
 test('KyotoHero.astro and home.ts integrate Minimal HUD, presets, vertical telemetry rails, and custom selects', () => {

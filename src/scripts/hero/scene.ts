@@ -1734,8 +1734,7 @@ export function createHero(
     (ratio) => { zoom.pinch(ratio); updateZoom(); },
     () => true,
     (deltaDeg) => {
-      const isOrb = !exploring && (mode === 'campus' || !!VIEW.orbit);
-      rotation.state.yaw += isOrb ? -deltaDeg : deltaDeg;
+      rotation.state.yaw -= deltaDeg;
       rotation.state.vx = 0;
       mustPaint = true;
     },
@@ -1753,6 +1752,7 @@ export function createHero(
           dt,
           groundAt ?? (() => 40),
           travelBounds,
+          freePitch + lookDrag.pitch,
         );
         panVel.vx = v.vx;
         panVel.vz = v.vz;
@@ -2365,6 +2365,7 @@ export function createHero(
 
   function setAnglePreset(preset: 'top' | 'oblique' | 'auto') {
     if (preset === 'auto') {
+      if (opts.reducedMotion) return;
       autoOrbitActive = !autoOrbitActive;
       idleCamera.pause();
       mustPaint = true;

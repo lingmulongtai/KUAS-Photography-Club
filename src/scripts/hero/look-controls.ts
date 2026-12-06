@@ -176,7 +176,7 @@ export function mountLookControls(
     else if (e.type !== 'pointerup' || e.timeStamp - previous.time > 80) rotation.stop();
     const r = el.getBoundingClientRect();
     const inside = e.clientX >= r.left && e.clientX <= r.left + r.width && e.clientY >= r.top && e.clientY <= r.top + r.height;
-    if (!previous.pin && inside && e.type === 'pointerup' && !previous.moved && Math.hypot(e.clientX - previous.x, e.clientY - previous.y) < 6) onTap(e);
+    if (!previous.pin && inside && e.type === 'pointerup' && e.button === 0 && (e.detail ?? 1) < 2 && !previous.moved && Math.hypot(e.clientX - previous.x, e.clientY - previous.y) < 6) onTap(e);
   };
   el.addEventListener('pointerup', finish);
   el.addEventListener('pointercancel', finish);

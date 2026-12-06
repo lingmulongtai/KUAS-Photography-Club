@@ -61,6 +61,12 @@ test('panExplorerOnGround moves opposite to drag and stepExplorerInertia decays 
   assert.ok(Math.abs(a.x - b.x) < 1e-6);
   assert.ok(Math.abs(a.z - b.z) < 1e-6);
 
+  const shallow = { x: 0, y: 240, z: 0 };
+  const steep = { x: 0, y: 240, z: 0 };
+  panExplorerOnGround(shallow, 0, 0, 20, 800, 50, 0.016, ground, undefined, -10);
+  panExplorerOnGround(steep, 0, 0, 20, 800, 50, 0.016, ground, undefined, -60);
+  assert.ok(Math.abs(shallow.z) > Math.abs(steep.z), 'oblique view scales forward pan past steep top-down');
+
   const c = { ...p };
   const vc = { ...vel };
   assert.equal(stepExplorerInertia(c, vc, 0.1, true, ground), false);
