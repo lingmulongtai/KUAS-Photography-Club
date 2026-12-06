@@ -227,7 +227,6 @@ export function createHero(
   const pointLayers: { uScale: { value: number }; uDpr: { value: number } }[] = [];
   const snow=buildSnow(env,opts.quality);scene.add(snow.points);
   const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points]);
-  renderer.domElement.addEventListener('webglcontextrestored', waterReflection.invalidate);
   let labelLanguage = opts.lang ?? 'ja';
   let labels: ReturnType<typeof createLabels> | null = null;
   let campusModel: THREE.Mesh | null = null;
@@ -2203,7 +2202,7 @@ export function createHero(
         else post.renderScene();
       };
       // Render opaque scene + resolve depth first so clouds raymarch & composite against live scene depth without feedback loops.
-      waterReflection.update(camera, width, height, pixelRatio, groundAt ?? (() => 40));
+      waterReflection.update(camera, width, height, pixelRatio, groundAt ?? (() => 40), adaptiveQuality.tier >= 1 && !flight);
       drawScene();
       clouds.uniforms.uSceneDepth.value = post.depthTexture;
       clouds.uniforms.uViewFromClip.value.copy(camera.projectionMatrixInverse);

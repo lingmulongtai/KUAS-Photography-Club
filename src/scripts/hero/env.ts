@@ -5,7 +5,6 @@ export const WEATHER_SCALE = 0.00011;
 const CLOUD_GRID = 1 / (96 * WEATHER_SCALE);
 
 /** 1x1 zero column map bound before clouds.prepareField() runs so uCloudShadowColumns is always complete. */
-/** 1x1 zero column map bound before clouds.prepareField() runs so uCloudShadowColumns is always complete. */
 export const EMPTY_CLOUD_COLUMNS = (() => {
   const tex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
   tex.needsUpdate = true;
@@ -91,9 +90,11 @@ export function createEnv() {
     uCloudShadowBlur: { value: new THREE.Vector2() },
     uSunbreak: { value: 0 },
     uWaterSunVis: { value: 1 },
+    uWaterSunOrigin: { value: new THREE.Vector2() },
     uPlanarTex: { value: EMPTY_PLANAR_TEX as THREE.Texture },
     uPlanarMix: { value: 0 },
     uPlanarPlaneY: { value: 0 },
+    uPlanarTol: { value: 4.5 },
     uPlanarVP: { value: new THREE.Matrix4() },
   };
 }

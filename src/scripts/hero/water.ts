@@ -147,9 +147,11 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
       varying vec3 vWater;
       varying float vTidal;
       uniform float uWaterSunVis;
+      uniform vec2 uWaterSunOrigin;
       uniform sampler2D uPlanarTex;
       uniform float uPlanarMix;
       uniform float uPlanarPlaneY;
+      uniform float uPlanarTol;
       varying vec4 vReflClip;
 
       vec3 blendPlanarReflection(vec3 fallbackRefl, vec2 slope, float distToCam, bool calm) {
@@ -157,13 +159,13 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
         vec2 baseUv = (vReflClip.xy / max(vReflClip.w, .0001)) * .5 + .5;
         vec2 reflUv = baseUv + slope * (calm ? .14 : .22);
         vec2 uv = clamp(reflUv, vec2(.004), vec2(.996));
-        vec3 refl = texture2D(uPlanarTex, uv).rgb;
+        vec3 refl = textureLod(uPlanarTex, uv, 0.).rgb;
         bool ok = refl.r < 1e20 && refl.g < 1e20 && refl.b < 1e20 && refl.r > -1e20 && refl.g > -1e20 && refl.b > -1e20;
         if (!ok || any(isnan(refl))) return fallbackRefl;
         refl = clamp(refl, 0., 2000.);
         vec2 edge = min(baseUv, 1. - baseUv);
         float edgeFade = smoothstep(0., .06, min(edge.x, edge.y));
-        float planeFade = 1. - smoothstep(1.2, 4.5, abs(vWorld.y - uPlanarPlaneY));
+        float planeFade = 1. - smoothstep(uPlanarTol * .3, uPlanarTol, abs(vWorld.y - uPlanarPlaneY));
         float distFade = 1. - smoothstep(6000., 18000., distToCam);
         float mixAmt = clamp(uPlanarMix * edgeFade * planeFade * distFade, 0., .96);
         return mix(fallbackRefl, refl, mixAmt);
@@ -264,7 +266,8 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
           sky = mix(sky, cCol, cMask * .4);
         }
         float csh = cloudShadow(vWorld);
-        float sunVis = clamp(uWaterSunVis, 0., 1.);
+        float localOcc = 1. - smoothstep(4500., 14000., length(q - uWaterSunOrigin));
+        float sunVis = mix(1., clamp(uWaterSunVis, 0., 1.), localOcc);
         float directVis = csh * sunVis;
         float sunSpark = directVis * (1. + .32 * smoothstep(.64, .96, directVis) * uSunbreak);
         float az = atan(rn.x, rn.z);
@@ -348,7 +351,8 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
         vec3 rn = normalize(r);
 
         float csh = cloudShadow(vWorld);
-        float sunVis = clamp(uWaterSunVis, 0., 1.);
+        float localOcc = 1. - smoothstep(4500., 14000., length(q - uWaterSunOrigin));
+        float sunVis = mix(1., clamp(uWaterSunVis, 0., 1.), localOcc);
         float directVis = csh * sunVis;
         float sunSpark = directVis * (1. + .32 * smoothstep(.64, .96, directVis) * uSunbreak);
         float distToCam = length(vWorld - cameraPosition);

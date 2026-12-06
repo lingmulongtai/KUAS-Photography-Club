@@ -7,16 +7,17 @@ export interface ReflectionSite {
   z: number;
   y: number;
   radius: number;
+  maxAlt: number;
   heightTol: number;
   maxMix: number;
 }
 
 export const REFLECTION_SITES: readonly ReflectionSite[] = [
-  { id: 'yogo', x: 39620, z: -57800, y: 132.8, radius: 5500, heightTol: 4.5, maxMix: 0.92 },
-  { id: 'biwaSouth', x: 15500, z: -3200, y: 85.0, radius: 18000, heightTol: 3.5, maxMix: 0.85 },
-  { id: 'biwaNorth', x: 38000, z: -31000, y: 85.0, radius: 22000, heightTol: 3.5, maxMix: 0.85 },
-  { id: 'osakaBay', x: -24500, z: 37500, y: 0.4, radius: 20000, heightTol: 4.0, maxMix: 0.78 },
-  { id: 'kamo', x: 900, z: 0, y: 42.0, radius: 4500, heightTol: 4.5, maxMix: 0.65 },
+  { id: 'yogo', x: 39620, z: -57800, y: 132.8, radius: 5500, maxAlt: 650, heightTol: 4.5, maxMix: 0.92 },
+  { id: 'biwaSouth', x: 15500, z: -3200, y: 85.0, radius: 10500, maxAlt: 900, heightTol: 3.5, maxMix: 0.85 },
+  { id: 'biwaNorth', x: 38000, z: -31000, y: 85.0, radius: 22000, maxAlt: 900, heightTol: 3.5, maxMix: 0.85 },
+  { id: 'osakaBay', x: -24500, z: 37500, y: 0.4, radius: 20000, maxAlt: 900, heightTol: 4.0, maxMix: 0.78 },
+  { id: 'kamo', x: 900, z: 0, y: 42.0, radius: 1400, maxAlt: 260, heightTol: 4.5, maxMix: 0.65 },
 ];
 
 const _invProj = new THREE.Matrix4();
@@ -44,7 +45,7 @@ export function pickReflectionSite(
   for (const site of REFLECTION_SITES) {
     const d = Math.hypot(pos.x - site.x, pos.z - site.z);
     if (d >= site.radius) continue;
-    if (pos.y <= site.y + 0.5 || pos.y >= site.y + 2200) continue;
+    if (pos.y <= site.y + 0.5 || pos.y >= site.y + site.maxAlt) continue;
     if (d < bestDist) {
       bestDist = d;
       bestSite = site;
@@ -52,7 +53,7 @@ export function pickReflectionSite(
   }
   if (!bestSite) return null;
   const distWeight = 1 - smoothstep(0.72, 1.0, bestDist / bestSite.radius);
-  const altWeight = 1 - smoothstep(1400, 2200, pos.y - bestSite.y);
+  const altWeight = 1 - smoothstep(bestSite.maxAlt * 0.65, bestSite.maxAlt, pos.y - bestSite.y);
   const lookWeight = 1 - smoothstep(0.25, 0.45, forwardY);
   const weight = distWeight * altWeight * lookWeight;
   if (weight <= 0.01) return null;
@@ -186,7 +187,9 @@ export function createWaterReflection(
       height: number,
       pixelRatio: number,
       ground: (x: number, z: number) => number,
+      enabled = true,
     ) {
+      frameCount++;
       camera.getWorldDirection(_fwd);
       const picked = pickReflectionSite(camera.position, _fwd.y);
       const sun = env.uSunDir.value;
@@ -202,11 +205,21 @@ export function createWaterReflection(
         const sunOrigin = picked
           ? { x: picked.site.x, y: picked.site.y, z: picked.site.z }
           : { x: camera.position.x, y: ground(camera.position.x, camera.position.z), z: camera.position.z };
+        env.uWaterSunOrigin.value.set(sunOrigin.x, sunOrigin.z);
         env.uWaterSunVis.value = computeTerrainSunVisibility(sunOrigin, sun, ground);
         lastSunCheckAt = frameCount;
+        lastSunX = sun.x;
+        lastSunY = sun.y;
+        lastSunZ = sun.z;
+        lastCamX = camera.position.x;
+        lastCamY = camera.position.y;
+        lastCamZ = camera.position.z;
+        lastFwdX = _fwd.x;
+        lastFwdY = _fwd.y;
+        lastFwdZ = _fwd.z;
       }
 
-      if (quality < 0.75 || !picked) {
+      if (!enabled || quality < 0.75 || !picked) {
         env.uPlanarMix.value = 0;
         env.uPlanarTex.value = EMPTY_PLANAR_TEX;
         lastSiteId = siteId;
@@ -215,32 +228,31 @@ export function createWaterReflection(
 
       const rtW = Math.max(160, Math.min(960, Math.round(width * pixelRatio * 0.5)));
       const rtH = Math.max(90, Math.min(540, Math.round(height * pixelRatio * 0.5)));
+      const needRender = !target || targetW !== rtW || targetH !== rtH || camMoved || sunMoved || siteId !== lastSiteId || (frameCount & 1) === 0;
       const rt = ensureTarget(rtW, rtH);
       const planeY = picked.site.y;
-      const needRender = camMoved || sunMoved || siteId !== lastSiteId || (frameCount & 1) === 0;
-      frameCount++;
-
-      _virtualCam.fov = camera.fov;
-      _virtualCam.aspect = camera.aspect;
-      _virtualCam.near = camera.near;
-      _virtualCam.far = camera.far;
-      _virtualCam.position.set(camera.position.x, 2 * planeY - camera.position.y, camera.position.z);
-      _virtualCam.up.set(0, 1, 0);
-      _lookAt.set(_virtualCam.position.x + _fwd.x, _virtualCam.position.y - _fwd.y, _virtualCam.position.z + _fwd.z);
-      _virtualCam.lookAt(_lookAt);
-      _virtualCam.updateProjectionMatrix();
-      _virtualCam.updateMatrixWorld(true);
-
-      _worldPlane.set(_upVec, -planeY);
-      _viewPlane.copy(_worldPlane).applyMatrix4(_virtualCam.matrixWorldInverse);
-      computeObliqueClipProjection(
-        _virtualCam.projectionMatrix,
-        _planeVec4.set(_viewPlane.normal.x, _viewPlane.normal.y, _viewPlane.normal.z, _viewPlane.constant),
-        _virtualCam.projectionMatrix,
-      );
-      _virtualCam.projectionMatrixInverse.copy(_virtualCam.projectionMatrix).invert();
 
       if (needRender) {
+        _virtualCam.fov = camera.fov;
+        _virtualCam.aspect = camera.aspect;
+        _virtualCam.near = camera.near;
+        _virtualCam.far = camera.far;
+        _virtualCam.position.set(camera.position.x, 2 * planeY - camera.position.y, camera.position.z);
+        _virtualCam.up.set(0, 1, 0);
+        _lookAt.set(_virtualCam.position.x + _fwd.x, _virtualCam.position.y - _fwd.y, _virtualCam.position.z + _fwd.z);
+        _virtualCam.lookAt(_lookAt);
+        _virtualCam.updateProjectionMatrix();
+        _virtualCam.updateMatrixWorld(true);
+
+        _worldPlane.set(_upVec, -planeY);
+        _viewPlane.copy(_worldPlane).applyMatrix4(_virtualCam.matrixWorldInverse);
+        computeObliqueClipProjection(
+          _virtualCam.projectionMatrix,
+          _planeVec4.set(_viewPlane.normal.x, _viewPlane.normal.y, _viewPlane.normal.z, _viewPlane.constant),
+          _virtualCam.projectionMatrix,
+        );
+        _virtualCam.projectionMatrixInverse.copy(_virtualCam.projectionMatrix).invert();
+
         const hiddenStates: [THREE.Object3D, boolean][] = [];
         for (const obj of waterObjects) {
           hiddenStates.push([obj, obj.visible]);
@@ -254,6 +266,9 @@ export function createWaterReflection(
         const prevShadow = renderer.shadowMap.enabled;
         const prevAutoClear = renderer.autoClear;
         try {
+          // Unbind rt before rendering into it so regional-ground (renderSea) never forms a WebGL2 feedback loop.
+          env.uPlanarTex.value = EMPTY_PLANAR_TEX;
+          env.uPlanarMix.value = 0;
           skyMesh.position.copy(_virtualCam.position);
           celestialGroup.position.copy(_virtualCam.position);
           renderer.shadowMap.enabled = false;
@@ -283,6 +298,7 @@ export function createWaterReflection(
 
       env.uPlanarTex.value = rt.texture;
       env.uPlanarPlaneY.value = planeY;
+      env.uPlanarTol.value = picked.site.heightTol;
       env.uPlanarMix.value = picked.site.maxMix * picked.weight;
     },
     invalidate() {

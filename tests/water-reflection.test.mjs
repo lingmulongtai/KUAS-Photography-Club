@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import * as THREE from 'three';
 import { buildSync } from 'esbuild';
@@ -116,9 +117,24 @@ test('pickReflectionSite selects nearby water bodies only below ceiling and abov
   assert.equal(atKamo?.site.id, 'kamo');
 
   assert.equal(pickReflectionSite({ x: yogo.x, y: yogo.y + 0.2, z: yogo.z }, -0.1), null);
-  assert.equal(pickReflectionSite({ x: yogo.x, y: yogo.y + 2500, z: yogo.z }, -0.1), null);
+  assert.equal(pickReflectionSite({ x: yogo.x, y: yogo.y + yogo.maxAlt + 100, z: yogo.z }, -0.1), null);
   assert.equal(pickReflectionSite({ x: yogo.x, y: yogo.y + 100, z: yogo.z }, 0.6), null);
   assert.equal(pickReflectionSite({ x: 150000, y: 120, z: 150000 }, -0.1), null);
+  // High ridge panoramas (e.g. Shogunzuka) stay outside the low/close kamo mirror envelope.
+  assert.equal(pickReflectionSite({ x: 2400, y: 260, z: -200 }, -0.1), null);
+});
+
+test('water.ts and regional-ground.ts keep sea shaders synchronized with textureLod, uWaterSunOrigin, and uPlanarTol', () => {
+  const waterSrc = readFileSync(new URL('../src/scripts/hero/water.ts', import.meta.url), 'utf8');
+  const groundSrc = readFileSync(new URL('../src/scripts/hero/regional-ground.ts', import.meta.url), 'utf8');
+  assert.match(waterSrc, /textureLod\(uPlanarTex,/);
+  assert.doesNotMatch(waterSrc, /texture2D\(uPlanarTex,/);
+  assert.match(waterSrc, /uniform\s+vec2\s+uWaterSunOrigin;/);
+  assert.match(waterSrc, /uniform\s+float\s+uPlanarTol;/);
+  assert.match(groundSrc, /textureLod\(uPlanarTex,/);
+  assert.match(groundSrc, /uWaterSunOrigin/);
+  assert.match(groundSrc, /uWaterSunVis/);
+  assert.match(groundSrc, /seaUnresolved/);
 });
 
 test('waterMaterial declares planar reflection/occlusion uniforms and samples derivatives before discard/branches', () => {
