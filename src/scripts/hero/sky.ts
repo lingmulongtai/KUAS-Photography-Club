@@ -2,9 +2,28 @@ import * as THREE from 'three';
 import { ENV_GLSL, NOISE_GLSL, type Env } from './env';
 import { KYOTO } from './astro';
 import { rng } from './util';
+import type { StarCatalogBuffers } from './stars-data';
 
 /** Radius of the sky dome in metres: inside the camera's far plane, beyond the farthest mountains. */
 export const RADIUS = 125000;
+
+/**
+ * Optical atmospheric reddening for a rising/setting moon near the horizon (clean-room airmass curve).
+ * Returns linear-friendly RGB multipliers: warm copper-amber near 0°, cool ivory-silver above ~16°.
+ */
+export function moonTint(altDeg: number): [number, number, number] {
+  const t = THREE.MathUtils.smoothstep(altDeg, -1, 16);
+  return [
+    1.0,
+    THREE.MathUtils.lerp(0.52, 0.98, t),
+    THREE.MathUtils.lerp(0.24, 0.95, t),
+  ];
+}
+
+/** Smoothly ramp starlight boost from 0 (daylight/twilight above -1 deg) to 1 (dark night below -9 deg). */
+export function starlightNightFactor(altDeg: number): number {
+  return 1 - THREE.MathUtils.smoothstep(altDeg, -9, -1);
+}
 
 /**
  * The sky dome: analytic sky, sun disc and a moon lit in 3D by the real sun direction
@@ -15,6 +34,7 @@ export function buildSkyDome(env: Env) {
     ...env,
     uMoonVis: { value: 0 },
     uMoonIllum: { value: 0 },
+    uMoonTint: { value: new THREE.Vector3(1, 0.98, 0.95) },
   };
   const material = new THREE.ShaderMaterial({
     uniforms,
@@ -30,6 +50,7 @@ export function buildSkyDome(env: Env) {
       ${ENV_GLSL}
       uniform float uMoonVis;
       uniform float uMoonIllum;
+      uniform vec3 uMoonTint;
       varying vec3 vDir;
       void main(){
         vec3 dir = normalize(vDir);
@@ -40,7 +61,7 @@ export function buildSkyDome(env: Env) {
         float sunR = .0072;
         c += uSunLight * smoothstep(cos(sunR * 1.25), cos(sunR), cosA) * 4.5;
 
-        // moon: a sphere lit by the sun
+        // moon: a sphere lit by the sun, reddened optically near the horizon
         vec3 m = normalize(uMoonDir);
         float mr = .0115;
         float along = dot(dir, m);
@@ -51,14 +72,14 @@ export function buildSkyDome(env: Env) {
           vec3 nrm = normalize(tp / mr - m * z);
           float lit = smoothstep(-.04, .12, dot(nrm, uSunDir));
           float maria = fbm(nrm.xy * 2.6 + nrm.z * 1.7 + 3.);
-          vec3 alb = vec3(.92, .9, .85) * (.62 + .45 * smoothstep(.38, .68, maria));
+          vec3 alb = vec3(.92, .9, .85) * (.62 + .45 * smoothstep(.38, .68, maria)) * uMoonTint;
           float edge = 1. - smoothstep(mr * .97, mr * 1.03, dd);
           // the dark side only shows faint earthshine, and the sky in front of the moon stays:
           // a new moon is invisible instead of a dark hole next to the sun
           float earthshine = .012 * (1. - uMoonIllum) * smoothstep(.3, .9, uMoonVis);
           c += alb * (lit * 1.5 + earthshine) * uMoonVis * edge;
         }
-        c += vec3(.45, .5, .6) * pow(max(along, 0.), 1800.) * .08 * uMoonIllum * uMoonVis;
+        c += vec3(.45, .5, .6) * uMoonTint * pow(max(along, 0.), 1800.) * .09 * uMoonIllum * uMoonVis;
 
         gl_FragColor = vec4(c, 1.);
       }
@@ -98,13 +119,14 @@ export function buildCelestial(env: Env, quality: number) {
     mag[i] = Math.pow(r(), 7);
     faint[i] = i < bright ? 0 : 1;
   }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
-  geo.setAttribute('aMag', new THREE.BufferAttribute(mag, 1));
-  geo.setAttribute('aFaint', new THREE.BufferAttribute(faint, 1));
+  let starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  starGeo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+  starGeo.setAttribute('aMag', new THREE.BufferAttribute(mag, 1));
+  starGeo.setAttribute('aFaint', new THREE.BufferAttribute(faint, 1));
+  const starBoost = { value: 0 };
   const starMat = new THREE.ShaderMaterial({
-    uniforms: { uStars: env.uStars, uTime: env.uTime, uDpr: { value: 1 } },
+    uniforms: { uStars: env.uStars, uTime: env.uTime, uDpr: { value: 1 }, uStarBoost: starBoost },
     vertexShader: /* glsl */ `
       attribute vec3 aColor;
       attribute float aMag;
@@ -112,29 +134,46 @@ export function buildCelestial(env: Env, quality: number) {
       uniform float uStars;
       uniform float uTime;
       uniform float uDpr;
+      uniform float uStarBoost;
       varying vec3 vColor;
       varying float vA;
+      varying float vHalo;
       void main(){
         vec4 wp = modelMatrix * vec4(position, 1.);
         vec3 dir = normalize(wp.xyz - cameraPosition);
-        float horizon = smoothstep(.02, .22, dir.y);
-        float tw = .75 + .25 * sin(uTime * (2. + aMag * 3.) + position.x * .37);
-        // light pollution hides faint stars first
-        float visible = smoothstep(0., .4, uStars - (1. - aMag) * .5);
-        // uStars climbs above 1 only when no moonlight washes the sky out
-        visible *= mix(1., smoothstep(1., 1.25, uStars) * .55, aFaint);
-        vA = (.2 + aMag * 2.4) * tw * horizon * uStars * visible;
-        vColor = aColor;
-        gl_PointSize = (1.3 + aMag * 2.6 * (1. - aFaint)) * uDpr;
+        float horizon = smoothstep(.015, .18, dir.y);
+        float lowAir = 1. - smoothstep(.02, .35, dir.y);
+        float phase = position.x * .37 + position.y * .19 + position.z * .29;
+        float twRate = mix(1.8, 6.2, lowAir);
+        float tw = mix(
+          .84 + .16 * sin(uTime * 1.9 + phase),
+          .62 + .38 * sin(uTime * twRate + phase) * cos(uTime * (twRate * .71) - phase * .6),
+          lowAir
+        );
+        // Light pollution & moonlight hide faint stars first; starlight boost lifts faint magnitudes.
+        float visible = smoothstep(0., .38, uStars + uStarBoost * .38 - (1. - aMag) * .45);
+        visible *= mix(1., smoothstep(.55, 1.15, uStars + uStarBoost * .62) * mix(.48, 1.18, uStarBoost), aFaint);
+        vec3 scint = mix(
+          vec3(1.),
+          vec3(1. + .18 * sin(uTime * 7.1 + phase), 1., 1. - .18 * sin(uTime * 7.1 + phase)),
+          lowAir * smoothstep(.45, .85, aMag)
+        );
+        vA = (.18 + pow(aMag, 1.4) * 3.1) * tw * horizon * uStars * (1. + .35 * uStarBoost) * visible;
+        vHalo = smoothstep(.48, .92, aMag) * (1. - aFaint);
+        vColor = aColor * scint;
+        gl_PointSize = clamp((1.15 + pow(aMag, 1.5) * 3.0 * (1. - .55 * aFaint) + uStarBoost * .35 * aMag) * uDpr, 1.0, 9.0);
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
       varying vec3 vColor;
       varying float vA;
+      varying float vHalo;
       void main(){
         float r = length(gl_PointCoord - .5) * 2.;
-        float a = exp(-r * r * 4.) * vA;
+        float core = exp(-r * r * 7.2);
+        float halo = exp(-r * r * 2.1) * .22 * vHalo;
+        float a = (core + halo) * vA;
         if (a < .002) discard;
         gl_FragColor = vec4(vColor * a, 1.);
       }
@@ -143,7 +182,7 @@ export function buildCelestial(env: Env, quality: number) {
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
-  const stars = new THREE.Points(geo, starMat);
+  const stars = new THREE.Points(starGeo, starMat);
   stars.frustumCulled = false;
   stars.renderOrder = -1;
 
@@ -151,7 +190,7 @@ export function buildCelestial(env: Env, quality: number) {
   const ngp = equatorial(192.86, 27.13);
   const gc = equatorial(266.4, -28.94);
   const mwMat = new THREE.ShaderMaterial({
-    uniforms: { uStars: env.uStars, uNgp: { value: ngp }, uGc: { value: gc } },
+    uniforms: { uStars: env.uStars, uNgp: { value: ngp }, uGc: { value: gc }, uStarBoost: starBoost },
     vertexShader: /* glsl */ `
       varying vec3 vLocal;
       varying vec3 vWorldDir;
@@ -165,6 +204,7 @@ export function buildCelestial(env: Env, quality: number) {
     fragmentShader: /* glsl */ `
       ${NOISE_GLSL}
       uniform float uStars;
+      uniform float uStarBoost;
       uniform vec3 uNgp;
       uniform vec3 uGc;
       varying vec3 vLocal;
@@ -177,8 +217,9 @@ export function buildCelestial(env: Env, quality: number) {
         vec2 q = vec2(atan(vLocal.y, vLocal.x) * 3., vLocal.z * 6.);
         float dust = smoothstep(.35, .75, fbm(q * 2.2));
         float lane = 1. - .7 * exp(-b * b / .0012) * smoothstep(.45, .7, fbm(q * 4. + 7.));
-        float a = band * (.35 + .65 * dust) * lane * (.5 + core) * uStars * uStars * smoothstep(.05, .3, vWorldDir.y);
-        gl_FragColor = vec4(vec3(.62, .66, .8) * a * .045, 1.);
+        float strength = uStars * (.045 * uStars + .06 * uStarBoost);
+        float a = band * (.35 + .65 * dust) * lane * (.5 + core) * strength * smoothstep(.04, .28, vWorldDir.y);
+        gl_FragColor = vec4(vec3(.62, .66, .8) * a, 1.);
       }
     `,
     side: THREE.BackSide,
@@ -206,7 +247,21 @@ export function buildCelestial(env: Env, quality: number) {
     m.multiplyMatrices(basis, spin);
     group.quaternion.setFromRotationMatrix(m);
   };
-  return { group, setSidereal, starUniforms: starMat.uniforms };
+  const setCatalog = (cat: StarCatalogBuffers) => {
+    const nextGeo = new THREE.BufferGeometry();
+    nextGeo.setAttribute('position', new THREE.BufferAttribute(cat.positions, 3));
+    nextGeo.setAttribute('aColor', new THREE.BufferAttribute(cat.colors, 3));
+    nextGeo.setAttribute('aMag', new THREE.BufferAttribute(cat.magnitudes, 1));
+    nextGeo.setAttribute('aFaint', new THREE.BufferAttribute(cat.faint, 1));
+    nextGeo.computeBoundingSphere();
+    starGeo.dispose();
+    starGeo = nextGeo;
+    stars.geometry = nextGeo;
+  };
+  const setBoost = (boost: number) => {
+    starBoost.value = THREE.MathUtils.clamp(boost, 0, 1);
+  };
+  return { group, setSidereal, setCatalog, setBoost, starUniforms: starMat.uniforms };
 }
 
 /** Unit vector for right ascension / declination in degrees (equatorial frame). */

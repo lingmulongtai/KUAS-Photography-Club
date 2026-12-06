@@ -1,22 +1,23 @@
 ---
 import SampleBadge from './SampleBadge.astro';
 import { credit, formatDate, rollLabel, type Trip } from '../lib/trips';
-interface Props { trip: Trip }
-const { trip } = Astro.props;
+interface Props { trip: Trip; lang?: 'ja' | 'en'; }
+const { trip, lang = 'ja' } = Astro.props;
+const en = lang === 'en';
 const { title, date, place, summary, photos, sample } = trip.data;
 const photo = photos[0];
 ---
 <article class="trip-card">
-  <a href={`/trips/${trip.id}/`} aria-label={`${title}（${formatDate(date)}）の記録を見る`}>
+  <a href={`/trips/${trip.id}/`} aria-label={en ? `View record: ${title} (${formatDate(date)})` : `${title}（${formatDate(date)}）の記録を見る`}>
     <div class="photo"><img src={photo.src} alt={photo.alt} width="600" height="400" loading="lazy" decoding="async" /></div>
     <div class="body">
-      <p class="edge">{rollLabel(trip)} · <time datetime={date.toISOString().slice(0, 10)}>{formatDate(date)}</time> · {photos.length}枚</p>
+      <p class="edge">{rollLabel(trip, lang)} · <time datetime={date.toISOString().slice(0, 10)}>{formatDate(date)}</time> · {en ? `${photos.length} photos` : `${photos.length}枚`}</p>
       <h3>{title}</h3>
       <p class="small muted">{place}</p>
       <p>{summary}</p>
-      {sample && <SampleBadge />}
+      {sample && <SampleBadge lang={lang} />}
       <p class="credit">{credit(photo, date)}</p>
-      <span class="link-arrow">撮影会の記録へ →</span>
+      <span class="link-arrow">{en ? 'Open outing record →' : '撮影会の記録へ →'}</span>
     </div>
   </a>
 </article>

@@ -15,15 +15,32 @@ export interface Demo {
   resize(width: number, height: number, dpr: number): void;
   /** `dt` is 0 for still frames (first paint, resize, reduced motion). */
   render(t: number, dt: number): void;
+  onContextLost?: () => void;
+  onContextRestored?: () => void;
 }
 
 export type DemoFactory = (renderer: THREE.WebGLRenderer, el: HTMLElement, invalidate: () => void) => Demo;
 
 export interface StageOptions {
   maxDpr?: number;
+  maxPixels?: number;
   antialias?: boolean;
   /** Keep animating while scrolled out of view (default false). */
   alwaysOn?: boolean;
+}
+
+export const MAX_RENDER_PIXELS = 6_220_800;
+
+export function capDprForPixels(
+  width: number,
+  height: number,
+  dpr: number,
+  maxPixels = MAX_RENDER_PIXELS,
+): number {
+  if (!Number.isFinite(dpr) || dpr <= 0) return 1;
+  const area = Math.max(1, width * height);
+  if (area * dpr * dpr <= maxPixels) return dpr;
+  return Math.min(dpr, Math.max(0.25, Math.sqrt(maxPixels / area)));
 }
 
 const motionPreference = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
@@ -39,6 +56,7 @@ interface StageState {
   w: number;
   h: number;
   dpr: number;
+  contextLost: boolean;
 }
 
 export const stageVisibility = { rootMargin: '160px 0px' };
@@ -49,7 +67,7 @@ let last = 0;
 let observer: IntersectionObserver | null = null;
 
 function wantsFrame(st: StageState, still: boolean) {
-  return (st.visible || st.alwaysOn) && !st.demo.paused && (!still || !st.demo.stillOnDemand || st.needsRender);
+  return !st.contextLost && (st.visible || st.alwaysOn) && !st.demo.paused && (!still || !st.demo.stillOnDemand || st.needsRender);
 }
 
 function frame(now: number) {
@@ -130,8 +148,12 @@ export function mountStage(el: HTMLElement, factory: DemoFactory, options: Stage
       return null;
     }
   }
+  const rect = el.getBoundingClientRect();
+  const initW = Math.max(2, Math.round(rect.width));
+  const initH = Math.max(2, Math.round(rect.height));
   const maxDpr = options.maxDpr ?? 2;
-  const initialDpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+  const maxPixels = options.maxPixels ?? MAX_RENDER_PIXELS;
+  const initialDpr = capDprForPixels(initW, initH, Math.min(window.devicePixelRatio || 1, maxDpr), maxPixels);
   renderer.setPixelRatio(initialDpr);
 
   let demo: Demo;
@@ -150,15 +172,17 @@ export function mountStage(el: HTMLElement, factory: DemoFactory, options: Stage
     return null;
   }
 
-  const st: StageState = { el, demo, t: demo.t0 ?? 0, visible: false, needsRender: false, alwaysOn: !!options.alwaysOn, w: 0, h: 0, dpr: initialDpr };
+  const st: StageState = { el, demo, t: demo.t0 ?? 0, visible: false, needsRender: false, alwaysOn: !!options.alwaysOn, w: 0, h: 0, dpr: initialDpr, contextLost: false };
   stages.set(el, st);
 
-  const fit = () => {
+  const applyFit = (force = false) => {
+    if (st.contextLost) return;
     const r = el.getBoundingClientRect();
     const w = Math.max(2, Math.round(r.width));
     const h = Math.max(2, Math.round(r.height));
-    const dpr = Math.min(window.devicePixelRatio || 1, options.maxDpr ?? 2);
-    if (w === st.w && h === st.h && dpr === st.dpr) return;
+    const rawDpr = Math.min(window.devicePixelRatio || 1, options.maxDpr ?? 2);
+    const dpr = capDprForPixels(w, h, rawDpr, maxPixels);
+    if (!force && w === st.w && h === st.h && dpr === st.dpr) return;
     st.w = w;
     st.h = h;
     st.dpr = dpr;
@@ -167,6 +191,23 @@ export function mountStage(el: HTMLElement, factory: DemoFactory, options: Stage
     demo.resize(w, h, dpr);
     if (!demo.paused) demo.render(st.t, 0);
   };
+  const fit = () => applyFit(false);
+  canvas.addEventListener?.('webglcontextlost', (event) => {
+    event.preventDefault();
+    st.contextLost = true;
+    st.needsRender = false;
+    el.classList.add('is-context-lost');
+    syncLoop();
+    demo.onContextLost?.();
+  });
+  canvas.addEventListener?.('webglcontextrestored', () => {
+    st.contextLost = false;
+    el.classList.remove('is-context-lost');
+    demo.onContextRestored?.();
+    applyFit(true);
+    st.needsRender = true;
+    syncLoop();
+  });
   let dprMedia: MediaQueryList | null = null;
   const onDprChange = () => {
     fit();

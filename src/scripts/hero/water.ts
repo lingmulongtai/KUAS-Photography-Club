@@ -107,13 +107,17 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
       attribute float aTidal;
       uniform float uWaterBias;
       uniform float uClearance;
+      uniform mat4 uPlanarVP;
+      uniform float uPlanarPlaneY;
       varying float vStable;
       varying vec3 vWater;
       varying vec3 vWorld;
       varying float vTidal;
+      varying vec4 vReflClip;
       void main(){
         vec3 p = position;
         vWorld = p;
+        vReflClip = uPlanarVP * vec4(p.x, uPlanarPlaneY, p.z, 1.);
         vStable=aStable;vWater=aWater;vTidal=aTidal;
         vec3 toCam = cameraPosition - p;
         float dist = length(toCam);
@@ -142,6 +146,30 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
       varying float vStable;
       varying vec3 vWater;
       varying float vTidal;
+      uniform float uWaterSunVis;
+      uniform vec2 uWaterSunOrigin;
+      uniform sampler2D uPlanarTex;
+      uniform float uPlanarMix;
+      uniform float uPlanarPlaneY;
+      uniform float uPlanarTol;
+      varying vec4 vReflClip;
+
+      vec3 blendPlanarReflection(vec3 fallbackRefl, vec2 slope, float distToCam, bool calm) {
+        if (uPlanarMix <= .001 || vReflClip.w <= .01) return fallbackRefl;
+        vec2 baseUv = (vReflClip.xy / max(vReflClip.w, .0001)) * .5 + .5;
+        vec2 reflUv = baseUv + slope * (calm ? .14 : .22);
+        vec2 uv = clamp(reflUv, vec2(.004), vec2(.996));
+        vec3 refl = textureLod(uPlanarTex, uv, 0.).rgb;
+        bool ok = refl.r < 1e20 && refl.g < 1e20 && refl.b < 1e20 && refl.r > -1e20 && refl.g > -1e20 && refl.b > -1e20;
+        if (!ok || any(isnan(refl))) return fallbackRefl;
+        refl = clamp(refl, 0., 2000.);
+        vec2 edge = min(baseUv, 1. - baseUv);
+        float edgeFade = smoothstep(0., .06, min(edge.x, edge.y));
+        float planeFade = 1. - smoothstep(uPlanarTol * .3, uPlanarTol, abs(vWorld.y - uPlanarPlaneY));
+        float distFade = 1. - smoothstep(6000., 18000., distToCam);
+        float mixAmt = clamp(uPlanarMix * edgeFade * planeFade * distFade, 0., .96);
+        return mix(fallbackRefl, refl, mixAmt);
+      }
 
       // Multi-octave rotated organic wave height (zero periodic grid regularity).
       float waveHeight(vec2 p, vec2 drift, float fine, float med, float broad){
@@ -238,22 +266,33 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
           sky = mix(sky, cCol, cMask * .4);
         }
         float csh = cloudShadow(vWorld);
-        float sunSpark = csh * (1. + .32 * smoothstep(.64, .96, csh) * uSunbreak);
+        float localOcc = 1. - smoothstep(4500., 14000., length(q - uWaterSunOrigin));
+        float sunVis = mix(1., clamp(uWaterSunVis, 0., 1.), localOcc);
+        float directVis = csh * sunVis;
+        float sunSpark = directVis * (1. + .32 * smoothstep(.64, .96, directVis) * uSunbreak);
         float az = atan(rn.x, rn.z);
         float ridge = .04 + .035 * vnoise(vec2(az * 3.2 + q.x * .00003, q.y * .00003 + 3.7));
         float sill = 1. - smoothstep(ridge * .6, ridge * 1.15 + .015, rn.y);
-        vec3 shoreCol = vec3(.09, .10, .11) * (skyLight(vec3(0., .7, .7)) + uSunLight * max(uSunDir.y, 0.) * .5 * csh);
+        vec3 shoreCol = vec3(.09, .10, .11) * (skyLight(vec3(0., .7, .7)) + uSunLight * max(uSunDir.y, 0.) * .5 * directVis);
         if (uCity > .01) {
           float glow = exp(-rn.y * 16.) * (.45 + .55 * vnoise(vec2(az * 12. + q.x * .0003, q.y * .0003)));
           shoreCol += vec3(1., .64, .32) * glow * uCity * .24;
         }
+        float distToCam = length(vWorld - cameraPosition);
         vec3 envRefl = mix(sky, shoreCol, sill * .48);
-        vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * (csh + .16 * sunSpark);
-        vec3 col = mix(vec3(.009, .031, .047) * ambient, envRefl, fres);
+        envRefl = blendPlanarReflection(envRefl, slope, distToCam, false);
+        vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * (directVis + .16 * sunSpark);
+        float seaUnresolved = clamp((1. - med) * .48 + (1. - broad) * .52, 0., 1.);
+        float seaFres = fres * mix(1., .88, seaUnresolved);
+        vec3 col = mix(vec3(.009, .031, .047) * ambient, envRefl, seaFres);
         float sunDot = max(dot(rn, uSunDir), 0.);
         float moonDot = max(dot(rn, uMoonDir), 0.);
-        col += uSunLight * sunSpark * (pow(sunDot, 170.) * .55 + pow(sunDot, 24.) * .065);
-        col += uMoonLight * (pow(moonDot, 170.) * 2.8 + pow(moonDot, 24.) * .28);
+        float seaTight = mix(170., 56., seaUnresolved);
+        float seaBroad = mix(24., 16., seaUnresolved);
+        float seaTightGain = mix(1., .42, seaUnresolved);
+        float seaBroadGain = mix(1., 1.2, seaUnresolved);
+        col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (.55 * seaTightGain) + pow(sunDot, seaBroad) * (.065 * seaBroadGain));
+        col += uMoonLight * (pow(moonDot, seaTight) * (2.8 * seaTightGain) + pow(moonDot, seaBroad) * (.28 * seaBroadGain));
         return col;
       }
 
@@ -312,21 +351,31 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
         vec3 rn = normalize(r);
 
         float csh = cloudShadow(vWorld);
-        float sunSpark = csh * (1. + .32 * smoothstep(.64, .96, csh) * uSunbreak);
+        float localOcc = 1. - smoothstep(4500., 14000., length(q - uWaterSunOrigin));
+        float sunVis = mix(1., clamp(uWaterSunVis, 0., 1.), localOcc);
+        float directVis = csh * sunVis;
+        float sunSpark = directVis * (1. + .32 * smoothstep(.64, .96, directVis) * uSunbreak);
+        float distToCam = length(vWorld - cameraPosition);
+        float unresolved = clamp((1. - fine) * .30 + (1. - med) * .38 + (1. - broad) * .32, 0., 1.);
         float facing = clamp(dot(-view, n), 0., 1.);
-        float fres = .04 + .90 * pow(1. - facing, 4.6);
+        float fres = (.04 + .90 * pow(1. - facing, 4.6)) * mix(1., .86, unresolved);
         vec3 deep = lake ? vec3(.009, .032, .045) : river ? vec3(.020, .039, .033) : vec3(.016, .032, .024);
-        vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * (csh + .16 * sunSpark);
-        vec3 envRefl = reflectScenery(rn, vWorld, lake, river, csh);
+        vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * (directVis + .16 * sunSpark);
+        vec3 envRefl = reflectScenery(rn, vWorld, lake, river, directVis);
+        envRefl = blendPlanarReflection(envRefl, slope, distToCam, !lake && !river);
         vec3 col = mix(deep * ambient, envRefl, fres);
 
-        // Dual-lobe solar & lunar specular sparkle.
+        // Dual-lobe solar & lunar specular sparkle with unresolved wave roughness at range.
         float sunDot = max(dot(rn, uSunDir), 0.);
         float moonDot = max(dot(rn, uMoonDir), 0.);
-        float tight = lake ? 180. : river ? 120. : 240.;
-        float broadGloss = lake ? 26. : river ? 20. : 38.;
-        col += uSunLight * sunSpark * (pow(sunDot, tight) * .55 + pow(sunDot, broadGloss) * .065);
-        col += uMoonLight * (pow(moonDot, tight) * 2.8 + pow(moonDot, broadGloss) * .28);
+        float baseTight = lake ? 180. : river ? 120. : 240.;
+        float baseBroad = lake ? 26. : river ? 20. : 38.;
+        float tight = mix(baseTight, baseTight * .28, unresolved);
+        float broadGloss = mix(baseBroad, baseBroad * .65, unresolved);
+        float tightGain = mix(1., .38, unresolved);
+        float broadGain = mix(1., 1.25, unresolved);
+        col += uSunLight * sunSpark * (pow(sunDot, tight) * (.55 * tightGain) + pow(sunDot, broadGloss) * (.065 * broadGain));
+        col += uMoonLight * (pow(moonDot, tight) * (2.8 * tightGain) + pow(moonDot, broadGloss) * (.28 * broadGain));
         // Tidal reaches take on the sea's surface towards their mouths.
         if (vTidal > .001) col = mix(col, seaSurface(q, footprint), vTidal);
         gl_FragColor = vec4(applyHaze(col, vec3(0.), vWorld), 1.);

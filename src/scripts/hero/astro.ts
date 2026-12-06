@@ -184,6 +184,19 @@ export function directionFrom(body: SkyBody): [number, number, number] {
   return [c * Math.sin(body.azimuth), Math.sin(body.altitude), -c * Math.cos(body.azimuth)];
 }
 
+/** A Date for `minutes` past midnight Japan time on an explicit JST calendar date. */
+export function jstDateFromYMD(year: number, month: number, day: number, minutes: number) {
+  const midnightUtc = Date.UTC(year, month - 1, day) - 9 * 3600000;
+  return new Date(midnightUtc + minutes * 60000);
+}
+
+/** Eight-point compass direction for an azimuth angle (radians, 0 = north, π/2 = east). */
+export function compassPoint(azimuthRad: number) {
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
+  const deg = (((azimuthRad * 180) / Math.PI) % 360 + 360) % 360;
+  return dirs[Math.round(deg / 45) & 7];
+}
+
 /** A Date for `minutes` past midnight Japan time on the same JST day as `ref`. */
 export function jstDateAt(ref: Date, minutes: number) {
   const jst = new Date(ref.getTime() + 9 * 3600000);

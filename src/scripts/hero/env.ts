@@ -11,6 +11,13 @@ export const EMPTY_CLOUD_COLUMNS = (() => {
   return tex;
 })();
 
+/** 1x1 zero RGBA texture bound before planar water reflections render. */
+export const EMPTY_PLANAR_TEX = (() => {
+  const tex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
+  tex.needsUpdate = true;
+  return tex;
+})();
+
 /**
  * Uniforms shared by every material in the hero scene.
  * Materials reference these same objects, so updating a value here updates the whole scene.
@@ -82,6 +89,13 @@ export function createEnv() {
     uCloudShadowSun: { value: new THREE.Vector3(0, 1, 0) },
     uCloudShadowBlur: { value: new THREE.Vector2() },
     uSunbreak: { value: 0 },
+    uWaterSunVis: { value: 1 },
+    uWaterSunOrigin: { value: new THREE.Vector2() },
+    uPlanarTex: { value: EMPTY_PLANAR_TEX as THREE.Texture },
+    uPlanarMix: { value: 0 },
+    uPlanarPlaneY: { value: 0 },
+    uPlanarTol: { value: 4.5 },
+    uPlanarVP: { value: new THREE.Matrix4() },
   };
 }
 

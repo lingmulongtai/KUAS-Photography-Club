@@ -1,0 +1,163 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import * as THREE from 'three';
+import { buildSync } from 'esbuild';
+import {
+  computeObliqueClipProjection,
+  computeTerrainSunVisibility,
+  pickReflectionSite,
+  REFLECTION_SITES,
+} from '../src/scripts/hero/water-reflection.ts';
+
+function loadWaterModules() {
+  const compiled = buildSync({
+    stdin: {
+      resolveDir: process.cwd(),
+      contents: `
+        export { createEnv } from './src/scripts/hero/env.ts';
+        export { waterMaterial } from './src/scripts/hero/water.ts';
+      `,
+    },
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    external: ['three'],
+    write: false,
+  }).outputFiles[0].text;
+  const mod = { exports: {} };
+  const require = createRequire(import.meta.url);
+  new Function('require', 'module', 'exports', compiled)(
+    (id) => (id === 'three' ? THREE : require(id)),
+    mod,
+    mod.exports,
+  );
+  return mod.exports;
+}
+
+const { createEnv, waterMaterial } = loadWaterModules();
+
+test('computeObliqueClipProjection maps water plane to near clip (-1) and clips submerged geometry', () => {
+  const planeY = 85;
+  const realCam = new THREE.PerspectiveCamera(40, 16 / 9, 20, 150000);
+  realCam.position.set(15000, 180, -3200);
+  realCam.lookAt(15000, 140, -6000);
+  realCam.updateMatrixWorld(true);
+  realCam.updateProjectionMatrix();
+
+  const fwd = new THREE.Vector3();
+  realCam.getWorldDirection(fwd);
+
+  const virtCam = new THREE.PerspectiveCamera(40, 16 / 9, 20, 150000);
+  virtCam.position.set(realCam.position.x, 2 * planeY - realCam.position.y, realCam.position.z);
+  virtCam.up.set(0, 1, 0);
+  virtCam.lookAt(virtCam.position.x + fwd.x, virtCam.position.y - fwd.y, virtCam.position.z + fwd.z);
+  virtCam.updateMatrixWorld(true);
+  virtCam.updateProjectionMatrix();
+
+  const worldPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -planeY);
+  const viewPlane = worldPlane.clone().applyMatrix4(virtCam.matrixWorldInverse);
+  const oblique = computeObliqueClipProjection(
+    virtCam.projectionMatrix,
+    new THREE.Vector4(viewPlane.normal.x, viewPlane.normal.y, viewPlane.normal.z, viewPlane.constant),
+  );
+  const vp = new THREE.Matrix4().multiplyMatrices(oblique, virtCam.matrixWorldInverse);
+
+  const projectZ = (worldPt) => {
+    const c = new THREE.Vector4(worldPt.x, worldPt.y, worldPt.z, 1).applyMatrix4(vp);
+    return c.z / c.w;
+  };
+
+  // Water plane ahead of camera lies cleanly on the oblique near plane (z_ndc = -1).
+  const onWaterZ = projectZ(new THREE.Vector3(15000, planeY, -5500));
+  assert.ok(Math.abs(onWaterZ + 1) < 1e-4, `water plane z_ndc = ${onWaterZ}`);
+
+  // Mountain peak above water plane stays inside (-1, 1).
+  const peakZ = projectZ(new THREE.Vector3(15000, planeY + 420, -6500));
+  assert.ok(peakZ > -1 && peakZ < 1, `mountain peak z_ndc = ${peakZ}`);
+
+  // Submerged point below water plane is clipped behind near plane (< -1).
+  const submergedZ = projectZ(new THREE.Vector3(15000, planeY - 60, -5500));
+  assert.ok(submergedZ < -1, `submerged point z_ndc = ${submergedZ}`);
+
+  // Degenerate view plane behind frustum falls back safely to base projection.
+  const fallback = computeObliqueClipProjection(virtCam.projectionMatrix, new THREE.Vector4(0, 0, 1, -1e9));
+  assert.deepEqual(Array.from(fallback.elements), Array.from(virtCam.projectionMatrix.elements));
+});
+
+test('computeTerrainSunVisibility handles clear basins, blocked ridges, horizon, and grazing crests', () => {
+  const origin = { x: 0, y: 85, z: 0 };
+  const dir = new THREE.Vector3(1, 0.08, 0).normalize();
+
+  assert.equal(computeTerrainSunVisibility(origin, dir, () => 40), 1);
+  assert.equal(computeTerrainSunVisibility(origin, { x: 1, y: 0, z: 0 }, () => 40), 0);
+  assert.equal(computeTerrainSunVisibility(origin, { x: 1, y: -0.1, z: 0 }, () => 40), 0);
+
+  // High mountain at d = 3000 m blocks the low 4.6 deg sun.
+  const blocked = computeTerrainSunVisibility(origin, dir, (x) => (x > 2500 && x < 4000 ? 600 : 40));
+  assert.equal(blocked, 0);
+
+  // Grazing crest just above the angular -0.008..0.02 transition yields partial visibility in (0, 1).
+  const raySlope = dir.y / Math.hypot(dir.x, dir.z);
+  const grazing = computeTerrainSunVisibility(origin, dir, (x) => origin.y + raySlope * x + 0.005 * x);
+  assert.ok(grazing > 0 && grazing < 1, `expected partial grazing visibility, got ${grazing}`);
+});
+
+test('pickReflectionSite selects nearby water bodies only below ceiling and above surface', () => {
+  const yogo = REFLECTION_SITES.find((s) => s.id === 'yogo');
+  const kamo = REFLECTION_SITES.find((s) => s.id === 'kamo');
+  assert.ok(yogo && kamo);
+
+  const atYogo = pickReflectionSite({ x: yogo.x + 120, y: yogo.y + 45, z: yogo.z - 80 }, -0.1);
+  assert.equal(atYogo?.site.id, 'yogo');
+  assert.ok(atYogo && atYogo.weight > 0.9);
+
+  const atKamo = pickReflectionSite({ x: kamo.x, y: kamo.y + 120, z: kamo.z }, -0.2);
+  assert.equal(atKamo?.site.id, 'kamo');
+
+  assert.equal(pickReflectionSite({ x: yogo.x, y: yogo.y + 0.2, z: yogo.z }, -0.1), null);
+  assert.equal(pickReflectionSite({ x: yogo.x, y: yogo.y + yogo.maxAlt + 100, z: yogo.z }, -0.1), null);
+  assert.equal(pickReflectionSite({ x: yogo.x, y: yogo.y + 100, z: yogo.z }, 0.6), null);
+  assert.equal(pickReflectionSite({ x: 150000, y: 120, z: 150000 }, -0.1), null);
+  // High ridge panoramas (e.g. Shogunzuka) stay outside the low/close kamo mirror envelope.
+  assert.equal(pickReflectionSite({ x: 2400, y: 260, z: -200 }, -0.1), null);
+});
+
+test('water.ts and regional-ground.ts keep sea shaders synchronized with textureLod, uWaterSunOrigin, and uPlanarTol', () => {
+  const waterSrc = readFileSync(new URL('../src/scripts/hero/water.ts', import.meta.url), 'utf8');
+  const groundSrc = readFileSync(new URL('../src/scripts/hero/regional-ground.ts', import.meta.url), 'utf8');
+  assert.match(waterSrc, /textureLod\(uPlanarTex,/);
+  assert.doesNotMatch(waterSrc, /texture2D\(uPlanarTex,/);
+  assert.match(waterSrc, /uniform\s+vec2\s+uWaterSunOrigin;/);
+  assert.match(waterSrc, /uniform\s+float\s+uPlanarTol;/);
+  assert.match(groundSrc, /textureLod\(uPlanarTex,/);
+  assert.match(groundSrc, /uWaterSunOrigin/);
+  assert.match(groundSrc, /uWaterSunVis/);
+  assert.match(groundSrc, /seaUnresolved/);
+});
+
+test('waterMaterial declares planar reflection/occlusion uniforms and samples derivatives before discard/branches', () => {
+  const env = createEnv();
+  const mat = waterMaterial(env, { uRoads: { value: null }, uRoadsOn: { value: 0 } }, 0.35, true);
+  assert.ok(mat.uniforms.uWaterSunVis);
+  assert.ok(mat.uniforms.uPlanarTex);
+  assert.ok(mat.uniforms.uPlanarMix);
+  assert.ok(mat.uniforms.uPlanarVP);
+  assert.match(mat.vertexShader, /uniform\s+mat4\s+uPlanarVP;/);
+  assert.match(mat.vertexShader, /varying\s+vec4\s+vReflClip;/);
+  assert.match(mat.fragmentShader, /uniform\s+float\s+uWaterSunVis;/);
+  assert.match(mat.fragmentShader, /uniform\s+sampler2D\s+uPlanarTex;/);
+  assert.match(mat.fragmentShader, /blendPlanarReflection\s*\(/);
+
+  const mainIdx = mat.fragmentShader.indexOf('void main()');
+  const mainBody = mat.fragmentShader.slice(mainIdx);
+  const dFdxIdx = mainBody.indexOf('dFdx(');
+  const dFdyIdx = mainBody.indexOf('dFdy(');
+  const firstIfIdx = mainBody.indexOf('if (');
+  const discardIdx = mainBody.indexOf('discard;');
+  assert.ok(dFdxIdx > 0 && dFdyIdx > 0);
+  assert.ok(dFdxIdx < firstIfIdx && dFdyIdx < firstIfIdx, 'derivatives precede any if branch in main()');
+  assert.ok(dFdxIdx < discardIdx && dFdyIdx < discardIdx, 'derivatives precede discard in main()');
+  mat.dispose();
+});

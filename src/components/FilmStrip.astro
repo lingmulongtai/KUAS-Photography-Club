@@ -12,17 +12,20 @@ interface Props {
   strips: StripPhoto[][];
   label?: string;
   class?: string;
+  lang?: 'ja' | 'en';
 }
-const { strips, label = '撮影会の写真が並んだフィルム', class: className } = Astro.props;
+const { strips, lang = 'ja', class: className, label } = Astro.props;
+const en = lang === 'en';
+const ariaLabel = label ?? (en ? 'Film strip of club outing photos' : '撮影会の写真が並んだフィルム');
 const stamp = (d: Date) =>
   `'${String(d.getFullYear()).slice(2)} ${String(d.getMonth() + 1).padStart(2, '0')} ${String(d.getDate()).padStart(2, '0')}`;
 const data = strips.map((s) => s.map((p) => ({ src: p.src, stamp: stamp(p.date), portrait: !!p.portrait })));
 ---
 <div class:list={['stage', 'film-stage', className]} data-demo="film" data-strips={JSON.stringify(data)}>
-  <canvas aria-label={label}></canvas>
+  <canvas aria-label={ariaLabel}></canvas>
   <div class="hud">
     <div class="row"><span class="tag">KUAS 400 · 36 EXP</span><span class="tag" data-frame>▸ 12A</span></div>
-    <div class="row"><span class="tag hint-tag">カーソルを左右に動かすと流れる速さが変わります</span></div>
+    <div class="row"><span class="tag hint-tag">{en ? 'Move cursor left or right to change scroll speed' : 'カーソルを左右に動かすと流れる速さが変わります'}</span></div>
   </div>
 </div>
 

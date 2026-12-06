@@ -91,9 +91,11 @@ const vertexShader = `
     gl_Position=projectionMatrix*viewMatrix*vec4(position,1.);
   }`;
 const fragmentShader = `
-  uniform sampler2D uPhoto,uMidPhoto,uClose,uDistrict,uInset;
+  uniform sampler2D uPhoto,uMidPhoto,uClose,uDistrict,uInset,uPlanarTex;
   uniform vec4 uMidPhotoBox,uCloseBox,uDistrictBox,uInsetBox,uKyotoBox;
-  uniform float uMidPhotoMatch,uCloseMatch,uGroundFar;
+  uniform float uMidPhotoMatch,uCloseMatch,uGroundFar,uWaterSunVis,uPlanarMix,uPlanarPlaneY,uPlanarTol;
+  uniform vec2 uWaterSunOrigin;
+  uniform mat4 uPlanarVP;
   varying vec2 vUv;
   varying vec3 vWorld,vNormal;
   ${ENV_GLSL}
@@ -147,22 +149,46 @@ const fragmentShader = `
       sky=mix(sky,cCol,cMask*.4);
     }
     float csh=cloudShadow(wp);
-    float sunSpark=csh*(1.+.32*smoothstep(.64,.96,csh)*uSunbreak);
+    float localOcc=1.-smoothstep(4500.,14000.,length(q-uWaterSunOrigin));
+    float sunVis=mix(1.,clamp(uWaterSunVis,0.,1.),localOcc);
+    float directVis=csh*sunVis;
+    float sunSpark=directVis*(1.+.32*smoothstep(.64,.96,directVis)*uSunbreak);
     float az=atan(rn.x,rn.z);
     float ridge=.04+.035*vnoise(vec2(az*3.2+q.x*.00003,q.y*.00003+3.7));
     float sill=1.-smoothstep(ridge*.6,ridge*1.15+.015,rn.y);
-    vec3 shoreCol=vec3(.09,.10,.11)*(skyLight(vec3(0.,.7,.7))+uSunLight*max(uSunDir.y,0.)*.5*csh);
+    vec3 shoreCol=vec3(.09,.10,.11)*(skyLight(vec3(0.,.7,.7))+uSunLight*max(uSunDir.y,0.)*.5*directVis);
     if(uCity>.01){
       float glow=exp(-rn.y*16.)*(.45+.55*vnoise(vec2(az*12.+q.x*.0003,q.y*.0003)));
       shoreCol+=vec3(1.,.64,.32)*glow*uCity*.24;
     }
     vec3 envRefl=mix(sky,shoreCol,sill*.48);
-    vec3 ambient=skyLight(vec3(0.,1.,0.))+uSunLight*max(uSunDir.y,0.)*(csh+.16*sunSpark);
-    vec3 col=mix(vec3(.009,.031,.047)*ambient,envRefl,fres);
+    if(uPlanarMix>.001){
+      vec4 reflClip=uPlanarVP*vec4(wp.x,uPlanarPlaneY,wp.z,1.);
+      if(reflClip.w>.01){
+        vec2 baseUv=(reflClip.xy/max(reflClip.w,.0001))*.5+.5;
+        vec2 uv=clamp(baseUv+slope*.22,vec2(.004),vec2(.996));
+        vec3 refl=textureLod(uPlanarTex,uv,0.).rgb;
+        bool ok=refl.r<1e20 && refl.g<1e20 && refl.b<1e20 && refl.r>-1e20 && refl.g>-1e20 && refl.b>-1e20;
+        if(ok && !any(isnan(refl))){
+          refl=clamp(refl,0.,2000.);
+          vec2 edge=min(baseUv,1.-baseUv);
+          float edgeFade=smoothstep(0.,.06,min(edge.x,edge.y));
+          float planeFade=1.-smoothstep(uPlanarTol*.3,uPlanarTol,abs(wp.y-uPlanarPlaneY));
+          float distFade=1.-smoothstep(6000.,18000.,length(wp-cameraPosition));
+          envRefl=mix(envRefl,refl,clamp(uPlanarMix*edgeFade*planeFade*distFade,0.,.96));
+        }
+      }
+    }
+    vec3 ambient=skyLight(vec3(0.,1.,0.))+uSunLight*max(uSunDir.y,0.)*(directVis+.16*sunSpark);
+    float seaUnresolved=clamp((1.-med)*.48+(1.-broad)*.52,0.,1.);
+    float seaFres=fres*mix(1.,.88,seaUnresolved);
+    vec3 col=mix(vec3(.009,.031,.047)*ambient,envRefl,seaFres);
     float sunDot=max(dot(rn,uSunDir),0.);
     float moonDot=max(dot(rn,uMoonDir),0.);
-    col+=uSunLight*sunSpark*(pow(sunDot,170.)*.55+pow(sunDot,24.)*.065);
-    col+=uMoonLight*(pow(moonDot,170.)*2.8+pow(moonDot,24.)*.28);
+    float seaTight=mix(170.,56.,seaUnresolved),seaBroad=mix(24.,16.,seaUnresolved);
+    float seaTightGain=mix(1.,.42,seaUnresolved),seaBroadGain=mix(1.,1.2,seaUnresolved);
+    col+=uSunLight*sunSpark*(pow(sunDot,seaTight)*(.55*seaTightGain)+pow(sunDot,seaBroad)*(.065*seaBroadGain));
+    col+=uMoonLight*(pow(moonDot,seaTight)*(2.8*seaTightGain)+pow(moonDot,seaBroad)*(.28*seaBroadGain));
     return fadeHorizon(applyHaze(col,vec3(0.),wp),wp);
   }
   void main(){

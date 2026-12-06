@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { Demo } from '../gl/stage';
+import { capDprForPixels, type Demo } from '../gl/stage';
+export { MAX_RENDER_PIXELS, capDprForPixels } from '../gl/stage';
 import { createEnv } from './env';
 import { KYOTO, directionFrom, jstMinutes, jstParts, localSiderealAngle, moonPosition, sunPosition } from './astro';
 import { createLook, kelvin, lookAt, phaseName, windowsLit } from './palette';
@@ -16,7 +17,8 @@ import {createGroundRelief} from './ground-relief';
 import { initialNormals } from './initial-normals';
 import { normalMapBytes } from './normal-map';
 import { applySouthernNightLights } from './southern-night-lights';
-import { buildCelestial, buildSkyDome } from './sky';
+import { buildCelestial, buildSkyDome, moonTint, RADIUS as SKY_RADIUS, starlightNightFactor } from './sky';
+import { parseStarCatalog } from './stars-data';
 import { createPost } from './post';
 import { createSunRays } from './sun-rays';
 import { createPanoramaCity } from './panorama-city';
@@ -31,6 +33,7 @@ import { buildRoadField } from './roads';
 import { BUILDINGS_BOX, CAMPUS_CENTER } from './geo';
 import { buildBeacons, buildLandmarks } from './landmarks';
 import { biwaSurface, buildWaterAsync, osakaWaterSurface, waterSteps, type BiwaSurface } from './water';
+import { createWaterReflection } from './water-reflection';
 import { buildBiwaBridges } from './biwa-bridges';
 import { buildKansaiAirportsAsync } from './airports';
 import { buildOsakaLandmarksAsync, inLandmarkTreeExclusion } from './osaka-landmarks';
@@ -58,7 +61,8 @@ import { buildDaimonji, fireClearing } from './daimonji';
 import { landmarkOrbit } from './landmark-orbit';
 import { createIdleCamera } from './idle-camera';
 import { createSharedPhotoSlot } from './shared-photo';
-import { VIEWS, flightLift, openingPanorama, viewBelowClouds, type ViewDef, type HeroView, type HeroDestination } from './views';
+import { PANORAMA_VIEWS, VIEWS, flightLift, openingPanorama, viewBelowClouds, type ViewDef, type HeroView, type HeroDestination } from './views';
+import type { ViewShareState } from './view-share';
 import { openingPriorities } from './opening-priority';
 export type { HeroView, HeroDestination } from './views';
 import { buildOcclusion, occlusionFile, occlusionTexture } from './building-occlusion';
@@ -100,6 +104,7 @@ import {sacredForBox,sacredMatcher,type SacredSite} from '../kansai/sacred-sites
 export interface HeroStatus {
   minutes: number;
   altitude: number;
+  azimuth: number;
   phase: string;
   kelvin: number | null;
   moonAge: number;
@@ -109,6 +114,7 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   lang?: 'ja' | 'en';
   requestedOpening?: string | null;
   previousOpening?: string | null;
+  initialShare?: ViewShareState | null;
   /** Date to render for this frame. */
   now: () => Date;
   /** Cumulative minutes explicitly travelled by a time preset, excluding the live clock. */
@@ -133,6 +139,8 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   avoid?: () => { x: number; y: number; w: number; h: number }[];
   /** Called immediately once scene building completes so the stage loop paints without delay. */
   onBuilt?: () => void;
+  onContextLost?: () => void;
+  onContextRestored?: () => void;
 }
 
 export type HeroMode = 'city' | 'campus';
@@ -149,7 +157,7 @@ export function createHero(
   renderer: THREE.WebGLRenderer,
   el: HTMLElement,
   opts: HeroOptions,
-): Demo & { burst(n: number): void; flyTo(to: 'campus' | HeroView): void;setSeason(season:Season):void; setLanguage(lang: 'ja' | 'en'): void; setExploring(enabled:boolean):void; setTouchMove(forward:number,side:number,up:number,fast:boolean):void; invalidateLabels():void; readonly exploring:boolean; readonly mode: HeroMode; readonly view: HeroView; readonly orbiting:boolean } {
+): Demo & { burst(n: number): void; flyTo(to: 'campus' | HeroView): void;setSeason(season:Season):void; setStarlight(enabled:boolean):void; readonly starlight:boolean; setLanguage(lang: 'ja' | 'en'): void; setExploring(enabled:boolean):void; setTouchMove(forward:number,side:number,up:number,fast:boolean):void; invalidateLabels():void; getShareState():ViewShareState; readonly exploring:boolean; readonly mode: HeroMode; readonly view: HeroView; readonly orbiting:boolean } {
   // Reading shader diagnostic logs synchronously can drain the GPU queue on the first district draw.
   if(import.meta.env.PROD)renderer.debug.checkShaderErrors=false;
   const env = createEnv();
@@ -205,6 +213,7 @@ export function createHero(
   let pixelRatio = 1;
   const pointLayers: { uScale: { value: number }; uDpr: { value: number } }[] = [];
   const snow=buildSnow(env,opts.quality);scene.add(snow.points);
+  const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points]);
   let labelLanguage = opts.lang ?? 'ja';
   let labels: ReturnType<typeof createLabels> | null = null;
   let campusModel: THREE.Mesh | null = null;
@@ -287,6 +296,9 @@ export function createHero(
   let cancelTreePlanting: (() => void) | null = null;
   let updateGroundRelief: ((x:number,z:number) => void) | undefined;
   let updateStation: (() => void) | undefined;
+  let coreRoadField: ReturnType<typeof buildRoadField> | null = null;
+  let rebuildCoreRoads: (() => void) | null = null;
+  let rebuildRegionRoads: (() => void) | null = null;
   let lastTrafficLights: boolean | undefined;
   let driveCars: ((dt: number) => void) | null = null;
   let warmRegionalOnInteract: (() => void) | undefined;
@@ -330,11 +342,17 @@ export function createHero(
     if (heroOpened) drainPostOpenUpgrades();
   };
   let mustPaint = false;
+  let shareApplied = false;
+  let shareCancelled = false;
+  let pendingShareLook: { y: number; p: number; z: number } | null = null;
+  let pendingShareFlightId = 0;
+  let applyInitialShare = () => {};
   const loading = createHeroLoading({
     ...opts,
     onReady: () => {
       heroOpened = true;
       opts.onReady?.();
+      applyInitialShare();
       setTimeout(drainPostOpenUpgrades, 0);
     },
   }, 20, 1);
@@ -365,6 +383,10 @@ export function createHero(
     const railwaysData = loadBinary('railways.json.gz');
     const cityCoverage = coverageFor('buildings.bin');
     const coreForestBits = forestBits('lines.bin');
+    const maxCatalogStars = opts.quality >= 0.9 ? undefined : opts.quality >= 0.75 ? 5000 : 3200;
+    void loadBinary('stars.bin')
+      .then((bytes) => celestial.setCatalog(parseStarCatalog(bytes, SKY_RADIUS * 0.9, maxCatalogStars)))
+      .catch((err) => console.warn('BSC5 star catalog unavailable; using procedural stars', err));
     const landmarkCatalogPromise = kansaiJson<{id:string;lon:number;lat:number;rings:Ring[]}[]>('landmarks/index.json').catch(() => []);
     const coreSacredPromise = sacredForBox(BUILDINGS_BOX).catch(error => {
       console.warn('Core sacred footprints unavailable', error);
@@ -480,7 +502,10 @@ export function createHero(
     const [hf, wide, outer] = await Promise.all([elevation, widePromise, outerPromise]);
     travelBounds=hf.bounds;
     groundAt = (x, z) => hf.height(x, z);
-    view=openingPanorama(groundAt,clouds.weather.base,opts.previousOpening??null,opts.requestedOpening??null);
+    const sharePanorama = opts.initialShare?.v && (PANORAMA_VIEWS as readonly string[]).includes(opts.initialShare.v)
+      ? opts.initialShare.v
+      : null;
+    view=openingPanorama(groundAt,clouds.weather.base,opts.previousOpening??null,opts.requestedOpening??sharePanorama);
     VIEW=currentView(view);
     const priorities=openingPriorities(VIEW);
     // Start only the surrounding resident surveys actually visible in the opening foreground right away.
@@ -656,6 +681,7 @@ export function createHero(
       const biwaBridges=buildBiwaBridges(env);
       await Promise.all([prepare(lake),prepare(biwaBridges)]);
       scene.add(lake,biwaBridges);
+      waterReflection.registerWater(lake);
       return true;
     }).catch(error=>{lakeReady=undefined;console.warn('Lake survey unavailable',error);return false;});
     const openingLake = priorities.biwa === 'opening' ? ensureLake() : Promise.resolve(false);
@@ -911,12 +937,19 @@ export function createHero(
     const roadBox:Box=[...BUILDINGS_BOX];
     if(transportLines.length&&meta.basinTransport)roadBox[3]=meta.basinTransport.box[3];
     const fieldSize=Math.min(renderer.capabilities.maxTextureSize,lite?2048:4096);
-    terrain.uniforms.uRoads.value=buildRoadField(renderer,lines.concat(transportLines),fieldSize,roadBox,true).texture;
+    const coreRoadLines=lines.concat(transportLines);
+    const bakeCoreRoads=()=>{
+      coreRoadField?.dispose();
+      coreRoadField=buildRoadField(renderer,coreRoadLines,fieldSize,roadBox,true);
+      terrain.uniforms.uRoads.value=coreRoadField.texture;
+    };
+    bakeCoreRoads();
+    rebuildCoreRoads=bakeCoreRoads;
     await yieldToBrowser();
     terrain.uniforms.uRoadBox.value.set(...roadBox);
     terrain.uniforms.uRoadsOn.value = 1;
     const water = await buildWaterAsync(env, hf, lines, terrain.uniforms,lite?28:18,channel,false,()=>true);
-    if (water) { basinLod.detail.add(water); warmProgram(water); }
+    if (water) { basinLod.detail.add(water); warmProgram(water); waterReflection.registerWater(water); }
     const islands = buildIslands(env, hf, lines);
     basinLod.detail.add(islands);
     warmProgram(islands);
@@ -1044,7 +1077,7 @@ export function createHero(
         if(!current())throw new Error('Region superseded');
       };
       let campusNormal:THREE.Texture|null=null;
-      let road!:ReturnType<typeof buildRoadField>,built!:THREE.Texture;
+      let road!:ReturnType<typeof buildRoadField>,built!:THREE.Texture,bakeRegionRoads!:()=>void;
       let city:ReturnType<typeof buildCity>,lamps:ReturnType<typeof buildLamps>,traffic:ReturnType<typeof buildCars>;
       let mask:ReturnType<typeof createBuildingMask>,infrastructure:ReturnType<typeof infrastructureMask>;
       try {
@@ -1070,6 +1103,7 @@ export function createHero(
       const waterEdge=wideWater?(lite?80:60):(lite?36:24);
       const water=await prepareSteps(waterSteps(env,hf,data.lines,terrain.uniforms,waterEdge,undefined,r.id==='yamashina'||wideWater),step);
       group.add(water);
+      waterReflection.registerWater(water);
       group.add(buildIslands(env,hf,data.lines));
       await step();
       if(detailedCampus){
@@ -1083,7 +1117,13 @@ export function createHero(
       lamps=await prepareSteps(buildLampsSteps(env,hf,data.lines,lite ? .4 : .7),step);group.add(lamps.points);
       traffic=await prepareSteps(buildCarsSteps(env,hf,data.lines,lite ? .25 : .45,roadHeight),step);group.add(traffic.group);
       await step();
-      road=buildRoadField(renderer,data.lines,lite?2048:4096,r.box);
+      const regionRoadSize=lite?2048:4096;
+      bakeRegionRoads=()=>{
+        road?.dispose();
+        road=buildRoadField(renderer,data.lines,regionRoadSize,r.box);
+        if(rebuildRegionRoads===bakeRegionRoads)terrain.uniforms.uRegionRoads.value=road.texture;
+      };
+      bakeRegionRoads();
       await step();
       casts(city.group);
       const programs=prepare(group);
@@ -1108,7 +1148,7 @@ export function createHero(
         released=true;
         setOverviewDetail(null);
         cityLods.delete(city);
-        regionalDrive=null;scene.remove(group);disposeGroup(group);
+        regionalDrive=null;waterReflection.unregisterWater(water);scene.remove(group);disposeGroup(group);
         for(const layer of [lamps.uniforms,traffic.uniforms]){const i=pointLayers.indexOf(layer);if(i>=0)pointLayers.splice(i,1);}
         terrain.uniforms.uRegionRoadsOn.value=0;
         terrain.uniforms.uRegionRoads.value=terrain.uniforms.uAerialWide.value;
@@ -1118,11 +1158,13 @@ export function createHero(
         env.uBuilt.value=coreBuilt;env.uRegionBuiltTexel.value=0;
         outerExcluded=()=>false;
         if(forestMaskChanged)refreshForest();
+        if(rebuildRegionRoads===bakeRegionRoads)rebuildRegionRoads=null;
         road.dispose();built.dispose();if(releaseData)data.dispose();shadow.invalidate();
         if(campusNormal){terrain.setRegionalNormal(oldRegional.normal,oldRegional.box,oldRegional.on);campusNormal.dispose();}
       };
       try {
       if(campusNormal && meta.kameokaCampus){terrain.setRegionalNormal(campusNormal,meta.kameokaCampus.box,1);}
+      rebuildRegionRoads=bakeRegionRoads;
       terrain.uniforms.uRegionRoads.value=road.texture;
       terrain.uniforms.uRegionRoadBox.value.set(...r.box);
       terrain.uniforms.uRegionRoadsOn.value=1;
@@ -1361,6 +1403,7 @@ export function createHero(
           const osakaWater=await osakaWaterSurface(env,terrain.uniforms,result.ground);
           await prepare(osakaWater);
           scene.add(osakaWater);
+          waterReflection.registerWater(osakaWater);
           await waitForFlight();
           const airports=await buildKansaiAirportsAsync(env,result.ground);
           await prepare(airports);
@@ -1439,12 +1482,14 @@ export function createHero(
 
   let lastStatus = '';
 
-  let season:Season='auto';
+  let season:Season=opts.initialShare?.s??'auto';
+  let starlightEnabled=Boolean(opts.initialShare?.sl);
+  let starlightMix=starlightEnabled?1:0;
   const SUMMER_ZENITH=new THREE.Color('#0a44b8');
   const SUMMER_MID=new THREE.Color('#3288e0');
   const SUMMER_HORIZON=new THREE.Color('#c8e8fa');
   const SUMMER_DUSK_HORIZON=new THREE.Color('#ff8446');
-  function applyTime(date: Date, t: number) {
+  function applyTime(date: Date, t: number, dt = 0) {
     const sun = sunPosition(date);
     const alt = sun.altitude / RAD;
     lookAt(alt, look);
@@ -1500,10 +1545,14 @@ export function createHero(
     const moon = moonPosition(date);
     env.uMoonDir.value.set(...directionFrom(moon));
     const moonUp = THREE.MathUtils.smoothstep(moon.altitude, -0.02, 0.03);
+    const mTint = moonTint(moon.altitude / RAD);
+    sky.uniforms.uMoonTint.value.set(mTint[0], mTint[1], mTint[2]);
     const dark = look.stars;
     sky.uniforms.uMoonVis.value = moonUp * (0.3 + 0.7 * dark);
     sky.uniforms.uMoonIllum.value = moon.illumination;
-    env.uMoonLight.value.setRGB(0.5, 0.58, 0.78).multiplyScalar(0.07 * moon.illumination * moonUp * dark);
+    env.uMoonLight.value
+      .setRGB(0.5 * (0.4 + 0.6 * mTint[0]), 0.58 * (0.35 + 0.65 * mTint[1]), 0.78 * (0.3 + 0.7 * mTint[2]))
+      .multiplyScalar(0.07 * moon.illumination * moonUp * dark);
     // Keep Three.js PBR lights (used by Expo 3D Tiles and regional GLB landmarks) evenly balanced across all angles.
     landmarkLights.sun.color.copy(env.uSunLight.value).add(env.uMoonLight.value);
     landmarkLights.sun.position.copy(directSun > 0 ? env.uSunDir.value : env.uMoonDir.value);
@@ -1514,9 +1563,13 @@ export function createHero(
     // moon new or down the sky fills with faint stars
     const moonlight = Math.pow(moon.illumination, 2) * moonUp;
     env.uStars.value = dark * (1.3 - 0.65 * moonlight);
+    const mixStep = opts.reducedMotion || dt <= 0 ? 1 : Math.min(1, dt * 2.5);
+    starlightMix += ((starlightEnabled ? 1 : 0) - starlightMix) * mixStep;
+    const starlightNight = starlightMix * starlightNightFactor(alt);
+    celestial.setBoost(starlightNight);
     celestial.setSidereal(localSiderealAngle(date, KYOTO.lon));
 
-    renderer.toneMappingExposure = look.exposure * (1 + .05 * summerDay);
+    renderer.toneMappingExposure = look.exposure * (1 + .05 * summerDay + .18 * starlightNight);
     // after dusk the threshold drops below the lamps and windows, so every light (the far towns
     // included) glows by its own brightness; by day and at sunset only the brightest highlights pass
     const night = THREE.MathUtils.smoothstep(look.city, .55, 1);
@@ -1528,8 +1581,10 @@ export function createHero(
     post.bloomWhole.value = 1 - night;
     post.grade.value = THREE.MathUtils.smoothstep(alt, -6, 8);
 
-    const status: HeroStatus = { minutes, altitude: alt, phase: phaseName(alt, minutes), kelvin: kelvin(alt), moonAge: moon.age };
-    const key = `${Math.floor(minutes)}|${status.phase}`;
+    const azimuth = ((sun.azimuth / RAD) % 360 + 360) % 360;
+    const status: HeroStatus = { minutes, altitude: alt, azimuth, phase: phaseName(alt, minutes), kelvin: kelvin(alt), moonAge: moon.age };
+    const dayParts = jstParts(date);
+    const key = `${dayParts.year}-${dayParts.month}-${dayParts.day}|${Math.floor(minutes)}|${Math.round(alt)}|${status.phase}`;
     if (key !== lastStatus) {
       lastStatus = key;
       opts.onStatus?.(status);
@@ -1553,6 +1608,11 @@ export function createHero(
     heldPointers.add(event.pointerId);
     idleCamera.pause();
     const target = event.target as Element;
+    if (el.contains(target)) {
+      shareCancelled = true;
+      pendingShareLook = null;
+      pendingShareFlightId = 0;
+    }
     // A press on the landscape can start a look gesture. Navigation preloads in flyTo and setExploring.
     if (el.contains(target) && !target.closest('.views')) warmRegionalOnInteract?.();
   }, true);
@@ -1664,11 +1724,17 @@ export function createHero(
   }
 
   /** Fly to the campus, or to one of the viewpoints over the city. */
-  function flyTo(target: 'campus' | HeroView) {
+  function flyTo(target: 'campus' | HeroView, preserveShare = false) {
+    if (!preserveShare) {
+      shareCancelled = true;
+      pendingShareLook = null;
+      pendingShareFlightId = 0;
+    }
     warmRegionalOnInteract?.();
     idleCamera.pause();
     if(waitingForGround){waitingForGround=false;opts.onAreaLoading?.(false);}
     const request=++flightRequest;
+    if (preserveShare && pendingShareLook) pendingShareFlightId = request;
     const needsRegional = target.startsWith('region-') || target === 'hikone' || target === 'yogo' || target === 'todaiji' || target === 'kasuga' || target === 'heijoPalace'
       || target === 'kix' || target === 'itami' || target === 'kobeAirport'
       || target === 'abenoHarukas' || target === 'umedaSky' || target === 'tsutenkaku' || target === 'osakaStation' || target === 'usj';
@@ -1676,16 +1742,23 @@ export function createHero(
       waitingForGround=true;
       opts.onAreaLoading?.(true);
       void ensureRegionalGround().then(()=>{
-        if(request!==flightRequest)return;
+        if(request!==flightRequest || (preserveShare && shareCancelled))return;
         waitingForGround=false;
         opts.onAreaLoading?.(false);
-        if(regional)flyTo(target);
+        if(regional)flyTo(target, preserveShare);
+      }).catch(()=>{
+        if(request===flightRequest){waitingForGround=false;opts.onAreaLoading?.(false);}
       });
       return;
     }
+    const keepingShare = preserveShare || (pendingShareFlightId !== 0 && pendingShareFlightId === request);
     const fromExplorer=exploring?{pos:camera.position.clone(),target:lastTarget.clone()}:null;
     if(exploring){exploring=false;clearKeys();el.removeAttribute('tabindex');opts.onExplore?.(false);labels?.invalidateLayout();}
-    zoom.reset();
+    if (keepingShare && pendingShareLook) {
+      zoom.set(pendingShareLook.z);
+    } else {
+      zoom.reset();
+    }
     updateZoom();
     const to: HeroMode = target === 'campus' ? 'campus' : 'city';
     const nextView = target === 'campus' ? view : target;
@@ -1698,7 +1771,17 @@ export function createHero(
     else prefetchCityRegion?.(destCenter,nextView);
     if(opts.reducedMotion || !farJump)ensureCityRegion?.(destCenter);
     if (!fromExplorer && !flight && mode === to && (to === 'campus' || nextView === view)) {
-      resetLook();
+      if (keepingShare && pendingShareLook) {
+        rotation.state.yaw = pendingShareLook.y;
+        rotation.state.pitch = pendingShareLook.p;
+        rotation.state.vx = 0;
+        rotation.state.vy = 0;
+        pendingShareLook = null;
+        pendingShareFlightId = 0;
+        mustPaint = true;
+      } else {
+        resetLook();
+      }
       opts.onMode?.(to,false);
       opts.onMode?.(to,true);
       labels?.invalidateLayout();
@@ -1708,7 +1791,14 @@ export function createHero(
     cancelTreePlanting?.();
     const blank = () => ({ pos: new THREE.Vector3(), target: new THREE.Vector3() });
     const from = fromExplorer ?? (flight ? { pos: camera.position.clone(), target: lastTarget.clone() } : mode === 'city' ? cityPose(blank()) : campusPose(blank()));
-    resetLook();
+    if (keepingShare && pendingShareLook) {
+      rotation.state.yaw = pendingShareLook.y;
+      rotation.state.pitch = pendingShareLook.p;
+      rotation.state.vx = 0;
+      rotation.state.vy = 0;
+    } else {
+      resetLook();
+    }
     const seconds = opts.flightSeconds ?? 5;
     const viewChanged = nextView !== view;
     const locationChanged = viewChanged || mode !== to || !!flight || !!fromExplorer;
@@ -1735,6 +1825,9 @@ export function createHero(
       }
       flight = null;
       mode = to;
+      pendingShareLook = null;
+      pendingShareFlightId = 0;
+      mustPaint = true;
       env.uHighlight.value = to === 'campus' ? 1 : 0;
       opts.onMode?.(to, false);
       opts.onMode?.(to, true);
@@ -1828,6 +1921,8 @@ export function createHero(
       if (flight.t >= 1) {
         mode = flight.to;
         flight = null;
+        pendingShareLook = null;
+        pendingShareFlightId = 0;
         opts.onMode?.(mode, true);
         labels?.invalidateLayout();
       }
@@ -1883,12 +1978,103 @@ export function createHero(
     updatePointScale();
   }
 
+  const applyExploreShare = (share: ViewShareState) => {
+    if (!share.fp || shareCancelled) return;
+    const [fx, fy, fz] = share.fp;
+    setExploringInternal(true, true);
+    const floorY = groundAt?.(fx, fz) ?? 40;
+    freePosition.set(fx, Math.max(floorY + 2, fy), fz);
+    freeCenter.copy(freePosition);
+    freeBearing = share.fb ?? 0;
+    freePitch = THREE.MathUtils.clamp(share.fk ?? 0, -85, 85);
+    rotation.reset();
+    if (share.z !== undefined) {
+      zoom.set(share.z);
+      updateZoom();
+    }
+    terrainRecenter?.(freePosition, true);
+    ensureCityRegion?.(freePosition, freeBearing);
+    ensureNearbyRegionalPhotos?.(freePosition);
+    shadow.setRegion(shadowRegion(VIEW, freePosition, true));
+    idleCamera.pause();
+    mustPaint = true;
+    opts.onBuilt?.();
+  };
+
+  applyInitialShare = () => {
+    const share = opts.initialShare;
+    if (!share || shareApplied || shareCancelled) return;
+    shareApplied = true;
+    if (share.m === 'free' && share.fp) {
+      const [fx, , fz] = share.fp;
+      const outsideCore = fx < travelBounds[0] + 500 || fx > travelBounds[2] - 500 || fz < travelBounds[1] + 500 || fz > travelBounds[3] - 500;
+      if (outsideCore && !regional && ensureRegionalGround) {
+        waitingForGround = true;
+        opts.onAreaLoading?.(true);
+        void ensureRegionalGround().then(() => {
+          waitingForGround = false;
+          opts.onAreaLoading?.(false);
+          applyExploreShare(share);
+        }).catch(() => {
+          waitingForGround = false;
+          opts.onAreaLoading?.(false);
+        });
+      } else {
+        applyExploreShare(share);
+      }
+      return;
+    }
+    const target = share.m === 'campus'
+      ? 'campus'
+      : share.v && share.v !== 'free' && (share.v === 'campus' || Object.prototype.hasOwnProperty.call(VIEWS, share.v))
+        ? (share.v as HeroView | 'campus')
+        : null;
+    if (target && (target === 'campus' || target !== view)) {
+      pendingShareLook = { y: share.y ?? 0, p: share.p ?? 0, z: share.z ?? 1 };
+      flyTo(target, true);
+      return;
+    }
+    if (share.y !== undefined) rotation.state.yaw = share.y;
+    if (share.p !== undefined) rotation.state.pitch = share.p;
+    rotation.state.vx = 0;
+    rotation.state.vy = 0;
+    if (share.z !== undefined) {
+      zoom.set(share.z);
+      updateZoom();
+    }
+    idleCamera.pause();
+    mustPaint = true;
+    opts.onBuilt?.();
+  };
+
+  const setExploringInternal = (enabled: boolean, preserveShare = false) => {
+    if (!preserveShare) {
+      shareCancelled = true;
+      pendingShareLook = null;
+      pendingShareFlightId = 0;
+    }
+    if (exploring === enabled) return;
+    if (enabled) warmRegionalOnInteract?.();
+    idleCamera.pause();
+    if (enabled) {
+      if (waitingForGround) { ++flightRequest; waitingForGround = false; opts.onAreaLoading?.(false); }
+      flight = null; resetLook(); freePosition.copy(camera.position); freeCenter.copy(freePosition);
+      terrainRecenter?.(freePosition, true); shadow.setRegion(shadowRegion(VIEW, freePosition, true));
+      const d = lastTarget.clone().sub(camera.position).normalize(); freeBearing = Math.atan2(d.x, -d.z) / RAD; freePitch = Math.asin(d.y) / RAD;
+      ensureCityRegion?.(freePosition, freeBearing); nextAreaCheck = performance.now() + 250;
+      exploring = true; env.uHighlight.value = 1; el.tabIndex = 0; el.focus({ preventScroll: true }); opts.onExplore?.(true);
+      labels?.invalidateLayout();
+    } else { flyTo(mode === 'campus' ? 'campus' : view); labels?.invalidateLayout(); }
+  };
+
   return {
     /** Send a few shooting stars at once. */
     burst: (n: number) => meteors.burst(n),
     /** Fly to the campus or back to the view from Shogunzuka. */
-    flyTo,
+    flyTo: (target) => flyTo(target),
     setSeason(value){season=value;},
+    setStarlight(enabled){starlightEnabled=Boolean(enabled);mustPaint=true;},
+    get starlight(){return starlightEnabled;},
     setLanguage(language) {
       labelLanguage = language;
       labels?.setLanguage(language);
@@ -1896,23 +2082,30 @@ export function createHero(
     invalidateLabels() {
       labels?.invalidateLayout();
     },
+    getShareState(): ViewShareState {
+      return {
+        v: mode === 'campus' ? 'campus' : view,
+        m: exploring ? 'free' : mode,
+        y: exploring ? 0 : lookDrag.yaw,
+        p: exploring ? 0 : lookDrag.pitch,
+        z: zoom.scale,
+        ...(exploring
+          ? {
+              fp: [freePosition.x, freePosition.y, freePosition.z],
+              fb: freeBearing + lookDrag.yaw,
+              fk: THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -85, 85),
+            }
+          : {}),
+        s: season,
+        sl: starlightEnabled,
+      };
+    },
     setTouchMove(forward,side,up,fast){
       const axis=(value:number)=>exploring&&Number.isFinite(value)?Math.max(-1,Math.min(1,value)):0;
       touchMove.forward=axis(forward);touchMove.side=axis(side);touchMove.up=axis(up);touchMove.fast=exploring&&fast;
     },
-    setExploring(enabled){
-      if(exploring===enabled)return;
-      if(enabled)warmRegionalOnInteract?.();
-      idleCamera.pause();
-      if(enabled){
-        if(waitingForGround){++flightRequest;waitingForGround=false;opts.onAreaLoading?.(false);}
-        flight=null;resetLook();freePosition.copy(camera.position);freeCenter.copy(freePosition);
-        terrainRecenter?.(freePosition,true);shadow.setRegion(shadowRegion(VIEW,freePosition,true));
-        const d=lastTarget.clone().sub(camera.position).normalize();freeBearing=Math.atan2(d.x,-d.z)/RAD;freePitch=Math.asin(d.y)/RAD;
-        ensureCityRegion?.(freePosition,freeBearing);nextAreaCheck=performance.now()+250;
-        exploring=true;env.uHighlight.value=1;el.tabIndex=0;el.focus({preventScroll:true});opts.onExplore?.(true);
-        labels?.invalidateLayout();
-      }else {flyTo(mode==='campus'?'campus':view);labels?.invalidateLayout();}
+    setExploring(enabled) {
+      setExploringInternal(enabled);
     },
     get exploring(){return exploring;},
     get mode() {
@@ -1931,11 +2124,33 @@ export function createHero(
       // about 68° across on a wide screen: Kyoto Tower and Toji on the left to Nijo Castle and Atago on the right
       baseFov = THREE.MathUtils.clamp((2 * Math.atan(Math.tan(34 * RAD) / camera.aspect)) / RAD, 36, 66);
       updateZoom();
-      adaptiveQuality.setMaxDpr(d);
+      adaptiveQuality.setMaxDpr(capDprForPixels(w, h, d));
       pendingPixelRatio = null;
       setResolution(adaptiveQuality.pixelRatio);
       // Resizing the drawing buffer clears it to transparent; the immediate follow-up render must never be skipped.
       mustPaint = true;
+    },
+    onContextLost() {
+      waterReflection.invalidate();
+      opts.onContextLost?.();
+    },
+    onContextRestored() {
+      try {
+        if (renderer.getContext().isContextLost()) {
+          if (typeof location !== 'undefined') location.reload();
+          return;
+        }
+        rebuildCoreRoads?.();
+        rebuildRegionRoads?.();
+        cloudHistory.invalidate();
+        waterReflection.invalidate();
+        shadow.invalidate(true);
+        mustPaint = true;
+        opts.onContextRestored?.();
+      } catch (error) {
+        console.warn('WebGL recovery failed; reloading page', error);
+        if (typeof location !== 'undefined') location.reload();
+      }
     },
     render(t) {
       // The poster covers startup. Avoid rendering an invisible, incomplete scene
@@ -1953,7 +2168,7 @@ export function createHero(
       lastT = t;
       clock = t;
       const date=opts.now();
-      applyTime(date, t);
+      applyTime(date, t, dt);
       const travel = opts.cloudTravelMinutes?.() ?? 0;
       const cloudSeconds=cloudClock.step(travel,dt,opts.reducedMotion);
       const cloudFrame=cloudMotion.step(cloudSeconds,dt,clouds.weather.wind,opts.reducedMotion);
@@ -2012,6 +2227,7 @@ export function createHero(
         else post.renderScene();
       };
       // Render opaque scene + resolve depth first so clouds raymarch & composite against live scene depth without feedback loops.
+      waterReflection.update(camera, width, height, pixelRatio, groundAt ?? (() => 40), adaptiveQuality.tier >= 1 && !flight);
       drawScene();
       clouds.uniforms.uSceneDepth.value = post.depthTexture;
       clouds.uniforms.uViewFromClip.value.copy(camera.projectionMatrixInverse);

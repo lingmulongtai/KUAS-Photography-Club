@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {HOME_LANGUAGE_SWITCH_HASH} from '../src/lib/i18n.ts';
+import {HOME_LANGUAGE_SWITCH_HASH, LANGUAGE_KEY} from '../src/lib/i18n.ts';
 
 const source=readFileSync(new URL('../src/components/HeroIntro.astro',import.meta.url),'utf8');
 const script=source.match(/<script is:inline>([\s\S]*?)<\/script>/)[1];
@@ -10,9 +10,9 @@ const classes=()=>{
   const set=new Set();
   return {add:value=>set.add(value),remove:value=>set.delete(value),contains:value=>set.has(value)};
 };
-function mount({unsupported=false,throws=false,reduced=true,animated=false,userAgent='Mozilla/5.0',hostname='kuas-photography-club.vercel.app',hash='',phrases=[],readyPhrase='ピント合いました'}={}) {
+function mount({unsupported=false,throws=false,reduced=true,animated=false,userAgent='Mozilla/5.0',hostname='kuas-photography-club.vercel.app',hash='',search='',lang='',savedLang=null,phrases=[],readyPhrase='ピント合いました'}={}) {
   const document=new EventTarget(),button=new EventTarget(),attributes=new Map(),styles=new Map(),percent={textContent:'00%'};
-  const flavor={textContent:phrases[0]??'',animate:animated?(_frames,options)=>{flavorAnimations.push(options);return {cancel(){}};}:undefined};
+  const flavor={textContent:phrases[0]??'',style:{visibility:''},animate:animated?(_frames,options)=>{flavorAnimations.push(options);return {cancel(){}};}:undefined};
   const statusRow={classList:classes()};
   const animations=[],flavorAnimations=[],ring=[];
   const animate=(_frames,options)=>{animations.push(options);return {finished:new Promise(()=>{}),cancel(){}};};
@@ -24,7 +24,7 @@ function mount({unsupported=false,throws=false,reduced=true,animated=false,userA
   const turns={'.is-low .intro-turn':turn(),'.is-high .intro-turn':turn(),'.intro-ring-dot':turn()};
   const progress={setAttribute:(key,value)=>attributes.set(key,value),getBoundingClientRect:()=>({left:100,top:100,width:120,height:120})};
   class Dialog extends EventTarget {
-    dataset={languageSwitchHash:HOME_LANGUAGE_SWITCH_HASH,flavorPhrases:JSON.stringify(phrases),flavorReady:JSON.stringify([].concat(readyPhrase))};
+    dataset={languageSwitchHash:HOME_LANGUAGE_SWITCH_HASH,languageKey:LANGUAGE_KEY,flavorPhrases:JSON.stringify(phrases),flavorReady:JSON.stringify([].concat(readyPhrase))};
     open=false;closed=0;classList=classes();style={setProperty:(key,value)=>styles.set(key,value)};
     animate=animated?animate:undefined;
     showModal(){if(throws)throw Error('unsupported state');this.open=true;}
@@ -34,7 +34,8 @@ function mount({unsupported=false,throws=false,reduced=true,animated=false,userA
       selector==='.intro-iris'?iris:parts[selector]??turns[selector]??progress;}
   }
   const intro=new Dialog();if(unsupported)intro.showModal=undefined;
-  document.currentScript={previousElementSibling:intro};document.documentElement={classList:classes()};
+  document.currentScript={previousElementSibling:intro};document.documentElement={classList:classes(),lang};
+  const storage={getItem:k=>(k===LANGUAGE_KEY?savedLang:null)};
   let delay,cleared=false,frames=[],clock=0,nextTimer=0;
   const timers=new Map();
   const advance=ms=>{
@@ -46,7 +47,7 @@ function mount({unsupported=false,throws=false,reduced=true,animated=false,userA
     }
     clock=end;
   };
-  runInNewContext(script,{document,Event,navigator:{userAgent},location:{hostname,hash},HTMLDialogElement:Dialog,matchMedia:()=>({matches:reduced}),
+  runInNewContext(script,{document,Event,navigator:{userAgent},location:{hostname,hash,search},localStorage:storage,URLSearchParams,HTMLDialogElement:Dialog,matchMedia:()=>({matches:reduced}),
     performance:{now:()=>clock},innerWidth:1280,innerHeight:720,
     setTimeout:(callback,ms)=>{delay=ms;const id=++nextTimer;timers.set(id,{callback,at:clock+ms});return id;},
     clearTimeout:id=>{cleared=true;timers.delete(id);},
@@ -318,4 +319,25 @@ test('playful loading phrases rotate smoothly while loading, settle on ready, an
   assert.match(source,/role="status"/);
   // The phrase sits under the club name in the centred head, not in the footer.
   assert.match(source,/class="intro-name"[^<]*<\/p>\s*<p class="intro-flavor"[^>]*>[^<]*<\/p>\s*<\/div>\s*<div class="intro-city"/);
+});
+
+test('saved English preference reloads English intro phrases when home:language fires and never leaks Japanese',()=>{
+  const jaPhrases=['東山三十六峰をなぞっています…',['光が回るのを待っています…','光、回りました']];
+  const enPhrases=['Tracing Higashiyama peaks…',['Waiting for good light…','Here it is']];
+  const state=mount({reduced:false,animated:true,lang:'ja',savedLang:'en',phrases:jaPhrases,readyPhrase:'ピント、合いました'});
+  assert.equal(state.flavor.style.visibility,'hidden','suppresses initial Japanese flash while locale swap runs');
+  state.intro.dataset.flavorPhrases=JSON.stringify(enPhrases);
+  state.intro.dataset.flavorReady=JSON.stringify(['In focus']);
+  state.document.dispatchEvent(new Event('home:language'));
+  assert.equal(state.flavor.style.visibility,'');
+  const first=state.flavor.textContent;
+  assert.ok(['Tracing Higashiyama peaks…','Waiting for good light…'].includes(first),'switches to English pool immediately');
+  state.advance(1500);
+  const second=state.flavor.textContent;
+  assert.ok(['Tracing Higashiyama peaks…','Waiting for good light…'].includes(second) && second!==first);
+  state.emit('hero:ready');
+  assert.ok(['Here it is','In focus'].includes(state.flavor.textContent),'ready line comes strictly from English pool');
+  assert.doesNotMatch(state.flavor.textContent,/[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]/);
+  state.run(1.1);
+  assert.equal(state.pendingTimers,0);
 });

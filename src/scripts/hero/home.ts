@@ -1,12 +1,13 @@
 import type { HeroMode, HeroStatus, HeroView } from './scene';
 import { detectHeroQuality } from './adaptive-quality';
 import { createLook, kelvin, lookAt, phaseName } from './palette';
-import { jstDateAt, jstMinutes, jstParts, moonPhaseName, moonPosition, moonTimes, sunPosition } from './astro';
+import { compassPoint, jstDateFromYMD, jstMinutes, jstParts, moonPhaseName, moonPosition, moonTimes, sunPosition } from './astro';
 import { createSkyTime, wrapDay } from './sky-time';
 import { mountGlassRefraction } from './glisse-refraction';
 import { createExploreButtons } from './explore-touch';
 import { SPOTS, type SpotId } from '../../data/spots';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, PANORAMA_VIEWS, VIEWS, spotDestination } from './views';
+import { decodeViewHash, encodeViewHash, isViewShareHash } from './view-share';
 import type { HeroTrip } from './labels';
 import type {Season} from './seasons';
 
@@ -20,6 +21,10 @@ export function startHome(driver?: SceneDriver) {
   const hero = stage?.closest<HTMLElement>('.hero');
   if (!stage || !hero) return;
   let en = hero.dataset.lang === 'en';
+  const initialShare = decodeViewHash(location.hash);
+  if (isViewShareHash(location.hash) && typeof history !== 'undefined') {
+    history.replaceState(history.state, '', location.pathname + location.search);
+  }
   const framePanel = hero.querySelector<HTMLElement>('[data-frame-panel]')!;
   let onFrameSubmitted: (() => void) | undefined;
   let stopFramePanel: (() => void) | undefined;
@@ -52,22 +57,34 @@ export function startHome(driver?: SceneDriver) {
   if (new URLSearchParams(location.search).get('fps') === '1') void toggleFramePanel();
   const out = {
     status: hero.querySelector('[data-status]'),
-    clock: hero.querySelector('[data-clock]'),
+    clock: hero.querySelector<HTMLElement>('[data-clock]'),
     clockMini: hero.querySelector('[data-clock-mini]'),
     phase: hero.querySelector('[data-phase]'),
+    solar: hero.querySelector('[data-solar-info]'),
     moon: hero.querySelector('[data-moon]'),
     moonTimes: hero.querySelector('[data-moon-times]'),
   };
-  // moonrise and moonset for today in Japan, worked out once a day
+  let selectedYmd: { year: number; month: number; day: number } | null = (() => {
+    const m = initialShare?.d ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(initialShare.d) : null;
+    return m ? { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) } : null;
+  })();
+  const activeYmd = () => selectedYmd ?? jstParts(new Date());
+  const activeRefDate = () => {
+    const { year, month, day } = activeYmd();
+    return jstDateFromYMD(year, month, day, 720);
+  };
+  const formatYmd = (d: { year: number; month: number; day: number }) =>
+    `${d.year}-${String(d.month).padStart(2, '0')}-${String(d.day).padStart(2, '0')}`;
+  // moonrise and moonset for active JST date, worked out once per day selection
   let moonDay = '';
   let moonDayText = '';
   const moonTimesText = () => {
-    const now = new Date();
-    const { year, month, day } = jstParts(now);
+    const ref = activeRefDate();
+    const { year, month, day } = activeYmd();
     const key = `${year}-${month}-${day}-${en}`;
     if (key !== moonDay) {
       moonDay = key;
-      const { rise, set } = moonTimes(now);
+      const { rise, set } = moonTimes(ref);
       const t = (m: number) => (Number.isNaN(m) ? '—' : hhmm(m));
       moonDayText = en ? `Moonrise ${t(rise)} · set ${t(set)}` : `月の出 ${t(rise)}・月の入り ${t(set)}`;
     }
@@ -194,6 +211,110 @@ export function startHome(driver?: SceneDriver) {
   const timeSlider = hero.querySelector<HTMLInputElement>('#sky-time')!;
   const timeTrack = hero.querySelector<HTMLElement>('.time-slider')!;
   const nowButton = hero.querySelector<HTMLButtonElement>('[data-time="now"]')!;
+  const playButton = hero.querySelector<HTMLButtonElement>('[data-time-play]');
+  const speedButton = hero.querySelector<HTMLButtonElement>('[data-time-speed]');
+  const dateInput = hero.querySelector<HTMLInputElement>('[data-sky-date]');
+  const starlightToggle = hero.querySelector<HTMLButtonElement>('[data-starlight-toggle]');
+  const shareButton = hero.querySelector<HTMLButtonElement>('[data-share-view]');
+  const shareToast = hero.querySelector<HTMLElement>('[data-share-toast]');
+  const contextNotice = hero.querySelector<HTMLElement>('[data-context-lost]');
+  let starlightOn = Boolean(initialShare?.sl);
+  const TIMELAPSE_SPEEDS = [60, 180, 360] as const;
+  let speedIndex = 0;
+  let playRaf = 0;
+  const syncDateInput = () => {
+    if (dateInput) dateInput.value = formatYmd(activeYmd());
+  };
+  syncDateInput();
+  const syncPlayUi = () => {
+    if (playButton) {
+      playButton.setAttribute('aria-pressed', String(sky.playing));
+      playButton.textContent = sky.playing ? (en ? 'Pause' : '停止') : (en ? 'Play' : '再生');
+    }
+    if (speedButton) {
+      const rate = TIMELAPSE_SPEEDS[speedIndex];
+      speedButton.textContent = `${Math.round(rate / 60)}h/s`;
+    }
+  };
+  syncPlayUi();
+  const stopTimelapse = () => {
+    if (playRaf) cancelAnimationFrame(playRaf);
+    playRaf = 0;
+    if (sky.playing) sky.stopPlay(jstMinutes(new Date()), performance.now());
+    syncPlayUi();
+    if (shareButton) {
+      shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
+      shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
+    }
+  };
+  const stepPlay = () => {
+    if (!sky.playing) { playRaf = 0; syncPlayUi(); return; }
+    const minutes = wrapDay(shown());
+    updateSlider(minutes);
+    showTimeStatus(minutes);
+    playRaf = requestAnimationFrame(stepPlay);
+  };
+  const startTimelapse = () => {
+    cancelAnimationFrame(timeAnimation); timeAnimation = 0;
+    sky.play(TIMELAPSE_SPEEDS[speedIndex], jstMinutes(new Date()), performance.now());
+    syncNowButtons(false);
+    syncPlayUi();
+    if (shareButton) {
+      shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
+      shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
+    }
+    if (!playRaf) playRaf = requestAnimationFrame(stepPlay);
+  };
+  playButton?.addEventListener('click', () => {
+    if (sky.playing) stopTimelapse();
+    else startTimelapse();
+  });
+  speedButton?.addEventListener('click', () => {
+    speedIndex = (speedIndex + 1) % TIMELAPSE_SPEEDS.length;
+    sky.setSpeed(TIMELAPSE_SPEEDS[speedIndex], jstMinutes(new Date()), performance.now());
+    syncPlayUi();
+    if (shareButton) {
+      shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
+      shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
+    }
+  });
+  dateInput?.addEventListener('change', () => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateInput.value);
+    if (!m) { selectedYmd = null; syncDateInput(); }
+    else {
+      const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
+      selectedYmd = { year, month, day };
+    }
+    if (sky.live) {
+      sky.scrub(wrapDay(shown()), jstMinutes(new Date()), performance.now());
+      syncNowButtons(false);
+    }
+    showTimeStatus(shown());
+  });
+  let clockDrag: { id: number; startX: number; startMin: number } | null = null;
+  out.clock?.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || timeSlider.disabled) return;
+    stopTimelapse();
+    cancelAnimationFrame(timeAnimation); timeAnimation = 0;
+    clockDrag = { id: e.pointerId, startX: e.clientX, startMin: wrapDay(shown()) };
+    adjustingTime = true;
+    out.clock?.setPointerCapture?.(e.pointerId);
+  });
+  out.clock?.addEventListener('pointermove', (e) => {
+    if (!clockDrag || e.pointerId !== clockDrag.id) return;
+    const next = wrapDay(clockDrag.startMin + (e.clientX - clockDrag.startX) * 1.5);
+    sky.scrub(next, jstMinutes(new Date()), performance.now());
+    syncNowButtons(false);
+    updateSlider(next);
+    showTimeStatus(next);
+  });
+  const endClockDrag = (e: PointerEvent) => {
+    if (!clockDrag || e.pointerId !== clockDrag.id) return;
+    clockDrag = null;
+    adjustingTime = false;
+  };
+  out.clock?.addEventListener('pointerup', endClockDrag);
+  out.clock?.addEventListener('pointercancel', endClockDrag);
   const cardClocks = Array.from(hero.querySelectorAll<HTMLElement>('[data-card-clock]'));
   const cardSkyClocks = Array.from(hero.querySelectorAll<HTMLElement>('[data-card-sky-clock]'));
   const cardSkyPhases = Array.from(hero.querySelectorAll<HTMLElement>('[data-card-sky-phase]'));
@@ -226,6 +347,7 @@ export function startHome(driver?: SceneDriver) {
     const release = () => { adjustingTime = false; track.classList.remove('is-held'); };
     for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) slider.addEventListener(event, release);
     slider.addEventListener('input', () => {
+      stopTimelapse();
       cancelAnimationFrame(timeAnimation); timeAnimation = 0;
       const value = Number(slider.value);
       sky.scrub(value, jstMinutes(new Date()), performance.now());
@@ -247,6 +369,9 @@ export function startHome(driver?: SceneDriver) {
   window.addEventListener('pointerup', releaseAllTime);
   window.addEventListener('blur', releaseAllTime);
   const activateNow = () => {
+    stopTimelapse();
+    selectedYmd = null;
+    syncDateInput();
     const real = jstMinutes(new Date());
     cancelAnimationFrame(timeAnimation);
     sky.select(real, true, real, performance.now(), motion.matches);
@@ -261,6 +386,12 @@ export function startHome(driver?: SceneDriver) {
     animateTime();
   };
   for (const btn of allNowButtons) btn.addEventListener('click', activateNow);
+  if (initialShare?.t !== undefined) {
+    sky.scrub(initialShare.t, jstMinutes(new Date()), performance.now());
+    syncNowButtons(false);
+    updateSlider(initialShare.t);
+  }
+  if (starlightToggle) starlightToggle.setAttribute('aria-pressed', String(starlightOn));
 
   const onStatus = (s: HeroStatus) => {
     const timeText = hhmm(s.minutes);
@@ -269,23 +400,36 @@ export function startHome(driver?: SceneDriver) {
     for (const el of cardClocks) el.textContent = timeText;
     for (const el of cardSkyClocks) el.textContent = timeText;
     if (!adjustingTime) updateSlider(s.minutes);
-    const phase = en ? (s.altitude < -12 ? 'Night' : s.altitude < 0 ? 'Twilight' : s.altitude < 20 ? 'Low sunlight' : 'Day') : s.phase;
+    const phase = en
+      ? (s.altitude < -12 ? 'Night' : s.altitude < -4 ? 'Blue hour' : s.altitude < 6 ? 'Magic hour' : s.altitude < 20 ? (wrapDay(s.minutes) < 720 ? 'Morning light' : 'Evening light') : 'Day')
+      : s.phase;
     if (out.phase) out.phase.textContent = phase;
     for (const el of cardSkyPhases) el.textContent = phase;
+    if (out.solar) {
+      const altRound = Math.round(s.altitude);
+      const sign = altRound >= 0 ? `+${altRound}` : `${altRound}`;
+      const dir = compassPoint((s.azimuth * Math.PI) / 180);
+      out.solar.textContent = s.kelvin
+        ? `${en ? 'Sun' : '太陽'} ${sign}° ${dir} · ${s.kelvin}K`
+        : `${en ? 'Sun' : '太陽'} ${sign}° · ${en ? 'Night sky' : '夜空'}`;
+    }
     if (out.moon) out.moon.textContent = `${en ? 'Moon age' : '月齢'} ${s.moonAge.toFixed(1)} ${moonPhaseName(s.moonAge, en)}`;
     if (out.moonTimes) out.moonTimes.textContent = moonTimesText();
-    if (out.status) out.status.textContent = `${sky.live ? (en ? 'Now' : 'いま') : (en ? 'Viewing' : '表示中')} ${hhmm(s.minutes)} · ${phase}`;
+    if (out.status) out.status.textContent = `${sky.live && !selectedYmd ? (en ? 'Now' : 'いま') : (en ? 'Viewing' : '表示中')} ${hhmm(s.minutes)} · ${phase}`;
   };
   // The canvas pauses when it is offscreen, but its controls can still be visible on a phone.
   const showTimeStatus = (minutes: number) => {
-    const date = jstDateAt(new Date(), minutes);
-    const altitude = sunPosition(date).altitude * 180 / Math.PI;
-    onStatus({ minutes, altitude, phase: phaseName(altitude, minutes), kelvin: kelvin(altitude), moonAge: moonPosition(date).age });
+    const { year, month, day } = activeYmd();
+    const date = jstDateFromYMD(year, month, day, wrapDay(minutes));
+    const sun = sunPosition(date);
+    const altitude = (sun.altitude * 180) / Math.PI;
+    const azimuth = (((sun.azimuth * 180) / Math.PI) % 360 + 360) % 360;
+    onStatus({ minutes, altitude, azimuth, phase: phaseName(altitude, minutes), kelvin: kelvin(altitude), moonAge: moonPosition(date).age });
   };
   showTimeStatus(shown());
   // Keep the visible clock live even when the scene has paused outside the viewport.
   window.setInterval(() => {
-    if (!sky.live || sky.transitioning || document.hidden) return;
+    if (!sky.live || sky.playing || sky.transitioning || selectedYmd || document.hidden) return;
     const rect = hero.getBoundingClientRect();
     if (rect.bottom >= 0 && rect.top <= window.innerHeight) showTimeStatus(jstMinutes(new Date()));
   }, 30_000);
@@ -484,7 +628,12 @@ export function startHome(driver?: SceneDriver) {
     (renderer, el, invalidate) =>
       (demo = driver.createHero(renderer, el, {
         previousOpening, requestedOpening:new URLSearchParams(location.search).get('view'),
-        now: () => (sky.live && !sky.transitioning ? new Date() : jstDateAt(new Date(), wrapDay(shown()))),
+        initialShare,
+        now: () => {
+          if (sky.live && !sky.transitioning && !sky.playing && !selectedYmd) return new Date();
+          const { year, month, day } = activeYmd();
+          return jstDateFromYMD(year, month, day, wrapDay(shown()));
+        },
         cloudTravelMinutes: () => sky.clouds(performance.now()),
         quality,
         lang: en?'en':'ja',
@@ -495,9 +644,16 @@ export function startHome(driver?: SceneDriver) {
         get onFrameSubmitted() { return onFrameSubmitted; },
         onProgress: progress => document.dispatchEvent(new CustomEvent('hero:progress', {detail:progress})),
         onBuilt: invalidate,
+        onContextLost: () => { if (contextNotice) contextNotice.hidden = false; },
+        onContextRestored: () => { if (contextNotice) contextNotice.hidden = true; },
         onReady: () => {
           hero.classList.remove('is-finishing-3d');
           hero.classList.add('is-ready'); spotSelect.disabled=false;exploreToggle.disabled=false;timeSlider.disabled=false;skyToggle.disabled=false;
+          if (starlightToggle) starlightToggle.disabled = false;
+          if (shareButton) shareButton.disabled = false;
+          if (playButton) playButton.disabled = false;
+          if (speedButton) speedButton.disabled = false;
+          if (dateInput) dateInput.disabled = false;
           cardTimeSliders.forEach(s => { s.disabled = false; });
           cameraButton.disabled=false;
           viewButtons.forEach(b=>b.disabled=false);
@@ -581,6 +737,11 @@ export function startHome(driver?: SceneDriver) {
     demo?.setLanguage(en ? 'en' : 'ja');
     updateCameraButton();
     labelExplore(demo?.exploring ?? false);
+    syncPlayUi();
+    if (shareButton) {
+      shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
+      shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
+    }
     if (sceneReady && demo) describeView(demo.mode, viewArrived);
     showTimeStatus(shown());
     demo?.invalidateLabels?.();
@@ -605,6 +766,75 @@ export function startHome(driver?: SceneDriver) {
   };
   seasonSelect.addEventListener('change',()=>applySeason(seasonSelect.value as Season));
   seasonPills.forEach(btn=>btn.addEventListener('click',()=>applySeason(btn.dataset.seasonPill as Season)));
+  if (initialShare?.s) {
+    seasonSelect.value = initialShare.s;
+    seasonPills.forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.seasonPill===initialShare.s)));
+  }
+  const applyStarlight = (enabled: boolean) => {
+    starlightOn = enabled;
+    starlightToggle?.setAttribute('aria-pressed', String(enabled));
+    demo?.setStarlight(enabled);
+  };
+  starlightToggle?.addEventListener('click', () => applyStarlight(!starlightOn));
+  let shareToastTimer = 0;
+  const showShareToast = (msg: string) => {
+    if (!shareToast) return;
+    shareToast.textContent = msg;
+    shareToast.hidden = false;
+    shareToast.classList.add('is-shown');
+    clearTimeout(shareToastTimer);
+    shareToastTimer = window.setTimeout(() => {
+      shareToast.classList.remove('is-shown');
+      shareToast.hidden = true;
+    }, 2600);
+  };
+  shareButton?.addEventListener('click', async () => {
+    if (!demo) return;
+    const base = demo.getShareState();
+    const customDate = Boolean(selectedYmd);
+    const customTime = !sky.live || sky.playing || customDate;
+    const hash = encodeViewHash({
+      ...base,
+      ...(customDate && selectedYmd ? { d: formatYmd(selectedYmd) } : {}),
+      ...(customTime ? { t: wrapDay(shown()) } : {}),
+      s: seasonSelect.value as Season,
+      sl: starlightOn,
+    });
+    const url = `${location.origin}${location.pathname}${location.search}${hash}`;
+    if (coarse && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: document.title, url });
+        return;
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+      }
+    }
+    let copied = false;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(url);
+        copied = true;
+      } catch { /* fallback below */ }
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;left:-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        ta.remove();
+      } catch { /* fallback below */ }
+    }
+    if (!copied && typeof history !== 'undefined') history.replaceState(history.state, '', hash);
+    showShareToast(
+      copied
+        ? (en ? 'View link copied' : '視点リンクをコピーしました')
+        : (en ? 'View link updated in address bar' : '視点リンクをURLに設定しました'),
+    );
+  });
   exploreToggle.addEventListener('click',()=>demo?.setExploring(!demo.exploring));
   back.addEventListener('click', returnToPanorama);
   spotBack.addEventListener('click', returnToPanorama);

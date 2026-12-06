@@ -26,12 +26,16 @@ const {
   title,
   documentTitle,
   canonicalPath = Astro.url.pathname,
-  description = '京都先端科学大学の写真部「KUAS Photography Club」。写真部が運営するサイトです。活動・入部のご案内と、シャッタースピード・絞り・焦点距離・現像など写真の基礎を、触って学べるページを公開しています。',
+  description,
   overlayHeader = false,
   lang = 'ja',
   dir = 'ltr',
   noindex = false,
 } = Astro.props;
+
+const resolvedDescription = description ?? (lang === 'en'
+  ? 'Website operated by the KUAS Photography Club. Club activities, how to visit or join, and interactive guides to shutter speed, aperture, focal length, and darkroom developing.'
+  : '京都先端科学大学の写真部「KUAS Photography Club」。写真部が運営するサイトです。活動・入部のご案内と、シャッタースピード・絞り・焦点距離・現像など写真の基礎を、触って学べるページを公開しています。');
 
 const fontStylesheet = 'https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Quicksand:wght@500;600;700&family=Yomogi&family=Zen+Kaku+Gothic+New:wght@400;500;700;900&display=swap';
 const siteName = lang === 'en' ? club.name : club.nameJa;
@@ -72,7 +76,7 @@ const hasLanguagePair = languagePath(englishPath, 'ja') === japanesePath;
     <meta name="google-site-verification" content="kSUboNfd7kPXBg5rYl30nQJuIp1YR5LcjhWdsf_yLC8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>{fullTitle}</title>
-    <meta name="description" content={description} />
+    <meta name="description" content={resolvedDescription} />
     {noindex && <meta name="robots" content="noindex, nofollow" />}
     <link rel="canonical" href={canonical} />
     <link rel="sitemap" href="/sitemap-index.xml" />
@@ -97,7 +101,7 @@ const hasLanguagePair = languagePath(englishPath, 'ja') === japanesePath;
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content={club.nameJa} />
     <meta property="og:title" content={fullTitle} />
-    <meta property="og:description" content={description} />
+    <meta property="og:description" content={resolvedDescription} />
     <meta property="og:url" content={canonical} />
     <meta property="og:locale" content={lang === 'en' ? 'en_US' : 'ja_JP'} />
     <meta property="og:image" content={new URL('/brand/og.jpg', Astro.site)} />
