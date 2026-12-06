@@ -1077,7 +1077,7 @@ export function createHero(
         if(!current())throw new Error('Region superseded');
       };
       let campusNormal:THREE.Texture|null=null;
-      let road!:ReturnType<typeof buildRoadField>,built!:THREE.Texture;
+      let road!:ReturnType<typeof buildRoadField>,built!:THREE.Texture,bakeRegionRoads!:()=>void;
       let city:ReturnType<typeof buildCity>,lamps:ReturnType<typeof buildLamps>,traffic:ReturnType<typeof buildCars>;
       let mask:ReturnType<typeof createBuildingMask>,infrastructure:ReturnType<typeof infrastructureMask>;
       try {
@@ -1118,7 +1118,7 @@ export function createHero(
       traffic=await prepareSteps(buildCarsSteps(env,hf,data.lines,lite ? .25 : .45,roadHeight),step);group.add(traffic.group);
       await step();
       const regionRoadSize=lite?2048:4096;
-      const bakeRegionRoads=()=>{
+      bakeRegionRoads=()=>{
         road?.dispose();
         road=buildRoadField(renderer,data.lines,regionRoadSize,r.box);
         if(rebuildRegionRoads===bakeRegionRoads)terrain.uniforms.uRegionRoads.value=road.texture;
