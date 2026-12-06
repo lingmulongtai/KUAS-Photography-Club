@@ -75,6 +75,7 @@ const kuasGalleryHref =
       <span class="area-status" role="status" data-area-status hidden>{en ? 'Loading the surrounding area…' : '周辺の景色を読み込んでいます…'}</span>
       <button type="button" class="explore-toggle" aria-pressed="false" disabled>{en ? 'Explore freely ↗' : '自由散策を始める ↗'}</button>
       <button type="button" class="share-view" data-share-view disabled aria-label={en ? 'Share this view' : 'この視点を共有'} title={en ? 'Copy link to this view' : 'この視点のリンクをコピー'}>{en ? 'Share' : '共有'}</button>
+      <button type="button" class="cinema-toggle" data-cinema-toggle aria-pressed="false" disabled title={en ? 'Automated Kyoto cinema tour' : '京都の名所を自動で巡るおまかせ鑑賞モード'}>{en ? 'Cinema' : 'おまかせ'}</button>
       <button type="button" class="explore-help" aria-expanded="false" aria-controls="explore-guide" hidden>{en ? 'Help' : '操作説明'}</button>
       <aside class="explore-guide" id="explore-guide" aria-label={en ? 'Free explore controls' : '自由散策の操作方法'} hidden>
         <p class="explore-guide-title">{en ? 'FREE EXPLORE' : '自由散策の操作'}</p>
@@ -93,6 +94,19 @@ const kuasGalleryHref =
   <p class="scene-finishing" role="status" aria-live="polite">{en ? 'Loading 3D Kyoto scenery…' : '京都の3D風景を読み込んでいます…'}</p>
   <p class="share-toast" role="status" aria-live="polite" data-share-toast hidden></p>
   <p class="context-lost-notice" role="status" aria-live="polite" data-context-lost hidden>{en ? 'Restoring the 3D view…' : '3D表示を復元しています…'}</p>
+  <div class="cinema-curtain" data-cinema-curtain aria-hidden="true"></div>
+  <aside class="cinema-hud" data-cinema-hud aria-label={en ? 'Cinema tour' : 'おまかせ鑑賞モード'} hidden>
+    <span class="cinema-badge">{en ? 'CINEMA TOUR' : 'おまかせ鑑賞'}</span>
+    <div class="cinema-caption">
+      <strong class="cinema-title" data-cinema-title></strong>
+      <span class="cinema-sub" data-cinema-sub></span>
+    </div>
+    <div class="cinema-controls">
+      <button type="button" class="cinema-btn" data-cinema-prev aria-label={en ? 'Previous scene' : '前の景色'}>‹</button>
+      <button type="button" class="cinema-btn" data-cinema-next aria-label={en ? 'Next scene' : '次の景色'}>›</button>
+      <button type="button" class="cinema-btn cinema-exit" data-cinema-exit>{en ? 'Exit' : '終了'}</button>
+    </div>
+  </aside>
   <div class="scrim" aria-hidden="true"></div>
 
   <div class="explore-touch" role="group" aria-label={en ? 'Move in free explore' : '自由散策の移動操作'} hidden>
@@ -419,9 +433,9 @@ const kuasGalleryHref =
 
   .is-ready .spot-nav { opacity: 1; }
   .area-status { position: absolute; top: calc(100% + 8px); left: 0; white-space: nowrap; padding: 7px 12px; border-radius: 16px; background: rgba(11,20,36,.8); color: var(--on-dark); font-size: 11px; }
-  .explore-toggle, .explore-help, .share-view { min-height: 36px; padding: 8px 13px; border: 1px solid rgba(190,239,240,.55); border-radius: 999px; background: linear-gradient(150deg,rgba(146,225,227,.24),rgba(255,255,255,.06)),rgba(12,34,43,.62); color: var(--on-dark); font: 700 12px/1.2 var(--body); box-shadow: inset 0 1px rgba(255,255,255,.28),0 4px 14px rgba(0,0,0,.15); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); cursor: pointer; }
-  .explore-toggle[aria-pressed='true'], .explore-help[aria-expanded='true'] { border-color: rgba(255,255,255,.35); background-color: rgba(10,18,28,.58); }
-  .explore-toggle:disabled, .share-view:disabled { opacity: .55; cursor: default; }
+  .explore-toggle, .explore-help, .share-view, .cinema-toggle { min-height: 36px; padding: 8px 13px; border: 1px solid rgba(190,239,240,.55); border-radius: 999px; background: linear-gradient(150deg,rgba(146,225,227,.24),rgba(255,255,255,.06)),rgba(12,34,43,.62); color: var(--on-dark); font: 700 12px/1.2 var(--body); box-shadow: inset 0 1px rgba(255,255,255,.28),0 4px 14px rgba(0,0,0,.15); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); cursor: pointer; }
+  .explore-toggle[aria-pressed='true'], .explore-help[aria-expanded='true'], .cinema-toggle[aria-pressed='true'] { border-color: rgba(255,255,255,.35); background-color: rgba(10,18,28,.58); }
+  .explore-toggle:disabled, .share-view:disabled, .cinema-toggle:disabled { opacity: .55; cursor: default; }
   .explore-guide { position: absolute; z-index: 3; top: calc(100% + 45px); left: 0; max-width: calc(100vw - var(--gutter) * 2); padding: 10px 13px; border: 1px solid rgba(255,255,255,.24); border-radius: 16px; background: linear-gradient(145deg,rgba(255,255,255,.15),rgba(255,255,255,.025)),rgba(10,27,37,.62); color: var(--on-dark); box-shadow: inset 0 1px rgba(255,255,255,.22),0 6px 20px rgba(0,0,0,.15); -webkit-backdrop-filter: blur(8px) saturate(1.2); backdrop-filter: blur(8px) saturate(1.2); pointer-events: none; }
   .explore-guide[hidden] { display: none; }
   .explore-guide-title { margin: 0 0 6px; color: var(--brand); font-size: 11px; font-weight: 700; letter-spacing: .06em; }
@@ -435,8 +449,8 @@ const kuasGalleryHref =
   .season-picker, .sky-date-picker { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 11px; color: var(--on-dark); }
   .season-picker select, .sky-date { min-height: 32px; max-width: 148px; padding: 3px 9px; border: 1px solid rgba(255,255,255,.2); border-radius: 8px; background: #15202d; color: var(--on-dark); font: inherit; color-scheme: dark; }
   .sky-date:disabled { opacity: .45; }
-  .explore-toggle:hover, .explore-help:hover, .share-view:hover:not(:disabled) { background-color: rgba(22,67,72,.72); }
-  .explore-toggle:focus-visible, .explore-help:focus-visible, .share-view:focus-visible { outline: 2px solid white; outline-offset: 3px; }
+  .explore-toggle:hover, .explore-help:hover, .share-view:hover:not(:disabled), .cinema-toggle:hover:not(:disabled) { background-color: rgba(22,67,72,.72); }
+  .explore-toggle:focus-visible, .explore-help:focus-visible, .share-view:focus-visible, .cinema-toggle:focus-visible { outline: 2px solid white; outline-offset: 3px; }
   .is-exploring .copy,.is-exploring .scrim,.is-exploring .scroll-cue { opacity: 0; visibility: hidden; pointer-events: none; }
   .is-exploring .hint-note { display: none; }
   .is-exploring .hint { display: none; }
@@ -462,6 +476,7 @@ const kuasGalleryHref =
   .no-3d .time-control, .no-3d .season-picker, .no-3d .season-pills { display: none; }
   .no-3d .sky-date-picker, .no-3d .sky-mode-row { display: none; }
   .no-3d .share-view { display: none; }
+  .no-3d .cinema-toggle { display: none; }
   .share-toast {
     position: absolute;
     z-index: 4;
@@ -504,6 +519,104 @@ const kuasGalleryHref =
     pointer-events: none;
   }
   .context-lost-notice[hidden] { display: none; }
+  .cinema-curtain {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    background: #04070f;
+    opacity: 0;
+    pointer-events: none;
+    will-change: opacity;
+  }
+  .cinema-hud {
+    position: absolute;
+    z-index: 5;
+    left: 50%;
+    bottom: max(22px, env(safe-area-inset-bottom, 0px) + 14px);
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    max-width: min(760px, calc(100vw - 24px));
+    padding: 10px 14px 10px 16px;
+    border-radius: 999px;
+    border: 1px solid rgba(190, 239, 240, 0.28);
+    background: rgba(7, 13, 24, 0.72);
+    -webkit-backdrop-filter: blur(10px) saturate(1.15);
+    backdrop-filter: blur(10px) saturate(1.15);
+    color: var(--on-dark);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  }
+  .cinema-hud[hidden] { display: none; }
+  .cinema-badge {
+    flex: none;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(168, 240, 246, 0.16);
+    color: var(--brand);
+    font: 700 10px/1.2 var(--body);
+    letter-spacing: 0.08em;
+    white-space: nowrap;
+  }
+  .cinema-caption {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+  }
+  .cinema-title {
+    font: 700 13.5px/1.25 var(--body);
+    color: #fff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cinema-sub {
+    font: 400 11.5px/1.3 var(--body);
+    color: rgba(236, 244, 248, 0.78);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cinema-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .cinema-btn {
+    appearance: none;
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0 9px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--on-dark);
+    font: 700 12px/1 var(--body);
+    cursor: pointer;
+    transition: background-color 0.15s;
+  }
+  .cinema-btn:hover { background: rgba(255, 255, 255, 0.18); }
+  .cinema-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  .cinema-exit { padding: 0 12px; }
+  .hero.is-cinema .copy,
+  .hero.is-cinema .scrim,
+  .hero.is-cinema .scroll-cue,
+  .hero.is-cinema .views,
+  .hero.is-cinema .spot-nav,
+  .hero.is-cinema .sky-chip,
+  .hero.is-cinema .sky-toggle,
+  .hero.is-cinema .hint,
+  .hero.is-cinema .hint-note,
+  .hero.is-cinema .labels,
+  .hero.is-cinema .campus-card,
+  .hero.is-cinema .spot-card,
+  .hero.is-cinema .explore-touch,
+  .hero.is-cinema .explore-guide,
+  .hero.is-cinema .share-toast {
+    display: none;
+  }
+  .hero.is-cinema .hero-inner { display: none; }
   .scene-finishing {
     position: absolute;
     z-index: 3;
@@ -713,7 +826,7 @@ const kuasGalleryHref =
   @media (prefers-reduced-motion: reduce) { .time-thumb { transition: none; } }
 
   @media (prefers-reduced-transparency: reduce) {
-    .views, .sky-chip, .sky-toggle, .btn--glass, .explore-toggle, .explore-help, .share-view, .explore-guide { background: #0c1b25; -webkit-backdrop-filter: none; backdrop-filter: none; }
+    .views, .sky-chip, .sky-toggle, .btn--glass, .explore-toggle, .explore-help, .share-view, .cinema-toggle, .explore-guide, .cinema-hud { background: #0c1b25; -webkit-backdrop-filter: none; backdrop-filter: none; }
     .time-thumb[data-glisse-refraction='ready'] { background: #fff; -webkit-backdrop-filter: none; backdrop-filter: none; }
     .btn--glass:hover { background: var(--on-dark); }
   }
@@ -1379,7 +1492,8 @@ const kuasGalleryHref =
   }
 
   @media (max-width: 900px) {
-    :global(body:has(.hero.is-exploring.explore-stage-visible) .site-header.overlay:not(.open)) {
+    :global(body:has(.hero.is-exploring.explore-stage-visible) .site-header.overlay:not(.open)),
+    :global(body:has(.hero.is-cinema) .site-header.overlay:not(.open)) {
       display: none;
     }
 
@@ -1417,10 +1531,26 @@ const kuasGalleryHref =
     .spot-select,
     .explore-toggle,
     .share-view,
+    .cinema-toggle,
     .explore-help {
       min-height: 32px;
       padding: 5px 11px;
       font-size: 11.5px;
+    }
+    .cinema-hud {
+      border-radius: 18px;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px 12px;
+      padding: 10px 12px;
+      bottom: max(12px, env(safe-area-inset-bottom, 0px) + 8px);
+      width: calc(100vw - 24px);
+    }
+    .cinema-badge { display: none; }
+    .cinema-caption { flex: 1 1 160px; }
+    .hero.is-cinema {
+      grid-template-rows: max(300px, 100svh) auto;
+      grid-template-rows: max(300px, 100dvh) auto;
     }
     .spot-select {
       width: clamp(112px, 38vw, 168px);

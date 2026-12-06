@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
 import { buildSync } from 'esbuild';
 import * as THREE from 'three';
@@ -130,4 +132,34 @@ test('createCinemaController handles fade lifecycle, cut preloading, wraparound 
   assert.equal(s.active, false);
   assert.equal(s.phase, 'idle');
   assert.equal(s.fadeOpacity, 0);
+});
+
+test('KyotoHero.astro, home.ts, scene.ts, and idle-camera.ts integrate cinema UI cleanly', () => {
+  const heroSrc = readFileSync(path.resolve(process.cwd(), 'src/components/KyotoHero.astro'), 'utf8');
+  const homeSrc = readFileSync(path.resolve(process.cwd(), 'src/scripts/hero/home.ts'), 'utf8');
+  const sceneSrc = readFileSync(path.resolve(process.cwd(), 'src/scripts/hero/scene.ts'), 'utf8');
+  const idleSrc = readFileSync(path.resolve(process.cwd(), 'src/scripts/hero/idle-camera.ts'), 'utf8');
+
+  assert.match(heroSrc, /data-cinema-toggle/);
+  assert.match(heroSrc, /data-cinema-curtain/);
+  assert.match(heroSrc, /data-cinema-hud/);
+  assert.match(heroSrc, /data-cinema-title/);
+  assert.match(heroSrc, /data-cinema-sub/);
+  assert.match(heroSrc, /data-cinema-prev/);
+  assert.match(heroSrc, /data-cinema-next/);
+  assert.match(heroSrc, /data-cinema-exit/);
+  assert.ok(
+    heroSrc.includes('.no-3d .time-control, .no-3d .season-picker, .no-3d .season-pills { display: none; }'),
+    'must keep existing .no-3d rule intact for spot-card-sky invariant',
+  );
+  assert.ok(heroSrc.includes('.no-3d .cinema-toggle { display: none; }'));
+
+  assert.match(homeSrc, /navigator\.wakeLock(?:\?\.|\.)request\('screen'\)/);
+  assert.match(homeSrc, /demo\.cutTo\(/);
+  assert.match(homeSrc, /syncCinemaLabels\(\)/);
+  assert.match(homeSrc, /cinema\.notifyReady\(\)/);
+
+  assert.match(sceneSrc, /async function cutTo\(/);
+  assert.match(sceneSrc, /setCinemaActive\s*\(\s*active:\s*boolean\s*\)/);
+  assert.match(idleSrc, /immediate\s*=\s*false/);
 });

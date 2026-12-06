@@ -157,7 +157,7 @@ export function createHero(
   renderer: THREE.WebGLRenderer,
   el: HTMLElement,
   opts: HeroOptions,
-): Demo & { burst(n: number): void; flyTo(to: 'campus' | HeroView): void;setSeason(season:Season):void; setStarlight(enabled:boolean):void; readonly starlight:boolean; setLanguage(lang: 'ja' | 'en'): void; setExploring(enabled:boolean):void; setTouchMove(forward:number,side:number,up:number,fast:boolean):void; invalidateLabels():void; getShareState():ViewShareState; readonly exploring:boolean; readonly mode: HeroMode; readonly view: HeroView; readonly orbiting:boolean } {
+): Demo & { burst(n: number): void; flyTo(to: 'campus' | HeroView): void; cutTo(to: 'campus' | HeroView, lookOpts?: { yaw?: number; pitch?: number }): Promise<boolean>; setCinemaActive(active: boolean): void; setSeason(season:Season):void; setStarlight(enabled:boolean):void; readonly starlight:boolean; setLanguage(lang: 'ja' | 'en'): void; setExploring(enabled:boolean):void; setTouchMove(forward:number,side:number,up:number,fast:boolean):void; invalidateLabels():void; getShareState():ViewShareState; readonly exploring:boolean; readonly mode: HeroMode; readonly view: HeroView; readonly orbiting:boolean } {
   // Reading shader diagnostic logs synchronously can drain the GPU queue on the first district draw.
   if(import.meta.env.PROD)renderer.debug.checkShaderErrors=false;
   const env = createEnv();
@@ -1595,6 +1595,7 @@ export function createHero(
 
   const rotation = createLookRotation();
   const idleCamera = createIdleCamera();
+  let cinemaActive = false;
   const zoom = createViewZoom();
   let baseFov = camera.fov;
   const updateZoom = () => { camera.fov = zoom.fov(baseFov); camera.updateProjectionMatrix(); updatePointScale(); };
@@ -1723,6 +1724,11 @@ export function createHero(
     return new THREE.Box3(new THREE.Vector3(e.x - 7000, 0, e.z - 7000), new THREE.Vector3(e.x + 7000, 900, e.z + 7000));
   }
 
+  const needsRegionalGround = (target: 'campus' | HeroView) =>
+    target.startsWith('region-') || target === 'hikone' || target === 'yogo' || target === 'todaiji' || target === 'kasuga' || target === 'heijoPalace'
+    || target === 'kix' || target === 'itami' || target === 'kobeAirport'
+    || target === 'abenoHarukas' || target === 'umedaSky' || target === 'tsutenkaku' || target === 'osakaStation' || target === 'usj';
+
   /** Fly to the campus, or to one of the viewpoints over the city. */
   function flyTo(target: 'campus' | HeroView, preserveShare = false) {
     if (!preserveShare) {
@@ -1735,9 +1741,7 @@ export function createHero(
     if(waitingForGround){waitingForGround=false;opts.onAreaLoading?.(false);}
     const request=++flightRequest;
     if (preserveShare && pendingShareLook) pendingShareFlightId = request;
-    const needsRegional = target.startsWith('region-') || target === 'hikone' || target === 'yogo' || target === 'todaiji' || target === 'kasuga' || target === 'heijoPalace'
-      || target === 'kix' || target === 'itami' || target === 'kobeAirport'
-      || target === 'abenoHarukas' || target === 'umedaSky' || target === 'tsutenkaku' || target === 'osakaStation' || target === 'usj';
+    const needsRegional = needsRegionalGround(target);
     if(needsRegional && !regional && ensureRegionalGround){
       waitingForGround=true;
       opts.onAreaLoading?.(true);
@@ -1856,6 +1860,85 @@ export function createHero(
     labels?.invalidateLayout();
   }
 
+  /** Instant, curtain-ready cut to a viewpoint with regional/terrain preloading (used by Cinema Tour). */
+  async function cutTo(target: 'campus' | HeroView, lookOpts?: { yaw?: number; pitch?: number }): Promise<boolean> {
+    shareCancelled = true;
+    pendingShareLook = null;
+    pendingShareFlightId = 0;
+    warmRegionalOnInteract?.();
+    idleCamera.pause();
+    if (waitingForGround) { waitingForGround = false; opts.onAreaLoading?.(false); }
+    const request = ++flightRequest;
+    if (needsRegionalGround(target) && !regional && ensureRegionalGround) {
+      waitingForGround = true;
+      opts.onAreaLoading?.(true);
+      try {
+        await ensureRegionalGround();
+      } catch {
+        if (request === flightRequest) {
+          waitingForGround = false;
+          opts.onAreaLoading?.(false);
+        }
+        return false;
+      }
+      if (request !== flightRequest) return false;
+      waitingForGround = false;
+      opts.onAreaLoading?.(false);
+      if (!regional) return false;
+    }
+    if (exploring) {
+      exploring = false;
+      clearKeys();
+      el.removeAttribute('tabindex');
+      opts.onExplore?.(false);
+      labels?.invalidateLayout();
+    }
+    zoom.reset();
+    updateZoom();
+    cancelTerrainRecenter?.();
+    cancelTreePlanting?.();
+    const to: HeroMode = target === 'campus' ? 'campus' : 'city';
+    const nextView = target === 'campus' ? view : target;
+    const destination = currentView(nextView);
+    const destCenter = to === 'campus' ? CAMPUS_CENTER : landscapeCenter(destination);
+    if (to === 'campus') ensureCampusModel?.();
+    else {
+      prefetchCityRegion?.(destCenter, nextView);
+      ensureCityRegion?.(destCenter);
+    }
+    if (nextView !== view) {
+      view = nextView;
+      VIEW = destination;
+      eye.copy(eyeOf(VIEW));
+      ensureRegionalPhoto?.(view);
+    }
+    flight = null;
+    orbitLift = null;
+    mode = to;
+    rotation.state.yaw = lookOpts?.yaw ?? 0;
+    rotation.state.pitch = lookOpts?.pitch ?? 0;
+    rotation.state.vx = 0;
+    rotation.state.vy = 0;
+    env.uHighlight.value = to === 'campus' ? 1 : 0;
+    const region =
+      to === 'campus'
+        ? new THREE.Box3(new THREE.Vector3(campus.x - 700, 0, campus.z - 700), new THREE.Vector3(campus.x + 700, 200, campus.z + 700))
+        : shadowRegion(VIEW, eye);
+    shadow.setRegion(region);
+    terrainRecenter?.(destCenter);
+    plantTreesAsync?.(destCenter, VIEW.bearing);
+    shadow.invalidate();
+    cloudHistory.invalidate();
+    waterReflection.invalidate();
+    labels?.filter(to === 'campus' ? ['kuas', 'arashiyama', 'atago', 'nijo', 'tower', 'kinkaku'] : null);
+    mustPaint = true;
+    opts.onMode?.(to, false);
+    opts.onMode?.(to, true);
+    labels?.invalidateLayout();
+    opts.onBuilt?.();
+    return true;
+  }
+
   const lastTarget = new THREE.Vector3();
   const bez = new THREE.Vector3();
   function placeCamera(dt: number) {
@@ -1872,7 +1955,7 @@ export function createHero(
       idleCamera.pause();
     } else {
       // The animation clock caps long frames; camera speed follows real time while the scene is visible.
-      idleCamera.step(frameSeconds, lookDrag, mode === 'campus' ? undefined : VIEW.sweep);
+      idleCamera.step(frameSeconds, lookDrag, mode === 'campus' ? undefined : VIEW.sweep, cinemaActive);
     }
     if(exploring){
       orbitLift = null;
@@ -2115,6 +2198,12 @@ export function createHero(
       return view;
     },
     get orbiting() { return !!VIEW.orbit; },
+    cutTo,
+    setCinemaActive(active: boolean) {
+      cinemaActive = active;
+      idleCamera.pause();
+      mustPaint = true;
+    },
     t0: 0,
     resize(w, h, d) {
       width = w;
