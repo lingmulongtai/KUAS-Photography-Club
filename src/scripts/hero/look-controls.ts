@@ -147,6 +147,8 @@ export function mountLookControls(el: HTMLElement, rotation: ReturnType<typeof c
 export function createViewZoom() {
   let scale = 1;
   return {
+    get scale() { return scale; },
+    set(value: number) { if (Number.isFinite(value) && value > 0) scale = Math.max(.7, Math.min(3, value)); },
     pinch(ratio:number) { if (Number.isFinite(ratio) && ratio > 0) scale = Math.max(.7,Math.min(3,scale*ratio)); },
     reset() { scale = 1; },
     fov(base:number) { return 2*Math.atan(Math.tan(base*Math.PI/360)/scale)*180/Math.PI; },

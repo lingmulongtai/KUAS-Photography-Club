@@ -7,6 +7,7 @@ import { mountGlassRefraction } from './glisse-refraction';
 import { createExploreButtons } from './explore-touch';
 import { SPOTS, type SpotId } from '../../data/spots';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, PANORAMA_VIEWS, VIEWS, spotDestination } from './views';
+import { decodeViewHash, encodeViewHash, isViewShareHash } from './view-share';
 import type { HeroTrip } from './labels';
 import type {Season} from './seasons';
 
@@ -20,6 +21,10 @@ export function startHome(driver?: SceneDriver) {
   const hero = stage?.closest<HTMLElement>('.hero');
   if (!stage || !hero) return;
   let en = hero.dataset.lang === 'en';
+  const initialShare = decodeViewHash(location.hash);
+  if (isViewShareHash(location.hash) && typeof history !== 'undefined') {
+    history.replaceState(null, '', location.pathname + location.search);
+  }
   const framePanel = hero.querySelector<HTMLElement>('[data-frame-panel]')!;
   let onFrameSubmitted: (() => void) | undefined;
   let stopFramePanel: (() => void) | undefined;
@@ -59,7 +64,10 @@ export function startHome(driver?: SceneDriver) {
     moon: hero.querySelector('[data-moon]'),
     moonTimes: hero.querySelector('[data-moon-times]'),
   };
-  let selectedYmd: { year: number; month: number; day: number } | null = null;
+  let selectedYmd: { year: number; month: number; day: number } | null = (() => {
+    const m = initialShare?.d ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(initialShare.d) : null;
+    return m ? { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) } : null;
+  })();
   const activeYmd = () => selectedYmd ?? jstParts(new Date());
   const activeRefDate = () => {
     const { year, month, day } = activeYmd();
@@ -207,7 +215,9 @@ export function startHome(driver?: SceneDriver) {
   const speedButton = hero.querySelector<HTMLButtonElement>('[data-time-speed]');
   const dateInput = hero.querySelector<HTMLInputElement>('[data-sky-date]');
   const starlightToggle = hero.querySelector<HTMLButtonElement>('[data-starlight-toggle]');
-  let starlightOn = false;
+  const shareButton = hero.querySelector<HTMLButtonElement>('[data-share-view]');
+  const shareToast = hero.querySelector<HTMLElement>('[data-share-toast]');
+  let starlightOn = Boolean(initialShare?.sl);
   const TIMELAPSE_SPEEDS = [60, 180, 360] as const;
   let speedIndex = 0;
   let playRaf = 0;
@@ -231,6 +241,10 @@ export function startHome(driver?: SceneDriver) {
     playRaf = 0;
     if (sky.playing) sky.stopPlay(jstMinutes(new Date()), performance.now());
     syncPlayUi();
+    if (shareButton) {
+      shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
+      shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
+    }
   };
   const stepPlay = () => {
     if (!sky.playing) { playRaf = 0; syncPlayUi(); return; }
@@ -244,6 +258,10 @@ export function startHome(driver?: SceneDriver) {
     sky.play(TIMELAPSE_SPEEDS[speedIndex], jstMinutes(new Date()), performance.now());
     syncNowButtons(false);
     syncPlayUi();
+    if (shareButton) {
+      shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
+      shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
+    }
     if (!playRaf) playRaf = requestAnimationFrame(stepPlay);
   };
   playButton?.addEventListener('click', () => {
@@ -254,6 +272,10 @@ export function startHome(driver?: SceneDriver) {
     speedIndex = (speedIndex + 1) % TIMELAPSE_SPEEDS.length;
     sky.setSpeed(TIMELAPSE_SPEEDS[speedIndex], jstMinutes(new Date()), performance.now());
     syncPlayUi();
+    if (shareButton) {
+      shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
+      shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
+    }
   });
   dateInput?.addEventListener('change', () => {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateInput.value);
@@ -363,6 +385,12 @@ export function startHome(driver?: SceneDriver) {
     animateTime();
   };
   for (const btn of allNowButtons) btn.addEventListener('click', activateNow);
+  if (initialShare?.t !== undefined) {
+    sky.scrub(initialShare.t, jstMinutes(new Date()), performance.now());
+    syncNowButtons(false);
+    updateSlider(initialShare.t);
+  }
+  if (starlightToggle) starlightToggle.setAttribute('aria-pressed', String(starlightOn));
 
   const onStatus = (s: HeroStatus) => {
     const timeText = hhmm(s.minutes);
@@ -599,6 +627,7 @@ export function startHome(driver?: SceneDriver) {
     (renderer, el, invalidate) =>
       (demo = driver.createHero(renderer, el, {
         previousOpening, requestedOpening:new URLSearchParams(location.search).get('view'),
+        initialShare,
         now: () => {
           if (sky.live && !sky.transitioning && !sky.playing && !selectedYmd) return new Date();
           const { year, month, day } = activeYmd();
@@ -618,6 +647,7 @@ export function startHome(driver?: SceneDriver) {
           hero.classList.remove('is-finishing-3d');
           hero.classList.add('is-ready'); spotSelect.disabled=false;exploreToggle.disabled=false;timeSlider.disabled=false;skyToggle.disabled=false;
           if (starlightToggle) starlightToggle.disabled = false;
+          if (shareButton) shareButton.disabled = false;
           if (playButton) playButton.disabled = false;
           if (speedButton) speedButton.disabled = false;
           if (dateInput) dateInput.disabled = false;
@@ -705,6 +735,10 @@ export function startHome(driver?: SceneDriver) {
     updateCameraButton();
     labelExplore(demo?.exploring ?? false);
     syncPlayUi();
+    if (shareButton) {
+      shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
+      shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
+    }
     if (sceneReady && demo) describeView(demo.mode, viewArrived);
     showTimeStatus(shown());
     demo?.invalidateLabels?.();
@@ -729,12 +763,75 @@ export function startHome(driver?: SceneDriver) {
   };
   seasonSelect.addEventListener('change',()=>applySeason(seasonSelect.value as Season));
   seasonPills.forEach(btn=>btn.addEventListener('click',()=>applySeason(btn.dataset.seasonPill as Season)));
+  if (initialShare?.s) {
+    seasonSelect.value = initialShare.s;
+    seasonPills.forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.seasonPill===initialShare.s)));
+  }
   const applyStarlight = (enabled: boolean) => {
     starlightOn = enabled;
     starlightToggle?.setAttribute('aria-pressed', String(enabled));
     demo?.setStarlight(enabled);
   };
   starlightToggle?.addEventListener('click', () => applyStarlight(!starlightOn));
+  let shareToastTimer = 0;
+  const showShareToast = (msg: string) => {
+    if (!shareToast) return;
+    shareToast.textContent = msg;
+    shareToast.hidden = false;
+    shareToast.classList.add('is-shown');
+    clearTimeout(shareToastTimer);
+    shareToastTimer = window.setTimeout(() => {
+      shareToast.classList.remove('is-shown');
+      shareToast.hidden = true;
+    }, 2600);
+  };
+  shareButton?.addEventListener('click', async () => {
+    if (!demo) return;
+    const base = demo.getShareState();
+    const customDate = Boolean(selectedYmd);
+    const customTime = !sky.live || sky.playing || customDate;
+    const hash = encodeViewHash({
+      ...base,
+      ...(customDate && selectedYmd ? { d: formatYmd(selectedYmd) } : {}),
+      ...(customTime ? { t: wrapDay(shown()) } : {}),
+      s: seasonSelect.value as Season,
+      sl: starlightOn,
+    });
+    const url = `${location.origin}${location.pathname}${location.search}${hash}`;
+    if (coarse && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: document.title, url });
+        return;
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+      }
+    }
+    let copied = false;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(url);
+        copied = true;
+      } catch { /* fallback below */ }
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;left:-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        ta.remove();
+      } catch { /* fallback below */ }
+    }
+    if (!copied && typeof history !== 'undefined') history.replaceState(null, '', hash);
+    showShareToast(
+      copied
+        ? (en ? 'View link copied' : '視点リンクをコピーしました')
+        : (en ? 'View link updated in address bar' : '視点リンクをURLに設定しました'),
+    );
+  });
   exploreToggle.addEventListener('click',()=>demo?.setExploring(!demo.exploring));
   back.addEventListener('click', returnToPanorama);
   spotBack.addEventListener('click', returnToPanorama);
