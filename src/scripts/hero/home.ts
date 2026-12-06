@@ -14,6 +14,7 @@ import { CINEMA_CUTS, createCinemaController, resolveCutStartMinutes, type Cinem
 import type { HeroTrip } from './labels';
 import type {Season} from './seasons';
 import type { LiveKyotoWeather } from '../../lib/jma-weather';
+import { RIDE_SPEEDS, type RideSeat, type RideSnapshot } from './ride-mode';
 
 interface SceneDriver {
   mountStage: typeof import('../gl/stage').mountStage;
@@ -244,8 +245,25 @@ export function startHome(driver?: SceneDriver) {
   const dockSkyBtn = hero.querySelector<HTMLButtonElement>('[data-dock-sheet="sky"]');
   const dockExploreBtn = hero.querySelector<HTMLButtonElement>('[data-dock-explore]');
   const dockCinemaBtn = hero.querySelector<HTMLButtonElement>('[data-dock-cinema]');
+  const dockRideBtn = hero.querySelector<HTMLButtonElement>('[data-dock-ride]');
   const dockShareBtn = hero.querySelector<HTMLButtonElement>('[data-dock-share]');
   const dockExitBtn = hero.querySelector<HTMLButtonElement>('[data-dock-exit]');
+  const rideToggle = hero.querySelector<HTMLButtonElement>('[data-ride-toggle]');
+  const rideHud = hero.querySelector<HTMLElement>('[data-ride-hud]');
+  const rideRouteSelect = hero.querySelector<HTMLSelectElement>('[data-ride-route]')!;
+  const rideRouteCustom = enhanceSelect(rideRouteSelect, { className: 'cs-ride' });
+  const rideSeatBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-ride-seat]'));
+  const rideExitBtn = hero.querySelector<HTMLButtonElement>('[data-ride-exit]');
+  const ridePlayBtn = hero.querySelector<HTMLButtonElement>('[data-ride-play]');
+  const rideSpeedBtn = hero.querySelector<HTMLButtonElement>('[data-ride-speed]');
+  const rideSeek = hero.querySelector<HTMLInputElement>('[data-ride-seek]');
+  const rideCallout = hero.querySelector<HTMLElement>('[data-ride-callout]');
+  const rideMeta = hero.querySelector<HTMLElement>('[data-ride-meta]');
+  let rideActive = false;
+  let rideSeeking = false;
+  let rideSpeedIdx = 1;
+  let lastRideSnap: RideSnapshot | null = null;
+  const availableRailways = new Set<string>();
   const presetBar = hero.querySelector<HTMLElement>('[data-preset-bar]');
   const altPresetsGroup = hero.querySelector<HTMLElement>('[data-alt-presets]');
   const anglePresetBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-angle-preset]'));
@@ -699,6 +717,20 @@ export function startHome(driver?: SceneDriver) {
         onBuilt: invalidate,
         onContextLost: () => { if (contextNotice) contextNotice.hidden = false; },
         onContextRestored: () => { if (contextNotice) contextNotice.hidden = true; },
+        onRailwaysReady: (routeIds) => {
+          for (const id of routeIds) availableRailways.add(id);
+          for (const opt of Array.from(rideRouteSelect.options)) {
+            if (availableRailways.has(opt.value)) opt.disabled = false;
+          }
+          rideRouteCustom.sync();
+        },
+        onRideState: (snap) => {
+          if (!snap) {
+            if (rideActive) stopRideUI(false);
+            return;
+          }
+          renderRideState(snap);
+        },
         onReady: () => {
           hero.classList.remove('is-finishing-3d');
           hero.classList.add('is-ready'); spotSelect.disabled=false;exploreToggle.disabled=false;timeSlider.disabled=false;skyToggle.disabled=false;
@@ -707,6 +739,9 @@ export function startHome(driver?: SceneDriver) {
           if (shareButton) shareButton.disabled = false;
           if (cinemaToggle) cinemaToggle.disabled = false;
           if (minimalToggle) minimalToggle.disabled = false;
+          if (rideToggle) rideToggle.disabled = false;
+          rideRouteSelect.disabled = false;
+          rideRouteCustom.sync();
           if (playButton) playButton.disabled = false;
           if (speedButton) speedButton.disabled = false;
           if (dateInput) dateInput.disabled = false;
@@ -782,6 +817,7 @@ export function startHome(driver?: SceneDriver) {
             exploreGuide.hidden ? null : rectOf(exploreGuide),
             presetBar?.hidden ? null : rectOf(presetBar),
             minimalDock?.hidden ? null : rectOf(minimalDock),
+            rideHud?.hidden ? null : rectOf(rideHud),
             card.hidden ? null : rectOf(card),
             spotCard.hidden ? null : rectOf(spotCard),
             rectOf(document.querySelector('.site-header')),
@@ -801,7 +837,7 @@ export function startHome(driver?: SceneDriver) {
   const renderTelemetry = (t: HeroTelemetry) => {
     const autoBtn = anglePresetBtns.find((b) => b.dataset.anglePreset === 'auto');
     if (autoBtn) autoBtn.setAttribute('aria-pressed', String(Boolean(demo?.autoOrbit && !motion.matches)));
-    const active = minimalActive || cinemaActive || hero.classList.contains('is-exploring');
+    const active = minimalActive || cinemaActive || rideActive || hero.classList.contains('is-exploring');
     if (!active) return;
     if (telemetryLeft) {
       const dir = compassPoint((t.headingDeg * Math.PI) / 180);
@@ -818,7 +854,7 @@ export function startHome(driver?: SceneDriver) {
   };
   const syncPresetBar = () => {
     const mobileCardOpen = mobileExplore.matches && (!card.hidden || !spotCard.hidden);
-    const show = Boolean(demo && sceneReady && !cinemaActive && !mobileCardOpen && (minimalActive || demo.exploring || demo.orbiting || demo.mode === 'campus'));
+    const show = Boolean(demo && sceneReady && !cinemaActive && !rideActive && !mobileCardOpen && (minimalActive || demo.exploring || demo.orbiting || demo.mode === 'campus'));
     if (presetBar) presetBar.hidden = !show;
     if (altPresetsGroup) altPresetsGroup.hidden = !(demo?.exploring || minimalActive);
     const autoBtn = anglePresetBtns.find((b) => b.dataset.anglePreset === 'auto');
@@ -1004,8 +1040,96 @@ export function startHome(driver?: SceneDriver) {
     syncPresetBar();
     if (restoreFocus || hudFocused) cinemaToggle?.focus({ preventScroll: true });
   };
+  const renderRideState = (snap: RideSnapshot | null) => {
+    lastRideSnap = snap;
+    if (!snap) return;
+    if (rideRouteSelect.value !== snap.route.id) {
+      rideRouteSelect.value = snap.route.id;
+      rideRouteCustom.sync();
+    }
+    for (const btn of rideSeatBtns) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.rideSeat === snap.seat));
+    }
+    if (ridePlayBtn) {
+      const paused = snap.paused || motion.matches;
+      ridePlayBtn.setAttribute('aria-pressed', String(!paused));
+      ridePlayBtn.textContent = paused ? (en ? 'Play' : '再生') : (en ? 'Pause' : '一時停止');
+    }
+    if (rideSpeedBtn) rideSpeedBtn.textContent = `${snap.speedMult}×`;
+    if (rideSeek && !rideSeeking) {
+      rideSeek.value = String(Math.round(snap.progress * 1000));
+    }
+    if (rideCallout) rideCallout.textContent = en ? snap.calloutEn : snap.calloutJa;
+    if (rideMeta) {
+      rideMeta.textContent = motion.matches
+        ? (en ? 'Reduced motion' : '省モーション')
+        : `${snap.speedKmh} km/h`;
+    }
+  };
+  const syncRideLabels = () => {
+    if (rideToggle) {
+      rideToggle.textContent = en ? 'Ride' : '車窓';
+      rideToggle.title = en ? 'Train window & Kyoto scenic flight' : '電車の車窓・京都遊覧フライト';
+    }
+    if (dockRideBtn) {
+      const label = en ? 'Train & scenic flight' : '車窓・遊覧フライト';
+      dockRideBtn.setAttribute('aria-label', label);
+      dockRideBtn.title = label;
+    }
+    if (rideHud) rideHud.setAttribute('aria-label', en ? 'Kyoto Ride & scenic flight controls' : '車窓・遊覧フライト操作');
+    if (rideExitBtn) rideExitBtn.textContent = en ? 'Exit' : '降りる';
+    if (rideSeek) rideSeek.setAttribute('aria-label', en ? 'Route progress' : '走行位置');
+    for (const btn of rideSeatBtns) {
+      const s = btn.dataset.rideSeat as RideSeat;
+      btn.textContent = s === 'front' ? (en ? 'Cab' : '先頭') : s === 'left' ? (en ? 'Left' : '左窓') : (en ? 'Right' : '右窓');
+    }
+    rideRouteCustom.sync();
+    if (lastRideSnap) renderRideState(lastRideSnap);
+    else if (ridePlayBtn) ridePlayBtn.textContent = en ? 'Pause' : '一時停止';
+  };
+  const stopRideUI = (flyBack = false, restoreFocus = false) => {
+    if (!rideActive) return;
+    const hudFocused = Boolean(rideHud?.contains(document.activeElement));
+    rideActive = false;
+    lastRideSnap = null;
+    hero.classList.remove('is-riding');
+    rideToggle?.setAttribute('aria-pressed', 'false');
+    dockRideBtn?.setAttribute('aria-pressed', 'false');
+    rideRouteCustom.close();
+    if (rideHud) rideHud.hidden = true;
+    demo?.stopRide(flyBack);
+    if (demo && !flyBack) setView(demo.mode, true, true);
+    if (!minimalActive && !cinemaActive && !demo?.exploring) clearTelemetry();
+    syncPresetBar();
+    demo?.invalidateLabels();
+    invalidateStage?.();
+    if (restoreFocus || hudFocused) rideToggle?.focus({ preventScroll: true });
+  };
+  const startRideUI = (routeId?: string) => {
+    if (!demo || !sceneReady) return;
+    if (cinemaActive) stopCinema(false);
+    if (minimalActive) setMinimal(false);
+    const ok = demo.startRide(routeId ?? (rideRouteSelect.value || undefined));
+    if (!ok) return;
+    rideActive = true;
+    rideSpeedIdx = 1;
+    demo.setRideSpeed(RIDE_SPEEDS[1]);
+    hero.classList.add('is-riding');
+    rideToggle?.setAttribute('aria-pressed', 'true');
+    dockRideBtn?.setAttribute('aria-pressed', 'true');
+    if (rideHud) rideHud.hidden = false;
+    card.hidden = true;
+    spotCard.hidden = true;
+    syncPresetBar();
+    renderTelemetry(demo.getTelemetry());
+    demo.invalidateLabels();
+    invalidateStage?.();
+    rideRouteCustom.trigger.focus({ preventScroll: true });
+  };
+
   const startCinema = () => {
     if (!demo || !sceneReady || cinemaActive) return;
+    if (rideActive) stopRideUI(false);
     if (minimalActive) setMinimal(false);
     if (sky.playing) stopTimelapse();
     if (skyOpen) setSkyOpen(false);
@@ -1051,6 +1175,7 @@ export function startHome(driver?: SceneDriver) {
     }
     spotCustom.sync();
     seasonCustom.sync();
+    syncRideLabels();
     if (sceneReady && demo) describeView(demo.mode, viewArrived);
     showTimeStatus(shown());
     syncLiveWeatherUi();
@@ -1127,6 +1252,7 @@ export function startHome(driver?: SceneDriver) {
       liveWeather = null;
       demo?.setLiveWeather(null);
       syncLiveWeatherUi();
+      invalidateStage?.();
       return;
     }
     liveWeatherAbort?.abort();
@@ -1152,6 +1278,7 @@ export function startHome(driver?: SceneDriver) {
       window.clearTimeout(timer);
       if (liveWeatherAbort === ctrl) liveWeatherAbort = null;
       syncLiveWeatherUi();
+      invalidateStage?.();
     }
   });
   let shareToastTimer = 0;
@@ -1261,8 +1388,50 @@ export function startHome(driver?: SceneDriver) {
     demo?.setExploring(!demo.exploring);
   });
   dockCinemaBtn?.addEventListener('click', () => startCinema());
+  dockRideBtn?.addEventListener('click', () => {
+    setDockSheet(null);
+    if (rideActive) stopRideUI(false, true);
+    else startRideUI();
+  });
   dockShareBtn?.addEventListener('click', () => shareButton?.click());
   dockExitBtn?.addEventListener('click', () => setMinimal(false, true));
+  rideToggle?.addEventListener('click', () => {
+    if (rideActive) stopRideUI(false, true);
+    else startRideUI();
+  });
+  rideExitBtn?.addEventListener('click', () => stopRideUI(false, true));
+  rideRouteSelect.addEventListener('change', () => {
+    if (!demo || !rideRouteSelect.value) return;
+    demo.setRideRoute(rideRouteSelect.value);
+    invalidateStage?.();
+  });
+  rideSeatBtns.forEach((btn) =>
+    btn.addEventListener('click', () => {
+      if (!demo) return;
+      demo.setRideSeat(btn.dataset.rideSeat as RideSeat);
+      invalidateStage?.();
+    }),
+  );
+  ridePlayBtn?.addEventListener('click', () => {
+    if (!demo || !lastRideSnap) return;
+    demo.setRidePaused(!lastRideSnap.paused);
+    invalidateStage?.();
+  });
+  rideSpeedBtn?.addEventListener('click', () => {
+    if (!demo) return;
+    rideSpeedIdx = (rideSpeedIdx + 1) % RIDE_SPEEDS.length;
+    demo.setRideSpeed(RIDE_SPEEDS[rideSpeedIdx]);
+    invalidateStage?.();
+  });
+  rideSeek?.addEventListener('pointerdown', () => { rideSeeking = true; });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) {
+    rideSeek?.addEventListener(ev, () => { rideSeeking = false; });
+  }
+  rideSeek?.addEventListener('input', () => {
+    if (!demo || !rideSeek) return;
+    demo.setRideProgress(Number(rideSeek.value) / 1000);
+    invalidateStage?.();
+  });
   anglePresetBtns.forEach((btn) =>
     btn.addEventListener('click', () => {
       if (!demo) return;
@@ -1288,6 +1457,7 @@ export function startHome(driver?: SceneDriver) {
       (prevSheet === 'spot' ? dockSpotBtn : dockSkyBtn)?.focus({ preventScroll: true });
     }
     else if (e.key === 'Escape' && skyOpen) { setSkyOpen(false); (demo?.exploring ? exploreTime : skyToggle).focus({preventScroll:true}); }
+    else if (e.key === 'Escape' && rideActive) stopRideUI(false, true);
     else if(e.key==='Escape'&&demo?.exploring){demo.setExploring(false);(minimalActive ? dockExploreBtn : exploreToggle)?.focus({preventScroll:true});}
     else if (e.key === 'Escape' && minimalActive) setMinimal(false, true);
     else if (e.key === 'Escape' && (demo?.mode === 'campus'||demo?.orbiting)) returnToPanorama();

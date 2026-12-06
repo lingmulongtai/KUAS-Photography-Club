@@ -87,6 +87,14 @@ import {buildAircraft} from './aircraft';
 import {distantBasin} from './distant-basin';
 import {buildSouthOverview,type OverviewBuilding} from './south-overview';
 import type {RailwayRoute} from './railway-path';
+import {
+  createRideController,
+  createRideSession,
+  RIDE_ROUTES,
+  type RideSeat,
+  type RideSession,
+  type RideSnapshot,
+} from './ride-mode';
 import {containsPhoto,createNearbyPhotos,type PhotoSheet} from './nearby-photos';
 import {
   applyAltitudePreset,
@@ -162,6 +170,8 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   onBuilt?: () => void;
   onContextLost?: () => void;
   onContextRestored?: () => void;
+  onRailwaysReady?: (routeIds: string[]) => void;
+  onRideState?: (state: RideSnapshot | null) => void;
 }
 
 export type HeroMode = 'city' | 'campus';
@@ -201,6 +211,14 @@ export function createHero(
   readonly mode: HeroMode;
   readonly view: HeroView;
   readonly orbiting: boolean;
+  startRide(routeId?: string): boolean;
+  stopRide(flyBack?: boolean): void;
+  setRideRoute(routeId: string): boolean;
+  setRideSeat(seat: RideSeat): void;
+  setRideProgress(progress: number): void;
+  setRidePaused(paused: boolean): void;
+  setRideSpeed(mult: number): void;
+  readonly riding: boolean;
 } {
   // Reading shader diagnostic logs synchronously can drain the GPU queue on the first district draw.
   if(import.meta.env.PROD)renderer.debug.checkShaderErrors=false;
@@ -225,7 +243,9 @@ export function createHero(
   // away depends on it, and too little of it makes neighbouring rooftops flicker
   // Keep near as far out as close views allow for depth precision, and far well beyond
   // the radial horizon fade so panning never clips the screen center sooner than the edges.
-  const camera = new THREE.PerspectiveCamera(40, 1, 20, 150000);
+  const DEFAULT_NEAR = 20;
+  const RAIL_RIDE_NEAR = 4;
+  const camera = new THREE.PerspectiveCamera(40, 1, DEFAULT_NEAR, 150000);
   const aircraft=buildAircraft(env);scene.add(aircraft.mesh);
   const sky = buildSkyDome(env);
   const celestial = buildCelestial(env, opts.quality);
@@ -1023,6 +1043,8 @@ export function createHero(
     let railDrive:((dt:number)=>void)|null=null;
     const railwaysReady = railwaysData.then(bytes=>{
       const routes=(JSON.parse(new TextDecoder().decode(bytes)) as {routes:RailwayRoute[]}).routes;
+      loadedRailways = new Map(routes.map(r => [r.id, r]));
+      opts.onRailwaysReady?.(routes.map(r => r.id));
       const railways=buildRailways(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
         transportLines.length?meta.basinTransport?.trackBox:undefined);
       basinLod.detail.add(railways.group);railDrive=railways.update;shadow.invalidate();
@@ -1750,7 +1772,7 @@ export function createHero(
       if (ray.ray.direction.y > .01) meteors.burst(1);
     },
     () => !flight,
-    () => !exploring && (mode === 'campus' || !!VIEW.orbit),
+    () => !exploring && !rideCtrl.active && (mode === 'campus' || !!VIEW.orbit),
     (ratio) => { zoom.pinch(ratio); updateZoom(); },
     () => true,
     (deltaDeg) => {
@@ -1759,7 +1781,7 @@ export function createHero(
       mustPaint = true;
     },
     {
-      active: () => exploring && !flight,
+      active: () => exploring && !rideCtrl.active && !flight,
       onPan: (dx, dy, dt) => {
         freeEase = null;
         const v = panExplorerOnGround(
@@ -1812,6 +1834,112 @@ export function createHero(
       },
     },
   );
+
+  let loadedRailways = new Map<string, RailwayRoute>();
+  const rideCtrl = createRideController();
+  let rideSession: RideSession | null = null;
+  let lastRideEmitMs = 0;
+  let lastRideEmitKey = '';
+  const rideRecenterAt = new THREE.Vector3(Infinity, 0, Infinity);
+  let nextRideAreaCheck = 0;
+  const setNearPlane = (near: number) => {
+    if (Math.abs(camera.near - near) > 0.01) {
+      camera.near = near;
+      camera.updateProjectionMatrix();
+    }
+  };
+  const buildRideSession = (routeId: string): RideSession | null => {
+    const meta = RIDE_ROUTES.find((r) => r.id === routeId) ?? RIDE_ROUTES[0];
+    if (meta.kind === 'rail' && !loadedRailways.has(meta.id)) return null;
+    return createRideSession(meta, groundAt ?? (() => 40), {
+      railwayRoute: loadedRailways.get(meta.id),
+      cloudBase: clouds.weather.base,
+    });
+  };
+  const emitRideState = (snap: RideSnapshot, force = false) => {
+    const now = performance.now();
+    const key = `${snap.route.id}|${snap.seat}|${snap.paused}|${snap.speedMult}|${snap.inTunnel}|${snap.calloutJa}`;
+    if (!force && key === lastRideEmitKey && now - lastRideEmitMs < 120) return;
+    lastRideEmitMs = now;
+    lastRideEmitKey = key;
+    opts.onRideState?.(snap);
+  };
+  const stopRideInternal = (flyBack = false, recenterReturn = !flyBack) => {
+    if (!rideCtrl.active) return;
+    rideCtrl.stop();
+    rideSession = null;
+    lastRideEmitKey = '';
+    setNearPlane(DEFAULT_NEAR);
+    resetLook();
+    opts.onRideState?.(null);
+    if (flyBack) {
+      flyTo(mode === 'campus' ? 'campus' : view);
+      return;
+    }
+    if (recenterReturn) {
+      const center = mode === 'campus' ? CAMPUS_CENTER : landscapeCenter(VIEW);
+      ensureCityRegion?.(center);
+      terrainRecenter?.(center);
+      plantTreesAsync?.(center, VIEW.bearing);
+      shadow.setRegion(
+        mode === 'campus'
+          ? new THREE.Box3(new THREE.Vector3(campus.x - 700, 0, campus.z - 700), new THREE.Vector3(campus.x + 700, 200, campus.z + 700))
+          : shadowRegion(VIEW, eye),
+      );
+    }
+    labels?.invalidateLayout();
+    mustPaint = true;
+  };
+  const startRide = (routeId?: string): boolean => {
+    const nextId = routeId ?? rideCtrl.routeId;
+    const nextSession = buildRideSession(nextId);
+    if (!nextSession) return false;
+    shareCancelled = true;
+    pendingShareLook = null;
+    pendingShareFlightId = 0;
+    freeEase = null;
+    autoOrbitActive = false;
+    panVel.vx = 0;
+    panVel.vz = 0;
+    if (waitingForGround) { ++flightRequest; waitingForGround = false; opts.onAreaLoading?.(false); }
+    flight = null;
+    if (exploring) {
+      exploring = false;
+      clearKeys();
+      el.removeAttribute('tabindex');
+      opts.onExplore?.(false);
+    }
+    warmRegionalOnInteract?.();
+    idleCamera.pause();
+    resetLook();
+    zoom.reset();
+    updateZoom();
+    rideCtrl.start(nextId);
+    rideSession = nextSession;
+    setNearPlane(nextSession.route.kind === 'rail' ? RAIL_RIDE_NEAR : DEFAULT_NEAR);
+    const { pose, snapshot } = rideCtrl.step(
+      nextSession,
+      0,
+      0,
+      0,
+      groundAt ?? (() => 40),
+      Boolean(opts.reducedMotion),
+    );
+    camera.position.set(pose.pos.x, pose.pos.y, pose.pos.z);
+    lastTarget.set(pose.target.x, pose.target.y, pose.target.z);
+    rideRecenterAt.copy(camera.position);
+    nextRideAreaCheck = performance.now() + 250;
+    terrainRecenter?.(camera.position, true);
+    followForest?.(camera.position, pose.headingDeg);
+    ensureCityRegion?.(camera.position, pose.headingDeg);
+    ensureNearbyRegionalPhotos?.(camera.position);
+    shadow.setRegion(shadowRegion(VIEW, camera.position, true));
+    env.uHighlight.value = 1;
+    emitRideState(snapshot, true);
+    labels?.invalidateLayout();
+    mustPaint = true;
+    return true;
+  };
 
   let flight: {
     to: HeroMode;
@@ -1890,6 +2018,7 @@ export function createHero(
 
   /** Fly to the campus, or to one of the viewpoints over the city. */
   function flyTo(target: 'campus' | HeroView, preserveShare = false) {
+    if (rideCtrl.active) stopRideInternal(false, false);
     if (!preserveShare) {
       shareCancelled = true;
       pendingShareLook = null;
@@ -2025,6 +2154,7 @@ export function createHero(
 
   /** Instant, curtain-ready cut to a viewpoint with regional/terrain preloading (used by Cinema Tour). */
   async function cutTo(target: 'campus' | HeroView, lookOpts?: { yaw?: number; pitch?: number }): Promise<boolean> {
+    if (rideCtrl.active) stopRideInternal(false, false);
     shareCancelled = true;
     pendingShareLook = null;
     pendingShareFlightId = 0;
@@ -2130,7 +2260,7 @@ export function createHero(
     const focus = document.activeElement;
     // Only a keyboard visit to a pin holds the camera; a mouse brushing past one must not.
     const readingPin = focus && labels?.layer.contains(focus) && focus.matches(':focus-visible');
-    if (frameSeconds > 1 || opts.reducedMotion || opts.cameraPaused || flight || waitingForGround || exploring || heldPointers.size || readingPin ||
+    if (frameSeconds > 1 || opts.reducedMotion || opts.cameraPaused || flight || waitingForGround || exploring || rideCtrl.active || heldPointers.size || readingPin ||
         document.documentElement.classList.contains('hero-intro-open')) {
       idleCamera.pause();
     } else if (autoOrbitActive && (mode === 'campus' || !!VIEW.orbit)) {
@@ -2139,7 +2269,38 @@ export function createHero(
       // The animation clock caps long frames; camera speed follows real time while the scene is visible.
       idleCamera.step(frameSeconds, lookDrag, mode === 'campus' ? undefined : VIEW.sweep, cinemaActive || autoOrbitActive);
     }
-    if(exploring){
+    if (rideCtrl.active && rideSession) {
+      orbitLift = null;
+      const g = groundAt ?? (() => 40);
+      const lookYaw = THREE.MathUtils.clamp(lookDrag.yaw, -110, 110);
+      const lookPitch = THREE.MathUtils.clamp(lookDrag.pitch, -55, 65);
+      const { pose, snapshot } = rideCtrl.step(
+        rideSession,
+        dt,
+        lookYaw,
+        lookPitch,
+        g,
+        Boolean(opts.reducedMotion),
+      );
+      camera.position.set(pose.pos.x, pose.pos.y, pose.pos.z);
+      lastTarget.set(pose.target.x, pose.target.y, pose.target.z);
+      followForest?.(camera.position, pose.headingDeg);
+      if (now >= nextRideAreaCheck) {
+        ensureCityRegion?.(camera.position, pose.headingDeg);
+        ensureNearbyRegionalPhotos?.(camera.position);
+        nextRideAreaCheck = now + 250;
+      }
+      if (rideRecenterAt.distanceTo(camera.position) > 500) {
+        rideRecenterAt.copy(camera.position);
+        terrainRecenter?.(camera.position, true);
+        prefetchCityRegion?.({
+          x: camera.position.x + Math.sin(pose.headingDeg * RAD) * 1200,
+          z: camera.position.z - Math.cos(pose.headingDeg * RAD) * 1200,
+        });
+        shadow.setRegion(shadowRegion(VIEW, camera.position, true));
+      }
+      emitRideState(snapshot);
+    } else if(exploring){
       orbitLift = null;
       const pressed=(...codes:string[])=>codes.some(code=>keys.has(code))?1:0;
       const axis=(value:number)=>Math.max(-1,Math.min(1,value));
@@ -2355,6 +2516,7 @@ export function createHero(
     if (enabled) warmRegionalOnInteract?.();
     idleCamera.pause();
     if (enabled) {
+      if (rideCtrl.active) stopRideInternal(false, false);
       if (waitingForGround) { ++flightRequest; waitingForGround = false; opts.onAreaLoading?.(false); }
       flight = null; resetLook(); freePosition.copy(camera.position); freeCenter.copy(freePosition);
       terrainRecenter?.(freePosition, true); shadow.setRegion(shadowRegion(VIEW, freePosition, true));
@@ -2532,11 +2694,105 @@ export function createHero(
       return view;
     },
     get orbiting() { return !!VIEW.orbit; },
+    startRide,
+    stopRide(flyBack = false) {
+      stopRideInternal(flyBack);
+    },
+    setRideRoute(routeId: string) {
+      const next = buildRideSession(routeId);
+      if (!next) return false;
+      rideCtrl.setRoute(routeId);
+      rideSession = next;
+      if (rideCtrl.active) {
+        setNearPlane(next.route.kind === 'rail' ? RAIL_RIDE_NEAR : DEFAULT_NEAR);
+        const { pose, snapshot } = rideCtrl.step(
+          next,
+          0,
+          THREE.MathUtils.clamp(lookDrag.yaw, -110, 110),
+          THREE.MathUtils.clamp(lookDrag.pitch, -55, 65),
+          groundAt ?? (() => 40),
+          Boolean(opts.reducedMotion),
+        );
+        camera.position.set(pose.pos.x, pose.pos.y, pose.pos.z);
+        lastTarget.set(pose.target.x, pose.target.y, pose.target.z);
+        rideRecenterAt.copy(camera.position);
+        terrainRecenter?.(camera.position, true);
+        shadow.setRegion(shadowRegion(VIEW, camera.position, true));
+        emitRideState(snapshot, true);
+        labels?.invalidateLayout();
+        mustPaint = true;
+      }
+      return true;
+    },
+    setRideSeat(seat: RideSeat) {
+      rideCtrl.setSeat(seat);
+      if (rideCtrl.active && rideSession) {
+        const { snapshot } = rideCtrl.step(
+          rideSession,
+          0,
+          THREE.MathUtils.clamp(lookDrag.yaw, -110, 110),
+          THREE.MathUtils.clamp(lookDrag.pitch, -55, 65),
+          groundAt ?? (() => 40),
+          Boolean(opts.reducedMotion),
+        );
+        emitRideState(snapshot, true);
+        mustPaint = true;
+      }
+    },
+    setRideProgress(progress: number) {
+      rideCtrl.setProgress(progress);
+      if (rideCtrl.active && rideSession) {
+        const { snapshot } = rideCtrl.step(
+          rideSession,
+          0,
+          THREE.MathUtils.clamp(lookDrag.yaw, -110, 110),
+          THREE.MathUtils.clamp(lookDrag.pitch, -55, 65),
+          groundAt ?? (() => 40),
+          Boolean(opts.reducedMotion),
+        );
+        emitRideState(snapshot, true);
+        mustPaint = true;
+      }
+    },
+    setRidePaused(paused: boolean) {
+      rideCtrl.setPaused(paused);
+      if (rideCtrl.active && rideSession) {
+        const { snapshot } = rideCtrl.step(
+          rideSession,
+          0,
+          THREE.MathUtils.clamp(lookDrag.yaw, -110, 110),
+          THREE.MathUtils.clamp(lookDrag.pitch, -55, 65),
+          groundAt ?? (() => 40),
+          Boolean(opts.reducedMotion),
+        );
+        emitRideState(snapshot, true);
+        mustPaint = true;
+      }
+    },
+    setRideSpeed(mult: number) {
+      rideCtrl.setSpeedMult(mult);
+      if (rideCtrl.active && rideSession) {
+        const { snapshot } = rideCtrl.step(
+          rideSession,
+          0,
+          THREE.MathUtils.clamp(lookDrag.yaw, -110, 110),
+          THREE.MathUtils.clamp(lookDrag.pitch, -55, 65),
+          groundAt ?? (() => 40),
+          Boolean(opts.reducedMotion),
+        );
+        emitRideState(snapshot, true);
+        mustPaint = true;
+      }
+    },
+    get riding() { return rideCtrl.active; },
     cutTo,
     cancelPendingCut,
     setCinemaActive(active: boolean) {
       cinemaActive = active;
-      if (active) autoOrbitActive = false;
+      if (active) {
+        autoOrbitActive = false;
+        if (rideCtrl.active) stopRideInternal(false);
+      }
       if (!active) cancelPendingCut();
       idleCamera.pause();
       mustPaint = true;
@@ -2616,10 +2872,10 @@ export function createHero(
       // then center on the destination/orbit landmark (so wide airports & lakes load crisp edge-to-edge).
       const photoTarget = flight
         ? (flight.t >= 0.45 ? flight.destCenter : undefined)
-        : (!exploring && mode === 'city' && VIEW.orbit ? VIEW.orbit.center : undefined);
+        : (!exploring && !rideCtrl.active && mode === 'city' && VIEW.orbit ? VIEW.orbit.center : undefined);
       regional?.update(camera.position.x,camera.position.z,camera.position.y,regionalTime,photoTarget,dirX,dirZ,budget,regionalDirection.y);
       bayHandoff.value=regional?.bayHandoffReady()?1:0;
-      const detailEye=flight&&flight.t>=0.48?flight.destCenter:(!exploring&&mode==='city'&&VIEW.orbit?VIEW.orbit.center:camera.position);
+      const detailEye=flight&&flight.t>=0.48?flight.destCenter:(!exploring&&!rideCtrl.active&&mode==='city'&&VIEW.orbit?VIEW.orbit.center:camera.position);
       if(regionalCity){
         regionalCity.update(detailEye.x,detailEye.z,dirX,dirZ,regionalTime,activeRegionBox,camera.position,budget);
       }
@@ -2648,7 +2904,7 @@ export function createHero(
       const drawScene = () => {
         // An unusually wide view can clip a nearby occluder at the corners of the near plane.
         const nearCorner = camera.near * Math.hypot(1, 1 / camera.projectionMatrix.elements[0], 1 / camera.projectionMatrix.elements[5]);
-        if (panoramaCity && mode === 'city' && view === 'shogunzuka' && !flight && !exploring && nearCorner < 100)
+        if (panoramaCity && mode === 'city' && view === 'shogunzuka' && !flight && !exploring && !rideCtrl.active && nearCorner < 100)
           panoramaCity.render(camera, post.renderScene);
         else post.renderScene();
       };
@@ -2660,7 +2916,7 @@ export function createHero(
       clouds.uniforms.uDepthRes.value.set(post.width, post.height);
       clouds.uniforms.uUseDepth.value = true;
       const compose = () => post.compose(t);
-      const steadySky = mode === 'city' && !flight &&
+      const steadySky = mode === 'city' && !flight && !rideCtrl.active &&
         cloudFrame.blur[0] === 0 && cloudFrame.blur[1] === 0 &&
         camera.position.y < clouds.weather.base - 150 && clouds.weather.base > 1050;
       const fullPanorama = steadySky && !exploring;
