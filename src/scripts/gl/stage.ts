@@ -23,9 +23,24 @@ export type DemoFactory = (renderer: THREE.WebGLRenderer, el: HTMLElement, inval
 
 export interface StageOptions {
   maxDpr?: number;
+  maxPixels?: number;
   antialias?: boolean;
   /** Keep animating while scrolled out of view (default false). */
   alwaysOn?: boolean;
+}
+
+export const MAX_RENDER_PIXELS = 6_220_800;
+
+export function capDprForPixels(
+  width: number,
+  height: number,
+  dpr: number,
+  maxPixels = MAX_RENDER_PIXELS,
+): number {
+  if (!Number.isFinite(dpr) || dpr <= 0) return 1;
+  const area = Math.max(1, width * height);
+  if (area * dpr * dpr <= maxPixels) return dpr;
+  return Math.min(dpr, Math.max(0.25, Math.sqrt(maxPixels / area)));
 }
 
 const motionPreference = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
@@ -133,8 +148,12 @@ export function mountStage(el: HTMLElement, factory: DemoFactory, options: Stage
       return null;
     }
   }
+  const rect = el.getBoundingClientRect();
+  const initW = Math.max(2, Math.round(rect.width));
+  const initH = Math.max(2, Math.round(rect.height));
   const maxDpr = options.maxDpr ?? 2;
-  const initialDpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+  const maxPixels = options.maxPixels ?? MAX_RENDER_PIXELS;
+  const initialDpr = capDprForPixels(initW, initH, Math.min(window.devicePixelRatio || 1, maxDpr), maxPixels);
   renderer.setPixelRatio(initialDpr);
 
   let demo: Demo;
@@ -161,7 +180,8 @@ export function mountStage(el: HTMLElement, factory: DemoFactory, options: Stage
     const r = el.getBoundingClientRect();
     const w = Math.max(2, Math.round(r.width));
     const h = Math.max(2, Math.round(r.height));
-    const dpr = Math.min(window.devicePixelRatio || 1, options.maxDpr ?? 2);
+    const rawDpr = Math.min(window.devicePixelRatio || 1, options.maxDpr ?? 2);
+    const dpr = capDprForPixels(w, h, rawDpr, maxPixels);
     if (!force && w === st.w && h === st.h && dpr === st.dpr) return;
     st.w = w;
     st.h = h;

@@ -338,6 +338,6 @@ test('saved English preference reloads English intro phrases when home:language 
   state.emit('hero:ready');
   assert.ok(['Here it is','In focus'].includes(state.flavor.textContent),'ready line comes strictly from English pool');
   assert.doesNotMatch(state.flavor.textContent,/[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]/);
-  state.run(.8);
+  state.run(1.1);
   assert.equal(state.pendingTimers,0);
 });

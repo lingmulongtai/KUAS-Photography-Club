@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { Demo } from '../gl/stage';
+import { capDprForPixels, type Demo } from '../gl/stage';
+export { MAX_RENDER_PIXELS, capDprForPixels } from '../gl/stage';
 import { createEnv } from './env';
 import { KYOTO, directionFrom, jstMinutes, jstParts, localSiderealAngle, moonPosition, sunPosition } from './astro';
 import { createLook, kelvin, lookAt, phaseName, windowsLit } from './palette';
@@ -140,20 +141,6 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   onBuilt?: () => void;
   onContextLost?: () => void;
   onContextRestored?: () => void;
-}
-
-export const MAX_RENDER_PIXELS = 6_220_800;
-
-export function capDprForPixels(
-  width: number,
-  height: number,
-  dpr: number,
-  maxPixels = MAX_RENDER_PIXELS,
-): number {
-  if (!Number.isFinite(dpr) || dpr <= 0) return 1;
-  const area = Math.max(1, width * height);
-  if (area * dpr * dpr <= maxPixels) return dpr;
-  return Math.min(dpr, Math.max(0.75, Math.sqrt(maxPixels / area)));
 }
 
 export type HeroMode = 'city' | 'campus';
@@ -309,6 +296,9 @@ export function createHero(
   let cancelTreePlanting: (() => void) | null = null;
   let updateGroundRelief: ((x:number,z:number) => void) | undefined;
   let updateStation: (() => void) | undefined;
+  let coreRoadField: ReturnType<typeof buildRoadField> | null = null;
+  let rebuildCoreRoads: (() => void) | null = null;
+  let rebuildRegionRoads: (() => void) | null = null;
   let lastTrafficLights: boolean | undefined;
   let driveCars: ((dt: number) => void) | null = null;
   let warmRegionalOnInteract: (() => void) | undefined;
@@ -947,7 +937,14 @@ export function createHero(
     const roadBox:Box=[...BUILDINGS_BOX];
     if(transportLines.length&&meta.basinTransport)roadBox[3]=meta.basinTransport.box[3];
     const fieldSize=Math.min(renderer.capabilities.maxTextureSize,lite?2048:4096);
-    terrain.uniforms.uRoads.value=buildRoadField(renderer,lines.concat(transportLines),fieldSize,roadBox,true).texture;
+    const coreRoadLines=lines.concat(transportLines);
+    const bakeCoreRoads=()=>{
+      coreRoadField?.dispose();
+      coreRoadField=buildRoadField(renderer,coreRoadLines,fieldSize,roadBox,true);
+      terrain.uniforms.uRoads.value=coreRoadField.texture;
+    };
+    bakeCoreRoads();
+    rebuildCoreRoads=bakeCoreRoads;
     await yieldToBrowser();
     terrain.uniforms.uRoadBox.value.set(...roadBox);
     terrain.uniforms.uRoadsOn.value = 1;
@@ -1120,7 +1117,13 @@ export function createHero(
       lamps=await prepareSteps(buildLampsSteps(env,hf,data.lines,lite ? .4 : .7),step);group.add(lamps.points);
       traffic=await prepareSteps(buildCarsSteps(env,hf,data.lines,lite ? .25 : .45,roadHeight),step);group.add(traffic.group);
       await step();
-      road=buildRoadField(renderer,data.lines,lite?2048:4096,r.box);
+      const regionRoadSize=lite?2048:4096;
+      const bakeRegionRoads=()=>{
+        road?.dispose();
+        road=buildRoadField(renderer,data.lines,regionRoadSize,r.box);
+        if(rebuildRegionRoads===bakeRegionRoads)terrain.uniforms.uRegionRoads.value=road.texture;
+      };
+      bakeRegionRoads();
       await step();
       casts(city.group);
       const programs=prepare(group);
@@ -1155,11 +1158,13 @@ export function createHero(
         env.uBuilt.value=coreBuilt;env.uRegionBuiltTexel.value=0;
         outerExcluded=()=>false;
         if(forestMaskChanged)refreshForest();
+        if(rebuildRegionRoads===bakeRegionRoads)rebuildRegionRoads=null;
         road.dispose();built.dispose();if(releaseData)data.dispose();shadow.invalidate();
         if(campusNormal){terrain.setRegionalNormal(oldRegional.normal,oldRegional.box,oldRegional.on);campusNormal.dispose();}
       };
       try {
       if(campusNormal && meta.kameokaCampus){terrain.setRegionalNormal(campusNormal,meta.kameokaCampus.box,1);}
+      rebuildRegionRoads=bakeRegionRoads;
       terrain.uniforms.uRegionRoads.value=road.texture;
       terrain.uniforms.uRegionRoadBox.value.set(...r.box);
       terrain.uniforms.uRegionRoadsOn.value=1;
@@ -1603,7 +1608,11 @@ export function createHero(
     heldPointers.add(event.pointerId);
     idleCamera.pause();
     const target = event.target as Element;
-    if (el.contains(target)) shareCancelled = true;
+    if (el.contains(target)) {
+      shareCancelled = true;
+      pendingShareLook = null;
+      pendingShareFlightId = 0;
+    }
     // A press on the landscape can start a look gesture. Navigation preloads in flyTo and setExploring.
     if (el.contains(target) && !target.closest('.views')) warmRegionalOnInteract?.();
   }, true);
@@ -1733,10 +1742,12 @@ export function createHero(
       waitingForGround=true;
       opts.onAreaLoading?.(true);
       void ensureRegionalGround().then(()=>{
-        if(request!==flightRequest)return;
+        if(request!==flightRequest || (preserveShare && shareCancelled))return;
         waitingForGround=false;
         opts.onAreaLoading?.(false);
         if(regional)flyTo(target, preserveShare);
+      }).catch(()=>{
+        if(request===flightRequest){waitingForGround=false;opts.onAreaLoading?.(false);}
       });
       return;
     }
@@ -2004,6 +2015,9 @@ export function createHero(
           waitingForGround = false;
           opts.onAreaLoading?.(false);
           applyExploreShare(share);
+        }).catch(() => {
+          waitingForGround = false;
+          opts.onAreaLoading?.(false);
         });
       } else {
         applyExploreShare(share);
@@ -2121,11 +2135,22 @@ export function createHero(
       opts.onContextLost?.();
     },
     onContextRestored() {
-      cloudHistory.invalidate();
-      waterReflection.invalidate();
-      shadow.invalidate(true);
-      mustPaint = true;
-      opts.onContextRestored?.();
+      try {
+        if (renderer.getContext().isContextLost()) {
+          if (typeof location !== 'undefined') location.reload();
+          return;
+        }
+        rebuildCoreRoads?.();
+        rebuildRegionRoads?.();
+        cloudHistory.invalidate();
+        waterReflection.invalidate();
+        shadow.invalidate(true);
+        mustPaint = true;
+        opts.onContextRestored?.();
+      } catch (error) {
+        console.warn('WebGL recovery failed; reloading page', error);
+        if (typeof location !== 'undefined') location.reload();
+      }
     },
     render(t) {
       // The poster covers startup. Avoid rendering an invisible, incomplete scene

@@ -23,7 +23,7 @@ export function startHome(driver?: SceneDriver) {
   let en = hero.dataset.lang === 'en';
   const initialShare = decodeViewHash(location.hash);
   if (isViewShareHash(location.hash) && typeof history !== 'undefined') {
-    history.replaceState(null, '', location.pathname + location.search);
+    history.replaceState(history.state, '', location.pathname + location.search);
   }
   const framePanel = hero.querySelector<HTMLElement>('[data-frame-panel]')!;
   let onFrameSubmitted: (() => void) | undefined;
@@ -828,7 +828,7 @@ export function startHome(driver?: SceneDriver) {
         ta.remove();
       } catch { /* fallback below */ }
     }
-    if (!copied && typeof history !== 'undefined') history.replaceState(null, '', hash);
+    if (!copied && typeof history !== 'undefined') history.replaceState(history.state, '', hash);
     showShareToast(
       copied
         ? (en ? 'View link copied' : '視点リンクをコピーしました')

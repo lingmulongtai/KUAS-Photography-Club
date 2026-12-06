@@ -153,7 +153,7 @@ test('mountStage pauses loop on webglcontextlost and re-fits + re-renders on web
   );
 });
 
-test('capDprForPixels enforces MAX_RENDER_PIXELS on 5K/6K displays while preserving mobile and FHD', () => {
+test('mountStage caps DPR before allocating a 5K buffer and capDprForPixels enforces MAX_RENDER_PIXELS through 8K', () => {
   assert.equal(MAX_RENDER_PIXELS, 6_220_800);
   assert.equal(capDprForPixels(430, 932, 2.0), 2.0);
   assert.equal(capDprForPixels(1920, 1080, 1.5), 1.5);
@@ -165,4 +165,57 @@ test('capDprForPixels enforces MAX_RENDER_PIXELS on 5K/6K displays while preserv
   const dpr6k = capDprForPixels(3008, 1692, 2.0);
   assert.ok(dpr6k < 2.0);
   assert.ok(3008 * 1692 * dpr6k * dpr6k <= MAX_RENDER_PIXELS + 1);
+
+  const dpr8k = capDprForPixels(7680, 4320, 1.0);
+  assert.ok(dpr8k < 1.0);
+  assert.ok(7680 * 4320 * dpr8k * dpr8k <= MAX_RENDER_PIXELS + 1);
+
+  const pixelRatioCalls = [];
+  class Mock5kRenderer {
+    setPixelRatio(d) { pixelRatioCalls.push(d); }
+    setSize() {}
+    dispose() {}
+  }
+  const stageCompiled = buildSync({
+    stdin: { resolveDir: process.cwd(), contents: `export { mountStage } from './src/scripts/gl/stage.ts';` },
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    external: ['three'],
+    write: false,
+  }).outputFiles[0].text;
+  const mod = { exports: {} };
+  const require = createRequire(import.meta.url);
+  new Function('require', 'module', 'exports', stageCompiled)(
+    (id) => (id === 'three' ? { ...THREE, WebGLRenderer: Mock5kRenderer } : require(id)),
+    mod,
+    mod.exports,
+  );
+  withPatchedGlobals(
+    {
+      window: { devicePixelRatio: 2.25, addEventListener: () => {} },
+      document: { hidden: false, addEventListener: () => {} },
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+      ResizeObserver: class { observe() {} },
+      IntersectionObserver: class { observe() {} },
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+    },
+    () => {
+      const canvas = makeEl();
+      const stageEl = makeEl();
+      stageEl.getBoundingClientRect = () => ({ width: 2560, height: 1440 });
+      stageEl.querySelector = (sel) => (sel === 'canvas' ? canvas : null);
+      const demo = mod.exports.mountStage(
+        stageEl,
+        () => ({ t0: 0, resize() {}, render() {} }),
+        { alwaysOn: true, maxDpr: 2.25 },
+      );
+      assert.ok(demo);
+      assert.ok(pixelRatioCalls.length >= 1);
+      for (const ratio of pixelRatioCalls) {
+        assert.ok(2560 * 1440 * ratio * ratio <= MAX_RENDER_PIXELS + 1, `unexpected spike DPR ${ratio}`);
+      }
+    },
+  );
 });
