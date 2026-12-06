@@ -321,10 +321,47 @@ vec3 surveyedGroundAlbedo(vec3 photo){
   vec3 tint=mix(vec3(1.),vec3(1.65,.72,.38),green*uAutumn*.6)*mix(vec3(1.),vec3(.82,1.18,.78),green*uSummer*.72);
   return photo*.68*shoulder*tint;
 }
+float snowCoverFrom(vec3 n, vec3 wp, float curvature, float mottle){
+  float slope = smoothstep(.38, .86, n.y);
+  float alt = .28 + .72 * smoothstep(90., 520., wp.y);
+  float curvBias = clamp(curvature * .42, -.28, .32);
+  float raw = clamp(uSnow * slope * alt + curvBias * uSnow * slope, 0., 1.);
+  return smoothstep(.18, .62, raw + (mottle - .5) * .42) * smoothstep(.04, .18, raw);
+}
+float snowCoverAt(vec3 n, vec3 wp, float curvature){
+  if (uSnow <= .001) return 0.;
+  float mottle = vnoise(wp.xz * .018) * .62 + vnoise(wp.xz * .095 + 17.3) * .38;
+  return snowCoverFrom(n, wp, curvature, mottle);
+}
+vec3 snowMixAlbedo(vec3 albedo, vec3 wp, float cover){
+  vec3 snowTone = vec3(.78, .82, .86) * (.93 + .09 * vnoise(wp.xz * .14 + 5.1));
+  return mix(albedo, snowTone, cover);
+}
+vec3 seasonalSurfaceCurved(vec3 albedo, vec3 n, vec3 wp, float curvature){
+  if (uSnow <= .001) return albedo;
+  return snowMixAlbedo(albedo, wp, snowCoverAt(n, wp, curvature));
+}
 vec3 seasonalSurface(vec3 albedo,vec3 n,vec3 wp){
   if (uSnow <= .001) return albedo;
-  float cover=uSnow*smoothstep(.4,.85,n.y)*(.3+.7*smoothstep(100.,550.,wp.y));
-  return mix(albedo,vec3(.67,.72,.76),cover*(.75+.25*vnoise(wp.xz*.025)));
+  float mottle = vnoise(wp.xz * .018) * .62 + vnoise(wp.xz * .095 + 17.3) * .38;
+  return snowMixAlbedo(albedo, wp, snowCoverFrom(n, wp, 0., mottle));
+}
+vec3 applySnowShading(vec3 lit, vec3 n, vec3 wp, float sh, float cover){
+  if (uSnow <= .001 || cover <= .01) return lit;
+  float dayAmt = smoothstep(.02, .22, uSunDir.y);
+  float inShade = (1. - smoothstep(.1, .75, sh * max(dot(n, uSunDir), 0.) * 2.2)) * dayAmt;
+  lit *= mix(vec3(1.), vec3(.78, .89, 1.14), inShade * cover * .72);
+  vec3 dCam = cameraPosition - wp;
+  vec3 viewDir = dCam / max(length(dCam), 1e-4);
+  float ndv = clamp(dot(n, viewDir), 0., 1.);
+  float graz = pow(1. - ndv, 3.2);
+  vec3 halfRaw = uSunDir + viewDir;
+  vec3 halfV = halfRaw / max(length(halfRaw), 1e-4);
+  float ndh = max(dot(n, halfV), 0.);
+  float sparkle = smoothstep(.55, .92, vnoise(wp.xz * .85 + viewDir.xz * 2.5));
+  float sheen = pow(ndh, 28.) * .22 + pow(ndh, 140.) * .45 * sparkle;
+  lit += (uSunLight * sheen * smoothstep(.2, .85, sh) + mix(uZenith, uMid, .5) * (.16 * graz * dayAmt)) * cover;
+  return lit;
 }
 `;
 
