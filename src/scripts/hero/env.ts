@@ -151,28 +151,55 @@ uniform float uSunbreak;
 #include <packing>
 ${NOISE_GLSL}
 
+/* Henyey-Greenstein Mie aerosol phase function (clean-room physical formulation). */
+float miePhase(float cosA, float g){
+  float g2 = g * g;
+  float d = max(1. + g2 - 2. * g * cosA, 1e-3);
+  return (1. - g2) / (4. * 3.14159265 * d * sqrt(d));
+}
+
 /* Analytic sky radiance (linear) for a view direction. Shared by the dome, haze and water. */
 vec3 skyColor(vec3 dir){
   float h = max(dir.y, 0.);
-  vec3 c = mix(uHorizon, uMid, smoothstep(0., .14, h));
-  c = mix(c, uZenith, smoothstep(.1, .55, h));
+  float tLow = smoothstep(0., .12, h);
+  tLow = tLow * tLow * (3. - 2. * tLow);
+  float tMid = smoothstep(.07, .34, h);
+  float tTop = smoothstep(.24, .78, h);
+  vec3 c = mix(uHorizon, mix(uHorizon, uMid, .52), tLow);
+  c = mix(c, uMid, tMid);
+  c = mix(c, uZenith, tTop);
+
+  // Chappuis ozone (~25 km) absorption sharpens sapphire-indigo zenith and apricot horizon at twilight
+  float twi = smoothstep(-.16, -.01, uSunDir.y) * (1. - smoothstep(.05, .24, uSunDir.y));
+  vec3 ozoneExt = exp(-vec3(.30, .40, .04) * (twi * (.55 + .45 * smoothstep(.04, .45, h))));
+  c *= mix(vec3(1.), ozoneExt, twi * .52);
+
+  float viewAir = 1. / (h + .055 * exp(-h * 6.5));
+  float sunH = max(uSunDir.y, 0.);
+  float sunAir = 1. / (sunH + .065 * exp(-sunH * 5.8));
+  vec3 sunExt = exp(-vec3(.16, .38, .82) * min(sunAir * .13, 2.2));
+  float cosA = clamp(dot(dir, uSunDir), -1., 1.);
+  float dayVis = smoothstep(-.12, .05, uSunDir.y);
 
   vec2 sh = normalize(uSunDir.xz + 1e-5);
   vec2 dh = normalize(dir.xz + 1e-5);
   float toward = clamp(dot(dh, sh) * .5 + .5, 0., 1.);
   float band = exp(-h * 11.);
-  c *= .78 + .22 * toward;
-  c += uGlow * band * pow(toward, 4.) * .45;
+  float rayPhase = .88 + .12 * (.75 * (1. + cosA * cosA));
+  c *= (.78 + .22 * toward) * mix(1., rayPhase, dayVis);
+  c += uGlow * band * pow(toward, 4.) * .42;
 
   // Belt of Venus over Earth's shadow, opposite the sun at twilight
   // (pow() of a negative number is undefined in GLSL and turns into NaN on many GPUs: square by hand)
   float anti = (1. - toward) * (1. - toward);
   float belt = (h - .13) / .07;
   c += vec3(.55, .22, .3) * uVenus * anti * exp(-belt * belt) * .12;
-  c *= 1. - .3 * uVenus * anti * smoothstep(.09, 0., h);
+  c *= 1. - .3 * uVenus * anti * (1. - smoothstep(0., .09, h));
 
-  float cosA = dot(dir, uSunDir);
-  c += uGlow * (pow(max(cosA, 0.), 12.) * .35 + pow(max(cosA, 0.), 300.) * .6);
+  float mieWide = miePhase(cosA, .46) * (1. - exp(-viewAir * .22));
+  float mieTight = miePhase(cosA, .84);
+  c += uGlow * sunExt * (mieWide * .55 + mieTight * .14) * dayVis;
+  c += uGlow * (pow(max(cosA, 0.), 12.) * .18 + pow(max(cosA, 0.), 300.) * .52);
 
   // the glow of the city lights on the haze above the basin at night
   c += vec3(.016, .009, .004) * uCity * exp(-h * 14.);
@@ -184,27 +211,41 @@ vec3 skyBackground(vec3 dir){
   return mix(skyColor(dir), uHorizon * .35, smoothstep(0., .08, -dir.y));
 }
 
-/* Colour of the haze seen in a direction: the horizon sky, brighter toward the sun. */
+/* Colour of the aerosol haze seen in a direction: the horizon sky, brighter toward the sun via Mie scatter. */
 vec3 hazeColor(vec3 dir){
   vec3 d = normalize(vec3(dir.x, max(dir.y, 0.) * .5 + .02, dir.z));
   // haze lit by the sky; at night it stays darker than the sky behind it so buildings keep their silhouettes
   vec3 c = skyColor(d) * mix(.92, .55, uCity);
-  float cosA = max(dot(normalize(dir), uSunDir), 0.);
-  c += uSunLight * pow(cosA, 8.) * .05;
+  float cosA = clamp(dot(normalize(dir), uSunDir), -1., 1.);
+  c += uSunLight * (miePhase(cosA, .62) * .08 + pow(max(cosA, 0.), 8.) * .035);
   return c;
 }
 
-/* Transmittance through height-dependent haze between the camera and a point. */
-float hazeTransmittance(vec3 wp){
+/* Integrated optical depths for Layer 1 (low-altitude aerosol mist) and Layer 2 (8 km Rayleigh mountain depth). */
+vec2 hazeOpticalDepths(vec3 wp){
   vec3 d = wp - cameraPosition;
   float dist = length(d);
   float h0 = cameraPosition.y - uFogBase;
-  float k = uFogFalloff * d.y;
-  float shape = abs(k) > 1e-4 ? (1. - exp(-k)) / k : 1.;
-  float tau = uFogDensity * exp(-uFogFalloff * h0) * dist * shape;
+  float kA = uFogFalloff * d.y;
+  float shapeA = abs(kA) > 1e-4 ? (1. - exp(-kA)) / kA : 1.;
+  float tauA = uFogDensity * exp(-uFogFalloff * h0) * dist * shapeA;
+
+  float rFalloff = 1. / 8000.;
+  float kR = rFalloff * d.y;
+  float shapeR = abs(kR) > 1e-4 ? (1. - exp(-kR)) / kR : 1.;
+  float rayStart = smoothstep(1800., 9000., dist);
+  float tauR = 2.6e-5 * exp(-rFalloff * max(cameraPosition.y, 0.)) * dist * shapeR * rayStart;
+  return vec2(tauA, tauR);
+}
+
+/* Transmittance through two-layer height-dependent haze and Rayleigh air between the camera and a point. */
+float hazeTransmittance(vec3 wp){
+  float dist = length(wp - cameraPosition);
+  vec2 taus = hazeOpticalDepths(wp);
+  float tauA = taus.x;
+  float tauR = taus.y;
   // Leave nearby streets clear; very distant, less detailed mountains fade into the sky.
-  float farHaze = smoothstep(16000., 40000., dist) * .2;
-  return exp(-tau) * (1. - farHaze);
+  return exp(-(tauA + tauR * .85)) * (1. - smoothstep(18000., 55000., dist) * .16);
 }
 
 /* Slow atmospheric scintillation: nearby lights stay quiet, distant neighbourhoods breathe.
@@ -221,11 +262,23 @@ vec3 cityWindowRadiance(float coolMix, bool wooden){
   return mix(WARM_WINDOW, vec3(.95, .85, .7), coolMix) * (wooden ? .75 : 1.05) * uCity;
 }
 
-/* lit: reflected light, emit: self-lit (windows, lamps). */
+/* lit: reflected light, emit: self-lit (windows, lamps). Two-layer aerial perspective:
+ * Layer 1 low-altitude aerosol mist, Layer 2 long-range 8 km scale-height Rayleigh mountain depth. */
 vec3 applyHaze(vec3 lit, vec3 emit, vec3 wp){
-  float tr = hazeTransmittance(wp);
-  vec3 dir = normalize(wp - cameraPosition);
-  return mix(hazeColor(dir), lit, tr) + emit * mix(tr, 1., .35);
+  vec3 d = wp - cameraPosition;
+  float dist = length(d);
+  vec3 dir = d / max(dist, 1e-4);
+  vec2 taus = hazeOpticalDepths(wp);
+  float tauA = taus.x;
+  float tauR = taus.y;
+  float trA = exp(-tauA);
+  vec3 col = mix(hazeColor(dir), lit, trA);
+  float trR = exp(-tauR) * (1. - smoothstep(20000., 60000., dist) * .18);
+  vec3 rayleighCol = mix(uMid, uHorizon, .38) * mix(.95, .44, uCity);
+  float cosA = clamp(dot(dir, uSunDir), -1., 1.);
+  rayleighCol += uSunLight * (.04 * (1. + cosA * cosA) * .5);
+  col = mix(rayleighCol, col, trR);
+  return col + emit * mix(trA * trR, 1., .38);
 }
 
 /* Sky light reaching a surface facing n. */
