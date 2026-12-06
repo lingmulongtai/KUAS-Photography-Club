@@ -6,14 +6,14 @@ import { evergreenShare, treeProfile } from '../src/scripts/hero/tree-profile.ts
 
 function encodeKfb1(x0, z0, step, width, height, cells) {
   const buf = new ArrayBuffer(24 + width * height);
+  const out = new Uint8Array(buf);
+  out.set(new TextEncoder().encode('KFB1'), 0);
   const view = new DataView(buf);
-  view.setUint32(0, 0x4b464231, true);
   view.setInt32(4, x0, true);
   view.setInt32(8, z0, true);
   view.setUint32(12, step, true);
   view.setUint32(16, width, true);
   view.setUint32(20, height, true);
-  const out = new Uint8Array(buf);
   out.set(cells, 24);
   return out;
 }
@@ -58,4 +58,11 @@ test('trees.ts and terrain.ts shaders include seasonal evergreen/deciduous diffe
 
   const terrainSrc = readFileSync(new URL('../src/scripts/hero/terrain.ts', import.meta.url), 'utf8');
   assert.match(terrainSrc, /float forestEvergreenMask\(/);
+  assert.match(terrainSrc, /float evgCached = -1\.;/);
+  assert.doesNotMatch(terrainSrc, /smoothstep\(\.18,\s*-\.32/, 'terrain shader must use ascending smoothstep bounds');
+
+  // Verify Python <4s KFB1 byte layout [0x4b, 0x46, 0x42, 0x31] is decoded identically.
+  const pyBytes = encodeKfb1(0, 0, 20, 1, 1, [250]);
+  assert.deepEqual([...pyBytes.subarray(0, 4)], [0x4b, 0x46, 0x42, 0x31]);
+  assert.equal(sampleForestBiome(decodeForestBiome(pyBytes), 5, 5), 1);
 });

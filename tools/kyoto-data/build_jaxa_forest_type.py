@@ -1,25 +1,27 @@
 """Aggregate JAXA EORC High-Resolution Land Use & Land Cover (10 m) forest classes onto the scene's 20 m grid.
 
 Classifies Kyoto/Kansai woodland into evergreen vs deciduous ratio for winter/autumn shading:
-  Class 6: Deciduous Broadleaf Forest (DBF)
-  Class 7: Deciduous Needleleaf Forest (DNF)
-  Class 8: Evergreen Broadleaf Forest (EBF)
-  Class 9: Evergreen Needleleaf Forest (ENF)
+  Class 6:  Deciduous Broadleaf Forest (DBF)
+  Class 7:  Deciduous Needleleaf Forest (DNF)
+  Class 8:  Evergreen Broadleaf Forest (EBF)
+  Class 9:  Evergreen Needleleaf Forest (ENF)
+  Class 11: Bamboo forest (included in evergreen stands such as Sagano bamboo groves)
 
 Usage:
-  python build_jaxa_forest_type.py HRLULC_Japan_2018_2020_N35E135.tif [more_tiles.tif ...]
+  python build_jaxa_forest_type.py [--register] HRLULC_Japan_2018_2020_N35E135.tif [more_tiles.tif ...]
 
 Outputs gzipped KFB1 binary to public/kyoto/forest-biome.bin:
-  Header (<IiiIII): magic 'KFB1', x0 (m), z0 (m), step (20 m), width, height
-  Payload (uint8): 0..250 = evergreen fraction * 250, 255 = non-forest / < 5% forest cover
+  Header (<4siiIII): ASCII magic 'KFB1', x0 (m), z0 (m), step (20 m), width, height
+  Payload (uint8):   0..250 = evergreen fraction * 250, 255 = non-forest / < 5% forest cover
 
+Passing --register also updates public/kyoto/terrain.json with forestBiome metadata.
 Requires NumPy and rasterio.
 """
+import argparse
 import gzip
 import json
 from pathlib import Path
 import struct
-import sys
 
 import numpy as np
 import rasterio
@@ -32,7 +34,7 @@ import region
 PUBLIC = Path(__file__).resolve().parents[2] / "public" / "kyoto"
 STEP = 20
 DECIDUOUS_CLASSES = (6, 7)
-EVERGREEN_CLASSES = (8, 9)
+EVERGREEN_CLASSES = (8, 9, 11)
 
 
 def accumulate_tile(path, target_transform, dst_crs, height, width, west, south, east, north):
@@ -68,18 +70,18 @@ def accumulate_tile(path, target_transform, dst_crs, height, width, west, south,
     return evg_acc, dec_acc
 
 
-def main(paths):
+def main(paths, register=False):
     if not paths:
         raise SystemExit("Pass one or more JAXA HRLULC GeoTIFF paths")
-    x0, z0, x1, z1 = json.loads((PUBLIC / "terrain.json").read_text())["outer"]["box"]
+    terrain_path = PUBLIC / "terrain.json"
+    terrain_meta = json.loads(terrain_path.read_text(encoding="utf-8"))
+    x0, z0, x1, z1 = terrain_meta["outer"]["box"]
     width, height = (x1 - x0) // STEP, (z1 - z0) // STEP
     assert width * STEP == x1 - x0 and height * STEP == z1 - z0
     north, west = region.to_geo(x0, z0)
     south, east = region.to_geo(x1, z1)
     target = from_bounds(west, south, east, north, width, height)
-
-    with rasterio.open(paths[0]) as first:
-        dst_crs = first.crs
+    dst_crs = "EPSG:4326"
 
     evg_total = np.zeros((height, width), dtype=np.float32)
     dec_total = np.zeros((height, width), dtype=np.float32)
@@ -96,9 +98,17 @@ def main(paths):
 
     header = struct.pack("<4siiIII", b"KFB1", x0, z0, STEP, width, height)
     payload = gzip.compress(header + out.tobytes(), mtime=0)
-    (PUBLIC / "forest-biome.bin").write_bytes(payload)
+    out_path = PUBLIC / "forest-biome.bin"
+    out_path.write_bytes(payload)
+    if register:
+        terrain_meta["forestBiome"] = {"file": "forest-biome.bin", "bytes": len(payload)}
+        terrain_path.write_text(json.dumps(terrain_meta, indent=1) + "\n", encoding="utf-8")
     print(f"{width} x {height} cells at {STEP} m; {int(valid.sum()):,} forest cells; {len(payload):,} bytes")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    parser = argparse.ArgumentParser(description="Build KFB1 forest biome grid from JAXA HRLULC GeoTIFF tiles")
+    parser.add_argument("--register", action="store_true", help="Register forest-biome.bin in public/kyoto/terrain.json")
+    parser.add_argument("tiles", nargs="+", help="JAXA HRLULC GeoTIFF file path(s)")
+    args = parser.parse_args()
+    main(args.tiles, register=args.register)

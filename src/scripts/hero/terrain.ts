@@ -234,10 +234,10 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
       }
       // Coherent conifer vs deciduous stand ratio on forested hillsides (only called under seasonal guards).
       float forestEvergreenMask(vec2 p, float elev, float nz){
-        float grove = smoothstep(.34, .68, vnoise(p * .0038 + vec2(4.1, 9.7)) * .68 + vnoise(p * .011 - vec2(2.3, 6.1)) * .32);
-        float elevBias = smoothstep(180., 560., elev) * .36;
-        float northBias = smoothstep(.18, -.32, nz) * .18;
-        return clamp(grove * .65 + elevBias + northBias, .08, .92);
+        float grove = smoothstep(.30, .70, vnoise(p * .004545) * .72 + vnoise(p * .01333) * .28);
+        float elevBias = smoothstep(180., 580., elev) * .34;
+        float northBias = (1. - smoothstep(-.32, .18, nz)) * .16;
+        return clamp(grove * .48 + elevBias + northBias, .06, .94);
       }
 
       void main(){
@@ -430,21 +430,22 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         float contact = builtAt(p, 9.);
         albedo *= 1. - .5 * smoothstep(.05, .6, contact) - .22 * urban;
 
+        float evgCached = -1.;
         if (uAutumn > .001 || uSummer > .001) {
-          float evg = forestEvergreenMask(p, vWorld.y, n.z);
+          evgCached = forestEvergreenMask(p, vWorld.y, n.z);
           if (uAutumn > .001) {
-            float decGreen = green * (1. - evg * .74);
+            float decGreen = green * (1. - evgCached * .74);
             vec3 autumnHue = mix(vec3(1.58, .62, .32), vec3(1.76, .96, .42), vnoise(p * .009 + 2.7));
             albedo = mix(albedo, albedo * autumnHue, decGreen * uAutumn * .68);
           }
           if (uSummer > .001) {
-            albedo = mix(albedo, albedo * mix(vec3(.82, 1.18, .78), vec3(.78, 1.04, .82), evg), green * uSummer * .72);
+            albedo = mix(albedo, albedo * mix(vec3(.82, 1.18, .78), vec3(.78, 1.04, .82), evgCached), green * uSummer * .72);
           }
         }
         float snowCurv = 0.;
         float snowCover = 0.;
         if (uSnow > .001) {
-          float evgW = forestEvergreenMask(p, vWorld.y, n.z);
+          float evgW = evgCached >= 0. ? evgCached : forestEvergreenMask(p, vWorld.y, n.z);
           albedo = mix(albedo, albedo * vec3(.86, .74, .68) + vec3(.018, .014, .012), green * (1. - evgW) * uSnow * .52);
           vec2 curvUv = boxUv(uNormalFarBox, p);
           vec2 curvStep = vec2(2. / 1024., 0.);

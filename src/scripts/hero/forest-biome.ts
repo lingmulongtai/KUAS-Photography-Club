@@ -9,13 +9,13 @@ export interface ForestBiome {
   cells: Uint8Array;
 }
 
-const MAGIC = 0x4b464231; // 'KFB1' (little-endian)
+const MAGIC = 0x4b464231; // ASCII 'KFB1' (written with <4s in Python, checked big-endian)
 
 /** Decode an optional offline-baked JAXA LULC evergreen/deciduous woodland biome grid. */
 export function decodeForestBiome(bytes: Uint8Array): ForestBiome {
   if (bytes.byteLength < 24) throw new Error('Invalid forest biome header');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (view.getUint32(0, true) !== MAGIC) throw new Error('Invalid forest biome magic');
+  if (view.getUint32(0, false) !== MAGIC) throw new Error('Invalid forest biome magic');
   const x = view.getInt32(4, true);
   const z = view.getInt32(8, true);
   const step = view.getUint32(12, true);
