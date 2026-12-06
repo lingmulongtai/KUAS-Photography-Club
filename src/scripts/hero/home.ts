@@ -217,6 +217,7 @@ export function startHome(driver?: SceneDriver) {
   const starlightToggle = hero.querySelector<HTMLButtonElement>('[data-starlight-toggle]');
   const shareButton = hero.querySelector<HTMLButtonElement>('[data-share-view]');
   const shareToast = hero.querySelector<HTMLElement>('[data-share-toast]');
+  const contextNotice = hero.querySelector<HTMLElement>('[data-context-lost]');
   let starlightOn = Boolean(initialShare?.sl);
   const TIMELAPSE_SPEEDS = [60, 180, 360] as const;
   let speedIndex = 0;
@@ -643,6 +644,8 @@ export function startHome(driver?: SceneDriver) {
         get onFrameSubmitted() { return onFrameSubmitted; },
         onProgress: progress => document.dispatchEvent(new CustomEvent('hero:progress', {detail:progress})),
         onBuilt: invalidate,
+        onContextLost: () => { if (contextNotice) contextNotice.hidden = false; },
+        onContextRestored: () => { if (contextNotice) contextNotice.hidden = true; },
         onReady: () => {
           hero.classList.remove('is-finishing-3d');
           hero.classList.add('is-ready'); spotSelect.disabled=false;exploreToggle.disabled=false;timeSlider.disabled=false;skyToggle.disabled=false;

@@ -138,6 +138,22 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   avoid?: () => { x: number; y: number; w: number; h: number }[];
   /** Called immediately once scene building completes so the stage loop paints without delay. */
   onBuilt?: () => void;
+  onContextLost?: () => void;
+  onContextRestored?: () => void;
+}
+
+export const MAX_RENDER_PIXELS = 6_220_800;
+
+export function capDprForPixels(
+  width: number,
+  height: number,
+  dpr: number,
+  maxPixels = MAX_RENDER_PIXELS,
+): number {
+  if (!Number.isFinite(dpr) || dpr <= 0) return 1;
+  const area = Math.max(1, width * height);
+  if (area * dpr * dpr <= maxPixels) return dpr;
+  return Math.min(dpr, Math.max(0.75, Math.sqrt(maxPixels / area)));
 }
 
 export type HeroMode = 'city' | 'campus';
@@ -2095,11 +2111,22 @@ export function createHero(
       // about 68° across on a wide screen: Kyoto Tower and Toji on the left to Nijo Castle and Atago on the right
       baseFov = THREE.MathUtils.clamp((2 * Math.atan(Math.tan(34 * RAD) / camera.aspect)) / RAD, 36, 66);
       updateZoom();
-      adaptiveQuality.setMaxDpr(d);
+      adaptiveQuality.setMaxDpr(capDprForPixels(w, h, d));
       pendingPixelRatio = null;
       setResolution(adaptiveQuality.pixelRatio);
       // Resizing the drawing buffer clears it to transparent; the immediate follow-up render must never be skipped.
       mustPaint = true;
+    },
+    onContextLost() {
+      waterReflection.invalidate();
+      opts.onContextLost?.();
+    },
+    onContextRestored() {
+      cloudHistory.invalidate();
+      waterReflection.invalidate();
+      shadow.invalidate(true);
+      mustPaint = true;
+      opts.onContextRestored?.();
     },
     render(t) {
       // The poster covers startup. Avoid rendering an invisible, incomplete scene
