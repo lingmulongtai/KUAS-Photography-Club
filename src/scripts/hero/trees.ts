@@ -20,6 +20,7 @@ export function createForest(
   excluded: (x: number, z: number) => boolean = () => false,
   extra: { x: number; y: number; z: number; cherry?: boolean }[] = [],
   photoFallback = false,
+  evergreenAt?: (x: number, z: number) => number | null,
 ) {
   const samplers = photos.map(({photo, box: photoBox, uv=[0,0,1,1]}) => {
     const sw=Math.round((uv[2]-uv[0])*photo.width), sh=Math.round((uv[3]-uv[1])*photo.height);
@@ -72,7 +73,7 @@ export function createForest(
         tiles.set(key, tile);
       }
       tile.values.push(x, y, z, radius, height, tint[0], tint[1], tint[2],
-        profile.aspect, profile.lean, profile.crown, cedar ? 0 : 1, blossom);
+        profile.aspect, profile.lean, profile.crown, profile.deciduous, blossom);
       const { min, max } = tile.bounds;
       const extent = radius * 1.9;
       min.x = Math.min(min.x, x - extent); min.y = Math.min(min.y, y); min.z = Math.min(min.z, z - extent);
@@ -86,7 +87,13 @@ export function createForest(
         const cover = density(x,z);
         if (seed >= cover || seed >= cover * (.55 + .45 * standDensity(x,z)) || excluded(x,z)) continue;
         const y = hf.height(x, z);
-        const profile = treeProfile(x,z);
+        const sn = hf.normal(x, z, 10, slopeNormal);
+        const profile = treeProfile(x, z, {
+          elevation: y,
+          normalY: sn.y,
+          normalZ: sn.z,
+          evergreen: evergreenAt?.(x, z) ?? null,
+        });
         const cedar = profile.cedar;
         const radius = (cedar ? 2.6 : 4.2) * profile.width;
         let cluster = lod === 0 ? 1 : spread[level];
@@ -139,12 +146,14 @@ export function createForest(
       uniform float uSpring;
       uniform float uSummer;
       uniform float uAutumn;
+      uniform float uSnow;
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vTint;
       varying float vUp;
       varying float vBark;
       varying float vVox;
+      varying float vDeciduous;
       void main(){
         float foliage=1.-aBark;
         vBark=aBark;
@@ -168,11 +177,15 @@ export function createForest(
         n.xz = mat2(cos(a), sin(a), -sin(a), cos(a)) * n.xz;
         vNormal = normalize(normalize(n) + vec3(0., .15, 0.));
         float leafPhase=fract(sin(dot(iPos.xz,vec2(.13,.17)))*347.7);
-        vec3 leaves=mix(iTint,mix(vec3(.5,.12,.035),vec3(.66,.4,.065),leafPhase),uAutumn*iSeason.x*(.45+.55*leafPhase));
+        vec3 leaves=mix(iTint,mix(vec3(.56,.105,.032),vec3(.72,.42,.065),leafPhase),uAutumn*iSeason.x*(.45+.55*leafPhase));
+        leaves=mix(leaves,leaves*vec3(1.03,.98,.92),uAutumn*(1.-iSeason.x)*.25);
         // Gentle sRGB shift before fragment gamma decode gives lush midsummer emerald without neon clipping.
         leaves=mix(leaves,leaves*vec3(.86,1.12,.84)+vec3(0.,.012,.004),uSummer*(.52+.48*iSeason.x));
+        vec3 bareTwig=mix(vec3(.23,.19,.16),vec3(.31,.26,.22),leafPhase);
+        leaves=mix(leaves,mix(leaves*vec3(.86,.96,.92),bareTwig,iSeason.x),uSnow);
         leaves=mix(leaves,vec3(.85,.62,.69),uSpring*iSeason.y);
         vTint = mix(leaves,vec3(.22,.15,.09),aBark);
+        vDeciduous = iSeason.x;
         vUp = position.y;
         gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.);
       }
@@ -189,6 +202,7 @@ export function createForest(
       varying float vUp;
       varying float vBark;
       varying float vVox;
+      varying float vDeciduous;
       void main(){
         vec3 n = normalize(vNormal);
         float fp = max(length(dFdx(vWorld)), length(dFdy(vWorld)));
@@ -209,11 +223,20 @@ export function createForest(
         float occ = mix(.42, 1., smoothstep(.15, 1., vUp)) * mix(1., .62 + .6 * c1, k);
         alb *= mix(occ, .8, vBark);
         if (vVox > 0.) alb *= .8 + .4 * vVox;
-        vec3 col = shade(seasonalSurface(alb,n,vWorld), n, vWorld, sh);
+        if (uSnow > .001 && vBark < .5) {
+          float coniferDark = (1. - vDeciduous) * uSnow;
+          alb = mix(alb, alb * vec3(.78, .92, .88), coniferDark * .45);
+        }
+        vec3 surfAlb = seasonalSurface(alb, n, vWorld);
+        if (uSnow > .001 && vBark < .5) {
+          float steepShed = (1. - vDeciduous) * (1. - smoothstep(.65, .94, n.y)) * .38 * uSnow;
+          surfAlb = mix(surfAlb, alb, steepShed);
+        }
+        vec3 col = shade(surfAlb, n, vWorld, sh);
         // sunlight through the leaves when the tree stands against the sun
         vec3 v = normalize(vWorld - cameraPosition);
         float back = pow(max(dot(v, uSunDir), 0.), 5.) * (1. - vBark);
-        col += uSunLight * alb * vec3(.9, 1.2, .42) * back * (.25 + .75 * sh) * (.55 + .35 * uSummer);
+        col += uSunLight * alb * vec3(.9, 1.2, .42) * back * (.25 + .75 * sh) * (.55 + .35 * uSummer) * (1. - uSnow * .85 * vDeciduous);
         gl_FragColor = vec4(applyHaze(col, vec3(0.), vWorld), 1.);
       }
     `,

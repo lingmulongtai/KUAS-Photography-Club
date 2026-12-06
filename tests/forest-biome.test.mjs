@@ -1,0 +1,61 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { decodeForestBiome, sampleForestBiome } from '../src/scripts/hero/forest-biome.ts';
+import { evergreenShare, treeProfile } from '../src/scripts/hero/tree-profile.ts';
+
+function encodeKfb1(x0, z0, step, width, height, cells) {
+  const buf = new ArrayBuffer(24 + width * height);
+  const view = new DataView(buf);
+  view.setUint32(0, 0x4b464231, true);
+  view.setInt32(4, x0, true);
+  view.setInt32(8, z0, true);
+  view.setUint32(12, step, true);
+  view.setUint32(16, width, true);
+  view.setUint32(20, height, true);
+  const out = new Uint8Array(buf);
+  out.set(cells, 24);
+  return out;
+}
+
+test('decodeForestBiome and sampleForestBiome handle KFB1 grids, unknown cells, and malformed headers', () => {
+  const bytes = encodeKfb1(-100, -200, 20, 3, 2, [0, 125, 250, 255, 50, 200]);
+  const biome = decodeForestBiome(bytes);
+  assert.deepEqual(biome.box, [-100, -200, -40, -160]);
+  assert.equal(sampleForestBiome(biome, -90, -190), 0);
+  assert.equal(sampleForestBiome(biome, -70, -190), 0.5);
+  assert.equal(sampleForestBiome(biome, -50, -190), 1);
+  assert.equal(sampleForestBiome(biome, -90, -170), null, '255 represents non-forest / unknown');
+  assert.equal(sampleForestBiome(biome, -39.9, -190), null, 'outside bounds');
+  assert.equal(sampleForestBiome(null, 0, 0), null);
+
+  assert.throws(() => decodeForestBiome(bytes.subarray(0, 12)), /header/);
+  assert.throws(() => decodeForestBiome(bytes.subarray(0, bytes.length - 1)), /grid/);
+  const badMagic = bytes.slice();
+  badMagic[0] = 0;
+  assert.throws(() => decodeForestBiome(badMagic), /magic/);
+});
+
+test('evergreenShare respects mapped JAXA ratio, ridge elevation, and north-facing aspect', () => {
+  const lowSouth = evergreenShare(1200, -800, 60, 0.96, 0.45);
+  const highNorth = evergreenShare(1200, -800, 560, 0.72, -0.5);
+  assert.ok(highNorth > lowSouth + 0.3, `expected alpine north ridge (${highNorth}) > low south (${lowSouth})`);
+
+  const mappedConifer = evergreenShare(0, 0, 80, 0.95, 0.2, 1);
+  const mappedDeciduous = evergreenShare(0, 0, 550, 0.75, -0.4, 0);
+  assert.ok(mappedConifer > 0.8 && mappedDeciduous < 0.25);
+
+  const p = treeProfile(500, -900, { elevation: 520, normalY: 0.78, normalZ: -0.35, evergreen: 0 });
+  assert.equal(p.cedar, false);
+  assert.ok(p.deciduous >= 0.75 && p.deciduous <= 1);
+});
+
+test('trees.ts and terrain.ts shaders include seasonal evergreen/deciduous differentiation', () => {
+  const treesSrc = readFileSync(new URL('../src/scripts/hero/trees.ts', import.meta.url), 'utf8');
+  assert.match(treesSrc, /uniform float uSnow;/);
+  assert.match(treesSrc, /varying float vDeciduous;/);
+  assert.match(treesSrc, /bareTwig/);
+
+  const terrainSrc = readFileSync(new URL('../src/scripts/hero/terrain.ts', import.meta.url), 'utf8');
+  assert.match(terrainSrc, /float forestEvergreenMask\(/);
+});

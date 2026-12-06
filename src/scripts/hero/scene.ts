@@ -56,6 +56,7 @@ import { createBuildingMaskAsync, type createBuildingMask } from './vegetation-m
 import type { Woodland } from './woodland';
 import { buildWoodlandTexture } from './woodland-texture';
 import { decodeTreeCover } from './tree-cover';
+import { decodeForestBiome, sampleForestBiome } from './forest-biome';
 import { infrastructureMask } from './forest-infrastructure';
 import { buildDaimonji, fireClearing } from './daimonji';
 import { landmarkOrbit } from './landmark-orbit';
@@ -497,6 +498,12 @@ export function createHero(
     }).catch(error => { console.warn('Eastern basin imagery unavailable', error); return null; });
 
     const meta = await metadata;
+    const forestBiomePromise = meta.forestBiome?.file
+      ? loadBinary(meta.forestBiome.file).then(decodeForestBiome).catch(error => {
+          console.warn('Forest biome classification unavailable; using ecological slope zonation', error);
+          return null;
+        })
+      : Promise.resolve(null);
     const fullWideFile = opts.quality >= .75 && meta.aerialWide.high ? meta.aerialWide.high.file : meta.aerialWide.file;
     const initialWideFile = meta.aerialWide.file;
     const elevation = loading.track(loadHeightfield(meta));
@@ -754,7 +761,7 @@ export function createHero(
       return Math.max(mapped,bridges.deckAt(x,z,dx,dz));
     };
     const woodlandData = JSON.parse(new TextDecoder().decode(woodlandBytes)) as {polygons: Woodland[]};
-    const cover = await treeCover;
+    const [cover, forestBiome] = await Promise.all([treeCover, forestBiomePromise]);
     const woodlandRaster = buildWoodlandTexture(woodlandData.polygons, meta.aerialWide.box, cover, renderer.capabilities.maxTextureSize);
     await yieldToBrowser();
     terrain.uniforms.uWoodland.value = woodlandRaster.texture;
@@ -868,7 +875,7 @@ export function createHero(
     },
     (x,z) => !!cultivated?.(x,z) || regionalCity?.excludesTree(x,z)===true || inAirportClearing(x,z) || inYogoLake(x,z) || inLandmarkTreeExclusion(x,z) || todaijiClearing(x,z) || buildingsMask(x,z) || outerExcluded(x,z) || rockGarden(x,z) || inariClearing(x,z) ||
       replacesByodoin(x,z) || (roadsAndWater(x,z) && !island(x,z)) || fireClearing(x,z),
-    [...campusTreeSpots(hf),...cherries], !cover);
+    [...campusTreeSpots(hf),...cherries], !cover, (x,z) => sampleForestBiome(forestBiome, x, z));
     let forestRefreshPending=false;
     const refreshForest = () => {
       if(forestRefreshPending)return;

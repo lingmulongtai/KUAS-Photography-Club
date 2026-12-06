@@ -127,6 +127,7 @@ export interface TerrainMeta {
   kameokaCampus?:RegionalPhotoMeta & {elevation:GridMeta};
   byodoin?:RegionalPhotoMeta;
   tennozan?:RegionalPhotoMeta;
+  forestBiome?: { file: string; bytes?: number };
 }
 
 /** An elevation grid in metres, decoded from decimetre deltas (see encode_heights in common.py). */

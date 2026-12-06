@@ -232,6 +232,13 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
       float inside(vec4 b, vec2 p, float m){
         return smoothstep(0., m, boxInset(b,p));
       }
+      // Coherent conifer vs deciduous stand ratio on forested hillsides (only called under seasonal guards).
+      float forestEvergreenMask(vec2 p, float elev, float nz){
+        float grove = smoothstep(.34, .68, vnoise(p * .0038 + vec2(4.1, 9.7)) * .68 + vnoise(p * .011 - vec2(2.3, 6.1)) * .32);
+        float elevBias = smoothstep(180., 560., elev) * .36;
+        float northBias = smoothstep(.18, -.32, nz) * .18;
+        return clamp(grove * .65 + elevBias + northBias, .08, .92);
+      }
 
       void main(){
         vec2 p = vWorld.xz;
@@ -424,12 +431,21 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         albedo *= 1. - .5 * smoothstep(.05, .6, contact) - .22 * urban;
 
         if (uAutumn > .001 || uSummer > .001) {
-          if (uAutumn > .001) albedo=mix(albedo,albedo*vec3(1.65,.72,.38),green*uAutumn*.6);
-          if (uSummer > .001) albedo=mix(albedo,albedo*vec3(.82,1.18,.78),green*uSummer*.72);
+          float evg = forestEvergreenMask(p, vWorld.y, n.z);
+          if (uAutumn > .001) {
+            float decGreen = green * (1. - evg * .74);
+            vec3 autumnHue = mix(vec3(1.58, .62, .32), vec3(1.76, .96, .42), vnoise(p * .009 + 2.7));
+            albedo = mix(albedo, albedo * autumnHue, decGreen * uAutumn * .68);
+          }
+          if (uSummer > .001) {
+            albedo = mix(albedo, albedo * mix(vec3(.82, 1.18, .78), vec3(.78, 1.04, .82), evg), green * uSummer * .72);
+          }
         }
         float snowCurv = 0.;
         float snowCover = 0.;
         if (uSnow > .001) {
+          float evgW = forestEvergreenMask(p, vWorld.y, n.z);
+          albedo = mix(albedo, albedo * vec3(.86, .74, .68) + vec3(.018, .014, .012), green * (1. - evgW) * uSnow * .52);
           vec2 curvUv = boxUv(uNormalFarBox, p);
           vec2 curvStep = vec2(2. / 1024., 0.);
           vec3 nL = textureLod(uNormalFar, curvUv - curvStep.xy, 0.).xyz * 2. - 1.;
@@ -437,7 +453,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
           vec3 nU = textureLod(uNormalFar, curvUv - curvStep.yx, 0.).xyz * 2. - 1.;
           vec3 nD = textureLod(uNormalFar, curvUv + curvStep.yx, 0.).xyz * 2. - 1.;
           snowCurv = clamp(-((nR.x - nL.x) + (nD.z - nU.z)) * 2.2, -1., 1.) * basin;
-          snowCover = snowCoverAt(n, vWorld, snowCurv);
+          snowCover = snowCoverAt(n, vWorld, snowCurv) * (1. - green * evgW * .26 * (1. - smoothstep(.78, .96, n.y)));
           albedo = snowMixAlbedo(albedo, vWorld, snowCover);
         }
         float sh = sunShadow(vWorld, n);
