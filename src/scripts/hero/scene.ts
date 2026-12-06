@@ -4,7 +4,7 @@ export { MAX_RENDER_PIXELS, capDprForPixels } from '../gl/stage';
 import { createEnv } from './env';
 import { KYOTO, directionFrom, jstMinutes, jstParts, localSiderealAngle, moonPosition, sunPosition } from './astro';
 import { createLook, kelvin, lookAt, phaseName, windowsLit } from './palette';
-import {toLocal,type Box} from './geo';
+import { fromLocal, toLocal, type Box } from './geo';
 import {EXPO} from '../../data/kansai-outings';
 import { loadBinary, loadJSON, loadTexture, type TerrainMeta } from './data';
 import { createHeroLoading, type HeroLoadingCallbacks } from './loading';
@@ -86,7 +86,14 @@ import {distantBasin} from './distant-basin';
 import {buildSouthOverview,type OverviewBuilding} from './south-overview';
 import type {RailwayRoute} from './railway-path';
 import {containsPhoto,createNearbyPhotos,type PhotoSheet} from './nearby-photos';
-import {moveExplorer} from './free-explore';
+import {
+  applyAltitudePreset,
+  moveExplorer,
+  panExplorerOnGround,
+  stepExplorerInertia,
+  zoomExplorerTowardRay,
+  type AltitudePreset,
+} from './free-explore';
 import {climateOf,seasonWeights,type Season} from './seasons';
 import {buildSnow} from './season-effects';
 import {philosopherCherries} from './philosopher-cherries';
@@ -110,6 +117,17 @@ export interface HeroStatus {
   moonAge: number;
 }
 
+export interface HeroTelemetry {
+  lat: number;
+  lon: number;
+  altitudeM: number;
+  aglM: number;
+  headingDeg: number;
+  pitchDeg: number;
+  sunAltDeg: number;
+  kelvin: number | null;
+}
+
 export interface HeroOptions extends HeroLoadingCallbacks {
   lang?: 'ja' | 'en';
   requestedOpening?: string | null;
@@ -122,6 +140,7 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   quality: number;
   trips?: HeroTrip[];
   onStatus?: (s: HeroStatus) => void;
+  onTelemetry?: (t: HeroTelemetry) => void;
   /** Called once after the final scene has been submitted, including on the fence fallback. */
   onFrameSubmitted?: () => void;
   /** A neighbouring area is loading; all navigation remains available. */
@@ -157,7 +176,29 @@ export function createHero(
   renderer: THREE.WebGLRenderer,
   el: HTMLElement,
   opts: HeroOptions,
-): Demo & { burst(n: number): void; flyTo(to: 'campus' | HeroView): void; cutTo(to: 'campus' | HeroView, lookOpts?: { yaw?: number; pitch?: number }): Promise<boolean>; cancelPendingCut(): void; setCinemaActive(active: boolean): void; setSeason(season:Season):void; setStarlight(enabled:boolean):void; readonly starlight:boolean; setLanguage(lang: 'ja' | 'en'): void; setExploring(enabled:boolean):void; setTouchMove(forward:number,side:number,up:number,fast:boolean):void; invalidateLabels():void; getShareState():ViewShareState; readonly exploring:boolean; readonly mode: HeroMode; readonly view: HeroView; readonly orbiting:boolean } {
+): Demo & {
+  burst(n: number): void;
+  flyTo(to: 'campus' | HeroView): void;
+  cutTo(to: 'campus' | HeroView, lookOpts?: { yaw?: number; pitch?: number }): Promise<boolean>;
+  cancelPendingCut(): void;
+  setCinemaActive(active: boolean): void;
+  setSeason(season: Season): void;
+  setStarlight(enabled: boolean): void;
+  readonly starlight: boolean;
+  setLanguage(lang: 'ja' | 'en'): void;
+  setExploring(enabled: boolean): void;
+  setTouchMove(forward: number, side: number, up: number, fast: boolean): void;
+  setAnglePreset(preset: 'top' | 'oblique' | 'auto'): void;
+  setAltitudePreset(preset: AltitudePreset): void;
+  readonly autoOrbit: boolean;
+  getTelemetry(): HeroTelemetry;
+  invalidateLabels(): void;
+  getShareState(): ViewShareState;
+  readonly exploring: boolean;
+  readonly mode: HeroMode;
+  readonly view: HeroView;
+  readonly orbiting: boolean;
+} {
   // Reading shader diagnostic logs synchronously can drain the GPU queue on the first district draw.
   if(import.meta.env.PROD)renderer.debug.checkShaderErrors=false;
   const env = createEnv();
@@ -1583,6 +1624,8 @@ export function createHero(
 
     const azimuth = ((sun.azimuth / RAD) % 360 + 360) % 360;
     const status: HeroStatus = { minutes, altitude: alt, azimuth, phase: phaseName(alt, minutes), kelvin: kelvin(alt), moonAge: moon.age };
+    lastSunAltDeg = alt;
+    lastKelvin = status.kelvin;
     const dayParts = jstParts(date);
     const key = `${dayParts.year}-${dayParts.month}-${dayParts.day}|${Math.floor(minutes)}|${Math.round(alt)}|${status.phase}`;
     if (key !== lastStatus) {
@@ -1596,6 +1639,21 @@ export function createHero(
   const rotation = createLookRotation();
   const idleCamera = createIdleCamera();
   let cinemaActive = false;
+  let autoOrbitActive = false;
+  let lastSunAltDeg = 0;
+  let lastKelvin: number | null = null;
+  let lastTelemetryMs = 0;
+  const panVel = { vx: 0, vz: 0 };
+  const telemetryDir = new THREE.Vector3();
+  let freeEase: {
+    t: number;
+    dur: number;
+    fromPos: THREE.Vector3;
+    toPos: THREE.Vector3;
+    fromPitch: number;
+    toPitch: number;
+    mode: 'free' | 'pitch';
+  } | null = null;
   const zoom = createViewZoom();
   let baseFov = camera.fov;
   const updateZoom = () => { camera.fov = zoom.fov(baseFov); camera.updateProjectionMatrix(); updatePointScale(); };
@@ -1613,6 +1671,12 @@ export function createHero(
       shareCancelled = true;
       pendingShareLook = null;
       pendingShareFlightId = 0;
+      if (!target.closest('button, a, input, select, textarea, .preset-bar, .minimal-dock')) {
+        freeEase = null;
+        panVel.vx = 0;
+        panVel.vz = 0;
+        autoOrbitActive = false;
+      }
     }
     // A press on the landscape can start a look gesture. Navigation preloads in flyTo and setExploring.
     if (el.contains(target) && !target.closest('.views')) warmRegionalOnInteract?.();
@@ -1627,7 +1691,7 @@ export function createHero(
   const freePosition=new THREE.Vector3(),freeCenter=new THREE.Vector3();
   const keys=new Set<string>();
   const touchMove={forward:0,side:0,up:0,fast:false};
-  const clearKeys=()=>{ heldPointers.clear(); idleCamera.pause(); keys.clear(); touchMove.forward=touchMove.side=touchMove.up=0; touchMove.fast=false; };
+  const clearKeys=()=>{ heldPointers.clear(); idleCamera.pause(); keys.clear(); touchMove.forward=touchMove.side=touchMove.up=0; touchMove.fast=false; panVel.vx=0; panVel.vz=0; freeEase=null; };
   window.addEventListener('blur',clearKeys);
   document.addEventListener('visibilitychange',()=>{if(document.hidden)clearKeys();});
   el.addEventListener('keydown',e=>{
@@ -1644,15 +1708,90 @@ export function createHero(
       zoom.pinch(wheelZoomRatio(e.deltaY,e.deltaMode,height));updateZoom();return;
     }
     if((e.target as Element).closest('button,a,input,select,textarea'))return;
-    e.preventDefault();const amount=Math.max(-1,Math.min(1,-e.deltaY/160));
-    moveExplorer(freePosition,freeBearing+lookDrag.yaw,amount,0,amount*.35,.1,true,groundAt??(()=>40),travelBounds);
+    e.preventDefault();
+    panVel.vx=0;
+    panVel.vz=0;
+    freeEase=null;
+    const r=el.getBoundingClientRect();
+    ray.setFromCamera(
+      new THREE.Vector2(((e.clientX-r.left)/Math.max(1,r.width))*2-1,1-((e.clientY-r.top)/Math.max(1,r.height))*2),
+      camera,
+    );
+    zoomExplorerTowardRay(freePosition,ray.ray.direction,wheelZoomRatio(e.deltaY,e.deltaMode,height),groundAt??(()=>40),travelBounds);
+    mustPaint=true;
   },{passive:false});
   const ray = new THREE.Raycaster();
-  const resetLook = mountLookControls(el, rotation, (e) => {
-    const r = el.getBoundingClientRect();
-    ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2), camera);
-    if (ray.ray.direction.y > .01) meteors.burst(1);
-  },()=>!flight,()=>!exploring&&(mode==='campus'||!!VIEW.orbit),(ratio)=>{ zoom.pinch(ratio); updateZoom(); },()=>true);
+  const resetLook = mountLookControls(
+    el,
+    rotation,
+    (e) => {
+      const r = el.getBoundingClientRect();
+      ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2), camera);
+      if (ray.ray.direction.y > .01) meteors.burst(1);
+    },
+    () => !flight,
+    () => !exploring && (mode === 'campus' || !!VIEW.orbit),
+    (ratio) => { zoom.pinch(ratio); updateZoom(); },
+    () => true,
+    (deltaDeg) => {
+      const isOrb = !exploring && (mode === 'campus' || !!VIEW.orbit);
+      rotation.state.yaw += isOrb ? -deltaDeg : deltaDeg;
+      rotation.state.vx = 0;
+      mustPaint = true;
+    },
+    {
+      active: () => exploring && !flight,
+      onPan: (dx, dy, dt) => {
+        freeEase = null;
+        const v = panExplorerOnGround(
+          freePosition,
+          freeBearing + lookDrag.yaw,
+          dx,
+          dy,
+          height,
+          camera.fov,
+          dt,
+          groundAt ?? (() => 40),
+          travelBounds,
+        );
+        panVel.vx = v.vx;
+        panVel.vz = v.vz;
+        mustPaint = true;
+      },
+      onPanEnd: (cancel) => {
+        if (cancel) {
+          panVel.vx = 0;
+          panVel.vz = 0;
+        }
+      },
+      onDoubleTap: (e) => {
+        if (!exploring || flight) return;
+        panVel.vx = 0;
+        panVel.vz = 0;
+        const r = el.getBoundingClientRect();
+        ray.setFromCamera(
+          new THREE.Vector2(((e.clientX - r.left) / Math.max(1, r.width)) * 2 - 1, 1 - ((e.clientY - r.top) / Math.max(1, r.height)) * 2),
+          camera,
+        );
+        const target = freePosition.clone();
+        zoomExplorerTowardRay(target, ray.ray.direction, 2, groundAt ?? (() => 40), travelBounds);
+        if (opts.reducedMotion) {
+          freePosition.copy(target);
+        } else {
+          freeEase = {
+            t: 0,
+            dur: 0.35,
+            fromPos: freePosition.clone(),
+            toPos: target,
+            fromPitch: freePitch,
+            toPitch: freePitch,
+            mode: 'free',
+          };
+        }
+        mustPaint = true;
+      },
+    },
+  );
 
   let flight: {
     to: HeroMode;
@@ -1736,6 +1875,10 @@ export function createHero(
       pendingShareLook = null;
       pendingShareFlightId = 0;
     }
+    freeEase = null;
+    autoOrbitActive = false;
+    panVel.vx = 0;
+    panVel.vz = 0;
     warmRegionalOnInteract?.();
     idleCamera.pause();
     if(waitingForGround){waitingForGround=false;opts.onAreaLoading?.(false);}
@@ -1865,6 +2008,9 @@ export function createHero(
     shareCancelled = true;
     pendingShareLook = null;
     pendingShareFlightId = 0;
+    freeEase = null;
+    panVel.vx = 0;
+    panVel.vz = 0;
     warmRegionalOnInteract?.();
     idleCamera.pause();
     if (waitingForGround) { waitingForGround = false; opts.onAreaLoading?.(false); }
@@ -1967,16 +2113,37 @@ export function createHero(
     if (frameSeconds > 1 || opts.reducedMotion || opts.cameraPaused || flight || waitingForGround || exploring || heldPointers.size || readingPin ||
         document.documentElement.classList.contains('hero-intro-open')) {
       idleCamera.pause();
+    } else if (autoOrbitActive && (mode === 'campus' || !!VIEW.orbit)) {
+      lookDrag.yaw += 6.5 * inputDt;
     } else {
       // The animation clock caps long frames; camera speed follows real time while the scene is visible.
-      idleCamera.step(frameSeconds, lookDrag, mode === 'campus' ? undefined : VIEW.sweep, cinemaActive);
+      idleCamera.step(frameSeconds, lookDrag, mode === 'campus' ? undefined : VIEW.sweep, cinemaActive || autoOrbitActive);
     }
     if(exploring){
       orbitLift = null;
       const pressed=(...codes:string[])=>codes.some(code=>keys.has(code))?1:0;
       const axis=(value:number)=>Math.max(-1,Math.min(1,value));
-      moveExplorer(freePosition,freeBearing+lookDrag.yaw,axis(pressed('KeyW','ArrowUp')-pressed('KeyS','ArrowDown')+touchMove.forward),
-        axis(pressed('KeyD','ArrowRight')-pressed('KeyA','ArrowLeft')+touchMove.side),axis(pressed('KeyE')-pressed('KeyQ')+touchMove.up),inputDt,!!pressed('ShiftLeft','ShiftRight')||touchMove.fast,groundAt??(()=>40),travelBounds);
+      const fx = axis(pressed('KeyW','ArrowUp')-pressed('KeyS','ArrowDown')+touchMove.forward);
+      const fs = axis(pressed('KeyD','ArrowRight')-pressed('KeyA','ArrowLeft')+touchMove.side);
+      const fu = axis(pressed('KeyE')-pressed('KeyQ')+touchMove.up);
+      if (fx || fs || fu) {
+        panVel.vx = 0;
+        panVel.vz = 0;
+        freeEase = null;
+      }
+      moveExplorer(freePosition,freeBearing+lookDrag.yaw,fx,fs,fu,inputDt,!!pressed('ShiftLeft','ShiftRight')||touchMove.fast,groundAt??(()=>40),travelBounds);
+      if (freeEase && freeEase.mode === 'free') {
+        freeEase.t = opts.reducedMotion ? 1 : Math.min(1, freeEase.t + dt / freeEase.dur);
+        const te = ease(freeEase.t);
+        freePosition.lerpVectors(freeEase.fromPos, freeEase.toPos, te);
+        freePitch = THREE.MathUtils.lerp(freeEase.fromPitch, freeEase.toPitch, te);
+        if (freeEase.t >= 1) freeEase = null;
+      } else if (!fx && !fs && !fu && !heldPointers.size) {
+        stepExplorerInertia(freePosition, panVel, inputDt, opts.reducedMotion ?? false, groundAt ?? (() => 40), travelBounds);
+      }
+      if (autoOrbitActive && !heldPointers.size && !opts.reducedMotion) {
+        freeBearing += 6.5 * inputDt;
+      }
       camera.position.copy(freePosition);const yaw=(freeBearing+lookDrag.yaw)*RAD,pitch=THREE.MathUtils.clamp(freePitch+lookDrag.pitch,-85,85)*RAD;
       lastTarget.set(freePosition.x+Math.sin(yaw)*Math.cos(pitch)*1000,freePosition.y+Math.sin(pitch)*1000,freePosition.z-Math.cos(yaw)*Math.cos(pitch)*1000);
       followForest?.(freePosition,yaw/RAD);
@@ -2024,6 +2191,12 @@ export function createHero(
         labels?.invalidateLayout();
       }
     } else {
+      if (freeEase && freeEase.mode === 'pitch') {
+        freeEase.t = opts.reducedMotion ? 1 : Math.min(1, freeEase.t + dt / freeEase.dur);
+        rotation.state.pitch = THREE.MathUtils.lerp(freeEase.fromPitch, freeEase.toPitch, ease(freeEase.t));
+        rotation.state.vy = 0;
+        if (freeEase.t >= 1) freeEase = null;
+      }
       const p = mode === 'city' ? cityPose() : campusPose();
       camera.position.copy(p.pos);
       if (mode === 'city' && VIEW.orbit) {
@@ -2036,6 +2209,10 @@ export function createHero(
       lastTarget.copy(p.target);
     }
     camera.lookAt(lastTarget);
+    if (opts.onTelemetry && now - lastTelemetryMs >= 180) {
+      lastTelemetryMs = now;
+      opts.onTelemetry(getTelemetry());
+    }
     updateStation?.();
     updateGroundRelief?.(camera.position.x,camera.position.z);
     const detail = env.uHighlight.value > 0.02;
@@ -2150,6 +2327,10 @@ export function createHero(
       pendingShareLook = null;
       pendingShareFlightId = 0;
     }
+    freeEase = null;
+    autoOrbitActive = false;
+    panVel.vx = 0;
+    panVel.vz = 0;
     if (exploring === enabled) return;
     if (enabled) warmRegionalOnInteract?.();
     idleCamera.pause();
@@ -2163,6 +2344,114 @@ export function createHero(
       labels?.invalidateLayout();
     } else { flyTo(mode === 'campus' ? 'campus' : view); labels?.invalidateLayout(); }
   };
+
+  function getTelemetry(): HeroTelemetry {
+    const geo = fromLocal(camera.position.x, camera.position.z);
+    const floor = groundAt?.(camera.position.x, camera.position.z) ?? 0;
+    camera.getWorldDirection(telemetryDir);
+    const headingDeg = ((Math.atan2(telemetryDir.x, -telemetryDir.z) / RAD) % 360 + 360) % 360;
+    const pitchDeg = Math.asin(THREE.MathUtils.clamp(telemetryDir.y, -1, 1)) / RAD;
+    return {
+      lat: geo.lat,
+      lon: geo.lon,
+      altitudeM: camera.position.y,
+      aglM: Math.max(0, camera.position.y - floor),
+      headingDeg,
+      pitchDeg,
+      sunAltDeg: lastSunAltDeg,
+      kelvin: lastKelvin,
+    };
+  }
+
+  function setAnglePreset(preset: 'top' | 'oblique' | 'auto') {
+    if (preset === 'auto') {
+      autoOrbitActive = !autoOrbitActive;
+      idleCamera.pause();
+      mustPaint = true;
+      return;
+    }
+    panVel.vx = 0;
+    panVel.vz = 0;
+    if (exploring) {
+      const targetPitch = preset === 'top' ? -72 : -20;
+      const targetPos = freePosition.clone();
+      if (preset === 'top') {
+        const floor = groundAt?.(targetPos.x, targetPos.z) ?? 40;
+        if (targetPos.y < floor + 240) targetPos.y = Math.min(3000, floor + 240);
+      }
+      freeBearing += lookDrag.yaw;
+      freePitch = THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -85, 85);
+      lookDrag.yaw = 0;
+      lookDrag.pitch = 0;
+      lookDrag.vx = 0;
+      lookDrag.vy = 0;
+      if (opts.reducedMotion) {
+        freePosition.copy(targetPos);
+        freePitch = targetPitch;
+        freeEase = null;
+      } else {
+        freeEase = {
+          t: 0,
+          dur: 0.4,
+          fromPos: freePosition.clone(),
+          toPos: targetPos,
+          fromPitch: freePitch,
+          toPitch: targetPitch,
+          mode: 'free',
+        };
+      }
+      mustPaint = true;
+      return;
+    }
+    const targetPitch = preset === 'top' ? (mode === 'campus' ? 52 : VIEW.orbit ? 62 : -45) : 0;
+    if (opts.reducedMotion) {
+      rotation.state.pitch = targetPitch;
+      rotation.state.vy = 0;
+      freeEase = null;
+    } else {
+      freeEase = {
+        t: 0,
+        dur: 0.4,
+        fromPos: camera.position.clone(),
+        toPos: camera.position.clone(),
+        fromPitch: rotation.state.pitch,
+        toPitch: targetPitch,
+        mode: 'pitch',
+      };
+    }
+    mustPaint = true;
+  }
+
+  function setAltitudePreset(preset: AltitudePreset) {
+    if (!exploring) setExploringInternal(true);
+    panVel.vx = 0;
+    panVel.vz = 0;
+    const g = groundAt ?? (() => 40);
+    const target = freePosition.clone();
+    const { pitchDeg } = applyAltitudePreset(target, preset, g, travelBounds);
+    freeBearing += lookDrag.yaw;
+    freePitch = THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -85, 85);
+    lookDrag.yaw = 0;
+    lookDrag.pitch = 0;
+    lookDrag.vx = 0;
+    lookDrag.vy = 0;
+    if (opts.reducedMotion) {
+      freePosition.copy(target);
+      freePitch = pitchDeg;
+      freeEase = null;
+    } else {
+      freeEase = {
+        t: 0,
+        dur: 0.42,
+        fromPos: freePosition.clone(),
+        toPos: target,
+        fromPitch: freePitch,
+        toPitch: pitchDeg,
+        mode: 'free',
+      };
+    }
+    mustPaint = true;
+  }
 
   return {
     /** Send a few shooting stars at once. */
@@ -2201,6 +2490,10 @@ export function createHero(
       const axis=(value:number)=>exploring&&Number.isFinite(value)?Math.max(-1,Math.min(1,value)):0;
       touchMove.forward=axis(forward);touchMove.side=axis(side);touchMove.up=axis(up);touchMove.fast=exploring&&fast;
     },
+    setAnglePreset,
+    setAltitudePreset,
+    get autoOrbit() { return autoOrbitActive; },
+    getTelemetry,
     setExploring(enabled) {
       setExploringInternal(enabled);
     },
@@ -2216,6 +2509,7 @@ export function createHero(
     cancelPendingCut,
     setCinemaActive(active: boolean) {
       cinemaActive = active;
+      if (active) autoOrbitActive = false;
       if (!active) cancelPendingCut();
       idleCamera.pause();
       mustPaint = true;
