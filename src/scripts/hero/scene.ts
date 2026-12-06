@@ -16,7 +16,7 @@ import {createGroundRelief} from './ground-relief';
 import { initialNormals } from './initial-normals';
 import { normalMapBytes } from './normal-map';
 import { applySouthernNightLights } from './southern-night-lights';
-import { buildCelestial, buildSkyDome, moonTint, RADIUS as SKY_RADIUS } from './sky';
+import { buildCelestial, buildSkyDome, moonTint, RADIUS as SKY_RADIUS, starlightNightFactor } from './sky';
 import { parseStarCatalog } from './stars-data';
 import { createPost } from './post';
 import { createSunRays } from './sun-rays';
@@ -1561,7 +1561,7 @@ export function createHero(
     env.uStars.value = dark * (1.3 - 0.65 * moonlight);
     const mixStep = opts.reducedMotion || dt <= 0 ? 1 : Math.min(1, dt * 2.5);
     starlightMix += ((starlightEnabled ? 1 : 0) - starlightMix) * mixStep;
-    const starlightNight = starlightMix * THREE.MathUtils.smoothstep(alt, -1, -9);
+    const starlightNight = starlightMix * starlightNightFactor(alt);
     celestial.setBoost(starlightNight);
     celestial.setSidereal(localSiderealAngle(date, KYOTO.lon));
 

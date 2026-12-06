@@ -20,6 +20,11 @@ export function moonTint(altDeg: number): [number, number, number] {
   ];
 }
 
+/** Smoothly ramp starlight boost from 0 (daylight/twilight above -1 deg) to 1 (dark night below -9 deg). */
+export function starlightNightFactor(altDeg: number): number {
+  return 1 - THREE.MathUtils.smoothstep(altDeg, -9, -1);
+}
+
 /**
  * The sky dome: analytic sky, sun disc and a moon lit in 3D by the real sun direction
  * (so its phase and tilt are right). It follows the camera.
@@ -114,11 +119,11 @@ export function buildCelestial(env: Env, quality: number) {
     mag[i] = Math.pow(r(), 7);
     faint[i] = i < bright ? 0 : 1;
   }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
-  geo.setAttribute('aMag', new THREE.BufferAttribute(mag, 1));
-  geo.setAttribute('aFaint', new THREE.BufferAttribute(faint, 1));
+  let starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  starGeo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+  starGeo.setAttribute('aMag', new THREE.BufferAttribute(mag, 1));
+  starGeo.setAttribute('aFaint', new THREE.BufferAttribute(faint, 1));
   const starBoost = { value: 0 };
   const starMat = new THREE.ShaderMaterial({
     uniforms: { uStars: env.uStars, uTime: env.uTime, uDpr: { value: 1 }, uStarBoost: starBoost },
@@ -137,7 +142,7 @@ export function buildCelestial(env: Env, quality: number) {
         vec4 wp = modelMatrix * vec4(position, 1.);
         vec3 dir = normalize(wp.xyz - cameraPosition);
         float horizon = smoothstep(.015, .18, dir.y);
-        float lowAir = smoothstep(.35, .02, dir.y);
+        float lowAir = 1. - smoothstep(.02, .35, dir.y);
         float phase = position.x * .37 + position.y * .19 + position.z * .29;
         float twRate = mix(1.8, 6.2, lowAir);
         float tw = mix(
@@ -177,7 +182,7 @@ export function buildCelestial(env: Env, quality: number) {
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
-  const stars = new THREE.Points(geo, starMat);
+  const stars = new THREE.Points(starGeo, starMat);
   stars.frustumCulled = false;
   stars.renderOrder = -1;
 
@@ -243,11 +248,15 @@ export function buildCelestial(env: Env, quality: number) {
     group.quaternion.setFromRotationMatrix(m);
   };
   const setCatalog = (cat: StarCatalogBuffers) => {
-    geo.setAttribute('position', new THREE.BufferAttribute(cat.positions, 3));
-    geo.setAttribute('aColor', new THREE.BufferAttribute(cat.colors, 3));
-    geo.setAttribute('aMag', new THREE.BufferAttribute(cat.magnitudes, 1));
-    geo.setAttribute('aFaint', new THREE.BufferAttribute(cat.faint, 1));
-    geo.computeBoundingSphere();
+    const nextGeo = new THREE.BufferGeometry();
+    nextGeo.setAttribute('position', new THREE.BufferAttribute(cat.positions, 3));
+    nextGeo.setAttribute('aColor', new THREE.BufferAttribute(cat.colors, 3));
+    nextGeo.setAttribute('aMag', new THREE.BufferAttribute(cat.magnitudes, 1));
+    nextGeo.setAttribute('aFaint', new THREE.BufferAttribute(cat.faint, 1));
+    nextGeo.computeBoundingSphere();
+    starGeo.dispose();
+    starGeo = nextGeo;
+    stars.geometry = nextGeo;
   };
   const setBoost = (boost: number) => {
     starBoost.value = THREE.MathUtils.clamp(boost, 0, 1);

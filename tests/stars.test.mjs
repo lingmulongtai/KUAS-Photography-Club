@@ -13,7 +13,7 @@ function loadSkyModules() {
       resolveDir: process.cwd(),
       contents: `
         export { createEnv } from './src/scripts/hero/env.ts';
-        export { RADIUS, buildCelestial, buildSkyDome, moonTint } from './src/scripts/hero/sky.ts';
+        export { RADIUS, buildCelestial, buildSkyDome, moonTint, starlightNightFactor } from './src/scripts/hero/sky.ts';
       `,
     },
     bundle: true,
@@ -28,7 +28,7 @@ function loadSkyModules() {
   return mod.exports;
 }
 
-const { createEnv, RADIUS, buildCelestial, buildSkyDome, moonTint } = loadSkyModules();
+const { createEnv, RADIUS, buildCelestial, buildSkyDome, moonTint, starlightNightFactor } = loadSkyModules();
 const RAD = Math.PI / 180;
 
 function horizontalFromRaDec(raDeg, decDeg, lstRad, latDeg = KYOTO.lat) {
@@ -128,4 +128,18 @@ test('moonTint reddens low horizon moons smoothly and skyDome/celestial expose n
   const cel = buildCelestial(env, 0.8);
   cel.setBoost(0.75);
   assert.equal(cel.starUniforms.uStarBoost.value, 0.75);
+});
+
+test('starlightNightFactor activates strictly at night and shaders/scene avoid inverted smoothstep', () => {
+  assert.equal(starlightNightFactor(-20), 1);
+  assert.equal(starlightNightFactor(0), 0);
+  assert.equal(starlightNightFactor(30), 0);
+  const mid = starlightNightFactor(-5);
+  assert.ok(mid > 0 && mid < 1, `expected twilight transition in (0, 1), got ${mid}`);
+
+  const sceneSrc = readFileSync(new URL('../src/scripts/hero/scene.ts', import.meta.url), 'utf8');
+  const skySrc = readFileSync(new URL('../src/scripts/hero/sky.ts', import.meta.url), 'utf8');
+  assert.match(sceneSrc, /starlightNightFactor\(alt\)/);
+  assert.doesNotMatch(sceneSrc, /smoothstep\(alt,\s*-1,\s*-9\)/);
+  assert.doesNotMatch(skySrc, /smoothstep\(\.35,\s*\.02/);
 });
