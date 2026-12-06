@@ -173,7 +173,10 @@ export function startHome(driver?: SceneDriver) {
     (hero.classList.contains('is-exploring') ? exploreTime : skyToggle).focus({preventScroll:true});
   });
   const spotSelect=hero.querySelector<HTMLSelectElement>('.spot-select')!;
-  const spotCustom = enhanceSelect(spotSelect, { className: 'cs-spot' });
+  const spotCustom = enhanceSelect(spotSelect, {
+    className: 'cs-spot',
+    onClose: () => { if (minimalActive && dockSheet === 'spot') setDockSheet(null); },
+  });
   const spotReturn=hero.querySelector<HTMLButtonElement>('.spot-return')!;
   const spotRecords=hero.querySelector<HTMLAnchorElement>('.spot-records')!;
   const placeStatus=hero.querySelector('[data-place-status]')!;
@@ -251,7 +254,6 @@ export function startHome(driver?: SceneDriver) {
   let dockSheet: 'spot' | 'sky' | null = null;
   let easeKickRaf = 0;
   let easeKickUntil = 0;
-  let autoOrbitRaf = 0;
   let cinemaCut: CinemaCut | null = null;
   let cinemaGen = 0;
   let cinemaRaf = 0;
@@ -595,7 +597,7 @@ export function startHome(driver?: SceneDriver) {
     const focusedInCard = card.contains(document.activeElement) || spotCard.contains(document.activeElement);
     if (mode === 'campus' && arrived && !exploring && !cinemaActive && !minimalActive && !focusedInCard) back.focus({ preventScroll: true });
     if (opening || cinemaActive || minimalActive) return;
-    if (arrived && !atPanorama && mode === 'city' && !focusedInCard) spotSelect.focus({ preventScroll: true });
+    if (arrived && !atPanorama && mode === 'city' && !focusedInCard) spotCustom.trigger.focus({ preventScroll: true });
     if (arrived && atPanorama && !hero.querySelector('.time-control')?.contains(document.activeElement))
       viewButtons.find((b) => b.dataset.view === panorama)?.focus({ preventScroll: true });
   };
@@ -792,6 +794,8 @@ export function startHome(driver?: SceneDriver) {
   ) ?? null; } catch (error) { console.warn('Kyoto scene unavailable', error); }
 
   const renderTelemetry = (t: HeroTelemetry) => {
+    const autoBtn = anglePresetBtns.find((b) => b.dataset.anglePreset === 'auto');
+    if (autoBtn) autoBtn.setAttribute('aria-pressed', String(Boolean(demo?.autoOrbit && !motion.matches)));
     const active = minimalActive || cinemaActive || hero.classList.contains('is-exploring');
     if (!active) return;
     if (telemetryLeft) {
@@ -808,12 +812,18 @@ export function startHome(driver?: SceneDriver) {
     if (telemetryRight) telemetryRight.textContent = '';
   };
   const syncPresetBar = () => {
-    const show = Boolean(demo && sceneReady && !cinemaActive && (minimalActive || demo.exploring || demo.orbiting || demo.mode === 'campus'));
+    const mobileCardOpen = mobileExplore.matches && (!card.hidden || !spotCard.hidden);
+    const show = Boolean(demo && sceneReady && !cinemaActive && !mobileCardOpen && (minimalActive || demo.exploring || demo.orbiting || demo.mode === 'campus'));
     if (presetBar) presetBar.hidden = !show;
     if (altPresetsGroup) altPresetsGroup.hidden = !(demo?.exploring || minimalActive);
     const autoBtn = anglePresetBtns.find((b) => b.dataset.anglePreset === 'auto');
-    if (autoBtn) autoBtn.setAttribute('aria-pressed', String(Boolean(demo?.autoOrbit)));
+    if (autoBtn) {
+      autoBtn.disabled = motion.matches;
+      autoBtn.setAttribute('aria-pressed', String(Boolean(demo?.autoOrbit && !motion.matches)));
+    }
   };
+  mobileExplore.addEventListener('change', syncPresetBar);
+  motion.addEventListener?.('change', syncPresetBar);
   const kickPresetEase = (ms = 550) => {
     easeKickUntil = performance.now() + ms;
     if (easeKickRaf) return;
@@ -824,23 +834,19 @@ export function startHome(driver?: SceneDriver) {
     };
     easeKickRaf = requestAnimationFrame(tick);
   };
-  const syncAutoOrbitLoop = () => {
-    if (!demo?.autoOrbit || autoOrbitRaf) return;
-    const step = () => {
-      if (!demo?.autoOrbit || cinemaActive) { autoOrbitRaf = 0; syncPresetBar(); return; }
-      invalidateStage?.();
-      autoOrbitRaf = requestAnimationFrame(step);
-    };
-    autoOrbitRaf = requestAnimationFrame(step);
-  };
   const setDockSheet = (next: 'spot' | 'sky' | null) => {
+    if (next === null && dockSheet === null) return;
     dockSheet = dockSheet === next ? null : next;
     hero.classList.toggle('is-dock-spot', minimalActive && dockSheet === 'spot');
     hero.classList.toggle('is-dock-sky', minimalActive && dockSheet === 'sky');
     dockSpotBtn?.setAttribute('aria-expanded', String(minimalActive && dockSheet === 'spot'));
     dockSkyBtn?.setAttribute('aria-expanded', String(minimalActive && dockSheet === 'sky'));
-    if (minimalActive && dockSheet === 'spot') spotCustom.open();
-    else spotCustom.close();
+    if (minimalActive && dockSheet === 'spot') {
+      spotCustom.open();
+      spotCustom.trigger.focus({ preventScroll: true });
+    } else {
+      spotCustom.close();
+    }
   };
   const setMinimal = (enabled: boolean, restoreFocus = false) => {
     if (!demo || !sceneReady || minimalActive === enabled) return;
@@ -1145,6 +1151,7 @@ export function startHome(driver?: SceneDriver) {
   cinemaNext?.addEventListener('click', () => cinema.next());
   cinemaExit?.addEventListener('click', () => stopCinema(true));
   stage.addEventListener('pointerdown', (e) => {
+    syncPresetBar();
     if (!cinemaActive) return;
     if ((e.target as Element | null)?.closest('.cinema-hud')) return;
     stopCinema(false);
@@ -1191,8 +1198,7 @@ export function startHome(driver?: SceneDriver) {
       const preset = btn.dataset.anglePreset as 'top' | 'oblique' | 'auto';
       demo.setAnglePreset(preset);
       syncPresetBar();
-      if (preset === 'auto') syncAutoOrbitLoop();
-      else kickPresetEase();
+      if (preset !== 'auto') kickPresetEase();
     }),
   );
   altPresetBtns.forEach((btn) =>
@@ -1206,11 +1212,12 @@ export function startHome(driver?: SceneDriver) {
   hero.addEventListener('keydown', (e) => {
     if (cinemaActive) return;
     if (e.key === 'Escape' && dockSheet) {
+      const prevSheet = dockSheet;
       setDockSheet(null);
-      (dockSheet === 'spot' ? dockSpotBtn : dockSkyBtn)?.focus({ preventScroll: true });
+      (prevSheet === 'spot' ? dockSpotBtn : dockSkyBtn)?.focus({ preventScroll: true });
     }
     else if (e.key === 'Escape' && skyOpen) { setSkyOpen(false); (demo?.exploring ? exploreTime : skyToggle).focus({preventScroll:true}); }
-    else if(e.key==='Escape'&&demo?.exploring){demo.setExploring(false);exploreToggle.focus({preventScroll:true});}
+    else if(e.key==='Escape'&&demo?.exploring){demo.setExploring(false);(minimalActive ? dockExploreBtn : exploreToggle)?.focus({preventScroll:true});}
     else if (e.key === 'Escape' && minimalActive) setMinimal(false, true);
     else if (e.key === 'Escape' && (demo?.mode === 'campus'||demo?.orbiting)) returnToPanorama();
   });

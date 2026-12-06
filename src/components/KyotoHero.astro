@@ -664,7 +664,8 @@ const kuasGalleryHref =
   .hero.is-minimal .spot-card {
     display: none;
   }
-  .hero.is-minimal .hero-inner { display: none; }
+  .hero.is-minimal:not(.is-dock-sky) .hero-inner { display: none; }
+  .hero.is-minimal.is-dock-sky .hero-inner { display: contents; }
   .hero.is-minimal:not(.is-dock-spot) .spot-nav { display: none; }
   .hero.is-minimal.is-dock-spot .spot-nav {
     top: auto;
@@ -683,6 +684,7 @@ const kuasGalleryHref =
   .hero.is-minimal.is-dock-spot .spot-nav > :not(.cs-wrap):not(select) { display: none; }
   .hero.is-minimal:not(.is-dock-sky) .sky-chip { display: none; }
   .hero.is-minimal.is-dock-sky .sky-chip {
+    display: block;
     position: absolute;
     left: 50%;
     right: auto;
@@ -1744,7 +1746,25 @@ const kuasGalleryHref =
       grid-template-rows: max(300px, 100dvh) auto;
     }
     .telemetry-rail { font-size: 9.5px; }
-    @media (max-width: 639px) { .telemetry-rail { display: none !important; } }
+    .hero.is-minimal.is-dock-sky .sky-chip {
+      display: grid;
+      gap: 4px;
+      width: min(360px, calc(100vw - 24px));
+      padding: 12px 14px;
+      border-radius: 20px;
+      background: rgba(8, 17, 26, 0.86);
+      border: 1px solid rgba(255, 255, 255, 0.26);
+      pointer-events: auto;
+    }
+    .hero.is-minimal.is-exploring .minimal-dock {
+      top: max(10px, env(safe-area-inset-top, 0px) + 6px);
+      bottom: auto;
+    }
+    .hero.is-minimal.is-exploring.is-dock-spot .spot-nav,
+    .hero.is-minimal.is-exploring.is-dock-sky .sky-chip {
+      top: max(58px, env(safe-area-inset-top, 0px) + 54px);
+      bottom: auto;
+    }
     .hero.is-exploring .preset-bar { bottom: max(152px, env(safe-area-inset-bottom, 0px) + 146px); }
     .cinema-hud {
       border-radius: 18px;
@@ -2032,6 +2052,10 @@ const kuasGalleryHref =
     .scroll-cue {
       display: none;
     }
+  }
+
+  @media (max-width: 639px) {
+    .telemetry-rail { display: none !important; }
   }
 
   @media (max-width: 900px), (hover: none) {

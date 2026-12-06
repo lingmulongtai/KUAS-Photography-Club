@@ -34,8 +34,17 @@ test('KyotoHero.astro and home.ts integrate Minimal HUD, presets, vertical telem
     'must preserve existing .no-3d rule intact',
   );
   assert.ok(heroSrc.includes('.no-3d .minimal-toggle { display: none; }'));
+  assert.ok(heroSrc.includes('.hero.is-minimal.is-dock-sky .hero-inner { display: contents; }'));
+  assert.match(heroSrc, /\.hero\.is-minimal\.is-exploring\s+\.minimal-dock\s*\{/);
 
   assert.match(homeSrc, /enhanceSelect\(/);
+  assert.match(homeSrc, /spotCustom\.trigger\.focus\(/);
+  assert.doesNotMatch(homeSrc, /spotSelect\.focus\(/);
+  assert.doesNotMatch(homeSrc, /syncAutoOrbitLoop/);
+  assert.match(homeSrc, /const prevSheet = dockSheet;/);
+  assert.match(homeSrc, /minimalActive \? dockExploreBtn : exploreToggle/);
+  assert.match(homeSrc, /onClose:\s*\(\)\s*=>/);
+  assert.match(homeSrc, /autoBtn\.disabled\s*=\s*motion\.matches;/);
   assert.match(homeSrc, /demo\.setAnglePreset\(/);
   assert.match(homeSrc, /demo\.setAltitudePreset\(/);
   assert.match(homeSrc, /onTelemetry:\s*\(t\)\s*=>\s*renderTelemetry\(t\)/);
