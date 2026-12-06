@@ -1,5 +1,6 @@
 import {rng} from './util.ts';
 import type {Climate} from './seasons.ts';
+import type {LiveKyotoWeather, WeatherCategory} from '../../lib/jma-weather.ts';
 
 /**
  * Cloud characters for the low layer:
@@ -68,6 +69,54 @@ export function cloudWeather(seed:number,climate:Climate='spring') {
 }
 
 export type CloudWeather=ReturnType<typeof cloudWeather>;
+
+const LIVE_PRESETS: Record<WeatherCategory, {
+  style: number;
+  cover: readonly [number, number];
+  clear: readonly [number, number];
+  base: readonly [number, number];
+  depth: readonly [number, number];
+  cirrus: number;
+  alto: number;
+}> = {
+  clear: { style: 1, cover: [0.16, 0.24], clear: [0.74, 0.86], base: [1550, 1750], depth: [450, 680], cirrus: 0.35, alto: 0 },
+  'partly-cloudy': { style: 0, cover: [0.34, 0.44], clear: [0.52, 0.68], base: [1350, 1580], depth: [900, 1350], cirrus: 0.35, alto: 0.2 },
+  cloudy: { style: 2, cover: [0.48, 0.58], clear: [0.22, 0.36], base: [1200, 1420], depth: [520, 760], cirrus: 0, alto: 0.45 },
+  rain: { style: 5, cover: [0.56, 0.64], clear: [0.09, 0.18], base: [920, 1100], depth: [600, 880], cirrus: 0, alto: 0 },
+  snow: { style: 5, cover: [0.58, 0.64], clear: [0.08, 0.16], base: [LOWEST_CLOUD_BASE, 1020], depth: [550, 850], cirrus: 0, alto: 0 },
+  storm: { style: 4, cover: [0.48, 0.56], clear: [0.32, 0.46], base: [1120, 1320], depth: [5400, 6500], cirrus: 0.25, alto: 0 },
+};
+
+/** Map opt-in live JMA forecast + AMeDAS Kyoto wind/precip into volumetric cloud parameters. */
+export function liveCloudWeather(live: LiveKyotoWeather, seed: number, climate: Climate = 'spring'): CloudWeather {
+  const random = rng(seed);
+  const preset = LIVE_PRESETS[live.category] ?? LIVE_PRESETS['partly-cloudy'];
+  const span = (r: readonly [number, number]) => r[0] + random() * (r[1] - r[0]);
+  const cover = Math.max(0.14, Math.min(0.64, span(preset.cover) * 0.7 + live.cloudFraction * 0.64 * 0.3));
+  const clear = Math.max(0.08, Math.min(0.88, span(preset.clear)));
+  const base = Math.max(LOWEST_CLOUD_BASE, Math.min(1800, span(preset.base)));
+  const top = Math.min(8500, base + span(preset.depth));
+  let wind = westerly(random, climate);
+  if (live.windFromDeg !== null && Number.isFinite(live.windFromDeg)) {
+    const speed = Math.max(
+      0.00035,
+      Math.min(0.0016, 0.00035 + Math.max(0, live.windMs ?? 2.5) * 0.00009),
+    );
+    const towardRad = (((live.windFromDeg + 180) % 360) * Math.PI) / 180;
+    wind = [Math.sin(towardRad) * speed, -Math.cos(towardRad) * speed] as const;
+  }
+  return {
+    style: preset.style,
+    cover,
+    clear,
+    base,
+    top,
+    cirrus: preset.cirrus,
+    alto: climate === 'autumn' && preset.style <= 2 ? Math.max(preset.alto, 0.45) : preset.alto,
+    offset: [random() * 256, random() * 256] as const,
+    wind,
+  };
+}
 
 /** Continuous drift plus cumulative user-requested time travel, never the live clock. */
 export function createCloudClock() {
