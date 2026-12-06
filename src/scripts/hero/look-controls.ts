@@ -32,21 +32,46 @@ export function createLookRotation() {
   };
 }
 
+export interface ExplorePanHandlers {
+  active: () => boolean;
+  onPan: (dx: number, dy: number, dt: number) => void;
+  onPanEnd: (cancel?: boolean) => void;
+  onDoubleTap?: (e: MouseEvent) => void;
+}
+
 /** Keep vertical touch scrolling native unless free exploration requests full look. */
-export function mountLookControls(el: HTMLElement, rotation: ReturnType<typeof createLookRotation>, onTap: (e: PointerEvent) => void, enabled:()=>boolean=()=>true, orbiting:()=>boolean=()=>false, onPinch:(ratio:number)=>void=()=>{}, fullTouchLook:()=>boolean=()=>false) {
-  let drag: { id: number; x: number; y: number; lastX: number; lastY: number; time: number; touch: boolean; pin: boolean; moved: boolean } | null = null;
+export function mountLookControls(
+  el: HTMLElement,
+  rotation: ReturnType<typeof createLookRotation>,
+  onTap: (e: PointerEvent) => void,
+  enabled: () => boolean = () => true,
+  orbiting: () => boolean = () => false,
+  onPinch: (ratio: number) => void = () => {},
+  fullTouchLook: () => boolean = () => false,
+  onTwist: (deltaDeg: number) => void = () => {},
+  explorePan?: ExplorePanHandlers,
+) {
+  let drag: { id: number; x: number; y: number; lastX: number; lastY: number; time: number; touch: boolean; pin: boolean; pan: boolean; moved: boolean } | null = null;
   let suppressClick = false;
   const touches = new Map<number, {x:number;y:number}>();
   let pinching = false;
+  let twistAccum = 0;
+  let twistActive = false;
   const distance = () => {
     const [a,b] = [...touches.values()];
     return a && b ? Math.hypot(a.x-b.x,a.y-b.y) : 0;
+  };
+  const angle = () => {
+    const [a,b] = [...touches.values()];
+    return a && b ? Math.atan2(b.y-a.y,b.x-a.x)*180/Math.PI : 0;
   };
   const clear = () => {
     const ids = new Set([...touches.keys(), ...(drag ? [drag.id] : [])]);
     drag = null;
     touches.clear();
     pinching = false;
+    twistAccum = 0;
+    twistActive = false;
     rotation.stop();
     el.classList.remove('is-dragging');
     for (const id of ids) if (el.hasPointerCapture(id)) el.releasePointerCapture(id);
@@ -54,11 +79,15 @@ export function mountLookControls(el: HTMLElement, rotation: ReturnType<typeof c
   const interactive = (e: PointerEvent) => (e.target as Element).closest('button, a, input, select, textarea, [role="slider"]');
   el.addEventListener('pointerdown', (e) => {
     const pin=!!(e.target as Element).closest('.pin-trigger');
-    if (!enabled() || e.button !== 0 || (!pin && interactive(e))) return;
+    const panMode = !!explorePan?.active();
+    const rightButton = panMode && e.pointerType === 'mouse' && e.button === 2;
+    if (!enabled() || (!rightButton && e.button !== 0) || (!pin && interactive(e))) return;
     if (e.pointerType === 'touch') {
       touches.set(e.pointerId,{x:e.clientX,y:e.clientY});
       if (touches.size > 1) {
         pinching = suppressClick = true;
+        twistAccum = 0;
+        twistActive = false;
         drag = null;
         rotation.stop();
         el.classList.remove('is-dragging');
@@ -68,17 +97,31 @@ export function mountLookControls(el: HTMLElement, rotation: ReturnType<typeof c
     } else if (!e.isPrimary) return;
     suppressClick = false;
     rotation.stop();
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, lastX: e.clientX, lastY: e.clientY, time: e.timeStamp, touch: e.pointerType !== 'mouse', pin, moved: false };
+    const pan = panMode && e.pointerType === 'mouse' && e.button === 0 && !e.shiftKey;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, lastX: e.clientX, lastY: e.clientY, time: e.timeStamp, touch: e.pointerType !== 'mouse', pin, pan, moved: false };
     // Leave short pin taps with their button; a swipe takes capture after the threshold.
     if (!drag.touch && !pin) el.setPointerCapture(e.pointerId);
   });
   el.addEventListener('pointermove', (e) => {
     if (touches.has(e.pointerId)) {
       const before = distance();
+      const beforeAngle = angle();
+      const countBefore = touches.size;
       touches.set(e.pointerId,{x:e.clientX,y:e.clientY});
       if (pinching) {
         const after = distance();
         if (before > 4 && after > 4) onPinch(after/before);
+        if (countBefore >= 2 && touches.size >= 2) {
+          const afterAngle = angle();
+          const dAngle = ((afterAngle - beforeAngle + 540) % 360) - 180;
+          if (Math.abs(dAngle) < 45) {
+            if (!twistActive) {
+              twistAccum += dAngle;
+              if (Math.abs(twistAccum) >= 4) twistActive = true;
+            }
+            if (twistActive && dAngle !== 0) onTwist(dAngle);
+          }
+        }
         return;
       }
     }
@@ -89,15 +132,19 @@ export function mountLookControls(el: HTMLElement, rotation: ReturnType<typeof c
       if (Math.hypot(dx, dy) < 6) return;
       if (drag.touch && !fullTouchLook() && Math.abs(dy) >= Math.abs(dx)) { drag = null; rotation.stop(); return; }
       drag.moved = true;
-      rotation.state.dragging = true;
+      if (!drag.pan) rotation.state.dragging = true;
       el.setPointerCapture(e.pointerId);
       el.classList.add('is-dragging');
     }
-    const r = el.getBoundingClientRect();
-    const horizontal = e.clientX - drag.lastX;
-    // Turning at a viewpoint and moving around an object need opposite yaw to
-    // keep the scenery following the hand, on both mouse and touch screens.
-    rotation.move(orbiting() ? -horizontal : horizontal, drag.touch && !fullTouchLook() ? 0 : e.clientY - drag.lastY, r.width, r.height, (e.timeStamp - drag.time) / 1000);
+    if (drag.pan) {
+      explorePan?.onPan(e.clientX - drag.lastX, e.clientY - drag.lastY, Math.max(1 / 120, (e.timeStamp - drag.time) / 1000));
+    } else {
+      const r = el.getBoundingClientRect();
+      const horizontal = e.clientX - drag.lastX;
+      // Turning at a viewpoint and moving around an object need opposite yaw to
+      // keep the scenery following the hand, on both mouse and touch screens.
+      rotation.move(orbiting() ? -horizontal : horizontal, drag.touch && !fullTouchLook() ? 0 : e.clientY - drag.lastY, r.width, r.height, (e.timeStamp - drag.time) / 1000);
+    }
     drag.lastX = e.clientX;
     drag.lastY = e.clientY;
     drag.time = e.timeStamp;
@@ -113,6 +160,7 @@ export function mountLookControls(el: HTMLElement, rotation: ReturnType<typeof c
         // Ignore the remaining finger until it lifts; a pinch must never turn
         // into a pin click, a shooting star, or a sudden camera rotation.
         if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+        if (touches.size < 2) { twistAccum = 0; twistActive = false; }
         if (!touches.size) pinching = false;
         return;
       }
@@ -124,14 +172,23 @@ export function mountLookControls(el: HTMLElement, rotation: ReturnType<typeof c
     el.classList.remove('is-dragging');
     if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
     suppressClick = previous.moved;
-    if (e.type !== 'pointerup' || e.timeStamp - previous.time > 80) rotation.stop();
+    if (previous.pan) explorePan?.onPanEnd(e.type !== 'pointerup' || e.timeStamp - previous.time > 80);
+    else if (e.type !== 'pointerup' || e.timeStamp - previous.time > 80) rotation.stop();
     const r = el.getBoundingClientRect();
     const inside = e.clientX >= r.left && e.clientX <= r.left + r.width && e.clientY >= r.top && e.clientY <= r.top + r.height;
-    if (!previous.pin && inside && e.type === 'pointerup' && !previous.moved && Math.hypot(e.clientX - previous.x, e.clientY - previous.y) < 6) onTap(e);
+    if (!previous.pin && inside && e.type === 'pointerup' && e.button === 0 && (e.detail ?? 1) < 2 && !previous.moved && Math.hypot(e.clientX - previous.x, e.clientY - previous.y) < 6) onTap(e);
   };
   el.addEventListener('pointerup', finish);
   el.addEventListener('pointercancel', finish);
   el.addEventListener('lostpointercapture', finish);
+  el.addEventListener('contextmenu', (e) => {
+    if (explorePan?.active()) e.preventDefault();
+  });
+  el.addEventListener('dblclick', (e) => {
+    if (!enabled() || !explorePan?.active() || interactive(e as unknown as PointerEvent)) return;
+    e.preventDefault();
+    explorePan.onDoubleTap?.(e);
+  });
   el.addEventListener('click', (e) => {
     if (suppressClick) { e.preventDefault(); e.stopPropagation(); suppressClick = false; }
   }, true);
