@@ -32,6 +32,7 @@ import { buildRoadField } from './roads';
 import { BUILDINGS_BOX, CAMPUS_CENTER } from './geo';
 import { buildBeacons, buildLandmarks } from './landmarks';
 import { biwaSurface, buildWaterAsync, osakaWaterSurface, waterSteps, type BiwaSurface } from './water';
+import { createWaterReflection } from './water-reflection';
 import { buildBiwaBridges } from './biwa-bridges';
 import { buildKansaiAirportsAsync } from './airports';
 import { buildOsakaLandmarksAsync, inLandmarkTreeExclusion } from './osaka-landmarks';
@@ -209,6 +210,8 @@ export function createHero(
   let pixelRatio = 1;
   const pointLayers: { uScale: { value: number }; uDpr: { value: number } }[] = [];
   const snow=buildSnow(env,opts.quality);scene.add(snow.points);
+  const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points]);
+  renderer.domElement.addEventListener('webglcontextrestored', waterReflection.invalidate);
   let labelLanguage = opts.lang ?? 'ja';
   let labels: ReturnType<typeof createLabels> | null = null;
   let campusModel: THREE.Mesh | null = null;
@@ -673,6 +676,7 @@ export function createHero(
       const biwaBridges=buildBiwaBridges(env);
       await Promise.all([prepare(lake),prepare(biwaBridges)]);
       scene.add(lake,biwaBridges);
+      waterReflection.registerWater(lake);
       return true;
     }).catch(error=>{lakeReady=undefined;console.warn('Lake survey unavailable',error);return false;});
     const openingLake = priorities.biwa === 'opening' ? ensureLake() : Promise.resolve(false);
@@ -933,7 +937,7 @@ export function createHero(
     terrain.uniforms.uRoadBox.value.set(...roadBox);
     terrain.uniforms.uRoadsOn.value = 1;
     const water = await buildWaterAsync(env, hf, lines, terrain.uniforms,lite?28:18,channel,false,()=>true);
-    if (water) { basinLod.detail.add(water); warmProgram(water); }
+    if (water) { basinLod.detail.add(water); warmProgram(water); waterReflection.registerWater(water); }
     const islands = buildIslands(env, hf, lines);
     basinLod.detail.add(islands);
     warmProgram(islands);
@@ -1087,6 +1091,7 @@ export function createHero(
       const waterEdge=wideWater?(lite?80:60):(lite?36:24);
       const water=await prepareSteps(waterSteps(env,hf,data.lines,terrain.uniforms,waterEdge,undefined,r.id==='yamashina'||wideWater),step);
       group.add(water);
+      waterReflection.registerWater(water);
       group.add(buildIslands(env,hf,data.lines));
       await step();
       if(detailedCampus){
@@ -1125,7 +1130,7 @@ export function createHero(
         released=true;
         setOverviewDetail(null);
         cityLods.delete(city);
-        regionalDrive=null;scene.remove(group);disposeGroup(group);
+        regionalDrive=null;waterReflection.unregisterWater(water);scene.remove(group);disposeGroup(group);
         for(const layer of [lamps.uniforms,traffic.uniforms]){const i=pointLayers.indexOf(layer);if(i>=0)pointLayers.splice(i,1);}
         terrain.uniforms.uRegionRoadsOn.value=0;
         terrain.uniforms.uRegionRoads.value=terrain.uniforms.uAerialWide.value;
@@ -1378,6 +1383,7 @@ export function createHero(
           const osakaWater=await osakaWaterSurface(env,terrain.uniforms,result.ground);
           await prepare(osakaWater);
           scene.add(osakaWater);
+          waterReflection.registerWater(osakaWater);
           await waitForFlight();
           const airports=await buildKansaiAirportsAsync(env,result.ground);
           await prepare(airports);
@@ -2170,6 +2176,7 @@ export function createHero(
         else post.renderScene();
       };
       // Render opaque scene + resolve depth first so clouds raymarch & composite against live scene depth without feedback loops.
+      waterReflection.update(camera, width, height, pixelRatio, groundAt ?? (() => 40));
       drawScene();
       clouds.uniforms.uSceneDepth.value = post.depthTexture;
       clouds.uniforms.uViewFromClip.value.copy(camera.projectionMatrixInverse);
