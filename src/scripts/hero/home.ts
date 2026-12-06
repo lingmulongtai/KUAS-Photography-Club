@@ -8,7 +8,7 @@ import { createExploreButtons } from './explore-touch';
 import { SPOTS, type SpotId } from '../../data/spots';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, PANORAMA_VIEWS, VIEWS, spotDestination } from './views';
 import { decodeViewHash, encodeViewHash, isViewShareHash } from './view-share';
-import { CINEMA_CUTS, createCinemaController, type CinemaCut } from './cinema-mode';
+import { CINEMA_CUTS, createCinemaController, resolveCutStartMinutes, type CinemaCut } from './cinema-mode';
 import type { HeroTrip } from './labels';
 import type {Season} from './seasons';
 
@@ -222,19 +222,22 @@ export function startHome(driver?: SceneDriver) {
   const cinemaToggle = hero.querySelector<HTMLButtonElement>('[data-cinema-toggle]');
   const cinemaCurtain = hero.querySelector<HTMLElement>('[data-cinema-curtain]');
   const cinemaHud = hero.querySelector<HTMLElement>('[data-cinema-hud]');
+  const cinemaBadge = hero.querySelector<HTMLElement>('.cinema-badge');
   const cinemaTitle = hero.querySelector<HTMLElement>('[data-cinema-title]');
   const cinemaSub = hero.querySelector<HTMLElement>('[data-cinema-sub]');
   const cinemaPrev = hero.querySelector<HTMLButtonElement>('[data-cinema-prev]');
   const cinemaNext = hero.querySelector<HTMLButtonElement>('[data-cinema-next]');
   const cinemaExit = hero.querySelector<HTMLButtonElement>('[data-cinema-exit]');
-  const cinema = createCinemaController(CINEMA_CUTS);
+  const cinema = createCinemaController(CINEMA_CUTS, (cut) => resolveCutStartMinutes(cut, activeYmd()));
   let cinemaActive = false;
   let cinemaCut: CinemaCut | null = null;
   let cinemaGen = 0;
   let cinemaRaf = 0;
   let cinemaLastMs = 0;
   let cinemaLastMinute = -1;
+  let consecutiveCutFailures = 0;
   let wakeLock: WakeLockSentinel | null = null;
+  let wakeLockPending = false;
   let invalidateStage: (() => void) | null = null;
   let starlightOn = Boolean(initialShare?.sl);
   const TIMELAPSE_SPEEDS = [60, 180, 360] as const;
@@ -760,7 +763,8 @@ export function startHome(driver?: SceneDriver) {
     if (lock) void lock.release().catch(() => {});
   };
   const requestWakeLock = async () => {
-    if (!cinemaActive || wakeLock || typeof navigator === 'undefined' || !navigator.wakeLock?.request) return;
+    if (!cinemaActive || wakeLock || wakeLockPending || typeof navigator === 'undefined' || !navigator.wakeLock?.request) return;
+    wakeLockPending = true;
     try {
       const sentinel = await navigator.wakeLock.request('screen');
       if (!cinemaActive) {
@@ -771,14 +775,21 @@ export function startHome(driver?: SceneDriver) {
       sentinel.addEventListener?.('release', () => {
         if (wakeLock === sentinel) wakeLock = null;
       });
-    } catch { /* Wake Lock is optional. */ }
+    } catch { /* Wake Lock is optional. */ } finally {
+      wakeLockPending = false;
+    }
   };
   const renderCinemaCaption = (cut: CinemaCut | null) => {
     if (cinemaTitle) cinemaTitle.textContent = cut ? (en ? cut.en : cut.ja) : '';
     if (cinemaSub) cinemaSub.textContent = cut ? (en ? cut.subtitleEn : cut.subtitleJa) : '';
   };
   const syncCinemaLabels = () => {
-    if (cinemaToggle) cinemaToggle.title = en ? 'Automated Kyoto cinema tour' : '京都の名所を自動で巡るおまかせ鑑賞モード';
+    if (cinemaToggle) {
+      cinemaToggle.textContent = en ? 'Cinema' : 'おまかせ';
+      cinemaToggle.title = en ? 'Automated Kyoto cinema tour' : '京都の名所を自動で巡るおまかせ鑑賞モード';
+    }
+    if (cinemaBadge) cinemaBadge.textContent = en ? 'CINEMA TOUR' : 'おまかせ鑑賞';
+    if (cinemaExit) cinemaExit.textContent = en ? 'Exit' : '終了';
     if (cinemaHud) cinemaHud.setAttribute('aria-label', en ? 'Cinema tour' : 'おまかせ鑑賞モード');
     if (cinemaPrev) cinemaPrev.setAttribute('aria-label', en ? 'Previous scene' : '前の景色');
     if (cinemaNext) cinemaNext.setAttribute('aria-label', en ? 'Next scene' : '次の景色');
@@ -787,18 +798,27 @@ export function startHome(driver?: SceneDriver) {
   const applyCinemaCut = (cut: CinemaCut) => {
     cinemaCut = cut;
     renderCinemaCaption(cut);
+    const startMinutes = resolveCutStartMinutes(cut, activeYmd());
     const now = performance.now();
-    sky.scrub(cut.startMinutes, jstMinutes(new Date()), now);
+    sky.scrub(startMinutes, jstMinutes(new Date()), now);
     syncNowButtons(false);
-    updateSlider(cut.startMinutes);
-    showTimeStatus(cut.startMinutes);
-    cinemaLastMinute = Math.floor(wrapDay(cut.startMinutes));
+    updateSlider(startMinutes);
+    showTimeStatus(startMinutes);
+    cinemaLastMinute = Math.floor(wrapDay(startMinutes));
     const gen = ++cinemaGen;
     if (demo) {
       void demo.cutTo(cut.target, { yaw: cut.yawOffset, pitch: cut.pitchOffset })
         .catch(() => false)
-        .finally(() => {
-          if (cinemaActive && gen === cinemaGen) cinema.notifyReady();
+        .then((ok) => {
+          if (!cinemaActive || gen !== cinemaGen) return;
+          if (ok) {
+            consecutiveCutFailures = 0;
+            cinema.notifyReady();
+            return;
+          }
+          consecutiveCutFailures++;
+          if (consecutiveCutFailures >= CINEMA_CUTS.length) stopCinema(true);
+          else cinema.skipFailed();
         });
     }
   };
@@ -813,6 +833,20 @@ export function startHome(driver?: SceneDriver) {
     const minutesNow = wrapDay(shown());
     const altDeg = sunPosition(jstDateFromYMD(year, month, day, minutesNow)).altitude / (Math.PI / 180);
     const step = cinema.step(dt, altDeg);
+    if (step.timedOut) {
+      demo?.cancelPendingCut();
+      ++cinemaGen;
+      consecutiveCutFailures++;
+      if (consecutiveCutFailures >= CINEMA_CUTS.length) {
+        stopCinema(true);
+        return;
+      }
+      cinema.skipFailed();
+      if (cinemaCurtain) cinemaCurtain.style.opacity = '1';
+      invalidateStage?.();
+      cinemaRaf = requestAnimationFrame(stepCinema);
+      return;
+    }
     if (cinemaCurtain) cinemaCurtain.style.opacity = String(step.fadeOpacity);
     if (step.switchCut) applyCinemaCut(step.switchCut);
     else if (step.phase !== 'loading-cut') {
@@ -829,9 +863,11 @@ export function startHome(driver?: SceneDriver) {
   };
   const stopCinema = (restoreFocus = false) => {
     if (!cinemaActive) return;
+    const hudFocused = Boolean(cinemaHud?.contains(document.activeElement));
     cinemaActive = false;
     ++cinemaGen;
     cinemaCut = null;
+    consecutiveCutFailures = 0;
     cinema.stop();
     if (cinemaRaf) cancelAnimationFrame(cinemaRaf);
     cinemaRaf = 0;
@@ -845,13 +881,14 @@ export function startHome(driver?: SceneDriver) {
     renderCinemaCaption(null);
     demo?.setCinemaActive(false);
     if (demo) setView(demo.mode, true, true);
-    if (restoreFocus) cinemaToggle?.focus({ preventScroll: true });
+    if (restoreFocus || hudFocused) cinemaToggle?.focus({ preventScroll: true });
   };
   const startCinema = () => {
     if (!demo || !sceneReady || cinemaActive) return;
     if (sky.playing) stopTimelapse();
     if (skyOpen) setSkyOpen(false);
     cinemaActive = true;
+    consecutiveCutFailures = 0;
     hero.classList.add('is-cinema');
     cinemaToggle?.setAttribute('aria-pressed', 'true');
     if (cinemaHud) cinemaHud.hidden = false;
@@ -995,15 +1032,18 @@ export function startHome(driver?: SceneDriver) {
     if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input, textarea, select'))) return;
     if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopImmediatePropagation();
       stopCinema(true);
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
+      e.stopImmediatePropagation();
       cinema.next();
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
+      e.stopImmediatePropagation();
       cinema.prev();
     }
-  });
+  }, { capture: true });
   back.addEventListener('click', returnToPanorama);
   spotBack.addEventListener('click', returnToPanorama);
   spotReturn.addEventListener('click', returnToPanorama);
@@ -1012,6 +1052,7 @@ export function startHome(driver?: SceneDriver) {
     else if (SPOTS.some(spot=>spot.id===spotSelect.value)) demo?.flyTo(spotDestination(spotSelect.value as SpotId));
   });
   hero.addEventListener('keydown', (e) => {
+    if (cinemaActive) return;
     if (e.key === 'Escape' && skyOpen) { setSkyOpen(false); (demo?.exploring ? exploreTime : skyToggle).focus({preventScroll:true}); }
     else if(e.key==='Escape'&&demo?.exploring){demo.setExploring(false);exploreToggle.focus({preventScroll:true});}
     else if (e.key === 'Escape' && (demo?.mode === 'campus'||demo?.orbiting)) returnToPanorama();

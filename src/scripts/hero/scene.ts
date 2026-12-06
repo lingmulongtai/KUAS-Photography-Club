@@ -157,7 +157,7 @@ export function createHero(
   renderer: THREE.WebGLRenderer,
   el: HTMLElement,
   opts: HeroOptions,
-): Demo & { burst(n: number): void; flyTo(to: 'campus' | HeroView): void; cutTo(to: 'campus' | HeroView, lookOpts?: { yaw?: number; pitch?: number }): Promise<boolean>; setCinemaActive(active: boolean): void; setSeason(season:Season):void; setStarlight(enabled:boolean):void; readonly starlight:boolean; setLanguage(lang: 'ja' | 'en'): void; setExploring(enabled:boolean):void; setTouchMove(forward:number,side:number,up:number,fast:boolean):void; invalidateLabels():void; getShareState():ViewShareState; readonly exploring:boolean; readonly mode: HeroMode; readonly view: HeroView; readonly orbiting:boolean } {
+): Demo & { burst(n: number): void; flyTo(to: 'campus' | HeroView): void; cutTo(to: 'campus' | HeroView, lookOpts?: { yaw?: number; pitch?: number }): Promise<boolean>; cancelPendingCut(): void; setCinemaActive(active: boolean): void; setSeason(season:Season):void; setStarlight(enabled:boolean):void; readonly starlight:boolean; setLanguage(lang: 'ja' | 'en'): void; setExploring(enabled:boolean):void; setTouchMove(forward:number,side:number,up:number,fast:boolean):void; invalidateLabels():void; getShareState():ViewShareState; readonly exploring:boolean; readonly mode: HeroMode; readonly view: HeroView; readonly orbiting:boolean } {
   // Reading shader diagnostic logs synchronously can drain the GPU queue on the first district draw.
   if(import.meta.env.PROD)renderer.debug.checkShaderErrors=false;
   const env = createEnv();
@@ -283,7 +283,7 @@ export function createHero(
   let travelBounds:Box=[-34000,-19000,13000,20000];
   let orbitObstruction: ((x:number,z:number)=>number) | undefined;
   let orbitCanopy: ((x:number,z:number)=>number) | undefined;
-  let terrainRecenter: ((c: { x: number; z: number },anchored?:boolean) => void) | null = null;
+  let terrainRecenter: ((c: { x: number; z: number },anchored?:boolean) => Promise<void>) | null = null;
   // Kyoto's terrain yields Osaka Bay to the regional ground once its patches are drawn.
   const bayHandoff = { value: 0 };
   let cancelTerrainRecenter: (() => void) | null = null;
@@ -291,7 +291,7 @@ export function createHero(
   let ensureNearbyRegionalPhotos: ((p: { x: number; z: number }) => void) | null = null;
   let ensureCityRegion:((center:{x:number;z:number},bearing?:number)=>Promise<void>|undefined)|null=null;
   let prefetchCityRegion:((center:{x:number;z:number},target?:HeroView)=>void)|null=null;
-  let plantTreesAsync: ((eye: { x: number; z: number }, bearing: number) => void) | null = null;
+  let plantTreesAsync: ((eye: { x: number; z: number }, bearing: number) => Promise<void>) | null = null;
   let followForest: ((eye: { x: number; z: number }, bearing: number) => void) | null = null;
   let cancelTreePlanting: (() => void) | null = null;
   let updateGroundRelief: ((x:number,z:number) => void) | undefined;
@@ -665,8 +665,9 @@ export function createHero(
     }
     const inKyoto=(p:{x:number;z:number})=>p.x>=hf.bounds[0] && p.z>=hf.bounds[1] && p.x<=hf.bounds[2] && p.z<=hf.bounds[3];
     terrainRecenter = (center,anchored=false)=>{
-      if(inKyoto(center))void terrain.recenterAsync(center,()=>shadow.invalidate(!flight),anchored);
-      else terrain.cancelRecenter();
+      if(inKyoto(center))return terrain.recenterAsync(center,()=>shadow.invalidate(!flight),anchored);
+      terrain.cancelRecenter();
+      return Promise.resolve();
     };
     cancelTerrainRecenter = terrain.cancelRecenter;
     scene.add(terrain.mesh);
@@ -853,10 +854,9 @@ export function createHero(
     });
     await forest.plantAsync(landscapeCenter(VIEW), VIEW.bearing);
     loading.step();
-    const planted = (work: Promise<void> | undefined) => {
-      void work?.then(() => shadow.invalidate(false)).catch(error => console.warn('Forest planting failed',error));
-    };
-    plantTreesAsync = (eye,bearing) => {if(regional || inKyoto(eye))planted(forest.plantAsync(eye,bearing));};
+    const planted = (work: Promise<void> | undefined) =>
+      work ? work.then(() => shadow.invalidate(false)).catch(error => console.warn('Forest planting failed',error)) : Promise.resolve();
+    plantTreesAsync = (eye,bearing) => (regional || inKyoto(eye)) ? planted(forest.plantAsync(eye,bearing)) : Promise.resolve();
     followForest = (eye,bearing) => {if(regional || inKyoto(eye))planted(forest.follow(eye,bearing));};
     cancelTreePlanting = forest.cancelPlant;
     scene.add(forest.group);
@@ -1925,8 +1925,14 @@ export function createHero(
         ? new THREE.Box3(new THREE.Vector3(campus.x - 700, 0, campus.z - 700), new THREE.Vector3(campus.x + 700, 200, campus.z + 700))
         : shadowRegion(VIEW, eye);
     shadow.setRegion(region);
-    terrainRecenter?.(destCenter);
-    plantTreesAsync?.(destCenter, VIEW.bearing);
+    await Promise.race([
+      Promise.all([
+        terrainRecenter?.(destCenter) ?? Promise.resolve(),
+        plantTreesAsync?.(destCenter, VIEW.bearing) ?? Promise.resolve(),
+      ]),
+      new Promise<void>((resolve) => setTimeout(resolve, 650)),
+    ]);
+    if (request !== flightRequest) return false;
     shadow.invalidate();
     cloudHistory.invalidate();
     waterReflection.invalidate();
@@ -1937,6 +1943,14 @@ export function createHero(
     labels?.invalidateLayout();
     opts.onBuilt?.();
     return true;
+  }
+
+  function cancelPendingCut() {
+    ++flightRequest;
+    if (waitingForGround) {
+      waitingForGround = false;
+      opts.onAreaLoading?.(false);
+    }
   }
 
   const lastTarget = new THREE.Vector3();
@@ -2199,8 +2213,10 @@ export function createHero(
     },
     get orbiting() { return !!VIEW.orbit; },
     cutTo,
+    cancelPendingCut,
     setCinemaActive(active: boolean) {
       cinemaActive = active;
+      if (!active) cancelPendingCut();
       idleCamera.pause();
       mustPaint = true;
     },

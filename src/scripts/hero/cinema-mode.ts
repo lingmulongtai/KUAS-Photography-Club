@@ -1,4 +1,10 @@
+import { jstDateFromYMD, sunPosition } from './astro.ts';
 import { VIEWS, type HeroDestination } from './views.ts';
+
+export interface TargetSunAlt {
+  altDeg: number;
+  half: 'am' | 'pm';
+}
 
 export interface CinemaCut {
   id: string;
@@ -9,6 +15,7 @@ export interface CinemaCut {
   subtitleEn: string;
   durationSec: number;
   startMinutes: number;
+  targetSunAlt?: TargetSunAlt;
   baseTimeRate: number;
   yawOffset?: number;
   pitchOffset?: number;
@@ -31,6 +38,7 @@ export const CINEMA_CUTS: readonly CinemaCut[] = [
     subtitleEn: 'First light waking across the Kyoto basin',
     durationSec: 24,
     startMinutes: 318,
+    targetSunAlt: { altDeg: -2.5, half: 'am' },
     baseTimeRate: 3.2,
     yawOffset: -6,
   },
@@ -43,6 +51,7 @@ export const CINEMA_CUTS: readonly CinemaCut[] = [
     subtitleEn: 'Morning rays grazing Mt. Otowa and Higashiyama',
     durationSec: 22,
     startMinutes: 405,
+    targetSunAlt: { altDeg: 11, half: 'am' },
     baseTimeRate: 3.0,
     yawOffset: 4,
   },
@@ -55,6 +64,7 @@ export const CINEMA_CUTS: readonly CinemaCut[] = [
     subtitleEn: 'Crisp sunlit gold mirrored at the foothills',
     durationSec: 22,
     startMinutes: 560,
+    targetSunAlt: { altDeg: 26, half: 'am' },
     baseTimeRate: 3.5,
   },
   {
@@ -65,7 +75,7 @@ export const CINEMA_CUTS: readonly CinemaCut[] = [
     subtitleJa: '桂川を渡る午後の穏やかな風',
     subtitleEn: 'Calm afternoon waters drifting past Arashiyama',
     durationSec: 22,
-    startMinutes: 760,
+    startMinutes: 780,
     baseTimeRate: 4.0,
     yawOffset: -5,
   },
@@ -78,6 +88,7 @@ export const CINEMA_CUTS: readonly CinemaCut[] = [
     subtitleEn: 'Sunlit riverbanks winding through central Kyoto',
     durationSec: 22,
     startMinutes: 945,
+    targetSunAlt: { altDeg: 16, half: 'pm' },
     baseTimeRate: 3.5,
   },
   {
@@ -89,6 +100,7 @@ export const CINEMA_CUTS: readonly CinemaCut[] = [
     subtitleEn: 'Warm amber glow sweeping across Uji pond',
     durationSec: 25,
     startMinutes: 1020,
+    targetSunAlt: { altDeg: 5.5, half: 'pm' },
     baseTimeRate: 3.0,
   },
   {
@@ -100,6 +112,7 @@ export const CINEMA_CUTS: readonly CinemaCut[] = [
     subtitleEn: 'Dusk silhouettes meeting the awakening city grid',
     durationSec: 25,
     startMinutes: 1058,
+    targetSunAlt: { altDeg: 0.5, half: 'pm' },
     baseTimeRate: 2.8,
   },
   {
@@ -111,6 +124,7 @@ export const CINEMA_CUTS: readonly CinemaCut[] = [
     subtitleEn: 'Deep cobalt twilight above the glowing basin',
     durationSec: 25,
     startMinutes: 1090,
+    targetSunAlt: { altDeg: -5.0, half: 'pm' },
     baseTimeRate: 2.6,
     yawOffset: 5,
   },
@@ -123,6 +137,7 @@ export const CINEMA_CUTS: readonly CinemaCut[] = [
     subtitleEn: 'Still mirror waters catching the last twilight ember',
     durationSec: 24,
     startMinutes: 1118,
+    targetSunAlt: { altDeg: -8.0, half: 'pm' },
     baseTimeRate: 2.4,
   },
   {
@@ -134,6 +149,7 @@ export const CINEMA_CUTS: readonly CinemaCut[] = [
     subtitleEn: 'Uzumasa campus glowing in clear night air',
     durationSec: 24,
     startMinutes: 1175,
+    targetSunAlt: { altDeg: -16.0, half: 'pm' },
     baseTimeRate: 3.2,
   },
 ] as const;
@@ -152,6 +168,52 @@ function wrapMinutes(min: number): number {
   return m < 0 ? m + 1440 : m;
 }
 
+const RAD_TO_DEG = 180 / Math.PI;
+
+/**
+ * Resolve the cut's seasonal start time (JST minutes) on `ymd` so dawn/golden/sunset/blue-hour cuts
+ * match real seasonal Kyoto solar altitudes in every month of the year.
+ */
+export function resolveCutStartMinutes(
+  cut: CinemaCut,
+  ymd: { year: number; month: number; day: number },
+): number {
+  if (!cut.targetSunAlt) return wrapMinutes(cut.startMinutes);
+  const { altDeg: target, half } = cut.targetSunAlt;
+  const altAt = (m: number) => sunPosition(jstDateFromYMD(ymd.year, ymd.month, ymd.day, m)).altitude * RAD_TO_DEG;
+
+  let noonMin = 720;
+  let noonAlt = -90;
+  for (let m = 680; m <= 760; m += 4) {
+    const a = altAt(m);
+    if (a > noonAlt) {
+      noonAlt = a;
+      noonMin = m;
+    }
+  }
+
+  let lo = half === 'am' ? 60 : noonMin;
+  let hi = half === 'am' ? noonMin : 1400;
+  if (half === 'am') {
+    if (target <= altAt(lo)) return lo;
+    if (target >= noonAlt) return noonMin;
+    for (let i = 0; i < 16; i++) {
+      const mid = (lo + hi) * 0.5;
+      if (altAt(mid) < target) lo = mid;
+      else hi = mid;
+    }
+  } else {
+    if (target >= noonAlt) return noonMin;
+    if (target <= altAt(hi)) return hi;
+    for (let i = 0; i < 16; i++) {
+      const mid = (lo + hi) * 0.5;
+      if (altAt(mid) > target) lo = mid;
+      else hi = mid;
+    }
+  }
+  return wrapMinutes((lo + hi) * 0.5);
+}
+
 export interface CinemaStepState {
   active: boolean;
   phase: CinemaPhase;
@@ -160,9 +222,13 @@ export interface CinemaStepState {
   fadeOpacity: number;
   minutes: number;
   switchCut: CinemaCut | null;
+  timedOut: boolean;
 }
 
-export function createCinemaController(cuts: readonly CinemaCut[] = CINEMA_CUTS) {
+export function createCinemaController(
+  cuts: readonly CinemaCut[] = CINEMA_CUTS,
+  resolveStart?: (cut: CinemaCut) => number,
+) {
   let active = false;
   let phase: CinemaPhase = 'idle';
   let index = 0;
@@ -173,7 +239,9 @@ export function createCinemaController(cuts: readonly CinemaCut[] = CINEMA_CUTS)
   let holdElapsed = 0;
   let ready = false;
   let emittedSwitch = false;
-  let minutes = cuts[0]?.startMinutes ?? 0;
+  const startMinFor = (cut: CinemaCut | undefined) =>
+    cut ? wrapMinutes(resolveStart ? resolveStart(cut) : cut.startMinutes) : 0;
+  let minutes = startMinFor(cuts[0]);
 
   function wrappedIndex(raw: number): number {
     const n = cuts.length;
@@ -187,7 +255,7 @@ export function createCinemaController(cuts: readonly CinemaCut[] = CINEMA_CUTS)
     const targetIdx = wrappedIndex(base + delta);
     if (phase === 'loading-cut') {
       index = targetIdx;
-      minutes = wrapMinutes(cuts[index].startMinutes);
+      minutes = startMinFor(cuts[index]);
       holdElapsed = 0;
       ready = false;
       emittedSwitch = false;
@@ -213,7 +281,7 @@ export function createCinemaController(cuts: readonly CinemaCut[] = CINEMA_CUTS)
       ready = true;
       emittedSwitch = false;
       pendingTargetIndex = null;
-      minutes = wrapMinutes(cuts[index].startMinutes);
+      minutes = startMinFor(cuts[index]);
     },
     stop() {
       active = false;
@@ -235,6 +303,18 @@ export function createCinemaController(cuts: readonly CinemaCut[] = CINEMA_CUTS)
     notifyReady() {
       ready = true;
     },
+    skipFailed() {
+      if (!active || cuts.length === 0) return;
+      index = wrappedIndex(index + 1);
+      phase = 'loading-cut';
+      fadeOpacity = 1;
+      minutes = startMinFor(cuts[index]);
+      holdElapsed = 0;
+      ready = false;
+      playElapsed = 0;
+      emittedSwitch = false;
+      pendingTargetIndex = null;
+    },
     step(dtSec: number, sunAltDeg: number): CinemaStepState {
       const cut = cuts[index];
       if (!active || !cut) {
@@ -246,11 +326,13 @@ export function createCinemaController(cuts: readonly CinemaCut[] = CINEMA_CUTS)
           fadeOpacity: 0,
           minutes,
           switchCut: null,
+          timedOut: false,
         };
       }
       const dt = Number.isFinite(dtSec) && dtSec > 0 ? dtSec : 0;
       const scale = cinemaTimeScale(sunAltDeg);
       let switchCut: CinemaCut | null = null;
+      let timedOut = false;
 
       if (phase === 'fading-in') {
         minutes = wrapMinutes(minutes + dt * cut.baseTimeRate * scale);
@@ -279,7 +361,7 @@ export function createCinemaController(cuts: readonly CinemaCut[] = CINEMA_CUTS)
           fadeOpacity = 1;
           index = pendingTargetIndex ?? wrappedIndex(index + 1);
           pendingTargetIndex = null;
-          minutes = wrapMinutes(cuts[index].startMinutes);
+          minutes = startMinFor(cuts[index]);
           holdElapsed = 0;
           ready = false;
           playElapsed = 0;
@@ -295,7 +377,11 @@ export function createCinemaController(cuts: readonly CinemaCut[] = CINEMA_CUTS)
           switchCut = cuts[index];
         }
         holdElapsed += dt;
-        if ((ready && holdElapsed >= MIN_HOLD_BLACK_SEC) || holdElapsed >= MAX_LOAD_WAIT_SEC) {
+        if (ready && holdElapsed >= MIN_HOLD_BLACK_SEC) {
+          phase = 'fading-in';
+          fadeElapsed = 0;
+        } else if (!ready && holdElapsed >= MAX_LOAD_WAIT_SEC) {
+          timedOut = true;
           phase = 'fading-in';
           fadeElapsed = 0;
         }
@@ -309,6 +395,7 @@ export function createCinemaController(cuts: readonly CinemaCut[] = CINEMA_CUTS)
         fadeOpacity,
         minutes,
         switchCut,
+        timedOut,
       };
     },
   };
