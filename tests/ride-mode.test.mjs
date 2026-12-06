@@ -50,7 +50,7 @@ test('scenic-flight loops smoothly, clears terrain +60 m, and stays under cloud 
 });
 
 test('rail rides keep cab/window seats above track & trains and smoothly elevate above tunnels', () => {
-  const ground = (x, z) => 50 + 0.01 * Math.abs(x);
+  const ground = (x) => 50 + 0.01 * Math.abs(x);
   for (const id of ['randen-main', 'jr-sagano', 'jr-shinkansen']) {
     const meta = RIDE_ROUTES.find((r) => r.id === id);
     const raw = routeMap.get(id);
@@ -106,6 +106,7 @@ test('scene.ts, KyotoHero.astro, and home.ts wire Ride HUD, near plane restorati
   assert.match(sceneSrc, /const DEFAULT_NEAR\s*=\s*20;/);
   assert.match(sceneSrc, /const RAIL_RIDE_NEAR\s*=\s*4;/);
   assert.match(sceneSrc, /setNearPlane\(DEFAULT_NEAR\)/);
+  assert.match(sceneSrc, /env\.uHighlight\.value = mode === 'campus' \? 1 : 0;/);
 
   const heroSrc = readFileSync(new URL('../src/components/KyotoHero.astro', import.meta.url), 'utf8');
   assert.match(heroSrc, /data-ride-hud/);
@@ -115,5 +116,7 @@ test('scene.ts, KyotoHero.astro, and home.ts wire Ride HUD, near plane restorati
 
   const homeSrc = readFileSync(new URL('../src/scripts/hero/home.ts', import.meta.url), 'utf8');
   assert.match(homeSrc, /data-ride-toggle/);
-  assert.match(homeSrc, /stopRideUI/);
+  assert.match(homeSrc, /stopRideUI\(false, false, false\)/);
+  assert.match(homeSrc, /ridePlayBtn\.disabled = motion\.matches/);
+  assert.match(homeSrc, /rideActive && e\.key === 'Escape'/);
 });

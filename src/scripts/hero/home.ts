@@ -728,7 +728,7 @@ export function startHome(driver?: SceneDriver) {
         },
         onRideState: (snap) => {
           if (!snap) {
-            if (rideActive) stopRideUI(false);
+            if (rideActive) stopRideUI(false, false, false);
             return;
           }
           renderRideState(snap);
@@ -866,7 +866,10 @@ export function startHome(driver?: SceneDriver) {
     }
   };
   mobileExplore.addEventListener('change', syncPresetBar);
-  motion.addEventListener?.('change', syncPresetBar);
+  motion.addEventListener?.('change', () => {
+    syncPresetBar();
+    if (lastRideSnap) renderRideState(lastRideSnap);
+  });
   const kickPresetEase = (ms = 550) => {
     easeKickUntil = performance.now() + ms;
     if (easeKickRaf) return;
@@ -1054,10 +1057,14 @@ export function startHome(driver?: SceneDriver) {
     }
     if (ridePlayBtn) {
       const paused = snap.paused || motion.matches;
+      ridePlayBtn.disabled = motion.matches;
       ridePlayBtn.setAttribute('aria-pressed', String(!paused));
       ridePlayBtn.textContent = paused ? (en ? 'Play' : '再生') : (en ? 'Pause' : '一時停止');
     }
-    if (rideSpeedBtn) rideSpeedBtn.textContent = `${snap.speedMult}×`;
+    if (rideSpeedBtn) {
+      rideSpeedBtn.disabled = motion.matches;
+      rideSpeedBtn.textContent = `${snap.speedMult}×`;
+    }
     if (rideSeek && !rideSeeking) {
       rideSeek.value = String(Math.round(snap.progress * 1000));
     }
@@ -1089,7 +1096,7 @@ export function startHome(driver?: SceneDriver) {
     if (lastRideSnap) renderRideState(lastRideSnap);
     else if (ridePlayBtn) ridePlayBtn.textContent = en ? 'Pause' : '一時停止';
   };
-  const stopRideUI = (flyBack = false, restoreFocus = false) => {
+  const stopRideUI = (flyBack = false, restoreFocus = false, reapplyView = !flyBack) => {
     if (!rideActive) return;
     const hudFocused = Boolean(rideHud?.contains(document.activeElement));
     rideActive = false;
@@ -1100,7 +1107,7 @@ export function startHome(driver?: SceneDriver) {
     rideRouteCustom.close();
     if (rideHud) rideHud.hidden = true;
     demo?.stopRide(flyBack);
-    if (demo && !flyBack) setView(demo.mode, true, true);
+    if (demo && !flyBack && reapplyView) setView(demo.mode, true, true);
     if (!minimalActive && !cinemaActive && !demo?.exploring) clearTelemetry();
     syncPresetBar();
     demo?.invalidateLabels();
@@ -1116,6 +1123,8 @@ export function startHome(driver?: SceneDriver) {
     rideActive = true;
     rideSpeedIdx = 1;
     demo.setRideSpeed(RIDE_SPEEDS[1]);
+    if (ridePlayBtn) ridePlayBtn.disabled = motion.matches;
+    if (rideSpeedBtn) rideSpeedBtn.disabled = motion.matches;
     hero.classList.add('is-riding');
     rideToggle?.setAttribute('aria-pressed', 'true');
     dockRideBtn?.setAttribute('aria-pressed', 'true');
@@ -1361,8 +1370,28 @@ export function startHome(driver?: SceneDriver) {
     stopCinema(false);
   });
   document.addEventListener('keydown', (e) => {
-    if (!cinemaActive || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
+    if (e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
     const t = e.target;
+    if (!cinemaActive && rideActive && e.key === 'Escape') {
+      if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input:not([type="range"]), textarea, select'))) return;
+      if (hero.querySelector('.cs-wrap.is-open')) return;
+      e.preventDefault();
+      if (dockSheet) {
+        const prevSheet = dockSheet;
+        setDockSheet(null);
+        (prevSheet === 'spot' ? dockSpotBtn : dockSkyBtn)?.focus({ preventScroll: true });
+        return;
+      }
+      if (skyOpen) {
+        setSkyOpen(false);
+        (demo?.exploring ? exploreTime : skyToggle).focus({ preventScroll: true });
+        return;
+      }
+      e.stopImmediatePropagation();
+      stopRideUI(false, true);
+      return;
+    }
+    if (!cinemaActive) return;
     if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input, textarea, select'))) return;
     if (e.key === 'Escape') {
       e.preventDefault();

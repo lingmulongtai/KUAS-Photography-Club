@@ -1871,6 +1871,10 @@ export function createHero(
     lastRideEmitKey = '';
     setNearPlane(DEFAULT_NEAR);
     resetLook();
+    zoom.reset();
+    updateZoom();
+    if (!exploring) el.removeAttribute('tabindex');
+    env.uHighlight.value = mode === 'campus' ? 1 : 0;
     opts.onRideState?.(null);
     if (flyBack) {
       flyTo(mode === 'campus' ? 'campus' : view);
@@ -1916,6 +1920,7 @@ export function createHero(
     updateZoom();
     rideCtrl.start(nextId);
     rideSession = nextSession;
+    el.tabIndex = 0;
     setNearPlane(nextSession.route.kind === 'rail' ? RAIL_RIDE_NEAR : DEFAULT_NEAR);
     const { pose, snapshot } = rideCtrl.step(
       nextSession,
@@ -1934,7 +1939,7 @@ export function createHero(
     ensureCityRegion?.(camera.position, pose.headingDeg);
     ensureNearbyRegionalPhotos?.(camera.position);
     shadow.setRegion(shadowRegion(VIEW, camera.position, true));
-    env.uHighlight.value = 1;
+    env.uHighlight.value = 0;
     emitRideState(snapshot, true);
     labels?.invalidateLayout();
     mustPaint = true;
