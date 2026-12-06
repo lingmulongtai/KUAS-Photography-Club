@@ -10,6 +10,11 @@ export function toLocal(lat: number, lon: number) {
   return { x: (lon - ORIGIN.lon) * M_PER_DEG_LON, z: -(lat - ORIGIN.lat) * M_PER_DEG_LAT };
 }
 
+/** Inverse projection from local Kyoto metres back to WGS84 latitude/longitude. */
+export function fromLocal(x: number, z: number): { lat: number; lon: number } {
+  return { lat: ORIGIN.lat - z / M_PER_DEG_LAT, lon: ORIGIN.lon + x / M_PER_DEG_LON };
+}
+
 /** A box in local metres: [minX, minZ, maxX, maxZ]. */
 export type Box = [number, number, number, number];
 
