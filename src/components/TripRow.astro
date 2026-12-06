@@ -6,26 +6,29 @@ import { thumbOf } from '../lib/thumbs';
 
 interface Props {
   trip: Trip;
+  lang?: 'ja' | 'en';
 }
-const { trip } = Astro.props;
+const { trip, lang = 'ja' } = Astro.props;
+const en = lang === 'en';
 const { title, date, place, members, summary, photos, sample } = trip.data;
 const href = `/trips/${trip.id}/`;
 const unsplashCount = photos.filter((p) => Boolean(p.unsplash)).length;
 const freeLabel =
   photos.length > 0 && unsplashCount === photos.length
-    ? ' · Unsplash公開（フリー利用可）'
+    ? (en ? ' · Published on Unsplash (free to use)' : ' · Unsplash公開（フリー利用可）')
     : unsplashCount > 0
-      ? ' · 一部Unsplash公開'
+      ? (en ? ' · Selected photos on Unsplash' : ' · 一部Unsplash公開')
       : '';
+const pendingLabel = en ? 'Photos coming soon' : '写真準備中';
 ---
 <article class="trip">
-  <a class="cover-link" href={href} aria-label={`${title}（${formatDate(date)}）の記録を見る`}></a>
+  <a class="cover-link" href={href} aria-label={en ? `View record: ${title} (${formatDate(date)})` : `${title}（${formatDate(date)}）の記録を見る`}></a>
   <div class="meta">
-    <p class="edge">{rollLabel(trip)} ▸ {formatDate(date)}</p>
+    <p class="edge">{rollLabel(trip, lang)} ▸ {formatDate(date)}</p>
     <h3>{title}</h3>
-    <p class="place small muted">{place}{members ? ` · ${members}人` : ''} · {photos.length ? `${photos.length}枚` : '写真準備中'}{freeLabel}</p>
+    <p class="place small muted">{place}{members ? (en ? ` · ${members} members` : ` · ${members}人`) : ''} · {photos.length ? (en ? `${photos.length} photos` : `${photos.length}枚`) : pendingLabel}{freeLabel}</p>
     <p class="summary">{summary}</p>
-    {sample && <SampleBadge />}
+    {sample && <SampleBadge lang={lang} />}
   </div>
   <div class="sleeve" aria-hidden="true">
     <div class="holes"></div>
@@ -37,7 +40,7 @@ const freeLabel =
       ))}
       {photos.length === 0 && Array.from({ length: 5 }, () => <span class="frame blank"></span>)}
     </div>
-    {photos.length === 0 && <span class="pending">写真準備中</span>}
+    {photos.length === 0 && <span class="pending">{pendingLabel}</span>}
     <div class="holes"></div>
   </div>
 </article>

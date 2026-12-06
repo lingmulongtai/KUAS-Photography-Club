@@ -1,5 +1,5 @@
 ---
-import { HOME_LANGUAGE_SWITCH_HASH } from '../lib/i18n';
+import { HOME_LANGUAGE_SWITCH_HASH, LANGUAGE_KEY } from '../lib/i18n';
 
 interface Props { lang?: 'ja' | 'en'; }
 const { lang = 'ja' } = Astro.props;
@@ -41,7 +41,7 @@ const city = [
 const flavorPhrases: (string | [string, string])[] = en
   ? [
       'Tracing Higashiyama’s 36 peaks…',
-      'Drawing 大 in stroke order…',
+      'Tracing Daimonji in stroke order…',
       'Racking focus on machiya lattices…',
       'Melting Gion’s lanterns into bokeh…',
       'Mirroring Kinkaku-ji in its pond…',
@@ -173,6 +173,7 @@ const readyPhrases = en
   class="hero-intro"
   aria-labelledby="intro-title"
   data-language-switch-hash={HOME_LANGUAGE_SWITCH_HASH}
+  data-language-key={LANGUAGE_KEY}
   data-flavor-phrases={JSON.stringify(flavorPhrases)}
   data-flavor-ready={JSON.stringify(readyPhrases)}
 >
@@ -252,7 +253,15 @@ const readyPhrases = en
     let finished = false;
     let timeout;
     let flavorTimer;
+    let localeFallbackTimer;
     let deadline = 0;
+    let awaitingLocale = false;
+    try {
+      let savedLang = null;
+      if (typeof localStorage !== 'undefined' && intro.dataset.languageKey) savedLang = localStorage.getItem(intro.dataset.languageKey);
+      const queryLang = typeof location.search === 'string' ? new URLSearchParams(location.search).get('lang') : null;
+      awaitingLocale = root?.lang === 'ja' && savedLang === 'en' && queryLang !== 'ja';
+    } catch {}
     // A line is text, or [text, punchline] when it pays itself off once the scene is ready.
     const pool = key => {
       try {
@@ -260,19 +269,26 @@ const readyPhrases = en
         return Array.isArray(parsed) ? parsed.map(item => [].concat(item)).filter(item => item.length > 0 && item.every(text => typeof text === 'string' && text.length > 0)) : [];
       } catch { return []; }
     };
-    const phrases = pool('flavorPhrases');
-    const readyPhrases = pool('flavorReady');
-    for (let i = phrases.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [phrases[i], phrases[j]] = [phrases[j], phrases[i]];
-    }
+    let phrases = [];
+    let readyPhrases = [];
     let phraseIndex = 0;
+    const reloadPhrases = () => {
+      phrases = pool('flavorPhrases');
+      readyPhrases = pool('flavorReady');
+      for (let i = phrases.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [phrases[i], phrases[j]] = [phrases[j], phrases[i]];
+      }
+      phraseIndex = 0;
+    };
+    reloadPhrases();
     const stopFlavor = () => {
       if (flavorTimer !== undefined) clearTimeout(flavorTimer);
       flavorTimer = undefined;
     };
     const showFlavor = (text, animateSwap) => {
       if (!flavor || !text) return;
+      if (flavor.style) flavor.style.visibility = '';
       flavor.textContent = text;
       if (animateSwap && !motion.matches && animates(flavor)) {
         flavor.animate(
@@ -283,14 +299,34 @@ const readyPhrases = en
     };
     const scheduleFlavor = () => {
       stopFlavor();
-      if (finished || closing || motion.matches || !flavor || phrases.length < 2) return;
+      if (finished || closing || awaitingLocale || motion.matches || !flavor || phrases.length < 2) return;
       flavorTimer = setTimeout(() => {
         flavorTimer = undefined;
-        if (finished || closing) return;
+        if (finished || closing || awaitingLocale) return;
         phraseIndex = (phraseIndex + 1) % phrases.length;
         showFlavor(phrases[phraseIndex][0], true);
         scheduleFlavor();
       }, FLAVOR_INTERVAL_MS);
+    };
+    const revealFlavorFallback = () => {
+      if (localeFallbackTimer !== undefined) clearTimeout(localeFallbackTimer);
+      localeFallbackTimer = undefined;
+      if (!awaitingLocale) return;
+      awaitingLocale = false;
+      if (flavor?.style) flavor.style.visibility = '';
+      if (!finished && !closing) {
+        if (phrases.length) showFlavor(phrases[phraseIndex][0], false);
+        scheduleFlavor();
+      }
+    };
+    const onLanguage = () => {
+      if (localeFallbackTimer !== undefined) clearTimeout(localeFallbackTimer);
+      localeFallbackTimer = undefined;
+      awaitingLocale = false;
+      if (finished || closing) return;
+      reloadPhrases();
+      if (phrases.length) showFlavor(phrases[0][0], false);
+      scheduleFlavor();
     };
     // Loading arrives in jumps (15% to 60% at once). The picture glides through them along a
     // curve fixed in time, so the ring can be handed to the compositor and keep moving even
@@ -359,6 +395,8 @@ const readyPhrases = en
     };
     const cleanup = () => {
       clearTimeout(timeout);
+      if (localeFallbackTimer !== undefined) clearTimeout(localeFallbackTimer);
+      localeFallbackTimer = undefined;
       stopFlavor();
       if (frame) cancelAnimationFrame(frame);
       frame = 0;
@@ -366,6 +404,7 @@ const readyPhrases = en
       document.removeEventListener('hero:progress', update);
       document.removeEventListener('hero:ready', ready);
       document.removeEventListener('hero:error', fail);
+      document.removeEventListener('home:language', onLanguage);
     };
     // Every way out releases the page at once. Unless motion is reduced, the logo's circle then
     // opens like an iris onto Kyoto: a full opening once the wait is over (the scene is ready or
@@ -444,6 +483,7 @@ const readyPhrases = en
       target = 1;
       progress.setAttribute('aria-valuenow', '100');
       stopFlavor();
+      awaitingLocale = false;
       statusRow?.classList?.add('is-focused');
       const punchline = phrases[phraseIndex]?.[1];
       showFlavor(punchline ?? readyPhrases[Math.floor(Math.random() * readyPhrases.length)]?.[0], true);
@@ -464,12 +504,18 @@ const readyPhrases = en
     document.addEventListener('hero:progress', update);
     document.addEventListener('hero:ready', ready);
     document.addEventListener('hero:error', fail);
+    document.addEventListener('home:language', onLanguage);
     try {
       intro.showModal();
       openedAt = performance.now();
       root.classList.add('hero-intro-open');
-      if (phrases.length) showFlavor(phrases[0][0], false);
-      scheduleFlavor();
+      if (awaitingLocale) {
+        if (flavor?.style) flavor.style.visibility = 'hidden';
+        localeFallbackTimer = setTimeout(revealFlavorFallback, 250);
+      } else {
+        if (phrases.length) showFlavor(phrases[0][0], false);
+        scheduleFlavor();
+      }
       // Release if startup stalls with no progress, while letting active loads finish cleanly.
       armTimeout(STALL_TIMEOUT_MS);
     } catch { cleanup(); }

@@ -18,7 +18,7 @@ const toc = headings.filter((h) => h.depth === 2);
 const href = (lang: SiteLanguage) => `${languagePath('/guidelines/', lang)}?lang=${lang}`;
 ---
 <div class="wrap guide">
-  <nav class="langs" aria-label="言語 / Language">
+  <nav class="langs" aria-label={current.id === 'en' ? 'Language' : '言語 / Language'}>
     <p class="edge">GUIDELINES ▸ 日本語 / ENGLISH</p>
     <ul>
       {guidelineLanguages.map((l) => (
@@ -30,7 +30,7 @@ const href = (lang: SiteLanguage) => `${languagePath('/guidelines/', lang)}?lang
   </nav>
 
   <div class="layout">
-    <aside class="toc" aria-label="目次">
+    <aside class="toc" aria-label={current.id === 'en' ? 'Table of contents' : '目次'}>
       <p class="edge">CONTENTS</p>
       <ol>
         {toc.map((h) => <li><a href={`#${h.slug}`} lang={current.lang} dir={rtl ? 'rtl' : 'ltr'}>{h.text}</a></li>)}

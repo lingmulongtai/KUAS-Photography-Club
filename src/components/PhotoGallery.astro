@@ -8,13 +8,16 @@ import { credit, type TripPhoto } from '../lib/trips';
 interface Props {
   photos: TripPhoto[];
   date: Date;
+  lang?: 'ja' | 'en';
 }
-const { photos, date } = Astro.props;
+const { photos, date, lang = 'ja' } = Astro.props;
+const en = lang === 'en';
+const unsplashLabel = en ? 'Published on Unsplash · free to use ↗' : 'Unsplash公開・フリー利用可 ↗';
 ---
 <div class="gallery" data-gallery>
   {photos.map((p, i) => (
     <figure class:list={['shot', { portrait: p.portrait }]}>
-      <button type="button" class="open" data-index={i} aria-label={`拡大して見る：${p.alt}`}>
+      <button type="button" class="open" data-index={i} aria-label={en ? `Enlarge: ${p.alt}` : `拡大して見る：${p.alt}`}>
         <img src={p.src} alt={p.alt} loading="lazy" decoding="async" width={p.portrait ? 933 : 1400} height={p.portrait ? 1400 : 933} />
       </button>
       <figcaption>
@@ -23,7 +26,7 @@ const { photos, date } = Astro.props;
           <span class="credit">{credit(p, date)}</span>
           {p.unsplash && (
             <a class="unsplash-badge" href={p.unsplash} target="_blank" rel="noopener noreferrer">
-              Unsplash公開・フリー利用可 ↗
+              {unsplashLabel}
             </a>
           )}
         </span>
@@ -31,21 +34,21 @@ const { photos, date } = Astro.props;
     </figure>
   ))}
 
-  <dialog class="lightbox" aria-label="写真を拡大表示">
+  <dialog class="lightbox" aria-label={en ? 'Enlarged photo' : '写真を拡大表示'}>
     <div class="lb-inner">
       <img class="lb-img" alt="" />
       <p class="lb-meta">
         <span class="lb-cap"></span>
         <span class="lb-credit-row">
           <span class="lb-credit"></span>
-          <a class="lb-unsplash" target="_blank" rel="noopener noreferrer" hidden>Unsplash公開・フリー利用可 ↗</a>
+          <a class="lb-unsplash" target="_blank" rel="noopener noreferrer" hidden>{unsplashLabel}</a>
         </span>
       </p>
       <div class="lb-nav">
-        <button type="button" class="btn" data-step="-1" aria-label="前の写真">←</button>
+        <button type="button" class="btn" data-step="-1" aria-label={en ? 'Previous photo' : '前の写真'}>←</button>
         <span class="lb-count num"></span>
-        <button type="button" class="btn" data-step="1" aria-label="次の写真">→</button>
-        <button type="button" class="btn lb-close" aria-label="閉じる">閉じる ✕</button>
+        <button type="button" class="btn" data-step="1" aria-label={en ? 'Next photo' : '次の写真'}>→</button>
+        <button type="button" class="btn lb-close" aria-label={en ? 'Close' : '閉じる'}>{en ? 'Close ✕' : '閉じる ✕'}</button>
       </div>
     </div>
   </dialog>

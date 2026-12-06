@@ -17,14 +17,22 @@ interface Props {
   part: string;
   title: string;
   steps: Step[];
+  lang?: 'ja' | 'en';
 }
-const { part, title, steps } = Astro.props;
+const { part, title, steps, lang = 'ja' } = Astro.props;
+const en = lang === 'en';
 const kanji = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
-const lights = {
-  dark: '真っ暗で作業',
-  safe: '指定・テスト済みのセーフライト',
-  room: '明るくしてOK',
-};
+const lights = en
+  ? {
+      dark: 'Complete darkness',
+      safe: 'Specified, tested safelight',
+      room: 'Room light OK',
+    }
+  : {
+      dark: '真っ暗で作業',
+      safe: '指定・テスト済みのセーフライト',
+      room: '明るくしてOK',
+    };
 ---
 <section class="steps">
   <header class="head">
@@ -40,18 +48,18 @@ const lights = {
         </div>
         <div class="card">
           <p class="label">
-            <span>第{kanji[i] ?? i + 1}ステップ</span>
+            <span>{en ? `Step ${i + 1}` : `第${kanji[i] ?? i + 1}ステップ`}</span>
             {s.light && <span class:list={['light', s.light]}><i></i>{lights[s.light]}</span>}
           </p>
           <h3>{s.title}</h3>
           <p class="body" set:html={s.body} />
           {(s.time || s.tools) && (
             <dl class="meta">
-              {s.time && <div><dt>時間</dt><dd>{s.time}</dd></div>}
-              {s.tools && <div><dt>使うもの</dt><dd>{s.tools}</dd></div>}
+              {s.time && <div><dt>{en ? 'Time' : '時間'}</dt><dd>{s.time}</dd></div>}
+              {s.tools && <div><dt>{en ? 'Tools' : '使うもの'}</dt><dd>{s.tools}</dd></div>}
             </dl>
           )}
-          {s.result && <p class="result"><span>できあがり</span>{s.result}</p>}
+          {s.result && <p class="result"><span>{en ? 'Result' : 'できあがり'}</span>{s.result}</p>}
         </div>
       </li>
     ))}

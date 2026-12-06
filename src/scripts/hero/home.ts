@@ -269,7 +269,9 @@ export function startHome(driver?: SceneDriver) {
     for (const el of cardClocks) el.textContent = timeText;
     for (const el of cardSkyClocks) el.textContent = timeText;
     if (!adjustingTime) updateSlider(s.minutes);
-    const phase = en ? (s.altitude < -12 ? 'Night' : s.altitude < 0 ? 'Twilight' : s.altitude < 20 ? 'Low sunlight' : 'Day') : s.phase;
+    const phase = en
+      ? (s.altitude < -12 ? 'Night' : s.altitude < -4 ? 'Blue hour' : s.altitude < 6 ? 'Magic hour' : s.altitude < 20 ? (wrapDay(s.minutes) < 720 ? 'Morning light' : 'Evening light') : 'Day')
+      : s.phase;
     if (out.phase) out.phase.textContent = phase;
     for (const el of cardSkyPhases) el.textContent = phase;
     if (out.moon) out.moon.textContent = `${en ? 'Moon age' : '月齢'} ${s.moonAge.toFixed(1)} ${moonPhaseName(s.moonAge, en)}`;

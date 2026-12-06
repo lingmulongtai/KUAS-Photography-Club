@@ -2,10 +2,12 @@
 /** Flags sample content that should be replaced with the club's own. */
 interface Props {
   long?: boolean;
+  lang?: 'ja' | 'en';
 }
-const { long = false } = Astro.props;
+const { long = false, lang = 'ja' } = Astro.props;
+const en = lang === 'en';
 ---
-<span class="sample-badge">{long ? 'サンプル記事：実際の撮影会の記録と写真に差し替えてください' : 'サンプル'}</span>
+<span class="sample-badge">{en ? (long ? 'Sample entry: replace with actual outing records and photos' : 'Sample') : (long ? 'サンプル記事：実際の撮影会の記録と写真に差し替えてください' : 'サンプル')}</span>
 
 <style>
   .sample-badge {

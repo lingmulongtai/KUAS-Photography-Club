@@ -39,10 +39,10 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
     link={en ? { href: '/en/trips/', label: 'View outing records →' } : { href: '/trips/', label: 'すべての撮影会 →' }}
   />
   {latest.length > 0 && (
-    <section class="section latest" aria-label="最近の撮影会の記録" hidden={en}>
+    <section class="section latest" aria-label={en ? 'Recent outing records' : '最近の撮影会の記録'} hidden={en}>
       <div class="wrap">
         <div class="list">
-          {latest.map((trip) => <TripCard trip={trip} />)}
+          {latest.map((trip) => <TripCard trip={trip} lang={lang} />)}
         </div>
       </div>
     </section>
