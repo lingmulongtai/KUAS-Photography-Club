@@ -427,11 +427,24 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
           if (uAutumn > .001) albedo=mix(albedo,albedo*vec3(1.65,.72,.38),green*uAutumn*.6);
           if (uSummer > .001) albedo=mix(albedo,albedo*vec3(.82,1.18,.78),green*uSummer*.72);
         }
-        albedo=seasonalSurface(albedo,n,vWorld);
+        float snowCurv = 0.;
+        float snowCover = 0.;
+        if (uSnow > .001) {
+          vec2 curvUv = boxUv(uNormalFarBox, p);
+          vec2 curvStep = vec2(2. / 1024., 0.);
+          vec3 nL = textureLod(uNormalFar, curvUv - curvStep.xy, 0.).xyz * 2. - 1.;
+          vec3 nR = textureLod(uNormalFar, curvUv + curvStep.xy, 0.).xyz * 2. - 1.;
+          vec3 nU = textureLod(uNormalFar, curvUv - curvStep.yx, 0.).xyz * 2. - 1.;
+          vec3 nD = textureLod(uNormalFar, curvUv + curvStep.yx, 0.).xyz * 2. - 1.;
+          snowCurv = clamp(-((nR.x - nL.x) + (nD.z - nU.z)) * 2.2, -1., 1.) * basin;
+          snowCover = snowCoverAt(n, vWorld, snowCurv);
+          albedo = snowMixAlbedo(albedo, vWorld, snowCover);
+        }
         float sh = sunShadow(vWorld, n);
         float litLift = 1. + .13 * smoothstep(.64, .96, sh) * uSunbreak;
         albedo *= litLift;
         vec3 col = shade(albedo, n, vWorld, sh);
+        if (uSnow > .001) col = applySnowShading(col, n, vWorld, sh, snowCover);
 
         vec3 emit = vec3(0.);
         if (uCity > .01){
@@ -498,8 +511,10 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
           // exact surveyedGroundAlbedo and live sunShadow so z=36000 shows zero color or shadow seam.
           float outerBlend=1.-inside(uAerialWideBox,p,1200.);
           if(outerBlend>0.){
-            vec3 albedoOuter=seasonalSurface(surveyedGroundAlbedo(surveyPhoto),n,vWorld)*litLift;
-            col=mix(col,shade(albedoOuter,n,vWorld,sh),outerBlend);
+            vec3 albedoOuter = (uSnow > .001 ? snowMixAlbedo(surveyedGroundAlbedo(surveyPhoto), vWorld, snowCover) : surveyedGroundAlbedo(surveyPhoto)) * litLift;
+            vec3 outerCol = shade(albedoOuter, n, vWorld, sh);
+            if (uSnow > .001) outerCol = applySnowShading(outerCol, n, vWorld, sh, snowCover);
+            col = mix(col, outerCol, outerBlend);
           }
         }
         vec3 ground = applyHaze(col, emit, vWorld);

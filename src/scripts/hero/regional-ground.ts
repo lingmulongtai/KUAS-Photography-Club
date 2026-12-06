@@ -30,6 +30,23 @@ function patchAxis(lo:number,hi:number,edges:readonly number[],step:number,fine:
   return [...values].sort((a,b)=>a-b);
 }
 
+export function discreteLaplacianCurvature(
+  center:number,
+  west:number,
+  east:number,
+  north:number,
+  south:number,
+  dW=200,
+  dE=200,
+  dN=200,
+  dS=200,
+  scale=0.006,
+):number{
+  const d2x=dW>0&&dE>0?(2*((east-center)/dE-(center-west)/dW))/(dW+dE):0;
+  const d2z=dN>0&&dS>0?(2*((south-center)/dS-(center-north)/dN))/(dN+dS):0;
+  return THREE.MathUtils.clamp((d2x+d2z)/scale,-1,1);
+}
+
 async function patchGeometry(box:Box, kyoto:Box, ground:Ground,fine:Grid[],current:()=>boolean) {
   const refineBoxes: {box:readonly [number,number,number,number];step:number}[] = [
     ...fine.map(g=>({box:g.meta.box,step:40})),
@@ -42,6 +59,7 @@ async function patchGeometry(box:Box, kyoto:Box, ground:Ground,fine:Grid[],curre
   const columns=xs.length,rows=zs.length,vertices=rows*columns;
   const indices=vertices>65535?new Uint32Array(6*(columns-1)*(rows-1)):new Uint16Array(6*(columns-1)*(rows-1));
   const normal=new Float32Array(vertices*3);
+  const curvature=new Float32Array(vertices);
   let offset=0,minimum=Infinity,maximum=-Infinity,sliceStart=performance.now();
   const giveFrame=async()=>{
     await yieldFrameWork(performance.now()-sliceStart);
@@ -71,6 +89,17 @@ async function patchGeometry(box:Box, kyoto:Box, ground:Ground,fine:Grid[],curre
       const dz=(pos[(north*columns+i)*3+1]-pos[(south*columns+i)*3+1])/(zs[south]-zs[north]);
       const inv=1/Math.hypot(dx,1,dz),k=(j*columns+i)*3;
       normal[k]=dx*inv;normal[k+1]=inv;normal[k+2]=dz*inv;
+      curvature[j*columns+i]=discreteLaplacianCurvature(
+        pos[(j*columns+i)*3+1],
+        pos[(j*columns+west)*3+1],
+        pos[(j*columns+east)*3+1],
+        pos[(north*columns+i)*3+1],
+        pos[(south*columns+i)*3+1],
+        xs[i]-xs[west],
+        xs[east]-xs[i],
+        zs[j]-zs[north],
+        zs[south]-zs[j],
+      );
     }
     if(!hasFrameBudget(performance.now()-sliceStart) && !await giveFrame())return null;
   }
@@ -78,16 +107,19 @@ async function patchGeometry(box:Box, kyoto:Box, ground:Ground,fine:Grid[],curre
   geometry.setAttribute('position',new THREE.BufferAttribute(pos,3));
   geometry.setAttribute('uv',new THREE.BufferAttribute(uv,2));
   geometry.setAttribute('normal',new THREE.BufferAttribute(normal,3));
+  geometry.setAttribute('aCurvature',new THREE.BufferAttribute(curvature,1));
   geometry.setIndex(new THREE.BufferAttribute(indices.subarray(0,offset),1));
   geometry.boundingSphere=new THREE.Box3(new THREE.Vector3(box[0],minimum,box[1]),new THREE.Vector3(box[2],maximum,box[3])).getBoundingSphere(new THREE.Sphere());
   return geometry;
 }
 
 const vertexShader = `
+  attribute float aCurvature;
   varying vec2 vUv;
   varying vec3 vWorld,vNormal;
+  varying float vCurvature;
   void main(){
-    vUv=uv; vWorld=position; vNormal=normal;
+    vUv=uv; vWorld=position; vNormal=normal; vCurvature=aCurvature;
     gl_Position=projectionMatrix*viewMatrix*vec4(position,1.);
   }`;
 const fragmentShader = `
@@ -98,6 +130,7 @@ const fragmentShader = `
   uniform mat4 uPlanarVP;
   varying vec2 vUv;
   varying vec3 vWorld,vNormal;
+  varying float vCurvature;
   ${ENV_GLSL}
   ${SHADOW_GLSL}
   ${HOME_BOUNDARY}
@@ -234,7 +267,13 @@ const fragmentShader = `
     float kix2Across = dot(kix2D, vec2(.632, .775));
     bool onKix2 = kix2Along > -2420. && kix2Along < 2620. && kix2Across > -360. && kix2Across < 1120.;
     vec3 albedo=surveyedGroundAlbedo(photo.rgb);
-    vec3 lit=shade(seasonalSurface(albedo,n,vWorld),n,vWorld,sh);
+    float snowCover=0.;
+    if(uSnow>.001){
+      snowCover=snowCoverAt(n,vWorld,vCurvature);
+      albedo=snowMixAlbedo(albedo,vWorld,snowCover);
+    }
+    vec3 lit=shade(albedo,n,vWorld,sh);
+    if(uSnow>.001)lit=applySnowShading(lit,n,vWorld,sh,snowCover);
     vec3 emit=vec3(0.);
     if(uCity>.01){
       // Urban plains & waterfronts (Osaka, Kobe, Sakai, Nishinomiya, Otsu, Nara) glow brightly with

@@ -30,12 +30,12 @@ export function createIdleCamera() {
       phase = undefined;
       gliding = 0;
     },
-    step(dt: number, look: { yaw: number; pitch: number }, sweep?: readonly [number, number]) {
+    step(dt: number, look: { yaw: number; pitch: number }, sweep?: readonly [number, number], immediate = false) {
       if (dt <= 0 || !Number.isFinite(dt)) return;
       elapsed += dt;
-      const moving = elapsed - wait;
+      const moving = immediate ? elapsed : elapsed - wait;
       if (moving <= 0) return;
-      let step = easedTime(moving) - easedTime(moving - dt);
+      let step = easedTime(moving) - easedTime(Math.max(0, moving - dt));
       if (!sweep) {
         look.yaw += 2.4 * step;
         return;

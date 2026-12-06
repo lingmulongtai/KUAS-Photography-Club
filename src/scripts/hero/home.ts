@@ -8,6 +8,7 @@ import { createExploreButtons } from './explore-touch';
 import { SPOTS, type SpotId } from '../../data/spots';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, PANORAMA_VIEWS, VIEWS, spotDestination } from './views';
 import { decodeViewHash, encodeViewHash, isViewShareHash } from './view-share';
+import { CINEMA_CUTS, createCinemaController, resolveCutStartMinutes, type CinemaCut } from './cinema-mode';
 import type { HeroTrip } from './labels';
 import type {Season} from './seasons';
 
@@ -218,6 +219,26 @@ export function startHome(driver?: SceneDriver) {
   const shareButton = hero.querySelector<HTMLButtonElement>('[data-share-view]');
   const shareToast = hero.querySelector<HTMLElement>('[data-share-toast]');
   const contextNotice = hero.querySelector<HTMLElement>('[data-context-lost]');
+  const cinemaToggle = hero.querySelector<HTMLButtonElement>('[data-cinema-toggle]');
+  const cinemaCurtain = hero.querySelector<HTMLElement>('[data-cinema-curtain]');
+  const cinemaHud = hero.querySelector<HTMLElement>('[data-cinema-hud]');
+  const cinemaBadge = hero.querySelector<HTMLElement>('.cinema-badge');
+  const cinemaTitle = hero.querySelector<HTMLElement>('[data-cinema-title]');
+  const cinemaSub = hero.querySelector<HTMLElement>('[data-cinema-sub]');
+  const cinemaPrev = hero.querySelector<HTMLButtonElement>('[data-cinema-prev]');
+  const cinemaNext = hero.querySelector<HTMLButtonElement>('[data-cinema-next]');
+  const cinemaExit = hero.querySelector<HTMLButtonElement>('[data-cinema-exit]');
+  const cinema = createCinemaController(CINEMA_CUTS, (cut) => resolveCutStartMinutes(cut, activeYmd()));
+  let cinemaActive = false;
+  let cinemaCut: CinemaCut | null = null;
+  let cinemaGen = 0;
+  let cinemaRaf = 0;
+  let cinemaLastMs = 0;
+  let cinemaLastMinute = -1;
+  let consecutiveCutFailures = 0;
+  let wakeLock: WakeLockSentinel | null = null;
+  let wakeLockPending = false;
+  let invalidateStage: (() => void) | null = null;
   let starlightOn = Boolean(initialShare?.sl);
   const TIMELAPSE_SPEEDS = [60, 180, 360] as const;
   let speedIndex = 0;
@@ -544,12 +565,12 @@ export function startHome(driver?: SceneDriver) {
     revealView(activeView, opening);
     const exploring = hero.classList.contains('is-exploring');
     if ((mode === 'campus' || atSpot) && !exploring && skyOpen) setSkyOpen(false);
-    card.hidden = mode !== 'campus' || exploring;
-    spotCard.hidden = !atSpot || exploring;
+    card.hidden = mode !== 'campus' || exploring || cinemaActive;
+    spotCard.hidden = !atSpot || exploring || cinemaActive;
     demo?.invalidateLabels?.();
     const focusedInCard = card.contains(document.activeElement) || spotCard.contains(document.activeElement);
-    if (mode === 'campus' && arrived && !exploring && !focusedInCard) back.focus({ preventScroll: true });
-    if (opening) return;
+    if (mode === 'campus' && arrived && !exploring && !cinemaActive && !focusedInCard) back.focus({ preventScroll: true });
+    if (opening || cinemaActive) return;
     if (arrived && !atPanorama && mode === 'city' && !focusedInCard) spotSelect.focus({ preventScroll: true });
     if (arrived && atPanorama && !hero.querySelector('.time-control')?.contains(document.activeElement))
       viewButtons.find((b) => b.dataset.view === panorama)?.focus({ preventScroll: true });
@@ -625,8 +646,9 @@ export function startHome(driver?: SceneDriver) {
   let mounted = null;
   try { mounted = driver?.mountStage(
     stage,
-    (renderer, el, invalidate) =>
-      (demo = driver.createHero(renderer, el, {
+    (renderer, el, invalidate) => {
+      invalidateStage = invalidate;
+      return (demo = driver.createHero(renderer, el, {
         previousOpening, requestedOpening:new URLSearchParams(location.search).get('view'),
         initialShare,
         now: () => {
@@ -651,6 +673,7 @@ export function startHome(driver?: SceneDriver) {
           hero.classList.add('is-ready'); spotSelect.disabled=false;exploreToggle.disabled=false;timeSlider.disabled=false;skyToggle.disabled=false;
           if (starlightToggle) starlightToggle.disabled = false;
           if (shareButton) shareButton.disabled = false;
+          if (cinemaToggle) cinemaToggle.disabled = false;
           if (playButton) playButton.disabled = false;
           if (speedButton) speedButton.disabled = false;
           if (dateInput) dateInput.disabled = false;
@@ -682,6 +705,7 @@ export function startHome(driver?: SceneDriver) {
         onMode: setView,
         avoid: () => {
           const base = stage.getBoundingClientRect();
+          if (cinemaActive) return [];
           const isExploring = hero.classList.contains('is-exploring');
           const isCampus = hero.dataset.view === 'campus';
           const isSpot = hero.dataset.view === 'spot';
@@ -726,11 +750,164 @@ export function startHome(driver?: SceneDriver) {
           ];
           return boxes.filter((r): r is { x: number; y: number; w: number; h: number } => !!r);
         },
-      })),
+      }));
+    },
     // The scene already uses a multisampled HDR target. Its final full-screen quad
     // needs no second antialiasing buffer on the default framebuffer.
     { maxDpr: quality < 0.75 ? 1.5 : coarse ? 2.0 : 2.25, alwaysOn: false, antialias: false },
   ) ?? null; } catch (error) { console.warn('Kyoto scene unavailable', error); }
+
+  const releaseWakeLock = () => {
+    const lock = wakeLock;
+    wakeLock = null;
+    if (lock) void lock.release().catch(() => {});
+  };
+  const requestWakeLock = async () => {
+    if (!cinemaActive || wakeLock || wakeLockPending || typeof navigator === 'undefined' || !navigator.wakeLock?.request) return;
+    wakeLockPending = true;
+    try {
+      const sentinel = await navigator.wakeLock.request('screen');
+      if (!cinemaActive) {
+        void sentinel.release().catch(() => {});
+        return;
+      }
+      wakeLock = sentinel;
+      sentinel.addEventListener?.('release', () => {
+        if (wakeLock === sentinel) wakeLock = null;
+      });
+    } catch { /* Wake Lock is optional. */ } finally {
+      wakeLockPending = false;
+    }
+  };
+  const renderCinemaCaption = (cut: CinemaCut | null) => {
+    if (cinemaTitle) cinemaTitle.textContent = cut ? (en ? cut.en : cut.ja) : '';
+    if (cinemaSub) cinemaSub.textContent = cut ? (en ? cut.subtitleEn : cut.subtitleJa) : '';
+  };
+  const syncCinemaLabels = () => {
+    if (cinemaToggle) {
+      cinemaToggle.textContent = en ? 'Cinema' : 'おまかせ';
+      cinemaToggle.title = en ? 'Automated Kyoto cinema tour' : '京都の名所を自動で巡るおまかせ鑑賞モード';
+    }
+    if (cinemaBadge) cinemaBadge.textContent = en ? 'CINEMA TOUR' : 'おまかせ鑑賞';
+    if (cinemaExit) cinemaExit.textContent = en ? 'Exit' : '終了';
+    if (cinemaHud) cinemaHud.setAttribute('aria-label', en ? 'Cinema tour' : 'おまかせ鑑賞モード');
+    if (cinemaPrev) cinemaPrev.setAttribute('aria-label', en ? 'Previous scene' : '前の景色');
+    if (cinemaNext) cinemaNext.setAttribute('aria-label', en ? 'Next scene' : '次の景色');
+    renderCinemaCaption(cinemaCut);
+  };
+  const applyCinemaCut = (cut: CinemaCut) => {
+    cinemaCut = cut;
+    renderCinemaCaption(cut);
+    const startMinutes = resolveCutStartMinutes(cut, activeYmd());
+    const now = performance.now();
+    sky.scrub(startMinutes, jstMinutes(new Date()), now);
+    syncNowButtons(false);
+    updateSlider(startMinutes);
+    showTimeStatus(startMinutes);
+    cinemaLastMinute = Math.floor(wrapDay(startMinutes));
+    const gen = ++cinemaGen;
+    if (demo) {
+      void demo.cutTo(cut.target, { yaw: cut.yawOffset, pitch: cut.pitchOffset })
+        .catch(() => false)
+        .then((ok) => {
+          if (!cinemaActive || gen !== cinemaGen) return;
+          if (ok) {
+            consecutiveCutFailures = 0;
+            cinema.notifyReady();
+            return;
+          }
+          consecutiveCutFailures++;
+          if (consecutiveCutFailures >= CINEMA_CUTS.length) stopCinema(true);
+          else cinema.skipFailed();
+        });
+    }
+  };
+  const stepCinema = (now: number) => {
+    if (!cinemaActive) {
+      cinemaRaf = 0;
+      return;
+    }
+    const dt = cinemaLastMs ? Math.min(0.1, Math.max(0, (now - cinemaLastMs) / 1000)) : 0;
+    cinemaLastMs = now;
+    const { year, month, day } = activeYmd();
+    const minutesNow = wrapDay(shown());
+    const altDeg = sunPosition(jstDateFromYMD(year, month, day, minutesNow)).altitude / (Math.PI / 180);
+    const step = cinema.step(dt, altDeg);
+    if (step.timedOut) {
+      demo?.cancelPendingCut();
+      ++cinemaGen;
+      consecutiveCutFailures++;
+      if (consecutiveCutFailures >= CINEMA_CUTS.length) {
+        stopCinema(true);
+        return;
+      }
+      cinema.skipFailed();
+      if (cinemaCurtain) cinemaCurtain.style.opacity = '1';
+      invalidateStage?.();
+      cinemaRaf = requestAnimationFrame(stepCinema);
+      return;
+    }
+    if (cinemaCurtain) cinemaCurtain.style.opacity = String(step.fadeOpacity);
+    if (step.switchCut) applyCinemaCut(step.switchCut);
+    else if (step.phase !== 'loading-cut') {
+      sky.scrub(step.minutes, jstMinutes(new Date()), now);
+      updateSlider(step.minutes);
+      const m = Math.floor(wrapDay(step.minutes));
+      if (m !== cinemaLastMinute) {
+        cinemaLastMinute = m;
+        showTimeStatus(step.minutes);
+      }
+    }
+    invalidateStage?.();
+    cinemaRaf = requestAnimationFrame(stepCinema);
+  };
+  const stopCinema = (restoreFocus = false) => {
+    if (!cinemaActive) return;
+    const hudFocused = Boolean(cinemaHud?.contains(document.activeElement));
+    cinemaActive = false;
+    ++cinemaGen;
+    cinemaCut = null;
+    consecutiveCutFailures = 0;
+    cinema.stop();
+    if (cinemaRaf) cancelAnimationFrame(cinemaRaf);
+    cinemaRaf = 0;
+    cinemaLastMs = 0;
+    cinemaLastMinute = -1;
+    releaseWakeLock();
+    hero.classList.remove('is-cinema');
+    cinemaToggle?.setAttribute('aria-pressed', 'false');
+    if (cinemaCurtain) cinemaCurtain.style.opacity = '0';
+    if (cinemaHud) cinemaHud.hidden = true;
+    renderCinemaCaption(null);
+    demo?.setCinemaActive(false);
+    if (demo) setView(demo.mode, true, true);
+    if (restoreFocus || hudFocused) cinemaToggle?.focus({ preventScroll: true });
+  };
+  const startCinema = () => {
+    if (!demo || !sceneReady || cinemaActive) return;
+    if (sky.playing) stopTimelapse();
+    if (skyOpen) setSkyOpen(false);
+    cinemaActive = true;
+    consecutiveCutFailures = 0;
+    hero.classList.add('is-cinema');
+    cinemaToggle?.setAttribute('aria-pressed', 'true');
+    if (cinemaHud) cinemaHud.hidden = false;
+    card.hidden = true;
+    spotCard.hidden = true;
+    demo.setCinemaActive(true);
+    cinema.start(0);
+    applyCinemaCut(CINEMA_CUTS[0]);
+    if (cinemaCurtain) cinemaCurtain.style.opacity = '1';
+    void requestWakeLock();
+    cinemaLastMs = performance.now();
+    cinemaExit?.focus({ preventScroll: true });
+    if (!cinemaRaf) cinemaRaf = requestAnimationFrame(stepCinema);
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (cinemaActive && !document.hidden) void requestWakeLock();
+    else if (document.hidden) releaseWakeLock();
+  });
+  window.addEventListener('pagehide', releaseWakeLock);
 
   document.addEventListener('home:language', () => {
     en = hero.dataset.lang === 'en';
@@ -742,6 +919,7 @@ export function startHome(driver?: SceneDriver) {
       shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
       shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
     }
+    syncCinemaLabels();
     if (sceneReady && demo) describeView(demo.mode, viewArrived);
     showTimeStatus(shown());
     demo?.invalidateLabels?.();
@@ -836,6 +1014,36 @@ export function startHome(driver?: SceneDriver) {
     );
   });
   exploreToggle.addEventListener('click',()=>demo?.setExploring(!demo.exploring));
+  cinemaToggle?.addEventListener('click', () => {
+    if (cinemaActive) stopCinema(true);
+    else startCinema();
+  });
+  cinemaPrev?.addEventListener('click', () => cinema.prev());
+  cinemaNext?.addEventListener('click', () => cinema.next());
+  cinemaExit?.addEventListener('click', () => stopCinema(true));
+  stage.addEventListener('pointerdown', (e) => {
+    if (!cinemaActive) return;
+    if ((e.target as Element | null)?.closest('.cinema-hud')) return;
+    stopCinema(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (!cinemaActive || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
+    const t = e.target;
+    if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input, textarea, select'))) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      stopCinema(true);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      cinema.next();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      cinema.prev();
+    }
+  }, { capture: true });
   back.addEventListener('click', returnToPanorama);
   spotBack.addEventListener('click', returnToPanorama);
   spotReturn.addEventListener('click', returnToPanorama);
@@ -844,6 +1052,7 @@ export function startHome(driver?: SceneDriver) {
     else if (SPOTS.some(spot=>spot.id===spotSelect.value)) demo?.flyTo(spotDestination(spotSelect.value as SpotId));
   });
   hero.addEventListener('keydown', (e) => {
+    if (cinemaActive) return;
     if (e.key === 'Escape' && skyOpen) { setSkyOpen(false); (demo?.exploring ? exploreTime : skyToggle).focus({preventScroll:true}); }
     else if(e.key==='Escape'&&demo?.exploring){demo.setExploring(false);exploreToggle.focus({preventScroll:true});}
     else if (e.key === 'Escape' && (demo?.mode === 'campus'||demo?.orbiting)) returnToPanorama();

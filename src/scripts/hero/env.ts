@@ -151,28 +151,55 @@ uniform float uSunbreak;
 #include <packing>
 ${NOISE_GLSL}
 
+/* Henyey-Greenstein Mie aerosol phase function (clean-room physical formulation). */
+float miePhase(float cosA, float g){
+  float g2 = g * g;
+  float d = max(1. + g2 - 2. * g * cosA, 1e-3);
+  return (1. - g2) / (4. * 3.14159265 * d * sqrt(d));
+}
+
 /* Analytic sky radiance (linear) for a view direction. Shared by the dome, haze and water. */
 vec3 skyColor(vec3 dir){
   float h = max(dir.y, 0.);
-  vec3 c = mix(uHorizon, uMid, smoothstep(0., .14, h));
-  c = mix(c, uZenith, smoothstep(.1, .55, h));
+  float tLow = smoothstep(0., .12, h);
+  tLow = tLow * tLow * (3. - 2. * tLow);
+  float tMid = smoothstep(.07, .34, h);
+  float tTop = smoothstep(.24, .78, h);
+  vec3 c = mix(uHorizon, mix(uHorizon, uMid, .52), tLow);
+  c = mix(c, uMid, tMid);
+  c = mix(c, uZenith, tTop);
+
+  // Chappuis ozone (~25 km) absorption sharpens sapphire-indigo zenith and apricot horizon at twilight
+  float twi = smoothstep(-.16, -.01, uSunDir.y) * (1. - smoothstep(.05, .24, uSunDir.y));
+  vec3 ozoneExt = exp(-vec3(.30, .40, .04) * (twi * (.55 + .45 * smoothstep(.04, .45, h))));
+  c *= mix(vec3(1.), ozoneExt, twi * .52);
+
+  float viewAir = 1. / (h + .055 * exp(-h * 6.5));
+  float sunH = max(uSunDir.y, 0.);
+  float sunAir = 1. / (sunH + .065 * exp(-sunH * 5.8));
+  vec3 sunExt = exp(-vec3(.16, .38, .82) * min(sunAir * .13, 2.2));
+  float cosA = clamp(dot(dir, uSunDir), -1., 1.);
+  float dayVis = smoothstep(-.12, .05, uSunDir.y);
 
   vec2 sh = normalize(uSunDir.xz + 1e-5);
   vec2 dh = normalize(dir.xz + 1e-5);
   float toward = clamp(dot(dh, sh) * .5 + .5, 0., 1.);
   float band = exp(-h * 11.);
-  c *= .78 + .22 * toward;
-  c += uGlow * band * pow(toward, 4.) * .45;
+  float rayPhase = .88 + .12 * (.75 * (1. + cosA * cosA));
+  c *= (.78 + .22 * toward) * mix(1., rayPhase, dayVis);
+  c += uGlow * band * pow(toward, 4.) * .42;
 
   // Belt of Venus over Earth's shadow, opposite the sun at twilight
   // (pow() of a negative number is undefined in GLSL and turns into NaN on many GPUs: square by hand)
   float anti = (1. - toward) * (1. - toward);
   float belt = (h - .13) / .07;
   c += vec3(.55, .22, .3) * uVenus * anti * exp(-belt * belt) * .12;
-  c *= 1. - .3 * uVenus * anti * smoothstep(.09, 0., h);
+  c *= 1. - .3 * uVenus * anti * (1. - smoothstep(0., .09, h));
 
-  float cosA = dot(dir, uSunDir);
-  c += uGlow * (pow(max(cosA, 0.), 12.) * .35 + pow(max(cosA, 0.), 300.) * .6);
+  float mieWide = miePhase(cosA, .46) * (1. - exp(-viewAir * .22));
+  float mieTight = miePhase(cosA, .84);
+  c += uGlow * sunExt * (mieWide * .36 + mieTight * .09) * dayVis;
+  c += uGlow * (pow(max(cosA, 0.), 12.) * .12 + pow(max(cosA, 0.), 300.) * .38);
 
   // the glow of the city lights on the haze above the basin at night
   c += vec3(.016, .009, .004) * uCity * exp(-h * 14.);
@@ -184,27 +211,41 @@ vec3 skyBackground(vec3 dir){
   return mix(skyColor(dir), uHorizon * .35, smoothstep(0., .08, -dir.y));
 }
 
-/* Colour of the haze seen in a direction: the horizon sky, brighter toward the sun. */
+/* Colour of the aerosol haze seen in a direction: the horizon sky, brighter toward the sun via Mie scatter. */
 vec3 hazeColor(vec3 dir){
   vec3 d = normalize(vec3(dir.x, max(dir.y, 0.) * .5 + .02, dir.z));
   // haze lit by the sky; at night it stays darker than the sky behind it so buildings keep their silhouettes
   vec3 c = skyColor(d) * mix(.92, .55, uCity);
-  float cosA = max(dot(normalize(dir), uSunDir), 0.);
-  c += uSunLight * pow(cosA, 8.) * .05;
+  float cosA = clamp(dot(normalize(dir), uSunDir), -1., 1.);
+  c += uSunLight * (miePhase(cosA, .62) * .045 + pow(max(cosA, 0.), 8.) * .025);
   return c;
 }
 
-/* Transmittance through height-dependent haze between the camera and a point. */
-float hazeTransmittance(vec3 wp){
+/* Integrated optical depths for Layer 1 (low-altitude aerosol mist) and Layer 2 (8 km Rayleigh mountain depth). */
+vec2 hazeOpticalDepths(vec3 wp){
   vec3 d = wp - cameraPosition;
   float dist = length(d);
   float h0 = cameraPosition.y - uFogBase;
-  float k = uFogFalloff * d.y;
-  float shape = abs(k) > 1e-4 ? (1. - exp(-k)) / k : 1.;
-  float tau = uFogDensity * exp(-uFogFalloff * h0) * dist * shape;
+  float kA = uFogFalloff * d.y;
+  float shapeA = abs(kA) > 1e-4 ? (1. - exp(-kA)) / kA : 1.;
+  float tauA = uFogDensity * exp(-uFogFalloff * h0) * dist * shapeA;
+
+  float rFalloff = 1. / 8000.;
+  float kR = rFalloff * d.y;
+  float shapeR = abs(kR) > 1e-4 ? (1. - exp(-kR)) / kR : 1.;
+  float rayStart = smoothstep(1800., 9000., dist);
+  float tauR = 2.6e-5 * exp(-rFalloff * max(cameraPosition.y, 0.)) * dist * shapeR * rayStart * mix(1., .2, uCity);
+  return vec2(tauA, tauR);
+}
+
+/* Transmittance through two-layer height-dependent haze and Rayleigh air between the camera and a point. */
+float hazeTransmittance(vec3 wp){
+  float dist = length(wp - cameraPosition);
+  vec2 taus = hazeOpticalDepths(wp);
+  float tauA = taus.x;
+  float tauR = taus.y;
   // Leave nearby streets clear; very distant, less detailed mountains fade into the sky.
-  float farHaze = smoothstep(16000., 40000., dist) * .2;
-  return exp(-tau) * (1. - farHaze);
+  return exp(-(tauA + tauR)) * (1. - smoothstep(20000., 60000., dist) * .18);
 }
 
 /* Slow atmospheric scintillation: nearby lights stay quiet, distant neighbourhoods breathe.
@@ -221,11 +262,23 @@ vec3 cityWindowRadiance(float coolMix, bool wooden){
   return mix(WARM_WINDOW, vec3(.95, .85, .7), coolMix) * (wooden ? .75 : 1.05) * uCity;
 }
 
-/* lit: reflected light, emit: self-lit (windows, lamps). */
+/* lit: reflected light, emit: self-lit (windows, lamps). Two-layer aerial perspective:
+ * Layer 1 low-altitude aerosol mist, Layer 2 long-range 8 km scale-height Rayleigh mountain depth. */
 vec3 applyHaze(vec3 lit, vec3 emit, vec3 wp){
-  float tr = hazeTransmittance(wp);
-  vec3 dir = normalize(wp - cameraPosition);
-  return mix(hazeColor(dir), lit, tr) + emit * mix(tr, 1., .35);
+  vec3 d = wp - cameraPosition;
+  float dist = length(d);
+  vec3 dir = d / max(dist, 1e-4);
+  vec2 taus = hazeOpticalDepths(wp);
+  float tauA = taus.x;
+  float tauR = taus.y;
+  float trA = exp(-tauA);
+  vec3 col = mix(hazeColor(dir), lit, trA);
+  float trR = exp(-tauR) * (1. - smoothstep(20000., 60000., dist) * .18);
+  vec3 rayleighCol = mix(uMid, uHorizon, .38) * mix(.95, .44, uCity);
+  float cosA = clamp(dot(dir, uSunDir), -1., 1.);
+  rayleighCol += uSunLight * (.04 * (1. + cosA * cosA) * .5);
+  col = mix(rayleighCol, col, trR);
+  return col + emit * mix(trA * trR, 1., .38);
 }
 
 /* Sky light reaching a surface facing n. */
@@ -268,10 +321,47 @@ vec3 surveyedGroundAlbedo(vec3 photo){
   vec3 tint=mix(vec3(1.),vec3(1.65,.72,.38),green*uAutumn*.6)*mix(vec3(1.),vec3(.82,1.18,.78),green*uSummer*.72);
   return photo*.68*shoulder*tint;
 }
+float snowCoverFrom(vec3 n, vec3 wp, float curvature, float mottle){
+  float slope = smoothstep(.38, .86, n.y);
+  float alt = .28 + .72 * smoothstep(90., 520., wp.y);
+  float curvBias = clamp(curvature * .42, -.28, .32);
+  float raw = clamp(uSnow * slope * alt + curvBias * uSnow * slope, 0., 1.);
+  return smoothstep(.18, .62, raw + (mottle - .5) * .42) * smoothstep(.04, .18, raw);
+}
+float snowCoverAt(vec3 n, vec3 wp, float curvature){
+  if (uSnow <= .001) return 0.;
+  float mottle = vnoise(wp.xz * .018) * .62 + vnoise(wp.xz * .095 + 17.3) * .38;
+  return snowCoverFrom(n, wp, curvature, mottle);
+}
+vec3 snowMixAlbedo(vec3 albedo, vec3 wp, float cover){
+  vec3 snowTone = vec3(.78, .82, .86) * (.93 + .09 * vnoise(wp.xz * .14 + 5.1));
+  return mix(albedo, snowTone, cover);
+}
+vec3 seasonalSurfaceCurved(vec3 albedo, vec3 n, vec3 wp, float curvature){
+  if (uSnow <= .001) return albedo;
+  return snowMixAlbedo(albedo, wp, snowCoverAt(n, wp, curvature));
+}
 vec3 seasonalSurface(vec3 albedo,vec3 n,vec3 wp){
   if (uSnow <= .001) return albedo;
-  float cover=uSnow*smoothstep(.4,.85,n.y)*(.3+.7*smoothstep(100.,550.,wp.y));
-  return mix(albedo,vec3(.67,.72,.76),cover*(.75+.25*vnoise(wp.xz*.025)));
+  float mottle = vnoise(wp.xz * .018) * .62 + vnoise(wp.xz * .095 + 17.3) * .38;
+  return snowMixAlbedo(albedo, wp, snowCoverFrom(n, wp, 0., mottle));
+}
+vec3 applySnowShading(vec3 lit, vec3 n, vec3 wp, float sh, float cover){
+  if (uSnow <= .001 || cover <= .01) return lit;
+  float dayAmt = smoothstep(.02, .22, uSunDir.y);
+  float inShade = (1. - smoothstep(.1, .75, sh * max(dot(n, uSunDir), 0.) * 2.2)) * dayAmt;
+  lit *= mix(vec3(1.), vec3(.78, .89, 1.14), inShade * cover * .72);
+  vec3 dCam = cameraPosition - wp;
+  vec3 viewDir = dCam / max(length(dCam), 1e-4);
+  float ndv = clamp(dot(n, viewDir), 0., 1.);
+  float graz = pow(1. - ndv, 3.2);
+  vec3 halfRaw = uSunDir + viewDir;
+  vec3 halfV = halfRaw / max(length(halfRaw), 1e-4);
+  float ndh = max(dot(n, halfV), 0.);
+  float sparkle = smoothstep(.55, .92, vnoise(wp.xz * .85 + viewDir.xz * 2.5));
+  float sheen = pow(ndh, 28.) * .22 + pow(ndh, 140.) * .45 * sparkle;
+  lit += (uSunLight * sheen * smoothstep(.2, .85, sh) + mix(uZenith, uMid, .5) * (.16 * graz * dayAmt)) * cover;
+  return lit;
 }
 `;
 
