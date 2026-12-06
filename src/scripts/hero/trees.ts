@@ -13,7 +13,7 @@ import { hasFrameBudget, yieldFrameWork } from './task-yield';
 /** Ground photographs tint the crowns. The planting map is independent of the visited views. */
 export function createForest(
   env: Env,
-  hf: Pick<Heightfield,'height'|'bounds'|'normal'>,
+  hf: Pick<Heightfield,'height'|'bounds'> & Partial<Pick<Heightfield,'normal'>>,
   quality: number,
   photos: { photo: HTMLImageElement | ImageBitmap; box: Box; uv?:Box }[],
   coverage: (x: number, z: number) => number,
@@ -53,7 +53,8 @@ export function createForest(
     const mapped = coverage(x,z);
     if (mapped || !photoFallback) return mapped;
     const c = sample(x,z);
-    return c && (woodland(c) || seasonalWoodland(c,hf.normal(x,z,10,slopeNormal).y)) ? .75 : 0;
+    const ny = typeof hf.normal === 'function' ? hf.normal(x,z,10,slopeNormal).y : 1;
+    return c && (woodland(c) || seasonalWoodland(c,ny)) ? .75 : 0;
   };
   const contains = (x:number,z:number) => density(x,z) > .25 && !excluded(x,z);
 
@@ -87,7 +88,9 @@ export function createForest(
         const cover = density(x,z);
         if (seed >= cover || seed >= cover * (.55 + .45 * standDensity(x,z)) || excluded(x,z)) continue;
         const y = hf.height(x, z);
-        const sn = hf.normal(x, z, 10, slopeNormal);
+        const sn = typeof hf.normal === 'function'
+          ? hf.normal(x, z, 10, slopeNormal)
+          : (slopeNormal.x = 0, slopeNormal.y = 1, slopeNormal.z = 0, slopeNormal);
         const profile = treeProfile(x, z, {
           elevation: y,
           normalY: sn.y,
