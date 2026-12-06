@@ -101,6 +101,7 @@ import {sacredForBox,sacredMatcher,type SacredSite} from '../kansai/sacred-sites
 export interface HeroStatus {
   minutes: number;
   altitude: number;
+  azimuth: number;
   phase: string;
   kelvin: number | null;
   moonAge: number;
@@ -1543,8 +1544,10 @@ export function createHero(
     post.bloomWhole.value = 1 - night;
     post.grade.value = THREE.MathUtils.smoothstep(alt, -6, 8);
 
-    const status: HeroStatus = { minutes, altitude: alt, phase: phaseName(alt, minutes), kelvin: kelvin(alt), moonAge: moon.age };
-    const key = `${Math.floor(minutes)}|${status.phase}`;
+    const azimuth = ((sun.azimuth / RAD) % 360 + 360) % 360;
+    const status: HeroStatus = { minutes, altitude: alt, azimuth, phase: phaseName(alt, minutes), kelvin: kelvin(alt), moonAge: moon.age };
+    const dayParts = jstParts(date);
+    const key = `${dayParts.year}-${dayParts.month}-${dayParts.day}|${Math.floor(minutes)}|${Math.round(alt)}|${status.phase}`;
     if (key !== lastStatus) {
       lastStatus = key;
       opts.onStatus?.(status);

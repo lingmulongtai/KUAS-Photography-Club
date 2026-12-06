@@ -141,13 +141,21 @@ const kuasGalleryHref =
     <aside id="hero-sky-chip" class="sky-chip" tabindex="-1" aria-label={en ? 'Kyoto sky' : '京都の空'}>
       <button type="button" class="sky-close" aria-label={en ? 'Close time and season controls' : '時間・季節パネルを閉じる'}>✕</button>
       <p class="now">
-        <span class="clock num" data-clock>--:--</span>
+        <span class="clock num" data-clock title={en ? 'Drag left or right to scrub time' : '左右にドラッグして時刻を調整'}>--:--</span>
         <span data-phase>—</span>
+        <span class="solar-meta num" data-solar-info>—</span>
         <span class="moon" data-moon></span>
         <span class="moon" data-moon-times></span>
       </p>
       <div class="time-control">
-        <div class="time-heading"><label for="sky-time">{en ? 'Time in Kyoto' : '京都の時間'}</label><button type="button" data-time="now" aria-pressed="true">{en ? 'Now' : 'いま'}</button></div>
+        <div class="time-heading">
+          <label for="sky-time">{en ? 'Time in Kyoto' : '京都の時間'}</label>
+          <div class="time-actions">
+            <button type="button" data-time-play aria-pressed="false" aria-label={en ? 'Play or pause day timelapse' : '1日のタイムラプス再生・停止'} disabled>{en ? 'Play' : '再生'}</button>
+            <button type="button" data-time-speed aria-label={en ? 'Change timelapse speed' : 'タイムラプス再生速度を変更'} disabled>1h/s</button>
+            <button type="button" data-time="now" aria-pressed="true">{en ? 'Now' : 'いま'}</button>
+          </div>
+        </div>
         <div class="time-slider" style="--progress: 0.5">
           <span class="time-track" aria-hidden="true"><span class="time-fill"></span></span>
           <span class="time-thumb" aria-hidden="true"></span>
@@ -155,6 +163,9 @@ const kuasGalleryHref =
         </div>
         <div class="time-marks" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
       </div>
+      <label class="sky-date-picker">{en ? 'Date' : '日付'}
+        <input type="date" class="sky-date" data-sky-date aria-label={en ? 'Choose date in Kyoto' : '京都の日付を選ぶ'} disabled />
+      </label>
       <label class="season-picker">{en?'Seasonal scenery':'季節の演出'}
         <select data-season aria-label={en?'Choose seasonal scenery':'季節の演出を選ぶ'}>
           <option value="auto">{en?'Current month':'いまの季節'}</option>
@@ -418,8 +429,9 @@ const kuasGalleryHref =
   .explore-touch, .explore-touch-hint, .explore-help,
   .explore-touch .explore-time, .explore-time-hint,
   .sky-toggle, .sky-close, .season-pills { display: none; }
-  .season-picker { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; font-size: 11px; color: var(--on-dark); }
-  .season-picker select { min-height: 32px; max-width: 145px; padding: 3px 9px; border: 1px solid rgba(255,255,255,.2); border-radius: 8px; background: #15202d; color: var(--on-dark); font: inherit; }
+  .season-picker, .sky-date-picker { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 11px; color: var(--on-dark); }
+  .season-picker select, .sky-date { min-height: 32px; max-width: 148px; padding: 3px 9px; border: 1px solid rgba(255,255,255,.2); border-radius: 8px; background: #15202d; color: var(--on-dark); font: inherit; color-scheme: dark; }
+  .sky-date:disabled { opacity: .45; }
   .explore-toggle:hover, .explore-help:hover { background-color: rgba(22,67,72,.72); }
   .explore-toggle:focus-visible, .explore-help:focus-visible { outline: 2px solid white; outline-offset: 3px; }
   .is-exploring .copy,.is-exploring .scrim,.is-exploring .scroll-cue { opacity: 0; visibility: hidden; pointer-events: none; }
@@ -445,6 +457,7 @@ const kuasGalleryHref =
   }
   .no-3d .views, .no-3d .spot-nav { display: none; }
   .no-3d .time-control, .no-3d .season-picker, .no-3d .season-pills { display: none; }
+  .no-3d .sky-date-picker, .no-3d .sky-mode-row { display: none; }
   .scene-finishing {
     position: absolute;
     z-index: 3;
@@ -616,14 +629,17 @@ const kuasGalleryHref =
     /* A fixed width: sized to its text, the panel grew with longer phase and moon names
        (マジックアワー at dawn and dusk), moving the slider under a held pointer so a drag
        flipped between two times every frame. */
-    width: 256px;
+    width: 278px;
     max-width: 360px;
   }
 
   /* Slider proportions and transparent native thumb adapted from Glisse (MIT). */
-  .time-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 11px; }
-  .time-heading button { border: 0; border-radius: 999px; padding: 5px 12px; color: inherit; background: rgba(255,255,255,.1); font: inherit; cursor: pointer; }
+  .time-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; font-size: 11px; }
+  .time-actions { display: inline-flex; align-items: center; gap: 5px; }
+  .time-heading button { border: 0; border-radius: 999px; padding: 5px 10px; color: inherit; background: rgba(255,255,255,.1); font: inherit; cursor: pointer; touch-action: manipulation; }
   .time-heading button[aria-pressed='true'] { background: rgba(255,255,255,.23); }
+  .time-heading button[data-time-play][aria-pressed='true'] { background: rgba(100,190,198,.34); box-shadow: inset 0 0 0 1px rgba(145,224,232,.55); }
+  .time-heading button:disabled { opacity: .45; cursor: default; }
   .time-heading button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
   .time-slider { position: relative; height: 40px; }
   .time-track { position: absolute; inset: 17px 0 auto; height: 6px; overflow: hidden; border-radius: 3px; background: rgba(255,255,255,.2); pointer-events: none; }
@@ -669,12 +685,16 @@ const kuasGalleryHref =
     font-size: 28px;
     line-height: 1;
     color: var(--brand);
+    cursor: ew-resize;
+    touch-action: none;
   }
 
+  .solar-meta,
   .moon {
     grid-column: 1 / -1;
     font-weight: 500;
-    opacity: 0.75;
+    opacity: 0.78;
+    font-size: 11.5px;
   }
 
   /* campus & spot view cards */
@@ -1556,6 +1576,9 @@ const kuasGalleryHref =
       font-size: 12px;
     }
     .hero.is-sky-open .sky-chip .clock { font-size: 22px; }
+    .hero.is-sky-open .sky-chip .solar-meta { font-size: 11px; flex-basis: 100%; }
+    .hero.is-sky-open .sky-chip .sky-date-picker { margin-top: 4px; }
+    .hero.is-sky-open .sky-chip .sky-date { min-height: 28px; padding: 2px 8px; }
     .hero.is-sky-open .sky-chip [data-moon] { font-size: 11px; opacity: 0.78; }
     .hero.is-sky-open .sky-chip [data-moon-times] { display: none; }
     .hero.is-sky-open .sky-chip .time-heading { margin-top: 2px; font-size: 11px; }
