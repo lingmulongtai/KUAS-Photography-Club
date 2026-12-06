@@ -13,6 +13,7 @@ import { decodeViewHash, encodeViewHash, isViewShareHash } from './view-share';
 import { CINEMA_CUTS, createCinemaController, resolveCutStartMinutes, type CinemaCut } from './cinema-mode';
 import type { HeroTrip } from './labels';
 import type {Season} from './seasons';
+import type { LiveKyotoWeather } from '../../lib/jma-weather';
 
 interface SceneDriver {
   mountStage: typeof import('../gl/stage').mountStage;
@@ -222,6 +223,9 @@ export function startHome(driver?: SceneDriver) {
   const speedButton = hero.querySelector<HTMLButtonElement>('[data-time-speed]');
   const dateInput = hero.querySelector<HTMLInputElement>('[data-sky-date]');
   const starlightToggle = hero.querySelector<HTMLButtonElement>('[data-starlight-toggle]');
+  const liveWeatherToggle = hero.querySelector<HTMLButtonElement>('[data-live-weather-toggle]');
+  const liveWeatherLabel = hero.querySelector<HTMLElement>('[data-live-weather-label]');
+  const liveWeatherMeta = hero.querySelector<HTMLElement>('[data-live-weather-meta]');
   const shareButton = hero.querySelector<HTMLButtonElement>('[data-share-view]');
   const shareToast = hero.querySelector<HTMLElement>('[data-share-toast]');
   const contextNotice = hero.querySelector<HTMLElement>('[data-context-lost]');
@@ -699,6 +703,7 @@ export function startHome(driver?: SceneDriver) {
           hero.classList.remove('is-finishing-3d');
           hero.classList.add('is-ready'); spotSelect.disabled=false;exploreToggle.disabled=false;timeSlider.disabled=false;skyToggle.disabled=false;
           if (starlightToggle) starlightToggle.disabled = false;
+          if (liveWeatherToggle) liveWeatherToggle.disabled = false;
           if (shareButton) shareButton.disabled = false;
           if (cinemaToggle) cinemaToggle.disabled = false;
           if (minimalToggle) minimalToggle.disabled = false;
@@ -1048,6 +1053,7 @@ export function startHome(driver?: SceneDriver) {
     seasonCustom.sync();
     if (sceneReady && demo) describeView(demo.mode, viewArrived);
     showTimeStatus(shown());
+    syncLiveWeatherUi();
     demo?.invalidateLabels?.();
   });
 
@@ -1083,6 +1089,71 @@ export function startHome(driver?: SceneDriver) {
     demo?.setStarlight(enabled);
   };
   starlightToggle?.addEventListener('click', () => applyStarlight(!starlightOn));
+
+  let liveWeather: LiveKyotoWeather | null = null;
+  let liveWeatherState: 'off' | 'loading' | 'on' | 'error' = 'off';
+  let liveWeatherAbort: AbortController | null = null;
+  const syncLiveWeatherUi = () => {
+    const active = liveWeatherState === 'on' || liveWeatherState === 'loading';
+    liveWeatherToggle?.setAttribute('aria-pressed', String(active));
+    if (liveWeatherLabel) {
+      liveWeatherLabel.textContent = en ? 'Live Kyoto weather (JMA)' : 'きょうの気象（気象庁）';
+    }
+    if (!liveWeatherMeta) return;
+    if (liveWeatherState === 'loading') {
+      liveWeatherMeta.hidden = false;
+      liveWeatherMeta.textContent = en ? 'Fetching JMA Kyoto weather…' : '気象庁の京都気象を取得中…';
+    } else if (liveWeatherState === 'error') {
+      liveWeatherMeta.hidden = false;
+      liveWeatherMeta.textContent = en ? 'JMA weather unavailable; using seasonal sky' : '取得失敗のため標準の空を表示しています';
+    } else if (liveWeatherState === 'on' && liveWeather) {
+      const parts = [en ? liveWeather.summaryEn : liveWeather.summaryJa];
+      if (liveWeather.tempC !== null) parts.push(en ? `${liveWeather.tempC.toFixed(1)}°C` : `${liveWeather.tempC.toFixed(1)}℃`);
+      if (liveWeather.humidityPct !== null) parts.push(`${Math.round(liveWeather.humidityPct)}%`);
+      parts.push(en ? 'JMA' : '気象庁');
+      liveWeatherMeta.hidden = false;
+      liveWeatherMeta.textContent = parts.join(' · ');
+    } else {
+      liveWeatherMeta.hidden = true;
+      liveWeatherMeta.textContent = '';
+    }
+  };
+  syncLiveWeatherUi();
+  liveWeatherToggle?.addEventListener('click', async () => {
+    if (liveWeatherState === 'on' || liveWeatherState === 'loading') {
+      liveWeatherAbort?.abort();
+      liveWeatherAbort = null;
+      liveWeatherState = 'off';
+      liveWeather = null;
+      demo?.setLiveWeather(null);
+      syncLiveWeatherUi();
+      return;
+    }
+    liveWeatherAbort?.abort();
+    const ctrl = new AbortController();
+    liveWeatherAbort = ctrl;
+    const timer = window.setTimeout(() => ctrl.abort(), 9000);
+    liveWeatherState = 'loading';
+    syncLiveWeatherUi();
+    try {
+      const res = await fetch('/api/kyoto-weather.json', { signal: ctrl.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as LiveKyotoWeather;
+      if (liveWeatherAbort !== ctrl || data?.source !== 'jma') return;
+      liveWeather = data;
+      liveWeatherState = 'on';
+      demo?.setLiveWeather(data);
+    } catch {
+      if (liveWeatherAbort !== ctrl) return;
+      liveWeather = null;
+      liveWeatherState = 'error';
+      demo?.setLiveWeather(null);
+    } finally {
+      window.clearTimeout(timer);
+      if (liveWeatherAbort === ctrl) liveWeatherAbort = null;
+      syncLiveWeatherUi();
+    }
+  });
   let shareToastTimer = 0;
   const showShareToast = (msg: string) => {
     if (!shareToast) return;

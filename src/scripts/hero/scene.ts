@@ -47,7 +47,8 @@ import { buildCampusSteps, campusTreeSpots } from './campus';
 import { buildClouds } from './clouds';
 import { cloudVolumeScale, createCloudBlur } from './cloud-blur';
 import { createCloudHistory } from './cloud-history';
-import {createCloudClock,createCloudMotion,createCloudShadowMotion} from './cloud-weather';
+import {createCloudClock,createCloudMotion,createCloudShadowMotion,liveCloudWeather} from './cloud-weather';
+import type { LiveKyotoWeather } from '../../lib/jma-weather';
 import { createLookRotation, createViewZoom, mountLookControls, wheelZoomRatio } from './look-controls';
 import {createKamoChannel,kamoMask} from './kamo-channel';
 import {buildBridges} from './bridges';
@@ -184,6 +185,7 @@ export function createHero(
   cancelPendingCut(): void;
   setCinemaActive(active: boolean): void;
   setSeason(season: Season): void;
+  setLiveWeather(weather: LiveKyotoWeather | null): void;
   setStarlight(enabled: boolean): void;
   readonly starlight: boolean;
   setLanguage(lang: 'ja' | 'en'): void;
@@ -230,7 +232,8 @@ export function createHero(
   const meteors = buildMeteors(opts.quality);
   // ?clouds=<seed> pins the visit's weather so a sky can be reproduced in QA
   const cloudSeed=Number(new URLSearchParams(location.search).get('clouds'));
-  const clouds = buildClouds(env, Number.isInteger(cloudSeed)&&cloudSeed>0?cloudSeed:undefined, opts.quality, climateOf('auto',jstParts(opts.now()).month));
+  const liveSeed=Number.isInteger(cloudSeed)&&cloudSeed>0?cloudSeed:Math.floor(Math.random()*4294967296);
+  const clouds = buildClouds(env, liveSeed, opts.quality, climateOf('auto',jstParts(opts.now()).month));
   const cloudClock=createCloudClock();
   const cloudMotion=createCloudMotion();
   const cloudShadowMotion=createCloudShadowMotion();
@@ -1531,6 +1534,7 @@ export function createHero(
   let lastStatus = '';
 
   let season:Season=opts.initialShare?.s??'auto';
+  let liveWeather:LiveKyotoWeather|null=null;
   let starlightEnabled=Boolean(opts.initialShare?.sl);
   let starlightMix=starlightEnabled?1:0;
   const SUMMER_ZENITH=new THREE.Color('#0a44b8');
@@ -1561,8 +1565,17 @@ export function createHero(
         shadow.setRegion(shadowRegion(VIEW,eye));
       }
     }
-    env.uSpring.value=weights.spring;env.uSummer.value=weights.summer;env.uAutumn.value=weights.autumn;env.uSnow.value=weights.snow;
-    snow.points.visible=weights.snow>0;
+    const snowWeight = liveWeather && season === 'auto' && liveWeather.snowIntensity > 0
+      ? Math.max(weights.snow, liveWeather.snowIntensity)
+      : weights.snow;
+    env.uSpring.value=weights.spring;env.uSummer.value=weights.summer;env.uAutumn.value=weights.autumn;env.uSnow.value=snowWeight;
+    snow.points.visible=snowWeight>0;
+    env.uFogDensity.value = !liveWeather ? 4.5e-5
+      : liveWeather.category === 'rain' || liveWeather.category === 'snow' ? 7.0e-5
+      : liveWeather.category === 'storm' ? 6.4e-5
+      : liveWeather.category === 'cloudy' ? 5.4e-5
+      : liveWeather.category === 'clear' ? 3.6e-5
+      : 4.5e-5;
     const summerDay=weights.summer*THREE.MathUtils.smoothstep(alt,4,20);
     const summerDusk=weights.summer*THREE.MathUtils.smoothstep(alt,-4,3)*(1-THREE.MathUtils.smoothstep(alt,6,18));
     env.uSunDir.value.set(...directionFrom(sun));
@@ -2467,6 +2480,12 @@ export function createHero(
     /** Fly to the campus or back to the view from Shogunzuka. */
     flyTo: (target) => flyTo(target),
     setSeason(value){season=value;},
+    setLiveWeather(next){
+      liveWeather=next;
+      clouds.setLiveWeather(next?liveCloudWeather(next,liveSeed,climateOf(season,jstParts(opts.now()).month)):null);
+      cloudHistory.invalidate();
+      mustPaint=true;
+    },
     setStarlight(enabled){starlightEnabled=Boolean(enabled);mustPaint=true;},
     get starlight(){return starlightEnabled;},
     setLanguage(language) {

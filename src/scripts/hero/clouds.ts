@@ -385,6 +385,19 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
   mesh.renderOrder = 2;
   mesh.frustumCulled = false;
   let shown = climate;
+  let liveOverride: CloudWeather | null = null;
+  const applyWeather = (next: CloudWeather) => {
+    weather = next;
+    uniforms.uCover.value = weather.cover;
+    uniforms.uClear.value = weather.clear;
+    uniforms.uStyle.value = weather.style;
+    uniforms.uBase.value = weather.base;
+    uniforms.uTop.value = weather.top;
+    uniforms.uCirrus.value = weather.cirrus;
+    uniforms.uAlto.value = weather.alto;
+    uniforms.uOffset.value.set(...weather.offset);
+    syncShadowEnv(weather);
+  };
   return {
     mesh, uniforms, columnMesh: columns.mesh,
     restored() {
@@ -401,20 +414,17 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
       env.uCloudShadowColumns.value = columns.uniforms.uCloudColumns.value ?? EMPTY_CLOUD_COLUMNS;
     },
     get weather() { return weather; },
+    /** Override sky with opt-in live Kyoto weather, or pass null to restore seasonal procedural sky. */
+    setLiveWeather(next: CloudWeather | null) {
+      liveOverride = next;
+      applyWeather(next ?? cloudWeather(seed, shown));
+    },
     /** Redraw the sky for another season (the same visit keeps its seed). */
     setClimate(next: Climate) {
       if (next === shown) return;
       shown = next;
-      weather = cloudWeather(seed, next);
-      uniforms.uCover.value = weather.cover;
-      uniforms.uClear.value = weather.clear;
-      uniforms.uStyle.value = weather.style;
-      uniforms.uBase.value = weather.base;
-      uniforms.uTop.value = weather.top;
-      uniforms.uCirrus.value = weather.cirrus;
-      uniforms.uAlto.value = weather.alto;
-      uniforms.uOffset.value.set(...weather.offset);
-      syncShadowEnv(weather);
+      if (liveOverride) return;
+      applyWeather(cloudWeather(seed, next));
     },
   };
 }

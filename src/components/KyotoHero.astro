@@ -236,7 +236,12 @@ const kuasGalleryHref =
           <span class="sky-mode-dot" aria-hidden="true"></span>
           <span>{en ? 'Starlight exposure' : '星景露出'}</span>
         </button>
+        <button type="button" class="sky-mode-btn" data-live-weather-toggle aria-pressed="false" disabled>
+          <span class="sky-mode-dot" aria-hidden="true"></span>
+          <span data-live-weather-label>{en ? 'Live Kyoto weather (JMA)' : 'きょうの気象（気象庁）'}</span>
+        </button>
       </div>
+      <p class="live-weather-meta" data-live-weather-meta hidden></p>
     </aside>
   </div>
 
@@ -509,6 +514,7 @@ const kuasGalleryHref =
   .no-3d .views, .no-3d .spot-nav { display: none; }
   .no-3d .time-control, .no-3d .season-picker, .no-3d .season-pills { display: none; }
   .no-3d .sky-date-picker, .no-3d .sky-mode-row { display: none; }
+  .no-3d .live-weather-meta { display: none; }
   .no-3d .share-view { display: none; }
   .no-3d .cinema-toggle { display: none; }
   .no-3d .minimal-toggle { display: none; }
@@ -1016,7 +1022,9 @@ const kuasGalleryHref =
   .time-slider:has(input:focus-visible) .time-thumb { outline: 2px solid white; outline-offset: 3px; }
   .time-slider:has(input:disabled) { opacity: .45; }
   .time-marks { display: flex; justify-content: space-between; font: 600 10px/1 var(--latin); color: rgba(255,255,255,.65); }
-  .sky-mode-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px; }
+  .sky-mode-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 6px; margin-top: 2px; }
+  .live-weather-meta { margin: 2px 0 0; font-size: 11px; line-height: 1.35; color: rgba(236, 244, 248, 0.86); }
+  .live-weather-meta[hidden] { display: none; }
   .sky-mode-btn { display: inline-flex; align-items: center; gap: 7px; border: 1px solid rgba(255,255,255,.2); border-radius: 999px; padding: 5px 11px; background: rgba(255,255,255,.08); color: inherit; font: 600 11px/1.2 var(--body); cursor: pointer; touch-action: manipulation; transition: background-color .2s, border-color .2s, opacity .2s; }
   .sky-mode-btn:hover:not(:disabled) { border-color: rgba(255,255,255,.42); }
   .sky-mode-btn[aria-pressed='true'] { background: rgba(100,190,198,.28); border-color: rgba(145,224,232,.65); }
