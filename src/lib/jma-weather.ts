@@ -43,9 +43,9 @@ export const JMA_KYOTO_STATION_ID = '61286';
 
 const JMA_STORM_CODES = new Set(['108', '119', '140', '208', '219', '240', '306', '308', '350']);
 const JMA_SNOW_CODES = new Set([
-  '104', '105', '115', '116', '117', '181',
-  '204', '205', '215', '216', '217', '281',
-  '302', '303', '304', '309', '314', '315', '317', '322', '326', '327', '340', '361', '371',
+  '104', '105', '106', '107', '115', '116', '117', '160', '170', '181',
+  '204', '205', '206', '207', '215', '216', '217', '260', '270', '281',
+  '303', '304', '309', '314', '315', '317', '322', '326', '327', '340', '361', '371',
 ]);
 const JMA_CLEAR_CODES = new Set(['100', '123', '124', '130', '131']);
 const JMA_PARTLY_CLOUDY_CODES = new Set(['101', '110', '111', '120', '121', '132']);
@@ -53,7 +53,7 @@ const JMA_MOSTLY_CLOUDY_CODES = new Set(['201', '210', '211', '223']);
 const JMA_OVERCAST_CODES = new Set(['200', '209', '231']);
 
 const MAX_JMA_BYTES = 512 * 1024;
-const JMA_TIMEOUT_MS = 7000;
+const JMA_TIMEOUT_MS = 6000;
 const AMEDAS_URL_RE = /^https:\/\/www\.jma\.go\.jp\/bosai\/amedas\/data\/point\/61286\/\d{8}_(00|03|06|09|12|15|18|21)\.json$/;
 
 export function classifyJmaWeatherCode(code: string | null | undefined): {
@@ -224,12 +224,17 @@ export function buildLiveKyotoWeather(
       summaryJa = `${summaryJa}・積雪`;
       summaryEn = `${summaryEn} (Snow cover)`;
     }
-  } else if (amedas?.precip1hMm !== null && amedas?.precip1hMm !== undefined && amedas.precip1hMm >= 1) {
-    if (category === 'clear' || category === 'partly-cloudy' || category === 'cloudy') {
-      category = 'rain';
-      cloudFraction = Math.max(cloudFraction, 0.84);
-      summaryJa = '雨';
-      summaryEn = 'Rain';
+  } else {
+    if (amedas?.snowCm === 0 && category === 'snow') {
+      snowIntensity = snowIntensity >= 0.7 ? 0.18 : 0;
+    }
+    if (amedas?.precip1hMm !== null && amedas?.precip1hMm !== undefined && amedas.precip1hMm >= 1) {
+      if (category === 'clear' || category === 'partly-cloudy' || category === 'cloudy') {
+        category = 'rain';
+        cloudFraction = Math.max(cloudFraction, 0.84);
+        summaryJa = '雨';
+        summaryEn = 'Rain';
+      }
     }
   }
 
@@ -253,8 +258,8 @@ export function buildLiveKyotoWeather(
   };
 }
 
-async function readBoundedText(url: string, request: typeof fetch): Promise<string> {
-  const res = await request(url, { signal: AbortSignal.timeout(JMA_TIMEOUT_MS), redirect: 'error' });
+async function readBoundedText(url: string, request: typeof fetch, signal: AbortSignal): Promise<string> {
+  const res = await request(url, { signal, redirect: 'error' });
   if (!res.ok) throw new Error(`JMA HTTP ${res.status}`);
   if (!res.body) return (await res.text()).slice(0, MAX_JMA_BYTES);
   const reader = res.body.getReader();
@@ -285,12 +290,13 @@ export async function fetchLiveKyotoWeather(
   request: typeof fetch = fetch,
   now = new Date(),
 ): Promise<LiveKyotoWeather> {
+  const deadline = AbortSignal.timeout(JMA_TIMEOUT_MS);
   const [forecastRes, amedasRes] = await Promise.allSettled([
-    readBoundedText(JMA_KYOTO_FORECAST_URL, request).then((t) => parseJmaForecast(JSON.parse(t))),
-    readBoundedText(JMA_AMEDAS_LATEST_URL, request).then(async (latest) => {
+    readBoundedText(JMA_KYOTO_FORECAST_URL, request, deadline).then((t) => parseJmaForecast(JSON.parse(t))),
+    readBoundedText(JMA_AMEDAS_LATEST_URL, request, deadline).then(async (latest) => {
       const pointUrl = amedasPointUrlFromLatest(latest);
       if (!pointUrl) return null;
-      const pointText = await readBoundedText(pointUrl, request);
+      const pointText = await readBoundedText(pointUrl, request, deadline);
       return parseJmaAmedasPoint(JSON.parse(pointText));
     }),
   ]);

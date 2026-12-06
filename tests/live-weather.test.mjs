@@ -27,6 +27,9 @@ test('classifyJmaWeatherCode classifies JMA weather telops without CJK leaks in 
   assert.equal(classifyJmaWeatherCode('101').category, 'partly-cloudy');
   assert.equal(classifyJmaWeatherCode('200').category, 'cloudy');
   assert.equal(classifyJmaWeatherCode('300').category, 'rain');
+  assert.equal(classifyJmaWeatherCode('302').category, 'rain');
+  assert.equal(classifyJmaWeatherCode('106').category, 'snow');
+  assert.equal(classifyJmaWeatherCode('206').category, 'snow');
   assert.equal(classifyJmaWeatherCode('400').category, 'snow');
   assert.equal(classifyJmaWeatherCode('119').category, 'storm');
 });
@@ -69,7 +72,7 @@ test('parseJmaForecast & parseJmaAmedasPoint extract Kyoto 260010 forecast and q
       temp: [9.4, 0],
       humidity: [62, 0],
       wind: [3.2, 0],
-      windDirection: [12, 0], // WNW = 270 deg
+      windDirection: [12, 0], // W = 270 deg
       precipitation1h: [0.0, 0],
       snow: [null, 2],
     },
@@ -91,8 +94,10 @@ test('parseJmaForecast & parseJmaAmedasPoint extract Kyoto 260010 forecast and q
   assert.equal(obs.windFromDeg, 0);
 });
 
-test('fetchLiveKyotoWeather gracefully degrades and liveCloudWeather maps wind & bounds', async () => {
-  const mockFetch = async (url) => {
+test('fetchLiveKyotoWeather gracefully degrades, shares AbortSignal, and calibrates ground snow', async () => {
+  const seenSignals = [];
+  const mockFetch = async (url, init) => {
+    if (init?.signal) seenSignals.push(init.signal);
     if (url === JMA_KYOTO_FORECAST_URL) {
       return new Response(
         JSON.stringify([
@@ -128,7 +133,15 @@ test('fetchLiveKyotoWeather gracefully degrades and liveCloudWeather maps wind &
   const live = await fetchLiveKyotoWeather(mockFetch, new Date('2026-12-06T09:15:00Z'));
   assert.equal(live.category, 'snow');
   assert.ok(live.snowIntensity > 0.5);
+  assert.equal(seenSignals.length, 3);
+  assert.ok(seenSignals.every((s) => s === seenSignals[0]), 'forecast and 2-step AMeDAS share one deadline signal');
   assert.equal(CJK.test(live.summaryEn), false);
+
+  const noGroundSnow = buildLiveKyotoWeather(
+    { areaName: '京都府南部', reportDatetime: '2026-12-06T17:00:00+09:00', weatherCode: '104', weatherTextJa: '晴時々雪' },
+    { observedAt: '2026-12-06T18:00:00+09:00', tempC: 3.5, humidityPct: 60, windMs: 2, windFromDeg: 0, precip1hMm: 0, snowCm: 0 },
+  );
+  assert.equal(noGroundSnow.snowIntensity, 0, 'flurry telop with 0 cm ground snow avoids coating the basin');
 
   const cloud = liveCloudWeather(live, 42, 'winter');
   assert.ok(cloud.base >= 850 && cloud.top <= 8500);

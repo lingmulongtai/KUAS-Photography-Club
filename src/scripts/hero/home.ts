@@ -217,6 +217,7 @@ export function startHome(driver?: SceneDriver) {
   /* the sky follows the real time unless someone picks another time of today */
   const sky = createSkyTime();
   const shown = () => sky.shown(jstMinutes(new Date()), performance.now());
+  let disableLiveWeather = () => {};
   const timeSlider = hero.querySelector<HTMLInputElement>('#sky-time')!;
   const timeTrack = hero.querySelector<HTMLElement>('.time-slider')!;
   const nowButton = hero.querySelector<HTMLButtonElement>('[data-time="now"]')!;
@@ -351,6 +352,7 @@ export function startHome(driver?: SceneDriver) {
     else {
       const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
       selectedYmd = { year, month, day };
+      if (formatYmd(selectedYmd) !== formatYmd(jstParts(new Date()))) disableLiveWeather();
     }
     if (sky.live) {
       sky.scrub(wrapDay(shown()), jstMinutes(new Date()), performance.now());
@@ -1244,15 +1246,19 @@ export function startHome(driver?: SceneDriver) {
     }
   };
   syncLiveWeatherUi();
+  disableLiveWeather = () => {
+    if (liveWeatherState === 'off') return;
+    liveWeatherAbort?.abort();
+    liveWeatherAbort = null;
+    liveWeatherState = 'off';
+    liveWeather = null;
+    demo?.setLiveWeather(null);
+    syncLiveWeatherUi();
+    invalidateStage?.();
+  };
   liveWeatherToggle?.addEventListener('click', async () => {
     if (liveWeatherState === 'on' || liveWeatherState === 'loading') {
-      liveWeatherAbort?.abort();
-      liveWeatherAbort = null;
-      liveWeatherState = 'off';
-      liveWeather = null;
-      demo?.setLiveWeather(null);
-      syncLiveWeatherUi();
-      invalidateStage?.();
+      disableLiveWeather();
       return;
     }
     liveWeatherAbort?.abort();
