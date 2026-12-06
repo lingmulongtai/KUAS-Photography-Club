@@ -198,8 +198,8 @@ vec3 skyColor(vec3 dir){
 
   float mieWide = miePhase(cosA, .46) * (1. - exp(-viewAir * .22));
   float mieTight = miePhase(cosA, .84);
-  c += uGlow * sunExt * (mieWide * .55 + mieTight * .14) * dayVis;
-  c += uGlow * (pow(max(cosA, 0.), 12.) * .18 + pow(max(cosA, 0.), 300.) * .52);
+  c += uGlow * sunExt * (mieWide * .36 + mieTight * .09) * dayVis;
+  c += uGlow * (pow(max(cosA, 0.), 12.) * .12 + pow(max(cosA, 0.), 300.) * .38);
 
   // the glow of the city lights on the haze above the basin at night
   c += vec3(.016, .009, .004) * uCity * exp(-h * 14.);
@@ -217,7 +217,7 @@ vec3 hazeColor(vec3 dir){
   // haze lit by the sky; at night it stays darker than the sky behind it so buildings keep their silhouettes
   vec3 c = skyColor(d) * mix(.92, .55, uCity);
   float cosA = clamp(dot(normalize(dir), uSunDir), -1., 1.);
-  c += uSunLight * (miePhase(cosA, .62) * .08 + pow(max(cosA, 0.), 8.) * .035);
+  c += uSunLight * (miePhase(cosA, .62) * .045 + pow(max(cosA, 0.), 8.) * .025);
   return c;
 }
 
@@ -234,7 +234,7 @@ vec2 hazeOpticalDepths(vec3 wp){
   float kR = rFalloff * d.y;
   float shapeR = abs(kR) > 1e-4 ? (1. - exp(-kR)) / kR : 1.;
   float rayStart = smoothstep(1800., 9000., dist);
-  float tauR = 2.6e-5 * exp(-rFalloff * max(cameraPosition.y, 0.)) * dist * shapeR * rayStart;
+  float tauR = 2.6e-5 * exp(-rFalloff * max(cameraPosition.y, 0.)) * dist * shapeR * rayStart * mix(1., .2, uCity);
   return vec2(tauA, tauR);
 }
 
@@ -245,7 +245,7 @@ float hazeTransmittance(vec3 wp){
   float tauA = taus.x;
   float tauR = taus.y;
   // Leave nearby streets clear; very distant, less detailed mountains fade into the sky.
-  return exp(-(tauA + tauR * .85)) * (1. - smoothstep(18000., 55000., dist) * .16);
+  return exp(-(tauA + tauR)) * (1. - smoothstep(20000., 60000., dist) * .18);
 }
 
 /* Slow atmospheric scintillation: nearby lights stay quiet, distant neighbourhoods breathe.

@@ -36,9 +36,15 @@ export function discreteLaplacianCurvature(
   east:number,
   north:number,
   south:number,
-  scale=14,
+  dW=200,
+  dE=200,
+  dN=200,
+  dS=200,
+  scale=0.006,
 ):number{
-  return THREE.MathUtils.clamp((0.25*(west+east+north+south)-center)/scale,-1,1);
+  const d2x=dW>0&&dE>0?(2*((east-center)/dE-(center-west)/dW))/(dW+dE):0;
+  const d2z=dN>0&&dS>0?(2*((south-center)/dS-(center-north)/dN))/(dN+dS):0;
+  return THREE.MathUtils.clamp((d2x+d2z)/scale,-1,1);
 }
 
 async function patchGeometry(box:Box, kyoto:Box, ground:Ground,fine:Grid[],current:()=>boolean) {
@@ -89,6 +95,10 @@ async function patchGeometry(box:Box, kyoto:Box, ground:Ground,fine:Grid[],curre
         pos[(j*columns+east)*3+1],
         pos[(north*columns+i)*3+1],
         pos[(south*columns+i)*3+1],
+        xs[i]-xs[west],
+        xs[east]-xs[i],
+        zs[j]-zs[north],
+        zs[south]-zs[j],
       );
     }
     if(!hasFrameBudget(performance.now()-sliceStart) && !await giveFrame())return null;
@@ -260,7 +270,7 @@ const fragmentShader = `
     float snowCover=0.;
     if(uSnow>.001){
       snowCover=snowCoverAt(n,vWorld,vCurvature);
-      albedo=seasonalSurfaceCurved(albedo,n,vWorld,vCurvature);
+      albedo=snowMixAlbedo(albedo,vWorld,snowCover);
     }
     vec3 lit=shade(albedo,n,vWorld,sh);
     if(uSnow>.001)lit=applySnowShading(lit,n,vWorld,sh,snowCover);

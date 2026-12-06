@@ -438,7 +438,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
           vec3 nD = textureLod(uNormalFar, curvUv + curvStep.yx, 0.).xyz * 2. - 1.;
           snowCurv = clamp(-((nR.x - nL.x) + (nD.z - nU.z)) * 2.2, -1., 1.) * basin;
           snowCover = snowCoverAt(n, vWorld, snowCurv);
-          albedo = seasonalSurfaceCurved(albedo, n, vWorld, snowCurv);
+          albedo = snowMixAlbedo(albedo, vWorld, snowCover);
         }
         float sh = sunShadow(vWorld, n);
         float litLift = 1. + .13 * smoothstep(.64, .96, sh) * uSunbreak;
@@ -511,7 +511,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
           // exact surveyedGroundAlbedo and live sunShadow so z=36000 shows zero color or shadow seam.
           float outerBlend=1.-inside(uAerialWideBox,p,1200.);
           if(outerBlend>0.){
-            vec3 albedoOuter = (uSnow > .001 ? seasonalSurfaceCurved(surveyedGroundAlbedo(surveyPhoto), n, vWorld, snowCurv) : surveyedGroundAlbedo(surveyPhoto)) * litLift;
+            vec3 albedoOuter = (uSnow > .001 ? snowMixAlbedo(surveyedGroundAlbedo(surveyPhoto), vWorld, snowCover) : surveyedGroundAlbedo(surveyPhoto)) * litLift;
             vec3 outerCol = shade(albedoOuter, n, vWorld, sh);
             if (uSnow > .001) outerCol = applySnowShading(outerCol, n, vWorld, sh, snowCover);
             col = mix(col, outerCol, outerBlend);

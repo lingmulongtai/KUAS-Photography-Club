@@ -33,17 +33,21 @@ test('ENV_GLSL implements physical Mie/Rayleigh scattering, Chappuis ozone, and 
   assert.match(ENV_GLSL, /vec2\s+hazeOpticalDepths\s*\(\s*vec3\s+wp\s*\)/);
   assert.match(ENV_GLSL, /miePhase\s*\(\s*cosA\s*,\s*\.46\s*\)/);
   assert.match(ENV_GLSL, /miePhase\s*\(\s*cosA\s*,\s*\.84\s*\)/);
+  assert.match(ENV_GLSL, /tauR[\s\S]*mix\s*\(\s*1\.\s*,\s*\.2\s*,\s*uCity\s*\)/);
 
   const applyMatch = ENV_GLSL.match(/vec3\s+applyHaze\s*\([^)]*\)\s*\{([\s\S]*?)\n\}/);
   assert.ok(applyMatch, 'applyHaze function should exist in ENV_GLSL');
   assert.match(applyMatch[1], /\btauA\b/);
   assert.match(applyMatch[1], /\btauR\b/);
   assert.match(applyMatch[1], /\brayleighCol\b/);
+  assert.match(applyMatch[1], /smoothstep\s*\(\s*20000\.\s*,\s*60000\.\s*,\s*dist\s*\)\s*\*\s*\.18/);
 
   const trMatch = ENV_GLSL.match(/float\s+hazeTransmittance\s*\([^)]*\)\s*\{([\s\S]*?)\n\}/);
   assert.ok(trMatch, 'hazeTransmittance function should exist in ENV_GLSL');
   assert.match(trMatch[1], /\btauA\b/);
   assert.match(trMatch[1], /\btauR\b/);
+  assert.match(trMatch[1], /exp\s*\(\s*-\s*\(\s*tauA\s*\+\s*tauR\s*\)\s*\)/);
+  assert.match(trMatch[1], /smoothstep\s*\(\s*20000\.\s*,\s*60000\.\s*,\s*dist\s*\)\s*\*\s*\.18/);
 });
 
 test('ENV_GLSL has no inverted numeric smoothstep bounds (edge0 >= edge1)', () => {
