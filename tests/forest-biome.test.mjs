@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { decodeForestBiome, sampleForestBiome } from '../src/scripts/hero/forest-biome.ts';
 import { evergreenShare, treeProfile } from '../src/scripts/hero/tree-profile.ts';
 
@@ -65,4 +66,30 @@ test('trees.ts and terrain.ts shaders include seasonal evergreen/deciduous diffe
   const pyBytes = encodeKfb1(0, 0, 20, 1, 1, [250]);
   assert.deepEqual([...pyBytes.subarray(0, 4)], [0x4b, 0x46, 0x42, 0x31]);
   assert.equal(sampleForestBiome(decodeForestBiome(pyBytes), 5, 5), 1);
+});
+
+test('shipped public/kyoto/forest-biome.bin matches terrain.json and classifies Kyoto woodlands', () => {
+  const gz = readFileSync(new URL('../public/kyoto/forest-biome.bin', import.meta.url));
+  const terrainMeta = JSON.parse(readFileSync(new URL('../public/kyoto/terrain.json', import.meta.url), 'utf8'));
+  assert.equal(terrainMeta.forestBiome?.file, 'forest-biome.bin');
+  assert.equal(terrainMeta.forestBiome?.bytes, gz.byteLength);
+
+  const raw = gunzipSync(gz);
+  const biome = decodeForestBiome(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength));
+  assert.equal(biome.step, 20);
+  assert.equal(sampleForestBiome(biome, 0, 0), null, 'downtown Shijo-Karasuma is non-forest');
+  assert.equal(sampleForestBiome(biome, 6950, -7600), 1, 'Mt. Hiei ridge is evergreen conifer woodland');
+  assert.equal(sampleForestBiome(biome, -8000, -100), 1, 'Arashiyama south slopes are evergreen woodland');
+
+  let deciduousRich = 0;
+  let evergreenRich = 0;
+  for (let i = 0; i < biome.cells.length; i++) {
+    const c = biome.cells[i];
+    if (c <= 250) {
+      if (c <= 100) deciduousRich++;
+      if (c >= 175) evergreenRich++;
+    }
+  }
+  assert.ok(deciduousRich > 500_000, `expected >500k deciduous-rich cells, got ${deciduousRich}`);
+  assert.ok(evergreenRich > 1_000_000, `expected >1M evergreen-rich cells, got ${evergreenRich}`);
 });

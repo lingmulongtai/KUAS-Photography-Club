@@ -264,10 +264,6 @@ const kuasGalleryHref =
         <button type="button" data-season-pill="winter" aria-pressed="false">{en ? 'Winter' : '冬'}</button>
       </div>
       <div class="sky-mode-row">
-        <button type="button" class="sky-mode-btn" data-starlight-toggle aria-pressed="false" disabled>
-          <span class="sky-mode-dot" aria-hidden="true"></span>
-          <span>{en ? 'Starlight exposure' : '星景露出'}</span>
-        </button>
         <button type="button" class="sky-mode-btn" data-live-weather-toggle aria-pressed="false" disabled>
           <span class="sky-mode-dot" aria-hidden="true"></span>
           <span data-live-weather-label>{en ? 'Live Kyoto weather (JMA)' : 'きょうの気象（気象庁）'}</span>
@@ -372,7 +368,7 @@ const kuasGalleryHref =
     </div>
   </div>
 
-  <p class="credit">{en ? 'Terrain & aerials: GSI · Buildings: GSI & PLATEAU (MLIT) · Forests: © OpenStreetMap contributors & ESA WorldCover 2021 · ' : '地形・航空写真：国土地理院　建物：国土地理院・PLATEAU（国土交通省）　森林：© OpenStreetMap contributors・ESA WorldCover 2021　'}<a href={local('/map-sources/')}>{en?'Sources':'出典'}</a></p>
+  <p class="credit">{en ? 'Terrain & aerials: GSI · Buildings: GSI & PLATEAU (MLIT) · Forests: © OpenStreetMap contributors, ESA WorldCover 2021 & JAXA HRLULC · Sky & Weather: Yale BSC5 & JMA · ' : '地形・航空写真：国土地理院　建物：国土地理院・PLATEAU（国土交通省）　森林：© OpenStreetMap contributors・ESA WorldCover 2021・JAXA HRLULC　星空・気象：Yale BSC5・気象庁　'}<a href={local('/map-sources/')}>{en?'Sources':'出典'}</a></p>
   <a class="scroll-cue" href="#intro"><span>{en ? 'About the club' : '写真部の紹介へ'}</span></a>
 </section>
 

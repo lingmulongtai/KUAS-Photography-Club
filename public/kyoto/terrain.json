@@ -568,5 +568,9 @@
   "nx": 251,
   "nz": 201,
   "file": "kansai/districts/nara.bin"
+ },
+ "forestBiome": {
+  "file": "forest-biome.bin",
+  "bytes": 983918
  }
 }

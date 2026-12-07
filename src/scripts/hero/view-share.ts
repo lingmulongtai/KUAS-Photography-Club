@@ -13,7 +13,6 @@ export interface ViewShareState {
   d?: string;
   t?: number;
   s?: Season;
-  sl?: boolean;
 }
 
 const VALID_SEASONS = new Set<Season>(['auto', 'spring', 'summer', 'autumn', 'winter']);
@@ -127,8 +126,6 @@ export function encodeViewHash(state: ViewShareState): string {
     parts.push(`s=${state.s}`);
   }
 
-  if (state.sl) parts.push('sl=1');
-
   return `#${parts.join('&')}`;
 }
 
@@ -197,9 +194,6 @@ export function decodeViewHash(hash: string): ViewShareState | null {
 
   const s = params.get('s') as Season | null;
   if (s && VALID_SEASONS.has(s)) out.s = s;
-
-  const sl = params.get('sl');
-  if (sl === '1' || sl === 'true') out.sl = true;
 
   return out;
 }

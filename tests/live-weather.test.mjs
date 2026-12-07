@@ -175,4 +175,8 @@ test('KyotoHero.astro, home.ts, and MapSources.astro wire opt-in JMA live weathe
 
   const sources = readFileSync(new URL('../src/components/MapSources.astro', import.meta.url), 'utf8');
   assert.match(sources, /https:\/\/www\.jma\.go\.jp\//);
+
+  const footer = readFileSync(new URL('../src/components/SiteFooter.astro', import.meta.url), 'utf8');
+  assert.match(footer, /https:\/\/www\.jma\.go\.jp\//);
+  assert.match(hero, /JMA/);
 });
