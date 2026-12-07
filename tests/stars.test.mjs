@@ -139,7 +139,10 @@ test('starlightNightFactor activates strictly at night and shaders/scene avoid i
 
   const sceneSrc = readFileSync(new URL('../src/scripts/hero/scene.ts', import.meta.url), 'utf8');
   const skySrc = readFileSync(new URL('../src/scripts/hero/sky.ts', import.meta.url), 'utf8');
-  assert.match(sceneSrc, /starlightNightFactor\(alt\)/);
+  const heroSrc = readFileSync(new URL('../src/components/KyotoHero.astro', import.meta.url), 'utf8');
+  assert.match(sceneSrc, /const starlightNight = starlightNightFactor\(alt\);/);
+  assert.doesNotMatch(sceneSrc, /starlightEnabled/);
+  assert.doesNotMatch(heroSrc, /data-starlight-toggle/);
   assert.doesNotMatch(sceneSrc, /smoothstep\(alt,\s*-1,\s*-9\)/);
   assert.doesNotMatch(skySrc, /smoothstep\(\.35,\s*\.02/);
 });

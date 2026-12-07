@@ -196,8 +196,6 @@ export function createHero(
   setCinemaActive(active: boolean): void;
   setSeason(season: Season): void;
   setLiveWeather(weather: LiveKyotoWeather | null): void;
-  setStarlight(enabled: boolean): void;
-  readonly starlight: boolean;
   setLanguage(lang: 'ja' | 'en'): void;
   setExploring(enabled: boolean): void;
   setTouchMove(forward: number, side: number, up: number, fast: boolean): void;
@@ -1557,8 +1555,6 @@ export function createHero(
 
   let season:Season=opts.initialShare?.s??'auto';
   let liveWeather:LiveKyotoWeather|null=null;
-  let starlightEnabled=Boolean(opts.initialShare?.sl);
-  let starlightMix=starlightEnabled?1:0;
   const SUMMER_ZENITH=new THREE.Color('#0a44b8');
   const SUMMER_MID=new THREE.Color('#3288e0');
   const SUMMER_HORIZON=new THREE.Color('#c8e8fa');
@@ -1646,9 +1642,7 @@ export function createHero(
     // moon new or down the sky fills with faint stars
     const moonlight = Math.pow(moon.illumination, 2) * moonUp;
     env.uStars.value = dark * (1.3 - 0.65 * moonlight);
-    const mixStep = opts.reducedMotion || dt <= 0 ? 1 : Math.min(1, dt * 2.5);
-    starlightMix += ((starlightEnabled ? 1 : 0) - starlightMix) * mixStep;
-    const starlightNight = starlightMix * starlightNightFactor(alt);
+    const starlightNight = starlightNightFactor(alt);
     celestial.setBoost(starlightNight);
     celestial.setSidereal(localSiderealAngle(date, KYOTO.lon));
 
@@ -2653,8 +2647,6 @@ export function createHero(
       cloudHistory.invalidate();
       mustPaint=true;
     },
-    setStarlight(enabled){starlightEnabled=Boolean(enabled);mustPaint=true;},
-    get starlight(){return starlightEnabled;},
     setLanguage(language) {
       labelLanguage = language;
       labels?.setLanguage(language);
@@ -2677,7 +2669,6 @@ export function createHero(
             }
           : {}),
         s: season,
-        sl: starlightEnabled,
       };
     },
     setTouchMove(forward,side,up,fast){

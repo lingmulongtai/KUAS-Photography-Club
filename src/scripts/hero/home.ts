@@ -224,7 +224,6 @@ export function startHome(driver?: SceneDriver) {
   const playButton = hero.querySelector<HTMLButtonElement>('[data-time-play]');
   const speedButton = hero.querySelector<HTMLButtonElement>('[data-time-speed]');
   const dateInput = hero.querySelector<HTMLInputElement>('[data-sky-date]');
-  const starlightToggle = hero.querySelector<HTMLButtonElement>('[data-starlight-toggle]');
   const liveWeatherToggle = hero.querySelector<HTMLButtonElement>('[data-live-weather-toggle]');
   const liveWeatherLabel = hero.querySelector<HTMLElement>('[data-live-weather-label]');
   const liveWeatherMeta = hero.querySelector<HTMLElement>('[data-live-weather-meta]');
@@ -286,7 +285,6 @@ export function startHome(driver?: SceneDriver) {
   let wakeLock: WakeLockSentinel | null = null;
   let wakeLockPending = false;
   let invalidateStage: (() => void) | null = null;
-  let starlightOn = Boolean(initialShare?.sl);
   const TIMELAPSE_SPEEDS = [60, 180, 360] as const;
   let speedIndex = 0;
   let playRaf = 0;
@@ -460,7 +458,6 @@ export function startHome(driver?: SceneDriver) {
     syncNowButtons(false);
     updateSlider(initialShare.t);
   }
-  if (starlightToggle) starlightToggle.setAttribute('aria-pressed', String(starlightOn));
 
   const onStatus = (s: HeroStatus) => {
     const timeText = hhmm(s.minutes);
@@ -736,7 +733,6 @@ export function startHome(driver?: SceneDriver) {
         onReady: () => {
           hero.classList.remove('is-finishing-3d');
           hero.classList.add('is-ready'); spotSelect.disabled=false;exploreToggle.disabled=false;timeSlider.disabled=false;skyToggle.disabled=false;
-          if (starlightToggle) starlightToggle.disabled = false;
           if (liveWeatherToggle) liveWeatherToggle.disabled = false;
           if (shareButton) shareButton.disabled = false;
           if (cinemaToggle) cinemaToggle.disabled = false;
@@ -1219,12 +1215,6 @@ export function startHome(driver?: SceneDriver) {
     seasonPills.forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.seasonPill===initialShare.s)));
     seasonCustom.sync();
   }
-  const applyStarlight = (enabled: boolean) => {
-    starlightOn = enabled;
-    starlightToggle?.setAttribute('aria-pressed', String(enabled));
-    demo?.setStarlight(enabled);
-  };
-  starlightToggle?.addEventListener('click', () => applyStarlight(!starlightOn));
 
   let liveWeather: LiveKyotoWeather | null = null;
   let liveWeatherState: 'off' | 'loading' | 'on' | 'error' = 'off';
@@ -1318,7 +1308,6 @@ export function startHome(driver?: SceneDriver) {
       ...(customDate && selectedYmd ? { d: formatYmd(selectedYmd) } : {}),
       ...(customTime ? { t: wrapDay(shown()) } : {}),
       s: seasonSelect.value as Season,
-      sl: starlightOn,
     });
     const url = `${location.origin}${location.pathname}${location.search}${hash}`;
     if (coarse && typeof navigator.share === 'function') {

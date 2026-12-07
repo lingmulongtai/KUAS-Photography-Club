@@ -21,9 +21,8 @@ test('encodeViewHash and decodeViewHash round-trip panorama, spot, campus, and s
     d: '2026-11-23',
     t: 1055,
     s: 'autumn',
-    sl: true,
   });
-  assert.equal(panoHash, '#v=inariRidge&y=-14.3&p=8.7&z=1.45&d=2026-11-23&t=1055&s=autumn&sl=1');
+  assert.equal(panoHash, '#v=inariRidge&y=-14.3&p=8.7&z=1.45&d=2026-11-23&t=1055&s=autumn');
   assert.deepEqual(decodeViewHash(panoHash), {
     v: 'inariRidge',
     m: 'city',
@@ -33,7 +32,11 @@ test('encodeViewHash and decodeViewHash round-trip panorama, spot, campus, and s
     d: '2026-11-23',
     t: 1055,
     s: 'autumn',
-    sl: true,
+  });
+  assert.deepEqual(decodeViewHash('#v=inariRidge&s=autumn&sl=1'), {
+    v: 'inariRidge',
+    m: 'city',
+    s: 'autumn',
   });
 
   const spotHash = encodeViewHash({ v: 'tower', m: 'city', y: 120, p: -12 });
