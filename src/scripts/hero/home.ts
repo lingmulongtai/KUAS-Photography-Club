@@ -9,25 +9,30 @@ import { enhanceSelect } from './custom-select';
 import type { AltitudePreset } from './free-explore';
 import { SPOTS, type SpotId } from '../../data/spots';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, PANORAMA_VIEWS, VIEWS, spotDestination } from './views';
-import { decodeViewHash, encodeViewHash, isViewShareHash } from './view-share';
-import { CINEMA_CUTS, createCinemaController, resolveCutStartMinutes, type CinemaCut } from './cinema-mode';
+import type { ViewShareState } from './view-share';
+import type { CinemaCut } from './cinema-mode';
 import type { HeroTrip } from './labels';
 import type {Season} from './seasons';
 import type { LiveKyotoWeather } from '../../lib/jma-weather';
-import { RIDE_SPEEDS, type RideSeat, type RideSnapshot } from './ride-mode';
+import type { RideSeat, RideSnapshot } from './ride-mode';
+
+const RIDE_SPEEDS = [0.5, 1, 2, 4] as const;
 
 interface SceneDriver {
   mountStage: typeof import('../gl/stage').mountStage;
   createHero: typeof import('./scene').createHero;
 }
 
-export function startHome(driver?: SceneDriver) {
+export async function startHome(driver?: SceneDriver) {
   const stage = document.querySelector<HTMLElement>('.stage[data-demo="hero"]');
   const hero = stage?.closest<HTMLElement>('.hero');
   if (!stage || !hero) return;
   let en = hero.dataset.lang === 'en';
-  const initialShare = decodeViewHash(location.hash);
-  if (isViewShareHash(location.hash) && typeof history !== 'undefined') {
+  const hasShareHash = location.hash.startsWith('#v=');
+  const initialShare: ViewShareState | null = hasShareHash
+    ? (await import('./view-share')).decodeViewHash(location.hash)
+    : null;
+  if (hasShareHash && typeof history !== 'undefined') {
     history.replaceState(history.state, '', location.pathname + location.search);
   }
   const framePanel = hero.querySelector<HTMLElement>('[data-frame-panel]')!;
@@ -260,6 +265,7 @@ export function startHome(driver?: SceneDriver) {
   const rideCallout = hero.querySelector<HTMLElement>('[data-ride-callout]');
   const rideMeta = hero.querySelector<HTMLElement>('[data-ride-meta]');
   let rideActive = false;
+  let rideStarting = false;
   let rideSeeking = false;
   let rideSpeedIdx = 1;
   let lastRideSnap: RideSnapshot | null = null;
@@ -270,7 +276,9 @@ export function startHome(driver?: SceneDriver) {
   const altPresetBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-alt-preset]'));
   const telemetryLeft = hero.querySelector<HTMLElement>('[data-telemetry-left]');
   const telemetryRight = hero.querySelector<HTMLElement>('[data-telemetry-right]');
-  const cinema = createCinemaController(CINEMA_CUTS, (cut) => resolveCutStartMinutes(cut, activeYmd()));
+  let cinemaMod: typeof import('./cinema-mode') | null = null;
+  let cinema: ReturnType<typeof import('./cinema-mode').createCinemaController> | null = null;
+  let cinemaStarting = false;
   let cinemaActive = false;
   let minimalActive = false;
   let dockSheet: 'spot' | 'sky' | null = null;
@@ -952,9 +960,11 @@ export function startHome(driver?: SceneDriver) {
     renderCinemaCaption(cinemaCut);
   };
   const applyCinemaCut = (cut: CinemaCut) => {
+    if (!cinema || !cinemaMod) return;
+    const mod = cinemaMod;
     cinemaCut = cut;
     renderCinemaCaption(cut);
-    const startMinutes = resolveCutStartMinutes(cut, activeYmd());
+    const startMinutes = mod.resolveCutStartMinutes(cut, activeYmd());
     const now = performance.now();
     sky.scrub(startMinutes, jstMinutes(new Date()), now);
     syncNowButtons(false);
@@ -966,20 +976,20 @@ export function startHome(driver?: SceneDriver) {
       void demo.cutTo(cut.target, { yaw: cut.yawOffset, pitch: cut.pitchOffset })
         .catch(() => false)
         .then((ok) => {
-          if (!cinemaActive || gen !== cinemaGen) return;
+          if (!cinemaActive || !cinema || gen !== cinemaGen) return;
           if (ok) {
             consecutiveCutFailures = 0;
             cinema.notifyReady();
             return;
           }
           consecutiveCutFailures++;
-          if (consecutiveCutFailures >= CINEMA_CUTS.length) stopCinema(true);
+          if (consecutiveCutFailures >= mod.CINEMA_CUTS.length) stopCinema(true);
           else cinema.skipFailed();
         });
     }
   };
   const stepCinema = (now: number) => {
-    if (!cinemaActive) {
+    if (!cinemaActive || !cinema || !cinemaMod) {
       cinemaRaf = 0;
       return;
     }
@@ -993,7 +1003,7 @@ export function startHome(driver?: SceneDriver) {
       demo?.cancelPendingCut();
       ++cinemaGen;
       consecutiveCutFailures++;
-      if (consecutiveCutFailures >= CINEMA_CUTS.length) {
+      if (consecutiveCutFailures >= cinemaMod.CINEMA_CUTS.length) {
         stopCinema(true);
         return;
       }
@@ -1024,7 +1034,7 @@ export function startHome(driver?: SceneDriver) {
     ++cinemaGen;
     cinemaCut = null;
     consecutiveCutFailures = 0;
-    cinema.stop();
+    cinema?.stop();
     if (cinemaRaf) cancelAnimationFrame(cinemaRaf);
     cinemaRaf = 0;
     cinemaLastMs = 0;
@@ -1110,11 +1120,17 @@ export function startHome(driver?: SceneDriver) {
     invalidateStage?.();
     if (restoreFocus || hudFocused) rideToggle?.focus({ preventScroll: true });
   };
-  const startRideUI = (routeId?: string) => {
-    if (!demo || !sceneReady) return;
+  const startRideUI = async (routeId?: string) => {
+    if (!demo || !sceneReady || rideStarting) return;
     if (cinemaActive) stopCinema(false);
     if (minimalActive) setMinimal(false);
-    const ok = demo.startRide(routeId ?? (rideRouteSelect.value || undefined));
+    rideStarting = true;
+    let ok = false;
+    try {
+      ok = await demo.startRide(routeId ?? (rideRouteSelect.value || undefined));
+    } finally {
+      rideStarting = false;
+    }
     if (!ok) return;
     rideActive = true;
     rideSpeedIdx = 1;
@@ -1134,12 +1150,23 @@ export function startHome(driver?: SceneDriver) {
     rideRouteCustom.trigger.focus({ preventScroll: true });
   };
 
-  const startCinema = () => {
-    if (!demo || !sceneReady || cinemaActive) return;
+  const startCinema = async () => {
+    if (!demo || !sceneReady || cinemaActive || cinemaStarting) return;
     if (rideActive) stopRideUI(false);
     if (minimalActive) setMinimal(false);
     if (sky.playing) stopTimelapse();
     if (skyOpen) setSkyOpen(false);
+    cinemaStarting = true;
+    try {
+      cinemaMod ??= await import('./cinema-mode');
+      cinema ??= cinemaMod.createCinemaController(
+        cinemaMod.CINEMA_CUTS,
+        (cut) => cinemaMod!.resolveCutStartMinutes(cut, activeYmd()),
+      );
+    } finally {
+      cinemaStarting = false;
+    }
+    if (cinemaActive || rideActive) return;
     cinemaActive = true;
     consecutiveCutFailures = 0;
     hero.classList.add('is-cinema');
@@ -1152,7 +1179,7 @@ export function startHome(driver?: SceneDriver) {
     const initialTel = demo.getTelemetry();
     renderTelemetry(initialTel);
     cinema.start(0);
-    applyCinemaCut(CINEMA_CUTS[0]);
+    applyCinemaCut(cinemaMod.CINEMA_CUTS[0]);
     if (cinemaCurtain) cinemaCurtain.style.opacity = '1';
     void requestWakeLock();
     cinemaLastMs = performance.now();
@@ -1303,6 +1330,7 @@ export function startHome(driver?: SceneDriver) {
     const base = demo.getShareState();
     const customDate = Boolean(selectedYmd);
     const customTime = !sky.live || sky.playing || customDate;
+    const { encodeViewHash } = await import('./view-share');
     const hash = encodeViewHash({
       ...base,
       ...(customDate && selectedYmd ? { d: formatYmd(selectedYmd) } : {}),
@@ -1347,10 +1375,10 @@ export function startHome(driver?: SceneDriver) {
   exploreToggle.addEventListener('click',()=>demo?.setExploring(!demo.exploring));
   cinemaToggle?.addEventListener('click', () => {
     if (cinemaActive) stopCinema(true);
-    else startCinema();
+    else void startCinema();
   });
-  cinemaPrev?.addEventListener('click', () => cinema.prev());
-  cinemaNext?.addEventListener('click', () => cinema.next());
+  cinemaPrev?.addEventListener('click', () => cinema?.prev());
+  cinemaNext?.addEventListener('click', () => cinema?.next());
   cinemaExit?.addEventListener('click', () => stopCinema(true));
   stage.addEventListener('pointerdown', (e) => {
     syncPresetBar();
@@ -1389,11 +1417,11 @@ export function startHome(driver?: SceneDriver) {
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
       e.stopImmediatePropagation();
-      cinema.next();
+      cinema?.next();
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
       e.stopImmediatePropagation();
-      cinema.prev();
+      cinema?.prev();
     }
   }, { capture: true });
   back.addEventListener('click', returnToPanorama);
@@ -1411,17 +1439,17 @@ export function startHome(driver?: SceneDriver) {
     setDockSheet(null);
     demo?.setExploring(!demo.exploring);
   });
-  dockCinemaBtn?.addEventListener('click', () => startCinema());
+  dockCinemaBtn?.addEventListener('click', () => void startCinema());
   dockRideBtn?.addEventListener('click', () => {
     setDockSheet(null);
     if (rideActive) stopRideUI(false, true);
-    else startRideUI();
+    else void startRideUI();
   });
   dockShareBtn?.addEventListener('click', () => shareButton?.click());
   dockExitBtn?.addEventListener('click', () => setMinimal(false, true));
   rideToggle?.addEventListener('click', () => {
     if (rideActive) stopRideUI(false, true);
-    else startRideUI();
+    else void startRideUI();
   });
   rideExitBtn?.addEventListener('click', () => stopRideUI(false, true));
   rideRouteSelect.addEventListener('change', () => {

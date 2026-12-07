@@ -34,9 +34,6 @@ import { BUILDINGS_BOX, CAMPUS_CENTER } from './geo';
 import { buildBeacons, buildLandmarks } from './landmarks';
 import { biwaSurface, buildWaterAsync, osakaWaterSurface, waterSteps, type BiwaSurface } from './water';
 import { createWaterReflection } from './water-reflection';
-import { buildBiwaBridges } from './biwa-bridges';
-import { buildKansaiAirportsAsync } from './airports';
-import { buildOsakaLandmarksAsync, inLandmarkTreeExclusion } from './osaka-landmarks';
 import { inYogoLake } from './yogo-shoreline';
 import { inAirportClearing } from './airports-data';
 import { createAdaptiveQuality } from './adaptive-quality';
@@ -80,21 +77,10 @@ import {replacesKyotoStation,STATION_CENTER} from './kyoto-station';
 import stationMatches from '../../data/kyoto-station-replacements.json';
 import {kawaramachiFacades} from './kawaramachi-facades';
 import {gionStreetscape} from './gion-streetscape';
-import {buildKameokaCampus,isKameokaBuilding,KAMEOKA_CENTER} from './kameoka-campus';
-import {kameokaClearing} from './kameoka-grounds';
-import {buildRailways} from './railways';
-import {buildAircraft} from './aircraft';
-import {distantBasin} from './distant-basin';
-import {buildSouthOverview,type OverviewBuilding} from './south-overview';
+import {isKameokaBuilding,KAMEOKA_CENTER} from './kameoka-campus-bounds';
+import type {OverviewBuilding} from './south-overview';
 import type {RailwayRoute} from './railway-path';
-import {
-  createRideController,
-  createRideSession,
-  RIDE_ROUTES,
-  type RideSeat,
-  type RideSession,
-  type RideSnapshot,
-} from './ride-mode';
+import type { RideSeat, RideSession, RideSnapshot } from './ride-mode';
 import {containsPhoto,createNearbyPhotos,type PhotoSheet} from './nearby-photos';
 import {
   applyAltitudePreset,
@@ -209,7 +195,7 @@ export function createHero(
   readonly mode: HeroMode;
   readonly view: HeroView;
   readonly orbiting: boolean;
-  startRide(routeId?: string): boolean;
+  startRide(routeId?: string): Promise<boolean>;
   stopRide(flyBack?: boolean): void;
   setRideRoute(routeId: string): boolean;
   setRideSeat(seat: RideSeat): void;
@@ -244,7 +230,8 @@ export function createHero(
   const DEFAULT_NEAR = 20;
   const RAIL_RIDE_NEAR = 4;
   const camera = new THREE.PerspectiveCamera(40, 1, DEFAULT_NEAR, 150000);
-  const aircraft=buildAircraft(env);scene.add(aircraft.mesh);
+  let aircraft: ReturnType<typeof import('./aircraft').buildAircraft> | null = null;
+  let aircraftGround: ((x: number, z: number) => number) | undefined;
   const sky = buildSkyDome(env);
   const celestial = buildCelestial(env, opts.quality);
   const meteors = buildMeteors(opts.quality);
@@ -485,7 +472,7 @@ export function createHero(
     ])) as Record<'south'|'osaka'|'north'|'tamba', Promise<Uint8Array | null>>;
     for(const pending of [elevatedData,railwaysData])void pending.catch(()=>{});
     const earlyPrograms: Promise<unknown>[] = [
-      ...[sky.mesh, celestial.group, meteors.group, snow.points, aircraft.mesh, clouds.mesh, clouds.columnMesh, cloudBlur.compositeMesh, cloudHistory.compositeMesh].map(prepare),
+      ...[sky.mesh, celestial.group, meteors.group, snow.points, clouds.mesh, clouds.columnMesh, cloudBlur.compositeMesh, cloudHistory.compositeMesh].map(prepare),
     ];
     const warmProgram = (object: THREE.Object3D) => { earlyPrograms.push(prepare(object)); };
     let eastTexture: Promise<THREE.Texture> | undefined;
@@ -748,6 +735,7 @@ export function createHero(
     let biwaMesh:BiwaSurface|undefined;
     const ensureLake=()=>lakeReady??=biwaSurface(env,terrain.uniforms,(x,z)=>regional?regional.ground(x,z):hf.height(x,z)).then(async lake=>{
       biwaMesh=lake;
+      const {buildBiwaBridges}=await import('./biwa-bridges');
       const biwaBridges=buildBiwaBridges(env);
       await Promise.all([prepare(lake),prepare(biwaBridges)]);
       scene.add(lake,biwaBridges);
@@ -758,6 +746,9 @@ export function createHero(
     loading.step();
     await yieldToBrowser();
     const [, buildings, lines, woodlandBytes] = await cityData;
+    let southOverviewMod: Promise<typeof import('./south-overview')> | undefined;
+    const getSouthOverview = () => (southOverviewMod ??= import('./south-overview'));
+    const {distantBasin}=await import('./distant-basin');
     const basinLod=distantBasin(env,scene,(x,z)=>hf.height(x,z),prepare);
     basinLod.register(buildings);
     updateBasinLod=()=>{
@@ -885,6 +876,7 @@ export function createHero(
       height:(x:number,z:number)=>regional?regional.ground(x,z):hf.height(x,z),
       normal:hf.normal.bind(hf),
     };
+    let landmarkTreeExclusionFn: ((x: number, z: number) => boolean) | null = null;
     const forest = createForest(env, forestTerrain, opts.quality, [
       { photo: basin.texture.image as HTMLImageElement, box: meta.aerialCity.box, uv:basin.sheets[0].uv },
       { photo: wide.image as HTMLImageElement, box: meta.aerialWide.box },
@@ -894,7 +886,7 @@ export function createHero(
       if(x>=b[0] && x<b[2] && z>=b[1] && z<b[3])return woodlandRaster.sample(x,z) || (island(x,z)?1:0);
       return regional?.canopy(x,z)??0;
     },
-    (x,z) => !!cultivated?.(x,z) || regionalCity?.excludesTree(x,z)===true || inAirportClearing(x,z) || inYogoLake(x,z) || inLandmarkTreeExclusion(x,z) || todaijiClearing(x,z) || buildingsMask(x,z) || outerExcluded(x,z) || rockGarden(x,z) || inariClearing(x,z) ||
+    (x,z) => !!cultivated?.(x,z) || regionalCity?.excludesTree(x,z)===true || inAirportClearing(x,z) || inYogoLake(x,z) || landmarkTreeExclusionFn?.(x,z)===true || todaijiClearing(x,z) || buildingsMask(x,z) || outerExcluded(x,z) || rockGarden(x,z) || inariClearing(x,z) ||
       replacesByodoin(x,z) || (roadsAndWater(x,z) && !island(x,z)) || fireClearing(x,z),
     [...campusTreeSpots(hf),...cherries], !cover, (x,z) => sampleForestBiome(forestBiome, x, z));
     let forestRefreshPending=false;
@@ -1039,10 +1031,11 @@ export function createHero(
     // one additional city is alive, and switching destinations never queues all four.
     let regionalDrive:typeof cars.update|null=null;
     let railDrive:((dt:number)=>void)|null=null;
-    const railwaysReady = railwaysData.then(bytes=>{
+    const railwaysReady = railwaysData.then(async bytes=>{
       const routes=(JSON.parse(new TextDecoder().decode(bytes)) as {routes:RailwayRoute[]}).routes;
       loadedRailways = new Map(routes.map(r => [r.id, r]));
       opts.onRailwaysReady?.(routes.map(r => r.id));
+      const {buildRailways}=await import('./railways');
       const railways=buildRailways(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
         transportLines.length?meta.basinTransport?.trackBox:undefined);
       basinLod.detail.add(railways.group);railDrive=railways.update;shadow.invalidate();
@@ -1148,6 +1141,7 @@ export function createHero(
         if(!current())throw new Error('Region superseded');
       };
       let campusNormal:THREE.Texture|null=null;
+      let regionKameokaClearing:((u:number,v:number)=>boolean)|null=null;
       let road!:ReturnType<typeof buildRoadField>,built!:THREE.Texture,bakeRegionRoads!:()=>void;
       let city:ReturnType<typeof buildCity>,lamps:ReturnType<typeof buildLamps>,traffic:ReturnType<typeof buildCars>;
       let mask:ReturnType<typeof createBuildingMask>,infrastructure:ReturnType<typeof infrastructureMask>;
@@ -1178,6 +1172,11 @@ export function createHero(
       group.add(buildIslands(env,hf,data.lines));
       await step();
       if(detailedCampus){
+        const [{buildKameokaCampus},{kameokaClearing}]=await Promise.all([
+          import('./kameoka-campus'),
+          import('./kameoka-grounds'),
+        ]);
+        regionKameokaClearing=kameokaClearing;
         const campus=buildKameokaCampus(env,hf);group.add(campus);casts(campus);
         if(meta.kameokaCampus) {
           const grid = meta.kameokaCampus.elevation;
@@ -1256,7 +1255,7 @@ export function createHero(
       terrain.uniforms.uRegionClose.value=(detailedCampus||r.id==='uji-detail')?1:0;
       env.uBuilt.value=built;env.uRegionBuiltBox.value.set(...r.box);
       env.uRegionBuiltTexel.value=(r.box[2]-r.box[0])/builtSize;
-      outerExcluded=(x,z)=>mask(x,z)||infrastructure(x,z)||(detailedCampus&&(isKameokaBuilding(x,z)||kameokaClearing(x-KAMEOKA_CENTER.x,z-KAMEOKA_CENTER.z)));
+      outerExcluded=(x,z)=>mask(x,z)||infrastructure(x,z)||(detailedCampus&&(isKameokaBuilding(x,z)||Boolean(regionKameokaClearing?.(x-KAMEOKA_CENTER.x,z-KAMEOKA_CENTER.z))));
       forestMaskChanged=true;
       refreshForest();
       regionalDrive=traffic.update;
@@ -1331,6 +1330,7 @@ export function createHero(
       if (!source) return;
       southOuterBuildings = undefined;
       const filtered = source.filter(([x, z]) => !mask(x, z));
+      const { buildSouthOverview } = await getSouthOverview();
       const next = await buildSouthOverview(env, filtered, (x, z) => hf.height(x, z));
       next.mesh.name = 'south-overview';
       await prepare(next.mesh);
@@ -1435,6 +1435,15 @@ export function createHero(
     setLiveScene(true);
     mustPaint = true;
     opts.onBuilt?.();
+    void import('./aircraft')
+      .then(async ({ buildAircraft }) => {
+        const next = buildAircraft(env, aircraftGround);
+        await prepare(next.mesh);
+        scene.add(next.mesh);
+        aircraft = next;
+        mustPaint = true;
+      })
+      .catch(error => console.warn('Aircraft scenery unavailable', error));
     let regionalLoad:Promise<void>|undefined;
     ensureRegionalGround=()=>regionalLoad??=import('./regional-ground')
       .then(async({regionalGround})=>{
@@ -1457,7 +1466,8 @@ export function createHero(
         if(regionLoader.id==='osaka')void regionLoader.request(null);
         // Pace heavy regional ensemble builds across separate animation frames so first-interaction travel never hitches.
         await nextAnimationFrame();
-        aircraft.setGround(result.ground);
+        aircraftGround = result.ground;
+        aircraft?.setGround(result.ground);
         // moveExplorer keeps a 500 m safety margin inside its camera bounds.
         const [w,n,e,s]=result.bounds;
         travelBounds=[w-500,n-500,e+500,s+500];
@@ -1476,14 +1486,21 @@ export function createHero(
           scene.add(osakaWater);
           waterReflection.registerWater(osakaWater);
           await waitForFlight();
+          const {buildKansaiAirportsAsync}=await import('./airports');
           const airports=await buildKansaiAirportsAsync(env,result.ground);
           await prepare(airports);
           scene.add(airports);
           await waitForFlight();
+          const {buildOsakaLandmarksAsync,inLandmarkTreeExclusion}=await import('./osaka-landmarks');
+          landmarkTreeExclusionFn=inLandmarkTreeExclusion;
           const osakaIcons=await buildOsakaLandmarksAsync(env,result.ground);
           casts(osakaIcons);
           await prepare(osakaIcons);
           scene.add(osakaIcons);shadow.invalidate(false);
+          if((Math.abs(camera.position.x - -29860) < 2500 && Math.abs(camera.position.z - 37480) < 2500)
+            || (Math.abs(camera.position.x - 3400) < 3500 && Math.abs(camera.position.z - 34800) < 3000)) {
+            refreshForest();
+          }
         })().catch(error=>console.warn('Regional ensembles unavailable',error));
         void import('./regional-fireworks').then(({regionalFireworks})=>{
           updateFireworks=regionalFireworks(scene,env,result.ground,!!opts.reducedMotion,prepare);
@@ -1511,6 +1528,7 @@ export function createHero(
         const bytes=await overviewFiles[area];
         if(!bytes)return;
         const data=JSON.parse(new TextDecoder().decode(bytes)) as {buildings:OverviewBuilding[];towers?:OverviewBuilding[];residentCount?:number};
+        const {buildSouthOverview}=await getSouthOverview();
         if(area==='south'){
           const southSample=data.residentCount?data.buildings.slice(0,data.residentCount):[];
           const outerSample=data.residentCount?data.buildings.slice(data.residentCount):data.buildings;
@@ -1766,7 +1784,7 @@ export function createHero(
       if (ray.ray.direction.y > .01) meteors.burst(1);
     },
     () => !flight,
-    () => !exploring && !rideCtrl.active && (mode === 'campus' || !!VIEW.orbit),
+    () => !exploring && !rideCtrl?.active && (mode === 'campus' || !!VIEW.orbit),
     (ratio) => { zoom.pinch(ratio); updateZoom(); },
     () => true,
     (deltaDeg) => {
@@ -1775,7 +1793,7 @@ export function createHero(
       mustPaint = true;
     },
     {
-      active: () => exploring && !rideCtrl.active && !flight,
+      active: () => exploring && !rideCtrl?.active && !flight,
       onPan: (dx, dy, dt) => {
         freeEase = null;
         const v = panExplorerOnGround(
@@ -1830,7 +1848,15 @@ export function createHero(
   );
 
   let loadedRailways = new Map<string, RailwayRoute>();
-  const rideCtrl = createRideController();
+  let rideMod: typeof import('./ride-mode') | null = null;
+  let rideModPromise: Promise<typeof import('./ride-mode')> | null = null;
+  let rideCtrl: ReturnType<typeof import('./ride-mode').createRideController> | null = null;
+  let rideRequestId = 0;
+  const ensureRideModule = async () => {
+    rideMod ??= await (rideModPromise ??= import('./ride-mode'));
+    rideCtrl ??= rideMod.createRideController();
+    return { mod: rideMod, ctrl: rideCtrl };
+  };
   let rideSession: RideSession | null = null;
   let lastRideEmitMs = 0;
   let lastRideEmitKey = '';
@@ -1843,9 +1869,10 @@ export function createHero(
     }
   };
   const buildRideSession = (routeId: string): RideSession | null => {
-    const meta = RIDE_ROUTES.find((r) => r.id === routeId) ?? RIDE_ROUTES[0];
+    if (!rideMod) return null;
+    const meta = rideMod.RIDE_ROUTES.find((r) => r.id === routeId) ?? rideMod.RIDE_ROUTES[0];
     if (meta.kind === 'rail' && !loadedRailways.has(meta.id)) return null;
-    return createRideSession(meta, groundAt ?? (() => 40), {
+    return rideMod.createRideSession(meta, groundAt ?? (() => 40), {
       railwayRoute: loadedRailways.get(meta.id),
       cloudBase: clouds.weather.base,
     });
@@ -1859,7 +1886,8 @@ export function createHero(
     opts.onRideState?.(snap);
   };
   const stopRideInternal = (flyBack = false, recenterReturn = !flyBack) => {
-    if (!rideCtrl.active) return;
+    ++rideRequestId;
+    if (!rideCtrl?.active) return;
     rideCtrl.stop();
     rideSession = null;
     lastRideEmitKey = '';
@@ -1888,8 +1916,11 @@ export function createHero(
     labels?.invalidateLayout();
     mustPaint = true;
   };
-  const startRide = (routeId?: string): boolean => {
-    const nextId = routeId ?? rideCtrl.routeId;
+  const startRide = async (routeId?: string): Promise<boolean> => {
+    const reqId = ++rideRequestId;
+    const { ctrl } = await ensureRideModule();
+    if (reqId !== rideRequestId) return false;
+    const nextId = routeId ?? ctrl.routeId;
     const nextSession = buildRideSession(nextId);
     if (!nextSession) return false;
     shareCancelled = true;
@@ -1912,11 +1943,11 @@ export function createHero(
     resetLook();
     zoom.reset();
     updateZoom();
-    rideCtrl.start(nextId);
+    ctrl.start(nextId);
     rideSession = nextSession;
     el.tabIndex = 0;
     setNearPlane(nextSession.route.kind === 'rail' ? RAIL_RIDE_NEAR : DEFAULT_NEAR);
-    const { pose, snapshot } = rideCtrl.step(
+    const { pose, snapshot } = ctrl.step(
       nextSession,
       0,
       0,
@@ -2017,7 +2048,7 @@ export function createHero(
 
   /** Fly to the campus, or to one of the viewpoints over the city. */
   function flyTo(target: 'campus' | HeroView, preserveShare = false) {
-    if (rideCtrl.active) stopRideInternal(false, false);
+    if (rideCtrl?.active) stopRideInternal(false, false);
     if (!preserveShare) {
       shareCancelled = true;
       pendingShareLook = null;
@@ -2153,7 +2184,7 @@ export function createHero(
 
   /** Instant, curtain-ready cut to a viewpoint with regional/terrain preloading (used by Cinema Tour). */
   async function cutTo(target: 'campus' | HeroView, lookOpts?: { yaw?: number; pitch?: number }): Promise<boolean> {
-    if (rideCtrl.active) stopRideInternal(false, false);
+    if (rideCtrl?.active) stopRideInternal(false, false);
     shareCancelled = true;
     pendingShareLook = null;
     pendingShareFlightId = 0;
@@ -2259,7 +2290,7 @@ export function createHero(
     const focus = document.activeElement;
     // Only a keyboard visit to a pin holds the camera; a mouse brushing past one must not.
     const readingPin = focus && labels?.layer.contains(focus) && focus.matches(':focus-visible');
-    if (frameSeconds > 1 || opts.reducedMotion || opts.cameraPaused || flight || waitingForGround || exploring || rideCtrl.active || heldPointers.size || readingPin ||
+    if (frameSeconds > 1 || opts.reducedMotion || opts.cameraPaused || flight || waitingForGround || exploring || rideCtrl?.active || heldPointers.size || readingPin ||
         document.documentElement.classList.contains('hero-intro-open')) {
       idleCamera.pause();
     } else if (autoOrbitActive && (mode === 'campus' || !!VIEW.orbit)) {
@@ -2268,7 +2299,7 @@ export function createHero(
       // The animation clock caps long frames; camera speed follows real time while the scene is visible.
       idleCamera.step(frameSeconds, lookDrag, mode === 'campus' ? undefined : VIEW.sweep, cinemaActive || autoOrbitActive);
     }
-    if (rideCtrl.active && rideSession) {
+    if (rideCtrl?.active && rideSession) {
       orbitLift = null;
       const g = groundAt ?? (() => 40);
       const lookYaw = THREE.MathUtils.clamp(lookDrag.yaw, -110, 110);
@@ -2515,7 +2546,7 @@ export function createHero(
     if (enabled) warmRegionalOnInteract?.();
     idleCamera.pause();
     if (enabled) {
-      if (rideCtrl.active) stopRideInternal(false, false);
+      if (rideCtrl?.active) stopRideInternal(false, false);
       if (waitingForGround) { ++flightRequest; waitingForGround = false; opts.onAreaLoading?.(false); }
       flight = null; resetLook(); freePosition.copy(camera.position); freeCenter.copy(freePosition);
       terrainRecenter?.(freePosition, true); shadow.setRegion(shadowRegion(VIEW, freePosition, true));
@@ -2695,6 +2726,7 @@ export function createHero(
       stopRideInternal(flyBack);
     },
     setRideRoute(routeId: string) {
+      if (!rideCtrl) return false;
       const next = buildRideSession(routeId);
       if (!next) return false;
       rideCtrl.setRoute(routeId);
@@ -2721,6 +2753,7 @@ export function createHero(
       return true;
     },
     setRideSeat(seat: RideSeat) {
+      if (!rideCtrl) return;
       rideCtrl.setSeat(seat);
       if (rideCtrl.active && rideSession) {
         const { snapshot } = rideCtrl.step(
@@ -2736,6 +2769,7 @@ export function createHero(
       }
     },
     setRideProgress(progress: number) {
+      if (!rideCtrl) return;
       rideCtrl.setProgress(progress);
       if (rideCtrl.active && rideSession) {
         const { snapshot } = rideCtrl.step(
@@ -2751,6 +2785,7 @@ export function createHero(
       }
     },
     setRidePaused(paused: boolean) {
+      if (!rideCtrl) return;
       rideCtrl.setPaused(paused);
       if (rideCtrl.active && rideSession) {
         const { snapshot } = rideCtrl.step(
@@ -2766,6 +2801,7 @@ export function createHero(
       }
     },
     setRideSpeed(mult: number) {
+      if (!rideCtrl) return;
       rideCtrl.setSpeedMult(mult);
       if (rideCtrl.active && rideSession) {
         const { snapshot } = rideCtrl.step(
@@ -2780,14 +2816,14 @@ export function createHero(
         mustPaint = true;
       }
     },
-    get riding() { return rideCtrl.active; },
+    get riding() { return Boolean(rideCtrl?.active); },
     cutTo,
     cancelPendingCut,
     setCinemaActive(active: boolean) {
       cinemaActive = active;
       if (active) {
         autoOrbitActive = false;
-        if (rideCtrl.active) stopRideInternal(false);
+        if (rideCtrl?.active) stopRideInternal(false);
       }
       if (!active) cancelPendingCut();
       idleCamera.pause();
@@ -2868,10 +2904,10 @@ export function createHero(
       // then center on the destination/orbit landmark (so wide airports & lakes load crisp edge-to-edge).
       const photoTarget = flight
         ? (flight.t >= 0.45 ? flight.destCenter : undefined)
-        : (!exploring && !rideCtrl.active && mode === 'city' && VIEW.orbit ? VIEW.orbit.center : undefined);
+        : (!exploring && !rideCtrl?.active && mode === 'city' && VIEW.orbit ? VIEW.orbit.center : undefined);
       regional?.update(camera.position.x,camera.position.z,camera.position.y,regionalTime,photoTarget,dirX,dirZ,budget,regionalDirection.y);
       bayHandoff.value=regional?.bayHandoffReady()?1:0;
-      const detailEye=flight&&flight.t>=0.48?flight.destCenter:(!exploring&&!rideCtrl.active&&mode==='city'&&VIEW.orbit?VIEW.orbit.center:camera.position);
+      const detailEye=flight&&flight.t>=0.48?flight.destCenter:(!exploring&&!rideCtrl?.active&&mode==='city'&&VIEW.orbit?VIEW.orbit.center:camera.position);
       if(regionalCity){
         regionalCity.update(detailEye.x,detailEye.z,dirX,dirZ,regionalTime,activeRegionBox,camera.position,budget);
       }
@@ -2891,7 +2927,7 @@ export function createHero(
         driveCars(dt);
         lastTrafficLights = trafficLights;
       }
-      if (dt > 0 && !opts.reducedMotion) aircraft.update(dt);
+      if (dt > 0 && !opts.reducedMotion) aircraft?.update(dt);
       const half = Math.atan(Math.tan((camera.fov * RAD) / 2) * camera.aspect);
       camera.getWorldDirection(forward);
       const az = Math.atan2(forward.x, -forward.z);
@@ -2900,7 +2936,7 @@ export function createHero(
       const drawScene = () => {
         // An unusually wide view can clip a nearby occluder at the corners of the near plane.
         const nearCorner = camera.near * Math.hypot(1, 1 / camera.projectionMatrix.elements[0], 1 / camera.projectionMatrix.elements[5]);
-        if (panoramaCity && mode === 'city' && view === 'shogunzuka' && !flight && !exploring && !rideCtrl.active && nearCorner < 100)
+        if (panoramaCity && mode === 'city' && view === 'shogunzuka' && !flight && !exploring && !rideCtrl?.active && nearCorner < 100)
           panoramaCity.render(camera, post.renderScene);
         else post.renderScene();
       };
@@ -2912,7 +2948,7 @@ export function createHero(
       clouds.uniforms.uDepthRes.value.set(post.width, post.height);
       clouds.uniforms.uUseDepth.value = true;
       const compose = () => post.compose(t);
-      const steadySky = mode === 'city' && !flight && !rideCtrl.active &&
+      const steadySky = mode === 'city' && !flight && !rideCtrl?.active &&
         cloudFrame.blur[0] === 0 && cloudFrame.blur[1] === 0 &&
         camera.position.y < clouds.weather.base - 150 && clouds.weather.base > 1050;
       const fullPanorama = steadySky && !exploring;
