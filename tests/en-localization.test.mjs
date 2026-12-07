@@ -27,11 +27,23 @@ test('KyotoHero credit and English phase labels provide clean English text', () 
   assert.match(home, /'Magic hour'/);
 });
 
-test('MapSources localizes its credit paragraphs and municipal list for English pages', () => {
+test('MapSources, SiteFooter, and KyotoHero align GSI, PLATEAU, JAXA HRLULC, BSC5, and JMA credits across both languages', () => {
   const src = read('src/components/MapSources.astro');
   assert.match(src, /plateauCitiesEn:\s*Record<string,\s*string>/);
   assert.doesNotMatch(src, /<p>データソース：/);
   assert.doesNotMatch(src, /兵庫県「全域数値地形図」<\/a>・/);
   assert.doesNotMatch(src, /<a href="https:\/\/www\.todaiji\.or\.jp\/information\/daibutsuden\/">東大寺大仏殿<\/a>/);
   assert.doesNotMatch(src, /2025年大阪・関西万博会場 3D都市モデル（国土交通省都市局・Project PLATEAU）<\/a>\s*\{en/);
+  assert.match(src, /JAXA High-Resolution Land-Use and Land-Cover Map/);
+  assert.match(src, /Japan Meteorological Agency/);
+
+  const footer = read('src/components/SiteFooter.astro');
+  assert.match(footer, /JAXA High-Resolution Land-Use and Land-Cover Map/);
+  assert.match(footer, /Japan Meteorological Agency/);
+  assert.match(footer, /Yale Bright Star Catalogue/);
+  assert.match(footer, /local\('\/map-sources\/'\)/);
+
+  const hero = read('src/components/KyotoHero.astro');
+  assert.match(hero, /JAXA HRLULC/);
+  assert.match(hero, /Yale BSC5 & JMA/);
 });
