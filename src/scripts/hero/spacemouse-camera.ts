@@ -251,3 +251,152 @@ export function stepSpaceMouseCamera(
   pose.roll = nextRoll;
   return pose;
 }
+
+/**
+ * Raycast against the terrain heightfield from an arbitrary world origin and direction.
+ * Used to answer `hit.lookat` queries from 3DxNLServer during Earth-style navigation.
+ */
+export function raycastTerrain(
+  origin: readonly [number, number, number],
+  direction: readonly [number, number, number],
+  ground: (x: number, z: number) => number,
+  maxDist = 20000,
+): [number, number, number] | null {
+  const [ox, oy, oz] = origin;
+  if (!Number.isFinite(ox) || !Number.isFinite(oy) || !Number.isFinite(oz)) return null;
+  const len = Math.hypot(direction[0], direction[1], direction[2]);
+  if (!Number.isFinite(len) || len < 1e-6) return null;
+  const dx = direction[0] / len;
+  const dy = direction[1] / len;
+  const dz = direction[2] / len;
+
+  const limit = Math.max(20, maxDist);
+  const steps = 32;
+  let prevS = 0;
+
+  for (let i = 0; i <= steps; i++) {
+    const s = 10 + (limit - 10) * Math.pow(i / steps, 1.5);
+    const rx = ox + dx * s;
+    const ry = oy + dy * s;
+    const rz = oz + dz * s;
+    if (ry <= ground(rx, rz)) {
+      let lo = prevS;
+      let hi = s;
+      for (let b = 0; b < 6; b++) {
+        const mid = 0.5 * (lo + hi);
+        const mx = ox + dx * mid;
+        const my = oy + dy * mid;
+        const mz = oz + dz * mid;
+        if (my <= ground(mx, mz)) hi = mid;
+        else lo = mid;
+      }
+      const hx = ox + dx * hi;
+      const hz = oz + dz * hi;
+      return [hx, ground(hx, hz), hz];
+    }
+    prevS = s;
+  }
+
+  return null;
+}
+
+/**
+ * Decompose a column-major 4x4 camera world matrix (`view.affine`) from 3DxNLServer
+ * back into bounded `SpaceMousePose` coordinates.
+ */
+export function decomposeCameraAffine(
+  matrix16: readonly number[],
+  ground: (x: number, z: number) => number,
+  options: { horizonLock: boolean; fallbackYaw?: number; bounds?: Box },
+): SpaceMousePose | null {
+  if (matrix16.length !== 16 || !matrix16.every(Number.isFinite)) return null;
+
+  const ux = matrix16[4];
+  const uy = matrix16[5];
+  const uz = matrix16[6];
+  const upLen = Math.hypot(ux, uy, uz);
+
+  const fx = -matrix16[8];
+  const fy = -matrix16[9];
+  const fz = -matrix16[10];
+  const fwdLen = Math.hypot(fx, fy, fz);
+  if (upLen < 1e-6 || fwdLen < 1e-6) return null;
+
+  const up = { x: ux / upLen, y: uy / upLen, z: uz / upLen };
+  const fwd = { x: fx / fwdLen, y: fy / fwdLen, z: fz / fwdLen };
+
+  const pitch = clamp(Math.asin(clamp(fwd.y, -1, 1)) / RAD, -88, 85);
+  const yaw = Math.hypot(fwd.x, fwd.z) > 1e-4 ? Math.atan2(fwd.x, -fwd.z) / RAD : (options.fallbackYaw ?? 0);
+
+  let roll = 0;
+  if (!options.horizonLock) {
+    const yawRad = yaw * RAD;
+    const pitchRad = pitch * RAD;
+    const sy = Math.sin(yawRad);
+    const cy = Math.cos(yawRad);
+    const sp = Math.sin(pitchRad);
+    const cp = Math.cos(pitchRad);
+    const r0x = cy;
+    const r0z = sy;
+    const u0x = -sy * sp;
+    const u0y = cp;
+    const u0z = cy * sp;
+    const sinRoll = up.x * r0x + up.z * r0z;
+    const cosRoll = up.x * u0x + up.y * u0y + up.z * u0z;
+    roll = clamp(Math.atan2(sinRoll, cosRoll) / RAD, -35, 35);
+  }
+
+  const bounds = options.bounds ?? [-34000, -19000, 13000, 20000];
+  const x = clamp(matrix16[12], bounds[0] + 500, bounds[2] - 500);
+  const z = clamp(matrix16[14], bounds[1] + 500, bounds[3] - 500);
+  const y = clamp(matrix16[13], ground(x, z) + WORLD_BOUNDS.minAgl, WORLD_BOUNDS.maxY);
+
+  return { x, y, z, yaw, pitch, roll };
+}
+
+/**
+ * Estimate live normalized 6DoF cap deflection from consecutive driver `view.affine` matrices
+ * so the HUD axis bars reflect movement when driven by 3DxNLServer.
+ */
+export function affineDeltaToCap(
+  prevM: readonly number[] | null,
+  nextM: readonly number[],
+  dt: number,
+  refDist: number,
+): SpaceMouseCap {
+  const zero: SpaceMouseCap = { right: 0, forward: 0, up: 0, tiltUp: 0, rollRight: 0, twistRight: 0 };
+  if (!prevM || prevM.length !== 16 || nextM.length !== 16 || dt <= 1e-4 || !Number.isFinite(dt)) {
+    return zero;
+  }
+  if (!prevM.every(Number.isFinite) || !nextM.every(Number.isFinite)) return zero;
+
+  const norm = (x: number, y: number, z: number) => {
+    const l = Math.hypot(x, y, z);
+    return l < 1e-6 ? null : { x: x / l, y: y / l, z: z / l };
+  };
+
+  const r1 = norm(prevM[0], prevM[1], prevM[2]);
+  const u1 = norm(prevM[4], prevM[5], prevM[6]);
+  const f1 = norm(-prevM[8], -prevM[9], -prevM[10]);
+  const u2 = norm(nextM[4], nextM[5], nextM[6]);
+  const f2 = norm(-nextM[8], -nextM[9], -nextM[10]);
+  if (!r1 || !u1 || !f1 || !u2 || !f2) return zero;
+
+  const dx = nextM[12] - prevM[12];
+  const dy = nextM[13] - prevM[13];
+  const dz = nextM[14] - prevM[14];
+
+  const transScale = Math.max(25, Number.isFinite(refDist) ? refDist : 25) * 0.8 * dt;
+  const rotScale = 0.8 * dt;
+  const dot = (ax: number, ay: number, az: number, v: { x: number; y: number; z: number }) =>
+    ax * v.x + ay * v.y + az * v.z;
+
+  return {
+    right: clamp(dot(dx, dy, dz, r1) / transScale, -1, 1),
+    forward: clamp(dot(dx, dy, dz, f1) / transScale, -1, 1),
+    up: clamp(dot(dx, dy, dz, u1) / transScale, -1, 1),
+    tiltUp: clamp(dot(f2.x, f2.y, f2.z, u1) / rotScale, -1, 1),
+    rollRight: clamp(dot(u2.x, u2.y, u2.z, r1) / rotScale, -1, 1),
+    twistRight: clamp(dot(f2.x, f2.y, f2.z, r1) / rotScale, -1, 1),
+  };
+}
