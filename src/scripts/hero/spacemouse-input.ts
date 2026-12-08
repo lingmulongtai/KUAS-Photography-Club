@@ -24,12 +24,13 @@ export interface SpaceMouseCap {
   twistRight: number;
 }
 
-export type SpaceMouseTransport = 'none' | 'webhid' | 'gamepad';
+export type SpaceMouseTransport = 'none' | '3dxware' | 'webhid' | 'gamepad';
 
 export interface SpaceMouseStatus {
   supported: boolean;
   hidSupported: boolean;
   gamepadSupported: boolean;
+  driverSupported: boolean;
   connected: boolean;
   transport: SpaceMouseTransport;
   deviceName: string;
@@ -37,6 +38,9 @@ export interface SpaceMouseStatus {
   cap: SpaceMouseCap;
   rawCap: SpaceMouseCap;
   error: string | null;
+  reportCount: number;
+  vidPid: string;
+  lastReportInfo: string;
 }
 
 export interface HidReportItemLike {
@@ -157,10 +161,19 @@ export interface SpaceMouseInput {
   destroy(): void;
 }
 
-const LOGITECH_3DX_PIDS = [0xc623, 0xc625, 0xc626, 0xc627, 0xc628, 0xc629, 0xc62b, 0xc640] as const;
+const LOGITECH_3DX_PIDS = [
+  0xc603, 0xc605, 0xc606, 0xc621, 0xc623, 0xc625, 0xc626, 0xc627, 0xc628, 0xc629, 0xc62b, 0xc640,
+] as const;
+
+/** Known non-6DoF PIDs under vendor 0x256f (including 0xc672 = macOS `3Dconnexion Virtual Data`). */
+const NON_6DOF_3DX_PIDS = new Set([
+  0xc62c, 0xc650, 0xc651, 0xc654, 0xc655, 0xc656, 0xc657, 0xc658, 0xc664, 0xc665, 0xc668, 0xc672,
+]);
+
+const VIRTUAL_NON_SENSOR_NAME_RE = /virtual\s*(data|mouse|keyboard|numpad)|cadmouse|keyboard\s*pro|numpad/i;
 
 export const SPACEMOUSE_HID_FILTERS: readonly Record<string, number>[] = [
-  { vendorId: 0x256f },
+  { vendorId: 0x256f, usagePage: 0x01, usage: 0x08 },
   ...LOGITECH_3DX_PIDS.map((productId) => ({ vendorId: 0x046d, productId })),
   { usagePage: 0x01, usage: 0x08 },
 ];
@@ -337,7 +350,7 @@ export function parseHidReport(
   }
 
   // Fallback for standard 3Dconnexion wired, wireless, and Universal Receiver formats.
-  if (reportId === 1 && data.byteLength >= 12) {
+  if ((reportId === 0 || reportId === 1) && data.byteLength >= 12) {
     state.tx = clamp(data.getInt16(0, true) / 350, -1, 1);
     state.ty = clamp(data.getInt16(2, true) / 350, -1, 1);
     state.tz = clamp(data.getInt16(4, true) / 350, -1, 1);
@@ -345,7 +358,7 @@ export function parseHidReport(
     state.ry = clamp(data.getInt16(8, true) / 350, -1, 1);
     state.rz = clamp(data.getInt16(10, true) / 350, -1, 1);
     state.hasMotion = true;
-  } else if (reportId === 1 && data.byteLength >= 6) {
+  } else if ((reportId === 0 || reportId === 1) && data.byteLength >= 6) {
     state.tx = clamp(data.getInt16(0, true) / 350, -1, 1);
     state.ty = clamp(data.getInt16(2, true) / 350, -1, 1);
     state.tz = clamp(data.getInt16(4, true) / 350, -1, 1);
@@ -361,10 +374,24 @@ export function parseHidReport(
       state.buttons = mask;
       state.hasButtons = true;
     }
+  } else if (reportId === 0x1c && data.byteLength >= 2) {
+    let mask = 0;
+    for (let offset = 0; offset + 1 < data.byteLength; offset += 2) {
+      const code = data.getUint16(offset, true);
+      if (code >= 1 && code <= 31) mask |= 1 << (code - 1);
+    }
+    state.buttons = mask >>> 0;
+    state.hasButtons = true;
   }
 }
 
+export function isExcludedHidDevice(device: HidDeviceLike): boolean {
+  if (device.vendorId === 0x256f && NON_6DOF_3DX_PIDS.has(device.productId)) return true;
+  return VIRTUAL_NON_SENSOR_NAME_RE.test(device.productName ?? '');
+}
+
 function isKnown3dxDevice(d: HidDeviceLike): boolean {
+  if (isExcludedHidDevice(d)) return false;
   if (d.vendorId === 0x256f) return true;
   if (d.vendorId === 0x046d && (LOGITECH_3DX_PIDS as readonly number[]).includes(d.productId)) return true;
   return !!d.collections?.some((c) => c.usagePage === 0x01 && c.usage === 0x08);
@@ -372,17 +399,20 @@ function isKnown3dxDevice(d: HidDeviceLike): boolean {
 
 /**
  * Pick the Multi-axis Controller interface first (essential for the 3Dconnexion Universal
- * Receiver, which exposes multiple HID interfaces).
+ * Receiver, which exposes multiple HID interfaces) while rejecting driver virtual endpoints.
  */
 export function selectBestHidDevice(devices: readonly HidDeviceLike[]): HidDeviceLike | null {
   if (devices.length === 0) return null;
   let best: HidDeviceLike | null = null;
   let bestScore = -1;
   for (const device of devices) {
+    if (isExcludedHidDevice(device)) continue;
+    const hasCollections = (device.collections?.length ?? 0) > 0;
     const hasMultiAxis = !!device.collections?.some((c) => c.usagePage === 0x01 && c.usage === 0x08);
     const layout = parseHidDescriptorLayout(device.collections);
     const axisCount = layout ? Object.keys(layout.axes).length : 0;
     const knownVendor = isKnown3dxDevice(device);
+    if (hasCollections && !hasMultiAxis && axisCount < 3) continue;
     if (!hasMultiAxis && !layout && !knownVendor) continue;
     const score = (hasMultiAxis ? 100 : 0) + axisCount * 10 + (knownVendor ? 5 : 0);
     if (score > bestScore) {
@@ -529,12 +559,20 @@ function getGamepads(): readonly (GamepadLike | null)[] {
   }
 }
 
+function formatVidPid(device: HidDeviceLike): string {
+  const vid = Number.isFinite(device.vendorId) ? device.vendorId.toString(16).padStart(4, '0') : '0000';
+  const pid = Number.isFinite(device.productId) ? device.productId.toString(16).padStart(4, '0') : '0000';
+  return `${vid}:${pid}`;
+}
+
 export function createSpaceMouseInput(callbacks: SpaceMouseCallbacks = {}): SpaceMouseInput {
   let destroyed = false;
   let activeDevice: HidDeviceLike | null = null;
   let activeLayout: HidReportLayout | null = null;
   let hidRaw: RawHidState = zeroRawState();
+  let hidReportCount = 0;
   let lastHidReportAt = 0;
+  let lastReportInfo = '';
   let smoothed = zeroCap();
   let rawCap = zeroCap();
   let prevButtons = 0;
@@ -543,17 +581,20 @@ export function createSpaceMouseInput(callbacks: SpaceMouseCallbacks = {}): Spac
   let cachedTransport: SpaceMouseTransport = 'none';
   let cachedConnected = false;
   let cachedDeviceName = '';
+  let cachedVidPid = '';
   let cachedActive = false;
 
   const hid = getHidNavigator();
   const hidSupported = !!hid;
   const gamepadSupported = hasGamepadSupport();
-  const supported = hidSupported || gamepadSupported;
+  const driverSupported = typeof WebSocket === 'function' && typeof fetch === 'function';
+  const supported = hidSupported || gamepadSupported || driverSupported;
 
   const snapshot = (): SpaceMouseStatus => ({
     supported,
     hidSupported,
     gamepadSupported,
+    driverSupported,
     connected: cachedConnected,
     transport: cachedTransport,
     deviceName: cachedDeviceName,
@@ -561,11 +602,14 @@ export function createSpaceMouseInput(callbacks: SpaceMouseCallbacks = {}): Spac
     cap: { ...smoothed },
     rawCap: { ...rawCap },
     error: lastError,
+    reportCount: cachedTransport === 'webhid' ? hidReportCount : 0,
+    vidPid: cachedTransport === 'webhid' ? cachedVidPid : '',
+    lastReportInfo: cachedTransport === 'webhid' ? lastReportInfo : '',
   });
 
   let lastStatusSig = '';
   const emitStatus = (force = false) => {
-    const sig = `${cachedConnected}|${cachedTransport}|${cachedDeviceName}|${cachedActive}|${lastError ?? ''}`;
+    const sig = `${cachedConnected}|${cachedTransport}|${cachedDeviceName}|${cachedVidPid}|${hidReportCount > 0 ? 1 : 0}|${cachedActive}|${lastError ?? ''}`;
     if (!force && sig === lastStatusSig) return;
     lastStatusSig = sig;
     callbacks.onStatus?.(snapshot());
@@ -584,9 +628,21 @@ export function createSpaceMouseInput(callbacks: SpaceMouseCallbacks = {}): Spac
   };
 
   const onInputReport = (ev: HidInputReportEventLike) => {
+    const wasZero = hidReportCount === 0;
+    hidReportCount++;
+    lastReportInfo = `id=${ev.reportId} (${ev.data.byteLength}B)`;
     parseHidReport(ev.reportId, ev.data, hidRaw, activeLayout);
     if (hidRaw.hasMotion) {
       lastHidReportAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    }
+    if (wasZero) {
+      if (activeDevice) {
+        cachedConnected = true;
+        cachedTransport = 'webhid';
+        cachedDeviceName = activeDevice.productName?.trim() || '3Dconnexion SpaceMouse';
+        cachedVidPid = formatVidPid(activeDevice);
+      }
+      emitStatus(true);
     }
   };
 
@@ -594,6 +650,9 @@ export function createSpaceMouseInput(callbacks: SpaceMouseCallbacks = {}): Spac
     const dev = activeDevice;
     activeDevice = null;
     activeLayout = null;
+    hidReportCount = 0;
+    lastReportInfo = '';
+    cachedVidPid = '';
     if (dev) {
       try {
         dev.removeEventListener('inputreport', onInputReport);
@@ -628,6 +687,8 @@ export function createSpaceMouseInput(callbacks: SpaceMouseCallbacks = {}): Spac
       activeDevice = device;
       activeLayout = parseHidDescriptorLayout(device.collections);
       hidRaw = zeroRawState();
+      hidReportCount = 0;
+      lastReportInfo = '';
       prevButtons = 0;
       lastHidReportAt = 0;
       lastError = null;
@@ -635,12 +696,16 @@ export function createSpaceMouseInput(callbacks: SpaceMouseCallbacks = {}): Spac
       cachedConnected = true;
       cachedTransport = 'webhid';
       cachedDeviceName = device.productName?.trim() || '3Dconnexion SpaceMouse';
+      cachedVidPid = formatVidPid(device);
       emitStatus(true);
       return true;
     } catch (err) {
       lastError = err instanceof Error ? err.message : 'Unable to open SpaceMouse';
       activeDevice = null;
       activeLayout = null;
+      hidReportCount = 0;
+      lastReportInfo = '';
+      cachedVidPid = '';
       emitStatus(true);
       return false;
     }
@@ -711,6 +776,9 @@ export function createSpaceMouseInput(callbacks: SpaceMouseCallbacks = {}): Spac
         const devices = await hid.requestDevice({ filters: SPACEMOUSE_HID_FILTERS });
         const picked = selectBestHidDevice(devices);
         if (!picked) {
+          if (devices.length > 0) {
+            lastError = 'Selected device is not a 6DoF SpaceMouse sensor (virtual/non-6DoF interface ignored).';
+          }
           emitStatus(true);
           return false;
         }
@@ -738,23 +806,43 @@ export function createSpaceMouseInput(callbacks: SpaceMouseCallbacks = {}): Spac
       let buttons = 0;
 
       if (activeDevice?.opened) {
-        const hasNonZero =
-          hidRaw.tx !== 0 || hidRaw.ty !== 0 || hidRaw.tz !== 0 || hidRaw.rx !== 0 || hidRaw.ry !== 0 || hidRaw.rz !== 0;
-        if (hasNonZero && lastHidReportAt > 0 && now - lastHidReportAt > WATCHDOG_TIMEOUT_MS) {
-          hidRaw.tx = hidRaw.ty = hidRaw.tz = hidRaw.rx = hidRaw.ry = hidRaw.rz = 0;
+        let handledByGamepad = false;
+        if (hidReportCount === 0) {
+          const gp = getGamepads().find((item) => isSpaceMouseGamepad(item)) ?? null;
+          if (gp) {
+            const read = readSpaceMouseGamepad(gp);
+            const gpHasInput = capMagnitude(shapeCap(rawAxesToCap(read.axes))) > 0 || read.buttons !== 0;
+            if (gpHasInput || cachedTransport === 'gamepad') {
+              rawAxes = read.axes;
+              buttons = read.buttons;
+              cachedConnected = true;
+              cachedTransport = 'gamepad';
+              cachedDeviceName = gp.id;
+              cachedVidPid = '';
+              handledByGamepad = true;
+            }
+          }
         }
-        rawAxes = {
-          tx: hidRaw.tx,
-          ty: hidRaw.ty,
-          tz: hidRaw.tz,
-          rx: hidRaw.rx,
-          ry: hidRaw.ry,
-          rz: hidRaw.rz,
-        };
-        buttons = hidRaw.buttons;
-        cachedConnected = true;
-        cachedTransport = 'webhid';
-        cachedDeviceName = activeDevice.productName?.trim() || '3Dconnexion SpaceMouse';
+        if (!handledByGamepad) {
+          const hasNonZero =
+            hidRaw.tx !== 0 || hidRaw.ty !== 0 || hidRaw.tz !== 0 || hidRaw.rx !== 0 || hidRaw.ry !== 0 || hidRaw.rz !== 0;
+          if (hasNonZero && lastHidReportAt > 0 && now - lastHidReportAt > WATCHDOG_TIMEOUT_MS) {
+            hidRaw.tx = hidRaw.ty = hidRaw.tz = hidRaw.rx = hidRaw.ry = hidRaw.rz = 0;
+          }
+          rawAxes = {
+            tx: hidRaw.tx,
+            ty: hidRaw.ty,
+            tz: hidRaw.tz,
+            rx: hidRaw.rx,
+            ry: hidRaw.ry,
+            rz: hidRaw.rz,
+          };
+          buttons = hidRaw.buttons;
+          cachedConnected = true;
+          cachedTransport = 'webhid';
+          cachedDeviceName = activeDevice.productName?.trim() || '3Dconnexion SpaceMouse';
+          cachedVidPid = formatVidPid(activeDevice);
+        }
       } else {
         const gp = getGamepads().find((item) => isSpaceMouseGamepad(item)) ?? null;
         if (gp) {
@@ -764,11 +852,13 @@ export function createSpaceMouseInput(callbacks: SpaceMouseCallbacks = {}): Spac
           cachedConnected = true;
           cachedTransport = 'gamepad';
           cachedDeviceName = gp.id;
+          cachedVidPid = '';
         } else {
           if (cachedConnected) prevButtons = 0;
           cachedConnected = false;
           cachedTransport = 'none';
           cachedDeviceName = '';
+          cachedVidPid = '';
         }
       }
 

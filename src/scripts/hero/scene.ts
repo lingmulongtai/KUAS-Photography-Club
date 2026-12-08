@@ -90,15 +90,28 @@ import {
   zoomExplorerTowardRay,
   type AltitudePreset,
 } from './free-explore';
-import { createSpaceMouseInput, type SpaceMouseStatus } from './spacemouse-input';
+import {
+  capMagnitude,
+  createSpaceMouseInput,
+  zeroCap,
+  type SpaceMouseCap,
+  type SpaceMousePollResult,
+  type SpaceMouseStatus,
+} from './spacemouse-input';
 import {
   DEFAULT_SPACEMOUSE_SETTINGS,
+  WORLD_BOUNDS,
+  affineDeltaToCap,
   cameraUpVector,
+  decomposeCameraAffine,
+  findGroundPivot,
+  raycastTerrain,
   recenterThreshold,
   stepSpaceMouseCamera,
   viewForward,
   type SpaceMouseSettings,
 } from './spacemouse-camera';
+import { createNavlibClient, type NavlibState } from './spacemouse-navlib';
 import {climateOf,seasonWeights,type Season} from './seasons';
 import {buildSnow} from './season-effects';
 import {philosopherCherries} from './philosopher-cherries';
@@ -215,6 +228,7 @@ export function createHero(
   readonly riding: boolean;
   spaceMouse: {
     connect(): Promise<boolean>;
+    connectDriver(timeoutMs?: number): Promise<boolean>;
     disconnect(): Promise<void>;
     getSettings(): SpaceMouseSettings;
     setSettings(patch: Partial<SpaceMouseSettings>): void;
@@ -1761,24 +1775,345 @@ export function createHero(
   let exploring=false,freeBearing=0,freePitch=0,freeRoll=0,lastInput=performance.now(),nextAreaCheck=0,lastRecenterAt=0,recenterPending=false;
   const freePosition=new THREE.Vector3(),freeCenter=new THREE.Vector3();
   let spaceMouseSettings: SpaceMouseSettings = { ...DEFAULT_SPACEMOUSE_SETTINGS };
+  let navlibState: NavlibState = 'disconnected';
+  let navlibError: string | null = null;
+  let navlibMoving = false;
+  let navlibFrames = 0;
+  let navlibLastFrameTime = 0;
+  let navlibLastAffine: number[] | null = null;
+  let navlibLastAffineAt = 0;
+  let navlibCap: SpaceMouseCap = zeroCap();
+  let navlibPivot: [number, number, number] | null = null;
+  const navlibHit: {
+    origin: [number, number, number];
+    direction: [number, number, number];
+    aperture: number;
+    selectionOnly: boolean;
+  } = {
+    origin: [0, 0, 0],
+    direction: [0, 0, -1],
+    aperture: 1,
+    selectionOnly: false,
+  };
+
+  let getCombinedSpaceMouseStatus = (): SpaceMouseStatus => spaceMouse.getStatus();
+
+  const currentSpaceMouseAngles = () => {
+    if (exploring) {
+      return {
+        yaw: freeBearing + lookDrag.yaw,
+        pitch: THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -88, 85),
+      };
+    }
+    const d = lastTarget.clone().sub(camera.position);
+    if (d.lengthSq() < 1e-6) return { yaw: 0, pitch: -15 };
+    d.normalize();
+    return {
+      yaw: Math.atan2(d.x, -d.z) / RAD,
+      pitch: THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)) / RAD, -88, 85),
+    };
+  };
+
+  const resetNavlibMotion = () => {
+    navlibMoving = false;
+    navlibCap = zeroCap();
+    navlibLastAffine = null;
+    navlibPivot = null;
+  };
+
+  const navlib = createNavlibClient({
+    appName: 'KUAS Kyoto 3D Map',
+    commands: [
+      { id: 'reset_view', label: 'Reset view', description: 'Return to panorama view' },
+      { id: 'toggle_horizon', label: 'Toggle horizon lock', description: 'Lock or unlock camera roll' },
+    ],
+    model: {
+      read(property) {
+        const g = groundAt ?? (() => 40);
+        const angles = currentSpaceMouseAngles();
+        switch (property) {
+          case 'coordinateSystem':
+            return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+          case 'views.front':
+            return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+          case 'view.affine':
+            camera.updateMatrixWorld();
+            return Array.from(camera.matrixWorld.elements);
+          case 'view.perspective':
+            return true;
+          case 'view.rotatable':
+            return true;
+          case 'view.fov':
+            return camera.fov * RAD;
+          case 'view.frustum': {
+            const top = camera.near * Math.tan((camera.fov * RAD) / 2);
+            const right = top * camera.aspect;
+            return [-right, right, -top, top, camera.near, camera.far];
+          }
+          case 'view.target': {
+            const p = findGroundPivot(camera.position, angles.yaw, angles.pitch, g);
+            return [p.x, p.y, p.z];
+          }
+          case 'pivot.position': {
+            if (navlibPivot) return navlibPivot.slice();
+            const p = findGroundPivot(camera.position, angles.yaw, angles.pitch, g);
+            return [p.x, p.y, p.z];
+          }
+          case 'view.constructionPlane': {
+            const p = navlibPivot ?? (() => {
+              const gp = findGroundPivot(camera.position, angles.yaw, angles.pitch, g);
+              return [gp.x, gp.y, gp.z] as [number, number, number];
+            })();
+            return [0, 1, 0, -p[1]];
+          }
+          case 'model.floorPlane':
+            return [0, 1, 0, 0];
+          case 'model.unitsToMeters':
+            return 1;
+          case 'model.extents': {
+            const gp = findGroundPivot(camera.position, angles.yaw, angles.pitch, g);
+            const agl = Math.max(WORLD_BOUNDS.minAgl, camera.position.y - g(camera.position.x, camera.position.z));
+            const r = THREE.MathUtils.clamp(Math.max(agl * 4, gp.dist * 1.5), 400, 14000);
+            return [gp.x - r, Math.max(0, gp.y - 100), gp.z - r, gp.x + r, gp.y + Math.max(400, r * 0.5), gp.z + r];
+          }
+          case 'selection.empty':
+            return true;
+          case 'pointer.position':
+            return null;
+          case 'hit.lookat': {
+            if (navlibHit.selectionOnly) return null;
+            return raycastTerrain(navlibHit.origin, navlibHit.direction, g, 20000);
+          }
+          case 'frame.timingSource':
+            return 1;
+          case 'frame.time':
+            return navlibLastFrameTime || performance.now();
+          default:
+            return undefined;
+        }
+      },
+      write(property, value) {
+        switch (property) {
+          case 'motion': {
+            const introOpen =
+              typeof document !== 'undefined' && document.documentElement.classList.contains('hero-intro-open');
+            const moving = Boolean(value);
+            if (moving && (rideCtrl?.active || cinemaActive || introOpen)) {
+              navlibMoving = false;
+              return true;
+            }
+            navlibMoving = moving;
+            if (moving) {
+              if (!exploring) {
+                setExploringInternal(true, false, false);
+              }
+              panVel.vx = 0;
+              panVel.vz = 0;
+              freeEase = null;
+              autoOrbitActive = false;
+              if (!lookDrag.dragging && (lookDrag.yaw !== 0 || lookDrag.pitch !== 0)) {
+                freeBearing += lookDrag.yaw;
+                freePitch = THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -88, 85);
+                rotation.reset();
+              }
+              const yawDeg = freeBearing + lookDrag.yaw;
+              const pitchDeg = THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -88, 85);
+              const fwd = viewForward(yawDeg, pitchDeg);
+              const up = cameraUpVector(yawDeg, pitchDeg, freeRoll);
+              camera.position.copy(freePosition);
+              camera.up.set(up.x, up.y, up.z);
+              lastTarget.set(freePosition.x + fwd.x * 1000, freePosition.y + fwd.y * 1000, freePosition.z + fwd.z * 1000);
+              camera.lookAt(lastTarget);
+              camera.updateMatrixWorld();
+              navlibLastAffine = Array.from(camera.matrixWorld.elements);
+              navlibLastAffineAt = performance.now();
+              navlib.sendFrame(navlibLastAffineAt);
+              mustPaint = true;
+            } else {
+              resetNavlibMotion();
+            }
+            opts.onSpaceMouse?.(getCombinedSpaceMouseStatus(), { ...spaceMouseSettings });
+            return true;
+          }
+          case 'view.affine': {
+            const introOpen =
+              typeof document !== 'undefined' && document.documentElement.classList.contains('hero-intro-open');
+            if (rideCtrl?.active || cinemaActive || introOpen) return true;
+            if (!Array.isArray(value) || value.length !== 16) return false;
+            if (!exploring) setExploringInternal(true, false, false);
+            panVel.vx = 0;
+            panVel.vz = 0;
+            freeEase = null;
+            autoOrbitActive = false;
+            const g = groundAt ?? (() => 40);
+            const nextPose = decomposeCameraAffine(value as number[], g, {
+              horizonLock: spaceMouseSettings.horizonLock,
+              fallbackYaw: freeBearing + lookDrag.yaw,
+              bounds: travelBounds,
+            });
+            if (!nextPose) return false;
+
+            const now = performance.now();
+            const dt = navlibLastAffineAt > 0 ? Math.min(0.1, Math.max(0.004, (now - navlibLastAffineAt) / 1000)) : 1 / 60;
+            const refDist = Math.max(WORLD_BOUNDS.minAgl, freePosition.y - g(freePosition.x, freePosition.z));
+            const instCap = affineDeltaToCap(navlibLastAffine, value as number[], dt, refDist);
+            for (const k of Object.keys(navlibCap) as (keyof SpaceMouseCap)[]) {
+              navlibCap[k] = navlibCap[k] * 0.65 + instCap[k] * 0.35;
+            }
+            navlibLastAffine = (value as number[]).slice();
+            navlibLastAffineAt = now;
+            const firstFrame = navlibFrames === 0;
+            navlibFrames++;
+
+            freePosition.set(nextPose.x, nextPose.y, nextPose.z);
+            freeBearing = nextPose.yaw - lookDrag.yaw;
+            freePitch = nextPose.pitch - lookDrag.pitch;
+            freeRoll = nextPose.roll;
+
+            const fwd = viewForward(nextPose.yaw, nextPose.pitch);
+            const up = cameraUpVector(nextPose.yaw, nextPose.pitch, nextPose.roll);
+            camera.position.copy(freePosition);
+            camera.up.set(up.x, up.y, up.z);
+            lastTarget.set(freePosition.x + fwd.x * 1000, freePosition.y + fwd.y * 1000, freePosition.z + fwd.z * 1000);
+            camera.lookAt(lastTarget);
+            camera.updateMatrixWorld();
+            mustPaint = true;
+            if (firstFrame) {
+              opts.onSpaceMouse?.(getCombinedSpaceMouseStatus(), { ...spaceMouseSettings });
+            }
+            return true;
+          }
+          case 'transaction':
+            if (value === 0) mustPaint = true;
+            return true;
+          case 'pivot.position':
+            if (Array.isArray(value) && value.length >= 3 && value.slice(0, 3).every((n) => typeof n === 'number' && Number.isFinite(n))) {
+              navlibPivot = [value[0], value[1], value[2]];
+            }
+            return true;
+          case 'hit.lookfrom':
+            if (Array.isArray(value) && value.length >= 3 && value.slice(0, 3).every((n) => typeof n === 'number' && Number.isFinite(n))) {
+              navlibHit.origin = [value[0], value[1], value[2]];
+            }
+            return true;
+          case 'hit.direction':
+            if (Array.isArray(value) && value.length >= 3 && value.slice(0, 3).every((n) => typeof n === 'number' && Number.isFinite(n))) {
+              navlibHit.direction = [value[0], value[1], value[2]];
+            }
+            return true;
+          case 'hit.aperture':
+            if (typeof value === 'number' && Number.isFinite(value)) navlibHit.aperture = value;
+            return true;
+          case 'hit.selectionOnly':
+            navlibHit.selectionOnly = Boolean(value);
+            return true;
+          case 'commands.activeCommand':
+            if (value === 'reset_view') {
+              flyTo(mode === 'campus' ? 'campus' : view);
+            } else if (value === 'toggle_horizon') {
+              spaceMouseSettings = { ...spaceMouseSettings, horizonLock: !spaceMouseSettings.horizonLock };
+              if (spaceMouseSettings.horizonLock) {
+                freeRoll = 0;
+                camera.up.set(0, 1, 0);
+              }
+              mustPaint = true;
+              opts.onSpaceMouse?.(getCombinedSpaceMouseStatus(), { ...spaceMouseSettings });
+            }
+            return true;
+          case 'pivot.visible':
+          case 'view.target':
+          case 'view.fov':
+          case 'view.extents':
+          case 'events.keyPress':
+          case 'events.keyRelease':
+          case 'settings.changed':
+          case 'selection.affine':
+            return true;
+          default:
+            return false;
+        }
+      },
+    },
+    onState: (state, error) => {
+      navlibState = state;
+      navlibError = state === 'error' ? error : null;
+      if (state !== 'connected') {
+        navlibFrames = 0;
+        resetNavlibMotion();
+      }
+      mustPaint = true;
+      opts.onSpaceMouse?.(getCombinedSpaceMouseStatus(), { ...spaceMouseSettings });
+    },
+  });
+
   const spaceMouse = createSpaceMouseInput({
     onButton: (buttonIndex) => {
+      if (navlib.isConnected()) return;
       if (buttonIndex === 0) {
         spaceMouseSettings = {
           ...spaceMouseSettings,
           mode: spaceMouseSettings.mode === 'earth' ? 'drone' : 'earth',
         };
         mustPaint = true;
-        opts.onSpaceMouse?.(spaceMouse.getStatus(), { ...spaceMouseSettings });
+        opts.onSpaceMouse?.(getCombinedSpaceMouseStatus(), { ...spaceMouseSettings });
       } else if (buttonIndex === 1) {
         flyTo(mode === 'campus' ? 'campus' : view);
       }
     },
-    onStatus: (status) => {
+    onStatus: () => {
       mustPaint = true;
-      opts.onSpaceMouse?.(status, { ...spaceMouseSettings });
+      opts.onSpaceMouse?.(getCombinedSpaceMouseStatus(), { ...spaceMouseSettings });
     },
   });
+
+  getCombinedSpaceMouseStatus = (): SpaceMouseStatus => {
+    const base = spaceMouse.getStatus();
+    if (navlibState === 'connected') {
+      return {
+        ...base,
+        supported: true,
+        driverSupported: true,
+        connected: true,
+        transport: '3dxware',
+        deviceName: '3DxWare (3DxNLServer)',
+        active: navlibMoving || capMagnitude(navlibCap) > 0,
+        cap: { ...navlibCap },
+        rawCap: { ...navlibCap },
+        error: null,
+        reportCount: navlibFrames,
+        vidPid: '127.51.68.120',
+        lastReportInfo: navlibFrames > 0 ? `${navlibFrames} frames` : '',
+      };
+    }
+    if (navlibError && !base.connected && !base.error) {
+      return {
+        ...base,
+        supported: base.supported || base.driverSupported,
+        error: navlibError,
+      };
+    }
+    return {
+      ...base,
+      supported: base.supported || base.driverSupported,
+    };
+  };
+
+  const syncNavlibFocus = () => {
+    if (!navlib.isConnected()) return;
+    const focused =
+      typeof document !== 'undefined'
+        ? (typeof document.hasFocus === 'function' ? document.hasFocus() : true) && !document.hidden
+        : true;
+    navlib.setFocus(focused);
+  };
+  const onPageHide = () => {
+    navlib.destroy();
+    spaceMouse.destroy();
+  };
+  window.addEventListener('focus', syncNavlibFocus);
+  window.addEventListener('blur', syncNavlibFocus);
+  document.addEventListener('visibilitychange', syncNavlibFocus);
+  window.addEventListener('pagehide', onPageHide);
   const keys=new Set<string>();
   const touchMove={forward:0,side:0,up:0,fast:false};
   const clearKeys=()=>{ heldPointers.clear(); idleCamera.pause(); keys.clear(); touchMove.forward=touchMove.side=touchMove.up=0; touchMove.fast=false; panVel.vx=0; panVel.vz=0; freeEase=null; };
@@ -1971,6 +2306,7 @@ export function createHero(
     freeRoll = 0;
     camera.up.set(0, 1, 0);
     spaceMouse.zero();
+    resetNavlibMotion();
     recenterPending = false;
     if (exploring) {
       exploring = false;
@@ -2120,6 +2456,7 @@ export function createHero(
     freeRoll = 0;
     camera.up.set(0, 1, 0);
     spaceMouse.zero();
+    resetNavlibMotion();
     recenterPending = false;
     const keepingShare = preserveShare || (pendingShareFlightId !== 0 && pendingShareFlightId === request);
     const fromExplorer=exploring?{pos:camera.position.clone(),target:lastTarget.clone()}:null;
@@ -2259,6 +2596,7 @@ export function createHero(
     freeRoll = 0;
     camera.up.set(0, 1, 0);
     spaceMouse.zero();
+    resetNavlibMotion();
     recenterPending = false;
     if (exploring) {
       exploring = false;
@@ -2335,11 +2673,34 @@ export function createHero(
     const frameSeconds = (now - lastInput) / 1000;
     lastInput = now;
     const inputDt = Math.min(.1, frameSeconds);
-    const sm = spaceMouse.poll(inputDt, {
-      dominant: spaceMouseSettings.dominant,
-      reducedMotion: opts.reducedMotion ?? false,
-      now,
-    });
+    const driverConnected = navlib.isConnected();
+    let sm: SpaceMousePollResult;
+    if (driverConnected) {
+      if (navlibMoving) {
+        navlibLastFrameTime = now;
+        navlib.sendFrame(now);
+        mustPaint = true;
+      } else if (capMagnitude(navlibCap) > 0) {
+        const decay = Math.exp(-10 * inputDt);
+        for (const k of Object.keys(navlibCap) as (keyof SpaceMouseCap)[]) {
+          const next = navlibCap[k] * decay;
+          navlibCap[k] = Math.abs(next) < 1e-4 ? 0 : next;
+        }
+        mustPaint = true;
+      }
+      sm = {
+        cap: zeroCap(),
+        rawCap: zeroCap(),
+        active: navlibMoving,
+        rawActive: navlibMoving,
+      };
+    } else {
+      sm = spaceMouse.poll(inputDt, {
+        dominant: spaceMouseSettings.dominant,
+        reducedMotion: opts.reducedMotion ?? false,
+        now,
+      });
+    }
     if (sm.rawActive || sm.active) mustPaint = true;
     const introOpen = typeof document !== 'undefined' && document.documentElement.classList.contains('hero-intro-open');
     if (sm.rawActive && !exploring && !rideCtrl?.active && !cinemaActive && !introOpen) {
@@ -2415,7 +2776,12 @@ export function createHero(
       if (autoOrbitActive && !heldPointers.size && !opts.reducedMotion && !sm.active) {
         freeBearing += 6.5 * inputDt;
       }
-      if (sm.active || Math.abs(freeRoll) > 0.01) {
+      if (driverConnected) {
+        if (!navlibMoving && spaceMouseSettings.horizonLock && Math.abs(freeRoll) > 0.01) {
+          freeRoll = opts.reducedMotion ? 0 : freeRoll * Math.exp(-10 * inputDt);
+          if (Math.abs(freeRoll) < 0.05) freeRoll = 0;
+        }
+      } else if (sm.active || Math.abs(freeRoll) > 0.01) {
         if (!lookDrag.dragging && sm.rawActive) {
           freeBearing += lookDrag.yaw;
           freePitch = THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -88, 85);
@@ -2825,8 +3191,21 @@ export function createHero(
       setExploringInternal(enabled);
     },
     spaceMouse: {
-      connect: () => spaceMouse.connect(),
-      disconnect: () => spaceMouse.disconnect(),
+      connect: () => {
+        navlibError = null;
+        navlib.disconnect();
+        return spaceMouse.connect();
+      },
+      connectDriver: async (timeoutMs?: number) => {
+        await spaceMouse.disconnect();
+        return navlib.connect(timeoutMs);
+      },
+      disconnect: async () => {
+        navlibError = null;
+        navlib.disconnect();
+        await spaceMouse.disconnect();
+        opts.onSpaceMouse?.(getCombinedSpaceMouseStatus(), { ...spaceMouseSettings });
+      },
       getSettings: () => ({ ...spaceMouseSettings }),
       setSettings(patch) {
         const next: SpaceMouseSettings = {
@@ -2841,9 +3220,9 @@ export function createHero(
         };
         spaceMouseSettings = next;
         mustPaint = true;
-        opts.onSpaceMouse?.(spaceMouse.getStatus(), { ...spaceMouseSettings });
+        opts.onSpaceMouse?.(getCombinedSpaceMouseStatus(), { ...spaceMouseSettings });
       },
-      getStatus: () => spaceMouse.getStatus(),
+      getStatus: () => getCombinedSpaceMouseStatus(),
     },
     get exploring(){return exploring;},
     get mode() {
