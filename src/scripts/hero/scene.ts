@@ -1796,7 +1796,58 @@ export function createHero(
     selectionOnly: false,
   };
 
-  let getCombinedSpaceMouseStatus = (): SpaceMouseStatus => spaceMouse.getStatus();
+  const combineSpaceMouseStatus = (base: SpaceMouseStatus): SpaceMouseStatus => {
+    if (navlibState === 'connected') {
+      return {
+        ...base,
+        supported: true,
+        driverSupported: true,
+        connected: true,
+        transport: '3dxware',
+        deviceName: '3DxWare (3DxNLServer)',
+        active: navlibMoving || capMagnitude(navlibCap) > 0,
+        cap: { ...navlibCap },
+        rawCap: { ...navlibCap },
+        error: null,
+        reportCount: navlibFrames,
+        vidPid: '127.51.68.120',
+        lastReportInfo: navlibFrames > 0 ? `${navlibFrames} frames` : '',
+      };
+    }
+    if (navlibError && !base.connected && !base.error) {
+      return {
+        ...base,
+        supported: base.supported || base.driverSupported,
+        error: navlibError,
+      };
+    }
+    return {
+      ...base,
+      supported: base.supported || base.driverSupported,
+    };
+  };
+
+  const spaceMouse = createSpaceMouseInput({
+    onButton: (buttonIndex) => {
+      if (navlibState === 'connected') return;
+      if (buttonIndex === 0) {
+        spaceMouseSettings = {
+          ...spaceMouseSettings,
+          mode: spaceMouseSettings.mode === 'earth' ? 'drone' : 'earth',
+        };
+        mustPaint = true;
+        opts.onSpaceMouse?.(combineSpaceMouseStatus(spaceMouse.getStatus()), { ...spaceMouseSettings });
+      } else if (buttonIndex === 1) {
+        flyTo(mode === 'campus' ? 'campus' : view);
+      }
+    },
+    onStatus: (status) => {
+      mustPaint = true;
+      opts.onSpaceMouse?.(combineSpaceMouseStatus(status), { ...spaceMouseSettings });
+    },
+  });
+
+  const getCombinedSpaceMouseStatus = (): SpaceMouseStatus => combineSpaceMouseStatus(spaceMouse.getStatus());
 
   const currentSpaceMouseAngles = () => {
     if (exploring) {
@@ -2045,58 +2096,6 @@ export function createHero(
       opts.onSpaceMouse?.(getCombinedSpaceMouseStatus(), { ...spaceMouseSettings });
     },
   });
-
-  const spaceMouse = createSpaceMouseInput({
-    onButton: (buttonIndex) => {
-      if (navlib.isConnected()) return;
-      if (buttonIndex === 0) {
-        spaceMouseSettings = {
-          ...spaceMouseSettings,
-          mode: spaceMouseSettings.mode === 'earth' ? 'drone' : 'earth',
-        };
-        mustPaint = true;
-        opts.onSpaceMouse?.(getCombinedSpaceMouseStatus(), { ...spaceMouseSettings });
-      } else if (buttonIndex === 1) {
-        flyTo(mode === 'campus' ? 'campus' : view);
-      }
-    },
-    onStatus: () => {
-      mustPaint = true;
-      opts.onSpaceMouse?.(getCombinedSpaceMouseStatus(), { ...spaceMouseSettings });
-    },
-  });
-
-  getCombinedSpaceMouseStatus = (): SpaceMouseStatus => {
-    const base = spaceMouse.getStatus();
-    if (navlibState === 'connected') {
-      return {
-        ...base,
-        supported: true,
-        driverSupported: true,
-        connected: true,
-        transport: '3dxware',
-        deviceName: '3DxWare (3DxNLServer)',
-        active: navlibMoving || capMagnitude(navlibCap) > 0,
-        cap: { ...navlibCap },
-        rawCap: { ...navlibCap },
-        error: null,
-        reportCount: navlibFrames,
-        vidPid: '127.51.68.120',
-        lastReportInfo: navlibFrames > 0 ? `${navlibFrames} frames` : '',
-      };
-    }
-    if (navlibError && !base.connected && !base.error) {
-      return {
-        ...base,
-        supported: base.supported || base.driverSupported,
-        error: navlibError,
-      };
-    }
-    return {
-      ...base,
-      supported: base.supported || base.driverSupported,
-    };
-  };
 
   const syncNavlibFocus = () => {
     if (!navlib.isConnected()) return;
