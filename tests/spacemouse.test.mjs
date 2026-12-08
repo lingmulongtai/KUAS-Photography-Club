@@ -744,3 +744,50 @@ test('decomposeCameraAffine, raycastTerrain, and affineDeltaToCap round-trip pos
   assert.ok(affineDeltaToCap(mBase, mRollRight, 0.05, 100).rollRight > 0);
   assert.deepEqual(affineDeltaToCap(null, mBase, 0.05, 100), zeroCap());
 });
+
+test('createSpaceMouseInput never fires onStatus synchronously during construction (prevents caller TDZ crash)', (t) => {
+  const oldNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const oldWin = globalThis.window;
+  const winListeners = new Map();
+  globalThis.window = {
+    addEventListener: (k, cb) => winListeners.set(k, cb),
+    removeEventListener: (k) => winListeners.delete(k),
+  };
+
+  let gamepads = [{ id: '3Dconnexion SpaceMouse Compact', axes: [0, 0, 0, 0, 0, 0], connected: true }];
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      getGamepads: () => gamepads,
+    },
+  });
+  t.after(() => {
+    if (oldNavDesc) Object.defineProperty(globalThis, 'navigator', oldNavDesc);
+    globalThis.window = oldWin;
+  });
+
+  const events = [];
+  // Mirror scene.ts pattern where onStatus accesses the returned `input` binding directly.
+  const input = createSpaceMouseInput({
+    onStatus: (st) => {
+      events.push([st.transport, input.getStatus().connected]);
+    },
+  });
+
+  assert.equal(events.length, 0);
+  assert.equal(input.getStatus().connected, true);
+  assert.equal(input.getStatus().transport, 'gamepad');
+
+  // Subsequent runtime gamepad disconnect & reconnect still trigger onStatus normally.
+  gamepads = [];
+  winListeners.get('gamepaddisconnected')?.();
+  assert.deepEqual(events.at(-1), ['none', false]);
+
+  gamepads = [{ id: '3Dconnexion SpaceMouse Compact', axes: [0, 0, 0, 0, 0, 0], connected: true }];
+  winListeners.get('gamepadconnected')?.();
+  assert.deepEqual(events.at(-1), ['gamepad', true]);
+
+  input.destroy();
+  assert.equal(winListeners.has('gamepadconnected'), false);
+  assert.equal(winListeners.has('gamepaddisconnected'), false);
+});

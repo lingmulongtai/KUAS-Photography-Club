@@ -607,9 +607,12 @@ export function createSpaceMouseInput(callbacks: SpaceMouseCallbacks = {}): Spac
     lastReportInfo: cachedTransport === 'webhid' ? lastReportInfo : '',
   });
 
+  const statusSig = () =>
+    `${cachedConnected}|${cachedTransport}|${cachedDeviceName}|${cachedVidPid}|${hidReportCount > 0 ? 1 : 0}|${cachedActive}|${lastError ?? ''}`;
+
   let lastStatusSig = '';
   const emitStatus = (force = false) => {
-    const sig = `${cachedConnected}|${cachedTransport}|${cachedDeviceName}|${cachedVidPid}|${hidReportCount > 0 ? 1 : 0}|${cachedActive}|${lastError ?? ''}`;
+    const sig = statusSig();
     if (!force && sig === lastStatusSig) return;
     lastStatusSig = sig;
     callbacks.onStatus?.(snapshot());
@@ -723,21 +726,28 @@ export function createSpaceMouseInput(callbacks: SpaceMouseCallbacks = {}): Spac
     }
   };
 
-  const onGamepadChange = () => {
+  const onGamepadChange = (silent = false) => {
     if (destroyed || activeDevice) return;
     const gp = getGamepads().find((item) => isSpaceMouseGamepad(item)) ?? null;
     if (gp) {
       cachedConnected = true;
       cachedTransport = 'gamepad';
       cachedDeviceName = gp.id;
+      cachedVidPid = '';
     } else if (cachedTransport === 'gamepad') {
       cachedConnected = false;
       cachedTransport = 'none';
       cachedDeviceName = '';
+      cachedVidPid = '';
       zero();
     }
-    emitStatus();
+    if (silent) {
+      lastStatusSig = statusSig();
+    } else {
+      emitStatus();
+    }
   };
+  const onGamepadEvent = () => onGamepadChange(false);
 
   const onWindowBlur = () => zero();
   const onVisibilityChange = () => {
@@ -760,13 +770,13 @@ export function createSpaceMouseInput(callbacks: SpaceMouseCallbacks = {}): Spac
 
   const win = (globalThis as { window?: EventTarget }).window;
   const doc = (globalThis as { document?: EventTarget }).document;
-  win?.addEventListener?.('gamepadconnected', onGamepadChange);
-  win?.addEventListener?.('gamepaddisconnected', onGamepadChange);
+  win?.addEventListener?.('gamepadconnected', onGamepadEvent);
+  win?.addEventListener?.('gamepaddisconnected', onGamepadEvent);
   win?.addEventListener?.('blur', onWindowBlur);
   doc?.addEventListener?.('visibilitychange', onVisibilityChange);
 
-  // Check if a SpaceMouse is already exposed via Gamepad API at startup.
-  onGamepadChange();
+  // Check if a SpaceMouse is already exposed via Gamepad API at startup without firing callbacks synchronously.
+  onGamepadChange(true);
 
   return {
     async connect() {
@@ -896,8 +906,8 @@ export function createSpaceMouseInput(callbacks: SpaceMouseCallbacks = {}): Spac
       destroyed = true;
       hid?.removeEventListener('connect', onHidConnect);
       hid?.removeEventListener('disconnect', onHidDisconnect);
-      win?.removeEventListener?.('gamepadconnected', onGamepadChange);
-      win?.removeEventListener?.('gamepaddisconnected', onGamepadChange);
+      win?.removeEventListener?.('gamepadconnected', onGamepadEvent);
+      win?.removeEventListener?.('gamepaddisconnected', onGamepadEvent);
       win?.removeEventListener?.('blur', onWindowBlur);
       doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
       void detachActiveDevice(true);
