@@ -15,6 +15,8 @@ import type { HeroTrip } from './labels';
 import type {Season} from './seasons';
 import type { LiveKyotoWeather } from '../../lib/jma-weather';
 import type { RideSeat, RideSnapshot } from './ride-mode';
+import type { SpaceMouseCap, SpaceMouseStatus } from './spacemouse-input';
+import { DEFAULT_SPACEMOUSE_SETTINGS, type SpaceMouseSettings } from './spacemouse-camera';
 
 const RIDE_SPEEDS = [0.5, 1, 2, 4] as const;
 
@@ -245,6 +247,178 @@ export async function startHome(driver?: SceneDriver) {
   const cinemaNext = hero.querySelector<HTMLButtonElement>('[data-cinema-next]');
   const cinemaExit = hero.querySelector<HTMLButtonElement>('[data-cinema-exit]');
   const minimalToggle = hero.querySelector<HTMLButtonElement>('[data-minimal-toggle]');
+  const smToggle = hero.querySelector<HTMLButtonElement>('[data-sm-toggle]');
+  const smPanel = hero.querySelector<HTMLElement>('[data-sm-panel]');
+  const smToggleLabel = smToggle?.querySelector<HTMLElement>('[data-sm-toggle-label]');
+  const smTitleEl = smPanel?.querySelector<HTMLElement>('[data-sm-title]');
+  const smStatusBadge = smPanel?.querySelector<HTMLElement>('[data-sm-status]');
+  const smDeviceEl = smPanel?.querySelector<HTMLElement>('[data-sm-device]');
+  const smErrorEl = smPanel?.querySelector<HTMLElement>('[data-sm-error]');
+  const smConnectBtn = smPanel?.querySelector<HTMLButtonElement>('[data-sm-connect]');
+  const smResetBtn = smPanel?.querySelector<HTMLButtonElement>('[data-sm-reset]');
+  const smNoHidEl = smPanel?.querySelector<HTMLElement>('[data-sm-nohid]');
+  const smCloseBtn = smPanel?.querySelector<HTMLButtonElement>('[data-sm-close]');
+  const smNavLabel = smPanel?.querySelector<HTMLElement>('[data-sm-nav-label]');
+  const smNavGroup = smPanel?.querySelector<HTMLElement>('[data-sm-nav-group]');
+  const smDirLabel = smPanel?.querySelector<HTMLElement>('[data-sm-dir-label]');
+  const smDirGroup = smPanel?.querySelector<HTMLElement>('[data-sm-dir-group]');
+  const smSpeedLabel = smPanel?.querySelector<HTMLElement>('[data-sm-speed-label]');
+  const smHorizonLabel = smPanel?.querySelector<HTMLElement>('[data-sm-horizon-label]');
+  const smDominantLabel = smPanel?.querySelector<HTMLElement>('[data-sm-dominant-label]');
+  const smGuideEl = smPanel?.querySelector<HTMLElement>('[data-sm-guide]');
+  const smTipEl = smPanel?.querySelector<HTMLElement>('[data-sm-tip]');
+  const smModeButtons = smPanel ? Array.from(smPanel.querySelectorAll<HTMLButtonElement>('[data-sm-mode]')) : [];
+  const smDirButtons = smPanel ? Array.from(smPanel.querySelectorAll<HTMLButtonElement>('[data-sm-dir]')) : [];
+  const smSpeedInput = smPanel?.querySelector<HTMLInputElement>('[data-sm-speed]');
+  const smSpeedVal = smPanel?.querySelector<HTMLElement>('[data-sm-speed-val]');
+  const smHorizonInput = smPanel?.querySelector<HTMLInputElement>('[data-sm-horizon]');
+  const smDominantInput = smPanel?.querySelector<HTMLInputElement>('[data-sm-dominant]');
+  const smBars = new Map<keyof SpaceMouseCap, HTMLElement>(
+    smPanel
+      ? Array.from(smPanel.querySelectorAll<HTMLElement>('[data-sm-bar]')).map((el) => [
+          el.dataset.smBar as keyof SpaceMouseCap,
+          el,
+        ])
+      : [],
+  );
+
+  const SM_STORAGE_KEY = 'kuas-spacemouse-v1';
+  const loadSpaceMouseSettings = (): Partial<SpaceMouseSettings> => {
+    try {
+      const raw = localStorage.getItem(SM_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const out: Partial<SpaceMouseSettings> = {};
+      if (parsed.mode === 'earth' || parsed.mode === 'drone') out.mode = parsed.mode;
+      if (parsed.direction === 'camera' || parsed.direction === 'grab') out.direction = parsed.direction;
+      if (typeof parsed.speed === 'number' && Number.isFinite(parsed.speed)) {
+        out.speed = Math.max(0.25, Math.min(3, parsed.speed));
+      }
+      if (typeof parsed.horizonLock === 'boolean') out.horizonLock = parsed.horizonLock;
+      if (typeof parsed.dominant === 'boolean') out.dominant = parsed.dominant;
+      return out;
+    } catch {
+      return {};
+    }
+  };
+  const saveSpaceMouseSettings = (settings: SpaceMouseSettings) => {
+    try {
+      localStorage.setItem(SM_STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+      // Storage is optional.
+    }
+  };
+  let smSettingsLoaded = false;
+  const savedSpaceMouseSettings = loadSpaceMouseSettings();
+  let smMeterRaf = 0;
+
+  const renderSpaceMouseMeter = () => {
+    smMeterRaf = 0;
+    if (!smPanel || smPanel.hidden || !demo) return;
+    const cap = demo.spaceMouse.getStatus().cap;
+    smBars.forEach((bar, axis) => {
+      const v = Math.max(-1, Math.min(1, cap[axis] ?? 0));
+      const mag = Math.abs(v) * 50;
+      bar.style.left = v >= 0 ? '50%' : `${50 - mag}%`;
+      bar.style.width = `${mag}%`;
+    });
+    smMeterRaf = requestAnimationFrame(renderSpaceMouseMeter);
+  };
+
+  const setSpaceMousePanelOpen = (open: boolean) => {
+    if (!smPanel || !smToggle) return;
+    smPanel.hidden = !open;
+    smToggle.setAttribute('aria-expanded', String(open));
+    if (open) {
+      if (!smMeterRaf) smMeterRaf = requestAnimationFrame(renderSpaceMouseMeter);
+    } else if (smMeterRaf) {
+      cancelAnimationFrame(smMeterRaf);
+      smMeterRaf = 0;
+    }
+    demo?.invalidateLabels?.();
+  };
+
+  const syncSpaceMouseLabels = () => {
+    if (smToggleLabel) smToggleLabel.textContent = en ? '3D Mouse' : '3Dマウス';
+    if (smPanel) smPanel.setAttribute('aria-label', en ? '3Dconnexion SpaceMouse controls' : '3Dマウス操作設定');
+    if (smTitleEl) smTitleEl.textContent = en ? 'SpaceMouse' : '3Dマウス';
+    if (smCloseBtn) smCloseBtn.setAttribute('aria-label', en ? 'Close settings' : '設定を閉じる');
+    if (smResetBtn) smResetBtn.textContent = en ? 'Reset view' : '視点リセット';
+    if (smNoHidEl) {
+      smNoHidEl.textContent = en
+        ? 'WebHID is unavailable in this browser; Gamepad API devices are still detected automatically.'
+        : 'このブラウザではWebHID非対応ですが、Gamepad API経由の3Dマウスは自動認識します。';
+    }
+    if (smNavLabel) smNavLabel.textContent = en ? 'Navigation' : '操作モード';
+    if (smNavGroup) smNavGroup.setAttribute('aria-label', en ? 'Navigation mode' : '操作モード');
+    smModeButtons.forEach((b) => {
+      b.textContent = b.dataset.smMode === 'earth' ? (en ? 'Earth (Pivot)' : 'Earth (ピボット)') : (en ? 'Drone (Fly)' : 'Drone (飛行)');
+    });
+    if (smDirLabel) smDirLabel.textContent = en ? 'Direction' : '操作方向';
+    if (smDirGroup) smDirGroup.setAttribute('aria-label', en ? 'Control direction' : '操作方向');
+    smDirButtons.forEach((b) => {
+      b.textContent = b.dataset.smDir === 'camera' ? (en ? 'Camera' : 'カメラ操作') : (en ? 'Grab map' : '地図を掴む');
+    });
+    if (smSpeedLabel) smSpeedLabel.textContent = en ? 'Speed' : '速度';
+    if (smHorizonLabel) smHorizonLabel.textContent = en ? 'Horizon lock' : '水平ロック';
+    if (smDominantLabel) smDominantLabel.textContent = en ? 'Dominant axis' : '単軸優先';
+    if (smGuideEl) {
+      smGuideEl.textContent = en
+        ? 'Slide: pan · Up/down: zoom · Tilt/twist: orbit · L btn: mode · R btn: reset.'
+        : '前後左右:移動 · 上下押引:ズーム · 傾け/ひねり:回転 · 左ボタン:切替 · 右ボタン:リセット';
+    }
+    if (smTipEl) smTipEl.textContent = en ? 'If unresponsive, try pausing 3DxWare.' : '動かない場合は 3DxWare を一時停止してお試しください';
+  };
+
+  const syncSpaceMouseUI = (status: SpaceMouseStatus, settings: SpaceMouseSettings) => {
+    if (smToggle) {
+      smToggle.classList.toggle('is-connected', status.connected);
+      smToggle.classList.toggle('is-moving', status.active);
+    }
+    if (smStatusBadge) {
+      if (status.connected) {
+        smStatusBadge.textContent =
+          status.transport === 'webhid'
+            ? (en ? 'Connected (WebHID)' : '接続中 (WebHID)')
+            : (en ? 'Connected (Gamepad)' : '接続中 (Gamepad)');
+        smStatusBadge.dataset.state = 'connected';
+      } else {
+        smStatusBadge.textContent = en ? 'Disconnected' : '未接続';
+        smStatusBadge.dataset.state = 'idle';
+      }
+    }
+    if (smDeviceEl) {
+      if (status.deviceName) {
+        smDeviceEl.textContent = status.deviceName;
+        smDeviceEl.hidden = false;
+      } else {
+        smDeviceEl.hidden = true;
+      }
+    }
+    if (smErrorEl) {
+      if (status.error) {
+        smErrorEl.textContent = status.error;
+        smErrorEl.hidden = false;
+      } else {
+        smErrorEl.hidden = true;
+      }
+    }
+    if (smNoHidEl) smNoHidEl.hidden = status.hidSupported;
+    if (smConnectBtn) {
+      smConnectBtn.hidden = !status.hidSupported;
+      smConnectBtn.textContent =
+        status.transport === 'webhid'
+          ? (en ? 'Disconnect' : '切断')
+          : (en ? 'Connect SpaceMouse' : '3Dマウスを接続');
+    }
+    smModeButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.smMode === settings.mode)));
+    smDirButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.smDir === settings.direction)));
+    if (smSpeedInput) smSpeedInput.value = settings.speed.toFixed(2);
+    if (smSpeedVal) smSpeedVal.textContent = `${settings.speed.toFixed(2)}×`;
+    if (smHorizonInput) smHorizonInput.checked = settings.horizonLock;
+    if (smDominantInput) smDominantInput.checked = settings.dominant;
+    if (smSettingsLoaded) saveSpaceMouseSettings(settings);
+  };
   const minimalDock = hero.querySelector<HTMLElement>('[data-minimal-dock]');
   const dockSpotBtn = hero.querySelector<HTMLButtonElement>('[data-dock-sheet="spot"]');
   const dockSkyBtn = hero.querySelector<HTMLButtonElement>('[data-dock-sheet="sky"]');
@@ -703,7 +877,7 @@ export async function startHome(driver?: SceneDriver) {
     stage,
     (renderer, el, invalidate) => {
       invalidateStage = invalidate;
-      return (demo = driver.createHero(renderer, el, {
+      const h = driver.createHero(renderer, el, {
         previousOpening, requestedOpening:new URLSearchParams(location.search).get('view'),
         initialShare,
         now: () => {
@@ -724,6 +898,7 @@ export async function startHome(driver?: SceneDriver) {
         onBuilt: invalidate,
         onContextLost: () => { if (contextNotice) contextNotice.hidden = false; },
         onContextRestored: () => { if (contextNotice) contextNotice.hidden = true; },
+        onSpaceMouse: (status, settings) => syncSpaceMouseUI(status, settings),
         onRailwaysReady: (routeIds) => {
           for (const id of routeIds) availableRailways.add(id);
           for (const opt of Array.from(rideRouteSelect.options)) {
@@ -746,6 +921,12 @@ export async function startHome(driver?: SceneDriver) {
           if (cinemaToggle) cinemaToggle.disabled = false;
           if (minimalToggle) minimalToggle.disabled = false;
           if (rideToggle) rideToggle.disabled = false;
+          const smStatus = demo?.spaceMouse.getStatus();
+          if (smStatus?.supported && smToggle) {
+            smToggle.hidden = false;
+            smToggle.disabled = false;
+            syncSpaceMouseUI(smStatus, demo?.spaceMouse.getSettings() ?? { ...DEFAULT_SPACEMOUSE_SETTINGS });
+          }
           rideRouteSelect.disabled = false;
           rideRouteCustom.sync();
           if (playButton) playButton.disabled = false;
@@ -829,11 +1010,16 @@ export async function startHome(driver?: SceneDriver) {
             rectOf(document.querySelector('.site-header')),
             rectOf(hero.querySelector('.views')),
             rectOf(hero.querySelector('.spot-nav')),
+            smPanel && !smPanel.hidden ? rectOf(smPanel) : null,
             ...(exploreTouch.hidden ? [] : Array.from(exploreTouch.children).map((n) => rectOf(n))),
           ];
           return boxes.filter((r): r is { x: number; y: number; w: number; h: number } => !!r);
         },
-      }));
+      });
+      h.spaceMouse.setSettings(savedSpaceMouseSettings);
+      smSettingsLoaded = true;
+      syncSpaceMouseUI(h.spaceMouse.getStatus(), h.spaceMouse.getSettings());
+      return (demo = h);
     },
     // The scene already uses a multisampled HDR target. Its final full-screen quad
     // needs no second antialiasing buffer on the default framebuffer.
@@ -906,6 +1092,7 @@ export async function startHome(driver?: SceneDriver) {
     if (minimalDock) minimalDock.hidden = !enabled;
     setDockSheet(null);
     if (enabled) {
+      setSpaceMousePanelOpen(false);
       card.hidden = true;
       spotCard.hidden = true;
       const t = demo.getTelemetry();
@@ -1124,6 +1311,7 @@ export async function startHome(driver?: SceneDriver) {
     if (!demo || !sceneReady || rideStarting) return;
     if (cinemaActive) stopCinema(false);
     if (minimalActive) setMinimal(false);
+    setSpaceMousePanelOpen(false);
     rideStarting = true;
     let ok = false;
     try {
@@ -1154,6 +1342,7 @@ export async function startHome(driver?: SceneDriver) {
     if (!demo || !sceneReady || cinemaActive || cinemaStarting) return;
     if (rideActive) stopRideUI(false);
     if (minimalActive) setMinimal(false);
+    setSpaceMousePanelOpen(false);
     if (sky.playing) stopTimelapse();
     if (skyOpen) setSkyOpen(false);
     cinemaStarting = true;
@@ -1210,6 +1399,8 @@ export async function startHome(driver?: SceneDriver) {
     spotCustom.sync();
     seasonCustom.sync();
     syncRideLabels();
+    syncSpaceMouseLabels();
+    if (demo) syncSpaceMouseUI(demo.spaceMouse.getStatus(), demo.spaceMouse.getSettings());
     if (sceneReady && demo) describeView(demo.mode, viewArrived);
     showTimeStatus(shown());
     syncLiveWeatherUi();
@@ -1373,6 +1564,46 @@ export async function startHome(driver?: SceneDriver) {
     );
   });
   exploreToggle.addEventListener('click',()=>demo?.setExploring(!demo.exploring));
+  smToggle?.addEventListener('click', () => setSpaceMousePanelOpen(smPanel?.hidden ?? false));
+  smCloseBtn?.addEventListener('click', () => {
+    setSpaceMousePanelOpen(false);
+    smToggle?.focus({ preventScroll: true });
+  });
+  smPanel?.addEventListener('pointerdown', (e) => e.stopPropagation());
+  smPanel?.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+  smPanel?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      setSpaceMousePanelOpen(false);
+      smToggle?.focus({ preventScroll: true });
+      return;
+    }
+    e.stopPropagation();
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (smPanel && !smPanel.hidden && !smPanel.contains(e.target as Node) && !smToggle?.contains(e.target as Node)) {
+      setSpaceMousePanelOpen(false);
+    }
+  });
+  smConnectBtn?.addEventListener('click', async () => {
+    if (!demo) return;
+    const st = demo.spaceMouse.getStatus();
+    if (st.transport === 'webhid') await demo.spaceMouse.disconnect();
+    else await demo.spaceMouse.connect();
+  });
+  smResetBtn?.addEventListener('click', () => returnToPanorama());
+  smModeButtons.forEach((b) =>
+    b.addEventListener('click', () => demo?.spaceMouse.setSettings({ mode: b.dataset.smMode as 'earth' | 'drone' })),
+  );
+  smDirButtons.forEach((b) =>
+    b.addEventListener('click', () => demo?.spaceMouse.setSettings({ direction: b.dataset.smDir as 'camera' | 'grab' })),
+  );
+  smSpeedInput?.addEventListener('input', () => {
+    const val = Number(smSpeedInput.value);
+    if (Number.isFinite(val)) demo?.spaceMouse.setSettings({ speed: val });
+  });
+  smHorizonInput?.addEventListener('change', () => demo?.spaceMouse.setSettings({ horizonLock: smHorizonInput.checked }));
+  smDominantInput?.addEventListener('change', () => demo?.spaceMouse.setSettings({ dominant: smDominantInput.checked }));
   cinemaToggle?.addEventListener('click', () => {
     if (cinemaActive) stopCinema(true);
     else void startCinema();
@@ -1509,6 +1740,7 @@ export async function startHome(driver?: SceneDriver) {
       (prevSheet === 'spot' ? dockSpotBtn : dockSkyBtn)?.focus({ preventScroll: true });
     }
     else if (e.key === 'Escape' && skyOpen) { setSkyOpen(false); (demo?.exploring ? exploreTime : skyToggle).focus({preventScroll:true}); }
+    else if (e.key === 'Escape' && smPanel && !smPanel.hidden) { setSpaceMousePanelOpen(false); smToggle?.focus({ preventScroll: true }); }
     else if (e.key === 'Escape' && rideActive) stopRideUI(false, true);
     else if(e.key==='Escape'&&demo?.exploring){demo.setExploring(false);(minimalActive ? dockExploreBtn : exploreToggle)?.focus({preventScroll:true});}
     else if (e.key === 'Escape' && minimalActive) setMinimal(false, true);
