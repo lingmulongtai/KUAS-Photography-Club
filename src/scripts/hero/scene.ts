@@ -90,6 +90,15 @@ import {
   zoomExplorerTowardRay,
   type AltitudePreset,
 } from './free-explore';
+import { createSpaceMouseInput, type SpaceMouseStatus } from './spacemouse-input';
+import {
+  DEFAULT_SPACEMOUSE_SETTINGS,
+  cameraUpVector,
+  recenterThreshold,
+  stepSpaceMouseCamera,
+  viewForward,
+  type SpaceMouseSettings,
+} from './spacemouse-camera';
 import {climateOf,seasonWeights,type Season} from './seasons';
 import {buildSnow} from './season-effects';
 import {philosopherCherries} from './philosopher-cherries';
@@ -142,6 +151,7 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   /** A neighbouring area is loading; all navigation remains available. */
   onAreaLoading?:(loading:boolean)=>void;
   onExplore?:(exploring:boolean)=>void;
+  onSpaceMouse?: (status: SpaceMouseStatus, settings: SpaceMouseSettings) => void;
   /** A map destination was selected. */
   onAction?: (destination: HeroDestination) => void;
   /** The camera started moving to (or arrived at) a view. */
@@ -203,6 +213,13 @@ export function createHero(
   setRidePaused(paused: boolean): void;
   setRideSpeed(mult: number): void;
   readonly riding: boolean;
+  spaceMouse: {
+    connect(): Promise<boolean>;
+    disconnect(): Promise<void>;
+    getSettings(): SpaceMouseSettings;
+    setSettings(patch: Partial<SpaceMouseSettings>): void;
+    getStatus(): SpaceMouseStatus;
+  };
 } {
   // Reading shader diagnostic logs synchronously can drain the GPU queue on the first district draw.
   if(import.meta.env.PROD)renderer.debug.checkShaderErrors=false;
@@ -1725,7 +1742,7 @@ export function createHero(
       shareCancelled = true;
       pendingShareLook = null;
       pendingShareFlightId = 0;
-      if (!target.closest('button, a, input, select, textarea, .preset-bar, .minimal-dock')) {
+      if (!target.closest('button, a, input, select, textarea, .preset-bar, .minimal-dock, .spacemouse-panel')) {
         freeEase = null;
         panVel.vx = 0;
         panVel.vz = 0;
@@ -1741,8 +1758,27 @@ export function createHero(
   window.addEventListener('pointerup', releasePointer, true);
   window.addEventListener('pointercancel', releasePointer, true);
   heroControls.addEventListener('keydown', () => idleCamera.pause(), true);
-  let exploring=false,freeBearing=0,freePitch=0,lastInput=performance.now(),nextAreaCheck=0;
+  let exploring=false,freeBearing=0,freePitch=0,freeRoll=0,lastInput=performance.now(),nextAreaCheck=0,lastRecenterAt=0,recenterPending=false;
   const freePosition=new THREE.Vector3(),freeCenter=new THREE.Vector3();
+  let spaceMouseSettings: SpaceMouseSettings = { ...DEFAULT_SPACEMOUSE_SETTINGS };
+  const spaceMouse = createSpaceMouseInput({
+    onButton: (buttonIndex) => {
+      if (buttonIndex === 0) {
+        spaceMouseSettings = {
+          ...spaceMouseSettings,
+          mode: spaceMouseSettings.mode === 'earth' ? 'drone' : 'earth',
+        };
+        mustPaint = true;
+        opts.onSpaceMouse?.(spaceMouse.getStatus(), { ...spaceMouseSettings });
+      } else if (buttonIndex === 1) {
+        flyTo(mode === 'campus' ? 'campus' : view);
+      }
+    },
+    onStatus: (status) => {
+      mustPaint = true;
+      opts.onSpaceMouse?.(status, { ...spaceMouseSettings });
+    },
+  });
   const keys=new Set<string>();
   const touchMove={forward:0,side:0,up:0,fast:false};
   const clearKeys=()=>{ heldPointers.clear(); idleCamera.pause(); keys.clear(); touchMove.forward=touchMove.side=touchMove.up=0; touchMove.fast=false; panVel.vx=0; panVel.vz=0; freeEase=null; };
@@ -1932,6 +1968,10 @@ export function createHero(
     panVel.vz = 0;
     if (waitingForGround) { ++flightRequest; waitingForGround = false; opts.onAreaLoading?.(false); }
     flight = null;
+    freeRoll = 0;
+    camera.up.set(0, 1, 0);
+    spaceMouse.zero();
+    recenterPending = false;
     if (exploring) {
       exploring = false;
       clearKeys();
@@ -2077,6 +2117,10 @@ export function createHero(
       });
       return;
     }
+    freeRoll = 0;
+    camera.up.set(0, 1, 0);
+    spaceMouse.zero();
+    recenterPending = false;
     const keepingShare = preserveShare || (pendingShareFlightId !== 0 && pendingShareFlightId === request);
     const fromExplorer=exploring?{pos:camera.position.clone(),target:lastTarget.clone()}:null;
     if(exploring){exploring=false;clearKeys();el.removeAttribute('tabindex');opts.onExplore?.(false);labels?.invalidateLayout();}
@@ -2212,6 +2256,10 @@ export function createHero(
       opts.onAreaLoading?.(false);
       if (!regional) return false;
     }
+    freeRoll = 0;
+    camera.up.set(0, 1, 0);
+    spaceMouse.zero();
+    recenterPending = false;
     if (exploring) {
       exploring = false;
       clearKeys();
@@ -2287,11 +2335,21 @@ export function createHero(
     const frameSeconds = (now - lastInput) / 1000;
     lastInput = now;
     const inputDt = Math.min(.1, frameSeconds);
+    const sm = spaceMouse.poll(inputDt, {
+      dominant: spaceMouseSettings.dominant,
+      reducedMotion: opts.reducedMotion ?? false,
+      now,
+    });
+    if (sm.rawActive || sm.active) mustPaint = true;
+    const introOpen = typeof document !== 'undefined' && document.documentElement.classList.contains('hero-intro-open');
+    if (sm.rawActive && !exploring && !rideCtrl?.active && !cinemaActive && !introOpen) {
+      setExploringInternal(true, false, false);
+    }
     const focus = document.activeElement;
     // Only a keyboard visit to a pin holds the camera; a mouse brushing past one must not.
     const readingPin = focus && labels?.layer.contains(focus) && focus.matches(':focus-visible');
     if (frameSeconds > 1 || opts.reducedMotion || opts.cameraPaused || flight || waitingForGround || exploring || rideCtrl?.active || heldPointers.size || readingPin ||
-        document.documentElement.classList.contains('hero-intro-open')) {
+        introOpen) {
       idleCamera.pause();
     } else if (autoOrbitActive && (mode === 'campus' || !!VIEW.orbit)) {
       lookDrag.yaw += 6.5 * inputDt;
@@ -2301,6 +2359,7 @@ export function createHero(
     }
     if (rideCtrl?.active && rideSession) {
       orbitLift = null;
+      camera.up.set(0, 1, 0);
       const g = groundAt ?? (() => 40);
       const lookYaw = THREE.MathUtils.clamp(lookDrag.yaw, -110, 110);
       const lookPitch = THREE.MathUtils.clamp(lookDrag.pitch, -55, 65);
@@ -2337,10 +2396,11 @@ export function createHero(
       const fx = axis(pressed('KeyW','ArrowUp')-pressed('KeyS','ArrowDown')+touchMove.forward);
       const fs = axis(pressed('KeyD','ArrowRight')-pressed('KeyA','ArrowLeft')+touchMove.side);
       const fu = axis(pressed('KeyE')-pressed('KeyQ')+touchMove.up);
-      if (fx || fs || fu) {
+      if (fx || fs || fu || sm.rawActive) {
         panVel.vx = 0;
         panVel.vz = 0;
         freeEase = null;
+        if (sm.rawActive) autoOrbitActive = false;
       }
       moveExplorer(freePosition,freeBearing+lookDrag.yaw,fx,fs,fu,inputDt,!!pressed('ShiftLeft','ShiftRight')||touchMove.fast,groundAt??(()=>40),travelBounds);
       if (freeEase && freeEase.mode === 'free') {
@@ -2349,27 +2409,67 @@ export function createHero(
         freePosition.lerpVectors(freeEase.fromPos, freeEase.toPos, te);
         freePitch = THREE.MathUtils.lerp(freeEase.fromPitch, freeEase.toPitch, te);
         if (freeEase.t >= 1) freeEase = null;
-      } else if (!fx && !fs && !fu && !heldPointers.size) {
+      } else if (!fx && !fs && !fu && !heldPointers.size && !sm.active) {
         stepExplorerInertia(freePosition, panVel, inputDt, opts.reducedMotion ?? false, groundAt ?? (() => 40), travelBounds);
       }
-      if (autoOrbitActive && !heldPointers.size && !opts.reducedMotion) {
+      if (autoOrbitActive && !heldPointers.size && !opts.reducedMotion && !sm.active) {
         freeBearing += 6.5 * inputDt;
       }
-      camera.position.copy(freePosition);const yaw=(freeBearing+lookDrag.yaw)*RAD,pitch=THREE.MathUtils.clamp(freePitch+lookDrag.pitch,-85,85)*RAD;
-      lastTarget.set(freePosition.x+Math.sin(yaw)*Math.cos(pitch)*1000,freePosition.y+Math.sin(pitch)*1000,freePosition.z-Math.cos(yaw)*Math.cos(pitch)*1000);
-      followForest?.(freePosition,yaw/RAD);
+      if (sm.active || Math.abs(freeRoll) > 0.01) {
+        if (!lookDrag.dragging && sm.rawActive) {
+          freeBearing += lookDrag.yaw;
+          freePitch = THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -88, 85);
+          rotation.reset();
+        }
+        const smPose = stepSpaceMouseCamera(
+          {
+            x: freePosition.x,
+            y: freePosition.y,
+            z: freePosition.z,
+            yaw: freeBearing + lookDrag.yaw,
+            pitch: THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -88, 85),
+            roll: freeRoll,
+          },
+          sm.cap,
+          inputDt,
+          spaceMouseSettings,
+          groundAt ?? (() => 40),
+          opts.reducedMotion ?? false,
+          travelBounds,
+        );
+        freePosition.set(smPose.x, smPose.y, smPose.z);
+        freeBearing = smPose.yaw - lookDrag.yaw;
+        freePitch = smPose.pitch - lookDrag.pitch;
+        freeRoll = smPose.roll;
+      }
+      const yawDeg = freeBearing + lookDrag.yaw;
+      const pitchDeg = THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -88, 85);
+      const fwd = viewForward(yawDeg, pitchDeg);
+      const up = cameraUpVector(yawDeg, pitchDeg, freeRoll);
+      camera.position.copy(freePosition);
+      camera.up.set(up.x, up.y, up.z);
+      lastTarget.set(freePosition.x + fwd.x * 1000, freePosition.y + fwd.y * 1000, freePosition.z + fwd.z * 1000);
+      followForest?.(freePosition, yawDeg);
       if(now>=nextAreaCheck){
-        ensureCityRegion?.(freePosition,yaw/RAD);
+        ensureCityRegion?.(freePosition, yawDeg);
         ensureNearbyRegionalPhotos?.(freePosition);
         nextAreaCheck=now+250;
       }
-      if(freeCenter.distanceTo(freePosition)>600){
-        freeCenter.copy(freePosition);terrainRecenter?.(freePosition,true);
-        prefetchCityRegion?.({x:freePosition.x+Math.sin(yaw)*1200,z:freePosition.z-Math.cos(yaw)*1200});
+      const agl = Math.max(25, freePosition.y - (groundAt ? groundAt(freePosition.x, freePosition.z) : 40));
+      const moved = freeCenter.distanceTo(freePosition);
+      const threshold = recenterThreshold(agl);
+      if (moved > threshold) recenterPending = true;
+      if ((moved > threshold && now - lastRecenterAt > 450) || (!sm.active && (recenterPending || moved > 600) && now - lastRecenterAt > 450)) {
+        freeCenter.copy(freePosition);
+        lastRecenterAt = now;
+        recenterPending = false;
+        terrainRecenter?.(freePosition,true);
+        prefetchCityRegion?.({x:freePosition.x+Math.sin(yawDeg * RAD)*1200,z:freePosition.z-Math.cos(yawDeg * RAD)*1200});
         shadow.setRegion(shadowRegion(VIEW,freePosition,true));
       }
     }else if (flight) {
       orbitLift = null;
+      camera.up.set(0, 1, 0);
       flight.t = opts.reducedMotion ? 1 : Math.min(1, flight.t + dt / flight.dur);
       const e = ease(flight.t);
       const u = 1 - e;
@@ -2402,6 +2502,7 @@ export function createHero(
         labels?.invalidateLayout();
       }
     } else {
+      camera.up.set(0, 1, 0);
       if (freeEase && freeEase.mode === 'pitch') {
         freeEase.t = opts.reducedMotion ? 1 : Math.min(1, freeEase.t + dt / freeEase.dur);
         rotation.state.pitch = THREE.MathUtils.lerp(freeEase.fromPitch, freeEase.toPitch, ease(freeEase.t));
@@ -2532,7 +2633,7 @@ export function createHero(
     opts.onBuilt?.();
   };
 
-  const setExploringInternal = (enabled: boolean, preserveShare = false) => {
+  const setExploringInternal = (enabled: boolean, preserveShare = false, focusStage = true) => {
     if (!preserveShare) {
       shareCancelled = true;
       pendingShareLook = null;
@@ -2550,9 +2651,19 @@ export function createHero(
       if (waitingForGround) { ++flightRequest; waitingForGround = false; opts.onAreaLoading?.(false); }
       flight = null; resetLook(); freePosition.copy(camera.position); freeCenter.copy(freePosition);
       terrainRecenter?.(freePosition, true); shadow.setRegion(shadowRegion(VIEW, freePosition, true));
-      const d = lastTarget.clone().sub(camera.position).normalize(); freeBearing = Math.atan2(d.x, -d.z) / RAD; freePitch = Math.asin(d.y) / RAD;
+      const d = lastTarget.clone().sub(camera.position);
+      if (d.lengthSq() < 1e-6) d.set(0, 0, -1);
+      else d.normalize();
+      freeBearing = Math.atan2(d.x, -d.z) / RAD;
+      freePitch = Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)) / RAD;
+      freeRoll = 0;
+      camera.up.set(0, 1, 0);
+      lastRecenterAt = performance.now();
+      recenterPending = false;
       ensureCityRegion?.(freePosition, freeBearing); nextAreaCheck = performance.now() + 250;
-      exploring = true; env.uHighlight.value = 1; el.tabIndex = 0; el.focus({ preventScroll: true }); opts.onExplore?.(true);
+      exploring = true; env.uHighlight.value = 1; el.tabIndex = 0;
+      if (focusStage) el.focus({ preventScroll: true });
+      opts.onExplore?.(true);
       labels?.invalidateLayout();
     } else { flyTo(mode === 'campus' ? 'campus' : view); labels?.invalidateLayout(); }
   };
@@ -2712,6 +2823,27 @@ export function createHero(
     getTelemetry,
     setExploring(enabled) {
       setExploringInternal(enabled);
+    },
+    spaceMouse: {
+      connect: () => spaceMouse.connect(),
+      disconnect: () => spaceMouse.disconnect(),
+      getSettings: () => ({ ...spaceMouseSettings }),
+      setSettings(patch) {
+        const next: SpaceMouseSettings = {
+          mode: patch.mode === 'drone' ? 'drone' : patch.mode === 'earth' ? 'earth' : spaceMouseSettings.mode,
+          direction: patch.direction === 'grab' ? 'grab' : patch.direction === 'camera' ? 'camera' : spaceMouseSettings.direction,
+          speed:
+            typeof patch.speed === 'number' && Number.isFinite(patch.speed)
+              ? THREE.MathUtils.clamp(patch.speed, 0.25, 3)
+              : spaceMouseSettings.speed,
+          horizonLock: typeof patch.horizonLock === 'boolean' ? patch.horizonLock : spaceMouseSettings.horizonLock,
+          dominant: typeof patch.dominant === 'boolean' ? patch.dominant : spaceMouseSettings.dominant,
+        };
+        spaceMouseSettings = next;
+        mustPaint = true;
+        opts.onSpaceMouse?.(spaceMouse.getStatus(), { ...spaceMouseSettings });
+      },
+      getStatus: () => spaceMouse.getStatus(),
     },
     get exploring(){return exploring;},
     get mode() {

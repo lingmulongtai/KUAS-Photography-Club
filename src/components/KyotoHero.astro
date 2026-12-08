@@ -79,6 +79,58 @@ const kuasGalleryHref =
       <button type="button" class="share-view" data-share-view disabled aria-label={en ? 'Share this view' : 'この視点を共有'} title={en ? 'Copy link to this view' : 'この視点のリンクをコピー'}>{en ? 'Share' : '共有'}</button>
       <button type="button" class="cinema-toggle" data-cinema-toggle aria-pressed="false" disabled title={en ? 'Automated Kyoto cinema tour' : '京都の名所を自動で巡るおまかせ鑑賞モード'}>{en ? 'Cinema' : 'おまかせ'}</button>
       <button type="button" class="minimal-toggle" data-minimal-toggle aria-pressed="false" disabled title={en ? 'Minimal viewer mode (hide page copy)' : '見出しを隠して風景だけを楽しむ鑑賞モード'}>{en ? 'View' : '鑑賞'}</button>
+      <button type="button" class="spacemouse-toggle" data-sm-toggle aria-expanded="false" aria-controls="spacemouse-panel" disabled hidden>
+        <span class="spacemouse-dot" aria-hidden="true"></span>
+        <span data-sm-toggle-label>{en ? '3D Mouse' : '3Dマウス'}</span>
+      </button>
+      <div id="spacemouse-panel" class="spacemouse-panel" data-sm-panel role="region" aria-label={en ? '3Dconnexion SpaceMouse controls' : '3Dマウス操作設定'} hidden>
+        <div class="sm-head">
+          <div class="sm-title-wrap">
+            <strong data-sm-title>{en ? 'SpaceMouse' : '3Dマウス'}</strong>
+            <span class="sm-badge" data-sm-status>{en ? 'Disconnected' : '未接続'}</span>
+          </div>
+          <button type="button" class="sm-close" data-sm-close aria-label={en ? 'Close settings' : '設定を閉じる'}>×</button>
+        </div>
+        <p class="sm-device" data-sm-device hidden></p>
+        <p class="sm-error" data-sm-error hidden></p>
+        <div class="sm-actions">
+          <button type="button" class="sm-connect" data-sm-connect>{en ? 'Connect SpaceMouse' : '3Dマウスを接続'}</button>
+          <button type="button" class="sm-reset" data-sm-reset>{en ? 'Reset view' : '視点リセット'}</button>
+        </div>
+        <p class="sm-nohid" data-sm-nohid hidden>{en ? 'WebHID is unavailable in this browser; Gamepad API devices are still detected automatically.' : 'このブラウザではWebHID非対応ですが、Gamepad API経由の3Dマウスは自動認識します。'}</p>
+        <div class="sm-row">
+          <span class="sm-label" data-sm-nav-label>{en ? 'Navigation' : '操作モード'}</span>
+          <div class="sm-seg" role="group" data-sm-nav-group aria-label={en ? 'Navigation mode' : '操作モード'}>
+            <button type="button" data-sm-mode="earth" aria-pressed="true">{en ? 'Earth (Pivot)' : 'Earth (ピボット)'}</button>
+            <button type="button" data-sm-mode="drone" aria-pressed="false">{en ? 'Drone (Fly)' : 'Drone (飛行)'}</button>
+          </div>
+        </div>
+        <div class="sm-row">
+          <span class="sm-label" data-sm-dir-label>{en ? 'Direction' : '操作方向'}</span>
+          <div class="sm-seg" role="group" data-sm-dir-group aria-label={en ? 'Control direction' : '操作方向'}>
+            <button type="button" data-sm-dir="camera" aria-pressed="true">{en ? 'Camera' : 'カメラ操作'}</button>
+            <button type="button" data-sm-dir="grab" aria-pressed="false">{en ? 'Grab map' : '地図を掴む'}</button>
+          </div>
+        </div>
+        <label class="sm-speed">
+          <span><span data-sm-speed-label>{en ? 'Speed' : '速度'}</span> <strong class="num" data-sm-speed-val>1.00×</strong></span>
+          <input type="range" min="0.25" max="3" step="0.05" value="1" data-sm-speed />
+        </label>
+        <div class="sm-checks">
+          <label><input type="checkbox" checked data-sm-horizon /><span data-sm-horizon-label>{en ? 'Horizon lock' : '水平ロック'}</span></label>
+          <label><input type="checkbox" data-sm-dominant /><span data-sm-dominant-label>{en ? 'Dominant axis' : '単軸優先'}</span></label>
+        </div>
+        <div class="sm-meter" aria-hidden="true">
+          <div class="sm-axis"><span>X</span><i><b data-sm-bar="right"></b></i></div>
+          <div class="sm-axis"><span>Y</span><i><b data-sm-bar="forward"></b></i></div>
+          <div class="sm-axis"><span>Z</span><i><b data-sm-bar="up"></b></i></div>
+          <div class="sm-axis"><span>Tilt</span><i><b data-sm-bar="tiltUp"></b></i></div>
+          <div class="sm-axis"><span>Roll</span><i><b data-sm-bar="rollRight"></b></i></div>
+          <div class="sm-axis"><span>Spin</span><i><b data-sm-bar="twistRight"></b></i></div>
+        </div>
+        <p class="sm-guide" data-sm-guide>{en ? 'Slide: pan · Up/down: zoom · Tilt/twist: orbit · L btn: mode · R btn: reset.' : '前後左右:移動 · 上下押引:ズーム · 傾け/ひねり:回転 · 左ボタン:切替 · 右ボタン:リセット'}</p>
+        <p class="sm-tip" data-sm-tip>{en ? 'If unresponsive, try pausing 3DxWare.' : '動かない場合は 3DxWare を一時停止してお試しください'}</p>
+      </div>
       <button type="button" class="explore-help" aria-expanded="false" aria-controls="explore-guide" hidden>{en ? 'Help' : '操作説明'}</button>
       <aside class="explore-guide" id="explore-guide" aria-label={en ? 'Free explore controls' : '自由散策の操作方法'} hidden>
         <p class="explore-guide-title">{en ? 'FREE EXPLORE' : '自由散策の操作'}</p>
@@ -517,7 +569,152 @@ const kuasGalleryHref =
   .season-picker select, .sky-date { min-height: 32px; max-width: 148px; padding: 3px 9px; border: 1px solid rgba(255,255,255,.2); border-radius: 8px; background: #15202d; color: var(--on-dark); font: inherit; color-scheme: dark; }
   .sky-date:disabled { opacity: .45; }
   .explore-toggle:hover, .ride-toggle:hover:not(:disabled), .explore-help:hover, .share-view:hover:not(:disabled), .cinema-toggle:hover:not(:disabled), .minimal-toggle:hover:not(:disabled) { background-color: rgba(22,67,72,.72); }
-  .explore-toggle:focus-visible, .ride-toggle:focus-visible, .explore-help:focus-visible, .share-view:focus-visible, .cinema-toggle:focus-visible, .minimal-toggle:focus-visible { outline: 2px solid white; outline-offset: 3px; }
+  .explore-toggle:focus-visible, .ride-toggle:focus-visible, .explore-help:focus-visible, .share-view:focus-visible, .cinema-toggle:focus-visible, .minimal-toggle:focus-visible, .spacemouse-toggle:focus-visible { outline: 2px solid white; outline-offset: 3px; }
+  .spacemouse-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 8px 13px;
+    border: 1px solid rgba(190,239,240,.55);
+    border-radius: 999px;
+    background: linear-gradient(150deg,rgba(146,225,227,.24),rgba(255,255,255,.06)),rgba(12,34,43,.62);
+    color: var(--on-dark);
+    font: 700 12px/1.2 var(--body);
+    box-shadow: inset 0 1px rgba(255,255,255,.28),0 4px 14px rgba(0,0,0,.15);
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+    cursor: pointer;
+  }
+  .spacemouse-toggle:hover:not(:disabled) { background-color: rgba(22,67,72,.72); }
+  .spacemouse-toggle:disabled { opacity: .55; cursor: default; }
+  .spacemouse-toggle[aria-expanded='true'] { border-color: rgba(255,255,255,.35); background-color: rgba(10,18,28,.58); }
+  .spacemouse-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: rgba(255,255,255,.38);
+    transition: background-color .2s, box-shadow .2s, transform .2s;
+  }
+  .spacemouse-toggle.is-connected .spacemouse-dot {
+    background: var(--brand);
+    box-shadow: 0 0 8px var(--brand);
+  }
+  .spacemouse-toggle.is-moving .spacemouse-dot { transform: scale(1.3); }
+  .spacemouse-panel {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    z-index: 6;
+    width: min(300px, calc(100vw - var(--gutter) * 2));
+    display: grid;
+    gap: 10px;
+    padding: 14px;
+    border-radius: var(--radius);
+    background: rgba(10, 24, 34, 0.86);
+    border: 1px solid rgba(190, 239, 240, 0.28);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    box-shadow: 0 16px 42px rgba(0, 0, 0, 0.45);
+    color: var(--on-dark);
+    font-size: 11px;
+    line-height: 1.45;
+  }
+  .sm-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .sm-title-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .sm-title-wrap strong { font-size: 12px; letter-spacing: 0.04em; }
+  .sm-badge {
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    background: rgba(255, 255, 255, 0.1);
+    color: rgba(255, 255, 255, 0.78);
+  }
+  .sm-badge[data-state='connected'] {
+    background: rgba(100, 190, 198, 0.2);
+    color: var(--brand);
+  }
+  .sm-close {
+    border: 0;
+    background: transparent;
+    color: var(--on-dark);
+    font: 600 16px/1 var(--body);
+    padding: 4px 6px;
+    opacity: .7;
+    cursor: pointer;
+  }
+  .sm-close:hover, .sm-close:focus-visible { opacity: 1; }
+  .sm-device { margin: 0; font-size: 10px; color: rgba(255, 255, 255, 0.7); word-break: break-word; }
+  .sm-error { margin: 0; font-size: 10px; color: #ff9c9c; }
+  .sm-nohid { margin: 0; font-size: 10px; color: rgba(255, 255, 255, 0.72); }
+  .sm-actions { display: flex; gap: 6px; }
+  .sm-connect, .sm-reset {
+    flex: 1;
+    min-height: 30px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--on-dark);
+    font: 600 11px/1.2 var(--body);
+    cursor: pointer;
+    transition: background-color .2s, border-color .2s, color .2s;
+  }
+  .sm-connect { border-color: var(--brand); background: rgba(100, 190, 198, 0.16); }
+  .sm-connect:hover, .sm-reset:hover { background: rgba(255, 255, 255, 0.16); }
+  .sm-row { display: grid; gap: 4px; }
+  .sm-label { font-size: 10px; color: rgba(255, 255, 255, 0.68); }
+  .sm-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+  .sm-seg button {
+    appearance: none;
+    padding: 5px 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--on-dark);
+    font: 600 11px/1.2 var(--body);
+    cursor: pointer;
+  }
+  .sm-seg button[aria-pressed='true'] {
+    background: var(--brand);
+    border-color: var(--brand);
+    color: var(--on-accent);
+  }
+  .sm-speed { display: grid; gap: 4px; }
+  .sm-speed > span { display: flex; justify-content: space-between; font-size: 10px; color: rgba(255, 255, 255, 0.78); }
+  .sm-speed input { width: 100%; accent-color: var(--brand); cursor: pointer; }
+  .sm-checks { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+  .sm-checks label { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; cursor: pointer; }
+  .sm-checks input { accent-color: var(--brand); cursor: pointer; }
+  .sm-meter { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding-top: 2px; }
+  .sm-axis { display: grid; gap: 3px; }
+  .sm-axis span { font: 600 9px/1 var(--latin); letter-spacing: 0.06em; color: rgba(255, 255, 255, 0.62); }
+  .sm-axis i {
+    position: relative;
+    display: block;
+    height: 4px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.14);
+    overflow: hidden;
+  }
+  .sm-axis i::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: rgba(255, 255, 255, 0.3);
+  }
+  .sm-axis b {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50%;
+    width: 0;
+    background: var(--brand);
+  }
+  .sm-guide, .sm-tip { margin: 0; font-size: 10px; color: rgba(255, 255, 255, 0.65); }
   .is-exploring .copy,.is-exploring .scrim,.is-exploring .scroll-cue { opacity: 0; visibility: hidden; pointer-events: none; }
   .is-exploring .hint-note { display: none; }
   .is-exploring .hint { display: none; }
@@ -547,6 +744,7 @@ const kuasGalleryHref =
   .no-3d .cinema-toggle { display: none; }
   .no-3d .minimal-toggle { display: none; }
   .no-3d .ride-toggle, .no-3d .ride-hud { display: none; }
+  .no-3d .spacemouse-toggle, .no-3d .spacemouse-panel { display: none; }
   .share-toast {
     position: absolute;
     z-index: 4;
@@ -1176,7 +1374,7 @@ const kuasGalleryHref =
   @media (prefers-reduced-motion: reduce) { .time-thumb { transition: none; } }
 
   @media (prefers-reduced-transparency: reduce) {
-    .views, .sky-chip, .sky-toggle, .btn--glass, .explore-toggle, .ride-toggle, .explore-help, .share-view, .cinema-toggle, .minimal-toggle, .explore-guide, .cinema-hud, .ride-hud, .preset-group, :global(.cs-trigger), :global(.cs-menu) { background: #0c1b25; -webkit-backdrop-filter: none; backdrop-filter: none; }
+    .views, .sky-chip, .sky-toggle, .btn--glass, .explore-toggle, .ride-toggle, .explore-help, .share-view, .cinema-toggle, .minimal-toggle, .spacemouse-toggle, .spacemouse-panel, .explore-guide, .cinema-hud, .ride-hud, .preset-group, :global(.cs-trigger), :global(.cs-menu) { background: #0c1b25; -webkit-backdrop-filter: none; backdrop-filter: none; }
     .time-thumb[data-glisse-refraction='ready'] { background: #fff; -webkit-backdrop-filter: none; backdrop-filter: none; }
     .btn--glass:hover { background: var(--on-dark); }
   }
@@ -1892,6 +2090,7 @@ const kuasGalleryHref =
       font-size: 11.5px;
     }
     :global(.cs-spot .cs-trigger) { min-height: 32px; width: clamp(112px, 38vw, 168px); padding: 4px 10px; font-size: 11.5px; }
+    .spacemouse-toggle, .spacemouse-panel { display: none; }
     .hero.is-minimal {
       grid-template-rows: max(300px, 100svh) auto;
       grid-template-rows: max(300px, 100dvh) auto;
