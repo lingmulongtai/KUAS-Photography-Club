@@ -92,33 +92,36 @@ const kuasGalleryHref =
           <button type="button" class="sm-close" data-sm-close aria-label={en ? 'Close settings' : '設定を閉じる'}>×</button>
         </div>
         <p class="sm-device" data-sm-device hidden></p>
+        <p class="sm-diag" data-sm-diag hidden></p>
         <p class="sm-error" data-sm-error hidden></p>
-        <div class="sm-actions">
-          <button type="button" class="sm-connect" data-sm-connect>{en ? 'Connect SpaceMouse' : '3Dマウスを接続'}</button>
+        <div class="sm-actions" data-sm-actions data-count="3">
+          <button type="button" class="sm-connect" data-sm-connect-driver>{en ? 'Connect 3DxWare' : '3DxWare 接続'}</button>
+          <button type="button" class="sm-connect-alt" data-sm-connect-usb>{en ? 'Direct USB' : 'USB直接'}</button>
+          <button type="button" class="sm-connect" data-sm-disconnect hidden>{en ? 'Disconnect' : '切断'}</button>
           <button type="button" class="sm-reset" data-sm-reset>{en ? 'Reset view' : '視点リセット'}</button>
         </div>
-        <p class="sm-nohid" data-sm-nohid hidden>{en ? 'WebHID is unavailable in this browser; Gamepad API devices are still detected automatically.' : 'このブラウザではWebHID非対応ですが、Gamepad API経由の3Dマウスは自動認識します。'}</p>
-        <div class="sm-row">
+        <p class="sm-nohid" data-sm-nohid hidden>{en ? 'WebHID is unavailable in this browser; 3DxWare and Gamepad API are still supported.' : 'このブラウザではWebHID非対応ですが、3DxWare接続とGamepad APIを利用できます。'}</p>
+        <div class="sm-row" data-sm-raw-row>
           <span class="sm-label" data-sm-nav-label>{en ? 'Navigation' : '操作モード'}</span>
           <div class="sm-seg" role="group" data-sm-nav-group aria-label={en ? 'Navigation mode' : '操作モード'}>
             <button type="button" data-sm-mode="earth" aria-pressed="true">{en ? 'Earth (Pivot)' : 'Earth (ピボット)'}</button>
             <button type="button" data-sm-mode="drone" aria-pressed="false">{en ? 'Drone (Fly)' : 'Drone (飛行)'}</button>
           </div>
         </div>
-        <div class="sm-row">
+        <div class="sm-row" data-sm-raw-row>
           <span class="sm-label" data-sm-dir-label>{en ? 'Direction' : '操作方向'}</span>
           <div class="sm-seg" role="group" data-sm-dir-group aria-label={en ? 'Control direction' : '操作方向'}>
             <button type="button" data-sm-dir="camera" aria-pressed="true">{en ? 'Camera' : 'カメラ操作'}</button>
             <button type="button" data-sm-dir="grab" aria-pressed="false">{en ? 'Grab map' : '地図を掴む'}</button>
           </div>
         </div>
-        <label class="sm-speed">
+        <label class="sm-speed" data-sm-raw-row>
           <span><span data-sm-speed-label>{en ? 'Speed' : '速度'}</span> <strong class="num" data-sm-speed-val>1.00×</strong></span>
           <input type="range" min="0.25" max="3" step="0.05" value="1" data-sm-speed />
         </label>
         <div class="sm-checks">
           <label><input type="checkbox" checked data-sm-horizon /><span data-sm-horizon-label>{en ? 'Horizon lock' : '水平ロック'}</span></label>
-          <label><input type="checkbox" data-sm-dominant /><span data-sm-dominant-label>{en ? 'Dominant axis' : '単軸優先'}</span></label>
+          <label data-sm-raw-row><input type="checkbox" data-sm-dominant /><span data-sm-dominant-label>{en ? 'Dominant axis' : '単軸優先'}</span></label>
         </div>
         <div class="sm-meter" aria-hidden="true">
           <div class="sm-axis"><span>X</span><i><b data-sm-bar="right"></b></i></div>
@@ -129,7 +132,7 @@ const kuasGalleryHref =
           <div class="sm-axis"><span>Spin</span><i><b data-sm-bar="twistRight"></b></i></div>
         </div>
         <p class="sm-guide" data-sm-guide>{en ? 'Slide: pan · Up/down: zoom · Tilt/twist: orbit · L btn: mode · R btn: reset.' : '前後左右:移動 · 上下押引:ズーム · 傾け/ひねり:回転 · 左ボタン:切替 · 右ボタン:リセット'}</p>
-        <p class="sm-tip" data-sm-tip>{en ? 'If unresponsive, try pausing 3DxWare.' : '動かない場合は 3DxWare を一時停止してお試しください'}</p>
+        <p class="sm-tip" data-sm-tip>{en ? 'Use "Connect 3DxWare" while 3DxWare is running, or "Direct USB" without 3DxWare.' : '3DxWare起動中は「3DxWare 接続」がおすすめ。WebHID直接接続は3DxWare終了後に使用できます。'}</p>
       </div>
       <button type="button" class="explore-help" aria-expanded="false" aria-controls="explore-guide" hidden>{en ? 'Help' : '操作説明'}</button>
       <aside class="explore-guide" id="explore-guide" aria-label={en ? 'Free explore controls' : '自由散策の操作方法'} hidden>
@@ -645,11 +648,14 @@ const kuasGalleryHref =
   }
   .sm-close:hover, .sm-close:focus-visible { opacity: 1; }
   .sm-device { margin: 0; font-size: 10px; color: rgba(255, 255, 255, 0.7); word-break: break-word; }
-  .sm-error { margin: 0; font-size: 10px; color: #ff9c9c; }
+  .sm-diag { margin: 0; font-size: 10px; color: rgba(255, 255, 255, 0.72); word-break: break-word; }
+  .sm-diag.sm-warn { color: #ffd480; }
+  .sm-error { margin: 0; font-size: 10px; color: #ff9c9c; word-break: break-word; }
   .sm-nohid { margin: 0; font-size: 10px; color: rgba(255, 255, 255, 0.72); }
-  .sm-actions { display: flex; gap: 6px; }
-  .sm-connect, .sm-reset {
-    flex: 1;
+  .sm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .sm-actions[data-count='1'] { grid-template-columns: 1fr; }
+  .sm-actions[data-count='3'] .sm-reset { grid-column: 1 / -1; }
+  .sm-connect, .sm-connect-alt, .sm-reset {
     min-height: 30px;
     padding: 5px 10px;
     border-radius: 999px;
@@ -658,11 +664,16 @@ const kuasGalleryHref =
     color: var(--on-dark);
     font: 600 11px/1.2 var(--body);
     cursor: pointer;
-    transition: background-color .2s, border-color .2s, color .2s;
+    transition: background-color .2s, border-color .2s, color .2s, opacity .2s;
   }
   .sm-connect { border-color: var(--brand); background: rgba(100, 190, 198, 0.16); }
-  .sm-connect:hover, .sm-reset:hover { background: rgba(255, 255, 255, 0.16); }
-  .sm-row { display: grid; gap: 4px; }
+  .sm-connect-alt { border-color: rgba(190, 239, 240, 0.34); }
+  .sm-connect:hover:not(:disabled), .sm-connect-alt:hover:not(:disabled), .sm-reset:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.16);
+  }
+  .sm-connect:disabled, .sm-connect-alt:disabled { opacity: 0.55; cursor: wait; }
+  .sm-row { display: grid; gap: 4px; transition: opacity .2s; }
+  [data-sm-raw-row].is-driver-managed { opacity: 0.48; pointer-events: none; }
   .sm-label { font-size: 10px; color: rgba(255, 255, 255, 0.68); }
   .sm-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
   .sm-seg button {

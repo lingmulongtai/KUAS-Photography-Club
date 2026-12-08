@@ -17,6 +17,7 @@ import type { LiveKyotoWeather } from '../../lib/jma-weather';
 import type { RideSeat, RideSnapshot } from './ride-mode';
 import type { SpaceMouseCap, SpaceMouseStatus } from './spacemouse-input';
 import { DEFAULT_SPACEMOUSE_SETTINGS, type SpaceMouseSettings } from './spacemouse-camera';
+import { canConnectDriverWithoutPrompt } from './spacemouse-navlib';
 
 const RIDE_SPEEDS = [0.5, 1, 2, 4] as const;
 
@@ -253,9 +254,14 @@ export async function startHome(driver?: SceneDriver) {
   const smTitleEl = smPanel?.querySelector<HTMLElement>('[data-sm-title]');
   const smStatusBadge = smPanel?.querySelector<HTMLElement>('[data-sm-status]');
   const smDeviceEl = smPanel?.querySelector<HTMLElement>('[data-sm-device]');
+  const smDiagEl = smPanel?.querySelector<HTMLElement>('[data-sm-diag]');
   const smErrorEl = smPanel?.querySelector<HTMLElement>('[data-sm-error]');
-  const smConnectBtn = smPanel?.querySelector<HTMLButtonElement>('[data-sm-connect]');
+  const smActionsEl = smPanel?.querySelector<HTMLElement>('[data-sm-actions]');
+  const smConnectDriverBtn = smPanel?.querySelector<HTMLButtonElement>('[data-sm-connect-driver]');
+  const smConnectUsbBtn = smPanel?.querySelector<HTMLButtonElement>('[data-sm-connect-usb]');
+  const smDisconnectBtn = smPanel?.querySelector<HTMLButtonElement>('[data-sm-disconnect]');
   const smResetBtn = smPanel?.querySelector<HTMLButtonElement>('[data-sm-reset]');
+  const smRawRows = smPanel ? Array.from(smPanel.querySelectorAll<HTMLElement>('[data-sm-raw-row]')) : [];
   const smNoHidEl = smPanel?.querySelector<HTMLElement>('[data-sm-nohid]');
   const smCloseBtn = smPanel?.querySelector<HTMLButtonElement>('[data-sm-close]');
   const smNavLabel = smPanel?.querySelector<HTMLElement>('[data-sm-nav-label]');
@@ -283,6 +289,8 @@ export async function startHome(driver?: SceneDriver) {
   );
 
   const SM_STORAGE_KEY = 'kuas-spacemouse-v1';
+  let smDriverOptIn = false;
+  let smDriverConnecting = false;
   const loadSpaceMouseSettings = (): Partial<SpaceMouseSettings> => {
     try {
       const raw = localStorage.getItem(SM_STORAGE_KEY);
@@ -296,6 +304,7 @@ export async function startHome(driver?: SceneDriver) {
       }
       if (typeof parsed.horizonLock === 'boolean') out.horizonLock = parsed.horizonLock;
       if (typeof parsed.dominant === 'boolean') out.dominant = parsed.dominant;
+      if (typeof parsed.driverOptIn === 'boolean') smDriverOptIn = parsed.driverOptIn;
       return out;
     } catch {
       return {};
@@ -303,7 +312,7 @@ export async function startHome(driver?: SceneDriver) {
   };
   const saveSpaceMouseSettings = (settings: SpaceMouseSettings) => {
     try {
-      localStorage.setItem(SM_STORAGE_KEY, JSON.stringify(settings));
+      localStorage.setItem(SM_STORAGE_KEY, JSON.stringify({ ...settings, driverOptIn: smDriverOptIn }));
     } catch {
       // Storage is optional.
     }
@@ -312,16 +321,71 @@ export async function startHome(driver?: SceneDriver) {
   const savedSpaceMouseSettings = loadSpaceMouseSettings();
   let smMeterRaf = 0;
 
+  const formatSpaceMouseDiag = (status: SpaceMouseStatus): { text: string; warn: boolean } | null => {
+    if (status.transport === 'webhid') {
+      if (status.reportCount === 0) {
+        return {
+          warn: true,
+          text: en
+            ? '0 input packets received — while 3DxWare is running, disconnect and use "Connect 3DxWare", or quit 3DxWare.'
+            : '入力信号 0件 — 3DxWare起動中は「3DxWare 接続」を使うか、3DxWareを終了して再試行してください。',
+        };
+      }
+      return {
+        warn: false,
+        text: en
+          ? `${status.reportCount} reports${status.lastReportInfo ? ` · ${status.lastReportInfo}` : ''}`
+          : `受信 ${status.reportCount}件${status.lastReportInfo ? ` · ${status.lastReportInfo}` : ''}`,
+      };
+    }
+    if (status.transport === '3dxware') {
+      return {
+        warn: false,
+        text: en
+          ? `Driven by 3DxWare${status.reportCount > 0 ? ` · ${status.reportCount} frames` : ''} (speed & axis direction follow 3Dconnexion Settings).`
+          : `3DxWare経由で操作中${status.reportCount > 0 ? ` · ${status.reportCount}フレーム` : ''}（速度・反転は3Dconnexion設定を使用）`,
+      };
+    }
+    return null;
+  };
+
+  let lastDiagText = '';
+  let lastDiagWarn = false;
+  const applyDiagEl = (status: SpaceMouseStatus) => {
+    if (!smDiagEl) return;
+    const diag = formatSpaceMouseDiag(status);
+    if (!diag) {
+      if (!smDiagEl.hidden) {
+        smDiagEl.hidden = true;
+        smDiagEl.classList.remove('sm-warn');
+      }
+      lastDiagText = '';
+      lastDiagWarn = false;
+      return;
+    }
+    if (diag.text !== lastDiagText) {
+      smDiagEl.textContent = diag.text;
+      lastDiagText = diag.text;
+    }
+    if (diag.warn !== lastDiagWarn) {
+      smDiagEl.classList.toggle('sm-warn', diag.warn);
+      lastDiagWarn = diag.warn;
+    }
+    smDiagEl.hidden = false;
+  };
+
   const renderSpaceMouseMeter = () => {
     smMeterRaf = 0;
     if (!smPanel || smPanel.hidden || !demo) return;
-    const cap = demo.spaceMouse.getStatus().cap;
+    const status = demo.spaceMouse.getStatus();
+    const cap = status.cap;
     smBars.forEach((bar, axis) => {
       const v = Math.max(-1, Math.min(1, cap[axis] ?? 0));
       const mag = Math.abs(v) * 50;
       bar.style.left = v >= 0 ? '50%' : `${50 - mag}%`;
       bar.style.width = `${mag}%`;
     });
+    applyDiagEl(status);
     smMeterRaf = requestAnimationFrame(renderSpaceMouseMeter);
   };
 
@@ -343,11 +407,18 @@ export async function startHome(driver?: SceneDriver) {
     if (smPanel) smPanel.setAttribute('aria-label', en ? '3Dconnexion SpaceMouse controls' : '3Dマウス操作設定');
     if (smTitleEl) smTitleEl.textContent = en ? 'SpaceMouse' : '3Dマウス';
     if (smCloseBtn) smCloseBtn.setAttribute('aria-label', en ? 'Close settings' : '設定を閉じる');
+    if (smConnectDriverBtn) {
+      smConnectDriverBtn.textContent = smDriverConnecting
+        ? (en ? 'Connecting…' : '接続中…')
+        : (en ? 'Connect 3DxWare' : '3DxWare 接続');
+    }
+    if (smConnectUsbBtn) smConnectUsbBtn.textContent = en ? 'Direct USB' : 'USB直接';
+    if (smDisconnectBtn) smDisconnectBtn.textContent = en ? 'Disconnect' : '切断';
     if (smResetBtn) smResetBtn.textContent = en ? 'Reset view' : '視点リセット';
     if (smNoHidEl) {
       smNoHidEl.textContent = en
-        ? 'WebHID is unavailable in this browser; Gamepad API devices are still detected automatically.'
-        : 'このブラウザではWebHID非対応ですが、Gamepad API経由の3Dマウスは自動認識します。';
+        ? 'WebHID is unavailable in this browser; 3DxWare and Gamepad API are still supported.'
+        : 'このブラウザではWebHID非対応ですが、3DxWare接続とGamepad APIを利用できます。';
     }
     if (smNavLabel) smNavLabel.textContent = en ? 'Navigation' : '操作モード';
     if (smNavGroup) smNavGroup.setAttribute('aria-label', en ? 'Navigation mode' : '操作モード');
@@ -367,7 +438,11 @@ export async function startHome(driver?: SceneDriver) {
         ? 'Slide: pan · Up/down: zoom · Tilt/twist: orbit · L btn: mode · R btn: reset.'
         : '前後左右:移動 · 上下押引:ズーム · 傾け/ひねり:回転 · 左ボタン:切替 · 右ボタン:リセット';
     }
-    if (smTipEl) smTipEl.textContent = en ? 'If unresponsive, try pausing 3DxWare.' : '動かない場合は 3DxWare を一時停止してお試しください';
+    if (smTipEl) {
+      smTipEl.textContent = en
+        ? 'Use "Connect 3DxWare" while 3DxWare is running, or "Direct USB" without 3DxWare.'
+        : '3DxWare起動中は「3DxWare 接続」がおすすめ。WebHID直接接続は3DxWare終了後に使用できます。';
+    }
   };
 
   const syncSpaceMouseUI = (status: SpaceMouseStatus, settings: SpaceMouseSettings) => {
@@ -378,9 +453,11 @@ export async function startHome(driver?: SceneDriver) {
     if (smStatusBadge) {
       if (status.connected) {
         smStatusBadge.textContent =
-          status.transport === 'webhid'
-            ? (en ? 'Connected (WebHID)' : '接続中 (WebHID)')
-            : (en ? 'Connected (Gamepad)' : '接続中 (Gamepad)');
+          status.transport === '3dxware'
+            ? (en ? 'Connected (3DxWare)' : '接続中 (3DxWare)')
+            : status.transport === 'webhid'
+              ? (en ? 'Connected (WebHID)' : '接続中 (WebHID)')
+              : (en ? 'Connected (Gamepad)' : '接続中 (Gamepad)');
         smStatusBadge.dataset.state = 'connected';
       } else {
         smStatusBadge.textContent = en ? 'Disconnected' : '未接続';
@@ -389,12 +466,16 @@ export async function startHome(driver?: SceneDriver) {
     }
     if (smDeviceEl) {
       if (status.deviceName) {
-        smDeviceEl.textContent = status.deviceName;
+        smDeviceEl.textContent =
+          status.transport === 'webhid' && status.vidPid
+            ? `${status.deviceName} (${status.vidPid})`
+            : status.deviceName;
         smDeviceEl.hidden = false;
       } else {
         smDeviceEl.hidden = true;
       }
     }
+    applyDiagEl(status);
     if (smErrorEl) {
       if (status.error) {
         smErrorEl.textContent = status.error;
@@ -404,19 +485,46 @@ export async function startHome(driver?: SceneDriver) {
       }
     }
     if (smNoHidEl) smNoHidEl.hidden = status.hidSupported;
-    if (smConnectBtn) {
-      smConnectBtn.hidden = !status.hidSupported;
-      smConnectBtn.textContent =
-        status.transport === 'webhid'
-          ? (en ? 'Disconnect' : '切断')
-          : (en ? 'Connect SpaceMouse' : '3Dマウスを接続');
+    const activelyBound = status.transport === '3dxware' || status.transport === 'webhid';
+    if (smConnectDriverBtn) {
+      smConnectDriverBtn.hidden = activelyBound || !status.driverSupported;
+      smConnectDriverBtn.disabled = smDriverConnecting;
+      smConnectDriverBtn.textContent = smDriverConnecting
+        ? (en ? 'Connecting…' : '接続中…')
+        : (en ? 'Connect 3DxWare' : '3DxWare 接続');
     }
-    smModeButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.smMode === settings.mode)));
-    smDirButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.smDir === settings.direction)));
-    if (smSpeedInput) smSpeedInput.value = settings.speed.toFixed(2);
+    if (smConnectUsbBtn) {
+      smConnectUsbBtn.hidden = activelyBound || !status.hidSupported;
+    }
+    if (smDisconnectBtn) {
+      smDisconnectBtn.hidden = !activelyBound;
+    }
+    if (smActionsEl) {
+      const visibleCount = [smConnectDriverBtn, smConnectUsbBtn, smDisconnectBtn, smResetBtn].filter(
+        (btn) => btn && !btn.hidden,
+      ).length;
+      smActionsEl.dataset.count = String(visibleCount);
+    }
+    const driverManaged = status.transport === '3dxware';
+    smRawRows.forEach((row) => row.classList.toggle('is-driver-managed', driverManaged));
+    smModeButtons.forEach((b) => {
+      b.disabled = driverManaged;
+      b.setAttribute('aria-pressed', String(b.dataset.smMode === settings.mode));
+    });
+    smDirButtons.forEach((b) => {
+      b.disabled = driverManaged;
+      b.setAttribute('aria-pressed', String(b.dataset.smDir === settings.direction));
+    });
+    if (smSpeedInput) {
+      smSpeedInput.disabled = driverManaged;
+      smSpeedInput.value = settings.speed.toFixed(2);
+    }
     if (smSpeedVal) smSpeedVal.textContent = `${settings.speed.toFixed(2)}×`;
     if (smHorizonInput) smHorizonInput.checked = settings.horizonLock;
-    if (smDominantInput) smDominantInput.checked = settings.dominant;
+    if (smDominantInput) {
+      smDominantInput.disabled = driverManaged;
+      smDominantInput.checked = settings.dominant;
+    }
     if (smSettingsLoaded) saveSpaceMouseSettings(settings);
   };
   const minimalDock = hero.querySelector<HTMLElement>('[data-minimal-dock]');
@@ -1019,6 +1127,11 @@ export async function startHome(driver?: SceneDriver) {
       h.spaceMouse.setSettings(savedSpaceMouseSettings);
       smSettingsLoaded = true;
       syncSpaceMouseUI(h.spaceMouse.getStatus(), h.spaceMouse.getSettings());
+      if (smDriverOptIn && h.spaceMouse.getStatus().driverSupported) {
+        void canConnectDriverWithoutPrompt().then((allowed) => {
+          if (allowed) void h.spaceMouse.connectDriver(2000);
+        });
+      }
       return (demo = h);
     },
     // The scene already uses a multisampled HDR target. Its final full-screen quad
@@ -1585,11 +1698,34 @@ export async function startHome(driver?: SceneDriver) {
       setSpaceMousePanelOpen(false);
     }
   });
-  smConnectBtn?.addEventListener('click', async () => {
+  smConnectDriverBtn?.addEventListener('click', async () => {
+    if (!demo || smDriverConnecting) return;
+    smDriverConnecting = true;
+    syncSpaceMouseUI(demo.spaceMouse.getStatus(), demo.spaceMouse.getSettings());
+    try {
+      const ok = await demo.spaceMouse.connectDriver();
+      if (ok) {
+        smDriverOptIn = true;
+        saveSpaceMouseSettings(demo.spaceMouse.getSettings());
+      }
+    } finally {
+      smDriverConnecting = false;
+      if (demo) syncSpaceMouseUI(demo.spaceMouse.getStatus(), demo.spaceMouse.getSettings());
+    }
+  });
+  smConnectUsbBtn?.addEventListener('click', async () => {
     if (!demo) return;
-    const st = demo.spaceMouse.getStatus();
-    if (st.transport === 'webhid') await demo.spaceMouse.disconnect();
-    else await demo.spaceMouse.connect();
+    const ok = await demo.spaceMouse.connect();
+    if (ok) {
+      smDriverOptIn = false;
+      saveSpaceMouseSettings(demo.spaceMouse.getSettings());
+    }
+  });
+  smDisconnectBtn?.addEventListener('click', async () => {
+    if (!demo) return;
+    smDriverOptIn = false;
+    saveSpaceMouseSettings(demo.spaceMouse.getSettings());
+    await demo.spaceMouse.disconnect();
   });
   smResetBtn?.addEventListener('click', () => returnToPanorama());
   smModeButtons.forEach((b) =>
