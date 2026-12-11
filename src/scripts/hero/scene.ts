@@ -923,7 +923,11 @@ export function createHero(
       ...(outer && meta.aerialOuter ? [{ photo: outer.image as HTMLImageElement, box: meta.aerialOuter.box }] : []),
     ], (x,z) => {
       const b=woodlandRaster.box;
-      if(x>=b[0] && x<b[2] && z>=b[1] && z<b[3])return woodlandRaster.sample(x,z) || (island(x,z)?1:0);
+      if(x>=b[0] && x<b[2] && z>=b[1] && z<b[3]){
+        const w=woodlandRaster.sample(x,z);
+        if(w>0)return w;
+        return (x>=BUILDINGS_BOX[0] && x<=BUILDINGS_BOX[2] && z>=BUILDINGS_BOX[1] && z<=BUILDINGS_BOX[3] && island(x,z)) ? 1 : 0;
+      }
       return regional?.canopy(x,z)??0;
     },
     (x,z) => (roadsAndWater(x,z) && !island(x,z)) || buildingsMask(x,z) || outerExcluded(x,z) || !!cultivated?.(x,z) ||

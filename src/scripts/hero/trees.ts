@@ -607,13 +607,14 @@ export function createForest(
     const cover = density(x, z);
     if (seed >= cover || seed >= cover * (0.55 + 0.45 * standDensity(x, z)) || excluded(x, z)) return;
     const y = hf.height(x, z);
+    const evg = evergreenAt ? evergreenAt(x, z) : null;
     let ny = 1, nz = 0;
-    if (hasNormal) {
+    // Slope/aspect are only consulted when mapped forest-biome data is absent.
+    if (evg === null && hasNormal) {
       const sn = hf.normal!(x, z, 10, slopeNormal);
       ny = sn.y;
       nz = sn.z;
     }
-    const evg = evergreenAt ? evergreenAt(x, z) : null;
     fillTreeProfile(x, z, y, ny, nz, evg, scratchProfile);
     const cedar = scratchProfile.cedar;
     const baseR = (cedar ? CEDAR_BASE_RADIUS[lv.level] : 4.2) * scratchProfile.width;
@@ -645,7 +646,7 @@ export function createForest(
     // A representative stand blends its blossom share; a single tree flowers or not.
     let blossom = 0;
     if (!cedar) {
-      const share = cherryShare(x, z);
+      const share = lv.lod >= 4 ? 0.1 : cherryShare(x, z);
       blossom = lv.lod >= 2 ? share : cherryPick(x, z) < share ? 1 : 0;
     }
     const lane = lv.splitSpecies && cedar ? 1 : 0;
@@ -995,11 +996,11 @@ export function createForest(
                 const elapsed = performance.now() - sliceStart;
                 if (!hasFrameBudget(elapsed)) {
                   await yieldFrameWork(elapsed, undefined, highPriority);
+                  sliceStart = performance.now();
                   if (runId !== pumpRunId || !wantedChunks.has(item.key) || buildingInvalidated) {
                     aborted = true;
                     break outer;
                   }
-                  sliceStart = performance.now();
                 }
               }
               let ix = i, iz = j;
@@ -1234,10 +1235,11 @@ function voxelCrown() {
   }
   const key = (b: Block) => [Math.round(b.c[0] / S), Math.round((b.c[1] - 0.26) / S), Math.round(b.c[2] / S)];
   const crown = blocksGeometry(blocks, (b, n) => {
+    if (n[1] < 0) return true;
     const [i, j, k] = key(b);
     return cells.has(`${i + n[0]},${j + n[1]},${k + n[2]}`);
   });
-  const trunk = blocksGeometry([{ c: [0, 0.2, 0], s: [0.08, 0.4, 0.08], shade: 0.5, bark: 1 }]);
+  const trunk = blocksGeometry([{ c: [0, 0.2, 0], s: [0.08, 0.4, 0.08], shade: 0.5, bark: 1 }], (_b, n) => n[1] < 0);
   return mergeGeometries([crown, trunk]);
 }
 
