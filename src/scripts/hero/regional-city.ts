@@ -372,5 +372,5 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
         .finally(()=>loading.delete(id));
     }
   }
-  return {update,excludesTree:architecture.excludesTree};
+  return {update,excludesTree:architecture.excludesTree,clearingBoxes:architecture.excludesTree.boxes};
 }
