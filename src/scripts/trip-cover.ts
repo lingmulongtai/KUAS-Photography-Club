@@ -48,11 +48,12 @@ export function canEnhanceCover(depthSrc: string): boolean {
   return true;
 }
 
-/** Collect per-glyph bounding boxes for a heading in cover-frame-local CSS px. */
+/** Collect per-glyph em-box ink rects for a heading in cover-frame-local CSS px. */
 export function collectGlyphRects(heading: HTMLElement, frameRect: DOMRect): GlyphRect[] {
   const doc = heading.ownerDocument;
   const walker = doc.createTreeWalker(heading, NodeFilter.SHOW_TEXT);
   const range = doc.createRange();
+  const em = parseFloat(getComputedStyle(heading).fontSize) || 0;
   const rects: GlyphRect[] = [];
 
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -68,11 +69,13 @@ export function collectGlyphRects(heading: HTMLElement, frameRect: DOMRect): Gly
         for (let r = 0; r < list.length; r++) {
           const box = list[r];
           if (box.width > 0.5 && box.height > 0.5) {
+            const inkHeight = em > 0 ? Math.min(box.height, em) : box.height;
+            const inkTop = box.top + (box.height - inkHeight) * 0.5;
             rects.push({
               left: box.left - frameRect.left,
-              top: box.top - frameRect.top,
+              top: inkTop - frameRect.top,
               width: box.width,
-              height: box.height,
+              height: inkHeight,
             });
           }
         }
@@ -307,7 +310,6 @@ export function initTripCover(root: HTMLElement): () => void {
       image: [img.naturalWidth, img.naturalHeight],
       focus,
       glyphs,
-      strength: COVER_STRENGTH,
     });
 
     if (result.cutoff === null) {

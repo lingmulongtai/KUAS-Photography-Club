@@ -6,12 +6,13 @@ import { parse } from 'yaml';
 import {
   chooseCoverCutoff,
   coverFitTransform,
-  evaluateCutoff,
   GLYPH_OCCLUSION_MAX,
   OCCLUSION_MAX,
   OCCLUSION_MIN,
   parseFocusPosition,
   rgbaToNearness,
+  SHORT_GLYPH_OCCLUSION_MAX,
+  SHORT_OCCLUSION_MAX,
 } from '../src/lib/trip-cover.ts';
 import { appendPhotos } from '../src/lib/admin/content.ts';
 
@@ -34,28 +35,26 @@ function makeRowGlyphs(count, startX, top, glyphW, glyphH, gap = 4) {
   }));
 }
 
-test('parseFocusPosition parses percentage pairs and falls back to center', () => {
+test('parseFocusPosition parses percentage pairs, keywords, and falls back to center', () => {
   assert.deepEqual(parseFocusPosition(undefined), [0.5, 0.5]);
   assert.deepEqual(parseFocusPosition('50% 35%'), [0.5, 0.35]);
   assert.deepEqual(parseFocusPosition('12.5% 80%'), [0.125, 0.8]);
+  assert.deepEqual(parseFocusPosition('left bottom'), [0, 1]);
   assert.deepEqual(parseFocusPosition('bad'), [0.5, 0.5]);
 });
 
 test('coverFitTransform matches CSS object-fit: cover and object-position', () => {
-  // 1400x933 landscape photo in 1050x450 (21:9) box: width fits, height crops vertically.
   const wide = coverFitTransform([1050, 450], [1400, 933], [0.5, 0.5]);
   assert.equal(wide.scale[0], 1);
   assert.equal(wide.offset[0], 0);
   assert.ok(Math.abs(wide.scale[1] - 450 / (933 * (1050 / 1400))) < 1e-6);
   assert.ok(Math.abs(wide.offset[1] - (1 - wide.scale[1]) / 2) < 1e-6);
 
-  // Top-aligned focus (50% 0%) anchors offset[1] to 0; bottom-aligned (50% 100%) to 1 - scale[1].
   const topFocus = coverFitTransform([1050, 450], [1400, 933], [0.5, 0]);
   assert.equal(topFocus.offset[1], 0);
   const botFocus = coverFitTransform([1050, 450], [1400, 933], [0.5, 1]);
   assert.ok(Math.abs(botFocus.offset[1] - (1 - botFocus.scale[1])) < 1e-6);
 
-  // Same landscape photo in 360x450 (4:5) phone box: height fits, width crops horizontally.
   const phone = coverFitTransform([360, 450], [1400, 933], [0.5, 0.5]);
   assert.equal(phone.scale[1], 1);
   assert.equal(phone.offset[1], 0);
@@ -70,71 +69,85 @@ test('rgbaToNearness reads red channel as 0..1 nearness (bright = near)', () => 
   assert.equal(n[2], 1);
 });
 
-test('chooseCoverCutoff finds a clean cutoff in the depth gap for partial subject occlusion', () => {
-  // 1000x400 cover with 1000x400 image (1:1 mapping).
-  // Foreground pillar (nearness = 0.85) covers the bottom half of the middle 3 glyphs out of 10.
-  // Total occlusion ~ 3 * 0.5 / 10 = 15%, max single glyph ~ 50% (well within 6-30% and <= 55%).
-  const depth = makeDepth(200, 80, (u, v) => (u >= 0.35 && u <= 0.65 && v >= 0.52 ? 0.85 : 0.15));
-  const glyphs = makeRowGlyphs(10, 100, 160, 76, 80, 4); // x: 100..896, y: 160..240 (v: 0.40..0.60)
-  const res = chooseCoverCutoff({
-    depth,
-    box: [1000, 400],
-    image: [1000, 400],
-    glyphs,
-  });
-
-  assert.notEqual(res.cutoff, null);
-  assert.ok(res.cutoff > 0.25 && res.cutoff < 0.75, `expected cutoff in depth gap, got ${res.cutoff}`);
-  assert.ok(res.totalOcclusion >= OCCLUSION_MIN && res.totalOcclusion <= OCCLUSION_MAX);
-  assert.ok(res.maxTotalOcclusion <= OCCLUSION_MAX);
-  assert.ok(res.maxGlyphOcclusion <= GLYPH_OCCLUSION_MAX);
-});
-
-test('chooseCoverCutoff rejects inverted depth, uniform surfaces, and insufficient occlusion', () => {
+test('chooseCoverCutoff accepts one or two solid subjects rising from below', () => {
+  // 10 glyphs across x: 100..896, y: 160..240 (v: 0.40..0.60) on a 1000x400 frame.
   const glyphs = makeRowGlyphs(10, 100, 160, 76, 80, 4);
 
-  // 1. Inverted depth (sky is bright 0.85 covering 85% of glyphs, subject is dark 0.15): rejected.
-  const inverted = makeDepth(200, 80, (u, v) => (u >= 0.35 && u <= 0.65 && v >= 0.52 ? 0.15 : 0.85));
-  assert.equal(chooseCoverCutoff({ depth: inverted, box: [1000, 400], image: [1000, 400], glyphs }).cutoff, null);
+  // Single solid subject rising from below into the bottom ~35% of 3 glyphs (total ~10.5%).
+  const single = makeDepth(200, 80, (u, v) => (u >= 0.35 && u <= 0.62 && v >= 0.53 ? 0.85 : 0.15));
+  const res1 = chooseCoverCutoff({ depth: single, box: [1000, 400], image: [1000, 400], glyphs });
+  assert.notEqual(res1.cutoff, null);
+  assert.ok(res1.cutoff > 0.25 && res1.cutoff < 0.75, `expected cutoff in depth gap, got ${res1.cutoff}`);
+  assert.ok(res1.totalOcclusion >= OCCLUSION_MIN && res1.totalOcclusion <= OCCLUSION_MAX);
+  assert.ok(res1.maxTotalOcclusion <= OCCLUSION_MAX);
+  assert.ok(res1.maxGlyphOcclusion <= GLYPH_OCCLUSION_MAX);
 
-  // 2. Flat uniform surface at 0.80: must NOT pass via a semi-transparent smoothstep veil.
-  const flat = makeDepth(100, 40, () => 0.8);
-  assert.equal(chooseCoverCutoff({ depth: flat, box: [1000, 400], image: [1000, 400], glyphs }).cutoff, null);
-
-  // 3. Almost no occlusion (< 6%): stays fully in front.
-  const tiny = makeDepth(200, 80, (u, v) => (u >= 0.49 && u <= 0.51 && v >= 0.56 ? 0.9 : 0.1));
-  assert.equal(chooseCoverCutoff({ depth: tiny, box: [1000, 400], image: [1000, 400], glyphs }).cutoff, null);
+  // Two distinct solid subjects (e.g. two pigeons) rising from below: also accepted.
+  const pair = makeDepth(200, 80, (u, v) =>
+    (((u >= 0.22 && u <= 0.34) || (u >= 0.62 && u <= 0.74)) && v >= 0.53 ? 0.85 : 0.15),
+  );
+  const res2 = chooseCoverCutoff({ depth: pair, box: [1000, 400], image: [1000, 400], glyphs });
+  assert.notEqual(res2.cutoff, null);
+  assert.ok(res2.maxGlyphOcclusion <= GLYPH_OCCLUSION_MAX);
 });
 
-test('chooseCoverCutoff rejects cutoffs where one glyph is buried or parallax travel pushes it over limit', () => {
-  const glyphs = makeRowGlyphs(10, 100, 160, 76, 80, 4); // each glyph is 76x80, v = 0.40..0.60
+test('chooseCoverCutoff rejects slopes, twigs, hanging branches, and scattered fragments', () => {
+  const glyphs = makeRowGlyphs(10, 100, 160, 76, 80, 4); // v: 0.40..0.60
 
-  // 1. Narrow pillar fully covering 2 glyphs (20% total, but 100% on those 2 glyphs): rejected.
-  const buriedGlyph = makeDepth(200, 80, (u, v) => (u >= 0.42 && u <= 0.58 && v >= 0.35 ? 0.9 : 0.1));
+  // 1. Sloping water/ground plane (smooth vertical depth gradient): rejected by slope stability.
+  const slope = makeDepth(200, 80, (_u, v) => Math.max(0, Math.min(1, v)));
+  assert.equal(chooseCoverCutoff({ depth: slope, box: [1000, 400], image: [1000, 400], glyphs }).cutoff, null);
+
+  // 2. Horizontal twig crossing the middle of glyphs with background below: rejected by support-from-below.
+  const twig = makeDepth(200, 80, (u, v) => (u >= 0.2 && u <= 0.8 && v >= 0.47 && v <= 0.53 ? 0.88 : 0.12));
+  assert.equal(chooseCoverCutoff({ depth: twig, box: [1000, 400], image: [1000, 400], glyphs }).cutoff, null);
+
+  // 3. Branch hanging down from the top of the frame: not supported from below and not grounded below title.
+  const hanging = makeDepth(200, 80, (u, v) => (u >= 0.35 && u <= 0.62 && v <= 0.48 ? 0.88 : 0.12));
+  assert.equal(chooseCoverCutoff({ depth: hanging, box: [1000, 400], image: [1000, 400], glyphs }).cutoff, null);
+
+  // 4. Scattered fragments (4 separate rising spikes across the title): rejected by compactness (> 2 blobs).
+  const scattered = makeDepth(200, 80, (u, v) => {
+    const spike =
+      (u >= 0.12 && u <= 0.18) ||
+      (u >= 0.32 && u <= 0.38) ||
+      (u >= 0.56 && u <= 0.62) ||
+      (u >= 0.78 && u <= 0.84);
+    return spike && v >= 0.53 ? 0.88 : 0.12;
+  });
+  assert.equal(chooseCoverCutoff({ depth: scattered, box: [1000, 400], image: [1000, 400], glyphs }).cutoff, null);
+});
+
+test('chooseCoverCutoff enforces readability caps, majority limits, short-title rules, and basics', () => {
+  const glyphs = makeRowGlyphs(10, 100, 160, 76, 80, 4); // v: 0.40..0.60
+
+  // 1. Single glyph > 45% covered (rising pillar covers 55% of 2 glyphs): rejected.
+  const buriedGlyph = makeDepth(200, 80, (u, v) => (u >= 0.42 && u <= 0.58 && v >= 0.49 ? 0.88 : 0.12));
   assert.equal(chooseCoverCutoff({ depth: buriedGlyph, box: [1000, 400], image: [1000, 400], glyphs }).cutoff, null);
 
-  // 2. Parallax travel test: at rest a glyph is 52% covered vertically, which is <= 55% at rest,
-  // but with strength = 0.08 the foreground shifts further over the glyph during travel (> 55%).
-  const borderline = makeDepth(200, 80, (u, v) => (u >= 0.35 && u <= 0.65 && v >= 0.495 ? 0.9 : 0.1));
-  const atZeroMotion = evaluateCutoff(
-    { depth: borderline, box: [1000, 400], image: [1000, 400], glyphs, strength: 0 },
-    0.5,
-  );
-  const withMotion = evaluateCutoff(
-    { depth: borderline, box: [1000, 400], image: [1000, 400], glyphs, strength: 0.08 },
-    0.5,
-  );
-  assert.ok(atZeroMotion.maxGlyphOcclusion <= GLYPH_OCCLUSION_MAX, 'should pass at rest');
-  assert.ok(withMotion.maxGlyphOcclusion > GLYPH_OCCLUSION_MAX, 'parallax travel should exceed glyph limit at cutoff 0.5');
-  const chosen = chooseCoverCutoff({ depth: borderline, box: [1000, 400], image: [1000, 400], glyphs, strength: 0.08 });
-  if (chosen.cutoff !== null) {
-    assert.ok(chosen.maxGlyphOcclusion <= GLYPH_OCCLUSION_MAX, 'any chosen cutoff must stay within glyph limit under motion');
-  }
-  assert.equal(
-    chooseCoverCutoff({ depth: borderline, box: [1000, 400], image: [1000, 400], glyphs, strength: 0.16 }).cutoff,
-    null,
-    'larger parallax travel leaves no safe cutoff',
-  );
+  // 2. Majority of glyphs (> 35% of chars) over 25% hidden (wide wall rising 32% into 6 of 10 glyphs): rejected.
+  const wideWall = makeDepth(200, 80, (u, v) => (u >= 0.2 && u <= 0.8 && v >= 0.535 ? 0.88 : 0.12));
+  assert.equal(chooseCoverCutoff({ depth: wideWall, box: [1000, 400], image: [1000, 400], glyphs }).cutoff, null);
+
+  // 3. Short title (<= 3 chars): stricter glyph and count limits.
+  const shortGlyphs = makeRowGlyphs(3, 350, 160, 96, 80, 4); // x: 350..646, v: 0.40..0.60
+  // Covering 1 glyph by ~25% (total ~8%) passes short-title limits.
+  const gentleShort = makeDepth(200, 80, (u, v) => (u >= 0.45 && u <= 0.55 && v >= 0.555 ? 0.88 : 0.12));
+  const shortPass = chooseCoverCutoff({ depth: gentleShort, box: [1000, 400], image: [1000, 400], glyphs: shortGlyphs });
+  assert.notEqual(shortPass.cutoff, null);
+  assert.ok(shortPass.maxTotalOcclusion <= SHORT_OCCLUSION_MAX);
+  assert.ok(shortPass.maxGlyphOcclusion <= SHORT_GLYPH_OCCLUSION_MAX);
+  // Covering 1 glyph by ~42% would pass on a long title, but is rejected on a 3-char title (> 35%).
+  const heavyShort = makeDepth(200, 80, (u, v) => (u >= 0.45 && u <= 0.55 && v >= 0.515 ? 0.88 : 0.12));
+  assert.equal(chooseCoverCutoff({ depth: heavyShort, box: [1000, 400], image: [1000, 400], glyphs: shortGlyphs }).cutoff, null);
+
+  // 4. Inverted depth, uniform flat surface, and tiny occlusion (< 6%): all rejected.
+  const inverted = makeDepth(200, 80, (u, v) => (u >= 0.35 && u <= 0.65 && v >= 0.52 ? 0.15 : 0.85));
+  assert.equal(chooseCoverCutoff({ depth: inverted, box: [1000, 400], image: [1000, 400], glyphs }).cutoff, null);
+  const flat = makeDepth(100, 40, () => 0.8);
+  assert.equal(chooseCoverCutoff({ depth: flat, box: [1000, 400], image: [1000, 400], glyphs }).cutoff, null);
+  const tiny = makeDepth(200, 80, (u, v) => (u >= 0.49 && u <= 0.51 && v >= 0.56 ? 0.9 : 0.1));
+  assert.equal(chooseCoverCutoff({ depth: tiny, box: [1000, 400], image: [1000, 400], glyphs }).cutoff, null);
 });
 
 test('appendPhotos preserves front-matter cover configuration intact', () => {
@@ -148,6 +161,7 @@ test('appendPhotos preserves front-matter cover configuration intact', () => {
     '  src: /photos/test-roll/02.jpg',
     '  title: top',
     '  focus: 50% 30%',
+    '  focusPhone: 40% 50%',
     'photos:',
     '  - src: /photos/test-roll/01.jpg',
     '    alt: 1枚目',
@@ -167,6 +181,7 @@ test('appendPhotos preserves front-matter cover configuration intact', () => {
     src: '/photos/test-roll/02.jpg',
     title: 'top',
     focus: '50% 30%',
+    focusPhone: '40% 50%',
   });
   assert.equal(front.photos.length, 3);
 });
@@ -185,6 +200,9 @@ test('every trip front-matter cover references an existing photo in the same tri
     }
     if (front.cover.focus !== undefined) {
       assert.match(front.cover.focus, /^\d+(?:\.\d+)?%\s+\d+(?:\.\d+)?%$/, `${file}: invalid cover.focus`);
+    }
+    if (front.cover.focusPhone !== undefined) {
+      assert.match(front.cover.focusPhone, /^\d+(?:\.\d+)?%\s+\d+(?:\.\d+)?%$/, `${file}: invalid cover.focusPhone`);
     }
   }
 });
