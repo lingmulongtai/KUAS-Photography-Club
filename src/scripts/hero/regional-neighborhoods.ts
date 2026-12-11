@@ -1,8 +1,10 @@
 import * as THREE from 'three';
-import {lonLat,tileXY} from '../kansai/coordinates';
+import {lonLat,tileXY,type Ring} from '../kansai/coordinates';
 import {inflate,json} from '../kansai/sources';
 import type {Env} from './env';
 import {residentHouseBatch} from './buildings';
+import {landmarkClearings} from './landmark-clearings';
+import {SURVEY_DISTRICTS} from './survey-facade';
 import {facadeKind} from '../kansai/city-footprint';
 import type {PlacedHouse} from './panorama-blocks';
 import {ORIGIN,M_PER_DEG_LAT,M_PER_DEG_LON,toLocal,type Box} from './geo';
@@ -20,7 +22,12 @@ const district=(x:number,y:number)=>x+'/'+y;
 // A district draws its flat and pitched roofs from the same 8-byte footprint records.
 export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:number,z:number)=>number,
   lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>){
-  const {tiles,profiled=[]}=await json<{tiles:Record<string,number>;profiled?:string[]}>('neighborhoods/index.json');
+  const [{tiles,profiled=[]},catalogue]=await Promise.all([
+    json<{tiles:Record<string,number>;profiled?:string[]}>('neighborhoods/index.json'),
+    json<{id:string;rings:Ring[]}[]>('landmarks/index.json'),
+  ]);
+  // A modelled landmark replaces its surveyed house; survey districts keep theirs as the far LOD.
+  const modelled=landmarkClearings(catalogue.filter(r=>!SURVEY_DISTRICTS.has(r.id)).map(({rings})=>({rings})));
   const survey=new Set(profiled);
   const activeBox={value:new THREE.Vector4(1,1,0,0)};
   const loaded=new Map<string,Batch>(),pending=new Set<string>(),retry=new Map<string,number>();
@@ -47,6 +54,7 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
     for(let i=0;i<count;i++){
       const k=((i*stride)%count)*strideBytes,u=data.getUint16(k,true)/65535,v=data.getUint16(k+2,true)/65535;
       const [lon,lat]=lonLat(t.x+u,t.y+v,12),{x,z}=toLocal(lat,lon);
+      if(modelled(x,z))continue;
       const h=bytes[k+6],w=bytes[k+4],d=bytes[k+5],base=ground(x,z);
       const kind=strideBytes===10?bytes[k+8]:facadeKind(false,w*d,h);
       const code=strideBytes===10?bytes[k+9]:255;
