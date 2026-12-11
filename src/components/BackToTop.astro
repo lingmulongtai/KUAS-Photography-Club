@@ -1,0 +1,69 @@
+---
+/** A round button, bottom right, that glides back to the top once the page has been scrolled. */
+interface Props { lang?: string; }
+const { lang = 'ja' } = Astro.props;
+---
+<button type="button" class="to-top" data-to-top tabindex="-1" aria-hidden="true" aria-label={lang === 'en' ? 'Back to top' : 'ページの先頭へ戻る'}>
+  <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5.5M5.5 12 12 5.5 18.5 12" /></svg>
+</button>
+
+<script>
+  import { glideToTop } from '../scripts/back-to-top';
+
+  const button = document.querySelector<HTMLButtonElement>('[data-to-top]');
+  if (button) {
+    // Over the home page's 3D map the visitor is still at the top, and the map's own controls sit there.
+    const hero = document.querySelector('.hero');
+    const overHero = () => {
+      if (!hero) return false;
+      const r = hero.getBoundingClientRect(), b = button.getBoundingClientRect();
+      return b.bottom > r.top && b.top < r.bottom;
+    };
+    let queued = false;
+    const update = () => {
+      queued = false;
+      const show = scrollY > 8 && !overHero();
+      button.classList.toggle('is-shown', show);
+      button.tabIndex = show ? 0 : -1;
+      button.setAttribute('aria-hidden', String(!show));
+    };
+    addEventListener('scroll', () => { if (!queued) { queued = true; requestAnimationFrame(update); } }, { passive: true });
+    addEventListener('resize', update);
+    update();
+    button.addEventListener('click', (event) => {
+      // The button disappears at the top; keep a keyboard visitor's place in the page.
+      if (event.detail === 0) document.querySelector<HTMLElement>('.site-header .brand')?.focus({ preventScroll: true });
+      glideToTop();
+    });
+  }
+</script>
+
+<style>
+  .to-top {
+    position: fixed;
+    right: calc(clamp(12px, 2.4vw, 28px) + env(safe-area-inset-right, 0px));
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    z-index: 40;
+    display: grid;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    padding: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: 50%;
+    background: var(--raise);
+    color: var(--ink);
+    box-shadow: 0 8px 22px rgba(15, 25, 28, 0.2);
+    cursor: pointer;
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(12px);
+    transition: transform 0.3s cubic-bezier(.2, .8, .2, 1), opacity 0.3s, visibility 0.3s, background 0.2s, color 0.2s;
+  }
+  .to-top.is-shown { opacity: 1; visibility: visible; transform: none; }
+  .to-top:hover { background: var(--brand); color: var(--on-accent); }
+  /* The 3D map fills the screen with its own controls, and the open menu covers the page. */
+  :global(body:has(.hero.is-exploring)) .to-top, :global(.menu-open) .to-top { opacity: 0; visibility: hidden; }
+  @media (prefers-reduced-motion: reduce) { .to-top { transition: none; } }
+  @media print { .to-top { display: none; } }
+</style>
