@@ -288,10 +288,8 @@ const fragmentShader = `
         conAlb=mix(conAlb,conAlb*vec3(1.04,.97,.88),uAutumn*.25);
         decAlb=mix(decAlb,mix(vec3(.17,.036,.007),vec3(.25,.115,.016),patchTone),uAutumn*.68);
       }
-      if(uSnow>.001){
-        conAlb=mix(conAlb,vec3(.013,.041,.014),uSnow);
-        decAlb=mix(decAlb,mix(vec3(.036,.026,.019),vec3(.058,.043,.031),patchTone),uSnow);
-      }
+      conAlb=mix(conAlb,vec3(.013,.041,.014),uSnow);
+      decAlb=mix(decAlb,mix(vec3(.036,.026,.019),vec3(.058,.043,.031),patchTone),uSnow);
       float m1=mix(.5,vnoise(vWorld.xz*.045+3.1),1.-smoothstep(6.,22.,groundFp));
       float m2=mix(.5,vnoise(vWorld.xz*.014+11.7),1.-smoothstep(18.,65.,groundFp));
       vec3 canopyAlb=mix(decAlb,conAlb,evgF)*(.84+.32*(m1*.55+m2*.45));
@@ -301,7 +299,7 @@ const fragmentShader = `
     float snowSheenCover=0.;
     if(uSnow>.001){
       snowCover=snowCoverAt(n,vWorld,vCurvature);
-      if(farForest>.001)snowCover*=mix(1.,mix(.56,.28,evgF),farForest);
+      snowCover*=mix(1.,mix(.56,.28,max(evgF,0.)),farForest);
       snowSheenCover=snowCover*(1.-farForest*.65);
       albedo=snowMixAlbedo(albedo,vWorld,snowCover);
     }
