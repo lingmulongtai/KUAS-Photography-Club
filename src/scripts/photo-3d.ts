@@ -111,7 +111,7 @@ export function createPhoto3d(o: Photo3dOptions) {
     const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     node.setAttribute('alt', '');
     node.setAttribute('aria-hidden', 'true');
-    node.setAttribute('strength', '0.04');
+    node.setAttribute('strength', '0.03');
     node.setAttribute('focus-blur', '0.35');
     node.setAttribute('trigger', TRIGGER);
     node.setAttribute('idle', reduced ? 'none' : 'sway');

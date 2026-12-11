@@ -178,7 +178,7 @@ test('createPhoto3d loads lazily, requests gyro permission in click tick, and re
     assert.equal(el.tagName, 'IMG-AUTO-PARALLAX');
     assert.equal(el.getAttribute('alt'), '');
     assert.equal(el.getAttribute('aria-hidden'), 'true');
-    assert.equal(el.getAttribute('strength'), '0.04');
+    assert.equal(el.getAttribute('strength'), '0.03');
     assert.equal(el.getAttribute('focus-blur'), '0.35');
     assert.equal(el.getAttribute('trigger'), 'hover gyro');
     assert.equal(el.getAttribute('src'), '/photos/roll/01.jpg');
