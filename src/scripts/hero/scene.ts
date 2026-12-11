@@ -44,7 +44,7 @@ import { buildCampusSteps, campusTreeSpots } from './campus';
 import { buildClouds } from './clouds';
 import { cloudVolumeScale, createCloudBlur } from './cloud-blur';
 import { createCloudHistory } from './cloud-history';
-import {createCloudClock,createCloudMotion,createCloudShadowMotion,liveCloudWeather} from './cloud-weather';
+import {createCloudClock,createCloudMotion,createCloudShadowMotion,createSunRayMotion,liveCloudWeather} from './cloud-weather';
 import type { LiveKyotoWeather } from '../../lib/jma-weather';
 import { createLookRotation, createViewZoom, mountLookControls, wheelZoomRatio } from './look-controls';
 import {createKamoChannel,kamoMask} from './kamo-channel';
@@ -273,6 +273,7 @@ export function createHero(
   const cloudClock=createCloudClock();
   const cloudMotion=createCloudMotion();
   const cloudShadowMotion=createCloudShadowMotion();
+  const sunRayMotion=createSunRayMotion();
   const cloudBlur=createCloudBlur(renderer,camera,clouds.mesh,opts.quality);
   const cloudHistory = createCloudHistory(renderer, camera, clouds.mesh);
   const sunRays = createSunRays(env, camera, opts.quality);
@@ -3397,6 +3398,8 @@ export function createHero(
       const cloudSeconds=cloudClock.step(travel,dt,opts.reducedMotion);
       const cloudFrame=cloudMotion.step(cloudSeconds,dt,clouds.weather.wind,opts.reducedMotion);
       clouds.uniforms.uWind.value.set(cloudFrame.seconds*clouds.weather.wind[0],cloudFrame.seconds*clouds.weather.wind[1]);
+      env.uSunRayBlur.value.set(cloudFrame.blur[0],cloudFrame.blur[1]);
+      env.uSunRayMotion.value=sunRayMotion.step(cloudFrame.seconds,env.uSunDir.value,dt,opts.reducedMotion);
       const shadowFrame=cloudShadowMotion.step(cloudSeconds,dt,clouds.weather.wind,env.uSunDir.value,opts.reducedMotion);
       env.uCloudShadowWind.value.set(shadowFrame.wind[0],shadowFrame.wind[1]);
       env.uCloudShadowSun.value.set(shadowFrame.sunDir[0],shadowFrame.sunDir[1],shadowFrame.sunDir[2]);
