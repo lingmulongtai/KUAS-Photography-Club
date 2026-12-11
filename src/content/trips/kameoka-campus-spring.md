@@ -5,6 +5,10 @@ kind: personal
 place: 京都府亀岡市（京都先端科学大学 京都亀岡キャンパス）
 spot: kameoka
 summary: 春の日差しのもと、亀岡キャンパス周辺の池と山並みを背景に咲く桜を収めた記録。
+cover:
+  src: /photos/kameoka-campus-spring/03.jpg
+  title: bottom
+  focus: 50% 70%
 photos:
 - src: /photos/kameoka-campus-spring/01.jpg
   alt: 静かな湖のそばには桜が咲き誇ります

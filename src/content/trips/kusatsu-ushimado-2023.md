@@ -4,6 +4,10 @@ date: '2023-07-14'
 kind: personal
 place: 滋賀県草津市・岡山県瀬戸内市牛窓周辺
 summary: 草津駅周辺の街並みと、岡山県牛窓の海・風景をまとめた夏の撮影記録。
+cover:
+  src: /photos/kusatsu-ushimado-2023/10.jpg
+  title: middle
+  focus: 50% 70%
 photos:
 - src: /photos/kusatsu-ushimado-2023/01.jpg
   alt: 自転車が横にある高層ビル

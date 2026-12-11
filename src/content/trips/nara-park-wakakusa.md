@@ -6,6 +6,10 @@ outing: 18
 place: 奈良市（奈良公園・若草山）
 spot: nara-park
 summary: 第18回撮影会で奈良公園と若草山を訪れたときの写真（全10枚）。
+cover:
+  src: /photos/nara-park-wakakusa/03.jpg
+  title: top
+  focus: 50% 70%
 photos:
 - src: /photos/nara-park-wakakusa/01.jpg
   alt: 奈良公園の写真

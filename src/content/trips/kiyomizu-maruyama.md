@@ -6,6 +6,10 @@ outing: 9
 place: 京都市東山区（清水寺・円山公園）
 spot: kiyomizu
 summary: 第9回撮影会で清水寺を訪れたときの写真。
+cover:
+  src: /photos/kiyomizu-maruyama/01.jpg
+  title: bottom
+  focus: 50% 30%
 photos:
 - src: /photos/kiyomizu-maruyama/01.jpg
   alt: 葉で囲まれた日本の塔と寺院の建物

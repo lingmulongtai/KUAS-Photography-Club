@@ -6,6 +6,9 @@ outing: 4
 place: 京都市左京区（京都府立植物園）
 spot: botanical
 summary: 第4回撮影会で京都府立植物園を訪れたときの写真。
+cover:
+  src: /photos/kyoto-botanical-garden/01.jpg
+  title: bottom
 photos:
 - src: /photos/kyoto-botanical-garden/01.jpg
   alt: 黒いカラスが水面のそばに立っています

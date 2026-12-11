@@ -5,6 +5,10 @@ kind: personal
 place: 京都市東山区（法観寺五重塔・八坂通り・八坂庚申堂）
 spot: yasaka
 summary: 八坂通りから望む法観寺五重塔（八坂の塔）と、八坂庚申堂の風景。
+cover:
+  src: /photos/yasaka-pagoda-street/01.jpg
+  title: bottom
+  focus: 50% 45%
 photos:
 - src: /photos/yasaka-pagoda-street/01.jpg
   alt: 京都府京都市東山区八坂上町 法観寺五重塔（八坂の塔）の写真

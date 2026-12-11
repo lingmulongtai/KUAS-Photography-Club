@@ -5,6 +5,9 @@ kind: personal
 place: 奈良県奈良市
 spot: nara-park
 summary: 奈良で撮った個人撮影の写真。
+cover:
+  src: /photos/nara-snaps/03.jpg
+  title: bottom
 photos:
 - src: /photos/nara-snaps/01.jpg
   alt: 奈良の写真

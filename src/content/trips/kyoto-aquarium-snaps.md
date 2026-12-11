@@ -5,6 +5,9 @@ kind: personal
 place: 京都市下京区（京都水族館）
 spot: aquarium
 summary: 京都水族館で撮った個人撮影の写真。
+cover:
+  src: /photos/kyoto-aquarium-snaps/01.jpg
+  title: middle
 photos:
 - src: /photos/kyoto-aquarium-snaps/01.jpg
   alt: 水から飛び出すイルカのカップル

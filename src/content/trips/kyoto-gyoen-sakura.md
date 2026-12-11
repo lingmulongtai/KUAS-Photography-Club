@@ -5,6 +5,10 @@ kind: personal
 place: 京都市上京区（京都御苑周辺）
 spot: gosho
 summary: 京都御苑とその周辺で撮った個人撮影の写真。
+cover:
+  src: /photos/kyoto-gyoen-sakura/04.jpg
+  title: bottom
+  focus: 50% 30%
 photos:
 - src: /photos/kyoto-gyoen-sakura/01.jpg
   alt: 小さな鳥が咲き誇る桜の枝に止まっている

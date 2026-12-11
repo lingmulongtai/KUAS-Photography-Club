@@ -6,6 +6,9 @@ outing: 14
 place: 京都市上京区（京都御苑・京都府庁旧本館）
 spot: gosho
 summary: 第14回撮影会で京都御苑と京都府庁旧本館を訪れたときの写真（全27枚）。
+cover:
+  src: /photos/kyoto-gyoen-prefectural-office/21.jpg
+  title: bottom
 photos:
 - src: /photos/kyoto-gyoen-prefectural-office/01.jpg
   alt: 春には裸の枝にピンクの桜が咲きます

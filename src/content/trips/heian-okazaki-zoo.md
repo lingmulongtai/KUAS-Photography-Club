@@ -5,6 +5,10 @@ kind: personal
 place: 京都市左京区岡崎（平安神宮周辺・京都市動物園）
 spot: heian
 summary: 平安神宮周辺の川沿いの桜と、岡崎の京都市動物園で撮影した動物たちの写真記録。
+cover:
+  src: /photos/heian-okazaki-zoo/01.jpg
+  title: top
+  focus: 50% 20%
 photos:
 - src: /photos/heian-okazaki-zoo/01.jpg
   alt: 流れる川の上に桜が咲く

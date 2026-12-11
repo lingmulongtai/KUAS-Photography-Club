@@ -6,6 +6,10 @@ outing: 11
 place: 京都市左京区・東山区（南禅寺・永観堂・哲学の道・将軍塚・知恩院）
 spot: nanzenji
 summary: 第11回撮影会で南禅寺・永観堂・哲学の道・将軍塚・知恩院周辺を巡ったときの写真（全86枚）。
+cover:
+  src: /photos/nanzenji-eikando-autumn/21.jpg
+  title: top
+  focus: 50% 20%
 photos:
 - src: /photos/nanzenji-eikando-autumn/01.jpg
   alt: 人々は秋の木々が生えた古いレンガの水道橋の下を歩きます

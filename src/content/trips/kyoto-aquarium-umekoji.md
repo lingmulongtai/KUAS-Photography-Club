@@ -6,6 +6,10 @@ outing: 2
 place: 京都市下京区（京都水族館・梅小路公園）
 spot: aquarium
 summary: 第2回撮影会で京都水族館と梅小路公園を訪れたときの写真（全6枚）。
+cover:
+  src: /photos/kyoto-aquarium-umekoji/04.jpg
+  title: bottom
+  focus: 50% 30%
 photos:
 - src: /photos/kyoto-aquarium-umekoji/01.jpg
   alt: 光るクラゲが暗い水の中を泳ぎます
