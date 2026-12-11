@@ -302,7 +302,7 @@ const local = (path: string) => (en ? `/en${path}` : path);
     let touchOnStage = false;
     dialog.addEventListener('touchstart', (e) => {
       touchX = e.touches[0].clientX;
-      touchOnStage = photo3d.on && stage.contains(e.target as Node);
+      touchOnStage = photo3d.showing && stage.contains(e.target as Node);
     }, { passive: true });
     dialog.addEventListener('touchend', (e) => {
       if (touchOnStage) {

@@ -24,6 +24,7 @@ export interface Photo3dOptions {
   load?: () => Promise<Photo3dModule>;
 }
 
+const TRIGGER = 'hover gyro';
 const defaultLoad = (): Promise<Photo3dModule> => import('img-auto-parallax');
 type GyroCtor = { requestPermission?: () => Promise<unknown> };
 
@@ -112,7 +113,7 @@ export function createPhoto3d(o: Photo3dOptions) {
     node.setAttribute('aria-hidden', 'true');
     node.setAttribute('strength', '0.04');
     node.setAttribute('focus-blur', '0.35');
-    node.setAttribute('trigger', 'hover gyro');
+    node.setAttribute('trigger', TRIGGER);
     node.setAttribute('idle', reduced ? 'none' : 'sway');
     Object.assign(node.style, {
       position: 'absolute', inset: '0', width: '100%', height: '100%',
@@ -160,6 +161,8 @@ export function createPhoto3d(o: Photo3dOptions) {
   stage.addEventListener('pointerdown', (e) => {
     if (!on || !el || e.pointerType === 'mouse') return;
     activePointerId = e.pointerId;
+    // Tilt readings arrive every frame and would overwrite the finger, so pause them while dragging.
+    el.setAttribute('trigger', 'hover');
     steer(e);
   });
   stage.addEventListener('pointermove', (e) => {
@@ -168,6 +171,7 @@ export function createPhoto3d(o: Photo3dOptions) {
   const release = (e: PointerEvent) => {
     if (activePointerId !== e.pointerId) return;
     activePointerId = null;
+    el?.setAttribute('trigger', TRIGGER);
     el?.setPointer(null);
   };
   stage.addEventListener('pointerup', release);
@@ -196,6 +200,7 @@ export function createPhoto3d(o: Photo3dOptions) {
       else if (!pending) void mount();
     },
     stop,
-    get on() { return on; },
+    /** The 3D view is on screen, not merely switched on (loading or failed). */
+    get showing() { return on && img.style.opacity === '0'; },
   };
 }

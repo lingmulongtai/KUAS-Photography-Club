@@ -155,14 +155,12 @@ test('createPhoto3d loads lazily, requests gyro permission in click tick, and re
 
     // Navigation while off must not load the library.
     h.api.show('/photos/roll/01.jpg', '/depth/roll/01.png');
-    assert.equal(h.api.on, false);
     assert.equal(h.button.getAttribute('aria-pressed'), 'false');
     assert.equal(h.stage.children.length, 0);
 
     // Click triggers gyro permission synchronously before load resolves.
     h.button.dispatchEvent(new Event('click'));
     assert.equal(permissionCalled, true, 'DeviceOrientationEvent.requestPermission must run in click tick');
-    assert.equal(h.api.on, true);
     assert.equal(h.button.getAttribute('aria-pressed'), 'true');
     assert.equal(h.stage.style.touchAction, 'pan-y');
     assert.equal(h.status.textContent, h.text.loading);
@@ -252,6 +250,7 @@ test('createPhoto3d handles errors, already-unsupported navigation, and recovery
   el.dispatchEvent(new Event('parallax-error'));
   assert.equal(h.img.style.opacity, '');
   assert.equal(h.status.textContent, h.text.failed);
+  assert.equal(h.api.showing, false); // swiping must still change photos
 
   // Moving to another no-map photo while state stays 'unsupported' must not stay stuck on loading.
   h.api.show('/photos/roll/02.jpg', '');
@@ -285,7 +284,7 @@ test('createPhoto3d handles import rejection and async races on stop/toggle/navi
   h.api.stop();
   gate1.resolve(h.defaultMod);
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(h.api.on, false);
+  assert.equal(h.button.getAttribute('aria-pressed'), 'false');
   assert.equal(h.stage.children.length, 0);
   assert.equal(h.status.textContent, '');
 
@@ -333,7 +332,9 @@ test('createPhoto3d steers touch drags via setPointer and releases on pointerup/
   // Touch drag steers (-1..1) and releases with null.
   h.stage.dispatchEvent(ptr('pointerdown', { pointerType: 'touch', pointerId: 2, clientX: 100, clientY: 50 }));
   h.stage.dispatchEvent(ptr('pointermove', { pointerType: 'touch', pointerId: 2, clientX: 300, clientY: 150 }));
+  assert.equal(el.getAttribute('trigger'), 'hover'); // tilt must not fight the finger
   h.stage.dispatchEvent(ptr('pointerup', { pointerType: 'touch', pointerId: 2 }));
+  assert.equal(el.getAttribute('trigger'), 'hover gyro');
   assert.deepEqual(el.pointerCalls, [
     [-1, -1],
     [1, 1],
