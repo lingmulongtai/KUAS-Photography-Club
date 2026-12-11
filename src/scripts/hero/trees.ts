@@ -151,22 +151,43 @@ export function createForest(
   };
   const contains = (x: number, z: number) => density(x, z) > 0.25 && !excluded(x, z);
 
-  // Keep the stepped silhouette through the middle distance. Only the horizon
-  // reduces whole stands to a single block, with the mapped canopy below them.
+  // Keep the stepped silhouette through the middle distance. Beyond ~3 km use
+  // open-bottom multi-peak clumps so distant forests cover slopes at a fraction
+  // of the triangle count without flat slab silhouettes.
+  const noBottom = (_b: Block, n: [number, number, number]) => n[1] < 0;
   const closeCrown = voxelCrown();
   const midCrown = blocksGeometry([
     { c: [0, 0.56, 0], s: [0.9, 0.48, 0.88], shade: 0.4, bark: 0 },
     { c: [0.15, 0.85, 0.08], s: [0.58, 0.32, 0.56], shade: 0.7, bark: 0 },
-  ]);
-  const farCrown = blocksGeometry([{ c: [0, 0.66, 0], s: [0.86, 0.65, 0.86], shade: 0.5, bark: 0 }]);
+  ], noBottom);
   const standCrown = blocksGeometry([
-    { c: [-0.13, 0.59, 0.02], s: [0.67, 0.55, 0.78], shade: 0.42, bark: 0 },
-    { c: [0.2, 0.73, -0.08], s: [0.52, 0.5, 0.6], shade: 0.68, bark: 0 },
+    { c: [-0.2, 0.56, 0.08], s: [0.8, 0.58, 0.84], shade: 0.42, bark: 0 },
+    { c: [0.24, 0.72, -0.1], s: [0.68, 0.54, 0.72], shade: 0.68, bark: 0 },
+  ], noBottom);
+  const standCedar = peaksGeometry([
+    { cx: -0.24, cz: 0.14, baseY: 0.14, topY: 0.96, rx: 0.44, rz: 0.44, shade: 0.38 },
+    { cx: 0.26, cz: 0.08, baseY: 0.16, topY: 1.06, rx: 0.46, rz: 0.46, shade: 0.62 },
+    { cx: 0.02, cz: -0.24, baseY: 0.14, topY: 0.9, rx: 0.42, rz: 0.42, shade: 0.5 },
   ]);
-  const closeCedar = voxelCedar();
-  const midCedar = voxelCedar(2);
-  const crownLods = [closeCrown, midCrown, standCrown, farCrown, farCrown];
-  const cedarLods = [closeCedar, midCedar, midCedar, farCrown, farCrown];
+  const clumpCrown = peaksGeometry([
+    { cx: -0.22, cz: 0.1, baseY: 0.15, topY: 0.96, rx: 0.56, rz: 0.56, shade: 0.42 },
+    { cx: 0.24, cz: -0.12, baseY: 0.18, topY: 1.06, rx: 0.5, rz: 0.5, shade: 0.68 },
+  ]);
+  const clumpCedar = peaksGeometry([
+    { cx: -0.22, cz: 0.12, baseY: 0.1, topY: 1.04, rx: 0.52, rz: 0.52, shade: 0.38 },
+    { cx: 0.24, cz: -0.1, baseY: 0.12, topY: 1.14, rx: 0.46, rz: 0.46, shade: 0.66 },
+  ]);
+  const farCrown = peaksGeometry([
+    { cx: -0.24, cz: 0.1, baseY: 0.08, topY: 0.92, rx: 0.58, rz: 0.58, shade: 0.44 },
+    { cx: 0.24, cz: -0.1, baseY: 0.1, topY: 1.05, rx: 0.52, rz: 0.52, shade: 0.66 },
+  ]);
+  const horizonCrown = peaksGeometry([
+    { cx: 0, cz: 0, baseY: 0.05, topY: 0.94, rx: 0.68, rz: 0.68, shade: 0.52 },
+  ]);
+  const closeCedar = voxelCedar(5, noBottom);
+  const midCedar = voxelCedar(2, noBottom);
+  const crownLods = [closeCrown, midCrown, standCrown, clumpCrown, farCrown, horizonCrown];
+  const cedarLods = [closeCedar, midCedar, standCedar, clumpCedar, farCrown, horizonCrown];
 
   const vertexPreamble = /* glsl */ `
       attribute vec3 iPos;
@@ -421,7 +442,7 @@ export function createForest(
   };
 
   // Scratch buffers for building one chunk at a time without per-tree heap allocations.
-  const MAX_CHUNK_CELLS = 48 * 48;
+  const MAX_CHUNK_CELLS = 36 * 36;
   const scratchPos = [new Float32Array(MAX_CHUNK_CELLS * 3), new Float32Array(MAX_CHUNK_CELLS * 3)];
   const scratchSize = [new Uint16Array(MAX_CHUNK_CELLS * 2), new Uint16Array(MAX_CHUNK_CELLS * 2)];
   const scratchMeta = [new Uint8Array(MAX_CHUNK_CELLS * 8), new Uint8Array(MAX_CHUNK_CELLS * 8)];
@@ -1190,7 +1211,7 @@ function voxelCrown() {
 }
 
 /** A cedar as a stack of shrinking square tiers. */
-function voxelCedar(tiers = 5) {
+function voxelCedar(tiers = 5, hidden?: (b: Block, n: [number, number, number]) => boolean) {
   const blocks: Block[] = [];
   for (let t = 0; t < tiers; t++) {
     const w = 0.95 * (1 - t / tiers) + 0.06;
@@ -1198,5 +1219,40 @@ function voxelCedar(tiers = 5) {
     blocks.push({ c: [0, 0.25 + h * (t + 0.5), 0], s: [w, h, w], shade: 0.25 + 0.6 * ((t * 0.37) % 1), bark: 0 });
   }
   if (tiers > 2) blocks.push({ c: [0, 0.14, 0], s: [0.07, 0.28, 0.07], shade: 0.5, bark: 1 });
-  return blocksGeometry(blocks);
+  return blocksGeometry(blocks, hidden);
+}
+
+type Peak = { cx: number; cz: number; baseY: number; topY: number; rx: number; rz: number; shade: number };
+
+/** Open-bottom 4-sided faceted peaks (4 triangles per crown) for distant stands and clumps. */
+function peaksGeometry(peaks: Peak[]) {
+  const pos: number[] = [], nrm: number[] = [], vox: number[] = [], bark: number[] = [];
+  const indices: number[] = [];
+  for (const p of peaks) {
+    const h = p.topY - p.baseY;
+    const x0 = p.cx - p.rx, x1 = p.cx + p.rx;
+    const z0 = p.cz - p.rz, z1 = p.cz + p.rz;
+    const nyZ = Math.hypot(p.rz, h), nyX = Math.hypot(p.rx, h);
+    const faces: [[number, number, number], [number, number, number], [number, number, number], [number, number, number]][] = [
+      [[p.cx, p.topY, p.cz], [x1, p.baseY, z0], [x0, p.baseY, z0], [0, p.rz / nyZ, -h / nyZ]],
+      [[p.cx, p.topY, p.cz], [x1, p.baseY, z1], [x1, p.baseY, z0], [h / nyX, p.rx / nyX, 0]],
+      [[p.cx, p.topY, p.cz], [x0, p.baseY, z1], [x1, p.baseY, z1], [0, p.rz / nyZ, h / nyZ]],
+      [[p.cx, p.topY, p.cz], [x0, p.baseY, z0], [x0, p.baseY, z1], [-h / nyX, p.rx / nyX, 0]],
+    ];
+    for (const [a, b, c, n] of faces) {
+      const first = vox.length;
+      indices.push(first, first + 1, first + 2);
+      pos.push(...a, ...b, ...c);
+      nrm.push(...n, ...n, ...n);
+      vox.push(p.shade, p.shade, p.shade);
+      bark.push(0, 0, 0);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setIndex(indices);
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute('aVox', new THREE.Float32BufferAttribute(vox, 1));
+  g.setAttribute('aBark', new THREE.Float32BufferAttribute(bark, 1));
+  return g;
 }
