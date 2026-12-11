@@ -14,19 +14,22 @@ interface Props {
   depth: string;
   titlePos: CoverTitlePosition;
   focus: string;
+  focusPhone?: string;
 }
 
-const { title, photo, date, depth, titlePos, focus } = Astro.props;
+const { title, photo, date, depth, titlePos, focus, focusPhone } = Astro.props;
 const longTitle = title.length >= 16;
+const frameStyle = focusPhone
+  ? `--cover-focus: ${focus}; --cover-focus-phone: ${focusPhone}`
+  : `--cover-focus: ${focus}`;
 ---
 <figure class="trip-cover">
   <div
     class="cover-frame"
+    style={frameStyle}
     data-trip-cover
     data-src={photo.src}
     data-depth={depth}
-    data-focus={focus}
-    data-title-pos={titlePos}
   >
     <img
       class="cover-img"
@@ -36,7 +39,6 @@ const longTitle = title.length >= 16;
       height={photo.portrait ? 1400 : 933}
       fetchpriority="high"
       decoding="async"
-      style={`object-position: ${focus}`}
     />
     <div class="cover-title-slot" data-pos={titlePos}>
       <h1 class:list={['cover-title', { 'cover-title--long': longTitle }]}>{title}</h1>
@@ -86,6 +88,7 @@ const longTitle = title.length >= 16;
     width: 100%;
     height: 100%;
     object-fit: cover;
+    object-position: var(--cover-focus, 50% 50%);
     z-index: 0;
     filter: brightness(var(--cover-dim));
   }
@@ -97,6 +100,7 @@ const longTitle = title.length >= 16;
     height: 100%;
     display: block;
     object-fit: cover;
+    object-position: var(--cover-focus, 50% 50%);
     pointer-events: none;
     opacity: 0;
     transition: opacity 0.28s ease;
@@ -152,7 +156,7 @@ const longTitle = title.length >= 16;
     text-wrap: balance;
     word-break: auto-phrase;
     overflow-wrap: anywhere;
-    text-shadow: 0 2px 14px rgba(0, 0, 0, 0.44), 0 1px 3px rgba(0, 0, 0, 0.32);
+    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.62), 0 1px 4px rgba(0, 0, 0, 0.48), 0 0 28px rgba(0, 0, 0, 0.28);
   }
 
   .cover-title--long {
@@ -185,6 +189,11 @@ const longTitle = title.length >= 16;
   @media (max-width: 600px) {
     .cover-frame {
       aspect-ratio: 4 / 5;
+    }
+
+    .cover-img,
+    .cover-frame :global(.cover-layer) {
+      object-position: var(--cover-focus-phone, var(--cover-focus, 50% 50%));
     }
 
     .cover-title {

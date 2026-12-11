@@ -125,13 +125,9 @@ async function waitForImageReady(img: HTMLImageElement): Promise<boolean> {
   }
 }
 
-function waitForPageIdle(signal: { disposed: boolean }): Promise<void> {
+function waitForPageIdle(): Promise<void> {
   return new Promise((resolve) => {
     const scheduleIdle = () => {
-      if (signal.disposed) {
-        resolve();
-        return;
-      }
       if (typeof window.requestIdleCallback === 'function') {
         window.requestIdleCallback(() => resolve(), { timeout: IDLE_TIMEOUT_MS });
       } else {
@@ -146,20 +142,17 @@ function waitForPageIdle(signal: { disposed: boolean }): Promise<void> {
   });
 }
 
-export function initTripCover(root: HTMLElement): () => void {
+export function initTripCover(root: HTMLElement): void {
   const photoSrc = root.dataset.src ?? '';
   const depthSrc = root.dataset.depth ?? '';
-  const focusCss = root.dataset.focus || '50% 50%';
   const img = root.querySelector<HTMLImageElement>('.cover-img');
   const titleSlot = root.querySelector<HTMLElement>('.cover-title-slot');
   const heading = titleSlot?.querySelector<HTMLElement>('h1');
 
   if (!photoSrc || !img || !titleSlot || !heading || !canEnhanceCover(depthSrc)) {
-    return () => {};
+    return;
   }
 
-  const focus = parseFocusPosition(focusCss);
-  const state = { disposed: false };
   let failed = false;
   let mounting = false;
   let depthMap: DepthMap | null = null;
@@ -201,23 +194,25 @@ export function initTripCover(root: HTMLElement): () => void {
   const failPermanently = () => {
     failed = true;
     currentCutoff = null;
-    delete root.dataset.coverCutoff;
+    window.clearTimeout(debounceTimer);
     unmountLayers();
     resizeObserver?.disconnect();
     resizeObserver = null;
+    window.removeEventListener('orientationchange', onOrientationChange);
+    reducedMotionQuery?.removeEventListener('change', onMotionChange);
   };
 
   const watchDeviceLoss = () => {
-    if (watchingLoss || state.disposed || failed) return;
+    if (watchingLoss || failed) return;
     watchingLoss = true;
     void loadPrimitivesModule().then(async (primitives) => {
-      if (state.disposed || failed || !primitives?.getRenderGpu) return;
+      if (failed || !primitives?.getRenderGpu) return;
       try {
         const gpu = await primitives.getRenderGpu();
         const lost = gpu?.device?.gpu?.lost;
         if (!lost) return;
         await lost;
-        if (!state.disposed && !failed) failPermanently();
+        if (!failed) failPermanently();
       } catch {
         // Ignore if GPU was not initialized via getRenderGpu.
       }
@@ -225,7 +220,7 @@ export function initTripCover(root: HTMLElement): () => void {
   };
 
   const syncLayerVisibility = () => {
-    if (state.disposed || failed || !bgEl || !fgEl) return;
+    if (failed || !bgEl || !fgEl) return;
     const bgState = bgEl.dataset.state;
     const fgState = fgEl.dataset.state;
     if (bgState === 'error' || bgState === 'unsupported' || fgState === 'error' || fgState === 'unsupported') {
@@ -236,7 +231,7 @@ export function initTripCover(root: HTMLElement): () => void {
       if (root.dataset.coverState === 'ready' || revealRaf) return;
       revealRaf = requestAnimationFrame(() => {
         revealRaf = 0;
-        if (state.disposed || failed || !bgEl || !fgEl) return;
+        if (failed || !bgEl || !fgEl) return;
         if (bgEl.dataset.state === 'ready' && fgEl.dataset.state === 'ready') {
           root.dataset.coverState = 'ready';
           watchDeviceLoss();
@@ -262,14 +257,13 @@ export function initTripCover(root: HTMLElement): () => void {
     el.setAttribute('cutoff', cutoff.toFixed(2));
     el.setAttribute('src', photoSrc);
     el.setAttribute('src-depth', depthSrc);
-    el.style.objectPosition = focusCss;
     el.addEventListener('parallax-ready', syncLayerVisibility);
     el.addEventListener('parallax-error', failPermanently);
     return el;
   };
 
   const mountLayers = async () => {
-    if (state.disposed || failed || mounting || (bgEl && fgEl)) return;
+    if (failed || mounting || (bgEl && fgEl)) return;
     mounting = true;
     let mod: ParallaxModule;
     try {
@@ -280,7 +274,7 @@ export function initTripCover(root: HTMLElement): () => void {
       return;
     }
     mounting = false;
-    if (state.disposed || failed || currentCutoff === null) return;
+    if (failed || currentCutoff === null) return;
 
     mod.defineImgAutoParallax();
     const activeCutoff = currentCutoff;
@@ -299,10 +293,12 @@ export function initTripCover(root: HTMLElement): () => void {
   };
 
   const recompute = () => {
-    if (state.disposed || failed || !depthMap) return;
+    if (failed || !depthMap) return;
     const rect = root.getBoundingClientRect();
     if (!(rect.width > 0 && rect.height > 0 && img.naturalWidth > 0 && img.naturalHeight > 0)) return;
 
+    // Read the effective CSS object-position so desktop and phone media queries share one source.
+    const focus = parseFocusPosition(getComputedStyle(img).objectPosition);
     const glyphs = collectGlyphRects(heading, rect);
     const result = chooseCoverCutoff({
       depth: depthMap,
@@ -314,18 +310,12 @@ export function initTripCover(root: HTMLElement): () => void {
 
     if (result.cutoff === null) {
       currentCutoff = null;
-      delete root.dataset.coverCutoff;
-      delete root.dataset.coverOcclusion;
-      delete root.dataset.coverMaxGlyph;
       unmountLayers();
       return;
     }
 
     const prev = currentCutoff;
     currentCutoff = result.cutoff;
-    root.dataset.coverCutoff = result.cutoff.toFixed(2);
-    root.dataset.coverOcclusion = result.totalOcclusion.toFixed(3);
-    root.dataset.coverMaxGlyph = result.maxGlyphOcclusion.toFixed(3);
 
     if (bgEl && fgEl) {
       if (prev === null || Math.abs(prev - result.cutoff) >= CUTOFF_EPSILON) {
@@ -339,7 +329,7 @@ export function initTripCover(root: HTMLElement): () => void {
   };
 
   const scheduleRecompute = () => {
-    if (state.disposed || failed) return;
+    if (failed) return;
     window.clearTimeout(debounceTimer);
     debounceTimer = window.setTimeout(recompute, RECOMPUTE_DEBOUNCE_MS);
   };
@@ -351,27 +341,16 @@ export function initTripCover(root: HTMLElement): () => void {
   reducedMotionQuery?.addEventListener('change', onMotionChange);
 
   const onOrientationChange = () => scheduleRecompute();
-  const dispose = () => {
-    state.disposed = true;
-    window.clearTimeout(debounceTimer);
-    window.removeEventListener('orientationchange', onOrientationChange);
-    window.removeEventListener('pagehide', dispose);
-    reducedMotionQuery?.removeEventListener('change', onMotionChange);
-    resizeObserver?.disconnect();
-    resizeObserver = null;
-    unmountLayers();
-  };
-  window.addEventListener('pagehide', dispose, { once: true });
 
   void (async () => {
-    await waitForPageIdle(state);
-    if (state.disposed || failed || !canEnhanceCover(depthSrc)) return;
+    await waitForPageIdle();
+    if (failed || !canEnhanceCover(depthSrc)) return;
 
     const [imgOk, decodedDepth] = await Promise.all([
       waitForImageReady(img),
       decodeDepthPng(depthSrc),
     ]);
-    if (state.disposed || failed || !imgOk || !decodedDepth) return;
+    if (failed || !imgOk || !decodedDepth) return;
     depthMap = decodedDepth;
 
     // Wait briefly for web fonts before the initial measurement so glyph boxes are accurate.
@@ -380,7 +359,7 @@ export function initTripCover(root: HTMLElement): () => void {
         document.fonts.ready.catch(() => {}),
         new Promise((r) => window.setTimeout(r, 1200)),
       ]);
-      if (state.disposed || failed) return;
+      if (failed) return;
     }
 
     recompute();
@@ -396,6 +375,4 @@ export function initTripCover(root: HTMLElement): () => void {
     }
     window.addEventListener('orientationchange', onOrientationChange);
   })();
-
-  return dispose;
 }
