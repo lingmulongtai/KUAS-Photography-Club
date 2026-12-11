@@ -939,9 +939,12 @@ export function createForest(
     if (pumpPromise) return pumpPromise;
     if (buildQueue.length === 0) return Promise.resolve();
     const runId = ++pumpRunId;
+    let finished = false;
     let work: Promise<void> | null = null;
     work = (async () => {
       try {
+        // Yield once before pumping so consecutive invalidations coalesce and old trees remain untouched synchronously.
+        await yieldFrameWork(0);
         while (runId === pumpRunId && buildQueue.length > 0) {
           const item = buildQueue.shift()!;
           const existing = cache.get(item.key);
@@ -1012,12 +1015,13 @@ export function createForest(
           }
         }
       } finally {
+        finished = true;
         buildingChunk = null;
         buildingInvalidated = false;
         if (pumpPromise === work) pumpPromise = null;
       }
     })();
-    pumpPromise = work;
+    if (!finished) pumpPromise = work;
     return work;
   };
 
