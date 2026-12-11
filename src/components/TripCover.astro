@@ -149,14 +149,16 @@ const frameStyle = focusPhone
     text-align: center;
     color: var(--on-dark);
     font-family: var(--display);
-    font-weight: 900;
+    font-weight: 500;
     font-size: clamp(26px, 5vw, 64px);
-    line-height: 1.2;
-    letter-spacing: 0.02em;
+    line-height: 1.25;
+    letter-spacing: 0.12em;
+    /* balances the trailing letter-spacing so centred lines stay centred */
+    padding-inline-start: 0.12em;
     text-wrap: balance;
     word-break: auto-phrase;
     overflow-wrap: anywhere;
-    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.62), 0 1px 4px rgba(0, 0, 0, 0.48), 0 0 28px rgba(0, 0, 0, 0.28);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 14px rgba(0, 0, 0, 0.38);
   }
 
   .cover-title--long {
