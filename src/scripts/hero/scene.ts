@@ -84,11 +84,19 @@ import type { RideSeat, RideSession, RideSnapshot } from './ride-mode';
 import {containsPhoto,createNearbyPhotos,type PhotoSheet} from './nearby-photos';
 import {
   applyAltitudePreset,
+  applyOrbitDelta,
+  dragOrbitPivot,
   moveExplorer,
-  panExplorerOnGround,
+  screenRayDirection,
+  startGrabPan,
+  startOrbitPivot,
   stepExplorerInertia,
+  stepGrabPan,
+  stepOrbitInertia,
   zoomExplorerTowardRay,
   type AltitudePreset,
+  type GrabPanState,
+  type OrbitPivotState,
 } from './free-explore';
 import {
   capMagnitude,
@@ -1730,6 +1738,16 @@ export function createHero(
   let lastKelvin: number | null = null;
   let lastTelemetryMs = 0;
   const panVel = { vx: 0, vz: 0 };
+  let grabState: GrabPanState | null = null;
+  let orbitState: OrbitPivotState | null = null;
+  let orbitDragging = false;
+  const clearExploreMotion = () => {
+    panVel.vx = 0;
+    panVel.vz = 0;
+    grabState = null;
+    orbitState = null;
+    orbitDragging = false;
+  };
   const telemetryDir = new THREE.Vector3();
   let freeEase: {
     t: number;
@@ -1759,8 +1777,7 @@ export function createHero(
       pendingShareFlightId = 0;
       if (!target.closest('button, a, input, select, textarea, .preset-bar, .minimal-dock, .spacemouse-panel')) {
         freeEase = null;
-        panVel.vx = 0;
-        panVel.vz = 0;
+        clearExploreMotion();
         autoOrbitActive = false;
       }
     }
@@ -1959,8 +1976,7 @@ export function createHero(
               if (!exploring) {
                 setExploringInternal(true, false, false);
               }
-              panVel.vx = 0;
-              panVel.vz = 0;
+              clearExploreMotion();
               freeEase = null;
               autoOrbitActive = false;
               if (!lookDrag.dragging && (lookDrag.yaw !== 0 || lookDrag.pitch !== 0)) {
@@ -1993,8 +2009,7 @@ export function createHero(
             if (rideCtrl?.active || cinemaActive || introOpen) return true;
             if (!Array.isArray(value) || value.length !== 16) return false;
             if (!exploring) setExploringInternal(true, false, false);
-            panVel.vx = 0;
-            panVel.vz = 0;
+            clearExploreMotion();
             freeEase = null;
             autoOrbitActive = false;
             const g = groundAt ?? (() => 40);
@@ -2116,7 +2131,7 @@ export function createHero(
   window.addEventListener('pagehide', onPageHide);
   const keys=new Set<string>();
   const touchMove={forward:0,side:0,up:0,fast:false};
-  const clearKeys=()=>{ heldPointers.clear(); idleCamera.pause(); keys.clear(); touchMove.forward=touchMove.side=touchMove.up=0; touchMove.fast=false; panVel.vx=0; panVel.vz=0; freeEase=null; };
+  const clearKeys=()=>{ heldPointers.clear(); idleCamera.pause(); keys.clear(); touchMove.forward=touchMove.side=touchMove.up=0; touchMove.fast=false; clearExploreMotion(); freeEase=null; };
   window.addEventListener('blur',clearKeys);
   document.addEventListener('visibilitychange',()=>{if(document.hidden)clearKeys();});
   el.addEventListener('keydown',e=>{
@@ -2134,8 +2149,7 @@ export function createHero(
     }
     if((e.target as Element).closest('button,a,input,select,textarea'))return;
     e.preventDefault();
-    panVel.vx=0;
-    panVel.vz=0;
+    clearExploreMotion();
     freeEase=null;
     const r=el.getBoundingClientRect();
     ray.setFromCamera(
@@ -2146,6 +2160,24 @@ export function createHero(
     mustPaint=true;
   },{passive:false});
   const ray = new THREE.Raycaster();
+  const ndcOf = (clientX: number, clientY: number) => {
+    const r = el.getBoundingClientRect();
+    const w = Math.max(1, r.width);
+    const h = Math.max(1, r.height);
+    return {
+      ndcX: ((clientX - r.left) / w) * 2 - 1,
+      ndcY: 1 - ((clientY - r.top) / h) * 2,
+      width: w,
+      height: h,
+    };
+  };
+  const absorbLookDrag = () => {
+    if (lookDrag.yaw !== 0 || lookDrag.pitch !== 0) {
+      freeBearing += lookDrag.yaw;
+      freePitch = THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -88, 85);
+      rotation.reset();
+    }
+  };
   const resetLook = mountLookControls(
     el,
     rotation,
@@ -2165,34 +2197,156 @@ export function createHero(
     },
     {
       active: () => exploring && !rideCtrl?.active && !flight,
-      onPan: (dx, dy, dt) => {
+      onPanStart: (clientX, clientY) => {
         freeEase = null;
-        const v = panExplorerOnGround(
+        clearExploreMotion();
+        absorbLookDrag();
+        const { ndcX, ndcY } = ndcOf(clientX, clientY);
+        grabState = startGrabPan(
           freePosition,
-          freeBearing + lookDrag.yaw,
-          dx,
-          dy,
-          height,
+          freeBearing,
+          freePitch,
           camera.fov,
-          dt,
+          camera.aspect,
+          ndcX,
+          ndcY,
+          clientX,
+          clientY,
           groundAt ?? (() => 40),
+          freeRoll,
+        );
+      },
+      onPan: (_dx, _dy, dt, clientX, clientY) => {
+        freeEase = null;
+        absorbLookDrag();
+        const cx = clientX ?? 0;
+        const cy = clientY ?? 0;
+        const { ndcX, ndcY, height: viewH } = ndcOf(cx, cy);
+        const g = groundAt ?? (() => 40);
+        grabState ??= startGrabPan(
+          freePosition,
+          freeBearing,
+          freePitch,
+          camera.fov,
+          camera.aspect,
+          ndcX,
+          ndcY,
+          cx,
+          cy,
+          g,
+          freeRoll,
+        );
+        const v = stepGrabPan(
+          freePosition,
+          grabState,
+          freeBearing,
+          freePitch,
+          camera.fov,
+          camera.aspect,
+          ndcX,
+          ndcY,
+          cx,
+          cy,
+          viewH,
+          dt,
+          g,
           travelBounds,
-          freePitch + lookDrag.pitch,
+          freeRoll,
         );
         panVel.vx = v.vx;
         panVel.vz = v.vz;
         mustPaint = true;
       },
       onPanEnd: (cancel) => {
+        grabState = null;
         if (cancel) {
           panVel.vx = 0;
           panVel.vz = 0;
         }
       },
+      onOrbitStart: () => {
+        freeEase = null;
+        clearExploreMotion();
+        absorbLookDrag();
+        orbitDragging = true;
+        orbitState = startOrbitPivot(
+          { x: freePosition.x, y: freePosition.y, z: freePosition.z, yaw: freeBearing, pitch: freePitch },
+          groundAt ?? (() => 40),
+        );
+      },
+      onOrbit: (dx, dy, dt) => {
+        freeEase = null;
+        absorbLookDrag();
+        const g = groundAt ?? (() => 40);
+        const pose = { x: freePosition.x, y: freePosition.y, z: freePosition.z, yaw: freeBearing, pitch: freePitch };
+        orbitState ??= startOrbitPivot(pose, g);
+        orbitDragging = true;
+        dragOrbitPivot(pose, orbitState, dx, dy, width, height, dt, g, travelBounds);
+        freePosition.set(pose.x, pose.y, pose.z);
+        freeBearing = pose.yaw;
+        freePitch = pose.pitch;
+        mustPaint = true;
+      },
+      onOrbitEnd: (cancel) => {
+        orbitDragging = false;
+        if (cancel && orbitState) {
+          orbitState.vyaw = 0;
+          orbitState.vpitch = 0;
+          orbitState = null;
+        }
+      },
+      onTwoFingerStart: () => {
+        freeEase = null;
+        clearExploreMotion();
+        absorbLookDrag();
+        orbitDragging = true;
+        orbitState = startOrbitPivot(
+          { x: freePosition.x, y: freePosition.y, z: freePosition.z, yaw: freeBearing, pitch: freePitch },
+          groundAt ?? (() => 40),
+        );
+      },
+      onTwoFinger: (pinchRatio, twistDeg, tiltDy, midX, midY, dt) => {
+        freeEase = null;
+        absorbLookDrag();
+        const g = groundAt ?? (() => 40);
+        if (Math.abs(pinchRatio - 1) > 1e-4) {
+          const { ndcX, ndcY } = ndcOf(midX, midY);
+          const rayDir = screenRayDirection(ndcX, ndcY, freeBearing, freePitch, camera.fov, camera.aspect, freeRoll);
+          zoomExplorerTowardRay(freePosition, rayDir, pinchRatio, g, travelBounds);
+          // Re-anchor pivot after camera dolly so simultaneous twist/tilt still orbits screen centre.
+          orbitState = startOrbitPivot(
+            { x: freePosition.x, y: freePosition.y, z: freePosition.z, yaw: freeBearing, pitch: freePitch },
+            g,
+          );
+        }
+        if (twistDeg !== 0 || tiltDy !== 0) {
+          const pose = { x: freePosition.x, y: freePosition.y, z: freePosition.z, yaw: freeBearing, pitch: freePitch };
+          orbitState ??= startOrbitPivot(pose, g);
+          orbitDragging = true;
+          const dYaw = -twistDeg;
+          const dPitch = -(tiltDy / Math.max(240, height)) * 140;
+          const beforePitch = pose.pitch;
+          const res = applyOrbitDelta(pose, orbitState, dYaw, dPitch, g, travelBounds);
+          const safeDt = Math.max(1 / 120, dt);
+          orbitState.vyaw = THREE.MathUtils.clamp(dYaw / safeDt, -180, 180);
+          orbitState.vpitch = res.pitchClamped ? 0 : THREE.MathUtils.clamp((pose.pitch - beforePitch) / safeDt, -90, 90);
+          freePosition.set(pose.x, pose.y, pose.z);
+          freeBearing = pose.yaw;
+          freePitch = pose.pitch;
+        }
+        mustPaint = true;
+      },
+      onTwoFingerEnd: (cancel) => {
+        orbitDragging = false;
+        if (cancel && orbitState) {
+          orbitState.vyaw = 0;
+          orbitState.vpitch = 0;
+          orbitState = null;
+        }
+      },
       onDoubleTap: (e) => {
         if (!exploring || flight) return;
-        panVel.vx = 0;
-        panVel.vz = 0;
+        clearExploreMotion();
         const r = el.getBoundingClientRect();
         ray.setFromCamera(
           new THREE.Vector2(((e.clientX - r.left) / Math.max(1, r.width)) * 2 - 1, 1 - ((e.clientY - r.top) / Math.max(1, r.height)) * 2),
@@ -2299,8 +2453,7 @@ export function createHero(
     pendingShareFlightId = 0;
     freeEase = null;
     autoOrbitActive = false;
-    panVel.vx = 0;
-    panVel.vz = 0;
+    clearExploreMotion();
     if (waitingForGround) { ++flightRequest; waitingForGround = false; opts.onAreaLoading?.(false); }
     flight = null;
     freeRoll = 0;
@@ -2432,8 +2585,7 @@ export function createHero(
     }
     freeEase = null;
     autoOrbitActive = false;
-    panVel.vx = 0;
-    panVel.vz = 0;
+    clearExploreMotion();
     warmRegionalOnInteract?.();
     idleCamera.pause();
     if(waitingForGround){waitingForGround=false;opts.onAreaLoading?.(false);}
@@ -2758,8 +2910,7 @@ export function createHero(
       const fs = axis(pressed('KeyD','ArrowRight')-pressed('KeyA','ArrowLeft')+touchMove.side);
       const fu = axis(pressed('KeyE')-pressed('KeyQ')+touchMove.up);
       if (fx || fs || fu || sm.rawActive) {
-        panVel.vx = 0;
-        panVel.vz = 0;
+        clearExploreMotion();
         freeEase = null;
         if (sm.rawActive) autoOrbitActive = false;
       }
@@ -2771,7 +2922,21 @@ export function createHero(
         freePitch = THREE.MathUtils.lerp(freeEase.fromPitch, freeEase.toPitch, te);
         if (freeEase.t >= 1) freeEase = null;
       } else if (!fx && !fs && !fu && !heldPointers.size && !sm.active) {
-        stepExplorerInertia(freePosition, panVel, inputDt, opts.reducedMotion ?? false, groundAt ?? (() => 40), travelBounds);
+        const g = groundAt ?? (() => 40);
+        const panned = stepExplorerInertia(freePosition, panVel, inputDt, opts.reducedMotion ?? false, g, travelBounds);
+        let orbited = false;
+        if (orbitState && !orbitDragging) {
+          const pose = { x: freePosition.x, y: freePosition.y, z: freePosition.z, yaw: freeBearing, pitch: freePitch };
+          orbited = stepOrbitInertia(pose, orbitState, inputDt, opts.reducedMotion ?? false, g, travelBounds);
+          if (orbited) {
+            freePosition.set(pose.x, pose.y, pose.z);
+            freeBearing = pose.yaw;
+            freePitch = pose.pitch;
+          } else {
+            orbitState = null;
+          }
+        }
+        if (panned || orbited) mustPaint = true;
       }
       if (autoOrbitActive && !heldPointers.size && !opts.reducedMotion && !sm.active) {
         freeBearing += 6.5 * inputDt;
@@ -3007,8 +3172,7 @@ export function createHero(
     }
     freeEase = null;
     autoOrbitActive = false;
-    panVel.vx = 0;
-    panVel.vz = 0;
+    clearExploreMotion();
     if (exploring === enabled) return;
     if (enabled) warmRegionalOnInteract?.();
     idleCamera.pause();
@@ -3060,8 +3224,7 @@ export function createHero(
       mustPaint = true;
       return;
     }
-    panVel.vx = 0;
-    panVel.vz = 0;
+    clearExploreMotion();
     if (exploring) {
       const targetPitch = preset === 'top' ? -72 : -20;
       const targetPos = freePosition.clone();
@@ -3114,8 +3277,7 @@ export function createHero(
 
   function setAltitudePreset(preset: AltitudePreset) {
     if (!exploring) setExploringInternal(true);
-    panVel.vx = 0;
-    panVel.vz = 0;
+    clearExploreMotion();
     const g = groundAt ?? (() => 40);
     const target = freePosition.clone();
     const { pitchDeg } = applyAltitudePreset(target, preset, g, travelBounds);
