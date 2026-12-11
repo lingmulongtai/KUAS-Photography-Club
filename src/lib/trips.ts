@@ -7,6 +7,25 @@ import type { HeroTrip } from '../scripts/hero/labels';
 
 export type Trip = CollectionEntry<'trips'>;
 export type TripPhoto = Trip['data']['photos'][number];
+export type CoverTitlePosition = 'top' | 'middle' | 'bottom';
+
+export interface ResolvedTripCover {
+  photo: TripPhoto;
+  titlePos: CoverTitlePosition;
+  focus: string;
+}
+
+/** Cover photo for a trip page: honors front-matter `cover`, defaulting to `photos[0]` centered. */
+export function resolveCover(trip: Trip): ResolvedTripCover | null {
+  const { photos, cover } = trip.data;
+  if (!photos.length) return null;
+  const photo = (cover && photos.find((p) => p.src === cover.src)) || photos[0];
+  return {
+    photo,
+    titlePos: cover?.title ?? 'middle',
+    focus: cover?.focus ?? '50% 50%',
+  };
+}
 
 /** All trips, newest first. */
 export async function getTrips(): Promise<Trip[]> {
