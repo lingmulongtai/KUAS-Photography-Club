@@ -9,7 +9,7 @@ function extractBlock(source, marker) {
   const start = source.indexOf(marker);
   assert.ok(start >= 0, `missing ${marker}`);
   const next = source.indexOf('<div class="', start + marker.length);
-  const sectionEnd = source.indexOf('<div class="swipe-hint"', start + marker.length);
+  const sectionEnd = source.indexOf('<aside\n    id="map-tour"', start + marker.length);
   const candidates = [next, sectionEnd].filter((i) => i > start);
   const end = candidates.length ? Math.min(...candidates) : source.length;
   return source.slice(start, end);
@@ -19,7 +19,7 @@ test('both spot-card and campus-card include synchronized info/sky switcher tabs
   for (const marker of ['<div class="campus-card"', '<div class="spot-card"']) {
     const start = heroAstro.indexOf(marker);
     assert.ok(start >= 0, `missing ${marker}`);
-    const endMarker = marker.includes('campus') ? '<div class="spot-card"' : '<div class="swipe-hint"';
+    const endMarker = marker.includes('campus') ? '<div class="spot-card"' : '<aside\n    id="map-tour"';
     const block = heroAstro.slice(start, heroAstro.indexOf(endMarker, start));
     assert.match(block, /data-card-tab="info"/, `${marker} missing info tab`);
     assert.match(block, /data-card-tab="sky"/, `${marker} missing sky tab`);
