@@ -115,6 +115,7 @@ test('buildClouds syncs shared cloud-shadow uniforms across field preparation, w
   assert.equal(env.uCloudShadowOffset.value.x, 1.5);
   assert.equal(env.uCloudShadowOffset.value.y, 2.5);
   clouds.uniforms.uWind.value.set(0.12, -0.04);
+  assert.equal(clouds.uniforms.uWind.value, env.uCloudWind.value);
   assert.notEqual(clouds.uniforms.uWind.value, env.uCloudShadowWind.value);
 
   const original = {};

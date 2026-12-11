@@ -88,6 +88,12 @@ export function createEnv() {
     uCloudShadowWind: { value: new THREE.Vector2() },
     uCloudShadowSun: { value: new THREE.Vector3(0, 1, 0) },
     uCloudShadowBlur: { value: new THREE.Vector2() },
+    /** Live sky cloud wind (shared directly with clouds.uniforms.uWind so sun rays track visible clouds). */
+    uCloudWind: { value: new THREE.Vector2() },
+    /** Sky cloud motion blur vector from createCloudMotion() (weather-map units). */
+    uSunRayBlur: { value: new THREE.Vector2() },
+    /** 0..1 time-travel intensity used to gently soften and dim sun rays while time moves. */
+    uSunRayMotion: { value: 0 },
     uSunbreak: { value: 0 },
     uWaterSunVis: { value: 1 },
     uWaterSunOrigin: { value: new THREE.Vector2() },

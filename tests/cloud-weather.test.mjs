@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {CLOUD_STYLES,cloudWeather,createCloudClock,createCloudMotion,createCloudShadowMotion} from '../src/scripts/hero/cloud-weather.ts';
+import {CLOUD_STYLES,cloudWeather,createCloudClock,createCloudMotion,createCloudShadowMotion,createSunRayMotion} from '../src/scripts/hero/cloud-weather.ts';
 const style=name=>CLOUD_STYLES.indexOf(name);
 const visits=(climate,n=300)=>Array.from({length:n},(_,i)=>cloudWeather(i*7919+1,climate));
 test('weather is stable per visit and each season has its own mix of cloud characters',()=>{
@@ -101,4 +101,31 @@ test('cloud shadow motion keeps 1x drift sharp, lags smoothly with strong direct
   const snapped=sh.step(28800,1/60,wind,sunA,true);
   assert.ok(Math.abs(snapped.wind[0]-28800*wind[0])<1e-9);
   assert.deepEqual(snapped.blur,[0,0]);
+});
+test('sun-ray time-motion tracker stays 0 at 1x and cinema rates across framerates, rises on scrubs, and settles cleanly',()=>{
+  const sunAt=a=>({x:Math.cos(a),y:Math.sin(a),z:0});
+  for(const dt of [1/60,1/30]){
+    const m=createSunRayMotion();
+    let t=0,a=.7;
+    assert.equal(m.step(t,sunAt(a),0),0);
+    // 1x live drift
+    for(let i=0;i<30;i++){t+=dt;a+=.00007*dt;assert.equal(m.step(t,sunAt(a),dt),0);}
+    // Cinema Tour max rate (4 min/s = 240 s/s, ~0.017 rad/s)
+    for(let i=0;i<30;i++){t+=dt;a+=.017*dt;assert.equal(m.step(t,sunAt(a),dt),0);}
+    // Active timelapse / scrub (60 min/s = 3600 s/s)
+    let level=0;
+    const steps=Math.round(.15/dt);
+    for(let i=0;i<steps;i++){t+=3600*dt;a+=.35*dt;level=m.step(t,sunAt(a),dt);}
+    assert.ok(level>.6&&level<=1,`expected fast rise on scrub (dt=${dt}): ${level}`);
+    // Recovery once time settles (~1 s)
+    const recoverSteps=Math.round(1/dt)+1;
+    for(let i=0;i<recoverSteps;i++){t+=dt;level=m.step(t,sunAt(a),dt);}
+    assert.equal(level,0);
+    // Reduced motion snaps to 0 immediately
+    assert.equal(m.step(t+7200,sunAt(a+.8),dt,true),0);
+    // Non-finite inputs and zero sun vector never produce NaN
+    const safe=m.step(Number.NaN,{x:Number.NaN,y:0,z:0},dt);
+    assert.ok(Number.isFinite(safe));
+    assert.ok(Number.isFinite(m.step(t,{x:0,y:0,z:0},Number.POSITIVE_INFINITY)));
+  }
 });

@@ -155,6 +155,73 @@ export function createCloudMotion() {
 }
 
 /**
+ * Frame-rate-independent time-motion tracker for volumetric sun rays.
+ * Returns 0 at 1x live time and slow cinema tour rates (<= 4 min/s), rises smoothly toward 1
+ * during active time scrubbing, preset transitions, or timelapse playback, and recovers quickly
+ * once time settles. Snaps to 0 under reduced motion.
+ */
+export function createSunRayMotion() {
+  let initialized = false;
+  let prevCloudSeconds = 0;
+  let prevSunX = 0;
+  let prevSunY = 1;
+  let prevSunZ = 0;
+  let level = 0;
+
+  const smoothstep = (edge0: number, edge1: number, x: number) => {
+    const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+    return t * t * (3 - 2 * t);
+  };
+
+  const normalizeSun = (sunDir: { x: number; y: number; z: number }): readonly [number, number, number] => {
+    const { x, y, z } = sunDir;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      return [prevSunX, prevSunY, prevSunZ];
+    }
+    const len = Math.hypot(x, y, z);
+    if (len <= 1e-12) return [prevSunX, prevSunY, prevSunZ];
+    return [x / len, y / len, z / len];
+  };
+
+  return {
+    step(cloudSeconds: number, sunDir: { x: number; y: number; z: number }, dt: number, reducedMotion = false) {
+      const safeSeconds = Number.isFinite(cloudSeconds) ? cloudSeconds : prevCloudSeconds;
+      const [sx, sy, sz] = normalizeSun(sunDir);
+      if (!initialized || reducedMotion) {
+        initialized = true;
+        prevCloudSeconds = safeSeconds;
+        prevSunX = sx;
+        prevSunY = sy;
+        prevSunZ = sz;
+        level = 0;
+        return 0;
+      }
+      const h = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0;
+      if (h <= 1e-6) {
+        prevCloudSeconds = safeSeconds;
+        prevSunX = sx;
+        prevSunY = sy;
+        prevSunZ = sz;
+        return level;
+      }
+      const sunRate = Math.hypot(sx - prevSunX, sy - prevSunY, sz - prevSunZ) / h;
+      const cloudRate = Math.abs(safeSeconds - prevCloudSeconds) / h;
+      prevCloudSeconds = safeSeconds;
+      prevSunX = sx;
+      prevSunY = sy;
+      prevSunZ = sz;
+      const sunSignal = smoothstep(0.035, 0.25, sunRate);
+      const cloudSignal = smoothstep(480, 3000, cloudRate);
+      const target = Math.max(sunSignal, cloudSignal);
+      const rate = target > level ? 16 : 7;
+      level += (target - level) * (1 - Math.exp(-rate * h));
+      if (target === 0 && level < 0.002) level = 0;
+      return level;
+    },
+  };
+}
+
+/**
  * Critically-damped shadow tracker for time travel: glides ~1.8-2.2 s behind sun & wind shifts
  * and outputs a projected ground-space shutter streak (in weather-map units) for soft motion blur.
  */
