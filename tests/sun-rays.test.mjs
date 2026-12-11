@@ -256,3 +256,33 @@ test('sun-ray pass scales RAY_STEPS by quality tier, hoists phase/sunCol, uses u
     h.writeBuffer.dispose();
   }
 });
+
+test('sun-ray pass locks to sky uSunDir and uCloudWind without shadow-lag delay and supports motion softening/dimming', () => {
+  const h = setup(1);
+  const uniforms = h.rays.rayMesh.material.uniforms;
+  assert.equal(uniforms.uSunDir, h.env.uSunDir);
+  assert.equal(uniforms.uCloudWind, h.env.uCloudWind);
+  assert.equal(uniforms.uSunRayBlur, h.env.uSunRayBlur);
+  assert.equal(uniforms.uSunRayMotion, h.env.uSunRayMotion);
+  assert.equal('uCloudShadowSun' in uniforms, false);
+  assert.equal('uCloudShadowWind' in uniforms, false);
+  assert.equal('uCloudShadowBlur' in uniforms, false);
+
+  const frag = h.rays.rayMesh.material.fragmentShader;
+  assert.match(frag, /\buCloudWind\b/);
+  assert.match(frag, /\buSunRayBlur\b/);
+  assert.match(frag, /\buSunRayMotion\b/);
+  assert.match(frag, /\bmotionFade\b/);
+  assert.match(frag, /\bsoftBlur\b/);
+  assert.doesNotMatch(frag, /\buCloudShadowSun\b|\buCloudShadowWind\b|\buCloudShadowBlur\b/);
+
+  // Ground cloud shadow sun lagging below the horizon must not suppress or delay sky sun rays.
+  h.env.uCloudShadowSun.value.set(0, -1, 0);
+  h.rays.pass.setSize(1280, 720);
+  h.rays.pass.render(h.renderer, h.writeBuffer, h.readBuffer);
+  assert.equal(h.renders.length, 2);
+
+  h.rays.dispose();
+  h.readBuffer.dispose();
+  h.writeBuffer.dispose();
+});
