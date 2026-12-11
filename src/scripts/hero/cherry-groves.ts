@@ -25,16 +25,23 @@ const GROVES:[lat:number,lon:number,radius:number,share:number][]=[
   [34.6851,135.8430,1000,.3],  // 奈良公園
 ];
 const WILD=.1;
-const groves=GROVES.map(([lat,lon,radius,share])=>({...toLocal(lat,lon),radius,share}));
+const groves=GROVES.map(([lat,lon,radius,share])=>({...toLocal(lat,lon),radius,radiusSq:radius*radius,invFeather:1/(radius*.4),share}));
 
 /** Fraction of broadleaf crowns in flower at a point in spring. */
 export function cherryShare(x:number,z:number){
   let share=WILD;
-  for(const g of groves){
-    const d=Math.hypot(x-g.x,z-g.z);
-    if(d>=g.radius)continue;
-    const t=Math.min(1,Math.max(0,(g.radius-d)/(g.radius*.4)));
-    share=Math.max(share,g.share*t*t*(3-2*t));
+  for(let i=0;i<groves.length;i++){
+    const g=groves[i];
+    const dx=x-g.x;
+    if(dx>=g.radius || dx<=-g.radius)continue;
+    const dz=z-g.z;
+    if(dz>=g.radius || dz<=-g.radius)continue;
+    const dSq=dx*dx+dz*dz;
+    if(dSq>=g.radiusSq)continue;
+    const d=Math.sqrt(dSq);
+    const t=Math.min(1,Math.max(0,(g.radius-d)*g.invFeather));
+    const v=g.share*t*t*(3-2*t);
+    if(v>share)share=v;
   }
   return share;
 }
