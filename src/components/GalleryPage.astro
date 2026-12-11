@@ -5,7 +5,7 @@
  */
 import Base from '../layouts/Base.astro';
 import { credit, formatDate, getTrips, rollLabel, type Trip } from '../lib/trips';
-import { thumbOf } from '../lib/thumbs';
+import { depthOf, thumbOf } from '../lib/thumbs';
 
 interface Props { lang: 'ja' | 'en' }
 const { lang } = Astro.props;
@@ -19,6 +19,7 @@ const perRoll = trips.map((t) =>
     group: groupOf(t),
     src: p.src,
     thumb: thumbOf(p.src),
+    depth: depthOf(p.src),
     alt: p.alt,
     caption: p.caption ?? '',
     credit: credit(p, t.data.date),
@@ -99,6 +100,7 @@ const local = (path: string) => (en ? `/en${path}` : path);
             type="button"
             class="gw-open"
             data-src={it.src}
+            data-depth={it.depth}
             data-alt={it.alt}
             data-title={it.title}
             data-href={it.href}
@@ -124,7 +126,9 @@ const local = (path: string) => (en ? `/en${path}` : path);
 
     <dialog class="gw-lightbox" aria-label={en ? 'Enlarged photo' : '写真を拡大表示'}>
       <div class="gw-lb-inner">
-        <img class="gw-lb-img" alt="" />
+        <div class="gw-lb-stage">
+          <img class="gw-lb-img" alt="" />
+        </div>
         <div class="gw-lb-meta">
           <p class="gw-lb-roll">
             <span class="gw-lb-label"></span>
@@ -141,7 +145,9 @@ const local = (path: string) => (en ? `/en${path}` : path);
           <button type="button" class="btn" data-step="-1" aria-label={en ? 'Previous photo' : '前の写真'}>←</button>
           <span class="gw-lb-count num"></span>
           <button type="button" class="btn" data-step="1" aria-label={en ? 'Next photo' : '次の写真'}>→</button>
+          <button type="button" class="btn gw-lb-3d" aria-pressed="false" aria-label={en ? 'View in 3D' : '3Dで見る'}>3D</button>
           <button type="button" class="btn gw-lb-close" aria-label={en ? 'Close' : '閉じる'}>{en ? 'Close ✕' : '閉じる ✕'}</button>
+          <span class="gw-lb-3d-status" role="status"></span>
         </div>
       </div>
     </dialog>
@@ -181,6 +187,8 @@ const local = (path: string) => (en ? `/en${path}` : path);
 </Base>
 
 <script>
+  import { createPhoto3d } from '../scripts/photo-3d';
+
   document.querySelectorAll<HTMLElement>('[data-gallery-wall]').forEach((root) => {
     const page = Number(root.dataset.page) || 48;
     const tiles = Array.from(root.querySelectorAll<HTMLLIElement>('.gw-tile'));
@@ -228,7 +236,9 @@ const local = (path: string) => (en ? `/en${path}` : path);
     setFilter(new URLSearchParams(location.search).get('show') ?? 'all');
 
     // lightbox over the tiles currently shown
+    const en = root.dataset.lang === 'en';
     const dialog = root.querySelector<HTMLDialogElement>('.gw-lightbox')!;
+    const stage = dialog.querySelector<HTMLElement>('.gw-lb-stage')!;
     const img = dialog.querySelector<HTMLImageElement>('.gw-lb-img')!;
     const label = dialog.querySelector('.gw-lb-label')!;
     const date = dialog.querySelector('.gw-lb-date')!;
@@ -237,6 +247,15 @@ const local = (path: string) => (en ? `/en${path}` : path);
     const cred = dialog.querySelector('.gw-lb-credit')!;
     const unsplash = dialog.querySelector<HTMLAnchorElement>('.gw-lb-unsplash')!;
     const count = dialog.querySelector('.gw-lb-count')!;
+    const photo3d = createPhoto3d({
+      stage,
+      img,
+      button: dialog.querySelector<HTMLButtonElement>('.gw-lb-3d')!,
+      status: dialog.querySelector<HTMLElement>('.gw-lb-3d-status')!,
+      text: en
+        ? { loading: 'Preparing 3D…', failed: '3D view is unavailable for this photo on this device' }
+        : { loading: '3Dを準備中…', failed: 'この端末ではこの写真を3Dで表示できません' },
+    });
     let list: HTMLButtonElement[] = [];
     let index = 0;
     let opener: HTMLButtonElement | null = null;
@@ -246,6 +265,7 @@ const local = (path: string) => (en ? `/en${path}` : path);
       const d = list[index].dataset;
       img.src = d.src ?? '';
       img.alt = d.alt ?? '';
+      photo3d.show(d.src ?? '', d.depth ?? '');
       label.textContent = d.label ?? '';
       date.textContent = d.date ? `· ${d.date}` : '';
       title.textContent = `${d.title ?? ''} →`;
@@ -279,12 +299,22 @@ const local = (path: string) => (en ? `/en${path}` : path);
       if (e.key === 'ArrowLeft') show(index - 1);
     });
     let touchX = 0;
-    dialog.addEventListener('touchstart', (e) => { touchX = e.touches[0].clientX; }, { passive: true });
+    let touchOnStage = false;
+    dialog.addEventListener('touchstart', (e) => {
+      touchX = e.touches[0].clientX;
+      touchOnStage = photo3d.on && stage.contains(e.target as Node);
+    }, { passive: true });
     dialog.addEventListener('touchend', (e) => {
+      if (touchOnStage) {
+        touchOnStage = false;
+        return;
+      }
       const dx = e.changedTouches[0].clientX - touchX;
       if (Math.abs(dx) > 50) show(index + (dx < 0 ? 1 : -1));
     });
+    dialog.addEventListener('touchcancel', () => { touchOnStage = false; });
     dialog.addEventListener('close', () => {
+      photo3d.stop();
       img.removeAttribute('src');
       opener?.focus();
     });
@@ -456,13 +486,47 @@ const local = (path: string) => (en ? `/en${path}` : path);
 
   .gw-lightbox .btn:hover {
     background: var(--hud);
+    border-color: var(--hud);
+    color: var(--rebate);
+  }
+
+  .gw-lightbox .btn:focus-visible {
+    outline: 2px solid var(--brand);
+    outline-offset: 2px;
+  }
+
+  .gw-lightbox .gw-lb-3d[aria-pressed='true'] {
+    background: var(--brand);
+    border-color: var(--brand);
+    color: var(--rebate);
+  }
+
+  .gw-lightbox .gw-lb-3d[aria-pressed='true']:hover {
+    background: var(--hud);
+    border-color: var(--hud);
     color: var(--rebate);
   }
 
   .gw-lb-inner {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 12px;
     padding: 14px;
+  }
+
+  .gw-lb-stage {
+    position: relative;
+    min-width: 0;
+  }
+
+  .gw-lb-stage :global(img-auto-parallax) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: contain;
+    object-position: center;
   }
 
   .gw-lb-img {
@@ -531,6 +595,22 @@ const local = (path: string) => (en ? `/en${path}` : path);
 
   .gw-lb-close {
     margin-left: auto;
+  }
+
+  .gw-lb-3d-status {
+    flex: 1 0 100%;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--hud);
+    opacity: 0.85;
+  }
+
+  .gw-lb-3d-status:empty {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 
   .gw-collections-head {
@@ -629,6 +709,20 @@ const local = (path: string) => (en ? `/en${path}` : path);
 
     .gw-card-body {
       padding: 10px 12px 12px;
+    }
+
+    .gw-lb-nav {
+      gap: 8px;
+    }
+
+    .gw-lightbox .btn {
+      padding: 10px 14px;
+      font-size: 13px;
+    }
+
+    .gw-lb-count {
+      min-width: 4em;
+      font-size: 13px;
     }
   }
 </style>
