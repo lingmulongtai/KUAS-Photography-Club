@@ -4,7 +4,7 @@
  * PLATEAU buildings), seen from Shogunzuka. The sky follows the real time in Kyoto.
  * Tap a map pin to explore its spot, or the sky for a shooting star.
  */
-import { club } from '../data/club';
+import { club, nav } from '../data/club';
 import { homeJa } from '../data/home-ja';
 import HeroIntro from './HeroIntro.astro';
 import HeroFramePanel from './HeroFramePanel.astro';
@@ -134,14 +134,17 @@ const kuasGalleryHref =
         <p class="sm-guide" data-sm-guide>{en ? 'Slide: pan · Up/down: zoom · Tilt/twist: orbit · L btn: mode · R btn: reset.' : '前後左右:移動 · 上下押引:ズーム · 傾け/ひねり:回転 · 左ボタン:切替 · 右ボタン:リセット'}</p>
         <p class="sm-tip" data-sm-tip>{en ? 'Use "Connect 3DxWare" while 3DxWare is running, or "Direct USB" without 3DxWare.' : '3DxWare起動中は「3DxWare 接続」がおすすめ。WebHID直接接続は3DxWare終了後に使用できます。'}</p>
       </div>
-      <button type="button" class="explore-help" aria-expanded="false" aria-controls="explore-guide" hidden>{en ? 'Help' : '操作説明'}</button>
+      <button type="button" class="explore-help" aria-expanded="false" aria-controls="map-tour" disabled>{en ? 'Guide' : '使い方'}</button>
       <aside class="explore-guide" id="explore-guide" aria-label={en ? 'Free explore controls' : '自由散策の操作方法'} hidden>
-        <p class="explore-guide-title">{en ? 'FREE EXPLORE' : '自由散策の操作'}</p>
-        <p class="explore-touch-hint">{en ? 'Swipe to look, pinch to zoom, twist with 2 fingers to rotate. Hold arrows to move and + / − for altitude. ' : 'スワイプで見回し、ピンチでズーム、2本指ひねりで回転。矢印長押しで移動、＋ / −で上下。'}<span class="explore-time-hint">{en ? 'Tap Sky to adjust time and season while viewing the scene.' : '「時間」から景色を見ながら時間・季節を調整できます。'}</span></p>
+        <div class="explore-guide-head">
+          <p class="explore-guide-title">{en ? 'FREE EXPLORE' : '自由散策の操作'}</p>
+          <button type="button" class="explore-guide-tour" data-tour-reopen>{en ? 'Replay guide' : '使い方を見る'}</button>
+        </div>
+        <p class="explore-touch-hint">{en ? 'Drag with 1 finger to pan, pinch to zoom, twist with 2 fingers to rotate, and drag 2 fingers up/down to tilt. Hold arrows to move and + / − for altitude. ' : '1本指ドラッグで移動、ピンチでズーム、2本指ひねりで回転、2本指の上下で傾き調整。矢印長押しで移動、＋ / −で上下。'}<span class="explore-time-hint">{en ? 'Tap Sky to adjust time and season while viewing the scene.' : '「時間」から景色を見ながら時間・季節を調整できます。'}</span></p>
         <dl class="explore-keyboard-hint">
-          <div><dt>{en ? 'Left drag' : '左ドラッグ'}</dt><dd>{en ? 'Pan over Kyoto' : '地図のようにパン'}</dd></div>
-          <div><dt>{en ? 'Right / Shift drag' : '右 / Shiftドラッグ'}</dt><dd>{en ? 'Orbit & look up/down' : '回転・見上げ/見下ろし'}</dd></div>
-          <div><dt>{en ? 'Wheel / Double-click' : 'ホイール / ダブルクリック'}</dt><dd>{en ? 'Zoom to cursor (2×)' : 'カーソル位置へズーム'}</dd></div>
+          <div><dt>{en ? 'Left drag' : '左ドラッグ'}</dt><dd>{en ? 'Grab & pan the map' : '地図をつかんで移動'}</dd></div>
+          <div><dt>{en ? 'Shift / Ctrl / Right drag' : 'Shift / Ctrl / 右ドラッグ'}</dt><dd>{en ? 'Rotate & tilt around centre' : '画面中央を中心に回転・傾き'}</dd></div>
+          <div><dt>{en ? 'Wheel / Double-click' : 'ホイール / ダブルクリック'}</dt><dd>{en ? 'Zoom toward cursor' : 'カーソル位置へズーム'}</dd></div>
           <div><dt>W / A / S / D · ↑ / ← / ↓ / →</dt><dd>{en ? 'Move horizontally' : '前後・左右に移動'}</dd></div>
           <div><dt>Q / E · Shift</dt><dd>{en ? 'Altitude · faster' : '上下・加速'}</dd></div>
           <div><dt>Esc</dt><dd>{en ? 'Exit exploration' : '散策を終了'}</dd></div>
@@ -411,17 +414,135 @@ const kuasGalleryHref =
     </div>
   </div>
 
-  <div class="swipe-hint" aria-hidden="true" hidden>
-    <div class="swipe-card">
-      <svg viewBox="0 0 64 50">
-        <path class="track" d="M8 13 Q32 3 56 13" />
-        <path d="M11 6.5 L6.5 13.5 L14.5 15.5 M53 6.5 L57.5 13.5 L49.5 15.5" />
-        <path class="finger" d="M28 38 V22.5 a3 3 0 0 1 6 0 V33 M34 31.5 a3 3 0 0 1 6 0 V35 M40 33.5 a3 3 0 0 1 6 0 V38.5 M46 37 v2.5 c0 5.5 -3.8 9 -9 9 h-4.5 c-3 0 -5.2 -1.4 -6.8 -3.9 L21.8 38.4 a2.7 2.7 0 0 1 4.3 -3.2 L28 37.5" />
+  <aside
+    id="map-tour"
+    class="map-tour"
+    data-map-tour
+    data-step="1"
+    role="region"
+    aria-label={en ? 'Map and menu guide' : '3Dマップとメニューの使い方'}
+    hidden
+  >
+    <p class="visually-hidden" role="status" aria-live="polite" data-tour-live></p>
+
+    <div class="tour-bubble tour-bubble--map" data-tour-card="1" hidden>
+      <svg class="tour-frame" viewBox="0 0 340 230" preserveAspectRatio="none" aria-hidden="true">
+        <path class="tour-paper" d="M 22 9 C 112 4, 228 11, 318 8 C 331 9, 336 22, 334 36 C 337 94, 333 152, 335 198 C 334 214, 325 223, 312 222 C 216 226, 120 219, 24 223 C 11 222, 5 212, 7 196 C 4 142, 8 88, 6 32 C 6 18, 12 10, 22 9 Z" />
+        <path class="tour-sketch" d="M 26 12 C 118 8, 224 13, 315 11 C 327 12, 332 23, 331 38 C 333 96, 330 150, 331 196 C 331 210, 322 219, 309 218 C 214 221, 122 216, 26 219 C 14 218, 10 209, 11 194 C 9 140, 12 86, 10 34 C 10 21, 16 13, 26 12 Z" />
       </svg>
-      <p>{en ? 'Swipe to look around Kyoto' : 'スワイプで京都を見渡せます'}</p>
-      <small>{en ? 'Tap a place to move closer' : '地点をタップすると近づけます'}</small>
+      <div class="tour-content">
+        <div class="tour-head">
+          <span class="tour-badge">
+            <svg class="tour-sparkle" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+              <path d="M8 1.5 Q8.5 7.3 14.5 8 Q8.5 8.7 8 14.5 Q7.5 8.7 1.5 8 Q7.5 7.3 8 1.5 Z" />
+            </svg>
+            <span class="tour-step-num">1/2</span>
+          </span>
+          <button type="button" class="tour-close" data-tour-close aria-label={en ? 'Close guide' : '使い方を閉じる'}>
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 3.5 Q8 8.2 12.5 12.5 M12.5 3.5 Q7.8 8.2 3.5 12.5" /></svg>
+          </button>
+        </div>
+        <div class="tour-main">
+          <div class="tour-illustration" aria-hidden="true">
+            <svg class="tour-sketch-icon tour-sketch-icon--mouse" viewBox="0 0 88 64">
+              <path class="sketch-arc" d="M12 46 Q44 58 76 44" />
+              <path class="sketch-arrow" d="M70 40 L77 44 L72 50" />
+              <path class="sketch-arrow" d="M18 42 L11 46 L16 52" />
+              <g class="sketch-mouse">
+                <path class="sketch-fill" d="M33 22 C33 11, 55 11, 55 22 L56 36 C56 46, 32 46, 32 36 Z" />
+                <path d="M44 13 V25 M33 25 Q44 27 55 25" />
+                <path class="sketch-accent" d="M44 17 V21" />
+              </g>
+              <g class="sketch-key">
+                <path d="M5 11 Q17 9 29 11 Q30 18 29 24 Q17 26 5 24 Q4 17 5 11 Z" />
+                <text x="17" y="20" text-anchor="middle" font-size="7.2">Shift</text>
+              </g>
+            </svg>
+            <svg class="tour-sketch-icon tour-sketch-icon--touch" viewBox="0 0 88 64">
+              <path class="sketch-arc" d="M14 21 Q44 9 74 21" />
+              <path class="sketch-arrow" d="M68 15 L75 21 L67 25" />
+              <path class="sketch-arrow" d="M20 15 L13 21 L21 25" />
+              <g class="sketch-hand">
+                <path class="sketch-fill" d="M39 46 V28 C39 24.5, 45 24.5, 45 28 V38 C45 35.5, 51 35.5, 51 38.5 V41 C51 39, 57 39, 57 42 V48 C57 54, 52 58, 45 58 H41 C37 58, 34 55, 32 51 L29 45 C27.8 42.5, 31 40, 33.5 42 L39 46 Z" />
+              </g>
+              <circle class="sketch-dot" cx="42" cy="20" r="2.8" />
+            </svg>
+          </div>
+          <div class="tour-copy">
+            <p class="tour-headline">
+              {en ? 'Explore Kyoto, Osaka, Nara, Shiga and Hyogo just like Google Maps.' : 'Google マップと同じ感覚で、京都・大阪・奈良・滋賀・兵庫を見て回れます。'}
+            </p>
+            <svg class="tour-wave" viewBox="0 0 140 8" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M2 5 Q20 1.5 38 5 T74 5 T110 5 T138 4.5" />
+            </svg>
+            <p class="tour-note">
+              {en ? 'Start “Explore freely” to move around:' : '「自由散策」を始めると、下の操作で動かせます。'}
+            </p>
+            <ul class="tour-gestures tour-gestures--mouse">
+              <li>{en ? 'Drag to pan' : 'ドラッグで移動'}</li>
+              <li>{en ? 'Wheel to zoom' : 'ホイールでズーム'}</li>
+              <li>{en ? 'Shift + drag or right-drag to rotate' : 'Shift＋ドラッグか右ドラッグで回転'}</li>
+            </ul>
+            <ul class="tour-gestures tour-gestures--touch">
+              <li>{en ? '1 finger to pan' : '1本指で移動'}</li>
+              <li>{en ? '2 fingers to zoom & rotate' : '2本指でズームと回転'}</li>
+            </ul>
+          </div>
+        </div>
+        <div class="tour-actions">
+          <button type="button" class="tour-btn tour-btn--primary" data-tour-next>
+            {en ? 'Next' : '次へ'} <span aria-hidden="true">→</span>
+          </button>
+          <button type="button" class="tour-btn tour-btn--quiet" data-tour-skip>
+            {en ? 'Skip' : 'スキップ'}
+          </button>
+        </div>
+      </div>
     </div>
-  </div>
+
+    <div class="tour-bubble tour-bubble--nav" data-tour-card="2" hidden>
+      <svg class="tour-tail" viewBox="0 0 36 22" aria-hidden="true">
+        <path class="tour-tail-fill" d="M2 22 L4 17 C 11 12.5, 15 6, 18 2 C 21 7, 25 12.5, 32 17 L34 22 Z" />
+        <path class="tour-tail-stroke" d="M4 17 C 11 12.5, 15 6, 18 2 C 21 7, 25 12.5, 32 17" />
+      </svg>
+      <svg class="tour-frame" viewBox="0 0 340 200" preserveAspectRatio="none" aria-hidden="true">
+        <path class="tour-paper" d="M 22 9 C 112 4, 228 11, 318 8 C 331 9, 336 22, 334 36 C 337 86, 333 134, 335 170 C 334 186, 325 193, 312 192 C 216 196, 120 189, 24 193 C 11 192, 5 182, 7 168 C 4 122, 8 78, 6 32 C 6 18, 12 10, 22 9 Z" />
+        <path class="tour-sketch" d="M 26 12 C 118 8, 224 13, 315 11 C 327 12, 332 23, 331 38 C 333 88, 330 132, 331 168 C 331 182, 322 189, 309 188 C 214 191, 122 186, 26 189 C 14 188, 10 179, 11 166 C 9 120, 12 76, 10 34 C 10 21, 16 13, 26 12 Z" />
+      </svg>
+      <div class="tour-content">
+        <div class="tour-head">
+          <span class="tour-badge">
+            <svg class="tour-sparkle" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+              <path d="M8 1.5 Q8.5 7.3 14.5 8 Q8.5 8.7 8 14.5 Q7.5 8.7 1.5 8 Q7.5 7.3 8 1.5 Z" />
+            </svg>
+            <span class="tour-step-num">2/2</span>
+          </span>
+          <button type="button" class="tour-close" data-tour-close aria-label={en ? 'Close guide' : '使い方を閉じる'}>
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 3.5 Q8 8.2 12.5 12.5 M12.5 3.5 Q7.8 8.2 3.5 12.5" /></svg>
+          </button>
+        </div>
+        <div class="tour-copy">
+          <p class="tour-headline tour-headline--tabs">
+            {en ? 'Open the gallery, activities and schedule from the tabs above.' : '上のタブからギャラリーや活動の記録、スケジュールへ進めます。'}
+          </p>
+          <p class="tour-headline tour-headline--menu">
+            {en ? 'Open MENU above for the gallery, activities and schedule.' : '上の「MENU」からギャラリーや活動の記録、スケジュールを開けます。'}
+          </p>
+          <p class="tour-nav-list">
+            {nav.map(item => item[lang]).join(en ? ' · ' : '・')}
+          </p>
+        </div>
+        <div class="tour-actions">
+          <button type="button" class="tour-btn tour-btn--primary" data-tour-start>
+            {en ? 'Explore freely' : '自由に見て回る'} <span aria-hidden="true">↗</span>
+          </button>
+          <button type="button" class="tour-btn tour-btn--quiet" data-tour-skip>
+            {en ? 'Later' : 'あとで'}
+          </button>
+        </div>
+      </div>
+    </div>
+  </aside>
 
   <p class="credit">{en ? 'Terrain & aerials: GSI · Buildings: GSI & PLATEAU (MLIT) · Forests: © OpenStreetMap contributors, ESA WorldCover 2021 & JAXA HRLULC · Sky & Weather: Yale BSC5 & JMA · ' : '地形・航空写真：国土地理院　建物：国土地理院・PLATEAU（国土交通省）　森林：© OpenStreetMap contributors・ESA WorldCover 2021・JAXA HRLULC　星空・気象：Yale BSC5・気象庁　'}<a href={local('/map-sources/')}>{en?'Sources':'出典'}</a></p>
   <a class="scroll-cue" href="#intro"><span>{en ? 'About the club' : '写真部の紹介へ'}</span></a>
@@ -557,15 +678,19 @@ const kuasGalleryHref =
   .area-status { position: absolute; top: calc(100% + 8px); left: 0; white-space: nowrap; padding: 7px 12px; border-radius: 16px; background: rgba(11,20,36,.8); color: var(--on-dark); font-size: 11px; }
   .explore-toggle, .ride-toggle, .explore-help, .share-view, .cinema-toggle, .minimal-toggle { min-height: 36px; padding: 8px 13px; border: 1px solid rgba(190,239,240,.55); border-radius: 999px; background: linear-gradient(150deg,rgba(146,225,227,.24),rgba(255,255,255,.06)),rgba(12,34,43,.62); color: var(--on-dark); font: 700 12px/1.2 var(--body); box-shadow: inset 0 1px rgba(255,255,255,.28),0 4px 14px rgba(0,0,0,.15); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); cursor: pointer; }
   .explore-toggle[aria-pressed='true'], .ride-toggle[aria-pressed='true'], .explore-help[aria-expanded='true'], .cinema-toggle[aria-pressed='true'], .minimal-toggle[aria-pressed='true'] { border-color: rgba(255,255,255,.35); background-color: rgba(10,18,28,.58); }
-  .explore-toggle:disabled, .ride-toggle:disabled, .share-view:disabled, .cinema-toggle:disabled, .minimal-toggle:disabled { opacity: .55; cursor: default; }
+  .explore-toggle:disabled, .ride-toggle:disabled, .explore-help:disabled, .share-view:disabled, .cinema-toggle:disabled, .minimal-toggle:disabled { opacity: .55; cursor: default; }
   .explore-guide { position: absolute; z-index: 3; top: calc(100% + 45px); left: 0; max-width: calc(100vw - var(--gutter) * 2); padding: 10px 13px; border: 1px solid rgba(255,255,255,.24); border-radius: 16px; background: linear-gradient(145deg,rgba(255,255,255,.15),rgba(255,255,255,.025)),rgba(10,27,37,.62); color: var(--on-dark); box-shadow: inset 0 1px rgba(255,255,255,.22),0 6px 20px rgba(0,0,0,.15); -webkit-backdrop-filter: blur(8px) saturate(1.2); backdrop-filter: blur(8px) saturate(1.2); pointer-events: none; }
   .explore-guide[hidden] { display: none; }
-  .explore-guide-title { margin: 0 0 6px; color: var(--brand); font-size: 11px; font-weight: 700; letter-spacing: .06em; }
+  .explore-guide-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+  .explore-guide-title { margin: 0; color: var(--brand); font-size: 11px; font-weight: 700; letter-spacing: .06em; }
+  .explore-guide-tour { appearance: none; pointer-events: auto; padding: 3px 9px; border: 1px solid rgba(190,239,240,.42); border-radius: 999px; background: rgba(255,255,255,.08); color: var(--on-dark); font: 600 10.5px/1.2 var(--body); cursor: pointer; }
+  .explore-guide-tour:hover { background: rgba(255,255,255,.18); }
+  .explore-guide-tour:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   .explore-guide dl { display: grid; grid-template-columns: repeat(2,max-content); gap: 4px 18px; margin: 0; font-size: 11px; line-height: 1.4; }
   .explore-guide dl div { display: flex; gap: 7px; }
   .explore-guide dt { font-weight: 700; }
   .explore-guide dd { margin: 0; color: var(--hud); }
-  .explore-touch, .explore-touch-hint, .explore-help,
+  .explore-touch, .explore-touch-hint,
   .explore-touch .explore-time, .explore-time-hint,
   .sky-toggle, .sky-close, .season-pills { display: none; }
   .season-picker, .sky-date-picker { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 11px; color: var(--on-dark); }
@@ -1829,51 +1954,405 @@ const kuasGalleryHref =
     }
   }
 
-  /* first visit on a touch screen: a light veil and a card showing that the view swipes */
-  .swipe-hint {
+  /* first-visit hand-drawn tutorial: non-blocking, paper-like speech bubbles */
+  .map-tour {
+    --tour-fill: #fdfaf2;
+    --tour-ink: #122a30;
+    --tour-muted: #2d4c55;
+    --tour-stroke: #1b363d;
+    --tour-sketch: rgba(58, 156, 166, 0.45);
+    --tour-accent: #14636c;
+    --tour-badge-bg: color-mix(in srgb, var(--brand-pale) 85%, #fff);
+    --tour-shadow: 0 14px 36px rgba(12, 28, 36, 0.24), 0 2px 8px rgba(12, 28, 36, 0.12);
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .map-tour[hidden] { display: none; }
+  :global(:root[data-theme='dark']) .map-tour {
+    --tour-fill: #152538;
+    --tour-ink: #edf6f8;
+    --tour-muted: #c2d8e0;
+    --tour-stroke: rgba(168, 228, 234, 0.78);
+    --tour-sketch: rgba(100, 190, 198, 0.36);
+    --tour-accent: #8be0e8;
+    --tour-badge-bg: rgba(100, 190, 198, 0.18);
+    --tour-shadow: 0 16px 40px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.28);
+  }
+  :global(:root[data-theme='black']) .map-tour {
+    --tour-fill: #0d141c;
+    --tour-ink: #f0f8fa;
+    --tour-muted: #c7dce4;
+    --tour-stroke: rgba(174, 232, 238, 0.84);
+    --tour-sketch: rgba(100, 190, 198, 0.4);
+    --tour-accent: #91e4ec;
+    --tour-badge-bg: rgba(100, 190, 198, 0.2);
+    --tour-shadow: 0 16px 44px rgba(0, 0, 0, 0.72);
+  }
+
+  .tour-bubble {
+    position: fixed;
+    left: var(--tour-left, 50%);
+    top: var(--tour-top, 180px);
+    width: min(432px, calc(100vw - max(20px, env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px) + 16px)));
+    pointer-events: auto;
+    color: var(--tour-ink);
+    filter: drop-shadow(0 12px 24px rgba(10, 24, 34, 0.28));
+    opacity: 0;
+    transform: translateY(8px) rotate(-0.4deg) scale(0.98);
+    transition: opacity 0.28s ease, transform 0.32s cubic-bezier(0.22, 0.61, 0.36, 1);
+  }
+  .tour-bubble--nav {
+    width: min(360px, calc(100vw - max(20px, env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px) + 16px)));
+  }
+  .map-tour.is-shown .tour-bubble:not([hidden]) {
+    opacity: 1;
+    transform: translateY(0) rotate(-0.35deg) scale(1);
+  }
+  .tour-bubble[hidden] { display: none; }
+
+  .tour-frame {
     position: absolute;
     inset: 0;
-    z-index: 6;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
     pointer-events: none;
-    background: radial-gradient(ellipse 85% 55% at 50% 38%, rgba(4, 9, 16, 0.5), rgba(4, 9, 16, 0.22) 70%, rgba(4, 9, 16, 0.1));
-    opacity: 0;
-    transition: opacity 0.5s ease;
+  }
+  .tour-paper {
+    fill: var(--tour-fill);
+    stroke: var(--tour-stroke);
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+  .tour-sketch {
+    fill: none;
+    stroke: var(--tour-sketch);
+    stroke-width: 1.1;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
   }
 
-  .swipe-hint.is-shown { opacity: 1; }
-
-  .swipe-card {
+  .tour-tail {
     position: absolute;
-    left: 50%;
-    /* over the open view: a phone's hero runs below the screen, so place by the screen */
-    top: min(38%, 38vh);
-    top: min(38%, 38svh);
-    display: grid;
-    justify-items: center;
-    gap: 6px;
-    width: max-content;
-    max-width: calc(100% - 2 * var(--gutter));
-    padding: 18px 26px 16px;
-    border-radius: 22px;
-    background: rgba(10, 18, 28, 0.5);
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    -webkit-backdrop-filter: blur(10px);
-    backdrop-filter: blur(10px);
-    color: var(--hud);
-    text-align: center;
-    transform: translate(-50%, -50%) scale(0.96);
-    transition: transform 0.5s cubic-bezier(0.22, 0.61, 0.36, 1);
+    top: -11px;
+    left: var(--tour-tail-x, 50%);
+    width: 34px;
+    height: 22px;
+    transform: translateX(-50%);
+    overflow: visible;
+    pointer-events: none;
+    z-index: 2;
+  }
+  .tour-tail-fill { fill: var(--tour-fill); }
+  .tour-tail-stroke {
+    fill: none;
+    stroke: var(--tour-stroke);
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 
-  .is-shown .swipe-card { transform: translate(-50%, -50%); }
-  .swipe-card svg { width: 96px; height: 75px; overflow: visible; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-  .swipe-card .track { stroke-opacity: 0.55; stroke-dasharray: 2 5; }
-  .swipe-card .finger { fill: rgba(10, 18, 28, 0.6); transform-box: fill-box; transform-origin: 50% 100%; animation: swipe-hand 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate; }
-  .swipe-card p { font: 700 15px/1.5 var(--display); letter-spacing: 0.06em; }
-  .swipe-card small { font-size: 11.5px; letter-spacing: 0.04em; opacity: 0.8; }
-  @keyframes swipe-hand { from { transform: translateX(-20px) rotate(-7deg); } to { transform: translateX(20px) rotate(7deg); } }
-  @media (prefers-reduced-motion: reduce) { .swipe-card .finger { animation: none; } }
-  @media (prefers-reduced-motion: reduce) { .scroll-cue span::after { animation: none; } }
+  .tour-content {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    gap: 8px;
+    padding: 14px 16px 15px;
+  }
+  .tour-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 28px;
+  }
+  .tour-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 10px 3px 8px;
+    border-radius: 999px;
+    background: var(--tour-badge-bg);
+    border: 1px dashed var(--tour-accent);
+    color: var(--tour-accent);
+    font: 700 12.5px/1.2 var(--hand);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.06em;
+  }
+  .tour-sparkle {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    flex: none;
+  }
+  .tour-close {
+    appearance: none;
+    display: inline-grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    margin: -10px -10px -10px 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--tour-muted);
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .tour-close svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+  }
+  .tour-close:hover { color: var(--tour-ink); background: color-mix(in srgb, var(--tour-stroke) 10%, transparent); }
+  .tour-close:focus-visible { outline: 2px solid var(--tour-accent); outline-offset: -3px; }
+
+  .tour-main {
+    display: grid;
+    grid-template-columns: 78px minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+  }
+  .tour-illustration {
+    display: grid;
+    place-items: center;
+  }
+  .tour-sketch-icon {
+    width: 78px;
+    height: 58px;
+    overflow: visible;
+    fill: none;
+    stroke: var(--tour-stroke);
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .tour-sketch-icon .sketch-fill { fill: var(--tour-fill); }
+  .tour-sketch-icon .sketch-arc { stroke: var(--tour-accent); stroke-dasharray: 2.5 4.5; stroke-width: 1.5; }
+  .tour-sketch-icon .sketch-arrow { stroke: var(--tour-accent); stroke-width: 1.6; }
+  .tour-sketch-icon .sketch-accent { stroke: var(--tour-accent); stroke-width: 2.1; }
+  .tour-sketch-icon .sketch-dot { fill: var(--tour-accent); stroke: none; }
+  .tour-sketch-icon .sketch-key path { fill: var(--tour-badge-bg); stroke: var(--tour-accent); stroke-width: 1.3; }
+  .tour-sketch-icon .sketch-key text { fill: var(--tour-accent); stroke: none; font-family: var(--latin); font-weight: 700; }
+
+  .tour-sketch-icon--mouse .sketch-mouse {
+    transform-box: fill-box;
+    transform-origin: 50% 65%;
+    animation: tour-mouse-glide 2.4s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
+  }
+  .tour-sketch-icon--touch .sketch-hand {
+    transform-box: fill-box;
+    transform-origin: 50% 90%;
+    animation: tour-hand-glide 2.2s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
+  }
+  @keyframes tour-mouse-glide {
+    from { transform: translate(-8px, 1px) rotate(-6deg); }
+    to { transform: translate(8px, -1px) rotate(6deg); }
+  }
+  @keyframes tour-hand-glide {
+    from { transform: translateX(-11px) rotate(-6deg); }
+    to { transform: translateX(11px) rotate(6deg); }
+  }
+
+  .tour-copy {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+  }
+  .tour-headline {
+    margin: 0;
+    font: 400 16px/1.45 var(--hand);
+    color: var(--tour-ink);
+    letter-spacing: 0.02em;
+  }
+  .tour-wave {
+    width: 112px;
+    height: 7px;
+    fill: none;
+    stroke: var(--tour-accent);
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    opacity: 0.72;
+  }
+  .tour-note {
+    margin: 0;
+    font: 600 11.5px/1.45 var(--body);
+    color: var(--tour-muted);
+  }
+  .tour-gestures {
+    list-style: none;
+    margin: 2px 0 0;
+    padding: 0;
+    display: grid;
+    gap: 2px;
+    font: 400 14.5px/1.4 var(--hand);
+    color: var(--tour-ink);
+  }
+  .tour-sketch-icon--touch,
+  .tour-gestures--touch { display: none; }
+  @media (pointer: coarse) {
+    .tour-sketch-icon--mouse,
+    .tour-gestures--mouse { display: none; }
+    .tour-sketch-icon--touch { display: block; }
+    .tour-gestures--touch { display: grid; }
+  }
+  .tour-gestures li {
+    position: relative;
+    padding-left: 14px;
+  }
+  .tour-gestures li::before {
+    content: '';
+    position: absolute;
+    left: 2px;
+    top: 0.56em;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--tour-accent);
+    opacity: 0.82;
+  }
+  .tour-nav-list {
+    margin: 2px 0 0;
+    font: 600 12px/1.55 var(--body);
+    color: var(--tour-muted);
+  }
+  .tour-headline--menu { display: none; }
+  @media (max-width: 1120px) {
+    .tour-headline--tabs { display: none; }
+    .tour-headline--menu { display: block; }
+  }
+
+  .tour-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 2px;
+  }
+  .tour-btn {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 8px 16px;
+    border-radius: 999px;
+    font: 700 13px/1.2 var(--body);
+    letter-spacing: 0.03em;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color 0.18s, border-color 0.18s, color 0.18s, transform 0.18s;
+  }
+  .tour-btn--primary {
+    border: 1.5px solid var(--brand);
+    background: var(--brand);
+    color: var(--on-accent);
+  }
+  .tour-btn--primary:hover {
+    background: var(--brand-ink);
+    border-color: var(--brand-ink);
+    color: var(--on-dark);
+  }
+  :global(:root[data-theme='dark']) .tour-btn--primary:hover,
+  :global(:root[data-theme='black']) .tour-btn--primary:hover {
+    background: #88d8df;
+    border-color: #88d8df;
+    color: #09181d;
+  }
+  .tour-btn--quiet {
+    border: 1.5px solid color-mix(in srgb, var(--tour-stroke) 38%, transparent);
+    background: transparent;
+    color: var(--tour-ink);
+  }
+  .tour-btn--quiet:hover {
+    border-color: var(--tour-stroke);
+    background: color-mix(in srgb, var(--tour-stroke) 10%, transparent);
+  }
+  .tour-btn:focus-visible { outline: 2px solid var(--tour-accent); outline-offset: 2px; }
+
+  :global(.site-header .nav.is-tour-target),
+  :global(.site-header .menu-btn.is-tour-target),
+  :global(.site-header.overlay:not(.scrolled):not(.open) .menu-btn.is-tour-target) {
+    border-radius: 16px;
+    outline: 2px solid var(--brand);
+    outline-offset: 4px;
+    box-shadow: 0 0 0 6px rgba(100, 190, 198, 0.28);
+    transition: box-shadow 0.25s ease, outline-color 0.25s ease;
+  }
+  :global(.site-header .menu-btn.is-tour-target),
+  :global(.site-header.overlay:not(.scrolled):not(.open) .menu-btn.is-tour-target) {
+    border-radius: 999px;
+    outline-offset: 3px;
+  }
+
+  @media (max-width: 480px) {
+    .tour-content { padding: 11px 13px 12px; gap: 6px; }
+    .tour-main { grid-template-columns: 58px minmax(0, 1fr); gap: 8px; }
+    .tour-sketch-icon { width: 58px; height: 44px; }
+    .tour-headline { font-size: 14.5px; line-height: 1.38; }
+    .tour-note { font-size: 11px; }
+    .tour-gestures { font-size: 13.5px; line-height: 1.32; gap: 1px; }
+    .tour-nav-list { font-size: 11.5px; line-height: 1.45; }
+    .tour-btn { min-height: 44px; padding: 6px 14px; font-size: 12.5px; }
+  }
+  @media (max-width: 380px) {
+    .tour-content { padding: 7px 10px 8px; gap: 4px; }
+    .tour-head { min-height: 22px; }
+    .tour-badge { padding: 1px 8px 2px 6px; font-size: 11px; }
+    .tour-main { grid-template-columns: 40px minmax(0, 1fr); gap: 7px; }
+    .tour-sketch-icon { width: 40px; height: 32px; }
+    .tour-copy { gap: 2px; }
+    .tour-headline { font-size: 13px; line-height: 1.24; }
+    .tour-wave { display: none; }
+    .tour-note { font-size: 10.5px; line-height: 1.24; }
+    .tour-gestures {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1px 10px;
+      margin-top: 1px;
+      font-size: 12.5px;
+      line-height: 1.22;
+    }
+    .tour-gestures--mouse,
+    .tour-gestures--touch { display: none; }
+    .tour-gestures--mouse { display: flex; }
+    .tour-actions { margin-top: 0; gap: 6px; }
+    .tour-btn { min-height: 44px; padding: 5px 12px; font-size: 12px; }
+  }
+  @media (max-width: 380px) and (pointer: coarse) {
+    .tour-gestures--mouse { display: none; }
+    .tour-gestures--touch { display: flex; }
+  }
+  @media (max-height: 460px) {
+    .tour-bubble { width: min(360px, calc(100vw - 24px)); }
+    .tour-content { padding: 9px 13px 10px; gap: 5px; }
+    .tour-main { grid-template-columns: 54px minmax(0, 1fr); gap: 8px; }
+    .tour-sketch-icon { width: 54px; height: 42px; }
+    .tour-headline { font-size: 14px; line-height: 1.32; }
+    .tour-wave { display: none; }
+    .tour-gestures { font-size: 13px; line-height: 1.28; }
+    .tour-btn { min-height: 44px; padding: 5px 13px; font-size: 12px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tour-bubble,
+    .tour-sketch-icon--mouse .sketch-mouse,
+    .tour-sketch-icon--touch .sketch-hand {
+      animation: none;
+      transition: none;
+    }
+    .scroll-cue span::after { animation: none; }
+  }
 
   /* pins placed by the scene (created in script, so styled globally) */
   .hero :global(.hero-labels) {
@@ -2051,7 +2530,7 @@ const kuasGalleryHref =
   }
 
   @media (max-width: 900px) {
-    :global(body:has(.hero.is-exploring.explore-stage-visible) .site-header.overlay:not(.open)),
+    :global(body:has(.hero.is-exploring.explore-stage-visible:not(.is-tour-step-2)) .site-header.overlay:not(.open)),
     :global(body:has(.hero.is-minimal) .site-header.overlay:not(.open)),
     :global(body:has(.hero.is-cinema) .site-header.overlay:not(.open)),
     :global(body:has(.hero.is-riding) .site-header.overlay:not(.open)) {
@@ -2170,7 +2649,7 @@ const kuasGalleryHref =
     .is-exploring .views { top: calc(env(safe-area-inset-top, 0px) + 8px); }
     .is-exploring .spot-nav { top: calc(env(safe-area-inset-top, 0px) + 55px); }
     .is-exploring .spot-select { width: clamp(105px, 34vw, 190px); }
-    .explore-help:not([hidden]), .explore-time-hint { display: inline; }
+    .explore-time-hint { display: inline; }
     .hero.is-exploring {
       grid-template-rows: max(300px, 100svh) auto;
       grid-template-rows: max(300px, 100dvh) auto;
