@@ -12,59 +12,50 @@ const coverFocus = z.string().regex(/^\d+(?:\.\d+)?%\s+\d+(?:\.\d+)?%$/);
  */
 const trips = defineCollection({
   loader: glob({ pattern: '*.md', base: './src/content/trips' }),
-  schema: z
-    .object({
-      title: z.string(),
-      /** Outing day for club outings; for personal shoots, the day the photos were published. */
-      date: z.coerce.date(),
-      /** `outing`: a club photo outing. `member-outing`: an outing planned by a member (個人企画撮影会). `event`: club event photography. `personal`: a member's own shoot. */
-      kind: z.enum(['outing', 'member-outing', 'event', 'personal']).default('outing'),
-      /** Outing number (第N回撮影会, or 第N回個人企画撮影会 for member outings), when known. */
-      outing: z.number().int().positive().optional(),
-      place: z.string(),
-      spot: z.enum(PIN_SPOT_IDS).optional(),
-      /** How many members came. */
-      members: z.number().int().positive().optional(),
-      /** One sentence for lists and link previews. */
-      summary: z.string(),
-      /** Development content; excluded from every public collection boundary. */
-      sample: z.boolean().default(false),
-      draft: z.boolean().default(false),
-      /** Optional hero cover override on /trips/<slug>/: defaults to photos[0] centered. */
-      cover: z
-        .object({
+  schema: z.object({
+    title: z.string(),
+    /** Outing day for club outings; for personal shoots, the day the photos were published. */
+    date: z.coerce.date(),
+    /** `outing`: a club photo outing. `member-outing`: an outing planned by a member (個人企画撮影会). `event`: club event photography. `personal`: a member's own shoot. */
+    kind: z.enum(['outing', 'member-outing', 'event', 'personal']).default('outing'),
+    /** Outing number (第N回撮影会, or 第N回個人企画撮影会 for member outings), when known. */
+    outing: z.number().int().positive().optional(),
+    place: z.string(),
+    spot: z.enum(PIN_SPOT_IDS).optional(),
+    /** How many members came. */
+    members: z.number().int().positive().optional(),
+    /** One sentence for lists and link previews. */
+    summary: z.string(),
+    /** Development content; excluded from every public collection boundary. */
+    sample: z.boolean().default(false),
+    draft: z.boolean().default(false),
+    /** Optional hero cover override on /trips/<slug>/: defaults to photos[0] centered. */
+    cover: z
+      .object({
+        src: z.string(),
+        title: z.enum(['top', 'middle', 'bottom']).default('middle'),
+        focus: coverFocus.optional(),
+        focusPhone: coverFocus.optional(),
+      })
+      .optional(),
+    photos: z
+      .array(
+        z.object({
           src: z.string(),
-          title: z.enum(['top', 'middle', 'bottom']).default('middle'),
-          focus: coverFocus.optional(),
-        })
-        .optional(),
-      photos: z
-        .array(
-          z.object({
-            src: z.string(),
-            alt: z.string(),
-            /** Photographer, credited as "© name / KUAS Photography Club (year)". */
-            by: z.string(),
-            caption: z.string().optional(),
-            portrait: z.boolean().default(false),
-            /** Optional per-photo 3D map pin override when one roll spans multiple pins. */
-            spot: z.enum(PIN_SPOT_IDS).optional(),
-            /** Unsplash photo page URL when published under the Unsplash License (free to use); omitted for standard member photos. */
-            unsplash: z.url().optional(),
-          }),
-        )
-        // An outing record can be created before its photos are added (写真準備中).
-        .default([]),
-    })
-    .superRefine((data, ctx) => {
-      if (data.cover && !data.photos.some((p) => p.src === data.cover!.src)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['cover', 'src'],
-          message: `cover.src "${data.cover.src}" must match one of the trip's photos`,
-        });
-      }
-    }),
+          alt: z.string(),
+          /** Photographer, credited as "© name / KUAS Photography Club (year)". */
+          by: z.string(),
+          caption: z.string().optional(),
+          portrait: z.boolean().default(false),
+          /** Optional per-photo 3D map pin override when one roll spans multiple pins. */
+          spot: z.enum(PIN_SPOT_IDS).optional(),
+          /** Unsplash photo page URL when published under the Unsplash License (free to use); omitted for standard member photos. */
+          unsplash: z.url().optional(),
+        }),
+      )
+      // An outing record can be created before its photos are added (写真準備中).
+      .default([]),
+  }),
 });
 
 /** The club guidelines, read straight from the repository's guidelines/ folder. */

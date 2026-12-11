@@ -13,17 +13,26 @@ export interface ResolvedTripCover {
   photo: TripPhoto;
   titlePos: CoverTitlePosition;
   focus: string;
+  focusPhone?: string;
 }
 
 /** Cover photo for a trip page: honors front-matter `cover`, defaulting to `photos[0]` centered. */
 export function resolveCover(trip: Trip): ResolvedTripCover | null {
   const { photos, cover } = trip.data;
   if (!photos.length) return null;
-  const photo = (cover && photos.find((p) => p.src === cover.src)) || photos[0];
+  let photo = photos[0];
+  if (cover) {
+    const matched = photos.find((p) => p.src === cover.src);
+    if (!matched) {
+      throw new Error(`Trip "${trip.id}": cover.src "${cover.src}" must match one of the trip's photos`);
+    }
+    photo = matched;
+  }
   return {
     photo,
     titlePos: cover?.title ?? 'middle',
     focus: cover?.focus ?? '50% 50%',
+    focusPhone: cover?.focusPhone,
   };
 }
 
