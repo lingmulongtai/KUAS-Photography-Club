@@ -25,8 +25,8 @@ const LEVEL_LODS = [0, 1, 1, 2, 3, 4, 5] as const;
 const LEVEL_SPREADS = [1.0, 1.25, 1.75, 2.85, 4.3, 6.2, 11.0] as const;
 const SPLIT_SPECIES = [true, true, true, true, true, false, false] as const;
 const DESKTOP_OUTERS = [215, 680, 1480, 3250, 6300, 12200, 60000] as const;
-const MID_OUTERS = [175, 650, 1400, 3100, 6000, 11800, 60000] as const;
-const LOW_OUTERS = [160, 680, 1450, 3200, 6200, 12000, 60000] as const;
+const MID_OUTERS = [165, 635, 1380, 3050, 6050, 11600, 60000] as const;
+const LOW_OUTERS = [145, 620, 1340, 2950, 6000, 11400, 60000] as const;
 
 export function forestFineStep(quality: number): number {
   return quality > 0.75 ? 8 : 12;

@@ -845,8 +845,11 @@ export function createForest(
           const mx = (box[0] + box[2]) * 0.5 - eye.x;
           const mz = (box[1] + box[3]) * 0.5 - eye.z;
           const dCenter = Math.hypot(mx, mz);
-          const cosA = dCenter > 1 ? (mx * fwdX + mz * fwdZ) / dCenter : 1;
-          const inView = cosA > 0.25 || dNear < S * 0.75;
+          const fwdDot = mx * fwdX + mz * fwdZ;
+          const cosA = dCenter > 1 ? fwdDot / dCenter : 1;
+          // Match the camera's forward cone (~±48°, wider than 16:9 horizontal FOV) with chunk bounding-circle margin.
+          const rHalf = S * 0.7071;
+          const inView = dCenter <= rHalf || fwdDot + rHalf >= dCenter * 0.67;
           let priority: number;
           if (inView && l <= 1) {
             priority = dNear * (1.2 - 0.8 * Math.max(0, cosA));
