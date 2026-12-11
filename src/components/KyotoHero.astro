@@ -2174,6 +2174,10 @@ const kuasGalleryHref =
     font: 400 16px/1.45 var(--hand);
     color: var(--tour-ink);
     letter-spacing: 0.02em;
+    /* Yomogi is hairline-thin: a faint stroke keeps it readable on the paper fill */
+    -webkit-text-stroke: 0.45px currentColor;
+    word-break: auto-phrase;
+    text-wrap: balance;
   }
   .tour-wave {
     width: 112px;
@@ -2188,6 +2192,7 @@ const kuasGalleryHref =
     margin: 0;
     font: 600 11.5px/1.45 var(--body);
     color: var(--tour-muted);
+    word-break: auto-phrase;
   }
   .tour-gestures {
     list-style: none;
@@ -2197,6 +2202,7 @@ const kuasGalleryHref =
     gap: 2px;
     font: 400 14.5px/1.4 var(--hand);
     color: var(--tour-ink);
+    -webkit-text-stroke: 0.3px currentColor;
   }
   .tour-sketch-icon--touch,
   .tour-gestures--touch { display: none; }
