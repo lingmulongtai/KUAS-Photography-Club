@@ -7,7 +7,8 @@ summary: 雪と冬の木々、花や虫、列車、夕景など季節ごとの�
 cover:
   src: /photos/winter-light-and-seasonal-snaps/22.jpg
   title: middle
-  focus: 50% 80%
+  focus: 50% 78%
+  focusPhone: 60% 50%
 photos:
 - src: /photos/winter-light-and-seasonal-snaps/01.jpg
   alt: 各地（冬・春・秋の自然・街スナップ）の写真

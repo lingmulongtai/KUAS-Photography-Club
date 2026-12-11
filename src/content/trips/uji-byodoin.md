@@ -6,9 +6,10 @@ place: 京都府宇治市（平等院・宇治周辺）
 spot: byodoin
 summary: 平等院鳳凰堂の建築や阿字池のリフレクション、宇治の街並みを撮った記録。
 cover:
-  src: /photos/uji-byodoin/04.jpg
-  title: bottom
-  focus: 50% 80%
+  src: /photos/uji-byodoin/01.jpg
+  title: top
+  focus: 50% 20%
+  focusPhone: 50% 25%
 photos:
 - src: /photos/uji-byodoin/01.jpg
   alt: 建物の前に立つ人々のグループ

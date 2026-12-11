@@ -7,9 +7,10 @@ place: 大阪市天王寺区（天王寺動物園）
 spot: tennoji
 summary: 第3回撮影会で天王寺動物園を訪れたときの写真（全10枚）。
 cover:
-  src: /photos/tennoji-zoo/04.jpg
+  src: /photos/tennoji-zoo/08.jpg
   title: top
-  focus: 50% 30%
+  focus: 50% 45%
+  focusPhone: 50% 50%
 photos:
 - src: /photos/tennoji-zoo/01.jpg
   alt: レッサーパンダはおいしい笹の葉を楽しんでいます

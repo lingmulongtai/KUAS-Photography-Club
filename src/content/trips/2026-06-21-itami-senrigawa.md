@@ -8,8 +8,9 @@ spot: senrigawa
 summary: 第1回個人企画撮影会で、千里川土手から伊丹空港の旅客機を撮ったときの写真（全20枚）。
 cover:
   src: /photos/2026-06-21-itami-senrigawa/15.jpg
-  title: bottom
-  focus: 50% 30%
+  title: top
+  focus: 50% 100%
+  focusPhone: 50% 50%
 photos:
 - src: /photos/2026-06-21-itami-senrigawa/01.jpg
   alt: 滑走路上の飛行機と着陸灯

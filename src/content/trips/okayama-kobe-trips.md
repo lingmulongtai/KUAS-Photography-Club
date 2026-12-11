@@ -5,8 +5,10 @@ kind: personal
 place: 岡山県・兵庫県（神戸・姫路）・東京都（浅草）
 summary: 岡山県（吉備津神社・宇野港ほか）、兵庫県（神戸元町・姫路）、浅草寺などの遠征記録。
 cover:
-  src: /photos/okayama-kobe-trips/11.jpg
+  src: /photos/okayama-kobe-trips/10.jpg
   title: top
+  focus: 50% 25%
+  focusPhone: 50% 50%
 photos:
 - src: /photos/okayama-kobe-trips/01.jpg
   alt: 大きな水域に浮かぶ小さな帆船

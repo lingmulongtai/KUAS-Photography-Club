@@ -7,8 +7,9 @@ spot: kiyomizu
 summary: 清水寺の本堂や境内の風景を撮った個人撮影の写真。
 cover:
   src: /photos/kiyomizu-higashiyama/01.jpg
-  title: bottom
-  focus: 50% 70%
+  title: top
+  focus: 50% 30%
+  focusPhone: 65% 50%
 photos:
 - src: /photos/kiyomizu-higashiyama/01.jpg
   alt: 木々に囲まれた屋根の清水寺

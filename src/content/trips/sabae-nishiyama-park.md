@@ -5,8 +5,10 @@ kind: personal
 place: 福井県鯖江市（西山公園）
 summary: 福井県鯖江市・西山公園で撮影したレッサーパンダ全15枚の記録。
 cover:
-  src: /photos/sabae-nishiyama-park/05.jpg
+  src: /photos/sabae-nishiyama-park/08.jpg
   title: top
+  focus: 50% 25%
+  focusPhone: 50% 50%
 photos:
 - src: /photos/sabae-nishiyama-park/01.jpg
   alt: コンクリートの道を歩くレッサーパンダ

@@ -7,8 +7,10 @@ place: 滋賀県大津市（瀬田川）
 spot: setagawa
 summary: 第7回撮影会で、瀬田川の建部大社船幸祭花火大会を撮ったときの写真（全21枚）。
 cover:
-  src: /photos/2025-08-17-seta-fireworks/01.jpg
-  title: bottom
+  src: /photos/2025-08-17-seta-fireworks/18.jpg
+  title: top
+  focus: 50% 20%
+  focusPhone: 50% 40%
 photos:
 - src: /photos/2025-08-17-seta-fireworks/01.jpg
   alt: 夜になると橋の上で花火が打ち上げられる

@@ -6,8 +6,10 @@ place: 奈良県奈良市
 spot: nara-park
 summary: 奈良で撮った個人撮影の写真。
 cover:
-  src: /photos/nara-snaps/03.jpg
-  title: bottom
+  src: /photos/nara-snaps/02.jpg
+  title: top
+  focus: 50% 45%
+  focusPhone: 50% 40%
 photos:
 - src: /photos/nara-snaps/01.jpg
   alt: 奈良の写真
