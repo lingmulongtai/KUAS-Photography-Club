@@ -372,10 +372,11 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         }
 
         // the 大 on Daimonji-yama: mown strips of dry grass along the fire beds, readable by day
+        float fireBed = 0.;
         if (length(p - uStrokes[0].xy) < 260.) {
           float bedDist = min(min(segment(p, uStrokes[0]), segment(p, uStrokes[1])), min(segment(p, uStrokes[2]), segment(p, uStrokes[3])));
-          float bed = 1. - smoothstep(4.5, 7.5 + fp, bedDist);
-          albedo = mix(albedo, vec3(.2, .17, .1) * (.85 + .3 * vnoise(p * .4)), bed * .9);
+          fireBed = 1. - smoothstep(4.5, 7.5 + fp, bedDist);
+          albedo = mix(albedo, vec3(.2, .17, .1) * (.85 + .3 * vnoise(p * .4)), fireBed * .9);
         }
 
         // ---- streets, from the distance field (roads.ts) ----
@@ -442,8 +443,43 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
             albedo = mix(albedo, albedo * mix(vec3(.82, 1.18, .78), vec3(.78, 1.04, .82), evgCached), green * uSummer * .72);
           }
         }
+        // Distant mapped woodland takes the seasonal averaged canopy tone as real crowns thin out,
+        // leaving fields, rivers, towns, roads, bare summits and the Daimonji fire bed untouched.
+        float farForest = smoothstep(.18, .55, mappedForest)
+          * (1. - max(max(onRoad, onRail), max(bank, fireBed)))
+          * (1. - urban)
+          * smoothstep(850., 3400., dist);
+        vec3 farCanopyAlb = vec3(0.);
+        float farCanopyWeight = 0.;
+        if (farForest > .001) {
+          if (evgCached < 0.) evgCached = forestEvergreenMask(p, vWorld.y, n.z);
+          float patchTone = vnoise(p * .009 + 2.7);
+          vec3 conAlb = vec3(.019, .050, .018);
+          vec3 decAlb = vec3(.042, .081, .019);
+          if (uSpring > .001) decAlb = mix(decAlb, vec3(.082, .088, .042), uSpring * .45);
+          if (uSummer > .001) {
+            conAlb = mix(conAlb, vec3(.016, .062, .015), uSummer);
+            decAlb = mix(decAlb, vec3(.032, .105, .015), uSummer);
+          }
+          if (uAutumn > .001) {
+            conAlb = mix(conAlb, conAlb * vec3(1.04, .97, .88), uAutumn * .25);
+            vec3 autDec = mix(vec3(.17, .036, .007), vec3(.25, .115, .016), patchTone);
+            decAlb = mix(decAlb, autDec, uAutumn * .68);
+          }
+          if (uSnow > .001) {
+            conAlb = mix(conAlb, vec3(.013, .041, .014), uSnow);
+            vec3 twig = mix(vec3(.036, .026, .019), vec3(.058, .043, .031), patchTone);
+            decAlb = mix(decAlb, twig, uSnow);
+          }
+          float m1 = mix(.5, vnoise(p * .045 + 3.1), 1. - smoothstep(6., 22., fp));
+          float m2 = mix(.5, vnoise(p * .014 + 11.7), 1. - smoothstep(18., 65., fp));
+          farCanopyAlb = mix(decAlb, conAlb, evgCached) * (.84 + .32 * (m1 * .55 + m2 * .45));
+          farCanopyWeight = farForest * mix(.45, .78, smoothstep(2600., 11000., dist));
+          albedo = mix(albedo, farCanopyAlb, farCanopyWeight);
+        }
         float snowCurv = 0.;
         float snowCover = 0.;
+        float snowSheenCover = 0.;
         if (uSnow > .001) {
           float evgW = evgCached >= 0. ? evgCached : forestEvergreenMask(p, vWorld.y, n.z);
           albedo = mix(albedo, albedo * vec3(.86, .74, .68) + vec3(.018, .014, .012), green * (1. - evgW) * uSnow * .52);
@@ -455,13 +491,17 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
           vec3 nD = textureLod(uNormalFar, curvUv + curvStep.yx, 0.).xyz * 2. - 1.;
           snowCurv = clamp(-((nR.x - nL.x) + (nD.z - nU.z)) * 2.2, -1., 1.) * basin;
           snowCover = snowCoverAt(n, vWorld, snowCurv) * (1. - green * evgW * .26 * (1. - smoothstep(.78, .96, n.y)));
+          if (farForest > .001) {
+            snowCover *= mix(1., mix(.56, .28, evgW), farForest);
+          }
+          snowSheenCover = snowCover * (1. - farForest * .65);
           albedo = snowMixAlbedo(albedo, vWorld, snowCover);
         }
         float sh = sunShadow(vWorld, n);
         float litLift = 1. + .13 * smoothstep(.64, .96, sh) * uSunbreak;
         albedo *= litLift;
         vec3 col = shade(albedo, n, vWorld, sh);
-        if (uSnow > .001) col = applySnowShading(col, n, vWorld, sh, snowCover);
+        if (uSnow > .001) col = applySnowShading(col, n, vWorld, sh, snowSheenCover);
 
         vec3 emit = vec3(0.);
         if (uCity > .01){
@@ -528,9 +568,11 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
           // exact surveyedGroundAlbedo and live sunShadow so z=36000 shows zero color or shadow seam.
           float outerBlend=1.-inside(uAerialWideBox,p,1200.);
           if(outerBlend>0.){
-            vec3 albedoOuter = (uSnow > .001 ? snowMixAlbedo(surveyedGroundAlbedo(surveyPhoto), vWorld, snowCover) : surveyedGroundAlbedo(surveyPhoto)) * litLift;
+            vec3 baseOuter = surveyedGroundAlbedo(surveyPhoto);
+            if (farCanopyWeight > .001) baseOuter = mix(baseOuter, farCanopyAlb, farCanopyWeight);
+            vec3 albedoOuter = (uSnow > .001 ? snowMixAlbedo(baseOuter, vWorld, snowCover) : baseOuter) * litLift;
             vec3 outerCol = shade(albedoOuter, n, vWorld, sh);
-            if (uSnow > .001) outerCol = applySnowShading(outerCol, n, vWorld, sh, snowCover);
+            if (uSnow > .001) outerCol = applySnowShading(outerCol, n, vWorld, sh, snowSheenCover);
             col = mix(col, outerCol, outerBlend);
           }
         }
