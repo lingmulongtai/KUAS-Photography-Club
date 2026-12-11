@@ -299,8 +299,8 @@ const fragmentShader = `
     float snowSheenCover=0.;
     if(uSnow>.001){
       snowCover=snowCoverAt(n,vWorld,vCurvature);
-      snowCover*=mix(1.,mix(.56,.28,max(evgF,0.)),farForest);
-      snowSheenCover=snowCover*(1.-farForest*.65);
+      snowCover*=mix(1.,mix(.28,.11,max(evgF,0.)),farForest);
+      snowSheenCover=snowCover*(1.-farForest*.78);
       albedo=snowMixAlbedo(albedo,vWorld,snowCover);
     }
     vec3 lit=shade(albedo,n,vWorld,sh);

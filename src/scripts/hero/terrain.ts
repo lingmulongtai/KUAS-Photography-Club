@@ -488,8 +488,8 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
           vec3 nD = textureLod(uNormalFar, curvUv + curvStep.yx, 0.).xyz * 2. - 1.;
           snowCurv = clamp(-((nR.x - nL.x) + (nD.z - nU.z)) * 2.2, -1., 1.) * basin;
           snowCover = snowCoverAt(n, vWorld, snowCurv) * (1. - green * evgW * .26 * (1. - smoothstep(.78, .96, n.y)));
-          snowCover *= mix(1., mix(.56, .28, evgW), farForest);
-          snowSheenCover = snowCover * (1. - farForest * .65);
+          snowCover *= mix(1., mix(.28, .11, evgW), farForest);
+          snowSheenCover = snowCover * (1. - farForest * .78);
           albedo = snowMixAlbedo(albedo, vWorld, snowCover);
         }
         float sh = sunShadow(vWorld, n);
