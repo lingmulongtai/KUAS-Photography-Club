@@ -322,7 +322,9 @@ export function createForest(
         }
         vec3 surfAlb = seasonalSurface(alb, n, vWorld);
         if (uSnow > .001 && vBark < .5) {
-          float steepShed = (1. - vDeciduous) * (1. - smoothstep(.65, .94, n.y)) * .38 * uSnow;
+          // Conifers and sloped distant crowns shed snow on side faces so winter mountains
+          // keep dark evergreen needles and grey twigs instead of turning into bright white mounds.
+          float steepShed = (1. - smoothstep(.70, .95, n.y)) * mix(.45, .74, 1. - vDeciduous) * uSnow;
           surfAlb = mix(surfAlb, alb, steepShed);
         }
         vec3 col = shade(surfAlb, n, vWorld, sh);
@@ -895,7 +897,21 @@ export function createForest(
 
     missing.sort((a, b) => a.priority - b.priority);
     buildQueue = missing;
-    if (shadowTouched) onCommit?.(true);
+    if (shadowTouched) {
+      pendingShadowNotify = true;
+      flushShadowCommit(false);
+    }
+  };
+
+  let lastShadowNotify = 0;
+  let pendingShadowNotify = false;
+  const flushShadowCommit = (force: boolean) => {
+    if (!pendingShadowNotify) return;
+    const now = performance.now();
+    if (!force && now - lastShadowNotify < 1200) return;
+    pendingShadowNotify = false;
+    lastShadowNotify = now;
+    onCommit?.(true);
   };
 
   const commitChunk = (rec: ChunkRecord) => {
@@ -927,7 +943,10 @@ export function createForest(
       }
     }
     evictLru();
-    onCommit?.(shadowTouched);
+    if (shadowTouched) {
+      pendingShadowNotify = true;
+      flushShadowCommit(false);
+    }
   };
 
   let pumpRunId = 0;
@@ -944,7 +963,9 @@ export function createForest(
     work = (async () => {
       try {
         // Yield once before pumping so consecutive invalidations coalesce and old trees remain untouched synchronously.
-        await yieldFrameWork(0);
+        await yieldFrameWork(0, undefined, true);
+        let sliceStart = performance.now();
+        let hadNear = buildQueue.some((w) => w.level <= 1 && w.priority < 2000);
         while (runId === pumpRunId && buildQueue.length > 0) {
           const item = buildQueue.shift()!;
           const existing = cache.get(item.key);
@@ -962,18 +983,18 @@ export function createForest(
           const j1 = j0 + cellsPerSide;
           const b0 = bounds[0], b1 = bounds[1], b2 = bounds[2], b3 = bounds[3];
           const treeDepth = lv.treeDepth;
+          const highPriority = item.priority < 100000;
 
           resetScratch();
-          let sliceStart = performance.now();
           let scanned = 0;
           let aborted = false;
 
           outer: for (let i = i0; i < i1; i++) {
             for (let j = j0; j < j1; j++) {
-              if (++scanned % 128 === 0) {
+              if (++scanned % 64 === 0) {
                 const elapsed = performance.now() - sliceStart;
                 if (!hasFrameBudget(elapsed)) {
-                  await yieldFrameWork(elapsed);
+                  await yieldFrameWork(elapsed, undefined, highPriority);
                   if (runId !== pumpRunId || !wantedChunks.has(item.key) || buildingInvalidated) {
                     aborted = true;
                     break outer;
@@ -1008,12 +1029,18 @@ export function createForest(
           }
           const rec = finalizeScratchChunk(lv, item.cx, item.cz, item.box);
           commitChunk(rec);
+          if (hadNear && !buildQueue.some((w) => w.level <= 1 && w.priority < 2000)) {
+            hadNear = false;
+            flushShadowCommit(true);
+          }
 
           const elapsed = performance.now() - sliceStart;
           if (!hasFrameBudget(elapsed) && buildQueue.length > 0) {
-            await yieldFrameWork(elapsed);
+            await yieldFrameWork(elapsed, undefined, buildQueue[0].priority < 100000);
+            sliceStart = performance.now();
           }
         }
+        flushShadowCommit(true);
       } finally {
         finished = true;
         buildingChunk = null;
@@ -1236,12 +1263,12 @@ function peaksGeometry(peaks: Peak[]) {
     const h = p.topY - p.baseY;
     const x0 = p.cx - p.rx, x1 = p.cx + p.rx;
     const z0 = p.cz - p.rz, z1 = p.cz + p.rz;
-    const nyZ = Math.hypot(p.rz, h), nyX = Math.hypot(p.rx, h);
+    const nyZ = Math.hypot(p.rz * 0.45, h), nyX = Math.hypot(p.rx * 0.45, h);
     const faces: [[number, number, number], [number, number, number], [number, number, number], [number, number, number]][] = [
-      [[p.cx, p.topY, p.cz], [x1, p.baseY, z0], [x0, p.baseY, z0], [0, p.rz / nyZ, -h / nyZ]],
-      [[p.cx, p.topY, p.cz], [x1, p.baseY, z1], [x1, p.baseY, z0], [h / nyX, p.rx / nyX, 0]],
-      [[p.cx, p.topY, p.cz], [x0, p.baseY, z1], [x1, p.baseY, z1], [0, p.rz / nyZ, h / nyZ]],
-      [[p.cx, p.topY, p.cz], [x0, p.baseY, z0], [x0, p.baseY, z1], [-h / nyX, p.rx / nyX, 0]],
+      [[p.cx, p.topY, p.cz], [x1, p.baseY, z0], [x0, p.baseY, z0], [0, (p.rz * 0.45) / nyZ, -h / nyZ]],
+      [[p.cx, p.topY, p.cz], [x1, p.baseY, z1], [x1, p.baseY, z0], [h / nyX, (p.rx * 0.45) / nyX, 0]],
+      [[p.cx, p.topY, p.cz], [x0, p.baseY, z1], [x1, p.baseY, z1], [0, (p.rz * 0.45) / nyZ, h / nyZ]],
+      [[p.cx, p.topY, p.cz], [x0, p.baseY, z0], [x0, p.baseY, z1], [-h / nyX, (p.rx * 0.45) / nyX, 0]],
     ];
     for (const [a, b, c, n] of faces) {
       const first = vox.length;
