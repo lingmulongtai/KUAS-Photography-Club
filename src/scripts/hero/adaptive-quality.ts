@@ -26,6 +26,40 @@ export interface RegionalQualityBudget {
   photoMaxZoom: 16 | 17;
 }
 
+export interface EffectBudget {
+  tier: QualityTier;
+  /** Enable volumetric crepuscular sun rays. */
+  sunRays: boolean;
+  /** Maximum offscreen render scale for volumetric sun rays (0 when disabled). */
+  sunRaysScale: number;
+  /** Cloud raymarch vertical step budget. */
+  cloudSteps: number;
+  /** Offscreen cloud volume scale when moving/exploring. */
+  cloudScale: number;
+  /** Pixel cap for offscreen cloud volume render target. */
+  cloudMaxPixels: number;
+  /** Pixel cap for temporal cloud history targets. */
+  cloudHistoryMaxPixels: number;
+  /** Enable planar water reflections near lakes/bay. */
+  waterReflection: boolean;
+  /** Offscreen planar water reflection render scale. */
+  waterReflectionScale: number;
+  /** Maximum planar reflection width in pixels. */
+  waterReflectionMaxWidth: number;
+  /** Sun shadow map resolution (square). */
+  shadowSize: number;
+  /** Scene HDR MSAA sample count (clamped to device maxSamples). */
+  msaaSamples: number;
+  /** Maximum bloom input width in CSS-equivalent pixels. */
+  bloomMaxWidth: number;
+  /** Traffic simulation update frequency cap (Hz). */
+  carsHz: number;
+  /** Forest tile cache byte budget. */
+  forestCacheBytes: number;
+  /** Maximum cached off-center terrain grids. */
+  terrainCacheLimit: number;
+}
+
 const BUDGETS: readonly RegionalQualityBudget[] = [
   {
     tier: 0,
@@ -38,7 +72,7 @@ const BUDGETS: readonly RegionalQualityBudget[] = [
     groundLoad: 74000,
     groundUnload: 82000,
     groundConcurrency: 2,
-    photoRadius: 2,
+    photoRadius: 1,
     photoMaxZoom: 16,
   },
   {
@@ -85,8 +119,87 @@ const BUDGETS: readonly RegionalQualityBudget[] = [
   },
 ];
 
+const EFFECT_BUDGETS: readonly EffectBudget[] = [
+  {
+    tier: 0,
+    sunRays: false,
+    sunRaysScale: 0,
+    cloudSteps: 20,
+    cloudScale: 0.42,
+    cloudMaxPixels: 640_000,
+    cloudHistoryMaxPixels: 900_000,
+    waterReflection: false,
+    waterReflectionScale: 0,
+    waterReflectionMaxWidth: 0,
+    shadowSize: 1024,
+    msaaSamples: 0,
+    bloomMaxWidth: 640,
+    carsHz: 15,
+    forestCacheBytes: 6_000_000,
+    terrainCacheLimit: 1,
+  },
+  {
+    tier: 1,
+    sunRays: true,
+    sunRaysScale: 0.36,
+    cloudSteps: 28,
+    cloudScale: 0.5,
+    cloudMaxPixels: 1_000_000,
+    cloudHistoryMaxPixels: 1_500_000,
+    waterReflection: true,
+    waterReflectionScale: 0.35,
+    waterReflectionMaxWidth: 640,
+    shadowSize: 2048,
+    msaaSamples: 2,
+    bloomMaxWidth: 960,
+    carsHz: 30,
+    forestCacheBytes: 10_000_000,
+    terrainCacheLimit: 2,
+  },
+  {
+    tier: 2,
+    sunRays: true,
+    sunRaysScale: 0.45,
+    cloudSteps: 38,
+    cloudScale: 0.625,
+    cloudMaxPixels: 1_000_000,
+    cloudHistoryMaxPixels: 2_140_000,
+    waterReflection: true,
+    waterReflectionScale: 0.5,
+    waterReflectionMaxWidth: 960,
+    shadowSize: 3072,
+    msaaSamples: 4,
+    bloomMaxWidth: 1280,
+    carsHz: 60,
+    forestCacheBytes: 16_000_000,
+    terrainCacheLimit: 3,
+  },
+  {
+    tier: 3,
+    sunRays: true,
+    sunRaysScale: 0.5,
+    cloudSteps: 44,
+    cloudScale: 0.625,
+    cloudMaxPixels: 1_000_000,
+    cloudHistoryMaxPixels: 2_140_000,
+    waterReflection: true,
+    waterReflectionScale: 0.5,
+    waterReflectionMaxWidth: 960,
+    shadowSize: 4096,
+    msaaSamples: 4,
+    bloomMaxWidth: 1280,
+    carsHz: 60,
+    forestCacheBytes: 22_000_000,
+    terrainCacheLimit: 3,
+  },
+];
+
 export function regionalBudgetForTier(tier: QualityTier): RegionalQualityBudget {
   return BUDGETS[Math.max(0, Math.min(3, tier)) as QualityTier];
+}
+
+export function effectBudgetForTier(tier: QualityTier): EffectBudget {
+  return EFFECT_BUDGETS[Math.max(0, Math.min(3, tier)) as QualityTier];
 }
 
 export interface HardwareSpec {
@@ -146,6 +259,7 @@ export interface AdaptiveQualityState {
   tier: QualityTier;
   pixelRatio: number;
   budget: RegionalQualityBudget;
+  effects: EffectBudget;
   tierChanged: boolean;
   dprChanged: boolean;
 }
@@ -177,6 +291,7 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
       tier,
       pixelRatio,
       budget: regionalBudgetForTier(tier),
+      effects: effectBudgetForTier(tier),
       tierChanged,
       dprChanged,
     };
@@ -187,6 +302,7 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
     get maxTier() { return maxTier; },
     get pixelRatio() { return pixelRatio; },
     get budget() { return regionalBudgetForTier(tier); },
+    get effects() { return effectBudgetForTier(tier); },
     setMaxDpr(nextMax: number) {
       const floor = nextMax >= 1.75 ? minDpr : 0.75;
       const clamped = Math.max(floor, nextMax);
@@ -229,8 +345,9 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
         fastSeconds = Math.max(0, fastSeconds - dt * 0.5);
       }
 
-      // Downgrade quickly when frame rate stays below target for > 2.2 s.
-      if (slowSeconds >= 2.2 && nowSec - lastChangeAt >= 4.5) {
+      // Downgrade quickly when frame rate stays below target; react faster under severe (<20 fps) stall.
+      const downgradeCooldown = emaMs > 50 ? 2.2 : 4.5;
+      if (slowSeconds >= 2.2 && nowSec - lastChangeAt >= downgradeCooldown) {
         slowSeconds = 0;
         fastSeconds = 0;
         lastChangeAt = nowSec;

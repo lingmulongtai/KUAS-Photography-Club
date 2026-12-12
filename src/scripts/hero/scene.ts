@@ -43,7 +43,7 @@ import { createForest } from './trees';
 import { buildMeteors } from './meteors';
 import { buildCampusSteps, campusTreeSpots } from './campus';
 import { buildClouds } from './clouds';
-import { cloudVolumeScale, createCloudBlur } from './cloud-blur';
+import { createCloudBlur } from './cloud-blur';
 import { createCloudHistory } from './cloud-history';
 import {createCloudClock,createCloudMotion,createCloudShadowMotion,createSunRayMotion,liveCloudWeather} from './cloud-weather';
 import type { LiveKyotoWeather } from '../../lib/jma-weather';
@@ -331,6 +331,25 @@ export function createHero(
   const pointLayers: { uScale: { value: number }; uDpr: { value: number } }[] = [];
   const snow=buildSnow(env,opts.quality);scene.add(snow.points);
   const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points]);
+  let setTerrainCacheLimit: ((limit: number) => void) | null = null;
+  let setForestCacheLimit: ((bytes: number) => void) | null = null;
+  const applyQualityTier = () => {
+    const eff = adaptiveQuality.effects;
+    el.dataset.qualityTier = String(adaptiveQuality.tier);
+    sunRays.setBudget(eff.sunRays, eff.sunRaysScale);
+    clouds.uniforms.uMarchSteps.value = eff.cloudSteps;
+    cloudBlur.setBudget(eff.cloudScale, eff.cloudMaxPixels);
+    waterReflection.setBudget(eff.waterReflectionScale, eff.waterReflectionMaxWidth);
+    shadow.setSize(eff.shadowSize);
+    post.setQuality({
+      samples: eff.msaaSamples,
+      bloomMaxWidth: eff.bloomMaxWidth,
+      onDepthTextureChange: (tex) => sunRays.setDepthTexture(tex),
+    });
+    setTerrainCacheLimit?.(eff.terrainCacheLimit);
+    setForestCacheLimit?.(eff.forestCacheBytes);
+  };
+  applyQualityTier();
   let labelLanguage = opts.lang ?? 'ja';
   let labels: ReturnType<typeof createLabels> | null = null;
   let campusModel: THREE.Mesh | null = null;
@@ -799,6 +818,8 @@ export function createHero(
       if (inKyoto(center)) void terrain.prefetchAsync(center, false).catch(() => {});
     };
     cancelTerrainRecenter = terrain.cancelRecenter;
+    setTerrainCacheLimit = terrain.setCacheLimit;
+    terrain.setCacheLimit(adaptiveQuality.effects.terrainCacheLimit);
     scene.add(terrain.mesh);
     casts(terrain.mesh);
     shadow.invalidate();
@@ -1058,6 +1079,8 @@ export function createHero(
     plantTreesAsync = (eye,bearing) => (regional || inKyoto(eye)) ? planted(forest.plantAsync(eye,bearing)) : Promise.resolve();
     followForest = (eye,bearing) => {if(regional || inKyoto(eye))planted(forest.follow(eye,bearing));};
     cancelTreePlanting = forest.cancelPlant;
+    setForestCacheLimit = forest.setCacheLimit;
+    forest.setCacheLimit(adaptiveQuality.effects.forestCacheBytes);
     scene.add(forest.group);
     warmProgram(forest.group);
     ensureCampusModel = () => {
@@ -1601,8 +1624,8 @@ export function createHero(
       ]);
     }, 0);
     schedulePostOpenUpgrade(async () => {
-      await (ensureCityRegion(landscapeCenter(VIEW)) ?? Promise.resolve());
-      prefetchCityRegion(landscapeCenter(VIEW), view);
+      await (ensureCityRegion?.(landscapeCenter(VIEW)) ?? Promise.resolve());
+      prefetchCityRegion?.(landscapeCenter(VIEW), view);
     }, 1);
     schedulePostOpenUpgrade(async () => {
       await loadRailways();
@@ -3407,6 +3430,11 @@ export function createHero(
   }
 
   const forward = new THREE.Vector3();
+  const prevIdleCamPos = new THREE.Vector3(NaN, NaN, NaN);
+  const prevIdleCamDir = new THREE.Vector3(NaN, NaN, NaN);
+  let stationarySince = 0;
+  let lastPacedRenderSec = -Infinity;
+  let carAccumDt = 0;
   let clock = 0;
   let pendingPixelRatio: number | null = null;
   function setResolution(d: number) {
@@ -4016,6 +4044,20 @@ export function createHero(
       // The poster covers startup. Avoid rendering an invisible, incomplete scene
       // while the page is already usable; draw once after the complete scene is built.
       if (!loading.canDraw || (!mustPaint && !frameQueue.available())) return;
+      const travel = opts.cloudTravelMinutes?.() ?? 0;
+      const nowSec = performance.now() / 1000;
+      const userActive = Boolean(
+        heldPointers.size || keys.size || touchMove.forward || touchMove.side || touchMove.up ||
+        flight || birdFlying || rideCtrl?.active || cinemaActive || autoOrbitActive || freeEase ||
+        Math.abs(travel) > 1e-4 || Math.abs(lookDrag.vx) > 0.05 || Math.abs(lookDrag.vy) > 0.05 ||
+        Math.abs(panVel.vx) > 0.05 || Math.abs(panVel.vz) > 0.05 || pendingPixelRatio !== null
+      );
+      if (userActive || mustPaint) stationarySince = 0;
+      // When the camera and time-of-day are completely still for >2 s (e.g. paused home view or parked explore),
+      // pace WebGL redraws to ~15 Hz to save battery while keeping clouds, water, and beacons animating gently.
+      const idlePacing = !userActive && !mustPaint && stationarySince > 0 && (nowSec - stationarySince) >= 2.0;
+      if (idlePacing && nowSec - lastPacedRenderSec < (1 / 15)) return;
+      lastPacedRenderSec = nowSec;
       const frameCpuStart = performance.now();
       // Apply deferred adaptive-DPR resizes before drawing so setSize() never wipes a finished frame.
       if (pendingPixelRatio !== null) {
@@ -4029,7 +4071,6 @@ export function createHero(
       clock = t;
       const date=opts.now();
       applyTime(date, t, dt);
-      const travel = opts.cloudTravelMinutes?.() ?? 0;
       const cloudSeconds=cloudClock.step(travel,dt,opts.reducedMotion);
       const cloudFrame=cloudMotion.step(cloudSeconds,dt,clouds.weather.wind,opts.reducedMotion);
       clouds.uniforms.uWind.value.set(cloudFrame.seconds*clouds.weather.wind[0],cloudFrame.seconds*clouds.weather.wind[1]);
@@ -4071,13 +4112,30 @@ export function createHero(
       clouds.prepareField(renderer,camera.position);
       const trafficLights = env.uCity.value > 0;
       // The clock can move across dusk even when reduced motion holds cars still.
-      if (driveCars && (dt > 0 || lastTrafficLights !== trafficLights)) {
-        driveCars(dt);
-        lastTrafficLights = trafficLights;
+      if (driveCars) {
+        carAccumDt += dt;
+        const carInterval = 1 / Math.max(10, adaptiveQuality.effects.carsHz);
+        if (lastTrafficLights !== trafficLights || (dt > 0 && carAccumDt >= carInterval)) {
+          driveCars(carAccumDt);
+          carAccumDt = 0;
+          lastTrafficLights = trafficLights;
+        }
       }
       if (dt > 0 && !opts.reducedMotion) aircraft?.update(dt);
       const half = Math.atan(Math.tan((camera.fov * RAD) / 2) * camera.aspect);
       camera.getWorldDirection(forward);
+      if (userActive) {
+        stationarySince = 0;
+      } else {
+        const camMoved =
+          !Number.isFinite(prevIdleCamPos.x) ||
+          camera.position.distanceToSquared(prevIdleCamPos) > 0.0004 ||
+          forward.distanceToSquared(prevIdleCamDir) > 1e-7;
+        if (camMoved) stationarySince = 0;
+        else if (stationarySince === 0) stationarySince = nowSec;
+      }
+      prevIdleCamPos.copy(camera.position);
+      prevIdleCamDir.copy(forward);
       const az = Math.atan2(forward.x, -forward.z);
       const top = Math.asin(THREE.MathUtils.clamp(forward.y, -1, 1)) + camera.fov * RAD / 2;
       meteors.update(t, dt, camera.position, { az, half, top }, Math.min(1, env.uStars.value), pxPerM);
@@ -4089,7 +4147,7 @@ export function createHero(
         else post.renderScene();
       };
       // Render opaque scene + resolve depth first so clouds raymarch & composite against live scene depth without feedback loops.
-      waterReflection.update(camera, width, height, pixelRatio, groundAt ?? (() => 40), adaptiveQuality.tier >= 1 && !flight);
+      waterReflection.update(camera, width, height, pixelRatio, groundAt ?? (() => 40), adaptiveQuality.effects.waterReflection && !flight);
       drawScene();
       clouds.uniforms.uSceneDepth.value = post.depthTexture;
       clouds.uniforms.uViewFromClip.value.copy(camera.projectionMatrixInverse);
@@ -4100,11 +4158,12 @@ export function createHero(
         cloudFrame.blur[0] === 0 && cloudFrame.blur[1] === 0 &&
         camera.position.y < clouds.weather.base - 150 && clouds.weather.base > 1050;
       const fullPanorama = steadySky && !exploring;
-      const cloudRatio = pixelRatio * (fullPanorama ? 1 : cloudVolumeScale(opts.quality));
+      const cloudRatio = pixelRatio * (fullPanorama ? 1 : adaptiveQuality.effects.cloudScale);
       const MAX_CLOUD_HISTORY_PIXELS = 2_140_000;
+      const cloudHistoryCap = Math.min(MAX_CLOUD_HISTORY_PIXELS, adaptiveQuality.effects.cloudHistoryMaxPixels);
       const rawCloudW = width * cloudRatio, rawCloudH = height * cloudRatio;
-      const cloudFit = rawCloudW * rawCloudH > MAX_CLOUD_HISTORY_PIXELS
-        ? Math.sqrt(MAX_CLOUD_HISTORY_PIXELS / (rawCloudW * rawCloudH))
+      const cloudFit = rawCloudW * rawCloudH > cloudHistoryCap
+        ? Math.sqrt(cloudHistoryCap / (rawCloudW * rawCloudH))
         : 1;
       const cloudW = Math.max(1, Math.floor(rawCloudW * cloudFit));
       const cloudH = Math.max(1, Math.floor(rawCloudH * cloudFit));
@@ -4120,8 +4179,9 @@ export function createHero(
       loading.frame();
       // Dynamically adjust pixel ratio and regional draw-distance tier bidirectionally with live FPS.
       // Defer the canvas resize to the start of the next frame so the buffer just drawn is never cleared.
-      if (dt > 0) {
+      if (dt > 0 && !idlePacing) {
         const qualityState = adaptiveQuality.step(dt, regionalTime, fullPanorama && clock < 8);
+        if (qualityState.tierChanged) applyQualityTier();
         if (qualityState.dprChanged && Math.abs(qualityState.pixelRatio - pixelRatio) > 0.01) {
           pendingPixelRatio = qualityState.pixelRatio;
         }
