@@ -25,10 +25,13 @@ export function hasReleasedStaticBuffers(): boolean {
   return anyStaticBufferReleased;
 }
 
+const MIN_RELEASE_BYTES = 4096;
+
 /**
  * Release a static BufferAttribute's CPU TypedArray once WebGLRenderer uploads it to a VBO.
  * Preserves `count`, `itemSize`, and TypedArray type via a shared zero-length sentinel so
  * draw counts and byteLength inspections keep working without retaining megabytes on the JS heap.
+ * Skips small (< 4 KB) attributes so shared unit primitives (unit boxes, sprite quads) stay intact.
  */
 export function releaseAttributeOnUpload(
   attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null | undefined,
@@ -37,7 +40,7 @@ export function releaseAttributeOnUpload(
   const target = attr instanceof THREE.InterleavedBufferAttribute ? attr.data : attr;
   if (!target || target.usage === THREE.DynamicDrawUsage) return;
   if ((target as unknown as Record<symbol, boolean>)[RELEASED_FLAG]) return;
-  if (!target.array || target.array.byteLength === 0) return;
+  if (!target.array || target.array.byteLength < MIN_RELEASE_BYTES) return;
   (target as unknown as Record<symbol, boolean>)[RELEASED_FLAG] = true;
   const sentinel = emptyLike(target.array);
   const prev = target.onUploadCallback;

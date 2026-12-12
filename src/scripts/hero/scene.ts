@@ -1222,7 +1222,7 @@ export function createHero(
     cars.setActiveFraction(adaptiveQuality.effects.carsFraction);
     pointLayers.push(lamps.uniforms, cars.uniforms);
     kyotoLamps = lamps.points;
-    releaseObjectGeometriesOnUpload(lamps.points, { skipBounds: true });
+    releaseObjectGeometriesOnUpload(lamps.points, { keep: ['position', 'uv', 'index'], skipBounds: true });
     scene.add(lamps.points);
     basinLod.detail.add(cars.group);
     warmProgram(lamps.points);
@@ -1244,7 +1244,6 @@ export function createHero(
         const {buildRailways}=await import('./railways');
         const railways=buildRailways(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
           transportLines.length?meta.basinTransport?.trackBox:undefined);
-        releaseObjectGeometriesOnUpload(railways.group);
         basinLod.detail.add(railways.group);railDrive=railways.update;shadow.invalidate();
         await prepare(railways.group);
       } catch (error) {
@@ -1750,13 +1749,16 @@ export function createHero(
       }).catch(error=>{regionalLoad=undefined;console.warn('Regional terrain unavailable',error);});
     // Defer the 10 MB outer five-prefecture ground and off-frustum surveys until interaction or navigation,
     // so opening the initial panorama only fetches and builds what lies ahead of the camera.
+    let coarseOverviewsLoaded = !coarse;
+    const loadCoarseOverviews = () => {
+      if (coarseOverviewsLoaded) return;
+      coarseOverviewsLoaded = true;
+      void Promise.all([loadOverview('south'), loadOverview('osaka'), loadOverview('north'), loadOverview('tamba')]);
+    };
     warmRegionalOnInteract = () => {
       warmRegionalOnInteract = undefined;
       warmDeferredSurveys();
       void ensureRegionalGround?.();
-      if (coarse) {
-        void Promise.all([loadOverview('south'), loadOverview('osaka'), loadOverview('north'), loadOverview('tamba')]);
-      }
     };
     async function loadOverview(area:'south'|'osaka'|'north'|'tamba') {
       try {
@@ -4128,6 +4130,9 @@ export function createHero(
       placeCamera(dt);
       updateBasinLod?.();
       if(kyotoLamps)kyotoLamps.visible=env.uCity.value>0.01 && camera.position.lengthSq()<65000*65000;
+      if (!coarseOverviewsLoaded && camera.position.x * camera.position.x + camera.position.z * camera.position.z > 14000 * 14000) {
+        loadCoarseOverviews();
+      }
       updateFireworks?.(camera,dt,pxPerM);
       const regionalTime=performance.now()/1000;
       camera.getWorldDirection(regionalDirection);

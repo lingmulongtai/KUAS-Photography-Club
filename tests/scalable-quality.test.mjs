@@ -84,18 +84,18 @@ test('Ultra (tier 4) promotes only on sustained GPU timer headroom and steps dow
   }
   assert.equal(aq.tier, 3, 'does not jump to Ultra during initial settle window');
 
-  // If GPU time is high (14 ms > 11.5 ms) even at 60 fps rAF, Ultra must NOT engage.
+  // If GPU time is high (15 ms > 13.8 ms) even at 60 fps rAF, Ultra must NOT engage.
   for (let i = 0; i < 600; i++) {
     now += 1 / 60;
-    aq.step(1 / 60, now, false, 14.0);
+    aq.step(1 / 60, now, false, 15.0);
   }
   assert.equal(aq.tier, 3, 'vsync 60 fps without GPU headroom stays at tier 3');
 
-  // Sustained low GPU time (7.5 ms < 11.5 ms) promotes cleanly into Ultra (tier 4).
+  // Sustained low GPU time (10.5 ms < 13.8 ms) promotes cleanly into Ultra (tier 4).
   let promotedAt = -1;
   for (let i = 0; i < 600; i++) {
     now += 1 / 60;
-    const state = aq.step(1 / 60, now, false, 7.5);
+    const state = aq.step(1 / 60, now, false, 10.5);
     if (state.tierChanged && state.tier === 4) {
       promotedAt = now;
       break;
@@ -107,15 +107,15 @@ test('Ultra (tier 4) promotes only on sustained GPU timer headroom and steps dow
   // Brief GPU spike (< 1 s) must not immediately bounce out of Ultra.
   for (let i = 0; i < 25; i++) {
     now += 1 / 60;
-    aq.step(1 / 60, now, false, 18.0);
+    aq.step(1 / 60, now, false, 20.0);
   }
   assert.equal(aq.tier, 4, 'brief GPU spike is filtered by hysteresis');
 
-  // Sustained GPU overload (17 ms > 15 ms for > 1.2 s) steps down fast from Ultra to tier 3.
+  // Sustained GPU overload (19 ms > 17.5 ms for > 1.2 s) steps down fast from Ultra to tier 3.
   let demoted = false;
   for (let i = 0; i < 120; i++) {
     now += 1 / 60;
-    const state = aq.step(1 / 60, now, false, 17.0);
+    const state = aq.step(1 / 60, now, false, 19.0);
     if (state.tierChanged && state.tier === 3) {
       demoted = true;
       break;
@@ -199,13 +199,15 @@ test('manual quality presets map cleanly and High still falls back automatically
   assert.ok(highAq.pixelRatio <= 1.5);
 });
 
-test('releaseGeometryOnUpload frees CPU typed arrays after upload while preserving vertex count and skipping retained attributes', () => {
+test('releaseGeometryOnUpload frees large CPU typed arrays after upload while protecting small shared and kept attributes', () => {
   const geo = new THREE.BufferGeometry();
-  const pos = new THREE.Float32BufferAttribute(new Float32Array(300), 3);
-  const nrm = new THREE.Float32BufferAttribute(new Float32Array(300), 3);
-  const idx = new THREE.Uint16BufferAttribute(new Uint16Array(150), 1);
+  const pos = new THREE.Float32BufferAttribute(new Float32Array(1200), 3);
+  const nrm = new THREE.Float32BufferAttribute(new Float32Array(1200), 3);
+  const tiny = new THREE.Float32BufferAttribute(new Float32Array(72), 3);
+  const idx = new THREE.Uint16BufferAttribute(new Uint16Array(2400), 1);
   geo.setAttribute('position', pos);
   geo.setAttribute('normal', nrm);
+  geo.setAttribute('aTiny', tiny);
   geo.setIndex(idx);
 
   releaseGeometryOnUpload(geo, { keep: ['position'] });
@@ -213,14 +215,16 @@ test('releaseGeometryOnUpload frees CPU typed arrays after upload while preservi
   // Simulate WebGL upload callbacks.
   pos.onUploadCallback();
   nrm.onUploadCallback();
+  tiny.onUploadCallback();
   idx.onUploadCallback();
 
-  assert.equal(pos.array.byteLength, 300 * 4, 'kept attribute retains CPU buffer');
+  assert.equal(pos.array.byteLength, 1200 * 4, 'kept attribute retains CPU buffer');
+  assert.equal(tiny.array.byteLength, 72 * 4, 'small (<4 KB) shared unit attribute stays intact');
   assert.equal(nrm.array.byteLength, 0, 'released normal attribute frees CPU buffer');
-  assert.equal(nrm.count, 100, 'released attribute keeps original vertex count');
+  assert.equal(nrm.count, 400, 'released attribute keeps original vertex count');
   assert.ok(nrm.array instanceof Float32Array, 'released attribute keeps typed array class');
   assert.equal(idx.array.byteLength, 0, 'released index frees CPU buffer');
-  assert.equal(idx.count, 150, 'released index keeps original index count');
+  assert.equal(idx.count, 2400, 'released index keeps original index count');
   assert.equal(hasReleasedStaticBuffers(), true);
   geo.dispose();
 });

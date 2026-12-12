@@ -488,7 +488,7 @@ export function createAdaptiveQuality(
 
       // Step down fast from Ultra (tier 4) as soon as GPU frame time or pacing loses headroom.
       if (tier === 4) {
-        const ultraHeavy = (validGpuMs !== null && validGpuMs > 15.0) || emaMs > 23.5;
+        const ultraHeavy = (validGpuMs !== null && validGpuMs > 17.5) || emaMs > 23.5;
         if (ultraHeavy) {
           ultraOverloadSeconds += dt;
           if (ultraOverloadSeconds >= 1.2) {
@@ -525,9 +525,9 @@ export function createAdaptiveQuality(
 
       // Measure sustained GPU headroom for promoting into Ultra (tier 4); prefer GPU timer queries over vsync-capped rAF FPS.
       if (tier === 3 && range.max >= 4 && pixelRatio >= maxDpr - 1e-3) {
-        const gpuLimit = range.preferUltra ? 12.5 : 11.5;
-        const emaLimit = range.preferUltra ? 19.5 : 19.0;
-        const fallbackEma = range.preferUltra ? 18.5 : 14.5;
+        const gpuLimit = range.preferUltra ? 15.2 : 13.8;
+        const emaLimit = range.preferUltra ? 20.0 : 19.0;
+        const fallbackEma = range.preferUltra ? 18.5 : 15.0;
         const hasUltraHeadroom = validGpuMs !== null
           ? (validGpuMs < gpuLimit && emaMs < emaLimit)
           : ((strongGpu || range.preferUltra) && emaMs < fallbackEma);
@@ -536,7 +536,7 @@ export function createAdaptiveQuality(
         } else {
           ultraHeadroomSeconds = Math.max(0, ultraHeadroomSeconds - dt * 2);
         }
-        const neededSec = validGpuMs !== null ? (range.preferUltra ? 3.0 : 4.0) : (range.preferUltra ? 3.5 : 6.0);
+        const neededSec = validGpuMs !== null ? (range.preferUltra ? 2.5 : 3.5) : (range.preferUltra ? 3.0 : 5.0);
         if (ultraHeadroomSeconds >= neededSec && nowSec - lastChangeAt >= promoteCooldown) {
           ultraHeadroomSeconds = 0;
           fastSeconds = 0;
