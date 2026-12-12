@@ -9,6 +9,7 @@ import { panoramaHouses, type PlacedHouse } from './panorama-blocks';
 import { isDetailed } from './campus';
 import { BUILT_GLSL } from './building-occlusion';
 import { DetailList, WALL_GLSL, boxDetails, detailMaterial, detailMesh, polyDetails } from './building-details';
+import { releaseAttributeOnUpload, releaseGeometryOnUpload } from './geometry-memory.ts';
 
 /*
  * The city: every PLATEAU building at its measured height.
@@ -627,7 +628,7 @@ function roofFor(b: BoxBuilding) {
   return { type: 1, rh: Math.min(Math.max(b.d * 0.26, 1.2), b.h * 0.4) };
 }
 
-function* instancedSteps(shape: THREE.InstancedBufferGeometry, list: PlacedHouse[], pitched: boolean) {
+function* instancedSteps(shape: THREE.InstancedBufferGeometry, list: PlacedHouse[], pitched: boolean, releaseBuffers = true) {
   const n = list.length;
   const geo = new THREE.InstancedBufferGeometry();
   geo.setIndex(shape.index);
@@ -661,11 +662,17 @@ function* instancedSteps(shape: THREE.InstancedBufferGeometry, list: PlacedHouse
   const box = new THREE.Box3(new THREE.Vector3(minX - 40, minY, minZ - 40), new THREE.Vector3(maxX + 40, maxY, maxZ + 40));
   geo.boundingBox = box;
   geo.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+  if (releaseBuffers) {
+    releaseAttributeOnUpload(geo.getAttribute('iPos') as THREE.BufferAttribute);
+    releaseAttributeOnUpload(geo.getAttribute('iSize') as THREE.BufferAttribute);
+    releaseAttributeOnUpload(geo.getAttribute('iRot') as THREE.BufferAttribute);
+    releaseAttributeOnUpload(geo.getAttribute('iMeta') as THREE.BufferAttribute);
+  }
   return geo;
 }
 
-function instanced(shape:THREE.InstancedBufferGeometry,list:PlacedHouse[],pitched:boolean){
-  return finishSteps(instancedSteps(shape,list,pitched));
+function instanced(shape:THREE.InstancedBufferGeometry,list:PlacedHouse[],pitched:boolean,releaseBuffers=true){
+  return finishSteps(instancedSteps(shape,list,pitched,releaseBuffers));
 }
 
 /** Distant regional streets share Kyoto's panorama unit meshes, window shader and roof profiles. */
@@ -675,14 +682,16 @@ export async function residentHouseBatch(env:Env,houses:PlacedHouse[],pitched:bo
   const shape=pitched?pitchedShape(sides):flatShape(sides);
   const geometry=await prepareSteps(instancedSteps(shape,houses,pitched));
   shape.dispose();
-  geometry.setAttribute('iSlot',new THREE.InstancedBufferAttribute(new Uint8Array(slots),1));
+  const slotAttr = new THREE.InstancedBufferAttribute(new Uint8Array(slots), 1);
+  releaseAttributeOnUpload(slotAttr);
+  geometry.setAttribute('iSlot', slotAttr);
   const material=new THREE.ShaderMaterial({uniforms:{...env,uNearby:{value:nearby},uDetail:detail},
     vertexShader:INSTANCE_VS,fragmentShader:BUILDING_FS,defines:{BLOCK_OVERVIEW:1,DISTRICT_HOUSES:1}});
   return new THREE.Mesh(geometry,material);
 }
 
 /** Walls and a triangulated flat roof for each outline, merged into one geometry. */
-function* extrudedSteps(list: { p: PolyBuilding; y: number; seed: number }[]) {
+function* extrudedSteps(list: { p: PolyBuilding; y: number; seed: number }[], keepForPanorama = false) {
   // Six wall vertices per edge and at most (m-2) roof triangles per simple ring.
   const capacity=list.reduce((n,{p})=>n+6*p.ring.length/2+3*Math.max(0,p.ring.length/2-2),0);
   const pos=new Float32Array(3*capacity),nrm=new Float32Array(3*capacity);
@@ -766,12 +775,16 @@ function* extrudedSteps(list: { p: PolyBuilding; y: number; seed: number }[]) {
   }
   const box = minX <= maxX ? new THREE.Box3(new THREE.Vector3(minX, minY, minZ), new THREE.Vector3(maxX, maxY, maxZ)) : new THREE.Box3();
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos.subarray(0,count*3), 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(nrm.subarray(0,count*3), 3));
-  geo.setAttribute('aWall', new THREE.BufferAttribute(wall.subarray(0,count*2), 2));
-  geo.setAttribute('aInfo', new THREE.BufferAttribute(info.subarray(0,count*4), 4));
+  // Copy trimmed slices so over-allocated worst-case scratch buffers are released immediately.
+  geo.setAttribute('position', new THREE.BufferAttribute(pos.slice(0,count*3), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(nrm.slice(0,count*3), 3));
+  geo.setAttribute('aWall', new THREE.BufferAttribute(wall.slice(0,count*2), 2));
+  geo.setAttribute('aInfo', new THREE.BufferAttribute(info.slice(0,count*4), 4));
   geo.boundingBox = box;
   geo.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+  // Central Kyoto keeps position & aInfo for async Shogunzuka panorama visibility baking;
+  // normal & aWall (and all non-panorama districts) release CPU buffers right after GPU upload.
+  releaseGeometryOnUpload(geo, keepForPanorama ? { keep: ['position', 'aInfo'], skipBounds: true } : { skipBounds: true });
   return geo;
 }
 
@@ -919,12 +932,15 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
     };
     t.near = mesh(lists.near);
     t.mid = mesh(lists.mid);
+    t.flat.length = 0;
+    t.polys.length = 0;
     t.done = true;
   };
 
+  const keepForPanorama = Boolean(panoramaEye);
   const blockGeometry = (shape: THREE.InstancedBufferGeometry, full: THREE.InstancedBufferGeometry, houses: PlacedHouse[], hasRoofs: boolean) => {
     const compact = panoramaHouses(houses, b => dressed(b) || inCampus(b.x, b.z));
-    return compact.length === houses.length ? instanceShape(shape, full) : instanced(shape, compact, hasRoofs);
+    return compact.length === houses.length ? instanceShape(shape, full) : instanced(shape, compact, hasRoofs, !keepForPanorama);
   };
   for (const c of chunks.values()) {
     yield;
@@ -946,16 +962,16 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
       }
     }
     if (c.flat.length) {
-      const full = instanced(flat, c.flat, false);
+      const full = instanced(flat, c.flat, false, !keepForPanorama);
       const mesh = add(full, instMat, instDepth);
       if (block && proxyShapes && proxyMaterial) {
         block.originals.push(mesh);
         block.proxy.add(new THREE.Mesh(blockGeometry(proxyShapes.flat, full, c.flat, false), proxyMaterial));
       }
     }
-    if (c.polys.length) add(yield* extrudedSteps(c.polys), polyMat, polyDepth);
+    if (c.polys.length) add(yield* extrudedSteps(c.polys, keepForPanorama), polyMat, polyDepth);
     if (c.pitched.length) {
-      const far = instanced(pitched, c.pitched, true);
+      const far = instanced(pitched, c.pitched, true, !keepForPanorama);
       // the stepped houses share the far set's per-house data
       const near = instanceShape(stepped, far);
       const center = far.boundingSphere!.center;
@@ -982,6 +998,8 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
     // Streamed street tiles also own materials for details that are created later.
     materials: [instMat, polyMat, stepMat, detailMat],
     dispose(){
+      tileList.length = 0;
+      tiles.clear();
       group.traverse(object=>{if(object instanceof THREE.Mesh || object instanceof THREE.Points)object.geometry.dispose();});
       overview?.traverse(object=>{if(object instanceof THREE.Mesh)object.geometry.dispose();});
       for(const material of [instMat,polyMat,stepMat,detailMat,instDepth,polyDepth,stepDepth,proxyMaterial,beaconMat])material?.dispose();
@@ -1069,13 +1087,19 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
   }
 }
 
-/** Street furniture on facades is built on approach. Link its material with the roofs
+/** Street furniture on facades is built on approach. Link every material with the roofs
  * before rendering the first close-up, without allocating any of the detail geometry. */
 export function prepareCityMaterials(materials:THREE.Material[],prepare:(mesh:THREE.Object3D)=>Promise<unknown>){
   const layout=new THREE.BufferGeometry();
   layout.setAttribute('position',new THREE.Float32BufferAttribute([],3));
   layout.setAttribute('normal',new THREE.Float32BufferAttribute([],3));
-  return prepare(new THREE.Mesh(layout,materials)).finally(()=>layout.dispose());
+  // Three.js compileAsync ignores materials in an array unless geometry.groups references them.
+  // Wrap one lightweight proxy mesh per material in a Group so every program actually precompiles.
+  const group=new THREE.Group();
+  for(const material of materials){
+    group.add(new THREE.Mesh(layout,material));
+  }
+  return prepare(group).finally(()=>layout.dispose());
 }
 
 type CityData = { boxes: BoxBuilding[]; polys: PolyBuilding[] };

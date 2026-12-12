@@ -11,6 +11,7 @@ import {regionalBudgetForTier,type RegionalQualityBudget} from './adaptive-quali
 import {SHADOW_LAYER} from './shadow';
 import {applyYogoLakebed,YOGO_REFINE_BOX} from './yogo-shoreline';
 import {hasFrameBudget,yieldFrameWork} from './task-yield';
+import {releaseGeometryOnUpload} from './geometry-memory.ts';
 
 interface Patch {box: Box; file: string}
 interface GroundSurvey {grid: GridMeta; patches: Patch[]}
@@ -108,8 +109,9 @@ async function patchGeometry(box:Box, kyoto:Box, ground:Ground,fine:Grid[],curre
   geometry.setAttribute('uv',new THREE.BufferAttribute(uv,2));
   geometry.setAttribute('normal',new THREE.BufferAttribute(normal,3));
   geometry.setAttribute('aCurvature',new THREE.BufferAttribute(curvature,1));
-  geometry.setIndex(new THREE.BufferAttribute(indices.subarray(0,offset),1));
+  geometry.setIndex(new THREE.BufferAttribute(indices.slice(0,offset),1));
   geometry.boundingSphere=new THREE.Box3(new THREE.Vector3(box[0],minimum,box[1]),new THREE.Vector3(box[2],maximum,box[3])).getBoundingSphere(new THREE.Sphere());
+  releaseGeometryOnUpload(geometry, { skipBounds: true });
   return geometry;
 }
 
@@ -141,32 +143,28 @@ const fragmentShader = `
     float fade=smoothstep(uGroundFar*.84,uGroundFar,radialDist);
     return fade>0.?mix(color,skyBackground(delta/max(radialDist,1e-4)),fade):color;
   }
-  float seaWave(vec2 p,vec2 drift,float med,float broad){
+  vec2 seaWaveGrad(vec2 p,vec2 drift,float med,float broad){
     const mat2 R1=mat2(.80,-.60,.60,.80);
     const mat2 R2=mat2(.54,.84,-.84,.54);
     vec2 warp=vec2(vnoise(p*.022+drift*.22),vnoise(p*.022-drift*.19+13.7))-.5;
     vec2 q0=p+warp*7.5;
-    float h=0.;
+    vec2 g=vec2(0.);
     if(broad>.001){
-      h+=(vnoise(R1*(q0*.038)+drift*.35)-.5)*1.2*broad;
-      h+=(vnoise(R2*(q0*.082)-drift*.46+9.4)-.5)*.65*broad;
+      g+=(vnoiseD(R1*(q0*.038)+drift*.35).yz*R1)*(.038*1.2*broad);
+      g+=(vnoiseD(R2*(q0*.082)-drift*.46+9.4).yz*R2)*(.082*.65*broad);
     }
     if(med>.001){
-      h+=(vnoise(R1*(q0*.19)+drift*.78+24.1)-.5)*.38*med;
+      g+=(vnoiseD(R1*(q0*.19)+drift*.78+24.1).yz*R1)*(.19*.38*med);
     }
-    return h;
+    return g;
   }
   vec3 renderSea(vec3 wp,float fp){
     vec2 q=wp.xz;
     float broad=1.-smoothstep(2.,16.,fp);
     float med=1.-smoothstep(.4,4.5,fp);
     vec2 drift=vec2(uTime*.38,uTime*.26);
-    float eps=max(.55,fp*.5);
-    float h0=seaWave(q,drift,med,broad);
-    float hx=seaWave(q+vec2(eps,0.),drift,med,broad);
-    float hy=seaWave(q+vec2(0.,eps),drift,med,broad);
     float gust=.58+.68*vnoise(q*.0012+vec2(uTime*.014,-uTime*.01));
-    vec2 slope=vec2(hx-h0,hy-h0)/eps*.11*gust;
+    vec2 slope=seaWaveGrad(q,drift,med,broad)*.11*gust;
     vec3 n=normalize(vec3(slope.x,1.,slope.y));
     vec3 view=normalize(wp-cameraPosition);
     vec3 r=reflect(view,n);
@@ -362,19 +360,16 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     }),loadBinary('kansai/canopy.bin').then(decodeTreeCover),
     Promise.all(surveys.flatMap(s=>s.grid?[s.grid]:[]).map(async grid=>new Grid(grid,await loadGrid(grid)))),
   ]);
-  const step=(cover.box[2]-cover.box[0])/cover.width;
-  function canopy(x:number,z:number){
-    const col=Math.floor((x-cover.box[0])/step),row=Math.floor((z-cover.box[1])/step);
-    return col<0 || row<0 || col>=cover.width || row>=cover.height ? 0 : cover.cells[row*cover.width+col]/15;
-  }
-  const canStride=Math.max(1,Math.ceil(Math.max(cover.width,cover.height)/1280));
-  const canW=Math.ceil(cover.width/canStride),canH=Math.ceil(cover.height/canStride);
+  const coverBox = cover.box, coverW = cover.width, coverH = cover.height;
+  const step=(coverBox[2]-coverBox[0])/coverW;
+  const canStride=Math.max(1,Math.ceil(Math.max(coverW,coverH)/1280));
+  const canW=Math.ceil(coverW/canStride),canH=Math.ceil(coverH/canStride);
   const canBytes=new Uint8Array(canW*canH);
   for(let z=0;z<canH;z++)for(let x=0;x<canW;x++){
     let sum=0,nCells=0;
-    for(let j=z*canStride;j<Math.min((z+1)*canStride,cover.height);j++){
-      const rowOff=j*cover.width;
-      for(let i=x*canStride;i<Math.min((x+1)*canStride,cover.width);i++){
+    for(let j=z*canStride;j<Math.min((z+1)*canStride,coverH);j++){
+      const rowOff=j*coverW;
+      for(let i=x*canStride;i<Math.min((x+1)*canStride,coverW);i++){
         const v=cover.cells[rowOff+i];
         sum+=v===16?0:v*17;
         nCells++;
@@ -382,12 +377,29 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     }
     canBytes[z*canW+x]=Math.round(sum/nCells);
   }
+  // Nibble-pack canopy values (0..15; sentinel 16 = 0) to halve the 26.8 MB full-grid array.
+  const nibbleLen = Math.ceil((coverW * coverH) / 2);
+  const canopyNibbles = new Uint8Array(nibbleLen);
+  const rawCells = cover.cells;
+  for (let i = 0, n = rawCells.length; i < n; i += 2) {
+    const a = rawCells[i] === 16 ? 0 : (rawCells[i] & 0x0f);
+    const b = i + 1 < n && rawCells[i + 1] !== 16 ? (rawCells[i + 1] & 0x0f) : 0;
+    canopyNibbles[i >> 1] = a | (b << 4);
+  }
+  (cover as { cells: Uint8Array }).cells = new Uint8Array(0);
+  function canopy(x:number,z:number){
+    const col=Math.floor((x-coverBox[0])/step),row=Math.floor((z-coverBox[1])/step);
+    if(col<0 || row<0 || col>=coverW || row>=coverH)return 0;
+    const idx=row*coverW+col;
+    const byte=canopyNibbles[idx>>1];
+    return ((idx&1)?(byte>>4):(byte&0x0f))/15;
+  }
   const canopyTex=new THREE.DataTexture(canBytes,canW,canH,THREE.RedFormat);
   canopyTex.generateMipmaps=true;
   canopyTex.minFilter=THREE.LinearMipmapLinearFilter;
   canopyTex.magFilter=THREE.LinearFilter;
   canopyTex.needsUpdate=true;
-  const uCanopy={value:canopyTex},uCanopyBox={value:new THREE.Vector4(...cover.box)},uCanopyOn={value:1};
+  const uCanopy={value:canopyTex},uCanopyBox={value:new THREE.Vector4(...coverBox)},uCanopyOn={value:1};
   const kyoto=hf.bounds;
   const ground:Ground=(x,z)=>{
     const d=boxDistance(x,z,kyoto);
@@ -473,6 +485,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     photos(targetX,targetZ,altitude,now,!insideLegacy,{
       radius:budget.photoRadius,
       maxZoom:budget.photoMaxZoom,
+      z17MaxAlt:budget.photoZ17MaxAlt,
       coveredZoom,
       prefetch:!!destination,
     });

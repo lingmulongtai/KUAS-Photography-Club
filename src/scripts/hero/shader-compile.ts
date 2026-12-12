@@ -5,7 +5,7 @@
 export async function compileWithTimeout(
   runAsync: () => Promise<unknown>,
   gl?: { isContextLost?: () => boolean } | null,
-  timeoutMs = 2500,
+  timeoutMs = 12000,
 ): Promise<void> {
   if (gl?.isContextLost?.()) return;
   let timer: ReturnType<typeof setTimeout> | undefined;

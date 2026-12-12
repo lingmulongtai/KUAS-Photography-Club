@@ -268,8 +268,9 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
   const deckHeight = new Float32Array(count).fill(-Infinity);
   const groundPath = new Int32Array(count).fill(-1), groundDistance = new Float32Array(count);
   const groundHeight = new Float32Array(count);
+  let activeCount = count;
   function planMovement(dt: number) {
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < activeCount; i++) {
       advance[i] = Math.min(speed[i], velocity[i] + 2.6 * dt) * dt;
       const end = dir[i] > 0 ? 1 : 0;
       const signal = controlled[pathOf[i] * 2 + end];
@@ -361,7 +362,7 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
     const lightsOnly = sameCulling && lampsLit && !lastLampsLit;
     if (!lightsOnly) planMovement(dt);
     let drawn=0;
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < activeCount; i++) {
       let path = paths[pathOf[i]];
       let n = path.cum.length;
       if (!lightsOnly) {
@@ -459,7 +460,11 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
   const group = new THREE.Group();
   group.add(bodies, points);
   group.add(buildSignalHeads(approaches, ROAD_WIDTH, (x,z) => hf.height(x,z), lightMat.uniforms as typeof env & {uScale:{value:number};uDpr:{value:number}}));
-  return { group, update, uniforms: lightMat.uniforms as typeof lightMat.uniforms & { uScale: { value: number }; uDpr: { value: number } }, count };
+  const setActiveFraction = (fraction: number) => {
+    const clamped = Math.max(0.15, Math.min(1, Number.isFinite(fraction) ? fraction : 1));
+    activeCount = count > 0 ? Math.max(Math.min(count, 200), Math.round(count * clamped)) : 0;
+  };
+  return { group, update, setActiveFraction, uniforms: lightMat.uniforms as typeof lightMat.uniforms & { uScale: { value: number }; uDpr: { value: number } }, count };
 }
 
 export function buildCars(...args: Parameters<typeof buildCarsSteps>){

@@ -156,6 +156,8 @@ export function createWaterReflection(
   let lastFwdZ = NaN;
   let lastSiteId: string | null = null;
   let lastSunCheckAt = -Infinity;
+  let runtimeScale = 0.5;
+  let runtimeMaxWidth = 960;
 
   const ensureTarget = (w: number, h: number) => {
     if (target && targetW === w && targetH === h) return target;
@@ -180,6 +182,10 @@ export function createWaterReflection(
     },
     unregisterWater(obj: THREE.Object3D | null | undefined) {
       if (obj) waterObjects.delete(obj);
+    },
+    setBudget(scale: number, maxWidth = 960) {
+      if (Number.isFinite(scale) && scale > 0) runtimeScale = Math.max(0.25, Math.min(0.85, scale));
+      if (Number.isFinite(maxWidth) && maxWidth > 0) runtimeMaxWidth = Math.max(320, Math.min(1600, Math.round(maxWidth)));
     },
     update(
       camera: THREE.PerspectiveCamera,
@@ -226,8 +232,9 @@ export function createWaterReflection(
         return;
       }
 
-      const rtW = Math.max(160, Math.min(960, Math.round(width * pixelRatio * 0.5)));
-      const rtH = Math.max(90, Math.min(540, Math.round(height * pixelRatio * 0.5)));
+      const maxH = Math.max(180, Math.round((runtimeMaxWidth * 9) / 16));
+      const rtW = Math.max(160, Math.min(runtimeMaxWidth, Math.round(width * pixelRatio * runtimeScale)));
+      const rtH = Math.max(90, Math.min(maxH, Math.round(height * pixelRatio * runtimeScale)));
       const needRender = !target || targetW !== rtW || targetH !== rtH || camMoved || sunMoved || siteId !== lastSiteId || (frameCount & 1) === 0;
       const rt = ensureTarget(rtW, rtH);
       const planeY = picked.site.y;

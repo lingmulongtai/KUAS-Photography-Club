@@ -76,9 +76,15 @@ export function createCloudBlur(renderer: THREE.WebGLRenderer, camera: THREE.Cam
   const viewRotation = new THREE.Matrix3();
   const savedDepthRes = new THREE.Vector2();
   let failed = false, verified = false, fboVerified = false, verifiedW = 0, verifiedH = 0;
+  let runtimeScale = cloudVolumeScale(quality);
+  let runtimeMaxPixels = 1_000_000;
   return {
     compositeMesh:new THREE.Mesh(clouds.geometry,material),
     restored() { failed = verified = fboVerified = false; verifiedW = verifiedH = 0; },
+    setBudget(scale: number, maxPixels = 1_000_000) {
+      if (Number.isFinite(scale) && scale > 0) runtimeScale = Math.max(0.3, Math.min(1.0, scale));
+      if (Number.isFinite(maxPixels) && maxPixels > 0) runtimeMaxPixels = Math.max(250_000, Math.round(maxPixels));
+    },
     render(blur: readonly [number, number], width: number, height: number, dpr: number, draw: () => void) {
       const strength = Math.hypot(...blur);
       if (failed || !Number.isFinite(strength)) { draw(); return; }
@@ -91,8 +97,8 @@ export function createCloudBlur(renderer: THREE.WebGLRenderer, camera: THREE.Cam
       const moving = strength >= .0015 && lateral >= .05;
       const w = Math.max(1, Math.round(width * dpr)), h = Math.max(1, Math.round(height * dpr));
       // The integrated volume is smooth. Keep thin high-cloud features at output resolution.
-      const scale = moving ? Math.min(.75, Math.sqrt(1_000_000 / (w * h)))
-        : Math.min(cloudVolumeScale(quality), Math.sqrt(1_000_000 / (w * h)));
+      const scale = moving ? Math.min(Math.max(.75, runtimeScale), Math.sqrt(runtimeMaxPixels / (w * h)))
+        : Math.min(runtimeScale, Math.sqrt(runtimeMaxPixels / (w * h)));
       const tw = Math.max(1, Math.round(w * scale)), th = Math.max(1, Math.round(h * scale));
       const resized = target.width !== tw || target.height !== th;
       if (resized) target.setSize(tw, th);

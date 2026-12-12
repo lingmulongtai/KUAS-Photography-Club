@@ -17,6 +17,7 @@ import {M_PER_DEG_LAT, M_PER_DEG_LON, ORIGIN, toLocal, type Box} from './geo';
 import {regionalBudgetForTier,type RegionalQualityBudget} from './adaptive-quality';
 import {inOsakaLandmarkMask} from './osaka-landmarks';
 import {inAirportBuildingMask} from './airports-data';
+import {releaseGeometryOnUpload} from './geometry-memory.ts';
 
 type Ground=(x:number,z:number)=>number;
 type Layer={x:number;y:number;zoom:number;distance:number};
@@ -112,6 +113,7 @@ function streetMesh(tile:CompiledTile,materials:THREE.Material[],contains:(p:Poi
     identity.set(tile.facades![g.ids[buildings]-1],buildings*3);buildings++;
   }
   geometry.setAttribute('identity',new THREE.BufferAttribute(identity,3));
+  releaseGeometryOnUpload(geometry, { keep: ['index'] });
   const mesh=new THREE.Mesh(geometry,materials);
   const [mx,my]=tileMetresPerDegree(tile.center[1]),p=toLocal(tile.center[1],tile.center[0]);
   mesh.rotation.x=-Math.PI/2;
@@ -234,6 +236,7 @@ function skylineMesh(g:Skyline,material:THREE.Material,beaconMat:THREE.ShaderMat
   mesh.name='regional-skyline';
   geometry.boundingSphere=new THREE.Box3(new THREE.Vector3(bounds[0],bounds[1],bounds[2]),
     new THREE.Vector3(bounds[3],bounds[4],bounds[5])).getBoundingSphere(new THREE.Sphere());
+  releaseGeometryOnUpload(geometry, { keep: ['index'], skipBounds: true });
   const beacons=aviationBeaconPoints(g.beaconPos,g.beaconMeta,beaconMat);
   if(beacons)mesh.add(beacons);
   const children=[...new Set(ranges.map(r=>r.tile))];

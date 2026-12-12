@@ -22,7 +22,7 @@ test('detectQualityRange classifies software, mobile, desktop and high-spec GPUs
   );
   assert.deepEqual(
     detectQualityRange({ cores: 12, memoryGb: 16, coarse: false, width: 1920, quality: 1, renderer: 'ANGLE (NVIDIA GeForce RTX 4070 Direct3D11)' }),
-    { initial: 3, max: 3 },
+    { initial: 3, max: 4 },
   );
   // Modern phones (quality >= 0.8, >= 4GB or Safari undefined memory) start at tier 1 (photoMaxZoom 17) up to tier 2.
   const modernPhone = detectQualityRange({ cores: 4, memoryGb: undefined, coarse: true, width: 390, quality: 0.85 });
@@ -44,7 +44,7 @@ test('detectHeroQuality separates constrained hardware, modern mobile, and deskt
 });
 
 test('regionalBudgetForTier strictly grows draw distances and keeps groundLoad well beyond groundFar', () => {
-  const tiers = [0, 1, 2, 3].map((t) => regionalBudgetForTier(t));
+  const tiers = [0, 1, 2, 3, 4].map((t) => regionalBudgetForTier(t));
   for (let i = 0; i < tiers.length; i++) {
     assert.ok(tiers[i].groundLoad >= tiers[i].groundFar + 12000, `tier ${i} loads ground beyond radial fade`);
     assert.ok(tiers[i].groundUnload >= tiers[i].groundLoad + 8000, `tier ${i} has unload hysteresis`);
@@ -56,6 +56,7 @@ test('regionalBudgetForTier strictly grows draw distances and keeps groundLoad w
       assert.ok(tiers[i].groundFar > tiers[i - 1].groundFar);
     }
   }
+  assert.ok(tiers[4].photoZ17MaxAlt > tiers[3].photoZ17MaxAlt, 'ultra keeps z17 aerial photos sharp at higher altitude');
 });
 
 test('createAdaptiveQuality steps down under sustained low FPS and recovers DPR and tier when FPS improves', () => {

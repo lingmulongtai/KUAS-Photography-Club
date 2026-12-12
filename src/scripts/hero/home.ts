@@ -1,5 +1,5 @@
 import type { HeroMode, HeroStatus, HeroTelemetry, HeroView } from './scene';
-import { detectHeroQuality } from './adaptive-quality';
+import { detectHeroQuality, parseQualityPreset, QUALITY_PRESET_KEY, type QualityPreset } from './adaptive-quality';
 import { createLook, kelvin, lookAt, phaseName } from './palette';
 import { compassPoint, jstDateFromYMD, jstMinutes, jstParts, moonPhaseName, moonPosition, moonTimes, sunPosition } from './astro';
 import { createSkyTime, wrapDay } from './sky-time';
@@ -123,6 +123,34 @@ export async function startHome(driver?: SceneDriver) {
   let currentAtSpot = false;
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   const cameraButton = hero.querySelector<HTMLButtonElement>('.camera-motion')!;
+  let qualityPreset: QualityPreset = 'auto';
+  try { qualityPreset = parseQualityPreset(localStorage.getItem(QUALITY_PRESET_KEY)); } catch { /* Storage is optional. */ }
+  const qualityLabel = hero.querySelector<HTMLElement>('[data-quality-label]');
+  const qualityGroup = hero.querySelector<HTMLElement>('.sky-quality-pills');
+  const qualityButtons = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-quality-preset]'));
+  const syncQualityUi = () => {
+    if (qualityLabel) qualityLabel.textContent = en ? 'Quality' : '画質';
+    qualityGroup?.setAttribute('aria-label', en ? 'Rendering quality' : '画質設定');
+    const labels: Record<QualityPreset, string> = en
+      ? { auto: 'Auto', light: 'Light', standard: 'Standard', high: 'High' }
+      : { auto: '自動', light: '軽量', standard: '標準', high: '高画質' };
+    for (const btn of qualityButtons) {
+      const preset = parseQualityPreset(btn.dataset.qualityPreset);
+      btn.textContent = labels[preset];
+      btn.setAttribute('aria-pressed', String(preset === qualityPreset));
+    }
+  };
+  syncQualityUi();
+  const applyQualityPreset = (next: QualityPreset) => {
+    qualityPreset = parseQualityPreset(next);
+    syncQualityUi();
+    try {
+      if (qualityPreset === 'auto') localStorage.removeItem(QUALITY_PRESET_KEY);
+      else localStorage.setItem(QUALITY_PRESET_KEY, qualityPreset);
+    } catch { /* Preference still applies to this visit. */ }
+    demo?.setQualityPreset(qualityPreset);
+  };
+  qualityButtons.forEach((btn) => btn.addEventListener('click', () => applyQualityPreset(parseQualityPreset(btn.dataset.qualityPreset))));
   const pauseKey = 'kuas-camera-paused';
   let cameraPaused = false;
   try { cameraPaused = localStorage.getItem(pauseKey) === '1'; } catch { /* Storage is optional. */ }
@@ -1112,6 +1140,7 @@ export async function startHome(driver?: SceneDriver) {
         },
         cloudTravelMinutes: () => sky.clouds(performance.now()),
         quality,
+        qualityPreset,
         lang: en?'en':'ja',
         trips: JSON.parse(stage.dataset.trips ?? '[]'),
         get reducedMotion() { return motion.matches; },
@@ -1690,6 +1719,7 @@ export async function startHome(driver?: SceneDriver) {
     if (sceneReady && demo) describeView(demo.mode, viewArrived);
     showTimeStatus(shown());
     syncLiveWeatherUi();
+    syncQualityUi();
     demo?.invalidateLabels?.();
   });
 

@@ -16,6 +16,7 @@ import { fillTreeProfile, standDensity, type TreeProfile } from './tree-profile'
 import { SHADOW_LAYER } from './shadow';
 import { cherryPick, cherryShare } from './cherry-groves';
 import { hasFrameBudget, yieldFrameWork } from './task-yield';
+import { releaseAttributeOnUpload } from './geometry-memory.ts';
 
 const RAD = Math.PI / 180;
 const BYTES_PER_INSTANCE = 24; // 12 (iPos f32x3) + 4 (iSize u16x2) + 8 (iTint u8x4 + iShape u8x4)
@@ -101,7 +102,7 @@ export function createForest(
 ) {
   const levels = forestLevels(quality);
   const fine = forestFineStep(quality);
-  const maxCacheBytes = quality >= 0.95 ? 24 * 1024 * 1024 : quality > 0.75 ? 12 * 1024 * 1024 : 8 * 1024 * 1024;
+  let maxCacheBytes = quality >= 0.95 ? 24 * 1024 * 1024 : quality > 0.75 ? 12 * 1024 * 1024 : 8 * 1024 * 1024;
 
   const samplers = photos.map(({ photo, box: photoBox, uv = [0, 0, 1, 1] }) => {
     const sw = Math.round((uv[2] - uv[0]) * photo.width);
@@ -534,11 +535,18 @@ export function createForest(
     geo.setAttribute('normal', shape.getAttribute('normal'));
     geo.setAttribute('aBark', shape.getAttribute('aBark'));
     geo.setAttribute('aVox', shape.getAttribute('aVox'));
-    geo.setAttribute('iPos', new THREE.InstancedBufferAttribute(pos, 3));
-    geo.setAttribute('iSize', new THREE.InstancedBufferAttribute(size, 2, true));
+    const iPos = new THREE.InstancedBufferAttribute(pos, 3);
+    const iSize = new THREE.InstancedBufferAttribute(size, 2, true);
     const metaBuf = new THREE.InstancedInterleavedBuffer(meta, 8);
-    geo.setAttribute('iTint', new THREE.InterleavedBufferAttribute(metaBuf, 4, 0, true));
-    geo.setAttribute('iShape', new THREE.InterleavedBufferAttribute(metaBuf, 4, 4, true));
+    const iTint = new THREE.InterleavedBufferAttribute(metaBuf, 4, 0, true);
+    const iShape = new THREE.InterleavedBufferAttribute(metaBuf, 4, 4, true);
+    releaseAttributeOnUpload(iPos);
+    releaseAttributeOnUpload(iSize);
+    releaseAttributeOnUpload(iTint);
+    geo.setAttribute('iPos', iPos);
+    geo.setAttribute('iSize', iSize);
+    geo.setAttribute('iTint', iTint);
+    geo.setAttribute('iShape', iShape);
     geo.instanceCount = instanceCount;
     geo.boundingBox = bounds;
     geo.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
@@ -1168,6 +1176,10 @@ export function createForest(
     contains,
     refreshExclusions,
     setShadowRegion,
+    setCacheLimit(bytes: number) {
+      maxCacheBytes = Math.max(2 * 1024 * 1024, Math.round(bytes));
+      evictLru();
+    },
     dispose,
     get count() { return count; },
     get cachedBytes() { return cachedBytes; },

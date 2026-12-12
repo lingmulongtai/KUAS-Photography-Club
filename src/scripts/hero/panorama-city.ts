@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CitySurface, Eye, PanoramaTerrain, VisibleSurface } from './panorama-visibility';
+import { releaseAttributeOnUpload } from './geometry-memory.ts';
 
 type BuildingMesh = THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
 const perHouse = ['iPos', 'iSize', 'iRot', 'iMeta'];
@@ -24,7 +25,9 @@ function visibleMeshes(mesh: BuildingMesh, surface: VisibleSurface): THREE.Mesh[
     for (const [name, attribute] of Object.entries(mesh.geometry.attributes)) {
       if (!perHouse.includes(name)) geometry.setAttribute(name, attribute);
     }
-    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+    const idxAttr = new THREE.BufferAttribute(indices, 1);
+    releaseAttributeOnUpload(idxAttr);
+    geometry.setIndex(idxAttr);
     geometry.boundingSphere = mesh.geometry.boundingSphere;
     geometry.boundingBox = mesh.geometry.boundingBox;
     return new THREE.Mesh(geometry, mesh.material);
@@ -39,7 +42,9 @@ function visibleMeshes(mesh: BuildingMesh, surface: VisibleSurface): THREE.Mesh[
         const k = batch.houses[i] * itemSize;
         for (let j = 0; j < itemSize; j++) values[i * itemSize + j] = array[k + j];
       }
-      geometry.setAttribute(name, new THREE.InstancedBufferAttribute(values, itemSize));
+      const attr = new THREE.InstancedBufferAttribute(values, itemSize);
+      releaseAttributeOnUpload(attr);
+      geometry.setAttribute(name, attr);
     }
     geometry.instanceCount = batch.houses.length;
     const part = bind(geometry, batch.indices);

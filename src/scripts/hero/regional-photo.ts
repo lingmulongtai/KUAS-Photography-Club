@@ -10,6 +10,8 @@ export type RegionalPhotoRadius = 1 | 2 | 3;
 export interface RegionalPhotoOptions {
   radius?: RegionalPhotoRadius;
   maxZoom?: 16 | 17;
+  /** Maximum camera AGL (metres) at which z17 orthophoto tiles remain active (default 220 m). */
+  z17MaxAlt?: number;
   /** Zoom level already covered by a harmonized local district sheet at the target. */
   coveredZoom?: number;
   /** True while flying to a destination or orbiting a fixed landmark: never drop zoom due to camera motion. */
@@ -17,6 +19,79 @@ export interface RegionalPhotoOptions {
 }
 
 const TILE_PX = 256;
+
+interface WorkerReply {
+  id: number;
+  count?: number;
+  bitmap?: ImageBitmap;
+  aborted?: boolean;
+  error?: string;
+}
+
+const pendingWorkerJobs = new Map<number, { resolve: (r: WorkerReply) => void; reject: (e: Error) => void }>();
+let photoWorker: Worker | null | undefined;
+let photoWorkerJobId = 0;
+
+function getPhotoWorker(): Worker | null {
+  if (photoWorker !== undefined) return photoWorker;
+  if (typeof window === 'undefined' || typeof Worker !== 'function' || typeof OffscreenCanvas !== 'function') {
+    photoWorker = null;
+    return null;
+  }
+  try {
+    photoWorker = new Worker(new URL('./regional-photo.worker.ts', import.meta.url), { type: 'module' });
+    photoWorker.onmessage = ({ data }: MessageEvent<WorkerReply>) => {
+      const job = pendingWorkerJobs.get(data.id);
+      if (!job) {
+        data.bitmap?.close();
+        return;
+      }
+      pendingWorkerJobs.delete(data.id);
+      if (data.error) job.reject(new Error(data.error));
+      else job.resolve(data);
+    };
+    photoWorker.onerror = () => {
+      photoWorker?.terminate();
+      photoWorker = null;
+      for (const job of pendingWorkerJobs.values()) job.reject(new Error('Regional photo worker stopped'));
+      pendingWorkerJobs.clear();
+    };
+  } catch {
+    photoWorker = null;
+  }
+  return photoWorker;
+}
+
+async function composeSheetInWorker(
+  cx: number,
+  cy: number,
+  zoom: number,
+  radius: RegionalPhotoRadius,
+  signal: AbortSignal,
+): Promise<{ count: number; bitmap: ImageBitmap | null } | null> {
+  const worker = getPhotoWorker();
+  if (!worker) return null;
+  if (signal.aborted) return { count: 0, bitmap: null };
+  const id = ++photoWorkerJobId;
+  const onAbort = () => worker.postMessage({ type: 'cancel', id });
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    const reply = await new Promise<WorkerReply>((resolve, reject) => {
+      pendingWorkerJobs.set(id, { resolve, reject });
+      worker.postMessage({ type: 'compose', id, cx, cy, zoom, radius, cacheLimit: radius >= 3 ? 220 : 120 });
+    });
+    if (signal.aborted || reply.aborted) {
+      reply.bitmap?.close();
+      return { count: 0, bitmap: null };
+    }
+    return { count: reply.count ?? 0, bitmap: reply.bitmap ?? null };
+  } catch {
+    pendingWorkerJobs.delete(id);
+    return null;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
 
 /** Fetch a GSI seamlessphoto tile, falling back to cropping the parent quadrant on 404 (e.g. open water). */
 function createTileCache(limit = 180) {
@@ -87,10 +162,10 @@ function createTileCache(limit = 180) {
  * Keeps z16 (2.5 km wide at radius=2) across airport & landmark orbit altitudes (220–1650 m)
  * so wide sites stay sharp edge-to-edge instead of shrinking to a narrow 1.25 km z17 patch.
  */
-export function selectRegionalPhotoZoom(height: number, fast: boolean, maxZoom: 16 | 17, prefetch = false): number {
+export function selectRegionalPhotoZoom(height: number, fast: boolean, maxZoom: 16 | 17, prefetch = false, z17MaxAlt = 220): number {
   if (prefetch) return Math.min(maxZoom, 16);
   if (fast) return 15;
-  if (height < 220) return maxZoom;
+  if (height < z17MaxAlt) return maxZoom;
   if (height < 1650) return 16;
   return 15;
 }
@@ -172,46 +247,61 @@ export function regionalPhoto(
     signal: AbortSignal,
   ) {
     const grid = radius * 2 + 1;
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = grid * TILE_PX;
-    const context = canvas.getContext('2d')!;
-    context.clearRect(0, 0, canvas.width, canvas.height);
     const west = cx - radius, north = cy - radius;
-    const tiles: { x: number; y: number }[] = [];
-    for (let y = 0; y < grid; y++) for (let x = 0; x < grid; x++) tiles.push({ x, y });
-    tiles.sort((a, b) => Math.hypot(a.x - radius, a.y - radius) - Math.hypot(b.x - radius, b.y - radius));
-    let count = 0;
-    let sliceStart = performance.now();
-    async function read() {
-      while (!signal.aborted && tiles.length) {
-        const { x, y } = tiles.shift()!;
-        if (await tileCache.drawTile(context, x * TILE_PX, y * TILE_PX, zoom, west + x, north + y, signal)) count++;
-        const elapsed = performance.now() - sliceStart;
-        if (!hasFrameBudget(elapsed)) {
-          await yieldFrameWork(elapsed);
-          sliceStart = performance.now();
-        }
+    let photo: THREE.Texture | null = null;
+    const workerResult = await composeSheetInWorker(cx, cy, zoom, radius, signal);
+    if (signal.aborted) { workerResult?.bitmap?.close(); return; }
+    if (workerResult) {
+      if (!workerResult.count || !workerResult.bitmap) {
+        state.inFlightKey = '';
+        state.inFlightZoom = 0;
+        workerResult.bitmap?.close();
+        return;
       }
-    }
-    const workerCount = radius >= 3 ? 6 : radius >= 2 ? 5 : 3;
-    const workers = Array.from({ length: workerCount }, () => read());
-    await Promise.all(workers);
-    if (signal.aborted) { canvas.width = canvas.height = 0; return; }
-    // Keep the in-flight mark until install: clearing it here let the next update abort this sheet
-    // during bitmap decode/upload and restart it forever, so it never appeared and kept costing frames.
-    if (!count) { state.inFlightKey = ''; state.inFlightZoom = 0; canvas.width = canvas.height = 0; return; }
-    let photo: THREE.Texture;
-    const bitmap = typeof createImageBitmap === 'function'
-      ? await createImageBitmap(canvas, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' }).catch(() => null)
-      : null;
-    if (signal.aborted) { bitmap?.close(); canvas.width = canvas.height = 0; return; }
-    if (bitmap) {
-      canvas.width = canvas.height = 0;
+      const bitmap = workerResult.bitmap;
       photo = new THREE.Texture(bitmap);
       photo.flipY = false;
       photo.addEventListener('dispose', () => bitmap.close());
     } else {
-      photo = new THREE.CanvasTexture(canvas);
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = grid * TILE_PX;
+      const context = canvas.getContext('2d')!;
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      const tiles: { x: number; y: number }[] = [];
+      for (let y = 0; y < grid; y++) for (let x = 0; x < grid; x++) tiles.push({ x, y });
+      tiles.sort((a, b) => Math.hypot(a.x - radius, a.y - radius) - Math.hypot(b.x - radius, b.y - radius));
+      let count = 0;
+      let sliceStart = performance.now();
+      async function read() {
+        while (!signal.aborted && tiles.length) {
+          const { x, y } = tiles.shift()!;
+          if (await tileCache.drawTile(context, x * TILE_PX, y * TILE_PX, zoom, west + x, north + y, signal)) count++;
+          const elapsed = performance.now() - sliceStart;
+          if (!hasFrameBudget(elapsed)) {
+            await yieldFrameWork(elapsed);
+            sliceStart = performance.now();
+          }
+        }
+      }
+      const workerCount = radius >= 3 ? 6 : radius >= 2 ? 5 : 3;
+      const workers = Array.from({ length: workerCount }, () => read());
+      await Promise.all(workers);
+      if (signal.aborted) { canvas.width = canvas.height = 0; return; }
+      // Keep the in-flight mark until install: clearing it here let the next update abort this sheet
+      // during bitmap decode/upload and restart it forever, so it never appeared and kept costing frames.
+      if (!count) { state.inFlightKey = ''; state.inFlightZoom = 0; canvas.width = canvas.height = 0; return; }
+      const bitmap = typeof createImageBitmap === 'function'
+        ? await createImageBitmap(canvas, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' }).catch(() => null)
+        : null;
+      if (signal.aborted) { bitmap?.close(); canvas.width = canvas.height = 0; return; }
+      if (bitmap) {
+        canvas.width = canvas.height = 0;
+        photo = new THREE.Texture(bitmap);
+        photo.flipY = false;
+        photo.addEventListener('dispose', () => bitmap.close());
+      } else {
+        photo = new THREE.CanvasTexture(canvas);
+      }
     }
     photo.colorSpace = THREE.SRGBColorSpace;
     photo.anisotropy = aniso;
@@ -320,7 +410,7 @@ export function regionalPhoto(
     }
     lastX = x; lastZ = z; lastTime = now;
     const maxZoom = options.maxZoom ?? 17;
-    const closeZoom = selectRegionalPhotoZoom(height, now < fastUntil, maxZoom, !!options.prefetch);
+    const closeZoom = selectRegionalPhotoZoom(height, now < fastUntil, maxZoom, !!options.prefetch, options.z17MaxAlt ?? 220);
     const coveredZoom = options.coveredZoom ?? 0;
 
     // 1. Always maintain a wide 5–7 km z15 mid-range backdrop unless a local district covers z15+.

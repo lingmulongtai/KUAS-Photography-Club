@@ -1,4 +1,11 @@
-export type QualityTier = 0 | 1 | 2 | 3;
+export type QualityTier = 0 | 1 | 2 | 3 | 4;
+export type QualityPreset = 'auto' | 'light' | 'standard' | 'high';
+
+export const QUALITY_PRESET_KEY = 'kuas-hero-quality-v1';
+
+export function parseQualityPreset(value: unknown): QualityPreset {
+  return value === 'light' || value === 'standard' || value === 'high' ? value : 'auto';
+}
 
 export interface RegionalQualityBudget {
   tier: QualityTier;
@@ -24,6 +31,46 @@ export interface RegionalQualityBudget {
   photoRadius: 1 | 2 | 3;
   /** Maximum live GSI orthophoto zoom level when close to the ground. */
   photoMaxZoom: 16 | 17;
+  /** Maximum altitude above ground (metres) at which z17 close-up orthophotos remain active. */
+  photoZ17MaxAlt: number;
+}
+
+export interface EffectBudget {
+  tier: QualityTier;
+  /** Enable volumetric crepuscular sun rays. */
+  sunRays: boolean;
+  /** Maximum offscreen render scale for volumetric sun rays (0 when disabled). */
+  sunRaysScale: number;
+  /** Cloud raymarch vertical step budget. */
+  cloudSteps: number;
+  /** Offscreen cloud volume scale when moving/exploring. */
+  cloudScale: number;
+  /** Pixel cap for offscreen cloud volume render target. */
+  cloudMaxPixels: number;
+  /** Pixel cap for temporal cloud history targets. */
+  cloudHistoryMaxPixels: number;
+  /** Enable planar water reflections near lakes/bay. */
+  waterReflection: boolean;
+  /** Offscreen planar water reflection render scale. */
+  waterReflectionScale: number;
+  /** Maximum planar reflection width in pixels. */
+  waterReflectionMaxWidth: number;
+  /** Sun shadow map resolution (square). */
+  shadowSize: number;
+  /** Scene HDR MSAA sample count (clamped to device maxSamples). */
+  msaaSamples: number;
+  /** Maximum bloom input width in CSS-equivalent pixels. */
+  bloomMaxWidth: number;
+  /** Traffic simulation update frequency cap (Hz). */
+  carsHz: number;
+  /** Fraction of city vehicles actively simulated per frame (0.15..1.0). */
+  carsFraction: number;
+  /** Forest tile cache byte budget. */
+  forestCacheBytes: number;
+  /** Maximum cached off-center terrain grids. */
+  terrainCacheLimit: number;
+  /** Maximum render pixel count before DPR is capped (expanded on Ultra for native HiDPI >= 2x). */
+  maxRenderPixels: number;
 }
 
 const BUDGETS: readonly RegionalQualityBudget[] = [
@@ -38,8 +85,9 @@ const BUDGETS: readonly RegionalQualityBudget[] = [
     groundLoad: 74000,
     groundUnload: 82000,
     groundConcurrency: 2,
-    photoRadius: 2,
+    photoRadius: 1,
     photoMaxZoom: 16,
+    photoZ17MaxAlt: 220,
   },
   {
     tier: 1,
@@ -54,6 +102,7 @@ const BUDGETS: readonly RegionalQualityBudget[] = [
     groundConcurrency: 2,
     photoRadius: 2,
     photoMaxZoom: 17,
+    photoZ17MaxAlt: 220,
   },
   {
     tier: 2,
@@ -68,6 +117,7 @@ const BUDGETS: readonly RegionalQualityBudget[] = [
     groundConcurrency: 3,
     photoRadius: 3,
     photoMaxZoom: 17,
+    photoZ17MaxAlt: 220,
   },
   {
     tier: 3,
@@ -82,11 +132,134 @@ const BUDGETS: readonly RegionalQualityBudget[] = [
     groundConcurrency: 3,
     photoRadius: 3,
     photoMaxZoom: 17,
+    photoZ17MaxAlt: 220,
+  },
+  {
+    tier: 4,
+    detailRadius: 7.5,
+    skylineRadius: 6.5,
+    buildingConcurrency: 4,
+    neighborhoodRadius: 6.6,
+    neighborhoodFalloff: 0.28,
+    groundFar: 124000,
+    groundLoad: 138000,
+    groundUnload: 148000,
+    groundConcurrency: 4,
+    photoRadius: 3,
+    photoMaxZoom: 17,
+    photoZ17MaxAlt: 420,
+  },
+];
+
+const EFFECT_BUDGETS: readonly EffectBudget[] = [
+  {
+    tier: 0,
+    sunRays: false,
+    sunRaysScale: 0,
+    cloudSteps: 20,
+    cloudScale: 0.42,
+    cloudMaxPixels: 640_000,
+    cloudHistoryMaxPixels: 900_000,
+    waterReflection: false,
+    waterReflectionScale: 0,
+    waterReflectionMaxWidth: 0,
+    shadowSize: 1024,
+    msaaSamples: 0,
+    bloomMaxWidth: 640,
+    carsHz: 15,
+    carsFraction: 0.28,
+    forestCacheBytes: 6_000_000,
+    terrainCacheLimit: 1,
+    maxRenderPixels: 3_600_000,
+  },
+  {
+    tier: 1,
+    sunRays: true,
+    sunRaysScale: 0.36,
+    cloudSteps: 28,
+    cloudScale: 0.5,
+    cloudMaxPixels: 1_000_000,
+    cloudHistoryMaxPixels: 1_500_000,
+    waterReflection: true,
+    waterReflectionScale: 0.35,
+    waterReflectionMaxWidth: 640,
+    shadowSize: 2048,
+    msaaSamples: 2,
+    bloomMaxWidth: 960,
+    carsHz: 30,
+    carsFraction: 0.55,
+    forestCacheBytes: 10_000_000,
+    terrainCacheLimit: 2,
+    maxRenderPixels: 6_220_800,
+  },
+  {
+    tier: 2,
+    sunRays: true,
+    sunRaysScale: 0.45,
+    cloudSteps: 38,
+    cloudScale: 0.625,
+    cloudMaxPixels: 1_000_000,
+    cloudHistoryMaxPixels: 2_140_000,
+    waterReflection: true,
+    waterReflectionScale: 0.5,
+    waterReflectionMaxWidth: 960,
+    shadowSize: 3072,
+    msaaSamples: 4,
+    bloomMaxWidth: 1280,
+    carsHz: 60,
+    carsFraction: 1,
+    forestCacheBytes: 16_000_000,
+    terrainCacheLimit: 3,
+    maxRenderPixels: 6_220_800,
+  },
+  {
+    tier: 3,
+    sunRays: true,
+    sunRaysScale: 0.5,
+    cloudSteps: 44,
+    cloudScale: 0.625,
+    cloudMaxPixels: 1_000_000,
+    cloudHistoryMaxPixels: 2_140_000,
+    waterReflection: true,
+    waterReflectionScale: 0.5,
+    waterReflectionMaxWidth: 960,
+    shadowSize: 4096,
+    msaaSamples: 4,
+    bloomMaxWidth: 1280,
+    carsHz: 60,
+    carsFraction: 1,
+    forestCacheBytes: 22_000_000,
+    terrainCacheLimit: 3,
+    maxRenderPixels: 6_220_800,
+  },
+  {
+    tier: 4,
+    sunRays: true,
+    sunRaysScale: 0.625,
+    cloudSteps: 56,
+    cloudScale: 1.0,
+    cloudMaxPixels: 2_600_000,
+    cloudHistoryMaxPixels: 3_600_000,
+    waterReflection: true,
+    waterReflectionScale: 0.65,
+    waterReflectionMaxWidth: 1280,
+    shadowSize: 6144,
+    msaaSamples: 8,
+    bloomMaxWidth: 1600,
+    carsHz: 60,
+    carsFraction: 1,
+    forestCacheBytes: 32_000_000,
+    terrainCacheLimit: 4,
+    maxRenderPixels: 9_600_000,
   },
 ];
 
 export function regionalBudgetForTier(tier: QualityTier): RegionalQualityBudget {
-  return BUDGETS[Math.max(0, Math.min(3, tier)) as QualityTier];
+  return BUDGETS[Math.max(0, Math.min(4, tier)) as QualityTier];
+}
+
+export function effectBudgetForTier(tier: QualityTier): EffectBudget {
+  return EFFECT_BUDGETS[Math.max(0, Math.min(4, tier)) as QualityTier];
 }
 
 export interface HardwareSpec {
@@ -137,15 +310,55 @@ export function detectQualityRange(spec: HardwareSpec): { initial: QualityTier; 
     return { initial: 1, max: spec.coarse ? 2 : 3 };
   }
   if (STRONG_GPU.test(renderer) && spec.cores >= 8 && (spec.memoryGb === undefined || spec.memoryGb >= 8)) {
-    return { initial: 3, max: 3 };
+    return { initial: 3, max: 4 };
   }
   return { initial: 2, max: 3 };
 }
 
+export interface PresetRange {
+  initial: QualityTier;
+  max: QualityTier;
+  dprCap: number | null;
+  preferUltra: boolean;
+}
+
+/** Map a user-selected quality preset onto tier bounds and DPR ceiling while preserving safe fallbacks. */
+export function resolvePresetRange(
+  base: { initial: QualityTier; max: QualityTier },
+  preset: QualityPreset,
+  renderer = '',
+): PresetRange {
+  const software = SOFTWARE_RENDERER.test(renderer);
+  switch (preset) {
+    case 'light':
+      return { initial: 0, max: 0, dprCap: 1.25, preferUltra: false };
+    case 'standard':
+      return {
+        initial: Math.min(2, base.initial) as QualityTier,
+        max: Math.min(2, base.max) as QualityTier,
+        dprCap: 1.5,
+        preferUltra: false,
+      };
+    case 'high':
+      if (software) return { initial: 0, max: 1, dprCap: 1.25, preferUltra: false };
+      return {
+        initial: Math.max(base.initial, base.max >= 3 ? 3 : 2) as QualityTier,
+        max: 4,
+        dprCap: null,
+        preferUltra: true,
+      };
+    case 'auto':
+    default:
+      return { initial: base.initial, max: base.max, dprCap: null, preferUltra: false };
+  }
+}
+
 export interface AdaptiveQualityState {
   tier: QualityTier;
+  preset: QualityPreset;
   pixelRatio: number;
   budget: RegionalQualityBudget;
+  effects: EffectBudget;
   tierChanged: boolean;
   dprChanged: boolean;
 }
@@ -155,16 +368,31 @@ export interface AdaptiveQualityState {
  * sustained FPS drops, and smoothly restores sharpness and higher draw-distance tiers once
  * frame pacing shows steady headroom.
  */
-export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number) {
-  const { initial, max: maxTier } = detectQualityRange(spec);
+export function createAdaptiveQuality(
+  spec: HardwareSpec,
+  initialMaxDpr: number,
+  initialPreset: QualityPreset = 'auto',
+) {
+  const baseRange = detectQualityRange(spec);
   const renderer = spec.renderer ?? '';
-  let tier: QualityTier = initial;
+  const strongGpu = STRONG_GPU.test(renderer);
+  let preset: QualityPreset = parseQualityPreset(initialPreset);
+  let range = resolvePresetRange(baseRange, preset, renderer);
+  let tier: QualityTier = range.initial;
   const minDpr = !SOFTWARE_RENDERER.test(renderer) && initialMaxDpr >= 1.75 && spec.quality >= 0.8 ? 1.25 : 0.75;
-  let maxDpr = Math.max(minDpr, initialMaxDpr);
+  let baseMaxDpr = Math.max(minDpr, initialMaxDpr);
+  const computeMaxDpr = (rawMax: number, cap: number | null) => {
+    const capped = cap !== null ? Math.min(rawMax, cap) : rawMax;
+    const floor = capped >= 1.75 ? minDpr : 0.75;
+    return Math.max(floor, capped);
+  };
+  let maxDpr = computeMaxDpr(baseMaxDpr, range.dprCap);
   let pixelRatio = maxDpr;
   let emaMs = 16.67;
   let slowSeconds = 0;
   let fastSeconds = 0;
+  let ultraHeadroomSeconds = 0;
+  let ultraOverloadSeconds = 0;
   let lastChangeAt = -Infinity;
   let promoteCooldown = 6;
   let startedAt: number | undefined;
@@ -175,8 +403,10 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
   function snapshot(tierChanged = false, dprChanged = false): AdaptiveQualityState {
     return {
       tier,
+      preset,
       pixelRatio,
       budget: regionalBudgetForTier(tier),
+      effects: effectBudgetForTier(tier),
       tierChanged,
       dprChanged,
     };
@@ -184,12 +414,49 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
 
   return {
     get tier() { return tier; },
-    get maxTier() { return maxTier; },
+    get maxTier() { return range.max; },
+    get preset() { return preset; },
+    get dprCap() { return range.dprCap; },
     get pixelRatio() { return pixelRatio; },
     get budget() { return regionalBudgetForTier(tier); },
+    get effects() { return effectBudgetForTier(tier); },
+    setPreset(nextPreset: QualityPreset): AdaptiveQualityState {
+      const normalized = parseQualityPreset(nextPreset);
+      if (normalized === preset) return snapshot();
+      const prevTier = tier;
+      const prevDpr = pixelRatio;
+      preset = normalized;
+      range = resolvePresetRange(baseRange, preset, renderer);
+      slowSeconds = 0;
+      fastSeconds = 0;
+      ultraHeadroomSeconds = 0;
+      ultraOverloadSeconds = 0;
+      lastChangeAt = -Infinity;
+      promoteCooldown = 6;
+      if (preset === 'light') {
+        tier = 0;
+      } else if (preset === 'standard') {
+        tier = Math.min(tier, range.max) as QualityTier;
+      } else if (preset === 'high') {
+        tier = Math.max(tier, range.initial) as QualityTier;
+      } else {
+        tier = Math.max(0, Math.min(range.max, tier)) as QualityTier;
+      }
+      const prevMax = maxDpr;
+      maxDpr = computeMaxDpr(baseMaxDpr, range.dprCap);
+      const floor = activeMinDpr();
+      if (pixelRatio > maxDpr) {
+        pixelRatio = maxDpr;
+      } else if (preset === 'high' || Math.abs(pixelRatio - prevMax) < 1e-3) {
+        pixelRatio = maxDpr;
+      }
+      if (pixelRatio < floor) pixelRatio = floor;
+      return snapshot(tier !== prevTier, Math.abs(pixelRatio - prevDpr) > 1e-3);
+    },
     setMaxDpr(nextMax: number) {
-      const floor = nextMax >= 1.75 ? minDpr : 0.75;
-      const clamped = Math.max(floor, nextMax);
+      baseMaxDpr = Math.max(0.75, nextMax);
+      const clamped = computeMaxDpr(baseMaxDpr, range.dprCap);
+      const floor = clamped >= 1.75 ? minDpr : 0.75;
       const prevMax = maxDpr;
       maxDpr = clamped;
       if (pixelRatio > clamped) {
@@ -202,7 +469,7 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
       }
       return pixelRatio;
     },
-    step(dt: number, nowSec: number, settleHold = false): AdaptiveQualityState {
+    step(dt: number, nowSec: number, settleHold = false, gpuMs: number | null = null): AdaptiveQualityState {
       if (dt <= 0 || !Number.isFinite(dt)) return snapshot();
       startedAt ??= nowSec;
       // Ignore single-frame spikes (tab switch / initial shader compile) so they never permanently latch low quality.
@@ -212,7 +479,33 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
       if (settleHold || nowSec - startedAt < 3.5) {
         slowSeconds = 0;
         fastSeconds = 0;
+        ultraHeadroomSeconds = 0;
+        ultraOverloadSeconds = 0;
         return snapshot();
+      }
+
+      const validGpuMs = gpuMs !== null && Number.isFinite(gpuMs) && gpuMs > 0 ? gpuMs : null;
+
+      // Step down fast from Ultra (tier 4) as soon as GPU frame time or pacing loses headroom.
+      if (tier === 4) {
+        const ultraHeavy = (validGpuMs !== null && validGpuMs > 17.5) || emaMs > 23.5;
+        if (ultraHeavy) {
+          ultraOverloadSeconds += dt;
+          if (ultraOverloadSeconds >= 1.2) {
+            ultraOverloadSeconds = 0;
+            ultraHeadroomSeconds = 0;
+            slowSeconds = 0;
+            fastSeconds = 0;
+            lastChangeAt = nowSec;
+            promoteCooldown = Math.min(18, promoteCooldown * 1.5);
+            tier = 3;
+            return snapshot(true, false);
+          }
+        } else {
+          ultraOverloadSeconds = Math.max(0, ultraOverloadSeconds - dt * 1.5);
+        }
+      } else {
+        ultraOverloadSeconds = 0;
       }
 
       const isSlow = emaMs > 30; // < ~33 FPS sustained
@@ -221,6 +514,7 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
       if (isSlow) {
         slowSeconds += dt;
         fastSeconds = Math.max(0, fastSeconds - dt * 2);
+        ultraHeadroomSeconds = 0;
       } else if (isFast) {
         fastSeconds += dt;
         slowSeconds = Math.max(0, slowSeconds - dt * 2);
@@ -229,8 +523,35 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
         fastSeconds = Math.max(0, fastSeconds - dt * 0.5);
       }
 
-      // Downgrade quickly when frame rate stays below target for > 2.2 s.
-      if (slowSeconds >= 2.2 && nowSec - lastChangeAt >= 4.5) {
+      // Measure sustained GPU headroom for promoting into Ultra (tier 4); prefer GPU timer queries over vsync-capped rAF FPS.
+      if (tier === 3 && range.max >= 4 && pixelRatio >= maxDpr - 1e-3) {
+        const gpuLimit = range.preferUltra ? 15.2 : 13.8;
+        const emaLimit = range.preferUltra ? 20.0 : 19.0;
+        const fallbackEma = range.preferUltra ? 18.5 : 15.0;
+        const hasUltraHeadroom = validGpuMs !== null
+          ? (validGpuMs < gpuLimit && emaMs < emaLimit)
+          : ((strongGpu || range.preferUltra) && emaMs < fallbackEma);
+        if (hasUltraHeadroom) {
+          ultraHeadroomSeconds += dt;
+        } else {
+          ultraHeadroomSeconds = Math.max(0, ultraHeadroomSeconds - dt * 2);
+        }
+        const neededSec = validGpuMs !== null ? (range.preferUltra ? 2.5 : 3.5) : (range.preferUltra ? 3.0 : 5.0);
+        if (ultraHeadroomSeconds >= neededSec && nowSec - lastChangeAt >= promoteCooldown) {
+          ultraHeadroomSeconds = 0;
+          fastSeconds = 0;
+          slowSeconds = 0;
+          lastChangeAt = nowSec;
+          tier = 4;
+          return snapshot(true, false);
+        }
+      } else {
+        ultraHeadroomSeconds = 0;
+      }
+
+      // Downgrade quickly when frame rate stays below target; react faster under severe (<20 fps) stall.
+      const downgradeCooldown = emaMs > 50 ? 2.2 : 4.5;
+      if (slowSeconds >= 2.2 && nowSec - lastChangeAt >= downgradeCooldown) {
         slowSeconds = 0;
         fastSeconds = 0;
         lastChangeAt = nowSec;
@@ -251,7 +572,7 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
         }
       }
 
-      // Recover sharpness first, then promote regional draw-distance tier when headroom is steady.
+      // Recover sharpness first, then promote regional draw-distance tier (up to 3; tier 4 uses GPU headroom above).
       if (fastSeconds >= 3.0 && nowSec - lastChangeAt >= promoteCooldown) {
         fastSeconds = 0;
         slowSeconds = 0;
@@ -261,7 +582,8 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
           pixelRatio = Math.min(maxDpr, Math.round((pixelRatio + dprStep) * 1000) / 1000);
           return snapshot(false, true);
         }
-        if (tier < maxTier && emaMs < 18.5) {
+        const regularMax = Math.min(3, range.max);
+        if (tier < regularMax && emaMs < 18.5) {
           tier = (tier + 1) as QualityTier;
           return snapshot(true, false);
         }

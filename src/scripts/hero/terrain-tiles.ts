@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { releaseAttributeOnUpload } from './geometry-memory.ts';
 
 /** Tiles share the original vertices, so culling works for both the eye and the sun without cracks. */
 export function terrainTiles(positions: Float32Array, segments: number, material: THREE.Material) {
@@ -6,6 +7,7 @@ export function terrainTiles(positions: Float32Array, segments: number, material
   const position = new THREE.BufferAttribute(positions, 3);
   const indices = new Uint32Array(6 * segments * segments);
   const index = new THREE.BufferAttribute(indices, 1);
+  releaseAttributeOnUpload(index);
   const mesh = new THREE.Group();
   const tiles: { geometry: THREE.BufferGeometry; x0: number; x1: number; z0: number; z1: number }[] = [];
   let next = 0;
@@ -54,6 +56,7 @@ export function terrainTiles(positions: Float32Array, segments: number, material
   }
   farGeometry.setAttribute('position',position);
   farGeometry.setIndex(farIndices);
+  releaseAttributeOnUpload(farGeometry.index);
   const distant=new THREE.Mesh(farGeometry,material);
   distant.frustumCulled=false;
   const near=mesh.children.slice();

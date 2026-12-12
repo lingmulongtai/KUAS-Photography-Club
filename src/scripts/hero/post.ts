@@ -198,8 +198,10 @@ export function createPost(
   sunRaysPass?: Pass,
 ) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  const sceneTarget = new THREE.WebGLRenderTarget(1, 1, {
-    type: THREE.HalfFloatType, samples, resolveDepthBuffer: true, storeMultisampledDepthBuffer: false,
+  const maxSamples = Math.max(0, renderer.capabilities?.maxSamples ?? 4);
+  let currentSamples = Math.max(0, Math.min(maxSamples, Math.round(samples)));
+  let sceneTarget = new THREE.WebGLRenderTarget(1, 1, {
+    type: THREE.HalfFloatType, samples: currentSamples, resolveDepthBuffer: true, storeMultisampledDepthBuffer: false,
     depthTexture: new THREE.DepthTexture(1, 1),
   });
   const scenePass = new RenderPass(scene, camera);
@@ -224,10 +226,11 @@ export function createPost(
   // shrink again whenever the frame rate guard lowers the resolution.
   let cssWidth = 1;
   let cssHeight = 1;
+  let bloomMaxWidth = 1280;
   const sizeBloom = bloom.setSize.bind(bloom);
   bloom.setSize = (w: number, h: number) => {
-    const bw = Math.min(cssWidth, 1280);
-    const bh = Math.min(cssHeight, Math.max(1, Math.round(1280 * cssHeight / Math.max(1, cssWidth))));
+    const bw = Math.min(cssWidth, bloomMaxWidth);
+    const bh = Math.min(cssHeight, Math.max(1, Math.round(bloomMaxWidth * cssHeight / Math.max(1, cssWidth))));
     sizeBloom(bw, bh);
     bright.uniforms.uTexel.value.set(1 / w, 1 / h);
     bright.uniforms.uSpan.value = w / Math.max(1, Math.round(bw / 2));
@@ -269,9 +272,43 @@ export function createPost(
   return {
     composer,
     bloom,
-    depthTexture: sceneTarget.depthTexture,
+    get depthTexture() { return sceneTarget.depthTexture; },
     get width() { return sceneTarget.width; },
     get height() { return sceneTarget.height; },
+    get samples() { return currentSamples; },
+    setQuality(options: {
+      samples?: number;
+      bloomMaxWidth?: number;
+      onDepthTextureChange?: (depth: THREE.DepthTexture | null) => void;
+    }) {
+      if (typeof options.samples === 'number' && Number.isFinite(options.samples)) {
+        const nextSamples = Math.max(0, Math.min(maxSamples, Math.round(options.samples)));
+        if (nextSamples !== currentSamples) {
+          currentSamples = nextSamples;
+          const prev = sceneTarget;
+          const next = new THREE.WebGLRenderTarget(prev.width, prev.height, {
+            type: THREE.HalfFloatType,
+            samples: currentSamples,
+            resolveDepthBuffer: true,
+            storeMultisampledDepthBuffer: false,
+            depthTexture: new THREE.DepthTexture(prev.width, prev.height),
+          });
+          sceneTarget = next;
+          sanitize.uniforms.sceneHDR.value = next.texture;
+          bright.uniforms.uDepth.value = next.depthTexture;
+          options.onDepthTextureChange?.(next.depthTexture);
+          prev.depthTexture?.dispose();
+          prev.dispose();
+        }
+      }
+      if (typeof options.bloomMaxWidth === 'number' && Number.isFinite(options.bloomMaxWidth)) {
+        const nextBloom = Math.max(320, Math.min(1600, Math.round(options.bloomMaxWidth)));
+        if (nextBloom !== bloomMaxWidth) {
+          bloomMaxWidth = nextBloom;
+          if (cssWidth > 1 && cssHeight > 1) bloom.setSize(sceneTarget.width, sceneTarget.height);
+        }
+      }
+    },
     async prepare(object: THREE.Object3D) {
       if (renderer.extensions.has('KHR_parallel_shader_compile')) {
         // RenderPass uses a linear HDR target. Compiling against the canvas would cache a

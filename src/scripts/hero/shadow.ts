@@ -15,6 +15,7 @@ export const SHADOW_LAYER = 1;
  * texture with hardware comparison, which gives bilinear-filtered shadow edges.
  */
 export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scene, env: Env, size: number) {
+  let shadowSize = Math.max(1, Math.round(size));
   const depth = new THREE.DepthTexture(1, 1);
   depth.compareFunction = THREE.LessEqualCompare;
   depth.minFilter = THREE.LinearFilter;
@@ -42,7 +43,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
     renderer.setRenderTarget(prev);
   }
   clearShadow();
-  env.uShadowTexel.value.set(1 / size, 1 / size);
+  env.uShadowTexel.value.set(1 / shadowSize, 1 / shadowSize);
 
   const region = new THREE.Box3(new THREE.Vector3(-7500, 0, -6000), new THREE.Vector3(3200, 450, 6000));
   const center = new THREE.Vector3();
@@ -106,7 +107,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
     camera.far = -minZ + 50;
     camera.updateProjectionMatrix();
     env.uShadowMatrix.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    env.uShadowWorld.value = Math.max(maxX - minX, maxY - minY) / size;
+    env.uShadowWorld.value = Math.max(maxX - minX, maxY - minY) / shadowSize;
     const grazing = 1 + 2.5 * Math.max(0, 1 - shadowDir.y / 0.12);
     env.uShadowBias.value = (1.5 * grazing) / (camera.far - camera.near);
   }
@@ -149,6 +150,14 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
       region.copy(box);
       dirty = true;
     },
+    /** Resize the shadow map dynamically when the quality tier changes. */
+    setSize(nextSize: number) {
+      const clamped = Math.max(1, Math.min(renderer.capabilities?.maxTextureSize || 8192, Math.round(nextSize)));
+      if (clamped === shadowSize) return;
+      shadowSize = clamped;
+      env.uShadowTexel.value.set(1 / shadowSize, 1 / shadowSize);
+      dirty = true;
+    },
     invalidate(immediate = true) {
       if (immediate) dirty = true;
       else softDirty = true;
@@ -175,7 +184,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
       dirty = false;
       softDirty = false;
       last.copy(sunDir);
-      if (target.width !== size) target.setSize(size, size);
+      if (target.width !== shadowSize) target.setSize(shadowSize, shadowSize);
       fit(sunDir);
       visitVisible(scene);
       const prevTarget = renderer.getRenderTarget();

@@ -34,7 +34,8 @@ const createFallbackShadowDepth = () => {
  */
 export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
   const steps = quality >= 0.95 ? 24 : quality > 0.75 ? 20 : 14;
-  const maxScale = quality > 0.75 ? 0.5 : 0.4;
+  let budgetEnabled = true;
+  let maxScale = quality > 0.75 ? 0.5 : 0.4;
   const rayTarget = new THREE.WebGLRenderTarget(1, 1, {
     type: THREE.HalfFloatType,
     minFilter: THREE.NearestFilter,
@@ -374,6 +375,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
   const clearColor = new THREE.Color();
 
   const shouldDraw = () =>
+    budgetEnabled &&
     !failed &&
     Boolean(depthTexture) &&
     env.uCloudShadowOn.value >= 0.5 &&
@@ -496,6 +498,12 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
       depthTexture = texture;
       rayUniforms.uSceneDepth.value = texture;
       compositeUniforms.uSceneDepth.value = texture;
+    },
+    setBudget(enabled: boolean, nextScale?: number) {
+      budgetEnabled = enabled;
+      if (typeof nextScale === 'number' && Number.isFinite(nextScale) && nextScale > 0) {
+        maxScale = Math.max(0.25, Math.min(0.75, nextScale));
+      }
     },
     restored() {
       failed = false;

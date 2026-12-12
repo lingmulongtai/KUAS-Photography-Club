@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {CLOUD_SHADOW_GLSL,ENV_GLSL,type Env} from './env';
 import type {Box} from './geo';
+import {releaseAttributeOnUpload} from './geometry-memory.ts';
 
 export type OverviewBuilding = [number,number,number,number,number,number,number];
 
@@ -38,5 +39,6 @@ export async function buildSouthOverview(env:Env,buildings:OverviewBuilding[],gr
   }
   mesh.instanceMatrix.needsUpdate=true;
   mesh.computeBoundingSphere();
+  releaseAttributeOnUpload(mesh.instanceMatrix);
   return batch;
 }
