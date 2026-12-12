@@ -6,6 +6,7 @@ import {
   photoFor,
   pxToSpin,
   stepSpinVelocity,
+  wrapAngle,
   type ReelLayout,
 } from './pose';
 import type { ReelCard } from '../../data/reel-placeholders';
@@ -63,7 +64,6 @@ export function mountReel(root: HTMLElement) {
     const p = photos[index];
     const el = slots[slot];
     const img = el.querySelector<HTMLImageElement>('[data-front-img]') ?? el.querySelector('img')!;
-    const backImg = el.querySelector<HTMLImageElement>('[data-back-img]');
     const art = el.querySelector<HTMLElement>('[data-art]')!;
     el.classList.toggle('is-art', !p.src);
     if (p.src) {
@@ -81,20 +81,12 @@ export function mountReel(root: HTMLElement) {
       }
       el.classList.toggle('is-loaded', img.complete && img.naturalWidth > 0);
       img.alt = p.alt;
-      if (backImg) {
-        backImg.hidden = false;
-        if (backImg.getAttribute('src') !== p.src) backImg.src = p.src;
-      }
       art.hidden = true;
     } else {
       el.classList.remove('is-loaded');
       img.hidden = true;
       img.removeAttribute('src');
       img.alt = '';
-      if (backImg) {
-        backImg.hidden = true;
-        backImg.removeAttribute('src');
-      }
       art.hidden = false;
       art.style.setProperty('--art', p.art ?? '');
       art.querySelector('[data-art-name]')!.textContent = p.title;
@@ -137,10 +129,17 @@ export function mountReel(root: HTMLElement) {
     });
   });
 
-  /* ---- populate initial slots and preload nearby photos ---- */
+  /* ---- populate front-facing slots first so visible cards paint immediately ---- */
   const firstCount = Math.min(layout.count, slots.length);
-  for (let i = 0; i < firstCount; i++) {
-    const index = photoFor(i, Math.round(i / layout.count), layout.count, photos.length);
+  const byFront = Array.from({ length: firstCount }, (_, i) => i).sort(
+    (a, b) => Math.abs(wrapAngle((a / layout.count) * TAU)) - Math.abs(wrapAngle((b / layout.count) * TAU)),
+  );
+  for (const i of byFront) {
+    const pose = cardPose(i, layout, spin);
+    if (!pose.visible) continue;
+    const index = photoFor(i, pose.cycle, layout.count, photos.length);
+    const img = slots[i].querySelector<HTMLImageElement>('[data-front-img]') ?? slots[i].querySelector('img');
+    if (img) img.fetchPriority = i === 0 ? 'high' : 'auto';
     show(i, index);
   }
 
@@ -396,7 +395,7 @@ export function mountReel(root: HTMLElement) {
       const front = pose.visible && Math.abs(pose.angle) < 0.9;
       setFront(i, front);
       const targetIdx = photoFor(i, pose.cycle, layout.count, photos.length);
-      if (shown[i] === -1) show(i, targetIdx, false, false);
+      if (shown[i] === -1) show(i, targetIdx, false, !pose.visible);
       else if (!pose.visible) show(i, targetIdx, false, true);
 
       if (Math.abs(pose.angle) < bestAbsAngle) {

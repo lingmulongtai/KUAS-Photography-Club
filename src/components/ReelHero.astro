@@ -70,10 +70,6 @@ const t = en
               <small data-meta></small>
             </span>
           </span>
-          <span class="face back" aria-hidden="true">
-            <img data-back-img alt="" decoding="async" draggable="false" hidden />
-            <span class="mark">KUAS<br />PHOTO</span>
-          </span>
         </a>
       ))}
     </div>
@@ -105,10 +101,11 @@ const t = en
 <style>
   .reel {
     scroll-margin-top: var(--header-h, 64px);
-    --card-w: 300px;
+    --card-w: 320px;
+    --card-h: calc(var(--card-w) * 4 / 3);
     --reel-ground: var(--brand-pale);
     position: relative;
-    height: clamp(560px, 82vh, 780px);
+    height: clamp(600px, 82vh, 780px);
     overflow: hidden;
     isolation: isolate;
     background:
@@ -120,7 +117,7 @@ const t = en
   /* inside a page, between the page's own sections */
   .reel.is-section {
     --reel-ground: var(--base);
-    height: clamp(540px, 78vh, 720px);
+    height: clamp(580px, 80vh, 740px);
     margin-bottom: 0;
     border-top: 1px solid var(--line);
   }
@@ -184,8 +181,8 @@ const t = en
     position: absolute;
     inset: 0;
     z-index: 1;
-    perspective: var(--p, 900px);
-    perspective-origin: 50% 40%;
+    perspective: var(--p, 1500px);
+    perspective-origin: 50% 37%;
     touch-action: pan-y;
     cursor: grab;
     outline: none;
@@ -202,7 +199,7 @@ const t = en
   .reel-ring {
     position: absolute;
     left: 50%;
-    top: 40%;
+    top: 37%;
     width: 0;
     height: 0;
     transform-style: preserve-3d;
@@ -211,9 +208,9 @@ const t = en
   .reel-card {
     position: absolute;
     left: calc(var(--card-w) / -2);
-    top: calc(var(--card-w) * -8 / 9);
+    top: calc(var(--card-h) / -2);
     width: var(--card-w);
-    aspect-ratio: 9 / 16;
+    height: var(--card-h);
     transform-style: preserve-3d;
     opacity: 0;
     color: var(--on-dark);
@@ -281,7 +278,7 @@ const t = en
   :global(html[lang='en']) .art-name {
     writing-mode: horizontal-tb;
     max-width: 50%;
-    margin-top: calc(var(--card-w) * 16 / 9 * 0.3 - 0.6em);
+    margin-top: calc(var(--card-h) * 0.3 - 0.6em);
     text-align: center;
     font-size: clamp(16px, 1.8vw, 24px);
     letter-spacing: 0.02em;
@@ -333,48 +330,18 @@ const t = en
     border-radius: 3px;
   }
 
-  /* the back of a card: show the mirrored photograph once published, or the stock logo for placeholders */
-  .back {
-    transform: rotateY(180deg);
-    display: grid;
-    place-items: center;
-    border: 1px solid var(--line);
-    background:
-      radial-gradient(circle at 50% 46%, transparent 0 27%, var(--brand) 27.5% 29%, transparent 29.5%),
-      var(--raise);
-    box-shadow: 0 10px 30px rgba(16, 39, 44, 0.12);
-  }
-
-  .back img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    transform: scaleX(-1);
-    filter: brightness(0.78) saturate(0.9);
-  }
-
-  .back img[hidden] {
-    display: none;
-  }
-
-  .reel-card:not(.is-art) .back .mark {
-    display: none;
-  }
-
-  .mark {
-    font: 700 11px/1.3 var(--latin);
-    letter-spacing: 0.24em;
-    text-align: center;
-    color: var(--accent);
-  }
-
   /* ---- title, over a shade of the band so it stays readable ---- */
   .copy {
     position: absolute;
     inset: auto 0 0;
     z-index: 2;
-    padding: clamp(80px, 14vh, 140px) 0 clamp(24px, 4vw, 44px);
-    background: linear-gradient(to top, var(--reel-ground) 34%, transparent);
+    padding: clamp(52px, 8vh, 92px) 0 clamp(24px, 4vw, 40px);
+    background: linear-gradient(
+      to top,
+      var(--reel-ground) 44%,
+      color-mix(in srgb, var(--reel-ground) 72%, transparent) 72%,
+      transparent
+    );
     pointer-events: none;
   }
 
@@ -446,16 +413,17 @@ const t = en
   }
 
   @media (max-width: 700px) {
-    .reel {
-      height: clamp(560px, 86vh, 720px);
+    .reel,
+    .reel.is-section {
+      height: clamp(580px, 82vh, 700px);
     }
 
     .reel-stage {
-      perspective-origin: 50% 31%;
+      perspective-origin: 50% 34%;
     }
 
     .reel-ring {
-      top: 31%;
+      top: 34%;
     }
 
     .copy .wrap {
