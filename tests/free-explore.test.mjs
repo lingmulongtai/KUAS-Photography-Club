@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  EXPLORE_CEILING,
   ORBIT_PITCH_MAX,
   ORBIT_PITCH_MIN,
   applyAltitudePreset,
@@ -247,4 +248,32 @@ test('zoomExplorerTowardRay moves toward ray without breaching floor and applyAl
   const ae = applyAltitudePreset(low, 'aerial', ground);
   assert.equal(low.y, 930);
   assert.equal(ae.pitchDeg, -42);
+});
+
+test('zoomExplorerTowardRay stops zoom-out at EXPLORE_CEILING without sliding backwards', () => {
+  assert.equal(EXPLORE_CEILING, 3000);
+  const ground = () => 50;
+  const ray = { x: 0, y: -0.5, z: -0.866 };
+
+  const atCeiling = { x: 0, y: 3000, z: 0 };
+  zoomExplorerTowardRay(atCeiling, ray, 0.7, ground);
+  assert.deepEqual(atCeiling, { x: 0, y: 3000, z: 0 });
+
+  const nearCeiling = { x: 0, y: 2900, z: 0 };
+  zoomExplorerTowardRay(nearCeiling, ray, 0.3, ground);
+  assert.ok(nearCeiling.y <= 3000 && nearCeiling.y >= 2999, `expected y in [2999, 3000], got ${nearCeiling.y}`);
+  const dyMove = nearCeiling.y - 2900;
+  const xzMove = Math.hypot(nearCeiling.x, nearCeiling.z);
+  assert.ok(Math.abs(xzMove - dyMove * (0.866 / 0.5)) < 1e-6, `expected xzMove=${dyMove * (0.866 / 0.5)}, got ${xzMove}`);
+
+  // A shallow view climbs instead of sliding far backwards.
+  const shallow = { x: 0, y: 150, z: 0 };
+  const a = -8 * Math.PI / 180;
+  zoomExplorerTowardRay(shallow, { x: 0, y: Math.sin(a), z: -Math.cos(a) }, 0.7, ground);
+  assert.ok(shallow.y > 150 && shallow.z > 0);
+  assert.ok(shallow.z <= (shallow.y - 150) * 1.75 + 1e-9, `slid ${shallow.z} m for ${shallow.y - 150} m of climb`);
+
+  const zoomInAtCeiling = { x: 0, y: 3000, z: 0 };
+  zoomExplorerTowardRay(zoomInAtCeiling, ray, 2, ground);
+  assert.ok(zoomInAtCeiling.z < 0 && zoomInAtCeiling.y < 3000);
 });

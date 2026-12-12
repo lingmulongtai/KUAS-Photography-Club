@@ -6,6 +6,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
 
 export const ORBIT_PITCH_MIN = -88;
 export const ORBIT_PITCH_MAX = -5;
+export const EXPLORE_CEILING = 3000;
 
 export interface ExplorerPose {
   x: number;
@@ -43,7 +44,7 @@ export function moveExplorer(p:{x:number;y:number;z:number},yaw:number,forward:n
   const speed=fast?650:180,a=yaw*Math.PI/180,n=Math.max(1,Math.hypot(forward,side,up)),step=Math.min(.1,Math.max(0,seconds))*speed/n;
   p.x=Math.max(bounds[0]+500,Math.min(bounds[2]-500,p.x+(Math.sin(a)*forward+Math.cos(a)*side)*step));
   p.z=Math.max(bounds[1]+500,Math.min(bounds[3]-500,p.z+(-Math.cos(a)*forward+Math.sin(a)*side)*step));
-  p.y=Math.max(ground(p.x,p.z)+25,Math.min(3000,p.y+up*step));
+  p.y=Math.max(ground(p.x,p.z)+25,Math.min(EXPLORE_CEILING,p.y+up*step));
   return p;
 }
 
@@ -58,7 +59,7 @@ export function clampExplorerPosition(
 ) {
   p.x = Math.max(bounds[0] + 500, Math.min(bounds[2] - 500, p.x));
   p.z = Math.max(bounds[1] + 500, Math.min(bounds[3] - 500, p.z));
-  p.y = Math.max(ground(p.x, p.z) + 25, Math.min(3000, p.y));
+  p.y = Math.max(ground(p.x, p.z) + 25, Math.min(EXPLORE_CEILING, p.y));
   return p;
 }
 
@@ -457,9 +458,9 @@ function placeCameraOnOrbitRay(
     }
   }
 
-  // Keep under the 3000m altitude ceiling along the same pivot ray so the pivot stays centered.
-  if (cand.y > 3000 && -cand.fwd.y > 1e-4) {
-    const maxCeilingDist = (3000 - orbit.pivotY) / -cand.fwd.y;
+  // Keep under the altitude ceiling along the same pivot ray so the pivot stays centered.
+  if (cand.y > EXPLORE_CEILING && -cand.fwd.y > 1e-4) {
+    const maxCeilingDist = (EXPLORE_CEILING - orbit.pivotY) / -cand.fwd.y;
     if (maxCeilingDist >= 35) {
       usedDist = Math.min(usedDist, maxCeilingDist);
       cand = evalAt(pitch, usedDist);
@@ -619,11 +620,24 @@ export function zoomExplorerTowardRay(
   const dy = rayDir.y / len;
   const dz = rayDir.z / len;
   const agl = Math.max(25, p.y - ground(p.x, p.z));
+  if (factor < 1) {
+    // Zoom out climbs: each notch scales the height above ground, backing away along the
+    // ray but never flatter than ~30°, so shallow views do not slide kilometres backwards.
+    const rise = Math.min(EXPLORE_CEILING - p.y, agl * (1 / factor - 1));
+    if (rise <= 1) return p;
+    const flat = Math.hypot(dx, dz);
+    if (flat > 1e-6) {
+      const run = rise * Math.min(1.75, flat / Math.max(1e-3, -dy));
+      p.x -= (dx / flat) * run;
+      p.z -= (dz / flat) * run;
+    }
+    p.y += rise;
+    return clampExplorerPosition(p, ground, bounds);
+  }
   const hitDist = dy < -0.05
     ? Math.min(6000, Math.max(40, -agl / dy))
     : Math.min(6000, Math.max(120, agl * 2.5));
-  const rawTravel = factor > 1 ? hitDist * (1 - 1 / factor) : -hitDist * (1 / factor - 1);
-  const travel = Math.max(-1800, Math.min(1800, rawTravel));
+  const travel = Math.min(1800, hitDist * (1 - 1 / factor));
   p.x += dx * travel;
   p.y += dy * travel;
   p.z += dz * travel;
