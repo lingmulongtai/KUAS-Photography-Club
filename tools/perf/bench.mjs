@@ -295,7 +295,11 @@ try {
     results.push(await runSingle(tempProfileDir, 'warm', opts.screenshots));
   }
 } finally {
-  fs.rmSync(tempProfileDir, { recursive: true, force: true });
+  try {
+    fs.rmSync(tempProfileDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 250 });
+  } catch {
+    // Windows Edge may hold a profile lock briefly after context.close(); ignore cleanup EPERM.
+  }
 }
 
 const payload = results.length === 1 ? results[0] : results;
