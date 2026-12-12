@@ -1,4 +1,11 @@
 export type QualityTier = 0 | 1 | 2 | 3 | 4;
+export type QualityPreset = 'auto' | 'light' | 'standard' | 'high';
+
+export const QUALITY_PRESET_KEY = 'kuas-hero-quality-v1';
+
+export function parseQualityPreset(value: unknown): QualityPreset {
+  return value === 'light' || value === 'standard' || value === 'high' ? value : 'auto';
+}
 
 export interface RegionalQualityBudget {
   tier: QualityTier;
@@ -308,8 +315,47 @@ export function detectQualityRange(spec: HardwareSpec): { initial: QualityTier; 
   return { initial: 2, max: 3 };
 }
 
+export interface PresetRange {
+  initial: QualityTier;
+  max: QualityTier;
+  dprCap: number | null;
+  preferUltra: boolean;
+}
+
+/** Map a user-selected quality preset onto tier bounds and DPR ceiling while preserving safe fallbacks. */
+export function resolvePresetRange(
+  base: { initial: QualityTier; max: QualityTier },
+  preset: QualityPreset,
+  renderer = '',
+): PresetRange {
+  const software = SOFTWARE_RENDERER.test(renderer);
+  switch (preset) {
+    case 'light':
+      return { initial: 0, max: 0, dprCap: 1.25, preferUltra: false };
+    case 'standard':
+      return {
+        initial: Math.min(2, base.initial) as QualityTier,
+        max: Math.min(2, base.max) as QualityTier,
+        dprCap: 1.5,
+        preferUltra: false,
+      };
+    case 'high':
+      if (software) return { initial: 0, max: 1, dprCap: 1.25, preferUltra: false };
+      return {
+        initial: Math.max(base.initial, base.max >= 3 ? 3 : 2) as QualityTier,
+        max: 4,
+        dprCap: null,
+        preferUltra: true,
+      };
+    case 'auto':
+    default:
+      return { initial: base.initial, max: base.max, dprCap: null, preferUltra: false };
+  }
+}
+
 export interface AdaptiveQualityState {
   tier: QualityTier;
+  preset: QualityPreset;
   pixelRatio: number;
   budget: RegionalQualityBudget;
   effects: EffectBudget;
@@ -322,13 +368,25 @@ export interface AdaptiveQualityState {
  * sustained FPS drops, and smoothly restores sharpness and higher draw-distance tiers once
  * frame pacing shows steady headroom.
  */
-export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number) {
-  const { initial, max: maxTier } = detectQualityRange(spec);
+export function createAdaptiveQuality(
+  spec: HardwareSpec,
+  initialMaxDpr: number,
+  initialPreset: QualityPreset = 'auto',
+) {
+  const baseRange = detectQualityRange(spec);
   const renderer = spec.renderer ?? '';
   const strongGpu = STRONG_GPU.test(renderer);
-  let tier: QualityTier = initial;
+  let preset: QualityPreset = parseQualityPreset(initialPreset);
+  let range = resolvePresetRange(baseRange, preset, renderer);
+  let tier: QualityTier = range.initial;
   const minDpr = !SOFTWARE_RENDERER.test(renderer) && initialMaxDpr >= 1.75 && spec.quality >= 0.8 ? 1.25 : 0.75;
-  let maxDpr = Math.max(minDpr, initialMaxDpr);
+  let baseMaxDpr = Math.max(minDpr, initialMaxDpr);
+  const computeMaxDpr = (rawMax: number, cap: number | null) => {
+    const capped = cap !== null ? Math.min(rawMax, cap) : rawMax;
+    const floor = capped >= 1.75 ? minDpr : 0.75;
+    return Math.max(floor, capped);
+  };
+  let maxDpr = computeMaxDpr(baseMaxDpr, range.dprCap);
   let pixelRatio = maxDpr;
   let emaMs = 16.67;
   let slowSeconds = 0;
@@ -345,6 +403,7 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
   function snapshot(tierChanged = false, dprChanged = false): AdaptiveQualityState {
     return {
       tier,
+      preset,
       pixelRatio,
       budget: regionalBudgetForTier(tier),
       effects: effectBudgetForTier(tier),
@@ -355,13 +414,49 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
 
   return {
     get tier() { return tier; },
-    get maxTier() { return maxTier; },
+    get maxTier() { return range.max; },
+    get preset() { return preset; },
+    get dprCap() { return range.dprCap; },
     get pixelRatio() { return pixelRatio; },
     get budget() { return regionalBudgetForTier(tier); },
     get effects() { return effectBudgetForTier(tier); },
+    setPreset(nextPreset: QualityPreset): AdaptiveQualityState {
+      const normalized = parseQualityPreset(nextPreset);
+      if (normalized === preset) return snapshot();
+      const prevTier = tier;
+      const prevDpr = pixelRatio;
+      preset = normalized;
+      range = resolvePresetRange(baseRange, preset, renderer);
+      slowSeconds = 0;
+      fastSeconds = 0;
+      ultraHeadroomSeconds = 0;
+      ultraOverloadSeconds = 0;
+      lastChangeAt = -Infinity;
+      promoteCooldown = 6;
+      if (preset === 'light') {
+        tier = 0;
+      } else if (preset === 'standard') {
+        tier = Math.min(tier, range.max) as QualityTier;
+      } else if (preset === 'high') {
+        tier = Math.max(tier, range.initial) as QualityTier;
+      } else {
+        tier = Math.max(0, Math.min(range.max, tier)) as QualityTier;
+      }
+      const prevMax = maxDpr;
+      maxDpr = computeMaxDpr(baseMaxDpr, range.dprCap);
+      const floor = activeMinDpr();
+      if (pixelRatio > maxDpr) {
+        pixelRatio = maxDpr;
+      } else if (preset === 'high' || Math.abs(pixelRatio - prevMax) < 1e-3) {
+        pixelRatio = maxDpr;
+      }
+      if (pixelRatio < floor) pixelRatio = floor;
+      return snapshot(tier !== prevTier, Math.abs(pixelRatio - prevDpr) > 1e-3);
+    },
     setMaxDpr(nextMax: number) {
-      const floor = nextMax >= 1.75 ? minDpr : 0.75;
-      const clamped = Math.max(floor, nextMax);
+      baseMaxDpr = Math.max(0.75, nextMax);
+      const clamped = computeMaxDpr(baseMaxDpr, range.dprCap);
+      const floor = clamped >= 1.75 ? minDpr : 0.75;
       const prevMax = maxDpr;
       maxDpr = clamped;
       if (pixelRatio > clamped) {
@@ -429,16 +524,19 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
       }
 
       // Measure sustained GPU headroom for promoting into Ultra (tier 4); prefer GPU timer queries over vsync-capped rAF FPS.
-      if (tier === 3 && maxTier >= 4 && pixelRatio >= maxDpr - 1e-3) {
+      if (tier === 3 && range.max >= 4 && pixelRatio >= maxDpr - 1e-3) {
+        const gpuLimit = range.preferUltra ? 12.5 : 11.5;
+        const emaLimit = range.preferUltra ? 19.5 : 19.0;
+        const fallbackEma = range.preferUltra ? 18.5 : 14.5;
         const hasUltraHeadroom = validGpuMs !== null
-          ? (validGpuMs < 11.5 && emaMs < 19.0)
-          : (strongGpu && emaMs < 14.5);
+          ? (validGpuMs < gpuLimit && emaMs < emaLimit)
+          : ((strongGpu || range.preferUltra) && emaMs < fallbackEma);
         if (hasUltraHeadroom) {
           ultraHeadroomSeconds += dt;
         } else {
           ultraHeadroomSeconds = Math.max(0, ultraHeadroomSeconds - dt * 2);
         }
-        const neededSec = validGpuMs !== null ? 4.0 : 6.0;
+        const neededSec = validGpuMs !== null ? (range.preferUltra ? 3.0 : 4.0) : (range.preferUltra ? 3.5 : 6.0);
         if (ultraHeadroomSeconds >= neededSec && nowSec - lastChangeAt >= promoteCooldown) {
           ultraHeadroomSeconds = 0;
           fastSeconds = 0;
@@ -484,7 +582,7 @@ export function createAdaptiveQuality(spec: HardwareSpec, initialMaxDpr: number)
           pixelRatio = Math.min(maxDpr, Math.round((pixelRatio + dprStep) * 1000) / 1000);
           return snapshot(false, true);
         }
-        const regularMax = Math.min(3, maxTier);
+        const regularMax = Math.min(3, range.max);
         if (tier < regularMax && emaMs < 18.5) {
           tier = (tier + 1) as QualityTier;
           return snapshot(true, false);

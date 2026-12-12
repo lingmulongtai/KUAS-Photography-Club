@@ -38,7 +38,7 @@ import { biwaSurface, buildWaterAsync, osakaWaterSurface, waterSteps, type BiwaS
 import { createWaterReflection } from './water-reflection';
 import { inYogoLake } from './yogo-shoreline';
 import { inAirportClearing } from './airports-data';
-import { createAdaptiveQuality } from './adaptive-quality';
+import { createAdaptiveQuality, type QualityPreset } from './adaptive-quality';
 import { createLabels, type HeroTrip } from './labels';
 import { createForest } from './trees';
 import { buildMeteors } from './meteors';
@@ -177,6 +177,7 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   /** Cumulative minutes explicitly travelled by a time preset, excluding the live clock. */
   cloudTravelMinutes?:()=>number;
   quality: number;
+  qualityPreset?: QualityPreset;
   trips?: HeroTrip[];
   onStatus?: (s: HeroStatus) => void;
   onTelemetry?: (t: HeroTelemetry) => void;
@@ -227,6 +228,7 @@ export function createHero(
   cancelPendingCut(): void;
   setCinemaActive(active: boolean): void;
   setSeason(season: Season): void;
+  setQualityPreset(preset: QualityPreset): void;
   setLiveWeather(weather: LiveKyotoWeather | null): void;
   setLanguage(lang: 'ja' | 'en'): void;
   setExploring(enabled: boolean): void;
@@ -280,7 +282,7 @@ export function createHero(
     width:typeof window!=='undefined'?window.innerWidth:1440,
     quality:opts.quality,
     renderer:gpuRenderer,
-  },opts.quality<0.75?1.5:coarse?2.0:2.25);
+  },opts.quality<0.75?1.5:coarse?2.0:2.25,opts.qualityPreset??'auto');
   // the near plane sits as far out as the closest views allow: depth precision in the city 5 km
   // away depends on it, and too little of it makes neighbouring rooftops flicker
   // Keep near as far out as close views allow for depth precision, and far well beyond
@@ -347,6 +349,7 @@ export function createHero(
   const applyQualityTier = () => {
     const eff = adaptiveQuality.effects;
     el.dataset.qualityTier = String(adaptiveQuality.tier);
+    el.dataset.qualityPreset = adaptiveQuality.preset;
     sunRays.setBudget(eff.sunRays, eff.sunRaysScale);
     clouds.uniforms.uMarchSteps.value = eff.cloudSteps;
     cloudBlur.setBudget(eff.cloudScale, eff.cloudMaxPixels);
@@ -3829,6 +3832,14 @@ export function createHero(
     /** Fly to the campus or back to the view from Shogunzuka. */
     flyTo: (target) => flyTo(target),
     setSeason(value){season=value;},
+    setQualityPreset(nextPreset) {
+      const state = adaptiveQuality.setPreset(nextPreset);
+      applyQualityTier();
+      if (state.dprChanged && Math.abs(state.pixelRatio - pixelRatio) > 0.01) {
+        pendingPixelRatio = state.pixelRatio;
+      }
+      mustPaint = true;
+    },
     setLiveWeather(next){
       liveWeather=next;
       clouds.setLiveWeather(next?liveCloudWeather(next,liveSeed,climateOf(season,jstParts(opts.now()).month)):null);

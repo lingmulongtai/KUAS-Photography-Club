@@ -335,6 +335,15 @@ const kuasGalleryHref =
         </button>
       </div>
       <p class="live-weather-meta" data-live-weather-meta hidden></p>
+      <div class="sky-quality" data-quality-control>
+        <span class="sky-quality-label" data-quality-label>{en ? 'Quality' : '画質'}</span>
+        <div class="sky-quality-pills" role="group" aria-label={en ? 'Rendering quality' : '画質設定'}>
+          <button type="button" data-quality-preset="auto" aria-pressed="true">{en ? 'Auto' : '自動'}</button>
+          <button type="button" data-quality-preset="light" aria-pressed="false">{en ? 'Light' : '軽量'}</button>
+          <button type="button" data-quality-preset="standard" aria-pressed="false">{en ? 'Standard' : '標準'}</button>
+          <button type="button" data-quality-preset="high" aria-pressed="false">{en ? 'High' : '高画質'}</button>
+        </div>
+      </div>
     </aside>
   </div>
 
@@ -755,6 +764,13 @@ const kuasGalleryHref =
   .season-picker, .sky-date-picker { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 11px; color: var(--on-dark); }
   .season-picker select, .sky-date { min-height: 32px; max-width: 148px; padding: 3px 9px; border: 1px solid rgba(255,255,255,.2); border-radius: 8px; background: #15202d; color: var(--on-dark); font: inherit; color-scheme: dark; }
   .sky-date:disabled { opacity: .45; }
+  .sky-quality { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,.1); font-size: 11px; color: var(--on-dark); }
+  .sky-quality-label { flex: none; opacity: .88; }
+  .sky-quality-pills { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; flex: 1; max-width: 196px; }
+  .sky-quality-pills button { min-height: 26px; padding: 3px 4px; border: 1px solid rgba(255,255,255,.2); border-radius: 999px; background: rgba(255,255,255,.07); color: var(--on-dark); font: 600 10.5px/1 var(--body); cursor: pointer; touch-action: manipulation; white-space: nowrap; transition: background-color .2s, border-color .2s, color .2s; }
+  .sky-quality-pills button:hover { background: rgba(255,255,255,.14); }
+  .sky-quality-pills button[aria-pressed='true'] { background: var(--brand); border-color: var(--brand); color: var(--on-accent); }
+  .sky-quality-pills button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
   .explore-toggle:hover, .ride-toggle:hover:not(:disabled), .explore-help:hover, .cinema-toggle:hover:not(:disabled), .minimal-toggle:hover:not(:disabled) { background-color: rgba(22,67,72,.72); }
   .explore-toggle:focus-visible, .ride-toggle:focus-visible, .explore-help:focus-visible, .cinema-toggle:focus-visible, .minimal-toggle:focus-visible, .spacemouse-toggle:focus-visible { outline: 2px solid white; outline-offset: 3px; }
   .spacemouse-toggle {
@@ -933,7 +949,7 @@ const kuasGalleryHref =
     .explore-touch:not([hidden]) { justify-content: flex-start; gap: 24px; }
   }
   .no-3d .views, .no-3d .spot-nav { display: none; }
-  .no-3d .time-control, .no-3d .season-picker, .no-3d .season-pills { display: none; }
+  .no-3d .time-control, .no-3d .season-picker, .no-3d .season-pills, .no-3d .sky-quality { display: none; }
   .no-3d .sky-date-picker, .no-3d .sky-mode-row { display: none; }
   .no-3d .live-weather-meta { display: none; }
   .no-3d .cinema-toggle { display: none; }
