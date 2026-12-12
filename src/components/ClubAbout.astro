@@ -230,8 +230,26 @@ const toc = [
   h2 { font-size: var(--step-4); }
   h3 { font-size: var(--step-2); }
   .history-link, .text-link { width: fit-content; color: var(--accent); font-weight: 700; }
-  .history-link { border: 1px solid var(--line-strong); border-radius: 999px; padding: .55em 1em; background: var(--raise); text-decoration: none; }
-  .history-link:hover { border-color: var(--accent); }
+  .history-link {
+    position: relative;
+    border: 1.5px solid var(--sketch-stroke);
+    border-radius: var(--sketch-radius-pill);
+    padding: .55em 1.1em;
+    background: var(--sketch-fill);
+    color: var(--sketch-ink);
+    box-shadow: var(--sketch-shadow-sm);
+    text-decoration: none;
+    transition: background-color .18s, border-color .18s, color .18s, transform .2s;
+  }
+  .history-link::before {
+    content: '';
+    position: absolute;
+    inset: 1.5px 2px 1px 2px;
+    border: 1px solid var(--sketch-line);
+    border-radius: var(--sketch-radius-outline-pill);
+    pointer-events: none;
+  }
+  .history-link:hover { background: var(--sketch-fill-hover); border-color: var(--sketch-accent); color: var(--sketch-accent); transform: translateY(-1px) rotate(-0.4deg); }
   .history-link span, .text-link span { margin-inline-start: .35em; }
   .section-head { display: grid; gap: 8px; margin-bottom: clamp(20px, 3vw, 32px); }
 
@@ -245,20 +263,20 @@ const toc = [
   .print-3 { width: 54%; left: 24%; bottom: 0; transform: rotate(-1.5deg); z-index: 2; }
 
   /* contents */
-  .toc { position: sticky; top: var(--header-h); z-index: 20; background: color-mix(in srgb, var(--raise) 92%, transparent); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); border-block: 1px solid var(--line); }
-  .toc ol { list-style: none; margin: 0 auto; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; padding-block: 8px; }
+  .toc { position: sticky; top: var(--header-h); z-index: 20; background: var(--sketch-fill); border-block: 1.5px dashed var(--sketch-line); }
+  .toc ol { list-style: none; margin: 0 auto; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-block: 8px; }
   .toc ol::-webkit-scrollbar { display: none; }
-  .toc a { display: inline-block; white-space: nowrap; padding: 7px 14px; border-radius: 999px; color: var(--muted); font-size: 14px; font-weight: 700; text-decoration: none; }
-  .toc a:hover { color: var(--ink); background: var(--raise-2); }
-  .toc a[aria-current] { color: var(--on-accent); background: var(--brand); }
-  .toc a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .toc a { display: inline-block; white-space: nowrap; padding: 7px 14px; border: 1.5px solid transparent; border-radius: var(--sketch-radius-chip); color: var(--sketch-muted); font-size: 14px; font-weight: 700; text-decoration: none; transition: background-color .16s, border-color .16s, color .16s, transform .18s; }
+  .toc a:hover { color: var(--sketch-ink); background: var(--sketch-fill-hover); transform: translateY(-1px) rotate(-0.3deg); }
+  .toc a[aria-current] { color: var(--sketch-accent); border-color: var(--sketch-accent); background: var(--sketch-active-bg); }
+  .toc a:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
   @media (min-width: 1500px) {
     /* beside the page on a wide screen, once the opening is scrolled past */
-    .toc { position: fixed; top: 50%; left: max(16px, calc((100vw - var(--maxw)) / 2 - 190px)); width: 170px; transform: translate(-12px, -50%); background: none; border: 0; backdrop-filter: none; -webkit-backdrop-filter: none; opacity: 0; visibility: hidden; transition: opacity .3s, transform .3s, visibility .3s; }
+    .toc { position: fixed; top: 50%; left: max(16px, calc((100vw - var(--maxw)) / 2 - 190px)); width: 170px; transform: translate(-12px, -50%); background: none; border: 0; opacity: 0; visibility: hidden; transition: opacity .3s, transform .3s, visibility .3s; }
     .toc.is-past { opacity: 1; visibility: visible; transform: translate(0, -50%); }
     .toc ol { flex-direction: column; padding: 0; overflow: visible; max-width: none; }
-    .toc a { white-space: normal; border-left: 2px solid var(--line); border-radius: 0 999px 999px 0; }
-    .toc a[aria-current] { border-left-color: var(--accent); }
+    .toc a { white-space: normal; border: 0; border-left: 2px solid var(--line); border-radius: 0 18px 16px 0; }
+    .toc a[aria-current] { border-left-color: var(--sketch-accent); }
   }
 
   /* history, by year */
