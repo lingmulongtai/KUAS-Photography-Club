@@ -1,6 +1,7 @@
 ---
 import '../styles/global.css';
 import SiteHeader from '../components/SiteHeader.astro';
+import BackToTop from '../components/BackToTop.astro';
 import SiteFooter from '../components/SiteFooter.astro';
 import { club } from '../data/club';
 import { languagePath } from '../lib/i18n';
@@ -147,6 +148,7 @@ const hasLanguagePair = languagePath(englishPath, 'ja') === japanesePath;
       <slot />
     </main>
     <SiteFooter lang={lang} />
+    <BackToTop lang={lang} />
     <!-- Vercel Web Analytics and Speed Insights; they only send data on Vercel deployments. -->
     <Analytics />
     <SpeedInsights />
