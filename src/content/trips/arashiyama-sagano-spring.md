@@ -6,6 +6,11 @@ outing: 15
 place: 京都市右京区（嵐山・広沢池・大覚寺 大沢池）
 spot: arashiyama
 summary: 第15回撮影会で嵐山・広沢池・大覚寺を巡ったときの写真（全39枚）。
+cover:
+  src: /photos/arashiyama-sagano-spring/18.jpg
+  title: bottom
+  focus: 50% 30%
+  focusPhone: 45% 50%
 photos:
 - src: /photos/arashiyama-sagano-spring/01.jpg
   alt: 澄んだ日には桜の花が静かな湖を縁取っています

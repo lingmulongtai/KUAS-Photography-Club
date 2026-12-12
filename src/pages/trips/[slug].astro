@@ -4,7 +4,9 @@ import Base from '../../layouts/Base.astro';
 import FilmStrip from '../../components/FilmStrip.astro';
 import PhotoGallery from '../../components/PhotoGallery.astro';
 import SampleBadge from '../../components/SampleBadge.astro';
-import { formatDate, formatDateJa, getTrips, rollLabel, type Trip } from '../../lib/trips';
+import TripCover from '../../components/TripCover.astro';
+import { depthOf } from '../../lib/thumbs';
+import { formatDate, formatDateJa, getTrips, resolveCover, rollLabel, type Trip } from '../../lib/trips';
 
 export async function getStaticPaths() {
   const trips = await getTrips();
@@ -25,17 +27,31 @@ const { trip, newer, older } = Astro.props;
 const { title, date, place, members, summary, photos, sample, kind } = trip.data;
 const personal = kind === 'personal';
 const { Content } = await render(trip);
+const cover = resolveCover(trip);
+const coverDepth = cover ? depthOf(cover.photo.src) : '';
 const strip = photos.map((p) => ({ src: p.src, date, portrait: p.portrait }));
 const unsplashCount = photos.filter((p) => Boolean(p.unsplash)).length;
 const allUnsplash = photos.length > 0 && unsplashCount === photos.length;
 const someUnsplash = unsplashCount > 0 && !allUnsplash;
 ---
 <Base title={title} description={summary}>
-  <header class="wrap head">
+  <header class:list={['wrap', 'head', { 'head--cover': Boolean(cover) }]}>
     <p class="edge">{personal
       ? <a href="/gallery/?show=personal">PHOTO GALLERY</a>
       : <a href="/trips/">PHOTO TRIPS</a>} ▸ {rollLabel(trip)}{!personal && <> ▸ {formatDate(date)}</>}</p>
-    <h1>{title}</h1>
+    {cover ? (
+      <TripCover
+        title={title}
+        photo={cover.photo}
+        date={date}
+        depth={coverDepth}
+        titlePos={cover.titlePos}
+        focus={cover.focus}
+        focusPhone={cover.focusPhone}
+      />
+    ) : (
+      <h1>{title}</h1>
+    )}
     <dl class="facts">
       <div><dt>{personal ? '公開日' : '日付'}</dt><dd>{formatDateJa(date)}</dd></div>
       <div><dt>場所</dt><dd>{place}</dd></div>
@@ -100,6 +116,11 @@ const someUnsplash = unsplashCount > 0 && !allUnsplash;
     gap: 16px;
     justify-items: start;
     padding-block: clamp(48px, 7vw, 88px) 32px;
+  }
+
+  .head--cover {
+    justify-items: stretch;
+    padding-block: clamp(28px, 4vw, 48px) 32px;
   }
 
   .head .edge a {

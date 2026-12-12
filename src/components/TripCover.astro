@@ -1,0 +1,209 @@
+---
+/**
+ * Trip report hero cover: a cover-cropped photo in the normal `.wrap` width with the real `<h1>`
+ * overlaid on it. On WebGPU browsers with a pre-baked depth map (and without reduced motion or
+ * saveData), a client helper mounts paired background/foreground `<img-auto-parallax>` layers so
+ * the headline tucks subtly behind the subject while staying legible and selectable.
+ */
+import { credit, type CoverTitlePosition, type TripPhoto } from '../lib/trips';
+
+interface Props {
+  title: string;
+  photo: TripPhoto;
+  date: Date;
+  depth: string;
+  titlePos: CoverTitlePosition;
+  focus: string;
+  focusPhone?: string;
+}
+
+const { title, photo, date, depth, titlePos, focus, focusPhone } = Astro.props;
+const longTitle = title.length >= 16;
+const frameStyle = focusPhone
+  ? `--cover-focus: ${focus}; --cover-focus-phone: ${focusPhone}`
+  : `--cover-focus: ${focus}`;
+---
+<figure class="trip-cover">
+  <div
+    class="cover-frame"
+    style={frameStyle}
+    data-trip-cover
+    data-src={photo.src}
+    data-depth={depth}
+  >
+    <img
+      class="cover-img"
+      src={photo.src}
+      alt={photo.alt}
+      width={photo.portrait ? 933 : 1400}
+      height={photo.portrait ? 1400 : 933}
+      fetchpriority="high"
+      decoding="async"
+    />
+    <div class="cover-title-slot" data-pos={titlePos}>
+      <h1 class:list={['cover-title', { 'cover-title--long': longTitle }]}>{title}</h1>
+    </div>
+  </div>
+  <figcaption class="cover-caption">
+    <span class="credit">{credit(photo, date)}</span>
+    {photo.unsplash && (
+      <a class="unsplash-badge" href={photo.unsplash} target="_blank" rel="noopener noreferrer">
+        Unsplash公開・フリー利用可 ↗
+      </a>
+    )}
+  </figcaption>
+</figure>
+
+<script>
+  import { initTripCover } from '../scripts/trip-cover';
+
+  document.querySelectorAll<HTMLElement>('[data-trip-cover]').forEach((el) => {
+    initTripCover(el);
+  });
+</script>
+
+<style>
+  .trip-cover {
+    margin: 0;
+    width: 100%;
+    display: grid;
+    gap: 8px;
+  }
+
+  .cover-frame {
+    --cover-dim: 0.9;
+    position: relative;
+    width: 100%;
+    aspect-ratio: 21 / 9;
+    border-radius: var(--radius);
+    overflow: hidden;
+    isolation: isolate;
+    background: var(--rebate);
+    box-shadow: 0 0 0 1px var(--line);
+  }
+
+  .cover-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: var(--cover-focus, 50% 50%);
+    z-index: 0;
+    filter: brightness(var(--cover-dim));
+  }
+
+  .cover-frame :global(.cover-layer) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: cover;
+    object-position: var(--cover-focus, 50% 50%);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.28s ease;
+    filter: brightness(var(--cover-dim));
+    --img-auto-parallax-fade: 0s;
+  }
+
+  .cover-frame :global(.cover-layer--bg) {
+    z-index: 1;
+  }
+
+  .cover-frame :global(.cover-layer--fg) {
+    z-index: 3;
+  }
+
+  .cover-frame[data-cover-state='ready'] :global(.cover-layer) {
+    opacity: 1;
+  }
+
+  .cover-title-slot {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    justify-content: center;
+    padding: clamp(20px, 4.5%, 44px) clamp(16px, 4.5%, 48px);
+  }
+
+  .cover-title-slot[data-pos='top'] {
+    align-items: flex-start;
+    padding-top: clamp(24px, 7.5%, 52px);
+  }
+
+  .cover-title-slot[data-pos='middle'] {
+    align-items: center;
+  }
+
+  .cover-title-slot[data-pos='bottom'] {
+    align-items: flex-end;
+    padding-bottom: clamp(24px, 7.5%, 52px);
+  }
+
+  .cover-title {
+    margin: 0;
+    max-width: 100%;
+    text-align: center;
+    color: var(--on-dark);
+    font-family: var(--display);
+    font-weight: 500;
+    font-size: clamp(26px, 5vw, 64px);
+    line-height: 1.25;
+    letter-spacing: 0.12em;
+    /* balances the trailing letter-spacing so centred lines stay centred */
+    padding-inline-start: 0.12em;
+    text-wrap: balance;
+    word-break: auto-phrase;
+    overflow-wrap: anywhere;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 14px rgba(0, 0, 0, 0.38);
+  }
+
+  .cover-title--long {
+    font-size: clamp(20px, 3.6vw, 46px);
+  }
+
+  .cover-caption {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: flex-end;
+    gap: 2px 10px;
+  }
+
+  .credit {
+    font: 600 11px/1.5 var(--latin);
+    color: var(--muted);
+    letter-spacing: 0.02em;
+  }
+
+  .unsplash-badge {
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 600px) {
+    .cover-frame {
+      aspect-ratio: 4 / 5;
+    }
+
+    .cover-img,
+    .cover-frame :global(.cover-layer) {
+      object-position: var(--cover-focus-phone, var(--cover-focus, 50% 50%));
+    }
+
+    .cover-title {
+      font-size: clamp(24px, 7.2vw, 38px);
+    }
+
+    .cover-title--long {
+      font-size: clamp(19px, 5.6vw, 30px);
+    }
+  }
+</style>

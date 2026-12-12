@@ -4,6 +4,11 @@ date: '2025-06-29'
 kind: personal
 place: 滋賀県各地（東近江・大津・草津・守山・甲賀・長浜）
 summary: 河辺いきものの森、琵琶湖岸（志那1・第1なぎさ公園）、大津市桐生、守山駅・草津駅周辺など滋賀県内の記録。
+cover:
+  src: /photos/shiga-nature-towns/92.jpg
+  title: top
+  focus: 50% 45%
+  focusPhone: 50% 50%
 photos:
 - src: /photos/shiga-nature-towns/01.jpg
   alt: 人の足はスケートボードの上にあります

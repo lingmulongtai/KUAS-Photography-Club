@@ -53,7 +53,8 @@ GitHub Actionsはテスト・型チェック・ビルド・公開出力の確認
 - 基本情報・窓口：`src/data/club.ts`
 - ホームの3D地点・カメラ：`src/data/spots.ts` と `src/scripts/hero/views.ts`。[スマホ操作・地図移動の仕様と検証](docs/mobile-hero-navigation-2026-10-17.md)
 - 予定：`src/content/schedule/`。開催確認済みのイベントを個別に入力します。定例ミーティングの自動生成はしません。`weeklyMeeting` / `noMeeting` は旧ファイルとの互換性のため残っていますが、公開予定を生成しません
-- 撮影会記録：`src/content/trips/`。実際の記録と公開条件を確認できた写真だけを追加します
+- 撮影会記録：`src/content/trips/`。実際の記録と公開条件を確認できた写真だけを追加します。各記録ページのカバー写真は既定で `photos[0]` が使われ、フロントマターの `cover`（`src`・`title: top|middle|bottom`・`focus`・`focusPhone`）で写真・タイトル位置・焦点位置を指定できます（WebGPU 対応かつ事前生成済み深度マップがある環境では、視認性を保てる範囲でタイトルが被写体の背後に重なります）
+- 一覧サムネイル・3D用深度マップ：写真を追加したあとは `python tools/make-gallery-thumbs.py` でサムネイル、`node tools/make-depth-maps.mjs` で深度マップ（`public/depth/`）を生成します。深度マップが未生成の写真でも WebGPU 対応ブラウザでは「3D」ボタンが動きますが、初回にモデルをダウンロードします
 - `sample: true` / `draft: true` の記録・月別予定は、トップ・一覧・詳細ルート・3D地点・管理画面初期データを含む公開経路から除外します。開発サンプルはローカルで編集し、フラグだけを消して公開しないでください
 - 日英の予定：イベントの `titleEn` / `noteEn` に翻訳を記入します。未翻訳の本文は日本語であることを表示します。数値・日時・場所・費用・参加条件の意味を変えないでください
 - Instagram：`src/data/club.ts` のプロフィールURL・ハンドルを使用します。日英のトップ・写真部紹介で `src/components/InstagramSection.astro` が公式プロフィールを埋め込み表示します。API連携・トークン・投稿画像の手動追加は不要です

@@ -4,6 +4,11 @@ date: '2025-11-06'
 kind: personal
 place: 京都府宮津市（天橋立）ほか
 summary: 天橋立の風景と、灯籠がともる夜の水辺などを撮った個人撮影の写真。
+cover:
+  src: /photos/amanohashidate-night-sky-2025/14.jpg
+  title: top
+  focus: 50% 60%
+  focusPhone: 55% 50%
 photos:
 - src: /photos/amanohashidate-night-sky-2025/01.jpg
   alt: 緑の木々と青い空が広がる天橋立砂州

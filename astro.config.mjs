@@ -16,6 +16,9 @@ export default defineConfig({
   trailingSlash: 'ignore',
   build: { format: 'directory' },
   vite: {
+    optimizeDeps: {
+      exclude: ['img-auto-parallax', 'onnxruntime-web'],
+    },
     resolve: {
       alias: {
         // The package ships its JavaScript decoder alongside its public WebAssembly entry.

@@ -6,6 +6,9 @@ outing: 5
 place: 大阪府豊中市（千里川土手）
 spot: senrigawa
 summary: 第5回撮影会で千里川土手から伊丹空港の離着陸を撮ったときの写真（全33枚）。
+cover:
+  src: /photos/itami-senrigawa/03.jpg
+  title: top
 photos:
 - src: /photos/itami-senrigawa/01.jpg
   alt: 大阪府豊中市（千里川土手・大阪国際空港）の写真

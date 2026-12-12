@@ -5,6 +5,11 @@ kind: personal
 place: 滋賀県大津市（浜大津・琵琶湖大津港沖）
 spot: biwako-fireworks
 summary: びわ湖の夜空と湖面を彩る花火を収めた、浜大津からの全22枚の花火記録。
+cover:
+  src: /photos/biwako-fireworks-2025/16.jpg
+  title: top
+  focus: 50% 100%
+  focusPhone: 60% 50%
 photos:
 - src: /photos/biwako-fireworks-2025/01.jpg
   alt: 夜空を照らす壮大な花火大会

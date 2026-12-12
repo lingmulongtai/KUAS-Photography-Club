@@ -4,6 +4,7 @@
  * with the caption and the photographer's credit; arrow keys move between photos.
  */
 import { credit, type TripPhoto } from '../lib/trips';
+import { depthOf } from '../lib/thumbs';
 
 interface Props {
   photos: TripPhoto[];
@@ -14,7 +15,7 @@ const { photos, date, lang = 'ja' } = Astro.props;
 const en = lang === 'en';
 const unsplashLabel = en ? 'Published on Unsplash · free to use ↗' : 'Unsplash公開・フリー利用可 ↗';
 ---
-<div class="gallery" data-gallery>
+<div class="gallery" data-gallery data-lang={lang}>
   {photos.map((p, i) => (
     <figure class:list={['shot', { portrait: p.portrait }]}>
       <button type="button" class="open" data-index={i} aria-label={en ? `Enlarge: ${p.alt}` : `拡大して見る：${p.alt}`}>
@@ -36,7 +37,9 @@ const unsplashLabel = en ? 'Published on Unsplash · free to use ↗' : 'Unsplas
 
   <dialog class="lightbox" aria-label={en ? 'Enlarged photo' : '写真を拡大表示'}>
     <div class="lb-inner">
-      <img class="lb-img" alt="" />
+      <div class="lb-stage">
+        <img class="lb-img" alt="" />
+      </div>
       <p class="lb-meta">
         <span class="lb-cap"></span>
         <span class="lb-credit-row">
@@ -48,30 +51,46 @@ const unsplashLabel = en ? 'Published on Unsplash · free to use ↗' : 'Unsplas
         <button type="button" class="btn" data-step="-1" aria-label={en ? 'Previous photo' : '前の写真'}>←</button>
         <span class="lb-count num"></span>
         <button type="button" class="btn" data-step="1" aria-label={en ? 'Next photo' : '次の写真'}>→</button>
+        <button type="button" class="btn lb-3d" aria-pressed="false" aria-label={en ? 'View in 3D' : '3Dで見る'}>3D</button>
         <button type="button" class="btn lb-close" aria-label={en ? 'Close' : '閉じる'}>{en ? 'Close ✕' : '閉じる ✕'}</button>
+        <span class="lb-3d-status" role="status"></span>
       </div>
     </div>
   </dialog>
 
-  <script type="application/json" data-photos set:html={JSON.stringify(photos.map((p) => ({ src: p.src, alt: p.alt, caption: p.caption ?? '', credit: credit(p, date), unsplash: p.unsplash ?? '' })))} />
+  <script type="application/json" data-photos set:html={JSON.stringify(photos.map((p) => ({ src: p.src, depth: depthOf(p.src), alt: p.alt, caption: p.caption ?? '', credit: credit(p, date), unsplash: p.unsplash ?? '' })))} />
 </div>
 
 <script>
+  import { createPhoto3d } from '../scripts/photo-3d';
+
   interface Item {
     src: string;
+    depth?: string;
     alt: string;
     caption: string;
     credit: string;
     unsplash?: string;
   }
   document.querySelectorAll<HTMLElement>('[data-gallery]').forEach((root) => {
+    const en = root.dataset.lang === 'en';
     const items = JSON.parse(root.querySelector('[data-photos]')?.textContent ?? '[]') as Item[];
     const dialog = root.querySelector<HTMLDialogElement>('.lightbox')!;
+    const stage = dialog.querySelector<HTMLElement>('.lb-stage')!;
     const img = dialog.querySelector<HTMLImageElement>('.lb-img')!;
     const cap = dialog.querySelector('.lb-cap')!;
     const cred = dialog.querySelector('.lb-credit')!;
     const unsp = dialog.querySelector<HTMLAnchorElement>('.lb-unsplash')!;
     const count = dialog.querySelector('.lb-count')!;
+    const photo3d = createPhoto3d({
+      stage,
+      img,
+      button: dialog.querySelector<HTMLButtonElement>('.lb-3d')!,
+      status: dialog.querySelector<HTMLElement>('.lb-3d-status')!,
+      text: en
+        ? { loading: 'Preparing 3D…', failed: '3D view is unavailable for this photo on this device' }
+        : { loading: '3Dを準備中…', failed: 'この端末ではこの写真を3Dで表示できません' },
+    });
     let index = 0;
     let opener: HTMLElement | null = null;
 
@@ -80,6 +99,7 @@ const unsplashLabel = en ? 'Published on Unsplash · free to use ↗' : 'Unsplas
       const it = items[index];
       img.src = it.src;
       img.alt = it.alt;
+      photo3d.show(it.src, it.depth ?? '');
       cap.textContent = it.caption;
       cred.textContent = it.credit;
       if (it.unsplash) {
@@ -108,7 +128,11 @@ const unsplashLabel = en ? 'Published on Unsplash · free to use ↗' : 'Unsplas
       if (e.key === 'ArrowRight') show(index + 1);
       if (e.key === 'ArrowLeft') show(index - 1);
     });
-    dialog.addEventListener('close', () => opener?.focus());
+    dialog.addEventListener('close', () => {
+      photo3d.stop();
+      img.removeAttribute('src');
+      opener?.focus();
+    });
   });
 </script>
 
@@ -201,6 +225,24 @@ const unsplashLabel = en ? 'Published on Unsplash · free to use ↗' : 'Unsplas
 
   .lightbox .btn:hover {
     background: var(--hud);
+    border-color: var(--hud);
+    color: var(--rebate);
+  }
+
+  .lightbox .btn:focus-visible {
+    outline: 2px solid var(--brand);
+    outline-offset: 2px;
+  }
+
+  .lightbox .lb-3d[aria-pressed='true'] {
+    background: var(--brand);
+    border-color: var(--brand);
+    color: var(--rebate);
+  }
+
+  .lightbox .lb-3d[aria-pressed='true']:hover {
+    background: var(--hud);
+    border-color: var(--hud);
     color: var(--rebate);
   }
 
@@ -210,8 +252,24 @@ const unsplashLabel = en ? 'Published on Unsplash · free to use ↗' : 'Unsplas
 
   .lb-inner {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 12px;
     padding: 14px;
+  }
+
+  .lb-stage {
+    position: relative;
+    min-width: 0;
+  }
+
+  .lb-stage :global(img-auto-parallax) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: contain;
+    object-position: center;
   }
 
   .lb-img {
@@ -246,5 +304,37 @@ const unsplashLabel = en ? 'Published on Unsplash · free to use ↗' : 'Unsplas
 
   .lb-close {
     margin-left: auto;
+  }
+
+  .lb-3d-status {
+    flex: 1 0 100%;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--hud);
+    opacity: 0.85;
+  }
+
+  .lb-3d-status:empty {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  @media (max-width: 640px) {
+    .lb-nav {
+      gap: 8px;
+    }
+
+    .lightbox .btn {
+      padding: 10px 14px;
+      font-size: 13px;
+    }
+
+    .lb-count {
+      min-width: 3.5em;
+      font-size: 13px;
+    }
   }
 </style>

@@ -3,6 +3,8 @@ import { glob } from 'astro/loaders';
 import { z } from 'astro/zod';
 import { PIN_SPOT_IDS } from './data/pin-spots';
 
+const coverFocus = z.string().regex(/^\d+(?:\.\d+)?%\s+\d+(?:\.\d+)?%$/);
+
 /**
  * One Markdown file per photo roll in src/content/trips/.
  * `kind` separates club photo outings (第N回撮影会) from members' personal shoots; both appear in the gallery.
@@ -27,6 +29,15 @@ const trips = defineCollection({
     /** Development content; excluded from every public collection boundary. */
     sample: z.boolean().default(false),
     draft: z.boolean().default(false),
+    /** Optional hero cover override on /trips/<slug>/: defaults to photos[0] centered. */
+    cover: z
+      .object({
+        src: z.string(),
+        title: z.enum(['top', 'middle', 'bottom']).default('middle'),
+        focus: coverFocus.optional(),
+        focusPhone: coverFocus.optional(),
+      })
+      .optional(),
     photos: z
       .array(
         z.object({

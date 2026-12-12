@@ -4,6 +4,11 @@ date: '2025-06-29'
 kind: personal
 place: 大阪府各地（USJ・あべのハルカス・道頓堀・関西国際空港）
 summary: ユニバーサル・スタジオ・ジャパン、あべのハルカス、道頓堀、関西国際空港などで撮った個人撮影の写真。
+cover:
+  src: /photos/osaka-snaps/02.jpg
+  title: top
+  focus: 50% 70%
+  focusPhone: 50% 50%
 photos:
 - src: /photos/osaka-snaps/01.jpg
   alt: 人は高い建物のある通りを渡ります

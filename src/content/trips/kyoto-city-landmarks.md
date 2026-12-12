@@ -4,6 +4,11 @@ date: '2026-04-11'
 kind: personal
 place: 京都市内各地（下京・伏見・北・東山・左京・右京・西京）
 summary: 京都タワー、京都駅、祇園円山公園、鴨川、伏見稲荷大社、金閣寺、太秦映画村、保津峡など、京都市内とその周辺で撮った個人撮影の写真。
+cover:
+  src: /photos/kyoto-city-landmarks/35.jpg
+  title: top
+  focus: 50% 100%
+  focusPhone: 55% 50%
 photos:
 - src: /photos/kyoto-city-landmarks/01.jpg
   alt: 京都タワー(リフレクション)
