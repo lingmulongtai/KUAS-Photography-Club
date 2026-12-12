@@ -15,7 +15,7 @@ export const SHADOW_LAYER = 1;
  * texture with hardware comparison, which gives bilinear-filtered shadow edges.
  */
 export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scene, env: Env, size: number) {
-  let shadowSize = Math.max(256, Math.round(size));
+  let shadowSize = Math.max(1, Math.round(size));
   const depth = new THREE.DepthTexture(1, 1);
   depth.compareFunction = THREE.LessEqualCompare;
   depth.minFilter = THREE.LinearFilter;
@@ -152,7 +152,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
     },
     /** Resize the shadow map dynamically when the quality tier changes. */
     setSize(nextSize: number) {
-      const clamped = Math.max(512, Math.min(renderer.capabilities?.maxTextureSize || 8192, Math.round(nextSize)));
+      const clamped = Math.max(1, Math.min(renderer.capabilities?.maxTextureSize || 8192, Math.round(nextSize)));
       if (clamped === shadowSize) return;
       shadowSize = clamped;
       env.uShadowTexel.value.set(1 / shadowSize, 1 / shadowSize);
