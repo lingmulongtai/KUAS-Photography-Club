@@ -27,6 +27,7 @@ export const FADE_OUT_SEC = 0.75;
 export const FADE_IN_SEC = 0.9;
 export const MIN_HOLD_BLACK_SEC = 0.25;
 export const MAX_LOAD_WAIT_SEC = 4.5;
+export const PREFETCH_LEAD_SEC = 8;
 
 export const CINEMA_CUTS: readonly CinemaCut[] = [
   {
@@ -222,6 +223,7 @@ export interface CinemaStepState {
   fadeOpacity: number;
   minutes: number;
   switchCut: CinemaCut | null;
+  prefetchCut: CinemaCut | null;
   timedOut: boolean;
 }
 
@@ -239,6 +241,7 @@ export function createCinemaController(
   let holdElapsed = 0;
   let ready = false;
   let emittedSwitch = false;
+  let emittedPrefetch = false;
   const startMinFor = (cut: CinemaCut | undefined) =>
     cut ? wrapMinutes(resolveStart ? resolveStart(cut) : cut.startMinutes) : 0;
   let minutes = startMinFor(cuts[0]);
@@ -259,6 +262,7 @@ export function createCinemaController(
       holdElapsed = 0;
       ready = false;
       emittedSwitch = false;
+      emittedPrefetch = false;
       return;
     }
     pendingTargetIndex = targetIdx;
@@ -280,6 +284,7 @@ export function createCinemaController(
       holdElapsed = 0;
       ready = true;
       emittedSwitch = false;
+      emittedPrefetch = false;
       pendingTargetIndex = null;
       minutes = startMinFor(cuts[index]);
     },
@@ -292,6 +297,7 @@ export function createCinemaController(
       holdElapsed = 0;
       ready = false;
       emittedSwitch = false;
+      emittedPrefetch = false;
       pendingTargetIndex = null;
     },
     next() {
@@ -313,6 +319,7 @@ export function createCinemaController(
       ready = false;
       playElapsed = 0;
       emittedSwitch = false;
+      emittedPrefetch = false;
       pendingTargetIndex = null;
     },
     step(dtSec: number, sunAltDeg: number): CinemaStepState {
@@ -326,12 +333,14 @@ export function createCinemaController(
           fadeOpacity: 0,
           minutes,
           switchCut: null,
+          prefetchCut: null,
           timedOut: false,
         };
       }
       const dt = Number.isFinite(dtSec) && dtSec > 0 ? dtSec : 0;
       const scale = cinemaTimeScale(sunAltDeg);
       let switchCut: CinemaCut | null = null;
+      let prefetchCut: CinemaCut | null = null;
       let timedOut = false;
 
       if (phase === 'fading-in') {
@@ -352,6 +361,9 @@ export function createCinemaController(
           phase = 'fading-out';
           fadeElapsed = 0;
           fadeOpacity = 0;
+        } else if (!emittedPrefetch && playElapsed >= cut.durationSec - PREFETCH_LEAD_SEC) {
+          emittedPrefetch = true;
+          prefetchCut = cuts[wrappedIndex(index + 1)] ?? null;
         }
       } else if (phase === 'fading-out') {
         minutes = wrapMinutes(minutes + dt * cut.baseTimeRate * scale);
@@ -366,6 +378,7 @@ export function createCinemaController(
           ready = false;
           playElapsed = 0;
           emittedSwitch = true;
+          emittedPrefetch = false;
           switchCut = cuts[index];
         } else {
           fadeOpacity = fadeElapsed / FADE_OUT_SEC;
@@ -395,6 +408,7 @@ export function createCinemaController(
         fadeOpacity,
         minutes,
         switchCut,
+        prefetchCut,
         timedOut,
       };
     },
