@@ -21,6 +21,7 @@ import { DEFAULT_SPACEMOUSE_SETTINGS, type SpaceMouseSettings } from './spacemou
 import { canConnectDriverWithoutPrompt } from './spacemouse-navlib';
 
 const RIDE_SPEEDS = [0.5, 1, 2, 4] as const;
+const RIDE_UI_ENABLED = false;
 
 interface SceneDriver {
   mountStage: typeof import('../gl/stage').mountStage;
@@ -1237,7 +1238,7 @@ export async function startHome(driver?: SceneDriver) {
           if (liveWeatherToggle) liveWeatherToggle.disabled = false;
           if (cinemaToggle) cinemaToggle.disabled = false;
           if (minimalToggle) minimalToggle.disabled = false;
-          if (rideToggle) rideToggle.disabled = false;
+          if (RIDE_UI_ENABLED && rideToggle) rideToggle.disabled = false;
           const smStatus = demo?.spaceMouse.getStatus();
           if (smStatus?.supported && smToggle) {
             smToggle.hidden = false;
@@ -1634,7 +1635,7 @@ export async function startHome(driver?: SceneDriver) {
     if (restoreFocus || hudFocused) rideToggle?.focus({ preventScroll: true });
   };
   const startRideUI = async (routeId?: string) => {
-    if (!demo || !sceneReady || rideStarting) return;
+    if (!RIDE_UI_ENABLED || !demo || !sceneReady || rideStarting) return;
     closeTour(false);
     if (cinemaActive) stopCinema(false);
     if (minimalActive) setMinimal(false);
@@ -1992,16 +1993,18 @@ export async function startHome(driver?: SceneDriver) {
     demo?.setExploring(!demo.exploring);
   });
   dockCinemaBtn?.addEventListener('click', () => void startCinema());
-  dockRideBtn?.addEventListener('click', () => {
-    setDockSheet(null);
-    if (rideActive) stopRideUI(false, true);
-    else void startRideUI();
-  });
+  if (RIDE_UI_ENABLED) {
+    dockRideBtn?.addEventListener('click', () => {
+      setDockSheet(null);
+      if (rideActive) stopRideUI(false, true);
+      else void startRideUI();
+    });
+    rideToggle?.addEventListener('click', () => {
+      if (rideActive) stopRideUI(false, true);
+      else void startRideUI();
+    });
+  }
   dockExitBtn?.addEventListener('click', () => setMinimal(false, true));
-  rideToggle?.addEventListener('click', () => {
-    if (rideActive) stopRideUI(false, true);
-    else void startRideUI();
-  });
   rideExitBtn?.addEventListener('click', () => stopRideUI(false, true));
   rideRouteSelect.addEventListener('change', () => {
     if (!demo || !rideRouteSelect.value) return;
