@@ -20,6 +20,8 @@ import type { RideSeat, RideSnapshot } from './ride-mode';
 import type { SpaceMouseCap, SpaceMouseStatus } from './spacemouse-input';
 import { DEFAULT_SPACEMOUSE_SETTINGS, type SpaceMouseSettings } from './spacemouse-camera';
 import { canConnectDriverWithoutPrompt } from './spacemouse-navlib';
+import { toLocal } from './geo';
+import { mountMinimap, type MinimapController } from './minimap';
 
 const RIDE_SPEEDS = [0.5, 1, 2, 4] as const;
 const RIDE_UI_ENABLED = false;
@@ -1397,6 +1399,7 @@ export async function startHome(driver?: SceneDriver) {
             tourOpen && tourCard1 && !tourCard1.hidden ? rectOf(tourCard1) : null,
             tourOpen && tourCard2 && !tourCard2.hidden ? rectOf(tourCard2) : null,
             smPanel && !smPanel.hidden ? rectOf(smPanel) : null,
+            hero.querySelector('[data-minimap].is-visible') ? rectOf(hero.querySelector('[data-minimap]')) : null,
             ...(exploreTouch.hidden ? [] : Array.from(exploreTouch.children).map((n) => rectOf(n))),
           ];
           return boxes.filter((r): r is { x: number; y: number; w: number; h: number } => !!r);
@@ -2306,5 +2309,124 @@ export async function startHome(driver?: SceneDriver) {
   if (!mounted) {
     stage.classList.add('no-gl');
     fallback();
+  }
+
+  /* ── Minimap HUD (free explore / flight) ───────────────────────────────── */
+  const minimapEl = hero.querySelector<HTMLElement>('[data-minimap]');
+  if (minimapEl) {
+    const MINIMAP_HIDDEN_KEY = 'kuas-minimap-hidden';
+    let minimapUserHidden = false;
+    try {
+      minimapUserHidden = localStorage.getItem(MINIMAP_HIDDEN_KEY) === '1';
+    } catch { /* Storage is optional. */ }
+
+    const minimap: MinimapController = mountMinimap(minimapEl, {
+      lang: en ? 'en' : 'ja',
+      reducedMotion: () => motion.matches,
+    });
+    let minimapTimer = 0;
+
+    const pushMinimapPose = () => {
+      if (!demo || document.hidden) return;
+      const t = demo.getTelemetry();
+      const loc = toLocal(t.lat, t.lon);
+      minimap.update({ x: loc.x, z: loc.z, headingDeg: t.headingDeg });
+    };
+
+    const canToggleMinimap = () =>
+      Boolean(
+        demo &&
+        hero.classList.contains('is-ready') &&
+        !hero.classList.contains('no-3d') &&
+        !hero.classList.contains('is-cinema') &&
+        !hero.classList.contains('is-minimal') &&
+        (hero.classList.contains('is-exploring') || hero.classList.contains('is-flying')),
+      );
+
+    const syncMinimapMobileTop = () => {
+      if (!mobileExplore.matches) {
+        minimapEl.style.removeProperty('--minimap-mobile-top');
+        return;
+      }
+      const nav = hero.querySelector<HTMLElement>('.spot-nav');
+      if (!nav) return;
+      const heroRect = hero.getBoundingClientRect();
+      const navRect = nav.getBoundingClientRect();
+      if (navRect.height > 0) {
+        const topPx = Math.max(120, Math.round(navRect.bottom - heroRect.top + 12));
+        minimapEl.style.setProperty('--minimap-mobile-top', `${topPx}px`);
+      }
+    };
+
+    const syncMinimapVisibility = () => {
+      const show = canToggleMinimap() && !minimapUserHidden;
+      if (show) {
+        syncMinimapMobileTop();
+        pushMinimapPose();
+        minimap.setVisible(true);
+        if (!minimapTimer) minimapTimer = window.setInterval(pushMinimapPose, 100);
+      } else {
+        if (minimapTimer) {
+          window.clearInterval(minimapTimer);
+          minimapTimer = 0;
+        }
+        minimap.setVisible(false);
+      }
+      demo?.invalidateLabels?.();
+    };
+
+    window.addEventListener('resize', () => {
+      if (minimapEl.classList.contains('is-visible')) syncMinimapMobileTop();
+    });
+
+    const minimapClassObserver =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(syncMinimapVisibility)
+        : null;
+    minimapClassObserver?.observe(hero, { attributes: true, attributeFilter: ['class'] });
+
+    document.addEventListener('home:language', () => {
+      minimapEl.setAttribute('aria-label', hero.dataset.lang === 'en' ? 'Current location minimap' : '現在地ミニマップ');
+      minimap.setLanguage(hero.dataset.lang === 'en' ? 'en' : 'ja');
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (
+        e.code !== 'KeyM' ||
+        e.altKey ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.shiftKey ||
+        e.repeat ||
+        e.isComposing ||
+        e.defaultPrevented ||
+        !canToggleMinimap()
+      ) {
+        return;
+      }
+      const target = e.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select'))) {
+        return;
+      }
+      e.preventDefault();
+      minimapUserHidden = !minimapUserHidden;
+      try {
+        if (minimapUserHidden) localStorage.setItem(MINIMAP_HIDDEN_KEY, '1');
+        else localStorage.removeItem(MINIMAP_HIDDEN_KEY);
+      } catch { /* Preference still applies for this session. */ }
+      syncMinimapVisibility();
+    });
+
+    window.addEventListener('pagehide', (event) => {
+      if (event.persisted) return;
+      if (minimapTimer) {
+        window.clearInterval(minimapTimer);
+        minimapTimer = 0;
+      }
+      minimapClassObserver?.disconnect();
+      minimap.destroy();
+    });
+
+    syncMinimapVisibility();
   }
 }

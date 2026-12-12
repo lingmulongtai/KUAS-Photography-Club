@@ -148,6 +148,7 @@ const kuasGalleryHref =
           <div><dt>{en ? 'Wheel / Double-click' : 'ホイール / ダブルクリック'}</dt><dd>{en ? 'Zoom toward cursor' : 'カーソル位置へズーム'}</dd></div>
           <div><dt>W / A / S / D · ↑ / ← / ↓ / →</dt><dd>{en ? 'Move horizontally' : '前後・左右に移動'}</dd></div>
           <div><dt>Q / E · Shift</dt><dd>{en ? 'Altitude · faster' : '上下・加速'}</dd></div>
+          <div><dt>M</dt><dd>{en ? 'Toggle minimap' : 'ミニマップ表示切替'}</dd></div>
           <div><dt>Esc</dt><dd>{en ? 'Exit exploration' : '散策を終了'}</dd></div>
         </dl>
       </aside>
@@ -548,6 +549,23 @@ const kuasGalleryHref =
         </div>
       </div>
     </div>
+  </aside>
+
+  <!-- Minimap & current place HUD (visible during free explore / flight) -->
+  <aside class="hero-minimap" data-minimap aria-label={en ? 'Current location minimap' : '現在地ミニマップ'} aria-hidden="true">
+    <div class="minimap-place" aria-live="polite" aria-atomic="true">
+      <p class="minimap-primary" data-minimap-primary></p>
+      <p class="minimap-secondary" data-minimap-secondary hidden></p>
+    </div>
+    <button
+      type="button"
+      class="minimap-pad"
+      data-minimap-toggle
+      aria-pressed="false"
+      aria-label={en ? 'Minimap (25 km view). Click to show the whole Kansai region.' : 'ミニマップ（周辺25 km表示）。クリックで関西全域に切り替え。'}
+    >
+      <canvas class="minimap-canvas"></canvas>
+    </button>
   </aside>
 
   <p class="credit">{en ? 'Terrain & aerials: GSI · Buildings: GSI & PLATEAU (MLIT) · Forests: © OpenStreetMap contributors, ESA WorldCover 2021 & JAXA HRLULC · Sky & Weather: Yale BSC5 & JMA · ' : '地形・航空写真：国土地理院　建物：国土地理院・PLATEAU（国土交通省）　森林：© OpenStreetMap contributors・ESA WorldCover 2021・JAXA HRLULC　星空・気象：Yale BSC5・気象庁　'}<a href={local('/map-sources/')}>{en?'Sources':'出典'}</a></p>
@@ -3121,6 +3139,152 @@ const kuasGalleryHref =
       background: #0c1b25;
       -webkit-backdrop-filter: none;
       backdrop-filter: none;
+||||||| b768cd88
+  /* ── Minimap HUD (free explore / flight) ───────────────────────────────── */
+  .hero-minimap {
+    position: absolute;
+    z-index: 4;
+    left: max(30px, var(--gutter));
+    bottom: 24px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(6px);
+    transition:
+      opacity 0.26s ease,
+      transform 0.26s ease,
+      visibility 0s linear 0.26s;
+  }
+
+  .hero-minimap.is-visible {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+    transition:
+      opacity 0.26s ease,
+      transform 0.26s ease,
+      visibility 0s linear 0s;
+  }
+
+  .hero.is-cinema .hero-minimap,
+  .hero.is-minimal .hero-minimap,
+  .hero:not(.is-exploring):not(.is-flying) .hero-minimap {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .minimap-place {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-width: 240px;
+    pointer-events: none;
+  }
+
+  .minimap-primary {
+    margin: 0;
+    color: rgba(252, 254, 255, 0.96);
+    font: 700 18px/1.2 var(--display, var(--body));
+    letter-spacing: 0.02em;
+    text-shadow:
+      0 1px 8px rgba(4, 9, 16, 0.88),
+      0 0 2px rgba(4, 9, 16, 0.92);
+  }
+
+  .minimap-secondary {
+    margin: 0;
+    color: rgba(226, 237, 245, 0.8);
+    font: 500 11.5px/1.25 var(--body);
+    letter-spacing: 0.04em;
+    text-shadow: 0 1px 6px rgba(4, 9, 16, 0.88);
+  }
+
+  .minimap-secondary[hidden] {
+    display: none;
+  }
+
+  .minimap-pad {
+    position: relative;
+    display: block;
+    width: 160px;
+    height: 160px;
+    padding: 0;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 10px;
+    background: rgba(12, 16, 22, 0.28);
+    overflow: hidden;
+    cursor: pointer;
+    touch-action: manipulation;
+    pointer-events: none;
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+    transition: border-color 0.18s ease;
+  }
+
+  .hero-minimap.is-visible .minimap-pad {
+    pointer-events: auto;
+  }
+
+  .minimap-pad:hover {
+    border-color: rgba(255, 255, 255, 0.48);
+  }
+
+  .minimap-pad:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+  }
+
+  .minimap-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  @media (pointer: coarse) and (min-width: 901px) {
+    .hero-minimap {
+      bottom: 168px;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .hero-minimap {
+      top: var(--minimap-mobile-top, calc(env(safe-area-inset-top, 0px) + 140px));
+      left: max(12px, var(--gutter));
+      bottom: auto;
+      gap: 5px;
+    }
+
+    .minimap-place {
+      max-width: 170px;
+    }
+
+    .minimap-primary {
+      font-size: 14.5px;
+    }
+
+    .minimap-secondary {
+      font-size: 10.5px;
+    }
+
+    .minimap-pad {
+      width: 114px;
+      height: 114px;
+      border-radius: 8px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .hero-minimap,
+    .hero-minimap.is-visible,
+    .minimap-pad {
+      transition: none;
+      transform: none;
     }
   }
 </style>
