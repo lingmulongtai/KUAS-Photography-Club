@@ -128,7 +128,8 @@
   z-index: 1;
   display: grid;
   gap: 8px;
-  padding: 14px 16px 15px;
+  /* The sketch frame is drawn ~7-11px inside the box; inset the content past it. */
+  padding: 18px 24px 20px;
 }
 .tour-head {
   display: flex;
@@ -370,6 +371,15 @@
 .tour-actions--finish {
   gap: 7px;
 }
+/* With two real choices on the first row, keep 戻る/スキップ together on their own row. */
+.tour-actions:has(.tour-btn--secondary)::after {
+  content: '';
+  flex-basis: 100%;
+  order: 1;
+}
+.tour-actions:has(.tour-btn--secondary) .tour-btn--quiet {
+  order: 2;
+}
 .tour-btn {
   appearance: none;
   display: inline-flex;
@@ -518,7 +528,7 @@ html.is-site-tour-open .sticky-join {
 
 @media (max-width: 480px) {
   .tour-content {
-    padding: 11px 13px 12px;
+    padding: 16px 20px 17px;
     gap: 6px;
   }
   .tour-main {
@@ -558,7 +568,7 @@ html.is-site-tour-open .sticky-join {
 
 @media (max-width: 380px) {
   .tour-content {
-    padding: 8px 11px 9px;
+    padding: 13px 16px 14px;
     gap: 5px;
   }
   .tour-head {
@@ -633,7 +643,7 @@ html.is-site-tour-open .sticky-join {
     width: min(360px, calc(100vw - 24px));
   }
   .tour-content {
-    padding: 9px 13px 10px;
+    padding: 13px 20px 14px;
     gap: 5px;
   }
   .tour-main {
