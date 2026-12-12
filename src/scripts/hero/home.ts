@@ -191,6 +191,7 @@ export async function startHome(driver?: SceneDriver) {
   new IntersectionObserver(([entry])=>{
     hero.classList.toggle('explore-stage-visible',entry.isIntersecting);
     if (!entry.isIntersecting && skyOpen) setSkyOpen(false);
+    if (!entry.isIntersecting && tourOpen) closeTour(false);
   },{rootMargin:'-64px 0px'}).observe(stage);
   skyToggle.addEventListener('click',()=>setSkyOpen(!skyOpen));
   exploreTime.addEventListener('click',()=>setSkyOpen(!skyOpen));
@@ -950,7 +951,6 @@ export async function startHome(driver?: SceneDriver) {
   let sceneReady = false;
   let tourAutoTried = false;
   let tourStep: 1 | 2 = 1;
-  let tourOpenScrollY = 0;
   let tourTargetEl: HTMLElement | null = null;
   let tourHideTimer = 0;
   if (introGone && driver) hero.classList.add('is-finishing-3d');
@@ -1063,7 +1063,6 @@ export async function startHome(driver?: SceneDriver) {
     clearTimeout(tourHideTimer);
     tourHideTimer = 0;
     tourOpen = true;
-    tourOpenScrollY = window.scrollY;
     tourEl.hidden = false;
     showTourStep(step, manual);
     updateExploreGuide();
@@ -1149,24 +1148,6 @@ export async function startHome(driver?: SceneDriver) {
       if (tourOpen && siteHeader.classList.contains('open')) closeTour(false);
     }).observe(siteHeader, { attributes: true, attributeFilter: ['class'] });
   }
-  let tourDragWatch: { id: number; x: number; y: number } | null = null;
-  stage.addEventListener('pointerdown', (e) => {
-    if (!tourOpen) return;
-    if ((e.target as Element | null)?.closest('button, a, input, select, textarea, .map-tour')) return;
-    tourDragWatch = { id: e.pointerId, x: e.clientX, y: e.clientY };
-  });
-  stage.addEventListener('pointermove', (e) => {
-    if (!tourDragWatch || e.pointerId !== tourDragWatch.id) return;
-    if (Math.hypot(e.clientX - tourDragWatch.x, e.clientY - tourDragWatch.y) >= 6) {
-      tourDragWatch = null;
-      if (tourOpen) closeTour(false);
-    }
-  });
-  const clearTourDragWatch = (e: PointerEvent) => {
-    if (tourDragWatch && e.pointerId === tourDragWatch.id) tourDragWatch = null;
-  };
-  window.addEventListener('pointerup', clearTourDragWatch);
-  window.addEventListener('pointercancel', clearTourDragWatch);
 
   document.addEventListener('hero:intro-done', () => {
     introGone = true;
@@ -1759,10 +1740,11 @@ export async function startHome(driver?: SceneDriver) {
 
   let scrollRaf = 0;
   window.addEventListener('scroll', () => {
-    if (tourOpen && Math.abs(window.scrollY - tourOpenScrollY) > 18) closeTour(false);
+    if (tourOpen && hero.getBoundingClientRect().bottom <= 120) closeTour(false);
     if (scrollRaf || !demo) return;
     scrollRaf = requestAnimationFrame(() => {
       scrollRaf = 0;
+      if (tourOpen) positionTour();
       demo?.invalidateLabels?.();
     });
   }, { passive: true });
@@ -2023,7 +2005,6 @@ export async function startHome(driver?: SceneDriver) {
   spotBack.addEventListener('click', returnToPanorama);
   spotReturn.addEventListener('click', returnToPanorama);
   spotSelect.addEventListener('change',()=>{
-    closeTour(false);
     if (minimalActive && dockSheet === 'spot') setDockSheet(null);
     if (REGIONAL_PLACES.some(p=>'region-'+p.id===spotSelect.value) || EXTRA_LANDMARKS.some(m=>m.id===spotSelect.value)) demo?.flyTo(spotSelect.value as HeroView);
     else if (SPOTS.some(spot=>spot.id===spotSelect.value)) demo?.flyTo(spotDestination(spotSelect.value as SpotId));
@@ -2116,7 +2097,6 @@ export async function startHome(driver?: SceneDriver) {
   viewButtons.forEach((b) =>
     b.addEventListener('click', () => {
       if (!demo) return;
-      closeTour(false);
       demo.flyTo(b.dataset.view as HeroView);
     }),
   );
