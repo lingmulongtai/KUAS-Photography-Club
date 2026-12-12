@@ -53,7 +53,7 @@ import {buildBridges} from './bridges';
 import {buildTransportSpans,type TransportSpan} from './transport-spans';
 import { createBuildingMaskAsync, type createBuildingMask } from './vegetation-mask';
 import type { Woodland } from './woodland';
-import { buildWoodlandTexture } from './woodland-texture';
+import { buildWoodlandTextureAsync } from './woodland-texture';
 import { decodeTreeCover } from './tree-cover';
 import { decodeForestBiome, sampleForestBiome } from './forest-biome';
 import { infrastructureMask } from './forest-infrastructure';
@@ -471,11 +471,12 @@ export function createHero(
     ...opts,
     onReady: () => {
       heroOpened = true;
+      if (typeof document !== 'undefined') document.dispatchEvent(new Event('hero:first-frame'));
       opts.onReady?.();
       applyInitialShare();
       setTimeout(drainPostOpenUpgrades, 0);
     },
-  }, 20, 1);
+  }, 17, 1);
   // A task boundary lets the intro paint and accept input between expensive setup steps.
   const yieldToBrowser = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
@@ -500,7 +501,6 @@ export function createHero(
     const coreBuildings = loading.track(loadBuildings());
     const woodlandRaw = loading.track(loadBinary('woodland.json.gz'));
     const elevatedData = loadBinary('transport-spans.json.gz');
-    const railwaysData = loadBinary('railways.json.gz');
     const cityCoverage = coverageFor('buildings.bin');
     const coreForestBits = forestBits('lines.bin');
     const maxCatalogStars = opts.quality >= 0.9 ? undefined : opts.quality >= 0.75 ? 5000 : 3200;
@@ -514,10 +514,6 @@ export function createHero(
     });
     // Kyoto Station at every distance beyond its detail model, derived from the same survey.
     const stationDetailModule = import('./station-detail');
-    const stationFarBytes = loadBinary('kyoto-station-district-far.glb').catch(error => {
-      console.warn('Distant Kyoto Station unavailable; using the mapped footprints', error);
-      return null;
-    });
     // A resident skyline and the corresponding detailed streets share one survey decode.
     const buildingCache=new Map<string,ReturnType<typeof loadBuildings>>();
     const loadRegionalBuildings=(region:CityRegion,priority?:RequestPriority)=>{
@@ -534,13 +530,13 @@ export function createHero(
       const region=index.regions.find(r=>r.id===id);
       return region?{region,buildings:await loadRegionalBuildings(region,priority)}:null;
     });
-    const overviewFiles = Object.fromEntries((['south','osaka','north','tamba'] as const).map(area => [
-      area, loadBinary(`buildings-${area}-lod.json.gz`).catch(error => {
+    const overviewFiles: Partial<Record<'south'|'osaka'|'north'|'tamba', Promise<Uint8Array | null>>> = {};
+    const getOverviewFile = (area: 'south'|'osaka'|'north'|'tamba') =>
+      overviewFiles[area] ??= loadBinary(`buildings-${area}-lod.json.gz`, 'low').catch(error => {
         console.warn(`City overview unavailable: ${area}`, error);
         return null;
-      }),
-    ])) as Record<'south'|'osaka'|'north'|'tamba', Promise<Uint8Array | null>>;
-    for(const pending of [elevatedData,railwaysData])void pending.catch(()=>{});
+      });
+    void elevatedData.catch(()=>{});
     const earlyPrograms: Promise<unknown>[] = [
       ...[sky.mesh, celestial.group, meteors.group, snow.points, clouds.mesh, clouds.columnMesh, cloudBlur.compositeMesh, cloudHistory.compositeMesh, sunRays.rayMesh, sunRays.compositeMesh].map(prepare),
     ];
@@ -853,7 +849,7 @@ export function createHero(
     const woodlandData = JSON.parse(new TextDecoder().decode(woodlandBytes)) as {polygons: Woodland[]};
     const [cover, forestBiome] = await Promise.all([treeCover, forestBiomePromise]);
     const hadCover = Boolean(cover);
-    const woodlandRaster = buildWoodlandTexture(woodlandData.polygons, meta.aerialWide.box, cover, renderer.capabilities.maxTextureSize);
+    const woodlandRaster = await buildWoodlandTextureAsync(woodlandData.polygons, meta.aerialWide.box, cover, renderer.capabilities.maxTextureSize);
     await yieldToBrowser();
     terrain.uniforms.uWoodland.value = woodlandRaster.texture;
     terrain.uniforms.uWoodlandBox.value.set(...woodlandRaster.box);
@@ -1084,17 +1080,25 @@ export function createHero(
       if (stationFar) stationFar.group.visible = show;
       else city.fallback.visible = show;
     };
-    const stationFarReady = stationFarBytes.then(async bytes => {
-      if (!bytes) return;
-      const model = await (await stationDetailModule).loadStationDetail(env, hf, station, 'far', bytes);
-      releaseObjectGeometriesOnUpload(model.group);
-      await prepare(model.group);
-      stationFar = model;
-      model.group.visible = city.fallback.visible;
-      city.fallback.visible = false;
-      basinLod.detail.add(model.group);
-      shadow.invalidate();
-    }).catch(error => console.warn('Distant Kyoto Station failed to load', error));
+    const loadStationFar = async () => {
+      try {
+        const bytes = await loadBinary('kyoto-station-district-far.glb', 'low').catch(error => {
+          console.warn('Distant Kyoto Station unavailable; using the mapped footprints', error);
+          return null;
+        });
+        if (!bytes) return;
+        const model = await (await stationDetailModule).loadStationDetail(env, hf, station, 'far', bytes);
+        releaseObjectGeometriesOnUpload(model.group);
+        await prepare(model.group);
+        stationFar = model;
+        model.group.visible = city.fallback.visible;
+        city.fallback.visible = false;
+        basinLod.detail.add(model.group);
+        shadow.invalidate();
+      } catch (error) {
+        console.warn('Distant Kyoto Station failed to load', error);
+      }
+    };
     let stationLoading = false;
     let retryStationAt = 0;
     updateStation = () => {
@@ -1178,17 +1182,22 @@ export function createHero(
     // one additional city is alive, and switching destinations never queues all four.
     let regionalDrive:typeof cars.update|null=null;
     let railDrive:((dt:number)=>void)|null=null;
-    const railwaysReady = railwaysData.then(async bytes=>{
-      const routes=(JSON.parse(new TextDecoder().decode(bytes)) as {routes:RailwayRoute[]}).routes;
-      loadedRailways = new Map(routes.map(r => [r.id, r]));
-      opts.onRailwaysReady?.(routes.map(r => r.id));
-      const {buildRailways}=await import('./railways');
-      const railways=buildRailways(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
-        transportLines.length?meta.basinTransport?.trackBox:undefined);
-      releaseObjectGeometriesOnUpload(railways.group);
-      basinLod.detail.add(railways.group);railDrive=railways.update;shadow.invalidate();
-      return prepare(railways.group);
-    }).catch(error=>{console.warn('Railway scenery unavailable',error);});
+    const loadRailways = async () => {
+      try {
+        const bytes = await loadBinary('railways.json.gz', 'low');
+        const routes=(JSON.parse(new TextDecoder().decode(bytes)) as {routes:RailwayRoute[]}).routes;
+        loadedRailways = new Map(routes.map(r => [r.id, r]));
+        opts.onRailwaysReady?.(routes.map(r => r.id));
+        const {buildRailways}=await import('./railways');
+        const railways=buildRailways(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
+          transportLines.length?meta.basinTransport?.trackBox:undefined);
+        releaseObjectGeometriesOnUpload(railways.group);
+        basinLod.detail.add(railways.group);railDrive=railways.update;shadow.invalidate();
+        await prepare(railways.group);
+      } catch (error) {
+        console.warn('Railway scenery unavailable', error);
+      }
+    };
     const trafficView=new THREE.Frustum(),trafficProjection=new THREE.Matrix4(),streetView=createTrafficView();
     let carStepAcc=0;
     driveCars=(dt)=>{
@@ -1571,25 +1580,36 @@ export function createHero(
         if (item.tier !== 'opening' && (!item.kyotoOnly || !farFromKyoto)) void item.run();
       }
     };
-    const openingRegion=(ensureCityRegion(landscapeCenter(VIEW)) ?? Promise.resolve()).finally(() => loading.step());
-    prefetchCityRegion(landscapeCenter(VIEW),view);
-    const openingSurveysReady = Promise.all([
-      openingRegionalPhoto, eastBackdropReady, openingLake, initialRelief, stationFarReady,
-      ...openingSurveys,
-    ]).finally(() => loading.step());
-    const overviewsReady = Promise.all([
-      railwaysReady, loadOverview('south'), loadOverview('osaka'), loadOverview('north'), loadOverview('tamba'),
-    ]).finally(() => loading.step());
-    const skylinesReady = Promise.all([openingRegion, openingSurveysReady, overviewsReady]);
+    // Open the first complete Kyoto view and enable controls as soon as core meshes & shaders are ready;
+    // stream neighbouring regions, distant prefectural overviews, station far GLB, and railways right after.
     const earlyProgramsReady = Promise.all(earlyPrograms).finally(() => loading.step());
     const sceneProgramsReady = scenePrograms.finally(() => loading.step());
     const streetProgramsReady = streetPrograms.finally(() => loading.step());
     const shadersReady = Promise.all([earlyProgramsReady, sceneProgramsReady, streetProgramsReady]);
-    await Promise.all([skylinesReady, shadersReady]);
+    await Promise.all([openingRegionalPhoto, shadersReady]);
     loading.built();
     setLiveScene(true);
     mustPaint = true;
     opts.onBuilt?.();
+    schedulePostOpenUpgrade(async () => {
+      await Promise.all([
+        eastBackdropReady,
+        openingLake,
+        initialRelief,
+        loadStationFar(),
+        ...openingSurveys,
+      ]);
+    }, 0);
+    schedulePostOpenUpgrade(async () => {
+      await (ensureCityRegion(landscapeCenter(VIEW)) ?? Promise.resolve());
+      prefetchCityRegion(landscapeCenter(VIEW), view);
+    }, 1);
+    schedulePostOpenUpgrade(async () => {
+      await loadRailways();
+    }, 2);
+    schedulePostOpenUpgrade(async () => {
+      await Promise.all([loadOverview('south'), loadOverview('osaka'), loadOverview('north'), loadOverview('tamba')]);
+    }, 3);
     schedulePostOpenUpgrade(async () => {
       const rig = ensureBirdRig();
       rig.setVisible(false);
@@ -1682,7 +1702,7 @@ export function createHero(
     };
     async function loadOverview(area:'south'|'osaka'|'north'|'tamba') {
       try {
-        const bytes=await overviewFiles[area];
+        const bytes=await getOverviewFile(area);
         if(!bytes)return;
         const data=JSON.parse(new TextDecoder().decode(bytes)) as {buildings:OverviewBuilding[];towers?:OverviewBuilding[];residentCount?:number};
         const {buildSouthOverview}=await getSouthOverview();
