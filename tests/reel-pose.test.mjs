@@ -1,60 +1,98 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import * as poseModule from '../src/scripts/reel/pose.ts';
 import {
   AUTO_SPIN,
   TAU,
   cardPose,
-  dealProgress,
+  horizonAngle,
   layoutFor,
   photoFor,
   pxToSpin,
-  ringPose,
   stepSpinVelocity,
   wrapAngle,
 } from '../src/scripts/reel/pose.ts';
 
-const desktop = layoutFor(1280);
+const desktop = layoutFor(1440);
+const laptop = layoutFor(1280);
 const phone = layoutFor(390);
 
-test('layout keeps cards almost touching and fewer of them on phones', () => {
+test('layout sizes cards for desktop and phone with clean spacing around the drum', () => {
   assert.equal(desktop.count, 16);
+  assert.ok(desktop.width >= 300 && desktop.width <= 340, `desktop width ${desktop.width}`);
   assert.equal(phone.count, 12);
-  for (const l of [desktop, phone]) {
+  assert.ok(phone.width >= 200 && phone.width <= 230, `phone width ${phone.width}`);
+  for (const l of [desktop, laptop, phone]) {
     const gap = (TAU * l.radius) / l.count - l.width;
-    assert.ok(gap > 0 && gap < l.width * 0.1, `gap ${gap}`);
+    assert.ok(gap > 0 && gap < l.width * 0.15, `gap ${gap}`);
   }
 });
 
-test('the loader ring is a small tilted coin seen from outside; the open ring is level around the viewer', () => {
-  const closed = ringPose(desktop, 0);
-  const open = ringPose(desktop, 1);
-  assert.ok(closed.radius < closed.perspective, 'the viewer starts outside the ring');
-  assert.ok(closed.tilt < 0 && closed.roll < 0);
-  assert.ok(open.radius > open.perspective, 'the viewer ends inside the ring');
-  assert.equal(open.tilt, 0);
-  assert.equal(open.roll, 0);
-  assert.equal(open.scale, 1);
+test('no entrance state or helpers remain on pose module', () => {
+  assert.equal('dealProgress' in poseModule, false);
+  assert.equal('ringPose' in poseModule, false);
+  assert.equal(cardPose.length, 3, 'cardPose takes only (i, layout, spin)');
 });
 
-test('cards are dealt one after another and the waiting stack is never visible', () => {
-  const scene = { formation: 0, expansion: 0, spin: 0 };
-  for (let i = 0; i < desktop.count; i++) assert.equal(cardPose(i, desktop, scene).opacity, 0);
-  const half = { formation: 0.5, expansion: 0, spin: 0 };
-  assert.ok(dealProgress(0, 16, 0.5) === 1);
-  assert.ok(dealProgress(15, 16, 0.5) === 0);
-  assert.ok(cardPose(0, desktop, half).visible);
-  assert.ok(!cardPose(15, desktop, half).visible);
-  const done = { formation: 1, expansion: 0, spin: 0 };
-  for (let i = 0; i < desktop.count; i++) assert.ok(cardPose(i, desktop, done).opacity > 0.99);
+test('convex drum places front card (a=0) nearest and largest compared to ±30°', () => {
+  const thirtyDeg = Math.PI / 6;
+  for (const layout of [desktop, phone]) {
+    const front = cardPose(0, layout, 0);
+    const right30 = cardPose(0, layout, thirtyDeg);
+    const left30 = cardPose(0, layout, -thirtyDeg);
+
+    assert.equal(front.angle, 0);
+    assert.equal(front.visible, true);
+    assert.equal(front.opacity, 1);
+    assert.equal(front.scale, 1);
+    assert.ok(Math.abs(front.depth - layout.radius) < 1e-6);
+
+    assert.ok(front.depth > right30.depth, 'front card is nearer than +30°');
+    assert.ok(front.depth > left30.depth, 'front card is nearer than -30°');
+    assert.ok(front.scale > right30.scale, 'front card is larger than +30°');
+    assert.ok(front.scale > left30.scale, 'front card is larger than -30°');
+    assert.ok(Math.abs(right30.scale - left30.scale) < 1e-9, 'symmetric scale at ±30°');
+    assert.ok(right30.visible && left30.visible);
+    assert.match(front.transform, /^translateZ\(-\d+\.\dpx\) rotateY\(0\.0000rad\) translateZ\(\d+\.\dpx\)$/);
+  }
 });
 
-test('once open, cards behind the viewer are hidden and the ones ahead are shown', () => {
-  const scene = { formation: 1, expansion: 1, spin: 0 };
-  const ahead = cardPose(0, desktop, scene);
-  const behind = cardPose(desktop.count / 2, desktop, scene);
-  assert.ok(ahead.visible && ahead.opacity > 0.99);
-  assert.ok(!behind.visible);
-  assert.ok(Math.abs(wrapAngle(behind.angle)) > 3);
+test('cards fade out before the drum horizon and back-half cards are invisible', () => {
+  for (const layout of [desktop, phone]) {
+    const horizon = horizonAngle(layout);
+    const behind = cardPose(layout.count / 2, layout, 0);
+    assert.equal(behind.visible, false);
+    assert.equal(behind.opacity, 0);
+    assert.ok(Math.abs(wrapAngle(behind.angle)) > 3);
+
+    // Every angle at or beyond the horizon (including the entire back half) must be hidden.
+    for (let deg = Math.ceil((horizon * 180) / Math.PI); deg <= 180; deg += 5) {
+      for (const sign of [-1, 1]) {
+        const pose = cardPose(0, layout, (sign * deg * Math.PI) / 180);
+        assert.equal(pose.visible, false, `deg=${sign * deg} should be invisible`);
+        assert.equal(pose.opacity, 0, `deg=${sign * deg} opacity should be 0`);
+      }
+    }
+
+    // Opacity decreases monotonically toward the side horizon.
+    let prevOp = 1;
+    for (let deg = 0; deg <= 90; deg += 2) {
+      const pose = cardPose(0, layout, (deg * Math.PI) / 180);
+      assert.ok(pose.opacity <= prevOp + 1e-9, `monotonic fade at ${deg}deg`);
+      prevOp = pose.opacity;
+    }
+  }
+});
+
+test('desktop 1440 displays roughly 5 to 7 cards across the stage', () => {
+  const step = TAU / desktop.count;
+  for (const offset of [0, step * 0.25, step * 0.5]) {
+    let visible = 0;
+    for (let i = 0; i < desktop.count; i++) {
+      if (cardPose(i, desktop, offset).visible) visible++;
+    }
+    assert.ok(visible >= 5 && visible <= 7, `expected 5-7 visible cards, got ${visible}`);
+  }
 });
 
 test('photos change only while a card is out of sight, and every photo comes round', () => {
@@ -63,8 +101,8 @@ test('photos change only while a card is out of sight, and every photo comes rou
   for (let step = 0; step < 4000; step++) {
     const spin = step * 0.01;
     for (let i = 0; i < desktop.count; i++) {
-      const now = cardPose(i, desktop, { formation: 1, expansion: 1, spin });
-      const next = cardPose(i, desktop, { formation: 1, expansion: 1, spin: spin + 0.01 });
+      const now = cardPose(i, desktop, spin);
+      const next = cardPose(i, desktop, spin + 0.01);
       if (next.cycle !== now.cycle) assert.ok(!now.visible && !next.visible, `slot ${i} swapped in view`);
       if (now.visible) seen.add(photoFor(i, now.cycle, desktop.count, photos));
     }
@@ -78,7 +116,7 @@ test('turning the reel visits the photo catalogue in order across ring boundarie
     for (const photos of [5, layout.count, 21, 30]) {
       for (let step = -2 * photos; step <= 2 * photos; step++) {
         const slot = ((step % layout.count) + layout.count) % layout.count;
-        const pose = cardPose(slot, layout, { formation: 1, expansion: 1, spin: -step * TAU / layout.count });
+        const pose = cardPose(slot, layout, (-step * TAU) / layout.count);
         const expected = ((step % photos) + photos) % photos;
         assert.equal(photoFor(slot, pose.cycle, layout.count, photos), expected);
       }
@@ -89,15 +127,20 @@ test('turning the reel visits the photo catalogue in order across ring boundarie
 test('poses stay finite for any spin', () => {
   for (const spin of [-1e4, -3.2, 0, Math.PI, 1e4]) {
     for (let i = 0; i < phone.count; i++) {
-      const p = cardPose(i, phone, { formation: 1, expansion: 0.5, spin });
-      assert.ok(Number.isFinite(p.depth) && Number.isFinite(p.opacity) && !p.transform.includes('NaN'));
+      const p = cardPose(i, phone, spin);
+      assert.ok(
+        Number.isFinite(p.depth) &&
+          Number.isFinite(p.scale) &&
+          Number.isFinite(p.opacity) &&
+          !p.transform.includes('NaN'),
+      );
     }
   }
 });
 
-test('phone swipes turn at least one card within 105px and flick velocity eases continuously to auto-spin', () => {
+test('phone swipes turn at least one card within 105px, drag right moves cards right, and flick velocity eases continuously to auto-spin', () => {
   const cardStep = TAU / phone.count;
-  assert.ok(Math.abs(pxToSpin(105, phone, true)) >= cardStep, 'light touch sensitivity');
+  assert.ok(pxToSpin(105, phone, true) >= cardStep, 'dragging right advances positive angle by at least one card');
   assert.ok(Math.abs(pxToSpin(105, phone, true)) > Math.abs(pxToSpin(105, phone, false)));
 
   for (const startVel of [-4.0, 3.0]) {
