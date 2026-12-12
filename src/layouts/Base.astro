@@ -139,6 +139,16 @@ const hasLanguagePair = languagePath(englishPath, 'ja') === japanesePath;
       />
     </noscript>
     <script>import '../scripts/language';</script>
+    <script>
+      // Dynamic import only when an active cross-page site tour exists in sessionStorage.
+      try {
+        if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('kuas-site-tour-v1')) {
+          void import('../scripts/site-tour-runtime').then((m) => m.bootSiteTourFromSession());
+        }
+      } catch {
+        // Storage may be blocked; normal browsing continues unaffected.
+      }
+    </script>
     <slot name="head" />
   </head>
   <body>

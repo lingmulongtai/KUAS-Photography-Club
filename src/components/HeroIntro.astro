@@ -236,6 +236,10 @@ const readyPhrases = en
     }
     // The deferred language script consumes the fragment after this inline modal decision.
     if (location.hash === intro.dataset.languageSwitchHash) return;
+    // Skip the intro curtain when returning to Home mid-way through the cross-page site tour.
+    try {
+      if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('kuas-site-tour-v1')) return;
+    } catch {}
     const root = document.documentElement;
     const progress = intro.querySelector('[role="progressbar"]');
     const percent = intro.querySelector('.intro-percent');
