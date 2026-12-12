@@ -9,6 +9,7 @@ import {EXPO} from '../../data/kansai-outings';
 import { loadBinary, loadJSON, loadTexture, type TerrainMeta } from './data';
 import { createHeroLoading, type HeroLoadingCallbacks } from './loading';
 import { createFrameQueue } from './frame-queue';
+import { createGpuFrameTimer } from './gpu-timer';
 import { loadHeightfield, type Heightfield } from './heightfield';
 import { buildTerrain, normalTexture } from './terrain';
 import { hasReleasedStaticBuffers, releaseObjectGeometriesOnUpload } from './geometry-memory.ts';
@@ -312,7 +313,9 @@ export function createHero(
   const post = createPost(renderer, scene, camera, opts.quality > 0.75 ? 4 : 2, clouds.mesh, sunRays.pass);
   sunRays.setDepthTexture(post.depthTexture);
   const frameQueue = createFrameQueue(renderer.getContext());
+  const gpuTimer = createGpuFrameTimer(gl);
   renderer.domElement.addEventListener('webglcontextrestored', frameQueue.restored);
+  renderer.domElement.addEventListener('webglcontextrestored', gpuTimer.restored);
   const shadow = createSunShadow(renderer, scene, env, opts.quality >= 0.95 ? 4096 : opts.quality > 0.75 ? 3072 : 2048);
   let currentShadowRegion = new THREE.Box3(new THREE.Vector3(-7500, 0, -6000), new THREE.Vector3(3200, 450, 6000));
   let setForestShadowRegion: ((box: THREE.Box3) => void) | null = null;
@@ -327,6 +330,7 @@ export function createHero(
 
   let width = 1;
   let height = 1;
+  let stageDpr = 1;
   let pixelRatio = 1;
   const pointLayers: { uScale: { value: number }; uDpr: { value: number } }[] = [];
   const snow=buildSnow(env,opts.quality);scene.add(snow.points);
@@ -334,6 +338,12 @@ export function createHero(
   let setTerrainCacheLimit: ((limit: number) => void) | null = null;
   let setForestCacheLimit: ((bytes: number) => void) | null = null;
   let setCarsFraction: ((fraction: number) => void) | null = null;
+  const effectiveMaxDpr = (w: number, h: number, baseDpr: number) => {
+    const eff = adaptiveQuality.effects;
+    const nativeDpr = typeof window !== 'undefined' ? (window.devicePixelRatio || baseDpr) : baseDpr;
+    const desired = adaptiveQuality.tier >= 4 ? Math.max(baseDpr, Math.min(nativeDpr, 3)) : baseDpr;
+    return capDprForPixels(w, h, desired, eff.maxRenderPixels);
+  };
   const applyQualityTier = () => {
     const eff = adaptiveQuality.effects;
     el.dataset.qualityTier = String(adaptiveQuality.tier);
@@ -350,6 +360,10 @@ export function createHero(
     setTerrainCacheLimit?.(eff.terrainCacheLimit);
     setForestCacheLimit?.(eff.forestCacheBytes);
     setCarsFraction?.(eff.carsFraction);
+    if (width > 1 && height > 1) {
+      const nextRatio = adaptiveQuality.setMaxDpr(effectiveMaxDpr(width, height, stageDpr));
+      if (Math.abs(nextRatio - pixelRatio) > 0.01) pendingPixelRatio = nextRatio;
+    }
   };
   applyQualityTier();
   let labelLanguage = opts.lang ?? 'ja';
@@ -4026,12 +4040,13 @@ export function createHero(
     resize(w, h, d) {
       width = w;
       height = h;
+      stageDpr = d;
       camera.aspect = w / h;
       labels?.invalidateLayout();
       // about 68° across on a wide screen: Kyoto Tower and Toji on the left to Nijo Castle and Atago on the right
       baseFov = THREE.MathUtils.clamp((2 * Math.atan(Math.tan(34 * RAD) / camera.aspect)) / RAD, 36, 66);
       updateZoom();
-      adaptiveQuality.setMaxDpr(capDprForPixels(w, h, d));
+      adaptiveQuality.setMaxDpr(effectiveMaxDpr(w, h, d));
       pendingPixelRatio = null;
       setResolution(adaptiveQuality.pixelRatio);
       // Resizing the drawing buffer clears it to transparent; the immediate follow-up render must never be skipped.
@@ -4166,40 +4181,48 @@ export function createHero(
         else post.renderScene();
       };
       // Render opaque scene + resolve depth first so clouds raymarch & composite against live scene depth without feedback loops.
-      waterReflection.update(camera, width, height, pixelRatio, groundAt ?? (() => 40), adaptiveQuality.effects.waterReflection && !flight);
-      drawScene();
-      clouds.uniforms.uSceneDepth.value = post.depthTexture;
-      clouds.uniforms.uViewFromClip.value.copy(camera.projectionMatrixInverse);
-      clouds.uniforms.uDepthRes.value.set(post.width, post.height);
-      clouds.uniforms.uUseDepth.value = true;
-      const compose = () => post.compose(t);
-      const steadySky = mode === 'city' && !flight && !birdFlying && !rideCtrl?.active &&
-        cloudFrame.blur[0] === 0 && cloudFrame.blur[1] === 0 &&
-        camera.position.y < clouds.weather.base - 150 && clouds.weather.base > 1050;
-      const fullPanorama = steadySky && !exploring;
-      const cloudRatio = pixelRatio * (fullPanorama ? 1 : adaptiveQuality.effects.cloudScale);
-      const MAX_CLOUD_HISTORY_PIXELS = 2_140_000;
-      const cloudHistoryCap = Math.min(MAX_CLOUD_HISTORY_PIXELS, adaptiveQuality.effects.cloudHistoryMaxPixels);
-      const rawCloudW = width * cloudRatio, rawCloudH = height * cloudRatio;
-      const cloudFit = rawCloudW * rawCloudH > cloudHistoryCap
-        ? Math.sqrt(cloudHistoryCap / (rawCloudW * rawCloudH))
-        : 1;
-      const cloudW = Math.max(1, Math.floor(rawCloudW * cloudFit));
-      const cloudH = Math.max(1, Math.floor(rawCloudH * cloudFit));
-      if (!steadySky) cloudHistory.invalidate();
-      if (!steadySky || !cloudHistory.render(cloudW, cloudH,
-        clouds.weather, travel, date.getTime(), compose, dt)) {
-        cloudBlur.render(cloudFrame.blur, width, height, pixelRatio, compose);
+      gpuTimer.begin();
+      try {
+        waterReflection.update(camera, width, height, pixelRatio, groundAt ?? (() => 40), adaptiveQuality.effects.waterReflection && !flight);
+        drawScene();
+        clouds.uniforms.uSceneDepth.value = post.depthTexture;
+        clouds.uniforms.uViewFromClip.value.copy(camera.projectionMatrixInverse);
+        clouds.uniforms.uDepthRes.value.set(post.width, post.height);
+        clouds.uniforms.uUseDepth.value = true;
+        const compose = () => post.compose(t);
+        const steadySky = mode === 'city' && !flight && !birdFlying && !rideCtrl?.active &&
+          cloudFrame.blur[0] === 0 && cloudFrame.blur[1] === 0 &&
+          camera.position.y < clouds.weather.base - 150 && clouds.weather.base > 1050;
+        const fullPanorama = steadySky && !exploring;
+        const cloudRatio = pixelRatio * (fullPanorama ? 1 : adaptiveQuality.effects.cloudScale);
+        const MAX_CLOUD_HISTORY_PIXELS = 2_140_000;
+        const cloudHistoryCap = adaptiveQuality.tier >= 4
+          ? adaptiveQuality.effects.cloudHistoryMaxPixels
+          : Math.min(MAX_CLOUD_HISTORY_PIXELS, adaptiveQuality.effects.cloudHistoryMaxPixels);
+        const rawCloudW = width * cloudRatio, rawCloudH = height * cloudRatio;
+        const cloudFit = rawCloudW * rawCloudH > cloudHistoryCap
+          ? Math.sqrt(cloudHistoryCap / (rawCloudW * rawCloudH))
+          : 1;
+        const cloudW = Math.max(1, Math.floor(rawCloudW * cloudFit));
+        const cloudH = Math.max(1, Math.floor(rawCloudH * cloudFit));
+        if (!steadySky) cloudHistory.invalidate();
+        if (!steadySky || !cloudHistory.render(cloudW, cloudH,
+          clouds.weather, travel, date.getTime(), compose, dt)) {
+          cloudBlur.render(cloudFrame.blur, width, height, pixelRatio, compose);
+        }
+      } finally {
+        gpuTimer.end();
       }
       frameQueue.submitted();
       recordRenderCpu(performance.now() - frameCpuStart);
       opts.onFrameSubmitted?.();
       labels?.update(camera, width, height);
       loading.frame();
-      // Dynamically adjust pixel ratio and regional draw-distance tier bidirectionally with live FPS.
+      // Dynamically adjust pixel ratio and regional draw-distance tier bidirectionally with live FPS & GPU time.
       // Defer the canvas resize to the start of the next frame so the buffer just drawn is never cleared.
       if (dt > 0 && !idlePacing) {
-        const qualityState = adaptiveQuality.step(dt, regionalTime, fullPanorama && clock < 8);
+        const settle = mode === 'city' && !flight && !exploring && !birdFlying && !rideCtrl?.active && clock < 5;
+        const qualityState = adaptiveQuality.step(dt, regionalTime, settle, gpuTimer.gpuMs);
         if (qualityState.tierChanged) applyQualityTier();
         if (qualityState.dprChanged && Math.abs(qualityState.pixelRatio - pixelRatio) > 0.01) {
           pendingPixelRatio = qualityState.pixelRatio;

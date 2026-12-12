@@ -10,6 +10,8 @@ export type RegionalPhotoRadius = 1 | 2 | 3;
 export interface RegionalPhotoOptions {
   radius?: RegionalPhotoRadius;
   maxZoom?: 16 | 17;
+  /** Maximum camera AGL (metres) at which z17 orthophoto tiles remain active (default 220 m). */
+  z17MaxAlt?: number;
   /** Zoom level already covered by a harmonized local district sheet at the target. */
   coveredZoom?: number;
   /** True while flying to a destination or orbiting a fixed landmark: never drop zoom due to camera motion. */
@@ -160,10 +162,10 @@ function createTileCache(limit = 180) {
  * Keeps z16 (2.5 km wide at radius=2) across airport & landmark orbit altitudes (220–1650 m)
  * so wide sites stay sharp edge-to-edge instead of shrinking to a narrow 1.25 km z17 patch.
  */
-export function selectRegionalPhotoZoom(height: number, fast: boolean, maxZoom: 16 | 17, prefetch = false): number {
+export function selectRegionalPhotoZoom(height: number, fast: boolean, maxZoom: 16 | 17, prefetch = false, z17MaxAlt = 220): number {
   if (prefetch) return Math.min(maxZoom, 16);
   if (fast) return 15;
-  if (height < 220) return maxZoom;
+  if (height < z17MaxAlt) return maxZoom;
   if (height < 1650) return 16;
   return 15;
 }
@@ -408,7 +410,7 @@ export function regionalPhoto(
     }
     lastX = x; lastZ = z; lastTime = now;
     const maxZoom = options.maxZoom ?? 17;
-    const closeZoom = selectRegionalPhotoZoom(height, now < fastUntil, maxZoom, !!options.prefetch);
+    const closeZoom = selectRegionalPhotoZoom(height, now < fastUntil, maxZoom, !!options.prefetch, options.z17MaxAlt ?? 220);
     const coveredZoom = options.coveredZoom ?? 0;
 
     // 1. Always maintain a wide 5–7 km z15 mid-range backdrop unless a local district covers z15+.

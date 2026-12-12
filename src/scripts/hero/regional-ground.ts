@@ -485,6 +485,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     photos(targetX,targetZ,altitude,now,!insideLegacy,{
       radius:budget.photoRadius,
       maxZoom:budget.photoMaxZoom,
+      z17MaxAlt:budget.photoZ17MaxAlt,
       coveredZoom,
       prefetch:!!destination,
     });
