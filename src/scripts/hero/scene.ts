@@ -460,6 +460,8 @@ export function createHero(
   let lastTrafficLights: boolean | undefined;
   let driveCars: ((dt: number) => void) | null = null;
   let warmRegionalOnInteract: (() => void) | undefined;
+  let coarseOverviewsLoaded = !coarse;
+  let loadCoarseOverviews: (() => void) | undefined;
   /** Cities whose roofs switch to stepped blocks near the camera. */
   const cityLods = new Set<ReturnType<typeof buildCity>>();
   let panoramaCity: ReturnType<typeof createPanoramaCity> | undefined;
@@ -1749,8 +1751,7 @@ export function createHero(
       }).catch(error=>{regionalLoad=undefined;console.warn('Regional terrain unavailable',error);});
     // Defer the 10 MB outer five-prefecture ground and off-frustum surveys until interaction or navigation,
     // so opening the initial panorama only fetches and builds what lies ahead of the camera.
-    let coarseOverviewsLoaded = !coarse;
-    const loadCoarseOverviews = () => {
+    loadCoarseOverviews = () => {
       if (coarseOverviewsLoaded) return;
       coarseOverviewsLoaded = true;
       void Promise.all([loadOverview('south'), loadOverview('osaka'), loadOverview('north'), loadOverview('tamba')]);
@@ -4131,7 +4132,7 @@ export function createHero(
       updateBasinLod?.();
       if(kyotoLamps)kyotoLamps.visible=env.uCity.value>0.01 && camera.position.lengthSq()<65000*65000;
       if (!coarseOverviewsLoaded && camera.position.x * camera.position.x + camera.position.z * camera.position.z > 14000 * 14000) {
-        loadCoarseOverviews();
+        loadCoarseOverviews?.();
       }
       updateFireworks?.(camera,dt,pxPerM);
       const regionalTime=performance.now()/1000;
