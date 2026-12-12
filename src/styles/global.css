@@ -1,5 +1,66 @@
 @import "./tokens.css";
 
+/* Hand-drawn paper surface tokens shared by the site tour and UI controls. */
+:root {
+  --sketch-fill: #fdfaf2;
+  --sketch-fill-soft: rgba(253, 250, 242, 0.96);
+  --sketch-fill-hover: #f5eedd;
+  --sketch-ink: #122a30;
+  --sketch-muted: #2d4c55;
+  --sketch-stroke: #1b363d;
+  --sketch-line: rgba(58, 156, 166, 0.45);
+  --sketch-accent: #14636c;
+  --sketch-badge-bg: color-mix(in srgb, var(--brand-pale) 85%, #fff);
+  --sketch-active-bg: color-mix(in srgb, var(--brand-pale) 88%, #fff);
+  --sketch-shadow-sm: 0 4px 12px rgba(12, 28, 36, 0.14), 0 1px 3px rgba(12, 28, 36, 0.08);
+  --sketch-shadow: 0 10px 26px rgba(12, 28, 36, 0.2), 0 2px 6px rgba(12, 28, 36, 0.1);
+  --sketch-shadow-lg: 0 14px 36px rgba(12, 28, 36, 0.24), 0 2px 8px rgba(12, 28, 36, 0.12);
+
+  /* Slightly different hand-drawn radii per size class so controls feel drawn, not stamped. */
+  --sketch-radius-pill: 255px 15px 225px 16px / 16px 225px 15px 255px;
+  --sketch-radius-chip: 210px 14px 235px 15px / 14px 235px 16px 210px;
+  --sketch-radius-btn: 245px 16px 215px 18px / 17px 215px 16px 245px;
+  --sketch-radius-card: 20px 14px 22px 16px / 15px 21px 14px 22px;
+  --sketch-radius-panel: 24px 17px 22px 19px / 17px 23px 18px 22px;
+  --sketch-radius-round: 53% 47% 51% 49% / 48% 52% 48% 52%;
+  --sketch-radius-outline-pill: 185px 18px 240px 14px / 18px 240px 14px 185px;
+  --sketch-radius-outline-chip: 235px 16px 195px 14px / 15px 195px 15px 235px;
+  --sketch-radius-outline-card: 16px 22px 15px 23px / 21px 15px 22px 16px;
+  --sketch-tilt: -0.35deg;
+}
+
+:root[data-theme="dark"] {
+  --sketch-fill: #152538;
+  --sketch-fill-soft: rgba(21, 37, 56, 0.96);
+  --sketch-fill-hover: #1d324b;
+  --sketch-ink: #edf6f8;
+  --sketch-muted: #c2d8e0;
+  --sketch-stroke: rgba(168, 228, 234, 0.78);
+  --sketch-line: rgba(100, 190, 198, 0.36);
+  --sketch-accent: #8be0e8;
+  --sketch-badge-bg: rgba(100, 190, 198, 0.18);
+  --sketch-active-bg: color-mix(in srgb, #64bec6 22%, #152538);
+  --sketch-shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.34), 0 1px 4px rgba(0, 0, 0, 0.22);
+  --sketch-shadow: 0 12px 30px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.24);
+  --sketch-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.28);
+}
+
+:root[data-theme="black"] {
+  --sketch-fill: #0d141c;
+  --sketch-fill-soft: rgba(13, 20, 28, 0.96);
+  --sketch-fill-hover: #15212f;
+  --sketch-ink: #f0f8fa;
+  --sketch-muted: #c7dce4;
+  --sketch-stroke: rgba(174, 232, 238, 0.84);
+  --sketch-line: rgba(100, 190, 198, 0.4);
+  --sketch-accent: #91e4ec;
+  --sketch-badge-bg: rgba(100, 190, 198, 0.2);
+  --sketch-active-bg: color-mix(in srgb, #64bec6 24%, #0d141c);
+  --sketch-shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.52);
+  --sketch-shadow: 0 12px 34px rgba(0, 0, 0, 0.64);
+  --sketch-shadow-lg: 0 16px 44px rgba(0, 0, 0, 0.72);
+}
+
 *,
 *::before,
 *::after {
@@ -271,44 +332,72 @@ table.data th.num {
 /* ---------- controls ---------- */
 
 .btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
   appearance: none;
-  border: 1.5px solid var(--ink);
-  background: transparent;
-  color: var(--ink);
+  border: 1.5px solid var(--sketch-stroke);
+  background: var(--sketch-fill);
+  color: var(--sketch-ink);
   font: 700 14px/1 var(--body);
   letter-spacing: 0.06em;
   padding: 14px 22px;
-  border-radius: 999px;
+  border-radius: var(--sketch-radius-btn);
+  box-shadow: var(--sketch-shadow-sm);
   cursor: pointer;
   text-decoration: none;
-  transition: background-color 0.2s, border-color 0.2s, color 0.2s, transform 0.2s;
+  transition: background-color 0.2s, border-color 0.2s, color 0.2s, transform 0.22s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.btn::before {
+  content: "";
+  position: absolute;
+  inset: 2px 2px 1px 3px;
+  border: 1px solid var(--sketch-line);
+  border-radius: var(--sketch-radius-outline-pill);
+  pointer-events: none;
 }
 
 .btn:hover {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--on-ink);
+  background: var(--sketch-fill-hover);
+  border-color: var(--sketch-accent);
+  color: var(--sketch-accent);
+  transform: translateY(-1px) rotate(-0.45deg);
+}
+
+.btn:active {
+  transform: translateY(0) rotate(0.3deg);
 }
 
 .btn--primary {
   background: var(--brand);
-  border-color: var(--brand);
+  border-color: var(--sketch-stroke);
   color: var(--on-accent);
+}
+
+.btn--primary::before {
+  border-color: color-mix(in srgb, var(--on-accent) 26%, transparent);
 }
 
 .btn--primary:hover {
   background: var(--brand-ink);
-  border-color: var(--brand-ink);
+  border-color: var(--sketch-stroke);
   color: var(--on-dark);
+}
+
+:root[data-theme="dark"] .btn--primary:hover,
+:root[data-theme="black"] .btn--primary:hover {
+  background: #88d8df;
+  border-color: #88d8df;
+  color: #09181d;
 }
 
 .btn:disabled {
   opacity: 0.45;
   cursor: default;
+  transform: none;
 }
 
 .btn .arrow {
@@ -393,11 +482,12 @@ table.data th.num {
 }
 
 .tag {
-  background: var(--hud-bg);
-  padding: 6px 9px;
-  border-radius: 2px;
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
+  background: var(--sketch-fill-soft);
+  color: var(--sketch-ink);
+  border: 1.5px solid var(--sketch-stroke);
+  padding: 6px 10px;
+  border-radius: var(--sketch-radius-chip);
+  box-shadow: var(--sketch-shadow-sm);
   font-variant-numeric: tabular-nums;
 }
 
@@ -408,24 +498,44 @@ table.data th.num {
 }
 
 .chip {
+  position: relative;
   pointer-events: auto;
   appearance: none;
-  border: 1px solid var(--hud-line);
-  background: var(--hud-bg);
-  color: var(--hud);
+  border: 1.5px solid var(--sketch-stroke);
+  background: var(--sketch-fill-soft);
+  color: var(--sketch-ink);
   font: 500 12px/1 var(--mono);
   letter-spacing: 0.04em;
-  padding: 9px 11px;
-  border-radius: 999px;
+  padding: 9px 12px;
+  border-radius: var(--sketch-radius-chip);
+  box-shadow: var(--sketch-shadow-sm);
   cursor: pointer;
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
+  transition: background-color 0.18s, border-color 0.18s, color 0.18s, transform 0.2s;
+}
+
+.chip::before {
+  content: "";
+  position: absolute;
+  inset: 1.5px 2px 1px 2px;
+  border: 1px solid var(--sketch-line);
+  border-radius: var(--sketch-radius-outline-chip);
+  pointer-events: none;
+}
+
+.chip:hover {
+  background: var(--sketch-fill-hover);
+  transform: translateY(-1px) rotate(-0.4deg);
 }
 
 .chip[aria-pressed="true"] {
-  background: var(--hud);
-  color: var(--rebate);
-  border-color: var(--hud);
+  background: var(--sketch-active-bg);
+  color: var(--sketch-accent);
+  border-color: var(--sketch-accent);
+}
+
+.chip:focus-visible {
+  outline: 2px solid var(--sketch-accent);
+  outline-offset: 2px;
 }
 
 .controls {
