@@ -11,6 +11,7 @@ import { createHeroLoading, type HeroLoadingCallbacks } from './loading';
 import { createFrameQueue } from './frame-queue';
 import { loadHeightfield, type Heightfield } from './heightfield';
 import { buildTerrain, normalTexture } from './terrain';
+import { hasReleasedStaticBuffers, releaseObjectGeometriesOnUpload } from './geometry-memory.ts';
 import {prepareRegionBuffers} from './region-upload';
 import {uploadObjectTextures,uploadPhoto} from './upload-photo';
 import {createGroundRelief} from './ground-relief';
@@ -835,6 +836,7 @@ export function createHero(
     const channel=createKamoChannel(lines,(x,z)=>hf.height(x,z));
     terrain.setChannel(channel,kamoMask(channel));
     const bridges=buildBridges(env,hf,lines,channel);
+    releaseObjectGeometriesOnUpload(bridges.mesh);
     basinLod.detail.add(bridges.mesh);casts(bridges.mesh);shadow.invalidate();warmProgram(bridges.mesh);
     await yieldToBrowser();
     const streetGround=Object.create(hf) as Heightfield;
@@ -843,13 +845,14 @@ export function createHero(
       const {paths}=JSON.parse(new TextDecoder().decode(bytes)) as {paths:TransportSpan[]};
       return buildTransportSpans(env,paths,(x,z)=>hf.height(x,z),bridges.bridges);
     }).catch(error=>{console.warn('Mapped elevated transport unavailable',error);return null;});
-    if(spans){basinLod.detail.add(spans.group);warmProgram(spans.group);}
+    if(spans){releaseObjectGeometriesOnUpload(spans.group);basinLod.detail.add(spans.group);warmProgram(spans.group);}
     const roadHeight=(x:number,z:number,dx:number,dz:number)=>{
       const mapped=spans?.heightAt(x,z,dx,dz)??-Infinity;
       return Math.max(mapped,bridges.deckAt(x,z,dx,dz));
     };
     const woodlandData = JSON.parse(new TextDecoder().decode(woodlandBytes)) as {polygons: Woodland[]};
     const [cover, forestBiome] = await Promise.all([treeCover, forestBiomePromise]);
+    const hadCover = Boolean(cover);
     const woodlandRaster = buildWoodlandTexture(woodlandData.polygons, meta.aerialWide.box, cover, renderer.capabilities.maxTextureSize);
     await yieldToBrowser();
     terrain.uniforms.uWoodland.value = woodlandRaster.texture;
@@ -860,6 +863,7 @@ export function createHero(
     const kawaramachi = kawaramachiFacades(buildings,hf), gion = gionStreetscape(buildings,hf);
     const katsura=katsuraStation(buildings.polys,(x,z)=>hf.height(x,z));
     const landmarks = buildLandmarks(env, hf,[...kawaramachi.parts,...gion.parts,...katsura.parts]);
+    releaseObjectGeometriesOnUpload(landmarks.mesh);
     const landmarkCatalog = await landmarkCatalogPromise;
     const isCatalogLandmark = (s: SacredSite) => landmarkCatalog.some(r =>
       Math.abs(r.lon - s.lon) < 0.008 && Math.abs(r.lat - s.lat) < 0.007 && r.rings.some(ring => inRing([s.lon, s.lat], ring)),
@@ -904,6 +908,7 @@ export function createHero(
     const sacredBlocks = await prepareSteps(buildSacredBlockSteps(coreSacred, (x, z) => hf.height(x, z), kyotoSacredMat));
     if (sacredBlocks.children.length) {
       sacredBlocks.name = 'kyoto-sacred-buildings';
+      releaseObjectGeometriesOnUpload(sacredBlocks);
       basinLod.detail.add(sacredBlocks);
       casts(sacredBlocks);
       warmProgram(sacredBlocks);
@@ -1014,7 +1019,7 @@ export function createHero(
     (x,z) => (roadsAndWater(x,z) && !island(x,z)) || buildingsMask(x,z) || outerExcluded(x,z) || !!cultivated?.(x,z) ||
       fireClearing(x,z) || rockGarden(x,z) || inariClearing(x,z) || replacesByodoin(x,z) || todaijiClearing(x,z) ||
       inAirportClearing(x,z) || inYogoLake(x,z) || landmarkTreeExclusionFn?.(x,z)===true || regionalCity?.excludesTree(x,z)===true,
-    [...campusTreeSpots(hf),...cherries], !cover, (x,z) => sampleForestBiome(forestBiome, x, z),
+    [...campusTreeSpots(hf),...cherries], !hadCover, (x,z) => sampleForestBiome(forestBiome, x, z),
     (shadowTouched) => { if (shadowTouched) shadow.invalidate(false); });
     setForestShadowRegion = forest.setShadowRegion;
     forest.setShadowRegion(currentShadowRegion);
@@ -1062,6 +1067,7 @@ export function createHero(
     ensureCampusModel = () => {
       ensureCampusModel = undefined;
       void prepareSteps(buildCampusSteps(env,hf)).then(async ({mesh}) => {
+        releaseObjectGeometriesOnUpload(mesh);
         casts(mesh);
         await prepare(mesh);
         scene.add(mesh);
@@ -1081,6 +1087,7 @@ export function createHero(
     const stationFarReady = stationFarBytes.then(async bytes => {
       if (!bytes) return;
       const model = await (await stationDetailModule).loadStationDetail(env, hf, station, 'far', bytes);
+      releaseObjectGeometriesOnUpload(model.group);
       await prepare(model.group);
       stationFar = model;
       model.group.visible = city.fallback.visible;
@@ -1110,6 +1117,7 @@ export function createHero(
         stationLoading = true;
         void stationDetailModule.then(m => m.loadStationDetail(env, hf, station, lite ? 'compact' : 'full')).then(async detail => {
           // Pre-compile station shaders and stream its 10 textures + 10 MB buffers before swapping it in.
+          releaseObjectGeometriesOnUpload(detail.group);
           await prepare(detail.group);
           await uploadModel(detail.group, () => true);
           stationDetail = detail;
@@ -1149,6 +1157,7 @@ export function createHero(
     const water = await buildWaterAsync(env, hf, lines, terrain.uniforms,lite?28:18,channel,false,()=>true);
     if (water) { basinLod.detail.add(water); warmProgram(water); waterReflection.registerWater(water); }
     const islands = buildIslands(env, hf, lines);
+    releaseObjectGeometriesOnUpload(islands);
     basinLod.detail.add(islands);
     warmProgram(islands);
     labels = createLabels(el, hf, (id) => opts.onAction?.(id), opts.avoid, opts.trips, labelLanguage);
@@ -1156,6 +1165,7 @@ export function createHero(
     const cars = await prepareSteps(buildCarsSteps(env,hf,lines,opts.quality,roadHeight));
     pointLayers.push(lamps.uniforms, cars.uniforms);
     kyotoLamps = lamps.points;
+    releaseObjectGeometriesOnUpload(lamps.points, { skipBounds: true });
     scene.add(lamps.points);
     basinLod.detail.add(cars.group);
     warmProgram(lamps.points);
@@ -1175,6 +1185,7 @@ export function createHero(
       const {buildRailways}=await import('./railways');
       const railways=buildRailways(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
         transportLines.length?meta.basinTransport?.trackBox:undefined);
+      releaseObjectGeometriesOnUpload(railways.group);
       basinLod.detail.add(railways.group);railDrive=railways.update;shadow.invalidate();
       return prepare(railways.group);
     }).catch(error=>{console.warn('Railway scenery unavailable',error);});
@@ -1488,6 +1499,7 @@ export function createHero(
       skyline.mesh.name='southern-basin-buildings';
       await prepare(skyline.mesh);
       basinLod.register(survey.buildings);
+      buildingCache.delete(survey.region.buildings.file);
       installOverview(skyline,basinLod.detail);
       clearSouthSample();
       return true;
@@ -1500,6 +1512,7 @@ export function createHero(
       await prepare(skyline.mesh);
       const update=(region:CityRegion|null)=>{skyline.mesh.visible=region?.id!=='yamashina';};
       basinLod.register(survey.buildings);
+      buildingCache.delete(survey.region.buildings.file);
       update(detailRegion);overviews.push(update);basinLod.detail.add(skyline.mesh);
     }).catch(error=>console.warn('Yamashina survey unavailable',error));
     let residentEastFillJob: Promise<void> | undefined;
@@ -1630,12 +1643,14 @@ export function createHero(
           await waitForFlight();
           const {buildKansaiAirportsAsync}=await import('./airports');
           const airports=await buildKansaiAirportsAsync(env,result.ground);
+          releaseObjectGeometriesOnUpload(airports);
           await prepare(airports);
           scene.add(airports);
           await waitForFlight();
           const {buildOsakaLandmarksAsync,inLandmarkTreeExclusion}=await import('./osaka-landmarks');
           landmarkTreeExclusionFn=inLandmarkTreeExclusion;
           const osakaIcons=await buildOsakaLandmarksAsync(env,result.ground);
+          releaseObjectGeometriesOnUpload(osakaIcons);
           casts(osakaIcons);
           await prepare(osakaIcons);
           scene.add(osakaIcons);shadow.invalidate(false);
@@ -3956,7 +3971,7 @@ export function createHero(
     },
     onContextRestored() {
       try {
-        if (renderer.getContext().isContextLost()) {
+        if (renderer.getContext().isContextLost() || hasReleasedStaticBuffers()) {
           if (typeof location !== 'undefined') location.reload();
           return;
         }

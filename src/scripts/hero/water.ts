@@ -10,6 +10,7 @@ import {loadBinary} from './data';
 import {hasFrameBudget,yieldFrameWork} from './task-yield';
 import type {KamoChannel} from './kamo-channel';
 import {LAKE_YOGO_HOLES,LAKE_YOGO_OUTER,YOGO_WATER_LEVEL} from './yogo-shoreline';
+import {releaseGeometryOnUpload} from './geometry-memory.ts';
 
 const senkoji=toLocal(35.0157751,135.6655983);
 
@@ -78,6 +79,7 @@ export function* waterSteps(env: Env, hf: Heightfield, lines: LineFeature[], roa
   geo.setAttribute('position',position);
   geo.setAttribute('aStable',stability);
   geo.setAttribute('aWater',new THREE.Float32BufferAttribute(profiles,3));
+  releaseGeometryOnUpload(geo, { skipBounds: true });
   const mesh = new THREE.Mesh(geo, waterMaterial(env,roads,regionalSurface?.35:30));
   mesh.frustumCulled = false;
   return mesh;

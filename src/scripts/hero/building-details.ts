@@ -3,6 +3,7 @@ import { ENV_GLSL, SHADOW_GLSL, type Env } from './env.ts';
 import { BUILT_GLSL } from './building-occlusion.ts';
 import { CLASS, USAGE } from './buildings-data.ts';
 import { rng } from './util.ts';
+import { releaseAttributeOnUpload } from './geometry-memory.ts';
 
 /*
  * The modelling that keeps the concrete city from looking flat, voxel-game style: pillars and
@@ -421,11 +422,21 @@ export function detailMesh(list: DetailList, material: THREE.Material) {
   geo.setIndex(cube.getIndex());
   geo.setAttribute('position', cube.getAttribute('position'));
   geo.setAttribute('normal', cube.getAttribute('normal'));
-  geo.setAttribute('iCenter', new THREE.InstancedBufferAttribute(new Float32Array(list.center), 3));
-  geo.setAttribute('iSize', new THREE.InstancedBufferAttribute(new Float32Array(list.size), 3));
-  geo.setAttribute('iRot', new THREE.InstancedBufferAttribute(new Float32Array(list.rot), 1));
-  geo.setAttribute('iMeta', new THREE.InstancedBufferAttribute(new Float32Array(list.meta), 4));
-  geo.setAttribute('iBase', new THREE.InstancedBufferAttribute(new Float32Array(list.base), 1));
+  const iCenter = new THREE.InstancedBufferAttribute(new Float32Array(list.center), 3);
+  const iSize = new THREE.InstancedBufferAttribute(new Float32Array(list.size), 3);
+  const iRot = new THREE.InstancedBufferAttribute(new Float32Array(list.rot), 1);
+  const iMeta = new THREE.InstancedBufferAttribute(new Float32Array(list.meta), 4);
+  const iBase = new THREE.InstancedBufferAttribute(new Float32Array(list.base), 1);
+  releaseAttributeOnUpload(iCenter);
+  releaseAttributeOnUpload(iSize);
+  releaseAttributeOnUpload(iRot);
+  releaseAttributeOnUpload(iMeta);
+  releaseAttributeOnUpload(iBase);
+  geo.setAttribute('iCenter', iCenter);
+  geo.setAttribute('iSize', iSize);
+  geo.setAttribute('iRot', iRot);
+  geo.setAttribute('iMeta', iMeta);
+  geo.setAttribute('iBase', iBase);
   geo.instanceCount = list.count;
   const box = new THREE.Box3();
   const p = new THREE.Vector3();

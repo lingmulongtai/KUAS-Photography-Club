@@ -5,6 +5,7 @@ import {loadBinary} from './data';
 import type {Env} from './env';
 import {BUILDINGS_BOX} from './geo';
 import {buildSouthOverview,overviewBatch,type OverviewBuilding} from './south-overview';
+import {releaseAttributeOnUpload} from './geometry-memory.ts';
 
 type Survey=Awaited<ReturnType<typeof loadBuildings>>;
 
@@ -37,6 +38,7 @@ export function horizonBatches(env:Env,bytes:Uint8Array<ArrayBuffer>){
       if(!instances || instances>(bytes.length-start)/64)throw Error('Truncated Kyoto horizon');
       const batch=overviewBatch(env,0).mesh;batches.push(batch);
       batch.instanceMatrix=new THREE.InstancedBufferAttribute(new Float32Array(bytes.buffer,bytes.byteOffset+start,instances*16),16);
+      releaseAttributeOnUpload(batch.instanceMatrix);
       batch.count=instances;
       const box=new THREE.Vector3(view.getFloat32(offset+4,true),view.getFloat32(offset+8,true),view.getFloat32(offset+12,true));
       batch.boundingSphere=new THREE.Sphere(box,view.getFloat32(offset+16,true));
@@ -57,19 +59,22 @@ export function distantBasin(env:Env,scene:THREE.Scene,ground:(x:number,z:number
   detail.name='kyoto-basin-detail';horizon.name='kyoto-basin-horizon';
   horizon.visible=false;
   scene.add(detail,horizon);
-  const surveys:Survey[]=[];
+  // Extract only compact tall/wide fallback tuples on registration so raw Survey objects and polygon rings can be GC'd.
+  const pendingBlocks:OverviewBuilding[][]=[];
   let building=false,ready=false,requested=false;
   let archived=false,archiveTried=false,reading=false,lastFallback=false;
   async function build(){
     if(building)return;
     building=true;
     try{
-      while(surveys.length){
-        const blocks=await prepareSteps(horizonBlockSteps(surveys[0]));
-        const {mesh}=await buildSouthOverview(env,blocks,ground);
-        await prepare(mesh);
-        horizon.add(mesh);
-        surveys.shift();
+      while(pendingBlocks.length){
+        const blocks=pendingBlocks[0];
+        if(blocks.length){
+          const {mesh}=await buildSouthOverview(env,blocks,ground);
+          await prepare(mesh);
+          horizon.add(mesh);
+        }
+        pendingBlocks.shift();
       }
       ready=true;
     }finally{building=false;}
@@ -89,7 +94,7 @@ export function distantBasin(env:Env,scene:THREE.Scene,ground:(x:number,z:number
       try{
         await prepare(batches[0]);
         horizon.add(...batches);
-        archived=ready=true;surveys.length=0;
+        archived=ready=true;pendingBlocks.length=0;
       }catch(error){
         for(const b of batches){b.geometry.dispose();b.dispose();(b.material as THREE.Material).dispose();}
         throw error;
@@ -101,7 +106,11 @@ export function distantBasin(env:Env,scene:THREE.Scene,ground:(x:number,z:number
       if(!archived && lastFallback)requestBuild();
     });
   }
-  return {detail,register(data:Survey){if(!archived){surveys.push(data);ready=false;}},update(x:number,z:number,focal:number){
+  function extractBlocks(data:Survey):OverviewBuilding[]{
+    const steps=horizonBlockSteps(data);
+    for(;;){const s=steps.next();if(s.done)return s.value;}
+  }
+  return {detail,register(data:Survey){if(!archived){const blocks=extractBlocks(data);if(blocks.length){pendingBlocks.push(blocks);ready=false;}}},update(x:number,z:number,focal:number){
     const [w,n,e,s]=BUILDINGS_BOX;
     const distance=Math.hypot(Math.max(w-x,0,x-e),Math.max(n-z,0,z-s));
     const cutoff=Math.max(19000,focal*18);

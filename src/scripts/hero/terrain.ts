@@ -590,12 +590,16 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
   material.depthFunc = THREE.LessDepth;
   // positions for other viewpoints, worked out ahead of time so switching doesn't stall a frame
   const cache = new Map<string, Float32Array>([[`${center.x},${center.z}`, pos]]);
+  let cacheLimit = segments <= 420 ? 2 : 3;
+  const trimCache = () => {
+    while (cache.size > cacheLimit) cache.delete(cache.keys().next().value!);
+  };
   let generation = 0;
   const prepare = (c: { x: number; z: number },anchored=false) => {
     const key = `${anchored?'travel:':''}${c.x},${c.z}`;
     const prepared=cache.get(key)??terrainPositions(hf,c,segments,channel,anchored);
     cache.delete(key);cache.set(key,prepared);
-    if(cache.size>4)cache.delete(cache.keys().next().value!);
+    trimCache();
     return prepared;
   };
   const recenter = (c: { x: number; z: number },anchored=false) => {
@@ -611,7 +615,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
     if (!prepared || request !== generation) return;
     activeCenter = target;activeAnchored=anchored;
     cache.delete(key);cache.set(key,prepared);
-    if(cache.size>4)cache.delete(cache.keys().next().value!);
+    trimCache();
     setPositions(prepared);onReady();
   };
   const cancelRecenter = () => { generation++; prefetchGen++; };
@@ -625,7 +629,11 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
       () => request === prefetchGen && channel === startChannel, (elapsed = 0) => yieldFrameWork(elapsed), anchored);
     if (!prepared || request !== prefetchGen || channel !== startChannel) return;
     cache.delete(key);cache.set(key,prepared);
-    if(cache.size>4)cache.delete(cache.keys().next().value!);
+    trimCache();
+  };
+  const setCacheLimit = (limit: number) => {
+    cacheLimit = Math.max(1, Math.round(limit));
+    trimCache();
   };
   let currentAerialWide = tex.aerialWide;
   /** Upgrade the wide mountain photo and retarget every placeholder uniform before disposing the previous texture. */
@@ -691,5 +699,5 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
     uniforms.uRegionalOn.value = on;
     if (prev !== next) prev.dispose();
   };
-  return { mesh, position, setDistant, uniforms, recenter, recenterAsync, prefetchAsync, cancelRecenter, prepare, setPhoto, setAerialWide, setAerialCity, setOuterPhoto, setChannel, getRegionalNormal, setRegionalNormal };
+  return { mesh, position, setDistant, uniforms, recenter, recenterAsync, prefetchAsync, cancelRecenter, prepare, setCacheLimit, setPhoto, setAerialWide, setAerialCity, setOuterPhoto, setChannel, getRegionalNormal, setRegionalNormal };
 }

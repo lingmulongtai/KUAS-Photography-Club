@@ -9,6 +9,7 @@ import { panoramaHouses, type PlacedHouse } from './panorama-blocks';
 import { isDetailed } from './campus';
 import { BUILT_GLSL } from './building-occlusion';
 import { DetailList, WALL_GLSL, boxDetails, detailMaterial, detailMesh, polyDetails } from './building-details';
+import { releaseAttributeOnUpload, releaseGeometryOnUpload } from './geometry-memory.ts';
 
 /*
  * The city: every PLATEAU building at its measured height.
@@ -661,6 +662,10 @@ function* instancedSteps(shape: THREE.InstancedBufferGeometry, list: PlacedHouse
   const box = new THREE.Box3(new THREE.Vector3(minX - 40, minY, minZ - 40), new THREE.Vector3(maxX + 40, maxY, maxZ + 40));
   geo.boundingBox = box;
   geo.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+  releaseAttributeOnUpload(geo.getAttribute('iPos') as THREE.BufferAttribute);
+  releaseAttributeOnUpload(geo.getAttribute('iSize') as THREE.BufferAttribute);
+  releaseAttributeOnUpload(geo.getAttribute('iRot') as THREE.BufferAttribute);
+  releaseAttributeOnUpload(geo.getAttribute('iMeta') as THREE.BufferAttribute);
   return geo;
 }
 
@@ -675,7 +680,9 @@ export async function residentHouseBatch(env:Env,houses:PlacedHouse[],pitched:bo
   const shape=pitched?pitchedShape(sides):flatShape(sides);
   const geometry=await prepareSteps(instancedSteps(shape,houses,pitched));
   shape.dispose();
-  geometry.setAttribute('iSlot',new THREE.InstancedBufferAttribute(new Uint8Array(slots),1));
+  const slotAttr = new THREE.InstancedBufferAttribute(new Uint8Array(slots), 1);
+  releaseAttributeOnUpload(slotAttr);
+  geometry.setAttribute('iSlot', slotAttr);
   const material=new THREE.ShaderMaterial({uniforms:{...env,uNearby:{value:nearby},uDetail:detail},
     vertexShader:INSTANCE_VS,fragmentShader:BUILDING_FS,defines:{BLOCK_OVERVIEW:1,DISTRICT_HOUSES:1}});
   return new THREE.Mesh(geometry,material);
@@ -766,12 +773,14 @@ function* extrudedSteps(list: { p: PolyBuilding; y: number; seed: number }[]) {
   }
   const box = minX <= maxX ? new THREE.Box3(new THREE.Vector3(minX, minY, minZ), new THREE.Vector3(maxX, maxY, maxZ)) : new THREE.Box3();
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos.subarray(0,count*3), 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(nrm.subarray(0,count*3), 3));
-  geo.setAttribute('aWall', new THREE.BufferAttribute(wall.subarray(0,count*2), 2));
-  geo.setAttribute('aInfo', new THREE.BufferAttribute(info.subarray(0,count*4), 4));
+  // Copy trimmed slices so over-allocated worst-case scratch buffers are released immediately.
+  geo.setAttribute('position', new THREE.BufferAttribute(pos.slice(0,count*3), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(nrm.slice(0,count*3), 3));
+  geo.setAttribute('aWall', new THREE.BufferAttribute(wall.slice(0,count*2), 2));
+  geo.setAttribute('aInfo', new THREE.BufferAttribute(info.slice(0,count*4), 4));
   geo.boundingBox = box;
   geo.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+  releaseGeometryOnUpload(geo, { skipBounds: true });
   return geo;
 }
 
@@ -919,6 +928,8 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
     };
     t.near = mesh(lists.near);
     t.mid = mesh(lists.mid);
+    t.flat.length = 0;
+    t.polys.length = 0;
     t.done = true;
   };
 
@@ -982,6 +993,8 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
     // Streamed street tiles also own materials for details that are created later.
     materials: [instMat, polyMat, stepMat, detailMat],
     dispose(){
+      tileList.length = 0;
+      tiles.clear();
       group.traverse(object=>{if(object instanceof THREE.Mesh || object instanceof THREE.Points)object.geometry.dispose();});
       overview?.traverse(object=>{if(object instanceof THREE.Mesh)object.geometry.dispose();});
       for(const material of [instMat,polyMat,stepMat,detailMat,instDepth,polyDepth,stepDepth,proxyMaterial,beaconMat])material?.dispose();
