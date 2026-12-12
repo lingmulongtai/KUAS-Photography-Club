@@ -1,14 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import * as poseModule from '../src/scripts/reel/pose.ts';
 import {
   AUTO_SPIN,
   TAU,
   cardPose,
-  dealProgress,
   layoutFor,
   photoFor,
   pxToSpin,
-  ringPose,
   stepSpinVelocity,
   wrapAngle,
 } from '../src/scripts/reel/pose.ts';
@@ -25,33 +24,14 @@ test('layout keeps cards almost touching and fewer of them on phones', () => {
   }
 });
 
-test('the loader ring is a small tilted coin seen from outside; the open ring is level around the viewer', () => {
-  const closed = ringPose(desktop, 0);
-  const open = ringPose(desktop, 1);
-  assert.ok(closed.radius < closed.perspective, 'the viewer starts outside the ring');
-  assert.ok(closed.tilt < 0 && closed.roll < 0);
-  assert.ok(open.radius > open.perspective, 'the viewer ends inside the ring');
-  assert.equal(open.tilt, 0);
-  assert.equal(open.roll, 0);
-  assert.equal(open.scale, 1);
+test('no entrance helpers remain on pose module', () => {
+  assert.equal('dealProgress' in poseModule, false);
+  assert.equal('ringPose' in poseModule, false);
 });
 
-test('cards are dealt one after another and the waiting stack is never visible', () => {
-  const scene = { formation: 0, expansion: 0, spin: 0 };
-  for (let i = 0; i < desktop.count; i++) assert.equal(cardPose(i, desktop, scene).opacity, 0);
-  const half = { formation: 0.5, expansion: 0, spin: 0 };
-  assert.ok(dealProgress(0, 16, 0.5) === 1);
-  assert.ok(dealProgress(15, 16, 0.5) === 0);
-  assert.ok(cardPose(0, desktop, half).visible);
-  assert.ok(!cardPose(15, desktop, half).visible);
-  const done = { formation: 1, expansion: 0, spin: 0 };
-  for (let i = 0; i < desktop.count; i++) assert.ok(cardPose(i, desktop, done).opacity > 0.99);
-});
-
-test('once open, cards behind the viewer are hidden and the ones ahead are shown', () => {
-  const scene = { formation: 1, expansion: 1, spin: 0 };
-  const ahead = cardPose(0, desktop, scene);
-  const behind = cardPose(desktop.count / 2, desktop, scene);
+test('cards behind the viewer are hidden and the ones ahead are shown', () => {
+  const ahead = cardPose(0, desktop, 0);
+  const behind = cardPose(desktop.count / 2, desktop, 0);
   assert.ok(ahead.visible && ahead.opacity > 0.99);
   assert.ok(!behind.visible);
   assert.ok(Math.abs(wrapAngle(behind.angle)) > 3);
@@ -63,8 +43,8 @@ test('photos change only while a card is out of sight, and every photo comes rou
   for (let step = 0; step < 4000; step++) {
     const spin = step * 0.01;
     for (let i = 0; i < desktop.count; i++) {
-      const now = cardPose(i, desktop, { formation: 1, expansion: 1, spin });
-      const next = cardPose(i, desktop, { formation: 1, expansion: 1, spin: spin + 0.01 });
+      const now = cardPose(i, desktop, spin);
+      const next = cardPose(i, desktop, spin + 0.01);
       if (next.cycle !== now.cycle) assert.ok(!now.visible && !next.visible, `slot ${i} swapped in view`);
       if (now.visible) seen.add(photoFor(i, now.cycle, desktop.count, photos));
     }
@@ -78,7 +58,7 @@ test('turning the reel visits the photo catalogue in order across ring boundarie
     for (const photos of [5, layout.count, 21, 30]) {
       for (let step = -2 * photos; step <= 2 * photos; step++) {
         const slot = ((step % layout.count) + layout.count) % layout.count;
-        const pose = cardPose(slot, layout, { formation: 1, expansion: 1, spin: -step * TAU / layout.count });
+        const pose = cardPose(slot, layout, (-step * TAU) / layout.count);
         const expected = ((step % photos) + photos) % photos;
         assert.equal(photoFor(slot, pose.cycle, layout.count, photos), expected);
       }
@@ -89,7 +69,7 @@ test('turning the reel visits the photo catalogue in order across ring boundarie
 test('poses stay finite for any spin', () => {
   for (const spin of [-1e4, -3.2, 0, Math.PI, 1e4]) {
     for (let i = 0; i < phone.count; i++) {
-      const p = cardPose(i, phone, { formation: 1, expansion: 0.5, spin });
+      const p = cardPose(i, phone, spin);
       assert.ok(Number.isFinite(p.depth) && Number.isFinite(p.opacity) && !p.transform.includes('NaN'));
     }
   }

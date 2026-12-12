@@ -1,9 +1,8 @@
 ---
 /**
- * A ring of portrait photo cards: the top of the trips page, and a section of the home page. It is
- * dealt out as it comes into view while the photos load, opens around the viewer and keeps turning
- * slowly; drag, swipe, the arrow keys or the buttons turn it. The ring echoes the open circle of
- * the club logo. Motion lives in scripts/reel/.
+ * A ring of portrait photo cards: the top of the trips page, and a section of the home page. It
+ * starts open and keeps turning slowly; drag, swipe, the arrow keys or the buttons turn it. The
+ * ring echoes the open circle of the club logo. Motion lives in scripts/reel/.
  *
  * Until trips are published the cards are drawn cards for the places the club photographs,
  * linking to their spot pages: no photographs and no invented records.
@@ -25,14 +24,12 @@ interface Props {
   link?: { href: string; label: string };
   /** the section's id, for links into the page */
   id?: string;
-  /** the LOADING ROLLS percentage; the home page leaves it out, right after its own loading screen */
-  counter?: boolean;
   /** a note under the lead, e.g. that the cards are members' photos */
   note?: string;
   /** faint editorial backdrop photograph behind the ring */
   backdropSrc?: string;
 }
-const { photos, edge, title, lead, placeholder = false, lang = 'ja', heading = 'h1', link, id, counter = true, note, backdropSrc } = Astro.props;
+const { photos, edge, title, lead, placeholder = false, lang = 'ja', heading = 'h1', link, id, note, backdropSrc } = Astro.props;
 const bgSrc = backdropSrc ?? (!placeholder ? '/photos/arashiyama-sagano-spring/01.jpg' : undefined);
 const en = lang === 'en';
 const Heading = heading;
@@ -40,8 +37,6 @@ const SLOTS = 16;
 const t = en
   ? {
       ring: 'Photos from our photo outings',
-      loading: 'LOADING ROLLS',
-      skip: 'Skip',
       hint: 'Drag or swipe to turn',
       prev: 'Turn back',
       next: 'Turn forward',
@@ -49,15 +44,13 @@ const t = en
     }
   : {
       ring: '撮影会の写真',
-      loading: 'LOADING ROLLS',
-      skip: 'スキップ',
       hint: 'ドラッグ・スワイプで回せます',
       prev: '前の写真へ回す',
       next: '次の写真へ回す',
       placeholder: '撮影会の記録を公開すると、ここに写真が並びます。いまは撮影に出かける場所を表示しています。',
     };
 ---
-<section id={id} class:list={['reel', { 'is-section': heading === 'h2', 'no-counter': !counter }]} data-reel data-photos={JSON.stringify(photos)} aria-labelledby="reel-title">
+<section id={id} class:list={['reel', 'is-open', { 'is-section': heading === 'h2' }]} data-reel data-photos={JSON.stringify(photos)} aria-labelledby="reel-title">
   {bgSrc && (
     <div class="reel-bg" aria-hidden="true">
       <img src={bgSrc} alt="" loading="lazy" decoding="async" draggable="false" />
@@ -85,12 +78,6 @@ const t = en
       ))}
     </div>
   </div>
-
-  {counter && <div class="loader" aria-hidden="true">
-    <p class="loading edge" data-scramble>{t.loading}</p>
-    <p class="counter num"><span class="col" data-digit></span><span class="col" data-digit></span><span class="col" data-digit></span><span class="pct">%</span></p>
-  </div>}
-  <button class="skip" type="button" data-skip>{t.skip}</button>
 
   <div class="copy">
     <div class="wrap">
@@ -219,7 +206,6 @@ const t = en
     width: 0;
     height: 0;
     transform-style: preserve-3d;
-    transform: rotateX(var(--tilt, 0deg)) rotateZ(var(--roll, 0deg));
   }
 
   .reel-card {
@@ -382,91 +368,6 @@ const t = en
     color: var(--accent);
   }
 
-  /* ---- loader ---- */
-  .loader {
-    position: absolute;
-    inset: auto var(--gutter) clamp(20px, 4vw, 40px);
-    z-index: 2;
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-end;
-    pointer-events: none;
-    opacity: 0;
-    transition: opacity 0.5s;
-  }
-
-  .is-entering .loader {
-    opacity: 1;
-  }
-
-  .is-open .loader {
-    opacity: 0;
-  }
-
-  .counter {
-    display: flex;
-    align-items: flex-start;
-    font: 500 clamp(56px, 10vw, 120px) / 1 var(--mono);
-    font-variant-numeric: tabular-nums;
-    color: var(--ink);
-  }
-
-  /* each digit is a column of 0-9 that rolls to its value */
-  .col {
-    position: relative;
-    display: inline-block;
-    width: 0.62em;
-    height: 1em;
-    overflow: hidden;
-  }
-
-  .col::before {
-    content: '0 1 2 3 4 5 6 7 8 9';
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 0.62em;
-    word-break: break-all;
-    white-space: normal;
-    line-height: 1;
-    transform: translateY(calc(var(--d, 0) * -1em));
-    transition: transform 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
-
-  .pct {
-    font-size: 0.32em;
-    margin: 0.2em 0 0 0.15em;
-    color: var(--muted);
-  }
-
-  .skip {
-    position: absolute;
-    right: var(--gutter);
-    top: 20px;
-    z-index: 3;
-    appearance: none;
-    padding: 8px 14px;
-    border: 1.5px solid var(--line-strong);
-    border-radius: 999px;
-    background: var(--raise);
-    color: var(--ink);
-    font: 700 13px/1 var(--body);
-    cursor: pointer;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.4s;
-  }
-
-  .is-entering .skip {
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  .is-open .skip {
-    opacity: 0;
-    pointer-events: none;
-  }
-
   /* ---- title, over a shade of the band so it stays readable ---- */
   .copy {
     position: absolute;
@@ -475,19 +376,10 @@ const t = en
     padding: clamp(80px, 14vh, 140px) 0 clamp(24px, 4vw, 44px);
     background: linear-gradient(to top, var(--reel-ground) 34%, transparent);
     pointer-events: none;
-    opacity: 0;
-    transform: translateY(14px);
-    transition: opacity 0.8s 0.1s, transform 0.9s 0.1s cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 
-  .reel:not(.is-mounted) :is(.reel-stage, .loader, .skip, .controls) {
+  .reel:not(.is-mounted) :is(.reel-stage, .controls) {
     display: none;
-  }
-
-  .reel:not(.is-mounted) .copy,
-  .is-open .copy {
-    opacity: 1;
-    transform: none;
   }
 
   .copy .wrap {
@@ -506,10 +398,6 @@ const t = en
 
   .copy .more {
     justify-self: start;
-  }
-
-  .reel:not(.is-mounted) .copy .more,
-  .is-open .copy .more {
     pointer-events: auto;
   }
 
@@ -530,14 +418,6 @@ const t = en
     display: flex;
     align-items: center;
     gap: 10px;
-    opacity: 0;
-    transition: opacity 0.6s 0.4s;
-    pointer-events: none;
-  }
-
-  .is-open .controls {
-    opacity: 1;
-    pointer-events: auto;
   }
 
   .hint {
@@ -590,10 +470,6 @@ const t = en
     .hint {
       display: none;
     }
-
-    .counter {
-      font-size: 64px;
-    }
   }
 
 
@@ -604,7 +480,7 @@ const t = en
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .front img, .cap, .loader, .col::before, .skip, .copy, .controls { transition: none; }
+    .front img, .cap { transition: none; }
     .reel-card[href]:hover .front img, .reel-card:focus-visible .front img { transform: none; }
   }
 </style>

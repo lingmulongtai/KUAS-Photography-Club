@@ -2,23 +2,19 @@ import {
   AUTO_SPIN,
   TAU,
   cardPose,
-  easeOutQuart,
   layoutFor,
   photoFor,
   pxToSpin,
-  ringPose,
   stepSpinVelocity,
   type ReelLayout,
 } from './pose';
 import type { ReelCard } from '../../data/reel-placeholders';
 
 /*
- * The photo reel. When it comes into view the cards deal out while initial photos load, then the
- * ring opens around the viewer and keeps turning smoothly. Touch swipe, drag, trackpad scroll,
- * arrow keys or buttons turn it effortlessly with momentum that glides back into auto-spin.
+ * The photo reel. Starts open and turns smoothly whenever in view. Touch swipe, drag, trackpad
+ * scroll, arrow keys or buttons turn it effortlessly with momentum that glides back into auto-spin.
  */
 
-const START_RATIO = 0.2;
 const LOOKAHEAD = 6;
 const MAX_FLICK_VEL = 6.5;
 
@@ -27,28 +23,14 @@ export function mountReel(root: HTMLElement) {
   const stage = root.querySelector<HTMLElement>('[data-reel-stage]')!;
   const ring = root.querySelector<HTMLElement>('[data-reel-ring]')!;
   const slots = Array.from(ring.querySelectorAll<HTMLAnchorElement>('[data-slot]'));
-  const digits = Array.from(root.querySelectorAll<HTMLElement>('[data-digit]'));
-  const caption = root.querySelector<HTMLElement>('[data-scramble]');
-  const skip = root.querySelector<HTMLButtonElement>('[data-skip]');
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   if (!photos.length || !slots.length || !('IntersectionObserver' in window)) return;
-  root.classList.add('is-mounted');
-
-  const noCounter = root.classList.contains('no-counter');
-  const dealMs = noCounter ? 650 : 1100;
-  const revealMs = noCounter ? 950 : 1300;
-  const waitMs = noCounter ? 500 : 1500;
+  root.classList.add('is-mounted', 'is-open');
 
   let layout: ReelLayout = layoutFor(stage.clientWidth || 1280);
-  let phase: 'deal' | 'reveal' | 'open' = 'deal';
-  let formation = 0;
-  let expansion = 0;
   let spin = 0;
   let vel = -AUTO_SPIN;
   let pendingTurn = 0;
-  /** when the deal began; 0 until the reel is far enough on screen */
-  let start = 0;
-  let revealAt = 0;
 
   /* ---- image preloading & decode cache ---- */
   const preloaded = new Map<string, Promise<void>>();
@@ -155,34 +137,12 @@ export function mountReel(root: HTMLElement) {
     });
   });
 
-  /* ---- loading progress: the first photos on the ring ---- */
-  let loaded = 0;
-  let ready = false;
+  /* ---- populate initial slots and preload nearby photos ---- */
   const firstCount = Math.min(layout.count, slots.length);
-  const counted = new Set<HTMLImageElement>();
-  const progress = () => {
-    const pct = Math.round((loaded / firstCount) * 100);
-    const text = String(pct).padStart(3, '0');
-    digits.forEach((d, i) => d.style.setProperty('--d', text[i]));
-    if (loaded >= firstCount) ready = true;
-  };
   for (let i = 0; i < firstCount; i++) {
     const index = photoFor(i, Math.round(i / layout.count), layout.count, photos.length);
     show(i, index);
-    const img = slots[i].querySelector<HTMLImageElement>('[data-front-img]') ?? slots[i].querySelector('img')!;
-    const done = () => {
-      if (counted.has(img)) return;
-      counted.add(img);
-      loaded++;
-      progress();
-    };
-    if (!photos[index].src || (img.complete && img.naturalWidth)) done();
-    else {
-      img.addEventListener('load', done, { once: true });
-      img.addEventListener('error', done, { once: true });
-    }
   }
-  progress();
 
   new IntersectionObserver(
     (entries, obs) => {
@@ -192,48 +152,6 @@ export function mountReel(root: HTMLElement) {
     },
     { rootMargin: '600px 0px' },
   ).observe(root);
-
-  /* ---- entrance ---- */
-  let stopScramble: (() => void) | undefined;
-  const begin = (now: number) => {
-    start = now;
-    root.classList.add('is-entering');
-    if (!caption) return;
-    const word = caption.textContent ?? '';
-    const glyphs = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-    let tick = 0;
-    const timer = setInterval(() => {
-      tick++;
-      caption.textContent = [...word]
-        .map((c, i) => (c === ' ' || i < tick / 2 ? c : glyphs[(Math.random() * glyphs.length) | 0]))
-        .join('');
-      if (tick / 2 >= word.length) stopScramble?.();
-    }, 45);
-    stopScramble = () => {
-      clearInterval(timer);
-      caption.textContent = word;
-      stopScramble = undefined;
-    };
-  };
-  const finishEntrance = () => {
-    if (phase !== 'open') {
-      phase = 'open';
-      formation = 1;
-      expansion = 1;
-    }
-    root.classList.add('is-open');
-    if (skip) skip.hidden = true;
-    stopScramble?.();
-  };
-  skip?.addEventListener('click', () => {
-    finishEntrance();
-    stage.focus({ preventScroll: true });
-    run();
-  });
-  const onKey = (e: KeyboardEvent) => {
-    if (start && phase !== 'open' && (e.key === 'Escape' || e.key === 'Tab')) finishEntrance();
-  };
-  addEventListener('keydown', onKey);
 
   /* ---- turning it: continuous auto-spin + light touch flick + direction-locked drag ---- */
   let activePointerId: number | null = null;
@@ -254,7 +172,6 @@ export function mountReel(root: HTMLElement) {
   stage.addEventListener('pointerdown', (e) => {
     if ((e.target as HTMLElement).closest('button')) return;
     if (activePointerId !== null) return;
-    if (phase !== 'open') finishEntrance();
     activePointerId = e.pointerId;
     gesture = e.pointerType === 'mouse' ? 'horiz' : 'pending';
     dragging = e.pointerType === 'mouse';
@@ -341,7 +258,7 @@ export function mountReel(root: HTMLElement) {
   stage.addEventListener(
     'wheel',
     (e) => {
-      if (phase !== 'open' || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
       e.preventDefault();
       vel = Math.max(-5, Math.min(5, vel - pxToSpin(e.deltaX, layout, false) * 14));
       run();
@@ -350,7 +267,6 @@ export function mountReel(root: HTMLElement) {
   );
 
   const turn = (by: number) => {
-    if (phase !== 'open') finishEntrance();
     pendingTurn += by * (TAU / layout.count);
     run();
   };
@@ -362,13 +278,13 @@ export function mountReel(root: HTMLElement) {
     e.preventDefault();
     const direction = e.key === 'ArrowRight' ? 1 : -1;
     const focused = slots.indexOf(document.activeElement as HTMLAnchorElement);
-    if (focused < 0 || phase !== 'open') {
+    if (focused < 0) {
       turn(-direction);
       return;
     }
     const next = (focused + direction + layout.count) % layout.count;
     if (!frontSlots[next]) {
-      spin -= cardPose(focused, layout, { formation, expansion, spin }).angle;
+      spin -= cardPose(focused, layout, spin).angle;
       render();
     }
     slots[next].focus({ preventScroll: true });
@@ -379,7 +295,7 @@ export function mountReel(root: HTMLElement) {
   slots.forEach((el, i) =>
     el.addEventListener('focus', () => {
       if (!el.matches(':focus-visible')) return;
-      const p = cardPose(i, layout, { formation, expansion, spin });
+      const p = cardPose(i, layout, spin);
       pendingTurn = -p.angle;
       if (motion.matches) {
         spin += pendingTurn;
@@ -396,7 +312,7 @@ export function mountReel(root: HTMLElement) {
     if (next.count !== layout.count) {
       const slot = slots.indexOf(document.activeElement as HTMLAnchorElement);
       if (slot >= 0) {
-        const { cycle } = cardPose(slot, layout, { formation, expansion, spin });
+        const { cycle } = cardPose(slot, layout, spin);
         focusedPlace = slot - cycle * layout.count;
       }
       const scale = layout.count / next.count;
@@ -412,6 +328,8 @@ export function mountReel(root: HTMLElement) {
       render();
       const slot = ((focusedPlace % layout.count) + layout.count) % layout.count;
       slots[slot].focus({ preventScroll: true });
+    } else {
+      render();
     }
     run();
   });
@@ -422,7 +340,7 @@ export function mountReel(root: HTMLElement) {
   let lastWarmFront = -1;
 
   const run = () => {
-    if (running || !visible || (phase === 'deal' && !start)) return;
+    if (running || !visible) return;
     running = true;
     prev = performance.now();
     requestAnimationFrame(frame);
@@ -431,13 +349,12 @@ export function mountReel(root: HTMLElement) {
   new IntersectionObserver(
     ([entry]) => {
       visible = entry.isIntersecting;
-      if (phase === 'deal' && !start && entry.intersectionRatio >= START_RATIO) begin(performance.now());
       run();
     },
-    { threshold: [0, START_RATIO] },
+    { threshold: 0 },
   ).observe(root);
 
-  const last = { tilt: '', roll: '', p: '', w: '' };
+  const last = { p: '', w: '' };
   const transforms = slots.map(() => '');
   const opacities = slots.map(() => '');
   const frontSlots = slots.map(() => false);
@@ -453,16 +370,13 @@ export function mountReel(root: HTMLElement) {
   };
 
   function render() {
-    const r = ringPose(layout, expansion);
     const set = (key: keyof typeof last, el: HTMLElement, prop: string, value: string) => {
       if (last[key] !== value) {
         last[key] = value;
         el.style.setProperty(prop, value);
       }
     };
-    set('tilt', ring, '--tilt', `${r.tilt.toFixed(3)}deg`);
-    set('roll', ring, '--roll', `${r.roll.toFixed(3)}deg`);
-    set('p', stage, '--p', `${r.perspective.toFixed(1)}px`);
+    set('p', stage, '--p', `${layout.perspective.toFixed(1)}px`);
     set('w', root, '--card-w', `${layout.width}px`);
 
     let frontIdx = -1;
@@ -478,8 +392,8 @@ export function mountReel(root: HTMLElement) {
         }
         continue;
       }
-      const pose = cardPose(i, layout, { formation, expansion, spin }, r);
-      const front = phase === 'open' && pose.visible && Math.abs(pose.angle) < 0.9;
+      const pose = cardPose(i, layout, spin);
+      const front = pose.visible && Math.abs(pose.angle) < 0.9;
       setFront(i, front);
       const targetIdx = photoFor(i, pose.cycle, layout.count, photos.length);
       if (shown[i] === -1) show(i, targetIdx, false, false);
@@ -517,20 +431,6 @@ export function mountReel(root: HTMLElement) {
     const dt = Math.min(0.1, (now - prev) / 1000);
     prev = now;
 
-    if (phase === 'deal' && start) {
-      formation = Math.min(1, (now - start) / dealMs);
-      if (formation >= 1 && (ready || now - start > waitMs)) {
-        phase = 'reveal';
-        revealAt = now;
-      }
-    }
-    if (phase === 'reveal') {
-      const x = Math.min(1, (now - revealAt) / revealMs);
-      expansion = easeOutQuart(x);
-      if (x > 0.55) root.classList.add('is-open');
-      if (x >= 1) finishEntrance();
-    }
-
     const pausedByFocus = keyboardFocused();
     if (!motion.matches) {
       if (!dragging) {
@@ -553,8 +453,7 @@ export function mountReel(root: HTMLElement) {
 
     render();
     const stillTurning =
-      !motion.matches &&
-      (phase !== 'open' || !pausedByFocus || Math.abs(vel) > 0.0005 || Math.abs(pendingTurn) > 0.0002);
+      !motion.matches && (!pausedByFocus || Math.abs(vel) > 0.0005 || Math.abs(pendingTurn) > 0.0002);
     if (stillTurning) {
       requestAnimationFrame(frame);
     } else {
@@ -565,8 +464,8 @@ export function mountReel(root: HTMLElement) {
   const updateMotion = () => {
     if (motion.matches) {
       vel = 0;
-      finishEntrance();
     }
+    render();
     run();
   };
   motion.addEventListener('change', updateMotion);
