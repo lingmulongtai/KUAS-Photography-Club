@@ -542,7 +542,7 @@ export function createHero(
     ])) as Record<'south'|'osaka'|'north'|'tamba', Promise<Uint8Array | null>>;
     for(const pending of [elevatedData,railwaysData])void pending.catch(()=>{});
     const earlyPrograms: Promise<unknown>[] = [
-      ...[sky.mesh, celestial.group, meteors.group, snow.points, clouds.mesh, clouds.columnMesh, cloudBlur.compositeMesh, cloudHistory.compositeMesh].map(prepare),
+      ...[sky.mesh, celestial.group, meteors.group, snow.points, clouds.mesh, clouds.columnMesh, cloudBlur.compositeMesh, cloudHistory.compositeMesh, sunRays.rayMesh, sunRays.compositeMesh].map(prepare),
     ];
     const warmProgram = (object: THREE.Object3D) => { earlyPrograms.push(prepare(object)); };
     let eastTexture: Promise<THREE.Texture> | undefined;
@@ -1590,6 +1590,11 @@ export function createHero(
     setLiveScene(true);
     mustPaint = true;
     opts.onBuilt?.();
+    schedulePostOpenUpgrade(async () => {
+      const rig = ensureBirdRig();
+      rig.setVisible(false);
+      await prepare(rig.group);
+    }, 3);
     void import('./aircraft')
       .then(async ({ buildAircraft }) => {
         const next = buildAircraft(env, aircraftGround);

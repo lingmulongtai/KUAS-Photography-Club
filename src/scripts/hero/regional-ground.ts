@@ -143,32 +143,28 @@ const fragmentShader = `
     float fade=smoothstep(uGroundFar*.84,uGroundFar,radialDist);
     return fade>0.?mix(color,skyBackground(delta/max(radialDist,1e-4)),fade):color;
   }
-  float seaWave(vec2 p,vec2 drift,float med,float broad){
+  vec2 seaWaveGrad(vec2 p,vec2 drift,float med,float broad){
     const mat2 R1=mat2(.80,-.60,.60,.80);
     const mat2 R2=mat2(.54,.84,-.84,.54);
     vec2 warp=vec2(vnoise(p*.022+drift*.22),vnoise(p*.022-drift*.19+13.7))-.5;
     vec2 q0=p+warp*7.5;
-    float h=0.;
+    vec2 g=vec2(0.);
     if(broad>.001){
-      h+=(vnoise(R1*(q0*.038)+drift*.35)-.5)*1.2*broad;
-      h+=(vnoise(R2*(q0*.082)-drift*.46+9.4)-.5)*.65*broad;
+      g+=(vnoiseD(R1*(q0*.038)+drift*.35).yz*R1)*(.038*1.2*broad);
+      g+=(vnoiseD(R2*(q0*.082)-drift*.46+9.4).yz*R2)*(.082*.65*broad);
     }
     if(med>.001){
-      h+=(vnoise(R1*(q0*.19)+drift*.78+24.1)-.5)*.38*med;
+      g+=(vnoiseD(R1*(q0*.19)+drift*.78+24.1).yz*R1)*(.19*.38*med);
     }
-    return h;
+    return g;
   }
   vec3 renderSea(vec3 wp,float fp){
     vec2 q=wp.xz;
     float broad=1.-smoothstep(2.,16.,fp);
     float med=1.-smoothstep(.4,4.5,fp);
     vec2 drift=vec2(uTime*.38,uTime*.26);
-    float eps=max(.55,fp*.5);
-    float h0=seaWave(q,drift,med,broad);
-    float hx=seaWave(q+vec2(eps,0.),drift,med,broad);
-    float hy=seaWave(q+vec2(0.,eps),drift,med,broad);
     float gust=.58+.68*vnoise(q*.0012+vec2(uTime*.014,-uTime*.01));
-    vec2 slope=vec2(hx-h0,hy-h0)/eps*.11*gust;
+    vec2 slope=seaWaveGrad(q,drift,med,broad)*.11*gust;
     vec3 n=normalize(vec3(slope.x,1.,slope.y));
     vec3 view=normalize(wp-cameraPosition);
     vec3 r=reflect(view,n);

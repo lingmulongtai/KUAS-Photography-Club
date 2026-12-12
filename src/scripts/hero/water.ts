@@ -173,29 +173,25 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
         return mix(fallbackRefl, refl, mixAmt);
       }
 
-      // Multi-octave rotated organic wave height (zero periodic grid regularity).
-      float waveHeight(vec2 p, vec2 drift, float fine, float med, float broad){
+      // Multi-octave rotated organic wave gradient (analytical derivatives avoid 3x finite-difference shader bloat).
+      vec2 waveGrad(vec2 p, vec2 drift, float fine, float med, float broad){
         const mat2 R1 = mat2(.80, -.60, .60, .80);
         const mat2 R2 = mat2(.54, .84, -.84, .54);
         const mat2 R3 = mat2(-.38, .92, -.92, -.38);
         vec2 warp = vec2(vnoise(p * .035 + drift * .25), vnoise(p * .035 - drift * .21 + 17.3)) - .5;
         vec2 q0 = p + warp * 5.5;
-        float h = 0.;
+        vec2 g = vec2(0.);
         if (broad > .001) {
-          vec2 a = R1 * (q0 * .055) + drift * .38;
-          h += (vnoise(a) - .5) * 1.15 * broad;
-          vec2 b = R2 * (q0 * .115) - drift * .52 + 11.4;
-          h += (vnoise(b) - .5) * .68 * broad;
+          g += (vnoiseD(R1 * (q0 * .055) + drift * .38).yz * R1) * (.055 * 1.15 * broad);
+          g += (vnoiseD(R2 * (q0 * .115) - drift * .52 + 11.4).yz * R2) * (.115 * .68 * broad);
         }
         if (med > .001) {
-          vec2 c = R3 * (q0 * .24) + drift * .85 + 29.7;
-          h += (vnoise(c) - .5) * .42 * med;
+          g += (vnoiseD(R3 * (q0 * .24) + drift * .85 + 29.7).yz * R3) * (.24 * .42 * med);
         }
         if (fine > .001) {
-          vec2 d = R1 * (p * .58) - drift * 1.35 + 47.1;
-          h += (vnoise(d) - .5) * .22 * fine;
+          g += (vnoiseD(R1 * (p * .58) - drift * 1.35 + 47.1).yz * R1) * (.58 * .22 * fine);
         }
-        return h;
+        return g;
       }
 
       // Environment reflection: sky dome, reflected cloud wisps, seasonal mountain/shoreline
@@ -240,19 +236,18 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
         float broad = 1. - smoothstep(2., 16., footprint);
         float med = 1. - smoothstep(.4, 4.5, footprint);
         vec2 drift = vec2(uTime * .38, uTime * .26);
-        float eps = max(.55, footprint * .5);
         vec2 wp0 = vec2(vnoise(q * .022 + drift * .22), vnoise(q * .022 - drift * .19 + 13.7)) - .5;
         vec2 q0 = q + wp0 * 7.5;
-        vec2 qx = q + vec2(eps, 0.) + (vec2(vnoise((q + vec2(eps, 0.)) * .022 + drift * .22), vnoise((q + vec2(eps, 0.)) * .022 - drift * .19 + 13.7)) - .5) * 7.5;
-        vec2 qy = q + vec2(0., eps) + (vec2(vnoise((q + vec2(0., eps)) * .022 + drift * .22), vnoise((q + vec2(0., eps)) * .022 - drift * .19 + 13.7)) - .5) * 7.5;
-        float h0 = ((vnoise(R1 * (q0 * .038) + drift * .35) - .5) * 1.2 + (vnoise(R2 * (q0 * .082) - drift * .46 + 9.4) - .5) * .65) * broad
-                 + (vnoise(R1 * (q0 * .19) + drift * .78 + 24.1) - .5) * .38 * med;
-        float hx = ((vnoise(R1 * (qx * .038) + drift * .35) - .5) * 1.2 + (vnoise(R2 * (qx * .082) - drift * .46 + 9.4) - .5) * .65) * broad
-                 + (vnoise(R1 * (qx * .19) + drift * .78 + 24.1) - .5) * .38 * med;
-        float hy = ((vnoise(R1 * (qy * .038) + drift * .35) - .5) * 1.2 + (vnoise(R2 * (qy * .082) - drift * .46 + 9.4) - .5) * .65) * broad
-                 + (vnoise(R1 * (qy * .19) + drift * .78 + 24.1) - .5) * .38 * med;
+        vec2 g = vec2(0.);
+        if (broad > .001) {
+          g += (vnoiseD(R1 * (q0 * .038) + drift * .35).yz * R1) * (.038 * 1.2 * broad);
+          g += (vnoiseD(R2 * (q0 * .082) - drift * .46 + 9.4).yz * R2) * (.082 * .65 * broad);
+        }
+        if (med > .001) {
+          g += (vnoiseD(R1 * (q0 * .19) + drift * .78 + 24.1).yz * R1) * (.19 * .38 * med);
+        }
         float gust = .58 + .68 * vnoise(q * .0012 + vec2(uTime * .014, -uTime * .01));
-        vec2 slope = vec2(hx - h0, hy - h0) / eps * .11 * gust;
+        vec2 slope = g * .11 * gust;
         vec3 n = normalize(vec3(slope.x, 1., slope.y));
         vec3 view = normalize(vWorld - cameraPosition);
         vec3 r = reflect(view, n);
@@ -306,80 +301,77 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
         bool baySea = vWater.x > 2.5;
         bool lake = vWater.x > 1.5 && !baySea;
         bool river = vWater.x > .5 && !lake && !baySea;
-        if (baySea) {
-          gl_FragColor = vec4(applyHaze(seaSurface(q, footprint), vec3(0.), vWorld), 1.);
-          return;
+        vec3 col = vec3(0.);
+        if (!baySea) {
+          vec2 axis=normalize(vWater.yz),crosswind=vec2(-axis.y,axis.x);
+          vec2 along=vec2(dot(q,axis),dot(q,crosswind));
+
+          float broad = 1. - smoothstep(1.2, 9.5, footprint);
+          float med   = 1. - smoothstep(.35, 3.2, footprint);
+          float fine  = 1. - smoothstep(.08, .95, footprint);
+
+          vec2 sampleCoord;
+          vec2 drift;
+          if (river) {
+            // Elongate wave shapes along the river channel and advect steadily downstream.
+            sampleCoord = vec2(along.x * .58, along.y * 1.45);
+            drift = vec2(-uTime * 1.55, sin(uTime * .23) * .12);
+          } else if (lake) {
+            sampleCoord = q * .85;
+            drift = vec2(uTime * .46, uTime * .31);
+          } else {
+            // Ponds & castle moats: calm, gentle ripples.
+            sampleCoord = q * 1.15;
+            drift = vec2(uTime * .14, -uTime * .10);
+          }
+
+          vec2 localGrad = waveGrad(sampleCoord, drift, fine, med, broad);
+
+          // Wind gusts create natural calm vs ruffled patches across Lake Biwa.
+          float gust = lake ? (.55 + .70 * vnoise(q * .0016 + vec2(uTime * .018, -uTime * .012))) : 1.;
+          float ripple = (lake ? .115 : river ? .095 : .032) * gust;
+          vec2 slope = river
+            ? (axis * (localGrad.x * .58) + crosswind * (localGrad.y * 1.45)) * ripple
+            : localGrad * ripple;
+          vec3 n = normalize(vec3(slope.x, 1., slope.y));
+
+          vec3 view = normalize(vWorld - cameraPosition);
+          vec3 r = reflect(view, n);
+          r.y = clamp(abs(r.y) + (lake ? .025 : river ? .04 : .012), .012, 1.);
+          vec3 rn = normalize(r);
+
+          float csh = cloudShadow(vWorld);
+          float localOcc = 1. - smoothstep(4500., 14000., length(q - uWaterSunOrigin));
+          float sunVis = mix(1., clamp(uWaterSunVis, 0., 1.), localOcc);
+          float directVis = csh * sunVis;
+          float sunSpark = directVis * (1. + .32 * smoothstep(.64, .96, directVis) * uSunbreak);
+          float distToCam = length(vWorld - cameraPosition);
+          float unresolved = clamp((1. - fine) * .30 + (1. - med) * .38 + (1. - broad) * .32, 0., 1.);
+          float facing = clamp(dot(-view, n), 0., 1.);
+          float fres = (.04 + .90 * pow(1. - facing, 4.6)) * mix(1., .86, unresolved);
+          vec3 deep = lake ? vec3(.009, .032, .045) : river ? vec3(.020, .039, .033) : vec3(.016, .032, .024);
+          vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * (directVis + .16 * sunSpark);
+          vec3 envRefl = reflectScenery(rn, vWorld, lake, river, directVis);
+          envRefl = blendPlanarReflection(envRefl, slope, distToCam, !lake && !river);
+          col = mix(deep * ambient, envRefl, fres);
+
+          // Dual-lobe solar & lunar specular sparkle with unresolved wave roughness at range.
+          float sunDot = max(dot(rn, uSunDir), 0.);
+          float moonDot = max(dot(rn, uMoonDir), 0.);
+          float baseTight = lake ? 180. : river ? 120. : 240.;
+          float baseBroad = lake ? 26. : river ? 20. : 38.;
+          float tight = mix(baseTight, baseTight * .28, unresolved);
+          float broadGloss = mix(baseBroad, baseBroad * .65, unresolved);
+          float tightGain = mix(1., .38, unresolved);
+          float broadGain = mix(1., 1.25, unresolved);
+          col += uSunLight * sunSpark * (pow(sunDot, tight) * (.55 * tightGain) + pow(sunDot, broadGloss) * (.065 * broadGain));
+          col += uMoonLight * (pow(moonDot, tight) * (2.8 * tightGain) + pow(moonDot, broadGloss) * (.28 * broadGain));
         }
-        vec2 axis=normalize(vWater.yz),crosswind=vec2(-axis.y,axis.x);
-        vec2 along=vec2(dot(q,axis),dot(q,crosswind));
-
-        float broad = 1. - smoothstep(1.2, 9.5, footprint);
-        float med   = 1. - smoothstep(.35, 3.2, footprint);
-        float fine  = 1. - smoothstep(.08, .95, footprint);
-
-        vec2 sampleCoord;
-        vec2 drift;
-        if (river) {
-          // Elongate wave shapes along the river channel and advect steadily downstream.
-          sampleCoord = vec2(along.x * .58, along.y * 1.45);
-          drift = vec2(-uTime * 1.55, sin(uTime * .23) * .12);
-        } else if (lake) {
-          sampleCoord = q * .85;
-          drift = vec2(uTime * .46, uTime * .31);
-        } else {
-          // Ponds & castle moats: calm, gentle ripples.
-          sampleCoord = q * 1.15;
-          drift = vec2(uTime * .14, -uTime * .10);
+        // Single seaSurface call site prevents FXC from inlining two full copies of the sea shader.
+        if (baySea || vTidal > .001) {
+          vec3 sea = seaSurface(q, footprint);
+          col = baySea ? sea : mix(col, sea, vTidal);
         }
-
-        // Finite-difference slope of the organic wave field in world space.
-        float eps = max(.35, footprint * .5);
-        float h0 = waveHeight(sampleCoord, drift, fine, med, broad);
-        float hx = waveHeight(sampleCoord + vec2(eps, 0.), drift, fine, med, broad);
-        float hy = waveHeight(sampleCoord + vec2(0., eps), drift, fine, med, broad);
-        vec2 localGrad = vec2(hx - h0, hy - h0) / eps;
-
-        // Wind gusts create natural calm vs ruffled patches across Lake Biwa.
-        float gust = lake ? (.55 + .70 * vnoise(q * .0016 + vec2(uTime * .018, -uTime * .012))) : 1.;
-        float ripple = (lake ? .115 : river ? .095 : .032) * gust;
-        vec2 slope = river
-          ? (axis * (localGrad.x * .58) + crosswind * (localGrad.y * 1.45)) * ripple
-          : localGrad * ripple;
-        vec3 n = normalize(vec3(slope.x, 1., slope.y));
-
-        vec3 view = normalize(vWorld - cameraPosition);
-        vec3 r = reflect(view, n);
-        r.y = clamp(abs(r.y) + (lake ? .025 : river ? .04 : .012), .012, 1.);
-        vec3 rn = normalize(r);
-
-        float csh = cloudShadow(vWorld);
-        float localOcc = 1. - smoothstep(4500., 14000., length(q - uWaterSunOrigin));
-        float sunVis = mix(1., clamp(uWaterSunVis, 0., 1.), localOcc);
-        float directVis = csh * sunVis;
-        float sunSpark = directVis * (1. + .32 * smoothstep(.64, .96, directVis) * uSunbreak);
-        float distToCam = length(vWorld - cameraPosition);
-        float unresolved = clamp((1. - fine) * .30 + (1. - med) * .38 + (1. - broad) * .32, 0., 1.);
-        float facing = clamp(dot(-view, n), 0., 1.);
-        float fres = (.04 + .90 * pow(1. - facing, 4.6)) * mix(1., .86, unresolved);
-        vec3 deep = lake ? vec3(.009, .032, .045) : river ? vec3(.020, .039, .033) : vec3(.016, .032, .024);
-        vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * (directVis + .16 * sunSpark);
-        vec3 envRefl = reflectScenery(rn, vWorld, lake, river, directVis);
-        envRefl = blendPlanarReflection(envRefl, slope, distToCam, !lake && !river);
-        vec3 col = mix(deep * ambient, envRefl, fres);
-
-        // Dual-lobe solar & lunar specular sparkle with unresolved wave roughness at range.
-        float sunDot = max(dot(rn, uSunDir), 0.);
-        float moonDot = max(dot(rn, uMoonDir), 0.);
-        float baseTight = lake ? 180. : river ? 120. : 240.;
-        float baseBroad = lake ? 26. : river ? 20. : 38.;
-        float tight = mix(baseTight, baseTight * .28, unresolved);
-        float broadGloss = mix(baseBroad, baseBroad * .65, unresolved);
-        float tightGain = mix(1., .38, unresolved);
-        float broadGain = mix(1., 1.25, unresolved);
-        col += uSunLight * sunSpark * (pow(sunDot, tight) * (.55 * tightGain) + pow(sunDot, broadGloss) * (.065 * broadGain));
-        col += uMoonLight * (pow(moonDot, tight) * (2.8 * tightGain) + pow(moonDot, broadGloss) * (.28 * broadGain));
-        // Tidal reaches take on the sea's surface towards their mouths.
-        if (vTidal > .001) col = mix(col, seaSurface(q, footprint), vTidal);
         gl_FragColor = vec4(applyHaze(col, vec3(0.), vWorld), 1.);
       }
     `,
