@@ -1927,7 +1927,8 @@ export async function startHome(driver?: SceneDriver) {
     return false;
   };
   hero.addEventListener('wheel', (e) => {
-    if (!hero.classList.contains('is-exploring')) return;
+    // Sideways swipes keep scrolling horizontal chip rows; only vertical wheel scrolls the page.
+    if (!hero.classList.contains('is-exploring') || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
     const target = e.target instanceof Element ? e.target : (e.target as Node | null)?.parentElement ?? null;
     if (target?.closest('input, select, textarea')) return;
     if (hasScrollableAncestorY(target, e.deltaY)) return;
