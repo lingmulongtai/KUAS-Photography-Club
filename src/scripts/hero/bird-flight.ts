@@ -403,12 +403,20 @@ export function stepCriticallyDampedSpring(
   };
 }
 
+/** Highest the chase camera looks up while the bird climbs (degrees). */
+export const BIRD_CHASE_MAX_LOOK_UP_DEG = 10;
+
+/** Chase-camera pitch for a bird pitch: dives follow closely, climbs only partly so the ground stays visible. */
+export function chaseCamPitch(birdPitchDeg: number): number {
+  return birdPitchDeg * (birdPitchDeg > 0 ? 0.3 : 0.7);
+}
+
 /** Compute desired chase-camera anchor behind and slightly above the bird using angular coordinates. */
 export function computeBirdChaseTarget(
   bird: BirdFlightState,
   surfaceHeight: (x: number, z: number) => number,
   camYawDeg = bird.yawDeg,
-  camPitchDeg = bird.pitchDeg * 0.7,
+  camPitchDeg = chaseCamPitch(bird.pitchDeg),
   chaseDist = BIRD_CHASE_DIST,
 ): {
   posX: number;
@@ -426,7 +434,8 @@ export function computeBirdChaseTarget(
   const rawY = Math.max(floorCam + 5, bird.y - fwd.y * chaseDist + BIRD_CHASE_HEIGHT);
 
   const lookYaw = wrapAngle360(camYawDeg + wrapAngle180(bird.yawDeg - camYawDeg) * 0.65);
-  const lookPitch = camPitchDeg + (bird.pitchDeg - camPitchDeg) * 0.5;
+  // Climbing never tilts the view past ~10° up, so the horizon (not only sky) stays in frame.
+  const lookPitch = Math.min(BIRD_CHASE_MAX_LOOK_UP_DEG, camPitchDeg + (bird.pitchDeg - camPitchDeg) * 0.5);
   const lookFwd = viewForward(lookYaw, lookPitch);
   return {
     posX: rawX,
@@ -461,7 +470,7 @@ export function createBirdChaseCamera(
   const initLookZ = camPos.z + dz * lookDist;
 
   const initYaw = bird ? bird.yawDeg : wrapAngle360(Math.atan2(dx, -dz) / RAD);
-  const initPitch = bird ? bird.pitchDeg * 0.7 : clamp(Math.asin(clamp(dy, -1, 1)) / RAD, -35, 35);
+  const initPitch = bird ? chaseCamPitch(bird.pitchDeg) : clamp(Math.asin(clamp(dy, -1, 1)) / RAD, -35, 35);
   const ideal = bird
     ? computeBirdChaseTarget(bird, surfaceHeight, initYaw, initPitch, BIRD_CHASE_DIST)
     : { posX: camPos.x, posY: camPos.y, posZ: camPos.z, lookX: initLookX, lookY: initLookY, lookZ: initLookZ };
@@ -526,7 +535,7 @@ export function stepBirdChaseCamera(
   cam.camYawDeg = wrapAngle360(bird.yawDeg + syaw.value);
   cam.camYawVel = syaw.velocity;
 
-  const targetPitch = bird.pitchDeg * 0.7;
+  const targetPitch = chaseCamPitch(bird.pitchDeg);
   const spitch = stepCriticallyDampedSpring(cam.camPitchDeg, cam.camPitchVel, targetPitch, 0, 6.2, dt);
   cam.camPitchDeg = clamp(spitch.value, -45, 45);
   cam.camPitchVel = spitch.velocity;

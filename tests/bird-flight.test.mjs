@@ -14,6 +14,7 @@ import {
   BIRD_SPEED_MAX,
   BIRD_SPEED_MIN,
   clampBirdSpeed,
+  computeBirdChaseTarget,
   createBirdChaseCamera,
   createInitialBirdState,
   stepBirdChaseCamera,
@@ -188,4 +189,14 @@ test('angular chase camera keeps the bird centered at stable distance even durin
   }
 
   assert.ok(maxDistErr < 1.2, `expected stable chase distance during full-boost turn, maxErr=${maxDistErr}`);
+});
+
+test('chase camera keeps the horizon in view while climbing', () => {
+  const bird = createInitialBirdState({ x: 0, y: 400, z: 0 }, 0, 0, () => 0);
+  bird.pitchDeg = 35;
+  const t = computeBirdChaseTarget(bird, () => 0);
+  const dy = t.lookY - t.posY;
+  const flat = Math.hypot(t.lookX - t.posX, t.lookZ - t.posZ);
+  const upDeg = (Math.atan2(dy, flat) * 180) / Math.PI;
+  assert.ok(upDeg < 15, `camera looks ${upDeg.toFixed(1)}° up on a full climb`);
 });
