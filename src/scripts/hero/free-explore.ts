@@ -620,17 +620,24 @@ export function zoomExplorerTowardRay(
   const dy = rayDir.y / len;
   const dz = rayDir.z / len;
   const agl = Math.max(25, p.y - ground(p.x, p.z));
+  if (factor < 1) {
+    // Zoom out climbs: each notch scales the height above ground, backing away along the
+    // ray but never flatter than ~30°, so shallow views do not slide kilometres backwards.
+    const rise = Math.min(EXPLORE_CEILING - p.y, agl * (1 / factor - 1));
+    if (rise <= 1) return p;
+    const flat = Math.hypot(dx, dz);
+    if (flat > 1e-6) {
+      const run = rise * Math.min(1.75, flat / Math.max(1e-3, -dy));
+      p.x -= (dx / flat) * run;
+      p.z -= (dz / flat) * run;
+    }
+    p.y += rise;
+    return clampExplorerPosition(p, ground, bounds);
+  }
   const hitDist = dy < -0.05
     ? Math.min(6000, Math.max(40, -agl / dy))
     : Math.min(6000, Math.max(120, agl * 2.5));
-  const rawTravel = factor > 1 ? hitDist * (1 - 1 / factor) : -hitDist * (1 / factor - 1);
-  let travel = Math.max(-1800, Math.min(1800, rawTravel));
-  if (travel < 0) {
-    if (p.y >= EXPLORE_CEILING - 1) return p;
-    if (dy < -1e-3) {
-      travel = Math.max(travel, -(EXPLORE_CEILING - p.y) / -dy);
-    }
-  }
+  const travel = Math.min(1800, hitDist * (1 - 1 / factor));
   p.x += dx * travel;
   p.y += dy * travel;
   p.z += dz * travel;

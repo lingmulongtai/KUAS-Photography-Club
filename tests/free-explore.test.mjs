@@ -266,6 +266,13 @@ test('zoomExplorerTowardRay stops zoom-out at EXPLORE_CEILING without sliding ba
   const xzMove = Math.hypot(nearCeiling.x, nearCeiling.z);
   assert.ok(Math.abs(xzMove - dyMove * (0.866 / 0.5)) < 1e-6, `expected xzMove=${dyMove * (0.866 / 0.5)}, got ${xzMove}`);
 
+  // A shallow view climbs instead of sliding far backwards.
+  const shallow = { x: 0, y: 150, z: 0 };
+  const a = -8 * Math.PI / 180;
+  zoomExplorerTowardRay(shallow, { x: 0, y: Math.sin(a), z: -Math.cos(a) }, 0.7, ground);
+  assert.ok(shallow.y > 150 && shallow.z > 0);
+  assert.ok(shallow.z <= (shallow.y - 150) * 1.75 + 1e-9, `slid ${shallow.z} m for ${shallow.y - 150} m of climb`);
+
   const zoomInAtCeiling = { x: 0, y: 3000, z: 0 };
   zoomExplorerTowardRay(zoomInAtCeiling, ray, 2, ground);
   assert.ok(zoomInAtCeiling.z < 0 && zoomInAtCeiling.y < 3000);
