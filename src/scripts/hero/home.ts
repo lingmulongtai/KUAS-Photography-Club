@@ -161,11 +161,11 @@ export async function startHome(driver?: SceneDriver) {
   const skyClose=hero.querySelector<HTMLButtonElement>('.sky-close')!;
   let skyOpen = false;
   const setSkyOpen = (open: boolean) => {
-    skyOpen = open && mobileExplore.matches;
+    skyOpen = open;
     hero.classList.toggle('is-sky-open', skyOpen);
     skyToggle.setAttribute('aria-expanded', String(skyOpen));
     exploreTime.setAttribute('aria-expanded', String(skyOpen));
-    if (skyOpen && !hero.classList.contains('is-exploring') && window.scrollY > 40) {
+    if (skyOpen && mobileExplore.matches && !hero.classList.contains('is-exploring') && window.scrollY > 40) {
       window.scrollTo({ top: 0, behavior: motion.matches ? 'instant' : 'smooth' });
     }
     demo?.invalidateLabels?.();
@@ -185,9 +185,8 @@ export async function startHome(driver?: SceneDriver) {
     updateExploreGuide();
     openTour(1, true);
   });
-  mobileExplore.addEventListener('change',()=>{
+  mobileExplore.addEventListener('change', () => {
     updateExploreGuide();
-    if (!mobileExplore.matches && skyOpen) setSkyOpen(false);
   });
   new IntersectionObserver(([entry])=>{
     hero.classList.toggle('explore-stage-visible',entry.isIntersecting);
@@ -197,7 +196,7 @@ export async function startHome(driver?: SceneDriver) {
   exploreTime.addEventListener('click',()=>setSkyOpen(!skyOpen));
   skyClose.addEventListener('click',()=>{
     setSkyOpen(false);
-    (hero.classList.contains('is-exploring') ? exploreTime : skyToggle).focus({preventScroll:true});
+    (hero.classList.contains('is-exploring') && mobileExplore.matches ? exploreTime : skyToggle).focus({preventScroll:true});
   });
   const spotSelect=hero.querySelector<HTMLSelectElement>('.spot-select')!;
   const spotCustom = enhanceSelect(spotSelect, {
@@ -1431,6 +1430,7 @@ export async function startHome(driver?: SceneDriver) {
     setDockSheet(null);
     if (enabled) {
       closeTour(false);
+      if (skyOpen) setSkyOpen(false);
       setSpaceMousePanelOpen(false);
       if (exploreGuideOpen) {
         exploreGuideOpen = false;
@@ -1893,8 +1893,12 @@ export async function startHome(driver?: SceneDriver) {
     e.stopPropagation();
   });
   document.addEventListener('pointerdown', (e) => {
-    if (smPanel && !smPanel.hidden && !smPanel.contains(e.target as Node) && !smToggle?.contains(e.target as Node)) {
+    const target = e.target as Node;
+    if (smPanel && !smPanel.hidden && !smPanel.contains(target) && !smToggle?.contains(target)) {
       setSpaceMousePanelOpen(false);
+    }
+    if (skyOpen && !mobileExplore.matches && !skyChip.contains(target) && !skyToggle.contains(target) && !exploreTime.contains(target)) {
+      setSkyOpen(false);
     }
   });
   smConnectDriverBtn?.addEventListener('click', async () => {
@@ -1959,6 +1963,15 @@ export async function startHome(driver?: SceneDriver) {
       e.preventDefault();
       e.stopImmediatePropagation();
       closeTour(true);
+      return;
+    }
+    if (!cinemaActive && !rideActive && e.key === 'Escape' && skyOpen) {
+      if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input:not([type="range"]), textarea, select'))) return;
+      if (hero.querySelector('.cs-wrap.is-open')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setSkyOpen(false);
+      (demo?.exploring && mobileExplore.matches ? exploreTime : skyToggle).focus({ preventScroll: true });
       return;
     }
     if (!cinemaActive && !rideActive && e.key === 'Escape' && exploreGuideOpen && hero.classList.contains('is-exploring')) {
@@ -2092,7 +2105,7 @@ export async function startHome(driver?: SceneDriver) {
       setDockSheet(null);
       (prevSheet === 'spot' ? dockSpotBtn : dockSkyBtn)?.focus({ preventScroll: true });
     }
-    else if (e.key === 'Escape' && skyOpen) { setSkyOpen(false); (demo?.exploring ? exploreTime : skyToggle).focus({preventScroll:true}); }
+    else if (e.key === 'Escape' && skyOpen) { setSkyOpen(false); (demo?.exploring && mobileExplore.matches ? exploreTime : skyToggle).focus({preventScroll:true}); }
     else if (e.key === 'Escape' && smPanel && !smPanel.hidden) { setSpaceMousePanelOpen(false); smToggle?.focus({ preventScroll: true }); }
     else if (e.key === 'Escape' && rideActive) stopRideUI(false, true);
     else if(e.key==='Escape'&&demo?.exploring){demo.setExploring(false);(minimalActive ? dockExploreBtn : exploreToggle)?.focus({preventScroll:true});}

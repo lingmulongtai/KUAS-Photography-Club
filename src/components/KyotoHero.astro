@@ -575,7 +575,8 @@ const kuasGalleryHref =
     background: #172332;
   }
   :global(html.screenshot-preview) .hero-stage > canvas,
-  :global(html.screenshot-preview) .sky-chip { display: none; }
+  :global(html.screenshot-preview) .sky-chip,
+  :global(html.screenshot-preview) .sky-toggle { display: none; }
   .is-exploring .hero-stage, .is-exploring .hero-stage > canvas { touch-action: none; }
 
   /* viewpoints */
@@ -685,7 +686,41 @@ const kuasGalleryHref =
   .explore-guide dd { margin: 0; color: var(--hud); }
   .explore-touch, .explore-touch-hint,
   .explore-touch .explore-time, .explore-time-hint,
-  .sky-toggle, .sky-close, .season-pills { display: none; }
+  .sky-close, .season-pills { display: none; }
+  .sky-toggle {
+    position: absolute;
+    right: max(var(--gutter), calc((100% - var(--maxw)) / 2));
+    bottom: clamp(40px, 6vw, 72px);
+    z-index: 4;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 6px 13px;
+    border: 1px solid rgba(190, 239, 240, 0.45);
+    border-radius: 999px;
+    background: linear-gradient(150deg, rgba(146, 225, 227, 0.2), rgba(255, 255, 255, 0.05)), rgba(10, 20, 32, 0.72);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 4px 16px rgba(0, 0, 0, 0.28);
+    -webkit-backdrop-filter: blur(10px) saturate(1.25);
+    backdrop-filter: blur(10px) saturate(1.25);
+    color: var(--on-dark);
+    font: 700 12px/1.2 var(--body);
+    cursor: pointer;
+    touch-action: manipulation;
+    opacity: 0;
+    transition: opacity 0.6s 0.4s, background-color 0.2s, border-color 0.2s;
+  }
+  .is-ready .sky-toggle { opacity: 1; }
+  .sky-toggle:hover:not(:disabled) { background-color: rgba(22, 67, 72, 0.78); border-color: rgba(190, 239, 240, 0.72); }
+  .sky-toggle[aria-expanded='true'] { border-color: var(--brand); background-color: rgba(10, 18, 28, 0.78); }
+  .sky-toggle:disabled { opacity: 0; pointer-events: none; }
+  .sky-toggle:focus-visible { outline: 2px solid white; outline-offset: 3px; }
+  .sky-toggle-icon { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--brand); stroke-width: 1.8; stroke-linecap: round; }
+  .sky-toggle-clock { color: var(--brand); font-size: 13px; letter-spacing: 0.03em; }
+  .sky-toggle-label { color: rgba(255, 255, 255, 0.92); font-size: 11.5px; }
+  .hero.no-3d .sky-toggle,
+  .hero:not(.is-exploring)[data-view='campus'] .sky-toggle,
+  .hero:not(.is-exploring)[data-view='spot'] .sky-toggle { display: none; }
   .season-picker, .sky-date-picker { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 11px; color: var(--on-dark); }
   .season-picker select, .sky-date { min-height: 32px; max-width: 148px; padding: 3px 9px; border: 1px solid rgba(255,255,255,.2); border-radius: 8px; background: #15202d; color: var(--on-dark); font: inherit; color-scheme: dark; }
   .sky-date:disabled { opacity: .45; }
@@ -1132,7 +1167,7 @@ const kuasGalleryHref =
   .hero.is-minimal.is-dock-spot .spot-nav > :not(.cs-wrap):not(select) { display: none; }
   .hero.is-minimal:not(.is-dock-sky) .sky-chip { display: none; }
   .hero.is-minimal.is-dock-sky .sky-chip {
-    display: block;
+    display: grid;
     position: absolute;
     left: 50%;
     right: auto;
@@ -1425,14 +1460,15 @@ const kuasGalleryHref =
   }
 
   .sky-chip {
+    display: none;
+    position: relative;
     justify-self: end;
-    display: grid;
     gap: 6px;
     padding: 14px 18px;
     border-radius: 18px;
-    background: linear-gradient(150deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.02) 45%, rgba(100, 190, 198, 0.07)), rgba(8, 17, 26, 0.44);
+    background: linear-gradient(150deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.02) 45%, rgba(100, 190, 198, 0.07)), rgba(8, 17, 26, 0.56);
     border: 1px solid rgba(255, 255, 255, 0.25);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 -1px 0 rgba(255, 255, 255, 0.06), 0 12px 32px rgba(0, 0, 0, 0.18);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 -1px 0 rgba(255, 255, 255, 0.06), 0 12px 32px rgba(0, 0, 0, 0.24);
     -webkit-backdrop-filter: blur(12px) saturate(1.25);
     backdrop-filter: blur(12px) saturate(1.25);
     /* A fixed width: sized to its text, the panel grew with longer phase and moon names
@@ -1441,6 +1477,33 @@ const kuasGalleryHref =
     width: 278px;
     max-width: 360px;
   }
+  .hero.is-sky-open .hero-inner { z-index: 6; }
+  .hero.is-sky-open .sky-chip {
+    display: grid;
+    position: absolute;
+    right: var(--gutter);
+    bottom: calc(clamp(40px, 6vw, 72px) + 46px);
+    z-index: 6;
+  }
+  .hero.is-sky-open .sky-close {
+    display: inline-grid;
+    place-items: center;
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    width: 28px;
+    height: 28px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--on-dark);
+    font: 700 12px/1 var(--body);
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .hero.is-sky-open .sky-close:hover { background: rgba(255, 255, 255, 0.18); }
+  .hero.is-sky-open .sky-close:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+  .hero.is-sky-open .sky-chip .now { padding-right: 32px; }
 
   /* Slider proportions and transparent native thumb adapted from Glisse (MIT). */
   .time-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; font-size: 11px; }
@@ -2655,39 +2718,17 @@ const kuasGalleryHref =
       grid-row: 1;
       grid-column: 1;
       position: relative;
-      z-index: 4;
+      right: auto;
+      bottom: auto;
       align-self: end;
       justify-self: end;
       margin: 0 var(--gutter) 54px 0;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
       min-height: 32px;
       padding: 4px 10px;
-      border: 1px solid rgba(190, 239, 240, 0.45);
-      border-radius: 999px;
-      background: linear-gradient(150deg, rgba(146, 225, 227, 0.2), rgba(255, 255, 255, 0.05)), rgba(10, 20, 32, 0.72);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 4px 16px rgba(0, 0, 0, 0.28);
-      -webkit-backdrop-filter: blur(10px) saturate(1.25);
-      backdrop-filter: blur(10px) saturate(1.25);
-      color: var(--on-dark);
-      font: 700 12px/1.2 var(--body);
-      cursor: pointer;
-      touch-action: manipulation;
-      opacity: 0;
-      transition: opacity 0.6s 0.4s;
     }
-    .is-ready .sky-toggle { opacity: 1; }
-    .sky-toggle:disabled { opacity: 0; pointer-events: none; }
-    .sky-toggle:focus-visible { outline: 2px solid white; outline-offset: 3px; }
-    .sky-toggle-icon { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--brand); stroke-width: 1.8; stroke-linecap: round; }
-    .sky-toggle-clock { color: var(--brand); font-size: 13px; letter-spacing: 0.03em; }
-    .sky-toggle-label { color: rgba(255, 255, 255, 0.92); font-size: 11px; }
+    .sky-toggle-label { font-size: 11px; }
     .hero.is-exploring .sky-toggle,
-    .hero.is-sky-open .sky-toggle,
-    .hero.no-3d .sky-toggle,
-    .hero[data-view='campus'] .sky-toggle,
-    .hero[data-view='spot'] .sky-toggle { display: none; }
+    .hero.is-sky-open .sky-toggle { display: none; }
 
     .scrim {
       grid-row: 1;
