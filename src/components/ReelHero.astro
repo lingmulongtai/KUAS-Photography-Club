@@ -56,7 +56,6 @@ const t = en
       <img src={bgSrc} alt="" loading="lazy" decoding="async" draggable="false" />
     </div>
   )}
-  <div class="motif" aria-hidden="true"><span class="dot"></span></div>
   <div class="reel-stage" data-reel-stage tabindex="0" role="group" aria-roledescription={en ? 'carousel' : 'カルーセル'} aria-label={t.ring}>
     <div class="reel-ring" data-reel-ring>
       {Array.from({ length: SLOTS }, (_, i) => (
@@ -157,24 +156,6 @@ const t = en
       color-mix(in srgb, var(--reel-ground) 30%, transparent) 66%,
       var(--reel-ground) 96%
     );
-  }
-
-  /* the dot of the logo's open circle; the ring itself is the circle */
-  .motif {
-    position: absolute;
-    inset: 0;
-    z-index: 1;
-    pointer-events: none;
-  }
-
-  .dot {
-    position: absolute;
-    right: clamp(24px, 9vw, 140px);
-    top: clamp(24px, 6vw, 72px);
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: var(--brand);
   }
 
   .reel-stage {
