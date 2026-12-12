@@ -1914,6 +1914,25 @@ export async function startHome(driver?: SceneDriver) {
     );
   });
   exploreToggle.addEventListener('click',()=>demo?.setExploring(!demo.exploring));
+  const hasScrollableAncestorY = (start: Element | null, deltaY: number): boolean => {
+    if (deltaY === 0) return false;
+    for (let el: Element | null = start; el && el !== hero; el = el.parentElement) {
+      const oy = getComputedStyle(el).overflowY;
+      if (oy !== 'auto' && oy !== 'scroll') continue;
+      if (el.scrollHeight <= el.clientHeight + 1) continue;
+      if (deltaY < 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1) {
+        return true;
+      }
+    }
+    return false;
+  };
+  hero.addEventListener('wheel', (e) => {
+    if (!hero.classList.contains('is-exploring')) return;
+    const target = e.target instanceof Element ? e.target : (e.target as Node | null)?.parentElement ?? null;
+    if (target?.closest('input, select, textarea')) return;
+    if (hasScrollableAncestorY(target, e.deltaY)) return;
+    e.preventDefault();
+  }, { capture: true, passive: false });
   smToggle?.addEventListener('click', () => setSpaceMousePanelOpen(smPanel?.hidden ?? false));
   smCloseBtn?.addEventListener('click', () => {
     setSpaceMousePanelOpen(false);
