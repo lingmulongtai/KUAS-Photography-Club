@@ -23,21 +23,35 @@ const { en } = Astro.props;
 <style>
   .frame-panel {
     position: absolute; z-index: 8; top: calc(var(--header-h) + 66px); right: max(12px, var(--gutter));
-    width: max-content; max-width: calc(100% - 24px); padding: 9px 12px 12px;
-    border: 1px solid #58616d; border-radius: 10px; background: #111923; color: #f4f6fa;
+    width: max-content; max-width: calc(100% - 24px); padding: 12px 15px 14px;
+    border: 1.8px solid var(--sketch-stroke); border-radius: var(--sketch-radius-card);
+    background: var(--sketch-fill); color: var(--sketch-ink);
+    box-shadow: var(--sketch-shadow);
+    transform: rotate(var(--sketch-tilt));
     font: 500 12px/1.5 var(--body); font-variant-numeric: tabular-nums;
+  }
+  .frame-panel::before {
+    content: '';
+    position: absolute;
+    inset: 3px 3px 2px 4px;
+    border: 1px solid var(--sketch-line);
+    border-radius: var(--sketch-radius-outline-card);
+    pointer-events: none;
   }
   .frame-panel[hidden] { display: none; }
   .heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .frame-panel dl { display: grid; grid-template-columns: 1fr auto; gap: 2px 16px; margin: 3px 0 0; }
-  .frame-panel dt { color: #c4ccd5; }
-  .frame-panel dd { margin: 0; text-align: end; }
+  .frame-panel dt { color: var(--sketch-muted); }
+  .frame-panel dd { margin: 0; text-align: end; font-weight: 700; }
   .frame-panel button {
-    border: 1px solid #657180; border-radius: 5px; background: #202d3c; color: inherit;
-    padding: 2px 8px; font: inherit; cursor: pointer;
+    border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 55%, transparent);
+    border-radius: var(--sketch-radius-chip);
+    background: var(--sketch-fill-hover); color: var(--sketch-ink);
+    padding: 3px 9px; font: 700 11.5px/1.3 var(--body); cursor: pointer;
   }
+  .frame-panel button:hover:not(:disabled) { border-color: var(--sketch-accent); color: var(--sketch-accent); }
   [data-frame-record] { margin-top: 8px; width: 100%; }
-  [data-frame-record][aria-pressed="true"] { border-color: #f0a789; }
+  [data-frame-record][aria-pressed="true"] { border-color: var(--sketch-accent); background: var(--sketch-active-bg); color: var(--sketch-accent); }
   [data-frame-record]:disabled { opacity: .55; cursor: default; }
   @media (max-width: 900px) {
     .frame-panel { top: calc(var(--header-h) + 106px); right: 12px; }

@@ -219,14 +219,19 @@ const unsplashLabel = en ? 'Published on Unsplash · free to use ↗' : 'Unsplas
   }
 
   .lightbox .btn {
-    border-color: var(--hud-line);
+    background: #152538;
+    border-color: rgba(168, 228, 234, 0.78);
     color: var(--hud);
   }
 
+  .lightbox .btn::before {
+    border-color: rgba(100, 190, 198, 0.36);
+  }
+
   .lightbox .btn:hover {
-    background: var(--hud);
-    border-color: var(--hud);
-    color: var(--rebate);
+    background: #1e354f;
+    border-color: var(--brand);
+    color: #fff;
   }
 
   .lightbox .btn:focus-visible {

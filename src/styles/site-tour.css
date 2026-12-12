@@ -1,13 +1,13 @@
 /* Shared hand-drawn speech-bubble styles for the 7-step site tour (home hero + sub-pages). */
 .map-tour {
-  --tour-fill: #fdfaf2;
-  --tour-ink: #122a30;
-  --tour-muted: #2d4c55;
-  --tour-stroke: #1b363d;
-  --tour-sketch: rgba(58, 156, 166, 0.45);
-  --tour-accent: #14636c;
-  --tour-badge-bg: color-mix(in srgb, var(--brand-pale) 85%, #fff);
-  --tour-shadow: 0 14px 36px rgba(12, 28, 36, 0.24), 0 2px 8px rgba(12, 28, 36, 0.12);
+  --tour-fill: var(--sketch-fill);
+  --tour-ink: var(--sketch-ink);
+  --tour-muted: var(--sketch-muted);
+  --tour-stroke: var(--sketch-stroke);
+  --tour-sketch: var(--sketch-line);
+  --tour-accent: var(--sketch-accent);
+  --tour-badge-bg: var(--sketch-badge-bg);
+  --tour-shadow: var(--sketch-shadow-lg);
   position: fixed;
   inset: 0;
   z-index: 60;
@@ -17,27 +17,6 @@
 }
 .map-tour[hidden] {
   display: none;
-}
-
-:root[data-theme='dark'] .map-tour {
-  --tour-fill: #152538;
-  --tour-ink: #edf6f8;
-  --tour-muted: #c2d8e0;
-  --tour-stroke: rgba(168, 228, 234, 0.78);
-  --tour-sketch: rgba(100, 190, 198, 0.36);
-  --tour-accent: #8be0e8;
-  --tour-badge-bg: rgba(100, 190, 198, 0.18);
-  --tour-shadow: 0 16px 40px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.28);
-}
-:root[data-theme='black'] .map-tour {
-  --tour-fill: #0d141c;
-  --tour-ink: #f0f8fa;
-  --tour-muted: #c7dce4;
-  --tour-stroke: rgba(174, 232, 238, 0.84);
-  --tour-sketch: rgba(100, 190, 198, 0.4);
-  --tour-accent: #91e4ec;
-  --tour-badge-bg: rgba(100, 190, 198, 0.2);
-  --tour-shadow: 0 16px 44px rgba(0, 0, 0, 0.72);
 }
 
 .tour-bubble {

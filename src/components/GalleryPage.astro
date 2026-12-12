@@ -355,41 +355,58 @@ const local = (path: string) => (en ? `/en${path}` : path);
     justify-content: space-between;
     gap: 10px 18px;
     padding-block: 10px;
-    background: color-mix(in srgb, var(--base) 92%, transparent);
-    -webkit-backdrop-filter: blur(10px);
-    backdrop-filter: blur(10px);
-    border-bottom: 1px solid var(--line);
+    background: var(--base);
+    border-bottom: 1.5px dashed var(--sketch-line);
   }
 
   .gw-filters {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 7px;
   }
 
   .gw-filter {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 8px;
     min-height: 40px;
     padding: 8px 16px;
-    border: 1px solid var(--line-strong);
-    border-radius: 999px;
-    background: var(--raise);
-    color: var(--ink);
+    border: 1.5px solid var(--sketch-stroke);
+    border-radius: var(--sketch-radius-chip);
+    background: var(--sketch-fill);
+    color: var(--sketch-ink);
+    box-shadow: var(--sketch-shadow-sm);
     font: 700 14px/1.2 var(--body);
     cursor: pointer;
-    transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+    transition: background-color 0.18s, color 0.18s, border-color 0.18s, transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1);
+  }
+
+  .gw-filter::before {
+    content: '';
+    position: absolute;
+    inset: 1.5px 2px 1px 2px;
+    border: 1px solid var(--sketch-line);
+    border-radius: var(--sketch-radius-outline-chip);
+    pointer-events: none;
   }
 
   .gw-filter:hover {
-    border-color: var(--accent);
+    background: var(--sketch-fill-hover);
+    border-color: var(--sketch-accent);
+    color: var(--sketch-accent);
+    transform: translateY(-1px) rotate(-0.4deg);
   }
 
   .gw-filter[aria-pressed='true'] {
-    background: var(--ink);
-    border-color: var(--ink);
-    color: var(--on-ink);
+    background: var(--sketch-active-bg);
+    border-color: var(--sketch-accent);
+    color: var(--sketch-accent);
+  }
+
+  .gw-filter:focus-visible {
+    outline: 2.5px solid var(--sketch-accent);
+    outline-offset: 2px;
   }
 
   .gw-filter-count {
@@ -480,14 +497,19 @@ const local = (path: string) => (en ? `/en${path}` : path);
   }
 
   .gw-lightbox .btn {
-    border-color: var(--hud-line);
+    background: #152538;
+    border-color: rgba(168, 228, 234, 0.78);
     color: var(--hud);
   }
 
+  .gw-lightbox .btn::before {
+    border-color: rgba(100, 190, 198, 0.36);
+  }
+
   .gw-lightbox .btn:hover {
-    background: var(--hud);
-    border-color: var(--hud);
-    color: var(--rebate);
+    background: #1e354f;
+    border-color: var(--brand);
+    color: #fff;
   }
 
   .gw-lightbox .btn:focus-visible {
