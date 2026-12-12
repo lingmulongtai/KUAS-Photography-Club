@@ -1088,7 +1088,8 @@ const kuasGalleryHref =
   .is-exploring .hint-note { display: none; }
   .is-exploring .hint { display: none; }
   @media (pointer: coarse), (max-width: 900px) {
-    .explore-guide:not([hidden]) { position: static; flex-basis: 100%; padding: 10px 13px; transform: none; pointer-events: auto; touch-action: pan-y; }
+    .hero.is-exploring .spot-nav:has(.explore-guide:not([hidden])) { z-index: 5; }
+    .explore-guide:not([hidden]) { position: relative; z-index: 5; flex-basis: 100%; padding: 11px 14px; transform: none; pointer-events: auto; touch-action: pan-y; }
     .explore-guide-title { margin-bottom: 3px; }
     .explore-keyboard-hint { display: none !important; }
     .explore-touch-hint { display: block; margin: 0; max-width: 360px; color: var(--sketch-muted); font-size: 11px; line-height: 1.45; }
@@ -1599,7 +1600,6 @@ const kuasGalleryHref =
   }
   :global(html.screenshot-preview) .scene-finishing { display: none; }
   .spot-select, .spot-return, .spot-records {
-    position: relative;
     min-height: 36px;
     padding: 8px 11px;
     border: 1.5px solid var(--sketch-stroke);
@@ -1612,6 +1612,7 @@ const kuasGalleryHref =
     cursor: pointer;
     transition: background-color 0.18s, border-color 0.18s, color 0.18s, transform 0.2s;
   }
+  .spot-return, .spot-records { position: relative; }
   .spot-return:hover, .spot-records:hover {
     background: var(--sketch-fill-hover);
     border-color: var(--sketch-accent);
@@ -1838,7 +1839,7 @@ const kuasGalleryHref =
     left: calc((100% - 36px) * var(--progress));
     width: 36px;
     height: 24px;
-    border-radius: var(--sketch-radius-pill);
+    border-radius: 14px 11px 15px 12px / 12px 14px 11px 13px;
     pointer-events: none;
     background: var(--sketch-fill);
     border: 1.8px solid var(--sketch-stroke);
@@ -2286,14 +2287,14 @@ const kuasGalleryHref =
     z-index: 2;
     right: 10px;
     bottom: 8px;
-    padding: 3px 9px;
-    border: 1px solid color-mix(in srgb, var(--sketch-stroke) 38%, transparent);
+    padding: 3px 10px;
+    border: 1px solid color-mix(in srgb, var(--sketch-stroke) 30%, transparent);
     border-radius: var(--sketch-radius-chip);
     background: var(--sketch-fill-soft);
     color: var(--sketch-muted);
     font-size: 10px;
     line-height: 1.35;
-    opacity: 0.92;
+    opacity: 0.84;
     pointer-events: none;
   }
 

@@ -16,15 +16,16 @@
   --sketch-shadow: 0 10px 26px rgba(12, 28, 36, 0.2), 0 2px 6px rgba(12, 28, 36, 0.1);
   --sketch-shadow-lg: 0 14px 36px rgba(12, 28, 36, 0.24), 0 2px 8px rgba(12, 28, 36, 0.12);
 
-  /* Slightly different hand-drawn radii per size class so controls feel drawn, not stamped. */
-  --sketch-radius-pill: 255px 15px 225px 16px / 16px 225px 15px 255px;
-  --sketch-radius-chip: 210px 14px 235px 15px / 14px 235px 16px 210px;
-  --sketch-radius-btn: 245px 16px 215px 18px / 17px 215px 16px 245px;
+  /* Slightly different hand-drawn radii per size class so controls feel drawn, not stamped.
+     Values stay proportional to pill/button heights so CSS corner clamping does not square them off. */
+  --sketch-radius-pill: 22px 17px 24px 18px / 19px 23px 17px 21px;
+  --sketch-radius-chip: 17px 22px 18px 21px / 20px 17px 22px 18px;
+  --sketch-radius-btn: 24px 19px 22px 20px / 20px 24px 18px 22px;
   --sketch-radius-card: 20px 14px 22px 16px / 15px 21px 14px 22px;
   --sketch-radius-panel: 24px 17px 22px 19px / 17px 23px 18px 22px;
   --sketch-radius-round: 53% 47% 51% 49% / 48% 52% 48% 52%;
-  --sketch-radius-outline-pill: 185px 18px 240px 14px / 18px 240px 14px 185px;
-  --sketch-radius-outline-chip: 235px 16px 195px 14px / 15px 195px 15px 235px;
+  --sketch-radius-outline-pill: 19px 23px 18px 21px / 22px 18px 21px 19px;
+  --sketch-radius-outline-chip: 21px 17px 23px 18px / 18px 22px 17px 21px;
   --sketch-radius-outline-card: 16px 22px 15px 23px / 21px 15px 22px 16px;
   --sketch-tilt: -0.35deg;
 }
