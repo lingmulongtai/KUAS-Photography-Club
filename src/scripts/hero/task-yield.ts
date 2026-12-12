@@ -125,11 +125,11 @@ export function hasFrameBudget(elapsedMs: number): boolean {
  * the budget is exhausted. Waiters run one turn at a time in round-robin order so concurrent
  * builders never stack their CPU slices into the same frame.
  */
-export function yieldFrameWork(elapsedMs = 0, pause?: () => Promise<void>): Promise<void> {
+export function yieldFrameWork(elapsedMs = 0, pause?: () => Promise<void>, highPriority = false): Promise<void> {
   if (elapsedMs > 0) frameSpentMs += elapsedMs;
   if (!liveScene) return pause ? pause() : yieldTask();
   const enqueue = () => new Promise<void>(resolve => {
-    (elapsedMs > 0 ? deferredWaiters : frontWaiters).push(resolve);
+    (elapsedMs > 0 && !highPriority ? deferredWaiters : frontWaiters).push(resolve);
     if (frameSpentMs >= currentLiveBudget()) scheduleNextFrame();
     else pumpQueue();
   });

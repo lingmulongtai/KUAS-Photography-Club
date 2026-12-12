@@ -7,6 +7,7 @@ import {BANK, PADDY, RELIEF_CELL, groundSheet, readGroundSheet, type GroundFeatu
 import {addBank, addField, addPaddyBanks, GroundGeometry, type Elevation} from './ground-relief-geometry';
 import {createFieldInteriors} from './field-interiors';
 import {createRegionalFields} from './regional-fields';
+import type {Box} from './geo';
 import {hasFrameBudget,yieldFrameWork} from './task-yield';
 
 type RoadUniforms = Pick<ReturnType<typeof buildTerrain>['uniforms'],
@@ -111,7 +112,7 @@ interface Cell {
 
 /** A camera can cross sheets during a fetch. Keep only current cells, keep
  * their inputs in a bounded cache, and build them in short main-thread tasks. */
-export function createGroundRelief(env: Env, roads: RoadUniforms, ground: Elevation, bankGround: Elevation, fieldsChanged: () => void,prepare:(mesh:THREE.Object3D)=>Promise<unknown>,hasRegionalGround:()=>boolean=()=>false) {
+export function createGroundRelief(env: Env, roads: RoadUniforms, ground: Elevation, bankGround: Elevation, fieldsChanged: (boxes?: Box[]) => void,prepare:(mesh:THREE.Object3D)=>Promise<unknown>,hasRegionalGround:()=>boolean=()=>false) {
   const group = new THREE.Group();
   group.name = 'ground-relief';
   const material = groundMaterial(env,roads);
@@ -127,6 +128,14 @@ export function createGroundRelief(env: Env, roads: RoadUniforms, ground: Elevat
   const failed = new Map<string,number>();
   const fields=createFieldInteriors();
   let notifyFields: ReturnType<typeof setTimeout> | undefined;
+  let pendingFieldBoxes: Box[] = [];
+  const flushFieldChanges = () => {
+    notifyFields = undefined;
+    if (!pendingFieldBoxes.length) return;
+    const boxes = pendingFieldBoxes;
+    pendingFieldBoxes = [];
+    fieldsChanged(boxes);
+  };
   const visible = new Map<string, THREE.Mesh|null>();
   let index: GroundIndex | undefined, desired = new Map<string,Cell>(), running=false;
   let lastX=Infinity,lastZ=Infinity, retryAt=Infinity, manifestRetry=0;
@@ -180,9 +189,13 @@ export function createGroundRelief(env: Env, roads: RoadUniforms, ground: Elevat
       group.add(mesh);
     }
     visible.set(cell.key,mesh);
-    if(cell.layer==='surface' && fields.addCell(cell.key,parcels)){
-      clearTimeout(notifyFields);
-      notifyFields=setTimeout(fieldsChanged,350);
+    if(cell.layer==='surface'){
+      const changed=fields.addCellBoxes(cell.key,parcels);
+      if(changed){
+        pendingFieldBoxes.push(...changed);
+        clearTimeout(notifyFields);
+        notifyFields=setTimeout(flushFieldChanges,350);
+      }
     }
   }
 
@@ -274,8 +287,7 @@ export function createGroundRelief(env: Env, roads: RoadUniforms, ground: Elevat
     await (pumpPromise ?? Promise.resolve());
     if (notifyFields) {
       clearTimeout(notifyFields);
-      notifyFields = undefined;
-      fieldsChanged();
+      flushFieldChanges();
     }
   }
   return {group,update,prepareInitial,containsField:fields.contains};

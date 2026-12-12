@@ -22,7 +22,8 @@ export function insideRing(r: Float32Array, x: number, z: number) {
  * stepping stones and long river sandbars stay open.
  */
 export function islandMask(holes: Float32Array[], minArea = 12, maxArea = 12000) {
-  const cells = new Map<string, Float32Array[]>();
+  const cells = new Map<number, Float32Array[]>();
+  const cellKey = (cx: number, cz: number) => cx * 65536 + cz;
   for (const r of holes) {
     const a = ringArea(r);
     if (a > maxArea || a < minArea) continue;
@@ -33,11 +34,17 @@ export function islandMask(holes: Float32Array[], minArea = 12, maxArea = 12000)
     }
     for (let cx = Math.floor(x0 / 128); cx <= Math.floor(x1 / 128); cx++) {
       for (let cz = Math.floor(z0 / 128); cz <= Math.floor(z1 / 128); cz++) {
-        const key = `${cx},${cz}`;
-        if (!cells.has(key)) cells.set(key, []);
-        cells.get(key)!.push(r);
+        const key = cellKey(cx, cz);
+        let list = cells.get(key);
+        if (!list) { list = []; cells.set(key, list); }
+        list.push(r);
       }
     }
   }
-  return (x: number, z: number) => cells.get(`${Math.floor(x / 128)},${Math.floor(z / 128)}`)?.some((r) => insideRing(r, x, z)) ?? false;
+  return (x: number, z: number) => {
+    const list = cells.get(cellKey(Math.floor(x / 128), Math.floor(z / 128)));
+    if (!list) return false;
+    for (let i = 0; i < list.length; i++) if (insideRing(list[i], x, z)) return true;
+    return false;
+  };
 }

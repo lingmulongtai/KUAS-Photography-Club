@@ -123,9 +123,9 @@ const vertexShader = `
     gl_Position=projectionMatrix*viewMatrix*vec4(position,1.);
   }`;
 const fragmentShader = `
-  uniform sampler2D uPhoto,uMidPhoto,uClose,uDistrict,uInset,uPlanarTex;
-  uniform vec4 uMidPhotoBox,uCloseBox,uDistrictBox,uInsetBox,uKyotoBox;
-  uniform float uMidPhotoMatch,uCloseMatch,uGroundFar,uWaterSunVis,uPlanarMix,uPlanarPlaneY,uPlanarTol;
+  uniform sampler2D uPhoto,uMidPhoto,uClose,uDistrict,uInset,uPlanarTex,uCanopy;
+  uniform vec4 uMidPhotoBox,uCloseBox,uDistrictBox,uInsetBox,uKyotoBox,uCanopyBox;
+  uniform float uMidPhotoMatch,uCloseMatch,uGroundFar,uWaterSunVis,uPlanarMix,uPlanarPlaneY,uPlanarTol,uCanopyOn;
   uniform vec2 uWaterSunOrigin;
   uniform mat4 uPlanarVP;
   varying vec2 vUv;
@@ -267,13 +267,44 @@ const fragmentShader = `
     float kix2Across = dot(kix2D, vec2(.632, .775));
     bool onKix2 = kix2Along > -2420. && kix2Along < 2620. && kix2Across > -360. && kix2Across < 1120.;
     vec3 albedo=surveyedGroundAlbedo(photo.rgb);
+    float distCam=length(vWorld-cameraPosition);
+    vec2 canUv=(vWorld.xz-uCanopyBox.xy)/(uCanopyBox.zw-uCanopyBox.xy);
+    float inCanopy=step(0.,canUv.x)*step(canUv.x,1.)*step(0.,canUv.y)*step(canUv.y,1.);
+    float mappedForest=texture2D(uCanopy,clamp(canUv,0.,1.)).r*uCanopyOn*inCanopy;
+    float farForest=(onKobeIsland||onKix1||onKix2)?0.:smoothstep(.18,.55,mappedForest)*smoothstep(850.,3400.,distCam);
+    float evgF=-1.;
+    if(farForest>.001){
+      float grove=smoothstep(.30,.70,vnoise(vWorld.xz*.004545)*.72+vnoise(vWorld.xz*.01333)*.28);
+      evgF=clamp(grove*.48+smoothstep(180.,580.,vWorld.y)*.34+(1.-smoothstep(-.32,.18,n.z))*.16,.06,.94);
+      float patchTone=vnoise(vWorld.xz*.009+2.7);
+      vec3 conAlb=vec3(.019,.050,.018);
+      vec3 decAlb=vec3(.042,.081,.019);
+      if(uSpring>.001)decAlb=mix(decAlb,vec3(.082,.088,.042),uSpring*.45);
+      if(uSummer>.001){
+        conAlb=mix(conAlb,vec3(.016,.062,.015),uSummer);
+        decAlb=mix(decAlb,vec3(.032,.105,.015),uSummer);
+      }
+      if(uAutumn>.001){
+        conAlb=mix(conAlb,conAlb*vec3(1.04,.97,.88),uAutumn*.25);
+        decAlb=mix(decAlb,mix(vec3(.17,.036,.007),vec3(.25,.115,.016),patchTone),uAutumn*.68);
+      }
+      conAlb=mix(conAlb,vec3(.013,.041,.014),uSnow);
+      decAlb=mix(decAlb,mix(vec3(.036,.026,.019),vec3(.058,.043,.031),patchTone),uSnow);
+      float m1=mix(.5,vnoise(vWorld.xz*.045+3.1),1.-smoothstep(6.,22.,groundFp));
+      float m2=mix(.5,vnoise(vWorld.xz*.014+11.7),1.-smoothstep(18.,65.,groundFp));
+      vec3 canopyAlb=mix(decAlb,conAlb,evgF)*(.84+.32*(m1*.55+m2*.45));
+      albedo=mix(albedo,canopyAlb,farForest*mix(.45,.78,smoothstep(2600.,11000.,distCam)));
+    }
     float snowCover=0.;
+    float snowSheenCover=0.;
     if(uSnow>.001){
       snowCover=snowCoverAt(n,vWorld,vCurvature);
+      snowCover*=mix(1.,mix(.28,.11,max(evgF,0.)),farForest);
+      snowSheenCover=snowCover*(1.-farForest*.78);
       albedo=snowMixAlbedo(albedo,vWorld,snowCover);
     }
     vec3 lit=shade(albedo,n,vWorld,sh);
-    if(uSnow>.001)lit=applySnowShading(lit,n,vWorld,sh,snowCover);
+    if(uSnow>.001)lit=applySnowShading(lit,n,vWorld,sh,snowSheenCover);
     vec3 emit=vec3(0.);
     if(uCity>.01){
       // Urban plains & waterfronts (Osaka, Kobe, Sakai, Nishinomiya, Otsu, Nara) glow brightly with
@@ -336,6 +367,27 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     const col=Math.floor((x-cover.box[0])/step),row=Math.floor((z-cover.box[1])/step);
     return col<0 || row<0 || col>=cover.width || row>=cover.height ? 0 : cover.cells[row*cover.width+col]/15;
   }
+  const canStride=Math.max(1,Math.ceil(Math.max(cover.width,cover.height)/1280));
+  const canW=Math.ceil(cover.width/canStride),canH=Math.ceil(cover.height/canStride);
+  const canBytes=new Uint8Array(canW*canH);
+  for(let z=0;z<canH;z++)for(let x=0;x<canW;x++){
+    let sum=0,nCells=0;
+    for(let j=z*canStride;j<Math.min((z+1)*canStride,cover.height);j++){
+      const rowOff=j*cover.width;
+      for(let i=x*canStride;i<Math.min((x+1)*canStride,cover.width);i++){
+        const v=cover.cells[rowOff+i];
+        sum+=v===16?0:v*17;
+        nCells++;
+      }
+    }
+    canBytes[z*canW+x]=Math.round(sum/nCells);
+  }
+  const canopyTex=new THREE.DataTexture(canBytes,canW,canH,THREE.RedFormat);
+  canopyTex.generateMipmaps=true;
+  canopyTex.minFilter=THREE.LinearMipmapLinearFilter;
+  canopyTex.magFilter=THREE.LinearFilter;
+  canopyTex.needsUpdate=true;
+  const uCanopy={value:canopyTex},uCanopyBox={value:new THREE.Vector4(...cover.box)},uCanopyOn={value:1};
   const kyoto=hf.bounds;
   const ground:Ground=(x,z)=>{
     const d=boxDistance(x,z,kyoto);
@@ -444,7 +496,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
         if(!await preparePhoto(photo,()=>state.distance<=activeUnload)){photo.dispose();return;}
         const geometry=await patchGeometry(state.patch.box,kyoto,ground,fine,()=>state.distance<=activeUnload);
         if(!geometry){photo.dispose();return;}
-        const material=new THREE.ShaderMaterial({uniforms:{...env,...boundary,uPhoto:{value:photo},uMidPhoto,uMidPhotoBox,uMidPhotoMatch,uClose,uCloseBox,uCloseMatch,uGroundFar,uDistrict,uDistrictBox,uInset,uInsetBox,uKyotoBox},vertexShader,fragmentShader,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
+        const material=new THREE.ShaderMaterial({uniforms:{...env,...boundary,uPhoto:{value:photo},uMidPhoto,uMidPhotoBox,uMidPhotoMatch,uClose,uCloseBox,uCloseMatch,uGroundFar,uDistrict,uDistrictBox,uInset,uInsetBox,uKyotoBox,uCanopy,uCanopyBox,uCanopyOn},vertexShader,fragmentShader,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
         const mesh=new THREE.Mesh(geometry,material);
         mesh.layers.enable(SHADOW_LAYER);
         await prepare(mesh);

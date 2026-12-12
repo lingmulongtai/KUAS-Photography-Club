@@ -2,13 +2,15 @@ import type { BoxBuilding, PolyBuilding } from './buildings-data';
 
 /** Spatial footprint lookup, built once; tree roots never sit inside measured buildings. */
 function* buildMask(boxes: BoxBuilding[], polys: PolyBuilding[]) {
-  const cells = new Map<string, ((x: number, z: number) => boolean)[]>();
+  const cells = new Map<number, ((x: number, z: number) => boolean)[]>();
+  const cellKey = (cx: number, cz: number) => cx * 65536 + cz;
   const add = (x0: number, z0: number, x1: number, z1: number, hit: (x: number, z: number) => boolean) => {
     for (let x = Math.floor(x0 / 128); x <= Math.floor(x1 / 128); x++) {
       for (let z = Math.floor(z0 / 128); z <= Math.floor(z1 / 128); z++) {
-        const key = `${x},${z}`;
-        if (!cells.has(key)) cells.set(key, []);
-        cells.get(key)!.push(hit);
+        const key = cellKey(x, z);
+        let list = cells.get(key);
+        if (!list) { list = []; cells.set(key, list); }
+        list.push(hit);
       }
     }
   };
@@ -41,7 +43,12 @@ function* buildMask(boxes: BoxBuilding[], polys: PolyBuilding[]) {
       return inside;
     });
   }
-  return (x: number, z: number) => cells.get(`${Math.floor(x / 128)},${Math.floor(z / 128)}`)?.some(hit => hit(x, z)) ?? false;
+  return (x: number, z: number) => {
+    const hits = cells.get(cellKey(Math.floor(x / 128), Math.floor(z / 128)));
+    if (!hits) return false;
+    for (let i = 0; i < hits.length; i++) if (hits[i](x, z)) return true;
+    return false;
+  };
 }
 
 

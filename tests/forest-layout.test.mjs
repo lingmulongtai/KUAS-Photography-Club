@@ -1,6 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { forestCells, woodland, seasonalWoodland } from '../src/scripts/hero/forest-layout.ts';
+import {
+  chunkBounds,
+  forEachChunkCell,
+  forestCells,
+  forestFineStep,
+  forestLevels,
+  treeTransition,
+  woodland,
+  seasonalWoodland,
+} from '../src/scripts/hero/forest-layout.ts';
 
 const basin = [-35000,-20000,14000,36000];
 test('forest coverage surrounds a viewpoint and has a bounded lightweight population', () => {
@@ -46,4 +55,39 @@ test('regional seasonal canopy accepts muted wooded slopes and rejects flat grou
     assert.equal(seasonalWoodland(c,.99),false);
   }
   for(const c of [[.1,.25,.36],[.78,.8,.75],[.02,.02,.02],[.7,.3,.2]]) assert.equal(seasonalWoodland(c,.8),false);
+});
+
+test('quadtree forest levels align 2x2, retain exact child positions across borders, and never show horizon blocks near camera', () => {
+  for (const quality of [1, 0.85, 0.58]) {
+    const levels = forestLevels(quality);
+    const fine = forestFineStep(quality);
+    assert.equal(levels[0].inner, 0);
+    for (let l = 1; l < levels.length; l++) {
+      assert.equal(levels[l].chunkSize, levels[l - 1].chunkSize * 2);
+      assert.equal(levels[l].inner, levels[l - 1].outer);
+      assert.equal(levels[l].chunkSize % levels[l].step, 0);
+    }
+    assert.ok(levels[levels.length - 1].fallbackInner >= 6000, 'horizon level never falls back close to camera');
+    // Every tree retained in a parent chunk exists at the exact same world position and transition in its 2x2 child chunks.
+    const parentLevel = levels[3];
+    const childLevel = levels[2];
+    const bounds = chunkBounds(parentLevel.chunkSize, -2, 1);
+    const childSet = new Map();
+    for (let qz = 0; qz < 2; qz++) {
+      for (let qx = 0; qx < 2; qx++) {
+        forEachChunkCell(childLevel, -2 * 2 + qx, 1 * 2 + qz, fine, bounds, (x, z, seed) => {
+          childSet.set(`${x},${z}`, { seed, tr: treeTransition(x, z) });
+        });
+      }
+    }
+    let checked = 0;
+    forEachChunkCell(parentLevel, -2, 1, fine, bounds, (x, z, seed) => {
+      const child = childSet.get(`${x},${z}`);
+      assert.ok(child, `parent tree (${x},${z}) must exist in child chunk`);
+      assert.equal(child.seed, seed);
+      assert.equal(child.tr, treeTransition(x, z));
+      checked++;
+    });
+    assert.ok(checked > 50);
+  }
 });

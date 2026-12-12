@@ -295,6 +295,14 @@ export function createHero(
   const frameQueue = createFrameQueue(renderer.getContext());
   renderer.domElement.addEventListener('webglcontextrestored', frameQueue.restored);
   const shadow = createSunShadow(renderer, scene, env, opts.quality >= 0.95 ? 4096 : opts.quality > 0.75 ? 3072 : 2048);
+  let currentShadowRegion = new THREE.Box3(new THREE.Vector3(-7500, 0, -6000), new THREE.Vector3(3200, 450, 6000));
+  let setForestShadowRegion: ((box: THREE.Box3) => void) | null = null;
+  const rawSetShadowRegion = shadow.setRegion;
+  shadow.setRegion = (box: THREE.Box3) => {
+    currentShadowRegion.copy(box);
+    rawSetShadowRegion(box);
+    setForestShadowRegion?.(box);
+  };
   const casts = (o: THREE.Object3D) => o.traverse((c) => (c as THREE.Mesh).isMesh && c.layers.enable(SHADOW_LAYER));
   const look = createLook();
 
@@ -923,19 +931,35 @@ export function createHero(
       ...(outer && meta.aerialOuter ? [{ photo: outer.image as HTMLImageElement, box: meta.aerialOuter.box }] : []),
     ], (x,z) => {
       const b=woodlandRaster.box;
-      if(x>=b[0] && x<b[2] && z>=b[1] && z<b[3])return woodlandRaster.sample(x,z) || (island(x,z)?1:0);
+      if(x>=b[0] && x<b[2] && z>=b[1] && z<b[3]){
+        const w=woodlandRaster.sample(x,z);
+        if(w>0)return w;
+        return (x>=BUILDINGS_BOX[0] && x<=BUILDINGS_BOX[2] && z>=BUILDINGS_BOX[1] && z<=BUILDINGS_BOX[3] && island(x,z)) ? 1 : 0;
+      }
       return regional?.canopy(x,z)??0;
     },
-    (x,z) => !!cultivated?.(x,z) || regionalCity?.excludesTree(x,z)===true || inAirportClearing(x,z) || inYogoLake(x,z) || landmarkTreeExclusionFn?.(x,z)===true || todaijiClearing(x,z) || buildingsMask(x,z) || outerExcluded(x,z) || rockGarden(x,z) || inariClearing(x,z) ||
-      replacesByodoin(x,z) || (roadsAndWater(x,z) && !island(x,z)) || fireClearing(x,z),
-    [...campusTreeSpots(hf),...cherries], !cover, (x,z) => sampleForestBiome(forestBiome, x, z));
+    (x,z) => (roadsAndWater(x,z) && !island(x,z)) || buildingsMask(x,z) || outerExcluded(x,z) || !!cultivated?.(x,z) ||
+      fireClearing(x,z) || rockGarden(x,z) || inariClearing(x,z) || replacesByodoin(x,z) || todaijiClearing(x,z) ||
+      inAirportClearing(x,z) || inYogoLake(x,z) || landmarkTreeExclusionFn?.(x,z)===true || regionalCity?.excludesTree(x,z)===true,
+    [...campusTreeSpots(hf),...cherries], !cover, (x,z) => sampleForestBiome(forestBiome, x, z),
+    (shadowTouched) => { if (shadowTouched) shadow.invalidate(false); });
+    setForestShadowRegion = forest.setShadowRegion;
+    forest.setShadowRegion(currentShadowRegion);
     let forestRefreshPending=false;
-    const refreshForest = () => {
+    let forestFullRefresh=false;
+    const pendingForestBoxes: Box[] = [];
+    const refreshForest = (region?: Box | Box[]) => {
+      if (!region) forestFullRefresh = true;
+      else if (Array.isArray(region[0])) pendingForestBoxes.push(...(region as Box[]));
+      else pendingForestBoxes.push(region as Box);
       if(forestRefreshPending)return;
       forestRefreshPending=true;
       queueMicrotask(()=>{
         forestRefreshPending=false;
-        void forest.refreshExclusions().then(() => shadow.invalidate(false)).catch(error => console.warn('Forest update failed', error));
+        const full = forestFullRefresh;
+        const boxes = pendingForestBoxes.splice(0);
+        forestFullRefresh = false;
+        void forest.refreshExclusions(full ? undefined : boxes).then(() => shadow.invalidate(false)).catch(error => console.warn('Forest update failed', error));
       });
     };
     // Sightlines clear the ground actually drawn there: outside Kyoto that is the regional
@@ -1267,7 +1291,7 @@ export function createHero(
         terrain.setPhoto(0,backdrop?.photo??null,backdrop?.box);
         env.uBuilt.value=coreBuilt;env.uRegionBuiltTexel.value=0;
         outerExcluded=()=>false;
-        if(forestMaskChanged)refreshForest();
+        if(forestMaskChanged)refreshForest(r.box);
         if(rebuildRegionRoads===bakeRegionRoads)rebuildRegionRoads=null;
         road.dispose();built.dispose();if(releaseData)data.dispose();shadow.invalidate();
         if(campusNormal){terrain.setRegionalNormal(oldRegional.normal,oldRegional.box,oldRegional.on);campusNormal.dispose();}
@@ -1297,7 +1321,7 @@ export function createHero(
       env.uRegionBuiltTexel.value=(r.box[2]-r.box[0])/builtSize;
       outerExcluded=(x,z)=>mask(x,z)||infrastructure(x,z)||(detailedCampus&&(isKameokaBuilding(x,z)||Boolean(regionKameokaClearing?.(x-KAMEOKA_CENTER.x,z-KAMEOKA_CENTER.z))));
       forestMaskChanged=true;
-      refreshForest();
+      refreshForest(r.box);
       regionalDrive=traffic.update;
       pointLayers.push(lamps.uniforms,traffic.uniforms);updatePointScale();
       scene.add(group);casts(city.group);cityLods.add(city);shadow.invalidate();
@@ -1537,10 +1561,7 @@ export function createHero(
           casts(osakaIcons);
           await prepare(osakaIcons);
           scene.add(osakaIcons);shadow.invalidate(false);
-          if((Math.abs(camera.position.x - -29860) < 2500 && Math.abs(camera.position.z - 37480) < 2500)
-            || (Math.abs(camera.position.x - 3400) < 3500 && Math.abs(camera.position.z - 34800) < 3000)) {
-            refreshForest();
-          }
+          refreshForest([[-32360, 34980, -27360, 39980], [-100, 31800, 6900, 37800]]);
         })().catch(error=>console.warn('Regional ensembles unavailable',error));
         void import('./regional-fireworks').then(({regionalFireworks})=>{
           updateFireworks=regionalFireworks(scene,env,result.ground,!!opts.reducedMotion,prepare);
@@ -1551,9 +1572,7 @@ export function createHero(
           regionalCity=city;
           regionalCityReady=true;
           while(osakaOverviewRemovers.length)osakaOverviewRemovers.pop()?.();
-          const p=camera.position;
-          const insideCore=p.x>=BUILDINGS_BOX[0]&&p.x<=BUILDINGS_BOX[2]&&p.z>=BUILDINGS_BOX[1]&&p.z<=BUILDINGS_BOX[3];
-          if(!insideCore)refreshForest();
+          if(city.clearingBoxes.length)refreshForest(city.clearingBoxes);
         }).catch(error=>console.warn('Regional city index unavailable',error));
       }).catch(error=>{regionalLoad=undefined;console.warn('Regional terrain unavailable',error);});
     // Defer the 10 MB outer five-prefecture ground and off-frustum surveys until interaction or navigation,
