@@ -407,6 +407,7 @@ export async function startHome(driver?: SceneDriver) {
 
   const setSpaceMousePanelOpen = (open: boolean) => {
     if (!smPanel || !smToggle) return;
+    if (open && !hero.classList.contains('is-exploring')) open = false;
     smPanel.hidden = !open;
     smToggle.setAttribute('aria-expanded', String(open));
     if (open) {
@@ -416,6 +417,13 @@ export async function startHome(driver?: SceneDriver) {
       smMeterRaf = 0;
     }
     demo?.invalidateLabels?.();
+  };
+
+  const syncSpaceMouseVisibility = () => {
+    const exploring = hero.classList.contains('is-exploring');
+    const supported = Boolean(demo?.spaceMouse.getStatus().supported);
+    if (smToggle) smToggle.hidden = !(exploring && supported && sceneReady && !hero.classList.contains('no-3d'));
+    if (!exploring) setSpaceMousePanelOpen(false);
   };
 
   const syncSpaceMouseLabels = () => {
@@ -1183,6 +1191,7 @@ export async function startHome(driver?: SceneDriver) {
     setSkyOpen(false);
     hero.classList.remove('is-exploring');
     hero.classList.add('is-ready', 'no-3d');
+    syncSpaceMouseVisibility();
     exploreHelp.disabled = true;
     updateExploreGuide();
     exploreTouch.hidden = true;
@@ -1241,7 +1250,6 @@ export async function startHome(driver?: SceneDriver) {
           if (RIDE_UI_ENABLED && rideToggle) rideToggle.disabled = false;
           const smStatus = demo?.spaceMouse.getStatus();
           if (smStatus?.supported && smToggle) {
-            smToggle.hidden = false;
             smToggle.disabled = false;
             syncSpaceMouseUI(smStatus, demo?.spaceMouse.getSettings() ?? { ...DEFAULT_SPACEMOUSE_SETTINGS });
           }
@@ -1260,7 +1268,7 @@ export async function startHome(driver?: SceneDriver) {
           try { localStorage.setItem(openingKey,panorama); } catch { /* Random selection still works. */ }
           if (!stopRefraction.length) stopRefraction = [mountGlassRefraction(viewBar), mountGlassRefraction(hero.querySelector<HTMLElement>('.time-thumb')!)];
           document.dispatchEvent(new Event('hero:ready'));
-          sceneReady=true; updateExploreGuide(); offerFirstVisitTour();
+          sceneReady=true; syncSpaceMouseVisibility(); updateExploreGuide(); offerFirstVisitTour();
         },
         onError: fallback,
         onAreaLoading: loading=>{areaStatus.hidden=!loading;},
@@ -1270,6 +1278,7 @@ export async function startHome(driver?: SceneDriver) {
           labelExplore(enabled);
           dockExploreBtn?.setAttribute('aria-pressed', String(enabled));
           mobileGuideOpen=false;
+          syncSpaceMouseVisibility();
           updateExploreGuide();
           exploreTouch.hidden=!enabled;
           if (!enabled) touchControls.reset();
