@@ -6,6 +6,7 @@
  */
 import { club, nav } from '../data/club';
 import { homeJa } from '../data/home-ja';
+import '../styles/site-tour.css';
 import HeroIntro from './HeroIntro.astro';
 import HeroFramePanel from './HeroFramePanel.astro';
 import { languagePath } from '../lib/i18n';
@@ -432,7 +433,14 @@ const kuasGalleryHref =
   >
     <p class="visually-hidden" role="status" aria-live="polite" data-tour-live></p>
 
-    <div class="tour-bubble tour-bubble--map" data-tour-card="1" hidden>
+    <div
+      class="tour-bubble tour-bubble--map"
+      data-tour-card="1"
+      role="dialog"
+      aria-modal="false"
+      aria-labelledby="tour-card-1-title"
+      hidden
+    >
       <svg class="tour-frame" viewBox="0 0 340 230" preserveAspectRatio="none" aria-hidden="true">
         <path class="tour-paper" d="M 22 9 C 112 4, 228 11, 318 8 C 331 9, 336 22, 334 36 C 337 94, 333 152, 335 198 C 334 214, 325 223, 312 222 C 216 226, 120 219, 24 223 C 11 222, 5 212, 7 196 C 4 142, 8 88, 6 32 C 6 18, 12 10, 22 9 Z" />
         <path class="tour-sketch" d="M 26 12 C 118 8, 224 13, 315 11 C 327 12, 332 23, 331 38 C 333 96, 330 150, 331 196 C 331 210, 322 219, 309 218 C 214 221, 122 216, 26 219 C 14 218, 10 209, 11 194 C 9 140, 12 86, 10 34 C 10 21, 16 13, 26 12 Z" />
@@ -443,9 +451,9 @@ const kuasGalleryHref =
             <svg class="tour-sparkle" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
               <path d="M8 1.5 Q8.5 7.3 14.5 8 Q8.5 8.7 8 14.5 Q7.5 8.7 1.5 8 Q7.5 7.3 8 1.5 Z" />
             </svg>
-            <span class="tour-step-num">1/2</span>
+            <span class="tour-step-num">1 / 7</span>
           </span>
-          <button type="button" class="tour-close" data-tour-close aria-label={en ? 'Close guide' : '使い方を閉じる'}>
+          <button type="button" class="tour-close" data-tour-close aria-label={en ? 'Close tour' : 'ツアーを閉じる'}>
             <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 3.5 Q8 8.2 12.5 12.5 M12.5 3.5 Q7.8 8.2 3.5 12.5" /></svg>
           </button>
         </div>
@@ -476,7 +484,7 @@ const kuasGalleryHref =
             </svg>
           </div>
           <div class="tour-copy">
-            <p class="tour-headline">
+            <p class="tour-headline" id="tour-card-1-title">
               {en ? 'Explore Kyoto, Osaka, Nara, Shiga and Hyogo just like Google Maps.' : 'Google マップと同じ感覚で、京都・大阪・奈良・滋賀・兵庫を見て回れます。'}
             </p>
             <svg class="tour-wave" viewBox="0 0 140 8" preserveAspectRatio="none" aria-hidden="true">
@@ -507,7 +515,14 @@ const kuasGalleryHref =
       </div>
     </div>
 
-    <div class="tour-bubble tour-bubble--nav" data-tour-card="2" hidden>
+    <div
+      class="tour-bubble tour-bubble--nav"
+      data-tour-card="2"
+      role="dialog"
+      aria-modal="false"
+      aria-labelledby="tour-card-2-title"
+      hidden
+    >
       <svg class="tour-tail" viewBox="0 0 36 22" aria-hidden="true">
         <path class="tour-tail-fill" d="M2 22 L4 17 C 11 12.5, 15 6, 18 2 C 21 7, 25 12.5, 32 17 L34 22 Z" />
         <path class="tour-tail-stroke" d="M4 17 C 11 12.5, 15 6, 18 2 C 21 7, 25 12.5, 32 17" />
@@ -522,29 +537,37 @@ const kuasGalleryHref =
             <svg class="tour-sparkle" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
               <path d="M8 1.5 Q8.5 7.3 14.5 8 Q8.5 8.7 8 14.5 Q7.5 8.7 1.5 8 Q7.5 7.3 8 1.5 Z" />
             </svg>
-            <span class="tour-step-num">2/2</span>
+            <span class="tour-step-num">2 / 7</span>
           </span>
-          <button type="button" class="tour-close" data-tour-close aria-label={en ? 'Close guide' : '使い方を閉じる'}>
+          <button type="button" class="tour-close" data-tour-close aria-label={en ? 'Close tour' : 'ツアーを閉じる'}>
             <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 3.5 Q8 8.2 12.5 12.5 M12.5 3.5 Q7.8 8.2 3.5 12.5" /></svg>
           </button>
         </div>
         <div class="tour-copy">
-          <p class="tour-headline tour-headline--tabs">
-            {en ? 'Open the gallery, activities and schedule from the tabs above.' : '上のタブからギャラリーや活動の記録、スケジュールへ進めます。'}
-          </p>
-          <p class="tour-headline tour-headline--menu">
-            {en ? 'Open MENU above for the gallery, activities and schedule.' : '上の「MENU」からギャラリーや活動の記録、スケジュールを開けます。'}
-          </p>
+          <div id="tour-card-2-title">
+            <p class="tour-headline tour-headline--tabs">
+              {en ? 'Open the gallery, activities and schedule from the tabs above.' : '上のタブからギャラリーや活動の記録、スケジュールへ進めます。'}
+            </p>
+            <p class="tour-headline tour-headline--menu">
+              {en ? 'Open MENU above for the gallery, activities and schedule.' : '上の「MENU」からギャラリーや活動の記録、スケジュールを開けます。'}
+            </p>
+          </div>
           <p class="tour-nav-list">
             {nav.map(item => item[lang]).join(en ? ' · ' : '・')}
           </p>
         </div>
         <div class="tour-actions">
-          <button type="button" class="tour-btn tour-btn--primary" data-tour-start>
+          <button type="button" class="tour-btn tour-btn--primary" data-tour-next>
+            {en ? 'Next' : '次へ'} <span aria-hidden="true">→</span>
+          </button>
+          <button type="button" class="tour-btn tour-btn--secondary" data-tour-start>
             {en ? 'Explore freely' : '自由に見て回る'} <span aria-hidden="true">↗</span>
           </button>
+          <button type="button" class="tour-btn tour-btn--quiet" data-tour-back>
+            <span aria-hidden="true">←</span> {en ? 'Back' : '戻る'}
+          </button>
           <button type="button" class="tour-btn tour-btn--quiet" data-tour-skip>
-            {en ? 'Later' : 'あとで'}
+            {en ? 'Skip' : 'スキップ'}
           </button>
         </div>
       </div>
@@ -2016,409 +2039,8 @@ const kuasGalleryHref =
     }
   }
 
-  /* first-visit hand-drawn tutorial: non-blocking, paper-like speech bubbles */
-  .map-tour {
-    --tour-fill: #fdfaf2;
-    --tour-ink: #122a30;
-    --tour-muted: #2d4c55;
-    --tour-stroke: #1b363d;
-    --tour-sketch: rgba(58, 156, 166, 0.45);
-    --tour-accent: #14636c;
-    --tour-badge-bg: color-mix(in srgb, var(--brand-pale) 85%, #fff);
-    --tour-shadow: 0 14px 36px rgba(12, 28, 36, 0.24), 0 2px 8px rgba(12, 28, 36, 0.12);
-    position: fixed;
-    inset: 0;
-    z-index: 55;
-    pointer-events: none;
-    user-select: none;
-    -webkit-user-select: none;
-  }
-  .map-tour[hidden] { display: none; }
-  :global(:root[data-theme='dark']) .map-tour {
-    --tour-fill: #152538;
-    --tour-ink: #edf6f8;
-    --tour-muted: #c2d8e0;
-    --tour-stroke: rgba(168, 228, 234, 0.78);
-    --tour-sketch: rgba(100, 190, 198, 0.36);
-    --tour-accent: #8be0e8;
-    --tour-badge-bg: rgba(100, 190, 198, 0.18);
-    --tour-shadow: 0 16px 40px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.28);
-  }
-  :global(:root[data-theme='black']) .map-tour {
-    --tour-fill: #0d141c;
-    --tour-ink: #f0f8fa;
-    --tour-muted: #c7dce4;
-    --tour-stroke: rgba(174, 232, 238, 0.84);
-    --tour-sketch: rgba(100, 190, 198, 0.4);
-    --tour-accent: #91e4ec;
-    --tour-badge-bg: rgba(100, 190, 198, 0.2);
-    --tour-shadow: 0 16px 44px rgba(0, 0, 0, 0.72);
-  }
-
-  .tour-bubble {
-    position: fixed;
-    left: var(--tour-left, 50%);
-    top: var(--tour-top, 180px);
-    width: min(432px, calc(100vw - max(20px, env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px) + 16px)));
-    pointer-events: auto;
-    color: var(--tour-ink);
-    filter: drop-shadow(0 12px 24px rgba(10, 24, 34, 0.28));
-    opacity: 0;
-    transform: translateY(8px) rotate(-0.4deg) scale(0.98);
-    transition: opacity 0.28s ease, transform 0.32s cubic-bezier(0.22, 0.61, 0.36, 1);
-  }
-  .tour-bubble--nav {
-    width: min(360px, calc(100vw - max(20px, env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px) + 16px)));
-  }
-  .map-tour.is-shown .tour-bubble:not([hidden]) {
-    opacity: 1;
-    transform: translateY(0) rotate(-0.35deg) scale(1);
-  }
-  .tour-bubble[hidden] { display: none; }
-
-  .tour-frame {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    overflow: visible;
-    pointer-events: none;
-  }
-  .tour-paper {
-    fill: var(--tour-fill);
-    stroke: var(--tour-stroke);
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    vector-effect: non-scaling-stroke;
-  }
-  .tour-sketch {
-    fill: none;
-    stroke: var(--tour-sketch);
-    stroke-width: 1.1;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    vector-effect: non-scaling-stroke;
-  }
-
-  .tour-tail {
-    position: absolute;
-    top: -11px;
-    left: var(--tour-tail-x, 50%);
-    width: 34px;
-    height: 22px;
-    transform: translateX(-50%);
-    overflow: visible;
-    pointer-events: none;
-    z-index: 2;
-  }
-  .tour-tail-fill { fill: var(--tour-fill); }
-  .tour-tail-stroke {
-    fill: none;
-    stroke: var(--tour-stroke);
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-
-  .tour-content {
-    position: relative;
-    z-index: 1;
-    display: grid;
-    gap: 8px;
-    padding: 14px 16px 15px;
-  }
-  .tour-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    min-height: 28px;
-  }
-  .tour-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 2px 10px 3px 8px;
-    border-radius: 999px;
-    background: var(--tour-badge-bg);
-    border: 1px dashed var(--tour-accent);
-    color: var(--tour-accent);
-    font: 700 12.5px/1.2 var(--hand);
-    font-variant-numeric: tabular-nums;
-    letter-spacing: 0.06em;
-  }
-  .tour-sparkle {
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.4;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    flex: none;
-  }
-  .tour-close {
-    appearance: none;
-    display: inline-grid;
-    place-items: center;
-    width: 44px;
-    height: 44px;
-    margin: -10px -10px -10px 0;
-    border: 0;
-    border-radius: 999px;
-    background: transparent;
-    color: var(--tour-muted);
-    cursor: pointer;
-    touch-action: manipulation;
-  }
-  .tour-close svg {
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-  }
-  .tour-close:hover { color: var(--tour-ink); background: color-mix(in srgb, var(--tour-stroke) 10%, transparent); }
-  .tour-close:focus-visible { outline: 2px solid var(--tour-accent); outline-offset: -3px; }
-
-  .tour-main {
-    display: grid;
-    grid-template-columns: 78px minmax(0, 1fr);
-    align-items: center;
-    gap: 12px;
-  }
-  .tour-illustration {
-    display: grid;
-    place-items: center;
-  }
-  .tour-sketch-icon {
-    width: 78px;
-    height: 58px;
-    overflow: visible;
-    fill: none;
-    stroke: var(--tour-stroke);
-    stroke-width: 1.75;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-  .tour-sketch-icon .sketch-fill { fill: var(--tour-fill); }
-  .tour-sketch-icon .sketch-arc { stroke: var(--tour-accent); stroke-dasharray: 2.5 4.5; stroke-width: 1.5; }
-  .tour-sketch-icon .sketch-arrow { stroke: var(--tour-accent); stroke-width: 1.6; }
-  .tour-sketch-icon .sketch-accent { stroke: var(--tour-accent); stroke-width: 2.1; }
-  .tour-sketch-icon .sketch-dot { fill: var(--tour-accent); stroke: none; }
-  .tour-sketch-icon .sketch-key path { fill: var(--tour-badge-bg); stroke: var(--tour-accent); stroke-width: 1.3; }
-  .tour-sketch-icon .sketch-key text { fill: var(--tour-accent); stroke: none; font-family: var(--latin); font-weight: 700; }
-
-  .tour-sketch-icon--mouse .sketch-mouse {
-    transform-box: fill-box;
-    transform-origin: 50% 65%;
-    animation: tour-mouse-glide 2.4s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
-  }
-  .tour-sketch-icon--touch .sketch-hand {
-    transform-box: fill-box;
-    transform-origin: 50% 90%;
-    animation: tour-hand-glide 2.2s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
-  }
-  @keyframes tour-mouse-glide {
-    from { transform: translate(-8px, 1px) rotate(-6deg); }
-    to { transform: translate(8px, -1px) rotate(6deg); }
-  }
-  @keyframes tour-hand-glide {
-    from { transform: translateX(-11px) rotate(-6deg); }
-    to { transform: translateX(11px) rotate(6deg); }
-  }
-
-  .tour-copy {
-    display: grid;
-    gap: 5px;
-    min-width: 0;
-  }
-  .tour-headline {
-    margin: 0;
-    font: 400 16px/1.45 var(--hand);
-    color: var(--tour-ink);
-    letter-spacing: 0.02em;
-    /* Yomogi is hairline-thin: a faint stroke keeps it readable on the paper fill */
-    -webkit-text-stroke: 0.45px currentColor;
-    word-break: auto-phrase;
-    text-wrap: balance;
-  }
-  .tour-wave {
-    width: 112px;
-    height: 7px;
-    fill: none;
-    stroke: var(--tour-accent);
-    stroke-width: 1.6;
-    stroke-linecap: round;
-    opacity: 0.72;
-  }
-  .tour-note {
-    margin: 0;
-    font: 600 11.5px/1.45 var(--body);
-    color: var(--tour-muted);
-    word-break: auto-phrase;
-  }
-  .tour-gestures {
-    list-style: none;
-    margin: 2px 0 0;
-    padding: 0;
-    display: grid;
-    gap: 2px;
-    font: 400 14.5px/1.4 var(--hand);
-    color: var(--tour-ink);
-    -webkit-text-stroke: 0.3px currentColor;
-  }
-  .tour-sketch-icon--touch,
-  .tour-gestures--touch { display: none; }
-  @media (pointer: coarse) {
-    .tour-sketch-icon--mouse,
-    .tour-gestures--mouse { display: none; }
-    .tour-sketch-icon--touch { display: block; }
-    .tour-gestures--touch { display: grid; }
-  }
-  .tour-gestures li {
-    position: relative;
-    padding-left: 14px;
-  }
-  .tour-gestures li::before {
-    content: '';
-    position: absolute;
-    left: 2px;
-    top: 0.56em;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--tour-accent);
-    opacity: 0.82;
-  }
-  .tour-nav-list {
-    margin: 2px 0 0;
-    font: 600 12px/1.55 var(--body);
-    color: var(--tour-muted);
-  }
-  .tour-headline--menu { display: none; }
-  @media (max-width: 1120px) {
-    .tour-headline--tabs { display: none; }
-    .tour-headline--menu { display: block; }
-  }
-
-  .tour-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    margin-top: 2px;
-  }
-  .tour-btn {
-    appearance: none;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    min-height: 44px;
-    padding: 8px 16px;
-    border-radius: 999px;
-    font: 700 13px/1.2 var(--body);
-    letter-spacing: 0.03em;
-    cursor: pointer;
-    touch-action: manipulation;
-    transition: background-color 0.18s, border-color 0.18s, color 0.18s, transform 0.18s;
-  }
-  .tour-btn--primary {
-    border: 1.5px solid var(--brand);
-    background: var(--brand);
-    color: var(--on-accent);
-  }
-  .tour-btn--primary:hover {
-    background: var(--brand-ink);
-    border-color: var(--brand-ink);
-    color: var(--on-dark);
-  }
-  :global(:root[data-theme='dark']) .tour-btn--primary:hover,
-  :global(:root[data-theme='black']) .tour-btn--primary:hover {
-    background: #88d8df;
-    border-color: #88d8df;
-    color: #09181d;
-  }
-  .tour-btn--quiet {
-    border: 1.5px solid color-mix(in srgb, var(--tour-stroke) 38%, transparent);
-    background: transparent;
-    color: var(--tour-ink);
-  }
-  .tour-btn--quiet:hover {
-    border-color: var(--tour-stroke);
-    background: color-mix(in srgb, var(--tour-stroke) 10%, transparent);
-  }
-  .tour-btn:focus-visible { outline: 2px solid var(--tour-accent); outline-offset: 2px; }
-
-  :global(.site-header .nav.is-tour-target),
-  :global(.site-header .menu-btn.is-tour-target),
-  :global(.site-header.overlay:not(.scrolled):not(.open) .menu-btn.is-tour-target) {
-    border-radius: 16px;
-    outline: 2px solid var(--brand);
-    outline-offset: 4px;
-    box-shadow: 0 0 0 6px rgba(100, 190, 198, 0.28);
-    transition: box-shadow 0.25s ease, outline-color 0.25s ease;
-  }
-  :global(.site-header .menu-btn.is-tour-target),
-  :global(.site-header.overlay:not(.scrolled):not(.open) .menu-btn.is-tour-target) {
-    border-radius: 999px;
-    outline-offset: 3px;
-  }
-
-  @media (max-width: 480px) {
-    .tour-content { padding: 11px 13px 12px; gap: 6px; }
-    .tour-main { grid-template-columns: 58px minmax(0, 1fr); gap: 8px; }
-    .tour-sketch-icon { width: 58px; height: 44px; }
-    .tour-headline { font-size: 14.5px; line-height: 1.38; }
-    .tour-note { font-size: 11px; }
-    .tour-gestures { font-size: 13.5px; line-height: 1.32; gap: 1px; }
-    .tour-nav-list { font-size: 11.5px; line-height: 1.45; }
-    .tour-btn { min-height: 44px; padding: 6px 14px; font-size: 12.5px; }
-  }
-  @media (max-width: 380px) {
-    .tour-content { padding: 7px 10px 8px; gap: 4px; }
-    .tour-head { min-height: 22px; }
-    .tour-badge { padding: 1px 8px 2px 6px; font-size: 11px; }
-    .tour-main { grid-template-columns: 40px minmax(0, 1fr); gap: 7px; }
-    .tour-sketch-icon { width: 40px; height: 32px; }
-    .tour-copy { gap: 2px; }
-    .tour-headline { font-size: 13px; line-height: 1.24; }
-    .tour-wave { display: none; }
-    .tour-note { font-size: 10.5px; line-height: 1.24; }
-    .tour-gestures {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 1px 10px;
-      margin-top: 1px;
-      font-size: 12.5px;
-      line-height: 1.22;
-    }
-    .tour-gestures--mouse,
-    .tour-gestures--touch { display: none; }
-    .tour-gestures--mouse { display: flex; }
-    .tour-actions { margin-top: 0; gap: 6px; }
-    .tour-btn { min-height: 44px; padding: 5px 12px; font-size: 12px; }
-  }
-  @media (max-width: 380px) and (pointer: coarse) {
-    .tour-gestures--mouse { display: none; }
-    .tour-gestures--touch { display: flex; }
-  }
-  @media (max-height: 460px) {
-    .tour-bubble { width: min(360px, calc(100vw - 24px)); }
-    .tour-content { padding: 9px 13px 10px; gap: 5px; }
-    .tour-main { grid-template-columns: 54px minmax(0, 1fr); gap: 8px; }
-    .tour-sketch-icon { width: 54px; height: 42px; }
-    .tour-headline { font-size: 14px; line-height: 1.32; }
-    .tour-wave { display: none; }
-    .tour-gestures { font-size: 13px; line-height: 1.28; }
-    .tour-btn { min-height: 44px; padding: 5px 13px; font-size: 12px; }
-  }
+  /* Shared site-tour speech-bubble styles live in src/styles/site-tour.css. */
   @media (prefers-reduced-motion: reduce) {
-    .tour-bubble,
-    .tour-sketch-icon--mouse .sketch-mouse,
-    .tour-sketch-icon--touch .sketch-hand {
-      animation: none;
-      transition: none;
-    }
     .scroll-cue span::after { animation: none; }
   }
 

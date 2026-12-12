@@ -9,6 +9,7 @@ import {
 import { nav } from '../src/data/club.ts';
 
 const heroAstro = readFileSync(new URL('../src/components/KyotoHero.astro', import.meta.url), 'utf8');
+const tourCss = readFileSync(new URL('../src/styles/site-tour.css', import.meta.url), 'utf8');
 const homeTs = readFileSync(new URL('../src/scripts/hero/home.ts', import.meta.url), 'utf8');
 
 function intersects(a, b) {
@@ -108,7 +109,7 @@ test('KyotoHero replaces swipe-hint with hand-drawn map-tour using real club nav
   assert.doesNotMatch(heroAstro, /swipe-hint/);
   assert.doesNotMatch(homeTs, /kuas-swipe-hint|swipe-hint/);
   assert.match(heroAstro, /id="map-tour"/);
-  assert.match(heroAstro, /var\(--hand\)/);
+  assert.match(tourCss, /var\(--hand\)/);
   assert.match(heroAstro, /nav\.map\(item => item\[lang\]\)/);
   assert.ok(nav.length >= 6);
   assert.equal(MAP_TOUR_STORAGE_KEY, 'kuas-map-tour-v1');
