@@ -254,3 +254,69 @@ test('free explore left-drags pan ground, right/Shift-drags rotate, suppresses c
   h.send('dblclick', 250, 180);
   assert.equal(dblClicked, 1);
 });
+
+test('free explore routes Shift/Ctrl/right drags to pivot orbit, keeps going if Shift releases mid-drag, and routes touch pan/two-finger gestures', (t) => {
+  const panStarts = [];
+  const pans = [];
+  const orbits = [];
+  let orbitStarts = 0;
+  let orbitEnds = 0;
+  const twoFingers = [];
+  let twoFingerStarts = 0;
+  let twoFingerEnds = 0;
+  const h = setup(t, () => true, () => false, () => true, {
+    explorePan: {
+      active: () => true,
+      onPanStart: (x, y) => panStarts.push([x, y]),
+      onPan: (dx, dy, _dt, cx, cy) => pans.push([dx, dy, cx, cy]),
+      onPanEnd: () => {},
+      onOrbitStart: () => orbitStarts++,
+      onOrbit: (dx, dy) => orbits.push([dx, dy]),
+      onOrbitEnd: () => orbitEnds++,
+      onTwoFingerStart: () => twoFingerStarts++,
+      onTwoFinger: (ratio, twist, tiltDy, midX, midY) => twoFingers.push({ ratio, twist, tiltDy, midX, midY }),
+      onTwoFingerEnd: () => twoFingerEnds++,
+    },
+  });
+
+  // Shift+left drag continues orbiting even after Shift is released mid-drag.
+  h.send('pointerdown', 200, 200, { button: 0, shiftKey: true, timeStamp: 10 });
+  h.send('pointermove', 240, 220, { shiftKey: true, timeStamp: 25 });
+  h.send('pointermove', 270, 235, { shiftKey: false, timeStamp: 40 });
+  h.send('pointerup', 270, 235, { shiftKey: false, timeStamp: 50 });
+  assert.equal(orbitStarts, 1);
+  assert.deepEqual(orbits, [[40, 20], [30, 15]]);
+  assert.equal(orbitEnds, 1);
+
+  // Ctrl+left drag and right drag also route to orbit without touching look rotation.
+  h.send('pointerdown', 200, 200, { button: 0, ctrlKey: true, timeStamp: 60 });
+  h.send('pointermove', 230, 210, { ctrlKey: true, timeStamp: 75 });
+  h.send('pointerup', 230, 210, { ctrlKey: true, timeStamp: 90 });
+  h.send('pointerdown', 200, 200, { button: 2, timeStamp: 100 });
+  h.send('pointermove', 170, 180, { button: 2, timeStamp: 115 });
+  h.send('pointerup', 170, 180, { button: 2, timeStamp: 130 });
+  assert.equal(orbitStarts, 3);
+  assert.equal(orbitEnds, 3);
+  assert.equal(h.look.state.yaw, 0);
+
+  // Single-finger touch in free explore pans ground, including vertically.
+  const touch = { pointerType: 'touch' };
+  h.send('pointerdown', 150, 200, { ...touch, timeStamp: 140 });
+  h.send('pointermove', 152, 260, { ...touch, timeStamp: 155 });
+  h.send('pointerup', 152, 260, { ...touch, timeStamp: 170 });
+  assert.deepEqual(panStarts, [[150, 200]]);
+  assert.deepEqual(pans, [[2, 60, 152, 260]]);
+
+  // Two-finger vertical move tilts and pinch zooms via onTwoFinger.
+  h.send('pointerdown', 150, 200, { ...touch, pointerId: 1, timeStamp: 200 });
+  h.send('pointerdown', 250, 200, { ...touch, pointerId: 2, isPrimary: false, timeStamp: 205 });
+  h.send('pointermove', 150, 220, { ...touch, pointerId: 1, timeStamp: 220 });
+  h.send('pointermove', 250, 220, { ...touch, pointerId: 2, isPrimary: false, timeStamp: 225 });
+  h.send('pointermove', 150, 240, { ...touch, pointerId: 1, timeStamp: 240 });
+  h.send('pointermove', 250, 240, { ...touch, pointerId: 2, isPrimary: false, timeStamp: 245 });
+  h.send('pointerup', 250, 240, { ...touch, pointerId: 2, isPrimary: false, timeStamp: 260 });
+  h.send('pointerup', 150, 240, { ...touch, pointerId: 1, timeStamp: 265 });
+  assert.equal(twoFingerStarts, 1);
+  assert.equal(twoFingerEnds, 1);
+  assert.ok(twoFingers.some((e) => e.tiltDy > 0), 'two-finger downward drag emits vertical tilt');
+});

@@ -7,10 +7,14 @@ const sceneSrc = readFileSync(path.resolve(process.cwd(), 'src/scripts/hero/scen
 const heroSrc = readFileSync(path.resolve(process.cwd(), 'src/components/KyotoHero.astro'), 'utf8');
 const homeSrc = readFileSync(path.resolve(process.cwd(), 'src/scripts/hero/home.ts'), 'utf8');
 
-test('scene.ts exports HeroTelemetry and wires MapLibre free-explore pan/zoom, twist, presets, and telemetry', () => {
+test('scene.ts exports HeroTelemetry and wires Google Maps-style grab pan, centre-pivot orbit, two-finger touch, presets, and telemetry', () => {
   assert.match(sceneSrc, /export interface HeroTelemetry\s*\{/);
   assert.match(sceneSrc, /onTelemetry\?:\s*\(t:\s*HeroTelemetry\)\s*=>\s*void/);
-  assert.match(sceneSrc, /panExplorerOnGround\(/);
+  assert.match(sceneSrc, /startGrabPan\(/);
+  assert.match(sceneSrc, /stepGrabPan\(/);
+  assert.match(sceneSrc, /startOrbitPivot\(/);
+  assert.match(sceneSrc, /dragOrbitPivot\(/);
+  assert.match(sceneSrc, /stepOrbitInertia\(/);
   assert.match(sceneSrc, /stepExplorerInertia\(/);
   assert.match(sceneSrc, /zoomExplorerTowardRay\(/);
   assert.match(sceneSrc, /applyAltitudePreset\(/);
