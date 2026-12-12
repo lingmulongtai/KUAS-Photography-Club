@@ -1543,6 +1543,7 @@ export async function startHome(driver?: SceneDriver) {
       return;
     }
     if (cinemaCurtain) cinemaCurtain.style.opacity = String(step.fadeOpacity);
+    if (step.prefetchCut) demo?.prefetchView(step.prefetchCut.target);
     if (step.switchCut) applyCinemaCut(step.switchCut);
     else if (step.phase !== 'loading-cut') {
       sky.scrub(step.minutes, jstMinutes(new Date()), now);
