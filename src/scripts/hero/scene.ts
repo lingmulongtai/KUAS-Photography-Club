@@ -209,6 +209,7 @@ export function createHero(
   burst(n: number): void;
   flyTo(to: 'campus' | HeroView): void;
   cutTo(to: 'campus' | HeroView, lookOpts?: { yaw?: number; pitch?: number }): Promise<boolean>;
+  prefetchView(target: 'campus' | HeroView): void;
   cancelPendingCut(): void;
   setCinemaActive(active: boolean): void;
   setSeason(season: Season): void;
@@ -382,10 +383,12 @@ export function createHero(
   let orbitObstruction: ((x:number,z:number)=>number) | undefined;
   let orbitCanopy: ((x:number,z:number)=>number) | undefined;
   let terrainRecenter: ((c: { x: number; z: number },anchored?:boolean) => Promise<void>) | null = null;
+  let terrainPrefetch: ((c: { x: number; z: number }) => void) | null = null;
   // Kyoto's terrain yields Osaka Bay to the regional ground once its patches are drawn.
   const bayHandoff = { value: 0 };
   let cancelTerrainRecenter: (() => void) | null = null;
-  let ensureRegionalPhoto: ((v: HeroView)=>void) | null = null;
+  let ensureRegionalPhoto: ((v: HeroView) => Promise<unknown>) | null = null;
+  let prefetchRegionalPhoto: ((v: HeroView) => void) | null = null;
   let ensureNearbyRegionalPhotos: ((p: { x: number; z: number }) => void) | null = null;
   let ensureCityRegion:((center:{x:number;z:number},bearing?:number)=>Promise<void>|undefined)|null=null;
   let prefetchCityRegion:((center:{x:number;z:number},target?:HeroView)=>void)|null=null;
@@ -739,9 +742,13 @@ export function createHero(
       error=>console.warn('Close transport imagery unavailable; retaining regional photo',error),
       meta.otokuni?[meta.otokuni]:[],
     );
-    ensureRegionalPhoto = v => {
+    prefetchRegionalPhoto = v => {
       void loadViewRegionalPhotos(v);
+    };
+    ensureRegionalPhoto = v => {
+      const pending = loadViewRegionalPhotos(v);
       sharedSlot?.select(v==='tennozan');
+      return pending;
     };
     const openingRegionalPhoto = loadViewRegionalPhotos(view);
     sharedSlot?.select(view==='tennozan');
@@ -772,6 +779,9 @@ export function createHero(
       if(inKyoto(center))return terrain.recenterAsync(center,()=>shadow.invalidate(!flight),anchored);
       terrain.cancelRecenter();
       return Promise.resolve();
+    };
+    terrainPrefetch = (center) => {
+      if (inKyoto(center)) void terrain.prefetchAsync(center, false).catch(() => {});
     };
     cancelTerrainRecenter = terrain.cancelRecenter;
     scene.add(terrain.mesh);
@@ -1334,15 +1344,19 @@ export function createHero(
     const eastBackdropReady=openingEastBackdrop.then(photo=>{
       if(photo && easternBasin && !detailRegion && !districtBase)terrain.setPhoto(0,photo,easternBasin.photo.box);
     });
-    let lastAreaRequest:{id:string|null;retry?:ReturnType<typeof setTimeout>}|undefined;
+    let lastAreaRequest:{id:string|null;promise?:Promise<void>;retry?:ReturnType<typeof setTimeout>}|undefined;
     let lastPhotoX=0,lastPhotoZ=0,lastCloseArea:string|null=null;
-    ensureCityRegion=(center,bearing)=>{
+    const resolveCityRegion=(center:{x:number;z:number},bearing?:number)=>{
       const activeRegions=regional?regionManifest.regions.filter(r=>r.id!=='osaka'):regionManifest.regions;
       let region=bearing===undefined?regionAt(activeRegions,center):regionInView(activeRegions,center,bearing);
       if(region?.id==='kameoka'&&meta.kameokaCampus&&Math.hypot(center.x-KAMEOKA_CENTER.x,center.z-KAMEOKA_CENTER.z)<1300)
         region={...region,id:'kameoka-campus',photo:meta.kameokaCampus};
       if(region?.id==='uji'&&meta.byodoin&&Math.hypot(center.x-BYODOIN_CENTER.x,center.z-BYODOIN_CENTER.z)<2000)
         region={...region,id:'uji-detail',photo:meta.byodoin};
+      return region;
+    };
+    ensureCityRegion=(center,bearing)=>{
+      const region=resolveCityRegion(center,bearing);
       const id=region?.id??null;
       const changed=lastAreaRequest?.id!==id;
       const closeArea=meta.otokuni&&containsPhoto(meta.otokuni.box,center)?'otokuni':(id==='osaka'&&!regional)?'osaka':null;
@@ -1352,14 +1366,14 @@ export function createHero(
         lastCloseArea=closeArea;
         lastPhotoX=center.x;lastPhotoZ=center.z;
       }
-      if(!changed)return;
+      if(!changed)return region && regionLoader.id!==id ? lastAreaRequest?.promise : undefined;
       clearTimeout(lastAreaRequest?.retry);
       const request:NonNullable<typeof lastAreaRequest>={id};
       lastAreaRequest=request;
       let delay=5000;
       const attempt=()=>{
         opts.onAreaLoading?.(!!region&&id!==regionLoader.id);
-        return regionLoader.request(region).finally(()=>{
+        const pending=regionLoader.request(region).finally(()=>{
           if(request!==lastAreaRequest)return;
           opts.onAreaLoading?.(false);
           if(region && regionLoader.id!==id){
@@ -1367,12 +1381,13 @@ export function createHero(
             delay=Math.min(30000,delay*2);
           }
         });
+        request.promise=pending;
+        return pending;
       };
       return attempt();
     };
     prefetchCityRegion=(center)=>{
-      const activeRegions=regional?regionManifest.regions.filter(r=>r.id!=='osaka'):regionManifest.regions;
-      const next=regionAt(activeRegions,center);
+      const next=resolveCityRegion(center);
       if(next)regionLoader.prefetch(next);
       if((next?.id==='osaka'&&!regional)||(meta.otokuni&&containsPhoto(meta.otokuni.box,center)))void closePhotos.prefetch(center);
     };
@@ -2734,8 +2749,26 @@ export function createHero(
     labels?.invalidateLayout();
   }
 
+  /** Warm caches for an upcoming destination without moving the camera or changing what is on screen. */
+  function prefetchView(target: 'campus' | HeroView) {
+    if (needsRegionalGround(target) && !regional && ensureRegionalGround) {
+      void ensureRegionalGround().catch(() => {});
+    }
+    if (target === 'campus') {
+      ensureCampusModel?.();
+      terrainPrefetch?.(CAMPUS_CENTER);
+      return;
+    }
+    const destination = currentView(target);
+    const destCenter = landscapeCenter(destination);
+    prefetchCityRegion?.(destCenter, target);
+    prefetchRegionalPhoto?.(target);
+    terrainPrefetch?.(destCenter);
+  }
+
   /** Instant, curtain-ready cut to a viewpoint with regional/terrain preloading (used by Cinema Tour). */
   async function cutTo(target: 'campus' | HeroView, lookOpts?: { yaw?: number; pitch?: number }): Promise<boolean> {
+    const cutStartMs = performance.now();
     if (rideCtrl?.active) stopRideInternal(false, false);
     shareCancelled = true;
     pendingShareLook = null;
@@ -2784,16 +2817,18 @@ export function createHero(
     const nextView = target === 'campus' ? view : target;
     const destination = currentView(nextView);
     const destCenter = to === 'campus' ? CAMPUS_CENTER : landscapeCenter(destination);
+    let regionReady: Promise<void> = Promise.resolve();
     if (to === 'campus') ensureCampusModel?.();
     else {
       prefetchCityRegion?.(destCenter, nextView);
-      ensureCityRegion?.(destCenter);
+      regionReady = ensureCityRegion?.(destCenter) ?? Promise.resolve();
     }
+    let regionalPhotoReady: Promise<unknown> = Promise.resolve();
     if (nextView !== view) {
       view = nextView;
       VIEW = destination;
       eye.copy(eyeOf(VIEW));
-      ensureRegionalPhoto?.(view);
+      regionalPhotoReady = ensureRegionalPhoto?.(view) ?? Promise.resolve();
     }
     flight = null;
     orbitLift = null;
@@ -2808,13 +2843,31 @@ export function createHero(
         ? new THREE.Box3(new THREE.Vector3(campus.x - 700, 0, campus.z - 700), new THREE.Vector3(campus.x + 700, 200, campus.z + 700))
         : shadowRegion(VIEW, eye);
     shadow.setRegion(region);
-    await Promise.race([
+    const withTimeout = async (promise: Promise<unknown>, ms: number) => {
+      if (ms <= 0) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          promise.catch(() => {}),
+          new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
+    const terrainTreesWait = withTimeout(
       Promise.all([
         terrainRecenter?.(destCenter) ?? Promise.resolve(),
         plantTreesAsync?.(destCenter, VIEW.bearing) ?? Promise.resolve(),
       ]),
-      new Promise<void>((resolve) => setTimeout(resolve, 650)),
-    ]);
+      650,
+    );
+    const regionBudgetMs = Math.max(0, Math.min(3000, 3500 - (performance.now() - cutStartMs)));
+    const regionWait = withTimeout(
+      Promise.all([regionReady.catch(() => {}), regionalPhotoReady.catch(() => {})]),
+      regionBudgetMs,
+    );
+    await Promise.all([terrainTreesWait, regionWait]);
     if (request !== flightRequest) return false;
     shadow.invalidate();
     cloudHistory.invalidate();
@@ -3510,6 +3563,7 @@ export function createHero(
     },
     get riding() { return Boolean(rideCtrl?.active); },
     cutTo,
+    prefetchView,
     cancelPendingCut,
     setCinemaActive(active: boolean) {
       cinemaActive = active;
