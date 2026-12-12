@@ -197,9 +197,9 @@ export function regionalPhoto(
     const workers = Array.from({ length: workerCount }, () => read());
     await Promise.all(workers);
     if (signal.aborted) { canvas.width = canvas.height = 0; return; }
-    state.inFlightKey = '';
-    state.inFlightZoom = 0;
-    if (!count) { canvas.width = canvas.height = 0; return; }
+    // Keep the in-flight mark until install: clearing it here let the next update abort this sheet
+    // during bitmap decode/upload and restart it forever, so it never appeared and kept costing frames.
+    if (!count) { state.inFlightKey = ''; state.inFlightZoom = 0; canvas.width = canvas.height = 0; return; }
     let photo: THREE.Texture;
     const bitmap = typeof createImageBitmap === 'function'
       ? await createImageBitmap(canvas, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' }).catch(() => null)
@@ -224,6 +224,8 @@ export function regionalPhoto(
     }
     const a = lonLat(west, north, zoom), b = lonLat(west + grid, north + grid, zoom);
     const nw = toLocal(a[1], a[0]), se = toLocal(b[1], b[0]);
+    state.inFlightKey = '';
+    state.inFlightZoom = 0;
     install(state, { photo, box: [nw.x, nw.z, se.x, se.z], raw: true }, notify, zoom, cx, cy);
   }
 

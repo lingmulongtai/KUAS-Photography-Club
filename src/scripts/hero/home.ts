@@ -7,6 +7,7 @@ import { mountGlassRefraction } from './glisse-refraction';
 import { createExploreButtons } from './explore-touch';
 import { enhanceSelect } from './custom-select';
 import type { AltitudePreset } from './free-explore';
+import { BIRD_SPEED_DEFAULT, clampBirdSpeed } from './bird-flight';
 import { computeStep1Placement, computeStep2Placement, markTourSeen, readTourSeen, type TourRect } from './map-tour';
 import { SPOTS, type SpotId } from '../../data/spots';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, PANORAMA_VIEWS, VIEWS, spotDestination } from './views';
@@ -581,6 +582,40 @@ export async function startHome(driver?: SceneDriver) {
   let lastRideSnap: RideSnapshot | null = null;
   const availableRailways = new Set<string>();
   const presetBar = hero.querySelector<HTMLElement>('[data-preset-bar]');
+  /* --- bird flight UI state --- */
+  const birdToggle = hero.querySelector<HTMLButtonElement>('[data-bird-toggle]');
+  const birdHud = hero.querySelector<HTMLElement>('[data-bird-hud]');
+  const birdSpeedLabel = hero.querySelector<HTMLElement>('[data-bird-speed-label]');
+  const birdSpeedInput = hero.querySelector<HTMLInputElement>('[data-bird-speed]');
+  const birdSpeedVal = hero.querySelector<HTMLElement>('[data-bird-speed-val]');
+  const birdExitBtn = hero.querySelector<HTMLButtonElement>('[data-bird-exit]');
+  const birdBoostBtn = hero.querySelector<HTMLButtonElement>('[data-bird-boost]');
+  const BIRD_SPEED_KEY = 'kuas-bird-speed-v1';
+  let birdActive = false;
+  let birdSpeed = (() => {
+    try {
+      const raw = localStorage.getItem(BIRD_SPEED_KEY);
+      if (raw !== null) return clampBirdSpeed(Number(raw));
+    } catch { /* Storage is optional. */ }
+    return BIRD_SPEED_DEFAULT;
+  })();
+  const syncBirdSpeedUi = () => {
+    if (birdSpeedInput) birdSpeedInput.value = birdSpeed.toFixed(1);
+    if (birdSpeedVal) birdSpeedVal.textContent = `×${birdSpeed.toFixed(1)}`;
+  };
+  const syncBirdLabels = () => {
+    if (birdToggle) birdToggle.textContent = en ? 'Fly as a bird' : '鳥になって飛ぶ';
+    if (birdHud) birdHud.setAttribute('aria-label', en ? 'Bird flight controls' : '鳥フライト操作');
+    if (birdSpeedLabel) birdSpeedLabel.textContent = en ? 'Speed' : '速度';
+    if (birdSpeedInput) birdSpeedInput.setAttribute('aria-label', en ? 'Flight speed multiplier' : '飛行速度倍率');
+    if (birdExitBtn) birdExitBtn.textContent = en ? 'Land' : '降りる';
+    if (birdBoostBtn) {
+      birdBoostBtn.textContent = en ? 'Boost' : '加速';
+      birdBoostBtn.setAttribute('aria-label', en ? 'Hold to boost' : '押している間は加速');
+    }
+  };
+  syncBirdSpeedUi();
+  /* --- end bird flight UI state --- */
   const altPresetsGroup = hero.querySelector<HTMLElement>('[data-alt-presets]');
   const anglePresetBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-angle-preset]'));
   const altPresetBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-alt-preset]'));
@@ -916,8 +951,8 @@ export async function startHome(driver?: SceneDriver) {
     revealView(activeView, opening);
     const exploring = hero.classList.contains('is-exploring');
     if ((mode === 'campus' || atSpot) && !exploring && skyOpen) setSkyOpen(false);
-    card.hidden = mode !== 'campus' || exploring || cinemaActive || minimalActive;
-    spotCard.hidden = !atSpot || exploring || cinemaActive || minimalActive;
+    card.hidden = mode !== 'campus' || exploring || cinemaActive || minimalActive || birdActive;
+    spotCard.hidden = !atSpot || exploring || cinemaActive || minimalActive || birdActive;
     spotCustom.sync();
     syncPresetBar();
     demo?.invalidateLabels?.();
@@ -1062,6 +1097,7 @@ export async function startHome(driver?: SceneDriver) {
   };
   const openTour = (step: 1 | 2 = 1, manual = false) => {
     if (!tourEl || !tourCard1 || !tourCard2 || hero.classList.contains('no-3d')) return;
+    if (birdActive) demo?.setBirdFlight(false, false);
     clearTimeout(tourHideTimer);
     tourHideTimer = 0;
     tourOpen = true;
@@ -1111,6 +1147,7 @@ export async function startHome(driver?: SceneDriver) {
       hero.classList.contains('no-3d') ||
       document.documentElement.classList.contains('screenshot-preview') ||
       initialShare ||
+      birdActive ||
       rideActive ||
       cinemaActive ||
       minimalActive ||
@@ -1174,7 +1211,10 @@ export async function startHome(driver?: SceneDriver) {
     hero.classList.remove('is-finishing-3d');
     removeRefraction();
     setSkyOpen(false);
-    hero.classList.remove('is-exploring');
+    hero.classList.remove('is-exploring', 'is-flying');
+    birdActive = false;
+    if (birdHud) birdHud.hidden = true;
+    if (birdBoostBtn) birdBoostBtn.hidden = true;
     hero.classList.add('is-ready', 'no-3d');
     syncSpaceMouseVisibility();
     exploreHelp.disabled = true;
@@ -1232,6 +1272,7 @@ export async function startHome(driver?: SceneDriver) {
           if (liveWeatherToggle) liveWeatherToggle.disabled = false;
           if (cinemaToggle) cinemaToggle.disabled = false;
           if (minimalToggle) minimalToggle.disabled = false;
+          if (birdToggle) birdToggle.disabled = false;
           if (RIDE_UI_ENABLED && rideToggle) rideToggle.disabled = false;
           const smStatus = demo?.spaceMouse.getStatus();
           if (smStatus?.supported && smToggle) {
@@ -1268,11 +1309,40 @@ export async function startHome(driver?: SceneDriver) {
           exploreTouch.hidden=!enabled;
           if (!enabled) touchControls.reset();
           else if (mobileExplore.matches) hero.scrollIntoView({block:'start',behavior:'instant'});
-          card.hidden=enabled||demo?.mode!=='campus'||minimalActive;
-          spotCard.hidden=enabled||!currentAtSpot||minimalActive;
+          card.hidden=enabled||demo?.mode!=='campus'||minimalActive||birdActive;
+          spotCard.hidden=enabled||!currentAtSpot||minimalActive||birdActive;
           syncPresetBar();
           if (enabled) { const t = demo?.getTelemetry(); if (t) renderTelemetry(t); }
-          else if (!minimalActive && !cinemaActive) clearTelemetry();
+          else if (!minimalActive && !cinemaActive && !birdActive) clearTelemetry();
+          demo?.invalidateLabels?.();
+        },
+        onBirdFlight: (flying) => {
+          birdActive = flying;
+          if (flying) closeTour(false);
+          hero.classList.toggle('is-flying', flying);
+          birdToggle?.setAttribute('aria-pressed', String(flying));
+          if (birdHud) birdHud.hidden = !flying;
+          if (birdBoostBtn) {
+            birdBoostBtn.hidden = !flying;
+            birdBoostBtn.classList.remove('is-held');
+          }
+          if (flying) {
+            exploreGuideOpen = false;
+            setSpaceMousePanelOpen(false);
+            updateExploreGuide();
+            exploreTouch.hidden = true;
+            touchControls.reset();
+            card.hidden = true;
+            spotCard.hidden = true;
+            if (mobileExplore.matches) hero.scrollIntoView({ block: 'start', behavior: 'instant' });
+            const t = demo?.getTelemetry();
+            if (t) renderTelemetry(t);
+          } else {
+            card.hidden = demo?.exploring || demo?.mode !== 'campus' || minimalActive || cinemaActive;
+            spotCard.hidden = demo?.exploring || !currentAtSpot || minimalActive || cinemaActive;
+            if (!minimalActive && !cinemaActive && !rideActive && !demo?.exploring) clearTelemetry();
+          }
+          syncPresetBar();
           demo?.invalidateLabels?.();
         },
         onAction: (target) => demo?.flyTo(target),
@@ -1281,10 +1351,11 @@ export async function startHome(driver?: SceneDriver) {
           const base = stage.getBoundingClientRect();
           if (cinemaActive) return [];
           const isExploring = hero.classList.contains('is-exploring');
+          const isFlying = hero.classList.contains('is-flying');
           const isCampus = hero.dataset.view === 'campus';
           const isSpot = hero.dataset.view === 'spot';
-          const copyVisible = !isExploring && !isCampus && !isSpot;
-          const skyVisible = (!isCampus && !isSpot) || isExploring;
+          const copyVisible = !isExploring && !isFlying && !isCampus && !isSpot;
+          const skyVisible = (!isCampus && !isSpot) || isExploring || isFlying;
           const rectOf = (el: Element | null, tightText = false) => {
             if (!el) return null;
             const cs = getComputedStyle(el);
@@ -1318,6 +1389,8 @@ export async function startHome(driver?: SceneDriver) {
             presetBar?.hidden ? null : rectOf(presetBar),
             minimalDock?.hidden ? null : rectOf(minimalDock),
             rideHud?.hidden ? null : rectOf(rideHud),
+            birdHud?.hidden ? null : rectOf(birdHud),
+            birdBoostBtn?.hidden ? null : rectOf(birdBoostBtn),
             card.hidden ? null : rectOf(card),
             spotCard.hidden ? null : rectOf(spotCard),
             rectOf(document.querySelector('.site-header')),
@@ -1333,6 +1406,7 @@ export async function startHome(driver?: SceneDriver) {
         },
       });
       h.spaceMouse.setSettings(savedSpaceMouseSettings);
+      h.setBirdSpeed(birdSpeed);
       smSettingsLoaded = true;
       syncSpaceMouseUI(h.spaceMouse.getStatus(), h.spaceMouse.getSettings());
       if (smDriverOptIn && h.spaceMouse.getStatus().driverSupported) {
@@ -1350,7 +1424,7 @@ export async function startHome(driver?: SceneDriver) {
   const renderTelemetry = (t: HeroTelemetry) => {
     const autoBtn = anglePresetBtns.find((b) => b.dataset.anglePreset === 'auto');
     if (autoBtn) autoBtn.setAttribute('aria-pressed', String(Boolean(demo?.autoOrbit && !motion.matches)));
-    const active = minimalActive || cinemaActive || rideActive || hero.classList.contains('is-exploring');
+    const active = minimalActive || cinemaActive || rideActive || birdActive || hero.classList.contains('is-exploring');
     if (!active) return;
     if (telemetryLeft) {
       const dir = compassPoint((t.headingDeg * Math.PI) / 180);
@@ -1367,7 +1441,7 @@ export async function startHome(driver?: SceneDriver) {
   };
   const syncPresetBar = () => {
     const mobileCardOpen = mobileExplore.matches && (!card.hidden || !spotCard.hidden);
-    const show = Boolean(demo && sceneReady && !cinemaActive && !rideActive && !mobileCardOpen && (minimalActive || demo.exploring || demo.orbiting || demo.mode === 'campus'));
+    const show = Boolean(demo && sceneReady && !cinemaActive && !rideActive && !birdActive && !mobileCardOpen && (minimalActive || demo.exploring || demo.orbiting || demo.mode === 'campus'));
     if (presetBar) presetBar.hidden = !show;
     if (altPresetsGroup) altPresetsGroup.hidden = !(demo?.exploring || minimalActive);
     const autoBtn = anglePresetBtns.find((b) => b.dataset.anglePreset === 'auto');
@@ -1414,6 +1488,7 @@ export async function startHome(driver?: SceneDriver) {
     setDockSheet(null);
     if (enabled) {
       closeTour(false);
+      if (birdActive) demo.setBirdFlight(false, false);
       if (skyOpen) setSkyOpen(false);
       setSpaceMousePanelOpen(false);
       if (exploreGuideOpen) {
@@ -1638,6 +1713,7 @@ export async function startHome(driver?: SceneDriver) {
   const startRideUI = async (routeId?: string) => {
     if (!RIDE_UI_ENABLED || !demo || !sceneReady || rideStarting) return;
     closeTour(false);
+    if (birdActive) demo.setBirdFlight(false, false);
     if (cinemaActive) stopCinema(false);
     if (minimalActive) setMinimal(false);
     setSpaceMousePanelOpen(false);
@@ -1670,6 +1746,7 @@ export async function startHome(driver?: SceneDriver) {
   const startCinema = async () => {
     if (!demo || !sceneReady || cinemaActive || cinemaStarting) return;
     closeTour(false);
+    if (birdActive) demo.setBirdFlight(false, false);
     if (rideActive) stopRideUI(false);
     if (minimalActive) setMinimal(false);
     setSpaceMousePanelOpen(false);
@@ -1734,6 +1811,7 @@ export async function startHome(driver?: SceneDriver) {
     spotCustom.sync();
     seasonCustom.sync();
     syncRideLabels();
+    syncBirdLabels();
     syncSpaceMouseLabels();
     if (demo) syncSpaceMouseUI(demo.spaceMouse.getStatus(), demo.spaceMouse.getSettings());
     if (sceneReady && demo) describeView(demo.mode, viewArrived);
@@ -1856,7 +1934,7 @@ export async function startHome(driver?: SceneDriver) {
   };
   hero.addEventListener('wheel', (e) => {
     // Sideways swipes keep scrolling horizontal chip rows; only vertical wheel scrolls the page.
-    if (!hero.classList.contains('is-exploring') || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    if ((!hero.classList.contains('is-exploring') && !hero.classList.contains('is-flying')) || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
     const target = e.target instanceof Element ? e.target : (e.target as Node | null)?.parentElement ?? null;
     if (target?.closest('input, select, textarea')) return;
     if (hasScrollableAncestorY(target, e.deltaY)) return;
@@ -1951,6 +2029,18 @@ export async function startHome(driver?: SceneDriver) {
       closeTour(true);
       return;
     }
+    if (!cinemaActive && !rideActive && birdActive && e.key === 'Escape') {
+      if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input:not([type="range"]), textarea, select'))) return;
+      if (hero.querySelector('.cs-wrap.is-open')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (skyOpen) {
+        setSkyOpen(false);
+        return;
+      }
+      demo?.setBirdFlight(false, true);
+      return;
+    }
     if (!cinemaActive && !rideActive && e.key === 'Escape' && skyOpen) {
       if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input:not([type="range"]), textarea, select'))) return;
       if (hero.querySelector('.cs-wrap.is-open')) return;
@@ -2032,6 +2122,52 @@ export async function startHome(driver?: SceneDriver) {
       else void startRideUI();
     });
   }
+  /* --- bird flight UI events --- */
+  birdToggle?.addEventListener('click', () => {
+    if (!demo || !sceneReady) return;
+    if (birdActive) {
+      demo.setBirdFlight(false, true);
+      return;
+    }
+    if (cinemaActive) stopCinema(false);
+    if (minimalActive) setMinimal(false);
+    if (rideActive) stopRideUI(false);
+    demo.setBirdFlight(true);
+  });
+  birdExitBtn?.addEventListener('click', () => {
+    demo?.setBirdFlight(false, true);
+  });
+  birdSpeedInput?.addEventListener('input', () => {
+    const next = clampBirdSpeed(Number(birdSpeedInput.value));
+    birdSpeed = next;
+    syncBirdSpeedUi();
+    demo?.setBirdSpeed(next);
+    try { localStorage.setItem(BIRD_SPEED_KEY, next.toFixed(1)); } catch { /* Storage is optional. */ }
+  });
+  birdSpeedInput?.addEventListener('pointerup', () => { birdSpeedInput.blur(); });
+  birdSpeedInput?.addEventListener('change', () => { birdSpeedInput.blur(); });
+  birdHud?.addEventListener('pointerdown', (e) => e.stopPropagation());
+  if (birdBoostBtn) {
+    const releaseBoost = (e?: Event) => {
+      birdBoostBtn.classList.remove('is-held');
+      demo?.setBirdBoost(false);
+      if (e instanceof PointerEvent && birdBoostBtn.hasPointerCapture(e.pointerId)) {
+        birdBoostBtn.releasePointerCapture(e.pointerId);
+      }
+    };
+    birdBoostBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      try { birdBoostBtn.setPointerCapture(e.pointerId); } catch { /* synthetic event */ }
+      birdBoostBtn.classList.add('is-held');
+      demo?.setBirdBoost(true);
+    });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) {
+      birdBoostBtn.addEventListener(ev, releaseBoost);
+    }
+  }
+  /* --- end bird flight UI events --- */
+
   dockExitBtn?.addEventListener('click', () => setMinimal(false, true));
   rideExitBtn?.addEventListener('click', () => stopRideUI(false, true));
   rideRouteSelect.addEventListener('change', () => {
