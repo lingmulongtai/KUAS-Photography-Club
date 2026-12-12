@@ -3484,7 +3484,7 @@ export function createHero(
       birdFovResidual = 0;
 
       birdState = createInitialBirdState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, birdSpeedMult);
-      birdChase = createBirdChaseCamera(prevPos, prevDir, prevVel);
+      birdChase = createBirdChaseCamera(prevPos, prevDir, prevVel, birdState, birdSurfaceAt);
       const rig = ensureBirdRig();
       rig.setVisible(true);
       rig.update(birdState, 0, birdSurfaceAt, Boolean(opts.reducedMotion));

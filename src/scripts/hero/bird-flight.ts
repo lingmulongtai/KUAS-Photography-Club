@@ -46,9 +46,9 @@ export const BIRD_CEILING = EXPLORE_CEILING;
 export const BIRD_BOOST_FOV_DEG = 8;
 
 /** Chase camera rest offset behind and above the bird (metres). */
-export const BIRD_CHASE_DIST = 16;
-export const BIRD_CHASE_HEIGHT = 2.8;
-export const BIRD_CHASE_LOOK_AHEAD = 42;
+export const BIRD_CHASE_DIST = 11.5;
+export const BIRD_CHASE_HEIGHT = 2.0;
+export const BIRD_CHASE_LOOK_AHEAD = 26;
 
 export const DEFAULT_BIRD_BOUNDS: Box = [-34000, -19000, 13000, 20000];
 
@@ -97,9 +97,25 @@ export interface BirdChaseCameraState {
   lookX: number;
   lookY: number;
   lookZ: number;
-  lookVx: number;
-  lookVy: number;
-  lookVz: number;
+  camYawDeg: number;
+  camYawVel: number;
+  camPitchDeg: number;
+  camPitchVel: number;
+  chaseDist: number;
+  chaseDistVel: number;
+  /** Critically damped entry-transition residual from initial camera pose to chase slot. */
+  entryOx: number;
+  entryOy: number;
+  entryOz: number;
+  entryVx: number;
+  entryVy: number;
+  entryVz: number;
+  entryLookOx: number;
+  entryLookOy: number;
+  entryLookOz: number;
+  entryLookVx: number;
+  entryLookVy: number;
+  entryLookVz: number;
   fovOffset: number;
   fovVel: number;
   rollDeg: number;
@@ -387,10 +403,13 @@ export function stepCriticallyDampedSpring(
   };
 }
 
-/** Compute desired chase-camera anchor behind and slightly above the bird. */
+/** Compute desired chase-camera anchor behind and slightly above the bird using angular coordinates. */
 export function computeBirdChaseTarget(
   bird: BirdFlightState,
   surfaceHeight: (x: number, z: number) => number,
+  camYawDeg = bird.yawDeg,
+  camPitchDeg = bird.pitchDeg * 0.7,
+  chaseDist = BIRD_CHASE_DIST,
 ): {
   posX: number;
   posY: number;
@@ -400,29 +419,24 @@ export function computeBirdChaseTarget(
   lookZ: number;
   rollDeg: number;
 } {
-  const fwd = viewForward(bird.yawDeg, bird.pitchDeg * 0.55);
-  const yawRad = bird.yawDeg * RAD;
-  const rightX = Math.cos(yawRad);
-  const rightZ = Math.sin(yawRad);
-
-  // Subtle lateral lag outward into turns so the banking bird silhouettes dynamically.
-  const lateralSwing = -(bird.bankDeg / BIRD_BANK_MAX_DEG) * 2.4;
-  const speedPull = BIRD_CHASE_DIST + bird.boostBlend * 2.2;
-  const rawX = bird.x - fwd.x * speedPull + rightX * lateralSwing;
-  const rawZ = bird.z - fwd.z * speedPull + rightZ * lateralSwing;
+  const fwd = viewForward(camYawDeg, camPitchDeg);
+  const rawX = bird.x - fwd.x * chaseDist;
+  const rawZ = bird.z - fwd.z * chaseDist;
   const floorCam = surfaceHeight(rawX, rawZ);
-  const rawY = Math.max(floorCam + 6, bird.y - fwd.y * speedPull + BIRD_CHASE_HEIGHT);
+  const rawY = Math.max(floorCam + 5, bird.y - fwd.y * chaseDist + BIRD_CHASE_HEIGHT);
 
-  const lookFwd = viewForward(bird.yawDeg, bird.pitchDeg * 0.75);
+  const lookYaw = wrapAngle360(camYawDeg + wrapAngle180(bird.yawDeg - camYawDeg) * 0.65);
+  const lookPitch = camPitchDeg + (bird.pitchDeg - camPitchDeg) * 0.5;
+  const lookFwd = viewForward(lookYaw, lookPitch);
   return {
     posX: rawX,
     posY: rawY,
     posZ: rawZ,
     lookX: bird.x + lookFwd.x * BIRD_CHASE_LOOK_AHEAD,
-    lookY: bird.y + lookFwd.y * BIRD_CHASE_LOOK_AHEAD + 0.6,
+    lookY: bird.y + lookFwd.y * BIRD_CHASE_LOOK_AHEAD + 0.45,
     lookZ: bird.z + lookFwd.z * BIRD_CHASE_LOOK_AHEAD,
-    // Keep horizon almost level with only a faint 12% sympathetic tilt so the skyline stays calm.
-    rollDeg: bird.bankDeg * 0.12,
+    // Keep horizon calm with a subtle 10% sympathetic bank lean.
+    rollDeg: bird.bankDeg * 0.10,
   };
 }
 
@@ -434,12 +448,27 @@ export function createBirdChaseCamera(
   camPos: { x: number; y: number; z: number },
   camLookDir: { x: number; y: number; z: number },
   initialVel: { vx: number; vy: number; vz: number } = { vx: 0, vy: 0, vz: 0 },
+  bird?: BirdFlightState,
+  surfaceHeight: (x: number, z: number) => number = () => 0,
 ): BirdChaseCameraState {
   const len = Math.hypot(camLookDir.x, camLookDir.y, camLookDir.z) || 1;
   const dx = camLookDir.x / len;
   const dy = camLookDir.y / len;
   const dz = camLookDir.z / len;
   const lookDist = BIRD_CHASE_DIST + BIRD_CHASE_LOOK_AHEAD;
+  const initLookX = camPos.x + dx * lookDist;
+  const initLookY = camPos.y + dy * lookDist;
+  const initLookZ = camPos.z + dz * lookDist;
+
+  const initYaw = bird ? bird.yawDeg : wrapAngle360(Math.atan2(dx, -dz) / RAD);
+  const initPitch = bird ? bird.pitchDeg * 0.7 : clamp(Math.asin(clamp(dy, -1, 1)) / RAD, -35, 35);
+  const ideal = bird
+    ? computeBirdChaseTarget(bird, surfaceHeight, initYaw, initPitch, BIRD_CHASE_DIST)
+    : { posX: camPos.x, posY: camPos.y, posZ: camPos.z, lookX: initLookX, lookY: initLookY, lookZ: initLookZ };
+  const bvx = bird?.vx ?? 0;
+  const bvy = bird?.vy ?? 0;
+  const bvz = bird?.vz ?? 0;
+
   return {
     x: camPos.x,
     y: camPos.y,
@@ -447,12 +476,27 @@ export function createBirdChaseCamera(
     vx: initialVel.vx,
     vy: initialVel.vy,
     vz: initialVel.vz,
-    lookX: camPos.x + dx * lookDist,
-    lookY: camPos.y + dy * lookDist,
-    lookZ: camPos.z + dz * lookDist,
-    lookVx: initialVel.vx,
-    lookVy: initialVel.vy,
-    lookVz: initialVel.vz,
+    lookX: initLookX,
+    lookY: initLookY,
+    lookZ: initLookZ,
+    camYawDeg: initYaw,
+    camYawVel: 0,
+    camPitchDeg: initPitch,
+    camPitchVel: 0,
+    chaseDist: BIRD_CHASE_DIST,
+    chaseDistVel: 0,
+    entryOx: camPos.x - ideal.posX,
+    entryOy: camPos.y - ideal.posY,
+    entryOz: camPos.z - ideal.posZ,
+    entryVx: initialVel.vx - bvx,
+    entryVy: initialVel.vy - bvy,
+    entryVz: initialVel.vz - bvz,
+    entryLookOx: initLookX - ideal.lookX,
+    entryLookOy: initLookY - ideal.lookY,
+    entryLookOz: initLookZ - ideal.lookZ,
+    entryLookVx: initialVel.vx - bvx,
+    entryLookVy: initialVel.vy - bvy,
+    entryLookVz: initialVel.vz - bvz,
     fovOffset: 0,
     fovVel: 0,
     rollDeg: 0,
@@ -460,7 +504,7 @@ export function createBirdChaseCamera(
   };
 }
 
-/** Step the critically damped chase camera behind the bird. */
+/** Step the critically damped angular chase camera behind the bird. */
 export function stepBirdChaseCamera(
   cam: BirdChaseCameraState,
   bird: BirdFlightState,
@@ -471,30 +515,61 @@ export function stepBirdChaseCamera(
   const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
   if (dt <= 0) return cam;
 
-  const target = computeBirdChaseTarget(bird, surfaceHeight);
-  const posOmega = 6.2;
-  const lookOmega = 8.4;
+  const prevX = cam.x;
+  const prevY = cam.y;
+  const prevZ = cam.z;
 
-  const sx = stepCriticallyDampedSpring(cam.x, cam.vx, target.posX, bird.vx, posOmega, dt);
-  const sy = stepCriticallyDampedSpring(cam.y, cam.vy, target.posY, bird.vy, posOmega, dt);
-  const sz = stepCriticallyDampedSpring(cam.z, cam.vz, target.posZ, bird.vz, posOmega, dt);
+  // Angular critically damped springs keep the bird framed at constant distance even during high-speed turns.
+  const birdYawRate = (bird.bankDeg / BIRD_BANK_MAX_DEG) * BIRD_YAW_RATE_DEG;
+  const yawDiff = wrapAngle180(cam.camYawDeg - bird.yawDeg);
+  const syaw = stepCriticallyDampedSpring(yawDiff, cam.camYawVel, 0, -birdYawRate * 0.45, 7.2, dt);
+  cam.camYawDeg = wrapAngle360(bird.yawDeg + syaw.value);
+  cam.camYawVel = syaw.velocity;
 
-  cam.x = sx.value;
-  cam.vx = sx.velocity;
-  cam.y = Math.max(surfaceHeight(sx.value, sz.value) + 5, sy.value);
-  cam.vy = sy.velocity;
-  cam.z = sz.value;
-  cam.vz = sz.velocity;
+  const targetPitch = bird.pitchDeg * 0.7;
+  const spitch = stepCriticallyDampedSpring(cam.camPitchDeg, cam.camPitchVel, targetPitch, 0, 6.2, dt);
+  cam.camPitchDeg = clamp(spitch.value, -45, 45);
+  cam.camPitchVel = spitch.velocity;
 
-  const lx = stepCriticallyDampedSpring(cam.lookX, cam.lookVx, target.lookX, bird.vx, lookOmega, dt);
-  const ly = stepCriticallyDampedSpring(cam.lookY, cam.lookVy, target.lookY, bird.vy, lookOmega, dt);
-  const lz = stepCriticallyDampedSpring(cam.lookZ, cam.lookVz, target.lookZ, bird.vz, lookOmega, dt);
-  cam.lookX = lx.value;
-  cam.lookVx = lx.velocity;
-  cam.lookY = ly.value;
-  cam.lookVy = ly.velocity;
-  cam.lookZ = lz.value;
-  cam.lookVz = lz.velocity;
+  const targetDist = BIRD_CHASE_DIST + (reducedMotion ? 0 : bird.boostBlend * 1.5);
+  const sdist = stepCriticallyDampedSpring(cam.chaseDist, cam.chaseDistVel, targetDist, 0, 6.0, dt);
+  cam.chaseDist = clamp(sdist.value, 9, 16);
+  cam.chaseDistVel = sdist.velocity;
+
+  // Smoothly decay any entry-transition residual offset to zero with zero snap.
+  const entryOmega = 5.4;
+  const ex = stepCriticallyDampedSpring(cam.entryOx, cam.entryVx, 0, 0, entryOmega, dt);
+  const ey = stepCriticallyDampedSpring(cam.entryOy, cam.entryVy, 0, 0, entryOmega, dt);
+  const ez = stepCriticallyDampedSpring(cam.entryOz, cam.entryVz, 0, 0, entryOmega, dt);
+  cam.entryOx = ex.value;
+  cam.entryVx = ex.velocity;
+  cam.entryOy = ey.value;
+  cam.entryVy = ey.velocity;
+  cam.entryOz = ez.value;
+  cam.entryVz = ez.velocity;
+
+  const elx = stepCriticallyDampedSpring(cam.entryLookOx, cam.entryLookVx, 0, 0, entryOmega, dt);
+  const ely = stepCriticallyDampedSpring(cam.entryLookOy, cam.entryLookVy, 0, 0, entryOmega, dt);
+  const elz = stepCriticallyDampedSpring(cam.entryLookOz, cam.entryLookVz, 0, 0, entryOmega, dt);
+  cam.entryLookOx = elx.value;
+  cam.entryLookVx = elx.velocity;
+  cam.entryLookOy = ely.value;
+  cam.entryLookVy = ely.velocity;
+  cam.entryLookOz = elz.value;
+  cam.entryLookVz = elz.velocity;
+
+  const target = computeBirdChaseTarget(bird, surfaceHeight, cam.camYawDeg, cam.camPitchDeg, cam.chaseDist);
+  cam.x = target.posX + cam.entryOx;
+  cam.z = target.posZ + cam.entryOz;
+  cam.y = Math.max(surfaceHeight(cam.x, cam.z) + 5, target.posY + cam.entryOy);
+
+  cam.lookX = target.lookX + cam.entryLookOx;
+  cam.lookY = target.lookY + cam.entryLookOy;
+  cam.lookZ = target.lookZ + cam.entryLookOz;
+
+  cam.vx = (cam.x - prevX) / dt;
+  cam.vy = (cam.y - prevY) / dt;
+  cam.vz = (cam.z - prevZ) / dt;
 
   const targetFovOffset = reducedMotion ? 0 : BIRD_BOOST_FOV_DEG * bird.boostBlend;
   const sf = stepCriticallyDampedSpring(cam.fovOffset, cam.fovVel, targetFovOffset, 0, 7.0, dt);

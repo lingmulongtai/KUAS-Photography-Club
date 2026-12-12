@@ -172,3 +172,20 @@ test('chase camera smoothly widens FOV on boost and suppresses FOV breathing und
   assert.equal(camReduced.fovOffset, 0, 'reduced motion must suppress FOV breathing');
   assert.equal(camReduced.rollDeg, 0, 'reduced motion must suppress camera roll');
 });
+
+test('angular chase camera keeps the bird centered at stable distance even during x3 boost full-bank turns', () => {
+  const bird = createInitialBirdState({ x: 0, y: 200, z: 0 }, 0, 0, flatGround, testBounds, 3.0);
+  const cam = createBirdChaseCamera({ x: 0, y: 200, z: 0 }, { x: 0, y: 0, z: -1 }, { vx: 0, vy: 0, vz: 0 }, bird, flatGround);
+
+  let maxDistErr = 0;
+  for (let i = 0; i < 240; i++) {
+    stepBirdFlight(bird, { steerX: 1, steerY: 0, boost: true, speedMult: 3.0 }, 1 / 60, flatGround, testBounds);
+    stepBirdChaseCamera(cam, bird, 1 / 60, flatGround, false);
+    if (i > 60) {
+      const dist = Math.hypot(bird.x - cam.x, bird.y - cam.y, bird.z - cam.z);
+      maxDistErr = Math.max(maxDistErr, Math.abs(dist - 13.15));
+    }
+  }
+
+  assert.ok(maxDistErr < 1.2, `expected stable chase distance during full-boost turn, maxErr=${maxDistErr}`);
+});
