@@ -1,4 +1,4 @@
-import '../styles/site-tour.css';
+import tourCssText from '../styles/site-tour.css?inline';
 import { club } from '../data/club';
 import {
   computeStep1Placement,
@@ -209,9 +209,26 @@ class SiteTourRuntime {
     }
   }
 
+  private ensureStyles(): void {
+    // Home imports site-tour.css statically via KyotoHero; non-home pages inject it lazily on demand.
+    if (document.querySelector('[data-map-tour]') || document.querySelector('style[data-site-tour-style]')) {
+      return;
+    }
+    const style = document.createElement('style');
+    style.dataset.siteTourStyle = '';
+    style.textContent = tourCssText;
+    document.head.appendChild(style);
+  }
+
   private ensureContainer(): HTMLElement {
+    this.ensureStyles();
     const existingHeroTour = document.querySelector<HTMLElement>('[data-map-tour]');
     if (existingHeroTour) {
+      // Portal out of .hero's stacking context onto document.body so later isolated sections
+      // (e.g. #activity ReelHero, .instagram-button, sticky header) never paint over tour bubbles.
+      if (existingHeroTour.parentElement !== document.body) {
+        document.body.appendChild(existingHeroTour);
+      }
       this.container = existingHeroTour;
       this.liveEl = existingHeroTour.querySelector<HTMLElement>('[data-tour-live]');
       this.card1 = existingHeroTour.querySelector<HTMLElement>('[data-tour-card="1"]');
@@ -412,10 +429,12 @@ class SiteTourRuntime {
     this.renderCurrentStep(step, focusPrimary);
     this.heroHooks?.onOpenChange(true, stepIndex);
 
+    // Flush layout before adding .is-shown so the CSS entrance transition runs reliably even if rAF is throttled.
+    void container.offsetWidth;
+    this.reposition();
+    container.classList.add('is-shown');
     requestAnimationFrame(() => {
-      if (!this.openState || !this.container) return;
-      this.reposition();
-      this.container.classList.add('is-shown');
+      if (this.openState) this.reposition();
     });
   }
 
@@ -729,11 +748,15 @@ class SiteTourRuntime {
     } else {
       const bw = this.dynamicCard.offsetWidth || Math.min(380, vw - 24);
       const bh = this.dynamicCard.offsetHeight || 210;
+      const avoidRect =
+        step.id === 'activity'
+          ? visibleRect(document.querySelector('#activity .controls'), true)
+          : null;
       const placed = computeAnchoredPlacement(
         { width: vw, height: vh, insetTop: 12, insetRight: 12, insetBottom: 12, insetLeft: 12 },
         { width: bw, height: bh },
         targetInfo.rect,
-        { mode: step.placement, headerBottom },
+        { mode: step.placement, headerBottom, avoid: avoidRect },
       );
       this.dynamicCard.dataset.tailSide = placed.tailSide;
       this.dynamicCard.style.setProperty('--tour-left', `${Math.round(placed.left)}px`);
@@ -748,11 +771,11 @@ class SiteTourRuntime {
     if (!this.liveEl) return;
     const message = step.copy[this.lang].live;
     this.liveEl.textContent = '';
-    requestAnimationFrame(() => {
+    window.setTimeout(() => {
       if (this.liveEl && this.openState) {
         this.liveEl.textContent = message;
       }
-    });
+    }, 30);
   }
 
   private focusPrimaryControl(step: TourStepDef): void {

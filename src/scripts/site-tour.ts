@@ -415,7 +415,7 @@ export function computeAnchoredPlacement(
   viewport: TourViewport,
   bubble: { width: number; height: number },
   target: TourRect,
-  options: { mode?: TourPlacementMode; headerBottom?: number } = {},
+  options: { mode?: TourPlacementMode; headerBottom?: number; avoid?: TourRect | null } = {},
 ): AnchoredPlacement {
   const padL = Math.max(12, viewport.insetLeft ?? 0);
   const padR = Math.max(12, viewport.insetRight ?? 0);
@@ -445,9 +445,10 @@ export function computeAnchoredPlacement(
       bubble,
       target,
     );
+    const extraGap = mode === 'header-cta' ? 4 : 0;
     return {
       left: placed.left,
-      top: placed.top,
+      top: clamp(placed.top + extraGap, padT, maxTop),
       tailX: placed.tailX,
       tailSide: 'top',
       docked: false,
@@ -475,9 +476,25 @@ export function computeAnchoredPlacement(
   }
 
   // 3. Tall section filling the viewport (e.g. reel, gallery grid, timeline, Instagram):
-  // float cleanly in the lower-right corner inside the viewport so content stays readable.
-  const floatLeft = clamp(viewport.width - bubble.width - Math.max(padR, 24), padL, maxLeft);
-  const floatTop = clamp(viewport.height - bubble.height - Math.max(padB, 24), headerBottom + 8, maxTop);
+  // float cleanly in the lower-right corner, stepping above an optional bottom-right control bar.
+  let floatLeft = clamp(viewport.width - bubble.width - Math.max(padR, 24), padL, maxLeft);
+  let floatTop = clamp(viewport.height - bubble.height - Math.max(padB, 24), headerBottom + 8, maxTop);
+  const avoid = options.avoid;
+  if (avoid && avoid.width > 0 && avoid.height > 0) {
+    const overlapsAvoid =
+      floatLeft < avoid.left + avoid.width &&
+      floatLeft + bubble.width > avoid.left &&
+      floatTop < avoid.top + avoid.height &&
+      floatTop + bubble.height > avoid.top;
+    if (overlapsAvoid) {
+      const aboveTop = avoid.top - bubble.height - 14;
+      if (aboveTop >= headerBottom + 8) {
+        floatTop = aboveTop;
+      } else if (avoid.left - bubble.width - 16 >= padL) {
+        floatLeft = avoid.left - bubble.width - 16;
+      }
+    }
+  }
   return {
     left: floatLeft,
     top: floatTop,

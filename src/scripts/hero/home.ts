@@ -973,7 +973,7 @@ export async function startHome(driver?: SceneDriver) {
   const coarse = matchMedia('(pointer: coarse)').matches;
 
   /* full 7-step site tour: hero steps 1–2 live in #map-tour, steps 3–7 continue across the site */
-  const tourEl = hero.querySelector<HTMLElement>('[data-map-tour]');
+  const tourEl = document.querySelector<HTMLElement>('[data-map-tour]');
   const tourCard1 = tourEl?.querySelector<HTMLElement>('[data-tour-card="1"]') ?? null;
   const tourCard2 = tourEl?.querySelector<HTMLElement>('[data-tour-card="2"]') ?? null;
   const siteHeader = document.querySelector<HTMLElement>('.site-header');
