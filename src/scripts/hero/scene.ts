@@ -346,12 +346,15 @@ export function createHero(
     const desired = adaptiveQuality.tier >= 4 ? Math.max(baseDpr, Math.min(nativeDpr, 3)) : baseDpr;
     return capDprForPixels(w, h, desired, eff.maxRenderPixels);
   };
+  const defaultCloudSteps = clouds.uniforms.uMarchSteps.value;
   const applyQualityTier = () => {
     const eff = adaptiveQuality.effects;
     el.dataset.qualityTier = String(adaptiveQuality.tier);
     el.dataset.qualityPreset = adaptiveQuality.preset;
     sunRays.setBudget(eff.sunRays, eff.sunRaysScale);
-    clouds.uniforms.uMarchSteps.value = eff.cloudSteps;
+    // The march loop has a fixed MAX_ITERS: more steps than the shader default shorten each step and
+    // run out of iterations before distant/high clouds, so tiers may only coarsen, never refine.
+    clouds.uniforms.uMarchSteps.value = Math.min(eff.cloudSteps, defaultCloudSteps);
     cloudBlur.setBudget(eff.cloudScale, eff.cloudMaxPixels);
     waterReflection.setBudget(eff.waterReflectionScale, eff.waterReflectionMaxWidth);
     shadow.setSize(eff.shadowSize);
