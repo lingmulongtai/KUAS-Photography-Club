@@ -19,6 +19,7 @@ function loadCinemaModules() {
           FADE_OUT_SEC,
           MAX_LOAD_WAIT_SEC,
           MIN_HOLD_BLACK_SEC,
+          PREFETCH_LEAD_SEC,
           cinemaTimeScale,
           createCinemaController,
           resolveCutStartMinutes,
@@ -46,6 +47,7 @@ const {
   FADE_OUT_SEC,
   MAX_LOAD_WAIT_SEC,
   MIN_HOLD_BLACK_SEC,
+  PREFETCH_LEAD_SEC,
   cinemaTimeScale,
   createCinemaController,
   resolveCutStartMinutes,
@@ -170,6 +172,77 @@ test('createCinemaController handles fade lifecycle, cut preloading, skipFailed,
   assert.equal(s.timedOut, false);
 });
 
+test('prefetchCut fires once per cut at durationSec - PREFETCH_LEAD_SEC, handles next()/prev(), wraps, and stays null while idle', () => {
+  assert.equal(PREFETCH_LEAD_SEC, 8);
+  const ctrl = createCinemaController();
+
+  // Never fires while idle before start().
+  assert.equal(ctrl.step(0.5, 25).prefetchCut, null);
+  assert.equal(ctrl.step(30, 25).prefetchCut, null);
+
+  // Start cut 0 and finish fade-in; no prefetch during fade-in or before durationSec - 8.
+  ctrl.start(0);
+  assert.equal(ctrl.step(FADE_IN_SEC * 0.5, 25).prefetchCut, null);
+  let s = ctrl.step(FADE_IN_SEC * 0.6, 25);
+  assert.equal(s.phase, 'playing');
+  assert.equal(s.prefetchCut, null);
+
+  const lead0 = CINEMA_CUTS[0].durationSec - PREFETCH_LEAD_SEC;
+  s = ctrl.step(lead0 - 0.1, 25);
+  assert.equal(s.phase, 'playing');
+  assert.equal(s.prefetchCut, null);
+
+  // Fires once when playElapsed reaches durationSec - 8 with the next cut.
+  s = ctrl.step(0.15, 25);
+  assert.equal(s.phase, 'playing');
+  assert.equal(s.prefetchCut?.id, CINEMA_CUTS[1].id);
+
+  // Does not fire again during the rest of playing, fading-out, or loading-cut.
+  assert.equal(ctrl.step(1, 25).prefetchCut, null);
+  assert.equal(ctrl.step(PREFETCH_LEAD_SEC, 25).prefetchCut, null); // enters fading-out
+  s = ctrl.step(FADE_OUT_SEC + 0.05, 25); // enters loading-cut for cut 1
+  assert.equal(s.phase, 'loading-cut');
+  assert.equal(s.index, 1);
+  assert.equal(s.prefetchCut, null);
+
+  // Finish loading and fade-in on cut 1; trigger prefetch, then call next() — must not fire again for cut 1.
+  ctrl.notifyReady();
+  ctrl.step(MIN_HOLD_BLACK_SEC + 0.05, 25);
+  ctrl.step(FADE_IN_SEC + 0.05, 25);
+  const lead1 = CINEMA_CUTS[1].durationSec - PREFETCH_LEAD_SEC;
+  s = ctrl.step(lead1, 25);
+  assert.equal(s.prefetchCut?.id, CINEMA_CUTS[2].id);
+  ctrl.next();
+  assert.equal(ctrl.step(FADE_OUT_SEC * 0.5, 25).prefetchCut, null);
+  s = ctrl.step(FADE_OUT_SEC, 25);
+  assert.equal(s.phase, 'loading-cut');
+  assert.equal(s.index, 2);
+  assert.equal(s.prefetchCut, null);
+
+  // Calling prev() while playing before durationSec - 8 must not fire prefetchCut for that cut.
+  ctrl.notifyReady();
+  ctrl.step(MIN_HOLD_BLACK_SEC + 0.05, 25);
+  ctrl.step(FADE_IN_SEC + 0.05, 25);
+  assert.equal(ctrl.step(1, 25).prefetchCut, null);
+  ctrl.prev();
+  assert.equal(ctrl.step(FADE_OUT_SEC * 0.5, 25).prefetchCut, null);
+  assert.equal(ctrl.step(FADE_OUT_SEC, 25).prefetchCut, null);
+
+  // Wraps around at the last cut -> prefetches cut 0 once.
+  const lastIdx = CINEMA_CUTS.length - 1;
+  ctrl.start(lastIdx);
+  ctrl.step(FADE_IN_SEC + 0.05, 25);
+  const leadLast = CINEMA_CUTS[lastIdx].durationSec - PREFETCH_LEAD_SEC;
+  s = ctrl.step(leadLast, 25);
+  assert.equal(s.phase, 'playing');
+  assert.equal(s.prefetchCut?.id, CINEMA_CUTS[0].id);
+  assert.equal(ctrl.step(1, 25).prefetchCut, null);
+
+  // Never fires while idle after stop().
+  ctrl.stop();
+  assert.equal(ctrl.step(30, 25).prefetchCut, null);
+});
+
 test('KyotoHero.astro, home.ts, scene.ts, and idle-camera.ts integrate cinema UI cleanly', () => {
   const heroSrc = readFileSync(path.resolve(process.cwd(), 'src/components/KyotoHero.astro'), 'utf8');
   const homeSrc = readFileSync(path.resolve(process.cwd(), 'src/scripts/hero/home.ts'), 'utf8');
@@ -193,6 +266,7 @@ test('KyotoHero.astro, home.ts, scene.ts, and idle-camera.ts integrate cinema UI
   assert.match(homeSrc, /navigator\.wakeLock(?:\?\.|\.)request\('screen'\)/);
   assert.match(homeSrc, /wakeLockPending/);
   assert.match(homeSrc, /demo\.cutTo\(/);
+  assert.match(homeSrc, /demo\?\.prefetchView\(step\.prefetchCut\.target\)/);
   assert.match(homeSrc, /demo\?\.cancelPendingCut\(\)/);
   assert.match(homeSrc, /syncCinemaLabels\(\)/);
   assert.match(homeSrc, /cinemaExit\.textContent/);
@@ -204,6 +278,7 @@ test('KyotoHero.astro, home.ts, scene.ts, and idle-camera.ts integrate cinema UI
   assert.match(homeSrc, /cinema\.skipFailed\(\)/);
 
   assert.match(sceneSrc, /async function cutTo\(/);
+  assert.match(sceneSrc, /function prefetchView\(/);
   assert.match(sceneSrc, /function cancelPendingCut\(/);
   assert.match(sceneSrc, /setCinemaActive\s*\(\s*active:\s*boolean\s*\)/);
   assert.match(idleSrc, /immediate\s*=\s*false/);
