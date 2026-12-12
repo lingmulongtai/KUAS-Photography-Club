@@ -112,4 +112,5 @@ test('KyotoHero replaces swipe-hint with hand-drawn map-tour using real club nav
   assert.match(heroAstro, /nav\.map\(item => item\[lang\]\)/);
   assert.ok(nav.length >= 6);
   assert.equal(MAP_TOUR_STORAGE_KEY, 'kuas-map-tour-v1');
+  assert.doesNotMatch(homeTs, /tourDragWatch/);
 });

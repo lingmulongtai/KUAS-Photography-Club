@@ -21,6 +21,7 @@ import { DEFAULT_SPACEMOUSE_SETTINGS, type SpaceMouseSettings } from './spacemou
 import { canConnectDriverWithoutPrompt } from './spacemouse-navlib';
 
 const RIDE_SPEEDS = [0.5, 1, 2, 4] as const;
+const RIDE_UI_ENABLED = false;
 
 interface SceneDriver {
   mountStage: typeof import('../gl/stage').mountStage;
@@ -139,18 +140,17 @@ export async function startHome(driver?: SceneDriver) {
   const exploreHelp=hero.querySelector<HTMLButtonElement>('.explore-help')!;
   const exploreGuideTourBtn=hero.querySelector<HTMLButtonElement>('[data-tour-reopen]');
   const mobileExplore=matchMedia('(max-width: 900px)');
-  let mobileGuideOpen=false;
+  let exploreGuideOpen = false;
   let tourOpen = false;
   const updateExploreGuide = () => {
-    const exploring=hero.classList.contains('is-exploring');
-    const visible=exploring && (!mobileExplore.matches || mobileGuideOpen);
-    exploreGuide.hidden=!visible;
-    const mobileInExplore = exploring && mobileExplore.matches;
+    const exploring = hero.classList.contains('is-exploring');
+    const visible = exploring && exploreGuideOpen;
+    exploreGuide.hidden = !visible;
     exploreHelp.hidden = hero.classList.contains('no-3d');
-    exploreHelp.textContent = mobileInExplore ? (en ? 'Help' : '操作説明') : (en ? 'Guide' : '使い方');
-    exploreHelp.setAttribute('aria-controls', mobileInExplore ? 'explore-guide' : 'map-tour');
-    exploreHelp.setAttribute('aria-expanded', String(mobileInExplore ? visible : tourOpen));
-    if (visible) stage.setAttribute('aria-describedby','explore-guide');
+    exploreHelp.textContent = en ? 'Guide' : '使い方';
+    exploreHelp.setAttribute('aria-controls', exploring ? 'explore-guide' : 'map-tour');
+    exploreHelp.setAttribute('aria-expanded', String(exploring ? visible : tourOpen));
+    if (visible) stage.setAttribute('aria-describedby', 'explore-guide');
     else stage.removeAttribute('aria-describedby');
     demo?.invalidateLabels?.();
   };
@@ -161,19 +161,19 @@ export async function startHome(driver?: SceneDriver) {
   const skyClose=hero.querySelector<HTMLButtonElement>('.sky-close')!;
   let skyOpen = false;
   const setSkyOpen = (open: boolean) => {
-    skyOpen = open && mobileExplore.matches;
+    skyOpen = open;
     hero.classList.toggle('is-sky-open', skyOpen);
     skyToggle.setAttribute('aria-expanded', String(skyOpen));
     exploreTime.setAttribute('aria-expanded', String(skyOpen));
-    if (skyOpen && !hero.classList.contains('is-exploring') && window.scrollY > 40) {
+    if (skyOpen && mobileExplore.matches && !hero.classList.contains('is-exploring') && window.scrollY > 40) {
       window.scrollTo({ top: 0, behavior: motion.matches ? 'instant' : 'smooth' });
     }
     demo?.invalidateLabels?.();
   };
-  exploreHelp.addEventListener('click',()=>{
-    const exploring = hero.classList.contains('is-exploring');
-    if (exploring && mobileExplore.matches) {
-      mobileGuideOpen=!mobileGuideOpen;
+  exploreHelp.addEventListener('click', () => {
+    if (hero.classList.contains('is-exploring')) {
+      exploreGuideOpen = !exploreGuideOpen;
+      if (exploreGuideOpen) setSpaceMousePanelOpen(false);
       updateExploreGuide();
       return;
     }
@@ -181,23 +181,23 @@ export async function startHome(driver?: SceneDriver) {
     else openTour(1, true);
   });
   exploreGuideTourBtn?.addEventListener('click', () => {
-    mobileGuideOpen = false;
+    exploreGuideOpen = false;
     updateExploreGuide();
     openTour(1, true);
   });
-  mobileExplore.addEventListener('change',()=>{
+  mobileExplore.addEventListener('change', () => {
     updateExploreGuide();
-    if (!mobileExplore.matches && skyOpen) setSkyOpen(false);
   });
   new IntersectionObserver(([entry])=>{
     hero.classList.toggle('explore-stage-visible',entry.isIntersecting);
     if (!entry.isIntersecting && skyOpen) setSkyOpen(false);
+    if (!entry.isIntersecting && tourOpen) closeTour(false);
   },{rootMargin:'-64px 0px'}).observe(stage);
   skyToggle.addEventListener('click',()=>setSkyOpen(!skyOpen));
   exploreTime.addEventListener('click',()=>setSkyOpen(!skyOpen));
   skyClose.addEventListener('click',()=>{
     setSkyOpen(false);
-    (hero.classList.contains('is-exploring') ? exploreTime : skyToggle).focus({preventScroll:true});
+    (hero.classList.contains('is-exploring') && mobileExplore.matches ? exploreTime : skyToggle).focus({preventScroll:true});
   });
   const spotSelect=hero.querySelector<HTMLSelectElement>('.spot-select')!;
   const spotCustom = enhanceSelect(spotSelect, {
@@ -252,8 +252,6 @@ export async function startHome(driver?: SceneDriver) {
   const liveWeatherToggle = hero.querySelector<HTMLButtonElement>('[data-live-weather-toggle]');
   const liveWeatherLabel = hero.querySelector<HTMLElement>('[data-live-weather-label]');
   const liveWeatherMeta = hero.querySelector<HTMLElement>('[data-live-weather-meta]');
-  const shareButton = hero.querySelector<HTMLButtonElement>('[data-share-view]');
-  const shareToast = hero.querySelector<HTMLElement>('[data-share-toast]');
   const contextNotice = hero.querySelector<HTMLElement>('[data-context-lost]');
   const cinemaToggle = hero.querySelector<HTMLButtonElement>('[data-cinema-toggle]');
   const cinemaCurtain = hero.querySelector<HTMLElement>('[data-cinema-curtain]');
@@ -408,15 +406,27 @@ export async function startHome(driver?: SceneDriver) {
 
   const setSpaceMousePanelOpen = (open: boolean) => {
     if (!smPanel || !smToggle) return;
+    if (open && !hero.classList.contains('is-exploring')) open = false;
     smPanel.hidden = !open;
     smToggle.setAttribute('aria-expanded', String(open));
     if (open) {
+      if (exploreGuideOpen) {
+        exploreGuideOpen = false;
+        updateExploreGuide();
+      }
       if (!smMeterRaf) smMeterRaf = requestAnimationFrame(renderSpaceMouseMeter);
     } else if (smMeterRaf) {
       cancelAnimationFrame(smMeterRaf);
       smMeterRaf = 0;
     }
     demo?.invalidateLabels?.();
+  };
+
+  const syncSpaceMouseVisibility = () => {
+    const exploring = hero.classList.contains('is-exploring');
+    const supported = Boolean(demo?.spaceMouse.getStatus().supported);
+    if (smToggle) smToggle.hidden = !(exploring && supported && sceneReady && !hero.classList.contains('no-3d'));
+    if (!exploring) setSpaceMousePanelOpen(false);
   };
 
   const syncSpaceMouseLabels = () => {
@@ -550,7 +560,6 @@ export async function startHome(driver?: SceneDriver) {
   const dockExploreBtn = hero.querySelector<HTMLButtonElement>('[data-dock-explore]');
   const dockCinemaBtn = hero.querySelector<HTMLButtonElement>('[data-dock-cinema]');
   const dockRideBtn = hero.querySelector<HTMLButtonElement>('[data-dock-ride]');
-  const dockShareBtn = hero.querySelector<HTMLButtonElement>('[data-dock-share]');
   const dockExitBtn = hero.querySelector<HTMLButtonElement>('[data-dock-exit]');
   const rideToggle = hero.querySelector<HTMLButtonElement>('[data-ride-toggle]');
   const rideHud = hero.querySelector<HTMLElement>('[data-ride-hud]');
@@ -615,10 +624,6 @@ export async function startHome(driver?: SceneDriver) {
     playRaf = 0;
     if (sky.playing) sky.stopPlay(jstMinutes(new Date()), performance.now());
     syncPlayUi();
-    if (shareButton) {
-      shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
-      shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
-    }
   };
   const stepPlay = () => {
     if (!sky.playing) { playRaf = 0; syncPlayUi(); return; }
@@ -632,10 +637,6 @@ export async function startHome(driver?: SceneDriver) {
     sky.play(TIMELAPSE_SPEEDS[speedIndex], jstMinutes(new Date()), performance.now());
     syncNowButtons(false);
     syncPlayUi();
-    if (shareButton) {
-      shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
-      shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
-    }
     if (!playRaf) playRaf = requestAnimationFrame(stepPlay);
   };
   playButton?.addEventListener('click', () => {
@@ -646,10 +647,6 @@ export async function startHome(driver?: SceneDriver) {
     speedIndex = (speedIndex + 1) % TIMELAPSE_SPEEDS.length;
     sky.setSpeed(TIMELAPSE_SPEEDS[speedIndex], jstMinutes(new Date()), performance.now());
     syncPlayUi();
-    if (shareButton) {
-      shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
-      shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
-    }
   });
   dateInput?.addEventListener('change', () => {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateInput.value);
@@ -954,7 +951,6 @@ export async function startHome(driver?: SceneDriver) {
   let sceneReady = false;
   let tourAutoTried = false;
   let tourStep: 1 | 2 = 1;
-  let tourOpenScrollY = 0;
   let tourTargetEl: HTMLElement | null = null;
   let tourHideTimer = 0;
   if (introGone && driver) hero.classList.add('is-finishing-3d');
@@ -1067,7 +1063,6 @@ export async function startHome(driver?: SceneDriver) {
     clearTimeout(tourHideTimer);
     tourHideTimer = 0;
     tourOpen = true;
-    tourOpenScrollY = window.scrollY;
     tourEl.hidden = false;
     showTourStep(step, manual);
     updateExploreGuide();
@@ -1153,24 +1148,6 @@ export async function startHome(driver?: SceneDriver) {
       if (tourOpen && siteHeader.classList.contains('open')) closeTour(false);
     }).observe(siteHeader, { attributes: true, attributeFilter: ['class'] });
   }
-  let tourDragWatch: { id: number; x: number; y: number } | null = null;
-  stage.addEventListener('pointerdown', (e) => {
-    if (!tourOpen) return;
-    if ((e.target as Element | null)?.closest('button, a, input, select, textarea, .map-tour')) return;
-    tourDragWatch = { id: e.pointerId, x: e.clientX, y: e.clientY };
-  });
-  stage.addEventListener('pointermove', (e) => {
-    if (!tourDragWatch || e.pointerId !== tourDragWatch.id) return;
-    if (Math.hypot(e.clientX - tourDragWatch.x, e.clientY - tourDragWatch.y) >= 6) {
-      tourDragWatch = null;
-      if (tourOpen) closeTour(false);
-    }
-  });
-  const clearTourDragWatch = (e: PointerEvent) => {
-    if (tourDragWatch && e.pointerId === tourDragWatch.id) tourDragWatch = null;
-  };
-  window.addEventListener('pointerup', clearTourDragWatch);
-  window.addEventListener('pointercancel', clearTourDragWatch);
 
   document.addEventListener('hero:intro-done', () => {
     introGone = true;
@@ -1197,6 +1174,7 @@ export async function startHome(driver?: SceneDriver) {
     setSkyOpen(false);
     hero.classList.remove('is-exploring');
     hero.classList.add('is-ready', 'no-3d');
+    syncSpaceMouseVisibility();
     exploreHelp.disabled = true;
     updateExploreGuide();
     exploreTouch.hidden = true;
@@ -1250,13 +1228,11 @@ export async function startHome(driver?: SceneDriver) {
           hero.classList.remove('is-finishing-3d');
           hero.classList.add('is-ready'); spotSelect.disabled=false;exploreToggle.disabled=false;exploreHelp.disabled=false;timeSlider.disabled=false;skyToggle.disabled=false;
           if (liveWeatherToggle) liveWeatherToggle.disabled = false;
-          if (shareButton) shareButton.disabled = false;
           if (cinemaToggle) cinemaToggle.disabled = false;
           if (minimalToggle) minimalToggle.disabled = false;
-          if (rideToggle) rideToggle.disabled = false;
+          if (RIDE_UI_ENABLED && rideToggle) rideToggle.disabled = false;
           const smStatus = demo?.spaceMouse.getStatus();
           if (smStatus?.supported && smToggle) {
-            smToggle.hidden = false;
             smToggle.disabled = false;
             syncSpaceMouseUI(smStatus, demo?.spaceMouse.getSettings() ?? { ...DEFAULT_SPACEMOUSE_SETTINGS });
           }
@@ -1275,7 +1251,7 @@ export async function startHome(driver?: SceneDriver) {
           try { localStorage.setItem(openingKey,panorama); } catch { /* Random selection still works. */ }
           if (!stopRefraction.length) stopRefraction = [mountGlassRefraction(viewBar), mountGlassRefraction(hero.querySelector<HTMLElement>('.time-thumb')!)];
           document.dispatchEvent(new Event('hero:ready'));
-          sceneReady=true; updateExploreGuide(); offerFirstVisitTour();
+          sceneReady=true; syncSpaceMouseVisibility(); updateExploreGuide(); offerFirstVisitTour();
         },
         onError: fallback,
         onAreaLoading: loading=>{areaStatus.hidden=!loading;},
@@ -1284,7 +1260,8 @@ export async function startHome(driver?: SceneDriver) {
           hero.classList.toggle('is-exploring',enabled);exploreToggle.setAttribute('aria-pressed',String(enabled));
           labelExplore(enabled);
           dockExploreBtn?.setAttribute('aria-pressed', String(enabled));
-          mobileGuideOpen=false;
+          exploreGuideOpen = false;
+          syncSpaceMouseVisibility();
           updateExploreGuide();
           exploreTouch.hidden=!enabled;
           if (!enabled) touchControls.reset();
@@ -1434,7 +1411,12 @@ export async function startHome(driver?: SceneDriver) {
     setDockSheet(null);
     if (enabled) {
       closeTour(false);
+      if (skyOpen) setSkyOpen(false);
       setSpaceMousePanelOpen(false);
+      if (exploreGuideOpen) {
+        exploreGuideOpen = false;
+        updateExploreGuide();
+      }
       card.hidden = true;
       spotCard.hidden = true;
       const t = demo.getTelemetry();
@@ -1650,7 +1632,7 @@ export async function startHome(driver?: SceneDriver) {
     if (restoreFocus || hudFocused) rideToggle?.focus({ preventScroll: true });
   };
   const startRideUI = async (routeId?: string) => {
-    if (!demo || !sceneReady || rideStarting) return;
+    if (!RIDE_UI_ENABLED || !demo || !sceneReady || rideStarting) return;
     closeTour(false);
     if (cinemaActive) stopCinema(false);
     if (minimalActive) setMinimal(false);
@@ -1687,6 +1669,10 @@ export async function startHome(driver?: SceneDriver) {
     if (rideActive) stopRideUI(false);
     if (minimalActive) setMinimal(false);
     setSpaceMousePanelOpen(false);
+    if (exploreGuideOpen) {
+      exploreGuideOpen = false;
+      updateExploreGuide();
+    }
     if (sky.playing) stopTimelapse();
     if (skyOpen) setSkyOpen(false);
     cinemaStarting = true;
@@ -1736,10 +1722,6 @@ export async function startHome(driver?: SceneDriver) {
       requestAnimationFrame(positionTour);
     }
     syncPlayUi();
-    if (shareButton) {
-      shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
-      shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
-    }
     syncCinemaLabels();
     if (minimalToggle) {
       minimalToggle.textContent = en ? 'View' : '鑑賞';
@@ -1758,10 +1740,11 @@ export async function startHome(driver?: SceneDriver) {
 
   let scrollRaf = 0;
   window.addEventListener('scroll', () => {
-    if (tourOpen && Math.abs(window.scrollY - tourOpenScrollY) > 18) closeTour(false);
+    if (tourOpen && hero.getBoundingClientRect().bottom <= 120) closeTour(false);
     if (scrollRaf || !demo) return;
     scrollRaf = requestAnimationFrame(() => {
       scrollRaf = 0;
+      if (tourOpen) positionTour();
       demo?.invalidateLabels?.();
     });
   }, { passive: true });
@@ -1854,65 +1837,6 @@ export async function startHome(driver?: SceneDriver) {
       invalidateStage?.();
     }
   });
-  let shareToastTimer = 0;
-  const showShareToast = (msg: string) => {
-    if (!shareToast) return;
-    shareToast.textContent = msg;
-    shareToast.hidden = false;
-    shareToast.classList.add('is-shown');
-    clearTimeout(shareToastTimer);
-    shareToastTimer = window.setTimeout(() => {
-      shareToast.classList.remove('is-shown');
-      shareToast.hidden = true;
-    }, 2600);
-  };
-  shareButton?.addEventListener('click', async () => {
-    if (!demo) return;
-    const base = demo.getShareState();
-    const customDate = Boolean(selectedYmd);
-    const customTime = !sky.live || sky.playing || customDate;
-    const { encodeViewHash } = await import('./view-share');
-    const hash = encodeViewHash({
-      ...base,
-      ...(customDate && selectedYmd ? { d: formatYmd(selectedYmd) } : {}),
-      ...(customTime ? { t: wrapDay(shown()) } : {}),
-      s: seasonSelect.value as Season,
-    });
-    const url = `${location.origin}${location.pathname}${location.search}${hash}`;
-    if (coarse && typeof navigator.share === 'function') {
-      try {
-        await navigator.share({ title: document.title, url });
-        return;
-      } catch (err) {
-        if ((err as { name?: string })?.name === 'AbortError') return;
-      }
-    }
-    let copied = false;
-    if (navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(url);
-        copied = true;
-      } catch { /* fallback below */ }
-    }
-    if (!copied) {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = url;
-        ta.setAttribute('readonly', '');
-        ta.style.cssText = 'position:fixed;left:-9999px';
-        document.body.appendChild(ta);
-        ta.select();
-        copied = document.execCommand('copy');
-        ta.remove();
-      } catch { /* fallback below */ }
-    }
-    if (!copied && typeof history !== 'undefined') history.replaceState(history.state, '', hash);
-    showShareToast(
-      copied
-        ? (en ? 'View link copied' : '視点リンクをコピーしました')
-        : (en ? 'View link updated in address bar' : '視点リンクをURLに設定しました'),
-    );
-  });
   exploreToggle.addEventListener('click',()=>demo?.setExploring(!demo.exploring));
   const hasScrollableAncestorY = (start: Element | null, deltaY: number): boolean => {
     if (deltaY === 0) return false;
@@ -1951,8 +1875,12 @@ export async function startHome(driver?: SceneDriver) {
     e.stopPropagation();
   });
   document.addEventListener('pointerdown', (e) => {
-    if (smPanel && !smPanel.hidden && !smPanel.contains(e.target as Node) && !smToggle?.contains(e.target as Node)) {
+    const target = e.target as Node;
+    if (smPanel && !smPanel.hidden && !smPanel.contains(target) && !smToggle?.contains(target)) {
       setSpaceMousePanelOpen(false);
+    }
+    if (skyOpen && !mobileExplore.matches && !skyChip.contains(target) && !skyToggle.contains(target) && !exploreTime.contains(target)) {
+      setSkyOpen(false);
     }
   });
   smConnectDriverBtn?.addEventListener('click', async () => {
@@ -2019,6 +1947,25 @@ export async function startHome(driver?: SceneDriver) {
       closeTour(true);
       return;
     }
+    if (!cinemaActive && !rideActive && e.key === 'Escape' && skyOpen) {
+      if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input:not([type="range"]), textarea, select'))) return;
+      if (hero.querySelector('.cs-wrap.is-open')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setSkyOpen(false);
+      (demo?.exploring && mobileExplore.matches ? exploreTime : skyToggle).focus({ preventScroll: true });
+      return;
+    }
+    if (!cinemaActive && !rideActive && e.key === 'Escape' && exploreGuideOpen && hero.classList.contains('is-exploring')) {
+      if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input:not([type="range"]), textarea, select'))) return;
+      if (hero.querySelector('.cs-wrap.is-open')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      exploreGuideOpen = false;
+      updateExploreGuide();
+      exploreHelp.focus({ preventScroll: true });
+      return;
+    }
     if (!cinemaActive && rideActive && e.key === 'Escape') {
       if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input:not([type="range"]), textarea, select'))) return;
       if (hero.querySelector('.cs-wrap.is-open')) return;
@@ -2058,7 +2005,6 @@ export async function startHome(driver?: SceneDriver) {
   spotBack.addEventListener('click', returnToPanorama);
   spotReturn.addEventListener('click', returnToPanorama);
   spotSelect.addEventListener('change',()=>{
-    closeTour(false);
     if (minimalActive && dockSheet === 'spot') setDockSheet(null);
     if (REGIONAL_PLACES.some(p=>'region-'+p.id===spotSelect.value) || EXTRA_LANDMARKS.some(m=>m.id===spotSelect.value)) demo?.flyTo(spotSelect.value as HeroView);
     else if (SPOTS.some(spot=>spot.id===spotSelect.value)) demo?.flyTo(spotDestination(spotSelect.value as SpotId));
@@ -2071,17 +2017,18 @@ export async function startHome(driver?: SceneDriver) {
     demo?.setExploring(!demo.exploring);
   });
   dockCinemaBtn?.addEventListener('click', () => void startCinema());
-  dockRideBtn?.addEventListener('click', () => {
-    setDockSheet(null);
-    if (rideActive) stopRideUI(false, true);
-    else void startRideUI();
-  });
-  dockShareBtn?.addEventListener('click', () => shareButton?.click());
+  if (RIDE_UI_ENABLED) {
+    dockRideBtn?.addEventListener('click', () => {
+      setDockSheet(null);
+      if (rideActive) stopRideUI(false, true);
+      else void startRideUI();
+    });
+    rideToggle?.addEventListener('click', () => {
+      if (rideActive) stopRideUI(false, true);
+      else void startRideUI();
+    });
+  }
   dockExitBtn?.addEventListener('click', () => setMinimal(false, true));
-  rideToggle?.addEventListener('click', () => {
-    if (rideActive) stopRideUI(false, true);
-    else void startRideUI();
-  });
   rideExitBtn?.addEventListener('click', () => stopRideUI(false, true));
   rideRouteSelect.addEventListener('change', () => {
     if (!demo || !rideRouteSelect.value) return;
@@ -2139,7 +2086,7 @@ export async function startHome(driver?: SceneDriver) {
       setDockSheet(null);
       (prevSheet === 'spot' ? dockSpotBtn : dockSkyBtn)?.focus({ preventScroll: true });
     }
-    else if (e.key === 'Escape' && skyOpen) { setSkyOpen(false); (demo?.exploring ? exploreTime : skyToggle).focus({preventScroll:true}); }
+    else if (e.key === 'Escape' && skyOpen) { setSkyOpen(false); (demo?.exploring && mobileExplore.matches ? exploreTime : skyToggle).focus({preventScroll:true}); }
     else if (e.key === 'Escape' && smPanel && !smPanel.hidden) { setSpaceMousePanelOpen(false); smToggle?.focus({ preventScroll: true }); }
     else if (e.key === 'Escape' && rideActive) stopRideUI(false, true);
     else if(e.key==='Escape'&&demo?.exploring){demo.setExploring(false);(minimalActive ? dockExploreBtn : exploreToggle)?.focus({preventScroll:true});}
@@ -2150,7 +2097,6 @@ export async function startHome(driver?: SceneDriver) {
   viewButtons.forEach((b) =>
     b.addEventListener('click', () => {
       if (!demo) return;
-      closeTour(false);
       demo.flyTo(b.dataset.view as HeroView);
     }),
   );
