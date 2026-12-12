@@ -2281,19 +2281,21 @@ export function createHero(
   });
   window.addEventListener('keyup',e=>keys.delete(e.code));
   // Pointer steering (mouse left-hold drag & touch drag relative to press origin) while in bird flight mode.
+  // Listen on heroControls for start and window for move/end so touch drags work anywhere over the map
+  // (including across map pins) without pointer-capture transfer edge cases.
   const birdDeadzone = (delta: number, dz: number) =>
     Math.abs(delta) <= dz ? 0 : Math.sign(delta) * (Math.abs(delta) - dz);
-  el.addEventListener('pointerdown', (e) => {
+  heroControls.addEventListener('pointerdown', (e) => {
     if (!birdFlying) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (birdPointerSteer && e.pointerId !== birdPointerSteer.id) return;
     const target = e.target as Element | null;
-    if (target?.closest('button, a, input, select, textarea, .bird-hud, .bird-boost-btn, .views, .spot-nav')) return;
+    if (target?.closest('.bird-hud, .bird-boost-btn, .views, .spot-nav, .sky-chip, .sky-toggle, a, input, select, textarea')) return;
+    if (target?.closest('button') && !target.closest('.pin-trigger')) return;
     birdPointerSteer = { id: e.pointerId, originX: e.clientX, originY: e.clientY, steerX: 0, steerY: 0 };
-    try { el.setPointerCapture(e.pointerId); } catch { /* ignore capture failures on synthetic events */ }
     el.classList.add('is-dragging');
   });
-  el.addEventListener('pointermove', (e) => {
+  window.addEventListener('pointermove', (e) => {
     if (!birdFlying || !birdPointerSteer || e.pointerId !== birdPointerSteer.id) return;
     const radius = Math.min(140, Math.max(70, Math.min(width, height) * 0.22));
     const dx = birdDeadzone(e.clientX - birdPointerSteer.originX, 8);
@@ -2303,15 +2305,11 @@ export function createHero(
   });
   const endBirdPointer = (e: PointerEvent) => {
     if (!birdPointerSteer || e.pointerId !== birdPointerSteer.id) return;
-    if (e.type === 'lostpointercapture' && e.target !== el) return;
-    const id = birdPointerSteer.id;
     birdPointerSteer = null;
     el.classList.remove('is-dragging');
-    if (el.hasPointerCapture(id)) el.releasePointerCapture(id);
   };
-  el.addEventListener('pointerup', endBirdPointer);
-  el.addEventListener('pointercancel', endBirdPointer);
-  el.addEventListener('lostpointercapture', endBirdPointer);
+  window.addEventListener('pointerup', endBirdPointer);
+  window.addEventListener('pointercancel', endBirdPointer);
   el.addEventListener('wheel',e=>{
     if(!exploring)return;
     if(e.ctrlKey||e.metaKey) {
