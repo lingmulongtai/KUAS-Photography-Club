@@ -8,7 +8,9 @@ import { createExploreButtons } from './explore-touch';
 import { enhanceSelect } from './custom-select';
 import type { AltitudePreset } from './free-explore';
 import { BIRD_SPEED_DEFAULT, clampBirdSpeed } from './bird-flight';
-import { computeStep1Placement, computeStep2Placement, markTourSeen, readTourSeen, type TourRect } from './map-tour';
+import type { TourRect } from './map-tour';
+import { isHeroTourStep } from '../site-tour';
+import { connectHeroTour, type HeroTourHandle } from '../site-tour-runtime';
 import { SPOTS, type SpotId } from '../../data/spots';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, PANORAMA_VIEWS, VIEWS, spotDestination } from './views';
 import type { ViewShareState } from './view-share';
@@ -144,7 +146,7 @@ export async function startHome(driver?: SceneDriver) {
   const exploreGuideTourBtn=hero.querySelector<HTMLButtonElement>('[data-tour-reopen]');
   const mobileExplore=matchMedia('(max-width: 900px)');
   let exploreGuideOpen = false;
-  let tourOpen = false;
+  let heroTour: HeroTourHandle | null = null;
   const updateExploreGuide = () => {
     const exploring = hero.classList.contains('is-exploring');
     const visible = exploring && exploreGuideOpen;
@@ -152,7 +154,7 @@ export async function startHome(driver?: SceneDriver) {
     exploreHelp.hidden = hero.classList.contains('no-3d');
     exploreHelp.textContent = en ? 'Guide' : '使い方';
     exploreHelp.setAttribute('aria-controls', exploring ? 'explore-guide' : 'map-tour');
-    exploreHelp.setAttribute('aria-expanded', String(exploring ? visible : tourOpen));
+    exploreHelp.setAttribute('aria-expanded', String(exploring ? visible : (heroTour?.isOpen() ?? false)));
     if (visible) stage.setAttribute('aria-describedby', 'explore-guide');
     else stage.removeAttribute('aria-describedby');
     demo?.invalidateLabels?.();
@@ -180,13 +182,13 @@ export async function startHome(driver?: SceneDriver) {
       updateExploreGuide();
       return;
     }
-    if (tourOpen) closeTour(false);
-    else openTour(1, true);
+    if (heroTour?.isOpen()) heroTour.close(false, { clearSession: true, markSeen: true });
+    else heroTour?.open(0, true);
   });
   exploreGuideTourBtn?.addEventListener('click', () => {
     exploreGuideOpen = false;
     updateExploreGuide();
-    openTour(1, true);
+    heroTour?.open(0, true);
   });
   mobileExplore.addEventListener('change', () => {
     updateExploreGuide();
@@ -194,7 +196,7 @@ export async function startHome(driver?: SceneDriver) {
   new IntersectionObserver(([entry])=>{
     hero.classList.toggle('explore-stage-visible',entry.isIntersecting);
     if (!entry.isIntersecting && skyOpen) setSkyOpen(false);
-    if (!entry.isIntersecting && tourOpen) closeTour(false);
+    if (!entry.isIntersecting) heroTour?.onHeroScrolledOut();
   },{rootMargin:'-64px 0px'}).observe(stage);
   skyToggle.addEventListener('click',()=>setSkyOpen(!skyOpen));
   exploreTime.addEventListener('click',()=>setSkyOpen(!skyOpen));
@@ -970,34 +972,17 @@ export async function startHome(driver?: SceneDriver) {
 
   const coarse = matchMedia('(pointer: coarse)').matches;
 
-  /* first-visit hand-drawn tutorial: shown once after intro closes and 3D scene is ready */
-  const tourEl = hero.querySelector<HTMLElement>('[data-map-tour]');
+  /* full 7-step site tour: hero steps 1–2 live in #map-tour, steps 3–7 continue across the site */
+  const tourEl = document.querySelector<HTMLElement>('[data-map-tour]');
   const tourCard1 = tourEl?.querySelector<HTMLElement>('[data-tour-card="1"]') ?? null;
   const tourCard2 = tourEl?.querySelector<HTMLElement>('[data-tour-card="2"]') ?? null;
-  const tourLive = tourEl?.querySelector<HTMLElement>('[data-tour-live]') ?? null;
-  const tourNextBtn = tourEl?.querySelector<HTMLButtonElement>('[data-tour-next]') ?? null;
-  const tourStartBtn = tourEl?.querySelector<HTMLButtonElement>('[data-tour-start]') ?? null;
-  const tourSkipBtns = Array.from(tourEl?.querySelectorAll<HTMLButtonElement>('[data-tour-skip]') ?? []);
-  const tourCloseBtns = Array.from(tourEl?.querySelectorAll<HTMLButtonElement>('[data-tour-close]') ?? []);
   const siteHeader = document.querySelector<HTMLElement>('.site-header');
-  const headerNav = siteHeader?.querySelector<HTMLElement>('.nav') ?? null;
-  const headerMenuBtn = siteHeader?.querySelector<HTMLButtonElement>('button.menu-btn') ?? null;
 
   const intro = document.querySelector<HTMLDialogElement>('dialog.hero-intro');
   let introGone = !intro || (!intro.open && !intro.classList.contains('is-leaving'));
   let sceneReady = false;
-  let tourAutoTried = false;
-  let tourStep: 1 | 2 = 1;
-  let tourTargetEl: HTMLElement | null = null;
-  let tourHideTimer = 0;
   if (introGone && driver) hero.classList.add('is-finishing-3d');
 
-  const clearTourTarget = () => {
-    if (tourTargetEl) {
-      tourTargetEl.classList.remove('is-tour-target');
-      tourTargetEl = null;
-    }
-  };
   const visibleRect = (node: Element | null, ignoreOpacity = false): TourRect | null => {
     if (!node) return null;
     const cs = getComputedStyle(node);
@@ -1006,187 +991,74 @@ export async function startHome(driver?: SceneDriver) {
     if (r.width <= 0 || r.height <= 0) return null;
     return { left: r.left, top: r.top, width: r.width, height: r.height };
   };
-  const resolveStep2Target = (): { el: HTMLElement | null; rect: TourRect } => {
-    const compactHeader = window.matchMedia('(max-width: 1120px)').matches;
-    const menuRect = visibleRect(headerMenuBtn, true);
-    if (headerMenuBtn && menuRect && (compactHeader || getComputedStyle(headerMenuBtn).display !== 'none')) {
-      return { el: headerMenuBtn, rect: menuRect };
-    }
-    const navRect = !compactHeader ? visibleRect(headerNav) : null;
-    if (headerNav && navRect) return { el: headerNav, rect: navRect };
-    return {
-      el: null,
-      rect: { left: Math.max(12, window.innerWidth - 64), top: 12, width: 48, height: 48 },
-    };
-  };
-  const positionTour = () => {
-    if (!tourEl || !tourOpen) return;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    if (tourStep === 1 && tourCard1 && !tourCard1.hidden) {
-      clearTourTarget();
-      const bw = tourCard1.offsetWidth || Math.min(432, vw - 24);
-      const bh = tourCard1.offsetHeight || 220;
-      const viewsR = visibleRect(viewBar, true);
-      const spotR = visibleRect(hero.querySelector('.spot-nav'), true);
-      const skyToggleR = visibleRect(skyToggle, true);
-      const skyChipR = visibleRect(skyChip, true);
-      const headerR = visibleRect(siteHeader, true);
-      const heroTitleR = vw > 900 ? visibleRect(hero.querySelector('.copy h1'), true) : null;
-      const avoid = [headerR, viewsR, spotR, skyToggleR, skyChipR, heroTitleR].filter((r): r is TourRect => !!r);
-      const topBandBottom = Math.max(
-        headerR ? headerR.top + headerR.height : 72,
-        viewsR ? viewsR.top + viewsR.height : 0,
-        spotR ? spotR.top + spotR.height : 0,
-      );
-      const skyBox = skyToggleR ?? skyChipR;
-      const placed = computeStep1Placement(
-        { width: vw, height: vh, insetTop: 10, insetRight: 10, insetBottom: 10, insetLeft: 10 },
-        { width: bw, height: bh },
-        avoid,
-        {
+
+  if (tourEl && tourCard1 && tourCard2) {
+    heroTour = connectHeroTour({
+      hero,
+      tourEl,
+      card1: tourCard1,
+      card2: tourCard2,
+      getLang: () => (en ? 'en' : 'ja'),
+      getStep1Layout: () => {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const viewsR = visibleRect(viewBar, true);
+        const spotR = visibleRect(hero.querySelector('.spot-nav'), true);
+        const skyToggleR = visibleRect(skyToggle, true);
+        const skyChipR = visibleRect(skyChip, true);
+        const headerR = visibleRect(siteHeader, true);
+        const heroTitleR = vw > 900 ? visibleRect(hero.querySelector('.copy h1'), true) : null;
+        const avoid = [headerR, viewsR, spotR, skyToggleR, skyChipR, heroTitleR].filter((r): r is TourRect => !!r);
+        const topBandBottom = Math.max(
+          headerR ? headerR.top + headerR.height : 72,
+          viewsR ? viewsR.top + viewsR.height : 0,
+          spotR ? spotR.top + spotR.height : 0,
+        );
+        const skyBox = skyToggleR ?? skyChipR;
+        return {
+          avoid,
           topBandBottom,
           skyTop: skyBox ? skyBox.top : vh - 12,
           skyBottom: skyBox ? skyBox.top + skyBox.height : vh - 12,
           skyLeft: skyChipR?.left,
-        },
-      );
-      tourCard1.style.setProperty('--tour-left', `${Math.round(placed.left)}px`);
-      tourCard1.style.setProperty('--tour-top', `${Math.round(placed.top)}px`);
-    } else if (tourStep === 2 && tourCard2 && !tourCard2.hidden) {
-      clearTourTarget();
-      const { el: target, rect } = resolveStep2Target();
-      tourTargetEl = target;
-      tourTargetEl?.classList.add('is-tour-target');
-      const bw = tourCard2.offsetWidth || Math.min(360, vw - 24);
-      const bh = tourCard2.offsetHeight || 190;
-      const placed = computeStep2Placement(
-        { width: vw, height: vh, insetTop: 10, insetRight: 10, insetBottom: 10, insetLeft: 10 },
-        { width: bw, height: bh },
-        rect,
-      );
-      tourCard2.style.setProperty('--tour-left', `${Math.round(placed.left)}px`);
-      tourCard2.style.setProperty('--tour-top', `${Math.round(placed.top)}px`);
-      tourCard2.style.setProperty('--tour-tail-x', `${Math.round(placed.tailX)}px`);
-    }
-    demo?.invalidateLabels?.();
-  };
-  const announceTour = (step: 1 | 2) => {
-    if (!tourLive) return;
-    tourLive.textContent =
-      step === 1
-        ? en
-          ? 'Guide step 1 of 2: how to move around the 3D map.'
-          : '使い方ガイド 1/2：3Dマップの動かし方をご案内しています。'
-        : en
-          ? 'Guide step 2 of 2: header links to the gallery, activities and schedule.'
-          : '使い方ガイド 2/2：上のメニューからギャラリーやスケジュールへ進めます。';
-  };
-  const showTourStep = (step: 1 | 2, focusPrimary = false) => {
-    if (!tourEl || !tourCard1 || !tourCard2) return;
-    tourStep = step;
-    tourEl.dataset.step = String(step);
-    hero.classList.toggle('is-tour-step-2', tourOpen && step === 2);
-    tourCard1.hidden = step !== 1;
-    tourCard2.hidden = step !== 2;
-    positionTour();
-    announceTour(step);
-    if (focusPrimary) {
-      (step === 1 ? tourNextBtn : tourStartBtn)?.focus({ preventScroll: true });
-    }
-  };
-  const openTour = (step: 1 | 2 = 1, manual = false) => {
-    if (!tourEl || !tourCard1 || !tourCard2 || hero.classList.contains('no-3d')) return;
-    if (birdActive) demo?.setBirdFlight(false, false);
-    clearTimeout(tourHideTimer);
-    tourHideTimer = 0;
-    tourOpen = true;
-    tourEl.hidden = false;
-    showTourStep(step, manual);
-    updateExploreGuide();
-    requestAnimationFrame(() => {
-      if (!tourOpen || !tourEl) return;
-      positionTour();
-      tourEl.classList.add('is-shown');
+        };
+      },
+      canAutoOpen: () =>
+        introGone &&
+        sceneReady &&
+        !hero.classList.contains('no-3d') &&
+        !document.documentElement.classList.contains('screenshot-preview') &&
+        !initialShare &&
+        !birdActive &&
+        !rideActive &&
+        !cinemaActive &&
+        !minimalActive &&
+        !demo?.exploring &&
+        !siteHeader?.classList.contains('open') &&
+        window.scrollY <= hero.offsetHeight / 3 &&
+        hero.getBoundingClientRect().bottom > 120,
+      onBeforeOpen: () => {
+        if (birdActive) demo?.setBirdFlight(false, false);
+      },
+      onEnterExplore: () => {
+        if (demo && !demo.exploring) demo.setExploring(true);
+      },
+      onOpenChange: () => {
+        updateExploreGuide();
+      },
+      onInvalidateLabels: () => {
+        demo?.invalidateLabels?.();
+      },
+      getRestoreFocusTarget: () => exploreHelp,
     });
-  };
+  }
+
   const closeTour = (restoreFocus = false) => {
-    if (!tourEl || !tourOpen) return;
-    const hadFocus = Boolean(tourEl.contains(document.activeElement));
-    tourOpen = false;
-    hero.classList.remove('is-tour-step-2');
-    clearTourTarget();
-    tourEl.classList.remove('is-shown');
-    if (tourLive) tourLive.textContent = '';
-    updateExploreGuide();
-    clearTimeout(tourHideTimer);
-    if (motion.matches) {
-      tourEl.hidden = true;
-      if (tourCard1) tourCard1.hidden = true;
-      if (tourCard2) tourCard2.hidden = true;
-    } else {
-      tourHideTimer = window.setTimeout(() => {
-        if (!tourOpen && tourEl) {
-          tourEl.hidden = true;
-          if (tourCard1) tourCard1.hidden = true;
-          if (tourCard2) tourCard2.hidden = true;
-        }
-      }, 280);
-    }
-    if ((restoreFocus || hadFocus) && !exploreHelp.hidden && !exploreHelp.disabled) {
-      exploreHelp.focus({ preventScroll: true });
-    }
-    demo?.invalidateLabels?.();
+    heroTour?.close(restoreFocus, { clearSession: true, markSeen: false });
   };
   const offerFirstVisitTour = () => {
-    if (
-      tourAutoTried ||
-      !tourEl ||
-      !introGone ||
-      !sceneReady ||
-      hero.classList.contains('no-3d') ||
-      document.documentElement.classList.contains('screenshot-preview') ||
-      initialShare ||
-      birdActive ||
-      rideActive ||
-      cinemaActive ||
-      minimalActive ||
-      demo?.exploring ||
-      siteHeader?.classList.contains('open') ||
-      window.scrollY > hero.offsetHeight / 3 ||
-      hero.getBoundingClientRect().bottom <= 120
-    ) {
-      return;
-    }
-    tourAutoTried = true;
-    if (readTourSeen()) return;
-    markTourSeen();
-    // Auto-appearance never steals keyboard focus.
-    openTour(1, false);
+    heroTour?.openFirstVisit();
   };
-  tourNextBtn?.addEventListener('click', () => {
-    const inside = Boolean(tourEl?.contains(document.activeElement));
-    showTourStep(2, inside);
-  });
-  tourStartBtn?.addEventListener('click', () => {
-    closeTour(false);
-    if (demo && !demo.exploring) demo.setExploring(true);
-  });
-  for (const btn of [...tourSkipBtns, ...tourCloseBtns]) {
-    btn.addEventListener('click', () => closeTour(true));
-  }
-  window.addEventListener('resize', () => {
-    if (!tourOpen) return;
-    positionTour();
-    requestAnimationFrame(() => {
-      if (tourOpen) positionTour();
-    });
-  });
-  if (siteHeader && typeof MutationObserver !== 'undefined') {
-    new MutationObserver(() => {
-      if (tourOpen && siteHeader.classList.contains('open')) closeTour(false);
-    }).observe(siteHeader, { attributes: true, attributeFilter: ['class'] });
-  }
 
   document.addEventListener('hero:intro-done', () => {
     introGone = true;
@@ -1207,7 +1079,7 @@ export async function startHome(driver?: SceneDriver) {
   const removeRefraction = () => { stopRefraction.forEach(stop => stop()); stopRefraction = []; };
   window.addEventListener('pagehide', event => { if (!event.persisted) removeRefraction(); });
   const fallback = () => {
-    closeTour(false);
+    if (heroTour && isHeroTourStep(heroTour.getStepIndex())) closeTour(false);
     hero.classList.remove('is-finishing-3d');
     removeRefraction();
     setSkyOpen(false);
@@ -1396,8 +1268,12 @@ export async function startHome(driver?: SceneDriver) {
             rectOf(document.querySelector('.site-header')),
             rectOf(hero.querySelector('.views')),
             rectOf(hero.querySelector('.spot-nav')),
-            tourOpen && tourCard1 && !tourCard1.hidden ? rectOf(tourCard1) : null,
-            tourOpen && tourCard2 && !tourCard2.hidden ? rectOf(tourCard2) : null,
+            (() => {
+              const r = heroTour?.getActiveBubbleRect();
+              if (!r || r.width <= 0 || r.height <= 0) return null;
+              const s = stage.getBoundingClientRect();
+              return { x: r.left - s.left, y: r.top - s.top, w: r.width, h: r.height };
+            })(),
             smPanel && !smPanel.hidden ? rectOf(smPanel) : null,
             hero.querySelector('[data-minimap].is-visible') ? rectOf(hero.querySelector('[data-minimap]')) : null,
             ...(exploreTouch.hidden ? [] : Array.from(exploreTouch.children).map((n) => rectOf(n))),
@@ -1798,10 +1674,7 @@ export async function startHome(driver?: SceneDriver) {
     updateCameraButton();
     labelExplore(demo?.exploring ?? false);
     updateExploreGuide();
-    if (tourOpen) {
-      announceTour(tourStep);
-      requestAnimationFrame(positionTour);
-    }
+    heroTour?.setLanguage(en ? 'en' : 'ja');
     syncPlayUi();
     syncCinemaLabels();
     if (minimalToggle) {
@@ -1822,11 +1695,11 @@ export async function startHome(driver?: SceneDriver) {
 
   let scrollRaf = 0;
   window.addEventListener('scroll', () => {
-    if (tourOpen && hero.getBoundingClientRect().bottom <= 120) closeTour(false);
+    if (hero.getBoundingClientRect().bottom <= 120) heroTour?.onHeroScrolledOut();
     if (scrollRaf || !demo) return;
     scrollRaf = requestAnimationFrame(() => {
       scrollRaf = 0;
-      if (tourOpen) positionTour();
+      heroTour?.reposition();
       demo?.invalidateLabels?.();
     });
   }, { passive: true });
@@ -2023,10 +1896,9 @@ export async function startHome(driver?: SceneDriver) {
   document.addEventListener('keydown', (e) => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
     const t = e.target;
-    if (tourOpen && e.key === 'Escape') {
+    if (e.key === 'Escape' && heroTour?.handleEscape()) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      closeTour(true);
       return;
     }
     if (!cinemaActive && !rideActive && birdActive && e.key === 'Escape') {

@@ -9,7 +9,7 @@ const { lang = 'ja' } = Astro.props;
 const en = lang === 'en';
 const embedUrl = new URL('embed/', `${club.instagram.url.replace(/\/$/, '')}/`);
 ---
-<section class="section insta" aria-labelledby="insta-title">
+<section id="instagram" class="section insta" aria-labelledby="insta-title">
   <div class="wrap grid">
     <div class="intro">
       <p class="edge">INSTAGRAM ▸ @{club.instagram.handle}</p>
