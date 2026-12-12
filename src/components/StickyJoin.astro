@@ -49,19 +49,28 @@ const en = lang === 'en';
     gap: 8px;
     min-height: 48px;
     padding: 0 26px;
-    border-radius: 999px;
+    border: 1.5px solid var(--sketch-stroke);
+    border-radius: var(--sketch-radius-pill);
     background: var(--brand);
     color: var(--on-accent);
     font: 700 15px/1 var(--body);
     letter-spacing: 0.04em;
     text-decoration: none;
-    box-shadow: 0 10px 28px rgba(15, 25, 28, 0.28);
+    box-shadow: var(--sketch-shadow);
     transform: translate(-50%, 140%);
     opacity: 0;
     transition: transform 0.3s cubic-bezier(.2, .8, .2, 1), opacity 0.3s;
     pointer-events: none;
   }
-  .sticky-join.is-shown { transform: translate(-50%, 0); opacity: 1; pointer-events: auto; }
+  .sticky-join::before {
+    content: '';
+    position: absolute;
+    inset: 2px 2.5px 1.5px 3px;
+    border: 1px solid color-mix(in srgb, var(--on-accent) 24%, transparent);
+    border-radius: var(--sketch-radius-outline-pill);
+    pointer-events: none;
+  }
+  .sticky-join.is-shown { transform: translate(-50%, 0) rotate(var(--sketch-tilt)); opacity: 1; pointer-events: auto; }
   .sticky-join:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
   @media (max-width: 900px) { .sticky-join { display: inline-flex; } }
   @media (prefers-reduced-motion: reduce) { .sticky-join { transition: none; } }

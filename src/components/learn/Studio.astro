@@ -675,12 +675,12 @@ const main = [
   }
 
   .vf .pill {
-    padding: 5px 8px;
-    border-radius: 2px;
-    background: var(--hud-bg);
-    color: var(--hud);
-    -webkit-backdrop-filter: blur(6px);
-    backdrop-filter: blur(6px);
+    padding: 5px 10px;
+    border: 1.5px solid var(--sketch-stroke);
+    border-radius: var(--sketch-radius-chip);
+    background: var(--sketch-fill-soft);
+    color: var(--sketch-ink);
+    box-shadow: var(--sketch-shadow-sm);
   }
 
   /* exposure level indicator: −3 … +3 */
@@ -688,16 +688,16 @@ const main = [
     position: relative;
     display: grid;
     gap: 4px;
-    font: 500 10px/1 var(--mono);
-    color: var(--hud);
+    font: 600 10px/1 var(--mono);
+    color: var(--sketch-ink);
   }
 
   .meter .scale {
     position: relative;
     height: 16px;
     background:
-      repeating-linear-gradient(90deg, var(--hud-line) 0 1px, transparent 1px calc(100% / 18)) 0 100% / 100% 6px no-repeat,
-      repeating-linear-gradient(90deg, var(--hud) 0 1.5px, transparent 1.5px calc(100% / 6)) 0 100% / calc(100% + 1.5px) 12px no-repeat;
+      repeating-linear-gradient(90deg, color-mix(in srgb, var(--sketch-stroke) 42%, transparent) 0 1px, transparent 1px calc(100% / 18)) 0 100% / 100% 6px no-repeat,
+      repeating-linear-gradient(90deg, var(--sketch-stroke) 0 1.5px, transparent 1.5px calc(100% / 6)) 0 100% / calc(100% + 1.5px) 12px no-repeat;
   }
 
   .meter .caret {
@@ -708,12 +708,12 @@ const main = [
     height: 0;
     margin-left: -6px;
     border: 6px solid transparent;
-    border-top-color: var(--brand);
+    border-top-color: var(--sketch-accent);
     transition: left 0.25s ease;
   }
 
   .meter:global(.off) .caret {
-    border-top-color: #f0c46b;
+    border-top-color: #d9822b;
   }
 
   .meter .labels {
@@ -722,7 +722,8 @@ const main = [
   }
 
   .sl-badges {
-    color: var(--brand);
+    color: var(--sketch-accent);
+    font-weight: 700;
   }
 
   .sl-hist {
@@ -732,8 +733,9 @@ const main = [
     width: 144px;
     height: 56px;
     display: block;
-    border-radius: 2px;
-    background: var(--hud-bg);
+    border-radius: 4px;
+    border: 1px solid color-mix(in srgb, var(--sketch-stroke) 45%, transparent);
+    background: rgba(13, 20, 28, 0.88);
   }
 
   .sl-bottom {
@@ -750,22 +752,23 @@ const main = [
   .sl-meter {
     width: 100%;
     padding: 12px 14px 8px;
-    border-radius: var(--radius-sm);
-    background: var(--hud-bg);
-    -webkit-backdrop-filter: blur(6px);
-    backdrop-filter: blur(6px);
+    border: 1.5px solid var(--sketch-stroke);
+    border-radius: var(--sketch-radius-card);
+    background: var(--sketch-fill-soft);
+    box-shadow: var(--sketch-shadow-sm);
   }
 
   .sl-chip {
     max-width: 100%;
-    padding: 6px 12px;
-    border-radius: 999px;
+    padding: 6px 13px;
+    border-radius: var(--sketch-radius-chip);
     font: 700 12px/1.35 var(--body);
     letter-spacing: 0;
     text-align: center;
-    color: var(--hud);
-    background: rgba(8, 12, 14, 0.72);
-    border: 1px solid var(--hud-line);
+    color: var(--sketch-ink);
+    background: var(--sketch-fill-soft);
+    border: 1.5px solid var(--sketch-stroke);
+    box-shadow: var(--sketch-shadow-sm);
   }
 
   .sl-chip:empty {
@@ -773,18 +776,24 @@ const main = [
   }
 
   .sl-chip[data-level="bad"] {
-    border-color: #ff8a7a;
-    color: #ffc9c1;
+    border-color: var(--error);
+    color: var(--error);
   }
 
   .sl-chip[data-level="warn"] {
+    border-color: #b77614;
+    color: #8a5607;
+  }
+
+  :global(:root[data-theme="dark"]) .sl-chip[data-level="warn"],
+  :global(:root[data-theme="black"]) .sl-chip[data-level="warn"] {
     border-color: #f0c46b;
     color: #ffe2a8;
   }
 
   .sl-chip[data-level="good"] {
-    border-color: #8bd9ac;
-    color: #c6f0d6;
+    border-color: var(--ok);
+    color: var(--ok);
   }
 
   .sl-mission-bar {

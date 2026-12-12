@@ -135,11 +135,11 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
     position: sticky;
     top: 0;
     z-index: 50;
-    background: var(--header-bg);
-    -webkit-backdrop-filter: blur(12px);
-    backdrop-filter: blur(12px);
-    border-bottom: 1px solid var(--line);
-    transition: background-color 0.35s, border-color 0.35s, color 0.35s;
+    background: var(--sketch-fill);
+    color: var(--sketch-ink);
+    border-bottom: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 28%, transparent);
+    box-shadow: 0 2px 0 var(--sketch-line);
+    transition: background-color 0.3s, border-color 0.3s, color 0.3s, box-shadow 0.3s;
     view-transition-name: site-header;
   }
 
@@ -150,16 +150,14 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
     color: var(--on-dark);
     background: linear-gradient(rgba(6, 16, 20, 0.62), rgba(6, 16, 20, 0.25) 70%, rgba(6, 16, 20, 0)) padding-box;
     border-bottom-color: transparent;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
+    box-shadow: none;
   }
 
   .site-header.overlay.scrolled {
-    color: var(--ink);
-    background: var(--header-bg);
-    border-bottom-color: var(--line);
-    -webkit-backdrop-filter: blur(12px);
-    backdrop-filter: blur(12px);
+    color: var(--sketch-ink);
+    background: var(--sketch-fill);
+    border-bottom-color: color-mix(in srgb, var(--sketch-stroke) 28%, transparent);
+    box-shadow: 0 2px 0 var(--sketch-line);
   }
 
   .bar {
@@ -170,7 +168,7 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 24px;
+    gap: 18px;
   }
 
   .brand {
@@ -224,7 +222,7 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
     padding: 0;
     display: flex;
     align-items: center;
-    gap: clamp(14px, 2.2vw, 30px);
+    gap: clamp(12px, 1.8vw, 24px);
   }
 
   .nav a:not(.cta) {
@@ -232,18 +230,19 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
     text-decoration: none;
     line-height: 1.3;
     padding-block: 8px;
+    white-space: nowrap;
     color: inherit;
     transition: opacity 0.2s, transform 0.25s;
   }
 
   .nav a:not(.cta):hover {
-    transform: translateY(-1px);
+    transform: translateY(-1px) rotate(-0.35deg);
   }
 
   .nav .en {
     font: 700 10px/1.3 var(--latin);
     letter-spacing: 0.18em;
-    color: var(--accent);
+    color: var(--sketch-accent);
     text-transform: uppercase;
   }
 
@@ -262,59 +261,105 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
     bottom: -2px;
     height: 3px;
     width: 0;
-    border-radius: 3px;
-    background: var(--brand);
+    border-radius: 99px 10px 99px 12px / 5px 99px 6px 99px;
+    background: var(--sketch-accent);
     opacity: 0;
     transition: transform 0.45s cubic-bezier(0.2, 0.8, 0.2, 1), width 0.45s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.3s;
     pointer-events: none;
   }
 
-  .cta {
-    padding: 12px 18px;
-    font-size: 13px;
+  .overlay:not(.scrolled) .indicator {
+    background: var(--brand);
   }
 
-  .language-switch { margin-left: auto; padding: 9px 12px; border: 1px solid currentColor; border-radius: 999px; font-size: 13px; font-weight: 700; line-height: 1.2; text-decoration: none; white-space: nowrap; }
+  .cta {
+    padding: 11px 17px;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+
+  .language-switch {
+    position: relative;
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 7px 12px;
+    border: 1.5px solid var(--sketch-stroke);
+    border-radius: var(--sketch-radius-pill);
+    background: var(--sketch-fill);
+    color: var(--sketch-ink);
+    box-shadow: var(--sketch-shadow-sm);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.2;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: background-color 0.18s, border-color 0.18s, color 0.18s, transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1);
+  }
 
   .menu-btn {
+    position: relative;
     display: none;
     appearance: none;
     text-decoration: none;
-    background: none;
-    border: 1.5px solid currentColor;
-    border-radius: 999px;
-    padding: 10px 14px;
+    min-height: 40px;
+    background: var(--sketch-fill);
+    color: var(--sketch-ink);
+    border: 1.5px solid var(--sketch-stroke);
+    border-radius: var(--sketch-radius-chip);
+    box-shadow: var(--sketch-shadow-sm);
+    padding: 9px 14px;
     gap: 10px;
     align-items: center;
+    justify-content: center;
     cursor: pointer;
-    color: inherit;
     font: 700 11px/1 var(--latin);
     letter-spacing: 0.16em;
+    transition: background-color 0.18s, border-color 0.18s, color 0.18s, transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1);
   }
 
-  /* A quiet glass rim on the small controls; the header supplies the existing blur. */
-  .language-switch, .menu-btn {
-    background: var(--raise);
-    background: linear-gradient(145deg, rgba(255, 255, 255, 0.3), rgba(255, 255, 255, 0.02)), color-mix(in srgb, var(--raise) 88%, transparent);
-    border-color: var(--line-strong);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38), 0 2px 8px rgba(0, 0, 0, 0.07);
+  .language-switch::before,
+  .menu-btn::before {
+    content: '';
+    position: absolute;
+    inset: 1.5px 2px 1px 2px;
+    border: 1px solid var(--sketch-line);
+    border-radius: var(--sketch-radius-outline-pill);
+    pointer-events: none;
   }
 
-  .overlay:not(.scrolled):not(.open) .language-switch,
-  .overlay:not(.scrolled):not(.open) .menu-btn {
-    background: linear-gradient(145deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.03)), rgba(8, 17, 26, 0.72);
-    border-color: rgba(255, 255, 255, 0.45);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 3px 12px rgba(0, 0, 0, 0.18);
+  .language-switch:hover {
+    background: var(--sketch-fill-hover);
+    border-color: var(--sketch-accent);
+    color: var(--sketch-accent);
+    transform: translateY(-1px) rotate(0.45deg);
   }
 
-  .overlay:not(.scrolled):not(.open) .language-switch:hover {
-    color: var(--on-dark);
+  .menu-btn:hover {
+    background: var(--sketch-fill-hover);
+    border-color: var(--sketch-accent);
+    color: var(--sketch-accent);
+    transform: translateY(-1px) rotate(-0.45deg);
   }
 
-  @media (prefers-reduced-transparency: reduce) {
-    .language-switch, .menu-btn { background: var(--raise); }
-    .overlay:not(.scrolled):not(.open) .language-switch,
-    .overlay:not(.scrolled):not(.open) .menu-btn { background: #0c1b25; }
+  .open .menu-btn {
+    background: var(--sketch-active-bg);
+    border-color: var(--sketch-accent);
+    color: var(--sketch-accent);
+  }
+
+  .language-switch:focus-visible,
+  .menu-btn:focus-visible {
+    outline: 2.5px solid var(--sketch-accent);
+    outline-offset: 2px;
+  }
+
+  @media (pointer: coarse) {
+    .language-switch,
+    .menu-btn {
+      min-height: 44px;
+    }
   }
 
   .menu-icon {
@@ -344,15 +389,16 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
       display: inline-flex;
     }
 
-    /* absolute, not fixed: the header's backdrop-filter would trap a fixed child inside the bar */
+    /* Positioned under the bar so the drawer always fills the remaining viewport height. */
     .nav {
       position: absolute;
       top: 100%;
       left: 0;
       right: 0;
       height: calc(100dvh - var(--header-h));
-      background: var(--band);
-      color: var(--ink);
+      background: var(--sketch-fill);
+      color: var(--sketch-ink);
+      border-top: 1.5px dashed var(--sketch-line);
       padding: 24px var(--gutter) 40px;
       overflow-y: auto;
       visibility: hidden;
@@ -388,13 +434,13 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
 
     .nav a:not(.cta) {
       padding-block: 18px;
-      border-bottom: 1px solid rgba(27, 54, 61, 0.18);
+      border-bottom: 1.5px dashed var(--sketch-line);
     }
 
     .nav .en,
     .overlay:not(.scrolled) .nav .en {
-      color: var(--ink);
-      opacity: 0.7;
+      color: var(--sketch-accent);
+      opacity: 1;
     }
 
     .nav .ja {
@@ -413,18 +459,17 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
       width: 100%;
       padding: 18px;
       font-size: 16px;
-      background: var(--ink);
-      border-color: var(--ink);
-      color: var(--on-ink);
+      background: var(--brand);
+      border-color: var(--sketch-stroke);
+      color: var(--on-accent);
     }
 
     .open.site-header,
     .open.site-header.overlay {
-      background: var(--band);
-      color: var(--ink);
+      background: var(--sketch-fill);
+      color: var(--sketch-ink);
       border-bottom-color: transparent;
-      -webkit-backdrop-filter: none;
-      backdrop-filter: none;
+      box-shadow: none;
     }
   }
 
@@ -439,9 +484,10 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
     .brand { gap: 8px; }
     .brand-ja { font-size: 17px; letter-spacing: .16em; white-space: nowrap; }
     .mark { width: 36px; height: 36px; }
-    .language-switch { padding: 9px; font-size: 12px; }
+    .language-switch { padding: 8px 11px; font-size: 12px; }
     .menu-label { display: none; }
-    .menu-btn { padding: 11px; }
+    .menu-btn { min-width: 44px; padding: 11px; border-radius: var(--sketch-radius-round); }
+    .menu-btn::before { border-radius: 47% 53% 49% 51% / 52% 48% 51% 49%; }
   }
 
   :global(html.menu-open) {
