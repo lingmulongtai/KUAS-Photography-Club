@@ -252,8 +252,6 @@ export async function startHome(driver?: SceneDriver) {
   const liveWeatherToggle = hero.querySelector<HTMLButtonElement>('[data-live-weather-toggle]');
   const liveWeatherLabel = hero.querySelector<HTMLElement>('[data-live-weather-label]');
   const liveWeatherMeta = hero.querySelector<HTMLElement>('[data-live-weather-meta]');
-  const shareButton = hero.querySelector<HTMLButtonElement>('[data-share-view]');
-  const shareToast = hero.querySelector<HTMLElement>('[data-share-toast]');
   const contextNotice = hero.querySelector<HTMLElement>('[data-context-lost]');
   const cinemaToggle = hero.querySelector<HTMLButtonElement>('[data-cinema-toggle]');
   const cinemaCurtain = hero.querySelector<HTMLElement>('[data-cinema-curtain]');
@@ -550,7 +548,6 @@ export async function startHome(driver?: SceneDriver) {
   const dockExploreBtn = hero.querySelector<HTMLButtonElement>('[data-dock-explore]');
   const dockCinemaBtn = hero.querySelector<HTMLButtonElement>('[data-dock-cinema]');
   const dockRideBtn = hero.querySelector<HTMLButtonElement>('[data-dock-ride]');
-  const dockShareBtn = hero.querySelector<HTMLButtonElement>('[data-dock-share]');
   const dockExitBtn = hero.querySelector<HTMLButtonElement>('[data-dock-exit]');
   const rideToggle = hero.querySelector<HTMLButtonElement>('[data-ride-toggle]');
   const rideHud = hero.querySelector<HTMLElement>('[data-ride-hud]');
@@ -615,10 +612,6 @@ export async function startHome(driver?: SceneDriver) {
     playRaf = 0;
     if (sky.playing) sky.stopPlay(jstMinutes(new Date()), performance.now());
     syncPlayUi();
-    if (shareButton) {
-      shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
-      shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
-    }
   };
   const stepPlay = () => {
     if (!sky.playing) { playRaf = 0; syncPlayUi(); return; }
@@ -632,10 +625,6 @@ export async function startHome(driver?: SceneDriver) {
     sky.play(TIMELAPSE_SPEEDS[speedIndex], jstMinutes(new Date()), performance.now());
     syncNowButtons(false);
     syncPlayUi();
-    if (shareButton) {
-      shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
-      shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
-    }
     if (!playRaf) playRaf = requestAnimationFrame(stepPlay);
   };
   playButton?.addEventListener('click', () => {
@@ -646,10 +635,6 @@ export async function startHome(driver?: SceneDriver) {
     speedIndex = (speedIndex + 1) % TIMELAPSE_SPEEDS.length;
     sky.setSpeed(TIMELAPSE_SPEEDS[speedIndex], jstMinutes(new Date()), performance.now());
     syncPlayUi();
-    if (shareButton) {
-      shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
-      shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
-    }
   });
   dateInput?.addEventListener('change', () => {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateInput.value);
@@ -1250,7 +1235,6 @@ export async function startHome(driver?: SceneDriver) {
           hero.classList.remove('is-finishing-3d');
           hero.classList.add('is-ready'); spotSelect.disabled=false;exploreToggle.disabled=false;exploreHelp.disabled=false;timeSlider.disabled=false;skyToggle.disabled=false;
           if (liveWeatherToggle) liveWeatherToggle.disabled = false;
-          if (shareButton) shareButton.disabled = false;
           if (cinemaToggle) cinemaToggle.disabled = false;
           if (minimalToggle) minimalToggle.disabled = false;
           if (rideToggle) rideToggle.disabled = false;
@@ -1736,10 +1720,6 @@ export async function startHome(driver?: SceneDriver) {
       requestAnimationFrame(positionTour);
     }
     syncPlayUi();
-    if (shareButton) {
-      shareButton.title = en ? 'Copy link to this view' : 'この視点のリンクをコピー';
-      shareButton.setAttribute('aria-label', en ? 'Share this view' : 'この視点を共有');
-    }
     syncCinemaLabels();
     if (minimalToggle) {
       minimalToggle.textContent = en ? 'View' : '鑑賞';
@@ -1853,65 +1833,6 @@ export async function startHome(driver?: SceneDriver) {
       syncLiveWeatherUi();
       invalidateStage?.();
     }
-  });
-  let shareToastTimer = 0;
-  const showShareToast = (msg: string) => {
-    if (!shareToast) return;
-    shareToast.textContent = msg;
-    shareToast.hidden = false;
-    shareToast.classList.add('is-shown');
-    clearTimeout(shareToastTimer);
-    shareToastTimer = window.setTimeout(() => {
-      shareToast.classList.remove('is-shown');
-      shareToast.hidden = true;
-    }, 2600);
-  };
-  shareButton?.addEventListener('click', async () => {
-    if (!demo) return;
-    const base = demo.getShareState();
-    const customDate = Boolean(selectedYmd);
-    const customTime = !sky.live || sky.playing || customDate;
-    const { encodeViewHash } = await import('./view-share');
-    const hash = encodeViewHash({
-      ...base,
-      ...(customDate && selectedYmd ? { d: formatYmd(selectedYmd) } : {}),
-      ...(customTime ? { t: wrapDay(shown()) } : {}),
-      s: seasonSelect.value as Season,
-    });
-    const url = `${location.origin}${location.pathname}${location.search}${hash}`;
-    if (coarse && typeof navigator.share === 'function') {
-      try {
-        await navigator.share({ title: document.title, url });
-        return;
-      } catch (err) {
-        if ((err as { name?: string })?.name === 'AbortError') return;
-      }
-    }
-    let copied = false;
-    if (navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(url);
-        copied = true;
-      } catch { /* fallback below */ }
-    }
-    if (!copied) {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = url;
-        ta.setAttribute('readonly', '');
-        ta.style.cssText = 'position:fixed;left:-9999px';
-        document.body.appendChild(ta);
-        ta.select();
-        copied = document.execCommand('copy');
-        ta.remove();
-      } catch { /* fallback below */ }
-    }
-    if (!copied && typeof history !== 'undefined') history.replaceState(history.state, '', hash);
-    showShareToast(
-      copied
-        ? (en ? 'View link copied' : '視点リンクをコピーしました')
-        : (en ? 'View link updated in address bar' : '視点リンクをURLに設定しました'),
-    );
   });
   exploreToggle.addEventListener('click',()=>demo?.setExploring(!demo.exploring));
   const hasScrollableAncestorY = (start: Element | null, deltaY: number): boolean => {
@@ -2076,7 +1997,6 @@ export async function startHome(driver?: SceneDriver) {
     if (rideActive) stopRideUI(false, true);
     else void startRideUI();
   });
-  dockShareBtn?.addEventListener('click', () => shareButton?.click());
   dockExitBtn?.addEventListener('click', () => setMinimal(false, true));
   rideToggle?.addEventListener('click', () => {
     if (rideActive) stopRideUI(false, true);
