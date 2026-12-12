@@ -54,6 +54,8 @@ export interface EffectBudget {
   bloomMaxWidth: number;
   /** Traffic simulation update frequency cap (Hz). */
   carsHz: number;
+  /** Fraction of city vehicles actively simulated per frame (0.15..1.0). */
+  carsFraction: number;
   /** Forest tile cache byte budget. */
   forestCacheBytes: number;
   /** Maximum cached off-center terrain grids. */
@@ -135,6 +137,7 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     msaaSamples: 0,
     bloomMaxWidth: 640,
     carsHz: 15,
+    carsFraction: 0.28,
     forestCacheBytes: 6_000_000,
     terrainCacheLimit: 1,
   },
@@ -153,6 +156,7 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     msaaSamples: 2,
     bloomMaxWidth: 960,
     carsHz: 30,
+    carsFraction: 0.55,
     forestCacheBytes: 10_000_000,
     terrainCacheLimit: 2,
   },
@@ -171,6 +175,7 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     msaaSamples: 4,
     bloomMaxWidth: 1280,
     carsHz: 60,
+    carsFraction: 1,
     forestCacheBytes: 16_000_000,
     terrainCacheLimit: 3,
   },
@@ -189,6 +194,7 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     msaaSamples: 4,
     bloomMaxWidth: 1280,
     carsHz: 60,
+    carsFraction: 1,
     forestCacheBytes: 22_000_000,
     terrainCacheLimit: 3,
   },

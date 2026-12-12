@@ -164,6 +164,11 @@ export class CampusBuilder {
     g.setAttribute('normal',new THREE.Float32BufferAttribute(this.normals,3));
     g.setAttribute('aMat',new THREE.Float32BufferAttribute(this.materials,1));
     g.setAttribute('aCell',new THREE.Float32BufferAttribute(this.cells,2));
+    // Drop the large intermediate JS number arrays immediately once copied to typed buffers.
+    this.positions.length=0;
+    this.normals.length=0;
+    this.materials.length=0;
+    this.cells.length=0;
     g.computeBoundingSphere();g.userData.parts=this.parts;
     return g;
   }

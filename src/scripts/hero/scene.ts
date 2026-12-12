@@ -333,6 +333,7 @@ export function createHero(
   const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points]);
   let setTerrainCacheLimit: ((limit: number) => void) | null = null;
   let setForestCacheLimit: ((bytes: number) => void) | null = null;
+  let setCarsFraction: ((fraction: number) => void) | null = null;
   const applyQualityTier = () => {
     const eff = adaptiveQuality.effects;
     el.dataset.qualityTier = String(adaptiveQuality.tier);
@@ -348,6 +349,7 @@ export function createHero(
     });
     setTerrainCacheLimit?.(eff.terrainCacheLimit);
     setForestCacheLimit?.(eff.forestCacheBytes);
+    setCarsFraction?.(eff.carsFraction);
   };
   applyQualityTier();
   let labelLanguage = opts.lang ?? 'ja';
@@ -682,6 +684,8 @@ export function createHero(
     const normalNear = textureFor(meta.near);
     const regionalNormal = meta.arashiyama ? textureFor(meta.arashiyama.elevation) : undefined;
     const outerNormal = outer && meta.outer ? textureFor(meta.outer) : undefined;
+    // Drop raw DEM normal arrays from the outer async closure once uploaded into DataTextures.
+    for (const k of Object.keys(maps)) delete maps[k];
     await yieldToBrowser();
     const basin=await basinPhoto;
     const terrain = buildTerrain(env, hf, VIEW.eye, {
@@ -871,6 +875,9 @@ export function createHero(
     const [cover, forestBiome] = await Promise.all([treeCover, forestBiomePromise]);
     const hadCover = Boolean(cover);
     const woodlandRaster = await buildWoodlandTextureAsync(woodlandData.polygons, meta.aerialWide.box, cover, renderer.capabilities.maxTextureSize);
+    // Drop the 6.86 MB raw tree-cover raster and decoded woodland polygons once rasterized.
+    if (cover) (cover as { cells: Uint8Array }).cells = new Uint8Array(0);
+    woodlandData.polygons.length = 0;
     await yieldToBrowser();
     terrain.uniforms.uWoodland.value = woodlandRaster.texture;
     terrain.uniforms.uWoodlandBox.value.set(...woodlandRaster.box);
@@ -997,6 +1004,10 @@ export function createHero(
         return outerExcluded(x, z) ? 18 : 0;
       };
     }
+    // Release top-level decoded building arrays held by the outer async closure; per-tile detail lists own their copies.
+    buildings.boxes.length = 0;
+    buildings.polys.length = 0;
+    modeledBuildings.polys.length = 0;
     const forestMaskBox=regions.reduce<Box>((a,{meta:{box:b}})=>[Math.min(a[0],b[0]),Math.min(a[1],b[1]),
       Math.max(a[2],b[2]),Math.max(a[3],b[3])],BUILDINGS_BOX);
     const roadsAndWater = infrastructureMask(lines, forestMaskBox,await coreForestBits);
@@ -1190,6 +1201,8 @@ export function createHero(
     labels = createLabels(el, hf, (id) => opts.onAction?.(id), opts.avoid, opts.trips, labelLanguage);
     const lamps = await prepareSteps(buildLampsSteps(env,streetGround,lines,opts.quality));
     const cars = await prepareSteps(buildCarsSteps(env,hf,lines,opts.quality,roadHeight));
+    setCarsFraction = cars.setActiveFraction;
+    cars.setActiveFraction(adaptiveQuality.effects.carsFraction);
     pointLayers.push(lamps.uniforms, cars.uniforms);
     kyotoLamps = lamps.points;
     releaseObjectGeometriesOnUpload(lamps.points, { skipBounds: true });
@@ -1630,9 +1643,11 @@ export function createHero(
     schedulePostOpenUpgrade(async () => {
       await loadRailways();
     }, 2);
-    schedulePostOpenUpgrade(async () => {
-      await Promise.all([loadOverview('south'), loadOverview('osaka'), loadOverview('north'), loadOverview('tamba')]);
-    }, 3);
+    if (!coarse) {
+      schedulePostOpenUpgrade(async () => {
+        await Promise.all([loadOverview('south'), loadOverview('osaka'), loadOverview('north'), loadOverview('tamba')]);
+      }, 3);
+    }
     schedulePostOpenUpgrade(async () => {
       const rig = ensureBirdRig();
       rig.setVisible(false);
@@ -1722,6 +1737,9 @@ export function createHero(
       warmRegionalOnInteract = undefined;
       warmDeferredSurveys();
       void ensureRegionalGround?.();
+      if (coarse) {
+        void Promise.all([loadOverview('south'), loadOverview('osaka'), loadOverview('north'), loadOverview('tamba')]);
+      }
     };
     async function loadOverview(area:'south'|'osaka'|'north'|'tamba') {
       try {
@@ -3405,7 +3423,8 @@ export function createHero(
     }
     updateStation?.();
     updateGroundRelief?.(camera.position.x,camera.position.z);
-    const detail = env.uHighlight.value > 0.02;
+    const nearCampus = mode === 'campus' || flight?.to === 'campus' || camera.position.distanceToSquared(campus) < 2200 * 2200;
+    const detail = env.uHighlight.value > 0.02 && nearCampus;
     if(detail)ensureCampusModel?.();
     if (campusModel && campusModel.visible !== detail) {
       campusModel.visible = detail;
