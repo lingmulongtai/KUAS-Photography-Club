@@ -140,18 +140,17 @@ export async function startHome(driver?: SceneDriver) {
   const exploreHelp=hero.querySelector<HTMLButtonElement>('.explore-help')!;
   const exploreGuideTourBtn=hero.querySelector<HTMLButtonElement>('[data-tour-reopen]');
   const mobileExplore=matchMedia('(max-width: 900px)');
-  let mobileGuideOpen=false;
+  let exploreGuideOpen = false;
   let tourOpen = false;
   const updateExploreGuide = () => {
-    const exploring=hero.classList.contains('is-exploring');
-    const visible=exploring && (!mobileExplore.matches || mobileGuideOpen);
-    exploreGuide.hidden=!visible;
-    const mobileInExplore = exploring && mobileExplore.matches;
+    const exploring = hero.classList.contains('is-exploring');
+    const visible = exploring && exploreGuideOpen;
+    exploreGuide.hidden = !visible;
     exploreHelp.hidden = hero.classList.contains('no-3d');
-    exploreHelp.textContent = mobileInExplore ? (en ? 'Help' : '操作説明') : (en ? 'Guide' : '使い方');
-    exploreHelp.setAttribute('aria-controls', mobileInExplore ? 'explore-guide' : 'map-tour');
-    exploreHelp.setAttribute('aria-expanded', String(mobileInExplore ? visible : tourOpen));
-    if (visible) stage.setAttribute('aria-describedby','explore-guide');
+    exploreHelp.textContent = en ? 'Guide' : '使い方';
+    exploreHelp.setAttribute('aria-controls', exploring ? 'explore-guide' : 'map-tour');
+    exploreHelp.setAttribute('aria-expanded', String(exploring ? visible : tourOpen));
+    if (visible) stage.setAttribute('aria-describedby', 'explore-guide');
     else stage.removeAttribute('aria-describedby');
     demo?.invalidateLabels?.();
   };
@@ -171,10 +170,10 @@ export async function startHome(driver?: SceneDriver) {
     }
     demo?.invalidateLabels?.();
   };
-  exploreHelp.addEventListener('click',()=>{
-    const exploring = hero.classList.contains('is-exploring');
-    if (exploring && mobileExplore.matches) {
-      mobileGuideOpen=!mobileGuideOpen;
+  exploreHelp.addEventListener('click', () => {
+    if (hero.classList.contains('is-exploring')) {
+      exploreGuideOpen = !exploreGuideOpen;
+      if (exploreGuideOpen) setSpaceMousePanelOpen(false);
       updateExploreGuide();
       return;
     }
@@ -182,7 +181,7 @@ export async function startHome(driver?: SceneDriver) {
     else openTour(1, true);
   });
   exploreGuideTourBtn?.addEventListener('click', () => {
-    mobileGuideOpen = false;
+    exploreGuideOpen = false;
     updateExploreGuide();
     openTour(1, true);
   });
@@ -411,6 +410,10 @@ export async function startHome(driver?: SceneDriver) {
     smPanel.hidden = !open;
     smToggle.setAttribute('aria-expanded', String(open));
     if (open) {
+      if (exploreGuideOpen) {
+        exploreGuideOpen = false;
+        updateExploreGuide();
+      }
       if (!smMeterRaf) smMeterRaf = requestAnimationFrame(renderSpaceMouseMeter);
     } else if (smMeterRaf) {
       cancelAnimationFrame(smMeterRaf);
@@ -1277,7 +1280,7 @@ export async function startHome(driver?: SceneDriver) {
           hero.classList.toggle('is-exploring',enabled);exploreToggle.setAttribute('aria-pressed',String(enabled));
           labelExplore(enabled);
           dockExploreBtn?.setAttribute('aria-pressed', String(enabled));
-          mobileGuideOpen=false;
+          exploreGuideOpen = false;
           syncSpaceMouseVisibility();
           updateExploreGuide();
           exploreTouch.hidden=!enabled;
@@ -1429,6 +1432,10 @@ export async function startHome(driver?: SceneDriver) {
     if (enabled) {
       closeTour(false);
       setSpaceMousePanelOpen(false);
+      if (exploreGuideOpen) {
+        exploreGuideOpen = false;
+        updateExploreGuide();
+      }
       card.hidden = true;
       spotCard.hidden = true;
       const t = demo.getTelemetry();
@@ -1681,6 +1688,10 @@ export async function startHome(driver?: SceneDriver) {
     if (rideActive) stopRideUI(false);
     if (minimalActive) setMinimal(false);
     setSpaceMousePanelOpen(false);
+    if (exploreGuideOpen) {
+      exploreGuideOpen = false;
+      updateExploreGuide();
+    }
     if (sky.playing) stopTimelapse();
     if (skyOpen) setSkyOpen(false);
     cinemaStarting = true;
@@ -1948,6 +1959,16 @@ export async function startHome(driver?: SceneDriver) {
       e.preventDefault();
       e.stopImmediatePropagation();
       closeTour(true);
+      return;
+    }
+    if (!cinemaActive && !rideActive && e.key === 'Escape' && exploreGuideOpen && hero.classList.contains('is-exploring')) {
+      if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input:not([type="range"]), textarea, select'))) return;
+      if (hero.querySelector('.cs-wrap.is-open')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      exploreGuideOpen = false;
+      updateExploreGuide();
+      exploreHelp.focus({ preventScroll: true });
       return;
     }
     if (!cinemaActive && rideActive && e.key === 'Escape') {
