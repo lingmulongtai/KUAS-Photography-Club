@@ -614,7 +614,19 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
     if(cache.size>4)cache.delete(cache.keys().next().value!);
     setPositions(prepared);onReady();
   };
-  const cancelRecenter = () => { generation++; };
+  const cancelRecenter = () => { generation++; prefetchGen++; };
+  let prefetchGen = 0;
+  /** Warm the CPU position cache for an upcoming viewpoint without altering the live mesh or active recenter. */
+  const prefetchAsync = async (c: { x: number; z: number }, anchored = false) => {
+    const target = { x: c.x, z: c.z }, key = `${anchored?'travel:':''}${target.x},${target.z}`;
+    if (cache.has(key)) return;
+    const request = ++prefetchGen, startChannel = channel;
+    const prepared = await terrainPositionsAsync(hf, target, segments, startChannel,
+      () => request === prefetchGen && channel === startChannel, (elapsed = 0) => yieldFrameWork(elapsed), anchored);
+    if (!prepared || request !== prefetchGen || channel !== startChannel) return;
+    cache.delete(key);cache.set(key,prepared);
+    if(cache.size>4)cache.delete(cache.keys().next().value!);
+  };
   let currentAerialWide = tex.aerialWide;
   /** Upgrade the wide mountain photo and retarget every placeholder uniform before disposing the previous texture. */
   const setAerialWide = (next: THREE.Texture) => {
@@ -679,5 +691,5 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
     uniforms.uRegionalOn.value = on;
     if (prev !== next) prev.dispose();
   };
-  return { mesh, position, setDistant, uniforms, recenter, recenterAsync, cancelRecenter, prepare, setPhoto, setAerialWide, setAerialCity, setOuterPhoto, setChannel, getRegionalNormal, setRegionalNormal };
+  return { mesh, position, setDistant, uniforms, recenter, recenterAsync, prefetchAsync, cancelRecenter, prepare, setPhoto, setAerialWide, setAerialCity, setOuterPhoto, setChannel, getRegionalNormal, setRegionalNormal };
 }
