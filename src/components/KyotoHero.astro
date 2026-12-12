@@ -75,6 +75,8 @@ const kuasGalleryHref =
       <span class="visually-hidden" role="status" data-place-status></span>
       <span class="area-status" role="status" data-area-status hidden>{en ? 'Loading the surrounding area…' : '周辺の景色を読み込んでいます…'}</span>
       <button type="button" class="explore-toggle" aria-pressed="false" disabled>{en ? 'Explore freely ↗' : '自由散策を始める ↗'}</button>
+      <!-- bird flight toggle -->
+      <button type="button" class="bird-toggle" data-bird-toggle aria-pressed="false" disabled>{en ? 'Fly as a bird' : '鳥になって飛ぶ'}</button>
       <!-- Ride mode is hidden for now (buggy); its code is kept for later. -->
       <button type="button" class="cinema-toggle" data-cinema-toggle aria-pressed="false" disabled title={en ? 'Automated Kyoto cinema tour' : '京都の名所を自動で巡るおまかせ鑑賞モード'}>{en ? 'Cinema' : 'おまかせ'}</button>
       <button type="button" class="minimal-toggle" data-minimal-toggle aria-pressed="false" disabled title={en ? 'Minimal viewer mode (hide page copy)' : '見出しを隠して風景だけを楽しむ鑑賞モード'}>{en ? 'View' : '鑑賞'}</button>
@@ -240,6 +242,17 @@ const kuasGalleryHref =
       <button type="button" data-direction="down" aria-label={en ? 'Move down' : '下降'}>−</button>
     </div>
   </div>
+
+  <!-- bird flight controls -->
+  <aside class="bird-hud" data-bird-hud aria-label={en ? 'Bird flight controls' : '鳥フライト操作'} hidden>
+    <label class="bird-speed">
+      <span class="bird-speed-label" data-bird-speed-label>{en ? 'Speed' : '速度'}</span>
+      <input class="bird-speed-range" type="range" min="0.5" max="3" step="0.1" value="1" data-bird-speed aria-label={en ? 'Flight speed multiplier' : '飛行速度倍率'} />
+      <strong class="bird-speed-val num" data-bird-speed-val>×1.0</strong>
+    </label>
+    <button type="button" class="bird-exit" data-bird-exit>{en ? 'Land' : '降りる'}</button>
+  </aside>
+  <button type="button" class="bird-boost-btn" data-bird-boost aria-label={en ? 'Hold to boost' : '押している間は加速'} hidden>{en ? 'Boost' : '加速'}</button>
 
   <button type="button" class="sky-toggle" aria-expanded="false" aria-controls="hero-sky-chip" aria-label={en ? 'Adjust time and season while viewing the scene' : '景色を見ながら時間と季節を調整'} disabled>
     <svg class="sky-toggle-icon" viewBox="0 0 20 20" aria-hidden="true">
@@ -2937,6 +2950,177 @@ const kuasGalleryHref =
   @media (max-width: 900px), (hover: none) {
     .hero :global(.pin-trips) {
       display: none !important;
+    }
+  }
+
+  /* --- bird flight --- */
+  .bird-toggle {
+    min-height: 36px;
+    padding: 8px 13px;
+    border: 1px solid rgba(190, 239, 240, 0.55);
+    border-radius: 999px;
+    background: linear-gradient(150deg, rgba(146, 225, 227, 0.24), rgba(255, 255, 255, 0.06)), rgba(12, 34, 43, 0.62);
+    color: var(--on-dark);
+    font: 700 12px/1.2 var(--body);
+    box-shadow: inset 0 1px rgba(255, 255, 255, 0.28), 0 4px 14px rgba(0, 0, 0, 0.15);
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+    cursor: pointer;
+  }
+  .bird-toggle[aria-pressed='true'] { border-color: rgba(255, 255, 255, 0.35); background-color: rgba(10, 18, 28, 0.58); }
+  .bird-toggle:hover:not(:disabled) { background-color: rgba(22, 67, 72, 0.72); }
+  .bird-toggle:disabled { opacity: 0.55; cursor: default; }
+  .bird-toggle:focus-visible { outline: 2px solid white; outline-offset: 3px; }
+  .no-3d .bird-toggle, .no-3d .bird-hud, .no-3d .bird-boost-btn { display: none; }
+
+  .bird-hud {
+    position: absolute;
+    z-index: 5;
+    right: max(var(--gutter), calc((100% - var(--maxw)) / 2));
+    bottom: max(22px, env(safe-area-inset-bottom, 0px) + 16px);
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 8px 6px 13px;
+    border-radius: 999px;
+    border: 1px solid rgba(190, 239, 240, 0.34);
+    background: linear-gradient(150deg, rgba(146, 225, 227, 0.16), rgba(255, 255, 255, 0.04)), rgba(8, 16, 28, 0.76);
+    -webkit-backdrop-filter: blur(10px) saturate(1.2);
+    backdrop-filter: blur(10px) saturate(1.2);
+    color: var(--on-dark);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+  }
+  .bird-hud[hidden] { display: none; }
+  .bird-speed {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font: 600 11.5px/1 var(--body);
+    color: rgba(244, 249, 252, 0.9);
+  }
+  .bird-speed-label { white-space: nowrap; opacity: 0.82; }
+  .bird-speed-range {
+    width: 82px;
+    height: 6px;
+    margin: 0;
+    accent-color: var(--brand);
+    cursor: pointer;
+    touch-action: none;
+  }
+  .bird-speed-range:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+  .bird-speed-val {
+    min-width: 34px;
+    text-align: right;
+    font-size: 12px;
+    color: var(--brand);
+  }
+  .bird-exit {
+    appearance: none;
+    min-height: 30px;
+    padding: 0 13px;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--on-dark);
+    font: 700 11.5px/1 var(--body);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.15s, border-color 0.15s;
+  }
+  .bird-exit:hover { background: rgba(255, 255, 255, 0.2); border-color: rgba(255, 255, 255, 0.48); }
+  .bird-exit:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
+  .bird-boost-btn {
+    display: none;
+    position: absolute;
+    z-index: 5;
+    left: max(12px, env(safe-area-inset-left, 0px));
+    bottom: max(14px, env(safe-area-inset-bottom, 0px) + 10px);
+    align-items: center;
+    justify-content: center;
+    min-width: 68px;
+    min-height: 44px;
+    padding: 0 14px;
+    border: 1px solid rgba(190, 239, 240, 0.52);
+    border-radius: 999px;
+    background: rgba(10, 18, 28, 0.8);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+    color: var(--on-dark);
+    font: 700 12.5px/1 var(--body);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.34);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: pointer;
+  }
+  .bird-boost-btn[hidden] { display: none !important; }
+  .bird-boost-btn.is-held { background: var(--brand); border-color: var(--brand); color: var(--on-accent); }
+  .bird-boost-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
+  .hero.is-flying .hero-stage,
+  .hero.is-flying .hero-stage > canvas { touch-action: none; }
+  .hero.is-flying :global(.hero-pin) { pointer-events: none !important; }
+  .hero.is-flying .copy,
+  .hero.is-flying .scrim,
+  .hero.is-flying .scroll-cue,
+  .hero.is-flying .campus-card,
+  .hero.is-flying .spot-card,
+  .hero.is-flying .explore-touch,
+  .hero.is-flying .explore-guide,
+  .hero.is-flying .preset-bar,
+  .hero.is-flying .spacemouse-toggle,
+  .hero.is-flying .spacemouse-panel,
+  .hero.is-flying .camera-motion,
+  .hero.is-flying .hint,
+  .hero.is-flying .hint-note {
+    display: none;
+  }
+  .hero.is-flying .sky-toggle {
+    bottom: calc(max(22px, env(safe-area-inset-bottom, 0px) + 16px) + 54px);
+  }
+  .hero.is-flying.is-sky-open .sky-chip {
+    bottom: calc(max(22px, env(safe-area-inset-bottom, 0px) + 16px) + 100px);
+  }
+  .hero.is-flying .telemetry-rail:not(:empty) { display: block; }
+
+  @media (pointer: coarse), (max-width: 900px) {
+    .bird-boost-btn:not([hidden]) { display: inline-flex; }
+  }
+  @media (max-width: 900px) {
+    :global(body:has(.hero.is-flying.explore-stage-visible:not(.is-tour-step-2)) .site-header.overlay:not(.open)) {
+      display: none;
+    }
+    .bird-toggle {
+      min-height: 32px;
+      padding: 5px 11px;
+      font-size: 11.5px;
+    }
+    .hero.is-flying {
+      grid-template-rows: max(300px, 100svh) auto;
+      grid-template-rows: max(300px, 100dvh) auto;
+    }
+    .hero.is-flying .views { top: calc(env(safe-area-inset-top, 0px) + 8px); }
+    .hero.is-flying .spot-nav { top: calc(env(safe-area-inset-top, 0px) + 55px); }
+    .hero.is-flying .sky-toggle { display: none; }
+    .hero.is-flying .bird-hud {
+      right: max(12px, env(safe-area-inset-right, 0px));
+      bottom: max(14px, env(safe-area-inset-bottom, 0px) + 10px);
+      gap: 8px;
+      padding: 6px 7px 6px 11px;
+    }
+    .hero.is-flying .bird-speed-range { width: 72px; }
+    .hero.is-flying .bird-exit { min-height: 32px; }
+  }
+  @media (max-width: 440px) {
+    .hero.is-flying .bird-speed-label { display: none; }
+    .hero.is-flying .bird-speed-range { width: 68px; }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .bird-toggle, .bird-hud, .bird-boost-btn {
+      background: #0c1b25;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
     }
   }
 </style>

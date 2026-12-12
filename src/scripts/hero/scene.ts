@@ -99,6 +99,17 @@ import {
   type OrbitPivotState,
 } from './free-explore';
 import {
+  BIRD_SPEED_DEFAULT,
+  clampBirdSpeed,
+  createBirdChaseCamera,
+  createInitialBirdState,
+  stepBirdChaseCamera,
+  stepBirdFlight,
+  type BirdChaseCameraState,
+  type BirdFlightState,
+} from './bird-flight';
+import { buildBirdRig, type BirdRig } from './bird-model';
+import {
   capMagnitude,
   createSpaceMouseInput,
   zeroCap,
@@ -172,6 +183,7 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   /** A neighbouring area is loading; all navigation remains available. */
   onAreaLoading?:(loading:boolean)=>void;
   onExplore?:(exploring:boolean)=>void;
+  onBirdFlight?:(flying:boolean)=>void;
   onSpaceMouse?: (status: SpaceMouseStatus, settings: SpaceMouseSettings) => void;
   /** A map destination was selected. */
   onAction?: (destination: HeroDestination) => void;
@@ -216,6 +228,10 @@ export function createHero(
   setLiveWeather(weather: LiveKyotoWeather | null): void;
   setLanguage(lang: 'ja' | 'en'): void;
   setExploring(enabled: boolean): void;
+  setBirdFlight(enabled: boolean, handoverToExplore?: boolean): void;
+  setBirdSpeed(mult: number): void;
+  setBirdBoost(held: boolean): void;
+  readonly flying: boolean;
   setTouchMove(forward: number, side: number, up: number, fast: boolean): void;
   setAnglePreset(preset: 'top' | 'oblique' | 'auto'): void;
   setAltitudePreset(preset: AltitudePreset): void;
@@ -269,6 +285,7 @@ export function createHero(
   // the radial horizon fade so panning never clips the screen center sooner than the edges.
   const DEFAULT_NEAR = 20;
   const RAIL_RIDE_NEAR = 4;
+  const BIRD_NEAR = 4;
   const camera = new THREE.PerspectiveCamera(40, 1, DEFAULT_NEAR, 150000);
   let aircraft: ReturnType<typeof import('./aircraft').buildAircraft> | null = null;
   let aircraftGround: ((x: number, z: number) => number) | undefined;
@@ -382,6 +399,7 @@ export function createHero(
   let travelBounds:Box=[-34000,-19000,13000,20000];
   let orbitObstruction: ((x:number,z:number)=>number) | undefined;
   let orbitCanopy: ((x:number,z:number)=>number) | undefined;
+  let birdBuildingHeight: ((x:number,z:number)=>number) | undefined;
   let terrainRecenter: ((c: { x: number; z: number },anchored?:boolean) => Promise<void>) | null = null;
   let terrainPrefetch: ((c: { x: number; z: number }) => void) | null = null;
   // Kyoto's terrain yields Osaka Bay to the regional ground once its patches are drawn.
@@ -912,6 +930,51 @@ export function createHero(
     env.uBuiltOn.value = 1;
     const buildingsMask = await createBuildingMaskAsync(buildings.boxes, buildings.polys,yieldToBrowser);
     let outerExcluded:(x:number,z:number)=>boolean=()=>false;
+    // Compact 24 m height grid for bird clearance over downtown buildings, Kyoto Tower, and Kyoto Station.
+    {
+      const CELL = 24;
+      const [bx0, bz0, bx1, bz1] = BUILDINGS_BOX;
+      const cols = Math.max(1, Math.ceil((bx1 - bx0) / CELL));
+      const rows = Math.max(1, Math.ceil((bz1 - bz0) / CELL));
+      const grid = new Uint8Array(cols * rows);
+      const stampRect = (x0: number, z0: number, x1: number, z1: number, h: number) => {
+        const hv = Math.min(255, Math.max(0, Math.ceil(h)));
+        if (hv <= 0) return;
+        const c0 = Math.max(0, Math.floor((x0 - bx0) / CELL));
+        const c1 = Math.min(cols - 1, Math.floor((x1 - bx0) / CELL));
+        const r0 = Math.max(0, Math.floor((z0 - bz0) / CELL));
+        const r1 = Math.min(rows - 1, Math.floor((z1 - bz0) / CELL));
+        for (let r = r0; r <= r1; r++) {
+          const base = r * cols;
+          for (let c = c0; c <= c1; c++) {
+            if (hv > grid[base + c]) grid[base + c] = hv;
+          }
+        }
+      };
+      for (const b of buildings.boxes) {
+        const rad = Math.hypot(b.w, b.d) * 0.5 + 4;
+        stampRect(b.x - rad, b.z - rad, b.x + rad, b.z + rad, b.h + (b.roof?.rh ?? 0));
+      }
+      for (const p of buildings.polys) {
+        let px0 = Infinity, pz0 = Infinity, px1 = -Infinity, pz1 = -Infinity;
+        for (let i = 0; i < p.ring.length; i += 2) {
+          px0 = Math.min(px0, p.ring[i]); px1 = Math.max(px1, p.ring[i]);
+          pz0 = Math.min(pz0, p.ring[i + 1]); pz1 = Math.max(pz1, p.ring[i + 1]);
+        }
+        stampRect(px0 - 4, pz0 - 4, px1 + 4, pz1 + 4, p.h);
+      }
+      const towerPos = landmarks.positions.kyotoTower;
+      stampRect(towerPos.x - 36, towerPos.z - 36, towerPos.x + 36, towerPos.z + 36, 132);
+      stampRect(STATION_CENTER.x - 110, STATION_CENTER.z - 80, STATION_CENTER.x + 110, STATION_CENTER.z + 80, 62);
+      birdBuildingHeight = (x, z) => {
+        if (x >= bx0 && x < bx1 && z >= bz0 && z < bz1) {
+          const c = Math.floor((x - bx0) / CELL);
+          const r = Math.floor((z - bz0) / CELL);
+          return grid[r * cols + c];
+        }
+        return outerExcluded(x, z) ? 18 : 0;
+      };
+    }
     const forestMaskBox=regions.reduce<Box>((a,{meta:{box:b}})=>[Math.min(a[0],b[0]),Math.min(a[1],b[1]),
       Math.max(a[2],b[2]),Math.max(a[3],b[3])],BUILDINGS_BOX);
     const roadsAndWater = infrastructureMask(lines, forestMaskBox,await coreForestBits);
@@ -1668,7 +1731,7 @@ export function createHero(
         flight.p3.copy(eye);
         shapeFlightArc(flight);
       }
-      if(!exploring && (flight?.to??mode)==='city'){
+      if(!exploring && !birdFlying && !rideCtrl?.active && (flight?.to??mode)==='city'){
         terrainRecenter?.(eye);
         plantTreesAsync?.(eye,VIEW.bearing);
         ensureCityRegion?.(eye);
@@ -1794,7 +1857,37 @@ export function createHero(
   } | null = null;
   const zoom = createViewZoom();
   let baseFov = camera.fov;
-  const updateZoom = () => { camera.fov = zoom.fov(baseFov); camera.updateProjectionMatrix(); updatePointScale(); };
+  let birdFlying = false;
+  let birdState: BirdFlightState | null = null;
+  let birdChase: BirdChaseCameraState | null = null;
+  let birdRig: BirdRig | null = null;
+  let birdSpeedMult = BIRD_SPEED_DEFAULT;
+  let birdTouchBoost = false;
+  let birdFovResidual = 0;
+  let birdPointerSteer: {
+    id: number;
+    originX: number;
+    originY: number;
+    steerX: number;
+    steerY: number;
+  } | null = null;
+  const birdPosVec = new THREE.Vector3();
+  const birdSurfaceAt = (x: number, z: number) => {
+    const g = groundAt ? groundAt(x, z) : 40;
+    const b = birdBuildingHeight?.(x, z) ?? 0;
+    const c = orbitCanopy?.(x, z) ?? 0;
+    return g + Math.max(b, c);
+  };
+  const ensureBirdRig = () => {
+    if (!birdRig) {
+      birdRig = buildBirdRig(env);
+      scene.add(birdRig.group);
+      void prepare(birdRig.group);
+    }
+    return birdRig;
+  };
+  const currentBirdFov = () => (opts.reducedMotion ? 0 : birdFlying && birdChase ? birdChase.fovOffset : birdFovResidual);
+  const updateZoom = () => { camera.fov = zoom.fov(baseFov) + currentBirdFov(); camera.updateProjectionMatrix(); updatePointScale(); };
   const lookDrag = rotation.state;
   // Lift applied to an orbiting eye this frame, eased so terrain and tree crowns crossing the
   // sightline raise the camera smoothly instead of in steps as it turns.
@@ -2001,7 +2094,7 @@ export function createHero(
             const introOpen =
               typeof document !== 'undefined' && document.documentElement.classList.contains('hero-intro-open');
             const moving = Boolean(value);
-            if (moving && (rideCtrl?.active || cinemaActive || introOpen)) {
+            if (moving && (rideCtrl?.active || birdFlying || cinemaActive || introOpen)) {
               navlibMoving = false;
               return true;
             }
@@ -2040,7 +2133,7 @@ export function createHero(
           case 'view.affine': {
             const introOpen =
               typeof document !== 'undefined' && document.documentElement.classList.contains('hero-intro-open');
-            if (rideCtrl?.active || cinemaActive || introOpen) return true;
+            if (rideCtrl?.active || birdFlying || cinemaActive || introOpen) return true;
             if (!Array.isArray(value) || value.length !== 16) return false;
             if (!exploring) setExploringInternal(true, false, false);
             clearExploreMotion();
@@ -2165,7 +2258,7 @@ export function createHero(
   window.addEventListener('pagehide', onPageHide);
   const keys=new Set<string>();
   const touchMove={forward:0,side:0,up:0,fast:false};
-  const clearKeys=()=>{ heldPointers.clear(); idleCamera.pause(); keys.clear(); touchMove.forward=touchMove.side=touchMove.up=0; touchMove.fast=false; clearExploreMotion(); freeEase=null; };
+  const clearKeys=()=>{ heldPointers.clear(); idleCamera.pause(); keys.clear(); touchMove.forward=touchMove.side=touchMove.up=0; touchMove.fast=false; birdTouchBoost=false; birdPointerSteer=null; el.classList.remove('is-dragging'); clearExploreMotion(); freeEase=null; };
   window.addEventListener('blur',clearKeys);
   document.addEventListener('visibilitychange',()=>{if(document.hidden)clearKeys();});
   el.addEventListener('keydown',e=>{
@@ -2174,7 +2267,49 @@ export function createHero(
       e.preventDefault();keys.add(e.code);
     }
   });
+  const BIRD_KEYS = new Set(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','ShiftLeft','ShiftRight','Space']);
+  window.addEventListener('keydown', (e) => {
+    if (!birdFlying || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    const t = e.target;
+    if (t instanceof HTMLElement && (t.isContentEditable || t.closest('textarea, select, input:not([type="range"])'))) return;
+    if (t instanceof HTMLInputElement && t.type === 'range' && e.code.startsWith('Arrow')) return;
+    if (e.code === 'Space' && t instanceof HTMLElement && t.closest('button, a')) return;
+    if (BIRD_KEYS.has(e.code)) {
+      e.preventDefault();
+      keys.add(e.code);
+    }
+  });
   window.addEventListener('keyup',e=>keys.delete(e.code));
+  // Pointer steering (mouse left-hold drag & touch drag relative to press origin) while in bird flight mode.
+  // Listen on heroControls for start and window for move/end so touch drags work anywhere over the map
+  // (including across map pins) without pointer-capture transfer edge cases.
+  const birdDeadzone = (delta: number, dz: number) =>
+    Math.abs(delta) <= dz ? 0 : Math.sign(delta) * (Math.abs(delta) - dz);
+  heroControls.addEventListener('pointerdown', (e) => {
+    if (!birdFlying) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (birdPointerSteer && e.pointerId !== birdPointerSteer.id) return;
+    const target = e.target as Element | null;
+    if (target?.closest('.bird-hud, .bird-boost-btn, .views, .spot-nav, .sky-chip, .sky-toggle, a, input, select, textarea')) return;
+    if (target?.closest('button') && !target.closest('.pin-trigger')) return;
+    birdPointerSteer = { id: e.pointerId, originX: e.clientX, originY: e.clientY, steerX: 0, steerY: 0 };
+    el.classList.add('is-dragging');
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (!birdFlying || !birdPointerSteer || e.pointerId !== birdPointerSteer.id) return;
+    const radius = Math.min(140, Math.max(70, Math.min(width, height) * 0.22));
+    const dx = birdDeadzone(e.clientX - birdPointerSteer.originX, 8);
+    const dy = birdDeadzone(e.clientY - birdPointerSteer.originY, 8);
+    birdPointerSteer.steerX = THREE.MathUtils.clamp(dx / radius, -1, 1);
+    birdPointerSteer.steerY = THREE.MathUtils.clamp(-dy / radius, -1, 1);
+  });
+  const endBirdPointer = (e: PointerEvent) => {
+    if (!birdPointerSteer || e.pointerId !== birdPointerSteer.id) return;
+    birdPointerSteer = null;
+    el.classList.remove('is-dragging');
+  };
+  window.addEventListener('pointerup', endBirdPointer);
+  window.addEventListener('pointercancel', endBirdPointer);
   el.addEventListener('wheel',e=>{
     if(!exploring)return;
     if(e.ctrlKey||e.metaKey) {
@@ -2220,8 +2355,8 @@ export function createHero(
       ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2), camera);
       if (ray.ray.direction.y > .01) meteors.burst(1);
     },
-    () => !flight,
-    () => !exploring && !rideCtrl?.active && (mode === 'campus' || !!VIEW.orbit),
+    () => !flight && !birdFlying,
+    () => !exploring && !birdFlying && !rideCtrl?.active && (mode === 'campus' || !!VIEW.orbit),
     (ratio) => { zoom.pinch(ratio); updateZoom(); },
     () => true,
     (deltaDeg) => {
@@ -2230,7 +2365,7 @@ export function createHero(
       mustPaint = true;
     },
     {
-      active: () => exploring && !rideCtrl?.active && !flight,
+      active: () => exploring && !birdFlying && !rideCtrl?.active && !flight,
       onPanStart: (clientX, clientY) => {
         freeEase = null;
         clearExploreMotion();
@@ -2495,6 +2630,7 @@ export function createHero(
     spaceMouse.zero();
     resetNavlibMotion();
     recenterPending = false;
+    if (birdFlying) setBirdFlightInternal(false, false);
     if (exploring) {
       exploring = false;
       clearKeys();
@@ -2611,6 +2747,7 @@ export function createHero(
 
   /** Fly to the campus, or to one of the viewpoints over the city. */
   function flyTo(target: 'campus' | HeroView, preserveShare = false) {
+    if (birdFlying) setBirdFlightInternal(false, false);
     if (rideCtrl?.active) stopRideInternal(false, false);
     if (!preserveShare) {
       shareCancelled = true;
@@ -2769,6 +2906,7 @@ export function createHero(
   /** Instant, curtain-ready cut to a viewpoint with regional/terrain preloading (used by Cinema Tour). */
   async function cutTo(target: 'campus' | HeroView, lookOpts?: { yaw?: number; pitch?: number }): Promise<boolean> {
     const cutStartMs = performance.now();
+    if (birdFlying) setBirdFlightInternal(false, false);
     if (rideCtrl?.active) stopRideInternal(false, false);
     shareCancelled = true;
     pendingShareLook = null;
@@ -2927,13 +3065,13 @@ export function createHero(
     }
     if (sm.rawActive || sm.active) mustPaint = true;
     const introOpen = typeof document !== 'undefined' && document.documentElement.classList.contains('hero-intro-open');
-    if (sm.rawActive && !exploring && !rideCtrl?.active && !cinemaActive && !introOpen) {
+    if (sm.rawActive && !exploring && !birdFlying && !rideCtrl?.active && !cinemaActive && !introOpen) {
       setExploringInternal(true, false, false);
     }
     const focus = document.activeElement;
     // Only a keyboard visit to a pin holds the camera; a mouse brushing past one must not.
     const readingPin = focus && labels?.layer.contains(focus) && focus.matches(':focus-visible');
-    if (frameSeconds > 1 || opts.reducedMotion || opts.cameraPaused || flight || waitingForGround || exploring || rideCtrl?.active || heldPointers.size || readingPin ||
+    if (frameSeconds > 1 || opts.reducedMotion || opts.cameraPaused || flight || waitingForGround || exploring || birdFlying || rideCtrl?.active || heldPointers.size || readingPin ||
         introOpen) {
       idleCamera.pause();
     } else if (autoOrbitActive && (mode === 'campus' || !!VIEW.orbit)) {
@@ -2941,6 +3079,12 @@ export function createHero(
     } else {
       // The animation clock caps long frames; camera speed follows real time while the scene is visible.
       idleCamera.step(frameSeconds, lookDrag, mode === 'campus' ? undefined : VIEW.sweep, cinemaActive || autoOrbitActive);
+    }
+    if (!birdFlying && birdFovResidual > 0.005) {
+      birdFovResidual = opts.reducedMotion ? 0 : birdFovResidual * Math.exp(-8 * inputDt);
+      if (birdFovResidual < 0.01) birdFovResidual = 0;
+      updateZoom();
+      mustPaint = true;
     }
     if (rideCtrl?.active && rideSession) {
       orbitLift = null;
@@ -2974,6 +3118,74 @@ export function createHero(
         shadow.setRegion(shadowRegion(VIEW, camera.position, true));
       }
       emitRideState(snapshot);
+    } else if (birdFlying && birdState && birdChase) {
+      orbitLift = null;
+      const pressed = (...codes: string[]) => (codes.some((code) => keys.has(code)) ? 1 : 0);
+      const steerX = THREE.MathUtils.clamp(
+        pressed('KeyD', 'ArrowRight') - pressed('KeyA', 'ArrowLeft') + (birdPointerSteer?.steerX ?? 0),
+        -1,
+        1,
+      );
+      const steerY = THREE.MathUtils.clamp(
+        pressed('KeyS', 'ArrowDown') - pressed('KeyW', 'ArrowUp') + (birdPointerSteer?.steerY ?? 0),
+        -1,
+        1,
+      );
+      const boost = Boolean(pressed('ShiftLeft', 'ShiftRight', 'Space')) || birdTouchBoost;
+      stepBirdFlight(
+        birdState,
+        { steerX, steerY, boost, speedMult: birdSpeedMult },
+        inputDt,
+        birdSurfaceAt,
+        travelBounds,
+      );
+      stepBirdChaseCamera(
+        birdChase,
+        birdState,
+        inputDt,
+        birdSurfaceAt,
+        Boolean(opts.reducedMotion),
+      );
+      birdRig?.update(birdState, inputDt, birdSurfaceAt, Boolean(opts.reducedMotion));
+
+      camera.position.set(birdChase.x, birdChase.y, birdChase.z);
+      lastTarget.set(birdChase.lookX, birdChase.lookY, birdChase.lookZ);
+      const lookDx = birdChase.lookX - birdChase.x;
+      const lookDy = birdChase.lookY - birdChase.y;
+      const lookDz = birdChase.lookZ - birdChase.z;
+      const lookLen = Math.hypot(lookDx, lookDy, lookDz) || 1;
+      const camYaw = Math.atan2(lookDx / lookLen, -lookDz / lookLen) / RAD;
+      const camPitch = Math.asin(THREE.MathUtils.clamp(lookDy / lookLen, -1, 1)) / RAD;
+      const up = cameraUpVector(camYaw, camPitch, birdChase.rollDeg);
+      camera.up.set(up.x, up.y, up.z);
+      if (Math.abs(camera.fov - (zoom.fov(baseFov) + currentBirdFov())) > 0.005) {
+        updateZoom();
+      }
+
+      // Reuse the exact free-explore streaming pipeline around the flying bird.
+      birdPosVec.set(birdState.x, birdState.y, birdState.z);
+      followForest?.(birdPosVec, birdState.yawDeg);
+      if (now >= nextAreaCheck) {
+        ensureCityRegion?.(birdPosVec, birdState.yawDeg);
+        ensureNearbyRegionalPhotos?.(birdPosVec);
+        nextAreaCheck = now + 250;
+      }
+      const agl = Math.max(12, birdState.y - (groundAt ? groundAt(birdState.x, birdState.z) : 40));
+      const moved = freeCenter.distanceTo(birdPosVec);
+      const threshold = recenterThreshold(agl);
+      if (moved > threshold) recenterPending = true;
+      if ((moved > threshold && now - lastRecenterAt > 450) || ((recenterPending || moved > 600) && now - lastRecenterAt > 450)) {
+        freeCenter.copy(birdPosVec);
+        lastRecenterAt = now;
+        recenterPending = false;
+        terrainRecenter?.(birdPosVec, true);
+        prefetchCityRegion?.({
+          x: birdState.x + Math.sin(birdState.yawDeg * RAD) * 1200,
+          z: birdState.z - Math.cos(birdState.yawDeg * RAD) * 1200,
+        });
+        shadow.setRegion(shadowRegion(VIEW, birdPosVec, true));
+      }
+      mustPaint = true;
     } else if(exploring){
       orbitLift = null;
       const pressed=(...codes:string[])=>codes.some(code=>keys.has(code))?1:0;
@@ -3141,7 +3353,7 @@ export function createHero(
     celestial.group.position.copy(camera.position);
     clouds.mesh.position.copy(camera.position);
     let roofsChanged = false;
-    const panorama = mode === 'city' && view === 'shogunzuka' && !flight && !exploring && camera.fov >= baseFov * .82;
+    const panorama = mode === 'city' && view === 'shogunzuka' && !flight && !exploring && !birdFlying && camera.fov >= baseFov * .82;
     let detailPick: { distance: number; build?: () => void } = { distance: Infinity };
     const scheduleDetail = (distance: number, build: () => void) => {
       if (!flight && distance < detailPick.distance) detailPick = { distance, build };
@@ -3236,6 +3448,135 @@ export function createHero(
     opts.onBuilt?.();
   };
 
+  const setBirdFlightInternal = (enabled: boolean, handoverToExplore = true) => {
+    shareCancelled = true;
+    pendingShareLook = null;
+    pendingShareFlightId = 0;
+    freeEase = null;
+    autoOrbitActive = false;
+    if (birdFlying === enabled) return;
+
+    if (enabled) {
+      warmRegionalOnInteract?.();
+      idleCamera.pause();
+      if (rideCtrl?.active) stopRideInternal(false, false);
+      if (waitingForGround) { ++flightRequest; waitingForGround = false; opts.onAreaLoading?.(false); }
+      flight = null;
+      const prevPos = camera.position.clone();
+      const prevDir = lastTarget.clone().sub(camera.position);
+      if (prevDir.lengthSq() < 1e-6) prevDir.set(0, 0, -1);
+      else prevDir.normalize();
+      const prevYaw = Math.atan2(prevDir.x, -prevDir.z) / RAD;
+      const prevPitch = Math.asin(THREE.MathUtils.clamp(prevDir.y, -1, 1)) / RAD;
+      const prevVel = exploring ? { vx: panVel.vx, vy: 0, vz: panVel.vz } : { vx: 0, vy: 0, vz: 0 };
+
+      if (exploring) {
+        exploring = false;
+        clearKeys();
+        opts.onExplore?.(false);
+      } else {
+        clearKeys();
+      }
+      resetLook();
+      zoom.reset();
+      birdFovResidual = 0;
+
+      birdState = createInitialBirdState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, birdSpeedMult);
+      birdChase = createBirdChaseCamera(prevPos, prevDir, prevVel, birdState, birdSurfaceAt);
+      const rig = ensureBirdRig();
+      rig.setVisible(true);
+      rig.update(birdState, 0, birdSurfaceAt, Boolean(opts.reducedMotion));
+
+      birdFlying = true;
+      setNearPlane(BIRD_NEAR);
+      updateZoom();
+      env.uHighlight.value = 1;
+
+      freeCenter.set(birdState.x, birdState.y, birdState.z);
+      lastRecenterAt = performance.now();
+      recenterPending = false;
+      terrainRecenter?.(freeCenter, true);
+      followForest?.(freeCenter, birdState.yawDeg);
+      ensureCityRegion?.(freeCenter, birdState.yawDeg);
+      ensureNearbyRegionalPhotos?.(freeCenter);
+      shadow.setRegion(shadowRegion(VIEW, freeCenter, true));
+      nextAreaCheck = performance.now() + 250;
+
+      el.tabIndex = 0;
+      el.focus({ preventScroll: true });
+      opts.onBirdFlight?.(true);
+      labels?.invalidateLayout();
+      mustPaint = true;
+      opts.onBuilt?.();
+      return;
+    }
+
+    // Exit bird flight; optionally hand over smoothly to free-explore at the current pose & velocity.
+    const exitPos = camera.position.clone();
+    const exitDir = lastTarget.clone().sub(camera.position);
+    if (exitDir.lengthSq() < 1e-6) exitDir.set(0, 0, -1);
+    else exitDir.normalize();
+    const exitYaw = Math.atan2(exitDir.x, -exitDir.z) / RAD;
+    const exitPitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(exitDir.y, -1, 1)) / RAD, -85, 85);
+    const exitVx = birdChase ? birdChase.vx : (birdState?.vx ?? 0);
+    const exitVz = birdChase ? birdChase.vz : (birdState?.vz ?? 0);
+    birdFovResidual = opts.reducedMotion ? 0 : (birdChase?.fovOffset ?? 0);
+
+    birdFlying = false;
+    birdState = null;
+    birdChase = null;
+    clearKeys();
+    birdRig?.setVisible(false);
+    setNearPlane(DEFAULT_NEAR);
+    camera.up.set(0, 1, 0);
+    freeRoll = 0;
+    opts.onBirdFlight?.(false);
+
+    if (handoverToExplore) {
+      resetLook();
+      freePosition.copy(exitPos);
+      freeBearing = exitYaw;
+      freePitch = exitPitch;
+      freeRoll = 0;
+      const floor = groundAt?.(exitPos.x, exitPos.z) ?? 40;
+      if (freePosition.y < floor + 25) {
+        const liftTarget = new THREE.Vector3(
+          THREE.MathUtils.clamp(exitPos.x + exitVx * 0.25, travelBounds[0] + 500, travelBounds[2] - 500),
+          floor + 25,
+          THREE.MathUtils.clamp(exitPos.z + exitVz * 0.25, travelBounds[1] + 500, travelBounds[3] - 500),
+        );
+        if (opts.reducedMotion) {
+          freePosition.copy(liftTarget);
+        } else {
+          freeEase = {
+            t: 0,
+            dur: 0.45,
+            fromPos: exitPos.clone(),
+            toPos: liftTarget,
+            fromPitch: exitPitch,
+            toPitch: Math.min(exitPitch, -4),
+            mode: 'free',
+          };
+        }
+      } else {
+        panVel.vx = THREE.MathUtils.clamp(exitVx, -1800, 1800);
+        panVel.vz = THREE.MathUtils.clamp(exitVz, -1800, 1800);
+      }
+      freeCenter.copy(freePosition);
+      lastRecenterAt = performance.now();
+      recenterPending = false;
+      exploring = true;
+      env.uHighlight.value = 1;
+      el.tabIndex = 0;
+      el.focus({ preventScroll: true });
+      opts.onExplore?.(true);
+    } else {
+      if (!exploring) el.removeAttribute('tabindex');
+    }
+    labels?.invalidateLayout();
+    mustPaint = true;
+  };
+
   const setExploringInternal = (enabled: boolean, preserveShare = false, focusStage = true) => {
     if (!preserveShare) {
       shareCancelled = true;
@@ -3245,6 +3586,10 @@ export function createHero(
     freeEase = null;
     autoOrbitActive = false;
     clearExploreMotion();
+    if (birdFlying) {
+      setBirdFlightInternal(false, enabled);
+      if (enabled) return;
+    }
     if (exploring === enabled) return;
     if (enabled) warmRegionalOnInteract?.();
     idleCamera.pause();
@@ -3397,17 +3742,21 @@ export function createHero(
       labels?.invalidateLayout();
     },
     getShareState(): ViewShareState {
+      const freeActive = exploring || birdFlying;
+      const freePos = birdFlying && birdState ? birdState : freePosition;
+      const freeYaw = birdFlying && birdState ? birdState.yawDeg : freeBearing + lookDrag.yaw;
+      const freeTilt = birdFlying && birdState ? birdState.pitchDeg : THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -85, 85);
       return {
         v: mode === 'campus' ? 'campus' : view,
-        m: exploring ? 'free' : mode,
-        y: exploring ? 0 : lookDrag.yaw,
-        p: exploring ? 0 : lookDrag.pitch,
+        m: freeActive ? 'free' : mode,
+        y: freeActive ? 0 : lookDrag.yaw,
+        p: freeActive ? 0 : lookDrag.pitch,
         z: zoom.scale,
-        ...(exploring
+        ...(freeActive
           ? {
-              fp: [freePosition.x, freePosition.y, freePosition.z],
-              fb: freeBearing + lookDrag.yaw,
-              fk: THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -85, 85),
+              fp: [freePos.x, freePos.y, freePos.z],
+              fb: freeYaw,
+              fk: freeTilt,
             }
           : {}),
         s: season,
@@ -3424,6 +3773,16 @@ export function createHero(
     setExploring(enabled) {
       setExploringInternal(enabled);
     },
+    setBirdFlight(enabled, handoverToExplore = true) {
+      setBirdFlightInternal(enabled, handoverToExplore);
+    },
+    setBirdSpeed(mult) {
+      birdSpeedMult = clampBirdSpeed(mult);
+    },
+    setBirdBoost(held) {
+      birdTouchBoost = birdFlying && Boolean(held);
+    },
+    get flying() { return birdFlying; },
     spaceMouse: {
       connect: () => {
         navlibError = null;
@@ -3569,6 +3928,7 @@ export function createHero(
       cinemaActive = active;
       if (active) {
         autoOrbitActive = false;
+        if (birdFlying) setBirdFlightInternal(false, false);
         if (rideCtrl?.active) stopRideInternal(false);
       }
       if (!active) cancelPendingCut();
@@ -3652,10 +4012,10 @@ export function createHero(
       // then center on the destination/orbit landmark (so wide airports & lakes load crisp edge-to-edge).
       const photoTarget = flight
         ? (flight.t >= 0.45 ? flight.destCenter : undefined)
-        : (!exploring && !rideCtrl?.active && mode === 'city' && VIEW.orbit ? VIEW.orbit.center : undefined);
+        : (!exploring && !birdFlying && !rideCtrl?.active && mode === 'city' && VIEW.orbit ? VIEW.orbit.center : undefined);
       regional?.update(camera.position.x,camera.position.z,camera.position.y,regionalTime,photoTarget,dirX,dirZ,budget,regionalDirection.y);
       bayHandoff.value=regional?.bayHandoffReady()?1:0;
-      const detailEye=flight&&flight.t>=0.48?flight.destCenter:(!exploring&&!rideCtrl?.active&&mode==='city'&&VIEW.orbit?VIEW.orbit.center:camera.position);
+      const detailEye=flight&&flight.t>=0.48?flight.destCenter:(!exploring&&!birdFlying&&!rideCtrl?.active&&mode==='city'&&VIEW.orbit?VIEW.orbit.center:camera.position);
       if(regionalCity){
         regionalCity.update(detailEye.x,detailEye.z,dirX,dirZ,regionalTime,activeRegionBox,camera.position,budget);
       }
@@ -3684,7 +4044,7 @@ export function createHero(
       const drawScene = () => {
         // An unusually wide view can clip a nearby occluder at the corners of the near plane.
         const nearCorner = camera.near * Math.hypot(1, 1 / camera.projectionMatrix.elements[0], 1 / camera.projectionMatrix.elements[5]);
-        if (panoramaCity && mode === 'city' && view === 'shogunzuka' && !flight && !exploring && !rideCtrl?.active && nearCorner < 100)
+        if (panoramaCity && mode === 'city' && view === 'shogunzuka' && !flight && !exploring && !birdFlying && !rideCtrl?.active && nearCorner < 100)
           panoramaCity.render(camera, post.renderScene);
         else post.renderScene();
       };
@@ -3696,7 +4056,7 @@ export function createHero(
       clouds.uniforms.uDepthRes.value.set(post.width, post.height);
       clouds.uniforms.uUseDepth.value = true;
       const compose = () => post.compose(t);
-      const steadySky = mode === 'city' && !flight && !rideCtrl?.active &&
+      const steadySky = mode === 'city' && !flight && !birdFlying && !rideCtrl?.active &&
         cloudFrame.blur[0] === 0 && cloudFrame.blur[1] === 0 &&
         camera.position.y < clouds.weather.base - 150 && clouds.weather.base > 1050;
       const fullPanorama = steadySky && !exploring;
