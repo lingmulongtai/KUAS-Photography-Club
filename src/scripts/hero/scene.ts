@@ -47,8 +47,22 @@ import { buildCampusSteps, campusTreeSpots } from './campus';
 import { buildClouds } from './clouds';
 import { createCloudBlur } from './cloud-blur';
 import { createCloudHistory } from './cloud-history';
-import {CLOUD_STYLES,createCloudClock,createCloudMotion,createCloudShadowMotion,createSunRayMotion,liveCloudWeather} from './cloud-weather';
-import type { LiveKyotoWeather } from '../../lib/jma-weather';
+import {
+  CLOUD_STYLES,
+  atmosphereForWeather,
+  createCloudClock,
+  createCloudMotion,
+  createCloudShadowMotion,
+  createSunRayMotion,
+  estimateCloudDensityAt,
+  lerpWeatherAtmosphere,
+  liveCloudWeather,
+  manualCloudWeather,
+  type WeatherAtmosphere,
+  type WeatherChoice,
+} from './cloud-weather';
+import { buildPrecipitation, createStormFlashState, stepStormFlash } from './precipitation';
+import type { LiveKyotoWeather, WeatherCategory } from '../../lib/jma-weather';
 import { createLookRotation, createViewZoom, mountLookControls, wheelZoomRatio } from './look-controls';
 import {createKamoChannel,kamoMask} from './kamo-channel';
 import {buildBridges} from './bridges';
@@ -104,6 +118,7 @@ import {
 import {
   BIRD_SPEED_DEFAULT,
   clampBirdSpeed,
+  computeWindStreakIntensity,
   createBirdChaseCamera,
   createInitialBirdState,
   stepBirdChaseCamera,
@@ -231,6 +246,7 @@ export function createHero(
   setSeason(season: Season): void;
   setQualityPreset(preset: QualityPreset): void;
   setLiveWeather(weather: LiveKyotoWeather | null): void;
+  setWeatherPreset(choice: WeatherChoice, liveData?: LiveKyotoWeather | null, immediate?: boolean): void;
   setLanguage(lang: 'ja' | 'en'): void;
   setExploring(enabled: boolean): void;
   setBirdFlight(enabled: boolean, handoverToExplore?: boolean): void;
@@ -419,7 +435,9 @@ export function createHero(
   let pixelRatio = 1;
   const pointLayers: { uScale: { value: number }; uDpr: { value: number } }[] = [];
   const snow=buildSnow(env,opts.quality);scene.add(snow.points);
-  const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points]);
+  const precipitation = buildPrecipitation(env, adaptiveQuality.tier);
+  scene.add(precipitation.group);
+  const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points, precipitation.group]);
   let setTerrainCacheLimit: ((limit: number) => void) | null = null;
   let setForestCacheLimit: ((bytes: number) => void) | null = null;
   let setCarsFraction: ((fraction: number) => void) | null = null;
@@ -439,6 +457,7 @@ export function createHero(
     // run out of iterations before distant/high clouds, so tiers may only coarsen, never refine.
     clouds.uniforms.uMarchSteps.value = Math.min(eff.cloudSteps, defaultCloudSteps);
     clouds.setQualityTier(adaptiveQuality.tier);
+    precipitation.setQualityTier(adaptiveQuality.tier);
     cloudBlur.setBudget(eff.cloudScale, eff.cloudMaxPixels);
     waterReflection.setBudget(eff.waterReflectionScale, eff.waterReflectionMaxWidth);
     shadow.setSize(eff.shadowSize);
@@ -666,7 +685,7 @@ export function createHero(
       });
     void elevatedData.catch(()=>{});
     const earlyPrograms: Promise<unknown>[] = [
-      ...[sky.mesh, celestial.group, meteors.group, snow.points, clouds.mesh, clouds.columnMesh, cloudBlur.compositeMesh, cloudHistory.compositeMesh, sunRays.rayMesh, sunRays.compositeMesh].map(prepare),
+      ...[sky.mesh, celestial.group, meteors.group, snow.points, precipitation.rainMesh, precipitation.snowMesh, clouds.mesh, clouds.columnMesh, cloudBlur.compositeMesh, cloudHistory.compositeMesh, sunRays.rayMesh, sunRays.compositeMesh].map(prepare),
       warmRegionUploadProbe(renderer, camera),
     ];
     if (cloudsV2) void clouds.warmupNoise(renderer);
@@ -1907,11 +1926,61 @@ export function createHero(
   let lastStatus = '';
 
   let season:Season=opts.initialShare?.s??'auto';
+  let weatherChoice: WeatherChoice = 'auto';
   let liveWeather:LiveKyotoWeather|null=null;
+  let currentAtmo: WeatherAtmosphere = atmosphereForWeather(null);
+  let fromAtmo: WeatherAtmosphere = atmosphereForWeather(null);
+  let targetAtmo: WeatherAtmosphere = atmosphereForWeather(null);
+  let atmoElapsed = 2.4;
+  const ATMO_TRANSITION_SEC = 2.4;
+  const stormFlash = createStormFlashState();
+  let currentStormFlash = 0;
+  const OVERCAST_GREY = new THREE.Color();
   const SUMMER_ZENITH=new THREE.Color('#0a44b8');
   const SUMMER_MID=new THREE.Color('#3288e0');
   const SUMMER_HORIZON=new THREE.Color('#c8e8fa');
   const SUMMER_DUSK_HORIZON=new THREE.Color('#ff8446');
+
+  const resolveWeatherCategory = (): WeatherCategory | null => {
+    if (weatherChoice === 'auto') return null;
+    if (weatherChoice === 'live') return liveWeather?.category ?? null;
+    return weatherChoice;
+  };
+
+  const applyWeatherChoice = (
+    nextChoice: WeatherChoice,
+    liveData: LiveKyotoWeather | null = null,
+    immediate = false,
+  ) => {
+    weatherChoice = nextChoice;
+    liveWeather = nextChoice === 'live' ? liveData : null;
+    const climate = climateOf(season, jstParts(opts.now()).month);
+    const nextCloud =
+      nextChoice === 'auto'
+        ? null
+        : nextChoice === 'live'
+          ? (liveData ? liveCloudWeather(liveData, liveSeed, climate) : null)
+          : manualCloudWeather(nextChoice, liveSeed, climate);
+    const snap = immediate || Boolean(opts.reducedMotion);
+    clouds.setLiveWeather(nextCloud, snap);
+    const nextCat = resolveWeatherCategory();
+    fromAtmo = { ...currentAtmo };
+    targetAtmo = atmosphereForWeather(nextCat, nextChoice === 'live' ? liveData?.snowIntensity : undefined);
+    atmoElapsed = snap ? ATMO_TRANSITION_SEC : 0;
+    if (snap) currentAtmo = { ...targetAtmo };
+    cloudHistory.invalidate();
+    mustPaint = true;
+  };
+
+  const applySkyWeather = (col: THREE.Color, dim: number, desat: number) => {
+    if (desat > 0.001) {
+      const luma = col.r * 0.2126 + col.g * 0.7152 + col.b * 0.0722;
+      OVERCAST_GREY.setRGB(luma * 0.88, luma * 0.94, luma * 1.06);
+      col.lerp(OVERCAST_GREY, desat);
+    }
+    col.multiplyScalar(dim);
+  };
+
   function applyTime(date: Date, t: number, dt = 0) {
     const sun = sunPosition(date);
     const alt = sun.altitude / RAD;
@@ -1920,7 +1989,21 @@ export function createHero(
     env.uTime.value = t;
     const weights=seasonWeights(season,jstParts(date).month);
     const previousBase=clouds.weather.base;
-    clouds.setClimate(climateOf(season,jstParts(date).month));
+    clouds.setClimate(climateOf(season,jstParts(date).month), !opts.reducedMotion);
+    if (clouds.stepWeather(dt, Boolean(opts.reducedMotion))) {
+      cloudHistory.invalidate();
+      mustPaint = true;
+    }
+    if (atmoElapsed < ATMO_TRANSITION_SEC) {
+      atmoElapsed = opts.reducedMotion ? ATMO_TRANSITION_SEC : Math.min(ATMO_TRANSITION_SEC, atmoElapsed + dt);
+      currentAtmo = lerpWeatherAtmosphere(fromAtmo, targetAtmo, atmoElapsed / ATMO_TRANSITION_SEC);
+      mustPaint = true;
+    } else {
+      currentAtmo = targetAtmo;
+    }
+    currentStormFlash = stepStormFlash(stormFlash, dt, currentAtmo.stormIntensity, Boolean(opts.reducedMotion));
+    if (currentStormFlash > 0.002) cloudHistory.invalidate();
+
     const adjustedView=previousBase!==clouds.weather.base ? currentView(view) : VIEW;
     if(adjustedView.above!==VIEW.above){
       VIEW=adjustedView;
@@ -1936,17 +2019,14 @@ export function createHero(
         shadow.setRegion(shadowRegion(VIEW,eye));
       }
     }
-    const snowWeight = liveWeather && season === 'auto' && liveWeather.snowIntensity > 0
-      ? Math.max(weights.snow, liveWeather.snowIntensity)
+    const explicitWeather = weatherChoice !== 'auto';
+    const snowWeight = season === 'auto' && currentAtmo.groundSnowHint > 0
+      ? Math.max(weights.snow, currentAtmo.groundSnowHint)
       : weights.snow;
     env.uSpring.value=weights.spring;env.uSummer.value=weights.summer;env.uAutumn.value=weights.autumn;env.uSnow.value=snowWeight;
-    snow.points.visible=snowWeight>0;
-    env.uFogDensity.value = !liveWeather ? 4.5e-5
-      : liveWeather.category === 'rain' || liveWeather.category === 'snow' ? 7.0e-5
-      : liveWeather.category === 'storm' ? 6.4e-5
-      : liveWeather.category === 'cloudy' ? 5.4e-5
-      : liveWeather.category === 'clear' ? 3.6e-5
-      : 4.5e-5;
+    // Preserve seasonal winter snow points under Auto; under explicit/live weather use the precipitation layer exclusively.
+    snow.points.visible = !explicitWeather && snowWeight > 0;
+    env.uFogDensity.value = currentAtmo.fogDensity;
     const summerDay=weights.summer*THREE.MathUtils.smoothstep(alt,4,20);
     const summerDusk=weights.summer*THREE.MathUtils.smoothstep(alt,-4,3)*(1-THREE.MathUtils.smoothstep(alt,6,18));
     env.uSunDir.value.set(...directionFrom(sun));
@@ -1961,18 +2041,48 @@ export function createHero(
     if(summerDusk>0){
       env.uHorizon.value.lerp(SUMMER_DUSK_HORIZON,.28*summerDusk);
     }
-    env.uGlow.value.copy(look.glow).multiplyScalar(look.glowAmt);
-    const directSun = look.sunAmt * THREE.MathUtils.smoothstep(alt, -1.2, 1.2) * (1 + .18 * summerDay);
+    const dayWeatherScale = 0.22 + 0.78 * THREE.MathUtils.smoothstep(alt, -5, 10);
+    const skyDim = 1 - (1 - currentAtmo.skyDim) * dayWeatherScale;
+    const skyDesat = currentAtmo.skyDesat * dayWeatherScale;
+    applySkyWeather(env.uZenith.value, skyDim, skyDesat);
+    applySkyWeather(env.uMid.value, skyDim, skyDesat);
+    applySkyWeather(env.uHorizon.value, 1 - (1 - skyDim) * 0.85, skyDesat * 0.9);
+    if (currentStormFlash > 0.002) {
+      env.uZenith.value.r += 0.16 * currentStormFlash;
+      env.uZenith.value.g += 0.20 * currentStormFlash;
+      env.uZenith.value.b += 0.28 * currentStormFlash;
+      env.uMid.value.r += 0.14 * currentStormFlash;
+      env.uMid.value.g += 0.18 * currentStormFlash;
+      env.uMid.value.b += 0.24 * currentStormFlash;
+    }
+    const glowDim = 1 - (1 - currentAtmo.sunDim) * 0.78;
+    env.uGlow.value.copy(look.glow).multiplyScalar(look.glowAmt * glowDim);
+    const directSun = look.sunAmt * THREE.MathUtils.smoothstep(alt, -1.2, 1.2) * (1 + .18 * summerDay) * currentAtmo.sunDim;
     env.uSunLight.value.copy(look.sun).multiplyScalar(directSun);
     shadow.update(env.uSunDir.value, directSun);
     env.uCloudShadowOn.value = directSun > 0 ? 1 : 0;
-    env.uSunbreak.value = directSun > 0 ? THREE.MathUtils.clamp(clouds.weather.cover * 1.55, .35, .85) * THREE.MathUtils.smoothstep(alt, 1.5, 16) : 0;
-    env.uCloudLight.value.copy(look.cloud).multiplyScalar(look.cloudAmt * (1 + .24 * summerDay));
+    env.uSunbreak.value = directSun > 0 ? THREE.MathUtils.clamp(clouds.weather.cover * 1.55, .35, .85) * THREE.MathUtils.smoothstep(alt, 1.5, 16) * currentAtmo.sunDim : 0;
+    env.uCloudLight.value.copy(look.cloud).multiplyScalar(look.cloudAmt * (1 + .24 * summerDay) * currentAtmo.cloudDim);
+    if (currentStormFlash > 0.002) {
+      env.uCloudLight.value.r += 0.95 * currentStormFlash;
+      env.uCloudLight.value.g += 1.05 * currentStormFlash;
+      env.uCloudLight.value.b += 1.35 * currentStormFlash;
+    }
+    precipitation.update({
+      rainIntensity: currentAtmo.rainIntensity,
+      snowIntensity: currentAtmo.snowIntensity,
+      stormIntensity: currentAtmo.stormIntensity,
+      flash: currentStormFlash,
+      nearPlane: camera.near,
+      pxPerM,
+      reducedMotion: Boolean(opts.reducedMotion),
+      dt,
+    });
     env.uCity.value = look.city;
     if (bonfirePoints) bonfirePoints.visible = look.city > 0;
     env.uLit.value = windowsLit(minutes);
     env.uClock.value = minutes / 60;
-    env.uVenus.value = THREE.MathUtils.smoothstep(alt, -8, -2) * (1 - THREE.MathUtils.smoothstep(alt, 1, 5));
+    env.uVenus.value = THREE.MathUtils.smoothstep(alt, -8, -2) * (1 - THREE.MathUtils.smoothstep(alt, 1, 5)) * currentAtmo.sunDim;
 
     const moon = moonPosition(date);
     env.uMoonDir.value.set(...directionFrom(moon));
@@ -1980,11 +2090,12 @@ export function createHero(
     const mTint = moonTint(moon.altitude / RAD);
     sky.uniforms.uMoonTint.value.set(mTint[0], mTint[1], mTint[2]);
     const dark = look.stars;
-    sky.uniforms.uMoonVis.value = moonUp * (0.3 + 0.7 * dark);
+    const overcastVeil = 1 - THREE.MathUtils.smoothstep(clouds.weather.cover, 0.36, 0.62) * 0.78 * currentAtmo.skyDesat;
+    sky.uniforms.uMoonVis.value = moonUp * (0.3 + 0.7 * dark) * overcastVeil;
     sky.uniforms.uMoonIllum.value = moon.illumination;
     env.uMoonLight.value
       .setRGB(0.5 * (0.4 + 0.6 * mTint[0]), 0.58 * (0.35 + 0.65 * mTint[1]), 0.78 * (0.3 + 0.7 * mTint[2]))
-      .multiplyScalar(0.07 * moon.illumination * moonUp * dark);
+      .multiplyScalar(0.07 * moon.illumination * moonUp * dark * overcastVeil);
     // Keep Three.js PBR lights (used by Expo 3D Tiles and regional GLB landmarks) evenly balanced across all angles.
     landmarkLights.sun.color.copy(env.uSunLight.value).add(env.uMoonLight.value);
     landmarkLights.sun.position.copy(directSun > 0 ? env.uSunDir.value : env.uMoonDir.value);
@@ -1994,7 +2105,7 @@ export function createHero(
     // moon): under a full moon only the brighter stars show and the Milky Way fades; with the
     // moon new or down the sky fills with faint stars
     const moonlight = Math.pow(moon.illumination, 2) * moonUp;
-    env.uStars.value = dark * (1.3 - 0.65 * moonlight);
+    env.uStars.value = dark * (1.3 - 0.65 * moonlight) * overcastVeil;
     const starlightNight = starlightNightFactor(alt);
     celestial.setBoost(starlightNight);
     celestial.setSidereal(localSiderealAngle(date, KYOTO.lon));
@@ -2062,6 +2173,8 @@ export function createHero(
   let birdSpeedMult = BIRD_SPEED_DEFAULT;
   let birdTouchBoost = false;
   let birdFovResidual = 0;
+  let birdCloudVeil = 0;
+  let birdWindStreaks = 0;
   let birdPointerSteer: {
     id: number;
     originX: number;
@@ -3287,6 +3400,14 @@ export function createHero(
       updateZoom();
       mustPaint = true;
     }
+    if (!birdFlying && (birdWindStreaks > 0.002 || birdCloudVeil > 0.002)) {
+      const decay = opts.reducedMotion ? 0 : Math.exp(-7 * inputDt);
+      birdWindStreaks = birdWindStreaks * decay < 0.004 ? 0 : birdWindStreaks * decay;
+      birdCloudVeil = birdCloudVeil * decay < 0.004 ? 0 : birdCloudVeil * decay;
+      post.windStreaks.value = birdWindStreaks;
+      post.cloudVeil.value = birdCloudVeil;
+      mustPaint = true;
+    }
     if (rideCtrl?.active && rideSession) {
       orbitLift = null;
       camera.up.set(0, 1, 0);
@@ -3333,9 +3454,20 @@ export function createHero(
         1,
       );
       const boost = Boolean(pressed('ShiftLeft', 'ShiftRight', 'Space')) || birdTouchBoost;
+      const reduced = Boolean(opts.reducedMotion);
+      const rawCloud = estimateCloudDensityAt(
+        birdState,
+        clouds.weather,
+        [clouds.uniforms.uWind.value.x, clouds.uniforms.uWind.value.y],
+      );
+      const targetVeil = reduced ? 0 : rawCloud;
+      const veilRate = targetVeil > birdCloudVeil ? 3.2 : 2.2;
+      birdCloudVeil += (targetVeil - birdCloudVeil) * (1 - Math.exp(-veilRate * inputDt));
+      if (birdCloudVeil < 0.003 && targetVeil === 0) birdCloudVeil = 0;
+
       stepBirdFlight(
         birdState,
-        { steerX, steerY, boost, speedMult: birdSpeedMult },
+        { steerX, steerY, boost, speedMult: birdSpeedMult, cloudRush: birdCloudVeil },
         inputDt,
         birdSurfaceAt,
         travelBounds,
@@ -3345,12 +3477,29 @@ export function createHero(
         birdState,
         inputDt,
         birdSurfaceAt,
-        Boolean(opts.reducedMotion),
+        reduced,
+        birdCloudVeil,
       );
-      birdRig?.update(birdState, inputDt, birdSurfaceAt, Boolean(opts.reducedMotion));
 
       camera.position.set(birdChase.x, birdChase.y, birdChase.z);
       lastTarget.set(birdChase.lookX, birdChase.lookY, birdChase.lookZ);
+      const effectsAllowed = !reduced && adaptiveQuality.tier > 0;
+      birdRig?.update(birdState, inputDt, birdSurfaceAt, reduced, camera.position, effectsAllowed ? 1 : 0);
+
+      const aglSurface = Math.max(0, birdState.y - birdSurfaceAt(birdState.x, birdState.z));
+      const targetStreaks = effectsAllowed
+        ? computeWindStreakIntensity({
+            speed: birdState.speed,
+            boostBlend: birdState.boostBlend,
+            agl: aglSurface,
+            cloudRush: birdCloudVeil,
+          })
+        : 0;
+      const streakRate = targetStreaks > birdWindStreaks ? 6.5 : 4.5;
+      birdWindStreaks += (targetStreaks - birdWindStreaks) * (1 - Math.exp(-streakRate * inputDt));
+      if (birdWindStreaks < 0.003 && targetStreaks === 0) birdWindStreaks = 0;
+      post.windStreaks.value = birdWindStreaks;
+      post.cloudVeil.value = birdCloudVeil;
       const lookDx = birdChase.lookX - birdChase.x;
       const lookDy = birdChase.lookY - birdChase.y;
       const lookDz = birdChase.lookZ - birdChase.z;
@@ -3944,10 +4093,10 @@ export function createHero(
       mustPaint = true;
     },
     setLiveWeather(next){
-      liveWeather=next;
-      clouds.setLiveWeather(next?liveCloudWeather(next,liveSeed,climateOf(season,jstParts(opts.now()).month)):null);
-      cloudHistory.invalidate();
-      mustPaint=true;
+      applyWeatherChoice(next ? 'live' : 'auto', next);
+    },
+    setWeatherPreset(choice, liveData = null, immediate = false) {
+      applyWeatherChoice(choice, liveData, immediate);
     },
     setLanguage(language) {
       labelLanguage = language;
@@ -4197,6 +4346,8 @@ export function createHero(
       const userActive = Boolean(
         heldPointers.size || keys.size || touchMove.forward || touchMove.side || touchMove.up ||
         flight || birdFlying || rideCtrl?.active || cinemaActive || autoOrbitActive || freeEase ||
+        clouds.transitioning || atmoElapsed < ATMO_TRANSITION_SEC ||
+        currentAtmo.rainIntensity > 0.005 || currentAtmo.snowIntensity > 0.005 || currentStormFlash > 0.002 ||
         Math.abs(travel) > 1e-4 || Math.abs(lookDrag.vx) > 0.05 || Math.abs(lookDrag.vy) > 0.05 ||
         Math.abs(panVel.vx) > 0.05 || Math.abs(panVel.vz) > 0.05 || pendingPixelRatio !== null
       );
@@ -4312,6 +4463,7 @@ export function createHero(
         clouds.uniforms.uUseDepth.value = true;
         const compose = () => post.compose(t);
         const steadySky = mode === 'city' && !flight && !birdFlying && !rideCtrl?.active &&
+          !clouds.transitioning && currentStormFlash <= 0.002 &&
           cloudFrame.blur[0] === 0 && cloudFrame.blur[1] === 0 &&
           camera.position.y < clouds.weather.base - 150 && clouds.weather.base > 1050;
         const fullPanorama = steadySky && !exploring;
