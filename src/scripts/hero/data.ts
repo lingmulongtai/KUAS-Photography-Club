@@ -1,7 +1,10 @@
 import * as THREE from 'three';
+import { fetchWithRetry, takeHeroAsset } from './startup-assets.ts';
 import {expandGzip} from './gzip.ts';
 import {hasFrameBudget,yieldFrameWork} from './task-yield.ts';
 import type { Box } from './geo';
+
+export { fetchWithRetry } from './startup-assets.ts';
 
 /** Everything the scene loads from public/kyoto/ (written by tools/kyoto-data). */
 export const BASE = '/kyoto/';
@@ -30,39 +33,12 @@ function binaryWorker(){
   return decoder;
 }
 
-const TRANSIENT_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
-const RETRY_DELAYS_MS = [160, 400];
-
-/** Retry transient network and edge HTTP failures during startup asset loads. */
-export async function fetchWithRetry(
-  url: string,
-  init?: RequestInit,
-  attempts = 3,
-  fetchImpl: typeof fetch = fetch,
-  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-): Promise<Response> {
-  const maxAttempts = Math.max(1, attempts);
-  let lastError: unknown;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    try {
-      const res = await fetchImpl(url, init);
-      if (res.ok || !TRANSIENT_STATUSES.has(res.status) || attempt === maxAttempts - 1) return res;
-      lastError = new Error(`${url}: ${res.status}`);
-    } catch (error) {
-      lastError = error;
-      if (attempt === maxAttempts - 1) throw error;
-    }
-    await sleep(RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)]);
-  }
-  throw lastError;
-}
-
 /**
  * Fetch a gzip-compressed .bin file and return its bytes. Some servers send such files with
  * Content-Encoding: gzip and the browser has already unpacked them, so check the magic bytes.
  */
 export async function loadBinary(file: string,priority?:RequestPriority) {
-  const res = await fetchWithRetry(BASE + file, priority ? { priority } : undefined);
+  const res = await takeHeroAsset(BASE + file, priority ? { priority } : undefined);
   if (!res.ok) throw new Error(`${file}: ${res.status}`);
   const bytes = new Uint8Array(await res.arrayBuffer());
   if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
@@ -80,13 +56,6 @@ export async function loadBinary(file: string,priority?:RequestPriority) {
     }
   }
   return expandGzip(bytes);
-}
-
-/** Undo the byte-plane split: n little-endian int16 values stored as n low bytes then n high bytes. */
-export function int16Planes(bytes: Uint8Array, offset: number, n: number) {
-  const out = new Int16Array(n);
-  for (let i = 0; i < n; i++) out[i] = (bytes[offset + i] | (bytes[offset + n + i] << 8)) << 16 >> 16;
-  return out;
 }
 
 export interface GridMeta {
@@ -133,21 +102,27 @@ export interface TerrainMeta {
 /** An elevation grid in metres, decoded from decimetre deltas (see encode_heights in common.py). */
 export async function loadGrid(meta: GridMeta) {
   const bytes = await loadBinary(meta.file);
-  const n = meta.nx * meta.nz;
-  const d = int16Planes(bytes, 0, n);
+  return decodeElevationGrid(bytes, meta.nx, meta.nz);
+}
+
+/** Decode signed decimetre deltas straight into the live float grid, with no full-size intermediate. */
+export async function decodeElevationGrid(bytes: Uint8Array, nx: number, nz: number) {
+  const n = nx * nz;
+  if (bytes.length < 2 * n) throw new Error('Truncated elevation grid');
+  const delta = (i: number) => (bytes[i] | (bytes[n + i] << 8)) << 16 >> 16;
   const h = new Float32Array(n);
   let rowStart = 0;
   let sliceStart = performance.now();
-  for (let j = 0; j < meta.nz; j++) {
-    const o = j * meta.nx;
-    rowStart = j === 0 ? d[0] : rowStart + d[o];
+  for (let j = 0; j < nz; j++) {
+    const o = j * nx;
+    rowStart += delta(o);
     let v = rowStart;
     h[o] = v / 10;
-    for (let i = 1; i < meta.nx; i++) {
-      v += d[o + i];
+    for (let i = 1; i < nx; i++) {
+      v += delta(o + i);
       h[o + i] = v / 10;
     }
-    if ((j & 63) === 63) {
+    if ((j & 15) === 15) {
       const elapsed = performance.now() - sliceStart;
       if (!hasFrameBudget(elapsed)) {
         await yieldFrameWork(elapsed);
@@ -199,7 +174,7 @@ export async function loadTexture(file:string,maxAniso:number,priority?:RequestP
 }
 
 export async function loadJSON<T>(file: string): Promise<T> {
-  const res = await fetchWithRetry(BASE + file);
+  const res = await takeHeroAsset(BASE + file);
   if (!res.ok) throw new Error(`${file}: ${res.status}`);
   return res.json() as Promise<T>;
 }

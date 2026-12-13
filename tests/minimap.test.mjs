@@ -11,6 +11,7 @@ import {
 import {
   LOCAL_SPAN_M,
   computeMinimapViewport,
+  mountMinimap,
   worldToMinimap,
 } from '../src/scripts/hero/minimap.ts';
 
@@ -128,4 +129,47 @@ test('worldToMinimap maps user position to canvas centre in zoomed mode and stay
   const se = worldToMinimap(maxX, maxZ, regionVp);
   assert.ok(nw.px >= 0 && nw.py >= 0, 'NW bound must stay inside canvas');
   assert.ok(se.px <= 160 && se.py <= 160, 'SE bound must stay inside canvas');
+});
+
+test('minimap draws once on each changed pose or DPR and sleeps on identical telemetry', (t) => {
+  let paints = 0, layoutReads = 0, dpr = 1;
+  const pending = new Map();
+  let id = 0;
+  const ctx = new Proxy({clearRect() { paints++; }}, { get(target, key) { return target[key] ?? (() => {}); } });
+  const canvas = {width: 0, height: 0, getContext: () => ctx, getBoundingClientRect: () => {
+    layoutReads++; return {width: 114, height: 114};
+  }};
+  const el = {setAttribute() {}, addEventListener() {}, removeEventListener() {}, querySelector: () => canvas};
+  const container = {classList: {toggle() {}}, dataset: {}, setAttribute() {}, querySelector: () => el};
+  const original = Object.fromEntries(['window', 'requestAnimationFrame', 'cancelAnimationFrame', 'fetch'].map(k => [k, globalThis[k]]));
+  t.after(() => { for (const [key, value] of Object.entries(original)) {
+    if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+  } });
+  globalThis.window = {get devicePixelRatio() { return dpr; }};
+  globalThis.requestAnimationFrame = fn => { pending.set(++id, fn); return id; };
+  globalThis.cancelAnimationFrame = k => pending.delete(k);
+  globalThis.fetch = async () => new Response(null, {status: 404});
+  const flush = () => {
+    const frame = [...pending.values()];
+    pending.clear();
+    for (const fn of frame) fn(16);
+  };
+  const map = mountMinimap(container);
+  t.after(() => map.destroy());
+  map.update({x: 0, z: 0, headingDeg: 0});
+  map.setVisible(true);
+  flush();
+  assert.equal(paints, 1);
+  const idleLayout = layoutReads;
+  for (let i = 0; i < 100; i++) { map.update({x: 0, z: 0, headingDeg: 0}); flush(); }
+  assert.equal(paints, 1);
+  assert.equal(layoutReads, idleLayout);
+  map.update({x: 0, z: 0, headingDeg: 90});
+  flush();
+  assert.equal(paints, 2);
+  dpr = 2;
+  map.update({x: 0, z: 0, headingDeg: 90});
+  flush();
+  assert.equal(paints, 3);
+  assert.equal(canvas.width, 228);
 });

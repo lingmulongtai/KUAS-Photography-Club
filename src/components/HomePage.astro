@@ -28,6 +28,7 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
   <ReelHero
     lang={lang}
     id="activity"
+    deferUntilNear
     heading="h2"
     photos={reel.photos}
     placeholder={reel.placeholder}
@@ -83,6 +84,7 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
 <script>
   import '../scripts/next-meeting';
   import { canRenderWebGL } from '../scripts/gl/capability';
+  import { clearHeroAssets, primeHeroAssets } from '../scripts/hero/startup-assets';
 
   // Static deployment captures use the landscape poster without loading WebGL.
   if (!document.documentElement.classList.contains('screenshot-preview')) {
@@ -92,8 +94,14 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
         await new Promise((resolve) => setTimeout(resolve, 250));
         return import('../scripts/hero/home-scene');
       });
-    const startup = canRenderWebGL(canvas, false)
+    const supported = canRenderWebGL(canvas, false);
+    if (supported) {
+      primeHeroAssets();
+      document.addEventListener('hero:error', clearHeroAssets, { once: true });
+    }
+    const startup = supported
       ? loadScene().catch(async (error) => {
+          clearHeroAssets();
           console.warn('3D hero bundle failed to load; keeping live clock fallback', error);
           const { startHome } = await import('../scripts/hero/home');
           startHome();
