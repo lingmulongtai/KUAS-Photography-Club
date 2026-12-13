@@ -296,10 +296,10 @@ export function createHero(
   const sky = buildSkyDome(env);
   const celestial = buildCelestial(env, opts.quality);
   const meteors = buildMeteors(opts.quality);
-  // ?clouds=<seed> pins the visit's weather so a sky can be reproduced in QA; ?clouds2=1 enables the v2 cloud prototype
+  // ?clouds=<seed> pins the visit's weather so a sky can be reproduced in QA; v2 clouds are the default, ?clouds2=0 falls back to the legacy v1 clouds
   const cloudSearch = new URLSearchParams(location.search);
   const cloudSeed = Number(cloudSearch.get('clouds'));
-  const cloudsV2 = cloudSearch.get('clouds2') === '1';
+  const cloudsV2 = cloudSearch.get('clouds2') !== '0';
   const cloudsMetrics = cloudSearch.get('cloudsMetrics') === '1';
   const liveSeed=Number.isInteger(cloudSeed)&&cloudSeed>0?cloudSeed:Math.floor(Math.random()*4294967296);
   const clouds = buildClouds(env, liveSeed, opts.quality, climateOf('auto',jstParts(opts.now()).month), cloudsV2);

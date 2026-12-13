@@ -6,8 +6,8 @@ import * as THREE from 'three';
 import { buildSync } from 'esbuild';
 
 /**
- * Exact SHA-256 digests of the legacy (v1) cloud fragment shader on origin/main.
- * Any accidental byte change on the default (v2 = false) path will fail these assertions.
+ * Exact SHA-256 digests of the legacy (v1) cloud fragment shader (served with ?clouds2=0).
+ * Any accidental byte change on the legacy (v2 = false) path will fail these assertions.
  */
 const LEGACY_FRAGMENT_HASH_DETAIL_2 = '3956d7e4c312c79893337fe211dbda16e308c398559c1f3a3f211ba395be4817';
 const LEGACY_FRAGMENT_HASH_DETAIL_1 = '389f0b6250db9b9741cff40f6d2cddaa02abfb503838cb7d3c68f8a62b234ddf';
@@ -79,7 +79,7 @@ function makeMockRenderer({ fboComplete = true, triggerShaderError = false, hasL
   return { renderer, originalTarget, draws: () => drawCalls };
 }
 
-test('default path (without v2 flag) keeps fragment shader and textures byte-identical', () => {
+test('legacy path (v2 = false) keeps fragment shader and textures byte-identical', () => {
   const { createEnv, buildClouds, cloudNoiseTexture } = loadCloudModules();
 
   const hi = buildClouds(createEnv(), 777, 1, 'spring');
