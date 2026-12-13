@@ -116,30 +116,33 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
       /**
        * Per-style HZD/Nubis vertical profile:
        * soft undulating dome-curved base (margins lift upward and noise-vary so bases never form flat slabs)
-       * and gradual billowing crown taper so 3D Perlin-Worley turrets emerge in crisp rounded lobes.
+       * and gradual billowing crown taper. High-coverage decks retain a fuller mid-layer so overcast
+       * weather stays continuous while keeping lumpy, soft undersides.
        */
-      float heightGradientV2(float h, vec3 col, float baseNoise){
+      float heightGradientV2(float h, vec3 col, float baseNoise, float deckFill){
         float topH = max(col.r, .08);
         float cov = col.g;
         float hn = clamp(h / topH, 0., 1.);
+        bool isDeck = isStyle(2.) || isStyle(5.);
 
         float baseLift = isStyle(5.) ? mix(.10, .01, cov)
-                       : isStyle(2.) ? mix(.14, .03, cov)
+                       : isStyle(2.) ? mix(.13, .02, cov)
                        : (isStyle(3.) || isStyle(4.)) ? mix(.12, .01, cov)
-                       : mix(.18, .03, cov);
-        baseLift = clamp(baseLift + (.5 - baseNoise) * .16, 0., .34);
-        float baseRise = isStyle(5.) ? .24
-                       : isStyle(2.) ? .30
-                       : (isStyle(3.) || isStyle(4.)) ? .26
-                       : .36;
-        float baseGrad = smoothstep(baseLift, min(baseLift + baseRise, .66), hn);
+                       : mix(.17, .02, cov);
+        baseLift = clamp(baseLift + (.5 - baseNoise) * mix(.14, .08, deckFill), 0., .32);
+        float baseRise = isStyle(5.) ? .20
+                       : isStyle(2.) ? .24
+                       : (isStyle(3.) || isStyle(4.)) ? .24
+                       : .32;
+        float baseGrad = smoothstep(baseLift, min(baseLift + baseRise, .62), hn);
 
-        float topStart = isStyle(5.) ? .52
-                       : isStyle(2.) ? .44
-                       : (isStyle(3.) || isStyle(4.)) ? .48
-                       : .38;
+        float baseTopStart = isStyle(5.) ? .56
+                           : isStyle(2.) ? .50
+                           : (isStyle(3.) || isStyle(4.)) ? .52
+                           : .42;
+        float topStart = mix(baseTopStart, isDeck ? .74 : .66, deckFill);
         float topGrad = 1. - smoothstep(topStart, 1., hn);
-        topGrad = pow(max(topGrad, 0.), .82);
+        topGrad = pow(max(topGrad, 0.), mix(.82, .72, deckFill));
 
         float grad = baseGrad * topGrad;
         if (isStyle(4.) && col.b > .001){
@@ -149,32 +152,46 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
         return grad;
       }
 
-      /** Full 3D HZD/Nubis volumetric density with multi-scale 32^3 Worley cauliflower erosion. */
-      float densityV2(vec3 pos, float dist, vec3 col, bool withDetail){
+      /**
+       * Full 3D HZD/Nubis volumetric density with coverage-faithful erosion.
+       * detailLevel: 0 = shape only (far sun sample), 1 = shape + 32^3 detail (near sun samples),
+       * 2 = shape + 32^3 detail + close-range fine florets (primary raymarch step).
+       */
+      float densityV2(vec3 pos, float dist, vec3 col, int detailLevel){
         float h = (pos.y - uBase) / (uTop - uBase);
         if (h <= 0. || h >= 1.) return 0.;
 
         bool tower = isStyle(3.) || isStyle(4.);
+        bool isDeck = isStyle(2.) || isStyle(5.);
+        float effCov = isStyle(4.) ? max(col.g, col.b * .85 * smoothstep(.74, .84, h)) : col.g;
+        if (effCov <= .001) return 0.;
+        // High-coverage factor: 0 for scattered/broken cumulus (full head separation),
+        // smoothly rising toward 1 in overcast decks so heavy weather stays closed with soft lumpy bellies.
+        float deckFill = smoothstep(isDeck ? .44 : .60, .92, effCov);
+
         vec3 q = cloudCoordV2(pos);
         vec4 shapeN = sampleShapeV2(q);
 
-        float hGrad = heightGradientV2(h, col, shapeN.r);
+        float hGrad = heightGradientV2(h, col, shapeN.r, deckFill);
         if (hGrad <= .001) return 0.;
 
         // HZD base shape: remap(perlinWorley, -(1 - worleyFBM), 1, 0, 1)
-        // Contrast-stretched so cellular crevices carve crisp separation between cumulus heads.
+        // Contrast stretch separates cumulus heads at low/mid coverage and relaxes as cov -> 1.
         float worleyFbm = shapeN.g * .625 + shapeN.b * .25 + shapeN.a * .125;
         float baseShape = clamp(remap(shapeN.r, -(1. - worleyFbm), 1., 0., 1.), 0., 1.);
-        baseShape = clamp(remap(baseShape, .18, .96, 0., 1.), 0., 1.);
+        float contrastLo = mix(isDeck ? .12 : .16, 0., deckFill);
+        baseShape = clamp(remap(baseShape, contrastLo, .96, 0., 1.), 0., 1.);
+        // Lift cellular crevice floor in overcast cores so decks undulate softly without sky punch-through.
+        baseShape = mix(baseShape, .28 + .72 * baseShape, deckFill * (isDeck ? .82 : .55));
         float shaped = baseShape * hGrad;
 
         // Combine with horizontal coverage from the column map (never its old flat vertical envelope).
-        float effCov = isStyle(4.) ? max(col.g, col.b * .85 * smoothstep(.74, .84, h)) : col.g;
-        float d = clamp(remap(shaped, 1. - min(1., effCov * 1.10), 1., 0., 1.), 0., 1.) * mix(.72, 1., effCov);
+        float covBoost = mix(1.08, isDeck ? 1.26 : 1.18, deckFill);
+        float d = clamp(remap(shaped, 1. - min(1., effCov * covBoost), 1., 0., 1.), 0., 1.) * mix(.70, 1., effCov);
         if (d <= .0005) return 0.;
 
         float hn = clamp(h / max(col.r, .08), 0., 1.);
-        if (withDetail){
+        if (detailLevel > 0){
           float detailFade = 1. - smoothstep(tower ? 18000. : 9000., tower ? 38000. : 24000., dist);
           if (detailFade > .001){
             // Curl-like 3D distortion from shape bands + buoyant vertical advection.
@@ -188,19 +205,24 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
             float detailFbm = detailN.r * .625 + detailN.g * .25 + detailN.b * .125;
             // Invert toward the base for wispy frayed undersides and crisp cauliflower tops (HZD).
             float detailMod = mix(detailFbm, 1. - detailFbm, smoothstep(.04, .28, hn));
-            float edgeMask = 1. - d * (tower ? .32 : .38);
-            float erodeStrength = (isStyle(4.) ? .68 : isStyle(3.) ? .65 : isStyle(5.) ? .48 : .62) * detailFade * edgeMask;
+            // Relax hole-carving erosion as coverage -> 1 so overcast decks stay solid yet lumpy.
+            float covErodeScale = mix(1., isDeck ? .36 : .52, deckFill);
+            float edgeMask = 1. - d * mix(tower ? .32 : .38, .76, deckFill);
+            float erodeStrength = (isStyle(4.) ? .66 : isStyle(3.) ? .64 : isStyle(5.) ? .44 : .60)
+              * detailFade * edgeMask * covErodeScale;
             d = clamp(remap(d, detailMod * erodeStrength, 1., 0., 1.), 0., 1.);
 
-            // Fine close-range cauliflower floret pass (~25-50 m) so silhouettes never look clay-smooth.
+            // Fine close-range cauliflower floret pass (~25-50 m) on primary raymarch steps only.
             #if DETAIL > 1
-            float closeFade = 1. - smoothstep(tower ? 8000. : 3800., tower ? 20000. : 11500., dist);
-            if (closeFade > .001 && d > .001){
-              vec3 fineN = sampleDetailV2(q * (tower ? 7.6 : 8.8) + curl * 1.8 + detailN * .16);
-              float fineFbm = fineN.r * .625 + fineN.g * .25 + fineN.b * .125;
-              float fineMod = mix(fineFbm, 1. - fineFbm, smoothstep(.04, .26, hn));
-              float fineErode = fineMod * .36 * closeFade * (1. - d * .46);
-              d = clamp(remap(d, fineErode, 1., 0., 1.), 0., 1.);
+            if (detailLevel > 1){
+              float closeFade = 1. - smoothstep(tower ? 8000. : 3800., tower ? 20000. : 11500., dist);
+              if (closeFade > .001 && d > .001){
+                vec3 fineN = sampleDetailV2(q * (tower ? 7.6 : 8.8) + curl * 1.8 + detailN * .16);
+                float fineFbm = fineN.r * .625 + fineN.g * .25 + fineN.b * .125;
+                float fineMod = mix(fineFbm, 1. - fineFbm, smoothstep(.04, .26, hn));
+                float fineErode = fineMod * .34 * closeFade * (1. - d * mix(.46, .80, deckFill)) * covErodeScale;
+                d = clamp(remap(d, fineErode, 1., 0., 1.), 0., 1.);
+              }
             }
             #endif
           }
@@ -338,7 +360,7 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
             emptyFine = 0;
 
             float sampleDist = t + dt * .5;
-            float d = densityV2(pos, sampleDist, colData, true);
+            float d = densityV2(pos, sampleDist, colData, 2);
             if (uUseDepth && sceneDist < 1e8) {
               d *= smoothstep(0., 45., sceneDist - sampleDist);
             }
@@ -360,8 +382,10 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
               vec3 sp = pos + uSunDir * sdDist + (sunRight * cd.x + sunUp * cd.y) * (sdDist * .24);
               vec3 scol = lookupColumnV2(sp);
               if (scol.g > .001 || (isStyle(4.) && scol.b > .001)) {
-                bool withDetail = s < sunSteps - 1;
-                od += densityV2(sp, sampleDist + sdDist, scol, withDetail) * sdWeight;
+                // Near sun-cone samples use primary 32^3 detail (skipping the fine 2nd pass);
+                // final distant sample uses shape noise only.
+                int sunDetail = s < sunSteps - 1 ? 1 : 0;
+                od += densityV2(sp, sampleDist + sdDist, scol, sunDetail) * sdWeight;
               }
             }
             od *= ls * extinction * .72;
