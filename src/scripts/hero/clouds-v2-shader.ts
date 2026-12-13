@@ -61,16 +61,17 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
       }
 
       vec3 cloudCoordV2(vec3 pos){
-        // Larger world tile than v1 so single cumulus heads span ~300-900 m without vertical squashing.
-        float invCell = isStyle(4.) ? .00028
-                      : isStyle(3.) ? .00034
-                      : isStyle(2.) || isStyle(5.) ? .00046
-                      : .00040;
+        // Larger world tile than v1 so single cumulus heads span ~450-850 m with buoyant vertical domes.
+        float invCell = isStyle(4.) ? .00030
+                      : isStyle(3.) ? .00038
+                      : isStyle(2.) || isStyle(5.) ? .00054
+                      : .00048;
         vec3 p = pos - vec3(uWind.x, 0., uWind.y) / K;
-        float yScale = isStyle(4.) ? .82
-                     : isStyle(3.) ? .86
-                     : isStyle(2.) || isStyle(5.) ? 1.06
-                     : .98;
+        // Slightly < 1.0 yScale keeps cauliflower domes vertically buoyant instead of squashed slabs.
+        float yScale = isStyle(4.) ? .78
+                     : isStyle(3.) ? .82
+                     : isStyle(2.) || isStyle(5.) ? .88
+                     : .85;
         return vec3(p.x, p.y * yScale, p.z) * invCell;
       }
 
@@ -114,30 +115,31 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
 
       /**
        * Per-style HZD/Nubis vertical profile:
-       * soft dome-curved base (margins lift upward so bases never cut like flat slabs) and
-       * gradual billowing crown taper so 3D Perlin-Worley turrets emerge in rounded lobes.
+       * soft undulating dome-curved base (margins lift upward and noise-vary so bases never form flat slabs)
+       * and gradual billowing crown taper so 3D Perlin-Worley turrets emerge in crisp rounded lobes.
        */
-      float heightGradientV2(float h, vec3 col){
+      float heightGradientV2(float h, vec3 col, float baseNoise){
         float topH = max(col.r, .08);
         float cov = col.g;
         float hn = clamp(h / topH, 0., 1.);
 
-        float baseLift = isStyle(5.) ? mix(.08, 0., cov)
-                       : isStyle(2.) ? mix(.12, .02, cov)
-                       : (isStyle(3.) || isStyle(4.)) ? mix(.11, 0., cov)
-                       : mix(.16, .02, cov);
-        float baseRise = isStyle(5.) ? .22
-                       : isStyle(2.) ? .28
-                       : (isStyle(3.) || isStyle(4.)) ? .25
-                       : .34;
-        float baseGrad = smoothstep(baseLift, min(baseLift + baseRise, .62), hn);
+        float baseLift = isStyle(5.) ? mix(.10, .01, cov)
+                       : isStyle(2.) ? mix(.14, .03, cov)
+                       : (isStyle(3.) || isStyle(4.)) ? mix(.12, .01, cov)
+                       : mix(.18, .03, cov);
+        baseLift = clamp(baseLift + (.5 - baseNoise) * .16, 0., .34);
+        float baseRise = isStyle(5.) ? .24
+                       : isStyle(2.) ? .30
+                       : (isStyle(3.) || isStyle(4.)) ? .26
+                       : .36;
+        float baseGrad = smoothstep(baseLift, min(baseLift + baseRise, .66), hn);
 
-        float topStart = isStyle(5.) ? .56
-                       : isStyle(2.) ? .48
-                       : (isStyle(3.) || isStyle(4.)) ? .52
-                       : .44;
+        float topStart = isStyle(5.) ? .52
+                       : isStyle(2.) ? .44
+                       : (isStyle(3.) || isStyle(4.)) ? .48
+                       : .38;
         float topGrad = 1. - smoothstep(topStart, 1., hn);
-        topGrad = pow(max(topGrad, 0.), .85);
+        topGrad = pow(max(topGrad, 0.), .82);
 
         float grad = baseGrad * topGrad;
         if (isStyle(4.) && col.b > .001){
@@ -147,25 +149,28 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
         return grad;
       }
 
-      /** Full 3D HZD/Nubis volumetric density with optional 32^3 Worley detail erosion. */
+      /** Full 3D HZD/Nubis volumetric density with multi-scale 32^3 Worley cauliflower erosion. */
       float densityV2(vec3 pos, float dist, vec3 col, bool withDetail){
         float h = (pos.y - uBase) / (uTop - uBase);
         if (h <= 0. || h >= 1.) return 0.;
-        float hGrad = heightGradientV2(h, col);
-        if (hGrad <= .001) return 0.;
 
         bool tower = isStyle(3.) || isStyle(4.);
         vec3 q = cloudCoordV2(pos);
         vec4 shapeN = sampleShapeV2(q);
 
+        float hGrad = heightGradientV2(h, col, shapeN.r);
+        if (hGrad <= .001) return 0.;
+
         // HZD base shape: remap(perlinWorley, -(1 - worleyFBM), 1, 0, 1)
+        // Contrast-stretched so cellular crevices carve crisp separation between cumulus heads.
         float worleyFbm = shapeN.g * .625 + shapeN.b * .25 + shapeN.a * .125;
         float baseShape = clamp(remap(shapeN.r, -(1. - worleyFbm), 1., 0., 1.), 0., 1.);
+        baseShape = clamp(remap(baseShape, .18, .96, 0., 1.), 0., 1.);
         float shaped = baseShape * hGrad;
 
         // Combine with horizontal coverage from the column map (never its old flat vertical envelope).
         float effCov = isStyle(4.) ? max(col.g, col.b * .85 * smoothstep(.74, .84, h)) : col.g;
-        float d = clamp(remap(shaped, 1. - effCov, 1., 0., 1.), 0., 1.) * mix(.65, 1., effCov);
+        float d = clamp(remap(shaped, 1. - min(1., effCov * 1.10), 1., 0., 1.), 0., 1.) * mix(.72, 1., effCov);
         if (d <= .0005) return 0.;
 
         float hn = clamp(h / max(col.r, .08), 0., 1.);
@@ -177,20 +182,32 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
               shapeN.g - shapeN.b,
               shapeN.b - shapeN.a,
               shapeN.a - shapeN.g
-            ) * (tower ? .36 : .28);
-            vec3 detailQ = q * (tower ? 3.8 : 4.6) + curl + vec3(0., -h * .20, 0.);
+            ) * (tower ? .38 : .30);
+            vec3 detailQ = q * (tower ? 3.2 : 3.8) + curl + vec3(0., -h * .22, 0.);
             vec3 detailN = sampleDetailV2(detailQ);
             float detailFbm = detailN.r * .625 + detailN.g * .25 + detailN.b * .125;
-            // Invert toward the base for wispy undersides and crisp cauliflower tops (HZD).
-            float detailMod = mix(detailFbm, 1. - detailFbm, smoothstep(.04, .32, hn));
-            float edgeMask = 1. - d * (tower ? .32 : .40);
-            float erodeStrength = (isStyle(4.) ? .46 : isStyle(3.) ? .44 : isStyle(5.) ? .28 : .40) * detailFade * edgeMask;
+            // Invert toward the base for wispy frayed undersides and crisp cauliflower tops (HZD).
+            float detailMod = mix(detailFbm, 1. - detailFbm, smoothstep(.04, .28, hn));
+            float edgeMask = 1. - d * (tower ? .32 : .38);
+            float erodeStrength = (isStyle(4.) ? .68 : isStyle(3.) ? .65 : isStyle(5.) ? .48 : .62) * detailFade * edgeMask;
             d = clamp(remap(d, detailMod * erodeStrength, 1., 0., 1.), 0., 1.);
+
+            // Fine close-range cauliflower floret pass (~25-50 m) so silhouettes never look clay-smooth.
+            #if DETAIL > 1
+            float closeFade = 1. - smoothstep(tower ? 8000. : 3800., tower ? 20000. : 11500., dist);
+            if (closeFade > .001 && d > .001){
+              vec3 fineN = sampleDetailV2(q * (tower ? 7.6 : 8.8) + curl * 1.8 + detailN * .16);
+              float fineFbm = fineN.r * .625 + fineN.g * .25 + fineN.b * .125;
+              float fineMod = mix(fineFbm, 1. - fineFbm, smoothstep(.04, .26, hn));
+              float fineErode = fineMod * .36 * closeFade * (1. - d * .46);
+              d = clamp(remap(d, fineErode, 1., 0., 1.), 0., 1.);
+            }
+            #endif
           }
         }
 
-        float densityProfile = mix(.62, 1.28, smoothstep(.04, .45, hn));
-        return clamp(d * densityProfile, 0., 1.);
+        float densityProfile = mix(.66, 1.28, smoothstep(.05, .44, hn));
+        return clamp(pow(max(d, 0.), 1.05) * densityProfile, 0., 1.);
       }
 
       void main(){
@@ -233,7 +250,7 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           float fineUntil = 0.;
           int emptyFine = 0;
           int fineCount = 0;
-          float extinction = isStyle(5.) ? .028 : isStyle(4.) ? .030 : isStyle(3.) ? .036 : .044;
+          float extinction = isStyle(5.) ? .038 : isStyle(4.) ? .040 : isStyle(3.) ? .046 : .058;
           float ls = isStyle(4.) ? 2.2 : isStyle(3.) ? 1.5 : 1.0;
 
           // Orthonormal frame around uSunDir for cone-sampled sun optical depth.
@@ -258,10 +275,10 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
             vec2( .66,  .42),
             vec2(-.55, -.52)
           );
-          const float sunDist5[5] = float[5](24., 64., 145., 290., 580.);
-          const float sunW5[5]    = float[5](32., 54., 102., 190., 350.);
-          const float sunDist4[5] = float[5](28., 84., 200., 460., 460.);
-          const float sunW4[5]    = float[5](42., 78., 155., 310., 310.);
+          const float sunDist5[5] = float[5](22., 58., 130., 260., 500.);
+          const float sunW5[5]    = float[5](24., 42., 78., 145., 260.);
+          const float sunDist4[5] = float[5](26., 76., 180., 400., 400.);
+          const float sunW4[5]    = float[5](32., 62., 120., 235., 235.);
 
           for (int i = 0; i < MAX_ITERS; ++i) {
             if (T < .005 || t >= t1) break;
@@ -347,29 +364,36 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
                 od += densityV2(sp, sampleDist + sdDist, scol, withDetail) * sdWeight;
               }
             }
-            od *= ls * extinction * .90;
+            od *= ls * extinction * .72;
 
             // 3-octave Wrenninge multiple scattering with dual-lobe HG and view-angle Beer-Powder (HZD).
+            // Octave 0 applies Beer-Powder relief on shadowed/anti-solar faces while keeping sunlit crests
+            // bright white; octaves 1-2 carry luminous internal multiple scattering.
             float atten = 1., contrib = 1., ecc = 1.;
             float sunScatter = 0.;
+            float powderAmt = viewBack * mix(.68, .26, smoothstep(.22, .80, hn));
             for (int oct = 0; oct < 3; ++oct) {
               float ph = min(mix(hg(mu, -.25 * ecc), hg(mu, .74 * ecc), .68), 3.2);
               float beer = exp(-od * atten);
-              float powder = 1. - exp(-2. * od * atten);
-              float bp = mix(beer, 2. * beer * powder, viewBack * .65);
-              sunScatter += contrib * ph * bp;
-              atten *= .42;
-              contrib *= .48;
-              ecc *= .50;
+              float energy = beer;
+              if (oct == 0) {
+                float powder = 1. - exp(-2. * od);
+                float bp = 2. * beer * powder;
+                energy = mix(beer, max(bp, beer * .46), powderAmt);
+              }
+              sunScatter += contrib * ph * energy;
+              atten *= .38;
+              contrib *= .52;
+              ecc *= .48;
             }
-            float towerBoost = isStyle(4.) ? 1.04 : isStyle(3.) ? .96 : isStyle(5.) ? .46 : .88;
+            float towerBoost = isStyle(4.) ? 1.06 : isStyle(3.) ? .98 : isStyle(5.) ? .48 : .92;
             vec3 sun = uCloudLight * sunScatter * towerBoost;
 
             // Ambient sky illumination: bright sunlit crowns and cool blue-grey bellies by local height.
-            float bellyFloor = (isStyle(3.) || isStyle(4.)) ? .36 : .32;
-            float skyVis = mix(bellyFloor, 1.12, smoothstep(0., .72, hn)) * mix(1.0, .74, clamp(d * 1.1, 0., 1.));
-            vec3 skyTint = mix(mix(uHorizon, uZenith, .52), mix(uHorizon, uZenith, .76), hn);
-            vec3 sky = skyTint * skyVis * (1.06 - .54 * uCity) * (isStyle(5.) ? .74 : 1.0);
+            float bellyFloor = (isStyle(3.) || isStyle(4.)) ? .40 : .38;
+            float skyVis = mix(bellyFloor, 1.15, smoothstep(0., .70, hn)) * mix(1.0, .78, clamp(d * 1.05, 0., 1.));
+            vec3 skyTint = mix(mix(uHorizon, uZenith, .54), mix(uHorizon, uZenith, .76), hn);
+            vec3 sky = skyTint * skyVis * (1.08 - .54 * uCity) * (isStyle(5.) ? .74 : 1.0);
             vec3 below = vec3(0.);
             if (hasNightLight) {
               below = cityGlow * (1. - h) * (1. - h) * 1.65 + moon * exp(-od * .55);

@@ -83,8 +83,8 @@ const NOISE_3D_GLSL = /* glsl */ `
   }
 
   /**
-   * Tileable 3D Worley squared distance F1 clamped to [0, 1]:
-   * 0 at rounded cell centers, 1 along sharp cellular creases.
+   * Tileable 3D Euclidean Worley distance F1 in [0, 1]:
+   * 0 at rounded billow centers, 1 along crisp cellular crevices.
    */
   float worley3D(vec3 uvw, int period, uint seed) {
     vec3 p = uvw * float(period);
@@ -101,7 +101,7 @@ const NOISE_3D_GLSL = /* glsl */ `
         }
       }
     }
-    return clamp(minD2, 0.0, 1.0);
+    return clamp(sqrt(minD2), 0.0, 1.0);
   }
 
   float remap(float v, float lo0, float hi0, float lo1, float hi1) {
@@ -144,12 +144,13 @@ const SHAPE_BAKE_FS = /* glsl */ `
     float w16 = worley3D(uvw, 16, 127u);
     float w32 = worley3D(uvw, 32, 157u);
 
-    float wFbm0 = w4 * 0.625 + w8 * 0.25 + w16 * 0.125;
-    float wFbm1 = w8 * 0.625 + w16 * 0.25 + w32 * 0.125;
-    float wFbm2 = w16 * 0.55 + w32 * 0.45;
+    float wFbm0 = smoothstep(0.06, 0.92, w4 * 0.625 + w8 * 0.25 + w16 * 0.125);
+    float wFbm1 = smoothstep(0.06, 0.92, w8 * 0.625 + w16 * 0.25 + w32 * 0.125);
+    float wFbm2 = smoothstep(0.06, 0.92, w16 * 0.55 + w32 * 0.45);
 
-    // Perlin sculpted by low-frequency Worley creases: full Perlin at billow centers, carved valleys at crevices.
-    float perlinWorley = clamp(remap(p, wFbm0 * 0.60, 1.0, 0.0, 1.0), 0.0, 1.0);
+    // High-contrast Perlin-Worley: Perlin macro mass carved sharply by cellular Worley crevices.
+    float pBoost = clamp(p * 1.18 - 0.06, 0.0, 1.0);
+    float perlinWorley = clamp(remap(pBoost, wFbm0 * 0.76, 1.0, 0.0, 1.0), 0.0, 1.0);
 
     gl_FragColor = vec4(perlinWorley, wFbm0, wFbm1, wFbm2);
   }
@@ -173,9 +174,9 @@ const DETAIL_BAKE_FS = /* glsl */ `
     float w12 = 1.0 - worley3D(uvw, 12, 257u);
     float w16 = 1.0 - worley3D(uvw, 16, 283u);
 
-    float r = w4 * 0.625 + w8 * 0.25 + w12 * 0.125;
-    float g = w8 * 0.625 + w12 * 0.25 + w16 * 0.125;
-    float b = w12 * 0.55 + w16 * 0.45;
+    float r = smoothstep(0.08, 0.92, w4 * 0.625 + w8 * 0.25 + w12 * 0.125);
+    float g = smoothstep(0.08, 0.92, w8 * 0.625 + w12 * 0.25 + w16 * 0.125);
+    float b = smoothstep(0.08, 0.92, w12 * 0.55 + w16 * 0.45);
 
     gl_FragColor = vec4(r, g, b, 1.0);
   }
