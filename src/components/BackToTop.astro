@@ -60,14 +60,6 @@ const { lang = 'ja' } = Astro.props;
     transform: translateY(12px);
     transition: transform 0.3s cubic-bezier(.2, .8, .2, 1), opacity 0.3s, visibility 0.3s, background 0.2s, border-color 0.2s, color 0.2s;
   }
-  .to-top::before {
-    content: '';
-    position: absolute;
-    inset: 2px 1.5px 1.5px 2.5px;
-    border: 1px solid var(--sketch-line);
-    border-radius: 47% 53% 49% 51% / 52% 48% 51% 49%;
-    pointer-events: none;
-  }
   .to-top.is-shown { opacity: 1; visibility: visible; transform: none; }
   .to-top:hover { background: var(--sketch-active-bg); border-color: var(--sketch-accent); color: var(--sketch-accent); transform: translateY(-2px) rotate(-0.6deg); }
   /* The 3D map fills the screen with its own controls, and the open menu covers the page. */

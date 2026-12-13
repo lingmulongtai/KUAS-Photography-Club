@@ -138,7 +138,6 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
     background: var(--sketch-fill);
     color: var(--sketch-ink);
     border-bottom: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 28%, transparent);
-    box-shadow: 0 2px 0 var(--sketch-line);
     transition: background-color 0.3s, border-color 0.3s, color 0.3s, box-shadow 0.3s;
     view-transition-name: site-header;
   }
@@ -157,7 +156,6 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
     color: var(--sketch-ink);
     background: var(--sketch-fill);
     border-bottom-color: color-mix(in srgb, var(--sketch-stroke) 28%, transparent);
-    box-shadow: 0 2px 0 var(--sketch-line);
   }
 
   .bar {
@@ -319,16 +317,6 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
     transition: background-color 0.18s, border-color 0.18s, color 0.18s, transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1);
   }
 
-  .language-switch::before,
-  .menu-btn::before {
-    content: '';
-    position: absolute;
-    inset: 1.5px 2px 1px 2px;
-    border: 1px solid var(--sketch-line);
-    border-radius: var(--sketch-radius-outline-pill);
-    pointer-events: none;
-  }
-
   .language-switch:hover {
     background: var(--sketch-fill-hover);
     border-color: var(--sketch-accent);
@@ -487,7 +475,6 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
     .language-switch { padding: 8px 11px; font-size: 12px; }
     .menu-label { display: none; }
     .menu-btn { min-width: 44px; padding: 11px; border-radius: var(--sketch-radius-round); }
-    .menu-btn::before { border-radius: 47% 53% 49% 51% / 52% 48% 51% 49%; }
   }
 
   :global(html.menu-open) {

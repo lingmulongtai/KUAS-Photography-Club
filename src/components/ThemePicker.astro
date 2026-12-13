@@ -62,14 +62,6 @@ const choices = [
     box-shadow: var(--sketch-shadow-sm);
     transition: background-color 0.18s, border-color 0.18s, color 0.18s, transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1);
   }
-  summary::before {
-    content: '';
-    position: absolute;
-    inset: 2px 1.5px 1.5px 2.5px;
-    border: 1px solid var(--sketch-line);
-    border-radius: 47% 53% 49% 51% / 52% 48% 51% 49%;
-    pointer-events: none;
-  }
   summary::-webkit-details-marker { display: none; }
   summary:hover {
     background: var(--sketch-fill-hover);
@@ -97,14 +89,6 @@ const choices = [
     display: grid;
     gap: 4px;
     transform: rotate(var(--sketch-tilt));
-  }
-  .theme-options::before {
-    content: '';
-    position: absolute;
-    inset: 3px 3px 2px 4px;
-    border: 1px solid var(--sketch-line);
-    border-radius: var(--sketch-radius-outline-card);
-    pointer-events: none;
   }
   button {
     position: relative;
