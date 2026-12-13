@@ -175,6 +175,8 @@ export async function startHome(driver?: SceneDriver) {
   const mobileExplore=matchMedia('(max-width: 900px)');
   let exploreGuideOpen = false;
   let heroTour: HeroTourHandle | null = null;
+  // Declared before the tour hookup: a tour resumed from session calls onOpenChange during connectHeroTour.
+  let demo: ReturnType<SceneDriver['createHero']> | null = null;
   const updateExploreGuide = () => {
     const exploring = hero.classList.contains('is-exploring');
     const visible = exploring && exploreGuideOpen;
@@ -1109,7 +1111,6 @@ export async function startHome(driver?: SceneDriver) {
     width: window.innerWidth,
   });
 
-  let demo: ReturnType<SceneDriver['createHero']> | null = null;
   const touchControls = createExploreButtons(exploreTouch, movement => demo?.setTouchMove(movement.forward,movement.side,movement.up,movement.fast));
   let stopRefraction: (() => void)[] = [];
   const removeRefraction = () => { stopRefraction.forEach(stop => stop()); stopRefraction = []; };
