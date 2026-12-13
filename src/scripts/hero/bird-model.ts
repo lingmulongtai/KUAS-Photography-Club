@@ -403,8 +403,8 @@ export interface BirdRig {
 }
 
 const AMBIENT_BIRD_COUNT = 5;
-const TRAIL_SAMPLES = 22;
-const TRAIL_MAX_AGE = 0.52;
+const TRAIL_SAMPLES = 18;
+const TRAIL_MAX_AGE = 0.28;
 
 function createWingtipTrailMaterial(env: Env): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
@@ -435,13 +435,13 @@ function createWingtipTrailMaterial(env: Env): THREE.ShaderMaterial {
       void main() {
         if (vAlpha < 0.005) discard;
         float across = sin(clamp(vAcross, 0.0, 1.0) * 3.14159265);
-        float a = across * across * vAlpha * 0.48;
+        float a = across * across * vAlpha * 0.30;
         if (a < 0.005) discard;
         float dayMix = smoothstep(-0.05, 0.12, uSunDir.y);
         vec3 dayCol = mix(uHorizon, vec3(0.97, 0.98, 1.0), 0.72) * (0.95 + 0.35 * length(uSunLight));
         vec3 nightCol = skyLight(vec3(0.0, 1.0, 0.0)) * 1.6 + vec3(0.95, 0.80, 0.60) * (0.22 * uCity);
         vec3 col = clamp(mix(nightCol, dayCol, dayMix), 0.0, 3.0);
-        gl_FragColor = vec4(col, clamp(a, 0.0, 0.58));
+        gl_FragColor = vec4(col, clamp(a, 0.0, 0.36));
       }
     `,
   });
@@ -713,12 +713,12 @@ export function buildBirdRig(env: Env): BirdRig {
       else sideVec.normalize();
 
       const life = Math.max(0, 1 - rib.age[idx] / TRAIL_MAX_AGE);
-      const tailFade = s < rib.count ? life * life : 0;
+      const tailFade = s < rib.count ? life * life * life : 0;
       // Soft taper right at the wingtip so the ribbon detaches cleanly instead of a hard square edge.
-      const headFade = idx === 0 ? 0.35 : 1.0;
+      const headFade = idx === 0 ? 0.25 : 1.0;
       const alpha = rib.strength[idx] * tailFade * headFade;
       if (alpha > 0.008) anyVisible = true;
-      const halfW = 0.055 + (1 - life) * 0.16;
+      const halfW = 0.024 + (1 - life) * 0.068;
 
       const p0 = (vBase + s * 2) * 3;
       trailPositions[p0] = px - sideVec.x * halfW;

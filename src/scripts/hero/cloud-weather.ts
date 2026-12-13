@@ -93,7 +93,7 @@ export function parseWeatherChoice(value: unknown): WeatherChoice {
 
 const MANUAL_CLOUD_FRACTION: Record<WeatherCategory, number> = {
   clear: 0.14,
-  'partly-cloudy': 0.42,
+  'partly-cloudy': 0.58,
   cloudy: 0.76,
   rain: 0.90,
   snow: 0.90,
