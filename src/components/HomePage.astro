@@ -28,6 +28,7 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
   <ReelHero
     lang={lang}
     id="activity"
+    deferUntilNear
     heading="h2"
     photos={reel.photos}
     placeholder={reel.placeholder}

@@ -12,6 +12,8 @@ import type { SiteLanguage } from '../lib/i18n';
 
 interface Props {
   photos: ReelCard[];
+  /** Let the home map start before offscreen carousel images fetch/decode. */
+  deferUntilNear?: boolean;
   edge: string;
   title: string;
   lead?: string;
@@ -29,7 +31,7 @@ interface Props {
   /** faint editorial backdrop photograph behind the ring */
   backdropSrc?: string;
 }
-const { photos, edge, title, lead, placeholder = false, lang = 'ja', heading = 'h1', link, id, note, backdropSrc } = Astro.props;
+const { photos, edge, title, lead, placeholder = false, lang = 'ja', heading = 'h1', link, id, note, backdropSrc, deferUntilNear = false } = Astro.props;
 const bgSrc = backdropSrc ?? (!placeholder ? '/photos/arashiyama-sagano-spring/01.jpg' : undefined);
 const en = lang === 'en';
 const Heading = heading;
@@ -50,7 +52,7 @@ const t = en
       placeholder: '撮影会の記録を公開すると、ここに写真が並びます。いまは撮影に出かける場所を表示しています。',
     };
 ---
-<section id={id} class:list={['reel', 'is-open', { 'is-section': heading === 'h2' }]} data-reel data-photos={JSON.stringify(photos)} aria-labelledby="reel-title">
+<section id={id} class:list={['reel', 'is-open', { 'is-section': heading === 'h2' }]} data-reel data-reel-defer={deferUntilNear ? '' : undefined} data-photos={JSON.stringify(photos)} aria-labelledby="reel-title">
   {bgSrc && (
     <div class="reel-bg" aria-hidden="true">
       <img src={bgSrc} alt="" loading="lazy" decoding="async" draggable="false" />
@@ -94,7 +96,27 @@ const t = en
 
 <script>
   import { mountReel } from '../scripts/reel/reel';
-  document.querySelectorAll<HTMLElement>('[data-reel]').forEach(mountReel);
+  document.querySelectorAll<HTMLElement>('[data-reel]').forEach((root) => {
+    if (!root.hasAttribute('data-reel-defer') || typeof IntersectionObserver !== 'function') {
+      mountReel(root);
+      return;
+    }
+    let mounted = false;
+    const activate = () => {
+      if (mounted) return;
+      mounted = true;
+      near.disconnect();
+      root.removeEventListener('focusin', activate);
+      mountReel(root);
+    };
+    const near = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) activate();
+    }, { rootMargin: '300px 0px' });
+    near.observe(root);
+    // Keyboard/SR navigation and direct focus should not wait for the observer.
+    root.addEventListener('focusin', activate);
+    if (root.contains(document.activeElement)) activate();
+  });
 </script>
 
 <style>
