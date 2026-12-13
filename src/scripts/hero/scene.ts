@@ -2000,14 +2000,31 @@ export function createHero(
     mustPaint = true;
   };
 
-  const applySkyWeather = (col: THREE.Color, dim: number, desat: number) => {
+  const applySkyWeather = (col: THREE.Color, dim: number, desat: number, stormAmt = 0) => {
     if (desat > 0.001) {
       const luma = col.r * 0.2126 + col.g * 0.7152 + col.b * 0.0722;
-      OVERCAST_GREY.setRGB(luma * 0.88, luma * 0.94, luma * 1.06);
+      const rScale = 0.88 - 0.14 * stormAmt;
+      const gScale = 0.94 - 0.12 * stormAmt;
+      const bScale = 1.06 - 0.04 * stormAmt;
+      OVERCAST_GREY.setRGB(luma * rScale, luma * gScale, luma * bScale);
       col.lerp(OVERCAST_GREY, desat);
     }
     col.multiplyScalar(dim);
   };
+
+  if (typeof window !== 'undefined' && Number.isInteger(cloudSeed) && cloudSeed > 0) {
+    (window as unknown as { __triggerStormFlash?: () => boolean }).__triggerStormFlash = () => {
+      if (currentAtmo.stormIntensity < 0.35 || opts.reducedMotion) return false;
+      stormFlash.pulseTime = 0.07;
+      stormFlash.pulseDuration = 0.72;
+      stormFlash.intensity = 1.0;
+      stormFlash.cooldown = 8.0;
+      currentStormFlash = 1.0;
+      cloudHistory.invalidate();
+      mustPaint = true;
+      return true;
+    };
+  }
 
   function applyTime(date: Date, t: number, dt = 0) {
     const sun = sunPosition(date);
@@ -2072,16 +2089,17 @@ export function createHero(
     const dayWeatherScale = 0.22 + 0.78 * THREE.MathUtils.smoothstep(alt, -5, 10);
     const skyDim = 1 - (1 - currentAtmo.skyDim) * dayWeatherScale;
     const skyDesat = currentAtmo.skyDesat * dayWeatherScale;
-    applySkyWeather(env.uZenith.value, skyDim, skyDesat);
-    applySkyWeather(env.uMid.value, skyDim, skyDesat);
-    applySkyWeather(env.uHorizon.value, 1 - (1 - skyDim) * 0.85, skyDesat * 0.9);
+    const stormAmt = currentAtmo.stormIntensity;
+    applySkyWeather(env.uZenith.value, skyDim, skyDesat, stormAmt);
+    applySkyWeather(env.uMid.value, skyDim, skyDesat, stormAmt);
+    applySkyWeather(env.uHorizon.value, 1 - (1 - skyDim) * (0.85 + 0.08 * stormAmt), skyDesat * 0.92, stormAmt);
     if (currentStormFlash > 0.002) {
-      env.uZenith.value.r += 0.16 * currentStormFlash;
-      env.uZenith.value.g += 0.20 * currentStormFlash;
-      env.uZenith.value.b += 0.28 * currentStormFlash;
-      env.uMid.value.r += 0.14 * currentStormFlash;
-      env.uMid.value.g += 0.18 * currentStormFlash;
-      env.uMid.value.b += 0.24 * currentStormFlash;
+      env.uZenith.value.r += 0.22 * currentStormFlash;
+      env.uZenith.value.g += 0.28 * currentStormFlash;
+      env.uZenith.value.b += 0.42 * currentStormFlash;
+      env.uMid.value.r += 0.20 * currentStormFlash;
+      env.uMid.value.g += 0.26 * currentStormFlash;
+      env.uMid.value.b += 0.38 * currentStormFlash;
     }
     const glowDim = 1 - (1 - currentAtmo.sunDim) * 0.78;
     env.uGlow.value.copy(look.glow).multiplyScalar(look.glowAmt * glowDim);
@@ -2091,10 +2109,12 @@ export function createHero(
     env.uCloudShadowOn.value = directSun > 0 ? 1 : 0;
     env.uSunbreak.value = directSun > 0 ? THREE.MathUtils.clamp(clouds.weather.cover * 1.55, .35, .85) * THREE.MathUtils.smoothstep(alt, 1.5, 16) * currentAtmo.sunDim : 0;
     env.uCloudLight.value.copy(look.cloud).multiplyScalar(look.cloudAmt * (1 + .24 * summerDay) * currentAtmo.cloudDim);
+    clouds.uniforms.uStormDark.value = stormAmt;
+    clouds.uniforms.uStormFlash.value = currentStormFlash;
     if (currentStormFlash > 0.002) {
-      env.uCloudLight.value.r += 0.95 * currentStormFlash;
-      env.uCloudLight.value.g += 1.05 * currentStormFlash;
-      env.uCloudLight.value.b += 1.35 * currentStormFlash;
+      env.uCloudLight.value.r += 1.25 * currentStormFlash;
+      env.uCloudLight.value.g += 1.40 * currentStormFlash;
+      env.uCloudLight.value.b += 1.85 * currentStormFlash;
     }
     if (currentAtmo.rainIntensity > 0.001 || currentAtmo.snowIntensity > 0.001) {
       ensurePrecipitation();

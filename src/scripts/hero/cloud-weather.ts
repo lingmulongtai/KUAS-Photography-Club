@@ -97,7 +97,7 @@ const MANUAL_CLOUD_FRACTION: Record<WeatherCategory, number> = {
   cloudy: 0.76,
   rain: 0.90,
   snow: 0.90,
-  storm: 0.94,
+  storm: 0.96,
 };
 
 export interface WeatherAtmosphere {
@@ -190,11 +190,11 @@ const CATEGORY_ATMOSPHERE: Record<WeatherCategory, WeatherAtmosphere> = {
     stormIntensity: 0,
   },
   storm: {
-    sunDim: 0.16,
-    skyDim: 0.44,
-    skyDesat: 0.72,
-    cloudDim: 0.48,
-    fogDensity: 8.2e-5,
+    sunDim: 0.06,
+    skyDim: 0.24,
+    skyDesat: 0.86,
+    cloudDim: 0.22,
+    fogDensity: 9.0e-5,
     rainIntensity: 1.0,
     snowIntensity: 0,
     groundSnowHint: 0,
@@ -253,7 +253,7 @@ const LIVE_PRESETS: Record<WeatherCategory, {
   cloudy: { style: 2, cover: [0.48, 0.58], clear: [0.22, 0.36], base: [1200, 1420], depth: [520, 760], cirrus: 0, alto: 0.45 },
   rain: { style: 5, cover: [0.56, 0.64], clear: [0.09, 0.18], base: [920, 1100], depth: [600, 880], cirrus: 0, alto: 0 },
   snow: { style: 5, cover: [0.58, 0.64], clear: [0.08, 0.16], base: [LOWEST_CLOUD_BASE, 1020], depth: [550, 850], cirrus: 0, alto: 0 },
-  storm: { style: 4, cover: [0.48, 0.56], clear: [0.32, 0.46], base: [1120, 1320], depth: [5400, 6500], cirrus: 0.25, alto: 0 },
+  storm: { style: 4, cover: [0.58, 0.64], clear: [0.04, 0.10], base: [920, 1080], depth: [4400, 5600], cirrus: 0, alto: 0 },
 };
 
 /**

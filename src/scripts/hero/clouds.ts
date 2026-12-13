@@ -46,6 +46,8 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
     uTop: { value: weather.top },
     uCirrus: { value: weather.cirrus },
     uAlto: { value: weather.alto },
+    uStormDark: { value: 0 },
+    uStormFlash: { value: 0 },
     uOffset: env.uCloudShadowOffset,
     uWind: env.uCloudWind,
     uSceneDepth: { value: null as THREE.Texture | null },
@@ -80,6 +82,8 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
       uniform mediump sampler3D uCloudNoise;
       uniform float uBase;
       uniform float uTop;
+      uniform float uStormDark;
+      uniform float uStormFlash;
       uniform bool uVolumeOnly;
       uniform int uMarchSteps;
       varying vec3 vWorld;
@@ -342,19 +346,27 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
             }
             // Subtle powder dark-edge relief on shadowed sides facing away from the sun.
             float powder = mix(.64 + .36 * (1. - exp(-d * 5.0)), 1., .40 + .50 * max(mu, 0.));
-            float towerBoost = isStyle(4.) ? 1.04 : isStyle(3.) ? .96 : isStyle(5.) ? .44 : .84;
+            float storm = clamp(uStormDark, 0., 1.);
+            float towerBoost = (isStyle(4.) ? 1.04 : isStyle(3.) ? .96 : isStyle(5.) ? .44 : .84) * mix(1., .32, storm);
             vec3 sun = uCloudLight * sunScatter * powder * towerBoost;
 
-            // Ambient sky illumination: clean summer sky-blue shadow bellies vs dazzling sunlit white tops.
-            float bellyFloor = (isStyle(3.) || isStyle(4.)) ? .40 : .36;
-            float skyVis = mix(bellyFloor, 1.08, smoothstep(0., .70, h)) * mix(1.0, .78, clamp(d * 1.05, 0., 1.));
+            // Ambient sky illumination: clean summer sky-blue shadow bellies vs dazzling sunlit white tops;
+            // storm weather drops undersides into deep brooding slate-indigo.
+            float bellyFloor = mix((isStyle(3.) || isStyle(4.)) ? .40 : .36, .12, storm);
+            float skyVis = mix(bellyFloor, mix(1.08, .52, storm), smoothstep(0., .70, h)) * mix(1.0, .78, clamp(d * 1.05, 0., 1.));
             vec3 skyTint = mix(mix(uHorizon, uZenith, .54), mix(uHorizon, uZenith, .74), h);
+            vec3 stormTint = vec3(.10, .13, .19) * mix(.45, 1.0, smoothstep(0., .75, h));
             vec3 sky = skyTint * skyVis * (1.06 - .54 * uCity) * (isStyle(5.) ? .74 : 1.0);
+            sky = mix(sky, min(sky * .42, stormTint + sky * .14), storm);
             vec3 below = vec3(0.);
             if (hasNightLight) {
               below = cityGlow * (1. - h) * (1. - h) * 1.65 + moon * exp(-od * .55);
             }
-            vec3 col = (sun + sky + below) * (isStyle(5.) ? .66 : 1.);
+            vec3 flashGlow = uStormFlash > .001
+              ? vec3(.72, .84, 1.18) * uStormFlash * (.42 + .95 * exp(-od * .30)) * mix(.55, 1.25, smoothstep(.08, .72, h))
+              : vec3(0.);
+            float stormMul = mix(1., mix(.30, .58, smoothstep(.20, .92, h)), storm);
+            vec3 col = (sun + sky + below) * (isStyle(5.) ? .66 : 1.) * stormMul + flashGlow;
 
             float sigma = d * extinction;
             float stepT = exp(-sigma * dt);

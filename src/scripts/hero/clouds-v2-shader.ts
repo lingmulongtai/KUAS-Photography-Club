@@ -21,6 +21,8 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
       uniform int uV2SunSteps;
       uniform float uBase;
       uniform float uTop;
+      uniform float uStormDark;
+      uniform float uStormFlash;
       uniform bool uVolumeOnly;
       uniform int uMarchSteps;
       varying vec3 vWorld;
@@ -410,19 +412,27 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
               contrib *= .52;
               ecc *= .48;
             }
-            float towerBoost = isStyle(4.) ? 1.06 : isStyle(3.) ? .98 : isStyle(5.) ? .48 : .92;
+            float storm = clamp(uStormDark, 0., 1.);
+            float towerBoost = (isStyle(4.) ? 1.06 : isStyle(3.) ? .98 : isStyle(5.) ? .48 : .92) * mix(1., .30, storm);
             vec3 sun = uCloudLight * sunScatter * towerBoost;
 
-            // Ambient sky illumination: bright sunlit crowns and cool blue-grey bellies by local height.
-            float bellyFloor = (isStyle(3.) || isStyle(4.)) ? .40 : .38;
-            float skyVis = mix(bellyFloor, 1.15, smoothstep(0., .70, hn)) * mix(1.0, .78, clamp(d * 1.05, 0., 1.));
+            // Ambient sky illumination: bright sunlit crowns and cool blue-grey bellies by local height;
+            // storm weather sinks bases into dark brooding slate-indigo with subtle upper silver relief.
+            float bellyFloor = mix((isStyle(3.) || isStyle(4.)) ? .40 : .38, .12, storm);
+            float skyVis = mix(bellyFloor, mix(1.15, .50, storm), smoothstep(0., .70, hn)) * mix(1.0, .78, clamp(d * 1.05, 0., 1.));
             vec3 skyTint = mix(mix(uHorizon, uZenith, .54), mix(uHorizon, uZenith, .76), hn);
+            vec3 stormTint = vec3(.09, .12, .18) * mix(.45, 1.0, smoothstep(0., .75, hn));
             vec3 sky = skyTint * skyVis * (1.08 - .54 * uCity) * (isStyle(5.) ? .74 : 1.0);
+            sky = mix(sky, min(sky * .40, stormTint + sky * .14), storm);
             vec3 below = vec3(0.);
             if (hasNightLight) {
               below = cityGlow * (1. - h) * (1. - h) * 1.65 + moon * exp(-od * .55);
             }
-            vec3 col = (sun + sky + below) * (isStyle(5.) ? .66 : 1.);
+            vec3 flashGlow = uStormFlash > .001
+              ? vec3(.72, .84, 1.18) * uStormFlash * (.42 + .95 * exp(-od * .30)) * mix(.55, 1.25, smoothstep(.08, .72, hn))
+              : vec3(0.);
+            float stormMul = mix(1., mix(.28, .56, smoothstep(.18, .92, hn)), storm);
+            vec3 col = (sun + sky + below) * (isStyle(5.) ? .66 : 1.) * stormMul + flashGlow;
 
             // Hillaire (SIGGRAPH 2016) energy-conserving step integration: (S - S*exp(-sigma*dt)) / sigma.
             float sigma = d * extinction;
