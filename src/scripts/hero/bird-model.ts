@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ENV_GLSL, type Env } from './env';
-import type { BirdFlightState } from './bird-flight';
+import { computeWingtipTrailIntensity, type BirdFlightState } from './bird-flight';
 
 const RAD = Math.PI / 180;
 
@@ -396,11 +396,56 @@ export interface BirdRig {
     dtSec: number,
     surfaceHeight: (x: number, z: number) => number,
     reducedMotion: boolean,
+    cameraPos?: THREE.Vector3,
+    trailScale?: number,
   ): void;
   dispose(): void;
 }
 
 const AMBIENT_BIRD_COUNT = 5;
+const TRAIL_SAMPLES = 22;
+const TRAIL_MAX_AGE = 0.52;
+
+function createWingtipTrailMaterial(env: Env): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: env,
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      attribute float aAlpha;
+      attribute float aAcross;
+      varying float vAlpha;
+      varying float vAcross;
+      varying vec3 vWorld;
+      void main() {
+        vAlpha = aAlpha;
+        vAcross = aAcross;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorld = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      ${ENV_GLSL}
+      varying float vAlpha;
+      varying float vAcross;
+      varying vec3 vWorld;
+      void main() {
+        if (vAlpha < 0.005) discard;
+        float across = sin(clamp(vAcross, 0.0, 1.0) * 3.14159265);
+        float a = across * across * vAlpha * 0.48;
+        if (a < 0.005) discard;
+        float dayMix = smoothstep(-0.05, 0.12, uSunDir.y);
+        vec3 dayCol = mix(uHorizon, vec3(0.97, 0.98, 1.0), 0.72) * (0.95 + 0.35 * length(uSunLight));
+        vec3 nightCol = skyLight(vec3(0.0, 1.0, 0.0)) * 1.6 + vec3(0.95, 0.80, 0.60) * (0.22 * uCity);
+        vec3 col = clamp(mix(nightCol, dayCol, dayMix), 0.0, 3.0);
+        gl_FragColor = vec4(col, clamp(a, 0.0, 0.58));
+      }
+    `,
+  });
+}
 
 /**
  * Create the procedural third-person bird rig and its lightweight instanced
@@ -502,12 +547,200 @@ export function buildBirdRig(env: Env): BirdRig {
   dummy.rotation.order = 'YXZ';
   let elapsed = 0;
 
+  // Wingtip vapour ribbons (left + right merged into 1 single draw call, zero per-frame allocations).
+  const vertsPerRibbon = TRAIL_SAMPLES * 2;
+  const trisPerRibbon = (TRAIL_SAMPLES - 1) * 2;
+  const trailPositions = new Float32Array(vertsPerRibbon * 2 * 3);
+  const trailAlphas = new Float32Array(vertsPerRibbon * 2);
+  const trailAcross = new Float32Array(vertsPerRibbon * 2);
+  const trailIndices = new Uint16Array(trisPerRibbon * 2 * 3);
+  for (let side = 0; side < 2; side++) {
+    const vBase = side * vertsPerRibbon;
+    const iBase = side * trisPerRibbon * 3;
+    for (let s = 0; s < TRAIL_SAMPLES; s++) {
+      trailAcross[vBase + s * 2] = 0;
+      trailAcross[vBase + s * 2 + 1] = 1;
+    }
+    for (let s = 0; s < TRAIL_SAMPLES - 1; s++) {
+      const a = vBase + s * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      const idx = iBase + s * 6;
+      trailIndices[idx] = a;
+      trailIndices[idx + 1] = b;
+      trailIndices[idx + 2] = c;
+      trailIndices[idx + 3] = b;
+      trailIndices[idx + 4] = d;
+      trailIndices[idx + 5] = c;
+    }
+  }
+  const trailGeo = new THREE.BufferGeometry();
+  const trailPosAttr = new THREE.BufferAttribute(trailPositions, 3);
+  trailPosAttr.setUsage(THREE.DynamicDrawUsage);
+  const trailAlphaAttr = new THREE.BufferAttribute(trailAlphas, 1);
+  trailAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+  trailGeo.setAttribute('position', trailPosAttr);
+  trailGeo.setAttribute('aAlpha', trailAlphaAttr);
+  trailGeo.setAttribute('aAcross', new THREE.BufferAttribute(trailAcross, 1));
+  trailGeo.setIndex(new THREE.BufferAttribute(trailIndices, 1));
+  geometries.push(trailGeo);
+  const trailMat = createWingtipTrailMaterial(env);
+  const trailMesh = new THREE.Mesh(trailGeo, trailMat);
+  trailMesh.name = 'bird-wingtip-trails';
+  trailMesh.frustumCulled = false;
+  trailMesh.renderOrder = 3;
+  trailMesh.visible = false;
+  root.add(trailMesh);
+
+  interface RibbonBuf {
+    x: Float32Array;
+    y: Float32Array;
+    z: Float32Array;
+    age: Float32Array;
+    strength: Float32Array;
+    count: number;
+  }
+  const makeRibbon = (): RibbonBuf => ({
+    x: new Float32Array(TRAIL_SAMPLES),
+    y: new Float32Array(TRAIL_SAMPLES),
+    z: new Float32Array(TRAIL_SAMPLES),
+    age: new Float32Array(TRAIL_SAMPLES),
+    strength: new Float32Array(TRAIL_SAMPLES),
+    count: 0,
+  });
+  const ribbons: [RibbonBuf, RibbonBuf] = [makeRibbon(), makeRibbon()];
+  const resetTrails = () => {
+    ribbons[0].count = 0;
+    ribbons[1].count = 0;
+    trailAlphas.fill(0);
+    trailAlphaAttr.needsUpdate = true;
+    trailMesh.visible = false;
+  };
+  const tipLocalL = new THREE.Vector3(-0.64, -0.008, 0.21);
+  const tipLocalR = new THREE.Vector3(0.64, -0.008, 0.21);
+  const tipWorld = new THREE.Vector3();
+  const fallbackCam = new THREE.Vector3();
+  const segDir = new THREE.Vector3();
+  const toCam = new THREE.Vector3();
+  const sideVec = new THREE.Vector3();
+
+  const updateRibbon = (
+    rib: RibbonBuf,
+    sideIndex: number,
+    tip: THREE.Vector3,
+    intensity: number,
+    dt: number,
+    cam: THREE.Vector3,
+  ): boolean => {
+    // Age existing points and drop expired tail samples.
+    for (let i = 0; i < rib.count; i++) rib.age[i] += dt;
+    while (rib.count > 0 && rib.age[rib.count - 1] >= TRAIL_MAX_AGE) {
+      rib.count--;
+    }
+
+    // Push a fresh sample at index 0 when the tip moved noticeably or we have none yet.
+    const movedSq =
+      rib.count > 0
+        ? (tip.x - rib.x[0]) ** 2 + (tip.y - rib.y[0]) ** 2 + (tip.z - rib.z[0]) ** 2
+        : Infinity;
+    if (intensity > 0.02 || rib.count > 0) {
+      if (rib.count === 0) {
+        if (intensity > 0.02) {
+          rib.x[0] = tip.x;
+          rib.y[0] = tip.y;
+          rib.z[0] = tip.z;
+          rib.age[0] = 0;
+          rib.strength[0] = intensity;
+          rib.count = 1;
+        }
+      } else if (movedSq > 0.16) {
+        const nextCount = Math.min(TRAIL_SAMPLES, rib.count + 1);
+        for (let i = nextCount - 1; i >= 1; i--) {
+          rib.x[i] = rib.x[i - 1];
+          rib.y[i] = rib.y[i - 1];
+          rib.z[i] = rib.z[i - 1];
+          rib.age[i] = rib.age[i - 1];
+          rib.strength[i] = rib.strength[i - 1];
+        }
+        rib.x[0] = tip.x;
+        rib.y[0] = tip.y;
+        rib.z[0] = tip.z;
+        rib.age[0] = 0;
+        rib.strength[0] = intensity;
+        rib.count = nextCount;
+      } else {
+        // Keep the newest anchor attached smoothly to the live wingtip.
+        rib.x[0] = tip.x;
+        rib.y[0] = tip.y;
+        rib.z[0] = tip.z;
+        rib.age[0] = 0;
+        rib.strength[0] = intensity;
+      }
+    }
+
+    const vBase = sideIndex * vertsPerRibbon;
+    if (rib.count < 2) {
+      for (let s = 0; s < TRAIL_SAMPLES; s++) {
+        trailAlphas[vBase + s * 2] = 0;
+        trailAlphas[vBase + s * 2 + 1] = 0;
+      }
+      return false;
+    }
+
+    let anyVisible = false;
+    for (let s = 0; s < TRAIL_SAMPLES; s++) {
+      const idx = Math.min(s, rib.count - 1);
+      const px = rib.x[idx];
+      const py = rib.y[idx];
+      const pz = rib.z[idx];
+      const prevIdx = Math.max(0, idx - 1);
+      const nextIdx = Math.min(rib.count - 1, idx + 1);
+      segDir.set(
+        rib.x[prevIdx] - rib.x[nextIdx],
+        rib.y[prevIdx] - rib.y[nextIdx],
+        rib.z[prevIdx] - rib.z[nextIdx],
+      );
+      if (segDir.lengthSq() < 1e-6) segDir.set(0, 0, -1);
+      else segDir.normalize();
+
+      toCam.set(cam.x - px, cam.y - py, cam.z - pz);
+      if (toCam.lengthSq() < 1e-6) toCam.set(0, 1, 0);
+      else toCam.normalize();
+
+      sideVec.crossVectors(segDir, toCam);
+      if (sideVec.lengthSq() < 1e-6) sideVec.set(1, 0, 0);
+      else sideVec.normalize();
+
+      const life = Math.max(0, 1 - rib.age[idx] / TRAIL_MAX_AGE);
+      const tailFade = s < rib.count ? life * life : 0;
+      // Soft taper right at the wingtip so the ribbon detaches cleanly instead of a hard square edge.
+      const headFade = idx === 0 ? 0.35 : 1.0;
+      const alpha = rib.strength[idx] * tailFade * headFade;
+      if (alpha > 0.008) anyVisible = true;
+      const halfW = 0.055 + (1 - life) * 0.16;
+
+      const p0 = (vBase + s * 2) * 3;
+      trailPositions[p0] = px - sideVec.x * halfW;
+      trailPositions[p0 + 1] = py - sideVec.y * halfW;
+      trailPositions[p0 + 2] = pz - sideVec.z * halfW;
+      trailPositions[p0 + 3] = px + sideVec.x * halfW;
+      trailPositions[p0 + 4] = py + sideVec.y * halfW;
+      trailPositions[p0 + 5] = pz + sideVec.z * halfW;
+
+      trailAlphas[vBase + s * 2] = alpha;
+      trailAlphas[vBase + s * 2 + 1] = alpha;
+    }
+    return anyVisible;
+  };
+
   return {
     group: root,
     setVisible(visible: boolean) {
       root.visible = visible;
+      if (!visible) resetTrails();
     },
-    update(state, dtSec, surfaceHeight, reducedMotion) {
+    update(state, dtSec, surfaceHeight, reducedMotion, cameraPos, trailScale = 1) {
       const dt = Math.max(0, Math.min(0.1, dtSec));
       elapsed += dt;
 
@@ -536,6 +769,29 @@ export function buildBirdRig(env: Env): BirdRig {
       // Subtle body buoyancy heave and sympathetic head look into turns
       bodyGroup.position.y = reducedMotion ? 0 : -sinP * 0.055 * amp;
       headGroup.rotation.set(-state.pitchDeg * RAD * 0.18, -state.bankDeg * RAD * 0.26, 0);
+
+      // Update wingtip vapour trails (off under reduced motion or tier 0).
+      if (reducedMotion || trailScale <= 0) {
+        if (trailMesh.visible || ribbons[0].count > 0 || ribbons[1].count > 0) resetTrails();
+      } else {
+        birdRoot.updateMatrixWorld(true);
+        const cam = cameraPos ?? fallbackCam.set(state.x, state.y + 4, state.z + 12);
+        const rawTrail = computeWingtipTrailIntensity({
+          bankDeg: state.bankDeg,
+          boostBlend: state.boostBlend,
+          speed: state.speed,
+        }) * trailScale;
+        tipWorld.copy(tipLocalL).applyMatrix4(leftOuterMesh.matrixWorld);
+        const visL = updateRibbon(ribbons[0], 0, tipWorld, rawTrail, dt, cam);
+        tipWorld.copy(tipLocalR).applyMatrix4(rightOuterMesh.matrixWorld);
+        const visR = updateRibbon(ribbons[1], 1, tipWorld, rawTrail, dt, cam);
+        const anyVis = visL || visR;
+        trailMesh.visible = anyVis;
+        if (anyVis) {
+          trailPosAttr.needsUpdate = true;
+          trailAlphaAttr.needsUpdate = true;
+        }
+      }
 
       // Update lightweight instanced ambient companions soaring nearby
       const yawRad = state.yawDeg * RAD;
@@ -592,6 +848,7 @@ export function buildBirdRig(env: Env): BirdRig {
       for (const g of geometries) g.dispose();
       birdMat.dispose();
       flockMat.dispose();
+      trailMat.dispose();
     },
   };
 }

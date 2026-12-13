@@ -44,6 +44,10 @@ const FinishShader = {
     uGrade: { value: 0 },
     /** unsharp mask: crisper block edges and window grids, the clean look of a voxel game */
     uSharp: { value: 0.3 },
+    /** 0..1 screen-edge wind streaks during fast bird flight (0 at tier 0 / reduced motion) */
+    uWindStreaks: { value: 0 },
+    /** 0..1 soft white veil when flying through volumetric clouds */
+    uCloudVeil: { value: 0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -57,6 +61,8 @@ const FinishShader = {
     uniform float uGrain;
     uniform float uGrade;
     uniform float uSharp;
+    uniform float uWindStreaks;
+    uniform float uCloudVeil;
     varying vec2 vUv;
     void main(){
       vec3 c = texture2D(tDiffuse, vUv).rgb;
@@ -85,6 +91,33 @@ const FinishShader = {
       l = dot(c, vec3(.299, .587, .114));
       float v = 1. - smoothstep(.4, 1.25, length((vUv - .5) * vec2(1.1, 1.)));
       c *= mix(.78, 1., v);
+      if (uCloudVeil > .002) {
+        vec2 pVeil = (vUv - .5) * vec2(uRes.x / max(uRes.y, 1.), 1.);
+        float edgeVeil = smoothstep(.18, .92, length(pVeil));
+        float veilAmt = clamp(uCloudVeil * (.62 + .38 * edgeVeil), 0., .46);
+        vec3 veilCol = mix(vec3(.84, .89, .95), vec3(.96, .97, .99), edgeVeil * .5 + .3);
+        c = mix(c, veilCol, veilAmt);
+      }
+      if (uWindStreaks > .002) {
+        float aspect = uRes.x / max(uRes.y, 1.);
+        vec2 p = (vUv - .5) * vec2(aspect, 1.);
+        float r = length(p);
+        float edgeMask = smoothstep(.32, .74, r);
+        if (edgeMask > .001) {
+          float ang = atan(p.y, p.x);
+          float sectors = 54.;
+          float aScaled = (ang + 3.14159265) * (sectors / 6.2831853);
+          float cell = floor(aScaled);
+          float fracA = fract(aScaled) - .5;
+          float hA = hash12(vec2(cell, 17.3));
+          float hB = hash12(vec2(cell, 41.9));
+          float radial = fract(r * (1.8 + hA * 1.4) - uTime * (2.6 + hB * 2.2) + hA * 7.1);
+          float dash = smoothstep(.12, .45, radial) * (1. - smoothstep(.70, .96, radial));
+          float thin = exp(-fracA * fracA * (42. + 32. * hB));
+          float streak = dash * thin * edgeMask * step(.28, hA) * uWindStreaks;
+          c = mix(c, vec3(.95, .97, 1.), clamp(streak * .46, 0., .55));
+        }
+      }
       // Static fine grain: temporal screen noise must not look like unstable city lights.
       float g = hash12(vUv * uRes) - .5;
       c += g * uGrain * (1. - l * .7);
@@ -345,6 +378,8 @@ export function createPost(
     /** how much of a bright pixel's light the bloom takes (see BrightPassShader) */
     bloomWhole: bright.uniforms.uWhole,
     grade: finish.uniforms.uGrade,
+    windStreaks: finish.uniforms.uWindStreaks,
+    cloudVeil: finish.uniforms.uCloudVeil,
     setSize(w: number, h: number, dpr: number) {
       cssWidth = w;
       cssHeight = h;
