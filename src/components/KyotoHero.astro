@@ -47,22 +47,27 @@ const kuasGalleryHref =
       })();
     </script>
     <canvas aria-label={en ? 'Explore Kyoto, Shiga, Osaka, Nara and Hyogo using real terrain and building data. Drag to look around or select a place to fly there.' : '京都・滋賀・大阪・奈良・兵庫の地形と街並みを巡る3D風景。ドラッグで見回し、地点を選ぶと移動できます。'}></canvas>
-    <nav class="views" aria-label={en ? 'Scenic viewpoints' : '展望地点'}>
-      <button type="button" class="camera-motion" disabled
-        data-pause={en ? 'Pause automatic camera movement' : 'カメラの自動回転を止める'}
-        data-resume={en ? 'Resume automatic camera movement' : 'カメラの自動回転を再開'}
-        aria-label={en ? 'Pause automatic camera movement' : 'カメラの自動回転を止める'}>
-        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="currentColor">
-          <path class="pause-symbol" d="M3 2h4v12H3zm6 0h4v12H9z" />
-          <path class="play-symbol" d="m4 2 9 6-9 6z" />
-        </svg>
-      </button>
-      <div class="view-options">
-        <span class="view-lens" aria-hidden="true"></span>
-        {PANORAMA_VIEWS.map(view => <button type="button" data-view={view} aria-pressed="false" disabled>{VIEWS[view][lang]}</button>)}
-      </div>
-    </nav>
   </div>
+  <nav class="views" aria-label={en ? 'Scenic viewpoints' : '展望地点'}>
+    <button type="button" class="camera-motion" disabled
+      data-pause={en ? 'Pause automatic camera movement' : 'カメラの自動回転を止める'}
+      data-resume={en ? 'Resume automatic camera movement' : 'カメラの自動回転を再開'}
+      aria-label={en ? 'Pause automatic camera movement' : 'カメラの自動回転を止める'}>
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="currentColor">
+        <path class="pause-symbol" d="M3 2h4v12H3zm6 0h4v12H9z" />
+        <path class="play-symbol" d="m4 2 9 6-9 6z" />
+      </svg>
+    </button>
+    <div class="view-options">
+      <span class="view-lens" aria-hidden="true"></span>
+      {PANORAMA_VIEWS.map(view => <button type="button" data-view={view} aria-pressed="false" disabled>{VIEWS[view][lang]}</button>)}
+    </div>
+    <label class="visually-hidden" for="hero-view">{en ? 'Scenic viewpoint' : '展望地点'}</label>
+    <select id="hero-view" class="view-select" disabled>
+      <option value="" disabled selected>{en ? 'Viewpoint' : '展望地点'}</option>
+      {PANORAMA_VIEWS.map(view => <option value={view}>{VIEWS[view][lang]}</option>)}
+    </select>
+  </nav>
   <div class="spot-nav">
       <label class="visually-hidden" for="hero-spot">{en ? 'Explore a place in 3D' : '3Dで近づくスポット'}</label>
       <select id="hero-spot" class="spot-select" disabled>
@@ -681,6 +686,10 @@ const kuasGalleryHref =
   @media (prefers-reduced-motion: reduce) { .views .camera-motion { display: none; } }
 
   .view-options { position: relative; display: flex; flex: none; align-items: center; gap: 4px; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+  .view-select,
+  :global(.cs-wrap.cs-view) { display: none; }
+  .views:has(:global(.cs-view.is-open)),
+  .spot-nav:has(:global(.cs-wrap.is-open)) { z-index: 7; }
   .view-lens {
     position: absolute;
     top: 0;
@@ -2795,6 +2804,67 @@ const kuasGalleryHref =
     .credit,
     .scroll-cue {
       display: none;
+    }
+  }
+
+  @media (min-width: 761px) and (max-width: 900px) {
+    .hero[data-lang='en'] .views {
+      gap: 2px;
+      padding: 2px 3px;
+    }
+
+    .hero[data-lang='en'] .view-options {
+      gap: 1px;
+    }
+
+    .hero[data-lang='en'] .views button {
+      padding: 5px 6px;
+      font-size: 10px;
+      letter-spacing: 0;
+    }
+  }
+
+  @media (max-width: 760px) {
+    .views {
+      gap: 5px;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+      transform: none;
+      overflow: visible;
+      touch-action: manipulation;
+    }
+
+    .views .camera-motion {
+      min-width: 32px;
+      min-height: 32px;
+      padding: 5px;
+      border: 1.5px solid var(--sketch-stroke);
+      border-radius: var(--sketch-radius-chip);
+      background: var(--sketch-fill);
+      box-shadow: var(--sketch-shadow-sm);
+    }
+
+    .views .camera-motion:hover:not(:disabled) {
+      background: var(--sketch-fill-hover);
+      border-color: var(--sketch-accent);
+    }
+
+    .view-options {
+      display: none;
+    }
+
+    :global(.cs-wrap.cs-view) {
+      display: inline-block;
+    }
+
+    :global(.cs-view .cs-trigger) {
+      min-height: 32px;
+      width: clamp(132px, 46vw, 200px);
+      padding: 4px 10px;
+      font-size: 11.5px;
     }
   }
 

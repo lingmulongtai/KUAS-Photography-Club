@@ -243,6 +243,8 @@ export async function startHome(driver?: SceneDriver) {
   const areaStatus=hero.querySelector<HTMLElement>('[data-area-status]')!;
   const exploreToggle=hero.querySelector<HTMLButtonElement>('.explore-toggle')!;
   const viewButtons = Array.from(hero.querySelectorAll<HTMLButtonElement>('button[data-view]'));
+  const viewSelect = hero.querySelector<HTMLSelectElement>('#hero-view')!;
+  const viewCustom = enhanceSelect(viewSelect, { className: 'cs-view' });
   const viewBar = hero.querySelector<HTMLElement>('.views')!;
   const viewOptions = hero.querySelector<HTMLElement>('.view-options')!;
   const viewLens = hero.querySelector<HTMLElement>('.view-lens')!;
@@ -977,6 +979,8 @@ export async function startHome(driver?: SceneDriver) {
     spotRecords.hidden = spotReturn.hidden || !hasRecords;
     viewButtons.forEach((b) => b.setAttribute('aria-pressed', String(mode === 'city' && b.dataset.view === demo?.view)));
     const activeView = viewButtons.find((b) => b.getAttribute('aria-pressed') === 'true');
+    viewSelect.value = activeView?.dataset.view ?? '';
+    viewCustom.sync();
     moveLens(activeView, opening);
     revealView(activeView, opening);
     const exploring = hero.classList.contains('is-exploring');
@@ -990,8 +994,12 @@ export async function startHome(driver?: SceneDriver) {
     if (mode === 'campus' && arrived && !exploring && !cinemaActive && !minimalActive && !focusedInCard) back.focus({ preventScroll: true });
     if (opening || cinemaActive || minimalActive) return;
     if (arrived && !atPanorama && mode === 'city' && !focusedInCard) spotCustom.trigger.focus({ preventScroll: true });
-    if (arrived && atPanorama && !hero.querySelector('.time-control')?.contains(document.activeElement))
-      viewButtons.find((b) => b.dataset.view === panorama)?.focus({ preventScroll: true });
+    if (arrived && atPanorama && !hero.querySelector('.time-control')?.contains(document.activeElement)) {
+      const targetControl = viewOptions.offsetParent
+        ? viewButtons.find((b) => b.dataset.view === panorama)
+        : viewCustom.trigger;
+      targetControl?.focus({ preventScroll: true });
+    }
   };
 
   const labelExplore = (enabled: boolean) => {
@@ -1188,6 +1196,8 @@ export async function startHome(driver?: SceneDriver) {
           cardTimeSliders.forEach(s => { s.disabled = false; });
           cameraButton.disabled=false;
           viewButtons.forEach(b=>b.disabled=false);
+          viewSelect.disabled = false;
+          viewCustom.sync();
           spotCustom.sync();
           seasonCustom.sync();
           invalidate();
@@ -1711,6 +1721,7 @@ export async function startHome(driver?: SceneDriver) {
       minimalToggle.title = en ? 'Minimal viewer mode (hide page copy)' : '見出しを隠して風景だけを楽しむ鑑賞モード';
     }
     spotCustom.sync();
+    viewCustom.sync();
     seasonCustom.sync();
     syncRideLabels();
     syncBirdLabels();
@@ -2142,6 +2153,9 @@ export async function startHome(driver?: SceneDriver) {
       demo.flyTo(b.dataset.view as HeroView);
     }),
   );
+  viewSelect.addEventListener('change', () => {
+    viewButtons.find((b) => b.dataset.view === viewSelect.value)?.click();
+  });
   // Like Glisse's tab bar, the selected lens can be dragged as well as clicked.
   let viewDrag: { id: number; x: number; moved: boolean; target: HTMLButtonElement } | null = null;
   let suppressViewClick = false;
