@@ -28,7 +28,8 @@ import { loadBuildings } from './buildings-data';
 import { buildingCutout } from './building-cutout';
 import { buildCity, buildCityAsync, buildCitySteps, buildResidentCity, prepareCityMaterials } from './buildings';
 import { SHADOW_LAYER, createSunShadow } from './shadow';
-import {nextAnimationFrame,prepareSteps,recordRenderCpu,setLiveScene,yieldFrameWork} from './task-yield';
+import { installDevLazyLinkGuard } from './shader-compile';
+import {isLiveScene,nextAnimationFrame,prepareSteps,recordRenderCpu,setLiveScene,yieldFrameWork} from './task-yield';
 import { buildLampsSteps,type buildLamps } from './lights';
 import { buildCarsSteps,type buildCars } from './cars';
 import { buildRoadField } from './roads';
@@ -272,6 +273,7 @@ export function createHero(
   const landmarkLights={sun:new THREE.DirectionalLight(0,2.6),sky:new THREE.HemisphereLight(0,0,1.65)};
   scene.add(landmarkLights.sun,landmarkLights.sky);
   const gl=renderer.getContext();
+  if(import.meta.env.DEV)installDevLazyLinkGuard(gl,isLiveScene);
   const debugInfo=gl.getExtension('WEBGL_debug_renderer_info');
   const gpuRenderer=String((debugInfo?gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER))??'');
   const coarse = typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)').matches : false;

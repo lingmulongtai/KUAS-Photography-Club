@@ -38,3 +38,31 @@ export async function compileWithTimeout(
     if (lostPoll !== undefined) clearInterval(lostPoll);
   }
 }
+
+const guardedContexts = new WeakSet<object>();
+
+/**
+ * Dev-only guard: warn when a WebGL program links lazily inside Three's renderBufferDirect
+ * after the scene is already live, which risks multi-second D3D11 stalls on first draw.
+ */
+export function installDevLazyLinkGuard(
+  gl: Pick<WebGLRenderingContext, 'linkProgram'> | null | undefined,
+  isLive: () => boolean,
+  warn: (...args: unknown[]) => void = console.warn,
+): void {
+  if (!gl || typeof gl.linkProgram !== 'function' || guardedContexts.has(gl)) return;
+  guardedContexts.add(gl);
+  const original = gl.linkProgram;
+  gl.linkProgram = function (program: WebGLProgram) {
+    if (isLive()) {
+      const stack = new Error().stack ?? '';
+      if (/renderBufferDirect/.test(stack)) {
+        warn(
+          '[hero] WebGL program linked lazily inside renderBufferDirect while scene is live; precompile via prepare() before adding to the scene.',
+          stack.split('\n').slice(1, 8).join('\n'),
+        );
+      }
+    }
+    return original.call(this, program);
+  };
+}
