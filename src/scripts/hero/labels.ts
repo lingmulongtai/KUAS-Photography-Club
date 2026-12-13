@@ -573,6 +573,7 @@ export function createLabels(
           if (!show) {
             if (it.node.contains(document.activeElement)) {
               const control = el.querySelector<HTMLElement>('.views button[aria-pressed="true"]:enabled')
+                ?? el.closest('.hero')?.querySelector<HTMLElement>('.views button[aria-pressed="true"]:enabled')
                 ?? el.closest('.hero')?.querySelector<HTMLElement>('.spot-select:enabled');
               control?.focus({ preventScroll: true });
             }

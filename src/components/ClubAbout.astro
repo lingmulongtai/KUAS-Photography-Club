@@ -241,14 +241,6 @@ const toc = [
     text-decoration: none;
     transition: background-color .18s, border-color .18s, color .18s, transform .2s;
   }
-  .history-link::before {
-    content: '';
-    position: absolute;
-    inset: 1.5px 2px 1px 2px;
-    border: 1px solid var(--sketch-line);
-    border-radius: var(--sketch-radius-outline-pill);
-    pointer-events: none;
-  }
   .history-link:hover { background: var(--sketch-fill-hover); border-color: var(--sketch-accent); color: var(--sketch-accent); transform: translateY(-1px) rotate(-0.4deg); }
   .history-link span, .text-link span { margin-inline-start: .35em; }
   .section-head { display: grid; gap: 8px; margin-bottom: clamp(20px, 3vw, 32px); }

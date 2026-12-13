@@ -62,14 +62,6 @@ const en = lang === 'en';
     transition: transform 0.3s cubic-bezier(.2, .8, .2, 1), opacity 0.3s;
     pointer-events: none;
   }
-  .sticky-join::before {
-    content: '';
-    position: absolute;
-    inset: 2px 2.5px 1.5px 3px;
-    border: 1px solid color-mix(in srgb, var(--on-accent) 24%, transparent);
-    border-radius: var(--sketch-radius-outline-pill);
-    pointer-events: none;
-  }
   .sticky-join.is-shown { transform: translate(-50%, 0) rotate(var(--sketch-tilt)); opacity: 1; pointer-events: auto; }
   .sticky-join:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
   @media (max-width: 900px) { .sticky-join { display: inline-flex; } }

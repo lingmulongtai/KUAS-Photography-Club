@@ -30,14 +30,6 @@ const { en } = Astro.props;
     transform: rotate(var(--sketch-tilt));
     font: 500 12px/1.5 var(--body); font-variant-numeric: tabular-nums;
   }
-  .frame-panel::before {
-    content: '';
-    position: absolute;
-    inset: 3px 3px 2px 4px;
-    border: 1px solid var(--sketch-line);
-    border-radius: var(--sketch-radius-outline-card);
-    pointer-events: none;
-  }
   .frame-panel[hidden] { display: none; }
   .heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .frame-panel dl { display: grid; grid-template-columns: 1fr auto; gap: 2px 16px; margin: 3px 0 0; }

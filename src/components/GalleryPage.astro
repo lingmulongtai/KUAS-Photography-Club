@@ -382,15 +382,6 @@ const local = (path: string) => (en ? `/en${path}` : path);
     transition: background-color 0.18s, color 0.18s, border-color 0.18s, transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1);
   }
 
-  .gw-filter::before {
-    content: '';
-    position: absolute;
-    inset: 1.5px 2px 1px 2px;
-    border: 1px solid var(--sketch-line);
-    border-radius: var(--sketch-radius-outline-chip);
-    pointer-events: none;
-  }
-
   .gw-filter:hover {
     background: var(--sketch-fill-hover);
     border-color: var(--sketch-accent);
@@ -500,10 +491,6 @@ const local = (path: string) => (en ? `/en${path}` : path);
     background: #152538;
     border-color: rgba(168, 228, 234, 0.78);
     color: var(--hud);
-  }
-
-  .gw-lightbox .btn::before {
-    border-color: rgba(100, 190, 198, 0.36);
   }
 
   .gw-lightbox .btn:hover {
