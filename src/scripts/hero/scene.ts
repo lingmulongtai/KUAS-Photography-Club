@@ -1334,8 +1334,8 @@ export function createHero(
         const {buildRailways}=await import('./railways');
         const railways=buildRailways(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
           transportLines.length?meta.basinTransport?.trackBox:undefined);
-        basinLod.detail.add(railways.group);railDrive=railways.update;shadow.invalidate();
         await prepare(railways.group);
+        basinLod.detail.add(railways.group);railDrive=railways.update;shadow.invalidate();
       } catch (error) {
         console.warn('Railway scenery unavailable', error);
       }
@@ -1761,7 +1761,7 @@ export function createHero(
     schedulePostOpenUpgrade(async () => {
       const rig = ensureBirdRig();
       rig.setVisible(false);
-      await prepare(rig.group);
+      await birdRigReady;
     }, 3);
     void import('./aircraft')
       .then(async ({ buildAircraft }) => {
@@ -1889,8 +1889,11 @@ export function createHero(
         if(data.towers){
           // Osaka's tallest measured towers exceed the detailed city's height encoding.
           const skyline=await buildSouthOverview(env,data.towers,(x,z)=>hf.height(x,z));
-          scene.add(skyline.mesh);
-          if(area==='osaka')osakaOverviewRemovers.push(()=>{scene.remove(skyline.mesh);disposeGroup(skyline.mesh);});
+          skyline.mesh.name=`${area}-towers-overview`;
+          let removed=false;
+          const removeTowers=()=>{removed=true;scene.remove(skyline.mesh);disposeGroup(skyline.mesh);};
+          if(area==='osaka')osakaOverviewRemovers.push(removeTowers);
+          void prepare(skyline.mesh).then(()=>{if(!removed)scene.add(skyline.mesh);});
         }
         if(area==='osaka' && regionalCityReady){
           while(osakaOverviewRemovers.length)osakaOverviewRemovers.pop()?.();
@@ -2071,11 +2074,14 @@ export function createHero(
     const c = orbitCanopy?.(x, z) ?? 0;
     return g + Math.max(b, c);
   };
+  let birdRigReady: Promise<unknown> | null = null;
   const ensureBirdRig = () => {
     if (!birdRig) {
-      birdRig = buildBirdRig(env);
-      scene.add(birdRig.group);
-      void prepare(birdRig.group);
+      const rig = buildBirdRig(env);
+      birdRig = rig;
+      birdRigReady = prepare(rig.group).then(() => {
+        if (birdRig === rig && !rig.group.parent) scene.add(rig.group);
+      });
     }
     return birdRig;
   };
