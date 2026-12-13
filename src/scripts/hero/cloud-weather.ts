@@ -251,8 +251,8 @@ const LIVE_PRESETS: Record<WeatherCategory, {
   clear: { style: 1, cover: [0.16, 0.24], clear: [0.74, 0.86], base: [1550, 1750], depth: [450, 680], cirrus: 0.35, alto: 0 },
   'partly-cloudy': { style: 0, cover: [0.34, 0.44], clear: [0.52, 0.68], base: [1350, 1580], depth: [900, 1350], cirrus: 0.35, alto: 0.2 },
   cloudy: { style: 2, cover: [0.48, 0.58], clear: [0.22, 0.36], base: [1200, 1420], depth: [520, 760], cirrus: 0, alto: 0.45 },
-  rain: { style: 5, cover: [0.56, 0.64], clear: [0.09, 0.18], base: [920, 1100], depth: [600, 880], cirrus: 0, alto: 0 },
-  snow: { style: 5, cover: [0.58, 0.64], clear: [0.08, 0.16], base: [LOWEST_CLOUD_BASE, 1020], depth: [550, 850], cirrus: 0, alto: 0 },
+  rain: { style: 5, cover: [0.56, 0.64], clear: [0.09, 0.18], base: [940, 1120], depth: [920, 1280], cirrus: 0, alto: 0 },
+  snow: { style: 5, cover: [0.58, 0.64], clear: [0.08, 0.16], base: [LOWEST_CLOUD_BASE, 1020], depth: [760, 1080], cirrus: 0, alto: 0 },
   storm: { style: 4, cover: [0.58, 0.64], clear: [0.04, 0.10], base: [920, 1080], depth: [4400, 5600], cirrus: 0, alto: 0 },
 };
 

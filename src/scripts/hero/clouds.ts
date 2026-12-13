@@ -277,7 +277,7 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
                   float mid = .5 * (tLo + tHi);
                   if (coarse(ro + rd * mid) > .001) tHi = mid; else tLo = mid;
                 }
-                t = tLo;
+                t = tLo + jitter * fineStep;
                 fineUntil = tHi + fineStep;
                 fineMode = true;
                 emptyFine = 0;
