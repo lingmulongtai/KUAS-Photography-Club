@@ -1797,7 +1797,7 @@ export async function startHome(driver?: SceneDriver) {
     const labels: Record<WeatherChoice, string> = en
       ? {
           auto: 'Auto',
-          live: 'Live (JMA)',
+          live: 'Live',
           clear: 'Clear',
           'partly-cloudy': 'Fair',
           cloudy: 'Cloudy',
@@ -1807,7 +1807,7 @@ export async function startHome(driver?: SceneDriver) {
         }
       : {
           auto: 'おまかせ',
-          live: '気象庁',
+          live: 'ライブ',
           clear: '快晴',
           'partly-cloudy': '晴れ',
           cloudy: 'くもり',
@@ -1815,10 +1815,15 @@ export async function startHome(driver?: SceneDriver) {
           snow: '雪',
           storm: '雷雨',
         };
+    const liveTip = en ? 'Live: current Kyoto weather (JMA)' : 'ライブ：京都の今の天気（気象庁）';
     for (const btn of weatherButtons) {
       const choice = parseWeatherChoice(btn.dataset.weatherPreset);
       btn.textContent = labels[choice];
       btn.setAttribute('aria-pressed', String(choice === weatherChoice));
+      if (choice === 'live') {
+        btn.setAttribute('aria-label', liveTip);
+        btn.setAttribute('title', liveTip);
+      }
     }
     if (!liveWeatherMeta) return;
     if (weatherChoice === 'live' && liveWeatherState === 'loading') {

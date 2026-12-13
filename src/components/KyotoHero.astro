@@ -344,7 +344,7 @@ const kuasGalleryHref =
         <span class="sky-weather-label" data-weather-label>{en ? 'Weather' : '天気'}</span>
         <div class="sky-weather-pills" role="group" aria-label={en ? 'Weather' : '天気'}>
           <button type="button" data-weather-preset="auto" aria-pressed="true" disabled>{en ? 'Auto' : 'おまかせ'}</button>
-          <button type="button" data-weather-preset="live" data-live-weather-toggle aria-pressed="false" disabled>{en ? 'Live (JMA)' : '気象庁'}</button>
+          <button type="button" data-weather-preset="live" data-live-weather-toggle aria-pressed="false" aria-label={en ? 'Live: current Kyoto weather (JMA)' : 'ライブ：京都の今の天気（気象庁）'} title={en ? 'Live: current Kyoto weather (JMA)' : 'ライブ：京都の今の天気（気象庁）'} disabled>{en ? 'Live' : 'ライブ'}</button>
           <button type="button" data-weather-preset="clear" aria-pressed="false" disabled>{en ? 'Clear' : '快晴'}</button>
           <button type="button" data-weather-preset="partly-cloudy" aria-pressed="false" disabled>{en ? 'Fair' : '晴れ'}</button>
           <button type="button" data-weather-preset="cloudy" aria-pressed="false" disabled>{en ? 'Cloudy' : 'くもり'}</button>
