@@ -55,3 +55,25 @@ test('KyotoHero.astro and home.ts integrate Minimal HUD, presets, vertical telem
   assert.match(homeSrc, /spotCustom\.sync\(\)/);
   assert.match(homeSrc, /seasonCustom\.sync\(\)/);
 });
+
+test('views bar hosts the fullscreen minimal-toggle icon and removes the legacy camera-motion pause button', () => {
+  const navMatch = heroSrc.match(/<nav class="views"[\s\S]*?<\/nav>/);
+  assert.ok(navMatch, 'expected <nav class="views"> block');
+  const navBlock = navMatch[0];
+
+  assert.doesNotMatch(heroSrc, /class="camera-motion"/);
+  assert.doesNotMatch(heroSrc, /\.camera-motion\b/);
+  assert.doesNotMatch(heroSrc, /pause-symbol|play-symbol/);
+  assert.match(navBlock, /class="minimal-toggle"[\s\S]*data-minimal-toggle/);
+  assert.match(navBlock, /class="fs-enter"/);
+  assert.match(navBlock, /class="fs-exit"/);
+  assert.ok(
+    navBlock.lastIndexOf('data-minimal-toggle') > navBlock.lastIndexOf('</select>'),
+    'minimal-toggle must be placed at the end of <nav class="views">',
+  );
+
+  assert.match(homeSrc, /localStorage\.removeItem\('kuas-camera-paused'\)/);
+  assert.doesNotMatch(homeSrc, /localStorage\.setItem\(.*kuas-camera-paused/);
+  assert.match(homeSrc, /cameraPaused:\s*false/);
+  assert.match(homeSrc, /createMinimalFullscreenSync\(/);
+});
