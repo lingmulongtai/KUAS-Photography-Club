@@ -99,19 +99,14 @@ function traceRings(ctx: CanvasRenderingContext2D, rings: readonly Float32Array[
   }
 }
 
-function ringBoxIntersectsViewport(
-  bbox: readonly [number, number, number, number],
-  vp: MinimapViewport,
-): boolean {
+function viewportIntersection(vp: MinimapViewport) {
   const scale = Math.min(vp.width, vp.height) / Math.max(1, vp.spanM);
   const halfWorldW = (vp.width * 0.5) / scale;
   const halfWorldH = (vp.height * 0.5) / scale;
-  return (
-    bbox[2] >= vp.centerX - halfWorldW &&
-    bbox[0] <= vp.centerX + halfWorldW &&
-    bbox[3] >= vp.centerZ - halfWorldH &&
-    bbox[1] <= vp.centerZ + halfWorldH
-  );
+  const left = vp.centerX - halfWorldW, right = vp.centerX + halfWorldW;
+  const top = vp.centerZ - halfWorldH, bottom = vp.centerZ + halfWorldH;
+  return (bbox: readonly [number, number, number, number]) =>
+    bbox[2] >= left && bbox[0] <= right && bbox[3] >= top && bbox[1] <= bottom;
 }
 
 /**
@@ -204,11 +199,12 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
           : '周辺25 kmを表示';
   };
 
+  const currentDpr = () => Math.min(window.devicePixelRatio || 1, 3);
   const syncCanvasSize = (): boolean => {
     const rect = canvas.getBoundingClientRect();
     const w = Math.round(rect.width) || 160;
     const h = Math.round(rect.height) || w;
-    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const dpr = currentDpr();
     if (w === cssWidth && h === cssHeight && dpr === lastDpr) return false;
     cssWidth = w;
     cssHeight = h;
@@ -243,7 +239,6 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
 
   const draw = () => {
     if (!ctx || !visible || destroyed) return;
-    syncCanvasSize();
     const w = cssWidth;
     const h = cssHeight;
     if (w <= 0 || h <= 0) return;
@@ -265,10 +260,11 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     ctx.fillRect(0, 0, w, h);
 
     if (data) {
+      const intersects = viewportIntersection(vp);
+      const visiblePrefectures = data.prefectures.filter(pref => intersects(pref.bbox));
       // 1. Landmass fill: translucent dark grey for the 5 prefectures.
       ctx.beginPath();
-      for (const pref of data.prefectures) {
-        if (!ringBoxIntersectsViewport(pref.bbox, vp)) continue;
+      for (const pref of visiblePrefectures) {
         traceRings(ctx, pref.rings, vp);
       }
       ctx.fillStyle = 'rgba(34, 40, 48, 0.72)';
@@ -278,7 +274,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       const zoomedWeight = Math.max(0, Math.min(1, 1 - (vp.spanM - LOCAL_SPAN_M) / 140000));
       ctx.beginPath();
       for (const muni of data.municipalities) {
-        if (!ringBoxIntersectsViewport(muni.bbox, vp)) continue;
+        if (!intersects(muni.bbox)) continue;
         traceRings(ctx, muni.rings, vp);
       }
       ctx.strokeStyle = `rgba(255, 255, 255, ${(0.12 + 0.14 * zoomedWeight).toFixed(3)})`;
@@ -303,8 +299,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
 
       // 4. Prefecture outlines in crisp thin white strokes on top.
       ctx.beginPath();
-      for (const pref of data.prefectures) {
-        if (!ringBoxIntersectsViewport(pref.bbox, vp)) continue;
+      for (const pref of visiblePrefectures) {
         traceRings(ctx, pref.rings, vp);
       }
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
@@ -374,7 +369,6 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     smoothX += (target.centerX - smoothX) * alpha;
     smoothZ += (target.centerZ - smoothZ) * alpha;
     smoothSpan += (target.spanM - smoothSpan) * alpha;
-    draw();
 
     const posErr = Math.hypot(target.centerX - smoothX, target.centerZ - smoothZ);
     const spanErr = Math.abs(target.spanM - smoothSpan);
@@ -385,8 +379,8 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       smoothZ = target.centerZ;
       smoothSpan = target.spanM;
       lastFrameMs = 0;
-      draw();
     }
+    draw();
   };
 
   const scheduleDraw = () => {
@@ -444,6 +438,12 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   return {
     update(nextPose: MinimapPose) {
       if (destroyed) return;
+      if (pose?.x === nextPose.x && pose.z === nextPose.z) {
+        if (pose.headingDeg === nextPose.headingDeg && lastDpr === currentDpr()) return;
+        pose = nextPose;
+        scheduleDraw();
+        return;
+      }
       pose = nextPose;
       if (!smoothInitialized) {
         syncCanvasSize();
