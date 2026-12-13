@@ -393,8 +393,9 @@ export function createPost(
         bloom.materialHighPassFilter,
         ...bloom.separableBlurMaterials,
         bloom.compositeMaterial,
-        bloom.materialCopy,
       ];
+      const copyMat = (bloom as unknown as { materialCopy?: THREE.Material }).materialCopy;
+      if (copyMat) bloomMats.push(copyMat);
       for (const mat of bloomMats) {
         offscreenMeshes.push(new THREE.Mesh(fsGeo, mat));
       }
