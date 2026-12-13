@@ -9,9 +9,12 @@ import {
   resolvePlaceName,
 } from '../src/scripts/hero/place-name.ts';
 import {
+  FINE_LOD_MAX_SPAN_M,
   LOCAL_SPAN_M,
   computeMinimapViewport,
+  getMinimapGeometry,
   mountMinimap,
+  selectMinimapLod,
   worldToMinimap,
 } from '../src/scripts/hero/minimap.ts';
 
@@ -20,12 +23,13 @@ const rawBytes = fs.readFileSync(MINIMAP_JSON);
 const rawData = JSON.parse(rawBytes.toString('utf8'));
 const minimapData = decodeMinimapData(rawData);
 
-test('generated public/kansai/minimap.json exists, is under 80 KB, and contains the 5 Kansai prefectures', () => {
+test('generated public/kansai/minimap.json exists, is <= 260 KB, and contains coarse & fine LODs for the 5 Kansai prefectures', () => {
   assert.ok(fs.existsSync(MINIMAP_JSON), 'minimap.json must exist');
   assert.ok(
-    rawBytes.byteLength < 80 * 1024,
-    `minimap.json should be under 80 KB (got ${rawBytes.byteLength} bytes)`,
+    rawBytes.byteLength <= 260 * 1024,
+    `minimap.json should be <= 260 KB (got ${rawBytes.byteLength} bytes)`,
   );
+  assert.equal(rawData.version, 2);
 
   const codes = minimapData.prefectures.map((p) => p.code).sort();
   assert.deepEqual(codes, ['25', '26', '27', '28', '29']);
@@ -41,6 +45,46 @@ test('generated public/kansai/minimap.json exists, is under 80 KB, and contains 
   }
   assert.ok(minimapData.lakes.length >= 1, 'Lake Biwa ring must be present');
   assert.ok(minimapData.rivers.length >= 1, 'Major river rings must be present');
+
+  // Fine LOD geometry must be decoded and strictly higher-vertex than coarse.
+  assert.ok(minimapData.fine, 'fine LOD geometry must be present');
+  assert.deepEqual(minimapData.fine.prefectures.map((p) => p.code).sort(), ['25', '26', '27', '28', '29']);
+  const countVerts = (regions) => regions.reduce((sum, r) => sum + r.rings.reduce((s, ring) => s + ring.length / 2, 0), 0);
+  assert.ok(
+    countVerts(minimapData.fine.prefectures) > countVerts(minimapData.prefectures),
+    'fine prefecture outlines must carry higher detail than coarse',
+  );
+  assert.ok(
+    countVerts(minimapData.fine.municipalities) > countVerts(minimapData.municipalities),
+    'fine municipal outlines must carry higher detail than coarse',
+  );
+  assert.ok(minimapData.fine.lakes.length >= 1, 'fine lakes must be present');
+  assert.ok(minimapData.fine.rivers.length >= 1, 'fine rivers must be present');
+});
+
+test('selectMinimapLod and getMinimapGeometry switch to fine LOD at <= 40 km span and stay v1-compatible', () => {
+  assert.equal(FINE_LOD_MAX_SPAN_M, 40000);
+  assert.equal(selectMinimapLod(LOCAL_SPAN_M, true), 'fine');
+  assert.equal(selectMinimapLod(40000, true), 'fine');
+  assert.equal(selectMinimapLod(40001, true), 'coarse');
+  assert.equal(selectMinimapLod(LOCAL_SPAN_M, false), 'coarse');
+
+  const localGeom = getMinimapGeometry(minimapData, LOCAL_SPAN_M);
+  assert.equal(localGeom.level, 'fine');
+  assert.equal(localGeom.prefectures, minimapData.fine.prefectures);
+  assert.equal(localGeom.rivers, minimapData.fine.rivers);
+
+  const regionGeom = getMinimapGeometry(minimapData, 200000);
+  assert.equal(regionGeom.level, 'coarse');
+  assert.equal(regionGeom.prefectures, minimapData.prefectures);
+  assert.equal(regionGeom.rivers, minimapData.rivers);
+
+  // Backward compatibility: v1 payload without `fine` decodes cleanly and uses coarse LOD.
+  const v1Raw = { ...rawData, version: 1 };
+  delete v1Raw.fine;
+  const v1Data = decodeMinimapData(v1Raw);
+  assert.equal(v1Data.fine, null);
+  assert.equal(getMinimapGeometry(v1Data, LOCAL_SPAN_M).level, 'coarse');
 });
 
 test('resolvePlaceName picks nearest spot within 1.5 km with municipality secondary in ja and en', () => {

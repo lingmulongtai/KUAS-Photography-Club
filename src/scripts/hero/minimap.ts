@@ -3,6 +3,7 @@ import {
   resolvePlaceName,
   type MinimapData,
   type MinimapLang,
+  type MinimapLodGeometry,
   type MinimapRawData,
 } from './place-name.ts';
 
@@ -13,6 +14,7 @@ export interface MinimapPose {
 }
 
 export type MinimapZoomMode = 'local' | 'region';
+export type MinimapLodLevel = 'fine' | 'coarse';
 
 export interface MinimapViewport {
   centerX: number;
@@ -40,8 +42,178 @@ export interface MinimapController {
 /** Width/height represented across the minimap in zoomed local mode (~25 km around the user). */
 export const LOCAL_SPAN_M = 25000;
 
+/** Viewport span threshold (metres) below which the fine geometry LOD is used. */
+export const FINE_LOD_MAX_SPAN_M = 40000;
+
 /** Fallback Kansai 5-prefecture extent used before minimap.json finishes loading. */
 const DEFAULT_REGION_BOUNDS: readonly [number, number, number, number] = [-137600, -86200, 63600, 127000];
+
+/** Choose fine or coarse geometry LOD for the current viewport span. */
+export function selectMinimapLod(spanM: number, hasFine: boolean): MinimapLodLevel {
+  return hasFine && spanM <= FINE_LOD_MAX_SPAN_M ? 'fine' : 'coarse';
+}
+
+/** Return the active geometry layer for `spanM` along with the selected LOD level. */
+export function getMinimapGeometry(
+  data: MinimapData,
+  spanM: number,
+): { level: MinimapLodLevel } & MinimapLodGeometry {
+  const level = selectMinimapLod(spanM, Boolean(data.fine));
+  if (level === 'fine' && data.fine) {
+    return { level, ...data.fine };
+  }
+  return {
+    level: 'coarse',
+    prefectures: data.prefectures,
+    municipalities: data.municipalities,
+    lakes: data.lakes,
+    rivers: data.rivers,
+  };
+}
+
+type Rgb = readonly [number, number, number];
+
+interface MinimapPalette {
+  outsideBg: string;
+  hatchStroke: string;
+  landFill: string;
+  waterFill: string;
+  waterEdge: string;
+  prefStroke: string;
+  muniStrokeZoomed: string;
+  muniStrokeRegion: string;
+  northColor: string;
+  bodyFont: string;
+  arrowFill: string;
+  arrowStroke: string;
+  arrowShadow: string;
+}
+
+function parseRgb(color: string, fallback: Rgb): Rgb {
+  const trimmed = color.trim();
+  if (trimmed.startsWith('#')) {
+    const hex = trimmed.slice(1);
+    if (hex.length === 3) {
+      return [
+        parseInt(hex[0] + hex[0], 16),
+        parseInt(hex[1] + hex[1], 16),
+        parseInt(hex[2] + hex[2], 16),
+      ];
+    }
+    if (hex.length >= 6) {
+      return [
+        parseInt(hex.slice(0, 2), 16),
+        parseInt(hex.slice(2, 4), 16),
+        parseInt(hex.slice(4, 6), 16),
+      ];
+    }
+  }
+  const m = trimmed.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i);
+  if (m) {
+    return [
+      Math.max(0, Math.min(255, Math.round(Number(m[1])))),
+      Math.max(0, Math.min(255, Math.round(Number(m[2])))),
+      Math.max(0, Math.min(255, Math.round(Number(m[3])))),
+    ];
+  }
+  return fallback;
+}
+
+function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
+  const k = Math.max(0, Math.min(1, t));
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * k),
+    Math.round(a[1] + (b[1] - a[1]) * k),
+    Math.round(a[2] + (b[2] - a[2]) * k),
+  ];
+}
+
+function toRgba(rgb: Rgb, alpha: number): string {
+  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha.toFixed(3)})`;
+}
+
+function toRgbCss(rgb: Rgb): string {
+  return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+}
+
+function resolveMinimapPalette(container: HTMLElement): MinimapPalette {
+  const theme =
+    typeof document !== 'undefined' ? document.documentElement?.dataset?.theme ?? 'light' : 'light';
+  const isDark = theme === 'dark' || theme === 'black';
+  const cs = typeof getComputedStyle === 'function' ? getComputedStyle(container) : null;
+  const readVar = (name: string, fallback: string) => {
+    const v = cs?.getPropertyValue(name)?.trim();
+    return v || fallback;
+  };
+
+  const landRaw = readVar('--sketch-fill', isDark ? '#152538' : '#fdfaf2');
+  const hoverRaw = readVar('--sketch-fill-hover', isDark ? '#1d324b' : '#f5eedd');
+  const inkRaw = readVar('--sketch-ink', isDark ? '#edf6f8' : '#122a30');
+  const mutedRaw = readVar('--sketch-muted', isDark ? '#c2d8e0' : '#2d4c55');
+  const strokeRaw = readVar('--sketch-stroke', isDark ? 'rgba(168, 228, 234, 0.78)' : '#1b363d');
+  const accentRaw = readVar('--sketch-accent', isDark ? '#8be0e8' : '#14636c');
+  const brandPaleRaw = readVar('--brand-pale', isDark ? '#193b48' : '#e4f5f6');
+  const brandRaw = readVar('--brand', '#64bec6');
+  const bodyFont = readVar('--body', 'system-ui, -apple-system, sans-serif');
+
+  const landRgb = parseRgb(landRaw, isDark ? [21, 37, 56] : [253, 250, 242]);
+  const hoverRgb = parseRgb(hoverRaw, isDark ? [29, 50, 75] : [245, 238, 221]);
+  const inkRgb = parseRgb(inkRaw, isDark ? [237, 246, 248] : [18, 42, 48]);
+  const mutedRgb = parseRgb(mutedRaw, isDark ? [194, 216, 224] : [45, 76, 85]);
+  const accentRgb = parseRgb(accentRaw, isDark ? [139, 224, 232] : [20, 99, 108]);
+  const brandPaleRgb = parseRgb(brandPaleRaw, isDark ? [25, 59, 72] : [228, 245, 246]);
+  const brandRgb = parseRgb(brandRaw, [100, 190, 198]);
+
+  const outsideRgb = isDark
+    ? mixRgb(landRgb, [5, 10, 18], 0.42)
+    : mixRgb(hoverRgb, inkRgb, 0.045);
+  const waterFillRgb = isDark
+    ? mixRgb(brandPaleRgb, brandRgb, 0.18)
+    : mixRgb(brandPaleRgb, brandRgb, 0.34);
+  const waterEdgeRgb = isDark
+    ? mixRgb(brandRgb, accentRgb, 0.35)
+    : mixRgb(brandRgb, accentRgb, 0.48);
+
+  return {
+    outsideBg: toRgbCss(outsideRgb),
+    hatchStroke: toRgba(inkRgb, isDark ? 0.085 : 0.08),
+    landFill: landRaw,
+    waterFill: toRgbCss(waterFillRgb),
+    waterEdge: toRgba(waterEdgeRgb, isDark ? 0.56 : 0.62),
+    prefStroke: strokeRaw,
+    muniStrokeZoomed: toRgba(inkRgb, 0.25),
+    muniStrokeRegion: toRgba(inkRgb, 0.16),
+    northColor: toRgba(mutedRgb, 0.85),
+    bodyFont,
+    arrowFill: accentRaw,
+    arrowStroke: inkRaw,
+    arrowShadow: isDark ? 'rgba(0, 0, 0, 0.48)' : 'rgba(18, 42, 48, 0.28)',
+  };
+}
+
+function createHatchPattern(
+  ctx: CanvasRenderingContext2D,
+  strokeColor: string,
+): CanvasPattern | null {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+  const tile = document.createElement('canvas');
+  const size = 8;
+  tile.width = size;
+  tile.height = size;
+  const tctx = tile.getContext?.('2d');
+  if (!tctx) return null;
+  tctx.strokeStyle = strokeColor;
+  tctx.lineWidth = 0.85;
+  tctx.beginPath();
+  tctx.moveTo(-2, size + 2);
+  tctx.lineTo(size + 2, -2);
+  tctx.moveTo(-2, 2);
+  tctx.lineTo(2, -2);
+  tctx.moveTo(size - 2, size + 2);
+  tctx.lineTo(size + 2, size - 2);
+  tctx.stroke();
+  return typeof ctx.createPattern === 'function' ? ctx.createPattern(tile, 'repeat') : null;
+}
 
 /** Compute the north-up viewport for zoomed local mode or whole-region overview mode. */
 export function computeMinimapViewport(
@@ -177,6 +349,13 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   let cssWidth = 0;
   let cssHeight = 0;
   let lastDpr = 0;
+  let palette: MinimapPalette = resolveMinimapPalette(container);
+  let hatchPattern: CanvasPattern | null = ctx ? createHatchPattern(ctx, palette.hatchStroke) : null;
+
+  const refreshTheme = () => {
+    palette = resolveMinimapPalette(container);
+    hatchPattern = ctx ? createHatchPattern(ctx, palette.hatchStroke) : null;
+  };
 
   const syncAria = () => {
     const label =
@@ -255,67 +434,88 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       height: h,
     };
 
-    // Subtle sea / backdrop tone inside the minimal frame.
-    ctx.fillStyle = 'rgba(10, 14, 20, 0.34)';
+    // 0. Outside-region backdrop: slightly darker paper with faint diagonal hatch.
+    ctx.fillStyle = palette.outsideBg;
     ctx.fillRect(0, 0, w, h);
+    if (hatchPattern) {
+      ctx.fillStyle = hatchPattern;
+      ctx.fillRect(0, 0, w, h);
+    }
 
     if (data) {
+      const geom = getMinimapGeometry(data, vp.spanM);
       const intersects = viewportIntersection(vp);
-      const visiblePrefectures = data.prefectures.filter(pref => intersects(pref.bbox));
-      // 1. Landmass fill: translucent dark grey for the 5 prefectures.
+      const visiblePrefectures = geom.prefectures.filter(pref => intersects(pref.bbox));
+      const isZoomedIn = vp.spanM <= FINE_LOD_MAX_SPAN_M;
+
+      // 1. Landmass fill: hand-drawn sketch paper tone for the 5 prefectures.
       ctx.beginPath();
       for (const pref of visiblePrefectures) {
         traceRings(ctx, pref.rings, vp);
       }
-      ctx.fillStyle = 'rgba(34, 40, 48, 0.72)';
+      ctx.fillStyle = palette.landFill;
       ctx.fill();
 
-      // 2. Municipal / ward boundaries as delicate hairlines.
-      const zoomedWeight = Math.max(0, Math.min(1, 1 - (vp.spanM - LOCAL_SPAN_M) / 140000));
+      // 2. Municipal / ward boundaries: subtle ink lines, dashed when zoomed in.
       ctx.beginPath();
-      for (const muni of data.municipalities) {
+      for (const muni of geom.municipalities) {
         if (!intersects(muni.bbox)) continue;
         traceRings(ctx, muni.rings, vp);
       }
-      ctx.strokeStyle = `rgba(255, 255, 255, ${(0.12 + 0.14 * zoomedWeight).toFixed(3)})`;
-      ctx.lineWidth = 0.5 + 0.25 * zoomedWeight;
+      ctx.strokeStyle = isZoomedIn ? palette.muniStrokeZoomed : palette.muniStrokeRegion;
+      ctx.lineWidth = isZoomedIn ? 0.6 : 0.5;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.setLineDash?.(isZoomedIn ? [2.5, 2] : []);
+      ctx.stroke();
+      ctx.setLineDash?.([]);
+
+      // 3. Lake Biwa, Lake Yogo & major rivers: soft pale teal with a slightly darker outer shoreline.
+      // Stroke shorelines first and fill on top so lake-to-river junctions stay seamless while islands stay dry.
+      ctx.beginPath();
+      traceRings(ctx, geom.lakes, vp);
+      ctx.strokeStyle = palette.waterEdge;
+      ctx.lineWidth = isZoomedIn ? 1.5 : 1.1;
       ctx.lineJoin = 'round';
       ctx.stroke();
 
-      // 3. Lake Biwa, Lake Yogo & major rivers in soft blue (even-odd preserves islands like Nakanoshima).
       ctx.beginPath();
-      traceRings(ctx, data.lakes, vp);
-      ctx.fillStyle = 'rgba(116, 178, 226, 0.76)';
-      ctx.fill('evenodd');
-
-      ctx.beginPath();
-      traceRings(ctx, data.rivers, vp);
-      ctx.fillStyle = 'rgba(116, 178, 226, 0.72)';
-      ctx.fill('evenodd');
-      ctx.strokeStyle = 'rgba(128, 190, 236, 0.58)';
-      ctx.lineWidth = zoomedWeight > 0.4 ? 0.85 : 0.6;
+      traceRings(ctx, geom.rivers, vp);
+      ctx.strokeStyle = palette.waterEdge;
+      ctx.lineWidth = isZoomedIn ? 1.5 : 1.0;
       ctx.lineJoin = 'round';
       ctx.stroke();
 
-      // 4. Prefecture outlines in crisp thin white strokes on top.
+      ctx.beginPath();
+      traceRings(ctx, geom.lakes, vp);
+      ctx.fillStyle = palette.waterFill;
+      ctx.fill('evenodd');
+
+      ctx.beginPath();
+      traceRings(ctx, geom.rivers, vp);
+      ctx.fillStyle = palette.waterFill;
+      ctx.fill('evenodd');
+
+      // 4. Prefecture outlines in crisp 1.2 px sketch ink on top.
       ctx.beginPath();
       for (const pref of visiblePrefectures) {
         traceRings(ctx, pref.rings, vp);
       }
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
-      ctx.lineWidth = 1.05;
+      ctx.strokeStyle = palette.prefStroke;
+      ctx.lineWidth = 1.2;
       ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
       ctx.stroke();
     }
 
-    // 5. Minimal north indicator in the top-right corner.
-    ctx.fillStyle = 'rgba(244, 249, 252, 0.52)';
-    ctx.font = '600 8.5px system-ui, -apple-system, sans-serif';
+    // 5. Minimal north indicator in the top-right corner using the site's body font.
+    ctx.fillStyle = palette.northColor;
+    ctx.font = `700 9px ${palette.bodyFont}`;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'top';
     ctx.fillText('N', w - 6, 5);
 
-    // 6. User position: crisp small warm-yellow arrowhead pointing in headingDeg.
+    // 6. User position: sketch-accent arrowhead with ink outline and subtle soft shadow.
     if (pose) {
       const { px, py } = worldToMinimap(pose.x, pose.z, vp);
       const clampedX = Math.max(7, Math.min(w - 7, px));
@@ -332,12 +532,19 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       ctx.lineTo(0, 2.5 * s);
       ctx.lineTo(-4.6 * s, 5.2 * s);
       ctx.closePath();
-      ctx.fillStyle = '#f5d247';
-      ctx.strokeStyle = 'rgba(10, 14, 20, 0.88)';
+      ctx.shadowColor = palette.arrowShadow;
+      ctx.shadowBlur = 3.5;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 1.2;
+      ctx.fillStyle = palette.arrowFill;
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.strokeStyle = palette.arrowStroke;
       ctx.lineWidth = 1.25;
       ctx.lineJoin = 'round';
       ctx.stroke();
-      ctx.fill();
       ctx.restore();
     }
   };
@@ -430,6 +637,21 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       : null;
   resizeObserver?.observe(canvas);
 
+  const themeObserver =
+    typeof MutationObserver === 'function' && typeof document !== 'undefined' && document.documentElement
+      ? new MutationObserver(() => {
+          if (destroyed) return;
+          refreshTheme();
+          if (visible) scheduleDraw();
+        })
+      : null;
+  if (themeObserver && typeof document !== 'undefined' && document.documentElement) {
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
+  }
+
   container.dataset.zoom = mode;
   container.setAttribute('aria-hidden', 'true');
   container.inert = true;
@@ -508,6 +730,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       fetchAbort?.abort();
       fetchAbort = null;
       resizeObserver?.disconnect();
+      themeObserver?.disconnect();
       toggleBtn.removeEventListener('click', onToggleClick);
       toggleBtn.removeEventListener('pointerdown', stopProp);
       toggleBtn.removeEventListener('wheel', stopProp);
