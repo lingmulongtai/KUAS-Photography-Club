@@ -1,0 +1,413 @@
+import { ENV_GLSL } from './env';
+import { CLOUD_COLUMN_LOOKUP, WEATHER_SCALE } from './cloud-columns.ts';
+import { CLOUD_DEPTH_GLSL, HIGH_CLOUD_GLSL } from './high-clouds.ts';
+
+/**
+ * Build the v2 volumetric cloud fragment shader implementing published SIGGRAPH techniques:
+ * - Schneider & Vos (2015) / Schneider (2017): Perlin-Worley shape + high-frequency Worley
+ *   detail erosion with rounded height gradients and Beer-Powder lighting.
+ * - Wrenninge (2015): 3-octave scaled optical-depth multiple scattering with dual-lobe HG.
+ * - Hillaire (2016): analytical energy-conserving step integration.
+ */
+export function buildCloudsV2FragmentShader(detail: number, far: number): string {
+  return /* glsl */ `
+      ${ENV_GLSL}
+      ${CLOUD_COLUMN_LOOKUP}
+      ${CLOUD_DEPTH_GLSL}
+      uniform mediump sampler3D uCloudNoise;
+      uniform mediump sampler3D uCloudShape;
+      uniform mediump sampler3D uCloudDetail;
+      uniform bool uUseV2Noise;
+      uniform int uV2SunSteps;
+      uniform float uBase;
+      uniform float uTop;
+      uniform bool uVolumeOnly;
+      uniform int uMarchSteps;
+      varying vec3 vWorld;
+
+      /** weather-map units per metre: one unit is about 9 km */
+      const float K = ${WEATHER_SCALE};
+      ${HIGH_CLOUD_GLSL}
+
+      float remap(float v, float lo0, float hi0, float lo1, float hi1){
+        return lo1 + (v - lo0) * (hi1 - lo1) / max(hi0 - lo0, 1e-5);
+      }
+
+      /** Exact integer screen hash in [0, 1] free of floating-point precision striping. */
+      float pixelHash(ivec2 p){
+        uint h = uint(p.x) * 374761393u + uint(p.y) * 668265263u;
+        h = (h ^ (h >> 13u)) * 1274126177u;
+        h ^= h >> 16u;
+        return float(h >> 8u) * (1.0 / 16777216.0);
+      }
+
+      /**
+       * Stable isotropic blue-noise-like screen-space dither.
+       * Replaces IGN's rank-1 diagonal lattice without temporal shimmer or vertical strip seams
+       * across cloud-history.ts's 2-snapshot strip reprojection.
+       */
+      float blueNoiseHash(vec2 fragCoord){
+        ivec2 p = ivec2(floor(fragCoord));
+        float c = pixelHash(p);
+        float ring = (
+          (pixelHash(p + ivec2( 1,  0)) + pixelHash(p + ivec2(-1,  0)) +
+           pixelHash(p + ivec2( 0,  1)) + pixelHash(p + ivec2( 0, -1))) * 2.0 +
+          (pixelHash(p + ivec2( 1,  1)) + pixelHash(p + ivec2(-1,  1)) +
+           pixelHash(p + ivec2( 1, -1)) + pixelHash(p + ivec2(-1, -1)))
+        ) * (1.0 / 12.0);
+        float d = c - ring;
+        float s = clamp(d * 1.48, -1.0, 1.0);
+        return clamp(0.5 + 0.5 * s * (1.5 - 0.5 * s * s), 0.0, 1.0);
+      }
+
+      vec3 cloudCoordV2(vec3 pos){
+        // Larger world tile than v1 so single cumulus heads span ~300-900 m without vertical squashing.
+        float invCell = isStyle(4.) ? .00028
+                      : isStyle(3.) ? .00034
+                      : isStyle(2.) || isStyle(5.) ? .00046
+                      : .00040;
+        vec3 p = pos - vec3(uWind.x, 0., uWind.y) / K;
+        float yScale = isStyle(4.) ? .82
+                     : isStyle(3.) ? .86
+                     : isStyle(2.) || isStyle(5.) ? 1.06
+                     : .98;
+        return vec3(p.x, p.y * yScale, p.z) * invCell;
+      }
+
+      vec4 sampleShapeV2(vec3 q){
+        if (uUseV2Noise) {
+          return textureLod(uCloudShape, q, 0.);
+        }
+        // Legacy 48^3 CPU fallback stores inverted Worley (1 - d^2) in GBA; invert to F1 distance
+        // so the HZD remap carves consistent rounded billows and crevices on tiers 0-1 / fallback.
+        vec4 leg = textureLod(uCloudNoise, q * 1.35, 0.);
+        return vec4(leg.r, 1. - leg.g, 1. - leg.b, 1. - leg.a);
+      }
+
+      vec3 sampleDetailV2(vec3 q){
+        if (uUseV2Noise) {
+          return textureLod(uCloudDetail, q, 0.).rgb;
+        }
+        return textureLod(uCloudNoise, q * .85, 0.).gba;
+      }
+
+      /**
+       * Conservative column-map lookup returning (topH, cov, anvil).
+       * Strictly zero outside (0, topH) for non-towers so emptyColumnRun acceleration stays exact.
+       */
+      vec3 lookupColumnV2(vec3 pos){
+        float h = (pos.y - uBase) / (uTop - uBase);
+        if (h <= 0. || h >= 1.) return vec3(0.);
+        bool tower = isStyle(3.) || isStyle(4.);
+        vec2 xz = pos.xz;
+        if (tower){
+          vec3 pShift = pos - vec3(uWind.x, 0., uWind.y) / K;
+          vec3 w0 = sampleShapeV2(pShift * .00014).rgb - .5;
+          vec3 w1 = sampleShapeV2(pShift * .00036 + vec3(.31, .17, .73)).rgb - .5;
+          xz += (w0.xz * .18 + w1.xz * .07) * (uTop - uBase) * smoothstep(.05, .85, h);
+        }
+        vec3 col = lookupColumn(xz * K - uWind + uOffset);
+        bool inAnvil = isStyle(4.) && col.b > .001 && h > .74;
+        if ((col.r <= .001 || col.g <= .001 || h >= col.r) && !inAnvil) return vec3(0.);
+        return col;
+      }
+
+      /**
+       * Per-style HZD/Nubis vertical profile:
+       * soft dome-curved base (margins lift upward so bases never cut like flat slabs) and
+       * gradual billowing crown taper so 3D Perlin-Worley turrets emerge in rounded lobes.
+       */
+      float heightGradientV2(float h, vec3 col){
+        float topH = max(col.r, .08);
+        float cov = col.g;
+        float hn = clamp(h / topH, 0., 1.);
+
+        float baseLift = isStyle(5.) ? mix(.08, 0., cov)
+                       : isStyle(2.) ? mix(.12, .02, cov)
+                       : (isStyle(3.) || isStyle(4.)) ? mix(.11, 0., cov)
+                       : mix(.16, .02, cov);
+        float baseRise = isStyle(5.) ? .22
+                       : isStyle(2.) ? .28
+                       : (isStyle(3.) || isStyle(4.)) ? .25
+                       : .34;
+        float baseGrad = smoothstep(baseLift, min(baseLift + baseRise, .62), hn);
+
+        float topStart = isStyle(5.) ? .56
+                       : isStyle(2.) ? .48
+                       : (isStyle(3.) || isStyle(4.)) ? .52
+                       : .44;
+        float topGrad = 1. - smoothstep(topStart, 1., hn);
+        topGrad = pow(max(topGrad, 0.), .85);
+
+        float grad = baseGrad * topGrad;
+        if (isStyle(4.) && col.b > .001){
+          float anvil = smoothstep(.76, .86, h) * (1. - smoothstep(.93, 1., h)) * col.b * .72;
+          grad = max(grad, anvil);
+        }
+        return grad;
+      }
+
+      /** Full 3D HZD/Nubis volumetric density with optional 32^3 Worley detail erosion. */
+      float densityV2(vec3 pos, float dist, vec3 col, bool withDetail){
+        float h = (pos.y - uBase) / (uTop - uBase);
+        if (h <= 0. || h >= 1.) return 0.;
+        float hGrad = heightGradientV2(h, col);
+        if (hGrad <= .001) return 0.;
+
+        bool tower = isStyle(3.) || isStyle(4.);
+        vec3 q = cloudCoordV2(pos);
+        vec4 shapeN = sampleShapeV2(q);
+
+        // HZD base shape: remap(perlinWorley, -(1 - worleyFBM), 1, 0, 1)
+        float worleyFbm = shapeN.g * .625 + shapeN.b * .25 + shapeN.a * .125;
+        float baseShape = clamp(remap(shapeN.r, -(1. - worleyFbm), 1., 0., 1.), 0., 1.);
+        float shaped = baseShape * hGrad;
+
+        // Combine with horizontal coverage from the column map (never its old flat vertical envelope).
+        float effCov = isStyle(4.) ? max(col.g, col.b * .85 * smoothstep(.74, .84, h)) : col.g;
+        float d = clamp(remap(shaped, 1. - effCov, 1., 0., 1.), 0., 1.) * mix(.65, 1., effCov);
+        if (d <= .0005) return 0.;
+
+        float hn = clamp(h / max(col.r, .08), 0., 1.);
+        if (withDetail){
+          float detailFade = 1. - smoothstep(tower ? 18000. : 9000., tower ? 38000. : 24000., dist);
+          if (detailFade > .001){
+            // Curl-like 3D distortion from shape bands + buoyant vertical advection.
+            vec3 curl = vec3(
+              shapeN.g - shapeN.b,
+              shapeN.b - shapeN.a,
+              shapeN.a - shapeN.g
+            ) * (tower ? .36 : .28);
+            vec3 detailQ = q * (tower ? 3.8 : 4.6) + curl + vec3(0., -h * .20, 0.);
+            vec3 detailN = sampleDetailV2(detailQ);
+            float detailFbm = detailN.r * .625 + detailN.g * .25 + detailN.b * .125;
+            // Invert toward the base for wispy undersides and crisp cauliflower tops (HZD).
+            float detailMod = mix(detailFbm, 1. - detailFbm, smoothstep(.04, .32, hn));
+            float edgeMask = 1. - d * (tower ? .32 : .40);
+            float erodeStrength = (isStyle(4.) ? .46 : isStyle(3.) ? .44 : isStyle(5.) ? .28 : .40) * detailFade * edgeMask;
+            d = clamp(remap(d, detailMod * erodeStrength, 1., 0., 1.), 0., 1.);
+          }
+        }
+
+        float densityProfile = mix(.62, 1.28, smoothstep(.04, .45, hn));
+        return clamp(d * densityProfile, 0., 1.);
+      }
+
+      void main(){
+        vec3 ro = cameraPosition;
+        vec3 rd = normalize(vWorld - ro);
+        float mu = dot(rd, uSunDir);
+        bool hasNightLight = uCity > .001 || dot(uMoonLight, uMoonLight) > 1e-6;
+        vec3 cityGlow = hasNightLight ? vec3(.052, .027, .011) * uCity : vec3(0.);
+        vec3 moon = hasNightLight ? uMoonLight * .36 : vec3(0.);
+
+        vec3 L = vec3(0.);
+        float T = 1.;
+        float distSum = 0., wSum = 0.;
+
+        // Ray interval inside the low-cloud slab, clamped to the nearest opaque scene surface.
+        float sceneDist = cloudSceneDist();
+        float t0 = 0., t1 = min(${far.toFixed(1)}, sceneDist);
+        if (abs(rd.y) > 1e-7) {
+          float baseHit = (uBase - ro.y) / rd.y, topHit = (uTop - ro.y) / rd.y;
+          t0 = max(0., min(baseHit, topHit));
+          t1 = min(t1, max(baseHit, topHit));
+        } else if (ro.y < uBase || ro.y > uTop) {
+          t1 = 0.;
+        }
+
+        if (t1 > t0) {
+          float layerDepth = uTop - uBase;
+          bool tower = isStyle(3.) || isStyle(4.);
+          float qualityScale = ${detail > 1 ? '1.0' : '1.45'};
+          float nearStep = isStyle(4.) ? 16. : isStyle(3.) ? 13. : 9.5;
+          float farStep = isStyle(4.) ? 68. : isStyle(3.) ? 62. : 58.;
+          float minEmptyStep = (t1 - t0) / (tower ? 78. : 96.);
+          float verticalCap = layerDepth / (float(uMarchSteps) * max(abs(rd.y), .14));
+          float jitter = blueNoiseHash(gl_FragCoord.xy);
+          float firstStep = min(mix(nearStep, farStep, smoothstep(600., 32000., t0)) * qualityScale, verticalCap);
+          float t = t0 + jitter * firstStep;
+          float nextBlock = t0;
+          bool useCeilings = uColumnsReady && !tower;
+          bool fineMode = false;
+          float fineUntil = 0.;
+          int emptyFine = 0;
+          int fineCount = 0;
+          float extinction = isStyle(5.) ? .028 : isStyle(4.) ? .030 : isStyle(3.) ? .036 : .044;
+          float ls = isStyle(4.) ? 2.2 : isStyle(3.) ? 1.5 : 1.0;
+
+          // Orthonormal frame around uSunDir for cone-sampled sun optical depth.
+          vec3 sunRef = abs(uSunDir.y) < .99 ? vec3(0., 1., 0.) : vec3(1., 0., 0.);
+          vec3 sunRight = normalize(cross(sunRef, uSunDir));
+          vec3 sunUp = cross(uSunDir, sunRight);
+          float viewBack = clamp(-mu * .5 + .5, 0., 1.);
+
+          float emptyStride = useCeilings ? 2.6 : 3.2;
+          #if DETAIL > 1
+          const int MAX_ITERS = 240;
+          #else
+          const int MAX_ITERS = 160;
+          #endif
+
+          int bisectSteps = min(uMarchSteps, 2);
+          int sunSteps = min(min(uMarchSteps, uV2SunSteps), 5);
+          const vec2 coneDir[5] = vec2[5](
+            vec2( .35,  .15),
+            vec2(-.42,  .48),
+            vec2( .18, -.68),
+            vec2( .66,  .42),
+            vec2(-.55, -.52)
+          );
+          const float sunDist5[5] = float[5](24., 64., 145., 290., 580.);
+          const float sunW5[5]    = float[5](32., 54., 102., 190., 350.);
+          const float sunDist4[5] = float[5](28., 84., 200., 460., 460.);
+          const float sunW4[5]    = float[5](42., 78., 155., 310., 310.);
+
+          for (int i = 0; i < MAX_ITERS; ++i) {
+            if (T < .005 || t >= t1) break;
+            if (useCeilings && !fineMode && t >= nextBlock) {
+              float run;
+              bool empty = emptyColumnRun(uColumnEye + rd.xz * t / outerColumnMetres, rd.xz,
+                (ro.y + rd.y * t - uBase) / layerDepth, rd.y / layerDepth, t1 - t, run);
+              nextBlock = t + run + .05;
+              if (empty) {
+                if (run >= t1 - t) break;
+                float skipStep = min(mix(nearStep, farStep, smoothstep(600., 32000., t + run)) * qualityScale, verticalCap);
+                t += run + jitter * skipStep * .65;
+                continue;
+              }
+            }
+
+            float baseFine = min(mix(nearStep, farStep, smoothstep(600., 32000., t)) * qualityScale, verticalCap);
+            float relax = 1. + max(0., float(fineCount - 75)) * .055;
+            float fineStep = baseFine * relax;
+            float maxEmpty = mix(95., 340., smoothstep(2500., 24000., t)) * qualityScale;
+            float dt = fineMode ? fineStep : min(maxEmpty, max(minEmptyStep, baseFine * emptyStride));
+            dt = min(dt, t1 - t);
+            if (dt <= .01) break;
+
+            vec3 pos = ro + rd * (t + dt * .5);
+            vec3 colData = lookupColumnV2(pos);
+            bool hitCol = colData.g > .001 || (isStyle(4.) && colData.b > .001);
+
+            if (!fineMode) {
+              if (hitCol) {
+                float tLo = max(t0, t - dt * .5);
+                float tHi = t + dt * .5;
+                for (int b = 0; b < bisectSteps; ++b) {
+                  float mid = .5 * (tLo + tHi);
+                  vec3 midCol = lookupColumnV2(ro + rd * mid);
+                  if (midCol.g > .001 || (isStyle(4.) && midCol.b > .001)) tHi = mid; else tLo = mid;
+                }
+                t = tLo + jitter * fineStep * .5;
+                fineUntil = tHi + fineStep;
+                fineMode = true;
+                emptyFine = 0;
+                continue;
+              }
+              t += dt;
+              continue;
+            }
+            fineCount++;
+
+            if (!hitCol) {
+              if (t >= fineUntil) {
+                emptyFine++;
+                if (emptyFine >= 2) fineMode = false;
+              }
+              t += dt;
+              continue;
+            }
+            emptyFine = 0;
+
+            float sampleDist = t + dt * .5;
+            float d = densityV2(pos, sampleDist, colData, true);
+            if (uUseDepth && sceneDist < 1e8) {
+              d *= smoothstep(0., 45., sceneDist - sampleDist);
+            }
+            if (d <= .0008) {
+              t += dt;
+              continue;
+            }
+
+            float h = clamp((pos.y - uBase) / layerDepth, 0., 1.);
+            float hn = clamp(h / max(colData.r, .08), 0., 1.);
+
+            // Cone-sampled sun optical depth using the v2 density (5 samples at tier >= 3, 4 at tier 2;
+            // final distant sample uses shape noise only).
+            float od = 0.;
+            for (int s = 0; s < sunSteps; ++s) {
+              float sdDist = (sunSteps > 4 ? sunDist5[s] : sunDist4[s]) * ls;
+              float sdWeight = sunSteps > 4 ? sunW5[s] : sunW4[s];
+              vec2 cd = coneDir[s];
+              vec3 sp = pos + uSunDir * sdDist + (sunRight * cd.x + sunUp * cd.y) * (sdDist * .24);
+              vec3 scol = lookupColumnV2(sp);
+              if (scol.g > .001 || (isStyle(4.) && scol.b > .001)) {
+                bool withDetail = s < sunSteps - 1;
+                od += densityV2(sp, sampleDist + sdDist, scol, withDetail) * sdWeight;
+              }
+            }
+            od *= ls * extinction * .90;
+
+            // 3-octave Wrenninge multiple scattering with dual-lobe HG and view-angle Beer-Powder (HZD).
+            float atten = 1., contrib = 1., ecc = 1.;
+            float sunScatter = 0.;
+            for (int oct = 0; oct < 3; ++oct) {
+              float ph = min(mix(hg(mu, -.25 * ecc), hg(mu, .74 * ecc), .68), 3.2);
+              float beer = exp(-od * atten);
+              float powder = 1. - exp(-2. * od * atten);
+              float bp = mix(beer, 2. * beer * powder, viewBack * .65);
+              sunScatter += contrib * ph * bp;
+              atten *= .42;
+              contrib *= .48;
+              ecc *= .50;
+            }
+            float towerBoost = isStyle(4.) ? 1.04 : isStyle(3.) ? .96 : isStyle(5.) ? .46 : .88;
+            vec3 sun = uCloudLight * sunScatter * towerBoost;
+
+            // Ambient sky illumination: bright sunlit crowns and cool blue-grey bellies by local height.
+            float bellyFloor = (isStyle(3.) || isStyle(4.)) ? .36 : .32;
+            float skyVis = mix(bellyFloor, 1.12, smoothstep(0., .72, hn)) * mix(1.0, .74, clamp(d * 1.1, 0., 1.));
+            vec3 skyTint = mix(mix(uHorizon, uZenith, .52), mix(uHorizon, uZenith, .76), hn);
+            vec3 sky = skyTint * skyVis * (1.06 - .54 * uCity) * (isStyle(5.) ? .74 : 1.0);
+            vec3 below = vec3(0.);
+            if (hasNightLight) {
+              below = cityGlow * (1. - h) * (1. - h) * 1.65 + moon * exp(-od * .55);
+            }
+            vec3 col = (sun + sky + below) * (isStyle(5.) ? .66 : 1.);
+
+            // Hillaire (SIGGRAPH 2016) energy-conserving step integration: (S - S*exp(-sigma*dt)) / sigma.
+            float sigma = d * extinction;
+            float stepT = exp(-sigma * dt);
+            vec3 S = col * sigma;
+            vec3 Sint = (S - S * stepT) / max(sigma, 1e-6);
+            L += T * Sint;
+            float a = 1. - stepT;
+            distSum += T * a * sampleDist;
+            wSum += T * a;
+            T *= stepT;
+            t += dt;
+          }
+        }
+
+        float lowA = 1. - T;
+        if (wSum > 0.){
+          // Distant clouds blend smoothly into aerial perspective haze toward the horizon.
+          float dist = distSum / wSum;
+          float haze = smoothstep(7000., 36000., dist) * .85;
+          vec3 hc = hazeColor(rd);
+          L = mix(L, hc * lowA, haze);
+          float fade = 1. - smoothstep(${(far * .62).toFixed(1)}, ${far.toFixed(1)}, dist);
+          L *= fade;
+          lowA *= fade;
+        }
+        // Behind the low clouds: altocumulus, then feathered cirrus (occluded by closer peaks).
+        vec4 high = uVolumeOnly ? vec4(0.) : highClouds(ro, rd, sceneDist);
+        vec3 C = L + high.rgb * (1. - lowA);
+        float A = clamp(lowA + high.a * (1. - lowA), 0., 1.);
+        vec3 rgb = A > .0005 ? C / A : vec3(0.);
+        bool ok = rgb.r < 1e20 && rgb.g < 1e20 && rgb.b < 1e20 && rgb.r > -1e20 && rgb.g > -1e20 && rgb.b > -1e20;
+        gl_FragColor = ok && !any(isnan(rgb)) && !isnan(A) ? vec4(clamp(rgb, 0., 2000.), A) : vec4(0.);
+      }
+    `;
+}
