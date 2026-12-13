@@ -5,6 +5,9 @@
  * until every program is truly ready (exiting early only on context loss) instead
  * of adding an unlinked object that would stall the next draw frame.
  */
+// Live scene: wait for the real link, but never forever if a driver's completion poll stalls.
+export const LIVE_COMPILE_SAFETY_MS = 60000;
+
 export async function compileWithTimeout(
   runAsync: () => Promise<unknown>,
   gl?: { isContextLost?: () => boolean } | null,

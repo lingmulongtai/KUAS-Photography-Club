@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { hasFrameBudget, isLiveScene, nextAnimationFrame, yieldFrameWork, yieldTask } from './task-yield.ts';
-import { compileWithTimeout } from './shader-compile.ts';
+import { compileWithTimeout, LIVE_COMPILE_SAFETY_MS } from './shader-compile.ts';
 
 interface UploadProbe {
   scratch: THREE.Scene;
@@ -68,7 +68,7 @@ function ensureProbeReady(renderer: THREE.WebGLRenderer, camera: THREE.Camera, s
     } finally {
       renderer.setRenderTarget(previous);
     }
-    state.ready = compileWithTimeout(() => compiled, renderer.getContext?.(), isLiveScene() ? 0 : 12000).finally(dispose);
+    state.ready = compileWithTimeout(() => compiled, renderer.getContext?.(), isLiveScene() ? LIVE_COMPILE_SAFETY_MS : 12000).finally(dispose);
     return state.ready;
   }
   if (typeof renderer.compile === 'function') {

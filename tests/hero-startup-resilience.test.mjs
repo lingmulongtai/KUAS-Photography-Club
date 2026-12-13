@@ -121,8 +121,8 @@ test('scene startup yields quickly when KHR_parallel_shader_compile is absent an
   const expo = readFileSync(new URL('../src/scripts/hero/regional-expo.ts', import.meta.url), 'utf8');
   assert.match(post, /isLiveScene\(\)\s*\?\s*nextAnimationFrame\(\)\s*:\s*yieldTask\(\)/);
   assert.match(shadow, /isLiveScene\(\)\s*\?\s*nextAnimationFrame\(\)\s*:\s*yieldTask\(\)/);
-  assert.match(post, /isLiveScene\(\)\s*\?\s*0\s*:\s*12000/);
-  assert.match(shadow, /isLiveScene\(\)\s*\?\s*0\s*:\s*12000/);
+  assert.match(post, /isLiveScene\(\)\s*\?\s*LIVE_COMPILE_SAFETY_MS\s*:\s*12000/);
+  assert.match(shadow, /isLiveScene\(\)\s*\?\s*LIVE_COMPILE_SAFETY_MS\s*:\s*12000/);
   assert.match(scene, /if\s*\(!loading\.canDraw\)\s*return\s*Promise\.resolve\(\)/);
   assert.match(scene, /sacredForBox\(BUILDINGS_BOX\)\.catch/);
   assert.match(scene, /sacredForBox\(r\.box\)\.catch/);
