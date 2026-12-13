@@ -21,6 +21,8 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
       uniform int uV2SunSteps;
       uniform float uBase;
       uniform float uTop;
+      uniform float uStormDark;
+      uniform float uStormFlash;
       uniform bool uVolumeOnly;
       uniform int uMarchSteps;
       varying vec3 vWorld;
@@ -64,13 +66,15 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
         // Larger world tile than v1 so single cumulus heads span ~450-850 m with buoyant vertical domes.
         float invCell = isStyle(4.) ? .00030
                       : isStyle(3.) ? .00038
-                      : isStyle(2.) || isStyle(5.) ? .00054
+                      : isStyle(5.) ? .00042
+                      : isStyle(2.) ? .00054
                       : .00048;
         vec3 p = pos - vec3(uWind.x, 0., uWind.y) / K;
-        // Slightly < 1.0 yScale keeps cauliflower domes vertically buoyant instead of squashed slabs.
+        // Slightly < 1.0 yScale keeps cauliflower domes and rain decks vertically buoyant instead of squashed slabs.
         float yScale = isStyle(4.) ? .78
                      : isStyle(3.) ? .82
-                     : isStyle(2.) || isStyle(5.) ? .88
+                     : isStyle(5.) ? .68
+                     : isStyle(2.) ? .88
                      : .85;
         return vec3(p.x, p.y * yScale, p.z) * invCell;
       }
@@ -125,16 +129,16 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
         float hn = clamp(h / topH, 0., 1.);
         bool isDeck = isStyle(2.) || isStyle(5.);
 
-        float baseLift = isStyle(5.) ? mix(.10, .01, cov)
+        float baseLift = isStyle(5.) ? mix(.14, .02, cov)
                        : isStyle(2.) ? mix(.13, .02, cov)
                        : (isStyle(3.) || isStyle(4.)) ? mix(.12, .01, cov)
                        : mix(.17, .02, cov);
-        baseLift = clamp(baseLift + (.5 - baseNoise) * mix(.14, .08, deckFill), 0., .32);
-        float baseRise = isStyle(5.) ? .20
+        baseLift = clamp(baseLift + (.5 - baseNoise) * (isStyle(5.) ? .24 : mix(.14, .08, deckFill)), 0., .38);
+        float baseRise = isStyle(5.) ? .34
                        : isStyle(2.) ? .24
                        : (isStyle(3.) || isStyle(4.)) ? .24
                        : .32;
-        float baseGrad = smoothstep(baseLift, min(baseLift + baseRise, .62), hn);
+        float baseGrad = smoothstep(baseLift, min(baseLift + baseRise, .72), hn);
 
         float baseTopStart = isStyle(5.) ? .56
                            : isStyle(2.) ? .50
@@ -259,8 +263,8 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           float layerDepth = uTop - uBase;
           bool tower = isStyle(3.) || isStyle(4.);
           float qualityScale = ${detail > 1 ? '1.0' : '1.45'};
-          float nearStep = isStyle(4.) ? 16. : isStyle(3.) ? 13. : 9.5;
-          float farStep = isStyle(4.) ? 68. : isStyle(3.) ? 62. : 58.;
+          float nearStep = isStyle(4.) ? 16. : isStyle(3.) ? 13. : isStyle(5.) ? 9.0 : 9.5;
+          float farStep = isStyle(4.) ? 68. : isStyle(3.) ? 62. : isStyle(5.) ? 48. : 58.;
           float minEmptyStep = (t1 - t0) / (tower ? 78. : 96.);
           float verticalCap = layerDepth / (float(uMarchSteps) * max(abs(rd.y), .14));
           float jitter = blueNoiseHash(gl_FragCoord.xy);
@@ -312,7 +316,7 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
               if (empty) {
                 if (run >= t1 - t) break;
                 float skipStep = min(mix(nearStep, farStep, smoothstep(600., 32000., t + run)) * qualityScale, verticalCap);
-                t += run + jitter * skipStep * .65;
+                t += run + jitter * skipStep;
                 continue;
               }
             }
@@ -338,7 +342,7 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
                   vec3 midCol = lookupColumnV2(ro + rd * mid);
                   if (midCol.g > .001 || (isStyle(4.) && midCol.b > .001)) tHi = mid; else tLo = mid;
                 }
-                t = tLo + jitter * fineStep * .5;
+                t = tLo + jitter * fineStep;
                 fineUntil = tHi + fineStep;
                 fineMode = true;
                 emptyFine = 0;
@@ -410,19 +414,27 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
               contrib *= .52;
               ecc *= .48;
             }
-            float towerBoost = isStyle(4.) ? 1.06 : isStyle(3.) ? .98 : isStyle(5.) ? .48 : .92;
+            float storm = clamp(uStormDark, 0., 1.);
+            float towerBoost = (isStyle(4.) ? 1.06 : isStyle(3.) ? .98 : isStyle(5.) ? .48 : .92) * mix(1., .30, storm);
             vec3 sun = uCloudLight * sunScatter * towerBoost;
 
-            // Ambient sky illumination: bright sunlit crowns and cool blue-grey bellies by local height.
-            float bellyFloor = (isStyle(3.) || isStyle(4.)) ? .40 : .38;
-            float skyVis = mix(bellyFloor, 1.15, smoothstep(0., .70, hn)) * mix(1.0, .78, clamp(d * 1.05, 0., 1.));
+            // Ambient sky illumination: bright sunlit crowns and cool blue-grey bellies by local height;
+            // storm weather sinks bases into dark brooding slate-indigo with subtle upper silver relief.
+            float bellyFloor = mix((isStyle(3.) || isStyle(4.)) ? .40 : .38, .12, storm);
+            float skyVis = mix(bellyFloor, mix(1.15, .50, storm), smoothstep(0., .70, hn)) * mix(1.0, .78, clamp(d * 1.05, 0., 1.));
             vec3 skyTint = mix(mix(uHorizon, uZenith, .54), mix(uHorizon, uZenith, .76), hn);
+            vec3 stormTint = vec3(.09, .12, .18) * mix(.45, 1.0, smoothstep(0., .75, hn));
             vec3 sky = skyTint * skyVis * (1.08 - .54 * uCity) * (isStyle(5.) ? .74 : 1.0);
+            sky = mix(sky, min(sky * .40, stormTint + sky * .14), storm);
             vec3 below = vec3(0.);
             if (hasNightLight) {
               below = cityGlow * (1. - h) * (1. - h) * 1.65 + moon * exp(-od * .55);
             }
-            vec3 col = (sun + sky + below) * (isStyle(5.) ? .66 : 1.);
+            vec3 flashGlow = uStormFlash > .001
+              ? vec3(.72, .84, 1.18) * uStormFlash * (.42 + .95 * exp(-od * .30)) * mix(.55, 1.25, smoothstep(.08, .72, hn))
+              : vec3(0.);
+            float stormMul = mix(1., mix(.28, .56, smoothstep(.18, .92, hn)), storm);
+            vec3 col = (sun + sky + below) * (isStyle(5.) ? .66 : 1.) * stormMul + flashGlow;
 
             // Hillaire (SIGGRAPH 2016) energy-conserving step integration: (S - S*exp(-sigma*dt)) / sigma.
             float sigma = d * extinction;

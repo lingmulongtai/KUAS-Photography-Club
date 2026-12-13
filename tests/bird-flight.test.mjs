@@ -6,17 +6,26 @@ import {
   BIRD_BOOST_FOV_DEG,
   BIRD_BOOST_MULT,
   BIRD_BOUNDS_MARGIN,
+  BIRD_CAM_BANK_MAX_DEG,
   BIRD_CEILING,
+  BIRD_MAX_FOV_OFFSET_DEG,
   BIRD_MIN_CLEARANCE,
   BIRD_PITCH_MAX_DEG,
   BIRD_PITCH_MIN_DEG,
   BIRD_SPEED_DEFAULT,
   BIRD_SPEED_MAX,
   BIRD_SPEED_MIN,
+  BIRD_YAW_RATE_DEG,
   clampBirdSpeed,
+  computeBirdBankRollDeg,
   computeBirdChaseTarget,
+  computeBirdFovOffset,
+  computeLowAltitudeRush,
+  computeWindStreakIntensity,
+  computeWingtipTrailIntensity,
   createBirdChaseCamera,
   createInitialBirdState,
+  stepBirdBankRoll,
   stepBirdChaseCamera,
   stepBirdFlight,
 } from '../src/scripts/hero/bird-flight.ts';
@@ -199,4 +208,87 @@ test('chase camera keeps the horizon in view while climbing', () => {
   const flat = Math.hypot(t.lookX - t.posX, t.lookZ - t.posZ);
   const upDeg = (Math.atan2(dy, flat) * 180) / Math.PI;
   assert.ok(upDeg < 15, `camera looks ${upDeg.toFixed(1)}° up on a full climb`);
+});
+
+test('computeBirdFovOffset scales smoothly with speed, boost, low-altitude rush, and cloud fly-through', () => {
+  const cruise = computeBirdFovOffset({ speed: BIRD_BASE_SPEED, boostBlend: 0, agl: 140 });
+  const fastCruise = computeBirdFovOffset({ speed: 44, boostBlend: 0, agl: 140 });
+  const boost1x = computeBirdFovOffset({ speed: BIRD_BASE_SPEED * BIRD_BOOST_MULT, boostBlend: 1, agl: 140 });
+  const boost3x = computeBirdFovOffset({ speed: BIRD_BASE_SPEED * BIRD_BOOST_MULT * 3, boostBlend: 1, agl: 140 });
+  const lowAlt = computeBirdFovOffset({ speed: 40, boostBlend: 0, agl: 20 });
+  const highAlt = computeBirdFovOffset({ speed: 40, boostBlend: 0, agl: 140 });
+  const cloud = computeBirdFovOffset({ speed: 40, boostBlend: 0, agl: 140, cloudRush: 1 });
+
+  assert.equal(cruise, 0);
+  assert.ok(fastCruise > cruise && fastCruise < boost1x, `fastCruise=${fastCruise}`);
+  assert.ok(Math.abs(boost1x - BIRD_BOOST_FOV_DEG) < 0.05, `boost1x=${boost1x}`);
+  assert.ok(boost3x > boost1x && boost3x <= BIRD_MAX_FOV_OFFSET_DEG, `boost3x=${boost3x}`);
+  assert.ok(lowAlt > highAlt + 1.5, `low-altitude rush should raise FOV: low=${lowAlt} high=${highAlt}`);
+  assert.ok(cloud > highAlt + 1.0, `cloud fly-through should raise FOV: cloud=${cloud} high=${highAlt}`);
+});
+
+test('stepBirdBankRoll lags smoothly behind turn rate and zeroes under reduced motion', () => {
+  const target = computeBirdBankRollDeg(BIRD_YAW_RATE_DEG, 45);
+  assert.ok(target > 8 && target <= BIRD_CAM_BANK_MAX_DEG * 1.15, `target=${target}`);
+
+  let roll = 0;
+  let vel = 0;
+  // First 0.15 s should lag behind full target (smooth ease-in, no snap).
+  for (let i = 0; i < 9; i++) {
+    const next = stepBirdBankRoll(roll, vel, BIRD_YAW_RATE_DEG, 45, 1 / 60, false);
+    roll = next.rollDeg;
+    vel = next.rollVel;
+  }
+  assert.ok(roll > 0.2 && roll < target * 0.5, `expected smooth roll lag early in turn, got ${roll} vs ${target}`);
+
+  // Sustained turn settles smoothly near target without overshoot.
+  for (let i = 0; i < 180; i++) {
+    const next = stepBirdBankRoll(roll, vel, BIRD_YAW_RATE_DEG, 45, 1 / 60, false);
+    roll = next.rollDeg;
+    vel = next.rollVel;
+  }
+  assert.ok(Math.abs(roll - target) < 0.15, `expected settled roll ~${target}, got ${roll}`);
+
+  // Reduced motion snaps to 0.
+  const rm = stepBirdBankRoll(roll, vel, BIRD_YAW_RATE_DEG, 45, 1 / 60, true);
+  assert.deepEqual(rm, { rollDeg: 0, rollVel: 0 });
+});
+
+test('dive swoop builds speed and trades stored energy for climb height on pull-up', () => {
+  const swooper = createInitialBirdState({ x: 0, y: 500, z: 0 }, 0, 0, flatGround, testBounds);
+  swooper.y = 500;
+  for (let i = 0; i < 90; i++) {
+    stepBirdFlight(swooper, { steerX: 0, steerY: -1, boost: false, speedMult: 1 }, 1 / 60, flatGround, testBounds);
+  }
+  assert.ok(swooper.swoopSpeed > 6, `diving should accumulate swoopSpeed, got ${swooper.swoopSpeed}`);
+  assert.ok(swooper.speed > BIRD_BASE_SPEED * 1.35, `dive speed should exceed cruise, got ${swooper.speed}`);
+
+  // Compare pulling up from identical altitude & pitch: the swooper carries dive energy into climb height.
+  const plain = createInitialBirdState({ x: 0, y: swooper.y, z: 0 }, 0, 0, flatGround, testBounds);
+  plain.y = swooper.y;
+  plain.pitchDeg = swooper.pitchDeg;
+  const startY = swooper.y;
+  for (let i = 0; i < 90; i++) {
+    stepBirdFlight(swooper, { steerX: 0, steerY: 1, boost: false, speedMult: 1 }, 1 / 60, flatGround, testBounds);
+    stepBirdFlight(plain, { steerX: 0, steerY: 1, boost: false, speedMult: 1 }, 1 / 60, flatGround, testBounds);
+  }
+  assert.ok(
+    swooper.y - startY > plain.y - startY + 3,
+    `swoop pull-up should climb higher than no-swoop climb: swoop=${(swooper.y - startY).toFixed(1)} vs plain=${(plain.y - startY).toFixed(1)}`,
+  );
+  assert.ok(swooper.swoopSpeed < 3, `pull-up should spend stored swoop energy, remaining=${swooper.swoopSpeed}`);
+});
+
+test('wind streaks, low-altitude rush, and wingtip trails stay off at calm cruise and ramp smoothly', () => {
+  assert.equal(computeWindStreakIntensity({ speed: BIRD_BASE_SPEED, boostBlend: 0, agl: 140 }), 0);
+  const fastStreaks = computeWindStreakIntensity({ speed: 65, boostBlend: 1, agl: 140 });
+  const lowStreaks = computeWindStreakIntensity({ speed: 36, boostBlend: 0, agl: 20 });
+  const highStreaks = computeWindStreakIntensity({ speed: 36, boostBlend: 0, agl: 140 });
+  assert.ok(fastStreaks > 0.5 && fastStreaks <= 1);
+  assert.ok(lowStreaks > highStreaks + 0.15, `low-altitude rush should amplify streaks: low=${lowStreaks} high=${highStreaks}`);
+  assert.ok(computeLowAltitudeRush(20, 40) > 0.6 && computeLowAltitudeRush(120, 40) === 0);
+
+  assert.equal(computeWingtipTrailIntensity({ bankDeg: 5, boostBlend: 0, speed: BIRD_BASE_SPEED }), 0);
+  assert.ok(computeWingtipTrailIntensity({ bankDeg: 38, boostBlend: 0, speed: 36 }) > 0.7);
+  assert.ok(computeWingtipTrailIntensity({ bankDeg: 0, boostBlend: 1, speed: 55 }) > 0.7);
 });

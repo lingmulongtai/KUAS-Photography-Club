@@ -42,8 +42,12 @@ export const BIRD_BOUNDS_MARGIN = 500;
 export const BIRD_BOUNDS_TURN_ZONE = 900;
 /** Altitude ceiling matching free-explore (metres). */
 export const BIRD_CEILING = EXPLORE_CEILING;
-/** Extra FOV degrees added at full boost (suppressed under prefers-reduced-motion). */
+/** Extra FOV degrees added at full 1x boost (suppressed under prefers-reduced-motion). */
 export const BIRD_BOOST_FOV_DEG = 8;
+/** Maximum total dynamic FOV widening across speed, boost, low-altitude rush, and cloud fly-through. */
+export const BIRD_MAX_FOV_OFFSET_DEG = 15;
+/** Maximum camera bank angle (degrees) following full turn rate. */
+export const BIRD_CAM_BANK_MAX_DEG = 12.5;
 
 /** Chase camera rest offset behind and above the bird (metres). */
 export const BIRD_CHASE_DIST = 11.5;
@@ -64,6 +68,8 @@ export interface BirdFlightState {
   bankDeg: number;
   /** Current forward airspeed in m/s. */
   speed: number;
+  /** Stored kinetic speed bonus from diving, traded smoothly for climb height on pull-up (m/s). */
+  swoopSpeed: number;
   /** Smoothed boost state in [0, 1]. */
   boostBlend: number;
   /** Wingbeat oscillator phase in radians. */
@@ -85,6 +91,8 @@ export interface BirdFlightInput {
   boost: boolean;
   /** Speed slider multiplier (clamped to 0.5..3.0). */
   speedMult: number;
+  /** Optional cloud fly-through rush factor in [0, 1] for a slight tailwind surge. */
+  cloudRush?: number;
 }
 
 export interface BirdChaseCameraState {
@@ -173,6 +181,7 @@ export function createInitialBirdState(
     pitchDeg: safePitch,
     bankDeg: 0,
     speed,
+    swoopSpeed: 0,
     boostBlend: 0,
     flapPhase: 0,
     flapAmp: 0,
@@ -309,25 +318,47 @@ export function stepBirdFlight(
   }
   state.pitchDeg = clamp(state.pitchDeg, BIRD_PITCH_MIN_DEG, BIRD_PITCH_MAX_DEG);
 
-  // 5. Speed & boost smoothing (exact x2.5 at level flight; subtle gravity assist in dives/climbs).
+  // 5. Speed, dive-swoop energy exchange, boost smoothing, and subtle cloud tailwind rush.
   const boostTarget = input.boost ? 1 : 0;
   const boostRate = input.boost ? 6.5 : 4.2;
   state.boostBlend += (boostTarget - state.boostBlend) * (1 - Math.exp(-boostRate * dt));
   if (state.boostBlend < 0.001) state.boostBlend = 0;
   if (state.boostBlend > 0.999) state.boostBlend = 1;
 
-  const pitchSpeedFactor = 1 - Math.sin(state.pitchDeg * RAD) * 0.16;
-  const targetSpeed =
+  const sinPitch = Math.sin(state.pitchDeg * RAD);
+  const maxSwoop = 12 * clamp(speedMult, 0.7, 1.8);
+  let swoopLiftVy = 0;
+  if (state.pitchDeg < -2) {
+    // Diving builds stored kinetic energy smoothly.
+    const diveGain = -sinPitch * (12 + 0.18 * state.speed);
+    state.swoopSpeed = clamp(state.swoopSpeed + diveGain * dt, 0, maxSwoop);
+  } else if (state.pitchDeg > 2) {
+    // Pulling up trades stored dive momentum into extra climb lift.
+    if (state.swoopSpeed > 0.01) {
+      swoopLiftVy = state.swoopSpeed * sinPitch * 0.9;
+      state.swoopSpeed *= Math.exp(-(1.2 + 2.0 * sinPitch) * dt);
+      if (state.swoopSpeed < 0.02) state.swoopSpeed = 0;
+    }
+  } else if (state.swoopSpeed > 0) {
+    // Level glide carries dive momentum smoothly across the valley before settling.
+    state.swoopSpeed *= Math.exp(-0.58 * dt);
+    if (state.swoopSpeed < 0.02) state.swoopSpeed = 0;
+  }
+
+  const cloudRush = clamp(Number.isFinite(input.cloudRush) ? (input.cloudRush ?? 0) : 0, 0, 1);
+  const pitchSpeedFactor = 1 - sinPitch * 0.16;
+  const baseTargetSpeed =
     BIRD_BASE_SPEED *
     speedMult *
     (1 + (BIRD_BOOST_MULT - 1) * state.boostBlend) *
     pitchSpeedFactor;
+  const targetSpeed = (baseTargetSpeed + state.swoopSpeed) * (1 + 0.08 * cloudRush);
   state.speed += (targetSpeed - state.speed) * (1 - Math.exp(-5.5 * dt));
 
   // 6. Integrate position and enforce hard clearance, ceiling, and horizontal bounds invariants.
   const fwd = viewForward(state.yawDeg, state.pitchDeg);
   const vx = fwd.x * state.speed;
-  const vy = fwd.y * state.speed + softLiftVy;
+  const vy = fwd.y * state.speed + softLiftVy + swoopLiftVy;
   const vz = fwd.z * state.speed;
 
   const minX = bounds[0] + BIRD_BOUNDS_MARGIN;
@@ -513,6 +544,98 @@ export function createBirdChaseCamera(
   };
 }
 
+/** Low-altitude rush factor in [0, 1] when skimming close over the city or river at speed. */
+export function computeLowAltitudeRush(agl: number, speed: number): number {
+  if (!Number.isFinite(agl) || !Number.isFinite(speed)) return 0;
+  const altFactor = 1 - smooth01(agl, 18, 78);
+  const speedFactor = smooth01(speed, 14, 48);
+  return clamp(altFactor * speedFactor, 0, 1);
+}
+
+/**
+ * Eased dynamic FOV offset (degrees) driven by airspeed, boost, low-altitude rush, and cloud fly-through.
+ * Equals BIRD_BOOST_FOV_DEG (8 deg) at standard 1x level boost above 80 m AGL and saturates smoothly.
+ */
+export function computeBirdFovOffset(params: {
+  speed: number;
+  boostBlend: number;
+  agl: number;
+  cloudRush?: number;
+}): number {
+  const speed = Number.isFinite(params.speed) ? Math.max(0, params.speed) : BIRD_BASE_SPEED;
+  const boost = clamp(Number.isFinite(params.boostBlend) ? params.boostBlend : 0, 0, 1);
+  const agl = Number.isFinite(params.agl) ? Math.max(0, params.agl) : 120;
+  const cloudRush = clamp(Number.isFinite(params.cloudRush) ? (params.cloudRush ?? 0) : 0, 0, 1);
+
+  const speedSpan = BIRD_BASE_SPEED * (BIRD_BOOST_MULT - 1);
+  const speedRatio = Math.max(0, (speed - BIRD_BASE_SPEED) / speedSpan);
+  const baseBoost = BIRD_BOOST_FOV_DEG * (0.45 * boost + 0.55 * Math.min(1, speedRatio));
+  const hyperSpeed = 4.5 * (1 - Math.exp(-Math.max(0, speedRatio - 1) * 0.75));
+  const lowAlt = 3.2 * computeLowAltitudeRush(agl, speed);
+  const cloud = 2.0 * cloudRush;
+  return clamp(baseBoost + hyperSpeed + lowAlt + cloud, 0, BIRD_MAX_FOV_OFFSET_DEG);
+}
+
+/** Target camera roll angle (degrees) proportional to turn rate and gently scaled by speed. */
+export function computeBirdBankRollDeg(turnRateDegPerSec: number, speed: number): number {
+  if (!Number.isFinite(turnRateDegPerSec)) return 0;
+  const normTurn = clamp(turnRateDegPerSec / BIRD_YAW_RATE_DEG, -1, 1);
+  const speedScale = 0.86 + 0.30 * smooth01(Number.isFinite(speed) ? speed : BIRD_BASE_SPEED, 18, 95);
+  return clamp(normTurn * BIRD_CAM_BANK_MAX_DEG * speedScale, -BIRD_CAM_BANK_MAX_DEG * 1.15, BIRD_CAM_BANK_MAX_DEG * 1.15);
+}
+
+/** Smoothly lag camera roll behind turn rate with a critically damped spring (zero under reduced motion). */
+export function stepBirdBankRoll(
+  currentRollDeg: number,
+  rollVel: number,
+  turnRateDegPerSec: number,
+  speed: number,
+  dtSec: number,
+  reducedMotion = false,
+): { rollDeg: number; rollVel: number } {
+  if (reducedMotion) return { rollDeg: 0, rollVel: 0 };
+  const targetRoll = computeBirdBankRollDeg(turnRateDegPerSec, speed);
+  const s = stepCriticallyDampedSpring(currentRollDeg, rollVel, targetRoll, 0, 3.6, dtSec);
+  return { rollDeg: s.value, rollVel: s.velocity };
+}
+
+/** Screen-edge wind streak opacity in [0, 1]; strictly 0 below the speed threshold. */
+export function computeWindStreakIntensity(params: {
+  speed: number;
+  boostBlend: number;
+  agl: number;
+  cloudRush?: number;
+}): number {
+  const speed = Number.isFinite(params.speed) ? Math.max(0, params.speed) : 0;
+  const boost = clamp(Number.isFinite(params.boostBlend) ? params.boostBlend : 0, 0, 1);
+  const agl = Number.isFinite(params.agl) ? Math.max(0, params.agl) : 120;
+  const cloudRush = clamp(Number.isFinite(params.cloudRush) ? (params.cloudRush ?? 0) : 0, 0, 1);
+
+  const lowAlt = computeLowAltitudeRush(agl, speed);
+  const threshold = 34 - 11 * lowAlt;
+  const speedPart = smooth01(speed, threshold, threshold + 54);
+  const boostLift = boost * smooth01(speed, 26, 48) * 0.32;
+  const lowAltLift = lowAlt * smooth01(speed, 22, 46) * 0.38;
+  const cloudLift = cloudRush * 0.25;
+  return clamp(speedPart * 0.72 + boostLift + lowAltLift + cloudLift, 0, 1);
+}
+
+/** Wingtip vapour ribbon opacity in [0, 1] during hard turns, boost, or high-speed swoops. */
+export function computeWingtipTrailIntensity(params: {
+  bankDeg: number;
+  boostBlend: number;
+  speed: number;
+}): number {
+  const absBank = Math.abs(Number.isFinite(params.bankDeg) ? params.bankDeg : 0);
+  const boost = clamp(Number.isFinite(params.boostBlend) ? params.boostBlend : 0, 0, 1);
+  const speed = Number.isFinite(params.speed) ? Math.max(0, params.speed) : 0;
+
+  const turnPart = smooth01(absBank, 16, 40) * smooth01(speed, 16, 36);
+  const boostPart = smooth01(boost, 0.14, 0.85) * 0.85;
+  const fastPart = smooth01(speed, 44, 88) * 0.55;
+  return clamp(Math.max(turnPart, boostPart, fastPart), 0, 1);
+}
+
 /** Step the critically damped angular chase camera behind the bird. */
 export function stepBirdChaseCamera(
   cam: BirdChaseCameraState,
@@ -520,6 +643,7 @@ export function stepBirdChaseCamera(
   dtSec: number,
   surfaceHeight: (x: number, z: number) => number,
   reducedMotion: boolean,
+  cloudRush = 0,
 ): BirdChaseCameraState {
   const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
   if (dt <= 0) return cam;
@@ -580,15 +704,17 @@ export function stepBirdChaseCamera(
   cam.vy = (cam.y - prevY) / dt;
   cam.vz = (cam.z - prevZ) / dt;
 
-  const targetFovOffset = reducedMotion ? 0 : BIRD_BOOST_FOV_DEG * bird.boostBlend;
-  const sf = stepCriticallyDampedSpring(cam.fovOffset, cam.fovVel, targetFovOffset, 0, 7.0, dt);
+  const agl = Math.max(0, bird.y - surfaceHeight(bird.x, bird.z));
+  const targetFovOffset = reducedMotion
+    ? 0
+    : computeBirdFovOffset({ speed: bird.speed, boostBlend: bird.boostBlend, agl, cloudRush });
+  const sf = stepCriticallyDampedSpring(cam.fovOffset, cam.fovVel, targetFovOffset, 0, 5.8, dt);
   cam.fovOffset = reducedMotion ? 0 : sf.value;
   cam.fovVel = reducedMotion ? 0 : sf.velocity;
 
-  const targetRoll = reducedMotion ? 0 : target.rollDeg;
-  const sr = stepCriticallyDampedSpring(cam.rollDeg, cam.rollVel, targetRoll, 0, 6.5, dt);
-  cam.rollDeg = reducedMotion ? 0 : sr.value;
-  cam.rollVel = reducedMotion ? 0 : sr.velocity;
+  const sr = stepBirdBankRoll(cam.rollDeg, cam.rollVel, birdYawRate, bird.speed, dt, reducedMotion);
+  cam.rollDeg = sr.rollDeg;
+  cam.rollVel = sr.rollVel;
 
   return cam;
 }

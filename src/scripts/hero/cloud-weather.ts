@@ -70,6 +70,175 @@ export function cloudWeather(seed:number,climate:Climate='spring') {
 
 export type CloudWeather=ReturnType<typeof cloudWeather>;
 
+export type WeatherChoice = 'auto' | 'live' | WeatherCategory;
+
+export const WEATHER_CHOICES: readonly WeatherChoice[] = [
+  'auto',
+  'live',
+  'clear',
+  'partly-cloudy',
+  'cloudy',
+  'rain',
+  'snow',
+  'storm',
+] as const;
+
+export const WEATHER_STORAGE_KEY = 'kuas-hero-weather-v1';
+
+export function parseWeatherChoice(value: unknown): WeatherChoice {
+  return typeof value === 'string' && (WEATHER_CHOICES as readonly string[]).includes(value)
+    ? (value as WeatherChoice)
+    : 'auto';
+}
+
+const MANUAL_CLOUD_FRACTION: Record<WeatherCategory, number> = {
+  clear: 0.14,
+  'partly-cloudy': 0.58,
+  cloudy: 0.76,
+  rain: 0.90,
+  snow: 0.90,
+  storm: 0.96,
+};
+
+export interface WeatherAtmosphere {
+  /** Direct sun intensity multiplier (0..1). */
+  sunDim: number;
+  /** Sky zenith/mid/horizon brightness multiplier (0..1). */
+  skyDim: number;
+  /** Sky desaturation toward cool overcast grey (0..1). */
+  skyDesat: number;
+  /** Volumetric cloud light multiplier (0..1). */
+  cloudDim: number;
+  /** Basin haze density (1/m). */
+  fogDensity: number;
+  /** Rain streak intensity (0..1). */
+  rainIntensity: number;
+  /** Falling snow flake intensity (0..1). */
+  snowIntensity: number;
+  /** Ground snow dusting hint for explicit snow weather when season is auto (0..1). */
+  groundSnowHint: number;
+  /** Storm cloud-flash activity (0..1). */
+  stormIntensity: number;
+}
+
+const DEFAULT_ATMOSPHERE: WeatherAtmosphere = {
+  sunDim: 1,
+  skyDim: 1,
+  skyDesat: 0,
+  cloudDim: 1,
+  fogDensity: 4.5e-5,
+  rainIntensity: 0,
+  snowIntensity: 0,
+  groundSnowHint: 0,
+  stormIntensity: 0,
+};
+
+const CATEGORY_ATMOSPHERE: Record<WeatherCategory, WeatherAtmosphere> = {
+  clear: {
+    sunDim: 1.0,
+    skyDim: 1.02,
+    skyDesat: 0.0,
+    cloudDim: 1.0,
+    fogDensity: 3.6e-5,
+    rainIntensity: 0,
+    snowIntensity: 0,
+    groundSnowHint: 0,
+    stormIntensity: 0,
+  },
+  'partly-cloudy': {
+    sunDim: 0.95,
+    skyDim: 0.98,
+    skyDesat: 0.05,
+    cloudDim: 0.98,
+    fogDensity: 4.5e-5,
+    rainIntensity: 0,
+    snowIntensity: 0,
+    groundSnowHint: 0,
+    stormIntensity: 0,
+  },
+  cloudy: {
+    sunDim: 0.56,
+    skyDim: 0.80,
+    skyDesat: 0.38,
+    cloudDim: 0.84,
+    fogDensity: 5.5e-5,
+    rainIntensity: 0,
+    snowIntensity: 0,
+    groundSnowHint: 0,
+    stormIntensity: 0,
+  },
+  rain: {
+    sunDim: 0.26,
+    skyDim: 0.60,
+    skyDesat: 0.62,
+    cloudDim: 0.62,
+    fogDensity: 7.4e-5,
+    rainIntensity: 0.78,
+    snowIntensity: 0,
+    groundSnowHint: 0,
+    stormIntensity: 0,
+  },
+  snow: {
+    sunDim: 0.36,
+    skyDim: 0.72,
+    skyDesat: 0.56,
+    cloudDim: 0.76,
+    fogDensity: 7.2e-5,
+    rainIntensity: 0,
+    snowIntensity: 0.95,
+    groundSnowHint: 0.55,
+    stormIntensity: 0,
+  },
+  storm: {
+    sunDim: 0.06,
+    skyDim: 0.24,
+    skyDesat: 0.86,
+    cloudDim: 0.22,
+    fogDensity: 9.0e-5,
+    rainIntensity: 1.0,
+    snowIntensity: 0,
+    groundSnowHint: 0,
+    stormIntensity: 1.0,
+  },
+};
+
+export function atmosphereForWeather(
+  category: WeatherCategory | null,
+  liveSnowIntensity?: number,
+): WeatherAtmosphere {
+  if (!category) return { ...DEFAULT_ATMOSPHERE };
+  const base = CATEGORY_ATMOSPHERE[category] ?? DEFAULT_ATMOSPHERE;
+  if (category === 'snow' && typeof liveSnowIntensity === 'number' && Number.isFinite(liveSnowIntensity)) {
+    return {
+      ...base,
+      snowIntensity: Math.max(0.35, Math.min(1, liveSnowIntensity > 0 ? liveSnowIntensity : 0.75)),
+      groundSnowHint: Math.max(0, Math.min(1, liveSnowIntensity)),
+    };
+  }
+  return { ...base };
+}
+
+export function lerpWeatherAtmosphere(
+  from: WeatherAtmosphere,
+  to: WeatherAtmosphere,
+  t: number,
+): WeatherAtmosphere {
+  const u = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 1));
+  const s = u * u * (3 - 2 * u);
+  const mix = (a: number, b: number) => a + (b - a) * s;
+  return {
+    sunDim: mix(from.sunDim, to.sunDim),
+    skyDim: mix(from.skyDim, to.skyDim),
+    skyDesat: mix(from.skyDesat, to.skyDesat),
+    cloudDim: mix(from.cloudDim, to.cloudDim),
+    fogDensity: mix(from.fogDensity, to.fogDensity),
+    rainIntensity: mix(from.rainIntensity, to.rainIntensity),
+    snowIntensity: mix(from.snowIntensity, to.snowIntensity),
+    groundSnowHint: mix(from.groundSnowHint, to.groundSnowHint),
+    stormIntensity: mix(from.stormIntensity, to.stormIntensity),
+  };
+}
+
 const LIVE_PRESETS: Record<WeatherCategory, {
   style: number;
   cover: readonly [number, number];
@@ -82,10 +251,115 @@ const LIVE_PRESETS: Record<WeatherCategory, {
   clear: { style: 1, cover: [0.16, 0.24], clear: [0.74, 0.86], base: [1550, 1750], depth: [450, 680], cirrus: 0.35, alto: 0 },
   'partly-cloudy': { style: 0, cover: [0.34, 0.44], clear: [0.52, 0.68], base: [1350, 1580], depth: [900, 1350], cirrus: 0.35, alto: 0.2 },
   cloudy: { style: 2, cover: [0.48, 0.58], clear: [0.22, 0.36], base: [1200, 1420], depth: [520, 760], cirrus: 0, alto: 0.45 },
-  rain: { style: 5, cover: [0.56, 0.64], clear: [0.09, 0.18], base: [920, 1100], depth: [600, 880], cirrus: 0, alto: 0 },
-  snow: { style: 5, cover: [0.58, 0.64], clear: [0.08, 0.16], base: [LOWEST_CLOUD_BASE, 1020], depth: [550, 850], cirrus: 0, alto: 0 },
-  storm: { style: 4, cover: [0.48, 0.56], clear: [0.32, 0.46], base: [1120, 1320], depth: [5400, 6500], cirrus: 0.25, alto: 0 },
+  rain: { style: 5, cover: [0.56, 0.64], clear: [0.09, 0.18], base: [940, 1120], depth: [920, 1280], cirrus: 0, alto: 0 },
+  snow: { style: 5, cover: [0.58, 0.64], clear: [0.08, 0.16], base: [LOWEST_CLOUD_BASE, 1020], depth: [760, 1080], cirrus: 0, alto: 0 },
+  storm: { style: 4, cover: [0.58, 0.64], clear: [0.04, 0.10], base: [920, 1080], depth: [4400, 5600], cirrus: 0, alto: 0 },
 };
+
+/**
+ * Map a manual weather picker choice onto the same LIVE_PRESETS / liveCloudWeather model
+ * using a deterministic seed so each choice is reproducible without duplicating presets.
+ */
+export function manualCloudWeather(
+  category: WeatherCategory,
+  seed: number,
+  climate: Climate = 'spring',
+): CloudWeather {
+  const catOffset = WEATHER_CHOICES.indexOf(category) * 1013904223;
+  const detSeed = ((seed >>> 0) ^ (catOffset >>> 0)) >>> 0 || 1;
+  const synthetic: LiveKyotoWeather = {
+    source: 'jma',
+    fetchedAt: '',
+    observedAt: null,
+    forecastIssuedAt: null,
+    weatherCode: null,
+    category,
+    cloudFraction: MANUAL_CLOUD_FRACTION[category] ?? 0.42,
+    snowIntensity: category === 'snow' ? 0.85 : 0,
+    tempC: null,
+    humidityPct: null,
+    windMs: null,
+    windFromDeg: null,
+    precip1hMm: null,
+    snowCm: null,
+    summaryJa: '',
+    summaryEn: '',
+  };
+  return liveCloudWeather(synthetic, detSeed, climate);
+}
+
+/**
+ * Smoothly interpolate between two CloudWeather states over t in [0, 1].
+ * When the cloud style changes, gently thins cover around t = 0.5 and flips style/offset
+ * at the midpoint while cover is lowest so there is no abrupt pop or shader recompile.
+ */
+export function lerpCloudWeather(from: CloudWeather, to: CloudWeather, t: number): CloudWeather {
+  const raw = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 1));
+  if (raw <= 0) return { ...from, offset: [from.offset[0], from.offset[1]] as const, wind: [from.wind[0], from.wind[1]] as const };
+  if (raw >= 1) return { ...to, offset: [to.offset[0], to.offset[1]] as const, wind: [to.wind[0], to.wind[1]] as const };
+  const u = raw * raw * (3 - 2 * raw);
+  const mix = (a: number, b: number) => a + (b - a) * u;
+  const styleChanges = from.style !== to.style;
+  let cover = mix(from.cover, to.cover);
+  let clear = mix(from.clear, to.clear);
+  if (styleChanges) {
+    const dip = Math.sin(Math.PI * u);
+    const dipSq = dip * dip;
+    // Dip cover toward a soft minimum at u = 0.5 so switching cloud character is seamless.
+    cover = cover * (1 - 0.82 * dipSq);
+    clear = Math.min(0.95, clear + (0.92 - clear) * 0.85 * dipSq);
+  }
+  const useTargetStyle = !styleChanges || u >= 0.5;
+  const base = mix(from.base, to.base);
+  const top = Math.max(base + 300, mix(from.top, to.top));
+  return {
+    style: useTargetStyle ? to.style : from.style,
+    cover: Math.max(0.02, Math.min(0.65, cover)),
+    clear: Math.max(0.05, Math.min(0.95, clear)),
+    base,
+    top,
+    cirrus: Math.max(0, Math.min(1, mix(from.cirrus, to.cirrus))),
+    alto: Math.max(0, Math.min(1, mix(from.alto, to.alto))),
+    offset: useTargetStyle
+      ? ([to.offset[0], to.offset[1]] as const)
+      : ([from.offset[0], from.offset[1]] as const),
+    wind: [mix(from.wind[0], to.wind[0]), mix(from.wind[1], to.wind[1])] as const,
+  };
+}
+
+/**
+ * Lightweight CPU approximation of local volumetric cloud density at a world position (0..1).
+ * Used for bird cloud fly-through veil and tailwind rush without GPU readbacks.
+ */
+export function estimateCloudDensityAt(
+  pos: { x: number; y: number; z: number },
+  weather: CloudWeather,
+  windOffset: readonly [number, number] = [0, 0],
+): number {
+  const depth = Math.max(100, weather.top - weather.base);
+  const h = (pos.y - weather.base) / depth;
+  if (h <= 0 || h >= 1 || weather.cover <= 0.03) return 0;
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+  const ss = (a: number, b: number, x: number) => {
+    const u = clamp01((x - a) / Math.max(1e-6, b - a));
+    return u * u * (3 - 2 * u);
+  };
+  const vertical = ss(0, 0.14, h) * (1 - ss(0.68, 1.0, h));
+  if (vertical <= 0.001) return 0;
+  // Weather-map space coordinates matching WEATHER_SCALE (0.00011).
+  const px = pos.x * 0.00011 - windOffset[0] + weather.offset[0];
+  const pz = pos.z * 0.00011 - windOffset[1] + weather.offset[1];
+  const wave =
+    0.5 +
+    0.28 * Math.sin(px * 9.5 + pz * 4.3) * Math.cos(pz * 8.1 - px * 3.7) +
+    0.22 * Math.sin(px * 21.3 - pz * 16.7 + 1.4);
+  const deck = weather.style === 2 || weather.style === 5;
+  const threshold = deck
+    ? 0.22 + weather.clear * 0.35 - weather.cover * 0.35
+    : 0.42 + weather.clear * 0.36 - weather.cover * 0.48;
+  const horiz = ss(threshold - 0.16, threshold + 0.24, wave);
+  return clamp01(vertical * horiz * Math.min(1, weather.cover * 1.85));
+}
 
 /** Map opt-in live JMA forecast + AMeDAS Kyoto wind/precip into volumetric cloud parameters. */
 export function liveCloudWeather(live: LiveKyotoWeather, seed: number, climate: Climate = 'spring'): CloudWeather {

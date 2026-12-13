@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { EMPTY_CLOUD_COLUMNS, ENV_GLSL, type Env } from './env';
-import { cloudWeather, type CloudWeather } from './cloud-weather';
+import { cloudWeather, lerpCloudWeather, type CloudWeather } from './cloud-weather';
 import { CLOUD_COLUMN_LOOKUP, createCloudColumns, WEATHER_SCALE } from './cloud-columns.ts';
 import { cloudNoiseTexture } from './cloud-noise.ts';
 import { createCloudNoiseV2, type CloudNoisePath } from './cloud-noise-v2.ts';
@@ -46,6 +46,8 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
     uTop: { value: weather.top },
     uCirrus: { value: weather.cirrus },
     uAlto: { value: weather.alto },
+    uStormDark: { value: 0 },
+    uStormFlash: { value: 0 },
     uOffset: env.uCloudShadowOffset,
     uWind: env.uCloudWind,
     uSceneDepth: { value: null as THREE.Texture | null },
@@ -400,8 +402,19 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
   mesh.frustumCulled = false;
   let shown = climate;
   let liveOverride: CloudWeather | null = null;
-  const applyWeather = (next: CloudWeather) => {
+  let columnWeather = weather;
+  let transition: {
+    from: CloudWeather;
+    to: CloudWeather;
+    elapsed: number;
+    duration: number;
+    bakeAccum: number;
+    lastStyle: number;
+  } | null = null;
+
+  const applyWeather = (next: CloudWeather, rebakeColumns = true) => {
     weather = next;
+    if (rebakeColumns) columnWeather = next;
     uniforms.uCover.value = weather.cover;
     uniforms.uClear.value = weather.clear;
     uniforms.uStyle.value = weather.style;
@@ -411,6 +424,27 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
     uniforms.uAlto.value = weather.alto;
     uniforms.uOffset.value.set(...weather.offset);
     syncShadowEnv(weather);
+  };
+
+  const transitionTo = (target: CloudWeather, durationSec = 2.4, immediate = false) => {
+    if (immediate || durationSec <= 0) {
+      transition = null;
+      applyWeather(target, true);
+      return;
+    }
+    const start: CloudWeather = {
+      ...weather,
+      offset: [weather.offset[0], weather.offset[1]] as const,
+      wind: [weather.wind[0], weather.wind[1]] as const,
+    };
+    transition = {
+      from: start,
+      to: target,
+      elapsed: 0,
+      duration: durationSec,
+      bakeAccum: 0,
+      lastStyle: start.style,
+    };
   };
   const syncNoiseBindings = (path: CloudNoisePath, allowCpuPending: boolean) => {
     if (!noiseV2 || !v2Uniforms) return;
@@ -433,6 +467,32 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
     mesh, uniforms, columnMesh: columns.mesh, isV2: v2,
     get noiseRevision() { return noiseRevision; },
     get noiseStats() { return noiseV2 ? noiseV2.getStats(currentTier) : null; },
+    get transitioning() { return transition !== null; },
+    stepWeather(dt: number, reducedMotion = false) {
+      if (!transition) return false;
+      if (reducedMotion) {
+        const target = transition.to;
+        transition = null;
+        applyWeather(target, true);
+        return true;
+      }
+      const h = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0;
+      transition.elapsed += h;
+      transition.bakeAccum += h;
+      const progress = Math.min(1, transition.elapsed / Math.max(0.05, transition.duration));
+      const blended = lerpCloudWeather(transition.from, transition.to, progress);
+      const styleFlipped = blended.style !== transition.lastStyle;
+      const done = progress >= 1;
+      // Throttle 2048x1024 column-map rebakes to ~12 Hz during smooth transitions (always bake on style flip & end).
+      const shouldRebake = done || styleFlipped || transition.bakeAccum >= 0.08;
+      if (shouldRebake) {
+        transition.bakeAccum = 0;
+        transition.lastStyle = blended.style;
+      }
+      applyWeather(done ? transition.to : blended, shouldRebake);
+      if (done) transition = null;
+      return true;
+    },
     setQualityTier(tier: number) {
       if (!noiseV2 || !v2Uniforms) return;
       currentTier = tier;
@@ -469,7 +529,7 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
     },
     prepareField(renderer: THREE.WebGLRenderer, eye: THREE.Vector3) {
       columns.update(renderer, eye.x * WEATHER_SCALE - uniforms.uWind.value.x + weather.offset[0],
-        eye.z * WEATHER_SCALE - uniforms.uWind.value.y + weather.offset[1], weather);
+        eye.z * WEATHER_SCALE - uniforms.uWind.value.y + weather.offset[1], columnWeather);
       env.uCloudShadowAnchor.value.copy(columns.uniforms.uColumnAnchor.value);
       env.uCloudShadowEye.value.copy(columns.uniforms.uColumnEye.value);
       env.uCloudShadowReady.value = columns.uniforms.uColumnsReady.value ? 1 : 0;
@@ -480,17 +540,17 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
       }
     },
     get weather() { return weather; },
-    /** Override sky with opt-in live Kyoto weather, or pass null to restore seasonal procedural sky. */
-    setLiveWeather(next: CloudWeather | null) {
+    /** Override sky with opt-in live or manual Kyoto weather, or pass null to restore seasonal procedural sky. */
+    setLiveWeather(next: CloudWeather | null, immediate = false) {
       liveOverride = next;
-      applyWeather(next ?? cloudWeather(seed, shown));
+      transitionTo(next ?? cloudWeather(seed, shown), 2.4, immediate);
     },
     /** Redraw the sky for another season (the same visit keeps its seed). */
-    setClimate(next: Climate) {
+    setClimate(next: Climate, smooth = false) {
       if (next === shown) return;
       shown = next;
       if (liveOverride) return;
-      applyWeather(cloudWeather(seed, next));
+      transitionTo(cloudWeather(seed, next), 2.0, !smooth);
     },
   };
 }

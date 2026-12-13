@@ -36,9 +36,15 @@ export const CLOUD_COLUMN_GLSL = /* glsl */ `
     if (emptyBelow > 1.) return emptyField;
     float n;
     float sizeScale = 1.;
-    if (deck()){
+    if (isStyle(5.)){
+      // Soft ragged nimbostratus / snow-cloud overcast without rigid parallel rolls.
+      vec2 q = mat2(.87, -.5, .5, .87) * p * .72;
+      n = vnoise(p * 2.5 + 1.3) * .42 + vnoise(q * vec2(3.6, 4.4) - 2.1) * .28 + vnoise(p * 11. + 3.1) * .18;
+      if (n + .12 < emptyBelow) return emptyField;
+      n += vnoise(p * 24. - 1.7) * .12;
+    } else if (deck()){
       // long rolls broken into cells
-      vec2 q = mat2(.87, -.5, .5, .87) * p * (isStyle(5.) ? .7 : 1.);
+      vec2 q = mat2(.87, -.5, .5, .87) * p;
       n = vnoise(q * vec2(2.6, 7.)) * .45 + vnoise(p * 13. + 3.1) * .35;
       if (n + .2 < emptyBelow) return emptyField;
       n += vnoise(p * 31. - 1.7) * .2;
@@ -75,6 +81,7 @@ export const CLOUD_COLUMN_GLSL = /* glsl */ `
 
   /** How high a cloud with this coverage grows, as a share of the slab (broad-shouldered towers & domes). */
   float crown(float c){
+    if (isStyle(5.)) return .26 + .74 * smoothstep(0., .72, c);
     if (deck()) return .55 + .45 * sqrt(c);
     // Smooth multi-tiered cumulus/thunderhead profile with soft margins so edges never form vertical walls.
     float dome = smoothstep(0., .82, c);
