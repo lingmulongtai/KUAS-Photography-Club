@@ -263,8 +263,8 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           float layerDepth = uTop - uBase;
           bool tower = isStyle(3.) || isStyle(4.);
           float qualityScale = ${detail > 1 ? '1.0' : '1.45'};
-          float nearStep = isStyle(4.) ? 16. : isStyle(3.) ? 13. : isStyle(5.) ? 8.0 : 9.5;
-          float farStep = isStyle(4.) ? 68. : isStyle(3.) ? 62. : isStyle(5.) ? 36. : 58.;
+          float nearStep = isStyle(4.) ? 16. : isStyle(3.) ? 13. : isStyle(5.) ? 9.0 : 9.5;
+          float farStep = isStyle(4.) ? 68. : isStyle(3.) ? 62. : isStyle(5.) ? 48. : 58.;
           float minEmptyStep = (t1 - t0) / (tower ? 78. : 96.);
           float verticalCap = layerDepth / (float(uMarchSteps) * max(abs(rd.y), .14));
           float jitter = blueNoiseHash(gl_FragCoord.xy);

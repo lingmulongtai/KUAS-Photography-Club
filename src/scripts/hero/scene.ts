@@ -4521,7 +4521,7 @@ export function createHero(
         const steadySky = mode === 'city' && !flight && !birdFlying && !rideCtrl?.active &&
           !clouds.transitioning && currentStormFlash <= 0.002 &&
           cloudFrame.blur[0] === 0 && cloudFrame.blur[1] === 0 &&
-          camera.position.y < clouds.weather.base - 150 && clouds.weather.base > 800;
+          camera.position.y < clouds.weather.base - 150 && clouds.weather.base > 1050;
         const fullPanorama = steadySky && !exploring;
         const cloudRatio = pixelRatio * (fullPanorama ? 1 : adaptiveQuality.effects.cloudScale);
         const MAX_CLOUD_HISTORY_PIXELS = 2_140_000;
