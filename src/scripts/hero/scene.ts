@@ -46,7 +46,7 @@ import { buildCampusSteps, campusTreeSpots } from './campus';
 import { buildClouds } from './clouds';
 import { createCloudBlur } from './cloud-blur';
 import { createCloudHistory } from './cloud-history';
-import {createCloudClock,createCloudMotion,createCloudShadowMotion,createSunRayMotion,liveCloudWeather} from './cloud-weather';
+import {CLOUD_STYLES,createCloudClock,createCloudMotion,createCloudShadowMotion,createSunRayMotion,liveCloudWeather} from './cloud-weather';
 import type { LiveKyotoWeather } from '../../lib/jma-weather';
 import { createLookRotation, createViewZoom, mountLookControls, wheelZoomRatio } from './look-controls';
 import {createKamoChannel,kamoMask} from './kamo-channel';
@@ -300,8 +300,87 @@ export function createHero(
   const cloudSearch = new URLSearchParams(location.search);
   const cloudSeed = Number(cloudSearch.get('clouds'));
   const cloudsV2 = cloudSearch.get('clouds2') === '1';
+  const cloudsMetrics = cloudSearch.get('cloudsMetrics') === '1';
   const liveSeed=Number.isInteger(cloudSeed)&&cloudSeed>0?cloudSeed:Math.floor(Math.random()*4294967296);
   const clouds = buildClouds(env, liveSeed, opts.quality, climateOf('auto',jstParts(opts.now()).month), cloudsV2);
+  if (cloudsMetrics && typeof window !== 'undefined') {
+    const probeW = 360, probeH = 225;
+    let probeTarget: THREE.WebGLRenderTarget | null = null;
+    const probeBuf = new Uint8Array(probeW * probeH * 4);
+    const probeScene = new THREE.Scene();
+    const probeProxy = new THREE.Mesh(clouds.mesh.geometry, clouds.mesh.material);
+    probeProxy.frustumCulled = false;
+    probeScene.add(probeProxy, new THREE.DirectionalLight(0), new THREE.HemisphereLight(0, 0));
+    const savedClear = new THREE.Color();
+    const rayClip = new THREE.Vector4();
+    const rayWorld = new THREE.Vector3();
+    (window as unknown as { __readCloudCoverage?: (threshold?: number) => unknown }).__readCloudCoverage = (threshold = 0.3) => {
+      if (!probeTarget) {
+        probeTarget = new THREE.WebGLRenderTarget(probeW, probeH, {
+          format: THREE.RGBAFormat,
+          type: THREE.UnsignedByteType,
+          depthBuffer: false,
+          stencilBuffer: false,
+        });
+      }
+      camera.updateMatrixWorld();
+      clouds.prepareField(renderer, camera.position);
+      probeProxy.position.copy(camera.position);
+      probeProxy.material = clouds.mesh.material;
+      const prevTarget = renderer.getRenderTarget();
+      const prevAlpha = renderer.getClearAlpha();
+      const prevAutoClear = renderer.autoClear;
+      const prevVolOnly = clouds.uniforms.uVolumeOnly.value;
+      const prevUseDepth = clouds.uniforms.uUseDepth.value;
+      renderer.getClearColor(savedClear);
+      try {
+        clouds.uniforms.uVolumeOnly.value = true;
+        clouds.uniforms.uUseDepth.value = false;
+        renderer.setRenderTarget(probeTarget);
+        renderer.autoClear = false;
+        renderer.setClearColor(0, 0);
+        renderer.clear(true, false, false);
+        renderer.render(probeScene, camera);
+        renderer.readRenderTargetPixels(probeTarget, 0, 0, probeW, probeH, probeBuf);
+      } finally {
+        clouds.uniforms.uVolumeOnly.value = prevVolOnly;
+        clouds.uniforms.uUseDepth.value = prevUseDepth;
+        renderer.autoClear = prevAutoClear;
+        renderer.setClearColor(savedClear, prevAlpha);
+        renderer.setRenderTarget(prevTarget);
+      }
+      let skyPixels = 0;
+      let coveredPixels = 0;
+      const invProj = camera.projectionMatrixInverse;
+      const camWorld = camera.matrixWorld;
+      for (let y = 0; y < probeH; y++) {
+        const ndcY = ((y + 0.5) / probeH) * 2 - 1;
+        for (let x = 0; x < probeW; x++) {
+          const ndcX = ((x + 0.5) / probeW) * 2 - 1;
+          rayClip.set(ndcX, ndcY, 1, 1).applyMatrix4(invProj);
+          rayWorld.set(rayClip.x, rayClip.y, rayClip.z).transformDirection(camWorld);
+          if (rayWorld.y <= 0) continue;
+          skyPixels++;
+          const alpha = probeBuf[(y * probeW + x) * 4 + 3] / 255;
+          if (alpha > threshold) coveredPixels++;
+        }
+      }
+      const w = clouds.weather;
+      return {
+        isV2: clouds.isV2,
+        style: w.style,
+        styleName: CLOUD_STYLES[w.style] ?? String(w.style),
+        cover: +w.cover.toFixed(3),
+        clear: +w.clear.toFixed(3),
+        base: Math.round(w.base),
+        top: Math.round(w.top),
+        threshold,
+        skyPixels,
+        coveredPixels,
+        fraction: skyPixels > 0 ? +(coveredPixels / skyPixels).toFixed(4) : 0,
+      };
+    };
+  }
   const cloudClock=createCloudClock();
   const cloudMotion=createCloudMotion();
   const cloudShadowMotion=createCloudShadowMotion();
