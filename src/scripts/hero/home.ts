@@ -24,6 +24,7 @@ import { DEFAULT_SPACEMOUSE_SETTINGS, type SpaceMouseSettings } from './spacemou
 import { canConnectDriverWithoutPrompt } from './spacemouse-navlib';
 import { toLocal } from './geo';
 import { mountMinimap, type MinimapController } from './minimap';
+import { createMinimalFullscreenSync } from './minimal-fullscreen';
 
 const RIDE_SPEEDS = [0.5, 1, 2, 4] as const;
 const RIDE_UI_ENABLED = false;
@@ -122,7 +123,8 @@ export async function startHome(driver?: SceneDriver) {
   const spotThumbs = spotCard.querySelector<HTMLElement>('[data-spot-thumbs]')!;
   let currentAtSpot = false;
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
-  const cameraButton = hero.querySelector<HTMLButtonElement>('.camera-motion')!;
+  // One-time cleanup so visitors who previously paused auto camera are never left frozen.
+  try { localStorage.removeItem('kuas-camera-paused'); } catch { /* Storage is optional. */ }
   let qualityPreset: QualityPreset = 'auto';
   try { qualityPreset = parseQualityPreset(localStorage.getItem(QUALITY_PRESET_KEY)); } catch { /* Storage is optional. */ }
   const qualityLabel = hero.querySelector<HTMLElement>('[data-quality-label]');
@@ -151,24 +153,6 @@ export async function startHome(driver?: SceneDriver) {
     demo?.setQualityPreset(qualityPreset);
   };
   qualityButtons.forEach((btn) => btn.addEventListener('click', () => applyQualityPreset(parseQualityPreset(btn.dataset.qualityPreset))));
-  const pauseKey = 'kuas-camera-paused';
-  let cameraPaused = false;
-  try { cameraPaused = localStorage.getItem(pauseKey) === '1'; } catch { /* Storage is optional. */ }
-  function updateCameraButton() {
-    const label = cameraPaused ? cameraButton.dataset.resume! : cameraButton.dataset.pause!;
-    cameraButton.classList.toggle('is-paused', cameraPaused);
-    cameraButton.title = label;
-    cameraButton.setAttribute('aria-label', label);
-  }
-  updateCameraButton();
-  cameraButton.addEventListener('click', () => {
-    cameraPaused = !cameraPaused;
-    updateCameraButton();
-    try {
-      if (cameraPaused) localStorage.setItem(pauseKey, '1');
-      else localStorage.removeItem(pauseKey);
-    } catch { /* The preference still applies to this visit. */ }
-  });
   const exploreGuide=hero.querySelector<HTMLElement>('.explore-guide')!;
   const exploreHelp=hero.querySelector<HTMLButtonElement>('.explore-help')!;
   const exploreGuideTourBtn=hero.querySelector<HTMLButtonElement>('[data-tour-reopen]');
@@ -1153,7 +1137,7 @@ export async function startHome(driver?: SceneDriver) {
         lang: en?'en':'ja',
         trips: JSON.parse(stage.dataset.trips ?? '[]'),
         get reducedMotion() { return motion.matches; },
-        get cameraPaused() { return cameraPaused; },
+        cameraPaused: false,
         onStatus,
         onTelemetry: (t) => renderTelemetry(t),
         get onFrameSubmitted() { return onFrameSubmitted; },
@@ -1195,7 +1179,6 @@ export async function startHome(driver?: SceneDriver) {
           if (speedButton) speedButton.disabled = false;
           if (dateInput) dateInput.disabled = false;
           cardTimeSliders.forEach(s => { s.disabled = false; });
-          cameraButton.disabled=false;
           viewButtons.forEach(b=>b.disabled=false);
           viewSelect.disabled = false;
           viewCustom.sync();
@@ -1395,11 +1378,28 @@ export async function startHome(driver?: SceneDriver) {
       spotCustom.close();
     }
   };
-  const setMinimal = (enabled: boolean, restoreFocus = false) => {
+  const syncMinimalToggleLabel = () => {
+    if (!minimalToggle) return;
+    const label = minimalActive
+      ? (en ? 'Exit' : '終了')
+      : (en ? 'Viewer mode (full screen)' : '鑑賞モード（全画面）');
+    minimalToggle.setAttribute('aria-label', label);
+    minimalToggle.title = label;
+  };
+  const minimalFullscreen = createMinimalFullscreenSync({
+    isMinimalActive: () => minimalActive,
+    onExternalExit: () => setMinimal(false, true, false),
+  });
+  window.addEventListener('pagehide', (event) => {
+    if (!event.persisted) minimalFullscreen.destroy();
+  });
+  const setMinimal = (enabled: boolean, restoreFocus = false, fromUserGesture = false) => {
     if (!demo || !sceneReady || minimalActive === enabled) return;
     minimalActive = enabled;
     hero.classList.toggle('is-minimal', enabled);
     minimalToggle?.setAttribute('aria-pressed', String(enabled));
+    syncMinimalToggleLabel();
+    minimalFullscreen.sync(enabled, fromUserGesture);
     if (minimalDock) minimalDock.hidden = !enabled;
     setDockSheet(null);
     if (enabled) {
@@ -1711,16 +1711,12 @@ export async function startHome(driver?: SceneDriver) {
   document.addEventListener('home:language', () => {
     en = hero.dataset.lang === 'en';
     demo?.setLanguage(en ? 'en' : 'ja');
-    updateCameraButton();
     labelExplore(demo?.exploring ?? false);
     updateExploreGuide();
     heroTour?.setLanguage(en ? 'en' : 'ja');
     syncPlayUi();
     syncCinemaLabels();
-    if (minimalToggle) {
-      minimalToggle.textContent = en ? 'View' : '鑑賞';
-      minimalToggle.title = en ? 'Minimal viewer mode (hide page copy)' : '見出しを隠して風景だけを楽しむ鑑賞モード';
-    }
+    syncMinimalToggleLabel();
     spotCustom.sync();
     viewCustom.sync();
     seasonCustom.sync();
@@ -2017,7 +2013,7 @@ export async function startHome(driver?: SceneDriver) {
     if (REGIONAL_PLACES.some(p=>'region-'+p.id===spotSelect.value) || EXTRA_LANDMARKS.some(m=>m.id===spotSelect.value)) demo?.flyTo(spotSelect.value as HeroView);
     else if (SPOTS.some(spot=>spot.id===spotSelect.value)) demo?.flyTo(spotDestination(spotSelect.value as SpotId));
   });
-  minimalToggle?.addEventListener('click', () => setMinimal(!minimalActive, minimalActive));
+  minimalToggle?.addEventListener('click', () => setMinimal(!minimalActive, minimalActive, !minimalActive));
   dockSpotBtn?.addEventListener('click', () => setDockSheet('spot'));
   dockSkyBtn?.addEventListener('click', () => setDockSheet('sky'));
   dockExploreBtn?.addEventListener('click', () => {

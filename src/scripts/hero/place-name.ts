@@ -15,6 +15,16 @@ export interface MinimapRawMunicipality extends MinimapRawRegion {
   pref: string;
 }
 
+export interface MinimapRawFineData {
+  scale?: number;
+  prefectures?: Record<string, number[][]>;
+  municipalities?: Record<string, number[][]>;
+  water?: {
+    lakes?: number[][];
+    rivers?: number[][];
+  };
+}
+
 export interface MinimapRawData {
   version: number;
   scale?: number;
@@ -25,6 +35,7 @@ export interface MinimapRawData {
     lakes: number[][];
     rivers: number[][];
   };
+  fine?: MinimapRawFineData;
 }
 
 export interface DecodedRegion {
@@ -39,13 +50,17 @@ export interface DecodedMunicipality extends DecodedRegion {
   pref: string;
 }
 
-export interface MinimapData {
-  bounds: [number, number, number, number];
+export interface MinimapLodGeometry {
   prefectures: DecodedRegion[];
   municipalities: DecodedMunicipality[];
   lakes: Float32Array[];
   rivers: Float32Array[];
+}
+
+export interface MinimapData extends MinimapLodGeometry {
+  bounds: [number, number, number, number];
   prefByCode: Map<string, DecodedRegion>;
+  fine: MinimapLodGeometry | null;
 }
 
 export interface NamedPlace {
@@ -176,6 +191,38 @@ export function decodeMinimapData(raw: MinimapRawData): MinimapData {
   const lakes = (raw.water?.lakes ?? []).map((r) => decodeRing(r, scale));
   const rivers = (raw.water?.rivers ?? []).map((r) => decodeRing(r, scale));
   const prefByCode = new Map(prefectures.map((p) => [p.code, p]));
+
+  let fine: MinimapLodGeometry | null = null;
+  if (raw.fine) {
+    const fineScale = raw.fine.scale ?? 25;
+    const finePrefMap = raw.fine.prefectures ?? {};
+    const fineMuniMap = raw.fine.municipalities ?? {};
+    const finePrefectures: DecodedRegion[] = prefectures.map((p) => {
+      const encoded = finePrefMap[p.code];
+      if (!encoded?.length) return p;
+      const rings = encoded.map((r) => decodeRing(r, fineScale));
+      return { code: p.code, ja: p.ja, en: p.en, bbox: computeRingsBbox(rings), rings };
+    });
+    const fineMunicipalities: DecodedMunicipality[] = municipalities.map((m) => {
+      const encoded = fineMuniMap[m.code];
+      if (!encoded?.length) return m;
+      const rings = encoded.map((r) => decodeRing(r, fineScale));
+      return { code: m.code, pref: m.pref, ja: m.ja, en: m.en, bbox: computeRingsBbox(rings), rings };
+    });
+    const fineLakes = raw.fine.water?.lakes
+      ? raw.fine.water.lakes.map((r) => decodeRing(r, fineScale))
+      : lakes;
+    const fineRivers = raw.fine.water?.rivers
+      ? raw.fine.water.rivers.map((r) => decodeRing(r, fineScale))
+      : rivers;
+    fine = {
+      prefectures: finePrefectures,
+      municipalities: fineMunicipalities,
+      lakes: fineLakes,
+      rivers: fineRivers,
+    };
+  }
+
   return {
     bounds: raw.bounds,
     prefectures,
@@ -183,6 +230,7 @@ export function decodeMinimapData(raw: MinimapRawData): MinimapData {
     lakes,
     rivers,
     prefByCode,
+    fine,
   };
 }
 
@@ -255,9 +303,11 @@ export function resolvePlaceName(
     }
   }
 
-  const muni = data ? findRegionAt(x, z, data.municipalities) : null;
+  const muniList = data ? (data.municipalities.length > 0 ? (data.fine?.municipalities ?? data.municipalities) : []) : [];
+  const prefList = data ? (data.prefectures.length > 0 ? (data.fine?.prefectures ?? data.prefectures) : []) : [];
+  const muni = muniList.length > 0 ? findRegionAt(x, z, muniList) : null;
   const pref = data
-    ? (muni ? data.prefByCode.get(muni.pref) ?? null : findRegionAt(x, z, data.prefectures))
+    ? (muni ? data.prefByCode.get(muni.pref) ?? null : findRegionAt(x, z, prefList))
     : null;
 
   if (nearestSpot) {

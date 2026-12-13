@@ -1,7 +1,8 @@
 """Generate compact minimap outlines and water polygons in hero local metres.
 
-Outputs ``public/kansai/minimap.json`` (< 80 KB raw JSON) for the homepage 3D
-hero minimap and current-place lookup.
+Outputs ``public/kansai/minimap.json`` (<= 260 KB raw JSON) with two levels of
+detail (coarse for region overview, fine for <= 40 km local zoom) for the
+homepage 3D hero minimap and current-place lookup.
 
 Data sources (all real survey / official geodata):
 - Five prefecture outlines: ``public/kansai/prefectures.json`` (built from MLIT
@@ -312,7 +313,16 @@ def filter_parts(geom, min_area: float):
     return kept[0] if len(kept) == 1 else MultiPolygon(kept)
 
 
-SCALE_M = 50  # Metres per integer coordinate unit (sub-pixel at 25 km / 160 px minimap).
+SCALE_M = 50  # Metres per integer coordinate unit for coarse region overview.
+FINE_SCALE_M = 25  # Metres per integer coordinate unit for fine local view (<= 40 km span).
+COARSE_BOUNDARY_TOL_M = 700.0
+FINE_BOUNDARY_TOL_M = 165.0
+COARSE_RIVER_TOL_M = 95.0
+FINE_RIVER_TOL_M = 60.0
+COARSE_BIWA_TOL_M = 260.0
+FINE_BIWA_TOL_M = 80.0
+COARSE_YOGO_TOL_M = 140.0
+FINE_YOGO_TOL_M = 50.0
 
 
 def encode_ring(coords, scale: int = SCALE_M) -> list[int]:
@@ -397,8 +407,10 @@ def load_n03_bytes(code: str, archives: Path | None) -> bytes:
     return data
 
 
-def build_boundaries(archives: Path | None) -> tuple[list[dict], list[dict]]:
-    """Build prefecture & municipal outlines from one topology-preserving simplification pass.
+def build_boundaries(
+    archives: Path | None,
+) -> tuple[list[dict], list[dict], dict[str, list[list[int]]], dict[str, list[list[int]]]]:
+    """Build coarse & fine prefecture and municipal outlines via topology-preserving simplification.
 
     Prefecture areas are cross-checked against ``public/kansai/prefectures.json`` (built from the
     same MLIT N03-20260101 dataset) so prefecture and municipal borders align pixel-for-pixel.
@@ -432,17 +444,18 @@ def build_boundaries(archives: Path | None) -> tuple[list[dict], list[dict]]:
         kept = [p for i, p in enumerate(polys) if i == 0 or p.area >= 2_500_000.0]
         geoms.append(kept[0] if len(kept) == 1 else MultiPolygon(kept))
 
-    # One shared coverage_simplify guarantees zero slivers or double lines between wards & prefectures.
-    simplified = coverage_simplify(geoms, tolerance=700.0)
+    # One shared coverage_simplify per LOD guarantees zero slivers or double lines between wards & prefectures.
+    coarse_simplified = coverage_simplify(geoms, tolerance=COARSE_BOUNDARY_TOL_M)
+    fine_simplified = coverage_simplify(geoms, tolerance=FINE_BOUNDARY_TOL_M)
 
     municipalities: list[dict] = []
-    by_pref: dict[str, list] = {c: [] for c in PREF_CODES}
-    for mcode, g in zip(mcodes, simplified):
-        by_pref[mcode[:2]].append(g)
+    by_pref_coarse: dict[str, list] = {c: [] for c in PREF_CODES}
+    for mcode, g in zip(mcodes, coarse_simplified):
+        by_pref_coarse[mcode[:2]].append(g)
         ja, en = MUNICIPALITY_NAMES[mcode]
-        rings = geom_to_rings(g, min_area=100_000.0)
+        rings = geom_to_rings(g, min_area=100_000.0, scale=SCALE_M)
         if not rings:
-            rings = geom_to_rings(g, min_area=0.0)
+            rings = geom_to_rings(g, min_area=0.0, scale=SCALE_M)
         if not rings:
             continue
         municipalities.append({
@@ -455,12 +468,12 @@ def build_boundaries(archives: Path | None) -> tuple[list[dict], list[dict]]:
 
     prefectures: list[dict] = []
     for code in PREF_CODES:
-        pref_geom = make_valid(union_all(by_pref[code])).buffer(0)
+        pref_geom = make_valid(union_all(by_pref_coarse[code])).buffer(0)
         rel_err = abs(pref_geom.area - ref_areas[code]) / ref_areas[code]
         if rel_err > 0.03:
-            raise AssertionError(f"Prefecture {code} area drifted by {rel_err:.2%} vs prefectures.json")
+            raise AssertionError(f"Prefecture {code} coarse area drifted by {rel_err:.2%} vs prefectures.json")
         ja, en = PREFECTURES[code]
-        rings = geom_to_rings(pref_geom, min_area=2_500_000.0)
+        rings = geom_to_rings(pref_geom, min_area=2_500_000.0, scale=SCALE_M)
         prefectures.append({
             "code": code,
             "ja": ja,
@@ -468,7 +481,25 @@ def build_boundaries(archives: Path | None) -> tuple[list[dict], list[dict]]:
             "rings": rings,
         })
 
-    return prefectures, municipalities
+    fine_municipalities: dict[str, list[list[int]]] = {}
+    by_pref_fine: dict[str, list] = {c: [] for c in PREF_CODES}
+    for mcode, g in zip(mcodes, fine_simplified):
+        by_pref_fine[mcode[:2]].append(g)
+        rings = geom_to_rings(g, min_area=100_000.0, scale=FINE_SCALE_M)
+        if not rings:
+            rings = geom_to_rings(g, min_area=0.0, scale=FINE_SCALE_M)
+        if rings:
+            fine_municipalities[mcode] = rings
+
+    fine_prefectures: dict[str, list[list[int]]] = {}
+    for code in PREF_CODES:
+        pref_geom = make_valid(union_all(by_pref_fine[code])).buffer(0)
+        rel_err = abs(pref_geom.area - ref_areas[code]) / ref_areas[code]
+        if rel_err > 0.03:
+            raise AssertionError(f"Prefecture {code} fine area drifted by {rel_err:.2%} vs prefectures.json")
+        fine_prefectures[code] = geom_to_rings(pref_geom, min_area=2_500_000.0, scale=FINE_SCALE_M)
+
+    return prefectures, municipalities, fine_prefectures, fine_municipalities
 
 
 def read_water_triangles(bin_path: Path, part_index: int) -> list[Polygon]:
@@ -530,14 +561,24 @@ def read_yogo_lake() -> Polygon:
     return make_valid(Polygon(pts))
 
 
-def build_water() -> dict:
+def build_water() -> tuple[dict, dict]:
     # 1. Lakes: Lake Biwa + Lake Yogo (keep Okishima island hole inside Biwa if sizable).
     biwa_tris = read_water_triangles(PUBLIC_KYOTO / "kansai/biwa-water.bin", 0)
-    biwa = make_valid(union_all(biwa_tris)).buffer(0).simplify(260.0, preserve_topology=True)
-    yogo = read_yogo_lake().simplify(140.0, preserve_topology=True)
-    lake_rings = (
-        geom_to_rings(biwa, min_area=2_000_000.0, include_holes=True, min_hole_area=800_000.0)
-        + geom_to_rings(yogo, min_area=200_000.0)
+    biwa_raw = make_valid(union_all(biwa_tris)).buffer(0)
+    yogo_raw = read_yogo_lake()
+
+    biwa_coarse = biwa_raw.simplify(COARSE_BIWA_TOL_M, preserve_topology=True)
+    yogo_coarse = yogo_raw.simplify(COARSE_YOGO_TOL_M, preserve_topology=True)
+    coarse_lake_rings = (
+        geom_to_rings(biwa_coarse, min_area=2_000_000.0, scale=SCALE_M, include_holes=True, min_hole_area=800_000.0)
+        + geom_to_rings(yogo_coarse, min_area=200_000.0, scale=SCALE_M)
+    )
+
+    biwa_fine = biwa_raw.simplify(FINE_BIWA_TOL_M, preserve_topology=True)
+    yogo_fine = yogo_raw.simplify(FINE_YOGO_TOL_M, preserve_topology=True)
+    fine_lake_rings = (
+        geom_to_rings(biwa_fine, min_area=2_000_000.0, scale=FINE_SCALE_M, include_holes=True, min_hole_area=600_000.0)
+        + geom_to_rings(yogo_fine, min_area=200_000.0, scale=FINE_SCALE_M)
     )
 
     # 2. Rivers: Seta/Uji/upper Yodo + major Osaka rivers + Kyoto basin rivers (Kamo/Katsura/Takano/Hozu/Uji/Kizu).
@@ -577,17 +618,24 @@ def build_water() -> dict:
                 river_parts.append(p)
 
     # Keep interior holes (e.g. Nakanoshima & Osaka river islands) so evenodd fill leaves land islands dry.
-    # Use a 95 m simplification tolerance so narrow Kyoto rivers (Kamo/Takano) stay continuous.
-    merged_rivers = make_valid(union_all(river_parts)).buffer(0).simplify(95.0, preserve_topology=True)
-    river_rings = geom_to_rings(merged_rivers, min_area=45_000.0, include_holes=True, min_hole_area=120_000.0)
+    merged_rivers_raw = make_valid(union_all(river_parts)).buffer(0)
+    coarse_rivers = merged_rivers_raw.simplify(COARSE_RIVER_TOL_M, preserve_topology=True)
+    coarse_river_rings = geom_to_rings(
+        coarse_rivers, min_area=45_000.0, scale=SCALE_M, include_holes=True, min_hole_area=120_000.0
+    )
 
-    return {
-        "lakes": lake_rings,
-        "rivers": river_rings,
-    }
+    fine_rivers = merged_rivers_raw.simplify(FINE_RIVER_TOL_M, preserve_topology=True)
+    fine_river_rings = geom_to_rings(
+        fine_rivers, min_area=45_000.0, scale=FINE_SCALE_M, include_holes=True, min_hole_area=100_000.0
+    )
+
+    return (
+        {"lakes": coarse_lake_rings, "rivers": coarse_river_rings},
+        {"lakes": fine_lake_rings, "rivers": fine_river_rings},
+    )
 
 
-def verify_sample_lookups(municipalities: list[dict]) -> None:
+def verify_sample_lookups(entries: list[tuple[str, list[list[int]]]], scale: int = SCALE_M) -> None:
     """Smoke-check simplified municipal polygons against known landmark coordinates."""
     from shapely.geometry import Point
 
@@ -601,8 +649,8 @@ def verify_sample_lookups(municipalities: list[dict]) -> None:
         (35.0169, 135.8713, "25201"),        # Otsu Port -> Otsu
     ]
     polys = [
-        (m["code"], [Polygon(decode_ring(r)) for r in m["rings"]])
-        for m in municipalities
+        (code, [Polygon(decode_ring(r, scale)) for r in rings])
+        for code, rings in entries
     ]
     for lat, lon, expected in checks:
         x = (lon - ORIGIN_LON) * M_PER_DEG_LON
@@ -610,7 +658,7 @@ def verify_sample_lookups(municipalities: list[dict]) -> None:
         pt = Point(x, z)
         found = next((code for code, ps in polys if any(p.covers(pt) for p in ps)), None)
         if found != expected:
-            raise AssertionError(f"Lookup check failed for ({lat}, {lon}): expected {expected}, got {found}")
+            raise AssertionError(f"Lookup check failed (scale={scale}) for ({lat}, {lon}): expected {expected}, got {found}")
 
 
 def main():
@@ -623,11 +671,12 @@ def main():
     )
     args = parser.parse_args()
 
-    prefectures, municipalities = build_boundaries(args.archives)
-    water = build_water()
-    verify_sample_lookups(municipalities)
+    prefectures, municipalities, fine_prefectures, fine_municipalities = build_boundaries(args.archives)
+    water, fine_water = build_water()
+    verify_sample_lookups([(m["code"], m["rings"]) for m in municipalities], scale=SCALE_M)
+    verify_sample_lookups(list(fine_municipalities.items()), scale=FINE_SCALE_M)
 
-    all_boxes = [rings_bbox(p["rings"]) for p in prefectures]
+    all_boxes = [rings_bbox(p["rings"], scale=SCALE_M) for p in prefectures]
     bounds = [
         min(b[0] for b in all_boxes),
         min(b[1] for b in all_boxes),
@@ -636,12 +685,18 @@ def main():
     ]
 
     payload = {
-        "version": 1,
+        "version": 2,
         "scale": SCALE_M,
         "bounds": bounds,
         "prefectures": prefectures,
         "municipalities": municipalities,
         "water": water,
+        "fine": {
+            "scale": FINE_SCALE_M,
+            "prefectures": fine_prefectures,
+            "municipalities": fine_municipalities,
+            "water": fine_water,
+        },
     }
 
     text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -650,10 +705,12 @@ def main():
 
     raw_bytes = len(text.encode("utf-8"))
     gz_bytes = len(gzip.compress(text.encode("utf-8"), compresslevel=9))
+    fine_bytes = len(json.dumps(payload["fine"], ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     print(
-        f"Wrote {OUT_FILE.relative_to(ROOT)}: {raw_bytes} bytes raw ({gz_bytes} bytes gzip) | "
+        f"Wrote {OUT_FILE.relative_to(ROOT)}: {raw_bytes} bytes raw ({gz_bytes} bytes gzip, fine={fine_bytes} bytes) | "
         f"{len(prefectures)} prefectures, {len(municipalities)} municipalities, "
-        f"{len(water['lakes'])} lake rings, {len(water['rivers'])} river rings"
+        f"coarse water ({len(water['lakes'])} lakes, {len(water['rivers'])} rivers), "
+        f"fine water ({len(fine_water['lakes'])} lakes, {len(fine_water['rivers'])} rivers)"
     )
 
 
