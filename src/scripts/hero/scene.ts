@@ -4343,11 +4343,12 @@ export function createHero(
       if (!loading.canDraw || (!mustPaint && !frameQueue.available())) return;
       const travel = opts.cloudTravelMinutes?.() ?? 0;
       const nowSec = performance.now() / 1000;
+      const precipActive = adaptiveQuality.tier > 0 && (currentAtmo.rainIntensity > 0.005 || currentAtmo.snowIntensity > 0.005);
       const userActive = Boolean(
         heldPointers.size || keys.size || touchMove.forward || touchMove.side || touchMove.up ||
         flight || birdFlying || rideCtrl?.active || cinemaActive || autoOrbitActive || freeEase ||
         clouds.transitioning || atmoElapsed < ATMO_TRANSITION_SEC ||
-        currentAtmo.rainIntensity > 0.005 || currentAtmo.snowIntensity > 0.005 || currentStormFlash > 0.002 ||
+        precipActive || currentStormFlash > 0.002 ||
         Math.abs(travel) > 1e-4 || Math.abs(lookDrag.vx) > 0.05 || Math.abs(lookDrag.vy) > 0.05 ||
         Math.abs(panVel.vx) > 0.05 || Math.abs(panVel.vz) > 0.05 || pendingPixelRatio !== null
       );
@@ -4465,7 +4466,7 @@ export function createHero(
         const steadySky = mode === 'city' && !flight && !birdFlying && !rideCtrl?.active &&
           !clouds.transitioning && currentStormFlash <= 0.002 &&
           cloudFrame.blur[0] === 0 && cloudFrame.blur[1] === 0 &&
-          camera.position.y < clouds.weather.base - 150 && clouds.weather.base > 1050;
+          camera.position.y < clouds.weather.base - 150 && clouds.weather.base > 800;
         const fullPanorama = steadySky && !exploring;
         const cloudRatio = pixelRatio * (fullPanorama ? 1 : adaptiveQuality.effects.cloudScale);
         const MAX_CLOUD_HISTORY_PIXELS = 2_140_000;
