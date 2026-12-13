@@ -164,10 +164,27 @@ test('KyotoHero.astro folds all 8 weather pills into the sky panel and persists 
   for (const choice of WEATHER_CHOICES) {
     assert.match(skyPanel, new RegExp(`data-weather-preset="${choice}"`), `missing weather pill ${choice}`);
   }
+  assert.match(skyPanel, /'Live' : 'ライブ'/);
+  assert.match(skyPanel, /Live: current Kyoto weather \(JMA\)/);
+  assert.match(skyPanel, /ライブ：京都の今の天気（気象庁）/);
   assert.match(hero, /\.no-3d \.sky-weather/);
 
   const home = readFileSync(new URL('../src/scripts/hero/home.ts', import.meta.url), 'utf8');
   assert.match(home, /sessionStorage\.getItem\(WEATHER_STORAGE_KEY\)/);
   assert.match(home, /sessionStorage\.setItem\(WEATHER_STORAGE_KEY/);
   assert.doesNotMatch(home, /localStorage\.\w+\(WEATHER_STORAGE_KEY/);
+});
+
+test('precipitation GLSL shaders have no inverted numeric smoothstep bounds (edge0 >= edge1)', () => {
+  const src = readFileSync(new URL('../src/scripts/hero/precipitation.ts', import.meta.url), 'utf8');
+  const re = /smoothstep\(\s*(-?(?:\d+\.\d*|\.\d+|\d+))\s*,\s*(-?(?:\d+\.\d*|\.\d+|\d+))\s*,/g;
+  let count = 0;
+  for (const m of src.matchAll(re)) {
+    count++;
+    const e0 = Number(m[1]);
+    const e1 = Number(m[2]);
+    assert.ok(e0 < e1, `inverted GLSL smoothstep(${m[1]}, ${m[2]}, ...) is undefined on ANGLE/D3D11`);
+  }
+  assert.ok(count >= 10, `expected numeric smoothstep calls in precipitation.ts, found ${count}`);
+  assert.doesNotMatch(src, /\b(?:float|int|bool|vec[234])\s+(?:active|input|output|filter|half|fixed|superp|common|partition)\b/, 'GLSL reserved keyword used as identifier');
 });

@@ -175,28 +175,31 @@ export function buildPrecipitation(env: Env, initialTier: QualityTier = 2): Prec
         vUv = uv;
         float h1 = aSeed.w;
         float h2 = fract(aSeed.x * 53.7 + aSeed.y * 19.3 + aSeed.z * 37.1);
-        float active = step(h1, uRainIntensity);
-        bool nearShell = h2 < 0.56;
-        vec3 box = nearShell ? vec3(115., 66., 115.) : vec3(235., 118., 235.);
+        float enabled = step(h1, uRainIntensity);
+        bool nearShell = h2 < 0.60;
+        vec3 box = nearShell ? vec3(92., 58., 92.) : vec3(195., 105., 195.);
 
         float fallSpeed = mix(24., 34., h1) * mix(1.0, 1.28, uStormIntensity);
-        float slantX = mix(3.4, 8.2, uStormIntensity) * (0.75 + 0.5 * h2);
+        float slantX = mix(4.2, 9.6, uStormIntensity) * (0.75 + 0.5 * h2);
         float slantZ = mix(0.8, 2.6, uStormIntensity);
         vec3 vel = vec3(slantX, -fallSpeed, slantZ);
 
+        // Bias wrap center ahead of the camera frustum so most streaks fall in view at zero extra cost.
+        vec3 camFwd = -vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]);
+        vec3 anchor = cameraPosition + camFwd * (nearShell ? 42. : 92.);
         vec3 worldSeed = aSeed.xyz * box + vel * uPrecipTime;
-        vec3 rel = mod(worldSeed - cameraPosition + 0.5 * box, box) - 0.5 * box;
-        vec3 center = cameraPosition + rel;
+        vec3 rel = mod(worldSeed - anchor + 0.5 * box, box) - 0.5 * box;
+        vec3 center = anchor + rel;
 
         vec3 edge = abs(rel) / (0.5 * box);
-        float boxFade = 1.0 - smoothstep(0.72, 1.0, max(edge.x, max(edge.y, edge.z)));
-        float altFade = smoothstep(-20., 6., center.y) * smoothstep(2600., 1800., center.y);
+        float boxFade = 1.0 - smoothstep(0.76, 1.0, max(edge.x, max(edge.y, edge.z)));
+        float altFade = smoothstep(-20., 6., center.y) * (1.0 - smoothstep(1800., 2600., center.y));
 
         vec4 mvCenter = viewMatrix * vec4(center, 1.0);
         float depth = -mvCenter.z;
-        float nearFade = smoothstep(uNear + 2.0, uNear + 16.0, depth);
-        float farFade = 1.0 - smoothstep(140., 250., depth);
-        vAlpha = active * boxFade * altFade * nearFade * farFade * (0.45 + 0.55 * uRainIntensity);
+        float nearFade = smoothstep(uNear + 1.5, uNear + 12.0, depth);
+        float farFade = 1.0 - smoothstep(135., 240., depth);
+        vAlpha = enabled * boxFade * altFade * nearFade * farFade * (0.52 + 0.48 * uRainIntensity);
 
         vec3 streakDir = normalize(vel);
         vec3 toCam = normalize(cameraPosition - center + vec3(0.0, 0.0, 1e-4));
@@ -205,8 +208,8 @@ export function buildPrecipitation(env: Env, initialTier: QualityTier = 2): Prec
         side = sideLen > 1e-4 ? side / sideLen : vec3(1.0, 0.0, 0.0);
 
         float pxSize = max(depth, uNear) / max(uPxPerM, 1.0);
-        float halfW = clamp(max(nearShell ? 0.036 : 0.055, pxSize * 0.95), 0.025, 0.24);
-        float halfL = mix(1.25, 2.25, h2) * mix(1.0, 1.32, uStormIntensity) * (nearShell ? 1.0 : 1.35);
+        float halfW = clamp(max(nearShell ? 0.036 : 0.054, pxSize * 0.88), 0.026, 0.18);
+        float halfL = mix(1.3, 2.5, h2) * mix(1.0, 1.32, uStormIntensity) * (nearShell ? 1.0 : 1.28);
 
         vec3 worldPos = center + side * (position.x * halfW * 2.0) + streakDir * (position.y * halfL * 2.0);
         vWorld = worldPos;
@@ -225,16 +228,17 @@ export function buildPrecipitation(env: Env, initialTier: QualityTier = 2): Prec
         if (vAlpha < 0.01) discard;
         float across = abs(vUv.x - 0.5) * 2.0;
         float along = sin(vUv.y * 3.14159265);
-        float core = exp(-across * across * 3.8) * pow(max(along, 0.0), 0.72);
-        float a = core * vAlpha * mix(0.56, 0.74, uStormIntensity);
+        float core = exp(-across * across * 3.4) * pow(max(along, 0.0), 0.68);
+        float a = core * vAlpha * mix(0.48, 0.66, uStormIntensity);
         if (a < 0.008) discard;
 
         float dayMix = smoothstep(-0.06, 0.12, uSunDir.y);
-        vec3 dayCol = mix(uHorizon, vec3(0.86, 0.91, 0.97), 0.55) * (0.95 + 0.35 * length(uSunLight));
-        vec3 nightCol = skyLight(vec3(0.0, 1.0, 0.0)) * 1.6 + vec3(0.95, 0.76, 0.54) * (0.28 * uCity + 0.08);
+        vec3 dayCol = mix(uHorizon, vec3(0.88, 0.93, 0.98), 0.65) * (0.96 + 0.32 * length(uSunLight));
+        // Keep night rain luminance just below the nocturnal bloom threshold so streaks read as crisp rain, not glowing lasers.
+        vec3 nightCol = skyLight(vec3(0.0, 1.0, 0.0)) * 0.55 + vec3(0.24, 0.21, 0.17) * (0.48 * uCity + 0.16);
         vec3 col = mix(nightCol, dayCol, dayMix);
-        col += vec3(0.75, 0.85, 1.0) * (uFlash * 1.15);
-        gl_FragColor = vec4(clamp(col, 0.0, 3.2), clamp(a, 0.0, 0.82));
+        col += vec3(0.70, 0.80, 0.95) * (uFlash * 0.95);
+        gl_FragColor = vec4(clamp(col, 0.0, 2.4), clamp(a, 0.0, 0.72));
       }
     `,
   });
@@ -269,33 +273,35 @@ export function buildPrecipitation(env: Env, initialTier: QualityTier = 2): Prec
         vUv = uv;
         float h1 = aSeed.w;
         float h2 = fract(aSeed.x * 41.3 + aSeed.y * 71.9 + aSeed.z * 23.7);
-        float active = step(h1, uSnowIntensity);
-        bool nearShell = h2 < 0.52;
-        vec3 box = nearShell ? vec3(105., 62., 105.) : vec3(230., 116., 230.);
+        float enabled = step(h1, uSnowIntensity);
+        bool nearShell = h2 < 0.58;
+        vec3 box = nearShell ? vec3(88., 54., 88.) : vec3(190., 102., 190.);
 
         float fallSpeed = mix(2.5, 4.9, h1);
         float phase = uPrecipTime * (0.75 + h2 * 0.65) + h1 * 6.2831853;
         vec3 flutter = vec3(sin(phase), sin(phase * 0.47) * 0.35, cos(phase * 0.82 + 1.3)) * mix(1.6, 3.4, h2);
         vec3 drift = vec3(1.6, -fallSpeed, 0.55) * uPrecipTime;
 
+        vec3 camFwd = -vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]);
+        vec3 anchor = cameraPosition + camFwd * (nearShell ? 40. : 88.);
         vec3 worldSeed = aSeed.xyz * box + drift + flutter;
-        vec3 rel = mod(worldSeed - cameraPosition + 0.5 * box, box) - 0.5 * box;
-        vec3 center = cameraPosition + rel;
+        vec3 rel = mod(worldSeed - anchor + 0.5 * box, box) - 0.5 * box;
+        vec3 center = anchor + rel;
 
         vec3 edge = abs(rel) / (0.5 * box);
-        float boxFade = 1.0 - smoothstep(0.70, 1.0, max(edge.x, max(edge.y, edge.z)));
-        float altFade = smoothstep(-20., 6., center.y) * smoothstep(2600., 1800., center.y);
+        float boxFade = 1.0 - smoothstep(0.74, 1.0, max(edge.x, max(edge.y, edge.z)));
+        float altFade = smoothstep(-20., 6., center.y) * (1.0 - smoothstep(1800., 2600., center.y));
 
         vec4 mvCenter = viewMatrix * vec4(center, 1.0);
         float depth = -mvCenter.z;
-        float nearFade = smoothstep(uNear + 2.0, uNear + 15.0, depth);
-        float farFade = 1.0 - smoothstep(135., 245., depth);
-        vAlpha = active * boxFade * altFade * nearFade * farFade;
+        float nearFade = smoothstep(uNear + 1.5, uNear + 12.0, depth);
+        float farFade = 1.0 - smoothstep(130., 235., depth);
+        vAlpha = enabled * boxFade * altFade * nearFade * farFade;
 
         vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
         vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
         float pxSize = max(depth, uNear) / max(uPxPerM, 1.0);
-        float radius = clamp(max(nearShell ? (0.14 + h1 * 0.14) : (0.20 + h1 * 0.18), pxSize * 2.1), 0.12, 0.52);
+        float radius = clamp(max(nearShell ? (0.16 + h1 * 0.18) : (0.24 + h1 * 0.20), pxSize * 2.3), 0.14, 0.56);
 
         vec3 worldPos = center + (camRight * position.x + camUp * position.y) * (radius * 2.0);
         vWorld = worldPos;
@@ -311,15 +317,15 @@ export function buildPrecipitation(env: Env, initialTier: QualityTier = 2): Prec
       void main() {
         float r = length(vUv - 0.5);
         if (r > 0.5 || vAlpha < 0.01) discard;
-        float core = 1.0 - smoothstep(0.08, 0.5, r);
-        float a = core * vAlpha * 0.84;
+        float core = 1.0 - smoothstep(0.12, 0.5, r);
+        float a = core * vAlpha * 0.86;
         if (a < 0.01) discard;
 
         float dayMix = smoothstep(-0.05, 0.10, uSunDir.y);
-        vec3 dayCol = vec3(0.95, 0.97, 1.0) * (0.90 + 0.42 * length(uSunLight)) + uHorizon * 0.30;
-        vec3 nightCol = skyLight(vec3(0.0, 1.0, 0.0)) * 1.45 + vec3(1.0, 0.78, 0.52) * (0.30 * uCity * smoothstep(280., 20., vWorld.y));
+        vec3 dayCol = vec3(0.96, 0.98, 1.0) * (1.02 + 0.38 * length(uSunLight)) + uHorizon * 0.30;
+        vec3 nightCol = skyLight(vec3(0.0, 1.0, 0.0)) * 1.65 + vec3(1.0, 0.82, 0.58) * (0.35 * uCity + 0.12);
         vec3 col = clamp(mix(nightCol, dayCol, dayMix), 0.0, 3.2);
-        gl_FragColor = vec4(col, clamp(a, 0.0, 0.90));
+        gl_FragColor = vec4(col, clamp(a, 0.0, 0.88));
       }
     `,
   });
