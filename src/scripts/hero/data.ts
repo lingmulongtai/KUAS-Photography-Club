@@ -82,13 +82,6 @@ export async function loadBinary(file: string,priority?:RequestPriority) {
   return expandGzip(bytes);
 }
 
-/** Undo the byte-plane split: n little-endian int16 values stored as n low bytes then n high bytes. */
-export function int16Planes(bytes: Uint8Array, offset: number, n: number) {
-  const out = new Int16Array(n);
-  for (let i = 0; i < n; i++) out[i] = (bytes[offset + i] | (bytes[offset + n + i] << 8)) << 16 >> 16;
-  return out;
-}
-
 export interface GridMeta {
   box: Box;
   step: number;
@@ -133,21 +126,27 @@ export interface TerrainMeta {
 /** An elevation grid in metres, decoded from decimetre deltas (see encode_heights in common.py). */
 export async function loadGrid(meta: GridMeta) {
   const bytes = await loadBinary(meta.file);
-  const n = meta.nx * meta.nz;
-  const d = int16Planes(bytes, 0, n);
+  return decodeElevationGrid(bytes, meta.nx, meta.nz);
+}
+
+/** Decode signed decimetre deltas straight into the live float grid, with no full-size intermediate. */
+export async function decodeElevationGrid(bytes: Uint8Array, nx: number, nz: number) {
+  const n = nx * nz;
+  if (bytes.length < 2 * n) throw new Error('Truncated elevation grid');
+  const delta = (i: number) => (bytes[i] | (bytes[n + i] << 8)) << 16 >> 16;
   const h = new Float32Array(n);
   let rowStart = 0;
   let sliceStart = performance.now();
-  for (let j = 0; j < meta.nz; j++) {
-    const o = j * meta.nx;
-    rowStart = j === 0 ? d[0] : rowStart + d[o];
+  for (let j = 0; j < nz; j++) {
+    const o = j * nx;
+    rowStart += delta(o);
     let v = rowStart;
     h[o] = v / 10;
-    for (let i = 1; i < meta.nx; i++) {
-      v += d[o + i];
+    for (let i = 1; i < nx; i++) {
+      v += delta(o + i);
       h[o + i] = v / 10;
     }
-    if ((j & 63) === 63) {
+    if ((j & 15) === 15) {
       const elapsed = performance.now() - sliceStart;
       if (!hasFrameBudget(elapsed)) {
         await yieldFrameWork(elapsed);
