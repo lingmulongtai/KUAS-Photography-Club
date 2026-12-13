@@ -40,3 +40,16 @@ test('resident streets retain core texel density with overlapping pages on a 409
     assert.ok(a[1]<box[1]&&b[3]>box[3]);
   } finally {field.dispose();}
 });
+
+test('road field reuses one ShaderMaterial per renderer across passes to avoid shader eviction',()=>{
+  const seenMaterials=new Set();
+  const renderer={capabilities:{maxTextureSize:4096,getMaxAnisotropy:()=>1},
+    getRenderTarget:()=>null,getClearColor:c=>c,getClearAlpha:()=>1,setClearColor(){},
+    setRenderTarget(){},
+    render(scene){seenMaterials.add(scene.children[0].material);}};
+  const a=module.exports.buildRoadField(renderer,[],64,[-100,-100,100,100]);
+  const b=module.exports.buildRoadField(renderer,[],64,[-200,-200,200,200]);
+  try {
+    assert.equal(seenMaterials.size,1,'same ShaderMaterial instance is reused for subsequent road-field bakes');
+  } finally {a.dispose();b.dispose();}
+});

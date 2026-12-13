@@ -70,7 +70,9 @@ test('shadow.prepare precompiles custom and fallback depth materials without mut
   meshA.layers.enable(SHADOW_LAYER);
   const meshB = new Mesh(new BoxGeometry(1, 1, 1), liveMat);
   meshB.userData.depthMaterial = customDepth;
-  scene.add(meshA, meshB);
+  const nonCasterMat = new MeshBasicMaterial();
+  const nonCaster = new Mesh(new BoxGeometry(1, 1, 1), nonCasterMat);
+  scene.add(meshA, meshB, nonCaster);
   const seen = [];
   let targetBound = null;
   const renderer = {
@@ -93,9 +95,10 @@ test('shadow.prepare precompiles custom and fallback depth materials without mut
   };
   const shadow = createSunShadow(renderer, scene, env, 64);
   await shadow.prepare(scene);
-  assert.equal(seen.length, 2);
+  assert.equal(seen.length, 2, 'non-shadow-casting meshes are excluded from shadow depth compile');
   assert.notEqual(seen[0], liveMat, 'SHADOW_LAYER mesh compiles with fallback depth material');
   assert.equal(seen[1], customDepth, 'custom userData.depthMaterial compiles directly');
+  assert.equal(seen.includes(nonCasterMat), false, 'non-caster colour material is never compiled against zero lights');
   assert.equal(meshA.material, liveMat, 'meshA live material is restored');
   assert.equal(meshB.material, liveMat, 'meshB live material is restored');
   assert.equal(targetBound, null, 'previous render target is restored');

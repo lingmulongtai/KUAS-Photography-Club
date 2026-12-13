@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Env } from './env';
 import { isLiveScene, nextAnimationFrame, yieldTask } from './task-yield.ts';
-import { compileWithTimeout } from './shader-compile.ts';
+import { compileWithTimeout, LIVE_COMPILE_SAFETY_MS } from './shader-compile.ts';
 
 /** Layer for everything that casts a sun shadow. */
 export const SHADOW_LAYER = 1;
@@ -115,32 +115,68 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   return {
     /** Precompile shadow-pass depth shaders (custom depthMaterial or fallback) before first sunlit render. */
     async prepare(object: THREE.Object3D) {
-      const casters: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
+      // Compile only actual shadow casters inside a dedicated proxy group. Traversing `object`
+      // directly with the SHADOW_LAYER-only camera would also compile every non-caster's colour
+      // material against zero lights, producing unused duplicate programs and clogging D3D11.
+      const scratch = new THREE.Group();
+      const instancedProxies: THREE.InstancedMesh[] = [];
+      const seen = new Map<THREE.Material, Set<string>>();
       object.traverse((o) => {
         const m = o as THREE.Mesh;
         if (!m.isMesh || (!o.layers.isEnabled(SHADOW_LAYER) && !o.userData.depthMaterial)) return;
-        casters.push([m, m.material]);
+        const depthMat = (o.userData.depthMaterial as THREE.Material | undefined) ?? fallback;
+        const isInstanced = Boolean((m as THREE.InstancedMesh).isInstancedMesh);
+        const geo = m.geometry;
+        const variant = `${isInstanced ? 1 : 0}:${geo?.attributes?.position ? 1 : 0}:${geo?.morphAttributes?.position?.length ? 1 : 0}`;
+        let variants = seen.get(depthMat);
+        if (!variants) {
+          variants = new Set();
+          seen.set(depthMat, variants);
+        }
+        if (variants.has(variant)) return;
+        variants.add(variant);
+        if (isInstanced) {
+          const proxy = new THREE.InstancedMesh(geo, depthMat, 1);
+          instancedProxies.push(proxy);
+          scratch.add(proxy);
+        } else {
+          scratch.add(new THREE.Mesh(geo, depthMat));
+        }
       });
-      if (!casters.length) return;
+      if (!scratch.children.length) return;
+      const disposeProxies = () => {
+        for (const proxy of instancedProxies) proxy.dispose();
+      };
       const runCompile = (asyncMode: boolean) => {
         const prevTarget = renderer.getRenderTarget();
-        for (const [m] of casters) m.material = (m.userData.depthMaterial as THREE.Material | undefined) ?? fallback;
         try {
           renderer.setRenderTarget(target);
-          return asyncMode ? renderer.compileAsync(object, camera, scene) : renderer.compile(object, camera, scene);
+          return asyncMode ? renderer.compileAsync(scratch, camera, scene) : renderer.compile(scratch, camera, scene);
         } finally {
-          for (const [m, original] of casters) m.material = original;
           renderer.setRenderTarget(prevTarget);
         }
       };
       if (renderer.extensions?.has?.('KHR_parallel_shader_compile') && typeof renderer.compileAsync === 'function') {
-        const compiled = runCompile(true) as Promise<unknown>;
-        return compileWithTimeout(() => compiled, renderer.getContext?.());
+        try {
+          const compiled = runCompile(true) as Promise<unknown>;
+          await compileWithTimeout(() => compiled, renderer.getContext?.(), isLiveScene() ? LIVE_COMPILE_SAFETY_MS : 12000);
+        } finally {
+          disposeProxies();
+        }
+        return;
       }
-      if (typeof renderer.compile !== 'function') return;
+      if (typeof renderer.compile !== 'function') {
+        disposeProxies();
+        return;
+      }
       const job = compileQueue.then(async () => {
         await (isLiveScene() ? nextAnimationFrame() : yieldTask());
-        runCompile(false);
+        if (isLiveScene()) await yieldTask();
+        try {
+          runCompile(false);
+        } finally {
+          disposeProxies();
+        }
       });
       compileQueue = job.catch(() => {});
       return job;

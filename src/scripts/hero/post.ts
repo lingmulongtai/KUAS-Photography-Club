@@ -7,7 +7,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { HASH } from '../gl/shaders';
 import { isLiveScene, nextAnimationFrame, yieldTask } from './task-yield';
-import { compileWithTimeout } from './shader-compile.ts';
+import { compileWithTimeout, LIVE_COMPILE_SAFETY_MS } from './shader-compile.ts';
 
 /** Alpha-blends depth-aware clouds onto composer.readBuffer after sceneTarget resolves its depth texture. */
 class CloudOverlayPass extends Pass {
@@ -321,12 +321,16 @@ export function createPost(
         } finally {
           renderer.setRenderTarget(previous);
         }
-        return compileWithTimeout(() => compiled, renderer.getContext());
+        // Once live, wait until KHR_parallel_shader_compile finishes (bounded only by context loss)
+        // so callers never add an object while its program is still linking on D3D11.
+        return compileWithTimeout(() => compiled, renderer.getContext(), isLiveScene() ? LIVE_COMPILE_SAFETY_MS : 12000);
       }
       // Without KHR_parallel_shader_compile (e.g. Firefox or WebKit/Safari), yield immediately via
       // tasks behind the intro modal and pace one object per animation frame once the live scene opens.
       const job = compileQueue.then(async () => {
         await (isLiveScene() ? nextAnimationFrame() : yieldTask());
+        // Step out of the rAF callback so synchronous compile never shares a frame with draw.
+        if (isLiveScene()) await yieldTask();
         const previous = renderer.getRenderTarget();
         try {
           renderer.setRenderTarget(sceneTarget);

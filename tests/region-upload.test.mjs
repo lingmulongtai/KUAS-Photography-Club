@@ -106,3 +106,52 @@ test('prepareRegionBuffers reuses probe target/material per renderer and skips o
     farMesh.material.dispose();
   }
 });
+
+test('prepareRegionBuffers precompiles the upload probe shader once before first draw', async () => {
+  const geo = new THREE.BoxGeometry(2, 2, 2);
+  geo.computeBoundingSphere();
+  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial());
+  mesh.position.set(0, 0, -20);
+  const group = new THREE.Group().add(mesh);
+  const camera = new THREE.PerspectiveCamera(50, 1, 1, 100);
+  camera.lookAt(0, 0, -100);
+  const order = [];
+  let curTarget = null;
+  const compiledVariants = [];
+  const renderer = {
+    extensions: { has: (name) => name === 'KHR_parallel_shader_compile' },
+    getContext: () => ({ isContextLost: () => false }),
+    getRenderTarget: () => curTarget,
+    setRenderTarget(t) { curTarget = t; },
+    compileAsync(scene) {
+      order.push('compileAsync');
+      assert.ok(curTarget, 'probe target bound during compileAsync');
+      for (const child of scene.children) {
+        compiledVariants.push({
+          pos: Boolean(child.geometry.getAttribute('position')),
+          normal: Boolean(child.geometry.getAttribute('normal')),
+        });
+      }
+      return Promise.resolve();
+    },
+    render() {
+      order.push('render');
+    },
+  };
+  try {
+    await prepareRegionBuffers(renderer, camera, group, () => true);
+    await prepareRegionBuffers(renderer, camera, group, () => true);
+    assert.deepEqual(
+      compiledVariants,
+      [
+        { pos: true, normal: false },
+        { pos: true, normal: true },
+      ],
+      'probe precompiles both normal-less and normal-bearing MeshBasicMaterial variants',
+    );
+    assert.deepEqual(order, ['compileAsync', 'render', 'render'], 'probe shader compiles asynchronously once before first draw');
+  } finally {
+    geo.dispose();
+    mesh.material.dispose();
+  }
+});

@@ -156,8 +156,8 @@ export function expoGrounds(scene:THREE.Scene,env:Env,camera:THREE.PerspectiveCa
   const ktx=new KTX2Loader().setWorkerLimit(2).detectSupport(renderer);
   const aniso=Math.min(8,renderer.capabilities.getMaxAnisotropy());
   const ringTimber=buildGrandRingTimber(env);
-  scene.add(ringTimber);
-  void prepare(ringTimber);
+  let disposed=false;
+  void prepare(ringTimber).then(()=>{if(!disposed)scene.add(ringTimber);});
 
   const enhanceTile=async (model:THREE.Object3D)=>{
     model.traverse(obj=>{
@@ -211,6 +211,7 @@ export function expoGrounds(scene:THREE.Scene,env:Env,camera:THREE.PerspectiveCa
       }
     },
     dispose(){
+      disposed=true;
       scene.remove(ringTimber);
       ringTimber.geometry.dispose();
       (ringTimber.material as THREE.Material).dispose();

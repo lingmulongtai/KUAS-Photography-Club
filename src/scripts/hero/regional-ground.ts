@@ -365,17 +365,25 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
   const canStride=Math.max(1,Math.ceil(Math.max(coverW,coverH)/1280));
   const canW=Math.ceil(coverW/canStride),canH=Math.ceil(coverH/canStride);
   const canBytes=new Uint8Array(canW*canH);
-  for(let z=0;z<canH;z++)for(let x=0;x<canW;x++){
-    let sum=0,nCells=0;
-    for(let j=z*canStride;j<Math.min((z+1)*canStride,coverH);j++){
-      const rowOff=j*coverW;
-      for(let i=x*canStride;i<Math.min((x+1)*canStride,coverW);i++){
-        const v=cover.cells[rowOff+i];
-        sum+=v===16?0:v*17;
-        nCells++;
+  let sliceStart = performance.now();
+  for(let z=0;z<canH;z++){
+    for(let x=0;x<canW;x++){
+      let sum=0,nCells=0;
+      for(let j=z*canStride;j<Math.min((z+1)*canStride,coverH);j++){
+        const rowOff=j*coverW;
+        for(let i=x*canStride;i<Math.min((x+1)*canStride,coverW);i++){
+          const v=cover.cells[rowOff+i];
+          sum+=v===16?0:v*17;
+          nCells++;
+        }
       }
+      canBytes[z*canW+x]=Math.round(sum/nCells);
     }
-    canBytes[z*canW+x]=Math.round(sum/nCells);
+    const elapsed = performance.now() - sliceStart;
+    if (!hasFrameBudget(elapsed)) {
+      await yieldFrameWork(elapsed);
+      sliceStart = performance.now();
+    }
   }
   // Nibble-pack canopy values (0..15; sentinel 16 = 0) to halve the 26.8 MB full-grid array.
   const nibbleLen = Math.ceil((coverW * coverH) / 2);
@@ -385,6 +393,13 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     const a = rawCells[i] === 16 ? 0 : (rawCells[i] & 0x0f);
     const b = i + 1 < n && rawCells[i + 1] !== 16 ? (rawCells[i + 1] & 0x0f) : 0;
     canopyNibbles[i >> 1] = a | (b << 4);
+    if ((i & 0x3fffe) === 0x3fffe) {
+      const elapsed = performance.now() - sliceStart;
+      if (!hasFrameBudget(elapsed)) {
+        await yieldFrameWork(elapsed);
+        sliceStart = performance.now();
+      }
+    }
   }
   (cover as { cells: Uint8Array }).cells = new Uint8Array(0);
   function canopy(x:number,z:number){
@@ -399,6 +414,8 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
   canopyTex.minFilter=THREE.LinearMipmapLinearFilter;
   canopyTex.magFilter=THREE.LinearFilter;
   canopyTex.needsUpdate=true;
+  await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+  await upload(canopyTex,()=>true);
   const uCanopy={value:canopyTex},uCanopyBox={value:new THREE.Vector4(...coverBox)},uCanopyOn={value:1};
   const kyoto=hf.bounds;
   const ground:Ground=(x,z)=>{

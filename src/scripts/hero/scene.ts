@@ -13,7 +13,7 @@ import { createGpuFrameTimer } from './gpu-timer';
 import { loadHeightfield, type Heightfield } from './heightfield';
 import { buildTerrain, normalTexture } from './terrain';
 import { hasReleasedStaticBuffers, releaseObjectGeometriesOnUpload } from './geometry-memory.ts';
-import {prepareRegionBuffers} from './region-upload';
+import {prepareRegionBuffers,warmRegionUploadProbe} from './region-upload';
 import {uploadObjectTextures,uploadPhoto} from './upload-photo';
 import {createGroundRelief} from './ground-relief';
 import { initialNormals } from './initial-normals';
@@ -28,7 +28,8 @@ import { loadBuildings } from './buildings-data';
 import { buildingCutout } from './building-cutout';
 import { buildCity, buildCityAsync, buildCitySteps, buildResidentCity, prepareCityMaterials } from './buildings';
 import { SHADOW_LAYER, createSunShadow } from './shadow';
-import {nextAnimationFrame,prepareSteps,recordRenderCpu,setLiveScene,yieldFrameWork} from './task-yield';
+import { installDevLazyLinkGuard } from './shader-compile';
+import {isLiveScene,nextAnimationFrame,prepareSteps,recordRenderCpu,setLiveScene,yieldFrameWork} from './task-yield';
 import { buildLampsSteps,type buildLamps } from './lights';
 import { buildCarsSteps,type buildCars } from './cars';
 import { buildRoadField } from './roads';
@@ -272,6 +273,7 @@ export function createHero(
   const landmarkLights={sun:new THREE.DirectionalLight(0,2.6),sky:new THREE.HemisphereLight(0,0,1.65)};
   scene.add(landmarkLights.sun,landmarkLights.sky);
   const gl=renderer.getContext();
+  if(import.meta.env.DEV)installDevLazyLinkGuard(gl,isLiveScene);
   const debugInfo=gl.getExtension('WEBGL_debug_renderer_info');
   const gpuRenderer=String((debugInfo?gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER))??'');
   const coarse = typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)').matches : false;
@@ -665,6 +667,7 @@ export function createHero(
     void elevatedData.catch(()=>{});
     const earlyPrograms: Promise<unknown>[] = [
       ...[sky.mesh, celestial.group, meteors.group, snow.points, clouds.mesh, clouds.columnMesh, cloudBlur.compositeMesh, cloudHistory.compositeMesh, sunRays.rayMesh, sunRays.compositeMesh].map(prepare),
+      warmRegionUploadProbe(renderer, camera),
     ];
     if (cloudsV2) void clouds.warmupNoise(renderer);
     const warmProgram = (object: THREE.Object3D) => { earlyPrograms.push(prepare(object)); };
@@ -1333,8 +1336,8 @@ export function createHero(
         const {buildRailways}=await import('./railways');
         const railways=buildRailways(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
           transportLines.length?meta.basinTransport?.trackBox:undefined);
-        basinLod.detail.add(railways.group);railDrive=railways.update;shadow.invalidate();
         await prepare(railways.group);
+        basinLod.detail.add(railways.group);railDrive=railways.update;shadow.invalidate();
       } catch (error) {
         console.warn('Railway scenery unavailable', error);
       }
@@ -1369,8 +1372,12 @@ export function createHero(
     let detailRegion:CityRegion|null=null;
     const installOverview=(item:{mesh:THREE.Object3D;setDetailBox(box:Box|null):void},parent:THREE.Object3D=scene)=>{
       const update=(region:CityRegion|null)=>item.setDetailBox(region?.box??null);
-      update(detailRegion);overviews.push(update);parent.add(item.mesh);
+      update(detailRegion);overviews.push(update);
+      // Compile first: drawing a never-linked program blocks the frame on its link (1-2 s on D3D11 the first time a user explores).
+      let removed=false;
+      void prepare(item.mesh).then(()=>{if(!removed)parent.add(item.mesh);});
       return ()=>{
+        removed=true;
         const i=overviews.indexOf(update);
         if(i>=0)overviews.splice(i,1);
         parent.remove(item.mesh);
@@ -1756,7 +1763,7 @@ export function createHero(
     schedulePostOpenUpgrade(async () => {
       const rig = ensureBirdRig();
       rig.setVisible(false);
-      await prepare(rig.group);
+      await birdRigReady;
     }, 3);
     void import('./aircraft')
       .then(async ({ buildAircraft }) => {
@@ -1884,8 +1891,11 @@ export function createHero(
         if(data.towers){
           // Osaka's tallest measured towers exceed the detailed city's height encoding.
           const skyline=await buildSouthOverview(env,data.towers,(x,z)=>hf.height(x,z));
-          scene.add(skyline.mesh);
-          if(area==='osaka')osakaOverviewRemovers.push(()=>{scene.remove(skyline.mesh);disposeGroup(skyline.mesh);});
+          skyline.mesh.name=`${area}-towers-overview`;
+          let removed=false;
+          const removeTowers=()=>{removed=true;scene.remove(skyline.mesh);disposeGroup(skyline.mesh);};
+          if(area==='osaka')osakaOverviewRemovers.push(removeTowers);
+          void prepare(skyline.mesh).then(()=>{if(!removed)scene.add(skyline.mesh);});
         }
         if(area==='osaka' && regionalCityReady){
           while(osakaOverviewRemovers.length)osakaOverviewRemovers.pop()?.();
@@ -2066,11 +2076,14 @@ export function createHero(
     const c = orbitCanopy?.(x, z) ?? 0;
     return g + Math.max(b, c);
   };
+  let birdRigReady: Promise<unknown> | null = null;
   const ensureBirdRig = () => {
     if (!birdRig) {
-      birdRig = buildBirdRig(env);
-      scene.add(birdRig.group);
-      void prepare(birdRig.group);
+      const rig = buildBirdRig(env);
+      birdRig = rig;
+      birdRigReady = prepare(rig.group).then(() => {
+        if (birdRig === rig && !rig.group.parent) scene.add(rig.group);
+      });
     }
     return birdRig;
   };

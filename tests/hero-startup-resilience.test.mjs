@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { canRenderWebGL } from '../src/scripts/gl/capability.ts';
-import { compileWithTimeout } from '../src/scripts/hero/shader-compile.ts';
+import { compileWithTimeout, installDevLazyLinkGuard } from '../src/scripts/hero/shader-compile.ts';
 import { fetchWithRetry } from '../src/scripts/hero/data.ts';
 
 test('canRenderWebGL falls back to default powerPreference when high-performance returns null', () => {
@@ -49,6 +49,51 @@ test('compileWithTimeout resolves promptly when context is lost or compileAsync 
   assert.ok(Date.now() - startFast < 500, 'completed without waiting for timeout');
 });
 
+test('compileWithTimeout with timeoutMs=0 waits for live compiles and exits promptly on context loss', async () => {
+  let finished = false;
+  await compileWithTimeout(
+    () => new Promise((resolve) => setTimeout(() => { finished = true; resolve(undefined); }, 60)),
+    { isContextLost: () => false },
+    0,
+  );
+  assert.equal(finished, true, 'live compile does not resolve early before compileAsync completes');
+
+  let lost = false;
+  setTimeout(() => { lost = true; }, 40);
+  const startLost = Date.now();
+  await compileWithTimeout(() => new Promise(() => {}), { isContextLost: () => lost }, 0);
+  assert.ok(Date.now() - startLost < 1500, 'live compile exits once WebGL context is lost');
+});
+
+test('installDevLazyLinkGuard warns only on live renderBufferDirect links', () => {
+  const warnings = [];
+  let live = false;
+  let linkCalls = 0;
+  const fakeGl = {
+    linkProgram() {
+      linkCalls++;
+    },
+  };
+  installDevLazyLinkGuard(fakeGl, () => live, (...args) => warnings.push(args.join(' ')));
+  installDevLazyLinkGuard(fakeGl, () => live, (...args) => warnings.push(args.join(' ')));
+
+  function renderBufferDirect() {
+    fakeGl.linkProgram({});
+  }
+  function compileAsync() {
+    fakeGl.linkProgram({});
+  }
+
+  renderBufferDirect();
+  assert.equal(warnings.length, 0, 'silent before scene is live');
+  live = true;
+  compileAsync();
+  assert.equal(warnings.length, 0, 'silent for precompiled compileAsync path');
+  renderBufferDirect();
+  assert.equal(warnings.length, 1, 'warns once when linking lazily in renderBufferDirect while live');
+  assert.equal(linkCalls, 3, 'forwards every linkProgram call without double-wrapping');
+});
+
 test('fetchWithRetry retries transient network/503 failures and stops immediately on 404', async () => {
   let attempts = 0;
   const okRes = await fetchWithRetry('/kyoto/terrain.json', undefined, 3, async () => {
@@ -73,9 +118,18 @@ test('scene startup yields quickly when KHR_parallel_shader_compile is absent an
   const post = readFileSync(new URL('../src/scripts/hero/post.ts', import.meta.url), 'utf8');
   const shadow = readFileSync(new URL('../src/scripts/hero/shadow.ts', import.meta.url), 'utf8');
   const scene = readFileSync(new URL('../src/scripts/hero/scene.ts', import.meta.url), 'utf8');
+  const expo = readFileSync(new URL('../src/scripts/hero/regional-expo.ts', import.meta.url), 'utf8');
   assert.match(post, /isLiveScene\(\)\s*\?\s*nextAnimationFrame\(\)\s*:\s*yieldTask\(\)/);
   assert.match(shadow, /isLiveScene\(\)\s*\?\s*nextAnimationFrame\(\)\s*:\s*yieldTask\(\)/);
+  assert.match(post, /isLiveScene\(\)\s*\?\s*LIVE_COMPILE_SAFETY_MS\s*:\s*12000/);
+  assert.match(shadow, /isLiveScene\(\)\s*\?\s*LIVE_COMPILE_SAFETY_MS\s*:\s*12000/);
   assert.match(scene, /if\s*\(!loading\.canDraw\)\s*return\s*Promise\.resolve\(\)/);
   assert.match(scene, /sacredForBox\(BUILDINGS_BOX\)\.catch/);
   assert.match(scene, /sacredForBox\(r\.box\)\.catch/);
+  // Regression guards: post-open dynamic additions must compile via prepare() before attaching to the scene.
+  assert.match(scene, /await prepare\(railways\.group\);\s*basinLod\.detail\.add\(railways\.group\)/);
+  assert.match(scene, /void prepare\(item\.mesh\)\.then\(\(\)=>\{if\(!removed\)parent\.add\(item\.mesh\);\}\)/);
+  assert.match(scene, /void prepare\(skyline\.mesh\)\.then\(\(\)=>\{if\(!removed\)scene\.add\(skyline\.mesh\);\}\)/);
+  assert.match(scene, /birdRigReady\s*=\s*prepare\(rig\.group\)\.then/);
+  assert.match(expo, /void prepare\(ringTimber\)\.then\(\(\)=>\{if\(!disposed\)scene\.add\(ringTimber\);\}\)/);
 });
