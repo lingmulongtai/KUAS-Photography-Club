@@ -1369,8 +1369,12 @@ export function createHero(
     let detailRegion:CityRegion|null=null;
     const installOverview=(item:{mesh:THREE.Object3D;setDetailBox(box:Box|null):void},parent:THREE.Object3D=scene)=>{
       const update=(region:CityRegion|null)=>item.setDetailBox(region?.box??null);
-      update(detailRegion);overviews.push(update);parent.add(item.mesh);
+      update(detailRegion);overviews.push(update);
+      // Compile first: drawing a never-linked program blocks the frame on its link (1-2 s on D3D11 the first time a user explores).
+      let removed=false;
+      void prepare(item.mesh).then(()=>{if(!removed)parent.add(item.mesh);});
       return ()=>{
+        removed=true;
         const i=overviews.indexOf(update);
         if(i>=0)overviews.splice(i,1);
         parent.remove(item.mesh);
