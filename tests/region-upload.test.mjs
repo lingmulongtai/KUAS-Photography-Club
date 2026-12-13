@@ -117,7 +117,7 @@ test('prepareRegionBuffers precompiles the upload probe shader once before first
   camera.lookAt(0, 0, -100);
   const order = [];
   let curTarget = null;
-  let compiledHasPos = false;
+  const compiledVariants = [];
   const renderer = {
     extensions: { has: (name) => name === 'KHR_parallel_shader_compile' },
     getContext: () => ({ isContextLost: () => false }),
@@ -126,7 +126,12 @@ test('prepareRegionBuffers precompiles the upload probe shader once before first
     compileAsync(scene) {
       order.push('compileAsync');
       assert.ok(curTarget, 'probe target bound during compileAsync');
-      compiledHasPos = Boolean(scene.children[0].geometry.getAttribute('position'));
+      for (const child of scene.children) {
+        compiledVariants.push({
+          pos: Boolean(child.geometry.getAttribute('position')),
+          normal: Boolean(child.geometry.getAttribute('normal')),
+        });
+      }
       return Promise.resolve();
     },
     render() {
@@ -136,7 +141,14 @@ test('prepareRegionBuffers precompiles the upload probe shader once before first
   try {
     await prepareRegionBuffers(renderer, camera, group, () => true);
     await prepareRegionBuffers(renderer, camera, group, () => true);
-    assert.equal(compiledHasPos, true, 'probe placeholder geometry carries position attribute for exact program cache key');
+    assert.deepEqual(
+      compiledVariants,
+      [
+        { pos: true, normal: false },
+        { pos: true, normal: true },
+      ],
+      'probe precompiles both normal-less and normal-bearing MeshBasicMaterial variants',
+    );
     assert.deepEqual(order, ['compileAsync', 'render', 'render'], 'probe shader compiles asynchronously once before first draw');
   } finally {
     geo.dispose();

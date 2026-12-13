@@ -33,29 +33,56 @@ function getProbe(renderer: THREE.WebGLRenderer): UploadProbe {
 
 function ensureProbeReady(renderer: THREE.WebGLRenderer, camera: THREE.Camera, state: UploadProbe): Promise<void> {
   if (state.ready) return state.ready;
-  const { scratch, target } = state;
+  const { probe, target } = state;
+  const material = probe.material;
+  // Three's WebGLPrograms cache key for MeshBasicMaterial includes `vertexNormals`
+  // (`!!geometry.attributes.normal`) as well as `hasPositionAttribute`. Precompile both
+  // variants so neither normal-less meshes (e.g. water) nor normal-bearing district meshes
+  // ever trigger a lazy renderBufferDirect link during live streaming.
+  const makeWarmup = () => {
+    const warmup = new THREE.Scene();
+    const posOnly = new THREE.BufferGeometry();
+    posOnly.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
+    const posNorm = new THREE.BufferGeometry();
+    posNorm.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
+    posNorm.setAttribute('normal', new THREE.Float32BufferAttribute([], 3));
+    warmup.add(new THREE.Mesh(posOnly, material), new THREE.Mesh(posNorm, material));
+    return {
+      warmup,
+      dispose: () => {
+        posOnly.dispose();
+        posNorm.dispose();
+      },
+    };
+  };
   if (renderer.extensions?.has?.('KHR_parallel_shader_compile') && typeof renderer.compileAsync === 'function') {
+    const { warmup, dispose } = makeWarmup();
     const previous = renderer.getRenderTarget();
     let compiled: Promise<unknown>;
     try {
       renderer.setRenderTarget(target);
-      compiled = renderer.compileAsync(scratch, camera, scratch);
+      compiled = renderer.compileAsync(warmup, camera, warmup);
+    } catch (error) {
+      dispose();
+      throw error;
     } finally {
       renderer.setRenderTarget(previous);
     }
-    state.ready = compileWithTimeout(() => compiled, renderer.getContext?.(), isLiveScene() ? 0 : 12000);
+    state.ready = compileWithTimeout(() => compiled, renderer.getContext?.(), isLiveScene() ? 0 : 12000).finally(dispose);
     return state.ready;
   }
   if (typeof renderer.compile === 'function') {
     state.ready = (async () => {
       await (isLiveScene() ? nextAnimationFrame() : yieldTask());
       if (isLiveScene()) await yieldTask();
+      const { warmup, dispose } = makeWarmup();
       const previous = renderer.getRenderTarget();
       try {
         renderer.setRenderTarget(target);
-        renderer.compile(scratch, camera, scratch);
+        renderer.compile(warmup, camera, warmup);
       } finally {
         renderer.setRenderTarget(previous);
+        dispose();
       }
     })();
     return state.ready;
