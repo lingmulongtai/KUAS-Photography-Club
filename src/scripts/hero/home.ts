@@ -8,6 +8,7 @@ import { createExploreButtons } from './explore-touch';
 import { enhanceSelect } from './custom-select';
 import type { AltitudePreset } from './free-explore';
 import { BIRD_SPEED_DEFAULT, clampBirdSpeed } from './bird-flight';
+import { parseWeatherChoice, WEATHER_STORAGE_KEY, type WeatherChoice } from './cloud-weather';
 import type { TourRect } from './map-tour';
 import { isHeroTourStep } from '../site-tour';
 import { connectHeroTour, type HeroTourHandle } from '../site-tour-runtime';
@@ -212,10 +213,17 @@ export async function startHome(driver?: SceneDriver) {
     if (!entry.isIntersecting && skyOpen) setSkyOpen(false);
     if (!entry.isIntersecting) heroTour?.onHeroScrolledOut();
   },{rootMargin:'-64px 0px'}).observe(stage);
-  skyToggle.addEventListener('click',()=>setSkyOpen(!skyOpen));
+  skyToggle.addEventListener('click', (e) => {
+    setSkyOpen(!skyOpen);
+    if (birdActive && e.detail > 0) skyToggle.blur();
+  });
   exploreTime.addEventListener('click',()=>setSkyOpen(!skyOpen));
-  skyClose.addEventListener('click',()=>{
+  skyClose.addEventListener('click', (e) => {
     setSkyOpen(false);
+    if (birdActive && e.detail > 0) {
+      skyClose.blur();
+      return;
+    }
     (hero.classList.contains('is-exploring') && mobileExplore.matches ? exploreTime : skyToggle).focus({preventScroll:true});
   });
   const spotSelect=hero.querySelector<HTMLSelectElement>('.spot-select')!;
@@ -270,9 +278,17 @@ export async function startHome(driver?: SceneDriver) {
   const playButton = hero.querySelector<HTMLButtonElement>('[data-time-play]');
   const speedButton = hero.querySelector<HTMLButtonElement>('[data-time-speed]');
   const dateInput = hero.querySelector<HTMLInputElement>('[data-sky-date]');
-  const liveWeatherToggle = hero.querySelector<HTMLButtonElement>('[data-live-weather-toggle]');
-  const liveWeatherLabel = hero.querySelector<HTMLElement>('[data-live-weather-label]');
+  const weatherLabel = hero.querySelector<HTMLElement>('[data-weather-label]');
+  const weatherGroup = hero.querySelector<HTMLElement>('.sky-weather-pills');
+  const weatherButtons = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-weather-preset]'));
   const liveWeatherMeta = hero.querySelector<HTMLElement>('[data-live-weather-meta]');
+  let weatherChoice: WeatherChoice = 'auto';
+  try {
+    weatherChoice = parseWeatherChoice(sessionStorage.getItem(WEATHER_STORAGE_KEY));
+  } catch { /* Storage is optional. */ }
+  let liveWeather: LiveKyotoWeather | null = null;
+  let liveWeatherState: 'off' | 'loading' | 'on' | 'error' = 'off';
+  let liveWeatherAbort: AbortController | null = null;
   const contextNotice = hero.querySelector<HTMLElement>('[data-context-lost]');
   const cinemaToggle = hero.querySelector<HTMLButtonElement>('[data-cinema-toggle]');
   const cinemaCurtain = hero.querySelector<HTMLElement>('[data-cinema-curtain]');
@@ -694,14 +710,16 @@ export async function startHome(driver?: SceneDriver) {
     syncPlayUi();
     if (!playRaf) playRaf = requestAnimationFrame(stepPlay);
   };
-  playButton?.addEventListener('click', () => {
+  playButton?.addEventListener('click', (e) => {
     if (sky.playing) stopTimelapse();
     else startTimelapse();
+    if (birdActive && e.detail > 0) playButton.blur();
   });
-  speedButton?.addEventListener('click', () => {
+  speedButton?.addEventListener('click', (e) => {
     speedIndex = (speedIndex + 1) % TIMELAPSE_SPEEDS.length;
     sky.setSpeed(TIMELAPSE_SPEEDS[speedIndex], jstMinutes(new Date()), performance.now());
     syncPlayUi();
+    if (birdActive && e.detail > 0) speedButton.blur();
   });
   dateInput?.addEventListener('change', () => {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateInput.value);
@@ -1163,7 +1181,8 @@ export async function startHome(driver?: SceneDriver) {
         onReady: () => {
           hero.classList.remove('is-finishing-3d');
           hero.classList.add('is-ready'); spotSelect.disabled=false;exploreToggle.disabled=false;exploreHelp.disabled=false;timeSlider.disabled=false;skyToggle.disabled=false;
-          if (liveWeatherToggle) liveWeatherToggle.disabled = false;
+          weatherButtons.forEach((b) => { b.disabled = false; });
+          if (weatherChoice === 'live' && liveWeatherState === 'off') void fetchAndApplyLiveWeather();
           if (cinemaToggle) cinemaToggle.disabled = false;
           if (minimalToggle) minimalToggle.disabled = false;
           if (birdToggle) birdToggle.disabled = false;
@@ -1306,6 +1325,9 @@ export async function startHome(driver?: SceneDriver) {
       });
       h.spaceMouse.setSettings(savedSpaceMouseSettings);
       h.setBirdSpeed(birdSpeed);
+      if (weatherChoice !== 'auto' && weatherChoice !== 'live') {
+        h.setWeatherPreset(weatherChoice, null, true);
+      }
       smSettingsLoaded = true;
       syncSpaceMouseUI(h.spaceMouse.getStatus(), h.spaceMouse.getSettings());
       if (smDriverOptIn && h.spaceMouse.getStatus().driverSupported) {
@@ -1753,30 +1775,59 @@ export async function startHome(driver?: SceneDriver) {
     demo?.setSeason(value);
   };
   seasonSelect.addEventListener('change',()=>applySeason(seasonSelect.value as Season));
-  seasonPills.forEach(btn=>btn.addEventListener('click',()=>applySeason(btn.dataset.seasonPill as Season)));
+  seasonPills.forEach(btn=>btn.addEventListener('click', (e) => {
+    applySeason(btn.dataset.seasonPill as Season);
+    if (birdActive && e.detail > 0) btn.blur();
+  }));
   if (initialShare?.s) {
     seasonSelect.value = initialShare.s;
     seasonPills.forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.seasonPill===initialShare.s)));
     seasonCustom.sync();
   }
 
-  let liveWeather: LiveKyotoWeather | null = null;
-  let liveWeatherState: 'off' | 'loading' | 'on' | 'error' = 'off';
-  let liveWeatherAbort: AbortController | null = null;
+  const saveWeatherChoice = (choice: WeatherChoice) => {
+    try {
+      if (choice === 'auto') sessionStorage.removeItem(WEATHER_STORAGE_KEY);
+      else sessionStorage.setItem(WEATHER_STORAGE_KEY, choice);
+    } catch { /* Storage is optional. */ }
+  };
   const syncLiveWeatherUi = () => {
-    const active = liveWeatherState === 'on' || liveWeatherState === 'loading';
-    liveWeatherToggle?.setAttribute('aria-pressed', String(active));
-    if (liveWeatherLabel) {
-      liveWeatherLabel.textContent = en ? 'Live Kyoto weather (JMA)' : 'きょうの気象（気象庁）';
+    if (weatherLabel) weatherLabel.textContent = en ? 'Weather' : '天気';
+    weatherGroup?.setAttribute('aria-label', en ? 'Weather' : '天気');
+    const labels: Record<WeatherChoice, string> = en
+      ? {
+          auto: 'Auto',
+          live: 'Live (JMA)',
+          clear: 'Clear',
+          'partly-cloudy': 'Fair',
+          cloudy: 'Cloudy',
+          rain: 'Rain',
+          snow: 'Snow',
+          storm: 'Storm',
+        }
+      : {
+          auto: 'おまかせ',
+          live: '気象庁',
+          clear: '快晴',
+          'partly-cloudy': '晴れ',
+          cloudy: 'くもり',
+          rain: '雨',
+          snow: '雪',
+          storm: '雷雨',
+        };
+    for (const btn of weatherButtons) {
+      const choice = parseWeatherChoice(btn.dataset.weatherPreset);
+      btn.textContent = labels[choice];
+      btn.setAttribute('aria-pressed', String(choice === weatherChoice));
     }
     if (!liveWeatherMeta) return;
-    if (liveWeatherState === 'loading') {
+    if (weatherChoice === 'live' && liveWeatherState === 'loading') {
       liveWeatherMeta.hidden = false;
       liveWeatherMeta.textContent = en ? 'Fetching JMA Kyoto weather…' : '気象庁の京都気象を取得中…';
-    } else if (liveWeatherState === 'error') {
+    } else if (weatherChoice === 'live' && liveWeatherState === 'error') {
       liveWeatherMeta.hidden = false;
       liveWeatherMeta.textContent = en ? 'JMA weather unavailable; using seasonal sky' : '取得失敗のため標準の空を表示しています';
-    } else if (liveWeatherState === 'on' && liveWeather) {
+    } else if (weatherChoice === 'live' && liveWeatherState === 'on' && liveWeather) {
       const parts = [en ? liveWeather.summaryEn : liveWeather.summaryJa];
       if (liveWeather.tempC !== null) parts.push(en ? `${liveWeather.tempC.toFixed(1)}°C` : `${liveWeather.tempC.toFixed(1)}℃`);
       if (liveWeather.humidityPct !== null) parts.push(`${Math.round(liveWeather.humidityPct)}%`);
@@ -1789,21 +1840,7 @@ export async function startHome(driver?: SceneDriver) {
     }
   };
   syncLiveWeatherUi();
-  disableLiveWeather = () => {
-    if (liveWeatherState === 'off') return;
-    liveWeatherAbort?.abort();
-    liveWeatherAbort = null;
-    liveWeatherState = 'off';
-    liveWeather = null;
-    demo?.setLiveWeather(null);
-    syncLiveWeatherUi();
-    invalidateStage?.();
-  };
-  liveWeatherToggle?.addEventListener('click', async () => {
-    if (liveWeatherState === 'on' || liveWeatherState === 'loading') {
-      disableLiveWeather();
-      return;
-    }
+  const fetchAndApplyLiveWeather = async () => {
     liveWeatherAbort?.abort();
     const ctrl = new AbortController();
     liveWeatherAbort = ctrl;
@@ -1814,22 +1851,56 @@ export async function startHome(driver?: SceneDriver) {
       const res = await fetch('/api/kyoto-weather.json', { signal: ctrl.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as LiveKyotoWeather;
-      if (liveWeatherAbort !== ctrl || data?.source !== 'jma') return;
+      if (liveWeatherAbort !== ctrl || data?.source !== 'jma' || weatherChoice !== 'live') return;
       liveWeather = data;
       liveWeatherState = 'on';
-      demo?.setLiveWeather(data);
+      demo?.setWeatherPreset('live', data);
     } catch {
-      if (liveWeatherAbort !== ctrl) return;
+      if (liveWeatherAbort !== ctrl || weatherChoice !== 'live') return;
       liveWeather = null;
       liveWeatherState = 'error';
-      demo?.setLiveWeather(null);
+      demo?.setWeatherPreset('auto', null);
     } finally {
       window.clearTimeout(timer);
       if (liveWeatherAbort === ctrl) liveWeatherAbort = null;
       syncLiveWeatherUi();
       invalidateStage?.();
     }
-  });
+  };
+  const applyWeatherChoice = (next: WeatherChoice) => {
+    const normalized = parseWeatherChoice(next);
+    if (normalized === 'live') {
+      weatherChoice = 'live';
+      saveWeatherChoice('live');
+      if (liveWeatherState === 'on' && liveWeather) {
+        demo?.setWeatherPreset('live', liveWeather);
+        syncLiveWeatherUi();
+        invalidateStage?.();
+        return;
+      }
+      void fetchAndApplyLiveWeather();
+      return;
+    }
+    liveWeatherAbort?.abort();
+    liveWeatherAbort = null;
+    liveWeatherState = 'off';
+    liveWeather = null;
+    weatherChoice = normalized;
+    saveWeatherChoice(normalized);
+    demo?.setWeatherPreset(normalized, null);
+    syncLiveWeatherUi();
+    invalidateStage?.();
+  };
+  disableLiveWeather = () => {
+    if (weatherChoice !== 'live' && liveWeatherState === 'off') return;
+    applyWeatherChoice('auto');
+  };
+  weatherButtons.forEach((btn) =>
+    btn.addEventListener('click', (e) => {
+      applyWeatherChoice(parseWeatherChoice(btn.dataset.weatherPreset));
+      if (birdActive && e.detail > 0) btn.blur();
+    }),
+  );
   exploreToggle.addEventListener('click',()=>demo?.setExploring(!demo.exploring));
   const hasScrollableAncestorY = (start: Element | null, deltaY: number): boolean => {
     if (deltaY === 0) return false;

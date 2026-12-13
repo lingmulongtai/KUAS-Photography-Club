@@ -340,11 +340,18 @@ const kuasGalleryHref =
         <button type="button" data-season-pill="autumn" aria-pressed="false">{en ? 'Autumn' : '秋'}</button>
         <button type="button" data-season-pill="winter" aria-pressed="false">{en ? 'Winter' : '冬'}</button>
       </div>
-      <div class="sky-mode-row">
-        <button type="button" class="sky-mode-btn" data-live-weather-toggle aria-pressed="false" disabled>
-          <span class="sky-mode-dot" aria-hidden="true"></span>
-          <span data-live-weather-label>{en ? 'Live Kyoto weather (JMA)' : 'きょうの気象（気象庁）'}</span>
-        </button>
+      <div class="sky-weather" data-weather-control>
+        <span class="sky-weather-label" data-weather-label>{en ? 'Weather' : '天気'}</span>
+        <div class="sky-weather-pills" role="group" aria-label={en ? 'Weather' : '天気'}>
+          <button type="button" data-weather-preset="auto" aria-pressed="true" disabled>{en ? 'Auto' : 'おまかせ'}</button>
+          <button type="button" data-weather-preset="live" data-live-weather-toggle aria-pressed="false" disabled>{en ? 'Live (JMA)' : '気象庁'}</button>
+          <button type="button" data-weather-preset="clear" aria-pressed="false" disabled>{en ? 'Clear' : '快晴'}</button>
+          <button type="button" data-weather-preset="partly-cloudy" aria-pressed="false" disabled>{en ? 'Fair' : '晴れ'}</button>
+          <button type="button" data-weather-preset="cloudy" aria-pressed="false" disabled>{en ? 'Cloudy' : 'くもり'}</button>
+          <button type="button" data-weather-preset="rain" aria-pressed="false" disabled>{en ? 'Rain' : '雨'}</button>
+          <button type="button" data-weather-preset="snow" aria-pressed="false" disabled>{en ? 'Snow' : '雪'}</button>
+          <button type="button" data-weather-preset="storm" aria-pressed="false" disabled>{en ? 'Storm' : '雷雨'}</button>
+        </div>
       </div>
       <p class="live-weather-meta" data-live-weather-meta hidden></p>
       <div class="sky-quality" data-quality-control>
@@ -892,8 +899,8 @@ const kuasGalleryHref =
   .sky-toggle-clock { color: var(--sketch-accent); font-size: 13px; letter-spacing: 0.03em; }
   .sky-toggle-label { color: var(--sketch-ink); font-size: 11.5px; }
   .hero.no-3d .sky-toggle,
-  .hero:not(.is-exploring)[data-view='campus'] .sky-toggle,
-  .hero:not(.is-exploring)[data-view='spot'] .sky-toggle { display: none; }
+  .hero:not(.is-exploring):not(.is-flying)[data-view='campus'] .sky-toggle,
+  .hero:not(.is-exploring):not(.is-flying)[data-view='spot'] .sky-toggle { display: none; }
   .season-picker, .sky-date-picker { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 11px; color: var(--sketch-ink); font-weight: 600; }
   .season-picker select, .sky-date {
     min-height: 32px;
@@ -911,6 +918,15 @@ const kuasGalleryHref =
   :global(:root[data-theme='black']) .season-picker select,
   :global(:root[data-theme='black']) .sky-date { color-scheme: dark; }
   .sky-date:disabled { opacity: .45; }
+  .sky-weather { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; padding-top: 8px; border-top: 1.5px dashed color-mix(in srgb, var(--sketch-stroke) 35%, transparent); font-size: 11px; font-weight: 600; color: var(--sketch-ink); }
+  .sky-weather-label { flex: none; }
+  .sky-weather-pills { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; width: 100%; }
+  .sky-weather-pills button { appearance: none; min-height: 28px; padding: 3px 3px; border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 45%, transparent); border-radius: var(--sketch-radius-chip); background: var(--sketch-fill); color: var(--sketch-ink); font: 700 10.5px/1.05 var(--body); cursor: pointer; touch-action: manipulation; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background-color .18s, border-color .18s, color .18s, opacity .18s; }
+  :global(html[lang='en']) .sky-weather-pills button { font-size: 10px; letter-spacing: -0.01em; }
+  .sky-weather-pills button:hover:not(:disabled) { background: var(--sketch-fill-hover); border-color: var(--sketch-accent); }
+  .sky-weather-pills button[aria-pressed='true'] { background: var(--sketch-active-bg); border-color: var(--sketch-accent); color: var(--sketch-accent); }
+  .sky-weather-pills button:disabled { opacity: .45; cursor: default; }
+  .sky-weather-pills button:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
   .sky-quality { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1.5px dashed color-mix(in srgb, var(--sketch-stroke) 35%, transparent); font-size: 11px; font-weight: 600; color: var(--sketch-ink); }
   .sky-quality-label { flex: none; }
   .sky-quality-pills { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; flex: 1; max-width: 204px; }
@@ -1136,6 +1152,7 @@ const kuasGalleryHref =
   }
   .no-3d .views, .no-3d .spot-nav { display: none; }
   .no-3d .time-control, .no-3d .season-picker, .no-3d .season-pills { display: none; }
+  .no-3d .sky-weather { display: none; }
   .no-3d .sky-quality { display: none; }
   .no-3d .sky-date-picker, .no-3d .sky-mode-row { display: none; }
   .no-3d .live-weather-meta { display: none; }
@@ -1736,7 +1753,7 @@ const kuasGalleryHref =
     /* A fixed width: sized to its text, the panel grew with longer phase and moon names
        (マジックアワー at dawn and dusk), moving the slider under a held pointer so a drag
        flipped between two times every frame. */
-    width: 278px;
+    width: 286px;
     max-width: 360px;
   }
   .hero.is-sky-open .hero-inner { z-index: 6; }
@@ -2805,6 +2822,10 @@ const kuasGalleryHref =
       color: var(--sketch-accent);
     }
     .hero.is-sky-open .sky-chip .season-pills button:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
+    .hero.is-sky-open .sky-chip .sky-weather { margin-top: 6px; padding-top: 6px; gap: 4px; }
+    .hero.is-sky-open .sky-chip .sky-weather-pills { gap: 4px; }
+    .hero.is-sky-open .sky-chip .sky-weather-pills button { min-height: 31px; padding: 3px 4px; font-size: 11px; }
+    :global(html[lang='en']) .hero.is-sky-open .sky-chip .sky-weather-pills button { font-size: 10px; }
 
     .spot-return,
     .spot-records {
@@ -3123,9 +3144,12 @@ const kuasGalleryHref =
   }
   .hero.is-flying .sky-toggle {
     bottom: calc(max(22px, env(safe-area-inset-bottom, 0px) + 16px) + 54px);
+    z-index: 6;
   }
   .hero.is-flying.is-sky-open .sky-chip {
     bottom: calc(max(22px, env(safe-area-inset-bottom, 0px) + 16px) + 100px);
+    max-height: calc(100svh - 190px);
+    overflow-y: auto;
   }
   .hero.is-flying .telemetry-rail:not(:empty) { display: block; }
 
@@ -3147,7 +3171,22 @@ const kuasGalleryHref =
     }
     .hero.is-flying .views { top: calc(env(safe-area-inset-top, 0px) + 8px); }
     .hero.is-flying .spot-nav { top: calc(env(safe-area-inset-top, 0px) + 55px); }
-    .hero.is-flying .sky-toggle { display: none; }
+    .hero.is-flying .sky-toggle {
+      display: inline-flex;
+      position: absolute;
+      right: max(12px, env(safe-area-inset-right, 0px));
+      bottom: calc(max(14px, env(safe-area-inset-bottom, 0px) + 10px) + 52px);
+      margin: 0;
+      z-index: 6;
+    }
+    .hero.is-flying.is-sky-open .sky-toggle { display: none; }
+    .hero.is-flying.is-sky-open .sky-chip {
+      bottom: calc(max(14px, env(safe-area-inset-bottom, 0px) + 10px) + 58px);
+      padding: 11px 13px;
+      gap: 3px;
+      max-height: calc(100dvh - 196px);
+      overflow-y: auto;
+    }
     .hero.is-flying .bird-hud {
       right: max(12px, env(safe-area-inset-right, 0px));
       bottom: max(14px, env(safe-area-inset-bottom, 0px) + 10px);
