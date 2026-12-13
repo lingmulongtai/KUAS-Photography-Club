@@ -1,11 +1,13 @@
 import * as THREE from 'three';
-import { hasFrameBudget, yieldFrameWork } from './task-yield.ts';
+import { hasFrameBudget, isLiveScene, nextAnimationFrame, yieldFrameWork, yieldTask } from './task-yield.ts';
+import { compileWithTimeout } from './shader-compile.ts';
 
 interface UploadProbe {
   scratch: THREE.Scene;
   target: THREE.WebGLRenderTarget;
   probe: THREE.Mesh;
   empty: THREE.BufferGeometry;
+  ready: Promise<void> | null;
 }
 
 const probes = new WeakMap<THREE.WebGLRenderer, UploadProbe>();
@@ -16,14 +18,55 @@ function getProbe(renderer: THREE.WebGLRenderer): UploadProbe {
     const scratch = new THREE.Scene();
     const target = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false, stencilBuffer: false });
     const material = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, toneMapped: false });
+    // Include a position attribute on the placeholder geometry so Three caches the exact
+    // hasPosition=true MeshBasicMaterial variant used when real district geometries bind.
     const empty = new THREE.BufferGeometry();
+    empty.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
     const probe = new THREE.Mesh(empty, material);
     probe.frustumCulled = false;
     scratch.add(probe);
-    cached = { scratch, target, probe, empty };
+    cached = { scratch, target, probe, empty, ready: null };
     probes.set(renderer, cached);
   }
   return cached;
+}
+
+function ensureProbeReady(renderer: THREE.WebGLRenderer, camera: THREE.Camera, state: UploadProbe): Promise<void> {
+  if (state.ready) return state.ready;
+  const { scratch, target } = state;
+  if (renderer.extensions?.has?.('KHR_parallel_shader_compile') && typeof renderer.compileAsync === 'function') {
+    const previous = renderer.getRenderTarget();
+    let compiled: Promise<unknown>;
+    try {
+      renderer.setRenderTarget(target);
+      compiled = renderer.compileAsync(scratch, camera, scratch);
+    } finally {
+      renderer.setRenderTarget(previous);
+    }
+    state.ready = compileWithTimeout(() => compiled, renderer.getContext?.(), isLiveScene() ? 0 : 12000);
+    return state.ready;
+  }
+  if (typeof renderer.compile === 'function') {
+    state.ready = (async () => {
+      await (isLiveScene() ? nextAnimationFrame() : yieldTask());
+      if (isLiveScene()) await yieldTask();
+      const previous = renderer.getRenderTarget();
+      try {
+        renderer.setRenderTarget(target);
+        renderer.compile(scratch, camera, scratch);
+      } finally {
+        renderer.setRenderTarget(previous);
+      }
+    })();
+    return state.ready;
+  }
+  state.ready = Promise.resolve();
+  return state.ready;
+}
+
+/** Precompile the 1x1 upload probe shader during hero startup so first regional upload never links lazily. */
+export function warmRegionUploadProbe(renderer: THREE.WebGLRenderer, camera: THREE.Camera): Promise<void> {
+  return ensureProbeReady(renderer, camera, getProbe(renderer));
 }
 
 /** Populate visible geometry buffers incrementally before swapping a district into the live scene. */
@@ -36,10 +79,13 @@ export async function prepareRegionBuffers(renderer:THREE.WebGLRenderer,camera:T
     const mesh=object as THREE.Mesh;
     if(mesh.geometry && (!mesh.frustumCulled||!mesh.geometry.boundingSphere||frustum.intersectsObject(mesh)))geometries.add(mesh.geometry);
   });
-  if(!geometries.size)return;
+  if(!geometries.size||!current())return;
   // Reuse one persistent 1x1 FBO + MeshBasicMaterial per renderer so pre-uploads never re-allocate
   // framebuffers or evict and synchronously recompile the probe shader on every district arrival.
-  const {scratch,target,probe,empty}=getProbe(renderer);
+  const state=getProbe(renderer);
+  await ensureProbeReady(renderer,camera,state);
+  if(!current())return;
+  const {scratch,target,probe,empty}=state;
   const uploaded=new Set<THREE.BufferAttribute | THREE.InterleavedBuffer>();
   try{
     let budget=0,sliceStart=0;

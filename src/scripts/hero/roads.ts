@@ -10,6 +10,67 @@ const NEAR = 8;
 const SPAN = 40;
 const CENTRE_SPAN = 32;
 
+const roadFieldMaterials = new WeakMap<THREE.WebGLRenderer, THREE.ShaderMaterial>();
+
+function getRoadFieldMaterial(renderer: THREE.WebGLRenderer): THREE.ShaderMaterial {
+  let material = roadFieldMaterials.get(renderer);
+  if (!material) {
+    material = new THREE.ShaderMaterial({
+      uniforms: { uBox: { value: new THREE.Vector4() } },
+      vertexShader: /* glsl */ `
+        attribute vec4 iSeg;
+        attribute float iHalf;
+        attribute float iKind;
+        uniform vec4 uBox;
+        varying vec2 vP;
+        varying vec4 vSeg;
+        varying float vHalf;
+        varying float vKind;
+        void main(){
+          vec2 a = iSeg.xy, b = iSeg.zw;
+          vec2 u = normalize(b - a);
+          vec2 n = vec2(-u.y, u.x);
+          float reach = iHalf + ${SPAN - NEAR}.;
+          vec2 p = (position.x < 0. ? a - u * reach : b + u * reach) + n * position.y * reach;
+          vP = p;
+          vSeg = iSeg;
+          vHalf = iHalf;
+          vKind = iKind;
+          vec2 uv = (p - uBox.xy) / (uBox.zw - uBox.xy);
+          // texture rows run north to south like the aerial photos
+          gl_Position = vec4(uv.x * 2. - 1., 1. - uv.y * 2., 0., 1.);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        varying vec2 vP;
+        varying vec4 vSeg;
+        varying float vHalf;
+        varying float vKind;
+        void main(){
+          vec2 a = vSeg.xy, ab = vSeg.zw - vSeg.xy;
+          float t = clamp(dot(vP - a, ab) / dot(ab, ab), 0., 1.);
+          float centre = length(vP - a - ab * t);
+          float edge = clamp((centre - vHalf + ${NEAR}.) / ${SPAN}., 0., 1.);
+          float far = 1.;
+          if (vKind > 1.5) gl_FragColor = vec4(far, far, far, edge);
+          else if (vKind > .5) gl_FragColor = vec4(edge, edge, clamp(centre / ${CENTRE_SPAN}., 0., 1.), far);
+          else gl_FragColor = vec4(edge, far, far, far);
+        }
+      `,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.MinEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneFactor,
+      depthTest: false,
+      depthWrite: false,
+      // texture rows run the other way from the world's z, which flips every quad's winding
+      side: THREE.DoubleSide,
+    });
+    roadFieldMaterials.set(renderer, material);
+  }
+  return material;
+}
+
 /**
  * A distance field of the streets, rendered once on the GPU: every road and railway segment is
  * drawn as a quad around it, the fragment shader works out the distance to the segment, and
@@ -56,57 +117,10 @@ export function buildRoadField(renderer: THREE.WebGLRenderer, lines: LineFeature
   geo.setAttribute('iKind', new THREE.InterleavedBufferAttribute(inst, 1, 5));
   geo.instanceCount = count;
 
-  const material = new THREE.ShaderMaterial({
-    uniforms: { uBox: { value: new THREE.Vector4(minX, minZ, maxX, maxZ) } },
-    vertexShader: /* glsl */ `
-      attribute vec4 iSeg;
-      attribute float iHalf;
-      attribute float iKind;
-      uniform vec4 uBox;
-      varying vec2 vP;
-      varying vec4 vSeg;
-      varying float vHalf;
-      varying float vKind;
-      void main(){
-        vec2 a = iSeg.xy, b = iSeg.zw;
-        vec2 u = normalize(b - a);
-        vec2 n = vec2(-u.y, u.x);
-        float reach = iHalf + ${SPAN - NEAR}.;
-        vec2 p = (position.x < 0. ? a - u * reach : b + u * reach) + n * position.y * reach;
-        vP = p;
-        vSeg = iSeg;
-        vHalf = iHalf;
-        vKind = iKind;
-        vec2 uv = (p - uBox.xy) / (uBox.zw - uBox.xy);
-        // texture rows run north to south like the aerial photos
-        gl_Position = vec4(uv.x * 2. - 1., 1. - uv.y * 2., 0., 1.);
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      varying vec2 vP;
-      varying vec4 vSeg;
-      varying float vHalf;
-      varying float vKind;
-      void main(){
-        vec2 a = vSeg.xy, ab = vSeg.zw - vSeg.xy;
-        float t = clamp(dot(vP - a, ab) / dot(ab, ab), 0., 1.);
-        float centre = length(vP - a - ab * t);
-        float edge = clamp((centre - vHalf + ${NEAR}.) / ${SPAN}., 0., 1.);
-        float far = 1.;
-        if (vKind > 1.5) gl_FragColor = vec4(far, far, far, edge);
-        else if (vKind > .5) gl_FragColor = vec4(edge, edge, clamp(centre / ${CENTRE_SPAN}., 0., 1.), far);
-        else gl_FragColor = vec4(edge, far, far, far);
-      }
-    `,
-    blending: THREE.CustomBlending,
-    blendEquation: THREE.MinEquation,
-    blendSrc: THREE.OneFactor,
-    blendDst: THREE.OneFactor,
-    depthTest: false,
-    depthWrite: false,
-    // texture rows run the other way from the world's z, which flips every quad's winding
-    side: THREE.DoubleSide,
-  });
+  // Reuse one ShaderMaterial per renderer so disposing temporary passes never evicts the
+  // compiled program from Three's cache and forces a synchronous re-link on regional entry.
+  const material = getRoadFieldMaterial(renderer);
+  material.uniforms.uBox.value.set(minX, minZ, maxX, maxZ);
   const mesh = new THREE.Mesh(geo, material);
   mesh.frustumCulled = false;
   const scene = new THREE.Scene();
@@ -152,7 +166,6 @@ export function buildRoadField(renderer: THREE.WebGLRenderer, lines: LineFeature
     renderer.autoClear = prevAuto;
     renderer.toneMapping = prevTone;
     geo.dispose();
-    material.dispose();
   }
   return { texture: target.texture, segments: count, dispose:()=>target.dispose() };
 }
