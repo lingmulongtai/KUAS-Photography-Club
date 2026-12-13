@@ -435,9 +435,14 @@ export function createHero(
   let pixelRatio = 1;
   const pointLayers: { uScale: { value: number }; uDpr: { value: number } }[] = [];
   const snow=buildSnow(env,opts.quality);scene.add(snow.points);
-  const precipitation = buildPrecipitation(env, adaptiveQuality.tier);
-  scene.add(precipitation.group);
-  const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points, precipitation.group]);
+  // Defer building precipitation InstancedMeshes and compiling their shaders until rain/snow is actually requested.
+  const precipitationHost = new THREE.Group();
+  precipitationHost.name = 'precipitation-host';
+  scene.add(precipitationHost);
+  let precipitation: ReturnType<typeof buildPrecipitation> | null = null;
+  let precipitationReady = false;
+  let precipitationCompiling = false;
+  const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points, precipitationHost]);
   let setTerrainCacheLimit: ((limit: number) => void) | null = null;
   let setForestCacheLimit: ((bytes: number) => void) | null = null;
   let setCarsFraction: ((fraction: number) => void) | null = null;
@@ -457,7 +462,7 @@ export function createHero(
     // run out of iterations before distant/high clouds, so tiers may only coarsen, never refine.
     clouds.uniforms.uMarchSteps.value = Math.min(eff.cloudSteps, defaultCloudSteps);
     clouds.setQualityTier(adaptiveQuality.tier);
-    precipitation.setQualityTier(adaptiveQuality.tier);
+    precipitation?.setQualityTier(adaptiveQuality.tier);
     cloudBlur.setBudget(eff.cloudScale, eff.cloudMaxPixels);
     waterReflection.setBudget(eff.waterReflectionScale, eff.waterReflectionMaxWidth);
     shadow.setSize(eff.shadowSize);
@@ -685,8 +690,9 @@ export function createHero(
       });
     void elevatedData.catch(()=>{});
     const earlyPrograms: Promise<unknown>[] = [
-      ...[sky.mesh, celestial.group, meteors.group, snow.points, precipitation.rainMesh, precipitation.snowMesh, clouds.mesh, clouds.columnMesh, cloudBlur.compositeMesh, cloudHistory.compositeMesh, sunRays.rayMesh, sunRays.compositeMesh].map(prepare),
+      ...[sky.mesh, celestial.group, meteors.group, snow.points, clouds.mesh, cloudBlur.compositeMesh, cloudHistory.compositeMesh].map(prepare),
       warmRegionUploadProbe(renderer, camera),
+      post.preparePasses([sunRays.rayMesh, sunRays.compositeMesh, clouds.columnMesh]),
     ];
     if (cloudsV2) void clouds.warmupNoise(renderer);
     const warmProgram = (object: THREE.Object3D) => { earlyPrograms.push(prepare(object)); };
@@ -1947,6 +1953,25 @@ export function createHero(
     return weatherChoice;
   };
 
+  const ensurePrecipitation = () => {
+    if (precipitation || precipitationCompiling) return;
+    precipitationCompiling = true;
+    const built = buildPrecipitation(env, adaptiveQuality.tier);
+    precipitation = built;
+    void Promise.all([prepare(built.rainMesh), prepare(built.snowMesh)])
+      .catch(() => {})
+      .finally(() => {
+        precipitationCompiling = false;
+        if (precipitation !== built) {
+          built.dispose();
+          return;
+        }
+        precipitationHost.add(built.group);
+        precipitationReady = true;
+        mustPaint = true;
+      });
+  };
+
   const applyWeatherChoice = (
     nextChoice: WeatherChoice,
     liveData: LiveKyotoWeather | null = null,
@@ -1968,6 +1993,9 @@ export function createHero(
     targetAtmo = atmosphereForWeather(nextCat, nextChoice === 'live' ? liveData?.snowIntensity : undefined);
     atmoElapsed = snap ? ATMO_TRANSITION_SEC : 0;
     if (snap) currentAtmo = { ...targetAtmo };
+    if (targetAtmo.rainIntensity > 0.001 || targetAtmo.snowIntensity > 0.001) {
+      ensurePrecipitation();
+    }
     cloudHistory.invalidate();
     mustPaint = true;
   };
@@ -2068,16 +2096,21 @@ export function createHero(
       env.uCloudLight.value.g += 1.05 * currentStormFlash;
       env.uCloudLight.value.b += 1.35 * currentStormFlash;
     }
-    precipitation.update({
-      rainIntensity: currentAtmo.rainIntensity,
-      snowIntensity: currentAtmo.snowIntensity,
-      stormIntensity: currentAtmo.stormIntensity,
-      flash: currentStormFlash,
-      nearPlane: camera.near,
-      pxPerM,
-      reducedMotion: Boolean(opts.reducedMotion),
-      dt,
-    });
+    if (currentAtmo.rainIntensity > 0.001 || currentAtmo.snowIntensity > 0.001) {
+      ensurePrecipitation();
+    }
+    if (precipitation && precipitationReady) {
+      precipitation.update({
+        rainIntensity: currentAtmo.rainIntensity,
+        snowIntensity: currentAtmo.snowIntensity,
+        stormIntensity: currentAtmo.stormIntensity,
+        flash: currentStormFlash,
+        nearPlane: camera.near,
+        pxPerM,
+        reducedMotion: Boolean(opts.reducedMotion),
+        dt,
+      });
+    }
     env.uCity.value = look.city;
     if (bonfirePoints) bonfirePoints.visible = look.city > 0;
     env.uLit.value = windowsLit(minutes);
@@ -3724,6 +3757,7 @@ export function createHero(
   let lastPacedRenderSec = -Infinity;
   let carAccumDt = 0;
   let clock = 0;
+  let firstDrawClock: number | null = null;
   let pendingPixelRatio: number | null = null;
   function setResolution(d: number) {
     pixelRatio = d;
@@ -4369,6 +4403,7 @@ export function createHero(
       const dt = Math.min(0.1, Math.max(0, t - lastT));
       lastT = t;
       clock = t;
+      if (firstDrawClock === null) firstDrawClock = t;
       const date=opts.now();
       applyTime(date, t, dt);
       const cloudSeconds=cloudClock.step(travel,dt,opts.reducedMotion);
@@ -4495,7 +4530,7 @@ export function createHero(
       // Dynamically adjust pixel ratio and regional draw-distance tier bidirectionally with live FPS & GPU time.
       // Defer the canvas resize to the start of the next frame so the buffer just drawn is never cleared.
       if (dt > 0 && !idlePacing) {
-        const settle = mode === 'city' && !flight && !exploring && !birdFlying && !rideCtrl?.active && clock < 5;
+        const settle = mode === 'city' && !flight && !exploring && !birdFlying && !rideCtrl?.active && (clock - (firstDrawClock ?? clock)) < 5;
         const qualityState = adaptiveQuality.step(dt, regionalTime, settle, gpuTimer.gpuMs);
         if (qualityState.tierChanged) applyQualityTier();
         if (qualityState.dprChanged && Math.abs(qualityState.pixelRatio - pixelRatio) > 0.01) {

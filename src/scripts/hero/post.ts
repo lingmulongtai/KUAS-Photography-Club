@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { Pass } from 'three/addons/postprocessing/Pass.js';
+import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
@@ -277,7 +277,8 @@ export function createPost(
     );
   }
   composer.addPass(bloom);
-  composer.addPass(new OutputPass());
+  const outputPass = new OutputPass();
+  composer.addPass(outputPass);
   const finish = new ShaderPass(FinishShader);
   // The full-screen finish replaces both the color and depth of the previous canvas frame.
   finish.material.depthFunc = THREE.AlwaysDepth;
@@ -301,6 +302,38 @@ export function createPost(
   };
 
   let compileQueue = Promise.resolve();
+
+  const compileScreenMesh = (
+    mesh: THREE.Object3D,
+    target: THREE.WebGLRenderTarget | null,
+    orthoCam: THREE.Camera,
+    emptyScene: THREE.Scene,
+  ): Promise<unknown> => {
+    if (renderer.extensions.has('KHR_parallel_shader_compile')) {
+      const previous = renderer.getRenderTarget();
+      let compiled: Promise<unknown>;
+      try {
+        renderer.setRenderTarget(target);
+        compiled = renderer.compileAsync(mesh, orthoCam, emptyScene);
+      } finally {
+        renderer.setRenderTarget(previous);
+      }
+      return compileWithTimeout(() => compiled, renderer.getContext(), isLiveScene() ? LIVE_COMPILE_SAFETY_MS : 12000);
+    }
+    const job = compileQueue.then(async () => {
+      await (isLiveScene() ? nextAnimationFrame() : yieldTask());
+      if (isLiveScene()) await yieldTask();
+      const previous = renderer.getRenderTarget();
+      try {
+        renderer.setRenderTarget(target);
+        renderer.compile(mesh, orthoCam, emptyScene);
+      } finally {
+        renderer.setRenderTarget(previous);
+      }
+    });
+    compileQueue = job.catch(() => {});
+    return job;
+  };
 
   return {
     composer,
@@ -341,6 +374,41 @@ export function createPost(
           if (cssWidth > 1 && cssHeight > 1) bloom.setSize(sceneTarget.width, sceneTarget.height);
         }
       }
+    },
+    preparePasses(extraOffscreenMeshes: THREE.Object3D[] = []) {
+      const emptyScene = new THREE.Scene();
+      const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+      const quadMeshOf = (pass: unknown): THREE.Mesh | null => {
+        const quad = (pass as { fsQuad?: { _mesh?: THREE.Mesh } }).fsQuad;
+        return quad?._mesh ?? null;
+      };
+      const fsQuadSample = new FullScreenQuad(bright);
+      const fsGeo = (fsQuadSample as unknown as { _mesh: THREE.Mesh })._mesh.geometry;
+      const jobs: Promise<unknown>[] = [];
+      const hdrTarget = composer.writeBuffer;
+      const offscreenMeshes: THREE.Object3D[] = [];
+      const sanitizeMesh = quadMeshOf(sanitize);
+      if (sanitizeMesh) offscreenMeshes.push(sanitizeMesh);
+      const bloomMats: THREE.Material[] = [
+        bloom.materialHighPassFilter,
+        ...bloom.separableBlurMaterials,
+        bloom.compositeMaterial,
+        bloom.materialCopy,
+      ];
+      for (const mat of bloomMats) {
+        offscreenMeshes.push(new THREE.Mesh(fsGeo, mat));
+      }
+      const outputMesh = quadMeshOf(outputPass);
+      if (outputMesh) offscreenMeshes.push(outputMesh);
+      for (const extra of extraOffscreenMeshes) offscreenMeshes.push(extra);
+      for (const m of offscreenMeshes) {
+        jobs.push(compileScreenMesh(m, hdrTarget, orthoCam, emptyScene));
+      }
+      const finishMesh = quadMeshOf(finish);
+      if (finishMesh) {
+        jobs.push(compileScreenMesh(finishMesh, null, orthoCam, emptyScene));
+      }
+      return Promise.all(jobs);
     },
     async prepare(object: THREE.Object3D) {
       if (renderer.extensions.has('KHR_parallel_shader_compile')) {
