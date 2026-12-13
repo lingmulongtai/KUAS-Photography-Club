@@ -3,6 +3,8 @@ import { EMPTY_CLOUD_COLUMNS, ENV_GLSL, type Env } from './env';
 import { cloudWeather, type CloudWeather } from './cloud-weather';
 import { CLOUD_COLUMN_LOOKUP, createCloudColumns, WEATHER_SCALE } from './cloud-columns.ts';
 import { cloudNoiseTexture } from './cloud-noise.ts';
+import { createCloudNoiseV2, selectCloudNoisePath, type CloudNoisePath } from './cloud-noise-v2.ts';
+import { buildCloudsV2FragmentShader } from './clouds-v2-shader.ts';
 import type { Climate } from './seasons';
 import { CLOUD_DEPTH_GLSL, HIGH_CLOUD_GLSL } from './high-clouds.ts';
 
@@ -14,7 +16,7 @@ const FAR = 44000;
  * jittered adaptive raymarching (free of slice banding), and multi-scattering sun/sky lighting.
  * Above the low convective slab, high altocumulus and feathered cirrus sheets retain twilight glow.
  */
-export function buildClouds(env: Env, seed = Math.floor(Math.random() * 4294967296), quality = 1, climate: Climate = 'spring') {
+export function buildClouds(env: Env, seed = Math.floor(Math.random() * 4294967296), quality = 1, climate: Climate = 'spring', v2 = false) {
   let weather = cloudWeather(seed, climate);
   const syncShadowEnv = (w: CloudWeather) => {
     env.uCloudShadowStyle.value = w.style;
@@ -28,9 +30,13 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
   syncShadowEnv(weather);
 
   const detail = quality > .75 ? 2 : 1;
-  const uniforms = {
+  const noiseV2 = v2 ? createCloudNoiseV2() : null;
+  let currentTier = detail === 2 ? 3 : 1;
+  let activeNoisePath: CloudNoisePath = 'legacy-48-pending';
+  let noiseRevision = 0;
+  const baseUniforms = {
     ...env,
-    uCloudNoise: { value: cloudNoiseTexture() },
+    uCloudNoise: { value: (noiseV2 ? noiseV2.placeholder : cloudNoiseTexture()) as THREE.Texture },
     uVolumeOnly: { value: false },
     uMarchSteps: { value: detail === 2 ? 44 : 26 },
     uCover: { value: weather.cover },
@@ -47,10 +53,18 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
     uDepthRes: { value: new THREE.Vector2(1, 1) },
     uUseDepth: { value: false },
   };
+  const v2Uniforms = noiseV2 ? {
+    uCloudShape: { value: noiseV2.placeholder as THREE.Texture },
+    uCloudDetail: { value: noiseV2.placeholder as THREE.Texture },
+    uUseV2Noise: { value: false },
+    uV2SunSteps: { value: currentTier >= 3 ? 5 : 4 },
+  } : null;
+  const uniforms = v2Uniforms ? { ...baseUniforms, ...v2Uniforms } : baseUniforms;
   const columns = createCloudColumns(uniforms);
+  const defines: Record<string, number> = v2 ? { DETAIL: detail, CLOUDS_V2: 1 } : { DETAIL: detail };
   const material = new THREE.ShaderMaterial({
     uniforms: { ...uniforms, ...columns.uniforms },
-    defines: { DETAIL: detail },
+    defines,
     vertexShader: /* glsl */ `
       varying vec3 vWorld;
       void main(){
@@ -59,7 +73,7 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
-    fragmentShader: /* glsl */ `
+    fragmentShader: v2 ? buildCloudsV2FragmentShader(detail, FAR) : /* glsl */ `
       ${ENV_GLSL}
       ${CLOUD_COLUMN_LOOKUP}
       ${CLOUD_DEPTH_GLSL}
@@ -398,12 +412,66 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
     uniforms.uOffset.value.set(...weather.offset);
     syncShadowEnv(weather);
   };
+  const syncNoiseBindings = (path: CloudNoisePath, allowCpuPending: boolean) => {
+    if (!noiseV2 || !v2Uniforms) return;
+    if (path === 'v2-gpu') {
+      v2Uniforms.uCloudShape.value = noiseV2.shapeTexture;
+      v2Uniforms.uCloudDetail.value = noiseV2.detailTexture;
+      v2Uniforms.uUseV2Noise.value = true;
+    } else {
+      if (path === 'legacy-48-tier' || path === 'legacy-48-fallback' || allowCpuPending) {
+        baseUniforms.uCloudNoise.value = cloudNoiseTexture();
+      }
+      v2Uniforms.uUseV2Noise.value = false;
+    }
+    if (path !== activeNoisePath) {
+      activeNoisePath = path;
+      noiseRevision++;
+    }
+  };
+  let loggedTierFallback = false;
   return {
-    mesh, uniforms, columnMesh: columns.mesh,
+    mesh, uniforms, columnMesh: columns.mesh, isV2: v2,
+    get noiseRevision() { return noiseRevision; },
+    get noiseStats() { return noiseV2 ? noiseV2.getStats(currentTier) : null; },
+    setQualityTier(tier: number) {
+      if (!noiseV2 || !v2Uniforms) return;
+      currentTier = tier;
+      v2Uniforms.uV2SunSteps.value = tier >= 3 ? 5 : 4;
+      const path = selectCloudNoisePath({ tier, bakeFailed: noiseV2.failed, bakeReady: noiseV2.ready });
+      if (path === 'legacy-48-tier' && !loggedTierFallback) {
+        loggedTierFallback = true;
+        console.info(`[clouds-v2] noise path=legacy-48-tier (tier=${tier}, keeping 48^3 CPU noise)`);
+      }
+      syncNoiseBindings(path, false);
+    },
+    async warmupNoise(renderer: THREE.WebGLRenderer) {
+      if (!noiseV2) return;
+      const nextTick = () => new Promise<void>(resolve => {
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve());
+        else setTimeout(resolve, 0);
+      });
+      while (!noiseV2.ready && !noiseV2.failed && currentTier >= 2) {
+        const { path } = noiseV2.step(renderer, currentTier);
+        syncNoiseBindings(path, false);
+        if (!noiseV2.ready && !noiseV2.failed && currentTier >= 2) {
+          await nextTick();
+        }
+      }
+    },
     restored() {
       columns.restored();
       env.uCloudShadowReady.value = 0;
       env.uCloudShadowColumns.value = EMPTY_CLOUD_COLUMNS;
+      if (noiseV2 && v2Uniforms) {
+        noiseV2.restored();
+        v2Uniforms.uCloudShape.value = noiseV2.placeholder;
+        v2Uniforms.uCloudDetail.value = noiseV2.placeholder;
+        v2Uniforms.uUseV2Noise.value = false;
+        activeNoisePath = 'legacy-48-pending';
+        loggedTierFallback = false;
+        noiseRevision++;
+      }
     },
     prepareField(renderer: THREE.WebGLRenderer, eye: THREE.Vector3) {
       columns.update(renderer, eye.x * WEATHER_SCALE - uniforms.uWind.value.x + weather.offset[0],
@@ -412,6 +480,10 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
       env.uCloudShadowEye.value.copy(columns.uniforms.uColumnEye.value);
       env.uCloudShadowReady.value = columns.uniforms.uColumnsReady.value ? 1 : 0;
       env.uCloudShadowColumns.value = columns.uniforms.uCloudColumns.value ?? EMPTY_CLOUD_COLUMNS;
+      if (noiseV2) {
+        const { path } = noiseV2.step(renderer, currentTier);
+        syncNoiseBindings(path, true);
+      }
     },
     get weather() { return weather; },
     /** Override sky with opt-in live Kyoto weather, or pass null to restore seasonal procedural sky. */

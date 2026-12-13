@@ -296,10 +296,12 @@ export function createHero(
   const sky = buildSkyDome(env);
   const celestial = buildCelestial(env, opts.quality);
   const meteors = buildMeteors(opts.quality);
-  // ?clouds=<seed> pins the visit's weather so a sky can be reproduced in QA
-  const cloudSeed=Number(new URLSearchParams(location.search).get('clouds'));
+  // ?clouds=<seed> pins the visit's weather so a sky can be reproduced in QA; ?clouds2=1 enables the v2 cloud prototype
+  const cloudSearch = new URLSearchParams(location.search);
+  const cloudSeed = Number(cloudSearch.get('clouds'));
+  const cloudsV2 = cloudSearch.get('clouds2') === '1';
   const liveSeed=Number.isInteger(cloudSeed)&&cloudSeed>0?cloudSeed:Math.floor(Math.random()*4294967296);
-  const clouds = buildClouds(env, liveSeed, opts.quality, climateOf('auto',jstParts(opts.now()).month));
+  const clouds = buildClouds(env, liveSeed, opts.quality, climateOf('auto',jstParts(opts.now()).month), cloudsV2);
   const cloudClock=createCloudClock();
   const cloudMotion=createCloudMotion();
   const cloudShadowMotion=createCloudShadowMotion();
@@ -355,6 +357,7 @@ export function createHero(
     // The march loop has a fixed MAX_ITERS: more steps than the shader default shorten each step and
     // run out of iterations before distant/high clouds, so tiers may only coarsen, never refine.
     clouds.uniforms.uMarchSteps.value = Math.min(eff.cloudSteps, defaultCloudSteps);
+    clouds.setQualityTier(adaptiveQuality.tier);
     cloudBlur.setBudget(eff.cloudScale, eff.cloudMaxPixels);
     waterReflection.setBudget(eff.waterReflectionScale, eff.waterReflectionMaxWidth);
     shadow.setSize(eff.shadowSize);
@@ -372,6 +375,7 @@ export function createHero(
     }
   };
   applyQualityTier();
+  let lastCloudNoiseRevision = clouds.noiseRevision;
   let labelLanguage = opts.lang ?? 'ja';
   let labels: ReturnType<typeof createLabels> | null = null;
   let campusModel: THREE.Mesh | null = null;
@@ -583,6 +587,7 @@ export function createHero(
     const earlyPrograms: Promise<unknown>[] = [
       ...[sky.mesh, celestial.group, meteors.group, snow.points, clouds.mesh, clouds.columnMesh, cloudBlur.compositeMesh, cloudHistory.compositeMesh, sunRays.rayMesh, sunRays.compositeMesh].map(prepare),
     ];
+    if (cloudsV2) void clouds.warmupNoise(renderer);
     const warmProgram = (object: THREE.Object3D) => { earlyPrograms.push(prepare(object)); };
     let eastTexture: Promise<THREE.Texture> | undefined;
     let eastBackdrop: { photo: THREE.Texture; box: Box } | null = null;
@@ -4164,6 +4169,10 @@ export function createHero(
       if(expo && expoDistance>11000){expo.dispose();expo=undefined;}
       else if(expo){camera.updateMatrixWorld();expo.update();}
       clouds.prepareField(renderer,camera.position);
+      if (clouds.noiseRevision !== lastCloudNoiseRevision) {
+        lastCloudNoiseRevision = clouds.noiseRevision;
+        cloudHistory.invalidate();
+      }
       const trafficLights = env.uCity.value > 0;
       // The clock can move across dusk even when reduced motion holds cars still.
       if (driveCars) {
