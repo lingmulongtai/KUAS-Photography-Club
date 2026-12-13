@@ -19,12 +19,15 @@ export interface CloudNoiseDecisionInput {
 
 /**
  * Pure decision helper selecting which noise volume path v2 clouds should bind.
- * Tiers 0-1 always stay on the legacy 48^3 CPU texture; GPU bake failures fall back cleanly.
+ * - Bake failures always fall back to the 48^3 CPU texture.
+ * - Tiers 0-1 at startup skip GPU baking and stay on the 48^3 CPU texture.
+ * - Once GPU 3D volumes are already baked on tier >= 2, a later adaptive drop to tier 1
+ *   retains the resident GPU textures instead of stalling the main thread to generate CPU 48^3 too.
  */
 export function selectCloudNoisePath(input: CloudNoiseDecisionInput): CloudNoisePath {
-  if (input.tier <= 1) return 'legacy-48-tier';
   if (input.bakeFailed) return 'legacy-48-fallback';
   if (input.bakeReady) return 'v2-gpu';
+  if (input.tier <= 1) return 'legacy-48-tier';
   return 'legacy-48-pending';
 }
 
@@ -346,6 +349,12 @@ export function createCloudNoiseV2() {
         bakeFrames,
       };
     },
+    /** Emit a single deduplicated path log when tier changes before the next step(). */
+    noteTier(tier: number): CloudNoisePath {
+      const path = selectCloudNoisePath({ tier, bakeFailed, bakeReady });
+      logPath(path, tier);
+      return path;
+    },
     restored() {
       shapeTarget?.dispose();
       detailTarget?.dispose();
@@ -370,13 +379,13 @@ export function createCloudNoiseV2() {
      */
     step(renderer: THREE.WebGLRenderer, tier: number): { path: CloudNoisePath; changed: boolean } {
       const prevPath = selectCloudNoisePath({ tier, bakeFailed, bakeReady });
-      if (tier <= 1) {
-        logPath('legacy-48-tier', tier);
-        return { path: 'legacy-48-tier', changed: false };
-      }
       if (bakeFailed || bakeReady) {
         logPath(prevPath, tier);
         return { path: prevPath, changed: false };
+      }
+      if (tier <= 1) {
+        logPath('legacy-48-tier', tier);
+        return { path: 'legacy-48-tier', changed: false };
       }
 
       const previousTarget = renderer.getRenderTarget();

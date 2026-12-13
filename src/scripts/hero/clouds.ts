@@ -3,7 +3,7 @@ import { EMPTY_CLOUD_COLUMNS, ENV_GLSL, type Env } from './env';
 import { cloudWeather, type CloudWeather } from './cloud-weather';
 import { CLOUD_COLUMN_LOOKUP, createCloudColumns, WEATHER_SCALE } from './cloud-columns.ts';
 import { cloudNoiseTexture } from './cloud-noise.ts';
-import { createCloudNoiseV2, selectCloudNoisePath, type CloudNoisePath } from './cloud-noise-v2.ts';
+import { createCloudNoiseV2, type CloudNoisePath } from './cloud-noise-v2.ts';
 import { buildCloudsV2FragmentShader } from './clouds-v2-shader.ts';
 import type { Climate } from './seasons';
 import { CLOUD_DEPTH_GLSL, HIGH_CLOUD_GLSL } from './high-clouds.ts';
@@ -429,7 +429,6 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
       noiseRevision++;
     }
   };
-  let loggedTierFallback = false;
   return {
     mesh, uniforms, columnMesh: columns.mesh, isV2: v2,
     get noiseRevision() { return noiseRevision; },
@@ -438,11 +437,7 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
       if (!noiseV2 || !v2Uniforms) return;
       currentTier = tier;
       v2Uniforms.uV2SunSteps.value = tier >= 3 ? 5 : 4;
-      const path = selectCloudNoisePath({ tier, bakeFailed: noiseV2.failed, bakeReady: noiseV2.ready });
-      if (path === 'legacy-48-tier' && !loggedTierFallback) {
-        loggedTierFallback = true;
-        console.info(`[clouds-v2] noise path=legacy-48-tier (tier=${tier}, keeping 48^3 CPU noise)`);
-      }
+      const path = noiseV2.noteTier(tier);
       syncNoiseBindings(path, false);
     },
     async warmupNoise(renderer: THREE.WebGLRenderer) {
@@ -469,7 +464,6 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
         v2Uniforms.uCloudDetail.value = noiseV2.placeholder;
         v2Uniforms.uUseV2Noise.value = false;
         activeNoisePath = 'legacy-48-pending';
-        loggedTierFallback = false;
         noiseRevision++;
       }
     },

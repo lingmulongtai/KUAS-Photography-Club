@@ -130,16 +130,18 @@ test('v2 flag enables CLOUDS_V2 define, v2 uniforms, HZD/Nubis shader, and blue-
   assert.equal(clouds.uniforms.uV2SunSteps.value, 5);
 });
 
-test('selectCloudNoisePath pure decision picks fallback on bake failure and legacy on tiers 0-1', () => {
+test('selectCloudNoisePath pure decision picks fallback on bake failure, legacy on initial tiers 0-1, and avoids double-generation', () => {
   const { selectCloudNoisePath } = loadCloudModules();
 
-  assert.equal(selectCloudNoisePath({ tier: 0, bakeFailed: false, bakeReady: true }), 'legacy-48-tier');
-  assert.equal(selectCloudNoisePath({ tier: 1, bakeFailed: false, bakeReady: true }), 'legacy-48-tier');
+  assert.equal(selectCloudNoisePath({ tier: 0, bakeFailed: false, bakeReady: false }), 'legacy-48-tier');
+  assert.equal(selectCloudNoisePath({ tier: 1, bakeFailed: false, bakeReady: false }), 'legacy-48-tier');
   assert.equal(selectCloudNoisePath({ tier: 2, bakeFailed: true, bakeReady: false }), 'legacy-48-fallback');
   assert.equal(selectCloudNoisePath({ tier: 4, bakeFailed: true, bakeReady: true }), 'legacy-48-fallback');
   assert.equal(selectCloudNoisePath({ tier: 2, bakeFailed: false, bakeReady: false }), 'legacy-48-pending');
   assert.equal(selectCloudNoisePath({ tier: 2, bakeFailed: false, bakeReady: true }), 'v2-gpu');
   assert.equal(selectCloudNoisePath({ tier: 3, bakeFailed: false, bakeReady: true }), 'v2-gpu');
+  // Once GPU volumes are already baked, a later tier drop keeps v2-gpu instead of building CPU 48^3 too.
+  assert.equal(selectCloudNoisePath({ tier: 1, bakeFailed: false, bakeReady: true }), 'v2-gpu');
 });
 
 test('GPU 3D noise baker falls back to 48^3 CPU noise with one warning on failure and bakes across frames on success', () => {
@@ -193,11 +195,25 @@ test('GPU 3D noise baker falls back to 48^3 CPU noise with one warning on failur
     assert.equal(cloudsOk.uniforms.uCloudDetail.value.image.depth, DETAIL_SIZE);
     assert.ok(cloudsOk.noiseRevision > revBefore);
 
-    // Downgrading to tier 1 switches back to legacy 48^3 CPU noise.
+    // Mid-session tier drop keeps already-baked v2-gpu textures (no double GPU+CPU generation).
     cloudsOk.setQualityTier(1);
-    assert.equal(cloudsOk.uniforms.uUseV2Noise.value, false);
-    assert.equal(cloudsOk.uniforms.uCloudNoise.value, cloudNoiseTexture());
-    assert.equal(cloudsOk.noiseStats.path, 'legacy-48-tier');
+    assert.equal(cloudsOk.uniforms.uUseV2Noise.value, true);
+    assert.equal(cloudsOk.noiseStats.path, 'v2-gpu');
+
+    // Starting at tier 1 skips GPU baking completely and logs legacy-48-tier once.
+    const tier1Mock = makeMockRenderer({ fboComplete: true });
+    let tier1InfoCount = 0;
+    console.info = (msg) => {
+      if (String(msg).includes('legacy-48-tier')) tier1InfoCount++;
+    };
+    const cloudsTier1 = buildClouds(createEnv(), 777, 1, 'spring', true);
+    cloudsTier1.setQualityTier(1);
+    cloudsTier1.prepareField(tier1Mock.renderer, new THREE.Vector3());
+    assert.equal(cloudsTier1.uniforms.uUseV2Noise.value, false);
+    assert.equal(cloudsTier1.uniforms.uCloudNoise.value, cloudNoiseTexture());
+    assert.equal(cloudsTier1.noiseStats.path, 'legacy-48-tier');
+    assert.equal(tier1Mock.draws(), 2); // column bake only; zero 3D noise slice draws
+    assert.equal(tier1InfoCount, 1);
   } finally {
     console.warn = origWarn;
     console.info = origInfo;
