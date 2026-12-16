@@ -1381,8 +1381,9 @@ export function createHero(
         const {buildRailways}=await import('./railways');
         const railways=buildRailways(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
           transportLines.length?meta.basinTransport?.trackBox:undefined);
+        freezeStaticObject(railways.group);
         await prepare(railways.group);
-        basinLod.detail.add(freezeStaticObject(railways.group));railDrive=railways.update;shadow.invalidate();
+        basinLod.detail.add(railways.group);railDrive=railways.update;shadow.invalidate();
       } catch (error) {
         console.warn('Railway scenery unavailable', error);
       }
@@ -1427,7 +1428,8 @@ export function createHero(
       update(detailRegion);overviews.push(update);
       // Compile first: drawing a never-linked program blocks the frame on its link (1-2 s on D3D11 the first time a user explores).
       let removed=false;
-      void prepare(item.mesh).then(()=>{if(!removed)parent.add(freezeStaticObject(item.mesh));});
+      freezeStaticObject(item.mesh);
+      void prepare(item.mesh).then(()=>{if(!removed)parent.add(item.mesh);});
       return ()=>{
         removed=true;
         const i=overviews.indexOf(update);
@@ -4602,19 +4604,19 @@ export function createHero(
       const az = Math.atan2(forward.x, -forward.z);
       const top = Math.asin(THREE.MathUtils.clamp(forward.y, -1, 1)) + camera.fov * RAD / 2;
       meteors.update(t, dt, camera.position, { az, half, top }, Math.min(1, env.uStars.value), pxPerM);
-      const drawScene = () => {
+      const drawScene = () => staticCuller.withFrustumCulling(camera, () => {
         // An unusually wide view can clip a nearby occluder at the corners of the near plane.
         const nearCorner = camera.near * Math.hypot(1, 1 / camera.projectionMatrix.elements[0], 1 / camera.projectionMatrix.elements[5]);
         if (panoramaCity && mode === 'city' && view === 'shogunzuka' && !flight && !exploring && !birdFlying && !rideCtrl?.active && nearCorner < 100)
           panoramaCity.render(camera, post.renderScene);
         else post.renderScene();
-      };
+      });
       // Render opaque scene + resolve depth first so clouds raymarch & composite against live scene depth without feedback loops.
       updateDynamicSceneMatrices(scene);
       gpuTimer.begin();
       try {
         waterReflection.update(camera, width, height, pixelRatio, groundAt ?? (() => 40), adaptiveQuality.effects.waterReflection && !flight, birdFlying);
-        staticCuller.withFrustumCulling(camera, drawScene);
+        drawScene();
         clouds.uniforms.uSceneDepth.value = post.depthTexture;
         clouds.uniforms.uViewFromClip.value.copy(camera.projectionMatrixInverse);
         clouds.uniforms.uDepthRes.value.set(post.width, post.height);
