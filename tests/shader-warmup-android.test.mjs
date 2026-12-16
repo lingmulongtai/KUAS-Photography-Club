@@ -304,7 +304,7 @@ test('deduplicated shaders share cache keys across building variants, bloom blur
     const simGlsl = simulation('uniform');
     assert.match(simGlsl, /uWide\s*>\s*\.5/);
 
-    // Landmark night assigns customProgramCacheKey and shares white fallback map on UV-bearing meshes.
+    // Landmark night assigns customProgramCacheKey and shares white fallback map across untextured PBR meshes.
     const uvGeo = new THREE.BoxGeometry(1, 1, 1);
     const noUvGeo = new THREE.BufferGeometry();
     noUvGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
@@ -315,8 +315,8 @@ test('deduplicated shaders share cache keys across building variants, bloom blur
     prepareLandmarkNight(lmGroup, 'osaka-keep', env, 10);
     assert.equal(lmMatWithUv.customProgramCacheKey(), 'landmark-night');
     assert.equal(lmMatNoUv.customProgramCacheKey(), 'landmark-night');
-    assert.ok(lmMatWithUv.map?.userData?.sharedFallback, 'UV-bearing untextured material receives shared fallback white map');
-    assert.equal(lmMatNoUv.map, null, 'non-UV material keeps map=null');
+    assert.ok(lmMatWithUv.map?.userData?.sharedFallback, 'untextured PBR material receives shared fallback white map');
+    assert.equal(lmMatNoUv.map, lmMatWithUv.map, 'non-UV untextured PBR material shares the same white map');
     uvGeo.dispose();
     noUvGeo.dispose();
     lmMatWithUv.dispose();

@@ -1764,11 +1764,50 @@ export function createHero(
     setLiveScene(true);
     mustPaint = true;
     opts.onBuilt?.();
+    // Retain zero-network regional warmup materials so Three.js WebGLPrograms keeps usedTimes >= 1
+    // and never evicts precompiled regional shaders before streamed districts/landmarks arrive.
+    const retainedWarmupMaterials: THREE.Material[] = [];
     schedulePostOpenUpgrade(async () => {
       const rig = ensureBirdRig();
       rig.setVisible(false);
       await birdRigReady;
       ensurePrecipitation();
+      if (!renderer.extensions.has('KHR_parallel_shader_compile')) {
+        void (async () => {
+          const [
+            { createLandmarkNightWarmupGroup },
+            { createBiwaBridgesWarmupMesh },
+            { createRegionalFireworksWarmupPoints },
+            { createRegionalCityWarmupMesh },
+            { createRegionalGroundWarmupMesh },
+          ] = await Promise.all([
+            import('./landmark-night'),
+            import('./biwa-bridges'),
+            import('./regional-fireworks'),
+            import('./regional-city'),
+            import('./regional-ground'),
+          ]);
+          const biwa = createBiwaBridgesWarmupMesh(env);
+          const fw = createRegionalFireworksWarmupPoints(env);
+          const regCity = createRegionalCityWarmupMesh(env);
+          const regGround = createRegionalGroundWarmupMesh(env);
+          const lm = createLandmarkNightWarmupGroup(env);
+          retainedWarmupMaterials.push(biwa.material, fw.material, regCity.material, regGround.material, ...lm.materials);
+          try {
+            await prepare(biwa.mesh);
+            await prepare(fw.points);
+            await prepare(regCity.mesh);
+            await prepare(regGround.mesh);
+            await prepare(lm.group);
+          } finally {
+            biwa.disposeGeometry();
+            fw.disposeGeometry();
+            regCity.disposeGeometry();
+            regGround.disposeGeometry();
+            lm.disposeGeometry();
+          }
+        })().catch(() => {});
+      }
     }, 0);
     schedulePostOpenUpgrade(async () => {
       await Promise.all([

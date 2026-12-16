@@ -156,18 +156,6 @@ export function prepareLandmarkNight(model: THREE.Object3D, id: string, env: Env
   const glow = new THREE.Color(look.glow?.color ?? 0).multiplyScalar(look.glow?.strength ?? 0);
   let seed = 0;
   for (const ch of id) seed = (seed * 31 + ch.charCodeAt(0)) % 997;
-  // Track whether every mesh referencing a given material has a `uv` attribute so untextured
-  // UV-bearing PBR materials can share the USE_MAP program via a 1x1 white fallback map.
-  const materialHasUv = new Map<THREE.Material, boolean>();
-  model.traverse(obj => {
-    if (!(obj instanceof THREE.Mesh)) return;
-    const hasUv = Boolean(obj.geometry?.getAttribute?.('uv'));
-    for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
-      if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
-      const prev = materialHasUv.get(mat);
-      materialHasUv.set(mat, prev === undefined ? hasUv : prev && hasUv);
-    }
-  });
   const done = new Set<THREE.Material>();
   model.traverse(obj => {
     if (!(obj instanceof THREE.Mesh)) return;
@@ -175,7 +163,9 @@ export function prepareLandmarkNight(model: THREE.Object3D, id: string, env: Env
       if (!(mat instanceof THREE.MeshStandardMaterial) || done.has(mat)) continue;
       done.add(mat);
       mat.emissive.setRGB(0, 0, 0);
-      if (!mat.map && materialHasUv.get(mat)) {
+      // Bind a shared 1x1 white sRGB map on untextured PBR materials so textured and untextured
+      // landmark primitives share one USE_MAP program (WebGL2 defaults unbound uv to (0,0)).
+      if (!mat.map) {
         mat.map = LANDMARK_WHITE_MAP;
       }
       const role = surfaceRole(mat.name);
@@ -200,4 +190,26 @@ export function prepareLandmarkNight(model: THREE.Object3D, id: string, env: Env
       mat.needsUpdate = true;
     }
   });
+}
+
+/** Lightweight zero-network warmup proxies for both FrontSide and DoubleSide landmark PBR variants. */
+export function createLandmarkNightWarmupGroup(env: Env): {
+  group: THREE.Group;
+  materials: THREE.Material[];
+  disposeGeometry: () => void;
+} {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+  const frontMat = new THREE.MeshStandardMaterial({ side: THREE.FrontSide });
+  const doubleMat = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide });
+  const group = new THREE.Group();
+  group.add(new THREE.Mesh(geo, frontMat), new THREE.Mesh(geo, doubleMat));
+  prepareLandmarkNight(group, 'osaka-keep', env, 0);
+  return {
+    group,
+    materials: [frontMat, doubleMat],
+    disposeGeometry: () => geo.dispose(),
+  };
 }

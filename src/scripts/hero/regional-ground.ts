@@ -545,3 +545,38 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
   const bayHandoffReady=()=>handoff.length>0 && handoff.every(s=>s.mesh);
   return {bounds:grid.box,ground,canopy,update,bayHandoffReady,imagery:{uDistrict,uDistrictBox,uInset,uInsetBox}};
 }
+
+/** Zero-network warmup proxy for the regional-ground terrain/sea shader on no-KHR devices. */
+export function createRegionalGroundWarmupMesh(env:Env):{
+  mesh:THREE.Mesh;
+  material:THREE.Material;
+  disposeGeometry:()=>void;
+}{
+  const dummy=new THREE.DataTexture(new Uint8Array([0,0,0,0]),1,1);
+  dummy.needsUpdate=true;
+  const zeroBox=new THREE.Vector4();
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0],3));
+  geo.setAttribute('normal',new THREE.Float32BufferAttribute([0,1,0, 0,1,0, 0,1,0],3));
+  geo.setAttribute('uv',new THREE.Float32BufferAttribute([0,0, 1,0, 0,1],2));
+  geo.setAttribute('aCurvature',new THREE.Float32BufferAttribute([0,0,0],1));
+  const material=new THREE.ShaderMaterial({
+    uniforms:{
+      ...env,
+      coarse:{value:dummy},districts:{value:dummy},edges:{value:dummy},islets:{value:dummy},
+      uPhoto:{value:dummy},uMidPhoto:{value:dummy},uMidPhotoBox:{value:zeroBox},uMidPhotoMatch:{value:0},
+      uClose:{value:dummy},uCloseBox:{value:zeroBox},uCloseMatch:{value:0},
+      uGroundFar:{value:50000},
+      uDistrict:{value:dummy},uDistrictBox:{value:zeroBox},
+      uInset:{value:dummy},uInsetBox:{value:zeroBox},
+      uKyotoBox:{value:zeroBox},
+      uCanopy:{value:dummy},uCanopyBox:{value:zeroBox},uCanopyOn:{value:0},
+    },
+    vertexShader,
+    fragmentShader,
+    polygonOffset:true,
+    polygonOffsetFactor:-1,
+    polygonOffsetUnits:-2,
+  });
+  return {mesh:new THREE.Mesh(geo,material),material,disposeGeometry:()=>geo.dispose()};
+}

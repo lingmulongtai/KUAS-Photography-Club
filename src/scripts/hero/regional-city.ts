@@ -82,7 +82,7 @@ function streetMaterial(env:Env,boundary:Boundary){
 /** Surveyed setbacks, courtyards and irregular ridges retain their triangles. Feed them
  * the same wall coordinates, class, roof roles and window shader as a Kyoto polygon. */
 function surveyedMaterial(env:Env,boundary:Boundary){
-  return clipCityMaterial(new THREE.ShaderMaterial({uniforms:env,fragmentShader:BUILDING_FS,vertexShader:`
+  const mat = clipCityMaterial(new THREE.ShaderMaterial({uniforms:env,fragmentShader:BUILDING_FS,vertexShader:`
     attribute vec4 surface;
     attribute vec3 identity;
     varying vec3 vWorld,vNormal;
@@ -96,6 +96,32 @@ function surveyedMaterial(env:Env,boundary:Boundary){
       vInfo=vec4(identity.x,identity.y/65535.,identity.z*.25,roof?(vNormal.y<.998?1.:3.):0.);
       gl_Position=projectionMatrix*viewMatrix*vec4(vWorld,1.);
     }`}),boundary);
+  mat.customProgramCacheKey = () => 'regional-surveyed-building';
+  return mat;
+}
+
+/** Zero-network warmup proxy for regional surveyed-building shaders on no-KHR devices. */
+export function createRegionalCityWarmupMesh(env:Env):{
+  mesh:THREE.Mesh;
+  material:THREE.Material;
+  disposeGeometry:()=>void;
+}{
+  const dummy = new THREE.DataTexture(new Uint8Array([0,0,0,0]),1,1);
+  dummy.needsUpdate = true;
+  const dummyBoundary = {
+    coarse: { value: dummy },
+    districts: { value: dummy },
+    edges: { value: dummy },
+    islets: { value: dummy },
+  } as unknown as Boundary;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0], 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute([0,1,0, 0,1,0, 0,1,0], 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute([0,0, 1,0, 0,1], 2));
+  geo.setAttribute('surface', new THREE.Float32BufferAttribute([1,1,1,1, 1,1,1,1, 1,1,1,1], 4));
+  geo.setAttribute('identity', new THREE.Float32BufferAttribute([0,0,0, 0,0,0, 0,0,0], 3));
+  const material = surveyedMaterial(env, dummyBoundary);
+  return { mesh: new THREE.Mesh(geo, material), material, disposeGeometry: () => geo.dispose() };
 }
 
 function streetMesh(tile:CompiledTile,materials:THREE.Material[],contains:(p:Point)=>boolean) {

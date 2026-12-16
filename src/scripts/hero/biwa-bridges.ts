@@ -115,6 +115,14 @@ export function buildBiwaBridges(env: Env): THREE.Mesh {
   geometry.setAttribute('aEmit', new THREE.Float32BufferAttribute(emit, 1));
   geometry.computeBoundingSphere();
 
+  const material = createBiwaBridgesMaterial(env);
+
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = 'biwa-bridges';
+  return mesh;
+}
+
+function createBiwaBridgesMaterial(env: Env): THREE.ShaderMaterial {
   const material = new THREE.ShaderMaterial({
     uniforms: env,
     polygonOffset: true,
@@ -157,8 +165,21 @@ export function buildBiwaBridges(env: Env): THREE.Mesh {
       }
     `,
   });
+  material.customProgramCacheKey = () => 'biwa-bridges';
+  return material;
+}
 
-  const mesh = new THREE.Mesh(geometry, material);
-  mesh.name = 'biwa-bridges';
-  return mesh;
+/** Zero-network warmup proxy for the Lake Biwa bridges shader on no-KHR devices. */
+export function createBiwaBridgesWarmupMesh(env: Env): {
+  mesh: THREE.Mesh;
+  material: THREE.Material;
+  disposeGeometry: () => void;
+} {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
+  geo.setAttribute('aColor', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
+  geo.setAttribute('aEmit', new THREE.Float32BufferAttribute([0, 0, 0], 1));
+  const material = createBiwaBridgesMaterial(env);
+  return { mesh: new THREE.Mesh(geo, material), material, disposeGeometry: () => geo.dispose() };
 }
