@@ -520,12 +520,17 @@ export function createHero(
   });
   // Serialize GPU buffer/texture commits for streamed regional models so arriving at a dense city
   // never uploads multiple heavy tiles, landmarks and orthophotos inside the same frame.
+  const flightUploadOptions = {
+    paceFrames: () => (birdFlying ? 3 : 1),
+    minSliceIntervalMs: () => (birdFlying ? 110 : 0),
+    slicePixels: () => (birdFlying ? 512 * 256 : 512 * 512),
+  };
   let gpuUploadQueue: Promise<unknown> = Promise.resolve();
   const uploadModel = (model: THREE.Object3D, current: () => boolean) => {
     if (!loading.canDraw) return Promise.resolve();
     const job = gpuUploadQueue.then(async () => {
       if (!current()) return;
-      await uploadObjectTextures(renderer, model, current);
+      await uploadObjectTextures(renderer, model, current, flightUploadOptions);
       if (!current()) return;
       await prepareRegionBuffers(renderer, camera, model, current);
     });
@@ -538,10 +543,7 @@ export function createHero(
       if (!needed()) return;
       await nextAnimationFrame();
       if (!needed()) return;
-      await uploadPhoto(renderer, photo, needed, {
-        paceFrames: birdFlying ? 2 : 1,
-        minSliceIntervalMs: birdFlying ? 80 : 0,
-      });
+      await uploadPhoto(renderer, photo, needed, flightUploadOptions);
     });
     gpuUploadQueue = job.catch(() => {});
     return job;
@@ -1886,7 +1888,7 @@ export function createHero(
             terrain.setPhoto(0,backdrop?.photo??null,backdrop?.box);
           }
           regionalPhoto=detail??base;sharedSlot?.setOverride(regionalPhoto??localPhoto);
-        },prepare,(photo,needed)=>uploadPhoto(renderer,photo,needed,{paceFrames:birdFlying?2:1,minSliceIntervalMs:birdFlying?80:0}),()=>shadow.invalidate(false),uploadModel);
+        },prepare,(photo,needed)=>uploadPhoto(renderer,photo,needed,flightUploadOptions),()=>shadow.invalidate(false),uploadModel);
       })
       .then(async result=>{
         regional=result;

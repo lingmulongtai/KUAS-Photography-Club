@@ -74,7 +74,7 @@ test('selectRegionalPhotoSchedule throttles sheet rebuilds during bird flight an
   assert.deepEqual(walk, { debounceSec: 0.12, minIntervalSec: 0, skipClose: false });
 });
 
-test('uploadPhoto uses 1M pixel slices and respects paceFrames yielding', async () => {
+test('uploadPhoto uses 512x512 default slices, dynamic flight sizing, and renderer-wide slice pacing', async () => {
   class FakeImageBitmap {
     constructor(width, height) {
       this.width = width;
@@ -91,7 +91,7 @@ test('uploadPhoto uses 1M pixel slices and respects paceFrames yielding', async 
   globalThis.ImageBitmap = FakeImageBitmap;
   globalThis.requestAnimationFrame = (cb) => {
     rafCount++;
-    setTimeout(() => cb(performance.now()), 0);
+    setTimeout(() => cb(performance.now()), 5);
     return rafCount;
   };
   try {
@@ -100,14 +100,47 @@ test('uploadPhoto uses 1M pixel slices and respects paceFrames yielding', async 
     const renderer = {
       initTexture() {},
       copyTextureToTexture(_src, _dst, region) {
-        slices.push(region.max.y - region.min.y);
+        slices.push({ rows: region.max.y - region.min.y, t: performance.now() });
       },
     };
-    const tex = new THREE.Texture(new FakeImageBitmap(2048, 2048));
+    const tex = new THREE.Texture(new FakeImageBitmap(1024, 1024));
     tex.flipY = false;
     await uploadPhoto(renderer, tex, () => true, { paceFrames: 2 });
-    assert.equal(slices.length, 4, '2048x2048 uploads in 4 slices (1M px each) instead of 16');
+    assert.equal(slices.length, 4, '1024x1024 uploads in 4 slices of 512x512 px');
     assert.equal(rafCount, 8, 'paceFrames=2 yields 2 frames per slice');
+
+    // Concurrent uploads on the same renderer share the global minSliceIntervalMs gate
+    const renderer2 = {
+      initTexture() {},
+      copyTextureToTexture(_src, _dst, region) {
+        times.push({ rows: region.max.y - region.min.y, t: performance.now() });
+      },
+    };
+    const times = [];
+    let flying = false;
+    const texA = new THREE.Texture(new FakeImageBitmap(1024, 512));
+    const texB = new THREE.Texture(new FakeImageBitmap(1024, 512));
+    texA.flipY = false;
+    texB.flipY = false;
+    const opts = {
+      paceFrames: () => (flying ? 2 : 1),
+      minSliceIntervalMs: () => (flying ? 30 : 0),
+      slicePixels: () => (flying ? 512 * 256 : 512 * 512),
+    };
+    flying = true;
+    await Promise.all([
+      uploadPhoto(renderer2, texA, () => true, opts),
+      uploadPhoto(renderer2, texB, () => true, opts),
+    ]);
+    // Each 1024x512 texture at 512*256 slicePixels = 4 slices (128 rows each) => 8 slices total
+    assert.equal(times.length, 8);
+    assert.ok(times.every((s) => s.rows === 128), 'dynamic flight slicePixels caps slice height to 128 rows');
+    for (let i = 1; i < times.length; i++) {
+      assert.ok(
+        times[i].t - times[i - 1].t >= 25,
+        `shared renderer gate spaces concurrent slices (${(times[i].t - times[i - 1].t).toFixed(1)} ms)`,
+      );
+    }
   } finally {
     if (prevBitmap === undefined) delete globalThis.ImageBitmap;
     else globalThis.ImageBitmap = prevBitmap;
