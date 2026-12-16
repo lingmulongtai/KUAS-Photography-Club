@@ -2,6 +2,7 @@ import {lonLat,tileXY} from './coordinates.ts';
 import {cache,inflate,json} from './sources.ts';
 import {toLocal,type Box} from '../hero/geo.ts';
 import {SACRED,type SacredBuilding,type SacredKind} from './sacred-models.ts';
+import {putInMapCache,shouldWarmCacheFromPage,versionedAssetUrl} from '../hero/asset-cache.ts';
 
 type RawSacredRow = [u16: number, v16: number, wDm: number, dDm: number, angleByte: number, hDm: number, kind: number];
 interface SacredIndex { tiles: Record<string, number> }
@@ -78,8 +79,12 @@ function sacredIndex() {
 
 const tileCache = cache(20, async (key: string) => {
   const [tx, ty] = key.split('/').map(Number);
-  const res = await fetch('/kansai/sacred/' + tx + '-' + ty + '.json.gz');
+  const url = versionedAssetUrl('/kansai/sacred/' + tx + '-' + ty + '.json.gz');
+  const res = await fetch(url);
   if (!res.ok) throw new Error('Sacred tile ' + key + ' ' + res.status);
+  if (shouldWarmCacheFromPage() && res.status === 200) {
+    try { void putInMapCache(res.url || url, res.clone()); } catch {}
+  }
   const rows: RawSacredRow[] = JSON.parse(new TextDecoder().decode(await inflate(new Uint8Array(await res.arrayBuffer()))));
   return decodeSacredTile(tx, ty, rows);
 });

@@ -4,6 +4,76 @@ import type { TreeCover } from './tree-cover';
 import type { Woodland } from './woodland';
 import { hasFrameBudget, yieldFrameWork } from './task-yield.ts';
 
+export interface WoodlandDensityGrid {
+  box: Box;
+  step: number;
+  width: number;
+  height: number;
+  cells: Uint8Array;
+}
+
+const WOODLAND_MAGIC = 0x4b574431; // 'KWD1'
+
+/** Decode a pre-baked KWD1 combined tree-cover + woodland density grid. */
+export function decodeWoodlandDensity(bytes: Uint8Array): WoodlandDensityGrid {
+  if (bytes.byteLength < 24) throw new Error('Invalid woodland density header');
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(0, false) !== WOODLAND_MAGIC) throw new Error('Invalid woodland density magic');
+  const x = view.getInt32(4, true);
+  const z = view.getInt32(8, true);
+  const step = view.getUint32(12, true);
+  const width = view.getUint32(16, true);
+  const height = view.getUint32(20, true);
+  if (!step || !width || !height || bytes.byteLength !== 24 + width * height) {
+    throw new Error('Invalid woodland density grid');
+  }
+  return {
+    box: [x, z, x + step * width, z + step * height],
+    step,
+    width,
+    height,
+    cells: bytes.subarray(24),
+  };
+}
+
+/** Wrap a pre-baked density grid directly into a DataTexture + CPU sampler with zero canvas work. */
+export function buildWoodlandTextureFromDensity(grid: WoodlandDensityGrid, textureLimit: number) {
+  const { box, width, height, cells: density } = grid;
+  const sx = width / (box[2] - box[0]);
+  const sz = height / (box[3] - box[1]);
+  const stride = Math.max(1, Math.ceil(Math.max(width, height) / textureLimit));
+  const w = Math.ceil(width / stride);
+  const h = Math.ceil(height / stride);
+  let ground = density;
+  if (stride > 1) {
+    ground = new Uint8Array(w * h);
+    for (let z = 0; z < h; z++) {
+      for (let x = 0; x < w; x++) {
+        let sum = 0;
+        let count = 0;
+        for (let j = z * stride; j < Math.min((z + 1) * stride, height); j++) {
+          for (let i = x * stride; i < Math.min((x + 1) * stride, width); i++) {
+            sum += density[j * width + i];
+            count++;
+          }
+        }
+        ground[z * w + x] = Math.round(sum / count);
+      }
+    }
+  }
+  const texture = new THREE.DataTexture(ground, w, h, THREE.RedFormat);
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  const sample = (x: number, z: number) => {
+    const ix = Math.floor((x - box[0]) * sx);
+    const iz = Math.floor((z - box[1]) * sz);
+    return ix >= 0 && iz >= 0 && ix < width && iz < height ? density[iz * width + ix] / 255 : 0;
+  };
+  return { texture, box, sample };
+}
+
 /** Trees and terrain share the same coverage, including the holes in mapped woods. */
 export function buildWoodlandTexture(polygons: Woodland[], fallbackBox: Box, cover: TreeCover | null, textureLimit: number) {
   const box = cover?.box ?? fallbackBox;

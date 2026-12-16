@@ -1,5 +1,6 @@
 import type { Box } from './geo';
 import { loadGrid, type GridMeta, type TerrainMeta } from './data.ts';
+import type { DemSlot } from './opening-priority.ts';
 
 export class Grid {
   readonly meta:GridMeta;
@@ -44,12 +45,27 @@ export class Heightfield {
   constructor(far:Grid,near:Grid,regional?:Grid,outer?:Grid,campus?:Grid,sonobe?:Grid,nara?:Grid) {
     this.far=far;this.near=near;this.regional=regional;this.outer=outer;this.campus=campus;
     this.sonobe=sonobe;this.nara=nara;
-    if(nara)this.layers.push({grid:nara,margin:320});
-    if (sonobe) this.layers.push({grid:sonobe,margin:400});
-    if (outer) this.layers.push({ grid: far, margin: 300 });
-    this.layers.push({ grid: near, margin: 300 });
-    if (regional) this.layers.push({ grid: regional, margin: 120 });
-    if (campus) this.layers.push({ grid: campus, margin: 80 });
+    this.rebuildLayers();
+  }
+
+  private rebuildLayers() {
+    this.layers = [];
+    if(this.nara)this.layers.push({grid:this.nara,margin:320});
+    if (this.sonobe) this.layers.push({grid:this.sonobe,margin:400});
+    if (this.outer) this.layers.push({ grid: this.far, margin: 300 });
+    this.layers.push({ grid: this.near, margin: 300 });
+    if (this.regional) this.layers.push({ grid: this.regional, margin: 120 });
+    if (this.campus) this.layers.push({ grid: this.campus, margin: 80 });
+  }
+
+  /** Attach an optional DEM grid streamed after initial startup and refresh layer precedence. */
+  attachGrid(slot: 'regional' | 'outer' | 'campus' | 'sonobe' | 'nara', grid: Grid) {
+    this[slot] = grid;
+    this.rebuildLayers();
+  }
+
+  hasOuter() {
+    return Boolean(this.outer);
   }
 
   /** Structured cloning copies the elevation arrays to the worker without detaching the live terrain. */
@@ -101,6 +117,40 @@ export class Heightfield {
     out.z = nz / l;
     return out;
   }
+}
+
+export async function loadOpeningHeightfield(meta: TerrainMeta, slots: readonly DemSlot[]) {
+  const want = new Set<DemSlot>(slots);
+  const [far, near, regional, outer, campus, sonobe, nara] = await Promise.all([
+    loadGrid(meta.far),
+    loadGrid(meta.near),
+    want.has('arashiyama') && meta.arashiyama ? loadGrid(meta.arashiyama.elevation).catch(error => {
+      console.warn('Arashiyama elevation unavailable; using basin terrain', error);
+      return null;
+    }) : null,
+    want.has('outer') && meta.outer ? loadGrid(meta.outer).catch(error => {
+      console.warn('Outer elevation unavailable; retaining Kyoto basin', error);
+      return null;
+    }) : null,
+    want.has('kameokaCampus') && meta.kameokaCampus ? loadGrid(meta.kameokaCampus.elevation).catch(error => {
+      console.warn('Kameoka campus elevation unavailable; retaining outer terrain', error);
+      return null;
+    }) : null,
+    want.has('sonobe') && meta.sonobeElevation ? loadGrid(meta.sonobeElevation).catch(error => {
+      console.warn('Sonobe elevation unavailable; using outer terrain', error);
+      return null;
+    }) : null,
+    want.has('nara') && meta.naraElevation ? loadGrid(meta.naraElevation).catch(() => null) : null,
+  ]);
+  return new Heightfield(
+    new Grid(meta.far, far),
+    new Grid(meta.near, near),
+    regional && meta.arashiyama ? new Grid(meta.arashiyama.elevation, regional) : undefined,
+    outer && meta.outer ? new Grid(meta.outer, outer) : undefined,
+    campus && meta.kameokaCampus ? new Grid(meta.kameokaCampus.elevation, campus) : undefined,
+    sonobe && meta.sonobeElevation ? new Grid(meta.sonobeElevation, sonobe) : undefined,
+    nara && meta.naraElevation ? new Grid(meta.naraElevation, nara) : undefined,
+  );
 }
 
 export async function loadHeightfield(meta: TerrainMeta) {

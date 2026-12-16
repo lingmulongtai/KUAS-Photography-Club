@@ -1,8 +1,31 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import vercel from '@astrojs/vercel';
 import sitemap from '@astrojs/sitemap';
+
+function computeMapDataVersion() {
+  const hash = createHash('sha256');
+  const inputs = [
+    'public/kyoto/terrain.json',
+    'public/kyoto/regions.json',
+    'public/kyoto/buildings.json',
+    'public/kyoto/woodland-density-near.bin',
+    'public/kyoto/forest-biome-near.bin',
+    'public/sw.js',
+  ];
+  for (const rel of inputs) {
+    const file = fileURLToPath(new URL(rel, import.meta.url));
+    if (!existsSync(file)) continue;
+    hash.update(rel);
+    hash.update(readFileSync(file));
+  }
+  return hash.digest('hex').slice(0, 10);
+}
+
+const mapDataVersion = computeMapDataVersion();
 
 // Static site on Vercel. Everything is prerendered except the admin API (src/pages/api/admin/),
 // which runs as Vercel functions.
@@ -16,6 +39,9 @@ export default defineConfig({
   trailingSlash: 'ignore',
   build: { format: 'directory' },
   vite: {
+    define: {
+      __MAP_DATA_VERSION__: JSON.stringify(mapDataVersion),
+    },
     optimizeDeps: {
       exclude: ['img-auto-parallax', 'onnxruntime-web'],
     },
@@ -28,6 +54,18 @@ export default defineConfig({
     build: {
       // three.js is a large single dependency; it is only loaded by pages that use WebGL.
       chunkSizeWarningLimit: 900,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              // Keep Vite's preload helper and Rolldown's runtime out of optional ONNX/parallax chunks so home never imports onnxruntime-web.
+              { name: 'vite-preload-helper', test: /preload-helper/, priority: 45 },
+              { name: 'rolldown-runtime', test: /rolldown:runtime/, priority: 40 },
+              { name: 'onnxruntime-web', test: /node_modules[\\/](?:onnxruntime-web|img-auto-parallax)/, priority: 30 },
+            ],
+          },
+        },
+      },
     },
   },
 });

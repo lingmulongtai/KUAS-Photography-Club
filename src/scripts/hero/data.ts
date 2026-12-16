@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { fetchWithRetry, takeHeroAsset } from './startup-assets.ts';
+import { takeHeroAsset } from './startup-assets.ts';
+import { versionedAssetUrl } from './asset-cache.ts';
 import {expandGzip} from './gzip.ts';
 import {hasFrameBudget,yieldFrameWork} from './task-yield.ts';
 import { tryLoadKtx2Texture } from './ktx2-textures.ts';
@@ -101,8 +102,8 @@ export interface TerrainMeta {
 }
 
 /** An elevation grid in metres, decoded from decimetre deltas (see encode_heights in common.py). */
-export async function loadGrid(meta: GridMeta) {
-  const bytes = await loadBinary(meta.file);
+export async function loadGrid(meta: GridMeta, priority?: RequestPriority) {
+  const bytes = await loadBinary(meta.file, priority);
   return decodeElevationGrid(bytes, meta.nx, meta.nz);
 }
 
@@ -143,7 +144,7 @@ export async function decodedTexture(url:string,priority?:RequestPriority){
   };
   let texture:THREE.Texture;
   if(typeof createImageBitmap==='function'){
-    const res=await fetchWithRetry(url, priority ? { priority } : undefined);
+    const res=await takeHeroAsset(url, priority ? { priority } : undefined);
     if(!res.ok)throw new Error(url+' '+res.status);
     const blob=await res.blob();
     // WebGL unpack flags do not flip an ImageBitmap. Apply the same orientation as TextureLoader here.
@@ -158,7 +159,7 @@ export async function decodedTexture(url:string,priority?:RequestPriority){
       finally{URL.revokeObjectURL(objectUrl);}
     }
   }else{
-    texture=await loadImage(url);
+    texture=await loadImage(versionedAssetUrl(url));
   }
   texture.needsUpdate=true;
   return texture;

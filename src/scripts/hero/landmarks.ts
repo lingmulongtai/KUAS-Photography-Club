@@ -12,6 +12,7 @@ import {imperialPalace} from './imperial-palace';
 import {nijoCastle} from './nijo-castle';
 import {fushimiInari} from './fushimi-inari';
 import {byodoinParts} from './byodoin';
+import { yieldFrameWork } from './task-yield';
 
 /*
  * Landmarks the building data can't show properly, modelled at their real positions and sizes.
@@ -92,40 +93,38 @@ interface Placed {
   rotY?: number;
 }
 
-export const LANDMARKS: Record<string, Placed> = {
-  kyotoTower: { parts: kyotoTower(), ...KYOTO_TOWER_LOCATION },
-  toji: { parts: pagoda(5, 9.5, 6.6, 54.8, 12, WOOD, ROOF), x: -984, z: 2632 },
-  tojiKondo:{parts:templeHall(44.56,29.11,24.9,true),x:-1077.32,z:2578.44},
-  tojiKodo:{parts:templeHall(45.72,26.12,17.7),x:-1076.97,z:2534.76},
-  tojiJikido:{parts:templeHall(39.75,30.42,18.2),x:-1077.93,z:2443.75},
-  yasaka: { parts: pagoda(5, 6.4, 4.6, 46, 9.5, WOOD, ROOF), x: 1802, z: 560 },
-  kiyomizu: { parts: pagoda(3, 6.2, 4.8, 31, 8, VERMILION, [0.05, 0.032, 0.022]), lat: 34.9950586, lon: 135.7838348 },
-  heianTorii: { parts: torii(), lat: 35.0125663, lon: 135.7826821 },
-  heianShrine:{parts:heianShrine(),...HEIAN_CENTER},
-  goldenPavilion: { parts: goldenPavilion(), lat: 35.0395092, lon: 135.7284548 },
-  shishinden: { parts: shishinden(), lat: SPOTS.find(s=>s.id==='gosho')!.lat, lon: SPOTS.find(s=>s.id==='gosho')!.lon },
-  ryoanji: { parts: ryoanji(), lat: SPOTS.find(s=>s.id==='ryoanji')!.lat, lon: SPOTS.find(s=>s.id==='ryoanji')!.lon },
-  kiyomizuHall: { parts: kiyomizuHall(), lat: 34.9946668, lon: 135.7849382 },
-  togetsukyo: { parts: togetsukyo().map(part=>({...part,geo:part.geo.rotateY(-5.8*Math.PI/180).translate(0,2,0)})), lat: 35.01287125, lon: 135.67776225 },
-};
+function openingLandmarkFactories(): Array<[string, () => Placed]> {
+  return [
+    ['kyotoTower', () => ({ parts: kyotoTower(), ...KYOTO_TOWER_LOCATION })],
+    ['toji', () => ({ parts: pagoda(5, 9.5, 6.6, 54.8, 12, WOOD, ROOF), x: -984, z: 2632 })],
+    ['tojiKondo', () => ({ parts: templeHall(44.56, 29.11, 24.9, true), x: -1077.32, z: 2578.44 })],
+    ['tojiKodo', () => ({ parts: templeHall(45.72, 26.12, 17.7), x: -1076.97, z: 2534.76 })],
+    ['tojiJikido', () => ({ parts: templeHall(39.75, 30.42, 18.2), x: -1077.93, z: 2443.75 })],
+    ['yasaka', () => ({ parts: pagoda(5, 6.4, 4.6, 46, 9.5, WOOD, ROOF), x: 1802, z: 560 })],
+    ['kiyomizu', () => ({ parts: pagoda(3, 6.2, 4.8, 31, 8, VERMILION, [0.05, 0.032, 0.022]), lat: 34.9950586, lon: 135.7838348 })],
+    ['heianTorii', () => ({ parts: torii(), lat: 35.0125663, lon: 135.7826821 })],
+    ['heianShrine', () => ({ parts: heianShrine(), ...HEIAN_CENTER })],
+    ['goldenPavilion', () => ({ parts: goldenPavilion(), lat: 35.0395092, lon: 135.7284548 })],
+    ['shishinden', () => ({ parts: shishinden(), lat: SPOTS.find(s => s.id === 'gosho')!.lat, lon: SPOTS.find(s => s.id === 'gosho')!.lon })],
+    ['ryoanji', () => ({ parts: ryoanji(), lat: SPOTS.find(s => s.id === 'ryoanji')!.lat, lon: SPOTS.find(s => s.id === 'ryoanji')!.lon })],
+    ['kiyomizuHall', () => ({ parts: kiyomizuHall(), lat: 34.9946668, lon: 135.7849382 })],
+  ];
+}
 
-export function buildLandmarks(env: Env, hf: Heightfield,extraParts:Part[]=[]) {
-  const geos: THREE.BufferGeometry[] = [...extraParts,...fushimiInari((x,z)=>hf.height(x,z)),...byodoinParts((x,z)=>hf.height(x,z))].map(paint);
-  const positions: Record<string, THREE.Vector3> = {};
-  const sites:Record<string,Placed>={...LANDMARKS,...imperialPalace(),...nijoCastle()};
-  for (const [name, l] of Object.entries(sites)) {
-    const p = l.lat !== undefined ? toLocal(l.lat, l.lon!) : { x: l.x!, z: l.z! };
-    const y = hf.height(p.x, p.z);
-    positions[name] = new THREE.Vector3(p.x, y, p.z);
-    for (const part of l.parts) {
-      const g = paint(part);
-      if (l.rotY) g.rotateY(l.rotY);
-      g.translate(p.x, y, p.z);
-      geos.push(g);
-    }
-  }
-  const material = new THREE.ShaderMaterial({
-    uniforms: env,
+function buildLandmarkSites(): Record<string, Placed> {
+  const sites: Record<string, Placed> = {};
+  for (const [name, make] of openingLandmarkFactories()) sites[name] = make();
+  sites.togetsukyo = {
+    parts: togetsukyo().map(part => ({ ...part, geo: part.geo.rotateY(-5.8 * Math.PI / 180).translate(0, 2, 0) })),
+    lat: 35.01287125,
+    lon: 135.67776225,
+  };
+  return sites;
+}
+
+function createLandmarkMaterial(env: Env, fadeStart = -10) {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { ...env, uFadeStart: { value: fadeStart } },
     vertexShader: /* glsl */ `
       attribute vec3 aColor;
       attribute float aGlow;
@@ -145,11 +144,26 @@ export function buildLandmarks(env: Env, hf: Heightfield,extraParts:Part[]=[]) {
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      uniform float uFadeStart;
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vColor;
       varying float vGlow;
+      float landmarkBayer4(vec2 p){
+        vec2 q = mod(floor(p), 4.0);
+        int idx = int(q.y) * 4 + int(q.x);
+        float m = 0.0;
+        if (idx == 1) m = 8.0; else if (idx == 2) m = 2.0; else if (idx == 3) m = 10.0;
+        else if (idx == 4) m = 12.0; else if (idx == 5) m = 4.0; else if (idx == 6) m = 14.0; else if (idx == 7) m = 6.0;
+        else if (idx == 8) m = 3.0; else if (idx == 9) m = 11.0; else if (idx == 10) m = 1.0; else if (idx == 11) m = 9.0;
+        else if (idx == 12) m = 15.0; else if (idx == 13) m = 7.0; else if (idx == 14) m = 13.0; else if (idx == 15) m = 5.0;
+        return (m + 0.5) / 16.0;
+      }
       void main(){
+        if (uFadeStart >= 0.) {
+          float fade = clamp((uTime - uFadeStart) / .45, 0., 1.);
+          if (fade < .999 && landmarkBayer4(gl_FragCoord.xy) > fade) discard;
+        }
         vec3 n = normalize(vNormal);
         float sh = sunShadow(vWorld, n);
         vec3 col = shade(seasonalSurface(vColor,n,vWorld), n, vWorld, sh);
@@ -166,8 +180,16 @@ export function buildLandmarks(env: Env, hf: Heightfield,extraParts:Part[]=[]) {
       }
     `,
   });
-  // Group landmark parts into 2.5 km spatial clusters sharing one material so off-screen
-  // sites (e.g. Byodoin, Arashiyama, Kinkaku-ji) are frustum-culled instead of drawing all 142k tris.
+  mat.customProgramCacheKey = () => 'kyoto-landmarks';
+  return mat;
+}
+
+/** Group landmark parts into 2.5 km spatial clusters sharing one material for frustum culling. */
+function clusterLandmarkGeometries(
+  geos: THREE.BufferGeometry[],
+  material: THREE.Material,
+  groupName = 'kyoto-landmarks',
+): THREE.Group {
   const CLUSTER = 2500;
   const buckets = new Map<string, THREE.BufferGeometry[]>();
   for (const g of geos) {
@@ -186,17 +208,139 @@ export function buildLandmarks(env: Env, hf: Heightfield,extraParts:Part[]=[]) {
     if (!bucket) buckets.set(key, (bucket = []));
     bucket.push(g);
   }
-  const mesh = new THREE.Group();
-  mesh.name = 'kyoto-landmarks';
+  const group = new THREE.Group();
+  group.name = groupName;
   for (const [key, bucket] of buckets) {
     const merged = mergeGeometries(bucket);
     for (const g of bucket) g.dispose();
     if (!merged) continue;
     merged.computeBoundingSphere();
     const partMesh = new THREE.Mesh(merged, material);
-    partMesh.name = `kyoto-landmarks-${key}`;
-    mesh.add(partMesh);
+    partMesh.name = `${groupName}-${key}`;
+    group.add(partMesh);
   }
+  return group;
+}
+
+function appendPlacedSite(
+  name: string,
+  l: Placed,
+  hf: Heightfield,
+  geos: THREE.BufferGeometry[],
+  positions: Record<string, THREE.Vector3>,
+) {
+  const p = l.lat !== undefined ? toLocal(l.lat, l.lon!) : { x: l.x!, z: l.z! };
+  const y = hf.height(p.x, p.z);
+  positions[name] = new THREE.Vector3(p.x, y, p.z);
+  for (const part of l.parts) {
+    const g = paint(part);
+    if (l.rotY) g.rotateY(l.rotY);
+    g.translate(p.x, y, p.z);
+    geos.push(g);
+  }
+}
+
+export function buildLandmarks(env: Env, hf: Heightfield,extraParts:Part[]=[]) {
+  const geos: THREE.BufferGeometry[] = [...extraParts,...fushimiInari((x,z)=>hf.height(x,z)),...byodoinParts((x,z)=>hf.height(x,z))].map(paint);
+  const positions: Record<string, THREE.Vector3> = {};
+  const sites:Record<string,Placed>={...buildLandmarkSites(),...imperialPalace(),...nijoCastle()};
+  for (const [name, l] of Object.entries(sites)) appendPlacedSite(name, l, hf, geos, positions);
+  const mesh = clusterLandmarkGeometries(geos, createLandmarkMaterial(env), 'kyoto-landmarks');
+  return { mesh, positions };
+}
+
+/** Build skyline silhouette landmarks before first draw, yielding per site to prevent long tasks. */
+export async function buildOpeningLandmarksAsync(env: Env, hf: Heightfield) {
+  const geos: THREE.BufferGeometry[] = [];
+  const positions: Record<string, THREE.Vector3> = {};
+  const factories = openingLandmarkFactories();
+  let sliceStart = performance.now();
+  for (let i = 0; i < factories.length; i++) {
+    const [name, make] = factories[i];
+    appendPlacedSite(name, make(), hf, geos, positions);
+    const elapsed = performance.now() - sliceStart;
+    if (i + 1 < factories.length && elapsed >= 10) {
+      await yieldFrameWork(elapsed);
+      sliceStart = performance.now();
+    }
+  }
+  const mesh = clusterLandmarkGeometries(geos, createLandmarkMaterial(env), 'kyoto-landmarks-opening');
+  return { mesh, positions };
+}
+
+/**
+ * Stream complex ground-level and outer compounds (Fushimi Inari, Byodoin, Imperial Palace,
+ * Nijo Castle, Togetsukyo, street facades, Katsura Station) after hero:ready with smooth fade-in.
+ */
+export async function buildDeferredLandmarksAsync(
+  env: Env,
+  hf: Heightfield,
+  extraParts: Part[] = [],
+  fadeStart = -10,
+) {
+  const geos: THREE.BufferGeometry[] = [];
+  const positions: Record<string, THREE.Vector3> = {};
+  const sampleH = (x: number, z: number) => hf.height(x, z);
+  const tasks: Array<() => void> = [
+    () => { for (const p of extraParts) geos.push(paint(p)); },
+    () => { for (const p of fushimiInari(sampleH)) geos.push(paint(p)); },
+    () => { for (const p of byodoinParts(sampleH)) geos.push(paint(p)); },
+    () => {
+      appendPlacedSite('togetsukyo', {
+        parts: togetsukyo().map(part => ({ ...part, geo: part.geo.rotateY(-5.8 * Math.PI / 180).translate(0, 2, 0) })),
+        lat: 35.01287125,
+        lon: 135.67776225,
+      }, hf, geos, positions);
+    },
+    ...Object.entries(imperialPalace()).map(([name, l]) => () => appendPlacedSite(name, l, hf, geos, positions)),
+    ...Object.entries(nijoCastle()).map(([name, l]) => () => appendPlacedSite(name, l, hf, geos, positions)),
+  ];
+  for (let i = 0; i < tasks.length; i++) {
+    const t0 = performance.now();
+    tasks[i]();
+    if (i + 1 < tasks.length) await yieldFrameWork(performance.now() - t0);
+  }
+  const mat = createLandmarkMaterial(env, fadeStart);
+  const mesh = clusterLandmarkGeometries(geos, mat, 'kyoto-landmarks-deferred');
+  return {
+    mesh,
+    positions,
+    setFadeStart(t: number) {
+      mat.uniforms.uFadeStart.value = t;
+    },
+  };
+}
+
+/** Time-sliced full landmark builder kept for callers needing all landmarks in one clustered group. */
+export async function buildLandmarksAsync(env: Env, hf: Heightfield, extraParts: Part[] = []) {
+  const geos: THREE.BufferGeometry[] = [];
+  const positions: Record<string, THREE.Vector3> = {};
+  const sampleH = (x: number, z: number) => hf.height(x, z);
+  const tasks: Array<() => void> = [
+    () => { for (const p of extraParts) geos.push(paint(p)); },
+    () => { for (const p of fushimiInari(sampleH)) geos.push(paint(p)); },
+    () => { for (const p of byodoinParts(sampleH)) geos.push(paint(p)); },
+    ...openingLandmarkFactories().map(([name, make]) => () => appendPlacedSite(name, make(), hf, geos, positions)),
+    () => {
+      appendPlacedSite('togetsukyo', {
+        parts: togetsukyo().map(part => ({ ...part, geo: part.geo.rotateY(-5.8 * Math.PI / 180).translate(0, 2, 0) })),
+        lat: 35.01287125,
+        lon: 135.67776225,
+      }, hf, geos, positions);
+    },
+    ...Object.entries(imperialPalace()).map(([name, l]) => () => appendPlacedSite(name, l, hf, geos, positions)),
+    ...Object.entries(nijoCastle()).map(([name, l]) => () => appendPlacedSite(name, l, hf, geos, positions)),
+  ];
+  let sliceStart = performance.now();
+  for (let i = 0; i < tasks.length; i++) {
+    tasks[i]();
+    const elapsed = performance.now() - sliceStart;
+    if (i + 1 < tasks.length && elapsed >= 12) {
+      await yieldFrameWork(elapsed);
+      sliceStart = performance.now();
+    }
+  }
+  const mesh = clusterLandmarkGeometries(geos, createLandmarkMaterial(env), 'kyoto-landmarks');
   return { mesh, positions };
 }
 

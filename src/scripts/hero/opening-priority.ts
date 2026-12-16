@@ -3,6 +3,27 @@ import type { ViewDef } from './views';
 
 export type LoadTier = 'opening' | 'afterOpen' | 'onInteract';
 
+export type DemSlot = 'far' | 'near' | 'arashiyama' | 'outer' | 'kameokaCampus' | 'sonobe' | 'nara';
+
+export type PostOpenStage =
+  | 'opening-foreground'
+  | 'outer-basin'
+  | 'regional-scenery'
+  | 'distant-overviews';
+
+export interface OpeningStartupPlan {
+  /** DEM grids required before the first frame can be drawn cleanly for this viewpoint. */
+  openingDems: DemSlot[];
+  /** Optional DEM grids streamed in priority order after hero:ready. */
+  deferredDems: DemSlot[];
+  /** Whether the compact 20x18 km pre-baked near woodland/biome grids cover the opening view. */
+  useNearForestGrids: boolean;
+  /** Whether outer Kansai aerial imagery is visible at opening and must be fetched before ready. */
+  loadOuterPhotoAtOpen: boolean;
+  /** Ordered post-open streaming stages (lower index = higher priority). */
+  postOpenStages: readonly PostOpenStage[];
+}
+
 export interface OpeningPriorities {
   south: LoadTier;
   yamashina: LoadTier;
@@ -18,6 +39,25 @@ const RAD = Math.PI / 180;
 const CONE_HALF_DEG = 50;
 // Beyond 6 km the lightweight overview LODs hold the horizon until resident surveys stream in after open.
 const NEAR_CUTOFF_M = 6000;
+
+/** Bounds of the pre-baked near-basin woodland density & biome grids (public/kyoto/*-near.bin). */
+export const NEAR_FOREST_BOX: Box = [-11000, -8000, 9000, 10000];
+/** Bounds of terrain-far.bin (30 m Kyoto basin DEM). */
+export const FAR_DEM_BOX: Box = [-21000, -13000, 9000, 14000];
+
+export const DEM_BOXES = {
+  arashiyama: [-10500, -3200, -6500, 800] as Box,
+  kameokaCampus: [-19500, 300, -18100, 1900] as Box,
+} as const;
+
+export const POST_OPEN_STAGES: readonly PostOpenStage[] = [
+  'opening-foreground',
+  'outer-basin',
+  'regional-scenery',
+  'distant-overviews',
+] as const;
+
+const OPTIONAL_DEM_ORDER: readonly DemSlot[] = ['outer', 'arashiyama', 'kameokaCampus', 'sonobe', 'nara'];
 
 export const SURROUNDING_BOXES = {
   south: [-9000, 6200, 4600, 19000] as Box,
@@ -78,5 +118,39 @@ export function openingPriorities(view: Pick<ViewDef, 'eye' | 'bearing'>): Openi
     eastBackdrop: tierFor(eye, bearing, SURROUNDING_BOXES.eastBackdrop),
     // Lake Biwa has no overview LOD fallback, so load before open whenever it lies in the forward cone.
     biwa: tierFor(eye, bearing, SURROUNDING_BOXES.biwa, true),
+  };
+}
+
+function insideWithMargin(p: { x: number; z: number }, box: Box, margin: number): boolean {
+  return p.x >= box[0] + margin && p.x <= box[2] - margin && p.z >= box[1] + margin && p.z <= box[3] - margin;
+}
+
+/**
+ * Decide which DEM grids and forest masks are required before first frame vs streamed after hero:ready.
+ * Shogunzuka and central Kyoto views open cleanly with far+near DEMs and the 20x18 km pre-baked near
+ * woodland/biome grids, then stream outer Kansai terrain/imagery and distant DEMs right after ready.
+ */
+export function openingStartupPlan(view: Pick<ViewDef, 'eye' | 'bearing'>): OpeningStartupPlan {
+  const { eye, bearing } = view;
+  const openingDems: DemSlot[] = ['far', 'near'];
+  const arashiyamaVis = boxVisibility(eye, bearing, DEM_BOXES.arashiyama);
+  if (arashiyamaVis.inCone && arashiyamaVis.minDist < NEAR_CUTOFF_M) openingDems.push('arashiyama');
+  const kameokaVis = boxVisibility(eye, bearing, DEM_BOXES.kameokaCampus);
+  if (kameokaVis.inCone && kameokaVis.minDist < NEAR_CUTOFF_M) openingDems.push('kameokaCampus');
+  const ahead10km = {
+    x: eye.x + Math.sin(bearing * RAD) * 10000,
+    z: eye.z - Math.cos(bearing * RAD) * 10000,
+  };
+  const needOuter = !insideWithMargin(eye, FAR_DEM_BOX, 3000) || !insideWithMargin(ahead10km, FAR_DEM_BOX, 0);
+  if (needOuter) openingDems.push('outer');
+  const openingSet = new Set<DemSlot>(openingDems);
+  const deferredDems = OPTIONAL_DEM_ORDER.filter(slot => !openingSet.has(slot));
+  const useNearForestGrids = insideWithMargin(eye, NEAR_FOREST_BOX, 1500);
+  return {
+    openingDems,
+    deferredDems,
+    useNearForestGrids,
+    loadOuterPhotoAtOpen: needOuter,
+    postOpenStages: POST_OPEN_STAGES,
   };
 }

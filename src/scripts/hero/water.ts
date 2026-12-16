@@ -85,6 +85,96 @@ export function* waterSteps(env: Env, hf: Heightfield, lines: LineFeature[], roa
   return mesh;
 }
 
+export interface WaterGeometryBuffers {
+  pos: Float32Array;
+  stable: Float32Array;
+  profiles: Float32Array;
+}
+
+/** Pure geometry builder for water surfaces (worker-safe, zero DOM/WebGL). */
+export function buildWaterBuffers(
+  hf: Pick<Heightfield, 'height'>,
+  lines: LineFeature[],
+  regionalEdge = 18,
+  channel?: Pick<KamoChannel, 'owns' | 'surface' | 'stability'>,
+  regionalSurface = false,
+): WaterGeometryBuffers {
+  const pos: number[] = [];
+  const stable: number[] = [];
+  const profiles: number[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const f = lines[i];
+    if (f.kind !== LINE.water) continue;
+    const ring = toVec(f.pts);
+    const profile = waterProfile(ring, f.attr);
+    const holes: THREE.Vector2[][] = [];
+    while (i + 1 < lines.length && lines[i + 1].kind === LINE.waterHole) holes.push(toVec(lines[++i].pts));
+    if (ring.length < 3) continue;
+    let all: { x: number; y: number }[] = ring.concat(...holes);
+    let tris: number[][];
+    try {
+      tris = THREE.ShapeUtils.triangulateShape(ring, holes);
+    } catch {
+      continue;
+    }
+    if (regionalSurface || f.attr === 1 || f.attr === 2) {
+      let refined;
+      for (const edge of [regionalEdge, regionalEdge * 2, regionalEdge * 4]) {
+        try {
+          const gen = refineWaterSurfaceSteps(
+            all,
+            tris,
+            edge,
+            40000,
+            f.attr === 1 ? { x: senkoji.x, y: senkoji.z } : undefined,
+            regionalSurface && edge <= 36 ? (x, z) => hf.height(x, z) : undefined,
+          );
+          for (;;) {
+            const s = gen.next();
+            if (s.done) { refined = s.value; break; }
+          }
+          break;
+        } catch { /* retry coarser */ }
+      }
+      if (refined) { all = refined.points; tris = refined.triangles; }
+    }
+    for (const t of tris) {
+      const [a, b, c] = t.map((k) => all[k]);
+      const up = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) < 0;
+      for (const k of up ? t : [t[0], t[2], t[1]]) {
+        const p = all[k];
+        const ground = hf.height(p.x, p.y);
+        const fixed = channel && channel.owns(f.pts);
+        pos.push(p.x, fixed ? channel.surface(p.x, p.y, ground) : ground + 0.4, p.y);
+        stable.push(fixed ? channel.stability(p.x, p.y) : 0);
+        profiles.push(...profile);
+      }
+    }
+  }
+  return {
+    pos: new Float32Array(pos),
+    stable: new Float32Array(stable),
+    profiles: new Float32Array(profiles),
+  };
+}
+
+/** Wrap prebuilt/worker water buffers into a Three.js mesh in <1 ms on the main thread. */
+export function meshFromWaterBuffers(
+  env: Env,
+  roads: WaterRoads,
+  buffers: WaterGeometryBuffers,
+  regionalSurface = false,
+): THREE.Mesh {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(buffers.pos, 3));
+  geo.setAttribute('aStable', new THREE.BufferAttribute(buffers.stable, 1));
+  geo.setAttribute('aWater', new THREE.BufferAttribute(buffers.profiles, 3));
+  releaseGeometryOnUpload(geo, { skipBounds: true });
+  const mesh = new THREE.Mesh(geo, waterMaterial(env, roads, regionalSurface ? 0.35 : 30));
+  mesh.frustumCulled = false;
+  return mesh;
+}
+
 // The river's main axis follows the length-weighted orientation of its banks.
 export function waterProfile(ring:readonly {x:number;y:number}[],attr:number):[number,number,number]{
   let xx=0,xy=0,yy=0,perimeter=0,area=0;

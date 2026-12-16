@@ -718,6 +718,111 @@ export function* buildSacredBlockSteps(records: readonly SacredBuilding[], groun
   return group;
 }
 
+export interface SacredBlockBuffer {
+  pos: Float32Array;
+  nrm: Float32Array;
+  surfaces: Uint8Array;
+  box: [number, number, number, number, number, number];
+  sphere: [number, number, number, number];
+}
+
+export interface SacredBlockBuffersResult {
+  blocks: SacredBlockBuffer[];
+  palette: Float32Array;
+  paletteCount: number;
+}
+
+/** Build flat typed-array buffers for all sacred blocks (worker-safe, zero DOM/WebGL). */
+export function buildSacredBlockBuffers(
+  records: readonly SacredBuilding[],
+  ground: (x: number, z: number) => number,
+): SacredBlockBuffersResult {
+  const grouped = new Map<string, SacredBuilding[]>();
+  for (const building of records) {
+    const key = `${Math.floor(building.x / 1000)},${Math.floor(building.z / 1000)}`;
+    const list = grouped.get(key);
+    if (list) list.push(building);
+    else grouped.set(key, [building]);
+  }
+  const blocks: SacredBlockBuffer[] = [];
+  const builder = new SacredBuilder();
+  for (const list of grouped.values()) {
+    const steps = builder.buildSteps(list, ground, true, 'full');
+    let geometry: THREE.BufferGeometry | null;
+    for (;;) {
+      const s = steps.next();
+      if (s.done) { geometry = s.value; break; }
+    }
+    if (!geometry) continue;
+    const pos = geometry.getAttribute('position').array as Float32Array;
+    const nrm = geometry.getAttribute('normal').array as Float32Array;
+    const surfaces = geometry.getAttribute('aSurfaceIndex').array as Uint8Array;
+    const b = geometry.boundingBox!;
+    const sp = geometry.boundingSphere!;
+    blocks.push({
+      pos,
+      nrm,
+      surfaces,
+      box: [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z],
+      sphere: [sp.center.x, sp.center.y, sp.center.z, sp.radius],
+    });
+  }
+  return {
+    blocks,
+    palette: surfaceUniform.value.slice(0, surfaceCount * 4),
+    paletteCount: surfaceCount,
+  };
+}
+
+/** Reassemble worker-built sacred block buffers on the main thread and merge any new surface palette entries. */
+export function groupFromSacredBlockBuffers(
+  data: SacredBlockBuffersResult,
+  material: THREE.Material,
+): THREE.Group {
+  const remap = new Uint8Array(data.paletteCount);
+  for (let i = 0; i < data.paletteCount; i++) {
+    const r = data.palette[i * 4];
+    const g = data.palette[i * 4 + 1];
+    const b = data.palette[i * 4 + 2];
+    const glow = Math.fround(data.palette[i * 4 + 3]);
+    // Match against existing canonical palette swatches so main-thread and worker share indices.
+    let colorIdx = -1;
+    for (let p = 0; p < palette.length; p++) {
+      const rgb = palette[p].rgb;
+      if (Math.abs(rgb[0] - r) < 1e-5 && Math.abs(rgb[1] - g) < 1e-5 && Math.abs(rgb[2] - b) < 1e-5) {
+        colorIdx = p;
+        break;
+      }
+    }
+    if (colorIdx < 0) colorIdx = swatch(r, g, b);
+    remap[i] = surfaceIndex(colorIdx, glow);
+  }
+  let needsRemap = false;
+  for (let i = 0; i < data.paletteCount; i++) {
+    if (remap[i] !== i) { needsRemap = true; break; }
+  }
+  const group = new THREE.Group();
+  for (const block of data.blocks) {
+    if (needsRemap) {
+      for (let i = 0; i < block.surfaces.length; i++) block.surfaces[i] = remap[block.surfaces[i]];
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(block.pos, 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(block.nrm, 3));
+    geometry.setAttribute('aSurfaceIndex', new THREE.BufferAttribute(block.surfaces, 1));
+    geometry.boundingBox = new THREE.Box3(
+      new THREE.Vector3(block.box[0], block.box[1], block.box[2]),
+      new THREE.Vector3(block.box[3], block.box[4], block.box[5]),
+    );
+    geometry.boundingSphere = new THREE.Sphere(
+      new THREE.Vector3(block.sphere[0], block.sphere[1], block.sphere[2]),
+      block.sphere[3],
+    );
+    group.add(new THREE.Mesh(geometry, material));
+  }
+  return group;
+}
+
 export interface SacredLodController {
   group: THREE.Group;
   updateLod(eye: { x: number; y: number; z: number }, options?: SacredLodOptions): boolean;
