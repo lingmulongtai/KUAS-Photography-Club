@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { freezeStaticObject } from './static-scene';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
 import type { Heightfield } from './heightfield';
@@ -442,7 +443,7 @@ export function createForest(
     return m;
   };
 
-  const group = new THREE.Group();
+  const group = freezeStaticObject(new THREE.Group());
   let shadowBox: Box | null = null;
   const applyShadowLayer = (mesh: THREE.Mesh, box: Box) => {
     if (!shadowBox || boxesOverlap(box, shadowBox, SHADOW_MARGIN)) {
@@ -616,7 +617,7 @@ export function createForest(
       applyShadowLayer(mesh, box);
       extraMeshes.push({ mesh, box });
       extraCount += b.count;
-      group.add(mesh);
+      group.add(freezeStaticObject(mesh));
     }
   }
 
@@ -818,7 +819,7 @@ export function createForest(
       rec.active = true;
       for (let i = 0; i < rec.meshes.length; i++) {
         if (applyShadowLayer(rec.meshes[i], rec.box)) shadowTouched = true;
-        group.add(rec.meshes[i]);
+        group.add(freezeStaticObject(rec.meshes[i]));
       }
       count += rec.count;
       activeChunks.set(rec.key, rec);

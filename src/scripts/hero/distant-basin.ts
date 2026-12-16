@@ -6,6 +6,7 @@ import type {Env} from './env';
 import {BUILDINGS_BOX} from './geo';
 import {buildSouthOverview,overviewBatch,type OverviewBuilding} from './south-overview';
 import {releaseAttributeOnUpload} from './geometry-memory.ts';
+import {freezeStaticObject} from './static-scene.ts';
 
 type Survey=Awaited<ReturnType<typeof loadBuildings>>;
 
@@ -55,7 +56,7 @@ export function horizonBatches(env:Env,bytes:Uint8Array<ArrayBuffer>){
 /** Keep Kyoto's measured skyline on the horizon after individual houses become subpixel. */
 export function distantBasin(env:Env,scene:THREE.Scene,ground:(x:number,z:number)=>number,
   prepare:(model:THREE.Object3D)=>Promise<unknown>){
-  const detail=new THREE.Group(),horizon=new THREE.Group();
+  const detail=new THREE.Group(),horizon=freezeStaticObject(new THREE.Group());
   detail.name='kyoto-basin-detail';horizon.name='kyoto-basin-horizon';
   horizon.visible=false;
   scene.add(detail,horizon);
@@ -72,7 +73,7 @@ export function distantBasin(env:Env,scene:THREE.Scene,ground:(x:number,z:number
         if(blocks.length){
           const {mesh}=await buildSouthOverview(env,blocks,ground);
           await prepare(mesh);
-          horizon.add(mesh);
+          horizon.add(freezeStaticObject(mesh));
         }
         pendingBlocks.shift();
       }
@@ -93,6 +94,7 @@ export function distantBasin(env:Env,scene:THREE.Scene,ground:(x:number,z:number
       const batches=horizonBatches(env,bytes);
       try{
         await prepare(batches[0]);
+        for(const b of batches)freezeStaticObject(b);
         horizon.add(...batches);
         archived=ready=true;pendingBlocks.length=0;
       }catch(error){

@@ -2,8 +2,27 @@ import * as THREE from 'three';
 import { nextAnimationFrame } from './task-yield.ts';
 
 const CHUNK_THRESHOLD_PIXELS = 512 * 512;
+const DEFAULT_SLICE_PIXELS = 512 * 512;
 /** Per-frame upload budget for streamed uncompressed ImageBitmap tiles (~512 KB RGBA/frame). */
 export const STREAM_SLICE_PIXELS = 128 * 1024;
+
+type DynamicNumber = number | (() => number);
+
+export interface UploadPhotoOptions {
+  /** Animation frames to yield between sub-image slices (default 1; >1 spreads work during flight). */
+  paceFrames?: DynamicNumber;
+  /** Minimum wall-clock milliseconds between sub-image slices across the renderer (default 0). */
+  minSliceIntervalMs?: DynamicNumber;
+  /** Maximum pixels uploaded per copyTextureToTexture slice (default 512*512). */
+  slicePixels?: DynamicNumber;
+}
+
+const rendererLastSliceAt = new WeakMap<object, number>();
+
+function resolveNumber(value: DynamicNumber | undefined, fallback: number): number {
+  const raw = typeof value === 'function' ? value() : value;
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback;
+}
 
 /** Compute how many scanline rows fit inside the per-frame upload pixel budget. */
 export function computeUploadSliceRows(width: number, slicePixels = STREAM_SLICE_PIXELS): number {
@@ -33,7 +52,12 @@ export function hasValidSource(texture: THREE.Texture): boolean {
 }
 
 /** Keep the original bitmap for context restoration. Publish the texture after its full mip chain exists. */
-export async function uploadPhoto(renderer:THREE.WebGLRenderer,texture:THREE.Texture,needed:()=>boolean){
+export async function uploadPhoto(
+  renderer:THREE.WebGLRenderer,
+  texture:THREE.Texture,
+  needed:()=>boolean,
+  options?:UploadPhotoOptions,
+){
   if(!needed()||!hasValidSource(texture))return;
   let disposed=false;
   const onDispose=()=>{disposed=true;};
@@ -60,18 +84,32 @@ export async function uploadPhoto(renderer:THREE.WebGLRenderer,texture:THREE.Tex
       if(!canUpload())return;
       renderer.initTexture(texture);
     }finally{texture.source.dataReady=true;}
-    const generate=texture.generateMipmaps,rows=computeUploadSliceRows(width);
+    const generate=texture.generateMipmaps;
     const offset=new THREE.Vector2(),region=new THREE.Box2();
     const source=new THREE.Texture(image);
     try{
-      for(let y=0;y<height;y+=rows){
-        await nextAnimationFrame();
-        if(!canUpload())return;
+      for(let y=0;y<height;){
+        const paceFrames=Math.max(1,Math.round(resolveNumber(options?.paceFrames,1)));
+        for(let step=0;step<paceFrames;step++){
+          await nextAnimationFrame();
+          if(!canUpload())return;
+        }
+        while(true){
+          const minInterval=Math.max(0,resolveNumber(options?.minSliceIntervalMs,0));
+          const lastAt=rendererLastSliceAt.get(renderer)??-Infinity;
+          if(minInterval<=0 || performance.now()-lastAt>=minInterval)break;
+          await nextAnimationFrame();
+          if(!canUpload())return;
+        }
+        const slicePixels=Math.max(64*64,Math.round(resolveNumber(options?.slicePixels,DEFAULT_SLICE_PIXELS)));
+        const rows=computeUploadSliceRows(width,slicePixels);
         const sliceHeight=Math.min(rows,height-y);
         // Both textures use the already flipped bitmap, so row zero is the southern edge.
         region.min.set(0,y);region.max.set(width,y+sliceHeight);
         texture.generateMipmaps=generate && y+sliceHeight===height;
+        rendererLastSliceAt.set(renderer,performance.now());
         renderer.copyTextureToTexture(source,texture,region,offset.set(0,y));
+        y+=sliceHeight;
       }
     }catch{
       if(!canUpload())return;
@@ -84,7 +122,12 @@ export async function uploadPhoto(renderer:THREE.WebGLRenderer,texture:THREE.Tex
 }
 
 /** Pre-upload every unique texture referenced by an offscreen model across animation frames. */
-export async function uploadObjectTextures(renderer:THREE.WebGLRenderer,root:THREE.Object3D,needed:()=>boolean){
+export async function uploadObjectTextures(
+  renderer:THREE.WebGLRenderer,
+  root:THREE.Object3D,
+  needed:()=>boolean,
+  options?:UploadPhotoOptions,
+){
   const textures=new Set<THREE.Texture>();
   root.traverse(obj=>{
     if(!(obj instanceof THREE.Mesh))return;
@@ -115,7 +158,7 @@ export async function uploadObjectTextures(renderer:THREE.WebGLRenderer,root:THR
       await nextAnimationFrame();
       if(!needed())return;
       if(disposed.has(texture)||!hasValidSource(texture))continue;
-      await uploadPhoto(renderer,texture,()=>!disposed.has(texture)&&needed());
+      await uploadPhoto(renderer,texture,()=>!disposed.has(texture)&&needed(),options);
     }
   }finally{
     for(const [texture,onDispose] of listeners)texture.removeEventListener('dispose',onDispose);

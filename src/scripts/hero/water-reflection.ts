@@ -35,6 +35,25 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+export interface PlanarReflectionPolicyInput {
+  enabled: boolean;
+  quality: number;
+  birdFlying?: boolean;
+  cameraFlight?: boolean;
+  hasSite: boolean;
+}
+
+/** Disable the costly second-scene planar reflection pass during bird flight or camera flights; fall back to procedural sky/shore reflection. */
+export function shouldRenderPlanarReflection({
+  enabled,
+  quality,
+  birdFlying = false,
+  cameraFlight = false,
+  hasSite,
+}: PlanarReflectionPolicyInput): boolean {
+  return enabled && quality >= 0.75 && !birdFlying && !cameraFlight && hasSite;
+}
+
 export function pickReflectionSite(
   pos: { x: number; y: number; z: number },
   forwardY: number,
@@ -194,6 +213,7 @@ export function createWaterReflection(
       pixelRatio: number,
       ground: (x: number, z: number) => number,
       enabled = true,
+      birdFlying = false,
     ) {
       frameCount++;
       camera.getWorldDirection(_fwd);
@@ -225,9 +245,18 @@ export function createWaterReflection(
         lastFwdZ = _fwd.z;
       }
 
-      if (!enabled || quality < 0.75 || !picked) {
-        env.uPlanarMix.value = 0;
-        env.uPlanarTex.value = EMPTY_PLANAR_TEX;
+      if (!shouldRenderPlanarReflection({ enabled, quality, birdFlying, hasSite: Boolean(picked) })) {
+        // Cross-fade smoothly into procedural environment/sky reflection without rendering a second pass.
+        if (birdFlying && target && picked && env.uPlanarMix.value > 0.01) {
+          env.uPlanarMix.value = Math.max(0, env.uPlanarMix.value - 0.12);
+          if (env.uPlanarMix.value <= 0.01) {
+            env.uPlanarMix.value = 0;
+            env.uPlanarTex.value = EMPTY_PLANAR_TEX;
+          }
+        } else {
+          env.uPlanarMix.value = 0;
+          env.uPlanarTex.value = EMPTY_PLANAR_TEX;
+        }
         lastSiteId = siteId;
         return;
       }
@@ -235,9 +264,9 @@ export function createWaterReflection(
       const maxH = Math.max(180, Math.round((runtimeMaxWidth * 9) / 16));
       const rtW = Math.max(160, Math.min(runtimeMaxWidth, Math.round(width * pixelRatio * runtimeScale)));
       const rtH = Math.max(90, Math.min(maxH, Math.round(height * pixelRatio * runtimeScale)));
-      const needRender = !target || targetW !== rtW || targetH !== rtH || camMoved || sunMoved || siteId !== lastSiteId || (frameCount & 1) === 0;
+      const needRender = !target || targetW !== rtW || targetH !== rtH || camMoved || sunMoved || siteId !== lastSiteId || frameCount % 6 === 0;
       const rt = ensureTarget(rtW, rtH);
-      const planeY = picked.site.y;
+      const planeY = picked!.site.y;
 
       if (needRender) {
         _virtualCam.fov = camera.fov;
@@ -305,8 +334,8 @@ export function createWaterReflection(
 
       env.uPlanarTex.value = rt.texture;
       env.uPlanarPlaneY.value = planeY;
-      env.uPlanarTol.value = picked.site.heightTol;
-      env.uPlanarMix.value = picked.site.maxMix * picked.weight;
+      env.uPlanarTol.value = picked!.site.heightTol;
+      env.uPlanarMix.value = picked!.site.maxMix * picked!.weight;
     },
     invalidate() {
       target?.dispose();

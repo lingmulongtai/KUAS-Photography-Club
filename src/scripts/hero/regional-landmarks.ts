@@ -8,6 +8,7 @@ import {toLocal} from './geo';
 import type {Env} from './env';
 import {SURVEY_DISTRICTS,surveyFacadeMaterial} from './survey-facade';
 import {prepareLandmarkNight} from './landmark-night';
+import {freezeStaticObject} from './static-scene';
 import {getSharedKtx2Loader} from './ktx2-textures';
 
 interface Record {id:string;lon:number;lat:number;file:string;rings:Ring[];approaches?:Ring[]}
@@ -76,6 +77,7 @@ export async function regionalLandmarks(scene:THREE.Scene,env:Env,_lights:{sun:T
       if(uploadModel)await uploadModel(model,()=>!request.signal.aborted);
       if(request.signal.aborted)return;
       model.name=r.id;
+      freezeStaticObject(model);
       scene.add(model);r.group=model;revision++;
     }catch(error){
       if(!request.signal.aborted){

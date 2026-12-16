@@ -16,6 +16,35 @@ export interface RegionalPhotoOptions {
   coveredZoom?: number;
   /** True while flying to a destination or orbiting a fixed landmark: never drop zoom due to camera motion. */
   prefetch?: boolean;
+  /** True during continuous bird flight: throttle sheet churn and skip high-altitude z16/z17 rebuilds. */
+  birdFlying?: boolean;
+}
+
+export interface RegionalPhotoSchedule {
+  debounceSec: number;
+  minIntervalSec: number;
+  skipClose: boolean;
+}
+
+/** Decide orthophoto recenter debounce, cooldown, and close-sheet eligibility for current flight speed/altitude. */
+export function selectRegionalPhotoSchedule(params: {
+  birdFlying?: boolean;
+  speedMps?: number;
+  altitudeM?: number;
+  prefetch?: boolean;
+}): RegionalPhotoSchedule {
+  if (params.prefetch) return { debounceSec: 0.12, minIntervalSec: 0, skipClose: false };
+  if (params.birdFlying) {
+    return {
+      debounceSec: 0.6,
+      minIntervalSec: 2.0,
+      skipClose: (params.altitudeM ?? 0) > 180,
+    };
+  }
+  if ((params.speedMps ?? 0) > 25) {
+    return { debounceSec: 0.35, minIntervalSec: 1.0, skipClose: false };
+  }
+  return { debounceSec: 0.12, minIntervalSec: 0, skipClose: false };
 }
 
 const TILE_PX = 256;
@@ -183,6 +212,7 @@ interface PhotoLayerState {
   candidate: string;
   since: number;
   retryAt: number;
+  lastStartAt: number;
 }
 
 function createLayerState(): PhotoLayerState {
@@ -198,6 +228,7 @@ function createLayerState(): PhotoLayerState {
     candidate: '',
     since: 0,
     retryAt: 0,
+    lastStartAt: -Infinity,
   };
 }
 
@@ -329,14 +360,15 @@ export function regionalPhoto(
     now: number,
     recenterThreshold: number,
     abortThreshold: number,
+    debounceSec = 0.12,
+    minIntervalSec = 0,
   ) {
     const [cx, cy] = tileXY(lon, lat, zoom).map(Math.floor);
+    const activeTileDist = state.active && state.activeZoom === zoom
+      ? Math.max(Math.abs(cx - state.activeCx), Math.abs(cy - state.activeCy))
+      : Infinity;
     // Keep existing crisp coverage if target is still well inside the active sheet at the same zoom.
-    if (
-      state.active &&
-      state.activeZoom === zoom &&
-      Math.max(Math.abs(cx - state.activeCx), Math.abs(cy - state.activeCy)) < recenterThreshold
-    ) {
+    if (activeTileDist < recenterThreshold) {
       return;
     }
     // Never abort a nearly-compatible in-flight fetch while orbiting or gently turning.
@@ -347,12 +379,16 @@ export function regionalPhoto(
     ) {
       return;
     }
+    // During continuous flight, avoid kicking off back-to-back texture uploads while the target is still on the active sheet.
+    if (minIntervalSec > 0 && activeTileDist <= radius && now - state.lastStartAt < minIntervalSec) {
+      return;
+    }
     const key = `${zoom}/${radius}/${cx}/${cy}`;
     if (state.candidate !== key) {
       state.candidate = key;
       state.since = now;
     }
-    if (state.inFlightKey === key || now - state.since < 0.12 || now < state.retryAt) return;
+    if (state.inFlightKey === key || now - state.since < debounceSec || now < state.retryAt) return;
     state.controller?.abort();
     state.controller = new AbortController();
     const signal = state.controller.signal;
@@ -360,6 +396,7 @@ export function regionalPhoto(
     state.inFlightZoom = zoom;
     state.inFlightCx = cx;
     state.inFlightCy = cy;
+    state.lastStartAt = now;
     void prepare(state, notify, cx, cy, zoom, radius, signal).catch(() => {
       if (!signal.aborted) {
         state.inFlightKey = '';
@@ -405,10 +442,19 @@ export function regionalPhoto(
       });
       return;
     }
-    if (now > lastTime && !options.prefetch && Math.hypot(x - lastX, z - lastZ) > (now - lastTime) * 750) {
+    const speedMps = now > lastTime && Number.isFinite(lastX)
+      ? Math.hypot(x - lastX, z - lastZ) / Math.max(0.05, now - lastTime)
+      : 0;
+    if (now > lastTime && !options.prefetch && speedMps > 750) {
       fastUntil = now + 0.7;
     }
     lastX = x; lastZ = z; lastTime = now;
+    const schedule = selectRegionalPhotoSchedule({
+      birdFlying: options.birdFlying,
+      speedMps,
+      altitudeM: height,
+      prefetch: options.prefetch,
+    });
     const maxZoom = options.maxZoom ?? 17;
     const closeZoom = selectRegionalPhotoZoom(height, now < fastUntil, maxZoom, !!options.prefetch, options.z17MaxAlt ?? 220);
     const coveredZoom = options.coveredZoom ?? 0;
@@ -416,14 +462,26 @@ export function regionalPhoto(
     // 1. Always maintain a wide 5–7 km z15 mid-range backdrop unless a local district covers z15+.
     if (onMidChange) {
       if (coveredZoom >= 15) clearLayer(mid, onMidChange);
-      else requestLayer(mid, onMidChange, lon, lat, 15, midRadius, now, midRadius, midRadius + 1);
+      else requestLayer(mid, onMidChange, lon, lat, 15, midRadius, now, midRadius, midRadius + 1, schedule.debounceSec, schedule.minIntervalSec);
     }
 
     // 2. Load the sharper close-up sheet (z16 or z17, up to 3.5 km wide) right over the active focus area.
-    if (coveredZoom >= closeZoom || (onMidChange && closeZoom <= 15)) {
+    if (schedule.skipClose || coveredZoom >= closeZoom || (onMidChange && closeZoom <= 15)) {
       clearLayer(close, onCloseChange);
       return;
     }
-    requestLayer(close, onCloseChange, lon, lat, closeZoom, radius, now, Math.max(1, radius - 1), radius);
+    requestLayer(
+      close,
+      onCloseChange,
+      lon,
+      lat,
+      closeZoom,
+      radius,
+      now,
+      Math.max(1, radius - 1),
+      radius,
+      schedule.debounceSec,
+      schedule.minIntervalSec,
+    );
   };
 }
