@@ -1405,8 +1405,8 @@ export function createHero(
       update(detailRegion);overviews.push(update);
       // Compile first: drawing a never-linked program blocks the frame on its link (1-2 s on D3D11 the first time a user explores).
       let removed=false;
-      const ready = item.lodMesh ? Promise.all([prepare(item.mesh), prepare(item.lodMesh)]) : prepare(item.mesh);
-      void ready.then(()=>{if(!removed){parent.add(item.mesh);if(item.lodMesh)parent.add(item.lodMesh);}});
+      void prepare(item.mesh).then(()=>{if(!removed)parent.add(item.mesh);});
+      if(item.lodMesh){const lod=item.lodMesh;void prepare(lod).then(()=>{if(!removed)parent.add(lod);});}
       return ()=>{
         removed=true;
         const i=overviews.indexOf(update);
