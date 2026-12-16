@@ -1596,6 +1596,10 @@ export async function startHome(driver?: SceneDriver) {
             rideHud?.hidden ? null : rectOf(rideHud),
             birdHud?.hidden ? null : rectOf(birdHud),
             birdBoostBtn?.hidden ? null : rectOf(birdBoostBtn),
+            birdBrakeBtn?.hidden ? null : rectOf(birdBrakeBtn),
+            flightApproachHud?.hidden ? null : rectOf(flightApproachHud),
+            flightTouchdownCard?.hidden ? null : rectOf(flightTouchdownCard),
+            eagleBadge?.hidden ? null : rectOf(eagleBadge),
             card.hidden ? null : rectOf(card),
             spotCard.hidden ? null : rectOf(spotCard),
             rectOf(document.querySelector('.site-header')),
@@ -2739,7 +2743,12 @@ export async function startHome(driver?: SceneDriver) {
       const activeRect = controlsRect && controlsRect.height > 0 ? controlsRect : navRect;
       if (!activeRect || activeRect.height <= 0) return;
       const heroRect = hero.getBoundingClientRect();
-      const topPx = Math.max(96, Math.round(activeRect.bottom - heroRect.top + 12));
+      let bottomEdge = activeRect.bottom;
+      if (flightApproachHud && !flightApproachHud.hidden) {
+        const approachRect = flightApproachHud.getBoundingClientRect();
+        if (approachRect.height > 0) bottomEdge = Math.max(bottomEdge, approachRect.bottom);
+      }
+      const topPx = Math.max(96, Math.round(bottomEdge - heroRect.top + 10));
       minimapEl.style.setProperty('--minimap-mobile-top', `${topPx}px`);
     };
 
@@ -2769,6 +2778,19 @@ export async function startHome(driver?: SceneDriver) {
         ? new MutationObserver(syncMinimapVisibility)
         : null;
     minimapClassObserver?.observe(hero, { attributes: true, attributeFilter: ['class'] });
+    const approachHudObserver =
+      typeof MutationObserver !== 'undefined' && flightApproachHud
+        ? new MutationObserver(() => {
+            if (minimapEl.classList.contains('is-visible')) syncMinimapMobileTop();
+          })
+        : null;
+    if (flightApproachHud) {
+      approachHudObserver?.observe(flightApproachHud, {
+        attributes: true,
+        attributeFilter: ['hidden'],
+        subtree: true,
+      });
+    }
 
     document.addEventListener('home:language', () => {
       minimapEl.setAttribute('aria-label', hero.dataset.lang === 'en' ? 'Current location minimap' : '現在地ミニマップ');

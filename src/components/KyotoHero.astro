@@ -3451,9 +3451,10 @@ const kuasGalleryHref =
   .flight-approach-hud {
     position: absolute;
     z-index: 5;
-    left: 50%;
-    top: max(64px, env(safe-area-inset-top, 0px) + 56px);
-    transform: translateX(-50%) rotate(var(--sketch-tilt));
+    right: max(var(--gutter), calc((100% - var(--maxw)) / 2));
+    left: auto;
+    top: calc(var(--header-h) + 14px);
+    transform: rotate(var(--sketch-tilt));
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -3466,6 +3467,11 @@ const kuasGalleryHref =
     color: var(--sketch-ink);
     box-shadow: var(--sketch-shadow-sm);
     pointer-events: none;
+  }
+  @media (max-width: 1180px) and (min-width: 901px) {
+    .flight-approach-hud {
+      top: calc(var(--header-h) + 64px);
+    }
   }
   .flight-approach-hud[hidden] { display: none; }
   .flight-inst-row,
@@ -3722,14 +3728,16 @@ const kuasGalleryHref =
     .bird-boost-btn:not([hidden]),
     .bird-brake-btn:not([hidden]) { display: inline-flex; }
   }
-  @media (max-width: 900px) {
-    :global(body:has(.hero.is-flying.explore-stage-visible:not(.is-tour-step-2)) .site-header.overlay:not(.open)) {
-      display: none;
-    }
+  @media (max-width: 900px) and (min-width: 761px) {
     .bird-toggle {
       min-height: 32px;
       padding: 5px 11px;
       font-size: 11.5px;
+    }
+  }
+  @media (max-width: 900px) {
+    :global(body:has(.hero.is-flying.explore-stage-visible:not(.is-tour-step-2)) .site-header.overlay:not(.open)) {
+      display: none;
     }
     .hero.is-flying {
       grid-template-rows: max(300px, 100svh) auto;
@@ -3749,7 +3757,7 @@ const kuasGalleryHref =
       z-index: 6;
     }
     .hero.is-flying.is-airliner .sky-toggle {
-      bottom: calc(max(14px, env(safe-area-inset-bottom, 0px) + 10px) + 114px);
+      bottom: calc(max(14px, env(safe-area-inset-bottom, 0px) + 10px) + 124px);
     }
     .hero.is-flying.is-sky-open .sky-toggle { display: none; }
     .hero.is-flying.is-sky-open .sky-chip {
@@ -3767,9 +3775,13 @@ const kuasGalleryHref =
       padding: 5px 6px 5px 8px;
     }
     .hero.is-flying .flight-approach-hud {
-      top: calc(env(safe-area-inset-top, 0px) + 98px);
+      left: 50%;
+      right: auto;
+      top: calc(env(safe-area-inset-top, 0px) + 102px);
+      transform: translateX(-50%) rotate(var(--sketch-tilt));
       padding: 5px 9px;
       gap: 3px;
+      max-width: calc(100vw - 20px);
     }
     .hero.is-flying .flight-inst-row,
     .hero.is-flying .flight-ils-row { gap: 7px; font-size: 11px; }
@@ -3779,11 +3791,11 @@ const kuasGalleryHref =
     .hero.is-flying .flight-seg-btn,
     .hero.is-flying .flight-hud-btn { min-height: 28px; padding: 0 8px; font-size: 11px; }
     .hero.is-flying .flight-touchdown-card {
-      bottom: calc(max(14px, env(safe-area-inset-bottom, 0px) + 10px) + 104px);
+      bottom: calc(max(14px, env(safe-area-inset-bottom, 0px) + 10px) + 122px);
       max-width: calc(100vw - 24px);
     }
     .hero.is-flying .flight-eagle-badge {
-      bottom: calc(max(14px, env(safe-area-inset-bottom, 0px) + 10px) + 104px);
+      bottom: calc(max(14px, env(safe-area-inset-bottom, 0px) + 10px) + 108px);
     }
   }
   @media (max-width: 440px) {
