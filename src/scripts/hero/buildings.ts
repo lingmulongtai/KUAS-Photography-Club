@@ -10,6 +10,18 @@ import { isDetailed } from './campus';
 import { BUILT_GLSL } from './building-occlusion';
 import { DetailList, WALL_GLSL, boxDetails, detailMaterial, detailMesh, polyDetails } from './building-details';
 import { releaseAttributeOnUpload, releaseGeometryOnUpload } from './geometry-memory.ts';
+import type { QualityTier } from './adaptive-quality.ts';
+import {
+  DEFAULT_FOCAL_PIXELS,
+  buildingLodBudgetForTier,
+  classifyPolyForFarLod,
+  mergeFarBlockHouses,
+  selectChunkFarLod,
+  selectDetailRadiiSq,
+  selectRoofLod,
+  simplifyFootprintRing,
+  type RoofLod,
+} from './building-lod.ts';
 
 /*
  * The city: every PLATEAU building at its measured height.
@@ -22,12 +34,19 @@ import { releaseAttributeOnUpload, releaseGeometryOnUpload } from './geometry-me
 const CHUNK = 1500;
 /** Edge of one block of the voxel finish, metres. */
 const VOXEL = 0.75;
-/** Within this distance of the camera (metres to a chunk's centre), pitched roofs are built as stairs. */
-const STEPPED_NEAR = 2200;
+/** Duration (seconds) of the screen-door dithered cross-fade between chunk LOD levels. */
+const LOD_FADE_SECONDS = 0.28;
 /** Size of the tiles facade details are modelled and shown in. */
 const DETAIL_TILE = 400;
 /** Walls run this far below the ground so buildings on slopes never float. */
 const FOOTING = 6;
+
+export interface CityLodOptions {
+  tier?: QualityTier;
+  focalPixels?: number;
+  groundY?: number;
+  dt?: number;
+}
 
 /**
  * Neighbouring houses often have the same measured height, and their fitted rectangles overlap
@@ -170,6 +189,8 @@ function buildingUniforms(
   overrides: {
     stepped?: boolean;
     blockOverview?: boolean;
+    blockOverviewShadow?: boolean;
+    farBox?: boolean;
     districtHouses?: boolean;
     regionalOverview?: boolean;
     nearby?: THREE.DataTexture;
@@ -181,8 +202,11 @@ function buildingUniforms(
     ...env,
     uStepped: { value: overrides.stepped ? 1 : 0 },
     uBlockOverview: { value: overrides.blockOverview ? 1 : 0 },
+    uBlockOverviewShadow: { value: overrides.blockOverviewShadow ? 1 : 0 },
+    uFarBox: { value: overrides.farBox ? 1 : 0 },
     uDistrictHouses: { value: overrides.districtHouses ? 1 : 0 },
     uRegionalOverview: { value: overrides.regionalOverview ? 1 : 0 },
+    uLodCut: { value: 0 },
     uNearby: { value: overrides.nearby ?? EMPTY_NEARBY_TEX },
     uDetail: overrides.detail ?? { value: EMPTY_DETAIL_BOX },
     uDetailBox: overrides.detailBox ?? { value: EMPTY_DETAIL_BOX },
@@ -194,8 +218,11 @@ const INSTANCE_VS = /* glsl */ `
   attribute float iSlot;
   uniform sampler2D uNearby;
   uniform vec4 uDetail;
+  uniform vec3 uSunDir;
   uniform float uStepped;
   uniform float uBlockOverview;
+  uniform float uBlockOverviewShadow;
+  uniform float uFarBox;
   uniform float uDistrictHouses;
   attribute float aRole;
   attribute float aLevel;
@@ -220,8 +247,9 @@ const INSTANCE_VS = /* glsl */ `
     float c = cos(iRot), s = sin(iRot);
     if (uBlockOverview > .5 && aRole == 0.) {
       // This mesh submits two walls. Rotate each canonical wall to the camera-facing
-      // side of its house, preserving winding and the original window coordinates.
-      vec2 eye = cameraPosition.xz - iPos.xz;
+      // side of its house (or sun-facing side in the orthographic shadow pass), preserving
+      // winding and the original window coordinates.
+      vec2 eye = uBlockOverviewShadow > .5 ? uSunDir.xz : cameraPosition.xz - iPos.xz;
       vec2 axis = face.x > .5 ? vec2(c, s) : vec2(-s, c);
       if (dot(eye, axis) < 0.) { p.xz = -p.xz; face.xz = -face.xz; }
     }
@@ -245,6 +273,11 @@ const INSTANCE_VS = /* glsl */ `
         xz.x += sign(p.x) * oh;
         xz.y += sign(p.z) * step(.49, abs(p.z)) * oh;
       }
+    } else if (uFarBox > .5) {
+      // Compact 6-triangle distant building box: walls rise seamlessly to the mean roof elevation
+      // and pitched houses keep kawara roof shading (role = 1) while flat roofs keep concrete (role = 3).
+      float topY = roof > .5 ? eave + rh * .55 : h;
+      y = p.y < .5 ? -${FOOTING.toFixed(1)} : topY;
     } else {
       y = p.y < .5 ? -${FOOTING.toFixed(1)} : (p.y < 1.5 ? eave : eave + rh);
       if (p.y > 1.5){
@@ -273,6 +306,7 @@ const INSTANCE_VS = /* glsl */ `
     vWall = abs(normal.y) > .5 ? xz : vec2(along, y);
     float role = aRole;
     if (uStepped > .5 && aRole == 2. && hip > .5) role = 1.;
+    if (uFarBox > .5 && aRole > 2.5 && roof > .5) role = 1.;
     vInfo = vec4(iMeta.x, iMeta.y, h, role);
     gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.);
   }
@@ -306,6 +340,7 @@ export const BUILDING_FS = /* glsl */ `
   ${WALL_GLSL}
   uniform float uRegionalOverview;
   uniform vec4 uDetailBox;
+  uniform float uLodCut;
 
   void main(){
     vec3 n = normalize(vNormal);
@@ -319,6 +354,17 @@ export const BUILDING_FS = /* glsl */ `
     if (uRegionalOverview > .5 && all(greaterThanEqual(vWorld.xz, uDetailBox.xy)) && all(lessThan(vWorld.xz, uDetailBox.zw))) discard;
     // the detailed campus model (campus.ts) stands in for these blocks up close
     if (vInfo.x > 767.5 && uCampusDetail > .5) discard;
+    // Complementary 4x4 Bayer screen-door cross-fade during brief chunk LOD transitions.
+    // Default 0.0 skips the test completely (safe for steady meshes and shaders that do not bind uLodCut).
+    if (uLodCut != 0.) {
+      vec2 bp = mod(floor(gl_FragCoord.xy), 4.);
+      int bi = int(bp.y) * 4 + int(bp.x);
+      float bayer = (bi == 0 ? .5 : bi == 1 ? 8.5 : bi == 2 ? 2.5 : bi == 3 ? 10.5
+                   : bi == 4 ? 12.5 : bi == 5 ? 4.5 : bi == 6 ? 14.5 : bi == 7 ? 6.5
+                   : bi == 8 ? 3.5 : bi == 9 ? 11.5 : bi == 10 ? 1.5 : bi == 11 ? 9.5
+                   : bi == 12 ? 15.5 : bi == 13 ? 7.5 : bi == 14 ? 13.5 : 5.5) / 16.;
+      if (uLodCut > 0. ? bayer > 1. - uLodCut : bayer <= -uLodCut) discard;
+    }
     float campus = step(255.5, vInfo.x) * uHighlight;
     // codes arrive through interpolation, so 4.0 can turn up as 3.99999: round before taking them
     // apart, or a house flips between wood and concrete from one pixel to the next
@@ -699,6 +745,64 @@ function instanced(shape:THREE.InstancedBufferGeometry,list:PlacedHouse[],pitche
   return finishSteps(instancedSteps(shape,list,pitched,releaseBuffers));
 }
 
+function bindLodFade(mesh: THREE.Mesh, mat: THREE.ShaderMaterial) {
+  mesh.userData.lodFade = 1;
+  mesh.onBeforeRender = (_r, _s, _c, _g, activeMat) => {
+    if (activeMat !== mat) return;
+    const fade = (mesh.userData.lodFade as number | undefined) ?? 1;
+    // Map lodFade (1 = steady, (0,1) = fading in, (-1,0) = fading out) to zero-default uLodCut.
+    const cut = fade >= 0.999 ? 0 : fade >= 0 ? 1 - fade : fade;
+    const u = mat.uniforms.uLodCut;
+    if (u && u.value !== cut) {
+      u.value = cut;
+      mat.uniformsNeedUpdate = true;
+    }
+  };
+  mesh.onAfterRender = (_r, _s, _c, _g, activeMat) => {
+    if (activeMat !== mat) return;
+    const u = mat.uniforms.uLodCut;
+    if (u && u.value !== 0) {
+      u.value = 0;
+      mat.uniformsNeedUpdate = true;
+    }
+  };
+}
+
+function splitPolysForFarLod(
+  polys: readonly { p: PolyBuilding; y: number; seed: number }[],
+): { compactBoxes: PlacedHouse[]; complexPolys: { p: PolyBuilding; y: number; seed: number }[] } {
+  const compactBoxes: PlacedHouse[] = [];
+  const complexPolys: { p: PolyBuilding; y: number; seed: number }[] = [];
+  for (const entry of polys) {
+    const cls = classifyPolyForFarLod(entry.p.ring);
+    if (cls.compact) {
+      compactBoxes.push({
+        b: {
+          x: cls.cx,
+          z: cls.cz,
+          w: cls.w,
+          d: cls.d,
+          angle: cls.angle,
+          h: entry.p.h,
+          ground: entry.p.ground,
+          kind: entry.p.kind,
+          roof: { type: 0, rh: 0 },
+        },
+        y: entry.y,
+        seed: entry.seed,
+      });
+    } else {
+      const simplified = simplifyFootprintRing(entry.p.ring, 2.4);
+      complexPolys.push({
+        p: simplified === entry.p.ring ? entry.p : { ...entry.p, ring: simplified },
+        y: entry.y,
+        seed: entry.seed,
+      });
+    }
+  }
+  return { compactBoxes, complexPolys };
+}
+
 /** Distant regional streets share Kyoto's panorama unit meshes, window shader and roof profiles. */
 export async function residentHouseBatch(env:Env,houses:PlacedHouse[],pitched:boolean,slots:number[],
   nearby:THREE.DataTexture,detail:{value:THREE.Vector4}){
@@ -713,7 +817,42 @@ export async function residentHouseBatch(env:Env,houses:PlacedHouse[],pitched:bo
     uniforms:buildingUniforms(env,{blockOverview:true,districtHouses:true,nearby,detail}),
     vertexShader:INSTANCE_VS,fragmentShader:BUILDING_FS});
   material.customProgramCacheKey=()=>'building-inst-color';
-  return new THREE.Mesh(geometry,material);
+  const mesh=new THREE.Mesh(geometry,material);
+  if (pitched) {
+    // Share the exact per-house GPU buffers and compiled program with a 6-triangle far box for distant zoom-12 districts.
+    const farShape = flatShape(sides);
+    const farGeo = instanceShape(farShape, geometry);
+    farGeo.setAttribute('iSlot', slotAttr);
+    farShape.dispose();
+    const farMat = new THREE.ShaderMaterial({
+      uniforms: buildingUniforms(env, { blockOverview: true, districtHouses: true, farBox: true, nearby, detail }),
+      vertexShader: INSTANCE_VS,
+      fragmentShader: BUILDING_FS,
+    });
+    farMat.customProgramCacheKey = () => 'building-inst-color';
+    mesh.userData.farLod = {
+      nearGeo: geometry,
+      nearMat: material,
+      farGeo,
+      farMat,
+      isFar: false,
+      setFar(far: boolean) {
+        if (this.isFar === far) return;
+        this.isFar = far;
+        mesh.geometry = far ? farGeo : geometry;
+        mesh.material = far ? farMat : material;
+      },
+      dispose() {
+        // Restore near before caller disposes mesh.geometry/material, and dispose far extras once.
+        mesh.geometry = geometry;
+        mesh.material = material;
+        for (const name of ['iPos', 'iSize', 'iRot', 'iMeta', 'iSlot']) farGeo.deleteAttribute(name);
+        farGeo.dispose();
+        farMat.dispose();
+      },
+    };
+  }
+  return mesh;
 }
 
 /** Walls and a triangulated flat roof for each outline, merged into one geometry. */
@@ -837,37 +976,85 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
   const fallback = new THREE.Group();
   if (replaceable) group.add(fallback);
   const detailMat = detailMaterial(env, VOXEL);
-  // beyond these the parts are thinner than a pixel
-  const detailMidSq = (quality > 0.75 ? 950 : 650) ** 2;
-  const detailNearSq = (quality > 0.75 ? 450 : 300) ** 2;
-  const instMat = new THREE.ShaderMaterial({ uniforms: buildingUniforms(env), vertexShader: INSTANCE_VS, fragmentShader: BUILDING_FS });
+  const instMat = new THREE.ShaderMaterial({
+    uniforms: buildingUniforms(env, { blockOverview: true }),
+    vertexShader: INSTANCE_VS,
+    fragmentShader: BUILDING_FS,
+  });
   instMat.customProgramCacheKey = () => 'building-inst-color';
-  const polyMat = new THREE.ShaderMaterial({ uniforms: buildingUniforms(env), vertexShader: POLY_VS, fragmentShader: BUILDING_FS });
+  const farBoxMat = new THREE.ShaderMaterial({
+    uniforms: buildingUniforms(env, { blockOverview: true, farBox: true }),
+    vertexShader: INSTANCE_VS,
+    fragmentShader: BUILDING_FS,
+  });
+  farBoxMat.customProgramCacheKey = () => 'building-inst-color';
+  const polyMat = new THREE.ShaderMaterial({
+    uniforms: buildingUniforms(env),
+    vertexShader: POLY_VS,
+    fragmentShader: BUILDING_FS,
+  });
   polyMat.customProgramCacheKey = () => 'building-poly-color';
-  const instDepth = new THREE.ShaderMaterial({ uniforms: buildingUniforms(env), vertexShader: INSTANCE_VS, fragmentShader: DEPTH_FS });
+  const instDepth = new THREE.ShaderMaterial({
+    uniforms: buildingUniforms(env, { blockOverview: true, blockOverviewShadow: true }),
+    vertexShader: INSTANCE_VS,
+    fragmentShader: DEPTH_FS,
+  });
   instDepth.customProgramCacheKey = () => 'building-inst-depth';
-  const polyDepth = new THREE.ShaderMaterial({ uniforms: buildingUniforms(env), vertexShader: POLY_VS, fragmentShader: DEPTH_FS });
+  const farBoxDepth = new THREE.ShaderMaterial({
+    uniforms: buildingUniforms(env, { blockOverview: true, blockOverviewShadow: true, farBox: true }),
+    vertexShader: INSTANCE_VS,
+    fragmentShader: DEPTH_FS,
+  });
+  farBoxDepth.customProgramCacheKey = () => 'building-inst-depth';
+  const polyDepth = new THREE.ShaderMaterial({
+    uniforms: buildingUniforms(env),
+    vertexShader: POLY_VS,
+    fragmentShader: DEPTH_FS,
+  });
   polyDepth.customProgramCacheKey = () => 'building-poly-depth';
-  const stepMat = new THREE.ShaderMaterial({ uniforms: buildingUniforms(env, { stepped: true }), vertexShader: INSTANCE_VS, fragmentShader: BUILDING_FS });
+  const stepMat = new THREE.ShaderMaterial({
+    uniforms: buildingUniforms(env, { stepped: true }),
+    vertexShader: INSTANCE_VS,
+    fragmentShader: BUILDING_FS,
+  });
   stepMat.customProgramCacheKey = () => 'building-inst-color';
-  const stepDepth = new THREE.ShaderMaterial({ uniforms: buildingUniforms(env, { stepped: true }), vertexShader: INSTANCE_VS, fragmentShader: DEPTH_FS });
+  const stepDepth = new THREE.ShaderMaterial({
+    uniforms: buildingUniforms(env, { stepped: true }),
+    vertexShader: INSTANCE_VS,
+    fragmentShader: DEPTH_FS,
+  });
   stepDepth.customProgramCacheKey = () => 'building-inst-depth';
   const beaconMat = emitBeacons ? aviationBeaconMaterial(env) : null;
   const beaconPos: number[] = [];
   const beaconMeta: number[] = [];
-  const flat = flatShape();
-  const pitched = pitchedShape();
+  const facingWalls = walls(1).filter(face => face.n[0] > 0 || face.n[2] > 0);
+  const flat = flatShape(facingWalls);
+  const pitched = pitchedShape(facingWalls);
   const stepped = steppedShape();
   const overview = panoramaEye ? new THREE.Group() : null;
-  const facingWalls = walls(1).filter(face => face.n[0] > 0 || face.n[2] > 0);
-  const proxyShapes = overview ? { flat: flatShape(facingWalls), pitched: pitchedShape(facingWalls) } : null;
+  const proxyShapes = overview ? { flat, pitched } : null;
   const proxyMaterial = overview ? new THREE.ShaderMaterial({ uniforms: buildingUniforms(env, { blockOverview: true }), vertexShader: INSTANCE_VS, fragmentShader: BUILDING_FS }) : null;
   if (proxyMaterial) proxyMaterial.customProgramCacheKey = () => 'building-inst-color';
   const blocks: { proxy: THREE.Group; originals: THREE.Mesh[]; distance: number }[] = [];
-  let complete=false;
+  let complete = false;
   try {
-  /** Pairs of the same houses: stepped roofs for chunks near the camera, plain slopes beyond. */
-  const roofLods: { near: THREE.Mesh; far: THREE.Mesh; x: number; z: number }[] = [];
+  type ChunkLod = {
+    x: number;
+    y: number;
+    z: number;
+    flatMesh: THREE.Mesh | null;
+    polyMesh: THREE.Mesh | null;
+    pitchedMesh: THREE.Mesh | null;
+    steppedMesh: THREE.Mesh | null;
+    farBoxMesh: THREE.Mesh | null;
+    farPolyMesh: THREE.Mesh | null;
+    roofState: RoofLod;
+    isFar: boolean;
+    fadeT: number;
+    fadeOut: THREE.Mesh[];
+    fadeIn: THREE.Mesh[];
+  };
+  const chunkLods: ChunkLod[] = [];
 
   type Chunk = { x: number; z: number; parent: THREE.Group; flat: PlacedHouse[]; pitched: PlacedHouse[]; polys: { p: PolyBuilding; y: number; seed: number }[] };
   const chunks = new Map<string, Chunk>();
@@ -971,8 +1158,9 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
   };
 
   const keepForPanorama = Boolean(panoramaEye);
+  const isProtected = (b: BoxBuilding) => dressed(b) || inCampus(b.x, b.z);
   const blockGeometry = (shape: THREE.InstancedBufferGeometry, full: THREE.InstancedBufferGeometry, houses: PlacedHouse[], hasRoofs: boolean) => {
-    const compact = panoramaHouses(houses, b => dressed(b) || inCampus(b.x, b.z));
+    const compact = panoramaHouses(houses, isProtected);
     return compact.length === houses.length ? instanceShape(shape, full) : instanced(shape, compact, hasRoofs, !keepForPanorama);
   };
   for (const c of chunks.values()) {
@@ -980,6 +1168,7 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
     const add = (geo: THREE.BufferGeometry, mat: THREE.ShaderMaterial, depth: THREE.ShaderMaterial) => {
       const mesh = new THREE.Mesh(geo, mat);
       mesh.userData.depthMaterial = depth;
+      bindLodFade(mesh, mat);
       c.parent.add(mesh);
       return mesh;
     };
@@ -994,27 +1183,93 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
         blocks.push(block);
       }
     }
+    let flatMesh: THREE.Mesh | null = null;
+    let polyMesh: THREE.Mesh | null = null;
+    let pitchedMesh: THREE.Mesh | null = null;
+    let steppedMesh: THREE.Mesh | null = null;
+    let centerX = c.x;
+    let centerY = hf.height(c.x, c.z);
+    let centerZ = c.z;
     if (c.flat.length) {
       const full = instanced(flat, c.flat, false, !keepForPanorama);
-      const mesh = add(full, instMat, instDepth);
+      flatMesh = add(full, instMat, instDepth);
+      if (full.boundingSphere) {
+        centerX = full.boundingSphere.center.x;
+        centerY = full.boundingSphere.center.y;
+        centerZ = full.boundingSphere.center.z;
+      }
       if (block && proxyShapes && proxyMaterial) {
-        block.originals.push(mesh);
+        block.originals.push(flatMesh);
         block.proxy.add(new THREE.Mesh(blockGeometry(proxyShapes.flat, full, c.flat, false), proxyMaterial));
       }
     }
-    if (c.polys.length) add(yield* extrudedSteps(c.polys, keepForPanorama), polyMat, polyDepth);
+    if (c.polys.length) {
+      const polyGeo = yield* extrudedSteps(c.polys, keepForPanorama);
+      polyMesh = add(polyGeo, polyMat, polyDepth);
+      if (!flatMesh && polyGeo.boundingSphere) {
+        centerX = polyGeo.boundingSphere.center.x;
+        centerY = polyGeo.boundingSphere.center.y;
+        centerZ = polyGeo.boundingSphere.center.z;
+      }
+    }
     if (c.pitched.length) {
       const far = instanced(pitched, c.pitched, true, !keepForPanorama);
       // the stepped houses share the far set's per-house data
       const near = instanceShape(stepped, far);
       const center = far.boundingSphere!.center;
-      const pair = { far: add(far, instMat, instDepth), near: add(near, stepMat, stepDepth), x: center.x, z: center.z };
-      pair.near.visible = false;
-      roofLods.push(pair);
+      centerX = center.x;
+      centerY = center.y;
+      centerZ = center.z;
+      pitchedMesh = add(far, instMat, instDepth);
+      steppedMesh = add(near, stepMat, stepDepth);
+      steppedMesh.visible = false;
       if (block && proxyShapes && proxyMaterial) {
-        block.originals.push(pair.near, pair.far);
+        block.originals.push(steppedMesh, pitchedMesh);
         block.proxy.add(new THREE.Mesh(blockGeometry(proxyShapes.pitched, far, c.pitched, true), proxyMaterial));
       }
+    }
+    // Build a single 6-triangle far-box batch merging flat, row-clustered pitched, and compact OBB polys,
+    // plus a simplified extruded mesh only for large concave polygons in this chunk.
+    const { compactBoxes, complexPolys } = c.polys.length ? splitPolysForFarLod(c.polys) : { compactBoxes: [], complexPolys: [] };
+    const farHouses: PlacedHouse[] = [];
+    if (c.flat.length) {
+      for (const h of mergeFarBlockHouses(c.flat, isProtected)) farHouses.push(h);
+    }
+    if (c.pitched.length) {
+      for (const h of mergeFarBlockHouses(c.pitched, isProtected)) farHouses.push(h);
+    }
+    for (const h of compactBoxes) farHouses.push(h);
+    let farBoxMesh: THREE.Mesh | null = null;
+    let farPolyMesh: THREE.Mesh | null = null;
+    if (farHouses.length) {
+      const farBoxGeo = instanced(flat, farHouses, true, true);
+      farBoxMesh = add(farBoxGeo, farBoxMat, farBoxDepth);
+      farBoxMesh.visible = false;
+      if (block) block.originals.push(farBoxMesh);
+    }
+    if (complexPolys.length) {
+      const farPolyGeo = yield* extrudedSteps(complexPolys, false);
+      farPolyMesh = add(farPolyGeo, polyMat, polyDepth);
+      farPolyMesh.visible = false;
+      if (block) block.originals.push(farPolyMesh);
+    }
+    if (flatMesh || polyMesh || pitchedMesh || farBoxMesh || farPolyMesh) {
+      chunkLods.push({
+        x: centerX,
+        y: centerY,
+        z: centerZ,
+        flatMesh,
+        polyMesh,
+        pitchedMesh,
+        steppedMesh,
+        farBoxMesh,
+        farPolyMesh,
+        roofState: 'pitched',
+        isFar: false,
+        fadeT: 1,
+        fadeOut: [],
+        fadeIn: [],
+      });
     }
   }
   if (beaconMat && beaconPos.length) {
@@ -1022,29 +1277,68 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
     if (beacons) group.add(beacons);
   }
   let lastPanoramaScale = 0;
-  let lastRoofX = NaN, lastRoofZ = NaN;
-  let lastTileX = NaN, lastTileY = NaN, lastTileZ = NaN;
+  let lastLodKey = '';
+  let lastTileKey = '';
   let lastGroupVis = false, lastFallbackVis = false, hasPendingTile = true;
-  complete=true;
+  let activeFades = 0;
+  const activeMeshesOf = (l: ChunkLod, isFar: boolean, roof: RoofLod): THREE.Mesh[] => {
+    const out: THREE.Mesh[] = [];
+    if (isFar) {
+      if (l.farBoxMesh) out.push(l.farBoxMesh);
+      if (l.farPolyMesh) out.push(l.farPolyMesh);
+    } else {
+      if (l.flatMesh) out.push(l.flatMesh);
+      if (l.polyMesh) out.push(l.polyMesh);
+      if (l.pitchedMesh && l.steppedMesh) out.push(roof === 'stepped' ? l.steppedMesh : l.pitchedMesh);
+    }
+    return out;
+  };
+  const finishFade = (l: ChunkLod) => {
+    for (let j = 0; j < l.fadeOut.length; j++) {
+      l.fadeOut[j].visible = false;
+      l.fadeOut[j].userData.lodFade = 1;
+    }
+    for (let j = 0; j < l.fadeIn.length; j++) {
+      l.fadeIn[j].visible = true;
+      l.fadeIn[j].userData.lodFade = 1;
+    }
+    l.fadeOut.length = 0;
+    l.fadeIn.length = 0;
+    l.fadeT = 1;
+  };
+  complete = true;
   return {
     group, overview, fallback,
     // Streamed street tiles also own materials for details that are created later.
-    materials: [instMat, polyMat, stepMat, detailMat],
+    materials: [instMat, farBoxMat, polyMat, stepMat, detailMat],
     dispose(){
       tileList.length = 0;
       tiles.clear();
       group.traverse(object=>{if(object instanceof THREE.Mesh || object instanceof THREE.Points)object.geometry.dispose();});
       overview?.traverse(object=>{if(object instanceof THREE.Mesh)object.geometry.dispose();});
-      for(const material of [instMat,polyMat,stepMat,detailMat,instDepth,polyDepth,stepDepth,proxyMaterial,beaconMat])material?.dispose();
+      for(const material of [instMat,farBoxMat,polyMat,stepMat,detailMat,instDepth,farBoxDepth,polyDepth,stepDepth,proxyMaterial,beaconMat])material?.dispose();
       flat.dispose();pitched.dispose();stepped.dispose();
     },
     /**
-     * Swap stepped and plain roofs, and show facade details, by distance from the camera; call once
-     * a frame. True when the roofs changed (the sun's shadow map needs redrawing).
+     * Swap stepped, pitched, and far block-proxy LODs, and show facade details, by distance,
+     * altitude, screen focal length, and adaptive quality tier; call once a frame.
+     * Returns true when chunk LODs changed (so the sun's shadow map can update).
      */
-    updateLod(eye: { x: number; y: number; z: number }, panoramaFocalPixels = 0,
-      scheduleDetail?:(distance:number,build:()=>void)=>void) {
+    updateLod(
+      eye: { x: number; y: number; z: number },
+      panoramaFocalPixels = 0,
+      scheduleDetail?: (distance: number, build: () => void) => void,
+      options?: CityLodOptions,
+    ) {
       let changed = false;
+      const tier: QualityTier = options?.tier ?? 4;
+      const budget = buildingLodBudgetForTier(tier);
+      const focalPixels = options?.focalPixels ?? (panoramaFocalPixels > 0 ? panoramaFocalPixels : DEFAULT_FOCAL_PIXELS);
+      const groundY = options?.groundY ?? hf.height(eye.x, eye.z);
+      const altitudeAgl = Math.max(0, eye.y - groundY);
+      const dt = options?.dt ?? 0;
+      const allowFar = panoramaFocalPixels <= 0;
+
       if (panoramaFocalPixels !== lastPanoramaScale) {
         lastPanoramaScale = panoramaFocalPixels;
         for (let i = 0; i < blocks.length; i++) {
@@ -1060,27 +1354,89 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
           }
         }
       }
-      // A stationary panorama can turn or zoom without changing its distance to the roofs.
-      if (eye.x !== lastRoofX || eye.z !== lastRoofZ) {
-        lastRoofX = eye.x;
-        lastRoofZ = eye.z;
-        for (let i = 0; i < roofLods.length; i++) {
-          const l = roofLods[i];
-          const dx = l.x - eye.x, dz = l.z - eye.z;
-          const near = dx * dx + dz * dz < STEPPED_NEAR * STEPPED_NEAR;
-          if (l.near.visible === near) continue;
-          l.near.visible = near;
-          l.far.visible = !near;
+
+      // Advance any in-flight dithered cross-fades even when the camera pauses mid-transition.
+      if (activeFades > 0) {
+        activeFades = 0;
+        const step = dt > 0 ? dt / LOD_FADE_SECONDS : 1;
+        for (let i = 0; i < chunkLods.length; i++) {
+          const l = chunkLods[i];
+          if (l.fadeT >= 1) continue;
+          l.fadeT = Math.min(1, l.fadeT + step);
+          if (l.fadeT >= 1) {
+            finishFade(l);
+          } else {
+            for (let j = 0; j < l.fadeIn.length; j++) l.fadeIn[j].userData.lodFade = l.fadeT;
+            for (let j = 0; j < l.fadeOut.length; j++) l.fadeOut[j].userData.lodFade = -l.fadeT;
+            activeFades++;
+          }
+        }
+      }
+
+      const lodKey = `${eye.x.toFixed(1)},${eye.y.toFixed(1)},${eye.z.toFixed(1)},${tier},${Math.round(focalPixels)},${allowFar ? 1 : 0}`;
+      if (lodKey !== lastLodKey) {
+        lastLodKey = lodKey;
+        for (let i = 0; i < chunkLods.length; i++) {
+          const l = chunkLods[i];
+          const dx = l.x - eye.x;
+          const dy = l.y - eye.y;
+          const dz = l.z - eye.z;
+          const horizDist = Math.hypot(dx, dz);
+          const dist3d = Math.hypot(horizDist, dy);
+          const canFar = allowFar && Boolean(l.farBoxMesh || l.farPolyMesh);
+          const nextRoof = l.pitchedMesh
+            ? selectRoofLod(l.roofState, horizDist, dist3d, altitudeAgl, focalPixels, budget, canFar)
+            : 'pitched';
+          const nextFar = l.pitchedMesh
+            ? nextRoof === 'far'
+            : selectChunkFarLod(l.isFar, dist3d, altitudeAgl, focalPixels, budget, canFar);
+          if (nextFar === l.isFar && nextRoof === l.roofState) continue;
+
+          if (l.fadeT < 1) finishFade(l);
+          const prevActive = activeMeshesOf(l, l.isFar, l.roofState);
+          l.isFar = nextFar;
+          l.roofState = nextRoof;
+          const nextActive = activeMeshesOf(l, nextFar, nextRoof);
+          const outMeshes = prevActive.filter(m => !nextActive.includes(m));
+          const inMeshes = nextActive.filter(m => !prevActive.includes(m));
+
+          if (dt > 0 && outMeshes.length && inMeshes.length) {
+            const startT = Math.min(0.95, Math.max(0.06, dt / LOD_FADE_SECONDS));
+            l.fadeOut = outMeshes;
+            l.fadeIn = inMeshes;
+            l.fadeT = startT;
+            for (let j = 0; j < inMeshes.length; j++) {
+              inMeshes[j].visible = true;
+              inMeshes[j].userData.lodFade = startT;
+            }
+            for (let j = 0; j < outMeshes.length; j++) {
+              outMeshes[j].visible = true;
+              outMeshes[j].userData.lodFade = -startT;
+            }
+            activeFades++;
+          } else {
+            for (let j = 0; j < outMeshes.length; j++) {
+              outMeshes[j].visible = false;
+              outMeshes[j].userData.lodFade = 1;
+            }
+            for (let j = 0; j < inMeshes.length; j++) {
+              inMeshes[j].visible = true;
+              inMeshes[j].userData.lodFade = 1;
+            }
+          }
           changed = true;
         }
       }
+
       // one tile's details are modelled per frame, the nearest first, so flying into a new area never stalls
       const groupVis = group.visible;
       const fallbackVis = !replaceable || fallback.visible;
-      const eyeMoved = eye.x !== lastTileX || eye.y !== lastTileY || eye.z !== lastTileZ;
-      if (eyeMoved || groupVis !== lastGroupVis || fallbackVis !== lastFallbackVis || hasPendingTile) {
-        lastTileX = eye.x; lastTileY = eye.y; lastTileZ = eye.z;
-        lastGroupVis = groupVis; lastFallbackVis = fallbackVis;
+      const tileKey = `${eye.x.toFixed(1)},${eye.y.toFixed(1)},${eye.z.toFixed(1)},${tier},${Math.round(focalPixels)}`;
+      if (tileKey !== lastTileKey || groupVis !== lastGroupVis || fallbackVis !== lastFallbackVis || hasPendingTile) {
+        lastTileKey = tileKey;
+        lastGroupVis = groupVis;
+        lastFallbackVis = fallbackVis;
+        const { midSq: detailMidSq, nearSq: detailNearSq } = selectDetailRadiiSq(altitudeAgl, focalPixels, budget, quality);
         let next: Tile | null = null, nextDistanceSq = detailMidSq;
         for (let i = 0; i < tileList.length; i++) {
           const t = tileList[i];
@@ -1114,7 +1470,7 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
       overview?.traverse(object => { if (object instanceof THREE.Mesh) object.geometry.dispose(); });
       proxyMaterial?.dispose();
       beaconMat?.dispose();
-      for(const material of [detailMat,instMat,polyMat,instDepth,polyDepth,stepMat,stepDepth])material.dispose();
+      for(const material of [detailMat,instMat,farBoxMat,polyMat,instDepth,farBoxDepth,polyDepth,stepMat,stepDepth])material.dispose();
       flat.dispose();pitched.dispose();stepped.dispose();
     }
   }
@@ -1159,21 +1515,33 @@ export async function buildCityAsync(env:Env,hf:Pick<Heightfield,'height'>,data:
  * Only nearby regional models need individual balconies, stepped tiles and shadow-map submissions. */
 export async function buildResidentCity(env:Env,hf:Pick<Heightfield,'height'>,data:CityData,extent?:Box,step?:()=>Promise<void>) {
   const mesh=new THREE.Group();
-  const uniforms = buildingUniforms(env, { regionalOverview: Boolean(extent), detailBox: { value: new THREE.Vector4() } });
-  const material = (vertexShader: string, key: string) => {
-    const m = new THREE.ShaderMaterial({ uniforms, vertexShader, fragmentShader: BUILDING_FS });
-    m.customProgramCacheKey = () => key;
-    return m;
-  };
-  const houses = material(INSTANCE_VS, 'building-inst-color');
-  const polygons = material(POLY_VS, 'building-poly-color');
-  const flat=flatShape(),pitched=pitchedShape();
-  type Tile={flat:PlacedHouse[];pitched:PlacedHouse[];polys:{p:PolyBuilding;y:number;seed:number}[]};
+  const lodMesh=new THREE.Group();
+  const detailBox={value:new THREE.Vector4()};
+  const regionalOverview=Boolean(extent);
+  const houses=new THREE.ShaderMaterial({
+    uniforms:buildingUniforms(env,{regionalOverview,blockOverview:true,detailBox}),
+    vertexShader:INSTANCE_VS,fragmentShader:BUILDING_FS,
+  });
+  houses.customProgramCacheKey=()=>'building-inst-color';
+  const farHousesMat=new THREE.ShaderMaterial({
+    uniforms:buildingUniforms(env,{regionalOverview,blockOverview:true,farBox:true,detailBox}),
+    vertexShader:INSTANCE_VS,fragmentShader:BUILDING_FS,
+  });
+  farHousesMat.customProgramCacheKey=()=>'building-inst-color';
+  const polygons=new THREE.ShaderMaterial({
+    uniforms:buildingUniforms(env,{regionalOverview,detailBox}),
+    vertexShader:POLY_VS,fragmentShader:BUILDING_FS,
+  });
+  polygons.customProgramCacheKey=()=>'building-poly-color';
+  const facingWalls=walls(1).filter(face=>face.n[0]>0 || face.n[2]>0);
+  const flat=flatShape(facingWalls),pitched=pitchedShape(facingWalls);
+  type Tile={x:number;z:number;flat:PlacedHouse[];pitched:PlacedHouse[];polys:{p:PolyBuilding;y:number;seed:number}[]};
   const tiles=new Map<string,Tile>();
   const tileAt=(x:number,z:number)=>{
-    const key=Math.floor(x/CHUNK)+','+Math.floor(z/CHUNK);
+    const kx=Math.floor(x/CHUNK),kz=Math.floor(z/CHUNK);
+    const key=kx+','+kz;
     let t=tiles.get(key);
-    if(!t){t={flat:[],pitched:[],polys:[]};tiles.set(key,t);}
+    if(!t){t={x:(kx+.5)*CHUNK,z:(kz+.5)*CHUNK,flat:[],pitched:[],polys:[]};tiles.set(key,t);}
     return t;
   };
   let sliceStart=performance.now();
@@ -1191,30 +1559,116 @@ export async function buildResidentCity(env:Env,hf:Pick<Heightfield,'height'>,da
     tileAt(x,z).polys.push({p,y:hf.height(x,z)+p.ground,seed:hash1(i*13+5)});
     if((i&127)===127)await checkSlice();
   }
+  type ResidentTileLod={
+    x:number;y:number;z:number;
+    near:THREE.Mesh[];far:THREE.Mesh[];
+    bounds:THREE.Box3;clipped:boolean;isFar:boolean;
+  };
+  const tileLods:ResidentTileLod[]=[];
   const batches:THREE.Mesh[]=[];
   for(const t of tiles.values()){
-    if(t.flat.length)batches.push(new THREE.Mesh(instanced(flat,t.flat,false),houses));
-    if(t.pitched.length)batches.push(new THREE.Mesh(instanced(pitched,t.pitched,true),houses));
+    const near:THREE.Mesh[]=[];
+    const far:THREE.Mesh[]=[];
+    const bounds=new THREE.Box3();
+    const recordNear=(m:THREE.Mesh,mat:THREE.ShaderMaterial)=>{
+      bindLodFade(m,mat);
+      if(!m.geometry.boundingBox)m.geometry.computeBoundingBox();
+      if(m.geometry.boundingBox)bounds.union(m.geometry.boundingBox);
+      batches.push(m);near.push(m);mesh.add(m);
+    };
+    const recordFar=(m:THREE.Mesh,mat:THREE.ShaderMaterial)=>{
+      bindLodFade(m,mat);
+      if(!m.geometry.boundingBox)m.geometry.computeBoundingBox();
+      m.visible=false;
+      far.push(m);lodMesh.add(m);
+    };
+    if(t.flat.length)recordNear(new THREE.Mesh(instanced(flat,t.flat,false),houses),houses);
+    if(t.pitched.length)recordNear(new THREE.Mesh(instanced(pitched,t.pitched,true),houses),houses);
     if(t.polys.length){
       const steps=extrudedSteps(t.polys);
       for(;;){
         const next=steps.next();
-        if(next.done){batches.push(new THREE.Mesh(next.value,polygons));break;}
+        if(next.done){recordNear(new THREE.Mesh(next.value,polygons),polygons);break;}
         await checkSlice();
       }
     }
+    const {compactBoxes,complexPolys}=t.polys.length?splitPolysForFarLod(t.polys):{compactBoxes:[],complexPolys:[]};
+    const farList:PlacedHouse[]=[];
+    if(t.flat.length)for(const h of mergeFarBlockHouses(t.flat,()=>false))farList.push(h);
+    if(t.pitched.length)for(const h of mergeFarBlockHouses(t.pitched,()=>false))farList.push(h);
+    for(const h of compactBoxes)farList.push(h);
+    if(farList.length)recordFar(new THREE.Mesh(instanced(flat,farList,true),farHousesMat),farHousesMat);
+    if(complexPolys.length){
+      const steps=extrudedSteps(complexPolys);
+      for(;;){
+        const next=steps.next();
+        if(next.done){recordFar(new THREE.Mesh(next.value,polygons),polygons);break;}
+        await checkSlice();
+      }
+    }
+    if(near.length){
+      tileLods.push({x:t.x,y:hf.height(t.x,t.z),z:t.z,near,far,bounds,clipped:false,isFar:false});
+    }
     await checkSlice();
   }
-  for(const batch of batches){
-    if(!batch.geometry.boundingBox)batch.geometry.computeBoundingBox();
-    mesh.add(batch);
-  }
-  return {mesh,setDetailBox(box:Box|null){
-    uniforms.uDetailBox.value.fromArray(box??[0,0,0,0]);
-    mesh.visible=!(box&&extent&&box[0]<=extent[0]&&box[1]<=extent[1]&&box[2]>=extent[2]&&box[3]>=extent[3]);
-    if(mesh.visible)for(const batch of batches){
-      const bounds=batch.geometry.boundingBox!;
-      batch.visible=!(box&&bounds.min.x>=box[0]&&bounds.min.z>=box[1]&&bounds.max.x<box[2]&&bounds.max.z<box[3]);
+  flat.dispose();pitched.dispose();
+  let lastBox:Box|null=null;
+  let lodActive=false;
+  let lastLodKey='';
+  const applyTileVisibility=(tl:ResidentTileLod)=>{
+    if(tl.clipped){
+      for(const m of tl.near)m.visible=false;
+      for(const m of tl.far)m.visible=false;
+      return;
     }
-  }};
+    const useFar=lodActive && tl.isFar && tl.far.length>0;
+    for(const m of tl.near)m.visible=!useFar;
+    for(const m of tl.far)m.visible=useFar;
+  };
+  return {
+    mesh,
+    lodMesh,
+    materials:[houses,farHousesMat,polygons],
+    setDetailBox(box:Box|null){
+      lastBox=box;
+      detailBox.value.fromArray(box??[0,0,0,0]);
+      const vis=!(box&&extent&&box[0]<=extent[0]&&box[1]<=extent[1]&&box[2]>=extent[2]&&box[3]>=extent[3]);
+      mesh.visible=vis;
+      lodMesh.visible=vis;
+      if(vis){
+        for(const tl of tileLods){
+          tl.clipped=Boolean(box&&tl.bounds.min.x>=box[0]&&tl.bounds.min.z>=box[1]&&tl.bounds.max.x<box[2]&&tl.bounds.max.z<box[3]);
+          if(!lodActive){
+            for(const m of tl.near){
+              const bounds=m.geometry.boundingBox!;
+              m.visible=!(box&&bounds.min.x>=box[0]&&bounds.min.z>=box[1]&&bounds.max.x<box[2]&&bounds.max.z<box[3]);
+            }
+          }else{
+            applyTileVisibility(tl);
+          }
+        }
+      }
+    },
+    updateLod(eye:{x:number;y:number;z:number},options?:CityLodOptions){
+      if(!mesh.visible)return;
+      lodActive=true;
+      const tier:QualityTier=options?.tier??4;
+      const focalPixels=options?.focalPixels??DEFAULT_FOCAL_PIXELS;
+      const key=`${Math.round(eye.x/16)},${Math.round(eye.y/16)},${Math.round(eye.z/16)},${tier},${Math.round(focalPixels/16)}`;
+      if(key===lastLodKey)return;
+      lastLodKey=key;
+      const budget=buildingLodBudgetForTier(tier);
+      const groundY=options?.groundY??hf.height(eye.x,eye.z);
+      const alt=Math.max(0,eye.y-groundY);
+      for(let i=0;i<tileLods.length;i++){
+        const tl=tileLods[i];
+        if(tl.clipped)continue;
+        const dist3d=Math.hypot(tl.x-eye.x,tl.y-eye.y,tl.z-eye.z);
+        const nextFar=selectChunkFarLod(tl.isFar,dist3d,alt,focalPixels,budget,tl.far.length>0);
+        tl.isFar=nextFar;
+        applyTileVisibility(tl);
+      }
+      void lastBox;
+    },
+  };
 }
