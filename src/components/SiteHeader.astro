@@ -28,7 +28,19 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
       </span>
     </a>
 
-    <a class="language-switch" href={languageHref} data-language={otherLanguage} lang={otherLanguage} aria-label={en ? '日本語に切り替える' : 'Switch to English'}>{en ? '日本語' : 'English'}</a>
+    <a class="language-switch" href={languageHref} data-language={otherLanguage} lang={otherLanguage} aria-label={en ? '日本語に切り替える' : 'Switch to English'}>
+      <img
+        class="nav-icon nav-icon--lang"
+        src="/icons/hero/hero-icon-language-48.webp"
+        srcset="/icons/hero/hero-icon-language-48.webp 1x, /icons/hero/hero-icon-language-96.webp 2x"
+        width="20"
+        height="20"
+        alt=""
+        aria-hidden="true"
+        decoding="async"
+      />
+      <span>{en ? '日本語' : 'English'}</span>
+    </a>
 
     <ThemePicker lang={lang} />
 
@@ -46,14 +58,36 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
         {nav.map((item, i) => (
           <li style={`--i: ${i}`}>
             <a href={local(item.href)} aria-current={isCurrent(item.href) ? 'page' : undefined}>
-              <span class="en">{en ? item.ja : item.en}</span>
-              <span class="ja">{en ? item.en : item.ja}</span>
+              <img
+                class="nav-icon nav-icon--drawer"
+                src={`/icons/hero/hero-icon-${item.icon}-48.webp`}
+                srcset={`/icons/hero/hero-icon-${item.icon}-48.webp 1x, /icons/hero/hero-icon-${item.icon}-96.webp 2x`}
+                width="24"
+                height="24"
+                alt=""
+                aria-hidden="true"
+                decoding="async"
+              />
+              <span class="nav-label">
+                <span class="en">{en ? item.ja : item.en}</span>
+                <span class="ja">{en ? item.en : item.ja}</span>
+              </span>
             </a>
           </li>
         ))}
         <li class="cta-item" style={`--i: ${nav.length}`}>
           <a class="btn btn--primary cta" href={local('/join/')} aria-current={isCurrent('/join/') ? 'page' : undefined}>
-            {en ? 'Visit / Join' : '見学・入部'} <span class="arrow" aria-hidden="true">→</span>
+            <img
+              class="nav-icon nav-icon--cta"
+              src="/icons/hero/hero-icon-join-48.webp"
+              srcset="/icons/hero/hero-icon-join-48.webp 1x, /icons/hero/hero-icon-join-96.webp 2x"
+              width="22"
+              height="22"
+              alt=""
+              aria-hidden="true"
+              decoding="async"
+            />
+            <span>{en ? 'Visit / Join' : '見学・入部'}</span> <span class="arrow" aria-hidden="true">→</span>
           </a>
         </li>
       </ul>
@@ -224,13 +258,41 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
   }
 
   .nav a:not(.cta) {
-    display: grid;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
     text-decoration: none;
     line-height: 1.3;
     padding-block: 8px;
     white-space: nowrap;
     color: inherit;
     transition: opacity 0.2s, transform 0.25s;
+  }
+
+  .nav-label {
+    display: grid;
+  }
+
+  .nav-icon {
+    flex: none;
+    object-fit: contain;
+    pointer-events: none;
+  }
+
+  .nav-icon--lang {
+    width: 20px;
+    height: 20px;
+  }
+
+  .nav-icon--drawer {
+    display: none;
+    width: 24px;
+    height: 24px;
+  }
+
+  .nav-icon--cta {
+    width: 20px;
+    height: 20px;
   }
 
   .nav a:not(.cta):hover {
@@ -271,7 +333,8 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
   }
 
   .cta {
-    padding: 11px 17px;
+    padding: 10px 15px;
+    gap: 7px;
     font-size: 13px;
     white-space: nowrap;
   }
@@ -281,8 +344,9 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
     margin-left: auto;
     display: inline-flex;
     align-items: center;
+    gap: 6px;
     min-height: 36px;
-    padding: 7px 12px;
+    padding: 6px 12px 6px 9px;
     border: 1.5px solid var(--sketch-stroke);
     border-radius: var(--sketch-radius-pill);
     background: var(--sketch-fill);
@@ -421,8 +485,22 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
     }
 
     .nav a:not(.cta) {
-      padding-block: 18px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding-block: 16px;
       border-bottom: 1.5px dashed var(--sketch-line);
+    }
+
+    .nav-icon--drawer {
+      display: block;
+      width: 24px;
+      height: 24px;
+    }
+
+    .nav-icon--cta {
+      width: 24px;
+      height: 24px;
     }
 
     .nav .en,
@@ -472,7 +550,8 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
     .brand { gap: 8px; }
     .brand-ja { font-size: 17px; letter-spacing: .16em; white-space: nowrap; }
     .mark { width: 36px; height: 36px; }
-    .language-switch { padding: 8px 11px; font-size: 12px; }
+    .language-switch { gap: 5px; padding: 7px 10px 7px 8px; font-size: 12px; }
+    .nav-icon--lang { width: 19px; height: 19px; }
     .menu-label { display: none; }
     .menu-btn { min-width: 44px; padding: 11px; border-radius: var(--sketch-radius-round); }
   }
