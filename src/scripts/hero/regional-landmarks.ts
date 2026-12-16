@@ -8,6 +8,7 @@ import {toLocal} from './geo';
 import type {Env} from './env';
 import {SURVEY_DISTRICTS,surveyFacadeMaterial} from './survey-facade';
 import {prepareLandmarkNight} from './landmark-night';
+import {getSharedKtx2Loader} from './ktx2-textures';
 
 interface Record {id:string;lon:number;lat:number;file:string;rings:Ring[];approaches?:Ring[]}
 // These structures already use Kyoto's bespoke materials or its station cutout.
@@ -54,6 +55,8 @@ export async function regionalLandmarks(scene:THREE.Scene,env:Env,_lights:{sun:T
   const rows=catalogue.filter(row=>!kyoto.has(row.id)).map(row=>({...row,...toLocal(row.lat,row.lon),group:null as THREE.Object3D|null,
     distance:Infinity,request:null as AbortController|null,retry:0}));
   const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  const ktx2=getSharedKtx2Loader();
+  if(ktx2)loader.setKTX2Loader(ktx2);
   let revision=0,next=0;
 
   async function load(r:typeof rows[number],request:AbortController){
