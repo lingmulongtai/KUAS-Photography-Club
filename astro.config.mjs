@@ -10,8 +10,8 @@ export default defineConfig({
   site: 'https://kuas-photography-club.vercel.app',
   adapter: vercel(),
   integrations: [sitemap({
-    // Only prerendered public pages; never advertise admin/API/error routes.
-    filter: (page) => !/^\/(?:admin(?:\/|$)|api(?:\/|$)|404(?:\.html|\/|$)|admin-build\.json)/.test(new URL(page).pathname),
+    // Only prerendered public pages; never advertise admin/API/error/spike routes.
+    filter: (page) => !/^\/(?:admin(?:\/|$)|api(?:\/|$)|404(?:\.html|\/|$)|admin-build\.json|webgpu-spike(?:\/|$))/.test(new URL(page).pathname),
   })],
   trailingSlash: 'ignore',
   build: { format: 'directory' },

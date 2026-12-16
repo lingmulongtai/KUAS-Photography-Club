@@ -1,0 +1,255 @@
+---
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>WebGPU Renderer Feasibility Spike — KUAS Photography Club</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #090d16;
+        color: #e9eef7;
+        touch-action: none;
+        user-select: none;
+      }
+      #spike-viewport {
+        position: fixed;
+        inset: 0;
+      }
+      #spike-stage-single,
+      #spike-stage-split {
+        width: 100%;
+        height: 100%;
+      }
+      #spike-stage-single[hidden],
+      #spike-stage-split[hidden] {
+        display: none !important;
+      }
+      #spike-canvas-single {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      #spike-stage-split {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+      }
+      .split-pane {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+      .split-pane:first-child {
+        border-right: 1px solid rgba(255, 255, 255, 0.32);
+      }
+      .split-pane canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      .split-badge {
+        position: absolute;
+        bottom: 12px;
+        left: 12px;
+        padding: 4px 9px;
+        border-radius: 6px;
+        background: rgba(8, 12, 20, 0.76);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        pointer-events: none;
+      }
+      #spike-hud {
+        position: fixed;
+        top: max(10px, env(safe-area-inset-top));
+        left: max(10px, env(safe-area-inset-left));
+        width: min(410px, calc(100vw - 20px));
+        max-height: calc(100vh - 20px);
+        overflow-y: auto;
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: rgba(10, 14, 24, 0.84);
+        backdrop-filter: blur(10px);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        font-size: 12px;
+        z-index: 20;
+        touch-action: pan-y;
+      }
+      #spike-hud.is-collapsed .hud-details {
+        display: none;
+      }
+      .hud-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .hud-title {
+        font-weight: 700;
+        font-size: 12.5px;
+      }
+      #spike-status {
+        margin-top: 4px;
+        color: #9ec5ff;
+        font-size: 11.5px;
+      }
+      .hud-row {
+        margin-top: 8px;
+      }
+      .hud-label {
+        display: block;
+        font-size: 10.5px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #93a1b8;
+        margin-bottom: 4px;
+      }
+      .btn-grid {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      button {
+        appearance: none;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.06);
+        color: #e6ecf5;
+        border-radius: 7px;
+        padding: 6px 9px;
+        font-size: 11.5px;
+        font-weight: 500;
+        cursor: pointer;
+        min-height: 30px;
+      }
+      button:hover {
+        background: rgba(255, 255, 255, 0.13);
+      }
+      button.is-active {
+        background: rgba(66, 146, 255, 0.28);
+        border-color: rgba(110, 178, 255, 0.72);
+        color: #ffffff;
+      }
+      button.primary-btn {
+        background: rgba(46, 176, 134, 0.28);
+        border-color: rgba(82, 219, 174, 0.65);
+        font-weight: 600;
+      }
+      pre {
+        margin: 8px 0 0;
+        padding: 8px;
+        border-radius: 8px;
+        background: rgba(0, 0, 0, 0.36);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 10.8px;
+        line-height: 1.42;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="spike-viewport">
+      <div id="spike-stage-single">
+        <canvas id="spike-canvas-single"></canvas>
+      </div>
+      <div id="spike-stage-split" hidden>
+        <div class="split-pane">
+          <canvas id="spike-canvas-left"></canvas>
+          <div class="split-badge">WebGL2 (Current Production GLSL)</div>
+        </div>
+        <div class="split-pane">
+          <canvas id="spike-canvas-right"></canvas>
+          <div class="split-badge">WebGPURenderer (Ported TSL)</div>
+        </div>
+      </div>
+    </div>
+
+    <aside id="spike-hud">
+      <div class="hud-header">
+        <span class="hud-title">WebGPU vs WebGL2 Feasibility Spike</span>
+        <button id="spike-hud-toggle" type="button">HUD</button>
+      </div>
+      <div id="spike-status">Initializing...</div>
+
+      <div class="hud-details">
+        <div class="hud-row">
+          <span class="hud-label">Renderer Backend</span>
+          <div class="btn-grid">
+            <button type="button" data-spike-renderer="webgpu">WebGPU (TSL)</button>
+            <button type="button" data-spike-renderer="webgpu-webgl">WebGPU→WebGL2</button>
+            <button type="button" data-spike-renderer="webgl">WebGL2 (Prod GLSL)</button>
+            <button type="button" data-spike-renderer="split">Split A/B</button>
+            <button type="button" data-spike-bundle>BundleGroup</button>
+          </div>
+        </div>
+
+        <div class="hud-row">
+          <span class="hud-label">Viewpoint / Flight Mode (drag canvas to look)</span>
+          <div class="btn-grid">
+            <button type="button" data-spike-view="shogunzuka">Home (将軍塚)</button>
+            <button type="button" data-spike-view="walk">Walk (四条)</button>
+            <button type="button" data-spike-view="bird-low">Bird Low</button>
+            <button type="button" data-spike-view="bird-high">Bird High</button>
+            <button type="button" data-spike-view="bird-tour">Bird Flight</button>
+          </div>
+        </div>
+
+        <div class="hud-row">
+          <span class="hud-label">Time of Day</span>
+          <div class="btn-grid">
+            <button type="button" data-spike-time="840">Day 14:00</button>
+            <button type="button" data-spike-time="1065">Sunset 17:45</button>
+            <button type="button" data-spike-time="1260">Night 21:00</button>
+          </div>
+        </div>
+
+        <div class="hud-row">
+          <span class="hud-label">Layer Ablation</span>
+          <div class="btn-grid">
+            <button type="button" data-spike-layer="coreBoxes">Box Houses</button>
+            <button type="button" data-spike-layer="steppedRoofs">Stepped Roofs</button>
+            <button type="button" data-spike-layer="polys">Poly Bldgs</button>
+            <button type="button" data-spike-layer="residentSurveys">Resident Surveys</button>
+            <button type="button" data-spike-layer="regionalDistricts">Regional uNearby</button>
+            <button type="button" data-spike-layer="terrain">Terrain</button>
+            <button type="button" data-spike-layer="shadows">Shadows</button>
+          </div>
+        </div>
+
+        <div class="hud-row">
+          <div class="btn-grid">
+            <button id="spike-run-sample" class="primary-btn" type="button">Measure 6s</button>
+          </div>
+          <pre id="spike-bench-out">Tap "Measure 6s" to sample FPS, frame p50/p95/worst, CPU &amp; GPU ms.</pre>
+        </div>
+
+        <pre id="spike-telemetry">Waiting for first frame...</pre>
+      </div>
+    </aside>
+
+    <script>
+      import { mountWebGPUSpike } from '../scripts/hero/webgpu-spike/spike-scene.ts';
+      void mountWebGPUSpike().catch((err) => {
+        console.error('[webgpu-spike] startup failed', err);
+        const el = document.getElementById('spike-status');
+        if (el) el.textContent = 'Error: ' + String(err);
+      });
+    </script>
+  </body>
+</html>
