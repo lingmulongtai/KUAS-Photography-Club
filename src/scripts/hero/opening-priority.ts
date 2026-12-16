@@ -137,7 +137,11 @@ export function openingStartupPlan(view: Pick<ViewDef, 'eye' | 'bearing'>): Open
   if (arashiyamaVis.inCone && arashiyamaVis.minDist < NEAR_CUTOFF_M) openingDems.push('arashiyama');
   const kameokaVis = boxVisibility(eye, bearing, DEM_BOXES.kameokaCampus);
   if (kameokaVis.inCone && kameokaVis.minDist < NEAR_CUTOFF_M) openingDems.push('kameokaCampus');
-  const needOuter = !insideWithMargin(eye, FAR_DEM_BOX, 4000);
+  const ahead10km = {
+    x: eye.x + Math.sin(bearing * RAD) * 10000,
+    z: eye.z - Math.cos(bearing * RAD) * 10000,
+  };
+  const needOuter = !insideWithMargin(eye, FAR_DEM_BOX, 3000) || !insideWithMargin(ahead10km, FAR_DEM_BOX, 0);
   if (needOuter) openingDems.push('outer');
   const openingSet = new Set<DemSlot>(openingDems);
   const deferredDems = OPTIONAL_DEM_ORDER.filter(slot => !openingSet.has(slot));
