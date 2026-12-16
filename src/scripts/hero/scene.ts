@@ -1765,6 +1765,12 @@ export function createHero(
     mustPaint = true;
     opts.onBuilt?.();
     schedulePostOpenUpgrade(async () => {
+      const rig = ensureBirdRig();
+      rig.setVisible(false);
+      await birdRigReady;
+      ensurePrecipitation();
+    }, 0);
+    schedulePostOpenUpgrade(async () => {
       await Promise.all([
         eastBackdropReady,
         openingLake,
@@ -1785,11 +1791,6 @@ export function createHero(
         await Promise.all([loadOverview('south'), loadOverview('osaka'), loadOverview('north'), loadOverview('tamba')]);
       }, 3);
     }
-    schedulePostOpenUpgrade(async () => {
-      const rig = ensureBirdRig();
-      rig.setVisible(false);
-      await birdRigReady;
-    }, 3);
     void import('./aircraft')
       .then(async ({ buildAircraft }) => {
         const next = buildAircraft(env, aircraftGround);
