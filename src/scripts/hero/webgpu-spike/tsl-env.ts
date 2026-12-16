@@ -417,8 +417,9 @@ export function tslBuiltAt(tenv: TslEnv, pIn: TslNode, metres: number): TslNode 
   const uv = p.sub(box.xy).div(box.zw.sub(box.xy)).toVar();
   const edge = step(0.0, uv.x).mul(step(uv.x, 1.0)).mul(step(0.0, uv.y)).mul(step(uv.y, 1.0));
   const lod = max(log2(float(metres).div(max(texel, 1e-3))), 0.0);
-  // coreBuilt is a single-channel RedFormat (r8unorm) DataTexture -> TSL node type is float (f32)
-  const covR = float(builtTexNode.sample(clamp(uv, 0.0, 1.0)).level(lod));
+  // coreBuilt is a single-channel RedFormat (r8unorm) DataTexture -> runtime TSL node type is float (f32)
+  const covSample: TslNode = builtTexNode.sample(clamp(uv, 0.0, 1.0)).level(lod);
+  const covR = float(covSample);
   return covR.mul(float(1.0).sub(inRegion)).mul(edge).mul(u.uBuiltOn);
 }
 
