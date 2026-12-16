@@ -22,7 +22,7 @@ export function particles(wide:boolean){
   return {positions,directions,stages};
 }
 
-export const simulation=(wide:boolean)=>`
+export const simulation=(wide:boolean|'uniform')=>`
       vec3 palette(float index){
         if(index<1.)return vec3(1.,.65,.24);
         if(index<2.)return vec3(.36,.76,1.);
@@ -32,8 +32,9 @@ export const simulation=(wide:boolean)=>`
         return vec3(1.,.85,.57);
       }
       void simulate(out vec3 offset,out float size,out float alpha){
-        const bool lake=${wide?'true':'false'};
-        const float shells=${wide?'5.':'2.'}, period=${wide?'6.6':'6.'};
+        ${wide==='uniform'
+          ? 'bool lake=uWide>.5; float shells=lake?5.:2., period=lake?6.6:6.;'
+          : `const bool lake=${wide?'true':'false'}; const float shells=${wide?'5.':'2.'}, period=${wide?'6.6':'6.'};`}
         float shell=sparkStage.x,kind=sparkStage.y,i=sparkStage.z,tail=sparkStage.w;
         float clock=u_elapsed+period*shell/shells;
         float wave=floor(clock/period),phase=mod(clock,period);

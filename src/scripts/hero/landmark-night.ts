@@ -138,6 +138,14 @@ vec3 landmarkNight(vec3 albedo){
 }
 `;
 
+const LANDMARK_WHITE_MAP = (() => {
+  const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData = { sharedFallback: true };
+  tex.needsUpdate = true;
+  return tex;
+})();
+
 /**
  * Replace the flat emissive glow of a landmark model with rooms, floodlights and dark roofs.
  * `groundY` is the ground height under the model, where its floodlights stand.
@@ -148,6 +156,18 @@ export function prepareLandmarkNight(model: THREE.Object3D, id: string, env: Env
   const glow = new THREE.Color(look.glow?.color ?? 0).multiplyScalar(look.glow?.strength ?? 0);
   let seed = 0;
   for (const ch of id) seed = (seed * 31 + ch.charCodeAt(0)) % 997;
+  // Track whether every mesh referencing a given material has a `uv` attribute so untextured
+  // UV-bearing PBR materials can share the USE_MAP program via a 1x1 white fallback map.
+  const materialHasUv = new Map<THREE.Material, boolean>();
+  model.traverse(obj => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const hasUv = Boolean(obj.geometry?.getAttribute?.('uv'));
+    for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
+      if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
+      const prev = materialHasUv.get(mat);
+      materialHasUv.set(mat, prev === undefined ? hasUv : prev && hasUv);
+    }
+  });
   const done = new Set<THREE.Material>();
   model.traverse(obj => {
     if (!(obj instanceof THREE.Mesh)) return;
@@ -155,7 +175,11 @@ export function prepareLandmarkNight(model: THREE.Object3D, id: string, env: Env
       if (!(mat instanceof THREE.MeshStandardMaterial) || done.has(mat)) continue;
       done.add(mat);
       mat.emissive.setRGB(0, 0, 0);
+      if (!mat.map && materialHasUv.get(mat)) {
+        mat.map = LANDMARK_WHITE_MAP;
+      }
       const role = surfaceRole(mat.name);
+      mat.customProgramCacheKey = () => 'landmark-night';
       mat.onBeforeCompile = shader => {
         Object.assign(shader.uniforms, {
           uCity: env.uCity, uLit: env.uLit, uClock: env.uClock,

@@ -24,15 +24,15 @@ export function regionalFireworks(scene:THREE.Scene,env:Env,ground:(x:number,z:n
     geometry.setAttribute('sparkDirection',new THREE.Float32BufferAttribute(data.directions,3));
     geometry.setAttribute('sparkStage',new THREE.Float32BufferAttribute(data.stages,4));
     geometry.boundingSphere=new THREE.Sphere(new THREE.Vector3(0,100,0),wide?550:245);
-    const uniforms={u_elapsed:{value:2.35+idx*1.7},uAnchor:{value:anchor},uCity:env.uCity,uPixels:{value:1}};
+    const uniforms={u_elapsed:{value:2.35+idx*1.7},uAnchor:{value:anchor},uCity:env.uCity,uPixels:{value:1},uWide:{value:wide?1:0}};
     const material=new THREE.ShaderMaterial({uniforms,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,
       vertexShader:`
         attribute vec3 sparkDirection;attribute vec4 sparkStage;
-        uniform float u_elapsed,uPixels; uniform vec3 uAnchor;
+        uniform float u_elapsed,uPixels,uWide; uniform vec3 uAnchor;
         varying vec4 v_color;varying float v_water;
         vec2 viewFromLaunch(){return (cameraPosition.xz-uAnchor.xz)*vec2(1.,-1.)-position.xy;}
         float cameraHeight(){return max(4.,cameraPosition.y-uAnchor.y);}
-        ${simulation(wide)}
+        ${simulation('uniform')}
         void main(){
           vec3 offset;float size,alpha;
           simulate(offset,size,alpha);
@@ -47,6 +47,7 @@ export function regionalFireworks(scene:THREE.Scene,env:Env,ground:(x:number,z:n
           float gain=mix(2.4,1.15,v_water);
           gl_FragColor=vec4(v_color.rgb*gain,v_color.a*intensity*smoothstep(.15,.6,uCity));
         }`});
+    material.customProgramCacheKey=()=>'regional-fireworks';
     const points=new THREE.Points(geometry,material);
     points.position.copy(anchor);points.name=place.id;points.visible=false;
     const show={points,uniforms,ready:false};

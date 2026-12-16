@@ -7,28 +7,36 @@ import { SHADOW_LAYER } from './shadow';
 import { plazaSurface } from './kyoto-station';
 import { hasFrameBudget, yieldFrameWork } from './task-yield';
 
+const STATION_FALLBACK_TEX = (() => {
+  const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData = { sharedFallback: true };
+  tex.needsUpdate = true;
+  return tex;
+})();
+
 function stationMaterial(source: THREE.MeshStandardMaterial, env: Env, groundY: number) {
   const map = source.map;
   const glazing = source.name === 'Atrium glazing';
   const district = source.name.startsWith('District ');
-  const plaza = plazaSurface(source);
+  const envelope = source.name === 'KYcb0061_org.001' || district;
+  const plaza = plazaSurface(source) || 0;
   map?.updateMatrix();
   if (map) map.anisotropy = 4;
-  return new THREE.ShaderMaterial({
+  const material = new THREE.ShaderMaterial({
     side: source.side,
     transparent: glazing,
     depthWrite: !glazing,
     forceSinglePass: true,
-    defines: {
-      ...(map && { STATION_PHOTO: 1 }),
-      ...(glazing && { ATRIUM_GLASS: 1 }),
-      ...((source.name === 'KYcb0061_org.001' || district) && { STATION_ENVELOPE: 1 }),
-      ...(district && { DISTRICT_BUILDING: 1 }),
-      ...(plaza && { PLAZA: plaza }),
-    },
     uniforms: {
-      ...env, uPhoto: { value: map }, uUvMatrix: { value: map?.matrix ?? new THREE.Matrix3() },
-      uTint: { value: source.color }, uGroundY: { value: groundY },
+      ...env,
+      uPhoto: { value: map ?? STATION_FALLBACK_TEX },
+      uUvMatrix: { value: map?.matrix ?? new THREE.Matrix3() },
+      uTint: { value: source.color },
+      uGroundY: { value: groundY },
+      // x: hasPhoto, y: atriumGlass, z: stationEnvelope, w: districtBuilding
+      uStationFlags: { value: new THREE.Vector4(map ? 1 : 0, glazing ? 1 : 0, envelope ? 1 : 0, district ? 1 : 0) },
+      uPlaza: { value: plaza },
     },
     vertexShader: `
       uniform mat3 uUvMatrix;
@@ -46,37 +54,40 @@ function stationMaterial(source: THREE.MeshStandardMaterial, env: Env, groundY: 
       uniform sampler2D uPhoto;
       uniform vec3 uTint;
       uniform float uGroundY;
+      uniform vec4 uStationFlags;
+      uniform float uPlaza;
       varying vec2 vUv;
       varying vec3 vWorld, vNormal;
       void main(){
         vec3 base = uTint;
         vec3 n = normalize(vNormal) * (gl_FrontFacing ? 1. : -1.);
-        #ifdef STATION_ENVELOPE
+        if (uStationFlags.z > .5) {
           // The survey smooths wall vertices across parapets and returns. A flat
           // curtain wall needs one lighting normal; keep the roof's curved profile.
           vec3 face = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
           float slope = smoothstep(.14, .42, abs(face.y));
           n = normalize(mix(face, n, slope));
-        #endif
+        }
         vec3 light = vec3(0.);
-        #ifdef PLAZA
+        if (uPlaza > .5) {
           // Match terrain.ts: worn asphalt and grey paving, varied over tens of
           // metres up close and averaged once a texel spans several metres.
           float fp = length(fwidth(vWorld.xz));
           float patchy = mix(.5, vnoise(vWorld.xz * .07), 1. - smoothstep(4., 12., fp));
-          #if PLAZA == 1
+          vec3 lamp;
+          if (uPlaza < 1.5) {
             base = vec3(.085, .088, .094) * (.85 + .3 * patchy);
-            vec3 lamp = vec3(1., .66, .36) * .03;
-          #elif PLAZA == 2
+            lamp = vec3(1., .66, .36) * .03;
+          } else if (uPlaza < 2.5) {
             base = vec3(.22, .212, .195) * (.9 + .2 * patchy);
-            vec3 lamp = vec3(1., .85, .66) * .03;
-          #else
+            lamp = vec3(1., .85, .66) * .03;
+          } else {
             base = vec3(.055, .072, .032) * (.85 + .3 * patchy);
-            vec3 lamp = vec3(1., .85, .66) * .006;
-          #endif
+            lamp = vec3(1., .85, .66) * .006;
+          }
           light += lamp * uCity * cityLightShimmer(vWorld);
-        #endif
-        #ifdef STATION_PHOTO
+        }
+        if (uStationFlags.x > .5) {
           base *= texture2D(uPhoto, vUv).rgb;
           float luminance = dot(base, vec3(.213, .715, .072));
           float vertical = 1. - n.y * n.y;
@@ -130,11 +141,11 @@ function stationMaterial(source: THREE.MeshStandardMaterial, env: Env, groundY: 
             float interior = lit * mix(.85,lamp,detail) * aperture;
             interior = mix(interior, occupancy*.18, smoothstep(1.4,2.8,cells));
             light += cityWindowRadiance(.34, false) * interior * transmission * levels;
-            #ifdef DISTRICT_BUILDING
+            if (uStationFlags.w > .5) {
               float street = vertical * exp(-abs(height-3.)/9.);
               light += uCity * street * (.08+base) * vec3(.047,.035,.024);
-            #else
-              #ifdef STATION_ENVELOPE
+            } else {
+              if (uStationFlags.z > .5) {
                 // A continuous curtain wall shows reflected ceilings and deeper
                 // rooms along a floor, with the photo retaining its actual mullions.
                 float floorSeed = hash12(vec2(floor(rooms.y), 23.));
@@ -142,16 +153,16 @@ function stationMaterial(source: THREE.MeshStandardMaterial, env: Env, groundY: 
                 float ceiling = 1.-smoothstep(.06,.54,abs(fract(rooms.y)-.68));
                 float floorLight = mix(.30, (.14+.86*ceiling)*(.22+.78*bays), detail);
                 light += uCity * levels * transmission * floorLight * vec3(.064,.045,.028);
-              #endif
+              }
               // Pools of warm light at the entrance continue softly up the north wall.
               float pool = .72+.28*cos((vWorld.x+45.)*.13);
               light += uCity * plaza * pool * (.22+base) * vec3(.092,.065,.042);
-            #endif
+            }
           }
-        #endif
+        }
         vec3 col = shade(seasonalSurface(base,n,vWorld), n, vWorld, sunShadow(vWorld,n));
         float opacity = 1.;
-        #ifdef ATRIUM_GLASS
+        if (uStationFlags.y > .5) {
           // Follow the vaulted section across its crown. Filter the frame lines
           // over the pixel footprint so they stay quiet at the LOD boundary.
           vec2 paneUV = vec2(vWorld.x / 2.8, atan(vWorld.y - 59., vWorld.z - 1945.) * 6.);
@@ -164,10 +175,12 @@ function stationMaterial(source: THREE.MeshStandardMaterial, env: Env, groundY: 
           col = mix(col * .36 + skyColor(reflect(incident,n)) * .22, col * .52, bars);
           opacity = mix(.16 + .34*grazing, .88, bars);
           light += uCity * mix(vec3(.055,.036,.021),vec3(.018,.014,.009),bars);
-        #endif
+        }
         gl_FragColor = vec4(applyHaze(col, light, vWorld), opacity);
       }`,
   });
+  material.customProgramCacheKey = () => 'station-detail';
+  return material;
 }
 
 /** `far` is derived from the full survey by tools/kyoto-data/build-station-far.mjs. */
