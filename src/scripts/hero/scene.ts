@@ -28,7 +28,7 @@ import { createSunRays } from './sun-rays';
 import { createPanoramaCity } from './panorama-city';
 import { loadBuildings } from './buildings-data';
 import { buildingCutout } from './building-cutout';
-import { buildCity, buildCityAsync, buildCitySteps, buildResidentCity, prepareCityMaterials } from './buildings';
+import { buildCity, buildCityAsync, buildCitySteps, buildResidentCity, prepareCityMaterials, type CityLodOptions } from './buildings';
 import { SHADOW_LAYER, createSunShadow } from './shadow';
 import { installDevLazyLinkGuard } from './shader-compile';
 import {isLiveScene,nextAnimationFrame,prepareSteps,recordRenderCpu,setLiveScene,yieldFrameWork} from './task-yield';
@@ -164,7 +164,7 @@ import {katsuraStation} from './katsura-station';
 import {replacesByodoin,BYODOIN_CENTER} from './byodoin';
 import {inRing,type Ring} from '../kansai/coordinates';
 import {json as kansaiJson} from '../kansai/sources';
-import {buildSacredBlockSteps,buildSacredGeometry,sacredMaterial} from '../kansai/sacred-models';
+import {buildSacredLodSteps,sacredMaterial,type SacredLodController} from '../kansai/sacred-models';
 import {sacredForBox,sacredMatcher,type SacredSite} from '../kansai/sacred-sites';
 
 export interface HeroStatus {
@@ -594,8 +594,10 @@ export function createHero(
   let warmRegionalOnInteract: (() => void) | undefined;
   let coarseOverviewsLoaded = !coarse;
   let loadCoarseOverviews: (() => void) | undefined;
-  /** Cities whose roofs switch to stepped blocks near the camera. */
+  /** Cities whose roofs and far proxies update dynamically with distance, altitude, and quality tier. */
   const cityLods = new Set<ReturnType<typeof buildCity>>();
+  const residentLods = new Set<{ updateLod(eye: { x: number; y: number; z: number }, options?: CityLodOptions): void }>();
+  const sacredLods = new Set<SacredLodController>();
   let panoramaCity: ReturnType<typeof createPanoramaCity> | undefined;
   const eyeOf = (v: ViewDef) => new THREE.Vector3(v.eye.x, (groundAt ? groundAt(v.ref.x, v.ref.z) : 40) + v.above, v.eye.z);
   const currentView = (id: HeroView) => {
@@ -1091,13 +1093,16 @@ export function createHero(
         ...buildings.polys.filter(p => replacesKyotoStation(p.ring))]),
     );
     if (!city) throw new Error('Initial city preparation cancelled');
-    const sacredBlocks = await prepareSteps(buildSacredBlockSteps(coreSacred, (x, z) => hf.height(x, z), kyotoSacredMat));
+    const sacredLod = await prepareSteps(buildSacredLodSteps(coreSacred, (x, z) => hf.height(x, z), kyotoSacredMat));
+    const sacredBlocks = sacredLod.group;
     if (sacredBlocks.children.length) {
       sacredBlocks.name = 'kyoto-sacred-buildings';
       releaseObjectGeometriesOnUpload(sacredBlocks);
       basinLod.detail.add(freezeStaticObject(sacredBlocks));
       casts(sacredBlocks);
       warmProgram(sacredBlocks);
+      sacredLod.updateLod(eyeOf(VIEW), { tier: adaptiveQuality.tier, focalPixels: pxPerM, groundY: hf.height(VIEW.eye.x, VIEW.eye.z) });
+      sacredLods.add(sacredLod);
     }
     warmProgram(city.group);
     if (city.overview) warmProgram(city.overview);
@@ -1108,7 +1113,7 @@ export function createHero(
       eyeOf(VIEWS.shogunzuka), { position: terrain.position, river: channel.box });
     scene.add(panoramaCity.group);
     if(view==='shogunzuka'){
-      city.updateLod(eyeOf(VIEW),pxPerM);
+      city.updateLod(eyeOf(VIEW),pxPerM,undefined,{tier:adaptiveQuality.tier,focalPixels:pxPerM,groundY:hf.height(VIEW.eye.x,VIEW.eye.z),dt:0});
       panoramaCity.prepare();
     }
     loading.step();
@@ -1454,19 +1459,21 @@ export function createHero(
     };
     const overviews:((region:CityRegion|null)=>void)[]=[];
     let detailRegion:CityRegion|null=null;
-    const installOverview=(item:{mesh:THREE.Object3D;setDetailBox(box:Box|null):void},parent:THREE.Object3D=scene)=>{
+    const installOverview=(item:{mesh:THREE.Object3D;lodMesh?:THREE.Object3D;setDetailBox(box:Box|null):void},parent:THREE.Object3D=scene)=>{
       const update=(region:CityRegion|null)=>item.setDetailBox(region?.box??null);
       update(detailRegion);overviews.push(update);
       // Compile first: drawing a never-linked program blocks the frame on its link (1-2 s on D3D11 the first time a user explores).
       let removed=false;
       freezeStaticObject(item.mesh);
       void prepare(item.mesh).then(()=>{if(!removed)parent.add(item.mesh);});
+      if(item.lodMesh){const lod=item.lodMesh;freezeStaticObject(lod);void prepare(lod).then(()=>{if(!removed)parent.add(lod);});}
       return ()=>{
         removed=true;
         const i=overviews.indexOf(update);
         if(i>=0)overviews.splice(i,1);
         parent.remove(item.mesh);
         disposeGroup(item.mesh);
+        if(item.lodMesh){parent.remove(item.lodMesh);disposeGroup(item.lodMesh);}
       };
     };
     const setOverviewDetail=(region:CityRegion|null)=>{
@@ -1534,6 +1541,7 @@ export function createHero(
       let regionKameokaClearing:((u:number,v:number)=>boolean)|null=null;
       let road!:ReturnType<typeof buildRoadField>,built!:THREE.Texture,bakeRegionRoads!:()=>void;
       let city:ReturnType<typeof buildCity>,lamps:ReturnType<typeof buildLamps>,traffic:ReturnType<typeof buildCars>;
+      let regionSacredLod:SacredLodController|null=null;
       let mask:ReturnType<typeof createBuildingMask>,infrastructure:ReturnType<typeof infrastructureMask>;
       try {
       const detailedCampus=r.id==='kameoka-campus';
@@ -1546,12 +1554,16 @@ export function createHero(
       await step();
       city=await prepareSteps(buildCitySteps(env,hf,{...data.buildings,polys:filteredPolys},b=>!replacesByodoin(b.x,b.z)&&!replacesRegionSacred(b.x,b.z)&&(!detailedCampus||!isKameokaBuilding(b.x,b.z))&&(!lite||r.id==='tennozan'||r.id==='yamashina'||b.w*b.d>65||b.h>10),opts.quality),step);
       group.add(city.group);
-      const regionSacredGeo=buildSacredGeometry(regionSacred,(x,z)=>hf.height(x,z));
-      if(regionSacredGeo){
-        const sacredMesh=new THREE.Mesh(regionSacredGeo,sacredMaterial(env));
-        sacredMesh.name=`region-${r.id}-sacred`;
-        group.add(sacredMesh);
-        casts(sacredMesh);
+      if(regionSacred.length){
+        regionSacredLod=await prepareSteps(buildSacredLodSteps(regionSacred,(x,z)=>hf.height(x,z),sacredMaterial(env)),step);
+        if(regionSacredLod.group.children.length){
+          regionSacredLod.group.name=`region-${r.id}-sacred`;
+          regionSacredLod.updateLod(camera.position,{tier:adaptiveQuality.tier,focalPixels:pxPerM,groundY:hf.height(camera.position.x,camera.position.z)});
+          group.add(regionSacredLod.group);
+          casts(regionSacredLod.group);
+        }else{
+          regionSacredLod=null;
+        }
       }
       await step();
       const wideWater=r.id==='tennozan'||r.id==='osaka';
@@ -1608,6 +1620,7 @@ export function createHero(
         released=true;
         setOverviewDetail(null);
         cityLods.delete(city);
+        if(regionSacredLod)sacredLods.delete(regionSacredLod);
         regionalDrive=null;waterReflection.unregisterWater(water);scene.remove(group);disposeGroup(group);
         for(const layer of [lamps.uniforms,traffic.uniforms]){const i=pointLayers.indexOf(layer);if(i>=0)pointLayers.splice(i,1);}
         terrain.uniforms.uRegionRoadsOn.value=0;
@@ -1650,7 +1663,7 @@ export function createHero(
       refreshForest(r.box);
       regionalDrive=traffic.update;
       pointLayers.push(lamps.uniforms,traffic.uniforms);updatePointScale();
-      scene.add(freezeStaticObject(group));casts(city.group);cityLods.add(city);shadow.invalidate();
+      scene.add(freezeStaticObject(group));casts(city.group);cityLods.add(city);if(regionSacredLod)sacredLods.add(regionSacredLod);shadow.invalidate();
       setOverviewDetail(r);
       } catch(error) {release(false);throw error;}
       return ()=>release();
@@ -1725,8 +1738,8 @@ export function createHero(
       if (!source) return;
       southOuterBuildings = undefined;
       const filtered = source.filter(([x, z]) => !mask(x, z));
-      const { buildSouthOverview } = await getSouthOverview();
-      const next = await buildSouthOverview(env, filtered, (x, z) => hf.height(x, z));
+      const { buildTiledOverview } = await getSouthOverview();
+      const next = await buildTiledOverview(env, filtered, (x, z) => hf.height(x, z));
       next.mesh.name = 'south-overview';
       await prepare(next.mesh);
       southOuterRemove?.();
@@ -1734,14 +1747,22 @@ export function createHero(
     };
 
     const residentYield = () => loading.canDraw ? yieldFrameWork(0) : yieldToBrowser();
+    const initialLodOpts = (): CityLodOptions => ({
+      tier: adaptiveQuality.tier,
+      focalPixels: pxPerM,
+      groundY: hf.height(camera.position.x, camera.position.z),
+    });
     let residentSouthJob: Promise<boolean> | undefined;
     const ensureResidentSouth = (priority?: RequestPriority) => residentSouthJob ??= getSouthSurvey(priority).then(async survey=>{
       if(!survey)return false;
       const skyline=await buildResidentCity(env,hf,survey.buildings,survey.region.box,residentYield);
       skyline.mesh.name='southern-basin-buildings';
-      await prepare(skyline.mesh);
+      skyline.lodMesh.name='southern-basin-buildings-lod';
+      await Promise.all([prepare(skyline.mesh),prepare(skyline.lodMesh)]);
       basinLod.register(survey.buildings);
       buildingCache.delete(survey.region.buildings.file);
+      skyline.updateLod(camera.position,initialLodOpts());
+      residentLods.add(skyline);
       installOverview(skyline,basinLod.detail);
       clearSouthSample();
       return true;
@@ -1751,19 +1772,27 @@ export function createHero(
       if(!survey)return;
       const skyline=await buildResidentCity(env,hf,survey.buildings,undefined,residentYield);
       skyline.mesh.name='yamashina-survey';
-      await prepare(skyline.mesh);
-      const update=(region:CityRegion|null)=>{skyline.mesh.visible=region?.id!=='yamashina';};
+      skyline.lodMesh.name='yamashina-survey-lod';
+      await Promise.all([prepare(skyline.mesh),prepare(skyline.lodMesh)]);
+      const update=(region:CityRegion|null)=>{const show=region?.id!=='yamashina';skyline.mesh.visible=show;skyline.lodMesh.visible=show;};
       basinLod.register(survey.buildings);
       buildingCache.delete(survey.region.buildings.file);
-      update(detailRegion);overviews.push(update);basinLod.detail.add(freezeStaticObject(skyline.mesh));
+      update(detailRegion);overviews.push(update);
+      skyline.updateLod(camera.position,initialLodOpts());
+      residentLods.add(skyline);
+      basinLod.detail.add(freezeStaticObject(skyline.mesh),freezeStaticObject(skyline.lodMesh));
     }).catch(error=>console.warn('Yamashina survey unavailable',error));
     let residentEastFillJob: Promise<void> | undefined;
     const ensureResidentEastFill = (priority?: RequestPriority) => residentEastFillJob ??= getEastFill(priority).then(async data=>{
       // These footprints have no detailed counterpart on either side of the ward edge.
       const skyline=await buildResidentCity(env,hf,data,undefined,residentYield);
       skyline.mesh.name='yamashina-basin';
-      await prepare(skyline.mesh);
-      basinLod.register(data);basinLod.detail.add(freezeStaticObject(skyline.mesh));
+      skyline.lodMesh.name='yamashina-basin-lod';
+      await Promise.all([prepare(skyline.mesh),prepare(skyline.lodMesh)]);
+      basinLod.register(data);
+      skyline.updateLod(camera.position,initialLodOpts());
+      residentLods.add(skyline);
+      basinLod.detail.add(freezeStaticObject(skyline.mesh),freezeStaticObject(skyline.lodMesh));
     }).catch(error=>console.warn('Yamashina basin outlines unavailable',error));
     const residentWestJobs: Partial<Record<'otokuni' | 'otokuni-tennozan', Promise<((x: number, z: number) => boolean) | null>>> = {};
     const ensureResidentWest = (name: 'otokuni' | 'otokuni-tennozan', priority?: RequestPriority) =>
@@ -1772,14 +1801,18 @@ export function createHero(
         const sampledRoofMask=name==='otokuni-tennozan'?await createBuildingMaskAsync(data.boxes,data.polys,residentYield):null;
         const skyline=await buildResidentCity(env,hf,data,undefined,residentYield);
         skyline.mesh.name=name;
-        await prepare(skyline.mesh);
+        skyline.lodMesh.name=`${name}-lod`;
+        await Promise.all([prepare(skyline.mesh),prepare(skyline.lodMesh)]);
         if(name==='otokuni-tennozan'){
           // Only these footprints have a counterpart in the detailed confluence survey.
           // The southern ward rectangle also covers Muko but supplies no houses there.
-          const update=(region:CityRegion|null)=>{skyline.mesh.visible=region?.id!=='tennozan';};
+          const update=(region:CityRegion|null)=>{const show=region?.id!=='tennozan';skyline.mesh.visible=show;skyline.lodMesh.visible=show;};
           update(detailRegion);overviews.push(update);
         }
-        basinLod.register(data);basinLod.detail.add(freezeStaticObject(skyline.mesh));
+        basinLod.register(data);
+        skyline.updateLod(camera.position,initialLodOpts());
+        residentLods.add(skyline);
+        basinLod.detail.add(freezeStaticObject(skyline.mesh),freezeStaticObject(skyline.lodMesh));
         if(sampledRoofMask)await refineSouthOuter(sampledRoofMask);
         return sampledRoofMask;
       }).catch(error=>{
@@ -1991,13 +2024,13 @@ export function createHero(
         const bytes=await getOverviewFile(area);
         if(!bytes)return;
         const data=JSON.parse(new TextDecoder().decode(bytes)) as {buildings:OverviewBuilding[];towers?:OverviewBuilding[];residentCount?:number};
-        const {buildSouthOverview}=await getSouthOverview();
+        const {buildTiledOverview}=await getSouthOverview();
         if(area==='south'){
           const southSample=data.residentCount?data.buildings.slice(0,data.residentCount):[];
           const outerSample=data.residentCount?data.buildings.slice(data.residentCount):data.buildings;
           if(priorities.south==='opening')await ensureResidentSouth();
           if(!southResidentInstalled&&southSample.length){
-            const sample=await buildSouthOverview(env,southSample,(x,z)=>hf.height(x,z));
+            const sample=await buildTiledOverview(env,southSample,(x,z)=>hf.height(x,z));
             sample.mesh.name='south-resident-overview';
             if(southResidentInstalled)disposeGroup(sample.mesh);
             else southSampleRemove=installOverview(sample);
@@ -2005,7 +2038,7 @@ export function createHero(
           if(priorities.otokuniTennozan==='opening')await ensureResidentWest('otokuni-tennozan');
           const mask=otokuniTennozanMask;
           const outerBuildings=mask?outerSample.filter(([x,z])=>!mask(x,z)):outerSample;
-          const overview=await buildSouthOverview(env,outerBuildings,(x,z)=>hf.height(x,z));
+          const overview=await buildTiledOverview(env,outerBuildings,(x,z)=>hf.height(x,z));
           overview.mesh.name='south-overview';
           southOuterRemove=installOverview(overview);
           if(!mask){
@@ -2015,13 +2048,13 @@ export function createHero(
           return;
         }
         if(area==='osaka' && regionalCityReady)return;
-        const overview=await buildSouthOverview(env,data.buildings,(x,z)=>hf.height(x,z));
+        const overview=await buildTiledOverview(env,data.buildings,(x,z)=>hf.height(x,z));
         overview.mesh.name=`${area}-overview`;
         const removeOverview=installOverview(overview);
         if(area==='osaka')osakaOverviewRemovers.push(removeOverview);
         if(data.towers){
           // Osaka's tallest measured towers exceed the detailed city's height encoding.
-          const skyline=await buildSouthOverview(env,data.towers,(x,z)=>hf.height(x,z));
+          const skyline=await buildTiledOverview(env,data.towers,(x,z)=>hf.height(x,z));
           skyline.mesh.name=`${area}-towers-overview`;
           let removed=false;
           const removeTowers=()=>{removed=true;scene.remove(skyline.mesh);disposeGroup(skyline.mesh);};
@@ -3871,9 +3904,23 @@ export function createHero(
     const scheduleDetail = (distance: number, build: () => void) => {
       if (!flight && distance < detailPick.distance) detailPick = { distance, build };
     };
+    const lodGroundY = groundAt ? groundAt(camera.position.x, camera.position.z) : 45;
+    const lodOptions: CityLodOptions = {
+      tier: adaptiveQuality.tier,
+      focalPixels: pxPerM,
+      groundY: lodGroundY,
+      dt,
+    };
     for (const c of cityLods) {
       if (c === kyotoCity && !kyotoDetailVisible) continue;
-      roofsChanged = c.updateLod(camera.position, panorama ? pxPerM : 0, scheduleDetail) || roofsChanged;
+      roofsChanged = c.updateLod(camera.position, panorama ? pxPerM : 0, scheduleDetail, lodOptions) || roofsChanged;
+    }
+    if (kyotoDetailVisible) {
+      for (const r of residentLods) r.updateLod(camera.position, lodOptions);
+    }
+    for (const s of sacredLods) {
+      if (s.group.parent && !s.group.parent.visible) continue;
+      roofsChanged = s.updateLod(camera.position, lodOptions) || roofsChanged;
     }
     if (!flight) detailPick.build?.();
     if (roofsChanged) shadow.invalidate(!flight);
@@ -4593,7 +4640,7 @@ export function createHero(
       bayHandoff.value=regional?.bayHandoffReady()?1:0;
       const detailEye=flight&&flight.t>=0.48?flight.destCenter:(!exploring&&!birdFlying&&!rideCtrl?.active&&mode==='city'&&VIEW.orbit?VIEW.orbit.center:camera.position);
       if(regionalCity){
-        regionalCity.update(detailEye.x,detailEye.z,dirX,dirZ,regionalTime,activeRegionBox,camera.position,budget);
+        regionalCity.update(detailEye.x,detailEye.z,dirX,dirZ,regionalTime,activeRegionBox,camera.position,budget,pxPerM,dt);
       }
       const expoDistance=Math.hypot(camera.position.x-expoAnchor.x,camera.position.z-expoAnchor.z);
       if(expoDistance<8500 && !expo && !preparingExpo && regionalTime>=retryExpoAt){
