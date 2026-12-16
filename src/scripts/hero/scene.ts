@@ -35,7 +35,7 @@ import { buildLampsSteps, lampsFromBuffers, type buildLamps } from './lights';
 import { buildCarsSteps,type buildCars } from './cars';
 import { buildRoadField } from './roads';
 import { BUILDINGS_BOX, CAMPUS_CENTER } from './geo';
-import { buildBeacons, buildLandmarksAsync } from './landmarks';
+import { buildBeacons, buildDeferredLandmarksAsync, buildOpeningLandmarksAsync } from './landmarks';
 import { biwaSurface, buildWaterAsync, meshFromWaterBuffers, osakaWaterSurface, waterSteps, type BiwaSurface } from './water';
 import { createWaterReflection } from './water-reflection';
 import { inYogoLake } from './yogo-shoreline';
@@ -627,7 +627,8 @@ export function createHero(
       if (typeof document !== 'undefined') document.dispatchEvent(new Event('hero:first-frame'));
       opts.onReady?.();
       applyInitialShare();
-      setTimeout(drainPostOpenUpgrades, 0);
+      // Let the browser paint the interactive first frame and enable UI controls before post-open streaming begins.
+      requestAnimationFrame(() => setTimeout(drainPostOpenUpgrades, 250));
     },
   }, 14, 1);
   // A task boundary lets the intro paint and accept input between expensive setup steps.
@@ -1100,7 +1101,8 @@ export function createHero(
     const eyes = Object.values(VIEWS).map(v=>v.eye).filter(p=>p.x>=BUILDINGS_BOX[0]-3000 && p.z>=BUILDINGS_BOX[1]-3000 && p.x<=BUILDINGS_BOX[2]+3000 && p.z<=BUILDINGS_BOX[3]+3000);
     const kawaramachi = kawaramachiFacades(buildings,hf), gion = gionStreetscape(buildings,hf);
     const katsura=katsuraStation(buildings.polys,(x,z)=>hf.height(x,z));
-    const landmarks = await buildLandmarksAsync(env, hf,[...kawaramachi.parts,...gion.parts,...katsura.parts]);
+    const deferredLandmarkParts = [...kawaramachi.parts, ...gion.parts, ...katsura.parts];
+    const landmarks = await buildOpeningLandmarksAsync(env, hf);
     releaseObjectGeometriesOnUpload(landmarks.mesh);
     const landmarkCatalog = await landmarkCatalogPromise;
     const isCatalogLandmark = (s: SacredSite) => landmarkCatalog.some(r =>
@@ -1306,8 +1308,8 @@ export function createHero(
     const initialRelief = groundRelief.prepareInitial(VIEW.eye.x, VIEW.eye.z).catch(error => {
       console.warn('Opening ground detail unavailable', error);
     });
-    // Plant only foreground & midground in-view forest chunks before first draw; far ridges & behind-camera chunks stream smoothly after ready.
-    await forest.plantInitialAsync(landscapeCenter(VIEW), VIEW.bearing, 4500);
+    // Plant foreground & Higashiyama hillside forest chunks (l <= 1) before first draw; far ridges & behind-camera chunks stream smoothly after ready.
+    await forest.plantInitialAsync(landscapeCenter(VIEW), VIEW.bearing, 2000);
     loading.step();
     const planted = (work: Promise<void> | undefined) =>
       work ? work.then(() => shadow.invalidate(false)).catch(error => console.warn('Forest planting failed',error)) : Promise.resolve();
@@ -1974,7 +1976,20 @@ export function createHero(
         })
         .catch(error => console.warn('Street traffic unavailable', error));
 
+      const deferredLandmarksTask = buildDeferredLandmarksAsync(env, hf, deferredLandmarkParts, env.uTime.value)
+        .then(async extra => {
+          releaseObjectGeometriesOnUpload(extra.mesh);
+          await prepare(extra.mesh);
+          extra.setFadeStart(env.uTime.value);
+          scene.add(extra.mesh);
+          casts(extra.mesh);
+          shadow.invalidate(false);
+          mustPaint = true;
+        })
+        .catch(error => console.warn('Deferred landmark compounds unavailable', error));
+
       await Promise.all([
+        deferredLandmarksTask,
         carsTask,
         eastBackdropReady,
         openingLake,
