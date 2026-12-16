@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { fetchWithRetry, takeHeroAsset } from './startup-assets.ts';
+import { takeHeroAsset } from './startup-assets.ts';
 import {expandGzip} from './gzip.ts';
 import {hasFrameBudget,yieldFrameWork} from './task-yield.ts';
 import type { Box } from './geo';
@@ -100,8 +100,8 @@ export interface TerrainMeta {
 }
 
 /** An elevation grid in metres, decoded from decimetre deltas (see encode_heights in common.py). */
-export async function loadGrid(meta: GridMeta) {
-  const bytes = await loadBinary(meta.file);
+export async function loadGrid(meta: GridMeta, priority?: RequestPriority) {
+  const bytes = await loadBinary(meta.file, priority);
   return decodeElevationGrid(bytes, meta.nx, meta.nz);
 }
 
