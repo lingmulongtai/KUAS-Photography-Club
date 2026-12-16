@@ -391,14 +391,30 @@ export function createAdaptiveQuality(
   let emaMs = 16.67;
   let slowSeconds = 0;
   let fastSeconds = 0;
+  let dprSlowSeconds = 0;
+  let dprFastSeconds = 0;
   let ultraHeadroomSeconds = 0;
   let ultraOverloadSeconds = 0;
   let lastChangeAt = -Infinity;
+  let lastDprChangeAt = -Infinity;
   let promoteCooldown = 6;
+  let dprDowngradeCooldown = 10;
+  let dprPromoteCooldown = 16;
   let startedAt: number | undefined;
 
-  const dprStep = 0.125;
+  // Coarse 0.25x DPR rungs keep canvas/FBO reallocations rare (at most 3 steps from 2.0x -> 1.25x).
+  const dprStep = 0.25;
   const activeMinDpr = () => (maxDpr >= 1.75 ? minDpr : 0.75);
+  const snapDownDpr = (current: number, floor: number) => {
+    const stepped = Math.floor((current - 1e-4) / dprStep) * dprStep;
+    const next = Math.min(current - dprStep, stepped);
+    return Math.max(floor, Math.round(next * 1000) / 1000);
+  };
+  const snapUpDpr = (current: number, ceiling: number) => {
+    const stepped = Math.ceil((current + 1e-4) / dprStep) * dprStep;
+    const next = Math.max(current + dprStep, stepped);
+    return Math.min(ceiling, Math.round(next * 1000) / 1000);
+  };
 
   function snapshot(tierChanged = false, dprChanged = false): AdaptiveQualityState {
     return {
@@ -429,10 +445,15 @@ export function createAdaptiveQuality(
       range = resolvePresetRange(baseRange, preset, renderer);
       slowSeconds = 0;
       fastSeconds = 0;
+      dprSlowSeconds = 0;
+      dprFastSeconds = 0;
       ultraHeadroomSeconds = 0;
       ultraOverloadSeconds = 0;
       lastChangeAt = -Infinity;
+      lastDprChangeAt = -Infinity;
       promoteCooldown = 6;
+      dprDowngradeCooldown = 10;
+      dprPromoteCooldown = 16;
       if (preset === 'light') {
         tier = 0;
       } else if (preset === 'standard') {
@@ -479,6 +500,8 @@ export function createAdaptiveQuality(
       if (settleHold || nowSec - startedAt < 3.5) {
         slowSeconds = 0;
         fastSeconds = 0;
+        dprSlowSeconds = 0;
+        dprFastSeconds = 0;
         ultraHeadroomSeconds = 0;
         ultraOverloadSeconds = 0;
         return snapshot();
@@ -510,6 +533,8 @@ export function createAdaptiveQuality(
 
       const isSlow = emaMs > 30; // < ~33 FPS sustained
       const isFast = emaMs < 19.5; // > ~51 FPS sustained
+      const isDprSlow = emaMs > 34; // < ~29 FPS sustained before reallocating framebuffers
+      const isDprFast = emaMs < 18.0; // > ~55 FPS sustained before stepping resolution back up
 
       if (isSlow) {
         slowSeconds += dt;
@@ -521,6 +546,17 @@ export function createAdaptiveQuality(
       } else {
         slowSeconds = Math.max(0, slowSeconds - dt * 0.5);
         fastSeconds = Math.max(0, fastSeconds - dt * 0.5);
+      }
+
+      if (isDprSlow) {
+        dprSlowSeconds += dt;
+        dprFastSeconds = Math.max(0, dprFastSeconds - dt * 2.5);
+      } else if (isDprFast) {
+        dprFastSeconds += dt;
+        dprSlowSeconds = Math.max(0, dprSlowSeconds - dt * 2.5);
+      } else {
+        dprSlowSeconds = Math.max(0, dprSlowSeconds - dt * 0.75);
+        dprFastSeconds = Math.max(0, dprFastSeconds - dt * 0.75);
       }
 
       // Measure sustained GPU headroom for promoting into Ultra (tier 4); prefer GPU timer queries over vsync-capped rAF FPS.
@@ -549,41 +585,73 @@ export function createAdaptiveQuality(
         ultraHeadroomSeconds = 0;
       }
 
-      // Downgrade quickly when frame rate stays below target; react faster under severe (<20 fps) stall.
+      // Downgrade draw-distance tier first when FPS stays below target; react faster under severe (<20 fps) stall.
       const downgradeCooldown = emaMs > 50 ? 2.2 : 4.5;
-      if (slowSeconds >= 2.2 && nowSec - lastChangeAt >= downgradeCooldown) {
+      if (tier > 0 && slowSeconds >= 2.2 && nowSec - lastChangeAt >= downgradeCooldown) {
         slowSeconds = 0;
         fastSeconds = 0;
+        dprSlowSeconds = 0;
         lastChangeAt = nowSec;
         promoteCooldown = Math.min(14, promoteCooldown * 1.4);
-        // Trim draw-distance tier first while above tier 0, then trim pixel density if still slow.
-        if (tier > 0 && pixelRatio >= Math.min(maxDpr, 1.0)) {
-          tier = (tier - 1) as QualityTier;
-          return snapshot(true, false);
-        }
-        const floorDpr = activeMinDpr();
-        if (pixelRatio > floorDpr + 1e-3) {
-          pixelRatio = Math.max(floorDpr, Math.round((pixelRatio - dprStep) * 1000) / 1000);
+        tier = (tier - 1) as QualityTier;
+        return snapshot(true, false);
+      }
+
+      // Only resize framebuffers (DPR step-down) at tier 0 after a sustained deficit and dedicated hysteresis cooldown.
+      const floorDpr = activeMinDpr();
+      const effectiveDprDownCooldown = emaMs > 55 ? Math.min(dprDowngradeCooldown, 8) : dprDowngradeCooldown;
+      if (
+        tier === 0 &&
+        pixelRatio > floorDpr + 0.04 &&
+        dprSlowSeconds >= 4.0 &&
+        nowSec - lastDprChangeAt >= effectiveDprDownCooldown &&
+        nowSec - lastChangeAt >= downgradeCooldown
+      ) {
+        const nextDpr = snapDownDpr(pixelRatio, floorDpr);
+        if (pixelRatio - nextDpr >= 0.04 || nextDpr === floorDpr) {
+          slowSeconds = 0;
+          fastSeconds = 0;
+          dprSlowSeconds = 0;
+          dprFastSeconds = 0;
+          lastChangeAt = nowSec;
+          lastDprChangeAt = nowSec;
+          dprDowngradeCooldown = Math.min(24, dprDowngradeCooldown * 1.35);
+          dprPromoteCooldown = Math.min(30, Math.max(16, dprPromoteCooldown * 1.25));
+          pixelRatio = nextDpr;
           return snapshot(false, true);
-        }
-        if (tier > 0) {
-          tier = (tier - 1) as QualityTier;
-          return snapshot(true, false);
         }
       }
 
-      // Recover sharpness first, then promote regional draw-distance tier (up to 3; tier 4 uses GPU headroom above).
-      if (fastSeconds >= 3.0 && nowSec - lastChangeAt >= promoteCooldown) {
-        fastSeconds = 0;
-        slowSeconds = 0;
-        lastChangeAt = nowSec;
-        promoteCooldown = Math.max(6, promoteCooldown * 0.85);
-        if (pixelRatio < maxDpr - 1e-3) {
-          pixelRatio = Math.min(maxDpr, Math.round((pixelRatio + dprStep) * 1000) / 1000);
+      // Recover sharpness with strict hysteresis (never bounce DPR back up on a brief glance at the sky).
+      if (
+        pixelRatio < maxDpr - 0.04 &&
+        dprFastSeconds >= 6.0 &&
+        nowSec - lastDprChangeAt >= dprPromoteCooldown &&
+        nowSec - lastChangeAt >= promoteCooldown
+      ) {
+        const nextDpr = snapUpDpr(pixelRatio, maxDpr);
+        if (nextDpr - pixelRatio >= 0.04 || nextDpr === maxDpr) {
+          fastSeconds = 0;
+          slowSeconds = 0;
+          dprFastSeconds = 0;
+          dprSlowSeconds = 0;
+          lastChangeAt = nowSec;
+          lastDprChangeAt = nowSec;
+          promoteCooldown = Math.max(6, promoteCooldown * 0.9);
+          dprPromoteCooldown = Math.max(16, dprPromoteCooldown * 0.9);
+          pixelRatio = nextDpr;
           return snapshot(false, true);
         }
+      }
+
+      // Once sharpness is restored, promote regional draw-distance tier (up to 3; tier 4 uses GPU headroom above).
+      if (pixelRatio >= maxDpr - 0.04 && fastSeconds >= 3.0 && nowSec - lastChangeAt >= promoteCooldown) {
         const regularMax = Math.min(3, range.max);
         if (tier < regularMax && emaMs < 18.5) {
+          fastSeconds = 0;
+          slowSeconds = 0;
+          lastChangeAt = nowSec;
+          promoteCooldown = Math.max(6, promoteCooldown * 0.85);
           tier = (tier + 1) as QualityTier;
           return snapshot(true, false);
         }

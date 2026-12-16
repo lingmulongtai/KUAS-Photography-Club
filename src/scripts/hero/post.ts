@@ -265,6 +265,7 @@ export function createPost(
   // shrink again whenever the frame rate guard lowers the resolution.
   let cssWidth = 1;
   let cssHeight = 1;
+  let lastDpr = 0;
   let bloomMaxWidth = 1280;
   const sizeBloom = bloom.setSize.bind(bloom);
   bloom.setSize = (w: number, h: number) => {
@@ -543,11 +544,27 @@ export function createPost(
     windStreaks: finish.uniforms.uWindStreaks,
     cloudVeil: finish.uniforms.uCloudVeil,
     setSize(w: number, h: number, dpr: number) {
+      const targetW = Math.max(1, Math.floor(w * dpr));
+      const targetH = Math.max(1, Math.floor(h * dpr));
+      const sameCss = cssWidth === w && cssHeight === h;
+      const sameDpr = Math.abs(lastDpr - dpr) < 1e-4;
+      if (sameCss && sameDpr && sceneTarget.width === targetW && sceneTarget.height === targetH) return;
       cssWidth = w;
       cssHeight = h;
-      sceneTarget.setSize(Math.max(1, Math.floor(w * dpr)), Math.max(1, Math.floor(h * dpr)));
-      composer.setPixelRatio(dpr);
-      composer.setSize(w, h);
+      if (sceneTarget.width !== targetW || sceneTarget.height !== targetH) {
+        sceneTarget.setSize(targetW, targetH);
+      }
+      // EffectComposer.setPixelRatio() already calls setSize(_width, _height), so avoid resizing all
+      // composer and bloom render targets twice when only one of CSS dimensions or DPR changed.
+      if (sameCss && !sameDpr) {
+        composer.setPixelRatio(dpr);
+      } else if (!sameCss && sameDpr) {
+        composer.setSize(w, h);
+      } else {
+        composer.setPixelRatio(dpr);
+        composer.setSize(w, h);
+      }
+      lastDpr = dpr;
       finish.uniforms.uRes.value.set(w * dpr, h * dpr);
     },
     renderScene,

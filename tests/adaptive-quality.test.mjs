@@ -123,7 +123,7 @@ test('brief loading stutter never permanently lowers quality', () => {
   assert.equal(aq.pixelRatio, 2.0);
 });
 
-test('Retina devices use 0.125 DPR steps, never drop below 1.25x, and recover faster when steady', () => {
+test('Retina devices use coarse 0.25 DPR steps with hysteresis, never drop below 1.25x, and avoid resize churn', () => {
   const aq = createAdaptiveQuality(
     { cores: 6, memoryGb: undefined, coarse: true, width: 390, quality: 0.85, renderer: 'Apple GPU' },
     2.0,
@@ -137,26 +137,43 @@ test('Retina devices use 0.125 DPR steps, never drop below 1.25x, and recover fa
     aq.step(1 / 60, now);
   }
 
-  // Sustained slow frames (~22 FPS) drop tier 1 -> 0, then step DPR by 0.125 down to floor 1.25 (never 0.75).
-  for (let i = 0; i < 900; i++) {
+  // Sustained slow frames (~22 FPS) drop tier 1 -> 0, then step DPR in coarse 0.25 increments down to 1.25.
+  // Over 10 s of slow frames at tier 0, DPR should resize at most once (rare, never per-frame).
+  let dprChanges = 0;
+  const seenRatios = [aq.pixelRatio];
+  for (let i = 0; i < 1500; i++) {
     now += 0.045;
-    aq.step(0.045, now);
+    const state = aq.step(0.045, now);
+    if (state.dprChanged) {
+      dprChanges++;
+      seenRatios.push(state.pixelRatio);
+    }
   }
   assert.equal(aq.tier, 0);
   assert.equal(aq.pixelRatio, 1.25);
+  assert.deepEqual(seenRatios, [2.0, 1.75, 1.5, 1.25], 'DPR steps cleanly in 0.25 rungs');
+  assert.equal(dprChanges, 3);
 
-  // Returning to 60 FPS recovers sharpness in 0.125 increments after >= 3s fastSeconds + cooldown.
+  // Brief 3 s burst of fast frames must NOT immediately bounce DPR back up (hysteresis).
+  let bounced = false;
+  for (let i = 0; i < 180; i++) {
+    now += 1 / 60;
+    if (aq.step(1 / 60, now).dprChanged) bounced = true;
+  }
+  assert.equal(bounced, false, 'brief fast burst does not trigger immediate DPR oscillation');
+
+  // Sustained 60 FPS recovers sharpness in 0.25 increments once hysteresis cooldown elapses.
   let promoted = false;
-  for (let i = 0; i < 900; i++) {
+  for (let i = 0; i < 2400; i++) {
     now += 1 / 60;
     const state = aq.step(1 / 60, now);
     if (state.dprChanged) {
-      assert.equal(aq.pixelRatio, 1.375);
+      assert.equal(aq.pixelRatio, 1.5);
       promoted = true;
       break;
     }
   }
-  assert.ok(promoted, 'pixel ratio promotes by 0.125 once steady headroom returns');
+  assert.ok(promoted, 'pixel ratio promotes by 0.25 once sustained headroom returns');
 
   // Switching to a 1x non-Retina monitor should still allow setMaxDpr(1.0) without forcing 1.25x supersampling.
   assert.equal(aq.setMaxDpr(1.0), 1.0);

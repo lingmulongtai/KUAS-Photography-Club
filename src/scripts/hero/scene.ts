@@ -3819,11 +3819,36 @@ export function createHero(
   let clock = 0;
   let firstDrawClock: number | null = null;
   let pendingPixelRatio: number | null = null;
+  let appliedCssW = 0;
+  let appliedCssH = 0;
+  let appliedDpr = 0;
+  const rendererSize = new THREE.Vector2();
   function setResolution(d: number) {
     pixelRatio = d;
-    renderer.setPixelRatio(d);
-    renderer.setSize(width, height, false);
-    post.setSize(width, height, d);
+    const backingW = Math.max(1, Math.floor(width * d));
+    const backingH = Math.max(1, Math.floor(height * d));
+    const canvasEl = renderer.domElement;
+    const dprChanged = Math.abs(renderer.getPixelRatio() - d) > 1e-4;
+    const backingChanged = canvasEl.width !== backingW || canvasEl.height !== backingH;
+    const cssChanged = appliedCssW !== width || appliedCssH !== height;
+    if (dprChanged || backingChanged || cssChanged || Math.abs(appliedDpr - d) > 1e-4) {
+      // WebGLRenderer.setPixelRatio() internally calls setSize(_w, _h, false); only invoke
+      // setSize() afterward if the renderer size or backing buffer still differs from target.
+      if (dprChanged) renderer.setPixelRatio(d);
+      renderer.getSize(rendererSize);
+      if (
+        canvasEl.width !== backingW ||
+        canvasEl.height !== backingH ||
+        rendererSize.x !== width ||
+        rendererSize.y !== height
+      ) {
+        renderer.setSize(width, height, false);
+      }
+      post.setSize(width, height, d);
+      appliedCssW = width;
+      appliedCssH = height;
+      appliedDpr = d;
+    }
     celestial.starUniforms.uDpr.value = d;
     meteors.spriteUniforms.uDpr.value = d;
     updatePointScale();
