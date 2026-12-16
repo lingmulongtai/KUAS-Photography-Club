@@ -58,7 +58,8 @@ export default defineConfig({
         output: {
           codeSplitting: {
             groups: [
-              // Keep Rolldown's tiny runtime helpers out of optional ONNX/parallax chunks so home never imports onnxruntime-web.
+              // Keep Vite's preload helper and Rolldown's runtime out of optional ONNX/parallax chunks so home never imports onnxruntime-web.
+              { name: 'vite-preload-helper', test: /preload-helper/, priority: 45 },
               { name: 'rolldown-runtime', test: /rolldown:runtime/, priority: 40 },
               { name: 'onnxruntime-web', test: /node_modules[\\/](?:onnxruntime-web|img-auto-parallax)/, priority: 30 },
             ],
