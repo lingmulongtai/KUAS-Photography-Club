@@ -483,12 +483,12 @@ export function createPost(
       // Sync those defines ahead of precompile so the exact live variant links during preparePasses().
       const outputInternals = outputPass as unknown as {
         material: THREE.RawShaderMaterial;
-        _outputColorSpace: THREE.ColorSpace | null;
+        _outputColorSpace: string | null;
         _toneMapping: THREE.ToneMapping | null;
       };
       if (outputInternals.material) {
         const defs: Record<string, string> = {};
-        if (THREE.ColorManagement.getTransfer(renderer.outputColorSpace) === THREE.SRGBTransfer) {
+        if (THREE.ColorManagement.getTransfer(renderer.outputColorSpace as THREE.ColorSpace) === THREE.SRGBTransfer) {
           defs.SRGB_TRANSFER = '';
         }
         if (renderer.toneMapping === THREE.ACESFilmicToneMapping) {
