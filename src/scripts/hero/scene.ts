@@ -4577,7 +4577,7 @@ export function createHero(
       // Render opaque scene + resolve depth first so clouds raymarch & composite against live scene depth without feedback loops.
       gpuTimer.begin();
       try {
-        waterReflection.update(camera, width, height, pixelRatio, groundAt ?? (() => 40), adaptiveQuality.effects.waterReflection && !flight);
+        waterReflection.update(camera, width, height, pixelRatio, groundAt ?? (() => 40), adaptiveQuality.effects.waterReflection && !flight, birdFlying);
         drawScene();
         clouds.uniforms.uSceneDepth.value = post.depthTexture;
         clouds.uniforms.uViewFromClip.value.copy(camera.projectionMatrixInverse);
