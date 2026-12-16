@@ -624,8 +624,19 @@ export function createHero(
   let kyotoLamps:THREE.Object3D|undefined;
   let bonfirePoints: THREE.Points | undefined;
   let ensureRegionalGround:(()=>Promise<void>)|undefined;
-  let airportsReady: Promise<void> | null = null;
-  let resolveAirportsReady: (() => void) | null = null;
+  let airportsPromise: Promise<void> | null = null;
+  const ensureAirports = (groundFn: (x: number, z: number) => number, priority: WarmupPriority = 'normal') =>
+    (airportsPromise ??= (async () => {
+      const { buildKansaiAirportsAsync } = await import('./airports');
+      const airports = await buildKansaiAirportsAsync(env, groundFn);
+      releaseObjectGeometriesOnUpload(airports);
+      await prepareWithPriority(airports, priority);
+      freezeStaticObject(airports);
+      staticCuller.register(airports);
+      scene.add(airports);
+    })().catch((error) => {
+      console.warn('Kansai airports unavailable', error);
+    }));
   let flightRequest=0;
   let waitingForGround=false;
   let travelBounds:Box=[-34000,-19000,13000,20000];
@@ -2024,31 +2035,17 @@ export function createHero(
         // Wait for any active camera flight to finish before building distant Kansai water, airports
         // and Osaka/Nara landmarks so the flight animation itself stays free of background geometry churn.
         const waitForFlight = async () => { while (flight) await nextAnimationFrame(); };
-        if (!airportsReady) {
-          airportsReady = new Promise<void>((resolve) => { resolveAirportsReady = resolve; });
-        }
         void (async()=>{
-          try {
-            await waitForFlight();
-            if(biwaMesh)await biwaMesh.refitAsync(result.ground);
-            const osakaWater=await osakaWaterSurface(env,terrain.uniforms,result.ground);
-            await prepare(osakaWater);
-            freezeStaticObject(osakaWater);
-            staticCuller.register(osakaWater);
-            scene.add(osakaWater);
-            waterReflection.registerWater(osakaWater);
-            await waitForFlight();
-            const {buildKansaiAirportsAsync}=await import('./airports');
-            const airports=await buildKansaiAirportsAsync(env,result.ground);
-            releaseObjectGeometriesOnUpload(airports);
-            await prepare(airports);
-            freezeStaticObject(airports);
-            staticCuller.register(airports);
-            scene.add(airports);
-          } finally {
-            resolveAirportsReady?.();
-            resolveAirportsReady = null;
-          }
+          await waitForFlight();
+          if(biwaMesh)await biwaMesh.refitAsync(result.ground);
+          const osakaWater=await osakaWaterSurface(env,terrain.uniforms,result.ground);
+          await prepare(osakaWater);
+          freezeStaticObject(osakaWater);
+          staticCuller.register(osakaWater);
+          scene.add(osakaWater);
+          waterReflection.registerWater(osakaWater);
+          await waitForFlight();
+          await ensureAirports(result.ground, 'normal');
           await waitForFlight();
           const {buildOsakaLandmarksAsync,inLandmarkTreeExclusion}=await import('./osaka-landmarks');
           landmarkTreeExclusionFn=inLandmarkTreeExclusion;
@@ -2061,8 +2058,6 @@ export function createHero(
           scene.add(osakaIcons);shadow.invalidate(false);
           refreshForest([[-32360, 34980, -27360, 39980], [-100, 31800, 6900, 37800]]);
         })().catch(error=>{
-          resolveAirportsReady?.();
-          resolveAirportsReady = null;
           console.warn('Regional ensembles unavailable',error);
         });
         void import('./regional-fireworks').then(({regionalFireworks})=>{
@@ -4801,7 +4796,7 @@ export function createHero(
           ensureAirliner(),
           !regional && ensureRegionalGround ? ensureRegionalGround() : Promise.resolve(),
         ]);
-        if (airportsReady) await airportsReady;
+        if (regional) await ensureAirports(regional.ground, 'high');
         if (!birdFlying || gen !== flightSwitchGen) return;
 
         const { mod, rig } = loaded;
