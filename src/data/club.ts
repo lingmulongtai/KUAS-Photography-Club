@@ -42,10 +42,10 @@ export const forms = {
 };
 
 export const nav = [
-  { href: '/gallery/', ja: 'ギャラリー', en: 'Gallery' },
-  { href: '/activities/', ja: '活動の記録', en: 'Activities' },
-  { href: '/schedule/', ja: 'スケジュール', en: 'Schedule' },
-  { href: '/learn/', ja: '写真を学ぶ', en: 'Learn' },
-  { href: '/about/', ja: '写真部について', en: 'About' },
-  { href: '/guidelines/', ja: 'ガイドライン', en: 'Guidelines' },
+  { href: '/gallery/', ja: 'ギャラリー', en: 'Gallery', icon: 'gallery' },
+  { href: '/activities/', ja: '活動の記録', en: 'Activities', icon: 'activities' },
+  { href: '/schedule/', ja: 'スケジュール', en: 'Schedule', icon: 'schedule' },
+  { href: '/learn/', ja: '写真を学ぶ', en: 'Learn', icon: 'learn' },
+  { href: '/about/', ja: '写真部について', en: 'About', icon: 'about' },
+  { href: '/guidelines/', ja: 'ガイドライン', en: 'Guidelines', icon: 'guidelines' },
 ] as const;

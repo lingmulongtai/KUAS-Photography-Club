@@ -186,12 +186,25 @@ export function mountStage(el: HTMLElement, factory: DemoFactory, options: Stage
     st.w = w;
     st.h = h;
     st.dpr = dpr;
+    const targetW = Math.max(1, Math.floor(w * dpr));
+    const targetH = Math.max(1, Math.floor(h * dpr));
     renderer.setPixelRatio(dpr);
-    renderer.setSize(w, h, false);
+    // Avoid a second WebGL backbuffer reallocation if setPixelRatio() already sized the canvas.
+    if (force || canvas.width !== targetW || canvas.height !== targetH) {
+      renderer.setSize(w, h, false);
+    }
     demo.resize(w, h, dpr);
     if (!demo.paused) demo.render(st.t, 0);
   };
   const fit = () => applyFit(false);
+  let fitRaf = 0;
+  const scheduleFit = () => {
+    if (fitRaf) return;
+    fitRaf = requestAnimationFrame(() => {
+      fitRaf = 0;
+      applyFit(false);
+    });
+  };
   canvas.addEventListener?.('webglcontextlost', (event) => {
     event.preventDefault();
     st.contextLost = true;
@@ -222,7 +235,7 @@ export function mountStage(el: HTMLElement, factory: DemoFactory, options: Stage
     }
   };
   fit();
-  new ResizeObserver(fit).observe(el);
+  new ResizeObserver(scheduleFit).observe(el);
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('resize', fit);
   }

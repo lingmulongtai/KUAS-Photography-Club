@@ -11,6 +11,7 @@ import {ORIGIN,M_PER_DEG_LAT,M_PER_DEG_LON,toLocal,type Box} from './geo';
 import {regionalBudgetForTier,type RegionalQualityBudget} from './adaptive-quality';
 import {buildingLodBudgetForTier} from './building-lod';
 import {hasFrameBudget,yieldFrameWork} from './task-yield';
+import {freezeStaticObject,type StaticGroupCuller} from './static-scene';
 
 type FarLodHandle={farMat:THREE.Material;isFar:boolean;setFar(far:boolean):void;dispose():void};
 type Tile={key:string;x:number;y:number};
@@ -24,9 +25,27 @@ function dispose(batch:Batch){
 }
 const district=(x:number,y:number)=>x+'/'+y;
 
+/** Update a 16x16 neighborhood mask buffer in-place; returns true only when at least one cell changed. */
+export function updateNeighborhoodMask(
+  data: Uint8Array,
+  tileX: number,
+  tileY: number,
+  near: ReadonlySet<string>,
+): boolean {
+  let changed = false;
+  for (let i = 0; i < 256; i++) {
+    const next = near.has('16/' + (tileX * 16 + (i & 15)) + '/' + (tileY * 16 + (i >> 4))) ? 255 : 0;
+    if (data[i] !== next) {
+      data[i] = next;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 // A district draws its flat and pitched roofs from the same 8-byte footprint records.
 export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:number,z:number)=>number,
-  lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>){
+  lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>,culler?:StaticGroupCuller){
   const [{tiles,profiled=[]},catalogue]=await Promise.all([
     json<{tiles:Record<string,number>;profiled?:string[]}>('neighborhoods/index.json'),
     json<{id:string;rings:Ring[]}[]>('landmarks/index.json'),
@@ -39,8 +58,7 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
   let wanted=new Map<string,Tile>(),previous='',next=0,near=new Set<string>();
   const maskFor=({x,y}:Tile,mask:THREE.DataTexture)=>{
     const data=mask.image.data as Uint8Array;
-    for(let i=0;i<256;i++)data[i]=near.has('16/'+(x*16+i%16)+'/'+(y*16+(i>>4)))?255:0;
-    mask.needsUpdate=true;
+    if(updateNeighborhoodMask(data,x,y,near))mask.needsUpdate=true;
   };
   async function create(t:Tile){
     const res=await fetch('/kansai/neighborhoods/'+t.x+'-'+t.y+'.bin.gz');
@@ -98,6 +116,8 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
       maskFor(t,mask);
       if(uploadModel)await uploadModel(batch.group,()=>wanted.has(t.key));
       if(!wanted.has(t.key)){dispose(batch);return;}
+      freezeStaticObject(batch.group);
+      culler?.register(batch.group);
       scene.add(batch.group);loaded.set(t.key,batch);
     }catch(error){dispose(batch);throw error;}
   }
@@ -136,6 +156,7 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
           wanted.set(key,previousWanted.get(key)!);continue;
         }
         if(Math.hypot(a+.5-tx,row+.5-ty)<hideRadius){b.group.visible=false;continue;}
+        culler?.unregister(b.group);
         scene.remove(b.group);dispose(b);loaded.delete(key);
       }
       for(const key of wanted.keys()){const b=loaded.get(key);if(b){b.group.visible=true;maskFor(wanted.get(key)!,b.mask);}}

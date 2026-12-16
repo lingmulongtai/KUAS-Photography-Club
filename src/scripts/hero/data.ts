@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { fetchWithRetry, takeHeroAsset } from './startup-assets.ts';
 import {expandGzip} from './gzip.ts';
 import {hasFrameBudget,yieldFrameWork} from './task-yield.ts';
+import { tryLoadKtx2Texture } from './ktx2-textures.ts';
 import type { Box } from './geo';
 
 export { fetchWithRetry } from './startup-assets.ts';
@@ -163,7 +164,9 @@ export async function decodedTexture(url:string,priority?:RequestPriority){
   return texture;
 }
 
-export async function loadTexture(file:string,maxAniso:number,priority?:RequestPriority){
+export async function loadTexture(file:string,maxAniso:number,priority?:RequestPriority): Promise<THREE.Texture>{
+  const compressed=await tryLoadKtx2Texture(BASE,file,maxAniso,priority);
+  if(compressed)return compressed;
   const texture=await decodedTexture(BASE+file,priority);
   texture.colorSpace=THREE.SRGBColorSpace;
   texture.anisotropy=maxAniso;

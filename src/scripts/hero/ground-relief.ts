@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { freezeStaticObject } from './static-scene';
 import {loadBinary, loadJSON} from './data';
 import {ENV_GLSL, SHADOW_GLSL, type Env} from './env';
 import {ROAD_GLSL} from './roads';
@@ -113,7 +114,7 @@ interface Cell {
 /** A camera can cross sheets during a fetch. Keep only current cells, keep
  * their inputs in a bounded cache, and build them in short main-thread tasks. */
 export function createGroundRelief(env: Env, roads: RoadUniforms, ground: Elevation, bankGround: Elevation, fieldsChanged: (boxes?: Box[]) => void,prepare:(mesh:THREE.Object3D)=>Promise<unknown>,hasRegionalGround:()=>boolean=()=>false) {
-  const group = new THREE.Group();
+  const group = freezeStaticObject(new THREE.Group());
   group.name = 'ground-relief';
   const material = groundMaterial(env,roads);
   // Link against the actual HDR pass while the survey downloads, before exposing its first field.
@@ -186,7 +187,7 @@ export function createGroundRelief(env: Env, roads: RoadUniforms, ground: Elevat
       mesh.name='ground-'+cell.layer;
       // Ground writes depth before additive lights and falling snow are blended.
       mesh.renderOrder=cell.layer==='surface'?-3:cell.layer==='edges'?-2:-1;
-      group.add(mesh);
+      group.add(freezeStaticObject(mesh));
     }
     visible.set(cell.key,mesh);
     if(cell.layer==='surface'){

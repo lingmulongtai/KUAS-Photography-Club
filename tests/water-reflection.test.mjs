@@ -9,6 +9,7 @@ import {
   computeTerrainSunVisibility,
   pickReflectionSite,
   REFLECTION_SITES,
+  shouldRenderPlanarReflection,
 } from '../src/scripts/hero/water-reflection.ts';
 
 function loadWaterModules() {
@@ -122,6 +123,35 @@ test('pickReflectionSite selects nearby water bodies only below ceiling and abov
   assert.equal(pickReflectionSite({ x: 150000, y: 120, z: 150000 }, -0.1), null);
   // High ridge panoramas (e.g. Shogunzuka) stay outside the low/close kamo mirror envelope.
   assert.equal(pickReflectionSite({ x: 2400, y: 260, z: -200 }, -0.1), null);
+});
+
+test('shouldRenderPlanarReflection disables second-scene render during bird flight and camera flight', () => {
+  assert.equal(
+    shouldRenderPlanarReflection({ enabled: true, quality: 0.85, birdFlying: false, cameraFlight: false, hasSite: true }),
+    true,
+  );
+  assert.equal(
+    shouldRenderPlanarReflection({ enabled: true, quality: 1.0, birdFlying: true, cameraFlight: false, hasSite: true }),
+    false,
+    'bird flight falls back to procedural sky/shore reflection',
+  );
+  assert.equal(
+    shouldRenderPlanarReflection({ enabled: true, quality: 1.0, birdFlying: false, cameraFlight: true, hasSite: true }),
+    false,
+  );
+  assert.equal(
+    shouldRenderPlanarReflection({ enabled: false, quality: 1.0, birdFlying: false, cameraFlight: false, hasSite: true }),
+    false,
+  );
+  assert.equal(
+    shouldRenderPlanarReflection({ enabled: true, quality: 0.68, birdFlying: false, cameraFlight: false, hasSite: true }),
+    false,
+    'lite quality skips planar reflection pass',
+  );
+  assert.equal(
+    shouldRenderPlanarReflection({ enabled: true, quality: 1.0, birdFlying: false, cameraFlight: false, hasSite: false }),
+    false,
+  );
 });
 
 test('water.ts and regional-ground.ts keep sea shaders synchronized with textureLod, uWaterSunOrigin, and uPlanarTol', () => {

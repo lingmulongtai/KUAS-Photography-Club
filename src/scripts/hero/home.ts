@@ -1,5 +1,12 @@
 import type { HeroMode, HeroStatus, HeroTelemetry, HeroView } from './scene';
-import { detectHeroQuality, parseQualityPreset, QUALITY_PRESET_KEY, type QualityPreset } from './adaptive-quality';
+import {
+  detectHeroQuality,
+  parseQualityPreset,
+  QUALITY_PRESET_KEY,
+  readSustainedTier0,
+  writeSustainedTier0,
+  type QualityPreset,
+} from './adaptive-quality';
 import { createLook, kelvin, lookAt, phaseName } from './palette';
 import { compassPoint, jstDateFromYMD, jstMinutes, jstParts, moonPhaseName, moonPosition, moonTimes, sunPosition } from './astro';
 import { createSkyTime, wrapDay } from './sky-time';
@@ -150,12 +157,16 @@ export async function startHome(driver?: SceneDriver) {
     try {
       if (qualityPreset === 'auto') localStorage.removeItem(QUALITY_PRESET_KEY);
       else localStorage.setItem(QUALITY_PRESET_KEY, qualityPreset);
+      if (qualityPreset === 'high' || qualityPreset === 'standard') {
+        writeSustainedTier0(localStorage, false);
+      }
     } catch { /* Preference still applies to this visit. */ }
     demo?.setQualityPreset(qualityPreset);
   };
   qualityButtons.forEach((btn) => btn.addEventListener('click', () => applyQualityPreset(parseQualityPreset(btn.dataset.qualityPreset))));
   const exploreGuide=hero.querySelector<HTMLElement>('.explore-guide')!;
   const exploreHelp=hero.querySelector<HTMLButtonElement>('.explore-help')!;
+  const exploreHelpLabel=exploreHelp.querySelector<HTMLElement>('[data-explore-help-label]');
   const exploreGuideTourBtn=hero.querySelector<HTMLButtonElement>('[data-tour-reopen]');
   const mobileExplore=matchMedia('(max-width: 900px)');
   let exploreGuideOpen = false;
@@ -167,7 +178,9 @@ export async function startHome(driver?: SceneDriver) {
     const visible = exploring && exploreGuideOpen;
     exploreGuide.hidden = !visible;
     exploreHelp.hidden = hero.classList.contains('no-3d');
-    exploreHelp.textContent = en ? 'Guide' : '使い方';
+    const guideText = en ? 'Guide' : '使い方';
+    if (exploreHelpLabel) exploreHelpLabel.textContent = guideText;
+    else exploreHelp.textContent = guideText;
     exploreHelp.setAttribute('aria-controls', exploring ? 'explore-guide' : 'map-tour');
     exploreHelp.setAttribute('aria-expanded', String(exploring ? visible : (heroTour?.isOpen() ?? false)));
     if (visible) stage.setAttribute('aria-describedby', 'explore-guide');
@@ -208,7 +221,9 @@ export async function startHome(driver?: SceneDriver) {
   mobileExplore.addEventListener('change', () => {
     updateExploreGuide();
   });
+  let heroVisible = true;
   new IntersectionObserver(([entry])=>{
+    heroVisible = entry.isIntersecting;
     hero.classList.toggle('explore-stage-visible',entry.isIntersecting);
     if (!entry.isIntersecting && skyOpen) setSkyOpen(false);
     if (!entry.isIntersecting) heroTour?.onHeroScrolledOut();
@@ -229,6 +244,12 @@ export async function startHome(driver?: SceneDriver) {
   const spotSelect=hero.querySelector<HTMLSelectElement>('.spot-select')!;
   const spotCustom = enhanceSelect(spotSelect, {
     className: 'cs-spot',
+    icon: {
+      src: '/icons/hero/hero-icon-spot-48.webp',
+      srcset: '/icons/hero/hero-icon-spot-48.webp 1x, /icons/hero/hero-icon-spot-96.webp 2x',
+      width: 20,
+      height: 20,
+    },
     onClose: () => { if (minimalActive && dockSheet === 'spot') setDockSheet(null); },
   });
   const spotReturn=hero.querySelector<HTMLButtonElement>('.spot-return')!;
@@ -236,9 +257,20 @@ export async function startHome(driver?: SceneDriver) {
   const placeStatus=hero.querySelector('[data-place-status]')!;
   const areaStatus=hero.querySelector<HTMLElement>('[data-area-status]')!;
   const exploreToggle=hero.querySelector<HTMLButtonElement>('.explore-toggle')!;
+  const exploreLabelFull=exploreToggle.querySelector<HTMLElement>('[data-explore-label-full]');
+  const exploreLabelShort=exploreToggle.querySelector<HTMLElement>('[data-explore-label-short]');
   const viewButtons = Array.from(hero.querySelectorAll<HTMLButtonElement>('button[data-view]'));
   const viewSelect = hero.querySelector<HTMLSelectElement>('#hero-view')!;
-  const viewCustom = enhanceSelect(viewSelect, { className: 'cs-view' });
+  const viewCustom = enhanceSelect(viewSelect, {
+    className: 'cs-view',
+    icon: {
+      src: '/icons/hero/hero-icon-view-48.webp',
+      srcset: '/icons/hero/hero-icon-view-48.webp 1x, /icons/hero/hero-icon-view-96.webp 2x',
+      width: 20,
+      height: 20,
+    },
+  });
+  const heroControls = hero.querySelector<HTMLElement>('.hero-controls');
   const viewBar = hero.querySelector<HTMLElement>('.views')!;
   const viewOptions = hero.querySelector<HTMLElement>('.view-options')!;
   const viewLens = hero.querySelector<HTMLElement>('.view-lens')!;
@@ -291,6 +323,7 @@ export async function startHome(driver?: SceneDriver) {
   let liveWeatherAbort: AbortController | null = null;
   const contextNotice = hero.querySelector<HTMLElement>('[data-context-lost]');
   const cinemaToggle = hero.querySelector<HTMLButtonElement>('[data-cinema-toggle]');
+  const cinemaToggleLabel = cinemaToggle?.querySelector<HTMLElement>('[data-cinema-toggle-label]');
   const cinemaCurtain = hero.querySelector<HTMLElement>('[data-cinema-curtain]');
   const cinemaHud = hero.querySelector<HTMLElement>('[data-cinema-hud]');
   const cinemaBadge = hero.querySelector<HTMLElement>('.cinema-badge');
@@ -618,6 +651,7 @@ export async function startHome(driver?: SceneDriver) {
   const presetBar = hero.querySelector<HTMLElement>('[data-preset-bar]');
   /* --- bird flight UI state --- */
   const birdToggle = hero.querySelector<HTMLButtonElement>('[data-bird-toggle]');
+  const birdToggleLabel = birdToggle?.querySelector<HTMLElement>('[data-bird-toggle-label]');
   const birdHud = hero.querySelector<HTMLElement>('[data-bird-hud]');
   const birdSpeedLabel = hero.querySelector<HTMLElement>('[data-bird-speed-label]');
   const birdSpeedInput = hero.querySelector<HTMLInputElement>('[data-bird-speed]');
@@ -638,7 +672,9 @@ export async function startHome(driver?: SceneDriver) {
     if (birdSpeedVal) birdSpeedVal.textContent = `×${birdSpeed.toFixed(1)}`;
   };
   const syncBirdLabels = () => {
-    if (birdToggle) birdToggle.textContent = en ? 'Fly as a bird' : '鳥になって飛ぶ';
+    const birdText = en ? 'Fly as a bird' : '鳥になって飛ぶ';
+    if (birdToggleLabel) birdToggleLabel.textContent = birdText;
+    else if (birdToggle) birdToggle.textContent = birdText;
     if (birdHud) birdHud.setAttribute('aria-label', en ? 'Bird flight controls' : '鳥フライト操作');
     if (birdSpeedLabel) birdSpeedLabel.textContent = en ? 'Speed' : '速度';
     if (birdSpeedInput) birdSpeedInput.setAttribute('aria-label', en ? 'Flight speed multiplier' : '飛行速度倍率');
@@ -1007,7 +1043,13 @@ export async function startHome(driver?: SceneDriver) {
   };
 
   const labelExplore = (enabled: boolean) => {
-    exploreToggle.textContent = enabled ? (en ? 'Exit exploration' : '散策を終了') : (en ? 'Explore freely ↗' : '自由散策を始める ↗');
+    const full = enabled ? (en ? 'Exit exploration' : '散策を終了') : (en ? 'Explore freely ↗' : '自由散策を始める ↗');
+    const short = enabled ? (en ? 'Exit' : '戻る') : (en ? 'Explore' : '散策');
+    const aria = enabled ? (en ? 'Exit free explore' : '自由散策を終える') : (en ? 'Start free explore' : '自由散策を始める');
+    if (exploreLabelFull) exploreLabelFull.textContent = full;
+    if (exploreLabelShort) exploreLabelShort.textContent = short;
+    if (!exploreLabelFull && !exploreLabelShort) exploreToggle.textContent = full;
+    exploreToggle.setAttribute('aria-label', aria);
   };
 
   const coarse = matchMedia('(pointer: coarse)').matches;
@@ -1042,15 +1084,17 @@ export async function startHome(driver?: SceneDriver) {
       getStep1Layout: () => {
         const vw = window.innerWidth;
         const vh = window.innerHeight;
+        const controlsR = visibleRect(heroControls, true);
         const viewsR = visibleRect(viewBar, true);
         const spotR = visibleRect(hero.querySelector('.spot-nav'), true);
         const skyToggleR = visibleRect(skyToggle, true);
         const skyChipR = visibleRect(skyChip, true);
         const headerR = visibleRect(siteHeader, true);
         const heroTitleR = vw > 900 ? visibleRect(hero.querySelector('.copy h1'), true) : null;
-        const avoid = [headerR, viewsR, spotR, skyToggleR, skyChipR, heroTitleR].filter((r): r is TourRect => !!r);
+        const avoid = [headerR, controlsR, viewsR, spotR, skyToggleR, skyChipR, heroTitleR].filter((r): r is TourRect => !!r);
         const topBandBottom = Math.max(
           headerR ? headerR.top + headerR.height : 72,
+          controlsR ? controlsR.top + controlsR.height : 0,
           viewsR ? viewsR.top + viewsR.height : 0,
           spotR ? spotR.top + spotR.height : 0,
         );
@@ -1106,11 +1150,15 @@ export async function startHome(driver?: SceneDriver) {
     offerFirstVisitTour();
   }, { once: true });
   const cores = navigator.hardwareConcurrency || 4;
+  const memoryGb = (navigator as { deviceMemory?: number }).deviceMemory;
+  const priorSustainedTier0 = qualityPreset === 'auto' && readSustainedTier0(typeof localStorage !== 'undefined' ? localStorage : null);
   const quality = detectHeroQuality({
     coarse,
     cores,
-    memoryGb: (navigator as { deviceMemory?: number }).deviceMemory,
+    memoryGb,
     width: window.innerWidth,
+    preset: qualityPreset,
+    sustainedTier0: priorSustainedTier0,
   });
 
   const touchControls = createExploreButtons(exploreTouch, movement => demo?.setTouchMove(movement.forward,movement.side,movement.up,movement.fast));
@@ -1141,6 +1189,21 @@ export async function startHome(driver?: SceneDriver) {
     stage,
     (renderer, el, invalidate) => {
       invalidateStage = invalidate;
+      let gpuRenderer = '';
+      try {
+        const gl = renderer.getContext();
+        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        gpuRenderer = String((dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) ?? '');
+      } catch { /* Renderer probe is optional. */ }
+      const resolvedQuality = detectHeroQuality({
+        coarse,
+        cores,
+        memoryGb,
+        width: window.innerWidth,
+        renderer: gpuRenderer,
+        preset: qualityPreset,
+        sustainedTier0: priorSustainedTier0,
+      });
       const h = driver.createHero(renderer, el, {
         previousOpening, requestedOpening:new URLSearchParams(location.search).get('view'),
         initialShare,
@@ -1150,7 +1213,7 @@ export async function startHome(driver?: SceneDriver) {
           return jstDateFromYMD(year, month, day, wrapDay(shown()));
         },
         cloudTravelMinutes: () => sky.clouds(performance.now()),
-        quality,
+        quality: resolvedQuality,
         qualityPreset,
         lang: en?'en':'ja',
         trips: JSON.parse(stage.dataset.trips ?? '[]'),
@@ -1308,6 +1371,7 @@ export async function startHome(driver?: SceneDriver) {
             card.hidden ? null : rectOf(card),
             spotCard.hidden ? null : rectOf(spotCard),
             rectOf(document.querySelector('.site-header')),
+            rectOf(heroControls),
             rectOf(hero.querySelector('.views')),
             rectOf(hero.querySelector('.spot-nav')),
             (() => {
@@ -1444,7 +1508,7 @@ export async function startHome(driver?: SceneDriver) {
     syncPresetBar();
     demo.invalidateLabels();
     invalidateStage?.();
-    if (restoreFocus) minimalToggle?.focus({ preventScroll: true });
+    if (restoreFocus) (minimalToggle?.offsetParent ? minimalToggle : exploreToggle)?.focus({ preventScroll: true });
     else if (enabled) dockExitBtn?.focus({ preventScroll: true });
   };
 
@@ -1476,7 +1540,9 @@ export async function startHome(driver?: SceneDriver) {
   };
   const syncCinemaLabels = () => {
     if (cinemaToggle) {
-      cinemaToggle.textContent = en ? 'Cinema' : 'おまかせ';
+      const cinemaText = en ? 'Cinema' : 'おまかせ';
+      if (cinemaToggleLabel) cinemaToggleLabel.textContent = cinemaText;
+      else cinemaToggle.textContent = cinemaText;
       cinemaToggle.title = en ? 'Automated Kyoto cinema tour' : '京都の名所を自動で巡るおまかせ鑑賞モード';
     }
     if (cinemaBadge) cinemaBadge.textContent = en ? 'CINEMA TOUR' : 'おまかせ鑑賞';
@@ -2316,7 +2382,7 @@ export async function startHome(driver?: SceneDriver) {
     let minimapTimer = 0;
 
     const pushMinimapPose = () => {
-      if (!demo || document.hidden) return;
+      if (!demo || document.hidden || !heroVisible) return;
       const t = demo.getTelemetry();
       const loc = toLocal(t.lat, t.lon);
       minimap.update({ x: loc.x, z: loc.z, headingDeg: t.headingDeg });
@@ -2337,18 +2403,17 @@ export async function startHome(driver?: SceneDriver) {
         minimapEl.style.removeProperty('--minimap-mobile-top');
         return;
       }
-      const nav = hero.querySelector<HTMLElement>('.spot-nav');
-      if (!nav) return;
+      const controlsRect = heroControls?.getBoundingClientRect();
+      const navRect = hero.querySelector<HTMLElement>('.spot-nav')?.getBoundingClientRect();
+      const activeRect = controlsRect && controlsRect.height > 0 ? controlsRect : navRect;
+      if (!activeRect || activeRect.height <= 0) return;
       const heroRect = hero.getBoundingClientRect();
-      const navRect = nav.getBoundingClientRect();
-      if (navRect.height > 0) {
-        const topPx = Math.max(120, Math.round(navRect.bottom - heroRect.top + 12));
-        minimapEl.style.setProperty('--minimap-mobile-top', `${topPx}px`);
-      }
+      const topPx = Math.max(96, Math.round(activeRect.bottom - heroRect.top + 12));
+      minimapEl.style.setProperty('--minimap-mobile-top', `${topPx}px`);
     };
 
     const syncMinimapVisibility = () => {
-      const show = canToggleMinimap() && !minimapUserHidden;
+      const show = canToggleMinimap() && !minimapUserHidden && heroVisible;
       if (show) {
         syncMinimapMobileTop();
         pushMinimapPose();

@@ -19,6 +19,7 @@ import {regionalBudgetForTier,type RegionalQualityBudget} from './adaptive-quali
 import {inOsakaLandmarkMask} from './osaka-landmarks';
 import {inAirportBuildingMask} from './airports-data';
 import {releaseGeometryOnUpload} from './geometry-memory.ts';
+import {freezeStaticObject,type StaticGroupCuller} from './static-scene';
 
 type Ground=(x:number,z:number)=>number;
 type Layer={x:number;y:number;zoom:number;distance:number};
@@ -315,11 +316,11 @@ function skylineMesh(g:Skyline,material:THREE.Material,beaconMat:THREE.ShaderMat
   return {mesh,mask,dispose:()=>{geometry.dispose();beacons?.geometry.dispose();}};
 }
 
-export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.DirectionalLight;sky:THREE.HemisphereLight},ground:Ground,legacy:Box[],lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>,invalidateShadow:()=>void,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>){
+export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.DirectionalLight;sky:THREE.HemisphereLight},ground:Ground,legacy:Box[],lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>,invalidateShadow:()=>void,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>,culler?:StaticGroupCuller){
   const [{tiles},{prefectures},architecture,boundary,neighborhoods]=await Promise.all([
     json<{tiles:string[]}>('skyline/index.json'),
     json<{prefectures:Record<string,string[]>}>('network/index.json'),
-    regionalLandmarks(scene,env,lights,ground,prepare,uploadModel),boundaryUniforms(),regionalNeighborhoods(scene,env,ground,lite,prepare,uploadModel),
+    regionalLandmarks(scene,env,lights,ground,prepare,uploadModel),boundaryUniforms(),regionalNeighborhoods(scene,env,ground,lite,prepare,uploadModel,culler),
   ]);
   const skyline=new Set(tiles),packs=new Set(Object.values(prefectures).flat());
   const readSkyline=skylineReader(ground);
@@ -381,7 +382,7 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
       if(Math.hypot(t.x+.5-ftx,t.y+.5-fty)<=keepR || Math.hypot(t.x+.5-fex,t.y+.5-fey)<=keepR)wanted.set(id,t);
     }
     for(const [id,entry] of loaded)if(!wanted.has(id)){
-      if(entry.mesh)scene.remove(entry.mesh);
+      if(entry.mesh){culler?.unregister(entry.mesh);scene.remove(entry.mesh);}
       if(id.startsWith('16/') && entry.mesh)shadowDirty=true;
       entry.dispose?.();
       loaded.delete(id);
@@ -425,6 +426,8 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
         if(t.zoom===16 && result){result.mask?.(near);shadowDirty=true;}
         loaded.set(id,result??{mesh:null});
         if(result?.mesh){
+          freezeStaticObject(result.mesh);
+          culler?.register(result.mesh);
           scene.add(result.mesh);
           if(t.zoom===16)remask();else loaded.get(id)?.mask?.(near);
         }
