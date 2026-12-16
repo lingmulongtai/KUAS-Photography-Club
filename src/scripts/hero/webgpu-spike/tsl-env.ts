@@ -417,8 +417,9 @@ export function tslBuiltAt(tenv: TslEnv, pIn: TslNode, metres: number): TslNode 
   const uv = p.sub(box.xy).div(box.zw.sub(box.xy)).toVar();
   const edge = step(0.0, uv.x).mul(step(uv.x, 1.0)).mul(step(0.0, uv.y)).mul(step(uv.y, 1.0));
   const lod = max(log2(float(metres).div(max(texel, 1e-3))), 0.0);
-  const cov = builtTexNode.sample(clamp(uv, 0.0, 1.0)).level(lod).rg;
-  return mix(cov.x, cov.y, inRegion).mul(edge).mul(u.uBuiltOn);
+  // coreBuilt is a single-channel RedFormat (r8unorm) DataTexture -> TSL node type is float (f32)
+  const covR = float(builtTexNode.sample(clamp(uv, 0.0, 1.0)).level(lod));
+  return covR.mul(float(1.0).sub(inRegion)).mul(edge).mul(u.uBuiltOn);
 }
 
 /* ---------- SHADOW_GLSL 1:1 port (WGSL uniform-control-flow compliant!) ---------- */
@@ -438,12 +439,12 @@ export function tslSunShadow(tenv: TslEnv, wpIn: TslNode, nIn: TslNode): TslNode
 
   const sc = u.uShadowMatrix.mul(vec4(wp.add(n.mul(u.uShadowWorld.mul(1.5))), 1.0)).toVar();
   const ndc = sc.xyz.div(sc.w).toVar();
-  // TextureNode on DepthTexture uses WebGPU top-left RT UVs on BOTH WebGPUBackend and WebGLBackend
+  // WebGPURenderer unifies DepthTexture & RenderTarget UVs to WebGPU top-left [0,1] on both WebGPUBackend and WebGLBackend
   const uv = vec2(ndc.x.mul(0.5).add(0.5), float(0.5).sub(ndc.y.mul(0.5))).toVar();
   const z01 = mix(ndc.z.mul(0.5).add(0.5), ndc.z, u.uShadowClipZeroToOne).toVar();
   const zRef = clamp(z01.sub(u.uShadowBias), 0.0, 1.0).toVar();
 
-  // Derivative footprint in shadow UV space (flipping Y sign for top-left UV)
+  // Derivative footprint in top-left shadow UV space
   const axRaw = u.uShadowMatrix.mul(vec4(dx, 0.0)).xy.mul(vec2(0.5, -0.5)).toVar();
   const ayRaw = u.uShadowMatrix.mul(vec4(dy, 0.0)).xy.mul(vec2(0.5, -0.5)).toVar();
   const t = u.uShadowTexel.x;

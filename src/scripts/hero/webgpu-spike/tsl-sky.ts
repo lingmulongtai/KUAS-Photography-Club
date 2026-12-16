@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { MeshBasicNodeMaterial, PointsNodeMaterial } from 'three/webgpu';
 import {
   Discard,
+  Fn,
   If,
   atan,
   cameraPosition,
@@ -41,47 +42,49 @@ export function buildTslSkyDome(tenv: TslEnv) {
   const uMoonTint = uniform(new THREE.Vector3(1, 0.98, 0.95));
 
   const vDir = varying(positionLocal, 'vSkyDir');
-  const dir = normalize(vDir).toVar();
-  const c = tslSkyBackground(tenv, dir).toVar();
-
-  // Sun disc
-  const cosA = dot(dir, tenv.u.uSunDir);
-  const sunR = 0.0072;
-  c.addAssign(tenv.u.uSunLight.mul(smoothstep(Math.cos(sunR * 1.25), Math.cos(sunR), cosA)).mul(4.5));
-
-  // Moon sphere lit in 3D by sun direction
-  const m = normalize(tenv.u.uMoonDir).toVar();
-  const mr = 0.0115;
-  const along = dot(dir, m).toVar();
-  const tp = dir.sub(m.mul(along)).toVar();
-  const dd = length(tp).toVar();
-
-  If(along.greaterThan(0.0).and(dd.lessThan(mr * 1.05)), () => {
-    const z = sqrt(max(float(mr * mr).sub(dd.mul(dd)), 0.0)).div(mr);
-    const nrm = normalize(tp.div(mr).sub(m.mul(z))).toVar();
-    const lit = smoothstep(-0.04, 0.12, dot(nrm, tenv.u.uSunDir));
-    const maria = tslFbm(nrm.xy.mul(2.6).add(nrm.z.mul(1.7)).add(3.0));
-    const alb = vec3(0.92, 0.9, 0.85)
-      .mul(float(0.62).add(smoothstep(0.38, 0.68, maria).mul(0.45)))
-      .mul(uMoonTint);
-    const edge = float(1.0).sub(smoothstep(mr * 0.97, mr * 1.03, dd));
-    const earthshine = float(0.012)
-      .mul(float(1.0).sub(uMoonIllum))
-      .mul(smoothstep(0.3, 0.9, uMoonVis));
-    c.addAssign(alb.mul(lit.mul(1.5).add(earthshine)).mul(uMoonVis).mul(edge));
-  });
-
-  c.addAssign(
-    vec3(0.45, 0.5, 0.6)
-      .mul(uMoonTint)
-      .mul(pow(max(along, 0.0), 1800.0))
-      .mul(0.09)
-      .mul(uMoonIllum)
-      .mul(uMoonVis),
-  );
 
   const material = new MeshBasicNodeMaterial();
-  material.colorNode = c;
+  material.colorNode = Fn(() => {
+    const dir = normalize(vDir).toVar();
+    const c = tslSkyBackground(tenv, dir).toVar();
+
+    // Sun disc
+    const cosA = dot(dir, tenv.u.uSunDir);
+    const sunR = 0.0072;
+    c.addAssign(tenv.u.uSunLight.mul(smoothstep(Math.cos(sunR * 1.25), Math.cos(sunR), cosA)).mul(4.5));
+
+    // Moon sphere lit in 3D by sun direction
+    const m = normalize(tenv.u.uMoonDir).toVar();
+    const mr = 0.0115;
+    const along = dot(dir, m).toVar();
+    const tp = dir.sub(m.mul(along)).toVar();
+    const dd = length(tp).toVar();
+
+    If(along.greaterThan(0.0).and(dd.lessThan(mr * 1.05)), () => {
+      const z = sqrt(max(float(mr * mr).sub(dd.mul(dd)), 0.0)).div(mr);
+      const nrm = normalize(tp.div(mr).sub(m.mul(z))).toVar();
+      const lit = smoothstep(-0.04, 0.12, dot(nrm, tenv.u.uSunDir));
+      const maria = tslFbm(nrm.xy.mul(2.6).add(nrm.z.mul(1.7)).add(3.0));
+      const alb = vec3(0.92, 0.9, 0.85)
+        .mul(float(0.62).add(smoothstep(0.38, 0.68, maria).mul(0.45)))
+        .mul(uMoonTint);
+      const edge = float(1.0).sub(smoothstep(mr * 0.97, mr * 1.03, dd));
+      const earthshine = float(0.012)
+        .mul(float(1.0).sub(uMoonIllum))
+        .mul(smoothstep(0.3, 0.9, uMoonVis));
+      c.addAssign(alb.mul(lit.mul(1.5).add(earthshine)).mul(uMoonVis).mul(edge));
+    });
+
+    c.addAssign(
+      vec3(0.45, 0.5, 0.6)
+        .mul(uMoonTint)
+        .mul(pow(max(along, 0.0), 1800.0))
+        .mul(0.09)
+        .mul(uMoonIllum)
+        .mul(uMoonVis),
+    );
+    return c;
+  })();
   material.side = THREE.BackSide;
   material.depthWrite = false;
 
@@ -178,17 +181,15 @@ export function buildTslCelestial(tenv: TslEnv, quality: number) {
       lowAir.mul(smoothstep(0.45, 0.85, aMag)),
     );
 
-    const vA = float(
-      varying(
-        float(0.18)
-          .add(pow(aMag, 1.4).mul(3.1))
-          .mul(tw)
-          .mul(horizon)
-          .mul(tenv.u.uStars)
-          .mul(float(1.0).add(uStarBoost.mul(0.35)))
-          .mul(visible),
-        'vStarA',
-      ),
+    const vA: TslNode = varying(
+      float(0.18)
+        .add(pow(aMag, 1.4).mul(3.1))
+        .mul(tw)
+        .mul(horizon)
+        .mul(tenv.u.uStars)
+        .mul(float(1.0).add(uStarBoost.mul(0.35)))
+        .mul(visible),
+      'vStarA',
     );
     const vHalo: TslNode = varying(smoothstep(0.48, 0.92, aMag).mul(float(1.0).sub(aFaint)), 'vStarHalo');
     const vColor: TslNode = varying(aColor.mul(scint), 'vStarCol');
@@ -210,14 +211,16 @@ export function buildTslCelestial(tenv: TslEnv, quality: number) {
     starMat.depthWrite = false;
     starMat.blending = THREE.AdditiveBlending;
 
-    const rCoord = length(uv().sub(0.5)).mul(2.0).toVar();
-    const core = exp(rCoord.mul(rCoord).mul(-7.2));
-    const halo = exp(rCoord.mul(rCoord).mul(-2.1)).mul(0.22).mul(vHalo);
-    const a = core.add(halo).mul(vA).toVar();
-    If(a.lessThan(0.002), () => {
-      Discard();
-    });
-    starMat.colorNode = vColor.mul(a);
+    starMat.colorNode = Fn(() => {
+      const rCoord = length(uv().sub(0.5)).mul(2.0).toVar();
+      const core = exp(rCoord.mul(rCoord).mul(-7.2));
+      const halo = exp(rCoord.mul(rCoord).mul(-2.1)).mul(0.22).mul(vHalo);
+      const a = core.add(halo).mul(vA).toVar();
+      If(a.lessThan(0.002), () => {
+        Discard();
+      });
+      return vColor.mul(a);
+    })();
 
     const sprite = new THREE.Sprite(starMat);
     sprite.count = n;
@@ -234,27 +237,28 @@ export function buildTslCelestial(tenv: TslEnv, quality: number) {
   const vLocal = varying(normalize(positionLocal), 'vMwLocal');
   const vWorldDir = varying(normalize(modelWorldMatrix.mul(vec4(positionLocal, 1.0)).xyz.sub(cameraPosition)), 'vMwDir');
 
-  const b = dot(vLocal, uNgp).toVar();
-  const band = exp(b.mul(b).div(-0.018));
-  const off = max(float(1.0).sub(dot(vLocal, uGc)), 0.0);
-  const coreMw = exp(off.mul(off).mul(-1.6));
-  const q = vec2(atan(vLocal.y, vLocal.x).mul(3.0), vLocal.z.mul(6.0)).toVar();
-  const dust = smoothstep(0.35, 0.75, tslFbm(q.mul(2.2)));
-  const lane = float(1.0).sub(
-    exp(b.mul(b).div(-0.0012))
-      .mul(0.7)
-      .mul(smoothstep(0.45, 0.7, tslFbm(q.mul(4.0).add(7.0)))),
-  );
-  const strength = tenv.u.uStars.mul(tenv.u.uStars.mul(0.045).add(uStarBoost.mul(0.06)));
-  const mwAlpha = band
-    .mul(float(0.35).add(dust.mul(0.65)))
-    .mul(lane)
-    .mul(float(0.5).add(coreMw))
-    .mul(strength)
-    .mul(smoothstep(0.04, 0.28, vWorldDir.y));
-
   const mwMat = new MeshBasicNodeMaterial();
-  mwMat.colorNode = vec3(0.62, 0.66, 0.8).mul(mwAlpha);
+  mwMat.colorNode = Fn(() => {
+    const b = dot(vLocal, uNgp).toVar();
+    const band = exp(b.mul(b).div(-0.018));
+    const off = max(float(1.0).sub(dot(vLocal, uGc)), 0.0);
+    const coreMw = exp(off.mul(off).mul(-1.6));
+    const q = vec2(atan(vLocal.y, vLocal.x).mul(3.0), vLocal.z.mul(6.0)).toVar();
+    const dust = smoothstep(0.35, 0.75, tslFbm(q.mul(2.2)));
+    const lane = float(1.0).sub(
+      exp(b.mul(b).div(-0.0012))
+        .mul(0.7)
+        .mul(smoothstep(0.45, 0.7, tslFbm(q.mul(4.0).add(7.0)))),
+    );
+    const strength = tenv.u.uStars.mul(tenv.u.uStars.mul(0.045).add(uStarBoost.mul(0.06)));
+    const mwAlpha = band
+      .mul(float(0.35).add(dust.mul(0.65)))
+      .mul(lane)
+      .mul(float(0.5).add(coreMw))
+      .mul(strength)
+      .mul(smoothstep(0.04, 0.28, vWorldDir.y));
+    return vec3(0.62, 0.66, 0.8).mul(mwAlpha);
+  })();
   mwMat.side = THREE.BackSide;
   mwMat.transparent = true;
   mwMat.depthWrite = false;

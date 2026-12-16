@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import {
   Discard,
+  Fn,
   If,
   abs,
   attribute,
@@ -34,6 +35,7 @@ import {
   step,
   texture,
   varying,
+  varyingProperty,
   vec2,
   vec3,
   vec4,
@@ -639,22 +641,39 @@ function buildTslBuildingFragment(
 }
 
 export function createTslInstanceBuildingMaterial(tenv: TslEnv, opts: TslInstanceOptions = {}) {
-  const { worldPos, worldNormal, wallUv, infoVec4 } = buildTslInstanceVertex(opts);
-  const vWorld = varying(worldPos, 'vBldWorld');
-  const vNormal = varying(worldNormal, 'vBldNormal');
-  const vWall = varying(wallUv, 'vBldWall');
-  const vInfo = varying(infoVec4, 'vBldInfo').setInterpolation('flat', 'either');
+  const vWorld: TslNode = varyingProperty('vec3', 'vBldWorld');
+  const vNormal: TslNode = varyingProperty('vec3', 'vBldNormal');
+  const vWall: TslNode = varyingProperty('vec2', 'vBldWall');
+
+  const aRole = attribute('aRole', 'float');
+  const iSize = attribute('iSize', 'vec3');
+  const iMeta = attribute('iMeta', 'vec4');
+  const hip = step(1.5, iMeta.z);
+  const roleExpr = opts.stepped
+    ? select(aRole.greaterThan(1.5).and(aRole.lessThan(2.5)).and(hip.greaterThan(0.5)), float(1.0), aRole)
+    : aRole;
+  const vInfo: TslNode = varying(vec4(iMeta.x, iMeta.y, iSize.y, roleExpr), 'vBldInfo').setInterpolation(
+    'flat',
+    'either',
+  );
 
   const mat = new MeshBasicNodeMaterial();
-  mat.positionNode = worldPos;
-  mat.colorNode = buildTslBuildingFragment(tenv, vWorld, vNormal, vWall, vInfo, opts.regionalOverviewDetailBox);
+  mat.positionNode = Fn(() => {
+    const { worldPos, worldNormal, wallUv } = buildTslInstanceVertex(opts);
+    vWorld.assign(worldPos);
+    vNormal.assign(worldNormal);
+    vWall.assign(wallUv);
+    return worldPos;
+  })();
+  mat.colorNode = Fn(() =>
+    buildTslBuildingFragment(tenv, vWorld, vNormal, vWall, vInfo, opts.regionalOverviewDetailBox),
+  )();
   return mat;
 }
 
 export function createTslInstanceDepthMaterial(opts: TslInstanceOptions = {}) {
-  const { worldPos } = buildTslInstanceVertex(opts);
   const mat = new MeshBasicNodeMaterial();
-  mat.positionNode = worldPos;
+  mat.positionNode = Fn(() => buildTslInstanceVertex(opts).worldPos)();
   mat.colorNode = vec3(1.0);
   mat.toneMapped = false;
   return mat;
@@ -669,10 +688,10 @@ export function createTslPolyBuildingMaterial(
   const vWorld = varying(positionLocal, 'vPolyWorld');
   const vNormal = varying(normalLocal, 'vPolyNormal');
   const vWall = varying(aWall, 'vPolyWall');
-  const vInfo = varying(aInfo, 'vPolyInfo').setInterpolation('flat', 'either');
+  const vInfo: TslNode = varying(aInfo, 'vPolyInfo').setInterpolation('flat', 'either');
 
   const mat = new MeshBasicNodeMaterial();
-  mat.colorNode = buildTslBuildingFragment(tenv, vWorld, vNormal, vWall, vInfo, regionalDetailBox);
+  mat.colorNode = Fn(() => buildTslBuildingFragment(tenv, vWorld, vNormal, vWall, vInfo, regionalDetailBox))();
   return mat;
 }
 

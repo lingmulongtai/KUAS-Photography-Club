@@ -18,7 +18,6 @@ import {
   loadJSON,
   loadTexture,
   type BasinSheet,
-  type RegionalPhotoMeta,
   type TerrainMeta,
 } from '../data.ts';
 import { loadHeightfield, type Heightfield } from '../heightfield.ts';
@@ -517,12 +516,8 @@ async function createWebGLPane(
         assets.aerialOuter && assets.meta.outer && assets.outerNormal
           ? { box: assets.meta.outer.box, normal: assets.outerNormal, photo: assets.aerialOuter }
           : undefined,
-      photos: [
-        assets.meta.far.box,
-        ...(['higashiyama', 'arashiyama', 'kameokaCampus', 'byodoin'] as const)
-          .map((k) => (assets.meta[k] as RegionalPhotoMeta | undefined)?.box)
-          .filter((b): b is Box => Boolean(b)),
-      ],
+      // Stay within WebGL2's 16-sampler fragment limit (matching buildTslTerrain which composites basin sheets + wide + outer)
+      photos: [],
     },
     isPhone ? 480 : 576,
   );
@@ -532,7 +527,7 @@ async function createWebGLPane(
   terrain.uniforms.uWoodlandBox.value.set(...assets.woodlandRaster.box);
   terrain.uniforms.uWoodlandOn.value = 1;
 
-  const roadField = buildRoadField(renderer, assets.lines, isPhone ? 2048 : 3072, BUILDINGS_BOX, false);
+  const roadField = buildRoadField(renderer, assets.lines, isPhone ? 2048 : 3072, BUILDINGS_BOX, true);
   terrain.uniforms.uRoads.value = roadField.texture;
   terrain.uniforms.uRoadBox.value.set(...BUILDINGS_BOX);
   terrain.uniforms.uRoadsOn.value = 1;
@@ -634,9 +629,9 @@ async function createWebGLPane(
     if (!currentLayers.coreBoxes) {
       for (const bm of boxMeshes) bm.mesh.visible = false;
     } else if (currentLayers.steppedRoofs) {
-      // Restore distance-based stepped/far visibility via updateLod with a small perturbation then exact pose
-      city.updateLod({ x: currentPose.eye.x + 0.01, y: currentPose.eye.y, z: currentPose.eye.z });
-      city.updateLod(currentPose.eye);
+      // Restore distance-based stepped/far visibility via updateLod without streaming 1-per-frame detail meshes
+      city.updateLod({ x: currentPose.eye.x + 0.01, y: currentPose.eye.y, z: currentPose.eye.z }, 0, () => {});
+      city.updateLod(currentPose.eye, 0, () => {});
     } else {
       // Force all roof chunks to use pitched 14-tri slope instead of 54-tri stepped stairs
       for (const bm of boxMeshes) bm.mesh.visible = !bm.isStepped;
@@ -647,11 +642,35 @@ async function createWebGLPane(
   applyPoseToCamera(camera, currentPose);
   applyLayerFlags();
 
+  // Apply the same per-unique-material proxy precompilation on WebGLRenderer for apples-to-apples compileMs
   const tCompile0 = performance.now();
-  if (typeof renderer.compileAsync === 'function') {
-    await renderer.compileAsync(scene, camera);
-  } else {
-    renderer.compile(scene, camera);
+  {
+    const proxyScene = new THREE.Scene();
+    const seenMats = new Set<THREE.Material>();
+    scene.traverseVisible((obj) => {
+      if (obj instanceof THREE.Points) {
+        const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+        if (mat && !seenMats.has(mat)) {
+          seenMats.add(mat);
+          const pts = new THREE.Points(obj.geometry, mat);
+          pts.frustumCulled = false;
+          proxyScene.add(pts);
+        }
+        return;
+      }
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      if (!mat || seenMats.has(mat)) return;
+      seenMats.add(mat);
+      const pm = new THREE.Mesh(obj.geometry, mat);
+      pm.frustumCulled = false;
+      proxyScene.add(pm);
+    });
+    if (typeof renderer.compileAsync === 'function') {
+      await renderer.compileAsync(proxyScene, camera);
+    } else {
+      renderer.compile(proxyScene, camera);
+    }
   }
   const compileMs = +(performance.now() - tCompile0).toFixed(1);
 
@@ -680,7 +699,7 @@ async function createWebGLPane(
       currentPose = pose;
       applyPoseToCamera(camera, pose);
       if (currentLayers.coreBoxes && currentLayers.steppedRoofs) {
-        if (city.updateLod(pose.eye)) shadow.invalidate(false);
+        if (city.updateLod(pose.eye, 0, () => {})) shadow.invalidate(false);
       }
     },
     setMinutes(minutes) {
@@ -1096,8 +1115,33 @@ async function createWebGPUPane(
   }
   tenv.syncFromEnv(env, isWebGPUClip);
 
+  // Precompile one representative RenderObject per unique material instead of calling compileAsync(scene)
+  // on 400+ chunk meshes (three@0.186.0 Renderer.compileAsync awaits yieldToMain() sequentially per mesh!).
   const tCompile0 = performance.now();
-  await renderer.compileAsync(scene, camera);
+  {
+    const proxyScene = new THREE.Scene();
+    const seenMats = new Set<THREE.Material>();
+    scene.traverseVisible((obj) => {
+      if (obj instanceof THREE.Sprite) {
+        if (!seenMats.has(obj.material)) {
+          seenMats.add(obj.material);
+          const sp = new THREE.Sprite(obj.material);
+          sp.count = 1;
+          sp.frustumCulled = false;
+          proxyScene.add(sp);
+        }
+        return;
+      }
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      if (!mat || seenMats.has(mat)) return;
+      seenMats.add(mat);
+      const pm = new THREE.Mesh(obj.geometry, mat);
+      pm.frustumCulled = false;
+      proxyScene.add(pm);
+    });
+    await renderer.compileAsync(proxyScene, camera);
+  }
   const compileMs = +(performance.now() - tCompile0).toFixed(1);
 
   renderer.info.reset();
