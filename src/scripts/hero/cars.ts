@@ -155,8 +155,9 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
   const iColor = new THREE.InstancedBufferAttribute(color.slice(),3).setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('iColor',iColor);
   geo.instanceCount = count;
+  const fadeStartUniform = { value: -10 };
   const bodyMat = new THREE.ShaderMaterial({
-    uniforms: env,
+    uniforms: { ...env, uFadeStart: fadeStartUniform },
     vertexShader: /* glsl */ `
       attribute float aPart;
       attribute vec3 iPos;
@@ -184,13 +185,28 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${CLOUD_SHADOW_GLSL}
+      uniform float uFadeStart;
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vLocal;
       varying vec3 vLocalN;
       varying vec3 vColor;
       varying float vPart;
+      float bayer4(vec2 p) {
+        vec2 q = mod(floor(p), 4.0);
+        int idx = int(q.y) * 4 + int(q.x);
+        float m = 0.0;
+        if (idx == 1) m = 8.0; else if (idx == 2) m = 2.0; else if (idx == 3) m = 10.0;
+        else if (idx == 4) m = 12.0; else if (idx == 5) m = 4.0; else if (idx == 6) m = 14.0; else if (idx == 7) m = 6.0;
+        else if (idx == 8) m = 3.0; else if (idx == 9) m = 11.0; else if (idx == 10) m = 1.0; else if (idx == 11) m = 9.0;
+        else if (idx == 12) m = 15.0; else if (idx == 13) m = 7.0; else if (idx == 14) m = 13.0; else if (idx == 15) m = 5.0;
+        return (m + 0.5) / 16.0;
+      }
       void main(){
+        if (uFadeStart >= 0.) {
+          float fade = clamp((uTime - uFadeStart) / .45, 0., 1.);
+          if (fade < .999 && bayer4(gl_FragCoord.xy) > fade) discard;
+        }
         vec3 n = normalize(vNormal);
         vec3 alb = vColor;
         vec3 emit = vec3(0.);
@@ -223,10 +239,11 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
   lgeo.setAttribute('aDir', ldir);
   lgeo.setAttribute('aHead', new THREE.InstancedBufferAttribute(head, 1));
   const lightMat = new THREE.ShaderMaterial({
-    uniforms: { ...env, uScale: { value: 1 }, uDpr: { value: 1 } },
+    uniforms: { ...env, uScale: { value: 1 }, uDpr: { value: 1 }, uFadeStart: fadeStartUniform },
     vertexShader: /* glsl */ `
       ${ENV_GLSL}
       ${LIGHT_SPRITE_VERTEX}
+      uniform float uFadeStart;
       attribute vec2 aDir;
       attribute float aHead;
       varying vec3 vColor;
@@ -247,7 +264,8 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
         // road glows the same on every screen width rather than piling up into glare
         float fade = clamp(s, .05, 1.);
         float far = min(1., pow(fade, 1.5) * 7.);
-        vColor = c * seen * uCity * near * far * mix(hazeTransmittance(aLightPosition), 1., .4) * (core*core/(px*px));
+        float enterFade = uFadeStart < 0. ? 1. : clamp((uTime - uFadeStart) / .45, 0., 1.);
+        vColor = c * seen * uCity * near * far * enterFade * mix(hazeTransmittance(aLightPosition), 1., .4) * (core*core/(px*px));
         gl_Position = lightSprite(mv,px);
       }
     `,
@@ -464,7 +482,10 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
     const clamped = Math.max(0.15, Math.min(1, Number.isFinite(fraction) ? fraction : 1));
     activeCount = count > 0 ? Math.max(Math.min(count, 200), Math.round(count * clamped)) : 0;
   };
-  return { group, update, setActiveFraction, uniforms: lightMat.uniforms as typeof lightMat.uniforms & { uScale: { value: number }; uDpr: { value: number } }, count };
+  const setFadeStart = (t: number) => {
+    fadeStartUniform.value = t;
+  };
+  return { group, update, setActiveFraction, setFadeStart, uniforms: lightMat.uniforms as typeof lightMat.uniforms & { uScale: { value: number }; uDpr: { value: number } }, count };
 }
 
 export function buildCars(...args: Parameters<typeof buildCarsSteps>){

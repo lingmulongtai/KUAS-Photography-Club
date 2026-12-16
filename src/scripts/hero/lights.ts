@@ -84,6 +84,88 @@ export function* buildLampsSteps(env: Env, hf: Heightfield, lines: LineFeature[]
   return { points, uniforms: material.uniforms as typeof material.uniforms & { uScale: { value: number }; uDpr: { value: number } }, count: pos.length / 3 };
 }
 
+export interface LampsBuffers {
+  pos: Float32Array;
+  tint: Float32Array;
+}
+
+/** Pure typed-array street lamp builder (worker-safe, zero DOM/WebGL). */
+export function buildLampsBuffers(hf: Pick<Heightfield, 'height'>, lines: LineFeature[], quality: number): LampsBuffers {
+  const r = rng(77);
+  const pos: number[] = [];
+  const tint: number[] = [];
+  const spacing = [60, 46, 30, 24, 20].map((s) => s / quality);
+  for (const f of lines) {
+    if (f.kind !== LINE.road) continue;
+    const rank = f.attr & 15;
+    if (rank < 1) continue;
+    const p = f.pts;
+    let carry = r() * spacing[rank];
+    for (let i = 0; i < p.length - 2; i += 2) {
+      const ax = p[i], az = p[i + 1], bx = p[i + 2], bz = p[i + 3];
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 0.1) continue;
+      const nx = -(bz - az) / len;
+      const nz = (bx - ax) / len;
+      let t = carry;
+      while (t < len) {
+        const side = rank >= 3 ? (r() < 0.5 ? -1 : 1) * WIDTH[rank] * 0.45 : 0;
+        const x = ax + ((bx - ax) * t) / len + nx * side;
+        const z = az + ((bz - az) * t) / len + nz * side;
+        pos.push(x, hf.height(x, z) + 7, z);
+        const warm = rank >= 3 ? r() < 0.25 : r() < 0.55;
+        tint.push(warm ? 1 : 0.92, warm ? 0.66 : 0.86, warm ? 0.34 : 0.7);
+        t += spacing[rank] * (0.8 + r() * 0.4);
+      }
+      carry = t - len;
+    }
+  }
+  return { pos: new Float32Array(pos), tint: new Float32Array(tint) };
+}
+
+/** Assemble worker-built or sync street lamp buffers into a Three.js mesh with optional smooth fade-in. */
+export function lampsFromBuffers(env: Env, buffers: LampsBuffers, fadeStart = -10) {
+  const geo = lightSpriteGeometry(new THREE.InstancedBufferAttribute(buffers.pos, 3));
+  geo.setAttribute('aTint', new THREE.InstancedBufferAttribute(buffers.tint, 3));
+  const uFadeStart = { value: fadeStart };
+  const material = new THREE.ShaderMaterial({
+    uniforms: { ...env, uScale: { value: 1 }, uDpr: { value: 1 }, uFadeStart },
+    vertexShader: /* glsl */ `
+      ${ENV_GLSL}
+      ${LIGHT_SPRITE_VERTEX}
+      attribute vec3 aTint;
+      uniform float uFadeStart;
+      varying vec3 vColor;
+      void main(){
+        float fadeIn = uFadeStart < -1. ? 1. : smoothstep(0., .45, uTime - uFadeStart);
+        vec4 mv = viewMatrix * vec4(aLightPosition, 1.);
+        float dist = max(-mv.z,.01);
+        float s = uScale / uDpr * 2.4 / dist;
+        float core = clamp(s, 1.2, 4.);
+        float px = max(4.5,core*2.)+smoothstep(1500.,6500.,dist)*1.5;
+        float tr = hazeTransmittance(aLightPosition);
+        float near = 1. - smoothstep(2.5, 4., s) * .6;
+        float fade = clamp(s / 1.2, .05, 1.);
+        float far = min(1., pow(fade, 1.5) * 7. * smoothstep(.04, .25, s) + s * s);
+        vColor = aTint * uCity * fadeIn * mix(tr, 1., .4) * cityLightShimmer(aLightPosition) * 2.2 * near * far * (core*core/(px*px));
+        gl_Position = lightSprite(mv,px);
+      }
+    `,
+    fragmentShader: LIGHT_SPRITE_FRAGMENT,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const points = new THREE.Mesh(geo, material);
+  points.frustumCulled = false;
+  return {
+    points,
+    uniforms: material.uniforms as typeof material.uniforms & { uScale: { value: number }; uDpr: { value: number }; uFadeStart: { value: number } },
+    count: buffers.pos.length / 3,
+    setFadeStart(t: number) { uFadeStart.value = t; },
+  };
+}
+
 export function buildLamps(...args: Parameters<typeof buildLampsSteps>){
   return finishSteps(buildLampsSteps(...args));
 }

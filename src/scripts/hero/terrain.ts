@@ -111,11 +111,12 @@ const v4 = (b: Box) => new THREE.Vector4(b[0], b[1], b[2], b[3]);
  * and spread out toward the far mountains. The last row follows the surveyed boundary.
  * recenter() moves the dense part to a new viewpoint.
  */
-export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: number }, tex: TerrainTextures, segments = 640) {
+export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: number }, tex: TerrainTextures, segments = 640, initialPositions?: Float32Array) {
   let channel:KamoChannel|undefined;
   let activeCenter={...center},activeAnchored=false;
   const kinkaku = toLocal(35.0395092, 135.7284548), kiyomizu = toLocal(34.9946668, 135.7849382);
-  const pos = terrainPositions(hf, center, segments);
+  const expectedLen = (segments + 1) * (segments + 1) * 3;
+  const pos = initialPositions && initialPositions.length === expectedLen ? initialPositions : terrainPositions(hf, center, segments);
 
   let currentRegionalNormal: THREE.Texture | null = tex.regional?.normal ?? null;
   const localNormals = packLocalNormals(tex.normalNear, currentRegionalNormal ?? undefined);
@@ -146,6 +147,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
     uOuterPhoto: {value:tex.outer?.photo??tex.aerialWide},
     uOuterBox: {value:v4(tex.outer?.box??tex.normalFarBox)},
     uOuterOn: {value:tex.outer?1:0},
+    uOuterFadeStart: {value:-10},
     /** 1 while the regional ground draws Osaka Bay south-west of BAY_HANDOFF (see regional-ground.ts). */
     uBayHandoff: {value:0},
     uKamoMask:{value:tex.aerialWide},
@@ -200,6 +202,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
       uniform sampler2D uOuterPhoto;
       uniform vec4 uOuterBox;
       uniform float uOuterOn;
+      uniform float uOuterFadeStart;
       uniform float uBayHandoff;
       uniform sampler2D uKamoMask;
       uniform vec4 uKamoBox;
@@ -576,14 +579,22 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         // Soften the map boundary in the distance. Keep the ground under a
         // nearby explorer detailed even at the travel limit.
         float edgeWidth = clamp(dist * .08, 40., 1500.);
-        if (inset < edgeWidth) {
-          ground = mix(skyBackground(normalize(vWorld - cameraPosition)), ground, smoothstep(0., edgeWidth, inset));
+        float skyMix = inset < edgeWidth ? smoothstep(0., edgeWidth, inset) : 1.;
+        if (uOuterFadeStart >= 0.) {
+          float outerAlpha = clamp((uTime - uOuterFadeStart) / .65, 0., 1.);
+          if (outerAlpha < .999) {
+            float outsideFar = 1. - inside(uAerialWideBox, p, 300.);
+            skyMix *= mix(1., outerAlpha, outsideFar);
+          }
+        }
+        if (skyMix < .999) {
+          ground = mix(skyBackground(normalize(vWorld - cameraPosition)), ground, skyMix);
         }
         gl_FragColor = vec4(ground, 1.);
       }
     `,
   });
-  const { mesh, position, setPositions,setDistant } = terrainTiles(pos, segments, material);
+  const { mesh, position, setPositions, patchBox, setDistant } = terrainTiles(pos, segments, material);
   // Shade the aerial imagery only where opaque roofs, trees and roads leave ground
   // visible. At equal depth the overlaid geometry keeps its original priority.
   mesh.renderOrder = 1;
@@ -672,6 +683,32 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
     uniforms.uOuterOn.value = 1;
     if (prev && prev !== currentAerialWide) prev.dispose();
   };
+  /** Attach the streamed outer Kansai DEM normal + aerial photo, expanding terrain bounds with a smooth fade-in. */
+  const setOuterLayer = (normal: THREE.Texture, photo: THREE.Texture, box: Box, fadeStart = -10) => {
+    const prevNormal = uniforms.uOuterNormal.value;
+    const prevPhoto = uniforms.uOuterPhoto.value;
+    uniforms.uOuterNormal.value = normal;
+    uniforms.uOuterPhoto.value = photo;
+    uniforms.uOuterBox.value.set(...box);
+    uniforms.uOuterOn.value = 1;
+    uniforms.uOuterFadeStart.value = fadeStart;
+    uniforms.uTerrainBounds.value.set(...hf.bounds);
+    cache.clear();
+    if (prevNormal && prevNormal !== tex.normalFar && prevNormal !== normal) prevNormal.dispose();
+    if (prevPhoto && prevPhoto !== currentAerialWide && prevPhoto !== photo) prevPhoto.dispose();
+  };
+  /** Attach or upgrade the woodland coverage texture and dispose any previous non-placeholder map. */
+  const setWoodland = (texture: THREE.Texture, box: Box) => {
+    const prev = uniforms.uWoodland.value;
+    uniforms.uWoodland.value = texture;
+    uniforms.uWoodlandBox.value.set(...box);
+    uniforms.uWoodlandOn.value = 1;
+    if (prev && prev !== currentAerialWide && prev !== texture) prev.dispose();
+  };
+  const invalidateCache = () => {
+    uniforms.uTerrainBounds.value.set(...hf.bounds);
+    cache.clear();
+  };
   /** Show the sharper photo for tex.photos[i]. */
   const setPhoto = (i: number, photo: THREE.Texture|null,box?:Box) => {
     photos[i].map.value = photo??currentAerialWide;
@@ -679,8 +716,13 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
     if(box)photos[i].box.value.set(...box);
   };
   const setChannel=(next:KamoChannel,mask:THREE.Texture)=>{
+    const hadChannel = channel !== undefined;
     channel=next;uniforms.uKamoMask.value=mask;uniforms.uKamoBox.value.set(...next.box);uniforms.uKamoOn.value=1;
-    cache.clear();recenter(activeCenter,activeAnchored);
+    cache.clear();
+    // Patch only vertices inside the channel box instead of rebuilding the entire 330k-vertex grid.
+    patchBox(next.box, (x, z, currentY) => next.bed(x, z, hadChannel ? hf.height(x, z) : currentY));
+    const key = `${activeAnchored?'travel:':''}${activeCenter.x},${activeCenter.z}`;
+    cache.set(key, position.array as Float32Array);
   };
   const getRegionalNormal = () => ({
     normal: currentRegionalNormal,
@@ -699,5 +741,5 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
     uniforms.uRegionalOn.value = on;
     if (prev !== next) prev.dispose();
   };
-  return { mesh, position, setDistant, uniforms, recenter, recenterAsync, prefetchAsync, cancelRecenter, prepare, setCacheLimit, setPhoto, setAerialWide, setAerialCity, setOuterPhoto, setChannel, getRegionalNormal, setRegionalNormal };
+  return { mesh, position, setDistant, uniforms, recenter, recenterAsync, prefetchAsync, cancelRecenter, prepare, setCacheLimit, setPhoto, setAerialWide, setAerialCity, setOuterPhoto, setOuterLayer, setWoodland, invalidateCache, setChannel, getRegionalNormal, setRegionalNormal };
 }
