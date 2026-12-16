@@ -18,6 +18,7 @@ import { getTrips, pinTripsFrom } from '../lib/trips';
 import { completeSpotPreviews } from '../data/spot-samples';
 import { SPOTS } from '../data/spots';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, PANORAMA_VIEWS, VIEWS } from '../scripts/hero/views';
+import { MAP_DATA_VERSION } from '../scripts/hero/asset-cache';
 import { RIDE_ROUTES } from '../scripts/hero/ride-mode';
 const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
 const kuasRealTrips = pinTrips.filter((t) => t.spot === 'kuas' && !t.sample);
@@ -29,7 +30,7 @@ const kuasGalleryHref =
 <HeroIntro lang={lang} />
 <section class="hero" aria-labelledby="hero-title" data-view="city" data-lang={lang}>
   <HeroFramePanel en={en} />
-  <div class="stage hero-stage" data-demo="hero" data-trips={JSON.stringify(pinTrips)}>
+  <div class="stage hero-stage" data-demo="hero" data-map-v={MAP_DATA_VERSION || undefined} data-trips={JSON.stringify(pinTrips)}>
     <picture>
       <source type="image/avif" srcset="/brand/kyoto-preview-640.avif 640w, /brand/kyoto-preview-960.avif 960w, /brand/kyoto-preview-1250.avif 1250w" sizes="100vw" />
       <source type="image/webp" srcset="/brand/kyoto-preview-640.webp 640w, /brand/kyoto-preview-960.webp 960w, /brand/kyoto-preview-1250.webp 1250w" sizes="100vw" />

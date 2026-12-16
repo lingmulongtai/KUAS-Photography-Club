@@ -1,3 +1,5 @@
+import { putInMapCache, shouldWarmCacheFromPage, versionedAssetUrl } from './asset-cache.ts';
+
 const TRANSIENT_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 const RETRY_DELAYS_MS = [160, 400];
 
@@ -48,35 +50,51 @@ function stripVersionQuery(url: string): string {
 export function createHeroAssetHandoff(request: typeof fetchWithRetry = fetchWithRetry) {
   const pending = new Map<string, PrimedEntry>();
   let started = false;
+  const warmResponse = (url: string, res: Response): Response => {
+    if (shouldWarmCacheFromPage() && res.ok && res.status === 200) {
+      try {
+        void putInMapCache(res.url || url, res.clone());
+      } catch {
+        // Never interfere with returning the live response.
+      }
+    }
+    return res;
+  };
   return {
     prime() {
       if (started) return;
       started = true;
       const early = earlyPrimedStore();
       for (const url of openingAssets) {
-        if (early?.has(url)) continue;
+        const versioned = versionedAssetUrl(url);
+        if (early?.has(url) || early?.has(versioned)) continue;
         // Begin the request during the module import, but leave reading and decoding to the scene.
         // A failed speculative request must not become a cached failure.
         const abort = new AbortController();
-        const response = request(url, { signal: abort.signal }, 1)
+        const response = request(versioned, { signal: abort.signal }, 1)
           .then(res => res.ok ? res : undefined, () => undefined);
         pending.set(url, { response, abort });
       }
     },
     async take(url: string, init?: RequestInit): Promise<Response> {
       const base = stripVersionQuery(url);
+      const versioned = versionedAssetUrl(url);
       const early = earlyPrimedStore();
-      const earlyRequest = early?.get(url) ?? early?.get(base);
+      const earlyRequest = early?.get(versioned) ?? early?.get(url) ?? early?.get(base);
       if (earlyRequest) {
+        early!.delete(versioned);
         early!.delete(url);
         early!.delete(base);
-        return (await earlyRequest.response) ?? request(url, init);
+        const res = (await earlyRequest.response) ?? await request(versioned, init);
+        return warmResponse(versioned, res);
       }
-      const startedRequest = pending.get(url) ?? pending.get(base);
-      if (!startedRequest) return request(url, init);
+      const startedRequest = pending.get(versioned) ?? pending.get(url) ?? pending.get(base);
+      if (!startedRequest) return warmResponse(versioned, await request(versioned, init));
+      pending.delete(versioned);
       pending.delete(url);
       pending.delete(base);
-      return (await startedRequest.response) ?? request(url, init);
+      const res = (await startedRequest.response) ?? await request(versioned, init);
+      return warmResponse(versioned, res);
     },
     clear() {
       for (const { abort } of pending.values()) abort.abort();

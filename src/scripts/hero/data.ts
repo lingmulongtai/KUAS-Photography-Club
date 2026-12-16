@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { takeHeroAsset } from './startup-assets.ts';
+import { versionedAssetUrl } from './asset-cache.ts';
 import {expandGzip} from './gzip.ts';
 import {hasFrameBudget,yieldFrameWork} from './task-yield.ts';
 import type { Box } from './geo';
@@ -157,7 +158,7 @@ export async function decodedTexture(url:string,priority?:RequestPriority){
       finally{URL.revokeObjectURL(objectUrl);}
     }
   }else{
-    texture=await loadImage(url);
+    texture=await loadImage(versionedAssetUrl(url));
   }
   texture.needsUpdate=true;
   return texture;

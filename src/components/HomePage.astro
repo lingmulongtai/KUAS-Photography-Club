@@ -116,6 +116,7 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
 <script>
   import { canRenderWebGL } from '../scripts/gl/capability';
   import { clearHeroAssets, primeHeroAssets } from '../scripts/hero/startup-assets';
+  import { registerMapServiceWorker } from '../scripts/hero/asset-cache';
 
   // Defer below-the-fold trip card photos until scrolled near so they never compete with the 3D hero.
   const deferredImages = Array.from(document.querySelectorAll<HTMLImageElement>('img[data-defer-src]'));
@@ -156,6 +157,8 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
     if (supported) {
       primeHeroAssets();
       document.addEventListener('hero:error', clearHeroAssets, { once: true });
+      // Register the versioned map cache Service Worker only after the first interactive frame.
+      document.addEventListener('hero:ready', () => { void registerMapServiceWorker(); }, { once: true });
     } else {
       clearHeroAssets();
     }

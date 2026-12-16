@@ -4,11 +4,16 @@ import {VectorTile,type VectorTileFeature} from '@mapbox/vector-tile';
 import Pbf from 'pbf';
 import type {Point, Ring} from './coordinates.ts';
 import {tileXY} from './coordinates.ts';
+import {putInMapCache,shouldWarmCacheFromPage,versionedAssetUrl} from '../hero/asset-cache.ts';
 
 const root='/kansai/';
 async function response(file:string) {
-  const res=await fetch(root+file);
+  const url=versionedAssetUrl(root+file);
+  const res=await fetch(url);
   if(!res.ok)throw new Error(file+' '+res.status);
+  if(shouldWarmCacheFromPage() && res.status===200){
+    try{void putInMapCache(res.url||url,res.clone());}catch{}
+  }
   return res;
 }
 export async function json<T>(file:string):Promise<T> {return (await response(file)).json();}
@@ -45,7 +50,7 @@ async function packedTiles(folder:string){
     if(!owners.has(key))owners.set(key,[]);
     owners.get(key)!.push(pref);
   }
-  const pack=cache(12,key=>openTilePack(root+folder+'/'+key+'.bin',span));
+  const pack=cache(12,key=>openTilePack(versionedAssetUrl(root+folder+'/'+key+'.bin'),span));
   const read=cache(90,async name=>{
     const [x,y]=name.split('/').map(Number);
     const key=Math.floor(x/span)+'/'+Math.floor(y/span),slot=(y%span)*span+x%span;
