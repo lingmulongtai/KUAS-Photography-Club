@@ -2,11 +2,13 @@ import * as THREE from 'three';
 import { nextAnimationFrame } from './task-yield.ts';
 
 const CHUNK_THRESHOLD_PIXELS = 512 * 512;
-const SLICE_PIXELS = 512 * 1024;
+const SLICE_PIXELS = 1024 * 1024;
 
 export interface UploadPhotoOptions {
   /** Animation frames to yield between sub-image slices (default 1; >1 spreads work during flight). */
   paceFrames?: number;
+  /** Minimum wall-clock milliseconds between sub-image slices (default 0; >0 bounds upload rate at high FPS). */
+  minSliceIntervalMs?: number;
 }
 
 /** Return false for render-target textures or textures whose backing image/bitmap is missing or closed (0x0). */
@@ -37,6 +39,7 @@ export async function uploadPhoto(
   texture.addEventListener('dispose',onDispose);
   const canUpload=()=>!disposed&&needed()&&hasValidSource(texture);
   const paceFrames=Math.max(1,Math.round(options?.paceFrames??1));
+  const minSliceIntervalMs=Math.max(0,options?.minSliceIntervalMs??0);
   try{
     const image=texture.image as { width?: number; height?: number };
     const width=image.width??0, height=image.height??0;
@@ -54,9 +57,14 @@ export async function uploadPhoto(
     const generate=texture.generateMipmaps,rows=Math.max(1,Math.floor(SLICE_PIXELS/width));
     const offset=new THREE.Vector2(),region=new THREE.Box2();
     const source=new THREE.Texture(image);
+    let lastSliceAt=-Infinity;
     try{
       for(let y=0;y<height;y+=rows){
         for(let step=0;step<paceFrames;step++){
+          await nextAnimationFrame();
+          if(!canUpload())return;
+        }
+        while(minSliceIntervalMs>0 && performance.now()-lastSliceAt<minSliceIntervalMs){
           await nextAnimationFrame();
           if(!canUpload())return;
         }
@@ -65,6 +73,7 @@ export async function uploadPhoto(
         region.min.set(0,y);region.max.set(width,y+sliceHeight);
         texture.generateMipmaps=generate && y+sliceHeight===height;
         renderer.copyTextureToTexture(source,texture,region,offset.set(0,y));
+        lastSliceAt=performance.now();
       }
     }catch{
       if(!canUpload())return;

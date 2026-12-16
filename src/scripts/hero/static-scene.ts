@@ -28,7 +28,7 @@ export function updateDynamicSceneMatrices(scene: THREE.Scene): void {
   const children = scene.children;
   for (let i = 0; i < children.length; i++) {
     const child = children[i];
-    if (child.matrixWorldAutoUpdate) {
+    if (child.visible && child.matrixWorldAutoUpdate) {
       child.updateMatrixWorld();
     }
   }

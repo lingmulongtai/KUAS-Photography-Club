@@ -538,7 +538,10 @@ export function createHero(
       if (!needed()) return;
       await nextAnimationFrame();
       if (!needed()) return;
-      await uploadPhoto(renderer, photo, needed, { paceFrames: birdFlying ? 2 : 1 });
+      await uploadPhoto(renderer, photo, needed, {
+        paceFrames: birdFlying ? 2 : 1,
+        minSliceIntervalMs: birdFlying ? 80 : 0,
+      });
     });
     gpuUploadQueue = job.catch(() => {});
     return job;
@@ -1163,7 +1166,7 @@ export function createHero(
     const bonfires = buildDaimonji(env,hf);
     pointLayers.push(bonfires.uniforms);
     bonfirePoints = bonfires.points;
-    scene.add(bonfirePoints);
+    scene.add(freezeStaticObject(bonfirePoints));
     // the water mask is too coarse for garden islands, so they are tested on their outlines
     const island = islandMask(lines.filter((f) => f.kind === LINE.waterHole).map((f) => f.pts));
     const garden=landmarks.positions.ryoanji;
@@ -1863,7 +1866,7 @@ export function createHero(
       .then(async ({ buildAircraft }) => {
         const next = buildAircraft(env, aircraftGround);
         await prepare(next.mesh);
-        scene.add(next.mesh);
+        scene.add(freezeStaticObject(next.mesh));
         aircraft = next;
         mustPaint = true;
       })
@@ -1883,7 +1886,7 @@ export function createHero(
             terrain.setPhoto(0,backdrop?.photo??null,backdrop?.box);
           }
           regionalPhoto=detail??base;sharedSlot?.setOverride(regionalPhoto??localPhoto);
-        },prepare,(photo,needed)=>uploadPhoto(renderer,photo,needed,{paceFrames:birdFlying?2:1}),()=>shadow.invalidate(false),uploadModel);
+        },prepare,(photo,needed)=>uploadPhoto(renderer,photo,needed,{paceFrames:birdFlying?2:1,minSliceIntervalMs:birdFlying?80:0}),()=>shadow.invalidate(false),uploadModel);
       })
       .then(async result=>{
         regional=result;
@@ -1995,6 +1998,7 @@ export function createHero(
           let removed=false;
           const removeTowers=()=>{removed=true;scene.remove(skyline.mesh);disposeGroup(skyline.mesh);};
           if(area==='osaka')osakaOverviewRemovers.push(removeTowers);
+          freezeStaticObject(skyline.mesh);
           void prepare(skyline.mesh).then(()=>{if(!removed)scene.add(skyline.mesh);});
         }
         if(area==='osaka' && regionalCityReady){
@@ -2180,7 +2184,7 @@ export function createHero(
     env.uGlow.value.copy(look.glow).multiplyScalar(look.glowAmt * glowDim);
     const directSun = look.sunAmt * THREE.MathUtils.smoothstep(alt, -1.2, 1.2) * (1 + .18 * summerDay) * currentAtmo.sunDim;
     env.uSunLight.value.copy(look.sun).multiplyScalar(directSun);
-    updateDynamicSceneMatrices(scene);
+    landmarkLights.sun.updateMatrixWorld();
     shadow.update(env.uSunDir.value, directSun);
     env.uCloudShadowOn.value = directSun > 0 ? 1 : 0;
     env.uSunbreak.value = directSun > 0 ? THREE.MathUtils.clamp(clouds.weather.cover * 1.55, .35, .85) * THREE.MathUtils.smoothstep(alt, 1.5, 16) * currentAtmo.sunDim : 0;

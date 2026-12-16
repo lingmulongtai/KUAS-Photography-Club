@@ -74,7 +74,7 @@ test('selectRegionalPhotoSchedule throttles sheet rebuilds during bird flight an
   assert.deepEqual(walk, { debounceSec: 0.12, minIntervalSec: 0, skipClose: false });
 });
 
-test('uploadPhoto uses 512k pixel slices and respects paceFrames yielding', async () => {
+test('uploadPhoto uses 1M pixel slices and respects paceFrames yielding', async () => {
   class FakeImageBitmap {
     constructor(width, height) {
       this.width = width;
@@ -106,8 +106,8 @@ test('uploadPhoto uses 512k pixel slices and respects paceFrames yielding', asyn
     const tex = new THREE.Texture(new FakeImageBitmap(2048, 2048));
     tex.flipY = false;
     await uploadPhoto(renderer, tex, () => true, { paceFrames: 2 });
-    assert.equal(slices.length, 8, '2048x2048 uploads in 8 slices (512k px each) instead of 16');
-    assert.equal(rafCount, 16, 'paceFrames=2 yields 2 frames per slice');
+    assert.equal(slices.length, 4, '2048x2048 uploads in 4 slices (1M px each) instead of 16');
+    assert.equal(rafCount, 8, 'paceFrames=2 yields 2 frames per slice');
   } finally {
     if (prevBitmap === undefined) delete globalThis.ImageBitmap;
     else globalThis.ImageBitmap = prevBitmap;

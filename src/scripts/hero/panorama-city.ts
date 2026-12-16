@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { CitySurface, Eye, PanoramaTerrain, VisibleSurface } from './panorama-visibility';
 import { releaseAttributeOnUpload } from './geometry-memory.ts';
+import { freezeStaticObject } from './static-scene.ts';
 
 type BuildingMesh = THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
 const perHouse = ['iPos', 'iSize', 'iRot', 'iMeta'];
@@ -58,7 +59,7 @@ function visibleMeshes(mesh: BuildingMesh, surface: VisibleSurface): THREE.Mesh[
 /** Reuse original building shaders and roof shapes. Only the colour pass from this eye
  * may omit hidden faces. Flights, exploration and the sun's shadow map use the full city. */
 export function createPanoramaCity(roots: THREE.Group[], origin: Eye, terrain?: { position: THREE.BufferAttribute; river: readonly number[] }) {
-  const group = new THREE.Group();
+  const group = freezeStaticObject(new THREE.Group());
   const projection = new THREE.Matrix4(), frustum = new THREE.Frustum();
   group.name = 'Shogunzuka visible city';
   group.visible = false;
@@ -102,7 +103,7 @@ export function createPanoramaCity(roots: THREE.Group[], origin: Eye, terrain?: 
         if (worker !== job) return;
         job.terminate(); worker = undefined;
         for (let i = 0; i < data.length; i++) {
-          for (const mesh of visibleMeshes(signature[i], data[i])) group.add(mesh);
+          for (const mesh of visibleMeshes(signature[i], data[i])) group.add(freezeStaticObject(mesh));
         }
         ready = true;
       };

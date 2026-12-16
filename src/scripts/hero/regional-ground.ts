@@ -522,8 +522,10 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
         onShadowDirty?.();
       }
     }
+    const maxGroundConcurrency = birdFlying ? 1 : budget.groundConcurrency;
+    const maxGroundLoad = birdFlying ? Math.min(budget.groundLoad, budget.groundFar + 8000) : budget.groundLoad;
     for(const state of states.sort((a,b)=>a.distance-b.distance)){
-      if(running>=budget.groundConcurrency || state.distance>budget.groundLoad)break;
+      if(running>=maxGroundConcurrency || state.distance>maxGroundLoad)break;
       if(state.mesh || state.pending || state.retry>now)continue;
       state.pending=true;
       running++;
