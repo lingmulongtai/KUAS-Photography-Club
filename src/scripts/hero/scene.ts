@@ -532,7 +532,7 @@ export function createHero(
       if (!needed()) return;
       await nextAnimationFrame();
       if (!needed()) return;
-      await uploadPhoto(renderer, photo, needed);
+      await uploadPhoto(renderer, photo, needed, { paceFrames: birdFlying ? 2 : 1 });
     });
     gpuUploadQueue = job.catch(() => {});
     return job;
@@ -585,15 +585,16 @@ export function createHero(
   const landscapeCenter = (v: ViewDef) => v.orbit?.center ?? v.eye;
   const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   let heroOpened = false;
+  let birdFlying = false;
   let upgradeOrder = 0;
   const postOpenUpgrades: { priority: number; order: number; task: () => Promise<void> }[] = [];
   let runningUpgrades = false;
   const drainPostOpenUpgrades = () => {
-    if (!heroOpened || runningUpgrades) return;
+    if (!heroOpened || runningUpgrades || birdFlying) return;
     runningUpgrades = true;
     void (async () => {
       try {
-        while (postOpenUpgrades.length) {
+        while (postOpenUpgrades.length && !birdFlying) {
           let best = 0;
           for (let i = 1; i < postOpenUpgrades.length; i++) {
             const a = postOpenUpgrades[i], b = postOpenUpgrades[best];
@@ -605,7 +606,7 @@ export function createHero(
         }
       } finally {
         runningUpgrades = false;
-        if (postOpenUpgrades.length) drainPostOpenUpgrades();
+        if (postOpenUpgrades.length && !birdFlying) drainPostOpenUpgrades();
       }
     })();
   };
@@ -1854,7 +1855,7 @@ export function createHero(
             terrain.setPhoto(0,backdrop?.photo??null,backdrop?.box);
           }
           regionalPhoto=detail??base;sharedSlot?.setOverride(regionalPhoto??localPhoto);
-        },prepare,(photo,needed)=>uploadPhoto(renderer,photo,needed),()=>shadow.invalidate(false),uploadModel);
+        },prepare,(photo,needed)=>uploadPhoto(renderer,photo,needed,{paceFrames:birdFlying?2:1}),()=>shadow.invalidate(false),uploadModel);
       })
       .then(async result=>{
         regional=result;
@@ -2259,7 +2260,6 @@ export function createHero(
   } | null = null;
   const zoom = createViewZoom();
   let baseFov = camera.fov;
-  let birdFlying = false;
   let birdState: BirdFlightState | null = null;
   let birdChase: BirdChaseCameraState | null = null;
   let birdRig: BirdRig | null = null;
@@ -3998,6 +3998,7 @@ export function createHero(
     birdFovResidual = opts.reducedMotion ? 0 : (birdChase?.fovOffset ?? 0);
 
     birdFlying = false;
+    if (postOpenUpgrades.length) setTimeout(drainPostOpenUpgrades, 0);
     birdState = null;
     birdChase = null;
     clearKeys();
@@ -4517,7 +4518,7 @@ export function createHero(
       const photoTarget = flight
         ? (flight.t >= 0.45 ? flight.destCenter : undefined)
         : (!exploring && !birdFlying && !rideCtrl?.active && mode === 'city' && VIEW.orbit ? VIEW.orbit.center : undefined);
-      regional?.update(camera.position.x,camera.position.z,camera.position.y,regionalTime,photoTarget,dirX,dirZ,budget,regionalDirection.y);
+      regional?.update(camera.position.x,camera.position.z,camera.position.y,regionalTime,photoTarget,dirX,dirZ,budget,regionalDirection.y,birdFlying);
       bayHandoff.value=regional?.bayHandoffReady()?1:0;
       const detailEye=flight&&flight.t>=0.48?flight.destCenter:(!exploring&&!birdFlying&&!rideCtrl?.active&&mode==='city'&&VIEW.orbit?VIEW.orbit.center:camera.position);
       if(regionalCity){

@@ -19,6 +19,24 @@ function dispose(batch:Batch){
 }
 const district=(x:number,y:number)=>x+'/'+y;
 
+/** Update a 16x16 neighborhood mask buffer in-place; returns true only when at least one cell changed. */
+export function updateNeighborhoodMask(
+  data: Uint8Array,
+  tileX: number,
+  tileY: number,
+  near: ReadonlySet<string>,
+): boolean {
+  let changed = false;
+  for (let i = 0; i < 256; i++) {
+    const next = near.has('16/' + (tileX * 16 + (i & 15)) + '/' + (tileY * 16 + (i >> 4))) ? 255 : 0;
+    if (data[i] !== next) {
+      data[i] = next;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 // A district draws its flat and pitched roofs from the same 8-byte footprint records.
 export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:number,z:number)=>number,
   lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>){
@@ -34,8 +52,7 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
   let wanted=new Map<string,Tile>(),previous='',next=0,near=new Set<string>();
   const maskFor=({x,y}:Tile,mask:THREE.DataTexture)=>{
     const data=mask.image.data as Uint8Array;
-    for(let i=0;i<256;i++)data[i]=near.has('16/'+(x*16+i%16)+'/'+(y*16+(i>>4)))?255:0;
-    mask.needsUpdate=true;
+    if(updateNeighborhoodMask(data,x,y,near))mask.needsUpdate=true;
   };
   async function create(t:Tile){
     const res=await fetch('/kansai/neighborhoods/'+t.x+'-'+t.y+'.bin.gz');

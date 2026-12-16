@@ -2,7 +2,12 @@ import * as THREE from 'three';
 import { nextAnimationFrame } from './task-yield.ts';
 
 const CHUNK_THRESHOLD_PIXELS = 512 * 512;
-const SLICE_PIXELS = 256 * 1024;
+const SLICE_PIXELS = 512 * 1024;
+
+export interface UploadPhotoOptions {
+  /** Animation frames to yield between sub-image slices (default 1; >1 spreads work during flight). */
+  paceFrames?: number;
+}
 
 /** Return false for render-target textures or textures whose backing image/bitmap is missing or closed (0x0). */
 export function hasValidSource(texture: THREE.Texture): boolean {
@@ -20,12 +25,18 @@ export function hasValidSource(texture: THREE.Texture): boolean {
 }
 
 /** Keep the original bitmap for context restoration. Publish the texture after its full mip chain exists. */
-export async function uploadPhoto(renderer:THREE.WebGLRenderer,texture:THREE.Texture,needed:()=>boolean){
+export async function uploadPhoto(
+  renderer:THREE.WebGLRenderer,
+  texture:THREE.Texture,
+  needed:()=>boolean,
+  options?:UploadPhotoOptions,
+){
   if(!needed()||!hasValidSource(texture))return;
   let disposed=false;
   const onDispose=()=>{disposed=true;};
   texture.addEventListener('dispose',onDispose);
   const canUpload=()=>!disposed&&needed()&&hasValidSource(texture);
+  const paceFrames=Math.max(1,Math.round(options?.paceFrames??1));
   try{
     const image=texture.image as { width?: number; height?: number };
     const width=image.width??0, height=image.height??0;
@@ -45,8 +56,10 @@ export async function uploadPhoto(renderer:THREE.WebGLRenderer,texture:THREE.Tex
     const source=new THREE.Texture(image);
     try{
       for(let y=0;y<height;y+=rows){
-        await nextAnimationFrame();
-        if(!canUpload())return;
+        for(let step=0;step<paceFrames;step++){
+          await nextAnimationFrame();
+          if(!canUpload())return;
+        }
         const sliceHeight=Math.min(rows,height-y);
         // Both textures use the already flipped bitmap, so row zero is the southern edge.
         region.min.set(0,y);region.max.set(width,y+sliceHeight);
