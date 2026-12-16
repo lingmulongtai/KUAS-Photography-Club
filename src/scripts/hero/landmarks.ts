@@ -124,7 +124,6 @@ export function buildLandmarks(env: Env, hf: Heightfield,extraParts:Part[]=[]) {
       geos.push(g);
     }
   }
-  const geo = mergeGeometries(geos);
   const material = new THREE.ShaderMaterial({
     uniforms: env,
     vertexShader: /* glsl */ `
@@ -167,7 +166,37 @@ export function buildLandmarks(env: Env, hf: Heightfield,extraParts:Part[]=[]) {
       }
     `,
   });
-  const mesh = new THREE.Mesh(geo, material);
+  // Group landmark parts into 2.5 km spatial clusters sharing one material so off-screen
+  // sites (e.g. Byodoin, Arashiyama, Kinkaku-ji) are frustum-culled instead of drawing all 142k tris.
+  const CLUSTER = 2500;
+  const buckets = new Map<string, THREE.BufferGeometry[]>();
+  for (const g of geos) {
+    const pos = g.getAttribute('position');
+    if (!pos || !pos.count) continue;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const px = pos.getX(i), pz = pos.getZ(i);
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (pz < minZ) minZ = pz;
+      if (pz > maxZ) maxZ = pz;
+    }
+    const key = `${Math.floor((minX + maxX) * 0.5 / CLUSTER)},${Math.floor((minZ + maxZ) * 0.5 / CLUSTER)}`;
+    let bucket = buckets.get(key);
+    if (!bucket) buckets.set(key, (bucket = []));
+    bucket.push(g);
+  }
+  const mesh = new THREE.Group();
+  mesh.name = 'kyoto-landmarks';
+  for (const [key, bucket] of buckets) {
+    const merged = mergeGeometries(bucket);
+    for (const g of bucket) g.dispose();
+    if (!merged) continue;
+    merged.computeBoundingSphere();
+    const partMesh = new THREE.Mesh(merged, material);
+    partMesh.name = `kyoto-landmarks-${key}`;
+    mesh.add(partMesh);
+  }
   return { mesh, positions };
 }
 
