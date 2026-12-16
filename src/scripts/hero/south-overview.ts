@@ -30,6 +30,7 @@ export function overviewBatch(env:Env,count:number) {
         float window=step(.35,fract(vWorld.y/3.))*step(.4,fract((vWorld.x+vWorld.z)/5.))*wall;
         vec3 emit=vec3(.23,.15,.075)*window*uCity*uLit*cityLightShimmer(vWorld);
         gl_FragColor=vec4(applyHaze(col,emit,vWorld),1.);}`});
+  material.customProgramCacheKey=()=>'south-overview';
   const mesh=new THREE.InstancedMesh(geometry,material,count);mesh.name='south-overview';
   return {mesh,setFadeStart(t:number){uniforms.uFadeStart.value=t;},setDetailBox(box:Box|null){
     uniforms.uDetailOn.value=box?1:0;if(box)uniforms.uDetailBox.value.set(...box);
