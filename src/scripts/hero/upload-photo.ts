@@ -2,11 +2,24 @@ import * as THREE from 'three';
 import { nextAnimationFrame } from './task-yield.ts';
 
 const CHUNK_THRESHOLD_PIXELS = 512 * 512;
-const SLICE_PIXELS = 256 * 1024;
+/** Per-frame upload budget for streamed uncompressed ImageBitmap tiles (~512 KB RGBA/frame). */
+export const STREAM_SLICE_PIXELS = 128 * 1024;
 
-/** Return false for render-target textures or textures whose backing image/bitmap is missing or closed (0x0). */
+/** Compute how many scanline rows fit inside the per-frame upload pixel budget. */
+export function computeUploadSliceRows(width: number, slicePixels = STREAM_SLICE_PIXELS): number {
+  if (width <= 0) return 1;
+  return Math.max(1, Math.floor(slicePixels / width));
+}
+
+/** Return false for render-target textures or textures whose backing image/bitmap/mipmaps are missing or closed (0x0). */
 export function hasValidSource(texture: THREE.Texture): boolean {
   if ((texture as { isRenderTargetTexture?: boolean }).isRenderTargetTexture) return false;
+  if ((texture as { isCompressedTexture?: boolean }).isCompressedTexture) {
+    const mipmaps = (texture as THREE.CompressedTexture).mipmaps;
+    return Array.isArray(mipmaps)
+      && mipmaps.length > 0
+      && mipmaps.every((mip) => !!mip && mip.width > 0 && mip.height > 0 && (mip.data?.byteLength ?? 0) > 0);
+  }
   const image = texture.image as
     | { width?: number; height?: number }
     | Array<{ width?: number; height?: number } | null | undefined>
@@ -27,6 +40,13 @@ export async function uploadPhoto(renderer:THREE.WebGLRenderer,texture:THREE.Tex
   texture.addEventListener('dispose',onDispose);
   const canUpload=()=>!disposed&&needed()&&hasValidSource(texture);
   try{
+    if((texture as { isCompressedTexture?: boolean }).isCompressedTexture){
+      if(!canUpload())return;
+      // Compressed textures already carry precomputed GPU-ready mipmaps; initTexture uploads
+      // via compressedTexSubImage2D with zero main-thread decode or runtime mip generation.
+      renderer.initTexture(texture);
+      return;
+    }
     const image=texture.image as { width?: number; height?: number };
     const width=image.width??0, height=image.height??0;
     if(typeof ImageBitmap==='undefined'||!(image instanceof ImageBitmap)||texture.flipY||width*height<=CHUNK_THRESHOLD_PIXELS){
@@ -40,7 +60,7 @@ export async function uploadPhoto(renderer:THREE.WebGLRenderer,texture:THREE.Tex
       if(!canUpload())return;
       renderer.initTexture(texture);
     }finally{texture.source.dataReady=true;}
-    const generate=texture.generateMipmaps,rows=Math.max(1,Math.floor(SLICE_PIXELS/width));
+    const generate=texture.generateMipmaps,rows=computeUploadSliceRows(width);
     const offset=new THREE.Vector2(),region=new THREE.Box2();
     const source=new THREE.Texture(image);
     try{
