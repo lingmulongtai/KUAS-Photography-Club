@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import type { Env } from './env';
-import { isLiveScene, nextAnimationFrame, yieldTask } from './task-yield.ts';
-import { compileWithTimeout, LIVE_COMPILE_SAFETY_MS } from './shader-compile.ts';
+import { isLiveScene } from './task-yield.ts';
+import {
+  compileWithTimeout,
+  createSlicedShaderWarmup,
+  LIVE_COMPILE_SAFETY_MS,
+  type SlicedWarmupTarget,
+  type WarmupPriority,
+} from './shader-compile.ts';
 
 /** Layer for everything that casts a sun shadow. */
 export const SHADOW_LAYER = 1;
@@ -58,7 +64,41 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
     softDirty = false;
   });
   let lastRender = 0;
-  let compileQueue = Promise.resolve();
+  const slicedWarmup = createSlicedShaderWarmup(renderer);
+  let warmupTarget: THREE.WebGLRenderTarget | null = null;
+  const getWarmupTarget = (): THREE.WebGLRenderTarget => {
+    if (!warmupTarget) {
+      const wDepth = new THREE.DepthTexture(1, 1);
+      wDepth.compareFunction = THREE.LessEqualCompare;
+      wDepth.minFilter = THREE.LinearFilter;
+      wDepth.magFilter = THREE.LinearFilter;
+      warmupTarget = new THREE.WebGLRenderTarget(1, 1, {
+        format: THREE.RedFormat,
+        type: THREE.UnsignedByteType,
+        depthTexture: wDepth,
+        minFilter: THREE.NearestFilter,
+        magFilter: THREE.NearestFilter,
+        generateMipmaps: false,
+        depthBuffer: true,
+        stencilBuffer: false,
+      });
+    }
+    return warmupTarget;
+  };
+  const depthWarmupDomain: SlicedWarmupTarget = {
+    tag: 'sun-shadow-depth',
+    getRenderTarget: getWarmupTarget,
+    beforeRender(gl) {
+      if ('drawBuffers' in gl && typeof gl.drawBuffers === 'function') {
+        gl.drawBuffers([(gl as WebGL2RenderingContext).NONE]);
+      }
+    },
+  };
+  renderer.domElement.addEventListener('webglcontextlost', () => {
+    warmupTarget?.depthTexture?.dispose();
+    warmupTarget?.dispose();
+    warmupTarget = null;
+  });
   const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
 
   function visitVisible(node: THREE.Object3D) {
@@ -114,7 +154,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
 
   return {
     /** Precompile shadow-pass depth shaders (custom depthMaterial or fallback) before first sunlit render. */
-    async prepare(object: THREE.Object3D) {
+    async prepare(object: THREE.Object3D, priority: WarmupPriority = 'normal') {
       // Compile only actual shadow casters inside a dedicated proxy group. Traversing `object`
       // directly with the SHADOW_LAYER-only camera would also compile every non-caster's colour
       // material against zero lights, producing unused duplicate programs and clogging D3D11.
@@ -147,39 +187,36 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
       const disposeProxies = () => {
         for (const proxy of instancedProxies) proxy.dispose();
       };
-      const runCompile = (asyncMode: boolean) => {
-        const prevTarget = renderer.getRenderTarget();
-        try {
-          renderer.setRenderTarget(target);
-          return asyncMode ? renderer.compileAsync(scratch, camera, scene) : renderer.compile(scratch, camera, scene);
-        } finally {
-          renderer.setRenderTarget(prevTarget);
-        }
-      };
       if (renderer.extensions?.has?.('KHR_parallel_shader_compile') && typeof renderer.compileAsync === 'function') {
         try {
-          const compiled = runCompile(true) as Promise<unknown>;
+          const prevTarget = renderer.getRenderTarget();
+          let compiled: Promise<unknown>;
+          try {
+            renderer.setRenderTarget(target);
+            compiled = renderer.compileAsync(scratch, camera, scene);
+          } finally {
+            renderer.setRenderTarget(prevTarget);
+          }
           await compileWithTimeout(() => compiled, renderer.getContext?.(), isLiveScene() ? LIVE_COMPILE_SAFETY_MS : 12000);
         } finally {
           disposeProxies();
         }
         return;
       }
-      if (typeof renderer.compile !== 'function') {
+      if (typeof renderer.compile !== 'function' && typeof renderer.render !== 'function') {
         disposeProxies();
         return;
       }
-      const job = compileQueue.then(async () => {
-        await (isLiveScene() ? nextAnimationFrame() : yieldTask());
-        if (isLiveScene()) await yieldTask();
-        try {
-          runCompile(false);
-        } finally {
-          disposeProxies();
-        }
-      });
-      compileQueue = job.catch(() => {});
-      return job;
+      try {
+        await slicedWarmup.enqueue(scratch, {
+          camera,
+          targetScene: scene,
+          target: depthWarmupDomain,
+          priority,
+        });
+      } finally {
+        disposeProxies();
+      }
     },
     /** Fit the shadow to a new part of the world (for the campus view). */
     setRegion(box: THREE.Box3) {

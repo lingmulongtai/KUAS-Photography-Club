@@ -71,16 +71,26 @@ function ensureProbeReady(renderer: THREE.WebGLRenderer, camera: THREE.Camera, s
     state.ready = compileWithTimeout(() => compiled, renderer.getContext?.(), isLiveScene() ? LIVE_COMPILE_SAFETY_MS : 12000).finally(dispose);
     return state.ready;
   }
-  if (typeof renderer.compile === 'function') {
+  if (typeof renderer.render === 'function' || typeof renderer.compile === 'function') {
     state.ready = (async () => {
       await (isLiveScene() ? nextAnimationFrame() : yieldTask());
       if (isLiveScene()) await yieldTask();
       const { warmup, dispose } = makeWarmup();
       const previous = renderer.getRenderTarget();
+      const prevAutoClear = renderer.autoClear;
+      const gl = renderer.getContext?.();
+      const hasRealGl = Boolean(gl && typeof (gl as WebGLRenderingContext).getParameter === 'function');
       try {
         renderer.setRenderTarget(target);
-        renderer.compile(warmup, camera, warmup);
+        if (hasRealGl && typeof renderer.render === 'function') {
+          for (const child of warmup.children) child.frustumCulled = false;
+          renderer.autoClear = false;
+          renderer.render(warmup, camera);
+        } else if (typeof renderer.compile === 'function') {
+          renderer.compile(warmup, camera, warmup);
+        }
       } finally {
+        renderer.autoClear = prevAutoClear;
         renderer.setRenderTarget(previous);
         dispose();
       }
