@@ -1,0 +1,1325 @@
+import type { Box } from './geo.ts';
+import { toLocal } from './geo.ts';
+import { AIRPORT_RUNWAYS, type RunwaySpec } from './airports-data.ts';
+import { EXPLORE_CEILING } from './free-explore.ts';
+import { viewForward } from './spacemouse-camera.ts';
+import { stepCriticallyDampedSpring } from './bird-flight.ts';
+
+const RAD = Math.PI / 180;
+const MPS_TO_KT = 1.94384449;
+const MPS_TO_FPM = 196.850394;
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const smooth01 = (x: number, edge0: number, edge1: number) => {
+  const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+const wrapAngle360 = (deg: number) => ((deg % 360) + 360) % 360;
+const wrapAngle180 = (deg: number) => ((((deg + 180) % 360) + 360) % 360) - 180;
+
+/** Height of the 787 fuselage centerline above runway deck when resting on deployed landing gear (m). */
+export const AIRLINER_GEAR_HEIGHT = 4.2;
+/** Minimum obstacle/terrain clearance when flying away from an active runway (m). */
+export const AIRLINER_MIN_CLEARANCE = 24;
+/** Altitude ceiling matching free-explore (m). */
+export const AIRLINER_CEILING = EXPLORE_CEILING;
+/** Margin inside travelBounds (m). */
+export const AIRLINER_BOUNDS_MARGIN = 750;
+/** Turn-back margin near world bounds (m). */
+export const AIRLINER_BOUNDS_TURN_ZONE = 1500;
+
+/** Speeds (m/s). */
+export const AIRLINER_MAX_SPEED = 185;
+export const AIRLINER_CRUISE_SPEED = 128;
+export const AIRLINER_APPROACH_SPEED = 72; // ~140 kt
+export const AIRLINER_ROTATE_SPEED = 74; // ~144 kt
+export const AIRLINER_STALL_CLEAN = 66; // ~128 kt
+export const AIRLINER_STALL_FLAPS15 = 57; // ~111 kt
+export const AIRLINER_STALL_FLAPS30 = 50; // ~97 kt
+
+/** Attitude limits (degrees). */
+export const AIRLINER_BANK_MAX_DEG = 35;
+export const AIRLINER_PITCH_MIN_DEG = -18;
+export const AIRLINER_PITCH_MAX_DEG = 22;
+
+/** Standard 3.0 deg glideslope & ICAO PAPI aiming offset matching airports.ts (340 m past threshold). */
+export const AIRLINER_GLIDESLOPE_DEG = 3.0;
+export const AIRLINER_AIMING_OFFSET_M = 340;
+export const AIRLINER_FINAL_DIST_M = 3500;
+
+/** ICAO PAPI elevation thresholds (degrees) from inner-most (p=0) to outer-most (p=3). */
+export const PAPI_ANGLE_THRESHOLDS_DEG: readonly [number, number, number, number] = [
+  3.5,
+  3.1667,
+  2.8333,
+  2.5,
+];
+
+/** Chase camera defaults for the 56.7 m Boeing 787-8. */
+export const AIRLINER_CHASE_DIST = 68;
+export const AIRLINER_CHASE_HEIGHT = 13.5;
+export const AIRLINER_CHASE_LOOK_AHEAD = 85;
+
+export const DEFAULT_AIRLINER_BOUNDS: Box = [-65000, -30000, 35000, 75000];
+
+export type AirlinerPhase = 'flying' | 'rollout' | 'stopped' | 'takeoff';
+export type FlapsSetting = 0 | 15 | 30;
+export type TouchdownGrade = 'butter' | 'good' | 'hard' | 'rough';
+export type AirlinerCameraMode = 'chase' | 'cockpit';
+
+export interface RunwayApproachFrame {
+  runwayId: string;
+  airportId: RunwaySpec['airportId'];
+  label: string;
+  startX: number;
+  startZ: number;
+  ux: number;
+  uz: number;
+  rx: number;
+  rz: number;
+  length: number;
+  width: number;
+  headingDeg: number;
+  deckOffset: number;
+  aimingAlong: number;
+}
+
+export interface TouchdownReport {
+  grade: TouchdownGrade;
+  sinkMps: number;
+  sinkFpm: number;
+  centerlineErrM: number;
+  alongM: number;
+  runwayLabel: string;
+  gearWasDown: boolean;
+}
+
+export interface ApproachGuidance {
+  runway: RunwayApproachFrame;
+  /** Signed distance along runway from threshold (< 0 = before threshold, 0..length = over runway). */
+  alongM: number;
+  /** Signed lateral offset from centerline (+ = right, - = left). */
+  acrossM: number;
+  /** Positive distance remaining to threshold (0 once past threshold). */
+  distToThresholdM: number;
+  /** Positive distance remaining to PAPI aiming point (340 m past threshold). */
+  distToAimingM: number;
+  /** Runway deck elevation at the projected point on the centerline. */
+  deckY: number;
+  /** Wheel height above runway deck (m). */
+  wheelAglM: number;
+  /** Geometric elevation angle from PAPI aiming point to aircraft (degrees). */
+  glideSlopeAngleDeg: number;
+  /** Target glideslope altitude above runway deck at current distance (m). */
+  glideSlopeTargetAglM: number;
+  /** Glideslope deviation in ILS dots ([-2.5, +2.5], + = high, - = low). */
+  glideSlopeDots: number;
+  /** Localizer deviation in ILS dots ([-2.5, +2.5], + = aircraft is right of centerline). */
+  localizerDots: number;
+  /** True when approaching from the runway's approach side and roughly aligned. */
+  inApproachCone: boolean;
+  /** True when horizontally inside the runway pavement envelope. */
+  overRunway: boolean;
+  /** Heading error relative to runway heading in [-180, 180] degrees. */
+  headingErrDeg: number;
+  /**
+   * 4 PAPI units ordered left-to-right from the pilot's view (outer-most 2.50° -> inner-most 3.50°):
+   * true = WHITE (above threshold), false = RED (below threshold).
+   */
+  papiWhiteLeftToRight: [boolean, boolean, boolean, boolean];
+  /** World-space position of the aiming point on the runway centerline. */
+  aimingWorld: { x: number; y: number; z: number };
+}
+
+export interface AirlinerFlightState {
+  x: number;
+  y: number;
+  z: number;
+  /** Compass heading in degrees (0 = North/-Z, 90 = East/+X). */
+  yawDeg: number;
+  /** Pitch attitude in degrees (-18..+22, + = nose up). */
+  pitchDeg: number;
+  /** Bank angle in degrees (-35..+35, + = right wing down). */
+  bankDeg: number;
+  /** Forward airspeed / groundspeed (m/s). */
+  speed: number;
+  /** World velocity (m/s). */
+  vx: number;
+  vy: number;
+  vz: number;
+  phase: AirlinerPhase;
+  /** Commanded throttle in [0, 1]. */
+  throttle: number;
+  /** Spooled engine N1 power in [0, 1]. */
+  engineN1: number;
+  /** Selected flap detent (0, 15, or 30 degrees). */
+  flaps: FlapsSetting;
+  /** Smoothed flap animation state in [0, 1] (0=up, 0.5=15°, 1.0=30°). */
+  flapsDeploy: number;
+  /** Landing gear selector. */
+  gearDown: boolean;
+  /** Smoothed landing gear extension in [0, 1]. */
+  gearDeploy: number;
+  /** Smoothed wing spoiler deployment in [0, 1]. */
+  spoilers: number;
+  /** Smoothed thrust-reverser cowl deployment in [0, 1]. */
+  reverser: number;
+  /** Smoothed control-surface inputs in [-1, 1] for visual animation. */
+  aileron: number;
+  elevator: number;
+  rudder: number;
+  /** Active aerodynamic warnings. */
+  stallWarning: boolean;
+  gearWarning: boolean;
+  /** Wheel height above surface/runway (m). */
+  wheelAgl: number;
+  /** Vertical speed (m/s, negative = sink). */
+  verticalSpeedMps: number;
+  /** Active target runway ID (e.g. 'itm-32L'). */
+  activeRunwayId: string | null;
+  /** Latest touchdown scorecard after landing. */
+  touchdown: TouchdownReport | null;
+  /** True on the exact step when main gear touches down (triggers tire smoke burst). */
+  justTouchedDown: boolean;
+  /** Main/nose landing gear oleo compression in [0, 1]. */
+  gearSquat: number;
+  /** Turbofan rotor rotation phase (rad). */
+  fanPhase: number;
+  /** Active chase or cockpit-ish camera mode. */
+  cameraMode: AirlinerCameraMode;
+  /** Landing assist active flag (persisted on state for HUD visibility). */
+  assistEnabled: boolean;
+  /** Remaining runway length ahead when rolling out or stopped (m). */
+  runwayRemainingM: number;
+}
+
+export interface AirlinerFlightInput {
+  /** Roll / nosewheel steer in [-1, 1] (-1 = left, +1 = right). */
+  steerX: number;
+  /** Pitch steer in [-1, 1] (-1 = nose down, +1 = pull up). */
+  steerY: number;
+  /** Hold to increase throttle / TOGA. */
+  throttleUp?: boolean;
+  /** Hold to decrease throttle. */
+  throttleDown?: boolean;
+  /** Explicit target throttle override in [0, 1] (e.g. from HUD slider); omit to keep current throttle. */
+  throttleSet?: number;
+  /** Hold for airbrake in flight or wheel brakes + thrust reversers on runway. */
+  brake?: boolean;
+  /** Enable gentle approach/flare/centerline assist (recommended on phones). */
+  assist?: boolean;
+}
+
+export interface AirlinerChaseCameraState {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  lookX: number;
+  lookY: number;
+  lookZ: number;
+  camYawDeg: number;
+  camYawVel: number;
+  camPitchDeg: number;
+  camPitchVel: number;
+  chaseDist: number;
+  chaseDistVel: number;
+  entryOx: number;
+  entryOy: number;
+  entryOz: number;
+  entryVx: number;
+  entryVy: number;
+  entryVz: number;
+  entryLookOx: number;
+  entryLookOy: number;
+  entryLookOz: number;
+  entryLookVx: number;
+  entryLookVy: number;
+  entryLookVz: number;
+  fovOffset: number;
+  fovVel: number;
+  rollDeg: number;
+  rollVel: number;
+}
+
+function buildRunwayFrame(spec: RunwaySpec, reverse = false): RunwayApproachFrame {
+  const a = toLocal(spec.start[0], spec.start[1]);
+  const b = toLocal(spec.end[0], spec.end[1]);
+  const start = reverse ? b : a;
+  const end = reverse ? a : b;
+  const dx = end.x - start.x;
+  const dz = end.z - start.z;
+  const length = Math.hypot(dx, dz) || 1;
+  const ux = dx / length;
+  const uz = dz / length;
+  const rx = -uz;
+  const rz = ux;
+  const headingDeg = wrapAngle360(Math.atan2(ux, -uz) / RAD);
+  const reciprocalId: Record<string, { id: string; label: string }> = {
+    'itm-32L': { id: 'itm-14R', label: 'ITM 14R' },
+    'itm-32R': { id: 'itm-14L', label: 'ITM 14L' },
+    'kix-06R': { id: 'kix-24L', label: 'KIX 24L' },
+    'kix-06L': { id: 'kix-24R', label: 'KIX 24R' },
+    'ukb-09': { id: 'ukb-27', label: 'UKB 27' },
+  };
+  const primaryLabel: Record<string, string> = {
+    'itm-32L': 'ITM 32L',
+    'itm-32R': 'ITM 32R',
+    'kix-06R': 'KIX 06R',
+    'kix-06L': 'KIX 06L',
+    'ukb-09': 'UKB 09',
+  };
+  const info = reverse
+    ? reciprocalId[spec.id] ?? { id: `${spec.id}-rev`, label: `${spec.id.toUpperCase()} REV` }
+    : { id: spec.id, label: primaryLabel[spec.id] ?? spec.id.toUpperCase() };
+  return {
+    runwayId: info.id,
+    airportId: spec.airportId,
+    label: info.label,
+    startX: start.x,
+    startZ: start.z,
+    ux,
+    uz,
+    rx,
+    rz,
+    length,
+    width: spec.width,
+    headingDeg,
+    deckOffset: spec.deckOffset,
+    aimingAlong: AIRLINER_AIMING_OFFSET_M,
+  };
+}
+
+/** Precomputed approach frames for all modeled Kansai runways (both directions). */
+export const RUNWAY_APPROACH_FRAMES: readonly RunwayApproachFrame[] = [
+  ...AIRPORT_RUNWAYS.map((r) => buildRunwayFrame(r, false)),
+  ...AIRPORT_RUNWAYS.map((r) => buildRunwayFrame(r, true)),
+];
+
+export function getRunwayFrame(runwayId: string): RunwayApproachFrame {
+  return (
+    RUNWAY_APPROACH_FRAMES.find((r) => r.runwayId === runwayId) ??
+    RUNWAY_APPROACH_FRAMES.find((r) => r.runwayId === 'itm-32L') ??
+    RUNWAY_APPROACH_FRAMES[0]
+  );
+}
+
+/** Compute ICAO PAPI left-to-right white/red pattern for a given elevation angle in degrees. */
+export function computePapiLights(angleDeg: number): [boolean, boolean, boolean, boolean] {
+  // Left-to-right from pilot's seat = outer-most (p=3, 2.50°) -> inner-most (p=0, 3.50°).
+  return [
+    angleDeg > PAPI_ANGLE_THRESHOLDS_DEG[3],
+    angleDeg > PAPI_ANGLE_THRESHOLDS_DEG[2],
+    angleDeg > PAPI_ANGLE_THRESHOLDS_DEG[1],
+    angleDeg > PAPI_ANGLE_THRESHOLDS_DEG[0],
+  ];
+}
+
+/** Stall speed (m/s) for a given flap deployment in [0, 1]. */
+export function airlinerStallSpeed(flapsDeploy: number): number {
+  const f = clamp(flapsDeploy, 0, 1);
+  if (f <= 0.5) {
+    return AIRLINER_STALL_CLEAN + (AIRLINER_STALL_FLAPS15 - AIRLINER_STALL_CLEAN) * (f * 2);
+  }
+  return AIRLINER_STALL_FLAPS15 + (AIRLINER_STALL_FLAPS30 - AIRLINER_STALL_FLAPS15) * ((f - 0.5) * 2);
+}
+
+/** Convert airspeed m/s to knots. */
+export function mpsToKnots(mps: number): number {
+  return Math.max(0, mps) * MPS_TO_KT;
+}
+
+/** Convert vertical speed m/s to feet per minute. */
+export function mpsToFpm(mps: number): number {
+  return mps * MPS_TO_FPM;
+}
+
+/** Evaluate ILS / PAPI approach guidance for a specific runway frame. */
+export function evaluateRunwayGuidance(
+  pos: { x: number; y: number; z: number; yawDeg: number },
+  runway: RunwayApproachFrame,
+  ground: (x: number, z: number) => number,
+): ApproachGuidance {
+  const dx = pos.x - runway.startX;
+  const dz = pos.z - runway.startZ;
+  const alongM = dx * runway.ux + dz * runway.uz;
+  const acrossM = dx * runway.rx + dz * runway.rz;
+  const projAlong = clamp(alongM, 0, runway.length);
+  const projX = runway.startX + runway.ux * projAlong;
+  const projZ = runway.startZ + runway.uz * projAlong;
+  const minFloor = runway.airportId === 'itami' ? -50 : 0.5;
+  const deckY = Math.max(minFloor, ground(projX, projZ)) + runway.deckOffset;
+
+  const aimX = runway.startX + runway.ux * runway.aimingAlong;
+  const aimZ = runway.startZ + runway.uz * runway.aimingAlong;
+  const aimDeckY = Math.max(minFloor, ground(aimX, aimZ)) + runway.deckOffset;
+
+  const distToThresholdM = Math.max(0, -alongM);
+  const distToAimingM = Math.max(1, runway.aimingAlong - alongM);
+  const wheelAglM = pos.y - (deckY + AIRLINER_GEAR_HEIGHT);
+  const heightAboveAim = Math.max(0, pos.y - (aimDeckY + 1.45));
+  const glideSlopeAngleDeg = Math.atan2(heightAboveAim, distToAimingM) / RAD;
+  const glideSlopeTargetAglM = Math.max(0, distToAimingM * Math.tan(AIRLINER_GLIDESLOPE_DEG * RAD));
+  const glideSlopeDots = clamp((glideSlopeAngleDeg - AIRLINER_GLIDESLOPE_DEG) / 0.35, -2.5, 2.5);
+  const locAngleDeg = Math.atan2(acrossM, Math.max(350, distToAimingM)) / RAD;
+  const localizerDots = clamp(locAngleDeg / 1.25, -2.5, 2.5);
+  const headingErrDeg = wrapAngle180(pos.yawDeg - runway.headingDeg);
+  const overRunway =
+    alongM >= -45 && alongM <= runway.length + 45 && Math.abs(acrossM) <= runway.width * 0.65;
+  const inApproachCone =
+    alongM >= -10000 &&
+    alongM <= runway.length + 200 &&
+    Math.abs(acrossM) <= Math.max(450, Math.abs(alongM) * 0.38 + 300) &&
+    Math.abs(headingErrDeg) <= 55;
+
+  return {
+    runway,
+    alongM,
+    acrossM,
+    distToThresholdM,
+    distToAimingM,
+    deckY,
+    wheelAglM,
+    glideSlopeAngleDeg,
+    glideSlopeTargetAglM,
+    glideSlopeDots,
+    localizerDots,
+    inApproachCone,
+    overRunway,
+    headingErrDeg,
+    papiWhiteLeftToRight: computePapiLights(glideSlopeAngleDeg),
+    aimingWorld: { x: aimX, y: aimDeckY + 1.45, z: aimZ },
+  };
+}
+
+/** Find the best active runway for guidance (prefers explicit activeRunwayId when nearby, else nearest aligned runway). */
+export function findBestRunwayGuidance(
+  pos: { x: number; y: number; z: number; yawDeg: number },
+  ground: (x: number, z: number) => number,
+  preferredRunwayId: string | null = null,
+): ApproachGuidance | null {
+  if (preferredRunwayId) {
+    const pref = RUNWAY_APPROACH_FRAMES.find((r) => r.runwayId === preferredRunwayId);
+    if (pref) {
+      const g = evaluateRunwayGuidance(pos, pref, ground);
+      if (g.overRunway || (g.alongM > -12000 && g.alongM < pref.length + 1500 && Math.abs(g.acrossM) < 4500)) {
+        return g;
+      }
+    }
+  }
+
+  let best: ApproachGuidance | null = null;
+  let bestScore = Infinity;
+  for (const r of RUNWAY_APPROACH_FRAMES) {
+    const g = evaluateRunwayGuidance(pos, r, ground);
+    if (g.overRunway && Math.abs(g.headingErrDeg) <= 75) {
+      const score = Math.abs(g.acrossM) + Math.abs(g.headingErrDeg) * 4;
+      if (score < bestScore) {
+        bestScore = score;
+        best = g;
+      }
+      continue;
+    }
+    if (!g.inApproachCone) continue;
+    const score = g.distToThresholdM + Math.abs(g.acrossM) * 2.5 + Math.abs(g.headingErrDeg) * 25;
+    if (score < bestScore) {
+      bestScore = score;
+      best = g;
+    }
+  }
+  return best;
+}
+
+/** Classify touchdown quality from vertical sink rate, centerline error, and gear state. */
+export function classifyTouchdown(
+  sinkMps: number,
+  centerlineErrM: number,
+  alongM: number,
+  runwayLabel: string,
+  gearWasDown: boolean,
+): TouchdownReport {
+  const safeSink = Math.max(0, sinkMps);
+  const safeErr = Math.max(0, centerlineErrM);
+  let grade: TouchdownGrade;
+  if (!gearWasDown || safeSink > 4.5) grade = 'rough';
+  else if (safeSink <= 1.35 && safeErr <= 12) grade = 'butter';
+  else if (safeSink <= 2.6) grade = 'good';
+  else grade = 'hard';
+
+  return {
+    grade,
+    sinkMps: safeSink,
+    sinkFpm: safeSink * MPS_TO_FPM,
+    centerlineErrM: safeErr,
+    alongM,
+    runwayLabel,
+    gearWasDown,
+  };
+}
+
+/** Create an airliner cruising smoothly from the current camera pose. */
+export function createAirlinerCruiseState(
+  camPos: { x: number; y: number; z: number },
+  yawDeg: number,
+  pitchDeg: number,
+  surfaceHeight: (x: number, z: number) => number,
+  bounds: Box = DEFAULT_AIRLINER_BOUNDS,
+  assistEnabled = false,
+): AirlinerFlightState {
+  const safeYaw = wrapAngle360(Number.isFinite(yawDeg) ? yawDeg : 0);
+  const safePitch = clamp(Number.isFinite(pitchDeg) ? pitchDeg * 0.35 : 0, -6, 8);
+  const yawRad = safeYaw * RAD;
+  const sinY = Math.sin(yawRad);
+  const cosY = Math.cos(yawRad);
+
+  const minX = bounds[0] + AIRLINER_BOUNDS_MARGIN;
+  const maxX = bounds[2] - AIRLINER_BOUNDS_MARGIN;
+  const minZ = bounds[1] + AIRLINER_BOUNDS_MARGIN;
+  const maxZ = bounds[3] - AIRLINER_BOUNDS_MARGIN;
+
+  const spawnX = clamp(camPos.x + sinY * AIRLINER_CHASE_DIST, minX, maxX);
+  const spawnZ = clamp(camPos.z - cosY * AIRLINER_CHASE_DIST, minZ, maxZ);
+  const floor = surfaceHeight(spawnX, spawnZ);
+  const desiredY = Math.max(floor + 240, camPos.y - AIRLINER_CHASE_HEIGHT);
+  const spawnY = clamp(desiredY, floor + 140, AIRLINER_CEILING - 60);
+  const speed = AIRLINER_CRUISE_SPEED;
+  const fwd = viewForward(safeYaw, safePitch);
+
+  return {
+    x: spawnX,
+    y: spawnY,
+    z: spawnZ,
+    yawDeg: safeYaw,
+    pitchDeg: safePitch,
+    bankDeg: 0,
+    speed,
+    vx: fwd.x * speed,
+    vy: fwd.y * speed,
+    vz: fwd.z * speed,
+    phase: 'flying',
+    throttle: 0.64,
+    engineN1: 0.64,
+    flaps: 0,
+    flapsDeploy: 0,
+    gearDown: false,
+    gearDeploy: 0,
+    spoilers: 0,
+    reverser: 0,
+    aileron: 0,
+    elevator: 0,
+    rudder: 0,
+    stallWarning: false,
+    gearWarning: false,
+    wheelAgl: Math.max(0, spawnY - (floor + AIRLINER_GEAR_HEIGHT)),
+    verticalSpeedMps: fwd.y * speed,
+    activeRunwayId: null,
+    touchdown: null,
+    justTouchedDown: false,
+    gearSquat: 0,
+    fanPhase: 0,
+    cameraMode: 'chase',
+    assistEnabled,
+    runwayRemainingM: 0,
+  };
+}
+
+/**
+ * Spawn the airliner configured and stabilized on a classic 3° final approach to Itami Airport
+ * (default Runway 32L, 3000 m, flying NW over Osaka city and Senrigawa embankment).
+ */
+export function createItamiApproachState(
+  ground: (x: number, z: number) => number,
+  runwayId: 'itm-32L' | 'itm-32R' = 'itm-32L',
+  distBeforeThresholdM = AIRLINER_FINAL_DIST_M,
+  assistEnabled = false,
+  cameraMode: AirlinerCameraMode = 'chase',
+): AirlinerFlightState {
+  const rwy = getRunwayFrame(runwayId);
+  const along = -Math.max(400, distBeforeThresholdM);
+  const x = rwy.startX + rwy.ux * along;
+  const z = rwy.startZ + rwy.uz * along;
+
+  const aimX = rwy.startX + rwy.ux * rwy.aimingAlong;
+  const aimZ = rwy.startZ + rwy.uz * rwy.aimingAlong;
+  const deckY = ground(aimX, aimZ) + rwy.deckOffset;
+  const distToAim = rwy.aimingAlong - along;
+  const y = deckY + AIRLINER_GEAR_HEIGHT + distToAim * Math.tan(AIRLINER_GLIDESLOPE_DEG * RAD);
+
+  const speed = AIRLINER_APPROACH_SPEED;
+  // On a 3° glide slope with Flaps 30, a 787 holds ~+1.5° pitch attitude (4.5° AoA).
+  const pitchDeg = 1.2;
+  const pathRad = -AIRLINER_GLIDESLOPE_DEG * RAD;
+  const yawRad = rwy.headingDeg * RAD;
+  const horizSpeed = speed * Math.cos(pathRad);
+
+  return {
+    x,
+    y,
+    z,
+    yawDeg: rwy.headingDeg,
+    pitchDeg,
+    bankDeg: 0,
+    speed,
+    vx: Math.sin(yawRad) * horizSpeed,
+    vy: speed * Math.sin(pathRad),
+    vz: -Math.cos(yawRad) * horizSpeed,
+    phase: 'flying',
+    throttle: 0.44,
+    engineN1: 0.44,
+    flaps: 30,
+    flapsDeploy: 1,
+    gearDown: true,
+    gearDeploy: 1,
+    spoilers: 0,
+    reverser: 0,
+    aileron: 0,
+    elevator: 0,
+    rudder: 0,
+    stallWarning: false,
+    gearWarning: false,
+    wheelAgl: Math.max(0, y - (deckY + AIRLINER_GEAR_HEIGHT)),
+    verticalSpeedMps: speed * Math.sin(pathRad),
+    activeRunwayId: rwy.runwayId,
+    touchdown: null,
+    justTouchedDown: false,
+    gearSquat: 0,
+    fanPhase: 0,
+    cameraMode,
+    assistEnabled,
+    runwayRemainingM: rwy.length,
+  };
+}
+
+/** Line up the airliner for takeoff from its current stopped runway position (or reset to threshold if near end). */
+export function beginAirlinerTakeoff(
+  state: AirlinerFlightState,
+  ground: (x: number, z: number) => number,
+): AirlinerFlightState {
+  const rwy = getRunwayFrame(state.activeRunwayId ?? 'itm-32L');
+  const dx = state.x - rwy.startX;
+  const dz = state.z - rwy.startZ;
+  const along = dx * rwy.ux + dz * rwy.uz;
+  const remaining = rwy.length - along;
+
+  // If less than 1,100 m of runway remains ahead, line up cleanly at the threshold for a full takeoff run.
+  if (remaining < 1100 || along < -20) {
+    const startAlong = 95;
+    state.x = rwy.startX + rwy.ux * startAlong;
+    state.z = rwy.startZ + rwy.uz * startAlong;
+    const minFloor = rwy.airportId === 'itami' ? -50 : 0.5;
+    const deckY = Math.max(minFloor, ground(state.x, state.z)) + rwy.deckOffset;
+    state.y = deckY + AIRLINER_GEAR_HEIGHT;
+    state.yawDeg = rwy.headingDeg;
+    state.runwayRemainingM = rwy.length - startAlong;
+  }
+
+  state.phase = 'takeoff';
+  state.flaps = 15;
+  state.gearDown = true;
+  state.gearDeploy = 1;
+  state.throttle = 1.0;
+  state.spoilers = 0;
+  state.reverser = 0;
+  state.bankDeg = 0;
+  state.pitchDeg = 0;
+  state.touchdown = null;
+  state.justTouchedDown = false;
+  return state;
+}
+
+function computeAirlinerBoundsTurnBack(
+  x: number,
+  z: number,
+  yawDeg: number,
+  bounds: Box,
+): { steer: number; weight: number } {
+  const minX = bounds[0] + AIRLINER_BOUNDS_MARGIN;
+  const maxX = bounds[2] - AIRLINER_BOUNDS_MARGIN;
+  const minZ = bounds[1] + AIRLINER_BOUNDS_MARGIN;
+  const maxZ = bounds[3] - AIRLINER_BOUNDS_MARGIN;
+  const zone = Math.min(AIRLINER_BOUNDS_TURN_ZONE, Math.max(300, Math.min(maxX - minX, maxZ - minZ) * 0.25));
+
+  let nx = 0;
+  let nz = 0;
+  if (x - minX < zone) nx += 1 - smooth01(x - minX, 0, zone);
+  if (maxX - x < zone) nx -= 1 - smooth01(maxX - x, 0, zone);
+  if (z - minZ < zone) nz += 1 - smooth01(z - minZ, 0, zone);
+  if (maxZ - z < zone) nz -= 1 - smooth01(maxZ - z, 0, zone);
+
+  const mag = Math.hypot(nx, nz);
+  if (mag < 1e-4) return { steer: 0, weight: 0 };
+
+  const inX = nx / mag;
+  const inZ = nz / mag;
+  const yawRad = yawDeg * RAD;
+  const fwdX = Math.sin(yawRad);
+  const fwdZ = -Math.cos(yawRad);
+  const inwardDot = fwdX * inX + fwdZ * inZ;
+  if (inwardDot > 0.55) return { steer: 0, weight: 0 };
+
+  const desiredYaw = wrapAngle360(Math.atan2(inX, -inZ) / RAD);
+  let delta = wrapAngle180(desiredYaw - yawDeg);
+  if (Math.abs(Math.abs(delta) - 180) < 1) delta = 180;
+  const steer = clamp(delta / 42, -1, 1);
+  const proximity = clamp(mag, 0, 1);
+  const headingWeight = 1 - smooth01(inwardDot, -0.2, 0.55);
+  return { steer, weight: clamp(proximity * headingWeight * 1.2, 0, 1) };
+}
+
+/**
+ * Step simplified but believable Boeing 787-8 flight dynamics, Itami/Kansai runway approach,
+ * optional landing assist, touchdown detection, rollout braking, and takeoff.
+ */
+export function stepAirlinerFlight(
+  state: AirlinerFlightState,
+  input: AirlinerFlightInput,
+  dtSec: number,
+  surfaceHeight: (x: number, z: number) => number,
+  groundHeight: (x: number, z: number) => number = surfaceHeight,
+  bounds: Box = DEFAULT_AIRLINER_BOUNDS,
+): { state: AirlinerFlightState; guidance: ApproachGuidance | null } {
+  const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
+  state.justTouchedDown = false;
+  if (dt <= 0) {
+    return { state, guidance: findBestRunwayGuidance(state, groundHeight, state.activeRunwayId) };
+  }
+
+  const rawSteerX = Number.isFinite(input.steerX) ? clamp(input.steerX, -1, 1) : 0;
+  const rawSteerY = Number.isFinite(input.steerY) ? clamp(input.steerY, -1, 1) : 0;
+  const assist = Boolean(input.assist ?? state.assistEnabled);
+  state.assistEnabled = assist;
+  const braking = Boolean(input.brake);
+
+  // Throttle input
+  if (typeof input.throttleSet === 'number' && Number.isFinite(input.throttleSet)) {
+    state.throttle = clamp(input.throttleSet, 0, 1);
+  } else {
+    const tRate = 0.55;
+    if (input.throttleUp) state.throttle = clamp(state.throttle + tRate * dt, 0, 1);
+    if (input.throttleDown) state.throttle = clamp(state.throttle - tRate * dt, 0, 1);
+  }
+
+  // Smooth mechanical actuators: flaps, gear, engine N1 spool, turbofan spin
+  const targetFlaps = state.flaps === 30 ? 1 : state.flaps === 15 ? 0.5 : 0;
+  state.flapsDeploy += clamp(targetFlaps - state.flapsDeploy, -0.28 * dt, 0.28 * dt);
+  const targetGear = state.gearDown ? 1 : 0;
+  state.gearDeploy += clamp(targetGear - state.gearDeploy, -0.34 * dt, 0.34 * dt);
+
+  const targetN1 = state.phase === 'stopped' ? 0.18 : Math.max(0.22, state.throttle);
+  state.engineN1 += (targetN1 - state.engineN1) * (1 - Math.exp(-2.1 * dt));
+  state.fanPhase = (state.fanPhase + (14 + state.engineN1 * 48) * dt) % (Math.PI * 2);
+
+  const guidance = findBestRunwayGuidance(state, groundHeight, state.activeRunwayId);
+  if (guidance && (guidance.inApproachCone || guidance.overRunway)) {
+    state.activeRunwayId = guidance.runway.runwayId;
+  }
+
+  const prevX = state.x;
+  const prevY = state.y;
+  const prevZ = state.z;
+
+  // ── 1. STOPPED ON RUNWAY ──────────────────────────────────────────────────
+  if (state.phase === 'stopped') {
+    state.speed = 0;
+    state.vx = 0;
+    state.vy = 0;
+    state.vz = 0;
+    state.verticalSpeedMps = 0;
+    state.bankDeg *= Math.exp(-6 * dt);
+    state.pitchDeg *= Math.exp(-6 * dt);
+    state.spoilers *= Math.exp(-2.5 * dt);
+    state.reverser *= Math.exp(-3.0 * dt);
+    state.gearSquat += (0.35 - state.gearSquat) * (1 - Math.exp(-4 * dt));
+    state.stallWarning = false;
+    state.gearWarning = false;
+    state.aileron *= Math.exp(-6 * dt);
+    state.elevator *= Math.exp(-6 * dt);
+    state.rudder *= Math.exp(-6 * dt);
+    if (input.throttleUp || state.throttle > 0.55) {
+      beginAirlinerTakeoff(state, groundHeight);
+    }
+    return { state, guidance };
+  }
+
+  // ── 2. ROLLOUT AFTER TOUCHDOWN ────────────────────────────────────────────
+  if (state.phase === 'rollout') {
+    const rwy = guidance?.runway ?? getRunwayFrame(state.activeRunwayId ?? 'itm-32L');
+    const gNow = evaluateRunwayGuidance(state, rwy, groundHeight);
+    state.runwayRemainingM = Math.max(0, rwy.length - gNow.alongM);
+
+    // Touch-and-go if pilot pushes full throttle early in rollout
+    if (state.throttle > 0.78 && !braking && state.runwayRemainingM > 900) {
+      state.phase = 'takeoff';
+      state.flaps = 15;
+      state.spoilers = 0;
+      state.reverser = 0;
+      return { state, guidance: gNow };
+    }
+
+    // Spoilers & thrust reversers deploy on touchdown
+    state.spoilers += (1 - state.spoilers) * (1 - Math.exp(-7 * dt));
+    const revTarget = state.speed > 26 && (braking || state.throttle < 0.15) ? 1 : 0;
+    state.reverser += (revTarget - state.reverser) * (1 - Math.exp(-5 * dt));
+
+    // Nose wheel lowers smoothly onto runway; wings stay level
+    state.bankDeg *= Math.exp(-9 * dt);
+    state.pitchDeg += (0 - state.pitchDeg) * (1 - Math.exp(-2.4 * dt));
+    state.gearSquat += (0.55 - state.gearSquat) * (1 - Math.exp(-5 * dt));
+
+    // Nosewheel / rudder steering + optional gentle centerline tracking
+    let steer = rawSteerX;
+    if (assist && Math.abs(rawSteerX) < 0.2) {
+      const headingFix = clamp(-gNow.headingErrDeg / 18, -0.5, 0.5);
+      const centerFix = clamp(-gNow.acrossM / 22, -0.45, 0.45);
+      steer = clamp(headingFix + centerFix, -0.6, 0.6);
+    }
+    const steerRate = steer * clamp(state.speed * 0.22, 2, 11);
+    state.yawDeg = wrapAngle360(state.yawDeg + steerRate * dt);
+    state.rudder += (steer - state.rudder) * (1 - Math.exp(-8 * dt));
+    state.aileron *= Math.exp(-8 * dt);
+    state.elevator += (rawSteerY * 0.4 - state.elevator) * (1 - Math.exp(-8 * dt));
+
+    // Autobrake (medium) + manual brake + aerodynamic drag + thrust reversers
+    const aeroDecel = 0.00032 * state.speed * state.speed;
+    const autoBrake = 2.35;
+    const manualBrake = braking ? 3.9 : 0;
+    const revDecel = state.reverser * 2.1;
+    // Extra emergency braking if approaching runway end
+    const endBrake = state.runwayRemainingM < 280 ? 5.0 : 0;
+    const decel = aeroDecel + autoBrake + manualBrake + revDecel + endBrake;
+    state.speed = Math.max(0, state.speed - decel * dt);
+
+    const yawRad = state.yawDeg * RAD;
+    state.x += Math.sin(yawRad) * state.speed * dt;
+    state.z += -Math.cos(yawRad) * state.speed * dt;
+
+    // Keep smoothly anchored to runway surface elevation
+    const gAfter = evaluateRunwayGuidance(state, rwy, groundHeight);
+    state.y = gAfter.deckY + AIRLINER_GEAR_HEIGHT - state.gearSquat * 0.25;
+    state.wheelAgl = 0;
+    state.vx = (state.x - prevX) / dt;
+    state.vy = (state.y - prevY) / dt;
+    state.vz = (state.z - prevZ) / dt;
+    state.verticalSpeedMps = 0;
+    state.stallWarning = false;
+    state.gearWarning = false;
+    state.runwayRemainingM = Math.max(0, rwy.length - gAfter.alongM);
+
+    if (state.speed < 0.6 || gAfter.alongM >= rwy.length - 65) {
+      state.speed = 0;
+      state.phase = 'stopped';
+    }
+    return { state, guidance: gAfter };
+  }
+
+  // ── 3. TAKEOFF ROLL ───────────────────────────────────────────────────────
+  if (state.phase === 'takeoff') {
+    const rwy = guidance?.runway ?? getRunwayFrame(state.activeRunwayId ?? 'itm-32L');
+    const gNow = evaluateRunwayGuidance(state, rwy, groundHeight);
+    state.runwayRemainingM = Math.max(0, rwy.length - gNow.alongM);
+
+    state.spoilers *= Math.exp(-8 * dt);
+    state.reverser *= Math.exp(-8 * dt);
+    state.bankDeg *= Math.exp(-8 * dt);
+    state.throttle = Math.max(state.throttle, 0.92);
+
+    // Track centerline gently during takeoff roll
+    let steer = rawSteerX;
+    if (Math.abs(rawSteerX) < 0.2) {
+      const headingFix = clamp(-gNow.headingErrDeg / 14, -0.5, 0.5);
+      const centerFix = clamp(-gNow.acrossM / 20, -0.45, 0.45);
+      steer = clamp(headingFix + centerFix, -0.55, 0.55);
+    }
+    const steerRate = steer * clamp(state.speed * 0.16, 2, 9);
+    state.yawDeg = wrapAngle360(state.yawDeg + steerRate * dt);
+    state.rudder += (steer - state.rudder) * (1 - Math.exp(-8 * dt));
+
+    const thrustAccel = 4.15 * state.engineN1 - 0.00018 * state.speed * state.speed;
+    state.speed = clamp(state.speed + Math.max(0.5, thrustAccel) * dt, 0, AIRLINER_MAX_SPEED);
+
+    const yawRad = state.yawDeg * RAD;
+    state.x += Math.sin(yawRad) * state.speed * dt;
+    state.z += -Math.cos(yawRad) * state.speed * dt;
+
+    // Rotation at Vr (~74 m/s): pilot pulls up, or gentle auto-rotate near 82 m/s / end of runway
+    const canRotate = state.speed >= AIRLINER_ROTATE_SPEED - 6;
+    const autoRotate = (assist && state.speed >= AIRLINER_ROTATE_SPEED + 4) || state.runwayRemainingM < 420;
+    const rotateCmd = canRotate ? Math.max(rawSteerY, autoRotate ? 0.65 : 0) : 0;
+    const targetPitch = rotateCmd > 0.08 ? clamp(rotateCmd * 13, 0, 14) : 0;
+    state.pitchDeg += (targetPitch - state.pitchDeg) * (1 - Math.exp(-3.4 * dt));
+    state.elevator += (rotateCmd - state.elevator) * (1 - Math.exp(-7 * dt));
+
+    const gAfter = evaluateRunwayGuidance(state, rwy, groundHeight);
+    state.y = gAfter.deckY + AIRLINER_GEAR_HEIGHT - state.gearSquat * 0.2;
+    state.gearSquat *= Math.exp(-3 * dt);
+    state.wheelAgl = 0;
+
+    // Liftoff!
+    if (state.speed >= AIRLINER_ROTATE_SPEED - 4 && state.pitchDeg >= 5.5) {
+      state.phase = 'flying';
+      state.y += 0.4;
+      state.vy = Math.max(4.5, state.speed * Math.sin((state.pitchDeg - 2) * RAD));
+    }
+
+    state.vx = (state.x - prevX) / dt;
+    state.vy = state.phase === 'flying' ? state.vy : (state.y - prevY) / dt;
+    state.vz = (state.z - prevZ) / dt;
+    state.verticalSpeedMps = state.vy;
+    state.stallWarning = false;
+    state.gearWarning = false;
+    return { state, guidance: gAfter };
+  }
+
+  // ── 4. AIRBORNE FLIGHT & APPROACH ─────────────────────────────────────────
+  state.reverser *= Math.exp(-6 * dt);
+  state.gearSquat *= Math.exp(-6 * dt);
+  const targetSpoilers = braking ? 0.72 : 0;
+  state.spoilers += (targetSpoilers - state.spoilers) * (1 - Math.exp(-5 * dt));
+
+  const turnBack = computeAirlinerBoundsTurnBack(state.x, state.z, state.yawDeg, bounds);
+  let effectiveSteerX =
+    turnBack.weight > 0.01
+      ? rawSteerX * (1 - turnBack.weight) + turnBack.steer * turnBack.weight
+      : rawSteerX;
+  let effectiveSteerY = rawSteerY;
+
+  // Optional landing assist on final approach (gentle, always overridden by strong pilot input)
+  const onActiveFinal =
+    Boolean(guidance && guidance.inApproachCone && guidance.distToThresholdM < 5500 && guidance.alongM < 650);
+  if (assist && onActiveFinal && guidance) {
+    if (Math.abs(rawSteerX) < 0.22 && turnBack.weight < 0.1) {
+      const desiredHeading = wrapAngle360(guidance.runway.headingDeg - clamp(guidance.acrossM * 0.08, -14, 14));
+      const hErr = wrapAngle180(desiredHeading - state.yawDeg);
+      const assistX = clamp(hErr / 26, -0.55, 0.55);
+      const blend = 1 - smooth01(Math.abs(rawSteerX), 0.04, 0.22);
+      effectiveSteerX = rawSteerX * (1 - blend) + assistX * blend;
+    }
+    if (Math.abs(rawSteerY) < 0.22) {
+      const blend = 1 - smooth01(Math.abs(rawSteerY), 0.04, 0.22);
+      let assistPitchTarget: number;
+      if (guidance.wheelAglM < 16 && guidance.alongM > -260) {
+        // Gentle flare right before touchdown
+        const flareT = 1 - smooth01(guidance.wheelAglM, 0, 16);
+        assistPitchTarget = 2.0 + flareT * 4.2;
+      } else {
+        // Hold 3.0° glideslope gently
+        const gsErrM = guidance.wheelAglM - guidance.glideSlopeTargetAglM;
+        const desiredPathDeg = clamp(-AIRLINER_GLIDESLOPE_DEG - gsErrM * 0.045, -6.2, 2.5);
+        assistPitchTarget = desiredPathDeg + 4.0; // AoA trim
+      }
+      const assistY = clamp((assistPitchTarget - state.pitchDeg) / 14, -0.45, 0.45);
+      effectiveSteerY = rawSteerY * (1 - blend) + assistY * blend;
+    }
+    if (!input.throttleUp && !input.throttleDown && input.throttleSet === undefined) {
+      const targetSpd = guidance.wheelAglM < 16 ? 67 : AIRLINER_APPROACH_SPEED;
+      const spdErr = targetSpd - state.speed;
+      state.throttle = clamp(state.throttle + clamp(spdErr * 0.018, -0.25, 0.25) * dt, 0.18, 0.75);
+    }
+  }
+
+  // Weighty bank & coordinated turn physics
+  if (Math.abs(effectiveSteerX) > 0.01) {
+    const targetBank = clamp(effectiveSteerX, -1, 1) * AIRLINER_BANK_MAX_DEG;
+    state.bankDeg += (targetBank - state.bankDeg) * (1 - Math.exp(-3.1 * dt));
+  } else {
+    state.bankDeg *= Math.exp(-1.7 * dt);
+    if (Math.abs(state.bankDeg) < 0.03) state.bankDeg = 0;
+  }
+  state.bankDeg = clamp(state.bankDeg, -AIRLINER_BANK_MAX_DEG, AIRLINER_BANK_MAX_DEG);
+
+  // Coordinated turn rate: omega = g * tan(bank) / v (scaled gently for pleasant map maneuverability)
+  const bankRad = state.bankDeg * RAD;
+  const yawRateDeg = clamp(((9.81 * Math.tan(bankRad)) / Math.max(48, state.speed)) / RAD * 1.45, -24, 24);
+  state.yawDeg = wrapAngle360(state.yawDeg + yawRateDeg * dt);
+
+  // Pitch with trim & subtle steep-bank nose drop
+  const speedRatio = clamp((state.speed - 52) / 90, 0, 1);
+  // Realistic approach pitch trim (~+1.5° nose up when slow with flaps, ~0° at cruise)
+  const levelTrimPitch = (1 - speedRatio) * (1.2 + state.flapsDeploy * 1.6);
+  const bankNoseDrop = -Math.max(0, Math.abs(state.bankDeg) - 18) * 0.09;
+  if (Math.abs(effectiveSteerY) > 0.01) {
+    const targetPitch = clamp(effectiveSteerY, -1, 1) * (effectiveSteerY > 0 ? AIRLINER_PITCH_MAX_DEG : -AIRLINER_PITCH_MIN_DEG);
+    state.pitchDeg += (targetPitch - state.pitchDeg) * (1 - Math.exp(-2.6 * dt));
+  } else {
+    const trimTarget = levelTrimPitch + bankNoseDrop;
+    state.pitchDeg += (trimTarget - state.pitchDeg) * (1 - Math.exp(-1.25 * dt));
+  }
+
+  // Stall speed, lift, and drag
+  const stallSpeed = airlinerStallSpeed(state.flapsDeploy);
+  state.stallWarning = state.speed < stallSpeed * 1.12;
+  const stallDeficit = Math.max(0, stallSpeed - state.speed);
+  if (stallDeficit > 0) {
+    // Nose gently drops in a stall to recover airspeed
+    state.pitchDeg -= stallDeficit * 0.55 * dt;
+  }
+
+  // Ceiling pitch cap
+  const ceilingHeadroom = AIRLINER_CEILING - state.y;
+  if (ceilingHeadroom < 220 && state.pitchDeg > 0) {
+    state.pitchDeg = Math.min(state.pitchDeg, AIRLINER_PITCH_MAX_DEG * smooth01(ceilingHeadroom, 0, 220));
+  }
+  state.pitchDeg = clamp(state.pitchDeg, AIRLINER_PITCH_MIN_DEG, AIRLINER_PITCH_MAX_DEG);
+
+  // Smooth control surface animations
+  state.aileron += (effectiveSteerX - state.aileron) * (1 - Math.exp(-8 * dt));
+  state.elevator += (effectiveSteerY - state.elevator) * (1 - Math.exp(-8 * dt));
+  state.rudder += (clamp(effectiveSteerX * 0.35, -1, 1) - state.rudder) * (1 - Math.exp(-6 * dt));
+
+  // Aerodynamic flight-path pitch (AoA offset means +1.5° nose attitude at approach speed descends ~-3° cleanly)
+  const aoaTrimDeg = 2.0 + (1 - speedRatio) * (2.6 + state.flapsDeploy * 0.7);
+  const bankSinkDeg = (1 - Math.cos(bankRad)) * 6.5;
+  const flightPathDeg = clamp(state.pitchDeg - aoaTrimDeg - bankSinkDeg, -24, 20);
+
+  // Longitudinal thrust vs drag + gravity along path
+  const dragCoeff =
+    0.00052 *
+    (1 + state.flapsDeploy * 0.48 + state.gearDeploy * 0.28 + state.spoilers * 0.85);
+  const dragAccel = dragCoeff * state.speed * state.speed;
+  // Calibrated so throttle ~0.44 with Flaps 30 + Gear Down holds ~72 m/s on a -3° glide slope,
+  // and throttle ~0.64 clean holds ~128 m/s level cruise, throttle 1.0 reaches ~180 m/s.
+  const maxThrustAccel = 18.8;
+  const thrustAccel = maxThrustAccel * state.engineN1;
+  const gravityAlongPath = -9.81 * Math.sin(flightPathDeg * RAD);
+  const longAccel = thrustAccel - dragAccel + gravityAlongPath;
+  state.speed = clamp(state.speed + longAccel * dt, 38, AIRLINER_MAX_SPEED);
+
+  // Integrate velocity & position
+  const yawRad = state.yawDeg * RAD;
+  const pathRad = flightPathDeg * RAD;
+  const vHoriz = state.speed * Math.cos(pathRad);
+  let vy = state.speed * Math.sin(pathRad) - stallDeficit * 0.65;
+
+  // Subtle ground effect cushion within 16 m over a runway during landing flare
+  if (guidance && guidance.overRunway && guidance.wheelAglM > 0 && guidance.wheelAglM < 16 && vy < 0 && state.pitchDeg > 1.5) {
+    const ge = 1 - smooth01(guidance.wheelAglM, 0, 16);
+    vy += ge * Math.min(1.6, -vy * 0.42);
+  }
+
+  const minX = bounds[0] + AIRLINER_BOUNDS_MARGIN;
+  const maxX = bounds[2] - AIRLINER_BOUNDS_MARGIN;
+  const minZ = bounds[1] + AIRLINER_BOUNDS_MARGIN;
+  const maxZ = bounds[3] - AIRLINER_BOUNDS_MARGIN;
+
+  state.x = clamp(state.x + Math.sin(yawRad) * vHoriz * dt, minX, maxX);
+  state.z = clamp(state.z - Math.cos(yawRad) * vHoriz * dt, minZ, maxZ);
+  state.y = Math.min(AIRLINER_CEILING, state.y + vy * dt);
+
+  // Check runway contact vs terrain/building safety floor
+  const gAfter = findBestRunwayGuidance(state, groundHeight, state.activeRunwayId);
+  const surfHere = surfaceHeight(state.x, state.z);
+  const isOverRunway = Boolean(gAfter && gAfter.overRunway);
+  const runwayDeckY = gAfter ? gAfter.deckY : surfHere;
+  state.wheelAgl = isOverRunway
+    ? Math.max(0, state.y - (runwayDeckY + AIRLINER_GEAR_HEIGHT))
+    : Math.max(0, state.y - (surfHere + AIRLINER_GEAR_HEIGHT));
+
+  // Gear warning when low on approach with gear retracted
+  state.gearWarning =
+    Boolean(gAfter && gAfter.inApproachCone && gAfter.distToThresholdM < 2200 && state.wheelAgl < 150 && !state.gearDown);
+
+  if (isOverRunway && gAfter && state.y <= gAfter.deckY + AIRLINER_GEAR_HEIGHT + 0.15 && vy <= 0.5) {
+    const sinkMps = Math.max(0, -vy);
+    const gearReady = state.gearDeploy > 0.72;
+    const report = classifyTouchdown(sinkMps, Math.abs(gAfter.acrossM), gAfter.alongM, gAfter.runway.label, gearReady);
+    state.touchdown = report;
+    if (!gearReady || sinkMps > 5.8) {
+      // Go-around cushion: never clip into runway on gear-up or extreme impact
+      state.y = gAfter.deckY + AIRLINER_GEAR_HEIGHT + 4.5;
+      state.pitchDeg = Math.max(state.pitchDeg, 8);
+      state.throttle = Math.max(state.throttle, 0.9);
+      state.gearDown = true;
+      vy = Math.max(3.5, Math.abs(vy) * 0.4);
+    } else {
+      // Touchdown! Enter rollout
+      state.y = gAfter.deckY + AIRLINER_GEAR_HEIGHT;
+      state.phase = 'rollout';
+      state.justTouchedDown = true;
+      state.throttle = 0;
+      state.spoilers = 0.25;
+      state.gearSquat = clamp(0.35 + sinkMps * 0.16, 0.35, 1.0);
+      state.bankDeg *= 0.35;
+      state.runwayRemainingM = Math.max(0, gAfter.runway.length - gAfter.alongM);
+      vy = 0;
+    }
+  } else if (!isOverRunway) {
+    // Prevent clipping through terrain or buildings outside runways (smooth pull-up cushion)
+    const look = Math.max(90, state.speed * 1.4);
+    const aheadSurf = surfaceHeight(state.x + Math.sin(yawRad) * look, state.z - Math.cos(yawRad) * look);
+    const minAllowedY = Math.max(surfHere, aheadSurf - 18) + AIRLINER_MIN_CLEARANCE;
+    if (state.y < minAllowedY + 28 && !(gAfter && gAfter.inApproachCone && gAfter.distToThresholdM < 900)) {
+      const cushion = 1 - smooth01(state.y - minAllowedY, 0, 28);
+      state.pitchDeg = Math.max(state.pitchDeg, cushion * 12);
+    }
+    const hardFloor = surfHere + (gAfter && gAfter.inApproachCone && gAfter.distToThresholdM < 900 ? 8 : AIRLINER_MIN_CLEARANCE);
+    if (state.y < hardFloor) {
+      state.y = hardFloor;
+      if (state.pitchDeg < 4) state.pitchDeg = 4;
+      vy = Math.max(0, vy);
+    }
+  }
+
+  state.vx = (state.x - prevX) / dt;
+  state.vy = (state.y - prevY) / dt;
+  state.vz = (state.z - prevZ) / dt;
+  state.verticalSpeedMps = state.vy;
+
+  return { state, guidance: gAfter };
+}
+
+/** Compute ideal chase or cockpit-ish camera target for the airliner. */
+export function computeAirlinerCameraTarget(
+  plane: AirlinerFlightState,
+  surfaceHeight: (x: number, z: number) => number,
+  camYawDeg = plane.yawDeg,
+  camPitchDeg = plane.pitchDeg * 0.35,
+  chaseDist = AIRLINER_CHASE_DIST,
+): {
+  posX: number;
+  posY: number;
+  posZ: number;
+  lookX: number;
+  lookY: number;
+  lookZ: number;
+  rollDeg: number;
+} {
+  if (plane.cameraMode === 'cockpit') {
+    const yawRad = plane.yawDeg * RAD;
+    const pitchRad = plane.pitchDeg * RAD;
+    const sinY = Math.sin(yawRad);
+    const cosY = Math.cos(yawRad);
+    const cosP = Math.cos(pitchRad);
+    const sinP = Math.sin(pitchRad);
+    // Forward direction along nose (-Z in standard yaw=0)
+    const fx = sinY * cosP;
+    const fy = sinP;
+    const fz = -cosY * cosP;
+    // Local up vector (approx without roll for stable cockpit eye position)
+    const ux = -sinY * sinP;
+    const uy = cosP;
+    const uz = cosY * sinP;
+    // Cockpit windshield eye sits ~24.2 m forward of center, ~2.35 m above fuselage centerline (cleanly clear of shell)
+    const posX = plane.x + fx * 24.2 + ux * 2.35;
+    const posY = plane.y + fy * 24.2 + uy * 2.35;
+    const posZ = plane.z + fz * 24.2 + uz * 2.35;
+    // Look slightly downward (~-2.5°) so the runway threshold & PAPI stay centered below the glareshield
+    const lookFwd = viewForward(plane.yawDeg, plane.pitchDeg - 2.6);
+    return {
+      posX,
+      posY,
+      posZ,
+      lookX: posX + lookFwd.x * 350,
+      lookY: posY + lookFwd.y * 350,
+      lookZ: posZ + lookFwd.z * 350,
+      rollDeg: plane.bankDeg * 0.45,
+    };
+  }
+
+  const fwd = viewForward(camYawDeg, camPitchDeg);
+  // Raise chase camera slightly during approach/rollout so the tailfin never blocks the runway ahead
+  const approachLift =
+    plane.phase === 'rollout' || plane.phase === 'stopped' || plane.phase === 'takeoff'
+      ? 3.8
+      : plane.gearDeploy * 3.0;
+  const rawX = plane.x - fwd.x * chaseDist;
+  const rawZ = plane.z - fwd.z * chaseDist;
+  const floorCam = surfaceHeight(rawX, rawZ);
+  const rawY = Math.max(floorCam + 6, plane.y - fwd.y * chaseDist + AIRLINER_CHASE_HEIGHT + approachLift);
+
+  const lookYaw = wrapAngle360(camYawDeg + wrapAngle180(plane.yawDeg - camYawDeg) * 0.72);
+  const lookPitch = clamp(camPitchDeg + (plane.pitchDeg - camPitchDeg) * 0.45 - 1.2, -22, 10);
+  const lookFwd = viewForward(lookYaw, lookPitch);
+  return {
+    posX: rawX,
+    posY: rawY,
+    posZ: rawZ,
+    lookX: plane.x + lookFwd.x * AIRLINER_CHASE_LOOK_AHEAD,
+    lookY: plane.y + lookFwd.y * AIRLINER_CHASE_LOOK_AHEAD + 1.5,
+    lookZ: plane.z + lookFwd.z * AIRLINER_CHASE_LOOK_AHEAD,
+    rollDeg: plane.bankDeg * 0.08,
+  };
+}
+
+/** Initialize smooth critically damped chase camera for the airliner from current camera pose. */
+export function createAirlinerChaseCamera(
+  camPos: { x: number; y: number; z: number },
+  camLookDir: { x: number; y: number; z: number },
+  initialVel: { vx: number; vy: number; vz: number } = { vx: 0, vy: 0, vz: 0 },
+  plane?: AirlinerFlightState,
+  surfaceHeight: (x: number, z: number) => number = () => 0,
+  snapToIdeal = false,
+): AirlinerChaseCameraState {
+  const initYaw = plane ? plane.yawDeg : wrapAngle360(Math.atan2(camLookDir.x, -camLookDir.z) / RAD);
+  const initPitch = plane ? plane.pitchDeg * 0.35 : 0;
+  const ideal = plane
+    ? computeAirlinerCameraTarget(plane, surfaceHeight, initYaw, initPitch, AIRLINER_CHASE_DIST)
+    : {
+        posX: camPos.x,
+        posY: camPos.y,
+        posZ: camPos.z,
+        lookX: camPos.x + camLookDir.x * 120,
+        lookY: camPos.y + camLookDir.y * 120,
+        lookZ: camPos.z + camLookDir.z * 120,
+      };
+
+  if (snapToIdeal) {
+    return {
+      x: ideal.posX,
+      y: ideal.posY,
+      z: ideal.posZ,
+      vx: plane?.vx ?? 0,
+      vy: plane?.vy ?? 0,
+      vz: plane?.vz ?? 0,
+      lookX: ideal.lookX,
+      lookY: ideal.lookY,
+      lookZ: ideal.lookZ,
+      camYawDeg: initYaw,
+      camYawVel: 0,
+      camPitchDeg: initPitch,
+      camPitchVel: 0,
+      chaseDist: AIRLINER_CHASE_DIST,
+      chaseDistVel: 0,
+      entryOx: 0,
+      entryOy: 0,
+      entryOz: 0,
+      entryVx: 0,
+      entryVy: 0,
+      entryVz: 0,
+      entryLookOx: 0,
+      entryLookOy: 0,
+      entryLookOz: 0,
+      entryLookVx: 0,
+      entryLookVy: 0,
+      entryLookVz: 0,
+      fovOffset: 0,
+      fovVel: 0,
+      rollDeg: 0,
+      rollVel: 0,
+    };
+  }
+
+  const len = Math.hypot(camLookDir.x, camLookDir.y, camLookDir.z) || 1;
+  const dx = camLookDir.x / len;
+  const dy = camLookDir.y / len;
+  const dz = camLookDir.z / len;
+  const lookDist = AIRLINER_CHASE_DIST + AIRLINER_CHASE_LOOK_AHEAD;
+  const initLookX = camPos.x + dx * lookDist;
+  const initLookY = camPos.y + dy * lookDist;
+  const initLookZ = camPos.z + dz * lookDist;
+  const pvx = plane?.vx ?? 0;
+  const pvy = plane?.vy ?? 0;
+  const pvz = plane?.vz ?? 0;
+
+  return {
+    x: camPos.x,
+    y: camPos.y,
+    z: camPos.z,
+    vx: initialVel.vx,
+    vy: initialVel.vy,
+    vz: initialVel.vz,
+    lookX: initLookX,
+    lookY: initLookY,
+    lookZ: initLookZ,
+    camYawDeg: initYaw,
+    camYawVel: 0,
+    camPitchDeg: initPitch,
+    camPitchVel: 0,
+    chaseDist: AIRLINER_CHASE_DIST,
+    chaseDistVel: 0,
+    entryOx: camPos.x - ideal.posX,
+    entryOy: camPos.y - ideal.posY,
+    entryOz: camPos.z - ideal.posZ,
+    entryVx: initialVel.vx - pvx,
+    entryVy: initialVel.vy - pvy,
+    entryVz: initialVel.vz - pvz,
+    entryLookOx: initLookX - ideal.lookX,
+    entryLookOy: initLookY - ideal.lookY,
+    entryLookOz: initLookZ - ideal.lookZ,
+    entryLookVx: initialVel.vx - pvx,
+    entryLookVy: initialVel.vy - pvy,
+    entryLookVz: initialVel.vz - pvz,
+    fovOffset: 0,
+    fovVel: 0,
+    rollDeg: 0,
+    rollVel: 0,
+  };
+}
+
+/** Step critically damped chase / cockpit camera for the airliner (zero snaps or jerks). */
+export function stepAirlinerChaseCamera(
+  cam: AirlinerChaseCameraState,
+  plane: AirlinerFlightState,
+  dtSec: number,
+  surfaceHeight: (x: number, z: number) => number,
+  reducedMotion: boolean,
+): AirlinerChaseCameraState {
+  const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
+  if (dt <= 0) return cam;
+
+  const prevX = cam.x;
+  const prevY = cam.y;
+  const prevZ = cam.z;
+
+  const bankRad = plane.bankDeg * RAD;
+  const yawRate = clamp(((9.81 * Math.tan(bankRad)) / Math.max(48, plane.speed)) / RAD * 1.45, -24, 24);
+  const yawDiff = wrapAngle180(cam.camYawDeg - plane.yawDeg);
+  const syaw = stepCriticallyDampedSpring(yawDiff, cam.camYawVel, 0, -yawRate * 0.35, 5.2, dt);
+  cam.camYawDeg = wrapAngle360(plane.yawDeg + syaw.value);
+  cam.camYawVel = syaw.velocity;
+
+  const targetPitch = plane.pitchDeg * (plane.pitchDeg > 0 ? 0.28 : 0.55);
+  const spitch = stepCriticallyDampedSpring(cam.camPitchDeg, cam.camPitchVel, targetPitch, 0, 4.8, dt);
+  cam.camPitchDeg = clamp(spitch.value, -25, 25);
+  cam.camPitchVel = spitch.velocity;
+
+  const speedPullback = smooth01(plane.speed, 90, AIRLINER_MAX_SPEED) * 8;
+  const targetDist = AIRLINER_CHASE_DIST + (reducedMotion ? 0 : speedPullback);
+  const sdist = stepCriticallyDampedSpring(cam.chaseDist, cam.chaseDistVel, targetDist, 0, 4.5, dt);
+  cam.chaseDist = clamp(sdist.value, 56, 82);
+  cam.chaseDistVel = sdist.velocity;
+
+  const entryOmega = 4.6;
+  const ex = stepCriticallyDampedSpring(cam.entryOx, cam.entryVx, 0, 0, entryOmega, dt);
+  const ey = stepCriticallyDampedSpring(cam.entryOy, cam.entryVy, 0, 0, entryOmega, dt);
+  const ez = stepCriticallyDampedSpring(cam.entryOz, cam.entryVz, 0, 0, entryOmega, dt);
+  cam.entryOx = ex.value; cam.entryVx = ex.velocity;
+  cam.entryOy = ey.value; cam.entryVy = ey.velocity;
+  cam.entryOz = ez.value; cam.entryVz = ez.velocity;
+
+  const elx = stepCriticallyDampedSpring(cam.entryLookOx, cam.entryLookVx, 0, 0, entryOmega, dt);
+  const ely = stepCriticallyDampedSpring(cam.entryLookOy, cam.entryLookVy, 0, 0, entryOmega, dt);
+  const elz = stepCriticallyDampedSpring(cam.entryLookOz, cam.entryLookVz, 0, 0, entryOmega, dt);
+  cam.entryLookOx = elx.value; cam.entryLookVx = elx.velocity;
+  cam.entryLookOy = ely.value; cam.entryLookVy = ely.velocity;
+  cam.entryLookOz = elz.value; cam.entryLookVz = elz.velocity;
+
+  const target = computeAirlinerCameraTarget(plane, surfaceHeight, cam.camYawDeg, cam.camPitchDeg, cam.chaseDist);
+  cam.x = target.posX + cam.entryOx;
+  cam.z = target.posZ + cam.entryOz;
+  const minCamY = plane.cameraMode === 'cockpit' ? surfaceHeight(cam.x, cam.z) + 2 : surfaceHeight(cam.x, cam.z) + 5;
+  cam.y = Math.max(minCamY, target.posY + cam.entryOy);
+
+  cam.lookX = target.lookX + cam.entryLookOx;
+  cam.lookY = target.lookY + cam.entryLookOy;
+  cam.lookZ = target.lookZ + cam.entryLookOz;
+
+  cam.vx = (cam.x - prevX) / dt;
+  cam.vy = (cam.y - prevY) / dt;
+  cam.vz = (cam.z - prevZ) / dt;
+
+  const targetFov = reducedMotion || plane.cameraMode === 'cockpit'
+    ? 0
+    : smooth01(plane.speed, 110, AIRLINER_MAX_SPEED) * 5.5;
+  const sf = stepCriticallyDampedSpring(cam.fovOffset, cam.fovVel, targetFov, 0, 4.2, dt);
+  cam.fovOffset = reducedMotion ? 0 : sf.value;
+  cam.fovVel = reducedMotion ? 0 : sf.velocity;
+
+  const targetRoll = reducedMotion ? 0 : target.rollDeg;
+  const sr = stepCriticallyDampedSpring(cam.rollDeg, cam.rollVel, targetRoll, 0, 3.8, dt);
+  cam.rollDeg = reducedMotion ? 0 : sr.value;
+  cam.rollVel = reducedMotion ? 0 : sr.velocity;
+
+  return cam;
+}

@@ -561,13 +561,23 @@ export function buildAircraft(env: Env, initialGround?: (x: number, z: number) =
     lAlpha[idx] = alpha;
   };
 
-  const update = (dt: number) => {
+  const update = (dt: number, avoidPos?: { x: number; y: number; z: number } | null) => {
     elapsed += Math.max(0, dt);
     const nightBoost = 0.35 + 0.65 * Math.min(1, env.uCity.value * 1.4);
     let idx = 0;
 
     AIRLINER_FLIGHTS.forEach((flight, i) => {
       const p = airlinerPose(flight, elapsed, ground);
+      let vis = p.opacity;
+      if (avoidPos) {
+        const ddx = p.x - avoidPos.x;
+        const ddy = p.y - avoidPos.y;
+        const ddz = p.z - avoidPos.z;
+        const dist = Math.hypot(ddx, ddy, ddz);
+        if (dist < 650) {
+          vis *= Math.max(0, Math.min(1, (dist - 320) / 330));
+        }
+      }
       dummy.position.set(p.x, p.y, p.z);
       // In Three.js YXZ order (+Z forward, +Y up, +X port/left):
       // -p.pitch lifts +Z nose upward; +p.roll lifts +X port wing & drops -X starboard wing (banking right).
@@ -575,23 +585,23 @@ export function buildAircraft(env: Env, initialGround?: (x: number, z: number) =
       dummy.scale.setScalar(flight.scale);
       dummy.updateMatrix();
       airlinerMesh.setMatrixAt(i, dummy.matrix);
-      airlinerOpacity.setX(i, p.opacity);
+      airlinerOpacity.setX(i, vis);
 
       const strobe = Math.sin(elapsed * 5.2 + i * 1.7) > 0.82 ? 1.8 : 0.25;
       const beacon = Math.sin(elapsed * 3.1 + i * 2.3) > 0.65 ? 1.5 : 0.15;
 
       // Port red wingtip (B787-8 raked wingtip at +30.0, +3.1, -9.6)
       localVec.set(29.8, 3.1, -9.6).applyMatrix4(dummy.matrix);
-      setLight(idx++, localVec, 4.2 * flight.scale, p.opacity * nightBoost);
+      setLight(idx++, localVec, 4.2 * flight.scale, vis * nightBoost);
       // Starboard green wingtip
       localVec.set(-29.8, 3.1, -9.6).applyMatrix4(dummy.matrix);
-      setLight(idx++, localVec, 4.2 * flight.scale, p.opacity * nightBoost);
+      setLight(idx++, localVec, 4.2 * flight.scale, vis * nightBoost);
       // Nose landing light (bright even by day on approach/takeoff!) + white strobe
       localVec.set(0, -1.5, 24.5).applyMatrix4(dummy.matrix);
-      setLight(idx++, localVec, (4.4 + 5.2 * p.landingLights) * flight.scale, p.opacity * Math.max(p.landingLights * 0.95, strobe * nightBoost));
+      setLight(idx++, localVec, (4.4 + 5.2 * p.landingLights) * flight.scale, vis * Math.max(p.landingLights * 0.95, strobe * nightBoost));
       // Red anti-collision beacon atop center fuselage
       localVec.set(0, 3.2, 2.0).applyMatrix4(dummy.matrix);
-      setLight(idx++, localVec, 4.6 * flight.scale, p.opacity * beacon * nightBoost);
+      setLight(idx++, localVec, 4.6 * flight.scale, vis * beacon * nightBoost);
     });
 
     HELICOPTER_FLIGHTS.forEach((flight, i) => {
