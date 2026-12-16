@@ -175,16 +175,17 @@ export function computeEagleThermalLift(
   y: number,
   z: number,
   bankDeg: number,
-  surfaceHeight: (x: number, z: number) => number,
+  terrainHeight: (x: number, z: number) => number,
+  centerTerrainHeight?: number,
 ): number {
-  const h0 = surfaceHeight(x, z);
+  const h0 = centerTerrainHeight ?? terrainHeight(x, z);
   const agl = y - h0;
   if (agl < 16 || agl > 420) return 0;
 
   // Sample local terrain gradient across 28 m to detect mountain ridges (Higashiyama, Arashiyama, Hiei).
   const span = 28;
-  const gx = (surfaceHeight(x + span, z) - surfaceHeight(x - span, z)) / (span * 2);
-  const gz = (surfaceHeight(x, z + span) - surfaceHeight(x, z - span)) / (span * 2);
+  const gx = (terrainHeight(x + span, z) - terrainHeight(x - span, z)) / (span * 2);
+  const gz = (terrainHeight(x, z + span) - terrainHeight(x, z - span)) / (span * 2);
   const slope = Math.hypot(gx, gz);
   const ridgeAltFactor = smooth01(agl, 16, 55) * (1 - smooth01(agl, 220, 420));
   const ridgeLift = smooth01(slope, 0.14, 0.55) * 2.3 * ridgeAltFactor;
@@ -323,6 +324,7 @@ export function stepBirdFlight(
   dtSec: number,
   surfaceHeight: (x: number, z: number) => number,
   bounds: Box = DEFAULT_BIRD_BOUNDS,
+  terrainHeight?: (x: number, z: number) => number,
 ): BirdFlightState {
   const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
   if (dt <= 0) return state;
@@ -587,7 +589,17 @@ export function stepBirdFlight(
   state.speed += (targetSpeed - state.speed) * (1 - Math.exp(-(isFlaring ? 3.8 : 5.5) * dt));
 
   // 6. Soaring vertical physics: gentle glide sink offset by ridge/thermal lift & climbing wingbeats.
-  const thermalLift = isFlaring ? 0 : computeEagleThermalLift(state.x, state.y, state.z, state.bankDeg, surfaceHeight);
+  const ridgeHeight = terrainHeight ?? surfaceHeight;
+  const thermalLift = isFlaring
+    ? 0
+    : computeEagleThermalLift(
+        state.x,
+        state.y,
+        state.z,
+        state.bankDeg,
+        ridgeHeight,
+        terrainHeight ? undefined : floorHere,
+      );
   state.thermalLift += (thermalLift - state.thermalLift) * (1 - Math.exp(-3.0 * dt));
 
   let soaringVy = 0;

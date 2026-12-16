@@ -2504,16 +2504,19 @@ export function createHero(
     });
     return airlinerRigPromise;
   };
+  let lastEagleHudKey = '';
   const emitFlightHud = (force = false) => {
     if (!opts.onFlightHud) return;
     if (!birdFlying) {
+      lastEagleHudKey = '';
       opts.onFlightHud(null);
       return;
     }
     const nowMs = performance.now();
     if (!force && nowMs - lastFlightHudMs < 85) return;
-    lastFlightHudMs = nowMs;
     if (flightVehicle === 'airliner' && airlinerState && airlinerMod) {
+      lastFlightHudMs = nowMs;
+      lastEagleHudKey = '';
       const g = airlinerLastGuidance;
       opts.onFlightHud({
         flying: true,
@@ -2552,12 +2555,19 @@ export function createHero(
       return;
     }
     const st = birdState;
-    const floorHere = st ? birdSurfaceAt(st.x, st.z) : 40;
+    const eaglePhase = st?.phase ?? 'flying';
+    const lift = st?.thermalLift ?? 0;
+    const liftBucket = lift >= 0.55 ? Math.round(lift * 10) : 0;
+    const hudKey = `${eaglePhase}:${liftBucket}:${airlinerLoadingItami ? 1 : 0}`;
+    if (!force && hudKey === lastEagleHudKey) return;
+    lastFlightHudMs = nowMs;
+    lastEagleHudKey = hudKey;
+    const floorHere = st ? (groundAt ? groundAt(st.x, st.z) : 40) : 40;
     opts.onFlightHud({
       flying: true,
       vehicle: 'eagle',
-      eaglePhase: st?.phase ?? 'flying',
-      eagleThermalLift: st?.thermalLift ?? 0,
+      eaglePhase,
+      eagleThermalLift: lift,
       airlinerPhase: 'flying',
       speedMps: st?.speed ?? 0,
       speedKt: (st?.speed ?? 0) * 1.943844,
@@ -3976,6 +3986,7 @@ export function createHero(
         inputDt,
         birdSurfaceAt,
         travelBounds,
+        groundAt ?? undefined,
       );
       stepBirdChaseCamera(
         birdChase,
@@ -3992,12 +4003,11 @@ export function createHero(
       const effectsAllowed = !reduced && adaptiveQuality.tier > 0;
       birdRig?.update(birdState, inputDt, birdSurfaceAt, reduced, camera.position, effectsAllowed ? 1 : 0);
 
-      const aglSurface = Math.max(0, birdState.y - birdSurfaceAt(birdState.x, birdState.z));
       const targetStreaks = effectsAllowed && birdState.phase !== 'landed'
         ? computeWindStreakIntensity({
             speed: birdState.speed,
             boostBlend: birdState.boostBlend,
-            agl: aglSurface,
+            agl: Math.max(0, birdState.y - birdSurfaceAt(birdState.x, birdState.z)),
             cloudRush: birdCloudVeil,
           })
         : 0;
