@@ -102,6 +102,9 @@ export function createEnv() {
     uPlanarPlaneY: { value: 0 },
     uPlanarTol: { value: 4.5 },
     uPlanarVP: { value: new THREE.Matrix4() },
+    /** Live ICAO PAPI reference eye (player airliner world position) and active toggle (0 = static scenic 2R/2W, 1 = live glide-slope PAPI). */
+    uPapiEye: { value: new THREE.Vector3() },
+    uPapiActive: { value: 0 },
   };
 }
 

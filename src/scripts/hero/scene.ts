@@ -130,8 +130,20 @@ import {
   stepBirdFlight,
   type BirdChaseCameraState,
   type BirdFlightState,
+  type EagleFlightPhase,
 } from './bird-flight';
-import { buildBirdRig, type BirdRig } from './bird-model';
+import type { BirdRig } from './bird-model';
+import type { WarmupPriority } from './shader-compile';
+import type {
+  AirlinerCameraMode,
+  AirlinerChaseCameraState,
+  AirlinerFlightState,
+  AirlinerPhase,
+  ApproachGuidance,
+  FlapsSetting,
+  TouchdownReport,
+} from './airliner-flight';
+import type { PlayerAirlinerRig } from './airliner-model';
 import {
   capMagnitude,
   createSpaceMouseInput,
@@ -188,6 +200,41 @@ export interface HeroTelemetry {
   kelvin: number | null;
 }
 
+export type FlightVehicle = 'eagle' | 'airliner';
+
+export interface FlightHudSnapshot {
+  flying: boolean;
+  vehicle: FlightVehicle;
+  eaglePhase: EagleFlightPhase;
+  eagleThermalLift: number;
+  airlinerPhase: AirlinerPhase;
+  speedMps: number;
+  speedKt: number;
+  altitudeAglM: number;
+  altitudeAslM: number;
+  verticalSpeedMps: number;
+  verticalSpeedFpm: number;
+  throttle: number;
+  flaps: FlapsSetting;
+  gearDown: boolean;
+  stallWarning: boolean;
+  gearWarning: boolean;
+  assistEnabled: boolean;
+  cameraMode: AirlinerCameraMode;
+  runwayRemainingM: number;
+  touchdown: TouchdownReport | null;
+  approach: {
+    runwayLabel: string;
+    distToThresholdM: number;
+    glideSlopeDots: number;
+    localizerDots: number;
+    papiWhiteLeftToRight: [boolean, boolean, boolean, boolean];
+    inApproachCone: boolean;
+    overRunway: boolean;
+  } | null;
+  loadingItami: boolean;
+}
+
 export interface HeroOptions extends HeroLoadingCallbacks {
   lang?: 'ja' | 'en';
   requestedOpening?: string | null;
@@ -208,6 +255,7 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   onAreaLoading?:(loading:boolean)=>void;
   onExplore?:(exploring:boolean)=>void;
   onBirdFlight?:(flying:boolean)=>void;
+  onFlightHud?:(snapshot: FlightHudSnapshot | null)=>void;
   onSpaceMouse?: (status: SpaceMouseStatus, settings: SpaceMouseSettings) => void;
   /** A map destination was selected. */
   onAction?: (destination: HeroDestination) => void;
@@ -257,7 +305,17 @@ export function createHero(
   setBirdFlight(enabled: boolean, handoverToExplore?: boolean): void;
   setBirdSpeed(mult: number): void;
   setBirdBoost(held: boolean): void;
+  setFlightBrake(held: boolean): void;
+  triggerFlightTakeoff(): void;
+  setFlightVehicle(vehicle: FlightVehicle): Promise<void>;
+  startItamiApproach(runwayId?: 'itm-32L' | 'itm-32R'): Promise<void>;
+  setAirlinerThrottle(value: number): void;
+  cycleAirlinerFlaps(): void;
+  toggleAirlinerGear(): void;
+  setAirlinerAssist(enabled: boolean): void;
+  toggleAirlinerCamera(): void;
   readonly flying: boolean;
+  readonly vehicle: FlightVehicle;
   setTouchMove(forward: number, side: number, up: number, fast: boolean): void;
   setAnglePreset(preset: 'top' | 'oblique' | 'auto'): void;
   setAltitudePreset(preset: AltitudePreset): void;
@@ -522,12 +580,13 @@ export function createHero(
   let regionalCity:Awaited<ReturnType<typeof import('./regional-city').regionalCity>>|undefined;
   const expoAnchor=toLocal(EXPO.lat,EXPO.lon);
   let expo:ReturnType<typeof import('./regional-expo').expoGrounds>|undefined;
-  const prepare = (object: THREE.Object3D) => Promise.all([
-    post.prepare(object),
-    shadow.prepare(object),
+  const prepareWithPriority = (object: THREE.Object3D, priority: WarmupPriority = 'normal') => Promise.all([
+    post.prepare(object, priority),
+    shadow.prepare(object, priority),
   ]).catch(error => {
     console.warn('Scene shaders will compile on first draw', error);
   });
+  const prepare = (object: THREE.Object3D) => prepareWithPriority(object, 'normal');
   // Serialize GPU buffer/texture commits for streamed regional models so arriving at a dense city
   // never uploads multiple heavy tiles, landmarks and orthophotos inside the same frame.
   const flightUploadOptions = {
@@ -566,6 +625,19 @@ export function createHero(
   let kyotoLamps:THREE.Object3D|undefined;
   let bonfirePoints: THREE.Points | undefined;
   let ensureRegionalGround:(()=>Promise<void>)|undefined;
+  let airportsPromise: Promise<void> | null = null;
+  const ensureAirports = (groundFn: (x: number, z: number) => number, priority: WarmupPriority = 'normal') =>
+    (airportsPromise ??= (async () => {
+      const { buildKansaiAirportsAsync } = await import('./airports');
+      const airports = await buildKansaiAirportsAsync(env, groundFn);
+      releaseObjectGeometriesOnUpload(airports);
+      await prepareWithPriority(airports, priority);
+      freezeStaticObject(airports);
+      staticCuller.register(airports);
+      scene.add(airports);
+    })().catch((error) => {
+      console.warn('Kansai airports unavailable', error);
+    }));
   let flightRequest=0;
   let waitingForGround=false;
   let travelBounds:Box=[-34000,-19000,13000,20000];
@@ -1949,9 +2021,6 @@ export function createHero(
     // and never evicts precompiled regional shaders before streamed districts/landmarks arrive.
     const retainedWarmupMaterials: THREE.Material[] = [];
     schedulePostOpenUpgrade(async () => {
-      const rig = ensureBirdRig();
-      rig.setVisible(false);
-      await birdRigReady;
       ensurePrecipitation();
       if (!renderer.extensions.has('KHR_parallel_shader_compile')) {
         void (async () => {
@@ -1975,11 +2044,11 @@ export function createHero(
           const lm = createLandmarkNightWarmupGroup(env);
           retainedWarmupMaterials.push(biwa.material, fw.material, regCity.material, regGround.material, ...lm.materials);
           try {
-            await prepare(biwa.mesh);
-            await prepare(fw.points);
-            await prepare(regCity.mesh);
-            await prepare(regGround.mesh);
-            await prepare(lm.group);
+            await prepareWithPriority(biwa.mesh, 'idle');
+            await prepareWithPriority(fw.points, 'idle');
+            await prepareWithPriority(regCity.mesh, 'idle');
+            await prepareWithPriority(regGround.mesh, 'idle');
+            await prepareWithPriority(lm.group, 'idle');
           } finally {
             biwa.disposeGeometry();
             fw.disposeGeometry();
@@ -2249,13 +2318,7 @@ export function createHero(
           scene.add(osakaWater);
           waterReflection.registerWater(osakaWater);
           await waitForFlight();
-          const {buildKansaiAirportsAsync}=await import('./airports');
-          const airports=await buildKansaiAirportsAsync(env,result.ground);
-          releaseObjectGeometriesOnUpload(airports);
-          await prepare(airports);
-          freezeStaticObject(airports);
-          staticCuller.register(airports);
-          scene.add(airports);
+          await ensureAirports(result.ground, 'normal');
           await waitForFlight();
           const {buildOsakaLandmarksAsync,inLandmarkTreeExclusion}=await import('./osaka-landmarks');
           landmarkTreeExclusionFn=inLandmarkTreeExclusion;
@@ -2267,7 +2330,9 @@ export function createHero(
           staticCuller.register(osakaIcons);
           scene.add(osakaIcons);shadow.invalidate(false);
           refreshForest([[-32360, 34980, -27360, 39980], [-100, 31800, 6900, 37800]]);
-        })().catch(error=>console.warn('Regional ensembles unavailable',error));
+        })().catch(error=>{
+          console.warn('Regional ensembles unavailable',error);
+        });
         void import('./regional-fireworks').then(({regionalFireworks})=>{
           updateFireworks=regionalFireworks(scene,env,result.ground,!!opts.reducedMotion,prepare);
         }).catch(error=>console.warn('Regional fireworks unavailable',error));
@@ -2634,14 +2699,27 @@ export function createHero(
   } | null = null;
   const zoom = createViewZoom();
   let baseFov = camera.fov;
+  let flightVehicle: FlightVehicle = 'eagle';
   let birdState: BirdFlightState | null = null;
   let birdChase: BirdChaseCameraState | null = null;
   let birdRig: BirdRig | null = null;
   let birdSpeedMult = BIRD_SPEED_DEFAULT;
   let birdTouchBoost = false;
+  let birdTouchBrake = false;
+  let birdTakeoffQueued = false;
   let birdFovResidual = 0;
   let birdCloudVeil = 0;
   let birdWindStreaks = 0;
+  let airlinerMod: typeof import('./airliner-flight') | null = null;
+  let airlinerState: AirlinerFlightState | null = null;
+  let airlinerChase: AirlinerChaseCameraState | null = null;
+  let airlinerRig: PlayerAirlinerRig | null = null;
+  let airlinerRigPromise: Promise<{ mod: typeof import('./airliner-flight'); rig: PlayerAirlinerRig }> | null = null;
+  let airlinerAssist = coarse;
+  let airlinerLoadingItami = false;
+  let airlinerLastGuidance: ApproachGuidance | null = null;
+  let flightSwitchGen = 0;
+  let lastFlightHudMs = 0;
   let birdPointerSteer: {
     id: number;
     originX: number;
@@ -2658,16 +2736,138 @@ export function createHero(
   };
   let birdRigReady: Promise<unknown> | null = null;
   const ensureBirdRig = () => {
-    if (!birdRig) {
-      const rig = buildBirdRig(env);
-      birdRig = rig;
-      birdRigReady = prepare(rig.group).then(() => {
-        if (birdRig === rig && !rig.group.parent) scene.add(rig.group);
-      });
+    if (!birdRig && !birdRigReady) {
+      birdRigReady = import('./bird-model')
+        .then(({ buildBirdRig }) => {
+          const rig = buildBirdRig(env);
+          birdRig = rig;
+          rig.setVisible(birdFlying && flightVehicle === 'eagle');
+          if (birdState) rig.update(birdState, 0, birdSurfaceAt, Boolean(opts.reducedMotion));
+          birdRigReady = prepare(rig.group).then(() => {
+            if (birdRig === rig && !rig.group.parent) scene.add(rig.group);
+            rig.setVisible(birdFlying && flightVehicle === 'eagle');
+            mustPaint = true;
+          });
+          return birdRigReady;
+        })
+        .catch((err) => {
+          birdRigReady = null;
+          console.warn('Eagle model unavailable', err);
+        });
     }
     return birdRig;
   };
-  const currentBirdFov = () => (opts.reducedMotion ? 0 : birdFlying && birdChase ? birdChase.fovOffset : birdFovResidual);
+  // Strictly lazy-loaded: nothing airliner-related downloads, builds, or compiles until the user picks 旅客機.
+  const ensureAirliner = () => {
+    if (airlinerMod && airlinerRig) {
+      return Promise.resolve({ mod: airlinerMod, rig: airlinerRig });
+    }
+    airlinerRigPromise ??= Promise.all([import('./airliner-flight'), import('./airliner-model')]).then(
+      async ([flightModule, modelModule]) => {
+        airlinerMod = flightModule;
+        const rig = modelModule.buildPlayerAirlinerRig(env);
+        airlinerRig = rig;
+        await prepareWithPriority(rig.group, 'high');
+        if (airlinerRig === rig && !rig.group.parent) scene.add(rig.group);
+        return { mod: flightModule, rig };
+      },
+    ).catch((err) => {
+      airlinerRigPromise = null;
+      throw err;
+    });
+    return airlinerRigPromise;
+  };
+  let lastEagleHudKey = '';
+  const emitFlightHud = (force = false) => {
+    if (!opts.onFlightHud) return;
+    if (!birdFlying) {
+      lastEagleHudKey = '';
+      opts.onFlightHud(null);
+      return;
+    }
+    const nowMs = performance.now();
+    if (!force && nowMs - lastFlightHudMs < 85) return;
+    if (flightVehicle === 'airliner' && airlinerState && airlinerMod) {
+      lastFlightHudMs = nowMs;
+      lastEagleHudKey = '';
+      const g = airlinerLastGuidance;
+      opts.onFlightHud({
+        flying: true,
+        vehicle: 'airliner',
+        eaglePhase: 'flying',
+        eagleThermalLift: 0,
+        airlinerPhase: airlinerState.phase,
+        speedMps: airlinerState.speed,
+        speedKt: airlinerMod.mpsToKnots(airlinerState.speed),
+        altitudeAglM: airlinerState.wheelAgl,
+        altitudeAslM: airlinerState.y,
+        verticalSpeedMps: airlinerState.verticalSpeedMps,
+        verticalSpeedFpm: airlinerMod.mpsToFpm(airlinerState.verticalSpeedMps),
+        throttle: airlinerState.throttle,
+        flaps: airlinerState.flaps,
+        gearDown: airlinerState.gearDown,
+        stallWarning: airlinerState.stallWarning,
+        gearWarning: airlinerState.gearWarning,
+        assistEnabled: airlinerState.assistEnabled,
+        cameraMode: airlinerState.cameraMode,
+        runwayRemainingM: airlinerState.runwayRemainingM,
+        touchdown: airlinerState.touchdown,
+        approach: g
+          ? {
+              runwayLabel: g.runway.label,
+              distToThresholdM: g.distToThresholdM,
+              glideSlopeDots: g.glideSlopeDots,
+              localizerDots: g.localizerDots,
+              papiWhiteLeftToRight: g.papiWhiteLeftToRight,
+              inApproachCone: g.inApproachCone,
+              overRunway: g.overRunway,
+            }
+          : null,
+        loadingItami: airlinerLoadingItami,
+      });
+      return;
+    }
+    const st = birdState;
+    const eaglePhase = st?.phase ?? 'flying';
+    const lift = st?.thermalLift ?? 0;
+    const liftBucket = lift >= 0.55 ? Math.round(lift * 10) : 0;
+    const hudKey = `${eaglePhase}:${liftBucket}:${airlinerLoadingItami ? 1 : 0}`;
+    if (!force && hudKey === lastEagleHudKey) return;
+    lastFlightHudMs = nowMs;
+    lastEagleHudKey = hudKey;
+    const floorHere = st ? (groundAt ? groundAt(st.x, st.z) : 40) : 40;
+    opts.onFlightHud({
+      flying: true,
+      vehicle: 'eagle',
+      eaglePhase,
+      eagleThermalLift: lift,
+      airlinerPhase: 'flying',
+      speedMps: st?.speed ?? 0,
+      speedKt: (st?.speed ?? 0) * 1.943844,
+      altitudeAglM: st ? Math.max(0, st.y - floorHere) : 0,
+      altitudeAslM: st?.y ?? 0,
+      verticalSpeedMps: st?.vy ?? 0,
+      verticalSpeedFpm: (st?.vy ?? 0) * 196.85,
+      throttle: 0,
+      flaps: 0,
+      gearDown: false,
+      stallWarning: false,
+      gearWarning: false,
+      assistEnabled: airlinerAssist,
+      cameraMode: 'chase',
+      runwayRemainingM: 0,
+      touchdown: null,
+      approach: null,
+      loadingItami: airlinerLoadingItami,
+    });
+  };
+  const currentBirdFov = () => {
+    if (opts.reducedMotion) return 0;
+    if (!birdFlying) return birdFovResidual;
+    if (flightVehicle === 'airliner' && airlinerChase) return airlinerChase.fovOffset;
+    if (birdChase) return birdChase.fovOffset;
+    return 0;
+  };
   const updateZoom = () => { camera.fov = zoom.fov(baseFov) + currentBirdFov(); camera.updateProjectionMatrix(); updatePointScale(); };
   const lookDrag = rotation.state;
   // Lift applied to an orbiting eye this frame, eased so terrain and tree crowns crossing the
@@ -3039,7 +3239,7 @@ export function createHero(
   window.addEventListener('pagehide', onPageHide);
   const keys=new Set<string>();
   const touchMove={forward:0,side:0,up:0,fast:false};
-  const clearKeys=()=>{ heldPointers.clear(); idleCamera.pause(); keys.clear(); touchMove.forward=touchMove.side=touchMove.up=0; touchMove.fast=false; birdTouchBoost=false; birdPointerSteer=null; el.classList.remove('is-dragging'); clearExploreMotion(); freeEase=null; };
+  const clearKeys=()=>{ heldPointers.clear(); idleCamera.pause(); keys.clear(); touchMove.forward=touchMove.side=touchMove.up=0; touchMove.fast=false; birdTouchBoost=false; birdTouchBrake=false; birdTakeoffQueued=false; birdPointerSteer=null; el.classList.remove('is-dragging'); clearExploreMotion(); freeEase=null; };
   window.addEventListener('blur',clearKeys);
   document.addEventListener('visibilitychange',()=>{if(document.hidden)clearKeys();});
   el.addEventListener('keydown',e=>{
@@ -3048,7 +3248,7 @@ export function createHero(
       e.preventDefault();keys.add(e.code);
     }
   });
-  const BIRD_KEYS = new Set(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','ShiftLeft','ShiftRight','Space']);
+  const BIRD_KEYS = new Set(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','ShiftLeft','ShiftRight','Space','KeyB','KeyX','KeyQ','KeyE','KeyF','KeyG','KeyV']);
   window.addEventListener('keydown', (e) => {
     if (!birdFlying || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     const t = e.target;
@@ -3057,6 +3257,18 @@ export function createHero(
     if (e.code === 'Space' && t instanceof HTMLElement && t.closest('button, a')) return;
     if (BIRD_KEYS.has(e.code)) {
       e.preventDefault();
+      if (!e.repeat && flightVehicle === 'airliner' && airlinerState) {
+        if (e.code === 'KeyF') {
+          airlinerState.flaps = airlinerState.flaps === 0 ? 15 : airlinerState.flaps === 15 ? 30 : 0;
+          emitFlightHud(true);
+        } else if (e.code === 'KeyG' && airlinerState.phase === 'flying') {
+          airlinerState.gearDown = !airlinerState.gearDown;
+          emitFlightHud(true);
+        } else if (e.code === 'KeyV') {
+          airlinerState.cameraMode = airlinerState.cameraMode === 'chase' ? 'cockpit' : 'chase';
+          emitFlightHud(true);
+        }
+      }
       keys.add(e.code);
     }
   });
@@ -3071,7 +3283,7 @@ export function createHero(
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (birdPointerSteer && e.pointerId !== birdPointerSteer.id) return;
     const target = e.target as Element | null;
-    if (target?.closest('.bird-hud, .bird-boost-btn, .views, .spot-nav, .sky-chip, .sky-toggle, a, input, select, textarea')) return;
+    if (target?.closest('.bird-hud, .bird-boost-btn, .bird-brake-btn, .flight-approach-hud, .flight-touchdown-card, .views, .spot-nav, .sky-chip, .sky-toggle, a, input, select, textarea')) return;
     if (target?.closest('button') && !target.closest('.pin-trigger')) return;
     birdPointerSteer = { id: e.pointerId, originX: e.clientX, originY: e.clientY, steerX: 0, steerY: 0 };
     el.classList.add('is-dragging');
@@ -3908,7 +4120,7 @@ export function createHero(
         shadow.setRegion(shadowRegion(VIEW, camera.position, true));
       }
       emitRideState(snapshot);
-    } else if (birdFlying && birdState && birdChase) {
+    } else if (birdFlying && flightVehicle === 'airliner' && airlinerState && airlinerChase && airlinerMod) {
       orbitLift = null;
       const pressed = (...codes: string[]) => (codes.some((code) => keys.has(code)) ? 1 : 0);
       const steerX = THREE.MathUtils.clamp(
@@ -3921,7 +4133,114 @@ export function createHero(
         -1,
         1,
       );
+      const throttleUp = Boolean(pressed('ShiftLeft', 'ShiftRight', 'Space', 'KeyE')) || birdTouchBoost;
+      const throttleDown = Boolean(pressed('KeyQ'));
+      const brake = Boolean(pressed('KeyB', 'KeyX')) || birdTouchBrake;
+      const reduced = Boolean(opts.reducedMotion);
+
+      if (birdTakeoffQueued) {
+        birdTakeoffQueued = false;
+        if (airlinerState.phase === 'stopped' || airlinerState.phase === 'rollout') {
+          airlinerMod.beginAirlinerTakeoff(airlinerState, groundAt ?? (() => 12));
+        }
+      }
+
+      const rawCloud = estimateCloudDensityAt(
+        airlinerState,
+        clouds.weather,
+        [clouds.uniforms.uWind.value.x, clouds.uniforms.uWind.value.y],
+      );
+      const targetVeil = reduced ? 0 : rawCloud;
+      const veilRate = targetVeil > birdCloudVeil ? 3.2 : 2.2;
+      birdCloudVeil += (targetVeil - birdCloudVeil) * (1 - Math.exp(-veilRate * inputDt));
+      if (birdCloudVeil < 0.003 && targetVeil === 0) birdCloudVeil = 0;
+
+      const stepRes = airlinerMod.stepAirlinerFlight(
+        airlinerState,
+        { steerX, steerY, throttleUp, throttleDown, brake, assist: airlinerAssist },
+        inputDt,
+        birdSurfaceAt,
+        groundAt ?? (() => 12),
+        travelBounds,
+      );
+      airlinerLastGuidance = stepRes.guidance;
+
+      airlinerMod.stepAirlinerChaseCamera(
+        airlinerChase,
+        airlinerState,
+        inputDt,
+        birdSurfaceAt,
+        reduced,
+      );
+
+      setNearPlane(airlinerState.cameraMode === 'cockpit' ? 1.4 : BIRD_NEAR);
+      camera.position.set(airlinerChase.x, airlinerChase.y, airlinerChase.z);
+      lastTarget.set(airlinerChase.lookX, airlinerChase.lookY, airlinerChase.lookZ);
+      airlinerRig?.update(airlinerState, inputDt, reduced);
+
+      // Drive live ICAO PAPI lights on the runways from exact airliner world position
+      env.uPapiActive.value = 1;
+      env.uPapiEye.value.set(airlinerState.x, airlinerState.y, airlinerState.z);
+
+      birdWindStreaks *= Math.exp(-6 * inputDt);
+      if (birdWindStreaks < 0.004) birdWindStreaks = 0;
+      post.windStreaks.value = birdWindStreaks;
+      post.cloudVeil.value = birdCloudVeil;
+
+      const lookDx = airlinerChase.lookX - airlinerChase.x;
+      const lookDy = airlinerChase.lookY - airlinerChase.y;
+      const lookDz = airlinerChase.lookZ - airlinerChase.z;
+      const lookLen = Math.hypot(lookDx, lookDy, lookDz) || 1;
+      const camYaw = Math.atan2(lookDx / lookLen, -lookDz / lookLen) / RAD;
+      const camPitch = Math.asin(THREE.MathUtils.clamp(lookDy / lookLen, -1, 1)) / RAD;
+      const up = cameraUpVector(camYaw, camPitch, airlinerChase.rollDeg);
+      camera.up.set(up.x, up.y, up.z);
+      if (Math.abs(camera.fov - (zoom.fov(baseFov) + currentBirdFov())) > 0.005) {
+        updateZoom();
+      }
+
+      birdPosVec.set(airlinerState.x, airlinerState.y, airlinerState.z);
+      followForest?.(birdPosVec, airlinerState.yawDeg);
+      if (now >= nextAreaCheck) {
+        ensureCityRegion?.(birdPosVec, airlinerState.yawDeg);
+        ensureNearbyRegionalPhotos?.(birdPosVec);
+        nextAreaCheck = now + 250;
+      }
+      const agl = Math.max(12, airlinerState.y - (groundAt ? groundAt(airlinerState.x, airlinerState.z) : 40));
+      const moved = freeCenter.distanceTo(birdPosVec);
+      const threshold = recenterThreshold(agl);
+      if (moved > threshold) recenterPending = true;
+      if ((moved > threshold && now - lastRecenterAt > 450) || ((recenterPending || moved > 600) && now - lastRecenterAt > 450)) {
+        freeCenter.copy(birdPosVec);
+        lastRecenterAt = now;
+        recenterPending = false;
+        terrainRecenter?.(birdPosVec, true);
+        prefetchCityRegion?.({
+          x: airlinerState.x + Math.sin(airlinerState.yawDeg * RAD) * 1800,
+          z: airlinerState.z - Math.cos(airlinerState.yawDeg * RAD) * 1800,
+        });
+        shadow.setRegion(shadowRegion(VIEW, birdPosVec, true));
+      }
+      emitFlightHud(airlinerState.justTouchedDown);
+      mustPaint = true;
+    } else if (birdFlying && birdState && birdChase) {
+      orbitLift = null;
+      env.uPapiActive.value = 0;
+      const pressed = (...codes: string[]) => (codes.some((code) => keys.has(code)) ? 1 : 0);
+      const steerX = THREE.MathUtils.clamp(
+        pressed('KeyD', 'ArrowRight') - pressed('KeyA', 'ArrowLeft') + (birdPointerSteer?.steerX ?? 0),
+        -1,
+        1,
+      );
+      const steerY = THREE.MathUtils.clamp(
+        pressed('KeyS', 'ArrowDown') - pressed('KeyW', 'ArrowUp') + (birdPointerSteer?.steerY ?? 0),
+        -1,
+        1,
+      );
       const boost = Boolean(pressed('ShiftLeft', 'ShiftRight', 'Space')) || birdTouchBoost;
+      const brake = Boolean(pressed('KeyB', 'KeyX')) || birdTouchBrake;
+      const takeoff = birdTakeoffQueued;
+      birdTakeoffQueued = false;
       const reduced = Boolean(opts.reducedMotion);
       const rawCloud = estimateCloudDensityAt(
         birdState,
@@ -3933,12 +4252,14 @@ export function createHero(
       birdCloudVeil += (targetVeil - birdCloudVeil) * (1 - Math.exp(-veilRate * inputDt));
       if (birdCloudVeil < 0.003 && targetVeil === 0) birdCloudVeil = 0;
 
+      const prevEaglePhase = birdState.phase;
       stepBirdFlight(
         birdState,
-        { steerX, steerY, boost, speedMult: birdSpeedMult, cloudRush: birdCloudVeil },
+        { steerX, steerY, boost, brake, takeoff, speedMult: birdSpeedMult, cloudRush: birdCloudVeil },
         inputDt,
         birdSurfaceAt,
         travelBounds,
+        groundAt ?? undefined,
       );
       stepBirdChaseCamera(
         birdChase,
@@ -3949,17 +4270,17 @@ export function createHero(
         birdCloudVeil,
       );
 
+      setNearPlane(birdState.perchBlend > 0.15 ? 1.6 : BIRD_NEAR);
       camera.position.set(birdChase.x, birdChase.y, birdChase.z);
       lastTarget.set(birdChase.lookX, birdChase.lookY, birdChase.lookZ);
       const effectsAllowed = !reduced && adaptiveQuality.tier > 0;
       birdRig?.update(birdState, inputDt, birdSurfaceAt, reduced, camera.position, effectsAllowed ? 1 : 0);
 
-      const aglSurface = Math.max(0, birdState.y - birdSurfaceAt(birdState.x, birdState.z));
-      const targetStreaks = effectsAllowed
+      const targetStreaks = effectsAllowed && birdState.phase !== 'landed'
         ? computeWindStreakIntensity({
             speed: birdState.speed,
             boostBlend: birdState.boostBlend,
-            agl: aglSurface,
+            agl: Math.max(0, birdState.y - birdSurfaceAt(birdState.x, birdState.z)),
             cloudRush: birdCloudVeil,
           })
         : 0;
@@ -3980,7 +4301,7 @@ export function createHero(
         updateZoom();
       }
 
-      // Reuse the exact free-explore streaming pipeline around the flying bird.
+      // Reuse the exact free-explore streaming pipeline around the flying eagle.
       birdPosVec.set(birdState.x, birdState.y, birdState.z);
       followForest?.(birdPosVec, birdState.yawDeg);
       if (now >= nextAreaCheck) {
@@ -4003,6 +4324,7 @@ export function createHero(
         });
         shadow.setRegion(shadowRegion(VIEW, birdPosVec, true));
       }
+      emitFlightHud(birdState.phase !== prevEaglePhase);
       mustPaint = true;
     } else if(exploring){
       orbitLift = null;
@@ -4345,11 +4667,22 @@ export function createHero(
       zoom.reset();
       birdFovResidual = 0;
 
+      flightSwitchGen++;
+      flightVehicle = 'eagle';
+      airlinerState = null;
+      airlinerChase = null;
+      airlinerLastGuidance = null;
+      airlinerLoadingItami = false;
+      airlinerRig?.setVisible(false);
+      env.uPapiActive.value = 0;
+
       birdState = createInitialBirdState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, birdSpeedMult);
       birdChase = createBirdChaseCamera(prevPos, prevDir, prevVel, birdState, birdSurfaceAt);
       const rig = ensureBirdRig();
-      rig.setVisible(true);
-      rig.update(birdState, 0, birdSurfaceAt, Boolean(opts.reducedMotion));
+      if (rig) {
+        rig.setVisible(true);
+        rig.update(birdState, 0, birdSurfaceAt, Boolean(opts.reducedMotion));
+      }
 
       birdFlying = true;
       setNearPlane(BIRD_NEAR);
@@ -4369,33 +4702,48 @@ export function createHero(
       el.tabIndex = 0;
       el.focus({ preventScroll: true });
       opts.onBirdFlight?.(true);
+      emitFlightHud(true);
       labels?.invalidateLayout();
       mustPaint = true;
       opts.onBuilt?.();
       return;
     }
 
-    // Exit bird flight; optionally hand over smoothly to free-explore at the current pose & velocity.
+    // Exit flight; optionally hand over smoothly to free-explore at the current pose & velocity.
+    flightSwitchGen++;
     const exitPos = camera.position.clone();
     const exitDir = lastTarget.clone().sub(camera.position);
     if (exitDir.lengthSq() < 1e-6) exitDir.set(0, 0, -1);
     else exitDir.normalize();
     const exitYaw = Math.atan2(exitDir.x, -exitDir.z) / RAD;
     const exitPitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(exitDir.y, -1, 1)) / RAD, -85, 85);
-    const exitVx = birdChase ? birdChase.vx : (birdState?.vx ?? 0);
-    const exitVz = birdChase ? birdChase.vz : (birdState?.vz ?? 0);
-    birdFovResidual = opts.reducedMotion ? 0 : (birdChase?.fovOffset ?? 0);
+    const activeChase = flightVehicle === 'airliner' ? airlinerChase : birdChase;
+    const activeState = flightVehicle === 'airliner' ? airlinerState : birdState;
+    const exitVx = activeChase ? activeChase.vx : (activeState?.vx ?? 0);
+    const exitVz = activeChase ? activeChase.vz : (activeState?.vz ?? 0);
+    birdFovResidual = opts.reducedMotion ? 0 : (activeChase?.fovOffset ?? 0);
 
     birdFlying = false;
     if (postOpenUpgrades.length) setTimeout(drainPostOpenUpgrades, 0);
+    flightVehicle = 'eagle';
     birdState = null;
     birdChase = null;
+    airlinerState = null;
+    airlinerChase = null;
+    airlinerLastGuidance = null;
+    if (airlinerLoadingItami) {
+      airlinerLoadingItami = false;
+      opts.onAreaLoading?.(false);
+    }
     clearKeys();
     birdRig?.setVisible(false);
+    airlinerRig?.setVisible(false);
+    env.uPapiActive.value = 0;
     setNearPlane(DEFAULT_NEAR);
     camera.up.set(0, 1, 0);
     freeRoll = 0;
     opts.onBirdFlight?.(false);
+    emitFlightHud(true);
 
     if (handoverToExplore) {
       resetLook();
@@ -4616,9 +4964,10 @@ export function createHero(
     },
     getShareState(): ViewShareState {
       const freeActive = exploring || birdFlying;
-      const freePos = birdFlying && birdState ? birdState : freePosition;
-      const freeYaw = birdFlying && birdState ? birdState.yawDeg : freeBearing + lookDrag.yaw;
-      const freeTilt = birdFlying && birdState ? birdState.pitchDeg : THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -85, 85);
+      const activeFlight = flightVehicle === 'airliner' ? airlinerState : birdState;
+      const freePos = birdFlying && activeFlight ? activeFlight : freePosition;
+      const freeYaw = birdFlying && activeFlight ? activeFlight.yawDeg : freeBearing + lookDrag.yaw;
+      const freeTilt = birdFlying && activeFlight ? activeFlight.pitchDeg : THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -85, 85);
       return {
         v: mode === 'campus' ? 'campus' : view,
         m: freeActive ? 'free' : mode,
@@ -4655,7 +5004,163 @@ export function createHero(
     setBirdBoost(held) {
       birdTouchBoost = birdFlying && Boolean(held);
     },
+    setFlightBrake(held) {
+      birdTouchBrake = birdFlying && Boolean(held);
+    },
+    triggerFlightTakeoff() {
+      if (!birdFlying) return;
+      birdTakeoffQueued = true;
+      mustPaint = true;
+    },
+    async setFlightVehicle(nextVehicle) {
+      if (!birdFlying) setBirdFlightInternal(true);
+      if (flightVehicle === nextVehicle) {
+        emitFlightHud(true);
+        return;
+      }
+      const gen = ++flightSwitchGen;
+      const prevPos = camera.position.clone();
+      const prevDir = lastTarget.clone().sub(camera.position);
+      if (prevDir.lengthSq() < 1e-6) prevDir.set(0, 0, -1);
+      else prevDir.normalize();
+      const prevYaw = Math.atan2(prevDir.x, -prevDir.z) / RAD;
+      const prevPitch = Math.asin(THREE.MathUtils.clamp(prevDir.y, -1, 1)) / RAD;
+
+      if (nextVehicle === 'eagle') {
+        const prevVel = airlinerChase ? { vx: airlinerChase.vx, vy: airlinerChase.vy, vz: airlinerChase.vz } : { vx: 0, vy: 0, vz: 0 };
+        flightVehicle = 'eagle';
+        airlinerState = null;
+        airlinerChase = null;
+        airlinerLastGuidance = null;
+        airlinerRig?.setVisible(false);
+        env.uPapiActive.value = 0;
+        birdState = createInitialBirdState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, birdSpeedMult);
+        birdChase = createBirdChaseCamera(prevPos, prevDir, prevVel, birdState, birdSurfaceAt);
+        const rig = ensureBirdRig();
+        if (rig) {
+          rig.setVisible(true);
+          rig.update(birdState, 0, birdSurfaceAt, Boolean(opts.reducedMotion));
+        }
+        setNearPlane(BIRD_NEAR);
+        emitFlightHud(true);
+        mustPaint = true;
+        return;
+      }
+
+      // Switch to Airliner: lazy-load & compile 787 rig only now!
+      warmRegionalOnInteract?.();
+      const { mod, rig } = await ensureAirliner();
+      if (!birdFlying || gen !== flightSwitchGen) return;
+      const prevVel = birdChase ? { vx: birdChase.vx, vy: birdChase.vy, vz: birdChase.vz } : { vx: 0, vy: 0, vz: 0 };
+      flightVehicle = 'airliner';
+      birdRig?.setVisible(false);
+      birdState = null;
+      birdChase = null;
+      airlinerState = mod.createAirlinerCruiseState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, airlinerAssist);
+      airlinerChase = mod.createAirlinerChaseCamera(prevPos, prevDir, prevVel, airlinerState, birdSurfaceAt, false);
+      airlinerLastGuidance = mod.findBestRunwayGuidance(airlinerState, groundAt ?? (() => 12), null);
+      rig.setVisible(true);
+      rig.update(airlinerState, 0, Boolean(opts.reducedMotion));
+      env.uPapiActive.value = 1;
+      env.uPapiEye.value.set(airlinerState.x, airlinerState.y, airlinerState.z);
+      setNearPlane(BIRD_NEAR);
+      emitFlightHud(true);
+      mustPaint = true;
+    },
+    async startItamiApproach(runwayId = 'itm-32L') {
+      if (!birdFlying) setBirdFlightInternal(true);
+      const gen = ++flightSwitchGen;
+      airlinerLoadingItami = true;
+      opts.onAreaLoading?.(true);
+      emitFlightHud(true);
+      try {
+        warmRegionalOnInteract?.();
+        const [loaded] = await Promise.all([
+          ensureAirliner(),
+          !regional && ensureRegionalGround ? ensureRegionalGround() : Promise.resolve(),
+        ]);
+        if (regional) await ensureAirports(regional.ground, 'high');
+        if (!birdFlying || gen !== flightSwitchGen) return;
+
+        const { mod, rig } = loaded;
+        flightVehicle = 'airliner';
+        birdRig?.setVisible(false);
+        birdState = null;
+        birdChase = null;
+        clearKeys();
+        const prevCamMode = airlinerState?.cameraMode ?? 'chase';
+        const gFn = groundAt ?? (() => 12);
+        airlinerState = mod.createItamiApproachState(gFn, runwayId, mod.AIRLINER_FINAL_DIST_M, airlinerAssist, prevCamMode);
+        airlinerLastGuidance = mod.findBestRunwayGuidance(airlinerState, gFn, runwayId);
+        const fwd = viewForward(airlinerState.yawDeg, airlinerState.pitchDeg);
+        airlinerChase = mod.createAirlinerChaseCamera(
+          { x: airlinerState.x, y: airlinerState.y, z: airlinerState.z },
+          fwd,
+          { vx: airlinerState.vx, vy: airlinerState.vy, vz: airlinerState.vz },
+          airlinerState,
+          birdSurfaceAt,
+          true,
+        );
+        rig.setVisible(true);
+        rig.update(airlinerState, 0, Boolean(opts.reducedMotion));
+        camera.position.set(airlinerChase.x, airlinerChase.y, airlinerChase.z);
+        lastTarget.set(airlinerChase.lookX, airlinerChase.lookY, airlinerChase.lookZ);
+        env.uPapiActive.value = 1;
+        env.uPapiEye.value.set(airlinerState.x, airlinerState.y, airlinerState.z);
+        setNearPlane(airlinerState.cameraMode === 'cockpit' ? 1.4 : BIRD_NEAR);
+        updateZoom();
+
+        // Stream Itami terrain, Osaka buildings, orthophotos & sun shadows immediately around approach
+        freeCenter.set(airlinerState.x, airlinerState.y, airlinerState.z);
+        lastRecenterAt = performance.now();
+        recenterPending = false;
+        terrainRecenter?.(freeCenter, true);
+        followForest?.(freeCenter, airlinerState.yawDeg);
+        ensureCityRegion?.(freeCenter, airlinerState.yawDeg);
+        ensureNearbyRegionalPhotos?.(freeCenter);
+        shadow.setRegion(shadowRegion(VIEW, freeCenter, true));
+        nextAreaCheck = performance.now() + 200;
+        el.focus({ preventScroll: true });
+        mustPaint = true;
+      } finally {
+        if (gen === flightSwitchGen) {
+          airlinerLoadingItami = false;
+          opts.onAreaLoading?.(false);
+          emitFlightHud(true);
+        }
+      }
+    },
+    setAirlinerThrottle(value) {
+      if (airlinerState && Number.isFinite(value)) {
+        airlinerState.throttle = THREE.MathUtils.clamp(value, 0, 1);
+        emitFlightHud(true);
+      }
+    },
+    cycleAirlinerFlaps() {
+      if (!airlinerState) return;
+      airlinerState.flaps = airlinerState.flaps === 0 ? 15 : airlinerState.flaps === 15 ? 30 : 0;
+      emitFlightHud(true);
+      mustPaint = true;
+    },
+    toggleAirlinerGear() {
+      if (!airlinerState || airlinerState.phase !== 'flying') return;
+      airlinerState.gearDown = !airlinerState.gearDown;
+      emitFlightHud(true);
+      mustPaint = true;
+    },
+    setAirlinerAssist(enabled) {
+      airlinerAssist = Boolean(enabled);
+      if (airlinerState) airlinerState.assistEnabled = airlinerAssist;
+      emitFlightHud(true);
+    },
+    toggleAirlinerCamera() {
+      if (!airlinerState) return;
+      airlinerState.cameraMode = airlinerState.cameraMode === 'chase' ? 'cockpit' : 'chase';
+      emitFlightHud(true);
+      mustPaint = true;
+    },
     get flying() { return birdFlying; },
+    get vehicle() { return flightVehicle; },
     spaceMouse: {
       connect: () => {
         navlibError = null;
@@ -4943,7 +5448,10 @@ export function createHero(
           lastTrafficLights = trafficLights;
         }
       }
-      if (dt > 0 && !opts.reducedMotion) aircraft?.update(dt);
+      if (dt > 0 && !opts.reducedMotion) {
+        const avoidPos = birdFlying && flightVehicle === 'airliner' && airlinerState ? airlinerState : null;
+        aircraft?.update(dt, avoidPos);
+      }
       const half = Math.atan(Math.tan((camera.fov * RAD) / 2) * camera.aspect);
       camera.getWorldDirection(forward);
       if (userActive) {

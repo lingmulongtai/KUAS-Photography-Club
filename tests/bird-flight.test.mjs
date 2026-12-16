@@ -16,10 +16,13 @@ import {
   BIRD_SPEED_MAX,
   BIRD_SPEED_MIN,
   BIRD_YAW_RATE_DEG,
+  EAGLE_PERCH_HEIGHT,
   clampBirdSpeed,
   computeBirdBankRollDeg,
   computeBirdChaseTarget,
   computeBirdFovOffset,
+  computeEagleThermalLift,
+  computeEagleYawRateDeg,
   computeLowAltitudeRush,
   computeWindStreakIntensity,
   computeWingtipTrailIntensity,
@@ -291,4 +294,73 @@ test('wind streaks, low-altitude rush, and wingtip trails stay off at calm cruis
   assert.equal(computeWingtipTrailIntensity({ bankDeg: 5, boostBlend: 0, speed: BIRD_BASE_SPEED }), 0);
   assert.ok(computeWingtipTrailIntensity({ bankDeg: 38, boostBlend: 0, speed: 36 }) > 0.7);
   assert.ok(computeWingtipTrailIntensity({ bankDeg: 0, boostBlend: 1, speed: 55 }) > 0.7);
+});
+
+test('eagle soaring experiences gentle glide sink on flat ground and ridge lift near steep slopes', () => {
+  const flat = createInitialBirdState({ x: 0, y: 220, z: 0 }, 0, 0, flatGround, testBounds);
+  flat.y = 220;
+  const startY = flat.y;
+  for (let i = 0; i < 180; i++) {
+    stepBirdFlight(flat, { steerX: 0, steerY: 0, boost: false, speedMult: 1 }, 1 / 60, flatGround, testBounds);
+  }
+  assert.ok(flat.y < startY - 1.2 && flat.y > startY - 5.5, `expected gentle glide sink, lost ${(startY - flat.y).toFixed(2)} m`);
+
+  // Steep mountain slope (grade 0.45) produces positive ridge lift
+  const ridge = (x, _z) => 40 + Math.max(0, x) * 0.45;
+  const lift = computeEagleThermalLift(200, ridge(200, 0) + 90, 0, 20, ridge);
+  assert.ok(lift > 1.2, `expected ridge lift > 1.2 m/s over mountain slope, got ${lift}`);
+  assert.equal(computeEagleThermalLift(0, 140, 0, 0, flatGround), 0);
+});
+
+test('steep eagle bank induces slight nose-down tendency and reactive wing/tail posture', () => {
+  const banking = createInitialBirdState({ x: 0, y: 260, z: 0 }, 0, 0, flatGround, testBounds);
+  for (let i = 0; i < 120; i++) {
+    stepBirdFlight(banking, { steerX: 1, steerY: 0, boost: false, speedMult: 1 }, 1 / 60, flatGround, testBounds);
+  }
+  assert.ok(banking.pitchDeg < -1.0 && banking.pitchDeg > -4.0, `expected subtle nose-down in steep bank, got ${banking.pitchDeg}`);
+  assert.ok(banking.tailFan > 0.55, `expected fanned tail in steep turn, got ${banking.tailFan}`);
+  assert.ok(Math.abs(computeEagleYawRateDeg(BIRD_BANK_MAX_DEG) - BIRD_YAW_RATE_DEG) < 1e-6);
+
+  const diving = createInitialBirdState({ x: 0, y: 600, z: 0 }, 0, 0, flatGround, testBounds);
+  for (let i = 0; i < 90; i++) {
+    stepBirdFlight(diving, { steerX: 0, steerY: -1, boost: false, speedMult: 1.5 }, 1 / 60, flatGround, testBounds);
+  }
+  assert.ok(diving.diveTuck > 0.75, `expected tucked wings in dive, got ${diving.diveTuck}`);
+});
+
+test('eagle flares, lands onto ground/rooftop without clipping, stands perched, and takes off on flap', () => {
+  const rooftop = (x, z) => (Math.abs(x) < 60 && Math.abs(z) < 180 ? 75 : 40);
+  const eagle = createInitialBirdState({ x: 0, y: 100, z: 120 }, 0, 0, rooftop, testBounds);
+  eagle.x = 0;
+  eagle.z = 110;
+  eagle.y = rooftop(0, 110) + 18;
+  const cam = createBirdChaseCamera({ x: 0, y: eagle.y + 2, z: eagle.z + 12 }, { x: 0, y: 0, z: -1 }, { vx: 0, vy: 0, vz: 0 }, eagle, rooftop);
+
+  let sawFlare = false;
+  let maxCamStep = 0;
+  for (let i = 0; i < 600; i++) {
+    const prevCamX = cam.x, prevCamY = cam.y, prevCamZ = cam.z;
+    stepBirdFlight(eagle, { steerX: 0, steerY: 0, boost: false, brake: true, speedMult: 1 }, 1 / 60, rooftop, testBounds);
+    stepBirdChaseCamera(cam, eagle, 1 / 60, rooftop, false);
+    if (i > 10) {
+      maxCamStep = Math.max(maxCamStep, Math.hypot(cam.x - prevCamX, cam.y - prevCamY, cam.z - prevCamZ));
+    }
+    if (eagle.phase === 'flaring') sawFlare = true;
+    const surf = rooftop(eagle.x, eagle.z);
+    assert.ok(eagle.y >= surf + EAGLE_PERCH_HEIGHT - 1e-4, `eagle clipped surface: y=${eagle.y} vs surf=${surf}`);
+    if (eagle.phase === 'landed' && eagle.perchBlend > 0.9) break;
+  }
+
+  assert.ok(sawFlare, 'expected eagle to enter flaring phase before touchdown');
+  assert.equal(eagle.phase, 'landed', `expected eagle to land, got ${eagle.phase}`);
+  assert.equal(eagle.speed, 0);
+  assert.ok(eagle.perchBlend > 0.85, `expected perched wing fold, got ${eagle.perchBlend}`);
+  assert.ok(maxCamStep < 1.2, `expected smooth chase camera during landing transition, maxStep=${maxCamStep.toFixed(2)}`);
+
+  // Trigger takeoff via boost/flap and verify return to flying above clearance
+  for (let i = 0; i < 240; i++) {
+    stepBirdFlight(eagle, { steerX: 0, steerY: 0, boost: i < 90, brake: false, speedMult: 1 }, 1 / 60, rooftop, testBounds);
+  }
+  assert.equal(eagle.phase, 'flying', `expected eagle to resume flying after takeoff, got ${eagle.phase}`);
+  assert.ok(eagle.y - rooftop(eagle.x, eagle.z) >= BIRD_MIN_CLEARANCE, 'expected eagle safely above clearance after takeoff');
 });

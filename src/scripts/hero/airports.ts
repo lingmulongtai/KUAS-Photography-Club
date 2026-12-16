@@ -379,7 +379,8 @@ function pushRunway(
       const across = papiSide * (halfW + 16 + p * 7.5);
       pushBox(b, f, papiAlong, across, y, 2.2, 2.8, 1.1, [0.18, 0.19, 0.20]);
       const papiCol: RGB = p < 2 ? [1.0, 0.08, 0.05] : [1.0, 0.98, 0.90];
-      addLight(b, toWorld(f, papiAlong, across, y + 1.45), papiCol, 5.6, 0.5);
+      // Encode PAPI unit index p=0..3 (inner-most 3.50° -> outer-most 2.50°) into aPhase [0.42, 0.48, 0.54, 0.60]
+      addLight(b, toWorld(f, papiAlong, across, y + 1.45), papiCol, 5.6, 0.42 + p * 0.06);
     }
 
     // Approach Lighting System (ALSF-II): warm-white centerline barrettes + 300 m decision crossbar + vivid red side bars + cyan-white rabbit strobes
@@ -924,6 +925,8 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
       attribute float aPhase;
       uniform float uTime;
       uniform float uCity;
+      uniform vec3 uPapiEye;
+      uniform float uPapiActive;
       varying vec3 vColor;
       varying float vAlpha;
       void main(){
@@ -934,6 +937,8 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
         float nightGain = smoothstep(.02, .34, uCity);
         float pulse = 1.;
         float maxDist0 = 10000., maxDist1 = 26000.;
+        vec3 baseColor = aColor;
+        float sizeScale = 1.0;
         if (aPhase >= 3.9) {
           // Runway Guard Lights ("wig-wags"): crisp alternating golden-amber flash at taxiway holding points
           pulse = .22 + 1.38 * smoothstep(-.1, .55, sin(uTime * 5.2 + (aPhase - 4.0) * 6.28318));
@@ -942,7 +947,8 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
           // Sequenced ALSF-II cyan-white rabbit strobe sweeping rapidly toward threshold
           float wave = fract(uTime * 2.1 - (aPhase - 3.0));
           pulse = smoothstep(.0, .06, wave) * (1. - smoothstep(.06, .18, wave)) * 3.1;
-          nightGain = max(nightGain, .45);
+          nightGain = max(nightGain, uPapiActive > .5 ? .92 : .45);
+          sizeScale = uPapiActive > .5 ? 1.32 : 1.0;
         } else if (aPhase >= 1.9) {
           // Rotating emerald/white aerodrome beacon atop control tower
           pulse = .42 + 1.75 * pow(max(0., sin(uTime * 2.1)), 4.5);
@@ -953,15 +959,32 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
           nightGain = max(nightGain, .20);
           maxDist0 = 4500.;
           maxDist1 = 13500.;
-        } else if (aPhase >= 0.4) {
-          // PAPI remains distinctly visible even in overcast/daytime final approach!
-          nightGain = max(nightGain, .52);
+        } else if (aPhase >= 0.38) {
+          // Live ICAO PAPI during airliner flight: dynamically red/white vs 3.50°/3.17°/2.83°/2.50° thresholds!
+          if (uPapiActive > .5) {
+            float papiIdx = clamp(floor((aPhase - 0.39) / 0.06), 0.0, 3.0);
+            float thresh = 0.06116 - papiIdx * 0.00583;
+            vec3 toPlane = uPapiEye - wp.xyz;
+            float slope = toPlane.y / max(1.0, length(toPlane.xz));
+            float isWhite = smoothstep(thresh - 0.0018, thresh + 0.0018, slope);
+            baseColor = mix(vec3(1.0, 0.08, 0.04), vec3(1.0, 0.98, 0.90), isWhite) * 1.65;
+            nightGain = 1.0;
+            sizeScale = 2.45;
+          } else {
+            // PAPI remains distinctly visible even in overcast/daytime final approach!
+            nightGain = max(nightGain, .52);
+          }
+        } else if (uPapiActive > .5) {
+          // Keep runway edge, centerline, threshold and approach barrettes readable on daytime final approach.
+          nightGain = max(nightGain, .48);
+          sizeScale = 1.25;
         }
         // Attenuate distant additive point pileup so faraway airports (e.g. Kobe seen from KIX) sparkle cleanly without blooming white.
         float farAtten = mix(1.0, .14, smoothstep(3200., 13500., dist));
-        vColor = aColor * (.62 + .78 * nightGain) * farAtten;
+        vColor = baseColor * (.62 + .78 * nightGain) * farAtten;
         vAlpha = nightGain * pulse * (1. - smoothstep(maxDist0, maxDist1, dist));
-        gl_PointSize = clamp(aSize * 460. / dist + .75, 1.15, 7.8);
+        float minPx = (uPapiActive > .5 && aPhase >= 0.38 && aPhase < 0.9 && dist < 5000.) ? 3.8 : 1.15;
+        gl_PointSize = clamp(aSize * sizeScale * 460. / dist + .75, minPx, 14.5);
         gl_Position = vAlpha > .01 ? projectionMatrix * mv : vec4(2., 2., 2., 1.);
       }
     `,

@@ -1,4 +1,4 @@
-import type { HeroMode, HeroStatus, HeroTelemetry, HeroView } from './scene';
+import type { FlightHudSnapshot, FlightVehicle, HeroMode, HeroStatus, HeroTelemetry, HeroView } from './scene';
 import {
   detectHeroQuality,
   parseQualityPreset,
@@ -658,8 +658,45 @@ export async function startHome(driver?: SceneDriver) {
   const birdSpeedVal = hero.querySelector<HTMLElement>('[data-bird-speed-val]');
   const birdExitBtn = hero.querySelector<HTMLButtonElement>('[data-bird-exit]');
   const birdBoostBtn = hero.querySelector<HTMLButtonElement>('[data-bird-boost]');
+  const birdBrakeBtn = hero.querySelector<HTMLButtonElement>('[data-bird-brake]');
+  const vehicleBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-flight-vehicle]'));
+  const eagleCtrls = hero.querySelector<HTMLElement>('[data-eagle-ctrls]');
+  const airlinerCtrls = hero.querySelector<HTMLElement>('[data-airliner-ctrls]');
+  const eagleLandBtn = hero.querySelector<HTMLButtonElement>('[data-eagle-land-btn]');
+  const eagleBadge = hero.querySelector<HTMLElement>('[data-eagle-badge]');
+  const itamiApproachBtn = hero.querySelector<HTMLButtonElement>('[data-itami-approach]');
+  const airlinerThrottleLabel = hero.querySelector<HTMLElement>('[data-throttle-label]');
+  const airlinerThrottleInput = hero.querySelector<HTMLInputElement>('[data-airliner-throttle]');
+  const airlinerThrottleVal = hero.querySelector<HTMLElement>('[data-throttle-val]');
+  const airlinerFlapsBtn = hero.querySelector<HTMLButtonElement>('[data-airliner-flaps]');
+  const airlinerGearBtn = hero.querySelector<HTMLButtonElement>('[data-airliner-gear]');
+  const airlinerCamBtn = hero.querySelector<HTMLButtonElement>('[data-airliner-cam]');
+  const airlinerAssistBtn = hero.querySelector<HTMLButtonElement>('[data-airliner-assist]');
+  const flightApproachHud = hero.querySelector<HTMLElement>('[data-flight-approach]');
+  const flightIlsRow = hero.querySelector<HTMLElement>('[data-flight-ils]');
+  const instSpdLbl = hero.querySelector<HTMLElement>('[data-inst-spd-lbl]');
+  const instAltLbl = hero.querySelector<HTMLElement>('[data-inst-alt-lbl]');
+  const instVsiLbl = hero.querySelector<HTMLElement>('[data-inst-vsi-lbl]');
+  const instSpd = hero.querySelector<HTMLElement>('[data-inst-spd]');
+  const instAlt = hero.querySelector<HTMLElement>('[data-inst-alt]');
+  const instVsi = hero.querySelector<HTMLElement>('[data-inst-vsi]');
+  const instStall = hero.querySelector<HTMLElement>('[data-inst-stall]');
+  const instGearWarn = hero.querySelector<HTMLElement>('[data-inst-gear-warn]');
+  const instLoading = hero.querySelector<HTMLElement>('[data-inst-loading]');
+  const instRwy = hero.querySelector<HTMLElement>('[data-inst-rwy]');
+  const instLocNeedle = hero.querySelector<HTMLElement>('[data-inst-loc]');
+  const instGsNeedle = hero.querySelector<HTMLElement>('[data-inst-gs]');
+  const papiDots = Array.from(hero.querySelectorAll<HTMLElement>('[data-papi-dot]'));
+  const flightTouchdownCard = hero.querySelector<HTMLElement>('[data-flight-touchdown]');
+  const tdGradeEl = hero.querySelector<HTMLElement>('[data-td-grade]');
+  const tdMetaEl = hero.querySelector<HTMLElement>('[data-td-meta]');
+  const tdActionsEl = hero.querySelector<HTMLElement>('[data-td-actions]');
+  const flightTakeoffBtn = hero.querySelector<HTMLButtonElement>('[data-flight-takeoff]');
+  const itamiRetryBtn = hero.querySelector<HTMLButtonElement>('[data-itami-retry]');
   const BIRD_SPEED_KEY = 'kuas-bird-speed-v1';
   let birdActive = false;
+  let lastFlightSnap: FlightHudSnapshot | null = null;
+  let throttleDragging = false;
   let birdSpeed = (() => {
     try {
       const raw = localStorage.getItem(BIRD_SPEED_KEY);
@@ -671,18 +708,218 @@ export async function startHome(driver?: SceneDriver) {
     if (birdSpeedInput) birdSpeedInput.value = birdSpeed.toFixed(1);
     if (birdSpeedVal) birdSpeedVal.textContent = `×${birdSpeed.toFixed(1)}`;
   };
+  const setHidden = (el: HTMLElement | null | undefined, hide: boolean) => {
+    if (el && el.hidden !== hide) el.hidden = hide;
+  };
+  const setText = (el: HTMLElement | null | undefined, text: string) => {
+    if (el && el.textContent !== text) el.textContent = text;
+  };
+  const setAttr = (el: Element | null | undefined, name: string, value: string) => {
+    if (el && el.getAttribute(name) !== value) el.setAttribute(name, value);
+  };
+  const renderFlightHud = (snap: FlightHudSnapshot | null) => {
+    lastFlightSnap = snap;
+    const active = Boolean(snap && snap.flying);
+    const isAirliner = active && snap!.vehicle === 'airliner';
+    if (hero.classList.contains('is-airliner') !== isAirliner) {
+      hero.classList.toggle('is-airliner', isAirliner);
+    }
+    const nextVehicle = isAirliner ? 'airliner' : 'eagle';
+    if (birdHud && birdHud.dataset.vehicle !== nextVehicle) birdHud.dataset.vehicle = nextVehicle;
+    vehicleBtns.forEach((btn) => {
+      const v = btn.dataset.flightVehicle as FlightVehicle | undefined;
+      setAttr(btn, 'aria-pressed', String(active ? v === snap!.vehicle : v === 'eagle'));
+    });
+    setHidden(eagleCtrls, isAirliner);
+    setHidden(airlinerCtrls, !isAirliner);
+    setHidden(flightApproachHud, !isAirliner);
+
+    if (!active || !snap) {
+      setHidden(eagleBadge, true);
+      setHidden(flightTouchdownCard, true);
+      if (birdBrakeBtn) {
+        setHidden(birdBrakeBtn, true);
+        birdBrakeBtn.classList.remove('is-held');
+      }
+      return;
+    }
+
+    if (!isAirliner) {
+      setHidden(flightTouchdownCard, true);
+      const perched = snap.eaglePhase === 'landed';
+      const flaring = snap.eaglePhase === 'flaring';
+      if (eagleLandBtn) {
+        setText(
+          eagleLandBtn,
+          perched ? (en ? 'Take off' : '離陸') : (en ? 'Slow/Land' : '減速・着地'),
+        );
+        setAttr(eagleLandBtn, 'aria-pressed', String(flaring));
+      }
+      setText(birdBoostBtn, perched ? (en ? 'Take off' : '離陸') : (en ? 'Boost' : '加速'));
+      if (birdBrakeBtn) {
+        setHidden(birdBrakeBtn, perched);
+        setText(birdBrakeBtn, en ? 'Land' : '減速');
+      }
+      if (eagleBadge) {
+        if (perched) {
+          setText(eagleBadge, en ? 'Landed · Press Space or Take off' : '着地済み · Space / 離陸で飛び立つ');
+          setHidden(eagleBadge, false);
+        } else if (flaring) {
+          setText(eagleBadge, en ? 'Flaring to land…' : '着地アプローチ中…');
+          setHidden(eagleBadge, false);
+        } else if (snap.eagleThermalLift >= 0.55) {
+          setText(
+            eagleBadge,
+            en
+              ? `Ridge lift +${snap.eagleThermalLift.toFixed(1)} m/s`
+              : `上昇気流 +${snap.eagleThermalLift.toFixed(1)} m/s`,
+          );
+          setHidden(eagleBadge, false);
+        } else {
+          setHidden(eagleBadge, true);
+        }
+      }
+      return;
+    }
+
+    // Airliner HUD updates
+    setHidden(eagleBadge, true);
+    const thrPct = Math.round(snap.throttle * 100);
+    const thrStr = String(thrPct);
+    if (airlinerThrottleInput && !throttleDragging && airlinerThrottleInput.value !== thrStr) {
+      airlinerThrottleInput.value = thrStr;
+    }
+    setText(airlinerThrottleVal, `${thrPct}%`);
+    if (airlinerFlapsBtn) {
+      setText(airlinerFlapsBtn, `F${snap.flaps}`);
+      setAttr(airlinerFlapsBtn, 'aria-pressed', String(snap.flaps > 0));
+    }
+    if (airlinerGearBtn) {
+      setText(
+        airlinerGearBtn,
+        en
+          ? (snap.gearDown ? 'Gear DN' : 'Gear UP')
+          : (snap.gearDown ? '脚 DOWN' : '脚 UP'),
+      );
+      setAttr(airlinerGearBtn, 'aria-pressed', String(snap.gearDown));
+    }
+    if (airlinerCamBtn) {
+      setText(
+        airlinerCamBtn,
+        en
+          ? (snap.cameraMode === 'cockpit' ? 'Cockpit' : 'Chase')
+          : (snap.cameraMode === 'cockpit' ? '機首視点' : '追尾視点'),
+      );
+      setAttr(airlinerCamBtn, 'aria-pressed', String(snap.cameraMode === 'cockpit'));
+    }
+    setAttr(airlinerAssistBtn, 'aria-pressed', String(snap.assistEnabled));
+    setText(
+      birdBoostBtn,
+      snap.airlinerPhase === 'stopped'
+        ? (en ? 'Take off' : '離陸')
+        : (en ? 'THR+' : '出力+'),
+    );
+    if (birdBrakeBtn) {
+      setHidden(birdBrakeBtn, snap.airlinerPhase === 'stopped');
+      setText(birdBrakeBtn, en ? 'Brake' : 'ブレーキ');
+    }
+
+    setText(instSpd, `${Math.round(snap.speedKt)} kt`);
+    setText(instAlt, `${Math.round(snap.altitudeAglM)} m`);
+    if (instVsi) {
+      const fpm = Math.round(snap.verticalSpeedFpm / 10) * 10;
+      setText(instVsi, `${fpm >= 0 ? '+' : ''}${fpm} fpm`);
+    }
+    setHidden(instStall, !snap.stallWarning);
+    setHidden(instGearWarn, !snap.gearWarning);
+    setHidden(instLoading, !snap.loadingItami);
+
+    const app = snap.approach;
+    const showIls = Boolean(app && (app.inApproachCone || app.overRunway));
+    setHidden(flightIlsRow, !showIls);
+    if (showIls && app) {
+      if (instRwy) {
+        const distTxt = app.overRunway
+          ? (en ? `RWY ${Math.round(snap.runwayRemainingM)}m left` : `残 ${Math.round(snap.runwayRemainingM)}m`)
+          : app.distToThresholdM >= 1000
+            ? `${(app.distToThresholdM / 1000).toFixed(1)} km`
+            : `${Math.round(app.distToThresholdM)} m`;
+        setText(instRwy, `${app.runwayLabel} · ${distTxt}`);
+      }
+      if (instLocNeedle) {
+        const nextLeft = `${(50 + Math.max(-2.5, Math.min(2.5, app.localizerDots)) * 18).toFixed(1)}%`;
+        if (instLocNeedle.style.left !== nextLeft) instLocNeedle.style.left = nextLeft;
+      }
+      if (instGsNeedle) {
+        const nextLeft = `${(50 + Math.max(-2.5, Math.min(2.5, app.glideSlopeDots)) * 18).toFixed(1)}%`;
+        if (instGsNeedle.style.left !== nextLeft) instGsNeedle.style.left = nextLeft;
+      }
+      papiDots.forEach((dot, idx) => {
+        const white = Boolean(app.papiWhiteLeftToRight[idx]);
+        if (dot.classList.contains('is-white') !== white) dot.classList.toggle('is-white', white);
+      });
+    }
+
+    // Touchdown & rollout scorecard
+    const td = snap.touchdown;
+    const showTd = Boolean(td && (snap.airlinerPhase === 'rollout' || snap.airlinerPhase === 'stopped' || !td.gearWasDown));
+    setHidden(flightTouchdownCard, !showTd);
+    if (showTd && td) {
+      const gradeMap = {
+        butter: en ? 'Butter Landing!' : 'ソフトランディング！',
+        good: en ? 'Smooth Landing' : 'グッドランディング',
+        hard: en ? 'Hard Landing' : 'ハードランディング',
+        rough: !td.gearWasDown
+          ? (en ? 'Gear Up — Go Around!' : '脚未展開 — やり直し')
+          : (en ? 'Too Steep — Go Around' : '進入過大 — やり直し'),
+      } as const;
+      setText(tdGradeEl, gradeMap[td.grade]);
+      if (tdMetaEl) {
+        const sinkStr = `-${td.sinkMps.toFixed(1)} m/s (-${Math.round(td.sinkFpm)} fpm)`;
+        const errStr = en ? `CL ±${td.centerlineErrM.toFixed(1)} m` : `中心誤差 ${td.centerlineErrM.toFixed(1)} m`;
+        const rollStr = snap.airlinerPhase === 'rollout'
+          ? (en ? ` · Braking ${Math.round(snap.speedKt)} kt` : ` · 減速中 ${Math.round(snap.speedKt)} kt`)
+          : snap.airlinerPhase === 'stopped'
+            ? (en ? ' · Stopped' : ' · 停止完了')
+            : '';
+        setText(tdMetaEl, `${td.runwayLabel} · ${sinkStr} · ${errStr}${rollStr}`);
+      }
+      setHidden(tdActionsEl, snap.airlinerPhase !== 'stopped' && snap.speedMps > 20 && td.gearWasDown);
+    }
+  };
   const syncBirdLabels = () => {
     const birdText = en ? 'Fly as a bird' : '鳥になって飛ぶ';
     if (birdToggleLabel) birdToggleLabel.textContent = birdText;
     else if (birdToggle) birdToggle.textContent = birdText;
-    if (birdHud) birdHud.setAttribute('aria-label', en ? 'Bird flight controls' : '鳥フライト操作');
+    if (birdHud) birdHud.setAttribute('aria-label', en ? 'Flight controls' : 'フライト操作');
     if (birdSpeedLabel) birdSpeedLabel.textContent = en ? 'Speed' : '速度';
     if (birdSpeedInput) birdSpeedInput.setAttribute('aria-label', en ? 'Flight speed multiplier' : '飛行速度倍率');
-    if (birdExitBtn) birdExitBtn.textContent = en ? 'Land' : '降りる';
+    if (birdExitBtn) birdExitBtn.textContent = en ? 'Exit' : '降りる';
     if (birdBoostBtn) {
       birdBoostBtn.textContent = en ? 'Boost' : '加速';
-      birdBoostBtn.setAttribute('aria-label', en ? 'Hold to boost' : '押している間は加速');
+      birdBoostBtn.setAttribute('aria-label', en ? 'Hold to boost or add thrust' : '押している間は加速・推力増加');
     }
+    if (birdBrakeBtn) {
+      birdBrakeBtn.textContent = en ? 'Brake' : '減速';
+      birdBrakeBtn.setAttribute('aria-label', en ? 'Hold to slow, flare, or brake' : '押している間は減速・着地・ブレーキ');
+    }
+    vehicleBtns.forEach((btn) => {
+      const v = btn.dataset.flightVehicle;
+      if (v === 'eagle') btn.textContent = en ? 'Eagle' : 'ワシ';
+      else if (v === 'airliner') btn.textContent = en ? 'Airliner' : '旅客機';
+    });
+    if (itamiApproachBtn) itamiApproachBtn.textContent = en ? 'Land at Itami' : '伊丹に着陸';
+    if (airlinerThrottleLabel) airlinerThrottleLabel.textContent = en ? 'THR' : '推力';
+    if (airlinerAssistBtn) airlinerAssistBtn.textContent = en ? 'Assist' : 'アシスト';
+    if (instSpdLbl) instSpdLbl.textContent = en ? 'SPD' : '速度';
+    if (instAltLbl) instAltLbl.textContent = en ? 'AGL' : '対地';
+    if (instVsiLbl) instVsiLbl.textContent = en ? 'V/S' : '昇降';
+    if (instStall) instStall.textContent = en ? 'STALL' : '失速注意';
+    if (instGearWarn) instGearWarn.textContent = en ? 'GEAR' : '脚未展開';
+    if (instLoading) instLoading.textContent = en ? 'Loading Itami…' : '伊丹空港を準備中…';
+    if (flightTakeoffBtn) flightTakeoffBtn.textContent = en ? 'Take off' : '離陸する';
+    if (itamiRetryBtn) itamiRetryBtn.textContent = en ? 'Retry Itami' : 'もう一度伊丹に着陸';
+    renderFlightHud(lastFlightSnap);
   };
   syncBirdSpeedUi();
   /* --- end bird flight UI state --- */
@@ -1170,10 +1407,12 @@ export async function startHome(driver?: SceneDriver) {
     hero.classList.remove('is-finishing-3d');
     removeRefraction();
     setSkyOpen(false);
-    hero.classList.remove('is-exploring', 'is-flying');
+    hero.classList.remove('is-exploring', 'is-flying', 'is-airliner');
     birdActive = false;
     if (birdHud) birdHud.hidden = true;
     if (birdBoostBtn) birdBoostBtn.hidden = true;
+    if (birdBrakeBtn) birdBrakeBtn.hidden = true;
+    renderFlightHud(null);
     hero.classList.add('is-ready', 'no-3d');
     syncSpaceMouseVisibility();
     exploreHelp.disabled = true;
@@ -1303,6 +1542,11 @@ export async function startHome(driver?: SceneDriver) {
             birdBoostBtn.hidden = !flying;
             birdBoostBtn.classList.remove('is-held');
           }
+          if (birdBrakeBtn) {
+            birdBrakeBtn.hidden = !flying;
+            birdBrakeBtn.classList.remove('is-held');
+          }
+          if (!flying) renderFlightHud(null);
           if (flying) {
             exploreGuideOpen = false;
             setSpaceMousePanelOpen(false);
@@ -1321,6 +1565,9 @@ export async function startHome(driver?: SceneDriver) {
           }
           syncPresetBar();
           demo?.invalidateLabels?.();
+        },
+        onFlightHud: (snap) => {
+          renderFlightHud(snap);
         },
         onAction: (target) => demo?.flyTo(target),
         onMode: setView,
@@ -1368,6 +1615,10 @@ export async function startHome(driver?: SceneDriver) {
             rideHud?.hidden ? null : rectOf(rideHud),
             birdHud?.hidden ? null : rectOf(birdHud),
             birdBoostBtn?.hidden ? null : rectOf(birdBoostBtn),
+            birdBrakeBtn?.hidden ? null : rectOf(birdBrakeBtn),
+            flightApproachHud?.hidden ? null : rectOf(flightApproachHud),
+            flightTouchdownCard?.hidden ? null : rectOf(flightTouchdownCard),
+            eagleBadge?.hidden ? null : rectOf(eagleBadge),
             card.hidden ? null : rectOf(card),
             spotCard.hidden ? null : rectOf(spotCard),
             rectOf(document.querySelector('.site-header')),
@@ -2199,6 +2450,83 @@ export async function startHome(driver?: SceneDriver) {
   birdSpeedInput?.addEventListener('pointerup', () => { birdSpeedInput.blur(); });
   birdSpeedInput?.addEventListener('change', () => { birdSpeedInput.blur(); });
   birdHud?.addEventListener('pointerdown', (e) => e.stopPropagation());
+  flightTouchdownCard?.addEventListener('pointerdown', (e) => e.stopPropagation());
+  vehicleBtns.forEach((btn) =>
+    btn.addEventListener('click', (e) => {
+      const v = btn.dataset.flightVehicle as FlightVehicle | undefined;
+      if (!demo || !v) return;
+      void demo.setFlightVehicle(v);
+      if (e.detail > 0) btn.blur();
+    }),
+  );
+  if (eagleLandBtn) {
+    const releaseEagleBrake = (e?: Event) => {
+      eagleLandBtn.classList.remove('is-held');
+      demo?.setFlightBrake(false);
+      if (e instanceof PointerEvent && eagleLandBtn.hasPointerCapture(e.pointerId)) {
+        eagleLandBtn.releasePointerCapture(e.pointerId);
+      }
+    };
+    eagleLandBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      if (lastFlightSnap?.vehicle === 'eagle' && lastFlightSnap.eaglePhase === 'landed') {
+        demo?.triggerFlightTakeoff();
+        return;
+      }
+      e.preventDefault();
+      try { eagleLandBtn.setPointerCapture(e.pointerId); } catch { /* synthetic event */ }
+      eagleLandBtn.classList.add('is-held');
+      demo?.setFlightBrake(true);
+    });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) {
+      eagleLandBtn.addEventListener(ev, releaseEagleBrake);
+    }
+    eagleLandBtn.addEventListener('click', (e) => {
+      if (lastFlightSnap?.vehicle === 'eagle' && lastFlightSnap.eaglePhase === 'landed') {
+        demo?.triggerFlightTakeoff();
+      }
+      if (e.detail > 0) eagleLandBtn.blur();
+    });
+  }
+  itamiApproachBtn?.addEventListener('click', (e) => {
+    if (!demo) return;
+    void demo.startItamiApproach('itm-32L');
+    if (e.detail > 0) itamiApproachBtn.blur();
+  });
+  itamiRetryBtn?.addEventListener('click', (e) => {
+    if (!demo) return;
+    void demo.startItamiApproach('itm-32L');
+    if (e.detail > 0) itamiRetryBtn.blur();
+  });
+  flightTakeoffBtn?.addEventListener('click', (e) => {
+    demo?.triggerFlightTakeoff();
+    if (e.detail > 0) flightTakeoffBtn.blur();
+  });
+  airlinerThrottleInput?.addEventListener('pointerdown', () => { throttleDragging = true; });
+  airlinerThrottleInput?.addEventListener('input', () => {
+    const pct = Number(airlinerThrottleInput.value);
+    if (airlinerThrottleVal) airlinerThrottleVal.textContent = `${Math.round(pct)}%`;
+    demo?.setAirlinerThrottle(pct / 100);
+  });
+  airlinerThrottleInput?.addEventListener('pointerup', () => { throttleDragging = false; airlinerThrottleInput.blur(); });
+  airlinerThrottleInput?.addEventListener('change', () => { throttleDragging = false; airlinerThrottleInput.blur(); });
+  airlinerFlapsBtn?.addEventListener('click', (e) => {
+    demo?.cycleAirlinerFlaps();
+    if (e.detail > 0) airlinerFlapsBtn.blur();
+  });
+  airlinerGearBtn?.addEventListener('click', (e) => {
+    demo?.toggleAirlinerGear();
+    if (e.detail > 0) airlinerGearBtn.blur();
+  });
+  airlinerCamBtn?.addEventListener('click', (e) => {
+    demo?.toggleAirlinerCamera();
+    if (e.detail > 0) airlinerCamBtn.blur();
+  });
+  airlinerAssistBtn?.addEventListener('click', (e) => {
+    const next = !(lastFlightSnap?.assistEnabled ?? false);
+    demo?.setAirlinerAssist(next);
+    if (e.detail > 0) airlinerAssistBtn.blur();
+  });
   if (birdBoostBtn) {
     const releaseBoost = (e?: Event) => {
       birdBoostBtn.classList.remove('is-held');
@@ -2210,12 +2538,38 @@ export async function startHome(driver?: SceneDriver) {
     birdBoostBtn.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (
+        (lastFlightSnap?.vehicle === 'eagle' && lastFlightSnap.eaglePhase === 'landed') ||
+        (lastFlightSnap?.vehicle === 'airliner' && lastFlightSnap.airlinerPhase === 'stopped')
+      ) {
+        demo?.triggerFlightTakeoff();
+        return;
+      }
       try { birdBoostBtn.setPointerCapture(e.pointerId); } catch { /* synthetic event */ }
       birdBoostBtn.classList.add('is-held');
       demo?.setBirdBoost(true);
     });
     for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) {
       birdBoostBtn.addEventListener(ev, releaseBoost);
+    }
+  }
+  if (birdBrakeBtn) {
+    const releaseBrake = (e?: Event) => {
+      birdBrakeBtn.classList.remove('is-held');
+      demo?.setFlightBrake(false);
+      if (e instanceof PointerEvent && birdBrakeBtn.hasPointerCapture(e.pointerId)) {
+        birdBrakeBtn.releasePointerCapture(e.pointerId);
+      }
+    };
+    birdBrakeBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      try { birdBrakeBtn.setPointerCapture(e.pointerId); } catch { /* synthetic event */ }
+      birdBrakeBtn.classList.add('is-held');
+      demo?.setFlightBrake(true);
+    });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) {
+      birdBrakeBtn.addEventListener(ev, releaseBrake);
     }
   }
   /* --- end bird flight UI events --- */
@@ -2398,9 +2752,13 @@ export async function startHome(driver?: SceneDriver) {
         (hero.classList.contains('is-exploring') || hero.classList.contains('is-flying')),
       );
 
+    let lastMinimapMobileTopPx = -1;
     const syncMinimapMobileTop = () => {
       if (!mobileExplore.matches) {
-        minimapEl.style.removeProperty('--minimap-mobile-top');
+        if (lastMinimapMobileTopPx !== -1) {
+          lastMinimapMobileTopPx = -1;
+          minimapEl.style.removeProperty('--minimap-mobile-top');
+        }
         return;
       }
       const controlsRect = heroControls?.getBoundingClientRect();
@@ -2408,12 +2766,37 @@ export async function startHome(driver?: SceneDriver) {
       const activeRect = controlsRect && controlsRect.height > 0 ? controlsRect : navRect;
       if (!activeRect || activeRect.height <= 0) return;
       const heroRect = hero.getBoundingClientRect();
-      const topPx = Math.max(96, Math.round(activeRect.bottom - heroRect.top + 12));
-      minimapEl.style.setProperty('--minimap-mobile-top', `${topPx}px`);
+      let bottomEdge = activeRect.bottom;
+      if (flightApproachHud && !flightApproachHud.hidden) {
+        const approachRect = flightApproachHud.getBoundingClientRect();
+        if (approachRect.height > 0) bottomEdge = Math.max(bottomEdge, approachRect.bottom);
+      }
+      const topPx = Math.max(96, Math.round(bottomEdge - heroRect.top + 10));
+      if (topPx !== lastMinimapMobileTopPx) {
+        lastMinimapMobileTopPx = topPx;
+        minimapEl.style.setProperty('--minimap-mobile-top', `${topPx}px`);
+      }
+    };
+
+    let lastFlightHudH = -1;
+    const syncFlightHudClearance = () => {
+      if (!mobileExplore.matches || !birdHud || birdHud.hidden) {
+        if (lastFlightHudH !== -1) {
+          lastFlightHudH = -1;
+          hero.style.removeProperty('--flight-hud-h');
+        }
+        return;
+      }
+      const h = Math.ceil(birdHud.getBoundingClientRect().height);
+      if (h > 0 && h !== lastFlightHudH) {
+        lastFlightHudH = h;
+        hero.style.setProperty('--flight-hud-h', `${h}px`);
+      }
     };
 
     const syncMinimapVisibility = () => {
       const show = canToggleMinimap() && !minimapUserHidden && heroVisible;
+      syncFlightHudClearance();
       if (show) {
         syncMinimapMobileTop();
         pushMinimapPose();
@@ -2431,13 +2814,33 @@ export async function startHome(driver?: SceneDriver) {
 
     window.addEventListener('resize', () => {
       if (minimapEl.classList.contains('is-visible')) syncMinimapMobileTop();
+      syncFlightHudClearance();
     });
+
+    const birdHudResizeObserver =
+      typeof ResizeObserver !== 'undefined' && birdHud
+        ? new ResizeObserver(syncFlightHudClearance)
+        : null;
+    if (birdHud) birdHudResizeObserver?.observe(birdHud);
 
     const minimapClassObserver =
       typeof MutationObserver !== 'undefined'
         ? new MutationObserver(syncMinimapVisibility)
         : null;
     minimapClassObserver?.observe(hero, { attributes: true, attributeFilter: ['class'] });
+    const approachHudObserver =
+      typeof MutationObserver !== 'undefined' && flightApproachHud
+        ? new MutationObserver(() => {
+            if (mobileExplore.matches && minimapEl.classList.contains('is-visible')) syncMinimapMobileTop();
+          })
+        : null;
+    if (flightApproachHud) {
+      approachHudObserver?.observe(flightApproachHud, {
+        attributes: true,
+        attributeFilter: ['hidden'],
+        subtree: true,
+      });
+    }
 
     document.addEventListener('home:language', () => {
       minimapEl.setAttribute('aria-label', hero.dataset.lang === 'en' ? 'Current location minimap' : '現在地ミニマップ');
@@ -2477,6 +2880,8 @@ export async function startHome(driver?: SceneDriver) {
         window.clearInterval(minimapTimer);
         minimapTimer = 0;
       }
+      birdHudResizeObserver?.disconnect();
+      approachHudObserver?.disconnect();
       minimapClassObserver?.disconnect();
       minimap.destroy();
     });

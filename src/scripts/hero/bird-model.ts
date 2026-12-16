@@ -4,67 +4,186 @@ import { ENV_GLSL, type Env } from './env';
 import { computeWingtipTrailIntensity, type BirdFlightState } from './bird-flight';
 
 const RAD = Math.PI / 180;
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
 type RGB = readonly [number, number, number];
 
-const SLATE_DARK: RGB = [0.16, 0.18, 0.22];
-const SLATE_MID: RGB = [0.27, 0.30, 0.35];
-const SLATE_LIGHT: RGB = [0.46, 0.49, 0.54];
-const IVORY: RGB = [0.87, 0.85, 0.80];
-const CREAM_BELLY: RGB = [0.78, 0.76, 0.71];
-const BEAK_GOLD: RGB = [0.86, 0.62, 0.22];
-const EYE_DARK: RGB = [0.05, 0.05, 0.06];
+// Golden Eagle (イヌワシ) plumage palette (calibrated linear RGB for ENV_GLSL HDR sunlight)
+const UMBER_DEEP: RGB = [0.045, 0.032, 0.022];
+const UMBER_DARK: RGB = [0.078, 0.052, 0.034];
+const UMBER_MANTLE: RGB = [0.125, 0.084, 0.052];
+const CHESTNUT: RGB = [0.185, 0.122, 0.070];
+const GOLDEN_NAPE: RGB = [0.42, 0.29, 0.11];
+const GOLDEN_CROWN: RGB = [0.34, 0.23, 0.095];
+const BUFF_UNDER: RGB = [0.22, 0.16, 0.105];
+const TAIL_BASE: RGB = [0.30, 0.25, 0.19];
+const BEAK_HORN: RGB = [0.075, 0.082, 0.095];
+const CERE_GOLD: RGB = [0.64, 0.46, 0.08];
+const EYE_AMBER: RGB = [0.68, 0.40, 0.06];
+const EYE_PUPIL: RGB = [0.015, 0.015, 0.02];
+const FOOT_GOLD: RGB = [0.54, 0.39, 0.09];
+const TALON_DARK: RGB = [0.030, 0.030, 0.035];
 
-function paintGeo(geo: THREE.BufferGeometry, rgb: RGB): THREE.BufferGeometry {
-  const nonIndexed = geo.index ? geo.toNonIndexed() : geo;
-  if (nonIndexed !== geo) geo.dispose();
-  if (nonIndexed.getAttribute('uv')) nonIndexed.deleteAttribute('uv');
-  const count = nonIndexed.getAttribute('position').count;
-  const cols = new Float32Array(count * 3);
-  for (let i = 0; i < count; i++) {
-    cols[i * 3] = rgb[0];
-    cols[i * 3 + 1] = rgb[1];
-    cols[i * 3 + 2] = rgb[2];
-  }
-  nonIndexed.setAttribute('aColor', new THREE.BufferAttribute(cols, 3));
-  return nonIndexed;
+// Bone indices matching uBones[8]
+const BONE_BODY = 0;
+const BONE_HEAD = 1;
+const BONE_L_INNER = 2;
+const BONE_L_OUTER = 3;
+const BONE_R_INNER = 4;
+const BONE_R_OUTER = 5;
+const BONE_TAIL = 6;
+const BONE_LEGS = 7;
+const BONE_COUNT = 8;
+
+// Bind-pose joint pivots (in eagle local space: -Z forward, +Y up, +X right)
+const PIVOT_HEAD = new THREE.Vector3(0, 0.085, -0.50);
+const PIVOT_L_SHLD = new THREE.Vector3(-0.14, 0.065, -0.09);
+const PIVOT_L_WRST = new THREE.Vector3(-0.76, 0.095, -0.10);
+const PIVOT_R_SHLD = new THREE.Vector3(0.14, 0.065, -0.09);
+const PIVOT_R_WRST = new THREE.Vector3(0.76, 0.095, -0.10);
+const PIVOT_TAIL = new THREE.Vector3(0, 0.035, 0.44);
+const PIVOT_LEGS = new THREE.Vector3(0, -0.105, 0.04);
+
+// Feather shader classes stored in aFeat.z
+const FEAT_BODY = 0;
+const FEAT_PRIMARY = 1;
+const FEAT_TAIL = 2;
+const FEAT_NAPE = 3;
+const FEAT_BEAK = 4;
+const FEAT_WING = 5;
+
+interface MeshAccum {
+  pos: number[];
+  col: number[];
+  bone: number[];
+  wgt: number[];
+  feat: number[];
 }
 
-/**
- * Loft a streamlined bird torso along Z (-Z forward, +Z tail), shading dorsal
- * surfaces in slate-charcoal and ventral surfaces in warm ivory for crisp
- * readability in both daylight sky and night city bounce.
- */
-function buildBodyGeometry(): THREE.BufferGeometry {
-  // [z, halfWidth, halfHeight, yCenter]
-  const stations: [number, number, number, number][] = [
-    [-0.50, 0.065, 0.055, 0.045],
-    [-0.38, 0.125, 0.115, 0.025],
-    [-0.20, 0.155, 0.135, 0.005],
-    [0.02, 0.145, 0.122, 0.000],
-    [0.24, 0.105, 0.088, 0.012],
-    [0.44, 0.058, 0.045, 0.024],
-    [0.54, 0.025, 0.020, 0.028],
-  ];
-  const segs = 12;
-  const pos: number[] = [];
-  const col: number[] = [];
+function makeAccum(): MeshAccum {
+  return { pos: [], col: [], bone: [], wgt: [], feat: [] };
+}
 
-  const rings = stations.map(([z, rx, ry, yc]) => {
-    const pts: [number, number, number, number][] = [];
+function pushVertex(
+  acc: MeshAccum,
+  p: readonly [number, number, number],
+  rgb: RGB,
+  b0: number,
+  b1: number,
+  w0: number,
+  u: number,
+  v: number,
+  kind: number,
+  param: number,
+) {
+  acc.pos.push(p[0], p[1], p[2]);
+  acc.col.push(rgb[0], rgb[1], rgb[2]);
+  acc.bone.push(b0, b1);
+  acc.wgt.push(w0, 1 - w0);
+  acc.feat.push(u, v, kind, param);
+}
+
+function finalizePart(acc: MeshAccum): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(acc.pos, 3));
+  geo.setAttribute('aColor', new THREE.Float32BufferAttribute(acc.col, 3));
+  geo.setAttribute('aBone', new THREE.Float32BufferAttribute(acc.bone, 2));
+  geo.setAttribute('aWeight', new THREE.Float32BufferAttribute(acc.wgt, 2));
+  geo.setAttribute('aFeat', new THREE.Float32BufferAttribute(acc.feat, 4));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function paintPrimitive(
+  raw: THREE.BufferGeometry,
+  rgb: RGB,
+  b0: number,
+  kind: number,
+  b1 = b0,
+  w0 = 1,
+  param = 0,
+): THREE.BufferGeometry {
+  const geo = raw.index ? raw.toNonIndexed() : raw;
+  if (geo !== raw) raw.dispose();
+  if (geo.getAttribute('uv')) geo.deleteAttribute('uv');
+  const posAttr = geo.getAttribute('position');
+  const n = posAttr.count;
+  const col = new Float32Array(n * 3);
+  const bone = new Float32Array(n * 2);
+  const wgt = new Float32Array(n * 2);
+  const feat = new Float32Array(n * 4);
+  for (let i = 0; i < n; i++) {
+    col[i * 3] = rgb[0];
+    col[i * 3 + 1] = rgb[1];
+    col[i * 3 + 2] = rgb[2];
+    bone[i * 2] = b0;
+    bone[i * 2 + 1] = b1;
+    wgt[i * 2] = w0;
+    wgt[i * 2 + 1] = 1 - w0;
+    feat[i * 4] = (posAttr.getX(i) + 1) * 0.5;
+    feat[i * 4 + 1] = (posAttr.getZ(i) + 1) * 0.5;
+    feat[i * 4 + 2] = kind;
+    feat[i * 4 + 3] = param;
+  }
+  geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+  geo.setAttribute('aBone', new THREE.BufferAttribute(bone, 2));
+  geo.setAttribute('aWeight', new THREE.BufferAttribute(wgt, 2));
+  geo.setAttribute('aFeat', new THREE.BufferAttribute(feat, 4));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Loft a muscular golden-eagle torso from neck collar to rump with dorsal/chestnut/ventral plumage shading. */
+function buildEagleTorso(): THREE.BufferGeometry {
+  // [z, halfWidth, halfHeight, yCenter, neckBlend]
+  const stations: [number, number, number, number, number][] = [
+    [-0.56, 0.088, 0.082, 0.078, 0.72],
+    [-0.44, 0.132, 0.125, 0.056, 0.35],
+    [-0.28, 0.185, 0.168, 0.025, 0.0],
+    [-0.10, 0.205, 0.180, 0.004, 0.0],
+    [0.08, 0.188, 0.162, 0.002, 0.0],
+    [0.24, 0.145, 0.124, 0.012, 0.0],
+    [0.38, 0.095, 0.078, 0.024, 0.0],
+    [0.50, 0.052, 0.042, 0.032, 0.0],
+    [0.58, 0.018, 0.016, 0.034, 0.0],
+  ];
+  const segs = 14;
+  const acc = makeAccum();
+
+  interface RingPt {
+    p: [number, number, number];
+    sa: number;
+    u: number;
+    v: number;
+    neckW: number;
+  }
+  const rings: RingPt[][] = stations.map(([z, rx, ry, yc, neckW], si) => {
+    const v = si / (stations.length - 1);
+    const pts: RingPt[] = [];
     for (let k = 0; k < segs; k++) {
       const a = (k / segs) * Math.PI * 2;
       const ca = Math.cos(a);
       const sa = Math.sin(a);
-      pts.push([ca * rx, yc + sa * ry, z, sa]);
+      // Slight raptor keel fullness along lower breast
+      const keel = sa < -0.2 ? (1 + (-sa - 0.2) * 0.14) : 1;
+      pts.push({
+        p: [ca * rx, yc + sa * ry * keel, z],
+        sa,
+        u: k / segs,
+        v,
+        neckW,
+      });
     }
     return pts;
   });
 
-  const colorFor = (sinY: number, z: number): RGB => {
-    if (sinY > 0.25) return z < -0.25 ? SLATE_LIGHT : SLATE_MID;
-    if (sinY > -0.15) return SLATE_LIGHT;
-    return z < 0.05 ? IVORY : CREAM_BELLY;
+  const colorAt = (sa: number, z: number): { rgb: RGB; kind: number } => {
+    if (z < -0.34 && sa > 0.12) return { rgb: GOLDEN_NAPE, kind: FEAT_NAPE };
+    if (z < -0.22 && sa > 0.25) return { rgb: CHESTNUT, kind: FEAT_BODY };
+    if (sa > 0.22) return { rgb: UMBER_MANTLE, kind: FEAT_BODY };
+    if (sa > -0.18) return { rgb: CHESTNUT, kind: FEAT_BODY };
+    return { rgb: z > 0.28 ? BUFF_UNDER : UMBER_DARK, kind: FEAT_BODY };
   };
 
   for (let i = 0; i < rings.length - 1; i++) {
@@ -73,113 +192,92 @@ function buildBodyGeometry(): THREE.BufferGeometry {
     const zMid = 0.5 * (stations[i][0] + stations[i + 1][0]);
     for (let k = 0; k < segs; k++) {
       const kn = (k + 1) % segs;
-      const a0 = r0[k];
-      const a1 = r0[kn];
-      const b0 = r1[k];
-      const b1 = r1[kn];
-      const sinAvg = 0.25 * (a0[3] + a1[3] + b0[3] + b1[3]);
-      const rgb = colorFor(sinAvg, zMid);
-      for (const v of [a0, a1, b1, a0, b1, b0]) {
-        pos.push(v[0], v[1], v[2]);
-        col.push(rgb[0], rgb[1], rgb[2]);
+      const a0 = r0[k], a1 = r0[kn], b0 = r1[k], b1 = r1[kn];
+      const saAvg = 0.25 * (a0.sa + a1.sa + b0.sa + b1.sa);
+      const { rgb, kind } = colorAt(saAvg, zMid);
+      for (const pt of [a0, a1, b1, a0, b1, b0]) {
+        const b1Idx = pt.neckW > 0.01 ? BONE_HEAD : BONE_BODY;
+        pushVertex(acc, pt.p, rgb, BONE_BODY, b1Idx, 1 - pt.neckW, pt.u, pt.v, kind, 0);
       }
     }
   }
-
-  const body = new THREE.BufferGeometry();
-  body.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  body.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
-  body.computeVertexNormals();
-
-  // Sculpted gently-forked tail fan (z = +0.38 .. +0.92)
-  const tailParts: THREE.BufferGeometry[] = [body];
-  const tailGeo = buildTailFanGeometry();
-  tailParts.push(tailGeo);
-
-  const merged = mergeGeometries(tailParts);
-  for (const p of tailParts) p.dispose();
-  return merged;
+  return finalizePart(acc);
 }
 
-function buildTailFanGeometry(): THREE.BufferGeometry {
-  // 5 span stations across the tail from left outer tip to right outer tip, with kite-like gentle fork
-  const xs = [-0.24, -0.12, 0, 0.12, 0.24];
-  const zLeads = [0.46, 0.42, 0.40, 0.42, 0.46];
-  const zTrails = [0.92, 0.87, 0.81, 0.87, 0.92];
-  const yOffsets = [0.032, 0.028, 0.025, 0.028, 0.032];
-  const thick = 0.014;
-
-  const pos: number[] = [];
-  const col: number[] = [];
-
-  const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number], rgb: RGB) => {
-    pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-    col.push(rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2]);
-  };
-
-  for (let i = 0; i < xs.length - 1; i++) {
-    const x0 = xs[i];
-    const x1 = xs[i + 1];
-    const outer = i === 0 || i === xs.length - 2;
-    const topCol = outer ? SLATE_LIGHT : SLATE_DARK;
-    const botCol = CREAM_BELLY;
-
-    const fl0: [number, number, number] = [x0, yOffsets[i] + thick * 0.5, zLeads[i]];
-    const fl1: [number, number, number] = [x1, yOffsets[i + 1] + thick * 0.5, zLeads[i + 1]];
-    const bl0: [number, number, number] = [x0, yOffsets[i], zTrails[i]];
-    const bl1: [number, number, number] = [x1, yOffsets[i + 1], zTrails[i + 1]];
-
-    const fl0b: [number, number, number] = [x0, yOffsets[i] - thick * 0.5, zLeads[i]];
-    const fl1b: [number, number, number] = [x1, yOffsets[i + 1] - thick * 0.5, zLeads[i + 1]];
-
-    // Top surface (+Y normal)
-    pushTri(fl0, bl0, bl1, topCol);
-    pushTri(fl0, bl1, fl1, topCol);
-    // Bottom surface (-Y normal)
-    pushTri(fl0b, bl1, bl0, botCol);
-    pushTri(fl0b, fl1b, bl1, botCol);
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/** Build head, pale nape, crown cap, dark eyes, and golden curved beak (mounted at neck pivot). */
-function buildHeadGeometry(): THREE.BufferGeometry {
+/** Build sculpted Golden Eagle head: golden hackles, proud supraorbital brow, yellow cere, hooked beak, amber eyes. */
+function buildEagleHead(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
+  const px = PIVOT_HEAD.x, py = PIVOT_HEAD.y, pz = PIVOT_HEAD.z;
 
-  const skull = new THREE.SphereGeometry(0.088, 12, 8);
-  skull.scale(0.88, 0.85, 1.28);
-  skull.translate(0, 0.025, -0.09);
-  parts.push(paintGeo(skull, IVORY));
+  // Feathered golden nape ruff connecting smoothly into neck
+  const nape = new THREE.SphereGeometry(0.105, 12, 8);
+  nape.scale(0.95, 0.92, 1.35);
+  nape.translate(px, py + 0.015, pz - 0.04);
+  parts.push(paintPrimitive(nape, GOLDEN_NAPE, BONE_HEAD, FEAT_NAPE));
 
-  const crown = new THREE.SphereGeometry(0.078, 10, 6);
-  crown.scale(0.82, 0.52, 1.20);
-  crown.translate(0, 0.056, -0.085);
-  parts.push(paintGeo(crown, SLATE_MID));
+  // Main cranium with golden crown
+  const skull = new THREE.SphereGeometry(0.095, 12, 8);
+  skull.scale(0.86, 0.84, 1.32);
+  skull.translate(px, py + 0.035, pz - 0.135);
+  parts.push(paintPrimitive(skull, GOLDEN_CROWN, BONE_HEAD, FEAT_NAPE));
 
-  // Tapered beak pointing along -Z with gentle downward hook
-  const upperBeak = new THREE.ConeGeometry(0.036, 0.16, 7);
-  upperBeak.rotateX(-Math.PI / 2 - 0.14);
-  upperBeak.scale(0.82, 0.78, 1);
-  upperBeak.translate(0, 0.012, -0.245);
-  parts.push(paintGeo(upperBeak, BEAK_GOLD));
+  // Darker facial mask around cheeks & chin
+  const face = new THREE.SphereGeometry(0.076, 10, 6);
+  face.scale(0.84, 0.72, 1.05);
+  face.translate(px, py + 0.018, pz - 0.195);
+  parts.push(paintPrimitive(face, UMBER_DARK, BONE_HEAD, FEAT_BODY));
 
+  // Characteristic fierce raptor supraorbital brow ridges above each eye
   for (const side of [-1, 1]) {
-    const eye = new THREE.SphereGeometry(0.017, 6, 6);
-    eye.translate(side * 0.066, 0.038, -0.145);
-    parts.push(paintGeo(eye, EYE_DARK));
+    const brow = new THREE.BoxGeometry(0.032, 0.018, 0.078);
+    brow.rotateZ(side * -0.22);
+    brow.rotateY(side * 0.14);
+    brow.translate(px + side * 0.062, py + 0.060, pz - 0.188);
+    parts.push(paintPrimitive(brow, GOLDEN_CROWN, BONE_HEAD, FEAT_NAPE));
+
+    // Piercing golden-amber eye & jet-black pupil
+    const iris = new THREE.SphereGeometry(0.021, 8, 6);
+    iris.translate(px + side * 0.064, py + 0.042, pz - 0.188);
+    parts.push(paintPrimitive(iris, EYE_AMBER, BONE_HEAD, FEAT_BEAK));
+
+    const pupil = new THREE.SphereGeometry(0.013, 6, 6);
+    pupil.translate(px + side * 0.074, py + 0.042, pz - 0.195);
+    parts.push(paintPrimitive(pupil, EYE_PUPIL, BONE_HEAD, FEAT_BEAK));
   }
+
+  // Vivid yellow cere (base of eagle beak)
+  const cere = new THREE.CylinderGeometry(0.032, 0.046, 0.062, 8);
+  cere.rotateX(-Math.PI / 2 - 0.06);
+  cere.scale(0.84, 0.92, 1);
+  cere.translate(px, py + 0.026, pz - 0.258);
+  parts.push(paintPrimitive(cere, CERE_GOLD, BONE_HEAD, FEAT_BEAK));
+
+  // Strongly hooked upper raptor culmen (2 segments: straight bridge + curved hook tip)
+  const beakMid = new THREE.CylinderGeometry(0.022, 0.034, 0.095, 8);
+  beakMid.rotateX(-Math.PI / 2 - 0.14);
+  beakMid.scale(0.76, 0.92, 1);
+  beakMid.translate(px, py + 0.016, pz - 0.318);
+  parts.push(paintPrimitive(beakMid, BEAK_HORN, BONE_HEAD, FEAT_BEAK));
+
+  const beakHook = new THREE.ConeGeometry(0.022, 0.092, 7);
+  beakHook.rotateX(-Math.PI / 2 - 0.68);
+  beakHook.scale(0.68, 0.88, 1);
+  beakHook.translate(px, py - 0.014, pz - 0.372);
+  parts.push(paintPrimitive(beakHook, BEAK_HORN, BONE_HEAD, FEAT_BEAK));
+
+  // Lower mandible
+  const jaw = new THREE.ConeGeometry(0.024, 0.088, 6);
+  jaw.rotateX(-Math.PI / 2 + 0.06);
+  jaw.scale(0.74, 0.56, 1);
+  jaw.translate(px, py - 0.002, pz - 0.300);
+  parts.push(paintPrimitive(jaw, BEAK_HORN, BONE_HEAD, FEAT_BEAK));
 
   const merged = mergeGeometries(parts);
   for (const p of parts) p.dispose();
   return merged;
 }
 
-interface WingSection {
+interface WingStation {
   x: number;
   y: number;
   zLead: number;
@@ -187,50 +285,63 @@ interface WingSection {
   thick: number;
   topCol: RGB;
   botCol: RGB;
+  b0: number;
+  b1: number;
+  w0: number;
+  spanU: number;
 }
 
-/** Loft a cambered avian wing segment across spanwise stations. */
-function buildWingSegment(sections: WingSection[]): THREE.BufferGeometry {
-  // Cambered avian airfoil profile [chordFrac 0..1, thicknessFrac, isTop]
+/** Loft a cambered soaring eagle wing with smooth joint weight blending & feathered trailing profile. */
+function buildWingLoft(stations: WingStation[], side: -1 | 1): THREE.BufferGeometry {
+  // 10-point thick cambered avian soaring airfoil [chordFrac 0..1, thicknessFrac, isTop]
   const profile: [number, number, boolean][] = [
-    [0.0, 0.0, true],
-    [0.16, 0.58, true],
-    [0.44, 0.62, true],
-    [0.76, 0.30, true],
-    [1.0, 0.0, false],
-    [0.72, -0.10, false],
-    [0.36, -0.18, false],
-    [0.12, -0.20, false],
+    [0.0, 0.02, true],
+    [0.10, 0.54, true],
+    [0.28, 0.72, true],
+    [0.54, 0.52, true],
+    [0.80, 0.24, true],
+    [1.0, -0.02, false],
+    [0.78, -0.08, false],
+    [0.50, -0.14, false],
+    [0.24, -0.22, false],
+    [0.08, -0.16, false],
   ];
   const m = profile.length;
-  const pos: number[] = [];
-  const col: number[] = [];
+  const acc = makeAccum();
 
-  const rings = sections.map((s) => {
-    const chord = s.zTrail - s.zLead; // > 0 since zTrail > zLead (-Z is forward)
-    return profile.map(([u, v, isTop]) => ({
-      p: [s.x, s.y + v * s.thick, s.zLead + u * chord] as [number, number, number],
+  interface WingPt {
+    p: [number, number, number];
+    rgb: RGB;
+    b0: number;
+    b1: number;
+    w0: number;
+    u: number;
+    v: number;
+  }
+
+  const rings: WingPt[][] = stations.map((s) => {
+    const chord = s.zTrail - s.zLead;
+    return profile.map(([vFrac, thFrac, isTop]) => ({
+      p: [s.x, s.y + thFrac * s.thick, s.zLead + vFrac * chord],
       rgb: isTop ? s.topCol : s.botCol,
+      b0: s.b0,
+      b1: s.b1,
+      w0: s.w0,
+      u: s.spanU,
+      v: vFrac,
     }));
   });
 
-  const pushTri = (
-    a: { p: [number, number, number]; rgb: RGB },
-    b: { p: [number, number, number]; rgb: RGB },
-    c: { p: [number, number, number]; rgb: RGB },
-  ) => {
-    pos.push(a.p[0], a.p[1], a.p[2], b.p[0], b.p[1], b.p[2], c.p[0], c.p[1], c.p[2]);
-    col.push(
-      a.rgb[0], a.rgb[1], a.rgb[2],
-      b.rgb[0], b.rgb[1], b.rgb[2],
-      c.rgb[0], c.rgb[1], c.rgb[2],
-    );
+  const pushTri = (a: WingPt, b: WingPt, c: WingPt) => {
+    pushVertex(acc, a.p, a.rgb, a.b0, a.b1, a.w0, a.u, a.v, FEAT_WING, side);
+    pushVertex(acc, b.p, b.rgb, b.b0, b.b1, b.w0, b.u, b.v, FEAT_WING, side);
+    pushVertex(acc, c.p, c.rgb, c.b0, c.b1, c.w0, c.u, c.v, FEAT_WING, side);
   };
 
   for (let i = 0; i < rings.length - 1; i++) {
     const r0 = rings[i];
     const r1 = rings[i + 1];
-    const flip = sections[i + 1].x < sections[i].x;
+    const flip = stations[i + 1].x < stations[i].x;
     for (let k = 0; k < m; k++) {
       const kn = (k + 1) % m;
       if (flip) {
@@ -245,75 +356,401 @@ function buildWingSegment(sections: WingSection[]): THREE.BufferGeometry {
 
   // Cap outer wingtip cleanly
   const tip = rings[rings.length - 1];
-  const flipTip = sections[sections.length - 1].x < sections[0].x;
+  const flipTip = stations[stations.length - 1].x < stations[0].x;
   for (let k = 1; k < m - 1; k++) {
     if (flipTip) pushTri(tip[0], tip[k], tip[k + 1]);
     else pushTri(tip[0], tip[k + 1], tip[k]);
   }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
-  geo.computeVertexNormals();
-  return geo;
+  return finalizePart(acc);
 }
 
-function buildInnerWingGeometry(side: -1 | 1): THREE.BufferGeometry {
-  return buildWingSegment([
-    { x: 0, y: 0.0, zLead: -0.22, zTrail: 0.24, thick: 0.068, topCol: SLATE_MID, botCol: IVORY },
-    { x: side * 0.24, y: 0.025, zLead: -0.25, zTrail: 0.23, thick: 0.056, topCol: SLATE_LIGHT, botCol: IVORY },
-    { x: side * 0.54, y: 0.04, zLead: -0.21, zTrail: 0.20, thick: 0.044, topCol: SLATE_MID, botCol: CREAM_BELLY },
-  ]);
-}
+/**
+ * Build 6 distinct individually sculpted, slotted primary flight feathers ("eagle fingers")
+ * attached to the outer hand bone, with parametric coordinates for real-time splay & upturned tip curl!
+ */
+function buildPrimaryFingers(side: -1 | 1): THREE.BufferGeometry {
+  const acc = makeAccum();
+  const outerBone = side === -1 ? BONE_L_OUTER : BONE_R_OUTER;
 
-function buildOuterWingGeometry(side: -1 | 1): THREE.BufferGeometry {
-  return buildWingSegment([
-    { x: 0, y: 0.04, zLead: -0.21, zTrail: 0.20, thick: 0.044, topCol: SLATE_MID, botCol: CREAM_BELLY },
-    { x: side * 0.26, y: 0.022, zLead: -0.10, zTrail: 0.22, thick: 0.032, topCol: SLATE_DARK, botCol: SLATE_LIGHT },
-    { x: side * 0.48, y: 0.002, zLead: 0.03, zTrail: 0.24, thick: 0.020, topCol: SLATE_DARK, botCol: SLATE_LIGHT },
-    { x: side * 0.64, y: -0.008, zLead: 0.16, zTrail: 0.25, thick: 0.010, topCol: SLATE_DARK, botCol: SLATE_MID },
-  ]);
-}
+  // 6 slotted primary fingers from leading-edge outer finger (idx 0) to trailing-edge inner primary (idx 5)
+  const fingers: {
+    baseX: number;
+    baseY: number;
+    baseZ: number;
+    len: number;
+    sweepAngle: number; // angle backward in XZ from pure +-X
+    width: number;
+    upCurl: number;
+    idx: number;
+  }[] = [
+    { baseX: 1.04, baseY: 0.088, baseZ: -0.05, len: 0.42, sweepAngle: 0.14, width: 0.056, upCurl: 0.115, idx: 0 },
+    { baseX: 1.07, baseY: 0.084, baseZ: 0.02, len: 0.46, sweepAngle: 0.25, width: 0.060, upCurl: 0.102, idx: 1 },
+    { baseX: 1.05, baseY: 0.078, baseZ: 0.09, len: 0.45, sweepAngle: 0.38, width: 0.060, upCurl: 0.086, idx: 2 },
+    { baseX: 1.01, baseY: 0.070, baseZ: 0.16, len: 0.41, sweepAngle: 0.52, width: 0.058, upCurl: 0.068, idx: 3 },
+    { baseX: 0.95, baseY: 0.062, baseZ: 0.22, len: 0.36, sweepAngle: 0.68, width: 0.056, upCurl: 0.050, idx: 4 },
+    { baseX: 0.88, baseY: 0.056, baseZ: 0.27, len: 0.30, sweepAngle: 0.84, width: 0.054, upCurl: 0.036, idx: 5 },
+  ];
 
-/** Compact single-mesh bird silhouette for the instanced ambient flock (~56 triangles). */
-function buildAmbientBirdGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const body = new THREE.ConeGeometry(0.10, 0.95, 6);
-  body.rotateX(-Math.PI / 2);
-  parts.push(paintGeo(body, IVORY));
+  // 6-vertex thin diamond/cambered feather blade cross-section [chordFrac -0.5..0.5, thickFrac, isTop]
+  const bladeProf: [number, number, boolean][] = [
+    [-0.5, 0.0, true],
+    [-0.12, 0.65, true],
+    [0.5, 0.0, true],
+    [0.5, -0.05, false],
+    [-0.12, -0.25, false],
+    [-0.5, -0.05, false],
+  ];
+  const segs = 4;
+  const m = bladeProf.length;
 
-  for (const side of [-1, 1] as const) {
-    parts.push(
-      buildWingSegment([
-        { x: 0, y: 0.02, zLead: -0.18, zTrail: 0.16, thick: 0.04, topCol: SLATE_MID, botCol: IVORY },
-        { x: side * 0.52, y: 0.05, zLead: -0.14, zTrail: 0.15, thick: 0.026, topCol: SLATE_MID, botCol: IVORY },
-        { x: side * 1.05, y: 0.01, zLead: 0.12, zTrail: 0.22, thick: 0.012, topCol: SLATE_DARK, botCol: SLATE_LIGHT },
-      ]),
-    );
+  for (const f of fingers) {
+    const dirX = side * Math.cos(f.sweepAngle);
+    const dirZ = Math.sin(f.sweepAngle);
+    const perpX = -side * Math.sin(f.sweepAngle);
+    const perpZ = Math.cos(f.sweepAngle);
+
+    interface BladePt {
+      p: [number, number, number];
+      rgb: RGB;
+      u: number;
+      v: number;
+    }
+
+    const rings: BladePt[][] = [];
+    for (let s = 0; s <= segs; s++) {
+      const t = s / segs;
+      // Realistic emarginated raptor primary feather: wide near base, notched/narrower slotted tip!
+      const notch = t > 0.42 ? 0.64 : 1.0;
+      const taper = Math.sin(Math.min(1, t * 0.88 + 0.12) * Math.PI * 0.94) * notch;
+      const w = Math.max(0.008, f.width * taper);
+      const thick = 0.011 * (1 - t * 0.72);
+      const cx = side * f.baseX + dirX * f.len * t;
+      const cz = f.baseZ + dirZ * f.len * t;
+      // Natural aerodynamic upward primary tip curl
+      const cy = f.baseY + f.upCurl * t * t;
+      const topRgb: RGB = t > 0.32 ? UMBER_DEEP : UMBER_DARK;
+      const botRgb: RGB = t > 0.4 ? UMBER_DARK : BUFF_UNDER;
+
+      rings.push(
+        bladeProf.map(([cf, tf, isTop]) => ({
+          p: [cx + perpX * cf * w, cy + tf * thick, cz + perpZ * cf * w],
+          rgb: isTop ? topRgb : botRgb,
+          u: t,
+          v: cf + 0.5,
+        })),
+      );
+    }
+
+    // Encode both side and finger index in param: side * (idx + 1)
+    const param = side * (f.idx + 1);
+    const pushTri = (a: BladePt, b: BladePt, c: BladePt) => {
+      pushVertex(acc, a.p, a.rgb, outerBone, outerBone, 1, a.u, a.v, FEAT_PRIMARY, param);
+      pushVertex(acc, b.p, b.rgb, outerBone, outerBone, 1, b.u, b.v, FEAT_PRIMARY, param);
+      pushVertex(acc, c.p, c.rgb, outerBone, outerBone, 1, c.u, c.v, FEAT_PRIMARY, param);
+    };
+
+    for (let s = 0; s < segs; s++) {
+      const r0 = rings[s], r1 = rings[s + 1];
+      for (let k = 0; k < m; k++) {
+        const kn = (k + 1) % m;
+        if (side < 0) {
+          pushTri(r0[k], r1[k], r1[kn]);
+          pushTri(r0[k], r1[kn], r0[kn]);
+        } else {
+          pushTri(r0[k], r1[kn], r1[k]);
+          pushTri(r0[k], r0[kn], r1[kn]);
+        }
+      }
+    }
   }
+  return finalizePart(acc);
+}
+
+/** Build 7 overlapping sculpted tail rectrices that fan radially in the vertex shader. */
+function buildEagleTail(): THREE.BufferGeometry {
+  const acc = makeAccum();
+  const bladeProf: [number, number, boolean][] = [
+    [-0.5, 0.0, true],
+    [0.0, 0.6, true],
+    [0.5, 0.0, true],
+    [0.5, -0.05, false],
+    [0.0, -0.22, false],
+    [-0.5, -0.05, false],
+  ];
+  const m = bladeProf.length;
+  const segs = 4;
+
+  // 7 tail feathers from left (-3) to right (+3); center feathers slightly longer for classic wedged golden-eagle tail!
+  for (let idx = -3; idx <= 3; idx++) {
+    const absI = Math.abs(idx);
+    const len = 0.68 - absI * 0.032;
+    const width = 0.115 - absI * 0.008;
+    const baseY = PIVOT_TAIL.y + (3 - absI) * 0.0035;
+    const baseX = idx * 0.018;
+    const baseZ = PIVOT_TAIL.z;
+
+    interface TailPt {
+      p: [number, number, number];
+      rgb: RGB;
+      u: number;
+      v: number;
+    }
+
+    const rings: TailPt[][] = [];
+    for (let s = 0; s <= segs; s++) {
+      const t = s / segs;
+      const w = width * (0.42 + 0.58 * Math.sin(Math.min(1, t * 0.78 + 0.22) * Math.PI * 0.85));
+      const thick = 0.014 * (1 - t * 0.6);
+      const z = baseZ + t * len;
+      const y = baseY - 0.012 * t * t;
+      // Golden eagle signature: pale mottled base with bold dark terminal band!
+      const topRgb: RGB = t > 0.52 ? UMBER_DEEP : t > 0.26 ? TAIL_BASE : UMBER_MANTLE;
+      const botRgb: RGB = t > 0.56 ? UMBER_DARK : TAIL_BASE;
+      rings.push(
+        bladeProf.map(([cf, tf, isTop]) => ({
+          p: [baseX + cf * w, y + tf * thick, z],
+          rgb: isTop ? topRgb : botRgb,
+          u: t,
+          v: cf + 0.5,
+        })),
+      );
+    }
+
+    const pushTri = (a: TailPt, b: TailPt, c: TailPt) => {
+      pushVertex(acc, a.p, a.rgb, BONE_TAIL, BONE_TAIL, 1, a.u, a.v, FEAT_TAIL, idx);
+      pushVertex(acc, b.p, b.rgb, BONE_TAIL, BONE_TAIL, 1, b.u, b.v, FEAT_TAIL, idx);
+      pushVertex(acc, c.p, c.rgb, BONE_TAIL, BONE_TAIL, 1, c.u, c.v, FEAT_TAIL, idx);
+    };
+    for (let s = 0; s < segs; s++) {
+      const r0 = rings[s], r1 = rings[s + 1];
+      for (let k = 0; k < m; k++) {
+        const kn = (k + 1) % m;
+        pushTri(r0[k], r1[kn], r1[k]);
+        pushTri(r0[k], r0[kn], r1[kn]);
+      }
+    }
+  }
+  return finalizePart(acc);
+}
+
+/** Build feathered golden-eagle tarsi ("booted eagle trousers"), scaly gold toes, and curved black talons. */
+function buildEagleLegs(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const py = PIVOT_LEGS.y, pz = PIVOT_LEGS.z;
+
+  for (const side of [-1, 1]) {
+    const lx = side * 0.105;
+    // Feathered upper thigh ("trousers") extending down the tarsus (golden eagles are booted to the toes!)
+    const thigh = new THREE.CylinderGeometry(0.042, 0.058, 0.26, 8);
+    thigh.translate(lx, py - 0.12, pz + 0.02);
+    parts.push(paintPrimitive(thigh, UMBER_MANTLE, BONE_LEGS, FEAT_BODY));
+
+    const tarsus = new THREE.CylinderGeometry(0.026, 0.038, 0.24, 7);
+    tarsus.rotateX(0.14);
+    tarsus.translate(lx, py - 0.34, pz - 0.01);
+    parts.push(paintPrimitive(tarsus, CHESTNUT, BONE_LEGS, FEAT_BODY));
+
+    // Foot hub + 3 forward toes + 1 rear hallux + curved black talons resting at y ~ -0.64..-0.72
+    const ankleY = py - 0.47;
+    const ankleZ = pz - 0.03;
+    const toes: [number, number, number][] = [
+      [-0.36, 0.11, 0.042], // outer/inner front toes
+      [0.0, 0.13, 0.048],   // middle front toe
+      [0.36, 0.11, 0.042],  // inner/outer front toes
+      [Math.PI, 0.095, 0.046], // rear hallux
+    ];
+    for (const [ang, toeLen, talonLen] of toes) {
+      const dx = Math.sin(ang);
+      const dz = -Math.cos(ang);
+      const toe = new THREE.CylinderGeometry(0.011, 0.015, toeLen, 5);
+      toe.rotateX(Math.PI / 2);
+      toe.rotateY(-ang);
+      toe.translate(lx + dx * toeLen * 0.5, ankleY - 0.012, ankleZ + dz * toeLen * 0.5);
+      parts.push(paintPrimitive(toe, FOOT_GOLD, BONE_LEGS, FEAT_BEAK));
+
+      const talon = new THREE.ConeGeometry(0.010, talonLen, 5);
+      talon.rotateX(Math.PI + 0.35);
+      talon.rotateY(-ang);
+      talon.translate(lx + dx * (toeLen + 0.012), ankleY - 0.032, ankleZ + dz * (toeLen + 0.012));
+      parts.push(paintPrimitive(talon, TALON_DARK, BONE_LEGS, FEAT_BEAK));
+    }
+  }
+
   const merged = mergeGeometries(parts);
   for (const p of parts) p.dispose();
   return merged;
 }
 
+/** Build the complete single-mesh, 8-bone skinned Golden Eagle geometry (~3,200 triangles, 1 draw call). */
+export function buildGoldenEagleGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [
+    buildEagleTorso(),
+    buildEagleHead(),
+    buildEagleTail(),
+    buildEagleLegs(),
+  ];
+
+  for (const side of [-1, 1] as const) {
+    const innerB = side === -1 ? BONE_L_INNER : BONE_R_INNER;
+    const outerB = side === -1 ? BONE_L_OUTER : BONE_R_OUTER;
+    // Broad soaring arm (body shoulder -> mid-arm -> carpal wrist -> outer hand)
+    parts.push(
+      buildWingLoft(
+        [
+          { x: side * 0.12, y: 0.055, zLead: -0.26, zTrail: 0.34, thick: 0.088, topCol: UMBER_MANTLE, botCol: BUFF_UNDER, b0: BONE_BODY, b1: innerB, w0: 0.65, spanU: 0.0 },
+          { x: side * 0.28, y: 0.072, zLead: -0.32, zTrail: 0.35, thick: 0.076, topCol: CHESTNUT, botCol: BUFF_UNDER, b0: innerB, b1: BONE_BODY, w0: 0.85, spanU: 0.22 },
+          { x: side * 0.54, y: 0.088, zLead: -0.33, zTrail: 0.34, thick: 0.060, topCol: UMBER_MANTLE, botCol: BUFF_UNDER, b0: innerB, b1: innerB, w0: 1.0, spanU: 0.45 },
+          { x: side * 0.76, y: 0.095, zLead: -0.28, zTrail: 0.33, thick: 0.048, topCol: UMBER_DARK, botCol: UMBER_MANTLE, b0: innerB, b1: outerB, w0: 0.5, spanU: 0.65 },
+          { x: side * 0.96, y: 0.090, zLead: -0.18, zTrail: 0.31, thick: 0.034, topCol: UMBER_DARK, botCol: UMBER_DARK, b0: outerB, b1: innerB, w0: 0.9, spanU: 0.84 },
+          { x: side * 1.12, y: 0.082, zLead: -0.04, zTrail: 0.26, thick: 0.020, topCol: UMBER_DEEP, botCol: UMBER_DARK, b0: outerB, b1: outerB, w0: 1.0, spanU: 1.0 },
+        ],
+        side,
+      ),
+    );
+    parts.push(buildPrimaryFingers(side));
+  }
+
+  const merged = mergeGeometries(parts);
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+/** Compact single-mesh soaring eagle silhouette for the instanced ambient flock (~72 triangles). */
+function buildAmbientEagleGeometry(): THREE.BufferGeometry {
+  const acc = makeAccum();
+  const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number], rgb: RGB) => {
+    pushVertex(acc, a, rgb, 0, 0, 1, 0, 0, 0, 0);
+    pushVertex(acc, b, rgb, 0, 0, 1, 0, 0, 0, 0);
+    pushVertex(acc, c, rgb, 0, 0, 1, 0, 0, 0, 0);
+  };
+  // Streamlined diamond torso + wedged tail
+  const nose: [number, number, number] = [0, 0.02, -0.58];
+  const tailL: [number, number, number] = [-0.22, 0.02, 0.82];
+  const tailR: [number, number, number] = [0.22, 0.02, 0.82];
+  const tailMid: [number, number, number] = [0, 0.02, 0.88];
+  const top: [number, number, number] = [0, 0.12, -0.05];
+  const bot: [number, number, number] = [0, -0.08, -0.05];
+  const lSide: [number, number, number] = [-0.14, 0.02, -0.02];
+  const rSide: [number, number, number] = [0.14, 0.02, -0.02];
+  const rump: [number, number, number] = [0, 0.03, 0.42];
+
+  pushTri(nose, top, rSide, GOLDEN_NAPE);
+  pushTri(nose, lSide, top, GOLDEN_NAPE);
+  pushTri(nose, rSide, bot, UMBER_DARK);
+  pushTri(nose, bot, lSide, UMBER_DARK);
+  pushTri(top, rump, rSide, UMBER_MANTLE);
+  pushTri(top, lSide, rump, UMBER_MANTLE);
+  pushTri(bot, rSide, rump, BUFF_UNDER);
+  pushTri(bot, rump, lSide, BUFF_UNDER);
+  pushTri(rump, tailL, tailMid, UMBER_DEEP);
+  pushTri(rump, tailMid, tailR, UMBER_DEEP);
+
+  // Broad soaring wings with upturned slotted tips
+  for (const side of [-1, 1] as const) {
+    const r0L: [number, number, number] = [side * 0.12, 0.04, -0.22];
+    const r0T: [number, number, number] = [side * 0.12, 0.03, 0.24];
+    const mL: [number, number, number] = [side * 0.72, 0.09, -0.24];
+    const mT: [number, number, number] = [side * 0.72, 0.06, 0.22];
+    const tipL: [number, number, number] = [side * 1.28, 0.16, -0.02];
+    const tipT: [number, number, number] = [side * 1.22, 0.13, 0.26];
+    if (side > 0) {
+      pushTri(r0L, r0T, mT, UMBER_MANTLE);
+      pushTri(r0L, mT, mL, UMBER_MANTLE);
+      pushTri(mL, mT, tipT, UMBER_DEEP);
+      pushTri(mL, tipT, tipL, UMBER_DEEP);
+    } else {
+      pushTri(r0L, mT, r0T, UMBER_MANTLE);
+      pushTri(r0L, mL, mT, UMBER_MANTLE);
+      pushTri(mL, tipT, mT, UMBER_DEEP);
+      pushTri(mL, tipL, tipT, UMBER_DEEP);
+    }
+  }
+
+  const geo = finalizePart(acc);
+  geo.deleteAttribute('aBone');
+  geo.deleteAttribute('aWeight');
+  geo.deleteAttribute('aFeat');
+  return geo;
+}
+
 /**
- * Emissive-free avian material lit purely by the scene's sun, moon, sky dome,
- * and ground/city bounce via ENV_GLSL shade().
+ * Single-draw-call GPU-skinned Golden Eagle material with procedural feather-barb & covert
+ * detailing, dynamic primary splay/tip curl, and radial tail fanning, lit by ENV_GLSL.
  */
-function createBirdMaterial(env: Env): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: env,
+function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[]) {
+  const uBones = { value: boneUniforms };
+  // x = diveTuck, y = spreadBrake, z = wingLoad, w = tailFan
+  const uPose = { value: new THREE.Vector4(0, 0, 0.2, 0.3) };
+  // x = perchBlend, y = tailPitch
+  const uPosture = { value: new THREE.Vector2(0, 0) };
+
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      ...env,
+      uBones,
+      uPose,
+      uPosture,
+    },
     side: THREE.DoubleSide,
     vertexShader: /* glsl */ `
+      uniform mat4 uBones[${BONE_COUNT}];
+      uniform vec4 uPose;
+      uniform vec2 uPosture;
       attribute vec3 aColor;
+      attribute vec2 aBone;
+      attribute vec2 aWeight;
+      attribute vec4 aFeat;
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vColor;
+      varying vec4 vFeat;
+
       void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vec3 p = position;
+        vec3 n = normal;
+        float kind = floor(aFeat.z + 0.5);
+
+        // 1. Primary finger feather splay, dive sweep, and aeroelastic upward tip curl!
+        if (kind == 1.0) {
+          float side = sign(aFeat.w);
+          float idx = abs(aFeat.w) - 1.0; // 0 (leading) .. 5 (trailing)
+          float t = clamp(aFeat.x, 0.0, 1.0);
+          float diveTuck = uPose.x;
+          float spread = uPose.y;
+          float load = uPose.z;
+          float perch = uPosture.x;
+          // Separate individual primary fingers wider when soaring slowly or flaring, tighten in dive/perch
+          float splayZ = (idx - 2.2) * (0.045 * spread - 0.032 * diveTuck) * t * (1.0 - perch);
+          float sweepZ = (diveTuck * 0.20 - spread * 0.09) * t * (1.0 - perch);
+          float tipCurlY = (load * 0.14 + spread * 0.07 - diveTuck * 0.08) * t * t * (1.0 - perch);
+          p.z += splayZ + sweepZ;
+          p.y += tipCurlY;
+        }
+
+        // 2. Radial tail feather fanning around tail pivot (0, 0.035, 0.44)
+        if (kind == 2.0) {
+          float slot = aFeat.w; // -3 .. +3
+          float fan = uPose.w;
+          float perch = uPosture.x;
+          float ang = slot * mix(0.035 + 0.145 * fan, 0.03, perch);
+          vec3 rel = p - vec3(0.0, 0.035, 0.44);
+          float c = cos(ang);
+          float s = sin(ang);
+          p = vec3(rel.x * c + rel.z * s, rel.y, -rel.x * s + rel.z * c) + vec3(0.0, 0.035, 0.44);
+          n = vec3(n.x * c + n.z * s, n.y, -n.x * s + n.z * c);
+        }
+
+        int b0 = int(aBone.x + 0.5);
+        int b1 = int(aBone.y + 0.5);
+        mat4 skin = uBones[b0] * aWeight.x + uBones[b1] * aWeight.y;
+
+        vec4 localPos = skin * vec4(p, 1.0);
+        vec3 localNrm = normalize(mat3(skin) * n);
+        vec4 wp = modelMatrix * localPos;
         vWorld = wp.xyz;
-        vNormal = normalize(mat3(modelMatrix) * normal);
+        vNormal = normalize(mat3(modelMatrix) * localNrm);
         vColor = aColor;
+        vFeat = aFeat;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
@@ -322,13 +759,64 @@ function createBirdMaterial(env: Env): THREE.ShaderMaterial {
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vColor;
+      varying vec4 vFeat;
+
       void main() {
         vec3 n = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);
-        vec3 lit = shade(vColor, n, vWorld, 1.0);
+        vec3 col = vColor;
+        float kind = floor(vFeat.z + 0.5);
+        float u = vFeat.x;
+        float v = vFeat.y;
+
+        // Analytic feather barbule & covert-overlap texture (zero texture fetches!)
+        if (kind == 5.0) {
+          // Wing coverts & secondary flight feathers: overlapping scallop rows + fine barb stripes
+          float featherRows = smoothstep(0.0, 0.25, fract(v * 3.8 + 0.15 * sin(u * 24.0)));
+          float barbs = 0.90 + 0.14 * sin(u * 68.0 + v * 12.0);
+          float carpalBar = smoothstep(0.18, 0.52, u) * (1.0 - smoothstep(0.55, 0.78, u)) * smoothstep(0.10, 0.45, v) * (1.0 - smoothstep(0.55, 0.85, v));
+          col *= mix(0.84, 1.06, featherRows) * barbs;
+          col = mix(col, col * vec3(1.32, 1.18, 0.96), carpalBar * 0.45);
+        } else if (kind == 1.0) {
+          // Slotted primary feathers: crisp rachis shaft + subtle dark tip bar
+          float rachis = 1.0 - smoothstep(0.0, 0.10, abs(v - 0.38));
+          float barbs = 0.92 + 0.10 * sin(u * 54.0);
+          col = mix(col * barbs, col * 0.62, rachis * 0.35);
+        } else if (kind == 2.0) {
+          // Tail rectrices: subtle horizontal barring & bold subterminal band
+          float bar = 0.92 + 0.12 * sin(u * 30.0);
+          col *= bar;
+        } else if (kind == 3.0) {
+          // Golden nape hackles: warm sunlit plumage sheen
+          float hackle = 0.92 + 0.16 * sin(u * 42.0 + v * 28.0);
+          col *= hackle;
+        } else if (kind == 0.0) {
+          // Torso overlapping contour feathers
+          float contour = 0.93 + 0.12 * sin(v * 36.0 + sin(u * 28.0) * 1.6);
+          col *= contour;
+        }
+
+        vec3 lit = shade(col, n, vWorld, 1.0);
+
+        // Subtle specular glint on glossy beak/eyes & warm golden sheen on nape hackles
+        vec3 viewDir = normalize(cameraPosition - vWorld);
+        vec3 halfV = normalize(uSunDir + viewDir);
+        float ndh = max(dot(n, halfV), 0.0);
+        if (kind == 4.0) {
+          lit += uSunLight * pow(ndh, 48.0) * 0.42;
+        } else if (kind == 3.0) {
+          lit += uSunLight * vec3(1.05, 0.88, 0.52) * pow(ndh, 14.0) * 0.16;
+        } else {
+          // Soft rim light separating eagle silhouette cleanly against clouds & mountains
+          float rim = pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), 3.0);
+          lit += (uSunLight * 0.12 + skyLight(n) * 0.22) * rim;
+        }
+
         gl_FragColor = vec4(applyHaze(lit, vec3(0.0), vWorld), 1.0);
       }
     `,
   });
+
+  return { mat, uPose, uPosture };
 }
 
 function createAmbientFlockMaterial(env: Env): THREE.ShaderMaterial {
@@ -349,7 +837,7 @@ function createAmbientFlockMaterial(env: Env): THREE.ShaderMaterial {
       void main() {
         vec3 p = position;
         float span = abs(p.x);
-        float bend = sin(iPhase) * iFlap * span * 0.42;
+        float bend = sin(iPhase) * iFlap * span * 0.40;
         p.y += bend;
         vec4 wp = modelMatrix * instanceMatrix * vec4(p, 1.0);
         vWorld = wp.xyz;
@@ -448,80 +936,61 @@ function createWingtipTrailMaterial(env: Env): THREE.ShaderMaterial {
 }
 
 /**
- * Create the procedural third-person bird rig and its lightweight instanced
- * ambient flock (5 gliding birds, 1 draw call). Emissive-free, lit by ENV_GLSL.
+ * Create the articulated single-draw-call Golden Eagle rig (8-bone GPU skinning,
+ * 6 slotted primary fingers per wing, 7 fanning tail feathers, folding wings & perching talons)
+ * plus its lightweight instanced ambient flock (5 soaring companions, 1 draw call).
  */
 export function buildBirdRig(env: Env): BirdRig {
   const root = new THREE.Group();
   root.name = 'bird-flight-rig';
   root.visible = false;
 
-  const birdMat = createBirdMaterial(env);
   const geometries: THREE.BufferGeometry[] = [];
+  const boneUniforms = Array.from({ length: BONE_COUNT }, () => new THREE.Matrix4());
+  const { mat: eagleMat, uPose, uPosture } = createEagleMaterial(env, boneUniforms);
 
   const birdRoot = new THREE.Group();
   birdRoot.name = 'player-bird';
   birdRoot.rotation.order = 'YXZ';
   root.add(birdRoot);
 
-  // Inner bobbing body group for subtle aerodynamic lift heave during wingbeats
-  const bodyGroup = new THREE.Group();
-  birdRoot.add(bodyGroup);
+  const eagleGeo = buildGoldenEagleGeometry();
+  geometries.push(eagleGeo);
+  const eagleMesh = new THREE.Mesh(eagleGeo, eagleMat);
+  eagleMesh.name = 'player-eagle';
+  eagleMesh.frustumCulled = false;
+  birdRoot.add(eagleMesh);
 
-  const bodyGeo = buildBodyGeometry();
-  geometries.push(bodyGeo);
-  const bodyMesh = new THREE.Mesh(bodyGeo, birdMat);
-  bodyMesh.frustumCulled = false;
-  bodyGroup.add(bodyMesh);
+  // Off-scene lightweight bone hierarchy used to compute exact parent->child bone matrices (zero extra draw calls!)
+  const rigRoot = new THREE.Object3D();
+  const bodyBone = new THREE.Object3D();
+  const headBone = new THREE.Object3D();
+  const lInnerBone = new THREE.Object3D();
+  const lOuterBone = new THREE.Object3D();
+  const rInnerBone = new THREE.Object3D();
+  const rOuterBone = new THREE.Object3D();
+  const tailBone = new THREE.Object3D();
+  const legsBone = new THREE.Object3D();
 
-  const headGroup = new THREE.Group();
-  headGroup.position.set(0, 0.045, -0.48);
-  bodyGroup.add(headGroup);
-  const headGeo = buildHeadGeometry();
-  geometries.push(headGeo);
-  const headMesh = new THREE.Mesh(headGeo, birdMat);
-  headMesh.frustumCulled = false;
-  headGroup.add(headMesh);
+  headBone.position.copy(PIVOT_HEAD);
+  lInnerBone.position.copy(PIVOT_L_SHLD);
+  lOuterBone.position.copy(PIVOT_L_WRST).sub(PIVOT_L_SHLD);
+  rInnerBone.position.copy(PIVOT_R_SHLD);
+  rOuterBone.position.copy(PIVOT_R_WRST).sub(PIVOT_R_SHLD);
+  tailBone.position.copy(PIVOT_TAIL);
+  legsBone.position.copy(PIVOT_LEGS);
 
-  // Articulated 2-segment wings (shoulder -> inner wing -> wrist -> outer primaries)
-  const leftShoulder = new THREE.Group();
-  leftShoulder.position.set(-0.12, 0.048, -0.06);
-  bodyGroup.add(leftShoulder);
-  const leftInnerGeo = buildInnerWingGeometry(-1);
-  geometries.push(leftInnerGeo);
-  const leftInnerMesh = new THREE.Mesh(leftInnerGeo, birdMat);
-  leftInnerMesh.frustumCulled = false;
-  leftShoulder.add(leftInnerMesh);
+  rigRoot.add(bodyBone);
+  bodyBone.add(headBone, lInnerBone, rInnerBone, tailBone, legsBone);
+  lInnerBone.add(lOuterBone);
+  rInnerBone.add(rOuterBone);
 
-  const leftWrist = new THREE.Group();
-  leftWrist.position.set(-0.54, 0, 0);
-  leftShoulder.add(leftWrist);
-  const leftOuterGeo = buildOuterWingGeometry(-1);
-  geometries.push(leftOuterGeo);
-  const leftOuterMesh = new THREE.Mesh(leftOuterGeo, birdMat);
-  leftOuterMesh.frustumCulled = false;
-  leftWrist.add(leftOuterMesh);
+  const bones = [bodyBone, headBone, lInnerBone, lOuterBone, rInnerBone, rOuterBone, tailBone, legsBone];
+  rigRoot.updateMatrixWorld(true);
+  const bindInvs = bones.map((b) => b.matrixWorld.clone().invert());
 
-  const rightShoulder = new THREE.Group();
-  rightShoulder.position.set(0.12, 0.048, -0.06);
-  bodyGroup.add(rightShoulder);
-  const rightInnerGeo = buildInnerWingGeometry(1);
-  geometries.push(rightInnerGeo);
-  const rightInnerMesh = new THREE.Mesh(rightInnerGeo, birdMat);
-  rightInnerMesh.frustumCulled = false;
-  rightShoulder.add(rightInnerMesh);
-
-  const rightWrist = new THREE.Group();
-  rightWrist.position.set(0.54, 0, 0);
-  rightShoulder.add(rightWrist);
-  const rightOuterGeo = buildOuterWingGeometry(1);
-  geometries.push(rightOuterGeo);
-  const rightOuterMesh = new THREE.Mesh(rightOuterGeo, birdMat);
-  rightOuterMesh.frustumCulled = false;
-  rightWrist.add(rightOuterMesh);
-
-  // Lightweight instanced ambient birds (5 gliding companions, 1 draw call)
-  const flockGeo = buildAmbientBirdGeometry();
+  // Lightweight instanced ambient soaring eagles (5 companions, 1 draw call)
+  const flockGeo = buildAmbientEagleGeometry();
   geometries.push(flockGeo);
   const flockOpacity = new THREE.InstancedBufferAttribute(new Float32Array(AMBIENT_BIRD_COUNT), 1);
   const flockPhase = new THREE.InstancedBufferAttribute(new Float32Array(AMBIENT_BIRD_COUNT), 1);
@@ -536,11 +1005,11 @@ export function buildBirdRig(env: Env): BirdRig {
   root.add(flockMesh);
 
   const members: FlockMember[] = [
-    { orbitAngle: 0.4, orbitSpeed: 0.24, orbitRadius: 42, aheadOffset: 48, heightOffset: 9, scale: 0.68, cyclePhase: 0.0, cyclePeriod: 24, flapRate: 6.2, flapPhase: 0.3 },
-    { orbitAngle: 1.9, orbitSpeed: -0.19, orbitRadius: 58, aheadOffset: 62, heightOffset: 16, scale: 0.62, cyclePhase: 5.0, cyclePeriod: 28, flapRate: 5.5, flapPhase: 1.8 },
-    { orbitAngle: 3.3, orbitSpeed: 0.21, orbitRadius: 36, aheadOffset: 38, heightOffset: 6, scale: 0.58, cyclePhase: 11.5, cyclePeriod: 22, flapRate: 6.8, flapPhase: 3.1 },
-    { orbitAngle: 4.7, orbitSpeed: -0.16, orbitRadius: 72, aheadOffset: 76, heightOffset: 22, scale: 0.72, cyclePhase: 17.0, cyclePeriod: 31, flapRate: 5.0, flapPhase: 4.2 },
-    { orbitAngle: 5.6, orbitSpeed: 0.27, orbitRadius: 48, aheadOffset: 54, heightOffset: 13, scale: 0.60, cyclePhase: 21.0, cyclePeriod: 26, flapRate: 6.0, flapPhase: 5.4 },
+    { orbitAngle: 0.4, orbitSpeed: 0.24, orbitRadius: 42, aheadOffset: 48, heightOffset: 9, scale: 0.72, cyclePhase: 0.0, cyclePeriod: 24, flapRate: 6.2, flapPhase: 0.3 },
+    { orbitAngle: 1.9, orbitSpeed: -0.19, orbitRadius: 58, aheadOffset: 62, heightOffset: 16, scale: 0.64, cyclePhase: 5.0, cyclePeriod: 28, flapRate: 5.5, flapPhase: 1.8 },
+    { orbitAngle: 3.3, orbitSpeed: 0.21, orbitRadius: 36, aheadOffset: 38, heightOffset: 6, scale: 0.60, cyclePhase: 11.5, cyclePeriod: 22, flapRate: 6.8, flapPhase: 3.1 },
+    { orbitAngle: 4.7, orbitSpeed: -0.16, orbitRadius: 72, aheadOffset: 76, heightOffset: 22, scale: 0.75, cyclePhase: 17.0, cyclePeriod: 31, flapRate: 5.0, flapPhase: 4.2 },
+    { orbitAngle: 5.6, orbitSpeed: 0.27, orbitRadius: 48, aheadOffset: 54, heightOffset: 13, scale: 0.62, cyclePhase: 21.0, cyclePeriod: 26, flapRate: 6.0, flapPhase: 5.4 },
   ];
 
   const dummy = new THREE.Object3D();
@@ -617,8 +1086,8 @@ export function buildBirdRig(env: Env): BirdRig {
     trailAlphaAttr.needsUpdate = true;
     trailMesh.visible = false;
   };
-  const tipLocalL = new THREE.Vector3(-0.64, -0.008, 0.21);
-  const tipLocalR = new THREE.Vector3(0.64, -0.008, 0.21);
+  const tipBindL = new THREE.Vector3(-1.46, 0.17, 0.06);
+  const tipBindR = new THREE.Vector3(1.46, 0.17, 0.06);
   const tipWorld = new THREE.Vector3();
   const fallbackCam = new THREE.Vector3();
   const segDir = new THREE.Vector3();
@@ -633,13 +1102,9 @@ export function buildBirdRig(env: Env): BirdRig {
     dt: number,
     cam: THREE.Vector3,
   ): boolean => {
-    // Age existing points and drop expired tail samples.
     for (let i = 0; i < rib.count; i++) rib.age[i] += dt;
-    while (rib.count > 0 && rib.age[rib.count - 1] >= TRAIL_MAX_AGE) {
-      rib.count--;
-    }
+    while (rib.count > 0 && rib.age[rib.count - 1] >= TRAIL_MAX_AGE) rib.count--;
 
-    // Push a fresh sample at index 0 when the tip moved noticeably or we have none yet.
     const movedSq =
       rib.count > 0
         ? (tip.x - rib.x[0]) ** 2 + (tip.y - rib.y[0]) ** 2 + (tip.z - rib.z[0]) ** 2
@@ -647,35 +1112,20 @@ export function buildBirdRig(env: Env): BirdRig {
     if (intensity > 0.02 || rib.count > 0) {
       if (rib.count === 0) {
         if (intensity > 0.02) {
-          rib.x[0] = tip.x;
-          rib.y[0] = tip.y;
-          rib.z[0] = tip.z;
-          rib.age[0] = 0;
-          rib.strength[0] = intensity;
-          rib.count = 1;
+          rib.x[0] = tip.x; rib.y[0] = tip.y; rib.z[0] = tip.z;
+          rib.age[0] = 0; rib.strength[0] = intensity; rib.count = 1;
         }
       } else if (movedSq > 0.16) {
         const nextCount = Math.min(TRAIL_SAMPLES, rib.count + 1);
         for (let i = nextCount - 1; i >= 1; i--) {
-          rib.x[i] = rib.x[i - 1];
-          rib.y[i] = rib.y[i - 1];
-          rib.z[i] = rib.z[i - 1];
-          rib.age[i] = rib.age[i - 1];
-          rib.strength[i] = rib.strength[i - 1];
+          rib.x[i] = rib.x[i - 1]; rib.y[i] = rib.y[i - 1]; rib.z[i] = rib.z[i - 1];
+          rib.age[i] = rib.age[i - 1]; rib.strength[i] = rib.strength[i - 1];
         }
-        rib.x[0] = tip.x;
-        rib.y[0] = tip.y;
-        rib.z[0] = tip.z;
-        rib.age[0] = 0;
-        rib.strength[0] = intensity;
-        rib.count = nextCount;
+        rib.x[0] = tip.x; rib.y[0] = tip.y; rib.z[0] = tip.z;
+        rib.age[0] = 0; rib.strength[0] = intensity; rib.count = nextCount;
       } else {
-        // Keep the newest anchor attached smoothly to the live wingtip.
-        rib.x[0] = tip.x;
-        rib.y[0] = tip.y;
-        rib.z[0] = tip.z;
-        rib.age[0] = 0;
-        rib.strength[0] = intensity;
+        rib.x[0] = tip.x; rib.y[0] = tip.y; rib.z[0] = tip.z;
+        rib.age[0] = 0; rib.strength[0] = intensity;
       }
     }
 
@@ -691,34 +1141,24 @@ export function buildBirdRig(env: Env): BirdRig {
     let anyVisible = false;
     for (let s = 0; s < TRAIL_SAMPLES; s++) {
       const idx = Math.min(s, rib.count - 1);
-      const px = rib.x[idx];
-      const py = rib.y[idx];
-      const pz = rib.z[idx];
+      const px = rib.x[idx], py = rib.y[idx], pz = rib.z[idx];
       const prevIdx = Math.max(0, idx - 1);
       const nextIdx = Math.min(rib.count - 1, idx + 1);
-      segDir.set(
-        rib.x[prevIdx] - rib.x[nextIdx],
-        rib.y[prevIdx] - rib.y[nextIdx],
-        rib.z[prevIdx] - rib.z[nextIdx],
-      );
-      if (segDir.lengthSq() < 1e-6) segDir.set(0, 0, -1);
-      else segDir.normalize();
+      segDir.set(rib.x[prevIdx] - rib.x[nextIdx], rib.y[prevIdx] - rib.y[nextIdx], rib.z[prevIdx] - rib.z[nextIdx]);
+      if (segDir.lengthSq() < 1e-6) segDir.set(0, 0, -1); else segDir.normalize();
 
       toCam.set(cam.x - px, cam.y - py, cam.z - pz);
-      if (toCam.lengthSq() < 1e-6) toCam.set(0, 1, 0);
-      else toCam.normalize();
+      if (toCam.lengthSq() < 1e-6) toCam.set(0, 1, 0); else toCam.normalize();
 
       sideVec.crossVectors(segDir, toCam);
-      if (sideVec.lengthSq() < 1e-6) sideVec.set(1, 0, 0);
-      else sideVec.normalize();
+      if (sideVec.lengthSq() < 1e-6) sideVec.set(1, 0, 0); else sideVec.normalize();
 
       const life = Math.max(0, 1 - rib.age[idx] / TRAIL_MAX_AGE);
       const tailFade = s < rib.count ? life * life * life : 0;
-      // Soft taper right at the wingtip so the ribbon detaches cleanly instead of a hard square edge.
       const headFade = idx === 0 ? 0.25 : 1.0;
       const alpha = rib.strength[idx] * tailFade * headFade;
       if (alpha > 0.008) anyVisible = true;
-      const halfW = 0.024 + (1 - life) * 0.068;
+      const halfW = 0.026 + (1 - life) * 0.072;
 
       const p0 = (vBase + s * 2) * 3;
       trailPositions[p0] = px - sideVec.x * halfW;
@@ -744,46 +1184,92 @@ export function buildBirdRig(env: Env): BirdRig {
       const dt = Math.max(0, Math.min(0.1, dtSec));
       elapsed += dt;
 
-      // Orient player bird: -Z forward, +Y up, +X right.
+      const perch = clamp(state.perchBlend ?? 0, 0, 1);
+      const diveTuck = clamp(state.diveTuck ?? 0, 0, 1);
+      const spreadBrake = clamp(state.spreadBrake ?? 0, 0, 1);
+      const tailFan = clamp(state.tailFan ?? 0.3, 0, 1);
+      const tailPitch = clamp(state.tailPitch ?? 0, -1, 0.3);
+      const wingLoad = clamp(state.wingLoad ?? 0.2, 0, 1);
+
+      uPose.value.set(diveTuck, spreadBrake, wingLoad, tailFan);
+      uPosture.value.set(perch, tailPitch);
+
+      // Orient player eagle: -Z forward, +Y up, +X right.
       birdRoot.position.set(state.x, state.y, state.z);
       birdRoot.rotation.set(state.pitchDeg * RAD, -state.yawDeg * RAD, -state.bankDeg * RAD);
 
-      const diveTuck = Math.max(0, Math.min(1, (-state.pitchDeg - 4) / 24));
-      const amp = state.flapAmp;
+      const amp = state.flapAmp * (1 - perch);
       const phase = state.flapPhase;
       const sinP = Math.sin(phase);
       const cosP = Math.cos(phase);
-      const sinLag = Math.sin(phase - 0.78);
+      const sinLag = Math.sin(phase - 0.82);
 
-      // Gentle soar dihedral when gliding, dynamic S-curve flap when climbing/boosting.
-      const shoulderZ = 0.08 + sinP * 0.52 * amp - diveTuck * 0.09;
-      const wristZ = -0.13 + sinLag * 0.44 * amp - diveTuck * 0.08;
-      const sweepY = diveTuck * 0.24 + (1 - Math.max(0, sinP)) * 0.06 * amp;
-      const pitchTwistX = cosP * 0.14 * amp;
+      // 1. Body upright perch tilt + subtle wingbeat lift heave / calm perched breathing
+      const heaveY = reducedMotion ? 0 : -sinP * 0.06 * amp + Math.sin(elapsed * 2.1) * 0.012 * perch;
+      bodyBone.position.set(0, heaveY - 0.04 * perch, 0);
+      bodyBone.rotation.set(0.56 * perch, 0, 0);
 
-      rightShoulder.rotation.set(pitchTwistX, -sweepY, shoulderZ);
-      leftShoulder.rotation.set(pitchTwistX, sweepY, -shoulderZ);
-      rightWrist.rotation.set(0, -diveTuck * 0.10, wristZ);
-      leftWrist.rotation.set(0, diveTuck * 0.10, -wristZ);
+      // 2. Head: steady horizon gaze, looking into turns in flight & scanning Kyoto when perched
+      const perchScanYaw = reducedMotion ? 0 : Math.sin(elapsed * 0.62) * 0.42 * perch;
+      const headPitch = lerp(-state.pitchDeg * RAD * 0.20, -0.48, perch);
+      const headYaw = lerp(-state.bankDeg * RAD * 0.28, perchScanYaw, perch);
+      headBone.rotation.set(headPitch, headYaw, 0);
 
-      // Subtle body buoyancy heave and sympathetic head look into turns
-      bodyGroup.position.y = reducedMotion ? 0 : -sinP * 0.055 * amp;
-      headGroup.rotation.set(-state.pitchDeg * RAD * 0.18, -state.bankDeg * RAD * 0.26, 0);
+      // 3. Articulated 2-joint wings (gliding dihedral, deep S-curve flapping, dive tuck, braking spread, perched fold)
+      const flyShldZ = 0.09 + wingLoad * 0.06 + sinP * 0.56 * amp - diveTuck * 0.14 + spreadBrake * 0.05;
+      const flyWristZ = -0.10 + wingLoad * 0.04 + sinLag * 0.48 * amp - diveTuck * 0.12 - spreadBrake * 0.04;
+      const flySweepY = diveTuck * 0.38 - spreadBrake * 0.16 + (1 - Math.max(0, sinP)) * 0.07 * amp;
+      const flyTwistX = cosP * 0.16 * amp + spreadBrake * 0.24 - diveTuck * 0.06;
 
-      // Update wingtip vapour trails (off under reduced motion or tier 0).
-      if (reducedMotion || trailScale <= 0) {
+      // Perched folded wing angles (tucked neatly back and down along the eagle's flanks)
+      const shldZ = lerp(flyShldZ, -0.76, perch);
+      const shldY = lerp(flySweepY, 1.18, perch);
+      const shldX = lerp(flyTwistX, 0.44, perch);
+      const wristZ = lerp(flyWristZ, 0.54, perch);
+      const wristY = lerp(diveTuck * 0.16 - spreadBrake * 0.08, -0.64, perch);
+
+      rInnerBone.rotation.set(shldX, -shldY, shldZ);
+      lInnerBone.rotation.set(shldX, shldY, -shldZ);
+      rOuterBone.rotation.set(0, -wristY, wristZ);
+      lOuterBone.rotation.set(0, wristY, -wristZ);
+
+      // 4. Tail: pitches down as an airbrake when flaring/slowing, twists subtly into turns, droops calmly when perched
+      const tailRotX = lerp(tailPitch * 0.48 - state.pitchDeg * RAD * 0.12, -0.42, perch);
+      const tailRotZ = lerp(-state.bankDeg * RAD * 0.22, 0, perch);
+      tailBone.rotation.set(tailRotX, 0, tailRotZ);
+
+      // 5. Legs & talons: tucked streamlined under undertail coverts in cruise/dive, reaching forward during flare, standing straight when perched
+      const flareReach = state.phase === 'flaring' ? 0.85 : spreadBrake * 0.45;
+      const legPitch = lerp(lerp(-1.54, -0.18, flareReach), -0.56, perch);
+      const tuckLift = (1 - perch) * (1 - flareReach);
+      legsBone.position.set(
+        PIVOT_LEGS.x,
+        PIVOT_LEGS.y + 0.075 * tuckLift,
+        PIVOT_LEGS.z + 0.06 * tuckLift,
+      );
+      legsBone.rotation.set(legPitch, 0, 0);
+
+      // Upload 8 bone skinning matrices
+      rigRoot.updateMatrixWorld(true);
+      for (let i = 0; i < BONE_COUNT; i++) {
+        boneUniforms[i].multiplyMatrices(bones[i].matrixWorld, bindInvs[i]);
+      }
+
+      // Wingtip vapour trails (off under reduced motion, perched, or tier 0)
+      if (reducedMotion || trailScale <= 0 || perch > 0.15) {
         if (trailMesh.visible || ribbons[0].count > 0 || ribbons[1].count > 0) resetTrails();
       } else {
         birdRoot.updateMatrixWorld(true);
         const cam = cameraPos ?? fallbackCam.set(state.x, state.y + 4, state.z + 12);
-        const rawTrail = computeWingtipTrailIntensity({
-          bankDeg: state.bankDeg,
-          boostBlend: state.boostBlend,
-          speed: state.speed,
-        }) * trailScale;
-        tipWorld.copy(tipLocalL).applyMatrix4(leftOuterMesh.matrixWorld);
+        const rawTrail =
+          computeWingtipTrailIntensity({
+            bankDeg: state.bankDeg,
+            boostBlend: state.boostBlend,
+            speed: state.speed,
+          }) * trailScale;
+        tipWorld.copy(tipBindL).applyMatrix4(boneUniforms[BONE_L_OUTER]).applyMatrix4(birdRoot.matrixWorld);
         const visL = updateRibbon(ribbons[0], 0, tipWorld, rawTrail, dt, cam);
-        tipWorld.copy(tipLocalR).applyMatrix4(rightOuterMesh.matrixWorld);
+        tipWorld.copy(tipBindR).applyMatrix4(boneUniforms[BONE_R_OUTER]).applyMatrix4(birdRoot.matrixWorld);
         const visR = updateRibbon(ribbons[1], 1, tipWorld, rawTrail, dt, cam);
         const anyVis = visL || visR;
         trailMesh.visible = anyVis;
@@ -805,7 +1291,6 @@ export function buildBirdRig(env: Env): BirdRig {
         m.orbitAngle += m.orbitSpeed * dt;
         m.flapPhase += m.flapRate * dt;
 
-        // Smooth presence envelope: 2-4 companions are typically visible gliding nearby.
         const cycle = 0.5 + 0.5 * Math.sin(((elapsed + m.cyclePhase) / m.cyclePeriod) * Math.PI * 2);
         const opacity = reducedMotion ? 0.55 : Math.max(0, Math.min(1, (cycle - 0.22) / 0.35));
 
@@ -817,9 +1302,8 @@ export function buildBirdRig(env: Env): BirdRig {
         const wx = state.x + sinY * localAhead + rightX * localRight;
         const wz = state.z - cosY * localAhead + rightZ * localRight;
         const floor = surfaceHeight(wx, wz);
-        const wy = Math.max(floor + 18, state.y + m.heightOffset + Math.sin(m.orbitAngle * 1.5) * 3.5);
+        const wy = Math.max(floor + 24, state.y + m.heightOffset + Math.sin(m.orbitAngle * 1.5) * 3.5);
 
-        // Compute tangent heading along the companion's thermal ellipse in world space
         const dLocalRight = -sa * m.orbitRadius * m.orbitSpeed;
         const dLocalAhead = ca * m.orbitRadius * 0.65 * m.orbitSpeed;
         const vx = state.vx * 0.72 + sinY * dLocalAhead + rightX * dLocalRight;
@@ -834,7 +1318,6 @@ export function buildBirdRig(env: Env): BirdRig {
         flockMesh.setMatrixAt(i, dummy.matrix);
         flockOpacity.setX(i, opacity);
         flockPhase.setX(i, m.flapPhase);
-        // Ambient birds mostly glide with occasional soft wingbeats
         const burst = Math.max(0, Math.sin(elapsed * 0.55 + m.cyclePhase) - 0.35) / 0.65;
         flockFlap.setX(i, reducedMotion ? 0 : 0.15 + burst * 0.75);
       }
@@ -846,7 +1329,7 @@ export function buildBirdRig(env: Env): BirdRig {
     },
     dispose() {
       for (const g of geometries) g.dispose();
-      birdMat.dispose();
+      eagleMat.dispose();
       flockMat.dispose();
       trailMat.dispose();
     },
