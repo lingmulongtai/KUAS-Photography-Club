@@ -4,6 +4,7 @@ import {
   createAdaptiveQuality,
   detectHeroQuality,
   detectQualityRange,
+  effectiveCarsHz,
   regionalBudgetForTier,
 } from '../src/scripts/hero/adaptive-quality.ts';
 
@@ -178,4 +179,11 @@ test('Retina devices use coarse 0.25 DPR steps with hysteresis, never drop below
   // Switching to a 1x non-Retina monitor should still allow setMaxDpr(1.0) without forcing 1.25x supersampling.
   assert.equal(aq.setMaxDpr(1.0), 1.0);
   assert.equal(aq.pixelRatio, 1.0);
+});
+
+test('effectiveCarsHz stays in 15..30 Hz and drops to 15 Hz during bird flight', () => {
+  assert.equal(effectiveCarsHz(30, { birdFlying: true, altitudeM: 120 }), 15);
+  assert.equal(effectiveCarsHz(60, { birdFlying: false, altitudeM: 40, exploring: true }), 30);
+  assert.equal(effectiveCarsHz(30, { birdFlying: false, altitudeM: 400 }), 20);
+  assert.equal(effectiveCarsHz(15, { birdFlying: false, altitudeM: 40 }), 15);
 });

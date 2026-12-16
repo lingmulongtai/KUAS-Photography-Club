@@ -13,8 +13,10 @@ import {
   LOCAL_SPAN_M,
   computeMinimapViewport,
   getMinimapGeometry,
+  minimapFrameIntervalMs,
   mountMinimap,
   selectMinimapLod,
+  shouldRedrawMinimap,
   worldToMinimap,
 } from '../src/scripts/hero/minimap.ts';
 
@@ -216,4 +218,73 @@ test('minimap draws once on each changed pose or DPR and sleeps on identical tel
   flush();
   assert.equal(paints, 3);
   assert.equal(canvas.width, 228);
+});
+
+test('minimap paces continuous motion to ~20 Hz, skips sub-pixel deltas, and avoids per-frame layout reads', (t) => {
+  assert.equal(minimapFrameIntervalMs(false), 50);
+  assert.equal(minimapFrameIntervalMs(true), 33);
+  assert.equal(
+    shouldRedrawMinimap({ x: 0, z: 0, spanM: 25000, headingDeg: 10 }, { x: 10, z: 5, spanM: 25000, headingDeg: 10.1 }, 160),
+    false,
+    '10 m move across 25 km (0.06 px) skips redundant Canvas2D redraw',
+  );
+  assert.equal(
+    shouldRedrawMinimap({ x: 0, z: 0, spanM: 25000, headingDeg: 10 }, { x: 60, z: 0, spanM: 25000, headingDeg: 10 }, 160),
+    true,
+    'visible shift (>0.25 px) triggers redraw',
+  );
+  assert.equal(
+    shouldRedrawMinimap({ x: 0, z: 0, spanM: 25000, headingDeg: 359.8 }, { x: 0, z: 0, spanM: 25000, headingDeg: 0.1 }, 160),
+    false,
+    'angle wrap within 0.5 deg skips redraw',
+  );
+
+  let paints = 0, layoutReads = 0;
+  const pending = new Map();
+  let id = 0;
+  const ctx = new Proxy({ clearRect() { paints++; } }, { get(target, key) { return target[key] ?? (() => {}); } });
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext: () => ctx,
+    getBoundingClientRect: () => {
+      layoutReads++;
+      return { width: 160, height: 160 };
+    },
+  };
+  const el = { setAttribute() {}, addEventListener() {}, removeEventListener() {}, querySelector: () => canvas };
+  const container = { classList: { toggle() {} }, dataset: {}, setAttribute() {}, querySelector: () => el };
+  const original = Object.fromEntries(['window', 'requestAnimationFrame', 'cancelAnimationFrame', 'fetch'].map(k => [k, globalThis[k]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  });
+  globalThis.window = { devicePixelRatio: 2 };
+  globalThis.requestAnimationFrame = fn => { pending.set(++id, fn); return id; };
+  globalThis.cancelAnimationFrame = k => pending.delete(k);
+  globalThis.fetch = async () => new Response(null, { status: 404 });
+
+  const map = mountMinimap(container);
+  map.update({ x: 0, z: 0, headingDeg: 0 });
+  map.setVisible(true);
+  const runAt = (ms) => {
+    const frame = [...pending.values()];
+    pending.clear();
+    for (const fn of frame) fn(ms);
+  };
+  runAt(0);
+  const initialLayoutReads = layoutReads;
+  assert.equal(paints, 1);
+
+  // Simulate 1 second of 60 Hz bird flight moving 500 m/s (with target jumps every 100 ms).
+  for (let frame = 1; frame <= 60; frame++) {
+    const tMs = frame * 16.67;
+    if (frame % 6 === 0) map.update({ x: (tMs / 1000) * 500, z: 0, headingDeg: 0 });
+    runAt(tMs);
+  }
+  assert.equal(layoutReads, initialLayoutReads, 'zero getBoundingClientRect calls during animation frames');
+  assert.ok(paints <= 22, `paced continuous follow should paint <= 22 times/sec (got ${paints})`);
+  map.destroy();
 });

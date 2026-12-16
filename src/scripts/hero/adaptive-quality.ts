@@ -206,7 +206,7 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     shadowSize: 3072,
     msaaSamples: 4,
     bloomMaxWidth: 1280,
-    carsHz: 60,
+    carsHz: 30,
     carsFraction: 1,
     forestCacheBytes: 16_000_000,
     terrainCacheLimit: 3,
@@ -226,7 +226,7 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     shadowSize: 4096,
     msaaSamples: 4,
     bloomMaxWidth: 1280,
-    carsHz: 60,
+    carsHz: 30,
     carsFraction: 1,
     forestCacheBytes: 22_000_000,
     terrainCacheLimit: 3,
@@ -246,7 +246,7 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     shadowSize: 6144,
     msaaSamples: 8,
     bloomMaxWidth: 1600,
-    carsHz: 60,
+    carsHz: 30,
     carsFraction: 1,
     forestCacheBytes: 32_000_000,
     terrainCacheLimit: 4,
@@ -260,6 +260,18 @@ export function regionalBudgetForTier(tier: QualityTier): RegionalQualityBudget 
 
 export function effectBudgetForTier(tier: QualityTier): EffectBudget {
   return EFFECT_BUDGETS[Math.max(0, Math.min(4, tier)) as QualityTier];
+}
+
+/** Compute effective traffic simulation rate (15..30 Hz) based on tier budget and camera context. */
+export function effectiveCarsHz(
+  budgetHz: number,
+  context: { birdFlying?: boolean; altitudeM?: number; exploring?: boolean } = {},
+): number {
+  const capped = Math.max(15, Math.min(30, Number.isFinite(budgetHz) ? budgetHz : 30));
+  if (context.birdFlying) return 15;
+  const alt = context.altitudeM ?? 0;
+  if (alt > 250) return Math.min(capped, 20);
+  return capped;
 }
 
 export interface HardwareSpec {

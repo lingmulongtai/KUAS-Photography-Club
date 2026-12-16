@@ -53,6 +53,27 @@ export function selectMinimapLod(spanM: number, hasFine: boolean): MinimapLodLev
   return hasFine && spanM <= FINE_LOD_MAX_SPAN_M ? 'fine' : 'coarse';
 }
 
+/** Target redraw interval (ms) for minimap updates: 30 Hz during zoom transitions, 20 Hz during smooth follow. */
+export function minimapFrameIntervalMs(zoomTransition: boolean): number {
+  return zoomTransition ? 33 : 50;
+}
+
+/** Return true if viewport center, span, or heading moved enough to change at least a fraction of a pixel on screen. */
+export function shouldRedrawMinimap(
+  prev: { x: number; z: number; spanM: number; headingDeg: number } | null,
+  next: { x: number; z: number; spanM: number; headingDeg: number },
+  minDimPx: number,
+): boolean {
+  if (!prev) return true;
+  const scale = Math.max(1, minDimPx) / Math.max(1, next.spanM);
+  const dxPx = Math.abs(next.x - prev.x) * scale;
+  const dzPx = Math.abs(next.z - prev.z) * scale;
+  if (dxPx >= 0.25 || dzPx >= 0.25) return true;
+  if (Math.abs(next.spanM - prev.spanM) / Math.max(1, next.spanM) >= 0.002) return true;
+  const dHeading = Math.abs((((next.headingDeg - prev.headingDeg) % 360) + 540) % 360 - 180);
+  return dHeading >= 0.5;
+}
+
 /** Return the active geometry layer for `spanM` along with the selected LOD level. */
 export function getMinimapGeometry(
   data: MinimapData,
@@ -344,6 +365,10 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   let smoothInitialized = false;
   let rafId = 0;
   let lastFrameMs = 0;
+  let lastDrawMs = -Infinity;
+  let lastDrawn: { x: number; z: number; spanM: number; headingDeg: number } | null = null;
+  let dirty = true;
+  let sizeDirty = true;
   let lastPrimary = '';
   let lastSecondary = '';
   let cssWidth = 0;
@@ -379,17 +404,20 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   };
 
   const currentDpr = () => Math.min(window.devicePixelRatio || 1, 3);
-  const syncCanvasSize = (): boolean => {
+  const syncCanvasSize = (force = false): boolean => {
+    const dpr = currentDpr();
+    if (!force && !sizeDirty && dpr === lastDpr && cssWidth > 0 && cssHeight > 0) return false;
+    sizeDirty = false;
     const rect = canvas.getBoundingClientRect();
     const w = Math.round(rect.width) || 160;
     const h = Math.round(rect.height) || w;
-    const dpr = currentDpr();
     if (w === cssWidth && h === cssHeight && dpr === lastDpr) return false;
     cssWidth = w;
     cssHeight = h;
     lastDpr = dpr;
     canvas.width = Math.max(1, Math.round(w * dpr));
     canvas.height = Math.max(1, Math.round(h * dpr));
+    dirty = true;
     return true;
   };
 
@@ -559,14 +587,17 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
 
   const stepAnim = (now: number) => {
     rafId = 0;
-    if (!visible || destroyed) return;
-    syncCanvasSize();
+    if (!visible || destroyed || (typeof document !== 'undefined' && document.hidden)) return;
+    const sizeChanged = syncCanvasSize();
     const target = targetViewport();
     if (!smoothInitialized || isReducedMotion()) {
       smoothX = target.centerX;
       smoothZ = target.centerZ;
       smoothSpan = target.spanM;
       smoothInitialized = true;
+      lastDrawn = { x: smoothX, z: smoothZ, spanM: smoothSpan, headingDeg: pose?.headingDeg ?? 0 };
+      dirty = false;
+      lastDrawMs = now;
       draw();
       return;
     }
@@ -579,7 +610,8 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
 
     const posErr = Math.hypot(target.centerX - smoothX, target.centerZ - smoothZ);
     const spanErr = Math.abs(target.spanM - smoothSpan);
-    if (posErr > 12 || spanErr > 40) {
+    const stillMoving = posErr > 12 || spanErr > 40;
+    if (stillMoving) {
       rafId = requestAnimationFrame(stepAnim);
     } else {
       smoothX = target.centerX;
@@ -587,11 +619,28 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       smoothSpan = target.spanM;
       lastFrameMs = 0;
     }
+
+    const nextView = { x: smoothX, z: smoothZ, spanM: smoothSpan, headingDeg: pose?.headingDeg ?? 0 };
+    const intervalMs = minimapFrameIntervalMs(spanErr > 40);
+    const pacedOut =
+      !dirty &&
+      !sizeChanged &&
+      Number.isFinite(lastDrawMs) &&
+      now > lastDrawMs &&
+      now - lastDrawMs < intervalMs;
+    if (pacedOut) return;
+    if (!dirty && !sizeChanged && !shouldRedrawMinimap(lastDrawn, nextView, Math.min(cssWidth, cssHeight))) {
+      return;
+    }
+    lastDrawn = nextView;
+    dirty = false;
+    lastDrawMs = now;
     draw();
   };
 
-  const scheduleDraw = () => {
-    if (!visible || destroyed) return;
+  const scheduleDraw = (forceDirty = false) => {
+    if (forceDirty) dirty = true;
+    if (!visible || destroyed || (typeof document !== 'undefined' && document.hidden)) return;
     if (!rafId) rafId = requestAnimationFrame(stepAnim);
   };
 
@@ -608,7 +657,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
         if (destroyed) return;
         data = decodeMinimapData(raw);
         updateLabels();
-        scheduleDraw();
+        scheduleDraw(true);
       })
       .catch((err) => {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -621,7 +670,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     mode = mode === 'local' ? 'region' : 'local';
     container.dataset.zoom = mode;
     syncAria();
-    scheduleDraw();
+    scheduleDraw(true);
   };
 
   const stopProp = (e: Event) => e.stopPropagation();
@@ -632,7 +681,8 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   const resizeObserver =
     typeof ResizeObserver === 'function'
       ? new ResizeObserver(() => {
-          if (visible && !destroyed) scheduleDraw();
+          sizeDirty = true;
+          if (visible && !destroyed) scheduleDraw(true);
         })
       : null;
   resizeObserver?.observe(canvas);
@@ -642,7 +692,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       ? new MutationObserver(() => {
           if (destroyed) return;
           refreshTheme();
-          if (visible) scheduleDraw();
+          if (visible) scheduleDraw(true);
         })
       : null;
   if (themeObserver && typeof document !== 'undefined' && document.documentElement) {
@@ -662,13 +712,15 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       if (destroyed) return;
       if (pose?.x === nextPose.x && pose.z === nextPose.z) {
         if (pose.headingDeg === nextPose.headingDeg && lastDpr === currentDpr()) return;
+        const dprChanged = lastDpr !== currentDpr();
+        const headingJump = Math.abs((((nextPose.headingDeg - pose.headingDeg) % 360) + 540) % 360 - 180) >= 0.5;
         pose = nextPose;
-        scheduleDraw();
+        if (dprChanged || headingJump) scheduleDraw(dprChanged);
         return;
       }
       pose = nextPose;
       if (!smoothInitialized) {
-        syncCanvasSize();
+        syncCanvasSize(true);
         const target = targetViewport();
         smoothX = target.centerX;
         smoothZ = target.centerZ;
@@ -689,7 +741,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
         ensureData();
         // Snap immediately to current pose when revealing so the map never flies in from (0,0).
         if (pose) {
-          syncCanvasSize();
+          syncCanvasSize(true);
           const target = targetViewport();
           smoothX = target.centerX;
           smoothZ = target.centerZ;
@@ -697,7 +749,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
           smoothInitialized = true;
           updateLabels();
         }
-        scheduleDraw();
+        scheduleDraw(true);
       } else {
         stopAnim();
       }

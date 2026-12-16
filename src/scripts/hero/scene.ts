@@ -39,7 +39,7 @@ import { biwaSurface, buildWaterAsync, osakaWaterSurface, waterSteps, type BiwaS
 import { createWaterReflection } from './water-reflection';
 import { inYogoLake } from './yogo-shoreline';
 import { inAirportClearing } from './airports-data';
-import { createAdaptiveQuality, type QualityPreset } from './adaptive-quality';
+import { createAdaptiveQuality, effectiveCarsHz, type QualityPreset } from './adaptive-quality';
 import { createLabels, type HeroTrip } from './labels';
 import { createForest } from './trees';
 import { buildMeteors } from './meteors';
@@ -1369,17 +1369,21 @@ export function createHero(
       }
     };
     const trafficView=new THREE.Frustum(),trafficProjection=new THREE.Matrix4(),streetView=createTrafficView();
+    const kyotoCarsBounds=new THREE.Box3(
+      new THREE.Vector3(BUILDINGS_BOX[0]-120, -40, BUILDINGS_BOX[1]-120),
+      new THREE.Vector3(BUILDINGS_BOX[2]+120, 620, BUILDINGS_BOX[3]+120),
+    );
     let carStepAcc=0;
     driveCars=(dt)=>{
+      if(typeof document!=='undefined' && document.hidden)return;
       const kyotoNearby=kyotoDetailVisible && camera.position.lengthSq()<18000*18000;
-      cars.group.visible=kyotoNearby;
-      if(!kyotoNearby && !regionalDrive)return;
-      // Cap CPU traffic simulation at ~60 Hz so 120 Hz+ ProMotion displays keep frame headroom
-      // while preserving every-frame updates at 60 Hz and immediate updates on time scrubs (dt === 0).
+      if(!kyotoNearby && !regionalDrive){cars.group.visible=false;return;}
+      // Cap CPU traffic simulation while preserving immediate updates on time scrubs (dt === 0).
       if(dt>0){
         carStepAcc+=dt;
-        if(carStepAcc<1/62)return;
-        dt=Math.min(0.1,carStepAcc);
+        const rate=effectiveCarsHz(adaptiveQuality.effects.carsHz,{birdFlying,altitudeM:Math.max(0,camera.position.y-(groundAt?.(camera.position.x,camera.position.z)??40)),exploring});
+        if(carStepAcc<1/(rate+2))return;
+        dt=Math.min(0.15,carStepAcc);
         carStepAcc=0;
       }else{
         carStepAcc=0;
@@ -1391,7 +1395,10 @@ export function createHero(
       trafficProjection.elements[5]/=1+24/Math.max(1,height);
       streetView.update(camera,trafficProjection);
       trafficView.setFromProjectionMatrix(trafficProjection.multiply(camera.matrixWorldInverse));
-      if(kyotoNearby){cars.update(dt,trafficView,streetView.contains);railDrive?.(dt);}
+      const kyotoCarsInView=kyotoNearby && trafficView.intersectsBox(kyotoCarsBounds);
+      cars.group.visible=kyotoCarsInView;
+      if(kyotoCarsInView){cars.update(dt,trafficView,streetView.contains);railDrive?.(dt);}
+      else if(kyotoNearby){railDrive?.(dt);}
       regionalDrive?.(dt,trafficView,streetView.contains);
     };
     const overviews:((region:CityRegion|null)=>void)[]=[];
@@ -4542,7 +4549,9 @@ export function createHero(
       // The clock can move across dusk even when reduced motion holds cars still.
       if (driveCars) {
         carAccumDt += dt;
-        const carInterval = 1 / Math.max(10, adaptiveQuality.effects.carsHz);
+        const camAlt = Math.max(0, camera.position.y - (groundAt?.(camera.position.x, camera.position.z) ?? 40));
+        const carRate = effectiveCarsHz(adaptiveQuality.effects.carsHz, { birdFlying, altitudeM: camAlt, exploring });
+        const carInterval = 1 / carRate;
         if (lastTrafficLights !== trafficLights || (dt > 0 && carAccumDt >= carInterval)) {
           driveCars(carAccumDt);
           carAccumDt = 0;

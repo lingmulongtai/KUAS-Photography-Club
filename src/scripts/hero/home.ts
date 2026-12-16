@@ -208,7 +208,9 @@ export async function startHome(driver?: SceneDriver) {
   mobileExplore.addEventListener('change', () => {
     updateExploreGuide();
   });
+  let heroVisible = true;
   new IntersectionObserver(([entry])=>{
+    heroVisible = entry.isIntersecting;
     hero.classList.toggle('explore-stage-visible',entry.isIntersecting);
     if (!entry.isIntersecting && skyOpen) setSkyOpen(false);
     if (!entry.isIntersecting) heroTour?.onHeroScrolledOut();
@@ -2316,7 +2318,7 @@ export async function startHome(driver?: SceneDriver) {
     let minimapTimer = 0;
 
     const pushMinimapPose = () => {
-      if (!demo || document.hidden) return;
+      if (!demo || document.hidden || !heroVisible) return;
       const t = demo.getTelemetry();
       const loc = toLocal(t.lat, t.lon);
       minimap.update({ x: loc.x, z: loc.z, headingDeg: t.headingDeg });
@@ -2348,7 +2350,7 @@ export async function startHome(driver?: SceneDriver) {
     };
 
     const syncMinimapVisibility = () => {
-      const show = canToggleMinimap() && !minimapUserHidden;
+      const show = canToggleMinimap() && !minimapUserHidden && heroVisible;
       if (show) {
         syncMinimapMobileTop();
         pushMinimapPose();
