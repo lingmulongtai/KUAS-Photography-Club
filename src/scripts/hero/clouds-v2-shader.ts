@@ -25,7 +25,19 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
       uniform float uStormFlash;
       uniform bool uVolumeOnly;
       uniform int uMarchSteps;
+      uniform vec2 uSubpixelScale;
+      uniform vec2 uSubpixelOffset;
+      uniform float uTemporalJitter;
       varying vec3 vWorld;
+
+      float cloudSceneDistAt(vec2 fragCoord){
+        if (!uUseDepth) return 1e9;
+        vec2 uv = clamp(fragCoord / max(uDepthRes, vec2(1.)), vec2(.0001), vec2(.9999));
+        float raw = textureLod(uSceneDepth, uv, 0.).r;
+        if (raw >= .99999) return 1e9;
+        vec4 vp = uViewFromClip * vec4(uv * 2. - 1., raw * 2. - 1., 1.);
+        return length(vp.xyz) / max(abs(vp.w), 1e-6);
+      }
 
       /** weather-map units per metre: one unit is about 9 km */
       const float K = ${WEATHER_SCALE};
@@ -249,7 +261,8 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
         float distSum = 0., wSum = 0.;
 
         // Ray interval inside the low-cloud slab, clamped to the nearest opaque scene surface.
-        float sceneDist = cloudSceneDist();
+        vec2 reconFragCoord = floor(gl_FragCoord.xy) * max(uSubpixelScale, vec2(1.)) + uSubpixelOffset + .5;
+        float sceneDist = cloudSceneDistAt(reconFragCoord);
         float t0 = 0., t1 = min(${far.toFixed(1)}, sceneDist);
         if (abs(rd.y) > 1e-7) {
           float baseHit = (uBase - ro.y) / rd.y, topHit = (uTop - ro.y) / rd.y;
@@ -267,7 +280,8 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           float farStep = isStyle(4.) ? 68. : isStyle(3.) ? 62. : isStyle(5.) ? 48. : 58.;
           float minEmptyStep = (t1 - t0) / (tower ? 78. : 96.);
           float verticalCap = layerDepth / (float(uMarchSteps) * max(abs(rd.y), .14));
-          float jitter = blueNoiseHash(gl_FragCoord.xy);
+          float baseJitter = blueNoiseHash(reconFragCoord);
+          float jitter = uTemporalJitter > 0. ? fract(baseJitter + uTemporalJitter) : baseJitter;
           float firstStep = min(mix(nearStep, farStep, smoothstep(600., 32000., t0)) * qualityScale, verticalCap);
           float t = t0 + jitter * firstStep;
           float nextBlock = t0;
