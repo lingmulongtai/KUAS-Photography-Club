@@ -649,9 +649,9 @@ export function createTslInstanceBuildingMaterial(tenv: TslEnv, opts: TslInstanc
   const iSize = attribute('iSize', 'vec3');
   const iMeta = attribute('iMeta', 'vec4');
   const hip = step(1.5, iMeta.z);
-  const roleExpr = opts.stepped
-    ? select(aRole.greaterThan(1.5).and(aRole.lessThan(2.5)).and(hip.greaterThan(0.5)), float(1.0), aRole)
-    : aRole;
+  // Pure arithmetic expression (no select/CondNode) so GLSLNodeBuilder never calls addToStack outside Fn()
+  const hipEnd = step(1.5, aRole).mul(float(1.0).sub(step(2.5, aRole))).mul(hip);
+  const roleExpr = opts.stepped ? mix(aRole, float(1.0), hipEnd) : aRole;
   const vInfo: TslNode = varying(vec4(iMeta.x, iMeta.y, iSize.y, roleExpr), 'vBldInfo').setInterpolation(
     'flat',
     'either',
