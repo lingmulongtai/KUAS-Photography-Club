@@ -142,7 +142,7 @@ export async function decodedTexture(url:string,priority?:RequestPriority){
   };
   let texture:THREE.Texture;
   if(typeof createImageBitmap==='function'){
-    const res=await fetchWithRetry(url, priority ? { priority } : undefined);
+    const res=await takeHeroAsset(url, priority ? { priority } : undefined);
     if(!res.ok)throw new Error(url+' '+res.status);
     const blob=await res.blob();
     // WebGL unpack flags do not flip an ImageBitmap. Apply the same orientation as TextureLoader here.

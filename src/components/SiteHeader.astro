@@ -118,8 +118,8 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
   });
   navEl?.addEventListener('mouseleave', () => moveTo(current));
   const settle = () => moveTo(current, true);
-  settle();
-  document.fonts?.ready.then(settle);
+  if (current) requestAnimationFrame(settle);
+  document.fonts?.ready.then(() => { if (current) settle(); });
   window.addEventListener('resize', () => {
     if (header?.classList.contains('open') && btn && !btn.getClientRects().length) setOpen(false);
     settle();

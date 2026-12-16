@@ -664,8 +664,9 @@ export function createHero(
       console.warn('Core sacred footprints unavailable', error);
       return [] as SacredSite[];
     });
-    // Kyoto Station at every distance beyond its detail model, derived from the same survey.
-    const stationDetailModule = import('./station-detail');
+    // Kyoto Station at every distance beyond its detail model, loaded lazily after the opening view.
+    let stationDetailMod: Promise<typeof import('./station-detail')> | undefined;
+    const getStationDetailModule = () => (stationDetailMod ??= import('./station-detail'));
     // A resident skyline and the corresponding detailed streets share one survey decode.
     const buildingCache=new Map<string,ReturnType<typeof loadBuildings>>();
     const loadRegionalBuildings=(region:CityRegion,priority?:RequestPriority)=>{
@@ -1255,7 +1256,7 @@ export function createHero(
           return null;
         });
         if (!bytes) return;
-        const model = await (await stationDetailModule).loadStationDetail(env, hf, station, 'far', bytes);
+        const model = await (await getStationDetailModule()).loadStationDetail(env, hf, station, 'far', bytes);
         releaseObjectGeometriesOnUpload(model.group);
         await prepare(model.group);
         stationFar = model;
@@ -1287,7 +1288,7 @@ export function createHero(
         }
       } else if (distanceSq < 1250 * 1250 && !stationLoading && performance.now() >= retryStationAt) {
         stationLoading = true;
-        void stationDetailModule.then(m => m.loadStationDetail(env, hf, station, lite ? 'compact' : 'full')).then(async detail => {
+        void getStationDetailModule().then(m => m.loadStationDetail(env, hf, station, lite ? 'compact' : 'full')).then(async detail => {
           // Pre-compile station shaders and stream its 10 textures + 10 MB buffers before swapping it in.
           releaseObjectGeometriesOnUpload(detail.group);
           await prepare(detail.group);

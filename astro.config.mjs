@@ -28,6 +28,17 @@ export default defineConfig({
     build: {
       // three.js is a large single dependency; it is only loaded by pages that use WebGL.
       chunkSizeWarningLimit: 900,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              // Keep Rolldown's tiny runtime helpers out of optional ONNX/parallax chunks so home never imports onnxruntime-web.
+              { name: 'rolldown-runtime', test: /rolldown:runtime/, priority: 40 },
+              { name: 'onnxruntime-web', test: /node_modules[\\/](?:onnxruntime-web|img-auto-parallax)/, priority: 30 },
+            ],
+          },
+        },
+      },
     },
   },
 });

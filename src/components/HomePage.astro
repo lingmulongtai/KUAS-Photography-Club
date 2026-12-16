@@ -22,6 +22,35 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
   title={en ? 'Photography under Kyoto’s sky' : undefined}
   description={en ? 'The website operated by the KUAS Photography Club. Visit, join, check confirmed plans and learn photography.' : homeJa.description}>
   <KyotoHero lang={lang} />
+  <script is:inline>
+    (() => {
+      if (document.documentElement.classList.contains('screenshot-preview')) return;
+      if (typeof WebGL2RenderingContext === 'undefined' || typeof fetch !== 'function') return;
+      const store = (window.__heroPrimed = window.__heroPrimed || new Map());
+      const assets = [
+        ['/kyoto/terrain.json', 'high'],
+        ['/kyoto/buildings.json', 'high'],
+        ['/kyoto/buildings.bin', 'high'],
+        ['/kyoto/terrain-near.bin', 'high'],
+        ['/kyoto/terrain-far.bin', 'high'],
+        ['/kyoto/lines.bin', 'high'],
+        ['/kyoto/aerial-basin-mobile.webp', 'high'],
+        ['/kyoto/aerial-wide.webp', 'high'],
+      ];
+      if (!location.hash.startsWith('#v=') || location.hash.includes('v=shogunzuka')) {
+        assets.push(['/kyoto/aerial-higashiyama-mobile.webp', 'high']);
+      }
+      const ver = document.querySelector('.hero-stage')?.getAttribute('data-map-v') || '';
+      for (const [base, priority] of assets) {
+        if (store.has(base)) continue;
+        const url = ver ? `${base}?v=${encodeURIComponent(ver)}` : base;
+        const abort = new AbortController();
+        const response = fetch(url, { signal: abort.signal, priority })
+          .then((res) => (res.ok ? res : undefined), () => undefined);
+        store.set(base, { response, abort });
+      }
+    })();
+  </script>
 
   <HomeIntro lang={lang} />
 
@@ -42,7 +71,7 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
     <section class="section latest" aria-label={en ? 'Recent outing records' : '最近の撮影会の記録'} hidden={en}>
       <div class="wrap">
         <div class="list">
-          {latest.map((trip) => <TripCard trip={trip} lang={lang} />)}
+          {latest.map((trip) => <TripCard trip={trip} lang={lang} deferImage />)}
         </div>
       </div>
     </section>
@@ -82,9 +111,35 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
 </Base>
 
 <script>
-  import '../scripts/next-meeting';
   import { canRenderWebGL } from '../scripts/gl/capability';
   import { clearHeroAssets, primeHeroAssets } from '../scripts/hero/startup-assets';
+
+  // Defer below-the-fold trip card photos until scrolled near so they never compete with the 3D hero.
+  const deferredImages = Array.from(document.querySelectorAll<HTMLImageElement>('img[data-defer-src]'));
+  if (deferredImages.length) {
+    const loadImg = (img: HTMLImageElement) => {
+      const src = img.dataset.deferSrc;
+      if (!src) return;
+      img.src = src;
+      delete img.dataset.deferSrc;
+    };
+    if (typeof IntersectionObserver === 'function') {
+      const observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const img = entry.target as HTMLImageElement;
+            observer.unobserve(img);
+            loadImg(img);
+          }
+        },
+        { rootMargin: '300px 0px' },
+      );
+      for (const img of deferredImages) observer.observe(img);
+    } else {
+      for (const img of deferredImages) loadImg(img);
+    }
+  }
 
   // Static deployment captures use the landscape poster without loading WebGL.
   if (!document.documentElement.classList.contains('screenshot-preview')) {
@@ -98,6 +153,8 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
     if (supported) {
       primeHeroAssets();
       document.addEventListener('hero:error', clearHeroAssets, { once: true });
+    } else {
+      clearHeroAssets();
     }
     const startup = supported
       ? loadScene().catch(async (error) => {
@@ -113,6 +170,8 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
       document.dispatchEvent(new Event('hero:error'));
     });
   }
+  // Load live schedule text asynchronously so it never chains ahead of the 3D hero import graph.
+  void import('../scripts/next-meeting');
 </script>
 
 <style>

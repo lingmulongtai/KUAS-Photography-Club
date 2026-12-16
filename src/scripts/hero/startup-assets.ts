@@ -32,15 +32,29 @@ const openingAssets = [
   '/kyoto/buildings.bin',
 ] as const;
 
+type PrimedEntry = { response: Promise<Response | undefined>; abort: AbortController };
+
+function earlyPrimedStore(): Map<string, PrimedEntry> | undefined {
+  const host = globalThis as typeof globalThis & { __heroPrimed?: Map<string, PrimedEntry> };
+  return host.__heroPrimed instanceof Map ? host.__heroPrimed : undefined;
+}
+
+function stripVersionQuery(url: string): string {
+  const q = url.indexOf('?');
+  return q >= 0 ? url.slice(0, q) : url;
+}
+
 /** A one-shot handoff, not a cache: the scene owns each body as soon as it requests it. */
 export function createHeroAssetHandoff(request: typeof fetchWithRetry = fetchWithRetry) {
-  const pending = new Map<string, { response: Promise<Response | undefined>; abort: AbortController }>();
+  const pending = new Map<string, PrimedEntry>();
   let started = false;
   return {
     prime() {
       if (started) return;
       started = true;
+      const early = earlyPrimedStore();
       for (const url of openingAssets) {
+        if (early?.has(url)) continue;
         // Begin the request during the module import, but leave reading and decoding to the scene.
         // A failed speculative request must not become a cached failure.
         const abort = new AbortController();
@@ -50,14 +64,28 @@ export function createHeroAssetHandoff(request: typeof fetchWithRetry = fetchWit
       }
     },
     async take(url: string, init?: RequestInit): Promise<Response> {
-      const startedRequest = pending.get(url);
+      const base = stripVersionQuery(url);
+      const early = earlyPrimedStore();
+      const earlyRequest = early?.get(url) ?? early?.get(base);
+      if (earlyRequest) {
+        early!.delete(url);
+        early!.delete(base);
+        return (await earlyRequest.response) ?? request(url, init);
+      }
+      const startedRequest = pending.get(url) ?? pending.get(base);
       if (!startedRequest) return request(url, init);
       pending.delete(url);
+      pending.delete(base);
       return (await startedRequest.response) ?? request(url, init);
     },
     clear() {
       for (const { abort } of pending.values()) abort.abort();
       pending.clear();
+      const early = earlyPrimedStore();
+      if (early) {
+        for (const { abort } of early.values()) abort.abort();
+        early.clear();
+      }
     },
   };
 }
