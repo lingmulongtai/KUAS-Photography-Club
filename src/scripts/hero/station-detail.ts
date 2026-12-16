@@ -5,6 +5,7 @@ import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
 import type { Heightfield } from './heightfield';
 import { SHADOW_LAYER } from './shadow';
 import { plazaSurface } from './kyoto-station';
+import { getSharedKtx2Loader } from './ktx2-textures';
 import { hasFrameBudget, yieldFrameWork } from './task-yield';
 
 const STATION_FALLBACK_TEX = (() => {
@@ -190,6 +191,8 @@ const stationFile = (profile: StationProfile) =>
 
 export async function loadStationDetail(env: Env, hf: Heightfield, center: THREE.Vector3, profile: StationProfile, bytes?: Uint8Array) {
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  const ktx2 = getSharedKtx2Loader();
+  if (ktx2) loader.setKTX2Loader(ktx2);
   const {scene: group} = bytes
     ? await loader.parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, '')
     : await loader.loadAsync('/kyoto/' + stationFile(profile));

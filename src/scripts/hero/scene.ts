@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { capDprForPixels, type Demo } from '../gl/stage';
 export { MAX_RENDER_PIXELS, capDprForPixels } from '../gl/stage';
 import { createEnv } from './env';
@@ -7,6 +8,7 @@ import { createLook, kelvin, lookAt, phaseName, windowsLit } from './palette';
 import { fromLocal, toLocal, type Box } from './geo';
 import {EXPO} from '../../data/kansai-outings';
 import { loadBinary, loadJSON, loadTexture, type TerrainMeta } from './data';
+import { initKtx2Textures, sampleCompressedTextureBatch } from './ktx2-textures';
 import { createHeroLoading, type HeroLoadingCallbacks } from './loading';
 import { createFrameQueue } from './frame-queue';
 import { createGpuFrameTimer } from './gpu-timer';
@@ -284,6 +286,7 @@ export function createHero(
 } {
   // Reading shader diagnostic logs synchronously can drain the GPU queue on the first district draw.
   if(import.meta.env.PROD)renderer.debug.checkShaderErrors=false;
+  initKtx2Textures(renderer, KTX2Loader);
   const env = createEnv();
   const scene = new THREE.Scene();
   // Skip per-frame recursive matrixWorld traversal across thousands of static meshes;
@@ -1183,12 +1186,29 @@ export function createHero(
       height:(x:number,z:number)=>regional?regional.ground(x,z):hf.height(x,z),
       normal:hf.normal.bind(hf),
     };
+    const forestPhotoMaxW = !hadCover && opts.quality > 0.75 ? 1024 : 512;
+    const rawForestPhotos: { texture: THREE.Texture; box: Box; uv?: Box }[] = [
+      { texture: basin.texture, box: meta.aerialCity.box, uv: basin.sheets[0].uv },
+      { texture: wide, box: meta.aerialWide.box },
+      ...(outer && meta.aerialOuter ? [{ texture: outer, box: meta.aerialOuter.box }] : []),
+    ];
+    const compressedIndices: number[] = [];
+    const compressedRequests: { texture: THREE.CompressedTexture; uv?: Box; maxWidth: number }[] = [];
+    rawForestPhotos.forEach((entry, idx) => {
+      if ((entry.texture as { isCompressedTexture?: boolean }).isCompressedTexture) {
+        compressedIndices.push(idx);
+        compressedRequests.push({ texture: entry.texture as THREE.CompressedTexture, uv: entry.uv, maxWidth: forestPhotoMaxW });
+      }
+    });
+    const sampledBatch = compressedRequests.length ? sampleCompressedTextureBatch(renderer, compressedRequests) : [];
+    const sampledByIndex = new Map(compressedIndices.map((idx, i) => [idx, sampledBatch[i]]));
+    const forestPhotos = rawForestPhotos.map((entry, idx) => {
+      const sampled = sampledByIndex.get(idx);
+      if (sampled) return { pixels: sampled.pixels, width: sampled.width, height: sampled.height, box: entry.box };
+      return { photo: entry.texture.image as HTMLImageElement, box: entry.box, ...(entry.uv ? { uv: entry.uv } : {}) };
+    });
     let landmarkTreeExclusionFn: ((x: number, z: number) => boolean) | null = null;
-    const forest = createForest(env, forestTerrain, opts.quality, [
-      { photo: basin.texture.image as HTMLImageElement, box: meta.aerialCity.box, uv:basin.sheets[0].uv },
-      { photo: wide.image as HTMLImageElement, box: meta.aerialWide.box },
-      ...(outer && meta.aerialOuter ? [{ photo: outer.image as HTMLImageElement, box: meta.aerialOuter.box }] : []),
-    ], (x,z) => {
+    const forest = createForest(env, forestTerrain, opts.quality, forestPhotos, (x,z) => {
       const b=woodlandRaster.box;
       if(x>=b[0] && x<b[2] && z>=b[1] && z<b[3]){
         const w=woodlandRaster.sample(x,z);

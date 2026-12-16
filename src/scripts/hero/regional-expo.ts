@@ -6,6 +6,7 @@ import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {EXPO} from '../../data/kansai-outings';
 import {CLOUD_SHADOW_GLSL,ENV_GLSL,type Env} from './env';
 import {toLocal} from './geo';
+import {getSharedKtx2Loader} from './ktx2-textures';
 
 const anchor=toLocal(EXPO.lat,EXPO.lon);
 
@@ -153,7 +154,8 @@ function buildGrandRingTimber(env:Env):THREE.Mesh{
 
 /** Orient the archive's ECEF coordinates in the existing Kyoto camera frame with uniform LOD & crisp textures. */
 export function expoGrounds(scene:THREE.Scene,env:Env,camera:THREE.PerspectiveCamera,renderer:THREE.WebGLRenderer,prepare:(model:THREE.Object3D)=>Promise<unknown>){
-  const ktx=new KTX2Loader().setWorkerLimit(2).detectSupport(renderer);
+  const sharedKtx=getSharedKtx2Loader();
+  const ktx=sharedKtx??new KTX2Loader().setWorkerLimit(2).detectSupport(renderer);
   const aniso=Math.min(8,renderer.capabilities.getMaxAnisotropy());
   const ringTimber=buildGrandRingTimber(env);
   let disposed=false;
@@ -216,7 +218,7 @@ export function expoGrounds(scene:THREE.Scene,env:Env,camera:THREE.PerspectiveCa
       ringTimber.geometry.dispose();
       (ringTimber.material as THREE.Material).dispose();
       for(const tiles of sets){scene.remove(tiles.group);tiles.dispose();}
-      ktx.dispose();
+      if(!sharedKtx)ktx.dispose();
     },
   };
 }
