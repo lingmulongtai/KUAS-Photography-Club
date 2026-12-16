@@ -9,12 +9,17 @@ import {facadeKind} from '../kansai/city-footprint';
 import type {PlacedHouse} from './panorama-blocks';
 import {ORIGIN,M_PER_DEG_LAT,M_PER_DEG_LON,toLocal,type Box} from './geo';
 import {regionalBudgetForTier,type RegionalQualityBudget} from './adaptive-quality';
+import {buildingLodBudgetForTier} from './building-lod';
 import {hasFrameBudget,yieldFrameWork} from './task-yield';
 
+type FarLodHandle={farMat:THREE.Material;isFar:boolean;setFar(far:boolean):void;dispose():void};
 type Tile={key:string;x:number;y:number};
 type Batch={group:THREE.Group;batches:{mesh:Awaited<ReturnType<typeof residentHouseBatch>>;count:number}[];mask:THREE.DataTexture};
 function dispose(batch:Batch){
-  for(const {mesh} of batch.batches){mesh.geometry.dispose();mesh.material.dispose();}
+  for(const {mesh} of batch.batches){
+    (mesh.userData.farLod as FarLodHandle|undefined)?.dispose();
+    mesh.geometry.dispose();mesh.material.dispose();
+  }
   batch.mask.dispose();
 }
 const district=(x:number,y:number)=>x+'/'+y;
@@ -82,6 +87,12 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
         if(!wanted.has(t.key)){dispose(batch);return;}
         // Always warm via prepare(): if earlier neighborhood batches were disposed, Three may have evicted the cached program.
         await prepare(mesh);
+        const farLod = mesh.userData.farLod as FarLodHandle | undefined;
+        if (farLod) {
+          farLod.setFar(true);
+          await prepare(mesh);
+          farLod.setFar(false);
+        }
       }
       if(!wanted.has(t.key)){dispose(batch);return;}
       maskFor(t,mask);
@@ -129,12 +140,20 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
       }
       for(const key of wanted.keys()){const b=loaded.get(key);if(b){b.group.visible=true;maskFor(wanted.get(key)!,b.mask);}}
     }
+    const farTileDist=buildingLodBudgetForTier(budget.tier).neighborhoodFarTiles;
     for(const t of wanted.values()){
       const batch=loaded.get(t.key);
       if(!batch)continue;
       const distance=Math.max(0,Math.min(Math.hypot(t.x+.5-ex,t.y+.5-ey),Math.hypot(t.x+.5-tx,t.y+.5-ty))-.65);
-      for(const {mesh,count} of batch.batches)
+      for(const {mesh,count} of batch.batches){
         mesh.geometry.instanceCount=Math.max(1,Math.ceil(count/(1+distance*distance*budget.neighborhoodFalloff)));
+        const farLod=mesh.userData.farLod as FarLodHandle|undefined;
+        if(farLod){
+          const threshold=farLod.isFar?farTileDist*0.85:farTileDist;
+          farLod.setFar(distance>threshold);
+          mesh.geometry.instanceCount=Math.max(1,Math.ceil(count/(1+distance*distance*budget.neighborhoodFalloff)));
+        }
+      }
     }
     for(const t of wanted.values()){
       if(pending.size>=budget.buildingConcurrency)break;

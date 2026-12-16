@@ -1,4 +1,4 @@
-import {BUILDING_FS,aviationBeaconMaterial,aviationBeaconPoints,buildCityAsync,prepareCityMaterials} from './buildings';
+import {BUILDING_FS,aviationBeaconMaterial,aviationBeaconPoints,buildCityAsync,prepareCityMaterials,type CityLodOptions} from './buildings';
 import type {BoxBuilding,PolyBuilding} from './buildings-data';
 import {regionalNeighborhoods} from './regional-neighborhoods';
 import * as THREE from 'three';
@@ -6,6 +6,7 @@ import {lonLat, tileMetresPerDegree, tileXY, type Point} from '../kansai/coordin
 import {tileQueue} from '../kansai/tile-queue';
 import type {CompiledTile} from '../kansai/tile-compiler';
 import {buildSacredGeometry,sacredMaterial} from '../kansai/sacred-models';
+import {DEFAULT_FOCAL_PIXELS,buildingLodBudgetForTier,selectSacredFarLod} from './building-lod';
 import {boundaryUniforms,clipCityMaterial,HOME_BOUNDARY} from './regional-boundary';
 import {regionalLandmarks} from './regional-landmarks';
 import {skylineReader} from './regional-skyline';
@@ -37,7 +38,7 @@ type Boundary=Awaited<ReturnType<typeof boundaryUniforms>>;
 type Architecture=Awaited<ReturnType<typeof regionalLandmarks>>;
 type Eye={x:number;y:number;z:number};
 type ScheduleDetail=(distance:number,build:()=>void)=>void;
-type Entry={mesh:THREE.Object3D|null;cityMaterials?:THREE.Material[];mask?:(near:ReadonlySet<string>)=>void;dispose?:()=>void;lod?:(eye:Eye,schedule:ScheduleDetail)=>boolean};
+type Entry={mesh:THREE.Object3D|null;cityMaterials?:THREE.Material[];mask?:(near:ReadonlySet<string>)=>void;dispose?:()=>void;lod?:(eye:Eye,schedule:ScheduleDetail,options?:CityLodOptions)=>boolean};
 
 function streetMaterial(env:Env,boundary:Boundary){
   return new THREE.ShaderMaterial({
@@ -208,20 +209,30 @@ async function nearMesh(tile:CompiledTile,materials:THREE.Material[],sacredMat:T
     if(!list){list=[];sacredBySite.set(site,list);}
     list.push(s);
   }
-  const sacredMeshes:{site:Site;mesh:THREE.Mesh}[]=[];
+  const sacredMeshes:{site:Site;near:THREE.Mesh;far:THREE.Mesh|null;x:number;y:number;z:number;isFar:boolean}[]=[];
   for(const [site,list] of sacredBySite){
-    const geo=buildSacredGeometry(list,ground);
+    const geo=buildSacredGeometry(list,ground,'full');
     if(!geo)continue;
-    const mesh=new THREE.Mesh(geo,sacredMat);
-    mesh.name='regional-sacred-buildings';
-    mesh.layers.enable(SHADOW_LAYER);
-    group.add(mesh);
-    sacredMeshes.push({site,mesh});
+    const near=new THREE.Mesh(geo,sacredMat);
+    near.name='regional-sacred-buildings';
+    near.layers.enable(SHADOW_LAYER);
+    const farGeo=buildSacredGeometry(list,ground,'far');
+    let far:THREE.Mesh|null=null;
+    if(farGeo){
+      far=new THREE.Mesh(farGeo,sacredMat);
+      far.name='regional-sacred-buildings-far';
+      far.layers.enable(SHADOW_LAYER);
+      far.visible=false;
+      group.add(far);
+    }
+    group.add(near);
+    const c=geo.boundingSphere!.center;
+    sacredMeshes.push({site,near,far,x:c.x,y:c.y,z:c.z,isFar:false});
   }
   const cities:{site:Site;city:NonNullable<Awaited<ReturnType<typeof buildCityAsync>>>}[]=[];
   const dispose=()=>{
     street?.mesh.geometry.dispose();
-    for(const {mesh} of sacredMeshes)mesh.geometry.dispose();
+    for(const {near,far} of sacredMeshes){near.geometry.dispose();far?.geometry.dispose();}
     for(const {city} of cities)city.dispose();
   };
   try{
@@ -237,12 +248,31 @@ async function nearMesh(tile:CompiledTile,materials:THREE.Material[],sacredMat:T
     const mask=()=>{
       street?.mask();
       for(const {site,city} of cities)city.group.visible=!site?.group;
-      for(const {site,mesh} of sacredMeshes)mesh.visible=!site?.group;
+      for(const s of sacredMeshes){
+        const show=!s.site?.group;
+        s.near.visible=show && !s.isFar;
+        if(s.far)s.far.visible=show && s.isFar;
+      }
     };
     mask();
-    return group.children.length?{mesh:group,cityMaterials:cities[0]?.city.materials,mask,dispose,lod:(eye,schedule)=>{
+    return group.children.length?{mesh:group,cityMaterials:cities[0]?.city.materials,mask,dispose,lod:(eye,schedule,options)=>{
       let changed=false;
-      for(const {city} of cities)if(city.group.visible)changed=city.updateLod(eye,0,schedule)||changed;
+      for(const {city} of cities)if(city.group.visible)changed=city.updateLod(eye,0,schedule,options)||changed;
+      if(sacredMeshes.length){
+        const budget=buildingLodBudgetForTier(options?.tier??4);
+        const focal=options?.focalPixels??DEFAULT_FOCAL_PIXELS;
+        const alt=Math.max(0,eye.y-(options?.groundY??ground(eye.x,eye.z)));
+        for(const s of sacredMeshes){
+          if(!s.far || s.site?.group)continue;
+          const dist3d=Math.hypot(s.x-eye.x,s.y-eye.y,s.z-eye.z);
+          const nextFar=selectSacredFarLod(s.isFar,dist3d,alt,focal,budget);
+          if(nextFar===s.isFar)continue;
+          s.isFar=nextFar;
+          s.near.visible=!nextFar;
+          s.far.visible=nextFar;
+          changed=true;
+        }
+      }
       return changed;
     }}:null;
   }catch(error){dispose();throw error;}
@@ -359,10 +389,11 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
     for(const id of retry.keys())if(!wanted.has(id))retry.delete(id);
     remask();
   }
-  function update(x:number,z:number,dirX:number,dirZ:number,now:number,detail:Box|null,eye:Eye,budget:RegionalQualityBudget=defaultBudget){
+  function update(x:number,z:number,dirX:number,dirZ:number,now:number,detail:Box|null,eye:Eye,budget:RegionalQualityBudget=defaultBudget,focalPixels=DEFAULT_FOCAL_PIXELS,dt=0){
     let pick: {distance:number;build?:()=>void}={distance:Infinity};
     const schedule:ScheduleDetail=(distance,build)=>{if(distance<pick.distance)pick={distance,build};};
-    for(const entry of loaded.values())if(entry.lod?.(eye,schedule))shadowDirty=true;
+    const lodOpts:CityLodOptions={tier:budget.tier,focalPixels,groundY:ground(eye.x,eye.z),dt};
+    for(const entry of loaded.values())if(entry.lod?.(eye,schedule,lodOpts))shadowDirty=true;
     pick.build?.();
     if(shadowDirty && now>=nextShadow){invalidateShadow();shadowDirty=false;nextShadow=now+.25;}
     if(now<next)return;
