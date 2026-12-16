@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { markStaticBufferReleased } from './geometry-memory.ts';
 import { KYOTO_KTX2_FILES } from './ktx2-manifest.ts';
-import { fetchWithRetry } from './startup-assets.ts';
+import { takeHeroAsset, type fetchWithRetry } from './startup-assets.ts';
 
 export interface CompressedTextureSupport {
   astc: boolean;
@@ -158,7 +158,7 @@ export async function tryLoadKtx2Texture(
   const support = deps ? deps.support : activeSupport;
   const loader = deps ? deps.loader : activeLoader;
   const manifest = deps?.manifest ?? KYOTO_KTX2_FILES;
-  const request = deps?.fetchImpl ?? fetchWithRetry;
+  const request = deps?.fetchImpl ?? takeHeroAsset;
 
   if (!loader) return null;
   const ktxFile = resolveKtx2File(file, manifest, support);

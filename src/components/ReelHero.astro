@@ -55,7 +55,14 @@ const t = en
 <section id={id} class:list={['reel', 'is-open', { 'is-section': heading === 'h2' }]} data-reel data-reel-defer={deferUntilNear ? '' : undefined} data-photos={JSON.stringify(photos)} aria-labelledby="reel-title">
   {bgSrc && (
     <div class="reel-bg" aria-hidden="true">
-      <img src={bgSrc} alt="" loading="lazy" decoding="async" draggable="false" />
+      {deferUntilNear ? (
+        <>
+          <img data-bg-src={bgSrc} alt="" decoding="async" draggable="false" />
+          <noscript><img src={bgSrc} alt="" loading="lazy" decoding="async" draggable="false" /></noscript>
+        </>
+      ) : (
+        <img src={bgSrc} alt="" loading="lazy" decoding="async" draggable="false" />
+      )}
     </div>
   )}
   <div class="reel-stage" data-reel-stage tabindex="0" role="group" aria-roledescription={en ? 'carousel' : 'カルーセル'} aria-label={t.ring}>
@@ -107,6 +114,11 @@ const t = en
       mounted = true;
       near.disconnect();
       root.removeEventListener('focusin', activate);
+      const bgImg = root.querySelector<HTMLImageElement>('img[data-bg-src]');
+      if (bgImg?.dataset.bgSrc) {
+        bgImg.src = bgImg.dataset.bgSrc;
+        delete bgImg.dataset.bgSrc;
+      }
       mountReel(root);
     };
     const near = new IntersectionObserver(entries => {

@@ -77,6 +77,8 @@ interface ChunkRecord {
   dirty: boolean;
   active: boolean;
   childMask: number;
+  fadeMat?: THREE.ShaderMaterial;
+  fadeTimer?: ReturnType<typeof setTimeout>;
 }
 
 interface WantedChunk {
@@ -109,7 +111,11 @@ export function createForest(
   const fine = forestFineStep(quality);
   let maxCacheBytes = quality >= 0.95 ? 24 * 1024 * 1024 : quality > 0.75 ? 12 * 1024 * 1024 : 8 * 1024 * 1024;
 
-  const samplers = photos.map((entry) => {
+  let coverageFn = coverage;
+  let evergreenFn = evergreenAt;
+  let photoFallbackFlag = photoFallback;
+
+  const makePhotoSampler = (entry: ForestPhotoSource) => {
     const { box: photoBox } = entry;
     const invW = 1 / (photoBox[2] - photoBox[0]);
     const invH = 1 / (photoBox[3] - photoBox[1]);
@@ -120,7 +126,7 @@ export function createForest(
     const sw = Math.round((uv[2] - uv[0]) * photo.width);
     const sh = Math.round((uv[3] - uv[1]) * photo.height);
     // Ground colour only blends 20% into tree crown tint when tree-cover.bin supplies the mask.
-    const W = Math.min(photoFallback ? (quality > 0.75 ? 1024 : 512) : 512, sw);
+    const W = Math.min(photoFallbackFlag ? (quality > 0.75 ? 1024 : 512) : 512, sw);
     const H = Math.round((sh * W) / sw);
     const canvas = document.createElement('canvas');
     canvas.width = W;
@@ -129,7 +135,8 @@ export function createForest(
     g.drawImage(photo, uv[0] * photo.width, (1 - uv[3]) * photo.height, sw, sh, 0, 0, W, H);
     const px = g.getImageData(0, 0, W, H).data;
     return { px, W, H, x0: photoBox[0], z0: photoBox[1], invW, invH };
-  });
+  };
+  const samplers = photos.map(makePhotoSampler);
 
   const sampleRgb = new Float32Array(3);
   const sampleInto = (x: number, z: number): boolean => {
@@ -151,8 +158,8 @@ export function createForest(
   const hasNormal = typeof hf.normal === 'function';
   const fallbackRgb = [0, 0, 0];
   const density = (x: number, z: number): number => {
-    const mapped = coverage(x, z);
-    if (mapped || !photoFallback) return mapped;
+    const mapped = coverageFn(x, z);
+    if (mapped || !photoFallbackFlag) return mapped;
     if (!sampleInto(x, z)) return 0;
     fallbackRgb[0] = sampleRgb[0];
     fallbackRgb[1] = sampleRgb[1];
@@ -300,6 +307,7 @@ export function createForest(
   const fragmentShader = /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      uniform float uFadeStart;
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vTint;
@@ -307,7 +315,21 @@ export function createForest(
       varying float vBark;
       varying float vVox;
       varying float vDeciduous;
+      float forestBayer4(vec2 p){
+        vec2 q = mod(floor(p), 4.0);
+        int idx = int(q.y) * 4 + int(q.x);
+        float m = 0.0;
+        if (idx == 1) m = 8.0; else if (idx == 2) m = 2.0; else if (idx == 3) m = 10.0;
+        else if (idx == 4) m = 12.0; else if (idx == 5) m = 4.0; else if (idx == 6) m = 14.0; else if (idx == 7) m = 6.0;
+        else if (idx == 8) m = 3.0; else if (idx == 9) m = 11.0; else if (idx == 10) m = 1.0; else if (idx == 11) m = 9.0;
+        else if (idx == 12) m = 15.0; else if (idx == 13) m = 7.0; else if (idx == 14) m = 13.0; else if (idx == 15) m = 5.0;
+        return (m + 0.5) / 16.0;
+      }
       void main(){
+        if (uFadeStart >= 0.) {
+          float fade = clamp((uTime - uFadeStart) / .45, 0., 1.);
+          if (fade < .999 && forestBayer4(gl_FragCoord.xy) > fade) discard;
+        }
         vec3 n = normalize(vNormal);
         float fp = max(length(dFdx(vWorld)), length(dFdy(vWorld)));
         // clumps of leaves: world-space noise tilts the normal and opens darker gaps, so a crown
@@ -387,6 +409,7 @@ export function createForest(
       return {
         ...env,
         uForestEye,
+        uFadeStart: { value: -10 },
         uInnerSq: { value: 0 },
         uOuterSq: { value: 1e14 },
         uFallbackInnerSq: { value: 0 },
@@ -398,6 +421,7 @@ export function createForest(
     return {
       ...env,
       uForestEye,
+      uFadeStart: { value: -10 },
       uInnerSq: { value: lv.inner * lv.inner },
       uOuterSq: { value: lv.outer * lv.outer },
       uFallbackInnerSq: { value: lv.fallbackInner * lv.fallbackInner },
@@ -625,7 +649,7 @@ export function createForest(
     const cover = density(x, z);
     if (seed >= cover || seed >= cover * (0.55 + 0.45 * standDensity(x, z)) || excluded(x, z)) return;
     const y = hf.height(x, z);
-    const evg = evergreenAt ? evergreenAt(x, z) : null;
+    const evg = evergreenFn ? evergreenFn(x, z) : null;
     let ny = 1, nz = 0;
     // Slope/aspect are only consulted when mapped forest-biome data is absent.
     if (evg === null && hasNormal) {
@@ -759,7 +783,42 @@ export function createForest(
   let syncEye: { x: number; z: number } | undefined;
   let syncBearing = 0;
 
+  let streamFadeEnabled = false;
+  const clearFadeMaterial = (rec: ChunkRecord) => {
+    if (rec.fadeTimer !== undefined) {
+      clearTimeout(rec.fadeTimer);
+      rec.fadeTimer = undefined;
+    }
+    if (rec.fadeMat) {
+      rec.fadeMat.dispose();
+      rec.fadeMat = undefined;
+    }
+  };
+
+  const applyStreamFade = (rec: ChunkRecord) => {
+    if (!streamFadeEnabled || rec.meshes.length === 0 || !env.uTime) return;
+    clearFadeMaterial(rec);
+    const baseMat = getColorMaterial(rec.level, rec.childMask);
+    const fm = new THREE.ShaderMaterial({
+      uniforms: { ...baseMat.uniforms, uFadeStart: { value: env.uTime.value } },
+      vertexShader,
+      fragmentShader,
+    });
+    fm.customProgramCacheKey = () => 'forest-tree-color';
+    rec.fadeMat = fm;
+    for (let i = 0; i < rec.meshes.length; i++) rec.meshes[i].material = fm;
+    rec.fadeTimer = setTimeout(() => {
+      rec.fadeTimer = undefined;
+      if (rec.fadeMat !== fm) return;
+      const shared = getColorMaterial(rec.level, rec.childMask);
+      for (let i = 0; i < rec.meshes.length; i++) rec.meshes[i].material = shared;
+      rec.fadeMat = undefined;
+      fm.dispose();
+    }, 550);
+  };
+
   const disposeRecord = (rec: ChunkRecord) => {
+    clearFadeMaterial(rec);
     for (let i = 0; i < rec.meshes.length; i++) {
       rec.meshes[i].geometry.dispose();
     }
@@ -781,8 +840,11 @@ export function createForest(
     rec.childMask = mask;
     const mat = getColorMaterial(rec.level, mask);
     const dmat = getDepthMaterial(rec.level, mask);
+    if (rec.fadeMat) {
+      rec.fadeMat.uniforms.uChildReady = mat.uniforms.uChildReady;
+    }
     for (let i = 0; i < rec.meshes.length; i++) {
-      rec.meshes[i].material = mat;
+      rec.meshes[i].material = rec.fadeMat ?? mat;
       rec.meshes[i].userData.depthMaterial = dmat;
     }
   };
@@ -950,6 +1012,7 @@ export function createForest(
     let shadowTouched = false;
     if (wantedChunks.has(rec.key)) {
       setRecordChildMask(rec, computeChildMask(rec));
+      if (!prev) applyStreamFade(rec);
       shadowTouched = addActiveRecord(rec);
     }
     // Notify immediate parent chunk so its fallback quadrant hands off to this finer chunk atomically.
@@ -975,6 +1038,24 @@ export function createForest(
   let pumpPromise: Promise<void> | null = null;
   let buildingChunk: WantedChunk | null = null;
   let buildingInvalidated = false;
+  const initialWaiters: { maxPriority: number; resolve: () => void }[] = [];
+
+  const checkInitialWaiters = () => {
+    for (let i = initialWaiters.length - 1; i >= 0; i--) {
+      const waiter = initialWaiters[i];
+      const stillPending =
+        (buildingChunk !== null && buildingChunk.priority < waiter.maxPriority) ||
+        buildQueue.some(w => w.priority < waiter.maxPriority);
+      if (!stillPending) {
+        initialWaiters.splice(i, 1);
+        waiter.resolve();
+      }
+    }
+  };
+
+  const resolveAllInitialWaiters = () => {
+    while (initialWaiters.length > 0) initialWaiters.pop()!.resolve();
+  };
 
   const ensurePump = (): Promise<void> => {
     if (pumpPromise) return pumpPromise;
@@ -1051,6 +1132,7 @@ export function createForest(
           }
           const rec = finalizeScratchChunk(lv, item.cx, item.cz, item.box);
           commitChunk(rec);
+          checkInitialWaiters();
           if (hadNear && !buildQueue.some((w) => w.level <= 1 && w.priority < 2000)) {
             hadNear = false;
             flushShadowCommit(true);
@@ -1067,6 +1149,7 @@ export function createForest(
         finished = true;
         buildingChunk = null;
         buildingInvalidated = false;
+        resolveAllInitialWaiters();
         if (pumpPromise === work) pumpPromise = null;
       }
     })();
@@ -1094,10 +1177,81 @@ export function createForest(
     return ensurePump();
   }
 
+  /**
+   * Resolve as soon as foreground/midground in-view chunks (priority < maxPriority) are committed,
+   * while continuing to stream distant and behind-camera chunks in the background.
+   */
+  function plantInitialAsync(eye: { x: number; z: number }, bearing: number, maxPriority = 4500): Promise<void> {
+    planted = { eye: { x: eye.x, z: eye.z }, bearing };
+    syncActive(eye, bearing);
+    const hasPendingNear =
+      (buildingChunk !== null && buildingChunk.priority < maxPriority) ||
+      buildQueue.some(w => w.priority < maxPriority);
+    const work = ensurePump();
+    if (!hasPendingNear) return Promise.resolve();
+    return new Promise<void>(resolve => {
+      initialWaiters.push({ maxPriority, resolve });
+      void work.then(() => checkInitialWaiters());
+    });
+  }
+
   const cancelPlant = () => {
     pumpRunId++;
     pumpPromise = null;
     buildQueue = [];
+    resolveAllInitialWaiters();
+  };
+
+  /** Enable smooth dithered fade-in for newly streamed chunks once the live scene is visible. */
+  const enableStreamFade = () => {
+    streamFadeEnabled = true;
+  };
+
+  /** Add a late-loaded aerial photograph or GPU-sampled KTX2 pixel crop for crown colour tinting. */
+  const addPhotoSampler = (
+    photoOrSource: HTMLImageElement | ImageBitmap | ForestPhotoSource,
+    box?: Box,
+    uv?: Box,
+  ) => {
+    if (box) {
+      samplers.push(makePhotoSampler({ photo: photoOrSource as HTMLImageElement | ImageBitmap, box, uv }));
+    } else {
+      samplers.push(makePhotoSampler(photoOrSource as ForestPhotoSource));
+    }
+  };
+
+  /** Upgrade coverage/biome samplers after streaming full-extent maps without rebuilding unchanged near chunks. */
+  const updateCoverage = (
+    nextCoverage: (x: number, z: number) => number,
+    nextEvergreenAt?: (x: number, z: number) => number | null,
+    nextPhotoFallback?: boolean,
+    untouchedBox?: Box,
+  ): Promise<void> => {
+    coverageFn = nextCoverage;
+    if (nextEvergreenAt !== undefined) evergreenFn = nextEvergreenAt;
+    if (nextPhotoFallback !== undefined) photoFallbackFlag = nextPhotoFallback;
+    const isInsideUntouched = (b: Box) =>
+      untouchedBox !== undefined &&
+      b[0] >= untouchedBox[0] &&
+      b[1] >= untouchedBox[1] &&
+      b[2] <= untouchedBox[2] &&
+      b[3] <= untouchedBox[3];
+    for (const [key, rec] of [...cache]) {
+      if (isInsideUntouched(rec.box)) continue;
+      if (rec.active) {
+        rec.dirty = true;
+      } else {
+        disposeRecord(rec);
+        cachedBytes -= rec.bytes;
+        cache.delete(key);
+      }
+    }
+    if (buildingChunk && !isInsideUntouched(buildingChunk.box)) {
+      buildingInvalidated = true;
+    }
+    if (!planted) return Promise.resolve();
+    syncActive(planted.eye, planted.bearing);
+    return ensurePump();
   };
 
   function follow(eye: { x: number; z: number }, bearing: number): Promise<void> | undefined {
@@ -1181,6 +1335,10 @@ export function createForest(
     group,
     plant,
     plantAsync,
+    plantInitialAsync,
+    enableStreamFade,
+    addPhotoSampler,
+    updateCoverage,
     follow,
     cancelPlant,
     contains,

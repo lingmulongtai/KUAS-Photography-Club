@@ -1,0 +1,82 @@
+{
+  "headers": [
+    {
+      "source": "/kyoto/((?!stars\\.bin$).+\\.bin)",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/gzip"
+        }
+      ]
+    },
+    {
+      "source": "/kyoto/(.+\\.(?:bin|json|gz|webp|avif|png|jpg|jpeg|glb|pbf|ktx2))",
+      "has": [
+        {
+          "type": "query",
+          "key": "v"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/kansai/(.+\\.(?:bin|json|gz|webp|avif|png|jpg|jpeg|glb|pbf|ktx2))",
+      "has": [
+        {
+          "type": "query",
+          "key": "v"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/kyoto/(.+\\.(?:bin|json|gz|webp|avif|png|jpg|jpeg|glb|pbf|ktx2))",
+      "missing": [
+        {
+          "type": "query",
+          "key": "v"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600, stale-while-revalidate=86400"
+        }
+      ]
+    },
+    {
+      "source": "/kansai/(.+\\.(?:bin|json|gz|webp|avif|png|jpg|jpeg|glb|pbf|ktx2))",
+      "missing": [
+        {
+          "type": "query",
+          "key": "v"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600, stale-while-revalidate=86400"
+        }
+      ]
+    },
+    {
+      "source": "/sw.js",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    }
+  ]
+}

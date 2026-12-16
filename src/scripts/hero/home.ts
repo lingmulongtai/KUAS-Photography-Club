@@ -1325,8 +1325,8 @@ export async function startHome(driver?: SceneDriver) {
         onAction: (target) => demo?.flyTo(target),
         onMode: setView,
         avoid: () => {
+          if (cinemaActive || !hero.classList.contains('is-ready')) return [];
           const base = stage.getBoundingClientRect();
-          if (cinemaActive) return [];
           const isExploring = hero.classList.contains('is-exploring');
           const isFlying = hero.classList.contains('is-flying');
           const isCampus = hero.dataset.view === 'campus';
