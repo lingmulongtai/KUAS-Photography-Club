@@ -49,6 +49,7 @@ import { buildMeteors } from './meteors';
 import { buildCampusSteps, campusTreeSpots } from './campus';
 import { buildClouds } from './clouds';
 import { createCloudBlur } from './cloud-blur';
+import { createCloudMotionBudget } from './cloud-flight';
 import { createCloudHistory } from './cloud-history';
 import {
   CLOUD_STYLES,
@@ -413,6 +414,7 @@ export function createHero(
   const cloudShadowMotion=createCloudShadowMotion();
   const sunRayMotion=createSunRayMotion();
   const cloudBlur=createCloudBlur(renderer,camera,clouds.mesh,opts.quality);
+  const cloudMotionBudget = createCloudMotionBudget();
   const cloudHistory = createCloudHistory(renderer, camera, clouds.mesh);
   const sunRays = createSunRays(env, camera, opts.quality);
   renderer.domElement.addEventListener('webglcontextrestored', clouds.restored);
@@ -422,6 +424,7 @@ export function createHero(
   scene.add(sky.mesh, celestial.group, meteors.group);
   const post = createPost(renderer, scene, camera, opts.quality > 0.75 ? 4 : 2, clouds.mesh, sunRays.pass);
   sunRays.setDepthTexture(post.depthTexture);
+  clouds.uniforms.uSceneDepth.value = post.depthTexture;
   const frameQueue = createFrameQueue(renderer.getContext());
   const gpuTimer = createGpuFrameTimer(gl);
   renderer.domElement.addEventListener('webglcontextrestored', frameQueue.restored);
@@ -478,7 +481,10 @@ export function createHero(
     post.setQuality({
       samples: eff.msaaSamples,
       bloomMaxWidth: eff.bloomMaxWidth,
-      onDepthTextureChange: (tex) => sunRays.setDepthTexture(tex),
+      onDepthTextureChange: (tex) => {
+        sunRays.setDepthTexture(tex);
+        clouds.uniforms.uSceneDepth.value = tex;
+      },
     });
     setTerrainCacheLimit?.(eff.terrainCacheLimit);
     setForestCacheLimit?.(eff.forestCacheBytes);
@@ -708,7 +714,7 @@ export function createHero(
     const earlyPrograms: Promise<unknown>[] = [
       ...[sky.mesh, celestial.group, meteors.group, snow.points, clouds.mesh, cloudBlur.compositeMesh, cloudHistory.compositeMesh].map(prepare),
       warmRegionUploadProbe(renderer, camera),
-      post.preparePasses([sunRays.rayMesh, sunRays.compositeMesh, clouds.columnMesh]),
+      post.preparePasses([sunRays.rayMesh, sunRays.compositeMesh, clouds.columnMesh, cloudBlur.reconMesh]),
     ];
     if (cloudsV2) void clouds.warmupNoise(renderer);
     const warmProgram = (object: THREE.Object3D) => { earlyPrograms.push(prepare(object)); };
@@ -2097,6 +2103,7 @@ export function createHero(
     if (targetAtmo.rainIntensity > 0.001 || targetAtmo.snowIntensity > 0.001) {
       ensurePrecipitation();
     }
+    if (snap) cloudBlur.invalidate();
     cloudHistory.invalidate();
     mustPaint = true;
   };
@@ -3477,6 +3484,7 @@ export function createHero(
     if (request !== flightRequest) return false;
     shadow.invalidate();
     cloudHistory.invalidate();
+    cloudBlur.invalidate();
     waterReflection.invalidate();
     labels?.filter(to === 'campus' ? ['kuas', 'arashiyama', 'atago', 'nijo', 'tower', 'kinkaku'] : null);
     mustPaint = true;
@@ -4509,6 +4517,8 @@ export function createHero(
         rebuildCoreRoads?.();
         rebuildRegionRoads?.();
         cloudHistory.invalidate();
+        cloudBlur.invalidate();
+        cloudMotionBudget.reset();
         waterReflection.invalidate();
         shadow.invalidate(true);
         mustPaint = true;
@@ -4598,6 +4608,7 @@ export function createHero(
       if (clouds.noiseRevision !== lastCloudNoiseRevision) {
         lastCloudNoiseRevision = clouds.noiseRevision;
         cloudHistory.invalidate();
+        cloudBlur.invalidate();
       }
       const trafficLights = env.uCity.value > 0;
       // The clock can move across dusk even when reduced motion holds cars still.
@@ -4665,9 +4676,32 @@ export function createHero(
         const cloudW = Math.max(1, Math.floor(rawCloudW * cloudFit));
         const cloudH = Math.max(1, Math.floor(rawCloudH * cloudFit));
         if (!steadySky) cloudHistory.invalidate();
-        if (!steadySky || !cloudHistory.render(cloudW, cloudH,
+        if (steadySky && cloudHistory.render(cloudW, cloudH,
           clouds.weather, travel, date.getTime(), compose, dt)) {
-          cloudBlur.render(cloudFrame.blur, width, height, pixelRatio, compose);
+          cloudBlur.invalidate();
+        } else {
+          const inCloudMotion = Boolean(
+            birdFlying || flight || rideCtrl?.active || heldPointers.size || keys.size ||
+            touchMove.forward || touchMove.side || touchMove.up || autoOrbitActive || freeEase ||
+            Math.abs(lookDrag.vx) > 0.05 || Math.abs(lookDrag.vy) > 0.05 ||
+            Math.abs(panVel.vx) > 0.05 || Math.abs(panVel.vz) > 0.05
+          );
+          const eff = adaptiveQuality.effects;
+          const scaledW = Math.max(1, Math.round(width * pixelRatio * eff.cloudScale));
+          const scaledH = Math.max(1, Math.round(height * pixelRatio * eff.cloudScale));
+          const reconPixels = Math.min(eff.cloudMaxPixels, scaledW * scaledH);
+          const subsample = cloudMotionBudget.step({
+            tier: adaptiveQuality.tier,
+            inMotion: inCloudMotion,
+            cloudCover: clouds.weather.cover,
+            gpuMs: gpuTimer.gpuMs,
+            dt,
+            reconPixels,
+          });
+          cloudBlur.render(cloudFrame.blur, width, height, pixelRatio, compose, {
+            subsample,
+            stormFlash: currentStormFlash,
+          });
         }
       } finally {
         gpuTimer.end();
