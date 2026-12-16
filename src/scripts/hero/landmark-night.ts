@@ -138,6 +138,14 @@ vec3 landmarkNight(vec3 albedo){
 }
 `;
 
+const LANDMARK_WHITE_MAP = (() => {
+  const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData = { sharedFallback: true };
+  tex.needsUpdate = true;
+  return tex;
+})();
+
 /**
  * Replace the flat emissive glow of a landmark model with rooms, floodlights and dark roofs.
  * `groundY` is the ground height under the model, where its floodlights stand.
@@ -155,7 +163,13 @@ export function prepareLandmarkNight(model: THREE.Object3D, id: string, env: Env
       if (!(mat instanceof THREE.MeshStandardMaterial) || done.has(mat)) continue;
       done.add(mat);
       mat.emissive.setRGB(0, 0, 0);
+      // Bind a shared 1x1 white sRGB map on untextured PBR materials so textured and untextured
+      // landmark primitives share one USE_MAP program (WebGL2 defaults unbound uv to (0,0)).
+      if (!mat.map) {
+        mat.map = LANDMARK_WHITE_MAP;
+      }
       const role = surfaceRole(mat.name);
+      mat.customProgramCacheKey = () => 'landmark-night';
       mat.onBeforeCompile = shader => {
         Object.assign(shader.uniforms, {
           uCity: env.uCity, uLit: env.uLit, uClock: env.uClock,
@@ -176,4 +190,26 @@ export function prepareLandmarkNight(model: THREE.Object3D, id: string, env: Env
       mat.needsUpdate = true;
     }
   });
+}
+
+/** Lightweight zero-network warmup proxies for both FrontSide and DoubleSide landmark PBR variants. */
+export function createLandmarkNightWarmupGroup(env: Env): {
+  group: THREE.Group;
+  materials: THREE.Material[];
+  disposeGeometry: () => void;
+} {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+  const frontMat = new THREE.MeshStandardMaterial({ side: THREE.FrontSide });
+  const doubleMat = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide });
+  const group = new THREE.Group();
+  group.add(new THREE.Mesh(geo, frontMat), new THREE.Mesh(geo, doubleMat));
+  prepareLandmarkNight(group, 'osaka-keep', env, 0);
+  return {
+    group,
+    materials: [frontMat, doubleMat],
+    disposeGeometry: () => geo.dispose(),
+  };
 }

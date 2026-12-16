@@ -158,13 +158,45 @@ function steppedShape() {
 
 /* ---------- shaders ---------- */
 
+const EMPTY_NEARBY_TEX = (() => {
+  const tex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
+  tex.needsUpdate = true;
+  return tex;
+})();
+const EMPTY_DETAIL_BOX = new THREE.Vector4();
+
+function buildingUniforms(
+  env: Env,
+  overrides: {
+    stepped?: boolean;
+    blockOverview?: boolean;
+    districtHouses?: boolean;
+    regionalOverview?: boolean;
+    nearby?: THREE.DataTexture;
+    detail?: { value: THREE.Vector4 };
+    detailBox?: { value: THREE.Vector4 };
+  } = {},
+) {
+  return {
+    ...env,
+    uStepped: { value: overrides.stepped ? 1 : 0 },
+    uBlockOverview: { value: overrides.blockOverview ? 1 : 0 },
+    uDistrictHouses: { value: overrides.districtHouses ? 1 : 0 },
+    uRegionalOverview: { value: overrides.regionalOverview ? 1 : 0 },
+    uNearby: { value: overrides.nearby ?? EMPTY_NEARBY_TEX },
+    uDetail: overrides.detail ?? { value: EMPTY_DETAIL_BOX },
+    uDetailBox: overrides.detailBox ?? { value: EMPTY_DETAIL_BOX },
+  };
+}
+
 /** Instanced placement: decode the unit shape into metres and turn it to the building's angle. */
 const INSTANCE_VS = /* glsl */ `
-  #ifdef DISTRICT_HOUSES
-    attribute float iSlot;
-    uniform sampler2D uNearby;
-    uniform vec4 uDetail;
-  #endif
+  attribute float iSlot;
+  uniform sampler2D uNearby;
+  uniform vec4 uDetail;
+  uniform float uStepped;
+  uniform float uBlockOverview;
+  uniform float uDistrictHouses;
   attribute float aRole;
   attribute float aLevel;
   attribute vec3 iPos;    // x, ground, z
@@ -177,60 +209,58 @@ const INSTANCE_VS = /* glsl */ `
   flat varying vec4 vInfo;
 
   void main(){
-    #ifdef DISTRICT_HOUSES
+    if (uDistrictHouses > .5) {
       vec2 uv=(vec2(mod(iSlot,16.),floor(iSlot/16.))+.5)/16.;
       if(texture2D(uNearby,uv).r>.5 || (all(greaterThanEqual(iPos.xz,uDetail.xy)) && all(lessThan(iPos.xz,uDetail.zw)))){
         gl_Position=vec4(2.,2.,2.,1.);return;
       }
-    #endif
+    }
     vec3 p = position;
     vec3 face = normal;
     float c = cos(iRot), s = sin(iRot);
-  #ifdef BLOCK_OVERVIEW
-    // This mesh submits two walls. Rotate each canonical wall to the camera-facing
-    // side of its house, preserving winding and the original window coordinates.
-    if (aRole == 0.) {
+    if (uBlockOverview > .5 && aRole == 0.) {
+      // This mesh submits two walls. Rotate each canonical wall to the camera-facing
+      // side of its house, preserving winding and the original window coordinates.
       vec2 eye = cameraPosition.xz - iPos.xz;
       vec2 axis = face.x > .5 ? vec2(c, s) : vec2(-s, c);
       if (dot(eye, axis) < 0.) { p.xz = -p.xz; face.xz = -face.xz; }
     }
-  #endif
     float w = iSize.x, h = iSize.y, d = iSize.z;
     float roof = iMeta.z;
     float rh = iMeta.w;
     float hip = step(1.5, roof);
     float eave = roof > .5 ? h - rh * .5 : h;
     vec3 n = face;
-  #ifdef STEPPED
-    float y = p.y < .5 ? -${FOOTING.toFixed(1)} : eave + max(p.y - 1., 0.) * rh;
+    float y;
     vec2 xz = p.xz * vec2(w, d);
-    if (aRole > .5){
-      // each course's ends: the full length on a gable, pulled in like the sides on a hip
-      float lv = aLevel - (abs(p.x) < .4 ? .5 / float(${ROOF_STEPS}) : 0.);
-      float halfLen = max(w * .5 - hip * (.5 - lv) * d, min(w * .5, lv * d));
-      xz.x = sign(p.x) * halfLen;
-      // the eaves course overhangs the walls a little
-      float oh = min(.55, d * .07) * step(.49, aLevel);
-      xz.x += sign(p.x) * oh;
-      xz.y += sign(p.z) * step(.49, abs(p.z)) * oh;
-    }
-  #else
-    float y = p.y < .5 ? -${FOOTING.toFixed(1)} : (p.y < 1.5 ? eave : eave + rh);
-    vec2 xz = p.xz * vec2(w, d);
-    if (p.y > 1.5){
-      xz = vec2(sign(p.x) * max(w * .5 - hip * d * .5, 0.), 0.);
-    }
-    // roofs overhang the walls a little
-    float oh = min(.55, d * .07);
-    if (aRole == 1.){
-      if (p.y < 1.5){ xz += sign(p.xz) * oh * vec2(1., 1.); y -= oh * rh / max(d * .5, 1.); }
-      else xz.x += sign(p.x) * oh * (1. - hip);
-    }
-    if (aRole == 2. && hip > .5 && p.y < 1.5){ xz += sign(p.xz) * oh; y -= oh * rh / max(d * .5, 1.); }
+    if (uStepped > .5) {
+      y = p.y < .5 ? -${FOOTING.toFixed(1)} : eave + max(p.y - 1., 0.) * rh;
+      if (aRole > .5){
+        // each course's ends: the full length on a gable, pulled in like the sides on a hip
+        float lv = aLevel - (abs(p.x) < .4 ? .5 / float(${ROOF_STEPS}) : 0.);
+        float halfLen = max(w * .5 - hip * (.5 - lv) * d, min(w * .5, lv * d));
+        xz.x = sign(p.x) * halfLen;
+        // the eaves course overhangs the walls a little
+        float oh = min(.55, d * .07) * step(.49, aLevel);
+        xz.x += sign(p.x) * oh;
+        xz.y += sign(p.z) * step(.49, abs(p.z)) * oh;
+      }
+    } else {
+      y = p.y < .5 ? -${FOOTING.toFixed(1)} : (p.y < 1.5 ? eave : eave + rh);
+      if (p.y > 1.5){
+        xz = vec2(sign(p.x) * max(w * .5 - hip * d * .5, 0.), 0.);
+      }
+      // roofs overhang the walls a little
+      float oh = min(.55, d * .07);
+      if (aRole == 1.){
+        if (p.y < 1.5){ xz += sign(p.xz) * oh * vec2(1., 1.); y -= oh * rh / max(d * .5, 1.); }
+        else xz.x += sign(p.x) * oh * (1. - hip);
+      }
+      if (aRole == 2. && hip > .5 && p.y < 1.5){ xz += sign(p.xz) * oh; y -= oh * rh / max(d * .5, 1.); }
 
-    if (aRole == 1.) n = normalize(vec3(0., d * .5, sign(p.z) * rh));
-    if (aRole == 2. && hip > .5) n = normalize(vec3(sign(p.x) * rh, d * .5, 0.));
-  #endif
+      if (aRole == 1.) n = normalize(vec3(0., d * .5, sign(p.z) * rh));
+      if (aRole == 2. && hip > .5) n = normalize(vec3(sign(p.x) * rh, d * .5, 0.));
+    }
 
     mat2 R = mat2(c, s, -s, c);
     vec2 wxz = R * xz;
@@ -242,10 +272,7 @@ const INSTANCE_VS = /* glsl */ `
     // level faces are laid out across their plane, so the blocks of a roof run both ways
     vWall = abs(normal.y) > .5 ? xz : vec2(along, y);
     float role = aRole;
-  #ifdef STEPPED
-    // the stairs at the ends of a hip are roof, not wall
-    if (aRole == 2. && hip > .5) role = 1.;
-  #endif
+    if (uStepped > .5 && aRole == 2. && hip > .5) role = 1.;
     vInfo = vec4(iMeta.x, iMeta.y, h, role);
     gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.);
   }
@@ -277,9 +304,8 @@ export const BUILDING_FS = /* glsl */ `
   varying vec2 vWall;
   flat varying vec4 vInfo;
   ${WALL_GLSL}
-  #ifdef REGIONAL_OVERVIEW
-    uniform vec4 uDetailBox;
-  #endif
+  uniform float uRegionalOverview;
+  uniform vec4 uDetailBox;
 
   void main(){
     vec3 n = normalize(vNormal);
@@ -290,9 +316,7 @@ export const BUILDING_FS = /* glsl */ `
     vec3 across = normalize(vec3(-n.z, 0., n.x) + 1e-5);
     vec2 dWall = vec2(dFdx(vWall.x), dFdy(vWall.x));
     float alongSign = dot(dFdx(vWorld), across) * dWall.x + dot(dFdy(vWorld), across) * dWall.y < 0. ? -1. : 1.;
-    #ifdef REGIONAL_OVERVIEW
-      if(all(greaterThanEqual(vWorld.xz,uDetailBox.xy))&&all(lessThan(vWorld.xz,uDetailBox.zw)))discard;
-    #endif
+    if (uRegionalOverview > .5 && all(greaterThanEqual(vWorld.xz, uDetailBox.xy)) && all(lessThan(vWorld.xz, uDetailBox.zw))) discard;
     // the detailed campus model (campus.ts) stands in for these blocks up close
     if (vInfo.x > 767.5 && uCampusDetail > .5) discard;
     float campus = step(255.5, vInfo.x) * uHighlight;
@@ -685,8 +709,10 @@ export async function residentHouseBatch(env:Env,houses:PlacedHouse[],pitched:bo
   const slotAttr = new THREE.InstancedBufferAttribute(new Uint8Array(slots), 1);
   releaseAttributeOnUpload(slotAttr);
   geometry.setAttribute('iSlot', slotAttr);
-  const material=new THREE.ShaderMaterial({uniforms:{...env,uNearby:{value:nearby},uDetail:detail},
-    vertexShader:INSTANCE_VS,fragmentShader:BUILDING_FS,defines:{BLOCK_OVERVIEW:1,DISTRICT_HOUSES:1}});
+  const material=new THREE.ShaderMaterial({
+    uniforms:buildingUniforms(env,{blockOverview:true,districtHouses:true,nearby,detail}),
+    vertexShader:INSTANCE_VS,fragmentShader:BUILDING_FS});
+  material.customProgramCacheKey=()=>'building-inst-color';
   return new THREE.Mesh(geometry,material);
 }
 
@@ -814,12 +840,18 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
   // beyond these the parts are thinner than a pixel
   const detailMidSq = (quality > 0.75 ? 950 : 650) ** 2;
   const detailNearSq = (quality > 0.75 ? 450 : 300) ** 2;
-  const instMat = new THREE.ShaderMaterial({ uniforms: env, vertexShader: INSTANCE_VS, fragmentShader: BUILDING_FS });
-  const polyMat = new THREE.ShaderMaterial({ uniforms: env, vertexShader: POLY_VS, fragmentShader: BUILDING_FS });
-  const instDepth = new THREE.ShaderMaterial({ uniforms:env, vertexShader: INSTANCE_VS, fragmentShader: DEPTH_FS });
-  const polyDepth = new THREE.ShaderMaterial({ uniforms:env, vertexShader: POLY_VS, fragmentShader: DEPTH_FS });
-  const stepMat = new THREE.ShaderMaterial({ uniforms: env, vertexShader: INSTANCE_VS, fragmentShader: BUILDING_FS, defines: { STEPPED: 1 } });
-  const stepDepth = new THREE.ShaderMaterial({ uniforms:env, vertexShader: INSTANCE_VS, fragmentShader: DEPTH_FS, defines: { STEPPED: 1 } });
+  const instMat = new THREE.ShaderMaterial({ uniforms: buildingUniforms(env), vertexShader: INSTANCE_VS, fragmentShader: BUILDING_FS });
+  instMat.customProgramCacheKey = () => 'building-inst-color';
+  const polyMat = new THREE.ShaderMaterial({ uniforms: buildingUniforms(env), vertexShader: POLY_VS, fragmentShader: BUILDING_FS });
+  polyMat.customProgramCacheKey = () => 'building-poly-color';
+  const instDepth = new THREE.ShaderMaterial({ uniforms: buildingUniforms(env), vertexShader: INSTANCE_VS, fragmentShader: DEPTH_FS });
+  instDepth.customProgramCacheKey = () => 'building-inst-depth';
+  const polyDepth = new THREE.ShaderMaterial({ uniforms: buildingUniforms(env), vertexShader: POLY_VS, fragmentShader: DEPTH_FS });
+  polyDepth.customProgramCacheKey = () => 'building-poly-depth';
+  const stepMat = new THREE.ShaderMaterial({ uniforms: buildingUniforms(env, { stepped: true }), vertexShader: INSTANCE_VS, fragmentShader: BUILDING_FS });
+  stepMat.customProgramCacheKey = () => 'building-inst-color';
+  const stepDepth = new THREE.ShaderMaterial({ uniforms: buildingUniforms(env, { stepped: true }), vertexShader: INSTANCE_VS, fragmentShader: DEPTH_FS });
+  stepDepth.customProgramCacheKey = () => 'building-inst-depth';
   const beaconMat = emitBeacons ? aviationBeaconMaterial(env) : null;
   const beaconPos: number[] = [];
   const beaconMeta: number[] = [];
@@ -829,7 +861,8 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
   const overview = panoramaEye ? new THREE.Group() : null;
   const facingWalls = walls(1).filter(face => face.n[0] > 0 || face.n[2] > 0);
   const proxyShapes = overview ? { flat: flatShape(facingWalls), pitched: pitchedShape(facingWalls) } : null;
-  const proxyMaterial = overview ? new THREE.ShaderMaterial({ uniforms: env, vertexShader: INSTANCE_VS, fragmentShader: BUILDING_FS, defines: { BLOCK_OVERVIEW: 1 } }) : null;
+  const proxyMaterial = overview ? new THREE.ShaderMaterial({ uniforms: buildingUniforms(env, { blockOverview: true }), vertexShader: INSTANCE_VS, fragmentShader: BUILDING_FS }) : null;
+  if (proxyMaterial) proxyMaterial.customProgramCacheKey = () => 'building-inst-color';
   const blocks: { proxy: THREE.Group; originals: THREE.Mesh[]; distance: number }[] = [];
   let complete=false;
   try {
@@ -1126,11 +1159,14 @@ export async function buildCityAsync(env:Env,hf:Pick<Heightfield,'height'>,data:
  * Only nearby regional models need individual balconies, stepped tiles and shadow-map submissions. */
 export async function buildResidentCity(env:Env,hf:Pick<Heightfield,'height'>,data:CityData,extent?:Box,step?:()=>Promise<void>) {
   const mesh=new THREE.Group();
-  const uniforms={...env,uDetailBox:{value:new THREE.Vector4()}};
-  const material=(vertexShader:string)=>new THREE.ShaderMaterial({
-    uniforms,vertexShader,fragmentShader:BUILDING_FS,defines:extent?{REGIONAL_OVERVIEW:1}:{},
-  });
-  const houses=material(INSTANCE_VS),polygons=material(POLY_VS);
+  const uniforms = buildingUniforms(env, { regionalOverview: Boolean(extent), detailBox: { value: new THREE.Vector4() } });
+  const material = (vertexShader: string, key: string) => {
+    const m = new THREE.ShaderMaterial({ uniforms, vertexShader, fragmentShader: BUILDING_FS });
+    m.customProgramCacheKey = () => key;
+    return m;
+  };
+  const houses = material(INSTANCE_VS, 'building-inst-color');
+  const polygons = material(POLY_VS, 'building-poly-color');
   const flat=flatShape(),pitched=pitchedShape();
   type Tile={flat:PlacedHouse[];pitched:PlacedHouse[];polys:{p:PolyBuilding;y:number;seed:number}[]};
   const tiles=new Map<string,Tile>();

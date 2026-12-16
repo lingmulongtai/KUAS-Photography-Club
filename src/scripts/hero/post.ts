@@ -6,8 +6,14 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { HASH } from '../gl/shaders';
-import { isLiveScene, nextAnimationFrame, yieldTask } from './task-yield';
-import { compileWithTimeout, LIVE_COMPILE_SAFETY_MS } from './shader-compile.ts';
+import { isLiveScene } from './task-yield';
+import {
+  compileWithTimeout,
+  createSlicedShaderWarmup,
+  LIVE_COMPILE_SAFETY_MS,
+  type SlicedWarmupTarget,
+  type WarmupPriority,
+} from './shader-compile.ts';
 
 /** Alpha-blends depth-aware clouds onto composer.readBuffer after sceneTarget resolves its depth texture. */
 class CloudOverlayPass extends Pass {
@@ -270,11 +276,41 @@ export function createPost(
   };
   // Bloom targets have no mipmaps. Explicit level-zero sampling keeps ANGLE from
   // estimating undefined gradients inside the separable blur's filter loop.
+  // Also unify all 5 mip-level blur shaders into a single WebGLProgram driven by uKernelPairs
+  // so devices without KHR_parallel_shader_compile link 1 blur program instead of 5.
+  const maxBloomPairs = bloom.separableBlurMaterials.reduce((max, mat) => {
+    const n = Number(mat.defines?.KERNEL_PAIRS ?? mat.uniforms.gaussianOffsets?.value?.length ?? 1);
+    return Math.max(max, Number.isFinite(n) && n > 0 ? Math.round(n) : 1);
+  }, 1);
   for (const material of bloom.separableBlurMaterials) {
-    material.fragmentShader = material.fragmentShader.replace(
-      /texture2D\( colorTexture, (vUv(?: [+-] uvOffset)?) \)/g,
-      'textureLod( colorTexture, $1, 0.0 )',
-    );
+    const offsets = Array.isArray(material.uniforms.gaussianOffsets?.value)
+      ? (material.uniforms.gaussianOffsets.value as number[]).slice()
+      : [];
+    const weights = Array.isArray(material.uniforms.gaussianWeights?.value)
+      ? (material.uniforms.gaussianWeights.value as number[]).slice()
+      : [];
+    const ownPairs = Number(material.defines?.KERNEL_PAIRS ?? offsets.length) || 1;
+    while (offsets.length < maxBloomPairs) offsets.push(0);
+    while (weights.length < maxBloomPairs) weights.push(0);
+    material.uniforms.gaussianOffsets.value = offsets;
+    material.uniforms.gaussianWeights.value = weights;
+    material.uniforms.uKernelPairs = { value: ownPairs };
+    material.defines = { ...material.defines, KERNEL_PAIRS: maxBloomPairs };
+    material.fragmentShader = material.fragmentShader
+      .replace(
+        /uniform float gaussianWeights\[KERNEL_PAIRS\];/,
+        'uniform float gaussianWeights[KERNEL_PAIRS];\n\t\t\t\tuniform int uKernelPairs;',
+      )
+      .replace(
+        /for\s*\(\s*int i = 0;\s*i < KERNEL_PAIRS;\s*i\s*\+\+\s*\)\s*\{/,
+        'for ( int i = 0; i < KERNEL_PAIRS; i ++ ) {\n\t\t\t\t\tif ( i >= uKernelPairs ) break;',
+      )
+      .replace(
+        /texture2D\( colorTexture, (vUv(?: [+-] uvOffset)?) \)/g,
+        'textureLod( colorTexture, $1, 0.0 )',
+      );
+    material.customProgramCacheKey = () => 'bloom-separable-blur';
+    material.needsUpdate = true;
   }
   composer.addPass(bloom);
   const outputPass = new OutputPass();
@@ -301,7 +337,54 @@ export function createPost(
     finally { renderer.autoClear = autoClear; }
   };
 
-  let compileQueue = Promise.resolve();
+  const slicedWarmup = createSlicedShaderWarmup(renderer);
+  let sceneWarmupTarget: THREE.WebGLRenderTarget | null = null;
+  let sceneWarmupSamples = -1;
+  let postWarmupTarget: THREE.WebGLRenderTarget | null = null;
+
+  const getSceneWarmupTarget = (): THREE.WebGLRenderTarget => {
+    if (!sceneWarmupTarget || sceneWarmupSamples !== currentSamples) {
+      sceneWarmupTarget?.dispose();
+      sceneWarmupSamples = currentSamples;
+      sceneWarmupTarget = new THREE.WebGLRenderTarget(1, 1, {
+        type: THREE.HalfFloatType,
+        samples: currentSamples,
+        depthBuffer: true,
+        stencilBuffer: false,
+      });
+    }
+    return sceneWarmupTarget;
+  };
+  const getPostWarmupTarget = (): THREE.WebGLRenderTarget => {
+    if (!postWarmupTarget) {
+      postWarmupTarget = new THREE.WebGLRenderTarget(1, 1, {
+        type: THREE.HalfFloatType,
+        depthBuffer: false,
+        stencilBuffer: false,
+      });
+    }
+    return postWarmupTarget;
+  };
+  const sceneWarmupDomain: SlicedWarmupTarget = {
+    tag: 'hdr-scene',
+    getRenderTarget: getSceneWarmupTarget,
+  };
+  const postWarmupDomain: SlicedWarmupTarget = {
+    tag: 'hdr-post',
+    getRenderTarget: getPostWarmupTarget,
+  };
+  const screenWarmupDomain: SlicedWarmupTarget = {
+    tag: 'screen-post',
+    getRenderTarget: () => null,
+  };
+
+  renderer.domElement?.addEventListener?.('webglcontextlost', () => {
+    sceneWarmupTarget?.dispose();
+    sceneWarmupTarget = null;
+    sceneWarmupSamples = -1;
+    postWarmupTarget?.dispose();
+    postWarmupTarget = null;
+  });
 
   const compileScreenMesh = (
     mesh: THREE.Object3D,
@@ -320,19 +403,12 @@ export function createPost(
       }
       return compileWithTimeout(() => compiled, renderer.getContext(), isLiveScene() ? LIVE_COMPILE_SAFETY_MS : 12000);
     }
-    const job = compileQueue.then(async () => {
-      await (isLiveScene() ? nextAnimationFrame() : yieldTask());
-      if (isLiveScene()) await yieldTask();
-      const previous = renderer.getRenderTarget();
-      try {
-        renderer.setRenderTarget(target);
-        renderer.compile(mesh, orthoCam, emptyScene);
-      } finally {
-        renderer.setRenderTarget(previous);
-      }
+    return slicedWarmup.enqueue(mesh, {
+      camera: orthoCam,
+      targetScene: emptyScene,
+      target: target === null ? screenWarmupDomain : postWarmupDomain,
+      priority: 'high',
     });
-    compileQueue = job.catch(() => {});
-    return job;
   };
 
   return {
@@ -379,8 +455,8 @@ export function createPost(
       const emptyScene = new THREE.Scene();
       const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
       const quadMeshOf = (pass: unknown): THREE.Mesh | null => {
-        const quad = (pass as { fsQuad?: { _mesh?: THREE.Mesh } }).fsQuad;
-        return quad?._mesh ?? null;
+        const p = pass as { _fsQuad?: { _mesh?: THREE.Mesh }; fsQuad?: { _mesh?: THREE.Mesh } };
+        return p._fsQuad?._mesh ?? p.fsQuad?._mesh ?? null;
       };
       const fsQuadSample = new FullScreenQuad(bright);
       const fsGeo = (fsQuadSample as unknown as { _mesh: THREE.Mesh })._mesh.geometry;
@@ -391,13 +467,37 @@ export function createPost(
       if (sanitizeMesh) offscreenMeshes.push(sanitizeMesh);
       const bloomMats: THREE.Material[] = [
         bloom.materialHighPassFilter,
-        ...bloom.separableBlurMaterials,
+        ...(bloom.separableBlurMaterials.length ? [bloom.separableBlurMaterials[0]] : []),
         bloom.compositeMaterial,
       ];
-      const copyMat = (bloom as unknown as { materialCopy?: THREE.Material }).materialCopy;
-      if (copyMat) bloomMats.push(copyMat);
+      const bloomExtra = bloom as unknown as {
+        blendMaterial?: THREE.Material;
+        materialCopy?: THREE.Material;
+      };
+      const blendMat = bloomExtra.blendMaterial ?? bloomExtra.materialCopy;
+      if (blendMat) bloomMats.push(blendMat);
       for (const mat of bloomMats) {
         offscreenMeshes.push(new THREE.Mesh(fsGeo, mat));
+      }
+      // OutputPass populates SRGB_TRANSFER / ACES_FILMIC_TONE_MAPPING lazily inside its first render().
+      // Sync those defines ahead of precompile so the exact live variant links during preparePasses().
+      const outputInternals = outputPass as unknown as {
+        material: THREE.RawShaderMaterial;
+        _outputColorSpace: string | null;
+        _toneMapping: THREE.ToneMapping | null;
+      };
+      if (outputInternals.material) {
+        const defs: Record<string, string> = {};
+        if (THREE.ColorManagement.getTransfer(renderer.outputColorSpace as THREE.ColorSpace) === THREE.SRGBTransfer) {
+          defs.SRGB_TRANSFER = '';
+        }
+        if (renderer.toneMapping === THREE.ACESFilmicToneMapping) {
+          defs.ACES_FILMIC_TONE_MAPPING = '';
+        }
+        outputInternals.material.defines = defs;
+        outputInternals.material.needsUpdate = true;
+        outputInternals._outputColorSpace = renderer.outputColorSpace;
+        outputInternals._toneMapping = renderer.toneMapping;
       }
       const outputMesh = quadMeshOf(outputPass);
       if (outputMesh) offscreenMeshes.push(outputMesh);
@@ -409,9 +509,9 @@ export function createPost(
       if (finishMesh) {
         jobs.push(compileScreenMesh(finishMesh, null, orthoCam, emptyScene));
       }
-      return Promise.all(jobs);
+      return Promise.all(jobs).finally(() => fsQuadSample.dispose());
     },
-    async prepare(object: THREE.Object3D) {
+    async prepare(object: THREE.Object3D, priority: WarmupPriority = 'normal') {
       if (renderer.extensions.has('KHR_parallel_shader_compile')) {
         // RenderPass uses a linear HDR target. Compiling against the canvas would cache a
         // different tone-mapping and output-colour variant from the one the hero draws.
@@ -427,22 +527,15 @@ export function createPost(
         // so callers never add an object while its program is still linking on D3D11.
         return compileWithTimeout(() => compiled, renderer.getContext(), isLiveScene() ? LIVE_COMPILE_SAFETY_MS : 12000);
       }
-      // Without KHR_parallel_shader_compile (e.g. Firefox or WebKit/Safari), yield immediately via
-      // tasks behind the intro modal and pace one object per animation frame once the live scene opens.
-      const job = compileQueue.then(async () => {
-        await (isLiveScene() ? nextAnimationFrame() : yieldTask());
-        // Step out of the rAF callback so synchronous compile never shares a frame with draw.
-        if (isLiveScene()) await yieldTask();
-        const previous = renderer.getRenderTarget();
-        try {
-          renderer.setRenderTarget(sceneTarget);
-          renderer.compile(object, camera, scene);
-        } finally {
-          renderer.setRenderTarget(previous);
-        }
+      // Without KHR_parallel_shader_compile (almost all Android GPUs, Firefox, Safari),
+      // force-link each unique program in time-sliced chunks via a matching 1x1 HDR target
+      // so queued links never explode synchronously on the first live draw.
+      return slicedWarmup.enqueue(object, {
+        camera,
+        targetScene: scene,
+        target: sceneWarmupDomain,
+        priority,
       });
-      compileQueue = job.catch(() => {});
-      return job;
     },
     /** how much of a bright pixel's light the bloom takes (see BrightPassShader) */
     bloomWhole: bright.uniforms.uWhole,

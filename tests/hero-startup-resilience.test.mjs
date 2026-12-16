@@ -117,10 +117,13 @@ test('fetchWithRetry retries transient network/503 failures and stops immediatel
 test('scene startup yields quickly when KHR_parallel_shader_compile is absent and guards optional sacred loads', () => {
   const post = readFileSync(new URL('../src/scripts/hero/post.ts', import.meta.url), 'utf8');
   const shadow = readFileSync(new URL('../src/scripts/hero/shadow.ts', import.meta.url), 'utf8');
+  const shaderCompile = readFileSync(new URL('../src/scripts/hero/shader-compile.ts', import.meta.url), 'utf8');
   const scene = readFileSync(new URL('../src/scripts/hero/scene.ts', import.meta.url), 'utf8');
   const expo = readFileSync(new URL('../src/scripts/hero/regional-expo.ts', import.meta.url), 'utf8');
-  assert.match(post, /isLiveScene\(\)\s*\?\s*nextAnimationFrame\(\)\s*:\s*yieldTask\(\)/);
-  assert.match(shadow, /isLiveScene\(\)\s*\?\s*nextAnimationFrame\(\)\s*:\s*yieldTask\(\)/);
+  assert.match(post, /createSlicedShaderWarmup\(/);
+  assert.match(shadow, /createSlicedShaderWarmup\(/);
+  assert.match(shaderCompile, /yieldStartup\s*=\s*options\.yieldStartup\s*\?\?\s*yieldTask/);
+  assert.match(shaderCompile, /yieldLiveFrame\s*=\s*options\.yieldLiveFrame\s*\?\?\s*nextAnimationFrame/);
   assert.match(post, /isLiveScene\(\)\s*\?\s*LIVE_COMPILE_SAFETY_MS\s*:\s*12000/);
   assert.match(shadow, /isLiveScene\(\)\s*\?\s*LIVE_COMPILE_SAFETY_MS\s*:\s*12000/);
   assert.match(scene, /if\s*\(!loading\.canDraw\)\s*return\s*Promise\.resolve\(\)/);

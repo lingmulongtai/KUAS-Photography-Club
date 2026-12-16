@@ -4,6 +4,14 @@ import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
 /** PLATEAU districts whose GLBs carry a per-building `_FEATURE` seed (tools/kansai-data/build_osaka_surveys.py). */
 export const SURVEY_DISTRICTS = new Set(['umeda-sky-district', 'osaka-station-district']);
 
+const SURVEY_FALLBACK_TEX = (() => {
+  const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData = { sharedFallback: true };
+  tex.needsUpdate = true;
+  return tex;
+})();
+
 /**
  * Surveyed geometry with either its aerial photograph or, where the survey has none, a
  * facade drawn from the building's own seed: curtain wall or punched windows, a cladding
@@ -12,10 +20,14 @@ export const SURVEY_DISTRICTS = new Set(['umeda-sky-district', 'osaka-station-di
 export function surveyFacadeMaterial(source: THREE.MeshStandardMaterial, env: Env, groundY: number) {
   const map = source.map;
   if (map) map.anisotropy = 4;
-  return new THREE.ShaderMaterial({
+  const material = new THREE.ShaderMaterial({
     side: THREE.DoubleSide,
-    defines: { ...(map && { SURVEY_PHOTO: 1 }) },
-    uniforms: { ...env, uPhoto: { value: map }, uGroundY: { value: groundY } },
+    uniforms: {
+      ...env,
+      uPhoto: { value: map ?? SURVEY_FALLBACK_TEX },
+      uHasPhoto: { value: map ? 1 : 0 },
+      uGroundY: { value: groundY },
+    },
     vertexShader: /* glsl */ `
       attribute float _feature;
       varying vec2 vUv;
@@ -32,6 +44,7 @@ export function surveyFacadeMaterial(source: THREE.MeshStandardMaterial, env: En
       ${ENV_GLSL}
       ${SHADOW_GLSL}
       uniform sampler2D uPhoto;
+      uniform float uHasPhoto;
       uniform float uGroundY;
       varying vec2 vUv;
       varying vec3 vWorld, vNormal;
@@ -56,11 +69,11 @@ export function surveyFacadeMaterial(source: THREE.MeshStandardMaterial, env: En
         vec3 light = vec3(0.);
         vec3 base;
         float pane;
-        #ifdef SURVEY_PHOTO
+        if (uHasPhoto > .5) {
           base = texture2D(uPhoto, vUv).rgb;
           float chroma = (base.b - base.r) / max(base.b + base.r, .08);
           pane = vertical * smoothstep(.035, .22, chroma);
-        #else
+        } else {
           // Three families: glass curtain walls, light stone/tile with punched windows, and
           // dark metal panels. Roofs are plant decks in grey concrete.
           float family = fract(vSeed * 3.17);
@@ -80,7 +93,7 @@ export function surveyFacadeMaterial(source: THREE.MeshStandardMaterial, env: En
           float roof = smoothstep(.55, .8, n.y);
           float grain = mix(.5, vnoise(vWorld.xz * .35), detail);
           base = mix(base, vec3(.25, .25, .24) * (.85 + .3 * grain), roof);
-        #endif
+        }
         float reflectance = .05 + .5 * fresnel;
         light += skyColor(reflect(-eye, n)) * pane * reflectance;
         if (uCity > .001) {
@@ -98,4 +111,6 @@ export function surveyFacadeMaterial(source: THREE.MeshStandardMaterial, env: En
         gl_FragColor = vec4(applyHaze(col * (1. - pane * .35), light, vWorld), 1.);
       }`,
   });
+  material.customProgramCacheKey = () => 'survey-facade';
+  return material;
 }

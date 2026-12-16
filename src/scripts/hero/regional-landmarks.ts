@@ -23,8 +23,8 @@ function dispose(group:THREE.Object3D){
   });
   for(const g of geometry)g.dispose();
   for(const m of materials){
-    for(const value of Object.values(m))if(value instanceof THREE.Texture)textures.add(value);
-    if(m instanceof THREE.ShaderMaterial)for(const u of Object.values(m.uniforms))if(u.value instanceof THREE.Texture)textures.add(u.value);
+    for(const value of Object.values(m))if(value instanceof THREE.Texture && !value.userData?.sharedFallback)textures.add(value);
+    if(m instanceof THREE.ShaderMaterial)for(const u of Object.values(m.uniforms))if(u.value instanceof THREE.Texture && !u.value.userData?.sharedFallback)textures.add(u.value);
     m.dispose();
   }
   const images=new Set<ImageBitmap>();
