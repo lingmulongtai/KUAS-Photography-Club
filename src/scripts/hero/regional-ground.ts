@@ -12,6 +12,7 @@ import {SHADOW_LAYER} from './shadow';
 import {applyYogoLakebed,YOGO_REFINE_BOX} from './yogo-shoreline';
 import {hasFrameBudget,yieldFrameWork} from './task-yield';
 import {releaseGeometryOnUpload} from './geometry-memory.ts';
+import {freezeStaticObject} from './static-scene';
 
 interface Patch {box: Box; file: string}
 interface GroundSurvey {grid: GridMeta; patches: Patch[]}
@@ -538,6 +539,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
         if(uploadMesh)await uploadMesh(mesh,()=>state.distance<=activeUnload);
         if(state.distance>activeUnload){mesh.geometry.dispose();material.dispose();photo.dispose();return;}
         mesh.name='regional-ground';
+        freezeStaticObject(mesh);
         state.mesh=mesh;
         scene.add(mesh);
         onShadowDirty?.();

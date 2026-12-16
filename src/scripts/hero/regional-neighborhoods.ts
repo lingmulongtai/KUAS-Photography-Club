@@ -10,6 +10,7 @@ import type {PlacedHouse} from './panorama-blocks';
 import {ORIGIN,M_PER_DEG_LAT,M_PER_DEG_LON,toLocal,type Box} from './geo';
 import {regionalBudgetForTier,type RegionalQualityBudget} from './adaptive-quality';
 import {hasFrameBudget,yieldFrameWork} from './task-yield';
+import {freezeStaticObject,type StaticGroupCuller} from './static-scene';
 
 type Tile={key:string;x:number;y:number};
 type Batch={group:THREE.Group;batches:{mesh:Awaited<ReturnType<typeof residentHouseBatch>>;count:number}[];mask:THREE.DataTexture};
@@ -39,7 +40,7 @@ export function updateNeighborhoodMask(
 
 // A district draws its flat and pitched roofs from the same 8-byte footprint records.
 export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:number,z:number)=>number,
-  lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>){
+  lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>,culler?:StaticGroupCuller){
   const [{tiles,profiled=[]},catalogue]=await Promise.all([
     json<{tiles:Record<string,number>;profiled?:string[]}>('neighborhoods/index.json'),
     json<{id:string;rings:Ring[]}[]>('landmarks/index.json'),
@@ -104,6 +105,8 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
       maskFor(t,mask);
       if(uploadModel)await uploadModel(batch.group,()=>wanted.has(t.key));
       if(!wanted.has(t.key)){dispose(batch);return;}
+      freezeStaticObject(batch.group);
+      culler?.register(batch.group);
       scene.add(batch.group);loaded.set(t.key,batch);
     }catch(error){dispose(batch);throw error;}
   }
@@ -142,6 +145,7 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
           wanted.set(key,previousWanted.get(key)!);continue;
         }
         if(Math.hypot(a+.5-tx,row+.5-ty)<hideRadius){b.group.visible=false;continue;}
+        culler?.unregister(b.group);
         scene.remove(b.group);dispose(b);loaded.delete(key);
       }
       for(const key of wanted.keys()){const b=loaded.get(key);if(b){b.group.visible=true;maskFor(wanted.get(key)!,b.mask);}}

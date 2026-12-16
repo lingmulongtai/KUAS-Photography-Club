@@ -40,6 +40,7 @@ import { createWaterReflection } from './water-reflection';
 import { inYogoLake } from './yogo-shoreline';
 import { inAirportClearing } from './airports-data';
 import { createAdaptiveQuality, effectiveCarsHz, type QualityPreset } from './adaptive-quality';
+import { createStaticGroupCuller, freezeStaticObject, updateDynamicSceneMatrices } from './static-scene';
 import { createLabels, type HeroTrip } from './labels';
 import { createForest } from './trees';
 import { buildMeteors } from './meteors';
@@ -285,8 +286,13 @@ export function createHero(
   if(import.meta.env.PROD)renderer.debug.checkShaderErrors=false;
   const env = createEnv();
   const scene = new THREE.Scene();
+  // Skip per-frame recursive matrixWorld traversal across thousands of static meshes;
+  // dynamic top-level nodes are updated explicitly via updateDynamicSceneMatrices(scene).
+  scene.matrixWorldAutoUpdate = false;
+  const staticCuller = createStaticGroupCuller();
   // Light counts are part of Three's program cache key, including custom terrain shaders.
   const landmarkLights={sun:new THREE.DirectionalLight(0,2.6),sky:new THREE.HemisphereLight(0,0,1.65)};
+  freezeStaticObject(landmarkLights.sky);
   scene.add(landmarkLights.sun,landmarkLights.sky);
   const gl=renderer.getContext();
   if(import.meta.env.DEV)installDevLazyLinkGuard(gl,isLiveScene);
@@ -959,6 +965,7 @@ export function createHero(
     cancelTerrainRecenter = terrain.cancelRecenter;
     setTerrainCacheLimit = terrain.setCacheLimit;
     terrain.setCacheLimit(adaptiveQuality.effects.terrainCacheLimit);
+    freezeStaticObject(terrain.mesh);
     scene.add(terrain.mesh);
     casts(terrain.mesh);
     shadow.invalidate();
@@ -971,6 +978,10 @@ export function createHero(
       const {buildBiwaBridges}=await import('./biwa-bridges');
       const biwaBridges=buildBiwaBridges(env);
       await Promise.all([prepare(lake),prepare(biwaBridges)]);
+      freezeStaticObject(lake);
+      freezeStaticObject(biwaBridges);
+      staticCuller.register(lake);
+      staticCuller.register(biwaBridges);
       scene.add(lake,biwaBridges);
       waterReflection.registerWater(lake);
       return true;
@@ -983,6 +994,7 @@ export function createHero(
     const getSouthOverview = () => (southOverviewMod ??= import('./south-overview'));
     const {distantBasin}=await import('./distant-basin');
     const basinLod=distantBasin(env,scene,(x,z)=>hf.height(x,z),prepare);
+    freezeStaticObject(basinLod.detail);
     basinLod.register(buildings);
     updateBasinLod=()=>{
       const far=basinLod.update(camera.position.x,camera.position.z,pxPerM);
@@ -993,7 +1005,7 @@ export function createHero(
     terrain.setChannel(channel,kamoMask(channel));
     const bridges=buildBridges(env,hf,lines,channel);
     releaseObjectGeometriesOnUpload(bridges.mesh);
-    basinLod.detail.add(bridges.mesh);casts(bridges.mesh);shadow.invalidate();warmProgram(bridges.mesh);
+    basinLod.detail.add(freezeStaticObject(bridges.mesh));casts(bridges.mesh);shadow.invalidate();warmProgram(bridges.mesh);
     await yieldToBrowser();
     const streetGround=Object.create(hf) as Heightfield;
     streetGround.height=bridges.heightAt;
@@ -1001,7 +1013,7 @@ export function createHero(
       const {paths}=JSON.parse(new TextDecoder().decode(bytes)) as {paths:TransportSpan[]};
       return buildTransportSpans(env,paths,(x,z)=>hf.height(x,z),bridges.bridges);
     }).catch(error=>{console.warn('Mapped elevated transport unavailable',error);return null;});
-    if(spans){releaseObjectGeometriesOnUpload(spans.group);basinLod.detail.add(spans.group);warmProgram(spans.group);}
+    if(spans){releaseObjectGeometriesOnUpload(spans.group);basinLod.detail.add(freezeStaticObject(spans.group));warmProgram(spans.group);}
     const roadHeight=(x:number,z:number,dx:number,dz:number)=>{
       const mapped=spans?.heightAt(x,z,dx,dz)??-Infinity;
       return Math.max(mapped,bridges.deckAt(x,z,dx,dz));
@@ -1017,7 +1029,7 @@ export function createHero(
     terrain.uniforms.uWoodland.value = woodlandRaster.texture;
     terrain.uniforms.uWoodlandBox.value.set(...woodlandRaster.box);
     terrain.uniforms.uWoodlandOn.value = 1;
-    scene.add(buildKiyomizuBeam(env,(x,z)=>hf.height(x,z)));
+    scene.add(freezeStaticObject(buildKiyomizuBeam(env,(x,z)=>hf.height(x,z))));
     const eyes = Object.values(VIEWS).map(v=>v.eye).filter(p=>p.x>=BUILDINGS_BOX[0]-3000 && p.z>=BUILDINGS_BOX[1]-3000 && p.x<=BUILDINGS_BOX[2]+3000 && p.z<=BUILDINGS_BOX[3]+3000);
     const kawaramachi = kawaramachiFacades(buildings,hf), gion = gionStreetscape(buildings,hf);
     const katsura=katsuraStation(buildings.polys,(x,z)=>hf.height(x,z));
@@ -1068,7 +1080,7 @@ export function createHero(
     if (sacredBlocks.children.length) {
       sacredBlocks.name = 'kyoto-sacred-buildings';
       releaseObjectGeometriesOnUpload(sacredBlocks);
-      basinLod.detail.add(sacredBlocks);
+      basinLod.detail.add(freezeStaticObject(sacredBlocks));
       casts(sacredBlocks);
       warmProgram(sacredBlocks);
     }
@@ -1235,11 +1247,14 @@ export function createHero(
         releaseObjectGeometriesOnUpload(mesh);
         casts(mesh);
         await prepare(mesh);
+        freezeStaticObject(mesh);
         scene.add(mesh);
         campusModel = mesh;
       }).catch(error => console.warn('Campus detail unavailable', error));
     };
-    basinLod.detail.add(city.group);
+    basinLod.detail.add(freezeStaticObject(city.group));
+    freezeStaticObject(landmarks.mesh);
+    staticCuller.register(landmarks.mesh);
     scene.add(landmarks.mesh);
     const station = new THREE.Vector3(STATION_CENTER.x, hf.height(STATION_CENTER.x, STATION_CENTER.z), STATION_CENTER.z);
     let stationDetail: Awaited<ReturnType<typeof import('./station-detail').loadStationDetail>> | undefined;
@@ -1262,7 +1277,7 @@ export function createHero(
         stationFar = model;
         model.group.visible = city.fallback.visible;
         city.fallback.visible = false;
-        basinLod.detail.add(model.group);
+        basinLod.detail.add(freezeStaticObject(model.group));
         shadow.invalidate();
       } catch (error) {
         console.warn('Distant Kyoto Station failed to load', error);
@@ -1282,6 +1297,7 @@ export function createHero(
           shadow.invalidate();
         }
         if (distanceSq > 6500 * 6500) {
+          staticCuller.unregister(group);
           scene.remove(group);
           stationDetail.dispose();
           stationDetail = undefined;
@@ -1295,6 +1311,8 @@ export function createHero(
           await uploadModel(detail.group, () => true);
           stationDetail = detail;
           detail.group.visible = false;
+          freezeStaticObject(detail.group);
+          staticCuller.register(detail.group);
           scene.add(detail.group);
           updateStation?.();
         }).catch(error => {
@@ -1303,14 +1321,14 @@ export function createHero(
         }).finally(() => { stationLoading = false; });
       }
     };
-    if (city.overview) basinLod.detail.add(city.overview);
+    if (city.overview) basinLod.detail.add(freezeStaticObject(city.overview));
     casts(city.group);
     kyotoCity = city;
     cityLods.add(city);
     casts(landmarks.mesh);
     shadow.invalidate();
     const tops = [landmarks.positions.kyotoTower.clone().setY(landmarks.positions.kyotoTower.y + 131.5)];
-    scene.add(buildBeacons(env, tops));
+    scene.add(freezeStaticObject(buildBeacons(env, tops)));
 
     const transportLines=await basinTransport;
     const roadBox:Box=[...BUILDINGS_BOX];
@@ -1328,10 +1346,10 @@ export function createHero(
     terrain.uniforms.uRoadBox.value.set(...roadBox);
     terrain.uniforms.uRoadsOn.value = 1;
     const water = await buildWaterAsync(env, hf, lines, terrain.uniforms,lite?28:18,channel,false,()=>true);
-    if (water) { basinLod.detail.add(water); warmProgram(water); waterReflection.registerWater(water); }
+    if (water) { basinLod.detail.add(freezeStaticObject(water)); warmProgram(water); waterReflection.registerWater(water); }
     const islands = buildIslands(env, hf, lines);
     releaseObjectGeometriesOnUpload(islands);
-    basinLod.detail.add(islands);
+    basinLod.detail.add(freezeStaticObject(islands));
     warmProgram(islands);
     labels = createLabels(el, hf, (id) => opts.onAction?.(id), opts.avoid, opts.trips, labelLanguage);
     const lamps = await prepareSteps(buildLampsSteps(env,streetGround,lines,opts.quality));
@@ -1341,8 +1359,8 @@ export function createHero(
     pointLayers.push(lamps.uniforms, cars.uniforms);
     kyotoLamps = lamps.points;
     releaseObjectGeometriesOnUpload(lamps.points, { keep: ['position', 'uv', 'index'], skipBounds: true });
-    scene.add(lamps.points);
-    basinLod.detail.add(cars.group);
+    scene.add(freezeStaticObject(lamps.points));
+    basinLod.detail.add(freezeStaticObject(cars.group));
     warmProgram(lamps.points);
     warmProgram(cars.group);
     updatePointScale();
@@ -1363,7 +1381,7 @@ export function createHero(
         const railways=buildRailways(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
           transportLines.length?meta.basinTransport?.trackBox:undefined);
         await prepare(railways.group);
-        basinLod.detail.add(railways.group);railDrive=railways.update;shadow.invalidate();
+        basinLod.detail.add(freezeStaticObject(railways.group));railDrive=railways.update;shadow.invalidate();
       } catch (error) {
         console.warn('Railway scenery unavailable', error);
       }
@@ -1408,7 +1426,7 @@ export function createHero(
       update(detailRegion);overviews.push(update);
       // Compile first: drawing a never-linked program blocks the frame on its link (1-2 s on D3D11 the first time a user explores).
       let removed=false;
-      void prepare(item.mesh).then(()=>{if(!removed)parent.add(item.mesh);});
+      void prepare(item.mesh).then(()=>{if(!removed)parent.add(freezeStaticObject(item.mesh));});
       return ()=>{
         removed=true;
         const i=overviews.indexOf(update);
@@ -1598,7 +1616,7 @@ export function createHero(
       refreshForest(r.box);
       regionalDrive=traffic.update;
       pointLayers.push(lamps.uniforms,traffic.uniforms);updatePointScale();
-      scene.add(group);casts(city.group);cityLods.add(city);shadow.invalidate();
+      scene.add(freezeStaticObject(group));casts(city.group);cityLods.add(city);shadow.invalidate();
       setOverviewDetail(r);
       } catch(error) {release(false);throw error;}
       return ()=>release();
@@ -1703,7 +1721,7 @@ export function createHero(
       const update=(region:CityRegion|null)=>{skyline.mesh.visible=region?.id!=='yamashina';};
       basinLod.register(survey.buildings);
       buildingCache.delete(survey.region.buildings.file);
-      update(detailRegion);overviews.push(update);basinLod.detail.add(skyline.mesh);
+      update(detailRegion);overviews.push(update);basinLod.detail.add(freezeStaticObject(skyline.mesh));
     }).catch(error=>console.warn('Yamashina survey unavailable',error));
     let residentEastFillJob: Promise<void> | undefined;
     const ensureResidentEastFill = (priority?: RequestPriority) => residentEastFillJob ??= getEastFill(priority).then(async data=>{
@@ -1711,7 +1729,7 @@ export function createHero(
       const skyline=await buildResidentCity(env,hf,data,undefined,residentYield);
       skyline.mesh.name='yamashina-basin';
       await prepare(skyline.mesh);
-      basinLod.register(data);basinLod.detail.add(skyline.mesh);
+      basinLod.register(data);basinLod.detail.add(freezeStaticObject(skyline.mesh));
     }).catch(error=>console.warn('Yamashina basin outlines unavailable',error));
     const residentWestJobs: Partial<Record<'otokuni' | 'otokuni-tennozan', Promise<((x: number, z: number) => boolean) | null>>> = {};
     const ensureResidentWest = (name: 'otokuni' | 'otokuni-tennozan', priority?: RequestPriority) =>
@@ -1727,7 +1745,7 @@ export function createHero(
           const update=(region:CityRegion|null)=>{skyline.mesh.visible=region?.id!=='tennozan';};
           update(detailRegion);overviews.push(update);
         }
-        basinLod.register(data);basinLod.detail.add(skyline.mesh);
+        basinLod.register(data);basinLod.detail.add(freezeStaticObject(skyline.mesh));
         if(sampledRoofMask)await refineSouthOuter(sampledRoofMask);
         return sampledRoofMask;
       }).catch(error=>{
@@ -1886,6 +1904,8 @@ export function createHero(
           if(biwaMesh)await biwaMesh.refitAsync(result.ground);
           const osakaWater=await osakaWaterSurface(env,terrain.uniforms,result.ground);
           await prepare(osakaWater);
+          freezeStaticObject(osakaWater);
+          staticCuller.register(osakaWater);
           scene.add(osakaWater);
           waterReflection.registerWater(osakaWater);
           await waitForFlight();
@@ -1893,6 +1913,8 @@ export function createHero(
           const airports=await buildKansaiAirportsAsync(env,result.ground);
           releaseObjectGeometriesOnUpload(airports);
           await prepare(airports);
+          freezeStaticObject(airports);
+          staticCuller.register(airports);
           scene.add(airports);
           await waitForFlight();
           const {buildOsakaLandmarksAsync,inLandmarkTreeExclusion}=await import('./osaka-landmarks');
@@ -1901,6 +1923,8 @@ export function createHero(
           releaseObjectGeometriesOnUpload(osakaIcons);
           casts(osakaIcons);
           await prepare(osakaIcons);
+          freezeStaticObject(osakaIcons);
+          staticCuller.register(osakaIcons);
           scene.add(osakaIcons);shadow.invalidate(false);
           refreshForest([[-32360, 34980, -27360, 39980], [-100, 31800, 6900, 37800]]);
         })().catch(error=>console.warn('Regional ensembles unavailable',error));
@@ -1908,7 +1932,7 @@ export function createHero(
           updateFireworks=regionalFireworks(scene,env,result.ground,!!opts.reducedMotion,prepare);
         }).catch(error=>console.warn('Regional fireworks unavailable',error));
         void Promise.all([cityRegions,import('./regional-city')]).then(([index,module])=>
-          module.regionalCity(scene,env,landmarkLights,result.ground,[BUILDINGS_BOX,...index.regions.filter(r=>r.id!=='osaka').map(r=>r.box)],lite,prepare,()=>shadow.invalidate(false),uploadModel)
+          module.regionalCity(scene,env,landmarkLights,result.ground,[BUILDINGS_BOX,...index.regions.filter(r=>r.id!=='osaka').map(r=>r.box)],lite,prepare,()=>shadow.invalidate(false),uploadModel,staticCuller)
         ).then(city=>{
           regionalCity=city;
           regionalCityReady=true;
@@ -2153,6 +2177,7 @@ export function createHero(
     env.uGlow.value.copy(look.glow).multiplyScalar(look.glowAmt * glowDim);
     const directSun = look.sunAmt * THREE.MathUtils.smoothstep(alt, -1.2, 1.2) * (1 + .18 * summerDay) * currentAtmo.sunDim;
     env.uSunLight.value.copy(look.sun).multiplyScalar(directSun);
+    updateDynamicSceneMatrices(scene);
     shadow.update(env.uSunDir.value, directSun);
     env.uCloudShadowOn.value = directSun > 0 ? 1 : 0;
     env.uSunbreak.value = directSun > 0 ? THREE.MathUtils.clamp(clouds.weather.cover * 1.55, .35, .85) * THREE.MathUtils.smoothstep(alt, 1.5, 16) * currentAtmo.sunDim : 0;
@@ -4584,10 +4609,11 @@ export function createHero(
         else post.renderScene();
       };
       // Render opaque scene + resolve depth first so clouds raymarch & composite against live scene depth without feedback loops.
+      updateDynamicSceneMatrices(scene);
       gpuTimer.begin();
       try {
         waterReflection.update(camera, width, height, pixelRatio, groundAt ?? (() => 40), adaptiveQuality.effects.waterReflection && !flight, birdFlying);
-        drawScene();
+        staticCuller.withFrustumCulling(camera, drawScene);
         clouds.uniforms.uSceneDepth.value = post.depthTexture;
         clouds.uniforms.uViewFromClip.value.copy(camera.projectionMatrixInverse);
         clouds.uniforms.uDepthRes.value.set(post.width, post.height);
