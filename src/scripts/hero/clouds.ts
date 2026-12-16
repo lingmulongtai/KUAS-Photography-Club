@@ -60,6 +60,9 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
     uCloudDetail: { value: noiseV2.placeholder as THREE.Texture },
     uUseV2Noise: { value: false },
     uV2SunSteps: { value: currentTier >= 3 ? 5 : 4 },
+    uSubpixelScale: { value: new THREE.Vector2(1, 1) },
+    uSubpixelOffset: { value: new THREE.Vector2(0, 0) },
+    uTemporalJitter: { value: 0 },
   } : null;
   const uniforms = v2Uniforms ? { ...baseUniforms, ...v2Uniforms } : baseUniforms;
   const columns = createCloudColumns(uniforms);
