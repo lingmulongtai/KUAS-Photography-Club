@@ -2,9 +2,41 @@ export type QualityTier = 0 | 1 | 2 | 3 | 4;
 export type QualityPreset = 'auto' | 'light' | 'standard' | 'high';
 
 export const QUALITY_PRESET_KEY = 'kuas-hero-quality-v1';
+export const SUSTAINED_TIER0_KEY = 'kuas-hero-sustained-tier0-v1';
+export const SUSTAINED_TIER0_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function parseQualityPreset(value: unknown): QualityPreset {
   return value === 'light' || value === 'standard' || value === 'high' ? value : 'auto';
+}
+
+export function readSustainedTier0(
+  storage: Pick<Storage, 'getItem'> | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!storage) return false;
+  try {
+    const raw = storage.getItem(SUSTAINED_TIER0_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    if (!Number.isFinite(ts) || ts <= 0) return false;
+    return nowMs - ts >= 0 && nowMs - ts <= SUSTAINED_TIER0_TTL_MS;
+  } catch {
+    return false;
+  }
+}
+
+export function writeSustainedTier0(
+  storage: Pick<Storage, 'setItem' | 'removeItem'> | null | undefined,
+  active: boolean,
+  nowMs = Date.now(),
+): void {
+  if (!storage) return;
+  try {
+    if (active) storage.setItem(SUSTAINED_TIER0_KEY, String(Math.round(nowMs)));
+    else storage.removeItem(SUSTAINED_TIER0_KEY);
+  } catch {
+    /* Storage is optional. */
+  }
 }
 
 export interface RegionalQualityBudget {
@@ -284,21 +316,66 @@ export interface HardwareSpec {
 }
 
 const SOFTWARE_RENDERER = /swiftshader|llvmpipe|softpipe|software|microsoft basic render/i;
+const WEAK_MOBILE_GPU =
+  /(?:adreno(?:\s*\(tm\))?\s*(?:[1-5]\d\d|6[0-4]\d|70\d|71\d)\b|mali-(?:[2-4]\d\d|t\d+|g[35]\d|g68)\b|\b(?:powervr|img\s*(?:bxm|ge)|vivante|tegra|xclipse\s*5\d\d)\b)/i;
 const STRONG_GPU = /\b(rtx|gtx\s*(?:10[78]|16[6]|20|30|40|50)|radeon\s*(?:rx|pro)|apple\s*m[1-9]|arc\s*a[57]|quadro|geforce)\b/i;
+
+export function isWeakMobileGpu(renderer = ''): boolean {
+  return SOFTWARE_RENDERER.test(renderer) || WEAK_MOBILE_GPU.test(renderer);
+}
 
 export interface HeroQualityInput {
   coarse: boolean;
   cores: number;
   memoryGb?: number;
   width: number;
+  renderer?: string;
+  preset?: QualityPreset;
+  /** True when a prior runtime FPS probe dropped to tier 0 for a sustained period on this device. */
+  sustainedTier0?: boolean;
 }
 
-/** Pick initial Hero rendering quality scale from input modality and static hardware hints. */
-export function detectHeroQuality({ coarse, cores, memoryGb, width }: HeroQualityInput): number {
+/**
+ * Pick initial Hero rendering quality scale (lite data path when < 0.75).
+ * Lower-end phones (RAM <= 4 GB, cores <= 6, weak mobile GPU, or prior sustained tier-0 drop)
+ * take the lite data path, while high-end phones (8 GB, 8+ cores) keep 0.85 full mobile quality.
+ * Explicit user presets (`light` / `standard` / `high`) override automatic classification.
+ */
+export function detectHeroQuality({
+  coarse,
+  cores,
+  memoryGb,
+  width,
+  renderer = '',
+  preset = 'auto',
+  sustainedTier0 = false,
+}: HeroQualityInput): number {
+  const software = SOFTWARE_RENDERER.test(renderer);
+  if (software) return 0.58;
+
+  const normalizedPreset = parseQualityPreset(preset);
+  if (normalizedPreset === 'light') return 0.58;
+  if (normalizedPreset === 'high') return coarse || width < 900 ? 0.85 : 1.0;
+  if (normalizedPreset === 'standard') {
+    if ((memoryGb !== undefined && memoryGb <= 2) || cores <= 2) return 0.58;
+    return 0.85;
+  }
+
   if ((memoryGb !== undefined && memoryGb <= 2) || cores <= 2) {
     return 0.58;
   }
-  if (coarse || width < 900 || (memoryGb !== undefined && memoryGb <= 4) || cores <= 4) {
+  if (sustainedTier0) {
+    return 0.68;
+  }
+  if (coarse) {
+    const lowOrMidRam = memoryGb !== undefined && memoryGb <= 4;
+    const modestCores = cores <= 6;
+    if (lowOrMidRam || modestCores || isWeakMobileGpu(renderer)) {
+      return 0.68;
+    }
+    return 0.85;
+  }
+  if (width < 900 || (memoryGb !== undefined && memoryGb <= 4) || cores <= 4) {
     return 0.85;
   }
   return 1.0;
@@ -312,14 +389,20 @@ export function detectQualityRange(spec: HardwareSpec): { initial: QualityTier; 
   }
   const lowRam = spec.memoryGb !== undefined && spec.memoryGb <= 2;
   const midRam = spec.memoryGb !== undefined && spec.memoryGb <= 4;
-  if (spec.coarse && spec.quality >= 0.8 && spec.cores > 2 && (spec.memoryGb === undefined || spec.memoryGb >= 4)) {
-    return { initial: 1, max: 2 };
+  if (spec.coarse) {
+    const lowerPhone =
+      spec.quality < 0.75 ||
+      lowRam ||
+      midRam ||
+      spec.cores <= 6 ||
+      isWeakMobileGpu(renderer);
+    return lowerPhone ? { initial: 0, max: 1 } : { initial: 1, max: 2 };
   }
-  if (lowRam || spec.cores <= 2 || (spec.coarse && (spec.cores <= 4 || spec.quality < 0.75))) {
+  if (lowRam || spec.cores <= 2) {
     return { initial: 0, max: 1 };
   }
-  if (spec.coarse || spec.width < 900 || spec.quality < 0.75 || midRam) {
-    return { initial: 1, max: spec.coarse ? 2 : 3 };
+  if (spec.width < 900 || spec.quality < 0.75 || midRam) {
+    return { initial: 1, max: 3 };
   }
   if (STRONG_GPU.test(renderer) && spec.cores >= 8 && (spec.memoryGb === undefined || spec.memoryGb >= 8)) {
     return { initial: 3, max: 4 };
@@ -373,6 +456,8 @@ export interface AdaptiveQualityState {
   effects: EffectBudget;
   tierChanged: boolean;
   dprChanged: boolean;
+  sustainedTier0: boolean;
+  sustainedTier0Changed: boolean;
 }
 
 /**
@@ -407,6 +492,8 @@ export function createAdaptiveQuality(
   let dprFastSeconds = 0;
   let ultraHeadroomSeconds = 0;
   let ultraOverloadSeconds = 0;
+  let tier0Seconds = 0;
+  let sustainedTier0 = false;
   let lastChangeAt = -Infinity;
   let lastDprChangeAt = -Infinity;
   let promoteCooldown = 6;
@@ -428,7 +515,7 @@ export function createAdaptiveQuality(
     return Math.min(ceiling, Math.round(next * 1000) / 1000);
   };
 
-  function snapshot(tierChanged = false, dprChanged = false): AdaptiveQualityState {
+  function snapshot(tierChanged = false, dprChanged = false, sustainedTier0Changed = false): AdaptiveQualityState {
     return {
       tier,
       preset,
@@ -437,6 +524,8 @@ export function createAdaptiveQuality(
       effects: effectBudgetForTier(tier),
       tierChanged,
       dprChanged,
+      sustainedTier0,
+      sustainedTier0Changed,
     };
   }
 
@@ -448,6 +537,7 @@ export function createAdaptiveQuality(
     get pixelRatio() { return pixelRatio; },
     get budget() { return regionalBudgetForTier(tier); },
     get effects() { return effectBudgetForTier(tier); },
+    get sustainedTier0() { return sustainedTier0; },
     setPreset(nextPreset: QualityPreset): AdaptiveQualityState {
       const normalized = parseQualityPreset(nextPreset);
       if (normalized === preset) return snapshot();
@@ -461,6 +551,9 @@ export function createAdaptiveQuality(
       dprFastSeconds = 0;
       ultraHeadroomSeconds = 0;
       ultraOverloadSeconds = 0;
+      tier0Seconds = 0;
+      const prevSustained = sustainedTier0;
+      if (preset === 'high' || preset === 'standard') sustainedTier0 = false;
       lastChangeAt = -Infinity;
       lastDprChangeAt = -Infinity;
       promoteCooldown = 6;
@@ -484,7 +577,7 @@ export function createAdaptiveQuality(
         pixelRatio = maxDpr;
       }
       if (pixelRatio < floor) pixelRatio = floor;
-      return snapshot(tier !== prevTier, Math.abs(pixelRatio - prevDpr) > 1e-3);
+      return snapshot(tier !== prevTier, Math.abs(pixelRatio - prevDpr) > 1e-3, sustainedTier0 !== prevSustained);
     },
     setMaxDpr(nextMax: number) {
       baseMaxDpr = Math.max(0.75, nextMax);
@@ -517,6 +610,23 @@ export function createAdaptiveQuality(
         ultraHeadroomSeconds = 0;
         ultraOverloadSeconds = 0;
         return snapshot();
+      }
+
+      let sustainedChanged = false;
+      if (tier === 0 && emaMs > 28) {
+        tier0Seconds += dt;
+        if (!sustainedTier0 && tier0Seconds >= 10.0) {
+          sustainedTier0 = true;
+          sustainedChanged = true;
+        }
+      } else if (tier > 0) {
+        tier0Seconds = Math.max(0, tier0Seconds - dt * 2);
+        if (sustainedTier0 && tier >= 2) {
+          sustainedTier0 = false;
+          sustainedChanged = true;
+        }
+      } else {
+        tier0Seconds = Math.max(0, tier0Seconds - dt * 0.5);
       }
 
       const validGpuMs = gpuMs !== null && Number.isFinite(gpuMs) && gpuMs > 0 ? gpuMs : null;
@@ -630,7 +740,7 @@ export function createAdaptiveQuality(
           dprDowngradeCooldown = Math.min(24, dprDowngradeCooldown * 1.35);
           dprPromoteCooldown = Math.min(30, Math.max(16, dprPromoteCooldown * 1.25));
           pixelRatio = nextDpr;
-          return snapshot(false, true);
+          return snapshot(false, true, sustainedChanged);
         }
       }
 
@@ -652,7 +762,7 @@ export function createAdaptiveQuality(
           promoteCooldown = Math.max(6, promoteCooldown * 0.9);
           dprPromoteCooldown = Math.max(16, dprPromoteCooldown * 0.9);
           pixelRatio = nextDpr;
-          return snapshot(false, true);
+          return snapshot(false, true, sustainedChanged);
         }
       }
 
@@ -665,11 +775,11 @@ export function createAdaptiveQuality(
           lastChangeAt = nowSec;
           promoteCooldown = Math.max(6, promoteCooldown * 0.85);
           tier = (tier + 1) as QualityTier;
-          return snapshot(true, false);
+          return snapshot(true, false, sustainedChanged);
         }
       }
 
-      return snapshot();
+      return snapshot(false, false, sustainedChanged);
     },
   };
 }

@@ -39,7 +39,7 @@ import { biwaSurface, buildWaterAsync, osakaWaterSurface, waterSteps, type BiwaS
 import { createWaterReflection } from './water-reflection';
 import { inYogoLake } from './yogo-shoreline';
 import { inAirportClearing } from './airports-data';
-import { createAdaptiveQuality, effectiveCarsHz, type QualityPreset } from './adaptive-quality';
+import { createAdaptiveQuality, effectiveCarsHz, writeSustainedTier0, type QualityPreset } from './adaptive-quality';
 import { createStaticGroupCuller, freezeStaticObject, updateDynamicSceneMatrices } from './static-scene';
 import { createLabels, type HeroTrip } from './labels';
 import { createForest } from './trees';
@@ -642,6 +642,7 @@ export function createHero(
   (async () => {
     // Launch every fixed-path startup download immediately at T=0 in parallel with terrain.json.
     const lite = opts.quality < 0.75;
+    el.dataset.heroLite = lite ? '1' : '0';
     const builtSize = lite ? 1024 : 2048;
     const coverageFor=(file:string)=>loadBinary(occlusionFile(file,builtSize)).then(
       bytes=>bytes.length===builtSize*builtSize?bytes:null,()=>null);
@@ -4654,6 +4655,13 @@ export function createHero(
         const settle = mode === 'city' && !flight && !exploring && !birdFlying && !rideCtrl?.active && (clock - (firstDrawClock ?? clock)) < 5;
         const qualityState = adaptiveQuality.step(dt, regionalTime, settle, gpuTimer.gpuMs);
         if (qualityState.tierChanged) applyQualityTier();
+        if (qualityState.sustainedTier0Changed && adaptiveQuality.preset === 'auto') {
+          writeSustainedTier0(typeof localStorage !== 'undefined' ? localStorage : null, qualityState.sustainedTier0);
+          if (qualityState.sustainedTier0) {
+            postOpenUpgrades.length = 0;
+            if (el.dataset.heroLite !== '1') el.dataset.heroLite = 'runtime';
+          }
+        }
         if (qualityState.dprChanged && Math.abs(qualityState.pixelRatio - pixelRatio) > 0.01) {
           pendingPixelRatio = qualityState.pixelRatio;
         }

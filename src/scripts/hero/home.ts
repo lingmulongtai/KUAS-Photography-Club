@@ -1,5 +1,12 @@
 import type { HeroMode, HeroStatus, HeroTelemetry, HeroView } from './scene';
-import { detectHeroQuality, parseQualityPreset, QUALITY_PRESET_KEY, type QualityPreset } from './adaptive-quality';
+import {
+  detectHeroQuality,
+  parseQualityPreset,
+  QUALITY_PRESET_KEY,
+  readSustainedTier0,
+  writeSustainedTier0,
+  type QualityPreset,
+} from './adaptive-quality';
 import { createLook, kelvin, lookAt, phaseName } from './palette';
 import { compassPoint, jstDateFromYMD, jstMinutes, jstParts, moonPhaseName, moonPosition, moonTimes, sunPosition } from './astro';
 import { createSkyTime, wrapDay } from './sky-time';
@@ -150,6 +157,9 @@ export async function startHome(driver?: SceneDriver) {
     try {
       if (qualityPreset === 'auto') localStorage.removeItem(QUALITY_PRESET_KEY);
       else localStorage.setItem(QUALITY_PRESET_KEY, qualityPreset);
+      if (qualityPreset === 'high' || qualityPreset === 'standard') {
+        writeSustainedTier0(localStorage, false);
+      }
     } catch { /* Preference still applies to this visit. */ }
     demo?.setQualityPreset(qualityPreset);
   };
@@ -1108,11 +1118,15 @@ export async function startHome(driver?: SceneDriver) {
     offerFirstVisitTour();
   }, { once: true });
   const cores = navigator.hardwareConcurrency || 4;
+  const memoryGb = (navigator as { deviceMemory?: number }).deviceMemory;
+  const priorSustainedTier0 = qualityPreset === 'auto' && readSustainedTier0(typeof localStorage !== 'undefined' ? localStorage : null);
   const quality = detectHeroQuality({
     coarse,
     cores,
-    memoryGb: (navigator as { deviceMemory?: number }).deviceMemory,
+    memoryGb,
     width: window.innerWidth,
+    preset: qualityPreset,
+    sustainedTier0: priorSustainedTier0,
   });
 
   const touchControls = createExploreButtons(exploreTouch, movement => demo?.setTouchMove(movement.forward,movement.side,movement.up,movement.fast));
@@ -1143,6 +1157,21 @@ export async function startHome(driver?: SceneDriver) {
     stage,
     (renderer, el, invalidate) => {
       invalidateStage = invalidate;
+      let gpuRenderer = '';
+      try {
+        const gl = renderer.getContext();
+        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        gpuRenderer = String((dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) ?? '');
+      } catch { /* Renderer probe is optional. */ }
+      const resolvedQuality = detectHeroQuality({
+        coarse,
+        cores,
+        memoryGb,
+        width: window.innerWidth,
+        renderer: gpuRenderer,
+        preset: qualityPreset,
+        sustainedTier0: priorSustainedTier0,
+      });
       const h = driver.createHero(renderer, el, {
         previousOpening, requestedOpening:new URLSearchParams(location.search).get('view'),
         initialShare,
@@ -1152,7 +1181,7 @@ export async function startHome(driver?: SceneDriver) {
           return jstDateFromYMD(year, month, day, wrapDay(shown()));
         },
         cloudTravelMinutes: () => sky.clouds(performance.now()),
-        quality,
+        quality: resolvedQuality,
         qualityPreset,
         lang: en?'en':'ja',
         trips: JSON.parse(stage.dataset.trips ?? '[]'),
