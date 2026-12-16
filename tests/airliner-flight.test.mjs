@@ -196,12 +196,14 @@ test('cockpit camera sits cleanly ahead of fuselage above ground and finds guida
   assert.equal(g?.runway.runwayId, 'itm-32L');
 });
 
-test('airliner model is strictly lazy-loaded, precompiled via prepare(), and models stay within triangle budgets', async () => {
+test('eagle and airliner models are strictly lazy-loaded, precompiled via prepare(), and stay within triangle budgets', async () => {
   const sceneSrc = readFileSync(new URL('../src/scripts/hero/scene.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(sceneSrc, /import\s+\{[^}]*\}\s+from\s+['"]\.\/bird-model['"]/);
   assert.doesNotMatch(sceneSrc, /import\s+\{[^}]*\}\s+from\s+['"]\.\/airliner-model['"]/);
   assert.doesNotMatch(sceneSrc, /import\s+\{[^}]*\}\s+from\s+['"]\.\/airliner-flight['"]/);
+  assert.match(sceneSrc, /import\(['"]\.\/bird-model['"]\)/);
   assert.match(sceneSrc, /import\(['"]\.\/airliner-model['"]\)/);
-  assert.match(sceneSrc, /await prepare\(rig\.group\);\s*if \(airlinerRig === rig && !rig\.group\.parent\) scene\.add\(rig\.group\)/);
+  assert.match(sceneSrc, /await prepareWithPriority\(rig\.group,\s*'high'\);\s*if \(airlinerRig === rig && !rig\.group\.parent\) scene\.add\(rig\.group\)/);
 
   const bundled = await build({
     stdin: {

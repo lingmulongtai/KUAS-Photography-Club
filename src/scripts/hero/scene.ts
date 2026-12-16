@@ -131,7 +131,8 @@ import {
   type BirdFlightState,
   type EagleFlightPhase,
 } from './bird-flight';
-import { buildBirdRig, type BirdRig } from './bird-model';
+import type { BirdRig } from './bird-model';
+import type { WarmupPriority } from './shader-compile';
 import type {
   AirlinerCameraMode,
   AirlinerChaseCameraState,
@@ -578,12 +579,13 @@ export function createHero(
   let regionalCity:Awaited<ReturnType<typeof import('./regional-city').regionalCity>>|undefined;
   const expoAnchor=toLocal(EXPO.lat,EXPO.lon);
   let expo:ReturnType<typeof import('./regional-expo').expoGrounds>|undefined;
-  const prepare = (object: THREE.Object3D) => Promise.all([
-    post.prepare(object),
-    shadow.prepare(object),
+  const prepareWithPriority = (object: THREE.Object3D, priority: WarmupPriority = 'normal') => Promise.all([
+    post.prepare(object, priority),
+    shadow.prepare(object, priority),
   ]).catch(error => {
     console.warn('Scene shaders will compile on first draw', error);
   });
+  const prepare = (object: THREE.Object3D) => prepareWithPriority(object, 'normal');
   // Serialize GPU buffer/texture commits for streamed regional models so arriving at a dense city
   // never uploads multiple heavy tiles, landmarks and orthophotos inside the same frame.
   const flightUploadOptions = {
@@ -1920,9 +1922,6 @@ export function createHero(
     // and never evicts precompiled regional shaders before streamed districts/landmarks arrive.
     const retainedWarmupMaterials: THREE.Material[] = [];
     schedulePostOpenUpgrade(async () => {
-      const rig = ensureBirdRig();
-      rig.setVisible(false);
-      await birdRigReady;
       ensurePrecipitation();
       if (!renderer.extensions.has('KHR_parallel_shader_compile')) {
         void (async () => {
@@ -1946,11 +1945,11 @@ export function createHero(
           const lm = createLandmarkNightWarmupGroup(env);
           retainedWarmupMaterials.push(biwa.material, fw.material, regCity.material, regGround.material, ...lm.materials);
           try {
-            await prepare(biwa.mesh);
-            await prepare(fw.points);
-            await prepare(regCity.mesh);
-            await prepare(regGround.mesh);
-            await prepare(lm.group);
+            await prepareWithPriority(biwa.mesh, 'idle');
+            await prepareWithPriority(fw.points, 'idle');
+            await prepareWithPriority(regCity.mesh, 'idle');
+            await prepareWithPriority(regGround.mesh, 'idle');
+            await prepareWithPriority(lm.group, 'idle');
           } finally {
             biwa.disposeGeometry();
             fw.disposeGeometry();
@@ -2469,12 +2468,24 @@ export function createHero(
   };
   let birdRigReady: Promise<unknown> | null = null;
   const ensureBirdRig = () => {
-    if (!birdRig) {
-      const rig = buildBirdRig(env);
-      birdRig = rig;
-      birdRigReady = prepare(rig.group).then(() => {
-        if (birdRig === rig && !rig.group.parent) scene.add(rig.group);
-      });
+    if (!birdRig && !birdRigReady) {
+      birdRigReady = import('./bird-model')
+        .then(({ buildBirdRig }) => {
+          const rig = buildBirdRig(env);
+          birdRig = rig;
+          rig.setVisible(birdFlying && flightVehicle === 'eagle');
+          if (birdState) rig.update(birdState, 0, birdSurfaceAt, Boolean(opts.reducedMotion));
+          birdRigReady = prepare(rig.group).then(() => {
+            if (birdRig === rig && !rig.group.parent) scene.add(rig.group);
+            rig.setVisible(birdFlying && flightVehicle === 'eagle');
+            mustPaint = true;
+          });
+          return birdRigReady;
+        })
+        .catch((err) => {
+          birdRigReady = null;
+          console.warn('Eagle model unavailable', err);
+        });
     }
     return birdRig;
   };
@@ -2488,7 +2499,7 @@ export function createHero(
         airlinerMod = flightModule;
         const rig = modelModule.buildPlayerAirlinerRig(env);
         airlinerRig = rig;
-        await prepare(rig.group);
+        await prepareWithPriority(rig.group, 'high');
         if (airlinerRig === rig && !rig.group.parent) scene.add(rig.group);
         return { mod: flightModule, rig };
       },
@@ -4390,8 +4401,10 @@ export function createHero(
       birdState = createInitialBirdState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, birdSpeedMult);
       birdChase = createBirdChaseCamera(prevPos, prevDir, prevVel, birdState, birdSurfaceAt);
       const rig = ensureBirdRig();
-      rig.setVisible(true);
-      rig.update(birdState, 0, birdSurfaceAt, Boolean(opts.reducedMotion));
+      if (rig) {
+        rig.setVisible(true);
+        rig.update(birdState, 0, birdSurfaceAt, Boolean(opts.reducedMotion));
+      }
 
       birdFlying = true;
       setNearPlane(BIRD_NEAR);
@@ -4746,8 +4759,10 @@ export function createHero(
         birdState = createInitialBirdState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, birdSpeedMult);
         birdChase = createBirdChaseCamera(prevPos, prevDir, prevVel, birdState, birdSurfaceAt);
         const rig = ensureBirdRig();
-        rig.setVisible(true);
-        rig.update(birdState, 0, birdSurfaceAt, Boolean(opts.reducedMotion));
+        if (rig) {
+          rig.setVisible(true);
+          rig.update(birdState, 0, birdSurfaceAt, Boolean(opts.reducedMotion));
+        }
         setNearPlane(BIRD_NEAR);
         emitFlightHud(true);
         mustPaint = true;
