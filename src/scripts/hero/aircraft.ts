@@ -574,8 +574,8 @@ export function buildAircraft(env: Env, initialGround?: (x: number, z: number) =
         const ddy = p.y - avoidPos.y;
         const ddz = p.z - avoidPos.z;
         const dist = Math.hypot(ddx, ddy, ddz);
-        if (dist < 650) {
-          vis *= Math.max(0, Math.min(1, (dist - 320) / 330));
+        if (dist < 2400) {
+          vis *= Math.max(0, Math.min(1, (dist - 1200) / 1200));
         }
       }
       dummy.position.set(p.x, p.y, p.z);

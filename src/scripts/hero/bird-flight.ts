@@ -55,9 +55,9 @@ export const BIRD_CAM_BANK_MAX_DEG = 12.5;
 export const BIRD_CHASE_DIST = 11.5;
 export const BIRD_CHASE_HEIGHT = 2.0;
 export const BIRD_CHASE_LOOK_AHEAD = 26;
-/** Closer scenic chase distance when perched/landed (metres). */
-export const EAGLE_PERCH_CHASE_DIST = 5.4;
-export const EAGLE_PERCH_CHASE_HEIGHT = 1.45;
+/** Closer scenic chase distance when perched/landed (metres), keeping whole eagle & talons cleanly framed above HUD. */
+export const EAGLE_PERCH_CHASE_DIST = 8.4;
+export const EAGLE_PERCH_CHASE_HEIGHT = 2.05;
 
 export const DEFAULT_BIRD_BOUNDS: Box = [-34000, -19000, 13000, 20000];
 

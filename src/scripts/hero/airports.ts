@@ -967,22 +967,24 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
             vec3 toPlane = uPapiEye - wp.xyz;
             float slope = toPlane.y / max(1.0, length(toPlane.xz));
             float isWhite = smoothstep(thresh - 0.0018, thresh + 0.0018, slope);
-            baseColor = mix(vec3(1.0, 0.08, 0.05), vec3(1.0, 0.98, 0.92), isWhite);
+            baseColor = mix(vec3(1.0, 0.08, 0.04), vec3(1.0, 0.98, 0.90), isWhite) * 1.65;
             nightGain = 1.0;
-            sizeScale = 1.55;
+            sizeScale = 2.45;
           } else {
             // PAPI remains distinctly visible even in overcast/daytime final approach!
             nightGain = max(nightGain, .52);
           }
         } else if (uPapiActive > .5) {
           // Keep runway edge, centerline, threshold and approach barrettes readable on daytime final approach.
-          nightGain = max(nightGain, .38);
+          nightGain = max(nightGain, .48);
+          sizeScale = 1.25;
         }
         // Attenuate distant additive point pileup so faraway airports (e.g. Kobe seen from KIX) sparkle cleanly without blooming white.
         float farAtten = mix(1.0, .14, smoothstep(3200., 13500., dist));
         vColor = baseColor * (.62 + .78 * nightGain) * farAtten;
         vAlpha = nightGain * pulse * (1. - smoothstep(maxDist0, maxDist1, dist));
-        gl_PointSize = clamp(aSize * sizeScale * 460. / dist + .75, 1.15, 11.5);
+        float minPx = (uPapiActive > .5 && aPhase >= 0.38 && aPhase < 0.9 && dist < 5000.) ? 3.8 : 1.15;
+        gl_PointSize = clamp(aSize * sizeScale * 460. / dist + .75, minPx, 14.5);
         gl_Position = vAlpha > .01 ? projectionMatrix * mv : vec4(2., 2., 2., 1.);
       }
     `,

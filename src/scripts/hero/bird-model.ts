@@ -9,21 +9,21 @@ const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
 type RGB = readonly [number, number, number];
 
-// Golden Eagle (イヌワシ) plumage palette (calibrated linear RGB for ENV_GLSL)
-const UMBER_DEEP: RGB = [0.095, 0.068, 0.048];
-const UMBER_DARK: RGB = [0.155, 0.108, 0.072];
-const UMBER_MANTLE: RGB = [0.235, 0.165, 0.108];
-const CHESTNUT: RGB = [0.34, 0.235, 0.145];
-const GOLDEN_NAPE: RGB = [0.64, 0.47, 0.21];
-const GOLDEN_CROWN: RGB = [0.54, 0.39, 0.175];
-const BUFF_UNDER: RGB = [0.40, 0.30, 0.21];
-const TAIL_BASE: RGB = [0.56, 0.50, 0.41];
-const BEAK_HORN: RGB = [0.13, 0.14, 0.16];
-const CERE_GOLD: RGB = [0.88, 0.68, 0.16];
-const EYE_AMBER: RGB = [0.88, 0.56, 0.10];
-const EYE_PUPIL: RGB = [0.025, 0.025, 0.03];
-const FOOT_GOLD: RGB = [0.84, 0.65, 0.18];
-const TALON_DARK: RGB = [0.055, 0.055, 0.062];
+// Golden Eagle (イヌワシ) plumage palette (calibrated linear RGB for ENV_GLSL HDR sunlight)
+const UMBER_DEEP: RGB = [0.045, 0.032, 0.022];
+const UMBER_DARK: RGB = [0.078, 0.052, 0.034];
+const UMBER_MANTLE: RGB = [0.125, 0.084, 0.052];
+const CHESTNUT: RGB = [0.185, 0.122, 0.070];
+const GOLDEN_NAPE: RGB = [0.42, 0.29, 0.11];
+const GOLDEN_CROWN: RGB = [0.34, 0.23, 0.095];
+const BUFF_UNDER: RGB = [0.22, 0.16, 0.105];
+const TAIL_BASE: RGB = [0.30, 0.25, 0.19];
+const BEAK_HORN: RGB = [0.075, 0.082, 0.095];
+const CERE_GOLD: RGB = [0.64, 0.46, 0.08];
+const EYE_AMBER: RGB = [0.68, 0.40, 0.06];
+const EYE_PUPIL: RGB = [0.015, 0.015, 0.02];
+const FOOT_GOLD: RGB = [0.54, 0.39, 0.09];
+const TALON_DARK: RGB = [0.030, 0.030, 0.035];
 
 // Bone indices matching uBones[8]
 const BONE_BODY = 0;
@@ -1238,9 +1238,15 @@ export function buildBirdRig(env: Env): BirdRig {
       const tailRotZ = lerp(-state.bankDeg * RAD * 0.22, 0, perch);
       tailBone.rotation.set(tailRotX, 0, tailRotZ);
 
-      // 5. Legs & talons: tucked streamlined under tail in cruise/dive, reaching forward during flare, standing straight when perched
+      // 5. Legs & talons: tucked streamlined under undertail coverts in cruise/dive, reaching forward during flare, standing straight when perched
       const flareReach = state.phase === 'flaring' ? 0.85 : spreadBrake * 0.45;
-      const legPitch = lerp(lerp(-1.25, -0.18, flareReach), -0.56, perch);
+      const legPitch = lerp(lerp(-1.54, -0.18, flareReach), -0.56, perch);
+      const tuckLift = (1 - perch) * (1 - flareReach);
+      legsBone.position.set(
+        PIVOT_LEGS.x,
+        PIVOT_LEGS.y + 0.075 * tuckLift,
+        PIVOT_LEGS.z + 0.06 * tuckLift,
+      );
       legsBone.rotation.set(legPitch, 0, 0);
 
       // Upload 8 bone skinning matrices

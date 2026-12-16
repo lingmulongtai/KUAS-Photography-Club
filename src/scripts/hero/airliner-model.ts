@@ -8,21 +8,21 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
 
 type RGB = readonly [number, number, number];
 
-// Crisp Japanese Dreamliner palette (pearl white fuselage, deep indigo/cyan tail & waist stripe)
-const FUSE_WHITE: RGB = [0.90, 0.92, 0.94];
-const FUSE_BELLY: RGB = [0.68, 0.72, 0.77];
-const WING_SILVER: RGB = [0.80, 0.83, 0.86];
-const LIVERY_NAVY: RGB = [0.06, 0.21, 0.56];
-const LIVERY_CYAN: RGB = [0.08, 0.52, 0.64];
-const COCKPIT_GLASS: RGB = [0.05, 0.08, 0.13];
-const WINDOW_BAND: RGB = [0.13, 0.17, 0.23];
-const RADOME_TIP: RGB = [0.82, 0.85, 0.88];
-const INTAKE_METAL: RGB = [0.76, 0.80, 0.85];
-const FAN_BLADE: RGB = [0.14, 0.16, 0.20];
-const EXHAUST_DARK: RGB = [0.22, 0.24, 0.28];
-const GEAR_STRUT: RGB = [0.62, 0.66, 0.70];
-const TIRE_RUBBER: RGB = [0.08, 0.085, 0.092];
-const SPOILER_DARK: RGB = [0.46, 0.49, 0.53];
+// Crisp Japanese Dreamliner palette calibrated to ENV_GLSL linear HDR lighting (avoids sunlit bloom blowout)
+const FUSE_WHITE: RGB = [0.46, 0.49, 0.53];
+const FUSE_BELLY: RGB = [0.23, 0.26, 0.31];
+const WING_SILVER: RGB = [0.36, 0.39, 0.44];
+const LIVERY_NAVY: RGB = [0.025, 0.085, 0.30];
+const LIVERY_CYAN: RGB = [0.035, 0.28, 0.40];
+const COCKPIT_GLASS: RGB = [0.025, 0.04, 0.07];
+const WINDOW_BAND: RGB = [0.055, 0.075, 0.105];
+const RADOME_TIP: RGB = [0.40, 0.43, 0.47];
+const INTAKE_METAL: RGB = [0.35, 0.38, 0.43];
+const FAN_BLADE: RGB = [0.06, 0.07, 0.09];
+const EXHAUST_DARK: RGB = [0.10, 0.11, 0.14];
+const GEAR_STRUT: RGB = [0.25, 0.28, 0.32];
+const TIRE_RUBBER: RGB = [0.032, 0.035, 0.040];
+const SPOILER_DARK: RGB = [0.15, 0.17, 0.20];
 
 // Surface shader classes stored in aSurf
 const MAT_PAINT = 0;
@@ -481,8 +481,14 @@ function createAirlinerMaterial(env: Env): THREE.ShaderMaterial {
         if (sf == 3.0) {
           // Crisp Boeing 787 passenger cabin window oval array along fuselage sides (glows warmly at dusk/night!)
           float win = smoothstep(0.24, 0.36, fract(vLocal.z * 0.92)) * (1.0 - smoothstep(0.68, 0.80, fract(vLocal.z * 0.92)));
-          col = mix(vec3(0.88, 0.90, 0.93), col, win);
-          emit = vec3(1.0, 0.86, 0.62) * win * (0.28 + 0.72 * uCity) * 0.42;
+          col = mix(vec3(0.46, 0.49, 0.53), col, win);
+          emit = vec3(1.0, 0.86, 0.62) * win * (0.22 + 0.78 * uCity) * 0.38;
+        } else if (sf == 0.0) {
+          // Subtle aircraft skin panel seams & wing-rib tonal separation so 3D form reads cleanly in sunlit chase view
+          float panelZ = smoothstep(0.0, 0.06, fract(vLocal.z * 0.24));
+          float panelX = smoothstep(0.0, 0.06, fract(abs(vLocal.x) * 0.32));
+          float ao = 0.86 + 0.14 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+          col *= mix(0.95, 1.0, panelZ * panelX) * ao;
         }
 
         vec3 lit = shade(col, n, vWorld, 1.0);
@@ -494,17 +500,18 @@ function createAirlinerMaterial(env: Env): THREE.ShaderMaterial {
         if (sf == 2.0) {
           // Glossy curved cockpit windshield glass reflection
           vec3 refl = reflect(-viewDir, n);
-          lit += skyColor(normalize(vec3(refl.x, max(refl.y, 0.05), refl.z))) * (0.18 + 0.52 * fres);
-          lit += uSunLight * pow(ndh, 96.0) * 0.95;
+          lit += skyColor(normalize(vec3(refl.x, max(refl.y, 0.05), refl.z))) * (0.14 + 0.42 * fres);
+          lit += uSunLight * pow(ndh, 96.0) * 0.72;
         } else if (sf == 1.0) {
           // Brushed metallic intake lip & landing gear oleo
-          lit += uSunLight * pow(ndh, 42.0) * 0.55 + skyLight(n) * fres * 0.25;
+          lit += uSunLight * pow(ndh, 48.0) * 0.34 + skyLight(n) * fres * 0.14;
         } else if (sf == 0.0) {
-          // Sleek clearcoat aircraft paint sheen
-          lit += uSunLight * pow(ndh, 54.0) * 0.28 + skyLight(n) * fres * 0.14;
+          // Sleek clearcoat aircraft paint sheen (restrained below HDR bloom threshold so fuselage stays crisp)
+          lit += uSunLight * pow(ndh, 72.0) * 0.14 + skyLight(n) * fres * 0.06;
+          lit = min(lit, vec3(0.96));
           // Subtle tailfin logo floodlight at night
           if (vLocal.y > 2.0 && vLocal.z > 16.0) {
-            emit += col * 0.35 * uCity;
+            emit += col * 0.42 * uCity;
           }
         }
 
