@@ -31,14 +31,18 @@ export function packLocalNormals(near: THREE.Texture, regional?: THREE.Texture):
   const nearImg = near.image as { data?: Uint8Array; width?: number; height?: number } | undefined;
   const w = Math.max(1, nearImg?.width ?? 1);
   const h = Math.max(1, nearImg?.height ?? 1);
-  const bytes = new Uint8Array(w * h * 4 * 2);
-  const layerBytes = w * h * 4;
-  if (nearImg?.data && nearImg.data.length >= layerBytes) {
-    bytes.set(nearImg.data.subarray(0, layerBytes), 0);
-  } else {
-    for (let i = 0; i < layerBytes; i += 4) {
-      bytes[i] = 128; bytes[i + 1] = 255; bytes[i + 2] = 128; bytes[i + 3] = 255;
+  // Store only (nx, nz) in RG8 and reconstruct upward ny = sqrt(max(0, 1 - nx^2 - nz^2)) in GLSL,
+  // halving both GPU VRAM and CPU backing memory with identical slope precision.
+  const layerBytes = w * h * 2;
+  const bytes = new Uint8Array(layerBytes * 2);
+  if (nearImg?.data && nearImg.data.length >= w * h * 4) {
+    const src = nearImg.data;
+    for (let p = 0, n = w * h; p < n; p++) {
+      bytes[p * 2] = src[p * 4];
+      bytes[p * 2 + 1] = src[p * 4 + 2];
     }
+  } else {
+    bytes.fill(128, 0, layerBytes);
   }
   const regImg = regional?.image as { data?: Uint8Array; width?: number; height?: number } | undefined;
   const rw = regImg?.width ?? 0;
@@ -46,7 +50,10 @@ export function packLocalNormals(near: THREE.Texture, regional?: THREE.Texture):
   if (regImg?.data && rw > 0 && rh > 0 && regImg.data.length >= rw * rh * 4) {
     const src = regImg.data;
     if (rw === w && rh === h) {
-      bytes.set(src.subarray(0, layerBytes), layerBytes);
+      for (let p = 0, n = w * h; p < n; p++) {
+        bytes[layerBytes + p * 2] = src[p * 4];
+        bytes[layerBytes + p * 2 + 1] = src[p * 4 + 2];
+      }
     } else {
       for (let y = 0; y < h; y++) {
         const v = ((y + 0.5) / h) * rh - 0.5;
@@ -62,22 +69,21 @@ export function packLocalNormals(near: THREE.Texture, regional?: THREE.Texture):
           const i10 = (y0 * rw + x1) * 4;
           const i01 = (y1 * rw + x0) * 4;
           const i11 = (y1 * rw + x1) * 4;
-          const dst = layerBytes + (y * w + x) * 4;
-          for (let c = 0; c < 4; c++) {
-            const top = src[i00 + c] + (src[i10 + c] - src[i00 + c]) * fx;
-            const bot = src[i01 + c] + (src[i11 + c] - src[i01 + c]) * fx;
-            bytes[dst + c] = Math.round(top + (bot - top) * fy);
-          }
+          const dst = layerBytes + (y * w + x) * 2;
+          const topX = src[i00] + (src[i10] - src[i00]) * fx;
+          const botX = src[i01] + (src[i11] - src[i01]) * fx;
+          bytes[dst] = Math.round(topX + (botX - topX) * fy);
+          const topZ = src[i00 + 2] + (src[i10 + 2] - src[i00 + 2]) * fx;
+          const botZ = src[i01 + 2] + (src[i11 + 2] - src[i01 + 2]) * fx;
+          bytes[dst + 1] = Math.round(topZ + (botZ - topZ) * fy);
         }
       }
     }
   } else {
-    for (let i = layerBytes; i < bytes.length; i += 4) {
-      bytes[i] = 128; bytes[i + 1] = 255; bytes[i + 2] = 128; bytes[i + 3] = 255;
-    }
+    bytes.fill(128, layerBytes);
   }
   const tex = new THREE.DataArrayTexture(bytes, w, h, 2);
-  tex.format = THREE.RGBAFormat;
+  tex.format = THREE.RGFormat;
   tex.type = THREE.UnsignedByteType;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
@@ -170,6 +176,11 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
     uniforms: { ...uniforms, ...photoUniforms },
     vertexShader: /* glsl */ `
       varying vec3 vWorld;
+      vec3 unpackLocalNormal(vec2 rg){
+        vec2 xz = rg * 2. - 1.;
+        return vec3(xz.x, sqrt(max(1e-4, 1. - dot(xz, xz))), xz.y);
+      }
+
       void main(){
         vec4 wp = modelMatrix * vec4(position, 1.);
         vWorld = wp.xyz;
@@ -243,6 +254,11 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         return clamp(grove * .48 + elevBias + northBias, .06, .94);
       }
 
+      vec3 unpackLocalNormal(vec2 rg){
+        vec2 xz = rg * 2. - 1.;
+        return vec3(xz.x, sqrt(max(1e-4, 1. - dot(xz, xz))), xz.y);
+      }
+
       void main(){
         vec2 p = vWorld.xz;
         float dist = length(vWorld - cameraPosition);
@@ -259,13 +275,13 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         vec4 basinSurface = texture2D(uNormalFar, boxUv(uNormalFarBox, p));
         vec4 outerSurface = texture2D(uOuterNormal, boxUv(uOuterBox, p));
         vec3 nf = basinSurface.xyz * 2. - 1.;
-        vec3 nn = texture(uLocalNormals, vec3(boxUv(uNormalNearBox, p), 0.)).xyz * 2. - 1.;
+        vec3 nn = unpackLocalNormal(texture(uLocalNormals, vec3(boxUv(uNormalNearBox, p), 0.)).rg);
         vec3 no = outerSurface.xyz * 2. - 1.;
         float basin = inside(uNormalFarBox,p,300.);
         nf=mix(nf,mix(no,nf,basin),uOuterOn);
         vec3 n = normalize(mix(nf, nn, inside(uNormalNearBox, p, 300.)));
         float regional = inside(uRegionalBox,p,120.)*uRegionalOn;
-        vec3 nr=texture(uLocalNormals,vec3(boxUv(uRegionalBox,p),1.)).xyz*2.-1.;
+        vec3 nr = unpackLocalNormal(texture(uLocalNormals, vec3(boxUv(uRegionalBox, p), 1.)).rg);
         n=normalize(mix(n,nr,regional));
 
         // aerial photo: the sharper city sheet where we have it

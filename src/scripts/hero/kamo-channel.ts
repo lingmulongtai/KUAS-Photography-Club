@@ -156,9 +156,9 @@ export function kamoMask(channel:KamoChannel) {
   const water=ctx.getImageData(0,0,width,height).data;
   const blur=document.createElement('canvas');blur.width=width;blur.height=height;
   const bc=blur.getContext('2d')!;bc.fillStyle='#000';bc.fillRect(0,0,width,height);bc.filter='blur(3px)';bc.drawImage(canvas,0,0);
-  const banks=bc.getImageData(0,0,width,height).data,data=new Uint8Array(width*height*4);
-  for(let i=0;i<data.length;i+=4){data[i]=water[i];data[i+1]=banks[i];data[i+3]=255;}
-  const texture=new THREE.DataTexture(data,width,height,THREE.RGBAFormat);
+  const banks=bc.getImageData(0,0,width,height).data,data=new Uint8Array(width*height*2);
+  for(let src=0,dst=0;dst<data.length;src+=4,dst+=2){data[dst]=water[src];data[dst+1]=banks[src];}
+  const texture=new THREE.DataTexture(data,width,height,THREE.RGFormat);
   texture.minFilter=THREE.LinearMipmapLinearFilter;texture.generateMipmaps=true;texture.needsUpdate=true;
   return texture;
 }

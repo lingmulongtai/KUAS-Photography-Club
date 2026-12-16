@@ -9,7 +9,7 @@ export const MAP_DATA_VERSION: string =
 export const CACHE_PREFIX = 'kuas-map-data-';
 export const MAX_CACHE_ENTRIES = 160;
 
-const MAP_DATA_EXT_RE = /\.(?:bin|json|gz|webp|avif|png|jpg|jpeg|glb|pbf)$/i;
+const MAP_DATA_EXT_RE = /\.(?:bin|json|gz|webp|avif|png|jpg|jpeg|glb|pbf|ktx2)$/i;
 
 export function cacheNameForVersion(version: string): string {
   const clean = version.trim();

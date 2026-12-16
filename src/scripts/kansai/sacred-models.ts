@@ -2,6 +2,16 @@ import * as THREE from 'three';
 import {finishSteps} from '../hero/task-yield.ts';
 import {ENV_GLSL,SHADOW_GLSL,type Env} from '../hero/env.ts';
 import {HOME_BOUNDARY,type boundaryUniforms} from '../hero/regional-boundary.ts';
+import type {QualityTier} from '../hero/adaptive-quality.ts';
+import {DEFAULT_FOCAL_PIXELS,buildingLodBudgetForTier,selectSacredFarLod} from '../hero/building-lod.ts';
+
+export type SacredDetail = 'full' | 'far';
+
+export interface SacredLodOptions {
+  tier?: QualityTier;
+  focalPixels?: number;
+  groundY?: number;
+}
 
 /** Dedicated reusable architectural models for Japanese shrines, temples, pagodas, gates and torii. */
 export const SACRED = {
@@ -481,20 +491,183 @@ class SacredBuilder {
     this.box(Math.max(0.28, w * 0.11), Math.max(0.45, h * 0.16), r * 1.1, 0, h * 0.79, 0, stone ? STONE : SHUTTER, 0.28);
   }
 
-  *buildSteps(records: readonly SacredBuilding[], ground: (x: number, z: number) => number, ownBuffers = false): Generator<void, THREE.BufferGeometry | null> {
+  /** Wall-only rectangular prism (no top/bottom caps) for lightweight far silhouettes. */
+  wallBox(w: number, h: number, d: number, cx: number, cy: number, cz: number, color: number, glow = 0.16) {
+    if (w < 1e-5 || h < 1e-5 || d < 1e-5) return;
+    const x0 = cx - w * 0.5, x1 = cx + w * 0.5;
+    const y0 = this.oy + cy - h * 0.5, y1 = this.oy + cy + h * 0.5;
+    const z0 = cz - d * 0.5, z1 = cz + d * 0.5;
+    const ox = this.ox, oz = this.oz, cs = this.cos, sn = this.sin;
+    const x00 = ox + cs * x0 - sn * z0, z00 = oz + sn * x0 + cs * z0;
+    const x10 = ox + cs * x1 - sn * z0, z10 = oz + sn * x1 + cs * z0;
+    const x11 = ox + cs * x1 - sn * z1, z11 = oz + sn * x1 + cs * z1;
+    const x01 = ox + cs * x0 - sn * z1, z01 = oz + sn * x0 + cs * z1;
+    this.ensure(24);
+    const pos = this.pos, nrm = this.nrm;
+    let o3 = this.count * 3;
+    this.surfaces.fill(surfaceIndex(color, glow), this.count, this.count + 24);
+    const face = (
+      ax: number, ay: number, az: number,
+      bx: number, by: number, bz: number,
+      ex: number, ey: number, ez: number,
+      dx: number, dy: number, dz: number,
+      nx: number, ny: number, nz: number,
+    ) => {
+      pos[o3] = ax; pos[o3 + 1] = ay; pos[o3 + 2] = az;
+      pos[o3 + 3] = bx; pos[o3 + 4] = by; pos[o3 + 5] = bz;
+      pos[o3 + 6] = ex; pos[o3 + 7] = ey; pos[o3 + 8] = ez;
+      pos[o3 + 9] = ax; pos[o3 + 10] = ay; pos[o3 + 11] = az;
+      pos[o3 + 12] = ex; pos[o3 + 13] = ey; pos[o3 + 14] = ez;
+      pos[o3 + 15] = dx; pos[o3 + 16] = dy; pos[o3 + 17] = dz;
+      for (let k = 0; k < 18; k += 3) {
+        nrm[o3 + k] = nx; nrm[o3 + k + 1] = ny; nrm[o3 + k + 2] = nz;
+      }
+      o3 += 18;
+    };
+    face(x01, y0, z01, x11, y0, z11, x11, y1, z11, x01, y1, z01, -sn, 0, cs);
+    face(x10, y0, z10, x00, y0, z00, x00, y1, z00, x10, y1, z10, sn, 0, -cs);
+    face(x11, y0, z11, x10, y0, z10, x10, y1, z10, x11, y1, z11, cs, 0, sn);
+    face(x00, y0, z00, x01, y0, z01, x01, y1, z01, x00, y1, z00, -cs, 0, -sn);
+    this.count += 24;
+  }
+
+  /** Lightweight hipped or pyramidal roof silhouette (4-6 triangles). */
+  simpleHippedRoof(w: number, d: number, h: number, y: number, color: number, pyramidal = false, glow = 0.18) {
+    const hw = w * 0.5, hd = d * 0.5, topY = y + h;
+    if (pyramidal || w <= d * 1.15) {
+      this.tri(-hw, y, hd, hw, y, hd, 0, topY, 0, color, glow);
+      this.tri(hw, y, hd, hw, y, -hd, 0, topY, 0, color, glow);
+      this.tri(hw, y, -hd, -hw, y, -hd, 0, topY, 0, color, glow);
+      this.tri(-hw, y, -hd, -hw, y, hd, 0, topY, 0, color, glow);
+      return;
+    }
+    const rx = Math.max(0.2, hw - hd * 0.6);
+    this.quad(-hw, y, hd, hw, y, hd, rx, topY, 0, -rx, topY, 0, color, glow);
+    this.quad(hw, y, -hd, -hw, y, -hd, -rx, topY, 0, rx, topY, 0, color, glow);
+    this.tri(hw, y, hd, hw, y, -hd, rx, topY, 0, color, glow);
+    this.tri(-hw, y, -hd, -hw, y, hd, -rx, topY, 0, color, glow);
+  }
+
+  /** Lightweight gabled roof silhouette (6 triangles). */
+  simpleGableRoof(w: number, d: number, h: number, y: number, roofColor: number, trimColor: number, glow = 0.2) {
+    const hw = w * 0.52, hd = d * 0.54, topY = y + h;
+    this.quad(-hw, y, hd, hw, y, hd, hw, topY, 0, -hw, topY, 0, roofColor, glow);
+    this.quad(hw, y, -hd, -hw, y, -hd, -hw, topY, 0, hw, topY, 0, roofColor, glow);
+    this.tri(hw, y, hd, hw, y, -hd, hw, topY, 0, trimColor, glow);
+    this.tri(-hw, y, -hd, -hw, y, hd, -hw, topY, 0, trimColor, glow);
+  }
+
+  templeHallFar(b: SacredBuilding) {
+    const w = Math.max(4.5, b.w), d = Math.max(4.0, b.d), h = Math.max(4.5, b.h);
+    const seed = b.seed ?? 0.5;
+    const doubleRoof = h >= 13 && w * d >= 300;
+    const roofColor = seed < 0.7 ? KAWARA_DARK : KAWARA_SLATE;
+    const wallH = h * (doubleRoof ? 0.52 : 0.58);
+    this.wallBox(w * 0.78, wallH + SKIRT, d * 0.74, 0, (wallH - SKIRT) * 0.5, 0, WOOD_HINOKI, 0.14);
+    if (doubleRoof) {
+      this.simpleHippedRoof(w * 1.06, d * 1.06, h * 0.18, wallH, roofColor, false, 0.18);
+      this.wallBox(w * 0.58, h * 0.16, d * 0.5, 0, wallH + h * 0.16, 0, PLASTER_WARM, 0.16);
+      this.simpleHippedRoof(w * 0.84, d * 0.84, h * 0.25, wallH + h * 0.23, roofColor, false, 0.2);
+    } else {
+      this.simpleHippedRoof(w * 1.08, d * 1.08, Math.max(1.5, h - wallH), wallH, roofColor, w / d < 1.15 && w < 10, 0.18);
+    }
+  }
+
+  shrineHallFar(b: SacredBuilding, vermilion: boolean) {
+    const w = Math.max(3.6, b.w), d = Math.max(3.2, b.d), h = Math.max(4.2, b.h);
+    const seed = b.seed ?? 0.5;
+    const wall = vermilion ? VERMILION : (seed < 0.5 ? PLASTER_WARM : WOOD_HINOKI);
+    const roofTone = vermilion
+      ? (seed < 0.45 ? COPPER_GREEN : KAWARA_DARK)
+      : (seed < 0.55 ? BARK_ROOF : COPPER_GREEN);
+    const trim = vermilion ? VERMILION : WOOD_HINOKI;
+    const wallH = h * 0.54;
+    const glow = vermilion ? 0.38 : 0.2;
+    this.wallBox(w * 0.82, wallH + SKIRT, d * 0.78, 0, (wallH - SKIRT) * 0.5, 0, wall, glow * 0.8);
+    this.simpleGableRoof(w * 1.1, d * 1.12, Math.max(1.6, h - wallH), wallH, roofTone, trim, glow * 0.6);
+  }
+
+  pagodaFar(b: SacredBuilding) {
+    const side = Math.max(4.5, Math.min(16, (b.w + b.d) * 0.5));
+    const h = Math.max(14, b.h);
+    const storeys = h >= 24 ? 5 : 3;
+    const spire = h * 0.23;
+    const base = 1.1;
+    const step = (h - spire - base) / storeys;
+    const body = (b.seed ?? 0) > 0.55 ? VERMILION : WOOD_DARK;
+    this.wallBox(side * 1.1, base + SKIRT, side * 1.1, 0, (base - SKIRT) * 0.5, 0, STONE, 0.15);
+    let y = base;
+    for (let i = 0; i < storeys; i++) {
+      const t = i / Math.max(1, storeys - 1);
+      const s = side * (0.64 - 0.18 * t);
+      const bodyH = step * 0.56, roofH = step * 0.44;
+      this.wallBox(s, bodyH, s, 0, y + bodyH * 0.5, 0, body, 0.4);
+      this.simpleHippedRoof(s * 2.02, s * 2.02, roofH, y + bodyH, KAWARA_DARK, true, 0.25);
+      y += step;
+    }
+    const mastW = Math.max(0.28, side * 0.045);
+    this.wallBox(mastW, spire, mastW, 0, y + spire * 0.5, 0, BRONZE, 0.5);
+  }
+
+  gateFar(b: SacredBuilding) {
+    const w = Math.max(4.5, b.w), d = Math.max(3.2, b.d), h = Math.max(5.0, b.h);
+    const vermilion = (b.seed ?? 0) > 0.62;
+    const twoStorey = h >= 8.5;
+    const pillar = vermilion ? VERMILION : WOOD_DARK;
+    const glow = vermilion ? 0.42 : 0.22;
+    const deck = twoStorey ? h * 0.44 : h * 0.58;
+    this.wallBox(w * 0.86, deck + SKIRT, d * 0.72, 0, (deck - SKIRT) * 0.5, 0, pillar, glow * 0.9);
+    if (twoStorey) {
+      this.simpleHippedRoof(w * 1.12, d * 1.12, h * 0.14, deck - 0.25, KAWARA_DARK, false, 0.2);
+      const upperBase = deck + h * 0.06;
+      const upperH = h * 0.22;
+      this.wallBox(w * 0.74, upperH, d * 0.58, 0, upperBase + upperH * 0.5, 0, vermilion ? PLASTER : PLASTER_WARM, glow * 0.8);
+      this.simpleHippedRoof(w * 1.05, d * 1.05, Math.max(1.5, h - upperBase - upperH), upperBase + upperH, KAWARA_DARK, false, 0.22);
+    } else {
+      this.simpleHippedRoof(w * 1.14, d * 1.14, Math.max(1.4, h - deck), deck, KAWARA_DARK, false, 0.2);
+    }
+  }
+
+  toriiFar(b: SacredBuilding, stone: boolean) {
+    const w = Math.max(2.6, Math.min(26, b.w));
+    const h = Math.max(3.0, Math.min(24, b.h || w * 0.95));
+    const main = stone ? STONE_PALE : VERMILION;
+    const cap = stone ? STONE : KAWARA_DARK;
+    const glow = stone ? 0.18 : 0.45;
+    const r = Math.min(0.85, Math.max(0.14, w * 0.055));
+    const span = w * 0.34;
+    for (const side of [-1, 1]) {
+      this.wallBox(r * 2.1, h * 0.9 + SKIRT, r * 2.1, side * span, (h * 0.9 - SKIRT) * 0.5, 0, main, glow);
+    }
+    this.box(w * 1.1, Math.max(0.24, h * 0.09), r * 2.6, 0, h * 0.94, 0, cap, 0.22);
+  }
+
+  *buildSteps(records: readonly SacredBuilding[], ground: (x: number, z: number) => number, ownBuffers = false, detail: SacredDetail = 'full'): Generator<void, THREE.BufferGeometry | null> {
     this.count = 0;
     let completed = 0;
     for (const b of records) {
       const y = ground(b.x, b.z);
       this.setFrame(b.x, y, b.z, b.angle);
-      switch (b.kind) {
-        case SACRED.temple: this.templeHall(b); break;
-        case SACRED.shrine: this.shrineHall(b, false); break;
-        case SACRED.shrineVermilion: this.shrineHall(b, true); break;
-        case SACRED.pagoda: this.pagoda(b); break;
-        case SACRED.gate: this.gate(b); break;
-        case SACRED.torii: this.torii(b, false); break;
-        case SACRED.toriiStone: this.torii(b, true); break;
+      if (detail === 'far') {
+        switch (b.kind) {
+          case SACRED.temple: this.templeHallFar(b); break;
+          case SACRED.shrine: this.shrineHallFar(b, false); break;
+          case SACRED.shrineVermilion: this.shrineHallFar(b, true); break;
+          case SACRED.pagoda: this.pagodaFar(b); break;
+          case SACRED.gate: this.gateFar(b); break;
+          case SACRED.torii: this.toriiFar(b, false); break;
+          case SACRED.toriiStone: this.toriiFar(b, true); break;
+        }
+      } else {
+        switch (b.kind) {
+          case SACRED.temple: this.templeHall(b); break;
+          case SACRED.shrine: this.shrineHall(b, false); break;
+          case SACRED.shrineVermilion: this.shrineHall(b, true); break;
+          case SACRED.pagoda: this.pagoda(b); break;
+          case SACRED.gate: this.gate(b); break;
+          case SACRED.torii: this.torii(b, false); break;
+          case SACRED.toriiStone: this.torii(b, true); break;
+        }
       }
       if (++completed % 8 === 0) yield;
     }
@@ -522,8 +695,8 @@ class SacredBuilder {
   }
 }
 
-export function buildSacredGeometry(records: readonly SacredBuilding[], ground: (x: number, z: number) => number) {
-  return finishSteps(new SacredBuilder().buildSteps(records, ground));
+export function buildSacredGeometry(records: readonly SacredBuilding[], ground: (x: number, z: number) => number, detail: SacredDetail = 'full') {
+  return finishSteps(new SacredBuilder().buildSteps(records, ground, false, detail));
 }
 
 /** Keep whole buildings together so a view or a shadow pass can cull distant city blocks. */
@@ -538,7 +711,7 @@ export function* buildSacredBlockSteps(records: readonly SacredBuilding[], groun
   const group = new THREE.Group();
   const builder = new SacredBuilder();
   for (const block of blocks.values()) {
-    const geometry = yield* builder.buildSteps(block, ground, true);
+    const geometry = yield* builder.buildSteps(block, ground, true, 'full');
     if (geometry) group.add(new THREE.Mesh(geometry, material));
     yield;
   }
@@ -574,7 +747,7 @@ export function buildSacredBlockBuffers(
   const blocks: SacredBlockBuffer[] = [];
   const builder = new SacredBuilder();
   for (const list of grouped.values()) {
-    const steps = builder.buildSteps(list, ground, true);
+    const steps = builder.buildSteps(list, ground, true, 'full');
     let geometry: THREE.BufferGeometry | null;
     for (;;) {
       const s = steps.next();
@@ -648,6 +821,76 @@ export function groupFromSacredBlockBuffers(
     group.add(new THREE.Mesh(geometry, material));
   }
   return group;
+}
+
+export interface SacredLodController {
+  group: THREE.Group;
+  updateLod(eye: { x: number; y: number; z: number }, options?: SacredLodOptions): boolean;
+}
+
+/**
+ * Build spatially clustered 1 km sacred blocks with paired full-detail and far-silhouette meshes
+ * sharing the same material so distant temples/shrines cut ~95% of triangles with zero extra draw calls.
+ */
+export function* buildSacredLodSteps(
+  records: readonly SacredBuilding[],
+  ground: (x: number, z: number) => number,
+  material: THREE.Material,
+): Generator<void, SacredLodController> {
+  const blocks = new Map<string, SacredBuilding[]>();
+  for (const building of records) {
+    const key = `${Math.floor(building.x / 1000)},${Math.floor(building.z / 1000)}`;
+    const block = blocks.get(key);
+    if (block) block.push(building);
+    else blocks.set(key, [building]);
+  }
+  const group = new THREE.Group();
+  const builder = new SacredBuilder();
+  const pairs: { near: THREE.Mesh; far: THREE.Mesh; x: number; y: number; z: number; isFar: boolean }[] = [];
+  for (const block of blocks.values()) {
+    const nearGeo = yield* builder.buildSteps(block, ground, true, 'full');
+    if (!nearGeo) continue;
+    yield;
+    const farGeo = yield* builder.buildSteps(block, ground, true, 'far');
+    if (!farGeo) {
+      group.add(new THREE.Mesh(nearGeo, material));
+      continue;
+    }
+    const near = new THREE.Mesh(nearGeo, material);
+    const far = new THREE.Mesh(farGeo, material);
+    near.visible = false;
+    far.visible = true;
+    const c = nearGeo.boundingSphere!.center;
+    group.add(near, far);
+    pairs.push({ near, far, x: c.x, y: c.y, z: c.z, isFar: true });
+    yield;
+  }
+  let lastKey = '';
+  return {
+    group,
+    updateLod(eye: { x: number; y: number; z: number }, options?: SacredLodOptions) {
+      const tier: QualityTier = options?.tier ?? 4;
+      const focalPixels = options?.focalPixels ?? DEFAULT_FOCAL_PIXELS;
+      const key = `${Math.round(eye.x / 12)},${Math.round(eye.y / 12)},${Math.round(eye.z / 12)},${tier},${Math.round(focalPixels / 16)}`;
+      if (key === lastKey) return false;
+      lastKey = key;
+      const budget = buildingLodBudgetForTier(tier);
+      const groundY = options?.groundY ?? ground(eye.x, eye.z);
+      const alt = Math.max(0, eye.y - groundY);
+      let changed = false;
+      for (let i = 0; i < pairs.length; i++) {
+        const p = pairs[i];
+        const dist3d = Math.hypot(p.x - eye.x, p.y - eye.y, p.z - eye.z);
+        const nextFar = selectSacredFarLod(p.isFar, dist3d, alt, focalPixels, budget);
+        if (nextFar === p.isFar) continue;
+        p.isFar = nextFar;
+        p.near.visible = !nextFar;
+        p.far.visible = nextFar;
+        changed = true;
+      }
+      return changed;
+    },
+  };
 }
 
 type Boundary = Awaited<ReturnType<typeof boundaryUniforms>>;

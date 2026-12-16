@@ -252,11 +252,8 @@ export function addLight(b: LandmarkBuilder, p: Vec3, rgb: RGB, size: number, ph
   b.lightPhase.push(phase);
 }
 
-/** Compile accumulated geometry & architectural lights into one GPU-batched Three.js group. */
-export function finalizeLandmarkGroup(b: LandmarkBuilder, env: Env, name: string): THREE.Group {
-  const group = new THREE.Group();
-  group.name = name;
-
+function buildLandmarkMeshGeometry(b: LandmarkBuilder): THREE.BufferGeometry | null {
+  if (!b.pos.length) return null;
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(b.nrm, 3));
@@ -265,6 +262,36 @@ export function finalizeLandmarkGroup(b: LandmarkBuilder, env: Env, name: string
   geo.setAttribute('aGlass', new THREE.Float32BufferAttribute(b.glass, 1));
   geo.setAttribute('aStyle', new THREE.Float32BufferAttribute(b.style, 1));
   geo.computeBoundingSphere();
+  return geo;
+}
+
+function buildLandmarkLightGeometry(b: LandmarkBuilder): THREE.BufferGeometry | null {
+  if (!b.lightPos.length) return null;
+  const lGeo = new THREE.BufferGeometry();
+  lGeo.setAttribute('position', new THREE.Float32BufferAttribute(b.lightPos, 3));
+  lGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(b.lightCol, 3));
+  lGeo.setAttribute('aSize', new THREE.Float32BufferAttribute(b.lightSize, 1));
+  lGeo.setAttribute('aPhase', new THREE.Float32BufferAttribute(b.lightPhase, 1));
+  lGeo.computeBoundingSphere();
+  return lGeo;
+}
+
+/** Compile accumulated geometry & architectural lights into one GPU-batched Three.js group. */
+export function finalizeLandmarkGroup(b: LandmarkBuilder, env: Env, name: string): THREE.Group {
+  return finalizeLandmarkClusters([{ name, builder: b }], env, name);
+}
+
+/**
+ * Compile multiple spatially distinct landmark builders into frustum-culled meshes sharing
+ * one architectural shader material and one beacon material.
+ */
+export function finalizeLandmarkClusters(
+  clusters: readonly { name: string; builder: LandmarkBuilder }[],
+  env: Env,
+  name: string,
+): THREE.Group {
+  const group = new THREE.Group();
+  group.name = name;
 
   const mat = new THREE.ShaderMaterial({
     uniforms: env,
@@ -396,17 +423,13 @@ export function finalizeLandmarkGroup(b: LandmarkBuilder, env: Env, name: string
       }
     `,
   });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.name = `${name}-meshes`;
-  mesh.frustumCulled = false;
-  group.add(mesh);
-
-  const lGeo = new THREE.BufferGeometry();
-  lGeo.setAttribute('position', new THREE.Float32BufferAttribute(b.lightPos, 3));
-  lGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(b.lightCol, 3));
-  lGeo.setAttribute('aSize', new THREE.Float32BufferAttribute(b.lightSize, 1));
-  lGeo.setAttribute('aPhase', new THREE.Float32BufferAttribute(b.lightPhase, 1));
-  lGeo.computeBoundingSphere();
+  for (const cluster of clusters) {
+    const geo = buildLandmarkMeshGeometry(cluster.builder);
+    if (!geo) continue;
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = `${cluster.name}-meshes`;
+    group.add(mesh);
+  }
 
   const lMat = new THREE.ShaderMaterial({
     uniforms: env,
@@ -453,10 +476,13 @@ export function finalizeLandmarkGroup(b: LandmarkBuilder, env: Env, name: string
       }
     `,
   });
-  const pts = new THREE.Points(lGeo, lMat);
-  pts.name = `${name}-lights`;
-  pts.frustumCulled = false;
-  group.add(pts);
+  for (const cluster of clusters) {
+    const lGeo = buildLandmarkLightGeometry(cluster.builder);
+    if (!lGeo) continue;
+    const pts = new THREE.Points(lGeo, lMat);
+    pts.name = `${cluster.name}-lights`;
+    group.add(pts);
+  }
 
   return group;
 }

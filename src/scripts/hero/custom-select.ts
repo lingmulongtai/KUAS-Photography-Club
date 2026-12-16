@@ -1,6 +1,14 @@
+export interface CustomSelectIcon {
+  src: string;
+  srcset: string;
+  width?: number;
+  height?: number;
+}
+
 export interface CustomSelectOptions {
   className?: string;
   align?: 'left' | 'right';
+  icon?: CustomSelectIcon;
   onClose?: () => void;
 }
 
@@ -28,6 +36,19 @@ export function enhanceSelect(select: HTMLSelectElement, opts: CustomSelectOptio
   trigger.setAttribute('role', 'combobox');
   trigger.setAttribute('aria-haspopup', 'listbox');
   trigger.setAttribute('aria-expanded', 'false');
+
+  if (opts.icon) {
+    const img = document.createElement('img');
+    img.className = 'cs-icon';
+    img.src = opts.icon.src;
+    img.srcset = opts.icon.srcset;
+    img.width = opts.icon.width ?? 20;
+    img.height = opts.icon.height ?? 20;
+    img.alt = '';
+    img.setAttribute('aria-hidden', 'true');
+    img.setAttribute('decoding', 'async');
+    trigger.appendChild(img);
+  }
 
   const label = document.createElement('span');
   label.className = 'cs-label';

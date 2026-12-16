@@ -184,6 +184,44 @@ function createLandmarkMaterial(env: Env, fadeStart = -10) {
   return mat;
 }
 
+/** Group landmark parts into 2.5 km spatial clusters sharing one material for frustum culling. */
+function clusterLandmarkGeometries(
+  geos: THREE.BufferGeometry[],
+  material: THREE.Material,
+  groupName = 'kyoto-landmarks',
+): THREE.Group {
+  const CLUSTER = 2500;
+  const buckets = new Map<string, THREE.BufferGeometry[]>();
+  for (const g of geos) {
+    const pos = g.getAttribute('position');
+    if (!pos || !pos.count) continue;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const px = pos.getX(i), pz = pos.getZ(i);
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (pz < minZ) minZ = pz;
+      if (pz > maxZ) maxZ = pz;
+    }
+    const key = `${Math.floor((minX + maxX) * 0.5 / CLUSTER)},${Math.floor((minZ + maxZ) * 0.5 / CLUSTER)}`;
+    let bucket = buckets.get(key);
+    if (!bucket) buckets.set(key, (bucket = []));
+    bucket.push(g);
+  }
+  const group = new THREE.Group();
+  group.name = groupName;
+  for (const [key, bucket] of buckets) {
+    const merged = mergeGeometries(bucket);
+    for (const g of bucket) g.dispose();
+    if (!merged) continue;
+    merged.computeBoundingSphere();
+    const partMesh = new THREE.Mesh(merged, material);
+    partMesh.name = `${groupName}-${key}`;
+    group.add(partMesh);
+  }
+  return group;
+}
+
 function appendPlacedSite(
   name: string,
   l: Placed,
@@ -207,9 +245,7 @@ export function buildLandmarks(env: Env, hf: Heightfield,extraParts:Part[]=[]) {
   const positions: Record<string, THREE.Vector3> = {};
   const sites:Record<string,Placed>={...buildLandmarkSites(),...imperialPalace(),...nijoCastle()};
   for (const [name, l] of Object.entries(sites)) appendPlacedSite(name, l, hf, geos, positions);
-  const geo = mergeGeometries(geos);
-  for (const g of geos) g.dispose();
-  const mesh = new THREE.Mesh(geo, createLandmarkMaterial(env));
+  const mesh = clusterLandmarkGeometries(geos, createLandmarkMaterial(env), 'kyoto-landmarks');
   return { mesh, positions };
 }
 
@@ -228,9 +264,7 @@ export async function buildOpeningLandmarksAsync(env: Env, hf: Heightfield) {
       sliceStart = performance.now();
     }
   }
-  const geo = mergeGeometries(geos);
-  for (const g of geos) g.dispose();
-  const mesh = new THREE.Mesh(geo, createLandmarkMaterial(env));
+  const mesh = clusterLandmarkGeometries(geos, createLandmarkMaterial(env), 'kyoto-landmarks-opening');
   return { mesh, positions };
 }
 
@@ -266,10 +300,8 @@ export async function buildDeferredLandmarksAsync(
     tasks[i]();
     if (i + 1 < tasks.length) await yieldFrameWork(performance.now() - t0);
   }
-  const geo = mergeGeometries(geos);
-  for (const g of geos) g.dispose();
   const mat = createLandmarkMaterial(env, fadeStart);
-  const mesh = new THREE.Mesh(geo, mat);
+  const mesh = clusterLandmarkGeometries(geos, mat, 'kyoto-landmarks-deferred');
   return {
     mesh,
     positions,
@@ -279,7 +311,7 @@ export async function buildDeferredLandmarksAsync(
   };
 }
 
-/** Time-sliced full landmark builder kept for callers needing all landmarks in one mesh. */
+/** Time-sliced full landmark builder kept for callers needing all landmarks in one clustered group. */
 export async function buildLandmarksAsync(env: Env, hf: Heightfield, extraParts: Part[] = []) {
   const geos: THREE.BufferGeometry[] = [];
   const positions: Record<string, THREE.Vector3> = {};
@@ -308,9 +340,7 @@ export async function buildLandmarksAsync(env: Env, hf: Heightfield, extraParts:
       sliceStart = performance.now();
     }
   }
-  const geo = mergeGeometries(geos);
-  for (const g of geos) g.dispose();
-  const mesh = new THREE.Mesh(geo, createLandmarkMaterial(env));
+  const mesh = clusterLandmarkGeometries(geos, createLandmarkMaterial(env), 'kyoto-landmarks');
   return { mesh, positions };
 }
 

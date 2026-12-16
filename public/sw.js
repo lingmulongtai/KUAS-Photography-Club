@@ -1,6 +1,6 @@
 const CACHE_PREFIX = 'kuas-map-data-';
 const MAX_ENTRIES = 160;
-const MAP_DATA_EXT_RE = /\.(?:bin|json|gz|webp|avif|png|jpg|jpeg|glb|pbf)$/i;
+const MAP_DATA_EXT_RE = /\.(?:bin|json|gz|webp|avif|png|jpg|jpeg|glb|pbf|ktx2)$/i;
 
 const version = new URL(self.location.href).searchParams.get('v') || 'v1';
 const CACHE_NAME = CACHE_PREFIX + version;

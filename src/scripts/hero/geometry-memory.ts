@@ -20,7 +20,12 @@ function emptyLike(array: THREE.TypedArray): THREE.TypedArray {
 const RELEASED_FLAG = Symbol('releasedAfterUpload');
 let anyStaticBufferReleased = false;
 
-/** Returns true if any static geometry attribute released its CPU backing store after GPU upload. */
+/** Record that a static GPU resource released its CPU backing store after upload. */
+export function markStaticBufferReleased(): void {
+  anyStaticBufferReleased = true;
+}
+
+/** Returns true if any static geometry attribute or texture released its CPU backing store after GPU upload. */
 export function hasReleasedStaticBuffers(): boolean {
   return anyStaticBufferReleased;
 }

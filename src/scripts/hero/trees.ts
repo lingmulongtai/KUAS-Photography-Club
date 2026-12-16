@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { freezeStaticObject } from './static-scene';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
 import type { Heightfield } from './heightfield';
@@ -89,12 +90,16 @@ interface WantedChunk {
   priority: number;
 }
 
+export type ForestPhotoSource =
+  | { photo: HTMLImageElement | ImageBitmap; box: Box; uv?: Box }
+  | { pixels: Uint8Array | Uint8ClampedArray; width: number; height: number; box: Box };
+
 /** Ground photographs tint the crowns. World-anchored chunks stream nearest/visible first. */
 export function createForest(
   env: Env,
   hf: Pick<Heightfield, 'height' | 'bounds'> & Partial<Pick<Heightfield, 'normal'>>,
   quality: number,
-  photos: { photo: HTMLImageElement | ImageBitmap; box: Box; uv?: Box }[],
+  photos: ForestPhotoSource[],
   coverage: (x: number, z: number) => number,
   excluded: (x: number, z: number) => boolean = () => false,
   extra: { x: number; y: number; z: number; cherry?: boolean }[] = [],
@@ -110,7 +115,14 @@ export function createForest(
   let evergreenFn = evergreenAt;
   let photoFallbackFlag = photoFallback;
 
-  const makePhotoSampler = ({ photo, box: photoBox, uv = [0, 0, 1, 1] }: { photo: HTMLImageElement | ImageBitmap; box: Box; uv?: Box }) => {
+  const makePhotoSampler = (entry: ForestPhotoSource) => {
+    const { box: photoBox } = entry;
+    const invW = 1 / (photoBox[2] - photoBox[0]);
+    const invH = 1 / (photoBox[3] - photoBox[1]);
+    if ('pixels' in entry) {
+      return { px: entry.pixels, W: entry.width, H: entry.height, x0: photoBox[0], z0: photoBox[1], invW, invH };
+    }
+    const { photo, uv = [0, 0, 1, 1] } = entry;
     const sw = Math.round((uv[2] - uv[0]) * photo.width);
     const sh = Math.round((uv[3] - uv[1]) * photo.height);
     // Ground colour only blends 20% into tree crown tint when tree-cover.bin supplies the mask.
@@ -122,8 +134,6 @@ export function createForest(
     const g = canvas.getContext('2d', { willReadFrequently: true })!;
     g.drawImage(photo, uv[0] * photo.width, (1 - uv[3]) * photo.height, sw, sh, 0, 0, W, H);
     const px = g.getImageData(0, 0, W, H).data;
-    const invW = 1 / (photoBox[2] - photoBox[0]);
-    const invH = 1 / (photoBox[3] - photoBox[1]);
     return { px, W, H, x0: photoBox[0], z0: photoBox[1], invW, invH };
   };
   const samplers = photos.map(makePhotoSampler);
@@ -457,7 +467,7 @@ export function createForest(
     return m;
   };
 
-  const group = new THREE.Group();
+  const group = freezeStaticObject(new THREE.Group());
   let shadowBox: Box | null = null;
   const applyShadowLayer = (mesh: THREE.Mesh, box: Box) => {
     if (!shadowBox || boxesOverlap(box, shadowBox, SHADOW_MARGIN)) {
@@ -631,7 +641,7 @@ export function createForest(
       applyShadowLayer(mesh, box);
       extraMeshes.push({ mesh, box });
       extraCount += b.count;
-      group.add(mesh);
+      group.add(freezeStaticObject(mesh));
     }
   }
 
@@ -871,7 +881,7 @@ export function createForest(
       rec.active = true;
       for (let i = 0; i < rec.meshes.length; i++) {
         if (applyShadowLayer(rec.meshes[i], rec.box)) shadowTouched = true;
-        group.add(rec.meshes[i]);
+        group.add(freezeStaticObject(rec.meshes[i]));
       }
       count += rec.count;
       activeChunks.set(rec.key, rec);
@@ -1197,9 +1207,17 @@ export function createForest(
     streamFadeEnabled = true;
   };
 
-  /** Add a late-loaded aerial photograph (e.g. outer Kansai) for crown colour tinting. */
-  const addPhotoSampler = (photo: HTMLImageElement | ImageBitmap, box: Box, uv?: Box) => {
-    samplers.push(makePhotoSampler({ photo, box, uv }));
+  /** Add a late-loaded aerial photograph or GPU-sampled KTX2 pixel crop for crown colour tinting. */
+  const addPhotoSampler = (
+    photoOrSource: HTMLImageElement | ImageBitmap | ForestPhotoSource,
+    box?: Box,
+    uv?: Box,
+  ) => {
+    if (box) {
+      samplers.push(makePhotoSampler({ photo: photoOrSource as HTMLImageElement | ImageBitmap, box, uv }));
+    } else {
+      samplers.push(makePhotoSampler(photoOrSource as ForestPhotoSource));
+    }
   };
 
   /** Upgrade coverage/biome samplers after streaming full-extent maps without rebuilding unchanged near chunks. */

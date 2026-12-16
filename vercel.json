@@ -10,7 +10,7 @@
       ]
     },
     {
-      "source": "/kyoto/(.+\\.(?:bin|json|gz|webp|avif|png|jpg|jpeg|glb|pbf))",
+      "source": "/kyoto/(.+\\.(?:bin|json|gz|webp|avif|png|jpg|jpeg|glb|pbf|ktx2))",
       "has": [
         {
           "type": "query",
@@ -25,7 +25,7 @@
       ]
     },
     {
-      "source": "/kansai/(.+\\.(?:bin|json|gz|webp|avif|png|jpg|jpeg|glb|pbf))",
+      "source": "/kansai/(.+\\.(?:bin|json|gz|webp|avif|png|jpg|jpeg|glb|pbf|ktx2))",
       "has": [
         {
           "type": "query",
@@ -40,7 +40,7 @@
       ]
     },
     {
-      "source": "/kyoto/(.+\\.(?:bin|json|gz|webp|avif|png|jpg|jpeg|glb|pbf))",
+      "source": "/kyoto/(.+\\.(?:bin|json|gz|webp|avif|png|jpg|jpeg|glb|pbf|ktx2))",
       "missing": [
         {
           "type": "query",
@@ -55,7 +55,7 @@
       ]
     },
     {
-      "source": "/kansai/(.+\\.(?:bin|json|gz|webp|avif|png|jpg|jpeg|glb|pbf))",
+      "source": "/kansai/(.+\\.(?:bin|json|gz|webp|avif|png|jpg|jpeg|glb|pbf|ktx2))",
       "missing": [
         {
           "type": "query",

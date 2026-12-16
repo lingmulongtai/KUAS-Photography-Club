@@ -2,9 +2,41 @@ export type QualityTier = 0 | 1 | 2 | 3 | 4;
 export type QualityPreset = 'auto' | 'light' | 'standard' | 'high';
 
 export const QUALITY_PRESET_KEY = 'kuas-hero-quality-v1';
+export const SUSTAINED_TIER0_KEY = 'kuas-hero-sustained-tier0-v1';
+export const SUSTAINED_TIER0_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function parseQualityPreset(value: unknown): QualityPreset {
   return value === 'light' || value === 'standard' || value === 'high' ? value : 'auto';
+}
+
+export function readSustainedTier0(
+  storage: Pick<Storage, 'getItem'> | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!storage) return false;
+  try {
+    const raw = storage.getItem(SUSTAINED_TIER0_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    if (!Number.isFinite(ts) || ts <= 0) return false;
+    return nowMs - ts >= 0 && nowMs - ts <= SUSTAINED_TIER0_TTL_MS;
+  } catch {
+    return false;
+  }
+}
+
+export function writeSustainedTier0(
+  storage: Pick<Storage, 'setItem' | 'removeItem'> | null | undefined,
+  active: boolean,
+  nowMs = Date.now(),
+): void {
+  if (!storage) return;
+  try {
+    if (active) storage.setItem(SUSTAINED_TIER0_KEY, String(Math.round(nowMs)));
+    else storage.removeItem(SUSTAINED_TIER0_KEY);
+  } catch {
+    /* Storage is optional. */
+  }
 }
 
 export interface RegionalQualityBudget {
@@ -206,7 +238,7 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     shadowSize: 3072,
     msaaSamples: 4,
     bloomMaxWidth: 1280,
-    carsHz: 60,
+    carsHz: 30,
     carsFraction: 1,
     forestCacheBytes: 16_000_000,
     terrainCacheLimit: 3,
@@ -226,7 +258,7 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     shadowSize: 4096,
     msaaSamples: 4,
     bloomMaxWidth: 1280,
-    carsHz: 60,
+    carsHz: 30,
     carsFraction: 1,
     forestCacheBytes: 22_000_000,
     terrainCacheLimit: 3,
@@ -246,7 +278,7 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     shadowSize: 6144,
     msaaSamples: 8,
     bloomMaxWidth: 1600,
-    carsHz: 60,
+    carsHz: 30,
     carsFraction: 1,
     forestCacheBytes: 32_000_000,
     terrainCacheLimit: 4,
@@ -262,6 +294,18 @@ export function effectBudgetForTier(tier: QualityTier): EffectBudget {
   return EFFECT_BUDGETS[Math.max(0, Math.min(4, tier)) as QualityTier];
 }
 
+/** Compute effective traffic simulation rate (15..30 Hz) based on tier budget and camera context. */
+export function effectiveCarsHz(
+  budgetHz: number,
+  context: { birdFlying?: boolean; altitudeM?: number; exploring?: boolean } = {},
+): number {
+  const capped = Math.max(15, Math.min(30, Number.isFinite(budgetHz) ? budgetHz : 30));
+  if (context.birdFlying) return 15;
+  const alt = context.altitudeM ?? 0;
+  if (alt > 250) return Math.min(capped, 20);
+  return capped;
+}
+
 export interface HardwareSpec {
   cores: number;
   memoryGb?: number;
@@ -272,21 +316,66 @@ export interface HardwareSpec {
 }
 
 const SOFTWARE_RENDERER = /swiftshader|llvmpipe|softpipe|software|microsoft basic render/i;
+const WEAK_MOBILE_GPU =
+  /(?:adreno(?:\s*\(tm\))?\s*(?:[1-5]\d\d|6[0-4]\d|70\d|71\d)\b|mali-(?:[2-4]\d\d|t\d+|g[35]\d|g68)\b|\b(?:powervr|img\s*(?:bxm|ge)|vivante|tegra|xclipse\s*5\d\d)\b)/i;
 const STRONG_GPU = /\b(rtx|gtx\s*(?:10[78]|16[6]|20|30|40|50)|radeon\s*(?:rx|pro)|apple\s*m[1-9]|arc\s*a[57]|quadro|geforce)\b/i;
+
+export function isWeakMobileGpu(renderer = ''): boolean {
+  return SOFTWARE_RENDERER.test(renderer) || WEAK_MOBILE_GPU.test(renderer);
+}
 
 export interface HeroQualityInput {
   coarse: boolean;
   cores: number;
   memoryGb?: number;
   width: number;
+  renderer?: string;
+  preset?: QualityPreset;
+  /** True when a prior runtime FPS probe dropped to tier 0 for a sustained period on this device. */
+  sustainedTier0?: boolean;
 }
 
-/** Pick initial Hero rendering quality scale from input modality and static hardware hints. */
-export function detectHeroQuality({ coarse, cores, memoryGb, width }: HeroQualityInput): number {
+/**
+ * Pick initial Hero rendering quality scale (lite data path when < 0.75).
+ * Lower-end phones (RAM <= 4 GB, cores <= 6, weak mobile GPU, or prior sustained tier-0 drop)
+ * take the lite data path, while high-end phones (8 GB, 8+ cores) keep 0.85 full mobile quality.
+ * Explicit user presets (`light` / `standard` / `high`) override automatic classification.
+ */
+export function detectHeroQuality({
+  coarse,
+  cores,
+  memoryGb,
+  width,
+  renderer = '',
+  preset = 'auto',
+  sustainedTier0 = false,
+}: HeroQualityInput): number {
+  const software = SOFTWARE_RENDERER.test(renderer);
+  if (software) return 0.58;
+
+  const normalizedPreset = parseQualityPreset(preset);
+  if (normalizedPreset === 'light') return 0.58;
+  if (normalizedPreset === 'high') return coarse || width < 900 ? 0.85 : 1.0;
+  if (normalizedPreset === 'standard') {
+    if ((memoryGb !== undefined && memoryGb <= 2) || cores <= 2) return 0.58;
+    return 0.85;
+  }
+
   if ((memoryGb !== undefined && memoryGb <= 2) || cores <= 2) {
     return 0.58;
   }
-  if (coarse || width < 900 || (memoryGb !== undefined && memoryGb <= 4) || cores <= 4) {
+  if (sustainedTier0) {
+    return 0.68;
+  }
+  if (coarse) {
+    const lowOrMidRam = memoryGb !== undefined && memoryGb <= 4;
+    const modestCores = cores <= 6;
+    if (lowOrMidRam || modestCores || isWeakMobileGpu(renderer)) {
+      return 0.68;
+    }
+    return 0.85;
+  }
+  if (width < 900 || (memoryGb !== undefined && memoryGb <= 4) || cores <= 4) {
     return 0.85;
   }
   return 1.0;
@@ -300,14 +389,20 @@ export function detectQualityRange(spec: HardwareSpec): { initial: QualityTier; 
   }
   const lowRam = spec.memoryGb !== undefined && spec.memoryGb <= 2;
   const midRam = spec.memoryGb !== undefined && spec.memoryGb <= 4;
-  if (spec.coarse && spec.quality >= 0.8 && spec.cores > 2 && (spec.memoryGb === undefined || spec.memoryGb >= 4)) {
-    return { initial: 1, max: 2 };
+  if (spec.coarse) {
+    const lowerPhone =
+      spec.quality < 0.75 ||
+      lowRam ||
+      midRam ||
+      spec.cores <= 6 ||
+      isWeakMobileGpu(renderer);
+    return lowerPhone ? { initial: 0, max: 1 } : { initial: 1, max: 2 };
   }
-  if (lowRam || spec.cores <= 2 || (spec.coarse && (spec.cores <= 4 || spec.quality < 0.75))) {
+  if (lowRam || spec.cores <= 2) {
     return { initial: 0, max: 1 };
   }
-  if (spec.coarse || spec.width < 900 || spec.quality < 0.75 || midRam) {
-    return { initial: 1, max: spec.coarse ? 2 : 3 };
+  if (spec.width < 900 || spec.quality < 0.75 || midRam) {
+    return { initial: 1, max: 3 };
   }
   if (STRONG_GPU.test(renderer) && spec.cores >= 8 && (spec.memoryGb === undefined || spec.memoryGb >= 8)) {
     return { initial: 3, max: 4 };
@@ -361,6 +456,8 @@ export interface AdaptiveQualityState {
   effects: EffectBudget;
   tierChanged: boolean;
   dprChanged: boolean;
+  sustainedTier0: boolean;
+  sustainedTier0Changed: boolean;
 }
 
 /**
@@ -391,16 +488,34 @@ export function createAdaptiveQuality(
   let emaMs = 16.67;
   let slowSeconds = 0;
   let fastSeconds = 0;
+  let dprSlowSeconds = 0;
+  let dprFastSeconds = 0;
   let ultraHeadroomSeconds = 0;
   let ultraOverloadSeconds = 0;
+  let tier0Seconds = 0;
+  let sustainedTier0 = false;
   let lastChangeAt = -Infinity;
+  let lastDprChangeAt = -Infinity;
   let promoteCooldown = 6;
+  let dprDowngradeCooldown = 10;
+  let dprPromoteCooldown = 16;
   let startedAt: number | undefined;
 
-  const dprStep = 0.125;
+  // Coarse 0.25x DPR rungs keep canvas/FBO reallocations rare (at most 3 steps from 2.0x -> 1.25x).
+  const dprStep = 0.25;
   const activeMinDpr = () => (maxDpr >= 1.75 ? minDpr : 0.75);
+  const snapDownDpr = (current: number, floor: number) => {
+    const stepped = Math.floor((current - 1e-4) / dprStep) * dprStep;
+    const next = Math.min(current - dprStep, stepped);
+    return Math.max(floor, Math.round(next * 1000) / 1000);
+  };
+  const snapUpDpr = (current: number, ceiling: number) => {
+    const stepped = Math.ceil((current + 1e-4) / dprStep) * dprStep;
+    const next = Math.max(current + dprStep, stepped);
+    return Math.min(ceiling, Math.round(next * 1000) / 1000);
+  };
 
-  function snapshot(tierChanged = false, dprChanged = false): AdaptiveQualityState {
+  function snapshot(tierChanged = false, dprChanged = false, sustainedTier0Changed = false): AdaptiveQualityState {
     return {
       tier,
       preset,
@@ -409,6 +524,8 @@ export function createAdaptiveQuality(
       effects: effectBudgetForTier(tier),
       tierChanged,
       dprChanged,
+      sustainedTier0,
+      sustainedTier0Changed,
     };
   }
 
@@ -420,6 +537,7 @@ export function createAdaptiveQuality(
     get pixelRatio() { return pixelRatio; },
     get budget() { return regionalBudgetForTier(tier); },
     get effects() { return effectBudgetForTier(tier); },
+    get sustainedTier0() { return sustainedTier0; },
     setPreset(nextPreset: QualityPreset): AdaptiveQualityState {
       const normalized = parseQualityPreset(nextPreset);
       if (normalized === preset) return snapshot();
@@ -429,10 +547,18 @@ export function createAdaptiveQuality(
       range = resolvePresetRange(baseRange, preset, renderer);
       slowSeconds = 0;
       fastSeconds = 0;
+      dprSlowSeconds = 0;
+      dprFastSeconds = 0;
       ultraHeadroomSeconds = 0;
       ultraOverloadSeconds = 0;
+      tier0Seconds = 0;
+      const prevSustained = sustainedTier0;
+      if (preset === 'high' || preset === 'standard') sustainedTier0 = false;
       lastChangeAt = -Infinity;
+      lastDprChangeAt = -Infinity;
       promoteCooldown = 6;
+      dprDowngradeCooldown = 10;
+      dprPromoteCooldown = 16;
       if (preset === 'light') {
         tier = 0;
       } else if (preset === 'standard') {
@@ -451,7 +577,7 @@ export function createAdaptiveQuality(
         pixelRatio = maxDpr;
       }
       if (pixelRatio < floor) pixelRatio = floor;
-      return snapshot(tier !== prevTier, Math.abs(pixelRatio - prevDpr) > 1e-3);
+      return snapshot(tier !== prevTier, Math.abs(pixelRatio - prevDpr) > 1e-3, sustainedTier0 !== prevSustained);
     },
     setMaxDpr(nextMax: number) {
       baseMaxDpr = Math.max(0.75, nextMax);
@@ -479,9 +605,28 @@ export function createAdaptiveQuality(
       if (settleHold || nowSec - startedAt < 3.5) {
         slowSeconds = 0;
         fastSeconds = 0;
+        dprSlowSeconds = 0;
+        dprFastSeconds = 0;
         ultraHeadroomSeconds = 0;
         ultraOverloadSeconds = 0;
         return snapshot();
+      }
+
+      let sustainedChanged = false;
+      if (tier === 0 && emaMs > 28) {
+        tier0Seconds += dt;
+        if (!sustainedTier0 && tier0Seconds >= 10.0) {
+          sustainedTier0 = true;
+          sustainedChanged = true;
+        }
+      } else if (tier > 0) {
+        tier0Seconds = Math.max(0, tier0Seconds - dt * 2);
+        if (sustainedTier0 && tier >= 2) {
+          sustainedTier0 = false;
+          sustainedChanged = true;
+        }
+      } else {
+        tier0Seconds = Math.max(0, tier0Seconds - dt * 0.5);
       }
 
       const validGpuMs = gpuMs !== null && Number.isFinite(gpuMs) && gpuMs > 0 ? gpuMs : null;
@@ -510,6 +655,8 @@ export function createAdaptiveQuality(
 
       const isSlow = emaMs > 30; // < ~33 FPS sustained
       const isFast = emaMs < 19.5; // > ~51 FPS sustained
+      const isDprSlow = emaMs > 34; // < ~29 FPS sustained before reallocating framebuffers
+      const isDprFast = emaMs < 18.0; // > ~55 FPS sustained before stepping resolution back up
 
       if (isSlow) {
         slowSeconds += dt;
@@ -521,6 +668,17 @@ export function createAdaptiveQuality(
       } else {
         slowSeconds = Math.max(0, slowSeconds - dt * 0.5);
         fastSeconds = Math.max(0, fastSeconds - dt * 0.5);
+      }
+
+      if (isDprSlow) {
+        dprSlowSeconds += dt;
+        dprFastSeconds = Math.max(0, dprFastSeconds - dt * 2.5);
+      } else if (isDprFast) {
+        dprFastSeconds += dt;
+        dprSlowSeconds = Math.max(0, dprSlowSeconds - dt * 2.5);
+      } else {
+        dprSlowSeconds = Math.max(0, dprSlowSeconds - dt * 0.75);
+        dprFastSeconds = Math.max(0, dprFastSeconds - dt * 0.75);
       }
 
       // Measure sustained GPU headroom for promoting into Ultra (tier 4); prefer GPU timer queries over vsync-capped rAF FPS.
@@ -549,47 +707,79 @@ export function createAdaptiveQuality(
         ultraHeadroomSeconds = 0;
       }
 
-      // Downgrade quickly when frame rate stays below target; react faster under severe (<20 fps) stall.
+      // Downgrade draw-distance tier first when FPS stays below target; react faster under severe (<20 fps) stall.
       const downgradeCooldown = emaMs > 50 ? 2.2 : 4.5;
-      if (slowSeconds >= 2.2 && nowSec - lastChangeAt >= downgradeCooldown) {
+      if (tier > 0 && slowSeconds >= 2.2 && nowSec - lastChangeAt >= downgradeCooldown) {
         slowSeconds = 0;
         fastSeconds = 0;
+        dprSlowSeconds = 0;
         lastChangeAt = nowSec;
         promoteCooldown = Math.min(14, promoteCooldown * 1.4);
-        // Trim draw-distance tier first while above tier 0, then trim pixel density if still slow.
-        if (tier > 0 && pixelRatio >= Math.min(maxDpr, 1.0)) {
-          tier = (tier - 1) as QualityTier;
-          return snapshot(true, false);
-        }
-        const floorDpr = activeMinDpr();
-        if (pixelRatio > floorDpr + 1e-3) {
-          pixelRatio = Math.max(floorDpr, Math.round((pixelRatio - dprStep) * 1000) / 1000);
-          return snapshot(false, true);
-        }
-        if (tier > 0) {
-          tier = (tier - 1) as QualityTier;
-          return snapshot(true, false);
+        tier = (tier - 1) as QualityTier;
+        return snapshot(true, false);
+      }
+
+      // Only resize framebuffers (DPR step-down) at tier 0 after a sustained deficit and dedicated hysteresis cooldown.
+      const floorDpr = activeMinDpr();
+      const effectiveDprDownCooldown = emaMs > 55 ? Math.min(dprDowngradeCooldown, 8) : dprDowngradeCooldown;
+      if (
+        tier === 0 &&
+        pixelRatio > floorDpr + 0.04 &&
+        dprSlowSeconds >= 4.0 &&
+        nowSec - lastDprChangeAt >= effectiveDprDownCooldown &&
+        nowSec - lastChangeAt >= downgradeCooldown
+      ) {
+        const nextDpr = snapDownDpr(pixelRatio, floorDpr);
+        if (pixelRatio - nextDpr >= 0.04 || nextDpr === floorDpr) {
+          slowSeconds = 0;
+          fastSeconds = 0;
+          dprSlowSeconds = 0;
+          dprFastSeconds = 0;
+          lastChangeAt = nowSec;
+          lastDprChangeAt = nowSec;
+          dprDowngradeCooldown = Math.min(24, dprDowngradeCooldown * 1.35);
+          dprPromoteCooldown = Math.min(30, Math.max(16, dprPromoteCooldown * 1.25));
+          pixelRatio = nextDpr;
+          return snapshot(false, true, sustainedChanged);
         }
       }
 
-      // Recover sharpness first, then promote regional draw-distance tier (up to 3; tier 4 uses GPU headroom above).
-      if (fastSeconds >= 3.0 && nowSec - lastChangeAt >= promoteCooldown) {
-        fastSeconds = 0;
-        slowSeconds = 0;
-        lastChangeAt = nowSec;
-        promoteCooldown = Math.max(6, promoteCooldown * 0.85);
-        if (pixelRatio < maxDpr - 1e-3) {
-          pixelRatio = Math.min(maxDpr, Math.round((pixelRatio + dprStep) * 1000) / 1000);
-          return snapshot(false, true);
+      // Recover sharpness with strict hysteresis (never bounce DPR back up on a brief glance at the sky).
+      if (
+        pixelRatio < maxDpr - 0.04 &&
+        dprFastSeconds >= 6.0 &&
+        nowSec - lastDprChangeAt >= dprPromoteCooldown &&
+        nowSec - lastChangeAt >= promoteCooldown
+      ) {
+        const nextDpr = snapUpDpr(pixelRatio, maxDpr);
+        if (nextDpr - pixelRatio >= 0.04 || nextDpr === maxDpr) {
+          fastSeconds = 0;
+          slowSeconds = 0;
+          dprFastSeconds = 0;
+          dprSlowSeconds = 0;
+          lastChangeAt = nowSec;
+          lastDprChangeAt = nowSec;
+          promoteCooldown = Math.max(6, promoteCooldown * 0.9);
+          dprPromoteCooldown = Math.max(16, dprPromoteCooldown * 0.9);
+          pixelRatio = nextDpr;
+          return snapshot(false, true, sustainedChanged);
         }
+      }
+
+      // Once sharpness is restored, promote regional draw-distance tier (up to 3; tier 4 uses GPU headroom above).
+      if (pixelRatio >= maxDpr - 0.04 && fastSeconds >= 3.0 && nowSec - lastChangeAt >= promoteCooldown) {
         const regularMax = Math.min(3, range.max);
         if (tier < regularMax && emaMs < 18.5) {
+          fastSeconds = 0;
+          slowSeconds = 0;
+          lastChangeAt = nowSec;
+          promoteCooldown = Math.max(6, promoteCooldown * 0.85);
           tier = (tier + 1) as QualityTier;
-          return snapshot(true, false);
+          return snapshot(true, false, sustainedChanged);
         }
       }
 
-      return snapshot();
+      return snapshot(false, false, sustainedChanged);
     },
   };
 }

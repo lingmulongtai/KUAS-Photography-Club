@@ -723,15 +723,6 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
   const group = new THREE.Group();
   group.name = 'kansai-airports';
 
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(b.nrm, 3));
-  geo.setAttribute('aColor', new THREE.Float32BufferAttribute(b.col, 3));
-  geo.setAttribute('aEmit', new THREE.Float32BufferAttribute(b.emit, 1));
-  geo.setAttribute('aGlass', new THREE.Float32BufferAttribute(b.glass, 1));
-  geo.setAttribute('aSurf', new THREE.Float32BufferAttribute(b.surf, 1));
-  geo.computeBoundingSphere();
-
   const mat = new THREE.ShaderMaterial({
     uniforms: env,
     polygonOffset: true,
@@ -825,10 +816,43 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
       }
     `,
   });
-  const solidMesh = new THREE.Mesh(geo, mat);
-  solidMesh.name = 'kansai-airports-structures';
-  solidMesh.frustumCulled = false;
-  group.add(solidMesh);
+  // Partition KIX, Itami, Kobe, and Kyoto helipads into separate frustum-culled meshes sharing
+  // one material so off-screen airports (30-60 km away) are skipped cleanly.
+  const CLUSTER = 12000;
+  type Bucket = { pos: number[]; nrm: number[]; col: number[]; emit: number[]; glass: number[]; surf: number[] };
+  const buckets = new Map<string, Bucket>();
+  const triCount = Math.floor(b.pos.length / 9);
+  for (let t = 0; t < triCount; t++) {
+    const o9 = t * 9, o3 = t * 3;
+    const cx = (b.pos[o9] + b.pos[o9 + 3] + b.pos[o9 + 6]) / 3;
+    const cz = (b.pos[o9 + 2] + b.pos[o9 + 5] + b.pos[o9 + 8]) / 3;
+    const key = `${Math.floor(cx / CLUSTER)},${Math.floor(cz / CLUSTER)}`;
+    let dst = buckets.get(key);
+    if (!dst) buckets.set(key, (dst = { pos: [], nrm: [], col: [], emit: [], glass: [], surf: [] }));
+    for (let k = 0; k < 9; k++) {
+      dst.pos.push(b.pos[o9 + k]);
+      dst.nrm.push(b.nrm[o9 + k]);
+      dst.col.push(b.col[o9 + k]);
+    }
+    for (let k = 0; k < 3; k++) {
+      dst.emit.push(b.emit[o3 + k]);
+      dst.glass.push(b.glass[o3 + k]);
+      dst.surf.push(b.surf[o3 + k]);
+    }
+  }
+  for (const [key, dst] of buckets) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(dst.pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(dst.nrm, 3));
+    geo.setAttribute('aColor', new THREE.Float32BufferAttribute(dst.col, 3));
+    geo.setAttribute('aEmit', new THREE.Float32BufferAttribute(dst.emit, 1));
+    geo.setAttribute('aGlass', new THREE.Float32BufferAttribute(dst.glass, 1));
+    geo.setAttribute('aSurf', new THREE.Float32BufferAttribute(dst.surf, 1));
+    geo.computeBoundingSphere();
+    const solidMesh = new THREE.Mesh(geo, mat);
+    solidMesh.name = `kansai-airports-structures-${key}`;
+    group.add(solidMesh);
+  }
 
   // Smooth additive radial apron floodlight pools illuminating KIX, Itami and Kobe concrete gates at night
   if (b.glowPos.length) {
@@ -878,7 +902,6 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
     });
     const glowMesh = new THREE.Mesh(glowGeo, glowMat);
     glowMesh.name = 'kansai-airports-apron-glow';
-    glowMesh.frustumCulled = false;
     group.add(glowMesh);
   }
 
@@ -959,7 +982,6 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
   });
   const lights = new THREE.Points(lightGeo, lightMat);
   lights.name = 'kansai-airports-lights';
-  lights.frustumCulled = false;
   group.add(lights);
 
   return group;

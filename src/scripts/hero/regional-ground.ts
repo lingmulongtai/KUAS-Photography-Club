@@ -12,6 +12,7 @@ import {SHADOW_LAYER} from './shadow';
 import {applyYogoLakebed,YOGO_REFINE_BOX} from './yogo-shoreline';
 import {hasFrameBudget,yieldFrameWork} from './task-yield';
 import {releaseGeometryOnUpload} from './geometry-memory.ts';
+import {freezeStaticObject} from './static-scene';
 
 interface Patch {box: Box; file: string}
 interface GroundSurvey {grid: GridMeta; patches: Patch[]}
@@ -484,8 +485,9 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
   let running=0,last= -Infinity;
   const fallbackBudget=regionalBudgetForTier(2);
   let activeUnload=fallbackBudget.groundUnload;
-  function update(x:number,z:number,y:number,now:number,destination?:{x:number;z:number},dirX=0,dirZ=0,budget:RegionalQualityBudget=fallbackBudget,dirY=-0.25) {
-    if(now-last<.15)return;
+  function update(x:number,z:number,y:number,now:number,destination?:{x:number;z:number},dirX=0,dirZ=0,budget:RegionalQualityBudget=fallbackBudget,dirY=-0.25,birdFlying=false) {
+    const minInterval = birdFlying ? 0.35 : 0.15;
+    if(now-last<minInterval)return;
     last=now;
     // Smoothly approach the adaptive spherical horizon radius so tier changes never pop.
     uGroundFar.value=THREE.MathUtils.lerp(uGroundFar.value,budget.groundFar,.25);
@@ -493,8 +495,10 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     const altitude=Math.max(0,y-ground(x,z));
     // When orbiting a landmark or flying to one, center orthophoto sheets squarely on the target;
     // otherwise intersect the camera's sightline with the ground plane so oblique views sharpen ahead.
+    // Quantize sightline projection during bird flight so banking wobble does not churn tile centers.
     const pitchDown=Math.max(.12,-dirY);
-    const ahead=destination?0:THREE.MathUtils.clamp(altitude/pitchDown,Math.min(altitude*.85,400),2400);
+    const rawAhead=destination?0:THREE.MathUtils.clamp(altitude/pitchDown,Math.min(altitude*.85,400),birdFlying?1600:2400);
+    const ahead=birdFlying?Math.round(rawAhead/400)*400:rawAhead;
     const targetX=destination?.x??(x+dirX*ahead);
     const targetZ=destination?.z??(z+dirZ*ahead);
     const coveredZoom=districts(targetX,targetZ,now);
@@ -505,6 +509,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       z17MaxAlt:budget.photoZ17MaxAlt,
       coveredZoom,
       prefetch:!!destination,
+      birdFlying,
     });
     for(const state of states){
       state.distance=boxDistance(x,z,state.patch.box);
@@ -517,8 +522,10 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
         onShadowDirty?.();
       }
     }
+    const maxGroundConcurrency = birdFlying ? 1 : budget.groundConcurrency;
+    const maxGroundLoad = birdFlying ? Math.min(budget.groundLoad, budget.groundFar + 8000) : budget.groundLoad;
     for(const state of states.sort((a,b)=>a.distance-b.distance)){
-      if(running>=budget.groundConcurrency || state.distance>budget.groundLoad)break;
+      if(running>=maxGroundConcurrency || state.distance>maxGroundLoad)break;
       if(state.mesh || state.pending || state.retry>now)continue;
       state.pending=true;
       running++;
@@ -534,6 +541,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
         if(uploadMesh)await uploadMesh(mesh,()=>state.distance<=activeUnload);
         if(state.distance>activeUnload){mesh.geometry.dispose();material.dispose();photo.dispose();return;}
         mesh.name='regional-ground';
+        freezeStaticObject(mesh);
         state.mesh=mesh;
         scene.add(mesh);
         onShadowDirty?.();
