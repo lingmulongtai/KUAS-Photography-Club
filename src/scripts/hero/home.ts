@@ -747,7 +747,7 @@ export async function startHome(driver?: SceneDriver) {
       }
       if (birdBrakeBtn) {
         birdBrakeBtn.hidden = perched;
-        birdBrakeBtn.textContent = en ? 'Land' : '減速/着地';
+        birdBrakeBtn.textContent = en ? 'Land' : '減速';
       }
       if (eagleBadge) {
         if (perched) {
@@ -2752,8 +2752,18 @@ export async function startHome(driver?: SceneDriver) {
       minimapEl.style.setProperty('--minimap-mobile-top', `${topPx}px`);
     };
 
+    const syncFlightHudClearance = () => {
+      if (!mobileExplore.matches || !birdHud || birdHud.hidden) {
+        hero.style.removeProperty('--flight-hud-h');
+        return;
+      }
+      const h = Math.ceil(birdHud.getBoundingClientRect().height);
+      if (h > 0) hero.style.setProperty('--flight-hud-h', `${h}px`);
+    };
+
     const syncMinimapVisibility = () => {
       const show = canToggleMinimap() && !minimapUserHidden && heroVisible;
+      syncFlightHudClearance();
       if (show) {
         syncMinimapMobileTop();
         pushMinimapPose();
@@ -2771,7 +2781,14 @@ export async function startHome(driver?: SceneDriver) {
 
     window.addEventListener('resize', () => {
       if (minimapEl.classList.contains('is-visible')) syncMinimapMobileTop();
+      syncFlightHudClearance();
     });
+
+    const birdHudResizeObserver =
+      typeof ResizeObserver !== 'undefined' && birdHud
+        ? new ResizeObserver(syncFlightHudClearance)
+        : null;
+    if (birdHud) birdHudResizeObserver?.observe(birdHud);
 
     const minimapClassObserver =
       typeof MutationObserver !== 'undefined'
