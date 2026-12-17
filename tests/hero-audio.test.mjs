@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   WINGBEAT_TRIGGER_RAD,
   computeAirlinerAudioParams,
@@ -130,4 +131,21 @@ test('ambient audio blends low-altitude city hum, high-sky breeze, rain, snow hu
   assert.ok(rainy.rainGain > 0.14);
   assert.ok(snowy.cityCutoff < lowCityDay.cityCutoff);
   assert.ok(inPlane.cityGain < lowCityDay.cityGain * 0.5);
+});
+
+test('sound controls are tucked cleanly inside the sky panel with zero extra hero bar buttons', () => {
+  const astro = readFileSync(new URL('../src/components/KyotoHero.astro', import.meta.url), 'utf8');
+  const skyStart = astro.indexOf('<aside id="hero-sky-chip"');
+  const skyEnd = astro.indexOf('</aside>', skyStart);
+  assert.ok(skyStart > 0 && skyEnd > skyStart, 'expected hero-sky-chip panel');
+  const skyPanel = astro.slice(skyStart, skyEnd);
+  assert.match(skyPanel, /data-sound-control/);
+  assert.match(skyPanel, /data-sound-mode="off"/);
+  assert.match(skyPanel, /data-sound-mode="soft"/);
+  assert.match(skyPanel, /data-sound-mode="on"/);
+
+  const controlsStart = astro.indexOf('<div class="hero-controls">');
+  const controlsEnd = astro.indexOf('<p class="scene-finishing"', controlsStart);
+  const heroBar = astro.slice(controlsStart, controlsEnd);
+  assert.doesNotMatch(heroBar, /data-sound/, 'sound toggle must not add buttons to the main hero control bar');
 });

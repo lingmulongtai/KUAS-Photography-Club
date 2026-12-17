@@ -509,7 +509,7 @@ export function regionalPhoto(
   const preload = async (
     x: number,
     z: number,
-    height: number,
+    _height: number,
     now: number,
     options: RegionalPhotoOptions = {},
   ): Promise<void> => {

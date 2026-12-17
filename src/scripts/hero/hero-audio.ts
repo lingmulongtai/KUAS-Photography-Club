@@ -372,6 +372,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
   let nextCityPulseAt = 0;
 
   const canPlay = () => !disposed && !hidden && mode !== 'off' && ctx !== null && ctx.state === 'running';
+  const canScheduleOneShot = () => !disposed && !hidden && mode !== 'off' && ctx !== null && masterGain !== null;
 
   const makeLoopedNoise = (ac: AudioContext, buf: AudioBuffer) => {
     const src = ac.createBufferSource();
@@ -590,7 +591,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     type: OscillatorType = 'triangle',
     endFreq?: number,
   ) => {
-    if (!canPlay() || !ctx || !masterGain) return;
+    if (!canScheduleOneShot() || !ctx || !masterGain) return;
     const t0 = ctx.currentTime + Math.max(0, delaySec);
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
@@ -621,7 +622,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     attack?: number;
     dest?: AudioNode;
   }) => {
-    if (!canPlay() || !ctx || !masterGain) return;
+    if (!canScheduleOneShot() || !ctx || !masterGain) return;
     const buf = opts.pink === false ? whiteBuffer : pinkBuffer;
     if (!buf) return;
     const t0 = ctx.currentTime + Math.max(0, opts.delay ?? 0);
@@ -890,7 +891,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     },
     playModeChime(kind) {
       this.unlock();
-      if (!canPlay()) return;
+      if (!canScheduleOneShot()) return;
       if (kind === 'itami' || kind === 'airliner') {
         // Warm Japanese airline 2-tone cabin chime (E5 -> C5)
         playTone(659.25, 0.0, 0.34, 0.11, 'triangle');
@@ -919,7 +920,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     },
     playFlapChange(flaps) {
       this.unlock();
-      if (!canPlay()) return;
+      if (!canScheduleOneShot()) return;
       const pitch = flaps === 30 ? 587.33 : flaps === 15 ? 493.88 : 392.0;
       playNoiseBurst({
         pink: true,
@@ -935,13 +936,13 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     },
     playGearToggle(down) {
       this.unlock();
-      if (!canPlay()) return;
+      if (!canScheduleOneShot()) return;
       playTone(down ? 330 : 210, 0, 0.22, 0.07, 'triangle', down ? 170 : 360);
       playTone(down ? 659.25 : 523.25, 0.18, 0.11, 0.065, 'sine');
     },
     playCameraClick() {
       this.unlock();
-      if (!canPlay()) return;
+      if (!canScheduleOneShot()) return;
       playNoiseBurst({
         pink: false,
         dur: 0.032,
@@ -956,7 +957,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     },
     playTouchdown(grade, sinkMps, gearWasDown) {
       this.unlock();
-      if (!canPlay()) return;
+      if (!canScheduleOneShot()) return;
       const impact = clamp(sinkMps / 4.5, 0.25, 1.15);
       // 1. Crisp rubber tire chirp + cushioned gear thump
       if (gearWasDown) {
@@ -997,7 +998,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     },
     playEagleEvent(kind) {
       this.unlock();
-      if (!canPlay()) return;
+      if (!canScheduleOneShot()) return;
       if (kind === 'land') {
         // Quick light feather flutter + warm perched flute-chirp
         playNoiseBurst({

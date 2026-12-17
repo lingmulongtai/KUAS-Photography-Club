@@ -144,6 +144,7 @@ import type {
   TouchdownReport,
 } from './airliner-flight';
 import type { PlayerAirlinerRig } from './airliner-model';
+import { createHeroAudio, type SoundMode } from './hero-audio';
 import {
   capMagnitude,
   createSpaceMouseInput,
@@ -246,6 +247,7 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   cloudTravelMinutes?:()=>number;
   quality: number;
   qualityPreset?: QualityPreset;
+  soundMode?: SoundMode;
   trips?: HeroTrip[];
   onStatus?: (s: HeroStatus) => void;
   onTelemetry?: (t: HeroTelemetry) => void;
@@ -298,6 +300,7 @@ export function createHero(
   setCinemaActive(active: boolean): void;
   setSeason(season: Season): void;
   setQualityPreset(preset: QualityPreset): void;
+  setSoundMode(mode: SoundMode, preview?: boolean): void;
   setLiveWeather(weather: LiveKyotoWeather | null): void;
   setWeatherPreset(choice: WeatherChoice, liveData?: LiveKyotoWeather | null, immediate?: boolean): void;
   setLanguage(lang: 'ja' | 'en'): void;
@@ -2876,9 +2879,11 @@ export function createHero(
   // Lift applied to an orbiting eye this frame, eased so terrain and tree crowns crossing the
   // sightline raise the camera smoothly instead of in steps as it turns.
   let orbitPoseLift = 0, orbitLift: number | null = null;
+  const heroAudio = createHeroAudio(opts.soundMode ?? 'on');
   const heroControls = el.closest<HTMLElement>('.hero') ?? el;
   const heldPointers = new Set<number>();
   heroControls.addEventListener('pointerdown', event => {
+    heroAudio.unlock();
     heldPointers.add(event.pointerId);
     idleCamera.pause();
     const target = event.target as Element;
@@ -2900,7 +2905,7 @@ export function createHero(
   };
   window.addEventListener('pointerup', releasePointer, true);
   window.addEventListener('pointercancel', releasePointer, true);
-  heroControls.addEventListener('keydown', () => idleCamera.pause(), true);
+  heroControls.addEventListener('keydown', () => { heroAudio.unlock(); idleCamera.pause(); }, true);
   let exploring=false,freeBearing=0,freePitch=0,freeRoll=0,lastInput=performance.now(),nextAreaCheck=0,lastRecenterAt=0,recenterPending=false;
   const freePosition=new THREE.Vector3(),freeCenter=new THREE.Vector3();
   let spaceMouseSettings: SpaceMouseSettings = { ...DEFAULT_SPACEMOUSE_SETTINGS };
@@ -3233,6 +3238,7 @@ export function createHero(
     navlib.setFocus(focused);
   };
   const onPageHide = () => {
+    heroAudio.dispose();
     navlib.destroy();
     spaceMouse.destroy();
   };
@@ -3244,7 +3250,7 @@ export function createHero(
   const touchMove={forward:0,side:0,up:0,fast:false};
   const clearKeys=()=>{ heldPointers.clear(); idleCamera.pause(); keys.clear(); touchMove.forward=touchMove.side=touchMove.up=0; touchMove.fast=false; birdTouchBoost=false; birdTouchBrake=false; birdTakeoffQueued=false; birdPointerSteer=null; el.classList.remove('is-dragging'); clearExploreMotion(); freeEase=null; };
   window.addEventListener('blur',clearKeys);
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)clearKeys();});
+  document.addEventListener('visibilitychange',()=>{heroAudio.setHidden(document.hidden);if(document.hidden)clearKeys();});
   el.addEventListener('keydown',e=>{
     if(!exploring||e.ctrlKey||e.metaKey||e.altKey||(e.target as Element).closest('button,a,input,select,textarea'))return;
     if(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','KeyQ','KeyE','ShiftLeft','ShiftRight'].includes(e.code)){
@@ -3263,12 +3269,15 @@ export function createHero(
       if (!e.repeat && flightVehicle === 'airliner' && airlinerState) {
         if (e.code === 'KeyF') {
           airlinerState.flaps = airlinerState.flaps === 0 ? 15 : airlinerState.flaps === 15 ? 30 : 0;
+          heroAudio.playFlapChange(airlinerState.flaps);
           emitFlightHud(true);
         } else if (e.code === 'KeyG' && airlinerState.phase === 'flying') {
           airlinerState.gearDown = !airlinerState.gearDown;
+          heroAudio.playGearToggle(airlinerState.gearDown);
           emitFlightHud(true);
         } else if (e.code === 'KeyV') {
           airlinerState.cameraMode = airlinerState.cameraMode === 'chase' ? 'cockpit' : 'chase';
+          heroAudio.playCameraClick();
           emitFlightHud(true);
         }
       }
@@ -4141,10 +4150,13 @@ export function createHero(
       const brake = Boolean(pressed('KeyB', 'KeyX')) || birdTouchBrake;
       const reduced = Boolean(opts.reducedMotion);
 
+      const prevAirlinerPhase = airlinerState.phase;
+      const prevAirlinerTd = airlinerState.touchdown;
       if (birdTakeoffQueued) {
         birdTakeoffQueued = false;
         if (airlinerState.phase === 'stopped' || airlinerState.phase === 'rollout') {
           airlinerMod.beginAirlinerTakeoff(airlinerState, groundAt ?? (() => 12));
+          heroAudio.playModeChime('takeoff');
         }
       }
 
@@ -4167,6 +4179,19 @@ export function createHero(
         travelBounds,
       );
       airlinerLastGuidance = stepRes.guidance;
+
+      if (
+        airlinerState.justTouchedDown ||
+        (airlinerState.touchdown && airlinerState.touchdown !== prevAirlinerTd)
+      ) {
+        const td = airlinerState.touchdown;
+        if (td) heroAudio.playTouchdown(td.grade, td.sinkMps, td.gearWasDown);
+      }
+      if (prevAirlinerPhase === 'rollout' && airlinerState.phase === 'stopped') {
+        heroAudio.playModeChime('stopped');
+      } else if (prevAirlinerPhase === 'stopped' && airlinerState.phase === 'takeoff') {
+        heroAudio.playModeChime('takeoff');
+      }
 
       airlinerMod.stepAirlinerChaseCamera(
         airlinerChase,
@@ -4264,6 +4289,11 @@ export function createHero(
         travelBounds,
         groundAt ?? undefined,
       );
+      if (prevEaglePhase !== 'landed' && birdState.phase === 'landed') {
+        heroAudio.playEagleEvent('land');
+      } else if (prevEaglePhase === 'landed' && birdState.phase === 'takeoff') {
+        heroAudio.playEagleEvent('takeoff');
+      }
       stepBirdChaseCamera(
         birdChase,
         birdState,
@@ -4522,6 +4552,55 @@ export function createHero(
     }
     if (!flight) detailPick.build?.();
     if (roofsChanged) shadow.invalidate(!flight);
+
+    const audioGround = lodGroundY;
+    const audioAgl =
+      birdFlying && flightVehicle === 'airliner' && airlinerState
+        ? airlinerState.wheelAgl
+        : birdFlying && birdState
+          ? Math.max(0, birdState.y - audioGround)
+          : Math.max(0, camera.position.y - audioGround);
+    const urbanFactor = 1 - THREE.MathUtils.smoothstep(audioGround, 100, 260);
+    heroAudio.update({
+      dt: inputDt,
+      aglM: audioAgl,
+      nightFactor: env.uCity.value,
+      rainIntensity: currentAtmo.rainIntensity,
+      snowIntensity: currentAtmo.snowIntensity,
+      stormFlash: currentStormFlash,
+      urbanFactor,
+      flying: birdFlying,
+      vehicle: flightVehicle,
+      eagle: birdState
+        ? {
+            phase: birdState.phase,
+            speed: birdState.speed,
+            vy: birdState.vy,
+            bankDeg: birdState.bankDeg,
+            boostBlend: birdState.boostBlend,
+            flapPhase: birdState.flapPhase,
+            flapAmp: birdState.flapAmp,
+            diveTuck: birdState.diveTuck,
+            spreadBrake: birdState.spreadBrake,
+            thermalLift: birdState.thermalLift,
+            cloudVeil: birdCloudVeil,
+          }
+        : undefined,
+      airliner: airlinerState
+        ? {
+            phase: airlinerState.phase,
+            speed: airlinerState.speed,
+            engineN1: airlinerState.engineN1,
+            bankDeg: airlinerState.bankDeg,
+            spoilers: airlinerState.spoilers,
+            reverser: airlinerState.reverser,
+            cameraMode: airlinerState.cameraMode,
+            stallWarning: airlinerState.stallWarning,
+            gearWarning: airlinerState.gearWarning,
+            cloudVeil: birdCloudVeil,
+          }
+        : undefined,
+    });
   }
 
   const forward = new THREE.Vector3();
@@ -4704,6 +4783,7 @@ export function createHero(
 
       el.tabIndex = 0;
       el.focus({ preventScroll: true });
+      heroAudio.playModeChime('flight-enter');
       opts.onBirdFlight?.(true);
       emitFlightHud(true);
       labels?.invalidateLayout();
@@ -4952,6 +5032,13 @@ export function createHero(
       }
       mustPaint = true;
     },
+    setSoundMode(nextMode, preview = false) {
+      heroAudio.setMode(nextMode);
+      if (nextMode !== 'off') {
+        heroAudio.unlock();
+        if (preview) heroAudio.playModeChime('stopped');
+      }
+    },
     setLiveWeather(next){
       applyWeatherChoice(next ? 'live' : 'auto', next);
     },
@@ -5045,6 +5132,7 @@ export function createHero(
           rig.update(birdState, 0, birdSurfaceAt, Boolean(opts.reducedMotion));
         }
         setNearPlane(BIRD_NEAR);
+        heroAudio.playModeChime('eagle');
         emitFlightHud(true);
         mustPaint = true;
         return;
@@ -5067,6 +5155,7 @@ export function createHero(
       env.uPapiActive.value = 1;
       env.uPapiEye.value.set(airlinerState.x, airlinerState.y, airlinerState.z);
       setNearPlane(BIRD_NEAR);
+      heroAudio.playModeChime('airliner');
       emitFlightHud(true);
       mustPaint = true;
     },
@@ -5211,6 +5300,7 @@ export function createHero(
         shadow.invalidate(true);
         nextAreaCheck = performance.now() + 200;
         el.focus({ preventScroll: true });
+        heroAudio.playModeChime('itami');
         mustPaint = true;
       } finally {
         if (gen === flightSwitchGen) {
@@ -5229,12 +5319,14 @@ export function createHero(
     cycleAirlinerFlaps() {
       if (!airlinerState) return;
       airlinerState.flaps = airlinerState.flaps === 0 ? 15 : airlinerState.flaps === 15 ? 30 : 0;
+      heroAudio.playFlapChange(airlinerState.flaps);
       emitFlightHud(true);
       mustPaint = true;
     },
     toggleAirlinerGear() {
       if (!airlinerState || airlinerState.phase !== 'flying') return;
       airlinerState.gearDown = !airlinerState.gearDown;
+      heroAudio.playGearToggle(airlinerState.gearDown);
       emitFlightHud(true);
       mustPaint = true;
     },
@@ -5246,6 +5338,7 @@ export function createHero(
     toggleAirlinerCamera() {
       if (!airlinerState) return;
       airlinerState.cameraMode = airlinerState.cameraMode === 'chase' ? 'cockpit' : 'chase';
+      heroAudio.playCameraClick();
       emitFlightHud(true);
       mustPaint = true;
     },
