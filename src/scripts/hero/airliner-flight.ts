@@ -1,6 +1,6 @@
 import type { Box } from './geo.ts';
 import { toLocal } from './geo.ts';
-import { AIRPORT_RUNWAYS, type RunwaySpec } from './airports-data.ts';
+import { AIRPORT_RUNWAYS, inAirportClearing, type RunwaySpec } from './airports-data.ts';
 import { EXPLORE_CEILING } from './free-explore.ts';
 import { viewForward } from './spacemouse-camera.ts';
 import { stepCriticallyDampedSpring } from './bird-flight.ts';
@@ -367,7 +367,9 @@ export function evaluateRunwayGuidance(
   const localizerDots = clamp(locAngleDeg / 1.25, -2.5, 2.5);
   const headingErrDeg = wrapAngle180(pos.yawDeg - runway.headingDeg);
   const overRunway =
-    alongM >= -45 && alongM <= runway.length + 45 && Math.abs(acrossM) <= runway.width * 0.65;
+    alongM >= -70 &&
+    alongM <= runway.length + 90 &&
+    Math.abs(acrossM) <= Math.max(runway.width * 1.35, 85);
   const inApproachCone =
     alongM >= -10000 &&
     alongM <= runway.length + 200 &&
@@ -400,11 +402,31 @@ export function findBestRunwayGuidance(
   ground: (x: number, z: number) => number,
   preferredRunwayId: string | null = null,
 ): ApproachGuidance | null {
+  // Always prioritize a runway the aircraft is actually positioned directly over (e.g. switching from 32L to 32R or 14R).
+  let bestOver: ApproachGuidance | null = null;
+  let bestOverScore = Infinity;
+  for (const r of RUNWAY_APPROACH_FRAMES) {
+    const g = evaluateRunwayGuidance(pos, r, ground);
+    if (g.overRunway && Math.abs(g.headingErrDeg) <= 85) {
+      const score = Math.abs(g.acrossM) + Math.abs(g.headingErrDeg) * 3;
+      if (score < bestOverScore) {
+        bestOverScore = score;
+        bestOver = g;
+      }
+    }
+  }
+  if (bestOver) return bestOver;
+
   if (preferredRunwayId) {
     const pref = RUNWAY_APPROACH_FRAMES.find((r) => r.runwayId === preferredRunwayId);
     if (pref) {
       const g = evaluateRunwayGuidance(pos, pref, ground);
-      if (g.overRunway || (g.alongM > -12000 && g.alongM < pref.length + 1500 && Math.abs(g.acrossM) < 4500)) {
+      if (
+        g.alongM > -12000 &&
+        g.alongM < pref.length + 1500 &&
+        Math.abs(g.acrossM) < 4500 &&
+        Math.abs(g.headingErrDeg) <= 85
+      ) {
         return g;
       }
     }
@@ -414,14 +436,6 @@ export function findBestRunwayGuidance(
   let bestScore = Infinity;
   for (const r of RUNWAY_APPROACH_FRAMES) {
     const g = evaluateRunwayGuidance(pos, r, ground);
-    if (g.overRunway && Math.abs(g.headingErrDeg) <= 75) {
-      const score = Math.abs(g.acrossM) + Math.abs(g.headingErrDeg) * 4;
-      if (score < bestScore) {
-        bestScore = score;
-        best = g;
-      }
-      continue;
-    }
     if (!g.inApproachCone) continue;
     const score = g.distToThresholdM + Math.abs(g.acrossM) * 2.5 + Math.abs(g.headingErrDeg) * 25;
     if (score < bestScore) {
@@ -429,7 +443,25 @@ export function findBestRunwayGuidance(
       best = g;
     }
   }
-  return best;
+  if (best) return best;
+
+  // Fallback when maneuvering anywhere inside a modeled airfield clearing (aprons/taxiways).
+  if (inAirportClearing(pos.x, pos.z)) {
+    let closest: ApproachGuidance | null = null;
+    let closestScore = Infinity;
+    for (const r of RUNWAY_APPROACH_FRAMES) {
+      const g = evaluateRunwayGuidance(pos, r, ground);
+      const dist = Math.hypot(Math.max(0, -g.alongM, g.alongM - r.length), g.acrossM);
+      if (dist > 2500) continue;
+      const score = dist + Math.abs(g.headingErrDeg) * 12;
+      if (score < closestScore) {
+        closestScore = score;
+        closest = g;
+      }
+    }
+    return closest;
+  }
+  return null;
 }
 
 /** Classify touchdown quality from vertical sink rate, centerline error, and gear state. */
@@ -443,10 +475,11 @@ export function classifyTouchdown(
   const safeSink = Math.max(0, sinkMps);
   const safeErr = Math.max(0, centerlineErrM);
   let grade: TouchdownGrade;
-  if (!gearWasDown || safeSink > 4.5) grade = 'rough';
-  else if (safeSink <= 1.35 && safeErr <= 12) grade = 'butter';
-  else if (safeSink <= 2.6) grade = 'good';
-  else grade = 'hard';
+  if (!gearWasDown) grade = 'rough';
+  else if (safeSink <= 1.45 && safeErr <= 14) grade = 'butter';
+  else if (safeSink <= 2.8) grade = 'good';
+  else if (safeSink <= 5.2) grade = 'hard';
+  else grade = 'rough';
 
   return {
     grade,
@@ -768,9 +801,9 @@ export function stepAirlinerFlight(
     state.pitchDeg += (0 - state.pitchDeg) * (1 - Math.exp(-2.4 * dt));
     state.gearSquat += (0.55 - state.gearSquat) * (1 - Math.exp(-5 * dt));
 
-    // Nosewheel / rudder steering + optional gentle centerline tracking
+    // Nosewheel / rudder steering + optional gentle centerline tracking when on a runway
     let steer = rawSteerX;
-    if (assist && Math.abs(rawSteerX) < 0.2) {
+    if (assist && gNow.overRunway && Math.abs(rawSteerX) < 0.2) {
       const headingFix = clamp(-gNow.headingErrDeg / 18, -0.5, 0.5);
       const centerFix = clamp(-gNow.acrossM / 22, -0.45, 0.45);
       steer = clamp(headingFix + centerFix, -0.6, 0.6);
@@ -783,11 +816,11 @@ export function stepAirlinerFlight(
 
     // Autobrake (medium) + manual brake + aerodynamic drag + thrust reversers
     const aeroDecel = 0.00032 * state.speed * state.speed;
-    const autoBrake = 2.35;
+    const autoBrake = gNow.overRunway ? 2.35 : 3.4;
     const manualBrake = braking ? 3.9 : 0;
     const revDecel = state.reverser * 2.1;
     // Extra emergency braking if approaching runway end
-    const endBrake = state.runwayRemainingM < 280 ? 5.0 : 0;
+    const endBrake = gNow.overRunway && state.runwayRemainingM < 280 ? 5.0 : 0;
     const decel = aeroDecel + autoBrake + manualBrake + revDecel + endBrake;
     state.speed = Math.max(0, state.speed - decel * dt);
 
@@ -795,9 +828,13 @@ export function stepAirlinerFlight(
     state.x += Math.sin(yawRad) * state.speed * dt;
     state.z += -Math.cos(yawRad) * state.speed * dt;
 
-    // Keep smoothly anchored to runway surface elevation
+    // Keep smoothly anchored to runway or airfield surface elevation
     const gAfter = evaluateRunwayGuidance(state, rwy, groundHeight);
-    state.y = gAfter.deckY + AIRLINER_GEAR_HEIGHT - state.gearSquat * 0.25;
+    const minFloor = rwy.airportId === 'itami' ? -50 : 0.5;
+    const rollDeckY = gAfter.overRunway
+      ? gAfter.deckY
+      : Math.max(minFloor, groundHeight(state.x, state.z)) + rwy.deckOffset;
+    state.y = rollDeckY + AIRLINER_GEAR_HEIGHT + 0.14 - state.gearSquat * 0.22;
     state.wheelAgl = 0;
     state.vx = (state.x - prevX) / dt;
     state.vy = (state.y - prevY) / dt;
@@ -807,7 +844,7 @@ export function stepAirlinerFlight(
     state.gearWarning = false;
     state.runwayRemainingM = Math.max(0, rwy.length - gAfter.alongM);
 
-    if (state.speed < 0.6 || gAfter.alongM >= rwy.length - 65) {
+    if (state.speed < 0.6 || (gAfter.overRunway && gAfter.alongM >= rwy.length - 65)) {
       state.speed = 0;
       state.phase = 'stopped';
     }
@@ -852,7 +889,7 @@ export function stepAirlinerFlight(
     state.elevator += (rotateCmd - state.elevator) * (1 - Math.exp(-7 * dt));
 
     const gAfter = evaluateRunwayGuidance(state, rwy, groundHeight);
-    state.y = gAfter.deckY + AIRLINER_GEAR_HEIGHT - state.gearSquat * 0.2;
+    state.y = gAfter.deckY + AIRLINER_GEAR_HEIGHT + 0.14 - state.gearSquat * 0.20;
     state.gearSquat *= Math.exp(-3 * dt);
     state.wheelAgl = 0;
 
@@ -889,6 +926,9 @@ export function stepAirlinerFlight(
   const onActiveFinal =
     Boolean(guidance && guidance.inApproachCone && guidance.distToThresholdM < 5500 && guidance.alongM < 650);
   if (assist && onActiveFinal && guidance) {
+    if (!state.gearDown && guidance.distToThresholdM < 1800 && guidance.wheelAglM < 160) {
+      state.gearDown = true;
+    }
     if (Math.abs(rawSteerX) < 0.22 && turnBack.weight < 0.1) {
       const desiredHeading = wrapAngle360(guidance.runway.headingDeg - clamp(guidance.acrossM * 0.08, -14, 14));
       const hErr = wrapAngle180(desiredHeading - state.yawDeg);
@@ -898,24 +938,27 @@ export function stepAirlinerFlight(
     }
     if (Math.abs(rawSteerY) < 0.22) {
       const blend = 1 - smooth01(Math.abs(rawSteerY), 0.04, 0.22);
+      const speedRatioNow = clamp((state.speed - 52) / 90, 0, 1);
+      const aoaNow = 2.0 + (1 - speedRatioNow) * (2.6 + state.flapsDeploy * 0.7);
       let assistPitchTarget: number;
-      if (guidance.wheelAglM < 16 && guidance.alongM > -260) {
-        // Gentle flare right before touchdown
-        const flareT = 1 - smooth01(guidance.wheelAglM, 0, 16);
-        assistPitchTarget = 2.0 + flareT * 4.2;
+      if (guidance.wheelAglM < 14 && guidance.alongM > -220) {
+        // Gentle flare: hold steady ~-0.85 m/s touchdown sink so wheels always meet the runway without floating up
+        const desiredSinkMps = -(0.85 + smooth01(guidance.wheelAglM, 0, 14) * 1.9);
+        const desiredPathDeg = Math.asin(clamp(desiredSinkMps / Math.max(45, state.speed), -0.2, -0.01)) / RAD;
+        assistPitchTarget = clamp(desiredPathDeg + aoaNow, -2, 6.5);
       } else {
         // Hold 3.0° glideslope gently
         const gsErrM = guidance.wheelAglM - guidance.glideSlopeTargetAglM;
         const desiredPathDeg = clamp(-AIRLINER_GLIDESLOPE_DEG - gsErrM * 0.045, -6.2, 2.5);
-        assistPitchTarget = desiredPathDeg + 4.0; // AoA trim
+        assistPitchTarget = desiredPathDeg + aoaNow;
       }
       const assistY = clamp((assistPitchTarget - state.pitchDeg) / 14, -0.45, 0.45);
       effectiveSteerY = rawSteerY * (1 - blend) + assistY * blend;
     }
     if (!input.throttleUp && !input.throttleDown && input.throttleSet === undefined) {
-      const targetSpd = guidance.wheelAglM < 16 ? 67 : AIRLINER_APPROACH_SPEED;
+      const targetSpd = guidance.wheelAglM < 14 ? 66 : AIRLINER_APPROACH_SPEED;
       const spdErr = targetSpd - state.speed;
-      state.throttle = clamp(state.throttle + clamp(spdErr * 0.018, -0.25, 0.25) * dt, 0.18, 0.75);
+      state.throttle = clamp(state.throttle + clamp(spdErr * 0.018, -0.25, 0.25) * dt, 0.16, 0.75);
     }
   }
 
@@ -992,10 +1035,10 @@ export function stepAirlinerFlight(
   const vHoriz = state.speed * Math.cos(pathRad);
   let vy = state.speed * Math.sin(pathRad) - stallDeficit * 0.65;
 
-  // Subtle ground effect cushion within 16 m over a runway during landing flare
-  if (guidance && guidance.overRunway && guidance.wheelAglM > 0 && guidance.wheelAglM < 16 && vy < 0 && state.pitchDeg > 1.5) {
-    const ge = 1 - smooth01(guidance.wheelAglM, 0, 16);
-    vy += ge * Math.min(1.6, -vy * 0.42);
+  // Subtle ground effect cushion within 14 m over a runway during landing flare (never pushes vy upward)
+  if (guidance && guidance.overRunway && guidance.wheelAglM > 0 && guidance.wheelAglM < 14 && vy < -0.7 && state.pitchDeg > 1.5) {
+    const ge = 1 - smooth01(guidance.wheelAglM, 0, 14);
+    vy = Math.min(-0.65, vy + ge * Math.min(1.1, -vy * 0.3));
   }
 
   const minX = bounds[0] + AIRLINER_BOUNDS_MARGIN;
@@ -1007,57 +1050,80 @@ export function stepAirlinerFlight(
   state.z = clamp(state.z - Math.cos(yawRad) * vHoriz * dt, minZ, maxZ);
   state.y = Math.min(AIRLINER_CEILING, state.y + vy * dt);
 
-  // Check runway contact vs terrain/building safety floor
+  // Check runway / airfield contact vs terrain/building safety floor
   const gAfter = findBestRunwayGuidance(state, groundHeight, state.activeRunwayId);
+  const onAirfield = inAirportClearing(state.x, state.z);
   const surfHere = surfaceHeight(state.x, state.z);
+  const groundHere = groundHeight(state.x, state.z);
   const isOverRunway = Boolean(gAfter && gAfter.overRunway);
-  const runwayDeckY = gAfter ? gAfter.deckY : surfHere;
-  state.wheelAgl = isOverRunway
-    ? Math.max(0, state.y - (runwayDeckY + AIRLINER_GEAR_HEIGHT))
-    : Math.max(0, state.y - (surfHere + AIRLINER_GEAR_HEIGHT));
+  const runwayDeckY = gAfter ? gAfter.deckY : groundHere + 0.45;
+  const closeFinal = Boolean(gAfter && gAfter.inApproachCone && gAfter.distToThresholdM < 1500);
+  const refSurface = isOverRunway ? runwayDeckY : onAirfield || closeFinal ? groundHere + 0.45 : surfHere;
+  state.wheelAgl = Math.max(0, state.y - (refSurface + AIRLINER_GEAR_HEIGHT));
 
-  // Gear warning when low on approach with gear retracted
-  state.gearWarning =
-    Boolean(gAfter && gAfter.inApproachCone && gAfter.distToThresholdM < 2200 && state.wheelAgl < 150 && !state.gearDown);
+  // Gear warning when low on approach or over airfield with gear retracted
+  state.gearWarning = Boolean(
+    ((gAfter && gAfter.inApproachCone && gAfter.distToThresholdM < 2200) || onAirfield) &&
+      state.wheelAgl < 150 &&
+      !state.gearDown,
+  );
 
-  if (isOverRunway && gAfter && state.y <= gAfter.deckY + AIRLINER_GEAR_HEIGHT + 0.15 && vy <= 0.5) {
+  const canLandHere = isOverRunway || (onAirfield && (!gAfter || gAfter.alongM >= -70));
+  const landDeckY = isOverRunway && gAfter ? gAfter.deckY : groundHere + 0.45;
+  const landLabel = gAfter ? gAfter.runway.label : 'AIRFIELD';
+  const landAcross = gAfter ? Math.abs(gAfter.acrossM) : 0;
+  const landAlong = gAfter ? gAfter.alongM : 0;
+
+  if (canLandHere && state.y <= landDeckY + AIRLINER_GEAR_HEIGHT + 0.35 && vy <= 1.2) {
     const sinkMps = Math.max(0, -vy);
-    const gearReady = state.gearDeploy > 0.72;
-    const report = classifyTouchdown(sinkMps, Math.abs(gAfter.acrossM), gAfter.alongM, gAfter.runway.label, gearReady);
+    const gearReady = state.gearDeploy > 0.55 || (state.gearDown && state.gearDeploy > 0.4);
+    const report = classifyTouchdown(sinkMps, landAcross, landAlong, landLabel, gearReady);
     state.touchdown = report;
-    if (!gearReady || sinkMps > 5.8) {
-      // Go-around cushion: never clip into runway on gear-up or extreme impact
-      state.y = gAfter.deckY + AIRLINER_GEAR_HEIGHT + 4.5;
+    if (!gearReady) {
+      // Go-around cushion ONLY when landing gear is retracted: never clip fuselage into runway
+      state.y = landDeckY + AIRLINER_GEAR_HEIGHT + 4.5;
       state.pitchDeg = Math.max(state.pitchDeg, 8);
       state.throttle = Math.max(state.throttle, 0.9);
       state.gearDown = true;
       vy = Math.max(3.5, Math.abs(vy) * 0.4);
     } else {
-      // Touchdown! Enter rollout
-      state.y = gAfter.deckY + AIRLINER_GEAR_HEIGHT;
+      // Touchdown! Always enter rollout cleanly when landing gear is down (never bounce player back into sky)
+      state.y = landDeckY + AIRLINER_GEAR_HEIGHT + 0.14;
       state.phase = 'rollout';
       state.justTouchedDown = true;
+      if (gAfter) state.activeRunwayId = gAfter.runway.runwayId;
       state.throttle = 0;
       state.spoilers = 0.25;
-      state.gearSquat = clamp(0.35 + sinkMps * 0.16, 0.35, 1.0);
-      state.bankDeg *= 0.35;
-      state.runwayRemainingM = Math.max(0, gAfter.runway.length - gAfter.alongM);
+      state.gearSquat = clamp(0.35 + sinkMps * 0.14, 0.35, 1.0);
+      state.bankDeg *= 0.25;
+      state.pitchDeg = clamp(state.pitchDeg, -1, 6);
+      state.runwayRemainingM = gAfter ? Math.max(0, gAfter.runway.length - gAfter.alongM) : 1200;
       vy = 0;
     }
-  } else if (!isOverRunway) {
-    // Prevent clipping through terrain or buildings outside runways (smooth pull-up cushion)
-    const look = Math.max(90, state.speed * 1.4);
-    const aheadSurf = surfaceHeight(state.x + Math.sin(yawRad) * look, state.z - Math.cos(yawRad) * look);
-    const minAllowedY = Math.max(surfHere, aheadSurf - 18) + AIRLINER_MIN_CLEARANCE;
-    if (state.y < minAllowedY + 28 && !(gAfter && gAfter.inApproachCone && gAfter.distToThresholdM < 900)) {
-      const cushion = 1 - smooth01(state.y - minAllowedY, 0, 28);
-      state.pitchDeg = Math.max(state.pitchDeg, cushion * 12);
-    }
-    const hardFloor = surfHere + (gAfter && gAfter.inApproachCone && gAfter.distToThresholdM < 900 ? 8 : AIRLINER_MIN_CLEARANCE);
-    if (state.y < hardFloor) {
-      state.y = hardFloor;
-      if (state.pitchDeg < 4) state.pitchDeg = 4;
-      vy = Math.max(0, vy);
+  } else if (!canLandHere) {
+    if (closeFinal) {
+      // Inside final approach corridor right before threshold: never kick nose up into a bounce;
+      // gently keep wheels clear of ground until reaching the runway deck.
+      const corridorFloor = groundHere + AIRLINER_GEAR_HEIGHT + 1.2;
+      if (state.y < corridorFloor) {
+        state.y = corridorFloor;
+        vy = Math.max(-0.5, vy);
+      }
+    } else {
+      // Prevent clipping through terrain or buildings outside airports (smooth pull-up cushion)
+      const look = Math.max(90, state.speed * 1.4);
+      const aheadSurf = surfaceHeight(state.x + Math.sin(yawRad) * look, state.z - Math.cos(yawRad) * look);
+      const minAllowedY = Math.max(surfHere, aheadSurf - 18) + AIRLINER_MIN_CLEARANCE;
+      if (state.y < minAllowedY + 28) {
+        const cushion = 1 - smooth01(state.y - minAllowedY, 0, 28);
+        state.pitchDeg = Math.max(state.pitchDeg, cushion * 12);
+      }
+      const hardFloor = surfHere + AIRLINER_MIN_CLEARANCE;
+      if (state.y < hardFloor) {
+        state.y = hardFloor;
+        if (state.pitchDeg < 4) state.pitchDeg = 4;
+        vy = Math.max(0, vy);
+      }
     }
   }
 

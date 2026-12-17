@@ -326,7 +326,7 @@ const kuasGalleryHref =
       <span class="flight-inst-item"><small data-inst-vsi-lbl>{en ? 'V/S' : '昇降'}</small><strong class="num" data-inst-vsi>-700 fpm</strong></span>
       <span class="flight-warn-badge is-danger" data-inst-stall hidden>{en ? 'STALL' : '失速注意'}</span>
       <span class="flight-warn-badge is-amber" data-inst-gear-warn hidden>{en ? 'GEAR' : '脚未展開'}</span>
-      <span class="flight-warn-badge is-info" data-inst-loading hidden>{en ? 'Loading Itami…' : '伊丹空港を準備中…'}</span>
+      <span class="flight-warn-badge is-info" data-inst-loading hidden>{en ? 'Loading Itami & surroundings…' : '伊丹空港と周辺の街並みを読み込み中…'}</span>
     </div>
     <div class="flight-ils-row" data-flight-ils hidden>
       <span class="flight-rwy-tag num" data-inst-rwy>ITM 32L · 3.5 km</span>
@@ -493,6 +493,14 @@ const kuasGalleryHref =
           <button type="button" data-quality-preset="light" aria-pressed="false">{en ? 'Light' : '軽量'}</button>
           <button type="button" data-quality-preset="standard" aria-pressed="false">{en ? 'Standard' : '標準'}</button>
           <button type="button" data-quality-preset="high" aria-pressed="false">{en ? 'High' : '高画質'}</button>
+        </div>
+      </div>
+      <div class="sky-sound" data-sound-control>
+        <span class="sky-sound-label" data-sound-label>{en ? 'Sound' : 'サウンド'}</span>
+        <div class="sky-sound-pills" role="group" aria-label={en ? 'Sound settings' : 'サウンド設定'}>
+          <button type="button" data-sound-mode="off" aria-pressed="false">{en ? 'Off' : 'OFF'}</button>
+          <button type="button" data-sound-mode="soft" aria-pressed="false">{en ? 'Soft' : '控えめ'}</button>
+          <button type="button" data-sound-mode="on" aria-pressed="true">{en ? 'On' : 'ON'}</button>
         </div>
       </div>
     </aside>
@@ -1093,13 +1101,14 @@ const kuasGalleryHref =
   .sky-weather-pills button[aria-pressed='true'] { background: var(--sketch-active-bg); border-color: var(--sketch-accent); color: var(--sketch-accent); }
   .sky-weather-pills button:disabled { opacity: .45; cursor: default; }
   .sky-weather-pills button:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
-  .sky-quality { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1.5px dashed color-mix(in srgb, var(--sketch-stroke) 35%, transparent); font-size: 11px; font-weight: 600; color: var(--sketch-ink); }
-  .sky-quality-label { flex: none; }
+  .sky-quality, .sky-sound { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1.5px dashed color-mix(in srgb, var(--sketch-stroke) 35%, transparent); font-size: 11px; font-weight: 600; color: var(--sketch-ink); }
+  .sky-quality-label, .sky-sound-label { flex: none; }
   .sky-quality-pills { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; flex: 1; max-width: 204px; }
-  .sky-quality-pills button { appearance: none; min-height: 28px; padding: 3px 4px; border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 45%, transparent); border-radius: var(--sketch-radius-chip); background: var(--sketch-fill); color: var(--sketch-ink); font: 700 10.5px/1 var(--body); cursor: pointer; touch-action: manipulation; white-space: nowrap; transition: background-color .18s, border-color .18s, color .18s; }
-  .sky-quality-pills button:hover { background: var(--sketch-fill-hover); border-color: var(--sketch-accent); }
-  .sky-quality-pills button[aria-pressed='true'] { background: var(--sketch-active-bg); border-color: var(--sketch-accent); color: var(--sketch-accent); }
-  .sky-quality-pills button:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
+  .sky-sound-pills { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; flex: 1; max-width: 204px; }
+  .sky-quality-pills button, .sky-sound-pills button { appearance: none; min-height: 28px; padding: 3px 4px; border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 45%, transparent); border-radius: var(--sketch-radius-chip); background: var(--sketch-fill); color: var(--sketch-ink); font: 700 10.5px/1 var(--body); cursor: pointer; touch-action: manipulation; white-space: nowrap; transition: background-color .18s, border-color .18s, color .18s; }
+  .sky-quality-pills button:hover, .sky-sound-pills button:hover { background: var(--sketch-fill-hover); border-color: var(--sketch-accent); }
+  .sky-quality-pills button[aria-pressed='true'], .sky-sound-pills button[aria-pressed='true'] { background: var(--sketch-active-bg); border-color: var(--sketch-accent); color: var(--sketch-accent); }
+  .sky-quality-pills button:focus-visible, .sky-sound-pills button:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
   .explore-toggle:hover:not(:disabled), .ride-toggle:hover:not(:disabled), .explore-help:hover:not(:disabled), .cinema-toggle:hover:not(:disabled) {
     background: var(--sketch-fill-hover);
     border-color: var(--sketch-accent);
@@ -1320,7 +1329,7 @@ const kuasGalleryHref =
   .no-3d .views, .no-3d .spot-nav { display: none; }
   .no-3d .time-control, .no-3d .season-picker, .no-3d .season-pills { display: none; }
   .no-3d .sky-weather { display: none; }
-  .no-3d .sky-quality { display: none; }
+  .no-3d .sky-quality, .no-3d .sky-sound { display: none; }
   .no-3d .sky-date-picker, .no-3d .sky-mode-row { display: none; }
   .no-3d .live-weather-meta { display: none; }
   .no-3d .cinema-toggle { display: none; }
@@ -2989,6 +2998,10 @@ const kuasGalleryHref =
     .hero.is-sky-open .sky-chip .sky-weather-pills { gap: 4px; }
     .hero.is-sky-open .sky-chip .sky-weather-pills button { min-height: 31px; padding: 3px 4px; font-size: 11px; }
     :global(html[lang='en']) .hero.is-sky-open .sky-chip .sky-weather-pills button { font-size: 10px; }
+    .hero.is-sky-open .sky-chip .sky-quality,
+    .hero.is-sky-open .sky-chip .sky-sound { margin-top: 6px; padding-top: 6px; }
+    .hero.is-sky-open .sky-chip .sky-quality-pills button,
+    .hero.is-sky-open .sky-chip .sky-sound-pills button { min-height: 30px; }
 
     .spot-return,
     .spot-records {

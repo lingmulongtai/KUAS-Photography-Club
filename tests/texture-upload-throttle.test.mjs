@@ -65,6 +65,10 @@ test('selectRegionalPhotoSchedule throttles sheet rebuilds during bird flight an
   const highBird = selectRegionalPhotoSchedule({ birdFlying: true, altitudeM: 260 });
   assert.equal(highBird.skipClose, true, 'high-altitude bird flight avoids close-sheet churn');
 
+  const approach = selectRegionalPhotoSchedule({ birdFlying: true, approach: true, altitudeM: 260 });
+  assert.equal(approach.skipClose, false, 'airliner runway approach keeps close-up orthophotos active');
+  assert.ok(approach.debounceSec <= 0.25 && approach.minIntervalSec <= 1.0);
+
   const fastPan = selectRegionalPhotoSchedule({ birdFlying: false, speedMps: 40, altitudeM: 100 });
   assert.ok(fastPan.debounceSec > 0.12);
   assert.ok(fastPan.minIntervalSec > 0);

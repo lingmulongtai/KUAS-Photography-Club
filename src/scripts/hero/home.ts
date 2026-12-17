@@ -16,6 +16,7 @@ import { enhanceSelect } from './custom-select';
 import type { AltitudePreset } from './free-explore';
 import { BIRD_SPEED_DEFAULT, clampBirdSpeed } from './bird-flight';
 import { parseWeatherChoice, WEATHER_STORAGE_KEY, type WeatherChoice } from './cloud-weather';
+import { parseSoundMode, SOUND_STORAGE_KEY, type SoundMode } from './hero-audio';
 import type { TourRect } from './map-tour';
 import { isHeroTourStep } from '../site-tour';
 import { connectHeroTour, type HeroTourHandle } from '../site-tour-runtime';
@@ -164,6 +165,39 @@ export async function startHome(driver?: SceneDriver) {
     demo?.setQualityPreset(qualityPreset);
   };
   qualityButtons.forEach((btn) => btn.addEventListener('click', () => applyQualityPreset(parseQualityPreset(btn.dataset.qualityPreset))));
+  let soundMode: SoundMode = 'on';
+  try { soundMode = parseSoundMode(localStorage.getItem(SOUND_STORAGE_KEY)); } catch { /* Storage is optional. */ }
+  const soundLabel = hero.querySelector<HTMLElement>('[data-sound-label]');
+  const soundGroup = hero.querySelector<HTMLElement>('.sky-sound-pills');
+  const soundButtons = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-sound-mode]'));
+  const syncSoundUi = () => {
+    if (soundLabel) soundLabel.textContent = en ? 'Sound' : 'サウンド';
+    soundGroup?.setAttribute('aria-label', en ? 'Sound settings' : 'サウンド設定');
+    const labels: Record<SoundMode, string> = en
+      ? { off: 'Off', soft: 'Soft', on: 'On' }
+      : { off: 'OFF', soft: '控えめ', on: 'ON' };
+    for (const btn of soundButtons) {
+      const m = parseSoundMode(btn.dataset.soundMode);
+      btn.textContent = labels[m];
+      btn.setAttribute('aria-pressed', String(m === soundMode));
+    }
+  };
+  syncSoundUi();
+  const applySoundMode = (next: SoundMode, preview = false) => {
+    soundMode = parseSoundMode(next);
+    syncSoundUi();
+    try {
+      if (soundMode === 'on') localStorage.removeItem(SOUND_STORAGE_KEY);
+      else localStorage.setItem(SOUND_STORAGE_KEY, soundMode);
+    } catch { /* Preference still applies to this visit. */ }
+    demo?.setSoundMode(soundMode, preview);
+  };
+  soundButtons.forEach((btn) =>
+    btn.addEventListener('click', (e) => {
+      applySoundMode(parseSoundMode(btn.dataset.soundMode), true);
+      if (birdActive && e.detail > 0) btn.blur();
+    }),
+  );
   const exploreGuide=hero.querySelector<HTMLElement>('.explore-guide')!;
   const exploreHelp=hero.querySelector<HTMLButtonElement>('.explore-help')!;
   const exploreHelpLabel=exploreHelp.querySelector<HTMLElement>('[data-explore-help-label]');
@@ -871,7 +905,7 @@ export async function startHome(driver?: SceneDriver) {
         hard: en ? 'Hard Landing' : 'ハードランディング',
         rough: !td.gearWasDown
           ? (en ? 'Gear Up — Go Around!' : '脚未展開 — やり直し')
-          : (en ? 'Too Steep — Go Around' : '進入過大 — やり直し'),
+          : (en ? 'Firm Touchdown' : 'ハード着陸（強め）'),
       } as const;
       setText(tdGradeEl, gradeMap[td.grade]);
       if (tdMetaEl) {
@@ -916,7 +950,7 @@ export async function startHome(driver?: SceneDriver) {
     if (instVsiLbl) instVsiLbl.textContent = en ? 'V/S' : '昇降';
     if (instStall) instStall.textContent = en ? 'STALL' : '失速注意';
     if (instGearWarn) instGearWarn.textContent = en ? 'GEAR' : '脚未展開';
-    if (instLoading) instLoading.textContent = en ? 'Loading Itami…' : '伊丹空港を準備中…';
+    if (instLoading) instLoading.textContent = en ? 'Loading Itami & surroundings…' : '伊丹空港と周辺の街並みを読み込み中…';
     if (flightTakeoffBtn) flightTakeoffBtn.textContent = en ? 'Take off' : '離陸する';
     if (itamiRetryBtn) itamiRetryBtn.textContent = en ? 'Retry Itami' : 'もう一度伊丹に着陸';
     renderFlightHud(lastFlightSnap);
@@ -1454,6 +1488,7 @@ export async function startHome(driver?: SceneDriver) {
         cloudTravelMinutes: () => sky.clouds(performance.now()),
         quality: resolvedQuality,
         qualityPreset,
+        soundMode,
         lang: en?'en':'ja',
         trips: JSON.parse(stage.dataset.trips ?? '[]'),
         get reducedMotion() { return motion.matches; },
@@ -2067,6 +2102,7 @@ export async function startHome(driver?: SceneDriver) {
     showTimeStatus(shown());
     syncLiveWeatherUi();
     syncQualityUi();
+    syncSoundUi();
     demo?.invalidateLabels?.();
   });
 
