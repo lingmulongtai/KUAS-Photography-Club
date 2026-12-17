@@ -177,6 +177,9 @@ export function createWaterReflection(
   let lastSunCheckAt = -Infinity;
   let runtimeScale = 0.5;
   let runtimeMaxWidth = 960;
+  let budgetEnabled = true;
+  let planarStale = false;
+  let fadeIn = false;
 
   const ensureTarget = (w: number, h: number) => {
     if (target && targetW === w && targetH === h) return target;
@@ -203,8 +206,11 @@ export function createWaterReflection(
       if (obj) waterObjects.delete(obj);
     },
     setBudget(scale: number, maxWidth = 960) {
-      if (Number.isFinite(scale) && scale > 0) runtimeScale = Math.max(0.25, Math.min(0.85, scale));
-      if (Number.isFinite(maxWidth) && maxWidth > 0) runtimeMaxWidth = Math.max(320, Math.min(1600, Math.round(maxWidth)));
+      const hasScale = Number.isFinite(scale) && scale > 0;
+      const hasWidth = Number.isFinite(maxWidth) && maxWidth > 0;
+      budgetEnabled = hasScale && hasWidth;
+      if (hasScale) runtimeScale = Math.max(0.25, Math.min(0.85, scale));
+      if (hasWidth) runtimeMaxWidth = Math.max(320, Math.min(1600, Math.round(maxWidth)));
     },
     update(
       camera: THREE.PerspectiveCamera,
@@ -245,9 +251,12 @@ export function createWaterReflection(
         lastFwdZ = _fwd.z;
       }
 
-      if (!shouldRenderPlanarReflection({ enabled, quality, birdFlying, hasSite: Boolean(picked) })) {
+      const planarEnabled = enabled && budgetEnabled;
+      if (!shouldRenderPlanarReflection({ enabled: planarEnabled, quality, birdFlying, hasSite: Boolean(picked) })) {
+        planarStale = true;
+        if (birdFlying || !planarEnabled) fadeIn = true;
         // Cross-fade smoothly into procedural environment/sky reflection without rendering a second pass.
-        if (birdFlying && target && picked && env.uPlanarMix.value > 0.01) {
+        if (target && picked && (birdFlying || !planarEnabled) && env.uPlanarMix.value > 0.01) {
           env.uPlanarMix.value = Math.max(0, env.uPlanarMix.value - 0.12);
           if (env.uPlanarMix.value <= 0.01) {
             env.uPlanarMix.value = 0;
@@ -261,10 +270,11 @@ export function createWaterReflection(
         return;
       }
 
+      const prevMix = env.uPlanarMix.value;
       const maxH = Math.max(180, Math.round((runtimeMaxWidth * 9) / 16));
       const rtW = Math.max(160, Math.min(runtimeMaxWidth, Math.round(width * pixelRatio * runtimeScale)));
       const rtH = Math.max(90, Math.min(maxH, Math.round(height * pixelRatio * runtimeScale)));
-      const needRender = !target || targetW !== rtW || targetH !== rtH || camMoved || sunMoved || siteId !== lastSiteId || frameCount % 6 === 0;
+      const needRender = planarStale || !target || targetW !== rtW || targetH !== rtH || camMoved || sunMoved || siteId !== lastSiteId || frameCount % 6 === 0;
       const rt = ensureTarget(rtW, rtH);
       const planeY = picked!.site.y;
 
@@ -329,19 +339,29 @@ export function createWaterReflection(
         lastFwdY = _fwd.y;
         lastFwdZ = _fwd.z;
         lastSiteId = siteId;
+        planarStale = false;
         env.uPlanarVP.value.multiplyMatrices(_virtualCam.projectionMatrix, _virtualCam.matrixWorldInverse);
       }
 
+      const targetMix = picked!.site.maxMix * picked!.weight;
       env.uPlanarTex.value = rt.texture;
       env.uPlanarPlaneY.value = planeY;
       env.uPlanarTol.value = picked!.site.heightTol;
-      env.uPlanarMix.value = picked!.site.maxMix * picked!.weight;
+      if (fadeIn) {
+        const nextMix = Math.min(targetMix, prevMix + 0.12);
+        env.uPlanarMix.value = nextMix;
+        if (nextMix >= targetMix - 1e-4) fadeIn = false;
+      } else {
+        env.uPlanarMix.value = targetMix;
+      }
     },
     invalidate() {
       target?.dispose();
       target = null;
       targetW = 0;
       targetH = 0;
+      planarStale = false;
+      fadeIn = false;
       env.uPlanarMix.value = 0;
       env.uPlanarTex.value = EMPTY_PLANAR_TEX;
       lastCamX = NaN;

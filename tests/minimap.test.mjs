@@ -288,3 +288,81 @@ test('minimap paces continuous motion to ~20 Hz, skips sub-pixel deltas, and avo
   assert.ok(paints <= 22, `paced continuous follow should paint <= 22 times/sec (got ${paints})`);
   map.destroy();
 });
+
+test('minimap hides .minimap-place pill initially and over open water where no place resolves', async (t) => {
+  const ctx = new Proxy({}, { get: () => () => {} });
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ width: 160, height: 160 }),
+  };
+  const placeEl = { hidden: false, style: { display: '' } };
+  const primaryEl = { textContent: '' };
+  const secondaryEl = { textContent: '', hidden: true };
+  const toggleBtn = {
+    setAttribute() {},
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector: (sel) => (sel === 'canvas' ? canvas : null),
+  };
+  const container = {
+    classList: { toggle() {} },
+    dataset: {},
+    setAttribute() {},
+    querySelector(sel) {
+      if (sel === '.minimap-place') return placeEl;
+      if (sel === '[data-minimap-primary]') return primaryEl;
+      if (sel === '[data-minimap-secondary]') return secondaryEl;
+      if (sel === '[data-minimap-toggle]') return toggleBtn;
+      return null;
+    },
+  };
+
+  const original = Object.fromEntries(['window', 'requestAnimationFrame', 'cancelAnimationFrame', 'fetch'].map((k) => [k, globalThis[k]]));
+  let map = null;
+  t.after(() => {
+    map?.destroy();
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  });
+  globalThis.window = { devicePixelRatio: 1 };
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.fetch = async () => new Response(JSON.stringify(rawData), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+
+  map = mountMinimap(container);
+
+  // Empty on mount -> pill stays hidden so no floating blank white box appears.
+  assert.equal(placeEl.hidden, true);
+  assert.equal(placeEl.style.display, 'none');
+
+  // Reveal and wait for minimap.json to decode.
+  const tower = toLocal(34.9875572, 135.7593223);
+  map.update({ x: tower.x, z: tower.z, headingDeg: 0 });
+  map.setVisible(true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(primaryEl.textContent, '京都タワー');
+  assert.equal(placeEl.hidden, false);
+  assert.equal(placeEl.style.display, '');
+
+  // Over open water in Osaka Bay where no spot/municipality/prefecture matches -> pill hides cleanly.
+  const openBay = toLocal(34.55, 135.25);
+  assert.equal(resolvePlaceName(openBay.x, openBay.z, minimapData, 'ja').kind, 'none');
+  map.update({ x: openBay.x, z: openBay.z, headingDeg: 90 });
+  assert.equal(primaryEl.textContent, '');
+  assert.equal(secondaryEl.textContent, '');
+  assert.equal(placeEl.hidden, true);
+  assert.equal(placeEl.style.display, 'none');
+
+  // Returning to land restores the pill immediately.
+  map.update({ x: tower.x, z: tower.z, headingDeg: 180 });
+  assert.equal(primaryEl.textContent, '京都タワー');
+  assert.equal(placeEl.hidden, false);
+  assert.equal(placeEl.style.display, '');
+});

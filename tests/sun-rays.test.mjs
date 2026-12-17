@@ -286,3 +286,95 @@ test('sun-ray pass locks to sky uSunDir and uCloudWind without shadow-lag delay 
   h.readBuffer.dispose();
   h.writeBuffer.dispose();
 });
+
+test('sun-ray pass smoothly fades out/in across budget tier changes and skips immediately when immediate=true', (t) => {
+  const origPerf = globalThis.performance;
+  let nowMs = 1000;
+  globalThis.performance = { now: () => nowMs };
+  t.after(() => { globalThis.performance = origPerf; });
+
+  // Initial tier-0 / light startup with immediate=true snaps uBudgetFade to 0 and skips all offscreen passes.
+  const cold = setup(1);
+  cold.rays.pass.setSize(1440, 900);
+  cold.rays.setBudget(false, 0, true);
+  assert.equal(cold.rays.rayMesh.material.uniforms.uBudgetFade.value, 0);
+  cold.rays.pass.render(cold.renderer, cold.writeBuffer, cold.readBuffer);
+  assert.equal(cold.renders.length, 0);
+  assert.equal(cold.stats().fboChecks, 0);
+
+  // Promoting from tier 0 -> tier 1 smoothly fades rays back in (~1.1 s) instead of popping in 1 frame.
+  cold.rays.setBudget(true, 0.36);
+  nowMs += 50;
+  cold.rays.pass.render(cold.renderer, cold.writeBuffer, cold.readBuffer);
+  const firstInFade = cold.rays.rayMesh.material.uniforms.uBudgetFade.value;
+  assert.ok(firstInFade > 0 && firstInFade < 0.1, `expected gradual fade-in on frame 1, got ${firstInFade}`);
+  assert.equal(cold.renders.length, 2);
+  assert.deepEqual(cold.rays.compositeMesh.material.uniforms.uRayRes.value.toArray(), [518, 324]);
+
+  let prevFade = firstInFade;
+  for (let i = 0; i < 24; i++) {
+    nowMs += 50;
+    cold.rays.pass.render(cold.renderer, cold.writeBuffer, cold.readBuffer);
+    const cur = cold.rays.rayMesh.material.uniforms.uBudgetFade.value;
+    assert.ok(cur >= prevFade, `fade-in should be monotonic (${cur} < ${prevFade})`);
+    prevFade = cur;
+  }
+  assert.equal(cold.rays.rayMesh.material.uniforms.uBudgetFade.value, 1);
+
+  cold.rays.dispose();
+  cold.readBuffer.dispose();
+  cold.writeBuffer.dispose();
+
+  // Live tier 1 -> tier 0 fades out smoothly while preserving positive scale, then stops rendering completely.
+  const live = setup(1);
+  const frag = live.rays.rayMesh.material.fragmentShader;
+  assert.match(frag, /uniform\s+float\s+uBudgetFade\s*;/);
+  assert.match(frag, /uBudgetFade\s*<=\s*1e-4/);
+  assert.match(frag, /\*\s*motionFade\s*\*\s*uBudgetFade\s*;/);
+
+  live.rays.pass.setSize(1440, 900);
+  live.rays.setBudget(true, 0.45);
+  nowMs = 5000;
+  live.rays.pass.render(live.renderer, live.writeBuffer, live.readBuffer);
+  assert.equal(live.renders.length, 2);
+  assert.equal(live.rays.rayMesh.material.uniforms.uBudgetFade.value, 1);
+  const prevRes = live.rays.compositeMesh.material.uniforms.uRayRes.value.toArray();
+
+  // After a stale >0.25 s pause, first fade step clamps to a single 16 ms frame (0.016 * 0.9 = 0.0144).
+  live.rays.setBudget(false, 0);
+  nowMs += 2000;
+  live.rays.pass.render(live.renderer, live.writeBuffer, live.readBuffer);
+  const afterStaleStep = live.rays.rayMesh.material.uniforms.uBudgetFade.value;
+  assert.ok(Math.abs(afterStaleStep - (1 - 0.016 * 0.9)) < 1e-6, `expected stale step ~0.9856, got ${afterStaleStep}`);
+  assert.equal(live.renders.length, 4, 'still renders while fading down');
+  assert.deepEqual(live.rays.compositeMesh.material.uniforms.uRayRes.value.toArray(), prevRes, 'retains prior positive scale during fade-out');
+
+  let prevOut = afterStaleStep;
+  for (let i = 0; i < 25; i++) {
+    nowMs += 50;
+    live.rays.pass.render(live.renderer, live.writeBuffer, live.readBuffer);
+    const cur = live.rays.rayMesh.material.uniforms.uBudgetFade.value;
+    assert.ok(cur <= prevOut, `fade-out should be monotonic (${cur} > ${prevOut})`);
+    prevOut = cur;
+  }
+  assert.equal(live.rays.rayMesh.material.uniforms.uBudgetFade.value, 0);
+  const rendersAtZero = live.renders.length;
+
+  // Sustained tier 0 performs zero offscreen ray passes.
+  for (let i = 0; i < 5; i++) {
+    nowMs += 50;
+    live.rays.pass.render(live.renderer, live.writeBuffer, live.readBuffer);
+  }
+  assert.equal(live.renders.length, rendersAtZero);
+
+  // restored() resets lastRenderMs so a resumed fade uses the clean 0.016 s first step.
+  live.rays.restored();
+  live.rays.setBudget(true, 0.36);
+  nowMs += 100;
+  live.rays.pass.render(live.renderer, live.writeBuffer, live.readBuffer);
+  assert.ok(Math.abs(live.rays.rayMesh.material.uniforms.uBudgetFade.value - 0.016 * 0.9) < 1e-6);
+
+  live.rays.dispose();
+  live.readBuffer.dispose();
+  live.writeBuffer.dispose();
+});
