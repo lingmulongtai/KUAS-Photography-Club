@@ -583,17 +583,15 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       }))
       .filter(entry => entry.dist <= radiusM)
       .sort((a, b) => a.dist - b.dist)
-      .slice(0, 4);
+      .slice(0, 2);
 
     for (const { state, dist } of targets) {
       state.distance = Math.min(state.distance, dist);
     }
 
-    const patchJobs = targets.map(({ state }) =>
-      startPatchLoad(state, () => stillNeeded() || state.distance <= activeUnload),
-    );
     const coveredZoom = districts(focusX, focusZ, now);
     const insideLegacy = legacy.some(b => boxDistance(focusX, focusZ, b) === 0);
+    // Kick off orthophotos alongside the immediately covering ground patches so z15+z16 imagery uploads promptly.
     const photoJob = !insideLegacy
       ? photos.preload(focusX, focusZ, Math.min(Math.max(40, y - ground(focusX, focusZ)), 180), now, {
           radius: budget.photoRadius,
@@ -603,6 +601,9 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
           prefetch: true,
         })
       : Promise.resolve();
+    const patchJobs = targets.map(({ state }) =>
+      startPatchLoad(state, () => stillNeeded() || state.distance <= activeUnload),
+    );
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {

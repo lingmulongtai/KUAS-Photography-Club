@@ -582,7 +582,6 @@ export function createHero(
   let activeRegionBox:Box|null=null;
   let regionalCity:Awaited<ReturnType<typeof import('./regional-city').regionalCity>>|undefined;
   let regionalCityPromise:Promise<Awaited<ReturnType<typeof import('./regional-city').regionalCity>>|undefined>|null=null;
-  let osakaEnsemblesPromise:Promise<void>|null=null;
   const expoAnchor=toLocal(EXPO.lat,EXPO.lon);
   let expo:ReturnType<typeof import('./regional-expo').expoGrounds>|undefined;
   const prepareWithPriority = (object: THREE.Object3D, priority: WarmupPriority = 'normal') => Promise.all([
@@ -2314,7 +2313,7 @@ export function createHero(
         // Wait for any active camera flight to finish before building distant Kansai water, airports
         // and Osaka/Nara landmarks so the flight animation itself stays free of background geometry churn.
         const waitForFlight = async () => { while (flight) await nextAnimationFrame(); };
-        osakaEnsemblesPromise = (async()=>{
+        void (async()=>{
           await waitForFlight();
           if(biwaMesh)await biwaMesh.refitAsync(result.ground);
           const osakaWater=await osakaWaterSurface(env,terrain.uniforms,result.ground);
@@ -5184,16 +5183,14 @@ export function createHero(
           airlinerAssist,
           airlinerState?.cameraMode ?? 'chase',
         );
-        // Focus preload squarely across the Senrigawa final corridor and Itami 32L/32R terminal & runway complex.
-        const focusAlong = -450;
+        // Focus preload squarely across Itami 32L threshold, touchdown zone, terminals & Senrigawa approach.
+        const focusAlong = 250;
         const focusX = rwy.startX + rwy.ux * focusAlong;
         const focusZ = rwy.startZ + rwy.uz * focusAlong;
         const preloadBudget = adaptiveQuality.budget;
-        const withTimeout = (p: Promise<unknown>, ms: number) =>
-          Promise.race([p.catch(() => {}), new Promise<void>((resolve) => setTimeout(resolve, ms))]);
 
-        // Load Itami airport structures, covering terrain patches, z15+z16 orthophotos, Osaka water/landmarks,
-        // and nearby Toyonaka/Itami buildings & neighborhoods BEFORE teleporting the aircraft onto final!
+        // Load Itami airport structures, covering terrain patches, z15+z16 orthophotos, and nearby
+        // Toyonaka/Itami buildings & neighborhoods BEFORE teleporting the aircraft onto final!
         const preloadJobs: Promise<unknown>[] = [];
         if (regional) {
           preloadJobs.push(ensureAirports(regional.ground, 'high'));
@@ -5201,14 +5198,11 @@ export function createHero(
             regional.preloadArea(spawnState.x, spawnState.z, spawnState.y, preloadBudget, {
               focusX,
               focusZ,
-              radiusM: 18000,
-              timeoutMs: 8500,
+              radiusM: 7500,
+              timeoutMs: 6500,
               stillNeeded,
             }),
           );
-        }
-        if (osakaEnsemblesPromise) {
-          preloadJobs.push(withTimeout(osakaEnsemblesPromise, 6500));
         }
         const cityReadyPromise = regionalCity
           ? Promise.resolve(regionalCity)
@@ -5225,10 +5219,10 @@ export function createHero(
               { x: spawnState.x, y: spawnState.y, z: spawnState.z },
               preloadBudget,
               {
-                maxNearTiles: 10,
-                maxSkylineTiles: 4,
-                maxNeighborhoodTiles: 4,
-                timeoutMs: 8500,
+                maxNearTiles: 6,
+                maxSkylineTiles: 2,
+                maxNeighborhoodTiles: 2,
+                timeoutMs: 6500,
                 stillNeeded,
               },
             );
@@ -5603,8 +5597,14 @@ export function createHero(
         airlinerLastGuidance &&
         (airlinerLastGuidance.inApproachCone || airlinerLastGuidance.overRunway),
       );
+      const approachPhotoTarget = isAirlinerApproach && airlinerLastGuidance
+        ? {
+            x: airlinerLastGuidance.runway.startX + airlinerLastGuidance.runway.ux * 250,
+            z: airlinerLastGuidance.runway.startZ + airlinerLastGuidance.runway.uz * 250,
+          }
+        : undefined;
       if (!airlinerLoadingItami) {
-        regional?.update(camera.position.x,camera.position.z,camera.position.y,regionalTime,photoTarget,dirX,dirZ,budget,regionalDirection.y,birdFlying,isAirlinerApproach);
+        regional?.update(camera.position.x,camera.position.z,camera.position.y,regionalTime,photoTarget ?? approachPhotoTarget,dirX,dirZ,budget,regionalDirection.y,birdFlying,isAirlinerApproach);
         bayHandoff.value=regional?.bayHandoffReady()?1:0;
         const detailEye=flight&&flight.t>=0.48?flight.destCenter:(!exploring&&!birdFlying&&!rideCtrl?.active&&mode==='city'&&VIEW.orbit?VIEW.orbit.center:camera.position);
         if(regionalCity){

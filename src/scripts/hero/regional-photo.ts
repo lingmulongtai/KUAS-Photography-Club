@@ -201,8 +201,8 @@ function createTileCache(limit = 180) {
  * Keeps z16 (2.5 km wide at radius=2) across airport & landmark orbit altitudes (220–1650 m)
  * so wide sites stay sharp edge-to-edge instead of shrinking to a narrow 1.25 km z17 patch.
  */
-export function selectRegionalPhotoZoom(height: number, fast: boolean, maxZoom: 16 | 17, prefetch = false, z17MaxAlt = 220): number {
-  if (prefetch) return Math.min(maxZoom, 16);
+export function selectRegionalPhotoZoom(height: number, fast: boolean, maxZoom: 16 | 17, prefetch = false, z17MaxAlt = 220, approach = false): number {
+  if (prefetch || approach) return Math.min(maxZoom, 16);
   if (fast) return 15;
   if (height < z17MaxAlt) return maxZoom;
   if (height < 1650) return 16;
@@ -476,7 +476,7 @@ export function regionalPhoto(
       approach: options.approach,
     });
     const maxZoom = options.maxZoom ?? 17;
-    const closeZoom = selectRegionalPhotoZoom(height, now < fastUntil, maxZoom, !!options.prefetch, options.z17MaxAlt ?? 220);
+    const closeZoom = selectRegionalPhotoZoom(height, now < fastUntil, maxZoom, !!options.prefetch, options.z17MaxAlt ?? 220, !!options.approach);
     const coveredZoom = options.coveredZoom ?? 0;
 
     // 1. Always maintain a wide 5–7 km z15 mid-range backdrop unless a local district covers z15+.
@@ -513,10 +513,17 @@ export function regionalPhoto(
     now: number,
     options: RegionalPhotoOptions = {},
   ): Promise<void> => {
+    // Anchor velocity tracking to the preloaded destination so cutting from Kyoto to Itami
+    // never triggers the fast-pan (>750 m/s) safeguard and clears the preloaded z16 sheet.
+    lastX = x;
+    lastZ = z;
+    lastTime = now;
+    fastUntil = 0;
     const lon = ORIGIN.lon + x / M_PER_DEG_LON;
     const lat = ORIGIN.lat - z / M_PER_DEG_LAT;
-    const radius: RegionalPhotoRadius = options.radius ?? 2;
-    const midRadius: RegionalPhotoRadius = radius >= 3 ? 3 : 2;
+    const requestedRadius: RegionalPhotoRadius = options.radius ?? 2;
+    const radius: RegionalPhotoRadius = requestedRadius >= 2 ? 2 : 1;
+    const midRadius: RegionalPhotoRadius = 2;
     const maxZoom = options.maxZoom ?? 17;
     const closeZoom = Math.min(maxZoom, 16);
     const coveredZoom = options.coveredZoom ?? 0;

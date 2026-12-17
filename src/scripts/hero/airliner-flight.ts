@@ -367,8 +367,8 @@ export function evaluateRunwayGuidance(
   const localizerDots = clamp(locAngleDeg / 1.25, -2.5, 2.5);
   const headingErrDeg = wrapAngle180(pos.yawDeg - runway.headingDeg);
   const overRunway =
-    alongM >= -110 &&
-    alongM <= runway.length + 110 &&
+    alongM >= -70 &&
+    alongM <= runway.length + 90 &&
     Math.abs(acrossM) <= Math.max(runway.width * 1.35, 85);
   const inApproachCone =
     alongM >= -10000 &&
@@ -1068,7 +1068,7 @@ export function stepAirlinerFlight(
       !state.gearDown,
   );
 
-  const canLandHere = isOverRunway || onAirfield;
+  const canLandHere = isOverRunway || (onAirfield && (!gAfter || gAfter.alongM >= -70));
   const landDeckY = isOverRunway && gAfter ? gAfter.deckY : groundHere + 0.45;
   const landLabel = gAfter ? gAfter.runway.label : 'AIRFIELD';
   const landAcross = gAfter ? Math.abs(gAfter.acrossM) : 0;
