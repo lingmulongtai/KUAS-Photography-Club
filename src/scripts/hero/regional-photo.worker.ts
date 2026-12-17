@@ -7,6 +7,7 @@ interface ComposeRequest {
   cy: number;
   zoom: number;
   radius: 1 | 2 | 3;
+  tilePx?: number;
   cacheLimit?: number;
 }
 
@@ -19,7 +20,12 @@ type WorkerRequest = ComposeRequest | CancelRequest;
 
 const activeJobs = new Map<number, AbortController>();
 const blobCache = new Map<string, Blob | null>();
-let maxCacheEntries = 200;
+let maxCacheEntries = 360;
+
+function normalizeTilePx(value?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return TILE_PX;
+  return Math.max(64, Math.min(256, Math.round(value)));
+}
 
 function trimCache() {
   while (blobCache.size > maxCacheEntries) {
@@ -58,6 +64,7 @@ async function drawTile(
   ctx: OffscreenCanvasRenderingContext2D,
   destX: number,
   destY: number,
+  destPx: number,
   zoom: number,
   x: number,
   y: number,
@@ -65,14 +72,15 @@ async function drawTile(
 ): Promise<boolean> {
   let z = zoom, tx = x, ty = y;
   let sx = 0, sy = 0, sw = TILE_PX;
-  while (z >= 14) {
+  const minZoom = Math.min(14, zoom);
+  while (z >= minZoom) {
     if (signal.aborted) return false;
     const blob = await loadBlob(z, tx, ty, signal);
     if (blob) {
       if (signal.aborted) return false;
       const bitmap = await createImageBitmap(blob);
       try {
-        if (!signal.aborted) ctx.drawImage(bitmap, sx, sy, sw, sw, destX, destY, TILE_PX, TILE_PX);
+        if (!signal.aborted) ctx.drawImage(bitmap, sx, sy, sw, sw, destX, destY, destPx, destPx);
       } finally {
         bitmap.close();
       }
@@ -90,8 +98,8 @@ async function drawTile(
 }
 
 async function runCompose(req: ComposeRequest) {
-  if (typeof req.cacheLimit === 'number' && req.cacheLimit > 0) {
-    maxCacheEntries = Math.max(32, Math.round(req.cacheLimit));
+  if (typeof req.cacheLimit === 'number' && Number.isFinite(req.cacheLimit) && req.cacheLimit > 0) {
+    maxCacheEntries = Math.max(32, Math.min(500, Math.round(req.cacheLimit)));
     trimCache();
   }
   const controller = new AbortController();
@@ -99,8 +107,9 @@ async function runCompose(req: ComposeRequest) {
   activeJobs.set(req.id, controller);
 
   try {
+    const tilePx = normalizeTilePx(req.tilePx);
     const grid = req.radius * 2 + 1;
-    const size = grid * TILE_PX;
+    const size = grid * tilePx;
     const canvas = new OffscreenCanvas(size, size);
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('OffscreenCanvas 2d context unavailable');
@@ -120,12 +129,12 @@ async function runCompose(req: ComposeRequest) {
     async function workerLoop() {
       while (!signal.aborted && tiles.length) {
         const next = tiles.shift()!;
-        if (await drawTile(ctx!, next.x * TILE_PX, next.y * TILE_PX, req.zoom, west + next.x, north + next.y, signal)) {
+        if (await drawTile(ctx!, next.x * tilePx, next.y * tilePx, tilePx, req.zoom, west + next.x, north + next.y, signal)) {
           count++;
         }
       }
     }
-    const concurrency = req.radius >= 3 ? 6 : req.radius >= 2 ? 5 : 3;
+    const concurrency = req.radius >= 2 ? 6 : 4;
     await Promise.all(Array.from({ length: concurrency }, () => workerLoop()));
 
     if (signal.aborted) {
