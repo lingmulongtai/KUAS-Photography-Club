@@ -438,7 +438,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     return THREE.MathUtils.lerp(rim,h,THREE.MathUtils.smoothstep(d,0,600));
   };
 
-  const states=patches.map(p=>({patch:p,distance:Infinity,pending:false,retry:0,mesh:null as THREE.Mesh<THREE.BufferGeometry,THREE.ShaderMaterial>|null}));
+  const states=patches.map(p=>({patch:p,distance:Infinity,pending:false,pendingPromise:null as Promise<void>|null,retry:0,mesh:null as THREE.Mesh<THREE.BufferGeometry,THREE.ShaderMaterial>|null}));
   const uMidPhoto={value:null as THREE.Texture|null},uMidPhotoBox={value:new THREE.Vector4()},uMidPhotoMatch={value:0};
   const uClose={value:null as THREE.Texture|null},uCloseBox={value:new THREE.Vector4()},uCloseMatch={value:0};
   const uDistrict={value:null as THREE.Texture|null},uDistrictBox={value:new THREE.Vector4()};
@@ -485,8 +485,35 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
   let running=0,last= -Infinity;
   const fallbackBudget=regionalBudgetForTier(2);
   let activeUnload=fallbackBudget.groundUnload;
-  function update(x:number,z:number,y:number,now:number,destination?:{x:number;z:number},dirX=0,dirZ=0,budget:RegionalQualityBudget=fallbackBudget,dirY=-0.25,birdFlying=false) {
-    const minInterval = birdFlying ? 0.35 : 0.15;
+  function startPatchLoad(state:(typeof states)[number], keepPredicate?:()=>boolean):Promise<void>{
+    if(state.mesh)return Promise.resolve();
+    if(state.pending && state.pendingPromise)return state.pendingPromise;
+    state.pending=true;
+    running++;
+    const keep = keepPredicate ?? (() => state.distance <= activeUnload);
+    const job = loadTexture(state.patch.file,aniso).then(async photo=>{
+      if(!await preparePhoto(photo,keep)){photo.dispose();return;}
+      const geometry=await patchGeometry(state.patch.box,kyoto,ground,fine,keep);
+      if(!geometry){photo.dispose();return;}
+      const material=new THREE.ShaderMaterial({uniforms:{...env,...boundary,uPhoto:{value:photo},uMidPhoto,uMidPhotoBox,uMidPhotoMatch,uClose,uCloseBox,uCloseMatch,uGroundFar,uDistrict,uDistrictBox,uInset,uInsetBox,uKyotoBox,uCanopy,uCanopyBox,uCanopyOn},vertexShader,fragmentShader,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
+      const mesh=new THREE.Mesh(geometry,material);
+      mesh.layers.enable(SHADOW_LAYER);
+      await prepare(mesh);
+      if(!keep()){mesh.geometry.dispose();material.dispose();photo.dispose();return;}
+      if(uploadMesh)await uploadMesh(mesh,keep);
+      if(!keep()){mesh.geometry.dispose();material.dispose();photo.dispose();return;}
+      mesh.name='regional-ground';
+      freezeStaticObject(mesh);
+      state.mesh=mesh;
+      scene.add(mesh);
+      onShadowDirty?.();
+    }).catch(()=>{state.retry=Math.max(last, performance.now()/1000)+10;}).finally(()=>{state.pending=false;state.pendingPromise=null;running--;});
+    state.pendingPromise = job;
+    return job;
+  }
+
+  function update(x:number,z:number,y:number,now:number,destination?:{x:number;z:number},dirX=0,dirZ=0,budget:RegionalQualityBudget=fallbackBudget,dirY=-0.25,birdFlying=false,approach=false) {
+    const minInterval = birdFlying && !approach ? 0.35 : 0.15;
     if(now-last<minInterval)return;
     last=now;
     // Smoothly approach the adaptive spherical horizon radius so tier changes never pop.
@@ -510,6 +537,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       coveredZoom,
       prefetch:!!destination,
       birdFlying,
+      approach,
     });
     for(const state of states){
       state.distance=boxDistance(x,z,state.patch.box);
@@ -522,36 +550,74 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
         onShadowDirty?.();
       }
     }
-    const maxGroundConcurrency = birdFlying ? 1 : budget.groundConcurrency;
-    const maxGroundLoad = birdFlying ? Math.min(budget.groundLoad, budget.groundFar + 8000) : budget.groundLoad;
+    const maxGroundConcurrency = birdFlying && !approach ? 1 : budget.groundConcurrency;
+    const maxGroundLoad = birdFlying && !approach ? Math.min(budget.groundLoad, budget.groundFar + 8000) : budget.groundLoad;
     for(const state of states.sort((a,b)=>a.distance-b.distance)){
       if(running>=maxGroundConcurrency || state.distance>maxGroundLoad)break;
       if(state.mesh || state.pending || state.retry>now)continue;
-      state.pending=true;
-      running++;
-      void loadTexture(state.patch.file,aniso).then(async photo=>{
-        if(!await preparePhoto(photo,()=>state.distance<=activeUnload)){photo.dispose();return;}
-        const geometry=await patchGeometry(state.patch.box,kyoto,ground,fine,()=>state.distance<=activeUnload);
-        if(!geometry){photo.dispose();return;}
-        const material=new THREE.ShaderMaterial({uniforms:{...env,...boundary,uPhoto:{value:photo},uMidPhoto,uMidPhotoBox,uMidPhotoMatch,uClose,uCloseBox,uCloseMatch,uGroundFar,uDistrict,uDistrictBox,uInset,uInsetBox,uKyotoBox,uCanopy,uCanopyBox,uCanopyOn},vertexShader,fragmentShader,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
-        const mesh=new THREE.Mesh(geometry,material);
-        mesh.layers.enable(SHADOW_LAYER);
-        await prepare(mesh);
-        if(state.distance>activeUnload){mesh.geometry.dispose();material.dispose();photo.dispose();return;}
-        if(uploadMesh)await uploadMesh(mesh,()=>state.distance<=activeUnload);
-        if(state.distance>activeUnload){mesh.geometry.dispose();material.dispose();photo.dispose();return;}
-        mesh.name='regional-ground';
-        freezeStaticObject(mesh);
-        state.mesh=mesh;
-        scene.add(mesh);
-        onShadowDirty?.();
-      }).catch(()=>{state.retry=last+10;}).finally(()=>{state.pending=false;running--;});
+      void startPatchLoad(state);
+    }
+  }
+
+  /** Preload covering terrain patches and z15+z16 orthophotos around a destination (e.g. Itami approach) before jumping there. */
+  async function preloadArea(
+    x:number,
+    z:number,
+    y:number,
+    budget:RegionalQualityBudget=fallbackBudget,
+    opts?:{focusX?:number;focusZ?:number;radiusM?:number;timeoutMs?:number;stillNeeded?:()=>boolean},
+  ):Promise<void>{
+    const focusX = opts?.focusX ?? x;
+    const focusZ = opts?.focusZ ?? z;
+    const radiusM = opts?.radiusM ?? 18000;
+    const timeoutMs = opts?.timeoutMs ?? 8000;
+    const stillNeeded = opts?.stillNeeded ?? (() => true);
+    const now = performance.now() / 1000;
+    activeUnload = Math.max(activeUnload, budget.groundUnload);
+    uGroundFar.value = Math.max(uGroundFar.value, budget.groundFar);
+
+    const targets = states
+      .map(state => ({
+        state,
+        dist: Math.min(boxDistance(x, z, state.patch.box), boxDistance(focusX, focusZ, state.patch.box)),
+      }))
+      .filter(entry => entry.dist <= radiusM)
+      .sort((a, b) => a.dist - b.dist)
+      .slice(0, 4);
+
+    for (const { state, dist } of targets) {
+      state.distance = Math.min(state.distance, dist);
+    }
+
+    const patchJobs = targets.map(({ state }) =>
+      startPatchLoad(state, () => stillNeeded() || state.distance <= activeUnload),
+    );
+    const coveredZoom = districts(focusX, focusZ, now);
+    const insideLegacy = legacy.some(b => boxDistance(focusX, focusZ, b) === 0);
+    const photoJob = !insideLegacy
+      ? photos.preload(focusX, focusZ, Math.min(Math.max(40, y - ground(focusX, focusZ)), 180), now, {
+          radius: budget.photoRadius,
+          maxZoom: budget.photoMaxZoom,
+          z17MaxAlt: budget.photoZ17MaxAlt,
+          coveredZoom,
+          prefetch: true,
+        })
+      : Promise.resolve();
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled([...patchJobs, photoJob]),
+        new Promise<void>(resolve => { timer = setTimeout(resolve, timeoutMs); }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
   // Every patch that overlaps Kyoto's terrain south-west of BAY_HANDOFF is on screen.
   const handoff=states.filter(({patch:{box:b}})=>b[0]<BAY_HANDOFF.x && b[2]>kyoto[0] && b[3]>BAY_HANDOFF.z && b[1]<kyoto[3]);
   const bayHandoffReady=()=>handoff.length>0 && handoff.every(s=>s.mesh);
-  return {bounds:grid.box,ground,canopy,update,bayHandoffReady,imagery:{uDistrict,uDistrictBox,uInset,uInsetBox}};
+  return {bounds:grid.box,ground,canopy,update,preloadArea,bayHandoffReady,imagery:{uDistrict,uDistrictBox,uInset,uInsetBox}};
 }
 
 /** Zero-network warmup proxy for the regional-ground terrain/sea shader on no-KHR devices. */

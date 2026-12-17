@@ -578,6 +578,8 @@ export function createHero(
   const regionalDirection=new THREE.Vector3();
   let activeRegionBox:Box|null=null;
   let regionalCity:Awaited<ReturnType<typeof import('./regional-city').regionalCity>>|undefined;
+  let regionalCityPromise:Promise<Awaited<ReturnType<typeof import('./regional-city').regionalCity>>|undefined>|null=null;
+  let osakaEnsemblesPromise:Promise<void>|null=null;
   const expoAnchor=toLocal(EXPO.lat,EXPO.lon);
   let expo:ReturnType<typeof import('./regional-expo').expoGrounds>|undefined;
   const prepareWithPriority = (object: THREE.Object3D, priority: WarmupPriority = 'normal') => Promise.all([
@@ -590,9 +592,9 @@ export function createHero(
   // Serialize GPU buffer/texture commits for streamed regional models so arriving at a dense city
   // never uploads multiple heavy tiles, landmarks and orthophotos inside the same frame.
   const flightUploadOptions = {
-    paceFrames: () => (birdFlying ? 3 : 1),
-    minSliceIntervalMs: () => (birdFlying ? 110 : 0),
-    slicePixels: () => (birdFlying ? 512 * 256 : 512 * 512),
+    paceFrames: () => (birdFlying && !airlinerLoadingItami ? 3 : 1),
+    minSliceIntervalMs: () => (birdFlying && !airlinerLoadingItami ? 110 : 0),
+    slicePixels: () => (birdFlying && !airlinerLoadingItami ? 512 * 256 : 512 * 512),
   };
   let gpuUploadQueue: Promise<unknown> = Promise.resolve();
   const uploadModel = (model: THREE.Object3D, current: () => boolean) => {
@@ -681,6 +683,7 @@ export function createHero(
   const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   let heroOpened = false;
   let birdFlying = false;
+  let airlinerLoadingItami = false;
   let upgradeOrder = 0;
   const postOpenUpgrades: { priority: number; order: number; task: () => Promise<void> }[] = [];
   let runningUpgrades = false;
@@ -2308,7 +2311,7 @@ export function createHero(
         // Wait for any active camera flight to finish before building distant Kansai water, airports
         // and Osaka/Nara landmarks so the flight animation itself stays free of background geometry churn.
         const waitForFlight = async () => { while (flight) await nextAnimationFrame(); };
-        void (async()=>{
+        osakaEnsemblesPromise = (async()=>{
           await waitForFlight();
           if(biwaMesh)await biwaMesh.refitAsync(result.ground);
           const osakaWater=await osakaWaterSurface(env,terrain.uniforms,result.ground);
@@ -2336,14 +2339,15 @@ export function createHero(
         void import('./regional-fireworks').then(({regionalFireworks})=>{
           updateFireworks=regionalFireworks(scene,env,result.ground,!!opts.reducedMotion,prepare);
         }).catch(error=>console.warn('Regional fireworks unavailable',error));
-        void Promise.all([cityRegions,import('./regional-city')]).then(([index,module])=>
+        regionalCityPromise = Promise.all([cityRegions,import('./regional-city')]).then(([index,module])=>
           module.regionalCity(scene,env,landmarkLights,result.ground,[BUILDINGS_BOX,...index.regions.filter(r=>r.id!=='osaka').map(r=>r.box)],lite,prepare,()=>shadow.invalidate(false),uploadModel,staticCuller)
         ).then(city=>{
           regionalCity=city;
           regionalCityReady=true;
           while(osakaOverviewRemovers.length)osakaOverviewRemovers.pop()?.();
           if(city.clearingBoxes.length)refreshForest(city.clearingBoxes);
-        }).catch(error=>console.warn('Regional city index unavailable',error));
+          return city;
+        }).catch(error=>{console.warn('Regional city index unavailable',error);return undefined;});
       }).catch(error=>{regionalLoad=undefined;console.warn('Regional terrain unavailable',error);});
     // Defer the 10 MB outer five-prefecture ground and off-frustum surveys until interaction or navigation,
     // so opening the initial panorama only fetches and builds what lies ahead of the camera.
@@ -2716,7 +2720,6 @@ export function createHero(
   let airlinerRig: PlayerAirlinerRig | null = null;
   let airlinerRigPromise: Promise<{ mod: typeof import('./airliner-flight'); rig: PlayerAirlinerRig }> | null = null;
   let airlinerAssist = coarse;
-  let airlinerLoadingItami = false;
   let airlinerLastGuidance: ApproachGuidance | null = null;
   let flightSwitchGen = 0;
   let lastFlightHudMs = 0;
@@ -5070,6 +5073,7 @@ export function createHero(
     async startItamiApproach(runwayId = 'itm-32L') {
       if (!birdFlying) setBirdFlightInternal(true);
       const gen = ++flightSwitchGen;
+      const stillNeeded = () => birdFlying && gen === flightSwitchGen;
       airlinerLoadingItami = true;
       opts.onAreaLoading?.(true);
       emitFlightHud(true);
@@ -5079,18 +5083,77 @@ export function createHero(
           ensureAirliner(),
           !regional && ensureRegionalGround ? ensureRegionalGround() : Promise.resolve(),
         ]);
-        if (regional) await ensureAirports(regional.ground, 'high');
-        if (!birdFlying || gen !== flightSwitchGen) return;
+        if (!stillNeeded()) return;
 
         const { mod, rig } = loaded;
+        const gFn = regional?.ground ?? groundAt ?? (() => 12);
+        const rwy = mod.getRunwayFrame(runwayId);
+        const spawnState = mod.createItamiApproachState(
+          gFn,
+          runwayId,
+          mod.AIRLINER_FINAL_DIST_M,
+          airlinerAssist,
+          airlinerState?.cameraMode ?? 'chase',
+        );
+        // Focus preload squarely across the Senrigawa final corridor and Itami 32L/32R terminal & runway complex.
+        const focusAlong = -450;
+        const focusX = rwy.startX + rwy.ux * focusAlong;
+        const focusZ = rwy.startZ + rwy.uz * focusAlong;
+        const preloadBudget = adaptiveQuality.budget;
+        const withTimeout = (p: Promise<unknown>, ms: number) =>
+          Promise.race([p.catch(() => {}), new Promise<void>((resolve) => setTimeout(resolve, ms))]);
+
+        // Load Itami airport structures, covering terrain patches, z15+z16 orthophotos, Osaka water/landmarks,
+        // and nearby Toyonaka/Itami buildings & neighborhoods BEFORE teleporting the aircraft onto final!
+        const preloadJobs: Promise<unknown>[] = [];
+        if (regional) {
+          preloadJobs.push(ensureAirports(regional.ground, 'high'));
+          preloadJobs.push(
+            regional.preloadArea(spawnState.x, spawnState.z, spawnState.y, preloadBudget, {
+              focusX,
+              focusZ,
+              radiusM: 18000,
+              timeoutMs: 8500,
+              stillNeeded,
+            }),
+          );
+        }
+        if (osakaEnsemblesPromise) {
+          preloadJobs.push(withTimeout(osakaEnsemblesPromise, 6500));
+        }
+        const cityReadyPromise = regionalCity
+          ? Promise.resolve(regionalCity)
+          : (regionalCityPromise ?? Promise.resolve(undefined));
+        preloadJobs.push(
+          cityReadyPromise.then((city) => {
+            if (!city || !stillNeeded()) return;
+            return city.preloadArea(
+              focusX,
+              focusZ,
+              rwy.ux,
+              rwy.uz,
+              activeRegionBox,
+              { x: spawnState.x, y: spawnState.y, z: spawnState.z },
+              preloadBudget,
+              {
+                maxNearTiles: 10,
+                maxSkylineTiles: 4,
+                maxNeighborhoodTiles: 4,
+                timeoutMs: 8500,
+                stillNeeded,
+              },
+            );
+          }),
+        );
+        await Promise.allSettled(preloadJobs);
+        if (!stillNeeded()) return;
+
         flightVehicle = 'airliner';
         birdRig?.setVisible(false);
         birdState = null;
         birdChase = null;
         clearKeys();
-        const prevCamMode = airlinerState?.cameraMode ?? 'chase';
-        const gFn = groundAt ?? (() => 12);
-        airlinerState = mod.createItamiApproachState(gFn, runwayId, mod.AIRLINER_FINAL_DIST_M, airlinerAssist, prevCamMode);
+        airlinerState = spawnState;
         airlinerLastGuidance = mod.findBestRunwayGuidance(airlinerState, gFn, runwayId);
         const fwd = viewForward(airlinerState.yawDeg, airlinerState.pitchDeg);
         airlinerChase = mod.createAirlinerChaseCamera(
@@ -5110,7 +5173,7 @@ export function createHero(
         setNearPlane(airlinerState.cameraMode === 'cockpit' ? 1.4 : BIRD_NEAR);
         updateZoom();
 
-        // Stream Itami terrain, Osaka buildings, orthophotos & sun shadows immediately around approach
+        // Keep preloaded Itami tiles & orthophotos locked at the new camera pose and refresh shadows immediately.
         freeCenter.set(airlinerState.x, airlinerState.y, airlinerState.z);
         lastRecenterAt = performance.now();
         recenterPending = false;
@@ -5118,7 +5181,34 @@ export function createHero(
         followForest?.(freeCenter, airlinerState.yawDeg);
         ensureCityRegion?.(freeCenter, airlinerState.yawDeg);
         ensureNearbyRegionalPhotos?.(freeCenter);
+        const nowSec = performance.now() / 1000;
+        regional?.update(
+          camera.position.x,
+          camera.position.z,
+          camera.position.y,
+          nowSec,
+          { x: focusX, z: focusZ },
+          rwy.ux,
+          rwy.uz,
+          preloadBudget,
+          -0.12,
+          true,
+          true,
+        );
+        regionalCity?.update(
+          focusX,
+          focusZ,
+          rwy.ux,
+          rwy.uz,
+          nowSec,
+          activeRegionBox,
+          camera.position,
+          preloadBudget,
+          pxPerM,
+          0,
+        );
         shadow.setRegion(shadowRegion(VIEW, freeCenter, true));
+        shadow.invalidate(true);
         nextAreaCheck = performance.now() + 200;
         el.focus({ preventScroll: true });
         mustPaint = true;
@@ -5414,11 +5504,19 @@ export function createHero(
       const photoTarget = flight
         ? (flight.t >= 0.45 ? flight.destCenter : undefined)
         : (!exploring && !birdFlying && !rideCtrl?.active && mode === 'city' && VIEW.orbit ? VIEW.orbit.center : undefined);
-      regional?.update(camera.position.x,camera.position.z,camera.position.y,regionalTime,photoTarget,dirX,dirZ,budget,regionalDirection.y,birdFlying);
-      bayHandoff.value=regional?.bayHandoffReady()?1:0;
-      const detailEye=flight&&flight.t>=0.48?flight.destCenter:(!exploring&&!birdFlying&&!rideCtrl?.active&&mode==='city'&&VIEW.orbit?VIEW.orbit.center:camera.position);
-      if(regionalCity){
-        regionalCity.update(detailEye.x,detailEye.z,dirX,dirZ,regionalTime,activeRegionBox,camera.position,budget,pxPerM,dt);
+      const isAirlinerApproach = Boolean(
+        birdFlying &&
+        flightVehicle === 'airliner' &&
+        airlinerLastGuidance &&
+        (airlinerLastGuidance.inApproachCone || airlinerLastGuidance.overRunway),
+      );
+      if (!airlinerLoadingItami) {
+        regional?.update(camera.position.x,camera.position.z,camera.position.y,regionalTime,photoTarget,dirX,dirZ,budget,regionalDirection.y,birdFlying,isAirlinerApproach);
+        bayHandoff.value=regional?.bayHandoffReady()?1:0;
+        const detailEye=flight&&flight.t>=0.48?flight.destCenter:(!exploring&&!birdFlying&&!rideCtrl?.active&&mode==='city'&&VIEW.orbit?VIEW.orbit.center:camera.position);
+        if(regionalCity){
+          regionalCity.update(detailEye.x,detailEye.z,dirX,dirZ,regionalTime,activeRegionBox,camera.position,budget,pxPerM,dt);
+        }
       }
       const expoDistance=Math.hypot(camera.position.x-expoAnchor.x,camera.position.z-expoAnchor.z);
       if(expoDistance<8500 && !expo && !preparingExpo && regionalTime>=retryExpoAt){

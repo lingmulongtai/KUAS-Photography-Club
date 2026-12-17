@@ -332,7 +332,7 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
   let shadowDirty=false,nextShadow=0;
   let streetReady:Promise<unknown>|undefined,cityReady:Promise<unknown>|undefined;
 
-  const loaded=new Map<string,Entry>(),loading=new Set<string>(),retry=new Map<string,number>();
+  const loaded=new Map<string,Entry>(),loading=new Set<string>(),loadingJobs=new Map<string,Promise<void>>(),retry=new Map<string,number>();
   let wanted=new Map<string,Layer>(),last='',next=0;
   let near=new Set<string>(),landmarkRevision=0;
   function remask(){
@@ -390,6 +390,37 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
     for(const id of retry.keys())if(!wanted.has(id))retry.delete(id);
     remask();
   }
+  function startTile(id:string,t:Layer):Promise<void>{
+    if(loaded.has(id))return Promise.resolve();
+    const existing=loadingJobs.get(id);
+    if(existing)return existing;
+    loading.add(id);
+    const job=t.zoom===16?queue.compile(t.x,t.y,sampleTile(t.x,t.y,ground))
+      .then(tile=>wanted.has(id)?nearMesh(tile,streetMaterials,sacredMat,env,boundary,ground,architecture,lite,()=>wanted.has(id)):null):
+      readSkyline({x:t.x,y:t.y,legacy},()=>wanted.has(id)).then(data=>data && wanted.has(id)?skylineMesh(data,material,beaconMat):null);
+    const wrapped=job.then(async result=>{
+      if(result?.mesh){
+        if(t.zoom===16){
+          await (streetReady??=prepareCityMaterials(warmStreetMaterials,prepare));
+          if('cityMaterials' in result && result.cityMaterials)await (cityReady??=prepareCityMaterials(result.cityMaterials,prepare));
+        }
+        await prepare(result.mesh);
+        if(uploadModel && wanted.has(id))await uploadModel(result.mesh,()=>wanted.has(id));
+      }
+      if(!wanted.has(id)){result?.dispose?.();return;}
+      if(t.zoom===16 && result){result.mask?.(near);shadowDirty=true;}
+      loaded.set(id,result??{mesh:null});
+      if(result?.mesh){
+        freezeStaticObject(result.mesh);
+        culler?.register(result.mesh);
+        scene.add(result.mesh);
+        if(t.zoom===16)remask();else loaded.get(id)?.mask?.(near);
+      }
+    }).catch(error=>{if(!retry.has(id))console.warn('Regional buildings unavailable',id,error);retry.set(id,performance.now()/1000+20);})
+      .finally(()=>{loading.delete(id);loadingJobs.delete(id);});
+    loadingJobs.set(id,wrapped);
+    return wrapped;
+  }
   function update(x:number,z:number,dirX:number,dirZ:number,now:number,detail:Box|null,eye:Eye,budget:RegionalQualityBudget=defaultBudget,focalPixels=DEFAULT_FOCAL_PIXELS,dt=0){
     let pick: {distance:number;build?:()=>void}={distance:Infinity};
     const schedule:ScheduleDetail=(distance,build)=>{if(distance<pick.distance)pick={distance,build};};
@@ -409,31 +440,58 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
     for(const [id,t] of wanted){
       if(loading.size>=budget.buildingConcurrency)break;
       if(loaded.has(id)||loading.has(id)||(retry.get(id)??0)>now)continue;
-      loading.add(id);
-      const job=t.zoom===16?queue.compile(t.x,t.y,sampleTile(t.x,t.y,ground))
-        .then(tile=>wanted.has(id)?nearMesh(tile,streetMaterials,sacredMat,env,boundary,ground,architecture,lite,()=>wanted.has(id)):null):
-        readSkyline({x:t.x,y:t.y,legacy},()=>wanted.has(id)).then(data=>data && wanted.has(id)?skylineMesh(data,material,beaconMat):null);
-      void job.then(async result=>{
-        if(result?.mesh){
-          if(t.zoom===16){
-            await (streetReady??=prepareCityMaterials(warmStreetMaterials,prepare));
-            if('cityMaterials' in result && result.cityMaterials)await (cityReady??=prepareCityMaterials(result.cityMaterials,prepare));
-          }
-          await prepare(result.mesh);
-          if(uploadModel && wanted.has(id))await uploadModel(result.mesh,()=>wanted.has(id));
-        }
-        if(!wanted.has(id)){result?.dispose?.();return;}
-        if(t.zoom===16 && result){result.mask?.(near);shadowDirty=true;}
-        loaded.set(id,result??{mesh:null});
-        if(result?.mesh){
-          freezeStaticObject(result.mesh);
-          culler?.register(result.mesh);
-          scene.add(result.mesh);
-          if(t.zoom===16)remask();else loaded.get(id)?.mask?.(near);
-        }
-      }).catch(error=>{if(!retry.has(id))console.warn('Regional buildings unavailable',id,error);retry.set(id,performance.now()/1000+20);})
-        .finally(()=>loading.delete(id));
+      void startTile(id,t);
     }
   }
-  return {update,excludesTree:architecture.excludesTree,clearingBoxes:architecture.excludesTree.boxes};
+  /** Preload nearby z16 street/building tiles, z12 skyline, and residential roof batches before cutting to a region. */
+  async function preloadArea(
+    x:number,
+    z:number,
+    dirX:number,
+    dirZ:number,
+    detail:Box|null,
+    eye:Eye,
+    budget:RegionalQualityBudget=defaultBudget,
+    opts?:{maxNearTiles?:number;maxSkylineTiles?:number;maxNeighborhoodTiles?:number;timeoutMs?:number;stillNeeded?:()=>boolean},
+  ):Promise<void>{
+    const maxNear=opts?.maxNearTiles??10;
+    const maxSkyline=opts?.maxSkylineTiles??4;
+    const maxNeighborhoods=opts?.maxNeighborhoodTiles??4;
+    const timeoutMs=opts?.timeoutMs??8000;
+    const stillNeeded=opts?.stillNeeded??(()=>true);
+    const now=performance.now()/1000;
+    architecture.update(eye.x,eye.z,now);
+    plan(x,z,dirX,dirZ,eye,budget);
+
+    const nearTargets:[string,Layer][]=[];
+    const skyTargets:[string,Layer][]=[];
+    for(const [id,t] of wanted){
+      if(t.zoom===16 && nearTargets.length<maxNear)nearTargets.push([id,t]);
+      else if(t.zoom===12 && skyTargets.length<maxSkyline)skyTargets.push([id,t]);
+    }
+    const queueList=[...skyTargets,...nearTargets];
+    const concurrency=Math.max(3,budget.buildingConcurrency);
+    let cursor=0;
+    const worker=async()=>{
+      while(cursor<queueList.length && stillNeeded()){
+        const [id,t]=queueList[cursor++];
+        if(!wanted.has(id))continue;
+        await startTile(id,t);
+      }
+    };
+    const tileWork=Promise.all(Array.from({length:Math.min(concurrency,queueList.length)},()=>worker()));
+    const hoodWork=neighborhoods.preload(x,z,dirX,dirZ,detail,eye,budget,maxNeighborhoods);
+
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try{
+      await Promise.race([
+        Promise.allSettled([tileWork,hoodWork]),
+        new Promise<void>(resolve=>{timer=setTimeout(resolve,timeoutMs);}),
+      ]);
+    }finally{
+      if(timer!==undefined)clearTimeout(timer);
+    }
+    if(shadowDirty){invalidateShadow();shadowDirty=false;}
+  }
+  return {update,preloadArea,excludesTree:architecture.excludesTree,clearingBoxes:architecture.excludesTree.boxes};
 }

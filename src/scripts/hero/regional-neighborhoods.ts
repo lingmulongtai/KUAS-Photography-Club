@@ -54,7 +54,7 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
   const modelled=landmarkClearings(catalogue.filter(r=>!SURVEY_DISTRICTS.has(r.id)).map(({rings})=>({rings})));
   const survey=new Set(profiled);
   const activeBox={value:new THREE.Vector4(1,1,0,0)};
-  const loaded=new Map<string,Batch>(),pending=new Set<string>(),retry=new Map<string,number>();
+  const loaded=new Map<string,Batch>(),pending=new Set<string>(),pendingJobs=new Map<string,Promise<void>>(),retry=new Map<string,number>();
   let wanted=new Map<string,Tile>(),previous='',next=0,near=new Set<string>();
   const maskFor=({x,y}:Tile,mask:THREE.DataTexture)=>{
     const data=mask.image.data as Uint8Array;
@@ -125,10 +125,18 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
     near=keys;
     for(const [key,b] of loaded){const t=wanted.get(key);if(t)maskFor(t,b.mask);}
   }
+  function startTile(t:Tile):Promise<void>{
+    if(loaded.has(t.key))return Promise.resolve();
+    const existing=pendingJobs.get(t.key);
+    if(existing)return existing;
+    pending.add(t.key);
+    const job=create(t).catch(error=>{retry.set(t.key,performance.now()/1000+15);console.warn('Distant neighborhood unavailable',t.key,error);})
+      .finally(()=>{pending.delete(t.key);pendingJobs.delete(t.key);});
+    pendingJobs.set(t.key,job);
+    return job;
+  }
   const defaultBudget=regionalBudgetForTier(lite?0:2);
-  function update(x:number,z:number,dirX:number,dirZ:number,now:number,detail:Box|null,eye:{x:number;z:number},budget:RegionalQualityBudget=defaultBudget){
-    if(now<next)return;
-    next=now+.18;
+  function planWanted(x:number,z:number,dirX:number,dirZ:number,detail:Box|null,eye:{x:number;z:number},budget:RegionalQualityBudget){
     activeBox.value.set(...(detail??[1,1,0,0] as Box));
     const [tx,ty]=tileXY(ORIGIN.lon+x/M_PER_DEG_LON,ORIGIN.lat-z/M_PER_DEG_LAT,12);
     const [ex,ey]=tileXY(ORIGIN.lon+eye.x/M_PER_DEG_LON,ORIGIN.lat-eye.z/M_PER_DEG_LAT,12);
@@ -161,6 +169,12 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
       }
       for(const key of wanted.keys()){const b=loaded.get(key);if(b){b.group.visible=true;maskFor(wanted.get(key)!,b.mask);}}
     }
+    return {tx,ty,ex,ey};
+  }
+  function update(x:number,z:number,dirX:number,dirZ:number,now:number,detail:Box|null,eye:{x:number;z:number},budget:RegionalQualityBudget=defaultBudget){
+    if(now<next)return;
+    next=now+.18;
+    const {tx,ty,ex,ey}=planWanted(x,z,dirX,dirZ,detail,eye,budget);
     const farTileDist=buildingLodBudgetForTier(budget.tier).neighborhoodFarTiles;
     for(const t of wanted.values()){
       const batch=loaded.get(t.key);
@@ -179,10 +193,22 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
     for(const t of wanted.values()){
       if(pending.size>=budget.buildingConcurrency)break;
       if(loaded.has(t.key)||pending.has(t.key)||(retry.get(t.key)??0)>now)continue;
-      pending.add(t.key);
-      void create(t).catch(error=>{retry.set(t.key,performance.now()/1000+15);console.warn('Distant neighborhood unavailable',t.key,error);})
-        .finally(()=>pending.delete(t.key));
+      void startTile(t);
     }
   }
-  return {update,setNear};
+  async function preload(
+    x:number,
+    z:number,
+    dirX:number,
+    dirZ:number,
+    detail:Box|null,
+    eye:{x:number;z:number},
+    budget:RegionalQualityBudget=defaultBudget,
+    maxTiles=4,
+  ):Promise<void>{
+    planWanted(x,z,dirX,dirZ,detail,eye,budget);
+    const targets=[...wanted.values()].slice(0,maxTiles);
+    await Promise.allSettled(targets.map(t=>startTile(t)));
+  }
+  return {update,setNear,preload};
 }

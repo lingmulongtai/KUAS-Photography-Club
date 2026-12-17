@@ -18,6 +18,8 @@ export interface RegionalPhotoOptions {
   prefetch?: boolean;
   /** True during continuous bird flight: throttle sheet churn and skip high-altitude z16/z17 rebuilds. */
   birdFlying?: boolean;
+  /** True during airliner runway approach: keep crisp close-up orthophotos active all the way down final. */
+  approach?: boolean;
 }
 
 export interface RegionalPhotoSchedule {
@@ -32,8 +34,16 @@ export function selectRegionalPhotoSchedule(params: {
   speedMps?: number;
   altitudeM?: number;
   prefetch?: boolean;
+  approach?: boolean;
 }): RegionalPhotoSchedule {
   if (params.prefetch) return { debounceSec: 0.12, minIntervalSec: 0, skipClose: false };
+  if (params.approach) {
+    return {
+      debounceSec: 0.2,
+      minIntervalSec: 0.8,
+      skipClose: false,
+    };
+  }
   if (params.birdFlying) {
     return {
       debounceSec: 0.6,
@@ -209,6 +219,7 @@ interface PhotoLayerState {
   inFlightZoom: number;
   inFlightCx: number;
   inFlightCy: number;
+  inFlightPromise?: Promise<void>;
   candidate: string;
   since: number;
   retryAt: number;
@@ -265,6 +276,7 @@ export function regionalPhoto(
     state.inFlightKey = state.candidate = '';
     state.inFlightZoom = 0;
     state.inFlightCx = state.inFlightCy = NaN;
+    state.inFlightPromise = undefined;
     if (state.active) install(state, null, notify);
   }
 
@@ -369,7 +381,7 @@ export function regionalPhoto(
       : Infinity;
     // Keep existing crisp coverage if target is still well inside the active sheet at the same zoom.
     if (activeTileDist < recenterThreshold) {
-      return;
+      return null;
     }
     // Never abort a nearly-compatible in-flight fetch while orbiting or gently turning.
     if (
@@ -377,18 +389,19 @@ export function regionalPhoto(
       state.inFlightZoom === zoom &&
       Math.max(Math.abs(cx - state.inFlightCx), Math.abs(cy - state.inFlightCy)) < abortThreshold
     ) {
-      return;
+      return state.inFlightPromise ?? null;
     }
     // During continuous flight, avoid kicking off back-to-back texture uploads while the target is still on the active sheet.
     if (minIntervalSec > 0 && activeTileDist <= radius && now - state.lastStartAt < minIntervalSec) {
-      return;
+      return state.inFlightPromise ?? null;
     }
     const key = `${zoom}/${radius}/${cx}/${cy}`;
     if (state.candidate !== key) {
       state.candidate = key;
       state.since = now;
     }
-    if (state.inFlightKey === key || now - state.since < debounceSec || now < state.retryAt) return;
+    if (state.inFlightKey === key) return state.inFlightPromise ?? null;
+    if (now - state.since < debounceSec || now < state.retryAt) return null;
     state.controller?.abort();
     state.controller = new AbortController();
     const signal = state.controller.signal;
@@ -397,16 +410,22 @@ export function regionalPhoto(
     state.inFlightCx = cx;
     state.inFlightCy = cy;
     state.lastStartAt = now;
-    void prepare(state, notify, cx, cy, zoom, radius, signal).catch(() => {
-      if (!signal.aborted) {
-        state.inFlightKey = '';
-        state.inFlightZoom = 0;
-        state.retryAt = performance.now() / 1000 + 6;
-      }
-    });
+    const job = prepare(state, notify, cx, cy, zoom, radius, signal)
+      .catch(() => {
+        if (!signal.aborted) {
+          state.inFlightKey = '';
+          state.inFlightZoom = 0;
+          state.retryAt = performance.now() / 1000 + 6;
+        }
+      })
+      .finally(() => {
+        if (state.inFlightPromise === job) state.inFlightPromise = undefined;
+      });
+    state.inFlightPromise = job;
+    return job;
   }
 
-  return (x: number, z: number, height: number, now: number, enabled: boolean, options: RegionalPhotoOptions = {}) => {
+  const update = (x: number, z: number, height: number, now: number, enabled: boolean, options: RegionalPhotoOptions = {}) => {
     if (!enabled) {
       lastX = NaN;
       clearLayer(close, onCloseChange);
@@ -454,6 +473,7 @@ export function regionalPhoto(
       speedMps,
       altitudeM: height,
       prefetch: options.prefetch,
+      approach: options.approach,
     });
     const maxZoom = options.maxZoom ?? 17;
     const closeZoom = selectRegionalPhotoZoom(height, now < fastUntil, maxZoom, !!options.prefetch, options.z17MaxAlt ?? 220);
@@ -484,4 +504,45 @@ export function regionalPhoto(
       schedule.minIntervalSec,
     );
   };
+
+  /** Immediately fetch & upload mid (z15) + close (z16) orthophotos around a destination before teleporting there. */
+  const preload = async (
+    x: number,
+    z: number,
+    height: number,
+    now: number,
+    options: RegionalPhotoOptions = {},
+  ): Promise<void> => {
+    const lon = ORIGIN.lon + x / M_PER_DEG_LON;
+    const lat = ORIGIN.lat - z / M_PER_DEG_LAT;
+    const radius: RegionalPhotoRadius = options.radius ?? 2;
+    const midRadius: RegionalPhotoRadius = radius >= 3 ? 3 : 2;
+    const maxZoom = options.maxZoom ?? 17;
+    const closeZoom = Math.min(maxZoom, 16);
+    const coveredZoom = options.coveredZoom ?? 0;
+    const jobs: Promise<void>[] = [];
+    if (onMidChange && coveredZoom < 15) {
+      const midJob = requestLayer(mid, onMidChange, lon, lat, 15, midRadius, now, midRadius, midRadius + 1, 0, 0);
+      if (midJob) jobs.push(midJob);
+    }
+    if (coveredZoom < closeZoom) {
+      const closeJob = requestLayer(
+        close,
+        onCloseChange,
+        lon,
+        lat,
+        closeZoom,
+        radius,
+        now,
+        Math.max(1, radius - 1),
+        radius,
+        0,
+        0,
+      );
+      if (closeJob) jobs.push(closeJob);
+    }
+    if (jobs.length) await Promise.allSettled(jobs);
+  };
+
+  return Object.assign(update, { preload });
 }

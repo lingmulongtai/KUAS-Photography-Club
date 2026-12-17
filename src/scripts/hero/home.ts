@@ -916,7 +916,7 @@ export async function startHome(driver?: SceneDriver) {
     if (instVsiLbl) instVsiLbl.textContent = en ? 'V/S' : '昇降';
     if (instStall) instStall.textContent = en ? 'STALL' : '失速注意';
     if (instGearWarn) instGearWarn.textContent = en ? 'GEAR' : '脚未展開';
-    if (instLoading) instLoading.textContent = en ? 'Loading Itami…' : '伊丹空港を準備中…';
+    if (instLoading) instLoading.textContent = en ? 'Loading Itami & surroundings…' : '伊丹空港と周辺の街並みを読み込み中…';
     if (flightTakeoffBtn) flightTakeoffBtn.textContent = en ? 'Take off' : '離陸する';
     if (itamiRetryBtn) itamiRetryBtn.textContent = en ? 'Retry Itami' : 'もう一度伊丹に着陸';
     renderFlightHud(lastFlightSnap);
