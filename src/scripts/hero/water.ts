@@ -5,7 +5,7 @@ import { LINE, type LineFeature } from './lines-data';
 import { ROAD_GLSL } from './roads';
 import {refineWaterSurfaceSteps} from './water-surface';
 import {toLocal} from './geo';
-import {tidalWeight} from './osaka-tidal';
+import {computeRiverTidalWeights,createRiverTidalEvaluator} from './osaka-tidal';
 import {loadBinary} from './data';
 import {hasFrameBudget,yieldFrameWork} from './task-yield';
 import type {KamoChannel} from './kamo-channel';
@@ -190,26 +190,36 @@ export function waterProfile(ring:readonly {x:number;y:number}[],attr:number):[n
   return [river?1:0,Math.cos(angle),Math.sin(angle)];
 }
 
-export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceClearance=false){
+export function waterMaterial(
+  env:Env,
+  roads:WaterRoads,
+  bias:number,
+  surfaceClearance=false,
+  options?:{roadCut?:boolean;horizonFade?:boolean},
+){
   const material = new THREE.ShaderMaterial({
-    uniforms: { ...env, ...roads, uWaterBias:{value:bias}, uClearance:{value:surfaceClearance?1:0} },
+    uniforms: {
+      ...env,
+      ...roads,
+      uWaterBias:{value:bias},
+      uClearance:{value:surfaceClearance?1:0},
+      uGroundFar:env.uGroundFar ?? {value:92000},
+      uHorizonFade:{value:options?.horizonFade?1:0},
+      uRoadCut:{value:options?.roadCut===false?0:1},
+    },
     vertexShader: /* glsl */ `
       attribute float aStable;
       attribute vec3 aWater;
       attribute float aTidal;
       uniform float uWaterBias;
       uniform float uClearance;
-      uniform mat4 uPlanarVP;
-      uniform float uPlanarPlaneY;
       varying float vStable;
       varying vec3 vWater;
       varying vec3 vWorld;
       varying float vTidal;
-      varying vec4 vReflClip;
       void main(){
         vec3 p = position;
         vWorld = p;
-        vReflClip = uPlanarVP * vec4(p.x, uPlanarPlaneY, p.z, 1.);
         vStable=aStable;vWater=aWater;vTidal=aTidal;
         vec3 toCam = cameraPosition - p;
         float dist = length(toCam);
@@ -219,7 +229,7 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
           // terrain slopes at every range (so lakes & rivers never shrink or dry up close), while staying below bridges.
           float nearPull = aWater.x > 1.5
             ? clamp(dist * .0065, 1.25, 11.)
-            : clamp(dist * .0045, .75, 2.5);
+            : clamp(dist * .0045, .85, 7.5);
           float farLake = aWater.x > 1.5 ? smoothstep(2600., 14000., dist) : 0.;
           pull = mix(nearPull, max(nearPull, min(dist * .0038, 110.)), farLake);
         } else {
@@ -244,11 +254,23 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
       uniform float uPlanarMix;
       uniform float uPlanarPlaneY;
       uniform float uPlanarTol;
-      varying vec4 vReflClip;
+      uniform mat4 uPlanarVP;
+      uniform float uGroundFar;
+      uniform float uHorizonFade;
+      uniform float uRoadCut;
 
-      vec3 blendPlanarReflection(vec3 fallbackRefl, vec2 slope, float distToCam, bool calm) {
-        if (uPlanarMix <= .001 || vReflClip.w <= .01) return fallbackRefl;
-        vec2 baseUv = (vReflClip.xy / max(vReflClip.w, .0001)) * .5 + .5;
+      vec3 fadeHorizon(vec3 color, vec3 world) {
+        vec3 delta = world - cameraPosition;
+        float radialDist = length(delta);
+        float fade = smoothstep(uGroundFar * .84, uGroundFar, radialDist);
+        return fade > 0. ? mix(color, skyBackground(delta / max(radialDist, 1e-4)), fade) : color;
+      }
+
+      vec3 blendPlanarReflection(vec3 fallbackRefl, vec2 slope, float distToCam, bool calm, float planeY) {
+        if (uPlanarMix <= .001) return fallbackRefl;
+        vec4 reflClip = uPlanarVP * vec4(vWorld.x, uPlanarPlaneY, vWorld.z, 1.);
+        if (reflClip.w <= .01) return fallbackRefl;
+        vec2 baseUv = (reflClip.xy / max(reflClip.w, .0001)) * .5 + .5;
         vec2 reflUv = baseUv + slope * (calm ? .14 : .22);
         vec2 uv = clamp(reflUv, vec2(.004), vec2(.996));
         vec3 refl = textureLod(uPlanarTex, uv, 0.).rgb;
@@ -257,7 +279,7 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
         refl = clamp(refl, 0., 2000.);
         vec2 edge = min(baseUv, 1. - baseUv);
         float edgeFade = smoothstep(0., .06, min(edge.x, edge.y));
-        float planeFade = 1. - smoothstep(uPlanarTol * .3, uPlanarTol, abs(vWorld.y - uPlanarPlaneY));
+        float planeFade = 1. - smoothstep(uPlanarTol * .3, uPlanarTol, abs(planeY - uPlanarPlaneY));
         float distFade = 1. - smoothstep(6000., 18000., distToCam);
         float mixAmt = clamp(uPlanarMix * edgeFade * planeFade * distFade, 0., .96);
         return mix(fallbackRefl, refl, mixAmt);
@@ -320,7 +342,7 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
 
       // Open-sea surface. Matches regional-ground.ts renderSea() bit-for-bit so Osaka Bay harbours,
       // the open sea and the tidal river reaches join with no visible seam.
-      vec3 seaSurface(vec2 q, float footprint){
+      vec3 seaSurface(vec2 q, float footprint, float planeY){
         const mat2 R1 = mat2(.80, -.60, .60, .80);
         const mat2 R2 = mat2(.54, .84, -.84, .54);
         float broad = 1. - smoothstep(2., 16., footprint);
@@ -367,7 +389,7 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
         }
         float distToCam = length(vWorld - cameraPosition);
         vec3 envRefl = mix(sky, shoreCol, sill * .48);
-        envRefl = blendPlanarReflection(envRefl, slope, distToCam, false);
+        envRefl = blendPlanarReflection(envRefl, slope, distToCam, false, planeY);
         vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * (directVis + .16 * sunSpark);
         float seaUnresolved = clamp((1. - med) * .48 + (1. - broad) * .52, 0., 1.);
         float seaFres = fres * mix(1., .88, seaUnresolved);
@@ -387,10 +409,11 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
         vec2 q = vWorld.xz;
         float footprint=max(length(dFdx(q)),length(dFdy(q)));
         Road road = roadAt(q);
-        if (road.edge <= 0. && vStable<.001) discard;
+        if (uRoadCut > .5 && road.edge <= 0. && vStable < .001) discard;
         bool baySea = vWater.x > 2.5;
         bool lake = vWater.x > 1.5 && !baySea;
         bool river = vWater.x > .5 && !lake && !baySea;
+        float planeY = baySea ? 0. : mix(vWorld.y, 0., vTidal);
         vec3 col = vec3(0.);
         if (!baySea) {
           vec2 axis=normalize(vWater.yz),crosswind=vec2(-axis.y,axis.x);
@@ -442,7 +465,7 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
           vec3 deep = lake ? vec3(.009, .032, .045) : river ? vec3(.020, .039, .033) : vec3(.016, .032, .024);
           vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * (directVis + .16 * sunSpark);
           vec3 envRefl = reflectScenery(rn, vWorld, lake, river, directVis);
-          envRefl = blendPlanarReflection(envRefl, slope, distToCam, !lake && !river);
+          envRefl = blendPlanarReflection(envRefl, slope, distToCam, !lake && !river, planeY);
           col = mix(deep * ambient, envRefl, fres);
 
           // Dual-lobe solar & lunar specular sparkle with unresolved wave roughness at range.
@@ -459,10 +482,12 @@ export function waterMaterial(env:Env,roads:WaterRoads,bias:number,surfaceCleara
         }
         // Single seaSurface call site prevents FXC from inlining two full copies of the sea shader.
         if (baySea || vTidal > .001) {
-          vec3 sea = seaSurface(q, footprint);
+          vec3 sea = seaSurface(q, footprint, planeY);
           col = baySea ? sea : mix(col, sea, vTidal);
         }
-        gl_FragColor = vec4(applyHaze(col, vec3(0.), vWorld), 1.);
+        vec3 shaded = applyHaze(col, vec3(0.), vWorld);
+        if (uHorizonFade > .5) shaded = fadeHorizon(shaded, vWorld);
+        gl_FragColor = vec4(shaded, 1.);
       }
     `,
   });
@@ -633,10 +658,13 @@ export async function biwaSurface(env:Env,roads:WaterRoads,initialGround?:(x:num
     }
     geometry.computeBoundingSphere();
     // Keep tight near-shore uWaterBias=0.35 while uClearance & refit(ground) prevent terrain from burying the channel.
-    // Lake Biwa applies polygonOffset against coarse distant shorelines; Seta-Uji-Yodo keeps default depth offset under bridges.
-    const material=waterMaterial(env,roads,.35,true);
-    if(!isRiver){
-      material.polygonOffset=true;
+    // Both Lake Biwa and Seta-Uji-Yodo apply polygonOffset and disable Kyoto road-mask discards so rivers stay continuous.
+    const material=waterMaterial(env,roads,.35,true,{roadCut:false,horizonFade:true});
+    material.polygonOffset=true;
+    if(isRiver){
+      material.polygonOffsetFactor=-2;
+      material.polygonOffsetUnits=-5;
+    }else{
       material.polygonOffsetFactor=-3;
       material.polygonOffsetUnits=-10;
       Object.assign(material.defaultAttributeValues,{aStable:[0],aWater:[...profile]});
@@ -652,7 +680,7 @@ export async function biwaSurface(env:Env,roads:WaterRoads,initialGround?:(x:num
     const geometry=new THREE.BufferGeometry();
     geometry.setAttribute('position',new THREE.BufferAttribute(lakeYogoPositions(),3));
     geometry.computeBoundingSphere();
-    const material=waterMaterial(env,roads,.35,true);
+    const material=waterMaterial(env,roads,.35,true,{roadCut:false,horizonFade:true});
     material.polygonOffset=true;
     material.polygonOffsetFactor=-2;
     material.polygonOffsetUnits=-6;
@@ -723,6 +751,141 @@ export async function biwaSurface(env:Env,roads:WaterRoads,initialGround?:(x:num
   return group;
 }
 
+/**
+ * Exact runway-aligned offshore airport island footprints for Kobe Airport (UKB) and Kansai
+ * International Airport (KIX Islands 1 & 2), matching regional-ground.ts:256-267.
+ * Inset > 0 shrinks inward so surrounding seawall channels remain wet while runways stay dry.
+ */
+function inOffshoreAirportIsland(x: number, z: number, inset = 25): boolean {
+  const ukbDx = x + 48893, ukbDz = z - 41148;
+  const ukbAlong = ukbDx * 0.996 - ukbDz * 0.094;
+  const ukbAcross = ukbDx * 0.094 + ukbDz * 0.996;
+  if (ukbAlong > -1440 + inset && ukbAlong < 1470 - inset && ukbAcross > -585 + inset && ukbAcross < 185 - inset) {
+    return true;
+  }
+  const kix1Dx = x + 47055, kix1Dz = z - 63937;
+  const kix1Along = kix1Dx * 0.775 - kix1Dz * 0.632;
+  const kix1Across = kix1Dx * 0.632 + kix1Dz * 0.775;
+  if (kix1Along > -2260 + inset && kix1Along < 2360 - inset && kix1Across > -1060 + inset && kix1Across < 280 - inset) {
+    return true;
+  }
+  const kix2Dx = x + 48967, kix2Dz = z - 62538;
+  const kix2Along = kix2Dx * 0.775 - kix2Dz * 0.632;
+  const kix2Across = kix2Dx * 0.632 + kix2Dz * 0.775;
+  return kix2Along > -2420 + inset && kix2Along < 2620 - inset && kix2Across > -360 + inset && kix2Across < 1120 - inset;
+}
+
+const TIDAL_SPLIT_THRESHOLD = 0.15;
+const TIDAL_SPLIT_MAX_DEPTH = 3;
+
+function subdivideTidalRiverTriangles(
+  positions: Float32Array,
+  profiles: Float32Array,
+  tidal: Float32Array,
+  evalTidal: (x: number, z: number) => number,
+): { positions: Float32Array; profiles: Float32Array; tidal: Float32Array } {
+  const vCount = tidal.length;
+  let needsSplit = false;
+  for (let i = 0; i + 2 < vCount; i += 3) {
+    const t0 = tidal[i], t1 = tidal[i + 1], t2 = tidal[i + 2];
+    if (Math.max(t0, t1, t2) - Math.min(t0, t1, t2) > TIDAL_SPLIT_THRESHOLD) {
+      needsSplit = true;
+      break;
+    }
+  }
+  if (!needsSplit) return { positions, profiles, tidal };
+
+  const outPos: number[] = [];
+  const outProf: number[] = [];
+  const outTidal: number[] = [];
+  type TriItem = [
+    number, number, number, number, number, number,
+    number, number, number, number, number, number,
+    number, number, number, number, number, number,
+    number,
+  ];
+  const stack: TriItem[] = [];
+
+  const midDir = (ax: number, az: number, bx: number, bz: number): [number, number] => {
+    const mx = (ax + bx) * 0.5;
+    const mz = (az + bz) * 0.5;
+    const len = Math.hypot(mx, mz);
+    return len > 1e-6 ? [mx / len, mz / len] : [ax, az];
+  };
+
+  for (let i = 0; i + 2 < vCount; i += 3) {
+    const p0 = i * 3, p1 = (i + 1) * 3, p2 = (i + 2) * 3;
+    const t0 = tidal[i], t1 = tidal[i + 1], t2 = tidal[i + 2];
+    if (Math.max(t0, t1, t2) - Math.min(t0, t1, t2) <= TIDAL_SPLIT_THRESHOLD) {
+      outPos.push(
+        positions[p0], positions[p0 + 1], positions[p0 + 2],
+        positions[p1], positions[p1 + 1], positions[p1 + 2],
+        positions[p2], positions[p2 + 1], positions[p2 + 2],
+      );
+      outProf.push(
+        profiles[p0], profiles[p0 + 1], profiles[p0 + 2],
+        profiles[p1], profiles[p1 + 1], profiles[p1 + 2],
+        profiles[p2], profiles[p2 + 1], profiles[p2 + 2],
+      );
+      outTidal.push(t0, t1, t2);
+      continue;
+    }
+    stack.push([
+      positions[p0], positions[p0 + 1], positions[p0 + 2], profiles[p0 + 1], profiles[p0 + 2], t0,
+      positions[p1], positions[p1 + 1], positions[p1 + 2], profiles[p1 + 1], profiles[p1 + 2], t1,
+      positions[p2], positions[p2 + 1], positions[p2 + 2], profiles[p2 + 1], profiles[p2 + 2], t2,
+      0,
+    ]);
+    while (stack.length) {
+      const [
+        ax, ay, az, afx, afz, at,
+        bx, by, bz, bfx, bfz, bt,
+        cx, cy, cz, cfx, cfz, ct,
+        depth,
+      ] = stack.pop()!;
+      if (Math.max(at, bt, ct) - Math.min(at, bt, ct) <= TIDAL_SPLIT_THRESHOLD || depth >= TIDAL_SPLIT_MAX_DEPTH) {
+        outPos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+        outProf.push(1, afx, afz, 1, bfx, bfz, 1, cfx, cfz);
+        outTidal.push(at, bt, ct);
+        continue;
+      }
+      const ab = (bx - ax) * (bx - ax) + (bz - az) * (bz - az);
+      const bc = (cx - bx) * (cx - bx) + (cz - bz) * (cz - bz);
+      const ca = (ax - cx) * (ax - cx) + (az - cz) * (az - cz);
+      if (ab >= bc && ab >= ca) {
+        const mx = (ax + bx) * 0.5, my = (ay + by) * 0.5, mz = (az + bz) * 0.5;
+        const [mfx, mfz] = midDir(afx, afz, bfx, bfz);
+        const mt = evalTidal(mx, mz);
+        stack.push(
+          [ax, ay, az, afx, afz, at, mx, my, mz, mfx, mfz, mt, cx, cy, cz, cfx, cfz, ct, depth + 1],
+          [mx, my, mz, mfx, mfz, mt, bx, by, bz, bfx, bfz, bt, cx, cy, cz, cfx, cfz, ct, depth + 1],
+        );
+      } else if (bc >= ca) {
+        const mx = (bx + cx) * 0.5, my = (by + cy) * 0.5, mz = (bz + cz) * 0.5;
+        const [mfx, mfz] = midDir(bfx, bfz, cfx, cfz);
+        const mt = evalTidal(mx, mz);
+        stack.push(
+          [ax, ay, az, afx, afz, at, bx, by, bz, bfx, bfz, bt, mx, my, mz, mfx, mfz, mt, depth + 1],
+          [ax, ay, az, afx, afz, at, mx, my, mz, mfx, mfz, mt, cx, cy, cz, cfx, cfz, ct, depth + 1],
+        );
+      } else {
+        const mx = (cx + ax) * 0.5, my = (cy + ay) * 0.5, mz = (cz + az) * 0.5;
+        const [mfx, mfz] = midDir(cfx, cfz, afx, afz);
+        const mt = evalTidal(mx, mz);
+        stack.push(
+          [ax, ay, az, afx, afz, at, bx, by, bz, bfx, bfz, bt, mx, my, mz, mfx, mfz, mt, depth + 1],
+          [bx, by, bz, bfx, bfz, bt, cx, cy, cz, cfx, cfz, ct, mx, my, mz, mfx, mfz, mt, depth + 1],
+        );
+      }
+    }
+  }
+  return {
+    positions: new Float32Array(outPos),
+    profiles: new Float32Array(outProf),
+    tidal: new Float32Array(outTidal),
+  };
+}
+
 /** Persistent Osaka Bay harbor basins, Yodo/Kanzaki/Okawa/Ajigawa/Kizugawa/Yamatogawa/Mukogawa rivers & Kobe Port. */
 export async function osakaWaterSurface(env:Env,roads:WaterRoads,initialGround?:(x:number,z:number)=>number):Promise<BiwaSurface>{
   const bytes=await loadBinary('kansai/osaka-water.bin'),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
@@ -733,71 +896,88 @@ export async function osakaWaterSurface(env:Env,roads:WaterRoads,initialGround?:
   const parts:{geometry:THREE.BufferGeometry;isBay:boolean}[]=[];
 
   let offset=8,sliceStart=performance.now();
-  // Part 0: Osaka Bay / harbor basins (code 5100) — skip offshore KIX & Kobe Airport triangles
-  // where regional-ground.ts renderSea() already renders seamless open ocean without polygon color steps.
+  let rawBayPositions:Float32Array|undefined;
+  // Part 0: Osaka Bay / harbor basins (code 5100) — keep all municipal harbors (Kobe, Suma, Sakai,
+  // Izumiotsu, Kishiwada, Izumisano) and skip only triangles inside the 3 offshore runway OBBs.
   if(bayVerts>0){
-    const kept:number[]=[];
+    const raw:number[]=[];
     for(let n=0;n+2<bayVerts;n+=3){
       const x0=view.getFloat32(offset,true),z0=view.getFloat32(offset+4,true);
       const x1=view.getFloat32(offset+8,true),z1=view.getFloat32(offset+12,true);
       const x2=view.getFloat32(offset+16,true),z2=view.getFloat32(offset+20,true);
       offset+=24;
       const cx=(x0+x1+x2)/3,cz=(z0+z1+z2)/3;
-      if(cz>55000 || (cx<-44500 && cz>37200))continue;
-      kept.push(x0,0.35,z0,x1,0.35,z1,x2,0.35,z2);
+      if(inOffshoreAirportIsland(cx,cz,25))continue;
+      raw.push(x0,0.35,z0,x1,0.35,z1,x2,0.35,z2);
       if(((n/3)&511)===511 && !hasFrameBudget(performance.now()-sliceStart)){
         await yieldFrameWork(performance.now()-sliceStart);
         sliceStart=performance.now();
       }
     }
     offset=8+bayVerts*8;
-    if(kept.length){
-      const positions=new Float32Array(kept);
-      const geometry=new THREE.BufferGeometry();
-      geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
-      geometry.computeBoundingSphere();
-      // Flat coastal harbor water uses tight depth offset without tall camera-pull so it never pokes through seawalls or airports.
-      const material=waterMaterial(env,roads,1.1,false);
-      material.polygonOffset=true;
-      material.polygonOffsetFactor=-1;
-      material.polygonOffsetUnits=-4;
-      Object.assign(material.defaultAttributeValues,{aStable:[0.95],aWater:[3,0.8,0.6]});
-      const mesh=new THREE.Mesh(geometry,material);
-      mesh.name='osaka-bay-harbors';
-      group.add(mesh);
-      parts.push({geometry,isBay:true});
+    if(raw.length){
+      rawBayPositions=new Float32Array(raw);
+      const subdivided=await subdivideWaterTrianglesAsync(rawBayPositions,160,0.35);
+      const kept:number[]=[];
+      for(let i=0;i<subdivided.length;i+=9){
+        const cx=(subdivided[i]+subdivided[i+3]+subdivided[i+6])/3;
+        const cz=(subdivided[i+2]+subdivided[i+5]+subdivided[i+8])/3;
+        if(inOffshoreAirportIsland(cx,cz,25))continue;
+        kept.push(
+          subdivided[i],subdivided[i+1],subdivided[i+2],
+          subdivided[i+3],subdivided[i+4],subdivided[i+5],
+          subdivided[i+6],subdivided[i+7],subdivided[i+8],
+        );
+      }
+      if(kept.length){
+        const positions=new Float32Array(kept);
+        const geometry=new THREE.BufferGeometry();
+        geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
+        geometry.computeBoundingSphere();
+        // Flat coastal harbor water uses tight depth offset without tall camera-pull so it never pokes through seawalls or airports.
+        const material=waterMaterial(env,roads,1.1,false,{roadCut:false,horizonFade:true});
+        material.polygonOffset=true;
+        material.polygonOffsetFactor=-1;
+        material.polygonOffsetUnits=-4;
+        Object.assign(material.defaultAttributeValues,{aStable:[0.95],aWater:[3,0.8,0.6]});
+        const mesh=new THREE.Mesh(geometry,material);
+        mesh.name='osaka-bay-harbors';
+        group.add(mesh);
+        parts.push({geometry,isBay:true});
+      }
     }
   }
 
   // Part 1: Major rivers & canals (code 5200) — directional downstream flow stored per triangle vertex.
   if(riverVerts>0){
-    const positions=new Float32Array(riverVerts*3);
-    const profiles=new Float32Array(riverVerts*3);
-    const tidal=new Float32Array(riverVerts);
+    const rawPositions=new Float32Array(riverVerts*3);
+    const rawProfiles=new Float32Array(riverVerts*3);
     const dirOffset=8+bayVerts*8+riverVerts*8;
     for(let n=0;n<riverVerts;n++){
-      positions[n*3]=view.getFloat32(offset,true);
-      positions[n*3+1]=0.4;
-      positions[n*3+2]=view.getFloat32(offset+4,true);
+      rawPositions[n*3]=view.getFloat32(offset,true);
+      rawPositions[n*3+1]=0.4;
+      rawPositions[n*3+2]=view.getFloat32(offset+4,true);
       offset+=8;
       const fx=view.getInt8(dirOffset+n*2)/127;
       const fz=view.getInt8(dirOffset+n*2+1)/127;
       const len=Math.hypot(fx,fz)||1;
-      profiles[n*3]=1;
-      profiles[n*3+1]=fx/len;
-      profiles[n*3+2]=fz/len;
-      tidal[n]=tidalWeight(positions[n*3],positions[n*3+2]);
+      rawProfiles[n*3]=1;
+      rawProfiles[n*3+1]=fx/len;
+      rawProfiles[n*3+2]=fz/len;
       if((n&511)===511 && !hasFrameBudget(performance.now()-sliceStart)){
         await yieldFrameWork(performance.now()-sliceStart);
         sliceStart=performance.now();
       }
     }
+    const rawTidal=computeRiverTidalWeights(rawPositions,rawBayPositions);
+    const evalTidal=createRiverTidalEvaluator(rawBayPositions);
+    const {positions,profiles,tidal}=subdivideTidalRiverTriangles(rawPositions,rawProfiles,rawTidal,evalTidal);
     const geometry=new THREE.BufferGeometry();
     geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
     geometry.setAttribute('aWater',new THREE.BufferAttribute(profiles,3));
     geometry.setAttribute('aTidal',new THREE.BufferAttribute(tidal,1));
     geometry.computeBoundingSphere();
-    const material=waterMaterial(env,roads,1.2,false);
+    const material=waterMaterial(env,roads,1.2,false,{roadCut:false,horizonFade:true});
     material.polygonOffset=true;
     material.polygonOffsetFactor=-2;
     material.polygonOffsetUnits=-5;
@@ -808,14 +988,26 @@ export async function osakaWaterSurface(env:Env,roads:WaterRoads,initialGround?:
     parts.push({geometry,isBay:false});
   }
 
+  const refitVertex=(arr:Float32Array,i:number,isBay:boolean,ground:(x:number,z:number)=>number)=>{
+    const x=arr[i],z=arr[i+2];
+    const g0=ground(x,z);
+    if(isBay){
+      // Sample local 4-neighbor chord so subdivided harbor meshes stay cleanly above 200 m DEM slopes,
+      // while keeping the tight 1.6 m cap inside the 3 offshore airport island footprints.
+      const gx=0.5*(ground(x-20,z)+ground(x+20,z));
+      const gz=0.5*(ground(x,z-20)+ground(x,z+20));
+      const chord=Math.max(g0,gx,gz);
+      const cap=inOffshoreAirportIsland(x,z,0)?1.6:8.0;
+      arr[i+1]=Math.min(cap,Math.max(0.25,chord+0.35));
+    }else{
+      arr[i+1]=Math.max(0.35,g0+0.48);
+    }
+  };
   const refit=(ground:(x:number,z:number)=>number)=>{
     for(const {geometry,isBay} of parts){
       const attr=geometry.getAttribute('position') as THREE.BufferAttribute;
       const arr=attr.array as Float32Array;
-      for(let i=0;i<arr.length;i+=3){
-        const g=ground(arr[i],arr[i+2]);
-        arr[i+1]=isBay?Math.min(1.6,Math.max(0.25,g+0.35)):Math.max(0.35,g+0.48);
-      }
+      for(let i=0;i<arr.length;i+=3)refitVertex(arr,i,isBay,ground);
       attr.needsUpdate=true;
       geometry.computeBoundingSphere();
     }
@@ -826,8 +1018,7 @@ export async function osakaWaterSurface(env:Env,roads:WaterRoads,initialGround?:
       const attr=geometry.getAttribute('position') as THREE.BufferAttribute;
       const arr=attr.array as Float32Array;
       for(let i=0;i<arr.length;i+=3){
-        const g=ground(arr[i],arr[i+2]);
-        arr[i+1]=isBay?Math.min(1.6,Math.max(0.25,g+0.35)):Math.max(0.35,g+0.48);
+        refitVertex(arr,i,isBay,ground);
         if(((i/3)&255)===255 && !hasFrameBudget(performance.now()-start)){
           await yieldFrameWork(performance.now()-start);
           start=performance.now();
