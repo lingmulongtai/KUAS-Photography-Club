@@ -170,8 +170,10 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
     uRegionRoadsOn:{value:0},
   };
   // One set of uniforms per sharper photo: GLSL can't index an array of samplers in a loop.
-  const photos = (tex.photos ?? []).map((box) => ({ box: { value: v4(box) }, map: { value: tex.aerialWide }, on: { value: 0 } }));
-  const photoUniforms = Object.fromEntries(photos.flatMap((u, i) => [[`uPhotoBox${i}`, u.box], [`uPhoto${i}`, u.map], [`uPhotoOn${i}`, u.on]]));
+  const photos = (tex.photos ?? []).map((box) => ({ box: { value: v4(box) }, map: { value: tex.aerialWide }, on: { value: 0 }, raw: { value: 0 } }));
+  const photoUniforms = Object.fromEntries(photos.flatMap((u, i) => [[`uPhotoBox${i}`, u.box], [`uPhoto${i}`, u.map], [`uPhotoOn${i}`, u.on], [`uPhotoRaw${i}`, u.raw]]));
+  // Composite slot 0 (wide/district) -> slot 2 (mid/higashiyama) -> slot 1 (close/sharedSlot) so live close imagery stays on top.
+  const photoOrder = photos.length === 3 ? [0, 2, 1] : photos.map((_, i) => i);
   const material = new THREE.ShaderMaterial({
     uniforms: { ...uniforms, ...photoUniforms },
     vertexShader: /* glsl */ `
@@ -218,7 +220,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
       uniform sampler2D uKamoMask;
       uniform vec4 uKamoBox;
       uniform float uKamoOn;
-      ${photos.map((_, i) => `uniform vec4 uPhotoBox${i}; uniform sampler2D uPhoto${i}; uniform float uPhotoOn${i};`).join('\n')}
+      ${photos.map((_, i) => `uniform vec4 uPhotoBox${i}; uniform sampler2D uPhoto${i}; uniform float uPhotoOn${i}; uniform float uPhotoRaw${i};`).join('\n')}
       ${ROAD_GLSL}
       ${BUILT_GLSL}
       uniform vec4 uStrokes[4];
@@ -314,16 +316,32 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         float mappedForest = texture2D(uWoodland, forestUV).r * uWoodlandOn * inside(uWoodlandBox,p,5.);
         // Gradients are taken above so partially covered close sheets use the same mip levels.
         float detail = 0.;
-        ${photos.map((_, i) => `
+        vec3 baseLowPhoto = uOuterOn > .5 && inside(uAerialWideBox, p, 300.) < .5
+          ? textureGrad(uOuterPhoto, clamp(boxUv(uOuterBox, p) * vec2(1., -1.) + vec2(0., 1.), 0., 1.), vec2(.012, 0.), vec2(0., .012)).rgb
+          : textureGrad(uAerialWide, clamp(boxUv(uAerialWideBox, p) * vec2(1., -1.) + vec2(0., 1.), 0., 1.), vec2(.018, 0.), vec2(0., .018)).rgb;
+        ${photoOrder.map((i) => `
         if (uPhotoOn${i} > 0.) {
-          float k = inside(uPhotoBox${i}, p, 120.) ${i===0?"* (1.-coverage*(1.-uRegionClose))":""};
-          if(k>0.){
-            vec4 samplePhoto = blockPhotoSample(uPhoto${i},uPhotoBox${i},p,dx,dy);
-            if(samplePhoto.a>.02){
-              vec3 sampleRgb = samplePhoto.a<.99?clamp(samplePhoto.rgb/samplePhoto.a,0.,1.):samplePhoto.rgb;
-              float w = k * samplePhoto.a;
-              photo = mix(photo, sampleRgb, w);
-              detail = max(detail, w);
+          vec2 pUv${i} = boxUv(uPhotoBox${i}, p);
+          bool inBox${i} = all(greaterThan(pUv${i}, vec2(0.))) && all(lessThan(pUv${i}, vec2(1.)));
+          if (inBox${i}) {
+            float k = uPhotoRaw${i} > .5
+              ? smoothstep(0., .10, min(min(pUv${i}.x, 1. - pUv${i}.x), min(pUv${i}.y, 1. - pUv${i}.y)))
+              : inside(uPhotoBox${i}, p, 120.) ${i === 0 ? '* (1.-coverage*(1.-uRegionClose))' : ''};
+            if (k > 0.) {
+              vec4 samplePhoto = blockPhotoSample(uPhoto${i}, uPhotoBox${i}, p, dx, dy);
+              if (samplePhoto.a > .02) {
+                vec3 sampleRgb = samplePhoto.a < .99 ? clamp(samplePhoto.rgb / samplePhoto.a, 0., 1.) : samplePhoto.rgb;
+                if (uPhotoRaw${i} > .5) {
+                  vec2 texUv${i} = vec2(pUv${i}.x, 1. - pUv${i}.y);
+                  vec4 mapLow${i} = textureGrad(uPhoto${i}, texUv${i}, vec2(.026, 0.), vec2(0., .026));
+                  float valid${i} = smoothstep(.82, .99, mapLow${i}.a);
+                  vec3 gain${i} = mix(vec3(1.), clamp((baseLowPhoto + .05) / (mapLow${i}.rgb + .05), vec3(.62), vec3(1.56)), valid${i});
+                  sampleRgb = clamp(sampleRgb * gain${i}, 0., 1.);
+                }
+                float w = k * samplePhoto.a;
+                photo = mix(photo, sampleRgb, w);
+                detail = max(detail, w);
+              }
             }
           }
         }`).join('')}
@@ -726,9 +744,10 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
     cache.clear();
   };
   /** Show the sharper photo for tex.photos[i]. */
-  const setPhoto = (i: number, photo: THREE.Texture|null,box?:Box) => {
+  const setPhoto = (i: number, photo: THREE.Texture|null,box?:Box,raw=false) => {
     photos[i].map.value = photo??currentAerialWide;
     photos[i].on.value = photo?1:0;
+    photos[i].raw.value = photo && raw ? 1 : 0;
     if(box)photos[i].box.value.set(...box);
   };
   const setChannel=(next:KamoChannel,mask:THREE.Texture)=>{

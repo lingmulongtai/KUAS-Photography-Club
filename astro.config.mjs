@@ -14,6 +14,9 @@ function computeMapDataVersion() {
     'public/kyoto/buildings.json',
     'public/kyoto/woodland-density-near.bin',
     'public/kyoto/forest-biome-near.bin',
+    'public/kyoto/kansai/ground.json',
+    'public/kyoto/kansai/districts/index.json',
+    'src/scripts/hero/ktx2-manifest.ts',
     'public/sw.js',
   ];
   for (const rel of inputs) {
