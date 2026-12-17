@@ -871,7 +871,7 @@ export async function startHome(driver?: SceneDriver) {
         hard: en ? 'Hard Landing' : 'ハードランディング',
         rough: !td.gearWasDown
           ? (en ? 'Gear Up — Go Around!' : '脚未展開 — やり直し')
-          : (en ? 'Too Steep — Go Around' : '進入過大 — やり直し'),
+          : (en ? 'Firm Touchdown' : 'ハード着陸（強め）'),
       } as const;
       setText(tdGradeEl, gradeMap[td.grade]);
       if (tdMetaEl) {

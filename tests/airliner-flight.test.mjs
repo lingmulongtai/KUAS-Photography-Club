@@ -237,3 +237,84 @@ test('eagle and airliner models are strictly lazy-loaded, precompiled via prepar
   });
   assert.ok(airlinerTris >= 2000 && airlinerTris <= 20000, `expected airliner tris in [2000, 20000], got ${airlinerTris}`);
 });
+
+test('manual steep descent, slightly off-center approach, and parallel 32R approach land cleanly without bouncing up', () => {
+  const r32L = getRunwayFrame('itm-32L');
+  const r32R = getRunwayFrame('itm-32R');
+
+  // 1. Steep manual descent onto Itami 32L with gear down must land into rollout (never bounce back up)
+  const steep = createItamiApproachState(itamiGround, 'itm-32L', 900, false);
+  let steepTouched = false;
+  let steepMaxVyAfterLow = -Infinity;
+  for (let i = 0; i < 1800; i++) {
+    stepAirlinerFlight(
+      steep,
+      { steerX: 0, steerY: -0.45, brake: steep.phase === 'rollout', assist: false },
+      1 / 60,
+      itamiGround,
+      itamiGround,
+      kansaiBounds,
+    );
+    if (steep.phase === 'flying' && steep.wheelAgl < 20) {
+      steepMaxVyAfterLow = Math.max(steepMaxVyAfterLow, steep.vy);
+    }
+    if (steep.justTouchedDown) steepTouched = true;
+    if (steep.phase === 'stopped') break;
+  }
+  assert.ok(steepTouched, 'expected steep manual descent with gear down to touch down cleanly');
+  assert.equal(steep.phase, 'stopped', `expected steep landing to roll out to stop, got ${steep.phase}`);
+  assert.ok(steepMaxVyAfterLow <= 1.0, `expected no upward bounce before touchdown, maxVy=${steepMaxVyAfterLow}`);
+
+  // 2. Slightly off-center (55 m lateral offset) onto 32L shoulder still lands instead of hitting a +24 m floor bounce
+  const offset = createItamiApproachState(itamiGround, 'itm-32L', 700, false);
+  offset.x += r32L.rx * 55;
+  offset.z += r32L.rz * 55;
+  let offsetTouched = false;
+  for (let i = 0; i < 1800; i++) {
+    stepAirlinerFlight(
+      offset,
+      { steerX: 0, steerY: -0.15, brake: offset.phase === 'rollout', assist: false },
+      1 / 60,
+      () => 28, // simulate nearby buildings outside runway edge
+      itamiGround,
+      kansaiBounds,
+    );
+    if (offset.justTouchedDown) offsetTouched = true;
+    if (offset.phase === 'stopped') break;
+  }
+  assert.ok(offsetTouched, 'expected slightly off-center Itami approach to land cleanly');
+  assert.equal(offset.phase, 'stopped', `expected off-center landing to stop, got ${offset.phase}`);
+
+  // 3. Approaching parallel runway 32R while activeRunwayId started as 32L switches to 32R and lands cleanly
+  const on32R = createItamiApproachState(itamiGround, 'itm-32R', 500, false);
+  on32R.activeRunwayId = 'itm-32L';
+  let touched32R = false;
+  for (let i = 0; i < 1800; i++) {
+    stepAirlinerFlight(
+      on32R,
+      { steerX: 0, steerY: -0.12, brake: on32R.phase === 'rollout', assist: false },
+      1 / 60,
+      itamiGround,
+      itamiGround,
+      kansaiBounds,
+    );
+    if (on32R.justTouchedDown) touched32R = true;
+    if (on32R.phase === 'stopped') break;
+  }
+  assert.ok(touched32R, 'expected landing on parallel 32R even when activeRunwayId started on 32L');
+  assert.equal(on32R.activeRunwayId, r32R.runwayId);
+  assert.equal(on32R.phase, 'stopped');
+
+  // 4. Assisted flare stays strictly descending (no upward float/climb over the runway)
+  const assisted = createItamiApproachState(itamiGround, 'itm-32L', 1400, true);
+  let maxFlareVy = -Infinity;
+  for (let i = 0; i < 2400; i++) {
+    stepAirlinerFlight(assisted, { steerX: 0, steerY: 0, assist: true }, 1 / 60, itamiGround, itamiGround, kansaiBounds);
+    if (assisted.phase === 'flying' && assisted.wheelAgl < 16) {
+      maxFlareVy = Math.max(maxFlareVy, assisted.vy);
+    }
+    if (assisted.phase === 'rollout') break;
+  }
+  assert.equal(assisted.phase, 'rollout', 'expected assisted approach to touch down smoothly');
+  assert.ok(maxFlareVy <= 0.05, `expected assisted flare not to climb back up, maxFlareVy=${maxFlareVy.toFixed(2)}`);
+});
