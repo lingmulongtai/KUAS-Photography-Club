@@ -527,11 +527,11 @@ export function createHero(
     return capDprForPixels(w, h, desired, eff.maxRenderPixels);
   };
   const defaultCloudSteps = clouds.uniforms.uMarchSteps.value;
-  const applyQualityTier = () => {
+  const applyQualityTier = (immediate = false) => {
     const eff = adaptiveQuality.effects;
     el.dataset.qualityTier = String(adaptiveQuality.tier);
     el.dataset.qualityPreset = adaptiveQuality.preset;
-    sunRays.setBudget(eff.sunRays, eff.sunRaysScale);
+    sunRays.setBudget(eff.sunRays, eff.sunRaysScale, immediate);
     // The march loop has a fixed MAX_ITERS: more steps than the shader default shorten each step and
     // run out of iterations before distant/high clouds, so tiers may only coarsen, never refine.
     clouds.uniforms.uMarchSteps.value = Math.min(eff.cloudSteps, defaultCloudSteps);
@@ -556,7 +556,7 @@ export function createHero(
       if (Math.abs(nextRatio - pixelRatio) > 0.01) pendingPixelRatio = nextRatio;
     }
   };
-  applyQualityTier();
+  applyQualityTier(true);
   let lastCloudNoiseRevision = clouds.noiseRevision;
   let labelLanguage = opts.lang ?? 'ja';
   let labels: ReturnType<typeof createLabels> | null = null;
@@ -577,6 +577,8 @@ export function createHero(
   let VIEW: ViewDef = VIEWS.shogunzuka;
   const eye = new THREE.Vector3(VIEW.eye.x, 260, VIEW.eye.z);
   let groundAt: ((x: number, z: number) => number) | null = null;
+  let terrainBayHandoff: { value: number } | null = null;
+  let syncTerrainLiveSlots: ((camX: number, camZ: number) => void) | null = null;
   let regional:Awaited<ReturnType<typeof import('./regional-ground').regionalGround>> | undefined;
   const regionalDirection=new THREE.Vector3();
   let activeRegionBox:Box|null=null;
@@ -1008,13 +1010,18 @@ export function createHero(
       // The regional base is composited first; local imagery stays sharper on top.
       photos: [meta.far.box,...regions.map((r) => r.meta.box)],
     }, terrainSegments, initialTerrainPos);
-    terrain.uniforms.uBayHandoff = bayHandoff;
+    // Mutate the shader material's live uniform value instead of replacing the wrapper object reference.
+    terrainBayHandoff = terrain.uniforms.uBayHandoff;
+    terrainBayHandoff.value = bayHandoff.value;
     const regionalPhotos: (Promise<unknown> | undefined)[] = [];
     // Tennozan and Arashiyama are disjoint, so reuse one sampler to stay within
     // WebGL's minimum texture-unit limit rather than adding a fourth photo slot.
+    type Sheet={photo:THREE.Texture;box:Box;raw?:boolean};
     const sharedPhoto=regions.findIndex(r=>r.key==='arashiyama');
+    const higashiyamaPhoto=regions.findIndex(r=>r.key==='higashiyama');
+    let higashiyamaSheet: Sheet | null = null;
     let tennozanSlot: ReturnType<typeof createSharedPhotoSlot<Sheet>> | null = null;
-    const sharedSlot=meta.tennozan&&sharedPhoto>=0?(tennozanSlot=createSharedPhotoSlot(
+    const sharedSlot=meta.tennozan&&sharedPhoto>=0?(tennozanSlot=createSharedPhotoSlot<Sheet>(
       async()=>{
         const progressive=!lite&&!heroOpened;
         const photo=await loadTexture(lite||progressive?meta.tennozan!.mobile.file:meta.tennozan!.file,aniso);
@@ -1029,7 +1036,7 @@ export function createHero(
         }
         return {photo,box:meta.tennozan!.box};
       },
-      value=>terrain.setPhoto(sharedPhoto+1,value?.photo??null,value?.box),
+      value=>terrain.setPhoto(sharedPhoto+1,value?.photo??null,value?.box,!!value?.raw),
       error=>console.warn('Tennozan imagery unavailable',error),
     )):null;
     const loadRegionalPhotoAt = (i: number) => {
@@ -1041,13 +1048,21 @@ export function createHero(
         job = loadTexture(file, aniso).then(async photo => {
           await uploadLiveTexture(photo, () => true);
           if (i === sharedPhoto && sharedSlot) sharedSlot.setFallback({ photo, box: r.meta.box });
-          else terrain.setPhoto(i + 1, photo, r.meta.box);
+          else {
+            if (i === higashiyamaPhoto) higashiyamaSheet = { photo, box: r.meta.box };
+            terrain.setPhoto(i + 1, photo, r.meta.box);
+            syncTerrainLiveSlots?.(camera.position.x, camera.position.z);
+          }
           if (progressive) {
             schedulePostOpenUpgrade(async () => {
               const full = await loadTexture(r.meta.file, aniso, 'low');
               await uploadLiveTexture(full, () => true);
               if (i === sharedPhoto && sharedSlot) sharedSlot.setFallback({ photo: full, box: r.meta.box });
-              else terrain.setPhoto(i + 1, full, r.meta.box);
+              else {
+                if (i === higashiyamaPhoto) higashiyamaSheet = { photo: full, box: r.meta.box };
+                terrain.setPhoto(i + 1, full, r.meta.box);
+                syncTerrainLiveSlots?.(camera.position.x, camera.position.z);
+              }
               photo.dispose();
             }, 0);
           }
@@ -1072,8 +1087,8 @@ export function createHero(
         if (dx * dx + dz * dz < 2800 * 2800) void loadRegionalPhotoAt(i);
       });
     };
-    type Sheet={photo:THREE.Texture;box:Box};
     let localPhoto:Sheet|null=null,regionalPhoto:Sheet|null=null;
+    let liveWideSheet:Sheet|null=null,liveMidSheet:Sheet|null=null,activeRegionPhoto:Sheet|null=null;
     const closePhotos=createNearbyPhotos(
       async()=> (await loadJSON<{photos:PhotoSheet[]}>('photos-osaka.json')).photos,
       async sheet=>{
@@ -1659,8 +1674,37 @@ export function createHero(
     // Reuse the regional photo slot for the eastern basin between detailed regions.
     // Keep its texture alive while a different region temporarily owns that slot.
     let districtBase:Sheet|null=null;
+    const syncSlot0=()=>{
+      const closeDetail=detailRegion&&(detailRegion.id==='kameoka-campus'||detailRegion.id==='uji-detail');
+      if(closeDetail&&activeRegionPhoto){
+        terrain.setPhoto(0,activeRegionPhoto.photo,activeRegionPhoto.box,false);
+        return;
+      }
+      if(liveWideSheet){
+        terrain.setPhoto(0,liveWideSheet.photo,liveWideSheet.box,!!liveWideSheet.raw);
+        return;
+      }
+      if(detailRegion&&activeRegionPhoto){
+        terrain.setPhoto(0,activeRegionPhoto.photo,activeRegionPhoto.box,false);
+        return;
+      }
+      const backdrop=districtBase??eastBackdrop;
+      terrain.setPhoto(0,backdrop?.photo??null,backdrop?.box,false);
+    };
+    let lastMidSlotKey='';
+    syncTerrainLiveSlots=(camX:number,camZ:number)=>{
+      if(higashiyamaPhoto<0)return;
+      const hb=regions[higashiyamaPhoto].meta.box;
+      const distH=Math.hypot(Math.max(hb[0]-camX,0,camX-hb[2]),Math.max(hb[1]-camZ,0,camZ-hb[3]));
+      const useMid=Boolean(liveMidSheet && distH>4500);
+      const nextSheet=useMid?liveMidSheet:higashiyamaSheet;
+      const nextKey=`${useMid?1:0}:${nextSheet?.photo.id??0}`;
+      if(nextKey===lastMidSlotKey)return;
+      lastMidSlotKey=nextKey;
+      terrain.setPhoto(higashiyamaPhoto+1,nextSheet?.photo??null,nextSheet?.box,!!nextSheet?.raw);
+    };
     applyEastBackdrop=(photo,box)=>{
-      if((!detailRegion && !districtBase) || detailRegion?.id==='yamashina')terrain.setPhoto(0,photo,box);
+      if((!detailRegion && !districtBase && !liveWideSheet) || (detailRegion?.id==='yamashina' && !liveWideSheet))terrain.setPhoto(0,photo,box,false);
     };
     const loadRegionalPhoto=async(r:CityRegion)=>{
       const progressive=r.id!=='yamashina'&&!lite&&!heroOpened;
@@ -1669,14 +1713,15 @@ export function createHero(
       const photo=await (eastTexture??=loadTexture(file,aniso).then(async loaded=>{
         await uploadLiveTexture(loaded,()=>true);
         eastBackdrop={photo:loaded,box:r.photo.box};
-        if(!detailRegion && !districtBase)terrain.setPhoto(0,loaded,r.photo.box);
+        if(!detailRegion && !districtBase && !liveWideSheet)terrain.setPhoto(0,loaded,r.photo.box,false);
         return loaded;
       }).catch(error=>{eastTexture=undefined;throw error;}));
       return {photo,upgradeFile:null as string|null};
     };
     const LAKE_REMAINDERS=new Set(['yamashina','uji','south','tennozan']);
     const regionLoader=createRegionalLoader(async(r:CityRegion)=>{
-      const lakeRemainder=LAKE_REMAINDERS.has(r.id) && await ensureLake()?`kansai/${r.id}-lake-remainder.json.gz`:undefined;
+      const remainderId=r.id==='uji-detail'?'uji':r.id;
+      const lakeRemainder=LAKE_REMAINDERS.has(remainderId) && await ensureLake()?`kansai/${remainderId}-lake-remainder.json.gz`:undefined;
       const results=await Promise.allSettled([loadRegionalBuildings(r),
         withoutTunnels(loadLines(lakeRemainder,r.lines.file,r.lines.box,r.lines.q)),loadRegionalPhoto(r),coverageFor(r.buildings.file),forestBits(r.lines.file,r.id==='yamashina' && Boolean(lakeRemainder))] as const);
       const [b,l,p,coverage,forest]=results;
@@ -1790,8 +1835,8 @@ export function createHero(
         terrain.uniforms.uRegionRoadsOn.value=0;
         terrain.uniforms.uRegionRoads.value=terrain.uniforms.uAerialWide.value;
         terrain.uniforms.uRegionClose.value=0;
-        const backdrop=districtBase??eastBackdrop;
-        terrain.setPhoto(0,backdrop?.photo??null,backdrop?.box);
+        activeRegionPhoto=null;
+        syncSlot0();
         env.uBuilt.value=coreBuilt;env.uRegionBuiltTexel.value=0;
         outerExcluded=()=>false;
         if(forestMaskChanged)refreshForest(r.box);
@@ -1805,7 +1850,8 @@ export function createHero(
       terrain.uniforms.uRegionRoads.value=road.texture;
       terrain.uniforms.uRegionRoadBox.value.set(...r.box);
       terrain.uniforms.uRegionRoadsOn.value=1;
-      terrain.setPhoto(0,data.photo,r.photo.box);
+      activeRegionPhoto={photo:data.photo,box:r.photo.box};
+      syncSlot0();
       if(data.upgradeFile){
         const upgradeFile=data.upgradeFile,initialPhoto=data.photo;
         schedulePostOpenUpgrade(async()=>{
@@ -1815,7 +1861,8 @@ export function createHero(
           await uploadLiveTexture(full,()=>!released);
           if(released){full.dispose();return;}
           data.setPhoto(full);
-          terrain.setPhoto(0,full,r.photo.box);
+          activeRegionPhoto={photo:full,box:r.photo.box};
+          syncSlot0();
           initialPhoto.dispose();
         },0);
       }
@@ -1835,7 +1882,7 @@ export function createHero(
     const regionManifest=await cityRegions;
     const easternBasin=regionManifest.regions.find(r=>r.id==='yamashina');
     const eastBackdropReady=openingEastBackdrop.then(photo=>{
-      if(photo && easternBasin && !detailRegion && !districtBase)terrain.setPhoto(0,photo,easternBasin.photo.box);
+      if(photo && easternBasin && !detailRegion && !districtBase && !liveWideSheet)terrain.setPhoto(0,photo,easternBasin.photo.box,false);
     });
     let lastAreaRequest:{id:string|null;promise?:Promise<void>;retry?:ReturnType<typeof setTimeout>}|undefined;
     let lastPhotoX=0,lastPhotoZ=0,lastCloseArea:string|null=null;
@@ -2287,13 +2334,16 @@ export function createHero(
         // receives the wider two-tier live GSI orthophoto pyramid without static tile-seam cutoffs.
         const [cw,cn,ce,cs]=meta.aerialCity.box;
         const photoLegacy:Box[]=[[cw+700,cn+700,ce-700,cs-700]];
-        return regionalGround(scene,env,hf,aniso,photoLegacy,(base,detail)=>{
-          districtBase=base;
-          if(!detailRegion){
-            const backdrop=base??eastBackdrop;
-            terrain.setPhoto(0,backdrop?.photo??null,backdrop?.box);
-          }
-          regionalPhoto=detail??base;sharedSlot?.setOverride(regionalPhoto??localPhoto);
+        return regionalGround(scene,env,hf,aniso,photoLegacy,(layers)=>{
+          districtBase=layers.district;
+          liveWideSheet=layers.wide??layers.far;
+          liveMidSheet=layers.mid;
+          syncSlot0();
+          lastMidSlotKey='';
+          syncTerrainLiveSlots?.(camera.position.x,camera.position.z);
+          // Only route close/inset imagery into sharedSlot so distant districts like yodo never evict tennozan-detail.
+          regionalPhoto=layers.inset??layers.close;
+          sharedSlot?.setOverride(regionalPhoto??localPhoto);
         },prepare,(photo,needed)=>uploadPhoto(renderer,photo,needed,flightUploadOptions),()=>shadow.invalidate(false),uploadModel);
       })
       .then(async result=>{
@@ -2315,6 +2365,7 @@ export function createHero(
         const waitForFlight = async () => { while (flight) await nextAnimationFrame(); };
         void (async()=>{
           await waitForFlight();
+          if(!biwaMesh)await ensureLake();
           if(biwaMesh)await biwaMesh.refitAsync(result.ground);
           const osakaWater=await osakaWaterSurface(env,terrain.uniforms,result.ground);
           await prepare(osakaWater);
@@ -2554,8 +2605,12 @@ export function createHero(
       ? Math.max(weights.snow, currentAtmo.groundSnowHint)
       : weights.snow;
     env.uSpring.value=weights.spring;env.uSummer.value=weights.summer;env.uAutumn.value=weights.autumn;env.uSnow.value=snowWeight;
-    // Preserve seasonal winter snow points under Auto; under explicit/live weather use the precipitation layer exclusively.
-    snow.points.visible = !explicitWeather && snowWeight > 0;
+    // Only show seasonal snowfall particles in explicit winter mode or under overcast cold Kyoto skies;
+    // avoid clear-daytime white snow specks over warm coastal Osaka Bay under default Auto season.
+    const autoSnowFlurries = season === 'winter'
+      || currentAtmo.snowIntensity > 0
+      || (snowWeight >= 0.35 && clouds.weather.cover >= 0.58 && camera.position.z < 18000);
+    snow.points.visible = !explicitWeather && snowWeight > 0 && autoSnowFlurries;
     env.uFogDensity.value = currentAtmo.fogDensity;
     const summerDay=weights.summer*THREE.MathUtils.smoothstep(alt,4,20);
     const summerDusk=weights.summer*THREE.MathUtils.smoothstep(alt,-4,3)*(1-THREE.MathUtils.smoothstep(alt,6,18));
@@ -4649,9 +4704,13 @@ export function createHero(
   const applyExploreShare = (share: ViewShareState) => {
     if (!share.fp || shareCancelled) return;
     const [fx, fy, fz] = share.fp;
-    setExploringInternal(true, true);
     const floorY = groundAt?.(fx, fz) ?? 40;
-    freePosition.set(fx, Math.max(floorY + 2, fy), fz);
+    const clampedY = Math.max(floorY + 2, fy);
+    // Position camera BEFORE setExploringInternal so warmRegionalOnInteract/terrainRecenter/ensureCityRegion
+    // target the destination immediately instead of triggering Kyoto surveys and Kyoto ground patches first.
+    camera.position.set(fx, clampedY, fz);
+    setExploringInternal(true, true);
+    freePosition.set(fx, clampedY, fz);
     freeCenter.copy(freePosition);
     freeBearing = share.fb ?? 0;
     freePitch = THREE.MathUtils.clamp(share.fk ?? 0, -85, 85);
@@ -4664,6 +4723,16 @@ export function createHero(
     ensureCityRegion?.(freePosition, freeBearing);
     ensureNearbyRegionalPhotos?.(freePosition);
     shadow.setRegion(shadowRegion(VIEW, freePosition, true));
+    if (regional) {
+      const bRad = freeBearing * RAD;
+      const pRad = freePitch * RAD;
+      const cosP = Math.cos(pRad);
+      const dx = Math.sin(bRad) * cosP;
+      const dz = -Math.cos(bRad) * cosP;
+      const dy = Math.sin(pRad);
+      const h = Math.hypot(dx, dz) || 1;
+      regional.update(fx, fz, clampedY, performance.now() / 1000 + 1, undefined, dx / h, dz / h, adaptiveQuality.budget, dy, false, false);
+    }
     idleCamera.pause();
     mustPaint = true;
     opts.onBuilt?.();
@@ -5025,7 +5094,7 @@ export function createHero(
     setSeason(value){season=value;},
     setQualityPreset(nextPreset) {
       const state = adaptiveQuality.setPreset(nextPreset);
-      applyQualityTier();
+      applyQualityTier(true);
       if (state.dprChanged && Math.abs(state.pixelRatio - pixelRatio) > 0.01) {
         pendingPixelRatio = state.pixelRatio;
       }
@@ -5604,11 +5673,23 @@ export function createHero(
           }
         : undefined;
       if (!airlinerLoadingItami) {
-        regional?.update(camera.position.x,camera.position.z,camera.position.y,regionalTime,photoTarget ?? approachPhotoTarget,dirX,dirZ,budget,regionalDirection.y,birdFlying,isAirlinerApproach);
-        bayHandoff.value=regional?.bayHandoffReady()?1:0;
-        const detailEye=flight&&flight.t>=0.48?flight.destCenter:(!exploring&&!birdFlying&&!rideCtrl?.active&&mode==='city'&&VIEW.orbit?VIEW.orbit.center:camera.position);
-        if(regionalCity){
-          regionalCity.update(detailEye.x,detailEye.z,dirX,dirZ,regionalTime,activeRegionBox,camera.position,budget,pxPerM,dt);
+        if (!waitingForGround) {
+          regional?.update(camera.position.x,camera.position.z,camera.position.y,regionalTime,photoTarget ?? approachPhotoTarget,dirX,dirZ,budget,regionalDirection.y,birdFlying,isAirlinerApproach);
+          const nextBayHandoff=regional?.bayHandoffReady()?1:0;
+          bayHandoff.value=nextBayHandoff;
+          if(terrainBayHandoff)terrainBayHandoff.value=nextBayHandoff;
+          syncTerrainLiveSlots?.(camera.position.x,camera.position.z);
+          let detailEye:{x:number;z:number}=flight&&flight.t>=0.48
+            ? flight.destCenter
+            : (!exploring&&!birdFlying&&!rideCtrl?.active&&mode==='city'&&VIEW.orbit?VIEW.orbit.center:camera.position);
+          if(exploring && !birdFlying && !rideCtrl?.active && !flight){
+            const exploreAlt=Math.max(0,camera.position.y-(groundAt?.(camera.position.x,camera.position.z)??0));
+            const detailAhead=Math.min(exploreAlt*0.9,Math.min(900,budget.detailRadius*240));
+            detailEye={x:camera.position.x+dirX*detailAhead,z:camera.position.z+dirZ*detailAhead};
+          }
+          if(regionalCity){
+            regionalCity.update(detailEye.x,detailEye.z,dirX,dirZ,regionalTime,activeRegionBox,camera.position,budget,pxPerM,dt);
+          }
         }
       }
       const expoDistance=Math.hypot(camera.position.x-expoAnchor.x,camera.position.z-expoAnchor.z);

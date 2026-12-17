@@ -28,9 +28,9 @@ export const districtSampling=`
     if(aerial.a<.02)return base;
     vec3 rgb=aerial.a<.99?clamp(aerial.rgb/aerial.a,0.,1.):aerial.rgb;
     if(matchTone>.5){
-      vec4 mapLow=textureGrad(map,texUv,vec2(.045,0.),vec2(0.,.045));
+      vec4 mapLow=textureGrad(map,texUv,vec2(.026,0.),vec2(0.,.026));
       float valid=smoothstep(.82,.99,mapLow.a);
-      vec3 gain=mix(vec3(1.),clamp((baseLow+.05)/(mapLow.rgb+.05),vec3(.74),vec3(1.36)),valid);
+      vec3 gain=mix(vec3(1.),clamp((baseLow+.05)/(mapLow.rgb+.05),vec3(.62),vec3(1.56)),valid);
       rgb=clamp(rgb*gain,0.,1.);
     }
     vec2 edge=min(uv,1.-uv);
@@ -40,7 +40,7 @@ export const districtSampling=`
 export function districtImagery(districts:District[],aniso:number,prepare:(photo:THREE.Texture,needed:()=>boolean)=>Promise<boolean>,onChange:(broad:RegionalPhoto|null,inset:RegionalPhoto|null)=>void){
   const entries=districts.map(record=>({...record,sheet:null as RegionalPhoto|null,pending:false,retry:0,distance:Infinity}));
   let broad:RegionalPhoto|null=null,inset:RegionalPhoto|null=null;
-  return (x:number,z:number,now:number)=>{
+  return (x:number,z:number,now:number,interiorMarginM=0)=>{
     for(const e of entries){
       const [w,n,r,s]=e.box;
       e.distance=Math.hypot(Math.max(0,w-x,x-r),Math.max(0,n-z,z-s));
@@ -65,6 +65,11 @@ export function districtImagery(districts:District[],aniso:number,prepare:(photo
     for(const e of entries)if(e.sheet && e.distance>(e.zoom>15?6500:19000)){
       e.sheet.photo.dispose();e.sheet=null;
     }
-    return close && close.distance<150 ? close.zoom : (wide && wide.distance===0 ? wide.zoom : 0);
+    if(close && close.distance<150)return close.zoom;
+    if(wide && wide.distance===0){
+      const [w,n,r,s]=wide.box;
+      if(interiorMarginM<=0 || Math.min(x-w,r-x,z-n,s-z)>=interiorMarginM)return wide.zoom;
+    }
+    return 0;
   };
 }

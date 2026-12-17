@@ -4,7 +4,7 @@ import {loadBinary,loadGrid, loadJSON, loadTexture, type GridMeta} from './data'
 import {ENV_GLSL,SHADOW_GLSL,type Env} from './env';
 import {BAY_HANDOFF,type Box} from './geo';
 import {boundaryUniforms,HOME_BOUNDARY} from './regional-boundary';
-import {regionalPhoto,type RegionalPhoto} from './regional-photo';
+import {computePhotoLayerTargets,regionalPhoto,type RegionalPhoto,type RegionalPhotoRadius} from './regional-photo';
 import {Grid,type Heightfield} from './heightfield';
 import {districtImagery,districtSampling,type District} from './regional-districts';
 import {regionalBudgetForTier,type RegionalQualityBudget} from './adaptive-quality';
@@ -116,6 +116,15 @@ async function patchGeometry(box:Box, kyoto:Box, ground:Ground,fine:Grid[],curre
   return geometry;
 }
 
+export interface RegionalPhotoLayers {
+  far: RegionalPhoto | null;
+  wide: RegionalPhoto | null;
+  mid: RegionalPhoto | null;
+  close: RegionalPhoto | null;
+  district: RegionalPhoto | null;
+  inset: RegionalPhoto | null;
+}
+
 const vertexShader = `
   attribute float aCurvature;
   varying vec2 vUv;
@@ -126,9 +135,9 @@ const vertexShader = `
     gl_Position=projectionMatrix*viewMatrix*vec4(position,1.);
   }`;
 const fragmentShader = `
-  uniform sampler2D uPhoto,uMidPhoto,uClose,uDistrict,uInset,uPlanarTex,uCanopy;
-  uniform vec4 uMidPhotoBox,uCloseBox,uDistrictBox,uInsetBox,uKyotoBox,uCanopyBox;
-  uniform float uMidPhotoMatch,uCloseMatch,uGroundFar,uWaterSunVis,uPlanarMix,uPlanarPlaneY,uPlanarTol,uCanopyOn;
+  uniform sampler2D uPhoto,uFarPhoto,uWidePhoto,uMidPhoto,uClose,uDistrict,uInset,uPlanarTex,uCanopy;
+  uniform vec4 uFarPhotoBox,uWidePhotoBox,uMidPhotoBox,uCloseBox,uDistrictBox,uInsetBox,uKyotoBox,uCanopyBox;
+  uniform float uFarPhotoMatch,uWidePhotoMatch,uMidPhotoMatch,uCloseMatch,uGroundFar,uWaterSunVis,uPlanarMix,uPlanarPlaneY,uPlanarTol,uCanopyOn;
   uniform vec2 uWaterSunOrigin;
   uniform mat4 uPlanarVP;
   varying vec2 vUv;
@@ -246,6 +255,8 @@ const fragmentShader = `
     if(photo.a<.18 && !inOsakaBay)discard;
     if(prefectureCode==0 || insideKyoto)discard;
     vec3 baseLow=textureGrad(uPhoto,vUv,vec2(.008,0.),vec2(0.,.008)).rgb;
+    photo.rgb=overlayMatched(photo.rgb,uFarPhoto,uFarPhotoBox,vWorld.xz,.10,baseLow,uFarPhotoMatch);
+    photo.rgb=overlayMatched(photo.rgb,uWidePhoto,uWidePhotoBox,vWorld.xz,.10,baseLow,uWidePhotoMatch);
     photo.rgb=overlay(photo.rgb,uDistrict,uDistrictBox,vWorld.xz,.08);
     photo.rgb=overlay(photo.rgb,uInset,uInsetBox,vWorld.xz,.08);
     photo.rgb=overlayMatched(photo.rgb,uMidPhoto,uMidPhotoBox,vWorld.xz,.10,baseLow,uMidPhotoMatch);
@@ -348,7 +359,7 @@ const fragmentShader = `
     gl_FragColor=vec4(fadeHorizon(applyHaze(lit,emit,vWorld),vWorld),1.);
   }`;
 
-export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,aniso:number,legacy:Box[],onPhoto:(base:RegionalPhoto|null,detail:RegionalPhoto|null)=>void,prepare:(model:THREE.Object3D)=>Promise<unknown>,upload:(photo:THREE.Texture,needed:()=>boolean)=>Promise<void>,onShadowDirty?:()=>void,uploadMesh?:(model:THREE.Object3D,needed:()=>boolean)=>Promise<void>) {
+export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,aniso:number,legacy:Box[],onPhoto:(layers:RegionalPhotoLayers)=>void,prepare:(model:THREE.Object3D)=>Promise<unknown>,upload:(photo:THREE.Texture,needed:()=>boolean)=>Promise<void>,onShadowDirty?:()=>void,uploadMesh?:(model:THREE.Object3D,needed:()=>boolean)=>Promise<void>) {
   const [{grid,patches},surveys]=await Promise.all([loadJSON<GroundSurvey>('kansai/ground.json'),loadJSON<District[]>('kansai/districts/index.json')]);
   const [heights,boundary,cover,fine]=await Promise.all([
     loadGrid(grid),boundaryUniforms().then(async uniforms=>{
@@ -439,32 +450,57 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
   };
 
   const states=patches.map(p=>({patch:p,distance:Infinity,pending:false,pendingPromise:null as Promise<void>|null,retry:0,mesh:null as THREE.Mesh<THREE.BufferGeometry,THREE.ShaderMaterial>|null}));
+  const uFarPhoto={value:null as THREE.Texture|null},uFarPhotoBox={value:new THREE.Vector4()},uFarPhotoMatch={value:0};
+  const uWidePhoto={value:null as THREE.Texture|null},uWidePhotoBox={value:new THREE.Vector4()},uWidePhotoMatch={value:0};
   const uMidPhoto={value:null as THREE.Texture|null},uMidPhotoBox={value:new THREE.Vector4()},uMidPhotoMatch={value:0};
   const uClose={value:null as THREE.Texture|null},uCloseBox={value:new THREE.Vector4()},uCloseMatch={value:0};
   const uDistrict={value:null as THREE.Texture|null},uDistrictBox={value:new THREE.Vector4()};
   const uInset={value:null as THREE.Texture|null},uInsetBox={value:new THREE.Vector4()};
   const uKyotoBox={value:new THREE.Vector4(...kyoto)};
-  const uGroundFar={value:92000};
-  let broad:RegionalPhoto|null=null,inset:RegionalPhoto|null=null,liveMid:RegionalPhoto|null=null,live:RegionalPhoto|null=null;
-  // A first draw would upload every newly finished orthophoto at once. Keep the old
-  // coverage visible and prepare at most one full-resolution sheet per animation frame.
-  let uploads=Promise.resolve();
-  function preparePhoto(photo:THREE.Texture,needed:()=>boolean){
-    const next=uploads.then(async()=>{
-      if(!needed())return false;
-      await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
-      if(!needed())return false;
-      await upload(photo,needed);
-      return needed();
-    });
-    uploads=next.then(()=>{},()=>{});
-    return next;
+  const uGroundFar=env.uGroundFar;
+  let broad:RegionalPhoto|null=null,inset:RegionalPhoto|null=null,liveFar:RegionalPhoto|null=null,liveWide:RegionalPhoto|null=null,liveMid:RegionalPhoto|null=null,live:RegionalPhoto|null=null;
+  const emitPhoto=()=>onPhoto({far:liveFar,wide:liveWide,mid:liveMid,close:live,district:broad,inset});
+  // Keep old coverage visible and upload at most one full-resolution sheet per animation frame,
+  // prioritizing live orthophotos and immediately-covering ground patches ahead of distant background patches.
+  type UploadJob = { photo: THREE.Texture; needed: () => boolean; resolve: (ok: boolean) => void; reject: (err: unknown) => void };
+  const highUploads: UploadJob[] = [];
+  const normalUploads: UploadJob[] = [];
+  let drainingUploads = false;
+  function drainUploads() {
+    if (drainingUploads) return;
+    drainingUploads = true;
+    void (async () => {
+      try {
+        while (highUploads.length || normalUploads.length) {
+          const job = highUploads.shift() ?? normalUploads.shift()!;
+          if (!job.needed()) { job.resolve(false); continue; }
+          try {
+            await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+            if (!job.needed()) { job.resolve(false); continue; }
+            await upload(job.photo, job.needed);
+            job.resolve(job.needed());
+          } catch (err) {
+            job.reject(err);
+          }
+        }
+      } finally {
+        drainingUploads = false;
+        if (highUploads.length || normalUploads.length) drainUploads();
+      }
+    })();
   }
-  const districts=districtImagery(surveys,aniso,preparePhoto,(base,detail)=>{
+  function preparePhoto(photo:THREE.Texture,needed:()=>boolean,priority:'high'|'normal'='normal'){
+    return new Promise<boolean>((resolve,reject)=>{
+      const queue = priority === 'high' ? highUploads : normalUploads;
+      queue.push({ photo, needed, resolve, reject });
+      drainUploads();
+    });
+  }
+  const districts=districtImagery(surveys,aniso,(photo,needed)=>preparePhoto(photo,needed,'normal'),(base,detail)=>{
     broad=base;inset=detail;
     uDistrict.value=base?.photo??null;uDistrictBox.value.fromArray(base?.box??[0,0,0,0]);
     uInset.value=detail?.photo??null;uInsetBox.value.fromArray(detail?.box??[0,0,0,0]);
-    onPhoto(broad??liveMid,inset??live);
+    emitPhoto();
   });
   const photos=regionalPhoto(
     aniso,
@@ -472,30 +508,43 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       live=sheet;uClose.value=sheet?.photo??null;
       uCloseBox.value.fromArray(sheet?.box??[0,0,0,0]);
       uCloseMatch.value=sheet?.raw?1:0;
-      onPhoto(broad??liveMid,inset??live);
+      emitPhoto();
     },
     sheet=>{
       liveMid=sheet;uMidPhoto.value=sheet?.photo??null;
       uMidPhotoBox.value.fromArray(sheet?.box??[0,0,0,0]);
       uMidPhotoMatch.value=sheet?.raw?1:0;
-      onPhoto(broad??liveMid,inset??live);
+      emitPhoto();
     },
-    async(photo,needed)=>{await preparePhoto(photo,needed);},
+    async(photo,needed)=>{await preparePhoto(photo,needed,'high');},
+    sheet=>{
+      liveWide=sheet;uWidePhoto.value=sheet?.photo??null;
+      uWidePhotoBox.value.fromArray(sheet?.box??[0,0,0,0]);
+      uWidePhotoMatch.value=sheet?.raw?1:0;
+      emitPhoto();
+    },
+    sheet=>{
+      liveFar=sheet;uFarPhoto.value=sheet?.photo??null;
+      uFarPhotoBox.value.fromArray(sheet?.box??[0,0,0,0]);
+      uFarPhotoMatch.value=sheet?.raw?1:0;
+      emitPhoto();
+    },
   );
   let running=0,last= -Infinity;
   const fallbackBudget=regionalBudgetForTier(2);
   let activeUnload=fallbackBudget.groundUnload;
-  function startPatchLoad(state:(typeof states)[number], keepPredicate?:()=>boolean):Promise<void>{
+  function startPatchLoad(state:(typeof states)[number], keepPredicate?:()=>boolean, urgent=false):Promise<void>{
     if(state.mesh)return Promise.resolve();
     if(state.pending && state.pendingPromise)return state.pendingPromise;
     state.pending=true;
     running++;
     const keep = keepPredicate ?? (() => state.distance <= activeUnload);
     const job = loadTexture(state.patch.file,aniso).then(async photo=>{
-      if(!await preparePhoto(photo,keep)){photo.dispose();return;}
+      const uploadPriority = urgent || state.distance <= 4000 ? 'high' : 'normal';
+      if(!await preparePhoto(photo,keep,uploadPriority)){photo.dispose();return;}
       const geometry=await patchGeometry(state.patch.box,kyoto,ground,fine,keep);
       if(!geometry){photo.dispose();return;}
-      const material=new THREE.ShaderMaterial({uniforms:{...env,...boundary,uPhoto:{value:photo},uMidPhoto,uMidPhotoBox,uMidPhotoMatch,uClose,uCloseBox,uCloseMatch,uGroundFar,uDistrict,uDistrictBox,uInset,uInsetBox,uKyotoBox,uCanopy,uCanopyBox,uCanopyOn},vertexShader,fragmentShader,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
+      const material=new THREE.ShaderMaterial({uniforms:{...env,...boundary,uPhoto:{value:photo},uFarPhoto,uFarPhotoBox,uFarPhotoMatch,uWidePhoto,uWidePhotoBox,uWidePhotoMatch,uMidPhoto,uMidPhotoBox,uMidPhotoMatch,uClose,uCloseBox,uCloseMatch,uGroundFar,uDistrict,uDistrictBox,uInset,uInsetBox,uKyotoBox,uCanopy,uCanopyBox,uCanopyOn},vertexShader,fragmentShader,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
       const mesh=new THREE.Mesh(geometry,material);
       mesh.layers.enable(SHADOW_LAYER);
       await prepare(mesh);
@@ -520,18 +569,25 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     uGroundFar.value=THREE.MathUtils.lerp(uGroundFar.value,budget.groundFar,.25);
     activeUnload=budget.groundUnload;
     const altitude=Math.max(0,y-ground(x,z));
-    // When orbiting a landmark or flying to one, center orthophoto sheets squarely on the target;
-    // otherwise intersect the camera's sightline with the ground plane so oblique views sharpen ahead.
-    // Quantize sightline projection during bird flight so banking wobble does not churn tile centers.
-    const pitchDown=Math.max(.12,-dirY);
-    const rawAhead=destination?0:THREE.MathUtils.clamp(altitude/pitchDown,Math.min(altitude*.85,400),birdFlying?1600:2400);
-    const ahead=birdFlying?Math.round(rawAhead/400)*400:rawAhead;
-    const targetX=destination?.x??(x+dirX*ahead);
-    const targetZ=destination?.z??(z+dirZ*ahead);
-    const coveredZoom=districts(targetX,targetZ,now);
-    const insideLegacy=legacy.some(b=>boxDistance(targetX,targetZ,b)===0);
-    photos(targetX,targetZ,altitude,now,!insideLegacy,{
-      radius:budget.photoRadius,
+    const closeRadius:RegionalPhotoRadius=budget.photoRadius;
+    const midRadius:RegionalPhotoRadius=closeRadius>=3?3:2;
+    const wideRadius:RegionalPhotoRadius=3;
+    const farRadius:RegionalPhotoRadius=closeRadius===1?2:3;
+    const targets=computePhotoLayerTargets({
+      x,z,altitude,dirX,dirZ,dirY,destination,birdFlying,
+      closeRadius,midRadius,wideRadius,farRadius,
+    });
+    const coveredZoom=districts(targets.mid.x,targets.mid.z,now,2000);
+    const insideLegacy=legacy.some(b=>boxDistance(targets.mid.x,targets.mid.z,b)===0);
+    photos(targets.close.x,targets.close.z,altitude,now,!insideLegacy,{
+      radius:closeRadius,
+      wideRadius,
+      farRadius,
+      wideTilePx:closeRadius===1?192:256,
+      farTilePx:closeRadius===1?224:256,
+      midTarget:targets.mid,
+      wideTarget:targets.wide,
+      farTarget:targets.far,
       maxZoom:budget.photoMaxZoom,
       z17MaxAlt:budget.photoZ17MaxAlt,
       coveredZoom,
@@ -552,7 +608,13 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     }
     const maxGroundConcurrency = birdFlying && !approach ? 1 : budget.groundConcurrency;
     const maxGroundLoad = birdFlying && !approach ? Math.min(budget.groundLoad, budget.groundFar + 8000) : budget.groundLoad;
-    for(const state of states.sort((a,b)=>a.distance-b.distance)){
+    const ordered = states.sort((a,b)=>a.distance-b.distance);
+    // Never let an under-camera patch wait behind distant background patches after a fast jump.
+    const underCam = ordered[0];
+    if(underCam && underCam.distance===0 && !underCam.mesh && !underCam.pending && underCam.retry<=now){
+      void startPatchLoad(underCam, undefined, true);
+    }
+    for(const state of ordered){
       if(running>=maxGroundConcurrency || state.distance>maxGroundLoad)break;
       if(state.mesh || state.pending || state.retry>now)continue;
       void startPatchLoad(state);
@@ -589,12 +651,17 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       state.distance = Math.min(state.distance, dist);
     }
 
-    const coveredZoom = districts(focusX, focusZ, now);
+    const coveredZoom = districts(focusX, focusZ, now, 2000);
     const insideLegacy = legacy.some(b => boxDistance(focusX, focusZ, b) === 0);
-    // Kick off orthophotos alongside the immediately covering ground patches so z15+z16 imagery uploads promptly.
+    // Kick off orthophotos alongside the immediately covering ground patches so z13..z16 imagery uploads promptly.
+    const closeRadius: RegionalPhotoRadius = budget.photoRadius;
     const photoJob = !insideLegacy
       ? photos.preload(focusX, focusZ, Math.min(Math.max(40, y - ground(focusX, focusZ)), 180), now, {
-          radius: budget.photoRadius,
+          radius: closeRadius,
+          wideRadius: 3,
+          farRadius: closeRadius === 1 ? 2 : 3,
+          wideTilePx: closeRadius === 1 ? 192 : 256,
+          farTilePx: closeRadius === 1 ? 224 : 256,
           maxZoom: budget.photoMaxZoom,
           z17MaxAlt: budget.photoZ17MaxAlt,
           coveredZoom,
@@ -602,7 +669,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
         })
       : Promise.resolve();
     const patchJobs = targets.map(({ state }) =>
-      startPatchLoad(state, () => stillNeeded() || state.distance <= activeUnload),
+      startPatchLoad(state, () => stillNeeded() || state.distance <= activeUnload, true),
     );
 
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -639,7 +706,9 @@ export function createRegionalGroundWarmupMesh(env:Env):{
     uniforms:{
       ...env,
       coarse:{value:dummy},districts:{value:dummy},edges:{value:dummy},islets:{value:dummy},
-      uPhoto:{value:dummy},uMidPhoto:{value:dummy},uMidPhotoBox:{value:zeroBox},uMidPhotoMatch:{value:0},
+      uPhoto:{value:dummy},uFarPhoto:{value:dummy},uFarPhotoBox:{value:zeroBox},uFarPhotoMatch:{value:0},
+      uWidePhoto:{value:dummy},uWidePhotoBox:{value:zeroBox},uWidePhotoMatch:{value:0},
+      uMidPhoto:{value:dummy},uMidPhotoBox:{value:zeroBox},uMidPhotoMatch:{value:0},
       uClose:{value:dummy},uCloseBox:{value:zeroBox},uCloseMatch:{value:0},
       uGroundFar:{value:50000},
       uDistrict:{value:dummy},uDistrictBox:{value:zeroBox},

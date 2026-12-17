@@ -312,6 +312,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   const dataUrl = opts.dataUrl ?? '/kansai/minimap.json';
   const isReducedMotion = opts.reducedMotion ?? (() => false);
 
+  const placeEl = container.querySelector<HTMLElement>('.minimap-place');
   const primaryEl =
     container.querySelector<HTMLElement>('[data-minimap-primary]') ??
     (() => {
@@ -421,6 +422,13 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     return true;
   };
 
+  const syncPlaceVisibility = (empty: boolean) => {
+    if (!placeEl) return;
+    placeEl.hidden = empty;
+    if (placeEl.style) placeEl.style.display = empty ? 'none' : '';
+  };
+  syncPlaceVisibility(!primaryEl.textContent?.trim() && !secondaryEl.textContent?.trim());
+
   const updateLabels = () => {
     if (!pose) return;
     const resolved = resolvePlaceName(pose.x, pose.z, data, lang);
@@ -433,6 +441,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       secondaryEl.textContent = resolved.secondary;
       secondaryEl.hidden = !resolved.secondary;
     }
+    syncPlaceVisibility(!resolved.primary && !resolved.secondary);
   };
 
   const targetViewport = (): MinimapViewport => {

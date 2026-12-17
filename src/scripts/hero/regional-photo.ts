@@ -20,6 +20,101 @@ export interface RegionalPhotoOptions {
   birdFlying?: boolean;
   /** True during airliner runway approach: keep crisp close-up orthophotos active all the way down final. */
   approach?: boolean;
+  /** Optional independent world-space target for the z15 mid layer (defaults to close target x, z). */
+  midTarget?: { x: number; z: number };
+  /** Optional independent world-space target for the z14 wide layer (defaults to close target x, z). */
+  wideTarget?: { x: number; z: number };
+  /** Optional independent world-space target for the z13 far layer (defaults to close target x, z). */
+  farTarget?: { x: number; z: number };
+  /** Tile grid radius for the z14 wide layer (default 3 -> 7x7 = 14.1 km). */
+  wideRadius?: RegionalPhotoRadius;
+  /** Tile grid radius for the z13 far layer (default radius === 1 ? 2 : 3 -> 20-28 km). */
+  farRadius?: RegionalPhotoRadius;
+  /** Composited pixel size per tile for the z14 wide layer (default radius === 1 ? 192 : 256). */
+  wideTilePx?: number;
+  /** Composited pixel size per tile for the z13 far layer (default radius === 1 ? 224 : 256). */
+  farTilePx?: number;
+}
+
+export interface PhotoLayerTargets {
+  close: { x: number; z: number };
+  mid: { x: number; z: number };
+  wide: { x: number; z: number };
+  far: { x: number; z: number };
+}
+
+function clampValue(value: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, value));
+}
+
+function quantizeAhead(value: number, step: number, maxCap: number): number {
+  const rounded = Math.round(value / step) * step;
+  return rounded > maxCap ? Math.floor(maxCap / step) * step : rounded;
+}
+
+/**
+ * Compute per-tier world-space orthophoto centers along the camera sightline so each layer
+ * extends progressively further toward the horizon while keeping the camera feet strictly inside
+ * the solid non-feathered core of every active sheet.
+ */
+export function computePhotoLayerTargets(params: {
+  x: number;
+  z: number;
+  altitude: number;
+  dirX: number;
+  dirZ: number;
+  dirY: number;
+  destination?: { x: number; z: number };
+  birdFlying?: boolean;
+  closeRadius: RegionalPhotoRadius;
+  midRadius: RegionalPhotoRadius;
+  wideRadius: RegionalPhotoRadius;
+  farRadius: RegionalPhotoRadius;
+}): PhotoLayerTargets {
+  if (params.destination) {
+    const { x, z } = params.destination;
+    return {
+      close: { x, z },
+      mid: { x, z },
+      wide: { x, z },
+      far: { x, z },
+    };
+  }
+  const altitude = Math.max(0, params.altitude);
+  const horizLen = Math.hypot(params.dirX, params.dirZ);
+  const nx = horizLen > 1e-4 ? params.dirX / horizLen : 0;
+  const nz = horizLen > 1e-4 ? params.dirZ / horizLen : 0;
+  const pitchDown = Math.max(0.14, -params.dirY);
+  const sightDist = altitude / pitchDown;
+
+  const closeMaxAhead = params.closeRadius === 1 ? 520 : params.closeRadius === 2 ? 950 : 1400;
+  const midMaxAhead = params.midRadius === 1 ? 700 : params.midRadius === 2 ? 1350 : 2000;
+  const wideMaxAhead = params.wideRadius === 1 ? 1500 : params.wideRadius === 2 ? 2800 : 4800;
+  const farMaxAhead = params.farRadius === 1 ? 3000 : params.farRadius === 2 ? 7500 : 11000;
+
+  const closeCap = params.birdFlying ? Math.min(closeMaxAhead, 900) : closeMaxAhead;
+  const midCap = params.birdFlying ? Math.min(midMaxAhead, 1400) : midMaxAhead;
+  const wideCap = params.birdFlying ? Math.min(wideMaxAhead, 3600) : wideMaxAhead;
+  const farCap = params.birdFlying ? Math.min(farMaxAhead, 7500) : farMaxAhead;
+
+  let closeAhead = clampValue(sightDist * 0.65, Math.min(altitude * 0.5, 250), closeCap);
+  let midAhead = clampValue(sightDist * 0.85, Math.min(altitude * 0.7, 350), midCap);
+  let wideAhead = clampValue(sightDist * 1.15, Math.min(altitude * 0.9, 600), wideCap);
+  let farAhead = clampValue(sightDist * 1.65, Math.min(altitude * 1.1, 1200), farCap);
+
+  if (params.birdFlying) {
+    closeAhead = quantizeAhead(closeAhead, 400, closeCap);
+    midAhead = quantizeAhead(midAhead, 400, midCap);
+    wideAhead = quantizeAhead(wideAhead, 800, wideCap);
+    farAhead = quantizeAhead(farAhead, 800, farCap);
+  }
+
+  return {
+    close: { x: params.x + nx * closeAhead, z: params.z + nz * closeAhead },
+    mid: { x: params.x + nx * midAhead, z: params.z + nz * midAhead },
+    wide: { x: params.x + nx * wideAhead, z: params.z + nz * wideAhead },
+    far: { x: params.x + nx * farAhead, z: params.z + nz * farAhead },
+  };
 }
 
 export interface RegionalPhotoSchedule {
@@ -58,6 +153,12 @@ export function selectRegionalPhotoSchedule(params: {
 }
 
 const TILE_PX = 256;
+const WORKER_CACHE_LIMIT = 420;
+
+function normalizeTilePx(value?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return TILE_PX;
+  return Math.max(64, Math.min(256, Math.round(value)));
+}
 
 interface WorkerReply {
   id: number;
@@ -107,17 +208,19 @@ async function composeSheetInWorker(
   zoom: number,
   radius: RegionalPhotoRadius,
   signal: AbortSignal,
+  tilePx = TILE_PX,
 ): Promise<{ count: number; bitmap: ImageBitmap | null } | null> {
   const worker = getPhotoWorker();
   if (!worker) return null;
   if (signal.aborted) return { count: 0, bitmap: null };
   const id = ++photoWorkerJobId;
+  const destPx = normalizeTilePx(tilePx);
   const onAbort = () => worker.postMessage({ type: 'cancel', id });
   signal.addEventListener('abort', onAbort, { once: true });
   try {
     const reply = await new Promise<WorkerReply>((resolve, reject) => {
       pendingWorkerJobs.set(id, { resolve, reject });
-      worker.postMessage({ type: 'compose', id, cx, cy, zoom, radius, cacheLimit: radius >= 3 ? 220 : 120 });
+      worker.postMessage({ type: 'compose', id, cx, cy, zoom, radius, tilePx: destPx, cacheLimit: WORKER_CACHE_LIMIT });
     });
     if (signal.aborted || reply.aborted) {
       reply.bitmap?.close();
@@ -133,7 +236,7 @@ async function composeSheetInWorker(
 }
 
 /** Fetch a GSI seamlessphoto tile, falling back to cropping the parent quadrant on 404 (e.g. open water). */
-function createTileCache(limit = 180) {
+function createTileCache(limit = WORKER_CACHE_LIMIT) {
   const blobs = new Map<string, Blob | null>();
   function remember(key: string, value: Blob | null) {
     blobs.delete(key);
@@ -162,6 +265,7 @@ function createTileCache(limit = 180) {
     ctx: CanvasRenderingContext2D,
     destX: number,
     destY: number,
+    destPx: number,
     zoom: number,
     x: number,
     y: number,
@@ -169,14 +273,15 @@ function createTileCache(limit = 180) {
   ): Promise<boolean> {
     let z = zoom, tx = x, ty = y;
     let sx = 0, sy = 0, sw = TILE_PX;
-    while (z >= 14) {
+    const minZoom = Math.min(14, zoom);
+    while (z >= minZoom) {
       if (signal.aborted) return false;
       const blob = await loadBlob(z, tx, ty, signal);
       if (blob) {
         if (signal.aborted) return false;
         const bitmap = await createImageBitmap(blob);
         try {
-          if (!signal.aborted) ctx.drawImage(bitmap, sx, sy, sw, sw, destX, destY, TILE_PX, TILE_PX);
+          if (!signal.aborted) ctx.drawImage(bitmap, sx, sy, sw, sw, destX, destY, destPx, destPx);
         } finally {
           bitmap.close();
         }
@@ -244,21 +349,30 @@ function createLayerState(): PhotoLayerState {
 }
 
 /**
- * Two-tier live orthophoto pyramid following the camera's sightline or active orbit target:
- * - `mid` (z15, 5×5 tiles ≈ 5 km × 5 km) provides wide, rock-solid regional coverage across entire
- *   airports, bays and mountain valleys without dropping to coarse base imagery while orbiting.
- * - `close` (z16/z17, 5×5 or 3×3 tiles) sharpens the foreground focus area on top of `mid`.
+ * Four-tier live orthophoto pyramid following the camera's sightline or active orbit target:
+ * - `far` (z13, 5x5–7x7 tiles ≈ 20–28 km) covers distant basins and horizons ahead of oblique views.
+ * - `wide` (z14, 7x7 tiles ≈ 14.1 km) fills the mid-far corridor seamlessly across district edges.
+ * - `mid` (z15, 5x5–7x7 tiles ≈ 5–7 km) provides crisp regional coverage across airports and bays.
+ * - `close` (z16/z17, 3x3–7x7 tiles) sharpens the foreground focus area on top of `mid`.
  */
 export function regionalPhoto(
   aniso: number,
   onCloseChange: (sheet: RegionalPhoto | null) => void,
   onMidChange?: (sheet: RegionalPhoto | null) => void,
   upload?: (photo: THREE.Texture, needed: () => boolean) => Promise<void>,
+  onWideChange?: (sheet: RegionalPhoto | null) => void,
+  onFarChange?: (sheet: RegionalPhoto | null) => void,
 ) {
-  const tileCache = createTileCache(320);
+  const tileCache = createTileCache(WORKER_CACHE_LIMIT);
   const close = createLayerState();
   const mid = createLayerState();
+  const wide = createLayerState();
+  const far = createLayerState();
   let lastX = NaN, lastZ = NaN, lastTime = 0, fastUntil = 0;
+
+  function toLonLat(x: number, z: number): [number, number] {
+    return [ORIGIN.lon + x / M_PER_DEG_LON, ORIGIN.lat - z / M_PER_DEG_LAT];
+  }
 
   function install(state: PhotoLayerState, sheet: RegionalPhoto | null, notify: (s: RegionalPhoto | null) => void, zoom = 0, cx = NaN, cy = NaN) {
     const previous = state.active;
@@ -288,16 +402,19 @@ export function regionalPhoto(
     zoom: number,
     radius: RegionalPhotoRadius,
     signal: AbortSignal,
+    tilePx = TILE_PX,
   ) {
+    const destPx = normalizeTilePx(tilePx);
     const grid = radius * 2 + 1;
     const west = cx - radius, north = cy - radius;
     let photo: THREE.Texture | null = null;
-    const workerResult = await composeSheetInWorker(cx, cy, zoom, radius, signal);
+    const workerResult = await composeSheetInWorker(cx, cy, zoom, radius, signal, destPx);
     if (signal.aborted) { workerResult?.bitmap?.close(); return; }
     if (workerResult) {
       if (!workerResult.count || !workerResult.bitmap) {
         state.inFlightKey = '';
         state.inFlightZoom = 0;
+        state.inFlightCx = state.inFlightCy = NaN;
         workerResult.bitmap?.close();
         return;
       }
@@ -307,7 +424,7 @@ export function regionalPhoto(
       photo.addEventListener('dispose', () => bitmap.close());
     } else {
       const canvas = document.createElement('canvas');
-      canvas.width = canvas.height = grid * TILE_PX;
+      canvas.width = canvas.height = grid * destPx;
       const context = canvas.getContext('2d')!;
       context.clearRect(0, 0, canvas.width, canvas.height);
       const tiles: { x: number; y: number }[] = [];
@@ -318,7 +435,7 @@ export function regionalPhoto(
       async function read() {
         while (!signal.aborted && tiles.length) {
           const { x, y } = tiles.shift()!;
-          if (await tileCache.drawTile(context, x * TILE_PX, y * TILE_PX, zoom, west + x, north + y, signal)) count++;
+          if (await tileCache.drawTile(context, x * destPx, y * destPx, destPx, zoom, west + x, north + y, signal)) count++;
           const elapsed = performance.now() - sliceStart;
           if (!hasFrameBudget(elapsed)) {
             await yieldFrameWork(elapsed);
@@ -326,13 +443,19 @@ export function regionalPhoto(
           }
         }
       }
-      const workerCount = radius >= 3 ? 6 : radius >= 2 ? 5 : 3;
+      const workerCount = radius >= 2 ? 6 : 4;
       const workers = Array.from({ length: workerCount }, () => read());
       await Promise.all(workers);
       if (signal.aborted) { canvas.width = canvas.height = 0; return; }
       // Keep the in-flight mark until install: clearing it here let the next update abort this sheet
       // during bitmap decode/upload and restart it forever, so it never appeared and kept costing frames.
-      if (!count) { state.inFlightKey = ''; state.inFlightZoom = 0; canvas.width = canvas.height = 0; return; }
+      if (!count) {
+        state.inFlightKey = '';
+        state.inFlightZoom = 0;
+        state.inFlightCx = state.inFlightCy = NaN;
+        canvas.width = canvas.height = 0;
+        return;
+      }
       const bitmap = typeof createImageBitmap === 'function'
         ? await createImageBitmap(canvas, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' }).catch(() => null)
         : null;
@@ -359,6 +482,7 @@ export function regionalPhoto(
     const nw = toLocal(a[1], a[0]), se = toLocal(b[1], b[0]);
     state.inFlightKey = '';
     state.inFlightZoom = 0;
+    state.inFlightCx = state.inFlightCy = NaN;
     install(state, { photo, box: [nw.x, nw.z, se.x, se.z], raw: true }, notify, zoom, cx, cy);
   }
 
@@ -374,47 +498,58 @@ export function regionalPhoto(
     abortThreshold: number,
     debounceSec = 0.12,
     minIntervalSec = 0,
+    tilePx = TILE_PX,
   ) {
     const [cx, cy] = tileXY(lon, lat, zoom).map(Math.floor);
     const activeTileDist = state.active && state.activeZoom === zoom
       ? Math.max(Math.abs(cx - state.activeCx), Math.abs(cy - state.activeCy))
       : Infinity;
+    const outOfCoverage = !state.active || activeTileDist > radius;
+    const effectiveRecenter = Math.min(recenterThreshold, Math.max(1, radius - 1));
     // Keep existing crisp coverage if target is still well inside the active sheet at the same zoom.
-    if (activeTileDist < recenterThreshold) {
+    if (activeTileDist < effectiveRecenter) {
+      state.candidate = '';
       return null;
     }
-    // Never abort a nearly-compatible in-flight fetch while orbiting or gently turning.
+    const inFlightTileDist = state.inFlightKey && state.inFlightZoom === zoom
+      ? Math.max(Math.abs(cx - state.inFlightCx), Math.abs(cy - state.inFlightCy))
+      : Infinity;
+    // Never abort a nearly-compatible in-flight fetch while orbiting or gently turning,
+    // and never abort a covering in-flight sheet when currently out of coverage.
     if (
       state.inFlightKey &&
       state.inFlightZoom === zoom &&
-      Math.max(Math.abs(cx - state.inFlightCx), Math.abs(cy - state.inFlightCy)) < abortThreshold
+      (inFlightTileDist < abortThreshold || (outOfCoverage && inFlightTileDist <= radius))
     ) {
       return state.inFlightPromise ?? null;
     }
     // During continuous flight, avoid kicking off back-to-back texture uploads while the target is still on the active sheet.
-    if (minIntervalSec > 0 && activeTileDist <= radius && now - state.lastStartAt < minIntervalSec) {
+    if (!outOfCoverage && minIntervalSec > 0 && activeTileDist <= radius && now - state.lastStartAt < minIntervalSec) {
       return state.inFlightPromise ?? null;
     }
     const key = `${zoom}/${radius}/${cx}/${cy}`;
     if (state.candidate !== key) {
+      if (!outOfCoverage || !state.candidate) state.since = now;
       state.candidate = key;
-      state.since = now;
     }
     if (state.inFlightKey === key) return state.inFlightPromise ?? null;
-    if (now - state.since < debounceSec || now < state.retryAt) return null;
+    const effectiveDebounce = outOfCoverage ? Math.min(debounceSec, 0.08) : debounceSec;
+    if ((effectiveDebounce > 0 && now - state.since < effectiveDebounce) || now < state.retryAt) return null;
     state.controller?.abort();
     state.controller = new AbortController();
     const signal = state.controller.signal;
+    state.candidate = '';
     state.inFlightKey = key;
     state.inFlightZoom = zoom;
     state.inFlightCx = cx;
     state.inFlightCy = cy;
     state.lastStartAt = now;
-    const job = prepare(state, notify, cx, cy, zoom, radius, signal)
+    const job = prepare(state, notify, cx, cy, zoom, radius, signal, tilePx)
       .catch(() => {
         if (!signal.aborted) {
           state.inFlightKey = '';
           state.inFlightZoom = 0;
+          state.inFlightCx = state.inFlightCy = NaN;
           state.retryAt = performance.now() / 1000 + 6;
         }
       })
@@ -430,14 +565,32 @@ export function regionalPhoto(
       lastX = NaN;
       clearLayer(close, onCloseChange);
       if (onMidChange) clearLayer(mid, onMidChange);
+      if (onWideChange) clearLayer(wide, onWideChange);
+      if (onFarChange) clearLayer(far, onFarChange);
       return;
     }
-    const lon = ORIGIN.lon + x / M_PER_DEG_LON, lat = ORIGIN.lat - z / M_PER_DEG_LAT;
+    const [lon, lat] = toLonLat(x, z);
+    const [midLon, midLat] = options.midTarget ? toLonLat(options.midTarget.x, options.midTarget.z) : [lon, lat];
+    const [wideLon, wideLat] = options.wideTarget ? toLonLat(options.wideTarget.x, options.wideTarget.z) : [lon, lat];
+    const [farLon, farLat] = options.farTarget ? toLonLat(options.farTarget.x, options.farTarget.z) : [lon, lat];
     const radius: RegionalPhotoRadius = options.radius ?? 2;
     const midRadius: RegionalPhotoRadius = radius >= 3 ? 3 : 2;
+    const wideRadius: RegionalPhotoRadius = options.wideRadius ?? 3;
+    const farRadius: RegionalPhotoRadius = options.farRadius ?? (radius === 1 ? 2 : 3);
+    const wideTilePx = normalizeTilePx(options.wideTilePx ?? (radius === 1 ? 192 : 256));
+    const farTilePx = normalizeTilePx(options.farTilePx ?? (radius === 1 ? 224 : 256));
     const [w, s, e, n] = expo.bounds;
     if (lon >= w && lon <= e && lat >= s && lat <= n) {
-      if (onMidChange) requestLayer(mid, onMidChange, lon, lat, 15, midRadius, now, midRadius, midRadius + 1);
+      lastX = x; lastZ = z; lastTime = now;
+      if (onFarChange) {
+        requestLayer(far, onFarChange, farLon, farLat, 13, farRadius, now, Math.max(1, farRadius - 1), farRadius + 1, 0.12, 0, farTilePx);
+      }
+      if (onWideChange) {
+        requestLayer(wide, onWideChange, wideLon, wideLat, 14, wideRadius, now, Math.max(1, wideRadius - 1), wideRadius + 1, 0.12, 0, wideTilePx);
+      }
+      if (onMidChange) {
+        requestLayer(mid, onMidChange, midLon, midLat, 15, midRadius, now, Math.max(1, midRadius - 1), midRadius + 1);
+      }
       if (close.inFlightKey === 'expo' || (close.active && close.activeZoom === 99) || now < close.retryAt) return;
       close.controller?.abort();
       close.inFlightKey = close.candidate = 'expo';
@@ -476,18 +629,73 @@ export function regionalPhoto(
       approach: options.approach,
     });
     const maxZoom = options.maxZoom ?? 17;
-    const closeZoom = selectRegionalPhotoZoom(height, now < fastUntil, maxZoom, !!options.prefetch, options.z17MaxAlt ?? 220, !!options.approach);
+    const z17MaxAlt = options.z17MaxAlt ?? 220;
+    const steadyZoom = selectRegionalPhotoZoom(height, false, maxZoom, !!options.prefetch, z17MaxAlt, !!options.approach);
+    const closeZoom = selectRegionalPhotoZoom(height, now < fastUntil, maxZoom, !!options.prefetch, z17MaxAlt, !!options.approach);
     const coveredZoom = options.coveredZoom ?? 0;
 
-    // 1. Always maintain a wide 5–7 km z15 mid-range backdrop unless a local district covers z15+.
-    if (onMidChange) {
-      if (coveredZoom >= 15) clearLayer(mid, onMidChange);
-      else requestLayer(mid, onMidChange, lon, lat, 15, midRadius, now, midRadius, midRadius + 1, schedule.debounceSec, schedule.minIntervalSec);
+    // 1. Always maintain wide z13 far (20–28 km) and z14 wide (14.1 km) live backdrops while enabled.
+    if (onFarChange) {
+      requestLayer(
+        far,
+        onFarChange,
+        farLon,
+        farLat,
+        13,
+        farRadius,
+        now,
+        Math.max(1, farRadius - 1),
+        farRadius + 1,
+        schedule.debounceSec,
+        schedule.minIntervalSec,
+        farTilePx,
+      );
+    }
+    if (onWideChange) {
+      requestLayer(
+        wide,
+        onWideChange,
+        wideLon,
+        wideLat,
+        14,
+        wideRadius,
+        now,
+        Math.max(1, wideRadius - 1),
+        wideRadius + 1,
+        schedule.debounceSec,
+        schedule.minIntervalSec,
+        wideTilePx,
+      );
     }
 
-    // 2. Load the sharper close-up sheet (z16 or z17, up to 3.5 km wide) right over the active focus area.
-    if (schedule.skipClose || coveredZoom >= closeZoom || (onMidChange && closeZoom <= 15)) {
+    // 2. Always maintain a wide 5–7 km z15 mid-range backdrop unless a local district covers z15+.
+    if (onMidChange) {
+      if (coveredZoom >= 15) clearLayer(mid, onMidChange);
+      else requestLayer(
+        mid,
+        onMidChange,
+        midLon,
+        midLat,
+        15,
+        midRadius,
+        now,
+        Math.max(1, midRadius - 1),
+        midRadius + 1,
+        schedule.debounceSec,
+        schedule.minIntervalSec,
+      );
+    }
+
+    // 3. Load the sharper close-up sheet (z16 or z17, up to 3.5 km wide) right over the active focus area.
+    if (schedule.skipClose || coveredZoom >= steadyZoom || (onMidChange && steadyZoom <= 15)) {
       clearLayer(close, onCloseChange);
+      return;
+    }
+    // Never wipe an active close sheet during transient fast pan; pause close rebuilds until motion settles.
+    if (now < fastUntil && closeZoom <= 15 && steadyZoom > 15) {
+      return;
+    }
+    if (coveredZoom >= closeZoom || (onMidChange && closeZoom <= 15)) {
       return;
     }
     requestLayer(
@@ -505,7 +713,7 @@ export function regionalPhoto(
     );
   };
 
-  /** Immediately fetch & upload mid (z15) + close (z16) orthophotos around a destination before teleporting there. */
+  /** Immediately fetch & upload far (z13), wide (z14), mid (z15), and close (z16) orthophotos around a destination before teleporting there. */
   const preload = async (
     x: number,
     z: number,
@@ -519,17 +727,69 @@ export function regionalPhoto(
     lastZ = z;
     lastTime = now;
     fastUntil = 0;
-    const lon = ORIGIN.lon + x / M_PER_DEG_LON;
-    const lat = ORIGIN.lat - z / M_PER_DEG_LAT;
+    const [lon, lat] = toLonLat(x, z);
+    const [midLon, midLat] = options.midTarget ? toLonLat(options.midTarget.x, options.midTarget.z) : [lon, lat];
+    const [wideLon, wideLat] = options.wideTarget ? toLonLat(options.wideTarget.x, options.wideTarget.z) : [lon, lat];
+    const [farLon, farLat] = options.farTarget ? toLonLat(options.farTarget.x, options.farTarget.z) : [lon, lat];
     const requestedRadius: RegionalPhotoRadius = options.radius ?? 2;
     const radius: RegionalPhotoRadius = requestedRadius >= 2 ? 2 : 1;
     const midRadius: RegionalPhotoRadius = 2;
+    const wideRadius: RegionalPhotoRadius = options.wideRadius ?? 3;
+    const farRadius: RegionalPhotoRadius = options.farRadius ?? (requestedRadius === 1 ? 2 : 3);
+    const wideTilePx = normalizeTilePx(options.wideTilePx ?? (requestedRadius === 1 ? 192 : 256));
+    const farTilePx = normalizeTilePx(options.farTilePx ?? (requestedRadius === 1 ? 224 : 256));
     const maxZoom = options.maxZoom ?? 17;
     const closeZoom = Math.min(maxZoom, 16);
     const coveredZoom = options.coveredZoom ?? 0;
     const jobs: Promise<void>[] = [];
+    if (onFarChange) {
+      const farJob = requestLayer(
+        far,
+        onFarChange,
+        farLon,
+        farLat,
+        13,
+        farRadius,
+        now,
+        Math.max(1, farRadius - 1),
+        farRadius + 1,
+        0,
+        0,
+        farTilePx,
+      );
+      if (farJob) jobs.push(farJob);
+    }
+    if (onWideChange) {
+      const wideJob = requestLayer(
+        wide,
+        onWideChange,
+        wideLon,
+        wideLat,
+        14,
+        wideRadius,
+        now,
+        Math.max(1, wideRadius - 1),
+        wideRadius + 1,
+        0,
+        0,
+        wideTilePx,
+      );
+      if (wideJob) jobs.push(wideJob);
+    }
     if (onMidChange && coveredZoom < 15) {
-      const midJob = requestLayer(mid, onMidChange, lon, lat, 15, midRadius, now, midRadius, midRadius + 1, 0, 0);
+      const midJob = requestLayer(
+        mid,
+        onMidChange,
+        midLon,
+        midLat,
+        15,
+        midRadius,
+        now,
+        Math.max(1, midRadius - 1),
+        midRadius + 1,
+        0,
+        0,
+      );
       if (midJob) jobs.push(midJob);
     }
     if (coveredZoom < closeZoom) {

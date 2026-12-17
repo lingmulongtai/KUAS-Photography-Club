@@ -4,9 +4,11 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import * as THREE from 'three';
 import { buildSync } from 'esbuild';
+import { createEnv as createLiveEnv, EMPTY_PLANAR_TEX } from '../src/scripts/hero/env.ts';
 import {
   computeObliqueClipProjection,
   computeTerrainSunVisibility,
+  createWaterReflection,
   pickReflectionSite,
   REFLECTION_SITES,
   shouldRenderPlanarReflection,
@@ -174,8 +176,8 @@ test('waterMaterial declares planar reflection/occlusion uniforms and samples de
   assert.ok(mat.uniforms.uPlanarTex);
   assert.ok(mat.uniforms.uPlanarMix);
   assert.ok(mat.uniforms.uPlanarVP);
-  assert.match(mat.vertexShader, /uniform\s+mat4\s+uPlanarVP;/);
-  assert.match(mat.vertexShader, /varying\s+vec4\s+vReflClip;/);
+  assert.doesNotMatch(mat.vertexShader, /varying\s+vec4\s+vReflClip;/);
+  assert.match(mat.fragmentShader, /uniform\s+mat4\s+uPlanarVP;/);
   assert.match(mat.fragmentShader, /uniform\s+float\s+uWaterSunVis;/);
   assert.match(mat.fragmentShader, /uniform\s+sampler2D\s+uPlanarTex;/);
   assert.match(mat.fragmentShader, /blendPlanarReflection\s*\(/);
@@ -190,4 +192,73 @@ test('waterMaterial declares planar reflection/occlusion uniforms and samples de
   assert.ok(dFdxIdx < firstIfIdx && dFdyIdx < firstIfIdx, 'derivatives precede any if branch in main()');
   assert.ok(dFdxIdx < discardIdx && dFdyIdx < discardIdx, 'derivatives precede discard in main()');
   mat.dispose();
+});
+
+test('waterReflection smoothly decays on Tier 0 setBudget(0, 0) without extra renders, preserves texture until faded, and ramps back in on Tier 1', () => {
+  const env = createLiveEnv();
+  env.uSunDir.value.set(0.3, 0.5, 0.8).normalize();
+  const scene = new THREE.Scene();
+  const sky = new THREE.Object3D();
+  const celestial = new THREE.Object3D();
+  let renderCalls = 0;
+  let currentTarget = null;
+  const renderer = {
+    shadowMap: { enabled: true },
+    autoClear: true,
+    getRenderTarget: () => currentTarget,
+    setRenderTarget: (rt) => { currentTarget = rt; },
+    render: () => { renderCalls++; },
+  };
+  const cam = new THREE.PerspectiveCamera(45, 16 / 9, 20, 150000);
+  cam.position.set(15500, 180, -3200);
+  cam.lookAt(15500, 140, -6000);
+  cam.updateMatrixWorld(true);
+  cam.updateProjectionMatrix();
+
+  const refl = createWaterReflection(renderer, scene, env, 1.0, sky, celestial);
+  refl.setBudget(0.35, 640);
+  refl.update(cam, 1280, 720, 1, () => 40, true, false);
+  assert.equal(renderCalls, 1);
+  const liveTex = env.uPlanarTex.value;
+  assert.notEqual(liveTex, EMPTY_PLANAR_TEX);
+  const fullMix = env.uPlanarMix.value;
+  assert.ok(fullMix > 0.7, `expected full planar mix at Biwa, got ${fullMix}`);
+
+  // Drop Tier 1 -> Tier 0 via setBudget(0, 0): decays smoothly without rendering a new pass and preserves liveTex until <= 0.01.
+  refl.setBudget(0, 0);
+  refl.update(cam, 1280, 720, 1, () => 40, true, false);
+  assert.equal(renderCalls, 1, 'no reflection pass rendered when budget disabled');
+  assert.ok(Math.abs(env.uPlanarMix.value - (fullMix - 0.12)) < 1e-6);
+  assert.equal(env.uPlanarTex.value, liveTex, 'preserves existing reflection texture while fading out');
+
+  // Continue fading with enabled=false (matching scene.ts Tier 0) until faded to 0.
+  let prevMix = env.uPlanarMix.value;
+  for (let i = 0; i < 8; i++) {
+    refl.update(cam, 1280, 720, 1, () => 40, false, false);
+    assert.ok(env.uPlanarMix.value <= prevMix);
+    prevMix = env.uPlanarMix.value;
+  }
+  assert.equal(renderCalls, 1, 'zero extra renders across entire tier-0 fade-out');
+  assert.equal(env.uPlanarMix.value, 0);
+  assert.equal(env.uPlanarTex.value, EMPTY_PLANAR_TEX, 'swaps to EMPTY_PLANAR_TEX once faded to 0');
+
+  // Re-enable Tier 0 -> Tier 1: renders fresh reflection and smoothly ramps uPlanarMix back up instead of popping.
+  refl.setBudget(0.35, 640);
+  refl.update(cam, 1280, 720, 1, () => 40, true, false);
+  assert.equal(renderCalls, 2, 'forces a fresh reflection render on re-enable');
+  assert.equal(env.uPlanarTex.value, liveTex);
+  assert.ok(Math.abs(env.uPlanarMix.value - 0.12) < 1e-6, `expected gradual fade-in, got ${env.uPlanarMix.value}`);
+
+  for (let i = 0; i < 8; i++) {
+    refl.update(cam, 1280, 720, 1, () => 40, true, false);
+  }
+  assert.ok(Math.abs(env.uPlanarMix.value - fullMix) < 1e-4);
+
+  // Mid-fade invalidate() immediately clears mix and texture.
+  refl.setBudget(0, 0);
+  refl.update(cam, 1280, 720, 1, () => 40, false, false);
+  assert.ok(env.uPlanarMix.value > 0.5);
+  refl.invalidate();
+  assert.equal(env.uPlanarMix.value, 0);
+  assert.equal(env.uPlanarTex.value, EMPTY_PLANAR_TEX);
 });

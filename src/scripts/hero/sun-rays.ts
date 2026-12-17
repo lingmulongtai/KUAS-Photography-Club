@@ -35,6 +35,9 @@ const createFallbackShadowDepth = () => {
 export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
   const steps = quality >= 0.95 ? 24 : quality > 0.75 ? 20 : 14;
   let budgetEnabled = true;
+  let budgetTarget = 1;
+  let budgetFade = 1;
+  let lastRenderMs = NaN;
   let maxScale = quality > 0.75 ? 0.5 : 0.4;
   const rayTarget = new THREE.WebGLRenderTarget(1, 1, {
     type: THREE.HalfFloatType,
@@ -75,6 +78,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
     uShadowMatrix: env.uShadowMatrix,
     uShadowOn: env.uShadowOn,
     uShadowBias: env.uShadowBias,
+    uBudgetFade: { value: 1 },
   };
 
   const rayMaterial = new THREE.ShaderMaterial({
@@ -113,6 +117,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
       uniform mat4 uShadowMatrix;
       uniform float uShadowOn;
       uniform float uShadowBias;
+      uniform float uBudgetFade;
       varying vec2 vUv;
 
       float ign(vec2 p){
@@ -160,7 +165,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
         float highSunTaper = mix(1., .32, smoothstep(.46, .86, sunDir.y)) * mix(1., .64, uSummer * smoothstep(.36, .76, sunDir.y));
         float altFade = smoothstep(.015, .13, sunDir.y) * highSunTaper;
         float cloudPresent = smoothstep(.04, .22, uCloudShadowCover);
-        if (camVis <= .001 || altFade <= 1e-6 || cloudPresent <= 1e-6) {
+        if (camVis <= .001 || altFade <= 1e-6 || cloudPresent <= 1e-6 || uBudgetFade <= 1e-4) {
           gl_FragColor = vec4(0.);
           return;
         }
@@ -275,7 +280,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
 
         float beam = scatter * rayWeight;
         float motionFade = mix(1., .45, motion);
-        float energy = ((beam * 2.15) / (1. + beam * 1.45)) * motionFade;
+        float energy = ((beam * 2.15) / (1. + beam * 1.45)) * motionFade * uBudgetFade;
         vec3 rgb = sunCol * energy;
         bool ok = rgb.r < 1e20 && rgb.g < 1e20 && rgb.b < 1e20 && rgb.r > -1e20 && rgb.g > -1e20 && rgb.b > -1e20;
         if (!ok || any(isnan(rgb))) rgb = vec3(0.);
@@ -375,7 +380,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
   const clearColor = new THREE.Color();
 
   const shouldDraw = () =>
-    budgetEnabled &&
+    (budgetEnabled || budgetFade > 0.001) &&
     !failed &&
     Boolean(depthTexture) &&
     env.uCloudShadowOn.value >= 0.5 &&
@@ -398,6 +403,21 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
       _writeBuffer: THREE.WebGLRenderTarget,
       readBuffer: THREE.WebGLRenderTarget,
     ) {
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const rawDt = Number.isFinite(lastRenderMs) ? (nowMs - lastRenderMs) / 1000 : NaN;
+      lastRenderMs = nowMs;
+      if (budgetFade !== budgetTarget) {
+        const dt = !Number.isFinite(rawDt) || rawDt > 0.25
+          ? 0.016
+          : Math.max(0, Math.min(0.1, rawDt));
+        const step = dt * 0.9;
+        if (budgetFade < budgetTarget) budgetFade = Math.min(budgetTarget, budgetFade + step);
+        else {
+          budgetFade = Math.max(budgetTarget, budgetFade - step);
+          if (budgetTarget === 0 && budgetFade <= 0.001) budgetFade = 0;
+        }
+        rayUniforms.uBudgetFade.value = budgetFade;
+      }
       if (!shouldDraw()) return;
       camera.updateMatrixWorld();
 
@@ -499,8 +519,13 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
       rayUniforms.uSceneDepth.value = texture;
       compositeUniforms.uSceneDepth.value = texture;
     },
-    setBudget(enabled: boolean, nextScale?: number) {
+    setBudget(enabled: boolean, nextScale?: number, immediate = false) {
       budgetEnabled = enabled;
+      budgetTarget = enabled ? 1 : 0;
+      if (immediate) {
+        budgetFade = budgetTarget;
+        rayUniforms.uBudgetFade.value = budgetFade;
+      }
       if (typeof nextScale === 'number' && Number.isFinite(nextScale) && nextScale > 0) {
         maxScale = Math.max(0.25, Math.min(0.75, nextScale));
       }
@@ -512,6 +537,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
       verifiedW = 0;
       verifiedH = 0;
       fallbackCleared = false;
+      lastRenderMs = NaN;
     },
     dispose() {
       pass.dispose();
