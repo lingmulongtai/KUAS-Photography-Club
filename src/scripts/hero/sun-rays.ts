@@ -27,9 +27,62 @@ const createFallbackShadowDepth = () => {
 };
 
 /**
+ * Effective crepuscular-ray cloud presence (0..1) from low-cloud cover, open-sky clear share,
+ * cloud style, and sun sine elevation.
+ * Clear daytime skies (low cover + high open-sky share + high sun) return 0 so sunny skies
+ * never show artificial sun rays; sunset/golden-hour low sun allows subtle rays under light clouds,
+ * while broken/cloudy decks yield full crepuscular shafts.
+ */
+export function sunRayCloudPresence(cover: number, clear: number, sunY: number, style = 0): number {
+  const ss = (e0: number, e1: number, x: number) => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+  const lowSun = 1 - ss(0.10, 0.28, sunY);
+  const skyCloudiness = cover * (1 - clear * 0.72);
+  const fairDamp = Math.abs(style - 1) < 0.5 ? 1 - 0.55 * (1 - lowSun) : 1;
+  const dayPresence = ss(0.145, 0.30, skyCloudiness) * ss(0.76, 0.56, clear) * fairDamp;
+  const sunsetPresence = ss(0.055, 0.19, skyCloudiness);
+  return dayPresence + (sunsetPresence - dayPresence) * lowSun;
+}
+
+/**
+ * Angular response for volumetric sun rays: peaks at oblique viewing angles (~30-75 deg off
+ * the sun) where shafts slant visibly across the basin, while dampening direct head-on glare
+ * (especially by day) so landscapes toward the sun stay clearly readable.
+ */
+export function sunRayAngularEnvelope(mu: number, azCos: number, sunY: number, summer = 0) {
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  const ss = (e0: number, e1: number, x: number) => {
+    const t = clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+  const cMu = clamp(mu, -1, 1);
+  const cAz = clamp(azCos, -1, 1);
+  const lowSun = 1 - ss(0.10, 0.28, sunY);
+  const headOn3D = ss(0.74, 0.965, cMu);
+  const headOnAz = ss(0.84, 0.99, cAz) * ss(-0.12, 0.40, cMu);
+  const headOn = Math.max(headOn3D, headOnAz * mix(0.92, 0.42, lowSun));
+  const headOnCalm = mix(1, mix(0.16, 0.46, lowSun), headOn);
+  const oblique3D = ss(-0.10, 0.38, cMu) * (1 - ss(0.76, 0.955, cMu));
+  const obliqueAz = ss(-0.14, 0.32, cAz) * (1 - ss(0.82, 0.985, cAz));
+  const oblique = Math.max(oblique3D, obliqueAz * 0.92);
+  const sunward = ss(-0.24, 0.46, cMu);
+  const sideFloor = mix(0.08, 0.035, summer) * mix(0.45, 1, sunward) * headOnCalm;
+  const g = 0.55;
+  const d = Math.max(1 + g * g - 2 * g * cMu, 1e-5);
+  const hgVal = (1 - g * g) / (d * Math.sqrt(d));
+  const forwardScatter = clamp(hgVal * 0.22, 0, mix(0.45, 0.85, lowSun)) * headOnCalm;
+  const phase = sideFloor + (forwardScatter + mix(1.18, 0.82, lowSun) * oblique) * mix(0.65, 1, sunward);
+  const maxEnergy = mix(mix(0.62, 0.68, lowSun), mix(0.13, 0.34, lowSun), headOn);
+  return { phase, headOn, oblique, maxEnergy };
+}
+
+/**
  * 3D volumetric crepuscular sun-ray ("angel's ladder") pass rendered at bounded half-resolution
- * immediately after depth-aware clouds and before bloom. Integrates forward Mie and side-scattered
- * sunlight beneath cloud breaks using live scene depth, synced sky cloud columns and wind,
+ * in linear HDR after bloom and before ACES tone mapping. Integrates oblique and forward-scattered
+ * sunlight beneath real cloud breaks using live scene depth, synced sky cloud columns and wind,
  * gentle motion softening/dimming during time travel, and shadow-map occlusion around ridges and skyscrapers.
  */
 export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
@@ -162,9 +215,14 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
         // Uniform-only early return before any per-pixel divergence keeps ANGLE D3D11's SampleCmp loop warning-free (0 X3595).
         float camVis = smoothstep(uCloudShadowTop, uCloudShadowBase - 60., uCameraPos.y);
         vec3 sunDir = normalize(uSunDir);
-        float highSunTaper = mix(1., .32, smoothstep(.46, .86, sunDir.y)) * mix(1., .64, uSummer * smoothstep(.36, .76, sunDir.y));
-        float altFade = smoothstep(.015, .13, sunDir.y) * highSunTaper;
-        float cloudPresent = smoothstep(.04, .22, uCloudShadowCover);
+        float lowSun = 1. - smoothstep(.10, .28, sunDir.y);
+        float highSunTaper = mix(1., .58, smoothstep(.22, .72, sunDir.y)) * mix(1., .68, uSummer * smoothstep(.32, .74, sunDir.y));
+        float altFade = smoothstep(.015, .11, sunDir.y) * highSunTaper;
+        float skyCloudiness = uCloudShadowCover * (1. - uCloudShadowClear * .72);
+        float fairDamp = abs(uCloudShadowStyle - 1.) < .5 ? 1. - .55 * (1. - lowSun) : 1.;
+        float dayCloudPresent = smoothstep(.145, .30, skyCloudiness) * smoothstep(.76, .56, uCloudShadowClear) * fairDamp;
+        float sunsetCloudPresent = smoothstep(.055, .19, skyCloudiness);
+        float cloudPresent = mix(dayCloudPresent, sunsetCloudPresent, lowSun);
         if (camVis <= .001 || altFade <= 1e-6 || cloudPresent <= 1e-6 || uBudgetFade <= 1e-4) {
           gl_FragColor = vec4(0.);
           return;
@@ -193,27 +251,43 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
         float validRay = rayInSlab * smoothstep(tStart + 5., tStart + 65., tEnd);
         float span = max(tEnd - tStart, 1.);
 
-        float mu = dot(rd, sunDir);
-        float sunward = smoothstep(-.18, .62, mu);
-        float sideFloor = mix(.11, .04, uSummer) * mix(.42, 1., sunward);
-        float phase = sideFloor + (.95 * clamp(hg(mu, .75) * .28, 0., 1.65) + .42 * pow(max(mu, 0.), 4.)) * mix(.55, 1., sunward);
+        float mu = clamp(dot(rd, sunDir), -1., 1.);
+        float sunHorizLen = length(sunDir.xz);
+        float rdHorizLen = length(rd.xz);
+        float azCos = (sunHorizLen > 1e-4 && rdHorizLen > 1e-4)
+          ? clamp(dot(rd.xz, sunDir.xz) / (sunHorizLen * rdHorizLen), -1., 1.)
+          : mu;
+        // Peak shafts when viewing obliquely across the sun's rays (~30-75 deg off the sun),
+        // while dampening direct sun-facing glare so landscapes remain legible (softer limit at sunset).
+        float headOn3D = smoothstep(.74, .965, mu);
+        float headOnAz = smoothstep(.84, .99, azCos) * smoothstep(-.12, .40, mu);
+        float headOn = max(headOn3D, headOnAz * mix(.92, .42, lowSun));
+        float headOnCalm = mix(1., mix(.16, .46, lowSun), headOn);
+        float oblique3D = smoothstep(-.10, .38, mu) * (1. - smoothstep(.76, .955, mu));
+        float obliqueAz = smoothstep(-.14, .32, azCos) * (1. - smoothstep(.82, .985, azCos));
+        float oblique = max(oblique3D, obliqueAz * .92);
+        float sunward = smoothstep(-.24, .46, mu);
+        float sideFloor = mix(.08, .035, uSummer) * mix(.45, 1., sunward) * headOnCalm;
+        float forwardScatter = clamp(hg(mu, .55) * .22, 0., mix(.45, .85, lowSun)) * headOnCalm;
+        float phase = sideFloor + (forwardScatter + mix(1.18, .82, lowSun) * oblique) * mix(.65, 1., sunward);
         float rayWeight = phase * altFade * cloudPresent * camVis * validRay;
         vec3 rayTint = mix(vec3(1.06, .95, .78), vec3(1.02, .99, .94), smoothstep(.12, .55, sunDir.y));
-        vec3 sunSrc = min(uSunLight, vec3(3.05));
-        vec3 sunCol = (sunSrc * .76 + min(uCloudLight, vec3(1.2)) * .20) * rayTint;
+        vec3 sunSrc = min(uSunLight, vec3(2.45));
+        vec3 sunCol = (sunSrc * .72 + min(uCloudLight, vec3(1.0)) * .16) * rayTint;
 
         float sunSin = max(sunDir.y, .065);
         float blurLen = length(uSunRayBlur);
         vec2 crossSun = normalize(vec2(-sunDir.z, sunDir.x) + vec2(1e-5, 0.));
         vec2 blurDir = blurLen > 1e-5 ? uSunRayBlur / blurLen : crossSun;
         float jitter = ign(gl_FragCoord.xy);
-        float sunFocus = smoothstep(.12, .90, mu);
+        float spokeCloudGate = mix(smoothstep(.26, .46, skyCloudiness), smoothstep(.10, .26, skyCloudiness), lowSun);
+        float sunFocus = oblique * headOnCalm * spokeCloudGate;
         float motion = clamp(uSunRayMotion, 0., 1.);
         float blurDamp = smoothstep(.005, .026, blurLen);
         float motionSoft = clamp(max(blurDamp, motion * .75), 0., 1.);
         float softBlur = blurLen * 2.5 * motionSoft;
         float falloff = max(uFogFalloff, .00025);
-        float sunSpokesScale = sunFocus * smoothstep(.10, .34, uCloudShadowCover) * .28 * mix(1., .65, uSummer);
+        float sunSpokesScale = sunFocus * mix(.06, .14, lowSun) * mix(1., .65, uSummer);
         float basinBase = mix(.22, .09, uSummer);
         float invSteps = 1. / float(RAY_STEPS);
 
@@ -250,7 +324,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
             max(outerCloudOcc(pBase + crossSun * .072), outerCloudOcc(pBase - crossSun * .072)),
             max(outerCloudOcc(pBase + rot * .15), outerCloudOcc(pBase - rot * .15))
           );
-          float framedGap = smoothstep(.06, .38, nearOcc) * lit;
+          float framedGap = smoothstep(.07, .40, nearOcc) * lit;
           float sCoord = dot(pBase, crossSun);
           float aCoord = dot(pBase, sunDir.xz);
           float microBeam = vnoise(vec2(sCoord * 26., aCoord * 7.) + 2.7) * .62
@@ -258,7 +332,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
           float stripes = pow(smoothstep(.26, .84, microBeam), 1.72);
           float stripesDamped = mix(stripes, .50, motionSoft);
           float sunSpokes = sunSpokesScale * stripesDamped * lit;
-          float rayClear = framedGap * mix(.035, 1.42, stripesDamped) + sunSpokes;
+          float rayClear = framedGap * mix(.015, 1.85, stripesDamped) + sunSpokes;
 
           float groundVis = 1.;
           if (uShadowOn > .5) {
@@ -280,7 +354,8 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
 
         float beam = scatter * rayWeight;
         float motionFade = mix(1., .45, motion);
-        float energy = ((beam * 2.15) / (1. + beam * 1.45)) * motionFade * uBudgetFade;
+        float maxEnergy = mix(mix(.62, .68, lowSun), mix(.13, .34, lowSun), headOn);
+        float energy = ((beam * 2.55) / (1. + beam * (2.55 / maxEnergy))) * motionFade * uBudgetFade;
         vec3 rgb = sunCol * energy;
         bool ok = rgb.r < 1e20 && rgb.g < 1e20 && rgb.b < 1e20 && rgb.r > -1e20 && rgb.g > -1e20 && rgb.b > -1e20;
         if (!ok || any(isnan(rgb))) rgb = vec3(0.);
@@ -385,7 +460,13 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
     Boolean(depthTexture) &&
     env.uCloudShadowOn.value >= 0.5 &&
     env.uSunDir.value.y > 0.012 &&
-    env.uCloudShadowCover.value > 0.04;
+    env.uCloudShadowCover.value > 0.04 &&
+    sunRayCloudPresence(
+      env.uCloudShadowCover.value,
+      env.uCloudShadowClear.value,
+      env.uSunDir.value.y,
+      env.uCloudShadowStyle.value,
+    ) > 0.001;
 
   class SunRaysPass extends Pass {
     constructor() {

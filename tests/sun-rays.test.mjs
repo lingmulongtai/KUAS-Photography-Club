@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createEnv } from '../src/scripts/hero/env.ts';
-import { createSunRays } from '../src/scripts/hero/sun-rays.ts';
+import { createSunRays, sunRayAngularEnvelope, sunRayCloudPresence } from '../src/scripts/hero/sun-rays.ts';
+import fs from 'node:fs';
 
 function countSamplers(glsl) {
   let count = 0;
@@ -377,4 +378,52 @@ test('sun-ray pass smoothly fades out/in across budget tier changes and skips im
   live.rays.dispose();
   live.readBuffer.dispose();
   live.writeBuffer.dispose();
+});
+
+test('sun-ray pass suppresses clear daytime skies, permits sunset rays, peaks obliquely, and composites after bloom', () => {
+  // 1. Clear daytime sky (LIVE_PRESETS.clear: cover 0.16..0.24, clear 0.74..0.86, style 1, midday sunY ~ 0.44) -> 0 rays & 0 GPU passes.
+  assert.equal(sunRayCloudPresence(0.18, 0.80, 0.44, 1), 0);
+  assert.equal(sunRayCloudPresence(0.24, 0.74, 0.44, 1), 0);
+  assert.equal(sunRayCloudPresence(0.30, 0.75, 0.44, 1), 0);
+
+  const h = setup(1);
+  h.rays.pass.setSize(1440, 900);
+  h.env.uSunDir.value.set(0.3, 0.44, 0.84).normalize();
+  h.env.uCloudShadowStyle.value = 1;
+  h.env.uCloudShadowCover.value = 0.22;
+  h.env.uCloudShadowClear.value = 0.78;
+  h.rays.pass.render(h.renderer, h.writeBuffer, h.readBuffer);
+  assert.equal(h.renders.length, 0, 'clear daytime sky must skip all sun-ray passes');
+
+  // 2. Broken / cloudy daytime decks produce active shafts, and golden-hour low sun allows light-cloud rays.
+  assert.ok(sunRayCloudPresence(0.42, 0.56, 0.44, 0) > 0.65, 'partly-cloudy cumulus daytime should produce shafts');
+  assert.ok(sunRayCloudPresence(0.52, 0.30, 0.44, 2) > 0.95, 'cloudy stratocumulus daytime should produce full shafts');
+  assert.ok(sunRayCloudPresence(0.28, 0.65, 0.08, 1) > 0.55, 'golden hour low sun permits lighter cloud shafts');
+
+  h.env.uCloudShadowStyle.value = 0;
+  h.env.uCloudShadowCover.value = 0.42;
+  h.env.uCloudShadowClear.value = 0.56;
+  h.rays.pass.render(h.renderer, h.writeBuffer, h.readBuffer);
+  assert.equal(h.renders.length, 2, 'broken daytime clouds render sun-ray pass');
+
+  // 3. Angular envelope peaks strongly at oblique viewing angles (~45-60 deg) and calms direct sun-facing glare.
+  const dayHeadOn = sunRayAngularEnvelope(0.90, 0.99, 0.44, 0);
+  const dayOblique45 = sunRayAngularEnvelope(0.71, 0.71, 0.44, 0);
+  const dayOblique60 = sunRayAngularEnvelope(0.50, 0.50, 0.44, 0);
+  const sunsetHeadOn = sunRayAngularEnvelope(0.96, 0.99, 0.07, 0);
+  assert.ok(dayOblique45.phase > dayHeadOn.phase * 2.5, `oblique 45 deg (${dayOblique45.phase}) should beat head-on (${dayHeadOn.phase})`);
+  assert.ok(dayOblique60.phase > dayHeadOn.phase * 2.5, `oblique 60 deg (${dayOblique60.phase}) should beat head-on (${dayHeadOn.phase})`);
+  assert.ok(dayHeadOn.maxEnergy <= 0.20, `daytime head-on energy ceiling should stay legible, got ${dayHeadOn.maxEnergy}`);
+  assert.ok(sunsetHeadOn.maxEnergy > dayHeadOn.maxEnergy * 1.8, 'sunset permits warmer head-on glow than harsh midday');
+
+  // 4. post.ts adds sunRaysPass after UnrealBloomPass and before OutputPass (prevents bloom white-wall blowup).
+  const postSrc = fs.readFileSync(new URL('../src/scripts/hero/post.ts', import.meta.url), 'utf8');
+  const bloomIdx = postSrc.indexOf('composer.addPass(bloom);');
+  const raysIdx = postSrc.indexOf('if (sunRaysPass) composer.addPass(sunRaysPass);');
+  const outputIdx = postSrc.indexOf('composer.addPass(outputPass);');
+  assert.ok(bloomIdx > 0 && raysIdx > bloomIdx && outputIdx > raysIdx, 'sunRaysPass must sit between bloom and OutputPass');
+
+  h.rays.dispose();
+  h.readBuffer.dispose();
+  h.writeBuffer.dispose();
 });
