@@ -86,9 +86,8 @@ export function computeEagleAudioParams(input: EagleAudioInput): EagleAudioParam
   const diveGain = landed ? 0 : clamp(dive * (0.04 + speedNorm * 0.14) + boost * 0.035, 0, 0.20);
   const diveFreq = clamp(680 + speedNorm * 720 + dive * 560 + boost * 220, 520, 2200);
 
-  const thermalStrength = landed ? 0 : smooth01(input.thermalLift, 0.32, 2.1);
-  const thermalGain = thermalStrength * 0.055;
-  const thermalFreq = 523.25 * (1 + thermalStrength * 0.12); // Warm C5 shimmering gently up in strong lift
+  const thermalGain = 0;
+  const thermalFreq = 0;
 
   const pan = landed ? 0 : clamp(input.bankDeg / 45, -1, 1) * 0.28;
   return { windGain, windFreq, diveGain, diveFreq, thermalGain, thermalFreq, pan };
@@ -264,7 +263,7 @@ export interface HeroAudioController {
   playGearToggle(down: boolean): void;
   playCameraClick(): void;
   playTouchdown(grade: TouchdownGrade, sinkMps: number, gearWasDown: boolean): void;
-  playEagleEvent(kind: 'land' | 'takeoff'): void;
+  playEagleEvent(kind: 'land' | 'takeoff' | 'roll'): void;
   dispose(): void;
 }
 
@@ -315,7 +314,7 @@ function buildNoiseBuffer(ctx: AudioContext, seconds: number, pink: boolean): Au
 /**
  * Create the procedural Web Audio soundscape for the 3D Kyoto/Kansai map:
  * - Warm arcade-charming Boeing 787 airliner engine, flaps, gear, cabin chime & touchdown jingles
- * - Dynamic eagle wind-rush, dive whistle, ridge-lift shimmer & wingbeat-phase-synced feather whooshes
+ * - Dynamic eagle wind-rush, dive whistle & wingbeat-phase-synced feather whooshes
  * - Altitude-, weather-, and time-of-day-aware Kyoto/Osaka city & nature ambience
  * Zero external audio downloads; suspends cleanly when muted or tab hidden.
  */
@@ -344,9 +343,6 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
   let eagleWindGain: GainNode | null = null;
   let eagleDiveFilter: BiquadFilterNode | null = null;
   let eagleDiveGain: GainNode | null = null;
-  let eagleThermalOscA: OscillatorNode | null = null;
-  let eagleThermalOscB: OscillatorNode | null = null;
-  let eagleThermalGain: GainNode | null = null;
   let eaglePanner: StereoPannerNode | null = null;
 
   // Airliner nodes
@@ -444,7 +440,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       rainFilter.connect(rainGain);
       rainGain.connect(master);
 
-      // 2. Eagle Flight Wind + Dive Whistle + Thermal Shimmer
+      // 2. Eagle Flight Wind + Dive Whistle
       eaglePanner = typeof ac.createStereoPanner === 'function' ? ac.createStereoPanner() : null;
       const eagleOut: AudioNode = eaglePanner ?? master;
       if (eaglePanner) eaglePanner.connect(master);
@@ -470,24 +466,6 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       edSrc.connect(eagleDiveFilter);
       eagleDiveFilter.connect(eagleDiveGain);
       eagleDiveGain.connect(eagleOut);
-
-      eagleThermalOscA = ac.createOscillator();
-      eagleThermalOscA.type = 'sine';
-      eagleThermalOscA.frequency.value = 523.25;
-      eagleThermalOscB = ac.createOscillator();
-      eagleThermalOscB.type = 'triangle';
-      eagleThermalOscB.frequency.value = 783.99;
-      const thermalLp = ac.createBiquadFilter();
-      thermalLp.type = 'lowpass';
-      thermalLp.frequency.value = 1400;
-      eagleThermalGain = ac.createGain();
-      eagleThermalGain.gain.value = 0;
-      eagleThermalOscA.connect(thermalLp);
-      eagleThermalOscB.connect(thermalLp);
-      thermalLp.connect(eagleThermalGain);
-      eagleThermalGain.connect(eagleOut);
-      eagleThermalOscA.start();
-      eagleThermalOscB.start();
 
       // 3. Arcade-Charming Airliner Engine + Silky Fan Whine + Airframe Wind + Spoilers/Reverser
       planePanner = typeof ac.createStereoPanner === 'function' ? ac.createStereoPanner() : null;
@@ -823,9 +801,6 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       eagleWindFilter?.frequency.setTargetAtTime(ep.windFreq, now, tau);
       eagleDiveGain?.gain.setTargetAtTime(ep.diveGain, now, tau);
       eagleDiveFilter?.frequency.setTargetAtTime(ep.diveFreq, now, tau);
-      eagleThermalGain?.gain.setTargetAtTime(ep.thermalGain, now, 0.16);
-      eagleThermalOscA?.frequency.setTargetAtTime(ep.thermalFreq, now, 0.18);
-      eagleThermalOscB?.frequency.setTargetAtTime(ep.thermalFreq * 1.498, now, 0.18);
       eaglePanner?.pan.setTargetAtTime(ep.pan, now, 0.08);
 
       if (eagleActive && frame.eagle) {
@@ -1012,6 +987,32 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
         });
         playTone(987.77, 0.08, 0.13, 0.048, 'sine', 783.99);
         playTone(783.99, 0.20, 0.16, 0.042, 'sine', 659.25);
+      } else if (kind === 'roll') {
+        // Crisp aerodynamic wing-whip air whoosh during an acrobatic 360° barrel roll
+        const dest = eaglePanner ?? masterGain!;
+        playNoiseBurst({
+          pink: true,
+          dur: 0.34,
+          gain: 0.22,
+          filterType: 'bandpass',
+          startFreq: 320,
+          endFreq: 1250,
+          q: 1.5,
+          attack: 0.045,
+          dest,
+        });
+        playNoiseBurst({
+          pink: true,
+          delay: 0.18,
+          dur: 0.26,
+          gain: 0.15,
+          filterType: 'bandpass',
+          startFreq: 1050,
+          endFreq: 380,
+          q: 1.3,
+          attack: 0.03,
+          dest,
+        });
       } else {
         triggerWingbeat(0.95, 0.8);
         setTimeout(() => {

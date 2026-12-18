@@ -62,8 +62,12 @@ test('eagle audio scales wind and dive whistle with speed, vertical dive, therma
   assert.ok(dive.windGain > glide.windGain && dive.windFreq > glide.windFreq);
   assert.ok(dive.diveGain > glide.diveGain && dive.diveFreq > glide.diveFreq);
   assert.ok(dive.pan > 0.1 && thermal.pan < -0.05);
-  assert.ok(thermal.thermalGain > 0.02 && glide.thermalGain === 0);
+  assert.equal(thermal.thermalGain, 0, 'thermal updraft tone must remain silent');
+  assert.equal(glide.thermalGain, 0);
   assert.ok(landed.windGain < glide.windGain && landed.diveGain === 0);
+
+  const audioSrc = readFileSync(new URL('../src/scripts/hero/hero-audio.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(audioSrc, /eagleThermalOsc/, 'thermal synth oscillators should be removed from audio graph');
 });
 
 test('airliner audio responds smoothly to throttle, spoilers/reverser, cockpit muffling, and stop state', () => {
