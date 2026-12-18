@@ -310,6 +310,7 @@ export function createHero(
   setBirdBoost(held: boolean): void;
   setFlightBrake(held: boolean): void;
   triggerFlightTakeoff(): void;
+  triggerEagleRoll(dir?: -1 | 1): void;
   setFlightVehicle(vehicle: FlightVehicle): Promise<void>;
   startItamiApproach(runwayId?: 'itm-32L' | 'itm-32R'): Promise<void>;
   setAirlinerThrottle(value: number): void;
@@ -2768,6 +2769,9 @@ export function createHero(
   let birdTouchBoost = false;
   let birdTouchBrake = false;
   let birdTakeoffQueued = false;
+  let birdRollQueued: -1 | 0 | 1 = 0;
+  let birdLastRollDir: -1 | 1 = 1;
+  let lastEagleSteerTap: { dir: -1 | 1; at: number } = { dir: 1, at: -1000 };
   let birdFovResidual = 0;
   let birdCloudVeil = 0;
   let birdWindStreaks = 0;
@@ -3302,7 +3306,7 @@ export function createHero(
   window.addEventListener('pagehide', onPageHide);
   const keys=new Set<string>();
   const touchMove={forward:0,side:0,up:0,fast:false};
-  const clearKeys=()=>{ heldPointers.clear(); idleCamera.pause(); keys.clear(); touchMove.forward=touchMove.side=touchMove.up=0; touchMove.fast=false; birdTouchBoost=false; birdTouchBrake=false; birdTakeoffQueued=false; birdPointerSteer=null; el.classList.remove('is-dragging'); clearExploreMotion(); freeEase=null; };
+  const clearKeys=()=>{ heldPointers.clear(); idleCamera.pause(); keys.clear(); touchMove.forward=touchMove.side=touchMove.up=0; touchMove.fast=false; birdTouchBoost=false; birdTouchBrake=false; birdTakeoffQueued=false; birdRollQueued=0; birdPointerSteer=null; el.classList.remove('is-dragging'); clearExploreMotion(); freeEase=null; };
   window.addEventListener('blur',clearKeys);
   document.addEventListener('visibilitychange',()=>{heroAudio.setHidden(document.hidden);if(document.hidden)clearKeys();});
   el.addEventListener('keydown',e=>{
@@ -3320,6 +3324,28 @@ export function createHero(
     if (e.code === 'Space' && t instanceof HTMLElement && t.closest('button, a')) return;
     if (BIRD_KEYS.has(e.code)) {
       e.preventDefault();
+      if (!e.repeat && flightVehicle === 'eagle' && birdState) {
+        if (e.code === 'KeyQ') {
+          birdRollQueued = -1;
+          birdLastRollDir = -1;
+          mustPaint = true;
+        } else if (e.code === 'KeyE') {
+          birdRollQueued = 1;
+          birdLastRollDir = 1;
+          mustPaint = true;
+        } else if (e.code === 'KeyA' || e.code === 'ArrowLeft' || e.code === 'KeyD' || e.code === 'ArrowRight') {
+          const tapDir: -1 | 1 = e.code === 'KeyA' || e.code === 'ArrowLeft' ? -1 : 1;
+          const nowTap = performance.now();
+          if (lastEagleSteerTap.dir === tapDir && nowTap - lastEagleSteerTap.at <= 260) {
+            birdRollQueued = tapDir;
+            birdLastRollDir = tapDir;
+            lastEagleSteerTap = { dir: tapDir, at: -1000 };
+            mustPaint = true;
+          } else {
+            lastEagleSteerTap = { dir: tapDir, at: nowTap };
+          }
+        }
+      }
       if (!e.repeat && flightVehicle === 'airliner' && airlinerState) {
         if (e.code === 'KeyF') {
           airlinerState.flaps = airlinerState.flaps === 0 ? 15 : airlinerState.flaps === 15 ? 30 : 0;
@@ -4323,6 +4349,8 @@ export function createHero(
       const brake = Boolean(pressed('KeyB', 'KeyX')) || birdTouchBrake;
       const takeoff = birdTakeoffQueued;
       birdTakeoffQueued = false;
+      const rollTrigger = birdRollQueued;
+      birdRollQueued = 0;
       const reduced = Boolean(opts.reducedMotion);
       const rawCloud = estimateCloudDensityAt(
         birdState,
@@ -4335,14 +4363,18 @@ export function createHero(
       if (birdCloudVeil < 0.003 && targetVeil === 0) birdCloudVeil = 0;
 
       const prevEaglePhase = birdState.phase;
+      const prevRollDir = birdState.rollDir;
       stepBirdFlight(
         birdState,
-        { steerX, steerY, boost, brake, takeoff, speedMult: birdSpeedMult, cloudRush: birdCloudVeil },
+        { steerX, steerY, boost, brake, takeoff, rollTrigger, speedMult: birdSpeedMult, cloudRush: birdCloudVeil },
         inputDt,
         birdSurfaceAt,
         travelBounds,
         groundAt ?? undefined,
       );
+      if (prevRollDir === 0 && birdState.rollDir !== 0) {
+        heroAudio.playEagleEvent('roll');
+      }
       if (prevEaglePhase !== 'landed' && birdState.phase === 'landed') {
         heroAudio.playEagleEvent('land');
       } else if (prevEaglePhase === 'landed' && birdState.phase === 'takeoff') {
@@ -4355,6 +4387,7 @@ export function createHero(
         birdSurfaceAt,
         reduced,
         birdCloudVeil,
+        groundAt ?? undefined,
       );
 
       setNearPlane(birdState.perchBlend > 0.15 ? 1.6 : BIRD_NEAR);
@@ -4826,7 +4859,7 @@ export function createHero(
       airlinerRig?.setVisible(false);
       env.uPapiActive.value = 0;
 
-      birdState = createInitialBirdState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, birdSpeedMult);
+      birdState = createInitialBirdState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, birdSpeedMult, groundAt ?? undefined);
       birdChase = createBirdChaseCamera(prevPos, prevDir, prevVel, birdState, birdSurfaceAt);
       const rig = ensureBirdRig();
       if (rig) {
@@ -5170,6 +5203,18 @@ export function createHero(
       birdTakeoffQueued = true;
       mustPaint = true;
     },
+    triggerEagleRoll(dir) {
+      if (!birdFlying || flightVehicle !== 'eagle' || !birdState) return;
+      const chosen: -1 | 1 =
+        dir === -1 || dir === 1
+          ? dir
+          : Math.abs(birdState.bankDeg) > 6
+            ? (birdState.bankDeg < 0 ? -1 : 1)
+            : (birdLastRollDir === 1 ? -1 : 1);
+      birdLastRollDir = chosen;
+      birdRollQueued = chosen;
+      mustPaint = true;
+    },
     async setFlightVehicle(nextVehicle) {
       if (!birdFlying) setBirdFlightInternal(true);
       if (flightVehicle === nextVehicle) {
@@ -5192,7 +5237,7 @@ export function createHero(
         airlinerLastGuidance = null;
         airlinerRig?.setVisible(false);
         env.uPapiActive.value = 0;
-        birdState = createInitialBirdState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, birdSpeedMult);
+        birdState = createInitialBirdState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, birdSpeedMult, groundAt ?? undefined);
         birdChase = createBirdChaseCamera(prevPos, prevDir, prevVel, birdState, birdSurfaceAt);
         const rig = ensureBirdRig();
         if (rig) {

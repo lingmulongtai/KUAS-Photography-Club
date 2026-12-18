@@ -697,6 +697,7 @@ export async function startHome(driver?: SceneDriver) {
   const eagleCtrls = hero.querySelector<HTMLElement>('[data-eagle-ctrls]');
   const airlinerCtrls = hero.querySelector<HTMLElement>('[data-airliner-ctrls]');
   const eagleLandBtn = hero.querySelector<HTMLButtonElement>('[data-eagle-land-btn]');
+  const eagleRollBtn = hero.querySelector<HTMLButtonElement>('[data-eagle-roll-btn]');
   const eagleBadge = hero.querySelector<HTMLElement>('[data-eagle-badge]');
   const itamiApproachBtn = hero.querySelector<HTMLButtonElement>('[data-itami-approach]');
   const airlinerThrottleLabel = hero.querySelector<HTMLElement>('[data-throttle-label]');
@@ -788,6 +789,10 @@ export async function startHome(driver?: SceneDriver) {
           perched ? (en ? 'Take off' : '離陸') : (en ? 'Slow/Land' : '減速・着地'),
         );
         setAttr(eagleLandBtn, 'aria-pressed', String(flaring));
+      }
+      if (eagleRollBtn) {
+        setHidden(eagleRollBtn, perched || flaring);
+        setText(eagleRollBtn, en ? 'Roll' : 'ロール');
       }
       setText(birdBoostBtn, perched ? (en ? 'Take off' : '離陸') : (en ? 'Boost' : '加速'));
       if (birdBrakeBtn) {
@@ -2524,6 +2529,11 @@ export async function startHome(driver?: SceneDriver) {
       if (e.detail > 0) eagleLandBtn.blur();
     });
   }
+  eagleRollBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    demo?.triggerEagleRoll();
+    if (e.detail > 0) eagleRollBtn.blur();
+  });
   itamiApproachBtn?.addEventListener('click', (e) => {
     if (!demo) return;
     void demo.startItamiApproach('itm-32L');
