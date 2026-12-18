@@ -22,22 +22,28 @@ export const BIRD_SPEED_MIN = 0.5;
 export const BIRD_SPEED_MAX = 3.0;
 export const BIRD_SPEED_DEFAULT = 1.0;
 
-/** Pitch angle limits (degrees: + nose up / climb, - nose down / dive). */
-export const BIRD_PITCH_MIN_DEG = -35;
-export const BIRD_PITCH_MAX_DEG = 35;
-/** Maximum bank angle (degrees: + right wing down / turning right). */
-export const BIRD_BANK_MAX_DEG = 45;
+/** Pitch angle limits (degrees: + nose up / climb, - nose down / steep stoop dive). */
+export const BIRD_PITCH_MIN_DEG = -60;
+export const BIRD_PITCH_MAX_DEG = 52;
+/** Maximum bank angle (degrees: + right wing down / knife-edge right carve). */
+export const BIRD_BANK_MAX_DEG = 68;
 /** Maximum turn rate at full bank (degrees per second). */
-export const BIRD_YAW_RATE_DEG = 58;
+export const BIRD_YAW_RATE_DEG = 86;
 
-/** Minimum clearance above terrain, buildings, and forest canopy during flight (metres). */
+/** Minimum clearance above smooth terrain during flight (metres). */
 export const BIRD_MIN_CLEARANCE = 12;
 /** Vertical band above minimum clearance where aerodynamic push-up begins (metres). */
 export const BIRD_SOFT_CLEARANCE_BAND = 24;
 /** Height of the eagle torso center above the perch surface when standing (metres). */
 export const EAGLE_PERCH_HEIGHT = 0.72;
-/** Target altitude above ground when entering flight from a scenic view (metres). */
+/** Fallback altitude above ground when entering flight with non-finite camera altitude (metres). */
 export const BIRD_ENTER_AGL = 120;
+/** Height above ground up to which entering bird flight preserves the current camera altitude 1:1 (metres). */
+export const BIRD_ENTER_SOFT_AGL = 300;
+/** Smooth upper cap above ground when entering bird flight from very high aerial overlooks (metres). */
+export const BIRD_ENTER_MAX_AGL = 460;
+/** Duration of one 360-degree acrobatic barrel roll (seconds). */
+export const BIRD_ROLL_DURATION_SEC = 0.62;
 /** Margin inside travelBounds matching free-explore (metres). */
 export const BIRD_BOUNDS_MARGIN = 500;
 /** Distance inside the inner boundary where smooth turn-back starts (metres). */
@@ -49,7 +55,7 @@ export const BIRD_BOOST_FOV_DEG = 8;
 /** Maximum total dynamic FOV widening across speed, boost, low-altitude rush, and cloud fly-through. */
 export const BIRD_MAX_FOV_OFFSET_DEG = 15;
 /** Maximum camera bank angle (degrees) following full turn rate. */
-export const BIRD_CAM_BANK_MAX_DEG = 12.5;
+export const BIRD_CAM_BANK_MAX_DEG = 17.5;
 
 /** Chase camera rest offset behind and above the eagle (metres). */
 export const BIRD_CHASE_DIST = 11.5;
@@ -105,6 +111,14 @@ export interface BirdFlightState {
   perchBlend: number;
   /** Time spent in the current phase (seconds). */
   phaseTime: number;
+  /** Street-bridging low-pass filtered building/canopy excess height above terrain (metres). */
+  smoothBuildingHeight: number;
+  /** Active acrobatic 360° barrel-roll direction (-1 = left, 0 = none, +1 = right). */
+  rollDir: -1 | 0 | 1;
+  /** Normalized barrel-roll progress in [0, 1]. */
+  rollProgress: number;
+  /** Additional visual roll angle in degrees from active barrel roll (0 when idle). */
+  visualRollDeg: number;
 }
 
 export interface BirdFlightInput {
@@ -122,6 +136,8 @@ export interface BirdFlightInput {
   brake?: boolean;
   /** Explicit takeoff pulse when perched. */
   takeoff?: boolean;
+  /** One-shot acrobatic barrel-roll trigger (-1 = roll left, +1 = roll right). */
+  rollTrigger?: -1 | 0 | 1;
 }
 
 export interface BirdChaseCameraState {
@@ -157,6 +173,8 @@ export interface BirdChaseCameraState {
   fovVel: number;
   rollDeg: number;
   rollVel: number;
+  /** Street-bridging smoothed rooftop excess height under the chase camera (metres). */
+  smoothCamRoof: number;
 }
 
 /** Clamp and sanitize the persisted speed slider value to [0.5, 3.0]. */
@@ -198,8 +216,23 @@ export function computeEagleThermalLift(
 }
 
 /**
- * Create the initial eagle state ahead of the current camera heading at a sensible
- * altitude (~120 m AGL, clamped safely above obstacles and below the ceiling).
+ * Trigger an acrobatic 360-degree barrel roll in the given direction while airborne.
+ * Returns true if the roll started (false if perched, flaring, or already mid-roll).
+ */
+export function triggerBirdBarrelRoll(state: BirdFlightState, dir: -1 | 1): boolean {
+  if (state.phase !== 'flying' || state.rollDir !== 0) return false;
+  state.rollDir = dir;
+  state.rollProgress = 0;
+  state.visualRollDeg = 0;
+  // Give a crisp aerodynamic surge as the eagle snaps into the roll.
+  state.swoopSpeed = clamp(state.swoopSpeed + 6.5, 0, 26);
+  return true;
+}
+
+/**
+ * Create the initial eagle state ahead of the current camera heading, preserving the
+ * user's viewing altitude up to ~300 m AGL and gently compressing very high aerial views
+ * toward ~460 m AGL so entry never plummets abruptly nor spawns too high.
  */
 export function createInitialBirdState(
   camPos: { x: number; y: number; z: number },
@@ -208,9 +241,10 @@ export function createInitialBirdState(
   surfaceHeight: (x: number, z: number) => number,
   bounds: Box = DEFAULT_BIRD_BOUNDS,
   speedMult = BIRD_SPEED_DEFAULT,
+  terrainHeight?: (x: number, z: number) => number,
 ): BirdFlightState {
   const safeYaw = wrapAngle360(Number.isFinite(yawDeg) ? yawDeg : 0);
-  const safePitch = clamp(Number.isFinite(pitchDeg) ? pitchDeg * 0.4 : 0, -12, 12);
+  const safePitch = clamp(Number.isFinite(pitchDeg) ? pitchDeg * 0.45 : 0, -14, 14);
   const yawRad = safeYaw * RAD;
   const sinY = Math.sin(yawRad);
   const cosY = Math.cos(yawRad);
@@ -222,15 +256,29 @@ export function createInitialBirdState(
 
   const spawnX = clamp(camPos.x + sinY * BIRD_CHASE_DIST, minX, maxX);
   const spawnZ = clamp(camPos.z - cosY * BIRD_CHASE_DIST, minZ, maxZ);
-  const floor = surfaceHeight(spawnX, spawnZ);
-  const camAgl = camPos.y - floor;
-  // Use ~120 m AGL by default; if the user is already flying low or moderately high
-  // in free-explore (35..260 m AGL), stay close to the camera's height so entry feels natural.
-  const desiredAgl =
-    camAgl >= 35 && camAgl <= 260
-      ? clamp(camAgl - BIRD_CHASE_HEIGHT, BIRD_MIN_CLEARANCE + 8, 250)
-      : BIRD_ENTER_AGL;
-  const spawnY = clamp(floor + desiredAgl, floor + BIRD_MIN_CLEARANCE + 4, BIRD_CEILING - 20);
+  const surfFloor = surfaceHeight(spawnX, spawnZ);
+  const baseFloor = terrainHeight ? terrainHeight(spawnX, spawnZ) : surfFloor;
+  const buildingExtra = Math.max(0, surfFloor - baseFloor);
+  const camAgl = camPos.y - baseFloor;
+
+  let desiredAgl: number;
+  if (!Number.isFinite(camAgl)) {
+    desiredAgl = BIRD_ENTER_AGL;
+  } else {
+    const rawAgl = Math.max(BIRD_MIN_CLEARANCE + 10, camAgl - BIRD_CHASE_HEIGHT);
+    if (rawAgl <= BIRD_ENTER_SOFT_AGL) {
+      desiredAgl = rawAgl;
+    } else {
+      // Smoothly compress very high overlooks (Atago 540 m, Daimonji 834 m, aerial 1500 m)
+      // toward a comfortable soaring band (~360..460 m AGL) without a jarring drop to 120 m.
+      const excess = rawAgl - BIRD_ENTER_SOFT_AGL;
+      desiredAgl =
+        BIRD_ENTER_SOFT_AGL +
+        (BIRD_ENTER_MAX_AGL - BIRD_ENTER_SOFT_AGL) * (1 - Math.exp(-excess / 340));
+    }
+  }
+  const safeMinY = Math.max(baseFloor + BIRD_MIN_CLEARANCE + 4, surfFloor + 6);
+  const spawnY = clamp(baseFloor + desiredAgl, safeMinY, BIRD_CEILING - 20);
 
   const speed = BIRD_BASE_SPEED * clampBirdSpeed(speedMult);
   const fwd = viewForward(safeYaw, safePitch);
@@ -258,6 +306,10 @@ export function createInitialBirdState(
     wingLoad: 0.15,
     perchBlend: 0,
     phaseTime: 0,
+    smoothBuildingHeight: buildingExtra,
+    rollDir: 0,
+    rollProgress: 0,
+    visualRollDeg: 0,
   };
 }
 
@@ -339,6 +391,10 @@ export function stepBirdFlight(
   if (!Number.isFinite(state.tailPitch)) state.tailPitch = 0;
   if (!Number.isFinite(state.wingLoad)) state.wingLoad = 0.15;
   if (!Number.isFinite(state.thermalLift)) state.thermalLift = 0;
+  if (!Number.isFinite(state.smoothBuildingHeight)) state.smoothBuildingHeight = 0;
+  if (state.rollDir !== -1 && state.rollDir !== 1) state.rollDir = 0;
+  if (!Number.isFinite(state.rollProgress)) state.rollProgress = 0;
+  if (!Number.isFinite(state.visualRollDeg)) state.visualRollDeg = 0;
 
   state.phaseTime += dt;
 
@@ -360,6 +416,9 @@ export function stepBirdFlight(
     state.bankDeg *= Math.exp(-8 * dt);
     state.pitchDeg *= Math.exp(-8 * dt);
     state.thermalLift = 0;
+    state.rollDir = 0;
+    state.rollProgress = 0;
+    state.visualRollDeg = 0;
 
     // Gentle turning in place while perched so the player can look across the city
     if (Math.abs(rawSteerX) > 0.05) {
@@ -463,6 +522,31 @@ export function stepBirdFlight(
   }
 
   const isFlaring = state.phase === 'flaring';
+  if (isFlaring) {
+    state.rollDir = 0;
+    state.rollProgress = 0;
+    state.visualRollDeg = 0;
+  } else if (input.rollTrigger === -1 || input.rollTrigger === 1) {
+    triggerBirdBarrelRoll(state, input.rollTrigger);
+  }
+
+  // Advance active 360° barrel roll with silky quintic ease-in-out S-curve.
+  let rollActive = 0;
+  let rollSideSlip = 0;
+  if (state.rollDir !== 0) {
+    state.rollProgress = Math.min(1, state.rollProgress + dt / BIRD_ROLL_DURATION_SEC);
+    const u = state.rollProgress;
+    const ease = u * u * u * (u * (u * 6 - 15) + 10);
+    state.visualRollDeg = state.rollDir * 360 * ease;
+    rollActive = Math.sin(Math.PI * u);
+    // Subtle lateral corkscrew swoop during the barrel roll
+    rollSideSlip = state.rollDir * rollActive * 9.5;
+    if (state.rollProgress >= 1) {
+      state.rollDir = 0;
+      state.rollProgress = 0;
+      state.visualRollDeg = 0;
+    }
+  }
 
   // 1. Bounds turn-back blends smoothly over user steering near map boundaries.
   const turnBack = computeBoundsTurnBack(state.x, state.z, state.yawDeg, bounds);
@@ -471,34 +555,37 @@ export function stepBirdFlight(
       ? rawSteerX * (1 - turnBack.weight) + turnBack.steer * turnBack.weight
       : rawSteerX;
 
-  // 2. Bank angle with gentle auto-levelling when idle, driving coordinated yaw rate.
+  // 2. Bank angle with snappy carving response (extra snap on left<->right reversals) & smooth auto-levelling.
   const maxBank = isFlaring ? 24 : BIRD_BANK_MAX_DEG;
   if (Math.abs(effectiveSteerX) > 0.01) {
     const targetBank = clamp(effectiveSteerX, -1, 1) * maxBank;
-    const bankAlpha = 1 - Math.exp(-6.5 * dt);
-    state.bankDeg += (targetBank - state.bankDeg) * bankAlpha;
+    const reversing = targetBank * state.bankDeg < -25;
+    const bankRate = isFlaring ? 6.5 : reversing ? 12.5 : 9.0;
+    state.bankDeg += (targetBank - state.bankDeg) * (1 - Math.exp(-bankRate * dt));
   } else {
-    state.bankDeg *= Math.exp(-(isFlaring ? 5.2 : 3.2) * dt);
+    state.bankDeg *= Math.exp(-(isFlaring ? 5.2 : 3.6) * dt);
     if (Math.abs(state.bankDeg) < 0.02) state.bankDeg = 0;
   }
   state.bankDeg = clamp(state.bankDeg, -BIRD_BANK_MAX_DEG, BIRD_BANK_MAX_DEG);
 
-  const yawRate = computeEagleYawRateDeg(state.bankDeg);
+  // Boosted carving grants slightly tighter acrobatic turn authority.
+  const turnBoost = isFlaring ? 1 : 1 + 0.14 * state.boostBlend;
+  const yawRate = computeEagleYawRateDeg(state.bankDeg) * turnBoost;
   state.yawDeg = wrapAngle360(state.yawDeg + yawRate * dt);
 
-  // 3. Pitch angle with limits (+-35 deg), steep-bank nose-down tendency, and flare pitch-up.
+  // 3. Pitch angle with wide acrobatic stoop/climb limits, steep-bank nose-down tendency, and flare pitch-up.
   const bankAbs = Math.abs(state.bankDeg);
   // Steep banks gently drop the nose slightly (~-2.4° at full bank) unless the player holds pitch input.
-  const steepBankNoseBias = !isFlaring && Math.abs(rawSteerY) < 0.05 ? -smooth01(bankAbs, 20, 45) * 2.4 : 0;
+  const steepBankNoseBias = !isFlaring && Math.abs(rawSteerY) < 0.05 ? -smooth01(bankAbs, 20, BIRD_BANK_MAX_DEG) * 2.5 : 0;
   if (isFlaring) {
     const flarePitch = 8 + (1 - smooth01(aglHere, 1, 14)) * 10 + rawSteerY * 8;
     state.pitchDeg += (clamp(flarePitch, -6, 22) - state.pitchDeg) * (1 - Math.exp(-4.2 * dt));
   } else if (Math.abs(rawSteerY) > 0.01) {
-    const targetPitch = clamp(rawSteerY, -1, 1) * BIRD_PITCH_MAX_DEG;
-    const pitchAlpha = 1 - Math.exp(-3.8 * dt);
-    state.pitchDeg += (targetPitch - state.pitchDeg) * pitchAlpha;
+    const targetPitch = rawSteerY >= 0 ? rawSteerY * BIRD_PITCH_MAX_DEG : rawSteerY * -BIRD_PITCH_MIN_DEG;
+    const pitchRate = rawSteerY * state.pitchDeg < -25 ? 7.8 : 5.8;
+    state.pitchDeg += (targetPitch - state.pitchDeg) * (1 - Math.exp(-pitchRate * dt));
   } else {
-    state.pitchDeg += (steepBankNoseBias - state.pitchDeg) * (1 - Math.exp(-1.8 * dt));
+    state.pitchDeg += (steepBankNoseBias - state.pitchDeg) * (1 - Math.exp(-1.75 * dt));
     if (Math.abs(state.pitchDeg) < 0.02 && Math.abs(steepBankNoseBias) < 0.01) state.pitchDeg = 0;
   }
 
@@ -509,22 +596,39 @@ export function stepBirdFlight(
     state.pitchDeg = Math.min(state.pitchDeg, maxClimbNearCeiling);
   }
 
-  // 4. Anticipatory terrain/building clearance (strict >= 12 m while flying; smooth obstacle step-up while flaring).
+  // 4. Anticipatory terrain clearance + street-bridging smoothed rooftop envelope (zero bumpy hopping over buildings!).
   const yawRad = state.yawDeg * RAD;
   const sinY = Math.sin(yawRad);
   const cosY = Math.cos(yawRad);
+  const hasSeparateTerrain = typeof terrainHeight === 'function';
+  const baseTerrainFn = terrainHeight ?? surfaceHeight;
+  const terrainHere = hasSeparateTerrain ? baseTerrainFn(state.x, state.z) : floorHere;
+
+  // Smooth the choppy rooftop/canopy height above terrain so flying low across houses & narrow streets
+  // never bounces up and down frame-by-frame (rises gently over taller blocks, bridges lazily across alleys).
+  const rawBuildingHere = hasSeparateTerrain ? Math.max(0, floorHere - terrainHere) : 0;
+  if (hasSeparateTerrain) {
+    const bAhead1 = Math.max(0, surfaceHeight(state.x + sinY * 22, state.z - cosY * 22) - baseTerrainFn(state.x + sinY * 22, state.z - cosY * 22));
+    const bAhead2 = Math.max(0, surfaceHeight(state.x + sinY * 46, state.z - cosY * 46) - baseTerrainFn(state.x + sinY * 46, state.z - cosY * 46));
+    const corridorBuilding = Math.max(rawBuildingHere, bAhead1 * 0.92, bAhead2 * 0.78);
+    const bRate = corridorBuilding > state.smoothBuildingHeight ? 2.8 : 0.75;
+    state.smoothBuildingHeight += (corridorBuilding - state.smoothBuildingHeight) * (1 - Math.exp(-bRate * dt));
+  } else {
+    state.smoothBuildingHeight = 0;
+  }
+
   let softLiftVy = 0;
   if (!isFlaring) {
     const look1 = Math.max(24, state.speed * 0.75);
     const look2 = Math.max(58, state.speed * 1.65);
-    const floorAhead1 = surfaceHeight(state.x + sinY * look1, state.z - cosY * look1);
-    const floorAhead2 = surfaceHeight(state.x + sinY * look2, state.z - cosY * look2);
-    const anticipatedSurface = Math.max(floorHere, floorAhead1 - 3, floorAhead2 - 12);
-    const safeTargetY = anticipatedSurface + BIRD_MIN_CLEARANCE;
+    const terrAhead1 = baseTerrainFn(state.x + sinY * look1, state.z - cosY * look1);
+    const terrAhead2 = baseTerrainFn(state.x + sinY * look2, state.z - cosY * look2);
+    const anticipatedTerrain = Math.max(terrainHere, terrAhead1 - 3, terrAhead2 - 12);
+    const safeTerrainY = anticipatedTerrain + BIRD_MIN_CLEARANCE;
 
-    const marginAboveSafe = state.y - safeTargetY;
-    if (marginAboveSafe < BIRD_SOFT_CLEARANCE_BAND) {
-      const cushion = 1 - clamp(marginAboveSafe / BIRD_SOFT_CLEARANCE_BAND, 0, 1);
+    const marginAboveTerrain = state.y - safeTerrainY;
+    if (marginAboveTerrain < BIRD_SOFT_CLEARANCE_BAND) {
+      const cushion = 1 - clamp(marginAboveTerrain / BIRD_SOFT_CLEARANCE_BAND, 0, 1);
       const cushionSq = cushion * cushion;
       const minRecoveryPitch = cushionSq * 22;
       if (state.pitchDeg < minRecoveryPitch) {
@@ -532,6 +636,17 @@ export function stepBirdFlight(
         state.pitchDeg += (minRecoveryPitch - state.pitchDeg) * pullAlpha;
       }
       softLiftVy = cushionSq * Math.max(18, state.speed * 0.45);
+    }
+
+    // Gentle, non-jerky lift cushion over smoothed neighborhood rooftops (never snaps pitch or teleports Y!).
+    if (hasSeparateTerrain && state.smoothBuildingHeight > 1) {
+      const roofTargetY = terrainHere + state.smoothBuildingHeight + 5;
+      const roofMargin = state.y - roofTargetY;
+      if (roofMargin < 14) {
+        const roofCushion = 1 - clamp(roofMargin / 14, 0, 1);
+        const gentleRoofLift = roofCushion * roofCushion * 11;
+        softLiftVy = Math.max(softLiftVy, gentleRoofLift);
+      }
     }
   } else {
     // While flaring to land, check immediately ahead so we hop cleanly onto a rooftop instead of clipping its side wall.
@@ -542,38 +657,38 @@ export function stepBirdFlight(
   }
   state.pitchDeg = clamp(state.pitchDeg, BIRD_PITCH_MIN_DEG, BIRD_PITCH_MAX_DEG);
 
-  // 5. Speed, dive-swoop energy exchange, braking airspeed bleed, boost smoothing, and cloud tailwind.
+  // 5. Speed, exhilarating dive-swoop energy exchange, braking airspeed bleed, boost smoothing, and cloud tailwind.
   const boostTarget = input.boost ? 1 : 0;
-  const boostRate = input.boost ? 6.5 : 4.2;
+  const boostRate = input.boost ? 7.2 : 4.2;
   state.boostBlend += (boostTarget - state.boostBlend) * (1 - Math.exp(-boostRate * dt));
   if (state.boostBlend < 0.001) state.boostBlend = 0;
   if (state.boostBlend > 0.999) state.boostBlend = 1;
 
   const sinPitch = Math.sin(state.pitchDeg * RAD);
-  const maxSwoop = 12 * clamp(speedMult, 0.7, 1.8);
+  const maxSwoop = 22 * clamp(speedMult, 0.7, 1.8);
   let swoopLiftVy = 0;
   if (isFlaring || braking) {
     state.swoopSpeed *= Math.exp(-3.4 * dt);
     if (state.swoopSpeed < 0.02) state.swoopSpeed = 0;
   } else if (state.pitchDeg < -2) {
-    // Diving builds stored kinetic energy smoothly.
-    const diveGain = -sinPitch * (12 + 0.18 * state.speed);
+    // Steep dives rapidly accumulate kinetic stoop energy.
+    const diveGain = -sinPitch * (20 + 0.28 * state.speed);
     state.swoopSpeed = clamp(state.swoopSpeed + diveGain * dt, 0, maxSwoop);
   } else if (state.pitchDeg > 2) {
-    // Pulling up trades stored dive momentum into extra climb lift.
+    // Pulling up trades dive momentum into an exhilarating zoom-climb surge.
     if (state.swoopSpeed > 0.01) {
-      swoopLiftVy = state.swoopSpeed * sinPitch * 0.9;
-      state.swoopSpeed *= Math.exp(-(1.2 + 2.0 * sinPitch) * dt);
+      swoopLiftVy = state.swoopSpeed * sinPitch * 1.15;
+      state.swoopSpeed *= Math.exp(-(1.35 + 2.15 * sinPitch) * dt);
       if (state.swoopSpeed < 0.02) state.swoopSpeed = 0;
     }
   } else if (state.swoopSpeed > 0) {
     // Level glide carries dive momentum smoothly across the valley before settling.
-    state.swoopSpeed *= Math.exp(-0.58 * dt);
+    state.swoopSpeed *= Math.exp(-0.55 * dt);
     if (state.swoopSpeed < 0.02) state.swoopSpeed = 0;
   }
 
   const cloudRush = clamp(Number.isFinite(input.cloudRush) ? (input.cloudRush ?? 0) : 0, 0, 1);
-  const pitchSpeedFactor = 1 - sinPitch * 0.16;
+  const pitchSpeedFactor = 1 - sinPitch * 0.22;
   const brakeSpeedFactor = isFlaring
     ? clamp(0.28 + 0.22 * smooth01(aglHere, 1.5, 22), 0.26, 0.52)
     : braking
@@ -586,10 +701,10 @@ export function stepBirdFlight(
     pitchSpeedFactor *
     brakeSpeedFactor;
   const targetSpeed = (baseTargetSpeed + state.swoopSpeed) * (1 + 0.08 * cloudRush);
-  state.speed += (targetSpeed - state.speed) * (1 - Math.exp(-(isFlaring ? 3.8 : 5.5) * dt));
+  state.speed += (targetSpeed - state.speed) * (1 - Math.exp(-(isFlaring ? 3.8 : 6.2) * dt));
 
   // 6. Soaring vertical physics: gentle glide sink offset by ridge/thermal lift & climbing wingbeats.
-  const ridgeHeight = terrainHeight ?? surfaceHeight;
+  const ridgeHeight = baseTerrainFn;
   const thermalLift = isFlaring
     ? 0
     : computeEagleThermalLift(
@@ -598,7 +713,7 @@ export function stepBirdFlight(
         state.z,
         state.bankDeg,
         ridgeHeight,
-        terrainHeight ? undefined : floorHere,
+        terrainHere,
       );
   state.thermalLift += (thermalLift - state.thermalLift) * (1 - Math.exp(-3.0 * dt));
 
@@ -609,17 +724,20 @@ export function stepBirdFlight(
     soaringVy = desiredSink - Math.sin(state.pitchDeg * RAD) * state.speed;
   } else {
     const glideFactor = (1 - state.boostBlend) * (1 - smooth01(state.pitchDeg, 2.5, 12));
-    const lowFade = smooth01(aglHere, BIRD_MIN_CLEARANCE + 4, BIRD_MIN_CLEARANCE + 28);
+    const smoothAgl = state.y - (terrainHere + state.smoothBuildingHeight);
+    const lowFade = smooth01(smoothAgl, BIRD_MIN_CLEARANCE + 4, BIRD_MIN_CLEARANCE + 28);
     const bankLoss = 1 - Math.cos(state.bankDeg * RAD);
-    const glideSink = (0.72 + bankLoss * 2.2 + (braking ? 1.8 : 0)) * glideFactor * lowFade;
+    const glideSink = (0.72 + bankLoss * 1.9 + (braking ? 1.8 : 0)) * glideFactor * lowFade;
     soaringVy = state.thermalLift - glideSink;
   }
 
-  // 7. Integrate position and enforce clearance / touchdown / ceiling / bounds invariants.
+  // 7. Integrate position and enforce smooth-terrain clearance / touchdown / ceiling / bounds invariants.
   const fwd = viewForward(state.yawDeg, state.pitchDeg);
-  const vx = fwd.x * state.speed;
+  const rightX = cosY;
+  const rightZ = sinY;
+  const vx = fwd.x * state.speed + rightX * rollSideSlip;
   const vy = fwd.y * state.speed + softLiftVy + swoopLiftVy + soaringVy;
-  const vz = fwd.z * state.speed;
+  const vz = fwd.z * state.speed + rightZ * rollSideSlip;
 
   const minX = bounds[0] + BIRD_BOUNDS_MARGIN;
   const maxX = bounds[2] - BIRD_BOUNDS_MARGIN;
@@ -634,9 +752,10 @@ export function stepBirdFlight(
   state.z = clamp(state.z + vz * dt, minZ, maxZ);
   state.y += vy * dt;
 
-  const nextFloor = surfaceHeight(state.x, state.z);
+  const nextSurface = surfaceHeight(state.x, state.z);
+  const nextTerrain = hasSeparateTerrain ? baseTerrainFn(state.x, state.z) : nextSurface;
   if (isFlaring) {
-    const perchY = nextFloor + EAGLE_PERCH_HEIGHT;
+    const perchY = nextSurface + EAGLE_PERCH_HEIGHT;
     if (state.y <= perchY + 0.18 && softLiftVy < 1) {
       // Touchdown! Land smoothly and stand perched.
       state.y = perchY;
@@ -648,11 +767,15 @@ export function stepBirdFlight(
       state.vz = 0;
       state.bankDeg = 0;
       state.pitchDeg = 0;
+      state.rollDir = 0;
+      state.rollProgress = 0;
+      state.visualRollDeg = 0;
       return state;
     }
     if (state.y < perchY) state.y = perchY;
   } else {
-    const minY = nextFloor + BIRD_MIN_CLEARANCE;
+    // Hard floor uses smooth terrain (never single-frame jumping on building rooftops!).
+    const minY = nextTerrain + BIRD_MIN_CLEARANCE;
     if (state.y < minY) {
       state.y = minY;
       if (state.pitchDeg < 2) state.pitchDeg = 2;
@@ -694,7 +817,11 @@ export function stepBirdFlight(
   // - spreadBrake: slowing/flaring spreads wings wide & splays slotted primaries
   // - tailFan & tailPitch: broad fanned tail in turns/thermals/flare, narrow in dives
   // - wingLoad: upward wingtip flex in turns, thermals, and pull-ups
-  const targetDiveTuck = clamp(rawDiveTuck + smooth01(state.speed, 44, 72) * 0.35 * (1 - (isFlaring ? 1 : 0)), 0, 1);
+  const targetDiveTuck = clamp(
+    rawDiveTuck + rollActive * 0.42 + smooth01(state.speed, 44, 72) * 0.35 * (1 - (isFlaring ? 1 : 0)),
+    0,
+    1,
+  );
   const targetSpread = clamp(
     (isFlaring ? 0.85 : 0) + (braking ? 0.65 : 0) + (1 - smooth01(state.speed, 11, 20)) * 0.5,
     0,
@@ -762,6 +889,8 @@ export function computeBirdChaseTarget(
   camYawDeg = bird.yawDeg,
   camPitchDeg = chaseCamPitch(bird.pitchDeg),
   chaseDist = BIRD_CHASE_DIST,
+  terrainHeight?: (x: number, z: number) => number,
+  smoothCamRoof?: number,
 ): {
   posX: number;
   posY: number;
@@ -777,8 +906,10 @@ export function computeBirdChaseTarget(
   const fwd = viewForward(camYawDeg, camPitchDeg);
   const rawX = bird.x - fwd.x * chaseDist;
   const rawZ = bird.z - fwd.z * chaseDist;
-  const floorCam = surfaceHeight(rawX, rawZ);
-  const rawY = Math.max(floorCam + minCamClear, bird.y - fwd.y * chaseDist + chaseHeight);
+  const baseFloorCam = terrainHeight
+    ? terrainHeight(rawX, rawZ) + (smoothCamRoof !== undefined ? smoothCamRoof * 0.65 : 0)
+    : surfaceHeight(rawX, rawZ);
+  const rawY = Math.max(baseFloorCam + minCamClear, bird.y - fwd.y * chaseDist + chaseHeight);
 
   const lookYaw = wrapAngle360(camYawDeg + wrapAngle180(bird.yawDeg - camYawDeg) * 0.65);
   // Climbing never tilts the view past ~10° up, so the horizon (not only sky) stays in frame.
@@ -858,6 +989,7 @@ export function createBirdChaseCamera(
     fovVel: 0,
     rollDeg: 0,
     rollVel: 0,
+    smoothCamRoof: 0,
   };
 }
 
@@ -937,20 +1069,23 @@ export function computeWindStreakIntensity(params: {
   return clamp(speedPart * 0.72 + boostLift + lowAltLift + cloudLift, 0, 1);
 }
 
-/** Wingtip vapour ribbon opacity in [0, 1] during hard turns, boost, or high-speed swoops. */
+/** Wingtip vapour ribbon opacity in [0, 1] during hard turns, boost, barrel rolls, or high-speed swoops. */
 export function computeWingtipTrailIntensity(params: {
   bankDeg: number;
   boostBlend: number;
   speed: number;
+  rollActive?: number;
 }): number {
   const absBank = Math.abs(Number.isFinite(params.bankDeg) ? params.bankDeg : 0);
   const boost = clamp(Number.isFinite(params.boostBlend) ? params.boostBlend : 0, 0, 1);
   const speed = Number.isFinite(params.speed) ? Math.max(0, params.speed) : 0;
+  const roll = clamp(Number.isFinite(params.rollActive) ? (params.rollActive ?? 0) : 0, 0, 1);
 
-  const turnPart = smooth01(absBank, 16, 40) * smooth01(speed, 16, 36);
+  const turnPart = smooth01(absBank, 18, 46) * smooth01(speed, 16, 36);
   const boostPart = smooth01(boost, 0.14, 0.85) * 0.85;
-  const fastPart = smooth01(speed, 44, 88) * 0.55;
-  return clamp(Math.max(turnPart, boostPart, fastPart), 0, 1);
+  const fastPart = smooth01(speed, 44, 88) * 0.62;
+  const rollPart = roll * 0.95;
+  return clamp(Math.max(turnPart, boostPart, fastPart, rollPart), 0, 1);
 }
 
 /** Step the critically damped angular chase camera behind the eagle (including smooth flare/perch framing). */
@@ -961,9 +1096,11 @@ export function stepBirdChaseCamera(
   surfaceHeight: (x: number, z: number) => number,
   reducedMotion: boolean,
   cloudRush = 0,
+  terrainHeight?: (x: number, z: number) => number,
 ): BirdChaseCameraState {
   const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
   if (dt <= 0) return cam;
+  if (!Number.isFinite(cam.smoothCamRoof)) cam.smoothCamRoof = 0;
 
   const prevX = cam.x;
   const prevY = cam.y;
@@ -972,15 +1109,16 @@ export function stepBirdChaseCamera(
   const flaring = bird.phase === 'flaring' ? 1 : 0;
 
   // Angular critically damped springs keep the eagle framed smoothly across turns, flare, and perch.
-  const birdYawRate = computeEagleYawRateDeg(bird.bankDeg);
+  const turnBoost = flaring ? 1 : 1 + 0.14 * bird.boostBlend;
+  const birdYawRate = computeEagleYawRateDeg(bird.bankDeg) * turnBoost;
   const yawDiff = wrapAngle180(cam.camYawDeg - bird.yawDeg);
-  const syaw = stepCriticallyDampedSpring(yawDiff, cam.camYawVel, 0, -birdYawRate * 0.45, perch > 0.5 ? 4.8 : 7.2, dt);
+  const syaw = stepCriticallyDampedSpring(yawDiff, cam.camYawVel, 0, -birdYawRate * 0.42, perch > 0.5 ? 4.8 : 7.8, dt);
   cam.camYawDeg = wrapAngle360(bird.yawDeg + syaw.value);
   cam.camYawVel = syaw.velocity;
 
   const targetPitch = perch > 0.5 ? -8 : chaseCamPitch(bird.pitchDeg);
   const spitch = stepCriticallyDampedSpring(cam.camPitchDeg, cam.camPitchVel, targetPitch, 0, 6.2, dt);
-  cam.camPitchDeg = clamp(spitch.value, -45, 45);
+  cam.camPitchDeg = clamp(spitch.value, -48, 48);
   cam.camPitchVel = spitch.velocity;
 
   const baseDist =
@@ -992,8 +1130,9 @@ export function stepBirdChaseCamera(
   cam.chaseDist = clamp(sdist.value, 4.5, 16);
   cam.chaseDistVel = sdist.velocity;
 
-  // Smoothly decay any entry-transition residual offset to zero with zero snap.
-  const entryOmega = 5.4;
+  // Smoothly decay any entry-transition residual offset to zero with zero snap
+  // (gentler glide-in when descending from a high panorama overlook).
+  const entryOmega = Math.abs(cam.entryOy) > 55 ? 3.5 : 5.4;
   const ex = stepCriticallyDampedSpring(cam.entryOx, cam.entryVx, 0, 0, entryOmega, dt);
   const ey = stepCriticallyDampedSpring(cam.entryOy, cam.entryVy, 0, 0, entryOmega, dt);
   const ez = stepCriticallyDampedSpring(cam.entryOz, cam.entryVz, 0, 0, entryOmega, dt);
@@ -1014,11 +1153,35 @@ export function stepBirdChaseCamera(
   cam.entryLookOz = elz.value;
   cam.entryLookVz = elz.velocity;
 
-  const target = computeBirdChaseTarget(bird, surfaceHeight, cam.camYawDeg, cam.camPitchDeg, cam.chaseDist);
+  const hasSeparateTerrain = typeof terrainHeight === 'function';
+  const baseTerrainFn = terrainHeight ?? surfaceHeight;
+  const rawCamRoof = hasSeparateTerrain
+    ? Math.max(0, surfaceHeight(cam.x, cam.z) - baseTerrainFn(cam.x, cam.z))
+    : 0;
+  if (hasSeparateTerrain) {
+    const camRoofRate = rawCamRoof > cam.smoothCamRoof ? 2.6 : 0.75;
+    cam.smoothCamRoof += (rawCamRoof - cam.smoothCamRoof) * (1 - Math.exp(-camRoofRate * dt));
+  } else {
+    cam.smoothCamRoof = 0;
+  }
+
+  const target = computeBirdChaseTarget(
+    bird,
+    surfaceHeight,
+    cam.camYawDeg,
+    cam.camPitchDeg,
+    cam.chaseDist,
+    terrainHeight,
+    flaring || perch > 0.2 ? undefined : cam.smoothCamRoof,
+  );
   cam.x = target.posX + cam.entryOx;
   cam.z = target.posZ + cam.entryOz;
   const minCamFloor = 5 - 3.6 * perch;
-  cam.y = Math.max(surfaceHeight(cam.x, cam.z) + minCamFloor, target.posY + cam.entryOy);
+  const camHardFloor =
+    flaring || perch > 0.2 || !hasSeparateTerrain
+      ? surfaceHeight(cam.x, cam.z)
+      : baseTerrainFn(cam.x, cam.z) + cam.smoothCamRoof * 0.4;
+  cam.y = Math.max(camHardFloor + minCamFloor, target.posY + cam.entryOy);
 
   cam.lookX = target.lookX + cam.entryLookOx;
   cam.lookY = target.lookY + cam.entryLookOy;
@@ -1028,7 +1191,10 @@ export function stepBirdChaseCamera(
   cam.vy = (cam.y - prevY) / dt;
   cam.vz = (cam.z - prevZ) / dt;
 
-  const agl = Math.max(0, bird.y - surfaceHeight(bird.x, bird.z));
+  const agl = Math.max(
+    0,
+    bird.y - (hasSeparateTerrain ? baseTerrainFn(bird.x, bird.z) + (bird.smoothBuildingHeight ?? 0) : surfaceHeight(bird.x, bird.z)),
+  );
   const targetFovOffset =
     reducedMotion || bird.phase === 'landed'
       ? 0
@@ -1037,7 +1203,18 @@ export function stepBirdChaseCamera(
   cam.fovOffset = reducedMotion ? 0 : sf.value;
   cam.fovVel = reducedMotion ? 0 : sf.velocity;
 
-  const sr = stepBirdBankRoll(cam.rollDeg, cam.rollVel, birdYawRate * (1 - perch), bird.speed, dt, reducedMotion);
+  const barrelRollKick =
+    !reducedMotion && bird.rollDir !== 0
+      ? bird.rollDir * Math.sin(Math.PI * bird.rollProgress) * 11
+      : 0;
+  const sr = stepBirdBankRoll(
+    cam.rollDeg,
+    cam.rollVel,
+    birdYawRate * (1 - perch) + barrelRollKick * 4.5,
+    bird.speed,
+    dt,
+    reducedMotion,
+  );
   cam.rollDeg = sr.rollDeg;
   cam.rollVel = sr.rollVel;
 

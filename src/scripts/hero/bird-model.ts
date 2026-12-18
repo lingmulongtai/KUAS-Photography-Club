@@ -1194,9 +1194,10 @@ export function buildBirdRig(env: Env): BirdRig {
       uPose.value.set(diveTuck, spreadBrake, wingLoad, tailFan);
       uPosture.value.set(perch, tailPitch);
 
-      // Orient player eagle: -Z forward, +Y up, +X right.
+      // Orient player eagle: -Z forward, +Y up, +X right (including 360° barrel-roll visual spin).
+      const totalRollDeg = state.bankDeg + (state.visualRollDeg ?? 0);
       birdRoot.position.set(state.x, state.y, state.z);
-      birdRoot.rotation.set(state.pitchDeg * RAD, -state.yawDeg * RAD, -state.bankDeg * RAD);
+      birdRoot.rotation.set(state.pitchDeg * RAD, -state.yawDeg * RAD, -totalRollDeg * RAD);
 
       const amp = state.flapAmp * (1 - perch);
       const phase = state.flapPhase;
@@ -1261,11 +1262,13 @@ export function buildBirdRig(env: Env): BirdRig {
       } else {
         birdRoot.updateMatrixWorld(true);
         const cam = cameraPos ?? fallbackCam.set(state.x, state.y + 4, state.z + 12);
+        const rollActive = state.rollDir ? Math.sin(Math.PI * clamp(state.rollProgress ?? 0, 0, 1)) : 0;
         const rawTrail =
           computeWingtipTrailIntensity({
             bankDeg: state.bankDeg,
             boostBlend: state.boostBlend,
             speed: state.speed,
+            rollActive,
           }) * trailScale;
         tipWorld.copy(tipBindL).applyMatrix4(boneUniforms[BONE_L_OUTER]).applyMatrix4(birdRoot.matrixWorld);
         const visL = updateRibbon(ribbons[0], 0, tipWorld, rawTrail, dt, cam);

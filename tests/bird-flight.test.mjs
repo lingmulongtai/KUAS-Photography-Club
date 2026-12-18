@@ -8,10 +8,13 @@ import {
   BIRD_BOUNDS_MARGIN,
   BIRD_CAM_BANK_MAX_DEG,
   BIRD_CEILING,
+  BIRD_ENTER_MAX_AGL,
+  BIRD_ENTER_SOFT_AGL,
   BIRD_MAX_FOV_OFFSET_DEG,
   BIRD_MIN_CLEARANCE,
   BIRD_PITCH_MAX_DEG,
   BIRD_PITCH_MIN_DEG,
+  BIRD_ROLL_DURATION_SEC,
   BIRD_SPEED_DEFAULT,
   BIRD_SPEED_MAX,
   BIRD_SPEED_MIN,
@@ -31,6 +34,7 @@ import {
   stepBirdBankRoll,
   stepBirdChaseCamera,
   stepBirdFlight,
+  triggerBirdBarrelRoll,
 } from '../src/scripts/hero/bird-flight.ts';
 import { EXPLORE_CEILING } from '../src/scripts/hero/free-explore.ts';
 
@@ -50,22 +54,22 @@ test('auto-levelling smoothly returns bank and pitch toward zero with no input',
   assert.ok(Math.abs(state.pitchDeg) < 0.5, `expected pitch to auto-level near 0, got ${state.pitchDeg}`);
 });
 
-test('pitch is clamped to +-35 deg and bank drives yaw turn rate', () => {
+test('pitch and bank reach acrobatic limits and drive crisp yaw turn rate', () => {
   const climb = createInitialBirdState({ x: 0, y: 300, z: 0 }, 0, 0, flatGround, testBounds);
   const dive = createInitialBirdState({ x: 0, y: 800, z: 0 }, 0, 0, flatGround, testBounds);
 
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < 120; i++) {
     stepBirdFlight(climb, { steerX: 1, steerY: 1, boost: false, speedMult: 1 }, 1 / 60, flatGround, testBounds);
     stepBirdFlight(dive, { steerX: -1, steerY: -1, boost: false, speedMult: 1 }, 1 / 60, flatGround, testBounds);
   }
 
-  assert.ok(climb.pitchDeg <= BIRD_PITCH_MAX_DEG + 1e-6 && climb.pitchDeg > 33, `climb pitch=${climb.pitchDeg}`);
-  assert.ok(dive.pitchDeg >= BIRD_PITCH_MIN_DEG - 1e-6 && dive.pitchDeg < -33, `dive pitch=${dive.pitchDeg}`);
-  assert.ok(climb.bankDeg > 40 && climb.bankDeg <= BIRD_BANK_MAX_DEG + 1e-6);
-  assert.ok(dive.bankDeg < -40 && dive.bankDeg >= -BIRD_BANK_MAX_DEG - 1e-6);
-  // Right bank turned clockwise (+yaw), left bank turned counter-clockwise (-yaw).
-  assert.ok(climb.yawDeg > 100 && climb.yawDeg < 260, `expected right turn yaw, got ${climb.yawDeg}`);
-  assert.ok(dive.yawDeg > 100 && dive.yawDeg < 260, `expected left turn wrapped yaw, got ${dive.yawDeg}`);
+  assert.ok(climb.pitchDeg <= BIRD_PITCH_MAX_DEG + 1e-6 && climb.pitchDeg > BIRD_PITCH_MAX_DEG - 2, `climb pitch=${climb.pitchDeg}`);
+  assert.ok(dive.pitchDeg >= BIRD_PITCH_MIN_DEG - 1e-6 && dive.pitchDeg < BIRD_PITCH_MIN_DEG + 2, `dive pitch=${dive.pitchDeg}`);
+  assert.ok(climb.bankDeg > BIRD_BANK_MAX_DEG - 2 && climb.bankDeg <= BIRD_BANK_MAX_DEG + 1e-6);
+  assert.ok(dive.bankDeg < -(BIRD_BANK_MAX_DEG - 2) && dive.bankDeg >= -BIRD_BANK_MAX_DEG - 1e-6);
+  // Over 2 s of full-bank carving (~86 deg/s), right turns clockwise (~150 deg) and left turns counter-clockwise (~210 deg wrapped).
+  assert.ok(climb.yawDeg > 110 && climb.yawDeg < 210, `expected right turn yaw, got ${climb.yawDeg}`);
+  assert.ok(dive.yawDeg > 150 && dive.yawDeg < 250, `expected left turn wrapped yaw, got ${dive.yawDeg}`);
 });
 
 test('clearance never drops below 12 m over a raised ground / building ridge and pushes up softly', () => {
@@ -363,4 +367,84 @@ test('eagle flares, lands onto ground/rooftop without clipping, stands perched, 
   }
   assert.equal(eagle.phase, 'flying', `expected eagle to resume flying after takeoff, got ${eagle.phase}`);
   assert.ok(eagle.y - rooftop(eagle.x, eagle.z) >= BIRD_MIN_CLEARANCE, 'expected eagle safely above clearance after takeoff');
+});
+
+test('entering bird flight preserves normal viewing height and gently compresses very high overlooks', () => {
+  const ground = () => 40;
+  // Normal viewpoint (180 m AGL): stays right at viewing height without plummeting.
+  const mid = createInitialBirdState({ x: 0, y: 220, z: 0 }, 0, -5, ground, testBounds, 1, ground);
+  assert.ok(Math.abs((mid.y - 40) - 178) < 2, `expected ~178 m AGL, got ${(mid.y - 40).toFixed(1)}`);
+
+  // High scenic overlook (Daimonji ~834 m AGL): compresses smoothly to ~420 m AGL instead of dropping to 120 m.
+  const daimonji = createInitialBirdState({ x: 0, y: 40 + 834, z: 0 }, 250, -8, ground, testBounds, 1, ground);
+  const daimonjiAgl = daimonji.y - 40;
+  assert.ok(
+    daimonjiAgl > BIRD_ENTER_SOFT_AGL + 80 && daimonjiAgl < BIRD_ENTER_MAX_AGL,
+    `expected smooth high overlook AGL in (${BIRD_ENTER_SOFT_AGL + 80}..${BIRD_ENTER_MAX_AGL}), got ${daimonjiAgl.toFixed(1)}`,
+  );
+
+  // Extreme aerial height (1800 m AGL): stays capped comfortably below BIRD_ENTER_MAX_AGL.
+  const extreme = createInitialBirdState({ x: 0, y: 40 + 1800, z: 0 }, 0, -15, ground, testBounds, 1, ground);
+  const extremeAgl = extreme.y - 40;
+  assert.ok(
+    extremeAgl > BIRD_ENTER_MAX_AGL - 15 && extremeAgl <= BIRD_ENTER_MAX_AGL + 0.1,
+    `expected extreme height capped near ${BIRD_ENTER_MAX_AGL} m AGL, got ${extremeAgl.toFixed(1)}`,
+  );
+});
+
+test('low-altitude flight over choppy city buildings and streets glides smoothly without vertical bouncing', () => {
+  const terrain = () => 40;
+  // Sawtooth city skyline: alternating 28 m buildings and 0 m streets every 25 m.
+  const citySurface = (_x, z) => (Math.floor(Math.abs(z) / 25) % 2 === 0 ? 68 : 40);
+
+  const bird = createInitialBirdState({ x: 0, y: 78, z: 0 }, 0, 0, citySurface, testBounds, 1.2, terrain);
+  bird.y = 74; // Low skimming right above 28 m rooftops!
+  const cam = createBirdChaseCamera({ x: 0, y: 76, z: 12 }, { x: 0, y: 0, z: -1 }, { vx: 0, vy: 0, vz: 0 }, bird, citySurface);
+
+  let maxBirdYDelta = 0;
+  let maxCamYDelta = 0;
+  let maxPitchJump = 0;
+  for (let i = 0; i < 240; i++) {
+    const prevBirdY = bird.y;
+    const prevCamY = cam.y;
+    const prevPitch = bird.pitchDeg;
+    stepBirdFlight(bird, { steerX: 0, steerY: 0, boost: false, speedMult: 1.2 }, 1 / 60, citySurface, testBounds, terrain);
+    stepBirdChaseCamera(cam, bird, 1 / 60, citySurface, false, 0, terrain);
+    if (i > 15) {
+      maxBirdYDelta = Math.max(maxBirdYDelta, Math.abs(bird.y - prevBirdY));
+      maxCamYDelta = Math.max(maxCamYDelta, Math.abs(cam.y - prevCamY));
+      maxPitchJump = Math.max(maxPitchJump, Math.abs(bird.pitchDeg - prevPitch));
+    }
+    assert.ok(bird.y >= terrain(bird.x, bird.z) + BIRD_MIN_CLEARANCE - 1e-4);
+  }
+
+  assert.ok(maxBirdYDelta < 0.25, `bird should not bounce over buildings, maxBirdYDelta=${maxBirdYDelta.toFixed(3)}`);
+  assert.ok(maxCamYDelta < 0.25, `camera should not snap over buildings, maxCamYDelta=${maxCamYDelta.toFixed(3)}`);
+  assert.ok(maxPitchJump < 0.5, `pitch should stay steady over rooftops, maxPitchJump=${maxPitchJump.toFixed(3)}`);
+});
+
+test('acrobatic barrel roll completes a smooth 360-deg spin with speed surge and wingtip vapour', () => {
+  assert.ok(BIRD_BANK_MAX_DEG >= 65 && BIRD_PITCH_MAX_DEG >= 50 && BIRD_PITCH_MIN_DEG <= -55);
+  const bird = createInitialBirdState({ x: 0, y: 260, z: 0 }, 0, 0, flatGround, testBounds, 1, flatGround);
+  const cam = createBirdChaseCamera({ x: 0, y: 262, z: 12 }, { x: 0, y: 0, z: -1 }, { vx: 0, vy: 0, vz: 0 }, bird, flatGround);
+
+  assert.equal(triggerBirdBarrelRoll(bird, 1), true);
+  assert.equal(triggerBirdBarrelRoll(bird, -1), false, 'ignore duplicate trigger while mid-roll');
+  assert.ok(bird.swoopSpeed > 5, 'barrel roll should give a crisp aerodynamic speed kick');
+
+  let peakVisualRoll = 0;
+  let peakCamRoll = 0;
+  const totalSteps = Math.ceil(BIRD_ROLL_DURATION_SEC * 60) + 12;
+  for (let i = 0; i < totalSteps; i++) {
+    stepBirdFlight(bird, { steerX: 0, steerY: 0, boost: false, speedMult: 1 }, 1 / 60, flatGround, testBounds, flatGround);
+    stepBirdChaseCamera(cam, bird, 1 / 60, flatGround, false, 0, flatGround);
+    peakVisualRoll = Math.max(peakVisualRoll, Math.abs(bird.visualRollDeg));
+    peakCamRoll = Math.max(peakCamRoll, Math.abs(cam.rollDeg));
+  }
+
+  assert.ok(peakVisualRoll > 320, `expected full 360-deg barrel roll spin, peak=${peakVisualRoll.toFixed(1)}`);
+  assert.equal(bird.rollDir, 0, 'roll should finish cleanly and reset rollDir');
+  assert.equal(bird.visualRollDeg, 0, 'visualRollDeg should settle back to 0');
+  assert.ok(peakCamRoll > 2 && peakCamRoll < 22, `camera should roll sympathetically without disorienting, peak=${peakCamRoll.toFixed(1)}`);
+  assert.ok(computeWingtipTrailIntensity({ bankDeg: 0, boostBlend: 0, speed: 24, rollActive: 1 }) > 0.85);
 });
