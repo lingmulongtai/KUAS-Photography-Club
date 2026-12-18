@@ -252,7 +252,6 @@ export function createPost(
   sanitize.uniforms.sceneHDR.value = sceneTarget.texture;
   composer.addPass(sanitize);
   if (cloudOverlay) composer.addPass(new CloudOverlayPass(cloudOverlay, camera));
-  if (sunRaysPass) composer.addPass(sunRaysPass);
   const bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.7, 0.5, 0.85);
   const bright = new THREE.ShaderMaterial(BrightPassShader);
   bright.uniforms.uDepth.value = sceneTarget.depthTexture;
@@ -314,6 +313,9 @@ export function createPost(
     material.needsUpdate = true;
   }
   composer.addPass(bloom);
+  // Composite volumetric sun rays in linear HDR after bloom and before ACES tone mapping so
+  // crepuscular shafts stay crisp instead of inflating into an opaque white bloom wall toward the sun.
+  if (sunRaysPass) composer.addPass(sunRaysPass);
   const outputPass = new OutputPass();
   composer.addPass(outputPass);
   const finish = new ShaderPass(FinishShader);
