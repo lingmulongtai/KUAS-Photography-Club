@@ -10,6 +10,8 @@ import {SURVEY_DISTRICTS,surveyFacadeMaterial} from './survey-facade';
 import {prepareLandmarkNight} from './landmark-night';
 import {freezeStaticObject} from './static-scene';
 import {getSharedKtx2Loader} from './ktx2-textures';
+import type {BuildingColliderWorld} from './building-collider';
+import {extractMeshVoxelColliders} from './mesh-collider-extract';
 
 interface Record {id:string;lon:number;lat:number;file:string;rings:Ring[];approaches?:Ring[]}
 // These structures already use Kyoto's bespoke materials or its station cutout.
@@ -50,7 +52,7 @@ function useSurveyFacades(model:THREE.Object3D,env:Env,groundY:number){
   for(const source of made.keys())source.dispose();
 }
 
-export async function regionalLandmarks(scene:THREE.Scene,env:Env,_lights:{sun:THREE.DirectionalLight;sky:THREE.HemisphereLight},ground:(x:number,z:number)=>number,prepare:(model:THREE.Object3D)=>Promise<unknown>,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>){
+export async function regionalLandmarks(scene:THREE.Scene,env:Env,_lights:{sun:THREE.DirectionalLight;sky:THREE.HemisphereLight},ground:(x:number,z:number)=>number,prepare:(model:THREE.Object3D)=>Promise<unknown>,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>,collider?:BuildingColliderWorld){
   const catalogue=await json<Record[]>('landmarks/index.json');
   const excludesTree=landmarkClearings(catalogue.filter(r=>r.approaches?.length));
   const rows=catalogue.filter(row=>!kyoto.has(row.id)).map(row=>({...row,...toLocal(row.lat,row.lon),group:null as THREE.Object3D|null,
@@ -77,6 +79,9 @@ export async function regionalLandmarks(scene:THREE.Scene,env:Env,_lights:{sun:T
       if(uploadModel)await uploadModel(model,()=>!request.signal.aborted);
       if(request.signal.aborted)return;
       model.name=r.id;
+      if(collider){
+        collider.registerPrimitiveSource('rl-'+r.id,extractMeshVoxelColliders(model,{cellXZ:6,cellY:6}));
+      }
       freezeStaticObject(model);
       scene.add(model);r.group=model;revision++;
     }catch(error){
@@ -97,7 +102,7 @@ export async function regionalLandmarks(scene:THREE.Scene,env:Env,_lights:{sun:T
       r.distance=Math.hypot(r.x-x,r.z-z);
       if(r.distance>6200){
         r.request?.abort();r.request=null;
-        if(r.group){scene.remove(r.group);dispose(r.group);r.group=null;revision++;}
+        if(r.group){collider?.unregisterSource('rl-'+r.id);scene.remove(r.group);dispose(r.group);r.group=null;revision++;}
       }
       if(r.request)pending++;
     }

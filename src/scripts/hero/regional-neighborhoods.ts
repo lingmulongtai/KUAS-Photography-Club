@@ -12,6 +12,8 @@ import {regionalBudgetForTier,type RegionalQualityBudget} from './adaptive-quali
 import {buildingLodBudgetForTier} from './building-lod';
 import {hasFrameBudget,yieldFrameWork} from './task-yield';
 import {freezeStaticObject,type StaticGroupCuller} from './static-scene';
+import type {BuildingColliderWorld} from './building-collider';
+import type {BoxBuilding} from './buildings-data';
 
 type FarLodHandle={farMat:THREE.Material;isFar:boolean;setFar(far:boolean):void;dispose():void};
 type Tile={key:string;x:number;y:number};
@@ -45,7 +47,7 @@ export function updateNeighborhoodMask(
 
 // A district draws its flat and pitched roofs from the same 8-byte footprint records.
 export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:number,z:number)=>number,
-  lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>,culler?:StaticGroupCuller){
+  lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>,culler?:StaticGroupCuller,collider?:BuildingColliderWorld){
   const [{tiles,profiled=[]},catalogue]=await Promise.all([
     json<{tiles:Record<string,number>;profiled?:string[]}>('neighborhoods/index.json'),
     json<{id:string;rings:Ring[]}[]>('landmarks/index.json'),
@@ -74,6 +76,8 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
     function gcd(a:number,b:number):number{return b?gcd(b,a%b):a;}
     while(gcd(stride,count)!==1)stride++;
     let sliceStart=performance.now();
+    const colliderBoxes:BoxBuilding[]=[];
+    let minBX=Infinity,minBZ=Infinity,maxBX=-Infinity,maxBZ=-Infinity;
     for(let i=0;i<count;i++){
       const k=((i*stride)%count)*strideBytes,u=data.getUint16(k,true)/65535,v=data.getUint16(k+2,true)/65535;
       const [lon,lat]=lonLat(t.x+u,t.y+v,12),{x,z}=toLocal(lat,lon);
@@ -87,6 +91,11 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
       const b={x,z,w,d,h,kind,angle,ground:0,roof};
       batch.houses.push({b,y:base,seed:(u*71.31+v*13.17)%1});
       batch.slots.push(Math.min(15,Math.floor(v*16))*16+Math.min(15,Math.floor(u*16)));
+      if(collider){
+        colliderBoxes.push({...b,ground:base});
+        if(x<minBX)minBX=x;if(x>maxBX)maxBX=x;
+        if(z<minBZ)minBZ=z;if(z>maxBZ)maxBZ=z;
+      }
       if((i&255)===255){
         const elapsed=performance.now()-sliceStart;
         if(!hasFrameBudget(elapsed)){await yieldFrameWork(elapsed);sliceStart=performance.now();if(!wanted.has(t.key))return;}
@@ -119,6 +128,9 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
       freezeStaticObject(batch.group);
       culler?.register(batch.group);
       scene.add(batch.group);loaded.set(t.key,batch);
+      if(collider && colliderBoxes.length){
+        collider.registerBoxGridSource('rn-'+t.key,[minBX-64,minBZ-64,maxBX+64,maxBZ+64],colliderBoxes,[],ground,{absoluteBase:true});
+      }
     }catch(error){dispose(batch);throw error;}
   }
   function setNear(keys:Set<string>){
@@ -164,6 +176,7 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
           wanted.set(key,previousWanted.get(key)!);continue;
         }
         if(Math.hypot(a+.5-tx,row+.5-ty)<hideRadius){b.group.visible=false;continue;}
+        collider?.unregisterSource('rn-'+key);
         culler?.unregister(b.group);
         scene.remove(b.group);dispose(b);loaded.delete(key);
       }

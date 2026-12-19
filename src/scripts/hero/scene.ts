@@ -132,6 +132,16 @@ import {
   type BirdFlightState,
   type EagleFlightPhase,
 } from './bird-flight';
+import { createBuildingColliderWorld, type ColliderPrimitive } from './building-collider';
+import {
+  abenoHarukasColliders,
+  atcTowerColliders,
+  extractMeshVoxelColliders,
+  heianToriiColliders,
+  kyotoTowerColliders,
+  sacredBuildingColliders,
+  tsutenkakuColliders,
+} from './mesh-collider-extract';
 import type { BirdRig } from './bird-model';
 import type { WarmupPriority } from './shader-compile';
 import type {
@@ -632,11 +642,35 @@ export function createHero(
   let kyotoLamps:THREE.Object3D|undefined;
   let bonfirePoints: THREE.Points | undefined;
   let ensureRegionalGround:(()=>Promise<void>)|undefined;
+  const buildingCollider = createBuildingColliderWorld();
+  const boundsOfBuildings = (data: { boxes: readonly { x: number; z: number }[]; polys: readonly { ring: Float32Array }[] }): Box => {
+    let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < data.boxes.length; i++) {
+      const b = data.boxes[i];
+      if (b.x < minX) minX = b.x;
+      if (b.x > maxX) maxX = b.x;
+      if (b.z < minZ) minZ = b.z;
+      if (b.z > maxZ) maxZ = b.z;
+    }
+    for (let i = 0; i < data.polys.length; i++) {
+      const ring = data.polys[i].ring;
+      for (let k = 0; k < ring.length; k += 2) {
+        const vx = ring[k], vz = ring[k + 1];
+        if (vx < minX) minX = vx;
+        if (vx > maxX) maxX = vx;
+        if (vz < minZ) minZ = vz;
+        if (vz > maxZ) maxZ = vz;
+      }
+    }
+    return Number.isFinite(minX) ? [minX - 64, minZ - 64, maxX + 64, maxZ + 64] : [-100, -100, 100, 100];
+  };
+  let lastBirdBumpMs = 0;
   let airportsPromise: Promise<void> | null = null;
   const ensureAirports = (groundFn: (x: number, z: number) => number, priority: WarmupPriority = 'normal') =>
     (airportsPromise ??= (async () => {
       const { buildKansaiAirportsAsync } = await import('./airports');
       const airports = await buildKansaiAirportsAsync(env, groundFn);
+      buildingCollider.registerPrimitiveSource('airport-atc-towers', atcTowerColliders(groundFn));
       releaseObjectGeometriesOnUpload(airports);
       await prepareWithPriority(airports, priority);
       freezeStaticObject(airports);
@@ -1225,6 +1259,22 @@ export function createHero(
     const katsura=katsuraStation(buildings.polys,(x,z)=>hf.height(x,z));
     const deferredLandmarkParts = [...kawaramachi.parts, ...gion.parts, ...katsura.parts];
     const landmarks = await buildOpeningLandmarksAsync(env, hf);
+    {
+      const towerPos = landmarks.positions.kyotoTower;
+      const toriiPos = landmarks.positions.heianTorii;
+      const openingPrimitives: ColliderPrimitive[] = [
+        ...(towerPos ? kyotoTowerColliders(towerPos) : []),
+        ...(toriiPos ? heianToriiColliders(toriiPos) : []),
+        ...extractMeshVoxelColliders(landmarks.mesh, {
+          cellXZ: 5,
+          cellY: 5,
+          excludePoint: (x, z) =>
+            (Boolean(towerPos) && Math.hypot(x - towerPos.x, z - towerPos.z) < 30) ||
+            (Boolean(toriiPos) && Math.hypot(x - toriiPos.x, z - toriiPos.z) < 22),
+        }),
+      ];
+      buildingCollider.registerPrimitiveSource('kyoto-landmarks-opening', openingPrimitives);
+    }
     releaseObjectGeometriesOnUpload(landmarks.mesh);
     const landmarkCatalog = await landmarkCatalogPromise;
     const isCatalogLandmark = (s: SacredSite) => landmarkCatalog.some(r =>
@@ -1249,6 +1299,10 @@ export function createHero(
     };
     const coreSacred = (await coreSacredPromise).filter(s => !sacredExcludedCore(s));
     const replacesCoreSacred = sacredMatcher(coreSacred);
+    buildingCollider.registerPrimitiveSource(
+      'kyoto-core-sacred',
+      sacredBuildingColliders(coreSacred, (x, z) => hf.height(x, z)),
+    );
     const hojo=landmarks.positions.ryoanji;
     const hojoBox:Box=[hojo.x-14.5,hojo.z-15.5,hojo.x+14.5,hojo.z+10.5];
     const modeledBuildings = {...buildings,polys:buildings.polys.filter(p=>!katsura.replaced.has(p)&&!replacesHeianFootprint(p.ring)&&!replacesNijoFootprint(p.ring)).flatMap(p=>buildingCutout(p,hojoBox,(x,z)=>hf.height(x,z))).filter(p=>{
@@ -1257,14 +1311,18 @@ export function createHero(
       return !replaced(cx,cz)&&!replacesCoreSacred(cx,cz);
     })};
     await yieldToBrowser();
+    const stationExcludedSet = new Set([
+      ...stationMatches.boxes.map(([i]) => buildings.boxes[i]),
+      ...stationMatches.polys.map(([i]) => buildings.polys[i]),
+      ...buildings.polys.filter(p => replacesKyotoStation(p.ring)),
+    ]);
     const city = await buildCityAsync(env, hf, modeledBuildings, (b) =>
       !replaced(b.x,b.z) && !replacesCoreSacred(b.x,b.z) && (!lite || b.w * b.d > 90 || b.h > 12 || eyes.some((e) => Math.hypot(b.x - e.x, b.z - e.z) < 3000) || Math.hypot(b.x - campus.x, b.z - campus.z) < 1200),
       opts.quality,
       () => true,
       (b) => kawaramachi.dressed.has(b) || gion.dressed.has(b),
       VIEWS.shogunzuka.eye,
-      new Set([...stationMatches.boxes.map(([i]) => buildings.boxes[i]), ...stationMatches.polys.map(([i]) => buildings.polys[i]),
-        ...buildings.polys.filter(p => replacesKyotoStation(p.ring))]),
+      stationExcludedSet,
     );
     if (!city) throw new Error('Initial city preparation cancelled');
     const sacredLod = await prepareSteps(buildSacredLodSteps(coreSacred, (x, z) => hf.height(x, z), kyotoSacredMat));
@@ -1300,51 +1358,41 @@ export function createHero(
     env.uBuiltOn.value = 1;
     const buildingsMask = await createBuildingMaskAsync(buildings.boxes, buildings.polys,yieldToBrowser);
     let outerExcluded:(x:number,z:number)=>boolean=()=>false;
-    // Compact 24 m height grid for bird clearance over downtown buildings, Kyoto Tower, and Kyoto Station.
+    // Register exact 3D OBB & polygon colliders for all ~282k core Kyoto buildings (replacing the old 24 m coarse grid).
+    buildingCollider.registerBoxGridSource(
+      'kyoto-core',
+      BUILDINGS_BOX,
+      modeledBuildings.boxes,
+      modeledBuildings.polys,
+      (x, z) => hf.height(x, z),
+      {
+        boxFilter: (b) => !replaced(b.x, b.z) && !replacesCoreSacred(b.x, b.z) && !stationExcludedSet.has(b),
+        polyFilter: (p) => !stationExcludedSet.has(p),
+      },
+    );
+    // Initial fallback bounding mass for Kyoto Station until the surveyed glTF model arrives and overwrites it.
     {
-      const CELL = 24;
-      const [bx0, bz0, bx1, bz1] = BUILDINGS_BOX;
-      const cols = Math.max(1, Math.ceil((bx1 - bx0) / CELL));
-      const rows = Math.max(1, Math.ceil((bz1 - bz0) / CELL));
-      const grid = new Uint8Array(cols * rows);
-      const stampRect = (x0: number, z0: number, x1: number, z1: number, h: number) => {
-        const hv = Math.min(255, Math.max(0, Math.ceil(h)));
-        if (hv <= 0) return;
-        const c0 = Math.max(0, Math.floor((x0 - bx0) / CELL));
-        const c1 = Math.min(cols - 1, Math.floor((x1 - bx0) / CELL));
-        const r0 = Math.max(0, Math.floor((z0 - bz0) / CELL));
-        const r1 = Math.min(rows - 1, Math.floor((z1 - bz0) / CELL));
-        for (let r = r0; r <= r1; r++) {
-          const base = r * cols;
-          for (let c = c0; c <= c1; c++) {
-            if (hv > grid[base + c]) grid[base + c] = hv;
-          }
-        }
-      };
-      for (const b of buildings.boxes) {
-        const rad = Math.hypot(b.w, b.d) * 0.5 + 4;
-        stampRect(b.x - rad, b.z - rad, b.x + rad, b.z + rad, b.h + (b.roof?.rh ?? 0));
-      }
-      for (const p of buildings.polys) {
-        let px0 = Infinity, pz0 = Infinity, px1 = -Infinity, pz1 = -Infinity;
-        for (let i = 0; i < p.ring.length; i += 2) {
-          px0 = Math.min(px0, p.ring[i]); px1 = Math.max(px1, p.ring[i]);
-          pz0 = Math.min(pz0, p.ring[i + 1]); pz1 = Math.max(pz1, p.ring[i + 1]);
-        }
-        stampRect(px0 - 4, pz0 - 4, px1 + 4, pz1 + 4, p.h);
-      }
-      const towerPos = landmarks.positions.kyotoTower;
-      stampRect(towerPos.x - 36, towerPos.z - 36, towerPos.x + 36, towerPos.z + 36, 132);
-      stampRect(STATION_CENTER.x - 110, STATION_CENTER.z - 80, STATION_CENTER.x + 110, STATION_CENTER.z + 80, 62);
-      birdBuildingHeight = (x, z) => {
-        if (x >= bx0 && x < bx1 && z >= bz0 && z < bz1) {
-          const c = Math.floor((x - bx0) / CELL);
-          const r = Math.floor((z - bz0) / CELL);
-          return grid[r * cols + c];
-        }
-        return outerExcluded(x, z) ? 18 : 0;
-      };
+      const stY = hf.height(STATION_CENTER.x, STATION_CENTER.z);
+      buildingCollider.registerPrimitiveSource('kyoto-station', [
+        {
+          kind: 'aabb',
+          minX: STATION_CENTER.x - 108,
+          maxX: STATION_CENTER.x + 108,
+          minZ: STATION_CENTER.z - 42,
+          maxZ: STATION_CENTER.z + 42,
+          minY: stY - 2,
+          maxY: stY + 56,
+        },
+      ]);
     }
+    birdBuildingHeight = (x, z) => {
+      const roof = buildingCollider.roofHeightAt(x, z, 0.75);
+      if (roof !== null) {
+        const g = groundAt ? groundAt(x, z) : hf.height(x, z);
+        return Math.max(0, roof - g);
+      }
+      return outerExcluded(x, z) ? 18 : 0;
+    };
     // Release top-level decoded building arrays held by the outer async closure; per-tile detail lists own their copies.
     buildings.boxes.length = 0;
     buildings.polys.length = 0;
@@ -1457,6 +1505,7 @@ export function createHero(
     ensureCampusModel = () => {
       ensureCampusModel = undefined;
       void prepareSteps(buildCampusSteps(env,hf)).then(async ({mesh}) => {
+        buildingCollider.registerPrimitiveSource('kuas-uzumasa-campus', extractMeshVoxelColliders(mesh, { cellXZ: 5, cellY: 4 }));
         releaseObjectGeometriesOnUpload(mesh);
         casts(mesh);
         await prepare(mesh);
@@ -1485,6 +1534,12 @@ export function createHero(
         });
         if (!bytes) return;
         const model = await (await getStationDetailModule()).loadStationDetail(env, hf, station, 'far', bytes);
+        if (!stationDetail) {
+          buildingCollider.registerPrimitiveSource(
+            'kyoto-station',
+            extractMeshVoxelColliders(model.group, { cellXZ: 8, cellY: 6, skipNamePattern: /^Plaza-/i }),
+          );
+        }
         releaseObjectGeometriesOnUpload(model.group);
         await prepare(model.group);
         stationFar = model;
@@ -1519,6 +1574,10 @@ export function createHero(
         stationLoading = true;
         void getStationDetailModule().then(m => m.loadStationDetail(env, hf, station, lite ? 'compact' : 'full')).then(async detail => {
           // Pre-compile station shaders and stream its 10 textures + 10 MB buffers before swapping it in.
+          buildingCollider.registerPrimitiveSource(
+            'kyoto-station',
+            extractMeshVoxelColliders(detail.group, { cellXZ: 6, cellY: 5, skipNamePattern: /^Plaza-/i }),
+          );
           releaseObjectGeometriesOnUpload(detail.group);
           await prepare(detail.group);
           await uploadModel(detail.group, () => true);
@@ -1753,14 +1812,24 @@ export function createHero(
       let city:ReturnType<typeof buildCity>,lamps:ReturnType<typeof buildLamps>,traffic:ReturnType<typeof buildCars>;
       let regionSacredLod:SacredLodController|null=null;
       let mask:ReturnType<typeof createBuildingMask>,infrastructure:ReturnType<typeof infrastructureMask>;
+      let regionSacredList: SacredSite[] = [];
+      let replacesRegionSacredFn: (x: number, z: number) => boolean = () => false;
+      let regionPolys: typeof data.buildings.polys = [];
+      let regionCampusColliders: ColliderPrimitive[] | null = null;
+      const regionColliderId = `region-${r.id}`;
+      const regionSacredColliderId = `region-${r.id}-sacred`;
+      const regionCampusColliderId = `region-${r.id}-campus`;
       try {
       const detailedCampus=r.id==='kameoka-campus';
       const regionSacred=(await sacredForBox(r.box).catch(() => [] as SacredSite[])).filter(s=>!replacesByodoin(s.x,s.z)&&!isCatalogLandmark(s)&&(!detailedCampus||!isKameokaBuilding(s.x,s.z)));
+      regionSacredList = regionSacred;
       const replacesRegionSacred=sacredMatcher(regionSacred);
+      replacesRegionSacredFn = replacesRegionSacred;
       const polys=detailedCampus?data.buildings.polys.filter(p=>{
         let x=0,z=0;for(let i=0;i<p.ring.length;i+=2){x+=p.ring[i];z+=p.ring[i+1];}return !isKameokaBuilding(x/(p.ring.length/2),z/(p.ring.length/2));
       }):data.buildings.polys;
       const filteredPolys=polys.filter(p=>{let x=0,z=0;for(let i=0;i<p.ring.length;i+=2){x+=p.ring[i];z+=p.ring[i+1];}const cx=x/(p.ring.length/2),cz=z/(p.ring.length/2);return !replacesByodoin(cx,cz)&&!replacesRegionSacred(cx,cz);});
+      regionPolys = filteredPolys;
       await step();
       city=await prepareSteps(buildCitySteps(env,hf,{...data.buildings,polys:filteredPolys},b=>!replacesByodoin(b.x,b.z)&&!replacesRegionSacred(b.x,b.z)&&(!detailedCampus||!isKameokaBuilding(b.x,b.z))&&(!lite||r.id==='tennozan'||r.id==='yamashina'||b.w*b.d>65||b.h>10),opts.quality),step);
       group.add(city.group);
@@ -1790,6 +1859,7 @@ export function createHero(
         ]);
         regionKameokaClearing=kameokaClearing;
         const campus=buildKameokaCampus(env,hf);group.add(campus);casts(campus);
+        regionCampusColliders = extractMeshVoxelColliders(campus, { cellXZ: 5, cellY: 4 });
         if(meta.kameokaCampus) {
           const grid = meta.kameokaCampus.elevation;
           campusNormal = normalTexture(grid, await normalMapBytes(hf, grid));
@@ -1840,6 +1910,9 @@ export function createHero(
         syncSlot0();
         env.uBuilt.value=coreBuilt;env.uRegionBuiltTexel.value=0;
         outerExcluded=()=>false;
+        buildingCollider.unregisterSource(regionColliderId);
+        buildingCollider.unregisterSource(regionSacredColliderId);
+        buildingCollider.unregisterSource(regionCampusColliderId);
         if(forestMaskChanged)refreshForest(r.box);
         if(rebuildRegionRoads===bakeRegionRoads)rebuildRegionRoads=null;
         road.dispose();built.dispose();if(releaseData)data.dispose();shadow.invalidate();
@@ -1876,6 +1949,25 @@ export function createHero(
       regionalDrive=traffic.update;
       pointLayers.push(lamps.uniforms,traffic.uniforms);updatePointScale();
       scene.add(freezeStaticObject(group));casts(city.group);cityLods.add(city);if(regionSacredLod)sacredLods.add(regionSacredLod);shadow.invalidate();
+      buildingCollider.registerBoxGridSource(
+        regionColliderId,
+        r.box,
+        data.buildings.boxes,
+        regionPolys,
+        (x, z) => hf.height(x, z),
+        {
+          boxFilter: (b) => !replacesByodoin(b.x, b.z) && !replacesRegionSacredFn(b.x, b.z) && (!detailedCampus || !isKameokaBuilding(b.x, b.z)),
+        },
+      );
+      if (regionSacredList.length) {
+        buildingCollider.registerPrimitiveSource(
+          regionSacredColliderId,
+          sacredBuildingColliders(regionSacredList, (x, z) => hf.height(x, z)),
+        );
+      }
+      if (regionCampusColliders?.length) {
+        buildingCollider.registerPrimitiveSource(regionCampusColliderId, regionCampusColliders);
+      }
       setOverviewDetail(r);
       } catch(error) {release(false);throw error;}
       return ()=>release();
@@ -1972,6 +2064,7 @@ export function createHero(
       skyline.lodMesh.name='southern-basin-buildings-lod';
       await Promise.all([prepare(skyline.mesh),prepare(skyline.lodMesh)]);
       basinLod.register(survey.buildings);
+      buildingCollider.registerBoxGridSource('resident-south', survey.region.box, survey.buildings.boxes, survey.buildings.polys, (x, z) => hf.height(x, z));
       buildingCache.delete(survey.region.buildings.file);
       skyline.updateLod(camera.position,initialLodOpts());
       residentLods.add(skyline);
@@ -1988,6 +2081,7 @@ export function createHero(
       await Promise.all([prepare(skyline.mesh),prepare(skyline.lodMesh)]);
       const update=(region:CityRegion|null)=>{const show=region?.id!=='yamashina';skyline.mesh.visible=show;skyline.lodMesh.visible=show;};
       basinLod.register(survey.buildings);
+      buildingCollider.registerBoxGridSource('resident-yamashina', boundsOfBuildings(survey.buildings), survey.buildings.boxes, survey.buildings.polys, (x, z) => hf.height(x, z));
       buildingCache.delete(survey.region.buildings.file);
       update(detailRegion);overviews.push(update);
       skyline.updateLod(camera.position,initialLodOpts());
@@ -2002,6 +2096,7 @@ export function createHero(
       skyline.lodMesh.name='yamashina-basin-lod';
       await Promise.all([prepare(skyline.mesh),prepare(skyline.lodMesh)]);
       basinLod.register(data);
+      buildingCollider.registerBoxGridSource('resident-yamashina-basin', boundsOfBuildings(data), data.boxes, data.polys, (x, z) => hf.height(x, z));
       skyline.updateLod(camera.position,initialLodOpts());
       residentLods.add(skyline);
       basinLod.detail.add(freezeStaticObject(skyline.mesh),freezeStaticObject(skyline.lodMesh));
@@ -2022,6 +2117,7 @@ export function createHero(
           update(detailRegion);overviews.push(update);
         }
         basinLod.register(data);
+        buildingCollider.registerBoxGridSource(`resident-${name}`, boundsOfBuildings(data), data.boxes, data.polys, (x, z) => hf.height(x, z));
         skyline.updateLod(camera.position,initialLodOpts());
         residentLods.add(skyline);
         basinLod.detail.add(freezeStaticObject(skyline.mesh),freezeStaticObject(skyline.lodMesh));
@@ -2188,6 +2284,10 @@ export function createHero(
 
       const deferredLandmarksTask = buildDeferredLandmarksAsync(env, hf, deferredLandmarkParts, env.uTime.value)
         .then(async extra => {
+          buildingCollider.registerPrimitiveSource(
+            'kyoto-landmarks-deferred',
+            extractMeshVoxelColliders(extra.mesh, { cellXZ: 5, cellY: 5 }),
+          );
           releaseObjectGeometriesOnUpload(extra.mesh);
           await prepare(extra.mesh);
           extra.setFadeStart(env.uTime.value);
@@ -2380,6 +2480,18 @@ export function createHero(
           const {buildOsakaLandmarksAsync,inLandmarkTreeExclusion}=await import('./osaka-landmarks');
           landmarkTreeExclusionFn=inLandmarkTreeExclusion;
           const osakaIcons=await buildOsakaLandmarksAsync(env,result.ground);
+          {
+            const osakaPrims: ColliderPrimitive[] = [
+              ...abenoHarukasColliders(result.ground),
+              ...tsutenkakuColliders(result.ground),
+            ];
+            for (const child of osakaIcons.children) {
+              if (child.name === 'osaka-usj' || child.name === 'nara-heijo-palace') {
+                osakaPrims.push(...extractMeshVoxelColliders(child, { cellXZ: 6, cellY: 5 }));
+              }
+            }
+            buildingCollider.registerPrimitiveSource('osaka-nara-landmarks', osakaPrims);
+          }
           releaseObjectGeometriesOnUpload(osakaIcons);
           casts(osakaIcons);
           await prepare(osakaIcons);
@@ -2394,7 +2506,7 @@ export function createHero(
           updateFireworks=regionalFireworks(scene,env,result.ground,!!opts.reducedMotion,prepare);
         }).catch(error=>console.warn('Regional fireworks unavailable',error));
         regionalCityPromise = Promise.all([cityRegions,import('./regional-city')]).then(([index,module])=>
-          module.regionalCity(scene,env,landmarkLights,result.ground,[BUILDINGS_BOX,...index.regions.filter(r=>r.id!=='osaka').map(r=>r.box)],lite,prepare,()=>shadow.invalidate(false),uploadModel,staticCuller)
+          module.regionalCity(scene,env,landmarkLights,result.ground,[BUILDINGS_BOX,...index.regions.filter(r=>r.id!=='osaka').map(r=>r.box)],lite,prepare,()=>shadow.invalidate(false),uploadModel,staticCuller,buildingCollider)
         ).then(city=>{
           regionalCity=city;
           regionalCityReady=true;
@@ -3296,6 +3408,7 @@ export function createHero(
     navlib.setFocus(focused);
   };
   const onPageHide = () => {
+    buildingCollider.clear();
     heroAudio.dispose();
     navlib.destroy();
     spaceMouse.destroy();
@@ -4257,6 +4370,7 @@ export function createHero(
         birdSurfaceAt,
         groundAt ?? (() => 12),
         travelBounds,
+        buildingCollider,
       );
       airlinerLastGuidance = stepRes.guidance;
 
@@ -4279,6 +4393,8 @@ export function createHero(
         inputDt,
         birdSurfaceAt,
         reduced,
+        groundAt ?? (() => 12),
+        buildingCollider,
       );
 
       setNearPlane(airlinerState.cameraMode === 'cockpit' ? 1.4 : BIRD_NEAR);
@@ -4371,7 +4487,12 @@ export function createHero(
         birdSurfaceAt,
         travelBounds,
         groundAt ?? undefined,
+        buildingCollider,
       );
+      if ((birdState.collisionBump ?? 0) > 0.14 && now - lastBirdBumpMs > 360) {
+        lastBirdBumpMs = now;
+        heroAudio.playEagleEvent('bump');
+      }
       if (prevRollDir === 0 && birdState.rollDir !== 0) {
         heroAudio.playEagleEvent('roll');
       }
@@ -4388,6 +4509,7 @@ export function createHero(
         reduced,
         birdCloudVeil,
         groundAt ?? undefined,
+        buildingCollider,
       );
 
       setNearPlane(birdState.perchBlend > 0.15 ? 1.6 : BIRD_NEAR);
@@ -4516,6 +4638,11 @@ export function createHero(
         freeBearing = smPose.yaw - lookDrag.yaw;
         freePitch = smPose.pitch - lookDrag.pitch;
         freeRoll = smPose.roll;
+      }
+      if (!freeEase) {
+        buildingCollider.resolveSphere(freePosition, 2.8, { verticalRadius: 2.2 });
+        const exploreFloor = (groundAt ? groundAt(freePosition.x, freePosition.z) : 40) + 12;
+        if (freePosition.y < exploreFloor) freePosition.y = exploreFloor;
       }
       const yawDeg = freeBearing + lookDrag.yaw;
       const pitchDeg = THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -88, 85);
@@ -4859,7 +4986,7 @@ export function createHero(
       airlinerRig?.setVisible(false);
       env.uPapiActive.value = 0;
 
-      birdState = createInitialBirdState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, birdSpeedMult, groundAt ?? undefined);
+      birdState = createInitialBirdState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, birdSpeedMult, groundAt ?? undefined, buildingCollider);
       birdChase = createBirdChaseCamera(prevPos, prevDir, prevVel, birdState, birdSurfaceAt);
       const rig = ensureBirdRig();
       if (rig) {
@@ -5237,7 +5364,7 @@ export function createHero(
         airlinerLastGuidance = null;
         airlinerRig?.setVisible(false);
         env.uPapiActive.value = 0;
-        birdState = createInitialBirdState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, birdSpeedMult, groundAt ?? undefined);
+        birdState = createInitialBirdState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, birdSpeedMult, groundAt ?? undefined, buildingCollider);
         birdChase = createBirdChaseCamera(prevPos, prevDir, prevVel, birdState, birdSurfaceAt);
         const rig = ensureBirdRig();
         if (rig) {

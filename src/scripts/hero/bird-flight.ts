@@ -1,6 +1,7 @@
 import type { Box } from './geo.ts';
 import { EXPLORE_CEILING } from './free-explore.ts';
 import { viewForward } from './spacemouse-camera.ts';
+import type { BuildingColliderQuery } from './building-collider.ts';
 
 const RAD = Math.PI / 180;
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -36,6 +37,10 @@ export const BIRD_MIN_CLEARANCE = 12;
 export const BIRD_SOFT_CLEARANCE_BAND = 24;
 /** Height of the eagle torso center above the perch surface when standing (metres). */
 export const EAGLE_PERCH_HEIGHT = 0.72;
+/** Horizontal collision radius of the eagle torso/wing core against 3D buildings (metres). */
+export const EAGLE_COLLISION_RADIUS = 1.85;
+/** Vertical collision half-height of the eagle against building roofs and elevated lintels (metres). */
+export const EAGLE_COLLISION_VERT_RADIUS = 1.05;
 /** Fallback altitude above ground when entering flight with non-finite camera altitude (metres). */
 export const BIRD_ENTER_AGL = 120;
 /** Height above ground up to which entering bird flight preserves the current camera altitude 1:1 (metres). */
@@ -119,6 +124,8 @@ export interface BirdFlightState {
   rollProgress: number;
   /** Additional visual roll angle in degrees from active barrel roll (0 when idle). */
   visualRollDeg: number;
+  /** Instantaneous building collision impulse in [0, 1] for subtle audio/tactile feedback (decays to 0). */
+  collisionBump?: number;
 }
 
 export interface BirdFlightInput {
@@ -175,6 +182,8 @@ export interface BirdChaseCameraState {
   rollVel: number;
   /** Street-bridging smoothed rooftop excess height under the chase camera (metres). */
   smoothCamRoof: number;
+  /** Spring-arm distance scale in (0, 1] pulling chase camera cleanly clear of intervening walls. */
+  armScale?: number;
 }
 
 /** Clamp and sanitize the persisted speed slider value to [0.5, 3.0]. */
@@ -242,6 +251,7 @@ export function createInitialBirdState(
   bounds: Box = DEFAULT_BIRD_BOUNDS,
   speedMult = BIRD_SPEED_DEFAULT,
   terrainHeight?: (x: number, z: number) => number,
+  collider?: BuildingColliderQuery,
 ): BirdFlightState {
   const safeYaw = wrapAngle360(Number.isFinite(yawDeg) ? yawDeg : 0);
   const safePitch = clamp(Number.isFinite(pitchDeg) ? pitchDeg * 0.45 : 0, -14, 14);
@@ -254,11 +264,13 @@ export function createInitialBirdState(
   const minZ = bounds[1] + BIRD_BOUNDS_MARGIN;
   const maxZ = bounds[3] - BIRD_BOUNDS_MARGIN;
 
-  const spawnX = clamp(camPos.x + sinY * BIRD_CHASE_DIST, minX, maxX);
-  const spawnZ = clamp(camPos.z - cosY * BIRD_CHASE_DIST, minZ, maxZ);
+  let spawnX = clamp(camPos.x + sinY * BIRD_CHASE_DIST, minX, maxX);
+  let spawnZ = clamp(camPos.z - cosY * BIRD_CHASE_DIST, minZ, maxZ);
   const surfFloor = surfaceHeight(spawnX, spawnZ);
   const baseFloor = terrainHeight ? terrainHeight(spawnX, spawnZ) : surfFloor;
-  const buildingExtra = Math.max(0, surfFloor - baseFloor);
+  const exactRoof = collider ? collider.roofHeightAt(spawnX, spawnZ, EAGLE_COLLISION_RADIUS) : null;
+  const effectiveSurf = collider ? Math.max(baseFloor, exactRoof ?? -Infinity) : surfFloor;
+  const buildingExtra = Math.max(0, effectiveSurf - baseFloor);
   const camAgl = camPos.y - baseFloor;
 
   let desiredAgl: number;
@@ -277,8 +289,15 @@ export function createInitialBirdState(
         (BIRD_ENTER_MAX_AGL - BIRD_ENTER_SOFT_AGL) * (1 - Math.exp(-excess / 340));
     }
   }
-  const safeMinY = Math.max(baseFloor + BIRD_MIN_CLEARANCE + 4, surfFloor + 6);
-  const spawnY = clamp(baseFloor + desiredAgl, safeMinY, BIRD_CEILING - 20);
+  const safeMinY = Math.max(baseFloor + BIRD_MIN_CLEARANCE + 4, effectiveSurf + 4);
+  let spawnY = clamp(baseFloor + desiredAgl, safeMinY, BIRD_CEILING - 20);
+  if (collider) {
+    const spawnPos = { x: spawnX, y: spawnY, z: spawnZ };
+    collider.resolveSphere(spawnPos, EAGLE_COLLISION_RADIUS + 0.4, { verticalRadius: EAGLE_COLLISION_VERT_RADIUS + 0.4 });
+    spawnX = clamp(spawnPos.x, minX, maxX);
+    spawnZ = clamp(spawnPos.z, minZ, maxZ);
+    spawnY = clamp(spawnPos.y, baseFloor + BIRD_MIN_CLEARANCE, BIRD_CEILING - 20);
+  }
 
   const speed = BIRD_BASE_SPEED * clampBirdSpeed(speedMult);
   const fwd = viewForward(safeYaw, safePitch);
@@ -310,6 +329,7 @@ export function createInitialBirdState(
     rollDir: 0,
     rollProgress: 0,
     visualRollDeg: 0,
+    collisionBump: 0,
   };
 }
 
@@ -377,6 +397,7 @@ export function stepBirdFlight(
   surfaceHeight: (x: number, z: number) => number,
   bounds: Box = DEFAULT_BIRD_BOUNDS,
   terrainHeight?: (x: number, z: number) => number,
+  collider?: BuildingColliderQuery,
 ): BirdFlightState {
   const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
   if (dt <= 0) return state;
@@ -395,6 +416,7 @@ export function stepBirdFlight(
   if (state.rollDir !== -1 && state.rollDir !== 1) state.rollDir = 0;
   if (!Number.isFinite(state.rollProgress)) state.rollProgress = 0;
   if (!Number.isFinite(state.visualRollDeg)) state.visualRollDeg = 0;
+  state.collisionBump = 0;
 
   state.phaseTime += dt;
 
@@ -402,10 +424,20 @@ export function stepBirdFlight(
   const rawSteerX = Number.isFinite(input.steerX) ? clamp(input.steerX, -1, 1) : 0;
   const rawSteerY = Number.isFinite(input.steerY) ? clamp(input.steerY, -1, 1) : 0;
   const braking = Boolean(input.brake);
+  const hasSeparateTerrain = typeof terrainHeight === 'function';
+  const baseTerrainFn = terrainHeight ?? surfaceHeight;
+
+  /** Exact perchable elevation directly beneath (x, z), preferring exact 3D building rooftops when collider is active. */
+  const exactPerchSurfaceAt = (x: number, z: number, maxRefY = Infinity) => {
+    if (!collider) return surfaceHeight(x, z);
+    const groundY = baseTerrainFn(x, z);
+    const roofY = collider.roofHeightAt(x, z, 0.7, maxRefY);
+    return roofY !== null ? Math.max(groundY, roofY) : groundY;
+  };
 
   // ── 1. LANDED / PERCHED STATE ─────────────────────────────────────────────
   if (state.phase === 'landed') {
-    const floorHere = surfaceHeight(state.x, state.z);
+    const floorHere = exactPerchSurfaceAt(state.x, state.z, state.y + 3);
     state.y = floorHere + EAGLE_PERCH_HEIGHT;
     state.speed = 0;
     state.swoopSpeed = 0;
@@ -471,7 +503,19 @@ export function stepBirdFlight(
     state.z = clamp(state.z + fwd.z * state.speed * dt, minZ, maxZ);
     const launchLift = 7.5 + Math.max(0, Math.sin(state.flapPhase)) * 3.5;
     state.y = Math.min(BIRD_CEILING, state.y + (fwd.y * state.speed + launchLift) * dt);
-    const nextFloor = surfaceHeight(state.x, state.z);
+    if (collider) {
+      const nextPos = { x: state.x, y: state.y, z: state.z };
+      collider.sweepSphere(
+        { x: prevX, y: prevY, z: prevZ },
+        nextPos,
+        EAGLE_COLLISION_RADIUS,
+        { verticalRadius: EAGLE_COLLISION_VERT_RADIUS },
+      );
+      state.x = clamp(nextPos.x, minX, maxX);
+      state.z = clamp(nextPos.z, minZ, maxZ);
+      state.y = clamp(nextPos.y, baseTerrainFn(state.x, state.z) + EAGLE_PERCH_HEIGHT, BIRD_CEILING);
+    }
+    const nextFloor = exactPerchSurfaceAt(state.x, state.z, state.y + 4);
     state.y = Math.max(nextFloor + EAGLE_PERCH_HEIGHT, state.y);
 
     state.vx = (state.x - prevX) / dt;
@@ -499,7 +543,7 @@ export function stepBirdFlight(
   state.perchBlend *= Math.exp(-8 * dt);
   if (state.perchBlend < 0.005) state.perchBlend = 0;
 
-  const floorHere = surfaceHeight(state.x, state.z);
+  const floorHere = exactPerchSurfaceAt(state.x, state.z, state.y + 6);
   const aglHere = state.y - floorHere;
 
   // Decide whether to enter or sustain landing flare:
@@ -596,18 +640,18 @@ export function stepBirdFlight(
     state.pitchDeg = Math.min(state.pitchDeg, maxClimbNearCeiling);
   }
 
-  // 4. Anticipatory terrain clearance + street-bridging smoothed rooftop envelope (zero bumpy hopping over buildings!).
+  // 4. Anticipatory terrain clearance + building collision mode:
+  // When a real 3D BuildingColliderQuery is supplied, skip artificial rooftop lift cushions so
+  // flying over roofs or down narrow avenues glides completely level with ZERO vertical bouncing,
+  // while actual 3D building walls/roofs collide cleanly in step 7!
   const yawRad = state.yawDeg * RAD;
   const sinY = Math.sin(yawRad);
   const cosY = Math.cos(yawRad);
-  const hasSeparateTerrain = typeof terrainHeight === 'function';
-  const baseTerrainFn = terrainHeight ?? surfaceHeight;
   const terrainHere = hasSeparateTerrain ? baseTerrainFn(state.x, state.z) : floorHere;
 
-  // Smooth the choppy rooftop/canopy height above terrain so flying low across houses & narrow streets
-  // never bounces up and down frame-by-frame (rises gently over taller blocks, bridges lazily across alleys).
-  const rawBuildingHere = hasSeparateTerrain ? Math.max(0, floorHere - terrainHere) : 0;
-  if (hasSeparateTerrain) {
+  const useSmoothRoofCushion = hasSeparateTerrain && !collider;
+  const rawBuildingHere = useSmoothRoofCushion ? Math.max(0, floorHere - terrainHere) : 0;
+  if (useSmoothRoofCushion) {
     const bAhead1 = Math.max(0, surfaceHeight(state.x + sinY * 22, state.z - cosY * 22) - baseTerrainFn(state.x + sinY * 22, state.z - cosY * 22));
     const bAhead2 = Math.max(0, surfaceHeight(state.x + sinY * 46, state.z - cosY * 46) - baseTerrainFn(state.x + sinY * 46, state.z - cosY * 46));
     const corridorBuilding = Math.max(rawBuildingHere, bAhead1 * 0.92, bAhead2 * 0.78);
@@ -638,8 +682,8 @@ export function stepBirdFlight(
       softLiftVy = cushionSq * Math.max(18, state.speed * 0.45);
     }
 
-    // Gentle, non-jerky lift cushion over smoothed neighborhood rooftops (never snaps pitch or teleports Y!).
-    if (hasSeparateTerrain && state.smoothBuildingHeight > 1) {
+    // Fallback gentle cushion only when no 3D building collider is available.
+    if (useSmoothRoofCushion && state.smoothBuildingHeight > 1) {
       const roofTargetY = terrainHere + state.smoothBuildingHeight + 5;
       const roofMargin = state.y - roofTargetY;
       if (roofMargin < 14) {
@@ -650,9 +694,9 @@ export function stepBirdFlight(
     }
   } else {
     // While flaring to land, check immediately ahead so we hop cleanly onto a rooftop instead of clipping its side wall.
-    const aheadWall = surfaceHeight(state.x + sinY * 10, state.z - cosY * 10);
-    if (aheadWall > state.y + 1.5) {
-      softLiftVy = clamp((aheadWall + 2.5 - state.y) * 3.5, 4, 18);
+    const aheadWall = exactPerchSurfaceAt(state.x + sinY * 10, state.z - cosY * 10, state.y + 8);
+    if (aheadWall > state.y + 1.5 && aheadWall < state.y + 7.5) {
+      softLiftVy = clamp((aheadWall + 2.2 - state.y) * 3.2, 4, 16);
     }
   }
   state.pitchDeg = clamp(state.pitchDeg, BIRD_PITCH_MIN_DEG, BIRD_PITCH_MAX_DEG);
@@ -752,12 +796,88 @@ export function stepBirdFlight(
   state.z = clamp(state.z + vz * dt, minZ, maxZ);
   state.y += vy * dt;
 
-  const nextSurface = surfaceHeight(state.x, state.z);
-  const nextTerrain = hasSeparateTerrain ? baseTerrainFn(state.x, state.z) : nextSurface;
+  // 7b. Exact 3D swept building collision: slide cleanly along walls, glide over roofs, duck under torii/bridges!
+  let landedRoofY: number | null = null;
+  if (collider) {
+    const nextPos = { x: state.x, y: state.y, z: state.z };
+    const colVertR = isFlaring ? EAGLE_PERCH_HEIGHT : EAGLE_COLLISION_VERT_RADIUS;
+    const colRes = collider.sweepSphere(
+      { x: prevX, y: prevY, z: prevZ },
+      nextPos,
+      EAGLE_COLLISION_RADIUS,
+      { verticalRadius: colVertR },
+    );
+    if (colRes.hit) {
+      state.x = clamp(nextPos.x, minX, maxX);
+      state.z = clamp(nextPos.z, minZ, maxZ);
+      state.y = nextPos.y;
+
+      if (colRes.hitSide) {
+        // Deflect heading smoothly along wall tangent so grazing glides effortlessly and head-on hits never stick.
+        const hLen = Math.hypot(colRes.nx, colRes.nz);
+        if (hLen > 1e-4) {
+          const wnx = colRes.nx / hLen;
+          const wnz = colRes.nz / hLen;
+          const fwdX = Math.sin(state.yawDeg * RAD);
+          const fwdZ = -Math.cos(state.yawDeg * RAD);
+          const inward = -(fwdX * wnx + fwdZ * wnz);
+          if (inward > 0.02) {
+            // Two wall tangent candidates: (-wnz, wnx) and (wnz, -wnx). Pick the side aligned with current flight/bank.
+            const t1x = -wnz, t1z = wnx;
+            const dot1 = fwdX * t1x + fwdZ * t1z;
+            const sideSign =
+              Math.abs(dot1) > 0.14
+                ? Math.sign(dot1)
+                : Math.abs(state.bankDeg) > 4
+                  ? Math.sign(state.bankDeg)
+                  : 1;
+            const tx = t1x * sideSign;
+            const tz = t1z * sideSign;
+            // Bias slightly outward from the wall so the eagle curves cleanly away rather than scraping forever.
+            const escapeX = tx * 0.94 + wnx * 0.34;
+            const escapeZ = tz * 0.94 + wnz * 0.34;
+            const targetYaw = wrapAngle360(Math.atan2(escapeX, -escapeZ) / RAD);
+            const yawErr = wrapAngle180(targetYaw - state.yawDeg);
+            const deflectAlpha = 1 - Math.exp(-(9 + 18 * inward) * dt);
+            state.yawDeg = wrapAngle360(state.yawDeg + yawErr * deflectAlpha);
+            // Speed bleeds gently proportional to head-on impact angle (glancing keeps momentum).
+            const speedKeep = clamp(1 - inward * inward * 0.24, 0.72, 0.99);
+            state.speed = Math.max(BIRD_BASE_SPEED * speedMult * 0.45, state.speed * speedKeep);
+            state.swoopSpeed *= clamp(1 - inward * 0.45, 0.45, 1);
+            if (!isFlaring && state.pitchDeg < -2 && inward > 0.45) {
+              state.pitchDeg += (4 - state.pitchDeg) * (1 - Math.exp(-8 * dt));
+            }
+            state.collisionBump = Math.max(
+              state.collisionBump ?? 0,
+              clamp(inward * (state.speed / 26), 0.14, 1),
+            );
+          }
+        }
+      }
+
+      if (colRes.hitTop) {
+        if (isFlaring && Number.isFinite(colRes.roofY)) {
+          landedRoofY = colRes.roofY;
+        } else if (!isFlaring && state.pitchDeg < 0) {
+          state.pitchDeg += (3 - state.pitchDeg) * (1 - Math.exp(-12 * dt));
+        }
+      }
+
+      if (colRes.hitBottom && state.pitchDeg > -2) {
+        state.pitchDeg = Math.min(state.pitchDeg, -2);
+        state.collisionBump = Math.max(state.collisionBump ?? 0, 0.22);
+      }
+    }
+  }
+
+  const nextTerrain = hasSeparateTerrain ? baseTerrainFn(state.x, state.z) : surfaceHeight(state.x, state.z);
+  const nextSurface = collider
+    ? Math.max(nextTerrain, landedRoofY ?? collider.roofHeightAt(state.x, state.z, 0.7, state.y + 3) ?? -Infinity)
+    : surfaceHeight(state.x, state.z);
   if (isFlaring) {
     const perchY = nextSurface + EAGLE_PERCH_HEIGHT;
-    if (state.y <= perchY + 0.18 && softLiftVy < 1) {
-      // Touchdown! Land smoothly and stand perched.
+    if ((landedRoofY !== null || state.y <= perchY + 0.18) && softLiftVy < 1) {
+      // Touchdown! Land smoothly and stand perched on the exact terrain or building rooftop.
       state.y = perchY;
       state.phase = 'landed';
       state.phaseTime = 0;
@@ -774,7 +894,7 @@ export function stepBirdFlight(
     }
     if (state.y < perchY) state.y = perchY;
   } else {
-    // Hard floor uses smooth terrain (never single-frame jumping on building rooftops!).
+    // Hard floor uses smooth terrain (buildings are enforced in full 3D above with zero vertical bouncing!).
     const minY = nextTerrain + BIRD_MIN_CLEARANCE;
     if (state.y < minY) {
       state.y = minY;
@@ -990,6 +1110,7 @@ export function createBirdChaseCamera(
     rollDeg: 0,
     rollVel: 0,
     smoothCamRoof: 0,
+    armScale: 1,
   };
 }
 
@@ -1097,10 +1218,12 @@ export function stepBirdChaseCamera(
   reducedMotion: boolean,
   cloudRush = 0,
   terrainHeight?: (x: number, z: number) => number,
+  collider?: BuildingColliderQuery,
 ): BirdChaseCameraState {
   const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
   if (dt <= 0) return cam;
   if (!Number.isFinite(cam.smoothCamRoof)) cam.smoothCamRoof = 0;
+  if (!Number.isFinite(cam.armScale)) cam.armScale = 1;
 
   const prevX = cam.x;
   const prevY = cam.y;
@@ -1155,10 +1278,11 @@ export function stepBirdChaseCamera(
 
   const hasSeparateTerrain = typeof terrainHeight === 'function';
   const baseTerrainFn = terrainHeight ?? surfaceHeight;
-  const rawCamRoof = hasSeparateTerrain
+  const useCamSmoothRoof = hasSeparateTerrain && !collider;
+  const rawCamRoof = useCamSmoothRoof
     ? Math.max(0, surfaceHeight(cam.x, cam.z) - baseTerrainFn(cam.x, cam.z))
     : 0;
-  if (hasSeparateTerrain) {
+  if (useCamSmoothRoof) {
     const camRoofRate = rawCamRoof > cam.smoothCamRoof ? 2.6 : 0.75;
     cam.smoothCamRoof += (rawCamRoof - cam.smoothCamRoof) * (1 - Math.exp(-camRoofRate * dt));
   } else {
@@ -1172,16 +1296,43 @@ export function stepBirdChaseCamera(
     cam.camPitchDeg,
     cam.chaseDist,
     terrainHeight,
-    flaring || perch > 0.2 ? undefined : cam.smoothCamRoof,
+    collider ? 0 : (flaring || perch > 0.2 ? undefined : cam.smoothCamRoof),
   );
-  cam.x = target.posX + cam.entryOx;
-  cam.z = target.posZ + cam.entryOz;
+  let nextCamX = target.posX + cam.entryOx;
+  let nextCamZ = target.posZ + cam.entryOz;
   const minCamFloor = 5 - 3.6 * perch;
   const camHardFloor =
-    flaring || perch > 0.2 || !hasSeparateTerrain
-      ? surfaceHeight(cam.x, cam.z)
-      : baseTerrainFn(cam.x, cam.z) + cam.smoothCamRoof * 0.4;
-  cam.y = Math.max(camHardFloor + minCamFloor, target.posY + cam.entryOy);
+    collider
+      ? baseTerrainFn(nextCamX, nextCamZ)
+      : flaring || perch > 0.2 || !hasSeparateTerrain
+        ? surfaceHeight(nextCamX, nextCamZ)
+        : baseTerrainFn(nextCamX, nextCamZ) + cam.smoothCamRoof * 0.4;
+  let nextCamY = Math.max(camHardFloor + minCamFloor, target.posY + cam.entryOy);
+
+  // Spring-arm 3D building collision: pull chase camera cleanly in front of walls without vertical jumping!
+  if (collider) {
+    const anchor = { x: bird.x, y: bird.y + 0.5, z: bird.z };
+    const armHit = collider.raycastSpringArm(anchor, { x: nextCamX, y: nextCamY, z: nextCamZ }, 0.95);
+    const desiredArm = armHit.hit ? clamp(armHit.t - 0.03, 0.24, 1) : 1;
+    const armRate = desiredArm < (cam.armScale ?? 1) ? 26 : 5.5;
+    cam.armScale = (cam.armScale ?? 1) + (desiredArm - (cam.armScale ?? 1)) * (1 - Math.exp(-armRate * dt));
+    if (cam.armScale < 0.998) {
+      nextCamX = anchor.x + (nextCamX - anchor.x) * cam.armScale;
+      nextCamY = anchor.y + (nextCamY - anchor.y) * cam.armScale;
+      nextCamZ = anchor.z + (nextCamZ - anchor.z) * cam.armScale;
+    }
+    const camPos = { x: nextCamX, y: nextCamY, z: nextCamZ };
+    collider.resolveSphere(camPos, 1.05, { verticalRadius: 0.9 });
+    nextCamX = camPos.x;
+    nextCamY = Math.max(baseTerrainFn(camPos.x, camPos.z) + minCamFloor, camPos.y);
+    nextCamZ = camPos.z;
+  } else {
+    cam.armScale = 1;
+  }
+
+  cam.x = nextCamX;
+  cam.y = nextCamY;
+  cam.z = nextCamZ;
 
   cam.lookX = target.lookX + cam.entryLookOx;
   cam.lookY = target.lookY + cam.entryLookOy;
