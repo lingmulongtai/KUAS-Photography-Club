@@ -1,6 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { build } from 'esbuild';
+import * as THREE from 'three';
 import { createBuildingColliderWorld } from '../src/scripts/hero/building-collider.ts';
+
+let extractorPromise;
+function loadExtractor() {
+  extractorPromise ??= build({
+    entryPoints: ['src/scripts/hero/mesh-collider-extract.ts'],
+    bundle: true,
+    format: 'cjs',
+    platform: 'node',
+    external: ['three'],
+    write: false,
+  }).then((res) => {
+    const mod = { exports: {} };
+    new Function('exports', 'require', 'module', res.outputFiles[0].text)(mod.exports, createRequire(import.meta.url), mod);
+    return mod.exports;
+  });
+  return extractorPromise;
+}
 
 test('rotated OBB building collides cleanly on walls and roof, and clears open streets', () => {
   const world = createBuildingColliderWorld();
@@ -164,4 +184,93 @@ test('packed CSR box-grid source handles thousands of buildings accurately and u
   world.unregisterSource('city-10k');
   assert.equal(world.sourceCount, 0);
   assert.equal(world.resolveSphere({ x: 240, y: 55, z: 240 }, 1.8).hit, false);
+});
+
+test('landmark colliders match Kyoto Tower, Heian Torii archway, Abeno Harukas 300 m, Tsutenkaku, and ATC towers', async () => {
+  const {
+    abenoHarukasColliders,
+    atcTowerColliders,
+    heianToriiColliders,
+    kyotoTowerColliders,
+    tsutenkakuColliders,
+  } = await loadExtractor();
+  const world = createBuildingColliderWorld();
+  const flat = () => 20;
+
+  world.registerPrimitiveSource('kyoto-tower', kyotoTowerColliders({ x: 0, y: 40, z: 0 }));
+  // Hitting white shaft at y = 100 m (60 m above base, radius 6.4 m) blocks entry; flying outside at x = 12 m clears it!
+  assert.equal(world.resolveSphere({ x: 6, y: 100, z: 0 }, 1.8).hit, true);
+  assert.equal(world.resolveSphere({ x: 14, y: 100, z: 0 }, 1.8).hit, false);
+  // Observation deck at y = 140 m (100 m above base, radius 12.8 m) hits at x = 12 m!
+  assert.equal(world.resolveSphere({ x: 12, y: 140, z: 0 }, 1.8).hit, true);
+
+  world.registerPrimitiveSource('heian-torii', heianToriiColliders({ x: 500, y: 50, z: 0 }));
+  // Fly cleanly under the Heian Great Torii lintel (y = 58 m = 8 m above base), while hitting its pillars or upper beam!
+  assert.equal(world.resolveSphere({ x: 500, y: 58, z: 0 }, 1.8, { verticalRadius: 1.0 }).hit, false);
+  assert.equal(world.resolveSphere({ x: 509, y: 58, z: 0 }, 1.8, { verticalRadius: 1.0 }).hit, true);
+  assert.equal(world.resolveSphere({ x: 500, y: 70, z: 0 }, 1.8, { verticalRadius: 1.0 }).hit, true);
+
+  const harukas = abenoHarukasColliders(flat);
+  assert.equal(harukas.length, 4);
+  const maxHarukasTop = Math.max(...harukas.map((p) => ('yTop' in p ? p.yTop : p.maxY)));
+  assert.ok(maxHarukasTop > 320, `expected Abeno Harukas top > 320 m (20 + 300), got ${maxHarukasTop}`);
+
+  const tsutenkaku = tsutenkakuColliders(flat);
+  assert.ok(tsutenkaku.length >= 8);
+  const atc = atcTowerColliders(flat);
+  assert.equal(atc.length, 3);
+});
+
+test('mesh voxel extractor preserves twin-tower archways while blocking solid towers and skybridge', async () => {
+  const { extractMeshVoxelColliders } = await loadExtractor();
+  const group = new THREE.Group();
+  const mat = new THREE.MeshBasicMaterial();
+  // Umeda Sky Building-like twin towers + elevated skybridge at y in [140, 155]
+  const leftTower = new THREE.Mesh(new THREE.BoxGeometry(20, 155, 24), mat);
+  leftTower.position.set(-28, 77.5, 0);
+  const rightTower = new THREE.Mesh(new THREE.BoxGeometry(20, 155, 24), mat);
+  rightTower.position.set(28, 77.5, 0);
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(76, 15, 24), mat);
+  bridge.position.set(0, 147.5, 0);
+  // Flat ground plaza that must be ignored
+  const plaza = new THREE.Mesh(new THREE.BoxGeometry(120, 0.5, 120), mat);
+  plaza.name = 'Plaza-ground';
+  plaza.position.set(0, 0.25, 0);
+  group.add(leftTower, rightTower, bridge, plaza);
+
+  const world = createBuildingColliderWorld();
+  const prims = extractMeshVoxelColliders(group, { cellXZ: 6, cellY: 6, skipNamePattern: /^Plaza-/i });
+  assert.ok(prims.length > 0);
+  world.registerPrimitiveSource('twin-towers', prims);
+
+  // Flying right between the twin towers under the skybridge (x=0, y=70, z=0) -> completely open!
+  assert.equal(world.resolveSphere({ x: 0, y: 70, z: 0 }, 1.8).hit, false);
+  // Hitting the left tower wall (x=-20, y=70, z=0) -> solid hit!
+  assert.equal(world.resolveSphere({ x: -20, y: 70, z: 0 }, 1.8).hit, true);
+  // Hitting the elevated skybridge (x=0, y=148, z=0) -> solid hit!
+  assert.equal(world.resolveSphere({ x: 0, y: 148, z: 0 }, 1.8).hit, true);
+  // Above the roof (x=0, y=162, z=0) -> clear!
+  assert.equal(world.resolveSphere({ x: 0, y: 162, z: 0 }, 1.8).hit, false);
+
+  // Also test the voxelizer path directly with a merged high-tri twin-tower geometry (>16 tris)
+  const mergedParts = [
+    new THREE.BoxGeometry(20, 155, 24, 2, 2, 2).translate(-28, 77.5, 0),
+    new THREE.BoxGeometry(20, 155, 24, 2, 2, 2).translate(28, 77.5, 0),
+    new THREE.BoxGeometry(76, 15, 24, 2, 1, 2).translate(0, 147.5, 0),
+  ];
+  const mergedPositions = [];
+  for (const g of mergedParts) {
+    const nonIdx = g.index ? g.toNonIndexed() : g;
+    const arr = nonIdx.getAttribute('position').array;
+    for (let i = 0; i < arr.length; i++) mergedPositions.push(arr[i]);
+  }
+  const mergedGeo = new THREE.BufferGeometry();
+  mergedGeo.setAttribute('position', new THREE.Float32BufferAttribute(mergedPositions, 3));
+  const mergedGroup = new THREE.Group();
+  mergedGroup.add(new THREE.Mesh(mergedGeo, mat));
+  const voxelWorld = createBuildingColliderWorld();
+  voxelWorld.registerPrimitiveSource('merged-twin', extractMeshVoxelColliders(mergedGroup, { cellXZ: 6, cellY: 6 }));
+  assert.equal(voxelWorld.resolveSphere({ x: 0, y: 70, z: 0 }, 1.8).hit, false, 'merged archway must stay open');
+  assert.equal(voxelWorld.resolveSphere({ x: -18.5, y: 70, z: 0 }, 1.8).hit, true, 'merged tower wall must block');
+  assert.equal(voxelWorld.resolveSphere({ x: 0, y: 148, z: 0 }, 1.8).hit, true, 'merged skybridge must block');
 });

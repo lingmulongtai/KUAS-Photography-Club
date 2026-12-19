@@ -255,12 +255,17 @@ export function extractMeshVoxelColliders(
 
   root.updateMatrixWorld(true);
 
-  const cells = new Map<string, [number, number, number, number, number, number]>();
+  const directBoxes: ColliderAabb[] = [];
+  // [minX, minY, minZ, maxX, maxY, maxZ, flags] where bit 1 = hasTop (+ny), bit 2 = hasBot (-ny), bit 4 = hasWall
+  const cells = new Map<string, [number, number, number, number, number, number, number]>();
   const a = new THREE.Vector3();
   const b = new THREE.Vector3();
   const c = new THREE.Vector3();
+  const ab = new THREE.Vector3();
+  const ac = new THREE.Vector3();
+  const nrm = new THREE.Vector3();
 
-  const stampPoint = (x: number, y: number, z: number) => {
+  const stampPoint = (x: number, y: number, z: number, flag: number) => {
     if (excludePt && excludePt(x, z)) return;
     const gx = Math.floor(x / cellXZ);
     const gy = Math.floor(y / cellY);
@@ -268,7 +273,7 @@ export function extractMeshVoxelColliders(
     const key = `${gx},${gy},${gz}`;
     let box = cells.get(key);
     if (!box) {
-      box = [x, y, z, x, y, z];
+      box = [x, y, z, x, y, z, flag];
       cells.set(key, box);
     } else {
       if (x < box[0]) box[0] = x;
@@ -277,54 +282,100 @@ export function extractMeshVoxelColliders(
       if (x > box[3]) box[3] = x;
       if (y > box[4]) box[4] = y;
       if (z > box[5]) box[5] = z;
+      box[6] |= flag;
     }
   };
 
-  const stampTriangleSurface = (p0: THREE.Vector3, p1: THREE.Vector3, p2: THREE.Vector3) => {
+  const stampTriangleSurface = (p0: THREE.Vector3, p1: THREE.Vector3, p2: THREE.Vector3, flag: number) => {
     const stepSize = Math.min(cellXZ, cellY) * 0.72;
     const d01 = p0.distanceTo(p1);
     const d12 = p1.distanceTo(p2);
     const d20 = p2.distanceTo(p0);
     const maxEdge = Math.max(d01, d12, d20);
     if (maxEdge <= stepSize) return;
-    const n = Math.min(18, Math.ceil(maxEdge / stepSize));
-    for (let i = 0; i <= n; i++) {
-      const u = i / n;
-      for (let j = 0; j <= n - i; j++) {
-        const v = j / n;
+    const n = Math.min(96, Math.ceil(maxEdge / stepSize));
+    const interiorN = Math.min(32, n);
+    if (n > interiorN) {
+      for (let i = 1; i < n; i++) {
+        const t = i / n;
+        stampPoint(p0.x + (p1.x - p0.x) * t, p0.y + (p1.y - p0.y) * t, p0.z + (p1.z - p0.z) * t, flag);
+        stampPoint(p1.x + (p2.x - p1.x) * t, p1.y + (p2.y - p1.y) * t, p1.z + (p2.z - p1.z) * t, flag);
+        stampPoint(p2.x + (p0.x - p2.x) * t, p2.y + (p0.y - p2.y) * t, p2.z + (p0.z - p2.z) * t, flag);
+      }
+    }
+    for (let i = 0; i <= interiorN; i++) {
+      const u = i / interiorN;
+      for (let j = 0; j <= interiorN - i; j++) {
+        const v = j / interiorN;
         const w = 1 - u - v;
         stampPoint(
           p0.x * w + p1.x * u + p2.x * v,
           p0.y * w + p1.y * u + p2.y * v,
           p0.z * w + p1.z * u + p2.z * v,
+          flag,
         );
       }
     }
   };
 
+  let rootMinY = Infinity;
   root.traverse((obj) => {
-    if (!(obj instanceof THREE.Mesh)) return;
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const geo = mesh.geometry;
+    if (!geo?.getAttribute('position')) return;
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    if (geo.boundingBox) {
+      const wb = geo.boundingBox.clone().applyMatrix4(mesh.matrixWorld);
+      if (wb.min.y < rootMinY) rootMinY = wb.min.y;
+    }
+  });
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
     if (skipRe) {
-      if (skipRe.test(obj.name)) return;
-      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      if (skipRe.test(mesh.name)) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       if (mats.some((m) => m && skipRe.test(m.name))) return;
     }
-    const geo = obj.geometry;
+    const geo = mesh.geometry;
     const pos = geo?.getAttribute('position');
     if (!pos || pos.count < 3) return;
 
     // Quick height check in world space to skip flat ground sheets / plazas.
     if (!geo.boundingBox) geo.computeBoundingBox();
     const bb = geo.boundingBox;
+    let worldBb: THREE.Box3 | null = null;
     if (bb) {
-      const worldBb = bb.clone().applyMatrix4(obj.matrixWorld);
+      worldBb = bb.clone().applyMatrix4(mesh.matrixWorld);
       if (worldBb.max.y - worldBb.min.y < minHeight) return;
     }
 
+    // Simple single-volume box/prism sub-meshes (<= 24 verts / <= 12 tris, e.g. standalone tower shafts or skybridges)
+    // become one exact solid AABB directly (preserving solid interiors and zero wasted voxels).
     const index = geo.getIndex();
     const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
-    const mat = obj.matrixWorld;
+    if (worldBb && triCount <= 16 && (!excludePt || !excludePt((worldBb.min.x + worldBb.max.x) * 0.5, (worldBb.min.z + worldBb.max.z) * 0.5))) {
+      const spanX = worldBb.max.x - worldBb.min.x;
+      const spanZ = worldBb.max.z - worldBb.min.z;
+      if (spanX >= 0.4 && spanZ >= 0.4 && spanX <= 120 && spanZ <= 120) {
+        const isElevated = Number.isFinite(rootMinY) && worldBb.min.y > rootMinY + 3.5;
+        directBoxes.push({
+          kind: 'aabb',
+          minX: worldBb.min.x,
+          minY: worldBb.min.y,
+          minZ: worldBb.min.z,
+          maxX: worldBb.max.x,
+          maxY: worldBb.max.y,
+          maxZ: worldBb.max.z,
+          ...(isElevated ? { elevated: true } : {}),
+        });
+        return;
+      }
+    }
 
+    const mat = mesh.matrixWorld;
     for (let t = 0; t < triCount; t++) {
       const i0 = index ? index.getX(t * 3) : t * 3;
       const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
@@ -332,20 +383,27 @@ export function extractMeshVoxelColliders(
       a.fromBufferAttribute(pos, i0).applyMatrix4(mat);
       b.fromBufferAttribute(pos, i1).applyMatrix4(mat);
       c.fromBufferAttribute(pos, i2).applyMatrix4(mat);
+      ab.subVectors(b, a);
+      ac.subVectors(c, a);
+      nrm.crossVectors(ab, ac);
+      const nLen = nrm.length();
+      const ny = nLen > 1e-8 ? nrm.y / nLen : 0;
+      const flag = ny > 0.35 ? 1 : ny < -0.35 ? 2 : 4;
 
-      stampPoint(a.x, a.y, a.z);
-      stampPoint(b.x, b.y, b.z);
-      stampPoint(c.x, c.y, c.z);
-      stampPoint((a.x + b.x + c.x) / 3, (a.y + b.y + c.y) / 3, (a.z + b.z + c.z) / 3);
-      stampTriangleSurface(a, b, c);
+      stampPoint(a.x, a.y, a.z, flag);
+      stampPoint(b.x, b.y, b.z, flag);
+      stampPoint(c.x, c.y, c.z, flag);
+      stampPoint((a.x + b.x + c.x) / 3, (a.y + b.y + c.y) / 3, (a.z + b.z + c.z) / 3, flag);
+      stampTriangleSurface(a, b, c, flag);
     }
   });
 
-  if (!cells.size) return [];
+  if (!cells.size) return directBoxes;
 
-  // Merge vertically contiguous voxel columns sharing the same (gx, gz) footprint to cut box count by 3-5x
-  // while preserving horizontal arches / sky-bridges (gaps in gy remain open!).
-  const byColumn = new Map<string, { gy: number; box: [number, number, number, number, number, number] }[]>();
+  // Merge vertically contiguous voxel columns sharing the same (gx, gz) footprint, and also bridge
+  // hollow shell interiors (bottom-facing ceiling slab below an upward-facing roof slab) while preserving
+  // true navigable archways / skybridge voids (upward ground below downward ceiling stays open!).
+  const byColumn = new Map<string, { gy: number; box: [number, number, number, number, number, number, number] }[]>();
   for (const [key, box] of cells) {
     const [gxStr, gyStr, gzStr] = key.split(',');
     const colKey = `${gxStr},${gzStr}`;
@@ -357,7 +415,7 @@ export function extractMeshVoxelColliders(
     list.push({ gy: Number(gyStr), box });
   }
 
-  const out: ColliderAabb[] = [];
+  const out: ColliderAabb[] = [...directBoxes];
   for (const col of byColumn.values()) {
     col.sort((u, v) => u.gy - v.gy);
     let runMinX = col[0].box[0];
@@ -366,6 +424,7 @@ export function extractMeshVoxelColliders(
     let runMaxX = col[0].box[3];
     let runMaxY = col[0].box[4];
     let runMaxZ = col[0].box[5];
+    let prevFlags = col[0].box[6];
     let prevGy = col[0].gy;
     let firstRun = true;
 
@@ -374,6 +433,7 @@ export function extractMeshVoxelColliders(
       const padX = Math.max(0, 0.6 - (runMaxX - runMinX) * 0.5);
       const padZ = Math.max(0, 0.6 - (runMaxZ - runMinZ) * 0.5);
       const padY = Math.max(0, 0.4 - (runMaxY - runMinY) * 0.5);
+      const elevated = isElevated || (Number.isFinite(rootMinY) && runMinY > rootMinY + 3.5);
       out.push({
         kind: 'aabb',
         minX: runMinX - padX,
@@ -382,13 +442,16 @@ export function extractMeshVoxelColliders(
         maxX: runMaxX + padX,
         maxY: runMaxY + padY,
         maxZ: runMaxZ + padZ,
-        ...(isElevated ? { elevated: true } : {}),
+        ...(elevated ? { elevated: true } : {}),
       });
     };
 
     for (let i = 1; i < col.length; i++) {
       const cur = col[i];
-      if (cur.gy === prevGy + 1) {
+      const curFlags = cur.box[6];
+      // Merge adjacent cells OR fill hollow solid interior spanning from a downward bottom face to an upward roof face.
+      const isSolidInterior = (prevFlags & 2) !== 0 && (prevFlags & 1) === 0 && (curFlags & 1) !== 0;
+      if (cur.gy === prevGy + 1 || isSolidInterior) {
         if (cur.box[0] < runMinX) runMinX = cur.box[0];
         if (cur.box[1] < runMinY) runMinY = cur.box[1];
         if (cur.box[2] < runMinZ) runMinZ = cur.box[2];
@@ -396,6 +459,7 @@ export function extractMeshVoxelColliders(
         if (cur.box[4] > runMaxY) runMaxY = cur.box[4];
         if (cur.box[5] > runMaxZ) runMaxZ = cur.box[5];
         prevGy = cur.gy;
+        prevFlags = curFlags;
       } else {
         flush(!firstRun);
         firstRun = false;
@@ -406,6 +470,7 @@ export function extractMeshVoxelColliders(
         runMaxY = cur.box[4];
         runMaxZ = cur.box[5];
         prevGy = cur.gy;
+        prevFlags = curFlags;
       }
     }
     flush(!firstRun);
