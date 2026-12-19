@@ -1,0 +1,354 @@
+import * as THREE from 'three';
+import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
+import type { LinearRGB } from './voxel-types.ts';
+
+/** Maximum nearest active local nocturnal pseudo-GI bounce lights per frame. */
+export const MAX_VOXEL_LIGHTS = 12;
+
+export interface VoxelPointLight {
+  x: number;
+  y: number;
+  z: number;
+  /** Influence radius in metres (e.g. lantern 6m, stall 5m, vending 3.5m, streetlamp 12m). */
+  radius: number;
+  /** Linear RGB × intensity (e.g. lantern [1.8, 0.45, 0.081]). */
+  color: LinearRGB;
+  /** Attenuation core radius r0 in metres (e.g. 0.4..1.5). */
+  r0: number;
+}
+
+export interface VoxelLightUniforms {
+  uVLPos: { value: THREE.Vector4[] };
+  uVLCol: { value: THREE.Vector4[] };
+  uVLN: { value: number };
+}
+
+/**
+ * Shared manager for warm nocturnal pseudo-GI bounce lights (lanterns, stalls, vending machines, lamps).
+ * Every voxel material references the exact same uniform objects, so calling `updateForCamera(x, y, z)`
+ * once per frame illuminates nearby streets, stone paving, crosswalks, walls, and trees with warm bounce glow.
+ */
+export class VoxelLightRig {
+  readonly uniforms: VoxelLightUniforms;
+  private readonly sources = new Map<string, VoxelPointLight[]>();
+  private flat: VoxelPointLight[] = [];
+  private dirty = false;
+
+  constructor() {
+    const pos: THREE.Vector4[] = [];
+    const col: THREE.Vector4[] = [];
+    for (let i = 0; i < MAX_VOXEL_LIGHTS; i++) {
+      pos.push(new THREE.Vector4(0, -9999, 0, 1));
+      col.push(new THREE.Vector4(0, 0, 0, 1));
+    }
+    this.uniforms = {
+      uVLPos: { value: pos },
+      uVLCol: { value: col },
+      uVLN: { value: 0 },
+    };
+  }
+
+  /** Register or replace a named batch of static bounce light sources (e.g. 'street-props', 'landmarks'). */
+  setSource(key: string, lights: readonly VoxelPointLight[]): void {
+    this.sources.set(key, lights.slice());
+    this.dirty = true;
+  }
+
+  removeSource(key: string): void {
+    if (this.sources.delete(key)) this.dirty = true;
+  }
+
+  private rebuildFlat(): void {
+    const next: VoxelPointLight[] = [];
+    for (const batch of this.sources.values()) {
+      for (let i = 0; i < batch.length; i++) next.push(batch[i]);
+    }
+    this.flat = next;
+    this.dirty = false;
+  }
+
+  get lightCount(): number {
+    if (this.dirty) this.rebuildFlat();
+    return this.flat.length;
+  }
+
+  /**
+   * Select up to 12 nearest active bounce lights within `maxRange` metres of `(cx, cy, cz)`.
+   * Zero allocations on the hot loop.
+   */
+  updateForCamera(cx: number, cy: number, cz: number, maxRange = 280): void {
+    if (this.dirty) this.rebuildFlat();
+    const list = this.flat;
+    const maxR2 = maxRange * maxRange;
+    const bestIdx = new Int32Array(MAX_VOXEL_LIGHTS).fill(-1);
+    const bestD2 = new Float64Array(MAX_VOXEL_LIGHTS).fill(Infinity);
+    let count = 0;
+
+    for (let i = 0; i < list.length; i++) {
+      const l = list[i];
+      const dx = l.x - cx;
+      const dy = l.y - cy;
+      const dz = l.z - cz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > maxR2) continue;
+      if (count < MAX_VOXEL_LIGHTS) {
+        bestIdx[count] = i;
+        bestD2[count] = d2;
+        count++;
+        // Insertion sort upward
+        for (let k = count - 1; k > 0 && bestD2[k] < bestD2[k - 1]; k--) {
+          const td = bestD2[k - 1]; bestD2[k - 1] = bestD2[k]; bestD2[k] = td;
+          const ti = bestIdx[k - 1]; bestIdx[k - 1] = bestIdx[k]; bestIdx[k] = ti;
+        }
+      } else if (d2 < bestD2[MAX_VOXEL_LIGHTS - 1]) {
+        bestIdx[MAX_VOXEL_LIGHTS - 1] = i;
+        bestD2[MAX_VOXEL_LIGHTS - 1] = d2;
+        for (let k = MAX_VOXEL_LIGHTS - 1; k > 0 && bestD2[k] < bestD2[k - 1]; k--) {
+          const td = bestD2[k - 1]; bestD2[k - 1] = bestD2[k]; bestD2[k] = td;
+          const ti = bestIdx[k - 1]; bestIdx[k - 1] = bestIdx[k]; bestIdx[k] = ti;
+        }
+      }
+    }
+
+    const posArr = this.uniforms.uVLPos.value;
+    const colArr = this.uniforms.uVLCol.value;
+    for (let i = 0; i < count; i++) {
+      const l = list[bestIdx[i]];
+      posArr[i].set(l.x, l.y, l.z, Math.max(0.5, l.radius));
+      colArr[i].set(l.color[0], l.color[1], l.color[2], Math.max(0.15, l.r0));
+    }
+    this.uniforms.uVLN.value = count;
+  }
+}
+
+/**
+ * Shared GLSL fragment helpers for MagicaVoxel lighting (include AFTER `ENV_GLSL` and `SHADOW_GLSL`).
+ * - Crisp voxel seam lines inside greedy-merged quads (fwidth-anti-aliased, fades smoothly at distance)
+ * - Subtle per-voxel shade/hue jitter (fades before aliasing)
+ * - Strong local-normal directional contrast (`faceK`) + baked 4-neighbor vertex AO (`ao`)
+ * - Cool cyan-teal night shadow floor (`#151A1C`) vs warm nocturnal pseudo-GI bounce (`uVLPos`/`uVLCol`)
+ * - Per-voxel crisp upward snow cap + `applySnowShading`
+ */
+export const VOXEL_SHADE_GLSL = /* glsl */ `
+uniform vec4 uVLPos[${MAX_VOXEL_LIGHTS}];
+uniform vec4 uVLCol[${MAX_VOXEL_LIGHTS}];
+uniform int uVLN;
+uniform float uVoxelToneAmp;
+uniform float uVoxelHueAmp;
+uniform float uVoxelSeamStrength;
+uniform float uVoxelSnowEnable;
+
+vec3 shadeVoxelSurface(
+  vec3 baseAlbedo,
+  vec3 worldPos,
+  vec3 worldNormal,
+  vec3 localNormal,
+  vec2 voxelUv,
+  float ao,
+  float signedEmit,
+  float sh,
+  float fw,
+  vec2 fwv
+){
+  vec3 n = normalize(worldNormal);
+  vec3 nLoc = normalize(localNormal);
+  float detail = 1. - smoothstep(.22, .50, fw);
+
+  // Subtle per-voxel micro-variation (even across greedy-merged quads), faded before sub-pixel shimmer.
+  vec3 faceCell = vec3(floor(voxelUv), dot(nLoc, vec3(13.7, 29.3, 47.1)));
+  float h1 = hash13(faceCell * 1.13 + .37);
+  float h2 = hash13(faceCell * 1.71 + 7.13);
+  float varFade = 1. - smoothstep(.50, 1.50, fw);
+  float nonEmit = step(abs(signedEmit), .01);
+  vec3 albedo = baseAlbedo;
+  albedo *= 1. + (h1 * 2. - 1.) * uVoxelToneAmp * varFade * nonEmit;
+  albedo *= 1. + vec3(.5, 0., -.5) * (h2 * 2. - 1.) * uVoxelHueAmp * varFade * nonEmit;
+
+  // Crisp anti-aliased voxel block seam lines + subtle top-edge sheen on convex voxel rims.
+  vec2 cellF = fract(voxelUv);
+  vec2 e2 = min(cellF, 1. - cellF);
+  vec2 s2 = 1. - smoothstep(vec2(.032) - fwv, vec2(.032) + fwv, e2);
+  float seam = max(s2.x, s2.y) * detail * uVoxelSeamStrength;
+  float edgeBevel = (1. - smoothstep(vec2(.08) - fwv, vec2(.08) + fwv, e2)).y * detail * step(abs(nLoc.y), .5);
+
+  // Crisp voxel snow on upward-facing tops (n.y > 0.7) and upper rim of side faces.
+  float snowCov = 0.;
+  if (uVoxelSnowEnable > .5 && uSnow > .001) {
+    float rawSnow = snowCoverFrom(n, worldPos, 0., hash13(faceCell * 1.37 + 3.1));
+    snowCov = smoothstep(.42, .58, rawSnow) * step(.70, n.y) * nonEmit;
+    if (snowCov > .01) albedo = snowMixAlbedo(albedo, worldPos, snowCov);
+  }
+
+  // Slight outward tilt on upper bevels catches crisp sunlit edge glints without altering shadows.
+  vec3 nLit = normalize(n + vec3(0., .28 * edgeBevel, 0.));
+  vec3 lit = shade(albedo, nLit, worldPos, sh);
+
+  // Local-axis face contrast (preserves MagicaVoxel readability even on rotated Option B buildings).
+  float sunT = max(dot(n, uSunDir), 0.) * sh;
+  vec3 an = abs(nLoc);
+  float faceK = nLoc.y > .5 ? 1.0 : (nLoc.y < -.5 ? .52 : (an.x > .5 ? .86 : .74));
+  lit *= mix(1., faceK, .65 * (1. - .60 * sunT));
+
+  // Baked 4-neighbor vertex AO: deep sculptural pockets in shade, slightly relieved in direct sun.
+  float aoFactor = clamp(ao, .34, 1.);
+  lit *= mix(1., aoFactor, 1. - .45 * sunT);
+  lit *= 1. - .075 * seam;
+
+  if (snowCov > .01) {
+    lit = applySnowShading(lit, n, worldPos, sh, snowCov);
+  }
+
+  // Cool cyan-teal nocturnal shadow floor (#151A1C) contrasting warm amber lantern glow.
+  lit += albedo * vec3(.020, .026, .040) * uCity * aoFactor * faceK;
+
+  // Dynamic warm/cool nocturnal pseudo-GI bounce from up to 12 nearby lanterns/vending/streetlamps.
+  if (uCity > .01 && uVLN > 0) {
+    vec3 bounce = vec3(0.);
+    for (int i = 0; i < ${MAX_VOXEL_LIGHTS}; i++) {
+      if (i >= uVLN) break;
+      vec3 L = uVLPos[i].xyz - worldPos;
+      float d2 = dot(L, L);
+      float R = uVLPos[i].w;
+      if (d2 >= R * R) continue;
+      float wrap = clamp((dot(n, L * inversesqrt(max(d2, 1e-4))) + .42) / 1.42, 0., 1.);
+      float win = 1. - d2 / (R * R);
+      float r0 = uVLCol[i].w;
+      bounce += uVLCol[i].rgb * wrap / (1. + d2 / (r0 * r0)) * (win * win);
+    }
+    lit += albedo * bounce * aoFactor * uCity;
+  }
+
+  // Emissive radiance: signedEmit > 0 scales with uCity (night lanterns/windows); < 0 stays always lit.
+  vec3 emit = vec3(0.);
+  if (signedEmit > .001) {
+    float shimmer = mix(1., cityLightShimmer(worldPos), smoothstep(900., 2400., length(worldPos - cameraPosition)));
+    emit = baseAlbedo * signedEmit * uCity * shimmer;
+  } else if (signedEmit < -.001) {
+    emit = baseAlbedo * (-signedEmit);
+  }
+
+  return applyHaze(lit, emit, worldPos);
+}
+`;
+
+export interface CreateVoxelMaterialOptions {
+  /** Per-voxel brightness jitter amplitude (0..0.12; default 0.05). */
+  toneAmp?: number;
+  /** Per-voxel warm/cool hue jitter amplitude (0..0.06; default 0.02). */
+  hueAmp?: number;
+  /** Voxel seam darkening multiplier (0..1.5; default 1.0). */
+  seamStrength?: number;
+  /** Enable winter snow caps on upward voxel faces (default true). */
+  snow?: boolean;
+  /** Enable Three.js InstancedMesh support (`instanceMatrix` + optional `instanceColor`). */
+  instanced?: boolean;
+  /** Render both sides (default false; voxel meshes are closed CCW outward). */
+  doubleSided?: boolean;
+  /** Optional smooth alpha fade-in start time (`uFadeStart`). */
+  fadeIn?: boolean;
+  /** Stable cache key suffix to prevent redundant shader links under no-KHR warmup. */
+  cacheKey?: string;
+}
+
+/**
+ * Create a Three.js `ShaderMaterial` for any `voxelMeshToGeometry()` voxel mesh.
+ * Integrates seamlessly with `ENV_GLSL`, `SHADOW_GLSL`, `applyHaze`, and `VoxelLightRig`.
+ */
+export function createVoxelMaterial(
+  env: Env,
+  voxelLights: VoxelLightRig,
+  opts: CreateVoxelMaterialOptions = {},
+): THREE.ShaderMaterial {
+  const instanced = opts.instanced ?? false;
+  const fadeIn = opts.fadeIn ?? false;
+  const uniforms: Record<string, THREE.IUniform> = {
+    ...env,
+    ...voxelLights.uniforms,
+    uVoxelToneAmp: { value: opts.toneAmp ?? 0.05 },
+    uVoxelHueAmp: { value: opts.hueAmp ?? 0.02 },
+    uVoxelSeamStrength: { value: opts.seamStrength ?? 1.0 },
+    uVoxelSnowEnable: { value: opts.snow === false ? 0 : 1 },
+    ...(fadeIn ? { uFadeStart: { value: -999 } } : {}),
+  };
+
+  const vertexShader = /* glsl */ `
+    attribute vec3 aColor;
+    attribute vec4 aVoxel;
+    varying vec3 vWorld;
+    varying vec3 vNormalW;
+    varying vec3 vNormalL;
+    varying vec3 vColor;
+    varying vec4 vVoxel;
+
+    void main() {
+      vNormalL = normal;
+      vVoxel = aVoxel;
+      vec3 col = aColor;
+      ${instanced ? `
+        #ifdef USE_INSTANCING_COLOR
+          col *= instanceColor;
+        #endif
+        vec4 localPos = instanceMatrix * vec4(position, 1.);
+        vec4 worldPos = modelMatrix * localPos;
+        mat3 instNrm = mat3(instanceMatrix);
+        vNormalW = normalize(mat3(modelMatrix) * (instNrm * normal));
+      ` : `
+        vec4 worldPos = modelMatrix * vec4(position, 1.);
+        vNormalW = normalize(mat3(modelMatrix) * normal);
+      `}
+      vColor = col;
+      vWorld = worldPos.xyz;
+      gl_Position = projectionMatrix * viewMatrix * worldPos;
+    }
+  `;
+
+  const fragmentShader = /* glsl */ `
+    ${ENV_GLSL}
+    ${SHADOW_GLSL}
+    ${VOXEL_SHADE_GLSL}
+    ${fadeIn ? 'uniform float uFadeStart;' : ''}
+    varying vec3 vWorld;
+    varying vec3 vNormalW;
+    varying vec3 vNormalL;
+    varying vec3 vColor;
+    varying vec4 vVoxel;
+
+    void main() {
+      // Derivatives and sunShadow MUST run in uniform control flow before any fragment branch.
+      vec2 fwv = fwidth(vVoxel.xy);
+      float fw = max(fwv.x, fwv.y);
+      vec3 n = normalize(vNormalW);
+      float sh = sunShadow(vWorld, n);
+
+      vec3 col = shadeVoxelSurface(
+        vColor,
+        vWorld,
+        n,
+        vNormalL,
+        vVoxel.xy,
+        vVoxel.z,
+        vVoxel.w,
+        sh,
+        fw,
+        fwv
+      );
+      ${fadeIn ? `
+        float alpha = uFadeStart < -100. ? 1. : clamp((uTime - uFadeStart) * 2.0, 0., 1.);
+        gl_FragColor = vec4(col, alpha);
+      ` : `
+        gl_FragColor = vec4(col, 1.);
+      `}
+    }
+  `;
+
+  const mat = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader,
+    fragmentShader,
+    side: opts.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
+    transparent: fadeIn,
+  });
+  const key = opts.cacheKey ?? `voxel-std-${instanced ? 'inst' : 'static'}-${fadeIn ? 'fade' : 'opaque'}`;
+  mat.customProgramCacheKey = () => key;
+  return mat;
+}
