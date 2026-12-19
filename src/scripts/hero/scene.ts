@@ -248,6 +248,8 @@ export interface FlightHudSnapshot {
 
 export interface HeroOptions extends HeroLoadingCallbacks {
   lang?: 'ja' | 'en';
+  /** Enable the MagicaVoxel-inspired 3D Voxel World prototype (/voxel/ only). */
+  voxelMode?: boolean;
   requestedOpening?: string | null;
   previousOpening?: string | null;
   initialShare?: ViewShareState | null;

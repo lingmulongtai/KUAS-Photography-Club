@@ -10,8 +10,8 @@ import '../styles/site-tour.css';
 import HeroIntro from './HeroIntro.astro';
 import HeroFramePanel from './HeroFramePanel.astro';
 import { languagePath } from '../lib/i18n';
-interface Props { lang?: 'ja' | 'en'; }
-const { lang = 'ja' } = Astro.props;
+interface Props { lang?: 'ja' | 'en'; voxelMode?: boolean; }
+const { lang = 'ja', voxelMode = false } = Astro.props;
 const en = lang === 'en';
 const local = (href: string) => languagePath(href, lang);
 import { getTrips, pinTripsFrom } from '../lib/trips';
@@ -30,7 +30,7 @@ const kuasGalleryHref =
 <HeroIntro lang={lang} />
 <section class="hero" aria-labelledby="hero-title" data-view="city" data-lang={lang}>
   <HeroFramePanel en={en} />
-  <div class="stage hero-stage" data-demo="hero" data-map-v={MAP_DATA_VERSION || undefined} data-trips={JSON.stringify(pinTrips)}>
+  <div class="stage hero-stage" data-demo="hero" data-voxel={voxelMode ? '1' : undefined} data-map-v={MAP_DATA_VERSION || undefined} data-trips={JSON.stringify(pinTrips)}>
     <picture>
       <source type="image/avif" srcset="/brand/kyoto-preview-640.avif 640w, /brand/kyoto-preview-960.avif 960w, /brand/kyoto-preview-1250.avif 1250w" sizes="100vw" />
       <source type="image/webp" srcset="/brand/kyoto-preview-640.webp 640w, /brand/kyoto-preview-960.webp 960w, /brand/kyoto-preview-1250.webp 1250w" sizes="100vw" />
@@ -410,8 +410,14 @@ const kuasGalleryHref =
         {(en ? homeJa.traitsEn : homeJa.traits).map((trait) => <li>{trait}</li>)}
       </ul>
       <div class="ctas">
-        <a class="btn btn--primary" href={local('/join/')}>{en ? 'Plan a visit' : '見学を申し込む'}<span class="arrow" aria-hidden="true">→</span></a>
-        <a class="btn btn--glass" href="#activity">{en ? 'See our activities' : '活動を見る'}</a>
+        {voxelMode ? (
+          <a class="btn btn--primary" href={local('/')}>{en ? 'Back to realistic map' : '通常マップへ戻る'}<span class="arrow" aria-hidden="true">→</span></a>
+        ) : (
+          <>
+            <a class="btn btn--primary" href={local('/join/')}>{en ? 'Plan a visit' : '見学を申し込む'}<span class="arrow" aria-hidden="true">→</span></a>
+            <a class="btn btn--glass" href="#activity">{en ? 'See our activities' : '活動を見る'}</a>
+          </>
+        )}
       </div>
     </div>
 
