@@ -1,0 +1,414 @@
+import * as THREE from 'three';
+import type { ColliderAabb, ColliderPrimitive } from './building-collider.ts';
+import type { SacredBuilding } from '../kansai/sacred-models.ts';
+import { SACRED } from '../kansai/sacred-models.ts';
+import type { CompiledTile } from '../kansai/tile-compiler.ts';
+import { tileMetresPerDegree } from '../kansai/coordinates.ts';
+import { M_PER_DEG_LAT, M_PER_DEG_LON, toLocal } from './geo.ts';
+import { OUTLINES } from './landmark-outlines.ts';
+import { at, centroid, dominantAngle, frame, localBounds, ringOf } from './landmark-kit.ts';
+import { ATC_TOWERS } from './airports-data.ts';
+
+/** Exact multi-stage collision primitives for Kyoto Tower (matches kyoto-tower.ts geometry). */
+export function kyotoTowerColliders(pos: { x: number; y: number; z: number }): ColliderPrimitive[] {
+  const { x, y, z } = pos;
+  return [
+    // Hotel podium (49 x 36 x 30.7 m)
+    { kind: 'aabb', minX: x - 24.7, maxX: x + 24.7, minZ: z - 18.2, maxZ: z + 18.2, minY: y - 2, maxY: y + 30.8 },
+    // Flared roof lounge bowl (30.7..39.3 m)
+    { kind: 'cylinder', x, z, r: 16.5, yBase: y + 30.6, yTop: y + 39.4 },
+    // Lower white monocoque tower shaft (39..62 m)
+    { kind: 'cylinder', x, z, r: 6.4, yBase: y + 38.8, yTop: y + 62 },
+    // Upper tapered white shaft (62..96 m)
+    { kind: 'cylinder', x, z, r: 4.8, yBase: y + 62, yTop: y + 96 },
+    // Observation deck cage & glazed drum (95.4..105.3 m)
+    { kind: 'cylinder', x, z, r: 12.8, yBase: y + 95.3, yTop: y + 105.4, elevated: true },
+    // Neck cylinder (105..112.7 m)
+    { kind: 'cylinder', x, z, r: 4.0, yBase: y + 104.8, yTop: y + 112.8 },
+    // Upper red/white mast & antenna needle (112.7..131.0 m)
+    { kind: 'cylinder', x, z, r: 1.5, yBase: y + 112.5, yTop: y + 131.2 },
+  ];
+}
+
+/** Heian Shrine Great Torii: two pillars + elevated kasagi lintel so eagles can fly right underneath! */
+export function heianToriiColliders(pos: { x: number; y: number; z: number }): ColliderPrimitive[] {
+  const { x, y, z } = pos;
+  return [
+    { kind: 'cylinder', x: x - 9.1, z, r: 2.1, yBase: y - 1, yTop: y + 22.5 },
+    { kind: 'cylinder', x: x + 9.1, z, r: 2.1, yBase: y - 1, yTop: y + 22.5 },
+    {
+      kind: 'aabb',
+      minX: x - 17.0,
+      maxX: x + 17.0,
+      minZ: z - 1.8,
+      maxZ: z + 1.8,
+      minY: y + 16.4,
+      maxY: y + 24.4,
+      elevated: true,
+    },
+  ];
+}
+
+/** Exact stepped 3-tier OBB + Kintetsu Wing polygon colliders for Abeno Harukas (300 m). */
+export function abenoHarukasColliders(ground: (x: number, z: number) => number): ColliderPrimitive[] {
+  const towerRing = ringOf(OUTLINES.harukasTower);
+  const c = centroid(towerRing);
+  const gy = ground(c.x, c.z);
+  const angle = 0.279;
+  const f = frame(c.x, c.z, gy, angle);
+  const box = localBounds(f, towerRing);
+  const x1 = box.x1 - 1;
+  const z1 = box.z1 - 1;
+  const x0 = box.x0 + 2;
+  const z0 = box.z0 + 2;
+
+  const makeTier = (lx0: number, lz0: number, y0: number, y1: number): ColliderPrimitive => {
+    const midX = (lx0 + x1) * 0.5;
+    const midZ = (lz0 + z1) * 0.5;
+    const world = at(f, midX, 0, midZ);
+    return {
+      kind: 'obb',
+      x: world[0],
+      z: world[2],
+      hx: Math.max(1, (x1 - lx0) * 0.5),
+      hz: Math.max(1, (z1 - lz0) * 0.5),
+      angle,
+      yBase: gy + y0 - (y0 === 0 ? 2 : 0),
+      yTop: gy + y1,
+    };
+  };
+
+  const wing = ringOf(OUTLINES.harukasWing);
+  const wc = centroid(wing);
+  const wy = ground(wc.x, wc.z);
+  const wingRing = new Float32Array(wing.length * 2);
+  for (let i = 0; i < wing.length; i++) {
+    wingRing[i * 2] = wing[i].x;
+    wingRing[i * 2 + 1] = wing[i].z;
+  }
+
+  return [
+    makeTier(x0, z0, 0, 61),
+    makeTier(x0 + 17, z0 + 15, 61, 157),
+    makeTier(x0 + 34, z0 + 31, 157, 303.5),
+    { kind: 'poly', ring: wingRing, yBase: wy - 2, yTop: wy + 44 },
+  ];
+}
+
+/** Exact multi-tier colliders for Tsutenkaku Tower (108 m), preserving open archways at street level. */
+export function tsutenkakuColliders(ground: (x: number, z: number) => number): ColliderPrimitive[] {
+  const ring = ringOf(OUTLINES.tsutenkaku);
+  const c = centroid(ring);
+  const gy = ground(c.x, c.z);
+  const angle = dominantAngle(ring);
+  const f = frame(c.x, c.z, gy, angle);
+  const b = localBounds(f, ring);
+  const half = Math.max(5, Math.min(b.x1 - b.x0, b.z1 - b.z0) * 0.5 - 0.5);
+  const leg = 3.8;
+  const out: ColliderPrimitive[] = [];
+
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const lx = sx * (half - leg * 0.5);
+      const lz = sz * (half - leg * 0.5);
+      const w = at(f, lx, 0, lz);
+      out.push({ kind: 'obb', x: w[0], z: w[2], hx: leg * 0.5, hz: leg * 0.5, angle, yBase: gy - 1, yTop: gy + 15.2 });
+    }
+  }
+  out.push(
+    { kind: 'obb', x: c.x, z: c.z, hx: half, hz: half, angle, yBase: gy + 14.5, yTop: gy + 21.2, elevated: true },
+    { kind: 'obb', x: c.x, z: c.z, hx: 7.4, hz: 7.4, angle, yBase: gy + 21, yTop: gy + 84 },
+    { kind: 'cylinder', x: c.x, z: c.z, r: 9.2, yBase: gy + 84, yTop: gy + 95.5, elevated: true },
+    { kind: 'cylinder', x: c.x, z: c.z, r: 4.5, yBase: gy + 95, yTop: gy + 108.5 },
+  );
+  return out;
+}
+
+/** Airport ATC control towers (KIX 86 m, Itami 50 m, Kobe 46 m), clear of all runways. */
+export function atcTowerColliders(ground: (x: number, z: number) => number): ColliderPrimitive[] {
+  return ATC_TOWERS.map((t) => {
+    const p = toLocal(t.lat, t.lon);
+    const gy = ground(p.x, p.z);
+    return { kind: 'cylinder', x: p.x, z: p.z, r: 9.5, yBase: gy - 2, yTop: gy + t.height };
+  });
+}
+
+/** Convert procedural shrines, temples, pagodas, and torii gates into accurate 3D colliders. */
+export function sacredBuildingColliders(
+  sites: readonly SacredBuilding[],
+  ground: (x: number, z: number) => number,
+): ColliderPrimitive[] {
+  const out: ColliderPrimitive[] = [];
+  for (const s of sites) {
+    const gy = ground(s.x, s.z);
+    if (s.kind === SACRED.torii || s.kind === SACRED.toriiStone) {
+      const span = Math.max(2.6, s.w);
+      const h = Math.max(3.5, s.h);
+      const c = Math.cos(s.angle);
+      const sn = Math.sin(s.angle);
+      const halfSpan = span * 0.36;
+      const pR = Math.max(0.35, Math.min(1.2, span * 0.08));
+      out.push(
+        { kind: 'cylinder', x: s.x - c * halfSpan, z: s.z - sn * halfSpan, r: pR, yBase: gy - 1, yTop: gy + h * 0.92 },
+        { kind: 'cylinder', x: s.x + c * halfSpan, z: s.z + sn * halfSpan, r: pR, yBase: gy - 1, yTop: gy + h * 0.92 },
+        {
+          kind: 'obb',
+          x: s.x,
+          z: s.z,
+          hx: span * 0.58,
+          hz: Math.max(0.6, pR * 1.4),
+          angle: s.angle,
+          yBase: gy + h * 0.72,
+          yTop: gy + h * 1.04,
+          elevated: true,
+        },
+      );
+      continue;
+    }
+    const roofExtra = s.kind === SACRED.pagoda ? 0 : Math.min(4.5, Math.min(s.w, s.d) * 0.12);
+    out.push({
+      kind: 'obb',
+      x: s.x,
+      z: s.z,
+      hx: Math.max(1, s.w * 0.5),
+      hz: Math.max(1, s.d * 0.5),
+      angle: s.angle,
+      yBase: gy - 2,
+      yTop: gy + Math.max(2.5, s.h + roofExtra),
+    });
+  }
+  return out;
+}
+
+/** Extract per-building world AABBs from a compiled regional z16 street tile (skipping ground ID 0). */
+export function extractSurveyedStreetColliders(tile: CompiledTile): ColliderPrimitive[] {
+  const g = tile.geometry;
+  if (!g || !g.positions.length || !g.ids.length) return [];
+
+  const [mx, my] = tileMetresPerDegree(tile.center[1]);
+  const origin = toLocal(tile.center[1], tile.center[0]);
+  const sx = M_PER_DEG_LON / mx;
+  const sz = M_PER_DEG_LAT / my;
+
+  // Match streetMesh transform: rotation.x = -PI/2, scale(sx, sz, 1), position(origin.x, 0, origin.z).
+  // (x, y, z) local -> world: wx = origin.x + x * sx, wy = z, wz = origin.z - y * sz
+  const boxes = new Map<number, [number, number, number, number, number, number]>();
+  const pos = g.positions;
+  const ids = g.ids;
+  const vertCount = ids.length;
+  for (let i = 0; i < vertCount; i++) {
+    const id = ids[i];
+    if (id === 0) break; // Ground vertices follow all building vertices.
+    const o = i * 3;
+    const wx = origin.x + pos[o] * sx;
+    const wz = origin.z - pos[o + 1] * sz;
+    const wy = pos[o + 2];
+    let b = boxes.get(id);
+    if (!b) {
+      b = [wx, wy, wz, wx, wy, wz];
+      boxes.set(id, b);
+    } else {
+      if (wx < b[0]) b[0] = wx;
+      if (wy < b[1]) b[1] = wy;
+      if (wz < b[2]) b[2] = wz;
+      if (wx > b[3]) b[3] = wx;
+      if (wy > b[4]) b[4] = wy;
+      if (wz > b[5]) b[5] = wz;
+    }
+  }
+
+  const out: ColliderPrimitive[] = [];
+  for (const b of boxes.values()) {
+    if (b[3] - b[0] < 0.8 || b[5] - b[2] < 0.8 || b[4] - b[1] < 1.2) continue;
+    out.push({ kind: 'aabb', minX: b[0], minY: b[1] - 1, minZ: b[2], maxX: b[3], maxY: b[4], maxZ: b[5] });
+  }
+  return out;
+}
+
+export interface MeshVoxelExtractOptions {
+  /** Horizontal voxel cell size in metres (default 6). */
+  cellXZ?: number;
+  /** Vertical voxel layer thickness in metres (default 6). */
+  cellY?: number;
+  /** Ignore flat ground/plaza meshes whose total height is below this threshold (default 2.2 m). */
+  minHeight?: number;
+  /** Optional material/mesh name pattern to skip (e.g. plazas, ground slabs, water). */
+  skipNamePattern?: RegExp;
+  /** Optional bounding predicate to exclude points (e.g. skip kyotoTower / heianTorii handled by exact primitives). */
+  excludePoint?: (x: number, z: number) => boolean;
+}
+
+/**
+ * Voxelize an arbitrary Three.js Object3D (glTF landmark, Kyoto Station, Osaka/Kyoto clusters)
+ * into merged tight world-space AABBs so arches, twin towers, courtyards, and setbacks keep
+ * their real navigable voids instead of collapsing into one giant bounding box.
+ */
+export function extractMeshVoxelColliders(
+  root: THREE.Object3D,
+  opts: MeshVoxelExtractOptions = {},
+): ColliderPrimitive[] {
+  const cellXZ = Math.max(2, opts.cellXZ ?? 6);
+  const cellY = Math.max(2, opts.cellY ?? 6);
+  const minHeight = opts.minHeight ?? 2.2;
+  const skipRe = opts.skipNamePattern;
+  const excludePt = opts.excludePoint;
+
+  root.updateMatrixWorld(true);
+
+  const cells = new Map<string, [number, number, number, number, number, number]>();
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+
+  const stampPoint = (x: number, y: number, z: number) => {
+    if (excludePt && excludePt(x, z)) return;
+    const gx = Math.floor(x / cellXZ);
+    const gy = Math.floor(y / cellY);
+    const gz = Math.floor(z / cellXZ);
+    const key = `${gx},${gy},${gz}`;
+    let box = cells.get(key);
+    if (!box) {
+      box = [x, y, z, x, y, z];
+      cells.set(key, box);
+    } else {
+      if (x < box[0]) box[0] = x;
+      if (y < box[1]) box[1] = y;
+      if (z < box[2]) box[2] = z;
+      if (x > box[3]) box[3] = x;
+      if (y > box[4]) box[4] = y;
+      if (z > box[5]) box[5] = z;
+    }
+  };
+
+  const stampTriangleSurface = (p0: THREE.Vector3, p1: THREE.Vector3, p2: THREE.Vector3) => {
+    const stepSize = Math.min(cellXZ, cellY) * 0.72;
+    const d01 = p0.distanceTo(p1);
+    const d12 = p1.distanceTo(p2);
+    const d20 = p2.distanceTo(p0);
+    const maxEdge = Math.max(d01, d12, d20);
+    if (maxEdge <= stepSize) return;
+    const n = Math.min(18, Math.ceil(maxEdge / stepSize));
+    for (let i = 0; i <= n; i++) {
+      const u = i / n;
+      for (let j = 0; j <= n - i; j++) {
+        const v = j / n;
+        const w = 1 - u - v;
+        stampPoint(
+          p0.x * w + p1.x * u + p2.x * v,
+          p0.y * w + p1.y * u + p2.y * v,
+          p0.z * w + p1.z * u + p2.z * v,
+        );
+      }
+    }
+  };
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (skipRe) {
+      if (skipRe.test(obj.name)) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      if (mats.some((m) => m && skipRe.test(m.name))) return;
+    }
+    const geo = obj.geometry;
+    const pos = geo?.getAttribute('position');
+    if (!pos || pos.count < 3) return;
+
+    // Quick height check in world space to skip flat ground sheets / plazas.
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    const bb = geo.boundingBox;
+    if (bb) {
+      const worldBb = bb.clone().applyMatrix4(obj.matrixWorld);
+      if (worldBb.max.y - worldBb.min.y < minHeight) return;
+    }
+
+    const index = geo.getIndex();
+    const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
+    const mat = obj.matrixWorld;
+
+    for (let t = 0; t < triCount; t++) {
+      const i0 = index ? index.getX(t * 3) : t * 3;
+      const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+      a.fromBufferAttribute(pos, i0).applyMatrix4(mat);
+      b.fromBufferAttribute(pos, i1).applyMatrix4(mat);
+      c.fromBufferAttribute(pos, i2).applyMatrix4(mat);
+
+      stampPoint(a.x, a.y, a.z);
+      stampPoint(b.x, b.y, b.z);
+      stampPoint(c.x, c.y, c.z);
+      stampPoint((a.x + b.x + c.x) / 3, (a.y + b.y + c.y) / 3, (a.z + b.z + c.z) / 3);
+      stampTriangleSurface(a, b, c);
+    }
+  });
+
+  if (!cells.size) return [];
+
+  // Merge vertically contiguous voxel columns sharing the same (gx, gz) footprint to cut box count by 3-5x
+  // while preserving horizontal arches / sky-bridges (gaps in gy remain open!).
+  const byColumn = new Map<string, { gy: number; box: [number, number, number, number, number, number] }[]>();
+  for (const [key, box] of cells) {
+    const [gxStr, gyStr, gzStr] = key.split(',');
+    const colKey = `${gxStr},${gzStr}`;
+    let list = byColumn.get(colKey);
+    if (!list) {
+      list = [];
+      byColumn.set(colKey, list);
+    }
+    list.push({ gy: Number(gyStr), box });
+  }
+
+  const out: ColliderAabb[] = [];
+  for (const col of byColumn.values()) {
+    col.sort((u, v) => u.gy - v.gy);
+    let runMinX = col[0].box[0];
+    let runMinY = col[0].box[1];
+    let runMinZ = col[0].box[2];
+    let runMaxX = col[0].box[3];
+    let runMaxY = col[0].box[4];
+    let runMaxZ = col[0].box[5];
+    let prevGy = col[0].gy;
+    let firstRun = true;
+
+    const flush = (isElevated: boolean) => {
+      // Pad ultra-thin walls slightly (min 1.2 m thickness) so solid facades never feel paper-thin.
+      const padX = Math.max(0, 0.6 - (runMaxX - runMinX) * 0.5);
+      const padZ = Math.max(0, 0.6 - (runMaxZ - runMinZ) * 0.5);
+      const padY = Math.max(0, 0.4 - (runMaxY - runMinY) * 0.5);
+      out.push({
+        kind: 'aabb',
+        minX: runMinX - padX,
+        minY: runMinY - padY,
+        minZ: runMinZ - padZ,
+        maxX: runMaxX + padX,
+        maxY: runMaxY + padY,
+        maxZ: runMaxZ + padZ,
+        ...(isElevated ? { elevated: true } : {}),
+      });
+    };
+
+    for (let i = 1; i < col.length; i++) {
+      const cur = col[i];
+      if (cur.gy === prevGy + 1) {
+        if (cur.box[0] < runMinX) runMinX = cur.box[0];
+        if (cur.box[1] < runMinY) runMinY = cur.box[1];
+        if (cur.box[2] < runMinZ) runMinZ = cur.box[2];
+        if (cur.box[3] > runMaxX) runMaxX = cur.box[3];
+        if (cur.box[4] > runMaxY) runMaxY = cur.box[4];
+        if (cur.box[5] > runMaxZ) runMaxZ = cur.box[5];
+        prevGy = cur.gy;
+      } else {
+        flush(!firstRun);
+        firstRun = false;
+        runMinX = cur.box[0];
+        runMinY = cur.box[1];
+        runMinZ = cur.box[2];
+        runMaxX = cur.box[3];
+        runMaxY = cur.box[4];
+        runMaxZ = cur.box[5];
+        prevGy = cur.gy;
+      }
+    }
+    flush(!firstRun);
+  }
+  return out;
+}
