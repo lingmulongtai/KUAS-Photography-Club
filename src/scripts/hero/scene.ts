@@ -707,6 +707,23 @@ export function createHero(
   let rebuildRegionRoads: (() => void) | null = null;
   let lastTrafficLights: boolean | undefined;
   let driveCars: ((dt: number) => void) | null = null;
+  type VoxelWorldRuntime = import('./voxel/voxel-world').VoxelWorldRuntime;
+  let voxelWorld: VoxelWorldRuntime | null = null;
+  const voxelWorldPromise: Promise<VoxelWorldRuntime | null> = opts.voxelMode
+    ? import('./voxel/voxel-world')
+        .then((m) => {
+          voxelWorld = m.createVoxelWorldRuntime();
+          return voxelWorld;
+        })
+        .catch((err) => {
+          console.warn('Voxel world runtime failed to load; falling back to realistic map', err);
+          return null;
+        })
+    : Promise.resolve(null);
+  let updateVoxelTerrainCamera: ((eye: THREE.Vector3) => void) | null = null;
+  let updateVoxelRoads: ((eye: THREE.Vector3) => void) | null = null;
+  let updateVoxelStreetProps: ((eye: THREE.Vector3) => void) | null = null;
+  let disposeVoxelExtras: (() => void) | null = null;
   let warmRegionalOnInteract: (() => void) | undefined;
   let coarseOverviewsLoaded = !coarse;
   let loadCoarseOverviews: (() => void) | undefined;
@@ -774,6 +791,7 @@ export function createHero(
   const yieldToBrowser = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
   (async () => {
+    const voxel = opts.voxelMode ? await voxelWorldPromise : null;
     // Launch only opening-critical fixed-path downloads immediately at T=0 in parallel with terrain.json.
     const lite = opts.quality < 0.75;
     el.dataset.heroLite = lite ? '1' : '0';
@@ -1032,7 +1050,7 @@ export function createHero(
     for (const k of Object.keys(maps)) delete maps[k];
     await yieldToBrowser();
     const basin=await basinPhoto;
-    const terrain = buildTerrain(env, hf, VIEW.eye, {
+    const terrainOpts = {
       aerialWide: wide,
       aerialWideBox: meta.aerialWide.box,
       aerialCity: basin.texture,
@@ -1046,7 +1064,12 @@ export function createHero(
       outer: outer && meta.outer && outerNormal ? {box:meta.outer.box,normal:outerNormal,photo:outer} : undefined,
       // The regional base is composited first; local imagery stays sharper on top.
       photos: [meta.far.box,...regions.map((r) => r.meta.box)],
-    }, terrainSegments, initialTerrainPos);
+    };
+    const voxelTerrainBuilt = voxel
+      ? voxel.buildTerrain(env, hf, VIEW.eye, terrainOpts, terrainSegments, initialTerrainPos)
+      : null;
+    if (voxelTerrainBuilt) updateVoxelTerrainCamera = voxelTerrainBuilt.updateVoxelCamera;
+    const terrain = voxelTerrainBuilt ?? buildTerrain(env, hf, VIEW.eye, terrainOpts, terrainSegments, initialTerrainPos);
     // Mutate the shader material's live uniform value instead of replacing the wrapper object reference.
     terrainBayHandoff = terrain.uniforms.uBayHandoff;
     terrainBayHandoff.value = bayHandoff.value;
@@ -1191,8 +1214,9 @@ export function createHero(
     let biwaMesh:BiwaSurface|undefined;
     const ensureLake=()=>lakeReady??=biwaSurface(env,terrain.uniforms,(x,z)=>regional?regional.ground(x,z):hf.height(x,z)).then(async lake=>{
       biwaMesh=lake;
-      const {buildBiwaBridges}=await import('./biwa-bridges');
-      const biwaBridges=buildBiwaBridges(env);
+      const biwaBridges = voxel
+        ? voxel.buildBiwaBridges(env)
+        : (await import('./biwa-bridges')).buildBiwaBridges(env);
       await Promise.all([prepare(lake),prepare(biwaBridges)]);
       freezeStaticObject(lake);
       freezeStaticObject(biwaBridges);
@@ -1227,7 +1251,8 @@ export function createHero(
     };
     const channel=createKamoChannel(lines,(x,z)=>hf.height(x,z));
     terrain.setChannel(channel,kamoMask(channel));
-    const bridges=buildBridges(env,hf,lines,channel);
+    voxelTerrainBuilt?.setRoadLines(lines);
+    const bridges = voxel ? voxel.buildBridges(env, hf, lines, channel) : buildBridges(env, hf, lines, channel);
     releaseObjectGeometriesOnUpload(bridges.mesh);
     basinLod.detail.add(freezeStaticObject(bridges.mesh));casts(bridges.mesh);shadow.invalidate();warmProgram(bridges.mesh);
     await yieldToBrowser();
@@ -1260,7 +1285,9 @@ export function createHero(
     const kawaramachi = kawaramachiFacades(buildings,hf), gion = gionStreetscape(buildings,hf);
     const katsura=katsuraStation(buildings.polys,(x,z)=>hf.height(x,z));
     const deferredLandmarkParts = [...kawaramachi.parts, ...gion.parts, ...katsura.parts];
-    const landmarks = await buildOpeningLandmarksAsync(env, hf);
+    const landmarks = voxel
+      ? await voxel.buildOpeningLandmarksAsync(env, hf)
+      : await buildOpeningLandmarksAsync(env, hf);
     {
       const towerPos = landmarks.positions.kyotoTower;
       const toriiPos = landmarks.positions.heianTorii;
@@ -1318,16 +1345,35 @@ export function createHero(
       ...stationMatches.polys.map(([i]) => buildings.polys[i]),
       ...buildings.polys.filter(p => replacesKyotoStation(p.ring)),
     ]);
-    const city = await buildCityAsync(env, hf, modeledBuildings, (b) =>
-      !replaced(b.x,b.z) && !replacesCoreSacred(b.x,b.z) && (!lite || b.w * b.d > 90 || b.h > 12 || eyes.some((e) => Math.hypot(b.x - e.x, b.z - e.z) < 3000) || Math.hypot(b.x - campus.x, b.z - campus.z) < 1200),
-      opts.quality,
-      () => true,
-      (b) => kawaramachi.dressed.has(b) || gion.dressed.has(b),
-      VIEWS.shogunzuka.eye,
-      stationExcludedSet,
-    );
+    const cityKeep = (b: typeof buildings.boxes[number]) =>
+      !replaced(b.x,b.z) && !replacesCoreSacred(b.x,b.z) && (!lite || b.w * b.d > 90 || b.h > 12 || eyes.some((e) => Math.hypot(b.x - e.x, b.z - e.z) < 3000) || Math.hypot(b.x - campus.x, b.z - campus.z) < 1200);
+    const city = voxel
+      ? await voxel.buildCityAsync(
+          env,
+          hf,
+          modeledBuildings,
+          cityKeep,
+          opts.quality,
+          () => true,
+          (b) => kawaramachi.dressed.has(b) || gion.dressed.has(b),
+          VIEWS.shogunzuka.eye,
+          stationExcludedSet,
+        )
+      : await buildCityAsync(
+          env,
+          hf,
+          modeledBuildings,
+          cityKeep,
+          opts.quality,
+          () => true,
+          (b) => kawaramachi.dressed.has(b) || gion.dressed.has(b),
+          VIEWS.shogunzuka.eye,
+          stationExcludedSet,
+        );
     if (!city) throw new Error('Initial city preparation cancelled');
-    const sacredLod = await prepareSteps(buildSacredLodSteps(coreSacred, (x, z) => hf.height(x, z), kyotoSacredMat));
+    const sacredLod = voxel
+      ? await prepareSteps(voxel.buildSacredLodSteps(coreSacred, (x, z) => hf.height(x, z), env))
+      : await prepareSteps(buildSacredLodSteps(coreSacred, (x, z) => hf.height(x, z), kyotoSacredMat));
     const sacredBlocks = sacredLod.group;
     if (sacredBlocks.children.length) {
       sacredBlocks.name = 'kyoto-sacred-buildings';
@@ -1452,12 +1498,16 @@ export function createHero(
       }
       return regional?.canopy(x, z) ?? 0;
     };
-    const forest = createForest(env, forestTerrain, opts.quality, forestPhotos, sampleWoodlandCoverage,
-    (x,z) => (roadsAndWater(x,z) && !island(x,z)) || buildingsMask(x,z) || outerExcluded(x,z) || !!cultivated?.(x,z) ||
+    const forestExcluded = (x: number, z: number) => (roadsAndWater(x,z) && !island(x,z)) || buildingsMask(x,z) || outerExcluded(x,z) || !!cultivated?.(x,z) ||
       fireClearing(x,z) || rockGarden(x,z) || inariClearing(x,z) || replacesByodoin(x,z) || todaijiClearing(x,z) ||
-      inAirportClearing(x,z) || inYogoLake(x,z) || landmarkTreeExclusionFn?.(x,z)===true || regionalCity?.excludesTree(x,z)===true,
-    [...campusTreeSpots(hf),...cherries], !hadCover, (x,z) => sampleForestBiome(activeForestBiome, x, z),
-    (shadowTouched) => { if (shadowTouched) shadow.invalidate(false); });
+      inAirportClearing(x,z) || inYogoLake(x,z) || landmarkTreeExclusionFn?.(x,z)===true || regionalCity?.excludesTree(x,z)===true;
+    const forest = voxel
+      ? voxel.createForest(env, forestTerrain, opts.quality, forestPhotos, sampleWoodlandCoverage,
+          forestExcluded, [...campusTreeSpots(hf),...cherries], !hadCover, (x,z) => sampleForestBiome(activeForestBiome, x, z),
+          (shadowTouched) => { if (shadowTouched) shadow.invalidate(false); })
+      : createForest(env, forestTerrain, opts.quality, forestPhotos, sampleWoodlandCoverage,
+          forestExcluded, [...campusTreeSpots(hf),...cherries], !hadCover, (x,z) => sampleForestBiome(activeForestBiome, x, z),
+          (shadowTouched) => { if (shadowTouched) shadow.invalidate(false); });
     setForestShadowRegion = forest.setShadowRegion;
     forest.setShadowRegion(currentShadowRegion);
     let forestRefreshPending=false;
@@ -1506,7 +1556,7 @@ export function createHero(
     warmProgram(forest.group);
     ensureCampusModel = () => {
       ensureCampusModel = undefined;
-      void prepareSteps(buildCampusSteps(env,hf)).then(async ({mesh}) => {
+      void prepareSteps(voxel ? voxel.buildCampusSteps(env, hf) : buildCampusSteps(env,hf)).then(async ({mesh}) => {
         buildingCollider.registerPrimitiveSource('kuas-uzumasa-campus', extractMeshVoxelColliders(mesh, { cellXZ: 5, cellY: 4 }));
         releaseObjectGeometriesOnUpload(mesh);
         casts(mesh);
@@ -1541,6 +1591,12 @@ export function createHero(
             'kyoto-station',
             extractMeshVoxelColliders(model.group, { cellXZ: 8, cellY: 6, skipNamePattern: /^Plaza-/i }),
           );
+        }
+        if (voxel) {
+          const origDispose = model.dispose;
+          const vox = voxel.voxelizeObjectInPlace(model.group, env, 1.4, { name: 'voxel-kyoto-station-far' });
+          origDispose();
+          model.dispose = vox.dispose;
         }
         releaseObjectGeometriesOnUpload(model.group);
         await prepare(model.group);
@@ -1580,6 +1636,12 @@ export function createHero(
             'kyoto-station',
             extractMeshVoxelColliders(detail.group, { cellXZ: 6, cellY: 5, skipNamePattern: /^Plaza-/i }),
           );
+          if (voxel) {
+            const origDispose = detail.dispose;
+            const vox = voxel.voxelizeObjectInPlace(detail.group, env, 1.0, { name: 'voxel-kyoto-station-detail' });
+            origDispose();
+            detail.dispose = vox.dispose;
+          }
           releaseObjectGeometriesOnUpload(detail.group);
           await prepare(detail.group);
           await uploadModel(detail.group, () => true);
@@ -1642,9 +1704,11 @@ export function createHero(
         const routes=(JSON.parse(new TextDecoder().decode(bytes)) as {routes:RailwayRoute[]}).routes;
         loadedRailways = new Map(routes.map(r => [r.id, r]));
         opts.onRailwaysReady?.(routes.map(r => r.id));
-        const {buildRailways}=await import('./railways');
-        const railways=buildRailways(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
-          transportLines.length?meta.basinTransport?.trackBox:undefined);
+        const railways = voxel
+          ? voxel.buildRailways(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
+              transportLines.length?meta.basinTransport?.trackBox:undefined)
+          : (await import('./railways')).buildRailways(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
+              transportLines.length?meta.basinTransport?.trackBox:undefined);
         freezeStaticObject(railways.group);
         await prepare(railways.group);
         basinLod.detail.add(railways.group);railDrive=railways.update;shadow.invalidate();
@@ -1833,10 +1897,11 @@ export function createHero(
       const filteredPolys=polys.filter(p=>{let x=0,z=0;for(let i=0;i<p.ring.length;i+=2){x+=p.ring[i];z+=p.ring[i+1];}const cx=x/(p.ring.length/2),cz=z/(p.ring.length/2);return !replacesByodoin(cx,cz)&&!replacesRegionSacred(cx,cz);});
       regionPolys = filteredPolys;
       await step();
-      city=await prepareSteps(buildCitySteps(env,hf,{...data.buildings,polys:filteredPolys},b=>!replacesByodoin(b.x,b.z)&&!replacesRegionSacred(b.x,b.z)&&(!detailedCampus||!isKameokaBuilding(b.x,b.z))&&(!lite||r.id==='tennozan'||r.id==='yamashina'||b.w*b.d>65||b.h>10),opts.quality),step);
+      const regionKeep = (b: typeof data.buildings.boxes[number]) => !replacesByodoin(b.x,b.z)&&!replacesRegionSacred(b.x,b.z)&&(!detailedCampus||!isKameokaBuilding(b.x,b.z))&&(!lite||r.id==='tennozan'||r.id==='yamashina'||b.w*b.d>65||b.h>10);
+      city=await prepareSteps(voxel ? voxel.buildCitySteps(env,hf,{...data.buildings,polys:filteredPolys},regionKeep,opts.quality) : buildCitySteps(env,hf,{...data.buildings,polys:filteredPolys},regionKeep,opts.quality),step);
       group.add(city.group);
       if(regionSacred.length){
-        regionSacredLod=await prepareSteps(buildSacredLodSteps(regionSacred,(x,z)=>hf.height(x,z),sacredMaterial(env)),step);
+        regionSacredLod=await prepareSteps(voxel ? voxel.buildSacredLodSteps(regionSacred,(x,z)=>hf.height(x,z),env) : buildSacredLodSteps(regionSacred,(x,z)=>hf.height(x,z),sacredMaterial(env)),step);
         if(regionSacredLod.group.children.length){
           regionSacredLod.group.name=`region-${r.id}-sacred`;
           regionSacredLod.updateLod(camera.position,{tier:adaptiveQuality.tier,focalPixels:pxPerM,groundY:hf.height(camera.position.x,camera.position.z)});
@@ -1860,8 +1925,12 @@ export function createHero(
           import('./kameoka-grounds'),
         ]);
         regionKameokaClearing=kameokaClearing;
-        const campus=buildKameokaCampus(env,hf);group.add(campus);casts(campus);
-        regionCampusColliders = extractMeshVoxelColliders(campus, { cellXZ: 5, cellY: 4 });
+        const campusRaw = buildKameokaCampus(env,hf);
+        regionCampusColliders = extractMeshVoxelColliders(campusRaw, { cellXZ: 5, cellY: 4 });
+        const campus = voxel
+          ? voxel.voxelizeObjectInPlace(campusRaw, env, 0.9, { name: 'voxel-kameoka-campus' }).object
+          : campusRaw;
+        group.add(campus);casts(campus);
         if(meta.kameokaCampus) {
           const grid = meta.kameokaCampus.elevation;
           campusNormal = normalTexture(grid, await normalMapBytes(hf, grid));
@@ -1869,7 +1938,7 @@ export function createHero(
       }
       await step();
       lamps=await prepareSteps(buildLampsSteps(env,hf,data.lines,lite ? .4 : .7),step);group.add(lamps.points);
-      traffic=await prepareSteps(buildCarsSteps(env,hf,data.lines,lite ? .25 : .45,roadHeight),step);group.add(traffic.group);
+      traffic=await prepareSteps(voxel ? voxel.buildCarsSteps(env,hf,data.lines,lite ? .25 : .45,roadHeight) : buildCarsSteps(env,hf,data.lines,lite ? .25 : .45,roadHeight),step);group.add(traffic.group);
       await step();
       const regionRoadSize=lite?2048:4096;
       bakeRegionRoads=()=>{
@@ -2053,6 +2122,7 @@ export function createHero(
     };
 
     const residentYield = () => loading.canDraw ? yieldFrameWork(0) : yieldToBrowser();
+    const buildResCity = voxel ? voxel.buildResidentCity : buildResidentCity;
     const initialLodOpts = (): CityLodOptions => ({
       tier: adaptiveQuality.tier,
       focalPixels: pxPerM,
@@ -2061,7 +2131,7 @@ export function createHero(
     let residentSouthJob: Promise<boolean> | undefined;
     const ensureResidentSouth = (priority?: RequestPriority) => residentSouthJob ??= getSouthSurvey(priority).then(async survey=>{
       if(!survey)return false;
-      const skyline=await buildResidentCity(env,hf,survey.buildings,survey.region.box,residentYield);
+      const skyline=await buildResCity(env,hf,survey.buildings,survey.region.box,residentYield);
       skyline.mesh.name='southern-basin-buildings';
       skyline.lodMesh.name='southern-basin-buildings-lod';
       await Promise.all([prepare(skyline.mesh),prepare(skyline.lodMesh)]);
@@ -2077,7 +2147,7 @@ export function createHero(
     let residentEastJob: Promise<void> | undefined;
     const ensureResidentEast = (priority?: RequestPriority) => residentEastJob ??= getEastSurvey(priority).then(async survey=>{
       if(!survey)return;
-      const skyline=await buildResidentCity(env,hf,survey.buildings,undefined,residentYield);
+      const skyline=await buildResCity(env,hf,survey.buildings,undefined,residentYield);
       skyline.mesh.name='yamashina-survey';
       skyline.lodMesh.name='yamashina-survey-lod';
       await Promise.all([prepare(skyline.mesh),prepare(skyline.lodMesh)]);
@@ -2093,7 +2163,7 @@ export function createHero(
     let residentEastFillJob: Promise<void> | undefined;
     const ensureResidentEastFill = (priority?: RequestPriority) => residentEastFillJob ??= getEastFill(priority).then(async data=>{
       // These footprints have no detailed counterpart on either side of the ward edge.
-      const skyline=await buildResidentCity(env,hf,data,undefined,residentYield);
+      const skyline=await buildResCity(env,hf,data,undefined,residentYield);
       skyline.mesh.name='yamashina-basin';
       skyline.lodMesh.name='yamashina-basin-lod';
       await Promise.all([prepare(skyline.mesh),prepare(skyline.lodMesh)]);
@@ -2108,7 +2178,7 @@ export function createHero(
       residentWestJobs[name] ??= getWestSurvey(name, priority).then(async data=>{
         if(!data)return null;
         const sampledRoofMask=name==='otokuni-tennozan'?await createBuildingMaskAsync(data.boxes,data.polys,residentYield):null;
-        const skyline=await buildResidentCity(env,hf,data,undefined,residentYield);
+        const skyline=await buildResCity(env,hf,data,undefined,residentYield);
         skyline.mesh.name=name;
         skyline.lodMesh.name=`${name}-lod`;
         await Promise.all([prepare(skyline.mesh),prepare(skyline.lodMesh)]);
@@ -2232,7 +2302,12 @@ export function createHero(
     schedulePostOpenUpgrade(async () => {
       const spansTask = loadBinary('transport-spans.json.gz', 'low')
         .then(async bytes => {
-          const built = startupWorker.available
+          const built = voxel
+            ? await (async () => {
+                const { paths } = JSON.parse(new TextDecoder().decode(bytes)) as { paths: TransportSpan[] };
+                return voxel.buildTransportSpans(env, paths, (x, z) => hf.height(x, z), bridges.bridges);
+              })()
+            : startupWorker.available
             ? await startupWorker.buildSpans(bytes, bridges.bridges)
                 .then(bufs => spansFromBuffers(env, bufs, env.uTime.value))
                 .catch(async () => {
@@ -2266,11 +2341,38 @@ export function createHero(
         mustPaint = true;
       }).catch(error => console.warn('Street lamps unavailable', error));
 
+      // In voxel prototype mode, start raised 3D roads (crosswalks, curbs, stone paving) and Japanese street-life props
+      // immediately in Priority 0 without blocking on spans or lamps so crosswalks and lanterns appear promptly.
+      const voxelStreetTask = voxel
+        ? (async () => {
+            await yieldToBrowser();
+            const vRoads = voxel.buildRoads(env, hf, lines, roadHeight);
+            await prepare(vRoads.group);
+            basinLod.detail.add(vRoads.group);
+            updateVoxelRoads = vRoads.update;
+            vRoads.update(camera.position);
+
+            await yieldToBrowser();
+            const vProps = voxel.buildStreetProps(env, hf, lines, modeledBuildings, roadHeight);
+            await prepare(vProps.group);
+            basinLod.detail.add(vProps.group);
+            updateVoxelStreetProps = vProps.update;
+            vProps.update(camera.position);
+            voxel.updateLightsForCamera(camera.position);
+
+            disposeVoxelExtras = () => {
+              vRoads.dispose();
+              vProps.dispose();
+            };
+            mustPaint = true;
+          })().catch((error) => console.warn('Voxel roads/street-props unavailable', error))
+        : Promise.resolve();
+
       await Promise.all([spansTask, lampsTask]);
       startupWorker.dispose();
 
       // Build Kyoto traffic after spans so cars immediately follow elevated viaduct decks, sliced across live frames.
-      const carsTask = prepareSteps(buildCarsSteps(env, hf, lines, opts.quality, roadHeight), liveStep)
+      const carsTask = prepareSteps(voxel ? voxel.buildCarsSteps(env, hf, lines, opts.quality, roadHeight) : buildCarsSteps(env, hf, lines, opts.quality, roadHeight), liveStep)
         .then(async built => {
           built.setFadeStart(env.uTime.value);
           setCarsFraction = built.setActiveFraction;
@@ -2284,7 +2386,9 @@ export function createHero(
         })
         .catch(error => console.warn('Street traffic unavailable', error));
 
-      const deferredLandmarksTask = buildDeferredLandmarksAsync(env, hf, deferredLandmarkParts, env.uTime.value)
+      const deferredLandmarksTask = (voxel
+        ? voxel.buildDeferredLandmarksAsync(env, hf, deferredLandmarkParts, env.uTime.value)
+        : buildDeferredLandmarksAsync(env, hf, deferredLandmarkParts, env.uTime.value))
         .then(async extra => {
           buildingCollider.registerPrimitiveSource(
             'kyoto-landmarks-deferred',
@@ -2301,6 +2405,7 @@ export function createHero(
         .catch(error => console.warn('Deferred landmark compounds unavailable', error));
 
       await Promise.all([
+        voxelStreetTask,
         deferredLandmarksTask,
         carsTask,
         eastBackdropReady,
@@ -2481,7 +2586,9 @@ export function createHero(
           await waitForFlight();
           const {buildOsakaLandmarksAsync,inLandmarkTreeExclusion}=await import('./osaka-landmarks');
           landmarkTreeExclusionFn=inLandmarkTreeExclusion;
-          const osakaIcons=await buildOsakaLandmarksAsync(env,result.ground);
+          const osakaIcons = voxel
+            ? await voxel.buildOsakaLandmarksAsync(env, result.ground)
+            : await buildOsakaLandmarksAsync(env, result.ground);
           {
             const osakaPrims: ColliderPrimitive[] = [
               ...abenoHarukasColliders(result.ground),
@@ -2915,9 +3022,10 @@ export function createHero(
   let birdRigReady: Promise<unknown> | null = null;
   const ensureBirdRig = () => {
     if (!birdRig && !birdRigReady) {
-      birdRigReady = import('./bird-model')
-        .then(({ buildBirdRig }) => {
-          const rig = buildBirdRig(env);
+      birdRigReady = (opts.voxelMode
+        ? voxelWorldPromise.then((v) => v!.buildBirdRig(env))
+        : import('./bird-model').then(({ buildBirdRig }) => buildBirdRig(env)))
+        .then((rig) => {
           birdRig = rig;
           rig.setVisible(birdFlying && flightVehicle === 'eagle');
           if (birdState) rig.update(birdState, 0, birdSurfaceAt, Boolean(opts.reducedMotion));
@@ -2940,16 +3048,25 @@ export function createHero(
     if (airlinerMod && airlinerRig) {
       return Promise.resolve({ mod: airlinerMod, rig: airlinerRig });
     }
-    airlinerRigPromise ??= Promise.all([import('./airliner-flight'), import('./airliner-model')]).then(
-      async ([flightModule, modelModule]) => {
-        airlinerMod = flightModule;
-        const rig = modelModule.buildPlayerAirlinerRig(env);
-        airlinerRig = rig;
-        await prepareWithPriority(rig.group, 'high');
-        if (airlinerRig === rig && !rig.group.parent) scene.add(rig.group);
-        return { mod: flightModule, rig };
-      },
-    ).catch((err) => {
+    airlinerRigPromise ??= (opts.voxelMode
+      ? Promise.all([import('./airliner-flight'), voxelWorldPromise]).then(async ([flightModule, v]) => {
+          airlinerMod = flightModule;
+          const rig = v!.buildAirlinerRig(env);
+          airlinerRig = rig;
+          await prepareWithPriority(rig.group, 'high');
+          if (airlinerRig === rig && !rig.group.parent) scene.add(rig.group);
+          return { mod: flightModule, rig };
+        })
+      : Promise.all([import('./airliner-flight'), import('./airliner-model')]).then(
+          async ([flightModule, modelModule]) => {
+            airlinerMod = flightModule;
+            const rig = modelModule.buildPlayerAirlinerRig(env);
+            airlinerRig = rig;
+            await prepareWithPriority(rig.group, 'high');
+            if (airlinerRig === rig && !rig.group.parent) scene.add(rig.group);
+            return { mod: flightModule, rig };
+          },
+        )).catch((err) => {
       airlinerRigPromise = null;
       throw err;
     });
@@ -3410,6 +3527,7 @@ export function createHero(
     navlib.setFocus(focused);
   };
   const onPageHide = () => {
+    disposeVoxelExtras?.();
     buildingCollider.clear();
     heroAudio.dispose();
     navlib.destroy();
@@ -5923,6 +6041,12 @@ export function createHero(
         else post.renderScene();
       });
       // Render opaque scene + resolve depth first so clouds raymarch & composite against live scene depth without feedback loops.
+      if (voxelWorld) {
+        voxelWorld.updateLightsForCamera(camera.position);
+        updateVoxelTerrainCamera?.(camera.position);
+        updateVoxelRoads?.(camera.position);
+        updateVoxelStreetProps?.(camera.position);
+      }
       updateDynamicSceneMatrices(scene);
       gpuTimer.begin();
       try {

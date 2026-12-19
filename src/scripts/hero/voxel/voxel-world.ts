@@ -1,0 +1,323 @@
+import * as THREE from 'three';
+import type { Env } from '../env.ts';
+import type { Heightfield } from '../heightfield.ts';
+import type { LineFeature } from '../lines-data.ts';
+import type { KamoChannel } from '../kamo-channel.ts';
+import type { Box } from '../geo.ts';
+import type { BoxBuilding, PolyBuilding } from '../buildings-data.ts';
+import type { Part } from '../landmarks.ts';
+import type { TransportSpan } from '../transport-spans.ts';
+import type { Bridge } from '../bridges.ts';
+import type { RailwayRoute } from '../railway-path.ts';
+import type { SacredBuilding } from '../../kansai/sacred-models.ts';
+import type { GroundFn, LandmarkBuilder } from '../landmark-builder.ts';
+import type { TerrainTextures } from './voxel-terrain.ts';
+import type { ForestPhotoSource } from './voxel-trees.ts';
+import { VoxelLightRig } from './voxel-shader.ts';
+import { buildVoxelTerrain } from './voxel-terrain.ts';
+import { buildVoxelRoads, type RoadHeightFn } from './voxel-roads.ts';
+import { buildVoxelBridges, buildVoxelBiwaBridges, buildVoxelTransportSpans } from './voxel-bridges.ts';
+import {
+  buildVoxelCityAsync,
+  buildVoxelCitySteps,
+  buildVoxelResidentCity,
+  type PanoramaEye,
+  type VoxelCityData,
+  type VoxelCityPredicate,
+} from './voxel-buildings.ts';
+import { buildVoxelStreetProps } from './voxel-street-props.ts';
+import { createVoxelForest } from './voxel-trees.ts';
+import {
+  buildVoxelCampusSteps,
+  buildVoxelDeferredLandmarksAsync,
+  buildVoxelOpeningLandmarksAsync,
+  buildVoxelOsakaLandmarksAsync,
+  voxelizeThreeObject,
+} from './voxel-landmarks.ts';
+import { buildVoxelSacredLodSteps } from './voxel-sacred.ts';
+import { buildVoxelCarsSteps, buildVoxelRailways } from './voxel-vehicles.ts';
+import { buildVoxelAirlinerRig, buildVoxelBirdRig } from './voxel-aircraft.ts';
+
+/**
+ * Single dynamic-import runtime facade for the `/voxel/` prototype world.
+ * Production `/` never imports this module, keeping production bundles and visuals 100% untouched.
+ */
+export function createVoxelWorldRuntime() {
+  const lights = new VoxelLightRig();
+  let lastLightX = NaN;
+  let lastLightY = NaN;
+  let lastLightZ = NaN;
+  let lastLightCount = -1;
+
+  return {
+    lights,
+
+    /** Update the 12 nearest active nocturnal pseudo-GI lights when the camera moves or sources change. */
+    updateLightsForCamera(camPos: THREE.Vector3): void {
+      const n = lights.lightCount;
+      const dx = camPos.x - lastLightX;
+      const dy = camPos.y - lastLightY;
+      const dz = camPos.z - lastLightZ;
+      if (n === lastLightCount && dx * dx + dy * dy + dz * dz < 4) return;
+      lastLightX = camPos.x;
+      lastLightY = camPos.y;
+      lastLightZ = camPos.z;
+      lastLightCount = n;
+      lights.updateForCamera(camPos.x, camPos.y, camPos.z, 280);
+    },
+
+    buildTerrain(
+      env: Env,
+      hf: Heightfield,
+      initialEye: { x: number; y?: number; z: number },
+      tex: TerrainTextures,
+      segments = 640,
+      initialPositions?: Float32Array,
+    ) {
+      return buildVoxelTerrain(env, lights, hf, initialEye, tex, segments, initialPositions);
+    },
+
+    buildRoads(
+      env: Env,
+      hf: Heightfield,
+      lines: LineFeature[],
+      roadHeight?: RoadHeightFn,
+    ) {
+      return buildVoxelRoads(env, lights, hf, lines, roadHeight);
+    },
+
+    buildStreetProps(
+      env: Env,
+      hf: Pick<Heightfield, 'height'>,
+      lines: LineFeature[],
+      buildings: { boxes: BoxBuilding[]; polys: PolyBuilding[] },
+      roadHeight?: (x: number, z: number, dx: number, dz: number) => number,
+    ) {
+      return buildVoxelStreetProps(env, lights, hf, lines, buildings, roadHeight);
+    },
+
+    buildBridges(env: Env, hf: Heightfield, lines: LineFeature[], channel: KamoChannel) {
+      return buildVoxelBridges(env, lights, hf, lines, channel);
+    },
+
+    buildBiwaBridges(env: Env) {
+      return buildVoxelBiwaBridges(env, lights);
+    },
+
+    buildTransportSpans(
+      env: Env,
+      source: TransportSpan[],
+      ground: (x: number, z: number) => number,
+      custom: Bridge[],
+    ) {
+      return buildVoxelTransportSpans(env, lights, source, ground, custom);
+    },
+
+    buildCityAsync(
+      env: Env,
+      hf: Pick<Heightfield, 'height'>,
+      data: VoxelCityData,
+      keep: (b: BoxBuilding) => boolean,
+      quality: number,
+      current: () => boolean,
+      dressed: VoxelCityPredicate = () => false,
+      panoramaEye?: PanoramaEye,
+      replaceable?: ReadonlySet<BoxBuilding | PolyBuilding>,
+    ) {
+      return buildVoxelCityAsync(env, lights, hf, data, keep, quality, current, dressed, panoramaEye, replaceable);
+    },
+
+    buildCitySteps(
+      env: Env,
+      hf: Pick<Heightfield, 'height'>,
+      data: VoxelCityData,
+      keep: (b: BoxBuilding) => boolean = () => true,
+      quality = 1,
+      dressed: VoxelCityPredicate = () => false,
+      panoramaEye?: PanoramaEye,
+      replaceable?: ReadonlySet<BoxBuilding | PolyBuilding>,
+      emitBeacons = true,
+    ) {
+      return buildVoxelCitySteps(env, lights, hf, data, keep, quality, dressed, panoramaEye, replaceable, emitBeacons);
+    },
+
+    buildResidentCity(
+      env: Env,
+      hf: Pick<Heightfield, 'height'>,
+      data: VoxelCityData,
+      detailBox?: Box,
+      yieldStep?: () => Promise<void>,
+    ) {
+      return buildVoxelResidentCity(env, lights, hf, data, detailBox, yieldStep);
+    },
+
+    createForest(
+      env: Env,
+      hf: Pick<Heightfield, 'height' | 'bounds'> & Partial<Pick<Heightfield, 'normal'>>,
+      quality: number,
+      photos: ForestPhotoSource[],
+      coverage: (x: number, z: number) => number,
+      excluded: (x: number, z: number) => boolean = () => false,
+      extra: { x: number; y: number; z: number; cherry?: boolean }[] = [],
+      photoFallback = false,
+      evergreenAt?: (x: number, z: number) => number | null,
+      onChunkChange?: (shadowTouched: boolean) => void,
+    ) {
+      return createVoxelForest(
+        env,
+        lights,
+        hf,
+        quality,
+        photos,
+        coverage,
+        excluded,
+        extra,
+        photoFallback,
+        evergreenAt,
+        onChunkChange,
+      );
+    },
+
+    buildOpeningLandmarksAsync(env: Env, hf: Heightfield) {
+      return buildVoxelOpeningLandmarksAsync(env, lights, hf);
+    },
+
+    buildDeferredLandmarksAsync(env: Env, hf: Heightfield, extraParts: Part[] = [], fadeStart = -10) {
+      return buildVoxelDeferredLandmarksAsync(env, lights, hf, extraParts, fadeStart);
+    },
+
+    buildCampusSteps(env: Env, hf: Heightfield) {
+      return buildVoxelCampusSteps(env, lights, hf);
+    },
+
+    buildOsakaLandmarksAsync(
+      env: Env,
+      ground: GroundFn,
+      extras: readonly ((b: LandmarkBuilder, ground: GroundFn) => void)[] = [],
+    ) {
+      return buildVoxelOsakaLandmarksAsync(env, lights, ground, extras);
+    },
+
+    buildSacredLodSteps(
+      sites: readonly SacredBuilding[],
+      ground: (x: number, z: number) => number,
+      env: Env,
+    ) {
+      return buildVoxelSacredLodSteps(sites, ground, env, lights);
+    },
+
+    buildCarsSteps(
+      env: Env,
+      hf: Heightfield,
+      lines: LineFeature[],
+      quality: number,
+      roadHeight?: (x: number, z: number, dx: number, dz: number) => number,
+    ) {
+      return buildVoxelCarsSteps(env, lights, hf, lines, quality, roadHeight);
+    },
+
+    buildRailways(
+      env: Env,
+      ground: (x: number, z: number) => number,
+      routes: RailwayRoute[],
+      katsuraModeled = false,
+      network: LineFeature[] = [],
+      trackBox?: Box,
+    ) {
+      return buildVoxelRailways(env, lights, ground, routes, katsuraModeled, network, trackBox);
+    },
+
+    buildBirdRig(env: Env) {
+      return buildVoxelBirdRig(env, lights);
+    },
+
+    buildAirlinerRig(env: Env) {
+      return buildVoxelAirlinerRig(env, lights);
+    },
+
+    /**
+     * Convert smooth meshes inside a loaded Three.js object or single Mesh (e.g. Kyoto Station glTF,
+     * Kameoka campus, airport structures) into Greedy-Meshed voxel meshes while optionally preserving
+     * named light/glow sub-objects. Also returns a clean `dispose()` callback for voxel GPU buffers.
+     */
+    voxelizeObjectInPlace(
+      root: THREE.Object3D,
+      env: Env,
+      voxelSize = 1.0,
+      opts?: { preserveNames?: RegExp; name?: string; maxDim?: number; chunkSpan?: number },
+    ): { object: THREE.Object3D; dispose: () => void } {
+      const toConvert = new THREE.Group();
+      root.updateMatrixWorld(true);
+
+      // Handle a standalone THREE.Mesh (e.g. buildKameokaCampus) cleanly by wrapping into a Group
+      if (root instanceof THREE.Mesh && root.children.length === 0) {
+        const voxelGroup = voxelizeThreeObject(root, env, lights, voxelSize, {
+          maxDim: opts?.maxDim ?? 192,
+          chunkSpan: opts?.chunkSpan ?? 140,
+          name: opts?.name ?? `voxel-${root.name || 'mesh'}`,
+        });
+        root.geometry?.dispose();
+        if (Array.isArray(root.material)) {
+          for (const m of root.material) m.dispose();
+        } else {
+          root.material?.dispose();
+        }
+        const dispose = () => {
+          const mats = new Set<THREE.Material>();
+          voxelGroup.traverse((o) => {
+            if (o instanceof THREE.Mesh) {
+              o.geometry?.dispose();
+              if (Array.isArray(o.material)) o.material.forEach((m) => mats.add(m));
+              else if (o.material) mats.add(o.material);
+            }
+          });
+          mats.forEach((m) => m.dispose());
+        };
+        return { object: voxelGroup, dispose };
+      }
+
+      const children = root.children.slice();
+      for (const child of children) {
+        if (opts?.preserveNames && opts.preserveNames.test(child.name)) continue;
+        root.remove(child);
+        toConvert.add(child);
+      }
+
+      let voxelGroup: THREE.Group | null = null;
+      if (toConvert.children.length > 0) {
+        voxelGroup = voxelizeThreeObject(toConvert, env, lights, voxelSize, {
+          maxDim: opts?.maxDim ?? 192,
+          chunkSpan: opts?.chunkSpan ?? 140,
+          name: opts?.name ?? `voxel-${root.name || 'object'}`,
+        });
+        toConvert.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            obj.geometry?.dispose();
+            if (Array.isArray(obj.material)) {
+              for (const m of obj.material) m.dispose();
+            } else {
+              obj.material?.dispose();
+            }
+          }
+        });
+        root.add(voxelGroup);
+      }
+
+      const dispose = () => {
+        if (!voxelGroup) return;
+        const mats = new Set<THREE.Material>();
+        voxelGroup.traverse((o) => {
+          if (o instanceof THREE.Mesh) {
+            o.geometry?.dispose();
+            if (Array.isArray(o.material)) o.material.forEach((m) => mats.add(m));
+            else if (o.material) mats.add(o.material);
+          }
+        });
+        mats.forEach((m) => m.dispose());
+      };
+      return { object: root, dispose };
+    },
+  };
+}
+
+export type VoxelWorldRuntime = ReturnType<typeof createVoxelWorldRuntime>;
