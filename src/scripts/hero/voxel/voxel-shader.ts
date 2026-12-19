@@ -33,6 +33,8 @@ export class VoxelLightRig {
   private readonly sources = new Map<string, VoxelPointLight[]>();
   private flat: VoxelPointLight[] = [];
   private dirty = false;
+  private readonly bestIdx = new Int32Array(MAX_VOXEL_LIGHTS);
+  private readonly bestD2 = new Float64Array(MAX_VOXEL_LIGHTS);
 
   constructor() {
     const pos: THREE.Vector4[] = [];
@@ -80,8 +82,10 @@ export class VoxelLightRig {
     if (this.dirty) this.rebuildFlat();
     const list = this.flat;
     const maxR2 = maxRange * maxRange;
-    const bestIdx = new Int32Array(MAX_VOXEL_LIGHTS).fill(-1);
-    const bestD2 = new Float64Array(MAX_VOXEL_LIGHTS).fill(Infinity);
+    const bestIdx = this.bestIdx;
+    const bestD2 = this.bestD2;
+    bestIdx.fill(-1);
+    bestD2.fill(Infinity);
     let count = 0;
 
     for (let i = 0; i < list.length; i++) {
@@ -216,6 +220,14 @@ vec3 shadeVoxelSurface(
       bounce += uVLCol[i].rgb * wrap / (1. + d2 / (r0 * r0)) * (win * win);
     }
     lit += albedo * bounce * aoFactor * uCity;
+  }
+
+  // Gently compress diffuse non-emissive peak highlights below bloom threshold (1.0)
+  // so sunlit white plaster/787/sakura retain razor-sharp voxel seams & AO while emissives keep full HDR bloom.
+  float litPeak = max(max(lit.r, lit.g), lit.b);
+  if (litPeak > .74) {
+    float compressed = .74 + .22 * (1. - exp(-(litPeak - .74) * 1.8));
+    lit *= compressed / litPeak;
   }
 
   // Emissive radiance: signedEmit > 0 scales with uCity (night lanterns/windows); < 0 stays always lit.

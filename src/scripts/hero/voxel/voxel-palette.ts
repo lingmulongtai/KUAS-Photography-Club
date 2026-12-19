@@ -19,14 +19,14 @@ export const VOXEL_PALETTE = {
   copperGreen: [0.068, 0.152, 0.112] as LinearRGB,
   barkRoof: [0.088, 0.065, 0.046] as LinearRGB,
 
-  // Walls (漆喰・聚楽壁・コンクリート)
-  plaster: [0.776, 0.738, 0.651] as LinearRGB,
-  plasterAged: [0.624, 0.558, 0.440] as LinearRGB,
-  jurakuWall: [0.456, 0.305, 0.162] as LinearRGB,
-  concreteLight: [0.44, 0.44, 0.42] as LinearRGB,
-  concreteMid: [0.27, 0.275, 0.27] as LinearRGB,
-  concreteDark: [0.14, 0.145, 0.15] as LinearRGB,
-  windowGlassDay: [0.032, 0.048, 0.072] as LinearRGB,
+  // Walls (漆喰・聚楽壁・コンクリート) — HDR-safe linear values so midday sun stays below bloom 1.0
+  plaster: [0.50, 0.47, 0.41] as LinearRGB,
+  plasterAged: [0.40, 0.35, 0.29] as LinearRGB,
+  jurakuWall: [0.35, 0.23, 0.125] as LinearRGB,
+  concreteLight: [0.36, 0.36, 0.34] as LinearRGB,
+  concreteMid: [0.23, 0.235, 0.23] as LinearRGB,
+  concreteDark: [0.12, 0.125, 0.13] as LinearRGB,
+  windowGlassDay: [0.028, 0.044, 0.068] as LinearRGB,
 
   // Shrines / temples / accents
   vermilion: [0.58, 0.075, 0.026] as LinearRGB,
@@ -45,15 +45,15 @@ export const VOXEL_PALETTE = {
   vendingGlow: [0.807, 0.888, 1.0] as LinearRGB, // emit ~1.4
   lampLed: [1.0, 0.694, 0.352] as LinearRGB,     // emit ~3.0
 
-  // Sakura (5 steps dark -> light + petals + bark)
+  // Sakura (5 steps dark -> light + petals + bark, HDR-calibrated pink without whiteout bloom)
   sakura: [
-    [0.456, 0.098, 0.195],
-    [0.694, 0.195, 0.323],
-    [0.871, 0.352, 0.479],
-    [0.939, 0.552, 0.644],
-    [1.000, 0.776, 0.839],
+    [0.320, 0.072, 0.138],
+    [0.465, 0.142, 0.228],
+    [0.575, 0.235, 0.330],
+    [0.640, 0.355, 0.435],
+    [0.700, 0.485, 0.555],
   ] as readonly LinearRGB[],
-  sakuraPetal: [0.888, 0.451, 0.552] as LinearRGB,
+  sakuraPetal: [0.620, 0.310, 0.395] as LinearRGB,
   sakuraBark: [0.068, 0.030, 0.021] as LinearRGB,
 
   // Autumn maple (4 steps)
@@ -82,10 +82,10 @@ export const VOXEL_PALETTE = {
   ] as readonly LinearRGB[],
 
   // Ground, roads, crosswalks, stone paving, embankments
-  asphalt: [0.042, 0.048, 0.061] as LinearRGB,
-  asphaltWet: [0.024, 0.028, 0.037] as LinearRGB,
-  laneMark: [0.672, 0.672, 0.617] as LinearRGB,
-  crosswalk: [0.761, 0.745, 0.687] as LinearRGB,
+  asphalt: [0.038, 0.043, 0.055] as LinearRGB,
+  asphaltWet: [0.022, 0.026, 0.034] as LinearRGB,
+  laneMark: [0.62, 0.62, 0.56] as LinearRGB,
+  crosswalk: [0.68, 0.67, 0.62] as LinearRGB,
   curbTop: [0.332, 0.314, 0.275] as LinearRGB,
   curbShade: [0.156, 0.144, 0.127] as LinearRGB,
   cobble: [
@@ -100,8 +100,8 @@ export const VOXEL_PALETTE = {
   riverGravel: [0.371, 0.332, 0.254] as LinearRGB,
 
   // Vehicles (cars, city bus, trains)
-  carWhite: [0.761, 0.761, 0.723] as LinearRGB,
-  carSilver: [0.392, 0.413, 0.434] as LinearRGB,
+  carWhite: [0.50, 0.50, 0.48] as LinearRGB,
+  carSilver: [0.34, 0.36, 0.38] as LinearRGB,
   carBlack: [0.014, 0.015, 0.019] as LinearRGB,
   carRed: [0.392, 0.024, 0.019] as LinearRGB,
   carBlue: [0.035, 0.095, 0.26] as LinearRGB,
@@ -121,7 +121,7 @@ export const VOXEL_PALETTE = {
   keihanLime: [0.381, 0.578, 0.042] as LinearRGB,
   jrSilver: [0.456, 0.479, 0.503] as LinearRGB,
   jrBlue: [0.024, 0.102, 0.392] as LinearRGB,
-  shinkansenWhite: [0.807, 0.807, 0.776] as LinearRGB,
+  shinkansenWhite: [0.50, 0.51, 0.49] as LinearRGB,
   shinkansenBlue: [0.014, 0.045, 0.262] as LinearRGB,
   randenPurple: [0.165, 0.048, 0.22] as LinearRGB,
 
@@ -134,12 +134,12 @@ export const VOXEL_PALETTE = {
   eagleBeakTip: [0.024, 0.024, 0.024] as LinearRGB,
   eagleFoot: [0.745, 0.434, 0.030] as LinearRGB,
 
-  // Boeing 787-8 Airliner
-  airlinerFuselage: [0.807, 0.807, 0.776] as LinearRGB,
-  airlinerBelly: [0.578, 0.604, 0.631] as LinearRGB,
-  airlinerWing: [0.392, 0.423, 0.456] as LinearRGB,
-  airlinerLeading: [0.479, 0.503, 0.527] as LinearRGB,
-  airlinerNacelle: [0.716, 0.716, 0.701] as LinearRGB,
+  // Boeing 787-8 Airliner (calibrated to ENV_GLSL HDR sun so voxel seams stay razor-sharp without bloom blowout)
+  airlinerFuselage: [0.44, 0.46, 0.49] as LinearRGB,
+  airlinerBelly: [0.24, 0.27, 0.31] as LinearRGB,
+  airlinerWing: [0.32, 0.35, 0.40] as LinearRGB,
+  airlinerLeading: [0.38, 0.40, 0.44] as LinearRGB,
+  airlinerNacelle: [0.38, 0.40, 0.43] as LinearRGB,
   airlinerLiveryNavy: [0.020, 0.072, 0.285] as LinearRGB,
   airlinerLiveryCyan: [0.032, 0.265, 0.385] as LinearRGB,
   airlinerWindow: [0.011, 0.015, 0.022] as LinearRGB,
