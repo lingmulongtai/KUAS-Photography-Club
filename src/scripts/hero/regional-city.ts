@@ -20,6 +20,8 @@ import {inOsakaLandmarkMask} from './osaka-landmarks';
 import {inAirportBuildingMask} from './airports-data';
 import {releaseGeometryOnUpload} from './geometry-memory.ts';
 import {freezeStaticObject,type StaticGroupCuller} from './static-scene';
+import type {BuildingColliderWorld,ColliderPrimitive} from './building-collider';
+import {extractSurveyedStreetColliders,sacredBuildingColliders} from './mesh-collider-extract';
 
 type Ground=(x:number,z:number)=>number;
 type Layer={x:number;y:number;zoom:number;distance:number};
@@ -39,7 +41,7 @@ type Boundary=Awaited<ReturnType<typeof boundaryUniforms>>;
 type Architecture=Awaited<ReturnType<typeof regionalLandmarks>>;
 type Eye={x:number;y:number;z:number};
 type ScheduleDetail=(distance:number,build:()=>void)=>void;
-type Entry={mesh:THREE.Object3D|null;cityMaterials?:THREE.Material[];mask?:(near:ReadonlySet<string>)=>void;dispose?:()=>void;lod?:(eye:Eye,schedule:ScheduleDetail,options?:CityLodOptions)=>boolean};
+type Entry={mesh:THREE.Object3D|null;cityMaterials?:THREE.Material[];colliders?:ColliderPrimitive[];mask?:(near:ReadonlySet<string>)=>void;dispose?:()=>void;lod?:(eye:Eye,schedule:ScheduleDetail,options?:CityLodOptions)=>boolean};
 
 function streetMaterial(env:Env,boundary:Boundary){
   return new THREE.ShaderMaterial({
@@ -178,6 +180,10 @@ async function nearMesh(tile:CompiledTile,materials:THREE.Material[],sacredMat:T
     const lp=toLocal(p[1],p[0]);
     return inOsakaLandmarkMask(lp.x,lp.z)||inAirportBuildingMask(lp.x,lp.z);
   };
+  const colliders:ColliderPrimitive[]=[];
+  if(tile.geometry){
+    colliders.push(...extractSurveyedStreetColliders(tile));
+  }
   const group=new THREE.Group(),street=streetMesh(tile,materials,maskedPoint);
   if(street){group.add(street.mesh);street.mesh.layers.enable(SHADOW_LAYER);}
   type Site=ReturnType<Architecture['siteAt']>;
@@ -198,6 +204,13 @@ async function nearMesh(tile:CompiledTile,materials:THREE.Material[],sacredMat:T
     const site=architecture.siteAt([ORIGIN.lon+cx/M_PER_DEG_LON,ORIGIN.lat-cz/M_PER_DEG_LAT]);
     let data=sites.get(site);
     if(!data){data={boxes:[],polys:[]};sites.set(site,data);}
+    const absBase=b.ground;
+    if(isBox){
+      const ridge=b.roof?(b.roof.type>0?b.roof.rh*.5:b.roof.rh):0;
+      colliders.push({kind:'obb',x:b.x,z:b.z,hx:b.w*.5,hz:b.d*.5,angle:b.angle,yBase:absBase-1.5,yTop:absBase+b.h+ridge});
+    }else{
+      colliders.push({kind:'poly',ring:b.ring,yBase:absBase-1.5,yTop:absBase+b.h});
+    }
     b.ground-=ground(x,z);
     if(isBox)data.boxes.push(b);else data.polys.push(b);
   }
@@ -209,6 +222,9 @@ async function nearMesh(tile:CompiledTile,materials:THREE.Material[],sacredMat:T
     let list=sacredBySite.get(site);
     if(!list){list=[];sacredBySite.set(site,list);}
     list.push(s);
+  }
+  for(const list of sacredBySite.values()){
+    colliders.push(...sacredBuildingColliders(list,ground));
   }
   const sacredMeshes:{site:Site;near:THREE.Mesh;far:THREE.Mesh|null;x:number;y:number;z:number;isFar:boolean}[]=[];
   for(const [site,list] of sacredBySite){
@@ -256,7 +272,7 @@ async function nearMesh(tile:CompiledTile,materials:THREE.Material[],sacredMat:T
       }
     };
     mask();
-    return group.children.length?{mesh:group,cityMaterials:cities[0]?.city.materials,mask,dispose,lod:(eye,schedule,options)=>{
+    return group.children.length?{mesh:group,cityMaterials:cities[0]?.city.materials,colliders,mask,dispose,lod:(eye,schedule,options)=>{
       let changed=false;
       for(const {city} of cities)if(city.group.visible)changed=city.updateLod(eye,0,schedule,options)||changed;
       if(sacredMeshes.length){
@@ -313,14 +329,28 @@ function skylineMesh(g:Skyline,material:THREE.Material,beaconMat:THREE.ShaderMat
     index.needsUpdate=true;
     geometry.setDrawRange(0,count);
   };
-  return {mesh,mask,dispose:()=>{geometry.dispose();beacons?.geometry.dispose();}};
+  const colliders:ColliderPrimitive[]=[];
+  if(g.colliderMeta?.length && g.colliderCoords?.length){
+    let offset=0;
+    for(let i=0;i<g.colliderMeta.length;i+=3){
+      const verts=g.colliderMeta[i];
+      const yBase=g.colliderMeta[i+1];
+      const yTop=g.colliderMeta[i+2];
+      const len=verts*2;
+      if(verts>=3 && offset+len<=g.colliderCoords.length){
+        colliders.push({kind:'poly',ring:g.colliderCoords.subarray(offset,offset+len),yBase,yTop});
+      }
+      offset+=len;
+    }
+  }
+  return {mesh,colliders,mask,dispose:()=>{geometry.dispose();beacons?.geometry.dispose();}};
 }
 
-export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.DirectionalLight;sky:THREE.HemisphereLight},ground:Ground,legacy:Box[],lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>,invalidateShadow:()=>void,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>,culler?:StaticGroupCuller){
+export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.DirectionalLight;sky:THREE.HemisphereLight},ground:Ground,legacy:Box[],lite:boolean,prepare:(model:THREE.Object3D)=>Promise<unknown>,invalidateShadow:()=>void,uploadModel?:(model:THREE.Object3D,current:()=>boolean)=>Promise<void>,culler?:StaticGroupCuller,collider?:BuildingColliderWorld){
   const [{tiles},{prefectures},architecture,boundary,neighborhoods]=await Promise.all([
     json<{tiles:string[]}>('skyline/index.json'),
     json<{prefectures:Record<string,string[]>}>('network/index.json'),
-    regionalLandmarks(scene,env,lights,ground,prepare,uploadModel),boundaryUniforms(),regionalNeighborhoods(scene,env,ground,lite,prepare,uploadModel,culler),
+    regionalLandmarks(scene,env,lights,ground,prepare,uploadModel,collider),boundaryUniforms(),regionalNeighborhoods(scene,env,ground,lite,prepare,uploadModel,culler,collider),
   ]);
   const skyline=new Set(tiles),packs=new Set(Object.values(prefectures).flat());
   const readSkyline=skylineReader(ground);
@@ -382,6 +412,7 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
       if(Math.hypot(t.x+.5-ftx,t.y+.5-fty)<=keepR || Math.hypot(t.x+.5-fex,t.y+.5-fey)<=keepR)wanted.set(id,t);
     }
     for(const [id,entry] of loaded)if(!wanted.has(id)){
+      collider?.unregisterSource('rc-'+id);
       if(entry.mesh){culler?.unregister(entry.mesh);scene.remove(entry.mesh);}
       if(id.startsWith('16/') && entry.mesh)shadowDirty=true;
       entry.dispose?.();
@@ -411,6 +442,9 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
       if(t.zoom===16 && result){result.mask?.(near);shadowDirty=true;}
       loaded.set(id,result??{mesh:null});
       if(result?.mesh){
+        if(collider && result.colliders?.length){
+          collider.registerPrimitiveSource('rc-'+id,result.colliders);
+        }
         freezeStaticObject(result.mesh);
         culler?.register(result.mesh);
         scene.add(result.mesh);

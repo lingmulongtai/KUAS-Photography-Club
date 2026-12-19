@@ -15,6 +15,8 @@ export type Skyline={
   positions:Float32Array<ArrayBuffer>;normals:Float32Array<ArrayBuffer>;uv:Float32Array<ArrayBuffer>;colors:Uint8Array<ArrayBuffer>;identity:Uint16Array<ArrayBuffer>;
   /** Rooftop aviation obstacle lights on tall towers (>=72 m): [localEast, localNorth, elevation] and [phase, pulseFlag]. */
   beaconPos:Float32Array<ArrayBuffer>;beaconMeta:Float32Array<ArrayBuffer>;
+  /** Packed world-space polygon footprint vertices [x0, z0, ...] and [vertCount, yBase, yTop] triples for 3D collision. */
+  colliderCoords:Float32Array<ArrayBuffer>;colliderMeta:Float32Array<ArrayBuffer>;
   ranges:Range[];center:{x:number;z:number};bounds:number[];
 };
 
@@ -24,7 +26,7 @@ export async function compileSkyline({x,y,legacy}:Request,sample:Heights,coopera
   const rows:Row[]=JSON.parse(new TextDecoder().decode(await inflate(new Uint8Array(await response.arrayBuffer()))));
   const [lon,lat]=lonLat(x+.5,y+.5,12),center=toLocal(lat,lon);
   const buildings:{polygons:Point[][];x:number;z:number;tile:string;height:number;min:number;style:number;roof?:RoofRecord}[]=[];
-  const identity:number[]=[],beaconPos:number[]=[],beaconMeta:number[]=[],mesh=new Mesh(),ranges:Range[]=[],bounds=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
+  const identity:number[]=[],beaconPos:number[]=[],beaconMeta:number[]=[],colliderCoords:number[]=[],colliderMeta:number[]=[],mesh=new Mesh(),ranges:Range[]=[],bounds=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
   let deadline=performance.now()+3;
   for(let i=0;i<rows.length;i++){
     const [height,min,,,rings]=rows[i];
@@ -69,6 +71,13 @@ export async function compileSkyline({x,y,legacy}:Request,sample:Heights,coopera
     }
     bounds[2]=Math.min(bounds[2],base+b.min);bounds[5]=Math.max(bounds[5],base+b.height,base+(b.roof?Math.max(b.roof[5],b.roof[7]?b.roof[7][2]+b.roof[7][3]:0,...b.roof[6].map(t=>t[0]))*.5:0));
     const footprint=b.polygons[0];
+    if(footprint.length>=3 && b.height>b.min+0.5){
+      const roofTop=Math.max(base+b.height,base+(b.roof?Math.max(b.roof[5],b.roof[7]?b.roof[7][2]+b.roof[7][3]:0,...b.roof[6].map(t=>t[0]))*.5:0));
+      colliderMeta.push(footprint.length,base+b.min-(b.min?0:1.5),roofTop);
+      for(const [fx,fy] of footprint){
+        colliderCoords.push(center.x+fx,center.z-fy);
+      }
+    }
     const area=Math.abs(footprint.reduce((sum,p,k)=>{const q=footprint[(k+1)%footprint.length];return sum+p[0]*q[1]-q[0]*p[1];},0))*.5;
     const kind=facadeKind(true,area,b.height);
     for(let j=start;j<mesh.positions.length/3;j++)identity.push(kind,Math.round(b.style*65535),Math.round(b.height*4));
@@ -100,5 +109,6 @@ export async function compileSkyline({x,y,legacy}:Request,sample:Heights,coopera
   }
   return {positions:new Float32Array(mesh.positions),normals:new Float32Array(mesh.normals),
     uv:new Float32Array(mesh.uv),colors:new Uint8Array(mesh.colors),identity:new Uint16Array(identity),
-    beaconPos:new Float32Array(beaconPos),beaconMeta:new Float32Array(beaconMeta),ranges,bounds,center};
+    beaconPos:new Float32Array(beaconPos),beaconMeta:new Float32Array(beaconMeta),
+    colliderCoords:new Float32Array(colliderCoords),colliderMeta:new Float32Array(colliderMeta),ranges,bounds,center};
 }
