@@ -37,6 +37,7 @@ import {
   triggerBirdBarrelRoll,
 } from '../src/scripts/hero/bird-flight.ts';
 import { EXPLORE_CEILING } from '../src/scripts/hero/free-explore.ts';
+import { createBuildingColliderWorld } from '../src/scripts/hero/building-collider.ts';
 
 const flatGround = () => 40;
 const testBounds = [-4000, -4000, 4000, 4000];
@@ -447,4 +448,68 @@ test('acrobatic barrel roll completes a smooth 360-deg spin with speed surge and
   assert.equal(bird.visualRollDeg, 0, 'visualRollDeg should settle back to 0');
   assert.ok(peakCamRoll > 2 && peakCamRoll < 22, `camera should roll sympathetically without disorienting, peak=${peakCamRoll.toFixed(1)}`);
   assert.ok(computeWingtipTrailIntensity({ bankDeg: 0, boostBlend: 0, speed: 24, rollActive: 1 }) > 0.85);
+});
+
+test('3D building collider blocks skyscraper walls, slides smoothly without rooftop bounce, and pulls chase camera clear', () => {
+  const world = createBuildingColliderWorld();
+  const terrain = () => 40;
+  // Tall 120 m skyscraper sitting at z in [-120, -80], x in [-20, 20] (top at y = 160 m)
+  // Plus a street of 25 m rooftops on both sides of an open avenue along x = 60.
+  world.registerPrimitiveSource('downtown', [
+    { kind: 'aabb', minX: -20, maxX: 20, minZ: -120, maxZ: -80, minY: 38, maxY: 160 },
+    { kind: 'aabb', minX: 28, maxX: 48, minZ: -260, maxZ: 20, minY: 38, maxY: 65 },
+    { kind: 'aabb', minX: 72, maxX: 92, minZ: -260, maxZ: 20, minY: 38, maxY: 65 },
+  ]);
+
+  // 1. Flying straight into the 120 m skyscraper wall at y = 90 m must deflect cleanly, never penetrate inside!
+  const hitBird = createInitialBirdState({ x: 0, y: 90, z: -40 }, 0, 0, terrain, testBounds, 1.5, terrain, world);
+  hitBird.x = 0; hitBird.y = 90; hitBird.z = -45;
+  const hitCam = createBirdChaseCamera({ x: 0, y: 92, z: -33 }, { x: 0, y: 0, z: -1 }, { vx: 0, vy: 0, vz: 0 }, hitBird, terrain);
+  let sawBump = false;
+  for (let i = 0; i < 180; i++) {
+    stepBirdFlight(hitBird, { steerX: 0, steerY: 0, boost: true, speedMult: 1.5 }, 1 / 60, terrain, testBounds, terrain, world);
+    stepBirdChaseCamera(hitCam, hitBird, 1 / 60, terrain, false, 0, terrain, world);
+    if ((hitBird.collisionBump ?? 0) > 0.1) sawBump = true;
+    const insideBuilding =
+      hitBird.x > -18.5 && hitBird.x < 18.5 &&
+      hitBird.z > -118.5 && hitBird.z < -81.5 &&
+      hitBird.y < 159.2;
+    assert.equal(insideBuilding, false, `eagle penetrated skyscraper at (${hitBird.x.toFixed(1)}, ${hitBird.y.toFixed(1)}, ${hitBird.z.toFixed(1)})`);
+    const camInside =
+      hitCam.x > -19.2 && hitCam.x < 19.2 &&
+      hitCam.z > -119.2 && hitCam.z < -80.8 &&
+      hitCam.y < 159.3;
+    assert.equal(camInside, false, `chase camera clipped inside skyscraper at (${hitCam.x.toFixed(1)}, ${hitCam.y.toFixed(1)}, ${hitCam.z.toFixed(1)})`);
+  }
+  assert.ok(sawBump, 'expected tactile collisionBump when glancing off skyscraper wall');
+  assert.ok(Math.abs(hitBird.y - 90) < 18, `side collision should slide around wall instead of warping to roof (y=${hitBird.y.toFixed(1)})`);
+
+  // 2. Flying down an open avenue (x = 60, y = 85 m, well clear of terrain cushion) between 110 m high-rises
+  // and skimming 3 m over alternating 42 m rooftops glides smoothly with zero vertical bouncing!
+  world.registerPrimitiveSource('avenue-towers', [
+    { kind: 'aabb', minX: 28, maxX: 48, minZ: -260, maxZ: 20, minY: 38, maxY: 110 },
+    { kind: 'aabb', minX: 72, maxX: 92, minZ: -260, maxZ: 20, minY: 38, maxY: 110 },
+    { kind: 'aabb', minX: 50, maxX: 70, minZ: -60, maxZ: -35, minY: 38, maxY: 82 },
+    { kind: 'aabb', minX: 50, maxX: 70, minZ: -120, maxZ: -95, minY: 38, maxY: 82 },
+  ]);
+  const aveBird = createInitialBirdState({ x: 60, y: 85, z: 10 }, 0, 0, terrain, testBounds, 1, terrain, world);
+  aveBird.x = 60; aveBird.y = 85.5; aveBird.z = 10;
+  let maxAveYDelta = 0;
+  for (let i = 0; i < 120; i++) {
+    const py = aveBird.y;
+    stepBirdFlight(aveBird, { steerX: 0, steerY: 0, boost: false, speedMult: 1 }, 1 / 60, terrain, testBounds, terrain, world);
+    maxAveYDelta = Math.max(maxAveYDelta, Math.abs(aveBird.y - py));
+  }
+  assert.ok(maxAveYDelta < 0.05, `flying through canyon and skimming 3 m over rooftops must not bounce, maxYDelta=${maxAveYDelta.toFixed(4)}`);
+
+  // 3. Flaring over the exact skyscraper rooftop perches cleanly at roofY + EAGLE_PERCH_HEIGHT (160.72 m)!
+  const roofBird = createInitialBirdState({ x: 0, y: 168, z: -82 }, 0, 0, terrain, testBounds, 1, terrain, world);
+  roofBird.x = 0; roofBird.y = 166; roofBird.z = -82;
+  roofBird.speed = 11;
+  for (let i = 0; i < 420; i++) {
+    stepBirdFlight(roofBird, { steerX: 0, steerY: 0, boost: false, brake: true, speedMult: 1 }, 1 / 60, terrain, testBounds, terrain, world);
+    if (roofBird.phase === 'landed') break;
+  }
+  assert.equal(roofBird.phase, 'landed', 'expected eagle to perch cleanly on skyscraper rooftop');
+  assert.ok(Math.abs(roofBird.y - (160 + EAGLE_PERCH_HEIGHT)) < 0.25, `expected exact rooftop perch at 160.72 m, got ${roofBird.y.toFixed(2)}`);
 });

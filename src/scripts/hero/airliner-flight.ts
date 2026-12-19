@@ -4,6 +4,7 @@ import { AIRPORT_RUNWAYS, inAirportClearing, type RunwaySpec } from './airports-
 import { EXPLORE_CEILING } from './free-explore.ts';
 import { viewForward } from './spacemouse-camera.ts';
 import { stepCriticallyDampedSpring } from './bird-flight.ts';
+import type { BuildingColliderQuery } from './building-collider.ts';
 
 const RAD = Math.PI / 180;
 const MPS_TO_KT = 1.94384449;
@@ -21,6 +22,10 @@ const wrapAngle180 = (deg: number) => ((((deg + 180) % 360) + 360) % 360) - 180;
 export const AIRLINER_GEAR_HEIGHT = 4.2;
 /** Minimum obstacle/terrain clearance when flying away from an active runway (m). */
 export const AIRLINER_MIN_CLEARANCE = 24;
+/** Horizontal collision core radius of the Boeing 787-8 against 3D skyscrapers (m). */
+export const AIRLINER_COLLISION_RADIUS = 11.0;
+/** Vertical collision half-height of the Boeing 787-8 fuselage/tail (m). */
+export const AIRLINER_COLLISION_VERT_RADIUS = 4.8;
 /** Altitude ceiling matching free-explore (m). */
 export const AIRLINER_CEILING = EXPLORE_CEILING;
 /** Margin inside travelBounds (m). */
@@ -191,6 +196,8 @@ export interface AirlinerFlightState {
   assistEnabled: boolean;
   /** Remaining runway length ahead when rolling out or stopped (m). */
   runwayRemainingM: number;
+  /** Instantaneous building collision impulse in [0, 1] when deflecting off a tall structure. */
+  collisionBump?: number;
 }
 
 export interface AirlinerFlightInput {
@@ -242,6 +249,8 @@ export interface AirlinerChaseCameraState {
   fovVel: number;
   rollDeg: number;
   rollVel: number;
+  /** Spring-arm distance scale in (0, 1] keeping chase camera clear of nearby towers. */
+  armScale?: number;
 }
 
 function buildRunwayFrame(spec: RunwaySpec, reverse = false): RunwayApproachFrame {
@@ -712,9 +721,11 @@ export function stepAirlinerFlight(
   surfaceHeight: (x: number, z: number) => number,
   groundHeight: (x: number, z: number) => number = surfaceHeight,
   bounds: Box = DEFAULT_AIRLINER_BOUNDS,
+  collider?: BuildingColliderQuery,
 ): { state: AirlinerFlightState; guidance: ApproachGuidance | null } {
   const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
   state.justTouchedDown = false;
+  state.collisionBump = 0;
   if (dt <= 0) {
     return { state, guidance: findBestRunwayGuidance(state, groundHeight, state.activeRunwayId) };
   }
@@ -1110,15 +1121,60 @@ export function stepAirlinerFlight(
         vy = Math.max(-0.5, vy);
       }
     } else {
-      // Prevent clipping through terrain or buildings outside airports (smooth pull-up cushion)
+      // 3D swept building collision (skyscrapers, towers, terminals) without rooftop height bouncing.
+      if (collider) {
+        const nextPos = { x: state.x, y: state.y, z: state.z };
+        const colRes = collider.sweepSphere(
+          { x: prevX, y: prevY, z: prevZ },
+          nextPos,
+          AIRLINER_COLLISION_RADIUS,
+          { verticalRadius: AIRLINER_COLLISION_VERT_RADIUS },
+        );
+        if (colRes.hit) {
+          state.x = clamp(nextPos.x, minX, maxX);
+          state.z = clamp(nextPos.z, minZ, maxZ);
+          state.y = Math.min(AIRLINER_CEILING, nextPos.y);
+          if (colRes.hitSide) {
+            const hLen = Math.hypot(colRes.nx, colRes.nz);
+            if (hLen > 1e-4) {
+              const wnx = colRes.nx / hLen;
+              const wnz = colRes.nz / hLen;
+              const fwdX = Math.sin(state.yawDeg * RAD);
+              const fwdZ = -Math.cos(state.yawDeg * RAD);
+              const inward = -(fwdX * wnx + fwdZ * wnz);
+              if (inward > 0.02) {
+                const t1x = -wnz, t1z = wnx;
+                const dot1 = fwdX * t1x + fwdZ * t1z;
+                const sideSign = Math.abs(dot1) > 0.14 ? Math.sign(dot1) : (state.bankDeg < 0 ? -1 : 1);
+                const escapeX = t1x * sideSign * 0.92 + wnx * 0.39;
+                const escapeZ = t1z * sideSign * 0.92 + wnz * 0.39;
+                const targetYaw = wrapAngle360(Math.atan2(escapeX, -escapeZ) / RAD);
+                const yawErr = wrapAngle180(targetYaw - state.yawDeg);
+                state.yawDeg = wrapAngle360(state.yawDeg + yawErr * (1 - Math.exp(-(6 + 12 * inward) * dt)));
+                state.speed = Math.max(AIRLINER_STALL_CLEAN + 2, state.speed * clamp(1 - inward * 0.16, 0.82, 0.98));
+                state.pitchDeg = Math.max(state.pitchDeg, 4.5);
+                state.collisionBump = Math.max(state.collisionBump ?? 0, clamp(inward, 0.2, 1));
+              }
+            }
+          }
+          if (colRes.hitTop) {
+            state.pitchDeg = Math.max(state.pitchDeg, 5.5);
+            vy = Math.max(0, vy);
+            state.collisionBump = Math.max(state.collisionBump ?? 0, 0.25);
+          }
+        }
+      }
+      // Prevent clipping through terrain outside airports (use smooth ground when 3D collider handles buildings).
+      const terrainFloorFn = collider ? groundHeight : surfaceHeight;
+      const floorNow = terrainFloorFn(state.x, state.z);
       const look = Math.max(90, state.speed * 1.4);
-      const aheadSurf = surfaceHeight(state.x + Math.sin(yawRad) * look, state.z - Math.cos(yawRad) * look);
-      const minAllowedY = Math.max(surfHere, aheadSurf - 18) + AIRLINER_MIN_CLEARANCE;
+      const aheadSurf = terrainFloorFn(state.x + Math.sin(yawRad) * look, state.z - Math.cos(yawRad) * look);
+      const minAllowedY = Math.max(floorNow, aheadSurf - 18) + AIRLINER_MIN_CLEARANCE;
       if (state.y < minAllowedY + 28) {
         const cushion = 1 - smooth01(state.y - minAllowedY, 0, 28);
         state.pitchDeg = Math.max(state.pitchDeg, cushion * 12);
       }
-      const hardFloor = surfHere + AIRLINER_MIN_CLEARANCE;
+      const hardFloor = floorNow + AIRLINER_MIN_CLEARANCE;
       if (state.y < hardFloor) {
         state.y = hardFloor;
         if (state.pitchDeg < 4) state.pitchDeg = 4;
@@ -1320,9 +1376,12 @@ export function stepAirlinerChaseCamera(
   dtSec: number,
   surfaceHeight: (x: number, z: number) => number,
   reducedMotion: boolean,
+  terrainHeight?: (x: number, z: number) => number,
+  collider?: BuildingColliderQuery,
 ): AirlinerChaseCameraState {
   const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
   if (dt <= 0) return cam;
+  if (!Number.isFinite(cam.armScale)) cam.armScale = 1;
 
   const prevX = cam.x;
   const prevY = cam.y;
@@ -1361,11 +1420,36 @@ export function stepAirlinerChaseCamera(
   cam.entryLookOy = ely.value; cam.entryLookVy = ely.velocity;
   cam.entryLookOz = elz.value; cam.entryLookVz = elz.velocity;
 
-  const target = computeAirlinerCameraTarget(plane, surfaceHeight, cam.camYawDeg, cam.camPitchDeg, cam.chaseDist);
-  cam.x = target.posX + cam.entryOx;
-  cam.z = target.posZ + cam.entryOz;
-  const minCamY = plane.cameraMode === 'cockpit' ? surfaceHeight(cam.x, cam.z) + 2 : surfaceHeight(cam.x, cam.z) + 5;
-  cam.y = Math.max(minCamY, target.posY + cam.entryOy);
+  const floorFn = collider && terrainHeight ? terrainHeight : surfaceHeight;
+  const target = computeAirlinerCameraTarget(plane, floorFn, cam.camYawDeg, cam.camPitchDeg, cam.chaseDist);
+  let nextX = target.posX + cam.entryOx;
+  let nextZ = target.posZ + cam.entryOz;
+  const minCamClear = plane.cameraMode === 'cockpit' ? 2 : 5;
+  let nextY = Math.max(floorFn(nextX, nextZ) + minCamClear, target.posY + cam.entryOy);
+
+  if (collider && plane.cameraMode !== 'cockpit') {
+    const anchor = { x: plane.x, y: plane.y + 3, z: plane.z };
+    const armHit = collider.raycastSpringArm(anchor, { x: nextX, y: nextY, z: nextZ }, 1.6);
+    const desiredArm = armHit.hit ? clamp(armHit.t - 0.03, 0.35, 1) : 1;
+    const armRate = desiredArm < (cam.armScale ?? 1) ? 22 : 4.5;
+    cam.armScale = (cam.armScale ?? 1) + (desiredArm - (cam.armScale ?? 1)) * (1 - Math.exp(-armRate * dt));
+    if (cam.armScale < 0.998) {
+      nextX = anchor.x + (nextX - anchor.x) * cam.armScale;
+      nextY = anchor.y + (nextY - anchor.y) * cam.armScale;
+      nextZ = anchor.z + (nextZ - anchor.z) * cam.armScale;
+    }
+    const camPos = { x: nextX, y: nextY, z: nextZ };
+    collider.resolveSphere(camPos, 1.8, { verticalRadius: 1.5 });
+    nextX = camPos.x;
+    nextY = Math.max(floorFn(camPos.x, camPos.z) + minCamClear, camPos.y);
+    nextZ = camPos.z;
+  } else {
+    cam.armScale = 1;
+  }
+
+  cam.x = nextX;
+  cam.y = nextY;
+  cam.z = nextZ;
 
   cam.lookX = target.lookX + cam.entryLookOx;
   cam.lookY = target.lookY + cam.entryLookOy;

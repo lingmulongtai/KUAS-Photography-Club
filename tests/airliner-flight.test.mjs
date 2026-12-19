@@ -24,6 +24,7 @@ import {
   stepAirlinerChaseCamera,
   stepAirlinerFlight,
 } from '../src/scripts/hero/airliner-flight.ts';
+import { createBuildingColliderWorld } from '../src/scripts/hero/building-collider.ts';
 
 const itamiGround = () => 12;
 const kansaiBounds = [-65000, -30000, 35000, 75000];
@@ -320,4 +321,35 @@ test('manual steep descent, slightly off-center approach, and parallel 32R appro
   }
   assert.equal(assisted.phase, 'rollout', 'expected assisted approach to touch down smoothly');
   assert.ok(maxFlareVy <= 0.05, `expected assisted flare not to climb back up, maxFlareVy=${maxFlareVy.toFixed(2)}`);
+});
+
+test('airliner deflects cleanly around tall 3D skyscrapers without clipping fuselage or chase camera', () => {
+  const world = createBuildingColliderWorld();
+  const ground = () => 12;
+  // 300 m supertall tower at z in [-600, -520], x in [-40, 40] (top 312 m)
+  world.registerPrimitiveSource('supertall', [
+    { kind: 'aabb', minX: -40, maxX: 40, minZ: -600, maxZ: -520, minY: 10, maxY: 312 },
+  ]);
+
+  const plane = createAirlinerCruiseState({ x: 0, y: 180, z: -260 }, 0, 0, ground, kansaiBounds, false);
+  plane.x = 0; plane.y = 180; plane.z = -300;
+  const cam = createAirlinerChaseCamera({ x: 0, y: 194, z: -232 }, { x: 0, y: 0, z: -1 }, { vx: 0, vy: 0, vz: 0 }, plane, ground, true);
+
+  let sawBump = false;
+  for (let i = 0; i < 240; i++) {
+    stepAirlinerFlight(plane, { steerX: 0, steerY: 0, assist: false }, 1 / 60, ground, ground, kansaiBounds, world);
+    stepAirlinerChaseCamera(cam, plane, 1 / 60, ground, false, ground, world);
+    if ((plane.collisionBump ?? 0) > 0.1) sawBump = true;
+    const inside =
+      plane.x > -34 && plane.x < 34 &&
+      plane.z > -594 && plane.z < -526 &&
+      plane.y < 308;
+    assert.equal(inside, false, `airliner clipped inside supertall at (${plane.x.toFixed(1)}, ${plane.y.toFixed(1)}, ${plane.z.toFixed(1)})`);
+    const camInside =
+      cam.x > -38.5 && cam.x < 38.5 &&
+      cam.z > -598.5 && cam.z < -521.5 &&
+      cam.y < 310.5;
+    assert.equal(camInside, false, `airliner chase camera clipped inside supertall`);
+  }
+  assert.ok(sawBump, 'expected airliner collisionBump on skyscraper deflection');
 });

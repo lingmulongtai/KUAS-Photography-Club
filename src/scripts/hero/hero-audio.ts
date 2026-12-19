@@ -263,7 +263,7 @@ export interface HeroAudioController {
   playGearToggle(down: boolean): void;
   playCameraClick(): void;
   playTouchdown(grade: TouchdownGrade, sinkMps: number, gearWasDown: boolean): void;
-  playEagleEvent(kind: 'land' | 'takeoff' | 'roll'): void;
+  playEagleEvent(kind: 'land' | 'takeoff' | 'roll' | 'bump'): void;
   dispose(): void;
 }
 
@@ -1011,6 +1011,20 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
           endFreq: 380,
           q: 1.3,
           attack: 0.03,
+          dest,
+        });
+      } else if (kind === 'bump') {
+        // Soft aerodynamic wing-deflect puff when glancing off a building wall (non-intrusive tactile cue)
+        const dest = eaglePanner ?? masterGain!;
+        playNoiseBurst({
+          pink: true,
+          dur: 0.14,
+          gain: 0.16,
+          filterType: 'lowpass',
+          startFreq: 520,
+          endFreq: 180,
+          q: 0.9,
+          attack: 0.01,
           dest,
         });
       } else {
