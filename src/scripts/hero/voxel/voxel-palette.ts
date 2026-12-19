@@ -1,0 +1,148 @@
+import type { LinearRGB } from './voxel-types.ts';
+
+/**
+ * Unified MagicaVoxel-inspired linear RGB palette calibrated to ENV_GLSL HDR sunlight, ACES tone mapping,
+ * and bloom threshold = 1.0 (non-emissive white capped at linear Y <= 0.80 to prevent sunlit blowout).
+ */
+export const VOXEL_PALETTE = {
+  // Kyoto wood (京杉・焼杉)
+  woodPale: [0.584, 0.361, 0.195] as LinearRGB,
+  woodCedar: [0.323, 0.144, 0.058] as LinearRGB,
+  woodAged: [0.147, 0.058, 0.022] as LinearRGB,
+  woodCharred: [0.042, 0.019, 0.009] as LinearRGB,
+
+  // Roof tiles (いぶし瓦 + reference blue-slate tile)
+  tileHighlight: [0.102, 0.122, 0.168] as LinearRGB,
+  tileBase: [0.048, 0.060, 0.084] as LinearRGB,
+  tileBlue: [0.034, 0.051, 0.102] as LinearRGB,
+  tileRidge: [0.019, 0.024, 0.037] as LinearRGB,
+  copperGreen: [0.068, 0.152, 0.112] as LinearRGB,
+  barkRoof: [0.088, 0.065, 0.046] as LinearRGB,
+
+  // Walls (漆喰・聚楽壁・コンクリート) — HDR-safe linear values so midday sun stays below bloom 1.0
+  plaster: [0.50, 0.47, 0.41] as LinearRGB,
+  plasterAged: [0.40, 0.35, 0.29] as LinearRGB,
+  jurakuWall: [0.35, 0.23, 0.125] as LinearRGB,
+  concreteLight: [0.36, 0.36, 0.34] as LinearRGB,
+  concreteMid: [0.23, 0.235, 0.23] as LinearRGB,
+  concreteDark: [0.12, 0.125, 0.13] as LinearRGB,
+  windowGlassDay: [0.028, 0.044, 0.068] as LinearRGB,
+
+  // Shrines / temples / accents
+  vermilion: [0.58, 0.075, 0.026] as LinearRGB,
+  goldLeaf: [0.68, 0.48, 0.10] as LinearRGB,
+  norenRed: [0.479, 0.021, 0.027] as LinearRGB,
+  norenIndigo: [0.018, 0.032, 0.102] as LinearRGB,
+  vendingBlue: [0.021, 0.080, 0.392] as LinearRGB,
+  vendingWhite: [0.68, 0.72, 0.76] as LinearRGB,
+  bikeRed: [0.48, 0.032, 0.024] as LinearRGB,
+  bikeBlue: [0.032, 0.11, 0.32] as LinearRGB,
+
+  // Emissive colors (linear base; multiply by emit strength in VoxelMaterialEntry)
+  lanternCore: [1.0, 0.434, 0.117] as LinearRGB, // emit ~3.0
+  lanternEdge: [1.0, 0.195, 0.027] as LinearRGB, // emit ~1.2
+  windowWarm: [1.0, 0.539, 0.195] as LinearRGB,  // emit ~1.05
+  vendingGlow: [0.807, 0.888, 1.0] as LinearRGB, // emit ~1.4
+  lampLed: [1.0, 0.694, 0.352] as LinearRGB,     // emit ~3.0
+
+  // Sakura (5 steps dark -> light + petals + bark, HDR-calibrated pink without whiteout bloom)
+  sakura: [
+    [0.320, 0.072, 0.138],
+    [0.465, 0.142, 0.228],
+    [0.575, 0.235, 0.330],
+    [0.640, 0.355, 0.435],
+    [0.700, 0.485, 0.555],
+  ] as readonly LinearRGB[],
+  sakuraPetal: [0.620, 0.310, 0.395] as LinearRGB,
+  sakuraBark: [0.068, 0.030, 0.021] as LinearRGB,
+
+  // Autumn maple (4 steps)
+  maple: [
+    [0.270, 0.013, 0.013],
+    [0.578, 0.032, 0.013],
+    [0.807, 0.162, 0.023],
+    [0.871, 0.434, 0.032],
+  ] as readonly LinearRGB[],
+
+  // Greens (Kitayama cedar, broadleaf, bamboo)
+  cedar: [
+    [0.019, 0.051, 0.024],
+    [0.037, 0.102, 0.035],
+    [0.102, 0.195, 0.054],
+  ] as readonly LinearRGB[],
+  broadleaf: [
+    [0.042, 0.122, 0.030],
+    [0.102, 0.238, 0.042],
+    [0.246, 0.392, 0.084],
+  ] as readonly LinearRGB[],
+  bamboo: [
+    [0.072, 0.215, 0.048],
+    [0.145, 0.315, 0.072],
+    [0.235, 0.415, 0.105],
+  ] as readonly LinearRGB[],
+
+  // Ground, roads, crosswalks, stone paving, embankments
+  asphalt: [0.038, 0.043, 0.055] as LinearRGB,
+  asphaltWet: [0.022, 0.026, 0.034] as LinearRGB,
+  laneMark: [0.62, 0.62, 0.56] as LinearRGB,
+  crosswalk: [0.68, 0.67, 0.62] as LinearRGB,
+  curbTop: [0.332, 0.314, 0.275] as LinearRGB,
+  curbShade: [0.156, 0.144, 0.127] as LinearRGB,
+  cobble: [
+    [0.296, 0.254, 0.231],
+    [0.209, 0.175, 0.168],
+    [0.133, 0.107, 0.102],
+  ] as readonly LinearRGB[],
+  sidewalkTile: [0.262, 0.238, 0.216] as LinearRGB,
+  riverStoneLight: [0.254, 0.223, 0.168] as LinearRGB,
+  riverStoneDark: [0.156, 0.138, 0.098] as LinearRGB,
+  riverMoss: [0.107, 0.127, 0.065] as LinearRGB,
+  riverGravel: [0.371, 0.332, 0.254] as LinearRGB,
+
+  // Vehicles (cars, city bus, trains)
+  carWhite: [0.50, 0.50, 0.48] as LinearRGB,
+  carSilver: [0.34, 0.36, 0.38] as LinearRGB,
+  carBlack: [0.014, 0.015, 0.019] as LinearRGB,
+  carRed: [0.392, 0.024, 0.019] as LinearRGB,
+  carBlue: [0.035, 0.095, 0.26] as LinearRGB,
+  carTaxiYellow: [0.64, 0.48, 0.065] as LinearRGB,
+  carTaxiGreen: [0.065, 0.24, 0.105] as LinearRGB,
+  carGlass: [0.011, 0.019, 0.030] as LinearRGB,
+  tireBlack: [0.010, 0.010, 0.011] as LinearRGB,
+  headlight: [1.0, 0.888, 0.687] as LinearRGB,   // emit ~3.5
+  taillight: [1.0, 0.024, 0.011] as LinearRGB,   // emit ~1.6
+  busLightGreen: [0.147, 0.429, 0.112] as LinearRGB,
+  busDarkGreen: [0.027, 0.147, 0.045] as LinearRGB,
+  busCream: [0.807, 0.745, 0.552] as LinearRGB,
+
+  // Trains
+  hankyuMaroon: [0.102, 0.013, 0.015] as LinearRGB,
+  keihanGreen: [0.005, 0.112, 0.042] as LinearRGB,
+  keihanLime: [0.381, 0.578, 0.042] as LinearRGB,
+  jrSilver: [0.456, 0.479, 0.503] as LinearRGB,
+  jrBlue: [0.024, 0.102, 0.392] as LinearRGB,
+  shinkansenWhite: [0.50, 0.51, 0.49] as LinearRGB,
+  shinkansenBlue: [0.014, 0.045, 0.262] as LinearRGB,
+  randenPurple: [0.165, 0.048, 0.22] as LinearRGB,
+
+  // Golden Eagle (イヌワシ)
+  eagleBody: [0.042, 0.024, 0.014] as LinearRGB,
+  eagleMantle: [0.095, 0.058, 0.032] as LinearRGB,
+  eagleGoldenNape: [0.479, 0.238, 0.068] as LinearRGB,
+  eaglePrimary: [0.014, 0.010, 0.008] as LinearRGB,
+  eagleBeak: [0.631, 0.434, 0.065] as LinearRGB,
+  eagleBeakTip: [0.024, 0.024, 0.024] as LinearRGB,
+  eagleFoot: [0.745, 0.434, 0.030] as LinearRGB,
+
+  // Boeing 787-8 Airliner (calibrated to ENV_GLSL HDR sun so voxel seams stay razor-sharp without bloom blowout)
+  airlinerFuselage: [0.44, 0.46, 0.49] as LinearRGB,
+  airlinerBelly: [0.24, 0.27, 0.31] as LinearRGB,
+  airlinerWing: [0.32, 0.35, 0.40] as LinearRGB,
+  airlinerLeading: [0.38, 0.40, 0.44] as LinearRGB,
+  airlinerNacelle: [0.38, 0.40, 0.43] as LinearRGB,
+  airlinerLiveryNavy: [0.020, 0.072, 0.285] as LinearRGB,
+  airlinerLiveryCyan: [0.032, 0.265, 0.385] as LinearRGB,
+  airlinerWindow: [0.011, 0.015, 0.022] as LinearRGB,
+  navRed: [1.0, 0.024, 0.011] as LinearRGB,      // emit ~2.5
+  navGreen: [0.024, 1.0, 0.102] as LinearRGB,    // emit ~2.5
+} as const;

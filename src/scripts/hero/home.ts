@@ -1477,9 +1477,11 @@ export async function startHome(driver?: SceneDriver) {
         preset: qualityPreset,
         sustainedTier0: priorSustainedTier0,
       });
+      const voxelMode = stage.dataset.voxel === '1';
       const h = driver.createHero(renderer, el, {
         previousOpening, requestedOpening:new URLSearchParams(location.search).get('view'),
         initialShare,
+        voxelMode,
         now: () => {
           if (sky.live && !sky.transitioning && !sky.playing && !selectedYmd) return new Date();
           const { year, month, day } = activeYmd();

@@ -1,0 +1,432 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as THREE from 'three';
+import { createEnv } from '../src/scripts/hero/env.ts';
+import { finishSteps } from '../src/scripts/hero/task-yield.ts';
+import { voxelMeshToGeometry } from '../src/scripts/hero/voxel/voxel-mesher.ts';
+import { VoxelLightRig } from '../src/scripts/hero/voxel/voxel-shader.ts';
+import {
+  buildVoxelCampusSteps,
+  buildVoxelDeferredLandmarksAsync,
+  buildVoxelHeianTorii,
+  buildVoxelKinkakuji,
+  buildVoxelKiyomizuHall,
+  buildVoxelKyotoTower,
+  buildVoxelOpeningLandmarksAsync,
+  buildVoxelPagoda,
+  voxelizeParts,
+  voxelizeThreeObject,
+} from '../src/scripts/hero/voxel/voxel-landmarks.ts';
+import { buildVoxelSacredLocal, buildVoxelSacredLodSteps } from '../src/scripts/hero/voxel/voxel-sacred.ts';
+import { SACRED } from '../src/scripts/kansai/sacred-models.ts';
+import {
+  buildSampleGlb,
+  decodeVxm,
+  encodeVxm,
+  parseGlb,
+  parseJsonGeometry,
+  runSelfTest,
+  voxelizeGlbBuffer,
+  voxelizeInputsToRawMesh,
+} from '../tools/voxelize-landmarks.mjs';
+
+function assertStrictCardinalNormals(normals, label) {
+  assert.ok(normals.length >= 12 && normals.length % 3 === 0, `${label}: expected non-empty normals`);
+  for (let i = 0; i < normals.length; i += 3) {
+    const nx = normals[i];
+    const ny = normals[i + 1];
+    const nz = normals[i + 2];
+    assert.ok(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz), `${label}: finite normal`);
+    const ax = Math.abs(nx);
+    const ay = Math.abs(ny);
+    const az = Math.abs(nz);
+    const isCardinal =
+      (Math.abs(ax - 1) < 1e-5 && ay < 1e-5 && az < 1e-5) ||
+      (ax < 1e-5 && Math.abs(ay - 1) < 1e-5 && az < 1e-5) ||
+      (ax < 1e-5 && ay < 1e-5 && Math.abs(az - 1) < 1e-5);
+    assert.ok(isCardinal, `${label}: non-cardinal normal (${nx}, ${ny}, ${nz}) at vertex ${i / 3}`);
+  }
+}
+
+function assertNoSlopedNormals(normals, label) {
+  assert.ok(normals.length >= 12 && normals.length % 3 === 0, `${label}: expected non-empty normals`);
+  for (let i = 0; i < normals.length; i += 3) {
+    const nx = normals[i];
+    const ny = normals[i + 1];
+    const nz = normals[i + 2];
+    const len = Math.hypot(nx, ny, nz);
+    assert.ok(Math.abs(len - 1) < 1e-3, `${label}: non-unit normal length ${len}`);
+    const ay = Math.abs(ny);
+    assert.ok(ay < 1e-4 || Math.abs(ay - 1) < 1e-4, `${label}: sloped normal ny=${ny} at vertex ${i / 3}`);
+  }
+}
+
+function assertValidRawVoxelMesh(raw, label) {
+  assert.ok(raw.voxelCount > 0, `${label}: expected occupied voxels`);
+  assert.ok(raw.quadCount > 0, `${label}: expected visible quads`);
+  assert.equal(raw.triangleCount, raw.quadCount * 2, `${label}: triangleCount === quadCount * 2`);
+  assert.equal(raw.indices.length, raw.triangleCount * 3, `${label}: index count matches triangles`);
+  const vertCount = raw.positions.length / 3;
+  assert.equal(raw.normals.length, vertCount * 3);
+  assert.equal(raw.colors.length, vertCount * 3);
+  assert.equal(raw.voxels.length, vertCount * 4);
+  for (let i = 0; i < raw.positions.length; i++) {
+    assert.ok(Number.isFinite(raw.positions[i]), `${label}: finite position at ${i}`);
+  }
+  for (let i = 0; i < raw.indices.length; i++) {
+    assert.ok(raw.indices[i] < vertCount, `${label}: index out of range`);
+  }
+  assertStrictCardinalNormals(raw.normals, label);
+}
+
+test('tools/voxelize-landmarks.mjs encodeVxm / decodeVxm lossless round-trip and GLB/JSON parsing', () => {
+  // 1. Built-in CLI self-test
+  const stats = runSelfTest();
+  assert.ok(stats.voxels > 0 && stats.quads > 0 && stats.vxmGzBytes > 0);
+
+  // 2. Round-trip Kyoto Tower through VXM1 (both gzipped and raw)
+  const tower = buildVoxelKyotoTower(0.6);
+  const gzBytes = encodeVxm(tower, { compress: true });
+  assert.equal(gzBytes[0], 0x1f);
+  assert.equal(gzBytes[1], 0x8b);
+  const rawBytes = encodeVxm(tower, { compress: false });
+  assert.equal(String.fromCharCode(...rawBytes.subarray(0, 4)), 'VXM1');
+
+  const decoded = decodeVxm(gzBytes);
+  assert.equal(decoded.voxelCount, tower.voxelCount);
+  assert.equal(decoded.quadCount, tower.quadCount);
+  assert.equal(decoded.triangleCount, tower.triangleCount);
+  assert.equal(decoded.indices.length, tower.indices.length);
+  for (let i = 0; i < tower.indices.length; i++) assert.equal(decoded.indices[i], tower.indices[i]);
+  assertStrictCardinalNormals(decoded.normals, 'decoded Kyoto Tower');
+
+  let sawNegativeEmit = false;
+  let sawPositiveEmit = false;
+  for (let i = 0; i < tower.voxels.length; i += 4) {
+    assert.equal(decoded.voxels[i], tower.voxels[i]);
+    assert.equal(decoded.voxels[i + 1], tower.voxels[i + 1]);
+    assert.ok(Math.abs(decoded.voxels[i + 2] - tower.voxels[i + 2]) < 1e-4);
+    assert.ok(Math.abs(decoded.voxels[i + 3] - tower.voxels[i + 3]) < 2e-3);
+    if (decoded.voxels[i + 3] < -1) sawNegativeEmit = true;
+    if (decoded.voxels[i + 3] > 0.5) sawPositiveEmit = true;
+  }
+  assert.ok(sawNegativeEmit, 'alwaysLit beacon survives VXM1 round-trip');
+  assert.ok(sawPositiveEmit, 'night window emit survives VXM1 round-trip');
+
+  // 3. GLB & JSON geometry inputs
+  const glb = buildSampleGlb();
+  const glbInputs = parseGlb(glb);
+  assert.equal(glbInputs.length, 2);
+  const fromGlb = voxelizeGlbBuffer(glb, { voxelSize: 0.5 });
+  assertValidRawVoxelMesh(fromGlb, 'sample GLB');
+
+  const jsonInputs = parseJsonGeometry({
+    meshes: [{ positions: [0, 0, 0, 3, 0, 0, 1.5, 2.5, 3], color: [0.4, 0.2, 0.1], emit: 0 }],
+  });
+  const fromJson = voxelizeInputsToRawMesh(jsonInputs, { voxelSize: 0.5, hollow: false });
+  assertValidRawVoxelMesh(fromJson, 'sample JSON');
+});
+
+test('all 5 sculpted Kyoto hero landmarks have orthogonal normals, realistic dimensions and key features', () => {
+  // 1. Kyoto Tower (131 m, night windows + alwaysLit red beacon)
+  const tower = buildVoxelKyotoTower(0.6);
+  assertValidRawVoxelMesh(tower, 'Kyoto Tower');
+  const towerH = tower.bounds.max[1] - tower.bounds.min[1];
+  assert.ok(towerH >= 129 && towerH <= 133, `Kyoto Tower height expected ~131 m, got ${towerH}`);
+  let towerNightEmit = 0;
+  let towerAlwaysLit = 0;
+  for (let i = 0; i < tower.voxels.length; i += 4) {
+    if (tower.voxels[i + 3] > 0.5) towerNightEmit++;
+    if (tower.voxels[i + 3] < -2.0) towerAlwaysLit++;
+  }
+  assert.ok(towerNightEmit > 100, `expected glowing hotel/deck windows, got ${towerNightEmit}`);
+  assert.ok(towerAlwaysLit >= 4, `expected alwaysLit aviation beacon, got ${towerAlwaysLit}`);
+
+  // 2. Heian Shrine Great Torii (24 m height x 33.9 m kasagi, open flyable archway)
+  const torii = buildVoxelHeianTorii(0.5);
+  assertValidRawVoxelMesh(torii, 'Heian Torii');
+  const toriiW = torii.bounds.max[0] - torii.bounds.min[0];
+  const toriiH = torii.bounds.max[1] - torii.bounds.min[1];
+  assert.ok(toriiW >= 32.5 && toriiW <= 36.5, `Heian Torii width expected ~34 m, got ${toriiW}`);
+  assert.ok(toriiH >= 23 && toriiH <= 26, `Heian Torii height expected ~24.5 m, got ${toriiH}`);
+  const toriiGeo = voxelMeshToGeometry(torii);
+  const toriiMesh = new THREE.Mesh(toriiGeo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  const archRay = new THREE.Raycaster(new THREE.Vector3(0, 8, -10), new THREE.Vector3(0, 0, 1), 0, 20);
+  assert.equal(archRay.intersectObject(toriiMesh).length, 0, 'Heian Torii central archway must remain completely open');
+  toriiGeo.dispose();
+
+  // 3. Kinkaku-ji (Golden Pavilion)
+  const kinkaku = buildVoxelKinkakuji(0.4);
+  assertValidRawVoxelMesh(kinkaku, 'Kinkaku-ji');
+  const kinkakuH = kinkaku.bounds.max[1] - kinkaku.bounds.min[1];
+  assert.ok(kinkakuH >= 13 && kinkakuH <= 17, `Kinkaku-ji height expected ~14-15 m, got ${kinkakuH}`);
+
+  // 4. Five-Story Pagodas (Toji 54.8 m & Yasaka 46 m)
+  const toji = buildVoxelPagoda({ storeys: 5, baseWidth: 9.5, topWidth: 6.6, height: 54.8, spireHeight: 12 });
+  assertValidRawVoxelMesh(toji, 'Toji Pagoda');
+  const tojiH = toji.bounds.max[1] - toji.bounds.min[1];
+  assert.ok(tojiH >= 53.5 && tojiH <= 56.5, `Toji height expected ~54.8 m, got ${tojiH}`);
+
+  const yasaka = buildVoxelPagoda({ storeys: 5, baseWidth: 6.4, topWidth: 4.6, height: 46, spireHeight: 9.5 });
+  assertValidRawVoxelMesh(yasaka, 'Yasaka Pagoda');
+  const yasakaH = yasaka.bounds.max[1] - yasaka.bounds.min[1];
+  assert.ok(yasakaH >= 44.5 && yasakaH <= 47.5, `Yasaka height expected ~46 m, got ${yasakaH}`);
+
+  // 5. Kiyomizu-dera Main Hall & Stage (open stilts + warm lantern glow)
+  const kiyomizu = buildVoxelKiyomizuHall(0.45);
+  assertValidRawVoxelMesh(kiyomizu, 'Kiyomizu Hall');
+  const kiyoH = kiyomizu.bounds.max[1] - kiyomizu.bounds.min[1];
+  assert.ok(kiyoH >= 24 && kiyoH <= 28.5, `Kiyomizu height expected ~26 m, got ${kiyoH}`);
+  let lanternVerts = 0;
+  for (let i = 0; i < kiyomizu.voxels.length; i += 4) {
+    if (kiyomizu.voxels[i + 3] > 1.5) lanternVerts++;
+  }
+  assert.ok(lanternVerts >= 16, `expected warm nocturnal lanterns on Kiyomizu, got ${lanternVerts}`);
+});
+
+test('voxelizeParts and voxelizeThreeObject eliminate all sloped/curved surfaces cleanly', () => {
+  const cone = new THREE.ConeGeometry(4, 6, 16);
+  cone.translate(0, 3, 0);
+  const rawFromParts = voxelizeParts([{ geo: cone, color: [0.55, 0.12, 0.06], glow: 0.2 }], 0.5);
+  cone.dispose();
+  assertValidRawVoxelMesh(rawFromParts, 'voxelizeParts cone');
+
+  const env = createEnv();
+  const rig = new VoxelLightRig();
+  const srcGroup = new THREE.Group();
+  srcGroup.name = 'test-station';
+  const cyl = new THREE.Mesh(
+    new THREE.CylinderGeometry(2.5, 4, 10, 14),
+    new THREE.MeshStandardMaterial({ color: new THREE.Color(0.3, 0.45, 0.65) }),
+  );
+  cyl.position.set(12, 5, -8);
+  cyl.rotation.y = 0.4;
+  srcGroup.add(cyl);
+
+  const voxelGroup = voxelizeThreeObject(srcGroup, env, rig, 0.6);
+  assert.equal(voxelGroup.children.length, 1);
+  const vMesh = voxelGroup.children[0];
+  assert.ok(vMesh instanceof THREE.Mesh);
+  assertStrictCardinalNormals(vMesh.geometry.getAttribute('normal').array, 'voxelizeThreeObject cylinder');
+  vMesh.geometry.dispose();
+  vMesh.material.dispose();
+  cyl.geometry.dispose();
+  cyl.material.dispose();
+});
+
+test('opening landmarks, deferred landmarks, and campus voxel builders match drop-in contracts', async () => {
+  const env = createEnv();
+  const rig = new VoxelLightRig();
+  const mockHf = { height: () => 35 };
+
+  const opening = await buildVoxelOpeningLandmarksAsync(env, rig, mockHf);
+  assert.ok(opening.mesh instanceof THREE.Group);
+  assert.ok(opening.mesh.children.length >= 1);
+  assert.ok(opening.positions.kyotoTower instanceof THREE.Vector3);
+  assert.ok(opening.positions.heianTorii instanceof THREE.Vector3);
+  assert.ok(opening.positions.goldenPavilion instanceof THREE.Vector3);
+  assert.ok(opening.positions.kiyomizuHall instanceof THREE.Vector3);
+  assert.ok(opening.lights.length >= 6, 'expected landmark floodlights');
+  assert.equal(rig.lightCount, opening.lights.length, 'lights registered in VoxelLightRig');
+  for (const child of opening.mesh.children) {
+    assert.ok(child instanceof THREE.Mesh);
+    assert.ok(child.geometry.getAttribute('aVoxel'));
+    assert.ok(child.geometry.getAttribute('aColor'));
+    assertStrictCardinalNormals(child.geometry.getAttribute('normal').array, child.name);
+    child.geometry.dispose();
+  }
+
+  // Deferred builder with a synthetic extraPart
+  const extraBox = new THREE.BoxGeometry(8, 12, 6);
+  extraBox.translate(200, 41, -150);
+  const deferred = await buildVoxelDeferredLandmarksAsync(
+    env,
+    rig,
+    mockHf,
+    [{ geo: extraBox, color: [0.4, 0.35, 0.3], glow: 0.2 }],
+    1.25,
+  );
+  extraBox.dispose();
+  assert.ok(deferred.mesh instanceof THREE.Group);
+  assert.ok(deferred.mesh.children.length >= 1);
+  assert.equal(typeof deferred.setFadeStart, 'function');
+  deferred.setFadeStart(4.5);
+  for (const child of deferred.mesh.children) {
+    assert.ok(child instanceof THREE.Mesh);
+    assert.equal(child.material.uniforms.uFadeStart.value, 4.5);
+    child.geometry.dispose();
+  }
+
+  // Campus generator builder
+  const campus = finishSteps(buildVoxelCampusSteps(env, rig, mockHf));
+  assert.ok(campus.mesh instanceof THREE.Mesh);
+  assert.equal(campus.mesh.visible, false);
+  assert.ok(campus.mesh.geometry.getAttribute('position').count > 100);
+  assertStrictCardinalNormals(campus.mesh.geometry.getAttribute('normal').array, 'KUAS campus');
+  campus.mesh.geometry.dispose();
+  campus.mesh.material.dispose();
+});
+
+test('buildVoxelSacredLodSteps builds orthogonal near and far voxel LODs across all 7 SACRED kinds', () => {
+  const ground = () => 42;
+  const env = createEnv();
+  const rig = new VoxelLightRig();
+
+  const allKinds = Object.entries(SACRED);
+  const sites = [];
+
+  for (let idx = 0; idx < allKinds.length; idx++) {
+    const [name, kind] = allKinds[idx];
+    const isTorii = kind === SACRED.torii || kind === SACRED.toriiStone;
+    const isPagoda = kind === SACRED.pagoda;
+    const h = isPagoda ? 28 : isTorii ? 7.5 : 11;
+    const site = {
+      x: 100 + idx * 40,
+      z: -200,
+      w: isPagoda ? 9 : isTorii ? 8 : 18,
+      d: isPagoda ? 9 : isTorii ? 1.4 : 13,
+      angle: 0.45,
+      h,
+      kind,
+      seed: 0.37,
+    };
+    sites.push(site);
+
+    // Check individual local near & far meshes directly for strict cardinal normals & height bounds
+    const nearLocal = buildVoxelSacredLocal(site, 'full');
+    const farLocal = buildVoxelSacredLocal(site, 'far');
+    assertValidRawVoxelMesh(nearLocal, `sacred near ${name}`);
+    assertValidRawVoxelMesh(farLocal, `sacred far ${name}`);
+    assert.ok(nearLocal.bounds.min[1] < -1.5, `${name} near should have below-ground slope skirt`);
+    assert.ok(nearLocal.bounds.max[1] > h * 0.85, `${name} near should reach target height`);
+    assert.ok(farLocal.triangleCount < nearLocal.triangleCount, `${name} far LOD should cut triangles`);
+  }
+
+  const lod = finishSteps(buildVoxelSacredLodSteps(sites, ground, env, rig));
+  assert.ok(lod.group instanceof THREE.Group);
+  // All 7 sites sit inside one 1km block -> 1 near mesh + 1 far mesh
+  assert.equal(lod.group.children.length, 2);
+  const [nearMesh, farMesh] = lod.group.children;
+  assert.ok(nearMesh instanceof THREE.Mesh && farMesh instanceof THREE.Mesh);
+  assert.ok(nearMesh.geometry.getAttribute('aVoxel'));
+  assert.ok(farMesh.geometry.getAttribute('aVoxel'));
+  assertNoSlopedNormals(nearMesh.geometry.getAttribute('normal').array, 'sacred block near');
+  assertNoSlopedNormals(farMesh.geometry.getAttribute('normal').array, 'sacred block far');
+
+  // Far mesh should have significantly fewer triangles than near mesh
+  const nearTris = nearMesh.geometry.getIndex().count / 3;
+  const farTris = farMesh.geometry.getIndex().count / 3;
+  assert.ok(farTris < nearTris * 0.5, `expected farTris (${farTris}) < 50% of nearTris (${nearTris})`);
+
+  // updateLod toggles near when close, far when distant
+  assert.equal(nearMesh.visible, false);
+  assert.equal(farMesh.visible, true);
+  const switchedNear = lod.updateLod({ x: 200, y: 70, z: -200 }, { tier: 4, groundY: 42 });
+  assert.equal(switchedNear, true);
+  assert.equal(nearMesh.visible, true);
+  assert.equal(farMesh.visible, false);
+
+  const switchedFar = lod.updateLod({ x: 6500, y: 600, z: 6500 }, { tier: 4, groundY: 42 });
+  assert.equal(switchedFar, true);
+  assert.equal(nearMesh.visible, false);
+  assert.equal(farMesh.visible, true);
+
+  lod.dispose();
+  assert.equal(lod.group.children.length, 0);
+});
+
+test('voxelizeThreeObject separates Kyoto Station plaza, architectural facades, and translucent atrium matrix', () => {
+  const env = createEnv();
+  const rig = new VoxelLightRig();
+
+  // Build a multi-material mesh mimicking station-detail.ts (uStationFlags + uPlaza + uGroundY)
+  const boxA = new THREE.BoxGeometry(8, 12, 8);
+  const boxB = new THREE.BoxGeometry(8, 2, 8);
+  boxB.translate(16, 1, 0);
+  const boxC = new THREE.BoxGeometry(10, 8, 2);
+  boxC.translate(0, 14, 10);
+
+  const posA = boxA.getAttribute('position');
+  const posB = boxB.getAttribute('position');
+  const posC = boxC.getAttribute('position');
+  const totalVerts = posA.count + posB.count + posC.count;
+  const mergedPos = new Float32Array(totalVerts * 3);
+  mergedPos.set(posA.array, 0);
+  mergedPos.set(posB.array, posA.count * 3);
+  mergedPos.set(posC.array, (posA.count + posB.count) * 3);
+
+  const idxA = boxA.getIndex().array;
+  const idxB = boxB.getIndex().array;
+  const idxC = boxC.getIndex().array;
+  const mergedIdx = new Uint32Array(idxA.length + idxB.length + idxC.length);
+  mergedIdx.set(idxA, 0);
+  for (let i = 0; i < idxB.length; i++) mergedIdx[idxA.length + i] = idxB[i] + posA.count;
+  for (let i = 0; i < idxC.length; i++) mergedIdx[idxA.length + idxB.length + i] = idxC[i] + posA.count + posB.count;
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(mergedPos, 3));
+  geo.setIndex(new THREE.BufferAttribute(mergedIdx, 1));
+  geo.addGroup(0, idxA.length, 0);
+  geo.addGroup(idxA.length, idxB.length, 1);
+  geo.addGroup(idxA.length + idxB.length, idxC.length, 2);
+
+  const matDistrict = new THREE.ShaderMaterial({
+    uniforms: {
+      uGroundY: { value: 26 },
+      uStationFlags: { value: new THREE.Vector4(1, 0, 1, 1) },
+      uPlaza: { value: 0 },
+    },
+  });
+  const matPlazaGreen = new THREE.ShaderMaterial({
+    uniforms: {
+      uGroundY: { value: 26 },
+      uStationFlags: { value: new THREE.Vector4(0, 0, 0, 0) },
+      uPlaza: { value: 3 },
+    },
+  });
+  const matAtrium = new THREE.ShaderMaterial({
+    uniforms: {
+      uGroundY: { value: 26 },
+      uStationFlags: { value: new THREE.Vector4(0, 1, 0, 0) },
+      uPlaza: { value: 0 },
+    },
+  });
+
+  const src = new THREE.Mesh(geo, [matDistrict, matPlazaGreen, matAtrium]);
+  src.name = 'station';
+  const voxelGroup = voxelizeThreeObject(src, env, rig, 1.0, { name: 'voxel-kyoto-station-test' });
+  assert.equal(voxelGroup.children.length, 3, 'should split into plaza, facade, and atrium meshes');
+
+  const plazaMesh = voxelGroup.children.find((m) => m.name === 'voxel-station');
+  const facadeMesh = voxelGroup.children.find((m) => m.name === 'voxel-station-facade');
+  const atriumMesh = voxelGroup.children.find((m) => m.name === 'voxel-station-atrium');
+  assert.ok(plazaMesh instanceof THREE.Mesh, 'plaza mesh created');
+  assert.ok(facadeMesh instanceof THREE.Mesh, 'facade mesh created');
+  assert.ok(atriumMesh instanceof THREE.Mesh, 'atrium mesh created');
+
+  // Plaza green planter retains lush green RGB (not grey sidewalk)
+  const pCol = plazaMesh.geometry.getAttribute('aColor');
+  assert.ok(pCol.getY(0) > pCol.getX(0) && pCol.getY(0) > pCol.getZ(0), 'uPlaza=3 should be green');
+
+  // Facade uses dedicated window shader and casts shadows
+  assert.equal(facadeMesh.material.customProgramCacheKey(), 'voxel-station-facade');
+  assert.ok(facadeMesh.layers.isEnabled(1), 'facade casts shadows on SHADOW_LAYER');
+
+  // Atrium uses translucent steel-matrix glass shader and does not occlude sun shadow
+  assert.equal(atriumMesh.material.customProgramCacheKey(), 'voxel-station-atrium');
+  assert.equal(atriumMesh.material.transparent, true);
+  assert.equal(atriumMesh.layers.isEnabled(1), false, 'atrium glazing should not cast solid shadow');
+
+  for (const m of [plazaMesh, facadeMesh, atriumMesh]) {
+    assertStrictCardinalNormals(m.geometry.getAttribute('normal').array, m.name);
+    m.geometry.dispose();
+    m.material.dispose();
+  }
+  boxA.dispose();
+  boxB.dispose();
+  boxC.dispose();
+  geo.dispose();
+  matDistrict.dispose();
+  matPlazaGreen.dispose();
+  matAtrium.dispose();
+});

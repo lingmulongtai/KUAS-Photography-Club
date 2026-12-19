@@ -1,0 +1,1454 @@
+import * as THREE from 'three';
+import type { Env } from '../env.ts';
+import type { Heightfield } from '../heightfield.ts';
+import { LINE, type LineFeature } from '../lines-data.ts';
+import { hash1 } from '../util.ts';
+import { voxelMeshToGeometry } from './voxel-mesher.ts';
+import { VOXEL_PALETTE } from './voxel-palette.ts';
+import { VoxelLightRig, createVoxelMaterial } from './voxel-shader.ts';
+import type { LinearRGB, RawVoxelMesh } from './voxel-types.ts';
+
+/** Road widths in metres per GSI width rank (0..4), matching `roads.ts`. */
+export const VOXEL_ROAD_WIDTH = [3, 4.5, 9, 16, 24] as const;
+
+/** Spatial tile edge length in metres. */
+export const ROAD_TILE_SIZE = 400;
+
+/** Active camera visibility radius (point-to-tile-AABB distance) in metres. */
+export const ROAD_TILE_VISIBLE_RADIUS = 520;
+
+/** Maximum cached hidden tile geometries kept in memory during long flights. */
+const MAX_CACHED_ROAD_TILES = 64;
+
+/** Crosswalk zebra stripe dimensions matching Japanese road marking geometry. */
+export const CROSSWALK_BAR_WIDTH = 0.45;
+export const CROSSWALK_BAR_HEIGHT = 0.08;
+export const CROSSWALK_BAR_LENGTH = 2.8;
+export const CROSSWALK_BAR_SPACING = 0.90;
+
+/** Amber Japanese no-passing center median color (linear RGB, bloom-safe <= 0.80). */
+const LANE_AMBER_RGB: LinearRGB = [0.68, 0.43, 0.075];
+
+export type RoadHeightFn = (x: number, z: number, dx: number, dz: number) => number;
+export type HeightfieldRoadLike = Pick<Heightfield, 'height'>;
+
+export type HistoricCobbleZoneId =
+  | 'pontocho'
+  | 'hanamikoji-gion'
+  | 'kiyomizu-zaka'
+  | 'shijo-promenade'
+  | 'sanjo-teramachi';
+
+interface CobbleZoneBox {
+  readonly id: HistoricCobbleZoneId;
+  readonly minX: number;
+  readonly minZ: number;
+  readonly maxX: number;
+  readonly maxZ: number;
+}
+
+/**
+ * Historic Kyoto stone-paved (`石畳`) street & promenade districts in local Kyoto metres
+ * (origin at Shijo-Karasuma; verified against `gion-streetscape.ts`, `kawaramachi-facades.ts`, `bridges.ts`, `spots.ts`).
+ */
+export const HISTORIC_COBBLE_ZONES: readonly CobbleZoneBox[] = [
+  // Pontocho & Kiyamachi-dori lantern alleys between Sanjo and Shijo west of Kamo River
+  { id: 'pontocho', minX: 945, minZ: -635, maxX: 1068, maxZ: 15 },
+  // Gion, Hanamikoji-dori, Gion Shinbashi & Shirakawa historic machiya district
+  { id: 'hanamikoji-gion', minX: 1145, minZ: -265, maxX: 1685, maxZ: 325 },
+  // Kiyomizu-zaka, Sannenzaka (産寧坂), Ninenzaka (二年坂) & Yasaka-dori pagoda approach
+  { id: 'kiyomizu-zaka', minX: 1515, minZ: 315, maxX: 2325, maxZ: 1085 },
+  // Shijo-dori historic shopping promenade (Karasuma -> Kawaramachi -> Gion Yasaka)
+  { id: 'shijo-promenade', minX: -80, minZ: -95, maxX: 1650, maxZ: 68 },
+  // Sanjo-dori historic brick/stone street & Teramachi / Shinkyogoku shopping arcades
+  { id: 'sanjo-teramachi', minX: -60, minZ: -670, maxX: 1260, maxZ: -525 },
+] as const;
+
+/** Check whether `(x, z)` lies inside one of Kyoto's historic stone-paving (`石畳`) zones. */
+export function getHistoricCobbleZone(x: number, z: number): HistoricCobbleZoneId | null {
+  for (let i = 0; i < HISTORIC_COBBLE_ZONES.length; i++) {
+    const zBox = HISTORIC_COBBLE_ZONES[i];
+    if (x >= zBox.minX && x <= zBox.maxX && z >= zBox.minZ && z <= zBox.maxZ) {
+      return zBox.id;
+    }
+  }
+  // Teramachi / Shinkyogoku N-S connector arcade between Sanjo and Shijo
+  if (x >= 555 && x <= 825 && z >= -530 && z <= 40) {
+    return 'sanjo-teramachi';
+  }
+  return null;
+}
+
+export function isHistoricCobbleZone(x: number, z: number): boolean {
+  return getHistoricCobbleZone(x, z) !== null;
+}
+
+export interface RoadIntersectionArm {
+  /** Outward unit direction `(ux, uz)` away from the junction center. */
+  ux: number;
+  uz: number;
+  rank: number;
+  width: number;
+  /** Setback distance from `(x, z)` to the center of the crosswalk zebra band in metres. */
+  setback: number;
+  /** Crosswalk center in world XZ metres. */
+  crosswalkX: number;
+  crosswalkZ: number;
+  /** Number of 0.45 m raised zebra bars placed across this arm. */
+  barCount: number;
+}
+
+export interface RoadIntersection {
+  x: number;
+  z: number;
+  /** Radius around `(x, z)` cleared of curbs and lane dashes so cross-traffic & crosswalks stay unobstructed. */
+  clearRadius: number;
+  arms: RoadIntersectionArm[];
+}
+
+interface RawRoadSeg {
+  featureIdx: number;
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  ux: number;
+  uz: number;
+  len: number;
+  rank: number;
+  width: number;
+}
+
+interface CandidateArm {
+  ux: number;
+  uz: number;
+  rank: number;
+  width: number;
+}
+
+interface CandidateNode {
+  x: number;
+  z: number;
+  arms: CandidateArm[];
+}
+
+function evalRoadSurfaceY(
+  hf: HeightfieldRoadLike,
+  roadHeight: RoadHeightFn | undefined,
+  x: number,
+  z: number,
+  ux: number,
+  uz: number,
+): { y: number; elevated: boolean } {
+  const g = hf.height(x, z);
+  const base = Number.isFinite(g) ? g : 0;
+  if (!roadHeight) return { y: base, elevated: false };
+  const rh = roadHeight(x, z, ux, uz);
+  if (Number.isFinite(rh) && rh > base + 0.05) {
+    return { y: rh, elevated: rh > base + 1.15 };
+  }
+  return { y: base, elevated: false };
+}
+
+/**
+ * Automatically detect major at-grade road intersections (`LINE.road`, `rank >= 2`, non-motorway)
+ * supporting shared-endpoint nodes, interior T-junction vertices, and crossing road segments.
+ */
+export function detectRoadIntersections(
+  lines: readonly LineFeature[],
+  hf: HeightfieldRoadLike,
+  roadHeight?: RoadHeightFn,
+): RoadIntersection[] {
+  const majorSegs: RawRoadSeg[] = [];
+
+  for (let fIdx = 0; fIdx < lines.length; fIdx++) {
+    const f = lines[fIdx];
+    if (f.kind !== LINE.road) continue;
+    const rank = f.attr & 15;
+    if (rank < 2 || rank >= VOXEL_ROAD_WIDTH.length) continue;
+    const motorway = (f.attr >> 4) === 3;
+    if (motorway) continue;
+
+    const width = VOXEL_ROAD_WIDTH[rank];
+    const pts = f.pts;
+    for (let i = 0; i < pts.length - 2; i += 2) {
+      const ax = pts[i];
+      const az = pts[i + 1];
+      const bx = pts[i + 2];
+      const bz = pts[i + 3];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len = Math.hypot(dx, dz);
+      if (len < 1.0) continue;
+      majorSegs.push({
+        featureIdx: fIdx,
+        ax,
+        az,
+        bx,
+        bz,
+        ux: dx / len,
+        uz: dz / len,
+        len,
+        rank,
+        width,
+      });
+    }
+  }
+
+  if (majorSegs.length === 0) return [];
+
+  // Spatial grid hash (`32 m` cells) for fast O(N) segment-vertex and segment-segment intersection finding
+  const cellSize = 32;
+  const grid = new Map<string, number[]>();
+  for (let i = 0; i < majorSegs.length; i++) {
+    const s = majorSegs[i];
+    const pad = 2.0;
+    const x0 = Math.floor((Math.min(s.ax, s.bx) - pad) / cellSize);
+    const x1 = Math.floor((Math.max(s.ax, s.bx) + pad) / cellSize);
+    const z0 = Math.floor((Math.min(s.az, s.bz) - pad) / cellSize);
+    const z1 = Math.floor((Math.max(s.az, s.bz) + pad) / cellSize);
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        const key = `${cx},${cz}`;
+        let bucket = grid.get(key);
+        if (!bucket) {
+          bucket = [];
+          grid.set(key, bucket);
+        }
+        bucket.push(i);
+      }
+    }
+  }
+
+  const candidates: CandidateNode[] = [];
+  const addArmsForSegAt = (arms: CandidateArm[], s: RawRoadSeg, tParam: number) => {
+    const epsT = Math.min(0.18, 2.2 / s.len);
+    if (tParam <= 1 - epsT) {
+      arms.push({ ux: s.ux, uz: s.uz, rank: s.rank, width: s.width });
+    }
+    if (tParam >= epsT) {
+      arms.push({ ux: -s.ux, uz: -s.uz, rank: s.rank, width: s.width });
+    }
+  };
+
+  const testedPairs = new Set<number>();
+  const stridePair = majorSegs.length + 1;
+
+  for (const bucket of grid.values()) {
+    for (let a = 0; a < bucket.length; a++) {
+      const idxA = bucket[a];
+      const sA = majorSegs[idxA];
+      for (let b = a + 1; b < bucket.length; b++) {
+        const idxB = bucket[b];
+        const sB = majorSegs[idxB];
+        const lo = idxA < idxB ? idxA : idxB;
+        const hi = idxA < idxB ? idxB : idxA;
+        const pairKey = lo * stridePair + hi;
+        if (testedPairs.has(pairKey)) continue;
+        testedPairs.add(pairKey);
+
+        // Skip adjacent segments of the same polyline that merely bend smoothly
+        const crossDir = sA.ux * sB.uz - sA.uz * sB.ux;
+        const absSin = Math.abs(crossDir);
+        if (sA.featureIdx === sB.featureIdx) {
+          const shareEnd =
+            Math.hypot(sA.ax - sB.bx, sA.az - sB.bz) < 0.5 ||
+            Math.hypot(sA.bx - sB.ax, sA.bz - sB.az) < 0.5;
+          if (shareEnd) continue;
+        }
+
+        // Fast AABB reject with 1.8 m node snap tolerance
+        if (
+          Math.max(sA.ax, sA.bx) + 1.8 < Math.min(sB.ax, sB.bx) ||
+          Math.max(sB.ax, sB.bx) + 1.8 < Math.min(sA.ax, sA.bx) ||
+          Math.max(sA.az, sA.bz) + 1.8 < Math.min(sB.az, sB.bz) ||
+          Math.max(sB.az, sB.bz) + 1.8 < Math.min(sA.az, sA.bz)
+        ) {
+          continue;
+        }
+
+        let hitX = NaN;
+        let hitZ = NaN;
+        let tA = 0;
+        let tB = 0;
+
+        // 1. Exact 2D segment-segment crossing when non-parallel
+        const dAx = sA.bx - sA.ax;
+        const dAz = sA.bz - sA.az;
+        const dBx = sB.bx - sB.ax;
+        const dBz = sB.bz - sB.az;
+        const denom = dAx * dBz - dAz * dBx;
+
+        if (Math.abs(denom) > 1e-6 && absSin >= 0.36) {
+          const rx = sB.ax - sA.ax;
+          const rz = sB.az - sA.az;
+          const t = (rx * dBz - rz * dBx) / denom;
+          const u = (rx * dAz - rz * dAx) / denom;
+          const tolA = 1.6 / sA.len;
+          const tolB = 1.6 / sB.len;
+          if (t >= -tolA && t <= 1 + tolA && u >= -tolB && u <= 1 + tolB) {
+            tA = Math.max(0, Math.min(1, t));
+            tB = Math.max(0, Math.min(1, u));
+            hitX = 0.5 * (sA.ax + dAx * tA + sB.ax + dBx * tB);
+            hitZ = 0.5 * (sA.az + dAz * tA + sB.az + dBz * tB);
+          }
+        }
+
+        // 2. Fallback endpoint-to-segment proximity for T-junctions & split polyline nodes
+        if (Number.isNaN(hitX) && absSin >= 0.32) {
+          const endpoints: readonly [number, number, number, boolean][] = [
+            [sA.ax, sA.az, 0, true],
+            [sA.bx, sA.bz, 1, true],
+            [sB.ax, sB.az, 0, false],
+            [sB.bx, sB.bz, 1, false],
+          ];
+          for (let e = 0; e < endpoints.length; e++) {
+            const [px, pz, endParam, fromA] = endpoints[e];
+            const other = fromA ? sB : sA;
+            const odx = other.bx - other.ax;
+            const odz = other.bz - other.az;
+            const proj = Math.max(0, Math.min(1, ((px - other.ax) * odx + (pz - other.az) * odz) / (other.len * other.len)));
+            const qx = other.ax + odx * proj;
+            const qz = other.az + odz * proj;
+            if (Math.hypot(px - qx, pz - qz) <= 1.65) {
+              hitX = 0.5 * (px + qx);
+              hitZ = 0.5 * (pz + qz);
+              tA = fromA ? endParam : proj;
+              tB = fromA ? proj : endParam;
+              break;
+            }
+          }
+        }
+
+        if (Number.isNaN(hitX)) continue;
+
+        // Verify at-grade (exclude overpasses / bridges crossing high above lower roads)
+        const surfA = evalRoadSurfaceY(hf, roadHeight, hitX, hitZ, sA.ux, sA.uz);
+        const surfB = evalRoadSurfaceY(hf, roadHeight, hitX, hitZ, sB.ux, sB.uz);
+        if (surfA.elevated || surfB.elevated || Math.abs(surfA.y - surfB.y) > 2.0) continue;
+
+        const arms: CandidateArm[] = [];
+        addArmsForSegAt(arms, sA, tA);
+        addArmsForSegAt(arms, sB, tB);
+        candidates.push({ x: hitX, z: hitZ, arms });
+      }
+    }
+  }
+
+  if (candidates.length === 0) return [];
+
+  // Cluster nearby candidate nodes within 15 m so multi-segment intersections coalesce cleanly
+  const mergeRadius = 15;
+  const clusterCell = 16;
+  const clusterGrid = new Map<string, number[]>();
+  const clusters: { sumX: number; sumZ: number; count: number; arms: CandidateArm[] }[] = [];
+
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    const gx = Math.floor(c.x / clusterCell);
+    const gz = Math.floor(c.z / clusterCell);
+    let matched = -1;
+    let bestD2 = mergeRadius * mergeRadius;
+
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const list = clusterGrid.get(`${gx + dx},${gz + dz}`);
+        if (!list) continue;
+        for (let k = 0; k < list.length; k++) {
+          const cid = list[k];
+          const cl = clusters[cid];
+          const cx = cl.sumX / cl.count;
+          const cz = cl.sumZ / cl.count;
+          const d2 = (c.x - cx) ** 2 + (c.z - cz) ** 2;
+          if (d2 <= bestD2) {
+            bestD2 = d2;
+            matched = cid;
+          }
+        }
+      }
+    }
+
+    if (matched >= 0) {
+      const cl = clusters[matched];
+      cl.sumX += c.x;
+      cl.sumZ += c.z;
+      cl.count++;
+      for (let a = 0; a < c.arms.length; a++) cl.arms.push(c.arms[a]);
+    } else {
+      const id = clusters.length;
+      clusters.push({ sumX: c.x, sumZ: c.z, count: 1, arms: c.arms.slice() });
+      const key = `${gx},${gz}`;
+      let list = clusterGrid.get(key);
+      if (!list) {
+        list = [];
+        clusterGrid.set(key, list);
+      }
+      list.push(id);
+    }
+  }
+
+  // Deduplicate arms per cluster and compute crosswalk placements
+  const intersections: RoadIntersection[] = [];
+  for (let i = 0; i < clusters.length; i++) {
+    const cl = clusters[i];
+    const jx = cl.sumX / cl.count;
+    const jz = cl.sumZ / cl.count;
+
+    const mergedArms: CandidateArm[] = [];
+    for (let a = 0; a < cl.arms.length; a++) {
+      const arm = cl.arms[a];
+      let existing: CandidateArm | null = null;
+      for (let m = 0; m < mergedArms.length; m++) {
+        if (mergedArms[m].ux * arm.ux + mergedArms[m].uz * arm.uz > 0.84) {
+          existing = mergedArms[m];
+          break;
+        }
+      }
+      if (!existing) {
+        mergedArms.push({ ...arm });
+      } else if (arm.rank > existing.rank) {
+        existing.rank = arm.rank;
+        existing.width = arm.width;
+      }
+    }
+
+    // Require >= 3 distinct arms (T-junction or 4-way crossroad) with a genuine transverse crossing
+    if (mergedArms.length < 3) continue;
+    let hasTransverse = false;
+    for (let a = 0; a < mergedArms.length && !hasTransverse; a++) {
+      for (let b = a + 1; b < mergedArms.length; b++) {
+        if (Math.abs(mergedArms[a].ux * mergedArms[b].ux + mergedArms[a].uz * mergedArms[b].uz) < 0.72) {
+          hasTransverse = true;
+          break;
+        }
+      }
+    }
+    if (!hasTransverse) continue;
+
+    let maxWidth = 9;
+    const finalArms: RoadIntersectionArm[] = [];
+    for (let a = 0; a < mergedArms.length; a++) {
+      const arm = mergedArms[a];
+      if (arm.width > maxWidth) maxWidth = arm.width;
+
+      let maxCrossHalf = arm.width * 0.5;
+      for (let b = 0; b < mergedArms.length; b++) {
+        if (a === b) continue;
+        const dot = Math.abs(arm.ux * mergedArms[b].ux + arm.uz * mergedArms[b].uz);
+        if (dot < 0.82) {
+          maxCrossHalf = Math.max(maxCrossHalf, mergedArms[b].width * 0.5);
+        }
+      }
+      const setback = maxCrossHalf + 2.5;
+      const crosswalkX = jx + arm.ux * setback;
+      const crosswalkZ = jz + arm.uz * setback;
+
+      // Skip arms that step directly onto an elevated bridge span
+      const armSurf = evalRoadSurfaceY(hf, roadHeight, crosswalkX, crosswalkZ, arm.ux, arm.uz);
+      if (armSurf.elevated) continue;
+
+      const usableWidth = Math.max(3.6, arm.width - 1.2);
+      const barCount = Math.max(4, Math.floor(usableWidth / CROSSWALK_BAR_SPACING));
+      finalArms.push({
+        ux: arm.ux,
+        uz: arm.uz,
+        rank: arm.rank,
+        width: arm.width,
+        setback,
+        crosswalkX,
+        crosswalkZ,
+        barCount,
+      });
+    }
+
+    if (finalArms.length < 2) continue;
+
+    const maxSetback = Math.max(...finalArms.map((a) => a.setback));
+    intersections.push({
+      x: jx,
+      z: jz,
+      clearRadius: Math.max(maxWidth * 0.5 + 1.5, maxSetback + CROSSWALK_BAR_LENGTH * 0.5 + 1.4),
+      arms: finalArms,
+    });
+  }
+
+  return intersections;
+}
+
+interface RoadSpanRecord {
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  mx: number;
+  mz: number;
+  ux: number;
+  uz: number;
+  len: number;
+  rank: number;
+  width: number;
+  cobbleZone: HistoricCobbleZoneId | null;
+  alongOffset: number;
+}
+
+interface MinorNodePoint {
+  x: number;
+  z: number;
+  radius: number;
+}
+
+interface RoadTileData {
+  tx: number;
+  tz: number;
+  minX: number;
+  minZ: number;
+  maxX: number;
+  maxZ: number;
+  spans: RoadSpanRecord[];
+  crosswalkArms: { junctionX: number; junctionZ: number; arm: RoadIntersectionArm }[];
+  junctionPads: RoadIntersection[];
+  mesh: THREE.Mesh | null;
+  triangleCount: number;
+}
+
+interface BoxCollector {
+  positions: number[];
+  normals: number[];
+  colors: number[];
+  voxels: number[];
+  indices: number[];
+  quadCount: number;
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+}
+
+function createBoxCollector(): BoxCollector {
+  return {
+    positions: [],
+    normals: [],
+    colors: [],
+    voxels: [],
+    indices: [],
+    quadCount: 0,
+    minX: Infinity,
+    minY: Infinity,
+    minZ: Infinity,
+    maxX: -Infinity,
+    maxY: -Infinity,
+    maxZ: -Infinity,
+  };
+}
+
+/**
+ * Emit a clean flat-topped 5-face extruded orthogonal 3D voxel prism (`+Y` top + 4 vertical sides).
+ * All normals are strictly unit-length and mutually orthogonal (`(0,1,0)`, `(±ux,0,±uz)`, `(±uz,0,∓ux)`),
+ * wound strictly counter-clockwise outward in Three.js right-handed coordinates.
+ */
+function emitExtrudedBox(
+  out: BoxCollector,
+  cx: number,
+  cz: number,
+  ux: number,
+  uz: number,
+  halfWidth: number,
+  halfLength: number,
+  y0: number,
+  y1: number,
+  topRgb: LinearRGB,
+  sideRgb: LinearRGB,
+  voxelScale: number,
+  aoBot = 0.78,
+  emit = 0,
+): void {
+  if (y1 <= y0 + 1e-4 || halfWidth <= 1e-4 || halfLength <= 1e-4) return;
+
+  // Rightward unit vector R = (uz, 0, -ux) forms right-handed basis (R, Y_up, U) with det = +1
+  const rx = uz;
+  const rz = -ux;
+
+  const rHx = rx * halfWidth;
+  const rHz = rz * halfWidth;
+  const uHx = ux * halfLength;
+  const uHz = uz * halfLength;
+
+  // 4 horizontal corners: NW (-R, -U), SW (-R, +U), SE (+R, +U), NE (+R, -U)
+  const nwX = cx - rHx - uHx;
+  const nwZ = cz - rHz - uHz;
+  const swX = cx - rHx + uHx;
+  const swZ = cz - rHz + uHz;
+  const seX = cx + rHx + uHx;
+  const seZ = cz + rHz + uHz;
+  const neX = cx + rHx - uHx;
+  const neZ = cz + rHz - uHz;
+
+  const invS = 1 / Math.max(0.05, voxelScale);
+  const wU = (halfWidth * 2) * invS;
+  const lV = (halfLength * 2) * invS;
+  const hV = (y1 - y0) * invS;
+  // World-anchored UV offset so adjacent slabs carry continuous MagicaVoxel micro-seams
+  const uBase = ((cx * rx + cz * rz) - halfWidth) * invS;
+  const vBase = ((cx * ux + cz * uz) - halfLength) * invS;
+  const yBase = y0 * invS;
+
+  const pushFace = (
+    p0x: number, p0y: number, p0z: number, u0: number, v0: number, a0: number,
+    p1x: number, p1y: number, p1z: number, u1: number, v1: number, a1: number,
+    p2x: number, p2y: number, p2z: number, u2: number, v2: number, a2: number,
+    p3x: number, p3y: number, p3z: number, u3: number, v3: number, a3: number,
+    nx: number, ny: number, nz: number,
+    rgb: LinearRGB,
+  ) => {
+    const base = out.positions.length / 3;
+    out.positions.push(p0x, p0y, p0z, p1x, p1y, p1z, p2x, p2y, p2z, p3x, p3y, p3z);
+    out.normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
+    out.colors.push(
+      rgb[0], rgb[1], rgb[2],
+      rgb[0], rgb[1], rgb[2],
+      rgb[0], rgb[1], rgb[2],
+      rgb[0], rgb[1], rgb[2],
+    );
+    out.voxels.push(u0, v0, a0, emit, u1, v1, a1, emit, u2, v2, a2, emit, u3, v3, a3, emit);
+    out.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    out.quadCount++;
+  };
+
+  // 1. Top face (+Y): NW -> SW -> SE -> NE
+  pushFace(
+    nwX, y1, nwZ, uBase, vBase, 1.0,
+    swX, y1, swZ, uBase, vBase + lV, 1.0,
+    seX, y1, seZ, uBase + wU, vBase + lV, 1.0,
+    neX, y1, neZ, uBase + wU, vBase, 1.0,
+    0, 1, 0,
+    topRgb,
+  );
+
+  // 2. Front face (+U): SW(y0) -> SE(y0) -> SE(y1) -> SW(y1)
+  pushFace(
+    swX, y0, swZ, uBase, yBase, aoBot,
+    seX, y0, seZ, uBase + wU, yBase, aoBot,
+    seX, y1, seZ, uBase + wU, yBase + hV, 1.0,
+    swX, y1, swZ, uBase, yBase + hV, 1.0,
+    ux, 0, uz,
+    sideRgb,
+  );
+
+  // 3. Back face (-U): NE(y0) -> NW(y0) -> NW(y1) -> NE(y1)
+  pushFace(
+    neX, y0, neZ, uBase + wU, yBase, aoBot,
+    nwX, y0, nwZ, uBase, yBase, aoBot,
+    nwX, y1, nwZ, uBase, yBase + hV, 1.0,
+    neX, y1, neZ, uBase + wU, yBase + hV, 1.0,
+    -ux, 0, -uz,
+    sideRgb,
+  );
+
+  // 4. Right face (+R): SE(y0) -> NE(y0) -> NE(y1) -> SE(y1)
+  pushFace(
+    seX, y0, seZ, vBase + lV, yBase, aoBot,
+    neX, y0, neZ, vBase, yBase, aoBot,
+    neX, y1, neZ, vBase, yBase + hV, 1.0,
+    seX, y1, seZ, vBase + lV, yBase + hV, 1.0,
+    rx, 0, rz,
+    sideRgb,
+  );
+
+  // 5. Left face (-R): NW(y0) -> SW(y0) -> SW(y1) -> NW(y1)
+  pushFace(
+    nwX, y0, nwZ, vBase, yBase, aoBot,
+    swX, y0, swZ, vBase + lV, yBase, aoBot,
+    swX, y1, swZ, vBase + lV, yBase + hV, 1.0,
+    nwX, y1, nwZ, vBase, yBase + hV, 1.0,
+    -rx, 0, -rz,
+    sideRgb,
+  );
+
+  const minBx = Math.min(nwX, swX, seX, neX);
+  const maxBx = Math.max(nwX, swX, seX, neX);
+  const minBz = Math.min(nwZ, swZ, seZ, neZ);
+  const maxBz = Math.max(nwZ, swZ, seZ, neZ);
+  if (minBx < out.minX) out.minX = minBx;
+  if (y0 < out.minY) out.minY = y0;
+  if (minBz < out.minZ) out.minZ = minBz;
+  if (maxBx > out.maxX) out.maxX = maxBx;
+  if (y1 > out.maxY) out.maxY = y1;
+  if (maxBz > out.maxZ) out.maxZ = maxBz;
+}
+
+function finalizeCollector(out: BoxCollector): RawVoxelMesh {
+  if (out.quadCount === 0) {
+    return {
+      positions: new Float32Array(0),
+      normals: new Float32Array(0),
+      colors: new Float32Array(0),
+      voxels: new Float32Array(0),
+      indices: new Uint32Array(0),
+      voxelCount: 0,
+      quadCount: 0,
+      triangleCount: 0,
+      bounds: { min: [0, 0, 0], max: [0, 0, 0] },
+    };
+  }
+  return {
+    positions: new Float32Array(out.positions),
+    normals: new Float32Array(out.normals),
+    colors: new Float32Array(out.colors),
+    voxels: new Float32Array(out.voxels),
+    indices: new Uint32Array(out.indices),
+    voxelCount: Math.round(out.quadCount / 5),
+    quadCount: out.quadCount,
+    triangleCount: out.quadCount * 2,
+    bounds: {
+      min: [out.minX, out.minY, out.minZ],
+      max: [out.maxX, out.maxY, out.maxZ],
+    },
+  };
+}
+
+/** Sample conservative maximum ground/bridge elevation across a box footprint so flat-topped blocks never dip into slopes. */
+function maxFootprintGroundY(
+  hf: HeightfieldRoadLike,
+  roadHeight: RoadHeightFn | undefined,
+  cx: number,
+  cz: number,
+  ux: number,
+  uz: number,
+  hw: number,
+  hl: number,
+): number {
+  const rx = uz;
+  const rz = -ux;
+  const s0 = evalRoadSurfaceY(hf, roadHeight, cx, cz, ux, uz).y;
+  const s1 = evalRoadSurfaceY(hf, roadHeight, cx - rx * hw - ux * hl, cz - rz * hw - uz * hl, ux, uz).y;
+  const s2 = evalRoadSurfaceY(hf, roadHeight, cx - rx * hw + ux * hl, cz - rz * hw + uz * hl, ux, uz).y;
+  const s3 = evalRoadSurfaceY(hf, roadHeight, cx + rx * hw + ux * hl, cz + rz * hw + uz * hl, ux, uz).y;
+  const s4 = evalRoadSurfaceY(hf, roadHeight, cx + rx * hw - ux * hl, cz + rz * hw - uz * hl, ux, uz).y;
+  return Math.max(s0, s1, s2, s3, s4);
+}
+
+/**
+ * Build the 3D extruded voxel road geometry (`RawVoxelMesh`) for a single 400 m spatial tile:
+ * 1. Raised 3D white crosswalk zebra bars (`0.45 m x 0.06 m x 2.8 m`, spaced `0.90 m`, `VOXEL_PALETTE.crosswalk`)
+ * 2. Raised 3D dashed white & amber lane markings (`+0.05 m`, `VOXEL_PALETTE.laneMark`)
+ * 3. Raised 3D stone curbs & sidewalks (`+0.15 m`, `VOXEL_PALETTE.curbTop` / `curbShade` / `sidewalkTile`)
+ * 4. 3-tone stone cobble paving blocks (`VOXEL_PALETTE.cobble`) in historic Kyoto zones
+ */
+function buildRoadTileGeometry(
+  tile: RoadTileData,
+  hf: HeightfieldRoadLike,
+  roadHeight: RoadHeightFn | undefined,
+  isInsideJunction: (x: number, z: number, extraMargin?: number) => boolean,
+  isNearCrossStreet: (x: number, z: number) => boolean,
+): RawVoxelMesh {
+  const out = createBoxCollector();
+
+  // Base clearance keeps every bottom vertex >= +0.05 m above ground and every road deck top >= +0.135 m
+  // (strictly clearing both smooth base terrain and Ring 0's +0.12 m terraced voxel treads with zero z-fighting).
+  const PLINTH_BASE_OFFSET = 0.05;
+  const DECK_TOP_OFFSET = 0.135;
+
+  // 1. Junction asphalt pads & Raised 3D White Crosswalk Stripes (`横断歩道`)
+  for (let p = 0; p < tile.junctionPads.length; p++) {
+    const j = tile.junctionPads[p];
+    const maxW = Math.max(...j.arms.map((a) => a.width));
+    const padHalf = maxW * 0.5 + 1.2;
+    const primary = j.arms[0];
+    const gMax = maxFootprintGroundY(hf, roadHeight, j.x, j.z, primary.ux, primary.uz, padHalf, padHalf);
+    emitExtrudedBox(
+      out,
+      j.x,
+      j.z,
+      primary.ux,
+      primary.uz,
+      padHalf,
+      padHalf,
+      gMax + PLINTH_BASE_OFFSET,
+      gMax + DECK_TOP_OFFSET,
+      VOXEL_PALETTE.asphalt,
+      VOXEL_PALETTE.asphaltWet,
+      1.0,
+      0.85,
+    );
+  }
+
+  for (let c = 0; c < tile.crosswalkArms.length; c++) {
+    const { arm } = tile.crosswalkArms[c];
+    const rx = arm.uz;
+    const rz = -arm.ux;
+    const apronHalfW = arm.width * 0.5;
+    const apronHalfL = CROSSWALK_BAR_LENGTH * 0.5 + 1.6;
+    const gApron = maxFootprintGroundY(
+      hf,
+      roadHeight,
+      arm.crosswalkX,
+      arm.crosswalkZ,
+      arm.ux,
+      arm.uz,
+      apronHalfW,
+      apronHalfL,
+    );
+    const deckTopY = gApron + DECK_TOP_OFFSET;
+
+    // Dark voxel asphalt crosswalk apron so white zebra bars always sit on crisp dark asphalt
+    emitExtrudedBox(
+      out,
+      arm.crosswalkX,
+      arm.crosswalkZ,
+      arm.ux,
+      arm.uz,
+      apronHalfW,
+      apronHalfL,
+      gApron + PLINTH_BASE_OFFSET,
+      deckTopY,
+      VOXEL_PALETTE.asphalt,
+      VOXEL_PALETTE.asphaltWet,
+      1.0,
+      0.85,
+    );
+
+    // Parallel raised 3D white zebra bars (0.45 m x 0.06 m x 2.8 m, spaced 0.90 m)
+    const barHalfW = CROSSWALK_BAR_WIDTH * 0.5;
+    const barHalfL = CROSSWALK_BAR_LENGTH * 0.5;
+    for (let k = 0; k < arm.barCount; k++) {
+      const acrossOffset = (k - (arm.barCount - 1) * 0.5) * CROSSWALK_BAR_SPACING;
+      const bx = arm.crosswalkX + rx * acrossOffset;
+      const bz = arm.crosswalkZ + rz * acrossOffset;
+      const gBar = maxFootprintGroundY(hf, roadHeight, bx, bz, arm.ux, arm.uz, barHalfW, barHalfL);
+      const barBaseY = Math.max(deckTopY, gBar + DECK_TOP_OFFSET);
+      emitExtrudedBox(
+        out,
+        bx,
+        bz,
+        arm.ux,
+        arm.uz,
+        barHalfW,
+        barHalfL,
+        barBaseY,
+        barBaseY + CROSSWALK_BAR_HEIGHT,
+        VOXEL_PALETTE.crosswalk,
+        VOXEL_PALETTE.laneMark,
+        0.45,
+        0.76,
+        0.18,
+      );
+    }
+
+    // Crisp raised vehicle stop-bar (`停止線`, +0.05 m) on the left-hand approaching lane(s) before the crosswalk
+    const stopX = arm.crosswalkX + arm.ux * (barHalfL + 1.45) + rx * (arm.width * 0.22);
+    const stopZ = arm.crosswalkZ + arm.uz * (barHalfL + 1.45) + rz * (arm.width * 0.22);
+    const stopHalfW = Math.max(1.2, arm.width * 0.22 - 0.35);
+    const gStop = maxFootprintGroundY(hf, roadHeight, stopX, stopZ, arm.ux, arm.uz, stopHalfW, 0.20);
+    const stopBaseY = Math.max(deckTopY, gStop + DECK_TOP_OFFSET);
+    emitExtrudedBox(
+      out,
+      stopX,
+      stopZ,
+      arm.ux,
+      arm.uz,
+      stopHalfW,
+      0.20,
+      stopBaseY,
+      stopBaseY + 0.05,
+      VOXEL_PALETTE.crosswalk,
+      VOXEL_PALETTE.laneMark,
+      0.45,
+      0.80,
+    );
+  }
+
+  // 2. Road Decks, 3D Stone Paving (`石畳`), Curbs & Sidewalks (`縁石・歩道`), and Lane Markings (`白線・中央線`)
+  for (let s = 0; s < tile.spans.length; s++) {
+    const sp = tile.spans[s];
+    const rx = sp.uz;
+    const rz = -sp.ux;
+    const halfW = sp.width * 0.5;
+    const halfL = sp.len * 0.5;
+    const inJunction = isInsideJunction(sp.mx, sp.mz, 0.5);
+    const surfMid = evalRoadSurfaceY(hf, roadHeight, sp.mx, sp.mz, sp.ux, sp.uz);
+
+    const gSpan = maxFootprintGroundY(hf, roadHeight, sp.mx, sp.mz, sp.ux, sp.uz, halfW + 1.6, halfL);
+    const baseY = gSpan + PLINTH_BASE_OFFSET;
+    const deckY = gSpan + DECK_TOP_OFFSET;
+
+    const fullCobbleStreet = sp.cobbleZone !== null && sp.rank <= 2;
+    const avenueWithCobblePromenade = sp.cobbleZone !== null && sp.rank >= 3;
+
+    if (fullCobbleStreet) {
+      // Charming 3-tone staggered 3D stone cobble paving blocks (`石畳`) across historic Kyoto alleys & slopes
+      emitExtrudedBox(
+        out,
+        sp.mx,
+        sp.mz,
+        sp.ux,
+        sp.uz,
+        halfW,
+        halfL,
+        baseY,
+        deckY,
+        VOXEL_PALETTE.cobble[2],
+        VOXEL_PALETTE.curbShade,
+        0.5,
+        0.82,
+      );
+
+      const cols = Math.max(2, Math.min(3, Math.round(sp.width / 2.6)));
+      const rows = Math.max(2, Math.round(sp.len / 3.6));
+      const colW = sp.width / cols;
+      const rowL = sp.len / rows;
+
+      for (let rIdx = 0; rIdx < rows; rIdx++) {
+        const localAlong = -halfL + (rIdx + 0.5) * rowL;
+        const stagger = (rIdx & 1) === 1 ? 0.18 * colW : -0.18 * colW;
+        for (let cIdx = 0; cIdx < cols; cIdx++) {
+          const rawAcross = -halfW + (cIdx + 0.5) * colW + stagger;
+          const clampedAcross = Math.max(-halfW + colW * 0.42, Math.min(halfW - colW * 0.42, rawAcross));
+          const px = sp.mx + sp.ux * localAlong + rx * clampedAcross;
+          const pz = sp.mz + sp.uz * localAlong + rz * clampedAcross;
+          const seed = hash1(((Math.round(px * 2) * 73856093) ^ (Math.round(pz * 2) * 19349663)) | 0);
+          const toneIdx = seed < 0.36 ? 0 : seed < 0.74 ? 1 : 2;
+          const relief = 0.032 + (toneIdx === 0 ? 0.024 : toneIdx === 1 ? 0.012 : 0.0);
+          const cobbleRgb = VOXEL_PALETTE.cobble[toneIdx];
+          emitExtrudedBox(
+            out,
+            px,
+            pz,
+            sp.ux,
+            sp.uz,
+            colW * 0.45,
+            rowL * 0.45,
+            deckY,
+            deckY + relief,
+            cobbleRgb,
+            VOXEL_PALETTE.cobble[2],
+            0.45,
+            0.78,
+          );
+        }
+      }
+    } else if (!inJunction && sp.rank >= 2) {
+      // Crisp dark voxel asphalt carriageway deck for major avenues
+      emitExtrudedBox(
+        out,
+        sp.mx,
+        sp.mz,
+        sp.ux,
+        sp.uz,
+        halfW,
+        halfL,
+        baseY,
+        deckY,
+        VOXEL_PALETTE.asphalt,
+        VOXEL_PALETTE.asphaltWet,
+        1.0,
+        0.85,
+      );
+    }
+
+    // 3. Raised 3D Lane Markings (`白線・中央線`: +0.05 m dashed white/amber blocks along avenues rank >= 2)
+    if (sp.rank >= 2 && !fullCobbleStreet && !isInsideJunction(sp.mx, sp.mz, 2.2)) {
+      const dashPeriod = 8.0;
+      const alongStart = sp.alongOffset - halfL;
+      const alongEnd = sp.alongOffset + halfL;
+      const firstDash = Math.ceil((alongStart + 1.5) / dashPeriod) * dashPeriod;
+
+      if (sp.rank >= 3) {
+        // Continuous raised amber center median bar on wide 4-6 lane avenues (Shijo, Karasuma, Oike, Horikawa, Gojo)
+        emitExtrudedBox(
+          out,
+          sp.mx,
+          sp.mz,
+          sp.ux,
+          sp.uz,
+          0.11,
+          halfL * 0.96,
+          deckY,
+          deckY + 0.05,
+          LANE_AMBER_RGB,
+          LANE_AMBER_RGB,
+          0.45,
+          0.82,
+        );
+        // Exact 8.0 m world-spaced dashed white lane dividers on both carriageways
+        const laneOff = sp.rank >= 4 ? [3.6, 7.2] : [3.5];
+        for (let d = firstDash; d <= alongEnd - 1.5; d += dashPeriod) {
+          const localU = d - sp.alongOffset;
+          const dxCenter = sp.mx + sp.ux * localU;
+          const dzCenter = sp.mz + sp.uz * localU;
+          if (isInsideJunction(dxCenter, dzCenter, 2.0)) continue;
+          for (let li = 0; li < laneOff.length; li++) {
+            const off = laneOff[li];
+            if (off >= halfW - 1.4) continue;
+            for (const side of [-1, 1] as const) {
+              emitExtrudedBox(
+                out,
+                dxCenter + rx * (side * off),
+                dzCenter + rz * (side * off),
+                sp.ux,
+                sp.uz,
+                0.10,
+                1.55,
+                deckY,
+                deckY + 0.05,
+                VOXEL_PALETTE.laneMark,
+                VOXEL_PALETTE.laneMark,
+                0.45,
+                0.82,
+              );
+            }
+          }
+        }
+      } else {
+        // 2-lane street (rank === 2): exact 8.0 m world-spaced dashed raised white center line
+        for (let d = firstDash; d <= alongEnd - 1.5; d += dashPeriod) {
+          const localU = d - sp.alongOffset;
+          const dxCenter = sp.mx + sp.ux * localU;
+          const dzCenter = sp.mz + sp.uz * localU;
+          if (isInsideJunction(dxCenter, dzCenter, 2.0)) continue;
+          emitExtrudedBox(
+            out,
+            dxCenter,
+            dzCenter,
+            sp.ux,
+            sp.uz,
+            0.10,
+            1.45,
+            deckY,
+            deckY + 0.05,
+            VOXEL_PALETTE.laneMark,
+            VOXEL_PALETTE.laneMark,
+            0.45,
+            0.82,
+          );
+        }
+      }
+    }
+
+    // 4. Raised 3D Curbs & Sidewalks (`縁石・歩道`: +0.15 m stone curb blocks flanking avenues & historic streets)
+    const needsCurbs = (sp.rank >= 2 || sp.cobbleZone !== null) && !surfMid.elevated;
+    if (needsCurbs && !isInsideJunction(sp.mx, sp.mz, 1.8)) {
+      const curbW = sp.rank >= 2 ? 0.44 : 0.34;
+      const curbHeight = 0.15;
+      const walkW = sp.rank >= 3 ? 2.2 : sp.rank === 2 ? 1.5 : 0;
+
+      for (const side of [-1, 1] as const) {
+        const curbOff = side * (halfW + curbW * 0.5);
+        const curbX = sp.mx + rx * curbOff;
+        const curbZ = sp.mz + rz * curbOff;
+        // Break curbs cleanly at minor cross-street mouths so side alleys aren't walled off
+        if (isNearCrossStreet(curbX, curbZ)) continue;
+
+        const gCurb = maxFootprintGroundY(hf, roadHeight, curbX, curbZ, sp.ux, sp.uz, curbW * 0.5, halfL);
+        const curbDeckY = Math.max(deckY, gCurb + DECK_TOP_OFFSET);
+        const curbBaseY = gCurb + PLINTH_BASE_OFFSET;
+
+        emitExtrudedBox(
+          out,
+          curbX,
+          curbZ,
+          sp.ux,
+          sp.uz,
+          curbW * 0.5,
+          halfL,
+          curbBaseY,
+          curbDeckY + curbHeight,
+          VOXEL_PALETTE.curbTop,
+          VOXEL_PALETTE.curbShade,
+          0.60,
+          0.74,
+        );
+
+        if (walkW > 0) {
+          const walkOff = side * (halfW + curbW + walkW * 0.5);
+          const walkX = sp.mx + rx * walkOff;
+          const walkZ = sp.mz + rz * walkOff;
+          const gWalk = maxFootprintGroundY(hf, roadHeight, walkX, walkZ, sp.ux, sp.uz, walkW * 0.5, halfL);
+          const walkDeckY = Math.max(curbDeckY, gWalk + DECK_TOP_OFFSET);
+          const walkBaseY = gWalk + PLINTH_BASE_OFFSET;
+
+          if (avenueWithCobblePromenade) {
+            // 3-tone stone cobble promenade sidewalks along Shijo, Sanjo & Gion avenues
+            const rows = Math.max(2, Math.round(sp.len / 4.2));
+            const rowL = sp.len / rows;
+            for (let rIdx = 0; rIdx < rows; rIdx++) {
+              const along = -halfL + (rIdx + 0.5) * rowL;
+              const px = walkX + sp.ux * along;
+              const pz = walkZ + sp.uz * along;
+              const seed = hash1(((Math.round(px) * 73856093) ^ (Math.round(pz) * 19349663) ^ 17) | 0);
+              const tone = seed < 0.35 ? 0 : seed < 0.72 ? 1 : 2;
+              const extra = tone === 0 ? 0.015 : 0;
+              emitExtrudedBox(
+                out,
+                px,
+                pz,
+                sp.ux,
+                sp.uz,
+                walkW * 0.48,
+                rowL * 0.47,
+                walkBaseY,
+                walkDeckY + 0.13 + extra,
+                VOXEL_PALETTE.cobble[tone],
+                VOXEL_PALETTE.curbShade,
+                0.50,
+                0.78,
+              );
+            }
+          } else {
+            emitExtrudedBox(
+              out,
+              walkX,
+              walkZ,
+              sp.ux,
+              sp.uz,
+              walkW * 0.5,
+              halfL,
+              walkBaseY,
+              walkDeckY + 0.125,
+              VOXEL_PALETTE.sidewalkTile,
+              VOXEL_PALETTE.curbShade,
+              0.75,
+              0.78,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  return finalizeCollector(out);
+}
+
+export interface VoxelRoadsController {
+  group: THREE.Group;
+  update(camPos: THREE.Vector3): void;
+  dispose(): void;
+  /** Detected major road intersections (`rank >= 2`) for inspection and testing. */
+  readonly intersections: readonly RoadIntersection[];
+  /** Number of 400 m spatial tiles indexed across the road network. */
+  readonly tileCount: number;
+  /** Currently visible tile count after `update(camPos)`. */
+  readonly activeTileCount: number;
+  /** Total triangles across currently visible road tiles. */
+  readonly activeTriangleCount: number;
+}
+
+/**
+ * Raised 3D Voxel Roads, Crosswalks, Lane Markings, Curbs & Historic Kyoto Stone Paving (`石畳`):
+ * - Indexes `lines` (`LINE.road`) and major intersections into 400 m spatial tiles.
+ * - Lazily builds and shows only tiles within ~520 m of `camPos` so GPU budget stays tiny.
+ * - Shades with `createVoxelMaterial(env, voxelLights, { toneAmp: 0.06, hueAmp: 0.015 })` for warm night lantern bounce.
+ */
+export function buildVoxelRoads(
+  env: Env,
+  voxelLights: VoxelLightRig,
+  hf: Heightfield,
+  lines: LineFeature[],
+  roadHeight?: RoadHeightFn,
+): VoxelRoadsController {
+  const group = new THREE.Group();
+  group.name = 'voxel-roads-3d';
+
+  const material = createVoxelMaterial(env, voxelLights, {
+    toneAmp: 0.06,
+    hueAmp: 0.015,
+    cacheKey: 'voxel-roads-3d',
+  });
+
+  const intersections = detectRoadIntersections(lines, hf, roadHeight);
+
+  // Spatial lookup (`32 m` grid) for fast junction clearance checks during curb & lane-marking generation
+  const jCell = 32;
+  const junctionGrid = new Map<string, RoadIntersection[]>();
+  for (let i = 0; i < intersections.length; i++) {
+    const j = intersections[i];
+    const r = j.clearRadius + 4;
+    const x0 = Math.floor((j.x - r) / jCell);
+    const x1 = Math.floor((j.x + r) / jCell);
+    const z0 = Math.floor((j.z - r) / jCell);
+    const z1 = Math.floor((j.z + r) / jCell);
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        const key = `${cx},${cz}`;
+        let list = junctionGrid.get(key);
+        if (!list) {
+          list = [];
+          junctionGrid.set(key, list);
+        }
+        list.push(j);
+      }
+    }
+  }
+
+  const isInsideJunction = (x: number, z: number, extraMargin = 0): boolean => {
+    const list = junctionGrid.get(`${Math.floor(x / jCell)},${Math.floor(z / jCell)}`);
+    if (!list) return false;
+    for (let i = 0; i < list.length; i++) {
+      const j = list[i];
+      const rad = j.clearRadius + extraMargin;
+      if ((x - j.x) ** 2 + (z - j.z) ** 2 <= rad * rad) return true;
+    }
+    return false;
+  };
+
+  // Record minor side-street endpoints (`rank < 2`) so avenue curbs leave clean openings at side-alley mouths
+  const minorGrid = new Map<string, MinorNodePoint[]>();
+  for (let i = 0; i < lines.length; i++) {
+    const f = lines[i];
+    if (f.kind !== LINE.road) continue;
+    const rank = f.attr & 15;
+    if (rank >= 2 || rank >= VOXEL_ROAD_WIDTH.length) continue;
+    const pts = f.pts;
+    if (pts.length < 4) continue;
+    const rad = VOXEL_ROAD_WIDTH[rank] * 0.5 + 1.1;
+    for (const idx of [0, pts.length - 2]) {
+      const px = pts[idx];
+      const pz = pts[idx + 1];
+      const key = `${Math.floor(px / jCell)},${Math.floor(pz / jCell)}`;
+      let list = minorGrid.get(key);
+      if (!list) {
+        list = [];
+        minorGrid.set(key, list);
+      }
+      list.push({ x: px, z: pz, radius: rad });
+    }
+  }
+
+  const isNearCrossStreet = (x: number, z: number): boolean => {
+    const gx = Math.floor(x / jCell);
+    const gz = Math.floor(z / jCell);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const list = minorGrid.get(`${gx + dx},${gz + dz}`);
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const m = list[i];
+          if ((x - m.x) ** 2 + (z - m.z) ** 2 <= m.radius * m.radius) return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  // Bucket road sub-spans (~7 m chunks) and crosswalk arms into 400 m spatial tiles
+  const tiles = new Map<string, RoadTileData>();
+  const getOrCreateTile = (wx: number, wz: number): RoadTileData => {
+    const tx = Math.floor(wx / ROAD_TILE_SIZE);
+    const tz = Math.floor(wz / ROAD_TILE_SIZE);
+    const key = `${tx},${tz}`;
+    let tile = tiles.get(key);
+    if (!tile) {
+      tile = {
+        tx,
+        tz,
+        minX: tx * ROAD_TILE_SIZE,
+        minZ: tz * ROAD_TILE_SIZE,
+        maxX: (tx + 1) * ROAD_TILE_SIZE,
+        maxZ: (tz + 1) * ROAD_TILE_SIZE,
+        spans: [],
+        crosswalkArms: [],
+        junctionPads: [],
+        mesh: null,
+        triangleCount: 0,
+      };
+      tiles.set(key, tile);
+    }
+    return tile;
+  };
+
+  for (let i = 0; i < intersections.length; i++) {
+    const j = intersections[i];
+    getOrCreateTile(j.x, j.z).junctionPads.push(j);
+    for (let a = 0; a < j.arms.length; a++) {
+      const arm = j.arms[a];
+      getOrCreateTile(arm.crosswalkX, arm.crosswalkZ).crosswalkArms.push({
+        junctionX: j.x,
+        junctionZ: j.z,
+        arm,
+      });
+    }
+  }
+
+  for (let fIdx = 0; fIdx < lines.length; fIdx++) {
+    const f = lines[fIdx];
+    if (f.kind !== LINE.road) continue;
+    const rank = f.attr & 15;
+    if (rank >= VOXEL_ROAD_WIDTH.length) continue;
+    const motorway = (f.attr >> 4) === 3;
+    if (motorway) continue;
+
+    const width = VOXEL_ROAD_WIDTH[rank];
+    const pts = f.pts;
+    let cumulative = 0;
+
+    for (let i = 0; i < pts.length - 2; i += 2) {
+      const ax = pts[i];
+      const az = pts[i + 1];
+      const bx = pts[i + 2];
+      const bz = pts[i + 3];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const segLen = Math.hypot(dx, dz);
+      if (segLen < 0.8) continue;
+
+      // Include all major avenues (rank >= 2) plus historic Kyoto cobble streets (rank === 1 inside cobble zones)
+      if (rank === 0) {
+        cumulative += segLen;
+        continue;
+      }
+      if (rank === 1) {
+        const midCobble = getHistoricCobbleZone(0.5 * (ax + bx), 0.5 * (az + bz));
+        if (!midCobble) {
+          cumulative += segLen;
+          continue;
+        }
+      }
+
+      const ux = dx / segLen;
+      const uz = dz / segLen;
+      const chunkTarget = rank === 1 ? 8.0 : 12.0;
+      const subCount = Math.max(1, Math.ceil(segLen / chunkTarget));
+      const subLen = segLen / subCount;
+
+      for (let k = 0; k < subCount; k++) {
+        const t0 = k / subCount;
+        const t1 = (k + 1) / subCount;
+        const sAx = ax + dx * t0;
+        const sAz = az + dz * t0;
+        const sBx = ax + dx * t1;
+        const sBz = az + dz * t1;
+        const mx = 0.5 * (sAx + sBx);
+        const mz = 0.5 * (sAz + sBz);
+        const cobbleZone = getHistoricCobbleZone(mx, mz);
+
+        if (rank < 2 && !cobbleZone) continue;
+
+        getOrCreateTile(mx, mz).spans.push({
+          ax: sAx,
+          az: sAz,
+          bx: sBx,
+          bz: sBz,
+          mx,
+          mz,
+          ux,
+          uz,
+          len: subLen,
+          rank,
+          width,
+          cobbleZone,
+          alongOffset: cumulative + (k + 0.5) * subLen,
+        });
+      }
+      cumulative += segLen;
+    }
+  }
+
+  let activeTiles: RoadTileData[] = [];
+  const builtCache: RoadTileData[] = [];
+  let disposed = false;
+
+  const update = (camPos: THREE.Vector3) => {
+    if (disposed) return;
+    const r = ROAD_TILE_VISIBLE_RADIUS;
+    const r2 = r * r;
+    const minTx = Math.floor((camPos.x - r) / ROAD_TILE_SIZE);
+    const maxTx = Math.floor((camPos.x + r) / ROAD_TILE_SIZE);
+    const minTz = Math.floor((camPos.z - r) / ROAD_TILE_SIZE);
+    const maxTz = Math.floor((camPos.z + r) / ROAD_TILE_SIZE);
+
+    for (let i = 0; i < activeTiles.length; i++) {
+      if (activeTiles[i].mesh) activeTiles[i].mesh!.visible = false;
+    }
+    const nextActive: RoadTileData[] = [];
+
+    for (let tx = minTx; tx <= maxTx; tx++) {
+      for (let tz = minTz; tz <= maxTz; tz++) {
+        const tile = tiles.get(`${tx},${tz}`);
+        if (!tile) continue;
+        const dxBox = Math.max(tile.minX - camPos.x, 0, camPos.x - tile.maxX);
+        const dzBox = Math.max(tile.minZ - camPos.z, 0, camPos.z - tile.maxZ);
+        if (dxBox * dxBox + dzBox * dzBox > r2) continue;
+
+        if (!tile.mesh) {
+          const raw = buildRoadTileGeometry(tile, hf, roadHeight, isInsideJunction, isNearCrossStreet);
+          const geo = voxelMeshToGeometry(raw);
+          const mesh = new THREE.Mesh(geo, material);
+          mesh.name = `voxel-road-tile-${tx}_${tz}`;
+          mesh.layers.enable(1); // SHADOW_LAYER
+          mesh.visible = raw.quadCount > 0;
+          tile.mesh = mesh;
+          tile.triangleCount = raw.triangleCount;
+          group.add(mesh);
+          builtCache.push(tile);
+        } else {
+          tile.mesh.visible = tile.triangleCount > 0;
+        }
+        nextActive.push(tile);
+      }
+    }
+
+    activeTiles = nextActive;
+
+    // Bound off-screen tile geometry cache during long cross-basin flights
+    if (builtCache.length > MAX_CACHED_ROAD_TILES) {
+      const activeSet = new Set(activeTiles);
+      builtCache.sort((a, b) => {
+        const aVis = activeSet.has(a) ? 0 : 1;
+        const bVis = activeSet.has(b) ? 0 : 1;
+        if (aVis !== bVis) return aVis - bVis;
+        const da = (a.minX + 200 - camPos.x) ** 2 + (a.minZ + 200 - camPos.z) ** 2;
+        const db = (b.minX + 200 - camPos.x) ** 2 + (b.minZ + 200 - camPos.z) ** 2;
+        return da - db;
+      });
+      while (builtCache.length > MAX_CACHED_ROAD_TILES) {
+        const victim = builtCache.pop()!;
+        if (activeSet.has(victim)) {
+          builtCache.unshift(victim);
+          break;
+        }
+        if (victim.mesh) {
+          group.remove(victim.mesh);
+          victim.mesh.geometry.dispose();
+          victim.mesh = null;
+          victim.triangleCount = 0;
+        }
+      }
+    }
+  };
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    for (let i = 0; i < builtCache.length; i++) {
+      const t = builtCache[i];
+      if (t.mesh) {
+        group.remove(t.mesh);
+        t.mesh.geometry.dispose();
+        t.mesh = null;
+        t.triangleCount = 0;
+      }
+    }
+    builtCache.length = 0;
+    activeTiles = [];
+    material.dispose();
+  };
+
+  return {
+    group,
+    update,
+    dispose,
+    intersections,
+    get tileCount() {
+      return tiles.size;
+    },
+    get activeTileCount() {
+      return activeTiles.length;
+    },
+    get activeTriangleCount() {
+      let sum = 0;
+      for (let i = 0; i < activeTiles.length; i++) sum += activeTiles[i].triangleCount;
+      return sum;
+    },
+  };
+}
