@@ -457,6 +457,7 @@ const VOXEL_INST_VS = /* glsl */ `
   uniform float uBlockOverviewShadow;
   uniform float uFarBox;
   uniform float uDistrictHouses;
+  uniform float uCampusDetail;
   attribute float aRole;
   attribute float aLevel;
   attribute float aPart;
@@ -474,6 +475,10 @@ const VOXEL_INST_VS = /* glsl */ `
   flat varying vec4 vInfo;
 
   void main() {
+    if (iMeta.x > 767.5 && uCampusDetail > .5) {
+      gl_Position = vec4(2., 2., 2., 1.);
+      return;
+    }
     if (uDistrictHouses > .5) {
       vec2 uv = (vec2(mod(iSlot, 16.), floor(iSlot / 16.)) + .5) / 16.;
       if (texture2D(uNearby, uv).r > .5 || (all(greaterThanEqual(iPos.xz, uDetail.xy)) && all(lessThan(iPos.xz, uDetail.zw)))) {
@@ -683,6 +688,7 @@ const VOXEL_INST_VS = /* glsl */ `
 
 /** Extruded outlines: orthogonal vertical walls + flat roof in world metres. */
 const VOXEL_POLY_VS = /* glsl */ `
+  uniform float uCampusDetail;
   attribute vec2 aWall;
   attribute vec4 aInfo;   // kind, seed, height, role
   varying vec3 vWorld;
@@ -694,6 +700,10 @@ const VOXEL_POLY_VS = /* glsl */ `
   flat varying vec4 vInfo;
 
   void main() {
+    if (aInfo.x > 767.5 && uCampusDetail > .5) {
+      gl_Position = vec4(2., 2., 2., 1.);
+      return;
+    }
     vWorld = position;
     vNormalW = normal;
     // Map horizontal poly normals onto crisp local orthogonal face contrast
@@ -732,23 +742,24 @@ const VOXEL_POLY_VS = /* glsl */ `
 `;
 
 /**
- * Unified MagicaVoxel Building Fragment Shader:
- * - Authentic Kyoto residential split: Historic Kyomachiya (京町家) + Modern Japanese Detached House (一軒家・戸建て)
- * - Clean fragment-computed gable fascia trim (破風), flush gable walls, 4-sided hipped roofs & wooden poly kawara roofs
- * - Directional fwidth() anti-aliasing across windows, koshi slats, horizontal siding, and floor bands
- * - Uses VOXEL_SHADE_GLSL (`shadeVoxelSurface`) + VoxelLightRig nocturnal pseudo-GI
- * - Strictly keeps fwidth() and sunShadow() in uniform control flow before any discard/branch!
+ * Unified MagicaVoxel Building Fragment Shader builder:
+ * - `allowDiscard = false` (`VOXEL_BUILDING_STEADY_FS`): pure opaque Early-Z shader with ZERO `discard;`,
+ *   used on 100% of steady-state Kyoto core chunks and all non-straddling resident chunks.
+ * - `allowDiscard = true` (`VOXEL_BUILDING_FS`): temporary fade/cutout variant with `uRegionalOverview`/`uDetailBox`
+ *   cutout and `uLodCut` Bayer dither, strictly keeping `fwidth()` and `sunShadow()` in uniform control flow before
+ *   any `discard;`. Campus exclusion is handled in the vertex shader via clip-collapse (no fragment discard).
  */
-export const VOXEL_BUILDING_FS = /* glsl */ `
+function makeVoxelBuildingFragmentShader(allowDiscard: boolean): string {
+  return /* glsl */ `
   ${ENV_GLSL}
   ${SHADOW_GLSL}
   ${BUILT_GLSL}
   ${VOXEL_SHADE_GLSL}
-
+${allowDiscard ? `
   uniform float uRegionalOverview;
   uniform vec4 uDetailBox;
   uniform float uLodCut;
-
+` : ''}
   varying vec3 vWorld;
   varying vec3 vNormalW;
   varying vec3 vNormalL;
@@ -770,9 +781,8 @@ export const VOXEL_BUILDING_FS = /* glsl */ `
     vec2 fwv = fwWall / ${VOXEL_FACADE_STEP.toFixed(2)};
     float fw = max(fwv.x, fwv.y);
     float sh = sunShadow(vWorld, n);
-
+${allowDiscard ? `
     if (uRegionalOverview > .5 && all(greaterThanEqual(vWorld.xz, uDetailBox.xy)) && all(lessThan(vWorld.xz, uDetailBox.zw))) discard;
-    if (vInfo.x > 767.5 && uCampusDetail > .5) discard;
     if (uLodCut != 0.) {
       vec2 bp = mod(floor(gl_FragCoord.xy), 4.);
       int bi = int(bp.y) * 4 + int(bp.x);
@@ -782,6 +792,7 @@ export const VOXEL_BUILDING_FS = /* glsl */ `
                    : bi == 12 ? 15.5 : bi == 13 ? 7.5 : bi == 14 ? 13.5 : 5.5) / 16.;
       if (uLodCut > 0. ? bayer > 1. - uLodCut : bayer <= -uLodCut) discard;
     }
+` : ''}
 
     // Palette constants synchronized with VOXEL_PALETTE
     const vec3 C_WOOD_PALE      = ${glVec3(VOXEL_PALETTE.woodPale)};
@@ -1339,13 +1350,17 @@ export const VOXEL_BUILDING_FS = /* glsl */ `
     gl_FragColor = vec4(col, 1.);
   }
 `;
+}
 
-const VOXEL_DEPTH_FS = /* glsl */ `
+/** Pure Early-Z opaque fragment shader (ZERO `discard;`) used on steady-state building chunks. */
+export const VOXEL_BUILDING_STEADY_FS = makeVoxelBuildingFragmentShader(false);
+/** Temporary LOD cross-fade / regional detail-box cutout fragment shader variant. */
+export const VOXEL_BUILDING_FS = makeVoxelBuildingFragmentShader(true);
+
+/** Pure Early-Z shadow depth fragment shader (ZERO `discard;`; campus exclusion runs in VS). */
+export const VOXEL_DEPTH_FS = /* glsl */ `
   #include <packing>
-  uniform float uCampusDetail;
-  flat varying vec4 vInfo;
   void main() {
-    if (vInfo.x > 767.5 && uCampusDetail > .5) discard;
     gl_FragColor = packDepthToRGBA(gl_FragCoord.z);
   }
 `;
@@ -1614,26 +1629,44 @@ function instanceShape(shape: THREE.InstancedBufferGeometry, source: THREE.Insta
   return geometry;
 }
 
-function bindLodFade(mesh: THREE.Mesh, mat: THREE.ShaderMaterial) {
+/**
+ * Swap a building chunk mesh onto its temporary fade ShaderMaterial and bind per-draw `uLodCut`
+ * callbacks ONLY for the 0.28 s LOD transition. Steady-state meshes have zero JS render callbacks.
+ */
+function enterLodFade(mesh: THREE.Mesh, fadeValue: number) {
+  const fadeMat = mesh.userData.fadeMaterial as THREE.ShaderMaterial | undefined;
+  mesh.userData.lodFade = fadeValue;
+  if (!fadeMat) return;
+  if (mesh.material !== fadeMat) {
+    mesh.material = fadeMat;
+    mesh.onBeforeRender = (_r, _s, _c, _g, activeMat) => {
+      if (activeMat !== fadeMat) return;
+      const fade = (mesh.userData.lodFade as number | undefined) ?? 1;
+      const cut = fade >= 0.999 ? 0 : fade >= 0 ? 1 - fade : fade;
+      const u = fadeMat.uniforms.uLodCut;
+      if (u && u.value !== cut) {
+        u.value = cut;
+        fadeMat.uniformsNeedUpdate = true;
+      }
+    };
+    mesh.onAfterRender = (_r, _s, _c, _g, activeMat) => {
+      if (activeMat !== fadeMat) return;
+      const u = fadeMat.uniforms.uLodCut;
+      if (u && u.value !== 0) {
+        u.value = 0;
+        fadeMat.uniformsNeedUpdate = true;
+      }
+    };
+  }
+}
+
+/** Restore a chunk mesh back onto its Early-Z steady opaque material and detach JS render callbacks. */
+function exitLodFade(mesh: THREE.Mesh) {
+  const steadyMat = mesh.userData.steadyMaterial as THREE.ShaderMaterial | undefined;
   mesh.userData.lodFade = 1;
-  mesh.onBeforeRender = (_r, _s, _c, _g, activeMat) => {
-    if (activeMat !== mat) return;
-    const fade = (mesh.userData.lodFade as number | undefined) ?? 1;
-    const cut = fade >= 0.999 ? 0 : fade >= 0 ? 1 - fade : fade;
-    const u = mat.uniforms.uLodCut;
-    if (u && u.value !== cut) {
-      u.value = cut;
-      mat.uniformsNeedUpdate = true;
-    }
-  };
-  mesh.onAfterRender = (_r, _s, _c, _g, activeMat) => {
-    if (activeMat !== mat) return;
-    const u = mat.uniforms.uLodCut;
-    if (u && u.value !== 0) {
-      u.value = 0;
-      mat.uniformsNeedUpdate = true;
-    }
-  };
+  if (steadyMat && mesh.material !== steadyMat) mesh.material = steadyMat;
+  delete (mesh as { onBeforeRender?: unknown }).onBeforeRender;
+  delete (mesh as { onAfterRender?: unknown }).onAfterRender;
 }
 
 function splitPolysForFarLod(
@@ -1792,40 +1825,77 @@ export function* buildVoxelCitySteps(
 
   const detailMat = createVoxelDetailMaterial(env, voxelLights);
 
+  // Pure Early-Z opaque materials (ZERO discard;) used on 100% of steady-state Kyoto chunks
   const flatMat = new THREE.ShaderMaterial({
     uniforms: voxelBuildingUniforms(env, voxelLights, { flatShape: true }),
     vertexShader: VOXEL_INST_VS,
-    fragmentShader: VOXEL_BUILDING_FS,
+    fragmentShader: VOXEL_BUILDING_STEADY_FS,
   });
   flatMat.customProgramCacheKey = () => 'voxel-building-inst-color';
 
   const stepNearMat = new THREE.ShaderMaterial({
     uniforms: voxelBuildingUniforms(env, voxelLights, { roofSteps: NEAR_ROOF_STEPS }),
     vertexShader: VOXEL_INST_VS,
-    fragmentShader: VOXEL_BUILDING_FS,
+    fragmentShader: VOXEL_BUILDING_STEADY_FS,
   });
   stepNearMat.customProgramCacheKey = () => 'voxel-building-inst-color';
 
   const stepFarMat = new THREE.ShaderMaterial({
     uniforms: voxelBuildingUniforms(env, voxelLights, { roofSteps: FAR_ROOF_STEPS }),
     vertexShader: VOXEL_INST_VS,
-    fragmentShader: VOXEL_BUILDING_FS,
+    fragmentShader: VOXEL_BUILDING_STEADY_FS,
   });
   stepFarMat.customProgramCacheKey = () => 'voxel-building-inst-color';
 
   const farBoxMat = new THREE.ShaderMaterial({
     uniforms: voxelBuildingUniforms(env, voxelLights, { blockOverview: true, farBox: true }),
     vertexShader: VOXEL_INST_VS,
-    fragmentShader: VOXEL_BUILDING_FS,
+    fragmentShader: VOXEL_BUILDING_STEADY_FS,
   });
   farBoxMat.customProgramCacheKey = () => 'voxel-building-inst-color';
 
   const polyMat = new THREE.ShaderMaterial({
     uniforms: voxelBuildingUniforms(env, voxelLights),
     vertexShader: VOXEL_POLY_VS,
-    fragmentShader: VOXEL_BUILDING_FS,
+    fragmentShader: VOXEL_BUILDING_STEADY_FS,
   });
   polyMat.customProgramCacheKey = () => 'voxel-building-poly-color';
+
+  // Temporary Bayer-dither fade materials (swapped onto chunks ONLY during the 0.28 s LOD transition)
+  const flatFadeMat = new THREE.ShaderMaterial({
+    uniforms: voxelBuildingUniforms(env, voxelLights, { flatShape: true }),
+    vertexShader: VOXEL_INST_VS,
+    fragmentShader: VOXEL_BUILDING_FS,
+  });
+  flatFadeMat.customProgramCacheKey = () => 'voxel-building-inst-fade';
+
+  const stepNearFadeMat = new THREE.ShaderMaterial({
+    uniforms: voxelBuildingUniforms(env, voxelLights, { roofSteps: NEAR_ROOF_STEPS }),
+    vertexShader: VOXEL_INST_VS,
+    fragmentShader: VOXEL_BUILDING_FS,
+  });
+  stepNearFadeMat.customProgramCacheKey = () => 'voxel-building-inst-fade';
+
+  const stepFarFadeMat = new THREE.ShaderMaterial({
+    uniforms: voxelBuildingUniforms(env, voxelLights, { roofSteps: FAR_ROOF_STEPS }),
+    vertexShader: VOXEL_INST_VS,
+    fragmentShader: VOXEL_BUILDING_FS,
+  });
+  stepFarFadeMat.customProgramCacheKey = () => 'voxel-building-inst-fade';
+
+  const farBoxFadeMat = new THREE.ShaderMaterial({
+    uniforms: voxelBuildingUniforms(env, voxelLights, { blockOverview: true, farBox: true }),
+    vertexShader: VOXEL_INST_VS,
+    fragmentShader: VOXEL_BUILDING_FS,
+  });
+  farBoxFadeMat.customProgramCacheKey = () => 'voxel-building-inst-fade';
+
+  const polyFadeMat = new THREE.ShaderMaterial({
+    uniforms: voxelBuildingUniforms(env, voxelLights),
+    vertexShader: VOXEL_POLY_VS,
+    fragmentShader: VOXEL_BUILDING_FS,
+  });
+  polyFadeMat.customProgramCacheKey = () => 'voxel-building-poly-fade';
 
   const flatDepth = new THREE.ShaderMaterial({
     uniforms: voxelBuildingUniforms(env, voxelLights, { flatShape: true }),
@@ -1877,7 +1947,7 @@ export function* buildVoxelCitySteps(
     ? new THREE.ShaderMaterial({
         uniforms: voxelBuildingUniforms(env, voxelLights, { blockOverview: true, farBox: true }),
         vertexShader: VOXEL_INST_VS,
-        fragmentShader: VOXEL_BUILDING_FS,
+        fragmentShader: VOXEL_BUILDING_STEADY_FS,
       })
     : null;
   if (proxyFlatMat) proxyFlatMat.customProgramCacheKey = () => 'voxel-building-inst-color';
@@ -1885,7 +1955,7 @@ export function* buildVoxelCitySteps(
     ? new THREE.ShaderMaterial({
         uniforms: voxelBuildingUniforms(env, voxelLights, { roofSteps: FAR_ROOF_STEPS }),
         vertexShader: VOXEL_INST_VS,
-        fragmentShader: VOXEL_BUILDING_FS,
+        fragmentShader: VOXEL_BUILDING_STEADY_FS,
       })
     : null;
   if (proxyStepMat) proxyStepMat.customProgramCacheKey = () => 'voxel-building-inst-color';
@@ -2092,11 +2162,18 @@ export function* buildVoxelCitySteps(
 
     for (const c of chunks.values()) {
       yield;
-      const add = (geo: THREE.BufferGeometry, mat: THREE.ShaderMaterial, depth: THREE.ShaderMaterial) => {
-        const mesh = new THREE.Mesh(geo, mat);
+      const add = (
+        geo: THREE.BufferGeometry,
+        steadyMat: THREE.ShaderMaterial,
+        fadeMat: THREE.ShaderMaterial,
+        depth: THREE.ShaderMaterial,
+      ) => {
+        const mesh = new THREE.Mesh(geo, steadyMat);
         mesh.userData.depthMaterial = depth;
+        mesh.userData.steadyMaterial = steadyMat;
+        mesh.userData.fadeMaterial = fadeMat;
+        mesh.userData.lodFade = 1;
         mesh.layers.enable(SHADOW_LAYER);
-        bindLodFade(mesh, mat);
         c.parent.add(mesh);
         return mesh;
       };
@@ -2123,7 +2200,7 @@ export function* buildVoxelCitySteps(
 
       if (c.flat.length) {
         const full = instanced(flatShape, c.flat, false, !keepForPanorama);
-        flatMesh = add(full, flatMat, flatDepth);
+        flatMesh = add(full, flatMat, flatFadeMat, flatDepth);
         if (full.boundingSphere) {
           centerX = full.boundingSphere.center.x;
           centerY = full.boundingSphere.center.y;
@@ -2137,7 +2214,7 @@ export function* buildVoxelCitySteps(
 
       if (c.polys.length) {
         const polyGeo = yield* extrudedSteps(c.polys, keepForPanorama);
-        polyMesh = add(polyGeo, polyMat, polyDepth);
+        polyMesh = add(polyGeo, polyMat, polyFadeMat, polyDepth);
         if (!flatMesh && polyGeo.boundingSphere) {
           centerX = polyGeo.boundingSphere.center.x;
           centerY = polyGeo.boundingSphere.center.y;
@@ -2153,8 +2230,8 @@ export function* buildVoxelCitySteps(
         centerX = center.x;
         centerY = center.y;
         centerZ = center.z;
-        pitchedMesh = add(farStepGeo, stepFarMat, stepFarDepth);
-        steppedMesh = add(nearStepGeo, stepNearMat, stepNearDepth);
+        pitchedMesh = add(farStepGeo, stepFarMat, stepFarFadeMat, stepFarDepth);
+        steppedMesh = add(nearStepGeo, stepNearMat, stepNearFadeMat, stepNearDepth);
         steppedMesh.visible = false;
         if (block && proxyStepMat) {
           block.originals.push(steppedMesh, pitchedMesh);
@@ -2174,13 +2251,13 @@ export function* buildVoxelCitySteps(
       let farPolyMesh: THREE.Mesh | null = null;
       if (farHouses.length) {
         const farBoxGeo = instanced(farBoxShape, farHouses, true, true);
-        farBoxMesh = add(farBoxGeo, farBoxMat, farBoxDepth);
+        farBoxMesh = add(farBoxGeo, farBoxMat, farBoxFadeMat, farBoxDepth);
         farBoxMesh.visible = false;
         if (block) block.originals.push(farBoxMesh);
       }
       if (complexPolys.length) {
         const farPolyGeo = yield* extrudedSteps(complexPolys, false);
-        farPolyMesh = add(farPolyGeo, polyMat, polyDepth);
+        farPolyMesh = add(farPolyGeo, polyMat, polyFadeMat, polyDepth);
         farPolyMesh.visible = false;
         if (block) block.originals.push(farPolyMesh);
       }
@@ -2211,8 +2288,11 @@ export function* buildVoxelCitySteps(
     }
 
     let lastPanoramaScale = 0;
-    let lastLodKey = '';
-    let lastTileKey = '';
+    // Quantized integer LOD/tile keys (8 m cells) eliminate per-frame string churn and jitter rescans.
+    let lastLodCellX = NaN, lastLodCellY = NaN, lastLodCellZ = NaN;
+    let lastLodTier = -1, lastLodFocal = -1, lastLodAllowFar = -1;
+    let lastTileCellX = NaN, lastTileCellY = NaN, lastTileCellZ = NaN;
+    let lastTileTier = -1, lastTileFocal = -1;
     let lastGroupVis = false, lastFallbackVis = false, hasPendingTile = true;
     let activeFades = 0;
 
@@ -2232,11 +2312,11 @@ export function* buildVoxelCitySteps(
     const finishFade = (l: ChunkLod) => {
       for (let j = 0; j < l.fadeOut.length; j++) {
         l.fadeOut[j].visible = false;
-        l.fadeOut[j].userData.lodFade = 1;
+        exitLodFade(l.fadeOut[j]);
       }
       for (let j = 0; j < l.fadeIn.length; j++) {
         l.fadeIn[j].visible = true;
-        l.fadeIn[j].userData.lodFade = 1;
+        exitLodFade(l.fadeIn[j]);
       }
       l.fadeOut.length = 0;
       l.fadeIn.length = 0;
@@ -2248,7 +2328,10 @@ export function* buildVoxelCitySteps(
       group,
       overview,
       fallback,
-      materials: [flatMat, stepNearMat, stepFarMat, farBoxMat, polyMat, detailMat],
+      materials: [
+        flatMat, stepNearMat, stepFarMat, farBoxMat, polyMat, detailMat,
+        flatFadeMat, stepNearFadeMat, stepFarFadeMat, farBoxFadeMat, polyFadeMat,
+      ],
       dispose() {
         tileList.length = 0;
         tiles.clear();
@@ -2260,6 +2343,7 @@ export function* buildVoxelCitySteps(
         });
         for (const material of [
           flatMat, stepNearMat, stepFarMat, farBoxMat, polyMat, detailMat,
+          flatFadeMat, stepNearFadeMat, stepFarFadeMat, farBoxFadeMat, polyFadeMat,
           flatDepth, stepNearDepth, stepFarDepth, farBoxDepth, polyDepth,
           proxyFlatMat, proxyStepMat, beaconMat,
         ]) {
@@ -2283,7 +2367,7 @@ export function* buildVoxelCitySteps(
         const groundY = options?.groundY ?? hf.height(eye.x, eye.z);
         const altitudeAgl = Math.max(0, eye.y - groundY);
         const dt = options?.dt ?? 0;
-        const allowFar = panoramaFocalPixels <= 0;
+        const allowFar = panoramaFocalPixels <= 0 || blocks.length === 0;
 
         if (panoramaFocalPixels !== lastPanoramaScale) {
           lastPanoramaScale = panoramaFocalPixels;
@@ -2317,9 +2401,25 @@ export function* buildVoxelCitySteps(
           }
         }
 
-        const lodKey = `${eye.x.toFixed(1)},${eye.y.toFixed(1)},${eye.z.toFixed(1)},${tier},${Math.round(focalPixels)},${allowFar ? 1 : 0}`;
-        if (lodKey !== lastLodKey) {
-          lastLodKey = lodKey;
+        const cellX = Math.round(eye.x / 8);
+        const cellY = Math.round(eye.y / 8);
+        const cellZ = Math.round(eye.z / 8);
+        const roundedFocal = Math.round(focalPixels);
+        const allowFarInt = allowFar ? 1 : 0;
+        if (
+          cellX !== lastLodCellX ||
+          cellY !== lastLodCellY ||
+          cellZ !== lastLodCellZ ||
+          tier !== lastLodTier ||
+          roundedFocal !== lastLodFocal ||
+          allowFarInt !== lastLodAllowFar
+        ) {
+          lastLodCellX = cellX;
+          lastLodCellY = cellY;
+          lastLodCellZ = cellZ;
+          lastLodTier = tier;
+          lastLodFocal = roundedFocal;
+          lastLodAllowFar = allowFarInt;
           for (let i = 0; i < chunkLods.length; i++) {
             const l = chunkLods[i];
             const dx = l.x - eye.x;
@@ -2337,7 +2437,8 @@ export function* buildVoxelCitySteps(
             if (nextFar === l.isFar && nextRoof === l.roofState) continue;
 
             if (l.fadeT < 1) finishFade(l);
-            const prevActive = activeMeshesOf(l, l.isFar, l.roofState);
+            const prevFar = l.isFar;
+            const prevActive = activeMeshesOf(l, prevFar, l.roofState);
             l.isFar = nextFar;
             l.roofState = nextRoof;
             const nextActive = activeMeshesOf(l, nextFar, nextRoof);
@@ -2351,32 +2452,46 @@ export function* buildVoxelCitySteps(
               l.fadeT = startT;
               for (let j = 0; j < inMeshes.length; j++) {
                 inMeshes[j].visible = true;
-                inMeshes[j].userData.lodFade = startT;
+                enterLodFade(inMeshes[j], startT);
               }
               for (let j = 0; j < outMeshes.length; j++) {
                 outMeshes[j].visible = true;
-                outMeshes[j].userData.lodFade = -startT;
+                enterLodFade(outMeshes[j], -startT);
               }
               activeFades++;
             } else {
               for (let j = 0; j < outMeshes.length; j++) {
                 outMeshes[j].visible = false;
-                outMeshes[j].userData.lodFade = 1;
+                exitLodFade(outMeshes[j]);
               }
               for (let j = 0; j < inMeshes.length; j++) {
                 inMeshes[j].visible = true;
-                inMeshes[j].userData.lodFade = 1;
+                exitLodFade(inMeshes[j]);
               }
             }
-            changed = true;
+            // Cosmetic 3-step <-> 7-step roof transitions are sub-texel identical at 3.4 m/texel shadow resolution;
+            // only signal shadow rebuilds when a chunk actually swaps between near/mid detail and far merged boxes.
+            if (nextFar !== prevFar) changed = true;
           }
         }
 
         const groupVis = group.visible;
         const fallbackVis = !replaceable || fallback.visible;
-        const tileKey = `${eye.x.toFixed(1)},${eye.y.toFixed(1)},${eye.z.toFixed(1)},${tier},${Math.round(focalPixels)}`;
-        if (tileKey !== lastTileKey || groupVis !== lastGroupVis || fallbackVis !== lastFallbackVis || hasPendingTile) {
-          lastTileKey = tileKey;
+        if (
+          cellX !== lastTileCellX ||
+          cellY !== lastTileCellY ||
+          cellZ !== lastTileCellZ ||
+          tier !== lastTileTier ||
+          roundedFocal !== lastTileFocal ||
+          groupVis !== lastGroupVis ||
+          fallbackVis !== lastFallbackVis ||
+          hasPendingTile
+        ) {
+          lastTileCellX = cellX;
+          lastTileCellY = cellY;
+          lastTileCellZ = cellZ;
+          lastTileTier = tier;
+          lastTileFocal = roundedFocal;
           lastGroupVis = groupVis;
           lastFallbackVis = fallbackVis;
           const { midSq: detailMidSq, nearSq: detailNearSq } = selectDetailRadiiSq(altitudeAgl, focalPixels, budget, quality);
@@ -2418,6 +2533,7 @@ export function* buildVoxelCitySteps(
       });
       for (const material of [
         detailMat, flatMat, stepNearMat, stepFarMat, farBoxMat, polyMat,
+        flatFadeMat, stepNearFadeMat, stepFarFadeMat, farBoxFadeMat, polyFadeMat,
         flatDepth, stepNearDepth, stepFarDepth, farBoxDepth, polyDepth,
         proxyFlatMat, proxyStepMat, beaconMat,
       ]) {
@@ -2495,33 +2611,71 @@ export async function buildVoxelResidentCity(
   const detailBox = { value: new THREE.Vector4() };
   const regionalOverview = Boolean(extent);
 
+  // Pure Early-Z opaque steady materials (ZERO discard;) used on ~95-100% of resident chunks
   const flatMat = new THREE.ShaderMaterial({
-    uniforms: voxelBuildingUniforms(env, voxelLights, { regionalOverview, flatShape: true, detailBox }),
+    uniforms: voxelBuildingUniforms(env, voxelLights, { flatShape: true }),
     vertexShader: VOXEL_INST_VS,
-    fragmentShader: VOXEL_BUILDING_FS,
+    fragmentShader: VOXEL_BUILDING_STEADY_FS,
   });
   flatMat.customProgramCacheKey = () => 'voxel-building-inst-color';
 
   const pitchedMat = new THREE.ShaderMaterial({
-    uniforms: voxelBuildingUniforms(env, voxelLights, { regionalOverview, roofSteps: FAR_ROOF_STEPS, detailBox }),
+    uniforms: voxelBuildingUniforms(env, voxelLights, { roofSteps: FAR_ROOF_STEPS }),
     vertexShader: VOXEL_INST_VS,
-    fragmentShader: VOXEL_BUILDING_FS,
+    fragmentShader: VOXEL_BUILDING_STEADY_FS,
   });
   pitchedMat.customProgramCacheKey = () => 'voxel-building-inst-color';
 
   const farHousesMat = new THREE.ShaderMaterial({
-    uniforms: voxelBuildingUniforms(env, voxelLights, { regionalOverview, blockOverview: true, farBox: true, detailBox }),
+    uniforms: voxelBuildingUniforms(env, voxelLights, { blockOverview: true, farBox: true }),
     vertexShader: VOXEL_INST_VS,
-    fragmentShader: VOXEL_BUILDING_FS,
+    fragmentShader: VOXEL_BUILDING_STEADY_FS,
   });
   farHousesMat.customProgramCacheKey = () => 'voxel-building-inst-color';
 
   const polygonsMat = new THREE.ShaderMaterial({
-    uniforms: voxelBuildingUniforms(env, voxelLights, { regionalOverview, detailBox }),
+    uniforms: voxelBuildingUniforms(env, voxelLights),
     vertexShader: VOXEL_POLY_VS,
-    fragmentShader: VOXEL_BUILDING_FS,
+    fragmentShader: VOXEL_BUILDING_STEADY_FS,
   });
   polygonsMat.customProgramCacheKey = () => 'voxel-building-poly-color';
+
+  // Cutout variants created ONLY when a regional detail box can punch a hole; assigned solely to straddling chunks.
+  const flatCutMat = regionalOverview
+    ? new THREE.ShaderMaterial({
+        uniforms: voxelBuildingUniforms(env, voxelLights, { regionalOverview: true, flatShape: true, detailBox }),
+        vertexShader: VOXEL_INST_VS,
+        fragmentShader: VOXEL_BUILDING_FS,
+      })
+    : null;
+  if (flatCutMat) flatCutMat.customProgramCacheKey = () => 'voxel-building-inst-fade';
+
+  const pitchedCutMat = regionalOverview
+    ? new THREE.ShaderMaterial({
+        uniforms: voxelBuildingUniforms(env, voxelLights, { regionalOverview: true, roofSteps: FAR_ROOF_STEPS, detailBox }),
+        vertexShader: VOXEL_INST_VS,
+        fragmentShader: VOXEL_BUILDING_FS,
+      })
+    : null;
+  if (pitchedCutMat) pitchedCutMat.customProgramCacheKey = () => 'voxel-building-inst-fade';
+
+  const farHousesCutMat = regionalOverview
+    ? new THREE.ShaderMaterial({
+        uniforms: voxelBuildingUniforms(env, voxelLights, { regionalOverview: true, blockOverview: true, farBox: true, detailBox }),
+        vertexShader: VOXEL_INST_VS,
+        fragmentShader: VOXEL_BUILDING_FS,
+      })
+    : null;
+  if (farHousesCutMat) farHousesCutMat.customProgramCacheKey = () => 'voxel-building-inst-fade';
+
+  const polygonsCutMat = regionalOverview
+    ? new THREE.ShaderMaterial({
+        uniforms: voxelBuildingUniforms(env, voxelLights, { regionalOverview: true, detailBox }),
+        vertexShader: VOXEL_POLY_VS,
+        fragmentShader: VOXEL_BUILDING_FS,
+      })
+    : null;
+  if (polygonsCutMat) polygonsCutMat.customProgramCacheKey = () => 'voxel-building-poly-fade';
 
   const flatShape = createVoxelFlatShape();
   const pitchedShape = createVoxelPitchedShape(FAR_ROOF_STEPS);
@@ -2560,12 +2714,18 @@ export async function buildVoxelResidentCity(
     if ((i & 127) === 127) await checkSlice();
   }
 
+  type ResidentMeshEntry = {
+    mesh: THREE.Mesh;
+    steady: THREE.ShaderMaterial;
+    cutout: THREE.ShaderMaterial | null;
+    insideBox: boolean;
+  };
   type ResidentTileLod = {
     x: number;
     y: number;
     z: number;
-    near: THREE.Mesh[];
-    far: THREE.Mesh[];
+    near: ResidentMeshEntry[];
+    far: ResidentMeshEntry[];
     bounds: THREE.Box3;
     clipped: boolean;
     isFar: boolean;
@@ -2573,32 +2733,30 @@ export async function buildVoxelResidentCity(
   const tileLods: ResidentTileLod[] = [];
 
   for (const t of tiles.values()) {
-    const near: THREE.Mesh[] = [];
-    const far: THREE.Mesh[] = [];
+    const near: ResidentMeshEntry[] = [];
+    const far: ResidentMeshEntry[] = [];
     const bounds = new THREE.Box3();
-    const recordNear = (m: THREE.Mesh, mat: THREE.ShaderMaterial) => {
-      bindLodFade(m, mat);
+    const recordNear = (m: THREE.Mesh, steady: THREE.ShaderMaterial, cutout: THREE.ShaderMaterial | null) => {
       if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
       if (m.geometry.boundingBox) bounds.union(m.geometry.boundingBox);
-      near.push(m);
+      near.push({ mesh: m, steady, cutout, insideBox: false });
       mesh.add(m);
     };
-    const recordFar = (m: THREE.Mesh, mat: THREE.ShaderMaterial) => {
-      bindLodFade(m, mat);
+    const recordFar = (m: THREE.Mesh, steady: THREE.ShaderMaterial, cutout: THREE.ShaderMaterial | null) => {
       if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
       m.visible = false;
-      far.push(m);
+      far.push({ mesh: m, steady, cutout, insideBox: false });
       lodMesh.add(m);
     };
 
-    if (t.flat.length) recordNear(new THREE.Mesh(instanced(flatShape, t.flat, false), flatMat), flatMat);
-    if (t.pitched.length) recordNear(new THREE.Mesh(instanced(pitchedShape, t.pitched, true), pitchedMat), pitchedMat);
+    if (t.flat.length) recordNear(new THREE.Mesh(instanced(flatShape, t.flat, false), flatMat), flatMat, flatCutMat);
+    if (t.pitched.length) recordNear(new THREE.Mesh(instanced(pitchedShape, t.pitched, true), pitchedMat), pitchedMat, pitchedCutMat);
     if (t.polys.length) {
       const steps = extrudedSteps(t.polys);
       for (;;) {
         const next = steps.next();
         if (next.done) {
-          recordNear(new THREE.Mesh(next.value, polygonsMat), polygonsMat);
+          recordNear(new THREE.Mesh(next.value, polygonsMat), polygonsMat, polygonsCutMat);
           break;
         }
         await checkSlice();
@@ -2612,13 +2770,13 @@ export async function buildVoxelResidentCity(
     if (t.flat.length) for (const h of mergeFarBlockHouses(t.flat, () => false)) farList.push(h);
     if (t.pitched.length) for (const h of mergeFarBlockHouses(t.pitched, () => false)) farList.push(h);
     for (const h of compactBoxes) farList.push(h);
-    if (farList.length) recordFar(new THREE.Mesh(instanced(farBoxShape, farList, true), farHousesMat), farHousesMat);
+    if (farList.length) recordFar(new THREE.Mesh(instanced(farBoxShape, farList, true), farHousesMat), farHousesMat, farHousesCutMat);
     if (complexPolys.length) {
       const steps = extrudedSteps(complexPolys);
       for (;;) {
         const next = steps.next();
         if (next.done) {
-          recordFar(new THREE.Mesh(next.value, polygonsMat), polygonsMat);
+          recordFar(new THREE.Mesh(next.value, polygonsMat), polygonsMat, polygonsCutMat);
           break;
         }
         await checkSlice();
@@ -2635,22 +2793,48 @@ export async function buildVoxelResidentCity(
   farBoxShape.dispose();
 
   let lodActive = false;
-  let lastLodKey = '';
+  let lastResCellX = NaN, lastResCellY = NaN, lastResCellZ = NaN;
+  let lastResTier = -1, lastResFocal = -1;
+
+  const updateCutoutMaterial = (entry: ResidentMeshEntry, box: Box | null) => {
+    const b = entry.mesh.geometry.boundingBox!;
+    if (!box) {
+      entry.insideBox = false;
+      entry.mesh.material = entry.steady;
+      return;
+    }
+    const inside = b.min.x >= box[0] && b.min.z >= box[1] && b.max.x < box[2] && b.max.z < box[3];
+    entry.insideBox = inside;
+    if (inside) {
+      entry.mesh.material = entry.steady;
+      return;
+    }
+    const disjoint = b.max.x <= box[0] || b.min.x >= box[2] || b.max.z <= box[1] || b.min.z >= box[3];
+    entry.mesh.material = !disjoint && entry.cutout ? entry.cutout : entry.steady;
+  };
+
   const applyTileVisibility = (tl: ResidentTileLod) => {
     if (tl.clipped) {
-      for (const m of tl.near) m.visible = false;
-      for (const m of tl.far) m.visible = false;
+      for (const e of tl.near) e.mesh.visible = false;
+      for (const e of tl.far) e.mesh.visible = false;
       return;
     }
     const useFar = lodActive && tl.isFar && tl.far.length > 0;
-    for (const m of tl.near) m.visible = !useFar;
-    for (const m of tl.far) m.visible = useFar;
+    for (const e of tl.near) e.mesh.visible = !useFar && !e.insideBox;
+    for (const e of tl.far) e.mesh.visible = useFar && !e.insideBox;
   };
+
+  const allResidentMaterials = [
+    flatMat, pitchedMat, farHousesMat, polygonsMat,
+    ...(flatCutMat && pitchedCutMat && farHousesCutMat && polygonsCutMat
+      ? [flatCutMat, pitchedCutMat, farHousesCutMat, polygonsCutMat]
+      : []),
+  ];
 
   return {
     mesh,
     lodMesh,
-    materials: [flatMat, pitchedMat, farHousesMat, polygonsMat],
+    materials: allResidentMaterials,
     setDetailBox(box: Box | null) {
       detailBox.value.fromArray(box ?? [0, 0, 0, 0]);
       const vis = !(box && extent && box[0] <= extent[0] && box[1] <= extent[1] && box[2] >= extent[2] && box[3] >= extent[3]);
@@ -2665,20 +2849,9 @@ export async function buildVoxelResidentCity(
               tl.bounds.max.x < box[2] &&
               tl.bounds.max.z < box[3],
           );
-          if (!lodActive) {
-            for (const m of tl.near) {
-              const bounds = m.geometry.boundingBox!;
-              m.visible = !(
-                box &&
-                bounds.min.x >= box[0] &&
-                bounds.min.z >= box[1] &&
-                bounds.max.x < box[2] &&
-                bounds.max.z < box[3]
-              );
-            }
-          } else {
-            applyTileVisibility(tl);
-          }
+          for (const e of tl.near) updateCutoutMaterial(e, box);
+          for (const e of tl.far) updateCutoutMaterial(e, box);
+          applyTileVisibility(tl);
         }
       }
     },
@@ -2687,9 +2860,16 @@ export async function buildVoxelResidentCity(
       lodActive = true;
       const tier: QualityTier = options?.tier ?? 4;
       const focalPixels = options?.focalPixels ?? DEFAULT_FOCAL_PIXELS;
-      const key = `${Math.round(eye.x / 16)},${Math.round(eye.y / 16)},${Math.round(eye.z / 16)},${tier},${Math.round(focalPixels / 16)}`;
-      if (key === lastLodKey) return;
-      lastLodKey = key;
+      const cx = Math.round(eye.x / 16);
+      const cy = Math.round(eye.y / 16);
+      const cz = Math.round(eye.z / 16);
+      const rf = Math.round(focalPixels / 16);
+      if (cx === lastResCellX && cy === lastResCellY && cz === lastResCellZ && tier === lastResTier && rf === lastResFocal) return;
+      lastResCellX = cx;
+      lastResCellY = cy;
+      lastResCellZ = cz;
+      lastResTier = tier;
+      lastResFocal = rf;
       const budget = buildingLodBudgetForTier(tier);
       const groundY = options?.groundY ?? hf.height(eye.x, eye.z);
       const alt = Math.max(0, eye.y - groundY);
@@ -2704,7 +2884,7 @@ export async function buildVoxelResidentCity(
     dispose() {
       mesh.traverse(o => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
       lodMesh.traverse(o => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
-      for (const m of [flatMat, pitchedMat, farHousesMat, polygonsMat]) m.dispose();
+      for (const m of allResidentMaterials) m.dispose();
     },
   };
 }

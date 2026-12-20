@@ -5,7 +5,7 @@ import { CLASS, USAGE, type BoxBuilding, type PolyBuilding } from '../buildings-
 import { LINE, RAIL, type LineFeature } from '../lines-data.ts';
 import { toLocal } from '../geo.ts';
 import { hash1 } from '../util.ts';
-import { SHADOW_LAYER } from '../shadow.ts';
+import { releaseAttributeOnUpload } from '../geometry-memory.ts';
 import { DenseVoxelGrid, VoxelPalette, meshVoxelGrid, voxelMeshToGeometry } from './voxel-mesher.ts';
 import { VOXEL_PALETTE } from './voxel-palette.ts';
 import { createVoxelMaterial, type VoxelLightRig, type VoxelPointLight } from './voxel-shader.ts';
@@ -19,9 +19,11 @@ export type StreetPropKind = (typeof STREET_PROP_KINDS)[number];
 const ROAD_WIDTH = [3, 4.5, 9, 16, 24] as const;
 
 /** Spatial tile size for instanced prop batching and distance culling (metres). */
-export const STREET_PROP_TILE_SIZE = 400;
+export const STREET_PROP_TILE_SIZE = 1000;
 /** Distance beyond which prop tiles hide to keep draw cost ultra-low (metres). */
 export const STREET_PROP_CULL_DISTANCE = 420;
+/** Minimum camera movement (metres) before re-evaluating tile culling. */
+const STREET_PROP_UPDATE_THRESHOLD = 16;
 /** Upper bound on placed street props across the entire basin for crisp frame times. */
 const MAX_TOTAL_PROPS = 14000;
 
@@ -866,7 +868,7 @@ export function buildVoxelStreetProps(
   placeAlongRoads(false, 2800);
   placeAlongBuildings(false, 2200);
 
-  // --- Group placed instances into 400 m spatial tiles + collect nocturnal pseudo-GI lights ---
+  // --- Group placed instances into 1000 m spatial tiles (tight per-tile AABBs) + collect nocturnal pseudo-GI lights ---
   interface TileBucket {
     minX: number;
     minZ: number;
@@ -874,24 +876,29 @@ export function buildVoxelStreetProps(
     maxZ: number;
     byKind: Map<StreetPropKind, PlacedProp[]>;
   }
-  const tileMap = new Map<string, TileBucket>();
+  const tileMap = new Map<number, TileBucket>();
   const lights: VoxelPointLight[] = [];
 
   for (let i = 0; i < placed.length; i++) {
     const p = placed[i];
     const tx = Math.floor(p.x / STREET_PROP_TILE_SIZE);
     const tz = Math.floor(p.z / STREET_PROP_TILE_SIZE);
-    const key = `${tx},${tz}`;
+    const key = (tx + 32768) * 65536 + (tz + 32768);
     let tile = tileMap.get(key);
     if (!tile) {
       tile = {
-        minX: tx * STREET_PROP_TILE_SIZE,
-        minZ: tz * STREET_PROP_TILE_SIZE,
-        maxX: (tx + 1) * STREET_PROP_TILE_SIZE,
-        maxZ: (tz + 1) * STREET_PROP_TILE_SIZE,
+        minX: p.x - 2,
+        minZ: p.z - 2,
+        maxX: p.x + 2,
+        maxZ: p.z + 2,
         byKind: new Map(),
       };
       tileMap.set(key, tile);
+    } else {
+      if (p.x - 2 < tile.minX) tile.minX = p.x - 2;
+      if (p.z - 2 < tile.minZ) tile.minZ = p.z - 2;
+      if (p.x + 2 > tile.maxX) tile.maxX = p.x + 2;
+      if (p.z + 2 > tile.maxZ) tile.maxZ = p.z + 2;
     }
     let arr = tile.byKind.get(p.kind);
     if (!arr) {
@@ -946,9 +953,8 @@ export function buildVoxelStreetProps(
       }
       inst.instanceMatrix.needsUpdate = true;
       inst.computeBoundingSphere();
-      if (kind === 'stall' || kind === 'vending' || kind === 'streetlamp' || kind === 'lantern') {
-        inst.layers.enable(SHADOW_LAYER);
-      }
+      releaseAttributeOnUpload(inst.instanceMatrix);
+      // Sub-texel street props (< 1m poles/lanterns/vending/stalls) do not cast sun shadows at 3.4-13.7 m/texel.
       tileGroup.add(inst);
     }
     group.add(tileGroup);
@@ -964,13 +970,39 @@ export function buildVoxelStreetProps(
   voxelLights.setSource('street-props', lights);
 
   const maxCullDistSq = STREET_PROP_CULL_DISTANCE * STREET_PROP_CULL_DISTANCE;
+  const moveThreshSq = STREET_PROP_UPDATE_THRESHOLD * STREET_PROP_UPDATE_THRESHOLD;
+  let lastCamX = NaN;
+  let lastCamY = NaN;
+  let lastCamZ = NaN;
+  let highAltitudeHidden = false;
 
   return {
     group,
     lights,
     update(camPos: THREE.Vector3) {
       const cx = camPos.x;
+      const cy = camPos.y;
       const cz = camPos.z;
+      const dxMove = cx - lastCamX;
+      const dyMove = cy - lastCamY;
+      const dzMove = cz - lastCamZ;
+      if (dxMove * dxMove + dzMove * dzMove <= moveThreshSq && dyMove * dyMove <= moveThreshSq) return;
+      lastCamX = cx;
+      lastCamY = cy;
+      lastCamZ = cz;
+
+      const groundY = hf.height(cx, cz);
+      const agl = cy - (Number.isFinite(groundY) ? groundY : 0);
+      const nextHigh = highAltitudeHidden ? agl > 270 : agl > 300;
+      if (nextHigh) {
+        if (!highAltitudeHidden) {
+          highAltitudeHidden = true;
+          for (let i = 0; i < tiles.length; i++) tiles[i].group.visible = false;
+        }
+        return;
+      }
+      highAltitudeHidden = false;
+
       for (let i = 0; i < tiles.length; i++) {
         const t = tiles[i];
         const dx = cx < t.minX ? t.minX - cx : cx > t.maxX ? cx - t.maxX : 0;

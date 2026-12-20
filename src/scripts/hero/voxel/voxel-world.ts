@@ -12,7 +12,7 @@ import type { RailwayRoute } from '../railway-path.ts';
 import type { SacredBuilding } from '../../kansai/sacred-models.ts';
 import type { GroundFn, LandmarkBuilder } from '../landmark-builder.ts';
 import type { TerrainTextures } from './voxel-terrain.ts';
-import type { ForestPhotoSource } from './voxel-trees.ts';
+import type { CreateVoxelForestOptions, ForestPhotoSource } from './voxel-trees.ts';
 import { VoxelLightRig } from './voxel-shader.ts';
 import { buildVoxelTerrain } from './voxel-terrain.ts';
 import { buildVoxelRoads, type RoadHeightFn } from './voxel-roads.ts';
@@ -48,22 +48,32 @@ export function createVoxelWorldRuntime() {
   let lastLightY = NaN;
   let lastLightZ = NaN;
   let lastLightCount = -1;
+  let lastCityActive: boolean | null = null;
 
   return {
     lights,
 
     /** Update the 12 nearest active nocturnal pseudo-GI lights when the camera moves or sources change. */
-    updateLightsForCamera(camPos: THREE.Vector3): void {
+    updateLightsForCamera(camPos: THREE.Vector3, cityIntensity?: number): void {
+      const cityActive = cityIntensity === undefined ? true : cityIntensity > 0.01;
+      if (!cityActive) {
+        if (lastCityActive !== false) {
+          lastCityActive = false;
+          lights.updateForCamera(camPos.x, camPos.y, camPos.z, 280, cityIntensity);
+        }
+        return;
+      }
       const n = lights.lightCount;
       const dx = camPos.x - lastLightX;
       const dy = camPos.y - lastLightY;
       const dz = camPos.z - lastLightZ;
-      if (n === lastLightCount && dx * dx + dy * dy + dz * dz < 4) return;
+      if (lastCityActive === true && n === lastLightCount && dx * dx + dy * dy + dz * dz < 4) return;
+      lastCityActive = true;
       lastLightX = camPos.x;
       lastLightY = camPos.y;
       lastLightZ = camPos.z;
       lastLightCount = n;
-      lights.updateForCamera(camPos.x, camPos.y, camPos.z, 280);
+      lights.updateForCamera(camPos.x, camPos.y, camPos.z, 280, cityIntensity);
     },
 
     buildTerrain(
@@ -162,6 +172,7 @@ export function createVoxelWorldRuntime() {
       photoFallback = false,
       evergreenAt?: (x: number, z: number) => number | null,
       onChunkChange?: (shadowTouched: boolean) => void,
+      options?: CreateVoxelForestOptions,
     ) {
       return createVoxelForest(
         env,
@@ -175,6 +186,7 @@ export function createVoxelWorldRuntime() {
         photoFallback,
         evergreenAt,
         onChunkChange,
+        options,
       );
     },
 

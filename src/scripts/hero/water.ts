@@ -79,7 +79,7 @@ export function* waterSteps(env: Env, hf: Heightfield, lines: LineFeature[], roa
   geo.setAttribute('position',position);
   geo.setAttribute('aStable',stability);
   geo.setAttribute('aWater',new THREE.Float32BufferAttribute(profiles,3));
-  releaseGeometryOnUpload(geo, { skipBounds: true });
+  releaseGeometryOnUpload(geo);
   const mesh = new THREE.Mesh(geo, waterMaterial(env,roads,regionalSurface?.35:30));
   mesh.frustumCulled = false;
   return mesh;
@@ -169,7 +169,7 @@ export function meshFromWaterBuffers(
   geo.setAttribute('position', new THREE.BufferAttribute(buffers.pos, 3));
   geo.setAttribute('aStable', new THREE.BufferAttribute(buffers.stable, 1));
   geo.setAttribute('aWater', new THREE.BufferAttribute(buffers.profiles, 3));
-  releaseGeometryOnUpload(geo, { skipBounds: true });
+  releaseGeometryOnUpload(geo);
   const mesh = new THREE.Mesh(geo, waterMaterial(env, roads, regionalSurface ? 0.35 : 30));
   mesh.frustumCulled = false;
   return mesh;
@@ -197,7 +197,9 @@ export function waterMaterial(
   surfaceClearance=false,
   options?:{roadCut?:boolean;horizonFade?:boolean},
 ){
+  const roadCut = options?.roadCut !== false;
   const material = new THREE.ShaderMaterial({
+    defines: roadCut ? { WATER_ROAD_CUT: 1 } : {},
     uniforms: {
       ...env,
       ...roads,
@@ -205,7 +207,7 @@ export function waterMaterial(
       uClearance:{value:surfaceClearance?1:0},
       uGroundFar:env.uGroundFar ?? {value:92000},
       uHorizonFade:{value:options?.horizonFade?1:0},
-      uRoadCut:{value:options?.roadCut===false?0:1},
+      uRoadCut:{value:roadCut?1:0},
     },
     vertexShader: /* glsl */ `
       attribute float aStable;
@@ -243,7 +245,10 @@ export function waterMaterial(
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${CLOUD_SHADOW_GLSL}
+      #ifdef WATER_ROAD_CUT
       ${ROAD_GLSL}
+      uniform float uRoadCut;
+      #endif
       varying vec3 vWorld;
       varying float vStable;
       varying vec3 vWater;
@@ -257,7 +262,6 @@ export function waterMaterial(
       uniform mat4 uPlanarVP;
       uniform float uGroundFar;
       uniform float uHorizonFade;
-      uniform float uRoadCut;
 
       vec3 fadeHorizon(vec3 color, vec3 world) {
         vec3 delta = world - cameraPosition;
@@ -408,8 +412,10 @@ export function waterMaterial(
       void main(){
         vec2 q = vWorld.xz;
         float footprint=max(length(dFdx(q)),length(dFdy(q)));
+        #ifdef WATER_ROAD_CUT
         Road road = roadAt(q);
         if (uRoadCut > .5 && road.edge <= 0. && vStable < .001) discard;
+        #endif
         bool baySea = vWater.x > 2.5;
         bool lake = vWater.x > 1.5 && !baySea;
         bool river = vWater.x > .5 && !lake && !baySea;
@@ -491,6 +497,7 @@ export function waterMaterial(
       }
     `,
   });
+  material.customProgramCacheKey = () => (roadCut ? 'water-road-cut' : 'water-solid');
   Object.assign(material.defaultAttributeValues, { aTidal: [0] });
   return material;
 }
@@ -671,7 +678,7 @@ export async function biwaSurface(env:Env,roads:WaterRoads,initialGround?:(x:num
     }
     const mesh=new THREE.Mesh(geometry,material);
     mesh.name=isRiver?'seta-river':'lake-biwa';
-    if(isRiver)mesh.renderOrder=2;
+    if(isRiver)mesh.renderOrder=15;
     group.add(mesh);
     parts.push({geometry,kind:isRiver?'seta':'biwa'});
   }

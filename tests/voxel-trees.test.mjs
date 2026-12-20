@@ -356,19 +356,21 @@ test('createVoxelForest exposes full createForest API, uses strict 90-deg rotati
     assert.strictEqual(mat.uniforms.uAutumn, env.uAutumn);
     assert.strictEqual(mat.uniforms.uSnow, env.uSnow);
 
-    // Uniform control flow: fwidth and sunShadow MUST precede any discard!
+    // Uniform control flow & Early-Z: fwidth and sunShadow present, and ZERO steady-state discard!
     const frag = mat.fragmentShader;
     const idxFwidth = frag.indexOf('fwidth(vVoxel.xy)');
     const idxSunShadow = frag.indexOf('sunShadow(vWorld, n)');
     const idxDiscard = frag.indexOf('discard;');
     assert.ok(idxFwidth >= 0 && idxSunShadow >= 0, `${key} missing fwidth or sunShadow`);
     assert.ok(idxDiscard < 0 || (idxFwidth < idxDiscard && idxSunShadow < idxDiscard), `${key} discard before fwidth/sunShadow breaks uniform flow`);
+    assert.equal(idxDiscard, -1, `${key} steady-state color shader must not contain discard;`);
     assert.match(frag, /shadeVoxelSurface/);
 
-    // Strict 90-deg quantized rotation, quantized XZ aspect variation, & zero lean shear in vertex shader
+    // Strict 90-deg quantized rotation, quantized XZ aspect variation, uChunkMeta scale-in, & zero lean shear in vertex shader
     const vert = mat.vertexShader;
     assert.match(vert, /rot90XZ/);
     assert.match(vert, /aspectScaleXZ/);
+    assert.match(vert, /uChunkMeta/);
     assert.doesNotMatch(vert, /\blean\b/);
     assert.doesNotMatch(vert, /cos\(a\)/);
 
@@ -412,6 +414,7 @@ test('createVoxelForest exposes full createForest API, uses strict 90-deg rotati
   assert.ok(sawSakuraMesh, 'planting must include voxel-trees-sakura meshes');
   assert.ok(sawCedarMesh, 'planting must include voxel-trees-cedar meshes');
   assert.ok(sawBroadleafMesh, 'planting must include broadleaf voxel meshes');
+  assert.ok(forest.group.children.length <= 40, `pooled forest should compact draw calls, got ${forest.group.children.length} meshes`);
 
   // Verify shadow region updates SHADOW_LAYER cleanly
   forest.setShadowRegion(new THREE.Box3(
@@ -459,6 +462,7 @@ test('createVoxelForest exposes full createForest API, uses strict 90-deg rotati
   const cosHalfFov = Math.cos((35 * Math.PI) / 180);
   let visibleTris = 0;
   for (const mesh of syncForest.group.children) {
+    if (!mesh.layers.isEnabled(0)) continue; // Count main color pass (Layer 0), not shadow-only Layer 1
     const geo = mesh.geometry;
     const trisPerInst = geo.index.count / 3;
     const iPos = geo.getAttribute('iPos');

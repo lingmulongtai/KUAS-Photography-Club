@@ -587,3 +587,110 @@ test('voxelizeParts preserves exterior trim & roofs over backing walls and Kameo
   assert.ok(sceneSrc.includes('s.x >= -1270'), 'scene.ts Nijo sacred exclusion covers southwestTurret');
   assert.ok(sceneSrc.includes('(?:voxel-)?osaka-usj|(?:voxel-)?nara-heijo-palace'), 'scene.ts matches both smooth & voxel USJ/Heijo colliders');
 });
+
+test('voxelizeThreeObject merges multi-mesh Kyoto Station by role (<=3 draw calls), deferred landmarks swap to steady non-discard, and sacred clusters at 2.2 km', async () => {
+  const env = createEnv();
+  const rig = new VoxelLightRig();
+
+  // 1. Multi-mesh Kyoto Station hierarchy (5 facade + 2 atrium + 2 plaza + 2 generic = 11 source meshes -> 3 merged draw calls!)
+  const stationRoot = new THREE.Group();
+  stationRoot.name = 'kyoto-station-root';
+  const matFacade = new THREE.ShaderMaterial({
+    uniforms: { uGroundY: { value: 26 }, uStationFlags: { value: new THREE.Vector4(1, 0, 1, 1) }, uPlaza: { value: 0 } },
+  });
+  const matAtrium = new THREE.ShaderMaterial({
+    uniforms: { uGroundY: { value: 26 }, uStationFlags: { value: new THREE.Vector4(0, 1, 0, 0) }, uPlaza: { value: 0 } },
+  });
+  const matPlaza = new THREE.ShaderMaterial({
+    uniforms: { uGroundY: { value: 26 }, uStationFlags: { value: new THREE.Vector4(0, 0, 0, 0) }, uPlaza: { value: 2 } },
+  });
+  const matGeneric = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.4, 0.4, 0.38) });
+
+  const disposables = [matFacade, matAtrium, matPlaza, matGeneric];
+  for (let i = 0; i < 5; i++) {
+    const g = new THREE.BoxGeometry(6, 10, 6);
+    disposables.push(g);
+    const m = new THREE.Mesh(g, matFacade);
+    m.name = `District-${i}`;
+    m.position.set(i * 12, 5, 0);
+    stationRoot.add(m);
+  }
+  for (let i = 0; i < 2; i++) {
+    const g = new THREE.BoxGeometry(8, 6, 4);
+    disposables.push(g);
+    const m = new THREE.Mesh(g, matAtrium);
+    m.name = `Atrium-${i}`;
+    m.position.set(i * 14, 14, 10);
+    stationRoot.add(m);
+  }
+  for (let i = 0; i < 2; i++) {
+    const g = new THREE.BoxGeometry(20, 1, 20);
+    disposables.push(g);
+    const m = new THREE.Mesh(g, matPlaza);
+    m.name = `Plaza-${i}`;
+    m.position.set(i * 22, 0.5, 0);
+    stationRoot.add(m);
+  }
+  for (let i = 0; i < 2; i++) {
+    const g = new THREE.BoxGeometry(4, 6, 4);
+    disposables.push(g);
+    const m = new THREE.Mesh(g, matGeneric);
+    m.name = `Prop-${i}`;
+    m.position.set(i * 10, 3, -12);
+    stationRoot.add(m);
+  }
+
+  const merged = voxelizeThreeObject(stationRoot, env, rig, 1.0, { name: 'voxel-kyoto-station-merged' });
+  assert.equal(merged.children.length, 3, `expected <=3 merged meshes (generic+facade+atrium), got ${merged.children.length}`);
+  const facadeM = merged.children.find((m) => m.material.customProgramCacheKey() === 'voxel-station-facade');
+  const atriumM = merged.children.find((m) => m.material.customProgramCacheKey() === 'voxel-station-atrium');
+  const genericM = merged.children.find((m) => m.material.customProgramCacheKey() === 'voxel-three-obj');
+  assert.ok(facadeM && atriumM && genericM, 'expected all 3 shader roles merged cleanly');
+  assert.equal(facadeM.layers.isEnabled(1), true, 'merged facade casts shadows');
+  assert.equal(genericM.layers.isEnabled(1), true, 'merged generic casts shadows');
+  assert.equal(atriumM.layers.isEnabled(1), false, 'merged atrium stays non-shadow-casting');
+  assert.equal(atriumM.material.transparent, true, 'merged atrium stays translucent');
+  for (const m of merged.children) {
+    assertStrictCardinalNormals(m.geometry.getAttribute('normal').array, m.name);
+    m.geometry.dispose();
+    m.material.dispose();
+  }
+  for (const d of disposables) d.dispose();
+
+  // 2. Deferred landmarks automatically swap from fade material to steady zero-discard material after 0.46 s
+  const mockHf = { height: () => 35 };
+  env.uTime.value = 5.0;
+  const deferred = await buildVoxelDeferredLandmarksAsync(env, rig, mockHf, [], 5.0);
+  deferred.setFadeStart(5.0);
+  assert.ok(deferred.mesh.children.length >= 1);
+  const firstChild = deferred.mesh.children[0];
+  const fadeMat = firstChild.material;
+  assert.match(fadeMat.fragmentShader, /\bdiscard\s*;/, 'deferred landmark starts on fade mat during 0.45 s mount');
+  assert.equal(Object.prototype.hasOwnProperty.call(firstChild, 'onBeforeRender'), true);
+
+  // Shadow pass (different activeMat) must NOT prematurely swap or detach onBeforeRender
+  env.uTime.value = 6.0;
+  const dummyDepth = new THREE.MeshDepthMaterial();
+  firstChild.onBeforeRender(null, null, null, firstChild.geometry, dummyDepth, null);
+  assert.strictEqual(firstChild.material, fadeMat, 'shadow depth pass must not prematurely clear fade swap');
+  assert.equal(Object.prototype.hasOwnProperty.call(firstChild, 'onBeforeRender'), true);
+  dummyDepth.dispose();
+
+  // Color pass after fade completes (6.0 - 5.0 >= 0.46) swaps to steady zero-discard mat and clears onBeforeRender
+  for (const child of deferred.mesh.children) {
+    child.onBeforeRender(null, null, null, child.geometry, fadeMat, null);
+    assert.doesNotMatch(child.material.fragmentShader, /\bdiscard\s*;/, 'steady deferred landmark must have ZERO discard');
+    assert.equal(child.material.customProgramCacheKey(), 'voxel-landmarks-opening', 'shares precompiled opening landmark program');
+    assert.equal(Object.prototype.hasOwnProperty.call(child, 'onBeforeRender'), false, 'steady deferred landmark clears onBeforeRender');
+    child.geometry.dispose();
+  }
+
+  // 3. Sacred clustering uses 2.2 km spatial cells (sites 1500 m apart merge into 1 block = 2 meshes)
+  const sacredSites = [
+    { x: 200, z: 200, w: 14, d: 10, angle: 0, h: 10, kind: SACRED.temple, seed: 0.2 },
+    { x: 1700, z: 200, w: 12, d: 9, angle: 0.2, h: 9, kind: SACRED.shrine, seed: 0.5 },
+  ];
+  const sacredLod = finishSteps(buildVoxelSacredLodSteps(sacredSites, () => 42, env, rig));
+  assert.equal(sacredLod.group.children.length, 2, 'two sites 1500 m apart must cluster into one 2.2 km block (1 near + 1 far)');
+  sacredLod.dispose();
+});

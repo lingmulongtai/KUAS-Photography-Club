@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { freezeStaticObject } from '../static-scene.ts';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
 import type { Heightfield } from '../heightfield.ts';
-import { toLocal, type Box } from '../geo.ts';
+import type { Box } from '../geo.ts';
+import type { ForestBiome } from '../forest-biome.ts';
+import type { BuildingMaskCsr } from '../vegetation-mask.ts';
 import { rng } from '../util.ts';
 import {
   chunkBounds,
@@ -16,7 +18,6 @@ import { fillTreeProfile, standDensity, type TreeProfile } from '../tree-profile
 import { SHADOW_LAYER } from '../shadow.ts';
 import { cherryPick, cherryShare } from '../cherry-groves.ts';
 import { hasFrameBudget, yieldFrameWork } from '../task-yield.ts';
-import { releaseAttributeOnUpload } from '../geometry-memory.ts';
 import {
   DEFAULT_VOXEL_AO_CURVE,
   DenseVoxelGrid,
@@ -27,20 +28,75 @@ import {
 import { VOXEL_PALETTE } from './voxel-palette.ts';
 import { VOXEL_SHADE_GLSL, VoxelLightRig } from './voxel-shader.ts';
 import type { LinearRGB, RawVoxelMesh } from './voxel-types.ts';
+import {
+  BYTES_PER_INSTANCE,
+  CEDAR_BASE_RADIUS,
+  INV_SCALE_XZ,
+  INV_SCALE_Y,
+  LANE_COUNT,
+  LEVEL_HEIGHT_SCALE,
+  SCALE_XZ_MAX,
+  SCALE_Y_MAX,
+  bambooShare,
+  clampU16,
+  clampU8,
+  createVoxelForestWorker,
+  hashCell,
+  isBambooTree,
+  weepingPick,
+  type HeightfieldSnapshot,
+  type VoxelForestWorkerClient,
+  type VoxelForestWorkerInputs,
+  type WorkerChunkResult,
+  type WorkerLandmarkSite,
+  type WorkerPhotoPixels,
+  type WorkerRoadsAndWater,
+  type WorkerTemplateMetric,
+  type WorkerWoodlandGrid,
+} from './voxel-forest-worker.ts';
+import {
+  createImpostorColorMaterial,
+  createImpostorDepthMaterial,
+  createVoxelTreeImpostorAtlas,
+  type ImpostorSpecies,
+  type VoxelTreeImpostorAtlas,
+} from './voxel-tree-impostor.ts';
+
+export { bambooShare, isBambooTree };
+export type {
+  HeightfieldSnapshot,
+  VoxelForestWorkerInputs,
+  WorkerLandmarkSite,
+  WorkerPhotoPixels,
+  WorkerRoadsAndWater,
+  WorkerWoodlandGrid,
+};
 
 const RAD = Math.PI / 180;
-const BYTES_PER_INSTANCE = 24; // 12 (iPos f32x3) + 4 (iSize u16x2) + 8 (iTint u8x4 + iShape u8x4)
 const EMPTY_CHUNK_BYTES = 64;
-const SCALE_XZ_MAX = 32;
-const SCALE_Y_MAX = 16;
-const INV_SCALE_XZ = 1 / SCALE_XZ_MAX;
-const INV_SCALE_Y = 1 / SCALE_Y_MAX;
 const SHADOW_MARGIN = 180;
+const CHUNK_META_SLOTS = 512; // Persistent RGBA32F DataTexture: .x = childMask, .y = fadeStart, .z/.w = reserved
+const MAX_WORKER_IN_FLIGHT = 3;
+const REPACK_STEP_DIST = 12;
+const REPACK_DIST_PAD = 14;
 
-// Stand-level conifer radius widens toward broadleaf footprint because each far
-// instance represents an entire grove rather than a single narrow cedar trunk.
-const CEDAR_BASE_RADIUS = [2.6, 2.6, 3.2, 3.8, 4.0, 4.1, 4.2] as const;
-const LEVEL_HEIGHT_SCALE = [1, 1, 1.06, 1.16, 1.28, 1.42, 1.55] as const;
+const STATIC_GEO_ATTRS = [
+  'position',
+  'normal',
+  'uv',
+  'aColor',
+  'aVoxel',
+  'aPart',
+  'aCell',
+  'aLocalY',
+] as const;
+
+export interface CreateVoxelForestOptions {
+  /** Optional WebGLRenderer to bake 8x8 upper-hemisphere octahedral impostors for L2–L6. */
+  renderer?: THREE.WebGLRenderer;
+  /** Optional serializable snapshots to offload chunk scanning & 24B packing to `voxel-forest.worker.ts`. */
+  workerInputs?: VoxelForestWorkerInputs;
+}
 
 export type ForestPhotoSource =
   | { photo: HTMLImageElement | ImageBitmap; box: Box; uv?: Box }
@@ -85,55 +141,6 @@ export interface VoxelTreeTemplate {
 
 type ShaderMode = 'near' | 'far' | 'sakura' | 'cedar' | 'bamboo';
 
-// Bamboo grove zones in Kyoto (Arashiyama/Sagano, Muko/Rakusai, Fushimi, Kodai-ji).
-const BAMBOO_GROVES: readonly [lat: number, lon: number, radius: number, share: number][] = [
-  [35.0170, 135.6713, 420, 0.78], // 嵐山・嵯峨野竹林の小径
-  [35.0220, 135.6675, 550, 0.48], // 嵯峨鳥居本・化野周辺
-  [34.9610, 135.6815, 650, 0.62], // 洛西竹林公園・向日西山
-  [34.9675, 135.7785, 260, 0.32], // 伏見稲荷・深草竹林
-  [35.0006, 135.7815, 140, 0.35], // 高台寺竹林
-];
-
-const bambooGroves = BAMBOO_GROVES.map(([lat, lon, radius, share]) => ({
-  ...toLocal(lat, lon),
-  radius,
-  radiusSq: radius * radius,
-  invFeather: 1 / (radius * 0.4),
-  share,
-}));
-
-/** Probability [0..0.78] that a woodland tree at `(x, z)` belongs to a Kyoto bamboo grove. */
-export function bambooShare(x: number, z: number): number {
-  let share = 0;
-  for (let i = 0; i < bambooGroves.length; i++) {
-    const g = bambooGroves[i];
-    const dx = x - g.x;
-    if (dx >= g.radius || dx <= -g.radius) continue;
-    const dz = z - g.z;
-    if (dz >= g.radius || dz <= -g.radius) continue;
-    const dSq = dx * dx + dz * dz;
-    if (dSq >= g.radiusSq) continue;
-    const d = Math.sqrt(dSq);
-    const t = Math.min(1, Math.max(0, (g.radius - d) * g.invFeather));
-    const v = g.share * t * t * (3 - 2 * t);
-    if (v > share) share = v;
-  }
-  return share;
-}
-
-/** Deterministic per-tree bamboo selection independent of chunk planting order. */
-export function isBambooTree(x: number, z: number): boolean {
-  const share = bambooShare(x, z);
-  if (share <= 0) return false;
-  const s = Math.sin(x * 19.137 + z * 91.513) * 43758.5453;
-  return s - Math.floor(s) < share;
-}
-
-function weepingPick(x: number, z: number): number {
-  const s = Math.sin(x * 23.719 + z * 57.331) * 43758.5453;
-  return s - Math.floor(s);
-}
-
 function chunkKey(level: number, cx: number, cz: number): string {
   return `${level}:${cx}:${cz}`;
 }
@@ -154,18 +161,8 @@ function boxesOverlap(a: Box, b: Box, pad = 0): boolean {
   return a[0] < b[2] + pad && a[2] > b[0] - pad && a[1] < b[3] + pad && a[3] > b[1] - pad;
 }
 
-function clampU16(v: number): number {
-  return v <= 0 ? 0 : v >= 1 ? 65535 : Math.round(v * 65535);
-}
-
-function clampU8(v: number): number {
-  return v <= 0 ? 0 : v >= 1 ? 255 : Math.round(v * 255);
-}
-
-function hashCell(x: number, z: number, salt: number): number {
-  let n = Math.imul(x, 0x1f1f1f1f) ^ Math.imul(z, 0x6c8e9cf5) ^ salt;
-  n = Math.imul(n ^ (n >>> 16), 0x45d9f3b);
-  return (n ^ (n >>> 16)) >>> 0;
+function boxContainedIn(inner: Box, outer: Box): boolean {
+  return inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3];
 }
 
 function rgbMatches(r: number, g: number, b: number, target: LinearRGB): boolean {
@@ -1312,21 +1309,29 @@ export function buildVoxelTreeTemplates(): Record<VoxelTreeTemplateName, VoxelTr
   };
 }
 
+interface ChunkLaneData {
+  lane: number;
+  pos: Float32Array;
+  size: Uint16Array;
+  meta: Uint8Array;
+  bounds: THREE.Box3;
+  count: number;
+}
+
 interface ChunkRecord {
   key: string;
   level: number;
   cx: number;
   cz: number;
   box: Box;
-  meshes: THREE.Mesh[];
-  modes: ShaderMode[];
+  lanes: ChunkLaneData[];
   count: number;
   bytes: number;
   dirty: boolean;
   active: boolean;
   childMask: number;
-  fadeMats?: THREE.ShaderMaterial[];
-  fadeTimer?: ReturnType<typeof setTimeout>;
+  fadeStart: number;
+  chunkSlot: number;
 }
 
 interface WantedChunk {
@@ -1338,13 +1343,59 @@ interface WantedChunk {
   priority: number;
 }
 
-const LANE_COUNT = 5; // 0: broadleaf, 1: cedar, 2: sakura upright, 3: sakura weeping, 4: bamboo
+interface PooledBucket {
+  level: number;
+  lane: number;
+  isShadow: boolean;
+  isImpostor: boolean;
+  shapeGeo: THREE.BufferGeometry;
+  mesh: THREE.Mesh;
+  geo: THREE.InstancedBufferGeometry;
+  pos: Float32Array;
+  size: Uint16Array;
+  meta: Uint8Array;
+  slot: Uint16Array;
+  iPosAttr: THREE.InstancedBufferAttribute;
+  iSizeAttr: THREE.InstancedBufferAttribute;
+  metaBuf: THREE.InstancedInterleavedBuffer;
+  iSlotAttr: THREE.InstancedBufferAttribute;
+  bounds: THREE.Box3;
+  sphere: THREE.Sphere;
+  capacity: number;
+  count: number;
+  dirty: boolean;
+}
+
+interface ExtraTile {
+  lane: number;
+  pos: Float32Array;
+  size: Uint16Array;
+  meta: Uint8Array;
+  bounds: THREE.Box3;
+  box: Box;
+  count: number;
+}
+
+const BUCKET_LANES_BY_LEVEL: readonly (readonly number[])[] = [
+  [0, 1, 2, 3, 4], // L0: broadleaf, cedar, sakura upright, sakura weeping, bamboo
+  [0, 1, 2, 4],    // L1: broadleaf, cedar, sakura mid (no duplicate lane 3!), bamboo
+  [0, 1, 2, 4],    // L2: broadleaf, cedar, sakura stand, bamboo
+  [0, 1],          // L3: broadleaf, cedar clump
+  [0, 1],          // L4: broadleaf, cedar far
+  [0],             // L5: horizon near
+  [0],             // L6: horizon far
+];
+
+const laneToImpostorSpecies = (lane: number): ImpostorSpecies =>
+  lane === 1 ? 'cedar' : lane === 2 || lane === 3 ? 'sakura' : lane === 4 ? 'bamboo' : 'broadleaf';
 
 /**
  * MagicaVoxel-style instanced 3D voxel forest with drop-in `createForest` streaming API.
  * Uses fine greedy-meshed `DenseVoxelGrid` cube clusters with baked 4-neighbor AO, strict 90° Y rotations,
  * per-voxel autumn maple transitions, 5-shade spring sakura + fallen petals, tiered Kitayama cedar,
- * Arashiyama bamboo groves, and warm nocturnal pseudo-GI bounce from `VoxelLightRig`.
+ * Arashiyama bamboo groves, warm nocturnal pseudo-GI bounce from `VoxelLightRig`, pooled frustum-compacted
+ * instanced buckets, zero steady-state fragment `discard`, optional Web Worker chunk building, and optional
+ * 8×8 upper-hemisphere octahedral impostors for L2–L6.
  */
 export function createVoxelForest(
   env: Env,
@@ -1358,6 +1409,7 @@ export function createVoxelForest(
   photoFallback = false,
   evergreenAt?: (x: number, z: number) => number | null,
   onCommit?: (shadowTouched: boolean) => void,
+  options?: CreateVoxelForestOptions,
 ) {
   const levels = forestLevels(quality);
   const fine = forestFineStep(quality);
@@ -1463,12 +1515,13 @@ export function createVoxelForest(
   };
   const contains = (x: number, z: number) => density(x, z) > 0.25 && !excluded(x, z);
 
-  // Shared GLSL vertex visibility & exact 90-degree orthogonal rotation (ZERO shear, ZERO arbitrary yaw).
+  // Shared GLSL vertex visibility, uChunkMeta ground-up scale-in, & exact 90-deg orthogonal rotation.
   const vertexPreamble = /* glsl */ `
     attribute vec3 iPos;
     attribute vec2 iSize;
     attribute vec4 iTint;
     attribute vec4 iShape;
+    attribute float iChunkSlot;
     attribute vec3 aColor;
     attribute vec4 aVoxel;
     attribute float aPart;
@@ -1481,27 +1534,32 @@ export function createVoxelForest(
     uniform float uOuterSq;
     uniform float uFallbackInnerSq;
     uniform float uChunkSize;
-    uniform vec4 uChildReady;
+    uniform sampler2D uChunkMeta;
 
     float forestHash12(vec2 p){
       vec3 p3 = fract(vec3(p.xyx) * .1031);
       p3 += dot(p3, p3.yzx + 33.33);
       return fract((p3.x + p3.y) * p3.z);
     }
-    bool treeVisible(vec2 xz){
+    bool treeVisible(vec2 xz, float childMask){
       vec2 dEye = xz - uForestEye;
       float distSq = dot(dEye, dEye);
       float tr = .9 + .2 * forestHash12(xz);
       float trSq = tr * tr;
       float effInnerSq = uInnerSq;
-      if (uChunkSize > 0.) {
+      if (uChunkSize > 0. && childMask < 14.5) {
         vec2 q = clamp(floor(mod(xz, uChunkSize) / (uChunkSize * .5)), 0., 1.);
-        float ready = q.y < .5
-          ? (q.x < .5 ? uChildReady.x : uChildReady.y)
-          : (q.x < .5 ? uChildReady.z : uChildReady.w);
+        int bit = int(q.y + .5) * 2 + int(q.x + .5);
+        float ready = float((int(childMask + .5) >> bit) & 1);
         effInnerSq = mix(uFallbackInnerSq, uInnerSq, ready);
       }
       return distSq >= effInnerSq * trSq && distSq < uOuterSq * trSq;
+    }
+    float streamScale(float fadeStart, float seed){
+      if (fadeStart < 0.) return 1.;
+      float t = clamp((uTime - fadeStart - seed * .12) / .36, 0., 1.);
+      float inv = 1. - t;
+      return 1. - inv * inv * inv;
     }
     vec2 rot90XZ(vec2 v, float q){
       if (q < .125) return v;
@@ -1529,7 +1587,8 @@ export function createVoxelForest(
     varying vec4 vTreeMeta;
 
     void main(){
-      if (!treeVisible(iPos.xz)) {
+      vec4 chunkMeta = texelFetch(uChunkMeta, ivec2(int(iChunkSlot + .5), 0), 0);
+      if (!treeVisible(iPos.xz, chunkMeta.x)) {
         gl_Position = vec4(2., 2., 2., 1.);
         return;
       }
@@ -1540,7 +1599,14 @@ export function createVoxelForest(
         return;
       }
       ` : ''}
+      float grow = streamScale(chunkMeta.y, iShape.y);
+      if (grow <= .001) {
+        gl_Position = vec4(2., 2., 2., 1.);
+        return;
+      }
       vec2 sc = iSize * vec2(${SCALE_XZ_MAX.toFixed(1)}, ${SCALE_Y_MAX.toFixed(1)});
+      sc.x *= mix(.35, 1., grow);
+      sc.y *= grow;
       vec2 xzAspect = aspectScaleXZ(iShape.z);
       vec3 p = vec3(position.x * sc.x * xzAspect.x, position.y * sc.y, position.z * sc.x * xzAspect.y);
       p.xz = rot90XZ(p.xz, iShape.x);
@@ -1684,7 +1750,6 @@ export function createVoxelForest(
       ${ENV_GLSL}
       ${SHADOW_GLSL}
       ${VOXEL_SHADE_GLSL}
-      uniform float uFadeStart;
       uniform float uTreeFarness;
       varying vec3 vWorld;
       varying vec3 vNormalW;
@@ -1697,29 +1762,13 @@ export function createVoxelForest(
       varying float vBlossom;
       varying vec4 vTreeMeta;
 
-      float forestBayer4(vec2 p){
-        vec2 q = mod(floor(p), 4.0);
-        int idx = int(q.y) * 4 + int(q.x);
-        float m = 0.0;
-        if (idx == 1) m = 8.0; else if (idx == 2) m = 2.0; else if (idx == 3) m = 10.0;
-        else if (idx == 4) m = 12.0; else if (idx == 5) m = 4.0; else if (idx == 6) m = 14.0; else if (idx == 7) m = 6.0;
-        else if (idx == 8) m = 3.0; else if (idx == 9) m = 11.0; else if (idx == 10) m = 1.0; else if (idx == 11) m = 9.0;
-        else if (idx == 12) m = 15.0; else if (idx == 13) m = 7.0; else if (idx == 14) m = 13.0; else if (idx == 15) m = 5.0;
-        return (m + 0.5) / 16.0;
-      }
-
       void main(){
-        // Keep fwidth() and sunShadow() in strictly uniform control flow before any discard/branch.
+        // Zero fragment discard in all steady-state color shaders -> full GPU Early-Z / Hi-Z.
         vec2 fwv = fwidth(vVoxel.xy);
         float fw = max(fwv.x, fwv.y);
         vec3 n = normalize(vNormalW);
         vec3 nLoc = normalize(vNormalL);
         float sh = sunShadow(vWorld, n);
-
-        if (uFadeStart >= 0.) {
-          float fade = clamp((uTime - uFadeStart) / .45, 0., 1.);
-          if (fade < .999 && forestBayer4(gl_FragCoord.xy) > fade) discard;
-        }
 
         vec3 voxelCell = floor(vCell - nLoc * .02);
         float vSeed = vTreeMeta.x;
@@ -1789,7 +1838,8 @@ export function createVoxelForest(
   const makeDepthVertexShader = (sakura: boolean): string => /* glsl */ `
     ${vertexPreamble}
     void main(){
-      if (!treeVisible(iPos.xz)) {
+      vec4 chunkMeta = texelFetch(uChunkMeta, ivec2(int(iChunkSlot + .5), 0), 0);
+      if (!treeVisible(iPos.xz, chunkMeta.x)) {
         gl_Position = vec4(2., 2., 2., 1.);
         return;
       }
@@ -1799,7 +1849,14 @@ export function createVoxelForest(
         return;
       }
       ` : ''}
+      float grow = streamScale(chunkMeta.y, iShape.y);
+      if (grow <= .001) {
+        gl_Position = vec4(2., 2., 2., 1.);
+        return;
+      }
       vec2 sc = iSize * vec2(${SCALE_XZ_MAX.toFixed(1)}, ${SCALE_Y_MAX.toFixed(1)});
+      sc.x *= mix(.35, 1., grow);
+      sc.y *= grow;
       vec2 xzAspect = aspectScaleXZ(iShape.z);
       vec3 p = vec3(position.x * sc.x * xzAspect.x, position.y * sc.y, position.z * sc.x * xzAspect.y);
       p.xz = rot90XZ(p.xz, iShape.x);
@@ -1835,10 +1892,93 @@ export function createVoxelForest(
   const cacheKeyFor = (mode: ShaderMode): string => `voxel-trees-${mode}`;
 
   const uForestEye = { value: new THREE.Vector2(0, 0) };
+
+  // Persistent per-chunk metadata DataTexture (512×1 RGBA32F: .x = childMask, .y = fadeStart, .z/.w = reserved).
+  // Slot 0 is the permanent steady-state fallback (childMask=15, fadeStart=-100) used by static extra trees.
+  const chunkMetaData = new Float32Array(CHUNK_META_SLOTS * 4);
+  chunkMetaData[0] = 15;
+  chunkMetaData[1] = -100;
+  const freeChunkSlots: number[] = [];
+  for (let s = CHUNK_META_SLOTS - 1; s >= 1; s--) freeChunkSlots.push(s);
+
+  const chunkMetaTex = new THREE.DataTexture(
+    chunkMetaData,
+    CHUNK_META_SLOTS,
+    1,
+    THREE.RGBAFormat,
+    THREE.FloatType,
+  );
+  chunkMetaTex.minFilter = THREE.NearestFilter;
+  chunkMetaTex.magFilter = THREE.NearestFilter;
+  chunkMetaTex.generateMipmaps = false;
+  chunkMetaTex.unpackAlignment = 1;
+  chunkMetaTex.needsUpdate = true;
+  const uChunkMeta = { value: chunkMetaTex };
+
+  const allocChunkSlot = (childMask: number, fadeStart: number): number => {
+    const slot = freeChunkSlots.pop();
+    if (slot === undefined) return 0;
+    const o = slot * 4;
+    chunkMetaData[o] = childMask;
+    chunkMetaData[o + 1] = fadeStart;
+    chunkMetaData[o + 2] = 0;
+    chunkMetaData[o + 3] = 0;
+    chunkMetaTex.needsUpdate = true;
+    return slot;
+  };
+
+  const updateChunkSlot = (slot: number, childMask: number, fadeStart: number) => {
+    if (slot <= 0) return;
+    const o = slot * 4;
+    if (chunkMetaData[o] === childMask && chunkMetaData[o + 1] === fadeStart) return;
+    chunkMetaData[o] = childMask;
+    chunkMetaData[o + 1] = fadeStart;
+    chunkMetaTex.needsUpdate = true;
+  };
+
+  const freeChunkSlot = (slot: number) => {
+    if (slot <= 0) return;
+    const o = slot * 4;
+    chunkMetaData[o] = 15;
+    chunkMetaData[o + 1] = -100;
+    freeChunkSlots.push(slot);
+  };
+
+  // Optional 8×8 upper-hemisphere octahedral impostor atlas for mid-far LODs (L2–L6) when renderer is supplied.
+  const impostorAtlas: VoxelTreeImpostorAtlas | null = options?.renderer
+    ? createVoxelTreeImpostorAtlas(options.renderer, {
+        broadleaf: templates.broadleafNear,
+        cedar: templates.cedarNear,
+        sakura: templates.sakuraNear,
+        bamboo: templates.bambooNear,
+      })
+    : null;
+
+  const pickMetrics = (level: number, lane: number): WorkerTemplateMetric => {
+    if (impostorAtlas && level >= 2) {
+      const sp = laneToImpostorSpecies(lane);
+      const info = impostorAtlas.species[sp];
+      return {
+        naturalRadius: info.naturalRadius,
+        naturalHeight: info.naturalHeight,
+        footingDepthLocal: 0,
+      };
+    }
+    const { template } = pickTemplate(level, lane);
+    return {
+      naturalRadius: template.naturalRadius,
+      naturalHeight: template.naturalHeight,
+      footingDepthLocal: Math.max(0, -template.raw.bounds.min[1]),
+    };
+  };
+
+  // 1 steady ShaderMaterial per (level, mode) — zero 4-bit childMask explosion & zero fade cloning!
   const colorMaterials = new Map<string, THREE.ShaderMaterial>();
   const depthMaterials = new Map<string, THREE.ShaderMaterial>();
+  const impostorColorMaterials = new Map<string, THREE.ShaderMaterial>();
+  const impostorDepthMaterials = new Map<string, THREE.ShaderMaterial>();
 
-  const makeLevelUniforms = (level: number, mask: number, mode: ShaderMode) => {
+  const makeLevelUniforms = (level: number, mode: ShaderMode) => {
     const seamStrength = level >= 2 ? 0.0 : level === 1 ? 0.30 : 0.95;
     const farness =
       level <= 0 ? 0.0 : level === 1 ? 0.30 : level === 2 ? 0.68 : level === 3 ? 0.85 : 1.0;
@@ -1847,7 +1987,7 @@ export function createVoxelForest(
       ...env,
       ...voxelLights.uniforms,
       uForestEye,
-      uFadeStart: { value: -10 },
+      uChunkMeta,
       uTreeFarness: { value: farness },
       uVoxelToneAmp: { value: level >= 2 ? 0.025 : level === 1 ? 0.035 : 0.045 },
       uVoxelHueAmp: { value: level >= 2 ? 0.010 : level === 1 ? 0.014 : 0.018 },
@@ -1861,7 +2001,6 @@ export function createVoxelForest(
         uOuterSq: { value: 1e14 },
         uFallbackInnerSq: { value: 0 },
         uChunkSize: { value: 0 },
-        uChildReady: { value: new THREE.Vector4(1, 1, 1, 1) },
       };
     }
     const lv = levels[level];
@@ -1871,23 +2010,15 @@ export function createVoxelForest(
       uOuterSq: { value: lv.outer * lv.outer },
       uFallbackInnerSq: { value: lv.fallbackInner * lv.fallbackInner },
       uChunkSize: { value: level === 0 ? 0 : lv.chunkSize },
-      uChildReady: {
-        value: new THREE.Vector4(
-          mask & 1 ? 1 : 0,
-          mask & 2 ? 1 : 0,
-          mask & 4 ? 1 : 0,
-          mask & 8 ? 1 : 0,
-        ),
-      },
     };
   };
 
-  const getColorMaterial = (level: number, mask: number, mode: ShaderMode): THREE.ShaderMaterial => {
-    const k = `${mode}:${level < 0 ? -1 : level * 16 + mask}`;
+  const getColorMaterial = (level: number, mode: ShaderMode): THREE.ShaderMaterial => {
+    const k = `${mode}:${level < 0 ? -1 : level}`;
     let m = colorMaterials.get(k);
     if (!m) {
       m = new THREE.ShaderMaterial({
-        uniforms: makeLevelUniforms(level, mask, mode),
+        uniforms: makeLevelUniforms(level, mode),
         vertexShader: colorVertSources[mode],
         fragmentShader: colorFragSources[mode],
       });
@@ -1898,12 +2029,12 @@ export function createVoxelForest(
     return m;
   };
 
-  const getDepthMaterial = (level: number, mask: number, sakura: boolean): THREE.ShaderMaterial => {
-    const k = `${sakura ? 'sakura' : 'std'}:${level < 0 ? -1 : level * 16 + mask}`;
+  const getDepthMaterial = (level: number, sakura: boolean): THREE.ShaderMaterial => {
+    const k = `${sakura ? 'sakura' : 'std'}:${level < 0 ? -1 : level}`;
     let m = depthMaterials.get(k);
     if (!m) {
       m = new THREE.ShaderMaterial({
-        uniforms: makeLevelUniforms(level, mask, sakura ? 'sakura' : 'near'),
+        uniforms: makeLevelUniforms(level, sakura ? 'sakura' : 'near'),
         vertexShader: sakura ? depthVertSakura : depthVertStd,
         fragmentShader: depthFragmentShader,
       });
@@ -1914,15 +2045,211 @@ export function createVoxelForest(
     return m;
   };
 
+  const makeImpostorOpts = (level: number, sp: ImpostorSpecies) => {
+    const lv = levels[level];
+    const info = impostorAtlas!.species[sp];
+    const farness = level === 2 ? 0.68 : level === 3 ? 0.85 : 1.0;
+    return {
+      species: sp,
+      highDetail: level === 2,
+      allowFarBlossom: level >= 3 && sp === 'broadleaf',
+      level,
+      farness,
+      innerSq: lv.inner * lv.inner,
+      outerSq: lv.outer * lv.outer,
+      fallbackInnerSq: lv.fallbackInner * lv.fallbackInner,
+      chunkSize: lv.chunkSize,
+      centerY: info.centerY,
+      orthoHalf: info.orthoHalf,
+      scaleXZMax: SCALE_XZ_MAX,
+      scaleYMax: SCALE_Y_MAX,
+    };
+  };
+
+  const getImpostorColorMaterial = (level: number, sp: ImpostorSpecies): THREE.ShaderMaterial => {
+    const k = `${sp}:${level}`;
+    let m = impostorColorMaterials.get(k);
+    if (!m) {
+      m = createImpostorColorMaterial(
+        env,
+        uForestEye,
+        uChunkMeta,
+        impostorAtlas!.surfaceTexture,
+        impostorAtlas!.normalMetaTexture,
+        makeImpostorOpts(level, sp),
+      );
+      impostorColorMaterials.set(k, m);
+    }
+    return m;
+  };
+
+  const getImpostorDepthMaterial = (level: number, sp: ImpostorSpecies): THREE.ShaderMaterial => {
+    const k = `${sp}:${level}`;
+    let m = impostorDepthMaterials.get(k);
+    if (!m) {
+      m = createImpostorDepthMaterial(
+        env,
+        uForestEye,
+        uChunkMeta,
+        impostorAtlas!.surfaceTexture,
+        makeImpostorOpts(level, sp),
+      );
+      impostorDepthMaterials.set(k, m);
+    }
+    return m;
+  };
+
   const group = freezeStaticObject(new THREE.Group());
   let shadowBox: Box | null = null;
-  const applyShadowLayer = (mesh: THREE.Mesh, box: Box) => {
-    if (!shadowBox || boxesOverlap(box, shadowBox, SHADOW_MARGIN)) {
-      mesh.layers.enable(SHADOW_LAYER);
-      return true;
+  const boxInShadow = (box: Box): boolean => !shadowBox || boxesOverlap(box, shadowBox, SHADOW_MARGIN);
+
+  const attachStaticAttrs = (geo: THREE.InstancedBufferGeometry, shape: THREE.BufferGeometry) => {
+    geo.setIndex(shape.index);
+    for (let i = 0; i < STATIC_GEO_ATTRS.length; i++) {
+      const name = STATIC_GEO_ATTRS[i];
+      const attr = shape.getAttribute(name);
+      if (attr) geo.setAttribute(name, attr);
     }
-    mesh.layers.disable(SHADOW_LAYER);
-    return false;
+  };
+
+  const disposePooledGeo = (geo: THREE.InstancedBufferGeometry) => {
+    // Detach shared template static attributes so Three.js only deletes this bucket's VAO and dynamic VBOs.
+    geo.setIndex(null);
+    for (let i = 0; i < STATIC_GEO_ATTRS.length; i++) {
+      if (geo.getAttribute(STATIC_GEO_ATTRS[i])) geo.deleteAttribute(STATIC_GEO_ATTRS[i]);
+    }
+    geo.dispose();
+  };
+
+  const allocateBucketGeometry = (shapeGeo: THREE.BufferGeometry, capacity: number) => {
+    const geo = new THREE.InstancedBufferGeometry();
+    attachStaticAttrs(geo, shapeGeo);
+    const pos = new Float32Array(capacity * 3);
+    const size = new Uint16Array(capacity * 2);
+    const meta = new Uint8Array(capacity * 8);
+    const slot = new Uint16Array(capacity);
+
+    const iPosAttr = new THREE.InstancedBufferAttribute(pos, 3);
+    iPosAttr.setUsage(THREE.DynamicDrawUsage);
+    const iSizeAttr = new THREE.InstancedBufferAttribute(size, 2, true);
+    iSizeAttr.setUsage(THREE.DynamicDrawUsage);
+    const metaBuf = new THREE.InstancedInterleavedBuffer(meta, 8);
+    metaBuf.setUsage(THREE.DynamicDrawUsage);
+    const iTint = new THREE.InterleavedBufferAttribute(metaBuf, 4, 0, true);
+    const iShape = new THREE.InterleavedBufferAttribute(metaBuf, 4, 4, true);
+    const iSlotAttr = new THREE.InstancedBufferAttribute(slot, 1, false);
+    iSlotAttr.setUsage(THREE.DynamicDrawUsage);
+
+    geo.setAttribute('iPos', iPosAttr);
+    geo.setAttribute('iSize', iSizeAttr);
+    geo.setAttribute('iTint', iTint);
+    geo.setAttribute('iShape', iShape);
+    geo.setAttribute('iChunkSlot', iSlotAttr);
+    geo.instanceCount = 0;
+
+    return { geo, pos, size, meta, slot, iPosAttr, iSizeAttr, metaBuf, iSlotAttr };
+  };
+
+  const ensureBucketCapacity = (bucket: PooledBucket, needed: number) => {
+    if (needed <= bucket.capacity) return;
+    const nextCap = Math.max(needed, Math.ceil(bucket.capacity * 1.5), 64);
+    const next = allocateBucketGeometry(bucket.shapeGeo, nextCap);
+    const prevGeo = bucket.geo;
+    bucket.geo = next.geo;
+    bucket.pos = next.pos;
+    bucket.size = next.size;
+    bucket.meta = next.meta;
+    bucket.slot = next.slot;
+    bucket.iPosAttr = next.iPosAttr;
+    bucket.iSizeAttr = next.iSizeAttr;
+    bucket.metaBuf = next.metaBuf;
+    bucket.iSlotAttr = next.iSlotAttr;
+    bucket.capacity = nextCap;
+    bucket.mesh.geometry = next.geo;
+    disposePooledGeo(prevGeo);
+  };
+
+  const createPooledBucket = (level: number, lane: number, isShadow: boolean): PooledBucket => {
+    const useImpostor = Boolean(impostorAtlas && level >= 2);
+    let shapeGeo: THREE.BufferGeometry;
+    let colorMat: THREE.ShaderMaterial;
+    let depthMat: THREE.ShaderMaterial | undefined;
+
+    if (useImpostor) {
+      const sp = laneToImpostorSpecies(lane);
+      shapeGeo = impostorAtlas!.species[sp].geometry;
+      colorMat = getImpostorColorMaterial(level, sp);
+      if (level === 2) depthMat = getImpostorDepthMaterial(level, sp);
+    } else {
+      const { template, mode } = pickTemplate(level, lane);
+      shapeGeo = template.geometry;
+      colorMat = getColorMaterial(level, mode);
+      depthMat = getDepthMaterial(level, mode === 'sakura');
+    }
+
+    const alloc = allocateBucketGeometry(shapeGeo, 1);
+    const mesh = new THREE.Mesh(alloc.geo, colorMat);
+    if (depthMat) mesh.userData.depthMaterial = depthMat;
+    // Separate color (Layer 0) and shadow-only (Layer 1) buckets: halves main-pass forest draws
+    // and lets Layer-0 color buckets frustum-cull behind-camera chunks while Layer-1 shadows stay 360°.
+    if (isShadow) mesh.layers.set(SHADOW_LAYER);
+    else mesh.layers.set(0);
+    // Front-to-back renderOrder (L0: 1, L1: 2, L2: 3, L3: 4, L4: 5, L5: 6, L6: 7) maximizes GPU Early-Z.
+    mesh.renderOrder = level <= 0 ? 1 : level + 1;
+    mesh.visible = false;
+    freezeStaticObject(mesh);
+    group.add(mesh);
+
+    return {
+      level,
+      lane,
+      isShadow,
+      isImpostor: useImpostor,
+      shapeGeo,
+      mesh,
+      ...alloc,
+      bounds: new THREE.Box3(),
+      sphere: new THREE.Sphere(),
+      capacity: 1,
+      count: 0,
+      dirty: false,
+    };
+  };
+
+  const levelBuckets: PooledBucket[] = [];
+  const bucketLookup = new Map<string, PooledBucket>();
+  const bucketKey = (level: number, lane: number, isShadow: boolean) => `${level}:${lane}:${isShadow ? 1 : 0}`;
+  const allWarmupMeshes: THREE.Mesh[] = [];
+
+  for (let l = 0; l < levels.length; l++) {
+    const lanes = BUCKET_LANES_BY_LEVEL[l] ?? [0];
+    const shadowEligible = l <= 2;
+    for (let li = 0; li < lanes.length; li++) {
+      const lane = lanes[li];
+      if (shadowEligible) {
+        const sb = createPooledBucket(l, lane, true);
+        levelBuckets.push(sb);
+        bucketLookup.set(bucketKey(l, lane, true), sb);
+        allWarmupMeshes.push(sb.mesh);
+      }
+      const nsb = createPooledBucket(l, lane, false);
+      levelBuckets.push(nsb);
+      bucketLookup.set(bucketKey(l, lane, false), nsb);
+      allWarmupMeshes.push(nsb.mesh);
+    }
+  }
+
+  const markLevelLaneDirty = (level: number, lane: number) => {
+    const sb = bucketLookup.get(bucketKey(level, lane, true));
+    if (sb) sb.dirty = true;
+    const nsb = bucketLookup.get(bucketKey(level, lane, false));
+    if (nsb) nsb.dirty = true;
+  };
+
+  const markRecordDirty = (rec: ChunkRecord) => {
+    for (let i = 0; i < rec.lanes.length; i++) {
+      markLevelLaneDirty(rec.level, rec.lanes[i].lane);
+    }
   };
 
   // Scratch buffers for building one chunk at a time across 5 species lanes without per-tree allocations.
@@ -2010,58 +2337,69 @@ export function createVoxelForest(
     if (z + extent > max.z) max.z = z + extent;
   };
 
-  const buildMeshFromBuffers = (
-    shape: THREE.BufferGeometry,
-    pos: Float32Array,
-    size: Uint16Array,
-    meta: Uint8Array,
-    instanceCount: number,
-    bounds: THREE.Box3,
-    level: number,
-    mask: number,
-    mode: ShaderMode,
-  ): THREE.Mesh => {
-    const geo = new THREE.InstancedBufferGeometry();
-    geo.setIndex(shape.index);
-    geo.setAttribute('position', shape.getAttribute('position'));
-    geo.setAttribute('normal', shape.getAttribute('normal'));
-    geo.setAttribute('aColor', shape.getAttribute('aColor'));
-    geo.setAttribute('aVoxel', shape.getAttribute('aVoxel'));
-    geo.setAttribute('aPart', shape.getAttribute('aPart'));
-    geo.setAttribute('aCell', shape.getAttribute('aCell'));
-    geo.setAttribute('aLocalY', shape.getAttribute('aLocalY'));
+  // Build static campus/promenade extra trees into pooled (lane, isShadow) buckets.
+  const extraTiles: ExtraTile[] = [];
+  const extraBuckets: PooledBucket[] = [];
+  let extraCount = 0;
 
-    const iPos = new THREE.InstancedBufferAttribute(pos, 3);
-    const iSize = new THREE.InstancedBufferAttribute(size, 2, true);
-    const metaBuf = new THREE.InstancedInterleavedBuffer(meta, 8);
-    const iTint = new THREE.InterleavedBufferAttribute(metaBuf, 4, 0, true);
-    const iShape = new THREE.InterleavedBufferAttribute(metaBuf, 4, 4, true);
-    releaseAttributeOnUpload(iPos);
-    releaseAttributeOnUpload(iSize);
-    releaseAttributeOnUpload(iTint);
-    geo.setAttribute('iPos', iPos);
-    geo.setAttribute('iSize', iSize);
-    geo.setAttribute('iTint', iTint);
-    geo.setAttribute('iShape', iShape);
-    geo.instanceCount = instanceCount;
-    geo.boundingBox = bounds;
-    geo.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
-
-    const mesh = new THREE.Mesh(geo, getColorMaterial(level, mask, mode));
-    mesh.userData.depthMaterial = getDepthMaterial(level, mask, mode === 'sakura');
-    return mesh;
+  const repackExtraBuckets = () => {
+    for (let bi = 0; bi < extraBuckets.length; bi++) {
+      const bucket = extraBuckets[bi];
+      let needed = 0;
+      for (let i = 0; i < extraTiles.length; i++) {
+        const tile = extraTiles[i];
+        if (tile.lane !== bucket.lane) continue;
+        if (bucket.isShadow && !boxInShadow(tile.box)) continue;
+        needed += tile.count;
+      }
+      if (needed === 0) {
+        bucket.count = 0;
+        bucket.geo.instanceCount = 0;
+        bucket.mesh.visible = false;
+        continue;
+      }
+      ensureBucketCapacity(bucket, needed);
+      bucket.bounds.makeEmpty();
+      let write = 0;
+      for (let i = 0; i < extraTiles.length; i++) {
+        const tile = extraTiles[i];
+        if (tile.lane !== bucket.lane) continue;
+        if (bucket.isShadow && !boxInShadow(tile.box)) continue;
+        bucket.pos.set(tile.pos, write * 3);
+        bucket.size.set(tile.size, write * 2);
+        bucket.meta.set(tile.meta, write * 8);
+        bucket.slot.fill(0, write, write + tile.count);
+        bucket.bounds.union(tile.bounds);
+        write += tile.count;
+      }
+      bucket.count = write;
+      bucket.geo.instanceCount = write;
+      bucket.mesh.visible = write > 0;
+      bucket.geo.boundingBox = bucket.bounds;
+      bucket.geo.boundingSphere = bucket.bounds.getBoundingSphere(bucket.sphere);
+      bucket.iPosAttr.clearUpdateRanges();
+      bucket.iPosAttr.addUpdateRange(0, write * 3);
+      bucket.iPosAttr.needsUpdate = true;
+      bucket.iSizeAttr.clearUpdateRanges();
+      bucket.iSizeAttr.addUpdateRange(0, write * 2);
+      bucket.iSizeAttr.needsUpdate = true;
+      bucket.metaBuf.clearUpdateRanges();
+      bucket.metaBuf.addUpdateRange(0, write * 8);
+      bucket.metaBuf.needsUpdate = true;
+      bucket.iSlotAttr.clearUpdateRanges();
+      bucket.iSlotAttr.addUpdateRange(0, write);
+      bucket.iSlotAttr.needsUpdate = true;
+    }
   };
 
-  // Build static campus/promenade extra trees once; cherry trees use dedicated Sakura (upright + weeping) templates.
-  const extraMeshes: { mesh: THREE.Mesh; box: Box }[] = [];
-  let extraCount = 0;
   if (extra.length > 0) {
     const r = rng(4242);
     const tileW = 192;
-    const buckets = new Map<
+    const tileMap = new Map<
       string,
       { lane: number; pos: number[]; size: number[]; meta: number[]; bounds: THREE.Box3; count: number }
     >();
+    const usedLanes = new Set<number>();
     for (let i = 0; i < extra.length; i++) {
       const t = extra[i];
       const s = 0.78 + r() * 0.32;
@@ -2069,6 +2407,7 @@ export function createVoxelForest(
       const lane = t.cherry
         ? (weepingPick(t.x, t.z) < 0.28 ? 3 : 2)
         : (isBambooTree(t.x, t.z) ? 4 : 0);
+      usedLanes.add(lane);
       const { template } = pickTemplate(-1, lane);
       const targetRadius = (lane === 4 ? 2.8 : 3.7) * s;
       const targetHeight = (lane === 4 ? 11.5 : 9.2) * s;
@@ -2078,10 +2417,10 @@ export function createVoxelForest(
       const treeSeed = r();
 
       const key = `${lane}:${Math.floor(t.x / tileW)},${Math.floor(t.z / tileW)}`;
-      let b = buckets.get(key);
+      let b = tileMap.get(key);
       if (!b) {
         b = { lane, pos: [], size: [], meta: [], bounds: new THREE.Box3(), count: 0 };
-        buckets.set(key, b);
+        tileMap.set(key, b);
       }
       const aspectNorm = (scratchProfile.aspect - 0.78) / 0.46;
       const quantAspect = Math.round(Math.max(0, Math.min(1, aspectNorm)) * 6) / 6;
@@ -2103,25 +2442,25 @@ export function createVoxelForest(
       b.bounds.max.z = Math.max(b.bounds.max.z, t.z + extent);
       b.count++;
     }
-    for (const b of buckets.values()) {
-      const { template, mode } = pickTemplate(-1, b.lane);
-      const mesh = buildMeshFromBuffers(
-        template.geometry,
-        new Float32Array(b.pos),
-        new Uint16Array(b.size),
-        new Uint8Array(b.meta),
-        b.count,
-        b.bounds,
-        -1,
-        15,
-        mode,
-      );
-      const box: Box = [b.bounds.min.x, b.bounds.min.z, b.bounds.max.x, b.bounds.max.z];
-      applyShadowLayer(mesh, box);
-      extraMeshes.push({ mesh, box });
+    for (const b of tileMap.values()) {
+      extraTiles.push({
+        lane: b.lane,
+        pos: new Float32Array(b.pos),
+        size: new Uint16Array(b.size),
+        meta: new Uint8Array(b.meta),
+        bounds: b.bounds,
+        box: [b.bounds.min.x, b.bounds.min.z, b.bounds.max.x, b.bounds.max.z],
+        count: b.count,
+      });
       extraCount += b.count;
-      group.add(freezeStaticObject(mesh));
     }
+    for (const lane of usedLanes) {
+      const sb = createPooledBucket(-1, lane, true);
+      const nsb = createPooledBucket(-1, lane, false);
+      extraBuckets.push(sb, nsb);
+      allWarmupMeshes.push(sb.mesh, nsb.mesh);
+    }
+    repackExtraBuckets();
   }
 
   const populateCell = (x: number, z: number, seed: number, rotIdx: number, lv: ForestLevel) => {
@@ -2150,7 +2489,8 @@ export function createVoxelForest(
     if (bamboo) {
       lane = 4;
     } else if (lv.level <= 2 && blossom > 0.5) {
-      lane = lv.level <= 1 && weepingPick(x, z) < 0.28 ? 3 : 2;
+      // Only L0 has dedicated weeping sakura template (fix L1 duplicate lane).
+      lane = lv.level === 0 && weepingPick(x, z) < 0.28 ? 3 : 2;
     } else if (lv.splitSpecies && cedar) {
       lane = 1;
     }
@@ -2183,7 +2523,7 @@ export function createVoxelForest(
       tb = pt[2];
     }
 
-    const { template } = pickTemplate(lv.level, lane);
+    const metric = pickMetrics(lv.level, lane);
     const targetRadius = baseR * cluster;
     const baseH = lane === 1 ? 15 : lane === 4 ? 13 : 10.5;
     const targetHeight = baseH * scratchProfile.height * LEVEL_HEIGHT_SCALE[lv.level];
@@ -2193,7 +2533,6 @@ export function createVoxelForest(
         : lv.level === 1
           ? 0.45
           : Math.min(targetRadius * 0.22, targetHeight * 0.34);
-    const footingDepthLocal = Math.max(0, -template.raw.bounds.min[1]);
     const aspectNorm = (scratchProfile.aspect - 0.78) / 0.46;
 
     pushInstance(
@@ -2203,9 +2542,9 @@ export function createVoxelForest(
       z,
       targetRadius,
       targetHeight,
-      template.naturalRadius,
-      template.naturalHeight,
-      footingDepthLocal,
+      metric.naturalRadius,
+      metric.naturalHeight,
+      metric.footingDepthLocal,
       tr,
       tg,
       tb,
@@ -2218,26 +2557,19 @@ export function createVoxelForest(
   };
 
   const finalizeScratchChunk = (lv: ForestLevel, cx: number, cz: number, box: Box): ChunkRecord => {
-    const meshes: THREE.Mesh[] = [];
-    const modes: ShaderMode[] = [];
+    const lanes: ChunkLaneData[] = [];
     let total = 0;
     for (let lane = 0; lane < LANE_COUNT; lane++) {
       const n = scratchCount[lane];
       if (n === 0) continue;
-      const { template, mode } = pickTemplate(lv.level, lane);
-      const mesh = buildMeshFromBuffers(
-        template.geometry,
-        scratchPos[lane].slice(0, n * 3),
-        scratchSize[lane].slice(0, n * 2),
-        scratchMeta[lane].slice(0, n * 8),
-        n,
-        scratchBounds[lane].clone(),
-        lv.level,
-        15,
-        mode,
-      );
-      meshes.push(mesh);
-      modes.push(mode);
+      lanes.push({
+        lane,
+        pos: scratchPos[lane].slice(0, n * 3),
+        size: scratchSize[lane].slice(0, n * 2),
+        meta: scratchMeta[lane].slice(0, n * 8),
+        bounds: scratchBounds[lane].clone(),
+        count: n,
+      });
       total += n;
     }
     return {
@@ -2246,14 +2578,145 @@ export function createVoxelForest(
       cx,
       cz,
       box,
-      meshes,
-      modes,
+      lanes,
       count: total,
       bytes: total > 0 ? total * BYTES_PER_INSTANCE : EMPTY_CHUNK_BYTES,
       dirty: false,
       active: false,
       childMask: 15,
+      fadeStart: -100,
+      chunkSlot: 0,
     };
+  };
+
+  const postFilterExcludedFn = options?.workerInputs?.postFilterExcluded ?? excluded;
+
+  const finalizeWorkerChunk = (res: WorkerChunkResult, box: Box): ChunkRecord => {
+    const lanes: ChunkLaneData[] = [];
+    let total = 0;
+    for (let i = 0; i < res.lanes.length; i++) {
+      const src = res.lanes[i];
+      const pos = src.pos;
+      const size = src.size;
+      const meta = src.meta;
+      let write = 0;
+      let filtered = false;
+      for (let k = 0; k < src.count; k++) {
+        const p3 = k * 3;
+        if (postFilterExcludedFn(pos[p3], pos[p3 + 2])) {
+          filtered = true;
+          continue;
+        }
+        if (write !== k) {
+          const w3 = write * 3;
+          pos[w3] = pos[p3];
+          pos[w3 + 1] = pos[p3 + 1];
+          pos[w3 + 2] = pos[p3 + 2];
+          const w2 = write * 2;
+          const k2 = k * 2;
+          size[w2] = size[k2];
+          size[w2 + 1] = size[k2 + 1];
+          const w8 = write * 8;
+          const k8 = k * 8;
+          for (let b = 0; b < 8; b++) meta[w8 + b] = meta[k8 + b];
+        }
+        write++;
+      }
+      if (write === 0) continue;
+      const outPos = filtered ? pos.subarray(0, write * 3) : pos;
+      const outSize = filtered ? size.subarray(0, write * 2) : size;
+      const outMeta = filtered ? meta.subarray(0, write * 8) : meta;
+      const bounds = new THREE.Box3();
+      if (!filtered) {
+        bounds.min.set(src.minX, src.minY, src.minZ);
+        bounds.max.set(src.maxX, src.maxY, src.maxZ);
+      } else {
+        const metric = pickMetrics(res.level, src.lane);
+        for (let k = 0; k < write; k++) {
+          const p3 = k * 3;
+          const x = outPos[p3];
+          const y = outPos[p3 + 1];
+          const z = outPos[p3 + 2];
+          const sXZ = (outSize[k * 2] / 65535) * SCALE_XZ_MAX;
+          const sY = (outSize[k * 2 + 1] / 65535) * SCALE_Y_MAX;
+          const extent = sXZ * metric.naturalRadius * 1.45;
+          const h = sY * metric.naturalHeight;
+          const minY = y - metric.footingDepthLocal * sY;
+          if (x - extent < bounds.min.x) bounds.min.x = x - extent;
+          if (minY < bounds.min.y) bounds.min.y = minY;
+          if (z - extent < bounds.min.z) bounds.min.z = z - extent;
+          if (x + extent > bounds.max.x) bounds.max.x = x + extent;
+          if (y + h * 1.25 > bounds.max.y) bounds.max.y = y + h * 1.25;
+          if (z + extent > bounds.max.z) bounds.max.z = z + extent;
+        }
+      }
+      lanes.push({
+        lane: src.lane,
+        pos: outPos,
+        size: outSize,
+        meta: outMeta,
+        bounds,
+        count: write,
+      });
+      total += write;
+    }
+    return {
+      key: chunkKey(res.level, res.cx, res.cz),
+      level: res.level,
+      cx: res.cx,
+      cz: res.cz,
+      box,
+      lanes,
+      count: total,
+      bytes: total > 0 ? total * BYTES_PER_INSTANCE : EMPTY_CHUNK_BYTES,
+      dirty: false,
+      active: false,
+      childMask: 15,
+      fadeStart: -100,
+      chunkSlot: 0,
+    };
+  };
+
+  // Optional dedicated forest Web Worker (offloads chunk cell scanning + packing when available in browser).
+  let workerWoodlandBox: Box | null = options?.workerInputs?.woodlandGrid?.box ?? null;
+  let workerClient: VoxelForestWorkerClient | null = null;
+  if (options?.workerInputs) {
+    const wi = options.workerInputs;
+    const templateMetrics: WorkerTemplateMetric[] = [];
+    for (let l = 0; l < levels.length; l++) {
+      for (let lane = 0; lane < LANE_COUNT; lane++) {
+        templateMetrics.push(pickMetrics(l, lane));
+      }
+    }
+    const initPhotos: WorkerPhotoPixels[] = wi.forestPhotos
+      ? wi.forestPhotos.slice()
+      : samplers.map((s) => ({
+          pixels: s.px,
+          width: s.W,
+          height: s.H,
+          box: [s.x0, s.z0, s.x0 + 1 / s.invW, s.z0 + 1 / s.invH] as Box,
+        }));
+    workerClient = createVoxelForestWorker({
+      quality,
+      photoFallback: photoFallbackFlag,
+      templateMetrics,
+      heightfieldSnapshot: wi.heightfieldSnapshot,
+      bounds: wi.bounds,
+      woodlandGrid: wi.woodlandGrid,
+      buildingsBox: wi.buildingsBox,
+      biomeGrid: wi.biomeGrid,
+      roadsAndWater: wi.roadsAndWater,
+      buildingsMaskCsr: wi.buildingsMaskCsr,
+      forestPhotos: initPhotos,
+      islandRings: wi.islandRings,
+      landmarkClearings: wi.landmarkClearings,
+    });
+  }
+
+  const workerCanBuild = (box: Box): boolean => {
+    if (!workerClient?.available) return false;
+    if (photoFallbackFlag) return true;
+    return workerWoodlandBox !== null && boxContainedIn(box, workerWoodlandBox);
   };
 
   function buildChunkSync(lv: ForestLevel, cx: number, cz: number, box: Box, bounds: Box): ChunkRecord {
@@ -2297,62 +2760,16 @@ export function createVoxelForest(
   let buildQueue: WantedChunk[] = [];
   let planted: { eye: { x: number; z: number }; bearing: number } | undefined;
   let syncEye: { x: number; z: number } | undefined;
+  let lastRepackEye: { x: number; z: number } | undefined;
   let syncBearing = 0;
 
   let streamFadeEnabled = false;
-  const clearFadeMaterial = (rec: ChunkRecord) => {
-    if (rec.fadeTimer !== undefined) {
-      clearTimeout(rec.fadeTimer);
-      rec.fadeTimer = undefined;
-    }
-    if (rec.fadeMats) {
-      for (let i = 0; i < rec.fadeMats.length; i++) rec.fadeMats[i].dispose();
-      rec.fadeMats = undefined;
-    }
-  };
-
-  const applyStreamFade = (rec: ChunkRecord) => {
-    if (!streamFadeEnabled || rec.meshes.length === 0 || !env.uTime) return;
-    clearFadeMaterial(rec);
-    const mats: THREE.ShaderMaterial[] = [];
-    for (let i = 0; i < rec.meshes.length; i++) {
-      const mode = rec.modes[i];
-      const baseMat = getColorMaterial(rec.level, rec.childMask, mode);
-      const fm = new THREE.ShaderMaterial({
-        uniforms: { ...baseMat.uniforms, uFadeStart: { value: env.uTime.value } },
-        vertexShader: colorVertSources[mode],
-        fragmentShader: colorFragSources[mode],
-      });
-      const programKey = cacheKeyFor(mode);
-      fm.customProgramCacheKey = () => programKey;
-      mats.push(fm);
-      rec.meshes[i].material = fm;
-    }
-    rec.fadeMats = mats;
-    rec.fadeTimer = setTimeout(() => {
-      rec.fadeTimer = undefined;
-      if (rec.fadeMats !== mats) return;
-      for (let i = 0; i < rec.meshes.length; i++) {
-        rec.meshes[i].material = getColorMaterial(rec.level, rec.childMask, rec.modes[i]);
-      }
-      rec.fadeMats = undefined;
-      for (let i = 0; i < mats.length; i++) mats[i].dispose();
-    }, 550);
-  };
-
-  const disposeRecord = (rec: ChunkRecord) => {
-    clearFadeMaterial(rec);
-    for (let i = 0; i < rec.meshes.length; i++) {
-      rec.meshes[i].geometry.dispose();
-    }
-  };
 
   const evictLru = () => {
     if (cachedBytes <= maxCacheBytes) return;
     for (const [key, rec] of cache) {
       if (cachedBytes <= maxCacheBytes) break;
       if (rec.active) continue;
-      disposeRecord(rec);
       cachedBytes -= rec.bytes;
       cache.delete(key);
     }
@@ -2360,18 +2777,13 @@ export function createVoxelForest(
 
   const setRecordChildMask = (rec: ChunkRecord, mask: number) => {
     if (rec.childMask === mask) return;
+    const crossedBoundaryFilter = rec.level === 1 && ((rec.childMask === 15) !== (mask === 15));
     rec.childMask = mask;
-    for (let i = 0; i < rec.meshes.length; i++) {
-      const mode = rec.modes[i];
-      const mat = getColorMaterial(rec.level, mask, mode);
-      const dmat = getDepthMaterial(rec.level, mask, mode === 'sakura');
-      if (rec.fadeMats && rec.fadeMats[i]) {
-        rec.fadeMats[i].uniforms.uChildReady = mat.uniforms.uChildReady;
-        rec.meshes[i].material = rec.fadeMats[i];
-      } else {
-        rec.meshes[i].material = mat;
-      }
-      rec.meshes[i].userData.depthMaterial = dmat;
+    if (rec.active && rec.chunkSlot > 0) {
+      updateChunkSlot(rec.chunkSlot, mask, rec.fadeStart);
+    }
+    if (crossedBoundaryFilter && rec.active) {
+      markRecordDirty(rec);
     }
   };
 
@@ -2392,32 +2804,207 @@ export function createVoxelForest(
     return mask;
   };
 
+  // Horizontal camera-cone state for Layer-0 color bucket culling (Layer-1 shadow buckets stay 360°).
+  let viewConeActive = false;
+  let viewEyeX = 0;
+  let viewEyeZ = 0;
+  let viewFwdX = 0;
+  let viewFwdZ = -1;
+  let viewSinA = 0.85;
+  let viewCosA = 0.52;
+  let viewSteep = false;
+  const viewTmpDir = new THREE.Vector3();
+
+  const chunkInViewCone = (box: Box): boolean => {
+    if (!viewConeActive || viewSteep) return true;
+    const cx = (box[0] + box[2]) * 0.5;
+    const cz = (box[1] + box[3]) * 0.5;
+    const R = Math.hypot((box[2] - box[0]) * 0.5, (box[3] - box[1]) * 0.5) + 28;
+    const dx = cx - viewEyeX;
+    const dz = cz - viewEyeZ;
+    const d = Math.hypot(dx, dz);
+    if (d <= R + 48) return true;
+    const proj = dx * viewFwdX + dz * viewFwdZ;
+    const perp = Math.abs(-dx * viewFwdZ + dz * viewFwdX);
+    if (proj * viewCosA + perp * viewSinA >= 0) {
+      return perp * viewCosA - proj * viewSinA <= R;
+    }
+    return d <= R;
+  };
+
+  const chunkMatchesBucketShadow = (rec: ChunkRecord, isShadow: boolean): boolean => {
+    if (isShadow) return rec.level <= 2 && boxInShadow(rec.box);
+    return chunkInViewCone(rec.box);
+  };
+
+  const repackBucket = (bucket: PooledBucket) => {
+    bucket.dirty = false;
+    const level = bucket.level;
+    const lane = bucket.lane;
+    const isShadow = bucket.isShadow;
+
+    let maxNeeded = 0;
+    for (const rec of activeChunks.values()) {
+      if (rec.level !== level) continue;
+      if (!chunkMatchesBucketShadow(rec, isShadow)) continue;
+      for (let i = 0; i < rec.lanes.length; i++) {
+        if (rec.lanes[i].lane === lane) {
+          maxNeeded += rec.lanes[i].count;
+          break;
+        }
+      }
+    }
+
+    if (maxNeeded === 0) {
+      bucket.count = 0;
+      bucket.geo.instanceCount = 0;
+      bucket.mesh.visible = false;
+      return;
+    }
+
+    ensureBucketCapacity(bucket, maxNeeded);
+    const dstPos = bucket.pos;
+    const dstSize = bucket.size;
+    const dstMeta = bucket.meta;
+    const dstSlot = bucket.slot;
+    const bounds = bucket.bounds;
+    bounds.makeEmpty();
+
+    const eye = syncEye;
+    const canFilter = (level === 0 || level === 1) && eye !== undefined;
+    const eyeX = eye ? eye.x : 0;
+    const eyeZ = eye ? eye.z : 0;
+    const lv = levels[level];
+    const rMin = canFilter ? Math.max(0, lv.inner * 0.9 - REPACK_DIST_PAD) : 0;
+    const rMax = canFilter ? lv.outer * 1.1 + REPACK_DIST_PAD : Infinity;
+    const minD2 = rMin * rMin;
+    const maxD2 = rMax * rMax;
+
+    let write = 0;
+    for (const rec of activeChunks.values()) {
+      if (rec.level !== level) continue;
+      if (!chunkMatchesBucketShadow(rec, isShadow)) continue;
+      let ld: ChunkLaneData | undefined;
+      for (let i = 0; i < rec.lanes.length; i++) {
+        if (rec.lanes[i].lane === lane) {
+          ld = rec.lanes[i];
+          break;
+        }
+      }
+      if (!ld || ld.count === 0) continue;
+
+      const slotVal = rec.chunkSlot;
+      if (canFilter && rec.childMask === 15) {
+        const dNear = boxDistNear(eyeX, eyeZ, rec.box);
+        if (dNear >= rMax) continue;
+        const dFar = boxDistFar(eyeX, eyeZ, rec.box);
+        if (dFar < rMin) continue;
+        const fullyInside = dNear >= rMin && dFar < rMax;
+        if (!fullyInside) {
+          const srcPos = ld.pos;
+          const srcSize = ld.size;
+          const srcMeta = ld.meta;
+          let added = 0;
+          for (let k = 0; k < ld.count; k++) {
+            const p3 = k * 3;
+            const px = srcPos[p3];
+            const pz = srcPos[p3 + 2];
+            const dx = px - eyeX;
+            const dz = pz - eyeZ;
+            const d2 = dx * dx + dz * dz;
+            if (d2 < minD2 || d2 >= maxD2) continue;
+            const w3 = write * 3;
+            dstPos[w3] = px;
+            dstPos[w3 + 1] = srcPos[p3 + 1];
+            dstPos[w3 + 2] = pz;
+            const w2 = write * 2;
+            const k2 = k * 2;
+            dstSize[w2] = srcSize[k2];
+            dstSize[w2 + 1] = srcSize[k2 + 1];
+            const w8 = write * 8;
+            const k8 = k * 8;
+            dstMeta[w8] = srcMeta[k8];
+            dstMeta[w8 + 1] = srcMeta[k8 + 1];
+            dstMeta[w8 + 2] = srcMeta[k8 + 2];
+            dstMeta[w8 + 3] = srcMeta[k8 + 3];
+            dstMeta[w8 + 4] = srcMeta[k8 + 4];
+            dstMeta[w8 + 5] = srcMeta[k8 + 5];
+            dstMeta[w8 + 6] = srcMeta[k8 + 6];
+            dstMeta[w8 + 7] = srcMeta[k8 + 7];
+            dstSlot[write] = slotVal;
+            write++;
+            added++;
+          }
+          if (added > 0) bounds.union(ld.bounds);
+          continue;
+        }
+      }
+
+      // Fast bulk TypedArray.set() copy for interior chunks and L2–L6 chunks.
+      dstPos.set(ld.pos, write * 3);
+      dstSize.set(ld.size, write * 2);
+      dstMeta.set(ld.meta, write * 8);
+      dstSlot.fill(slotVal, write, write + ld.count);
+      bounds.union(ld.bounds);
+      write += ld.count;
+    }
+
+    bucket.count = write;
+    bucket.geo.instanceCount = write;
+    bucket.mesh.visible = write > 0;
+    if (write > 0) {
+      bucket.geo.boundingBox = bounds;
+      bucket.geo.boundingSphere = bounds.getBoundingSphere(bucket.sphere);
+      bucket.iPosAttr.clearUpdateRanges();
+      bucket.iPosAttr.addUpdateRange(0, write * 3);
+      bucket.iPosAttr.needsUpdate = true;
+      bucket.iSizeAttr.clearUpdateRanges();
+      bucket.iSizeAttr.addUpdateRange(0, write * 2);
+      bucket.iSizeAttr.needsUpdate = true;
+      bucket.metaBuf.clearUpdateRanges();
+      bucket.metaBuf.addUpdateRange(0, write * 8);
+      bucket.metaBuf.needsUpdate = true;
+      bucket.iSlotAttr.clearUpdateRanges();
+      bucket.iSlotAttr.addUpdateRange(0, write);
+      bucket.iSlotAttr.needsUpdate = true;
+    }
+  };
+
+  const flushDirtyBuckets = () => {
+    for (let i = 0; i < levelBuckets.length; i++) {
+      if (levelBuckets[i].dirty) repackBucket(levelBuckets[i]);
+    }
+  };
+
   const removeActiveRecord = (rec: ChunkRecord) => {
     if (!rec.active) return;
     rec.active = false;
-    for (let i = 0; i < rec.meshes.length; i++) group.remove(rec.meshes[i]);
+    freeChunkSlot(rec.chunkSlot);
+    rec.chunkSlot = 0;
     count -= rec.count;
     activeChunks.delete(rec.key);
+    markRecordDirty(rec);
   };
 
   const addActiveRecord = (rec: ChunkRecord): boolean => {
     let shadowTouched = false;
     if (!rec.active) {
       rec.active = true;
-      for (let i = 0; i < rec.meshes.length; i++) {
-        if (applyShadowLayer(rec.meshes[i], rec.box)) shadowTouched = true;
-        group.add(freezeStaticObject(rec.meshes[i]));
-      }
+      rec.chunkSlot = allocChunkSlot(rec.childMask, rec.fadeStart);
+      if (rec.level <= 2 && boxInShadow(rec.box) && rec.count > 0) shadowTouched = true;
       count += rec.count;
       activeChunks.set(rec.key, rec);
+      markRecordDirty(rec);
     }
     cache.delete(rec.key);
     cache.set(rec.key, rec);
     return shadowTouched;
   };
 
-  const syncActive = (eye: { x: number; z: number }, bearing: number) => {
+  const syncActive = (eye: { x: number; z: number }, bearing: number, deferFlush = false) => {
     uForestEye.value.set(eye.x, eye.z);
+    const eyeMovedForRepack =
+      !lastRepackEye || Math.hypot(eye.x - lastRepackEye.x, eye.z - lastRepackEye.z) >= REPACK_STEP_DIST;
     syncEye = { x: eye.x, z: eye.z };
     syncBearing = bearing;
     const bounds = hf.bounds;
@@ -2499,6 +3086,13 @@ export function createVoxelForest(
       setRecordChildMask(rec, computeChildMask(rec));
       if (addActiveRecord(rec)) shadowTouched = true;
     }
+    if (eyeMovedForRepack) {
+      lastRepackEye = { x: eye.x, z: eye.z };
+      for (let i = 0; i < levelBuckets.length; i++) {
+        if (levelBuckets[i].level <= 1) levelBuckets[i].dirty = true;
+      }
+    }
+    if (!deferFlush) flushDirtyBuckets();
     evictLru();
 
     missing.sort((a, b) => a.priority - b.priority);
@@ -2520,11 +3114,10 @@ export function createVoxelForest(
     onCommit?.(true);
   };
 
-  const commitChunk = (rec: ChunkRecord) => {
+  const commitChunk = (rec: ChunkRecord, deferFlush = false) => {
     const prev = cache.get(rec.key);
     if (prev) {
       if (prev.active) removeActiveRecord(prev);
-      disposeRecord(prev);
       cachedBytes -= prev.bytes;
       cache.delete(rec.key);
     }
@@ -2533,8 +3126,8 @@ export function createVoxelForest(
 
     let shadowTouched = false;
     if (wantedChunks.has(rec.key)) {
-      setRecordChildMask(rec, computeChildMask(rec));
-      if (!prev) applyStreamFade(rec);
+      rec.childMask = computeChildMask(rec);
+      rec.fadeStart = !prev && streamFadeEnabled && env.uTime ? env.uTime.value : -100;
       shadowTouched = addActiveRecord(rec);
     }
     if (rec.level + 1 < levels.length) {
@@ -2548,6 +3141,7 @@ export function createVoxelForest(
         }
       }
     }
+    if (!deferFlush) flushDirtyBuckets();
     evictLru();
     if (shadowTouched) {
       pendingShadowNotify = true;
@@ -2559,14 +3153,31 @@ export function createVoxelForest(
   let pumpPromise: Promise<void> | null = null;
   let buildingChunk: WantedChunk | null = null;
   let buildingInvalidated = false;
+  const inFlightChunks = new Map<string, WantedChunk>();
+  const invalidatedInFlight = new Set<string>();
+  let wakePump: (() => void) | null = null;
+  const notifyPump = () => {
+    const fn = wakePump;
+    wakePump = null;
+    fn?.();
+  };
+
   const initialWaiters: { maxPriority: number; resolve: () => void }[] = [];
 
   const checkInitialWaiters = () => {
     for (let i = initialWaiters.length - 1; i >= 0; i--) {
       const waiter = initialWaiters[i];
-      const stillPending =
+      let stillPending =
         (buildingChunk !== null && buildingChunk.priority < waiter.maxPriority) ||
         buildQueue.some((w) => w.priority < waiter.maxPriority);
+      if (!stillPending && inFlightChunks.size > 0) {
+        for (const w of inFlightChunks.values()) {
+          if (w.priority < waiter.maxPriority) {
+            stillPending = true;
+            break;
+          }
+        }
+      }
       if (!stillPending) {
         initialWaiters.splice(i, 1);
         waiter.resolve();
@@ -2580,7 +3191,7 @@ export function createVoxelForest(
 
   const ensurePump = (): Promise<void> => {
     if (pumpPromise) return pumpPromise;
-    if (buildQueue.length === 0) return Promise.resolve();
+    if (buildQueue.length === 0 && inFlightChunks.size === 0) return Promise.resolve();
     const runId = ++pumpRunId;
     let finished = false;
     let work: Promise<void> | null = null;
@@ -2589,12 +3200,96 @@ export function createVoxelForest(
         await yieldFrameWork(0, undefined, true);
         let sliceStart = performance.now();
         let hadNear = buildQueue.some((w) => w.level <= 1 && w.priority < 2000);
-        while (runId === pumpRunId && buildQueue.length > 0) {
-          const item = buildQueue.shift()!;
-          const existing = cache.get(item.key);
-          if (existing && !existing.dirty) continue;
-          if (!wantedChunks.has(item.key)) continue;
 
+        const hasNearRemaining = () => {
+          if (buildQueue.some((w) => w.level <= 1 && w.priority < 2000)) return true;
+          for (const w of inFlightChunks.values()) {
+            if (w.level <= 1 && w.priority < 2000) return true;
+          }
+          return false;
+        };
+
+        while (runId === pumpRunId && (buildQueue.length > 0 || inFlightChunks.size > 0)) {
+          // 1. Dispatch up to MAX_WORKER_IN_FLIGHT (3) concurrent worker jobs for worker-eligible chunks.
+          while (workerClient?.available && inFlightChunks.size < MAX_WORKER_IN_FLIGHT && buildQueue.length > 0) {
+            let pickIdx = -1;
+            for (let i = 0; i < buildQueue.length; i++) {
+              const cand = buildQueue[i];
+              if (inFlightChunks.has(cand.key)) continue;
+              const existing = cache.get(cand.key);
+              if (existing && !existing.dirty) continue;
+              if (!wantedChunks.has(cand.key)) continue;
+              if (workerCanBuild(cand.box)) {
+                pickIdx = i;
+                break;
+              }
+            }
+            if (pickIdx < 0) break;
+            const item = buildQueue.splice(pickIdx, 1)[0];
+            inFlightChunks.set(item.key, item);
+            const boundsSnap: Box = [...hf.bounds];
+            void workerClient
+              .buildChunk(item.level, item.cx, item.cz, boundsSnap)
+              .then((res) => {
+                inFlightChunks.delete(item.key);
+                const wasInv = invalidatedInFlight.delete(item.key);
+                if (runId !== pumpRunId) {
+                  notifyPump();
+                  return;
+                }
+                if (wasInv) {
+                  if (wantedChunks.has(item.key)) buildQueue.unshift(item);
+                  notifyPump();
+                  return;
+                }
+                if (wantedChunks.has(item.key)) {
+                  const rec = finalizeWorkerChunk(res, item.box);
+                  commitChunk(rec, false);
+                  checkInitialWaiters();
+                  if (hadNear && !hasNearRemaining()) {
+                    hadNear = false;
+                    flushShadowCommit(true);
+                  }
+                }
+                notifyPump();
+              })
+              .catch(() => {
+                inFlightChunks.delete(item.key);
+                invalidatedInFlight.delete(item.key);
+                if (runId === pumpRunId && wantedChunks.has(item.key)) {
+                  buildQueue.unshift(item);
+                }
+                notifyPump();
+              });
+          }
+
+          // 2. Find next main-thread chunk (either worker unavailable, or chunk outside worker woodland box).
+          let nextMainIdx = -1;
+          for (let i = 0; i < buildQueue.length; i++) {
+            const cand = buildQueue[i];
+            if (inFlightChunks.has(cand.key)) continue;
+            const existing = cache.get(cand.key);
+            if ((existing && !existing.dirty) || !wantedChunks.has(cand.key)) {
+              buildQueue.splice(i, 1);
+              i--;
+              continue;
+            }
+            if (!workerCanBuild(cand.box)) {
+              nextMainIdx = i;
+              break;
+            }
+          }
+
+          if (nextMainIdx < 0) {
+            if (inFlightChunks.size === 0) break;
+            await new Promise<void>((resolve) => {
+              wakePump = resolve;
+            });
+            sliceStart = performance.now();
+            continue;
+          }
+
+          const item = buildQueue.splice(nextMainIdx, 1)[0];
           buildingChunk = item;
           buildingInvalidated = false;
           const lv = levels[item.level];
@@ -2656,9 +3351,9 @@ export function createVoxelForest(
             continue;
           }
           const rec = finalizeScratchChunk(lv, item.cx, item.cz, item.box);
-          commitChunk(rec);
+          commitChunk(rec, false);
           checkInitialWaiters();
-          if (hadNear && !buildQueue.some((w) => w.level <= 1 && w.priority < 2000)) {
+          if (hadNear && !hasNearRemaining()) {
             hadNear = false;
             flushShadowCommit(true);
           }
@@ -2684,16 +3379,20 @@ export function createVoxelForest(
 
   function plant(eye: { x: number; z: number }, bearing: number) {
     pumpRunId++;
+    inFlightChunks.clear();
+    invalidatedInFlight.clear();
+    notifyPump();
     planted = { eye: { x: eye.x, z: eye.z }, bearing };
-    syncActive(eye, bearing);
+    syncActive(eye, bearing, true);
     const bounds = hf.bounds;
     while (buildQueue.length > 0) {
       const item = buildQueue.shift()!;
       const existing = cache.get(item.key);
       if (existing && !existing.dirty) continue;
       const rec = buildChunkSync(levels[item.level], item.cx, item.cz, item.box, bounds);
-      commitChunk(rec);
+      commitChunk(rec, true);
     }
+    flushDirtyBuckets();
   }
 
   function plantAsync(eye: { x: number; z: number }, bearing: number): Promise<void> {
@@ -2705,9 +3404,17 @@ export function createVoxelForest(
   function plantInitialAsync(eye: { x: number; z: number }, bearing: number, maxPriority = 4500): Promise<void> {
     planted = { eye: { x: eye.x, z: eye.z }, bearing };
     syncActive(eye, bearing);
-    const hasPendingNear =
+    let hasPendingNear =
       (buildingChunk !== null && buildingChunk.priority < maxPriority) ||
       buildQueue.some((w) => w.priority < maxPriority);
+    if (!hasPendingNear && inFlightChunks.size > 0) {
+      for (const w of inFlightChunks.values()) {
+        if (w.priority < maxPriority) {
+          hasPendingNear = true;
+          break;
+        }
+      }
+    }
     const work = ensurePump();
     if (!hasPendingNear) return Promise.resolve();
     return new Promise<void>((resolve) => {
@@ -2720,6 +3427,9 @@ export function createVoxelForest(
     pumpRunId++;
     pumpPromise = null;
     buildQueue = [];
+    inFlightChunks.clear();
+    invalidatedInFlight.clear();
+    notifyPump();
     resolveAllInitialWaiters();
   };
 
@@ -2732,11 +3442,57 @@ export function createVoxelForest(
     box?: Box,
     uv?: Box,
   ) => {
-    if (box) {
-      samplers.push(makePhotoSampler({ photo: photoOrSource as HTMLImageElement | ImageBitmap, box, uv }));
-    } else {
-      samplers.push(makePhotoSampler(photoOrSource as ForestPhotoSource));
+    const entry = box
+      ? makePhotoSampler({ photo: photoOrSource as HTMLImageElement | ImageBitmap, box, uv })
+      : makePhotoSampler(photoOrSource as ForestPhotoSource);
+    samplers.push(entry);
+    if (workerClient?.available) {
+      workerClient.syncPhoto({
+        pixels: entry.px,
+        width: entry.W,
+        height: entry.H,
+        box: [entry.x0, entry.z0, entry.x0 + 1 / entry.invW, entry.z0 + 1 / entry.invH],
+      });
     }
+  };
+
+  const syncWorkerHeightfield = (snapshot: HeightfieldSnapshot, bounds?: Box) => {
+    workerClient?.syncHeightfield(snapshot, bounds);
+  };
+
+  const syncWorkerWoodland = (
+    woodlandGrid: WorkerWoodlandGrid | null,
+    nextPhotoFallback?: boolean,
+    buildingsBox?: Box | null,
+  ) => {
+    workerWoodlandBox = woodlandGrid ? woodlandGrid.box : null;
+    workerClient?.syncWoodland(woodlandGrid, nextPhotoFallback, buildingsBox);
+  };
+
+  const syncWorkerBiome = (biomeGrid: ForestBiome | null) => {
+    workerClient?.syncBiome(biomeGrid);
+  };
+
+  const syncWorkerPhoto = (photo: ForestPhotoSource) => {
+    const entry = makePhotoSampler(photo);
+    workerClient?.syncPhoto({
+      pixels: entry.px,
+      width: entry.W,
+      height: entry.H,
+      box: [entry.x0, entry.z0, entry.x0 + 1 / entry.invW, entry.z0 + 1 / entry.invH],
+    });
+  };
+
+  const syncWorkerLandmarks = (sites: readonly WorkerLandmarkSite[]) => {
+    workerClient?.syncLandmarks(sites);
+  };
+
+  const syncWorkerBuildings = (csr: BuildingMaskCsr | null) => {
+    workerClient?.syncBuildings(csr);
+  };
+
+  const syncWorkerRoadsAndWater = (roadsAndWater: WorkerRoadsAndWater | null) => {
+    workerClient?.syncRoadsAndWater(roadsAndWater);
   };
 
   const updateCoverage = (
@@ -2744,10 +3500,23 @@ export function createVoxelForest(
     nextEvergreenAt?: (x: number, z: number) => number | null,
     nextPhotoFallback?: boolean,
     untouchedBox?: Box,
+    workerUpdate?: {
+      woodlandGrid?: WorkerWoodlandGrid | null;
+      biomeGrid?: ForestBiome | null;
+      buildingsBox?: Box | null;
+    },
   ): Promise<void> => {
     coverageFn = nextCoverage;
     if (nextEvergreenAt !== undefined) evergreenFn = nextEvergreenAt;
     if (nextPhotoFallback !== undefined) photoFallbackFlag = nextPhotoFallback;
+    if (workerUpdate) {
+      if (workerUpdate.woodlandGrid !== undefined) {
+        syncWorkerWoodland(workerUpdate.woodlandGrid, photoFallbackFlag, workerUpdate.buildingsBox);
+      }
+      if (workerUpdate.biomeGrid !== undefined) {
+        syncWorkerBiome(workerUpdate.biomeGrid);
+      }
+    }
     const isInsideUntouched = (b: Box) =>
       untouchedBox !== undefined &&
       b[0] >= untouchedBox[0] &&
@@ -2759,13 +3528,15 @@ export function createVoxelForest(
       if (rec.active) {
         rec.dirty = true;
       } else {
-        disposeRecord(rec);
         cachedBytes -= rec.bytes;
         cache.delete(key);
       }
     }
     if (buildingChunk && !isInsideUntouched(buildingChunk.box)) {
       buildingInvalidated = true;
+    }
+    for (const [key, item] of inFlightChunks) {
+      if (!isInsideUntouched(item.box)) invalidatedInFlight.add(key);
     }
     if (!planted) return Promise.resolve();
     syncActive(planted.eye, planted.bearing);
@@ -2778,10 +3549,21 @@ export function createVoxelForest(
     const moved = !syncEye || Math.hypot(eye.x - syncEye.x, eye.z - syncEye.z) >= stepDist;
     const deltaBearing = Math.abs((((bearing - syncBearing) % 360) + 540) % 360 - 180);
     const turned = buildQueue.length > 0 && deltaBearing >= 25;
-    if (!moved && !turned) return undefined;
+    if (!moved && !turned) {
+      // Keep L0/L1 boundary-filtered buckets fresh every 12m even between chunk-ring syncs.
+      if (lastRepackEye && Math.hypot(eye.x - lastRepackEye.x, eye.z - lastRepackEye.z) >= REPACK_STEP_DIST) {
+        syncEye = { x: eye.x, z: eye.z };
+        lastRepackEye = { x: eye.x, z: eye.z };
+        for (let i = 0; i < levelBuckets.length; i++) {
+          if (levelBuckets[i].level <= 1) levelBuckets[i].dirty = true;
+        }
+        flushDirtyBuckets();
+      }
+      return undefined;
+    }
     planted = { eye: { x: eye.x, z: eye.z }, bearing };
     syncActive(eye, bearing);
-    return buildQueue.length > 0 ? ensurePump() : undefined;
+    return buildQueue.length > 0 || inFlightChunks.size > 0 ? ensurePump() : undefined;
   }
 
   function refreshExclusions(region?: Box | Box[]): Promise<void> {
@@ -2800,13 +3582,15 @@ export function createVoxelForest(
       if (rec.active) {
         rec.dirty = true;
       } else {
-        disposeRecord(rec);
         cachedBytes -= rec.bytes;
         cache.delete(key);
       }
     }
     if (buildingChunk && touches(buildingChunk.box, buildingChunk.level)) {
       buildingInvalidated = true;
+    }
+    for (const [key, item] of inFlightChunks) {
+      if (touches(item.box, item.level)) invalidatedInFlight.add(key);
     }
     if (!planted) return Promise.resolve();
     syncActive(planted.eye, planted.bearing);
@@ -2815,38 +3599,99 @@ export function createVoxelForest(
 
   function setShadowRegion(box: THREE.Box3) {
     shadowBox = [box.min.x, box.min.z, box.max.x, box.max.z];
-    for (const rec of activeChunks.values()) {
-      for (let i = 0; i < rec.meshes.length; i++) {
-        applyShadowLayer(rec.meshes[i], rec.box);
-      }
+    for (let i = 0; i < levelBuckets.length; i++) {
+      if (levelBuckets[i].isShadow) levelBuckets[i].dirty = true;
     }
-    for (let i = 0; i < extraMeshes.length; i++) {
-      applyShadowLayer(extraMeshes[i].mesh, extraMeshes[i].box);
+    flushDirtyBuckets();
+    if (extraBuckets.length > 0) repackExtraBuckets();
+  }
+
+  /**
+   * Update horizontal frustum-cone culling for Layer-0 color buckets before scene render.
+   * Synchronous repack triggers only when the camera turns > 10°, moves > 24 m, changes FOV, or tilts steep.
+   * Layer-1 shadow buckets are never cone-culled so off-screen trees continue casting sun shadows into view.
+   */
+  function updateView(camera: THREE.PerspectiveCamera) {
+    camera.getWorldDirection(viewTmpDir);
+    const steep = Math.abs(viewTmpDir.y) > 0.78;
+    const hLen = Math.hypot(viewTmpDir.x, viewTmpDir.z);
+    const fx = hLen > 1e-4 ? viewTmpDir.x / hLen : viewFwdX;
+    const fz = hLen > 1e-4 ? viewTmpDir.z / hLen : viewFwdZ;
+    const halfV = (camera.fov * RAD) * 0.5;
+    const halfH = Math.atan(Math.tan(halfV) * Math.max(0.5, camera.aspect || 1.6));
+    const alpha = Math.min(Math.PI * 0.48, halfH + 18 * RAD);
+    const nextSin = Math.sin(alpha);
+    const nextCos = Math.cos(alpha);
+    const nextX = camera.position.x;
+    const nextZ = camera.position.z;
+    const moved = !viewConeActive || Math.hypot(nextX - viewEyeX, nextZ - viewEyeZ) >= 24;
+    const turned = !viewConeActive || fx * viewFwdX + fz * viewFwdZ < Math.cos(10 * RAD);
+    const fovChanged = !viewConeActive || Math.abs(nextCos - viewCosA) > 0.05;
+    const steepChanged = !viewConeActive || steep !== viewSteep;
+    if (!moved && !turned && !fovChanged && !steepChanged) return;
+    viewConeActive = true;
+    viewEyeX = nextX;
+    viewEyeZ = nextZ;
+    viewFwdX = fx;
+    viewFwdZ = fz;
+    viewSinA = nextSin;
+    viewCosA = nextCos;
+    viewSteep = steep;
+    for (let i = 0; i < levelBuckets.length; i++) {
+      if (!levelBuckets[i].isShadow) levelBuckets[i].dirty = true;
     }
+    flushDirtyBuckets();
+  }
+
+  function restored() {
+    impostorAtlas?.restored();
+    chunkMetaTex.needsUpdate = true;
   }
 
   function dispose() {
     cancelPlant();
+    workerClient?.dispose();
+    workerClient = null;
     for (const rec of cache.values()) {
       if (rec.active) {
-        for (let i = 0; i < rec.meshes.length; i++) group.remove(rec.meshes[i]);
+        freeChunkSlot(rec.chunkSlot);
+        rec.chunkSlot = 0;
+        rec.active = false;
       }
-      disposeRecord(rec);
     }
     cache.clear();
     activeChunks.clear();
     cachedBytes = 0;
-    for (let i = 0; i < extraMeshes.length; i++) {
-      group.remove(extraMeshes[i].mesh);
-      extraMeshes[i].mesh.geometry.dispose();
+
+    for (let i = 0; i < levelBuckets.length; i++) {
+      const b = levelBuckets[i];
+      group.remove(b.mesh);
+      disposePooledGeo(b.geo);
     }
-    extraMeshes.length = 0;
+    levelBuckets.length = 0;
+    bucketLookup.clear();
+
+    for (let i = 0; i < extraBuckets.length; i++) {
+      const b = extraBuckets[i];
+      group.remove(b.mesh);
+      disposePooledGeo(b.geo);
+    }
+    extraBuckets.length = 0;
+    extraTiles.length = 0;
+    allWarmupMeshes.length = 0;
+
     count = 0;
+    impostorAtlas?.dispose();
+    chunkMetaTex.dispose();
     for (const tpl of Object.values(templates)) tpl.geometry.dispose();
     for (const m of colorMaterials.values()) m.dispose();
     for (const m of depthMaterials.values()) m.dispose();
+    for (const m of impostorColorMaterials.values()) m.dispose();
+    for (const m of impostorDepthMaterials.values()) m.dispose();
     colorMaterials.clear();
     depthMaterials.clear();
+    impostorColorMaterials.clear();
+    impostorDepthMaterials.clear();
   }
 
   return {
@@ -2862,14 +3707,28 @@ export function createVoxelForest(
     contains,
     refreshExclusions,
     setShadowRegion,
+    updateView,
     setCacheLimit(bytes: number) {
       maxCacheBytes = Math.max(2 * 1024 * 1024, Math.round(bytes));
       evictLru();
     },
+    syncWorkerHeightfield,
+    syncWorkerWoodland,
+    syncWorkerBiome,
+    syncWorkerPhoto,
+    syncWorkerLandmarks,
+    syncWorkerBuildings,
+    syncWorkerRoadsAndWater,
+    restored,
     dispose,
+    get warmupMeshes(): readonly THREE.Mesh[] { return allWarmupMeshes; },
+    get impostorsEnabled() { return impostorAtlas !== null; },
+    get workerEnabled() { return Boolean(workerClient?.available); },
     get count() { return count; },
     get cachedBytes() { return cachedBytes; },
     get cachedChunks() { return cache.size; },
-    get pendingChunks() { return buildQueue.length + (buildingChunk ? 1 : 0); },
+    get pendingChunks() { return buildQueue.length + (buildingChunk ? 1 : 0) + inFlightChunks.size; },
   };
 }
+
+export type VoxelForestController = ReturnType<typeof createVoxelForest>;

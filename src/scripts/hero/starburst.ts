@@ -121,6 +121,9 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
   let histRead = histA;
   let histWrite = histB;
   let historyValid = false;
+  let accumClearedForDay = false;
+  let lastDayOnly = false;
+  let lastSunActive = 0;
   const prevViewProj = new THREE.Matrix4();
   const curViewProj = new THREE.Matrix4();
   const curInvViewProj = new THREE.Matrix4();
@@ -724,6 +727,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       pongTarget.setSize(targetW, targetH);
       accumTarget.setSize(targetW, targetH);
       historyValid = false;
+      accumClearedForDay = false;
     }
   };
 
@@ -743,6 +747,59 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       if (!enabled) return;
       ensureSizes(readBuffer.width, readBuffer.height);
 
+      const dayOnly = env.uCity.value <= 0.01 && env.uStars.value <= 0.01;
+      const proj = projectSunScreenUv(camera, env.uSunDir.value, sunUv);
+      const sunActive = proj.inFront && env.uSunDir.value.y > -0.02 ? proj.edgeFade : 0;
+      lastDayOnly = dayOnly;
+      lastSunActive = sunActive;
+
+      const aspect = screenW / Math.max(1, screenH);
+      compositeMat.uniforms.uAspect.value = aspect;
+      // Align analytical sunstar axis (16 deg = 0.27925 rad) & rotation with Kawase axes
+      compositeMat.uniforms.uSunRot.value = 0.2792527 + proj.rotOffset * 0.5;
+      compositeMat.uniforms.uSunActive.value = sunActive;
+
+      if (dayOnly) {
+        historyValid = false;
+        lastRenderMs = 0;
+        compositeMat.uniforms.uCityGain.value = 0;
+        // Pure daytime fast-path: skip extract, persistence, and all 12-16 Kawase streak/accum passes.
+        // Only clear accumTarget once on transition into daytime, and run the 1x1 sun probe when facing the sun.
+        if (accumClearedForDay && sunActive <= 0.001) return;
+
+        const prevTarget = renderer.getRenderTarget();
+        const prevAutoClear = renderer.autoClear;
+        renderer.getClearColor(clearCol);
+        const prevAlpha = renderer.getClearAlpha();
+        try {
+          renderer.autoClear = false;
+          if (!accumClearedForDay) {
+            renderer.setRenderTarget(accumTarget);
+            renderer.setClearColor(0, 0);
+            renderer.clear(true, false, false);
+            accumClearedForDay = true;
+          }
+          if (sunActive > 0.001) {
+            sunProbeMat.uniforms.tScene.value = readBuffer.texture;
+            sunProbeMat.uniforms.uSceneDepth.value = depthTexture ?? FALLBACK_DEPTH_TEX;
+            sunProbeMat.uniforms.uUseDepth.value = Boolean(depthTexture);
+            sunProbeMat.uniforms.uTexel.value.set(1 / screenW, 1 / screenH);
+            sunProbeMat.uniforms.uSunActive.value = sunActive;
+            renderer.setRenderTarget(sunVisTarget);
+            renderer.setClearColor(0, 0);
+            renderer.clear(true, false, false);
+            probeQuad.render(renderer);
+          }
+        } finally {
+          renderer.autoClear = prevAutoClear;
+          renderer.setRenderTarget(prevTarget);
+          renderer.setClearColor(clearCol, prevAlpha);
+        }
+        return;
+      }
+
+      accumClearedForDay = false;
+
       const prevTarget = renderer.getRenderTarget();
       const prevAutoClear = renderer.autoClear;
       renderer.getClearColor(clearCol);
@@ -750,27 +807,19 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
 
       try {
         renderer.autoClear = false;
-        const proj = projectSunScreenUv(camera, env.uSunDir.value, sunUv);
-        const sunActive = proj.inFront && env.uSunDir.value.y > -0.02 ? proj.edgeFade : 0;
 
-        // Update shared sun uniforms for both probe & final composite
-        sunProbeMat.uniforms.tScene.value = readBuffer.texture;
-        sunProbeMat.uniforms.uSceneDepth.value = depthTexture ?? FALLBACK_DEPTH_TEX;
-        sunProbeMat.uniforms.uUseDepth.value = Boolean(depthTexture);
-        sunProbeMat.uniforms.uTexel.value.set(1 / screenW, 1 / screenH);
-        sunProbeMat.uniforms.uSunActive.value = sunActive;
-
-        const aspect = screenW / Math.max(1, screenH);
-        compositeMat.uniforms.uAspect.value = aspect;
-        // Align analytical sunstar axis (16 deg = 0.27925 rad) & rotation with Kawase axes
-        compositeMat.uniforms.uSunRot.value = 0.2792527 + proj.rotOffset * 0.5;
-        compositeMat.uniforms.uSunActive.value = sunActive;
-
-        // 1. 1×1 Sun visibility probe on sharp pre-bloom HDR
-        renderer.setRenderTarget(sunVisTarget);
-        renderer.setClearColor(0, 0);
-        renderer.clear(true, false, false);
-        probeQuad.render(renderer);
+        // 1. 1×1 Sun visibility probe on sharp pre-bloom HDR (only when sun is in front and above horizon)
+        if (sunActive > 0.001) {
+          sunProbeMat.uniforms.tScene.value = readBuffer.texture;
+          sunProbeMat.uniforms.uSceneDepth.value = depthTexture ?? FALLBACK_DEPTH_TEX;
+          sunProbeMat.uniforms.uUseDepth.value = Boolean(depthTexture);
+          sunProbeMat.uniforms.uTexel.value.set(1 / screenW, 1 / screenH);
+          sunProbeMat.uniforms.uSunActive.value = sunActive;
+          renderer.setRenderTarget(sunVisTarget);
+          renderer.setClearColor(0, 0);
+          renderer.clear(true, false, false);
+          probeQuad.render(renderer);
+        }
 
         // 2. Half-res pinpoint HDR extract with separate sky (stars/meteors) & ground (city) gates
         moonDirView.copy(env.uMoonDir.value).transformDirection(camera.matrixWorldInverse).normalize();
@@ -891,6 +940,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       readBuffer: THREE.WebGLRenderTarget,
     ) {
       if (!enabled) return;
+      if (lastDayOnly && lastSunActive <= 0.001) return;
       const prevAuto = renderer.autoClear;
       renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
       renderer.autoClear = false;
@@ -929,6 +979,9 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       if (enabled !== value) {
         enabled = value;
         historyValid = false;
+        accumClearedForDay = false;
+        lastDayOnly = false;
+        lastSunActive = 0;
         lastRenderMs = 0;
       }
     },
@@ -936,6 +989,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       targetW = 0;
       targetH = 0;
       historyValid = false;
+      accumClearedForDay = false;
       lastRenderMs = 0;
     },
     dispose() {

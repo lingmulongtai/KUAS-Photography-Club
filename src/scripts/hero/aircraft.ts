@@ -387,6 +387,14 @@ function createAircraftMaterial(env: Env): THREE.ShaderMaterial {
       varying vec3 vWorld, vNormal, vColor;
       varying float vOpacity;
       void main(){
+        if (iOpacity < 0.02) {
+          vWorld = vec3(0.);
+          vNormal = vec3(0., 1., 0.);
+          vColor = vec3(0.);
+          vOpacity = 0.;
+          gl_Position = vec4(2., 2., 2., 1.);
+          return;
+        }
         vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.);
         vWorld = wp.xyz;
         vNormal = normalize(mat3(modelMatrix * instanceMatrix) * normal);
@@ -400,7 +408,6 @@ function createAircraftMaterial(env: Env): THREE.ShaderMaterial {
       varying vec3 vWorld, vNormal, vColor;
       varying float vOpacity;
       void main(){
-        if (vOpacity < .02) discard;
         vec3 n = normalize(vNormal);
         vec3 lit = shade(vColor, n, vWorld, 1.);
         // Subtle cabin window glow & tailfin logo floodlight at night.

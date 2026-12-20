@@ -12,6 +12,7 @@ import {
 import {
   VOXEL_VEHICLE_TYPES,
   VOXEL_TRAIN_LIVERIES,
+  VOXEL_VEHICLE_VS,
   buildVoxelVehicleRaw,
   buildVoxelVehicleGeometry,
   buildVoxelTrainCarRaw,
@@ -342,4 +343,115 @@ test('buildVoxelCarsSteps and buildVoxelRailways match drop-in APIs and update c
   assert.equal(typeof rails.update, 'function');
   rails.update(1.5);
   assert.ok(rig.lightCount > 0, 'rail station canopy lights should be registered in voxelLights');
+});
+
+test('voxel cars use 24 B/car compact attributes, steady non-discard body mat after fade, and frustum-culled trains', () => {
+  const env = createEnv();
+  const rig = new VoxelLightRig();
+  const hf = { height: () => 40 };
+  const lines = [
+    { kind: 0, attr: 3, pts: new Float32Array([0, 0, 400, 0, 800, 0, 1200, 0]) },
+    { kind: 0, attr: 4, pts: new Float32Array([0, 60, 600, 60, 1200, 60]) },
+  ];
+
+  // Verify compact yaw reconstruction in VOXEL_VEHICLE_VS (exact match to +X -> (dx,0,dz), +Z -> (-dz,0,dx))
+  assert.match(VOXEL_VEHICLE_VS, /attribute vec3 iPos;/);
+  assert.match(VOXEL_VEHICLE_VS, /attribute vec2 iDir;/);
+  assert.match(VOXEL_VEHICLE_VS, /attribute vec4 iColor;/);
+  assert.doesNotMatch(VOXEL_VEHICLE_VS, /instanceMatrix/);
+  assert.match(VOXEL_VEHICLE_VS, /vec2 side = vec2\(-f\.y, f\.x\);/);
+
+  const gen = buildVoxelCarsSteps(env, rig, hf, lines, 0.8);
+  let step = gen.next();
+  while (!step.done) step = gen.next();
+  const cars = step.value;
+
+  const carMeshes = cars.group.children.filter((c) => c instanceof THREE.InstancedMesh);
+  assert.equal(carMeshes.length, 5);
+
+  // 1. Verify 24 B/car compact attributes (12 B iPos + 8 B iDir + 4 B normalized Uint8 iColor) and unused instanceMatrix/instanceColor
+  for (const m of carMeshes) {
+    assert.ok(m.geometry instanceof THREE.InstancedBufferGeometry, `${m.name}: must use InstancedBufferGeometry`);
+    const iPos = m.geometry.getAttribute('iPos');
+    const iDir = m.geometry.getAttribute('iDir');
+    const iColor = m.geometry.getAttribute('iColor');
+    assert.ok(iPos instanceof THREE.InstancedBufferAttribute && iPos.array instanceof Float32Array && iPos.itemSize === 3);
+    assert.ok(iDir instanceof THREE.InstancedBufferAttribute && iDir.array instanceof Float32Array && iDir.itemSize === 2);
+    assert.ok(iColor instanceof THREE.InstancedBufferAttribute && iColor.array instanceof Uint8Array && iColor.itemSize === 4 && iColor.normalized === true);
+    const bytesPerCar = iPos.itemSize * iPos.array.BYTES_PER_ELEMENT + iDir.itemSize * iDir.array.BYTES_PER_ELEMENT + iColor.itemSize * iColor.array.BYTES_PER_ELEMENT;
+    assert.equal(bytesPerCar, 24, `${m.name}: expected exact 24 B/car, got ${bytesPerCar}`);
+    assert.equal(m.instanceColor, null, `${m.name}: legacy 12 B/car instanceColor must not be allocated`);
+    assert.equal(m.instanceMatrix.count, 1, `${m.name}: legacy 64 B/car instanceMatrix must stay 1-slot dummy`);
+    assert.equal(m.instanceMatrix.version, 0, `${m.name}: instanceMatrix must never be uploaded per frame`);
+    // Starts on steady zero-discard material before setFadeStart
+    assert.doesNotMatch(m.material.fragmentShader, /\bdiscard\s*;/, `${m.name}: steady body mat must have ZERO discard`);
+  }
+
+  // 2. Verify setFadeStart activates fade material during 0.45 s window and swaps back to zero-discard steady mat at +0.46 s
+  env.uTime.value = 10.0;
+  cars.setFadeStart(10.0);
+  for (const m of carMeshes) {
+    assert.match(m.material.fragmentShader, /\bdiscard\s*;/, `${m.name}: fade mat active immediately after setFadeStart`);
+    assert.equal(m.material.customProgramCacheKey(), 'voxel-vehicles-body-fade');
+  }
+  env.uTime.value = 10.2;
+  cars.update(1 / 60);
+  for (const m of carMeshes) {
+    assert.equal(m.material.customProgramCacheKey(), 'voxel-vehicles-body-fade', 'still fading at +0.20 s');
+  }
+  env.uTime.value = 10.5;
+  cars.update(1 / 60);
+  for (const m of carMeshes) {
+    assert.doesNotMatch(m.material.fragmentShader, /\bdiscard\s*;/, `${m.name}: must swap back to zero-discard steady mat after 0.46 s`);
+    assert.equal(m.material.customProgramCacheKey(), 'voxel-vehicles-body-steady');
+  }
+
+  // 3. Verify update ranges only upload active count
+  for (const m of carMeshes) {
+    if (m.count > 0) {
+      const iPos = m.geometry.getAttribute('iPos');
+      assert.equal(iPos.updateRanges.length, 1);
+      assert.equal(iPos.updateRanges[0].start, 0);
+      assert.equal(iPos.updateRanges[0].count, m.count * 3);
+    }
+  }
+  cars.dispose();
+
+  // 4. Verify buildVoxelRailways enables frustum culling with tight finite boundingSpheres & runs zero-GC updates
+  const rails = buildVoxelRailways(
+    env,
+    rig,
+    () => 40,
+    [
+      {
+        id: 'hankyu-kyoto',
+        points: [[0, 0], [500, 0], [1000, 0], [1500, 0]],
+        states: [1, 1, 0, 0],
+        tracks: [2, 2, 2, 2],
+        stations: [],
+        color: '#6b1b24',
+        cars: 4,
+        carLength: 18,
+      },
+      {
+        id: 'jr-shinkansen',
+        points: [[0, 80], [800, 80], [1600, 80]],
+        states: [1, 1, 1],
+        tracks: [2, 2, 2],
+        stations: [],
+        color: '#0b2b8a',
+        cars: 4,
+        carLength: 24,
+      },
+    ],
+  );
+  const trainMeshes = rails.group.children.filter((c) => c instanceof THREE.InstancedMesh);
+  assert.ok(trainMeshes.length >= 4, 'expected train InstancedMesh batches');
+  for (let stepIdx = 0; stepIdx < 10; stepIdx++) rails.update(0.25);
+  for (const tm of trainMeshes) {
+    assert.equal(tm.frustumCulled, true, `${tm.name}: train batch must enable frustum culling`);
+    assert.ok(tm.boundingSphere instanceof THREE.Sphere, `${tm.name}: train batch must have a boundingSphere`);
+    assert.ok(Number.isFinite(tm.boundingSphere.radius) && tm.boundingSphere.radius > 0, `${tm.name}: boundingSphere radius must be finite positive`);
+    assert.ok(Number.isFinite(tm.boundingSphere.center.x) && Number.isFinite(tm.boundingSphere.center.z));
+  }
 });

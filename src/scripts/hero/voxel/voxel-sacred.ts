@@ -757,9 +757,12 @@ function* buildBlockVoxelGeometrySteps(
   return voxelMeshToGeometry(merged);
 }
 
+/** Spatial clustering span (m) for sacred architecture LOD blocks (matches ~2.5 km landmark clustering). */
+const SACRED_CLUSTER_M = 2200;
+
 /**
  * Cooperative drop-in generator replacing `buildSacredLodSteps` for the MagicaVoxel world.
- * Builds spatially clustered 1 km sacred blocks with paired near-detail and far-silhouette
+ * Builds spatially clustered 2.2 km sacred blocks with paired near-detail and far-silhouette
  * orthogonal voxel meshes sharing a single `createVoxelMaterial(env, voxelLights)` shader.
  */
 export function* buildVoxelSacredLodSteps(
@@ -770,7 +773,7 @@ export function* buildVoxelSacredLodSteps(
 ): Generator<void, VoxelSacredLodController> {
   const blocks = new Map<string, SacredBuilding[]>();
   for (const building of sites) {
-    const key = `${Math.floor(building.x / 1000)},${Math.floor(building.z / 1000)}`;
+    const key = `${Math.floor(building.x / SACRED_CLUSTER_M)},${Math.floor(building.z / SACRED_CLUSTER_M)}`;
     const block = blocks.get(key);
     if (block) block.push(building);
     else blocks.set(key, [building]);
@@ -812,15 +815,23 @@ export function* buildVoxelSacredLodSteps(
     yield;
   }
 
-  let lastKey = '';
+  let lastCellX = NaN, lastCellY = NaN, lastCellZ = NaN;
+  let lastTier = -1, lastFocal = -1;
   return {
     group,
     updateLod(eye: { x: number; y: number; z: number }, options?: SacredLodOptions): boolean {
       const tier: QualityTier = options?.tier ?? 4;
       const focalPixels = options?.focalPixels ?? DEFAULT_FOCAL_PIXELS;
-      const key = `${Math.round(eye.x / 12)},${Math.round(eye.y / 12)},${Math.round(eye.z / 12)},${tier},${Math.round(focalPixels / 16)}`;
-      if (key === lastKey) return false;
-      lastKey = key;
+      const cx = Math.round(eye.x / 12);
+      const cy = Math.round(eye.y / 12);
+      const cz = Math.round(eye.z / 12);
+      const rf = Math.round(focalPixels / 16);
+      if (cx === lastCellX && cy === lastCellY && cz === lastCellZ && tier === lastTier && rf === lastFocal) return false;
+      lastCellX = cx;
+      lastCellY = cy;
+      lastCellZ = cz;
+      lastTier = tier;
+      lastFocal = rf;
       const budget = buildingLodBudgetForTier(tier);
       const groundY = options?.groundY ?? ground(eye.x, eye.z);
       const alt = Math.max(0, eye.y - groundY);

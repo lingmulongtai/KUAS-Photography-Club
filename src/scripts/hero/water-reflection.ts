@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { EMPTY_PLANAR_TEX, type Env } from './env.ts';
+import { KAMO_BOX } from './kamo-channel.ts';
+import { YOGO_BOUNDS } from './yogo-shoreline.ts';
 
 export interface ReflectionSite {
   id: 'yogo' | 'biwaSouth' | 'biwaNorth' | 'osakaBay' | 'kamo';
@@ -10,17 +12,31 @@ export interface ReflectionSite {
   maxAlt: number;
   heightTol: number;
   maxMix: number;
+  bounds: THREE.Box3;
 }
 
+const BIWA_BOUNDS = new THREE.Box3(new THREE.Vector3(9200, 80, -57000), new THREE.Vector3(47400, 91, 4300));
+const YOGO_SITE_BOUNDS = new THREE.Box3(
+  new THREE.Vector3(YOGO_BOUNDS[0] - 50, 132.8 - 6, YOGO_BOUNDS[1] - 50),
+  new THREE.Vector3(YOGO_BOUNDS[2] + 50, 132.8 + 6, YOGO_BOUNDS[3] + 50),
+);
+const OSAKA_BAY_BOUNDS = new THREE.Box3(new THREE.Vector3(-85000, -5, 15000), new THREE.Vector3(-8000, 7, 85000));
+const KAMO_SITE_BOUNDS = new THREE.Box3(
+  new THREE.Vector3(KAMO_BOX[0], 32, KAMO_BOX[1]),
+  new THREE.Vector3(KAMO_BOX[2], 56, KAMO_BOX[3]),
+);
+
 export const REFLECTION_SITES: readonly ReflectionSite[] = [
-  { id: 'yogo', x: 39620, z: -57800, y: 132.8, radius: 5500, maxAlt: 650, heightTol: 4.5, maxMix: 0.92 },
-  { id: 'biwaSouth', x: 15500, z: -3200, y: 85.0, radius: 10500, maxAlt: 900, heightTol: 3.5, maxMix: 0.85 },
-  { id: 'biwaNorth', x: 38000, z: -31000, y: 85.0, radius: 22000, maxAlt: 900, heightTol: 3.5, maxMix: 0.85 },
-  { id: 'osakaBay', x: -24500, z: 37500, y: 0.4, radius: 20000, maxAlt: 900, heightTol: 4.0, maxMix: 0.78 },
-  { id: 'kamo', x: 900, z: 0, y: 42.0, radius: 1400, maxAlt: 260, heightTol: 4.5, maxMix: 0.65 },
+  { id: 'yogo', x: 39620, z: -57800, y: 132.8, radius: 5500, maxAlt: 650, heightTol: 4.5, maxMix: 0.92, bounds: YOGO_SITE_BOUNDS },
+  { id: 'biwaSouth', x: 15500, z: -3200, y: 85.0, radius: 10500, maxAlt: 900, heightTol: 3.5, maxMix: 0.85, bounds: BIWA_BOUNDS },
+  { id: 'biwaNorth', x: 38000, z: -31000, y: 85.0, radius: 22000, maxAlt: 900, heightTol: 3.5, maxMix: 0.85, bounds: BIWA_BOUNDS },
+  { id: 'osakaBay', x: -24500, z: 37500, y: 0.4, radius: 20000, maxAlt: 900, heightTol: 4.0, maxMix: 0.78, bounds: OSAKA_BAY_BOUNDS },
+  { id: 'kamo', x: 900, z: 0, y: 42.0, radius: 1400, maxAlt: 260, heightTol: 4.5, maxMix: 0.65, bounds: KAMO_SITE_BOUNDS },
 ];
 
 const _invProj = new THREE.Matrix4();
+const _projScreen = new THREE.Matrix4();
+const _frustum = new THREE.Frustum();
 const _clipQ = new THREE.Vector4();
 const _fwd = new THREE.Vector3();
 const _lookAt = new THREE.Vector3();
@@ -52,6 +68,14 @@ export function shouldRenderPlanarReflection({
   hasSite,
 }: PlanarReflectionPolicyInput): boolean {
   return enabled && quality >= 0.75 && !birdFlying && !cameraFlight && hasSite;
+}
+
+/** Fast frustum AABB test so nearby off-screen water bodies (e.g. Kamo River behind camera) skip the 2nd scene render. */
+export function isReflectionSiteInFrustum(camera: THREE.PerspectiveCamera, site: ReflectionSite): boolean {
+  camera.updateMatrixWorld();
+  _projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  _frustum.setFromProjectionMatrix(_projScreen);
+  return _frustum.intersectsBox(site.bounds);
 }
 
 export function pickReflectionSite(
@@ -174,6 +198,7 @@ export function createWaterReflection(
   let lastFwdY = NaN;
   let lastFwdZ = NaN;
   let lastSiteId: string | null = null;
+  let lastSunSiteId: string | null = null;
   let lastSunCheckAt = -Infinity;
   let runtimeScale = 0.5;
   let runtimeMaxWidth = 960;
@@ -224,6 +249,7 @@ export function createWaterReflection(
       frameCount++;
       camera.getWorldDirection(_fwd);
       const picked = pickReflectionSite(camera.position, _fwd.y);
+      const siteVisible = Boolean(picked && isReflectionSiteInFrustum(camera, picked.site));
       const sun = env.uSunDir.value;
       const sunMoved =
         Math.hypot(sun.x - lastSunX, sun.y - lastSunY, sun.z - lastSunZ) > 0.004;
@@ -233,13 +259,14 @@ export function createWaterReflection(
         Math.hypot(_fwd.x - lastFwdX, _fwd.y - lastFwdY, _fwd.z - lastFwdZ) > 0.002;
       const siteId = picked?.site.id ?? null;
 
-      if (sunMoved || siteId !== lastSiteId || camMoved || frameCount - lastSunCheckAt >= 20) {
+      if (sunMoved || siteId !== lastSunSiteId || camMoved || frameCount - lastSunCheckAt >= 20) {
         const sunOrigin = picked
           ? { x: picked.site.x, y: picked.site.y, z: picked.site.z }
           : { x: camera.position.x, y: ground(camera.position.x, camera.position.z), z: camera.position.z };
         env.uWaterSunOrigin.value.set(sunOrigin.x, sunOrigin.z);
         env.uWaterSunVis.value = computeTerrainSunVisibility(sunOrigin, sun, ground);
         lastSunCheckAt = frameCount;
+        lastSunSiteId = siteId;
         lastSunX = sun.x;
         lastSunY = sun.y;
         lastSunZ = sun.z;
@@ -252,11 +279,12 @@ export function createWaterReflection(
       }
 
       const planarEnabled = enabled && budgetEnabled;
-      if (!shouldRenderPlanarReflection({ enabled: planarEnabled, quality, birdFlying, hasSite: Boolean(picked) })) {
+      if (!shouldRenderPlanarReflection({ enabled: planarEnabled, quality, birdFlying, hasSite: siteVisible })) {
         planarStale = true;
         if (birdFlying || !planarEnabled) fadeIn = true;
-        // Cross-fade smoothly into procedural environment/sky reflection without rendering a second pass.
-        if (target && picked && (birdFlying || !planarEnabled) && env.uPlanarMix.value > 0.01) {
+        // Cross-fade smoothly into procedural environment/sky reflection when visible water loses planar budget;
+        // when the site is out of frustum, drop mix/texture immediately with zero visual impact.
+        if (target && siteVisible && (birdFlying || !planarEnabled) && env.uPlanarMix.value > 0.01) {
           env.uPlanarMix.value = Math.max(0, env.uPlanarMix.value - 0.12);
           if (env.uPlanarMix.value <= 0.01) {
             env.uPlanarMix.value = 0;
@@ -266,7 +294,7 @@ export function createWaterReflection(
           env.uPlanarMix.value = 0;
           env.uPlanarTex.value = EMPTY_PLANAR_TEX;
         }
-        lastSiteId = siteId;
+        lastSiteId = siteVisible ? siteId : null;
         return;
       }
 
@@ -366,6 +394,7 @@ export function createWaterReflection(
       env.uPlanarTex.value = EMPTY_PLANAR_TEX;
       lastCamX = NaN;
       lastSiteId = null;
+      lastSunSiteId = null;
       lastSunCheckAt = -Infinity;
     },
   };

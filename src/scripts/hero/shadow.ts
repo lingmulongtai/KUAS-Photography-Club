@@ -39,7 +39,27 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   });
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 4000);
   camera.layers.set(SHADOW_LAYER);
-  const fallback = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
+  // Use BasicDepthPacking (color buffer is disabled via gl.drawBuffers([gl.NONE])) and FrontSide
+  // culling by default to halve rasterized triangles on closed CCW meshes; keep DoubleSide only
+  // when the caster's own material is explicitly DoubleSide (open sheets, foliage, thin canopies).
+  const fallbackFront = new THREE.MeshDepthMaterial({
+    depthPacking: THREE.BasicDepthPacking,
+    side: THREE.FrontSide,
+  });
+  const fallbackDouble = new THREE.MeshDepthMaterial({
+    depthPacking: THREE.BasicDepthPacking,
+    side: THREE.DoubleSide,
+  });
+  function isDoubleSidedMaterial(material: THREE.Material | THREE.Material[] | undefined): boolean {
+    if (!material) return false;
+    if (Array.isArray(material)) return material.some((m) => m.side === THREE.DoubleSide);
+    return material.side === THREE.DoubleSide;
+  }
+  function resolveDepthMaterial(mesh: THREE.Mesh): THREE.Material {
+    const custom = mesh.userData.depthMaterial as THREE.Material | undefined;
+    if (custom) return custom;
+    return isDoubleSidedMaterial(mesh.material) ? fallbackDouble : fallbackFront;
+  }
   env.uShadowMap.value = depth;
   // Even an unlit frame needs a complete depth texture bound to the shadow sampler.
   function clearShadow() {
@@ -106,7 +126,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
     const m = node as THREE.Mesh;
     if (m.isMesh && node.layers.isEnabled(SHADOW_LAYER)) {
       swapped.push([m, m.material]);
-      m.material = (node.userData.depthMaterial as THREE.Material | undefined) ?? fallback;
+      m.material = resolveDepthMaterial(m);
     }
     const children = node.children;
     for (let i = 0; i < children.length; i++) visitVisible(children[i]);
@@ -164,7 +184,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
       object.traverse((o) => {
         const m = o as THREE.Mesh;
         if (!m.isMesh || (!o.layers.isEnabled(SHADOW_LAYER) && !o.userData.depthMaterial)) return;
-        const depthMat = (o.userData.depthMaterial as THREE.Material | undefined) ?? fallback;
+        const depthMat = resolveDepthMaterial(m);
         const isInstanced = Boolean((m as THREE.InstancedMesh).isInstancedMesh);
         const geo = m.geometry;
         const variant = `${isInstanced ? 1 : 0}:${geo?.attributes?.position ? 1 : 0}:${geo?.morphAttributes?.position?.length ? 1 : 0}`;
@@ -177,10 +197,13 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
         variants.add(variant);
         if (isInstanced) {
           const proxy = new THREE.InstancedMesh(geo, depthMat, 1);
+          proxy.frustumCulled = false;
           instancedProxies.push(proxy);
           scratch.add(proxy);
         } else {
-          scratch.add(new THREE.Mesh(geo, depthMat));
+          const proxy = new THREE.Mesh(geo, depthMat);
+          proxy.frustumCulled = false;
+          scratch.add(proxy);
         }
       });
       if (!scratch.children.length) return;

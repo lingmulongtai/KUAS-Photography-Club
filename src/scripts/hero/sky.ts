@@ -43,7 +43,8 @@ export function buildSkyDome(env: Env) {
       void main(){
         vDir = position;
         vec4 wp = modelMatrix * vec4(position, 1.);
-        gl_Position = projectionMatrix * viewMatrix * wp;
+        vec4 clip = projectionMatrix * viewMatrix * wp;
+        gl_Position = clip.xyww;
       }
     `,
     fragmentShader: /* glsl */ `
@@ -85,10 +86,12 @@ export function buildSkyDome(env: Env) {
       }
     `,
     side: THREE.BackSide,
+    depthTest: true,
+    depthFunc: THREE.LessEqualDepth,
     depthWrite: false,
   });
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(RADIUS, 64, 32), material);
-  mesh.renderOrder = -2;
+  mesh.renderOrder = 50;
   mesh.frustumCulled = false;
 
   return { mesh, uniforms };

@@ -127,7 +127,9 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
     uCloudWind: env.uCloudWind,
     uSunRayBlur: env.uSunRayBlur,
     uSunRayMotion: env.uSunRayMotion,
-    uShadowMap: { value: env.uShadowMap.value as THREE.Texture | null },
+    uShadowMap: {
+      value: (env.uShadowMap.value ?? (fallbackShadow = createFallbackShadowDepth()).depth) as THREE.Texture,
+    },
     uShadowMatrix: env.uShadowMatrix,
     uShadowOn: env.uShadowOn,
     uShadowBias: env.uShadowBias,
