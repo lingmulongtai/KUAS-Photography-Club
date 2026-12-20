@@ -102,16 +102,110 @@ test('all voxel tree templates have strictly axis-aligned normals, outward CCW w
       `${tpl.name} greedy (${raw.triangleCount}) must beat naive (${naive.triangleCount})`,
     );
 
-    // 5. Required BufferGeometry attributes exist for voxel shader & autumn per-voxel cell lookup
+    // 5. Required BufferGeometry attributes exist for voxel shader, vertical occlusion & autumn cell lookup
     assert.ok(geometry.getAttribute('position'));
     assert.ok(geometry.getAttribute('normal'));
     assert.ok(geometry.getAttribute('aColor'));
     assert.ok(geometry.getAttribute('aVoxel'));
     assert.ok(geometry.getAttribute('aPart'));
     assert.ok(geometry.getAttribute('aCell'));
+    const aLocalY = geometry.getAttribute('aLocalY');
+    assert.ok(aLocalY, `${tpl.name} missing aLocalY attribute`);
+    let maxLocalY = -Infinity;
+    for (let i = 0; i < aLocalY.count; i++) {
+      const ly = aLocalY.getX(i);
+      assert.ok(ly >= -1e-5 && ly <= 1 + 1e-5, `${tpl.name} aLocalY out of [0, 1]: ${ly}`);
+      if (ly > maxLocalY) maxLocalY = ly;
+    }
+    assert.ok(Math.abs(maxLocalY - 1.0) < 1e-4, `${tpl.name} aLocalY should reach 1.0 at apex, got ${maxLocalY}`);
 
     geometry.dispose();
   }
+});
+
+test('mid, stand, clump, far, and horizon templates are strictly centered, tapered on all 4 sides, multi-shade, and slope-footed', () => {
+  const templates = buildVoxelTreeTemplates();
+
+  const layerBounds = (grid, y) => {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let z = 0; z < grid.nz; z++) {
+      for (let x = 0; x < grid.nx; x++) {
+        if (grid.get(x, y, z) !== 0) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (z < minZ) minZ = z;
+          if (z > maxZ) maxZ = z;
+        }
+      }
+    }
+    return { minX, maxX, minZ, maxZ, spanX: maxX - minX + 1, spanZ: maxZ - minZ + 1 };
+  };
+
+  for (const tpl of Object.values(templates)) {
+    if (tpl.lod < 1) continue;
+    const { grid, raw, origin } = tpl;
+
+    // 1. Accurately centered origin & X/Z footprint (no off-center grid shift)
+    const cx = (raw.bounds.min[0] + raw.bounds.max[0]) * 0.5;
+    const cz = (raw.bounds.min[2] + raw.bounds.max[2]) * 0.5;
+    assert.ok(Math.abs(cx) < 1e-4, `${tpl.name} must be centered in X, got cx=${cx}`);
+    assert.ok(Math.abs(cz) < 1e-4, `${tpl.name} must be centered in Z, got cz=${cz}`);
+
+    // 2. Tapered inward on ALL 4 sides from widest canopy layer to crown apex (zero L-sofas, flat-Z loaves, or 2x2x2 cubes)
+    let widest = { minX: 0, maxX: 0, minZ: 0, maxZ: 0, spanX: 0, spanZ: 0 };
+    for (let y = 0; y < grid.ny; y++) {
+      const b = layerBounds(grid, y);
+      if (Number.isFinite(b.minX) && b.spanX * b.spanZ > widest.spanX * widest.spanZ) {
+        widest = b;
+      }
+    }
+    const apex = layerBounds(grid, grid.ny - 1);
+    assert.ok(apex.spanX < widest.spanX && apex.spanZ < widest.spanZ, `${tpl.name} must taper in BOTH X and Z`);
+    assert.ok(
+      apex.minX > widest.minX && apex.maxX < widest.maxX && apex.minZ > widest.minZ && apex.maxZ < widest.maxZ,
+      `${tpl.name} apex (${JSON.stringify(apex)}) must be strictly inset on all 4 sides of base (${JSON.stringify(widest)})`,
+    );
+
+    // 3. Downward slope footing skirt for all Stand / Clump / Far / Horizon templates (lod >= 2)
+    if (tpl.lod >= 2) {
+      assert.ok(origin[1] < 0, `${tpl.name} (lod ${tpl.lod}) must offset origin below y=0 for slope footing`);
+      assert.ok(
+        raw.bounds.min[1] <= -2.0,
+        `${tpl.name} (lod ${tpl.lod}) must extend downward below y=0 into steep slopes, got minY=${raw.bounds.min[1]}`,
+      );
+    }
+  }
+
+  // 4. Multi-shade palette verification across mid / stand / clump / far / horizon
+  for (const name of ['broadleafMid', 'broadleafStand', 'broadleafClump', 'broadleafFar']) {
+    for (let s = 0; s < VOXEL_PALETTE.broadleaf.length; s++) {
+      assert.ok(hasColor(templates[name].raw.colors, VOXEL_PALETTE.broadleaf[s]), `${name} missing broadleaf shade ${s}`);
+    }
+  }
+  for (const name of ['cedarMid', 'cedarStand', 'cedarClump', 'cedarFar']) {
+    for (let s = 0; s < VOXEL_PALETTE.cedar.length; s++) {
+      assert.ok(hasColor(templates[name].raw.colors, VOXEL_PALETTE.cedar[s]), `${name} missing cedar shade ${s}`);
+    }
+  }
+  for (const name of ['sakuraMid', 'sakuraStand']) {
+    for (const idx of [1, 2, 4]) {
+      assert.ok(hasColor(templates[name].raw.colors, VOXEL_PALETTE.sakura[idx]), `${name} missing sakura shade ${idx}`);
+    }
+  }
+  for (const name of ['bambooMid', 'bambooStand']) {
+    for (let s = 0; s < VOXEL_PALETTE.bamboo.length; s++) {
+      assert.ok(hasColor(templates[name].raw.colors, VOXEL_PALETTE.bamboo[s]), `${name} missing bamboo shade ${s}`);
+    }
+  }
+  for (const name of ['horizonNear', 'horizonFar']) {
+    assert.ok(hasColor(templates[name].raw.colors, VOXEL_PALETTE.broadleaf[0]), `${name} missing dark base shade`);
+    assert.ok(hasColor(templates[name].raw.colors, VOXEL_PALETTE.broadleaf[2]), `${name} missing sunlit crown cap shade`);
+  }
+
+  for (const tpl of Object.values(templates)) tpl.geometry.dispose();
 });
 
 test('hero templates include full MagicaVoxel species palettes, sakura fallen petals, and segmented bamboo', () => {
@@ -271,20 +365,40 @@ test('createVoxelForest exposes full createForest API, uses strict 90-deg rotati
     assert.ok(idxDiscard < 0 || (idxFwidth < idxDiscard && idxSunShadow < idxDiscard), `${key} discard before fwidth/sunShadow breaks uniform flow`);
     assert.match(frag, /shadeVoxelSurface/);
 
-    // Strict 90-deg quantized rotation & zero lean shear in vertex shader
+    // Strict 90-deg quantized rotation, quantized XZ aspect variation, & zero lean shear in vertex shader
     const vert = mat.vertexShader;
     assert.match(vert, /rot90XZ/);
+    assert.match(vert, /aspectScaleXZ/);
     assert.doesNotMatch(vert, /\blean\b/);
     assert.doesNotMatch(vert, /cos\(a\)/);
 
-    // Depth material also uses stable cache key and rot90XZ
+    // Fragment polish: vertical canopy self-occlusion, backlit translucency, cohesive autumn (no binary per-voxel checkerboard)
+    assert.match(frag, /smoothstep\(0\., \.95, vLocalY\)/);
+    assert.match(frag, /dot\(-viewDir, uSunDir\)/);
+    assert.doesNotMatch(frag, /step\(vh,\s*uAutumn/);
+    if (key === 'voxel-trees-sakura') {
+      assert.match(frag, /\(alb\.r - \.320\) \/ \.380/);
+    }
+
+    // Distance-calibrated seam strength: 0.95 near, 0.30 mid, 0.0 for level >= 2 stands/far/horizon
+    const outerR = Math.round(Math.sqrt(mat.uniforms.uOuterSq.value));
+    if (outerR === 215 || outerR > 1e6) {
+      assert.equal(mat.uniforms.uVoxelSeamStrength.value, 0.95);
+    } else if (outerR === 680) {
+      assert.equal(mat.uniforms.uVoxelSeamStrength.value, 0.3);
+    } else if (outerR >= 1480) {
+      assert.equal(mat.uniforms.uVoxelSeamStrength.value, 0);
+    }
+
+    // Depth material also uses stable cache key, rot90XZ, and matching aspectScaleXZ
     const depthMat = mesh.userData.depthMaterial;
     assert.ok(depthMat);
     const dKey = depthMat.customProgramCacheKey();
     assert.ok(dKey === 'voxel-trees-depth' || dKey === 'voxel-trees-sakura-depth', `unexpected depth key: ${dKey}`);
     assert.match(depthMat.vertexShader, /rot90XZ/);
+    assert.match(depthMat.vertexShader, /aspectScaleXZ/);
 
-    // Every instance's iShape.x byte is strictly quantized to {0, 64, 128, 192}
+    // Every instance's iShape.x byte is strictly quantized to {0, 64, 128, 192} and iShape.z encodes aspect variation
     const iShape = mesh.geometry.getAttribute('iShape');
     const arr = iShape.data.array;
     const stride = iShape.data.stride;
@@ -365,6 +479,40 @@ test('createVoxelForest exposes full createForest API, uses strict 90-deg rotati
   }
   assert.ok(visibleTris <= 800_000, `visible triangles (${visibleTris}) exceeded 800k GPU budget`);
   syncForest.dispose();
+
+  // Verify Level 2 Stand clusters shrink near forest edges (if (lv.level >= 2)) so stands don't spill onto roads/clearings
+  const edgeX = arashiyama.x;
+  const edgeForest = createVoxelForest(
+    env,
+    rig,
+    hf,
+    1.0,
+    [],
+    (x, _z) => (x < edgeX ? 0.85 : 0),
+  );
+  edgeForest.plant({ x: edgeX - 1050, z: arashiyama.z }, 90);
+  let edgeMaxScale = 0;
+  let interiorMaxScale = 0;
+  for (const mesh of edgeForest.group.children) {
+    const outerR = Math.round(Math.sqrt(mesh.material.uniforms.uOuterSq.value));
+    if (outerR !== 1480 || mesh.material.customProgramCacheKey() !== 'voxel-trees-far') continue;
+    const iPos = mesh.geometry.getAttribute('iPos');
+    const iSize = mesh.geometry.getAttribute('iSize');
+    for (let i = 0; i < mesh.geometry.instanceCount; i++) {
+      const px = iPos.getX(i);
+      const sXZ = iSize.getX(i);
+      if (px > edgeX - 8 && px < edgeX) {
+        if (sXZ > edgeMaxScale) edgeMaxScale = sXZ;
+      } else if (px < edgeX - 80) {
+        if (sXZ > interiorMaxScale) interiorMaxScale = sXZ;
+      }
+    }
+  }
+  assert.ok(
+    edgeMaxScale > 0 && interiorMaxScale > edgeMaxScale * 1.25,
+    `Level 2 Stand trees near forest edge (${edgeMaxScale.toFixed(4)}) must shrink compared to interior (${interiorMaxScale.toFixed(4)})`,
+  );
+  edgeForest.dispose();
 
   // Verify clean disposal
   forest.dispose();

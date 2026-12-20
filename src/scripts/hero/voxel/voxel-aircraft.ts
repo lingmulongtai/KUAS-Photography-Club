@@ -1,13 +1,13 @@
 import * as THREE from 'three';
-import { ENV_GLSL, type Env } from '../env.ts';
+import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
 import { computeWingtipTrailIntensity, type BirdFlightState } from '../bird-flight.ts';
 import { AIRLINER_GEAR_HEIGHT, type AirlinerFlightState } from '../airliner-flight.ts';
 import type { BirdRig } from '../bird-model.ts';
 import type { PlayerAirlinerRig } from '../airliner-model.ts';
 import { DenseVoxelGrid, VoxelPalette, meshVoxelGrid, voxelMeshToGeometry } from './voxel-mesher.ts';
 import { VOXEL_PALETTE } from './voxel-palette.ts';
-import { VoxelLightRig, createVoxelMaterial } from './voxel-shader.ts';
-import type { LinearRGB } from './voxel-types.ts';
+import { VOXEL_SHADE_GLSL, VoxelLightRig, createVoxelMaterial } from './voxel-shader.ts';
+import type { LinearRGB, RawVoxelMesh } from './voxel-types.ts';
 
 const RAD = Math.PI / 180;
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
@@ -56,6 +56,7 @@ interface EagleIds {
   mantle: number;
   chestnut: number;
   buff: number;
+  underwingBuff: number;
   goldenNape: number;
   goldenCrown: number;
   primary: number;
@@ -79,6 +80,7 @@ function makeEaglePalette(): { palette: VoxelPalette; ids: EagleIds } {
     mantle: palette.add({ rgb: VOXEL_PALETTE.eagleMantle }),
     chestnut: palette.add({ rgb: mixRgb(VOXEL_PALETTE.eagleMantle, VOXEL_PALETTE.eagleGoldenNape, 0.30) }),
     buff: palette.add({ rgb: [0.24, 0.175, 0.115] }),
+    underwingBuff: palette.add({ rgb: [0.31, 0.23, 0.155] }),
     goldenNape: palette.add({ rgb: VOXEL_PALETTE.eagleGoldenNape }),
     goldenCrown: palette.add({ rgb: mixRgb(VOXEL_PALETTE.eagleGoldenNape, VOXEL_PALETTE.eagleMantle, 0.25) }),
     primary: palette.add({ rgb: VOXEL_PALETTE.eaglePrimary }),
@@ -318,32 +320,406 @@ function buildEagleLegsGrid(ids: EagleIds): { grid: DenseVoxelGrid; origin: [num
   };
 }
 
-/** Compact orthogonal voxel eagle for the instanced ambient companion flock (zero vertex shearing). */
-function buildAmbientVoxelEagleGeometry(ids: EagleIds, palette: VoxelPalette): THREE.BufferGeometry {
-  const vs = 0.22;
-  const nx = 13, ny = 3, nz = 7;
-  const grid = new DenseVoxelGrid(nx, ny, nz);
-  // Torso & golden head
-  grid.fillBox(6, 1, 1, 6, 1, 5, ids.body);
-  grid.set(6, 1, 0, ids.goldenNape);
-  grid.set(6, 2, 2, ids.mantle);
-  // Wedged tail
-  grid.fillBox(5, 1, 5, 7, 1, 6, ids.primary);
-  // Swept soaring wings with upturned primary tips
-  grid.fillBox(2, 1, 2, 5, 1, 3, ids.mantle);
-  grid.fillBox(7, 1, 2, 10, 1, 3, ids.mantle);
-  grid.set(1, 1, 2, ids.primary);
-  grid.set(0, 2, 3, ids.primary);
-  grid.set(11, 1, 2, ids.primary);
-  grid.set(12, 2, 3, ids.primary);
+// Fine-resolution rigid-bone articulated companion Golden Eagle (1 draw call via per-vertex `aBone`)
+const FLOCK_VOXEL = 0.105; // 10.5 cm crisp voxels -> 2.63 m unscaled span (25 cols), 1.79 m length
+const FLOCK_SHLD_X = 1.5 * FLOCK_VOXEL;  // ±0.1575 m shoulder hinge
+const FLOCK_SHLD_Y = 0.5 * FLOCK_VOXEL;  // +0.0525 m mid-wing vertical hinge
+const FLOCK_SHLD_Z = -0.5 * FLOCK_VOXEL; // -0.0525 m wing spar hinge
+const FLOCK_WRST_X = 6.0 * FLOCK_VOXEL;  // ±0.6300 m carpal wrist hinge
+const FLOCK_WRST_Y = 0.5 * FLOCK_VOXEL;
+const FLOCK_WRST_Z = -0.5 * FLOCK_VOXEL;
 
-  const raw = meshVoxelGrid(grid, palette, {
-    voxelSize: vs,
-    origin: [-nx * 0.5 * vs, -ny * 0.5 * vs, -nz * 0.5 * vs],
-    emitBottomAtZero: true,
-    greedy: true,
+export interface AmbientVoxelEaglePart {
+  name: 'body' | 'left-inner-wing' | 'left-outer-wing' | 'right-inner-wing' | 'right-outer-wing';
+  bone: 0 | 1 | 2 | 3 | 4;
+  grid: DenseVoxelGrid;
+  /** Integer voxel offset relative to canonical body grid `(0, 0, 0)` in bind pose. */
+  gridOffset: readonly [number, number, number];
+  origin: readonly [number, number, number];
+}
+
+function buildFlockBodyGrid(ids: EagleIds): DenseVoxelGrid {
+  const nx = 5, ny = 4, nz = 17; // x=2 exact centerline; z=0 beak tip (-Z), z=16 tail tip (+Z)
+  const grid = new DenseVoxelGrid(nx, ny, nz);
+
+  // Curved downward-hooked dark beak tip + bright yellow cere/culmen (strictly face-connected)
+  grid.set(2, 0, 0, ids.beakTip);
+  grid.set(2, 1, 0, ids.beakTip);
+  grid.set(2, 1, 1, ids.beak);
+  grid.set(2, 2, 1, ids.beak);
+
+  // Sleek raptor head & golden crown/nape hackles
+  grid.set(2, 1, 2, ids.body);
+  grid.set(2, 2, 2, ids.goldenCrown);
+  grid.fillBox(1, 1, 3, 3, 1, 3, ids.body);
+  grid.fillBox(1, 2, 3, 3, 2, 3, ids.goldenCrown);
+  grid.set(2, 2, 3, ids.goldenNape);
+
+  // Golden nape neck collar & pale buff upper chest
+  grid.fillBox(1, 1, 4, 3, 1, 4, ids.body);
+  grid.set(2, 1, 4, ids.underwingBuff);
+  grid.fillBox(1, 2, 4, 3, 2, 4, ids.goldenNape);
+
+  // Tapered streamlined torso: mantle/chestnut back + warm pale buff breast/belly keel
+  grid.fillBox(1, 1, 5, 3, 2, 10, ids.body);
+  // Dorsal mantle & chestnut shoulders
+  grid.fillBox(1, 2, 5, 3, 2, 9, ids.mantle);
+  grid.fillBox(1, 2, 6, 3, 2, 8, ids.chestnut);
+  grid.set(2, 2, 6, ids.mantle);
+  grid.set(2, 2, 7, ids.mantle);
+  grid.set(2, 2, 10, ids.mantle);
+  // Subtle arched dorsal spine ridge
+  grid.fillBox(2, 3, 6, 2, 3, 8, ids.mantle);
+  grid.set(2, 3, 7, ids.chestnut);
+  // Warm luminous pale buff breast & belly keel (reads cleanly from below against bright sky!)
+  grid.set(2, 0, 5, ids.underwingBuff);
+  grid.fillBox(1, 0, 6, 3, 0, 8, ids.underwingBuff);
+  grid.set(2, 0, 9, ids.underwingBuff);
+  grid.fillBox(1, 1, 9, 3, 1, 10, ids.buff);
+  grid.set(2, 1, 10, ids.underwingBuff);
+
+  // Tail root rump fairing + undertail coverts
+  grid.fillBox(1, 1, 11, 3, 1, 11, ids.underwingBuff);
+  grid.set(2, 2, 11, ids.mantle);
+
+  // Graceful wedged/fanned Golden Eagle tail: cream-white tailBase band + dark primary terminal wedge
+  grid.fillBox(1, 1, 12, 3, 1, 13, ids.tailBase);
+  grid.set(2, 2, 12, ids.mantle);
+  grid.fillBox(0, 1, 14, 4, 1, 14, ids.primary);
+  grid.fillBox(1, 1, 14, 3, 1, 14, ids.tailBase);
+  grid.fillBox(0, 1, 15, 4, 1, 15, ids.primary);
+  grid.fillBox(1, 1, 16, 3, 1, 16, ids.primary);
+
+  return grid;
+}
+
+function buildFlockInnerWingGrid(ids: EagleIds, side: -1 | 1): DenseVoxelGrid {
+  const nx = 6, ny = 2, nz = 6; // i=0 overlaps torso shoulder, i=1..5 reaches carpal wrist (±0.68 m)
+  const grid = new DenseVoxelGrid(nx, ny, nz);
+  const put = (i: number, y: number, z: number, mat: number) => {
+    grid.set(side > 0 ? i : nx - 1 - i, y, z, mat);
+  };
+
+  // Shoulder overlap stub tucked cleanly inside torso shoulder (zero crack during upstroke/downstroke)
+  for (let z = 1; z <= 4; z++) {
+    put(0, 0, z, z <= 2 ? ids.underwingBuff : ids.mantle);
+    if (z <= 2) put(0, 1, z, ids.mantle);
+  }
+
+  // Broad soaring inner arm airfoil (cambered 2-voxel leading half, sleek 1-voxel feathered trailing half)
+  for (let i = 1; i < nx; i++) {
+    for (let z = 0; z < nz; z++) {
+      // Lower surface (y=0): warm buff underwing coverts framed by chestnut/mantle & dark primary trailing edge
+      const botMat =
+        z === 5 ? ids.primary :
+        z === 4 ? ids.mantle :
+        z === 3 ? ids.chestnut :
+        ids.underwingBuff;
+      put(i, 0, z, botMat);
+
+      // Upper cambered coverts (y=1) on forward half only -> sleek airfoil taper, not a thick slab
+      if (z <= 2) {
+        const topMat =
+          z === 0 ? ids.body :
+          (z === 2 && i >= 1 && i <= 4) ? ids.chestnut :
+          ids.mantle;
+        put(i, 1, z, topMat);
+      }
+    }
+  }
+  return grid;
+}
+
+function buildFlockOuterWingGrid(ids: EagleIds, side: -1 | 1): DenseVoxelGrid {
+  const nx = 7, ny = 2, nz = 6; // s=0 overlaps carpal wrist, s=1..6 sweeps to slotted upturned primary tips (±1.31 m)
+  const grid = new DenseVoxelGrid(nx, ny, nz);
+  const put = (s: number, y: number, z: number, mat: number) => {
+    grid.set(side > 0 ? s : nx - 1 - s, y, z, mat);
+  };
+
+  // Wrist overlap (s=0) & carpal base (s=1) with tapering upper camber
+  for (let z = 0; z < nz; z++) {
+    const bot0 = z === 5 ? ids.primary : z === 4 ? ids.mantle : z === 3 ? ids.chestnut : ids.underwingBuff;
+    put(0, 0, z, bot0);
+    if (z <= 2) put(0, 1, z, z === 0 ? ids.body : ids.mantle);
+
+    const bot1 = z >= 4 ? ids.primary : z === 3 ? ids.mantle : z === 2 ? ids.chestnut : ids.underwingBuff;
+    put(1, 0, z, bot1);
+    if (z <= 1) put(1, 1, z, z === 0 ? ids.body : ids.mantle);
+  }
+
+  // Swept sleek 1-voxel-thin outer hand palm (s=2..3)
+  for (let z = 1; z <= 5; z++) {
+    put(2, 0, z, z >= 3 ? ids.primary : z === 2 ? ids.mantle : ids.buff);
+    put(3, 0, z, z >= 3 ? ids.primary : ids.mantle);
+  }
+
+  // 3 strictly face-connected slotted primary "eagle finger" feathers with open air gaps (z=2, z=4)
+  // Finger 1 (z=1, leading primary) & Finger 2 (z=3, longest mid primary): upturned tips bridged vertically at s=5!
+  for (const zFinger of [1, 3] as const) {
+    put(4, 0, zFinger, ids.primary);
+    put(5, 0, zFinger, ids.primary);
+    put(5, 1, zFinger, ids.primary); // vertical face-connected step bridge (ZERO floating diagonal cubes!)
+    put(6, 1, zFinger, ids.primary); // upturned wingtip primary feather
+  }
+  // Finger 3 (z=5, swept trailing primary)
+  put(4, 0, 5, ids.primary);
+  put(5, 0, 5, ids.primary);
+
+  return grid;
+}
+
+/** Build the 5 strictly face-connected rigid voxel bone grids of a companion Golden Eagle. */
+export function buildAmbientVoxelEagleParts(): { parts: AmbientVoxelEaglePart[]; palette: VoxelPalette } {
+  const { palette, ids } = makeEaglePalette();
+  const vs = FLOCK_VOXEL;
+  // Tiny ±4 mm Y offset on nested joint overlaps prevents coplanar z-fighting even if a stroke crosses 0 rad.
+  const parts: AmbientVoxelEaglePart[] = [
+    {
+      name: 'body',
+      bone: 0,
+      grid: buildFlockBodyGrid(ids),
+      gridOffset: [0, 0, 0],
+      origin: [-2.5 * vs, -1.5 * vs, -7.5 * vs],
+    },
+    {
+      name: 'left-inner-wing',
+      bone: 1,
+      grid: buildFlockInnerWingGrid(ids, -1),
+      gridOffset: [-4, 1, 5],
+      origin: [-6.5 * vs, -0.5 * vs + 0.004, -2.5 * vs],
+    },
+    {
+      name: 'left-outer-wing',
+      bone: 2,
+      grid: buildFlockOuterWingGrid(ids, -1),
+      gridOffset: [-10, 1, 5],
+      origin: [-12.5 * vs, -0.5 * vs - 0.004, -2.5 * vs],
+    },
+    {
+      name: 'right-inner-wing',
+      bone: 3,
+      grid: buildFlockInnerWingGrid(ids, 1),
+      gridOffset: [3, 1, 5],
+      origin: [0.5 * vs, -0.5 * vs + 0.004, -2.5 * vs],
+    },
+    {
+      name: 'right-outer-wing',
+      bone: 4,
+      grid: buildFlockOuterWingGrid(ids, 1),
+      gridOffset: [8, 1, 5],
+      origin: [5.5 * vs, -0.5 * vs - 0.004, -2.5 * vs],
+    },
+  ];
+  return { parts, palette };
+}
+
+function mergeBoneVoxelMeshes(entries: readonly { raw: RawVoxelMesh; bone: number }[]): THREE.BufferGeometry {
+  let totalVerts = 0;
+  let totalIndices = 0;
+  for (const e of entries) {
+    totalVerts += e.raw.positions.length / 3;
+    totalIndices += e.raw.indices.length;
+  }
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+  const voxels = new Float32Array(totalVerts * 4);
+  const bones = new Float32Array(totalVerts);
+  const indices = new Uint16Array(totalIndices);
+
+  let vOff = 0;
+  let iOff = 0;
+  for (const e of entries) {
+    const vCount = e.raw.positions.length / 3;
+    positions.set(e.raw.positions, vOff * 3);
+    normals.set(e.raw.normals, vOff * 3);
+    colors.set(e.raw.colors, vOff * 3);
+    voxels.set(e.raw.voxels, vOff * 4);
+    bones.fill(e.bone, vOff, vOff + vCount);
+    for (let k = 0; k < e.raw.indices.length; k++) {
+      indices[iOff + k] = e.raw.indices[k] + vOff;
+    }
+    vOff += vCount;
+    iOff += e.raw.indices.length;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('aVoxel', new THREE.BufferAttribute(voxels, 4));
+  geo.setAttribute('aBone', new THREE.BufferAttribute(bones, 1));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/** Single-draw-call rigid-bone articulated companion voxel eagle geometry (`aBone` 0..4, zero cube shearing). */
+function buildAmbientVoxelEagleGeometry(): THREE.BufferGeometry {
+  const { parts, palette } = buildAmbientVoxelEagleParts();
+  const meshed = parts.map((part) => ({
+    bone: part.bone,
+    raw: meshVoxelGrid(part.grid, palette, {
+      voxelSize: FLOCK_VOXEL,
+      origin: part.origin,
+      emitBottomAtZero: true,
+      greedy: true,
+    }),
+  }));
+  return mergeBoneVoxelMeshes(meshed);
+}
+
+/**
+ * Custom instanced voxel shader for companion soaring eagles:
+ * - Rigid 2-joint wingbeat articulation (shoulder + wrist pivots) rotating BOTH positions and normals
+ *   with pure orthonormal rotations (ZERO cube shearing!)
+ * - Full MagicaVoxel `VOXEL_SHADE_GLSL` shading in strict uniform control flow
+ * - Gentle sky/ground underside bounce (`uFlockSkyLift`) so overhead eagles show warm buff plumage
+ * - Smooth per-instance `iOpacity` fade-in/out over thermal patrol cycles
+ */
+function createAmbientVoxelFlockMaterial(env: Env, voxelLights: VoxelLightRig): THREE.ShaderMaterial {
+  const uniforms: Record<string, THREE.IUniform> = {
+    ...env,
+    ...voxelLights.uniforms,
+    uVoxelToneAmp: { value: 0.03 },
+    uVoxelHueAmp: { value: 0.012 },
+    uVoxelSeamStrength: { value: 0.85 },
+    uVoxelSnowEnable: { value: 0 },
+    uFlockSkyLift: { value: 0.42 },
+  };
+
+  const vertexShader = /* glsl */ `
+    attribute vec3 aColor;
+    attribute vec4 aVoxel;
+    attribute float aBone;
+    attribute float iOpacity;
+    attribute float iPhase;
+    attribute float iFlap;
+
+    varying vec3 vWorld;
+    varying vec3 vNormalW;
+    varying vec3 vNormalL;
+    varying vec3 vColor;
+    varying vec4 vVoxel;
+    varying float vOpacity;
+
+    vec3 rotX(vec3 v, float a) {
+      float c = cos(a), s = sin(a);
+      return vec3(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
+    }
+    vec3 rotY(vec3 v, float a) {
+      float c = cos(a), s = sin(a);
+      return vec3(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
+    }
+    vec3 rotZ(vec3 v, float a) {
+      float c = cos(a), s = sin(a);
+      return vec3(v.x * c - v.y * s, v.x * s + v.y * c, v.z);
+    }
+
+    void main() {
+      vec3 p = position;
+      vec3 nRig = normal;
+      float bone = floor(aBone + 0.5);
+
+      if (bone > 0.5) {
+        float side = bone > 2.5 ? 1.0 : -1.0;
+        bool isOuter = (bone > 1.5 && bone < 2.5) || (bone > 3.5);
+        float sinP = sin(iPhase);
+        float cosP = cos(iPhase);
+        float sinLag = sin(iPhase - 0.82);
+
+        // Graceful soaring dihedral (+0.14 rad) during glides + fluid 2-joint S-curve wingbeats
+        float shldZ = 0.14 + sinP * 0.52 * iFlap;
+        float shldY = (1.0 - max(0.0, sinP)) * 0.07 * iFlap;
+        float shldX = cosP * 0.14 * iFlap;
+        float wristZ = -0.07 + sinLag * 0.44 * iFlap;
+
+        vec3 shldPivot = vec3(side * ${FLOCK_SHLD_X.toFixed(6)}, ${FLOCK_SHLD_Y.toFixed(6)}, ${FLOCK_SHLD_Z.toFixed(6)});
+        vec3 wrstPivot = vec3(side * ${FLOCK_WRST_X.toFixed(6)}, ${FLOCK_WRST_Y.toFixed(6)}, ${FLOCK_WRST_Z.toFixed(6)});
+
+        if (isOuter) {
+          p = rotZ(p - wrstPivot, side * wristZ) + wrstPivot;
+          nRig = rotZ(nRig, side * wristZ);
+        }
+        p -= shldPivot;
+        p = rotX(rotY(rotZ(p, side * shldZ), -side * shldY), shldX);
+        p += shldPivot;
+        nRig = rotX(rotY(rotZ(nRig, side * shldZ), -side * shldY), shldX);
+      }
+
+      vec4 worldPos = modelMatrix * (instanceMatrix * vec4(p, 1.0));
+      vWorld = worldPos.xyz;
+      vNormalW = normalize(mat3(modelMatrix) * (mat3(instanceMatrix) * nRig));
+      vNormalL = normal;
+      vColor = aColor;
+      vVoxel = aVoxel;
+      vOpacity = iOpacity;
+      gl_Position = projectionMatrix * viewMatrix * worldPos;
+    }
+  `;
+
+  const fragmentShader = /* glsl */ `
+    ${ENV_GLSL}
+    ${SHADOW_GLSL}
+    ${VOXEL_SHADE_GLSL}
+    uniform float uFlockSkyLift;
+    varying vec3 vWorld;
+    varying vec3 vNormalW;
+    varying vec3 vNormalL;
+    varying vec3 vColor;
+    varying vec4 vVoxel;
+    varying float vOpacity;
+
+    void main() {
+      // Derivatives and sunShadow MUST run in strict uniform control flow before any discard.
+      vec2 fwv = fwidth(vVoxel.xy);
+      float fw = max(fwv.x, fwv.y);
+      vec3 n = normalize(vNormalW);
+      float sh = sunShadow(vWorld, n);
+
+      vec3 col = shadeVoxelSurface(
+        vColor,
+        vWorld,
+        n,
+        vNormalL,
+        vVoxel.xy,
+        vVoxel.z,
+        vVoxel.w,
+        sh,
+        fw,
+        fwv
+      );
+
+      // Soft sky/ground bounce & backlit feather rim on overhead soaring eagles so undersides
+      // show warm buff coverts and pale tail markings instead of mud-black crosses.
+      float underMask = clamp(-n.y, 0.0, 1.0);
+      vec3 skyBounce = uHorizon * 0.42 + uMid * 0.22 + uSunLight * max(uSunDir.y, 0.0) * 0.16;
+      vec3 viewDir = normalize(cameraPosition - vWorld);
+      float fresnel = 1.0 - clamp(abs(dot(n, viewDir)), 0.0, 1.0);
+      float rim = fresnel * fresnel * fresnel;
+      float backDot = max(dot(-viewDir, uSunDir), 0.0);
+      float backSun = backDot * backDot * backDot * max(uSunDir.y, 0.0);
+      vec3 lift = vColor * (skyBounce * (0.24 + 0.76 * underMask) + uSunLight * backSun * 0.20) * uFlockSkyLift;
+      lift += (skyBounce * 0.14 + uSunLight * 0.06) * rim * uFlockSkyLift;
+      col += lift * hazeTransmittance(vWorld);
+
+      if (vOpacity < 0.02) discard;
+      gl_FragColor = vec4(col, clamp(vOpacity, 0.0, 1.0));
+    }
+  `;
+
+  const mat = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader,
+    fragmentShader,
+    side: THREE.FrontSide,
+    transparent: true,
+    depthWrite: true,
   });
-  return voxelMeshToGeometry(raw);
+  mat.customProgramCacheKey = () => 'voxel-eagle-flock-articulated';
+  return mat;
 }
 
 interface FlockMember {
@@ -353,8 +729,13 @@ interface FlockMember {
   aheadOffset: number;
   heightOffset: number;
   scale: number;
+  cyclePhase: number;
+  cyclePeriod: number;
   flapPhase: number;
   flapRate: number;
+  bank: number;
+  pitch: number;
+  initialized: boolean;
 }
 
 const AMBIENT_BIRD_COUNT = 5;
@@ -507,27 +888,27 @@ export function buildVoxelBirdRig(env: Env, voxelLights: VoxelLightRig): BirdRig
   const legsPart = buildEagleLegsGrid(ids);
   legsGroup.add(buildVoxelMesh(legsPart.grid, palette, EAGLE_VOXEL, legsPart.origin, eagleMat, 'eagle-legs-mesh', geometries));
 
-  // Lightweight instanced ambient voxel soaring companions (1 draw call)
-  const flockGeo = buildAmbientVoxelEagleGeometry(ids, palette);
+  // Lightweight 1-draw-call rigid-bone articulated instanced ambient voxel soaring companions
+  const flockGeo = buildAmbientVoxelEagleGeometry();
   geometries.push(flockGeo);
-  const flockMat = createVoxelMaterial(env, voxelLights, {
-    toneAmp: 0.03,
-    hueAmp: 0.01,
-    snow: false,
-    instanced: true,
-    cacheKey: 'voxel-eagle-flock',
-  });
+  const flockOpacity = new THREE.InstancedBufferAttribute(new Float32Array(AMBIENT_BIRD_COUNT), 1);
+  const flockPhase = new THREE.InstancedBufferAttribute(new Float32Array(AMBIENT_BIRD_COUNT), 1);
+  const flockFlap = new THREE.InstancedBufferAttribute(new Float32Array(AMBIENT_BIRD_COUNT), 1);
+  flockGeo.setAttribute('iOpacity', flockOpacity);
+  flockGeo.setAttribute('iPhase', flockPhase);
+  flockGeo.setAttribute('iFlap', flockFlap);
+  const flockMat = createAmbientVoxelFlockMaterial(env, voxelLights);
   const flockMesh = new THREE.InstancedMesh(flockGeo, flockMat, AMBIENT_BIRD_COUNT);
   flockMesh.name = 'ambient-birds';
   flockMesh.frustumCulled = false;
   root.add(flockMesh);
 
   const members: FlockMember[] = [
-    { orbitAngle: 0.4, orbitSpeed: 0.24, orbitRadius: 42, aheadOffset: 48, heightOffset: 9, scale: 0.85, flapPhase: 0.3, flapRate: 6.0 },
-    { orbitAngle: 1.9, orbitSpeed: -0.19, orbitRadius: 58, aheadOffset: 62, heightOffset: 16, scale: 0.72, flapPhase: 1.8, flapRate: 5.4 },
-    { orbitAngle: 3.3, orbitSpeed: 0.21, orbitRadius: 36, aheadOffset: 38, heightOffset: 6, scale: 0.68, flapPhase: 3.1, flapRate: 6.5 },
-    { orbitAngle: 4.7, orbitSpeed: -0.16, orbitRadius: 72, aheadOffset: 76, heightOffset: 22, scale: 0.90, flapPhase: 4.2, flapRate: 5.1 },
-    { orbitAngle: 5.6, orbitSpeed: 0.27, orbitRadius: 48, aheadOffset: 54, heightOffset: 13, scale: 0.70, flapPhase: 5.4, flapRate: 5.8 },
+    { orbitAngle: 0.4, orbitSpeed: 0.22, orbitRadius: 26, aheadOffset: 60, heightOffset: 10, scale: 0.68, cyclePhase: 0.0, cyclePeriod: 24, flapPhase: 0.3, flapRate: 6.1, bank: 0, pitch: 0, initialized: false },
+    { orbitAngle: 1.9, orbitSpeed: -0.18, orbitRadius: 32, aheadOffset: 68, heightOffset: 16, scale: 0.63, cyclePhase: 5.2, cyclePeriod: 28, flapPhase: 1.8, flapRate: 5.5, bank: 0, pitch: 0, initialized: false },
+    { orbitAngle: 3.3, orbitSpeed: 0.20, orbitRadius: 24, aheadOffset: 58, heightOffset: 7, scale: 0.58, cyclePhase: 11.5, cyclePeriod: 22, flapPhase: 3.1, flapRate: 6.6, bank: 0, pitch: 0, initialized: false },
+    { orbitAngle: 4.7, orbitSpeed: -0.15, orbitRadius: 33, aheadOffset: 67, heightOffset: 19, scale: 0.74, cyclePhase: 17.5, cyclePeriod: 31, flapPhase: 4.2, flapRate: 5.1, bank: 0, pitch: 0, initialized: false },
+    { orbitAngle: 5.6, orbitSpeed: 0.25, orbitRadius: 28, aheadOffset: 62, heightOffset: 13, scale: 0.62, cyclePhase: 21.8, cyclePeriod: 27, flapPhase: 5.4, flapRate: 5.9, bank: 0, pitch: 0, initialized: false },
   ];
 
   // Wingtip vapour ribbons (identical lightweight 1-draw-call ribbon effect as bird-model.ts)
@@ -797,16 +1178,29 @@ export function buildVoxelBirdRig(env: Env, voxelLights: VoxelLightRig): BirdRig
         }
       }
 
-      // Update instanced ambient voxel companions
+      // Update instanced rigid-bone ambient voxel companions (alternating glides, wingbeat bursts & thermal fade cycles)
       const yawRad = state.yawDeg * RAD;
       const sinY = Math.sin(yawRad);
       const cosY = Math.cos(yawRad);
       const rightX = cosY;
       const rightZ = sinY;
+      const smoothK = dt > 0 ? 1 - Math.exp(-dt * 4.5) : 1;
+
       for (let i = 0; i < AMBIENT_BIRD_COUNT; i++) {
         const m = members[i];
         m.orbitAngle += m.orbitSpeed * dt;
-        m.flapPhase += m.flapRate * dt;
+
+        // Smooth fade-in/out thermal patrol cycle (22..31 s) matching bird-model.ts natural arrivals & departures
+        const cycle = 0.5 + 0.5 * Math.sin(((elapsed + m.cyclePhase) / m.cyclePeriod) * Math.PI * 2);
+        const opT = clamp((cycle - 0.22) / 0.35, 0, 1);
+        const opacity = reducedMotion ? 0.55 : opT * opT * (3 - 2 * opT);
+
+        // Realistic alternating soaring glides & active wingbeat bursts
+        const rawBurst = Math.max(0, Math.sin(elapsed * 0.55 + m.cyclePhase) - 0.35) / 0.65;
+        const burst = rawBurst * rawBurst * (3 - 2 * rawBurst);
+        const flapAmp = reducedMotion ? 0 : 0.14 + burst * 0.72;
+        m.flapPhase += m.flapRate * (0.45 + 0.55 * burst) * dt;
+
         const ca = Math.cos(m.orbitAngle);
         const sa = Math.sin(m.orbitAngle);
         const localRight = ca * m.orbitRadius;
@@ -814,21 +1208,54 @@ export function buildVoxelBirdRig(env: Env, voxelLights: VoxelLightRig): BirdRig
         const wx = state.x + sinY * localAhead + rightX * localRight;
         const wz = state.z - cosY * localAhead + rightZ * localRight;
         const floor = surfaceHeight(wx, wz);
-        const bob = reducedMotion ? 0 : Math.sin(m.flapPhase * 0.35) * 0.6;
-        const wy = Math.max(floor + 24, state.y + m.heightOffset + Math.sin(m.orbitAngle * 1.5) * 3.5 + bob);
+
+        const thermalY = Math.sin(m.orbitAngle * 1.5) * 3.8;
+        const dThermalY = Math.cos(m.orbitAngle * 1.5) * 1.5 * m.orbitSpeed * 3.8;
+        const rawWy = state.y + m.heightOffset + thermalY;
+        const minWy = floor + 24;
+        const clampedLow = rawWy < minWy;
+        // Subtle vertical heave coupled strictly to active wingbeat downstrokes (zero artificial idle bobbing)
+        const wingHeave = reducedMotion ? 0 : -Math.sin(m.flapPhase) * flapAmp * 0.18;
+        const wy = Math.max(minWy, rawWy) + wingHeave;
+
         const dLocalRight = -sa * m.orbitRadius * m.orbitSpeed;
         const dLocalAhead = ca * m.orbitRadius * 0.65 * m.orbitSpeed;
         const vx = state.vx * 0.72 + sinY * dLocalAhead + rightX * dLocalRight;
         const vz = state.vz * 0.72 - cosY * dLocalAhead + rightZ * dLocalRight;
+        const rawVy = state.vy * 0.55 + dThermalY;
+        const effectiveVy = clampedLow ? Math.max(0, rawVy) : rawVy;
+
+        const horizSpeed = Math.max(4.0, Math.hypot(vx, vz));
         const heading = Math.atan2(vx, -vz);
-        const bank = clamp(m.orbitSpeed * 1.25, -0.45, 0.45);
+
+        // Dynamic bank angle derived from actual horizontal centripetal turning curvature
+        const ddLocalRight = -ca * m.orbitRadius * m.orbitSpeed * m.orbitSpeed;
+        const ddLocalAhead = -sa * m.orbitRadius * 0.65 * m.orbitSpeed * m.orbitSpeed;
+        const ax = sinY * ddLocalAhead + rightX * ddLocalRight;
+        const az = -cosY * ddLocalAhead + rightZ * ddLocalRight;
+        const fx = vx / horizSpeed;
+        const fz = vz / horizSpeed;
+        const latAccel = ax * -fz + az * fx;
+        const targetBank = clamp(Math.atan2(latAccel * 2.4, 9.81), -0.48, 0.48);
+        const targetPitch = clamp(Math.atan2(effectiveVy, horizSpeed), -0.34, 0.34);
+
+        m.bank = m.initialized ? lerp(m.bank, targetBank, smoothK) : targetBank;
+        m.pitch = m.initialized ? lerp(m.pitch, targetPitch, smoothK) : targetPitch;
+        m.initialized = true;
+
         dummy.position.set(wx, wy, wz);
-        dummy.rotation.set(0, -heading, -bank);
+        dummy.rotation.set(m.pitch, -heading, -m.bank);
         dummy.scale.setScalar(m.scale);
         dummy.updateMatrix();
         flockMesh.setMatrixAt(i, dummy.matrix);
+        flockOpacity.setX(i, opacity);
+        flockPhase.setX(i, m.flapPhase);
+        flockFlap.setX(i, flapAmp);
       }
       flockMesh.instanceMatrix.needsUpdate = true;
+      flockOpacity.needsUpdate = true;
+      flockPhase.needsUpdate = true;
+      flockFlap.needsUpdate = true;
     },
     dispose() {
       for (const g of geometries) g.dispose();

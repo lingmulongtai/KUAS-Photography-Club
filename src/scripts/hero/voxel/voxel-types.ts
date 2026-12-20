@@ -72,6 +72,8 @@ export interface VoxelTriangleInput {
   defaultEmit?: number;
   /** Whether emissive triangles are always lit (negative signedEmit) instead of night-only. */
   alwaysLit?: boolean;
+  /** Optional rasterization priority (higher wins when sharing a voxel; default 0). */
+  priority?: number;
 }
 
 export interface VoxelizeTrianglesOptions {
@@ -87,4 +89,6 @@ export interface VoxelizeTrianglesOptions {
   hollow?: boolean;
   /** Optional origin override; defaults to tight AABB min snapped to `voxelSize`. */
   origin?: readonly [number, number, number];
+  /** When true, later triangles at equal priority/emit overwrite earlier ones (preserves exterior trim). */
+  preferLater?: boolean;
 }

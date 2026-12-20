@@ -2,12 +2,12 @@ import * as THREE from 'three';
 import { finishSteps, hasFrameBudget, yieldFrameWork } from '../task-yield.ts';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
 import type { Heightfield } from '../heightfield.ts';
-import { CLASS, type BoxBuilding, type PolyBuilding } from '../buildings-data.ts';
+import { CLASS, USAGE, type BoxBuilding, type PolyBuilding } from '../buildings-data.ts';
 import { hash1 } from '../util.ts';
 import { inCampus, type Box } from '../geo.ts';
 import { panoramaHouses, type PlacedHouse } from '../panorama-blocks.ts';
 import { BUILT_GLSL } from '../building-occlusion.ts';
-import { DetailList, boxDetails, detailMesh, polyDetails } from '../building-details.ts';
+import { DetailList, PART, boxDetails, detailMesh, polyDetails } from '../building-details.ts';
 import { releaseAttributeOnUpload, releaseGeometryOnUpload } from '../geometry-memory.ts';
 import type { QualityTier } from '../adaptive-quality.ts';
 import { SHADOW_LAYER } from '../shadow.ts';
@@ -90,19 +90,47 @@ function glVec3(c: LinearRGB): string {
 
 /**
  * Determine authentic Kyoto voxel roof family and ridge height:
- * - Wooden machiya & houses: 26.6 deg 5-sun pitch (rh = 0.25 * d over half-span 0.5 * d -> 0.25/0.50).
- * - Large wooden halls (area > 260 m^2): hipped kawara roof.
- * - Sturdy/concrete/tall buildings: flat roof with recessed terrace, parapet, penthouse & AC blocks.
+ * - Large wooden halls (area > 260 m^2): tall hipped kawara roof.
+ * - Wooden houses (area <= 260 m^2): ~38% hipped on near-square footprints (w/d < 1.38),
+ *   gabled (26.6 deg 5-sun pitch) on rectangular machiya/houses (keeping w=12, d=8 gabled).
+ * - Low-rise sturdy houses (USAGE.house, h <= 10, area <= 180): ~38% hipped, ~34% gabled, ~28% modern flat.
+ * - Other sturdy/concrete/tall/shed buildings: flat roof.
  */
 export function voxelRoofFor(b: BoxBuilding): { type: 0 | 1 | 2; rh: number } {
   if (b.roof) return b.roof;
-  if ((b.kind & 3) !== CLASS.wooden || b.h > 16) return { type: 0, rh: 0 };
+  const cls = b.kind & 3;
+  const use = b.kind >> 2;
   const area = b.w * b.d;
-  if (area > 260) {
-    return { type: 2, rh: Math.min(b.h * 0.55, b.d * 0.42) };
+  const aspect = b.d > 0 ? b.w / b.d : 99;
+  const roofKey =
+    Math.imul(Math.round(b.x * 4), 73856093) ^
+    Math.imul(Math.round(b.z * 4), 19349663) ^
+    Math.imul(Math.round(b.w * 4), 83492791) ^
+    Math.imul(Math.round(b.d * 4), 2971215073);
+  const roofHash = hash1(roofKey);
+
+  if (cls === CLASS.wooden && b.h <= 16) {
+    if (area > 260) {
+      return { type: 2, rh: Math.min(b.h * 0.55, b.d * 0.42) };
+    }
+    if (aspect < 1.38 && roofHash < 0.38) {
+      return { type: 2, rh: Math.min(Math.max(b.d * 0.24, 1.4), b.h * 0.42) };
+    }
+    // 0.25 * d ridge height over 0.50 * d half-span = exact 0.25/0.50 (26.565 deg 5-sun Kyoto pitch)
+    return { type: 1, rh: Math.min(Math.max(b.d * 0.25, 1.5), b.h * 0.45) };
   }
-  // 0.25 * d ridge height over 0.50 * d half-span = exact 0.25/0.50 (26.565 deg 5-sun Kyoto pitch)
-  return { type: 1, rh: Math.min(Math.max(b.d * 0.25, 1.5), b.h * 0.45) };
+
+  if (cls === CLASS.sturdy && use === USAGE.house && b.h <= 10 && area <= 180) {
+    if (roofHash < 0.38) {
+      return { type: 2, rh: Math.min(Math.max(b.d * 0.23, 1.4), b.h * 0.42) };
+    }
+    if (roofHash < 0.72) {
+      return { type: 1, rh: Math.min(Math.max(b.d * 0.24, 1.4), b.h * 0.42) };
+    }
+    return { type: 0, rh: 0 };
+  }
+
+  return { type: 0, rh: 0 };
 }
 
 /* ---------- strictly axis-aligned voxel unit shapes ---------- */
@@ -316,17 +344,40 @@ export function createVoxelPitchedShape(steps: number): THREE.InstancedBufferGeo
     // Gable wall / hip end risers (+X and -X)
     faces.push({ pts: [[0.5, y0, w], [0.5, y0, -w], [0.5, y1, -w], [0.5, y1, w]], n: [1, 0, 0], role: 2, level: w, step: k });
     faces.push({ pts: [[-0.5, y0, -w], [-0.5, y0, w], [-0.5, y1, w], [-0.5, y1, -w]], n: [-1, 0, 0], role: 2, level: w, step: k });
+
+    // Watertight stepped gable bargeboard overhang (けらば, role = 5, part = 3; collapsed on hip roofs):
+    // Outer X fascia caps at x = ±0.55 (decoded in VS to ±(w/2 + ohX))
+    faces.push({ pts: [[0.55, y0, w], [0.55, y0, inner], [0.55, y1, inner], [0.55, y1, w]], n: [1, 0, 0], role: 5, level: w, part: 3, step: k });
+    faces.push({ pts: [[0.55, y0, -inner], [0.55, y0, -w], [0.55, y1, -w], [0.55, y1, -inner]], n: [1, 0, 0], role: 5, level: w, part: 3, step: k });
+    faces.push({ pts: [[-0.55, y0, inner], [-0.55, y0, w], [-0.55, y1, w], [-0.55, y1, inner]], n: [-1, 0, 0], role: 5, level: w, part: 3, step: k });
+    faces.push({ pts: [[-0.55, y0, -w], [-0.55, y0, -inner], [-0.55, y1, -inner], [-0.55, y1, -w]], n: [-1, 0, 0], role: 5, level: w, part: 3, step: k });
+
+    // Stepped bargeboard underside soffits between wall plane (±0.50) and verge edge (±0.55)
+    faces.push({ pts: [[0.5, y0, inner], [0.55, y0, inner], [0.55, y0, w], [0.5, y0, w]], n: [0, -1, 0], role: 5, level: w, part: 3, step: k });
+    faces.push({ pts: [[0.5, y0, -w], [0.55, y0, -w], [0.55, y0, -inner], [0.5, y0, -inner]], n: [0, -1, 0], role: 5, level: w, part: 3, step: k });
+    faces.push({ pts: [[-0.55, y0, inner], [-0.5, y0, inner], [-0.5, y0, w], [-0.55, y0, w]], n: [0, -1, 0], role: 5, level: w, part: 3, step: k });
+    faces.push({ pts: [[-0.55, y0, -w], [-0.5, y0, -w], [-0.5, y0, -inner], [-0.55, y0, -inner]], n: [0, -1, 0], role: 5, level: w, part: 3, step: k });
+
+    // Stepped bargeboard inner Z lips closing each overhanging step cleanly when viewed from below
+    if (inner > 0) {
+      faces.push({ pts: [[0.55, y0, inner], [0.5, y0, inner], [0.5, y1, inner], [0.55, y1, inner]], n: [0, 0, -1], role: 5, level: w, part: 3, step: k });
+      faces.push({ pts: [[0.5, y0, -inner], [0.55, y0, -inner], [0.55, y1, -inner], [0.5, y1, -inner]], n: [0, 0, 1], role: 5, level: w, part: 3, step: k });
+      faces.push({ pts: [[-0.5, y0, inner], [-0.55, y0, inner], [-0.55, y1, inner], [-0.5, y1, inner]], n: [0, 0, -1], role: 5, level: w, part: 3, step: k });
+      faces.push({ pts: [[-0.55, y0, -inner], [-0.5, y0, -inner], [-0.5, y1, -inner], [-0.55, y1, -inner]], n: [0, 0, 1], role: 5, level: w, part: 3, step: k });
+    }
   }
 
-  // Overhanging eaves dark wooden soffit underside (closes bottom of k=0 eaves overhang watertightly)
-  faces.push({
-    pts: [[-0.5, 1, -0.5], [0.5, 1, -0.5], [0.5, 1, 0.5], [-0.5, 1, 0.5]],
-    n: [0, -1, 0],
-    role: 5,
-    level: 0.5,
-    part: 1,
-    step: 0,
-  });
+  // Overhanging eaves soffit perimeter strips at y = eave (no flat jettying shelf across gable wall!)
+  // ±Z eave soffits (part = 1): span z from wall edge (±0.45 -> ±d/2) to eave tip (±0.50 -> ±(d/2 + ohZ))
+  faces.push(
+    { pts: [[-0.5, 1, 0.45], [0.5, 1, 0.45], [0.5, 1, 0.5], [-0.5, 1, 0.5]], n: [0, -1, 0], role: 5, level: 0.5, part: 1, step: 0 },
+    { pts: [[-0.5, 1, -0.5], [0.5, 1, -0.5], [0.5, 1, -0.45], [-0.5, 1, -0.45]], n: [0, -1, 0], role: 5, level: 0.5, part: 1, step: 0 },
+  );
+  // ±X hip eave soffits (part = 4; active on hip roofs only, collapsed on gable roofs)
+  faces.push(
+    { pts: [[0.45, 1, -0.5], [0.5, 1, -0.5], [0.5, 1, 0.5], [0.45, 1, 0.5]], n: [0, -1, 0], role: 5, level: 0.5, part: 4, step: 0 },
+    { pts: [[-0.5, 1, -0.5], [-0.45, 1, -0.5], [-0.45, 1, 0.5], [-0.5, 1, 0.5]], n: [0, -1, 0], role: 5, level: 0.5, part: 4, step: 0 },
+  );
 
   // Raised dark kawara ridge cap block (棟瓦, role = 4, part = 2) sitting crisply atop the apex
   pushTopBlockFaces(faces, -0.5, 0.5, 2.0, 2.15, -0.5, 0.5, 4, 2, N);
@@ -373,9 +424,9 @@ function voxelBuildingUniforms(
   return {
     ...env,
     ...voxelLights.uniforms,
-    uVoxelToneAmp: { value: 0.048 },
-    uVoxelHueAmp: { value: 0.018 },
-    uVoxelSeamStrength: { value: 0.92 },
+    uVoxelToneAmp: { value: 0.038 },
+    uVoxelHueAmp: { value: 0.015 },
+    uVoxelSeamStrength: { value: 0.76 },
     uVoxelSnowEnable: { value: 1 },
     uRoofSteps: { value: overrides.roofSteps ?? 0 },
     uFlatShape: { value: overrides.flatShape ? 1 : 0 },
@@ -418,8 +469,8 @@ const VOXEL_INST_VS = /* glsl */ `
   varying vec3 vNormalW;
   varying vec3 vNormalL;
   varying vec2 vWall;
-  varying float vStep;
-  varying vec4 vAux;      // x: localZ/halfD for gable fascia, y: block AO hint, z: localY, w: hip
+  varying vec4 vAux;      // x: centered localU (xz.y on gable/X, xz.x on Z), y: aoHint, z: heightAboveGround, w: halfSpan
+  flat varying vec4 vBuild; // x: eave height, y: roof course step, z: archMode (0 urban/shed, 1 machiya, 2 modern house), w: isLongFace + 2*roof
   flat varying vec4 vInfo;
 
   void main() {
@@ -441,6 +492,10 @@ const VOXEL_INST_VS = /* glsl */ `
     }
 
     float w = iSize.x, h = iSize.y, d = iSize.z;
+    float code = floor(iMeta.x + .5);
+    float kind = mod(code, 256.);
+    float cls = mod(kind, 4.);
+    float use = floor(kind / 4. + .01);
     float seed = iMeta.y;
     float roof = iMeta.z;
     float rh = iMeta.w;
@@ -450,52 +505,113 @@ const VOXEL_INST_VS = /* glsl */ `
     vec2 xz = p.xz * vec2(w, d);
     float aoHint = 1.;
     float role = aRole;
-    float gableRim = 0.;
+    float halfSpan = abs(face.x) > .5 ? d * .5 : w * .5;
+
+    // Deterministic Kyoto architectural archetype:
+    // 0 = urban / apartment / commercial / office / shed
+    // 1 = Historic Kyomachiya / traditional wooden hall
+    // 2 = Modern Japanese detached house (一軒家・戸建て)
+    bool isWooden = cls < .5;
+    bool isShed = cls > 2.5;
+    bool isHouseUse = abs(use - 1.) < .5;
+    float archMode = 0.;
+    if (isWooden) {
+      float area = w * d;
+      if (abs(use - 6.) < .5 || area > 260.) {
+        archMode = 1.;
+      } else {
+        bool inCore = abs(iPos.x) < 2800. && abs(iPos.z) < 2400.;
+        bool narrowPlot = (w / max(d, 1.)) > 1.55 && d < 8.5;
+        float machiyaProb = inCore ? (narrowPlot ? .68 : .55) : (narrowPlot ? .26 : .18);
+        if (hip > .5) machiyaProb *= .25;
+        archMode = fract(seed * 53.71) < machiyaProb ? 1. : 2.;
+      }
+    } else if (!isShed && isHouseUse && h <= 10.5) {
+      archMode = 2.;
+    }
 
     if (uRoofSteps > .5) {
-      // Strictly orthogonal N-step kawara roof (N = 7 near/mid, N = 3 far)
-      float ohZ = min(.50, d * .075);
-      float ohX = min(.42, d * .06) * (1. - hip);
+      // Strictly orthogonal N-step kawara / slate roof (N = 7 near/mid, N = 3 far)
+      float ohZ = min(.46, d * .072);
+      float ohHip = min(ohZ, w * .072);
+      float ohX = min(.34, d * .052) * (1. - hip);
+      float spanZ = d * .5 + ohZ;
+      float spanX = w * .5 + ohHip;
+      float hipSpanMin = min(spanX, spanZ);
+
       if (aRole > 3.5 && aRole < 4.5) {
-        // Raised dark kawara ridge cap (role = 4, part = 2)
-        float halfRidgeX = max(w * .5 - hip * d * .42, .45) + ohX * .35;
-        float halfRidgeZ = min(.25, max(.16, d * .045));
+        // Raised dark kawara ridge cap (role = 4, part = 2) matched to full gable roof edge (w*0.5 + ohX)
+        float topHipX = max(spanX - (1. - 1. / uRoofSteps) * hipSpanMin, .35);
+        float hipRidgeX = min(max(spanX - spanZ + .28, .35), topHipX);
+        float halfRidgeX = mix(w * .5 + ohX, hipRidgeX, hip);
+        float halfRidgeZ = min(.25, max(.16, d * .042));
         xz.x = sign(p.x) * halfRidgeX;
         xz.y = sign(p.z) * halfRidgeZ;
-        y = eave + rh + (p.y > 2.05 ? .28 : 0.);
+        y = eave + rh + (p.y > 2.05 ? .26 : 0.);
       } else if (aRole > 4.5 && aRole < 5.5) {
-        // Wooden eaves soffit underside (role = 5, part = 1)
-        y = eave;
-        xz.x = sign(p.x) * (w * .5 + ohX);
-        xz.y = sign(p.z) * (d * .5 + ohZ);
-        aoHint = .58;
+        if (aPart > 2.5 && aPart < 3.5) {
+          // Stepped gable bargeboard overhang (けらば): collapsed on hip roofs
+          if (hip > .5) {
+            xz = vec2(0.);
+            y = eave;
+          } else {
+            float bx = abs(p.x) > .52 ? (w * .5 + ohX) : (w * .5);
+            xz.x = sign(p.x) * bx;
+            xz.y = p.z * 2. * spanZ;
+            y = eave + max(p.y - 1., 0.) * rh;
+            aoHint = face.y < -.5 ? .58 : .86;
+          }
+        } else if (aPart > 3.5) {
+          // ±X hip eave soffit strips (active on hip roofs only)
+          if (hip < .5) {
+            xz = vec2(0.);
+            y = eave;
+          } else {
+            xz.x = abs(p.x) > .475 ? sign(p.x) * spanX : sign(p.x) * (w * .5);
+            xz.y = sign(p.z) * (d * .5);
+            y = eave;
+            aoHint = .58;
+          }
+        } else {
+          // ±Z main eave soffit strips (part = 1): zero overlap with gable bargeboard or hip ±X soffit
+          xz.x = sign(p.x) * (w * .5 + ohHip * hip);
+          xz.y = abs(p.z) > .475 ? sign(p.z) * spanZ : sign(p.z) * (d * .5);
+          y = eave;
+          aoHint = .58;
+        }
       } else if (aRole > .5) {
         y = eave + max(p.y - 1., 0.) * rh;
         float lv = aLevel - (abs(p.x) < .4 ? .5 / uRoofSteps : 0.);
-        float halfLen = max(w * .5 - hip * (.5 - lv) * d, min(w * .5, lv * d));
-        xz.x = sign(p.x) * (halfLen + ohX);
-        // Eaves course (k = 0) overhangs the walls on Z as well
-        float isEaveCourse = step(.49, aLevel);
-        xz.y += sign(p.z) * step(.49, abs(p.z)) * ohZ * isEaveCourse;
+        float hipHalfX = max(spanX - (1. - 2. * lv) * hipSpanMin, 2. * lv * hipSpanMin);
         if (aRole > 1.5 && aRole < 2.5) {
           if (hip > .5) {
             role = 1.;
+            xz.x = sign(p.x) * hipHalfX;
+            xz.y = p.z * 2. * spanZ;
           } else {
-            // Distance from outer stepped edge of this gable course for wooden fascia trim
-            float edgeDist = max(0., aLevel * d - abs(xz.y));
-            gableRim = 1. - smoothstep(.22, .46, edgeDist);
+            // Gable end wall stays strictly flush with ±w/2 (zero Tudor jettying!)
+            xz.x = sign(p.x) * (w * .5);
+            float gableHalfZ = min(d * .5, aLevel * 2. * spanZ);
+            xz.y = sign(p.z) * gableHalfZ;
+            halfSpan = gableHalfZ;
           }
+        } else {
+          // Long-side treads, hip-end treads, and long-side risers: smooth equal-width descending steps
+          xz.x = sign(p.x) * mix(w * .5 + ohX, hipHalfX, hip);
+          xz.y = p.z * 2. * spanZ;
         }
       } else {
         // Vertical walls below eaves
         y = p.y < .5 ? -${FOOTING.toFixed(1)} : eave;
       }
     } else if (uFlatShape > .5) {
-      // Flat/modern/commercial building: 1-voxel parapet, recessed terrace, penthouse & AC blocks
+      // Flat/modern/commercial building: clean parapet, recessed terrace, penthouse & AC blocks on non-house >= 9 m
+      bool isHouseOrShed = isHouseUse || isShed;
       float hasParapet = step(4.8, h) * step(3.5, min(w, d));
-      float parapetH = .50 * hasParapet;
+      float parapetH = (isShed ? .15 : (isHouseUse ? .35 : .50)) * hasParapet;
       float insetW = min(.50, w * .18);
       float insetD = min(.50, d * .18);
+      float allowRoofEquip = step(9.0, h) * (isHouseOrShed ? 0. : 1.);
 
       if (aPart < .5) {
         // Outer walls rise to parapet top
@@ -508,8 +624,8 @@ const VOXEL_INST_VS = /* glsl */ `
         y = p.y > 1.04 ? (h + parapetH) : h;
         if (aRole > 2.5 && aRole < 3.5) aoHint = .86;
       } else if (aPart < 2.5) {
-        // Mechanical rooftop penthouse block
-        float showPH = step(7.0, h) * step(6.0, w) * step(5.0, d) * step(.28, fract(seed * 17.3));
+        // Mechanical rooftop penthouse block (non-house/non-shed >= 9 m only)
+        float showPH = allowRoofEquip * step(6.0, w) * step(5.0, d) * step(.28, fract(seed * 17.3));
         float pw = clamp(floor(w * .28 * 2.) * .5, 1.5, 5.0) * showPH;
         float pd = clamp(floor(d * .28 * 2.) * .5, 1.5, 4.5) * showPH;
         float ph = (1.5 + floor(fract(seed * 41.7) * 3.) * .5) * showPH;
@@ -518,9 +634,9 @@ const VOXEL_INST_VS = /* glsl */ `
         xz = vec2(ox + p.x * pw, oz + p.z * pd);
         y = h + p.y * ph;
       } else if (aPart < 4.5) {
-        // Two voxel AC unit blocks on the recessed terrace
+        // Two voxel AC unit blocks on the recessed terrace (non-house/non-shed >= 9 m only)
         float idx = aPart > 3.5 ? 1. : 0.;
-        float showAC = step(5.0, h) * step(5.0, w) * step(4.0, d) * step(.22, fract(seed * 31.7 + idx * .41));
+        float showAC = allowRoofEquip * step(5.0, w) * step(4.0, d) * step(.22, fract(seed * 31.7 + idx * .41));
         float aw = 1.0 * showAC;
         float ad = 0.5 * showAC;
         float ah = 0.5 * showAC;
@@ -529,8 +645,8 @@ const VOXEL_INST_VS = /* glsl */ `
         xz = vec2(ox + p.x * aw, oz + p.z * ad);
         y = h + p.y * ah;
       } else {
-        // Clean stepped cornice rim near roofline (part = 5)
-        float showCornice = hasParapet * step(8.5, h);
+        // Clean stepped cornice rim near roofline (part = 5; non-house/non-shed >= 8.5 m only)
+        float showCornice = hasParapet * step(8.5, h) * (isHouseOrShed ? 0. : 1.);
         float outOff = .22 * showCornice;
         xz = vec2(sign(p.x) * (w * .5 + outOff), sign(p.z) * (d * .5 + outOff));
         y = p.y > .98 ? (h + parapetH) : (h + parapetH - .45 * showCornice);
@@ -554,8 +670,12 @@ const VOXEL_INST_VS = /* glsl */ `
 
     float along = abs(face.x) > .5 ? xz.y + 31. * sign(face.x) : xz.x + 17. * sign(face.z);
     vWall = abs(face.y) > .5 ? xz : vec2(along, y);
-    vStep = aStep;
-    vAux = vec4(gableRim, aoHint, y, hip);
+    float localU = abs(face.x) > .5 ? xz.y : xz.x;
+    float isLongFace = roof > .5
+      ? step(.5, abs(face.z))
+      : (w >= d * .98 ? step(.5, abs(face.z)) : step(.5, abs(face.x)));
+    vAux = vec4(localU, aoHint, y, halfSpan);
+    vBuild = vec4(eave, aStep, archMode, isLongFace + 2. * roof);
     vInfo = vec4(iMeta.x, seed, h, role);
     gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.);
   }
@@ -569,18 +689,43 @@ const VOXEL_POLY_VS = /* glsl */ `
   varying vec3 vNormalW;
   varying vec3 vNormalL;
   varying vec2 vWall;
-  varying float vStep;
   varying vec4 vAux;
+  flat varying vec4 vBuild;
   flat varying vec4 vInfo;
 
   void main() {
     vWorld = position;
     vNormalW = normal;
     // Map horizontal poly normals onto crisp local orthogonal face contrast
-    vNormalL = abs(normal.y) > .5 ? vec3(0., sign(normal.y), 0.) : (abs(normal.x) >= abs(normal.z) ? vec3(sign(normal.x), 0., 0.) : vec3(0., 0., sign(normal.z)));
+    vec3 nLoc = abs(normal.y) > .5 ? vec3(0., sign(normal.y), 0.) : (abs(normal.x) >= abs(normal.z) ? vec3(sign(normal.x), 0., 0.) : vec3(0., 0., sign(normal.z)));
+    vNormalL = nLoc;
     vWall = aWall;
-    vStep = 0.;
-    vAux = vec4(0., 1., aWall.y, 0.);
+    float aboveGround = abs(normal.y) > .5 ? aInfo.z : aWall.y;
+
+    float code = floor(aInfo.x + .5);
+    float kind = mod(code, 256.);
+    float cls = mod(kind, 4.);
+    float use = floor(kind / 4. + .01);
+    float seed = aInfo.y;
+    float h = aInfo.z;
+    bool isWooden = cls < .5;
+    bool isShed = cls > 2.5;
+    bool isHouseUse = abs(use - 1.) < .5;
+    float archMode = 0.;
+    if (isWooden) {
+      if (abs(use - 6.) < .5) {
+        archMode = 1.;
+      } else {
+        bool inCore = abs(position.x) < 2800. && abs(position.z) < 2400.;
+        archMode = fract(seed * 53.71) < (inCore ? .55 : .18) ? 1. : 2.;
+      }
+    } else if (!isShed && isHouseUse && h <= 10.5) {
+      archMode = 2.;
+    }
+    float polyLong = abs(nLoc.z) > .5 ? 1. : 0.;
+
+    vAux = vec4(0., 1., aboveGround, 99.);
+    vBuild = vec4(h, 0., archMode, polyLong);
     vInfo = aInfo;
     gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.);
   }
@@ -588,9 +733,9 @@ const VOXEL_POLY_VS = /* glsl */ `
 
 /**
  * Unified MagicaVoxel Building Fragment Shader:
- * - Quantizes walls to 0.50 m voxel cells with recessed 2x3 voxel window pockets
- * - Kyoto machiya wooden koshi lattice + plaster / juraku walls + glowing commercial shopfronts
- * - Alternating +/-6% kawara tile courses + dark ridge cap + wooden eaves/gable fascia
+ * - Authentic Kyoto residential split: Historic Kyomachiya (京町家) + Modern Japanese Detached House (一軒家・戸建て)
+ * - Clean fragment-computed gable fascia trim (破風), flush gable walls, 4-sided hipped roofs & wooden poly kawara roofs
+ * - Directional fwidth() anti-aliasing across windows, koshi slats, horizontal siding, and floor bands
  * - Uses VOXEL_SHADE_GLSL (`shadeVoxelSurface`) + VoxelLightRig nocturnal pseudo-GI
  * - Strictly keeps fwidth() and sunShadow() in uniform control flow before any discard/branch!
  */
@@ -608,8 +753,8 @@ export const VOXEL_BUILDING_FS = /* glsl */ `
   varying vec3 vNormalW;
   varying vec3 vNormalL;
   varying vec2 vWall;
-  varying float vStep;
   varying vec4 vAux;
+  flat varying vec4 vBuild;
   flat varying vec4 vInfo;
 
   vec3 vPick4(float r, vec3 a, vec3 b, vec3 c, vec3 d) {
@@ -621,7 +766,8 @@ export const VOXEL_BUILDING_FS = /* glsl */ `
     vec3 n = normalize(vNormalW);
     vec3 nLoc = normalize(vNormalL);
     vec2 voxelUv = vWall / ${VOXEL_FACADE_STEP.toFixed(2)};
-    vec2 fwv = fwidth(voxelUv);
+    vec2 fwWall = fwidth(vWall);
+    vec2 fwv = fwWall / ${VOXEL_FACADE_STEP.toFixed(2)};
     float fw = max(fwv.x, fwv.y);
     float sh = sunShadow(vWorld, n);
 
@@ -638,23 +784,30 @@ export const VOXEL_BUILDING_FS = /* glsl */ `
     }
 
     // Palette constants synchronized with VOXEL_PALETTE
-    const vec3 C_WOOD_PALE    = ${glVec3(VOXEL_PALETTE.woodPale)};
-    const vec3 C_WOOD_CEDAR   = ${glVec3(VOXEL_PALETTE.woodCedar)};
-    const vec3 C_WOOD_AGED    = ${glVec3(VOXEL_PALETTE.woodAged)};
-    const vec3 C_WOOD_CHARRED = ${glVec3(VOXEL_PALETTE.woodCharred)};
-    const vec3 C_TILE_HI      = ${glVec3(VOXEL_PALETTE.tileHighlight)};
-    const vec3 C_TILE_BASE    = ${glVec3(VOXEL_PALETTE.tileBase)};
-    const vec3 C_TILE_BLUE    = ${glVec3(VOXEL_PALETTE.tileBlue)};
-    const vec3 C_TILE_RIDGE   = ${glVec3(VOXEL_PALETTE.tileRidge)};
-    const vec3 C_BARK_ROOF    = ${glVec3(VOXEL_PALETTE.barkRoof)};
-    const vec3 C_PLASTER      = ${glVec3(VOXEL_PALETTE.plaster)};
-    const vec3 C_PLASTER_AGED = ${glVec3(VOXEL_PALETTE.plasterAged)};
-    const vec3 C_JURAKU       = ${glVec3(VOXEL_PALETTE.jurakuWall)};
-    const vec3 C_CONC_LIGHT   = ${glVec3(VOXEL_PALETTE.concreteLight)};
-    const vec3 C_CONC_MID     = ${glVec3(VOXEL_PALETTE.concreteMid)};
-    const vec3 C_CONC_DARK    = ${glVec3(VOXEL_PALETTE.concreteDark)};
-    const vec3 C_WIN_DAY      = ${glVec3(VOXEL_PALETTE.windowGlassDay)};
-    const vec3 C_WIN_WARM     = ${glVec3(VOXEL_PALETTE.windowWarm)};
+    const vec3 C_WOOD_PALE      = ${glVec3(VOXEL_PALETTE.woodPale)};
+    const vec3 C_WOOD_CEDAR     = ${glVec3(VOXEL_PALETTE.woodCedar)};
+    const vec3 C_WOOD_AGED      = ${glVec3(VOXEL_PALETTE.woodAged)};
+    const vec3 C_WOOD_CHARRED   = ${glVec3(VOXEL_PALETTE.woodCharred)};
+    const vec3 C_TILE_HI        = ${glVec3(VOXEL_PALETTE.tileHighlight)};
+    const vec3 C_TILE_BASE      = ${glVec3(VOXEL_PALETTE.tileBase)};
+    const vec3 C_TILE_BLUE      = ${glVec3(VOXEL_PALETTE.tileBlue)};
+    const vec3 C_TILE_RIDGE     = ${glVec3(VOXEL_PALETTE.tileRidge)};
+    const vec3 C_SLATE_ROOF     = ${glVec3(VOXEL_PALETTE.slateRoof)};
+    const vec3 C_ROOF_UMBER     = ${glVec3(VOXEL_PALETTE.roofUmber)};
+    const vec3 C_BARK_ROOF      = ${glVec3(VOXEL_PALETTE.barkRoof)};
+    const vec3 C_PLASTER        = ${glVec3(VOXEL_PALETTE.plaster)};
+    const vec3 C_PLASTER_AGED   = ${glVec3(VOXEL_PALETTE.plasterAged)};
+    const vec3 C_JURAKU         = ${glVec3(VOXEL_PALETTE.jurakuWall)};
+    const vec3 C_SIDING_IVORY   = ${glVec3(VOXEL_PALETTE.sidingIvory)};
+    const vec3 C_SIDING_WARM    = ${glVec3(VOXEL_PALETTE.sidingWarm)};
+    const vec3 C_SIDING_GREIGE  = ${glVec3(VOXEL_PALETTE.sidingGreige)};
+    const vec3 C_SIDING_CHAR    = ${glVec3(VOXEL_PALETTE.sidingCharcoal)};
+    const vec3 C_FOUNDATION     = ${glVec3(VOXEL_PALETTE.foundationConcrete)};
+    const vec3 C_CONC_LIGHT     = ${glVec3(VOXEL_PALETTE.concreteLight)};
+    const vec3 C_CONC_MID       = ${glVec3(VOXEL_PALETTE.concreteMid)};
+    const vec3 C_CONC_DARK      = ${glVec3(VOXEL_PALETTE.concreteDark)};
+    const vec3 C_WIN_DAY        = ${glVec3(VOXEL_PALETTE.windowGlassDay)};
+    const vec3 C_WIN_WARM       = ${glVec3(VOXEL_PALETTE.windowWarm)};
 
     float campus = step(255.5, vInfo.x) * uHighlight;
     float code = floor(vInfo.x + .5);
@@ -664,54 +817,117 @@ export const VOXEL_BUILDING_FS = /* glsl */ `
     float seed = vInfo.y;
     float H = vInfo.z;
     float role = floor(vInfo.w + .5);
+
+    float eave = vBuild.x;
+    float stepIdx = vBuild.y;
+    float archMode = floor(vBuild.z + .5);
+    float faceBits = floor(vBuild.w + .5);
+    bool isLongFace = mod(faceBits, 2.) > .5;
+
     float r1 = fract(seed * 13.17);
     float r2 = fract(seed * 71.31);
     float r3 = fract(seed * 29.53);
+    float r4 = fract(seed * 43.17);
     bool wooden = cls < .5;
+    bool isShed = cls > 2.5;
+    bool isHouseUse = abs(use - 1.) < .5;
+    bool isMachiya = archMode > .5 && archMode < 1.5;
+    bool isModernHouse = archMode > 1.5;
 
     vec2 vcell = floor(voxelUv);
+    vec2 shadeUv = voxelUv;
+    vec2 shadeFwv = fwv;
+    float shadeFw = fw;
     float ao = vAux.y;
     float signedEmit = 0.;
     vec3 albedo = C_PLASTER;
 
-    // Alley ambient occlusion at lower elevations
-    float alleyOcc = smoothstep(.15, .65, builtAt(vWorld.xz, 30.)) * (1. - smoothstep(1., 11., vWall.y));
+    // Alley ambient occlusion based on actual height above ground (vAux.z, never roof local-Z)
+    float alleyOcc = smoothstep(.15, .65, builtAt(vWorld.xz, 30.)) * (1. - smoothstep(1., 11., vAux.z));
     ao *= 1. - .34 * alleyOcc;
 
-    // Shared facade wall tone (reused for walls, gables, parapets, penthouses)
-    vec3 baseWall = wooden
-      ? vPick4(r1, C_PLASTER, C_PLASTER_AGED, C_JURAKU, C_WOOD_AGED)
-      : vPick4(r1, C_CONC_LIGHT, C_PLASTER_AGED, C_CONC_MID, mix(C_CONC_DARK, C_CONC_MID, .55));
-    baseWall *= .92 + .16 * r2;
+    // Archetype-calibrated wall palette (shared seamlessly between main walls, gable triangles & parapets)
+    vec3 baseWall;
+    if (isShed) {
+      baseWall = vPick4(r1, C_CONC_MID, C_SIDING_GREIGE * .78, mix(C_CONC_DARK, C_SLATE_ROOF, .5), C_WOOD_AGED * 1.15);
+      baseWall *= .94 + .12 * r2;
+    } else if (isMachiya) {
+      vec3 machiyaTone = r1 < .30 ? C_PLASTER
+                       : r1 < .58 ? C_PLASTER_AGED
+                       : r1 < .84 ? C_JURAKU
+                       : (r3 > .50 ? C_PLASTER_AGED : mix(C_WOOD_CHARRED, C_WOOD_AGED, .38));
+      baseWall = machiyaTone * (.94 + .12 * r2);
+    } else if (isModernHouse) {
+      vec3 sidingTone = r1 < .34 ? C_SIDING_IVORY
+                      : r1 < .62 ? C_SIDING_WARM
+                      : r1 < .84 ? C_SIDING_GREIGE
+                      : (r2 > .52 ? C_PLASTER : mix(C_SIDING_CHAR, C_SIDING_GREIGE, .28));
+      baseWall = sidingTone * (.95 + .10 * r2);
+    } else {
+      baseWall = vPick4(r1, C_CONC_LIGHT, C_PLASTER_AGED, C_CONC_MID, mix(C_CONC_DARK, C_CONC_MID, .55));
+      baseWall *= .92 + .16 * r2;
+    }
+
+    // Subtle horizontal lap-siding flag for modern detached houses (shared with gable triangle)
+    bool hasLapSiding = isModernHouse && fract(seed * 61.73) < .65;
+    float lapFade = 1. - smoothstep(.22, .60, fwWall.y / .32);
+    float lapWave = hasLapSiding ? sin(vAux.z * 19.635) * .022 * lapFade : 0.;
+
+    float skyHint = smoothstep(-.1, .5, uSunDir.y) * (1. - uCity);
+    float nightOn = smoothstep(.04, .28, uCity);
 
     if (role > .5 && role < 1.5) {
-      // Stepped kawara roof tiles with alternating +/-6% course brightness
-      vec3 tileCol = vPick4(r1, C_TILE_BASE, C_TILE_BLUE, mix(C_TILE_BASE, C_TILE_HI, .55), mix(C_TILE_BASE, C_BARK_ROOF, .45));
-      float courseOdd = mod(floor(vStep + .5), 2.);
-      float courseShift = courseOdd > .5 ? 1.06 : 0.94;
-      // Subtle tile rib banding along the eaves
-      float ribFade = 1. - smoothstep(.35, 1.1, fw);
-      float rib = mix(1., mod(vcell.x, 2.) > .5 ? 1.04 : 0.95, ribFade * .65);
+      // Stepped kawara / modern Japanese slate roof tiles
+      vec3 tileCol = isModernHouse
+        ? vPick4(r1, C_SLATE_ROOF, C_TILE_BASE, C_ROOF_UMBER, mix(C_SLATE_ROOF, C_TILE_HI, .32))
+        : vPick4(r1, C_TILE_BASE, C_TILE_BLUE, mix(C_TILE_BASE, C_TILE_HI, .48), mix(C_TILE_BASE, C_BARK_ROOF, .35));
+      tileCol *= .95 + .10 * r2;
+      float courseFade = 1. - smoothstep(.45, 1.35, fw);
+      float courseOdd = mod(floor(stepIdx + .5), 2.);
+      float courseAmp = isModernHouse ? .028 : .040;
+      float courseShift = mix(1., courseOdd > .5 ? (1. + courseAmp) : (1. - courseAmp), courseFade);
+      float ribFade = 1. - smoothstep(.30, 1.0, fw);
+      float ribAmp = isModernHouse ? .015 : .034;
+      float rib = mix(1., mod(vcell.x, 2.) > .5 ? (1. + ribAmp) : (1. - ribAmp), ribFade * .65);
       albedo = tileCol * courseShift * rib;
-      // Risers tuck slightly darker beneath overhanging course lip for deep MagicaVoxel stair readability
-      ao *= nLoc.y > .5 ? 1.0 : .78;
+      ao *= nLoc.y > .5 ? 1.0 : .80;
     } else if (role > 3.5 && role < 4.5) {
-      // Dark kawara ridge cap block (tileRidge)
-      albedo = C_TILE_RIDGE;
-      ao *= nLoc.y > .5 ? 1.0 : .86;
+      // Dark kawara / slate ridge cap block (棟瓦)
+      albedo = isModernHouse ? mix(C_TILE_RIDGE, C_SLATE_ROOF, .35) : C_TILE_RIDGE;
+      ao *= nLoc.y > .5 ? 1.0 : .88;
     } else if (role > 4.5 && role < 5.5) {
-      // Overhanging wooden eaves soffit
-      albedo = r3 > .45 ? C_WOOD_CHARRED : C_WOOD_CEDAR;
-      ao *= .58;
+      // Eaves soffit undersides (軒裏) & stepped gable bargeboard fascia edges (破風板)
+      if (nLoc.y < -.5) {
+        albedo = isModernHouse
+          ? mix(C_SIDING_GREIGE, C_CONC_MID, .45)
+          : (r3 > .45 ? C_WOOD_CHARRED : C_WOOD_AGED);
+        ao *= isModernHouse ? .64 : .58;
+      } else {
+        albedo = isModernHouse
+          ? mix(C_SLATE_ROOF, C_WOOD_CHARRED, .35)
+          : (r3 > .42 ? C_WOOD_CHARRED : C_WOOD_AGED);
+        ao *= .86;
+      }
     } else if (role > 2.5 && role < 3.5) {
-      // Recessed flat rooftop terrace floor
-      vec3 roofBase = vPick4(r1, C_CONC_MID, C_CONC_DARK, mix(C_CONC_MID, C_PLASTER_AGED, .35), mix(C_CONC_MID, C_TILE_BASE, .3));
-      float tileGrid = mod(vcell.x + vcell.y, 2.) > .5 ? 1.03 : 0.97;
-      albedo = roofBase * mix(1., tileGrid, 1. - smoothstep(.4, 1.2, fw));
-      ao *= .84;
+      // Flat roof: wooden PolyBuildings receive authentic kawara shading; concrete buildings get terrace floor
+      if (wooden) {
+        vec3 tileCol = isModernHouse
+          ? vPick4(r1, C_SLATE_ROOF, C_TILE_BASE, C_ROOF_UMBER, mix(C_SLATE_ROOF, C_TILE_HI, .32))
+          : vPick4(r1, C_TILE_BASE, C_TILE_BLUE, mix(C_TILE_BASE, C_TILE_HI, .48), mix(C_TILE_BASE, C_BARK_ROOF, .35));
+        float rowFade = 1. - smoothstep(.30, 1.05, fw);
+        float rowBand = mix(1., mod(vcell.y, 2.) > .5 ? 1.035 : 0.965, rowFade * .7);
+        float ribBand = mix(1., mod(vcell.x, 2.) > .5 ? 1.025 : 0.975, rowFade * .55);
+        albedo = tileCol * (.95 + .10 * r2) * rowBand * ribBand;
+        ao *= .96;
+      } else {
+        vec3 roofBase = vPick4(r1, C_CONC_MID, C_CONC_DARK, mix(C_CONC_MID, C_PLASTER_AGED, .35), mix(C_CONC_MID, C_TILE_BASE, .3));
+        float tileGrid = mod(vcell.x + vcell.y, 2.) > .5 ? 1.03 : 0.97;
+        albedo = roofBase * mix(1., tileGrid, 1. - smoothstep(.4, 1.2, fw));
+        ao *= .84;
+      }
     } else if (role > 5.5 && role < 6.5) {
       // Flat roof parapet wall, mechanical penthouse, and cornice ledges
-      albedo = mix(baseWall, C_CONC_LIGHT, .35);
+      albedo = isModernHouse ? mix(baseWall, C_SIDING_GREIGE, .20) : mix(baseWall, C_CONC_LIGHT, .35);
       if (nLoc.y > .5) albedo *= 1.06;
     } else if (role > 6.5) {
       // Rooftop voxel AC unit blocks
@@ -721,106 +937,383 @@ export const VOXEL_BUILDING_FS = /* glsl */ `
         ao *= .72;
       }
     } else if (role > 1.5 && role < 2.5) {
-      // Stepped gable end wall: dark wooden gable fascia rim around plaster/cedar triangle
-      vec3 fascia = r3 > .42 ? C_WOOD_CHARRED : C_WOOD_CEDAR;
-      albedo = mix(baseWall, fascia, vAux.x);
-      ao *= mix(.96, .76, vAux.x);
-    } else {
-      // Main facade wall quantized strictly on 0.50 m voxel blocks (vcell = floor(vWall / 0.5))
-      albedo = baseWall;
-      float vy = vWall.y;
-
-      // Vertical architectural massing: subtle plinth & upper brightness
-      float hNorm = clamp(vy / max(H, 4.), 0., 1.);
-      albedo *= mix(.86, 1.05, hNorm);
-
-      // Quantized bay dimensions in 0.50 m voxel cells
-      float bayW = wooden ? 4. : (use == 2. ? 6. : 5.);
-      float floorCells = wooden ? 6. : (use == 4. || H > 26. ? 7. : 6.);
-      vec2 bayId = floor(vec2(vcell.x / bayW, max(0., vcell.y) / floorCells));
-      float bx = mod(vcell.x, bayW);
-      if (bx < 0.) bx += bayW;
-      float by = mod(max(0., vcell.y), floorCells);
-
-      bool isGroundFloor = vy >= 0. && vy < (floorCells * ${VOXEL_FACADE_STEP.toFixed(2)});
-      bool commercialFront = (use == 3. || use == 5.) || (!wooden && H >= 7. && fract(seed * 11.37) > .38);
-
-      // Floor slab ledge stripe & structural corner/bay timber or concrete ribs
-      float isSlabBand = step(by, .5) * step(1.5, vy);
-      if (isSlabBand > .5) {
-        albedo = wooden ? C_WOOD_AGED : mix(albedo, C_CONC_DARK, .25);
-        ao *= .88;
+      // Stepped gable end wall: fragment-computed thin outer fascia rim (~0.25-0.34 m 破風) around clean baseWall
+      float edgeDist = max(0., vAux.w - abs(vAux.x));
+      float rimAA = min(.10, fwWall.x * .55);
+      float rimFade = 1. - smoothstep(1.2, 2.8, fw);
+      float gableRim = (1. - smoothstep(.25 - rimAA, .33 + rimAA, edgeDist)) * rimFade;
+      float hNorm = clamp(vAux.z / max(H, 4.), 0., 1.);
+      vec3 gableWall = baseWall * mix(.94, 1.04, hNorm) * (1. + lapWave);
+      vec3 fascia = isModernHouse
+        ? mix(C_SLATE_ROOF, C_WOOD_CHARRED, .35)
+        : (r3 > .42 ? C_WOOD_CHARRED : C_WOOD_AGED);
+      albedo = mix(gableWall, fascia, gableRim);
+      ao *= mix(.96, .78, gableRim);
+      // Soften heavy 50 cm vertical tile seams on plaster/siding gable triangles
+      if (isMachiya || isModernHouse) {
+        shadeUv = vec2(voxelUv.x * .20, voxelUv.y);
+        shadeFwv = vec2(fwv.x * .20, fwv.y);
+        shadeFw = max(fw, .38);
       }
+    } else {
+      // Main facade walls (role == 0)
+      float vy = vAux.z;
+      float edgeMargin = vAux.w - abs(vAux.x);
+      float cornerKeep = smoothstep(.28, .44, edgeMargin);
+      float hNorm = clamp(vy / max(H, 4.), 0., 1.);
 
-      if (wooden && isGroundFloor) {
-        // Authentic Kyoto machiya ground floor: dark cedar/charred wood + vertical koshi (格子) lattice
-        vec3 timber = r3 > .42 ? C_WOOD_CHARRED : C_WOOD_CEDAR;
-        albedo = timber;
-        bool inKoshiBand = by >= 1. && by <= 4. && bx >= 1. && bx <= (bayW - 1.5);
-        if (inKoshiBand) {
-          float slat = mod(vcell.x, 2.);
-          if (slat < .5) {
-            // Vertical cedar lattice bar
-            albedo = mix(C_WOOD_CEDAR, C_WOOD_AGED, .45);
-            ao *= .82;
-          } else {
-            // Recessed shoji / interior behind koshi lattice
-            float litShop = step(.36, hash12(vec2(bayId.x, seed * 19.3))) * step(.15, max(uLit, .28));
-            albedo = mix(C_WIN_DAY * .85, C_WIN_WARM, litShop * smoothstep(.05, .35, uCity));
-            signedEmit = litShop * .92;
-            ao *= .54;
+      if (isShed) {
+        // Clean low-key corrugated metal / utility wood shed — no commercial office windows
+        albedo = baseWall * mix(.90, 1.03, hNorm);
+        float ribFw = fwWall.x / .25;
+        float ribFade = 1. - smoothstep(.20, .55, ribFw);
+        albedo *= 1. + sin(vWall.x * 25.1327) * .042 * ribFade;
+        float curb = 1. - smoothstep(.22 - fwWall.y, .28 + fwWall.y, vy);
+        albedo = mix(albedo, C_FOUNDATION, curb * .85);
+      } else if (isMachiya) {
+        // Historic Kyomachiya (京町家): smooth plaster/juraku upper story, fine 1F koshi ONLY on long facade(s), hisashi band
+        vec3 upperWall = baseWall;
+        albedo = upperWall * mix(.94, 1.04, hNorm);
+        vec3 timber = r3 > .42 ? C_WOOD_CHARRED : C_WOOD_AGED;
+        vec3 slatWood = mix(C_WOOD_AGED, C_WOOD_CEDAR, .36);
+
+        // Soften 50 cm vertical tile seams on smooth Kyoto plaster / earthen walls
+        shadeUv = vec2(voxelUv.x * .20, voxelUv.y);
+        shadeFwv = vec2(fwv.x * .20, fwv.y);
+        shadeFw = max(fw, .38);
+
+        // Subtle stone base plinth (基礎石, 0.26 m)
+        float stonePlinth = 1. - smoothstep(.22 - fwWall.y, .28 + fwWall.y, vy);
+        albedo = mix(albedo, mix(C_FOUNDATION, C_CONC_DARK, .42), stonePlinth);
+
+        float has2F = step(4.2, eave);
+        float in1F = smoothstep(.22 - fwWall.y, .28 + fwWall.y, vy) * (1. - smoothstep(2.52 - fwWall.y, 2.62 + fwWall.y, vy));
+
+        if (isLongFace) {
+          // 1F traditional timber facade with delicate high-frequency vertical koshi (格子) lattice
+          if (in1F > .001) {
+            vec3 groundCol = timber;
+            float groundAo = .92;
+            float bayW = 2.60;
+            float gx = vWall.x / bayW;
+            float bxId = floor(gx);
+            float fx = fract(gx);
+            float fwx = fwWall.x / bayW;
+            float tinyX = smoothstep(.18, .50, fwx);
+            float tinyY = smoothstep(.18, .50, fwWall.y / 2.2);
+
+            float bayHash = hash12(vec2(bxId, seed * 19.3));
+            bool isDoorBay = bayHash < .24;
+            float yLow = isDoorBay ? .30 : .58;
+            float kX = smoothstep(.09 - fwx, .09 + fwx, fx) * (1. - smoothstep(.91 - fwx, .91 + fwx, fx));
+            float kY = smoothstep(yLow - fwWall.y, yLow + fwWall.y, vy) * (1. - smoothstep(2.26 - fwWall.y, 2.34 + fwWall.y, vy));
+            float koshiMask = mix(kX, .78, tinyX) * mix(kY, .66, tinyY) * cornerKeep;
+
+            // Fine 0.16 m vertical wooden lattice slats (delicate 千本格子, never 50 cm barcode stripes!)
+            float slatFw = fwWall.x / .16;
+            float slatTiny = smoothstep(.18, .55, slatFw);
+            float sf = fract(vWall.x / .16);
+            float bar = smoothstep(.22 - slatFw, .22 + slatFw, sf) * (1. - smoothstep(.78 - slatFw, .78 + slatFw, sf));
+            bar = mix(bar, .56, slatTiny);
+
+            // Lower timber kick-panel on entrance door bays
+            float kick = isDoorBay ? (1. - smoothstep(.82 - fwWall.y, .88 + fwWall.y, vy)) : 0.;
+            vec3 recessCol = mix(C_WOOD_CHARRED * .42, C_WIN_DAY * .85, .35);
+            vec3 koshiCol = mix(recessCol, slatWood, max(bar, kick));
+            float litShop = step(.42, bayHash) * step(.15, max(uLit, .28));
+            float openGap = (1. - max(bar, kick)) * koshiMask * in1F;
+            if (uCity > .02 && litShop > .5 && openGap > .22) {
+              vec3 shojiGlow = C_WIN_WARM * .88;
+              koshiCol = mix(koshiCol, shojiGlow, smoothstep(.05, .40, uCity) * (1. - max(bar, kick)));
+              signedEmit = litShop * openGap * .85 * nightOn;
+            }
+            groundCol = mix(timber, koshiCol, koshiMask);
+            groundAo = mix(.92, mix(.62, .86, max(bar, kick)), koshiMask);
+            albedo = mix(albedo, groundCol, in1F);
+            ao *= mix(1., groundAo, in1F);
+          }
+
+          // Thin projecting / shaded eaves band (下屋庇) between 1F and 2F (y ≈ 2.55–2.86 m)
+          if (has2F > .5) {
+            float hisashiFade = 1. - smoothstep(.25, .75, fwWall.y / .30);
+            float hisashiRoof = smoothstep(2.60 - fwWall.y, 2.66 + fwWall.y, vy)
+                              * (1. - smoothstep(2.84 - fwWall.y, 2.90 + fwWall.y, vy)) * hisashiFade;
+            float hisashiShade = smoothstep(2.34 - fwWall.y, 2.46 + fwWall.y, vy)
+                               * (1. - smoothstep(2.58 - fwWall.y, 2.64 + fwWall.y, vy)) * hisashiFade;
+            albedo = mix(albedo, mix(C_TILE_BASE, C_TILE_RIDGE, .42), hisashiRoof);
+            ao *= 1. - .28 * hisashiShade;
+          }
+        } else {
+          // Side / party walls: quiet plaster or traditional charred-wood wainscot skirt (no koshi wrap!)
+          if (r4 < .42) {
+            float skirt = smoothstep(.24 - fwWall.y, .30 + fwWall.y, vy) * (1. - smoothstep(1.80 - fwWall.y, 1.90 + fwWall.y, vy));
+            albedo = mix(albedo, timber, skirt * .92);
           }
         }
-      } else if (commercialFront && isGroundFloor) {
-        // Urban commercial storefront: wide glowing shopfront window + crisp dark frame & awning lintel
-        bool inShopGlass = by >= 1. && by <= 4. && bx >= 1. && bx < (bayW - .5);
-        bool isAwning = by >= 5.;
-        if (isAwning) {
-          albedo = r3 > .5 ? C_WOOD_CEDAR : C_CONC_DARK;
-          ao *= .74;
-        } else if (inShopGlass) {
-          float shopOn = step(.22, fract(seed * 17.7 + bayId.x * .13));
-          albedo = mix(C_WIN_DAY, C_WIN_WARM, shopOn * smoothstep(.05, .35, uCity));
-          signedEmit = shopOn * 1.15;
-          ao *= by >= 3.5 ? .46 : .58;
-        } else {
-          albedo = mix(C_CONC_DARK, C_WOOD_AGED, wooden ? .7 : .15);
+
+        // Upper story (2F): quiet horizontal 虫籠窓 (mushiko-mado) or dark-framed horizontal shoji sliding windows
+        float upperH = eave - 2.92;
+        if (upperH >= 1.35) {
+          float winY0 = 2.92 + clamp(upperH * .26, .32, .82);
+          float winY1 = min(eave - .40, winY0 + clamp(upperH * .42, .68, .98));
+          if (winY1 - winY0 >= .55) {
+            float bayW = 2.85;
+            float gx = vWall.x / bayW;
+            float bxId = floor(gx);
+            float fx = fract(gx);
+            float fwx = fwWall.x / bayW;
+            float fwy = fwWall.y / max(winY1 - winY0, .5);
+            float tinyX = smoothstep(.18, .48, fwx);
+            float tinyY = smoothstep(.18, .48, fwy);
+
+            float wx = smoothstep(.17 - fwx, .17 + fwx, fx) * (1. - smoothstep(.83 - fwx, .83 + fwx, fx));
+            float wy = smoothstep(winY0 - fwWall.y, winY0 + fwWall.y, vy) * (1. - smoothstep(winY1 - fwWall.y, winY1 + fwWall.y, vy));
+            float bayExists = step(isLongFace ? .38 : .74, hash12(vec2(bxId, 1.) + seed * 7.3));
+            float winMask = mix(wx, .58, tinyX) * wy * mix(bayExists, isLongFace ? .55 : .22, max(tinyX, tinyY)) * cornerKeep;
+
+            if (winMask > .001) {
+              bool isMushiko = fract(seed * 37.3) < .46;
+              float winNormY = clamp((vy - winY0) / max(winY1 - winY0, .01), 0., 1.);
+              float paneJitter = .90 + .20 * hash12(vec2(bxId, 1.) + seed * 19.3);
+              vec3 dayPane = C_WIN_DAY * paneJitter + mix(uHorizon, uMid, .45) * (.035 * skyHint);
+              vec3 paneCol = dayPane;
+              float frameCov = 0.;
+
+              if (isMushiko) {
+                // Traditional horizontal mushiko-mado vertical plaster/wood bars
+                float mFw = fwWall.x / .18;
+                float mTiny = smoothstep(.18, .55, mFw);
+                float mf = fract(vWall.x / .18);
+                float mBar = smoothstep(.28 - mFw, .28 + mFw, mf) * (1. - smoothstep(.72 - mFw, .72 + mFw, mf));
+                mBar = mix(mBar, .45, mTiny);
+                paneCol = mix(C_WOOD_CHARRED * .45, mix(upperWall, C_WOOD_AGED, .45), mBar);
+                frameCov = mBar;
+              } else {
+                // Dark timber horizontal sliding frame + center mullion
+                float borderX = (1. - smoothstep(.21 - fwx, .21 + fwx, fx)) + smoothstep(.79 - fwx, .79 + fwx, fx);
+                float borderY = (1. - smoothstep(.12 - fwy, .12 + fwy, winNormY)) + smoothstep(.88 - fwy, .88 + fwy, winNormY);
+                float mull = (1. - smoothstep(.022 - fwx, .022 + fwx, abs(fx - .5))) * (1. - tinyX);
+                frameCov = clamp(max(max(borderX, borderY) * (1. - max(tinyX, tinyY)), mull), 0., 1.);
+                paneCol = mix(dayPane, timber, frameCov);
+              }
+
+              float awake = step(.16, fract(seed * 5.31));
+              float rate = max(uLit, .22) * .44 * awake;
+              float litRoom = step(hash12(vec2(bxId, 1.) * vec2(1.7, 3.1) + seed * 31.3), rate);
+              float glassCov = winMask * (1. - frameCov);
+              if (uCity > .02 && litRoom > .5 && (glassCov > .30 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
+                paneCol = mix(paneCol, C_WIN_WARM * .92, smoothstep(.05, .40, uCity) * (1. - frameCov));
+                signedEmit = litRoom * glassCov * .92 * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
+              }
+              albedo = mix(albedo, paneCol, winMask);
+              ao *= mix(1., winNormY > .72 ? .52 : .64, winMask);
+            }
+          }
+        }
+      } else if (isModernHouse) {
+        // Modern Japanese Detached House (現代の一軒家・戸建て)
+        // Soften heavy 50 cm vertical tile seams on siding/mortar walls
+        shadeUv = vec2(voxelUv.x * .18, voxelUv.y);
+        shadeFwv = vec2(fwv.x * .18, fwv.y);
+        shadeFw = max(fw, .38);
+
+        // Two-tone option (~24% of light-walled 2F+ houses): darker 1F charcoal/greige + light 2F ivory/warm
+        bool isTwoTone = r1 < .84 && r4 < .24 && eave > 4.4;
+        vec3 lowerWall = isTwoTone ? mix(C_SIDING_CHAR, C_SIDING_GREIGE, r3 * .52) : baseWall;
+        float split2F = smoothstep(2.62 - fwWall.y, 2.70 + fwWall.y, vy);
+        vec3 wallCol = mix(lowerWall, baseWall, split2F) * mix(.95, 1.03, hNorm) * (1. + lapWave);
+
+        // Subtle horizontal trim strip (幕板) at two-tone transition
+        if (isTwoTone) {
+          float trimFade = 1. - smoothstep(.25, .70, fwWall.y / .14);
+          float trimBand = smoothstep(2.58 - fwWall.y, 2.63 + fwWall.y, vy)
+                         * (1. - smoothstep(2.69 - fwWall.y, 2.74 + fwWall.y, vy)) * trimFade;
+          wallCol = mix(wallCol, mix(C_SIDING_CHAR, C_CONC_MID, .45), trimBand * .75);
+        }
+
+        // Concrete foundation plinth (基礎, bottom 0.48 m) + crisp water-drip flashing (水切り)
+        float foundMask = 1. - smoothstep(.46 - fwWall.y, .50 + fwWall.y, vy);
+        vec3 foundCol = C_FOUNDATION * mix(.88, 1.0, smoothstep(0., .28, vy));
+        albedo = mix(wallCol, foundCol, foundMask);
+        float dripLine = smoothstep(.44 - fwWall.y, .48 + fwWall.y, vy) * (1. - smoothstep(.50 - fwWall.y, .55 + fwWall.y, vy));
+        ao *= 1. - .15 * dripLine * (1. - smoothstep(.20, .60, fwWall.y / .12));
+
+        // Story grid checked strictly against ACTUAL eave height (eave = H - rh * 0.5)
+        float storyH = 2.65;
+        float yRel = vy - .48;
+        float fi = floor(max(0., yRel) / storyH);
+        float fyM = mod(max(0., yRel), storyH);
+
+        // Optional 2F recessed balcony (ベランダ) on sunny front long facade (~38% of 2F+ modern BoxBuilding houses)
+        bool hasBalcony = vAux.w < 60. && isLongFace && nLoc.z > .5 && fract(seed * 89.31) < .38 && eave >= 5.25;
+        float balHalfW = min(max(vAux.w - .65, 0.), 2.15);
+        float balTop = min(2.04, eave - (.48 + storyH) - .30);
+        float balMask = 0.;
+        if (hasBalcony && balHalfW > .95 && balTop > 1.70 && abs(fi - 1.) < .5) {
+          float balX = smoothstep(-balHalfW - fwWall.x, -balHalfW + fwWall.x, vAux.x)
+                     * (1. - smoothstep(balHalfW - fwWall.x, balHalfW + fwWall.x, vAux.x));
+          float balY = smoothstep(.02 - fwWall.y, .08 + fwWall.y, fyM)
+                     * (1. - smoothstep(balTop - .06 - fwWall.y, balTop + fwWall.y, fyM));
+          balMask = balX * balY;
+          if (balMask > .001) {
+            float wallPanel = 1. - smoothstep(1.08 - fwWall.y, 1.14 + fwWall.y, fyM);
+            float coping = smoothstep(1.06 - fwWall.y, 1.10 + fwWall.y, fyM)
+                         * (1. - smoothstep(1.14 - fwWall.y, 1.19 + fwWall.y, fyM));
+            vec3 panelCol = mix(baseWall, r3 > .5 ? C_SIDING_CHAR : C_SIDING_IVORY, .26);
+            vec3 alcoveGlass = C_WIN_DAY * .85 + mix(uHorizon, uMid, .45) * (.025 * skyHint);
+            float awakeB = step(.16, fract(seed * 5.31));
+            float litB = step(hash12(vec2(3.7, 1.3) + seed * 31.3), max(uLit, .22) * .45 * awakeB);
+            float alcoveCov = balMask * (1. - wallPanel) * (1. - coping);
+            if (uCity > .02 && litB > .5 && alcoveCov > .30) {
+              alcoveGlass = mix(alcoveGlass, C_WIN_WARM, smoothstep(.05, .40, uCity));
+              signedEmit = litB * alcoveCov * .88 * nightOn;
+            }
+            vec3 balCol = mix(alcoveGlass, panelCol, wallPanel);
+            balCol = mix(balCol, C_CONC_LIGHT * .85, coping * (1. - smoothstep(.18, .55, fwWall.y / .12)));
+            albedo = mix(albedo, balCol, balMask);
+            ao *= mix(1., mix(.50, .94, wallPanel), balMask);
+          }
+        }
+
+        // Japanese horizontal sliding windows (引き違い窓): ~1.54 m wide x 1.08 m tall with satin aluminum sash + center mullion
+        if (vy >= .48 && balMask < .5) {
+          float bayW = 2.90;
+          float gx = vWall.x / bayW;
+          float bxId = floor(gx);
+          float fx = fract(gx);
+          float fwx = fwWall.x / bayW;
+          float fwy = fwWall.y / storyH;
+          float tinyX = smoothstep(.18, .48, fwx);
+          float tinyY = smoothstep(.18, .48, fwy);
+          vec2 bayId = vec2(bxId, fi);
+          float bayRand = hash12(bayId + seed * 7.3);
+
+          // Patio full-height sliding window (掃き出し窓) on select 1F long-facade bays; standard horizontal sliding elsewhere
+          bool isPatio = isLongFace && fi < .5 && fract(bayRand * 19.7) < .24;
+          float wHalf = isLongFace ? .265 : .205; // 1.54 m wide on long facade, 1.19 m wide on narrow side wall
+          float yLo = isPatio ? .22 : .70;
+          float yHi = isPatio ? 1.80 : (isLongFace ? 1.78 : 1.66);
+          float winHeadAbs = .48 + fi * storyH + yHi;
+          float fitsUnderEave = step(winHeadAbs + .35, eave);
+
+          float wx = smoothstep((.5 - wHalf) - fwx, (.5 - wHalf) + fwx, fx)
+                   * (1. - smoothstep((.5 + wHalf) - fwx, (.5 + wHalf) + fwx, fx));
+          float wy = smoothstep(yLo - fwWall.y, yLo + fwWall.y, fyM)
+                   * (1. - smoothstep(yHi - fwWall.y, yHi + fwWall.y, fyM));
+          float bayProb = isLongFace ? .48 : .26;
+          float bayHasWin = step(1. - bayProb, bayRand);
+          float winAvgX = isLongFace ? .52 : .40;
+          float winAvgY = isLongFace ? .41 : .36;
+          float winMask = mix(wx, winAvgX, tinyX) * mix(wy, winAvgY, tinyY)
+                        * mix(bayHasWin, bayProb, max(tinyX, tinyY))
+                        * fitsUnderEave * cornerKeep * (1. - balMask);
+
+          if (winMask > .001) {
+            float winNormY = clamp((fyM - yLo) / max(yHi - yLo, .01), 0., 1.);
+            float fwWinY = fwWall.y / max(yHi - yLo, .5);
+            float sashW = .026; // ~0.075 m light aluminum sash frame
+            float sashH = .065;
+            float borderX = (1. - smoothstep((.5 - wHalf + sashW) - fwx, (.5 - wHalf + sashW) + fwx, fx))
+                          + smoothstep((.5 + wHalf - sashW) - fwx, (.5 + wHalf - sashW) + fwx, fx);
+            float borderY = (1. - smoothstep(sashH - fwWinY, sashH + fwWinY, winNormY))
+                          + smoothstep((1. - sashH) - fwWinY, (1. - sashH) + fwWinY, winNormY);
+            float mull = (1. - smoothstep(.016 - fwx, .016 + fwx, abs(fx - .5))) * (1. - tinyX);
+            float frameCov = clamp(max(max(borderX, borderY) * (1. - max(tinyX, tinyY)), mull), 0., 1.);
+
+            vec3 sashCol = r1 >= .84 && r2 <= .52
+              ? C_CONC_DARK * 1.18
+              : mix(C_CONC_LIGHT, C_SIDING_GREIGE, .40);
+            float paneJitter = .88 + .24 * hash12(bayId + seed * 19.3);
+            vec3 dayGlass = C_WIN_DAY * paneJitter + mix(uHorizon, uMid, .45) * (.048 * skyHint);
+
+            float awake = step(.16, fract(seed * 5.31));
+            float rate = max(uLit, .22) * .46 * awake;
+            float lod = clamp(log2(max(fw * .45, 1.)), 0., 3.);
+            vec2 k0 = vec2(exp2(floor(lod)), 1.);
+            float litRoom = step(hash12(floor(bayId / k0) * vec2(1.7, 3.1) + seed * 31.3), rate);
+            vec3 glassCol = dayGlass;
+            float glassCov = winMask * (1. - frameCov);
+            if (uCity > .02 && litRoom > .5 && (glassCov > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
+              glassCol = mix(dayGlass, C_WIN_WARM, smoothstep(.05, .40, uCity));
+              signedEmit = litRoom * glassCov * .95 * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
+            }
+
+            vec3 winFinal = mix(glassCol, sashCol, frameCov);
+            albedo = mix(albedo, winFinal, winMask);
+            ao *= mix(1., mix(winNormY > .74 ? .52 : .64, .88, frameCov), winMask);
+          }
         }
       } else {
-        // Standard floors: crisp recessed 2x3 voxel window pockets (1.0 m x 1.5 m)
-        bool inWinX = bx >= 1. && bx <= 2.5;
-        bool inWinY = by >= 2. && by <= 4.5;
-        float topClear = step((bayId.y + 1.) * floorCells * ${VOXEL_FACADE_STEP.toFixed(2)}, H - .35);
-        float winExists = topClear * step(.5, vy);
-        if (wooden) {
-          // Machiya upper floor: plaster/juraku infill with vertical timber pillars + selective windows
-          if (bx < .5) albedo = C_WOOD_AGED;
-          winExists *= step(.34, hash12(bayId + seed * 7.3));
-        }
+        // Urban concrete / apartment / shop / office / hotel facades (with directional fw anti-aliasing)
+        albedo = baseWall * mix(.86, 1.05, hNorm);
 
-        if (inWinX && inWinY && winExists > .5) {
-          // Recessed voxel window pocket: deep lintel shadow at top row (by == 4), dark reflective glass by day
-          ao *= by >= 3.5 ? .45 : .58;
-          float paneJitter = .88 + .24 * hash12(bayId + seed * 19.3);
-          vec3 dayGlass = C_WIN_DAY * paneJitter;
-          // Crisp sky tint on upper glass voxels by day
-          float skyHint = smoothstep(-.1, .5, uSunDir.y) * (1. - uCity);
-          dayGlass += mix(uHorizon, uMid, .45) * (.045 * skyHint);
+        float bayW = abs(use - 2.) < .5 ? 3.0 : 2.5;
+        float floorH = (abs(use - 4.) < .5 || H > 26.) ? 3.5 : 3.0;
+        vec2 g = vec2(vWall.x / bayW, max(0., vy) / floorH);
+        vec2 bayId = floor(g);
+        vec2 f = fract(g);
+        vec2 fwB = fwWall / vec2(bayW, floorH);
+        float tinyX = smoothstep(.18, .48, fwB.x);
+        float tinyY = smoothstep(.18, .48, fwB.y);
 
-          // Night window glow modulated by uCity & uLit (via shadeVoxelSurface signedEmit)
-          float awake = step(.16, fract(seed * 5.31));
-          float urbanTall = smoothstep(14., 38., H);
-          float effLit = max(uLit, .22);
-          float rate = effLit * (wooden ? .46 : (.54 + .20 * urbanTall)) * (use == 4. ? 1.15 : 1.) * awake;
-          // Multi-scale window-cluster LOD so distant skylines sparkle cleanly without shimmer
-          float lod = clamp(log2(max(fw * .45, 1.)), 0., 3.);
-          vec2 k0 = vec2(exp2(floor(lod)), 1.);
-          float litRoom = step(hash12(floor(bayId / k0) * vec2(1.7, 3.1) + seed * 31.3), rate);
-          float coolOffice = (!wooden && (use == 4. || urbanTall > .5) && hash12(bayId + seed * 4.7) > .52) ? 1. : 0.;
-          vec3 glowCol = mix(C_WIN_WARM, vec3(.95, .86, .74), coolOffice * .68);
-          float nightBlend = smoothstep(.05, .40, uCity) * litRoom;
-          albedo = mix(dayGlass, glowCol, nightBlend);
-          signedEmit = litRoom * (wooden ? .98 : 1.05);
+        // Strictly restrict commercial storefronts to shop (3), hotel (5), or tall unknown urban buildings (>= 12 m)
+        // NEVER USAGE.house (1) or USAGE.apartment (2)!
+        bool isShopOrHotel = abs(use - 3.) < .5 || abs(use - 5.) < .5;
+        bool isUnknownTall = use < .5 && H >= 12.;
+        bool commercialFront = !isHouseUse && abs(use - 2.) > .5 && (isShopOrHotel || (isUnknownTall && fract(seed * 11.37) > .42));
+
+        // Anti-aliased horizontal concrete floor spandrel line
+        float slabLine = (1. - smoothstep(.07 - fwB.y, .13 + fwB.y, f.y)) * step(1.5, vy) * (1. - tinyY);
+        albedo = mix(albedo, mix(albedo, C_CONC_DARK, .24), slabLine);
+        ao *= 1. - .10 * slabLine;
+
+        bool isGroundFloor = vy >= 0. && vy < floorH;
+        if (commercialFront && isGroundFloor) {
+          float awningMask = smoothstep(.80 - fwB.y, .84 + fwB.y, f.y) * (1. - tinyY);
+          float shopX = smoothstep(.12 - fwB.x, .12 + fwB.x, f.x) * (1. - smoothstep(.88 - fwB.x, .88 + fwB.x, f.x));
+          float shopY = smoothstep(.14 - fwB.y, .14 + fwB.y, f.y) * (1. - smoothstep(.80 - fwB.y, .80 + fwB.y, f.y));
+          float shopGlass = mix(shopX, .74, tinyX) * mix(shopY, .62, tinyY);
+
+          vec3 shopFrame = mix(C_CONC_DARK, C_WOOD_AGED, .15);
+          albedo = mix(shopFrame, r3 > .5 ? C_WOOD_CEDAR : C_CONC_DARK, awningMask);
+          ao *= mix(.92, .74, awningMask);
+          if (shopGlass > .001) {
+            float shopOn = step(.22, fract(seed * 17.7 + bayId.x * .13));
+            vec3 glassCol = C_WIN_DAY + mix(uHorizon, uMid, .45) * (.04 * skyHint);
+            if (uCity > .02 && shopOn > .5 && (shopGlass > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
+              glassCol = mix(glassCol, C_WIN_WARM, smoothstep(.05, .40, uCity));
+              signedEmit = shopOn * shopGlass * 1.10 * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
+            }
+            albedo = mix(albedo, glassCol, shopGlass);
+            ao *= mix(1., f.y > .64 ? .48 : .60, shopGlass);
+          }
+        } else {
+          float wx = smoothstep(.18 - fwB.x, .18 + fwB.x, f.x) * (1. - smoothstep(.82 - fwB.x, .82 + fwB.x, f.x));
+          float wy = smoothstep(.30 - fwB.y, .30 + fwB.y, f.y) * (1. - smoothstep(.84 - fwB.y, .84 + fwB.y, f.y));
+          float valid = mix(step(0., bayId.y) * step((bayId.y + 1.) * floorH, H - .35), step(1.0, vy) * step(vy, H - .55), tinyY) * step(.45, vy);
+          float winMask = mix(wx, .62, tinyX) * mix(wy, .52, tinyY) * valid;
+
+          if (winMask > .001) {
+            float paneJitter = .88 + .24 * hash12(bayId + seed * 19.3);
+            vec3 dayGlass = C_WIN_DAY * paneJitter + mix(uHorizon, uMid, .45) * (.045 * skyHint);
+
+            float awake = step(.16, fract(seed * 5.31));
+            float urbanTall = smoothstep(14., 38., H);
+            float effLit = max(uLit, .22);
+            float rate = effLit * (.54 + .20 * urbanTall) * (abs(use - 4.) < .5 ? 1.15 : 1.) * awake;
+            float lod = clamp(log2(max(fw * .45, 1.)), 0., 3.);
+            vec2 k0 = vec2(exp2(floor(lod)), 1.);
+            float litRoom = step(hash12(floor(bayId / k0) * vec2(1.7, 3.1) + seed * 31.3), rate);
+            float coolOffice = ((abs(use - 4.) < .5 || urbanTall > .5) && hash12(bayId + seed * 4.7) > .52) ? 1. : 0.;
+            vec3 glowCol = mix(C_WIN_WARM, vec3(.95, .86, .74), coolOffice * .68);
+            vec3 glassCol = dayGlass;
+            if (uCity > .02 && litRoom > .5 && (winMask > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
+              glassCol = mix(dayGlass, glowCol, smoothstep(.05, .40, uCity));
+              signedEmit = litRoom * winMask * 1.05 * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
+            }
+            albedo = mix(albedo, glassCol, winMask);
+            ao *= mix(1., f.y > .68 ? .46 : .58, winMask);
+          }
         }
       }
     }
@@ -828,7 +1321,7 @@ export const VOXEL_BUILDING_FS = /* glsl */ `
     // Campus focus highlight (exact match with buildings.ts)
     if (campus > 0.) {
       albedo = mix(albedo, vec3(.62, .66, .66), campus * .55);
-      float roofline = smoothstep(H - 1.2, H - .2, vWall.y) * (role < .5 ? 1. : 0.);
+      float roofline = smoothstep(H - 1.2, H - .2, vAux.z) * (role < .5 ? 1. : 0.);
       if (roofline > .25) {
         albedo = vec3(.39, .86, .90);
         signedEmit = -(1.2 + 1.5 * uCity) * campus;
@@ -841,7 +1334,7 @@ export const VOXEL_BUILDING_FS = /* glsl */ `
       signedEmit *= mix(1.0, .42, smoothstep(420., 2600., camDist));
     }
 
-    vec3 col = shadeVoxelSurface(albedo, vWorld, n, nLoc, voxelUv, ao, signedEmit, sh, fw, fwv);
+    vec3 col = shadeVoxelSurface(albedo, vWorld, n, nLoc, shadeUv, ao, signedEmit, sh, shadeFw, shadeFwv);
     gl_FragColor = vec4(col, 1.);
   }
 `;
@@ -1533,14 +2026,41 @@ export function* buildVoxelCitySteps(
       }
     }
     const tileList = Array.from(tiles.values());
+    const appendNonRedundantFlatDetails = (src: DetailList, dst: DetailList) => {
+      for (let i = 0; i < src.count; i++) {
+        const o3 = i * 3;
+        const o4 = i * 4;
+        const part = src.meta[o4 + 2];
+        const sx = src.size[o3];
+        const sy = src.size[o3 + 1];
+        const sz = src.size[o3 + 2];
+        // Skip parts already built into createVoxelFlatShape (perimeter parapets, penthouses, low AC units & ducts)
+        if (part === PART.housing || part === PART.duct) continue;
+        if (part === PART.structure && Math.min(sx, sz) < 0.35) continue;
+        if (part === PART.unit && sy < 1.2) continue;
+        dst.push(
+          src.center[o3], src.center[o3 + 1], src.center[o3 + 2],
+          sx, sy, sz,
+          src.rot[i],
+          src.meta[o4], src.meta[o4 + 1], part, src.meta[o4 + 3],
+          src.base[i],
+        );
+      }
+    };
     const modelDetails = (t: Tile) => {
       const lists = { near: new DetailList(), mid: new DetailList() };
+      const flatTmp = { near: new DetailList(), mid: new DetailList() };
       for (const { b, y, seed } of t.flat) {
+        // Keep low-rise detached houses free of apartment concrete balconies & commercial rooftop clutter
+        if ((b.kind >> 2) === USAGE.house && b.h <= 10.5) continue;
         const { lift, inset } = separation(seed);
         const qb = { ...b, angle: quantizeBuildingAngle(b.angle) };
-        boxDetails(lists, qb, Math.max(1, b.w - 2 * inset), Math.max(1, b.d - 2 * inset), b.h + lift, y, seed);
+        boxDetails(flatTmp, qb, Math.max(1, b.w - 2 * inset), Math.max(1, b.d - 2 * inset), b.h + lift, y, seed);
       }
+      appendNonRedundantFlatDetails(flatTmp.near, lists.near);
+      appendNonRedundantFlatDetails(flatTmp.mid, lists.mid);
       for (const { p, y, seed } of t.polys) {
+        if ((p.kind >> 2) === USAGE.house && p.h <= 10.5) continue;
         polyDetails(lists, p.ring, p.kind, p.h + separation(seed).lift, y, seed);
       }
       const makeMesh = (list: DetailList) => {

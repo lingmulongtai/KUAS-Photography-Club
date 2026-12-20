@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
+import { CM } from '../src/scripts/hero/campus-architecture.ts';
 import { createEnv } from '../src/scripts/hero/env.ts';
 import { finishSteps } from '../src/scripts/hero/task-yield.ts';
 import { voxelMeshToGeometry } from '../src/scripts/hero/voxel/voxel-mesher.ts';
@@ -127,12 +129,24 @@ test('tools/voxelize-landmarks.mjs encodeVxm / decodeVxm lossless round-trip and
   assertValidRawVoxelMesh(fromJson, 'sample JSON');
 });
 
-test('all 5 sculpted Kyoto hero landmarks have orthogonal normals, realistic dimensions and key features', () => {
-  // 1. Kyoto Tower (131 m, night windows + alwaysLit red beacon)
+test('all 5 sculpted Kyoto hero landmarks have orthogonal normals, realistic dimensions, skirts and key features', () => {
+  // 1. Kyoto Tower (131 m above ground + -3 m foundation skirt, centered spire, night windows + alwaysLit red beacon)
   const tower = buildVoxelKyotoTower(0.6);
   assertValidRawVoxelMesh(tower, 'Kyoto Tower');
-  const towerH = tower.bounds.max[1] - tower.bounds.min[1];
-  assert.ok(towerH >= 129 && towerH <= 133, `Kyoto Tower height expected ~131 m, got ${towerH}`);
+  assert.ok(tower.bounds.min[1] <= -2.5, `Kyoto Tower should have -3 m foundation skirt, got minY=${tower.bounds.min[1]}`);
+  assert.ok(tower.bounds.max[1] >= 129.5 && tower.bounds.max[1] <= 132.5, `Kyoto Tower summit expected ~131 m, got ${tower.bounds.max[1]}`);
+  // Verify upper spire (>125 m) stays centered on x=0, z=0 with zero leaning jog
+  let spireMinX = Infinity, spireMaxX = -Infinity, spireMinZ = Infinity, spireMaxZ = -Infinity;
+  for (let i = 0; i < tower.positions.length; i += 3) {
+    if (tower.positions[i + 1] > 126) {
+      spireMinX = Math.min(spireMinX, tower.positions[i]);
+      spireMaxX = Math.max(spireMaxX, tower.positions[i]);
+      spireMinZ = Math.min(spireMinZ, tower.positions[i + 2]);
+      spireMaxZ = Math.max(spireMaxZ, tower.positions[i + 2]);
+    }
+  }
+  assert.ok(Math.abs((spireMinX + spireMaxX) * 0.5) < 0.05, 'Kyoto Tower spire must be centered in X');
+  assert.ok(Math.abs((spireMinZ + spireMaxZ) * 0.5) < 0.05, 'Kyoto Tower spire must be centered in Z');
   let towerNightEmit = 0;
   let towerAlwaysLit = 0;
   for (let i = 0; i < tower.voxels.length; i += 4) {
@@ -142,41 +156,41 @@ test('all 5 sculpted Kyoto hero landmarks have orthogonal normals, realistic dim
   assert.ok(towerNightEmit > 100, `expected glowing hotel/deck windows, got ${towerNightEmit}`);
   assert.ok(towerAlwaysLit >= 4, `expected alwaysLit aviation beacon, got ${towerAlwaysLit}`);
 
-  // 2. Heian Shrine Great Torii (24 m height x 33.9 m kasagi, open flyable archway)
+  // 2. Heian Shrine Great Torii (24 m height x 33.9 m kasagi + -3 m skirt, open flyable archway)
   const torii = buildVoxelHeianTorii(0.5);
   assertValidRawVoxelMesh(torii, 'Heian Torii');
   const toriiW = torii.bounds.max[0] - torii.bounds.min[0];
-  const toriiH = torii.bounds.max[1] - torii.bounds.min[1];
   assert.ok(toriiW >= 32.5 && toriiW <= 36.5, `Heian Torii width expected ~34 m, got ${toriiW}`);
-  assert.ok(toriiH >= 23 && toriiH <= 26, `Heian Torii height expected ~24.5 m, got ${toriiH}`);
+  assert.ok(torii.bounds.min[1] <= -2.5, `Heian Torii should have -3 m ground skirt, got minY=${torii.bounds.min[1]}`);
+  assert.ok(torii.bounds.max[1] >= 23 && torii.bounds.max[1] <= 26.5, `Heian Torii height expected ~24.5 m, got ${torii.bounds.max[1]}`);
   const toriiGeo = voxelMeshToGeometry(torii);
   const toriiMesh = new THREE.Mesh(toriiGeo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
   const archRay = new THREE.Raycaster(new THREE.Vector3(0, 8, -10), new THREE.Vector3(0, 0, 1), 0, 20);
   assert.equal(archRay.intersectObject(toriiMesh).length, 0, 'Heian Torii central archway must remain completely open');
   toriiGeo.dispose();
 
-  // 3. Kinkaku-ji (Golden Pavilion)
+  // 3. Kinkaku-ji (Golden Pavilion + -2.5 m pond footing skirt)
   const kinkaku = buildVoxelKinkakuji(0.4);
   assertValidRawVoxelMesh(kinkaku, 'Kinkaku-ji');
-  const kinkakuH = kinkaku.bounds.max[1] - kinkaku.bounds.min[1];
-  assert.ok(kinkakuH >= 13 && kinkakuH <= 17, `Kinkaku-ji height expected ~14-15 m, got ${kinkakuH}`);
+  assert.ok(kinkaku.bounds.min[1] <= -2.0, `Kinkaku-ji should have -2.5 m pond skirt, got minY=${kinkaku.bounds.min[1]}`);
+  assert.ok(kinkaku.bounds.max[1] >= 12.8 && kinkaku.bounds.max[1] <= 15.0, `Kinkaku-ji summit expected ~13.5-14.4 m, got ${kinkaku.bounds.max[1]}`);
 
-  // 4. Five-Story Pagodas (Toji 54.8 m & Yasaka 46 m)
+  // 4. Five-Story Pagodas (Toji 54.8 m & Yasaka 46 m + -6 m hillside foundation skirt)
   const toji = buildVoxelPagoda({ storeys: 5, baseWidth: 9.5, topWidth: 6.6, height: 54.8, spireHeight: 12 });
   assertValidRawVoxelMesh(toji, 'Toji Pagoda');
-  const tojiH = toji.bounds.max[1] - toji.bounds.min[1];
-  assert.ok(tojiH >= 53.5 && tojiH <= 56.5, `Toji height expected ~54.8 m, got ${tojiH}`);
+  assert.ok(toji.bounds.min[1] <= -5.5, `Toji Pagoda should have -6 m skirt, got minY=${toji.bounds.min[1]}`);
+  assert.ok(toji.bounds.max[1] >= 53.5 && toji.bounds.max[1] <= 56.5, `Toji summit expected ~54.8 m, got ${toji.bounds.max[1]}`);
 
   const yasaka = buildVoxelPagoda({ storeys: 5, baseWidth: 6.4, topWidth: 4.6, height: 46, spireHeight: 9.5 });
   assertValidRawVoxelMesh(yasaka, 'Yasaka Pagoda');
-  const yasakaH = yasaka.bounds.max[1] - yasaka.bounds.min[1];
-  assert.ok(yasakaH >= 44.5 && yasakaH <= 47.5, `Yasaka height expected ~46 m, got ${yasakaH}`);
+  assert.ok(yasaka.bounds.min[1] <= -5.5, `Yasaka Pagoda should have -6 m skirt, got minY=${yasaka.bounds.min[1]}`);
+  assert.ok(yasaka.bounds.max[1] >= 44.5 && yasaka.bounds.max[1] <= 47.5, `Yasaka summit expected ~46 m, got ${yasaka.bounds.max[1]}`);
 
-  // 5. Kiyomizu-dera Main Hall & Stage (open stilts + warm lantern glow)
+  // 5. Kiyomizu-dera Main Hall & Stage (-10 m cliff stilt skirt + open stilts + attached warm lanterns)
   const kiyomizu = buildVoxelKiyomizuHall(0.45);
   assertValidRawVoxelMesh(kiyomizu, 'Kiyomizu Hall');
-  const kiyoH = kiyomizu.bounds.max[1] - kiyomizu.bounds.min[1];
-  assert.ok(kiyoH >= 24 && kiyoH <= 28.5, `Kiyomizu height expected ~26 m, got ${kiyoH}`);
+  assert.ok(kiyomizu.bounds.min[1] <= -9.5, `Kiyomizu Hall should have -10 m cliff skirt, got minY=${kiyomizu.bounds.min[1]}`);
+  assert.ok(kiyomizu.bounds.max[1] >= 24 && kiyomizu.bounds.max[1] <= 28.5, `Kiyomizu summit expected ~26 m, got ${kiyomizu.bounds.max[1]}`);
   let lanternVerts = 0;
   for (let i = 0; i < kiyomizu.voxels.length; i += 4) {
     if (kiyomizu.voxels[i + 3] > 1.5) lanternVerts++;
@@ -249,6 +263,10 @@ test('opening landmarks, deferred landmarks, and campus voxel builders match dro
   extraBox.dispose();
   assert.ok(deferred.mesh instanceof THREE.Group);
   assert.ok(deferred.mesh.children.length >= 1);
+  assert.ok(deferred.positions['ninomaru-tozamurai'] instanceof THREE.Vector3, 'Nijo Castle Ninomaru present');
+  assert.ok(deferred.positions.eastOteGate instanceof THREE.Vector3, 'Nijo Castle Otemon present');
+  assert.ok(deferred.positions.southwestTurret instanceof THREE.Vector3, 'Nijo Castle southwest turret present');
+  assert.ok(rig.lightCount > opening.lights.length, 'deferred Kyoto compounds register warm VoxelPointLights');
   assert.equal(typeof deferred.setFadeStart, 'function');
   deferred.setFadeStart(4.5);
   for (const child of deferred.mesh.children) {
@@ -292,14 +310,48 @@ test('buildVoxelSacredLodSteps builds orthogonal near and far voxel LODs across 
     };
     sites.push(site);
 
-    // Check individual local near & far meshes directly for strict cardinal normals & height bounds
+    // Check individual local near & far meshes directly for strict cardinal normals & height parity
     const nearLocal = buildVoxelSacredLocal(site, 'full');
     const farLocal = buildVoxelSacredLocal(site, 'far');
     assertValidRawVoxelMesh(nearLocal, `sacred near ${name}`);
     assertValidRawVoxelMesh(farLocal, `sacred far ${name}`);
     assert.ok(nearLocal.bounds.min[1] < -1.5, `${name} near should have below-ground slope skirt`);
     assert.ok(nearLocal.bounds.max[1] > h * 0.85, `${name} near should reach target height`);
+    const heightDiff = Math.abs(farLocal.bounds.max[1] - nearLocal.bounds.max[1]) / nearLocal.bounds.max[1];
+    assert.ok(
+      heightDiff <= 0.15,
+      `${name} far LOD height (${farLocal.bounds.max[1].toFixed(2)}) must stay within 15% of near (${nearLocal.bounds.max[1].toFixed(2)})`,
+    );
     assert.ok(farLocal.triangleCount < nearLocal.triangleCount, `${name} far LOD should cut triangles`);
+    if (!isTorii) {
+      let hasSanctuaryGlow = false;
+      for (let i = 3; i < nearLocal.voxels.length; i += 4) {
+        if (nearLocal.voxels[i] >= 0.35 && nearLocal.voxels[i] <= 0.65) {
+          hasSanctuaryGlow = true;
+          break;
+        }
+      }
+      if (kind !== SACRED.gate || h >= 8.5) {
+        assert.ok(hasSanctuaryGlow, `${name} near should carry subtle nocturnal sanctuary glow`);
+      }
+    }
+  }
+
+  // Extra edge-case parity check: wide-low temple, small shrine, 3-story pagoda, small torii
+  for (const edge of [
+    { label: 'wide-low temple', w: 24, d: 16, h: 6.0, kind: SACRED.temple },
+    { label: 'small shrine', w: 4.5, d: 3.8, h: 4.5, kind: SACRED.shrine },
+    { label: '3-story pagoda', w: 6.5, d: 6.5, h: 16.0, kind: SACRED.pagoda },
+    { label: 'small torii', w: 3.5, d: 1.0, h: 3.8, kind: SACRED.torii },
+  ]) {
+    const rec = { x: 0, z: 0, angle: 0, seed: 0.4, ...edge };
+    const nearE = buildVoxelSacredLocal(rec, 'full');
+    const farE = buildVoxelSacredLocal(rec, 'far');
+    const ratio = Math.abs(farE.bounds.max[1] - nearE.bounds.max[1]) / nearE.bounds.max[1];
+    assert.ok(
+      ratio <= 0.15,
+      `${edge.label}: farH=${farE.bounds.max[1].toFixed(2)} vs nearH=${nearE.bounds.max[1].toFixed(2)} (${(ratio * 100).toFixed(1)}%)`,
+    );
   }
 
   const lod = finishSteps(buildVoxelSacredLodSteps(sites, ground, env, rig));
@@ -335,7 +387,7 @@ test('buildVoxelSacredLodSteps builds orthogonal near and far voxel LODs across 
   assert.equal(lod.group.children.length, 0);
 });
 
-test('voxelizeThreeObject separates Kyoto Station plaza, architectural facades, and translucent atrium matrix', () => {
+test('voxelizeThreeObject skips Kyoto Station plaza slab while preserving facades and translucent atrium matrix', () => {
   const env = createEnv();
   const rig = new VoxelLightRig();
 
@@ -395,18 +447,14 @@ test('voxelizeThreeObject separates Kyoto Station plaza, architectural facades, 
   const src = new THREE.Mesh(geo, [matDistrict, matPlazaGreen, matAtrium]);
   src.name = 'station';
   const voxelGroup = voxelizeThreeObject(src, env, rig, 1.0, { name: 'voxel-kyoto-station-test' });
-  assert.equal(voxelGroup.children.length, 3, 'should split into plaza, facade, and atrium meshes');
+  assert.equal(voxelGroup.children.length, 2, 'should skip plaza slab and output facade + atrium meshes only');
 
   const plazaMesh = voxelGroup.children.find((m) => m.name === 'voxel-station');
   const facadeMesh = voxelGroup.children.find((m) => m.name === 'voxel-station-facade');
   const atriumMesh = voxelGroup.children.find((m) => m.name === 'voxel-station-atrium');
-  assert.ok(plazaMesh instanceof THREE.Mesh, 'plaza mesh created');
+  assert.equal(plazaMesh, undefined, 'plaza mesh must be skipped so roads/crosswalks/props remain unburied');
   assert.ok(facadeMesh instanceof THREE.Mesh, 'facade mesh created');
   assert.ok(atriumMesh instanceof THREE.Mesh, 'atrium mesh created');
-
-  // Plaza green planter retains lush green RGB (not grey sidewalk)
-  const pCol = plazaMesh.geometry.getAttribute('aColor');
-  assert.ok(pCol.getY(0) > pCol.getX(0) && pCol.getY(0) > pCol.getZ(0), 'uPlaza=3 should be green');
 
   // Facade uses dedicated window shader and casts shadows
   assert.equal(facadeMesh.material.customProgramCacheKey(), 'voxel-station-facade');
@@ -417,7 +465,7 @@ test('voxelizeThreeObject separates Kyoto Station plaza, architectural facades, 
   assert.equal(atriumMesh.material.transparent, true);
   assert.equal(atriumMesh.layers.isEnabled(1), false, 'atrium glazing should not cast solid shadow');
 
-  for (const m of [plazaMesh, facadeMesh, atriumMesh]) {
+  for (const m of [facadeMesh, atriumMesh]) {
     assertStrictCardinalNormals(m.geometry.getAttribute('normal').array, m.name);
     m.geometry.dispose();
     m.material.dispose();
@@ -429,4 +477,112 @@ test('voxelizeThreeObject separates Kyoto Station plaza, architectural facades, 
   matDistrict.dispose();
   matPlazaGreen.dispose();
   matAtrium.dispose();
+});
+
+test('voxelizeParts preserves exterior trim & roofs over backing walls and Kameoka aMat / Osaka aStyle filters work', () => {
+  // 1. Exterior vermilion pillar & dark roof must overwrite plain white backing wall (preferLater + priority)
+  const wallGeo = new THREE.BoxGeometry(6, 4, 2);
+  wallGeo.translate(0, 2, 0);
+  const pillarGeo = new THREE.BoxGeometry(0.4, 4, 0.4);
+  pillarGeo.translate(0, 2, 1.0);
+  const roofGeo = new THREE.BoxGeometry(7, 0.4, 3);
+  roofGeo.translate(0, 4.0, 0);
+  const combined = voxelizeParts(
+    [
+      { geo: wallGeo, color: [0.58, 0.55, 0.45], glow: 0.12 },
+      { geo: pillarGeo, color: [0.55, 0.065, 0.025], glow: 0.6 },
+      { geo: roofGeo, color: [0.055, 0.06, 0.056], glow: 0.2 },
+    ],
+    0.5,
+  );
+  wallGeo.dispose();
+  pillarGeo.dispose();
+  roofGeo.dispose();
+  assertValidRawVoxelMesh(combined, 'trim preservation');
+  let sawVermilion = false;
+  let sawDarkRoofTop = false;
+  for (let i = 0; i < combined.colors.length; i += 3) {
+    const r = combined.colors[i], g = combined.colors[i + 1], b = combined.colors[i + 2];
+    if (r > 0.35 && g < 0.15) sawVermilion = true;
+    if (combined.positions[i + 1] > 3.9 && r < 0.15 && g < 0.15 && b < 0.15) sawDarkRoofTop = true;
+  }
+  assert.ok(sawVermilion, 'vermilion pillar must overwrite white backing wall');
+  assert.ok(sawDarkRoofTop, 'dark roof must not be overwritten by low-glow vermilion beam');
+
+  // 2. Kameoka Campus aMat attribute maps brick/glass colors (not flat grey) and skips flat sportsGround sheets
+  const env = createEnv();
+  const rig = new VoxelLightRig();
+  const brickBox = new THREE.BoxGeometry(6, 8, 6).toNonIndexed();
+  brickBox.translate(0, 4, 0);
+  const fieldGeo = new THREE.BoxGeometry(30, 0.1, 30).toNonIndexed();
+  fieldGeo.translate(40, 0.05, 0);
+  const nBrick = brickBox.getAttribute('position').count;
+  const nField = fieldGeo.getAttribute('position').count;
+  const posAll = new Float32Array((nBrick + nField) * 3);
+  posAll.set(brickBox.getAttribute('position').array, 0);
+  posAll.set(fieldGeo.getAttribute('position').array, nBrick * 3);
+  const aMat = new Float32Array(nBrick + nField);
+  aMat.fill(CM.brick, 0, nBrick);
+  aMat.fill(CM.sportsGround, nBrick);
+  const campusGeo = new THREE.BufferGeometry();
+  campusGeo.setAttribute('position', new THREE.BufferAttribute(posAll, 3));
+  campusGeo.setAttribute('aMat', new THREE.BufferAttribute(aMat, 1));
+  const campusMesh = new THREE.Mesh(campusGeo, new THREE.ShaderMaterial());
+  campusMesh.name = 'kameoka';
+  const voxCampus = voxelizeThreeObject(campusMesh, env, rig, 0.8);
+  assert.equal(voxCampus.children.length, 1);
+  const vc = voxCampus.children[0];
+  vc.geometry.computeBoundingBox();
+  assert.ok(vc.geometry.boundingBox.max.x < 15, 'flat CM.sportsGround field must be skipped');
+  const vcCol = vc.geometry.getAttribute('aColor');
+  assert.ok(vcCol.getX(0) > vcCol.getY(0) * 1.5, 'CM.brick should produce warm Kyoto brick RGB, not flat grey');
+  vc.geometry.dispose();
+  vc.material.dispose();
+  brickBox.dispose();
+  fieldGeo.dispose();
+  campusGeo.dispose();
+  campusMesh.material.dispose();
+
+  // 3. Osaka/Nara aStyle === 5 water triangles are filtered out before voxelizing
+  const landBox = new THREE.BoxGeometry(6, 6, 6).toNonIndexed();
+  landBox.translate(0, 3, 0);
+  const waterBox = new THREE.BoxGeometry(20, 0.2, 20).toNonIndexed();
+  waterBox.translate(30, 0.1, 0);
+  const nLand = landBox.getAttribute('position').count;
+  const nWater = waterBox.getAttribute('position').count;
+  const osakaPos = new Float32Array((nLand + nWater) * 3);
+  osakaPos.set(landBox.getAttribute('position').array, 0);
+  osakaPos.set(waterBox.getAttribute('position').array, nLand * 3);
+  const osakaCol = new Float32Array((nLand + nWater) * 3);
+  for (let i = 0; i < nLand; i++) { osakaCol[i * 3] = 0.7; osakaCol[i * 3 + 1] = 0.2; osakaCol[i * 3 + 2] = 0.1; }
+  for (let i = nLand; i < nLand + nWater; i++) { osakaCol[i * 3] = 0.1; osakaCol[i * 3 + 1] = 0.3; osakaCol[i * 3 + 2] = 0.8; }
+  const osakaStyle = new Float32Array(nLand + nWater);
+  osakaStyle.fill(4, 0, nLand);
+  osakaStyle.fill(5, nLand);
+  const osakaGeo = new THREE.BufferGeometry();
+  osakaGeo.setAttribute('position', new THREE.BufferAttribute(osakaPos, 3));
+  osakaGeo.setAttribute('aColor', new THREE.BufferAttribute(osakaCol, 3));
+  osakaGeo.setAttribute('aStyle', new THREE.BufferAttribute(osakaStyle, 1));
+  const osakaMesh = new THREE.Mesh(osakaGeo, new THREE.ShaderMaterial());
+  osakaMesh.name = 'osaka-usj-meshes';
+  const voxOsaka = voxelizeThreeObject(osakaMesh, env, rig, 1.0);
+  assert.equal(voxOsaka.children.length, 1);
+  const vo = voxOsaka.children[0];
+  vo.geometry.computeBoundingBox();
+  assert.ok(vo.geometry.boundingBox.max.x < 10, 'aStyle === 5 water lagoon must be filtered out');
+  vo.geometry.dispose();
+  vo.material.dispose();
+  landBox.dispose();
+  waterBox.dispose();
+  osakaGeo.dispose();
+  osakaMesh.material.dispose();
+
+  // 4. Verify scene.ts wires landmark overlap fixes cleanly without static voxel imports
+  const sceneSrc = readFileSync(new URL('../src/scripts/hero/scene.ts', import.meta.url), 'utf8');
+  assert.ok(!/from\s+['"]\.\/voxel\//.test(sceneSrc), 'scene.ts must never statically import voxel modules');
+  assert.ok(sceneSrc.includes('inHeianCompound'), 'scene.ts excludes Heian compound corridor overlaps');
+  assert.ok(sceneSrc.includes('inKyotoStationStrayBox'), 'scene.ts excludes stray Kyoto Station boxes');
+  assert.ok(sceneSrc.includes('polyOverlapsFn'), 'scene.ts checks polygon vertices & midpoints against sacred/catalog footprints');
+  assert.ok(sceneSrc.includes('s.x >= -1270'), 'scene.ts Nijo sacred exclusion covers southwestTurret');
+  assert.ok(sceneSrc.includes('(?:voxel-)?osaka-usj|(?:voxel-)?nara-heijo-palace'), 'scene.ts matches both smooth & voxel USJ/Heijo colliders');
 });

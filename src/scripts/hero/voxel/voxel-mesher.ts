@@ -32,17 +32,23 @@ export class VoxelPalette {
     return id;
   }
 
-  /** Intern a color+emit entry with optional quantization so Greedy Meshing merges adjacent tiles. */
-  intern(rgb: LinearRGB, emit = 0, alwaysLit = false, colorSteps = 24, emitSteps = 12): number {
-    const qr = Math.max(0, Math.min(colorSteps, Math.round(rgb[0] * colorSteps)));
-    const qg = Math.max(0, Math.min(colorSteps, Math.round(rgb[1] * colorSteps)));
-    const qb = Math.max(0, Math.min(colorSteps, Math.round(rgb[2] * colorSteps)));
+  /** Intern a color+emit entry with perceptual quantization so dark charcoal colors never shift hue while Greedy Meshing merges adjacent tiles. */
+  intern(rgb: LinearRGB, emit = 0, alwaysLit = false, colorSteps = 48, emitSteps = 12): number {
+    const q = (c: number) =>
+      Math.max(0, Math.min(colorSteps, Math.round(Math.sqrt(Math.max(0, Math.min(1, c))) * colorSteps)));
+    const qr = q(rgb[0]);
+    const qg = q(rgb[1]);
+    const qb = q(rgb[2]);
     const qe = Math.max(0, Math.round(emit * emitSteps));
     const key = `${qr},${qg},${qb},${qe},${alwaysLit ? 1 : 0}`;
     const existing = this.keyToId.get(key);
     if (existing !== undefined) return existing;
+    const inv = 1 / colorSteps;
+    const r = qr * inv;
+    const g = qg * inv;
+    const b = qb * inv;
     const id = this.add({
-      rgb: [qr / colorSteps, qg / colorSteps, qb / colorSteps],
+      rgb: [r * r, g * g, b * b],
       emit: qe / emitSteps,
       alwaysLit,
     });
@@ -752,9 +758,10 @@ export function voxelizeTriangles(
   voxelSize: number;
 } {
   const maxDim = options.maxDim ?? 256;
-  const colorSteps = options.colorSteps ?? 24;
+  const colorSteps = options.colorSteps ?? 48;
   const emitSteps = options.emitSteps ?? 12;
   const hollow = options.hollow ?? true;
+  const preferLater = options.preferLater ?? false;
 
   let minX = Infinity;
   let minY = Infinity;
@@ -810,8 +817,8 @@ export function voxelizeTriangles(
   const grid = new DenseVoxelGrid(nx, ny, nz);
   const palette = new VoxelPalette();
   const half = voxelSize * 0.5;
-  // Priority array so emissive/brighter architectural details win over dark backing blocks when sharing a voxel
-  const bestEmit = new Float32Array(nx * ny * nz).fill(-1);
+  // Priority array so explicit priority & emissive architectural details win over dark backing blocks
+  const bestScore = new Float32Array(nx * ny * nz).fill(-1e9);
 
   for (const inp of inputs) {
     const pos = inp.positions;
@@ -851,6 +858,7 @@ export function voxelizeTriangles(
       const emit = emitArr
         ? (emitArr[i0] + emitArr[i1] + emitArr[i2]) / 3
         : fallbackEmit;
+      const score = (inp.priority ?? 0) * 100 + emit;
 
       const matId = palette.intern(rgb, emit, alwaysLit, colorSteps, emitSteps);
 
@@ -865,9 +873,10 @@ export function voxelizeTriangles(
               continue;
             }
             const cellIdx = rowOff + vx;
-            if (grid.data[cellIdx] === 0 || emit > bestEmit[cellIdx]) {
+            const cur = bestScore[cellIdx];
+            if (grid.data[cellIdx] === 0 || (preferLater ? score >= cur : score > cur)) {
               grid.data[cellIdx] = matId;
-              bestEmit[cellIdx] = emit;
+              bestScore[cellIdx] = score;
             }
           }
         }

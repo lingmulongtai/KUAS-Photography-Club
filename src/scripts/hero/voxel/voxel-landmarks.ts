@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 import { KYOTO_TOWER_LOCATION, SPOTS } from '../../../data/spots.ts';
-import { byodoinParts } from '../byodoin.ts';
+import { byodoinParts, BYODOIN_CENTER } from '../byodoin.ts';
 import { campusArchitectureSteps, CM } from '../campus-architecture.ts';
 import { templeHall } from '../compound-models.ts';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
-import { fushimiInari } from '../fushimi-inari.ts';
-import { CAMPUS_OUTLINE, toLocal } from '../geo.ts';
+import { fushimiInari, INARI_BUILDINGS } from '../fushimi-inari.ts';
+import { toLocal } from '../geo.ts';
 import { heianShrine, HEIAN_CENTER } from '../heian-shrine.ts';
 import type { Heightfield } from '../heightfield.ts';
 import { imperialPalace } from '../imperial-palace.ts';
@@ -72,8 +72,8 @@ function fillOctagonY(
 }
 
 /**
- * Sculpt a stepped traditional Japanese hipped/pyramidal voxel roof with upturned flared corners
- * and crisp ridge lines (ZERO sloped triangles — strictly orthogonal voxel steps).
+ * Sculpt a stepped traditional Japanese hipped/pyramidal voxel roof with graceful horizontal
+ * corner kick-outs and crisp ridge lines (ZERO sloped triangles, ZERO isolated vertical pegs).
  */
 function fillSteppedRoof(
   grid: DenseVoxelGrid,
@@ -85,20 +85,22 @@ function fillSteppedRoof(
   layers: number,
   roofMat: number,
   ridgeMat: number,
-  opts?: { pyramidal?: boolean; cornerFlare?: number; ridgeLenRatio?: number },
+  opts?: { pyramidal?: boolean; cornerFlare?: number; ridgeLenRatio?: number; skipRidge?: boolean },
 ): void {
   const pyramidal = opts?.pyramidal ?? false;
   const flare = opts?.cornerFlare ?? 1;
   const ridgeLenRatio = opts?.ridgeLenRatio ?? 0.38;
+  const skipRidge = opts?.skipRidge ?? false;
   const count = Math.max(2, Math.round(layers));
 
   for (let l = 0; l < count; l++) {
     const t = l / Math.max(1, count - 1);
-    // Concave pagoda/temple curve: shrinks faster near the eaves, steeper near the ridge
-    const shrink = 1 - Math.pow(t, 0.85) * (pyramidal ? 0.94 : 0.92);
+    // Concave pagoda/temple curve: top roofs close to a ridge/apex; intermediate skirt roofs meet the next storey deck
+    const maxShrink = skipRidge ? 0.42 : (pyramidal ? 0.94 : 0.92);
+    const shrink = 1 - Math.pow(t, 0.85) * maxShrink;
     const rx = Math.max(
       pyramidal ? 0.6 : Math.max(1, halfW * ridgeLenRatio),
-      halfW * (pyramidal ? shrink : Math.max(ridgeLenRatio, shrink)),
+      halfW * (pyramidal || skipRidge ? shrink : Math.max(ridgeLenRatio, shrink)),
     );
     const rz = Math.max(0.6, halfD * shrink);
     const x0 = Math.round(cx - rx);
@@ -108,7 +110,7 @@ function fillSteppedRoof(
     const y = yBase + l;
     grid.fillBox(x0, y, z0, x1, y, z1, roofMat);
 
-    // Highlight hip ridges along the four corners on every step
+    // Highlight hip ridges along the four corners on every upper step
     if (l > 0) {
       grid.set(x0, y, z0, ridgeMat);
       grid.set(x1, y, z0, ridgeMat);
@@ -116,17 +118,23 @@ function fillSteppedRoof(
       grid.set(x1, y, z1, ridgeMat);
     }
 
-    // Upturned flared eave corner tips on lower eave courses
+    // Graceful face-connected horizontal eave corner kick-outs (no isolated vertical pegs)
     if (flare > 0 && l === 0) {
-      for (let f = 1; f <= flare; f++) {
-        for (const sx of [x0, x1]) {
-          for (const sz of [z0, z1]) {
-            grid.set(sx, y + f, sz, ridgeMat);
+      for (const [sx, dx] of [[x0, -1], [x1, 1]] as const) {
+        for (const [sz, dz] of [[z0, -1], [z1, 1]] as const) {
+          grid.set(sx + dx, y, sz, roofMat);
+          grid.set(sx, y, sz + dz, roofMat);
+          grid.set(sx + dx, y, sz + dz, ridgeMat);
+          if (flare >= 2) {
+            grid.set(sx + dx, y, sz - dz, roofMat);
+            grid.set(sx - dx, y, sz + dz, roofMat);
           }
         }
       }
     }
   }
+
+  if (skipRidge) return;
 
   // Main horizontal ridge beam (mune) + onigawara end caps
   const topY = yBase + count;
@@ -210,11 +218,17 @@ export function transformRawVoxelMesh(
  */
 export function buildVoxelKyotoTower(voxelSize = 0.6): RawVoxelMesh {
   const s = voxelSize;
-  const nx = Math.ceil(54 / s) + 2;
-  const nz = Math.ceil(40 / s) + 2;
-  const ny = Math.ceil(132 / s) + 1;
-  const cx = nx * 0.5;
-  const cz = nz * 0.5;
+  const skirtV = Math.max(2, Math.ceil(3.0 / s));
+  let nx = Math.ceil(54 / s) + 2;
+  let nz = Math.ceil(40 / s) + 2;
+  // Odd grid dimensions guarantee exact concentric alignment from podium through the 1-voxel spire
+  if ((nx & 1) === 0) nx++;
+  if ((nz & 1) === 0) nz++;
+  const ny = skirtV + Math.ceil(132 / s) + 2;
+  const icx = Math.floor(nx / 2);
+  const icz = Math.floor(nz / 2);
+  const cx = icx + 0.5;
+  const cz = icz + 0.5;
 
   const grid = new DenseVoxelGrid(nx, ny, nz);
   const pal = new VoxelPalette();
@@ -225,6 +239,7 @@ export function buildVoxelKyotoTower(voxelSize = 0.6): RawVoxelMesh {
   const facadeDark = pal.add({ rgb: VOXEL_PALETTE.woodCharred });
   const concrete = pal.add({ rgb: VOXEL_PALETTE.concreteMid });
   const concreteLight = pal.add({ rgb: VOXEL_PALETTE.concreteLight });
+  const concreteDark = pal.add({ rgb: VOXEL_PALETTE.concreteDark });
   const glassDay = pal.add({ rgb: VOXEL_PALETTE.windowGlassDay });
   const bronze = pal.add({ rgb: VOXEL_PALETTE.woodPale });
   const winWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.15 });
@@ -234,24 +249,28 @@ export function buildVoxelKyotoTower(voxelSize = 0.6): RawVoxelMesh {
   const loungeGlow = pal.add({ rgb: VOXEL_PALETTE.vendingGlow, emit: 1.25 });
   const beaconRed = pal.add({ rgb: VOXEL_PALETTE.navRed, emit: 3.4, alwaysLit: true });
 
-  const toY = (m: number) => Math.round(m / s);
+  const toY = (m: number) => skirtV + Math.round(m / s);
 
-  // 1. Hotel podium (0..30 m, 49 m x 36 m rounded corners)
+  // 1. Hotel podium (y = -3..30 m including below-ground foundation skirt, 49 m x 36 m chamfered)
   const podHalfX = Math.round(24.5 / s);
   const podHalfZ = Math.round(18.0 / s);
   const podTop = toY(30.0);
   const cornerCut = Math.max(3, Math.round(3.0 / s));
-  const px0 = Math.round(cx - podHalfX);
-  const px1 = Math.round(cx + podHalfX);
-  const pz0 = Math.round(cz - podHalfZ);
-  const pz1 = Math.round(cz + podHalfZ);
+  const px0 = icx - podHalfX;
+  const px1 = icx + podHalfX;
+  const pz0 = icz - podHalfZ;
+  const pz1 = icz + podHalfZ;
 
   for (let y = 0; y <= podTop; y++) {
+    const isSkirt = y < skirtV;
     const isRoof = y === podTop;
-    const isLobby = y <= toY(3.2);
-    const localInFloor = (y - toY(3.2)) % Math.max(4, Math.round(3.0 / s));
-    const isBand = !isLobby && !isRoof && localInFloor === 0;
-    const floorIdx = Math.floor(y / Math.max(4, Math.round(3.0 / s)));
+    const localY = y - skirtV;
+    const lobbyTopV = Math.round(3.2 / s);
+    const isLobby = !isSkirt && localY <= lobbyTopV;
+    const floorStep = Math.max(4, Math.round(3.0 / s));
+    const localInFloor = (localY - lobbyTopV) % floorStep;
+    const isBand = !isSkirt && !isLobby && !isRoof && localInFloor === 0;
+    const floorIdx = Math.floor(Math.max(0, localY) / floorStep);
 
     for (let z = pz0; z <= pz1; z++) {
       for (let x = px0; x <= px1; x++) {
@@ -259,6 +278,11 @@ export function buildVoxelKyotoTower(voxelSize = 0.6): RawVoxelMesh {
         const dxEdge = Math.min(x - px0, px1 - x);
         const dzEdge = Math.min(z - pz0, pz1 - z);
         if (dxEdge + dzEdge < cornerCut) continue;
+
+        if (isSkirt) {
+          grid.set(x, y, z, concreteDark);
+          continue;
+        }
 
         const onBoundary =
           x === px0 || x === px1 || z === pz0 || z === pz1 || dxEdge + dzEdge === cornerCut;
@@ -279,7 +303,7 @@ export function buildVoxelKyotoTower(voxelSize = 0.6): RawVoxelMesh {
         if (isLobby) {
           const isPillar = ((x - px0) % 4 === 0 && (z === pz0 || z === pz1)) ||
             ((z - pz0) % 4 === 0 && (x === px0 || x === px1));
-          grid.set(x, y, z, isPillar ? facadeDark : (y >= 1 && y <= 3 ? winWarm : facadeDark));
+          grid.set(x, y, z, isPillar ? facadeDark : (localY >= 1 && localY <= 3 ? winWarm : facadeDark));
           continue;
         }
 
@@ -309,12 +333,12 @@ export function buildVoxelKyotoTower(voxelSize = 0.6): RawVoxelMesh {
   }
   const pentH = Math.max(2, Math.round(2.4 / s));
   for (const side of [-1, 1]) {
-    const mx = Math.round(cx + side * (19 / s));
-    const mz = Math.round(cz - 11 / s);
+    const mx = icx + side * Math.round(19 / s);
+    const mz = icz - Math.round(11 / s);
     grid.fillBox(mx - 3, podTop + 1, mz - 4, mx + 3, podTop + pentH, mz + 4, concreteLight);
   }
 
-  // 2. Flared rooftop lounge bowl (30.6..39.3 m)
+  // 2. Flared rooftop lounge bowl (30.6..39.0 m)
   const bowlY0 = toY(30.6);
   const bowlY1 = toY(39.0);
   for (let y = bowlY0; y <= bowlY1; y++) {
@@ -344,7 +368,7 @@ export function buildVoxelKyotoTower(voxelSize = 0.6): RawVoxelMesh {
   }
   grid.fillCylinderY(cx, bowlY1 + 1, bowlY1 + 1, cz, 17.0 / s, 17.0 / s, ivory);
 
-  // 3. Cylindrical white monocoque candle shaft (39..96 m)
+  // 3. Cylindrical white monocoque candle shaft (39..95.6 m)
   const shaftY0 = toY(39.0);
   const shaftY1 = toY(95.6);
   for (let y = shaftY0; y <= shaftY1; y++) {
@@ -355,27 +379,34 @@ export function buildVoxelKyotoTower(voxelSize = 0.6): RawVoxelMesh {
     grid.fillCylinderY(cx, y, y, cz, radV, radV, isSeam ? ivorySeam : ivory);
   }
 
-  // 4. Multi-tiered observation deck (95.4..105.6 m) with bright warm/cool glass ring + vermilion cage
+  // 4. Multi-tiered observation dish (95.4..105.4 m) with tightly attached red structural cage ribs
   const obsY0 = toY(95.4);
   const obsMid = toY(100.2);
   const obsY1 = toY(105.4);
   for (let y = obsY0; y <= obsY1; y++) {
     const u = (y - obsMid) / Math.max(1, (obsY1 - obsY0) * 0.5); // -1..+1
-    const bulb = Math.sqrt(Math.max(0, 1 - u * u * 0.82));
-    const glassRadV = (4.2 + 6.8 * bulb) / s;
-    const cageRadV = (4.5 + 8.3 * bulb) / s;
+    const bulb = Math.sqrt(Math.max(0, 1 - u * u * 0.80));
+    const glassRadV = (4.2 + 7.2 * bulb) / s;
+    const ribOuterV = glassRadV + 0.95;
 
-    if (y <= obsY0 + 2) {
-      grid.fillCylinderY(cx, y, y, cz, cageRadV, cageRadV, red);
+    if (y <= obsY0 + 3) {
+      // Flared vermilion lower truss saucer transitioning seamlessly from shaft
+      const tLow = (y - obsY0) / 3;
+      const saucerR = (4.2 + 7.9 * Math.pow(tLow, 0.7)) / s;
+      grid.fillCylinderY(cx, y, y, cz, saucerR, saucerR, red);
     } else if (y >= obsY1 - 2) {
-      grid.fillCylinderY(cx, y, y, cz, cageRadV * 0.94, cageRadV * 0.94, ivory);
+      // Crisp stepped ivory upper crown dish tapering cleanly into white neck
+      const tTop = (obsY1 - y) / 2;
+      const capR = (4.5 + 6.9 * Math.pow(tTop, 0.72)) / s;
+      grid.fillCylinderY(cx, y, y, cz, capR, capR, ivory);
     } else {
-      // Glazed core with bright warm/cool alternating ring
-      const isMidRing = Math.abs(y - obsMid) <= 0;
-      const ax = Math.max(0, Math.floor(cx - cageRadV - 1));
-      const bx = Math.min(nx - 1, Math.ceil(cx + cageRadV + 1));
-      const az = Math.max(0, Math.floor(cz - cageRadV - 1));
-      const bz = Math.min(nz - 1, Math.ceil(cz + cageRadV + 1));
+      // Glazed drum with directly attached (face-connected) red structural ribs & horizontal deck rings
+      const isMidRing = y === obsMid;
+      const isCageRing = y === obsY0 + 4 || y === obsMid || y === obsY1 - 3;
+      const ax = Math.max(0, Math.floor(cx - ribOuterV - 1));
+      const bx = Math.min(nx - 1, Math.ceil(cx + ribOuterV + 1));
+      const az = Math.max(0, Math.floor(cz - ribOuterV - 1));
+      const bz = Math.min(nz - 1, Math.ceil(cz + ribOuterV + 1));
       for (let z = az; z <= bz; z++) {
         const dz = z + 0.5 - cz;
         for (let x = ax; x <= bx; x++) {
@@ -391,41 +422,47 @@ export function buildVoxelKyotoTower(voxelSize = 0.6): RawVoxelMesh {
             } else {
               grid.set(x, y, z, glassDay);
             }
-          } else if (dist <= cageRadV && dist >= cageRadV - 1.15) {
-            // Iconic red-orange structural ribs & horizontal cage rings
+          } else if (dist <= ribOuterV) {
+            // 12 vertical structural mullions & solid perimeter rings attached directly to glass drum (zero floating voxels)
             const ang = Math.atan2(dz, dx);
-            const rib = Math.abs(((ang * 16) / (Math.PI * 2)) - Math.round((ang * 16) / (Math.PI * 2))) < 0.16;
-            const ring = y === obsMid - 3 || y === obsMid || y === obsMid + 3;
-            if (rib || ring) grid.set(x, y, z, red);
+            const rib = Math.abs(((ang * 12) / (Math.PI * 2)) - Math.round((ang * 12) / (Math.PI * 2))) < 0.19;
+            if (rib || isCageRing) grid.set(x, y, z, red);
           }
         }
       }
     }
   }
 
-  // 5. Cylindrical white neck (105.4..112.6 m) + red maintenance railing
+  // 5. Cylindrical white neck (105.4..112.6 m) + continuous face-connected red handrail ring
   const neckY0 = obsY1 + 1;
   const neckY1 = toY(112.6);
-  grid.fillCylinderY(cx, neckY0, neckY1, cz, 3.9 / s, 3.9 / s, ivory);
-  // Red maintenance rail ring around top of neck
-  const railR = 3.9 / s;
-  for (let a = 0; a < 24; a++) {
-    const ang = (a / 24) * Math.PI * 2;
-    grid.set(Math.round(cx + Math.cos(ang) * railR), neckY1 + 1, Math.round(cz + Math.sin(ang) * railR), red);
+  const neckR = 3.9 / s;
+  grid.fillCylinderY(cx, neckY0, neckY1, cz, neckR, neckR, ivory);
+  for (let z = Math.floor(cz - neckR - 1); z <= Math.ceil(cz + neckR + 1); z++) {
+    const dz = z + 0.5 - cz;
+    for (let x = Math.floor(cx - neckR - 1); x <= Math.ceil(cx + neckR + 1); x++) {
+      const dx = x + 0.5 - cx;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= neckR && dist >= neckR - 1.05) {
+        grid.set(x, neckY1 + 1, z, red);
+      }
+    }
   }
 
-  // 6. Tapered red-and-white antenna mast + spire + glowing red aviation beacon (112.6..131.0 m)
+  // 6. Strictly centered red-and-white antenna mast + spire + always-lit red beacon (112.6..131.0 m)
   const mastRedY1 = toY(117.8);
+  const mastMidY1 = toY(122.0);
   const mastWhiteY1 = toY(125.6);
-  const spireTopY = Math.min(ny - 1, Math.round(131.0 / s) - 1); // top face hits ~131.0 m
-  const icx = Math.floor(cx);
-  const icz = Math.floor(cz);
+  const spireTopY = Math.min(ny - 1, toY(131.0) - 1); // top face hits ~131.0 m above ground
 
-  grid.fillBox(icx - 2, neckY1 + 1, icz - 2, icx + 1, mastRedY1, icz + 1, red);
-  grid.fillBox(icx - 2, mastRedY1 + 1, icz - 2, icx + 1, toY(122.0), icz + 1, ivory);
-  grid.fillBox(icx - 1, toY(122.0) + 1, icz - 1, icx + 1, mastWhiteY1, icz + 1, ivory);
+  // Concentric 5x5 -> 3x3 -> 1x1 mast centered strictly on (icx, icz)
+  grid.fillCylinderY(cx, neckY1 + 1, mastRedY1, cz, 2.4, 2.4, red);
+  grid.fillBox(icx - 1, mastRedY1 + 1, icz - 1, icx + 1, mastMidY1, icz + 1, ivory);
+  grid.fillBox(icx - 1, mastMidY1 + 1, icz - 1, icx + 1, mastWhiteY1, icz + 1, ivory);
+  // Subtle red collar band mid-mast
+  grid.fillBox(icx - 1, mastMidY1, icz - 1, icx + 1, mastMidY1, icz + 1, red);
 
-  // Tapered slender spire needle alternating red & white bands
+  // Tapered slender 1x1 spire needle alternating red & white bands strictly along (icx, icz)
   for (let y = mastWhiteY1 + 1; y <= spireTopY - 2; y++) {
     const isRedBand = ((y - mastWhiteY1) % 3) === 0;
     grid.set(icx, y, icz, isRedBand ? red : ivory);
@@ -437,7 +474,7 @@ export function buildVoxelKyotoTower(voxelSize = 0.6): RawVoxelMesh {
   grid.hollow();
   return meshVoxelGrid(grid, pal, {
     voxelSize: s,
-    origin: [-cx * s, 0, -cz * s],
+    origin: [-cx * s, -skirtV * s, -cz * s],
     emitBottomAtZero: false,
     greedy: true,
   });
@@ -445,16 +482,22 @@ export function buildVoxelKyotoTower(voxelSize = 0.6): RawVoxelMesh {
 
 /**
  * 2. Heian Shrine Great Torii (0.50 m voxels, real 24 m height x 33.9 m kasagi):
- * Vermilion octagonal-voxel columns, dark stone bases, nuki & shimaki beams, stepped upward-curving
- * kasagi top beam, gold-framed central plaque — keeping the central archway completely open and flyable.
+ * Vermilion octagonal-voxel columns with -3 m below-ground stone skirt, dark stone bases,
+ * nuki & seamlessly connected upturned shimaki + kasagi beams, gold-framed central plaque —
+ * keeping the central archway completely open and flyable.
  */
 export function buildVoxelHeianTorii(voxelSize = 0.5): RawVoxelMesh {
   const s = voxelSize;
-  const nx = Math.ceil(36.0 / s) + 2;
-  const ny = Math.ceil(25.5 / s) + 2;
-  const nz = Math.ceil(6.0 / s) + 2;
-  const cx = nx * 0.5;
-  const cz = nz * 0.5;
+  const skirtV = Math.max(2, Math.ceil(3.0 / s));
+  let nx = Math.ceil(36.0 / s) + 2;
+  let nz = Math.ceil(6.0 / s) + 2;
+  if ((nx & 1) === 0) nx++;
+  if ((nz & 1) === 0) nz++;
+  const ny = skirtV + Math.ceil(26.0 / s) + 2;
+  const icx = Math.floor(nx / 2);
+  const icz = Math.floor(nz / 2);
+  const cx = icx + 0.5;
+  const cz = icz + 0.5;
 
   const grid = new DenseVoxelGrid(nx, ny, nz);
   const pal = new VoxelPalette();
@@ -463,14 +506,15 @@ export function buildVoxelHeianTorii(voxelSize = 0.5): RawVoxelMesh {
   const kasagiDark = pal.add({ rgb: VOXEL_PALETTE.tileRidge });
   const kasagiTop = pal.add({ rgb: VOXEL_PALETTE.tileBase });
   const plaqueDark = pal.add({ rgb: VOXEL_PALETTE.woodCharred });
-  const gold = pal.add({ rgb: VOXEL_PALETTE.goldLeaf, emit: 0.22 });
+  // Keep gold non-emissive so the central plaque frame stays rich gold in daylight
+  const gold = pal.add({ rgb: VOXEL_PALETTE.goldLeaf });
 
-  const toY = (m: number) => Math.round(m / s);
+  const toY = (m: number) => skirtV + Math.round(m / s);
   const pillarOffset = 9.1 / s;
   const baseTopY = toY(1.8);
   const pillarTopY = toY(21.8);
 
-  // Twin octagonal pillars + dark stone pedestals
+  // Twin octagonal pillars + dark stone pedestals extending -3 m below ground
   for (const side of [-1, 1]) {
     const px = cx + side * pillarOffset;
     fillOctagonY(grid, px, 0, baseTopY, cz, 2.25 / s, stoneBase);
@@ -493,47 +537,52 @@ export function buildVoxelHeianTorii(voxelSize = 0.5): RawVoxelMesh {
     );
   }
 
-  // Lower tie-beam (nuki): 26 m span at y = 16.5..18.0 m (leaves y = 0..16.5 m wide open!)
+  // Lower tie-beam (nuki): 26 m span at y = 16.6..18.0 m (leaves y = 0..16.5 m wide open!)
   const nukiY0 = toY(16.6);
   const nukiY1 = toY(18.0);
   grid.fillBox(
-    Math.round(cx - 13.0 / s), nukiY0, Math.round(cz - 0.85 / s),
-    Math.round(cx + 13.0 / s), nukiY1, Math.round(cz + 0.85 / s),
+    icx - Math.round(13.0 / s), nukiY0, icz - Math.round(0.85 / s),
+    icx + Math.round(13.0 / s), nukiY1, icz + Math.round(0.85 / s),
     vermilion,
   );
 
-  // Upper vermilion beam (shimaki): 31 m span at y = 21.0..22.4 m
-  const shimY0 = toY(21.2);
-  const shimY1 = toY(22.4);
+  // Shared upward curve so shimaki and kasagi tips stay 100% face-connected with zero 1-voxel air gaps
+  const kasHalf = Math.round(16.95 / s);
   const shimHalf = Math.round(15.5 / s);
-  for (let x = Math.round(cx - shimHalf); x <= Math.round(cx + shimHalf); x++) {
-    const u = Math.abs(x + 0.5 - cx) / Math.max(1, shimHalf);
-    const lift = Math.round((0.55 / s) * Math.pow(u, 2.5));
-    grid.fillBox(x, shimY0 + lift, Math.round(cz - 1.25 / s), x, shimY1 + lift, Math.round(cz + 1.25 / s), vermilion);
+  const kasY0 = toY(22.4);
+  const kasThick = Math.max(3, Math.round(1.35 / s));
+  const shimThick = Math.max(2, Math.round(1.2 / s));
+  const liftAtX = (x: number) => {
+    const u = Math.min(1, Math.abs(x + 0.5 - cx) / Math.max(1, kasHalf));
+    return Math.round((0.95 / s) * Math.pow(u, 2.35));
+  };
+
+  // Upper vermilion beam (shimaki): tightly locked directly underneath kasagi across full 31 m span
+  const shimDz = Math.round(1.25 / s);
+  for (let x = icx - shimHalf; x <= icx + shimHalf; x++) {
+    const lift = liftAtX(x);
+    const sy1 = kasY0 + lift - 1;
+    const sy0 = sy1 - shimThick + 1;
+    grid.fillBox(x, sy0, icz - shimDz, x, sy1, icz + shimDz, vermilion);
   }
 
   // Stepped upward-curving dark kasagi top beam: 33.9 m span reaching ~24.5 m at tips
-  const kasHalf = Math.round(16.95 / s);
-  const kasY0 = toY(22.4);
-  const kasThick = Math.max(2, Math.round(1.2 / s));
-  for (let x = Math.round(cx - kasHalf); x <= Math.round(cx + kasHalf); x++) {
-    const u = Math.abs(x + 0.5 - cx) / Math.max(1, kasHalf);
-    const lift = Math.round((0.95 / s) * Math.pow(u, 2.35));
+  const kasDz = Math.round(1.65 / s);
+  for (let x = icx - kasHalf; x <= icx + kasHalf; x++) {
+    const lift = liftAtX(x);
     const y0 = kasY0 + lift;
     const y1 = y0 + kasThick - 1;
-    const dz = Math.round(1.65 / s);
-    grid.fillBox(x, y0, Math.round(cz - dz), x, y1, Math.round(cz + dz), kasagiDark);
-    // Subtle dark-slate top ridge step
-    grid.fillBox(x, y1, Math.round(cz - dz + 1), x, y1, Math.round(cz + dz - 1), kasagiTop);
+    grid.fillBox(x, y0, icz - kasDz, x, y1, icz + kasDz, kasagiDark);
+    grid.fillBox(x, y1, icz - kasDz + 1, x, y1, icz + kasDz - 1, kasagiTop);
   }
 
   // Central gold-framed plaque (gakuzuka) between nuki and shimaki
-  const plX0 = Math.round(cx - 1.4 / s);
-  const plX1 = Math.round(cx + 1.4 / s);
+  const plX0 = icx - Math.round(1.4 / s);
+  const plX1 = icx + Math.round(1.4 / s);
   const plY0 = nukiY1 + 1;
-  const plY1 = shimY0 - 1;
-  const plZ0 = Math.round(cz - 0.65 / s);
-  const plZ1 = Math.round(cz + 0.65 / s);
+  const plY1 = kasY0 - shimThick - 1;
+  const plZ0 = icz - Math.round(0.65 / s);
+  const plZ1 = icz + Math.round(0.65 / s);
   grid.fillBox(plX0, plY0, plZ0, plX1, plY1, plZ1, plaqueDark);
   // Gold perimeter border on front & back faces of the plaque
   for (const zFace of [plZ0, plZ1]) {
@@ -545,34 +594,38 @@ export function buildVoxelHeianTorii(voxelSize = 0.5): RawVoxelMesh {
       grid.set(plX0, y, zFace, gold);
       grid.set(plX1, y, zFace, gold);
     }
-    // Vertical gold calligraphy strokes down plaque center
-    const midX = Math.round(cx);
     for (let y = plY0 + 1; y <= plY1 - 1; y += 2) {
-      grid.set(midX, y, zFace, gold);
+      grid.set(icx, y, zFace, gold);
     }
   }
 
   grid.hollow();
   return meshVoxelGrid(grid, pal, {
     voxelSize: s,
-    origin: [-cx * s, 0, -cz * s],
+    origin: [-cx * s, -skirtV * s, -cz * s],
     emitBottomAtZero: false,
     greedy: true,
   });
 }
 
 /**
- * 3. Kinkaku-ji (Golden Pavilion, 0.40 m voxels):
- * Pale plaster 1st floor (Housui-in), gleaming goldLeaf 2nd & 3rd floors with golden balustrades,
- * stepped dark shingle roofs with flared corners, and a sculpted golden voxel phoenix finial on top.
+ * 3. Kinkaku-ji (Golden Pavilion, 0.40 m voxels, ~13.6 m above pond + -2.5 m pond footing skirt):
+ * Pale plaster 1st floor (Housui-in), gleaming goldLeaf 2nd & 3rd floors with cleanly separated
+ * golden balustrades, stepped dark shingle roofs with horizontal corner flares, and a sculpted
+ * golden voxel phoenix finial on top.
  */
 export function buildVoxelKinkakuji(voxelSize = 0.4): RawVoxelMesh {
   const s = voxelSize;
-  const nx = Math.ceil(20.0 / s) + 2;
-  const nz = Math.ceil(18.0 / s) + 2;
-  const ny = Math.ceil(16.0 / s) + 2;
-  const cx = nx * 0.5;
-  const cz = nz * 0.5;
+  const skirtV = Math.max(2, Math.ceil(2.5 / s));
+  let nx = Math.ceil(20.0 / s) + 4;
+  let nz = Math.ceil(18.0 / s) + 4;
+  if ((nx & 1) === 0) nx++;
+  if ((nz & 1) === 0) nz++;
+  const ny = skirtV + Math.ceil(15.5 / s) + 3;
+  const icx = Math.floor(nx / 2);
+  const icz = Math.floor(nz / 2);
+  const cx = icx;
+  const cz = icz;
 
   const grid = new DenseVoxelGrid(nx, ny, nz);
   const pal = new VoxelPalette();
@@ -582,17 +635,19 @@ export function buildVoxelKinkakuji(voxelSize = 0.4): RawVoxelMesh {
   const woodDark = pal.add({ rgb: VOXEL_PALETTE.woodAged });
   const shutter = pal.add({ rgb: VOXEL_PALETTE.woodCharred });
   const gold = pal.add({ rgb: VOXEL_PALETTE.goldLeaf });
-  const goldFinial = pal.add({ rgb: VOXEL_PALETTE.goldLeaf, emit: 0.35 });
+  // Keep phoenix finial non-emissive so it gleams gold in daylight (night floodlight illuminates it)
+  const goldFinial = pal.add({ rgb: VOXEL_PALETTE.goldLeaf });
   const roofBark = pal.add({ rgb: VOXEL_PALETTE.barkRoof });
   const roofRidge = pal.add({ rgb: VOXEL_PALETTE.tileRidge });
   const warmGlow = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 0.7 });
 
   const toV = (m: number) => Math.round(m / s);
 
-  // Stone foundation plinth + lakeside sosei deck extension on -X
+  // Stone pond footing skirt (-2.5..+0.8 m) + lakeside sosei deck extension on -X
   const baseH = Math.max(2, toV(0.8));
-  grid.fillBox(Math.round(cx - toV(6.6)), 0, Math.round(cz - toV(6.0)), Math.round(cx + toV(6.6)), baseH, Math.round(cz + toV(6.0)), stone);
-  grid.fillBox(Math.round(cx - toV(8.2)), baseH, Math.round(cz - toV(2.8)), Math.round(cx - toV(6.4)), baseH, Math.round(cz + toV(2.8)), wood);
+  const baseTopY = skirtV + baseH - 1;
+  grid.fillBox(icx - toV(6.6), 0, icz - toV(6.0), icx + toV(6.6), baseTopY, icz + toV(6.0), stone);
+  grid.fillBox(icx - toV(8.2), baseTopY, icz - toV(2.8), icx - toV(6.4), baseTopY, icz + toV(2.8), wood);
 
   // Helper to build one pavilion storey with bay pillars, dark recessed openings, and optional rail
   const buildStorey = (
@@ -605,10 +660,10 @@ export function buildVoxelKinkakuji(voxelSize = 0.4): RawVoxelMesh {
     railMat: number | null,
     litInterior: boolean,
   ) => {
-    const x0 = Math.round(cx - halfW);
-    const x1 = Math.round(cx + halfW);
-    const z0 = Math.round(cz - halfD);
-    const z1 = Math.round(cz + halfD);
+    const x0 = icx - halfW;
+    const x1 = icx + halfW;
+    const z0 = icz - halfD;
+    const z1 = icz + halfD;
     // Floor deck + veranda overhang
     grid.fillBox(x0 - 2, y0, z0 - 2, x1 + 2, y0, z1 + 2, pillarMat);
     // Core walls
@@ -617,7 +672,7 @@ export function buildVoxelKinkakuji(voxelSize = 0.4): RawVoxelMesh {
     for (let y = y0 + 2; y <= y0 + hV - 1; y++) {
       for (let x = x0 + 2; x <= x1 - 2; x++) {
         const isPillar = (x - x0) % 5 === 0;
-        const m = isPillar ? pillarMat : (litInterior && y === y0 + 3 && (x - x0) % 5 === 2 ? warmGlow : shutter);
+        const m = isPillar ? pillarMat : (litInterior && y === y0 + 2 && (x - x0) % 5 === 2 ? warmGlow : shutter);
         grid.set(x, y, z0, m);
         grid.set(x, y, z1, m);
       }
@@ -658,50 +713,54 @@ export function buildVoxelKinkakuji(voxelSize = 0.4): RawVoxelMesh {
     }
   };
 
-  // Floor 1: Pale plaster + wood pillars (Housui-in)
-  const f1Y = baseH + 1;
-  const f1H = toV(3.2);
+  // Floor 1: Pale plaster + wood pillars (Housui-in, y = 0.8..3.6 m)
+  const f1Y = baseTopY + 1;
+  const f1H = Math.max(5, toV(2.8));
+  const r1Layers = 3;
   buildStorey(f1Y, f1H, toV(5.5), toV(5.0), plaster, woodDark, null, true);
-  fillSteppedRoof(grid, cx, cz, f1Y + f1H, toV(7.8), toV(7.2), 4, roofBark, roofRidge, {
+  fillSteppedRoof(grid, cx, cz, f1Y + f1H, toV(7.8), toV(7.2), r1Layers, roofBark, roofRidge, {
     pyramidal: false,
     cornerFlare: 1,
     ridgeLenRatio: 0.4,
+    skipRidge: true,
   });
 
-  // Floor 2: Gleaming goldLeaf + golden balustrade (Chouon-dou)
-  const f2Y = f1Y + f1H + 2;
-  const f2H = toV(2.8);
+  // Floor 2: Gleaming goldLeaf + golden balustrade sitting cleanly ABOVE Roof 1 (zero collision!)
+  const f2Y = f1Y + f1H + r1Layers;
+  const f2H = Math.max(5, toV(2.4));
+  const r2Layers = 3;
   buildStorey(f2Y, f2H, toV(5.1), toV(4.6), gold, gold, gold, false);
-  fillSteppedRoof(grid, cx, cz, f2Y + f2H, toV(7.3), toV(6.8), 4, roofBark, roofRidge, {
+  fillSteppedRoof(grid, cx, cz, f2Y + f2H, toV(7.2), toV(6.7), r2Layers, roofBark, roofRidge, {
     pyramidal: false,
     cornerFlare: 1,
     ridgeLenRatio: 0.35,
+    skipRidge: true,
   });
 
-  // Floor 3: Square gleaming goldLeaf sanctuary (Kukkyou-chou)
-  const f3Y = f2Y + f2H + 2;
-  const f3H = toV(2.8);
+  // Floor 3: Square gleaming goldLeaf sanctuary sitting cleanly ABOVE Roof 2 (zero collision!)
+  const f3Y = f2Y + f2H + r2Layers;
+  const f3H = Math.max(5, toV(2.4));
   buildStorey(f3Y, f3H, toV(3.8), toV(3.8), gold, gold, gold, true);
 
   // Pyramidal top shingle roof + golden pedestal
   const roof3Y = f3Y + f3H;
-  const roof3Layers = 6;
+  const roof3Layers = 5;
   fillSteppedRoof(grid, cx, cz, roof3Y, toV(5.8), toV(5.8), roof3Layers, roofBark, roofRidge, {
     pyramidal: true,
     cornerFlare: 1,
   });
 
-  // Sculpted golden voxel Phoenix (Ho-o) finial perched on the apex
+  // Sculpted golden voxel Phoenix (Ho-o) finial perched cleanly on the apex (~13.6 m total above ground)
   const phY = roof3Y + roof3Layers + 1;
-  const icx = Math.round(cx);
-  const icz = Math.round(cz);
   grid.fillBox(icx - 1, phY - 1, icz - 1, icx + 1, phY - 1, icz + 1, gold);
   grid.fillBox(icx, phY, icz - 1, icx, phY + 1, icz + 1, goldFinial);
   grid.set(icx, phY + 2, icz + 1, goldFinial); // crest/head
+  grid.set(icx, phY + 2, icz - 1, goldFinial); // face-connected uplifted tail base
   grid.set(icx, phY + 2, icz - 2, goldFinial); // uplifted tail plume
-  // Outstretched phoenix wings
+  // Face-connected outstretched phoenix wings
   for (const side of [-1, 1]) {
     grid.set(icx + side, phY + 1, icz, goldFinial);
+    grid.set(icx + side * 2, phY + 1, icz, goldFinial);
     grid.set(icx + side * 2, phY + 2, icz, goldFinial);
     grid.set(icx + side * 3, phY + 2, icz, goldFinial);
   }
@@ -709,7 +768,7 @@ export function buildVoxelKinkakuji(voxelSize = 0.4): RawVoxelMesh {
   grid.hollow();
   return meshVoxelGrid(grid, pal, {
     voxelSize: s,
-    origin: [-cx * s, 0, -cz * s],
+    origin: [-(icx + 0.5) * s, -skirtV * s, -(icz + 0.5) * s],
     emitBottomAtZero: false,
     greedy: true,
   });
@@ -735,12 +794,16 @@ export interface VoxelPagodaOptions {
  */
 export function buildVoxelPagoda(opts: VoxelPagodaOptions): RawVoxelMesh {
   const s = opts.voxelSize ?? 0.5;
+  const skirtV = Math.max(2, Math.ceil(6.0 / s));
   const maxEaveW = opts.baseWidth * 2.15;
-  const nx = Math.ceil(maxEaveW / s) + 4;
+  let nx = Math.ceil(maxEaveW / s) + 6;
+  if ((nx & 1) === 0) nx++;
   const nz = nx;
-  const ny = Math.ceil(opts.height / s) + 2;
-  const cx = nx * 0.5;
-  const cz = nz * 0.5;
+  const ny = skirtV + Math.ceil(opts.height / s) + 3;
+  const icx = Math.floor(nx / 2);
+  const icz = Math.floor(nz / 2);
+  const cx = icx;
+  const cz = icz;
 
   const grid = new DenseVoxelGrid(nx, ny, nz);
   const pal = new VoxelPalette();
@@ -752,36 +815,37 @@ export function buildVoxelPagoda(opts: VoxelPagodaOptions): RawVoxelMesh {
   const roofMat = pal.add({ rgb: opts.roofColor ?? VOXEL_PALETTE.tileBase });
   const roofHighlight = pal.add({ rgb: VOXEL_PALETTE.tileHighlight });
   const bronze = pal.add({ rgb: VOXEL_PALETTE.tileRidge });
-  const gold = pal.add({ rgb: VOXEL_PALETTE.goldLeaf, emit: 0.22 });
+  // Keep gold finial non-emissive so it gleams gold in daylight
+  const gold = pal.add({ rgb: VOXEL_PALETTE.goldLeaf });
   const warmGlow = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 0.75 });
 
-  // Stone kidan foundation plinth + cardinal steps
+  // Stone kidan foundation plinth + -6 m below-ground slope skirt + cardinal steps
   const baseH = Math.max(2, Math.round(1.5 / s));
   const plinthHalf = Math.round((opts.baseWidth * 0.78) / s);
   grid.fillBox(
-    Math.round(cx - plinthHalf), 0, Math.round(cz - plinthHalf),
-    Math.round(cx + plinthHalf), baseH - 1, Math.round(cz + plinthHalf),
+    icx - plinthHalf, 0, icz - plinthHalf,
+    icx + plinthHalf, skirtV + baseH - 1, icz + plinthHalf,
     stone,
   );
   const stairHalf = Math.max(2, Math.round(1.4 / s));
   for (const side of [-1, 1]) {
     grid.fillBox(
-      Math.round(cx - stairHalf), 0, Math.round(cz + side * (plinthHalf + 1)),
-      Math.round(cx + stairHalf), Math.max(0, baseH - 2), Math.round(cz + side * (plinthHalf + 2)),
+      icx - stairHalf, 0, icz + side * (plinthHalf + 1),
+      icx + stairHalf, skirtV + Math.max(0, baseH - 2), icz + side * (plinthHalf + 2),
       stone,
     );
     grid.fillBox(
-      Math.round(cx + side * (plinthHalf + 1)), 0, Math.round(cz - stairHalf),
-      Math.round(cx + side * (plinthHalf + 2)), Math.max(0, baseH - 2), Math.round(cz + stairHalf),
+      icx + side * (plinthHalf + 1), 0, icz - stairHalf,
+      icx + side * (plinthHalf + 2), skirtV + Math.max(0, baseH - 2), icz + stairHalf,
       stone,
     );
   }
 
-  // Stacked pagoda storeys
+  // Stacked pagoda storeys with clean roof-to-balustrade vertical clearance (no ridge collisions)
   const bodyTotalM = opts.height - opts.spireHeight - baseH * s;
   const storeyM = bodyTotalM / Math.max(1, opts.storeys);
   const storeyV = Math.max(6, Math.round(storeyM / s));
-  let y = baseH;
+  let y = skirtV + baseH;
 
   for (let i = 0; i < opts.storeys; i++) {
     const t = i / Math.max(1, opts.storeys - 1);
@@ -790,10 +854,10 @@ export function buildVoxelPagoda(opts: VoxelPagodaOptions): RawVoxelMesh {
     const bodyH = Math.max(3, Math.round(storeyV * 0.54));
     const roofH = Math.max(3, storeyV - bodyH);
 
-    const x0 = Math.round(cx - halfBody);
-    const x1 = Math.round(cx + halfBody);
-    const z0 = Math.round(cz - halfBody);
-    const z1 = Math.round(cz + halfBody);
+    const x0 = icx - halfBody;
+    const x1 = icx + halfBody;
+    const z0 = icz - halfBody;
+    const z1 = icz + halfBody;
 
     // Core plaster/body walls + dark central door + corner/bay pillars
     grid.fillBox(x0, y, z0, x1, y + bodyH - 1, z1, plaster);
@@ -805,8 +869,6 @@ export function buildVoxelPagoda(opts: VoxelPagodaOptions): RawVoxelMesh {
         }
       }
       // Mid-face bay columns & dark central doorway
-      const icx = Math.round(cx);
-      const icz = Math.round(cz);
       const doorHalf = Math.max(1, Math.floor(halfBody * 0.28));
       const isDoorY = by >= y && by <= y + Math.max(1, Math.floor(bodyH * 0.65));
       for (let d = -doorHalf; d <= doorHalf; d++) {
@@ -819,8 +881,8 @@ export function buildVoxelPagoda(opts: VoxelPagodaOptions): RawVoxelMesh {
         }
       }
       for (const sgn of [-1, 1]) {
-        const bx = Math.round(cx + sgn * halfBody * 0.45);
-        const bz = Math.round(cz + sgn * halfBody * 0.45);
+        const bx = icx + Math.round(sgn * halfBody * 0.45);
+        const bz = icz + Math.round(sgn * halfBody * 0.45);
         grid.set(bx, by, z0, body);
         grid.set(bx, by, z1, body);
         grid.set(x0, by, bz, body);
@@ -828,7 +890,7 @@ export function buildVoxelPagoda(opts: VoxelPagodaOptions): RawVoxelMesh {
       }
     }
 
-    // Alternating wooden & vermilion bracket complex (masugumi) stepping out beneath the eaves
+    // Alternating wooden bracket complex (masugumi) stepping out beneath the eaves
     const brY = y + bodyH - 1;
     for (let x = x0 - 1; x <= x1 + 1; x++) {
       const m = (x - x0) % 2 === 0 ? accent : body;
@@ -841,7 +903,7 @@ export function buildVoxelPagoda(opts: VoxelPagodaOptions): RawVoxelMesh {
       grid.set(x1 + 1, brY, z, m);
     }
 
-    // Encircling balustrade (kouran) on upper storeys
+    // Encircling balustrade (kouran) on upper storeys sitting cleanly above previous storey's roof
     if (i > 0) {
       const rx0 = x0 - 2, rx1 = x1 + 2, rz0 = z0 - 2, rz1 = z1 + 2;
       grid.fillBox(rx0, y, rz0, rx1, y, rz1, body);
@@ -855,44 +917,42 @@ export function buildVoxelPagoda(opts: VoxelPagodaOptions): RawVoxelMesh {
       }
     }
 
-    // Broad stepped voxel roof eaves with upturned flared corners
+    // Broad stepped voxel roof eaves with horizontal corner kick-outs (skip apex ridge on lower tiers)
     const eaveHalf = Math.round((wM * 1.02) / s);
     fillSteppedRoof(grid, cx, cz, y + bodyH, eaveHalf, eaveHalf, roofH, roofMat, roofHighlight, {
       pyramidal: true,
       cornerFlare: 1,
+      skipRidge: i < opts.storeys - 1,
     });
 
-    y += storeyV;
+    y = y + bodyH + roofH;
   }
 
-  // Rising bronze/gold voxel sorin spire reaching exact target height
-  const icx = Math.round(cx);
-  const icz = Math.round(cz);
-  const spireTopY = Math.min(ny - 1, Math.round(opts.height / s) - 1);
+  // Rising bronze/gold voxel sorin spire centered strictly on (icx, icz) reaching exact target height
+  const spireTopY = Math.min(ny - 1, skirtV + Math.round(opts.height / s) - 1);
   const spireBaseY = Math.min(y, spireTopY - 4);
   // Dew basin (roban) + inverted bowl
   grid.fillBox(icx - 2, spireBaseY, icz - 2, icx + 2, spireBaseY + 1, icz + 2, bronze);
   grid.fillBox(icx - 1, spireBaseY + 2, icz - 1, icx + 1, spireBaseY + 2, icz + 1, gold);
   // Vertical mast
   grid.fillBox(icx, spireBaseY + 2, icz, icx, spireTopY, icz, bronze);
-  // 9 stacked kurin rings + upper suien flame + golden hoju jewel finial
+  // 9 stacked kurin rings + golden hoju jewel finial
   const spireSpan = Math.max(4, spireTopY - spireBaseY);
   for (let k = 0; k < 9; k++) {
     const ry = spireBaseY + Math.round(spireSpan * (0.2 + k * 0.068));
     if (ry >= spireTopY - 2) break;
-    const r = k < 4 ? 1 : 1;
     const ringMat = k % 2 === 0 ? bronze : gold;
-    grid.set(icx - r, ry, icz, ringMat);
-    grid.set(icx + r, ry, icz, ringMat);
-    grid.set(icx, ry, icz - r, ringMat);
-    grid.set(icx, ry, icz + r, ringMat);
+    grid.set(icx - 1, ry, icz, ringMat);
+    grid.set(icx + 1, ry, icz, ringMat);
+    grid.set(icx, ry, icz - 1, ringMat);
+    grid.set(icx, ry, icz + 1, ringMat);
   }
   grid.set(icx, spireTopY, icz, gold);
 
   grid.hollow();
   return meshVoxelGrid(grid, pal, {
     voxelSize: s,
-    origin: [-cx * s, 0, -cz * s],
+    origin: [-(icx + 0.5) * s, -skirtV * s, -(icz + 0.5) * s],
     emitBottomAtZero: false,
     greedy: true,
   });
@@ -900,18 +960,21 @@ export function buildVoxelPagoda(opts: VoxelPagodaOptions): RawVoxelMesh {
 
 /**
  * 5. Kiyomizu-dera Main Hall & Stage (`buildVoxelKiyomizuHall`, 0.45 m voxels):
- * Iconic grid of tall wooden voxel stilts/pillars on the hillside, intersecting cross-beams,
- * cantilevered timber deck balcony with railings, sweeping stepped voxel hipped bark roof,
- * and warm nocturnal lantern glow.
+ * Iconic grid of tall wooden voxel stilts/pillars anchored -10 m into Mt. Otowa's cliff,
+ * intersecting cross-beams, cantilevered timber deck balcony with railings, sweeping stepped
+ * voxel hipped bark roof, and hanging lanterns directly attached under the veranda eaves.
  */
 export function buildVoxelKiyomizuHall(voxelSize = 0.45): RawVoxelMesh {
   const s = voxelSize;
-  const nx = Math.ceil(44.0 / s) + 2;
-  const ny = Math.ceil(27.5 / s) + 2;
-  const nz = Math.ceil(39.0 / s) + 2;
-  const cx = nx * 0.5;
+  const skirtV = Math.max(4, Math.ceil(10.0 / s));
+  let nx = Math.ceil(44.0 / s) + 4;
+  if ((nx & 1) === 0) nx++;
+  const ny = skirtV + Math.ceil(27.5 / s) + 2;
+  const nz = Math.ceil(40.0 / s) + 4;
+  const icx = Math.floor(nx / 2);
+  const cx = icx;
   // Offset z origin so local world z spans roughly [-26..+13 m], matching temple-models.ts kiyomizuHall()
-  const cz = Math.round(26.0 / s);
+  const cz = Math.round(27.0 / s);
 
   const grid = new DenseVoxelGrid(nx, ny, nz);
   const pal = new VoxelPalette();
@@ -924,34 +987,35 @@ export function buildVoxelKiyomizuHall(voxelSize = 0.45): RawVoxelMesh {
   const barkRoof = pal.add({ rgb: VOXEL_PALETTE.barkRoof });
   const roofRidge = pal.add({ rgb: VOXEL_PALETTE.tileRidge });
   const lanternCore = pal.add({ rgb: VOXEL_PALETTE.lanternCore, emit: 2.6 });
-  const lanternEdge = pal.add({ rgb: VOXEL_PALETTE.lanternEdge, emit: 1.25 });
+  // Keep lanternEdge emit >= 1.85 so both edge & core read as warm washi paper in daylight
+  const lanternEdge = pal.add({ rgb: VOXEL_PALETTE.lanternEdge, emit: 1.85 });
   const sanctuaryWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 0.9 });
 
   const wx = (m: number) => Math.round(cx + m / s);
-  const wy = (m: number) => Math.round(m / s);
+  const wy = (m: number) => skirtV + Math.round(m / s);
   const wz = (m: number) => Math.round(cz + m / s);
 
   const deckY = wy(13.0);
 
-  // 1. Hillside terraced stone/timber sub-structure under the rear hall (z = -22..-6.5 m)
+  // 1. Hillside terraced stone/timber sub-structure under the rear hall anchored down to -10 m
   grid.fillBox(wx(-16.5), 0, wz(-22.5), wx(16.5), deckY - 1, wz(-7.0), stone);
   grid.fillBox(wx(-16.0), deckY - 2, wz(-22.0), wx(16.0), deckY - 1, wz(-6.5), woodAged);
 
-  // 2. Iconic kakezukuri open timber stilt lattice under the cantilevered stage (6 x 3 pillars)
+  // 2. Iconic kakezukuri open timber stilt lattice anchored -10 m into the cliff slope (6 x 3 pillars)
   const colXs = [-14.0, -8.4, -2.8, 2.8, 8.4, 14.0];
   const colZs = [-5.0, 1.0, 7.0];
   for (const xM of colXs) {
     for (const zM of colZs) {
       const ix = wx(xM);
       const iz = wz(zM);
-      // Stone footing pad
-      grid.fillBox(ix - 1, 0, iz - 1, ix + 1, 1, iz + 1, stone);
-      // Tall 2x2 wooden stilt column rising 13 m to the stage underside
-      grid.fillBox(ix, 2, iz, ix + 1, deckY - 1, iz + 1, woodAged);
+      // Deep cliff stone footing pad at bottom of -10 m skirt
+      grid.fillBox(ix - 1, 0, iz - 1, ix + 1, 2, iz + 1, stone);
+      // Continuous tall 2x2 wooden stilt column rising from cliff footing (-10 m) to stage underside (+13 m)
+      grid.fillBox(ix, 3, iz, ix + 1, deckY - 1, iz + 1, woodAged);
     }
   }
-  // Intersecting horizontal tie-beams (nuki) bracing the stilts at 4 elevations
-  for (const braceM of [3.0, 6.4, 9.8, 12.2]) {
+  // Intersecting horizontal tie-beams (nuki) bracing the stilts both above ground and along the cliff drop
+  for (const braceM of [-6.8, -3.2, 0.2, 3.4, 6.6, 9.8, 12.2]) {
     const by = wy(braceM);
     for (const zM of colZs) {
       grid.fillBox(wx(-14.5), by, wz(zM), wx(14.5), by, wz(zM) + 1, woodCedar);
@@ -1005,41 +1069,44 @@ export function buildVoxelKiyomizuHall(voxelSize = 0.45): RawVoxelMesh {
     }
   }
 
-  // Warm nocturnal hanging lanterns along the front gallery eaves & stage corners
-  const lanternY = hallY1 - 2;
-  for (let xM = -13.5; xM <= 13.5; xM += 4.5) {
-    const lx = wx(xM);
-    const lz = hz1 + 2;
-    grid.set(lx, lanternY + 1, lz, lanternEdge);
-    grid.set(lx, lanternY, lz, lanternCore);
-    grid.set(lx, lanternY - 1, lz, lanternEdge);
-  }
-  // Stage-corner standing stone/wood lanterns
-  for (const xM of [-14.2, 14.2]) {
-    const lx = wx(xM);
-    const lz = dz1 - 1;
-    grid.set(lx, deckY + railH + 1, lz, lanternCore);
-    grid.set(lx, deckY + railH + 2, lz, lanternEdge);
-  }
-
   // 5. Sweeping stepped hipped cypress-bark roof over the main hall + lower front stage canopy
   const mainRoofLayers = Math.max(8, Math.round(6.6 / s));
   fillSteppedRoof(grid, cx, wz(-13.5), hallY1, Math.round(20.0 / s), Math.round(12.5 / s), mainRoofLayers, barkRoof, roofRidge, {
     pyramidal: false,
-    cornerFlare: 2,
+    cornerFlare: 1,
     ridgeLenRatio: 0.44,
   });
   // Lower projecting front canopy eave over the stage gallery
-  fillSteppedRoof(grid, cx, wz(-3.0), wy(17.8), Math.round(17.5 / s), Math.round(4.2 / s), 4, barkRoof, roofRidge, {
+  const canopyBaseY = wy(17.8);
+  fillSteppedRoof(grid, cx, wz(-3.5), canopyBaseY, Math.round(17.5 / s), Math.round(4.0 / s), 4, barkRoof, roofRidge, {
     pyramidal: false,
     cornerFlare: 1,
     ridgeLenRatio: 0.72,
   });
 
+  // 6. Warm nocturnal hanging lanterns attached directly beneath the veranda canopy eaves (no mid-air float!)
+  for (let xM = -13.5; xM <= 13.5; xM += 4.5) {
+    const lx = wx(xM);
+    const lz = hz1 + 1;
+    // Timber bracket/cord connecting directly up to the canopy eave underside and back to the gallery lintel
+    grid.set(lx, canopyBaseY - 1, lz, woodAged);
+    grid.set(lx, canopyBaseY - 2, lz, lanternEdge);
+    grid.set(lx, canopyBaseY - 3, lz, lanternCore);
+    grid.set(lx, canopyBaseY - 4, lz, lanternEdge);
+  }
+  // Stage-corner standing lanterns anchored directly onto the deck railing corner posts
+  for (const xM of [-14.2, 14.2]) {
+    const lx = wx(xM);
+    const lz = dz1;
+    grid.fillBox(lx, deckY + 1, lz, lx, deckY + railH, lz, woodAged);
+    grid.set(lx, deckY + railH + 1, lz, lanternCore);
+    grid.set(lx, deckY + railH + 2, lz, lanternEdge);
+  }
+
   grid.hollow();
   return meshVoxelGrid(grid, pal, {
     voxelSize: s,
-    origin: [-cx * s, 0, -cz * s],
+    origin: [-(icx + 0.5) * s, -skirtV * s, -cz * s],
     emitBottomAtZero: false,
     greedy: true,
   });
@@ -1059,9 +1126,56 @@ export interface VoxelizePartsOptions {
   emitBottomAtZero?: boolean;
 }
 
+/**
+ * Map legacy landmark `glow` to voxel `emit`.
+ * Legacy Kyoto compound parts use `glow` in `0..0.8` for spotlight night-bounce (not self-luminous glass),
+ * so keep `< 1.0` non-emissive to preserve true vermilion/gold/plaster albedos under daylight shader logic.
+ */
 function mapPartGlowToEmit(glow: number): number {
   if (glow >= 1.0) return Math.min(2.4, glow * 0.72);
-  if (glow >= 0.45) return (glow - 0.35) * 0.28;
+  return 0;
+}
+
+/**
+ * Assign rasterization priority to legacy procedural `Part` geometry so roofs, exterior vermilion/wood
+ * pillars, shutters, and gilded crests cleanly overwrite backing walls — and low-glow beams never
+ * overwrite dark kawara/bark/copper roofs.
+ */
+function classifyPartPriority(part: Part): number {
+  const [r, g, b] = part.color;
+  const maxC = Math.max(r, g, b);
+  const emit = mapPartGlowToEmit(part.glow ?? 0);
+
+  // 3: Self-luminous light fixtures or gilded roof crests / phoenixes
+  if (emit >= 0.8 || (r >= 0.42 && g >= 0.28 && b <= 0.14 && r > b * 3.0)) {
+    return 3;
+  }
+
+  // 2: Curved/stepped roofs (kawara grey tile, Heian copper-green, Imperial cypress bark)
+  const isCurvedRoofGeo = part.geo.type === 'BufferGeometry';
+  if (isCurvedRoofGeo && maxC <= 0.22) return 2;
+  const isCopperGreenRoof = g > r * 1.4 && g <= 0.22 && r <= 0.12;
+  const isKawaraTile = maxC <= 0.13 && g >= r - 0.005;
+  if (isCopperGreenRoof || isKawaraTile) return 2;
+  if (maxC <= 0.14) {
+    part.geo.computeBoundingBox();
+    const bb = part.geo.boundingBox;
+    if (bb) {
+      const sx = bb.max.x - bb.min.x;
+      const sy = bb.max.y - bb.min.y;
+      const sz = bb.max.z - bb.min.z;
+      // Flat roof fascia / ridge beam slabs
+      if (sy <= 0.65 && Math.max(sx, sz) >= 1.2) return 2;
+    }
+  }
+
+  // 1: Exterior vermilion columns/beams, dark timber posts/brackets, lattice shutters, dark doors, moss/stones
+  const isVermilion = r >= 0.30 && r > g * 2.2 && g < 0.16;
+  const isDarkWoodOrShutter = maxC <= 0.22 && r >= b;
+  const isMoss = g > r * 1.2 && g > b * 1.5;
+  if (isVermilion || isDarkWoodOrShutter || isMoss) return 1;
+
+  // 0: Base backing walls, plaster cores, stone plinths, terraces, gravel courts
   return 0;
 }
 
@@ -1073,12 +1187,13 @@ function mapPartGlowToEmit(glow: number): number {
 function voxelizeInputsChunked(
   inputs: readonly VoxelTriangleInput[],
   voxelSize: number,
-  options?: { maxDim?: number; chunkSpan?: number; hollow?: boolean; emitBottomAtZero?: boolean },
+  options?: { maxDim?: number; chunkSpan?: number; hollow?: boolean; emitBottomAtZero?: boolean; preferLater?: boolean },
 ): RawVoxelMesh {
   const maxDim = options?.maxDim ?? 192;
   const chunkSpan = options?.chunkSpan ?? voxelSize * Math.min(140, maxDim - 16);
   const hollow = options?.hollow ?? true;
   const emitBottomAtZero = options?.emitBottomAtZero ?? false;
+  const preferLater = options?.preferLater ?? true;
 
   // Measure overall bounds first
   let minX = Infinity, minZ = Infinity;
@@ -1106,6 +1221,7 @@ function voxelizeInputsChunked(
       voxelSize,
       maxDim,
       hollow,
+      preferLater,
     });
     return meshVoxelGrid(grid, palette, {
       voxelSize: actualSize,
@@ -1115,8 +1231,9 @@ function voxelizeInputsChunked(
     });
   }
 
-  // Spatial-tile path: bin triangles into `(cx, cz)` buckets of size `chunkSpan`
-  const buckets = new Map<string, { pos: number[]; col: number[]; emit: number[] }>();
+  // Spatial-tile path: bin triangles into `(cx, cz)` tiles while preserving per-priority input order
+  type SubBucket = { pos: number[]; col: number[]; emit: number[]; priority: number; alwaysLit: boolean };
+  const buckets = new Map<string, Map<string, SubBucket>>();
   for (const inp of inputs) {
     const pos = inp.positions;
     const idx = inp.indices;
@@ -1124,6 +1241,9 @@ function voxelizeInputsChunked(
     const em = inp.emits;
     const dc = inp.defaultColor ?? [0.45, 0.45, 0.45];
     const de = inp.defaultEmit ?? 0;
+    const pri = inp.priority ?? 0;
+    const alwaysLit = inp.alwaysLit ?? false;
+    const subKey = `${pri}:${alwaysLit ? 1 : 0}`;
     const triCount = idx ? Math.floor(idx.length / 3) : Math.floor(pos.length / 9);
 
     for (let t = 0; t < triCount; t++) {
@@ -1136,8 +1256,10 @@ function voxelizeInputsChunked(
       const mx = (ax + bx + cxp) / 3;
       const mz = (az + bz + czp) / 3;
       const key = `${Math.floor(mx / chunkSpan)},${Math.floor(mz / chunkSpan)}`;
-      let b = buckets.get(key);
-      if (!b) buckets.set(key, (b = { pos: [], col: [], emit: [] }));
+      let tile = buckets.get(key);
+      if (!tile) buckets.set(key, (tile = new Map()));
+      let b = tile.get(subKey);
+      if (!b) tile.set(subKey, (b = { pos: [], col: [], emit: [], priority: pri, alwaysLit }));
       b.pos.push(ax, ay, az, bx, by, bz, cxp, cyp, czp);
       if (col) {
         b.col.push(
@@ -1157,17 +1279,23 @@ function voxelizeInputsChunked(
   }
 
   const meshes: RawVoxelMesh[] = [];
-  for (const b of buckets.values()) {
-    const { grid, palette, origin, voxelSize: actualSize } = voxelizeTriangles(
-      [
-        {
-          positions: new Float32Array(b.pos),
-          colors: new Float32Array(b.col),
-          emits: new Float32Array(b.emit),
-        },
-      ],
-      { voxelSize, maxDim, hollow },
-    );
+  for (const tile of buckets.values()) {
+    const subInputs: VoxelTriangleInput[] = [];
+    for (const b of tile.values()) {
+      subInputs.push({
+        positions: new Float32Array(b.pos),
+        colors: new Float32Array(b.col),
+        emits: new Float32Array(b.emit),
+        priority: b.priority,
+        alwaysLit: b.alwaysLit,
+      });
+    }
+    const { grid, palette, origin, voxelSize: actualSize } = voxelizeTriangles(subInputs, {
+      voxelSize,
+      maxDim,
+      hollow,
+      preferLater,
+    });
     const m = meshVoxelGrid(grid, palette, {
       voxelSize: actualSize,
       origin,
@@ -1181,7 +1309,7 @@ function voxelizeInputsChunked(
 
 /**
  * Convert legacy procedural `Part[]` arrays (Toji halls, Heian compound, Ryoan-ji, Imperial Palace,
- * Nijo Castle, Fushimi Inari, Byodoin, Togetsukyo, Kawaramachi/Gion/Katsura) into a crisp
+ * Nijo Castle, Fushimi Inari, Byodoin, Togetsukyo, Katsura) into a crisp
  * Greedy-Meshed, AO-baked `RawVoxelMesh` with ZERO smooth/sloped surfaces left.
  */
 export function voxelizeParts(
@@ -1231,6 +1359,7 @@ export function voxelizeParts(
         Math.max(0, Math.min(1, part.color[2])),
       ],
       defaultEmit: mapPartGlowToEmit(part.glow ?? 0),
+      priority: classifyPartPriority(part),
     });
   }
 
@@ -1239,6 +1368,7 @@ export function voxelizeParts(
     chunkSpan: opts.chunkSpan,
     hollow: opts.hollow,
     emitBottomAtZero: opts.emitBottomAtZero,
+    preferLater: true,
   });
 }
 
@@ -1491,6 +1621,30 @@ function createStationAtriumVoxelMaterial(
   return mat;
 }
 
+/** Palette mapping for KUAS Uzumasa & Kameoka Campus architectural material codes (`CM.*`). */
+const CAMPUS_MATERIAL_MAP: Record<number, { rgb: LinearRGB; emit: number }> = {
+  [CM.wall]: { rgb: VOXEL_PALETTE.plasterAged, emit: 0 },
+  [CM.glass]: { rgb: VOXEL_PALETTE.windowGlassDay, emit: 0.35 },
+  [CM.concrete]: { rgb: VOXEL_PALETTE.concreteLight, emit: 0 },
+  [CM.roof]: { rgb: VOXEL_PALETTE.concreteDark, emit: 0 },
+  [CM.plant]: { rgb: VOXEL_PALETTE.concreteMid, emit: 0 },
+  [CM.metal]: { rgb: VOXEL_PALETTE.concreteLight, emit: 0 },
+  [CM.paving]: { rgb: VOXEL_PALETTE.sidewalkTile, emit: 0 },
+  // Warm Kyoto brick facade tone (distinct from pale plaster walls)
+  [CM.brick]: { rgb: [0.36, 0.16, 0.11], emit: 0 },
+  // Slim dark architectural glass/metal railing (never thick white vendingWhite walls)
+  [CM.railing]: { rgb: VOXEL_PALETTE.windowGlassDay, emit: 0 },
+  [CM.timber]: { rgb: VOXEL_PALETTE.woodCedar, emit: 0 },
+  [CM.leaves]: { rgb: VOXEL_PALETTE.cedar[1], emit: 0 },
+  [CM.steel]: { rgb: VOXEL_PALETTE.concreteDark, emit: 0 },
+  [CM.white]: { rgb: VOXEL_PALETTE.carWhite, emit: 0 },
+  [CM.lamp]: { rgb: VOXEL_PALETTE.lampLed, emit: 2.2 },
+  [CM.lawn]: { rgb: VOXEL_PALETTE.broadleaf[1], emit: 0 },
+  [CM.terracotta]: { rgb: VOXEL_PALETTE.jurakuWall, emit: 0 },
+  [CM.sportsGround]: { rgb: VOXEL_PALETTE.riverGravel, emit: 0 },
+  [CM.weatheredConcrete]: { rgb: VOXEL_PALETTE.concreteMid, emit: 0 },
+};
+
 function isStationDetailMaterial(mat: THREE.Material | undefined): boolean {
   const sm = mat as THREE.ShaderMaterial | undefined;
   return Boolean(
@@ -1504,6 +1658,9 @@ function extractMaterialRgbEmit(
   meshName = '',
   groupIdx = 0,
 ): { rgb: LinearRGB; emit: number; role: 'generic' | 'plaza' | 'atrium' | 'station-facade' } {
+  if (/^Plaza-/i.test(meshName)) {
+    return { rgb: VOXEL_PALETTE.sidewalkTile, emit: 0, role: 'plaza' };
+  }
   if (!mat) return { rgb: [0.36, 0.36, 0.34], emit: 0, role: 'generic' };
 
   // Support custom ShaderMaterials such as station-detail.ts (uTint / uStationFlags / uPlaza)
@@ -1565,11 +1722,62 @@ function extractMaterialRgbEmit(
   };
 }
 
+/** Filter triangle indices to skip flat ground sheets (campus grounds) or water polygons (`aStyle === 5`). */
+function filterIndicesForVoxelize(
+  worldPos: Float32Array,
+  rawIndices: ArrayLike<number> | undefined,
+  vertCount: number,
+  campusMatAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined,
+  styleAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined,
+): Uint32Array | ArrayLike<number> | undefined {
+  if (!campusMatAttr && !styleAttr) return rawIndices;
+
+  const triCount = rawIndices ? Math.floor(rawIndices.length / 3) : Math.floor(vertCount / 3);
+  const kept: number[] = [];
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = rawIndices ? rawIndices[t * 3] : t * 3;
+    const i1 = rawIndices ? rawIndices[t * 3 + 1] : t * 3 + 1;
+    const i2 = rawIndices ? rawIndices[t * 3 + 2] : t * 3 + 2;
+
+    if (styleAttr && Math.round(styleAttr.getX(i0)) === 5) {
+      // Skip water triangles (USJ Lagoon, Heijo Palace ponds) so ponds stay water instead of blue slabs
+      continue;
+    }
+
+    if (campusMatAttr) {
+      const mCode = Math.round(campusMatAttr.getX(i0));
+      if (mCode === CM.sportsGround) continue;
+      if (mCode === CM.paving || mCode === CM.leaves || mCode === CM.lawn) {
+        const ax = worldPos[i0 * 3], ay = worldPos[i0 * 3 + 1], az = worldPos[i0 * 3 + 2];
+        const bx = worldPos[i1 * 3], by = worldPos[i1 * 3 + 1], bz = worldPos[i1 * 3 + 2];
+        const cx = worldPos[i2 * 3], cy = worldPos[i2 * 3 + 1], cz = worldPos[i2 * 3 + 2];
+        const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+        const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+        const nx = e1y * e2z - e1z * e2y;
+        const ny = e1z * e2x - e1x * e2z;
+        const nz = e1x * e2y - e1y * e2x;
+        const area2 = Math.hypot(nx, ny, nz);
+        const absNy = area2 > 1e-6 ? Math.abs(ny) / area2 : 1;
+        const dy = Math.max(ay, by, cy) - Math.min(ay, by, cy);
+        const triArea = area2 * 0.5;
+        if (mCode === CM.paving && absNy > 0.85 && dy < 0.45) continue;
+        if (mCode === CM.leaves && absNy > 0.85 && triArea > 2.5) continue;
+        if (mCode === CM.lawn && absNy > 0.85 && triArea > 4.0) continue;
+      }
+    }
+
+    kept.push(i0, i1, i2);
+  }
+
+  return new Uint32Array(kept);
+}
+
 /**
  * Convert any loaded Three.js `Object3D` hierarchy (e.g. Kyoto Station `stationDetail`/`stationFar`,
- * regional Osaka/Nara landmarks, airports) into crisp Greedy-Meshed voxel meshes sharing a single
- * `createVoxelMaterial(env, voxelLights)` shader (or specialized station facade/atrium shaders
- * when converting Kyoto Station survey models).
+ * Kameoka Campus `aMat` architecture, regional Osaka/Nara landmarks, airports) into crisp
+ * Greedy-Meshed voxel meshes sharing a single `createVoxelMaterial(env, voxelLights)` shader
+ * (or specialized station facade/atrium shaders when converting Kyoto Station survey models).
  */
 export function voxelizeThreeObject(
   root: THREE.Object3D,
@@ -1597,21 +1805,66 @@ export function voxelizeThreeObject(
 
     const worldPos = new Float32Array(posAttr.count * 3);
     const mw = obj.matrixWorld;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
     for (let i = 0; i < posAttr.count; i++) {
       vTmp.fromBufferAttribute(posAttr, i).applyMatrix4(mw);
       worldPos[i * 3] = vTmp.x;
       worldPos[i * 3 + 1] = vTmp.y;
       worldPos[i * 3 + 2] = vTmp.z;
+      if (vTmp.x < minX) minX = vTmp.x;
+      if (vTmp.y < minY) minY = vTmp.y;
+      if (vTmp.z < minZ) minZ = vTmp.z;
+      if (vTmp.x > maxX) maxX = vTmp.x;
+      if (vTmp.y > maxY) maxY = vTmp.y;
+      if (vTmp.z > maxZ) maxZ = vTmp.z;
     }
 
     const colAttr = geo.getAttribute('aColor') ?? geo.getAttribute('color');
     const emitAttr = geo.getAttribute('aEmit') ?? geo.getAttribute('aGlow');
+    const styleAttr = geo.getAttribute('aStyle');
+    const campusMatAttr = geo.getAttribute('aMat');
+    const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
+    const hasStationMats = materials.some((m) => isStationDetailMaterial(m));
+
+    // Skip thin flat standalone ground sheets (large footprint with height < 0.6 m)
+    if (!hasStationMats && !campusMatAttr && !styleAttr && (maxY - minY) < 0.6 && (maxX - minX) * (maxZ - minZ) > 120) {
+      return;
+    }
+
     // landmark-builder.ts stores sRGB in aColor + has aStyle attribute
-    const convertSrgb = srgbColors || Boolean(geo.getAttribute('aStyle') && geo.getAttribute('aColor'));
+    const convertSrgb = srgbColors || Boolean(styleAttr && geo.getAttribute('aColor'));
 
     let vertColors: Float32Array | undefined;
-    if (colAttr) {
+    let vertEmits: Float32Array | undefined;
+
+    if (campusMatAttr && !colAttr) {
+      // Kameoka / KUAS campus architecture carrying CM.* material codes in `aMat`
       vertColors = new Float32Array(posAttr.count * 3);
+      vertEmits = new Float32Array(posAttr.count);
+      for (let i = 0; i < posAttr.count; i++) {
+        const mCode = Math.round(campusMatAttr.getX(i));
+        if (mCode === CM.glass) {
+          const x = worldPos[i * 3];
+          const y = worldPos[i * 3 + 1];
+          const z = worldPos[i * 3 + 2];
+          const lit = hash2i(Math.floor(x / 3.2) + Math.floor(z / 3.2), Math.floor(y / 3.8)) < 0.42;
+          const c = lit ? VOXEL_PALETTE.windowWarm : VOXEL_PALETTE.windowGlassDay;
+          vertColors[i * 3] = c[0];
+          vertColors[i * 3 + 1] = c[1];
+          vertColors[i * 3 + 2] = c[2];
+          vertEmits[i] = lit ? 0.95 : 0;
+        } else {
+          const entry = CAMPUS_MATERIAL_MAP[mCode] ?? { rgb: VOXEL_PALETTE.plaster, emit: 0 };
+          vertColors[i * 3] = entry.rgb[0];
+          vertColors[i * 3 + 1] = entry.rgb[1];
+          vertColors[i * 3 + 2] = entry.rgb[2];
+          vertEmits[i] = entry.emit;
+        }
+      }
+    } else if (colAttr) {
+      vertColors = new Float32Array(posAttr.count * 3);
+      if (emitAttr || styleAttr) vertEmits = new Float32Array(posAttr.count);
       for (let i = 0; i < posAttr.count; i++) {
         let r = Math.max(0, Math.min(1, colAttr.getX(i)));
         let g = Math.max(0, Math.min(1, colAttr.getY(i)));
@@ -1621,14 +1874,54 @@ export function voxelizeThreeObject(
           g = Math.pow(g, 2.2);
           b = Math.pow(b, 2.2);
         }
-        vertColors[i * 3] = r;
-        vertColors[i * 3 + 1] = g;
-        vertColors[i * 3 + 2] = b;
-      }
-    }
 
-    let vertEmits: Float32Array | undefined;
-    if (emitAttr) {
+        if (styleAttr) {
+          const st = Math.round(styleAttr.getX(i));
+          const rawEmit = emitAttr ? emitAttr.getX(i) : 0;
+          if (st === 1) {
+            // Skyscraper curtain-wall glass (e.g. Abeno Harukas): dark architectural glass by day, office rooms at night
+            const wx = worldPos[i * 3], wy = worldPos[i * 3 + 1], wz = worldPos[i * 3 + 2];
+            const cellHash = hash2i(Math.floor((wx + wz) / 4.2), Math.floor(wy / 4.0));
+            const lit = cellHash < 0.44;
+            if (lit) {
+              const warm = hash2i(Math.floor(wx / 4.2) + 19, Math.floor(wy / 4.0) + 7) < 0.62;
+              vertColors[i * 3] = warm ? 1.0 : 0.84;
+              vertColors[i * 3 + 1] = warm ? 0.68 : 0.91;
+              vertColors[i * 3 + 2] = warm ? 0.30 : 1.0;
+              vertEmits![i] = 0.95;
+            } else {
+              vertColors[i * 3] = r * 0.45;
+              vertColors[i * 3 + 1] = g * 0.52;
+              vertColors[i * 3 + 2] = b * 0.62;
+              vertEmits![i] = 0;
+            }
+          } else if (st === 2) {
+            // Luminous sky-atrium / observatory glazing (dark glass by day, warm/cool glow at night)
+            vertColors[i * 3] = r;
+            vertColors[i * 3 + 1] = g;
+            vertColors[i * 3 + 2] = b;
+            vertEmits![i] = rawEmit > 0.2 ? Math.min(1.15, rawEmit) : 0;
+          } else if (st === 3) {
+            // Architectural neon / signage (keep bright neon luminous; keep matte gilded bands non-emissive in daylight)
+            vertColors[i * 3] = r;
+            vertColors[i * 3 + 1] = g;
+            vertColors[i * 3 + 2] = b;
+            vertEmits![i] = rawEmit >= 0.75 ? 1.95 : 0;
+          } else {
+            // Matte stone, steel, Heijo Palace vermilion/white/green/gold, USJ facades: true daylight colors
+            vertColors[i * 3] = r;
+            vertColors[i * 3 + 1] = g;
+            vertColors[i * 3 + 2] = b;
+            vertEmits![i] = rawEmit >= 1.1 ? Math.min(2.2, rawEmit) : 0;
+          }
+        } else {
+          vertColors[i * 3] = r;
+          vertColors[i * 3 + 1] = g;
+          vertColors[i * 3 + 2] = b;
+          if (emitAttr) vertEmits![i] = mapPartGlowToEmit(emitAttr.getX(i));
+        }
+      }
+    } else if (emitAttr) {
       vertEmits = new Float32Array(posAttr.count);
       for (let i = 0; i < posAttr.count; i++) {
         vertEmits[i] = mapPartGlowToEmit(emitAttr.getX(i));
@@ -1636,8 +1929,6 @@ export function voxelizeThreeObject(
     }
 
     const idxAttr = geo.getIndex();
-    const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
-    const hasStationMats = materials.some((m) => isStationDetailMaterial(m));
     let stationGroundY = 26.0;
     if (hasStationMats) {
       for (const m of materials) {
@@ -1657,6 +1948,8 @@ export function voxelizeThreeObject(
       role: 'generic' | 'plaza' | 'atrium' | 'station-facade',
       input: VoxelTriangleInput,
     ) => {
+      // Skip flat Kyoto Station Plaza-* sheets so roads, crosswalks, vehicles & props show through cleanly
+      if (role === 'plaza') return;
       if (role === 'atrium') atriumInputs.push(input);
       else if (role === 'station-facade') facadeInputs.push(input);
       else genericInputs.push(input);
@@ -1668,14 +1961,17 @@ export function voxelizeThreeObject(
         if (grp.count < 3) continue;
         const mIdx = grp.materialIndex ?? 0;
         const mInfo = extractMaterialRgbEmit(materials[mIdx], obj.name, mIdx);
-        let indices: Uint32Array;
+        if (mInfo.role === 'plaza') continue;
+        let rawIndices: Uint32Array;
         if (idxAttr) {
-          indices = new Uint32Array(grp.count);
-          for (let k = 0; k < grp.count; k++) indices[k] = idxAttr.getX(grp.start + k);
+          rawIndices = new Uint32Array(grp.count);
+          for (let k = 0; k < grp.count; k++) rawIndices[k] = idxAttr.getX(grp.start + k);
         } else {
-          indices = new Uint32Array(grp.count);
-          for (let k = 0; k < grp.count; k++) indices[k] = grp.start + k;
+          rawIndices = new Uint32Array(grp.count);
+          for (let k = 0; k < grp.count; k++) rawIndices[k] = grp.start + k;
         }
+        const indices = filterIndicesForVoxelize(worldPos, rawIndices, posAttr.count, campusMatAttr, styleAttr);
+        if (indices && indices.length < 3) continue;
         pushByRole(mInfo.role, {
           positions: worldPos,
           indices,
@@ -1687,14 +1983,25 @@ export function voxelizeThreeObject(
       }
     } else {
       const mInfo = extractMaterialRgbEmit(materials[0], obj.name, 0);
-      pushByRole(mInfo.role, {
-        positions: worldPos,
-        indices: idxAttr ? idxAttr.array : undefined,
-        colors: vertColors,
-        defaultColor: mInfo.rgb,
-        emits: vertEmits,
-        defaultEmit: mInfo.emit,
-      });
+      if (mInfo.role !== 'plaza') {
+        const indices = filterIndicesForVoxelize(
+          worldPos,
+          idxAttr ? idxAttr.array : undefined,
+          posAttr.count,
+          campusMatAttr,
+          styleAttr,
+        );
+        if (!indices || indices.length >= 3) {
+          pushByRole(mInfo.role, {
+            positions: worldPos,
+            indices,
+            colors: vertColors,
+            defaultColor: mInfo.rgb,
+            emits: vertEmits,
+            defaultEmit: mInfo.emit,
+          });
+        }
+      }
     }
 
     const emitBucket = (
@@ -1708,6 +2015,7 @@ export function voxelizeThreeObject(
         maxDim: options?.maxDim ?? 192,
         chunkSpan: options?.chunkSpan,
         hollow: optsBucket.hollow,
+        preferLater: true,
       });
       if (raw.quadCount === 0) return;
       const vGeo = voxelMeshToGeometry(raw);
@@ -1797,9 +2105,16 @@ export async function buildVoxelOpeningLandmarksAsync(
     return { x: p.x, y, z: p.z };
   };
 
-  const voxelizeFactory = (make: () => Part[], voxelSize: number) => () => {
+  const voxelizeFactory = (
+    make: () => Part[],
+    voxelSize: number,
+    opts?: { maxDim?: number; chunkSpan?: number },
+  ) => () => {
     const parts = make();
-    const raw = voxelizeParts(parts, voxelSize);
+    const raw = voxelizeParts(parts, voxelSize, {
+      maxDim: opts?.maxDim ?? 256,
+      chunkSpan: opts?.chunkSpan,
+    });
     disposeParts(parts);
     return raw;
   };
@@ -1816,6 +2131,7 @@ export async function buildVoxelOpeningLandmarksAsync(
       );
     },
     () => {
+      // Toji Pagoda uses authentic weathered dark timber (woodAged/woodCharred, NOT vermilion)
       const p = placeSite('toji', { x: -984, z: 2632 }, () =>
         buildVoxelPagoda({
           storeys: 5,
@@ -1824,7 +2140,7 @@ export async function buildVoxelOpeningLandmarksAsync(
           height: 54.8,
           spireHeight: 12,
           bodyColor: VOXEL_PALETTE.woodAged,
-          accentColor: VOXEL_PALETTE.vermilion,
+          accentColor: VOXEL_PALETTE.woodCharred,
           roofColor: VOXEL_PALETTE.tileBase,
           voxelSize: 0.5,
         }),
@@ -1832,13 +2148,15 @@ export async function buildVoxelOpeningLandmarksAsync(
       lights.push({ x: p.x, y: p.y + 18, z: p.z + 8, radius: 42, color: [1.7, 0.78, 0.25], r0: 5 });
     },
     () => {
-      placeSite('tojiKondo', { x: -1077.32, z: 2578.44 }, voxelizeFactory(() => templeHall(44.56, 29.11, 24.9, true), 0.75));
+      const p = placeSite('tojiKondo', { x: -1077.32, z: 2578.44 }, voxelizeFactory(() => templeHall(44.56, 29.11, 24.9, true), 0.55));
+      lights.push({ x: p.x, y: p.y + 10, z: p.z + 18, radius: 44, color: [1.45, 0.72, 0.26], r0: 5 });
     },
     () => {
-      placeSite('tojiKodo', { x: -1076.97, z: 2534.76 }, voxelizeFactory(() => templeHall(45.72, 26.12, 17.7), 0.75));
+      const p = placeSite('tojiKodo', { x: -1076.97, z: 2534.76 }, voxelizeFactory(() => templeHall(45.72, 26.12, 17.7), 0.55));
+      lights.push({ x: p.x, y: p.y + 8, z: p.z + 16, radius: 38, color: [1.35, 0.68, 0.24], r0: 4.5 });
     },
     () => {
-      placeSite('tojiJikido', { x: -1077.93, z: 2443.75 }, voxelizeFactory(() => templeHall(39.75, 30.42, 18.2), 0.75));
+      placeSite('tojiJikido', { x: -1077.93, z: 2443.75 }, voxelizeFactory(() => templeHall(39.75, 30.42, 18.2), 0.55));
     },
     () => {
       const p = placeSite('yasaka', { x: 1802, z: 560 }, () =>
@@ -1857,7 +2175,7 @@ export async function buildVoxelOpeningLandmarksAsync(
       lights.push({ x: p.x, y: p.y + 14, z: p.z + 7, radius: 36, color: [1.65, 0.75, 0.22], r0: 4.5 });
     },
     () => {
-      placeSite('kiyomizu', { lat: 34.9950586, lon: 135.7838348 }, () =>
+      const p = placeSite('kiyomizu', { lat: 34.9950586, lon: 135.7838348 }, () =>
         buildVoxelPagoda({
           storeys: 3,
           baseWidth: 6.2,
@@ -1870,6 +2188,7 @@ export async function buildVoxelOpeningLandmarksAsync(
           voxelSize: 0.5,
         }),
       );
+      lights.push({ x: p.x, y: p.y + 10, z: p.z + 6, radius: 30, color: [1.65, 0.68, 0.22], r0: 4 });
     },
     () => {
       const p = placeSite('heianTorii', { lat: 35.0125663, lon: 135.7826821 }, () => buildVoxelHeianTorii(0.5));
@@ -1879,17 +2198,30 @@ export async function buildVoxelOpeningLandmarksAsync(
       );
     },
     () => {
-      placeSite('heianShrine', HEIAN_CENTER, voxelizeFactory(() => heianShrine(), 0.8));
+      const p = placeSite(
+        'heianShrine',
+        HEIAN_CENTER,
+        voxelizeFactory(() => heianShrine(), 0.55, { maxDim: 256, chunkSpan: 95 }),
+      );
+      // Warm evening floodlights on Daigokuden, Otenmon gate, and east/west corner towers
+      lights.push(
+        { x: p.x, y: p.y + 10, z: p.z - 36, radius: 52, color: [1.65, 0.68, 0.24], r0: 5.5 },
+        { x: p.x, y: p.y + 10, z: p.z + 74, radius: 44, color: [1.65, 0.68, 0.24], r0: 5 },
+        { x: p.x - 55, y: p.y + 9, z: p.z - 12, radius: 40, color: [1.5, 0.62, 0.22], r0: 4.5 },
+        { x: p.x + 55, y: p.y + 9, z: p.z - 12, radius: 40, color: [1.5, 0.62, 0.22], r0: 4.5 },
+      );
     },
     () => {
       const p = placeSite('goldenPavilion', { lat: 35.0395092, lon: 135.7284548 }, () => buildVoxelKinkakuji(0.4));
       lights.push({ x: p.x, y: p.y + 7, z: p.z + 7, radius: 32, color: [1.8, 1.25, 0.35], r0: 4 });
     },
     () => {
-      placeSite('shishinden', { lat: gosho.lat, lon: gosho.lon }, voxelizeFactory(() => shishinden(), 0.75));
+      const p = placeSite('shishinden', { lat: gosho.lat, lon: gosho.lon }, voxelizeFactory(() => shishinden(), 0.55));
+      lights.push({ x: p.x, y: p.y + 8, z: p.z + 20, radius: 42, color: [1.4, 0.72, 0.28], r0: 5 });
     },
     () => {
-      placeSite('ryoanji', { lat: ryoanjiSpot.lat, lon: ryoanjiSpot.lon }, voxelizeFactory(() => ryoanji(), 0.6));
+      const p = placeSite('ryoanji', { lat: ryoanjiSpot.lat, lon: ryoanjiSpot.lon }, voxelizeFactory(() => ryoanji(), 0.45));
+      lights.push({ x: p.x, y: p.y + 6, z: p.z + 12, radius: 28, color: [1.3, 0.75, 0.32], r0: 4 });
     },
     () => {
       const p = placeSite('kiyomizuHall', { lat: 34.9946668, lon: 135.7849382 }, () => buildVoxelKiyomizuHall(0.45));
@@ -1917,8 +2249,9 @@ export async function buildVoxelOpeningLandmarksAsync(
 }
 
 /**
- * Stream deferred Kyoto compounds (Kawaramachi/Gion/Katsura extra parts, Fushimi Inari, Byodoin,
- * Togetsukyo, Imperial Palace, Nijo Castle) as crisp Greedy-Meshed voxel clusters with smooth fade-in.
+ * Stream deferred Kyoto compounds (Nijo Castle, Fushimi Inari, Byodoin, Togetsukyo,
+ * Imperial Palace, and Katsura extra parts) as crisp Greedy-Meshed voxel clusters with smooth fade-in
+ * and warm nocturnal `VoxelPointLight` uplighting.
  */
 export async function buildVoxelDeferredLandmarksAsync(
   env: Env,
@@ -1933,62 +2266,119 @@ export async function buildVoxelDeferredLandmarksAsync(
 }> {
   const rawMeshes: RawVoxelMesh[] = [];
   const positions: Record<string, THREE.Vector3> = {};
+  const deferredLights: VoxelPointLight[] = [];
   const sampleH = (x: number, z: number) => hf.height(x, z);
 
+  // Build Nijo Castle early and batch frame yields by elapsed time (not per tiny wall segment)
+  // so every Kyoto compound appears crisply and promptly.
+  const nijoEntries = Object.entries(nijoCastle());
+  const imperialEntries = Object.entries(imperialPalace());
+
   const tasks: Array<() => void> = [
+    ...nijoEntries.map(([name, l]) => () => {
+      const y = hf.height(l.x, l.z);
+      positions[name] = new THREE.Vector3(l.x, y, l.z);
+      const raw = voxelizeParts(l.parts, 0.55, { originOffset: [l.x, y, l.z], maxDim: 256, chunkSpan: 95 });
+      disposeParts(l.parts);
+      if (raw.quadCount > 0) rawMeshes.push(raw);
+      if (
+        name === 'ninomaru-tozamurai' ||
+        name === 'ninomaru-ohiroma' ||
+        name === 'eastOteGate' ||
+        name === 'honmaru-otsune' ||
+        name === 'southeastTurret' ||
+        name === 'southwestTurret'
+      ) {
+        deferredLights.push({
+          x: l.x,
+          y: y + 9,
+          z: l.z + 12,
+          radius: 44,
+          color: [1.45, 0.78, 0.30],
+          r0: 5,
+        });
+      }
+    }),
     () => {
-      if (extraParts.length > 0) {
-        const raw = voxelizeParts(extraParts, 0.75, { chunkSpan: 110 });
-        if (raw.quadCount > 0) rawMeshes.push(raw);
+      const parts = fushimiInari(sampleH);
+      const raw = voxelizeParts(parts, 0.50, { maxDim: 256, chunkSpan: 85 });
+      disposeParts(parts);
+      if (raw.quadCount > 0) rawMeshes.push(raw);
+      for (const b of INARI_BUILDINGS) {
+        if (b.id === 'romon' || b.id === 'honden' || b.id === 'okusha') {
+          const y = sampleH(b.x, b.z);
+          deferredLights.push({
+            x: b.x,
+            y: y + 7,
+            z: b.z + 4,
+            radius: 36,
+            color: [1.75, 0.58, 0.18],
+            r0: 4.5,
+          });
+        }
       }
     },
     () => {
-      const parts = fushimiInari(sampleH);
-      const raw = voxelizeParts(parts, 0.65, { chunkSpan: 95 });
-      disposeParts(parts);
-      if (raw.quadCount > 0) rawMeshes.push(raw);
-    },
-    () => {
       const parts = byodoinParts(sampleH);
-      const raw = voxelizeParts(parts, 0.6);
+      const raw = voxelizeParts(parts, 0.50, { maxDim: 256, chunkSpan: 85 });
       disposeParts(parts);
       if (raw.quadCount > 0) rawMeshes.push(raw);
+      const by = sampleH(BYODOIN_CENTER.x, BYODOIN_CENTER.z);
+      deferredLights.push(
+        { x: BYODOIN_CENTER.x + 8, y: by + 8, z: BYODOIN_CENTER.z, radius: 42, color: [1.7, 0.78, 0.26], r0: 4.5 },
+        { x: BYODOIN_CENTER.x, y: by + 7, z: BYODOIN_CENTER.z - 16, radius: 32, color: [1.55, 0.68, 0.22], r0: 4 },
+        { x: BYODOIN_CENTER.x, y: by + 7, z: BYODOIN_CENTER.z + 16, radius: 32, color: [1.55, 0.68, 0.22], r0: 4 },
+      );
     },
     () => {
       const p = toLocal(35.01287125, 135.67776225);
       const y = hf.height(p.x, p.z);
       positions.togetsukyo = new THREE.Vector3(p.x, y, p.z);
       const parts = togetsukyo();
-      const raw = voxelizeParts(parts, 0.7, {
+      const raw = voxelizeParts(parts, 0.60, {
         rotY: (-5.8 * Math.PI) / 180,
         originOffset: [p.x, y + 2, p.z],
-        chunkSpan: 100,
+        maxDim: 256,
+        chunkSpan: 95,
       });
       disposeParts(parts);
       if (raw.quadCount > 0) rawMeshes.push(raw);
+      deferredLights.push({ x: p.x, y: y + 6, z: p.z, radius: 48, color: [1.35, 0.78, 0.34], r0: 6 });
     },
-    ...Object.entries(imperialPalace()).map(([name, l]) => () => {
+    ...imperialEntries.map(([name, l]) => () => {
       const y = hf.height(l.x, l.z);
       positions[name] = new THREE.Vector3(l.x, y, l.z);
-      const raw = voxelizeParts(l.parts, 0.75, { originOffset: [l.x, y, l.z], rotY: l.rotY ?? 0 });
+      const raw = voxelizeParts(l.parts, 0.55, {
+        originOffset: [l.x, y, l.z],
+        rotY: l.rotY ?? 0,
+        maxDim: 256,
+        chunkSpan: 95,
+      });
       disposeParts(l.parts);
       if (raw.quadCount > 0) rawMeshes.push(raw);
+      if (name === 'kenreimon' || name === 'jomeimon' || name === 'seiryoden') {
+        deferredLights.push({ x: l.x, y: y + 7, z: l.z + 8, radius: 38, color: [1.35, 0.72, 0.28], r0: 4.5 });
+      }
     }),
-    ...Object.entries(nijoCastle()).map(([name, l]) => () => {
-      const y = hf.height(l.x, l.z);
-      positions[name] = new THREE.Vector3(l.x, y, l.z);
-      const raw = voxelizeParts(l.parts, 0.75, { originOffset: [l.x, y, l.z] });
-      disposeParts(l.parts);
-      if (raw.quadCount > 0) rawMeshes.push(raw);
-    }),
+    () => {
+      if (extraParts.length > 0) {
+        const raw = voxelizeParts(extraParts, 0.65, { maxDim: 256, chunkSpan: 100 });
+        if (raw.quadCount > 0) rawMeshes.push(raw);
+      }
+    },
   ];
 
+  let sliceStart = performance.now();
   for (let i = 0; i < tasks.length; i++) {
-    const t0 = performance.now();
     tasks[i]();
-    if (i + 1 < tasks.length) await yieldFrameWork(performance.now() - t0);
+    const elapsed = performance.now() - sliceStart;
+    if (i + 1 < tasks.length && elapsed >= 10) {
+      await yieldFrameWork(elapsed);
+      sliceStart = performance.now();
+    }
   }
 
+  voxelLights.setSource('landmarks-deferred', deferredLights);
   const mat = createVoxelMaterial(env, voxelLights, {
     fadeIn: true,
     cacheKey: 'voxel-landmarks-deferred',
@@ -2004,57 +2394,18 @@ export async function buildVoxelDeferredLandmarksAsync(
   };
 }
 
-/** Palette mapping for KUAS Uzumasa Campus architectural material codes (`CM.*`). */
-const CAMPUS_MATERIAL_MAP: Record<number, { rgb: LinearRGB; emit: number }> = {
-  [CM.wall]: { rgb: VOXEL_PALETTE.plasterAged, emit: 0 },
-  [CM.glass]: { rgb: VOXEL_PALETTE.windowGlassDay, emit: 0.35 },
-  [CM.concrete]: { rgb: VOXEL_PALETTE.concreteLight, emit: 0 },
-  [CM.roof]: { rgb: VOXEL_PALETTE.concreteDark, emit: 0 },
-  [CM.plant]: { rgb: VOXEL_PALETTE.concreteMid, emit: 0 },
-  [CM.metal]: { rgb: VOXEL_PALETTE.concreteLight, emit: 0 },
-  [CM.paving]: { rgb: VOXEL_PALETTE.sidewalkTile, emit: 0 },
-  [CM.brick]: { rgb: VOXEL_PALETTE.plasterAged, emit: 0 },
-  [CM.railing]: { rgb: VOXEL_PALETTE.vendingWhite, emit: 0 },
-  [CM.timber]: { rgb: VOXEL_PALETTE.woodCedar, emit: 0 },
-  [CM.leaves]: { rgb: VOXEL_PALETTE.cedar[1], emit: 0 },
-  [CM.steel]: { rgb: VOXEL_PALETTE.concreteDark, emit: 0 },
-  [CM.white]: { rgb: VOXEL_PALETTE.carWhite, emit: 0 },
-  [CM.lamp]: { rgb: VOXEL_PALETTE.lampLed, emit: 2.2 },
-  [CM.lawn]: { rgb: VOXEL_PALETTE.broadleaf[1], emit: 0 },
-  [CM.terracotta]: { rgb: VOXEL_PALETTE.jurakuWall, emit: 0 },
-  [CM.sportsGround]: { rgb: VOXEL_PALETTE.riverGravel, emit: 0 },
-  [CM.weatheredConcrete]: { rgb: VOXEL_PALETTE.concreteMid, emit: 0 },
-};
-
 /**
- * Cooperative generator converting the KUAS Uzumasa Campus architecture + plaza into a crisp
+ * Cooperative generator converting the KUAS Uzumasa Campus architecture into a crisp
  * Greedy-Meshed voxel mesh matching `buildCampusSteps(env, hf)` return contract (`{ mesh, count }`).
+ * Skips the thin 0.25 m flat plaza slab so the campus sits flush on the terrain without a thick step.
  */
 export function* buildVoxelCampusSteps(
   env: Env,
   voxelLights: VoxelLightRig,
   hf: Heightfield,
 ): Generator<void, { mesh: THREE.Mesh; count: number }> {
-  // 1. Paved campus plaza
-  const plazaPos: number[] = [];
-  const plazaCol: number[] = [];
-  const plazaEmit: number[] = [];
-  const plaza = CAMPUS_OUTLINE.map(([x, z]) => new THREE.Vector2(x, z));
-  const pavingColor = VOXEL_PALETTE.sidewalkTile;
-  for (const t of THREE.ShapeUtils.triangulateShape(plaza, [])) {
-    const [a, b, c] = t.map((k) => plaza[k]);
-    const tri = [a, b, c].map((p) => [p.x, hf.height(p.x, p.y) + 0.25, p.y]);
-    const cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-    for (const v of cross < 0 ? tri : [tri[0], tri[2], tri[1]]) {
-      plazaPos.push(v[0], v[1], v[2]);
-      plazaCol.push(pavingColor[0], pavingColor[1], pavingColor[2]);
-      plazaEmit.push(0);
-    }
-  }
-  yield;
-
-  // 2. Source-backed campus architecture
-  const architecture = yield* campusArchitectureSteps(hf.height(-3755, -700) + 0.25);
+  const campusGroundY = hf.height(-3755, -700) + 0.25;
+  const architecture = yield* campusArchitectureSteps(campusGroundY);
   const posAttr = architecture.getAttribute('position');
   const matAttr = architecture.getAttribute('aMat');
   const count = posAttr.count;
@@ -2086,24 +2437,36 @@ export function* buildVoxelCampusSteps(
       archEmit[i] = entry.emit;
     }
   }
+
+  // Filter out thin ground-level courtyard paving/lawn/leaves sheets (height <= campusGroundY + 0.15 m)
+  // while preserving raised planters, rooftop lawns, and all architectural walls/stairs.
+  const triCount = Math.floor(count / 3);
+  const keptIndices: number[] = [];
+  for (let t = 0; t < triCount; t++) {
+    const i0 = t * 3;
+    const i1 = i0 + 1;
+    const i2 = i0 + 2;
+    const mCode = Math.round(matAttr.getX(i0));
+    if (mCode === CM.paving || mCode === CM.lawn || mCode === CM.leaves || mCode === CM.sportsGround) {
+      const maxY = Math.max(archPos[i0 * 3 + 1], archPos[i1 * 3 + 1], archPos[i2 * 3 + 1]);
+      if (maxY <= campusGroundY + 0.18) continue;
+    }
+    keptIndices.push(i0, i1, i2);
+  }
   architecture.dispose();
   yield;
 
   const raw = voxelizeInputsChunked(
     [
       {
-        positions: new Float32Array(plazaPos),
-        colors: new Float32Array(plazaCol),
-        emits: new Float32Array(plazaEmit),
-      },
-      {
         positions: archPos,
+        indices: new Uint32Array(keptIndices),
         colors: archCol,
         emits: archEmit,
       },
     ],
-    0.75,
-    { maxDim: 160, chunkSpan: 95, hollow: true },
+    0.65,
+    { maxDim: 192, chunkSpan: 95, hollow: true, preferLater: true },
   );
   yield;
 
@@ -2118,7 +2481,8 @@ export function* buildVoxelCampusSteps(
 /**
  * Cooperative drop-in replacement for `buildOsakaLandmarksAsync(env, ground, extras)`:
  * builds Abeno Harukas, Tsutenkaku, USJ, Heijo Palace (and any regional extras) via the shared
- * Kansai builders, then converts every cluster into crisp Greedy-Meshed voxel clusters.
+ * Kansai builders, converts every cluster into sharp Greedy-Meshed voxel clusters (excluding
+ * water triangles `aStyle === 5`), and preserves all `THREE.Points` aviation beacons & lights.
  */
 export async function buildVoxelOsakaLandmarksAsync(
   env: Env,
@@ -2128,21 +2492,38 @@ export async function buildVoxelOsakaLandmarksAsync(
 ): Promise<THREE.Group> {
   const mod = await import('../osaka-landmarks.ts');
   const smoothGroup = await mod.buildOsakaLandmarksAsync(env, ground, extras);
-  const voxelGroup = voxelizeThreeObject(smoothGroup, env, voxelLights, 1.5, {
-    maxDim: 192,
-    chunkSpan: 220,
+  const voxelGroup = voxelizeThreeObject(smoothGroup, env, voxelLights, 1.15, {
+    maxDim: 272,
+    chunkSpan: 140,
     name: 'voxel-osaka-landmarks',
     srgbVertexColors: true,
   });
 
-  // Dispose temporary smooth geometries and materials
+  // Preserve THREE.Points lights & aviation beacons (Tsutenkaku, Abeno Harukas, etc.) instead of disposing them
+  const preservedPoints: THREE.Points[] = [];
   smoothGroup.traverse((obj) => {
-    if (obj instanceof THREE.Mesh || obj instanceof THREE.Points) {
+    if (obj instanceof THREE.Points) preservedPoints.push(obj);
+  });
+  for (const pts of preservedPoints) {
+    pts.parent?.remove(pts);
+    voxelGroup.add(pts);
+  }
+
+  // Dispose only the temporary smooth meshes & their materials (keep preserved Points intact)
+  const disposedMats = new Set<THREE.Material>();
+  smoothGroup.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
       obj.geometry?.dispose();
       if (Array.isArray(obj.material)) {
-        for (const m of obj.material) m.dispose();
-      } else {
-        obj.material?.dispose();
+        for (const m of obj.material) {
+          if (!disposedMats.has(m)) {
+            disposedMats.add(m);
+            m.dispose();
+          }
+        }
+      } else if (obj.material && !disposedMats.has(obj.material)) {
+        disposedMats.add(obj.material);
+        obj.material.dispose();
       }
     }
   });

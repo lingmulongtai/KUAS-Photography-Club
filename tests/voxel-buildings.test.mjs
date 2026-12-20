@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createEnv } from '../src/scripts/hero/env.ts';
 import { CLASS, USAGE } from '../src/scripts/hero/buildings-data.ts';
+import { PART } from '../src/scripts/hero/building-details.ts';
 import { LINE } from '../src/scripts/hero/lines-data.ts';
 import { SHADOW_LAYER } from '../src/scripts/hero/shadow.ts';
 import { VoxelLightRig } from '../src/scripts/hero/voxel/voxel-shader.ts';
@@ -76,10 +77,12 @@ test('all voxel building unit shapes have strictly orthogonal normals (zero slop
   assertStrictlyOrthogonalGeometry(far3, 'pitched3Shape');
   assertStrictlyOrthogonalGeometry(farBox, 'farBoxShape');
 
-  // Verify 7-step roof has strictly more triangles than 3-step far roof, and includes ridge cap (role=4) & eaves soffit (role=5)
+  // Verify 7-step roof has strictly more triangles than 3-step far roof, and includes ridge cap (role=4) & eaves soffit/bargeboard (role=5)
   assert.ok(near7.getIndex().count > far3.getIndex().count, '7-step roof should have more tris than 3-step roof');
   const nearRoles = new Set(Array.from(near7.getAttribute('aRole').array));
   assert.ok(nearRoles.has(0) && nearRoles.has(1) && nearRoles.has(2) && nearRoles.has(4) && nearRoles.has(5));
+  const nearParts = new Set(Array.from(near7.getAttribute('aPart').array));
+  assert.ok(nearParts.has(1) && nearParts.has(2) && nearParts.has(3) && nearParts.has(4), 'pitched shape should include ±Z soffit, ridge cap, gable bargeboard, and ±X hip soffit');
 
   // Verify flat shape includes recessed terrace (role=3), parapet/penthouse (role=6), and AC units (role=7)
   const flatRoles = new Set(Array.from(flat.getAttribute('aRole').array));
@@ -102,6 +105,150 @@ test('Option B angle quantization snaps cleanly to 0.5 degree increments and Kyo
   assert.equal(roof.type, 1);
   // 0.25 * d over 0.5 * d half-width => 26.565 deg 5-sun Kyoto pitch
   assert.equal(roof.rh, 2.0);
+});
+
+test('voxelRoofFor produces authentic hipped/gabled roof variety for near-square wooden & low-rise sturdy houses', () => {
+  // Rectangular wooden houses (w/d >= 1.38, e.g. 12x8) stay gabled
+  for (let i = 0; i < 60; i++) {
+    const r = voxelRoofFor({
+      x: -4000 + i * 113,
+      z: -2000 + i * 71,
+      w: 12,
+      d: 8,
+      angle: 0,
+      h: 7.5,
+      ground: 0,
+      kind: CLASS.wooden | (USAGE.house << 2),
+    });
+    assert.equal(r.type, 1);
+    assert.equal(r.rh, 2.0);
+  }
+
+  // Near-square wooden houses (w/d < 1.38, area <= 260) produce ~38% hipped (type 2) and ~62% gabled (type 1)
+  let woodHip = 0;
+  let woodGable = 0;
+  const N = 200;
+  for (let i = 0; i < N; i++) {
+    const r = voxelRoofFor({
+      x: -3500 + (i % 20) * 43,
+      z: -1200 + Math.floor(i / 20) * 57,
+      w: 9,
+      d: 8,
+      angle: 0,
+      h: 7.5,
+      ground: 0,
+      kind: CLASS.wooden | (USAGE.house << 2),
+    });
+    assert.ok(r.type === 1 || r.type === 2, `expected pitched roof, got type ${r.type}`);
+    assert.ok(r.rh >= 1.4 && r.rh <= 3.5);
+    if (r.type === 2) woodHip++;
+    else woodGable++;
+  }
+  assert.ok(woodHip >= N * 0.25 && woodHip <= N * 0.52, `expected ~38% wooden hip roofs, got ${woodHip}/${N}`);
+  assert.ok(woodGable >= N * 0.48 && woodGable <= N * 0.75, `expected ~62% wooden gable roofs, got ${woodGable}/${N}`);
+
+  // Low-rise sturdy detached houses (h <= 10, area <= 180) get hipped/gabled/flat variety (~38% hipped)
+  let sturdyHip = 0;
+  let sturdyGable = 0;
+  let sturdyFlat = 0;
+  for (let i = 0; i < N; i++) {
+    const r = voxelRoofFor({
+      x: -4200 + (i % 20) * 47,
+      z: 300 + Math.floor(i / 20) * 61,
+      w: 9,
+      d: 8,
+      angle: 0,
+      h: 7.5,
+      ground: 0,
+      kind: CLASS.sturdy | (USAGE.house << 2),
+    });
+    if (r.type === 2) sturdyHip++;
+    else if (r.type === 1) sturdyGable++;
+    else sturdyFlat++;
+  }
+  assert.ok(sturdyHip >= N * 0.25 && sturdyHip <= N * 0.52, `expected ~38% sturdy house hip roofs, got ${sturdyHip}/${N}`);
+  assert.ok(sturdyGable > 0 && sturdyFlat > 0, `expected gabled and modern flat sturdy houses too (g=${sturdyGable}, f=${sturdyFlat})`);
+
+  // Tall sturdy houses, sturdy offices, and sheds remain flat
+  assert.equal(voxelRoofFor({ x: 10, z: 10, w: 9, d: 8, angle: 0, h: 14, ground: 0, kind: CLASS.sturdy | (USAGE.house << 2) }).type, 0);
+  assert.equal(voxelRoofFor({ x: 10, z: 10, w: 9, d: 8, angle: 0, h: 8, ground: 0, kind: CLASS.sturdy | (USAGE.office << 2) }).type, 0);
+  assert.equal(voxelRoofFor({ x: 10, z: 10, w: 6, d: 5, angle: 0, h: 4, ground: 0, kind: CLASS.shed | (USAGE.unknown << 2) }).type, 0);
+});
+
+test('voxel building shaders keep gable walls clean, fix alley-AO & wooden poly roofs, and keep USAGE.house non-commercial', () => {
+  // 1. Gable fascia trim is computed per-fragment from interpolated vAux (not solid-brown vertex gableRim)
+  assert.match(VOXEL_BUILDING_FS, /float edgeDist = max\(0\., vAux\.w - abs\(vAux\.x\)\);/);
+  assert.match(VOXEL_BUILDING_FS, /float gableRim = /);
+
+  // 2. Alley-AO uses actual height above ground (vAux.z), never vWall.y
+  assert.match(VOXEL_BUILDING_FS, /builtAt\(vWorld\.xz, 30\.\)\) \* \(1\. - smoothstep\(1\., 11\., vAux\.z\)\)/);
+  assert.doesNotMatch(VOXEL_BUILDING_FS, /builtAt\(vWorld\.xz, 30\.\)\) \* \(1\. - smoothstep\(1\., 11\., vWall\.y\)\)/);
+
+  // 3. Wooden PolyBuilding roofs (role == 3) get kawara/slate shading instead of grey concrete terrace
+  assert.match(VOXEL_BUILDING_FS, /else if \(role > 2\.5 && role < 3\.5\) \{\s*\/\/[^\n]*\n\s*if \(wooden\)/);
+
+  // 4. Zero European Tudor half-timbering on wooden walls
+  assert.doesNotMatch(VOXEL_BUILDING_FS, /if \(bx < \.5\) albedo = C_WOOD_AGED/);
+  assert.doesNotMatch(VOXEL_BUILDING_FS, /albedo = wooden \? C_WOOD_AGED/);
+
+  // 5. Japanese detached house & Kyomachiya features + directional fw anti-aliasing + strict non-commercial house/apartment rule
+  assert.match(VOXEL_BUILDING_FS, /C_FOUNDATION/);
+  assert.match(VOXEL_BUILDING_FS, /C_SIDING_IVORY/);
+  assert.match(VOXEL_BUILDING_FS, /C_SLATE_ROOF/);
+  assert.match(VOXEL_BUILDING_FS, /C_ROOF_UMBER/);
+  assert.match(VOXEL_BUILDING_FS, /vec2 fwWall = fwidth\(vWall\);/);
+  assert.match(VOXEL_BUILDING_FS, /bool commercialFront = !isHouseUse && abs\(use - 2\.\) > \.5/);
+  assert.match(VOXEL_BUILDING_FS, /if \(isShed\)/);
+
+  // 6. Inspect compiled vertex shaders & verify flat-roof detail deduplication and house exclusion
+  const env = createEnv();
+  const rig = new VoxelLightRig();
+  const hf = { height: () => 40 };
+  const city = buildVoxelCity(env, rig, hf, {
+    boxes: [
+      // Modern flat sturdy detached house (explicit roof type 0): must NOT get apartment balconies or rooftop clutter
+      { x: 12, z: 12, w: 9, d: 8, angle: 0, h: 7.5, ground: 0, kind: CLASS.sturdy | (USAGE.house << 2), roof: { type: 0, rh: 0 } },
+      // Tall commercial flat building: keeps facade frame/tank details, drops duplicate parapet/penthouse/low-AC/duct
+      { x: 40, z: 12, w: 20, d: 16, angle: 0, h: 24, ground: 0, kind: CLASS.sturdy | (USAGE.office << 2) },
+    ],
+    polys: [],
+  });
+
+  // Verify vertex shaders: flush gable wall at ±w/2, full ridge extension w*0.5 + ohX, poly roof height aboveGround
+  const instVs = city.materials[0].vertexShader;
+  const polyVs = city.materials[4].vertexShader;
+  assert.match(instVs, /xz\.x = sign\(p\.x\) \* \(w \* \.5\);/);
+  assert.match(instVs, /float halfRidgeX = mix\(w \* \.5 \+ ohX, hipRidgeX, hip\);/);
+  assert.match(instVs, /float allowRoofEquip = step\(9\.0, h\) \* \(isHouseOrShed \? 0\. : 1\.\);/);
+  assert.match(polyVs, /float aboveGround = abs\(normal\.y\) > \.5 \? aInfo\.z : aWall\.y;/);
+
+  // Trigger detail tile generation right beside both buildings
+  city.updateLod({ x: 25, y: 55, z: 12 }, 0, undefined, { tier: 4, dt: 0 });
+  const detailMat = city.materials[5];
+  let detailInstances = 0;
+  city.group.traverse(obj => {
+    if (!(obj instanceof THREE.Mesh) || obj.material !== detailMat) return;
+    const iMeta = obj.geometry.getAttribute('iMeta');
+    const iSize = obj.geometry.getAttribute('iSize');
+    const count = obj.geometry.instanceCount;
+    for (let i = 0; i < count; i++) {
+      detailInstances++;
+      const kind = Math.round(iMeta.getX(i));
+      const part = Math.round(iMeta.getZ(i));
+      const sx = iSize.getX(i);
+      const sy = iSize.getY(i);
+      const sz = iSize.getZ(i);
+      // Low-rise USAGE.house must produce zero boxDetails instances
+      assert.notEqual(kind >> 2, USAGE.house, 'low-rise USAGE.house should not receive boxDetails');
+      // Redundant flat-shape parts must be filtered out
+      assert.notEqual(part, PART.housing, 'duplicate PART.housing should be stripped from flat box details');
+      assert.notEqual(part, PART.duct, 'duplicate PART.duct should be stripped from flat box details');
+      assert.ok(!(part === PART.structure && Math.min(sx, sz) < 0.35), 'duplicate thin parapet PART.structure should be stripped');
+      assert.ok(!(part === PART.unit && sy < 1.2), 'duplicate low AC PART.unit should be stripped');
+    }
+  });
+  assert.ok(detailInstances > 0, 'expected non-redundant facade/rooftop details on tall office building');
+  city.dispose();
 });
 
 test('buildVoxelCity, buildVoxelCityAsync, and buildVoxelResidentCity match exact contracts and share VoxelLightRig uniforms', async () => {

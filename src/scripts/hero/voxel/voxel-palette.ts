@@ -5,28 +5,35 @@ import type { LinearRGB } from './voxel-types.ts';
  * and bloom threshold = 1.0 (non-emissive white capped at linear Y <= 0.80 to prevent sunlit blowout).
  */
 export const VOXEL_PALETTE = {
-  // Kyoto wood (京杉・焼杉)
-  woodPale: [0.584, 0.361, 0.195] as LinearRGB,
-  woodCedar: [0.323, 0.144, 0.058] as LinearRGB,
-  woodAged: [0.147, 0.058, 0.022] as LinearRGB,
-  woodCharred: [0.042, 0.019, 0.009] as LinearRGB,
+  // Kyoto wood (京杉・焼杉 — weathered cedar/charcoal tones, not chocolate-orange)
+  woodPale: [0.52, 0.35, 0.21] as LinearRGB,
+  woodCedar: [0.235, 0.125, 0.064] as LinearRGB,
+  woodAged: [0.105, 0.062, 0.036] as LinearRGB,
+  woodCharred: [0.040, 0.026, 0.018] as LinearRGB,
 
-  // Roof tiles (いぶし瓦 + reference blue-slate tile)
-  tileHighlight: [0.102, 0.122, 0.168] as LinearRGB,
-  tileBase: [0.048, 0.060, 0.084] as LinearRGB,
-  tileBlue: [0.034, 0.051, 0.102] as LinearRGB,
-  tileRidge: [0.019, 0.024, 0.037] as LinearRGB,
+  // Roof tiles (いぶし瓦 + muted Japanese colonial slate/umber roofs)
+  tileHighlight: [0.095, 0.104, 0.118] as LinearRGB,
+  tileBase: [0.052, 0.058, 0.068] as LinearRGB,
+  tileBlue: [0.048, 0.056, 0.074] as LinearRGB,
+  tileRidge: [0.026, 0.029, 0.036] as LinearRGB,
+  slateRoof: [0.044, 0.047, 0.052] as LinearRGB,
+  roofUmber: [0.072, 0.054, 0.044] as LinearRGB,
   copperGreen: [0.068, 0.152, 0.112] as LinearRGB,
-  barkRoof: [0.088, 0.065, 0.046] as LinearRGB,
+  barkRoof: [0.082, 0.062, 0.046] as LinearRGB,
 
-  // Walls (漆喰・聚楽壁・コンクリート) — HDR-safe linear values so midday sun stays below bloom 1.0
-  plaster: [0.50, 0.47, 0.41] as LinearRGB,
-  plasterAged: [0.40, 0.35, 0.29] as LinearRGB,
-  jurakuWall: [0.35, 0.23, 0.125] as LinearRGB,
+  // Walls (漆喰・聚楽壁・サイディング・コンクリート) — HDR-safe linear values
+  plaster: [0.49, 0.465, 0.415] as LinearRGB,
+  plasterAged: [0.39, 0.355, 0.305] as LinearRGB,
+  jurakuWall: [0.275, 0.218, 0.152] as LinearRGB,
+  sidingIvory: [0.51, 0.49, 0.44] as LinearRGB,
+  sidingWarm: [0.42, 0.385, 0.33] as LinearRGB,
+  sidingGreige: [0.32, 0.315, 0.30] as LinearRGB,
+  sidingCharcoal: [0.088, 0.094, 0.104] as LinearRGB,
+  foundationConcrete: [0.24, 0.242, 0.238] as LinearRGB,
   concreteLight: [0.36, 0.36, 0.34] as LinearRGB,
   concreteMid: [0.23, 0.235, 0.23] as LinearRGB,
   concreteDark: [0.12, 0.125, 0.13] as LinearRGB,
-  windowGlassDay: [0.028, 0.044, 0.068] as LinearRGB,
+  windowGlassDay: [0.032, 0.048, 0.072] as LinearRGB,
 
   // Shrines / temples / accents
   vermilion: [0.58, 0.075, 0.026] as LinearRGB,
@@ -64,21 +71,21 @@ export const VOXEL_PALETTE = {
     [0.871, 0.434, 0.032],
   ] as readonly LinearRGB[],
 
-  // Greens (Kitayama cedar, broadleaf, bamboo)
+  // Greens (Kitayama cedar, Kyoto broadleaf, bamboo — calibrated for harmonious hillside blending)
   cedar: [
-    [0.019, 0.051, 0.024],
-    [0.037, 0.102, 0.035],
-    [0.102, 0.195, 0.054],
+    [0.019, 0.050, 0.023],
+    [0.036, 0.092, 0.034],
+    [0.072, 0.148, 0.048],
   ] as readonly LinearRGB[],
   broadleaf: [
-    [0.042, 0.122, 0.030],
-    [0.102, 0.238, 0.042],
-    [0.246, 0.392, 0.084],
+    [0.034, 0.078, 0.021],
+    [0.062, 0.128, 0.030],
+    [0.112, 0.195, 0.048],
   ] as readonly LinearRGB[],
   bamboo: [
-    [0.072, 0.215, 0.048],
-    [0.145, 0.315, 0.072],
-    [0.235, 0.415, 0.105],
+    [0.052, 0.145, 0.036],
+    [0.098, 0.218, 0.052],
+    [0.158, 0.285, 0.074],
   ] as readonly LinearRGB[],
 
   // Ground, roads, crosswalks, stone paving, embankments
