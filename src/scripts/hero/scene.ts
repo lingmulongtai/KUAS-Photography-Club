@@ -1284,7 +1284,14 @@ export function createHero(
     const eyes = Object.values(VIEWS).map(v=>v.eye).filter(p=>p.x>=BUILDINGS_BOX[0]-3000 && p.z>=BUILDINGS_BOX[1]-3000 && p.x<=BUILDINGS_BOX[2]+3000 && p.z<=BUILDINGS_BOX[3]+3000);
     const kawaramachi = kawaramachiFacades(buildings,hf), gion = gionStreetscape(buildings,hf);
     const katsura=katsuraStation(buildings.polys,(x,z)=>hf.height(x,z));
-    const deferredLandmarkParts = [...kawaramachi.parts, ...gion.parts, ...katsura.parts];
+    // In voxel mode, skip Kawaramachi/Gion thin facade strips so they don't z-fight voxel-buildings.ts.
+    const deferredLandmarkParts = voxel
+      ? [...katsura.parts]
+      : [...kawaramachi.parts, ...gion.parts, ...katsura.parts];
+    if (voxel) {
+      for (const p of kawaramachi.parts) p.geo.dispose();
+      for (const p of gion.parts) p.geo.dispose();
+    }
     const landmarks = voxel
       ? await voxel.buildOpeningLandmarksAsync(env, hf)
       : await buildOpeningLandmarksAsync(env, hf);
@@ -1309,17 +1316,103 @@ export function createHero(
     const isCatalogLandmark = (s: SacredSite) => landmarkCatalog.some(r =>
       Math.abs(r.lon - s.lon) < 0.008 && Math.abs(r.lat - s.lat) < 0.007 && r.rings.some(ring => inRing([s.lon, s.lat], ring)),
     );
+    // Non-bespoke catalog landmarks (10 Kyoto GLBs, Osaka Castle, Umeda Sky, etc.) also replace generic buildings.
+    // Keep station-district & bespoke Kyoto compounds out so Kyoto Station's fallback set stays intact.
+    const bespokeKyotoCatalog = new Set([
+      'station-district', 'kyotoTower', 'toji', 'tojiKondo', 'tojiKodo', 'tojiJikido', 'yasaka', 'kiyomizu',
+      'heianTorii', 'heianShrine', 'goldenPavilion', 'shishinden', 'ryoanji', 'kiyomizuHall', 'togetsukyo',
+      'imperial-palace', 'nijo-castle', 'byodoin', 'inari',
+    ]);
+    const catalogEntries = landmarkCatalog
+      .filter(r => !bespokeKyotoCatalog.has(r.id) && r.rings.length > 0)
+      .map(r => {
+        let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+        for (const ring of r.rings) {
+          for (const [lon, lat] of ring) {
+            const p = toLocal(lat, lon);
+            if (p.x < minX) minX = p.x;
+            if (p.x > maxX) maxX = p.x;
+            if (p.z < minZ) minZ = p.z;
+            if (p.z > maxZ) maxZ = p.z;
+          }
+        }
+        return { minX, minZ, maxX, maxZ, rings: r.rings };
+      });
+    const catalogBuildingMatcher = (box: Box) => {
+      const local = catalogEntries.filter(
+        e => e.maxX >= box[0] - 50 && e.minX <= box[2] + 50 && e.maxZ >= box[1] - 50 && e.minZ <= box[3] + 50,
+      );
+      if (local.length === 0) return () => false;
+      return (x: number, z: number) => {
+        for (let i = 0; i < local.length; i++) {
+          const e = local[i];
+          if (x < e.minX || x > e.maxX || z < e.minZ || z > e.maxZ) continue;
+          const { lat, lon } = fromLocal(x, z);
+          if (e.rings.some(ring => inRing([lon, lat], ring))) return true;
+        }
+        return false;
+      };
+    };
+    const polyOverlapsFn = (ring: Float32Array, fn: (x: number, z: number) => boolean) => {
+      const len = ring.length;
+      if (len < 2) return false;
+      let sx = 0, sz = 0;
+      for (let i = 0; i < len; i += 2) {
+        const x = ring[i], z = ring[i + 1];
+        sx += x; sz += z;
+        if (fn(x, z)) return true;
+        const j = i + 2 < len ? i + 2 : 0;
+        if (fn((x + ring[j]) * 0.5, (z + ring[j + 1]) * 0.5)) return true;
+      }
+      return fn(sx / (len * 0.5), sz / (len * 0.5));
+    };
+    const sacredOverlapsRect = (s: SacredSite, minX: number, minZ: number, maxX: number, maxZ: number) => {
+      const c = Math.abs(Math.cos(s.angle)), sn = Math.abs(Math.sin(s.angle));
+      const hx = s.w * 0.5 * c + s.d * 0.5 * sn;
+      const hz = s.w * 0.5 * sn + s.d * 0.5 * c;
+      return s.x + hx >= minX && s.x - hx <= maxX && s.z + hz >= minZ && s.z - hz <= maxZ;
+    };
     const kyotoSacredMat = sacredMaterial(env);
-    const replacements = [{p:landmarks.positions.kyotoTower,w:52,d:40},{p:landmarks.positions.goldenPavilion,w:25,d:25},{p:landmarks.positions.kiyomizuHall,w:40,d:48},{p:landmarks.positions.ryoanji,w:29,d:30},
-      {p:landmarks.positions.tojiKondo,w:47,d:32},{p:landmarks.positions.tojiKodo,w:48,d:29},{p:landmarks.positions.tojiJikido,w:42,d:33},
-      {p:{x:2095.62,z:-1314.07},w:28,d:17}];
-    const replaced = (x:number,z:number) => replacesInari(x,z)||replacesNijoBox(x,z)||replacements.some(({p,w,d})=>Math.abs(x-p.x)<w/2 && Math.abs(z-p.z)<d/2);
+    const hojo = landmarks.positions.ryoanji;
+    const hojoBox: Box = [hojo.x - 14.5, hojo.z - 15.5, hojo.x + 14.5, hojo.z + 10.5];
+    const replacements = [
+      { p: landmarks.positions.kyotoTower, w: 52, d: 40 },
+      { p: landmarks.positions.goldenPavilion, w: 25, d: 25 },
+      { p: landmarks.positions.kiyomizuHall, w: 40, d: 48 },
+      { p: landmarks.positions.kiyomizu, w: 22, d: 22 },
+      { p: landmarks.positions.toji, w: 20, d: 20 },
+      { p: landmarks.positions.yasaka, w: 16, d: 16 },
+      { p: landmarks.positions.heianTorii, w: 34, d: 10 },
+      { p: landmarks.positions.ryoanji, w: 29, d: 30 },
+      { p: landmarks.positions.tojiKondo, w: 47, d: 32 },
+      { p: landmarks.positions.tojiKodo, w: 48, d: 29 },
+      { p: landmarks.positions.tojiJikido, w: 42, d: 33 },
+      { p: { x: 2095.62, z: -1314.07 }, w: 28, d: 17 },
+      // Exclude stray Fushimi Inari boxes overlapping naihaiden and okusha.
+      { p: { x: 1241, z: 4023 }, w: 8, d: 8 },
+      { p: { x: 1465, z: 4123 }, w: 8, d: 8 },
+    ].filter((r): r is { p: { x: number; z: number }; w: number; d: number } => Boolean(r.p));
+    // Actual Heian Shrine precinct bounds (clears east/west corridors Poly[12434]/Poly[12439] and north eave boxes).
+    const inHeianCompound = (x: number, z: number) => x >= 2024 && x <= 2209 && z >= -1493 && z <= -1278;
+    // Exclude stray boxes clipping Nijo Castle east Honmaru.
+    const inNijoHonmaruClip = (x: number, z: number) => x >= -1042 && x <= -1026 && z >= -1198 && z <= -1168;
+    // Exclude 4 unmatched buildings.bin boxes sitting inside Kyoto Station tracks/concourse.
+    const inKyotoStationStrayBox = (x: number, z: number) => x >= -315 && x <= -15 && z >= 1912 && z <= 1942;
+    const replaced = (x: number, z: number) =>
+      replacesInari(x, z) ||
+      replacesNijoBox(x, z) ||
+      inHeianCompound(x, z) ||
+      inNijoHonmaruClip(x, z) ||
+      replacements.some(({ p, w, d }) => Math.abs(x - p.x) < w / 2 && Math.abs(z - p.z) < d / 2);
     const sacredExcludedCore = (s: SacredSite) => {
       if (replaced(s.x, s.z) || isCatalogLandmark(s) || replacesByodoin(s.x, s.z)) return true;
-      // Keep hand-modeled Kyoto compounds (Heian, Imperial Palace, Nijo, Toji/Yasaka/Kiyomizu pagodas) intact.
+      // Exclude oversized sacred halls whose rotated AABB overlaps Ryoan-ji's Hojo/rock garden or bespoke footprints.
+      if (sacredOverlapsRect(s, hojoBox[0], hojoBox[1], hojoBox[2], hojo.z + 22)) return true;
+      if (replacements.some(({ p, w, d }) => sacredOverlapsRect(s, p.x - w / 2, p.z - d / 2, p.x + w / 2, p.z + d / 2))) return true;
+      // Keep hand-modeled Kyoto compounds (Heian, Imperial Palace, Nijo including southwestTurret, pagodas) intact.
       if (s.x >= 2015 && s.x <= 2210 && s.z >= -1495 && s.z <= -1275) return true;
       if (s.x >= 125 && s.x <= 395 && s.z >= -2638 && s.z <= -2175) return true;
-      if (s.x >= -1160 && s.x <= -510 && s.z >= -1460 && s.z <= -870) return true;
+      if (s.x >= -1270 && s.x <= -510 && s.z >= -1460 && s.z <= -870) return true;
       for (const id of ['toji', 'yasaka', 'kiyomizu', 'heianTorii'] as const) {
         const p = landmarks.positions[id];
         if (p && Math.hypot(s.x - p.x, s.z - p.z) < 28) return true;
@@ -1328,17 +1421,23 @@ export function createHero(
     };
     const coreSacred = (await coreSacredPromise).filter(s => !sacredExcludedCore(s));
     const replacesCoreSacred = sacredMatcher(coreSacred);
+    const replacesCoreCatalog = catalogBuildingMatcher(BUILDINGS_BOX);
     buildingCollider.registerPrimitiveSource(
       'kyoto-core-sacred',
       sacredBuildingColliders(coreSacred, (x, z) => hf.height(x, z)),
     );
-    const hojo=landmarks.positions.ryoanji;
-    const hojoBox:Box=[hojo.x-14.5,hojo.z-15.5,hojo.x+14.5,hojo.z+10.5];
-    const modeledBuildings = {...buildings,polys:buildings.polys.filter(p=>!katsura.replaced.has(p)&&!replacesHeianFootprint(p.ring)&&!replacesNijoFootprint(p.ring)).flatMap(p=>buildingCutout(p,hojoBox,(x,z)=>hf.height(x,z))).filter(p=>{
-      let x=0,z=0;for(let i=0;i<p.ring.length;i+=2){x+=p.ring[i];z+=p.ring[i+1];}
-      const cx=x/(p.ring.length/2),cz=z/(p.ring.length/2);
-      return !replaced(cx,cz)&&!replacesCoreSacred(cx,cz);
-    })};
+    const modeledBuildings = {
+      ...buildings,
+      polys: buildings.polys
+        .filter(p => !katsura.replaced.has(p) && !replacesHeianFootprint(p.ring) && !replacesNijoFootprint(p.ring))
+        .flatMap(p => buildingCutout(p, hojoBox, (x, z) => hf.height(x, z)))
+        .filter(p => {
+          let x = 0, z = 0;
+          for (let i = 0; i < p.ring.length; i += 2) { x += p.ring[i]; z += p.ring[i + 1]; }
+          const cx = x / (p.ring.length / 2), cz = z / (p.ring.length / 2);
+          return !replaced(cx, cz) && !polyOverlapsFn(p.ring, replacesCoreSacred) && !polyOverlapsFn(p.ring, replacesCoreCatalog);
+        }),
+    };
     await yieldToBrowser();
     const stationExcludedSet = new Set([
       ...stationMatches.boxes.map(([i]) => buildings.boxes[i]),
@@ -1346,7 +1445,11 @@ export function createHero(
       ...buildings.polys.filter(p => replacesKyotoStation(p.ring)),
     ]);
     const cityKeep = (b: typeof buildings.boxes[number]) =>
-      !replaced(b.x,b.z) && !replacesCoreSacred(b.x,b.z) && (!lite || b.w * b.d > 90 || b.h > 12 || eyes.some((e) => Math.hypot(b.x - e.x, b.z - e.z) < 3000) || Math.hypot(b.x - campus.x, b.z - campus.z) < 1200);
+      !replaced(b.x, b.z) &&
+      !inKyotoStationStrayBox(b.x, b.z) &&
+      !replacesCoreSacred(b.x, b.z) &&
+      !replacesCoreCatalog(b.x, b.z) &&
+      (!lite || b.w * b.d > 90 || b.h > 12 || eyes.some((e) => Math.hypot(b.x - e.x, b.z - e.z) < 3000) || Math.hypot(b.x - campus.x, b.z - campus.z) < 1200);
     const city = voxel
       ? await voxel.buildCityAsync(
           env,
@@ -1414,7 +1517,12 @@ export function createHero(
       modeledBuildings.polys,
       (x, z) => hf.height(x, z),
       {
-        boxFilter: (b) => !replaced(b.x, b.z) && !replacesCoreSacred(b.x, b.z) && !stationExcludedSet.has(b),
+        boxFilter: (b) =>
+          !replaced(b.x, b.z) &&
+          !inKyotoStationStrayBox(b.x, b.z) &&
+          !replacesCoreSacred(b.x, b.z) &&
+          !replacesCoreCatalog(b.x, b.z) &&
+          !stationExcludedSet.has(b),
         polyFilter: (p) => !stationExcludedSet.has(p),
       },
     );
@@ -1880,6 +1988,8 @@ export function createHero(
       let mask:ReturnType<typeof createBuildingMask>,infrastructure:ReturnType<typeof infrastructureMask>;
       let regionSacredList: SacredSite[] = [];
       let replacesRegionSacredFn: (x: number, z: number) => boolean = () => false;
+      let replacesRegionCatalogFn: (x: number, z: number) => boolean = () => false;
+      let isOsakaLandmarkFn: ((x: number, z: number) => boolean) | null = null;
       let regionPolys: typeof data.buildings.polys = [];
       let regionCampusColliders: ColliderPrimitive[] | null = null;
       const regionColliderId = `region-${r.id}`;
@@ -1887,17 +1997,25 @@ export function createHero(
       const regionCampusColliderId = `region-${r.id}-campus`;
       try {
       const detailedCampus=r.id==='kameoka-campus';
-      const regionSacred=(await sacredForBox(r.box).catch(() => [] as SacredSite[])).filter(s=>!replacesByodoin(s.x,s.z)&&!isCatalogLandmark(s)&&(!detailedCampus||!isKameokaBuilding(s.x,s.z)));
+      const replacesRegionCatalog = catalogBuildingMatcher(r.box);
+      replacesRegionCatalogFn = replacesRegionCatalog;
+      const isOsakaLandmark = r.id === 'osaka' ? (await import('./osaka-landmarks')).inOsakaLandmarkMask : null;
+      isOsakaLandmarkFn = isOsakaLandmark;
+      const regionSacred=(await sacredForBox(r.box).catch(() => [] as SacredSite[])).filter(s=>!replacesByodoin(s.x,s.z)&&!isCatalogLandmark(s)&&(!isOsakaLandmark||!isOsakaLandmark(s.x,s.z))&&(!detailedCampus||!isKameokaBuilding(s.x,s.z)));
       regionSacredList = regionSacred;
       const replacesRegionSacred=sacredMatcher(regionSacred);
       replacesRegionSacredFn = replacesRegionSacred;
       const polys=detailedCampus?data.buildings.polys.filter(p=>{
         let x=0,z=0;for(let i=0;i<p.ring.length;i+=2){x+=p.ring[i];z+=p.ring[i+1];}return !isKameokaBuilding(x/(p.ring.length/2),z/(p.ring.length/2));
       }):data.buildings.polys;
-      const filteredPolys=polys.filter(p=>{let x=0,z=0;for(let i=0;i<p.ring.length;i+=2){x+=p.ring[i];z+=p.ring[i+1];}const cx=x/(p.ring.length/2),cz=z/(p.ring.length/2);return !replacesByodoin(cx,cz)&&!replacesRegionSacred(cx,cz);});
+      const filteredPolys=polys.filter(p=>{
+        let x=0,z=0;for(let i=0;i<p.ring.length;i+=2){x+=p.ring[i];z+=p.ring[i+1];}
+        const cx=x/(p.ring.length/2),cz=z/(p.ring.length/2);
+        return !replacesByodoin(cx,cz)&&!polyOverlapsFn(p.ring,replacesRegionSacred)&&!polyOverlapsFn(p.ring,replacesRegionCatalog)&&(!isOsakaLandmark||!polyOverlapsFn(p.ring,isOsakaLandmark));
+      });
       regionPolys = filteredPolys;
       await step();
-      const regionKeep = (b: typeof data.buildings.boxes[number]) => !replacesByodoin(b.x,b.z)&&!replacesRegionSacred(b.x,b.z)&&(!detailedCampus||!isKameokaBuilding(b.x,b.z))&&(!lite||r.id==='tennozan'||r.id==='yamashina'||b.w*b.d>65||b.h>10);
+      const regionKeep = (b: typeof data.buildings.boxes[number]) => !replacesByodoin(b.x,b.z)&&!replacesRegionSacred(b.x,b.z)&&!replacesRegionCatalog(b.x,b.z)&&(!isOsakaLandmark||!isOsakaLandmark(b.x,b.z))&&(!detailedCampus||!isKameokaBuilding(b.x,b.z))&&(!lite||r.id==='tennozan'||r.id==='yamashina'||b.w*b.d>65||b.h>10);
       city=await prepareSteps(voxel ? voxel.buildCitySteps(env,hf,{...data.buildings,polys:filteredPolys},regionKeep,opts.quality) : buildCitySteps(env,hf,{...data.buildings,polys:filteredPolys},regionKeep,opts.quality),step);
       group.add(city.group);
       if(regionSacred.length){
@@ -2027,7 +2145,12 @@ export function createHero(
         regionPolys,
         (x, z) => hf.height(x, z),
         {
-          boxFilter: (b) => !replacesByodoin(b.x, b.z) && !replacesRegionSacredFn(b.x, b.z) && (!detailedCampus || !isKameokaBuilding(b.x, b.z)),
+          boxFilter: (b) =>
+            !replacesByodoin(b.x, b.z) &&
+            !replacesRegionSacredFn(b.x, b.z) &&
+            !replacesRegionCatalogFn(b.x, b.z) &&
+            (!isOsakaLandmarkFn || !isOsakaLandmarkFn(b.x, b.z)) &&
+            (!detailedCampus || !isKameokaBuilding(b.x, b.z)),
         },
       );
       if (regionSacredList.length) {
@@ -2368,24 +2491,8 @@ export function createHero(
           })().catch((error) => console.warn('Voxel roads/street-props unavailable', error))
         : Promise.resolve();
 
-      await Promise.all([spansTask, lampsTask]);
-      startupWorker.dispose();
-
-      // Build Kyoto traffic after spans so cars immediately follow elevated viaduct decks, sliced across live frames.
-      const carsTask = prepareSteps(voxel ? voxel.buildCarsSteps(env, hf, lines, opts.quality, roadHeight) : buildCarsSteps(env, hf, lines, opts.quality, roadHeight), liveStep)
-        .then(async built => {
-          built.setFadeStart(env.uTime.value);
-          setCarsFraction = built.setActiveFraction;
-          built.setActiveFraction(adaptiveQuality.effects.carsFraction);
-          pointLayers.push(built.uniforms);
-          await prepare(built.group);
-          cars = built;
-          basinLod.detail.add(freezeStaticObject(built.group));
-          updatePointScale();
-          mustPaint = true;
-        })
-        .catch(error => console.warn('Street traffic unavailable', error));
-
+      // Start deferred landmark compounds (Nijo Castle, Imperial Palace, Fushimi Inari, Byodo-in, Togetsukyo)
+      // in parallel immediately without blocking behind spans/lamps.
       const deferredLandmarksTask = (voxel
         ? voxel.buildDeferredLandmarksAsync(env, hf, deferredLandmarkParts, env.uTime.value)
         : buildDeferredLandmarksAsync(env, hf, deferredLandmarkParts, env.uTime.value))
@@ -2403,6 +2510,24 @@ export function createHero(
           mustPaint = true;
         })
         .catch(error => console.warn('Deferred landmark compounds unavailable', error));
+
+      await Promise.all([spansTask, lampsTask]);
+      startupWorker.dispose();
+
+      // Build Kyoto traffic after spans so cars immediately follow elevated viaduct decks, sliced across live frames.
+      const carsTask = prepareSteps(voxel ? voxel.buildCarsSteps(env, hf, lines, opts.quality, roadHeight) : buildCarsSteps(env, hf, lines, opts.quality, roadHeight), liveStep)
+        .then(async built => {
+          built.setFadeStart(env.uTime.value);
+          setCarsFraction = built.setActiveFraction;
+          built.setActiveFraction(adaptiveQuality.effects.carsFraction);
+          pointLayers.push(built.uniforms);
+          await prepare(built.group);
+          cars = built;
+          basinLod.detail.add(freezeStaticObject(built.group));
+          updatePointScale();
+          mustPaint = true;
+        })
+        .catch(error => console.warn('Street traffic unavailable', error));
 
       await Promise.all([
         voxelStreetTask,
@@ -2595,7 +2720,7 @@ export function createHero(
               ...tsutenkakuColliders(result.ground),
             ];
             for (const child of osakaIcons.children) {
-              if (child.name === 'osaka-usj' || child.name === 'nara-heijo-palace') {
+              if (child instanceof THREE.Mesh && /(?:voxel-)?osaka-usj|(?:voxel-)?nara-heijo-palace/.test(child.name)) {
                 osakaPrims.push(...extractMeshVoxelColliders(child, { cellXZ: 6, cellY: 5 }));
               }
             }
