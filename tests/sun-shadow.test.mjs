@@ -1,16 +1,18 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {BoxGeometry, DoubleSide, Group, Matrix4, Mesh, MeshBasicMaterial, Scene, UnsignedByteType, Vector2, Vector3} from 'three';
+import {BasicDepthPacking, BoxGeometry, DoubleSide, FrontSide, Group, Matrix4, Mesh, MeshBasicMaterial, Scene, UnsignedByteType, Vector2, Vector3} from 'three';
 import {SHADOW_LAYER, createSunShadow} from '../src/scripts/hero/shadow.ts';
 
 test('scrubbing across twilight keeps direct sunlight paired with a current shadow map', t => {
   let now = 0, draws = 0;
-  let lastCam = null, lastSide = null, shadowTarget = null;
+  let lastCam = null, lastDoubleSide = null, lastClosedSide = null, lastClosedPacking = null, shadowTarget = null;
   t.mock.method(performance, 'now', () => now);
   const scene = new Scene();
-  const terrain = new Mesh(new BoxGeometry(1, 1, 1), new MeshBasicMaterial());
+  const terrain = new Mesh(new BoxGeometry(1, 1, 1), new MeshBasicMaterial({side: DoubleSide}));
   terrain.layers.enable(SHADOW_LAYER);
-  scene.add(terrain);
+  const closedMesh = new Mesh(new BoxGeometry(1, 1, 1), new MeshBasicMaterial({side: FrontSide}));
+  closedMesh.layers.enable(SHADOW_LAYER);
+  scene.add(terrain, closedMesh);
   const renderer = {
     getRenderTarget: () => null, setRenderTarget(value) { if (value) shadowTarget = value; }, clear() {},
     domElement: new EventTarget(),
@@ -18,7 +20,9 @@ test('scrubbing across twilight keeps direct sunlight paired with a current shad
     render(_s, cam) {
       draws++;
       lastCam = cam.position.clone();
-      lastSide = terrain.material.side;
+      lastDoubleSide = terrain.material.side;
+      lastClosedSide = closedMesh.material.side;
+      lastClosedPacking = closedMesh.material.depthPacking;
     },
   };
   const env = {
@@ -35,7 +39,9 @@ test('scrubbing across twilight keeps direct sunlight paired with a current shad
   assert.equal(env.uShadowOn.value, 1);
   assert.equal(draws, 1, 'the first light already casts shadows');
   assert.equal(shadowTarget.width, 64);
-  assert.equal(lastSide, DoubleSide, 'fallback shadow pass renders double-sided terrain without backface pops');
+  assert.equal(lastDoubleSide, DoubleSide, 'double-sided caster keeps DoubleSide fallback shadow pass');
+  assert.equal(lastClosedSide, FrontSide, 'closed FrontSide caster uses FrontSide fallback shadow pass to halve triangles');
+  assert.equal(lastClosedPacking, BasicDepthPacking, 'fallback depth pass uses BasicDepthPacking with drawBuffers NONE');
   assert.ok(lastCam.y > 225, 'sub-horizon twilight clamps the shadow camera above the horizon plane');
   const grazingBias = env.uShadowBias.value;
   update(-.6, .02);

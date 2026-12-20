@@ -33,10 +33,7 @@ function facingBoxGeometry() {
   return geo;
 }
 
-function createOverviewMaterial(env: Env) {
-  const uniforms={...env,uDetailBox:{value:new THREE.Vector4()},uDetailOn:{value:0},uFadeStart:{value:-10}};
-  const material=new THREE.ShaderMaterial({uniforms,
-    vertexShader:`varying vec3 vWorld;varying vec3 vNormal;varying vec3 vLocal;
+const OVERVIEW_VS = `varying vec3 vWorld;varying vec3 vNormal;varying vec3 vLocal;
       void main(){
         vec3 p=position;vec3 nLocal=normal;
         mat4 mi=modelMatrix*instanceMatrix;
@@ -46,7 +43,35 @@ function createOverviewMaterial(env: Env) {
           if(dot(cameraPosition-center,axis)<0.){p.xz=-p.xz;nLocal.xz=-nLocal.xz;}
         }
         vec4 wp=mi*vec4(p,1.);vWorld=wp.xyz;vLocal=p;
-        vNormal=normalize(mat3(mi)*nLocal);gl_Position=projectionMatrix*viewMatrix*wp;}`,
+        vNormal=normalize(mat3(mi)*nLocal);gl_Position=projectionMatrix*viewMatrix*wp;}`;
+
+const OVERVIEW_SHADE_BODY = `vec3 n=normalize(vNormal);vec3 albedo=mix(vec3(.16,.16,.15),vec3(.22,.21,.19),step(.5,fract(sin(dot(floor(vWorld.xz/12.),vec2(12.9898,78.233)))*43758.5453)));
+        vec3 col=shade(albedo,n,vWorld,cloudShadow(vWorld));float wall=1.-step(.5,abs(n.y));
+        float window=step(.35,fract(vWorld.y/3.))*step(.4,fract((vWorld.x+vWorld.z)/5.))*wall;
+        vec3 emit=vec3(.23,.15,.075)*window*uCity*uLit*cityLightShimmer(vWorld);
+        gl_FragColor=vec4(applyHaze(col,emit,vWorld),1.);`;
+
+const FADE_DURATION = 0.45;
+const NOOP_RENDER = () => {};
+
+/** Pure zero-discard overview shader for steady-state Early-Z (used by kyoto-horizon and settled overview tiles). */
+function createSteadyOverviewMaterial(env: Env) {
+  const material = new THREE.ShaderMaterial({
+    uniforms: { ...env },
+    vertexShader: OVERVIEW_VS,
+    fragmentShader: `${ENV_GLSL} ${CLOUD_SHADOW_GLSL}
+      varying vec3 vWorld;varying vec3 vNormal;varying vec3 vLocal;
+      void main(){${OVERVIEW_SHADE_BODY}}`,
+  });
+  material.customProgramCacheKey = () => 'south-overview-steady';
+  return material;
+}
+
+/** Transient fade-in / detail-box clipping overview shader (swapped to steady material once fade-in settles). */
+function createFadeOverviewMaterial(env: Env) {
+  const uniforms={...env,uDetailBox:{value:new THREE.Vector4()},uDetailOn:{value:0},uFadeStart:{value:-10}};
+  const material=new THREE.ShaderMaterial({uniforms,
+    vertexShader:OVERVIEW_VS,
     fragmentShader:`${ENV_GLSL} ${CLOUD_SHADOW_GLSL} uniform vec4 uDetailBox;uniform float uDetailOn;uniform float uFadeStart;
       varying vec3 vWorld;varying vec3 vNormal;varying vec3 vLocal;
       float overviewBayer4(vec2 p){
@@ -59,25 +84,96 @@ function createOverviewMaterial(env: Env) {
       }
       void main(){if(uDetailOn>.5&&vWorld.x>=uDetailBox.x&&vWorld.z>=uDetailBox.y&&vWorld.x<uDetailBox.z&&vWorld.z<uDetailBox.w)discard;
         if(uFadeStart>=0.){float fade=clamp((uTime-uFadeStart)/.45,0.,1.);if(fade<.999&&overviewBayer4(gl_FragCoord.xy)>fade)discard;}
-        vec3 n=normalize(vNormal);vec3 albedo=mix(vec3(.16,.16,.15),vec3(.22,.21,.19),step(.5,fract(sin(dot(floor(vWorld.xz/12.),vec2(12.9898,78.233)))*43758.5453)));
-        vec3 col=shade(albedo,n,vWorld,cloudShadow(vWorld));float wall=1.-step(.5,abs(n.y));
-        float window=step(.35,fract(vWorld.y/3.))*step(.4,fract((vWorld.x+vWorld.z)/5.))*wall;
-        vec3 emit=vec3(.23,.15,.075)*window*uCity*uLit*cityLightShimmer(vWorld);
-        gl_FragColor=vec4(applyHaze(col,emit,vWorld),1.);}`});
-  material.customProgramCacheKey=()=>'south-overview';
+        ${OVERVIEW_SHADE_BODY}}`});
+  material.customProgramCacheKey=()=>'south-overview-fade';
   return { material, uniforms };
+}
+
+function overlapsBox(a: Box, b: Box): boolean {
+  return a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+}
+
+function insideBox(a: Box, b: Box): boolean {
+  return a[0] >= b[0] && a[1] >= b[1] && a[2] < b[2] && a[3] < b[3];
 }
 
 /** A compact sample of buildings, visible until detailed regional data replaces it. */
 export function overviewBatch(env:Env,count:number) {
   const geometry=facingBoxGeometry();
-  const { material, uniforms } = createOverviewMaterial(env);
-  const mesh=new THREE.InstancedMesh(geometry,material,count);mesh.name='south-overview';
-  return {mesh,setFadeStart(t:number){uniforms.uFadeStart.value=t;},setDetailBox(box:Box|null){
-    uniforms.uDetailOn.value=box?1:0;if(box)uniforms.uDetailBox.value.set(...box);
-    // The overview spans several regions; a partial detail box only hides overlapping blocks.
-    mesh.visible=true;
-  }};
+  // Start on the pure zero-discard steady material so kyoto-horizon (which never uses uDetailOn
+  // or uFadeStart) keeps hardware Early-Z without compiling or binding a discard shader.
+  const steadyMat = createSteadyOverviewMaterial(env);
+  let fadeMat: THREE.ShaderMaterial | null = null;
+  let fadeUniforms: ReturnType<typeof createFadeOverviewMaterial>['uniforms'] | null = null;
+  let detailOn = false;
+  let fadeStart = -10;
+  let fading = false;
+
+  const ensureFadeMat = () => {
+    if (!fadeMat) {
+      const created = createFadeOverviewMaterial(env);
+      fadeMat = created.material;
+      fadeUniforms = created.uniforms;
+    }
+    return { material: fadeMat, uniforms: fadeUniforms! };
+  };
+
+  const mesh=new THREE.InstancedMesh(geometry,steadyMat,count);mesh.name='south-overview';
+
+  const syncMaterial = () => {
+    if (fading || detailOn) {
+      mesh.material = ensureFadeMat().material;
+    } else {
+      mesh.material = steadyMat;
+    }
+  };
+
+  const watchFadeDone = () => {
+    if (!fading) {
+      mesh.onAfterRender = NOOP_RENDER;
+      return;
+    }
+    const now = env.uTime?.value ?? 0;
+    if (now - fadeStart >= FADE_DURATION) {
+      fading = false;
+      fadeStart = -10;
+      if (fadeUniforms) fadeUniforms.uFadeStart.value = -10;
+      syncMaterial();
+      mesh.onAfterRender = NOOP_RENDER;
+    }
+  };
+
+  return {
+    mesh,
+    setFadeStart(t:number){
+      fadeStart = t;
+      if (t >= 0) {
+        const f = ensureFadeMat();
+        f.uniforms.uFadeStart.value = t;
+        fading = true;
+        syncMaterial();
+        mesh.onAfterRender = watchFadeDone;
+      } else {
+        fading = false;
+        if (fadeUniforms) fadeUniforms.uFadeStart.value = t;
+        syncMaterial();
+        mesh.onAfterRender = NOOP_RENDER;
+      }
+    },
+    setDetailBox(box:Box|null){
+      detailOn = Boolean(box);
+      if (box) {
+        const f = ensureFadeMat();
+        f.uniforms.uDetailOn.value = 1;
+        f.uniforms.uDetailBox.value.set(...box);
+      } else if (fadeUniforms) {
+        fadeUniforms.uDetailOn.value = 0;
+      }
+      syncMaterial();
+      // The overview spans several regions; a partial detail box only hides overlapping blocks.
+      mesh.visible=true;
+    },
+  };
 }
 
 export async function buildSouthOverview(env:Env,buildings:OverviewBuilding[],ground:(x:number,z:number)=>number) {
@@ -97,6 +193,8 @@ export async function buildSouthOverview(env:Env,buildings:OverviewBuilding[],gr
 /**
  * Spatially partitioned prefecture overview sharing one material and unit geometry so off-screen
  * tiles are frustum-culled instead of submitting the entire prefecture in one draw call.
+ * Starts on the fade material for smooth 0.45 s pop-in, then swaps non-overlapping tiles to
+ * the zero-discard steady material once fade-in completes to restore hardware Early-Z.
  */
 export async function buildTiledOverview(
   env: Env,
@@ -105,7 +203,8 @@ export async function buildTiledOverview(
   tileSize = 6000,
 ) {
   const group = new THREE.Group();
-  const { material, uniforms } = createOverviewMaterial(env);
+  const { material: fadeMat, uniforms: fadeUniforms } = createFadeOverviewMaterial(env);
+  const steadyMat = createSteadyOverviewMaterial(env);
   const sharedGeo = facingBoxGeometry();
   const tiles = new Map<string, OverviewBuilding[]>();
   for (let i = 0; i < buildings.length; i++) {
@@ -119,7 +218,7 @@ export async function buildTiledOverview(
   const tileMeshes: { mesh: THREE.InstancedMesh; box: Box }[] = [];
   let processed = 0;
   for (const [key, list] of tiles) {
-    const mesh = new THREE.InstancedMesh(sharedGeo, material, list.length);
+    const mesh = new THREE.InstancedMesh(sharedGeo, fadeMat, list.length);
     mesh.name = `overview-tile-${key}`;
     let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
     for (let i = 0; i < list.length; i++) {
@@ -142,19 +241,75 @@ export async function buildTiledOverview(
     group.add(mesh);
     tileMeshes.push({ mesh, box: [minX, minZ, maxX, maxZ] });
   }
+
+  let activeBox: Box | null = null;
+  let fadeStart = -10;
+  let fading = false;
+  let fadeResolved = false;
+
+  const applyTileMaterials = () => {
+    for (let i = 0; i < tileMeshes.length; i++) {
+      const t = tileMeshes[i];
+      const hidden = Boolean(activeBox && insideBox(t.box, activeBox));
+      t.mesh.visible = !hidden;
+      if (hidden) continue;
+      const needsClipOrFade = !fadeResolved || fading || Boolean(activeBox && overlapsBox(t.box, activeBox));
+      t.mesh.material = needsClipOrFade ? fadeMat : steadyMat;
+    }
+  };
+
+  const detachWatchers = () => {
+    for (let i = 0; i < tileMeshes.length; i++) {
+      tileMeshes[i].mesh.onAfterRender = NOOP_RENDER;
+    }
+  };
+
+  const watchFadeDone = () => {
+    if (fading) {
+      const now = env.uTime?.value ?? 0;
+      if (now - fadeStart < FADE_DURATION) return;
+      fading = false;
+      fadeStart = -10;
+      fadeUniforms.uFadeStart.value = -10;
+    }
+    fadeResolved = true;
+    applyTileMaterials();
+    detachWatchers();
+  };
+
+  const attachWatchers = () => {
+    for (let i = 0; i < tileMeshes.length; i++) {
+      tileMeshes[i].mesh.onAfterRender = watchFadeDone;
+    }
+  };
+
+  // Attach one-shot watcher so overviews without installOverview fade hook (e.g. osaka-towers-overview)
+  // also promote to steadyMat right after their first frame.
+  attachWatchers();
+
   return {
     mesh: group,
     setFadeStart(t: number) {
-      uniforms.uFadeStart.value = t;
+      fadeStart = t;
+      fadeUniforms.uFadeStart.value = t;
+      if (t >= 0) {
+        fading = true;
+        fadeResolved = true;
+        applyTileMaterials();
+        attachWatchers();
+      } else {
+        fading = false;
+        fadeResolved = true;
+        applyTileMaterials();
+        detachWatchers();
+      }
     },
     setDetailBox(box: Box | null) {
-      uniforms.uDetailOn.value = box ? 1 : 0;
-      if (box) uniforms.uDetailBox.value.set(...box);
+      activeBox = box;
+      fadeUniforms.uDetailOn.value = box ? 1 : 0;
+      if (box) fadeUniforms.uDetailBox.value.set(...box);
       group.visible = true;
-      for (let i = 0; i < tileMeshes.length; i++) {
-        const t = tileMeshes[i];
-        t.mesh.visible = !(box && t.box[0] >= box[0] && t.box[1] >= box[1] && t.box[2] < box[2] && t.box[3] < box[3]);
-      }
+      applyTileMaterials();
     },
   };
 }
