@@ -21,7 +21,7 @@ import {
   DEFAULT_VOXEL_AO_CURVE,
   DenseVoxelGrid,
   VoxelPalette,
-  meshVoxelGrid,
+  voxelCornerOcclusion,
   voxelMeshToGeometry,
 } from './voxel-mesher.ts';
 import { VOXEL_PALETTE } from './voxel-palette.ts';
@@ -176,6 +176,219 @@ function rgbMatches(r: number, g: number, b: number, target: LinearRGB): boolean
   );
 }
 
+/**
+ * Greedy orthogonal mesher tailored for instanced voxel trees:
+ * merges maximal coplanar same-material rectangles (optionally isolating deep 3-neighbor AO pockets
+ * on close hero trees) while baking continuous, exact 4-neighbor corner AO in `[0.38, 1.0]`,
+ * strict cardinal unit normals, outward CCW winding, and anisotropy-free quad diagonals.
+ */
+function meshTreeVoxelGrid(
+  grid: DenseVoxelGrid,
+  palette: VoxelPalette,
+  voxelSize: number,
+  origin: readonly [number, number, number],
+  splitDeepCrevice: boolean,
+): RawVoxelMesh {
+  const entries = palette.entries;
+  const dims = [grid.nx, grid.ny, grid.nz] as const;
+  const occ = (x: number, y: number, z: number): boolean => grid.get(x, y, z) !== 0;
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  const voxels: number[] = [];
+  const indices: number[] = [];
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  let quadCount = 0;
+
+  const p = [0, 0, 0];
+  const q = [0, 0, 0];
+
+  for (let d = 0; d < 3; d++) {
+    const u = (d + 1) % 3;
+    const v = (d + 2) % 3;
+    const dimD = dims[d];
+    const dimU = dims[u];
+    const dimV = dims[v];
+    const mask = new Int32Array(dimU * dimV);
+
+    for (const dir of [1, -1] as const) {
+      const normalX = d === 0 ? dir : 0;
+      const normalY = d === 1 ? dir : 0;
+      const normalZ = d === 2 ? dir : 0;
+
+      for (let slice = 0; slice < dimD; slice++) {
+        if (d === 1 && dir === -1 && slice === 0) continue;
+
+        mask.fill(0);
+        let anyVisible = false;
+        const ns = slice + dir;
+
+        for (let j = 0; j < dimV; j++) {
+          const rowOff = j * dimU;
+          for (let i = 0; i < dimU; i++) {
+            p[d] = slice;
+            p[u] = i;
+            p[v] = j;
+            const matId = grid.get(p[0], p[1], p[2]);
+            if (matId === 0) continue;
+
+            q[d] = ns;
+            q[u] = i;
+            q[v] = j;
+            if (grid.get(q[0], q[1], q[2]) !== 0) continue;
+
+            let creviceBit = 0;
+            if (splitDeepCrevice) {
+              const sa = (du: number, dv: number): boolean => {
+                q[d] = ns;
+                q[u] = i + du;
+                q[v] = j + dv;
+                return occ(q[0], q[1], q[2]);
+              };
+              const sNegU = sa(-1, 0);
+              const sPosU = sa(1, 0);
+              const sNegV = sa(0, -1);
+              const sPosV = sa(0, 1);
+              const mx = Math.max(
+                voxelCornerOcclusion(sNegU, sNegV, sa(-1, -1)),
+                voxelCornerOcclusion(sPosU, sNegV, sa(1, -1)),
+                voxelCornerOcclusion(sPosU, sPosV, sa(1, 1)),
+                voxelCornerOcclusion(sNegU, sPosV, sa(-1, 1)),
+              );
+              if (mx >= 3) creviceBit = 1;
+            }
+            mask[rowOff + i] = (matId << 1) | creviceBit;
+            anyVisible = true;
+          }
+        }
+
+        if (!anyVisible) continue;
+
+        const planeCoord = slice + (dir === 1 ? 1 : 0);
+        const air = (uu: number, vv: number): boolean => {
+          q[d] = ns;
+          q[u] = uu;
+          q[v] = vv;
+          return occ(q[0], q[1], q[2]);
+        };
+
+        for (let j = 0; j < dimV; j++) {
+          for (let i = 0; i < dimU; ) {
+            const key = mask[j * dimU + i];
+            if (key === 0) {
+              i++;
+              continue;
+            }
+            let w = 1;
+            let h = 1;
+            while (i + w < dimU && mask[j * dimU + i + w] === key) w++;
+            outer: while (j + h < dimV) {
+              const row = (j + h) * dimU + i;
+              for (let k = 0; k < w; k++) {
+                if (mask[row + k] !== key) break outer;
+              }
+              h++;
+            }
+
+            for (let dy = 0; dy < h; dy++) {
+              const row = (j + dy) * dimU + i;
+              for (let dx = 0; dx < w; dx++) mask[row + dx] = 0;
+            }
+
+            const matId = key >>> 1;
+            const mat = entries[matId] ?? entries[0];
+            const ao00 = DEFAULT_VOXEL_AO_CURVE[
+              voxelCornerOcclusion(air(i - 1, j), air(i, j - 1), air(i - 1, j - 1))
+            ];
+            const ao10 = DEFAULT_VOXEL_AO_CURVE[
+              voxelCornerOcclusion(air(i + w, j), air(i + w - 1, j - 1), air(i + w, j - 1))
+            ];
+            const ao11 = DEFAULT_VOXEL_AO_CURVE[
+              voxelCornerOcclusion(air(i + w, j + h - 1), air(i + w - 1, j + h), air(i + w, j + h))
+            ];
+            const ao01 = DEFAULT_VOXEL_AO_CURVE[
+              voxelCornerOcclusion(air(i - 1, j + h - 1), air(i, j + h), air(i - 1, j + h))
+            ];
+
+            const emitMag = mat.emit ?? 0;
+            const signedEmit = emitMag > 0 ? (mat.alwaysLit ? -emitMag : emitMag) : 0;
+
+            const baseVertex = positions.length / 3;
+            const corners: readonly [number, number, number][] = [
+              [i, j, ao00],
+              [i + w, j, ao10],
+              [i + w, j + h, ao11],
+              [i, j + h, ao01],
+            ];
+            for (let c = 0; c < 4; c++) {
+              const [cu, cv, cao] = corners[c];
+              p[d] = planeCoord;
+              p[u] = cu;
+              p[v] = cv;
+              const wx = origin[0] + p[0] * voxelSize;
+              const wy = origin[1] + p[1] * voxelSize;
+              const wz = origin[2] + p[2] * voxelSize;
+              positions.push(wx, wy, wz);
+              normals.push(normalX, normalY, normalZ);
+              colors.push(mat.rgb[0], mat.rgb[1], mat.rgb[2]);
+              voxels.push(cu, cv, cao, signedEmit);
+              if (wx < minX) minX = wx;
+              if (wy < minY) minY = wy;
+              if (wz < minZ) minZ = wz;
+              if (wx > maxX) maxX = wx;
+              if (wy > maxY) maxY = wy;
+              if (wz > maxZ) maxZ = wz;
+            }
+
+            const flipDiag = ao00 + ao11 < ao10 + ao01;
+            if (dir === 1) {
+              if (!flipDiag) {
+                indices.push(baseVertex, baseVertex + 1, baseVertex + 2, baseVertex, baseVertex + 2, baseVertex + 3);
+              } else {
+                indices.push(baseVertex + 1, baseVertex + 2, baseVertex + 3, baseVertex + 1, baseVertex + 3, baseVertex);
+              }
+            } else {
+              if (!flipDiag) {
+                indices.push(baseVertex, baseVertex + 2, baseVertex + 1, baseVertex, baseVertex + 3, baseVertex + 2);
+              } else {
+                indices.push(baseVertex + 1, baseVertex + 3, baseVertex + 2, baseVertex + 1, baseVertex, baseVertex + 3);
+              }
+            }
+            quadCount++;
+            i += w;
+          }
+        }
+      }
+    }
+  }
+
+  if (quadCount === 0) {
+    minX = minY = minZ = maxX = maxY = maxZ = 0;
+  }
+
+  return {
+    positions: new Float32Array(positions),
+    normals: new Float32Array(normals),
+    colors: new Float32Array(colors),
+    voxels: new Float32Array(voxels),
+    indices: new Uint32Array(indices),
+    voxelCount: grid.countOccupied(),
+    quadCount,
+    triangleCount: quadCount * 2,
+    bounds: {
+      min: [minX, minY, minZ],
+      max: [maxX, maxY, maxZ],
+    },
+  };
+}
+
 function finalizeTemplate(
   name: VoxelTreeTemplateName,
   species: VoxelTreeSpecies,
@@ -187,21 +400,15 @@ function finalizeTemplate(
   barkColors: readonly LinearRGB[],
   petalColors: readonly LinearRGB[],
 ): VoxelTreeTemplate {
-  const raw = meshVoxelGrid(grid, palette, {
-    voxelSize,
-    origin,
-    aoCurve: DEFAULT_VOXEL_AO_CURVE,
-    emitBottomAtZero: false,
-    greedy: true,
-  });
+  const raw = meshTreeVoxelGrid(grid, palette, voxelSize, origin, false);
   const geometry = voxelMeshToGeometry(raw);
 
-  // Add per-vertex part tag (0 = foliage, 1 = bark, 2 = fallen sakura petal) and
-  // continuous local voxel cell coordinates so the fragment shader maps every face
-  // of a given voxel cube to the exact same integer `(ix, iy, iz)` cell.
+  // Add per-vertex part tag (0 = foliage, 1 = bark, 2 = fallen sakura petal),
+  // continuous local voxel cell coordinates, and normalized above-ground canopy height [0..1].
   const vertCount = raw.positions.length / 3;
   const parts = new Float32Array(vertCount);
   const cells = new Float32Array(vertCount * 3);
+  const localY = new Float32Array(vertCount);
   const invStep = 1 / voxelSize;
   const ox = origin[0];
   const oy = origin[1];
@@ -252,13 +459,19 @@ function finalizeTemplate(
     }
   }
 
-  geometry.setAttribute('aPart', new THREE.BufferAttribute(parts, 1));
-  geometry.setAttribute('aCell', new THREE.BufferAttribute(cells, 3));
-
   const spanX = Number.isFinite(crownMinX) ? crownMaxX - crownMinX : raw.bounds.max[0] - raw.bounds.min[0];
   const spanZ = Number.isFinite(crownMinZ) ? crownMaxZ - crownMinZ : raw.bounds.max[2] - raw.bounds.min[2];
   const naturalRadius = Math.max(0.5, Math.max(spanX, spanZ) * 0.5);
   const naturalHeight = Math.max(0.5, maxY > 0 ? maxY : raw.bounds.max[1] - raw.bounds.min[1]);
+  const invNatH = 1 / naturalHeight;
+  for (let i = 0; i < vertCount; i++) {
+    const py = raw.positions[i * 3 + 1];
+    localY[i] = py <= 0 ? 0 : py >= naturalHeight ? 1 : py * invNatH;
+  }
+
+  geometry.setAttribute('aPart', new THREE.BufferAttribute(parts, 1));
+  geometry.setAttribute('aCell', new THREE.BufferAttribute(cells, 3));
+  geometry.setAttribute('aLocalY', new THREE.BufferAttribute(localY, 1));
 
   return {
     name,
@@ -604,14 +817,12 @@ function buildBambooNear(): VoxelTreeTemplate {
   );
 }
 
-/** Multi-tier orthogonal voxel Mid LOD (Level 1: 215..680m) for Sakura (3-shade organic stepped crown). */
+/** Multi-tier orthogonal voxel Mid LOD (Level 1: 215..680m) for Sakura: centered 4-side-tapered multi-lobe dome + 2 crown tufts. */
 function buildSakuraMid(): VoxelTreeTemplate {
-  const voxelSize = 0.65;
+  const voxelSize = 0.66;
   const nx = 10;
   const ny = 13;
   const nz = 10;
-  const cx = 5;
-  const cz = 5;
   const grid = new DenseVoxelGrid(nx, ny, nz);
   const palette = new VoxelPalette();
   const bark = palette.add({ rgb: VOXEL_PALETTE.sakuraBark });
@@ -619,12 +830,14 @@ function buildSakuraMid(): VoxelTreeTemplate {
   const s2 = palette.add({ rgb: VOXEL_PALETTE.sakura[2] });
   const s4 = palette.add({ rgb: VOXEL_PALETTE.sakura[4] });
 
-  grid.fillBox(cx - 1, 0, cz - 1, cx, 4, cz, bark);
-  // 3 stepped overlapping tiers (organic rounded silhouette with tight greedy merging ~100 tris)
-  grid.fillBox(1, 5, 1, 8, 7, 8, s1);
-  grid.fillBox(0, 7, 2, 9, 9, 8, s2);
-  grid.fillBox(2, 9, 1, 8, 11, 7, s4);
-  grid.fillBox(3, 12, 2, 6, 12, 5, s4);
+  // Slim centered dark cherry trunk
+  grid.fillBox(4, 0, 4, 5, 4, 5, bark);
+  // 4-side-tapered multi-lobe dome canopy across 3 stepped tiers + 2 asymmetric offset upper crown tufts
+  grid.fillBox(0, 5, 0, 9, 6, 9, s1);
+  grid.fillBox(1, 7, 1, 8, 8, 8, s2);
+  grid.fillBox(2, 9, 2, 7, 10, 7, s4);
+  grid.fillBox(2, 11, 2, 4, 11, 5, s4);
+  grid.fillBox(5, 11, 4, 7, 12, 7, s4);
 
   return finalizeTemplate(
     'sakuraMid',
@@ -633,20 +846,18 @@ function buildSakuraMid(): VoxelTreeTemplate {
     grid,
     palette,
     voxelSize,
-    [-cx * voxelSize, 0, -cz * voxelSize],
+    [-nx * 0.5 * voxelSize, 0, -nz * 0.5 * voxelSize],
     [VOXEL_PALETTE.sakuraBark],
     [],
   );
 }
 
-/** Multi-tier orthogonal voxel Mid LOD (Level 1: 215..680m) for Broadleaf / Maple (3-shade organic stepped crown). */
+/** Multi-tier orthogonal voxel Mid LOD (Level 1: 215..680m) for Broadleaf / Maple: centered 4-side-tapered dome + 2 overlapping crown lobes. */
 function buildBroadleafMid(): VoxelTreeTemplate {
-  const voxelSize = 0.70;
+  const voxelSize = 0.72;
   const nx = 9;
-  const ny = 13;
+  const ny = 12;
   const nz = 9;
-  const cx = 4;
-  const cz = 4;
   const grid = new DenseVoxelGrid(nx, ny, nz);
   const palette = new VoxelPalette();
   const bark = palette.add({ rgb: VOXEL_PALETTE.woodAged });
@@ -654,10 +865,13 @@ function buildBroadleafMid(): VoxelTreeTemplate {
   const g1 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[1] });
   const g2 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[2] });
 
-  grid.fillBox(cx, 0, cz, cx, 4, cz, bark);
-  grid.fillBox(0, 5, 0, 8, 7, 8, g0);
-  grid.fillBox(1, 8, 0, 8, 9, 7, g1);
-  grid.fillBox(2, 10, 0, 8, 11, 6, g2);
+  // Slim centered trunk
+  grid.fillBox(4, 0, 4, 4, 4, 4, bark);
+  // Stepped organic multi-lobe dome tapered inward on all 4 sides + 2 asymmetric offset upper crown lobes (minAo = 0.38)
+  grid.fillBox(0, 5, 0, 8, 6, 8, g0);
+  grid.fillBox(1, 7, 1, 7, 8, 7, g1);
+  grid.fillBox(2, 9, 2, 5, 10, 4, g2);
+  grid.fillBox(3, 9, 4, 6, 11, 6, g2);
 
   return finalizeTemplate(
     'broadleafMid',
@@ -666,20 +880,18 @@ function buildBroadleafMid(): VoxelTreeTemplate {
     grid,
     palette,
     voxelSize,
-    [-cx * voxelSize, 0, -cz * voxelSize],
+    [-nx * 0.5 * voxelSize, 0, -nz * 0.5 * voxelSize],
     [VOXEL_PALETTE.woodAged],
     [],
   );
 }
 
-/** 2x coarser orthogonal voxel Mid LOD (Level 1: 215..680m) for Cedar. */
+/** Symmetrically tapered Kitayama Cedar Mid LOD (Level 1: 215..680m): 4 concentric square tiers + staggered lower bough. */
 function buildCedarMid(): VoxelTreeTemplate {
-  const voxelSize = 0.96;
-  const nx = 6;
-  const ny = 16;
-  const nz = 6;
-  const cx = 3;
-  const cz = 3;
+  const voxelSize = 0.84;
+  const nx = 7;
+  const ny = 17;
+  const nz = 7;
   const grid = new DenseVoxelGrid(nx, ny, nz);
   const palette = new VoxelPalette();
   const bark = palette.add({ rgb: VOXEL_PALETTE.woodCedar });
@@ -687,10 +899,15 @@ function buildCedarMid(): VoxelTreeTemplate {
   const c1 = palette.add({ rgb: VOXEL_PALETTE.cedar[1] });
   const c2 = palette.add({ rgb: VOXEL_PALETTE.cedar[2] });
 
-  grid.fillBox(2, 0, 2, 3, 2, 3, bark);
-  grid.fillBox(0, 3, 0, 5, 8, 5, c0);
-  grid.fillBox(1, 9, 0, 5, 13, 5, c1);
-  grid.fillBox(2, 14, 0, 4, 15, 5, c2);
+  // Centered Kitayama Sugi trunk
+  grid.fillBox(3, 0, 3, 3, 2, 3, bark);
+  // Staggered lower branch cluster breaking sterile bowling-pin symmetry
+  grid.fillBox(0, 2, 0, 2, 2, 2, c0);
+  // 4 symmetrically tapered concentric square tiers centered in BOTH X and Z (7x7 -> 5x5 -> 3x3 -> 1x1 spire)
+  grid.fillBox(0, 3, 0, 6, 5, 6, c0);
+  grid.fillBox(1, 6, 1, 5, 9, 5, c1);
+  grid.fillBox(2, 10, 2, 4, 13, 4, c1);
+  grid.fillBox(3, 14, 3, 3, 16, 3, c2);
 
   return finalizeTemplate(
     'cedarMid',
@@ -699,30 +916,32 @@ function buildCedarMid(): VoxelTreeTemplate {
     grid,
     palette,
     voxelSize,
-    [-cx * voxelSize, 0, -cz * voxelSize],
+    [-nx * 0.5 * voxelSize, 0, -nz * 0.5 * voxelSize],
     [VOXEL_PALETTE.woodCedar],
     [],
   );
 }
 
-/** 2x coarser orthogonal voxel Mid LOD (Level 1: 215..680m) for Bamboo. */
+/** Staggered 3-culm Bamboo Mid LOD (Level 1: 215..680m): slender stalks + asymmetric multi-tier tapered canopy tufts. */
 function buildBambooMid(): VoxelTreeTemplate {
-  const voxelSize = 0.7;
+  const voxelSize = 0.72;
   const nx = 7;
   const ny = 17;
   const nz = 7;
-  const cx = 3;
-  const cz = 3;
   const grid = new DenseVoxelGrid(nx, ny, nz);
   const palette = new VoxelPalette();
   const b0 = palette.add({ rgb: VOXEL_PALETTE.bamboo[0] });
   const b1 = palette.add({ rgb: VOXEL_PALETTE.bamboo[1] });
   const b2 = palette.add({ rgb: VOXEL_PALETTE.bamboo[2] });
 
-  grid.fillBox(2, 0, 2, 2, 11, 2, b0);
-  grid.fillBox(4, 0, 4, 4, 11, 4, b0);
-  grid.fillBox(0, 11, 0, 6, 14, 6, b1);
-  grid.fillBox(2, 15, 0, 6, 16, 6, b2);
+  // 3 staggered slender bamboo culms with airy gaps between stalks from every cardinal view
+  grid.fillBox(1, 0, 2, 1, 9, 2, b0);
+  grid.fillBox(5, 0, 2, 5, 9, 2, b0);
+  grid.fillBox(3, 0, 5, 3, 9, 5, b0);
+  // Asymmetric 3-tier canopy tufts tapered inward in BOTH X and Z
+  grid.fillBox(0, 10, 1, 6, 12, 5, b1);
+  grid.fillBox(1, 13, 1, 5, 14, 4, b1);
+  grid.fillBox(2, 15, 2, 4, 16, 3, b2);
 
   return finalizeTemplate(
     'bambooMid',
@@ -731,116 +950,341 @@ function buildBambooMid(): VoxelTreeTemplate {
     grid,
     palette,
     voxelSize,
-    [-cx * voxelSize, 0, -cz * voxelSize],
+    [-nx * 0.5 * voxelSize, 0, -nz * 0.5 * voxelSize],
     [],
     [],
   );
 }
 
-/** Level 2 (680..1480m) Stand orthogonal voxel clusters (flush-corner 2-tier blocks -> tight greedy tris). */
+/** Level 2 (680..1480m) Sakura Stand: centered 3-tier twin-dome blossom cluster + dark downward slope footing skirt. */
 function buildSakuraStand(): VoxelTreeTemplate {
-  const voxelSize = 1.4;
-  const grid = new DenseVoxelGrid(5, 6, 5);
+  const voxelSize = 1.2;
+  const nx = 6;
+  const ny = 8;
+  const nz = 6;
+  const footing = 2;
+  const grid = new DenseVoxelGrid(nx, ny, nz);
   const palette = new VoxelPalette();
+  const s1 = palette.add({ rgb: VOXEL_PALETTE.sakura[1] });
   const s2 = palette.add({ rgb: VOXEL_PALETTE.sakura[2] });
-  const s3 = palette.add({ rgb: VOXEL_PALETTE.sakura[3] });
-  grid.fillBox(0, 0, 0, 4, 3, 4, s2);
-  grid.fillBox(0, 4, 0, 2, 5, 4, s3);
-  return finalizeTemplate('sakuraStand', 'sakura', 2, grid, palette, voxelSize, [-2 * voxelSize, 0, -2 * voxelSize], [], []);
+  const s4 = palette.add({ rgb: VOXEL_PALETTE.sakura[4] });
+
+  // Dark lower blossom mass + underground slope footing skirt (y=0..1 buried on flat ground)
+  grid.fillBox(0, 0, 0, 5, 3, 5, s1);
+  // Tapered mid dome on all 4 sides
+  grid.fillBox(1, 4, 1, 4, 5, 4, s2);
+  // Twin offset sunlit upper blossom peaks
+  grid.fillBox(1, 6, 2, 2, 7, 3, s4);
+  grid.fillBox(3, 6, 1, 4, 6, 2, s4);
+
+  return finalizeTemplate(
+    'sakuraStand',
+    'sakura',
+    2,
+    grid,
+    palette,
+    voxelSize,
+    [-nx * 0.5 * voxelSize, -footing * voxelSize, -nz * 0.5 * voxelSize],
+    [],
+    [],
+  );
 }
 
+/** Level 2 (680..1480m) Broadleaf Stand: centered 3-tier twin-dome canopy + dark downward slope footing skirt. */
 function buildBroadleafStand(): VoxelTreeTemplate {
-  const voxelSize = 1.4;
-  const grid = new DenseVoxelGrid(5, 6, 5);
+  const voxelSize = 1.2;
+  const nx = 6;
+  const ny = 8;
+  const nz = 6;
+  const footing = 2;
+  const grid = new DenseVoxelGrid(nx, ny, nz);
   const palette = new VoxelPalette();
+  const g0 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[0] });
   const g1 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[1] });
   const g2 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[2] });
-  grid.fillBox(0, 0, 0, 4, 3, 4, g1);
-  grid.fillBox(0, 4, 0, 2, 5, 4, g2);
-  return finalizeTemplate('broadleafStand', 'broadleaf', 2, grid, palette, voxelSize, [-2 * voxelSize, 0, -2 * voxelSize], [], []);
+
+  // Wide dark-shaded lower foliage mass + downward slope footing skirt
+  grid.fillBox(0, 0, 0, 5, 3, 5, g0);
+  // Mid dome tapered inward on all 4 sides
+  grid.fillBox(1, 4, 1, 4, 5, 4, g1);
+  // Twin asymmetric sunlit crown peaks
+  grid.fillBox(1, 6, 1, 2, 7, 2, g2);
+  grid.fillBox(3, 6, 3, 4, 6, 4, g2);
+
+  return finalizeTemplate(
+    'broadleafStand',
+    'broadleaf',
+    2,
+    grid,
+    palette,
+    voxelSize,
+    [-nx * 0.5 * voxelSize, -footing * voxelSize, -nz * 0.5 * voxelSize],
+    [],
+    [],
+  );
 }
 
+/** Level 2 (680..1480m) Cedar Stand: centered 3-peak stepped conifer ridge grove + dark downward slope footing skirt. */
 function buildCedarStand(): VoxelTreeTemplate {
-  const voxelSize = 1.5;
-  const grid = new DenseVoxelGrid(4, 8, 4);
+  const voxelSize = 1.35;
+  const nx = 6;
+  const ny = 10;
+  const nz = 6;
+  const footing = 2;
+  const grid = new DenseVoxelGrid(nx, ny, nz);
   const palette = new VoxelPalette();
   const c0 = palette.add({ rgb: VOXEL_PALETTE.cedar[0] });
   const c1 = palette.add({ rgb: VOXEL_PALETTE.cedar[1] });
-  grid.fillBox(0, 0, 0, 3, 4, 3, c0);
-  grid.fillBox(0, 5, 0, 1, 7, 3, c1);
-  return finalizeTemplate('cedarStand', 'cedar', 2, grid, palette, voxelSize, [-2 * voxelSize, 0, -2 * voxelSize], [], []);
+  const c2 = palette.add({ rgb: VOXEL_PALETTE.cedar[2] });
+
+  // Dark conifer base + downward slope footing skirt
+  grid.fillBox(0, 0, 0, 5, 3, 5, c0);
+  // Tapered mid conifer stand mass on all 4 sides
+  grid.fillBox(1, 4, 1, 4, 6, 4, c1);
+  // 3 staggered conical stepped voxel peaks at varied heights
+  grid.fillBox(1, 7, 1, 1, 9, 1, c2);
+  grid.fillBox(4, 7, 3, 4, 8, 3, c2);
+  grid.fillBox(2, 7, 4, 2, 7, 4, c2);
+
+  return finalizeTemplate(
+    'cedarStand',
+    'cedar',
+    2,
+    grid,
+    palette,
+    voxelSize,
+    [-nx * 0.5 * voxelSize, -footing * voxelSize, -nz * 0.5 * voxelSize],
+    [],
+    [],
+  );
 }
 
+/** Level 2 (680..1480m) Bamboo Stand: 3 staggered culms rooted with downward slope footing + tapered multi-tier canopy. */
 function buildBambooStand(): VoxelTreeTemplate {
-  const voxelSize = 1.3;
-  const grid = new DenseVoxelGrid(4, 9, 4);
+  const voxelSize = 1.25;
+  const nx = 5;
+  const ny = 11;
+  const nz = 5;
+  const footing = 2;
+  const grid = new DenseVoxelGrid(nx, ny, nz);
   const palette = new VoxelPalette();
   const b0 = palette.add({ rgb: VOXEL_PALETTE.bamboo[0] });
   const b1 = palette.add({ rgb: VOXEL_PALETTE.bamboo[1] });
-  grid.fillBox(1, 0, 1, 2, 5, 2, b0);
-  grid.fillBox(0, 6, 0, 3, 8, 3, b1);
-  return finalizeTemplate('bambooStand', 'bamboo', 2, grid, palette, voxelSize, [-2 * voxelSize, 0, -2 * voxelSize], [], []);
+  const b2 = palette.add({ rgb: VOXEL_PALETTE.bamboo[2] });
+
+  // 3 staggered slender culms extending below y=0 into slope footing
+  grid.fillBox(1, 0, 1, 1, 5, 1, b0);
+  grid.fillBox(3, 0, 1, 3, 5, 1, b0);
+  grid.fillBox(2, 0, 3, 2, 5, 3, b0);
+  // Multi-tier asymmetric bamboo canopy tapered in BOTH X and Z
+  grid.fillBox(0, 6, 0, 4, 7, 4, b1);
+  grid.fillBox(1, 8, 1, 3, 9, 3, b2);
+  grid.fillBox(1, 10, 2, 2, 10, 3, b2);
+
+  return finalizeTemplate(
+    'bambooStand',
+    'bamboo',
+    2,
+    grid,
+    palette,
+    voxelSize,
+    [-nx * 0.5 * voxelSize, -footing * voxelSize, -nz * 0.5 * voxelSize],
+    [],
+    [],
+  );
 }
 
-/** Level 3 (1480..3250m) orthogonal voxel clump clusters (flush-stepped 2-tier blocks, zero pyramids). */
+/** Level 3 (1480..3250m) Broadleaf Clump: strictly centered 3-shade 4-side-tapered stepped dome + slope footing skirt. */
 function buildBroadleafClump(): VoxelTreeTemplate {
-  const voxelSize = 1.8;
-  const grid = new DenseVoxelGrid(4, 4, 4);
+  const voxelSize = 1.4;
+  const nx = 6;
+  const ny = 6;
+  const nz = 6;
+  const footing = 2;
+  const grid = new DenseVoxelGrid(nx, ny, nz);
   const palette = new VoxelPalette();
+  const g0 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[0] });
   const g1 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[1] });
-  grid.fillBox(0, 0, 0, 3, 2, 3, g1);
-  grid.fillBox(0, 3, 0, 1, 3, 3, g1);
-  return finalizeTemplate('broadleafClump', 'broadleaf', 3, grid, palette, voxelSize, [-2 * voxelSize, 0, -2 * voxelSize], [], []);
+  const g2 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[2] });
+
+  // Dark base + slope footing skirt
+  grid.fillBox(0, 0, 0, 5, 2, 5, g0);
+  // Mid body tapered inward on all 4 sides
+  grid.fillBox(1, 3, 1, 4, 4, 4, g1);
+  // Smaller offset sunlit top cap (strictly inset on all 4 sides from base)
+  grid.fillBox(1, 5, 2, 2, 5, 3, g2);
+
+  return finalizeTemplate(
+    'broadleafClump',
+    'broadleaf',
+    3,
+    grid,
+    palette,
+    voxelSize,
+    [-nx * 0.5 * voxelSize, -footing * voxelSize, -nz * 0.5 * voxelSize],
+    [],
+    [],
+  );
 }
 
+/** Level 3 (1480..3250m) Cedar Clump: strictly centered 3-shade 2-peak tapered conifer silhouette + slope footing skirt. */
 function buildCedarClump(): VoxelTreeTemplate {
-  const voxelSize = 2.0;
-  const grid = new DenseVoxelGrid(4, 6, 4);
+  const voxelSize = 1.6;
+  const nx = 5;
+  const ny = 8;
+  const nz = 5;
+  const footing = 2;
+  const grid = new DenseVoxelGrid(nx, ny, nz);
   const palette = new VoxelPalette();
+  const c0 = palette.add({ rgb: VOXEL_PALETTE.cedar[0] });
   const c1 = palette.add({ rgb: VOXEL_PALETTE.cedar[1] });
-  grid.fillBox(0, 0, 0, 3, 3, 3, c1);
-  grid.fillBox(0, 4, 0, 1, 5, 3, c1);
-  return finalizeTemplate('cedarClump', 'cedar', 3, grid, palette, voxelSize, [-2 * voxelSize, 0, -2 * voxelSize], [], []);
+  const c2 = palette.add({ rgb: VOXEL_PALETTE.cedar[2] });
+
+  // Dark base + slope footing skirt
+  grid.fillBox(0, 0, 0, 4, 2, 4, c0);
+  // Mid conifer tier tapered inward on all 4 sides
+  grid.fillBox(1, 3, 1, 3, 4, 3, c1);
+  // 2 separated staggered sunlit conifer spires (clear twin-peak silhouette from both X and Z views)
+  grid.fillBox(1, 5, 1, 1, 7, 1, c2);
+  grid.fillBox(3, 5, 3, 3, 6, 3, c2);
+
+  return finalizeTemplate(
+    'cedarClump',
+    'cedar',
+    3,
+    grid,
+    palette,
+    voxelSize,
+    [-nx * 0.5 * voxelSize, -footing * voxelSize, -nz * 0.5 * voxelSize],
+    [],
+    [],
+  );
 }
 
-/** Level 4 (3250..6300m) far orthogonal voxel stand clusters. */
+/** Level 4 (3250..6300m) Broadleaf Far: strictly centered 3-shade 4-side-tapered stepped dome + slope footing skirt. */
 function buildBroadleafFar(): VoxelTreeTemplate {
-  const voxelSize = 2.2;
-  const grid = new DenseVoxelGrid(3, 3, 3);
+  const voxelSize = 1.8;
+  const nx = 4;
+  const ny = 5;
+  const nz = 4;
+  const footing = 2;
+  const grid = new DenseVoxelGrid(nx, ny, nz);
   const palette = new VoxelPalette();
+  const g0 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[0] });
   const g1 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[1] });
-  grid.fillBox(0, 0, 0, 2, 1, 2, g1);
-  grid.fillBox(0, 2, 0, 1, 2, 2, g1);
-  return finalizeTemplate('broadleafFar', 'broadleaf', 4, grid, palette, voxelSize, [-1 * voxelSize, 0, -1 * voxelSize], [], []);
+  const g2 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[2] });
+
+  // Dark lower base + downward slope footing skirt
+  grid.fillBox(0, 0, 0, 3, 2, 3, g0);
+  // Mid foliage body
+  grid.fillBox(0, 3, 0, 3, 3, 3, g1);
+  // Centered sunlit upper cap tapered inward on all 4 sides
+  grid.fillBox(1, 4, 1, 2, 4, 2, g2);
+
+  return finalizeTemplate(
+    'broadleafFar',
+    'broadleaf',
+    4,
+    grid,
+    palette,
+    voxelSize,
+    [-nx * 0.5 * voxelSize, -footing * voxelSize, -nz * 0.5 * voxelSize],
+    [],
+    [],
+  );
 }
 
+/** Level 4 (3250..6300m) Cedar Far: strictly centered 3-shade 2-peak tapered conifer silhouette + slope footing skirt. */
 function buildCedarFar(): VoxelTreeTemplate {
-  const voxelSize = 2.4;
-  const grid = new DenseVoxelGrid(3, 5, 3);
+  const voxelSize = 1.8;
+  const nx = 5;
+  const ny = 7;
+  const nz = 5;
+  const footing = 2;
+  const grid = new DenseVoxelGrid(nx, ny, nz);
   const palette = new VoxelPalette();
+  const c0 = palette.add({ rgb: VOXEL_PALETTE.cedar[0] });
   const c1 = palette.add({ rgb: VOXEL_PALETTE.cedar[1] });
-  grid.fillBox(0, 0, 0, 2, 2, 2, c1);
-  grid.fillBox(0, 3, 0, 1, 4, 2, c1);
-  return finalizeTemplate('cedarFar', 'cedar', 4, grid, palette, voxelSize, [-1 * voxelSize, 0, -1 * voxelSize], [], []);
+  const c2 = palette.add({ rgb: VOXEL_PALETTE.cedar[2] });
+
+  // Dark base + downward slope footing skirt
+  grid.fillBox(0, 0, 0, 4, 2, 4, c0);
+  // Mid tier tapered inward on all 4 sides
+  grid.fillBox(1, 3, 1, 3, 4, 3, c1);
+  // 2 separated staggered sunlit conifer spires (clear twin-peak silhouette from both X and Z views)
+  grid.fillBox(1, 5, 1, 1, 6, 1, c2);
+  grid.fillBox(3, 5, 3, 3, 5, 3, c2);
+
+  return finalizeTemplate(
+    'cedarFar',
+    'cedar',
+    4,
+    grid,
+    palette,
+    voxelSize,
+    [-nx * 0.5 * voxelSize, -footing * voxelSize, -nz * 0.5 * voxelSize],
+    [],
+    [],
+  );
 }
 
-/** Level 5 & Level 6 (6.3km..60km) ultra-light greedy-meshed orthogonal voxel silhouettes. */
+/** Level 5 & Level 6 (6.3km..60km) centered 2-tier 4-side-tapered organic forest mounds + dark slope footing skirts. */
 function buildHorizonNear(): VoxelTreeTemplate {
-  const voxelSize = 2.6;
-  const grid = new DenseVoxelGrid(2, 2, 2);
+  const voxelSize = 1.6;
+  const nx = 4;
+  const ny = 4;
+  const nz = 4;
+  const footing = 2;
+  const grid = new DenseVoxelGrid(nx, ny, nz);
   const palette = new VoxelPalette();
-  const g1 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[1] });
-  grid.fillBox(0, 0, 0, 1, 1, 1, g1);
-  return finalizeTemplate('horizonNear', 'broadleaf', 5, grid, palette, voxelSize, [-1 * voxelSize, 0, -1 * voxelSize], [], []);
+  const g0 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[0] });
+  const g2 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[2] });
+
+  // Wide dark-shaded base tier + downward slope footing skirt
+  grid.fillBox(0, 0, 0, 3, 2, 3, g0);
+  // Smaller centered sunlit upper crown cap tapered inward on all 4 sides
+  grid.fillBox(1, 3, 1, 2, 3, 2, g2);
+
+  return finalizeTemplate(
+    'horizonNear',
+    'broadleaf',
+    5,
+    grid,
+    palette,
+    voxelSize,
+    [-nx * 0.5 * voxelSize, -footing * voxelSize, -nz * 0.5 * voxelSize],
+    [],
+    [],
+  );
 }
 
 function buildHorizonFar(): VoxelTreeTemplate {
-  const voxelSize = 3.0;
-  const grid = new DenseVoxelGrid(2, 2, 2);
+  const voxelSize = 1.9;
+  const nx = 4;
+  const ny = 4;
+  const nz = 4;
+  const footing = 2;
+  const grid = new DenseVoxelGrid(nx, ny, nz);
   const palette = new VoxelPalette();
-  const g1 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[1] });
-  grid.fillBox(0, 0, 0, 1, 1, 1, g1);
-  return finalizeTemplate('horizonFar', 'broadleaf', 5, grid, palette, voxelSize, [-1 * voxelSize, 0, -1 * voxelSize], [], []);
+  const g0 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[0] });
+  const g2 = palette.add({ rgb: VOXEL_PALETTE.broadleaf[2] });
+
+  // Wide dark-shaded base tier + downward slope footing skirt
+  grid.fillBox(0, 0, 0, 3, 2, 3, g0);
+  // Smaller centered sunlit upper crown cap tapered inward on all 4 sides
+  grid.fillBox(1, 3, 1, 2, 3, 2, g2);
+
+  return finalizeTemplate(
+    'horizonFar',
+    'broadleaf',
+    5,
+    grid,
+    palette,
+    voxelSize,
+    [-nx * 0.5 * voxelSize, -footing * voxelSize, -nz * 0.5 * voxelSize],
+    [],
+    [],
+  );
 }
 
 /** Build the complete set of fine & coarse MagicaVoxel tree templates (strictly orthogonal, greedy-meshed). */
@@ -1029,6 +1473,7 @@ export function createVoxelForest(
     attribute vec4 aVoxel;
     attribute float aPart;
     attribute vec3 aCell;
+    attribute float aLocalY;
     uniform float uTime;
     uniform float uSpring;
     uniform vec2 uForestEye;
@@ -1064,6 +1509,10 @@ export function createVoxelForest(
       if (q < .625) return vec2(-v.x, -v.y);
       return vec2(v.y, -v.x);
     }
+    vec2 aspectScaleXZ(float z){
+      float q = floor(z * 6. + .5) / 6.;
+      return vec2(mix(.84, 1.18, q), mix(1.18, .84, q));
+    }
   `;
 
   const makeColorVertexShader = (mode: ShaderMode): string => /* glsl */ `
@@ -1077,8 +1526,7 @@ export function createVoxelForest(
     varying float vPart;
     varying vec3 vTint;
     varying float vBlossom;
-    varying float vSeed;
-    varying float vDeciduous;
+    varying vec4 vTreeMeta;
 
     void main(){
       if (!treeVisible(iPos.xz)) {
@@ -1093,18 +1541,24 @@ export function createVoxelForest(
       }
       ` : ''}
       vec2 sc = iSize * vec2(${SCALE_XZ_MAX.toFixed(1)}, ${SCALE_Y_MAX.toFixed(1)});
-      vec3 p = vec3(position.x * sc.x, position.y * sc.y, position.z * sc.x);
+      vec2 xzAspect = aspectScaleXZ(iShape.z);
+      vec3 p = vec3(position.x * sc.x * xzAspect.x, position.y * sc.y, position.z * sc.x * xzAspect.y);
       p.xz = rot90XZ(p.xz, iShape.x);
 
-      // Gentle canopy breath of wind (zero on grounded base and fallen petals).
+      // Gentle canopy breath of wind (zero on grounded base, footing skirt, and fallen petals).
       float swayMask = smoothstep(.6, 8., p.y) * step(aPart, 1.5);
       float swayAmp = ${mode === 'bamboo' ? '.11' : '.06'};
       p.x += sin(uTime * 1.35 + iPos.x * .07 + iShape.y * 6.283) * swayAmp * swayMask;
 
       vec3 wp = iPos + p;
-      // Strict axis-aligned normals preserved under isotropic XZ scale + exact 90-deg rotation.
+      // Strict cardinal axis-aligned normals are preserved under positive axis-aligned scaling + exact 90-deg rotation.
       vec3 wn = vec3(normal.x, normal.y, normal.z);
       wn.xz = rot90XZ(wn.xz, iShape.x);
+
+      // Spatially coherent hillside autumn hue band blended with per-tree variation.
+      float groveBand = sin(iPos.x * .0042 + sin(iPos.z * .0031) * 1.9) * .25
+                      + sin(iPos.z * .0053 - iPos.x * .0027) * .25 + .5;
+      float treeHue = clamp(mix(groveBand, iShape.y, .55), 0., 1.);
 
       vWorld = wp;
       vNormalW = wn;
@@ -1115,8 +1569,7 @@ export function createVoxelForest(
       vPart = aPart;
       vTint = iTint.rgb;
       vBlossom = iTint.a;
-      vSeed = iShape.y;
-      vDeciduous = iShape.w;
+      vTreeMeta = vec4(iShape.y, iShape.w, aLocalY, treeHue);
       gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.);
     }
   `;
@@ -1126,22 +1579,29 @@ export function createVoxelForest(
       mode === 'sakura'
         ? /* glsl */ `
           if (vPart < .5) {
-            // 5-shade sakura pink in spring -> deciduous cherry-leaf green/maple/winter off-season.
-            float shadeLevel = clamp((alb.r - .456) / .544, 0., 1.);
+            // 5-shade sakura pink in spring -> deciduous cherry-leaf green/autumn/winter off-season.
+            float shadeLevel = clamp((alb.r - .320) / .380, 0., 1.);
             vec3 summerLeaf = shadeLevel < .45
-              ? mix(vec3(.042, .122, .030), vec3(.102, .238, .042), shadeLevel / .45)
-              : mix(vec3(.102, .238, .042), vec3(.246, .392, .084), (shadeLevel - .45) / .55);
-            summerLeaf = mix(summerLeaf, summerLeaf * vec3(.90, 1.12, .86), uSummer * .6);
+              ? mix(vec3(.034, .078, .021), vec3(.062, .128, .030), shadeLevel / .45)
+              : mix(vec3(.062, .128, .030), vec3(.112, .195, .048), (shadeLevel - .45) / .55);
+            vec3 linTint = pow(max(vTint, vec3(.01)), vec3(2.2));
+            float tierScale = mix(.62, 1.40, shadeLevel);
+            summerLeaf = mix(summerLeaf, linTint * tierScale * 1.12, mix(.38, .55, uTreeFarness));
+            summerLeaf = mix(summerLeaf, summerLeaf * vec3(.90, 1.12, .86), uSummer * .55);
             vec3 offSeason = summerLeaf;
             if (uAutumn > .001) {
-              float vh = hash13(voxelCell + vec3(vSeed * 19.3, vSeed * 37.1, 5.3));
-              float vh2 = hash13(voxelCell * 1.37 + vec3(7.1, vSeed * 23.9, 11.7));
-              float turn = step(vh, uAutumn * (.55 + .55 * vSeed));
-              float mSel = clamp(shadeLevel * .55 + vh2 * .45, 0., 1.);
-              vec3 mapleCol = mSel < .25 ? vec3(.270, .013, .013)
-                : (mSel < .52 ? vec3(.578, .032, .013)
-                : (mSel < .78 ? vec3(.807, .162, .023) : vec3(.871, .434, .032)));
-              offSeason = mix(offSeason, mapleCol, turn);
+              vec3 clusterCell = floor(voxelCell * .35);
+              float ch = hash13(clusterCell + vec3(vSeed * 19.3, vSeed * 37.1, 5.3));
+              float treeProg = uAutumn * (.72 + .45 * vSeed);
+              float crownBias = (vLocalY - .45) * .28 + (ch - .5) * .16;
+              float turn = smoothstep(.18, .62, treeProg + crownBias) * smoothstep(.02, .18, uAutumn);
+              float hSel = clamp(mix(.25, .82, vTreeHue) + (ch - .5) * .16 + (vLocalY - .5) * .12, 0., 1.);
+              vec3 autHue = hSel < .33
+                ? mix(vec3(.240, .016, .014), vec3(.440, .048, .014), hSel / .33)
+                : (hSel < .66
+                  ? mix(vec3(.440, .048, .014), vec3(.560, .145, .020), (hSel - .33) / .33)
+                  : mix(vec3(.560, .145, .020), vec3(.620, .310, .034), (hSel - .66) / .34));
+              offSeason = mix(offSeason, autHue * mix(.58, 1.22, shadeLevel), turn);
             }
             if (uSnow > .001) {
               vec3 twig = mix(vec3(.078, .058, .048), vec3(.135, .108, .090), shadeLevel);
@@ -1151,57 +1611,81 @@ export function createVoxelForest(
             alb = mix(offSeason, alb, springBloom);
           }
         `
-        : mode === 'cedar' || mode === 'bamboo'
+        : mode === 'cedar'
           ? /* glsl */ `
             if (vPart < .5) {
+              float shadeLevel = clamp((alb.g - .050) / .098, 0., 1.);
               vec3 linTint = pow(max(vTint, vec3(.01)), vec3(2.2));
-              alb = mix(alb, alb * mix(vec3(.88), vec3(1.12), clamp(linTint * 3.5, 0., 1.)), .18);
-              alb = mix(alb, alb * vec3(.92, 1.09, .90), uSummer * .45);
+              float tierScale = mix(.66, 1.38, shadeLevel);
+              alb = mix(alb, linTint * tierScale * 1.12, mix(.42, .60, uTreeFarness));
+              alb = mix(alb, alb * vec3(.92, 1.08, .90), uSummer * .40);
               alb = mix(alb, alb * vec3(1.04, .98, .92), uAutumn * .18);
               alb = mix(alb, alb * vec3(.80, .93, .90), uSnow * .42);
             }
           `
-          : /* glsl */ `
-            if (vPart < .5) {
-              float shadeLevel = clamp((alb.g - .122) / .270, 0., 1.);
-              vec3 linTint = pow(max(vTint, vec3(.01)), vec3(2.2));
-              alb = mix(alb, mix(alb, linTint * 1.15, .35), .22);
-              alb = mix(alb, alb * vec3(.88, 1.13, .85), uSummer * (.5 + .5 * vDeciduous));
+          : mode === 'bamboo'
+            ? /* glsl */ `
+              if (vPart < .5) {
+                float shadeLevel = clamp((alb.g - .145) / .140, 0., 1.);
+                vec3 linTint = pow(max(vTint, vec3(.01)), vec3(2.2));
+                float tierScale = mix(.72, 1.28, shadeLevel);
+                alb = mix(alb, mix(alb, linTint * tierScale * 1.35, .45), mix(.42, .56, uTreeFarness));
+                alb = mix(alb, alb * vec3(.92, 1.09, .90), uSummer * .42);
+                alb = mix(alb, alb * vec3(1.04, .98, .92), uAutumn * .18);
+                alb = mix(alb, alb * vec3(.82, .94, .90), uSnow * .38);
+              }
+            `
+            : /* glsl */ `
+              if (vPart < .5) {
+                float shadeLevel = clamp((alb.g - .078) / .117, 0., 1.);
+                vec3 linTint = pow(max(vTint, vec3(.01)), vec3(2.2));
+                float tierScale = mix(.62, 1.42, shadeLevel);
+                float tintMix = ${mode === 'far' ? 'mix(.56, .66, uTreeFarness)' : 'mix(.42, .50, uTreeFarness)'};
+                alb = mix(alb, linTint * tierScale * 1.15, tintMix);
+                alb = mix(alb, alb * vec3(.88, 1.12, .86), uSummer * (.5 + .5 * vDeciduous));
 
-              // Per-voxel stepped autumn maple transition via hash13 so individual voxel cubes
-              // turn crimson, scarlet, orange, and amber-gold cleanly.
-              float vh = hash13(voxelCell + vec3(vSeed * 19.3, vSeed * 37.1, 5.3));
-              if (uAutumn > .001) {
-                float vh2 = hash13(voxelCell * 1.37 + vec3(7.1, vSeed * 23.9, 11.7));
-                float turn = step(vh, uAutumn * vDeciduous * (.58 + .62 * vSeed));
-                float mSel = clamp(shadeLevel * .55 + vh2 * .45, 0., 1.);
-                vec3 mapleCol = mSel < .25 ? vec3(.270, .013, .013)
-                  : (mSel < .52 ? vec3(.578, .032, .013)
-                  : (mSel < .78 ? vec3(.807, .162, .023) : vec3(.871, .434, .032)));
-                alb = mix(alb, mapleCol, turn);
-                alb = mix(alb, alb * vec3(1.03, .98, .92), uAutumn * (1. - vDeciduous) * .25);
+                // Cohesive per-tree + branch-cluster autumn maple transition (crimson, vermilion, burnt orange, amber).
+                vec3 clusterCell = floor(voxelCell * .35);
+                float ch = hash13(clusterCell + vec3(vSeed * 19.3, vSeed * 37.1, 5.3));
+                if (uAutumn > .001) {
+                  float treeProg = uAutumn * vDeciduous * (.72 + .48 * vSeed);
+                  float crownBias = (vLocalY - .45) * .28 + (ch - .5) * .16;
+                  float turn = smoothstep(.18, .62, treeProg + crownBias) * smoothstep(.02, .18, uAutumn * vDeciduous);
+                  float hSel = clamp(vTreeHue + (ch - .5) * .18 + (vLocalY - .5) * .14, 0., 1.);
+                  vec3 autHue = hSel < .33
+                    ? mix(vec3(.240, .016, .014), vec3(.440, .048, .014), hSel / .33)
+                    : (hSel < .66
+                      ? mix(vec3(.440, .048, .014), vec3(.560, .145, .020), (hSel - .33) / .33)
+                      : mix(vec3(.560, .145, .020), vec3(.620, .310, .034), (hSel - .66) / .34));
+                  vec3 mapleCol = autHue * mix(.58, 1.24, shadeLevel);
+                  alb = mix(alb, mapleCol, turn);
+                  alb = mix(alb, alb * vec3(1.03, .98, .92), uAutumn * (1. - vDeciduous) * .25);
+                }
+                if (uSnow > .001) {
+                  vec3 winterTwig = mix(vec3(.082, .062, .052), vec3(.142, .114, .095), shadeLevel);
+                  alb = mix(alb, mix(alb * vec3(.82, .94, .90), winterTwig, vDeciduous * .82), uSnow);
+                }
+                ${mode === 'far' ? `
+                // Far stands bloom with soft pastel cherry-blossom clusters on spring hillsides.
+                if (uSpring > .01 && vBlossom > .01) {
+                  float sakHash = hash13(clusterCell + vec3(vSeed * 13.7, 3.1, vSeed * 29.3));
+                  float blossomTurn = smoothstep(vBlossom * 1.15, vBlossom * .25, sakHash)
+                                    * smoothstep(.05, .75, uSpring)
+                                    * smoothstep(.02, .18, vBlossom);
+                  vec3 sakCol = shadeLevel < .35 ? vec3(.420, .145, .220)
+                    : (shadeLevel < .7 ? vec3(.560, .255, .335) : vec3(.645, .395, .465));
+                  alb = mix(alb, sakCol, blossomTurn);
+                }
+                ` : ''}
               }
-              if (uSnow > .001) {
-                vec3 winterTwig = mix(vec3(.082, .062, .052), vec3(.142, .114, .095), shadeLevel);
-                alb = mix(alb, mix(alb * vec3(.82, .94, .90), winterTwig, vDeciduous * .82), uSnow);
-              }
-              ${mode === 'far' ? `
-              // Far stands sparkle with per-voxel cherry blossom tufts in spring hillsides.
-              if (uSpring > .01 && vBlossom > .01) {
-                float blossomTurn = step(vh, vBlossom * 1.05) * smoothstep(.05, .75, uSpring);
-                vec3 sakCol = shadeLevel < .35 ? vec3(.694, .195, .323)
-                  : (shadeLevel < .7 ? vec3(.871, .352, .479) : vec3(.939, .552, .644));
-                alb = mix(alb, sakCol, blossomTurn);
-              }
-              ` : ''}
-            }
-          `;
+            `;
 
     return /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
       ${VOXEL_SHADE_GLSL}
       uniform float uFadeStart;
+      uniform float uTreeFarness;
       varying vec3 vWorld;
       varying vec3 vNormalW;
       varying vec3 vNormalL;
@@ -1211,8 +1695,7 @@ export function createVoxelForest(
       varying float vPart;
       varying vec3 vTint;
       varying float vBlossom;
-      varying float vSeed;
-      varying float vDeciduous;
+      varying vec4 vTreeMeta;
 
       float forestBayer4(vec2 p){
         vec2 q = mod(floor(p), 4.0);
@@ -1239,8 +1722,38 @@ export function createVoxelForest(
         }
 
         vec3 voxelCell = floor(vCell - nLoc * .02);
+        float vSeed = vTreeMeta.x;
+        float vDeciduous = vTreeMeta.y;
+        float vLocalY = vTreeMeta.z;
+        float vTreeHue = vTreeMeta.w;
         vec3 alb = vColor;
         ${seasonalBlock}
+
+        // Vertical canopy self-occlusion gives stacked forest hills rich 3D depth separation.
+        float vertOcc = vPart < .5
+          ? mix(.56, 1., smoothstep(0., .95, vLocalY))
+          : (vPart < 1.5 ? mix(.76, 1., vLocalY) : 1.);
+        alb *= vertOcc;
+
+        // Attenuated winter snow dusting on distant hillside/conifer stands (when hard voxel snow caps are off).
+        if (uSnow > .001 && vPart < .5 && uVoxelSnowEnable < .5) {
+          float mottle = vnoise(vWorld.xz * .018) * .62 + vnoise(vWorld.xz * .095 + 17.3) * .38;
+          float rawS = snowCoverFrom(n, vWorld, 0., mottle);
+          float speciesKeep = mix(.34, .68, vDeciduous);
+          float farAtten = mix(.85, .52, uTreeFarness);
+          float crownTop = smoothstep(.42, .95, vLocalY) * step(.70, n.y);
+          float sCov = rawS * speciesKeep * farAtten * crownTop;
+          if (sCov > .01) alb = snowMixAlbedo(alb, vWorld, sCov);
+        }
+
+        // Soften harsh 90-deg compass faceK waffle on distant tree crowns while keeping crisp near facets.
+        if (uTreeFarness > .01 && vPart < .5 && abs(nLoc.y) < .5) {
+          float sunT = max(dot(n, uSunDir), 0.) * sh;
+          float fK = abs(nLoc.x) > .5 ? .86 : .74;
+          float appliedK = mix(1., fK, .65 * (1. - .60 * sunT));
+          float targetK = mix(1., .88, .50 * (1. - .60 * sunT));
+          alb *= mix(1., targetK / appliedK, uTreeFarness * .80);
+        }
 
         vec3 col = shadeVoxelSurface(
           alb,
@@ -1254,6 +1767,20 @@ export function createVoxelForest(
           fw,
           fwv
         );
+
+        // Subtle sunlit leaf backlit translucency so backlit slopes look lush instead of opaque plastic.
+        if (vPart < .5) {
+          vec3 viewDir = normalize(cameraPosition - vWorld);
+          float back = pow(max(dot(-viewDir, uSunDir), 0.), 3.);
+          float crownThin = smoothstep(.18, .92, vLocalY);
+          vec3 sssTint = ${mode === 'sakura'
+            ? 'mix(vec3(.92, 1.15, .44), vec3(1.10, .78, .86), smoothstep(.05, .75, uSpring))'
+            : 'vec3(.92, 1.16, .42)'};
+          float sssVis = (.25 + .75 * sh) * (.42 + .28 * uSummer) * (1. - uSnow * .80 * vDeciduous);
+          vec3 backlit = uSunLight * alb * sssTint * back * crownThin * sssVis * .52;
+          col += backlit * hazeTransmittance(vWorld);
+        }
+
         gl_FragColor = vec4(col, 1.);
       }
     `;
@@ -1273,7 +1800,8 @@ export function createVoxelForest(
       }
       ` : ''}
       vec2 sc = iSize * vec2(${SCALE_XZ_MAX.toFixed(1)}, ${SCALE_Y_MAX.toFixed(1)});
-      vec3 p = vec3(position.x * sc.x, position.y * sc.y, position.z * sc.x);
+      vec2 xzAspect = aspectScaleXZ(iShape.z);
+      vec3 p = vec3(position.x * sc.x * xzAspect.x, position.y * sc.y, position.z * sc.x * xzAspect.y);
       p.xz = rot90XZ(p.xz, iShape.x);
       float swayMask = smoothstep(.6, 8., p.y) * step(aPart, 1.5);
       p.x += sin(uTime * 1.35 + iPos.x * .07 + iShape.y * 6.283) * .06 * swayMask;
@@ -1311,16 +1839,20 @@ export function createVoxelForest(
   const depthMaterials = new Map<string, THREE.ShaderMaterial>();
 
   const makeLevelUniforms = (level: number, mask: number, mode: ShaderMode) => {
-    const isFar = mode === 'far';
+    const seamStrength = level >= 2 ? 0.0 : level === 1 ? 0.30 : 0.95;
+    const farness =
+      level <= 0 ? 0.0 : level === 1 ? 0.30 : level === 2 ? 0.68 : level === 3 ? 0.85 : 1.0;
+    const hardSnowCap = level >= 3 || (mode === 'cedar' && level >= 2) ? 0 : 1;
     const base = {
       ...env,
       ...voxelLights.uniforms,
       uForestEye,
       uFadeStart: { value: -10 },
-      uVoxelToneAmp: { value: isFar ? 0.035 : 0.045 },
-      uVoxelHueAmp: { value: isFar ? 0.015 : 0.018 },
-      uVoxelSeamStrength: { value: isFar ? 0.65 : 0.95 },
-      uVoxelSnowEnable: { value: 1 },
+      uTreeFarness: { value: farness },
+      uVoxelToneAmp: { value: level >= 2 ? 0.025 : level === 1 ? 0.035 : 0.045 },
+      uVoxelHueAmp: { value: level >= 2 ? 0.010 : level === 1 ? 0.014 : 0.018 },
+      uVoxelSeamStrength: { value: seamStrength },
+      uVoxelSnowEnable: { value: hardSnowCap },
     };
     if (level < 0) {
       return {
@@ -1427,12 +1959,14 @@ export function createVoxelForest(
     targetHeight: number,
     natRadius: number,
     natHeight: number,
+    footingDepthLocal: number,
     tr: number,
     tg: number,
     tb: number,
     blossom: number,
     rot90Index: number,
     seed: number,
+    aspectNorm: number,
     deciduous: number,
   ) => {
     const idx = scratchCount[lane]++;
@@ -1458,15 +1992,18 @@ export function createVoxelForest(
     // Exact 90-deg rotation index (0, 1, 2, 3 -> 0, 64, 128, 192 out of 255)
     m[m8 + 4] = (rot90Index & 3) * 64;
     m[m8 + 5] = clampU8(seed);
-    m[m8 + 6] = lane * 50;
+    // Subtle quantized X/Z aspect ratio in [0.84..1.18] breaks square hillside waffles while preserving cardinal normals.
+    const quantAspect = Math.round(Math.max(0, Math.min(1, aspectNorm)) * 6) / 6;
+    m[m8 + 6] = clampU8(quantAspect);
     m[m8 + 7] = clampU8(deciduous);
 
     const bounds = scratchBounds[lane];
     const extent = targetRadius * 1.45;
+    const minY = y - footingDepthLocal * scaleY;
     const min = bounds.min;
     const max = bounds.max;
     if (x - extent < min.x) min.x = x - extent;
-    if (y < min.y) min.y = y;
+    if (minY < min.y) min.y = minY;
     if (z - extent < min.z) min.z = z - extent;
     if (x + extent > max.x) max.x = x + extent;
     if (y + targetHeight * 1.25 > max.y) max.y = y + targetHeight * 1.25;
@@ -1492,6 +2029,7 @@ export function createVoxelForest(
     geo.setAttribute('aVoxel', shape.getAttribute('aVoxel'));
     geo.setAttribute('aPart', shape.getAttribute('aPart'));
     geo.setAttribute('aCell', shape.getAttribute('aCell'));
+    geo.setAttribute('aLocalY', shape.getAttribute('aLocalY'));
 
     const iPos = new THREE.InstancedBufferAttribute(pos, 3);
     const iSize = new THREE.InstancedBufferAttribute(size, 2, true);
@@ -1545,13 +2083,15 @@ export function createVoxelForest(
         b = { lane, pos: [], size: [], meta: [], bounds: new THREE.Box3(), count: 0 };
         buckets.set(key, b);
       }
+      const aspectNorm = (scratchProfile.aspect - 0.78) / 0.46;
+      const quantAspect = Math.round(Math.max(0, Math.min(1, aspectNorm)) * 6) / 6;
       b.pos.push(t.x, t.y - 0.15, t.z);
       b.size.push(clampU16(scaleXZ * INV_SCALE_XZ), clampU16(scaleY * INV_SCALE_Y));
       b.meta.push(
-        clampU8(0.2), clampU8(0.3), clampU8(0.15), clampU8(t.cherry ? 1 : 0),
+        clampU8(0.24), clampU8(0.36), clampU8(0.16), clampU8(t.cherry ? 1 : 0),
         rotIdx * 64,
         clampU8(treeSeed),
-        lane * 50,
+        clampU8(quantAspect),
         clampU8(t.cherry ? 1 : scratchProfile.deciduous),
       );
       const extent = targetRadius * 1.45;
@@ -1617,7 +2157,7 @@ export function createVoxelForest(
 
     const baseR = (lane === 1 ? CEDAR_BASE_RADIUS[lv.level] : lane === 4 ? 3.2 : 4.2) * scratchProfile.width;
     let cluster = lv.spread;
-    if (lv.lod >= 2) {
+    if (lv.level >= 2) {
       const edge = baseR * cluster;
       if (
         density(x - edge, z) < 0.3 ||
@@ -1634,35 +2174,45 @@ export function createVoxelForest(
     let tg: number;
     let tb: number;
     if (sampleInto(x, z)) {
-      tr = pt[0] * 0.8 + Math.min(sampleRgb[0], 0.45) * 0.2;
-      tg = pt[1] * 0.8 + Math.min(sampleRgb[1], 0.45) * 0.2;
-      tb = pt[2] * 0.8 + Math.min(sampleRgb[2], 0.45) * 0.2;
+      tr = pt[0] * 0.68 + Math.min(sampleRgb[0], 0.45) * 0.32;
+      tg = pt[1] * 0.68 + Math.min(sampleRgb[1], 0.45) * 0.32;
+      tb = pt[2] * 0.68 + Math.min(sampleRgb[2], 0.45) * 0.32;
     } else {
-      tr = pt[0] * 0.8 + Math.min(pt[0], 0.45) * 0.2;
-      tg = pt[1] * 0.8 + Math.min(pt[1], 0.45) * 0.2;
-      tb = pt[2] * 0.8 + Math.min(pt[2], 0.45) * 0.2;
+      tr = pt[0];
+      tg = pt[1];
+      tb = pt[2];
     }
 
     const { template } = pickTemplate(lv.level, lane);
     const targetRadius = baseR * cluster;
     const baseH = lane === 1 ? 15 : lane === 4 ? 13 : 10.5;
     const targetHeight = baseH * scratchProfile.height * LEVEL_HEIGHT_SCALE[lv.level];
+    const baseSink =
+      lv.level === 0
+        ? 0.15
+        : lv.level === 1
+          ? 0.45
+          : Math.min(targetRadius * 0.22, targetHeight * 0.34);
+    const footingDepthLocal = Math.max(0, -template.raw.bounds.min[1]);
+    const aspectNorm = (scratchProfile.aspect - 0.78) / 0.46;
 
     pushInstance(
       lane,
       x,
-      y - (lv.level === 0 ? 0.15 : 0.45),
+      y - baseSink,
       z,
       targetRadius,
       targetHeight,
       template.naturalRadius,
       template.naturalHeight,
+      footingDepthLocal,
       tr,
       tg,
       tb,
       blossom,
       rotIdx,
       seed,
+      aspectNorm,
       lane === 1 || lane === 4 ? 0 : scratchProfile.deciduous,
     );
   };
