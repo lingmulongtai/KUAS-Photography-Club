@@ -20,15 +20,20 @@ function outline(b:BoxBuilding){
 
 /** Keep every measured building. Only street-facing edges of low teahouses receive
  * timber screens, deep eaves and upper windows; dimensions/joinery are illustrative. */
-export function gionStreetscape(data:{boxes:BoxBuilding[];polys:PolyBuilding[]},hf:{height(x:number,z:number):number}){
+export function gionStreetscape(
+  data:{boxes:BoxBuilding[];polys:PolyBuilding[]},
+  hf:{height(x:number,z:number):number},
+  options?:{dressedOnly?:boolean},
+){
   const parts:Part[]=[],fronts:{x:number;z:number;distance:number}[]=[];
+  const dressedOnly=Boolean(options?.dressedOnly);
   /** the buildings given a street front, which keep their walls free of other dressing */
   const dressed=new Set<BoxBuilding|PolyBuilding>();
   for(const source of [...data.polys,...data.boxes.filter(b=>b.x>1330&&b.x<1490&&b.z>-50&&b.z<265)]){
     if(source.h>16||source.h<4)continue;
     const r='ring' in source?source.ring:outline(source);
     if(r[0]<1300||r[0]>1520||r[1]<-80||r[1]>290)continue;
-    const base=hf.height('ring' in source?r[0]:source.x,'ring' in source?r[1]:source.z)+source.ground;
+    const base=dressedOnly?0:hf.height('ring' in source?r[0]:source.x,'ring' in source?r[1]:source.z)+source.ground;
     let area=0;for(let i=0;i<r.length;i+=2){const j=(i+2)%r.length;area+=r[i]*r[j+1]-r[j]*r[i+1];}
     for(let i=0;i<r.length;i+=2){
       const j=(i+2)%r.length,a=area>0?i:j,b=area>0?j:i;
@@ -37,6 +42,7 @@ export function gionStreetscape(data:{boxes:BoxBuilding[];polys:PolyBuilding[]},
       const x=(ax+bx)/2,z=(az+bz)/2,q=gionStreetPoint(x,z),nx=(bz-az)/len,nz=-(bx-ax)/len;
       if(z< -15||z>237||q.distance<3||q.distance>22||((q.x-x)*nx+(q.z-z)*nz)/q.distance<.7)continue;
       fronts.push({x,z,distance:q.distance});dressed.add(source);
+      if(dressedOnly)break;
       const wall:Part['color']=z<25?[.25,.043,.025]:[.15,.082,.04];
       const face=(u0:number,u1:number,y0:number,y1:number,color:Part['color'],offset=.15,glow=.1)=>{
         const point=(u:number,y:number)=>[ax+(bx-ax)*u+nx*offset,base+y,az+(bz-az)*u+nz*offset];

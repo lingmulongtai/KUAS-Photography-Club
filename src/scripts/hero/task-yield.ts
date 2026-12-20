@@ -14,10 +14,12 @@ export function yieldTask(): Promise<void> {
 }
 
 const STARTUP_SLICE_MS = 3;
+const STARTUP_PAINT_INTERVAL_MS = 90;
 const LIVE_FRAME_BUDGET_MS = 2.2;
 const MIN_LIVE_BUDGET_MS = 0.6;
 
 let liveScene = false;
+let lastStartupPaintAt = 0;
 let frameSpentMs = 0;
 let renderCpuMs = 0;
 let rafScheduled = false;
@@ -75,6 +77,7 @@ export function setLiveScene(live: boolean) {
   liveScene = live;
   if (!live) {
     renderCpuMs = 0;
+    lastStartupPaintAt = typeof performance !== 'undefined' ? performance.now() : 0;
     pumpQueue();
   }
 }
@@ -127,7 +130,15 @@ export function hasFrameBudget(elapsedMs: number): boolean {
  */
 export function yieldFrameWork(elapsedMs = 0, pause?: () => Promise<void>, highPriority = false): Promise<void> {
   if (elapsedMs > 0) frameSpentMs += elapsedMs;
-  if (!liveScene) return pause ? pause() : yieldTask();
+  if (!liveScene) {
+    if (pause) return pause();
+    const now = typeof performance !== 'undefined' ? performance.now() : 0;
+    if (now - lastStartupPaintAt >= STARTUP_PAINT_INTERVAL_MS) {
+      lastStartupPaintAt = now;
+      return nextAnimationFrame();
+    }
+    return yieldTask();
+  }
   const enqueue = () => new Promise<void>(resolve => {
     (elapsedMs > 0 && !highPriority ? deferredWaiters : frontWaiters).push(resolve);
     if (frameSpentMs >= currentLiveBudget()) scheduleNextFrame();
