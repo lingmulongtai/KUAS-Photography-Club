@@ -4,10 +4,15 @@ import * as THREE from 'three';
 import { createEnv } from '../src/scripts/hero/env.ts';
 import { createKamoChannel } from '../src/scripts/hero/kamo-channel.ts';
 import { LINE } from '../src/scripts/hero/lines-data.ts';
+import { BAY_HANDOFF } from '../src/scripts/hero/geo.ts';
+import { SHADOW_LAYER } from '../src/scripts/hero/shadow.ts';
+import { collectWarmupEntries } from '../src/scripts/hero/shader-compile.ts';
 import { VOXEL_PALETTE } from '../src/scripts/hero/voxel/voxel-palette.ts';
 import { VoxelLightRig } from '../src/scripts/hero/voxel/voxel-shader.ts';
 import {
+  BASE_TERRAIN_RENDER_ORDER,
   TERRACE_RINGS,
+  TERRACE_SHELL_RENDER_ORDER,
   buildTerracedNearShell,
   buildVoxelTerrain,
   ringShelfOffset,
@@ -16,12 +21,19 @@ import {
 } from '../src/scripts/hero/voxel/voxel-terrain.ts';
 import {
   CROSSWALK_BAR_HEIGHT,
+  ROAD_HIGH_ALTITUDE_HIDE_AGL,
   ROAD_TILE_SIZE,
+  ROAD_TILE_UPDATE_THRESHOLD,
   ROAD_TILE_VISIBLE_RADIUS,
   buildVoxelRoads,
   detectRoadIntersections,
   getHistoricCobbleZone,
 } from '../src/scripts/hero/voxel/voxel-roads.ts';
+import {
+  STREET_PROP_TILE_SIZE,
+  buildVoxelStreetProps,
+} from '../src/scripts/hero/voxel/voxel-street-props.ts';
+import { CLASS, USAGE } from '../src/scripts/hero/buildings-data.ts';
 
 function makeDummyTexture(w = 4, h = 4, fill = 128) {
   const data = new Uint8Array(w * h * 4).fill(fill);
@@ -30,7 +42,7 @@ function makeDummyTexture(w = 4, h = 4, fill = 128) {
   return tex;
 }
 
-function approxRgb(r, g, b, target, tol = 1e-3) {
+function approxRgb(r, g, b, target, tol = 3e-3) {
   return (
     Math.abs(r - target[0]) <= tol &&
     Math.abs(g - target[1]) <= tol &&
@@ -256,8 +268,17 @@ test('buildVoxelTerrain preserves buildTerrain API, binds VoxelLightRig uniforms
   assert.strictEqual(terrain.uniforms.uVLPos, rig.uniforms.uVLPos);
   assert.strictEqual(terrain.uniforms.uVLCol, rig.uniforms.uVLCol);
   assert.strictEqual(terrain.uniforms.uVLN, rig.uniforms.uVLN);
-  assert.equal(terrain.terraceGroup.children.length, 3);
+  // 3 rings × 4 frustum-cullable quadrants (NW, NE, SW, SE) with Int8 normals, Uint8 colors, Uint16 indices
+  assert.equal(terrain.terraceGroup.children.length, 12);
   assert.ok(terrain.mesh.children.includes(terrain.terraceGroup));
+
+  const ring0Quad = terrain.terraceGroup.children[0];
+  assert.ok(ring0Quad.geometry.getAttribute('normal').array instanceof Int8Array);
+  assert.equal(ring0Quad.geometry.getAttribute('normal').normalized, true);
+  assert.ok(ring0Quad.geometry.getAttribute('aColor').array instanceof Uint8Array);
+  assert.equal(ring0Quad.geometry.getAttribute('aColor').normalized, true);
+  assert.ok(ring0Quad.geometry.index.array instanceof Uint16Array);
+  assert.ok(ring0Quad.geometry.boundingBox && ring0Quad.geometry.boundingSphere);
 
   const baseTile = terrain.mesh.children[0];
   const baseShader = baseTile.material.fragmentShader;
@@ -462,4 +483,210 @@ test('detectRoadIntersections and buildVoxelRoads produce raised 3D crosswalks, 
   roads.dispose();
   assert.equal(roads.group.children.length, 0);
   assert.equal(roads.activeTileCount, 0);
+});
+
+test('buildVoxelTerrain splits Early-Z opaque vs cutout tiles, sets leaf renderOrders, and keeps terrace rings off SHADOW_LAYER', () => {
+  const env = createEnv();
+  const rig = new VoxelLightRig();
+  // Wide Kansai bounds covering both Kamo River and Osaka BAY_HANDOFF (-20500, 27500)
+  const hf = {
+    bounds: [-28000, -10000, 10000, 34000],
+    height: (x, z) => 42 + Math.sin(x * 0.002) * 5 + Math.cos(z * 0.002) * 5,
+  };
+  const tex = {
+    aerialWide: makeDummyTexture(),
+    aerialWideBox: [-28000, -10000, 10000, 34000],
+    aerialCity: makeDummyTexture(),
+    aerialCityBox: [-4000, -4000, 4000, 4000],
+    normalFar: makeDummyTexture(),
+    normalFarBox: [-28000, -10000, 10000, 34000],
+    normalNear: makeDummyTexture(),
+    normalNearBox: [-4000, -4000, 4000, 4000],
+    photos: [[-4000, -4000, 4000, 4000]],
+  };
+
+  // segments = 256 => 4 x 4 = 16 near tiles + 1 distant mesh + terraceGroup
+  const terrain = buildVoxelTerrain(env, rig, hf, { x: 1000, y: 80, z: 0 }, tex, 256);
+
+  assert.strictEqual(terrain.uniforms.uVLBounds, rig.uniforms.uVLBounds);
+  assert.equal(terrain.opaqueTerrainMaterial.depthFunc, THREE.LessDepth);
+  assert.equal(terrain.cutoutTerrainMaterial.depthFunc, THREE.LessDepth);
+
+  // Opaque terrain shader MUST have zero `discard;` (full hardware Early-Z)
+  assert.doesNotMatch(terrain.opaqueTerrainMaterial.fragmentShader, /\bdiscard\b/);
+  assert.doesNotMatch(terrain.opaqueTerrainMaterial.fragmentShader, /\bbayDiscard\b/);
+  assert.match(terrain.opaqueTerrainMaterial.fragmentShader, /uVLBounds\.w/);
+  // Cutout terrain shader preserves Kamo River + Bay discard
+  assert.match(terrain.cutoutTerrainMaterial.fragmentShader, /if \(river\.r > \.5 \|\| bayDiscard\) discard;/);
+  assert.match(terrain.cutoutTerrainMaterial.fragmentShader, /uVLBounds\.w/);
+
+  const leafBaseTiles = terrain.mesh.children.filter(
+    (c) => c instanceof THREE.Mesh && c.frustumCulled !== false,
+  );
+  const distantMesh = terrain.mesh.children.find(
+    (c) => c instanceof THREE.Mesh && c.frustumCulled === false,
+  );
+  assert.equal(leafBaseTiles.length, 16);
+  assert.ok(distantMesh);
+  assert.strictEqual(distantMesh.material, terrain.cutoutTerrainMaterial);
+  assert.equal(distantMesh.renderOrder, BASE_TERRAIN_RENDER_ORDER);
+
+  // Leaf renderOrder = 12 on base tiles, 1 on terraceGroup leaf ringMeshes, and zero SHADOW_LAYER on ringMeshes
+  for (const tile of leafBaseTiles) {
+    assert.equal(tile.renderOrder, BASE_TERRAIN_RENDER_ORDER);
+    assert.strictEqual(tile.material, terrain.opaqueTerrainMaterial, 'no cutout active initially');
+  }
+  for (const rm of terrain.terraceGroup.children) {
+    assert.equal(rm.renderOrder, TERRACE_SHELL_RENDER_ORDER);
+    assert.equal(rm.layers.isEnabled(SHADOW_LAYER), false, 'terrace rings must not cast sun shadows');
+  }
+
+  // Even if an external traversal (like scene.ts casts(terrain.mesh)) enables SHADOW_LAYER, updateVoxelCamera clears it
+  for (const rm of terrain.terraceGroup.children) rm.layers.enable(SHADOW_LAYER);
+  terrain.updateVoxelCamera(new THREE.Vector3(1000, 80, 0));
+  for (const rm of terrain.terraceGroup.children) {
+    assert.equal(rm.layers.isEnabled(SHADOW_LAYER), false);
+  }
+
+  // Enabling Kamo channel switches ONLY tiles overlapping KAMO_BOX to cutoutTerrainMaterial
+  const riverRing = new Float32Array([1040, -900, 1120, -900, 1120, 400, 1040, 400]);
+  const channel = createKamoChannel([{ kind: LINE.water, attr: 2, pts: riverRing }], (x, z) => hf.height(x, z));
+  terrain.setChannel(channel, makeDummyTexture());
+
+  const cutoutAfterKamo = leafBaseTiles.filter((t) => t.material === terrain.cutoutTerrainMaterial);
+  const opaqueAfterKamo = leafBaseTiles.filter((t) => t.material === terrain.opaqueTerrainMaterial);
+  assert.ok(cutoutAfterKamo.length >= 1, 'expected at least 1 tile overlapping KAMO_BOX to use cutout shader');
+  assert.ok(opaqueAfterKamo.length > cutoutAfterKamo.length, 'majority of tiles must stay Early-Z opaque');
+
+  // Direct mutation of uBayHandoff (matching scene.ts) switches BAY_HANDOFF tiles on next updateVoxelCamera
+  terrain.uniforms.uBayHandoff.value = 1;
+  terrain.updateVoxelCamera(new THREE.Vector3(1000, 80, 0));
+  const bayTiles = leafBaseTiles.filter((t) => {
+    const bb = t.geometry.boundingBox;
+    return bb && bb.min.x < BAY_HANDOFF.x && bb.max.z > BAY_HANDOFF.z;
+  });
+  assert.ok(bayTiles.length >= 1);
+  for (const bt of bayTiles) {
+    assert.strictEqual(bt.material, terrain.cutoutTerrainMaterial);
+  }
+  const opaqueAfterBay = leafBaseTiles.filter((t) => t.material === terrain.opaqueTerrainMaterial);
+  assert.ok(opaqueAfterBay.length >= 4, 'non-Kamo/non-Bay tiles remain Early-Z opaque');
+
+  // Warmup traversal discovers BOTH opaque & cutout terrain programs plus terrace shell program
+  const warmupKeys = new Set(collectWarmupEntries(terrain.mesh).map((e) => e.material.customProgramCacheKey?.()));
+  assert.ok(warmupKeys.has(terrain.opaqueTerrainMaterial.customProgramCacheKey()));
+  assert.ok(warmupKeys.has(terrain.cutoutTerrainMaterial.customProgramCacheKey()));
+  assert.ok(warmupKeys.has('voxel-terrace-shell'));
+
+  terrain.dispose();
+});
+
+test('buildVoxelRoads warms shader upfront, paces 1 tile/frame nearest-first, hides >260m AGL, early-outs <20m, and disables SHADOW_LAYER', () => {
+  const env = createEnv();
+  const rig = new VoxelLightRig();
+  const hf = {
+    bounds: [-4000, -4000, 4000, 4000],
+    height: () => 40,
+  };
+  const lines = [
+    // Span across 4 adjacent 400 m tiles around (400, 400)
+    { kind: LINE.road, attr: 3, pts: new Float32Array([100, 350, 700, 350]) },
+    { kind: LINE.road, attr: 3, pts: new Float32Array([350, 100, 350, 700]) },
+    { kind: LINE.road, attr: 3, pts: new Float32Array([450, 100, 450, 700]) },
+    { kind: LINE.road, attr: 3, pts: new Float32Array([100, 450, 700, 450]) },
+  ];
+
+  const roads = buildVoxelRoads(env, rig, hf, lines, undefined, { maxBuildsPerFrame: 1 });
+  assert.equal(ROAD_TILE_UPDATE_THRESHOLD, 20);
+  assert.equal(ROAD_HIGH_ALTITUDE_HIDE_AGL, 260);
+  assert.ok(roads.tileCount >= 4);
+
+  // Warmup proxy exists inside roads.group BEFORE the first update() call so prepare(vRoads.group) links the shader
+  const warmupEntries = collectWarmupEntries(roads.group);
+  assert.ok(
+    warmupEntries.some((e) => e.material === roads.material && e.material.customProgramCacheKey?.() === 'voxel-roads-3d'),
+    'prepare(vRoads.group) must discover voxel-roads-3d shader before first update()',
+  );
+  assert.equal(roads.warmupMesh.visible, false);
+
+  // Paced 1-tile-per-frame build near (200, 50, 200) -> nearest tile (0,0) built first!
+  const camNear = new THREE.Vector3(200, 50, 200);
+  roads.update(camNear);
+  assert.equal(roads.activeTileCount, 1, 'first frame must build at most 1 road tile');
+  assert.equal(roads.hasPendingBuilds, true, 'remaining nearby tiles must defer to subsequent frames');
+  const firstBuilt = roads.group.children.find((m) => m.visible);
+  assert.equal(firstBuilt?.name, 'voxel-road-tile-0_0', 'nearest unbuilt tile must build first');
+  assert.equal(firstBuilt?.layers.isEnabled(SHADOW_LAYER), false, 'road markings must never enable SHADOW_LAYER');
+
+  // Subsequent stationary frames stream 1 more tile each until all in-range tiles are built
+  let frames = 1;
+  while (roads.hasPendingBuilds && frames < 16) {
+    const prevCount = roads.activeTileCount;
+    roads.update(camNear);
+    assert.ok(roads.activeTileCount <= prevCount + 1, 'must build at most 1 tile per frame');
+    frames++;
+  }
+  assert.equal(roads.hasPendingBuilds, false);
+  assert.ok(roads.activeTileCount >= 4);
+
+  // Verify NO road mesh enables SHADOW_LAYER
+  for (const child of roads.group.children) {
+    assert.equal(child.layers.isEnabled(SHADOW_LAYER), false);
+  }
+
+  // High altitude (> 260 m AGL -> y = 40 + 300 = 340) hides all road tiles immediately
+  roads.update(new THREE.Vector3(200, 340, 200));
+  assert.equal(roads.activeTileCount, 0);
+  assert.equal(roads.group.children.filter((m) => m.visible).length, 0);
+
+  // Descending back below 235 m AGL restores road tiles cleanly
+  roads.update(new THREE.Vector3(200, 60, 200));
+  assert.ok(roads.activeTileCount >= 4);
+
+  roads.dispose();
+  assert.equal(roads.group.children.length, 0);
+});
+
+test('buildVoxelStreetProps batches into 1000m tiles with zero SHADOW_LAYER and high-altitude/stationary early-outs', () => {
+  assert.equal(STREET_PROP_TILE_SIZE, 1000);
+  const env = createEnv();
+  const rig = new VoxelLightRig();
+  const hf = { height: () => 45 };
+  const lines = [
+    { kind: LINE.road, attr: 3, pts: new Float32Array([-80, 0, 220, 0]) },
+  ];
+  const boxes = [];
+  for (let i = 0; i < 8; i++) {
+    boxes.push({
+      x: -60 + i * 30,
+      z: 18,
+      w: 10,
+      d: 8,
+      angle: 0,
+      h: 9,
+      ground: 0,
+      kind: CLASS.wooden | (USAGE.shop << 2),
+    });
+  }
+
+  const res = buildVoxelStreetProps(env, rig, hf, lines, { boxes, polys: [] });
+  let instCount = 0;
+  res.group.traverse((obj) => {
+    if (obj instanceof THREE.InstancedMesh) {
+      instCount++;
+      assert.equal(obj.layers.isEnabled(SHADOW_LAYER), false, 'sub-texel street props must not enable SHADOW_LAYER');
+    }
+  });
+  assert.ok(instCount >= 1);
+
+  // Low altitude shows nearby tiles
+  res.update(new THREE.Vector3(50, 55, 0));
+  const visLow = res.group.children.filter((c) => c.visible).length;
+  assert.ok(visLow >= 1);
+
+  // High altitude (> 300 m AGL -> y = 45 + 340 = 385) hides all prop tiles
+  res.update(new THREE.Vector3(50, 385, 0));
+  assert.equal(res.group.children.filter((c) => c.visible).length, 0);
+
+  res.dispose();
 });

@@ -5,6 +5,11 @@ import type { LinearRGB } from './voxel-types.ts';
 /** Maximum nearest active local nocturnal pseudo-GI bounce lights per frame. */
 export const MAX_VOXEL_LIGHTS = 12;
 
+/** 2D spatial hash grid cell size (metres) for O(1) nearby bounce-light queries. */
+export const VOXEL_LIGHT_CELL_SIZE = 128;
+
+const lightCellKey = (gx: number, gz: number): number => (gx + 32768) * 65536 + (gz + 32768);
+
 export interface VoxelPointLight {
   x: number;
   y: number;
@@ -21,6 +26,8 @@ export interface VoxelLightUniforms {
   uVLPos: { value: THREE.Vector4[] };
   uVLCol: { value: THREE.Vector4[] };
   uVLN: { value: number };
+  /** Bounding sphere `(anchorX, anchorY, anchorZ, maxReachSq)` enclosing all active `uVLPos` lights. */
+  uVLBounds: { value: THREE.Vector4 };
 }
 
 /**
@@ -32,7 +39,9 @@ export class VoxelLightRig {
   readonly uniforms: VoxelLightUniforms;
   private readonly sources = new Map<string, VoxelPointLight[]>();
   private flat: VoxelPointLight[] = [];
+  private readonly grid = new Map<number, number[]>();
   private dirty = false;
+  private cityActive = true;
   private readonly bestIdx = new Int32Array(MAX_VOXEL_LIGHTS);
   private readonly bestD2 = new Float64Array(MAX_VOXEL_LIGHTS);
 
@@ -47,7 +56,17 @@ export class VoxelLightRig {
       uVLPos: { value: pos },
       uVLCol: { value: col },
       uVLN: { value: 0 },
+      uVLBounds: { value: new THREE.Vector4(0, 0, 0, 0) },
     };
+  }
+
+  /** Toggle nocturnal light evaluation globally (e.g. `setCityActive(env.uCity.value > 0.01)`). */
+  setCityActive(active: boolean): void {
+    this.cityActive = active;
+    if (!active) {
+      this.uniforms.uVLN.value = 0;
+      this.uniforms.uVLBounds.value.w = 0;
+    }
   }
 
   /** Register or replace a named batch of static bounce light sources (e.g. 'street-props', 'landmarks'). */
@@ -62,8 +81,21 @@ export class VoxelLightRig {
 
   private rebuildFlat(): void {
     const next: VoxelPointLight[] = [];
+    this.grid.clear();
+    const invCell = 1 / VOXEL_LIGHT_CELL_SIZE;
     for (const batch of this.sources.values()) {
-      for (let i = 0; i < batch.length; i++) next.push(batch[i]);
+      for (let i = 0; i < batch.length; i++) {
+        const l = batch[i];
+        const idx = next.length;
+        next.push(l);
+        const key = lightCellKey(Math.floor(l.x * invCell), Math.floor(l.z * invCell));
+        let bucket = this.grid.get(key);
+        if (!bucket) {
+          bucket = [];
+          this.grid.set(key, bucket);
+        }
+        bucket.push(idx);
+      }
     }
     this.flat = next;
     this.dirty = false;
@@ -76,11 +108,25 @@ export class VoxelLightRig {
 
   /**
    * Select up to 12 nearest active bounce lights within `maxRange` metres of `(cx, cy, cz)`.
+   * - O(1) early-out in broad daylight when `cityIntensity <= 0.01` (or `setCityActive(false)`).
+   * - Scans only nearby 128 m spatial-hash cells in expanding rings with AABB distance pruning.
+   * - Updates `uVLBounds` `(cx, cy, cz, maxReachSq)` so distant GPU fragments skip the 12-light loop.
    * Zero allocations on the hot loop.
    */
-  updateForCamera(cx: number, cy: number, cz: number, maxRange = 280): void {
+  updateForCamera(cx: number, cy: number, cz: number, maxRange = 280, cityIntensity?: number): void {
+    if (cityIntensity !== undefined ? cityIntensity <= 0.01 : !this.cityActive) {
+      this.uniforms.uVLN.value = 0;
+      this.uniforms.uVLBounds.value.set(cx, cy, cz, 0);
+      return;
+    }
     if (this.dirty) this.rebuildFlat();
     const list = this.flat;
+    if (list.length === 0) {
+      this.uniforms.uVLN.value = 0;
+      this.uniforms.uVLBounds.value.set(cx, cy, cz, 0);
+      return;
+    }
+
     const maxR2 = maxRange * maxRange;
     const bestIdx = this.bestIdx;
     const bestD2 = this.bestD2;
@@ -88,40 +134,90 @@ export class VoxelLightRig {
     bestD2.fill(Infinity);
     let count = 0;
 
-    for (let i = 0; i < list.length; i++) {
-      const l = list[i];
+    const considerLight = (idx: number) => {
+      const l = list[idx];
       const dx = l.x - cx;
       const dy = l.y - cy;
       const dz = l.z - cz;
       const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 > maxR2) continue;
+      if (d2 > maxR2) return;
       if (count < MAX_VOXEL_LIGHTS) {
-        bestIdx[count] = i;
+        bestIdx[count] = idx;
         bestD2[count] = d2;
         count++;
-        // Insertion sort upward
         for (let k = count - 1; k > 0 && bestD2[k] < bestD2[k - 1]; k--) {
           const td = bestD2[k - 1]; bestD2[k - 1] = bestD2[k]; bestD2[k] = td;
           const ti = bestIdx[k - 1]; bestIdx[k - 1] = bestIdx[k]; bestIdx[k] = ti;
         }
       } else if (d2 < bestD2[MAX_VOXEL_LIGHTS - 1]) {
-        bestIdx[MAX_VOXEL_LIGHTS - 1] = i;
+        bestIdx[MAX_VOXEL_LIGHTS - 1] = idx;
         bestD2[MAX_VOXEL_LIGHTS - 1] = d2;
         for (let k = MAX_VOXEL_LIGHTS - 1; k > 0 && bestD2[k] < bestD2[k - 1]; k--) {
           const td = bestD2[k - 1]; bestD2[k - 1] = bestD2[k]; bestD2[k] = td;
           const ti = bestIdx[k - 1]; bestIdx[k - 1] = bestIdx[k]; bestIdx[k] = ti;
         }
       }
+    };
+
+    const cellSize = VOXEL_LIGHT_CELL_SIZE;
+    const maxRing = Math.ceil(maxRange / cellSize);
+    const gridSpan = 2 * maxRing + 1;
+
+    if (gridSpan * gridSpan > this.grid.size * 2) {
+      // Pathologically huge `maxRange`: direct flat scan avoids probing empty cells.
+      for (let i = 0; i < list.length; i++) considerLight(i);
+    } else {
+      const cgx = Math.floor(cx / cellSize);
+      const cgz = Math.floor(cz / cellSize);
+      const visitCell = (gx: number, gz: number) => {
+        const bucket = this.grid.get(lightCellKey(gx, gz));
+        if (!bucket) return;
+        const cutoffD2 = count === MAX_VOXEL_LIGHTS ? bestD2[MAX_VOXEL_LIGHTS - 1] : maxR2;
+        const minX = gx * cellSize;
+        const maxX = minX + cellSize;
+        const minZ = gz * cellSize;
+        const maxZ = minZ + cellSize;
+        const cdx = cx < minX ? minX - cx : cx > maxX ? cx - maxX : 0;
+        const cdz = cz < minZ ? minZ - cz : cz > maxZ ? cz - maxZ : 0;
+        if (cdx * cdx + cdz * cdz > cutoffD2) return;
+        for (let i = 0; i < bucket.length; i++) considerLight(bucket[i]);
+      };
+
+      visitCell(cgx, cgz);
+      for (let ring = 1; ring <= maxRing; ring++) {
+        if (ring >= 2 && count === MAX_VOXEL_LIGHTS) {
+          const ringMinDist = (ring - 1) * cellSize;
+          if (ringMinDist * ringMinDist > bestD2[MAX_VOXEL_LIGHTS - 1]) break;
+        }
+        const zTop = cgz - ring;
+        const zBot = cgz + ring;
+        for (let dx = -ring; dx <= ring; dx++) {
+          visitCell(cgx + dx, zTop);
+          visitCell(cgx + dx, zBot);
+        }
+        const xLeft = cgx - ring;
+        const xRight = cgx + ring;
+        for (let dz = -ring + 1; dz <= ring - 1; dz++) {
+          visitCell(xLeft, cgz + dz);
+          visitCell(xRight, cgz + dz);
+        }
+      }
     }
 
     const posArr = this.uniforms.uVLPos.value;
     const colArr = this.uniforms.uVLCol.value;
+    let maxReach = 0;
     for (let i = 0; i < count; i++) {
       const l = list[bestIdx[i]];
-      posArr[i].set(l.x, l.y, l.z, Math.max(0.5, l.radius));
+      const radius = Math.max(0.5, l.radius);
+      posArr[i].set(l.x, l.y, l.z, radius);
       colArr[i].set(l.color[0], l.color[1], l.color[2], Math.max(0.15, l.r0));
+      const reach = Math.sqrt(bestD2[i]) + radius;
+      if (reach > maxReach) maxReach = reach;
     }
     this.uniforms.uVLN.value = count;
+    const paddedReach = count > 0 ? maxReach + 0.01 : 0;
+    this.uniforms.uVLBounds.value.set(cx, cy, cz, paddedReach * paddedReach);
   }
 }
 
@@ -137,6 +233,7 @@ export const VOXEL_SHADE_GLSL = /* glsl */ `
 uniform vec4 uVLPos[${MAX_VOXEL_LIGHTS}];
 uniform vec4 uVLCol[${MAX_VOXEL_LIGHTS}];
 uniform int uVLN;
+uniform vec4 uVLBounds;
 uniform float uVoxelToneAmp;
 uniform float uVoxelHueAmp;
 uniform float uVoxelSeamStrength;
@@ -211,7 +308,8 @@ vec3 shadeVoxelSurface(
   lit += albedo * vec3(.020, .026, .040) * uCity * aoFactor * faceK;
 
   // Dynamic warm/cool nocturnal pseudo-GI bounce from up to 12 nearby lanterns/vending/streetlamps.
-  if (uCity > .01 && uVLN > 0) {
+  vec3 vlDelta = worldPos - uVLBounds.xyz;
+  if (uCity > .01 && uVLN > 0 && dot(vlDelta, vlDelta) < uVLBounds.w) {
     vec3 bounce = vec3(0.);
     for (int i = 0; i < ${MAX_VOXEL_LIGHTS}; i++) {
       if (i >= uVLN) break;
