@@ -1784,7 +1784,14 @@ export function voxelizeThreeObject(
   env: Env,
   voxelLights: VoxelLightRig,
   voxelSize = 1.0,
-  options?: { maxDim?: number; chunkSpan?: number; name?: string; srgbVertexColors?: boolean },
+  options?: {
+    maxDim?: number;
+    chunkSpan?: number;
+    name?: string;
+    srgbVertexColors?: boolean;
+    /** Merge all traversed sub-meshes by shader role (generic/facade/atrium) to minimize draw calls (default true). */
+    mergeByRole?: boolean;
+  },
 ): THREE.Group {
   root.updateMatrixWorld(true);
   const group = new THREE.Group();
@@ -1796,6 +1803,41 @@ export function voxelizeThreeObject(
 
   const vTmp = new THREE.Vector3();
   const srgbColors = options?.srgbVertexColors ?? false;
+  const mergeByRole = options?.mergeByRole ?? true;
+
+  // Cross-traversal merged role accumulators (cuts Kyoto Station from ~15-30 draw calls to <= 3)
+  const mergedGenericInputs: VoxelTriangleInput[] = [];
+  const mergedFacadeInputs: VoxelTriangleInput[] = [];
+  const mergedAtriumInputs: VoxelTriangleInput[] = [];
+  let mergedStationGroundY = 26.0;
+  let hasMergedStationGroundY = false;
+  let genericMeshCount = 0;
+  let facadeMeshCount = 0;
+  let atriumMeshCount = 0;
+  let firstGenericName = '';
+  let firstFacadeName = '';
+  let firstAtriumName = '';
+
+  const emitBucket = (
+    inputs: VoxelTriangleInput[],
+    mat: THREE.ShaderMaterial,
+    meshName: string,
+    optsBucket: { hollow: boolean; castShadow: boolean },
+  ) => {
+    if (inputs.length === 0) return;
+    const raw = voxelizeInputsChunked(inputs, voxelSize, {
+      maxDim: options?.maxDim ?? 192,
+      chunkSpan: options?.chunkSpan,
+      hollow: optsBucket.hollow,
+      preferLater: true,
+    });
+    if (raw.quadCount === 0) return;
+    const vGeo = voxelMeshToGeometry(raw);
+    const vMesh = new THREE.Mesh(vGeo, mat);
+    vMesh.name = meshName;
+    if (optsBucket.castShadow) vMesh.layers.enable(1); // SHADOW_LAYER
+    group.add(vMesh);
+  };
 
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
@@ -1935,6 +1977,10 @@ export function voxelizeThreeObject(
         const gy = (m as THREE.ShaderMaterial | undefined)?.uniforms?.uGroundY?.value;
         if (typeof gy === 'number' && Number.isFinite(gy)) {
           stationGroundY = gy;
+          if (!hasMergedStationGroundY) {
+            mergedStationGroundY = gy;
+            hasMergedStationGroundY = true;
+          }
           break;
         }
       }
@@ -2004,37 +2050,52 @@ export function voxelizeThreeObject(
       }
     }
 
-    const emitBucket = (
-      inputs: VoxelTriangleInput[],
-      mat: THREE.ShaderMaterial,
-      suffix: string,
-      optsBucket: { hollow: boolean; castShadow: boolean },
-    ) => {
-      if (inputs.length === 0) return;
-      const raw = voxelizeInputsChunked(inputs, voxelSize, {
-        maxDim: options?.maxDim ?? 192,
-        chunkSpan: options?.chunkSpan,
-        hollow: optsBucket.hollow,
-        preferLater: true,
-      });
-      if (raw.quadCount === 0) return;
-      const vGeo = voxelMeshToGeometry(raw);
-      const vMesh = new THREE.Mesh(vGeo, mat);
-      vMesh.name = `voxel-${obj.name || 'part'}${suffix}`;
-      if (optsBucket.castShadow) vMesh.layers.enable(1); // SHADOW_LAYER
-      group.add(vMesh);
-    };
-
-    emitBucket(genericInputs, getStdMat(), '', { hollow: true, castShadow: true });
-    if (facadeInputs.length > 0) {
-      stationFacadeMat ??= createStationBuildingVoxelMaterial(env, voxelLights, stationGroundY);
-      emitBucket(facadeInputs, stationFacadeMat, '-facade', { hollow: true, castShadow: true });
-    }
-    if (atriumInputs.length > 0) {
-      stationAtriumMat ??= createStationAtriumVoxelMaterial(env, voxelLights);
-      emitBucket(atriumInputs, stationAtriumMat, '-atrium', { hollow: false, castShadow: false });
+    if (mergeByRole) {
+      if (genericInputs.length > 0) {
+        if (genericMeshCount === 0) firstGenericName = obj.name || 'part';
+        genericMeshCount++;
+        for (let k = 0; k < genericInputs.length; k++) mergedGenericInputs.push(genericInputs[k]);
+      }
+      if (facadeInputs.length > 0) {
+        if (facadeMeshCount === 0) firstFacadeName = obj.name || 'part';
+        facadeMeshCount++;
+        for (let k = 0; k < facadeInputs.length; k++) mergedFacadeInputs.push(facadeInputs[k]);
+      }
+      if (atriumInputs.length > 0) {
+        if (atriumMeshCount === 0) firstAtriumName = obj.name || 'part';
+        atriumMeshCount++;
+        for (let k = 0; k < atriumInputs.length; k++) mergedAtriumInputs.push(atriumInputs[k]);
+      }
+    } else {
+      const base = `voxel-${obj.name || 'part'}`;
+      emitBucket(genericInputs, getStdMat(), base, { hollow: true, castShadow: true });
+      if (facadeInputs.length > 0) {
+        stationFacadeMat ??= createStationBuildingVoxelMaterial(env, voxelLights, stationGroundY);
+        emitBucket(facadeInputs, stationFacadeMat, `${base}-facade`, { hollow: true, castShadow: true });
+      }
+      if (atriumInputs.length > 0) {
+        stationAtriumMat ??= createStationAtriumVoxelMaterial(env, voxelLights);
+        emitBucket(atriumInputs, stationAtriumMat, `${base}-atrium`, { hollow: false, castShadow: false });
+      }
     }
   });
+
+  if (mergeByRole) {
+    if (mergedGenericInputs.length > 0) {
+      const name = genericMeshCount === 1 ? `voxel-${firstGenericName}` : group.name;
+      emitBucket(mergedGenericInputs, getStdMat(), name, { hollow: true, castShadow: true });
+    }
+    if (mergedFacadeInputs.length > 0) {
+      stationFacadeMat ??= createStationBuildingVoxelMaterial(env, voxelLights, mergedStationGroundY);
+      const name = facadeMeshCount === 1 ? `voxel-${firstFacadeName}-facade` : `${group.name}-facade`;
+      emitBucket(mergedFacadeInputs, stationFacadeMat, name, { hollow: true, castShadow: true });
+    }
+    if (mergedAtriumInputs.length > 0) {
+      stationAtriumMat ??= createStationAtriumVoxelMaterial(env, voxelLights);
+      const name = atriumMeshCount === 1 ? `voxel-${firstAtriumName}-atrium` : `${group.name}-atrium`;
+      emitBucket(mergedAtriumInputs, stationAtriumMat, name, { hollow: false, castShadow: false });
+    }
+  }
 
   return group;
 }
@@ -2379,17 +2440,48 @@ export async function buildVoxelDeferredLandmarksAsync(
   }
 
   voxelLights.setSource('landmarks-deferred', deferredLights);
-  const mat = createVoxelMaterial(env, voxelLights, {
+  const fadeMat = createVoxelMaterial(env, voxelLights, {
     fadeIn: true,
     cacheKey: 'voxel-landmarks-deferred',
   });
-  mat.uniforms.uFadeStart.value = fadeStart;
-  const mesh = clusterVoxelMeshes(rawMeshes, mat, 'voxel-landmarks-deferred');
+  // Shares the exact same precompiled Early-Z opaque program as opening landmarks (ZERO discard; zero lazy link!).
+  const steadyMat = createVoxelMaterial(env, voxelLights, {
+    fadeIn: false,
+    cacheKey: 'voxel-landmarks-opening',
+  });
+  fadeMat.uniforms.uFadeStart.value = fadeStart;
+  const mesh = clusterVoxelMeshes(rawMeshes, fadeMat, 'voxel-landmarks-deferred');
+
+  const attachSteadySwap = (child: THREE.Mesh) => {
+    child.onBeforeRender = (_r, _s, _c, _g, activeMat) => {
+      if (activeMat !== fadeMat) return;
+      const start = fadeMat.uniforms.uFadeStart.value as number;
+      if (start < -100 || env.uTime.value - start >= 0.46) {
+        child.material = steadyMat;
+        delete (child as { onBeforeRender?: unknown }).onBeforeRender;
+      }
+    };
+  };
+  for (const child of mesh.children) {
+    if (child instanceof THREE.Mesh) attachSteadySwap(child);
+  }
+
   return {
     mesh,
     positions,
     setFadeStart(t: number) {
-      mat.uniforms.uFadeStart.value = t;
+      fadeMat.uniforms.uFadeStart.value = t;
+      const needsFade = t >= -100 && env.uTime.value - t < 0.46;
+      for (const child of mesh.children) {
+        if (!(child instanceof THREE.Mesh)) continue;
+        if (needsFade) {
+          child.material = fadeMat;
+          attachSteadySwap(child);
+        } else {
+          child.material = steadyMat;
+          delete (child as { onBeforeRender?: unknown }).onBeforeRender;
+        }
+      }
     },
   };
 }
@@ -2497,6 +2589,8 @@ export async function buildVoxelOsakaLandmarksAsync(
     chunkSpan: 140,
     name: 'voxel-osaka-landmarks',
     srgbVertexColors: true,
+    // Keep Osaka/Nara landmarks as separate named meshes for 40 km frustum culling & USJ/Heijo collider lookup.
+    mergeByRole: false,
   });
 
   // Preserve THREE.Points lights & aviation beacons (Tsutenkaku, Abeno Harukas, etc.) instead of disposing them

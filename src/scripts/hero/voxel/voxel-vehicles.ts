@@ -20,7 +20,6 @@ import {
   createRailGradeIndex,
   railwayPath,
   trainSections,
-  serviceTrainProgress,
   type RailwayRoute,
 } from '../railway-path.ts';
 import { RAIL_BALLAST } from '../rail-ballast.ts';
@@ -356,56 +355,73 @@ const CAR_DENSITY = [0, 0, 1 / 240, 1 / 70, 1 / 45];
 const CAR_SPEED = [0, 0, [6, 9], [9, 12.5], [11, 15]] as const;
 const CAR_LANES = [[], [], [0.25], [0.12, 0.33], [0.1, 0.24, 0.38]];
 
+/** Compact 24 B/car vertex shader (iPos vec3 + iDir vec2 + iColor u8x4 norm) with exact 2D yaw basis. */
+export const VOXEL_VEHICLE_VS = /* glsl */ `
+  attribute vec3 aColor;
+  attribute vec4 aVoxel;
+  attribute float aPaint;
+  attribute vec3 iPos;
+  attribute vec2 iDir;
+  attribute vec4 iColor;
+  varying vec3 vWorld;
+  varying vec3 vNormalW;
+  varying vec3 vNormalL;
+  varying vec3 vColor;
+  varying vec4 vVoxel;
+
+  void main() {
+    vec3 baseCol = mix(aColor, iColor.rgb, aPaint);
+    // Exact right-handed yaw basis matching cars.ts: +X -> (dx, 0, dz), +Y -> (0, 1, 0), +Z -> (-dz, 0, dx)
+    vec2 f = iDir;
+    vec2 side = vec2(-f.y, f.x);
+    vec3 localPos = iPos + vec3(
+      f.x * position.x + side.x * position.z,
+      position.y,
+      f.y * position.x + side.y * position.z
+    );
+    vec3 localNrm = vec3(
+      f.x * normal.x + side.x * normal.z,
+      normal.y,
+      f.y * normal.x + side.y * normal.z
+    );
+    vec4 worldPos = modelMatrix * vec4(localPos, 1.);
+    vWorld = worldPos.xyz;
+    vNormalL = normal;
+    vNormalW = normalize(mat3(modelMatrix) * localNrm);
+    vColor = baseCol;
+    vVoxel = aVoxel;
+    gl_Position = projectionMatrix * viewMatrix * worldPos;
+  }
+`;
+
 function createVoxelVehicleMaterial(
   env: Env,
   voxelLights: VoxelLightRig,
-  fadeStartUniform: { value: number },
+  fadeStartUniform: { value: number } | null,
 ): THREE.ShaderMaterial {
+  const hasFade = fadeStartUniform !== null;
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       ...env,
       ...voxelLights.uniforms,
-      uFadeStart: fadeStartUniform,
+      ...(hasFade ? { uFadeStart: fadeStartUniform } : {}),
       uVoxelToneAmp: { value: 0.03 },
       uVoxelHueAmp: { value: 0.01 },
       uVoxelSeamStrength: { value: 0.85 },
       uVoxelSnowEnable: { value: 0 },
     },
-    vertexShader: /* glsl */ `
-      attribute vec3 aColor;
-      attribute vec4 aVoxel;
-      attribute float aPaint;
-      varying vec3 vWorld;
-      varying vec3 vNormalW;
-      varying vec3 vNormalL;
-      varying vec3 vColor;
-      varying vec4 vVoxel;
-
-      void main() {
-        vec3 baseCol = aColor;
-        #ifdef USE_INSTANCING_COLOR
-          baseCol = mix(baseCol, instanceColor, aPaint);
-        #endif
-        vec4 worldPos = modelMatrix * (instanceMatrix * vec4(position, 1.));
-        vWorld = worldPos.xyz;
-        vNormalL = normal;
-        vNormalW = normalize(mat3(modelMatrix) * (mat3(instanceMatrix) * normal));
-        vColor = baseCol;
-        vVoxel = aVoxel;
-        gl_Position = projectionMatrix * viewMatrix * worldPos;
-      }
-    `,
+    vertexShader: VOXEL_VEHICLE_VS,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
       ${VOXEL_SHADE_GLSL}
-      uniform float uFadeStart;
+      ${hasFade ? 'uniform float uFadeStart;' : ''}
       varying vec3 vWorld;
       varying vec3 vNormalW;
       varying vec3 vNormalL;
       varying vec3 vColor;
       varying vec4 vVoxel;
-
+      ${hasFade ? `
       float bayer4(vec2 p) {
         vec2 q = mod(floor(p), 4.0);
         int idx = int(q.y) * 4 + int(q.x);
@@ -416,19 +432,19 @@ function createVoxelVehicleMaterial(
         else if (idx == 12) m = 15.0; else if (idx == 13) m = 7.0; else if (idx == 14) m = 13.0; else if (idx == 15) m = 5.0;
         return (m + 0.5) / 16.0;
       }
-
+      ` : ''}
       void main() {
         // Derivatives and sunShadow MUST run in uniform control flow before any discard/branch.
         vec2 fwv = fwidth(vVoxel.xy);
         float fw = max(fwv.x, fwv.y);
         vec3 n = normalize(vNormalW);
         float sh = sunShadow(vWorld, n);
-
+        ${hasFade ? `
         if (uFadeStart >= 0.) {
           float fade = clamp((uTime - uFadeStart) / .45, 0., 1.);
           if (fade < .999 && bayer4(gl_FragCoord.xy) > fade) discard;
         }
-
+        ` : ''}
         vec3 col = shadeVoxelSurface(
           vColor,
           vWorld,
@@ -445,7 +461,7 @@ function createVoxelVehicleMaterial(
       }
     `,
   });
-  mat.customProgramCacheKey = () => 'voxel-vehicles-body';
+  mat.customProgramCacheKey = () => (hasFade ? 'voxel-vehicles-body-fade' : 'voxel-vehicles-body-steady');
   return mat;
 }
 
@@ -638,7 +654,9 @@ export function* buildVoxelCarsSteps(
   const laneNumber = new Uint8Array(count);
   const lane = new Float32Array(count);
   const typeOf = new Uint8Array(count); // index into VOXEL_VEHICLE_TYPES
-  const color = new Float32Array(count * 3);
+  // Pre-packed normalized RGBA8 colors (4 B/car) copied as a single Uint32 per active car
+  const colorU8 = new Uint8Array(count * 4);
+  const colorU32 = new Uint32Array(colorU8.buffer);
   const typeCap = new Int32Array(VOXEL_VEHICLE_TYPES.length);
 
   const place = (i: number, anywhere: boolean) => {
@@ -677,32 +695,72 @@ export function* buildVoxelCarsSteps(
     else if (ti === 3) rgb = BUS_TINT;
     else if (ti === 4) rgb = VAN_COLORS[Math.floor(r() * VAN_COLORS.length)];
     else rgb = SEDAN_COLORS[Math.floor(r() * SEDAN_COLORS.length)];
-    color[i * 3] = rgb[0];
-    color[i * 3 + 1] = rgb[1];
-    color[i * 3 + 2] = rgb[2];
+    const c4 = i * 4;
+    colorU8[c4] = Math.round(Math.max(0, Math.min(1, rgb[0])) * 255);
+    colorU8[c4 + 1] = Math.round(Math.max(0, Math.min(1, rgb[1])) * 255);
+    colorU8[c4 + 2] = Math.round(Math.max(0, Math.min(1, rgb[2])) * 255);
+    colorU8[c4 + 3] = 255;
   }
 
-  /* ---- Build 5 Greedy-Meshed InstancedMeshes ---- */
+  /* ---- Build 5 Greedy-Meshed InstancedMeshes with compact 24 B/car dynamic attributes ---- */
   const fadeStartUniform = { value: -10 };
-  const bodyMat = createVoxelVehicleMaterial(env, voxelLights, fadeStartUniform);
-  const typeGeos: THREE.BufferGeometry[] = [];
+  const steadyBodyMat = createVoxelVehicleMaterial(env, voxelLights, null);
+  const fadeBodyMat = createVoxelVehicleMaterial(env, voxelLights, fadeStartUniform);
+  let usingSteadyMat = true;
+
+  type VehicleBatch = {
+    geo: THREE.InstancedBufferGeometry;
+    mesh: THREE.InstancedMesh;
+    iPos: THREE.InstancedBufferAttribute;
+    iDir: THREE.InstancedBufferAttribute;
+    iColor: THREE.InstancedBufferAttribute;
+    posArr: Float32Array;
+    dirArr: Float32Array;
+    colU32: Uint32Array;
+  };
+  const batches: VehicleBatch[] = [];
   const typeMeshes: THREE.InstancedMesh[] = [];
   const halfLampOffset = [2.25, 1.80, 2.25, 4.90, 1.80];
 
   for (let ti = 0; ti < VOXEL_VEHICLE_TYPES.length; ti++) {
-    const geo = buildVoxelVehicleGeometry(VOXEL_VEHICLE_TYPES[ti]).geometry;
-    typeGeos.push(geo);
+    const baseGeo = buildVoxelVehicleGeometry(VOXEL_VEHICLE_TYPES[ti]).geometry;
+    const instGeo = new THREE.InstancedBufferGeometry();
+    instGeo.setIndex(baseGeo.getIndex());
+    for (const name of ['position', 'normal', 'aColor', 'aVoxel', 'aPaint']) {
+      const attr = baseGeo.getAttribute(name);
+      if (attr) instGeo.setAttribute(name, attr);
+    }
+    instGeo.boundingBox = baseGeo.boundingBox;
+    instGeo.boundingSphere = baseGeo.boundingSphere;
+
     const cap = Math.max(1, typeCap[ti]);
-    const mesh = new THREE.InstancedMesh(geo, bodyMat, cap);
+    const posArr = new Float32Array(cap * 3);
+    const dirArr = new Float32Array(cap * 2);
+    const colArr = new Uint8Array(cap * 4);
+    const iPos = new THREE.InstancedBufferAttribute(posArr, 3).setUsage(THREE.DynamicDrawUsage);
+    const iDir = new THREE.InstancedBufferAttribute(dirArr, 2).setUsage(THREE.DynamicDrawUsage);
+    const iColor = new THREE.InstancedBufferAttribute(colArr, 4, true).setUsage(THREE.DynamicDrawUsage);
+    instGeo.setAttribute('iPos', iPos);
+    instGeo.setAttribute('iDir', iDir);
+    instGeo.setAttribute('iColor', iColor);
+    instGeo.instanceCount = 0;
+
+    // Tiny 1-slot InstancedMesh (instanceMatrix unused in VS & never uploaded after init; zero instanceColor)
+    const mesh = new THREE.InstancedMesh(instGeo, steadyBodyMat, 1);
     mesh.name = `voxel-cars-${VOXEL_VEHICLE_TYPES[ti]}`;
     mesh.frustumCulled = false;
     mesh.count = 0;
-    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    // Ensure instanceColor attribute exists before first render
-    const ic = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
-    ic.setUsage(THREE.DynamicDrawUsage);
-    mesh.instanceColor = ic;
     typeMeshes.push(mesh);
+    batches.push({
+      geo: instGeo,
+      mesh,
+      iPos,
+      iDir,
+      iColor,
+      posArr,
+      dirArr,
+      colU32: new Uint32Array(colArr.buffer),
+    });
   }
 
   /* ---- Night light sprites (stays visible as moving ribbons from hills) ---- */
@@ -858,6 +916,12 @@ export function* buildVoxelCarsSteps(
   }
 
   function update(dt: number, frustum?: THREE.Frustum, inHorizontalView?: (x: number, z: number, margin: number) => boolean) {
+    // Once the 0.45 s spawn fade finishes, switch all 5 vehicle batches to pure Early-Z steadyBodyMat (ZERO discard).
+    if (!usingSteadyMat && (fadeStartUniform.value < 0 || env.uTime.value - fadeStartUniform.value >= 0.46)) {
+      usingSteadyMat = true;
+      for (let ti = 0; ti < typeMeshes.length; ti++) typeMeshes[ti].material = steadyBodyMat;
+    }
+
     const lampsLit = env.uCity.value > 0;
     const sameCulling = initialized && dt === 0 && cullingUnchanged(frustum, inHorizontalView);
     if (sameCulling) {
@@ -954,19 +1018,15 @@ export function* buildVoxelCarsSteps(
       const ti = typeOf[i];
       if (!lightsOnly) {
         const dst = drawnByType[ti]++;
-        const mesh = typeMeshes[ti];
-        const mArr = mesh.instanceMatrix.array as Float32Array;
-        const o = dst * 16;
-        // Pure right-handed basis matching cars.ts: +X -> (ux,0,uz), +Y -> (0,1,0), +Z -> (-uz,0,ux)
-        mArr[o] = ux;     mArr[o + 1] = 0; mArr[o + 2] = uz;  mArr[o + 3] = 0;
-        mArr[o + 4] = 0;  mArr[o + 5] = 1; mArr[o + 6] = 0;   mArr[o + 7] = 0;
-        mArr[o + 8] = -uz; mArr[o + 9] = 0; mArr[o + 10] = ux; mArr[o + 11] = 0;
-        mArr[o + 12] = x; mArr[o + 13] = y; mArr[o + 14] = z; mArr[o + 15] = 1;
-        const ic = mesh.instanceColor!.array as Float32Array;
-        const co = dst * 3;
-        ic[co] = color[i * 3];
-        ic[co + 1] = color[i * 3 + 1];
-        ic[co + 2] = color[i * 3 + 2];
+        const batch = batches[ti];
+        const p3 = dst * 3;
+        batch.posArr[p3] = x;
+        batch.posArr[p3 + 1] = y;
+        batch.posArr[p3 + 2] = z;
+        const d2 = dst * 2;
+        batch.dirArr[d2] = ux;
+        batch.dirArr[d2 + 1] = uz;
+        batch.colU32[dst] = colorU32[i];
       }
 
       if (!lampsLit) continue;
@@ -992,12 +1052,15 @@ export function* buildVoxelCarsSteps(
     points.visible = lgeo.instanceCount > 0;
 
     if (!lightsOnly) {
-      for (let ti = 0; ti < typeMeshes.length; ti++) {
-        const mesh = typeMeshes[ti];
+      for (let ti = 0; ti < batches.length; ti++) {
+        const batch = batches[ti];
         const cnt = drawnByType[ti];
-        mesh.count = cnt;
-        uploadAttr(mesh.instanceMatrix, cnt);
-        uploadAttr(mesh.instanceColor!, cnt);
+        batch.mesh.count = cnt;
+        batch.geo.instanceCount = cnt;
+        batch.mesh.visible = cnt > 0;
+        uploadAttr(batch.iPos, cnt);
+        uploadAttr(batch.iDir, cnt);
+        uploadAttr(batch.iColor, cnt);
       }
     }
     uploadAttr(lpos, lgeo.instanceCount);
@@ -1009,6 +1072,18 @@ export function* buildVoxelCarsSteps(
   group.name = 'voxel-traffic';
   for (const mesh of typeMeshes) group.add(mesh);
   group.add(points);
+  // Hidden warmup proxies ensure prepare(group) precompiles BOTH steadyBodyMat & fadeBodyMat before live frames
+  // without changing group.children InstancedMesh count or rendering extra draw calls.
+  const warmupHolder = new THREE.Group();
+  warmupHolder.name = 'voxel-cars-shader-warmup';
+  warmupHolder.visible = false;
+  const warmupSteady = new THREE.InstancedMesh(batches[0].geo, steadyBodyMat, 1);
+  warmupSteady.count = 0;
+  const warmupFade = new THREE.InstancedMesh(batches[0].geo, fadeBodyMat, 1);
+  warmupFade.count = 0;
+  warmupHolder.add(warmupSteady, warmupFade);
+  group.add(warmupHolder);
+
   const signalHeads = buildVoxelSignalHeads(
     approaches,
     ROAD_WIDTH,
@@ -1023,10 +1098,24 @@ export function* buildVoxelCarsSteps(
   };
   const setFadeStart = (t: number) => {
     fadeStartUniform.value = t;
+    const shouldFade = t >= 0 && env.uTime.value - t < 0.46;
+    if (shouldFade && usingSteadyMat) {
+      usingSteadyMat = false;
+      for (let ti = 0; ti < typeMeshes.length; ti++) typeMeshes[ti].material = fadeBodyMat;
+    } else if (!shouldFade && !usingSteadyMat) {
+      usingSteadyMat = true;
+      for (let ti = 0; ti < typeMeshes.length; ti++) typeMeshes[ti].material = steadyBodyMat;
+    }
   };
   const dispose = () => {
-    for (const geo of typeGeos) geo.dispose();
-    bodyMat.dispose();
+    for (const batch of batches) {
+      batch.mesh.dispose();
+      batch.geo.dispose();
+    }
+    warmupSteady.dispose();
+    warmupFade.dispose();
+    steadyBodyMat.dispose();
+    fadeBodyMat.dispose();
     lgeo.dispose();
     lightMat.dispose();
     signalHeads.traverse((obj) => {
@@ -1628,13 +1717,143 @@ export function buildVoxelRailways(
   });
 
   const services = routes.map((route, r) => trainSections(paths[r].length, route.cars * (route.carLength + 1)));
-  type TrainSlot = { key: string; routeIndex: number; service: number; car: number; baseLength: number; scaleZ: number };
+  // Precompute flat route polyline arrays and pre-allocated service progress buffers for zero-GC 30 Hz updates.
+  type FlatRouteData = {
+    length: number;
+    distances: Float64Array;
+    heights: Float64Array;
+    ptsX: Float64Array;
+    ptsZ: Float64Array;
+    segDx: Float64Array;
+    segDz: Float64Array;
+    segInvSpan: Float64Array;
+    states: Uint8Array;
+    tracks: Uint8Array;
+    cars: number;
+    carStep: number;
+    halfCarPad: number;
+    bounds: THREE.Box3;
+  };
+  const flatRoutes: FlatRouteData[] = routes.map((route, r) => {
+    const path = paths[r];
+    const nPts = route.points.length;
+    const nSeg = Math.max(0, nPts - 1);
+    const distances = Float64Array.from(path.distances);
+    const heights = Float64Array.from(path.heights);
+    const ptsX = new Float64Array(nPts);
+    const ptsZ = new Float64Array(nPts);
+    const segDx = new Float64Array(nSeg);
+    const segDz = new Float64Array(nSeg);
+    const segInvSpan = new Float64Array(nSeg);
+    const states = new Uint8Array(nSeg);
+    const tracks = new Uint8Array(nSeg);
+    const bounds = new THREE.Box3();
+    const padXZ = route.carLength * 0.6 + 4;
+    for (let i = 0; i < nPts; i++) {
+      const px = route.points[i][0];
+      const pz = route.points[i][1];
+      const py = heights[i];
+      ptsX[i] = px;
+      ptsZ[i] = pz;
+      bounds.min.set(
+        Math.min(bounds.min.x, px - padXZ),
+        Math.min(bounds.min.y, py - 2),
+        Math.min(bounds.min.z, pz - padXZ),
+      );
+      bounds.max.set(
+        Math.max(bounds.max.x, px + padXZ),
+        Math.max(bounds.max.y, py + 8),
+        Math.max(bounds.max.z, pz + padXZ),
+      );
+    }
+    for (let i = 0; i < nSeg; i++) {
+      const span = distances[i + 1] - distances[i] || 1;
+      segInvSpan[i] = 1 / span;
+      segDx[i] = (ptsX[i + 1] - ptsX[i]) / span;
+      segDz[i] = (ptsZ[i + 1] - ptsZ[i]) / span;
+      states[i] = route.states[i] ?? 0;
+      tracks[i] = route.tracks[i] ?? 1;
+    }
+    return {
+      length: path.length,
+      distances,
+      heights,
+      ptsX,
+      ptsZ,
+      segDx,
+      segDz,
+      segInvSpan,
+      states,
+      tracks,
+      cars: route.cars,
+      carStep: route.carLength + 1,
+      halfCarPad: route.carLength * 0.5 + 3,
+      bounds,
+    };
+  });
+
+  const routeServiceOffset = new Int32Array(routes.length);
+  let totalServices = 0;
+  for (let r = 0; r < routes.length; r++) {
+    routeServiceOffset[r] = totalServices;
+    totalServices += services[r];
+  }
+  const svcLow = new Float64Array(totalServices);
+  const svcHigh = new Float64Array(totalServices);
+  const svcRange = new Float64Array(totalServices);
+  const svcMargin = new Float64Array(totalServices);
+  const svcSpeed = new Float64Array(totalServices);
+  const svcTimeOff = new Float64Array(totalServices);
+  const svcPhaseOff = new Float64Array(totalServices);
+  const svcDir = new Int8Array(totalServices);
+  // Reusable per-frame service progress arrays (zero heap allocations inside update())
+  const progDist = new Float64Array(totalServices);
+  const progVis = new Uint8Array(totalServices);
+
+  for (let r = 0; r < routes.length; r++) {
+    const route = routes[r];
+    const pathLen = paths[r].length;
+    const span = route.cars * (route.carLength + 1);
+    const secCount = services[r];
+    const bothWays = route.tracks.every((t) => t === 2);
+    const spd = route.id.startsWith('randen') ? 7 : route.id === 'jr-shinkansen' ? 38 : 20;
+    const low = span * 0.5 + 2;
+    const high = Math.max(low, pathLen - span * 0.5 - 2);
+    const range = high - low;
+    const margin = span * 0.5 + 15;
+    const base = routeServiceOffset[r];
+    for (let service = 0; service < secCount; service++) {
+      const idx = base + service;
+      const backwards = bothWays && service % 2 === 1;
+      const directionSign: 1 | -1 = backwards ? -1 : 1;
+      const perDirection = bothWays ? (backwards ? Math.floor(secCount / 2) : Math.ceil(secCount / 2)) : secCount;
+      const order = bothWays ? Math.floor(service / 2) : service;
+      svcLow[idx] = low;
+      svcHigh[idx] = high;
+      svcRange[idx] = range;
+      svcMargin[idx] = margin;
+      svcSpeed[idx] = spd;
+      svcTimeOff[idx] = r * 97;
+      svcPhaseOff[idx] = perDirection > 0 ? (order * range) / perDirection : 0;
+      svcDir[idx] = directionSign;
+    }
+  }
+
+  type TrainSlot = {
+    routeIndex: number;
+    svcIndex: number;
+    carOffset: number;
+    scaleZ: number;
+  };
   const slotsByKey = new Map<string, TrainSlot[]>();
   const meshMeta = new Map<string, { livery: VoxelTrainLivery; role: VoxelTrainCarRole; baseLength: number; geometry: THREE.BufferGeometry }>();
 
   routes.forEach((route, r) => {
     const livery = resolveTrainLivery(route.id);
+    const base = routeServiceOffset[r];
+    const step = route.carLength + 1;
     for (let service = 0; service < services[r]; service++) {
+      const svcIndex = base + service;
       for (let car = 0; car < route.cars; car++) {
         const role: VoxelTrainCarRole =
           livery === 'randen' || route.cars === 1 ? 'front' :
@@ -1654,84 +1873,146 @@ export function buildVoxelRailways(
           slotsByKey.set(key, arr);
         }
         arr.push({
-          key,
           routeIndex: r,
-          service,
-          car,
-          baseLength: meta.baseLength,
+          svcIndex,
+          carOffset: (car - (route.cars - 1) * 0.5) * step,
           scaleZ: route.carLength / meta.baseLength,
         });
       }
     }
   });
 
-  type TrainBatch = { slots: TrainSlot[]; mesh: THREE.InstancedMesh };
+  type TrainBatch = {
+    slots: TrainSlot[];
+    mesh: THREE.InstancedMesh;
+    routeBounds: THREE.Box3;
+    routeSphere: THREE.Sphere;
+    liveBox: THREE.Box3;
+    liveSphere: THREE.Sphere;
+  };
   const trainBatches: TrainBatch[] = [];
   for (const [key, slots] of slotsByKey.entries()) {
     const meta = meshMeta.get(key)!;
     const mesh = new THREE.InstancedMesh(meta.geometry, trainMat, slots.length);
     mesh.name = `voxel-train-${key}`;
-    mesh.frustumCulled = false;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+    const routeBounds = new THREE.Box3();
+    for (let i = 0; i < slots.length; i++) {
+      routeBounds.union(flatRoutes[slots[i].routeIndex].bounds);
+    }
+    const routeSphere = routeBounds.isEmpty()
+      ? new THREE.Sphere(new THREE.Vector3(), 1)
+      : routeBounds.getBoundingSphere(new THREE.Sphere());
+    const liveBox = routeBounds.clone();
+    const liveSphere = routeSphere.clone();
+    mesh.boundingBox = liveBox;
+    mesh.boundingSphere = liveSphere;
+    mesh.frustumCulled = true;
+
     group.add(mesh);
-    trainBatches.push({ slots, mesh });
+    trainBatches.push({ slots, mesh, routeBounds, routeSphere, liveBox, liveSphere });
   }
 
   let clock = 0;
   function update(dt: number) {
     clock += dt;
-    // Precompute train progress per (route, service) once per frame
-    const progressCache: ReturnType<typeof serviceTrainProgress>[][] = [];
-    routes.forEach((route, r) => {
-      const path = paths[r];
-      const span = route.cars * (route.carLength + 1);
-      const secCount = services[r];
-      const bothWays = route.tracks.every((t) => t === 2);
-      const spd = route.id.startsWith('randen') ? 7 : route.id === 'jr-shinkansen' ? 38 : 20;
-      const arr: ReturnType<typeof serviceTrainProgress>[] = [];
-      for (let service = 0; service < secCount; service++) {
-        const backwards = bothWays && service % 2 === 1;
-        const directionSign: 1 | -1 = backwards ? -1 : 1;
-        const perDirection = bothWays ? (backwards ? Math.floor(secCount / 2) : Math.ceil(secCount / 2)) : secCount;
-        const order = bothWays ? Math.floor(service / 2) : service;
-        arr.push(serviceTrainProgress(clock + r * 97, path.length, span, spd, order, perDirection, directionSign));
+    // Zero-GC train progress evaluation across all (route, service) pairs
+    for (let s = 0; s < totalServices; s++) {
+      const range = svcRange[s];
+      if (range <= 0) {
+        progDist[s] = svcLow[s];
+        progVis[s] = 0;
+        continue;
       }
-      progressCache.push(arr);
-    });
+      const rawPhase = ((clock + svcTimeOff[s]) * svcSpeed[s] + svcPhaseOff[s]) % range;
+      const phase = rawPhase < 0 ? rawPhase + range : rawPhase;
+      const margin = svcMargin[s];
+      progDist[s] = svcDir[s] === 1 ? svcLow[s] + phase : svcHigh[s] - phase;
+      progVis[s] = phase > margin && phase < range - margin ? 1 : 0;
+    }
 
-    for (const batch of trainBatches) {
+    for (let b = 0; b < trainBatches.length; b++) {
+      const batch = trainBatches[b];
+      const slots = batch.slots;
       const mArr = batch.mesh.instanceMatrix.array as Float32Array;
       let drawn = 0;
-      for (let i = 0; i < batch.slots.length; i++) {
-        const slot = batch.slots[i];
-        const route = routes[slot.routeIndex];
-        const path = paths[slot.routeIndex];
-        const prog = progressCache[slot.routeIndex][slot.service];
-        if (!prog.visible) continue;
-        const d = prog.distance + (slot.car - (route.cars - 1) * 0.5) * (route.carLength + 1) * prog.direction;
-        const p = path.at(d);
-        if (!p.visible) continue;
-        const side = p.tracks === 2 ? 1.45 * prog.direction : 0;
-        const dx = p.dx * prog.direction;
-        const dz = p.dz * prog.direction;
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+
+      for (let i = 0; i < slots.length; i++) {
+        const slot = slots[i];
+        const svcIdx = slot.svcIndex;
+        if (progVis[svcIdx] === 0) continue;
+        const fr = flatRoutes[slot.routeIndex];
+        if (fr.segInvSpan.length === 0) continue;
+        const dirSign = svcDir[svcIdx];
+        const rawD = progDist[svcIdx] + slot.carOffset * dirSign;
+        const d = rawD < 0 ? 0 : rawD > fr.length ? fr.length : rawD;
+        const dists = fr.distances;
+        let lo = 0;
+        let hi = dists.length - 2;
+        while (lo < hi) {
+          const m = (lo + hi + 1) >> 1;
+          if (dists[m] <= d) lo = m;
+          else hi = m - 1;
+        }
+        if (fr.states[lo] >= 2) continue;
+
+        const t = (d - dists[lo]) * fr.segInvSpan[lo];
+        const px = fr.ptsX[lo] + (fr.ptsX[lo + 1] - fr.ptsX[lo]) * t;
+        const pz = fr.ptsZ[lo] + (fr.ptsZ[lo + 1] - fr.ptsZ[lo]) * t;
+        const py = fr.heights[lo] + (fr.heights[lo + 1] - fr.heights[lo]) * t;
+        const pdx = fr.segDx[lo];
+        const pdz = fr.segDz[lo];
+        const side = fr.tracks[lo] === 2 ? 1.45 * dirSign : 0;
+        const dx = pdx * dirSign;
+        const dz = pdz * dirSign;
         const sz = slot.scaleZ;
+        const wx = px - pdz * side;
+        const wy = py + 0.08; // bogies sit cleanly atop rail bed
+        const wz = pz + pdx * side;
         const o = drawn * 16;
         // Exact right-handed basis matching railways.ts:
         // local +X -> (dz, 0, -dx), local +Y -> (0, 1, 0), local +Z -> (dx, 0, dz) * scaleZ
         mArr[o] = dz;      mArr[o + 1] = 0;  mArr[o + 2] = -dx;    mArr[o + 3] = 0;
         mArr[o + 4] = 0;   mArr[o + 5] = 1;  mArr[o + 6] = 0;      mArr[o + 7] = 0;
         mArr[o + 8] = dx * sz; mArr[o + 9] = 0; mArr[o + 10] = dz * sz; mArr[o + 11] = 0;
-        mArr[o + 12] = p.x - p.dz * side;
-        mArr[o + 13] = p.y + 0.08; // bogies sit cleanly atop rail bed
-        mArr[o + 14] = p.z + p.dx * side;
+        mArr[o + 12] = wx;
+        mArr[o + 13] = wy;
+        mArr[o + 14] = wz;
         mArr[o + 15] = 1;
         drawn++;
+
+        const pad = fr.halfCarPad;
+        if (wx - pad < minX) minX = wx - pad;
+        if (wx + pad > maxX) maxX = wx + pad;
+        if (wy - 1 < minY) minY = wy - 1;
+        if (wy + 5 > maxY) maxY = wy + 5;
+        if (wz - pad < minZ) minZ = wz - pad;
+        if (wz + pad > maxZ) maxZ = wz + pad;
       }
+
       batch.mesh.count = drawn;
+      batch.mesh.visible = drawn > 0;
       batch.mesh.instanceMatrix.clearUpdateRanges();
       if (drawn > 0) {
         batch.mesh.instanceMatrix.addUpdateRange(0, drawn * 16);
         batch.mesh.instanceMatrix.needsUpdate = true;
+        // Maintain tight in-place bounding sphere/box for frustum culling (zero allocations)
+        batch.liveBox.min.set(minX, minY, minZ);
+        batch.liveBox.max.set(maxX, maxY, maxZ);
+        const cx = (minX + maxX) * 0.5;
+        const cy = (minY + maxY) * 0.5;
+        const cz = (minZ + maxZ) * 0.5;
+        const hx = (maxX - minX) * 0.5;
+        const hy = (maxY - minY) * 0.5;
+        const hz = (maxZ - minZ) * 0.5;
+        batch.liveSphere.center.set(cx, cy, cz);
+        batch.liveSphere.radius = Math.hypot(hx, hy, hz);
+      } else {
+        batch.liveBox.copy(batch.routeBounds);
+        batch.liveSphere.copy(batch.routeSphere);
       }
     }
   }

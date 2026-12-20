@@ -12,6 +12,8 @@ import {
   FAR_ROOF_STEPS,
   NEAR_ROOF_STEPS,
   VOXEL_BUILDING_FS,
+  VOXEL_BUILDING_STEADY_FS,
+  VOXEL_DEPTH_FS,
   buildVoxelCity,
   buildVoxelCityAsync,
   buildVoxelResidentCity,
@@ -458,4 +460,101 @@ test('buildVoxelStreetProps places props cleanly off roads/water/buildings, regi
 
   res.dispose();
   assert.equal(rig.lightCount, 0, 'dispose() should unregister street-props from VoxelLightRig');
+});
+
+test('voxel buildings restore Early-Z (zero steady/depth discard, VS campus exclusion, fade swap, resident cutout split, smart shadow signaling)', async () => {
+  // 1. Steady color shader and depth shader must have ZERO discard; campus exclusion lives in VS only
+  assert.doesNotMatch(VOXEL_BUILDING_STEADY_FS, /\bdiscard\s*;/, 'steady building FS must have ZERO discard for Early-Z');
+  assert.doesNotMatch(VOXEL_DEPTH_FS, /\bdiscard\s*;/, 'shadow depth FS must have ZERO discard for Early-Z');
+  assert.doesNotMatch(VOXEL_BUILDING_FS, /767\.5/, 'campus exclusion must be in VS, not building FS');
+
+  const env = createEnv();
+  const rig = new VoxelLightRig();
+  const hf = { height: () => 40 };
+  const city = buildVoxelCity(env, rig, hf, {
+    boxes: [
+      { x: 10, z: 10, w: 10, d: 7, angle: 0.25, h: 7.5, ground: 0, kind: CLASS.wooden | (USAGE.house << 2) },
+      { x: 40, z: 12, w: 18, d: 14, angle: 0, h: 24, ground: 0, kind: CLASS.sturdy | (USAGE.office << 2) },
+    ],
+    polys: [
+      {
+        ring: new Float32Array([80, 0, 96, 0, 96, 14, 80, 14]),
+        h: 18,
+        ground: 0,
+        kind: CLASS.sturdy | (USAGE.office << 2),
+      },
+    ],
+  });
+
+  // 2. Both instanced and poly vertex shaders perform clip-collapse campus exclusion
+  assert.match(city.materials[0].vertexShader, /iMeta\.x > 767\.5 && uCampusDetail > \.5/);
+  assert.match(city.materials[4].vertexShader, /aInfo\.x > 767\.5 && uCampusDetail > \.5/);
+
+  // 3. Steady-state city meshes use zero-discard steady materials and carry ZERO own onBeforeRender/onAfterRender hooks
+  const chunkMeshes = [];
+  city.group.traverse(o => {
+    if (o instanceof THREE.Mesh && o.userData.depthMaterial) chunkMeshes.push(o);
+  });
+  assert.ok(chunkMeshes.length >= 4);
+  for (const m of chunkMeshes) {
+    assert.doesNotMatch(m.material.fragmentShader, /\bdiscard\s*;/, 'steady chunk mesh must use zero-discard material');
+    assert.doesNotMatch(m.userData.depthMaterial.fragmentShader, /\bdiscard\s*;/, 'chunk depth material must have zero discard');
+    assert.equal(Object.prototype.hasOwnProperty.call(m, 'onBeforeRender'), false, 'steady chunk must not have own onBeforeRender callback');
+    assert.equal(Object.prototype.hasOwnProperty.call(m, 'onAfterRender'), false, 'steady chunk must not have own onAfterRender callback');
+  }
+
+  // 4. Cosmetic pitched <-> stepped transition fades temporarily with discard mat, restores steady mat & returns false (no shadow rebuild)
+  const cosmeticChanged = city.updateLod({ x: 10, y: 50, z: 10 }, 0, undefined, { tier: 4, dt: 0.05 });
+  assert.equal(cosmeticChanged, false, 'cosmetic pitched <-> stepped roof swap should not trigger 4096 shadow rebuild');
+  const fadingMeshes = chunkMeshes.filter(m => /\bdiscard\s*;/.test(m.material.fragmentShader));
+  assert.ok(fadingMeshes.length >= 2, 'active fading meshes should temporarily use fade material');
+  for (const m of fadingMeshes) {
+    assert.equal(Object.prototype.hasOwnProperty.call(m, 'onBeforeRender'), true, 'active fading mesh should bind uLodCut callback');
+  }
+  // Advance past 0.28 s fade duration -> restores steady zero-discard material & detaches callbacks
+  city.updateLod({ x: 10, y: 50, z: 10 }, 0, undefined, { tier: 4, dt: 0.35 });
+  for (const m of chunkMeshes) {
+    assert.doesNotMatch(m.material.fragmentShader, /\bdiscard\s*;/, 'finished fade must restore steady zero-discard material');
+    assert.equal(Object.prototype.hasOwnProperty.call(m, 'onBeforeRender'), false, 'finished fade must clear onBeforeRender');
+    assert.equal(Object.prototype.hasOwnProperty.call(m, 'onAfterRender'), false, 'finished fade must clear onAfterRender');
+  }
+
+  // 5. True near/mid -> far LOD transition DOES signal shadow invalidation (returns true)
+  const farChanged = city.updateLod({ x: 10, y: 50, z: 12000 }, 0, undefined, { tier: 2, dt: 0 });
+  assert.equal(farChanged, true, 'near -> far chunk switch must signal shadow rebuild');
+  city.dispose();
+
+  // 6. Resident city with regional extent assigns cutout material ONLY to chunks straddling detailBox
+  const resident = await buildVoxelResidentCity(
+    env,
+    rig,
+    hf,
+    {
+      boxes: [
+        // Chunk (0,0): straddles detailBox [100, 100, 1000, 1000]
+        { x: 120, z: 120, w: 12, d: 8, angle: 0, h: 10, ground: 0, kind: CLASS.sturdy | (USAGE.office << 2) },
+        // Chunk (2,0) around x=3200: completely disjoint from detailBox
+        { x: 3200, z: 120, w: 12, d: 8, angle: 0, h: 10, ground: 0, kind: CLASS.sturdy | (USAGE.office << 2) },
+      ],
+      polys: [],
+    },
+    [-500, -500, 5000, 5000],
+  );
+  // Before setDetailBox, every resident chunk uses zero-discard steady material & has no own onBeforeRender
+  for (const child of resident.mesh.children) {
+    assert.doesNotMatch(child.material.fragmentShader, /\bdiscard\s*;/);
+    assert.equal(Object.prototype.hasOwnProperty.call(child, 'onBeforeRender'), false);
+  }
+  // Box straddles chunk (0,0) (mesh bounds x in [80..160]) and is disjoint from chunk (2,0) (x in [3160..3240])
+  resident.setDetailBox([100, 100, 1000, 1000]);
+  const straddling = resident.mesh.children.filter(c => /\bdiscard\s*;/.test(c.material.fragmentShader));
+  const steadyDisjoint = resident.mesh.children.filter(c => !/\bdiscard\s*;/.test(c.material.fragmentShader));
+  assert.equal(straddling.length, 1, 'only the straddling chunk should use the cutout material');
+  assert.equal(steadyDisjoint.length, 1, 'disjoint resident chunk must stay on zero-discard steady material');
+  // Clearing detailBox restores zero-discard steady material on all chunks
+  resident.setDetailBox(null);
+  for (const child of resident.mesh.children) {
+    assert.doesNotMatch(child.material.fragmentShader, /\bdiscard\s*;/);
+  }
+  resident.dispose();
 });
