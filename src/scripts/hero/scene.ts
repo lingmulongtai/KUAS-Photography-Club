@@ -27,7 +27,6 @@ import { parseStarCatalog } from './stars-data';
 import { createPost } from './post';
 import { createSunRays } from './sun-rays';
 import { createStarburst } from './starburst';
-import { createPanoramaCity } from './panorama-city';
 import { createVoxelWorldRuntime, type VoxelWorldRuntime } from './voxel/voxel-world';
 import { loadBuildings } from './buildings-data';
 import { buildingCutout } from './building-cutout';
@@ -489,6 +488,8 @@ export function createHero(
   const cloudBlur=createCloudBlur(renderer,camera,clouds.mesh,opts.quality);
   const cloudMotionBudget = createCloudMotionBudget();
   const cloudHistory = createCloudHistory(renderer, camera, clouds.mesh);
+  // Create sun shadow map before sunRays/post so env.uShadowMap.value is a valid comparison DepthTexture during shader warmup.
+  const shadow = createSunShadow(renderer, scene, env, opts.quality >= 0.95 ? 4096 : opts.quality > 0.75 ? 3072 : 2048);
   const sunRays = createSunRays(env, camera, opts.quality);
   const starburst = createStarburst(env, camera, opts.quality);
   renderer.domElement.addEventListener('webglcontextrestored', clouds.restored);
@@ -505,7 +506,6 @@ export function createHero(
   const gpuTimer = createGpuFrameTimer(gl);
   renderer.domElement.addEventListener('webglcontextrestored', frameQueue.restored);
   renderer.domElement.addEventListener('webglcontextrestored', gpuTimer.restored);
-  const shadow = createSunShadow(renderer, scene, env, opts.quality >= 0.95 ? 4096 : opts.quality > 0.75 ? 3072 : 2048);
   let currentShadowRegion = new THREE.Box3(new THREE.Vector3(-7500, 0, -6000), new THREE.Vector3(3200, 450, 6000));
   let setForestShadowRegion: ((box: THREE.Box3) => void) | null = null;
   const rawSetShadowRegion = shadow.setRegion;
@@ -717,6 +717,10 @@ export function createHero(
   let updateVoxelRoads: ((eye: THREE.Vector3) => void) | null = null;
   let updateVoxelStreetProps: ((eye: THREE.Vector3) => void) | null = null;
   let disposeVoxelExtras: (() => void) | null = null;
+  let disposeVoxelTerrain: (() => void) | null = null;
+  let disposeVoxelForest: (() => void) | null = null;
+  let restoreVoxelForest: (() => void) | null = null;
+  let updateVoxelForestView: ((cam: THREE.PerspectiveCamera) => void) | null = null;
   let warmRegionalOnInteract: (() => void) | undefined;
   let coarseOverviewsLoaded = !coarse;
   let loadCoarseOverviews: (() => void) | undefined;
@@ -724,7 +728,6 @@ export function createHero(
   const cityLods = new Set<ReturnType<typeof buildCity>>();
   const residentLods = new Set<{ updateLod(eye: { x: number; y: number; z: number }, options?: CityLodOptions): void }>();
   const sacredLods = new Set<SacredLodController>();
-  let panoramaCity: ReturnType<typeof createPanoramaCity> | undefined;
   const eyeOf = (v: ViewDef) => new THREE.Vector3(v.eye.x, (groundAt ? groundAt(v.ref.x, v.ref.z) : 40) + v.above, v.eye.z);
   const currentView = (id: HeroView) => {
     const ref=VIEWS[id].ref;
@@ -810,7 +813,10 @@ export function createHero(
     // Prefer compact pre-baked binary woodland & biome grids (~202 KB total for central Kyoto) over the 2.15 MB legacy set.
     const loadBakedWoodland = (file: string, priority?: RequestPriority) =>
       loadBinary(file, priority)
-        .then(bytes => buildWoodlandTextureFromDensity(decodeWoodlandDensity(bytes), renderer.capabilities.maxTextureSize))
+        .then(bytes => {
+          const grid = decodeWoodlandDensity(bytes);
+          return { ...buildWoodlandTextureFromDensity(grid, renderer.capabilities.maxTextureSize), grid };
+        })
         .catch(() => null);
     const loadBakedBiome = (file: string, priority?: RequestPriority) =>
       loadBinary(file, priority).then(decodeForestBiome).catch(() => null);
@@ -1060,6 +1066,7 @@ export function createHero(
     };
     const terrain = voxel.buildTerrain(env, hf, VIEW.eye, terrainOpts, terrainSegments, initialTerrainPos);
     updateVoxelTerrainCamera = terrain.updateVoxelCamera;
+    disposeVoxelTerrain = terrain.dispose;
     // Mutate the shader material's live uniform value instead of replacing the wrapper object reference.
     terrainBayHandoff = terrain.uniforms.uBayHandoff;
     terrainBayHandoff.value = bayHandoff.value;
@@ -1196,7 +1203,10 @@ export function createHero(
     terrain.setCacheLimit(adaptiveQuality.effects.terrainCacheLimit);
     freezeStaticObject(terrain.mesh);
     scene.add(terrain.mesh);
-    casts(terrain.mesh);
+    // Base terrain casts sun shadows; keep the near terraced shell off SHADOW_LAYER to avoid duplicate terrain shadows.
+    for (const child of terrain.mesh.children) {
+      if (child !== terrain.terraceGroup) casts(child);
+    }
     shadow.invalidate();
     // Compile the heavy terrain shader immediately in the background while JS builds city and forest.
     warmProgram(terrain.mesh);
@@ -1251,7 +1261,7 @@ export function createHero(
       const mapped=spans?.heightAt(x,z,dx,dz)??-Infinity;
       return Math.max(mapped,bridges.deckAt(x,z,dx,dz));
     };
-    let activeWoodlandRaster = await initialWoodlandPromise;
+    let activeWoodlandRaster: { texture: THREE.DataTexture; box: Box; sample: (x: number, z: number) => number; grid?: ReturnType<typeof decodeWoodlandDensity> } | null = await initialWoodlandPromise;
     let activeForestBiome: ForestBiome | null = await initialBiomePromise;
     let hadCover = Boolean(activeWoodlandRaster);
     if (!activeWoodlandRaster) {
@@ -1439,7 +1449,7 @@ export function createHero(
       opts.quality,
       () => true,
       (b) => kawaramachi.dressed.has(b) || gion.dressed.has(b),
-      VIEWS.shogunzuka.eye,
+      undefined,
       stationExcludedSet,
     );
     if (!city) throw new Error('Initial city preparation cancelled');
@@ -1459,12 +1469,9 @@ export function createHero(
     warmProgram(landmarks.mesh);
     const streetPrograms=prepareCityMaterials(city.materials,prepare);
     city.fallback.name = 'Station district fallback';
-    panoramaCity = createPanoramaCity(city.overview ? [city.group, city.overview] : [city.group],
-      eyeOf(VIEWS.shogunzuka), { position: terrain.position, river: channel.box });
-    scene.add(panoramaCity.group);
+    // Pure Early-Z opaque voxel-buildings eliminate the legacy 12-sector panoramaCity split (~470 saved draws/frame + lower JS heap).
     if(view==='shogunzuka'){
-      city.updateLod(eyeOf(VIEW),pxPerM,undefined,{tier:adaptiveQuality.tier,focalPixels:pxPerM,groundY:hf.height(VIEW.eye.x,VIEW.eye.z),dt:0});
-      panoramaCity.prepare();
+      city.updateLod(eyeOf(VIEW),0,undefined,{tier:adaptiveQuality.tier,focalPixels:pxPerM,groundY:hf.height(VIEW.eye.x,VIEW.eye.z),dt:0});
     }
     loading.step();
     await yieldToBrowser();
@@ -1522,14 +1529,21 @@ export function createHero(
     modeledBuildings.polys.length = 0;
     const forestMaskBox=regions.reduce<Box>((a,{meta:{box:b}})=>[Math.min(a[0],b[0]),Math.min(a[1],b[1]),
       Math.max(a[2],b[2]),Math.max(a[3],b[3])],BUILDINGS_BOX);
-    const roadsAndWater = infrastructureMask(lines, forestMaskBox,await coreForestBits);
+    const bakedCoreForestBits = await coreForestBits;
+    const roadsAndWater = infrastructureMask(lines, forestMaskBox, bakedCoreForestBits);
+    const validBakedForestBits = Boolean(
+      bakedCoreForestBits &&
+      bakedCoreForestBits.length === 4 + (2048 * 2048) / 8 &&
+      new DataView(bakedCoreForestBits.buffer, bakedCoreForestBits.byteOffset, 4).getUint32(0, true) === lines.length,
+    );
     await yieldToBrowser();
     const bonfires = buildDaimonji(env,hf);
     pointLayers.push(bonfires.uniforms);
     bonfirePoints = bonfires.points;
     scene.add(freezeStaticObject(bonfirePoints));
     // the water mask is too coarse for garden islands, so they are tested on their outlines
-    const island = islandMask(lines.filter((f) => f.kind === LINE.waterHole).map((f) => f.pts));
+    const islandRings = lines.filter((f) => f.kind === LINE.waterHole).map((f) => f.pts);
+    const island = islandMask(islandRings);
     const garden=landmarks.positions.ryoanji;
     const rockGarden=(x:number,z:number)=>Math.abs(x-garden.x)<14 && z-garden.z>10 && z-garden.z<22;
     const waterArea=islandMask(lines.filter(f=>f.kind===LINE.water).map(f=>f.pts));
@@ -1576,9 +1590,37 @@ export function createHero(
     const forestExcluded = (x: number, z: number) => (roadsAndWater(x,z) && !island(x,z)) || buildingsMask(x,z) || outerExcluded(x,z) || !!cultivated?.(x,z) ||
       fireClearing(x,z) || rockGarden(x,z) || inariClearing(x,z) || replacesByodoin(x,z) || todaijiClearing(x,z) ||
       inAirportClearing(x,z) || inYogoLake(x,z) || landmarkTreeExclusionFn?.(x,z)===true || regionalCity?.excludesTree(x,z)===true;
+    // Fast main-thread post-filter run only on surviving trees returned by the Forest Web Worker
+    // (dynamic closures + O(1) analytic clearings; static buildings/roads/woodland/biome run off-thread).
+    const forestWorkerPostFilter = (x: number, z: number) =>
+      (!validBakedForestBits && roadsAndWater(x, z) && !island(x, z)) ||
+      outerExcluded(x, z) || !!cultivated?.(x, z) ||
+      fireClearing(x, z) || rockGarden(x, z) || inariClearing(x, z) || replacesByodoin(x, z) || todaijiClearing(x, z) ||
+      inAirportClearing(x, z) || inYogoLake(x, z) || landmarkTreeExclusionFn?.(x, z) === true || regionalCity?.excludesTree(x, z) === true;
+    const workerWoodlandGrid = activeWoodlandRaster?.grid ?? null;
+    const workerForestPhotos = forestPhotos.filter(
+      (p): p is { pixels: Uint8Array; width: number; height: number; box: Box } => 'pixels' in p,
+    );
     const forest = voxel.createForest(env, forestTerrain, opts.quality, forestPhotos, sampleWoodlandCoverage,
       forestExcluded, [...campusTreeSpots(hf),...cherries], !hadCover, (x,z) => sampleForestBiome(activeForestBiome, x, z),
-      (shadowTouched) => { if (shadowTouched) shadow.invalidate(false); });
+      (shadowTouched) => { if (shadowTouched) shadow.invalidate(false); },
+      {
+        renderer,
+        workerInputs: workerWoodlandGrid ? {
+          heightfieldSnapshot: hf.snapshot(),
+          woodlandGrid: workerWoodlandGrid,
+          buildingsBox: BUILDINGS_BOX,
+          biomeGrid: activeForestBiome,
+          roadsAndWater: validBakedForestBits && bakedCoreForestBits ? { bits: bakedCoreForestBits, box: forestMaskBox } : null,
+          buildingsMaskCsr: buildingsMask.toCsr(),
+          forestPhotos: workerForestPhotos,
+          islandRings,
+          postFilterExcluded: forestWorkerPostFilter,
+        } : undefined,
+      });
+    disposeVoxelForest = forest.dispose;
+    restoreVoxelForest = forest.restored;
+    updateVoxelForestView = forest.updateView;
     setForestShadowRegion = forest.setShadowRegion;
     forest.setShadowRegion(currentShadowRegion);
     let forestRefreshPending=false;
@@ -1663,6 +1705,7 @@ export function createHero(
             extractMeshVoxelColliders(model.group, { cellXZ: 8, cellY: 6, skipNamePattern: /^Plaza-/i }),
           );
         }
+        await yieldToBrowser();
         {
           const origDispose = model.dispose;
           const vox = voxel.voxelizeObjectInPlace(model.group, env, 1.4, { name: 'voxel-kyoto-station-far' });
@@ -1699,7 +1742,7 @@ export function createHero(
           stationDetail.dispose();
           stationDetail = undefined;
         }
-      } else if (distanceSq < 1250 * 1250 && !stationLoading && performance.now() >= retryStationAt) {
+      } else if (!birdFlying && !flight && distanceSq < 1250 * 1250 && !stationLoading && performance.now() >= retryStationAt) {
         stationLoading = true;
         void getStationDetailModule().then(m => m.loadStationDetail(env, hf, station, lite ? 'compact' : 'full')).then(async detail => {
           // Pre-compile station shaders and stream its 10 textures + 10 MB buffers before swapping it in.
@@ -1707,6 +1750,7 @@ export function createHero(
             'kyoto-station',
             extractMeshVoxelColliders(detail.group, { cellXZ: 6, cellY: 5, skipNamePattern: /^Plaza-/i }),
           );
+          await yieldToBrowser();
           {
             const origDispose = detail.dispose;
             const vox = voxel.voxelizeObjectInPlace(detail.group, env, 1.0, { name: 'voxel-kyoto-station-detail' });
@@ -2424,7 +2468,7 @@ export function createHero(
         basinLod.detail.add(vProps.group);
         updateVoxelStreetProps = vProps.update;
         vProps.update(camera.position);
-        voxel.updateLightsForCamera(camera.position);
+        voxel.updateLightsForCamera(camera.position, env.uCity.value);
 
         disposeVoxelExtras = () => {
           vRoads.dispose();
@@ -2504,6 +2548,11 @@ export function createHero(
             (x, z) => sampleForestBiome(activeForestBiome, x, z),
             !hadCover,
             NEAR_FOREST_BOX,
+            {
+              woodlandGrid: fullWoodland ? fullWoodland.grid : undefined,
+              biomeGrid: fullBiome ? activeForestBiome : undefined,
+              buildingsBox: BUILDINGS_BOX,
+            },
           ).then(() => shadow.invalidate(false)).catch(() => {});
         }
       }
@@ -2522,6 +2571,7 @@ export function createHero(
           if (appliedNightLightsBytes) applyNightLightsLive(appliedNightLightsBytes);
           await uploadLiveTexture(outerTex, () => true);
           if (!regional) travelBounds = hf.bounds;
+          forest.syncWorkerHeightfield(hf.snapshot());
           terrain.setOuterLayer(nextOuterNormal, outerTex, meta.outer.box, env.uTime.value);
           if ((outerTex as { isCompressedTexture?: boolean }).isCompressedTexture) {
             const sampled = sampleCompressedTexturePixels(renderer, outerTex as THREE.CompressedTexture, [0, 0, 1, 1], forestPhotoMaxW);
@@ -2545,7 +2595,10 @@ export function createHero(
       const remainingDems = startupPlan.deferredDems.filter(slot => slot !== 'outer' && !loadedDems.has(slot));
       if (remainingDems.length) {
         const loaded = await Promise.all(remainingDems.map(async slot => ({ slot, ok: await loadOptionalDem(slot, 'low') })));
-        if (loaded.some(r => r.ok)) terrain.invalidateCache();
+        if (loaded.some(r => r.ok)) {
+          terrain.invalidateCache();
+          forest.syncWorkerHeightfield(hf.snapshot());
+        }
         if (loaded.some(r => r.slot === 'arashiyama' && r.ok) && meta.arashiyama && !terrain.getRegionalNormal().on) {
           const araMaps = await initialNormals(hf, [meta.arashiyama.elevation]);
           if (!terrain.getRegionalNormal().on) {
@@ -3582,6 +3635,8 @@ export function createHero(
   };
   const onPageHide = () => {
     disposeVoxelExtras?.();
+    disposeVoxelTerrain?.();
+    disposeVoxelForest?.();
     buildingCollider.clear();
     heroAudio.dispose();
     navlib.destroy();
@@ -4915,7 +4970,6 @@ export function createHero(
     celestial.group.position.copy(camera.position);
     clouds.mesh.position.copy(camera.position);
     let roofsChanged = false;
-    const panorama = mode === 'city' && view === 'shogunzuka' && !flight && !exploring && !birdFlying && camera.fov >= baseFov * .82;
     let detailPick: { distance: number; build?: () => void } = { distance: Infinity };
     const scheduleDetail = (distance: number, build: () => void) => {
       if (!flight && distance < detailPick.distance) detailPick = { distance, build };
@@ -4929,7 +4983,7 @@ export function createHero(
     };
     for (const c of cityLods) {
       if (c === kyotoCity && !kyotoDetailVisible) continue;
-      roofsChanged = c.updateLod(camera.position, panorama ? pxPerM : 0, scheduleDetail, lodOptions) || roofsChanged;
+      roofsChanged = c.updateLod(camera.position, 0, scheduleDetail, lodOptions) || roofsChanged;
     }
     if (kyotoDetailVisible) {
       for (const r of residentLods) r.updateLod(camera.position, lodOptions);
@@ -4938,8 +4992,8 @@ export function createHero(
       if (s.group.parent && !s.group.parent.visible) continue;
       roofsChanged = s.updateLod(camera.position, lodOptions) || roofsChanged;
     }
-    if (!flight) detailPick.build?.();
-    if (roofsChanged) shadow.invalidate(!flight);
+    if (!flight && !birdFlying) detailPick.build?.();
+    if (roofsChanged) shadow.invalidate(false);
 
     const audioGround = lodGroundY;
     const audioAgl =
@@ -5936,6 +5990,7 @@ export function createHero(
         cloudHistory.invalidate();
         cloudBlur.invalidate();
         cloudMotionBudget.reset();
+        restoreVoxelForest?.();
         waterReflection.invalidate();
         shadow.invalidate(true);
         mustPaint = true;
@@ -6088,18 +6143,15 @@ export function createHero(
       const top = Math.asin(THREE.MathUtils.clamp(forward.y, -1, 1)) + camera.fov * RAD / 2;
       meteors.update(t, dt, camera.position, { az, half, top }, Math.min(1, env.uStars.value), pxPerM);
       const drawScene = () => staticCuller.withFrustumCulling(camera, () => {
-        // An unusually wide view can clip a nearby occluder at the corners of the near plane.
-        const nearCorner = camera.near * Math.hypot(1, 1 / camera.projectionMatrix.elements[0], 1 / camera.projectionMatrix.elements[5]);
-        if (panoramaCity && mode === 'city' && view === 'shogunzuka' && !flight && !exploring && !birdFlying && !rideCtrl?.active && nearCorner < 100)
-          panoramaCity.render(camera, post.renderScene);
-        else post.renderScene();
+        post.renderScene();
       });
       // Render opaque scene + resolve depth first so clouds raymarch & composite against live scene depth without feedback loops.
       if (voxelWorld) {
-        voxelWorld.updateLightsForCamera(camera.position);
+        voxelWorld.updateLightsForCamera(camera.position, env.uCity.value);
         updateVoxelTerrainCamera?.(camera.position);
         updateVoxelRoads?.(camera.position);
         updateVoxelStreetProps?.(camera.position);
+        updateVoxelForestView?.(camera);
       }
       updateDynamicSceneMatrices(scene);
       gpuTimer.begin();
