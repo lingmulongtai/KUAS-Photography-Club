@@ -114,8 +114,8 @@ test('skip, Escape and a required-data error each dismiss without waiting for a 
 });
 
 test('a missing main bundle cannot block the site beyond the stall watchdog, even without animation frames',()=>{
-  const state=mount();assert.equal(state.delay,6000);
-  state.advance(5999);assert.equal(state.intro.open,true);state.advance(1);
+  const state=mount();assert.equal(state.delay,14000);
+  state.advance(13999);assert.equal(state.intro.open,true);state.advance(1);
   assert.equal(state.intro.open,false);assert.ok(state.cleared);
   state.emit('hero:ready');assert.equal(state.intro.closed,1);
 });
@@ -128,18 +128,68 @@ test('unsupported or failed modal setup leaves the document usable',()=>{
   }
 });
 
-test('a jump in loading is counted through on screen, never snapped or run ahead',()=>{
+test('on open without reduced motion, progress smoothly creeps immediately and never reaches 100% before ready',()=>{
   const state=mount({reduced:false});
-  state.emit('hero:progress',.15);state.run(1);assert.equal(state.percent.textContent,'15%');
+  const firstSec=[];
+  for(let i=0;i<60;i++){state.run(1/60);firstSec.push(parseInt(state.percent.textContent));}
+  assert.ok(firstSec.at(-1)>0,'creeping comes alive within the first second');
+  assert.ok(firstSec.every((v,i)=>i===0||v>=firstSec[i-1]),'monotonic during initial creep');
+  assert.equal(state.attributes.get('aria-valuenow'),undefined,'aria-valuenow stays tied to real progress, not creep');
+  // Even through a long idle stall (13 s with no real progress), creep continues smoothly without hitting 100%
+  state.run(12);
+  const beforeWatchdog=parseInt(state.percent.textContent);
+  assert.ok(beforeWatchdog>firstSec.at(-1),'continues gliding across multi-second stalls');
+  assert.ok(beforeWatchdog<=96&&beforeWatchdog<100,'never falsely reaches 100% before hero:ready');
+  assert.equal(state.intro.open,true,'still open before 14 s stall watchdog');
+  // Fake creep never resets the stall watchdog: 14 s with no real progress still dismisses cleanly.
+  state.advance(1000);
+  assert.equal(state.intro.open,false,'stall watchdog still fires at 14 s when no real progress arrives');
+  assert.equal(state.pendingTimers,0,'zero lingering timers after watchdog dismissal');
+});
+
+test('a jump in loading glides smoothly through real progress and keeps creeping across 5-second gaps without stepping backward',()=>{
+  const state=mount({reduced:false});
+  state.emit('hero:progress',.15);state.run(.6);
+  const afterFirst=parseInt(state.percent.textContent);
+  assert.ok(afterFirst>=15,'catches up smoothly to first real progress');
+  assert.equal(state.attributes.get('aria-valuenow'),'15','assistive technology hears the real value');
+  // When trickle has moved ahead of a small real progress update, never jump backward
+  state.run(1.4);
+  const aheadOfReal=parseInt(state.percent.textContent);
+  assert.ok(aheadOfReal>15,'trickle keeps advancing smoothly ahead of 15%');
+  state.emit('hero:progress',.18);
+  assert.equal(state.attributes.get('aria-valuenow'),'18','aria-valuenow updates to exact real progress');
+  state.run(.2);
+  assert.ok(parseInt(state.percent.textContent)>=aheadOfReal,'never jumps backward when real progress arrives behind trickle');
+  // Big jump glides through intermediate values smoothly into continuous creep
   state.emit('hero:progress',.6);assert.equal(state.attributes.get('aria-valuenow'),'60','assistive technology hears the real value');
   const seen=[];
-  for(let i=0;i<120;i++){state.run(1/60);seen.push(parseInt(state.percent.textContent));}
-  assert.ok(seen[5]<35,'no snap to the new value');
+  for(let i=0;i<60;i++){state.run(1/60);seen.push(parseInt(state.percent.textContent));}
+  assert.ok(seen[2]<55,'no snap to the new value');
   assert.ok(seen.every((value,i)=>i===0||value>=seen[i-1]),'never runs backwards');
-  assert.ok(seen.filter(value=>value>15&&value<60).length>15,'passes through the values between');
-  assert.equal(Math.max(...seen),60,'never ahead of the real progress');
-  assert.equal(seen.at(-1),60);
-  assert.equal(state.styles.get('--progress'),'0.6');
+  assert.ok(new Set(seen.filter(value=>value>aheadOfReal&&value<=60)).size>8,'passes smoothly through intermediate values');
+  assert.ok(seen.at(-1)>=60,'reaches real target smoothly');
+  // During a 5-second gap between hero:progress events, percent & ring keep advancing monotonically
+  const gapSamples=[];
+  for(let s=0;s<5;s++){state.run(1);gapSamples.push(parseInt(state.percent.textContent));}
+  assert.ok(gapSamples.every((v,i)=>i===0||v>=gapSamples[i-1]),'monotonic throughout 5-second gap');
+  assert.ok(gapSamples.at(-1)>seen.at(-1),'keeps advancing during a 5-second gap without stalling');
+  assert.ok(gapSamples.at(-1)<=96,'never falsely reaches 100% during creep');
+  assert.equal(state.attributes.get('aria-valuenow'),'60','aria-valuenow stays at exact real progress during creep');
+});
+
+test('reduced motion disables trickle completely and reports exact real progress only',()=>{
+  const state=mount({reduced:true});
+  state.run(5);
+  assert.equal(state.percent.textContent,'00%','no trickle before real progress under reduced motion');
+  state.emit('hero:progress',.42);
+  assert.equal(state.percent.textContent,'42%');
+  assert.equal(state.attributes.get('aria-valuenow'),'42');
+  state.run(5);
+  assert.equal(state.percent.textContent,'42%','stays locked to real progress during pauses under reduced motion');
+  state.emit('hero:ready');
+  assert.equal(state.intro.open,false);
+  assert.equal(state.pendingTimers,0);
 });
 
 test('readiness lets the count reach 100% before the scene opens, and opens promptly without artificial delay',()=>{
@@ -147,18 +197,21 @@ test('readiness lets the count reach 100% before the scene opens, and opens prom
   state.emit('hero:progress',.6);state.run(2);state.emit('hero:ready');
   assert.equal(state.intro.open,true,'the count finishes first');
   state.run(.5);assert.equal(state.percent.textContent,'100%');assert.equal(state.intro.open,false);
+  assert.equal(state.pendingTimers,0,'zero lingering timers after ready dismissal');
   // frames stop in a background tab: the page still opens promptly after readiness
   const stalled=mount({reduced:false});stalled.emit('hero:progress',.3);stalled.emit('hero:ready');
   assert.ok(stalled.delay<=800,'background tab closes promptly after ready');stalled.expire();assert.equal(stalled.intro.open,false);
+  assert.equal(stalled.pendingTimers,0);
   // skipping does not wait for the count
   const skipped=mount({reduced:false});skipped.emit('hero:progress',.4);skipped.emit('hero:ready');
   skipped.button.dispatchEvent(new Event('click'));assert.equal(skipped.intro.open,false);
+  assert.equal(skipped.pendingTimers,0);
 });
 
 test('a fast load plays a brief continuous glide to 100% without holding a multi-second floor',()=>{
   const state=mount({reduced:false});
   state.emit('hero:progress',.2);state.run(.2);
-  assert.ok(parseInt(state.percent.textContent)<=20);
+  assert.ok(parseInt(state.percent.textContent)<30);
   state.emit('hero:ready');
   const seen=[];
   for(let i=0;i<24;i++){state.run(1/60);seen.push(parseInt(state.percent.textContent));}
@@ -166,23 +219,23 @@ test('a fast load plays a brief continuous glide to 100% without holding a multi
   assert.ok(seen.at(-1)<100,'the count stays in motion during the glide');
   assert.ok(seen.every((value,i)=>i===0||value>=seen[i-1]));
   assert.ok(new Set(seen).size>10,'the count advances smoothly to 100%');
-  state.run(.4);assert.equal(state.percent.textContent,'100%');assert.equal(state.intro.open,false);
+  state.run(.45);assert.equal(state.percent.textContent,'100%');assert.equal(state.intro.open,false);
 });
 
 test('active progress extends the stall watchdog until readiness, bounded by the hard cap',()=>{
   const state=mount({reduced:false});
-  state.advance(3000);state.emit('hero:progress',.3);
-  state.advance(3500);state.emit('hero:progress',.7);
-  // Still open past 6.5 s because real progress is arriving
+  state.advance(8000);state.emit('hero:progress',.3);
+  state.advance(9000);state.emit('hero:progress',.7);
+  // Still open past 17 s because real progress is arriving
   assert.equal(state.intro.open,true);
-  // Stalling for 6 s without further progress dismisses cleanly
-  state.advance(5999);assert.equal(state.intro.open,true);
+  // Stalling for 14 s without further progress dismisses cleanly
+  state.advance(13999);assert.equal(state.intro.open,true);
   state.advance(1);assert.equal(state.intro.open,false);
-  // Continuous trickle still cannot exceed the 20 s hard cap
+  // Continuous progress still cannot exceed the 35 s hard cap
   const capped=mount({reduced:false});
-  for(let step=1;step<=10;step++){
-    capped.advance(2000);
-    if(step<10){capped.emit('hero:progress',step*.09);assert.equal(capped.intro.open,true);}
+  for(let step=1;step<=7;step++){
+    capped.advance(5000);
+    if(step<7){capped.emit('hero:progress',step*.12);assert.equal(capped.intro.open,true);}
   }
   assert.equal(capped.intro.open,false);
   const percent=capped.percent.textContent;
@@ -192,17 +245,17 @@ test('active progress extends the stall watchdog until readiness, bounded by the
 
 test('late readiness and duplicate ready events still close cleanly within the hard cap',()=>{
   const state=mount({reduced:false});
-  state.advance(4000);state.emit('hero:progress',.5);
-  state.advance(5000);state.emit('hero:progress',.85);
-  state.advance(4000);state.emit('hero:ready');
-  state.run(.2);state.emit('hero:ready');assert.equal(state.intro.open,true);
+  state.advance(8000);state.emit('hero:progress',.5);
+  state.advance(9000);state.emit('hero:progress',.85);
+  state.advance(8000);state.emit('hero:ready');
+  state.run(.15);state.emit('hero:ready');assert.equal(state.intro.open,true);
   state.run(.6);assert.equal(state.intro.open,false);assert.equal(state.intro.closed,1);
 });
 
 test('the watchdog releases the modal at once and still opens onto the page with the iris',()=>{
   const state=mount({reduced:false,animated:true});
   state.emit('hero:progress',.4);
-  state.advance(6000);
+  state.advance(14000);
   assert.equal(state.intro.open,false);assert.equal(state.intro.closed,1);
   assert.equal(state.document.documentElement.classList.contains('hero-intro-open'),false,'scrolling is released immediately');
   assert.ok(state.intro.classList.contains('is-leaving'),'no cut straight to the page');
@@ -220,7 +273,7 @@ test('an early exit closes the modal before its animation and bounds the remaini
 
 test('a late but successful load still plays the whole opening instead of skipping it',()=>{
   const state=mount({reduced:false,animated:true});
-  state.advance(4000);state.emit('hero:progress',.8);
+  state.advance(8000);state.emit('hero:progress',.8);
   state.run(1);state.emit('hero:ready');state.run(.8);
   assert.equal(state.intro.open,false);
   assert.ok(state.animations.some(({duration})=>duration===900),'the iris keeps its full length');
@@ -228,15 +281,23 @@ test('a late but successful load still plays the whole opening instead of skippi
 
 test('the ring is handed to the compositor and keeps the upper half hidden before halfway so no 50% dot leaks',()=>{
   const state=mount({reduced:false,animated:true});
-  state.emit('hero:progress',.45);
-  const [,highEarly]=state.ring;
+  // Initial creep starts immediately on open (0 -> 0.28, strictly below HALF)
+  assert.equal(state.ring.length,3,'initial creep hands all three ring layers to the compositor immediately');
+  const [,highInit]=state.ring;
+  assert.ok(highInit.frames.every(frame=>frame.opacity===0),'upper half stays invisible during initial creep');
+  // A low real progress update whose creep cap (0.47) stays below HALF keeps upper half hidden
+  state.emit('hero:progress',.25);
+  assert.equal(state.ring.length,6);
+  const [,highEarly]=state.ring.slice(-3);
   assert.ok(highEarly.frames.every(frame=>frame.opacity===0),'upper half stays invisible before 50% handover');
+  // A progress update crossing 50% builds a continuous compound glide with exact handover stops
   state.emit('hero:progress',.65);
-  assert.equal(state.ring.length,6,'two glides of three ring layers');
+  assert.equal(state.ring.length,9,'initial creep + two progress glides of three ring layers');
   const [low,high]=state.ring.slice(-3),deg=frame=>parseFloat(frame.transform.slice(7));
   for(const {frames,options} of state.ring.slice(-3)){
     assert.ok(frames.every(frame=>/^rotate\(-?[\d.e-]+deg\)$/.test(frame.transform)),'transforms only');
-    assert.equal(options.fill,'both');assert.ok(options.duration>=300&&options.duration<=1100);
+    assert.ok(frames.every((frame,i)=>frame.offset>=0&&frame.offset<=1&&(i===0||frame.offset>=frames[i-1].offset)),'valid monotonic WAAPI offsets');
+    assert.equal(options.fill,'both');assert.ok(options.duration>=6780,'compound glide keeps compositor moving across catch-up + creep');
   }
   // the low half is complete and the high half stays opacity 0 until crossing halfway
   const handover=low.frames.findIndex(frame=>deg(frame)===0);
@@ -244,15 +305,24 @@ test('the ring is handed to the compositor and keeps the upper half hidden befor
   assert.ok(high.frames.slice(0,handover).every(frame=>frame.opacity===0),'hidden right up to handover');
   assert.equal(high.frames.at(-1).opacity,1,'visible once past halfway');
   assert.ok(deg(high.frames.at(-1))>-180,'past halfway the high half turns in');
-  state.emit('hero:progress',.5);assert.equal(state.ring.length,6,'no step backwards');
+  // Stale/backward progress never triggers a new glide or steps backward
+  state.emit('hero:progress',.5);assert.equal(state.ring.length,9,'no step backwards');
+  // Also verify handover when crossing 50% during the creep tail (e.g. real=0.45 -> creepCap=0.67)
+  const creepCross=mount({reduced:false,animated:true});
+  creepCross.emit('hero:progress',.45);
+  const [lowC,highC]=creepCross.ring.slice(-3);
+  const handC=lowC.frames.findIndex(frame=>deg(frame)===0);
+  assert.ok(handC>0);assert.ok(Math.abs(deg(highC.frames[handC])+180)<.01);
+  assert.ok(highC.frames.slice(0,handC).every(frame=>frame.opacity===0),'hidden right up to creep-phase handover');
+  assert.equal(highC.frames.at(-1).opacity,1);
 });
 
 test('without compositor animations the ring is still placed every frame and hides the upper half before halfway',()=>{
   const state=mount({reduced:false});
-  state.emit('hero:progress',.3);state.run(2);
-  assert.match(state.turns['.intro-ring-dot'].style.transform,/rotate\(102.6deg\)/);
+  state.emit('hero:progress',.2);state.run(.5);
+  assert.match(state.turns['.intro-ring-dot'].style.transform,/^rotate\([\d.e-]+deg\)$/);
   assert.equal(state.turns['.is-high .intro-turn'].style.opacity,'0');
-  state.emit('hero:progress',.7);state.run(2);
+  state.emit('hero:progress',.7);state.run(1);
   assert.equal(state.turns['.is-high .intro-turn'].style.opacity,'1');
 });
 
