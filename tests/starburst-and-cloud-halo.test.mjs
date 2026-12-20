@@ -80,24 +80,37 @@ test('createStarburst exposes extractPass, compositePass, 6 warmup meshes with u
   const probeFrag = sb.warmupMeshes[0].material.fragmentShader;
   assert.match(probeFrag, /step\(\s*0\.99999\s*,\s*d\s*\)/);
 
-  // Verify extract pass has depth distance attenuation, anti-aliased sampling, and calibrated night threshold
+  // Verify extract pass separates sky (stars/meteors + exact Moon-disc mask) from ground (streetlamps/city + distance fade)
   const extractFrag = sb.warmupMeshes[1].material.fragmentShader;
   assert.match(extractFrag, /uViewFromClip/);
+  assert.match(extractFrag, /uMoonDirView/);
   assert.match(extractFrag, /uSceneDepth/);
+  assert.match(extractFrag, /float orthoMin = min\(hi01, hi23\)/);
   assert.match(extractFrag, /smoothstep\(\s*2600\.0\s*,\s*6200\.0\s*,\s*eyeDist\s*\)/);
-  assert.match(extractFrag, /mix\(\s*3\.40\s*,\s*1\.02\s*,\s*night\s*\)/);
+  assert.match(extractFrag, /mix\(\s*3\.40\s*,\s*0\.26\s*,\s*night\s*\)/);
+  assert.match(extractFrag, /mix\(\s*3\.40\s*,\s*0\.98\s*,\s*night\s*\)/);
 
-  // Verify temporal persistence pass reprojects with uPrevViewProj & smooth ~0.85s attack / ~0.20s release
+  // Verify temporal persistence pass gives instant zero-ghost meteor bursts, smooth star damping,
+  // and ~0.80s attack / ~0.20s release on ground to suppress moving car flicker
   const persistFrag = sb.warmupMeshes[2].material.fragmentShader;
   assert.match(persistFrag, /uPrevViewProj/);
   assert.match(persistFrag, /uInvViewProj/);
-  assert.match(persistFrag, /uDt\s*\/\s*0\.85/);
-  assert.match(persistFrag, /uDt\s*\/\s*0\.20/);
+  assert.match(persistFrag, /if\s*\(\s*isSky\s*\)/);
+  assert.match(persistFrag, /isSteadyStar/);
+  assert.match(persistFrag, /0\.55\s*\/\s*0\.80/);
+  assert.match(persistFrag, /0\.55\s*\/\s*0\.20/);
 
   // Verify streak pass applies persistence ramp gating on pass 0
   const streakFrag = sb.warmupMeshes[3].material.fragmentShader;
   assert.match(streakFrag, /uApplyRamp/);
-  assert.match(streakFrag, /smoothstep\(\s*0\.20\s*,\s*1\.0/);
+  assert.match(streakFrag, /smoothstep\(\s*0\.15\s*,\s*0\.55/);
+
+  // Verify curated road streetlamps carry pinpoint filament cores in lights.ts
+  const lightsSrc = readHero('lights.ts');
+  assert.match(lightsSrc, /LAMP_SPRITE_FRAGMENT/);
+  assert.match(lightsSrc, /varying vec3 vCoreColor/);
+  assert.match(lightsSrc, /step\(0\.84,\s*lampHash\)/);
+  assert.match(lightsSrc, /smoothstep\(1400\.,\s*3400\.,\s*dist\)/);
 
   sb.setDepthTexture(null);
   sb.setQualityTier(0);
@@ -115,7 +128,7 @@ test('starburst source, landmark beacons, and campus highlight shaders prevent g
   assert.match(sbSrc, /uViewFromClip/);
   assert.match(sbSrc, /uSceneDepth/);
   assert.match(sbSrc, /uPrevViewProj/);
-  assert.match(sbSrc, /smoothstep\(\s*0\.20\s*,\s*1\.0/);
+  assert.match(sbSrc, /smoothstep\(\s*0\.15\s*,\s*0\.55/);
 
   const landmarksSrc = readHero('landmarks.ts');
   const beaconIdx = landmarksSrc.indexOf('export function buildBeacons');

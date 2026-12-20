@@ -5,9 +5,24 @@ import type { Heightfield } from './heightfield';
 import { LINE, type LineFeature } from './lines-data';
 import { ROAD_WIDTH as WIDTH } from './roads';
 import { rng } from './util';
-import { lightSpriteGeometry, LIGHT_SPRITE_VERTEX, LIGHT_SPRITE_FRAGMENT } from './light-sprites';
+import { lightSpriteGeometry, LIGHT_SPRITE_VERTEX } from './light-sprites';
 
 /* Street lamps along the real road network. */
+
+const LAMP_SPRITE_FRAGMENT = /* glsl */ `
+  varying vec3 vColor;
+  varying vec3 vCoreColor;
+  varying vec2 vLightUv;
+  void main(){
+    float r2 = dot(vLightUv, vLightUv);
+    if (r2 >= 1. || dot(vColor + vCoreColor, vec3(1.)) < .0001) discard;
+    float a = max(exp(-3. * r2) - exp(-3.), 0.);
+    // Crisp pinpoint bulb filament core on select stationary streetlamps: fuels refined HDR starbursts
+    // without inflating overall city bloom or turning distant avenues into clutter.
+    float coreA = max(exp(-7.5 * r2) - exp(-7.5), 0.);
+    gl_FragColor = vec4(vColor * a + vCoreColor * coreA, 1.);
+  }
+`;
 
 /** Points spaced along every road: street lamps, brighter and closer together on the avenues. */
 export function* buildLampsSteps(env: Env, hf: Heightfield, lines: LineFeature[], quality: number) {
@@ -52,6 +67,7 @@ export function* buildLampsSteps(env: Env, hf: Heightfield, lines: LineFeature[]
       ${LIGHT_SPRITE_VERTEX}
       attribute vec3 aTint;
       varying vec3 vColor;
+      varying vec3 vCoreColor;
       void main(){
         vec4 mv = viewMatrix * vec4(aLightPosition, 1.);
         float dist = max(-mv.z,.01);
@@ -71,10 +87,15 @@ export function* buildLampsSteps(env: Env, hf: Heightfield, lines: LineFeature[]
         // the loaded regions share this curve so neither reads brighter at the same range.
         float far = min(1., pow(fade, 1.5) * 7. * smoothstep(.04, .25, s) + s * s);
         vColor = aTint * uCity * mix(tr, 1., .4) * cityLightShimmer(aLightPosition) * 2.2 * near * far * (core*core/(px*px));
+        float lampHash = fract(sin(dot(floor(aLightPosition.xz * 0.25), vec2(127.1, 311.7))) * 43758.5453);
+        float corePick = step(0.84, lampHash);
+        float coreDist = smoothstep(24., 70., dist) * (1. - smoothstep(1400., 3400., dist));
+        float coreStrength = mix(1.55, 2.25, fract(lampHash * 37.0));
+        vCoreColor = aTint * uCity * mix(tr, 1., .25) * corePick * coreDist * coreStrength;
         gl_Position = lightSprite(mv,px);
       }
     `,
-    fragmentShader: LIGHT_SPRITE_FRAGMENT,
+    fragmentShader: LAMP_SPRITE_FRAGMENT,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
@@ -136,6 +157,7 @@ export function lampsFromBuffers(env: Env, buffers: LampsBuffers, fadeStart = -1
       attribute vec3 aTint;
       uniform float uFadeStart;
       varying vec3 vColor;
+      varying vec3 vCoreColor;
       void main(){
         float fadeIn = uFadeStart < -1. ? 1. : smoothstep(0., .45, uTime - uFadeStart);
         vec4 mv = viewMatrix * vec4(aLightPosition, 1.);
@@ -148,10 +170,15 @@ export function lampsFromBuffers(env: Env, buffers: LampsBuffers, fadeStart = -1
         float fade = clamp(s / 1.2, .05, 1.);
         float far = min(1., pow(fade, 1.5) * 7. * smoothstep(.04, .25, s) + s * s);
         vColor = aTint * uCity * fadeIn * mix(tr, 1., .4) * cityLightShimmer(aLightPosition) * 2.2 * near * far * (core*core/(px*px));
+        float lampHash = fract(sin(dot(floor(aLightPosition.xz * 0.25), vec2(127.1, 311.7))) * 43758.5453);
+        float corePick = step(0.84, lampHash);
+        float coreDist = smoothstep(24., 70., dist) * (1. - smoothstep(1400., 3400., dist));
+        float coreStrength = mix(1.55, 2.25, fract(lampHash * 37.0));
+        vCoreColor = aTint * uCity * fadeIn * mix(tr, 1., .25) * corePick * coreDist * coreStrength;
         gl_Position = lightSprite(mv,px);
       }
     `,
-    fragmentShader: LIGHT_SPRITE_FRAGMENT,
+    fragmentShader: LAMP_SPRITE_FRAGMENT,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
