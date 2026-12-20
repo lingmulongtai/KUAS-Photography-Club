@@ -10,8 +10,8 @@ import '../styles/site-tour.css';
 import HeroIntro from './HeroIntro.astro';
 import HeroFramePanel from './HeroFramePanel.astro';
 import { languagePath } from '../lib/i18n';
-interface Props { lang?: 'ja' | 'en'; voxelMode?: boolean; }
-const { lang = 'ja', voxelMode = false } = Astro.props;
+interface Props { lang?: 'ja' | 'en'; }
+const { lang = 'ja' } = Astro.props;
 const en = lang === 'en';
 const local = (href: string) => languagePath(href, lang);
 import { getTrips, pinTripsFrom } from '../lib/trips';
@@ -30,7 +30,7 @@ const kuasGalleryHref =
 <HeroIntro lang={lang} />
 <section class="hero" aria-labelledby="hero-title" data-view="city" data-lang={lang}>
   <HeroFramePanel en={en} />
-  <div class="stage hero-stage" data-demo="hero" data-voxel={voxelMode ? '1' : undefined} data-map-v={MAP_DATA_VERSION || undefined} data-trips={JSON.stringify(pinTrips)}>
+  <div class="stage hero-stage" data-demo="hero" data-map-v={MAP_DATA_VERSION || undefined} data-trips={JSON.stringify(pinTrips)}>
     <picture>
       <source type="image/avif" srcset="/brand/kyoto-preview-640.avif 640w, /brand/kyoto-preview-960.avif 960w, /brand/kyoto-preview-1250.avif 1250w" sizes="100vw" />
       <source type="image/webp" srcset="/brand/kyoto-preview-640.webp 640w, /brand/kyoto-preview-960.webp 960w, /brand/kyoto-preview-1250.webp 1250w" sizes="100vw" />
@@ -98,7 +98,6 @@ const kuasGalleryHref =
       <button type="button" class="spot-return" hidden>{en ? 'Back to view' : '展望へ戻る'}</button>
       <a class="spot-records" hidden>{en ? 'Outing records' : '活動記録'}</a>
       <span class="visually-hidden" role="status" data-place-status></span>
-      <span class="area-status" role="status" data-area-status hidden>{en ? 'Loading the surrounding area…' : '周辺の景色を読み込んでいます…'}</span>
       <button type="button" class="explore-toggle" aria-pressed="false" aria-label={en ? 'Start free explore' : '自由散策を始める'} disabled>
         <img
           class="hero-btn-icon hero-btn-icon--explore"
@@ -214,7 +213,7 @@ const kuasGalleryHref =
           <p class="explore-guide-title">{en ? 'FREE EXPLORE' : '自由散策の操作'}</p>
           <button type="button" class="explore-guide-tour" data-tour-reopen>{en ? 'Replay guide' : '使い方を見る'}</button>
         </div>
-        <p class="explore-touch-hint">{en ? 'Drag with 1 finger to pan, pinch to zoom, twist with 2 fingers to rotate, and drag 2 fingers up/down to tilt. Hold arrows to move and + / − for altitude. ' : '1本指ドラッグで移動、ピンチでズーム、2本指ひねりで回転、2本指の上下で傾き調整。矢印長押しで移動、＋ / −で上下。'}<span class="explore-time-hint">{en ? 'Tap Sky to adjust time and season while viewing the scene.' : '「時間」から景色を見ながら時間・季節を調整できます。'}</span></p>
+        <p class="explore-touch-hint">{en ? 'Drag with 1 finger to pan, pinch to zoom, twist with 2 fingers to rotate, and drag 2 fingers up/down to tilt. ' : '1本指ドラッグで移動、ピンチでズーム、2本指ひねりで回転、2本指の上下で傾き調整。'}<span class="explore-time-hint">{en ? 'Tap Sky · Season to adjust time, weather and season while viewing the scene.' : '「時間・季節」から景色を見ながら時間・天気・季節を調整できます。'}</span></p>
         <dl class="explore-keyboard-hint">
           <div><dt>{en ? 'Left drag' : '左ドラッグ'}</dt><dd>{en ? 'Grab & pan the map' : '地図をつかんで移動'}</dd></div>
           <div><dt>{en ? 'Shift / Ctrl / Right drag' : 'Shift / Ctrl / 右ドラッグ'}</dt><dd>{en ? 'Rotate & tilt around centre' : '画面中央を中心に回転・傾き'}</dd></div>
@@ -228,6 +227,7 @@ const kuasGalleryHref =
     </div>
   </div>
   <p class="scene-finishing" role="status" aria-live="polite">{en ? 'Loading 3D Kyoto scenery…' : '京都の3D風景を読み込んでいます…'}</p>
+  <span class="area-status" role="status" aria-live="polite" data-area-status hidden>{en ? 'Loading the surrounding area…' : '周辺の景色を読み込んでいます…'}</span>
   <p class="context-lost-notice" role="status" aria-live="polite" data-context-lost hidden>{en ? 'Restoring the 3D view…' : '3D表示を復元しています…'}</p>
   <div class="cinema-curtain" data-cinema-curtain aria-hidden="true"></div>
   <aside class="cinema-hud" data-cinema-hud aria-label={en ? 'Cinema tour' : 'おまかせ鑑賞モード'} hidden>
@@ -271,18 +271,6 @@ const kuasGalleryHref =
   </aside>
   <div class="telemetry-rail telemetry-rail--left" data-telemetry-left aria-hidden="true"></div>
   <div class="telemetry-rail telemetry-rail--right" data-telemetry-right aria-hidden="true"></div>
-  <div class="preset-bar" data-preset-bar role="toolbar" aria-label={en ? 'Camera angle and altitude presets' : 'カメラアングルと高度プリセット'} hidden>
-    <div class="preset-group" role="group" aria-label={en ? 'Camera angle' : '視点アングル'}>
-      <button type="button" class="preset-btn" data-angle-preset="top">{en ? 'Top' : '真上から'}</button>
-      <button type="button" class="preset-btn" data-angle-preset="oblique">{en ? 'Oblique' : '斜めから'}</button>
-      <button type="button" class="preset-btn" data-angle-preset="auto" aria-pressed="false">{en ? 'Orbit' : '自動旋回'}</button>
-    </div>
-    <div class="preset-group preset-alt-group" data-alt-presets role="group" aria-label={en ? 'Altitude' : '高度'}>
-      <button type="button" class="preset-btn" data-alt-preset="street">{en ? 'Street' : '街角'}</button>
-      <button type="button" class="preset-btn" data-alt-preset="outlook">{en ? 'Outlook' : '展望'}</button>
-      <button type="button" class="preset-btn" data-alt-preset="aerial">{en ? 'Aerial' : '空撮'}</button>
-    </div>
-  </div>
   <nav class="minimal-dock" data-minimal-dock aria-label={en ? 'Minimal viewer controls' : '鑑賞モードの操作'} hidden>
     <button type="button" class="dock-btn" data-dock-sheet="spot" aria-expanded="false" aria-label={en ? 'Jump to spot' : 'スポットへ移動'} title={en ? 'Jump to spot' : 'スポットへ移動'}>
       <img class="dock-icon" src="/icons/hero/hero-icon-spot-48.webp" srcset="/icons/hero/hero-icon-spot-48.webp 1x, /icons/hero/hero-icon-spot-96.webp 2x" width="22" height="22" alt="" aria-hidden="true" decoding="async" />
@@ -302,21 +290,6 @@ const kuasGalleryHref =
     </button>
   </nav>
   <div class="scrim" aria-hidden="true"></div>
-
-  <div class="explore-touch" role="group" aria-label={en ? 'Move in free explore' : '自由散策の移動操作'} hidden>
-    <div class="explore-directions">
-      <button type="button" data-direction="forward" aria-label={en ? 'Move forward' : '前に移動'}>▲</button>
-      <button type="button" data-direction="left" aria-label={en ? 'Move left' : '左に移動'}>◀</button>
-      <button type="button" data-direction="back" aria-label={en ? 'Move back' : '後ろに移動'}>▼</button>
-      <button type="button" data-direction="right" aria-label={en ? 'Move right' : '右に移動'}>▶</button>
-    </div>
-    <button type="button" class="explore-time" aria-expanded="false" aria-controls="hero-sky-chip" aria-label={en ? 'Adjust time and season' : '時間と季節を調整'}>{en ? 'Sky' : '時間'}</button>
-    <div class="explore-altitude">
-      <button type="button" class="explore-fast" data-direction="fast" aria-label={en ? 'Hold to move faster' : '押している間は移動を加速'}>{en ? 'Faster' : '加速'}</button>
-      <button type="button" data-direction="up" aria-label={en ? 'Move up' : '上昇'}>＋</button>
-      <button type="button" data-direction="down" aria-label={en ? 'Move down' : '下降'}>−</button>
-    </div>
-  </div>
 
   <!-- bird flight controls -->
   <aside class="flight-approach-hud" data-flight-approach aria-label={en ? 'Airliner instruments and approach guidance' : '旅客機計器・着陸誘導'} hidden>
@@ -410,14 +383,8 @@ const kuasGalleryHref =
         {(en ? homeJa.traitsEn : homeJa.traits).map((trait) => <li>{trait}</li>)}
       </ul>
       <div class="ctas">
-        {voxelMode ? (
-          <a class="btn btn--primary" href={local('/')}>{en ? 'Back to realistic map' : '通常マップへ戻る'}<span class="arrow" aria-hidden="true">→</span></a>
-        ) : (
-          <>
-            <a class="btn btn--primary" href={local('/join/')}>{en ? 'Plan a visit' : '見学を申し込む'}<span class="arrow" aria-hidden="true">→</span></a>
-            <a class="btn btn--glass" href="#activity">{en ? 'See our activities' : '活動を見る'}</a>
-          </>
-        )}
+        <a class="btn btn--primary" href={local('/join/')}>{en ? 'Plan a visit' : '見学を申し込む'}<span class="arrow" aria-hidden="true">→</span></a>
+        <a class="btn btn--glass" href="#activity">{en ? 'See our activities' : '活動を見る'}</a>
       </div>
     </div>
 
@@ -765,7 +732,7 @@ const kuasGalleryHref =
   </aside>
 
   <p class="credit">{en ? 'Terrain & aerials: GSI · Buildings: GSI & PLATEAU (MLIT) · Forests: © OpenStreetMap contributors, ESA WorldCover 2021 & JAXA HRLULC · Sky & Weather: Yale BSC5 & JMA · ' : '地形・航空写真：国土地理院　建物：国土地理院・PLATEAU（国土交通省）　森林：© OpenStreetMap contributors・ESA WorldCover 2021・JAXA HRLULC　星空・気象：Yale BSC5・気象庁　'}<a href={local('/map-sources/')}>{en?'Sources':'出典'}</a></p>
-  {!voxelMode && <a class="scroll-cue" href="#intro"><span>{en ? 'About the club' : '写真部の紹介へ'}</span></a>}
+  <a class="scroll-cue" href="#intro"><span>{en ? 'About the club' : '写真部の紹介へ'}</span></a>
 </section>
 
 <style>
@@ -965,18 +932,27 @@ const kuasGalleryHref =
   .is-ready .spot-nav { opacity: 1; }
   .area-status {
     position: absolute;
-    top: calc(100% + 8px);
-    left: 0;
+    z-index: 3;
+    top: calc(var(--header-h) + 108px);
+    left: max(var(--gutter), calc((100% - var(--maxw)) / 2));
     white-space: nowrap;
-    padding: 7px 12px;
-    border: 1.5px solid var(--sketch-stroke);
-    border-radius: var(--sketch-radius-chip);
-    background: var(--sketch-fill);
-    color: var(--sketch-ink);
-    box-shadow: var(--sketch-shadow-sm);
+    padding: 2px 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: rgba(255, 255, 255, 0.94);
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.82), 0 0 2px rgba(0, 0, 0, 0.9);
+    box-shadow: none;
     font-size: 11px;
     font-weight: 600;
+    letter-spacing: 0.02em;
+    pointer-events: none;
   }
+  .area-status[hidden] { display: none; }
+  .no-3d .area-status,
+  .hero.is-cinema .area-status,
+  .hero.is-riding .area-status,
+  .hero.is-minimal .area-status { display: none; }
   .explore-toggle, .ride-toggle, .explore-help, .cinema-toggle {
     position: relative;
     display: inline-flex;
@@ -1037,8 +1013,8 @@ const kuasGalleryHref =
   .explore-guide dl div { display: flex; gap: 7px; }
   .explore-guide dt { font-weight: 700; color: var(--sketch-ink); }
   .explore-guide dd { margin: 0; color: var(--sketch-muted); }
-  .explore-touch, .explore-touch-hint,
-  .explore-touch .explore-time, .explore-time-hint,
+  .explore-touch-hint,
+  .explore-time-hint,
   .sky-close, .season-pills { display: none; }
   .sky-toggle {
     position: absolute;
@@ -1304,33 +1280,6 @@ const kuasGalleryHref =
     .explore-guide-title { margin-bottom: 3px; }
     .explore-keyboard-hint { display: none !important; }
     .explore-touch-hint { display: block; margin: 0; max-width: 360px; color: var(--sketch-muted); font-size: 11px; line-height: 1.45; }
-    .explore-touch:not([hidden]) { position: absolute; z-index: 4; inset: auto 12px 12px; display: flex; justify-content: space-between; align-items: end; pointer-events: none; }
-    .explore-directions { display: grid; grid-template-columns: repeat(3, 44px); gap: 4px; }
-    .explore-directions button:first-child { grid-column: 2; }
-    .explore-directions button:nth-child(2) { grid-column: 1; }
-    .explore-altitude { display: grid; grid-template-columns: repeat(2, 44px); gap: 4px; }
-    .explore-altitude .explore-fast { grid-column: span 2; width: auto; font-size: 12px; }
-    .explore-touch button {
-      position: relative;
-      width: 44px;
-      height: 44px;
-      padding: 0;
-      border: 1.5px solid var(--sketch-stroke);
-      border-radius: 14px 10px 13px 11px / 11px 13px 10px 14px;
-      background: var(--sketch-fill);
-      color: var(--sketch-ink);
-      box-shadow: var(--sketch-shadow-sm);
-      font: 700 17px/1 var(--body);
-      touch-action: none;
-      user-select: none;
-      -webkit-user-select: none;
-      pointer-events: auto;
-    }
-    .explore-touch button.is-held { background: var(--sketch-active-bg); border-color: var(--sketch-accent); color: var(--sketch-accent); }
-    .explore-touch button:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
-  }
-  @media (pointer: coarse) and (min-width: 901px) {
-    .explore-touch:not([hidden]) { justify-content: flex-start; gap: 24px; }
   }
   .no-3d .views, .no-3d .spot-nav { display: none; }
   .no-3d .time-control, .no-3d .season-picker, .no-3d .season-pills { display: none; }
@@ -1530,9 +1479,7 @@ const kuasGalleryHref =
   .hero.is-riding .spot-nav,
   .hero.is-riding .campus-card,
   .hero.is-riding .spot-card,
-  .hero.is-riding .explore-touch,
   .hero.is-riding .explore-guide,
-  .hero.is-riding .preset-bar,
   .hero.is-riding .minimal-dock,
   .hero.is-riding .hint,
   .hero.is-riding .hint-note {
@@ -1559,7 +1506,6 @@ const kuasGalleryHref =
   .hero.is-cinema .labels,
   .hero.is-cinema .campus-card,
   .hero.is-cinema .spot-card,
-  .hero.is-cinema .explore-touch,
   .hero.is-cinema .explore-guide {
     display: none;
   }
@@ -1631,48 +1577,6 @@ const kuasGalleryHref =
   .hero.is-exploring .telemetry-rail:not(:empty),
   .hero.is-cinema .telemetry-rail:not(:empty),
   .hero.is-riding .telemetry-rail:not(:empty) { display: block; }
-  .preset-bar {
-    position: absolute;
-    z-index: 5;
-    left: 50%;
-    bottom: max(72px, env(safe-area-inset-bottom, 0px) + 64px);
-    transform: translateX(-50%);
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 8px;
-    max-width: calc(100vw - 24px);
-  }
-  .preset-bar[hidden], .preset-alt-group[hidden] { display: none; }
-  .preset-group {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    padding: 4px;
-    border-radius: var(--sketch-radius-pill);
-    border: 1.5px solid var(--sketch-stroke);
-    background: var(--sketch-fill);
-    box-shadow: var(--sketch-shadow-sm);
-  }
-  .preset-btn {
-    position: relative;
-    z-index: 1;
-    appearance: none;
-    min-height: 28px;
-    padding: 0 10px;
-    border: 1.5px solid transparent;
-    border-radius: var(--sketch-radius-chip);
-    background: transparent;
-    color: var(--sketch-ink);
-    font: 600 11px/1 var(--body);
-    cursor: pointer;
-    white-space: nowrap;
-    transition: background-color 0.16s, border-color 0.16s, color 0.16s;
-  }
-  .preset-btn:hover { background: var(--sketch-fill-hover); color: var(--sketch-accent); }
-  .preset-btn[aria-pressed='true'] { background: var(--sketch-active-bg); border-color: var(--sketch-accent); color: var(--sketch-accent); font-weight: 700; }
-  .preset-btn:focus-visible { outline: 2px solid var(--sketch-accent); outline-offset: 2px; }
   .minimal-dock {
     position: absolute;
     z-index: 5;
@@ -2750,7 +2654,6 @@ const kuasGalleryHref =
       top: max(58px, env(safe-area-inset-top, 0px) + 54px);
       bottom: auto;
     }
-    .hero.is-exploring .preset-bar { bottom: max(152px, env(safe-area-inset-bottom, 0px) + 146px); }
     .cinema-hud {
       border-radius: 18px;
       flex-wrap: wrap;
@@ -2799,30 +2702,16 @@ const kuasGalleryHref =
       grid-template-rows: max(300px, 100svh) auto;
       grid-template-rows: max(300px, 100dvh) auto;
     }
-    .is-exploring .hero-inner { margin-top: 0; padding-top: 20px; }
-    .is-exploring .explore-touch:not([hidden]) {
-      grid-row: 1;
-      grid-column: 1;
-      position: relative;
-      inset: auto;
-      align-self: end;
-      gap: 4px;
-      padding: 0 max(8px, env(safe-area-inset-right, 0px))
-        max(10px, env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
+    .hero.is-exploring .hero-inner { display: contents; }
+    .area-status {
+      top: var(--minimap-mobile-top, calc(var(--header-h) + 98px));
+      left: auto;
+      right: max(12px, var(--gutter));
+      max-width: min(210px, calc(100vw - 196px));
+      white-space: normal;
+      text-align: right;
+      line-height: 1.35;
     }
-    .is-exploring .explore-touch .explore-time {
-      display: inline-grid;
-      place-items: center;
-      flex: 0 0 auto;
-      width: auto;
-      min-width: 58px;
-      padding: 0 12px;
-      font-size: 12px;
-      border-color: var(--sketch-accent);
-      color: var(--sketch-accent);
-      touch-action: manipulation;
-    }
-    .hero.is-exploring.is-sky-open .explore-touch { display: none; }
 
     .sky-toggle {
       position: absolute;
@@ -2833,8 +2722,18 @@ const kuasGalleryHref =
       padding: 4px 10px;
     }
     .sky-toggle-label { font-size: 11px; }
-    .hero.is-exploring .sky-toggle,
-    .hero.is-sky-open .sky-toggle { display: none; }
+    .hero.is-exploring:not(.is-minimal):not(.is-sky-open) .sky-toggle {
+      display: inline-flex;
+      position: absolute;
+      right: max(12px, env(safe-area-inset-right, 0px));
+      bottom: max(14px, env(safe-area-inset-bottom, 0px) + 10px);
+      min-height: 40px;
+      padding: 6px 11px;
+      margin: 0;
+      z-index: 6;
+    }
+    .hero.is-sky-open .sky-toggle,
+    .hero.is-minimal .sky-toggle { display: none; }
 
     .scrim {
       grid-row: 1;
@@ -3249,7 +3148,7 @@ const kuasGalleryHref =
       height: 6px;
     }
 
-    .hero:not(.is-flying):not(.is-riding) .sky-toggle {
+    .hero:not(.is-exploring):not(.is-flying):not(.is-riding) .sky-toggle {
       grid-column: 2;
       grid-row: 1;
       position: relative;
@@ -3315,7 +3214,7 @@ const kuasGalleryHref =
       gap: 5px;
     }
 
-    .hero:not(.is-flying):not(.is-riding) .sky-toggle {
+    .hero:not(.is-exploring):not(.is-flying):not(.is-riding) .sky-toggle {
       padding: 6px 8px;
       gap: 3.5px;
     }
@@ -3347,7 +3246,7 @@ const kuasGalleryHref =
       font-size: 9.5px;
     }
 
-    .hero:not(.is-flying):not(.is-riding) .sky-toggle {
+    .hero:not(.is-exploring):not(.is-flying):not(.is-riding) .sky-toggle {
       padding: 6px 7px;
       gap: 3px;
     }
@@ -3399,7 +3298,7 @@ const kuasGalleryHref =
     position: absolute;
     z-index: 5;
     right: max(var(--gutter), calc((100% - var(--maxw)) / 2));
-    bottom: max(22px, env(safe-area-inset-bottom, 0px) + 16px);
+    bottom: var(--flight-hud-bottom, max(44px, env(safe-area-inset-bottom, 0px) + 40px));
     display: inline-flex;
     flex-wrap: wrap;
     align-items: center;
@@ -3596,7 +3495,7 @@ const kuasGalleryHref =
     position: absolute;
     z-index: 5;
     left: 50%;
-    bottom: calc(max(22px, env(safe-area-inset-bottom, 0px) + 16px) + 56px);
+    bottom: calc(var(--flight-hud-bottom, max(44px, env(safe-area-inset-bottom, 0px) + 40px)) + var(--flight-hud-h, 48px) + 12px);
     transform: translateX(-50%) rotate(var(--sketch-tilt));
     padding: 5px 12px;
     border: 1.5px solid var(--sketch-stroke);
@@ -3614,7 +3513,7 @@ const kuasGalleryHref =
     position: absolute;
     z-index: 6;
     left: 50%;
-    bottom: calc(max(22px, env(safe-area-inset-bottom, 0px) + 16px) + 64px);
+    bottom: calc(var(--flight-hud-bottom, max(44px, env(safe-area-inset-bottom, 0px) + 40px)) + var(--flight-hud-h, 48px) + 18px);
     transform: translateX(-50%) rotate(var(--sketch-tilt));
     display: flex;
     flex-direction: column;
@@ -3721,9 +3620,7 @@ const kuasGalleryHref =
   .hero.is-flying .scroll-cue,
   .hero.is-flying .campus-card,
   .hero.is-flying .spot-card,
-  .hero.is-flying .explore-touch,
   .hero.is-flying .explore-guide,
-  .hero.is-flying .preset-bar,
   .hero.is-flying .spacemouse-toggle,
   .hero.is-flying .spacemouse-panel,
   .hero.is-flying .hint,
@@ -3734,11 +3631,11 @@ const kuasGalleryHref =
     z-index: 6;
   }
   .hero.is-flying .sky-toggle {
-    bottom: calc(max(22px, env(safe-area-inset-bottom, 0px) + 16px) + 54px);
+    bottom: calc(var(--flight-hud-bottom, max(44px, env(safe-area-inset-bottom, 0px) + 40px)) + var(--flight-hud-h, 48px) + 10px);
     z-index: 6;
   }
   .hero.is-flying.is-sky-open .sky-chip {
-    bottom: calc(max(22px, env(safe-area-inset-bottom, 0px) + 16px) + 100px);
+    bottom: calc(var(--flight-hud-bottom, max(44px, env(safe-area-inset-bottom, 0px) + 40px)) + var(--flight-hud-h, 48px) + 56px);
     max-height: calc(100svh - 190px);
     overflow-y: auto;
   }
@@ -3848,7 +3745,7 @@ const kuasGalleryHref =
     position: absolute;
     z-index: 4;
     left: max(30px, var(--gutter));
-    bottom: 24px;
+    bottom: var(--minimap-bottom, 42px);
     display: flex;
     flex-direction: column;
     align-items: flex-start;
@@ -3954,8 +3851,8 @@ const kuasGalleryHref =
   }
 
   @media (pointer: coarse) and (min-width: 901px) {
-    .hero-minimap {
-      bottom: 168px;
+    .hero.is-flying .hero-minimap {
+      bottom: 132px;
     }
   }
 

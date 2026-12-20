@@ -577,9 +577,10 @@ test('voxelizeParts preserves exterior trim & roofs over backing walls and Kameo
   osakaGeo.dispose();
   osakaMesh.material.dispose();
 
-  // 4. Verify scene.ts wires landmark overlap fixes cleanly without static voxel imports
+  // 4. Verify scene.ts integrates voxel world #1-#6 directly while keeping airliner & eagle realistic
   const sceneSrc = readFileSync(new URL('../src/scripts/hero/scene.ts', import.meta.url), 'utf8');
-  assert.ok(!/from\s+['"]\.\/voxel\//.test(sceneSrc), 'scene.ts must never statically import voxel modules');
+  assert.ok(sceneSrc.includes("from './voxel/voxel-world'"), 'scene.ts integrates voxel world runtime directly for production /');
+  assert.ok(!sceneSrc.includes('buildAirlinerRig'), 'airliner #7 must stay realistic in scene.ts');
   assert.ok(sceneSrc.includes('inHeianCompound'), 'scene.ts excludes Heian compound corridor overlaps');
   assert.ok(sceneSrc.includes('inKyotoStationStrayBox'), 'scene.ts excludes stray Kyoto Station boxes');
   assert.ok(sceneSrc.includes('polyOverlapsFn'), 'scene.ts checks polygon vertices & midpoints against sacred/catalog footprints');

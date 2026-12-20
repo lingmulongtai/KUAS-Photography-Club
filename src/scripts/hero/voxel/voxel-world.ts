@@ -36,11 +36,11 @@ import {
 } from './voxel-landmarks.ts';
 import { buildVoxelSacredLodSteps } from './voxel-sacred.ts';
 import { buildVoxelCarsSteps, buildVoxelRailways } from './voxel-vehicles.ts';
-import { buildVoxelAirlinerRig, buildVoxelBirdRig } from './voxel-aircraft.ts';
 
 /**
- * Single dynamic-import runtime facade for the `/voxel/` prototype world.
- * Production `/` never imports this module, keeping production bundles and visuals 100% untouched.
+ * Integrated MagicaVoxel-inspired 3D Kyoto/Kansai world builder (#1-#6: terrain, buildings,
+ * forests, landmarks/sacred/campus/station, 3D roads/street-props/nocturnal GI, bridges/vehicles/rail).
+ * Airliner (#7), water (#8), eagle+flock (#9), and sky/clouds/starbursts (#10) remain realistic.
  */
 export function createVoxelWorldRuntime() {
   const lights = new VoxelLightRig();
@@ -225,14 +225,6 @@ export function createVoxelWorldRuntime() {
       trackBox?: Box,
     ) {
       return buildVoxelRailways(env, lights, ground, routes, katsuraModeled, network, trackBox);
-    },
-
-    buildBirdRig(env: Env) {
-      return buildVoxelBirdRig(env, lights);
-    },
-
-    buildAirlinerRig(env: Env) {
-      return buildVoxelAirlinerRig(env, lights);
     },
 
     /**

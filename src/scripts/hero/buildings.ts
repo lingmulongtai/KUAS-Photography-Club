@@ -593,13 +593,14 @@ export const BUILDING_FS = /* glsl */ `
 
     albedo *= voxShade;
 
-    // the campus, when it is in focus: clean white facades, a teal line along the roofs, teal windows at night
+    // the campus, when it is in focus: clean white facades and a gentle distant teal accent (fades out once close-up detailed campus is active)
     if (campus > 0.){
-      albedo = mix(albedo, vec3(.62, .66, .66), campus * .55);
+      float campusFar = campus * clamp(1.0 - uCampusDetail, 0.0, 1.0);
+      albedo = mix(albedo, vec3(.62, .66, .66), campusFar * .55);
       float roofline = smoothstep(H - 1.2, H - .2, vWall.y) * (roof ? 0. : 1.);
       vec3 teal = vec3(.39, .86, .9);
-      emit += teal * roofline * campus * (1.2 + 2. * uCity);
-      emit += teal * .25 * campus * (roof ? .4 : 1.) * (.4 + uCity);
+      emit += teal * roofline * campusFar * (0.18 + 0.16 * uCity);
+      emit += teal * .07 * campusFar * (roof ? .4 : 1.) * (.4 + uCity);
     }
 
     vec3 col = shade(seasonalSurface(albedo,n,vWorld), n, vWorld, sh) + specRefl;

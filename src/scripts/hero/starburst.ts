@@ -22,10 +22,10 @@ export const STARBURST_AXES_6: readonly { angleDeg: number; weight: number }[] =
 
 /** Quality tier parameters for half-res Kawase night-light streaks & full-res analytical sunstar. */
 export function starburstTierConfig(tier: number) {
-  if (tier <= 0) return { axes: STARBURST_AXES_6, passes: 2, maxWidth: 360, scale: 0.34 };
-  if (tier === 1) return { axes: STARBURST_AXES_6, passes: 3, maxWidth: 480, scale: 0.42 };
-  if (tier === 2) return { axes: STARBURST_AXES_8, passes: 3, maxWidth: 640, scale: 0.46 };
-  return { axes: STARBURST_AXES_8, passes: 3, maxWidth: 768, scale: 0.50 };
+  if (tier <= 0) return { axes: STARBURST_AXES_6, passes: 3, maxWidth: 540, scale: 0.44 };
+  if (tier === 1) return { axes: STARBURST_AXES_6, passes: 3, maxWidth: 680, scale: 0.50 };
+  if (tier === 2) return { axes: STARBURST_AXES_8, passes: 3, maxWidth: 840, scale: 0.56 };
+  return { axes: STARBURST_AXES_8, passes: 3, maxWidth: 960, scale: 0.62 };
 }
 
 /** Project sun direction into screen UV `[0..1]` (allows slight off-screen margin for incoming rays). */
@@ -116,6 +116,18 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
   let enabled = true;
 
   const extractTarget = createHalfFloatTarget(1, 1);
+  const histA = createHalfFloatTarget(1, 1);
+  const histB = createHalfFloatTarget(1, 1);
+  let histRead = histA;
+  let histWrite = histB;
+  let historyValid = false;
+  const prevViewProj = new THREE.Matrix4();
+  const curViewProj = new THREE.Matrix4();
+  const curInvViewProj = new THREE.Matrix4();
+  const prevCamPos = new THREE.Vector3();
+  const moonDirView = new THREE.Vector3(0, -1, 0);
+  let lastRenderMs = 0;
+
   const pingTarget = createHalfFloatTarget(1, 1);
   const pongTarget = createHalfFloatTarget(1, 1);
   const accumTarget = createHalfFloatTarget(1, 1);
@@ -218,12 +230,18 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
   });
   sunProbeMat.customProgramCacheKey = () => 'starburst-sun-probe';
 
-  // Half-res pinpoint HDR bright-pass with dual-ring local-peak gate:
-  // isolates true point lights (streetlamps, headlights, bridge lanterns, Kyoto Tower beacons)
-  // while rejecting broad apartment windows, dense horizon haze, and daytime clouds/walls.
+  // Half-res pinpoint HDR bright-pass with separate sky (stars/meteors) & ground (city/streetlamps) gates:
+  // - Sky (`depth >= 0.99999`): exact `uMoonDirView` disc mask, generous star/meteor threshold (0.48),
+  //   and orthogonal-min gate that passes both pinpoint stars and 1D shooting-star streaks at any angle.
+  // - Ground (`depth < 0.99999`): 2nd-brightest cardinal gate + threshold (0.98) + distance fade
+  //   isolating curated streetlamps, voxel lanterns, bridges, and Kyoto Tower while rejecting broad windows.
   const extractMat = new THREE.ShaderMaterial({
     uniforms: {
       tScene: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
+      uSceneDepth: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
+      uUseDepth: { value: false },
+      uViewFromClip: { value: new THREE.Matrix4() },
+      uMoonDirView: { value: moonDirView },
       uTexel: { value: new THREE.Vector2(1, 1) },
       uSpan: { value: 2.0 },
       uCity: env.uCity,
@@ -235,6 +253,10 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
     vertexShader: FULLSCREEN_VS,
     fragmentShader: /* glsl */ `
       uniform sampler2D tScene;
+      uniform sampler2D uSceneDepth;
+      uniform bool uUseDepth;
+      uniform mat4 uViewFromClip;
+      uniform vec3 uMoonDirView;
       uniform vec2 uTexel;
       uniform float uSpan;
       uniform float uCity;
@@ -254,6 +276,10 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
         return dot(c, vec3(0.2126, 0.7152, 0.0722));
       }
 
+      float sampleMetric(vec3 c) {
+        return mix(luma(c), max(c.r, max(c.g, c.b)), 0.35);
+      }
+
       void main() {
         // Mask out the solar disc itself when the analytical full-res sunstar is active
         // so Kawase streaks never create ghost double-rays behind the crisp f/16 sunstar.
@@ -265,65 +291,95 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
           }
         }
 
-        // Tight center-weighted sample (single half-res texel, preserving 1px streetlamps without dilating wide windows)
-        vec2 o = uTexel * 0.5;
+        float depth = uUseDepth ? textureLod(uSceneDepth, vUv, 0.0).r : 0.5;
+        bool isSky = uUseDepth && depth >= 0.99999;
+
+        // Exact angular Moon-disc rejection on sky pixels (~1.5 deg cone > Moon 0.66 deg radius)
+        // so the Moon never gets a fake cross while stars and shooting stars stay unattenuated.
+        if (isSky) {
+          vec4 vp = uViewFromClip * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
+          vec3 viewDir = normalize(vp.xyz / max(abs(vp.w), 1e-6));
+          if (dot(viewDir, uMoonDirView) > 0.99966) {
+            gl_FragColor = vec4(0.0);
+            return;
+          }
+        }
+
+        // Full-footprint pinpoint-preserving 5-tap sample: eliminates sub-pixel gaps between
+        // half-res texels so 1-2px stars, meteors, and streetlamps stay steady without beat flicker.
+        vec2 o = uTexel * clamp(uSpan * 0.36, 0.40, 1.05);
         vec3 cCenter = safeSample(vUv);
         vec3 c0 = safeSample(vUv + vec2(-o.x, -o.y));
         vec3 c1 = safeSample(vUv + vec2( o.x, -o.y));
         vec3 c2 = safeSample(vUv + vec2(-o.x,  o.y));
         vec3 c3 = safeSample(vUv + vec2( o.x,  o.y));
-
+        vec3 cAvg = 0.25 * (c0 + c1 + c2 + c3);
         vec3 cMax = max(cCenter, max(max(c0, c1), max(c2, c3)));
-        vec3 peakCol = mix(cCenter, cMax, 0.65);
-        float peakLum = luma(peakCol);
-        float peakChan = max(peakCol.r, max(peakCol.g, peakCol.b));
-        // Red aviation beacons & taillights have modest luma despite vivid HDR red peaks
-        float metric = mix(peakLum, peakChan, 0.35);
+
+        vec3 peakCol = isSky
+          ? (0.35 * cCenter + 0.50 * cMax + 0.15 * cAvg)
+          : (0.45 * cCenter + 0.35 * cMax + 0.20 * cAvg);
+        float metric = sampleMetric(peakCol);
 
         float night = smoothstep(0.08, 0.55, uCity);
-        // Night threshold 0.56 cleanly captures streetlamps (0.55..1.10 HDR), car headlights (0.65..1.40),
-        // bridge lanterns, and Kyoto Tower beacons (3.0), while the 2nd-max neighbor gate below rejects
-        // wide lit building windows & packed horizon bands.
-        float thresh = mix(3.40, 0.56, night);
+        // Sky (stars & shooting stars): 0.26 night threshold captures both 1st/2nd-mag stars and meteors cleanly.
+        // Ground (city lights & streetlamps): 0.98 stays above ordinary building windows (<= 0.94 HDR)
+        // while cleanly capturing curated road streetlamps, voxel lanterns, bridges, and Kyoto Tower.
+        float thresh = isSky ? mix(3.40, 0.26, night) : mix(3.40, 0.98, night);
         float excess = max(0.0, metric - thresh);
         if (excess <= 1e-4) {
           gl_FragColor = vec4(0.0);
           return;
         }
 
-        // Exact 2nd-brightest of 4 cardinal neighbors at +/-4.5 screen px:
-        // - Inside/edge/corner of any wide close-up building window has >=2 bright cardinal neighbors -> rejected!
-        // - Dense uniform distant horizon glow has >=2 bright horizontal neighbors -> rejected!
-        // - Isolated 1..5 px point light (streetlamp, headlight, lantern, beacon) is dark on >=3 sides -> passes!
         vec2 r1 = uTexel * 4.5;
-        float n0 = luma(safeSample(vUv + vec2( r1.x,  0.0)));
-        float n1 = luma(safeSample(vUv + vec2(-r1.x,  0.0)));
-        float n2 = luma(safeSample(vUv + vec2( 0.0,  r1.y)));
-        float n3 = luma(safeSample(vUv + vec2( 0.0, -r1.y)));
+        float n0 = sampleMetric(safeSample(vUv + vec2( r1.x,  0.0)));
+        float n1 = sampleMetric(safeSample(vUv + vec2(-r1.x,  0.0)));
+        float n2 = sampleMetric(safeSample(vUv + vec2( 0.0,  r1.y)));
+        float n3 = sampleMetric(safeSample(vUv + vec2( 0.0, -r1.y)));
         float lo01 = min(n0, n1), hi01 = max(n0, n1);
         float lo23 = min(n2, n3), hi23 = max(n2, n3);
         float secondMax = max(min(hi01, hi23), max(lo01, lo23));
 
         vec2 r2 = uTexel * 9.5;
         float outerLum = 0.25 * (
-          luma(safeSample(vUv + vec2( r2.x,  r2.y * 0.5))) +
-          luma(safeSample(vUv + vec2(-r2.x,  r2.y * 0.5))) +
-          luma(safeSample(vUv + vec2( r2.x, -r2.y * 0.5))) +
-          luma(safeSample(vUv + vec2(-r2.x, -r2.y * 0.5)))
+          sampleMetric(safeSample(vUv + vec2( r2.x,  r2.y * 0.5))) +
+          sampleMetric(safeSample(vUv + vec2(-r2.x,  r2.y * 0.5))) +
+          sampleMetric(safeSample(vUv + vec2( r2.x, -r2.y * 0.5))) +
+          sampleMetric(safeSample(vUv + vec2(-r2.x, -r2.y * 0.5)))
         );
 
-        float pointContrast = max(0.0, metric - secondMax * mix(1.05, 1.16, night) - 0.12);
-        float fieldContrast = max(0.0, metric - outerLum * mix(1.0, 1.25, night) - 0.08);
-        float pinpointGate = smoothstep(0.08, 0.42, pointContrast) * smoothstep(0.08, 0.45, fieldContrast);
-        // Ultra-intense point beacons/headlights (> 2.0 HDR) still sparkle strongly even in bright areas
-        float hotCore = smoothstep(1.9, 3.4, metric) * smoothstep(0.06, 0.35, metric - outerLum * 1.15);
-        float gate = max(pinpointGate, hotCore);
+        float gate;
+        float distFade = 1.0;
+        if (isSky) {
+          // Orthogonal-min check: at least one axis perpendicular to a star or 1D shooting-star streak
+          // is dark night sky, while broad 2D clouds / bright twilight gradients stay bright on both axes.
+          float orthoMin = min(hi01, hi23);
+          float skyContrast = max(0.0, metric - orthoMin * 1.15 - 0.07);
+          float skyField = max(0.0, metric - outerLum * 1.18 - 0.05);
+          gate = smoothstep(0.05, 0.30, skyContrast) * smoothstep(0.05, 0.32, skyField);
+          distFade = 1.0;
+        } else {
+          // Exact 2nd-brightest of 4 cardinal neighbors rejects wide windows & dense horizon glow
+          // while passing isolated streetlamps, lanterns, and landmark beacons.
+          float pointContrast = max(0.0, metric - secondMax * mix(1.06, 1.18, night) - 0.11);
+          float fieldContrast = max(0.0, metric - outerLum * mix(1.04, 1.24, night) - 0.08);
+          float pinpointGate = smoothstep(0.06, 0.38, pointContrast) * smoothstep(0.06, 0.40, fieldContrast);
+          float hotIso = smoothstep(0.06, 0.34, metric - secondMax * 1.16 - 0.10);
+          float hotCore = smoothstep(1.9, 3.4, metric) * hotIso * smoothstep(0.06, 0.34, metric - outerLum * 1.16);
+          gate = max(pinpointGate, hotCore);
+          if (uUseDepth) {
+            vec4 viewPos = uViewFromClip * vec4(vUv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+            float eyeDist = length(viewPos.xyz) / max(abs(viewPos.w), 1e-6);
+            distFade = (1.0 - smoothstep(2600.0, 6200.0, eyeDist)) * mix(0.68, 1.0, smoothstep(10.0, 40.0, eyeDist));
+          }
+        }
 
-        float soft = excess / (excess + mix(1.4, 0.42, night));
-        float gain = mix(0.42, 1.38, night);
-        vec3 normHue = peakCol / max(peakLum, 1e-4);
-        float energy = min(excess, 4.5) * soft * gate * gain;
-        gl_FragColor = vec4(normHue * energy, 1.0);
+        float soft = excess / (excess + mix(1.4, isSky ? 0.55 : 0.38, night));
+        float gain = isSky ? mix(0.45, 1.50, night) : mix(0.42, 1.52, night);
+        vec3 normHue = peakCol / max(metric, 1e-4);
+        float energy = min(excess, 4.5) * soft * gate * distFade * gain;
+        gl_FragColor = vec4(normHue * energy, isSky ? 1.0 : 0.0);
       }
     `,
     depthTest: false,
@@ -331,16 +387,146 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
   });
   extractMat.customProgramCacheKey = () => 'starburst-extract';
 
+  // Camera-reprojected temporal persistence pass with 3-band alpha encoding:
+  // - Ground (0.00..0.55): smooth ~0.80s build-up so stationary streetlamps/beacons reach full streak ramp (0.55)
+  //   while fast-moving car headlights stay below 0.15 and produce zero flicker.
+  // - Fast sky meteor (0.60..0.68): instant full streak ramp on arrival + immediate zero-ghost cutoff behind head.
+  // - Steady sky star (0.85..1.00): smooth EMA scintillation damping + anti-flicker bridge across brief twinkle dips.
+  const persistMat = new THREE.ShaderMaterial({
+    uniforms: {
+      tCur: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
+      tPrevHist: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
+      uSceneDepth: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
+      uUseDepth: { value: false },
+      uHistoryValid: { value: false },
+      uPrevViewProj: { value: new THREE.Matrix4() },
+      uInvViewProj: { value: new THREE.Matrix4() },
+      uHistTexel: { value: new THREE.Vector2(1, 1) },
+      uDt: { value: 0.016 },
+    },
+    vertexShader: FULLSCREEN_VS,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tCur;
+      uniform sampler2D tPrevHist;
+      uniform sampler2D uSceneDepth;
+      uniform bool uUseDepth;
+      uniform bool uHistoryValid;
+      uniform mat4 uPrevViewProj;
+      uniform mat4 uInvViewProj;
+      uniform vec2 uHistTexel;
+      uniform float uDt;
+      varying vec2 vUv;
+
+      float luma(vec3 c) {
+        return dot(c, vec3(0.2126, 0.7152, 0.0722));
+      }
+
+      vec3 safeCur(vec2 uv) {
+        vec3 c = textureLod(tCur, clamp(uv, vec2(0.0005), vec2(0.9995)), 0.0).rgb;
+        bool ok = c.r < 1e20 && c.g < 1e20 && c.b < 1e20 && c.r >= 0.0 && c.g >= 0.0 && c.b >= 0.0 && !any(isnan(c));
+        return ok ? min(c, vec3(12.0)) : vec3(0.0);
+      }
+
+      vec4 safePrev(vec2 uv) {
+        vec4 s = textureLod(tPrevHist, clamp(uv, vec2(0.0005), vec2(0.9995)), 0.0);
+        bool ok = s.r < 1e20 && s.g < 1e20 && s.b < 1e20 && s.a < 1e20
+               && s.r >= 0.0 && s.g >= 0.0 && s.b >= 0.0 && s.a >= 0.0
+               && !any(isnan(s));
+        return ok ? vec4(min(s.rgb, vec3(12.0)), clamp(s.a, 0.0, 1.0)) : vec4(0.0);
+      }
+
+      void main() {
+        vec3 curRgb = safeCur(vUv);
+        float curLuma = luma(curRgb);
+        float depth = uUseDepth ? textureLod(uSceneDepth, vUv, 0.0).r : 0.9999;
+        bool isSky = uUseDepth && depth >= 0.99999;
+
+        vec3 prevRgb = vec3(0.0);
+        float prevP = 0.0;
+
+        if (uHistoryValid) {
+          float safeDepth = min(depth, 0.999999);
+          vec4 ndc = vec4(vUv * 2.0 - 1.0, safeDepth * 2.0 - 1.0, 1.0);
+          vec4 prevClip = uPrevViewProj * (uInvViewProj * ndc);
+          vec2 prevUv = prevClip.w > 1e-5 ? (prevClip.xy / prevClip.w) * 0.5 + 0.5 : vec2(-2.0);
+
+          if (prevUv.x >= 0.002 && prevUv.x <= 0.998 && prevUv.y >= 0.002 && prevUv.y <= 0.998) {
+            vec4 prev = safePrev(prevUv);
+            prevRgb = prev.rgb;
+            prevP = prev.a;
+
+            // Tiny 1-texel cross check when lit so sub-pixel camera jitter never drops stationary stars/lamps,
+            // slightly damped on ground so moving cars cannot surf their own history across adjacent texels.
+            if (curLuma > 0.002) {
+              vec4 nE = safePrev(prevUv + vec2( uHistTexel.x, 0.0));
+              vec4 nW = safePrev(prevUv + vec2(-uHistTexel.x, 0.0));
+              vec4 nN = safePrev(prevUv + vec2(0.0,  uHistTexel.y));
+              vec4 nS = safePrev(prevUv + vec2(0.0, -uHistTexel.y));
+              vec4 bestN = nE;
+              if (nW.a > bestN.a) bestN = nW;
+              if (nN.a > bestN.a) bestN = nN;
+              if (nS.a > bestN.a) bestN = nS;
+              float crossScale = isSky ? 0.88 : 0.80;
+              float crossP = bestN.a * crossScale;
+              if (crossP > prevP) {
+                prevP = crossP;
+                prevRgb = bestN.rgb;
+              }
+            }
+          }
+        }
+
+        float p;
+        vec3 smoothRgb;
+        if (isSky) {
+          if (curLuma > 0.002) {
+            float prevLuma = luma(prevRgb);
+            // Brand-new sky pixel (shooting-star head) starts at p = 0.60 (instant full starburst!);
+            // stationary stars that stay at the reprojected pixel climb smoothly toward p = 1.0 over ~0.35s.
+            bool meteorBurst = prevP < 0.56 || curLuma > prevLuma * 1.45 + 0.08;
+            if (meteorBurst) {
+              p = 0.60;
+              smoothRgb = curRgb;
+            } else {
+              p = min(1.0, max(prevP, 0.60) + uDt / 0.85);
+              smoothRgb = mix(prevRgb, curRgb, 1.0 - exp(-uDt * 4.5));
+            }
+          } else {
+            // Only steady stationary stars (prevP >= 0.72) bridge brief 1-2 frame twinkle dips;
+            // fast-moving shooting stars (prevP ~ 0.60) cut off immediately so zero ghost beads trail behind them!
+            float isSteadyStar = smoothstep(0.68, 0.86, prevP);
+            smoothRgb = prevRgb * exp(-uDt * 9.0) * isSteadyStar;
+            p = luma(smoothRgb) > 0.002 ? max(0.72, prevP - uDt * 0.25) : 0.0;
+          }
+        } else {
+          if (curLuma > 0.003) {
+            p = min(0.55, prevP + uDt * (0.55 / 0.80));
+            smoothRgb = prevP > 0.04 ? mix(prevRgb, curRgb, 1.0 - exp(-uDt * 4.2)) : curRgb;
+          } else {
+            p = max(0.0, prevP - uDt * (0.55 / 0.20));
+            smoothRgb = prevRgb * exp(-uDt * 14.0);
+          }
+        }
+
+        gl_FragColor = vec4(clamp(smoothRgb, 0.0, 12.0), clamp(p, 0.0, 1.0));
+      }
+    `,
+    depthTest: false,
+    depthWrite: false,
+  });
+  persistMat.customProgramCacheKey = () => 'starburst-persist';
+
   // Exact base-3 max-convolution Kawase directional streak filter (strides [1, 3, 9], weights b^s and b^(2s)).
-  // Produces exact monotonic exponential needles P * b^|d| across +/-26 half-res px (+/-52 full-res px)
-  // with ZERO multi-pass dilution of single lamps and ZERO white fog pileup over dense skylines!
+  // Pass 0 gates input energy by smoothstep(0.15, 0.55, input.a) so moving car headlights produce zero flicker
+  // while steady ground lamps (0.55), shooting stars (0.60), and steady stars (0.85..1.0) shine at full strength.
   const streakMat = new THREE.ShaderMaterial({
     uniforms: {
       tInput: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
       uDirStep: { value: new THREE.Vector2(0, 0) },
-      uW1: { value: 0.885 },
-      uW2: { value: 0.783 },
+      uW1: { value: 0.85 },
+      uW2: { value: 0.7225 },
       uPassIndex: { value: 0 },
+      uApplyRamp: { value: 0 },
     },
     vertexShader: FULLSCREEN_VS,
     fragmentShader: /* glsl */ `
@@ -349,19 +535,26 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       uniform float uW1;
       uniform float uW2;
       uniform float uPassIndex;
+      uniform float uApplyRamp;
       varying vec2 vUv;
 
+      vec3 sampleStreak(vec2 uv) {
+        vec4 s = textureLod(tInput, uv, 0.0);
+        float ramp = uApplyRamp > 0.5 ? smoothstep(0.15, 0.55, clamp(s.a, 0.0, 1.0)) : 1.0;
+        return s.rgb * ramp;
+      }
+
       void main() {
-        vec3 c0 = textureLod(tInput, vUv, 0.0).rgb;
+        vec3 c0 = sampleStreak(vUv);
         vec2 uvP1 = clamp(vUv + uDirStep, vec2(0.0005), vec2(0.9995));
         vec2 uvM1 = clamp(vUv - uDirStep, vec2(0.0005), vec2(0.9995));
         vec2 uvP2 = clamp(vUv + uDirStep * 2.0, vec2(0.0005), vec2(0.9995));
         vec2 uvM2 = clamp(vUv - uDirStep * 2.0, vec2(0.0005), vec2(0.9995));
 
-        vec3 cP1 = textureLod(tInput, uvP1, 0.0).rgb;
-        vec3 cM1 = textureLod(tInput, uvM1, 0.0).rgb;
-        vec3 cP2 = textureLod(tInput, uvP2, 0.0).rgb;
-        vec3 cM2 = textureLod(tInput, uvM2, 0.0).rgb;
+        vec3 cP1 = sampleStreak(uvP1);
+        vec3 cM1 = sampleStreak(uvM1);
+        vec3 cP2 = sampleStreak(uvP2);
+        vec3 cM2 = sampleStreak(uvM2);
 
         // Subtle photographic diffraction dispersion along outer streak passes
         vec3 tint1 = mix(vec3(1.0), vec3(1.04, 0.99, 0.94), smoothstep(0.5, 2.0, uPassIndex));
@@ -436,12 +629,16 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       varying vec2 vUv;
 
       void main() {
-        // 1. Kawase multi-axis city & specular starbursts (streetlamps, cars, Kyoto Tower, lanterns)
+        // 1. Kawase multi-axis city & specular starbursts (streetlamps, lanterns, Kyoto Tower, stars)
         vec3 cityStar = textureLod(tStarburst, vUv, 0.0).rgb;
         bool okCity = cityStar.r < 1e20 && cityStar.g < 1e20 && cityStar.b < 1e20 && !any(isnan(cityStar));
-        vec3 scaledCity = okCity ? clamp(cityStar, 0.0, 12.0) * uCityGain : vec3(0.0);
-        // Soft highlight shoulder prevents overlapping nearby streetlamps from turning into white mush
-        vec3 outRgb = scaledCity / (1.0 + scaledCity * 0.24);
+        vec3 rawCity = okCity ? clamp(cityStar, 0.0, 12.0) : vec3(0.0);
+        float cityPeak = max(rawCity.r, max(rawCity.g, rawCity.b));
+        // Subtle hue-preserving sharpening curve trims bilinear upsample skirts so rays stay needle-thin on low tiers
+        float sharpGain = cityPeak > 1e-4 ? pow(cityPeak / (cityPeak + 0.10), 0.22) : 0.0;
+        vec3 scaledCity = rawCity * sharpGain * uCityGain;
+        // Gentle highlight shoulder preserves vivid color saturation and prevents overlapping lamps from turning white
+        vec3 outRgb = scaledCity / (1.0 + scaledCity * 0.28);
 
         // 2. Full-resolution analytical f/16 photographic Sunstar (太陽の光芒 — 8 bold primary + 8 delicate secondary rays)
         if (uSunActive > 0.001 && uSunDir.y > -0.02) {
@@ -504,6 +701,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
 
   const probeQuad = new FullScreenQuad(sunProbeMat);
   const extractQuad = new FullScreenQuad(extractMat);
+  const persistQuad = new FullScreenQuad(persistMat);
   const streakQuad = new FullScreenQuad(streakMat);
   const accumQuad = new FullScreenQuad(accumMat);
   const compositeQuad = new FullScreenQuad(compositeMat);
@@ -511,15 +709,21 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
   const ensureSizes = (w: number, h: number) => {
     screenW = Math.max(1, w);
     screenH = Math.max(1, h);
-    const rw = Math.min(config.maxWidth, Math.max(64, Math.round(screenW * config.scale)));
-    const rh = Math.max(64, Math.round((rw * screenH) / screenW));
+    const maxDim = Math.max(screenW, screenH);
+    const targetLong = Math.min(config.maxWidth, Math.max(64, Math.round(maxDim * config.scale)));
+    const ratio = targetLong / maxDim;
+    const rw = Math.max(64, Math.round(screenW * ratio));
+    const rh = Math.max(64, Math.round(screenH * ratio));
     if (rw !== targetW || rh !== targetH) {
       targetW = rw;
       targetH = rh;
       extractTarget.setSize(targetW, targetH);
+      histA.setSize(targetW, targetH);
+      histB.setSize(targetW, targetH);
       pingTarget.setSize(targetW, targetH);
       pongTarget.setSize(targetW, targetH);
       accumTarget.setSize(targetW, targetH);
+      historyValid = false;
     }
   };
 
@@ -534,6 +738,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       renderer: THREE.WebGLRenderer,
       _writeBuffer: THREE.WebGLRenderTarget,
       readBuffer: THREE.WebGLRenderTarget,
+      deltaTime?: number,
     ) {
       if (!enabled) return;
       ensureSizes(readBuffer.width, readBuffer.height);
@@ -567,8 +772,12 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
         renderer.clear(true, false, false);
         probeQuad.render(renderer);
 
-        // 2. Half-res pinpoint HDR extract
+        // 2. Half-res pinpoint HDR extract with separate sky (stars/meteors) & ground (city) gates
+        moonDirView.copy(env.uMoonDir.value).transformDirection(camera.matrixWorldInverse).normalize();
         extractMat.uniforms.tScene.value = readBuffer.texture;
+        extractMat.uniforms.uSceneDepth.value = depthTexture ?? FALLBACK_DEPTH_TEX;
+        extractMat.uniforms.uUseDepth.value = Boolean(depthTexture);
+        extractMat.uniforms.uViewFromClip.value.copy(camera.projectionMatrixInverse);
         extractMat.uniforms.uTexel.value.set(1 / screenW, 1 / screenH);
         extractMat.uniforms.uSpan.value = screenW / Math.max(1, targetW);
         extractMat.uniforms.uSunActive.value = sunActive;
@@ -577,6 +786,35 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
         renderer.setClearColor(0, 0);
         renderer.clear(true, false, false);
         extractQuad.render(renderer);
+
+        // 2.5. Camera-reprojected temporal persistence (~0.85s attack, ~0.20s release)
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const rawDt =
+          typeof deltaTime === 'number' && Number.isFinite(deltaTime) && deltaTime > 0
+            ? deltaTime
+            : lastRenderMs > 0
+              ? (nowMs - lastRenderMs) * 0.001
+              : 0.016;
+        lastRenderMs = nowMs;
+        const dt = rawDt > 0 && Number.isFinite(rawDt) ? Math.min(0.1, Math.max(0.001, rawDt)) : 0.016;
+
+        curViewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        curInvViewProj.copy(curViewProj).invert();
+        if (historyValid && camera.position.distanceToSquared(prevCamPos) > 150 * 150) {
+          historyValid = false;
+        }
+
+        persistMat.uniforms.tCur.value = extractTarget.texture;
+        persistMat.uniforms.tPrevHist.value = histRead.texture;
+        persistMat.uniforms.uSceneDepth.value = depthTexture ?? FALLBACK_DEPTH_TEX;
+        persistMat.uniforms.uUseDepth.value = Boolean(depthTexture);
+        persistMat.uniforms.uHistoryValid.value = historyValid;
+        persistMat.uniforms.uPrevViewProj.value.copy(prevViewProj);
+        persistMat.uniforms.uInvViewProj.value.copy(curInvViewProj);
+        persistMat.uniforms.uHistTexel.value.set(1 / targetW, 1 / targetH);
+        persistMat.uniforms.uDt.value = dt;
+        renderer.setRenderTarget(histWrite);
+        persistQuad.render(renderer);
 
         // 3. Clear accumulation target, then run Kawase separable streaks along each aperture axis
         renderer.setRenderTarget(accumTarget);
@@ -587,18 +825,20 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
         const invH = 1 / targetH;
         const aspectRatio = targetW / Math.max(1, targetH);
         const passes = config.passes;
-        // Exact base-3 strides [1, 3, 9] with per-half-pixel exponential decay 0.885 -> exact b^|d| for d in [-26..+26]
+        // Exact base-3 strides [1, 3, 9]; dynamic decay keeps ray length a consistent ~3.8%-5.2% of viewport short edge
         const strides = [1.0, 3.0, 9.0];
-        const baseDecay = 0.885;
+        const targetMinDim = Math.min(targetW, targetH);
+        const desiredLenTexels = THREE.MathUtils.clamp(targetMinDim * 0.068, 10.0, 25.0);
+        const baseDecay = THREE.MathUtils.clamp(Math.pow(0.06, 1.0 / desiredLenTexels), 0.76, 0.89);
 
         for (let a = 0; a < config.axes.length; a++) {
           const axis = config.axes[a];
           const rad = (axis.angleDeg * Math.PI) / 180 + proj.rotOffset * 0.5;
           // Aspect-aware unit direction in UV space so rays are symmetrically equal in screen pixels
           const dx = Math.cos(rad) * invW;
-          const dy = Math.sin(rad) * invH * (aspectRatio / aspect);
+          const dy = Math.sin(rad) * invH * (aspect / aspectRatio);
 
-          let src: THREE.WebGLRenderTarget = extractTarget;
+          let src: THREE.WebGLRenderTarget = histWrite;
           let dst: THREE.WebGLRenderTarget = pingTarget;
 
           for (let p = 0; p < passes; p++) {
@@ -608,6 +848,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
             streakMat.uniforms.uW1.value = Math.pow(baseDecay, stride);
             streakMat.uniforms.uW2.value = Math.pow(baseDecay, stride * 2);
             streakMat.uniforms.uPassIndex.value = p;
+            streakMat.uniforms.uApplyRamp.value = p === 0 ? 1.0 : 0.0;
             renderer.setRenderTarget(dst);
             streakQuad.render(renderer);
             src = dst;
@@ -620,9 +861,17 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
           accumQuad.render(renderer);
         }
 
-        // Bold crisp night starbursts ("夜景でがっつり") on true point lights, subtle specular glint by day
+        // Advance temporal history ping-pong for next frame
+        const prevRead = histRead;
+        histRead = histWrite;
+        histWrite = prevRead;
+        prevViewProj.copy(curViewProj);
+        prevCamPos.copy(camera.position);
+        historyValid = true;
+
+        // Crisp photographic night starbursts on steady point lights, subtle specular glint by day
         const nightFactor = THREE.MathUtils.smoothstep(env.uCity.value, 0.06, 0.55);
-        compositeMat.uniforms.uCityGain.value = THREE.MathUtils.lerp(0.22, 0.96, nightFactor);
+        compositeMat.uniforms.uCityGain.value = THREE.MathUtils.lerp(0.22, 1.25, nightFactor);
       } finally {
         renderer.autoClear = prevAutoClear;
         renderer.setRenderTarget(prevTarget);
@@ -664,6 +913,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
     warmupMeshes: [
       meshOf(probeQuad),
       meshOf(extractQuad),
+      meshOf(persistQuad),
       meshOf(streakQuad),
       meshOf(accumQuad),
       meshOf(compositeQuad),
@@ -676,25 +926,35 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       if (screenW > 1 && screenH > 1) ensureSizes(screenW, screenH);
     },
     setEnabled(value: boolean) {
-      enabled = value;
+      if (enabled !== value) {
+        enabled = value;
+        historyValid = false;
+        lastRenderMs = 0;
+      }
     },
     restored() {
       targetW = 0;
       targetH = 0;
+      historyValid = false;
+      lastRenderMs = 0;
     },
     dispose() {
       extractTarget.dispose();
+      histA.dispose();
+      histB.dispose();
       pingTarget.dispose();
       pongTarget.dispose();
       accumTarget.dispose();
       sunVisTarget.dispose();
       probeQuad.dispose();
       extractQuad.dispose();
+      persistQuad.dispose();
       streakQuad.dispose();
       accumQuad.dispose();
       compositeQuad.dispose();
       sunProbeMat.dispose();
       extractMat.dispose();
+      persistMat.dispose();
       streakMat.dispose();
       accumMat.dispose();
       compositeMat.dispose();

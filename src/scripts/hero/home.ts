@@ -11,9 +11,7 @@ import { createLook, kelvin, lookAt, phaseName } from './palette';
 import { compassPoint, jstDateFromYMD, jstMinutes, jstParts, moonPhaseName, moonPosition, moonTimes, sunPosition } from './astro';
 import { createSkyTime, wrapDay } from './sky-time';
 import { mountGlassRefraction } from './glisse-refraction';
-import { createExploreButtons } from './explore-touch';
 import { enhanceSelect } from './custom-select';
-import type { AltitudePreset } from './free-explore';
 import { BIRD_SPEED_DEFAULT, clampBirdSpeed } from './bird-flight';
 import { parseWeatherChoice, WEATHER_STORAGE_KEY, type WeatherChoice } from './cloud-weather';
 import { parseSoundMode, SOUND_STORAGE_KEY, type SoundMode } from './hero-audio';
@@ -221,8 +219,6 @@ export async function startHome(driver?: SceneDriver) {
     else stage.removeAttribute('aria-describedby');
     demo?.invalidateLabels?.();
   };
-  const exploreTouch=hero.querySelector<HTMLElement>('.explore-touch')!;
-  const exploreTime=hero.querySelector<HTMLButtonElement>('.explore-time')!;
   const skyToggle=hero.querySelector<HTMLButtonElement>('.sky-toggle')!;
   const skyChip=hero.querySelector<HTMLElement>('.sky-chip')!;
   const skyClose=hero.querySelector<HTMLButtonElement>('.sky-close')!;
@@ -231,7 +227,6 @@ export async function startHome(driver?: SceneDriver) {
     skyOpen = open;
     hero.classList.toggle('is-sky-open', skyOpen);
     skyToggle.setAttribute('aria-expanded', String(skyOpen));
-    exploreTime.setAttribute('aria-expanded', String(skyOpen));
     if (skyOpen && mobileExplore.matches && !hero.classList.contains('is-exploring') && window.scrollY > 40) {
       window.scrollTo({ top: 0, behavior: motion.matches ? 'instant' : 'smooth' });
     }
@@ -266,14 +261,13 @@ export async function startHome(driver?: SceneDriver) {
     setSkyOpen(!skyOpen);
     if (birdActive && e.detail > 0) skyToggle.blur();
   });
-  exploreTime.addEventListener('click',()=>setSkyOpen(!skyOpen));
   skyClose.addEventListener('click', (e) => {
     setSkyOpen(false);
     if (birdActive && e.detail > 0) {
       skyClose.blur();
       return;
     }
-    (hero.classList.contains('is-exploring') && mobileExplore.matches ? exploreTime : skyToggle).focus({preventScroll:true});
+    skyToggle.focus({preventScroll:true});
   });
   const spotSelect=hero.querySelector<HTMLSelectElement>('.spot-select')!;
   const spotCustom = enhanceSelect(spotSelect, {
@@ -682,7 +676,6 @@ export async function startHome(driver?: SceneDriver) {
   let rideSpeedIdx = 1;
   let lastRideSnap: RideSnapshot | null = null;
   const availableRailways = new Set<string>();
-  const presetBar = hero.querySelector<HTMLElement>('[data-preset-bar]');
   /* --- bird flight UI state --- */
   const birdToggle = hero.querySelector<HTMLButtonElement>('[data-bird-toggle]');
   const birdToggleLabel = birdToggle?.querySelector<HTMLElement>('[data-bird-toggle-label]');
@@ -800,14 +793,6 @@ export async function startHome(driver?: SceneDriver) {
           setHidden(eagleBadge, false);
         } else if (flaring) {
           setText(eagleBadge, en ? 'Flaring to land…' : '着地アプローチ中…');
-          setHidden(eagleBadge, false);
-        } else if (snap.eagleThermalLift >= 0.55) {
-          setText(
-            eagleBadge,
-            en
-              ? `Ridge lift +${snap.eagleThermalLift.toFixed(1)} m/s`
-              : `上昇気流 +${snap.eagleThermalLift.toFixed(1)} m/s`,
-          );
           setHidden(eagleBadge, false);
         } else {
           setHidden(eagleBadge, true);
@@ -957,9 +942,6 @@ export async function startHome(driver?: SceneDriver) {
   };
   syncBirdSpeedUi();
   /* --- end bird flight UI state --- */
-  const altPresetsGroup = hero.querySelector<HTMLElement>('[data-alt-presets]');
-  const anglePresetBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-angle-preset]'));
-  const altPresetBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-alt-preset]'));
   const telemetryLeft = hero.querySelector<HTMLElement>('[data-telemetry-left]');
   const telemetryRight = hero.querySelector<HTMLElement>('[data-telemetry-right]');
   let cinemaMod: typeof import('./cinema-mode') | null = null;
@@ -968,8 +950,6 @@ export async function startHome(driver?: SceneDriver) {
   let cinemaActive = false;
   let minimalActive = false;
   let dockSheet: 'spot' | 'sky' | null = null;
-  let easeKickRaf = 0;
-  let easeKickUntil = 0;
   let cinemaCut: CinemaCut | null = null;
   let cinemaGen = 0;
   let cinemaRaf = 0;
@@ -1299,7 +1279,6 @@ export async function startHome(driver?: SceneDriver) {
     card.hidden = mode !== 'campus' || exploring || cinemaActive || minimalActive || birdActive;
     spotCard.hidden = !atSpot || exploring || cinemaActive || minimalActive || birdActive;
     spotCustom.sync();
-    syncPresetBar();
     demo?.invalidateLabels?.();
     const focusedInCard = card.contains(document.activeElement) || spotCard.contains(document.activeElement);
     if (mode === 'campus' && arrived && !exploring && !cinemaActive && !minimalActive && !focusedInCard) back.focus({ preventScroll: true });
@@ -1432,7 +1411,6 @@ export async function startHome(driver?: SceneDriver) {
     sustainedTier0: priorSustainedTier0,
   });
 
-  const touchControls = createExploreButtons(exploreTouch, movement => demo?.setTouchMove(movement.forward,movement.side,movement.up,movement.fast));
   let stopRefraction: (() => void)[] = [];
   const removeRefraction = () => { stopRefraction.forEach(stop => stop()); stopRefraction = []; };
   window.addEventListener('pagehide', event => { if (!event.persisted) removeRefraction(); });
@@ -1451,8 +1429,6 @@ export async function startHome(driver?: SceneDriver) {
     syncSpaceMouseVisibility();
     exploreHelp.disabled = true;
     updateExploreGuide();
-    exploreTouch.hidden = true;
-    touchControls.reset();
     const look = lookAt((sunPosition(new Date()).altitude * 180) / Math.PI, createLook());
     stage.style.setProperty('--fb', `linear-gradient(${look.zenith.getStyle()}, ${look.mid.getStyle()} 55%, ${look.horizon.getStyle()} 85%, #05070c)`);
     document.dispatchEvent(new Event('hero:error'));
@@ -1477,11 +1453,9 @@ export async function startHome(driver?: SceneDriver) {
         preset: qualityPreset,
         sustainedTier0: priorSustainedTier0,
       });
-      const voxelMode = stage.dataset.voxel === '1';
       const h = driver.createHero(renderer, el, {
         previousOpening, requestedOpening:new URLSearchParams(location.search).get('view'),
         initialShare,
-        voxelMode,
         now: () => {
           if (sky.live && !sky.transitioning && !sky.playing && !selectedYmd) return new Date();
           const { year, month, day } = activeYmd();
@@ -1559,12 +1533,9 @@ export async function startHome(driver?: SceneDriver) {
           exploreGuideOpen = false;
           syncSpaceMouseVisibility();
           updateExploreGuide();
-          exploreTouch.hidden=!enabled;
-          if (!enabled) touchControls.reset();
-          else if (mobileExplore.matches) hero.scrollIntoView({block:'start',behavior:'instant'});
+          if (enabled && mobileExplore.matches) hero.scrollIntoView({block:'start',behavior:'instant'});
           card.hidden=enabled||demo?.mode!=='campus'||minimalActive||birdActive;
           spotCard.hidden=enabled||!currentAtSpot||minimalActive||birdActive;
-          syncPresetBar();
           if (enabled) { const t = demo?.getTelemetry(); if (t) renderTelemetry(t); }
           else if (!minimalActive && !cinemaActive && !birdActive) clearTelemetry();
           demo?.invalidateLabels?.();
@@ -1588,8 +1559,6 @@ export async function startHome(driver?: SceneDriver) {
             exploreGuideOpen = false;
             setSpaceMousePanelOpen(false);
             updateExploreGuide();
-            exploreTouch.hidden = true;
-            touchControls.reset();
             card.hidden = true;
             spotCard.hidden = true;
             if (mobileExplore.matches) hero.scrollIntoView({ block: 'start', behavior: 'instant' });
@@ -1600,7 +1569,6 @@ export async function startHome(driver?: SceneDriver) {
             spotCard.hidden = demo?.exploring || !currentAtSpot || minimalActive || cinemaActive;
             if (!minimalActive && !cinemaActive && !rideActive && !demo?.exploring) clearTelemetry();
           }
-          syncPresetBar();
           demo?.invalidateLabels?.();
         },
         onFlightHud: (snap) => {
@@ -1647,7 +1615,6 @@ export async function startHome(driver?: SceneDriver) {
             skyVisible ? rectOf(skyChip) : null,
             rectOf(skyToggle),
             exploreGuide.hidden ? null : rectOf(exploreGuide),
-            presetBar?.hidden ? null : rectOf(presetBar),
             minimalDock?.hidden ? null : rectOf(minimalDock),
             rideHud?.hidden ? null : rectOf(rideHud),
             birdHud?.hidden ? null : rectOf(birdHud),
@@ -1670,7 +1637,6 @@ export async function startHome(driver?: SceneDriver) {
             })(),
             smPanel && !smPanel.hidden ? rectOf(smPanel) : null,
             hero.querySelector('[data-minimap].is-visible') ? rectOf(hero.querySelector('[data-minimap]')) : null,
-            ...(exploreTouch.hidden ? [] : Array.from(exploreTouch.children).map((n) => rectOf(n))),
           ];
           return boxes.filter((r): r is { x: number; y: number; w: number; h: number } => !!r);
         },
@@ -1695,8 +1661,6 @@ export async function startHome(driver?: SceneDriver) {
   ) ?? null; } catch (error) { console.warn('Kyoto scene unavailable', error); }
 
   const renderTelemetry = (t: HeroTelemetry) => {
-    const autoBtn = anglePresetBtns.find((b) => b.dataset.anglePreset === 'auto');
-    if (autoBtn) autoBtn.setAttribute('aria-pressed', String(Boolean(demo?.autoOrbit && !motion.matches)));
     const active = minimalActive || cinemaActive || rideActive || birdActive || hero.classList.contains('is-exploring');
     if (!active) return;
     if (telemetryLeft) {
@@ -1712,32 +1676,9 @@ export async function startHome(driver?: SceneDriver) {
     if (telemetryLeft) telemetryLeft.textContent = '';
     if (telemetryRight) telemetryRight.textContent = '';
   };
-  const syncPresetBar = () => {
-    const mobileCardOpen = mobileExplore.matches && (!card.hidden || !spotCard.hidden);
-    const show = Boolean(demo && sceneReady && !cinemaActive && !rideActive && !birdActive && !mobileCardOpen && (minimalActive || demo.exploring || demo.orbiting || demo.mode === 'campus'));
-    if (presetBar) presetBar.hidden = !show;
-    if (altPresetsGroup) altPresetsGroup.hidden = !(demo?.exploring || minimalActive);
-    const autoBtn = anglePresetBtns.find((b) => b.dataset.anglePreset === 'auto');
-    if (autoBtn) {
-      autoBtn.disabled = motion.matches;
-      autoBtn.setAttribute('aria-pressed', String(Boolean(demo?.autoOrbit && !motion.matches)));
-    }
-  };
-  mobileExplore.addEventListener('change', syncPresetBar);
   motion.addEventListener?.('change', () => {
-    syncPresetBar();
     if (lastRideSnap) renderRideState(lastRideSnap);
   });
-  const kickPresetEase = (ms = 550) => {
-    easeKickUntil = performance.now() + ms;
-    if (easeKickRaf) return;
-    const tick = (now: number) => {
-      invalidateStage?.();
-      if (now < easeKickUntil && !motion.matches) easeKickRaf = requestAnimationFrame(tick);
-      else easeKickRaf = 0;
-    };
-    easeKickRaf = requestAnimationFrame(tick);
-  };
   const setDockSheet = (next: 'spot' | 'sky' | null) => {
     if (next === null && dockSheet === null) return;
     dockSheet = dockSheet === next ? null : next;
@@ -1793,7 +1734,6 @@ export async function startHome(driver?: SceneDriver) {
       setView(demo.mode, true, true);
       if (!demo.exploring && !cinemaActive) clearTelemetry();
     }
-    syncPresetBar();
     demo.invalidateLabels();
     invalidateStage?.();
     if (restoreFocus) (minimalToggle?.offsetParent ? minimalToggle : exploreToggle)?.focus({ preventScroll: true });
@@ -1930,7 +1870,6 @@ export async function startHome(driver?: SceneDriver) {
     demo?.setCinemaActive(false);
     if (demo) setView(demo.mode, true, true);
     if (!minimalActive && !demo?.exploring) clearTelemetry();
-    syncPresetBar();
     if (restoreFocus || hudFocused) cinemaToggle?.focus({ preventScroll: true });
   };
   const renderRideState = (snap: RideSnapshot | null) => {
@@ -1997,7 +1936,6 @@ export async function startHome(driver?: SceneDriver) {
     demo?.stopRide(flyBack);
     if (demo && !flyBack && reapplyView) setView(demo.mode, true, true);
     if (!minimalActive && !cinemaActive && !demo?.exploring) clearTelemetry();
-    syncPresetBar();
     demo?.invalidateLabels();
     invalidateStage?.();
     if (restoreFocus || hudFocused) rideToggle?.focus({ preventScroll: true });
@@ -2028,7 +1966,6 @@ export async function startHome(driver?: SceneDriver) {
     if (rideHud) rideHud.hidden = false;
     card.hidden = true;
     spotCard.hidden = true;
-    syncPresetBar();
     renderTelemetry(demo.getTelemetry());
     demo.invalidateLabels();
     invalidateStage?.();
@@ -2067,7 +2004,6 @@ export async function startHome(driver?: SceneDriver) {
     card.hidden = true;
     spotCard.hidden = true;
     demo.setCinemaActive(true);
-    syncPresetBar();
     const initialTel = demo.getTelemetry();
     renderTelemetry(initialTel);
     cinema.start(0);
@@ -2303,7 +2239,7 @@ export async function startHome(driver?: SceneDriver) {
     if (smPanel && !smPanel.hidden && !smPanel.contains(target) && !smToggle?.contains(target)) {
       setSpaceMousePanelOpen(false);
     }
-    if (skyOpen && !mobileExplore.matches && !skyChip.contains(target) && !skyToggle.contains(target) && !exploreTime.contains(target)) {
+    if (skyOpen && !mobileExplore.matches && !skyChip.contains(target) && !skyToggle.contains(target)) {
       setSkyOpen(false);
     }
   });
@@ -2357,7 +2293,6 @@ export async function startHome(driver?: SceneDriver) {
   cinemaNext?.addEventListener('click', () => cinema?.next());
   cinemaExit?.addEventListener('click', () => stopCinema(true));
   stage.addEventListener('pointerdown', (e) => {
-    syncPresetBar();
     if (!cinemaActive) return;
     if ((e.target as Element | null)?.closest('.cinema-hud')) return;
     stopCinema(false);
@@ -2388,7 +2323,7 @@ export async function startHome(driver?: SceneDriver) {
       e.preventDefault();
       e.stopImmediatePropagation();
       setSkyOpen(false);
-      (demo?.exploring && mobileExplore.matches ? exploreTime : skyToggle).focus({ preventScroll: true });
+      skyToggle.focus({ preventScroll: true });
       return;
     }
     if (!cinemaActive && !rideActive && e.key === 'Escape' && exploreGuideOpen && hero.classList.contains('is-exploring')) {
@@ -2413,7 +2348,7 @@ export async function startHome(driver?: SceneDriver) {
       }
       if (skyOpen) {
         setSkyOpen(false);
-        (demo?.exploring ? exploreTime : skyToggle).focus({ preventScroll: true });
+        skyToggle.focus({ preventScroll: true });
         return;
       }
       e.stopImmediatePropagation();
@@ -2646,23 +2581,6 @@ export async function startHome(driver?: SceneDriver) {
     demo.setRideProgress(Number(rideSeek.value) / 1000);
     invalidateStage?.();
   });
-  anglePresetBtns.forEach((btn) =>
-    btn.addEventListener('click', () => {
-      if (!demo) return;
-      const preset = btn.dataset.anglePreset as 'top' | 'oblique' | 'auto';
-      demo.setAnglePreset(preset);
-      syncPresetBar();
-      if (preset !== 'auto') kickPresetEase();
-    }),
-  );
-  altPresetBtns.forEach((btn) =>
-    btn.addEventListener('click', () => {
-      if (!demo) return;
-      demo.setAltitudePreset(btn.dataset.altPreset as AltitudePreset);
-      syncPresetBar();
-      kickPresetEase();
-    }),
-  );
   hero.addEventListener('keydown', (e) => {
     if (cinemaActive) return;
     if (e.key === 'Escape' && dockSheet) {
@@ -2670,7 +2588,7 @@ export async function startHome(driver?: SceneDriver) {
       setDockSheet(null);
       (prevSheet === 'spot' ? dockSpotBtn : dockSkyBtn)?.focus({ preventScroll: true });
     }
-    else if (e.key === 'Escape' && skyOpen) { setSkyOpen(false); (demo?.exploring && mobileExplore.matches ? exploreTime : skyToggle).focus({preventScroll:true}); }
+    else if (e.key === 'Escape' && skyOpen) { setSkyOpen(false); skyToggle.focus({preventScroll:true}); }
     else if (e.key === 'Escape' && smPanel && !smPanel.hidden) { setSpaceMousePanelOpen(false); smToggle?.focus({ preventScroll: true }); }
     else if (e.key === 'Escape' && rideActive) stopRideUI(false, true);
     else if(e.key==='Escape'&&demo?.exploring){demo.setExploring(false);(minimalActive ? dockExploreBtn : exploreToggle)?.focus({preventScroll:true});}
@@ -2795,7 +2713,7 @@ export async function startHome(driver?: SceneDriver) {
       if (!mobileExplore.matches) {
         if (lastMinimapMobileTopPx !== -1) {
           lastMinimapMobileTopPx = -1;
-          minimapEl.style.removeProperty('--minimap-mobile-top');
+          hero.style.removeProperty('--minimap-mobile-top');
         }
         return;
       }
@@ -2812,13 +2730,32 @@ export async function startHome(driver?: SceneDriver) {
       const topPx = Math.max(96, Math.round(bottomEdge - heroRect.top + 10));
       if (topPx !== lastMinimapMobileTopPx) {
         lastMinimapMobileTopPx = topPx;
-        minimapEl.style.setProperty('--minimap-mobile-top', `${topPx}px`);
+        hero.style.setProperty('--minimap-mobile-top', `${topPx}px`);
       }
     };
 
+    const creditEl = hero.querySelector<HTMLElement>('.credit');
     let lastFlightHudH = -1;
+    let lastCreditClearPx = -1;
     const syncFlightHudClearance = () => {
-      if (!mobileExplore.matches || !birdHud || birdHud.hidden) {
+      if (creditEl && !mobileExplore.matches) {
+        const creditRect = creditEl.getBoundingClientRect();
+        const heroRect = hero.getBoundingClientRect();
+        if (creditRect.height > 0 && heroRect.height > 0) {
+          const clearPx = Math.max(42, Math.ceil(heroRect.bottom - creditRect.top) + 12);
+          if (clearPx !== lastCreditClearPx) {
+            lastCreditClearPx = clearPx;
+            hero.style.setProperty('--flight-hud-bottom', `${clearPx}px`);
+            hero.style.setProperty('--minimap-bottom', `${clearPx}px`);
+          }
+        }
+      } else if (lastCreditClearPx !== -1) {
+        lastCreditClearPx = -1;
+        hero.style.removeProperty('--flight-hud-bottom');
+        hero.style.removeProperty('--minimap-bottom');
+      }
+
+      if (!birdHud || birdHud.hidden) {
         if (lastFlightHudH !== -1) {
           lastFlightHudH = -1;
           hero.style.removeProperty('--flight-hud-h');
@@ -2856,10 +2793,11 @@ export async function startHome(driver?: SceneDriver) {
     });
 
     const birdHudResizeObserver =
-      typeof ResizeObserver !== 'undefined' && birdHud
+      typeof ResizeObserver !== 'undefined' && (birdHud || creditEl)
         ? new ResizeObserver(syncFlightHudClearance)
         : null;
     if (birdHud) birdHudResizeObserver?.observe(birdHud);
+    if (creditEl) birdHudResizeObserver?.observe(creditEl);
 
     const minimapClassObserver =
       typeof MutationObserver !== 'undefined'
@@ -2883,6 +2821,7 @@ export async function startHome(driver?: SceneDriver) {
     document.addEventListener('home:language', () => {
       minimapEl.setAttribute('aria-label', hero.dataset.lang === 'en' ? 'Current location minimap' : '現在地ミニマップ');
       minimap.setLanguage(hero.dataset.lang === 'en' ? 'en' : 'ja');
+      syncFlightHudClearance();
     });
 
     document.addEventListener('keydown', (e) => {

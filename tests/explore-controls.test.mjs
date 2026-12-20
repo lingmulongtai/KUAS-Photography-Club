@@ -25,14 +25,18 @@ test('scene.ts exports HeroTelemetry and wires Google Maps-style grab pan, centr
   assert.match(sceneSrc, /rotation\.state\.yaw\s*-=\s*deltaDeg;/);
 });
 
-test('KyotoHero.astro and home.ts integrate Minimal HUD, presets, vertical telemetry rails, and custom selects', () => {
+test('KyotoHero.astro and home.ts integrate Minimal HUD, streamlined explore/flight UI, vertical telemetry rails, and custom selects', () => {
   assert.match(heroSrc, /data-minimal-toggle/);
   assert.match(heroSrc, /data-minimal-dock/);
-  assert.match(heroSrc, /data-preset-bar/);
-  assert.match(heroSrc, /data-angle-preset="top"/);
-  assert.match(heroSrc, /data-alt-preset="aerial"/);
+  assert.doesNotMatch(heroSrc, /data-preset-bar/);
+  assert.doesNotMatch(heroSrc, /data-angle-preset=/);
+  assert.doesNotMatch(heroSrc, /data-alt-preset=/);
+  assert.doesNotMatch(heroSrc, /class="explore-touch"/);
+  assert.doesNotMatch(heroSrc, /class="explore-time"/);
   assert.match(heroSrc, /data-telemetry-left/);
   assert.match(heroSrc, /data-telemetry-right/);
+  assert.match(heroSrc, /--flight-hud-bottom/);
+  assert.match(heroSrc, /\.hero\.is-exploring:not\(\.is-minimal\):not\(\.is-sky-open\)\s+\.sky-toggle/);
   assert.ok(
     heroSrc.includes('.no-3d .time-control, .no-3d .season-picker, .no-3d .season-pills { display: none; }'),
     'must preserve existing .no-3d rule intact',
@@ -45,12 +49,12 @@ test('KyotoHero.astro and home.ts integrate Minimal HUD, presets, vertical telem
   assert.match(homeSrc, /spotCustom\.trigger\.focus\(/);
   assert.doesNotMatch(homeSrc, /spotSelect\.focus\(/);
   assert.doesNotMatch(homeSrc, /syncAutoOrbitLoop/);
+  assert.doesNotMatch(homeSrc, /createExploreButtons/);
+  assert.doesNotMatch(homeSrc, /上昇気流|Ridge lift/);
+  assert.match(homeSrc, /--flight-hud-bottom/);
   assert.match(homeSrc, /const prevSheet = dockSheet;/);
   assert.match(homeSrc, /minimalActive \? dockExploreBtn : exploreToggle/);
   assert.match(homeSrc, /onClose:\s*\(\)\s*=>/);
-  assert.match(homeSrc, /autoBtn\.disabled\s*=\s*motion\.matches;/);
-  assert.match(homeSrc, /demo\.setAnglePreset\(/);
-  assert.match(homeSrc, /demo\.setAltitudePreset\(/);
   assert.match(homeSrc, /onTelemetry:\s*\(t\)\s*=>\s*renderTelemetry\(t\)/);
   assert.match(homeSrc, /spotCustom\.sync\(\)/);
   assert.match(homeSrc, /seasonCustom\.sync\(\)/);
