@@ -1605,7 +1605,7 @@ export function buildVoxelTerrain(
           float r0 = (d - 175.) / 3.5;
           float r1 = (d - 175. - wave) / 6.;
           float ring = exp(-r0 * r0) + .5 * exp(-r1 * r1) * (1. - wave / 160.);
-          emit += vec3(.39, .86, .9) * ring * uHighlight * 2.5;
+          emit += vec3(.39, .86, .9) * ring * uHighlight * 0.55;
         }
 
         if (river.r > .5 || bayDiscard) discard;

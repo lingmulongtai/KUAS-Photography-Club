@@ -25,13 +25,17 @@ test('starburst tier config scales cleanly across quality tiers 0..4', () => {
   const t4 = starburstTierConfig(4);
 
   assert.equal(t0.axes, STARBURST_AXES_6);
-  assert.equal(t0.passes, 2);
+  assert.equal(t0.passes, 3);
   assert.equal(t1.axes, STARBURST_AXES_6);
   assert.equal(t1.passes, 3);
   assert.equal(t2.axes, STARBURST_AXES_8);
+  assert.equal(t2.passes, 3);
   assert.equal(t3.axes, STARBURST_AXES_8);
+  assert.equal(t3.passes, 3);
   assert.equal(t4.axes, STARBURST_AXES_8);
+  assert.equal(t4.passes, 3);
   assert.ok(t0.maxWidth < t1.maxWidth && t1.maxWidth < t2.maxWidth && t2.maxWidth < t3.maxWidth);
+  assert.ok(t0.scale < t1.scale && t1.scale < t2.scale && t2.scale < t3.scale);
 });
 
 test('projectSunScreenUv maps sun in front, off-screen fade, and behind camera accurately', () => {
@@ -52,7 +56,7 @@ test('projectSunScreenUv maps sun in front, off-screen fade, and behind camera a
   assert.equal(behind.edgeFade, 0);
 });
 
-test('createStarburst exposes extractPass, compositePass, 5 warmup meshes with unique cache keys, and clean dispose', () => {
+test('createStarburst exposes extractPass, compositePass, 6 warmup meshes with unique cache keys, and clean dispose', () => {
   const env = createEnv();
   const cam = new THREE.PerspectiveCamera(45, 1.6, 1, 100000);
   const sb = createStarburst(env, cam, 1);
@@ -60,7 +64,7 @@ test('createStarburst exposes extractPass, compositePass, 5 warmup meshes with u
   assert.ok(sb.extractPass && sb.compositePass);
   assert.equal(sb.extractPass.needsSwap, false);
   assert.equal(sb.compositePass.needsSwap, false);
-  assert.equal(sb.warmupMeshes.length, 5);
+  assert.equal(sb.warmupMeshes.length, 6);
 
   const keys = new Set(
     sb.warmupMeshes.map((m) => {
@@ -69,11 +73,31 @@ test('createStarburst exposes extractPass, compositePass, 5 warmup meshes with u
       return mat.customProgramCacheKey();
     }),
   );
-  assert.equal(keys.size, 5, 'each starburst shader pass must have a distinct customProgramCacheKey');
+  assert.equal(keys.size, 6, 'each starburst shader pass must have a distinct customProgramCacheKey');
+  assert.ok(keys.has('starburst-persist'), 'temporal persistence pass must be included in warmupMeshes');
 
   // Verify sun probe uses exact sky depth threshold matching sun-rays / clouds-v2 (>= 0.99999)
   const probeFrag = sb.warmupMeshes[0].material.fragmentShader;
   assert.match(probeFrag, /step\(\s*0\.99999\s*,\s*d\s*\)/);
+
+  // Verify extract pass has depth distance attenuation, anti-aliased sampling, and calibrated night threshold
+  const extractFrag = sb.warmupMeshes[1].material.fragmentShader;
+  assert.match(extractFrag, /uViewFromClip/);
+  assert.match(extractFrag, /uSceneDepth/);
+  assert.match(extractFrag, /smoothstep\(\s*2600\.0\s*,\s*6200\.0\s*,\s*eyeDist\s*\)/);
+  assert.match(extractFrag, /mix\(\s*3\.40\s*,\s*1\.02\s*,\s*night\s*\)/);
+
+  // Verify temporal persistence pass reprojects with uPrevViewProj & smooth ~0.85s attack / ~0.20s release
+  const persistFrag = sb.warmupMeshes[2].material.fragmentShader;
+  assert.match(persistFrag, /uPrevViewProj/);
+  assert.match(persistFrag, /uInvViewProj/);
+  assert.match(persistFrag, /uDt\s*\/\s*0\.85/);
+  assert.match(persistFrag, /uDt\s*\/\s*0\.20/);
+
+  // Verify streak pass applies persistence ramp gating on pass 0
+  const streakFrag = sb.warmupMeshes[3].material.fragmentShader;
+  assert.match(streakFrag, /uApplyRamp/);
+  assert.match(streakFrag, /smoothstep\(\s*0\.20\s*,\s*1\.0/);
 
   sb.setDepthTexture(null);
   sb.setQualityTier(0);
@@ -82,6 +106,42 @@ test('createStarburst exposes extractPass, compositePass, 5 warmup meshes with u
   sb.setEnabled(true);
   sb.restored();
   sb.dispose();
+});
+
+test('starburst source, landmark beacons, and campus highlight shaders prevent glare, far beacons, and flicker', () => {
+  const sbSrc = readHero('starburst.ts');
+  assert.match(sbSrc, /Math\.max\(screenW,\s*screenH\)/, 'ensureSizes must scale off maxDim so portrait phones keep crisp resolution');
+  assert.match(sbSrc, /starburst-persist/);
+  assert.match(sbSrc, /uViewFromClip/);
+  assert.match(sbSrc, /uSceneDepth/);
+  assert.match(sbSrc, /uPrevViewProj/);
+  assert.match(sbSrc, /smoothstep\(\s*0\.20\s*,\s*1\.0/);
+
+  const landmarksSrc = readHero('landmarks.ts');
+  const beaconIdx = landmarksSrc.indexOf('export function buildBeacons');
+  assert.ok(beaconIdx > 0);
+  const beaconSrc = landmarksSrc.slice(beaconIdx);
+  assert.match(beaconSrc, /ENV_GLSL/);
+  assert.match(beaconSrc, /hazeTransmittance\(/);
+  assert.match(beaconSrc, /smoothstep\(\s*1800\.\s*,\s*7500\.\s*,\s*dist\s*\)/);
+  assert.match(beaconSrc, /mix\(\s*1\.8\s*,\s*3\.2/);
+  assert.match(beaconSrc, /\*\s*2\.2/);
+
+  const voxelBldSrc = readHero('voxel/voxel-buildings.ts');
+  assert.match(voxelBldSrc, /campus\s*\*\s*clamp\(\s*1\.0\s*-\s*uCampusDetail/);
+  assert.doesNotMatch(voxelBldSrc, /signedEmit\s*=\s*-\(1\.2\s*\+\s*1\.5\s*\*\s*uCity\)/);
+
+  const bldSrc = readHero('buildings.ts');
+  assert.match(bldSrc, /campus\s*\*\s*clamp\(\s*1\.0\s*-\s*uCampusDetail/);
+  assert.doesNotMatch(bldSrc, /emit\s*\+=\s*teal\s*\*\s*roofline\s*\*\s*campus\s*\*\s*\(1\.2\s*\+\s*2\.\s*\*\s*uCity\)/);
+
+  const voxelTerrainSrc = readHero('voxel/voxel-terrain.ts');
+  assert.match(voxelTerrainSrc, /ring\s*\*\s*uHighlight\s*\*\s*0\.55/);
+  assert.doesNotMatch(voxelTerrainSrc, /ring\s*\*\s*uHighlight\s*\*\s*2\.5/);
+
+  const terrainSrc = readHero('terrain.ts');
+  assert.match(terrainSrc, /ring\s*\*\s*uHighlight\s*\*\s*0\.55/);
+  assert.doesNotMatch(terrainSrc, /ring\s*\*\s*uHighlight\s*\*\s*2\.5/);
 });
 
 test('cloud-blur eliminates 4-corner allSky shortcut and clamps Catmull-Rom history to local envelope', () => {

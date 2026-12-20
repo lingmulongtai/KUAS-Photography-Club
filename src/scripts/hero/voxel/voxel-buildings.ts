@@ -1318,13 +1318,14 @@ export const VOXEL_BUILDING_FS = /* glsl */ `
       }
     }
 
-    // Campus focus highlight (exact match with buildings.ts)
+    // Campus focus highlight (fades out once close-up detailed campus is active; restrained HDR avoids starburst glare)
     if (campus > 0.) {
-      albedo = mix(albedo, vec3(.62, .66, .66), campus * .55);
+      float campusFar = campus * clamp(1.0 - uCampusDetail, 0.0, 1.0);
+      albedo = mix(albedo, vec3(.62, .66, .66), campusFar * .55);
       float roofline = smoothstep(H - 1.2, H - .2, vAux.z) * (role < .5 ? 1. : 0.);
-      if (roofline > .25) {
+      if (roofline > .25 && campusFar > .001) {
         albedo = vec3(.39, .86, .90);
-        signedEmit = -(1.2 + 1.5 * uCity) * campus;
+        signedEmit = -(0.22 + 0.22 * uCity) * campusFar;
       }
     }
 

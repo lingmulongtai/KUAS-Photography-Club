@@ -350,25 +350,29 @@ export function buildBeacons(env: Env, points: THREE.Vector3[]) {
   const phase = new Float32Array(points.length).map((_, i) => i * 0.37);
   geo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1));
   const material = new THREE.ShaderMaterial({
-    uniforms: { uTime: env.uTime, uCity: env.uCity },
+    uniforms: env,
     vertexShader: /* glsl */ `
+      ${ENV_GLSL}
       attribute float aPhase;
-      uniform float uTime;
-      uniform float uCity;
       varying float vA;
       void main(){
-        float blink = smoothstep(.55, .7, fract(uTime * .75 + aPhase)) * smoothstep(1., .85, fract(uTime * .75 + aPhase));
-        vA = (.25 + blink) * max(uCity, .35);
-        vec4 mv = viewMatrix * vec4(position, 1.);
-        gl_PointSize = 3.;
-        gl_Position = projectionMatrix * mv;
+        float cyc = fract(uTime * .75 + aPhase);
+        float blink = smoothstep(.55, .7, cyc) * (1. - smoothstep(.85, 1., cyc));
+        vec4 wp = modelMatrix * vec4(position, 1.);
+        vec4 mv = viewMatrix * wp;
+        float dist = max(1., length(wp.xyz - cameraPosition));
+        float distFade = 1. - smoothstep(1800., 7500., dist);
+        float tr = hazeTransmittance(wp.xyz);
+        vA = (.25 + blink) * max(uCity, .35) * distFade * mix(tr, 1., 0.35);
+        gl_PointSize = mix(1.8, 3.2, 1. - smoothstep(600., 6000., dist));
+        gl_Position = vA > .004 ? projectionMatrix * mv : vec4(2., 2., 2., 1.);
       }
     `,
     fragmentShader: /* glsl */ `
       varying float vA;
       void main(){
         float d = length(gl_PointCoord - .5) * 2.;
-        gl_FragColor = vec4(vec3(1., .06, .03) * exp(-d * d * 3.) * vA * 3., 1.);
+        gl_FragColor = vec4(vec3(1., .06, .03) * exp(-d * d * 3.) * vA * 2.2, 1.);
       }
     `,
     transparent: true,
