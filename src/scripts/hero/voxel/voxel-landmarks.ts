@@ -30,6 +30,11 @@ import {
   type VoxelPointLight,
 } from './voxel-shader.ts';
 import type { LinearRGB, RawVoxelMesh, VoxelTriangleInput } from './voxel-types.ts';
+import { decodeVxb, decompressGzipBrowser, type VxbBundleMeta } from './vxm-codec.ts';
+
+export interface VoxelLandmarkBakeOptions {
+  loadBinary?: (file: string, priority?: RequestPriority) => Promise<Uint8Array>;
+}
 
 // ---------------------------------------------------------------------------
 // Internal helpers for MagicaVoxel sculpting & world transforms
@@ -1835,6 +1840,7 @@ export function voxelizeThreeObject(
     const vGeo = voxelMeshToGeometry(raw);
     const vMesh = new THREE.Mesh(vGeo, mat);
     vMesh.name = meshName;
+    vMesh.userData.voxelCount = raw.voxelCount;
     if (optsBucket.castShadow) vMesh.layers.enable(1); // SHADOW_LAYER
     group.add(vMesh);
   };
@@ -2100,6 +2106,81 @@ export function voxelizeThreeObject(
   return group;
 }
 
+/**
+ * Load the pre-baked distant Kyoto Station voxel bundle (`voxel-kyoto-station-far.vxb.gz`).
+ * Returns `null` if the asset is missing or fails DEM `heightCheck` validation so `scene.ts`
+ * falls back seamlessly to `kyoto-station-district-far.glb` + live voxelization.
+ */
+export async function loadVoxelStationFarAsync(
+  env: Env,
+  voxelLights: VoxelLightRig,
+  hf: Pick<Heightfield, 'height'>,
+  station: THREE.Vector3,
+  loadBinary: (file: string, priority?: RequestPriority) => Promise<Uint8Array>,
+): Promise<{ group: THREE.Group; dispose(): void } | null> {
+  try {
+    const payload = await loadBinary('voxel-kyoto-station-far.vxb.gz', 'low');
+    const rawBytes = await decompressGzipBrowser(payload);
+    const bundle = decodeVxb(rawBytes);
+    verifyBakedHeightCheck(bundle.meta, hf);
+
+    const group = new THREE.Group();
+    group.name = 'voxel-kyoto-station-far';
+    const bakedStationY = bundle.meta.positions?.station?.[1];
+    if (typeof bakedStationY === 'number' && Number.isFinite(bakedStationY)) {
+      const dy = station.y - bakedStationY;
+      if (Math.abs(dy) > 1e-4) group.position.y = dy;
+    }
+
+    let stdMat: THREE.ShaderMaterial | null = null;
+    let facadeMat: THREE.ShaderMaterial | null = null;
+    let atriumMat: THREE.ShaderMaterial | null = null;
+    const geometries: THREE.BufferGeometry[] = [];
+    const materials = new Set<THREE.Material>();
+
+    for (const entry of bundle.meshes) {
+      if (entry.raw.quadCount === 0) continue;
+      const geo = voxelMeshToGeometry(entry.raw);
+      geometries.push(geo);
+
+      let mat: THREE.ShaderMaterial;
+      let castShadow = true;
+      if (entry.name.endsWith('-facade')) {
+        mat = facadeMat ??= createStationBuildingVoxelMaterial(env, voxelLights, station.y);
+      } else if (entry.name.endsWith('-atrium')) {
+        mat = atriumMat ??= createStationAtriumVoxelMaterial(env, voxelLights);
+        castShadow = false;
+      } else {
+        mat = stdMat ??= createVoxelMaterial(env, voxelLights, { cacheKey: 'voxel-three-obj' });
+      }
+      materials.add(mat);
+
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.name = entry.name;
+      mesh.userData.voxelCount = entry.raw.voxelCount;
+      if (castShadow) mesh.layers.enable(1); // SHADOW_LAYER
+      group.add(mesh);
+    }
+
+    if (group.children.length === 0) {
+      for (const g of geometries) g.dispose();
+      for (const m of materials) m.dispose();
+      return null;
+    }
+
+    return {
+      group,
+      dispose() {
+        for (const g of geometries) g.dispose();
+        for (const m of materials) m.dispose();
+      },
+    };
+  } catch (err) {
+    console.warn('Pre-baked distant Kyoto Station unavailable; falling back to glTF:', err);
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // TASK B.5 — Drop-in Voxel Builders Matching landmarks.ts / campus.ts / osaka-landmarks.ts
 // ---------------------------------------------------------------------------
@@ -2129,6 +2210,7 @@ function clusterVoxelMeshes(
     const geo = voxelMeshToGeometry(merged);
     const mesh = new THREE.Mesh(geo, material);
     mesh.name = `${groupName}-${key}`;
+    mesh.userData.voxelCount = merged.voxelCount;
     group.add(mesh);
   }
   return group;
@@ -2136,6 +2218,85 @@ function clusterVoxelMeshes(
 
 function disposeParts(parts: readonly Part[]): void {
   for (const p of parts) p.geo.dispose();
+}
+
+function verifyBakedHeightCheck(meta: VxbBundleMeta, hf: Pick<Heightfield, 'height'>): void {
+  if (!meta.heightCheck || meta.heightCheck.length === 0) {
+    throw new Error('Pre-baked landmark bundle missing heightCheck entries');
+  }
+  for (const c of meta.heightCheck) {
+    const actual = hf.height(c.x, c.z);
+    if (!Number.isFinite(actual) || Math.abs(actual - c.y) >= 0.25) {
+      throw new Error(
+        `Heightfield mismatch at (${c.x.toFixed(1)}, ${c.z.toFixed(1)}): expected ${c.y.toFixed(2)} m, got ${actual.toFixed(2)} m`,
+      );
+    }
+  }
+}
+
+function deserializePositions(raw: Record<string, [number, number, number]>): Record<string, THREE.Vector3> {
+  const out: Record<string, THREE.Vector3> = {};
+  for (const [name, coords] of Object.entries(raw)) {
+    out[name] = new THREE.Vector3(coords[0], coords[1], coords[2]);
+  }
+  return out;
+}
+
+function clonePointLights(lights: readonly VoxelPointLight[]): VoxelPointLight[] {
+  return lights.map((l) => ({
+    x: l.x,
+    y: l.y,
+    z: l.z,
+    radius: l.radius,
+    color: [l.color[0], l.color[1], l.color[2]],
+    r0: l.r0,
+  }));
+}
+
+function finalizeDeferredLandmarkGroup(
+  env: Env,
+  voxelLights: VoxelLightRig,
+  mesh: THREE.Group,
+  positions: Record<string, THREE.Vector3>,
+  fadeMat: THREE.ShaderMaterial,
+  steadyMat: THREE.ShaderMaterial,
+): {
+  mesh: THREE.Group;
+  positions: Record<string, THREE.Vector3>;
+  setFadeStart(t: number): void;
+} {
+  const attachSteadySwap = (child: THREE.Mesh) => {
+    child.onBeforeRender = (_r, _s, _c, _g, activeMat) => {
+      if (activeMat !== fadeMat) return;
+      const start = fadeMat.uniforms.uFadeStart.value as number;
+      if (start < -100 || env.uTime.value - start >= 0.46) {
+        child.material = steadyMat;
+        delete (child as { onBeforeRender?: unknown }).onBeforeRender;
+      }
+    };
+  };
+  for (const child of mesh.children) {
+    if (child instanceof THREE.Mesh) attachSteadySwap(child);
+  }
+
+  return {
+    mesh,
+    positions,
+    setFadeStart(t: number) {
+      fadeMat.uniforms.uFadeStart.value = t;
+      const needsFade = t >= -100 && env.uTime.value - t < 0.46;
+      for (const child of mesh.children) {
+        if (!(child instanceof THREE.Mesh)) continue;
+        if (needsFade) {
+          child.material = fadeMat;
+          attachSteadySwap(child);
+        } else {
+          child.material = steadyMat;
+          delete (child as { onBeforeRender?: unknown }).onBeforeRender;
+        }
+      }
+    },
+  };
 }
 
 /**
@@ -2146,7 +2307,35 @@ export async function buildVoxelOpeningLandmarksAsync(
   env: Env,
   voxelLights: VoxelLightRig,
   hf: Heightfield,
+  options?: VoxelLandmarkBakeOptions,
 ): Promise<{ mesh: THREE.Group; positions: Record<string, THREE.Vector3>; lights: VoxelPointLight[] }> {
+  if (options?.loadBinary) {
+    try {
+      const payload = await options.loadBinary('voxel-landmarks-opening.vxb.gz', 'high');
+      const rawBytes = await decompressGzipBrowser(payload);
+      const bundle = decodeVxb(rawBytes);
+      verifyBakedHeightCheck(bundle.meta, hf);
+
+      const positions = deserializePositions(bundle.meta.positions);
+      const lights = clonePointLights(bundle.meta.lights);
+      voxelLights.setSource('landmarks', lights);
+
+      const mat = createVoxelMaterial(env, voxelLights, { cacheKey: 'voxel-landmarks-opening' });
+      const mesh = new THREE.Group();
+      mesh.name = 'voxel-landmarks-opening';
+      for (const entry of bundle.meshes) {
+        if (entry.raw.quadCount === 0) continue;
+        const geo = voxelMeshToGeometry(entry.raw);
+        const child = new THREE.Mesh(geo, mat);
+        child.name = entry.name;
+        child.userData.voxelCount = entry.raw.voxelCount;
+        mesh.add(child);
+      }
+      return { mesh, positions, lights };
+    } catch (err) {
+      console.warn('Pre-baked opening voxel landmarks unavailable; falling back to procedural build:', err);
+    }
+  }
   const rawMeshes: RawVoxelMesh[] = [];
   const positions: Record<string, THREE.Vector3> = {};
   const lights: VoxelPointLight[] = [];
@@ -2320,11 +2509,80 @@ export async function buildVoxelDeferredLandmarksAsync(
   hf: Heightfield,
   extraParts: Part[] = [],
   fadeStart = -10,
+  options?: VoxelLandmarkBakeOptions,
 ): Promise<{
   mesh: THREE.Group;
   positions: Record<string, THREE.Vector3>;
   setFadeStart(t: number): void;
 }> {
+  if (options?.loadBinary) {
+    try {
+      const payload = await options.loadBinary('voxel-landmarks-deferred.vxb.gz', 'low');
+      const rawBytes = await decompressGzipBrowser(payload);
+      const bundle = decodeVxb(rawBytes);
+      verifyBakedHeightCheck(bundle.meta, hf);
+
+      const positions = deserializePositions(bundle.meta.positions);
+      const deferredLights = clonePointLights(bundle.meta.lights);
+
+      // Re-seat Togetsukyo vertically if the 10 m Arashiyama DEM is attached (sole mesh in cluster -3,-1).
+      const tp = positions.togetsukyo;
+      if (tp) {
+        const liveY = hf.height(tp.x, tp.z);
+        const dy = liveY - tp.y;
+        if (Number.isFinite(liveY) && Math.abs(dy) > 0.01) {
+          const togCluster = `voxel-landmarks-deferred-${Math.floor(tp.x / 2500)},${Math.floor(tp.z / 2500)}`;
+          for (const entry of bundle.meshes) {
+            if (entry.name !== togCluster) continue;
+            const pos = entry.raw.positions;
+            for (let i = 1; i < pos.length; i += 3) pos[i] += dy;
+            entry.raw.bounds.min[1] += dy;
+            entry.raw.bounds.max[1] += dy;
+          }
+          for (const l of deferredLights) {
+            if (Math.hypot(l.x - tp.x, l.z - tp.z) < 5) l.y += dy;
+          }
+          tp.y = liveY;
+        }
+      }
+
+      voxelLights.setSource('landmarks-deferred', deferredLights);
+      const fadeMat = createVoxelMaterial(env, voxelLights, {
+        fadeIn: true,
+        cacheKey: 'voxel-landmarks-deferred',
+      });
+      const steadyMat = createVoxelMaterial(env, voxelLights, {
+        fadeIn: false,
+        cacheKey: 'voxel-landmarks-opening',
+      });
+      fadeMat.uniforms.uFadeStart.value = fadeStart;
+
+      const mesh = new THREE.Group();
+      mesh.name = 'voxel-landmarks-deferred';
+      for (const entry of bundle.meshes) {
+        if (entry.raw.quadCount === 0) continue;
+        const geo = voxelMeshToGeometry(entry.raw);
+        const child = new THREE.Mesh(geo, fadeMat);
+        child.name = entry.name;
+        child.userData.voxelCount = entry.raw.voxelCount;
+        mesh.add(child);
+      }
+      if (extraParts.length > 0) {
+        const extraRaw = voxelizeParts(extraParts, 0.65, { maxDim: 256, chunkSpan: 100 });
+        if (extraRaw.quadCount > 0) {
+          const extraGeo = voxelMeshToGeometry(extraRaw);
+          const extraMesh = new THREE.Mesh(extraGeo, fadeMat);
+          extraMesh.name = 'voxel-landmarks-deferred-extra';
+          extraMesh.userData.voxelCount = extraRaw.voxelCount;
+          mesh.add(extraMesh);
+        }
+      }
+
+      return finalizeDeferredLandmarkGroup(env, voxelLights, mesh, positions, fadeMat, steadyMat);
+    } catch (err) {
+      console.warn('Pre-baked deferred voxel landmarks unavailable; falling back to procedural build:', err);
+    }
+  }
   const rawMeshes: RawVoxelMesh[] = [];
   const positions: Record<string, THREE.Vector3> = {};
   const deferredLights: VoxelPointLight[] = [];
@@ -2451,39 +2709,7 @@ export async function buildVoxelDeferredLandmarksAsync(
   });
   fadeMat.uniforms.uFadeStart.value = fadeStart;
   const mesh = clusterVoxelMeshes(rawMeshes, fadeMat, 'voxel-landmarks-deferred');
-
-  const attachSteadySwap = (child: THREE.Mesh) => {
-    child.onBeforeRender = (_r, _s, _c, _g, activeMat) => {
-      if (activeMat !== fadeMat) return;
-      const start = fadeMat.uniforms.uFadeStart.value as number;
-      if (start < -100 || env.uTime.value - start >= 0.46) {
-        child.material = steadyMat;
-        delete (child as { onBeforeRender?: unknown }).onBeforeRender;
-      }
-    };
-  };
-  for (const child of mesh.children) {
-    if (child instanceof THREE.Mesh) attachSteadySwap(child);
-  }
-
-  return {
-    mesh,
-    positions,
-    setFadeStart(t: number) {
-      fadeMat.uniforms.uFadeStart.value = t;
-      const needsFade = t >= -100 && env.uTime.value - t < 0.46;
-      for (const child of mesh.children) {
-        if (!(child instanceof THREE.Mesh)) continue;
-        if (needsFade) {
-          child.material = fadeMat;
-          attachSteadySwap(child);
-        } else {
-          child.material = steadyMat;
-          delete (child as { onBeforeRender?: unknown }).onBeforeRender;
-        }
-      }
-    },
-  };
+  return finalizeDeferredLandmarkGroup(env, voxelLights, mesh, positions, fadeMat, steadyMat);
 }
 
 /**
