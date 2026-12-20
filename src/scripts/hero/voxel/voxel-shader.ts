@@ -164,7 +164,12 @@ vec3 shadeVoxelSurface(
   float h2 = hash13(faceCell * 1.71 + 7.13);
   float varFade = 1. - smoothstep(.50, 1.50, fw);
   float nonEmit = step(abs(signedEmit), .01);
-  vec3 albedo = baseAlbedo;
+  // Night-only emissive cells (windows/lanterns, signedEmit > 0) read as dark architectural glass
+  // or muted washi paper in daylight instead of glowing neon-orange; blend to baseAlbedo at night.
+  vec3 dayEmitBase = mix(vec3(.052, .072, .102), vec3(.34, .29, .22), smoothstep(1.45, 2.30, signedEmit));
+  vec3 albedo = signedEmit > .001
+    ? mix(dayEmitBase, baseAlbedo, smoothstep(.06, .42, uCity))
+    : baseAlbedo;
   albedo *= 1. + (h1 * 2. - 1.) * uVoxelToneAmp * varFade * nonEmit;
   albedo *= 1. + vec3(.5, 0., -.5) * (h2 * 2. - 1.) * uVoxelHueAmp * varFade * nonEmit;
 
@@ -318,7 +323,20 @@ export function createVoxelMaterial(
     ${ENV_GLSL}
     ${SHADOW_GLSL}
     ${VOXEL_SHADE_GLSL}
-    ${fadeIn ? 'uniform float uFadeStart;' : ''}
+    ${fadeIn ? `
+      uniform float uFadeStart;
+      float voxelBayer4(vec2 p) {
+        vec2 c = mod(floor(p), 4.);
+        int x = int(c.x), y = int(c.y);
+        int i = y * 4 + x;
+        float m = 0.;
+        if (i==0) m=0.; else if (i==1) m=8.; else if (i==2) m=2.; else if (i==3) m=10.;
+        else if (i==4) m=12.; else if (i==5) m=4.; else if (i==6) m=14.; else if (i==7) m=6.;
+        else if (i==8) m=3.; else if (i==9) m=11.; else if (i==10) m=1.; else if (i==11) m=9.;
+        else if (i==12) m=15.; else if (i==13) m=7.; else if (i==14) m=13.; else m=5.;
+        return (m + .5) / 16.;
+      }
+    ` : ''}
     varying vec3 vWorld;
     varying vec3 vNormalW;
     varying vec3 vNormalL;
@@ -345,8 +363,11 @@ export function createVoxelMaterial(
         fwv
       );
       ${fadeIn ? `
-        float alpha = uFadeStart < -100. ? 1. : clamp((uTime - uFadeStart) * 2.0, 0., 1.);
-        gl_FragColor = vec4(col, alpha);
+        if (uFadeStart >= -100.) {
+          float fade = clamp((uTime - uFadeStart) * 2.2, 0., 1.);
+          if (fade < .999 && voxelBayer4(gl_FragCoord.xy) > fade) discard;
+        }
+        gl_FragColor = vec4(col, 1.);
       ` : `
         gl_FragColor = vec4(col, 1.);
       `}
@@ -358,7 +379,7 @@ export function createVoxelMaterial(
     vertexShader,
     fragmentShader,
     side: opts.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
-    transparent: fadeIn,
+    transparent: false,
   });
   const key = opts.cacheKey ?? `voxel-std-${instanced ? 'inst' : 'static'}-${fadeIn ? 'fade' : 'opaque'}`;
   mat.customProgramCacheKey = () => key;
