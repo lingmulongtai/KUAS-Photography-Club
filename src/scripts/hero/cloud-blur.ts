@@ -163,14 +163,19 @@ export function createCloudBlur(
         float k2 = w12.x * w12.y;
         float k3 = w3.x * w12.y;
         float k4 = w12.x * w3.y;
-        vec4 res =
-          textureLod(tex, vec2(texPos12.x, texPos0.y), 0.) * k0 +
-          textureLod(tex, vec2(texPos0.x, texPos12.y), 0.) * k1 +
-          textureLod(tex, vec2(texPos12.x, texPos12.y), 0.) * k2 +
-          textureLod(tex, vec2(texPos3.x, texPos12.y), 0.) * k3 +
-          textureLod(tex, vec2(texPos12.x, texPos3.y), 0.) * k4;
+        vec4 s0 = sanitizeCloud(textureLod(tex, vec2(texPos12.x, texPos0.y), 0.));
+        vec4 s1 = sanitizeCloud(textureLod(tex, vec2(texPos0.x, texPos12.y), 0.));
+        vec4 s2 = sanitizeCloud(textureLod(tex, vec2(texPos12.x, texPos12.y), 0.));
+        vec4 s3 = sanitizeCloud(textureLod(tex, vec2(texPos3.x, texPos12.y), 0.));
+        vec4 s4 = sanitizeCloud(textureLod(tex, vec2(texPos12.x, texPos3.y), 0.));
+        vec4 res = s0 * k0 + s1 * k1 + s2 * k2 + s3 * k3 + s4 * k4;
         float totalW = k0 + k1 + k2 + k3 + k4;
-        return sanitizeCloud(res / max(totalW, 1e-5));
+        vec4 outC = res / max(totalW, 1e-5);
+        // Clamp negative Catmull-Rom sidelobes to the 5-tap envelope so bright white ringing halos
+        // never form around small dark foreground silhouettes against clouds.
+        vec4 envMin = min(s2, min(min(s0, s1), min(s3, s4)));
+        vec4 envMax = max(s2, max(max(s0, s1), max(s3, s4)));
+        return sanitizeCloud(clamp(outC, envMin, envMax));
       }
 
       void main(){
@@ -208,29 +213,10 @@ export function createCloudBlur(
           return;
         }
 
-        // Fast check of 4 outer diagonal depth corners: when the whole 3x3 neighbourhood is open sky,
-        // skip per-neighbour depth texture fetches and matrix reconstructions completely.
-        bool allSky = !uUseDepth;
-        if (uUseDepth && reconIsSky) {
-          ivec2 mTL = clamp(marchBase + ivec2(-1, -1), ivec2(0), marchSize - 1);
-          ivec2 mTR = clamp(marchBase + ivec2( 1, -1), ivec2(0), marchSize - 1);
-          ivec2 mBL = clamp(marchBase + ivec2(-1,  1), ivec2(0), marchSize - 1);
-          ivec2 mBR = clamp(marchBase + ivec2( 1,  1), ivec2(0), marchSize - 1);
-          float rMin = min(
-            min(
-              textureLod(uSceneDepth, clamp((vec2(mTL * stride + subOff) + .5) / safeReconRes, vec2(.0001), vec2(.9999)), 0.).r,
-              textureLod(uSceneDepth, clamp((vec2(mTR * stride + subOff) + .5) / safeReconRes, vec2(.0001), vec2(.9999)), 0.).r
-            ),
-            min(
-              textureLod(uSceneDepth, clamp((vec2(mBL * stride + subOff) + .5) / safeReconRes, vec2(.0001), vec2(.9999)), 0.).r,
-              textureLod(uSceneDepth, clamp((vec2(mBR * stride + subOff) + .5) / safeReconRes, vec2(.0001), vec2(.9999)), 0.).r
-            )
-          );
-          allSky = rMin >= .99999;
-        }
-
         // Depth-aware 3x3 neighbourhood gather over freshly marched texels so sky pixels never pull
-        // zero-cloud building occluders into their variance clamp box (eliminating disocclusion trails).
+        // zero-cloud foreground occluders (buildings, spires, aircraft, birds) into their variance box.
+        // Check actual per-tap depth (skipping matrix reconstruction on open-sky taps) instead of a
+        // 4-diagonal-corner shortcut that can miss small centered silhouettes.
         vec4 spatialSum = vec4(0.);
         float spatialW = 0.;
         vec4 m1 = vec4(0.);
@@ -238,6 +224,7 @@ export function createCloudBlur(
         float momentW = 0.;
         vec4 boxMin = vec4(1e9);
         vec4 boxMax = vec4(-1e9);
+        bool hasNearOccluder = false;
 
         for (int dy = -1; dy <= 1; ++dy) {
           for (int dx = -1; dx <= 1; ++dx) {
@@ -245,13 +232,14 @@ export function createCloudBlur(
             vec4 s = sanitizeCloud(textureLod(uMarchTex, (vec2(mp) + .5) / safeMarchRes, 0.));
             vec2 mReconPos = vec2(mp * stride + subOff) + .5;
             float wd = 1.;
-            if (!allSky) {
+            if (uUseDepth) {
               vec2 mUv = clamp(mReconPos / safeReconRes, vec2(.0001), vec2(.9999));
               float rawM = textureLod(uSceneDepth, mUv, 0.).r;
               if (!(reconIsSky && rawM >= .99999)) {
                 float zMarch = min(linearDistFromRaw(mUv, rawM), CLOUD_FAR);
                 float relDiff = abs(zRecon - zMarch) / max(max(zRecon, zMarch), 60.);
-                wd = exp(-relDiff * relDiff * 18.);
+                wd = exp(-relDiff * relDiff * 36.);
+                if (wd < .85) hasNearOccluder = true;
               }
             }
             vec2 diffPx = mReconPos - reconPos;
@@ -328,7 +316,7 @@ export function createCloudBlur(
           result = isCurrentSample ? cCenter : spatialEst;
         } else {
           vec4 boxSpan = boxMax - boxMin;
-          bool hasEdgeContrast = boxSpan.a > .05 || dot(boxSpan.rgb, vec3(1.)) > .12;
+          bool hasEdgeContrast = !hasNearOccluder && (boxSpan.a > .05 || dot(boxSpan.rgb, vec3(1.)) > .12);
           vec4 hist = hasEdgeContrast
             ? sampleHistoryCatmullRom(uHistoryTex, prevUv, safeReconRes)
             : sanitizeCloud(textureLod(uHistoryTex, prevUv, 0.));
@@ -443,10 +431,10 @@ export function createCloudBlur(
         float d01 = abs(zFull - z01) / max(max(zFull, z01), 60.);
         float d11 = abs(zFull - z11) / max(max(zFull, z11), 60.);
 
-        float w00 = (1. - f.x) * (1. - f.y) * exp(-d00 * d00 * 24.);
-        float w10 = f.x * (1. - f.y) * exp(-d10 * d10 * 24.);
-        float w01 = (1. - f.x) * f.y * exp(-d01 * d01 * 24.);
-        float w11 = f.x * f.y * exp(-d11 * d11 * 24.);
+        float w00 = (1. - f.x) * (1. - f.y) * exp(-d00 * d00 * 48.);
+        float w10 = f.x * (1. - f.y) * exp(-d10 * d10 * 48.);
+        float w01 = (1. - f.x) * f.y * exp(-d01 * d01 * 48.);
+        float w11 = f.x * f.y * exp(-d11 * d11 * 48.);
         float wSum = w00 + w10 + w01 + w11;
 
         vec4 c00 = texelFetch(uCloud, p00, 0);

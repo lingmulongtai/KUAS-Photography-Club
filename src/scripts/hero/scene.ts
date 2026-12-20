@@ -26,6 +26,7 @@ import { buildCelestial, buildSkyDome, moonTint, RADIUS as SKY_RADIUS, starlight
 import { parseStarCatalog } from './stars-data';
 import { createPost } from './post';
 import { createSunRays } from './sun-rays';
+import { createStarburst } from './starburst';
 import { createPanoramaCity } from './panorama-city';
 import { loadBuildings } from './buildings-data';
 import { buildingCutout } from './building-cutout';
@@ -492,13 +493,16 @@ export function createHero(
   const cloudMotionBudget = createCloudMotionBudget();
   const cloudHistory = createCloudHistory(renderer, camera, clouds.mesh);
   const sunRays = createSunRays(env, camera, opts.quality);
+  const starburst = createStarburst(env, camera, opts.quality);
   renderer.domElement.addEventListener('webglcontextrestored', clouds.restored);
   renderer.domElement.addEventListener('webglcontextrestored', cloudBlur.restored);
   renderer.domElement.addEventListener('webglcontextrestored', cloudHistory.restored);
   renderer.domElement.addEventListener('webglcontextrestored', sunRays.restored);
+  renderer.domElement.addEventListener('webglcontextrestored', starburst.restored);
   scene.add(sky.mesh, celestial.group, meteors.group);
-  const post = createPost(renderer, scene, camera, opts.quality > 0.75 ? 4 : 2, clouds.mesh, sunRays.pass);
+  const post = createPost(renderer, scene, camera, opts.quality > 0.75 ? 4 : 2, clouds.mesh, sunRays.pass, starburst);
   sunRays.setDepthTexture(post.depthTexture);
+  starburst.setDepthTexture(post.depthTexture);
   clouds.uniforms.uSceneDepth.value = post.depthTexture;
   const frameQueue = createFrameQueue(renderer.getContext());
   const gpuTimer = createGpuFrameTimer(gl);
@@ -533,6 +537,7 @@ export function createHero(
   let setTerrainCacheLimit: ((limit: number) => void) | null = null;
   let setForestCacheLimit: ((bytes: number) => void) | null = null;
   let setCarsFraction: ((fraction: number) => void) | null = null;
+  let birdRig: BirdRig | null = null;
   const effectiveMaxDpr = (w: number, h: number, baseDpr: number) => {
     const eff = adaptiveQuality.effects;
     const nativeDpr = typeof window !== 'undefined' ? (window.devicePixelRatio || baseDpr) : baseDpr;
@@ -545,6 +550,7 @@ export function createHero(
     el.dataset.qualityTier = String(adaptiveQuality.tier);
     el.dataset.qualityPreset = adaptiveQuality.preset;
     sunRays.setBudget(eff.sunRays, eff.sunRaysScale, immediate);
+    starburst.setQualityTier(adaptiveQuality.tier);
     // The march loop has a fixed MAX_ITERS: more steps than the shader default shorten each step and
     // run out of iterations before distant/high clouds, so tiers may only coarsen, never refine.
     clouds.uniforms.uMarchSteps.value = Math.min(eff.cloudSteps, defaultCloudSteps);
@@ -558,7 +564,9 @@ export function createHero(
       bloomMaxWidth: eff.bloomMaxWidth,
       onDepthTextureChange: (tex) => {
         sunRays.setDepthTexture(tex);
+        starburst.setDepthTexture(tex);
         clouds.uniforms.uSceneDepth.value = tex;
+        birdRig?.setSceneDepth?.(tex, post.width, post.height);
       },
     });
     setTerrainCacheLimit?.(eff.terrainCacheLimit);
@@ -886,7 +894,7 @@ export function createHero(
     const earlyPrograms: Promise<unknown>[] = [
       ...[sky.mesh, celestial.group, meteors.group, snow.points, clouds.mesh, cloudBlur.compositeMesh, cloudHistory.compositeMesh].map(prepare),
       warmRegionUploadProbe(renderer, camera),
-      post.preparePasses([sunRays.rayMesh, sunRays.compositeMesh, clouds.columnMesh, cloudBlur.reconMesh]),
+      post.preparePasses([sunRays.rayMesh, sunRays.compositeMesh, ...starburst.warmupMeshes, clouds.columnMesh, cloudBlur.reconMesh]),
     ];
     if (cloudsV2) void clouds.warmupNoise(renderer);
     const warmProgram = (object: THREE.Object3D) => { earlyPrograms.push(prepare(object)); };
@@ -3110,7 +3118,6 @@ export function createHero(
   let flightVehicle: FlightVehicle = 'eagle';
   let birdState: BirdFlightState | null = null;
   let birdChase: BirdChaseCameraState | null = null;
-  let birdRig: BirdRig | null = null;
   let birdSpeedMult = BIRD_SPEED_DEFAULT;
   let birdTouchBoost = false;
   let birdTouchBrake = false;
@@ -3147,15 +3154,18 @@ export function createHero(
   let birdRigReady: Promise<unknown> | null = null;
   const ensureBirdRig = () => {
     if (!birdRig && !birdRigReady) {
-      birdRigReady = (opts.voxelMode
-        ? voxelWorldPromise.then((v) => v!.buildBirdRig(env))
-        : import('./bird-model').then(({ buildBirdRig }) => buildBirdRig(env)))
+      // Use the published sculpted Golden Eagle rig for both production and /voxel/ (while keeping
+      // the voxel Boeing 787-8 airliner in /voxel/), and render it in post.setBirdOverlay() after
+      // CloudOverlayPass so flying birds never cut halos out of clouds.
+      birdRigReady = import('./bird-model')
+        .then(({ buildBirdRig }) => buildBirdRig(env))
         .then((rig) => {
           birdRig = rig;
+          rig.setSceneDepth?.(post.depthTexture, post.width, post.height);
           rig.setVisible(birdFlying && flightVehicle === 'eagle');
           if (birdState) rig.update(birdState, 0, birdSurfaceAt, Boolean(opts.reducedMotion));
           birdRigReady = prepare(rig.group).then(() => {
-            if (birdRig === rig && !rig.group.parent) scene.add(rig.group);
+            if (birdRig === rig) post.setBirdOverlay(rig.group);
             rig.setVisible(birdFlying && flightVehicle === 'eagle');
             mustPaint = true;
           });
@@ -6181,6 +6191,8 @@ export function createHero(
         clouds.uniforms.uViewFromClip.value.copy(camera.projectionMatrixInverse);
         clouds.uniforms.uDepthRes.value.set(post.width, post.height);
         clouds.uniforms.uUseDepth.value = true;
+        birdRig?.setSceneDepth?.(post.depthTexture, post.width, post.height);
+        starburst.setDepthTexture(post.depthTexture);
         const compose = () => post.compose(t);
         const steadySky = mode === 'city' && !flight && !birdFlying && !rideCtrl?.active &&
           !clouds.transitioning && currentStormFlash <= 0.002 &&

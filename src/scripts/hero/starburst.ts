@@ -1,0 +1,703 @@
+import * as THREE from 'three';
+import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import type { Env } from './env.ts';
+
+/**
+ * Axis orientations (degrees) for photographic aperture-blade starbursts (光芒).
+ * Tilted slightly off screen cardinal axes so rays read like an organic DSLR f/11-f/16 lens
+ * rather than a rigid UI grid.
+ */
+export const STARBURST_AXES_8: readonly { angleDeg: number; weight: number }[] = [
+  { angleDeg: 16, weight: 1.0 },
+  { angleDeg: 106, weight: 1.0 },
+  { angleDeg: 61, weight: 0.78 },
+  { angleDeg: 151, weight: 0.78 },
+];
+
+export const STARBURST_AXES_6: readonly { angleDeg: number; weight: number }[] = [
+  { angleDeg: 18, weight: 1.0 },
+  { angleDeg: 78, weight: 0.92 },
+  { angleDeg: 138, weight: 0.92 },
+];
+
+/** Quality tier parameters for half-res Kawase night-light streaks & full-res analytical sunstar. */
+export function starburstTierConfig(tier: number) {
+  if (tier <= 0) return { axes: STARBURST_AXES_6, passes: 2, maxWidth: 360, scale: 0.34 };
+  if (tier === 1) return { axes: STARBURST_AXES_6, passes: 3, maxWidth: 480, scale: 0.42 };
+  if (tier === 2) return { axes: STARBURST_AXES_8, passes: 3, maxWidth: 640, scale: 0.46 };
+  return { axes: STARBURST_AXES_8, passes: 3, maxWidth: 768, scale: 0.50 };
+}
+
+/** Project sun direction into screen UV `[0..1]` (allows slight off-screen margin for incoming rays). */
+export function projectSunScreenUv(
+  camera: THREE.Camera,
+  sunDir: THREE.Vector3,
+  outUv: THREE.Vector2,
+): { inFront: boolean; edgeFade: number; rotOffset: number } {
+  const cam = camera as THREE.PerspectiveCamera;
+  const worldX = cam.position.x + sunDir.x * 20000;
+  const worldY = cam.position.y + sunDir.y * 20000;
+  const worldZ = cam.position.z + sunDir.z * 20000;
+
+  const m = cam.matrixWorldInverse.elements;
+  const vx = m[0] * worldX + m[4] * worldY + m[8] * worldZ + m[12];
+  const vy = m[1] * worldX + m[5] * worldY + m[9] * worldZ + m[13];
+  const vz = m[2] * worldX + m[6] * worldY + m[10] * worldZ + m[14];
+
+  const p = cam.projectionMatrix.elements;
+  const cx = p[0] * vx + p[4] * vy + p[8] * vz + p[12];
+  const cy = p[1] * vx + p[5] * vy + p[9] * vz + p[13];
+  const cw = p[3] * vx + p[7] * vy + p[11] * vz + p[15];
+
+  if (cw <= 1e-4) {
+    outUv.set(-2, -2);
+    return { inFront: false, edgeFade: 0, rotOffset: 0 };
+  }
+
+  const u = 0.5 + 0.5 * (cx / cw);
+  const v = 0.5 + 0.5 * (cy / cw);
+  outUv.set(u, v);
+
+  // Smooth fade past viewport edge so rays glide naturally in/out as camera pans near the sun.
+  const outside = Math.max(0, -u, u - 1, -v, v - 1);
+  const edgeFade = outside >= 0.30 ? 0 : 1 - Math.min(1, outside / 0.30);
+  const smoothEdge = edgeFade * edgeFade * (3 - 2 * edgeFade);
+  // Subtle physical rotation tied to camera yaw so aperture diffraction blades feel optically real.
+  const rotOffset = Math.atan2(cam.matrixWorld.elements[8], cam.matrixWorld.elements[10]) * 0.14;
+  return { inFront: smoothEdge > 0.001, edgeFade: smoothEdge, rotOffset };
+}
+
+const FULLSCREEN_VS = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+function createHalfFloatTarget(w = 1, h = 1) {
+  return new THREE.WebGLRenderTarget(w, h, {
+    type: THREE.HalfFloatType,
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    depthBuffer: false,
+    stencilBuffer: false,
+    generateMipmaps: false,
+  });
+}
+
+const FALLBACK_DEPTH_TEX = (() => {
+  const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  tex.needsUpdate = true;
+  return tex;
+})();
+
+/**
+ * Photographic optical starburst (光芒) post-processing system:
+ *
+ * 1. `extractPass` runs BEFORE `UnrealBloomPass` on the sharp pre-bloom linear HDR scene:
+ *    - Samples a 1×1 live sun visibility & color probe (`uSunVisTex`) checking `uSceneDepth`
+ *      and actual unoccluded HDR sun disc radiance (so clouds, ridges & buildings block it accurately).
+ *    - Extracts concentrated pinpoint HDR highlights (streetlamps, bridge lanterns, car headlights,
+ *      Kyoto Tower beacons, bright night windows, and strong sun glints) using a local contrast gate,
+ *      then runs Kawase multi-pass separable directional streaks along 4 axes (8 rays; 6 rays low-tier).
+ *
+ * 2. `compositePass` runs AFTER `UnrealBloomPass` and BEFORE ACES `OutputPass`:
+ *    - Additively composites the razor-sharp Kawase city starbursts + a full-resolution analytical
+ *      f/16 optical sunstar with subtle lens diffraction chromatic dispersion onto linear HDR.
+ */
+export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
+  let config = starburstTierConfig(quality > 0.75 ? 3 : 1);
+  let targetW = 1;
+  let targetH = 1;
+  let screenW = 1;
+  let screenH = 1;
+  let depthTexture: THREE.DepthTexture | null = null;
+  let enabled = true;
+
+  const extractTarget = createHalfFloatTarget(1, 1);
+  const pingTarget = createHalfFloatTarget(1, 1);
+  const pongTarget = createHalfFloatTarget(1, 1);
+  const accumTarget = createHalfFloatTarget(1, 1);
+  const sunVisTarget = createHalfFloatTarget(1, 1);
+
+  const sunUv = new THREE.Vector2(-2, -2);
+
+  // 1×1 sun visibility & true-color probe reading pre-bloom HDR + scene depth
+  const sunProbeMat = new THREE.ShaderMaterial({
+    uniforms: {
+      tScene: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
+      uSceneDepth: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
+      uUseDepth: { value: false },
+      uSunUv: { value: sunUv },
+      uSunLight: env.uSunLight,
+      uSunDir: env.uSunDir,
+      uTexel: { value: new THREE.Vector2(1, 1) },
+      uSunActive: { value: 0 },
+    },
+    vertexShader: FULLSCREEN_VS,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tScene;
+      uniform sampler2D uSceneDepth;
+      uniform bool uUseDepth;
+      uniform vec2 uSunUv;
+      uniform vec3 uSunLight;
+      uniform vec3 uSunDir;
+      uniform vec2 uTexel;
+      uniform float uSunActive;
+      varying vec2 vUv;
+
+      void main() {
+        if (uSunActive <= 0.001 || uSunDir.y <= -0.025) {
+          gl_FragColor = vec4(0.0);
+          return;
+        }
+        // Sample a compact 9-tap disc around projected sun UV on the sharp pre-bloom HDR buffer.
+        // Thick clouds attenuate HDR below ~1.6; mountains/buildings fail depth >= 0.99992.
+        float rPx = 5.0;
+        vec2 offsets[9];
+        offsets[0] = vec2( 0.0,  0.0);
+        offsets[1] = vec2( 1.0,  0.0);
+        offsets[2] = vec2(-1.0,  0.0);
+        offsets[3] = vec2( 0.0,  1.0);
+        offsets[4] = vec2( 0.0, -1.0);
+        offsets[5] = vec2( 0.707,  0.707);
+        offsets[6] = vec2(-0.707,  0.707);
+        offsets[7] = vec2( 0.707, -0.707);
+        offsets[8] = vec2(-0.707, -0.707);
+
+        // Reference sky luminance slightly outside the sun disc so uniform bright haze never false-triggers.
+        vec2 refUv0 = clamp(uSunUv + vec2(28.0, 14.0) * uTexel, vec2(0.002), vec2(0.998));
+        vec2 refUv1 = clamp(uSunUv + vec2(-28.0, 14.0) * uTexel, vec2(0.002), vec2(0.998));
+        vec3 refC = 0.5 * (textureLod(tScene, refUv0, 0.0).rgb + textureLod(tScene, refUv1, 0.0).rgb);
+        refC = clamp(refC, 0.0, 12.0);
+        float refPeak = max(refC.r, max(refC.g, refC.b));
+
+        float visSum = 0.0;
+        vec3 colSum = vec3(0.0);
+        float colW = 0.0;
+        float altSmooth = smoothstep(-0.018, 0.045, uSunDir.y);
+
+        for (int i = 0; i < 9; i++) {
+          vec2 suv = uSunUv + offsets[i] * rPx * uTexel;
+          if (suv.x < 0.001 || suv.x > 0.999 || suv.y < 0.001 || suv.y > 0.999) continue;
+          float depthOk = 1.0;
+          if (uUseDepth) {
+            float d = textureLod(uSceneDepth, suv, 0.0).r;
+            // Match sun-rays.ts / clouds-v2-shader.ts: only true sky (depthWrite=false -> 1.0) passes;
+            // distant mountain ridges at 50-80 km sit around 0.99995..0.99997 and must occlude the sun.
+            depthOk = step(0.99999, d);
+          }
+          if (depthOk < 0.5) continue;
+          vec3 c = textureLod(tScene, suv, 0.0).rgb;
+          bool ok = c.r < 1e20 && c.g < 1e20 && c.b < 1e20 && !any(isnan(c));
+          if (!ok) continue;
+          c = clamp(c, 0.0, 64.0);
+          // Use peak channel so deep red-orange low sunset suns (high R, lower luma) still trigger boldly.
+          float peak = max(c.r, max(c.g, c.b));
+          float minPeak = max(1.15, refPeak * 1.18 + 0.42);
+          float w = smoothstep(minPeak, minPeak + 2.0, peak);
+          float tapW = (i == 0) ? 1.8 : 1.0;
+          visSum += w * tapW;
+          if (w > 0.01) {
+            colSum += normalize(max(c, vec3(0.05))) * w * tapW;
+            colW += w * tapW;
+          }
+        }
+
+        // Normalize so even a half-peeking ridge/cloud sun disc triggers a bold diamond starburst!
+        float vis = clamp(visSum / 4.2, 0.0, 1.0) * altSmooth * uSunActive;
+        vec3 sunHue = colW > 0.001
+          ? normalize(colSum / colW)
+          : normalize(max(uSunLight, vec3(1.0, 0.85, 0.65)));
+        gl_FragColor = vec4(sunHue, vis);
+      }
+    `,
+    depthTest: false,
+    depthWrite: false,
+  });
+  sunProbeMat.customProgramCacheKey = () => 'starburst-sun-probe';
+
+  // Half-res pinpoint HDR bright-pass with dual-ring local-peak gate:
+  // isolates true point lights (streetlamps, headlights, bridge lanterns, Kyoto Tower beacons)
+  // while rejecting broad apartment windows, dense horizon haze, and daytime clouds/walls.
+  const extractMat = new THREE.ShaderMaterial({
+    uniforms: {
+      tScene: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
+      uTexel: { value: new THREE.Vector2(1, 1) },
+      uSpan: { value: 2.0 },
+      uCity: env.uCity,
+      uSunDir: env.uSunDir,
+      uSunUv: { value: sunUv },
+      uSunActive: { value: 0 },
+      uAspect: { value: 1.6 },
+    },
+    vertexShader: FULLSCREEN_VS,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tScene;
+      uniform vec2 uTexel;
+      uniform float uSpan;
+      uniform float uCity;
+      uniform vec3 uSunDir;
+      uniform vec2 uSunUv;
+      uniform float uSunActive;
+      uniform float uAspect;
+      varying vec2 vUv;
+
+      vec3 safeSample(vec2 uv) {
+        vec3 c = textureLod(tScene, clamp(uv, vec2(0.0005), vec2(0.9995)), 0.0).rgb;
+        bool ok = c.r < 1e20 && c.g < 1e20 && c.b < 1e20 && c.r >= 0.0 && c.g >= 0.0 && c.b >= 0.0 && !any(isnan(c));
+        return ok ? min(c, vec3(32.0)) : vec3(0.0);
+      }
+
+      float luma(vec3 c) {
+        return dot(c, vec3(0.2126, 0.7152, 0.0722));
+      }
+
+      void main() {
+        // Mask out the solar disc itself when the analytical full-res sunstar is active
+        // so Kawase streaks never create ghost double-rays behind the crisp f/16 sunstar.
+        if (uSunActive > 0.05) {
+          vec2 sd = (vUv - uSunUv) * vec2(uAspect, 1.0);
+          if (dot(sd, sd) < 0.0016) {
+            gl_FragColor = vec4(0.0);
+            return;
+          }
+        }
+
+        // Tight center-weighted sample (single half-res texel, preserving 1px streetlamps without dilating wide windows)
+        vec2 o = uTexel * 0.5;
+        vec3 cCenter = safeSample(vUv);
+        vec3 c0 = safeSample(vUv + vec2(-o.x, -o.y));
+        vec3 c1 = safeSample(vUv + vec2( o.x, -o.y));
+        vec3 c2 = safeSample(vUv + vec2(-o.x,  o.y));
+        vec3 c3 = safeSample(vUv + vec2( o.x,  o.y));
+
+        vec3 cMax = max(cCenter, max(max(c0, c1), max(c2, c3)));
+        vec3 peakCol = mix(cCenter, cMax, 0.65);
+        float peakLum = luma(peakCol);
+        float peakChan = max(peakCol.r, max(peakCol.g, peakCol.b));
+        // Red aviation beacons & taillights have modest luma despite vivid HDR red peaks
+        float metric = mix(peakLum, peakChan, 0.35);
+
+        float night = smoothstep(0.08, 0.55, uCity);
+        // Night threshold 0.56 cleanly captures streetlamps (0.55..1.10 HDR), car headlights (0.65..1.40),
+        // bridge lanterns, and Kyoto Tower beacons (3.0), while the 2nd-max neighbor gate below rejects
+        // wide lit building windows & packed horizon bands.
+        float thresh = mix(3.40, 0.56, night);
+        float excess = max(0.0, metric - thresh);
+        if (excess <= 1e-4) {
+          gl_FragColor = vec4(0.0);
+          return;
+        }
+
+        // Exact 2nd-brightest of 4 cardinal neighbors at +/-4.5 screen px:
+        // - Inside/edge/corner of any wide close-up building window has >=2 bright cardinal neighbors -> rejected!
+        // - Dense uniform distant horizon glow has >=2 bright horizontal neighbors -> rejected!
+        // - Isolated 1..5 px point light (streetlamp, headlight, lantern, beacon) is dark on >=3 sides -> passes!
+        vec2 r1 = uTexel * 4.5;
+        float n0 = luma(safeSample(vUv + vec2( r1.x,  0.0)));
+        float n1 = luma(safeSample(vUv + vec2(-r1.x,  0.0)));
+        float n2 = luma(safeSample(vUv + vec2( 0.0,  r1.y)));
+        float n3 = luma(safeSample(vUv + vec2( 0.0, -r1.y)));
+        float lo01 = min(n0, n1), hi01 = max(n0, n1);
+        float lo23 = min(n2, n3), hi23 = max(n2, n3);
+        float secondMax = max(min(hi01, hi23), max(lo01, lo23));
+
+        vec2 r2 = uTexel * 9.5;
+        float outerLum = 0.25 * (
+          luma(safeSample(vUv + vec2( r2.x,  r2.y * 0.5))) +
+          luma(safeSample(vUv + vec2(-r2.x,  r2.y * 0.5))) +
+          luma(safeSample(vUv + vec2( r2.x, -r2.y * 0.5))) +
+          luma(safeSample(vUv + vec2(-r2.x, -r2.y * 0.5)))
+        );
+
+        float pointContrast = max(0.0, metric - secondMax * mix(1.05, 1.16, night) - 0.12);
+        float fieldContrast = max(0.0, metric - outerLum * mix(1.0, 1.25, night) - 0.08);
+        float pinpointGate = smoothstep(0.08, 0.42, pointContrast) * smoothstep(0.08, 0.45, fieldContrast);
+        // Ultra-intense point beacons/headlights (> 2.0 HDR) still sparkle strongly even in bright areas
+        float hotCore = smoothstep(1.9, 3.4, metric) * smoothstep(0.06, 0.35, metric - outerLum * 1.15);
+        float gate = max(pinpointGate, hotCore);
+
+        float soft = excess / (excess + mix(1.4, 0.42, night));
+        float gain = mix(0.42, 1.38, night);
+        vec3 normHue = peakCol / max(peakLum, 1e-4);
+        float energy = min(excess, 4.5) * soft * gate * gain;
+        gl_FragColor = vec4(normHue * energy, 1.0);
+      }
+    `,
+    depthTest: false,
+    depthWrite: false,
+  });
+  extractMat.customProgramCacheKey = () => 'starburst-extract';
+
+  // Exact base-3 max-convolution Kawase directional streak filter (strides [1, 3, 9], weights b^s and b^(2s)).
+  // Produces exact monotonic exponential needles P * b^|d| across +/-26 half-res px (+/-52 full-res px)
+  // with ZERO multi-pass dilution of single lamps and ZERO white fog pileup over dense skylines!
+  const streakMat = new THREE.ShaderMaterial({
+    uniforms: {
+      tInput: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
+      uDirStep: { value: new THREE.Vector2(0, 0) },
+      uW1: { value: 0.885 },
+      uW2: { value: 0.783 },
+      uPassIndex: { value: 0 },
+    },
+    vertexShader: FULLSCREEN_VS,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tInput;
+      uniform vec2 uDirStep;
+      uniform float uW1;
+      uniform float uW2;
+      uniform float uPassIndex;
+      varying vec2 vUv;
+
+      void main() {
+        vec3 c0 = textureLod(tInput, vUv, 0.0).rgb;
+        vec2 uvP1 = clamp(vUv + uDirStep, vec2(0.0005), vec2(0.9995));
+        vec2 uvM1 = clamp(vUv - uDirStep, vec2(0.0005), vec2(0.9995));
+        vec2 uvP2 = clamp(vUv + uDirStep * 2.0, vec2(0.0005), vec2(0.9995));
+        vec2 uvM2 = clamp(vUv - uDirStep * 2.0, vec2(0.0005), vec2(0.9995));
+
+        vec3 cP1 = textureLod(tInput, uvP1, 0.0).rgb;
+        vec3 cM1 = textureLod(tInput, uvM1, 0.0).rgb;
+        vec3 cP2 = textureLod(tInput, uvP2, 0.0).rgb;
+        vec3 cM2 = textureLod(tInput, uvM2, 0.0).rgb;
+
+        // Subtle photographic diffraction dispersion along outer streak passes
+        vec3 tint1 = mix(vec3(1.0), vec3(1.04, 0.99, 0.94), smoothstep(0.5, 2.0, uPassIndex));
+        vec3 tint2 = mix(vec3(1.0), vec3(1.08, 0.96, 0.90), smoothstep(0.5, 2.0, uPassIndex));
+
+        vec3 outC = max(
+          c0,
+          max(
+            max(cP1, cM1) * (uW1 * tint1),
+            max(cP2, cM2) * (uW2 * tint2)
+          )
+        );
+        bool ok = outC.r < 1e20 && outC.g < 1e20 && outC.b < 1e20 && !any(isnan(outC));
+        gl_FragColor = vec4(ok ? clamp(outC, 0.0, 12.0) : vec3(0.0), 1.0);
+      }
+    `,
+    depthTest: false,
+    depthWrite: false,
+  });
+  streakMat.customProgramCacheKey = () => 'starburst-streak';
+
+  // Additive accumulation helper for merging each streak axis into accumTarget
+  const accumMat = new THREE.ShaderMaterial({
+    uniforms: {
+      tAxis: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
+      uAxisWeight: { value: 1.0 },
+    },
+    vertexShader: FULLSCREEN_VS,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tAxis;
+      uniform float uAxisWeight;
+      varying vec2 vUv;
+      void main() {
+        vec3 c = textureLod(tAxis, vUv, 0.0).rgb * uAxisWeight;
+        bool ok = c.r < 1e20 && c.g < 1e20 && c.b < 1e20 && !any(isnan(c));
+        gl_FragColor = vec4(ok ? clamp(c, 0.0, 24.0) : vec3(0.0), 1.0);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthTest: false,
+    depthWrite: false,
+  });
+  accumMat.customProgramCacheKey = () => 'starburst-accum';
+
+  // Final full-resolution additive composite: Kawase city starbursts + razor-sharp analytical f/16 Sunstar
+  const compositeMat = new THREE.ShaderMaterial({
+    uniforms: {
+      tStarburst: { value: accumTarget.texture as THREE.Texture },
+      tSunVis: { value: sunVisTarget.texture as THREE.Texture },
+      uSunUv: { value: sunUv },
+      uSunDir: env.uSunDir,
+      uSunLight: env.uSunLight,
+      uCity: env.uCity,
+      uAspect: { value: 1.6 },
+      uSunRot: { value: 0.28 },
+      uSunActive: { value: 0 },
+      uCityGain: { value: 1.0 },
+    },
+    vertexShader: FULLSCREEN_VS,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tStarburst;
+      uniform sampler2D tSunVis;
+      uniform vec2 uSunUv;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunLight;
+      uniform float uCity;
+      uniform float uAspect;
+      uniform float uSunRot;
+      uniform float uSunActive;
+      uniform float uCityGain;
+      varying vec2 vUv;
+
+      void main() {
+        // 1. Kawase multi-axis city & specular starbursts (streetlamps, cars, Kyoto Tower, lanterns)
+        vec3 cityStar = textureLod(tStarburst, vUv, 0.0).rgb;
+        bool okCity = cityStar.r < 1e20 && cityStar.g < 1e20 && cityStar.b < 1e20 && !any(isnan(cityStar));
+        vec3 scaledCity = okCity ? clamp(cityStar, 0.0, 12.0) * uCityGain : vec3(0.0);
+        // Soft highlight shoulder prevents overlapping nearby streetlamps from turning into white mush
+        vec3 outRgb = scaledCity / (1.0 + scaledCity * 0.24);
+
+        // 2. Full-resolution analytical f/16 photographic Sunstar (太陽の光芒 — 8 bold primary + 8 delicate secondary rays)
+        if (uSunActive > 0.001 && uSunDir.y > -0.02) {
+          vec4 probe = textureLod(tSunVis, vec2(0.5), 0.0);
+          float vis = clamp(probe.a, 0.0, 1.0);
+          if (vis > 0.004) {
+            vec2 d = (vUv - uSunUv) * vec2(uAspect, 1.0);
+            float r = length(d);
+            if (r < 0.78) {
+              float ang = atan(d.y, d.x) - uSunRot;
+              float golden = 1.0 - smoothstep(0.06, 0.34, uSunDir.y);
+
+              // 8 primary diffraction spikes (4 axes -> 8 crisp rays) + 8 subtle intermediate spikes
+              float c4 = abs(cos(ang * 4.0));
+              float c4Sub = abs(cos((ang + 0.39269908) * 4.0));
+              // Razor-sharp tapering spikes that widen gracefully near the core and sharpen to fine needles outward
+              float sharpMain = mix(42.0, 290.0, smoothstep(0.0, 0.20, r));
+              float sharpSub = mix(52.0, 320.0, smoothstep(0.0, 0.15, r));
+              float mainRay = pow(c4, sharpMain);
+              float subRay = pow(c4Sub, sharpSub);
+
+              float lenMain = mix(0.45, 0.58, golden);
+              float lenSub = mix(0.22, 0.31, golden);
+              float fallMain = (1.0 - smoothstep(0.0, lenMain, r)) / (1.0 + r * 14.0 + r * r * 46.0);
+              float fallSub = (1.0 - smoothstep(0.0, lenSub, r)) / (1.0 + r * 18.0 + r * r * 64.0);
+
+              // Subtle optical chromatic dispersion along primary diffraction rays (authentic lens prism!)
+              float prismWave = sin(r * 46.0 - 1.2);
+              vec3 prismTint = vec3(
+                1.0 + 0.24 * prismWave * smoothstep(0.03, 0.16, r),
+                1.0 + 0.06 * sin(r * 46.0 + 0.8) * smoothstep(0.03, 0.16, r),
+                1.0 - 0.20 * prismWave * smoothstep(0.03, 0.16, r)
+              );
+
+              // Crisp central glare core tying the rays seamlessly to the sun disc
+              float core = exp(-r * 36.0) * 0.52 + exp(-r * 12.0) * 0.12;
+              float rayEnergy = mainRay * fallMain * 2.65 + subRay * fallSub * 0.90;
+
+              vec3 baseHue = mix(
+                max(probe.rgb, vec3(0.85, 0.80, 0.72)),
+                vec3(1.0, 0.80, 0.52),
+                golden * 0.45
+              );
+              float intensity = vis * mix(1.08, 1.42, golden);
+              vec3 sunStar = baseHue * (rayEnergy * prismTint + core) * intensity;
+              outRgb += clamp(sunStar, 0.0, 14.0);
+            }
+          }
+        }
+
+        gl_FragColor = vec4(clamp(outRgb, 0.0, 16.0), 1.0);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthTest: false,
+    depthWrite: false,
+  });
+  compositeMat.customProgramCacheKey = () => 'starburst-composite';
+
+  const probeQuad = new FullScreenQuad(sunProbeMat);
+  const extractQuad = new FullScreenQuad(extractMat);
+  const streakQuad = new FullScreenQuad(streakMat);
+  const accumQuad = new FullScreenQuad(accumMat);
+  const compositeQuad = new FullScreenQuad(compositeMat);
+
+  const ensureSizes = (w: number, h: number) => {
+    screenW = Math.max(1, w);
+    screenH = Math.max(1, h);
+    const rw = Math.min(config.maxWidth, Math.max(64, Math.round(screenW * config.scale)));
+    const rh = Math.max(64, Math.round((rw * screenH) / screenW));
+    if (rw !== targetW || rh !== targetH) {
+      targetW = rw;
+      targetH = rh;
+      extractTarget.setSize(targetW, targetH);
+      pingTarget.setSize(targetW, targetH);
+      pongTarget.setSize(targetW, targetH);
+      accumTarget.setSize(targetW, targetH);
+    }
+  };
+
+  const clearCol = new THREE.Color();
+
+  class StarburstExtractPass extends Pass {
+    constructor() {
+      super();
+      this.needsSwap = false;
+    }
+    override render(
+      renderer: THREE.WebGLRenderer,
+      _writeBuffer: THREE.WebGLRenderTarget,
+      readBuffer: THREE.WebGLRenderTarget,
+    ) {
+      if (!enabled) return;
+      ensureSizes(readBuffer.width, readBuffer.height);
+
+      const prevTarget = renderer.getRenderTarget();
+      const prevAutoClear = renderer.autoClear;
+      renderer.getClearColor(clearCol);
+      const prevAlpha = renderer.getClearAlpha();
+
+      try {
+        renderer.autoClear = false;
+        const proj = projectSunScreenUv(camera, env.uSunDir.value, sunUv);
+        const sunActive = proj.inFront && env.uSunDir.value.y > -0.02 ? proj.edgeFade : 0;
+
+        // Update shared sun uniforms for both probe & final composite
+        sunProbeMat.uniforms.tScene.value = readBuffer.texture;
+        sunProbeMat.uniforms.uSceneDepth.value = depthTexture ?? FALLBACK_DEPTH_TEX;
+        sunProbeMat.uniforms.uUseDepth.value = Boolean(depthTexture);
+        sunProbeMat.uniforms.uTexel.value.set(1 / screenW, 1 / screenH);
+        sunProbeMat.uniforms.uSunActive.value = sunActive;
+
+        const aspect = screenW / Math.max(1, screenH);
+        compositeMat.uniforms.uAspect.value = aspect;
+        // Align analytical sunstar axis (16 deg = 0.27925 rad) & rotation with Kawase axes
+        compositeMat.uniforms.uSunRot.value = 0.2792527 + proj.rotOffset * 0.5;
+        compositeMat.uniforms.uSunActive.value = sunActive;
+
+        // 1. 1×1 Sun visibility probe on sharp pre-bloom HDR
+        renderer.setRenderTarget(sunVisTarget);
+        renderer.setClearColor(0, 0);
+        renderer.clear(true, false, false);
+        probeQuad.render(renderer);
+
+        // 2. Half-res pinpoint HDR extract
+        extractMat.uniforms.tScene.value = readBuffer.texture;
+        extractMat.uniforms.uTexel.value.set(1 / screenW, 1 / screenH);
+        extractMat.uniforms.uSpan.value = screenW / Math.max(1, targetW);
+        extractMat.uniforms.uSunActive.value = sunActive;
+        extractMat.uniforms.uAspect.value = aspect;
+        renderer.setRenderTarget(extractTarget);
+        renderer.setClearColor(0, 0);
+        renderer.clear(true, false, false);
+        extractQuad.render(renderer);
+
+        // 3. Clear accumulation target, then run Kawase separable streaks along each aperture axis
+        renderer.setRenderTarget(accumTarget);
+        renderer.setClearColor(0, 0);
+        renderer.clear(true, false, false);
+
+        const invW = 1 / targetW;
+        const invH = 1 / targetH;
+        const aspectRatio = targetW / Math.max(1, targetH);
+        const passes = config.passes;
+        // Exact base-3 strides [1, 3, 9] with per-half-pixel exponential decay 0.885 -> exact b^|d| for d in [-26..+26]
+        const strides = [1.0, 3.0, 9.0];
+        const baseDecay = 0.885;
+
+        for (let a = 0; a < config.axes.length; a++) {
+          const axis = config.axes[a];
+          const rad = (axis.angleDeg * Math.PI) / 180 + proj.rotOffset * 0.5;
+          // Aspect-aware unit direction in UV space so rays are symmetrically equal in screen pixels
+          const dx = Math.cos(rad) * invW;
+          const dy = Math.sin(rad) * invH * (aspectRatio / aspect);
+
+          let src: THREE.WebGLRenderTarget = extractTarget;
+          let dst: THREE.WebGLRenderTarget = pingTarget;
+
+          for (let p = 0; p < passes; p++) {
+            const stride = strides[p] ?? 9.0;
+            streakMat.uniforms.tInput.value = src.texture;
+            streakMat.uniforms.uDirStep.value.set(dx * stride, dy * stride);
+            streakMat.uniforms.uW1.value = Math.pow(baseDecay, stride);
+            streakMat.uniforms.uW2.value = Math.pow(baseDecay, stride * 2);
+            streakMat.uniforms.uPassIndex.value = p;
+            renderer.setRenderTarget(dst);
+            streakQuad.render(renderer);
+            src = dst;
+            dst = dst === pingTarget ? pongTarget : pingTarget;
+          }
+
+          accumMat.uniforms.tAxis.value = src.texture;
+          accumMat.uniforms.uAxisWeight.value = axis.weight;
+          renderer.setRenderTarget(accumTarget);
+          accumQuad.render(renderer);
+        }
+
+        // Bold crisp night starbursts ("夜景でがっつり") on true point lights, subtle specular glint by day
+        const nightFactor = THREE.MathUtils.smoothstep(env.uCity.value, 0.06, 0.55);
+        compositeMat.uniforms.uCityGain.value = THREE.MathUtils.lerp(0.22, 0.96, nightFactor);
+      } finally {
+        renderer.autoClear = prevAutoClear;
+        renderer.setRenderTarget(prevTarget);
+        renderer.setClearColor(clearCol, prevAlpha);
+      }
+    }
+  }
+
+  class StarburstCompositePass extends Pass {
+    constructor() {
+      super();
+      this.needsSwap = false;
+    }
+    override render(
+      renderer: THREE.WebGLRenderer,
+      _writeBuffer: THREE.WebGLRenderTarget,
+      readBuffer: THREE.WebGLRenderTarget,
+    ) {
+      if (!enabled) return;
+      const prevAuto = renderer.autoClear;
+      renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
+      renderer.autoClear = false;
+      try {
+        compositeQuad.render(renderer);
+      } finally {
+        renderer.autoClear = prevAuto;
+      }
+    }
+  }
+
+  const extractPass = new StarburstExtractPass();
+  const compositePass = new StarburstCompositePass();
+
+  const meshOf = (q: FullScreenQuad) => (q as unknown as { _mesh: THREE.Mesh })._mesh;
+
+  return {
+    extractPass,
+    compositePass,
+    warmupMeshes: [
+      meshOf(probeQuad),
+      meshOf(extractQuad),
+      meshOf(streakQuad),
+      meshOf(accumQuad),
+      meshOf(compositeQuad),
+    ],
+    setDepthTexture(depth: THREE.DepthTexture | null) {
+      depthTexture = depth;
+    },
+    setQualityTier(tier: number) {
+      config = starburstTierConfig(tier);
+      if (screenW > 1 && screenH > 1) ensureSizes(screenW, screenH);
+    },
+    setEnabled(value: boolean) {
+      enabled = value;
+    },
+    restored() {
+      targetW = 0;
+      targetH = 0;
+    },
+    dispose() {
+      extractTarget.dispose();
+      pingTarget.dispose();
+      pongTarget.dispose();
+      accumTarget.dispose();
+      sunVisTarget.dispose();
+      probeQuad.dispose();
+      extractQuad.dispose();
+      streakQuad.dispose();
+      accumQuad.dispose();
+      compositeQuad.dispose();
+      sunProbeMat.dispose();
+      extractMat.dispose();
+      streakMat.dispose();
+      accumMat.dispose();
+      compositeMat.dispose();
+    },
+  };
+}

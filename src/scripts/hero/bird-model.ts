@@ -673,11 +673,34 @@ function buildAmbientEagleGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+interface BirdSceneDepthUniforms {
+  uSceneDepth: { value: THREE.Texture };
+  uDepthRes: { value: THREE.Vector2 };
+  uUseSceneDepth: { value: boolean };
+}
+
+const FALLBACK_BIRD_DEPTH = (() => {
+  const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  tex.needsUpdate = true;
+  return tex;
+})();
+
+const BIRD_SCENE_DEPTH_GLSL = /* glsl */ `
+  uniform sampler2D uSceneDepth;
+  uniform vec2 uDepthRes;
+  uniform bool uUseSceneDepth;
+  bool occludedBySceneDepth() {
+    if (!uUseSceneDepth) return false;
+    vec2 dUv = clamp(gl_FragCoord.xy / max(uDepthRes, vec2(1.0)), vec2(0.0005), vec2(0.9995));
+    return gl_FragCoord.z > textureLod(uSceneDepth, dUv, 0.0).r + 1e-6;
+  }
+`;
+
 /**
  * Single-draw-call GPU-skinned Golden Eagle material with procedural feather-barb & covert
  * detailing, dynamic primary splay/tip curl, and radial tail fanning, lit by ENV_GLSL.
  */
-function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[]) {
+function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[], sceneDepth: BirdSceneDepthUniforms) {
   const uBones = { value: boneUniforms };
   // x = diveTuck, y = spreadBrake, z = wingLoad, w = tailFan
   const uPose = { value: new THREE.Vector4(0, 0, 0.2, 0.3) };
@@ -687,6 +710,7 @@ function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[]) {
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       ...env,
+      ...sceneDepth,
       uBones,
       uPose,
       uPosture,
@@ -756,12 +780,14 @@ function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[]) {
     `,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
+      ${BIRD_SCENE_DEPTH_GLSL}
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vColor;
       varying vec4 vFeat;
 
       void main() {
+        if (occludedBySceneDepth()) discard;
         vec3 n = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);
         vec3 col = vColor;
         float kind = floor(vFeat.z + 0.5);
@@ -819,11 +845,20 @@ function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[]) {
   return { mat, uPose, uPosture };
 }
 
-function createAmbientFlockMaterial(env: Env): THREE.ShaderMaterial {
+function createAmbientFlockMaterial(env: Env, sceneDepth: BirdSceneDepthUniforms): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
-    uniforms: env,
+    uniforms: {
+      ...env,
+      ...sceneDepth,
+    },
     transparent: true,
     depthWrite: true,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.OneFactor,
+    blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+    premultipliedAlpha: true,
     side: THREE.DoubleSide,
     vertexShader: /* glsl */ `
       attribute vec3 aColor;
@@ -849,15 +884,17 @@ function createAmbientFlockMaterial(env: Env): THREE.ShaderMaterial {
     `,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
+      ${BIRD_SCENE_DEPTH_GLSL}
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vColor;
       varying float vOpacity;
       void main() {
-        if (vOpacity < 0.02) discard;
+        if (vOpacity < 0.02 || occludedBySceneDepth()) discard;
         vec3 n = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);
         vec3 lit = shade(vColor, n, vWorld, 1.0);
-        gl_FragColor = vec4(applyHaze(lit, vec3(0.0), vWorld), vOpacity);
+        vec3 outCol = applyHaze(lit, vec3(0.0), vWorld);
+        gl_FragColor = vec4(outCol * vOpacity, vOpacity);
       }
     `,
   });
@@ -879,6 +916,7 @@ interface FlockMember {
 export interface BirdRig {
   group: THREE.Group;
   setVisible(visible: boolean): void;
+  setSceneDepth?(depth: THREE.DepthTexture | null, width: number, height: number): void;
   update(
     state: BirdFlightState,
     dtSec: number,
@@ -894,12 +932,21 @@ const AMBIENT_BIRD_COUNT = 5;
 const TRAIL_SAMPLES = 18;
 const TRAIL_MAX_AGE = 0.28;
 
-function createWingtipTrailMaterial(env: Env): THREE.ShaderMaterial {
+function createWingtipTrailMaterial(env: Env, sceneDepth: BirdSceneDepthUniforms): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
-    uniforms: env,
+    uniforms: {
+      ...env,
+      ...sceneDepth,
+    },
     transparent: true,
     depthWrite: false,
     depthTest: true,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.OneFactor,
+    blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+    premultipliedAlpha: true,
     side: THREE.DoubleSide,
     vertexShader: /* glsl */ `
       attribute float aAlpha;
@@ -917,11 +964,12 @@ function createWingtipTrailMaterial(env: Env): THREE.ShaderMaterial {
     `,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
+      ${BIRD_SCENE_DEPTH_GLSL}
       varying float vAlpha;
       varying float vAcross;
       varying vec3 vWorld;
       void main() {
-        if (vAlpha < 0.005) discard;
+        if (vAlpha < 0.005 || occludedBySceneDepth()) discard;
         float across = sin(clamp(vAcross, 0.0, 1.0) * 3.14159265);
         float a = across * across * vAlpha * 0.30;
         if (a < 0.005) discard;
@@ -929,7 +977,8 @@ function createWingtipTrailMaterial(env: Env): THREE.ShaderMaterial {
         vec3 dayCol = mix(uHorizon, vec3(0.97, 0.98, 1.0), 0.72) * (0.95 + 0.35 * length(uSunLight));
         vec3 nightCol = skyLight(vec3(0.0, 1.0, 0.0)) * 1.6 + vec3(0.95, 0.80, 0.60) * (0.22 * uCity);
         vec3 col = clamp(mix(nightCol, dayCol, dayMix), 0.0, 3.0);
-        gl_FragColor = vec4(col, clamp(a, 0.0, 0.36));
+        float outA = clamp(a, 0.0, 0.36);
+        gl_FragColor = vec4(col * outA, outA);
       }
     `,
   });
@@ -946,8 +995,13 @@ export function buildBirdRig(env: Env): BirdRig {
   root.visible = false;
 
   const geometries: THREE.BufferGeometry[] = [];
+  const sceneDepth: BirdSceneDepthUniforms = {
+    uSceneDepth: { value: FALLBACK_BIRD_DEPTH },
+    uDepthRes: { value: new THREE.Vector2(1, 1) },
+    uUseSceneDepth: { value: false },
+  };
   const boneUniforms = Array.from({ length: BONE_COUNT }, () => new THREE.Matrix4());
-  const { mat: eagleMat, uPose, uPosture } = createEagleMaterial(env, boneUniforms);
+  const { mat: eagleMat, uPose, uPosture } = createEagleMaterial(env, boneUniforms, sceneDepth);
 
   const birdRoot = new THREE.Group();
   birdRoot.name = 'player-bird';
@@ -998,7 +1052,7 @@ export function buildBirdRig(env: Env): BirdRig {
   flockGeo.setAttribute('iOpacity', flockOpacity);
   flockGeo.setAttribute('iPhase', flockPhase);
   flockGeo.setAttribute('iFlap', flockFlap);
-  const flockMat = createAmbientFlockMaterial(env);
+  const flockMat = createAmbientFlockMaterial(env, sceneDepth);
   const flockMesh = new THREE.InstancedMesh(flockGeo, flockMat, AMBIENT_BIRD_COUNT);
   flockMesh.name = 'ambient-birds';
   flockMesh.frustumCulled = false;
@@ -1054,7 +1108,7 @@ export function buildBirdRig(env: Env): BirdRig {
   trailGeo.setAttribute('aAcross', new THREE.BufferAttribute(trailAcross, 1));
   trailGeo.setIndex(new THREE.BufferAttribute(trailIndices, 1));
   geometries.push(trailGeo);
-  const trailMat = createWingtipTrailMaterial(env);
+  const trailMat = createWingtipTrailMaterial(env, sceneDepth);
   const trailMesh = new THREE.Mesh(trailGeo, trailMat);
   trailMesh.name = 'bird-wingtip-trails';
   trailMesh.frustumCulled = false;
@@ -1179,6 +1233,11 @@ export function buildBirdRig(env: Env): BirdRig {
     setVisible(visible: boolean) {
       root.visible = visible;
       if (!visible) resetTrails();
+    },
+    setSceneDepth(depth: THREE.DepthTexture | null, width: number, height: number) {
+      sceneDepth.uSceneDepth.value = depth ?? FALLBACK_BIRD_DEPTH;
+      sceneDepth.uDepthRes.value.set(Math.max(1, width), Math.max(1, height));
+      sceneDepth.uUseSceneDepth.value = Boolean(depth);
     },
     update(state, dtSec, surfaceHeight, reducedMotion, cameraPos, trailScale = 1) {
       const dt = Math.max(0, Math.min(0.1, dtSec));

@@ -39,6 +39,137 @@ class CloudOverlayPass extends Pass {
   }
 }
 
+/**
+ * Renders the flying eagle + ambient flock into a private lazily-allocated MSAA HDR target AFTER
+ * CloudOverlayPass, then composites with exact premultiplied alpha over unbroken clouds.
+ * Because birds never write into sceneTarget.depthTexture, clouds never get cut out or ringed around them.
+ */
+class BirdOverlayPass extends Pass {
+  private readonly birdScene: THREE.Scene;
+  private readonly camera: THREE.Camera;
+  private readonly getSamples: () => number;
+  private readonly compositeMat: THREE.ShaderMaterial;
+  private readonly compositeQuad: FullScreenQuad;
+  private readonly clearCol = new THREE.Color();
+  private group: THREE.Object3D | null = null;
+  private target: THREE.WebGLRenderTarget | null = null;
+  private targetSamples = -1;
+
+  constructor(camera: THREE.Camera, getSamples: () => number) {
+    super();
+    this.needsSwap = false;
+    this.birdScene = new THREE.Scene();
+    this.camera = camera;
+    this.getSamples = getSamples;
+    this.compositeMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tBird: { value: null as THREE.Texture | null },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tBird;
+        varying vec2 vUv;
+        void main() {
+          vec4 c = textureLod(tBird, vUv, 0.0);
+          bool ok = c.r < 1e20 && c.g < 1e20 && c.b < 1e20 && c.a < 1e20
+            && c.r > -1e20 && c.g > -1e20 && c.b > -1e20 && c.a > -1e20
+            && !any(isnan(c));
+          if (!ok || c.a <= 1e-4) discard;
+          gl_FragColor = vec4(clamp(c.rgb, 0.0, 2000.0), clamp(c.a, 0.0, 1.0));
+        }
+      `,
+      transparent: true,
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      blendSrcAlpha: THREE.OneFactor,
+      blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+      premultipliedAlpha: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.compositeMat.customProgramCacheKey = () => 'bird-overlay-composite';
+    this.compositeQuad = new FullScreenQuad(this.compositeMat);
+  }
+
+  get compositeMesh(): THREE.Mesh {
+    return (this.compositeQuad as unknown as { _mesh: THREE.Mesh })._mesh;
+  }
+
+  setGroup(group: THREE.Object3D | null) {
+    if (this.group && this.group.parent === this.birdScene) {
+      this.birdScene.remove(this.group);
+    }
+    this.group = group;
+    if (group) this.birdScene.add(group);
+  }
+
+  hasVisibleGroup(): boolean {
+    return Boolean(this.group && this.group.visible);
+  }
+
+  releaseTarget() {
+    this.target?.dispose();
+    this.target = null;
+    this.targetSamples = -1;
+  }
+
+  override render(
+    renderer: THREE.WebGLRenderer,
+    _writeBuffer: THREE.WebGLRenderTarget,
+    readBuffer: THREE.WebGLRenderTarget,
+  ) {
+    if (!this.group || !this.group.visible) return;
+    const w = Math.max(1, readBuffer.width);
+    const h = Math.max(1, readBuffer.height);
+    const samples = this.getSamples();
+    if (!this.target || this.targetSamples !== samples) {
+      this.target?.dispose();
+      this.targetSamples = samples;
+      this.target = new THREE.WebGLRenderTarget(w, h, {
+        type: THREE.HalfFloatType,
+        samples,
+        depthBuffer: true,
+        stencilBuffer: false,
+      });
+    } else if (this.target.width !== w || this.target.height !== h) {
+      this.target.setSize(w, h);
+    }
+
+    const prevTarget = renderer.getRenderTarget();
+    const prevAuto = renderer.autoClear;
+    renderer.getClearColor(this.clearCol);
+    const prevAlpha = renderer.getClearAlpha();
+    try {
+      renderer.autoClear = false;
+      renderer.setRenderTarget(this.target);
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear(true, true, false);
+      renderer.render(this.birdScene, this.camera);
+
+      this.compositeMat.uniforms.tBird.value = this.target.texture;
+      renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
+      this.compositeQuad.render(renderer);
+    } finally {
+      renderer.autoClear = prevAuto;
+      renderer.setRenderTarget(prevTarget);
+      renderer.setClearColor(this.clearCol, prevAlpha);
+    }
+  }
+
+  override dispose() {
+    this.releaseTarget();
+    this.compositeQuad.dispose();
+    this.compositeMat.dispose();
+  }
+}
+
 /** Finish applied after tone mapping: very fine grain and a gentle vignette. */
 const FinishShader = {
   uniforms: {
@@ -235,6 +366,7 @@ export function createPost(
   samples = 4,
   cloudOverlay?: THREE.Mesh,
   sunRaysPass?: Pass,
+  starburst?: { extractPass: Pass; compositePass: Pass },
 ) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   const maxSamples = Math.max(0, renderer.capabilities?.maxSamples ?? 4);
@@ -252,6 +384,10 @@ export function createPost(
   sanitize.uniforms.sceneHDR.value = sceneTarget.texture;
   composer.addPass(sanitize);
   if (cloudOverlay) composer.addPass(new CloudOverlayPass(cloudOverlay, camera));
+  const birdOverlayPass = new BirdOverlayPass(camera, () => currentSamples);
+  composer.addPass(birdOverlayPass);
+  // Extract sharp pinpoint HDR peaks & live sun occlusion BEFORE UnrealBloomPass blurs them.
+  if (starburst) composer.addPass(starburst.extractPass);
   const bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.7, 0.5, 0.85);
   const bright = new THREE.ShaderMaterial(BrightPassShader);
   bright.uniforms.uDepth.value = sceneTarget.depthTexture;
@@ -313,6 +449,9 @@ export function createPost(
     material.needsUpdate = true;
   }
   composer.addPass(bloom);
+  // Composite crisp photographic starbursts (night city lamps & optical f/16 sunstar) in linear HDR
+  // after bloom and before ACES tone mapping so diffraction spikes stay sharp without bloom smear.
+  if (starburst) composer.addPass(starburst.compositePass);
   // Composite volumetric sun rays in linear HDR after bloom and before ACES tone mapping so
   // crepuscular shafts stay crisp instead of inflating into an opaque white bloom wall toward the sun.
   if (sunRaysPass) composer.addPass(sunRaysPass);
@@ -324,8 +463,13 @@ export function createPost(
   composer.addPass(finish);
 
   const renderScene = () => {
-    // Always resolve depth when depth-aware clouds, sun rays, or nocturnal bright-pass read sceneTarget.depthTexture.
-    const needsDepth = Boolean(cloudOverlay) || Boolean(sunRaysPass) || bright.uniforms.uWhole.value < 1;
+    // Always resolve depth when depth-aware clouds, birds, starburst sun probe, sun rays, or nocturnal bright-pass read sceneTarget.depthTexture.
+    const needsDepth =
+      Boolean(cloudOverlay) ||
+      Boolean(sunRaysPass) ||
+      Boolean(starburst) ||
+      birdOverlayPass.hasVisibleGroup() ||
+      bright.uniforms.uWhole.value < 1;
     sceneTarget.resolveDepthBuffer = needsDepth;
     sceneTarget.storeMultisampledDepthBuffer = false;
     const previous = renderer.getRenderTarget();
@@ -387,6 +531,7 @@ export function createPost(
     sceneWarmupSamples = -1;
     postWarmupTarget?.dispose();
     postWarmupTarget = null;
+    birdOverlayPass.releaseTarget();
   });
 
   const compileScreenMesh = (
@@ -468,6 +613,7 @@ export function createPost(
       const offscreenMeshes: THREE.Object3D[] = [];
       const sanitizeMesh = quadMeshOf(sanitize);
       if (sanitizeMesh) offscreenMeshes.push(sanitizeMesh);
+      offscreenMeshes.push(birdOverlayPass.compositeMesh);
       const bloomMats: THREE.Material[] = [
         bloom.materialHighPassFilter,
         ...(bloom.separableBlurMaterials.length ? [bloom.separableBlurMaterials[0]] : []),
@@ -568,6 +714,9 @@ export function createPost(
       }
       lastDpr = dpr;
       finish.uniforms.uRes.value.set(w * dpr, h * dpr);
+    },
+    setBirdOverlay(group: THREE.Object3D | null) {
+      birdOverlayPass.setGroup(group);
     },
     renderScene,
     compose,
