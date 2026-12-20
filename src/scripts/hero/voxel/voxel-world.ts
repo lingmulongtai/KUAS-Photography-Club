@@ -32,9 +32,11 @@ import {
   buildVoxelDeferredLandmarksAsync,
   buildVoxelOpeningLandmarksAsync,
   buildVoxelOsakaLandmarksAsync,
+  loadVoxelStationFarAsync,
   voxelizeThreeObject,
+  type VoxelLandmarkBakeOptions,
 } from './voxel-landmarks.ts';
-import { buildVoxelSacredLodSteps } from './voxel-sacred.ts';
+import { buildVoxelSacredLodSteps, type BuildVoxelSacredLodOptions } from './voxel-sacred.ts';
 import { buildVoxelCarsSteps, buildVoxelRailways } from './voxel-vehicles.ts';
 
 /**
@@ -133,8 +135,23 @@ export function createVoxelWorldRuntime() {
       dressed: VoxelCityPredicate = () => false,
       panoramaEye?: PanoramaEye,
       replaceable?: ReadonlySet<BoxBuilding | PolyBuilding>,
+      emitBeacons = true,
+      onProgress?: (fraction: number) => void,
     ) {
-      return buildVoxelCityAsync(env, lights, hf, data, keep, quality, current, dressed, panoramaEye, replaceable);
+      return buildVoxelCityAsync(
+        env,
+        lights,
+        hf,
+        data,
+        keep,
+        quality,
+        current,
+        dressed,
+        panoramaEye,
+        replaceable,
+        emitBeacons,
+        onProgress,
+      );
     },
 
     buildCitySteps(
@@ -147,8 +164,21 @@ export function createVoxelWorldRuntime() {
       panoramaEye?: PanoramaEye,
       replaceable?: ReadonlySet<BoxBuilding | PolyBuilding>,
       emitBeacons = true,
+      onProgress?: (fraction: number) => void,
     ) {
-      return buildVoxelCitySteps(env, lights, hf, data, keep, quality, dressed, panoramaEye, replaceable, emitBeacons);
+      return buildVoxelCitySteps(
+        env,
+        lights,
+        hf,
+        data,
+        keep,
+        quality,
+        dressed,
+        panoramaEye,
+        replaceable,
+        emitBeacons,
+        onProgress,
+      );
     },
 
     buildResidentCity(
@@ -190,12 +220,27 @@ export function createVoxelWorldRuntime() {
       );
     },
 
-    buildOpeningLandmarksAsync(env: Env, hf: Heightfield) {
-      return buildVoxelOpeningLandmarksAsync(env, lights, hf);
+    buildOpeningLandmarksAsync(env: Env, hf: Heightfield, options?: VoxelLandmarkBakeOptions) {
+      return buildVoxelOpeningLandmarksAsync(env, lights, hf, options);
     },
 
-    buildDeferredLandmarksAsync(env: Env, hf: Heightfield, extraParts: Part[] = [], fadeStart = -10) {
-      return buildVoxelDeferredLandmarksAsync(env, lights, hf, extraParts, fadeStart);
+    buildDeferredLandmarksAsync(
+      env: Env,
+      hf: Heightfield,
+      extraParts: Part[] = [],
+      fadeStart = -10,
+      options?: VoxelLandmarkBakeOptions,
+    ) {
+      return buildVoxelDeferredLandmarksAsync(env, lights, hf, extraParts, fadeStart, options);
+    },
+
+    loadStationFarAsync(
+      env: Env,
+      hf: Pick<Heightfield, 'height'>,
+      station: THREE.Vector3,
+      loadBinary: (file: string, priority?: RequestPriority) => Promise<Uint8Array>,
+    ) {
+      return loadVoxelStationFarAsync(env, lights, hf, station, loadBinary);
     },
 
     buildCampusSteps(env: Env, hf: Heightfield) {
@@ -214,8 +259,9 @@ export function createVoxelWorldRuntime() {
       sites: readonly SacredBuilding[],
       ground: (x: number, z: number) => number,
       env: Env,
+      options?: BuildVoxelSacredLodOptions,
     ) {
-      return buildVoxelSacredLodSteps(sites, ground, env, lights);
+      return buildVoxelSacredLodSteps(sites, ground, env, lights, options);
     },
 
     buildCarsSteps(
