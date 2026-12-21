@@ -2,7 +2,13 @@ import * as THREE from 'three';
 import type { Heightfield } from './heightfield';
 import { toLocal, type Box } from './geo';
 import { SPOTS, type SpotId } from '../../data/spots';
-import { REGIONAL_PLACES, EXTRA_LANDMARKS, spotDestination, type HeroDestination } from './views';
+import {
+  REGIONAL_PLACES,
+  EXTRA_LANDMARKS,
+  NATIONWIDE_LANDMARKS,
+  spotDestination,
+  type HeroDestination,
+} from './views';
 import {
   ACTION_SLOTS,
   DEFAULT_SLOTS,
@@ -42,6 +48,18 @@ export interface MapPinDef {
   spotId?: string;
   /** Highlight the campus destination. */
   action?: boolean;
+  /** True for nationwide landmarks outside Kansai (distance-culled beyond 95 km). */
+  nationwide?: boolean;
+}
+
+/** Maximum display distance (metres) for nationwide pins so distant regions never clutter the Kyoto skyline. */
+export const NATIONWIDE_PIN_MAX_DIST_M = 95_000;
+
+/** Return true if a pin at `distM` metres should remain eligible for display. */
+export function isPinInDisplayRange(distM: number, rank: number, nationwide = false): boolean {
+  if (!Number.isFinite(distM) || distM > NATIONWIDE_PIN_MAX_DIST_M) return false;
+  if (nationwide) return distM <= NATIONWIDE_PIN_MAX_DIST_M;
+  return distM <= maxPinDistance(rank);
 }
 
 /** Places worth naming in the view west from Shogunzuka. Coordinates from OpenStreetMap. */
@@ -117,6 +135,43 @@ const EXTRA_PIN_STYLE: Record<(typeof EXTRA_LANDMARKS)[number]['id'], { rank: nu
   umedaSky: { rank: 1, above: 178 },
   tsutenkaku: { rank: 2, above: 112 },
 };
+
+const NATIONWIDE_PIN_STYLE: Record<(typeof NATIONWIDE_LANDMARKS)[number]['id'], { rank: number; above: number }> = {
+  tokyoSkytree: { rank: 1, above: 320 },
+  tokyoTower: { rank: 1, above: 315 },
+  shibuya: { rank: 1, above: 80 },
+  rainbowBridge: { rank: 1, above: 95 },
+  haneda: { rank: 1, above: 64 },
+  narita: { rank: 1, above: 64 },
+  yokohama: { rank: 1, above: 165 },
+  mtFuji: { rank: 0, above: 120 },
+  nagoyaCastle: { rank: 1, above: 65 },
+  centrair: { rank: 1, above: 56 },
+  sapporo: { rank: 1, above: 110 },
+  newChitose: { rank: 1, above: 58 },
+  hakodate: { rank: 1, above: 55 },
+  sendai: { rank: 1, above: 76 },
+  sendaiAirport: { rank: 1, above: 52 },
+  miyajima: { rank: 1, above: 42 },
+  hiroshimaAirport: { rank: 1, above: 52 },
+  fukuoka: { rank: 1, above: 234 },
+  fukuokaAirport: { rank: 1, above: 54 },
+  naha: { rank: 1, above: 46 },
+  nahaAirport: { rank: 1, above: 52 },
+};
+
+export const NATIONWIDE_PINS: readonly MapPinDef[] = NATIONWIDE_LANDMARKS.map((m): MapPinDef => ({
+  id: m.id,
+  destination: m.id,
+  rank: NATIONWIDE_PIN_STYLE[m.id].rank,
+  ja: m.ja,
+  en: m.en,
+  lat: m.lat,
+  lon: m.lon,
+  above: NATIONWIDE_PIN_STYLE[m.id].above,
+  spotId: m.id,
+  nationwide: true,
+}));
 
 export const ALL_PINS: readonly MapPinDef[] = [
   ...SPOTS.map((s): MapPinDef => ({
@@ -229,10 +284,19 @@ export function pinRelatedTrips(spotId: string | undefined, trips: readonly Hero
   return spotId ? trips.filter((t) => t.spot === spotId && !t.sample).slice(0, 3) : [];
 }
 
+export interface CreateLabelsOptions {
+  /** Optional world-to-render coordinate remap for floating-origin nationwide travel (defaults to identity). */
+  worldToRender?: (wx: number, wz: number) => { x: number; z: number };
+  /** Optional inverse render-to-world coordinate remap for terrain sightline sampling when latitude-scaled. */
+  renderToWorld?: (rx: number, rz: number) => { x: number; z: number };
+}
+
+const IDENTITY_WORLD_TO_RENDER = (wx: number, wz: number) => ({ x: wx, z: wz });
+
 /**
  * Pins that follow their places on screen. They adaptively place labels without overlapping
  * each other or UI controls, prioritize nearby landmarks over distant ones, and update ground
- * elevations once the five-prefecture Kansai survey loads.
+ * elevations once the five-prefecture Kansai or nationwide survey loads.
  */
 export function createLabels(
   el: HTMLElement,
@@ -241,6 +305,7 @@ export function createLabels(
   avoid?: () => ScreenRect[],
   trips: HeroTrip[] = [],
   lang: 'ja' | 'en' = 'ja',
+  opts?: CreateLabelsOptions,
 ) {
   const layer = document.createElement('div');
   layer.className = 'hero-labels';
@@ -248,11 +313,16 @@ export function createLabels(
 
   let groundFn = (x: number, z: number) => hf.height(x, z);
   let activeBounds: Box = hf.bounds;
+  let worldToRender = opts?.worldToRender ?? IDENTITY_WORLD_TO_RENDER;
+  let renderToWorld = opts?.renderToWorld ?? null;
 
-  const items = ALL_PINS.map((d, i) => {
+  const pinDefs: readonly MapPinDef[] = [...ALL_PINS, ...NATIONWIDE_PINS];
+  const items = pinDefs.map((d, i) => {
     const p = toLocal(d.lat, d.lon);
     const inBounds = insideBox(p.x, p.z, activeBounds);
-    const groundY = inBounds ? groundFn(p.x, p.z) : 0;
+    const rawGroundY = inBounds ? groundFn(p.x, p.z) : 0;
+    const groundY = Number.isFinite(rawGroundY) ? rawGroundY : 0;
+    const renderPos = worldToRender(p.x, p.z);
     const related = pinRelatedTrips(d.spotId, trips);
     const outings = d.spotId ? trips.filter((t) => t.spot === d.spotId && !t.sample).length : 0;
     const node = document.createElement('div');
@@ -352,10 +422,12 @@ export function createLabels(
       text,
       translate,
       inBounds,
+      worldX: p.x,
+      worldZ: p.z,
       labelWidth: 0,
       labelHeight: 0,
-      anchor: new THREE.Vector3(p.x, groundY + d.above, p.z),
-      ground: new THREE.Vector3(p.x, groundY, p.z),
+      anchor: new THREE.Vector3(renderPos.x, groundY + d.above, renderPos.z),
+      ground: new THREE.Vector3(renderPos.x, groundY, renderPos.z),
       shown: false,
       slot: 'top' as PinSlot,
       /** A better slot the label could move to, and since when it has been free. */
@@ -374,6 +446,7 @@ export function createLabels(
   });
 
   const order = [...items];
+  const nationwideItems = items.filter((it) => Boolean(it.def.nationwide));
   const placed: ScreenRect[] = [];
   let blocks: ScreenRect[] = [];
   let forceAvoid = true;
@@ -396,6 +469,10 @@ export function createLabels(
   let lastWidth = 0;
   let lastHeight = 0;
   let lastFov = -1;
+  let lastShiftX = NaN;
+  let lastShiftZ = NaN;
+  let lastScaleX = NaN;
+  let lastScaleZ = NaN;
   let hasPendingSlot = false;
   const occluded = new Map<string, boolean>();
 
@@ -419,21 +496,38 @@ export function createLabels(
       resetMeasures();
       invalidateLayout();
     },
-    /** Upgrade ground elevations and occlusion sampling once the Kansai survey finishes loading. */
+    /** Upgrade ground elevations and occlusion sampling once the Kansai or nationwide survey finishes loading. */
     setGround(nextGround: (x: number, z: number) => number, bounds: Box) {
       groundFn = nextGround;
       activeBounds = bounds;
       for (const it of items) {
-        it.inBounds = insideBox(it.ground.x, it.ground.z, activeBounds);
+        it.inBounds = insideBox(it.worldX, it.worldZ, activeBounds);
         if (!it.inBounds) continue;
-        const h = groundFn(it.ground.x, it.ground.z);
-        it.ground.y = h;
-        it.anchor.y = h + it.def.above;
+        const h = groundFn(it.worldX, it.worldZ);
+        if (Number.isFinite(h)) {
+          it.ground.y = h;
+          it.anchor.y = h + it.def.above;
+        }
       }
       occluded.clear();
       lastCam.set(Infinity, 0, 0);
       lastCamPos.set(Infinity, 0, 0);
       forceAvoid = true;
+    },
+    /** Update the world-to-render (and optional inverse render-to-world) coordinate remap when floating-origin rebasing is active. */
+    setWorldToRender(
+      fn?: (wx: number, wz: number) => { x: number; z: number },
+      renderToWorldFn?: (rx: number, rz: number) => { x: number; z: number },
+    ) {
+      worldToRender = fn ?? IDENTITY_WORLD_TO_RENDER;
+      renderToWorld = renderToWorldFn ?? null;
+      occluded.clear();
+      lastShiftX = NaN;
+      lastShiftZ = NaN;
+      lastScaleX = NaN;
+      lastScaleZ = NaN;
+      lastCam.set(Infinity, 0, 0);
+      lastCamPos.set(Infinity, 0, 0);
     },
     invalidateLayout,
     /** Show only some pins (for the campus view). */
@@ -443,10 +537,57 @@ export function createLabels(
     },
     update(camera: THREE.PerspectiveCamera, width: number, height: number) {
       const fov = camera.fov ?? 40;
+      const p0 = worldToRender(0, 0);
+      const p1 = worldToRender(1000, 0);
+      const p2 = worldToRender(0, 1000);
+      const rawSx = (p1.x - p0.x) / 1000;
+      const rawSz = (p2.z - p0.z) / 1000;
+      const sx = Number.isFinite(rawSx) && Math.abs(rawSx) > 1e-9 ? rawSx : 1;
+      const sz = Number.isFinite(rawSz) && Math.abs(rawSz) > 1e-9 ? rawSz : 1;
+      const shiftChanged =
+        !Number.isFinite(lastShiftX) ||
+        !Number.isFinite(lastShiftZ) ||
+        !Number.isFinite(lastScaleX) ||
+        !Number.isFinite(lastScaleZ) ||
+        Math.abs(p0.x - lastShiftX) > 0.05 ||
+        Math.abs(p0.z - lastShiftZ) > 0.05 ||
+        Math.abs(sx - lastScaleX) > 1e-6 ||
+        Math.abs(sz - lastScaleZ) > 1e-6;
+
+      if (shiftChanged) {
+        for (const it of items) {
+          const rp = worldToRender(it.worldX, it.worldZ);
+          it.ground.x = rp.x;
+          it.ground.z = rp.z;
+          it.anchor.x = rp.x;
+          it.anchor.z = rp.z;
+        }
+        occluded.clear();
+      }
+
+      const cam = camera.position;
+      let elevationChanged = false;
+      for (const it of nationwideItems) {
+        if (!it.inBounds) continue;
+        const horiz = Math.hypot(it.ground.x - cam.x, it.ground.z - cam.z);
+        if (horiz > NATIONWIDE_PIN_MAX_DIST_M) continue;
+        const nextGround = groundFn(it.worldX, it.worldZ);
+        if (Number.isFinite(nextGround) && Math.abs(nextGround - it.ground.y) > 0.5) {
+          it.ground.y = nextGround;
+          it.anchor.y = nextGround + it.def.above;
+          it.x = NaN;
+          it.y = NaN;
+          elevationChanged = true;
+        }
+      }
+      if (elevationChanged) occluded.clear();
+
       if (
         !forceAvoid &&
         !forceMeasure &&
         !hasPendingSlot &&
+        !shiftChanged &&
+        !elevationChanged &&
         width === lastWidth &&
         height === lastHeight &&
         Math.abs(fov - lastFov) < 1e-4 &&
@@ -460,9 +601,13 @@ export function createLabels(
       lastWidth = width;
       lastHeight = height;
       lastFov = fov;
+      lastShiftX = p0.x;
+      lastShiftZ = p0.z;
+      lastScaleX = sx;
+      lastScaleZ = sz;
       hasPendingSlot = false;
 
-      const moved = lastCam.distanceToSquared(camera.position) > 1;
+      const moved = shiftChanged || elevationChanged || lastCam.distanceToSquared(camera.position) > 1;
       if (moved) {
         lastCam.copy(camera.position);
         occluded.clear();
@@ -472,10 +617,23 @@ export function createLabels(
         blocks = avoid ? avoid() : [];
         forceAvoid = false;
       }
-      // Lazily measure only on-screen visible pins below instead of forcing layout across all 65 pins.
+      // Lazily measure only on-screen visible pins below instead of forcing layout across all pins.
       forceMeasure = false;
 
-      const cam = camera.position;
+      const isIdentityTransform =
+        !renderToWorld &&
+        p0.x === 0 &&
+        p0.z === 0 &&
+        Math.abs(sx - 1) <= 1e-9 &&
+        Math.abs(sz - 1) <= 1e-9;
+      const renderGroundFn = renderToWorld
+        ? (rx: number, rz: number) => {
+            const w = renderToWorld!(rx, rz);
+            return groundFn(w.x, w.z);
+          }
+        : isIdentityTransform
+          ? groundFn
+          : (rx: number, rz: number) => groundFn((rx - p0.x) / sx, (rz - p0.z) / sz);
       for (const it of order) {
         it.dist = it.anchor.distanceTo(cam);
         it.priority = effectivePinPriority(it.def.rank, it.dist, it.shown);
@@ -491,7 +649,10 @@ export function createLabels(
         const horiz = Math.hypot(it.ground.x - cam.x, it.ground.z - cam.z);
         // Only suppress when practically standing inside the anchor itself, not when orbiting or approaching nearby.
         const here = horiz < 65 || it.dist < 95;
-        const inRange = it.inBounds && !here && it.dist <= maxPinDistance(it.def.rank);
+        const inRange =
+          it.inBounds &&
+          !here &&
+          isPinInDisplayRange(it.dist, it.def.rank, Boolean(it.def.nationwide));
 
         let show = false;
         let px = 0;
@@ -504,7 +665,7 @@ export function createLabels(
           if (onScreen) {
             let blocked = occluded.get(it.def.id);
             if (blocked === undefined) {
-              blocked = isSightlineBlocked(cam, it.ground, it.def.above, groundFn);
+              blocked = isSightlineBlocked(cam, it.ground, it.def.above, renderGroundFn);
               occluded.set(it.def.id, blocked);
             }
             if (!blocked) {

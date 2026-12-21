@@ -1,5 +1,6 @@
 import {
   decodeMinimapData,
+  mergeMinimapData,
   resolvePlaceName,
   type MinimapData,
   type MinimapLang,
@@ -13,8 +14,17 @@ export interface MinimapPose {
   headingDeg: number;
 }
 
-export type MinimapZoomMode = 'local' | 'region';
+export type MinimapZoomMode = 'local' | 'region' | 'japan';
 export type MinimapLodLevel = 'fine' | 'coarse';
+
+export const MINIMAP_ZOOM_MODES: readonly MinimapZoomMode[] = ['local', 'region', 'japan'];
+
+/** Cycle through the 3-tier minimap zoom modes: local -> region -> japan -> local. */
+export function nextMinimapZoomMode(mode: MinimapZoomMode): MinimapZoomMode {
+  if (mode === 'local') return 'region';
+  if (mode === 'region') return 'japan';
+  return 'local';
+}
 
 export interface MinimapViewport {
   centerX: number;
@@ -27,6 +37,7 @@ export interface MinimapViewport {
 export interface MountMinimapOptions {
   lang?: MinimapLang;
   dataUrl?: string;
+  japanDataUrl?: string;
   reducedMotion?: () => boolean;
 }
 
@@ -42,11 +53,36 @@ export interface MinimapController {
 /** Width/height represented across the minimap in zoomed local mode (~25 km around the user). */
 export const LOCAL_SPAN_M = 25000;
 
+/** Width/height represented across the minimap in region mode outside Kansai (~260 km around the user). */
+export const REGION_SPAN_M = 260000;
+
+/** Representative span (metres) for the full Japanese archipelago view (~2,400 km). */
+export const JAPAN_SPAN_M = 2400000;
+
 /** Viewport span threshold (metres) below which the fine geometry LOD is used. */
 export const FINE_LOD_MAX_SPAN_M = 40000;
 
 /** Fallback Kansai 5-prefecture extent used before minimap.json finishes loading. */
-const DEFAULT_REGION_BOUNDS: readonly [number, number, number, number] = [-137600, -86200, 63600, 127000];
+export const KANSAI_MINIMAP_BOUNDS: readonly [number, number, number, number] = [-137600, -86200, 63600, 127000];
+const DEFAULT_REGION_BOUNDS = KANSAI_MINIMAP_BOUNDS;
+
+/** Fallback full Japanese archipelago extent matching public/japan/minimap-japan.json. */
+export const DEFAULT_JAPAN_BOUNDS: readonly [number, number, number, number] = [
+  -1170200,
+  -1170600,
+  1198600,
+  1215400,
+];
+
+/** Return true when `(x, z)` lies within the Kansai 5-prefecture minimap bounds. */
+export function isInsideKansaiBounds(x: number, z: number): boolean {
+  return (
+    x >= KANSAI_MINIMAP_BOUNDS[0] &&
+    x <= KANSAI_MINIMAP_BOUNDS[2] &&
+    z >= KANSAI_MINIMAP_BOUNDS[1] &&
+    z <= KANSAI_MINIMAP_BOUNDS[3]
+  );
+}
 
 /** Choose fine or coarse geometry LOD for the current viewport span. */
 export function selectMinimapLod(spanM: number, hasFine: boolean): MinimapLodLevel {
@@ -236,19 +272,13 @@ function createHatchPattern(
   return typeof ctx.createPattern === 'function' ? ctx.createPattern(tile, 'repeat') : null;
 }
 
-/** Compute the north-up viewport for zoomed local mode or whole-region overview mode. */
-export function computeMinimapViewport(
-  mode: MinimapZoomMode,
-  centerX: number,
-  centerZ: number,
-  regionBounds: readonly [number, number, number, number],
+function fitBoundsViewport(
+  bounds: readonly [number, number, number, number],
   width: number,
   height: number,
+  padding: number,
 ): MinimapViewport {
-  if (mode === 'local') {
-    return { centerX, centerZ, spanM: LOCAL_SPAN_M, width, height };
-  }
-  const [minX, minZ, maxX, maxZ] = regionBounds;
+  const [minX, minZ, maxX, maxZ] = bounds;
   const spanX = Math.max(1000, maxX - minX);
   const spanZ = Math.max(1000, maxZ - minZ);
   const minDim = Math.max(1, Math.min(width, height));
@@ -257,10 +287,40 @@ export function computeMinimapViewport(
   return {
     centerX: (minX + maxX) * 0.5,
     centerZ: (minZ + maxZ) * 0.5,
-    spanM: Math.max(fitX, fitZ) * 1.12,
+    spanM: Math.max(fitX, fitZ) * padding,
     width,
     height,
   };
+}
+
+/**
+ * Compute the north-up viewport for zoomed local mode (25 km), regional mode
+ * (whole Kansai when inside Kansai; 260 km centred on user anywhere else in Japan),
+ * or full nationwide Japan archipelago mode (~2,400 km).
+ */
+export function computeMinimapViewport(
+  mode: MinimapZoomMode,
+  centerX: number,
+  centerZ: number,
+  regionBounds: readonly [number, number, number, number],
+  width: number,
+  height: number,
+  japanBounds: readonly [number, number, number, number] = DEFAULT_JAPAN_BOUNDS,
+): MinimapViewport {
+  if (mode === 'local') {
+    return { centerX, centerZ, spanM: LOCAL_SPAN_M, width, height };
+  }
+  if (mode === 'japan') {
+    const regionSpan = Math.max(regionBounds[2] - regionBounds[0], regionBounds[3] - regionBounds[1]);
+    const archipelagoBounds = regionSpan > 800_000 ? regionBounds : japanBounds;
+    return fitBoundsViewport(archipelagoBounds, width, height, 1.04);
+  }
+  if (isInsideKansaiBounds(centerX, centerZ)) {
+    const regionSpan = Math.max(regionBounds[2] - regionBounds[0], regionBounds[3] - regionBounds[1]);
+    const kansaiFitBounds = regionSpan > 0 && regionSpan <= 450_000 ? regionBounds : DEFAULT_REGION_BOUNDS;
+    return fitBoundsViewport(kansaiFitBounds, width, height, 1.12);
+  }
+  return { centerX, centerZ, spanM: REGION_SPAN_M, width, height };
 }
 
 /** Project hero local metres `(worldX, worldZ)` (+x east, +z south) into north-up canvas pixels. */
@@ -310,6 +370,7 @@ function viewportIntersection(vp: MinimapViewport) {
 export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions = {}): MinimapController {
   let lang: MinimapLang = opts.lang ?? 'ja';
   const dataUrl = opts.dataUrl ?? '/kansai/minimap.json';
+  const japanDataUrl = opts.japanDataUrl ?? '/japan/minimap-japan.json';
   const isReducedMotion = opts.reducedMotion ?? (() => false);
 
   const placeEl = container.querySelector<HTMLElement>('.minimap-place');
@@ -351,9 +412,13 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
 
   const ctx = canvas.getContext('2d');
 
+  let kansaiData: MinimapData | null = null;
+  let japanData: MinimapData | null = null;
   let data: MinimapData | null = null;
   let fetchAbort: AbortController | null = null;
   let fetchStarted = false;
+  let japanFetchAbort: AbortController | null = null;
+  let japanFetchStarted = false;
 
   let visible = false;
   let mode: MinimapZoomMode = 'local';
@@ -387,21 +452,29 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     const label =
       mode === 'local'
         ? lang === 'en'
-          ? 'Minimap (25 km view). Click to show the whole Kansai region.'
-          : 'ミニマップ（周辺25 km表示）。クリックで関西全域に切り替え。'
-        : lang === 'en'
-          ? 'Minimap (whole Kansai region). Click to zoom back in.'
-          : 'ミニマップ（関西全域表示）。クリックで周辺表示に切り替え。';
+          ? 'Minimap (Local 25 km view). Click to switch to Region view.'
+          : 'ミニマップ（周辺25 km表示）。クリックで広域表示に切り替え。'
+        : mode === 'region'
+          ? lang === 'en'
+            ? 'Minimap (Region view). Click to switch to Japan view.'
+            : 'ミニマップ（広域表示）。クリックで日本全国表示に切り替え。'
+          : lang === 'en'
+            ? 'Minimap (Japan nationwide view). Click to switch to Local view.'
+            : 'ミニマップ（日本全国表示）。クリックで周辺表示に切り替え。';
     toggleBtn.setAttribute('aria-label', label);
-    toggleBtn.setAttribute('aria-pressed', String(mode === 'region'));
+    toggleBtn.setAttribute('aria-pressed', String(mode !== 'local'));
     toggleBtn.title =
       mode === 'local'
         ? lang === 'en'
-          ? 'Show whole region'
-          : '全域を表示'
-        : lang === 'en'
-          ? 'Zoom to 25 km'
-          : '周辺25 kmを表示';
+          ? 'Local / Region / Japan — Show Region'
+          : '周辺 / 広域 / 日本全国 — 広域を表示'
+        : mode === 'region'
+          ? lang === 'en'
+            ? 'Local / Region / Japan — Show Japan'
+            : '周辺 / 広域 / 日本全国 — 日本全国を表示'
+          : lang === 'en'
+            ? 'Local / Region / Japan — Show Local'
+            : '周辺 / 広域 / 日本全国 — 周辺を表示';
   };
 
   const currentDpr = () => Math.min(window.devicePixelRatio || 1, 3);
@@ -445,12 +518,13 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   };
 
   const targetViewport = (): MinimapViewport => {
-    const bounds = data?.bounds ?? DEFAULT_REGION_BOUNDS;
+    const regionBounds = kansaiData?.bounds ?? DEFAULT_REGION_BOUNDS;
+    const japanBounds = japanData?.bounds ?? DEFAULT_JAPAN_BOUNDS;
     const w = cssWidth || 160;
     const h = cssHeight || w;
     const ux = pose?.x ?? 0;
     const uz = pose?.z ?? 0;
-    return computeMinimapViewport(mode, ux, uz, bounds, w, h);
+    return computeMinimapViewport(mode, ux, uz, regionBounds, w, h, japanBounds);
   };
 
   const draw = () => {
@@ -484,8 +558,9 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       const intersects = viewportIntersection(vp);
       const visiblePrefectures = geom.prefectures.filter(pref => intersects(pref.bbox));
       const isZoomedIn = vp.spanM <= FINE_LOD_MAX_SPAN_M;
+      const isJapanOverview = vp.spanM > 600_000;
 
-      // 1. Landmass fill: hand-drawn sketch paper tone for the 5 prefectures.
+      // 1. Landmass fill: hand-drawn sketch paper tone for visible prefectures.
       ctx.beginPath();
       for (const pref of visiblePrefectures) {
         traceRings(ctx, pref.rings, vp);
@@ -493,53 +568,63 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       ctx.fillStyle = palette.landFill;
       ctx.fill();
 
-      // 2. Municipal / ward boundaries: subtle ink lines, dashed when zoomed in.
-      ctx.beginPath();
-      for (const muni of geom.municipalities) {
-        if (!intersects(muni.bbox)) continue;
-        traceRings(ctx, muni.rings, vp);
+      // 2. Municipal / ward boundaries: subtle ink lines, skipped in nationwide overview to stay crisp.
+      if (!isJapanOverview && geom.municipalities.length > 0) {
+        ctx.beginPath();
+        for (const muni of geom.municipalities) {
+          if (!intersects(muni.bbox)) continue;
+          traceRings(ctx, muni.rings, vp);
+        }
+        ctx.strokeStyle = isZoomedIn ? palette.muniStrokeZoomed : palette.muniStrokeRegion;
+        ctx.lineWidth = isZoomedIn ? 0.6 : 0.5;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.setLineDash?.(isZoomedIn ? [2.5, 2] : []);
+        ctx.stroke();
+        ctx.setLineDash?.([]);
       }
-      ctx.strokeStyle = isZoomedIn ? palette.muniStrokeZoomed : palette.muniStrokeRegion;
-      ctx.lineWidth = isZoomedIn ? 0.6 : 0.5;
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      ctx.setLineDash?.(isZoomedIn ? [2.5, 2] : []);
-      ctx.stroke();
-      ctx.setLineDash?.([]);
 
-      // 3. Lake Biwa, Lake Yogo & major rivers: soft pale teal with a slightly darker outer shoreline.
+      // 3. Major lakes & regional rivers: soft pale teal with a slightly darker outer shoreline.
       // Stroke shorelines first and fill on top so lake-to-river junctions stay seamless while islands stay dry.
-      ctx.beginPath();
-      traceRings(ctx, geom.lakes, vp);
-      ctx.strokeStyle = palette.waterEdge;
-      ctx.lineWidth = isZoomedIn ? 1.5 : 1.1;
-      ctx.lineJoin = 'round';
-      ctx.stroke();
+      if (geom.lakes.length > 0) {
+        ctx.beginPath();
+        traceRings(ctx, geom.lakes, vp);
+        ctx.strokeStyle = palette.waterEdge;
+        ctx.lineWidth = isJapanOverview ? 0.7 : isZoomedIn ? 1.5 : 1.1;
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+      }
 
-      ctx.beginPath();
-      traceRings(ctx, geom.rivers, vp);
-      ctx.strokeStyle = palette.waterEdge;
-      ctx.lineWidth = isZoomedIn ? 1.5 : 1.0;
-      ctx.lineJoin = 'round';
-      ctx.stroke();
+      if (!isJapanOverview && geom.rivers.length > 0) {
+        ctx.beginPath();
+        traceRings(ctx, geom.rivers, vp);
+        ctx.strokeStyle = palette.waterEdge;
+        ctx.lineWidth = isZoomedIn ? 1.5 : 1.0;
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+      }
 
-      ctx.beginPath();
-      traceRings(ctx, geom.lakes, vp);
-      ctx.fillStyle = palette.waterFill;
-      ctx.fill('evenodd');
+      if (geom.lakes.length > 0) {
+        ctx.beginPath();
+        traceRings(ctx, geom.lakes, vp);
+        ctx.fillStyle = palette.waterFill;
+        ctx.fill('evenodd');
+      }
 
-      ctx.beginPath();
-      traceRings(ctx, geom.rivers, vp);
-      ctx.fillStyle = palette.waterFill;
-      ctx.fill('evenodd');
+      if (!isJapanOverview && geom.rivers.length > 0) {
+        ctx.beginPath();
+        traceRings(ctx, geom.rivers, vp);
+        ctx.fillStyle = palette.waterFill;
+        ctx.fill('evenodd');
+      }
 
-      // 4. Prefecture outlines in crisp 1.2 px sketch ink on top.
+      // 4. Prefecture outlines in crisp sketch ink on top.
       ctx.beginPath();
       for (const pref of visiblePrefectures) {
         traceRings(ctx, pref.rings, vp);
       }
       ctx.strokeStyle = palette.prefStroke;
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = isJapanOverview ? 0.85 : 1.2;
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
       ctx.stroke();
@@ -653,6 +738,12 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     if (!rafId) rafId = requestAnimationFrame(stepAnim);
   };
 
+  const rebuildMergedData = () => {
+    data = mergeMinimapData(kansaiData, japanData);
+    updateLabels();
+    scheduleDraw(true);
+  };
+
   const ensureData = () => {
     if (fetchStarted || destroyed) return;
     fetchStarted = true;
@@ -664,9 +755,8 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       })
       .then((raw) => {
         if (destroyed) return;
-        data = decodeMinimapData(raw);
-        updateLabels();
-        scheduleDraw(true);
+        kansaiData = decodeMinimapData(raw);
+        rebuildMergedData();
       })
       .catch((err) => {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -674,12 +764,44 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       });
   };
 
-  const onToggleClick = (e: MouseEvent) => {
-    e.stopPropagation();
-    mode = mode === 'local' ? 'region' : 'local';
+  /** Lazy-fetch nationwide 47-prefecture data only when viewing Japan mode or travelling outside Kansai. */
+  const ensureJapanData = () => {
+    if (japanFetchStarted || destroyed) return;
+    japanFetchStarted = true;
+    japanFetchAbort = new AbortController();
+    void fetch(japanDataUrl, { signal: japanFetchAbort.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json() as Promise<MinimapRawData>;
+      })
+      .then((raw) => {
+        if (destroyed) return;
+        japanData = decodeMinimapData(raw);
+        rebuildMergedData();
+      })
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        japanFetchStarted = false;
+      });
+  };
+
+  const maybeEnsureJapanData = () => {
+    if (mode === 'japan' || (pose && !isInsideKansaiBounds(pose.x, pose.z))) {
+      ensureJapanData();
+    }
+  };
+
+  const cycleMode = (forceDirty: boolean) => {
+    mode = nextMinimapZoomMode(mode);
     container.dataset.zoom = mode;
     syncAria();
-    scheduleDraw(true);
+    maybeEnsureJapanData();
+    scheduleDraw(forceDirty);
+  };
+
+  const onToggleClick = (e: MouseEvent) => {
+    e.stopPropagation();
+    cycleMode(true);
   };
 
   const stopProp = (e: Event) => e.stopPropagation();
@@ -728,6 +850,9 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
         return;
       }
       pose = nextPose;
+      if (!isInsideKansaiBounds(nextPose.x, nextPose.z)) {
+        ensureJapanData();
+      }
       if (visible && !smoothInitialized) {
         const target = targetViewport();
         smoothX = target.centerX;
@@ -747,6 +872,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       container.inert = !visible;
       if (visible) {
         ensureData();
+        maybeEnsureJapanData();
         // Snap on the next animation frame once layout settles so revealing never forces a synchronous reflow.
         sizeDirty = true;
         smoothInitialized = false;
@@ -766,10 +892,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
 
     toggleMode() {
       if (destroyed) return;
-      mode = mode === 'local' ? 'region' : 'local';
-      container.dataset.zoom = mode;
-      syncAria();
-      scheduleDraw();
+      cycleMode(false);
     },
 
     getMode() {
@@ -783,6 +906,8 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       stopAnim();
       fetchAbort?.abort();
       fetchAbort = null;
+      japanFetchAbort?.abort();
+      japanFetchAbort = null;
       resizeObserver?.disconnect();
       themeObserver?.disconnect();
       toggleBtn.removeEventListener('click', onToggleClick);

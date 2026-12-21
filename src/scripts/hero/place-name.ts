@@ -1,6 +1,6 @@
 import { toLocal } from './geo.ts';
 import { SPOTS } from '../../data/spots.ts';
-import { EXTRA_LANDMARKS, REGIONAL_PLACES } from './views.ts';
+import { EXTRA_LANDMARKS, NATIONWIDE_LANDMARKS, REGIONAL_PLACES } from './views.ts';
 
 export type MinimapLang = 'ja' | 'en';
 
@@ -70,6 +70,8 @@ export interface NamedPlace {
   x: number;
   z: number;
   rank: number;
+  /** Optional JIS prefecture code fallback for coastal/over-water spots (e.g. Rainbow Bridge). */
+  pref?: string;
 }
 
 export interface PlaceLabel {
@@ -143,6 +145,10 @@ export const NAMED_PLACES: readonly NamedPlace[] = [
   ...EXTRA_LANDMARKS.map((m): NamedPlace => {
     const loc = toLocal(m.lat, m.lon);
     return { id: m.id, ja: m.ja, en: m.en, x: loc.x, z: loc.z, rank: 1 };
+  }),
+  ...NATIONWIDE_LANDMARKS.map((m): NamedPlace => {
+    const loc = toLocal(m.lat, m.lon);
+    return { id: m.id, ja: m.ja, en: m.en, x: loc.x, z: loc.z, rank: 1, pref: m.pref };
   }),
 ];
 
@@ -234,6 +240,121 @@ export function decodeMinimapData(raw: MinimapRawData): MinimapData {
   };
 }
 
+function ringBbox(ring: Float32Array): [number, number, number, number] {
+  let minX = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < ring.length; i += 2) {
+    const x = ring[i];
+    const z = ring[i + 1];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  return [minX, minZ, maxX, maxZ];
+}
+
+function boxesOverlap(
+  a: readonly [number, number, number, number],
+  b: readonly [number, number, number, number],
+): boolean {
+  return a[2] >= b[0] && a[0] <= b[2] && a[3] >= b[1] && a[1] <= b[3];
+}
+
+function mergeLakesWithoutDuplicateOverlap(
+  primaryLakes: readonly Float32Array[],
+  extraLakes: readonly Float32Array[],
+): Float32Array[] {
+  if (primaryLakes.length === 0) return [...extraLakes];
+  if (extraLakes.length === 0) return [...primaryLakes];
+  const primaryBoxes = primaryLakes.map(ringBbox);
+  const keptExtra = extraLakes.filter((ring) => {
+    const box = ringBbox(ring);
+    return !primaryBoxes.some((pb) => boxesOverlap(box, pb));
+  });
+  return [...primaryLakes, ...keptExtra];
+}
+
+function mergePrefectureLayers(
+  kansaiPrefs: readonly DecodedRegion[],
+  japanPrefs: readonly DecodedRegion[],
+): DecodedRegion[] {
+  const kansaiByCode = new Map(kansaiPrefs.map((p) => [p.code, p]));
+  const merged: DecodedRegion[] = [];
+  const seen = new Set<string>();
+  for (const jpPref of japanPrefs) {
+    merged.push(kansaiByCode.get(jpPref.code) ?? jpPref);
+    seen.add(jpPref.code);
+  }
+  for (const kPref of kansaiPrefs) {
+    if (!seen.has(kPref.code)) merged.push(kPref);
+  }
+  return merged;
+}
+
+/**
+ * Merge fine Kansai minimap data (215 municipalities + fine rivers/lakes) with nationwide
+ * 47-prefecture Japan minimap data so both local/regional Kansai precision and nationwide
+ * coverage work seamlessly together without duplicate Lake Biwa evenodd cancellation.
+ */
+export function mergeMinimapData(
+  kansai: MinimapData | null,
+  japan: MinimapData | null,
+): MinimapData | null {
+  if (!kansai && !japan) return null;
+  if (!kansai) return japan;
+  if (!japan) return kansai;
+
+  const prefectures = mergePrefectureLayers(kansai.prefectures, japan.prefectures);
+  const muniCodes = new Set(kansai.municipalities.map((m) => m.code));
+  const municipalities = [
+    ...kansai.municipalities,
+    ...japan.municipalities.filter((m) => !muniCodes.has(m.code)),
+  ];
+  const lakes = mergeLakesWithoutDuplicateOverlap(kansai.lakes, japan.lakes);
+  const rivers = [...kansai.rivers, ...japan.rivers];
+  const prefByCode = new Map(prefectures.map((p) => [p.code, p]));
+
+  let fine: MinimapLodGeometry | null = null;
+  if (kansai.fine || japan.fine) {
+    const fineKansaiPrefs = kansai.fine?.prefectures ?? kansai.prefectures;
+    const fineJapanPrefs = japan.fine?.prefectures ?? japan.prefectures;
+    const fineKansaiMunis = kansai.fine?.municipalities ?? kansai.municipalities;
+    const fineJapanMunis = japan.fine?.municipalities ?? japan.municipalities;
+    const fineMuniCodes = new Set(fineKansaiMunis.map((m) => m.code));
+    const fineKansaiLakes = kansai.fine?.lakes ?? kansai.lakes;
+    const fineJapanLakes = japan.fine?.lakes ?? japan.lakes;
+    fine = {
+      prefectures: mergePrefectureLayers(fineKansaiPrefs, fineJapanPrefs),
+      municipalities: [
+        ...fineKansaiMunis,
+        ...fineJapanMunis.filter((m) => !fineMuniCodes.has(m.code)),
+      ],
+      lakes: mergeLakesWithoutDuplicateOverlap(fineKansaiLakes, fineJapanLakes),
+      rivers: [...(kansai.fine?.rivers ?? kansai.rivers), ...(japan.fine?.rivers ?? japan.rivers)],
+    };
+  }
+
+  const bounds: [number, number, number, number] = [
+    Math.min(kansai.bounds[0], japan.bounds[0]),
+    Math.min(kansai.bounds[1], japan.bounds[1]),
+    Math.max(kansai.bounds[2], japan.bounds[2]),
+    Math.max(kansai.bounds[3], japan.bounds[3]),
+  ];
+
+  return {
+    bounds,
+    prefectures,
+    municipalities,
+    lakes,
+    rivers,
+    prefByCode,
+    fine,
+  };
+}
+
 /** Ray-casting point-in-polygon check on a flat `[x0, z0, x1, z1, ...]` ring. */
 export function pointInRing(x: number, z: number, ring: ArrayLike<number>): boolean {
   let inside = false;
@@ -311,9 +432,10 @@ export function resolvePlaceName(
     : null;
 
   if (nearestSpot) {
+    const spotPref = pref ?? (nearestSpot.pref && data ? data.prefByCode.get(nearestSpot.pref) ?? null : null);
     return {
       primary: nearestSpot[lang],
-      secondary: muni ? muni[lang] : pref ? pref[lang] : '',
+      secondary: muni ? muni[lang] : spotPref ? spotPref[lang] : '',
       kind: 'spot',
     };
   }

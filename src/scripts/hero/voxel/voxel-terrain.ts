@@ -297,6 +297,7 @@ function buildMosaicFragmentShader(
     ${BUILT_GLSL}
     uniform vec4 uStrokes[4];
     varying vec3 vWorld;
+    varying vec2 vGeo;
     varying float vElevRaw;
 
     vec2 boxUv(vec4 b, vec2 p){ return (p - b.xy) / (b.zw - b.xy); }
@@ -392,7 +393,7 @@ function buildMosaicFragmentShader(
 
     void main(){
       // 1. Uniform-flow screen derivatives (MUST precede any cutout branch)
-      vec2 p = vWorld.xz;
+      vec2 p = vGeo;
       float dist = length(vWorld - cameraPosition);
       vec2 dx = dFdx(p), dy = dFdy(p);
       float fwWorld = max(length(dx), length(dy));
@@ -813,15 +814,17 @@ export function buildVoxelTerrain(
   const baseVertexShader = /* glsl */ `
     uniform vec3 uTerraceAnchor;
     varying vec3 vWorld;
+    varying vec2 vGeo;
     varying float vElevRaw;
 
     void main(){
+      vGeo = position.xz;
       vec4 wp = modelMatrix * vec4(position, 1.);
       vElevRaw = wp.y;
       // Yield slightly underneath the opaque 3D stepped near voxel shell (inside r < 1350 m, restoring smoothly
       // across Ring 2's 1370..1550 m blend skirt) so diagonal DEM triangles never slice across flat terrace treads.
       if (uTerraceAnchor.z > .5) {
-        float rShell = length(wp.xz - uTerraceAnchor.xy);
+        float rShell = length(position.xz - uTerraceAnchor.xy);
         float shellYield = 2.65 * (1. - smoothstep(1340., 1515., rShell));
         wp.y -= shellYield;
       }

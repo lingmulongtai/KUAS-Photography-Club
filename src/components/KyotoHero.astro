@@ -17,7 +17,8 @@ const local = (href: string) => languagePath(href, lang);
 import { getTrips, pinTripsFrom } from '../lib/trips';
 import { completeSpotPreviews } from '../data/spot-samples';
 import { SPOTS } from '../data/spots';
-import { REGIONAL_PLACES, EXTRA_LANDMARKS, PANORAMA_VIEWS, VIEWS } from '../scripts/hero/views';
+import { REGIONAL_PLACES, EXTRA_LANDMARKS, NATIONWIDE_VIEW_GROUPS, PANORAMA_VIEWS, VIEWS } from '../scripts/hero/views';
+import { AIRPORTS_CATALOG } from '../scripts/hero/airports-data';
 import { MAP_DATA_VERSION } from '../scripts/hero/asset-cache';
 import { RIDE_ROUTES } from '../scripts/hero/ride-mode';
 const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
@@ -94,6 +95,9 @@ const kuasGalleryHref =
         {SPOTS.map(spot => <option value={spot.id}>{spot[lang]}</option>)}
         {REGIONAL_PLACES.map(p => <option value={'region-'+p.id}>{p[lang]}</option>)}
         {EXTRA_LANDMARKS.map(m => <option value={m.id}>{m[lang]}</option>)}
+        {NATIONWIDE_VIEW_GROUPS.flatMap(g => g.views.map(v => (
+          <option value={v} data-desc={g[lang]}>{VIEWS[v][lang]}</option>
+        )))}
       </select>
       <button type="button" class="spot-return" hidden>{en ? 'Back to view' : '展望へ戻る'}</button>
       <a class="spot-records" hidden>{en ? 'Outing records' : '活動記録'}</a>
@@ -350,7 +354,14 @@ const kuasGalleryHref =
       <button type="button" class="flight-hud-btn" data-eagle-land-btn title={en ? 'Hold B to slow and land; press Space to take off' : 'B長押しで減速・着地、Spaceで離陸'}>{en ? 'Slow/Land' : '減速・着地'}</button>
     </div>
     <div class="flight-airliner-ctrls" data-airliner-ctrls hidden>
-      <button type="button" class="flight-hud-btn is-primary" data-itami-approach>{en ? 'Land at Itami' : '伊丹に着陸'}</button>
+      <label class="visually-hidden" for="hero-airport-approach">{en ? 'Choose landing airport' : '着陸する空港を選択'}</label>
+      <select id="hero-airport-approach" class="flight-airport-select" data-airport-approach-select aria-label={en ? 'Choose landing airport' : '着陸する空港を選択'}>
+        {AIRPORTS_CATALOG.map(ap => (
+          <option value={ap.defaultApproachRunwayId} selected={ap.id === 'itami'}>{`${ap.iata} ${ap[lang]}`}</option>
+        ))}
+      </select>
+      <button type="button" class="flight-hud-btn is-primary" data-itami-approach>{en ? 'Land' : '着陸'}</button>
+      <button type="button" class="flight-hud-btn" data-airliner-warp aria-pressed="false" title={en ? 'High-altitude cruise warp (×3 speed above 1,500 m AGL)' : '高高度ワープ巡航（対地1,500m以上で超高速移動）'}>{en ? 'Warp' : '高速巡航'}</button>
       <label class="bird-speed flight-throttle">
         <span class="bird-speed-label" data-throttle-label>{en ? 'THR' : '推力'}</span>
         <input class="bird-speed-range" type="range" min="0" max="100" step="2" value="64" data-airliner-throttle aria-label={en ? 'Engine throttle' : 'エンジン推力'} />
@@ -3447,6 +3458,18 @@ const kuasGalleryHref =
   }
   .flight-eagle-ctrls[hidden],
   .flight-airliner-ctrls[hidden] { display: none; }
+  .flight-airport-select {
+    min-height: 28px;
+    max-width: 148px;
+    padding: 0 7px;
+    border: 1.4px solid color-mix(in srgb, var(--sketch-stroke) 65%, transparent);
+    border-radius: var(--sketch-radius-pill);
+    background: var(--sketch-fill-hover);
+    color: var(--sketch-ink);
+    font: 700 11px/1.2 var(--body);
+    cursor: pointer;
+  }
+  .flight-airport-select:focus-visible { outline: 2px solid var(--sketch-accent); outline-offset: 2px; }
 
   .flight-approach-hud {
     position: absolute;

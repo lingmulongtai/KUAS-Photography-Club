@@ -218,9 +218,12 @@ export function waterMaterial(
       varying float vStable;
       varying vec3 vWater;
       varying vec3 vWorld;
+      varying vec2 vGeo;
       varying float vTidal;
       void main(){
-        vec3 p = position;
+        vGeo = position.xz;
+        vec4 wp = modelMatrix * vec4(position, 1.);
+        vec3 p = wp.xyz;
         vWorld = p;
         vStable=aStable;vWater=aWater;vTidal=aTidal;
         vec3 toCam = cameraPosition - p;
@@ -250,6 +253,7 @@ export function waterMaterial(
       uniform float uRoadCut;
       #endif
       varying vec3 vWorld;
+      varying vec2 vGeo;
       varying float vStable;
       varying vec3 vWater;
       varying float vTidal;
@@ -413,7 +417,7 @@ export function waterMaterial(
         vec2 q = vWorld.xz;
         float footprint=max(length(dFdx(q)),length(dFdy(q)));
         #ifdef WATER_ROAD_CUT
-        Road road = roadAt(q);
+        Road road = roadAt(vGeo);
         if (uRoadCut > .5 && road.edge <= 0. && vStable < .001) discard;
         #endif
         bool baySea = vWater.x > 2.5;

@@ -20,7 +20,8 @@ import type { TourRect } from './map-tour';
 import { isHeroTourStep } from '../site-tour';
 import { connectHeroTour, type HeroTourHandle } from '../site-tour-runtime';
 import { SPOTS, type SpotId } from '../../data/spots';
-import { REGIONAL_PLACES, EXTRA_LANDMARKS, PANORAMA_VIEWS, VIEWS, spotDestination } from './views';
+import { REGIONAL_PLACES, EXTRA_LANDMARKS, NATIONWIDE_LANDMARKS, NATIONWIDE_VIEW_GROUPS, PANORAMA_VIEWS, VIEWS, isNationwideView, spotDestination } from './views';
+import { AIRPORTS_CATALOG } from './airports-data';
 import type { ViewShareState } from './view-share';
 import type { CinemaCut } from './cinema-mode';
 import type { HeroTrip } from './labels';
@@ -729,7 +730,9 @@ export async function startHome(driver?: SceneDriver) {
   const airlinerCtrls = hero.querySelector<HTMLElement>('[data-airliner-ctrls]');
   const eagleLandBtn = hero.querySelector<HTMLButtonElement>('[data-eagle-land-btn]');
   const eagleBadge = hero.querySelector<HTMLElement>('[data-eagle-badge]');
+  const airportApproachSelect = hero.querySelector<HTMLSelectElement>('[data-airport-approach-select]');
   const itamiApproachBtn = hero.querySelector<HTMLButtonElement>('[data-itami-approach]');
+  const airlinerWarpBtn = hero.querySelector<HTMLButtonElement>('[data-airliner-warp]');
   const airlinerThrottleLabel = hero.querySelector<HTMLElement>('[data-throttle-label]');
   const airlinerThrottleInput = hero.querySelector<HTMLInputElement>('[data-airliner-throttle]');
   const airlinerThrottleVal = hero.querySelector<HTMLElement>('[data-throttle-val]');
@@ -965,7 +968,18 @@ export async function startHome(driver?: SceneDriver) {
       if (v === 'eagle') btn.textContent = en ? 'Eagle' : 'ワシ';
       else if (v === 'airliner') btn.textContent = en ? 'Airliner' : '旅客機';
     });
-    if (itamiApproachBtn) itamiApproachBtn.textContent = en ? 'Land at Itami' : '伊丹に着陸';
+    if (airlinerWarpBtn) {
+      airlinerWarpBtn.textContent = en ? 'Warp' : '高速巡航';
+      airlinerWarpBtn.setAttribute('aria-pressed', String(Boolean(lastFlightSnap?.cruiseWarp)));
+    }
+    if (airportApproachSelect) {
+      airportApproachSelect.setAttribute('aria-label', en ? 'Choose landing airport' : '着陸する空港を選択');
+      for (const opt of Array.from(airportApproachSelect.options)) {
+        const ap = AIRPORTS_CATALOG.find((a) => a.defaultApproachRunwayId === opt.value);
+        if (ap) opt.textContent = `${ap.iata} ${en ? ap.en : ap.ja}`;
+      }
+    }
+    if (itamiApproachBtn) itamiApproachBtn.textContent = en ? 'Land' : '着陸';
     if (airlinerThrottleLabel) airlinerThrottleLabel.textContent = en ? 'THR' : '推力';
     if (airlinerAssistBtn) airlinerAssistBtn.textContent = en ? 'Assist' : 'アシスト';
     if (instSpdLbl) instSpdLbl.textContent = en ? 'SPD' : '速度';
@@ -973,9 +987,16 @@ export async function startHome(driver?: SceneDriver) {
     if (instVsiLbl) instVsiLbl.textContent = en ? 'V/S' : '昇降';
     if (instStall) instStall.textContent = en ? 'STALL' : '失速注意';
     if (instGearWarn) instGearWarn.textContent = en ? 'GEAR' : '脚未展開';
-    if (instLoading) instLoading.textContent = en ? 'Loading Itami & surroundings…' : '伊丹空港と周辺の街並みを読み込み中…';
+    const activeAp = AIRPORTS_CATALOG.find((a) => a.defaultApproachRunwayId === (airportApproachSelect?.value ?? 'itm-32L')) ?? AIRPORTS_CATALOG[1];
+    if (instLoading) {
+      instLoading.textContent = en
+        ? `Loading ${activeAp.en} & surroundings…`
+        : `${activeAp.ja}と周辺の地形・街並みを読み込み中…`;
+    }
     if (flightTakeoffBtn) flightTakeoffBtn.textContent = en ? 'Take off' : '離陸する';
-    if (itamiRetryBtn) itamiRetryBtn.textContent = en ? 'Retry Itami' : 'もう一度伊丹に着陸';
+    if (itamiRetryBtn) {
+      itamiRetryBtn.textContent = en ? `Retry ${activeAp.iata}` : `もう一度${activeAp.iata}に着陸`;
+    }
     renderFlightHud(lastFlightSnap);
   };
   syncBirdSpeedUi();
@@ -1212,7 +1233,7 @@ export async function startHome(driver?: SceneDriver) {
     const selected = SPOTS.find((spot) => spotDestination(spot.id) === viewId);
     const pinId = viewId?.startsWith('region-')
       ? viewId.slice(7)
-      : EXTRA_LANDMARKS.some((m) => m.id === viewId)
+      : EXTRA_LANDMARKS.some((m) => m.id === viewId) || NATIONWIDE_LANDMARKS.some((m) => m.id === viewId)
         ? viewId
         : undefined;
     const activeSpotId = selected?.id ?? pinId;
@@ -1303,7 +1324,7 @@ export async function startHome(driver?: SceneDriver) {
       lastCardTarget = targetKey;
       if (cardTab !== 'info') setCardTab('info');
     }
-    spotSelect.value = atPanorama ? '' : selected?.id ?? (demo?.view.startsWith('region-') || EXTRA_LANDMARKS.some((m) => m.id === demo?.view) ? demo?.view ?? '' : '');
+    spotSelect.value = atPanorama ? '' : selected?.id ?? (demo?.view.startsWith('region-') || EXTRA_LANDMARKS.some((m) => m.id === demo?.view) || isNationwideView(demo?.view ?? '') ? demo?.view ?? '' : '');
     spotReturn.hidden = mode === 'campus' || atPanorama;
     spotRecords.hidden = spotReturn.hidden || !hasRecords;
     viewButtons.forEach((b) => b.setAttribute('aria-pressed', String(mode === 'city' && b.dataset.view === demo?.view)));
@@ -1316,6 +1337,13 @@ export async function startHome(driver?: SceneDriver) {
     if ((mode === 'campus' || atSpot) && !exploring && skyOpen) setSkyOpen(false);
     card.hidden = mode !== 'campus' || exploring || cinemaActive || minimalActive || birdActive;
     spotCard.hidden = !atSpot || exploring || cinemaActive || minimalActive || birdActive;
+    for (const opt of Array.from(spotSelect.options)) {
+      const nwGroup = NATIONWIDE_VIEW_GROUPS.find((g) => g.views.includes(opt.value as HeroView));
+      if (nwGroup && Object.prototype.hasOwnProperty.call(VIEWS, opt.value)) {
+        opt.textContent = VIEWS[opt.value as HeroView][en ? 'en' : 'ja'];
+        opt.dataset.desc = nwGroup[en ? 'en' : 'ja'];
+      }
+    }
     spotCustom.sync();
     demo?.invalidateLabels?.();
     const focusedInCard = card.contains(document.activeElement) || spotCard.contains(document.activeElement);
@@ -1556,7 +1584,14 @@ export async function startHome(driver?: SceneDriver) {
           viewButtons.forEach(b=>b.disabled=false);
           viewSelect.disabled = false;
           viewCustom.sync();
-          spotCustom.sync();
+          for (const opt of Array.from(spotSelect.options)) {
+      const nwGroup = NATIONWIDE_VIEW_GROUPS.find((g) => g.views.includes(opt.value as HeroView));
+      if (nwGroup && Object.prototype.hasOwnProperty.call(VIEWS, opt.value)) {
+        opt.textContent = VIEWS[opt.value as HeroView][en ? 'en' : 'ja'];
+        opt.dataset.desc = nwGroup[en ? 'en' : 'ja'];
+      }
+    }
+    spotCustom.sync();
           seasonCustom.sync();
           qualityCustom?.sync();
           invalidate();
@@ -2084,6 +2119,13 @@ export async function startHome(driver?: SceneDriver) {
     syncPlayUi();
     syncCinemaLabels();
     syncMinimalToggleLabel();
+    for (const opt of Array.from(spotSelect.options)) {
+      const nwGroup = NATIONWIDE_VIEW_GROUPS.find((g) => g.views.includes(opt.value as HeroView));
+      if (nwGroup && Object.prototype.hasOwnProperty.call(VIEWS, opt.value)) {
+        opt.textContent = VIEWS[opt.value as HeroView][en ? 'en' : 'ja'];
+        opt.dataset.desc = nwGroup[en ? 'en' : 'ja'];
+      }
+    }
     spotCustom.sync();
     viewCustom.sync();
     seasonCustom.sync();
@@ -2431,7 +2473,11 @@ export async function startHome(driver?: SceneDriver) {
   spotReturn.addEventListener('click', returnToPanorama);
   spotSelect.addEventListener('change',()=>{
     if (minimalActive && dockSheet === 'spot') setDockSheet(null);
-    if (REGIONAL_PLACES.some(p=>'region-'+p.id===spotSelect.value) || EXTRA_LANDMARKS.some(m=>m.id===spotSelect.value)) demo?.flyTo(spotSelect.value as HeroView);
+    if (
+      REGIONAL_PLACES.some(p=>'region-'+p.id===spotSelect.value) ||
+      EXTRA_LANDMARKS.some(m=>m.id===spotSelect.value) ||
+      isNationwideView(spotSelect.value)
+    ) demo?.flyTo(spotSelect.value as HeroView);
     else if (SPOTS.some(spot=>spot.id===spotSelect.value)) demo?.flyTo(spotDestination(spotSelect.value as SpotId));
   });
   minimalToggle?.addEventListener('click', () => setMinimal(!minimalActive, minimalActive, !minimalActive));
@@ -2516,15 +2562,31 @@ export async function startHome(driver?: SceneDriver) {
       if (e.detail > 0) eagleLandBtn.blur();
     });
   }
+  const selectedApproachRunway = () => airportApproachSelect?.value || 'itm-32L';
+  airportApproachSelect?.addEventListener('change', () => {
+    syncBirdLabels();
+    if (birdActive) airportApproachSelect.blur();
+  });
   itamiApproachBtn?.addEventListener('click', (e) => {
     if (!demo) return;
-    void demo.startItamiApproach('itm-32L');
+    syncBirdLabels();
+    void demo.startAirportApproach(selectedApproachRunway());
+    spotSelect.value = '';
+    spotCustom.sync();
     if (e.detail > 0) itamiApproachBtn.blur();
   });
   itamiRetryBtn?.addEventListener('click', (e) => {
     if (!demo) return;
-    void demo.startItamiApproach('itm-32L');
+    void demo.startAirportApproach(selectedApproachRunway());
+    spotSelect.value = '';
+    spotCustom.sync();
     if (e.detail > 0) itamiRetryBtn.blur();
+  });
+  airlinerWarpBtn?.addEventListener('click', (e) => {
+    const next = !(lastFlightSnap?.cruiseWarp ?? false);
+    demo?.setAirlinerCruiseWarp(next);
+    airlinerWarpBtn.setAttribute('aria-pressed', String(next));
+    if (e.detail > 0) airlinerWarpBtn.blur();
   });
   flightTakeoffBtn?.addEventListener('click', (e) => {
     demo?.triggerFlightTakeoff();
@@ -2743,6 +2805,9 @@ export async function startHome(driver?: SceneDriver) {
     const minimap: MinimapController = mountMinimap(minimapEl, {
       lang: en ? 'en' : 'ja',
       reducedMotion: () => motion.matches,
+    });
+    document.addEventListener('home:language', () => {
+      minimap.setLanguage(hero.dataset.lang === 'en' ? 'en' : 'ja');
     });
     let minimapTimer = 0;
 

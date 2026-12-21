@@ -51,6 +51,32 @@ const TSUTENKAKU=toLocal(34.652540,135.506305); // 通天閣 (108 m)
 const OSAKA_STATION=toLocal(34.70240,135.49595); // 大阪駅・梅田（大阪ステーションシティ・HEP FIVE・うめきた）
 const USJ=toLocal(34.66580,135.43230); // ユニバーサル・スタジオ・ジャパン (USJ)
 
+// Nationwide scenic landmarks across Japan (WGS84 surveyed coordinates projected to hero local metres).
+const TOKYO_SKYTREE=toLocal(35.710063,139.810700); // 東京スカイツリー (634 m)
+const TOKYO_TOWER=toLocal(35.658581,139.745433); // 東京タワー (333 m)
+const SHIBUYA=toLocal(35.659482,139.700559); // 渋谷・スクランブル交差点
+const RAINBOW_BRIDGE=toLocal(35.636564,139.763150); // お台場・レインボーブリッジ
+const HANEDA=toLocal(35.549393,139.779839); // 羽田空港 (HND)
+const NARITA=toLocal(35.771987,140.392850); // 成田国際空港 (NRT)
+const YOKOHAMA=toLocal(35.454954,139.631386); // 横浜みなとみらい（ランドマークタワー）
+const KAWAGUCHIKO_FUJI_VIEW=toLocal(35.5225,138.7460); // 河口湖北岸から望む富士山 (3,776 m)
+const NAGOYA_CASTLE=toLocal(35.185587,136.899092); // 名古屋城 天守
+const CENTRAIR=toLocal(34.858414,136.805408); // 中部国際空港セントレア (NGO)
+const SAPPORO=toLocal(43.061108,141.356380); // 札幌・大通公園（さっぽろテレビ塔）
+const NEW_CHITOSE=toLocal(42.775200,141.692283); // 新千歳空港 (CTS)
+const HAKODATE=toLocal(41.759624,140.703687); // 函館山 展望台
+const SENDAI=toLocal(38.260132,140.882438); // 仙台市街
+const SENDAI_AIRPORT=toLocal(38.139722,140.916944); // 仙台空港 (SDJ)
+const MIYAJIMA=toLocal(34.295972,132.319822); // 宮島・厳島神社
+const HIROSHIMA_AIRPORT=toLocal(34.436111,132.919444); // 広島空港 (HIJ)
+const FUKUOKA=toLocal(33.593282,130.351513); // 福岡タワー・博多湾 (234 m)
+const FUKUOKA_AIRPORT=toLocal(33.585942,130.450686); // 福岡空港 (FUK)
+const NAHA=toLocal(26.217014,127.719517); // 那覇・首里城
+const NAHA_AIRPORT=toLocal(26.195814,127.645869); // 那覇空港 (OKA)
+
+/** Kansai 5-prefecture bounding box in hero local metres: [minX, minZ, maxX, maxZ]. */
+export const KANSAI_BOUNDS: readonly [number, number, number, number] = [-137600, -86200, 63600, 127000];
+
 export const EXTRA_LANDMARKS = [
   { id: 'hikone', ja: '彦根城', en: 'Hikone Castle', lat: 35.27645, lon: 136.25184 },
   { id: 'yogo', ja: '余呉湖', en: 'Lake Yogo', lat: 35.52405, lon: 136.19357 },
@@ -66,6 +92,39 @@ export const EXTRA_LANDMARKS = [
   { id: 'abenoHarukas', ja: 'あべのハルカス', en: 'Abeno Harukas', lat: 34.646181, lon: 135.513396 },
   { id: 'umedaSky', ja: '梅田スカイビル', en: 'Umeda Sky Building', lat: 34.705244, lon: 135.490177 },
   { id: 'tsutenkaku', ja: '通天閣', en: 'Tsutenkaku', lat: 34.652540, lon: 135.506305 },
+] as const;
+
+export type NationwideRegionId = 'kanto' | 'chubu' | 'hokkaido' | 'tohoku' | 'chugoku' | 'kyushu';
+
+/** Curated nationwide Japanese landmarks outside Kansai with region & prefecture metadata. */
+export const NATIONWIDE_LANDMARKS = [
+  // Kanto
+  { id: 'tokyoSkytree', ja: '東京スカイツリー', en: 'Tokyo Skytree', lat: 35.710063, lon: 139.810700, region: 'kanto', pref: '13', nationwide: true },
+  { id: 'tokyoTower', ja: '東京タワー', en: 'Tokyo Tower', lat: 35.658581, lon: 139.745433, region: 'kanto', pref: '13', nationwide: true },
+  { id: 'shibuya', ja: '渋谷・スクランブル', en: 'Shibuya Scramble', lat: 35.659482, lon: 139.700559, region: 'kanto', pref: '13', nationwide: true },
+  { id: 'rainbowBridge', ja: 'お台場・レインボーブリッジ', en: 'Odaiba · Rainbow Bridge', lat: 35.636564, lon: 139.763150, region: 'kanto', pref: '13', nationwide: true },
+  { id: 'haneda', ja: '羽田空港', en: 'Haneda Airport', lat: 35.549393, lon: 139.779839, region: 'kanto', pref: '13', nationwide: true },
+  { id: 'narita', ja: '成田国際空港', en: 'Narita International Airport', lat: 35.771987, lon: 140.392850, region: 'kanto', pref: '12', nationwide: true },
+  { id: 'yokohama', ja: '横浜みなとみらい', en: 'Yokohama Minato Mirai', lat: 35.454954, lon: 139.631386, region: 'kanto', pref: '14', nationwide: true },
+  // Chubu
+  { id: 'mtFuji', ja: '富士山・河口湖', en: 'Mt. Fuji · Lake Kawaguchi', lat: 35.360626, lon: 138.727363, region: 'chubu', pref: '19', nationwide: true },
+  { id: 'nagoyaCastle', ja: '名古屋城', en: 'Nagoya Castle', lat: 35.185587, lon: 136.899092, region: 'chubu', pref: '23', nationwide: true },
+  { id: 'centrair', ja: '中部国際空港セントレア', en: 'Chubu Centrair Intl Airport', lat: 34.858414, lon: 136.805408, region: 'chubu', pref: '23', nationwide: true },
+  // Hokkaido
+  { id: 'sapporo', ja: '札幌・大通公園', en: 'Sapporo · Odori Park', lat: 43.061108, lon: 141.356380, region: 'hokkaido', pref: '01', nationwide: true },
+  { id: 'newChitose', ja: '新千歳空港', en: 'New Chitose Airport', lat: 42.775200, lon: 141.692283, region: 'hokkaido', pref: '01', nationwide: true },
+  { id: 'hakodate', ja: '函館山', en: 'Mt. Hakodate', lat: 41.759624, lon: 140.703687, region: 'hokkaido', pref: '01', nationwide: true },
+  // Tohoku
+  { id: 'sendai', ja: '仙台市街', en: 'Sendai City', lat: 38.260132, lon: 140.882438, region: 'tohoku', pref: '04', nationwide: true },
+  { id: 'sendaiAirport', ja: '仙台空港', en: 'Sendai Airport', lat: 38.139722, lon: 140.916944, region: 'tohoku', pref: '04', nationwide: true },
+  // Chugoku
+  { id: 'miyajima', ja: '宮島・厳島神社', en: 'Miyajima · Itsukushima Shrine', lat: 34.295972, lon: 132.319822, region: 'chugoku', pref: '34', nationwide: true },
+  { id: 'hiroshimaAirport', ja: '広島空港', en: 'Hiroshima Airport', lat: 34.436111, lon: 132.919444, region: 'chugoku', pref: '34', nationwide: true },
+  // Kyushu / Okinawa
+  { id: 'fukuoka', ja: '福岡タワー・博多湾', en: 'Fukuoka Tower · Hakata Bay', lat: 33.593282, lon: 130.351513, region: 'kyushu', pref: '40', nationwide: true },
+  { id: 'fukuokaAirport', ja: '福岡空港', en: 'Fukuoka Airport', lat: 33.585942, lon: 130.450686, region: 'kyushu', pref: '40', nationwide: true },
+  { id: 'naha', ja: '那覇・首里城', en: 'Naha · Shuri Castle', lat: 26.217014, lon: 127.719517, region: 'kyushu', pref: '47', nationwide: true },
+  { id: 'nahaAirport', ja: '那覇空港', en: 'Naha Airport', lat: 26.195814, lon: 127.645869, region: 'kyushu', pref: '47', nationwide: true },
 ] as const;
 
 /** Frame the named structure or area using the same centre as its map pin. */
@@ -145,10 +204,94 @@ export const VIEWS = {
   abenoHarukas:{ja:'あべのハルカス',en:'Abeno Harukas',eye:ahead(ABENO_HARUKAS,220,760),ref:ABENO_HARUKAS,above:250,bearing:40,pitch:-10,orbit:{center:ABENO_HARUKAS,targetHeight:150}},
   umedaSky:{ja:'梅田スカイビル',en:'Umeda Sky Building',eye:ahead(UMEDA_SKY,188,480),ref:UMEDA_SKY,above:185,bearing:8,pitch:-10,orbit:{center:UMEDA_SKY,targetHeight:95}},
   tsutenkaku:{ja:'通天閣',en:'Tsutenkaku',eye:ahead(TSUTENKAKU,200,320),ref:TSUTENKAKU,above:105,bearing:20,pitch:-11,orbit:{center:TSUTENKAKU,targetHeight:58}},
+  // Nationwide Japan viewpoints (Kanto, Chubu, Hokkaido, Tohoku, Chugoku, Kyushu & Okinawa)
+  tokyoSkytree:{ja:'東京スカイツリー',en:'Tokyo Skytree',eye:ahead(TOKYO_SKYTREE,222,1620),ref:TOKYO_SKYTREE,above:435,bearing:42,pitch:-9,orbit:{center:TOKYO_SKYTREE,targetHeight:300}},
+  tokyoTower:{ja:'東京タワー',en:'Tokyo Tower',eye:ahead(TOKYO_TOWER,210,720),ref:TOKYO_TOWER,above:230,bearing:30,pitch:-10,orbit:{center:TOKYO_TOWER,targetHeight:150}},
+  shibuya:{ja:'渋谷・スクランブル',en:'Shibuya Scramble',eye:ahead(SHIBUYA,145,580),ref:SHIBUYA,above:220,bearing:325,pitch:-15,orbit:{center:SHIBUYA,targetHeight:55}},
+  rainbowBridge:{ja:'お台場・レインボーブリッジ',en:'Odaiba · Rainbow Bridge',eye:ahead(RAINBOW_BRIDGE,152,1450),ref:RAINBOW_BRIDGE,above:290,bearing:332,pitch:-10,orbit:{center:RAINBOW_BRIDGE,targetHeight:65}},
+  haneda:{ja:'羽田空港',en:'Haneda Airport',eye:ahead(HANEDA,140,2200),ref:HANEDA,above:480,bearing:320,pitch:-12,orbit:{center:HANEDA,targetHeight:24}},
+  narita:{ja:'成田国際空港',en:'Narita International Airport',eye:ahead(NARITA,150,2200),ref:NARITA,above:480,bearing:330,pitch:-12,orbit:{center:NARITA,targetHeight:24}},
+  yokohama:{ja:'横浜みなとみらい',en:'Yokohama Minato Mirai',eye:ahead(YOKOHAMA,128,1250),ref:YOKOHAMA,above:320,bearing:308,pitch:-11,orbit:{center:YOKOHAMA,targetHeight:110}},
+  /** Dramatic upward framing from Lake Kawaguchi's north shore across the water toward Mt. Fuji's 3,776 m peak. */
+  mtFuji:{ja:'富士山・河口湖',en:'Mt. Fuji · Lake Kawaguchi',eye:KAWAGUCHIKO_FUJI_VIEW,ref:KAWAGUCHIKO_FUJI_VIEW,above:280,bearing:185.4,sweep:[-16,16],pitch:1.8},
+  nagoyaCastle:{ja:'名古屋城',en:'Nagoya Castle',eye:ahead(NAGOYA_CASTLE,210,560),ref:NAGOYA_CASTLE,above:180,bearing:30,pitch:-15,orbit:{center:NAGOYA_CASTLE,targetHeight:36}},
+  centrair:{ja:'中部国際空港セントレア',en:'Chubu Centrair Intl Airport',eye:ahead(CENTRAIR,145,2100),ref:CENTRAIR,above:450,bearing:325,pitch:-12,orbit:{center:CENTRAIR,targetHeight:22}},
+  sapporo:{ja:'札幌・大通公園',en:'Sapporo · Odori Park',eye:ahead(SAPPORO,265,920),ref:SAPPORO,above:240,bearing:85,pitch:-12,orbit:{center:SAPPORO,targetHeight:75}},
+  newChitose:{ja:'新千歳空港',en:'New Chitose Airport',eye:ahead(NEW_CHITOSE,145,2200),ref:NEW_CHITOSE,above:460,bearing:325,pitch:-12,orbit:{center:NEW_CHITOSE,targetHeight:22}},
+  /** Observatory panorama from Mt. Hakodate looking across Hakodate's hourglass isthmus. */
+  hakodate:{ja:'函館山',en:'Mt. Hakodate',eye:HAKODATE,ref:HAKODATE,above:85,bearing:44,sweep:[-18,18],pitch:-9},
+  sendai:{ja:'仙台市街',en:'Sendai City',eye:ahead(SENDAI,230,980),ref:SENDAI,above:280,bearing:50,pitch:-14,orbit:{center:SENDAI,targetHeight:55}},
+  sendaiAirport:{ja:'仙台空港',en:'Sendai Airport',eye:ahead(SENDAI_AIRPORT,155,1900),ref:SENDAI_AIRPORT,above:420,bearing:335,pitch:-12,orbit:{center:SENDAI_AIRPORT,targetHeight:20}},
+  miyajima:{ja:'宮島・厳島神社',en:'Miyajima · Itsukushima Shrine',eye:ahead(MIYAJIMA,325,760),ref:MIYAJIMA,above:195,bearing:145,pitch:-13,orbit:{center:MIYAJIMA,targetHeight:20}},
+  hiroshimaAirport:{ja:'広島空港',en:'Hiroshima Airport',eye:ahead(HIROSHIMA_AIRPORT,165,1950),ref:HIROSHIMA_AIRPORT,above:420,bearing:345,pitch:-12,orbit:{center:HIROSHIMA_AIRPORT,targetHeight:20}},
+  fukuoka:{ja:'福岡タワー・博多湾',en:'Fukuoka Tower · Hakata Bay',eye:ahead(FUKUOKA,330,880),ref:FUKUOKA,above:245,bearing:150,pitch:-11,orbit:{center:FUKUOKA,targetHeight:110}},
+  fukuokaAirport:{ja:'福岡空港',en:'Fukuoka Airport',eye:ahead(FUKUOKA_AIRPORT,175,1950),ref:FUKUOKA_AIRPORT,above:430,bearing:355,pitch:-12,orbit:{center:FUKUOKA_AIRPORT,targetHeight:22}},
+  naha:{ja:'那覇・首里城',en:'Naha · Shuri Castle',eye:ahead(NAHA,250,680),ref:NAHA,above:195,bearing:70,pitch:-14,orbit:{center:NAHA,targetHeight:28}},
+  nahaAirport:{ja:'那覇空港',en:'Naha Airport',eye:ahead(NAHA_AIRPORT,240,2100),ref:NAHA_AIRPORT,above:440,bearing:60,pitch:-12,orbit:{center:NAHA_AIRPORT,targetHeight:22}},
 } satisfies Record<string, ViewDef>;
 
 export type HeroView = keyof typeof VIEWS;
 export type HeroDestination = 'campus' | HeroView;
+
+export type NationwideSpotGroup = {
+  id: string;
+  ja: string;
+  en: string;
+  views: readonly HeroView[];
+};
+
+/** Grouped nationwide viewpoints outside Kansai for structured spot-picker rendering. */
+export const NATIONWIDE_VIEW_GROUPS: readonly NationwideSpotGroup[] = [
+  {
+    id: 'kanto',
+    ja: '関東',
+    en: 'Kanto',
+    views: ['tokyoSkytree', 'tokyoTower', 'shibuya', 'rainbowBridge', 'haneda', 'narita', 'yokohama'],
+  },
+  {
+    id: 'chubu',
+    ja: '中部',
+    en: 'Chubu',
+    views: ['mtFuji', 'nagoyaCastle', 'centrair'],
+  },
+  {
+    id: 'hokkaido',
+    ja: '北海道',
+    en: 'Hokkaido',
+    views: ['sapporo', 'newChitose', 'hakodate'],
+  },
+  {
+    id: 'tohoku',
+    ja: '東北',
+    en: 'Tohoku',
+    views: ['sendai', 'sendaiAirport'],
+  },
+  {
+    id: 'chugoku',
+    ja: '中国',
+    en: 'Chugoku',
+    views: ['miyajima', 'hiroshimaAirport'],
+  },
+  {
+    id: 'kyushu',
+    ja: '九州・沖縄',
+    en: 'Kyushu & Okinawa',
+    views: ['fukuoka', 'fukuokaAirport', 'naha', 'nahaAirport'],
+  },
+] as const;
+
+/** Return true when `id` is a registered viewpoint outside the Kansai 5-prefecture box. */
+export function isNationwideView(id: string): boolean {
+  if (!Object.prototype.hasOwnProperty.call(VIEWS, id)) return false;
+  const view: ViewDef = VIEWS[id as HeroView];
+  const p = view.orbit?.center ?? view.ref;
+  return (
+    p.x < KANSAI_BOUNDS[0] ||
+    p.x > KANSAI_BOUNDS[2] ||
+    p.z < KANSAI_BOUNDS[1] ||
+    p.z > KANSAI_BOUNDS[3]
+  );
+}
 export const PANORAMA_VIEWS = ['shogunzuka','inariRidge','daimonji','arashiyama','atago','kameokaTerrace','tennozan'] as const satisfies readonly HeroView[];
 export type PanoramaView = (typeof PANORAMA_VIEWS)[number];
 const CLOUD_CLEARANCE=80;

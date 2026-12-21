@@ -1319,7 +1319,8 @@ export function buildBirdRig(env: Env): BirdRig {
       if (reducedMotion || trailScale <= 0 || perch > 0.15) {
         if (trailMesh.visible || ribbons[0].count > 0 || ribbons[1].count > 0) resetTrails();
       } else {
-        birdRoot.updateMatrixWorld(true);
+        // Transform wingtips in root-local canonical space so root.matrixWorld applies the floating-origin shift once.
+        birdRoot.updateMatrix();
         const cam = cameraPos ?? fallbackCam.set(state.x, state.y + 4, state.z + 12);
         const rollActive = state.rollDir ? Math.sin(Math.PI * clamp(state.rollProgress ?? 0, 0, 1)) : 0;
         const rawTrail =
@@ -1329,9 +1330,9 @@ export function buildBirdRig(env: Env): BirdRig {
             speed: state.speed,
             rollActive,
           }) * trailScale;
-        tipWorld.copy(tipBindL).applyMatrix4(boneUniforms[BONE_L_OUTER]).applyMatrix4(birdRoot.matrixWorld);
+        tipWorld.copy(tipBindL).applyMatrix4(boneUniforms[BONE_L_OUTER]).applyMatrix4(birdRoot.matrix);
         const visL = updateRibbon(ribbons[0], 0, tipWorld, rawTrail, dt, cam);
-        tipWorld.copy(tipBindR).applyMatrix4(boneUniforms[BONE_R_OUTER]).applyMatrix4(birdRoot.matrixWorld);
+        tipWorld.copy(tipBindR).applyMatrix4(boneUniforms[BONE_R_OUTER]).applyMatrix4(birdRoot.matrix);
         const visR = updateRibbon(ribbons[1], 1, tipWorld, rawTrail, dt, cam);
         const anyVis = visL || visR;
         trailMesh.visible = anyVis;

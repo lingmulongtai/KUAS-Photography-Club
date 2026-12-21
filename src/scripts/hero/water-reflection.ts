@@ -251,8 +251,19 @@ export function createWaterReflection(
       ground: (x: number, z: number) => number,
       enabled = true,
       birdFlying = false,
+      allowSiteLookup = true,
     ) {
       frameCount++;
+      if (!allowSiteLookup) {
+        env.uWaterSunVis.value = 1;
+        env.uPlanarMix.value = 0;
+        env.uPlanarTex.value = EMPTY_PLANAR_TEX;
+        planarStale = true;
+        lastSiteId = null;
+        lastSunSiteId = null;
+        lastSunCheckAt = -Infinity;
+        return;
+      }
       camera.getWorldDirection(_fwd);
       const picked = pickReflectionSite(camera.position, _fwd.y);
       const siteVisible = Boolean(picked && isReflectionSiteInFrustum(camera, picked.site));

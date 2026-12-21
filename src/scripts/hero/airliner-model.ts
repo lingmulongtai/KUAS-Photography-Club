@@ -807,10 +807,10 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
   let elapsed = 0;
 
   const spawnTireSmoke = (state: AirlinerFlightState) => {
-    planeRoot.updateMatrixWorld(true);
+    planeRoot.updateMatrix();
     for (let burst = 0; burst < 6; burst++) {
       const side = burst % 2 === 0 ? -1 : 1;
-      localVec.set(side * 4.85, -3.9, 1.6 + (burst - 2.5) * 0.45).applyMatrix4(planeRoot.matrixWorld);
+      localVec.set(side * 4.85, -3.9, 1.6 + (burst - 2.5) * 0.45).applyMatrix4(planeRoot.matrix);
       const p = puffs[nextPuff++ % SMOKE_COUNT];
       p.x = localVec.x;
       p.y = localVec.y;
@@ -887,8 +887,8 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         }
       }
 
-      // Update world-space aviation lights
-      planeRoot.updateMatrixWorld(true);
+      // Update root-local aviation lights (root.matrixWorld applies the floating-origin shift once in WebGL)
+      planeRoot.updateMatrix();
       const nightBoost = 0.42 + 0.58 * clamp(env.uCity.value * 1.5, 0, 1);
       const strobeWave = (elapsed * 1.1) % 1;
       const strobe = (strobeWave < 0.08 || (strobeWave > 0.16 && strobeWave < 0.24)) ? 1.0 : 0.08;
@@ -908,7 +908,7 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
       ];
       for (let i = 0; i < LIGHT_COUNT; i++) {
         const c = lightLocalCoords[i];
-        localVec.set(c[0], c[1], c[2]).applyMatrix4(planeRoot.matrixWorld);
+        localVec.set(c[0], c[1], c[2]).applyMatrix4(planeRoot.matrix);
         lPos[i * 3] = localVec.x;
         lPos[i * 3 + 1] = localVec.y;
         lPos[i * 3 + 2] = localVec.z;

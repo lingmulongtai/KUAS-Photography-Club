@@ -61,8 +61,10 @@ import { buildBeacons } from './landmarks';
 import { biwaSurface, buildWaterAsync, meshFromWaterBuffers, osakaWaterSurface, waterSteps, type BiwaSurface } from './water';
 import { createWaterReflection } from './water-reflection';
 import { inYogoLake } from './yogo-shoreline';
-import { inAirportClearing } from './airports-data';
-import { createAdaptiveQuality, effectiveCarsHz, writeSustainedTier0, type QualityPreset, type QualityTier } from './adaptive-quality';
+import { inAirportClearing, AIRPORT_RUNWAYS, AIRPORTS_CATALOG, isKansaiAirport } from './airports-data';
+import { createAdaptiveQuality, effectiveCarsHz, effectiveHorizonFar, nationwideBudgetForTier, writeSustainedTier0, type QualityPreset, type QualityTier } from './adaptive-quality';
+import { createRenderOrigin, JAPAN_BOUNDS, renderToWorldX, renderToWorldZ, updateRenderOrigin, worldToRenderX, worldToRenderZ, type RenderOriginState } from './render-origin';
+import { EXPLORE_CEILING } from './free-explore';
 import { createStaticGroupCuller, freezeStaticObject, updateDynamicSceneMatrices } from './static-scene';
 import { createLabels, type HeroTrip } from './labels';
 import { buildMeteors } from './meteors';
@@ -100,7 +102,7 @@ import { buildDaimonji, fireClearing } from './daimonji';
 import { landmarkOrbit } from './landmark-orbit';
 import { createIdleCamera } from './idle-camera';
 import { createSharedPhotoSlot } from './shared-photo';
-import { PANORAMA_VIEWS, VIEWS, flightLift, openingPanorama, viewBelowClouds, type ViewDef, type HeroView, type HeroDestination } from './views';
+import { PANORAMA_VIEWS, VIEWS, KANSAI_BOUNDS, isNationwideView, flightLift, openingPanorama, viewBelowClouds, type ViewDef, type HeroView, type HeroDestination } from './views';
 import type { ViewShareState } from './view-share';
 import { NEAR_FOREST_BOX, openingPriorities, openingStartupPlan, type DemSlot } from './opening-priority';
 export type { HeroView, HeroDestination } from './views';
@@ -262,6 +264,8 @@ export interface FlightHudSnapshot {
     overRunway: boolean;
   } | null;
   loadingItami: boolean;
+  cruiseWarp?: boolean;
+  approachRunwayId?: string;
 }
 
 export interface HeroOptions extends HeroLoadingCallbacks {
@@ -341,11 +345,13 @@ export function createHero(
   triggerFlightTakeoff(): void;
   triggerEagleRoll(dir?: -1 | 1): void;
   setFlightVehicle(vehicle: FlightVehicle): Promise<void>;
-  startItamiApproach(runwayId?: 'itm-32L' | 'itm-32R'): Promise<void>;
+  startItamiApproach(runwayId?: string): Promise<void>;
+  startAirportApproach(runwayId?: string): Promise<void>;
   setAirlinerThrottle(value: number): void;
   cycleAirlinerFlaps(): void;
   toggleAirlinerGear(): void;
   setAirlinerAssist(enabled: boolean): void;
+  setAirlinerCruiseWarp(enabled: boolean): void;
   toggleAirlinerCamera(): void;
   readonly flying: boolean;
   readonly vehicle: FlightVehicle;
@@ -386,6 +392,27 @@ export function createHero(
   // dynamic top-level nodes are updated explicitly via updateDynamicSceneMatrices(scene).
   scene.matrixWorldAutoUpdate = false;
   const staticCuller = createStaticGroupCuller();
+  // Floating render origin (bit-for-bit identity inside Kansai; 16,384 m power-of-two snap + true-metre sx/sy nationwide).
+  const renderOrigin: RenderOriginState = createRenderOrigin();
+  const kansaiRoot = new THREE.Group();
+  kansaiRoot.name = 'kansai-root';
+  kansaiRoot.matrixAutoUpdate = false;
+  kansaiRoot.matrixWorldAutoUpdate = false;
+  scene.add(kansaiRoot);
+  const kansaiScene = kansaiRoot as unknown as THREE.Scene;
+  const nationwideMetricGroup = new THREE.Group();
+  nationwideMetricGroup.name = 'nationwide-metric-root';
+  scene.add(nationwideMetricGroup);
+  const trueMetricGroup = new THREE.Group();
+  trueMetricGroup.name = 'nationwide-true-metric-root';
+  scene.add(trueMetricGroup);
+  const camWorldPos = new THREE.Vector3();
+  const camWorldTarget = new THREE.Vector3();
+  let lastKansaiOx = 0;
+  let lastKansaiOz = 0;
+  let lastKansaiSx = 1;
+  let lastKansaiSy = 1;
+  let lastKansaiVis = true;
   // Light counts are part of Three's program cache key, including custom terrain shaders.
   const landmarkLights={sun:new THREE.DirectionalLight(0,2.6),sky:new THREE.HemisphereLight(0,0,1.65)};
   freezeStaticObject(landmarkLights.sky);
@@ -410,7 +437,7 @@ export function createHero(
   const DEFAULT_NEAR = 20;
   const RAIL_RIDE_NEAR = 4;
   const BIRD_NEAR = 4;
-  const camera = new THREE.PerspectiveCamera(40, 1, DEFAULT_NEAR, 150000);
+  const camera = new THREE.PerspectiveCamera(40, 1, DEFAULT_NEAR, 280000);
   let aircraft: ReturnType<typeof import('./aircraft').buildAircraft> | null = null;
   let aircraftGround: ((x: number, z: number) => number) | undefined;
   const sky = buildSkyDome(env);
@@ -527,12 +554,71 @@ export function createHero(
   renderer.domElement.addEventListener('webglcontextrestored', frameQueue.restored);
   renderer.domElement.addEventListener('webglcontextrestored', gpuTimer.restored);
   let currentShadowRegion = new THREE.Box3(new THREE.Vector3(-7500, 0, -6000), new THREE.Vector3(3200, 450, 6000));
+  const renderShadowBox = new THREE.Box3();
   let setForestShadowRegion: ((box: THREE.Box3) => void) | null = null;
   const rawSetShadowRegion = shadow.setRegion;
+  const applyShadowRegionInRenderSpace = () => {
+    if (renderOrigin.inKansai) {
+      rawSetShadowRegion(currentShadowRegion);
+    } else {
+      renderShadowBox.min.set(
+        worldToRenderX(renderOrigin, currentShadowRegion.min.x),
+        currentShadowRegion.min.y,
+        worldToRenderZ(renderOrigin, currentShadowRegion.min.z),
+      );
+      renderShadowBox.max.set(
+        worldToRenderX(renderOrigin, currentShadowRegion.max.x),
+        currentShadowRegion.max.y,
+        worldToRenderZ(renderOrigin, currentShadowRegion.max.z),
+      );
+      rawSetShadowRegion(renderShadowBox);
+    }
+  };
   shadow.setRegion = (box: THREE.Box3) => {
     currentShadowRegion.copy(box);
-    rawSetShadowRegion(box);
+    applyShadowRegionInRenderSpace();
     setForestShadowRegion?.(box);
+  };
+  const syncRenderOriginGroups = () => {
+    nationwideMetricGroup.scale.set(renderOrigin.sx, 1, renderOrigin.sy);
+    const nextVis = renderOrigin.distOutsideKansai < 220000;
+    if (
+      lastKansaiOx !== renderOrigin.ox ||
+      lastKansaiOz !== renderOrigin.oz ||
+      Math.abs(lastKansaiSx - renderOrigin.sx) > 1e-6 ||
+      Math.abs(lastKansaiSy - renderOrigin.sy) > 1e-6 ||
+      lastKansaiVis !== nextVis
+    ) {
+      lastKansaiOx = renderOrigin.ox;
+      lastKansaiOz = renderOrigin.oz;
+      lastKansaiSx = renderOrigin.sx;
+      lastKansaiSy = renderOrigin.sy;
+      lastKansaiVis = nextVis;
+      kansaiRoot.visible = nextVis;
+      kansaiRoot.position.set(-renderOrigin.ox * renderOrigin.sx, 0, -renderOrigin.oz * renderOrigin.sy);
+      kansaiRoot.scale.set(renderOrigin.sx, 1, renderOrigin.sy);
+      kansaiRoot.updateMatrix();
+      if (kansaiRoot.parent) {
+        kansaiRoot.matrixWorld.multiplyMatrices(kansaiRoot.parent.matrixWorld, kansaiRoot.matrix);
+      } else {
+        kansaiRoot.matrixWorld.copy(kansaiRoot.matrix);
+      }
+      kansaiRoot.matrixWorldNeedsUpdate = false;
+      if (nextVis) {
+        // Propagate kansaiRoot's floating-origin transform to all frozen static descendants
+        // (freezeStaticObject sets matrixWorldAutoUpdate = false, which Three.js updateMatrixWorld skips).
+        kansaiRoot.traverse((obj) => {
+          if (obj === kansaiRoot) return;
+          if (obj.matrixAutoUpdate) obj.updateMatrix();
+          if (obj.parent) {
+            obj.matrixWorld.multiplyMatrices(obj.parent.matrixWorld, obj.matrix);
+          } else {
+            obj.matrixWorld.copy(obj.matrix);
+          }
+          obj.matrixWorldNeedsUpdate = false;
+        });
+      }
+    }
   };
   const casts = (o: THREE.Object3D) => o.traverse((c) => (c as THREE.Mesh).isMesh && c.layers.enable(SHADOW_LAYER));
   const look = createLook();
@@ -747,10 +833,87 @@ export function createHero(
       await prepareWithPriority(airports, priority);
       freezeStaticObject(airports);
       staticCuller.register(airports);
-      scene.add(airports);
+      kansaiRoot.add(airports);
     })().catch((error) => {
       console.warn('Kansai airports unavailable', error);
     }));
+  interface NationwideBundle {
+    ground: import('./nationwide-ground').NationwideGroundController;
+    city: import('./nationwide-city').NationwideCityController;
+    landmarks: import('./nationwide-landmarks').NationwideLandmarksController;
+    airports: import('./airports').NationwideAirportsController;
+  }
+  let nationwide: NationwideBundle | null = null;
+  let nationwideLoad: Promise<NationwideBundle | null> | null = null;
+  let kansaiGroundAt: ((x: number, z: number) => number) | null = null;
+  const inKansaiTerrainBox = (x: number, z: number) =>
+    x >= KANSAI_BOUNDS[0] && x <= KANSAI_BOUNDS[2] && z >= KANSAI_BOUNDS[1] && z <= KANSAI_BOUNDS[3];
+  const nearNationwideEdge = (x: number, z: number) =>
+    x < KANSAI_BOUNDS[0] + 25000 || x > KANSAI_BOUNDS[2] - 25000 ||
+    z < KANSAI_BOUNDS[1] + 25000 || z > KANSAI_BOUNDS[3] - 25000;
+  const unifiedGroundAt = (x: number, z: number): number => {
+    if (inKansaiTerrainBox(x, z)) {
+      return kansaiGroundAt ? kansaiGroundAt(x, z) : 40;
+    }
+    const nwH = nationwide?.ground.groundAt(x, z);
+    if (nwH !== null && nwH !== undefined && Number.isFinite(nwH)) return nwH;
+    // Never fall back to Kyoto's clamped mountain border elevation (600-1100 m) outside Kansai.
+    return 0;
+  };
+  const ensureNationwide = (): Promise<NationwideBundle | null> =>
+    (nationwideLoad ??= Promise.all([
+      import('./nationwide-ground'),
+      import('./nationwide-city'),
+      import('./nationwide-landmarks'),
+      import('./airports'),
+    ])
+      .then(([groundMod, cityMod, landmarkMod, airportMod]) => {
+        const kansaiBoxCopy: Box = [...KANSAI_BOUNDS];
+        const existingMask = regional?.boundaryMask ?? null;
+        const nwGround = groundMod.createNationwideGround(env, {
+          kansaiBox: kansaiBoxCopy,
+          boundaryTex: existingMask?.texture ?? null,
+          boundaryBox: existingMask?.box,
+          aniso,
+        });
+        if (!existingMask) {
+          void import('./regional-ground')
+            .then((m) => m.loadKansaiBoundaryMask())
+            .then((mask) => {
+              if (mask && nationwide) {
+                nationwide.ground.setKansaiMask(true, mask.texture, mask.box);
+                mustPaint = true;
+              }
+            })
+            .catch(() => {});
+        }
+        const nwCity = cityMod.createNationwideCity(env, {
+          collider: buildingCollider,
+          isExcluded: (x, z) => inAirportClearing(x, z) || landmarkMod.isNearNationwideLandmark(x, z),
+          kansaiBox: kansaiBoxCopy,
+        });
+        const nwLandmarks = landmarkMod.createNationwideLandmarks(env);
+        const nwAirports = airportMod.createNationwideAirports(env);
+        nationwideMetricGroup.add(nwGround.group, nwCity.group, nwAirports.runwayGroup);
+        trueMetricGroup.add(nwLandmarks.group, nwAirports.towerGroup);
+        const bundle: NationwideBundle = {
+          ground: nwGround,
+          city: nwCity,
+          landmarks: nwLandmarks,
+          airports: nwAirports,
+        };
+        nationwide = bundle;
+        travelBounds = JAPAN_BOUNDS;
+        groundAt = unifiedGroundAt;
+        labels?.setGround(unifiedGroundAt, JAPAN_BOUNDS);
+        mustPaint = true;
+        return bundle;
+      })
+      .catch((error) => {
+        nationwideLoad = null;
+        console.warn('Nationwide Japan streaming unavailable', error);
+        return null;
+      }));
   let flightRequest=0;
   let waitingForGround=false;
   let travelBounds:Box=[-34000,-19000,13000,20000];
@@ -1156,7 +1319,8 @@ export function createHero(
 
     let [hf, wide, outer] = await Promise.all([elevation, widePromise, outerPromise]);
     travelBounds=hf.bounds;
-    groundAt = (x, z) => hf.height(x, z);
+    kansaiGroundAt = (x, z) => hf.height(x, z);
+    groundAt = unifiedGroundAt;
     view=openingPanorama(groundAt,clouds.weather.base,opts.previousOpening??null,requestedViewId);
     VIEW=currentView(view);
     const startupPlan = openingStartupPlan(VIEW);
@@ -1410,7 +1574,7 @@ export function createHero(
     setTerrainCacheLimit = terrain.setCacheLimit;
     terrain.setCacheLimit(adaptiveQuality.effects.terrainCacheLimit);
     freezeStaticObject(terrain.mesh);
-    scene.add(terrain.mesh);
+    kansaiRoot.add(terrain.mesh);
     // Base terrain casts sun shadows; keep the near terraced shell off SHADOW_LAYER to avoid duplicate terrain shadows.
     for (const child of terrain.mesh.children) {
       if (child !== terrain.terraceGroup) casts(child);
@@ -1428,7 +1592,7 @@ export function createHero(
       freezeStaticObject(biwaBridges);
       staticCuller.register(lake);
       staticCuller.register(biwaBridges);
-      scene.add(lake,biwaBridges);
+      kansaiRoot.add(lake,biwaBridges);
       waterReflection.registerWater(lake);
       return true;
     }).catch(error=>{lakeReady=undefined;console.warn('Lake survey unavailable',error);return false;});
@@ -1451,7 +1615,7 @@ export function createHero(
     let southOverviewMod: Promise<typeof import('./south-overview')> | undefined;
     const getSouthOverview = () => (southOverviewMod ??= import('./south-overview'));
     const {distantBasin}=await import('./distant-basin');
-    const basinLod=distantBasin(env,scene,(x,z)=>hf.height(x,z),prepare);
+    const basinLod=distantBasin(env,kansaiScene,(x,z)=>hf.height(x,z),prepare);
     freezeStaticObject(basinLod.detail);
     basinLod.register(buildings);
     await yieldFrameWork(0);
@@ -1493,7 +1657,7 @@ export function createHero(
     }
     terrain.setWoodland(activeWoodlandRaster.texture, activeWoodlandRaster.box);
     const kiyomizuBeam = buildKiyomizuBeam(env,(x,z)=>hf.height(x,z));
-    scene.add(freezeStaticObject(kiyomizuBeam));
+    kansaiRoot.add(freezeStaticObject(kiyomizuBeam));
     warmProgram(kiyomizuBeam);
     loading.step(4);
     const eyes = Object.values(VIEWS).map(v=>v.eye).filter(p=>p.x>=BUILDINGS_BOX[0]-3000 && p.z>=BUILDINGS_BOX[1]-3000 && p.x<=BUILDINGS_BOX[2]+3000 && p.z<=BUILDINGS_BOX[3]+3000);
@@ -1859,7 +2023,7 @@ export function createHero(
     const bonfires = buildDaimonji(env,hf);
     pointLayers.push(bonfires.uniforms);
     bonfirePoints = bonfires.points;
-    scene.add(freezeStaticObject(bonfirePoints));
+    kansaiRoot.add(freezeStaticObject(bonfirePoints));
     warmProgram(bonfirePoints);
     // the water mask is too coarse for garden islands, so they are tested on their outlines
     const islandRings = lines.filter((f) => f.kind === LINE.waterHole).map((f) => f.pts);
@@ -1982,7 +2146,7 @@ export function createHero(
       (x, z) => groundAt ? groundAt(x, z) : hf.height(x, z),
       (x, z) => channel.bed(x, z, hf.height(x, z)),
       refreshForest, prepare, () => Boolean(regional));
-    scene.add(groundRelief.group);
+    kansaiRoot.add(groundRelief.group);
     cultivated = groundRelief.containsField;
     updateGroundRelief = groundRelief.update;
     const initialRelief = groundRelief.prepareInitial(VIEW.eye.x, VIEW.eye.z).catch(error => {
@@ -1990,7 +2154,7 @@ export function createHero(
     });
     // Start compiling voxel forest shaders immediately in parallel with plantInitialAsync so 8
     // tree/impostor programs don't pile up after 90%.
-    scene.add(forest.group);
+    kansaiRoot.add(forest.group);
     warmProgram(forest.group);
     // Plant foreground & Higashiyama hillside forest chunks (l <= 1) before first draw; far ridges & behind-camera chunks stream smoothly after ready.
     await forest.plantInitialAsync(landscapeCenter(VIEW), VIEW.bearing, 2000);
@@ -2010,7 +2174,7 @@ export function createHero(
         casts(mesh);
         await prepare(mesh);
         freezeStaticObject(mesh);
-        scene.add(mesh);
+        kansaiRoot.add(mesh);
         campusModel = mesh;
       }).catch(error => console.warn('Campus detail unavailable', error));
     };
@@ -2035,7 +2199,7 @@ export function createHero(
     basinLod.detail.add(freezeStaticObject(city.group));
     freezeStaticObject(landmarks.mesh);
     staticCuller.register(landmarks.mesh);
-    scene.add(landmarks.mesh);
+    kansaiRoot.add(landmarks.mesh);
     const station = new THREE.Vector3(STATION_CENTER.x, hf.height(STATION_CENTER.x, STATION_CENTER.z), STATION_CENTER.z);
     let stationDetail: Awaited<ReturnType<typeof import('./station-detail').loadStationDetail>> | undefined;
     let stationFar: typeof stationDetail;
@@ -2120,7 +2284,7 @@ export function createHero(
         }
         if (distanceSq > 6500 * 6500) {
           staticCuller.unregister(group);
-          scene.remove(group);
+          kansaiRoot.remove(group);
           stationDetail.dispose();
           stationDetail = undefined;
         }
@@ -2146,7 +2310,7 @@ export function createHero(
           detail.group.visible = false;
           freezeStaticObject(detail.group);
           staticCuller.register(detail.group);
-          scene.add(detail.group);
+          kansaiRoot.add(detail.group);
           updateStation?.();
         }).catch(error => {
           retryStationAt = performance.now() + 30000;
@@ -2162,7 +2326,7 @@ export function createHero(
     shadow.invalidate();
     const tops = [landmarks.positions.kyotoTower.clone().setY(landmarks.positions.kyotoTower.y + 131.5)];
     const beacons = buildBeacons(env, tops);
-    scene.add(freezeStaticObject(beacons));
+    kansaiRoot.add(freezeStaticObject(beacons));
     warmProgram(beacons);
 
     let transportLines: Awaited<ReturnType<typeof loadLines>> = [];
@@ -2187,7 +2351,16 @@ export function createHero(
     releaseObjectGeometriesOnUpload(islands);
     basinLod.detail.add(freezeStaticObject(islands));
     warmProgram(islands);
-    labels = createLabels(el, hf, (id) => opts.onAction?.(id), opts.avoid, opts.trips, labelLanguage);
+    labels = createLabels(el, hf, (id) => opts.onAction?.(id), opts.avoid, opts.trips, labelLanguage, {
+      worldToRender: (wx, wz) => ({
+        x: worldToRenderX(renderOrigin, wx),
+        z: worldToRenderZ(renderOrigin, wz),
+      }),
+      renderToWorld: (rx, rz) => ({
+        x: renderToWorldX(renderOrigin, rx),
+        z: renderToWorldZ(renderOrigin, rz),
+      }),
+    });
     updatePointScale();
     loading.step(4);
     // Catch any remaining lightweight scene materials after earlier parallel shader prepares.
@@ -2266,7 +2439,7 @@ export function createHero(
     };
     const overviews:((region:CityRegion|null)=>void)[]=[];
     let detailRegion:CityRegion|null=null;
-    const installOverview=(item:{mesh:THREE.Object3D;lodMesh?:THREE.Object3D;setDetailBox(box:Box|null):void;setFadeStart?(t:number):void},parent:THREE.Object3D=scene)=>{
+    const installOverview=(item:{mesh:THREE.Object3D;lodMesh?:THREE.Object3D;setDetailBox(box:Box|null):void;setFadeStart?(t:number):void},parent:THREE.Object3D=kansaiRoot)=>{
       const update=(region:CityRegion|null)=>item.setDetailBox(region?.box??null);
       update(detailRegion);overviews.push(update);
       if (isLiveScene() && item.setFadeStart) {
@@ -2516,7 +2689,7 @@ export function createHero(
         setOverviewDetail(null);
         cityLods.delete(city);
         if(regionSacredLod)sacredLods.delete(regionSacredLod);
-        regionalDrive=null;waterReflection.unregisterWater(water);scene.remove(group);disposeGroup(group);
+        regionalDrive=null;waterReflection.unregisterWater(water);kansaiRoot.remove(group);disposeGroup(group);
         for(const layer of [lamps.uniforms,traffic.uniforms]){const i=pointLayers.indexOf(layer);if(i>=0)pointLayers.splice(i,1);}
         terrain.uniforms.uRegionRoadsOn.value=0;
         terrain.uniforms.uRegionRoads.value=terrain.uniforms.uAerialWide.value;
@@ -2563,7 +2736,7 @@ export function createHero(
       refreshForest(r.box);
       regionalDrive=traffic.update;
       pointLayers.push(lamps.uniforms,traffic.uniforms);updatePointScale();
-      scene.add(freezeStaticObject(group));casts(city.group);cityLods.add(city);if(regionSacredLod)sacredLods.add(regionSacredLod);shadow.invalidate();
+      kansaiRoot.add(freezeStaticObject(group));casts(city.group);cityLods.add(city);if(regionSacredLod)sacredLods.add(regionSacredLod);shadow.invalidate();
       await buildingCollider.registerBoxGridSourceAsync(
         regionColliderId,
         r.box,
@@ -2878,7 +3051,7 @@ export function createHero(
           await nextAnimationFrame();
           await prepare(extra.mesh);
           extra.setFadeStart(env.uTime.value);
-          scene.add(freezeStaticObject(extra.mesh));
+          kansaiRoot.add(freezeStaticObject(extra.mesh));
           casts(extra.mesh);
           shadow.invalidate(false);
           mustPaint = true;
@@ -2968,7 +3141,7 @@ export function createHero(
         kyotoLamps = built.points;
         releaseObjectGeometriesOnUpload(built.points, { keep: ['position', 'uv', 'index'], skipBounds: true });
         await prepare(built.points);
-        scene.add(freezeStaticObject(built.points));
+        kansaiRoot.add(freezeStaticObject(built.points));
         updatePointScale();
         mustPaint = true;
       } catch (error) {
@@ -3129,7 +3302,7 @@ export function createHero(
         const { buildAircraft } = await import('./aircraft');
         const next = buildAircraft(env, aircraftGround);
         await prepare(next.mesh);
-        scene.add(freezeStaticObject(next.mesh));
+        kansaiRoot.add(freezeStaticObject(next.mesh));
         aircraft = next;
         mustPaint = true;
       } catch (error) {
@@ -3153,7 +3326,7 @@ export function createHero(
         // receives the wider two-tier live GSI orthophoto pyramid without static tile-seam cutoffs.
         const [cw,cn,ce,cs]=meta.aerialCity.box;
         const photoLegacy:Box[]=[[cw+700,cn+700,ce-700,cs-700]];
-        return regionalGround(scene,env,hf,aniso,photoLegacy,(layers)=>{
+        return regionalGround(kansaiScene,env,hf,aniso,photoLegacy,(layers)=>{
           districtBase=layers.district;
           liveWideSheet=layers.wide??layers.far;
           liveMidSheet=layers.mid;
@@ -3167,16 +3340,19 @@ export function createHero(
       })
       .then(async result=>{
         regional=result;
+        if(result.boundaryMask && nationwide){
+          nationwide.ground.setKansaiMask(true, result.boundaryMask.texture, result.boundaryMask.box);
+        }
         if(regionLoader.id==='osaka')void regionLoader.request(null);
         // Pace heavy regional ensemble builds across separate animation frames so first-interaction travel never hitches.
         await nextAnimationFrame();
         aircraftGround = result.ground;
         aircraft?.setGround(result.ground);
-        // moveExplorer keeps a 500 m safety margin inside its camera bounds.
-        const [w,n,e,s]=result.bounds;
-        travelBounds=[w-500,n-500,e+500,s+500];
-        groundAt=result.ground;
-        labels?.setGround(result.ground,result.bounds);
+        // Unlock full Japan travel envelope once regional/nationwide ground is active.
+        travelBounds = JAPAN_BOUNDS;
+        kansaiGroundAt = result.ground;
+        groundAt = unifiedGroundAt;
+        labels?.setGround(unifiedGroundAt, JAPAN_BOUNDS);
         terrain.uniforms.uTerrainBounds.value.set(...result.bounds);
         terrain.uniforms.uSurveyOn.value=1;
         // Wait for any active camera transition or Kyoto-basin eagle flight to finish before building distant
@@ -3192,7 +3368,7 @@ export function createHero(
           await prepare(osakaWater);
           freezeStaticObject(osakaWater);
           staticCuller.register(osakaWater);
-          scene.add(osakaWater);
+          kansaiRoot.add(osakaWater);
           waterReflection.registerWater(osakaWater);
           await waitForFlight();
           await ensureAirports(result.ground, 'normal');
@@ -3217,16 +3393,16 @@ export function createHero(
           await prepare(osakaIcons);
           freezeStaticObject(osakaIcons);
           staticCuller.register(osakaIcons);
-          scene.add(osakaIcons);shadow.invalidate(false);
+          kansaiRoot.add(osakaIcons);shadow.invalidate(false);
           refreshForest([[-32360, 34980, -27360, 39980], [-100, 31800, 6900, 37800]]);
         })().catch(error=>{
           console.warn('Regional ensembles unavailable',error);
         });
         void import('./regional-fireworks').then(({regionalFireworks})=>{
-          updateFireworks=regionalFireworks(scene,env,result.ground,!!opts.reducedMotion,prepare);
+          updateFireworks=regionalFireworks(kansaiScene,env,result.ground,!!opts.reducedMotion,prepare);
         }).catch(error=>console.warn('Regional fireworks unavailable',error));
         regionalCityPromise = Promise.all([cityRegions,import('./regional-city')]).then(([index,module])=>
-          module.regionalCity(scene,env,landmarkLights,result.ground,[BUILDINGS_BOX,...index.regions.filter(r=>r.id!=='osaka').map(r=>r.box)],lite,prepare,()=>shadow.invalidate(false),uploadModel,staticCuller,buildingCollider)
+          module.regionalCity(kansaiScene,env,landmarkLights,result.ground,[BUILDINGS_BOX,...index.regions.filter(r=>r.id!=='osaka').map(r=>r.box)],lite,prepare,()=>shadow.invalidate(false),uploadModel,staticCuller,buildingCollider)
         ).then(city=>{
           regionalCity=city;
           regionalCityReady=true;
@@ -3285,10 +3461,10 @@ export function createHero(
           const skyline=await buildTiledOverview(env,data.towers,(x,z)=>hf.height(x,z));
           skyline.mesh.name=`${area}-towers-overview`;
           let removed=false;
-          const removeTowers=()=>{removed=true;scene.remove(skyline.mesh);disposeGroup(skyline.mesh);};
+          const removeTowers=()=>{removed=true;kansaiRoot.remove(skyline.mesh);disposeGroup(skyline.mesh);};
           if(area==='osaka')osakaOverviewRemovers.push(removeTowers);
           freezeStaticObject(skyline.mesh);
-          void prepare(skyline.mesh).then(()=>{if(!removed)scene.add(skyline.mesh);});
+          void prepare(skyline.mesh).then(()=>{if(!removed)kansaiRoot.add(skyline.mesh);});
         }
         if(area==='osaka' && regionalCityReady){
           while(osakaOverviewRemovers.length)osakaOverviewRemovers.pop()?.();
@@ -3395,8 +3571,12 @@ export function createHero(
     };
   }
 
+  let lastDirectSun = 0;
   function applyTime(date: Date, t: number, dt = 0) {
-    const sun = sunPosition(date);
+    const astroGeo = renderOrigin.inKansai ? KYOTO : fromLocal(camWorldPos.x, camWorldPos.z);
+    const astroLat = astroGeo.lat;
+    const astroLon = astroGeo.lon;
+    const sun = sunPosition(date, astroLat, astroLon);
     const alt = sun.altitude / RAD;
     lookAt(alt, look);
     const minutes = jstMinutes(date);
@@ -3438,11 +3618,11 @@ export function createHero(
       ? Math.max(weights.snow, currentAtmo.groundSnowHint)
       : weights.snow;
     env.uSpring.value=weights.spring;env.uSummer.value=weights.summer;env.uAutumn.value=weights.autumn;env.uSnow.value=snowWeight;
-    // Only show seasonal snowfall particles in explicit winter mode or under overcast cold Kyoto skies;
-    // avoid clear-daytime white snow specks over warm coastal Osaka Bay under default Auto season.
+    // Only show seasonal snowfall particles in explicit winter mode or under overcast cold northern/Kyoto skies;
+    // avoid clear-daytime white snow specks over warm coastal Osaka Bay or subtropical Okinawa under default Auto season.
     const autoSnowFlurries = season === 'winter'
       || currentAtmo.snowIntensity > 0
-      || (snowWeight >= 0.35 && clouds.weather.cover >= 0.58 && camera.position.z < 18000);
+      || (snowWeight >= 0.35 && clouds.weather.cover >= 0.58 && astroLat >= 34.82);
     snow.points.visible = !explicitWeather && snowWeight > 0 && autoSnowFlurries;
     env.uFogDensity.value = currentAtmo.fogDensity;
     const summerDay=weights.summer*THREE.MathUtils.smoothstep(alt,4,20);
@@ -3479,7 +3659,7 @@ export function createHero(
     const directSun = look.sunAmt * THREE.MathUtils.smoothstep(alt, -1.2, 1.2) * (1 + .18 * summerDay) * currentAtmo.sunDim;
     env.uSunLight.value.copy(look.sun).multiplyScalar(directSun);
     landmarkLights.sun.updateMatrixWorld();
-    shadow.update(env.uSunDir.value, directSun);
+    lastDirectSun = directSun;
     env.uCloudShadowOn.value = directSun > 0 ? 1 : 0;
     env.uSunbreak.value = directSun > 0 ? THREE.MathUtils.clamp(clouds.weather.cover * 1.55, .35, .85) * THREE.MathUtils.smoothstep(alt, 1.5, 16) * currentAtmo.sunDim : 0;
     env.uCloudLight.value.copy(look.cloud).multiplyScalar(look.cloudAmt * (1 + .24 * summerDay) * currentAtmo.cloudDim);
@@ -3511,7 +3691,7 @@ export function createHero(
     env.uClock.value = minutes / 60;
     env.uVenus.value = THREE.MathUtils.smoothstep(alt, -8, -2) * (1 - THREE.MathUtils.smoothstep(alt, 1, 5)) * currentAtmo.sunDim;
 
-    const moon = moonPosition(date);
+    const moon = moonPosition(date, astroLat, astroLon);
     env.uMoonDir.value.set(...directionFrom(moon));
     const moonUp = THREE.MathUtils.smoothstep(moon.altitude, -0.02, 0.03);
     const mTint = moonTint(moon.altitude / RAD);
@@ -3535,7 +3715,8 @@ export function createHero(
     env.uStars.value = dark * (1.3 - 0.65 * moonlight) * overcastVeil;
     const starlightNight = starlightNightFactor(alt);
     celestial.setBoost(starlightNight);
-    celestial.setSidereal(localSiderealAngle(date, KYOTO.lon));
+    celestial.setLatitude(astroLat);
+    celestial.setSidereal(localSiderealAngle(date, astroLon));
 
     renderer.toneMappingExposure = look.exposure * (1 + .05 * summerDay + .18 * starlightNight);
     // after dusk the threshold drops below the lamps and windows, so every light (the far towns
@@ -3612,6 +3793,8 @@ export function createHero(
   let airlinerRig: PlayerAirlinerRig | null = null;
   let airlinerRigPromise: Promise<{ mod: typeof import('./airliner-flight'); rig: PlayerAirlinerRig }> | null = null;
   let airlinerAssist = coarse;
+  let airlinerCruiseWarp = false;
+  let airlinerApproachRunwayId = 'itm-32L';
   let airlinerLastGuidance: ApproachGuidance | null = null;
   let flightSwitchGen = 0;
   let lastFlightHudMs = 0;
@@ -3732,6 +3915,8 @@ export function createHero(
             }
           : null,
         loadingItami: airlinerLoadingItami,
+        cruiseWarp: airlinerCruiseWarp,
+        approachRunwayId: airlinerApproachRunwayId,
       });
       return;
     }
@@ -3766,6 +3951,8 @@ export function createHero(
       touchdown: null,
       approach: null,
       loadingItami: airlinerLoadingItami,
+      cruiseWarp: false,
+      approachRunwayId: airlinerApproachRunwayId,
     });
   };
   const currentBirdFov = () => {
@@ -4143,6 +4330,14 @@ export function createHero(
     disposeVoxelExtras?.();
     disposeVoxelTerrain?.();
     disposeVoxelForest?.();
+    if (nationwide) {
+      nationwide.ground.dispose();
+      nationwide.city.dispose();
+      nationwide.landmarks.dispose();
+      nationwide.airports.dispose();
+      nationwide = null;
+    }
+    nationwideLoad = null;
     buildingCollider.clear();
     heroAudio.dispose();
     navlib.destroy();
@@ -4667,19 +4862,29 @@ export function createHero(
 
   /** Region the sun shadows cover for a view: tight around spot orbits, wider for panoramas and Free Explore. */
   function shadowRegion(v: ViewDef, e: THREE.Vector3, isExploring = exploring) {
+    const localG = groundAt ? groundAt(e.x, e.z) : 40;
+    const minY = Math.min(0, localG - 200);
+    const maxY = Math.max(900, localG + 1800);
     if (v.orbit && !isExploring) {
       const orbitRadius = Math.hypot(v.eye.x - v.orbit.center.x, v.eye.z - v.orbit.center.z);
       const r = Math.max(2200, Math.round(orbitRadius * 5.5));
       const { x, z } = v.orbit.center;
-      return new THREE.Box3(new THREE.Vector3(x - r, 0, z - r), new THREE.Vector3(x + r, 750, z + r));
+      const orbitG = groundAt ? groundAt(x, z) : localG;
+      return new THREE.Box3(
+        new THREE.Vector3(x - r, Math.min(0, orbitG - 200), z - r),
+        new THREE.Vector3(x + r, Math.max(750, orbitG + 1600), z + r),
+      );
     }
-    return new THREE.Box3(new THREE.Vector3(e.x - 7000, 0, e.z - 7000), new THREE.Vector3(e.x + 7000, 900, e.z + 7000));
+    return new THREE.Box3(new THREE.Vector3(e.x - 7000, minY, e.z - 7000), new THREE.Vector3(e.x + 7000, maxY, e.z + 7000));
   }
 
-  const needsRegionalGround = (target: 'campus' | HeroView) =>
-    target.startsWith('region-') || target === 'hikone' || target === 'yogo' || target === 'todaiji' || target === 'kasuga' || target === 'heijoPalace'
-    || target === 'kix' || target === 'itami' || target === 'kobeAirport'
-    || target === 'abenoHarukas' || target === 'umedaSky' || target === 'tsutenkaku' || target === 'osakaStation' || target === 'usj';
+  const needsRegionalGround = (target: 'campus' | HeroView) => {
+    if (target === 'campus') return false;
+    if (isNationwideView(target)) return false;
+    const v: ViewDef = VIEWS[target];
+    const p = v.orbit?.center ?? v.ref;
+    return p.x < -9000 || p.x > 4600 || p.z < -7000 || p.z > 6200 || target.startsWith('region-');
+  };
 
   /** Fly to the campus, or to one of the viewpoints over the city. */
   function flyTo(target: 'campus' | HeroView, preserveShare = false) {
@@ -4698,6 +4903,65 @@ export function createHero(
     if(waitingForGround){waitingForGround=false;opts.onAreaLoading?.(false);}
     const request=++flightRequest;
     if (preserveShare && pendingShareLook) pendingShareFlightId = request;
+    const isNwTarget = target !== 'campus' && isNationwideView(target);
+    if (isNwTarget) {
+      const destV: ViewDef = VIEWS[target];
+      const destPt = destV.orbit?.center ?? destV.ref;
+      const distJump = Math.hypot(destPt.x - camWorldPos.x, destPt.z - camWorldPos.z);
+      if (!nationwide || distJump > 25000) {
+        waitingForGround = true;
+        opts.onAreaLoading?.(true);
+        void ensureNationwide()
+          .then(async (nw) => {
+            if (!nw || request !== flightRequest || (preserveShare && shareCancelled)) return;
+            // Preload DEM terrain FIRST so unifiedGroundAt returns real elevation before building city/landmarks/camera pose.
+            await nw.ground.preloadArea(destPt.x, destPt.z, 18000, 4200);
+            if (request !== flightRequest || (preserveShare && shareCancelled)) return;
+            await nw.city.preloadArea(destPt.x, destPt.z, 2400, unifiedGroundAt);
+            if (request !== flightRequest || (preserveShare && shareCancelled)) return;
+            waitingForGround = false;
+            opts.onAreaLoading?.(false);
+            if (distJump > 60000) {
+              freeRoll = 0;
+              camera.up.set(0, 1, 0);
+              spaceMouse.zero();
+              resetNavlibMotion();
+              recenterPending = false;
+              if (exploring) { exploring = false; clearKeys(); el.removeAttribute('tabindex'); opts.onExplore?.(false); labels?.invalidateLayout(); }
+              zoom.reset();
+              updateZoom();
+              cancelTerrainRecenter?.();
+              cancelTreePlanting?.();
+              view = target;
+              VIEW = currentView(target);
+              eye.copy(eyeOf(VIEW));
+              flight = null;
+              orbitLift = null;
+              mode = 'city';
+              resetLook();
+              env.uHighlight.value = 0;
+              updateRenderOrigin(renderOrigin, destPt.x, destPt.z);
+              syncRenderOriginGroups();
+              nw.landmarks.update(destPt.x, destPt.z, renderOrigin, unifiedGroundAt);
+              nw.airports.update(destPt.x, destPt.z, renderOrigin, unifiedGroundAt, clock);
+              shadow.setRegion(shadowRegion(VIEW, eye));
+              shadow.invalidate(true);
+              cloudHistory.invalidate();
+              cloudBlur.invalidate();
+              mustPaint = true;
+              opts.onMode?.('city', false);
+              opts.onMode?.('city', true);
+              labels?.invalidateLayout();
+              return;
+            }
+            flyTo(target, preserveShare);
+          })
+          .catch(() => {
+            if (request === flightRequest) { waitingForGround = false; opts.onAreaLoading?.(false); }
+          });
+        return;
+      }
+    }
     const needsRegional = needsRegionalGround(target);
     if(needsRegional && !regional && ensureRegionalGround){
       waitingForGround=true;
@@ -4781,13 +5045,18 @@ export function createHero(
     shadow.setRegion(region);
     labels?.filter(to === 'campus' ? ['kuas', 'arashiyama', 'atago', 'nijo', 'tower', 'kinkaku'] : null);
 
-    if (opts.reducedMotion) {
-      // the stage clock stands still under reduced motion: cut straight to the new view
+    if (opts.reducedMotion || (!renderOrigin.inKansai && Math.hypot(destCenter.x - camWorldPos.x, destCenter.z - camWorldPos.z) > 80000)) {
+      // Cut straight to the destination under reduced motion or on cross-Japan returns (>80 km).
       if (locationChanged) {
         const center = to === 'campus' ? CAMPUS_CENTER : landscapeCenter(VIEW);
+        updateRenderOrigin(renderOrigin, center.x, center.z);
+        syncRenderOriginGroups();
         terrainRecenter?.(center);
         plantTreesAsync?.(center, VIEW.bearing);
-        shadow.invalidate();
+        shadow.setRegion(region);
+        shadow.invalidate(true);
+        cloudHistory.invalidate();
+        cloudBlur.invalidate();
       }
       flight = null;
       mode = to;
@@ -4824,6 +5093,15 @@ export function createHero(
 
   /** Warm caches for an upcoming destination without moving the camera or changing what is on screen. */
   function prefetchView(target: 'campus' | HeroView) {
+    if (target !== 'campus' && isNationwideView(target)) {
+      const destV: ViewDef = VIEWS[target];
+      const destPt = destV.orbit?.center ?? destV.ref;
+      void ensureNationwide().then((nw) => {
+        if (!nw) return;
+        void nw.ground.preloadArea(destPt.x, destPt.z, 14000, 4000);
+      });
+      return;
+    }
     if (needsRegionalGround(target) && !regional && ensureRegionalGround) {
       void ensureRegionalGround().catch(() => {});
     }
@@ -4854,6 +5132,29 @@ export function createHero(
     idleCamera.pause();
     if (waitingForGround) { waitingForGround = false; opts.onAreaLoading?.(false); }
     const request = ++flightRequest;
+    if (target !== 'campus' && isNationwideView(target)) {
+      const destV: ViewDef = VIEWS[target];
+      const destPt = destV.orbit?.center ?? destV.ref;
+      waitingForGround = true;
+      opts.onAreaLoading?.(true);
+      try {
+        const nw = await ensureNationwide();
+        if (!nw || request !== flightRequest) return false;
+        await nw.ground.preloadArea(destPt.x, destPt.z, 18000, 4200);
+        if (request !== flightRequest) return false;
+        await nw.city.preloadArea(destPt.x, destPt.z, 2400, unifiedGroundAt);
+        if (request !== flightRequest) return false;
+        updateRenderOrigin(renderOrigin, destPt.x, destPt.z);
+        syncRenderOriginGroups();
+        nw.landmarks.update(destPt.x, destPt.z, renderOrigin, unifiedGroundAt);
+        nw.airports.update(destPt.x, destPt.z, renderOrigin, unifiedGroundAt, clock);
+      } finally {
+        if (request === flightRequest) {
+          waitingForGround = false;
+          opts.onAreaLoading?.(false);
+        }
+      }
+    }
     if (needsRegionalGround(target) && !regional && ensureRegionalGround) {
       waitingForGround = true;
       opts.onAreaLoading?.(true);
@@ -5103,7 +5404,7 @@ export function createHero(
 
       const stepRes = airlinerMod.stepAirlinerFlight(
         airlinerState,
-        { steerX, steerY, throttleUp, throttleDown, brake, assist: airlinerAssist },
+        { steerX, steerY, throttleUp, throttleDown, brake, assist: airlinerAssist, cruiseWarp: airlinerCruiseWarp },
         inputDt,
         birdSurfaceAt,
         groundAt ?? (() => 12),
@@ -5464,6 +5765,8 @@ export function createHero(
       lastTarget.copy(p.target);
     }
     camera.lookAt(lastTarget);
+    camWorldPos.copy(camera.position);
+    camWorldTarget.copy(lastTarget);
     if (opts.onTelemetry && now - lastTelemetryMs >= 180) {
       lastTelemetryMs = now;
       opts.onTelemetry(getTelemetry());
@@ -5588,7 +5891,10 @@ export function createHero(
     audioEnvSources.aglM = audioAgl;
     audioEnvSources.builtSource = builtSrc;
     audioEnvSources.sampleWoodland = audioWoodlandSampler;
-    audioEnvSources.isWater = audioWaterTester;
+    audioEnvSources.isWater = (x: number, z: number) =>
+      inKansaiTerrainBox(x, z)
+        ? Boolean(audioWaterTester?.(x, z))
+        : (nationwide?.ground.sampleWater(x, z) ?? 0) >= 0.4;
     audioEnvSources.trafficProbe = motionFrozen ? null : trafficAudioProbe;
     audioEnvSources.trainFleet = motionFrozen ? null : railFleet;
     audioEnvSources.crossingResult = !motionFrozen && gradeCrossings ? crossingEval : null;
@@ -6008,16 +6314,17 @@ export function createHero(
   };
 
   function getTelemetry(): HeroTelemetry {
-    const geo = fromLocal(camera.position.x, camera.position.z);
-    const floor = groundAt?.(camera.position.x, camera.position.z) ?? 0;
+    const pos = camWorldPos.lengthSq() > 0 || camera.position.lengthSq() === 0 ? camWorldPos : camera.position;
+    const geo = fromLocal(pos.x, pos.z);
+    const floor = groundAt?.(pos.x, pos.z) ?? 0;
     camera.getWorldDirection(telemetryDir);
     const headingDeg = ((Math.atan2(telemetryDir.x, -telemetryDir.z) / RAD) % 360 + 360) % 360;
     const pitchDeg = Math.asin(THREE.MathUtils.clamp(telemetryDir.y, -1, 1)) / RAD;
     return {
       lat: geo.lat,
       lon: geo.lon,
-      altitudeM: camera.position.y,
-      aglM: Math.max(0, camera.position.y - floor),
+      altitudeM: pos.y,
+      aglM: Math.max(0, pos.y - floor),
       headingDeg,
       pitchDeg,
       sunAltDeg: lastSunAltDeg,
@@ -6039,7 +6346,7 @@ export function createHero(
       const targetPos = freePosition.clone();
       if (preset === 'top') {
         const floor = groundAt?.(targetPos.x, targetPos.z) ?? 40;
-        if (targetPos.y < floor + 240) targetPos.y = Math.min(3000, floor + 240);
+        if (targetPos.y < floor + 240) targetPos.y = Math.min(Math.max(EXPLORE_CEILING, floor + 4000), floor + 240);
       }
       freeBearing += lookDrag.yaw;
       freePitch = THREE.MathUtils.clamp(freePitch + lookDrag.pitch, -85, 85);
@@ -6268,78 +6575,103 @@ export function createHero(
       emitFlightHud(true);
       mustPaint = true;
     },
-    async startItamiApproach(runwayId = 'itm-32L') {
+    async startAirportApproach(runwayId = 'itm-32L') {
       if (!birdFlying) setBirdFlightInternal(true);
       const gen = ++flightSwitchGen;
       const stillNeeded = () => birdFlying && gen === flightSwitchGen;
+      airlinerApproachRunwayId = runwayId;
       airlinerLoadingItami = true;
       opts.onAreaLoading?.(true);
       emitFlightHud(true);
       try {
-        warmRegionalOnInteract?.();
-        const [loaded] = await Promise.all([
+        const prefix = runwayId.split('-')[0].toLowerCase();
+        const resolvedAirportId =
+          AIRPORT_RUNWAYS.find((r) => r.id === runwayId)?.airportId ??
+          AIRPORTS_CATALOG.find((a) => a.id === runwayId || a.iata.toLowerCase() === prefix)?.id ??
+          'itami';
+        const initialKansai = isKansaiAirport(resolvedAirportId);
+        if (initialKansai) warmRegionalOnInteract?.();
+        const [loaded, initialNwBundle] = await Promise.all([
           ensureAirliner(),
-          !regional && ensureRegionalGround ? ensureRegionalGround() : Promise.resolve(),
+          initialKansai
+            ? (!regional && ensureRegionalGround ? ensureRegionalGround().then(() => null) : Promise.resolve(null))
+            : ensureNationwide(),
         ]);
         if (!stillNeeded()) return;
 
         const { mod, rig } = loaded;
-        const gFn = regional?.ground ?? groundAt ?? (() => 12);
         const rwy = mod.getRunwayFrame(runwayId);
-        const spawnState = mod.createItamiApproachState(
+        const kansaiRwy = isKansaiAirport(rwy.airportId);
+        const nwBundle = kansaiRwy ? null : (initialNwBundle ?? (await ensureNationwide()));
+        if (!stillNeeded()) return;
+        const focusAlong = 250;
+        const focusX = rwy.startX + rwy.ux * focusAlong;
+        const focusZ = rwy.startZ + rwy.uz * focusAlong;
+        const preloadBudget = adaptiveQuality.budget;
+
+        if (!kansaiRwy && nwBundle) {
+          // Await terrain DEM first so runway, ATC tower, city buildings, and 787 approach sit flush on real elevation.
+          await nwBundle.ground.preloadArea(focusX, focusZ, 18000, 4500);
+          if (!stillNeeded()) return;
+          await nwBundle.city.preloadArea(focusX, focusZ, 2600, unifiedGroundAt);
+          if (!stillNeeded()) return;
+        }
+
+        const gFn = kansaiRwy ? (regional?.ground ?? groundAt ?? (() => 12)) : unifiedGroundAt;
+        const spawnState = mod.createRunwayApproachState(
           gFn,
           runwayId,
           mod.AIRLINER_FINAL_DIST_M,
           airlinerAssist,
           airlinerState?.cameraMode ?? 'chase',
         );
-        // Focus preload squarely across Itami 32L threshold, touchdown zone, terminals & Senrigawa approach.
-        const focusAlong = 250;
-        const focusX = rwy.startX + rwy.ux * focusAlong;
-        const focusZ = rwy.startZ + rwy.uz * focusAlong;
-        const preloadBudget = adaptiveQuality.budget;
 
-        // Load Itami airport structures, covering terrain patches, z15+z16 orthophotos, and nearby
-        // Toyonaka/Itami buildings & neighborhoods BEFORE teleporting the aircraft onto final!
-        const preloadJobs: Promise<unknown>[] = [];
-        if (regional) {
-          preloadJobs.push(ensureAirports(regional.ground, 'high'));
-          preloadJobs.push(
-            regional.preloadArea(spawnState.x, spawnState.z, spawnState.y, preloadBudget, {
-              focusX,
-              focusZ,
-              radiusM: 7500,
-              timeoutMs: 6500,
-              stillNeeded,
-            }),
-          );
-        }
-        const cityReadyPromise = regionalCity
-          ? Promise.resolve(regionalCity)
-          : (regionalCityPromise ?? Promise.resolve(undefined));
-        preloadJobs.push(
-          cityReadyPromise.then((city) => {
-            if (!city || !stillNeeded()) return;
-            return city.preloadArea(
-              focusX,
-              focusZ,
-              rwy.ux,
-              rwy.uz,
-              activeRegionBox,
-              { x: spawnState.x, y: spawnState.y, z: spawnState.z },
-              preloadBudget,
-              {
-                maxNearTiles: 6,
-                maxSkylineTiles: 2,
-                maxNeighborhoodTiles: 2,
+        if (kansaiRwy) {
+          const preloadJobs: Promise<unknown>[] = [];
+          if (regional) {
+            preloadJobs.push(ensureAirports(regional.ground, 'high'));
+            preloadJobs.push(
+              regional.preloadArea(spawnState.x, spawnState.z, spawnState.y, preloadBudget, {
+                focusX,
+                focusZ,
+                radiusM: 7500,
                 timeoutMs: 6500,
                 stillNeeded,
-              },
+              }),
             );
-          }),
-        );
-        await Promise.allSettled(preloadJobs);
-        if (!stillNeeded()) return;
+          }
+          const cityReadyPromise = regionalCity
+            ? Promise.resolve(regionalCity)
+            : (regionalCityPromise ?? Promise.resolve(undefined));
+          preloadJobs.push(
+            cityReadyPromise.then((city) => {
+              if (!city || !stillNeeded()) return;
+              return city.preloadArea(
+                focusX,
+                focusZ,
+                rwy.ux,
+                rwy.uz,
+                activeRegionBox,
+                { x: spawnState.x, y: spawnState.y, z: spawnState.z },
+                preloadBudget,
+                {
+                  maxNearTiles: 6,
+                  maxSkylineTiles: 2,
+                  maxNeighborhoodTiles: 2,
+                  timeoutMs: 6500,
+                  stillNeeded,
+                },
+              );
+            }),
+          );
+          await Promise.allSettled(preloadJobs);
+          if (!stillNeeded()) return;
+        } else if (nwBundle) {
+          updateRenderOrigin(renderOrigin, spawnState.x, spawnState.z);
+          syncRenderOriginGroups();
+          nwBundle.airports.ensureAirport(rwy.airportId, renderOrigin, gFn);
+          nwBundle.landmarks.update(spawnState.x, spawnState.z, renderOrigin, gFn);
+        }
 
         flightVehicle = 'airliner';
         birdRig?.setVisible(false);
@@ -6361,45 +6693,56 @@ export function createHero(
         rig.update(airlinerState, 0, Boolean(opts.reducedMotion));
         camera.position.set(airlinerChase.x, airlinerChase.y, airlinerChase.z);
         lastTarget.set(airlinerChase.lookX, airlinerChase.lookY, airlinerChase.lookZ);
+        camWorldPos.copy(camera.position);
+        camWorldTarget.copy(lastTarget);
         env.uPapiActive.value = 1;
-        env.uPapiEye.value.set(airlinerState.x, airlinerState.y, airlinerState.z);
+        env.uPapiEye.value.set(
+          worldToRenderX(renderOrigin, airlinerState.x),
+          airlinerState.y,
+          worldToRenderZ(renderOrigin, airlinerState.z),
+        );
         setNearPlane(airlinerState.cameraMode === 'cockpit' ? 1.4 : BIRD_NEAR);
         updateZoom();
 
-        // Keep preloaded Itami tiles & orthophotos locked at the new camera pose and refresh shadows immediately.
         freeCenter.set(airlinerState.x, airlinerState.y, airlinerState.z);
         lastRecenterAt = performance.now();
         recenterPending = false;
-        terrainRecenter?.(freeCenter, true);
-        followForest?.(freeCenter, airlinerState.yawDeg);
-        ensureCityRegion?.(freeCenter, airlinerState.yawDeg);
-        ensureNearbyRegionalPhotos?.(freeCenter);
         const nowSec = performance.now() / 1000;
-        regional?.update(
-          camera.position.x,
-          camera.position.z,
-          camera.position.y,
-          nowSec,
-          { x: focusX, z: focusZ },
-          rwy.ux,
-          rwy.uz,
-          preloadBudget,
-          -0.12,
-          true,
-          true,
-        );
-        regionalCity?.update(
-          focusX,
-          focusZ,
-          rwy.ux,
-          rwy.uz,
-          nowSec,
-          activeRegionBox,
-          camera.position,
-          preloadBudget,
-          pxPerM,
-          0,
-        );
+        if (kansaiRwy) {
+          terrainRecenter?.(freeCenter, true);
+          followForest?.(freeCenter, airlinerState.yawDeg);
+          ensureCityRegion?.(freeCenter, airlinerState.yawDeg);
+          ensureNearbyRegionalPhotos?.(freeCenter);
+          regional?.update(
+            camera.position.x,
+            camera.position.z,
+            camera.position.y,
+            nowSec,
+            { x: focusX, z: focusZ },
+            rwy.ux,
+            rwy.uz,
+            preloadBudget,
+            -0.12,
+            true,
+            true,
+          );
+          regionalCity?.update(
+            focusX,
+            focusZ,
+            rwy.ux,
+            rwy.uz,
+            nowSec,
+            activeRegionBox,
+            camera.position,
+            preloadBudget,
+            pxPerM,
+            0,
+          );
+        } else if (nwBundle) {
+          const nwBudget = nationwideBudgetForTier(adaptiveQuality.tier);
+          nwBundle.ground.update(spawnState.x, spawnState.y, spawnState.z, rwy.ux, rwy.uz, renderOrigin, nwBudget, false);
+          nwBundle.city.update(spawnState.x, spawnState.y, spawnState.z, rwy.ux, rwy.uz, renderOrigin, nwBudget, gFn, false);
+        }
         shadow.setRegion(shadowRegion(VIEW, freeCenter, true));
         shadow.invalidate(true);
         nextAreaCheck = performance.now() + 200;
@@ -6413,6 +6756,15 @@ export function createHero(
           emitFlightHud(true);
         }
       }
+    },
+    startItamiApproach(runwayId = 'itm-32L') {
+      return this.startAirportApproach(runwayId);
+    },
+    setAirlinerCruiseWarp(enabled) {
+      airlinerCruiseWarp = Boolean(enabled);
+      if (airlinerState) airlinerState.cruiseWarp = airlinerCruiseWarp;
+      emitFlightHud(true);
+      mustPaint = true;
     },
     setAirlinerThrottle(value) {
       if (airlinerState && Number.isFinite(value)) {
@@ -6686,17 +7038,68 @@ export function createHero(
       env.uCloudShadowSun.value.set(shadowFrame.sunDir[0],shadowFrame.sunDir[1],shadowFrame.sunDir[2]);
       env.uCloudShadowBlur.value.set(shadowFrame.blur[0],shadowFrame.blur[1]);
       placeCamera(dt);
-      updateBasinLod?.();
-      if(kyotoLamps)kyotoLamps.visible=env.uCity.value>0.01 && camera.position.lengthSq()<65000*65000;
-      if (!coarseOverviewsLoaded && camera.position.x * camera.position.x + camera.position.z * camera.position.z > 14000 * 14000) {
-        loadCoarseOverviews?.();
+      const originRebased = updateRenderOrigin(renderOrigin, camWorldPos.x, camWorldPos.z);
+      syncRenderOriginGroups();
+      if (originRebased) {
+        applyShadowRegionInRenderSpace();
+        shadow.invalidate(true);
+        cloudHistory.invalidate();
+        cloudBlur.invalidate();
       }
-      updateFireworks?.(camera,dt,pxPerM);
+      if (renderOrigin.inKansai) {
+        updateBasinLod?.();
+        if(kyotoLamps)kyotoLamps.visible=env.uCity.value>0.01 && camera.position.lengthSq()<65000*65000;
+        if (!coarseOverviewsLoaded && camera.position.x * camera.position.x + camera.position.z * camera.position.z > 14000 * 14000) {
+          loadCoarseOverviews?.();
+        }
+        updateFireworks?.(camera,dt,pxPerM);
+      }
       const regionalTime=performance.now()/1000;
       camera.getWorldDirection(regionalDirection);
       const horizontal=Math.hypot(regionalDirection.x,regionalDirection.z)||1;
       const dirX=regionalDirection.x/horizontal,dirZ=regionalDirection.z/horizontal;
       const budget=adaptiveQuality.budget;
+      // Lazily activate nationwide Japan streaming ONLY when leaving or approaching Kansai's outer rim (+0 B / +0 ms on Kyoto startup).
+      const nwZoneActive = !renderOrigin.inKansai || nearNationwideEdge(camWorldPos.x, camWorldPos.z);
+      if (nwZoneActive && !nationwide && !nationwideLoad) {
+        void ensureNationwide();
+      }
+      let nwHasResident = false;
+      if (nationwide) {
+        const hasAnyResident = () => {
+          const cityStats = nationwide!.city.getStats();
+          return (
+            nationwide!.ground.getStats().residentTiles > 0 ||
+            cityStats.residentCityTiles > 0 ||
+            cityStats.skylineTowers > 0 ||
+            nationwide!.landmarks.getMountedIds().length > 0 ||
+            nationwide!.airports.getMountedIds().length > 0
+          );
+        };
+        nwHasResident = hasAnyResident();
+        if (nwZoneActive || originRebased || nwHasResident) {
+          const nwBudget = nationwideBudgetForTier(adaptiveQuality.tier);
+          // Inside central Kyoto (`!nwZoneActive`), pass a zero-fetch drain budget to ground so returning from
+          // Tokyo/Sapporo/Okinawa immediately rebases & evicts distant tiles without fetching masked Kyoto tiles.
+          const nwGroundBudget = nwZoneActive
+            ? nwBudget
+            : { ...nwBudget, maxTerrainTiles: 0, maxConcurrentIdle: 0, maxConcurrentFlight: 0, maxUploadsPerFrame: 0 };
+          const fastFlight = Boolean(birdFlying && (flightVehicle === 'airliner' || (birdState && birdState.speed > 75)));
+          nationwide.ground.update(camWorldPos.x, camWorldPos.y, camWorldPos.z, dirX, dirZ, renderOrigin, nwGroundBudget, fastFlight);
+          nationwide.city.update(camWorldPos.x, camWorldPos.y, camWorldPos.z, dirX, dirZ, renderOrigin, nwBudget, unifiedGroundAt, fastFlight);
+          nationwide.landmarks.update(camWorldPos.x, camWorldPos.z, renderOrigin, unifiedGroundAt);
+          nationwide.airports.update(camWorldPos.x, camWorldPos.z, renderOrigin, unifiedGroundAt, t);
+          nwHasResident = hasAnyResident();
+        }
+      }
+      nationwideMetricGroup.visible = nwZoneActive || nwHasResident;
+      trueMetricGroup.visible = nwZoneActive || nwHasResident;
+      const camAglNow = Math.max(0, camWorldPos.y - (groundAt?.(camWorldPos.x, camWorldPos.z) ?? 40));
+      const targetFar = Math.max(150000, effectiveHorizonFar(adaptiveQuality.tier, camAglNow) + 45000);
+      if (Math.abs(camera.far - targetFar) > 4000) {
+        camera.far = targetFar;
+        camera.updateProjectionMatrix();
+      }
       // Hold departure high-res aerial imagery & nearby buildings during the first half of a flight,
       // then center on the destination/orbit landmark (so wide airports & lakes load crisp edge-to-edge).
       const photoTarget = flight
@@ -6715,7 +7118,7 @@ export function createHero(
           }
         : undefined;
       if (!airlinerLoadingItami) {
-        if (!waitingForGround) {
+        if (renderOrigin.inKansai && !waitingForGround) {
           regional?.update(camera.position.x,camera.position.z,camera.position.y,regionalTime,photoTarget ?? approachPhotoTarget,dirX,dirZ,budget,regionalDirection.y,birdFlying,isAirlinerApproach);
           const nextBayHandoff=regional?.bayHandoffReady()?1:0;
           bayHandoff.value=nextBayHandoff;
@@ -6737,12 +7140,57 @@ export function createHero(
       const expoDistance=Math.hypot(camera.position.x-expoAnchor.x,camera.position.z-expoAnchor.z);
       if(expoDistance<8500 && !expo && !preparingExpo && regionalTime>=retryExpoAt){
         preparingExpo=true;
-        void import('./regional-expo').then(({expoGrounds})=>{expo=expoGrounds(scene,env,camera,renderer,prepare);})
+        void import('./regional-expo').then(({expoGrounds})=>{expo=expoGrounds(kansaiScene,env,camera,renderer,prepare);})
           .catch(error=>{retryExpoAt=performance.now()/1000+20;console.warn('Expo archive unavailable',error);})
           .finally(()=>{preparingExpo=false;});
       }
       if(expo && expoDistance>11000){expo.dispose();expo=undefined;}
       else if(expo){camera.updateMatrixWorld();expo.update();}
+      // Switch camera & dynamic overlays into Floating Render Origin space for GPU submission (strict no-op inside Kansai).
+      const useFloatingRender = !renderOrigin.inKansai;
+      if (useFloatingRender) {
+        camera.position.set(
+          worldToRenderX(renderOrigin, camWorldPos.x),
+          camWorldPos.y,
+          worldToRenderZ(renderOrigin, camWorldPos.z),
+        );
+        camera.lookAt(
+          worldToRenderX(renderOrigin, camWorldTarget.x),
+          camWorldTarget.y,
+          worldToRenderZ(renderOrigin, camWorldTarget.z),
+        );
+        sky.mesh.position.copy(camera.position);
+        celestial.group.position.copy(camera.position);
+        clouds.mesh.position.copy(camera.position);
+        // birdRoot / planeRoot already sit at canonical (state.x, state.y, state.z); apply only the render-origin delta.
+        if (birdFlying && birdState && birdRig) {
+          birdRig.group.position.set(
+            worldToRenderX(renderOrigin, birdState.x) - birdState.x,
+            0,
+            worldToRenderZ(renderOrigin, birdState.z) - birdState.z,
+          );
+        }
+        if (birdFlying && airlinerState && airlinerRig) {
+          airlinerRig.group.position.set(
+            worldToRenderX(renderOrigin, airlinerState.x) - airlinerState.x,
+            0,
+            worldToRenderZ(renderOrigin, airlinerState.z) - airlinerState.z,
+          );
+          env.uPapiEye.value.set(
+            worldToRenderX(renderOrigin, airlinerState.x),
+            airlinerState.y,
+            worldToRenderZ(renderOrigin, airlinerState.z),
+          );
+        }
+      } else {
+        if (birdRig && (birdRig.group.position.x !== 0 || birdRig.group.position.z !== 0)) {
+          birdRig.group.position.set(0, 0, 0);
+        }
+        if (airlinerRig && (airlinerRig.group.position.x !== 0 || airlinerRig.group.position.z !== 0)) {
+          airlinerRig.group.position.set(0, 0, 0);
+        }
+      }
+      try {
       clouds.prepareField(renderer,camera.position);
       if (clouds.noiseRevision !== lastCloudNoiseRevision) {
         lastCloudNoiseRevision = clouds.noiseRevision;
@@ -6751,9 +7199,9 @@ export function createHero(
       }
       const trafficLights = env.uCity.value > 0;
       // The clock can move across dusk even when reduced motion holds cars still.
-      if (driveCars) {
+      if (driveCars && renderOrigin.inKansai) {
         carAccumDt += dt;
-        const camAlt = Math.max(0, camera.position.y - (groundAt?.(camera.position.x, camera.position.z) ?? 40));
+        const camAlt = Math.max(0, camWorldPos.y - (groundAt?.(camWorldPos.x, camWorldPos.z) ?? 40));
         const carRate = effectiveCarsHz(adaptiveQuality.effects.carsHz, { birdFlying, altitudeM: camAlt, exploring });
         const carInterval = 1 / carRate;
         if (lastTrafficLights !== trafficLights || (dt > 0 && carAccumDt >= carInterval)) {
@@ -6762,7 +7210,7 @@ export function createHero(
           lastTrafficLights = trafficLights;
         }
       }
-      if (dt > 0 && !opts.reducedMotion) {
+      if (dt > 0 && !opts.reducedMotion && renderOrigin.inKansai) {
         const avoidPos = birdFlying && flightVehicle === 'airliner' && airlinerState ? airlinerState : null;
         aircraft?.update(dt, avoidPos);
       }
@@ -6773,21 +7221,21 @@ export function createHero(
       } else {
         const camMoved =
           !Number.isFinite(prevIdleCamPos.x) ||
-          camera.position.distanceToSquared(prevIdleCamPos) > 0.0004 ||
+          camWorldPos.distanceToSquared(prevIdleCamPos) > 0.0004 ||
           forward.distanceToSquared(prevIdleCamDir) > 1e-7;
         if (camMoved) stationarySince = 0;
         else if (stationarySince === 0) stationarySince = nowSec;
       }
-      prevIdleCamPos.copy(camera.position);
+      prevIdleCamPos.copy(camWorldPos);
       prevIdleCamDir.copy(forward);
       const az = Math.atan2(forward.x, -forward.z);
       const top = Math.asin(THREE.MathUtils.clamp(forward.y, -1, 1)) + camera.fov * RAD / 2;
       meteors.update(t, dt, camera.position, { az, half, top }, Math.min(1, env.uStars.value), pxPerM);
-      const drawScene = () => staticCuller.withFrustumCulling(camera, () => {
-        post.renderScene();
-      });
+      const drawScene = () => renderOrigin.inKansai
+        ? staticCuller.withFrustumCulling(camera, () => { post.renderScene(); })
+        : post.renderScene();
       // Render opaque scene + resolve depth first so clouds raymarch & composite against live scene depth without feedback loops.
-      if (voxelWorld) {
+      if (voxelWorld && renderOrigin.inKansai) {
         voxelWorld.updateLightsForCamera(camera.position, env.uCity.value);
         updateVoxelTerrainCamera?.(camera.position);
         updateVoxelRoads?.(camera.position);
@@ -6797,7 +7245,8 @@ export function createHero(
       updateDynamicSceneMatrices(scene);
       gpuTimer.begin();
       try {
-        waterReflection.update(camera, width, height, pixelRatio, groundAt ?? (() => 40), adaptiveQuality.effects.waterReflection && !flight, birdFlying);
+        shadow.update(env.uSunDir.value, lastDirectSun);
+        waterReflection.update(camera, width, height, pixelRatio, groundAt ?? (() => 40), adaptiveQuality.effects.waterReflection && !flight && renderOrigin.inKansai, birdFlying, renderOrigin.inKansai);
         drawScene();
         clouds.uniforms.uSceneDepth.value = post.depthTexture;
         clouds.uniforms.uViewFromClip.value.copy(camera.projectionMatrixInverse);
@@ -6858,6 +7307,13 @@ export function createHero(
       opts.onFrameSubmitted?.();
       labels?.update(camera, width, height);
       loading.frame();
+      } finally {
+        if (useFloatingRender) {
+          camera.position.copy(camWorldPos);
+          camera.lookAt(camWorldTarget);
+          camera.updateMatrixWorld();
+        }
+      }
       // Dynamically adjust pixel ratio and regional draw-distance tier bidirectionally with live FPS & GPU time.
       // Defer the canvas resize to the start of the next frame so the buffer just drawn is never cleared.
       if (dt > 0 && !idlePacing) {

@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import {decodeTreeCover} from './tree-cover';
-import {loadBinary,loadGrid, loadJSON, loadTexture, type GridMeta} from './data';
+import {decodedTexture,loadBinary,loadGrid, loadJSON, loadTexture, type GridMeta} from './data';
 import {ENV_GLSL,SHADOW_GLSL,type Env} from './env';
-import {BAY_HANDOFF,type Box} from './geo';
+import {BAY_HANDOFF,toLocal,type Box} from './geo';
 import {boundaryUniforms,HOME_BOUNDARY} from './regional-boundary';
 import {computePhotoLayerTargets,regionalPhoto,type RegionalPhoto,type RegionalPhotoRadius} from './regional-photo';
 import {Grid,type Heightfield} from './heightfield';
@@ -125,14 +125,99 @@ export interface RegionalPhotoLayers {
   inset: RegionalPhoto | null;
 }
 
+export interface KansaiBoundaryMask {
+  texture: THREE.DataTexture;
+  box: Box;
+}
+
+const KANSAI_BOUNDARY_WEST_LON = 134;
+const KANSAI_BOUNDARY_SOUTH_LAT = 33.75;
+const KANSAI_BOUNDARY_SCALE = 64;
+
+/**
+ * Convert the coarse N03 prefecture atlas (`prefectures.webp`, 160x136, R=25..29 interior Kansai,
+ * R=250 border cell, R=0 outside) into a binary RedFormat mask (`255` = interior Kansai 5 prefectures,
+ * `0` = outside / border overlap) oriented North-to-South (`v=0` at `minZ`, `v=1` at `maxZ`) to match
+ * `nationwide-ground.ts`'s `uBoundaryTex` / `uBoundaryBox` sampling convention.
+ */
+export function buildKansaiBoundaryMask(coarseTex: THREE.Texture): KansaiBoundaryMask | null {
+  const img = coarseTex.image as { width?: number; height?: number } | null | undefined;
+  const w = img?.width ?? 0;
+  const h = img?.height ?? 0;
+  if (!w || !h) return null;
+
+  let ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
+  if (typeof OffscreenCanvas !== 'undefined') {
+    const c = new OffscreenCanvas(w, h);
+    ctx = c.getContext('2d', { willReadFrequently: true });
+  } else if (typeof document !== 'undefined') {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    ctx = c.getContext('2d', { willReadFrequently: true });
+  }
+  if (!ctx) return null;
+
+  ctx.drawImage(img as CanvasImageSource, 0, 0, w, h);
+  const rgba = ctx.getImageData(0, 0, w, h).data;
+  const bytes = new Uint8Array(w * h);
+  // `prefectures.webp` stores South at file row 0 and North at file row h-1.
+  // `decodedTexture` sets `flipY = false` when ImageBitmap already flipped Y (row 0 = North),
+  // and `flipY = true` when using HTMLImageElement (row 0 = South -> needs vertical flip).
+  const needsFlipY = coarseTex.flipY;
+  for (let row = 0; row < h; row++) {
+    const dstRow = needsFlipY ? h - 1 - row : row;
+    const srcOff = row * w * 4;
+    const dstOff = dstRow * w;
+    for (let col = 0; col < w; col++) {
+      const r = rgba[srcOff + col * 4];
+      // Interior Kansai 5 prefectures (Shiga=25, Kyoto=26, Osaka=27, Hyogo=28, Nara=29) -> 255.
+      // Outside (0) and 1.5 km border cells (250) -> 0 so nationwide terrain fills cleanly beneath
+      // the surveyed 3 m prefecture seam without cracks (regional-ground wins via negative polygonOffset).
+      bytes[dstOff + col] = r > 0 && r < 250 ? 255 : 0;
+    }
+  }
+
+  const texture = new THREE.DataTexture(bytes, w, h, THREE.RedFormat);
+  texture.unpackAlignment = 1;
+  texture.flipY = false;
+  texture.minFilter = THREE.NearestFilter;
+  texture.magFilter = THREE.NearestFilter;
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.generateMipmaps = false;
+  texture.needsUpdate = true;
+
+  const nw = toLocal(KANSAI_BOUNDARY_SOUTH_LAT + h / KANSAI_BOUNDARY_SCALE, KANSAI_BOUNDARY_WEST_LON);
+  const se = toLocal(KANSAI_BOUNDARY_SOUTH_LAT, KANSAI_BOUNDARY_WEST_LON + w / KANSAI_BOUNDARY_SCALE);
+  return { texture, box: [nw.x, nw.z, se.x, se.z] };
+}
+
+let cachedBoundaryMaskPromise: Promise<KansaiBoundaryMask | null> | null = null;
+/** Lightweight 3.5 KB Kansai 5-prefecture mask loader for nationwide streaming before full regional-ground loads. */
+export function loadKansaiBoundaryMask(): Promise<KansaiBoundaryMask | null> {
+  return (cachedBoundaryMaskPromise ??= decodedTexture('/kansai/borders/prefectures.webp')
+    .then((tex) => {
+      const mask = buildKansaiBoundaryMask(tex);
+      tex.dispose();
+      return mask;
+    })
+    .catch(() => {
+      cachedBoundaryMaskPromise = null;
+      return null;
+    }));
+}
+
 const vertexShader = `
   attribute float aCurvature;
-  varying vec2 vUv;
+  varying vec2 vUv,vGeo;
   varying vec3 vWorld,vNormal;
   varying float vCurvature;
   void main(){
-    vUv=uv; vWorld=position; vNormal=normal; vCurvature=aCurvature;
-    gl_Position=projectionMatrix*viewMatrix*vec4(position,1.);
+    vUv=uv; vGeo=position.xz; vNormal=normal; vCurvature=aCurvature;
+    vec4 wp=modelMatrix*vec4(position,1.);
+    vWorld=wp.xyz;
+    gl_Position=projectionMatrix*viewMatrix*wp;
   }`;
 const fragmentShader = `
   uniform sampler2D uPhoto,uFarPhoto,uWidePhoto,uMidPhoto,uClose,uDistrict,uInset,uPlanarTex,uCanopy;
@@ -140,7 +225,7 @@ const fragmentShader = `
   uniform float uFarPhotoMatch,uWidePhotoMatch,uMidPhotoMatch,uCloseMatch,uGroundFar,uWaterSunVis,uPlanarMix,uPlanarPlaneY,uPlanarTol,uCanopyOn;
   uniform vec2 uWaterSunOrigin;
   uniform mat4 uPlanarVP;
-  varying vec2 vUv;
+  varying vec2 vUv,vGeo;
   varying vec3 vWorld,vNormal;
   varying float vCurvature;
   ${ENV_GLSL}
@@ -238,15 +323,15 @@ const fragmentShader = `
     float sh=sunShadow(vWorld,n);
     float groundFp=max(length(dFdx(vWorld.xz)),length(dFdy(vWorld.xz)));
     vec4 photo=texture2D(uPhoto,vUv);
-    int prefectureCode=owner(vWorld.xz);
+    int prefectureCode=owner(vGeo);
     // South-west of the bay handoff this ground replaces Kyoto's terrain outright, land and sea alike.
-    bool handoff=vWorld.x<${BAY_HANDOFF.x}. && vWorld.z>${BAY_HANDOFF.z}.;
-    bool insideKyoto=!handoff && vWorld.x>=uKyotoBox.x && vWorld.z>=uKyotoBox.y && vWorld.x<=uKyotoBox.z && vWorld.z<=uKyotoBox.w;
+    bool handoff=vGeo.x<${BAY_HANDOFF.x}. && vGeo.y>${BAY_HANDOFF.z}.;
+    bool insideKyoto=!handoff && vGeo.x>=uKyotoBox.x && vGeo.y>=uKyotoBox.y && vGeo.x<=uKyotoBox.z && vGeo.y<=uKyotoBox.w;
     // Inside Osaka Bay every prefectureCode==0 pixel is sea; never discard along coarse 50 m ground-patch
     // alpha fringes around KIX, Kobe Airport, Port Island, or Yumeshima seawalls. Harbour basins inside
     // municipal limits come from osaka-water.bin. A sea-level height test is not used: the DEM over
     // water interpolates across each triangle, so it drew the triangles as a saw-tooth of sea and photo.
-    bool inOsakaBay=vWorld.x>-72000. && vWorld.x<-19500. && vWorld.z>28500. && vWorld.z<76000.;
+    bool inOsakaBay=vGeo.x>-72000. && vGeo.x<-19500. && vGeo.y>28500. && vGeo.y<76000.;
     bool sea=prefectureCode==0 && (inOsakaBay || (photo.a>=.18 && (photo.a<.62 || insideKyoto)));
     if(sea){
       gl_FragColor=vec4(renderSea(vWorld,groundFp),1.);
@@ -255,38 +340,38 @@ const fragmentShader = `
     if(photo.a<.18 && !inOsakaBay)discard;
     if(prefectureCode==0 || insideKyoto)discard;
     vec3 baseLow=textureGrad(uPhoto,vUv,vec2(.008,0.),vec2(0.,.008)).rgb;
-    photo.rgb=overlayMatched(photo.rgb,uFarPhoto,uFarPhotoBox,vWorld.xz,.10,baseLow,uFarPhotoMatch);
-    photo.rgb=overlayMatched(photo.rgb,uWidePhoto,uWidePhotoBox,vWorld.xz,.10,baseLow,uWidePhotoMatch);
-    photo.rgb=overlay(photo.rgb,uDistrict,uDistrictBox,vWorld.xz,.08);
-    photo.rgb=overlay(photo.rgb,uInset,uInsetBox,vWorld.xz,.08);
-    photo.rgb=overlayMatched(photo.rgb,uMidPhoto,uMidPhotoBox,vWorld.xz,.10,baseLow,uMidPhotoMatch);
-    photo.rgb=overlayMatched(photo.rgb,uClose,uCloseBox,vWorld.xz,mix(.08,.14,uCloseMatch),baseLow,uCloseMatch);
+    photo.rgb=overlayMatched(photo.rgb,uFarPhoto,uFarPhotoBox,vGeo,.10,baseLow,uFarPhotoMatch);
+    photo.rgb=overlayMatched(photo.rgb,uWidePhoto,uWidePhotoBox,vGeo,.10,baseLow,uWidePhotoMatch);
+    photo.rgb=overlay(photo.rgb,uDistrict,uDistrictBox,vGeo,.08);
+    photo.rgb=overlay(photo.rgb,uInset,uInsetBox,vGeo,.08);
+    photo.rgb=overlayMatched(photo.rgb,uMidPhoto,uMidPhotoBox,vGeo,.10,baseLow,uMidPhotoMatch);
+    photo.rgb=overlayMatched(photo.rgb,uClose,uCloseBox,vGeo,mix(.08,.14,uCloseMatch),baseLow,uCloseMatch);
     // Exact runway-aligned island footprints for Kobe Airport & KIX (keeps low-elevation runways/aprons
     // solidly dry and suppresses procedural streetlamps on airfields, while offshore KIX relies on its
     // surveyed 3 m seawall boundary in owner() so no color-threshold noise chews into the islands or channel).
-    vec2 ukbD = vWorld.xz - vec2(-48893., 41148.);
+    vec2 ukbD = vGeo - vec2(-48893., 41148.);
     float ukbAlong = dot(ukbD, vec2(.996, -.094));
     float ukbAcross = dot(ukbD, vec2(.094, .996));
     bool onKobeIsland = ukbAlong > -1440. && ukbAlong < 1470. && ukbAcross > -585. && ukbAcross < 185.;
-    vec2 kix1D = vWorld.xz - vec2(-47055., 63937.);
+    vec2 kix1D = vGeo - vec2(-47055., 63937.);
     float kix1Along = dot(kix1D, vec2(.775, -.632));
     float kix1Across = dot(kix1D, vec2(.632, .775));
     bool onKix1 = kix1Along > -2260. && kix1Along < 2360. && kix1Across > -1060. && kix1Across < 280.;
-    vec2 kix2D = vWorld.xz - vec2(-48967., 62538.);
+    vec2 kix2D = vGeo - vec2(-48967., 62538.);
     float kix2Along = dot(kix2D, vec2(.775, -.632));
     float kix2Across = dot(kix2D, vec2(.632, .775));
     bool onKix2 = kix2Along > -2420. && kix2Along < 2620. && kix2Across > -360. && kix2Across < 1120.;
     vec3 albedo=surveyedGroundAlbedo(photo.rgb);
     float distCam=length(vWorld-cameraPosition);
-    vec2 canUv=(vWorld.xz-uCanopyBox.xy)/(uCanopyBox.zw-uCanopyBox.xy);
+    vec2 canUv=(vGeo-uCanopyBox.xy)/(uCanopyBox.zw-uCanopyBox.xy);
     float inCanopy=step(0.,canUv.x)*step(canUv.x,1.)*step(0.,canUv.y)*step(canUv.y,1.);
     float mappedForest=texture2D(uCanopy,clamp(canUv,0.,1.)).r*uCanopyOn*inCanopy;
     float farForest=(onKobeIsland||onKix1||onKix2)?0.:smoothstep(.18,.55,mappedForest)*smoothstep(850.,3400.,distCam);
     float evgF=-1.;
     if(farForest>.001){
-      float grove=smoothstep(.30,.70,vnoise(vWorld.xz*.004545)*.72+vnoise(vWorld.xz*.01333)*.28);
+      float grove=smoothstep(.30,.70,vnoise(vGeo*.004545)*.72+vnoise(vGeo*.01333)*.28);
       evgF=clamp(grove*.48+smoothstep(180.,580.,vWorld.y)*.34+(1.-smoothstep(-.32,.18,n.z))*.16,.06,.94);
-      float patchTone=vnoise(vWorld.xz*.009+2.7);
+      float patchTone=vnoise(vGeo*.009+2.7);
       vec3 conAlb=vec3(.019,.050,.018);
       vec3 decAlb=vec3(.042,.081,.019);
       if(uSpring>.001)decAlb=mix(decAlb,vec3(.082,.088,.042),uSpring*.45);
@@ -300,18 +385,19 @@ const fragmentShader = `
       }
       conAlb=mix(conAlb,vec3(.013,.041,.014),uSnow);
       decAlb=mix(decAlb,mix(vec3(.036,.026,.019),vec3(.058,.043,.031),patchTone),uSnow);
-      float m1=mix(.5,vnoise(vWorld.xz*.045+3.1),1.-smoothstep(6.,22.,groundFp));
-      float m2=mix(.5,vnoise(vWorld.xz*.014+11.7),1.-smoothstep(18.,65.,groundFp));
+      float m1=mix(.5,vnoise(vGeo*.045+3.1),1.-smoothstep(6.,22.,groundFp));
+      float m2=mix(.5,vnoise(vGeo*.014+11.7),1.-smoothstep(18.,65.,groundFp));
       vec3 canopyAlb=mix(decAlb,conAlb,evgF)*(.84+.32*(m1*.55+m2*.45));
       albedo=mix(albedo,canopyAlb,farForest*mix(.45,.78,smoothstep(2600.,11000.,distCam)));
     }
     float snowCover=0.;
     float snowSheenCover=0.;
     if(uSnow>.001){
-      snowCover=snowCoverAt(n,vWorld,vCurvature);
+      vec3 geoPos=vec3(vGeo.x,vWorld.y,vGeo.y);
+      snowCover=snowCoverAt(n,geoPos,vCurvature);
       snowCover*=mix(1.,mix(.28,.11,max(evgF,0.)),farForest);
       snowSheenCover=snowCover*(1.-farForest*.78);
-      albedo=snowMixAlbedo(albedo,vWorld,snowCover);
+      albedo=snowMixAlbedo(albedo,geoPos,snowCover);
     }
     vec3 lit=shade(albedo,n,vWorld,sh);
     if(uSnow>.001)lit=applySnowShading(lit,n,vWorld,sh,snowSheenCover);
@@ -320,7 +406,7 @@ const fragmentShader = `
       // Urban plains & waterfronts (Osaka, Kobe, Sakai, Nishinomiya, Otsu, Nara) glow brightly with
       // streetlamps, metropolitan hubs and arterial highways at night while forested slopes and
       // active airport airfields (KIX, Kobe Airport, Itami) stay dark so real airfield lighting pops.
-      vec2 itmD = vWorld.xz - vec2(-29138., 24612.);
+      vec2 itmD = vGeo - vec2(-29138., 24612.);
       float itmAlong = dot(itmD, vec2(-.706, -.708));
       float itmAcross = dot(itmD, vec2(.708, -.706));
       bool inItamiAirfield = itmAlong > -1720. && itmAlong < 2120. && itmAcross > -180. && itmAcross < 680.;
@@ -332,7 +418,7 @@ const fragmentShader = `
       float flatUrban=smoothstep(.84,.965,n.y)*(1.-smoothstep(130.,340.,vWorld.y));
       float urban=(1.-green)*smoothstep(.06,.22,luma)*(.35+.65*neutral)*flatUrban*airfieldMask;
       if(urban>.01){
-        vec2 p=vWorld.xz;
+        vec2 p=vGeo;
         float fp=groundFp;
         float dist=length(vWorld-cameraPosition);
         // Streetlamp points (18 m grid) matching Kyoto's terrain night-light grain.
@@ -372,6 +458,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     }),loadBinary('kansai/canopy.bin').then(decodeTreeCover),
     Promise.all(surveys.flatMap(s=>s.grid?[s.grid]:[]).map(async grid=>new Grid(grid,await loadGrid(grid)))),
   ]);
+  const boundaryMask = buildKansaiBoundaryMask(boundary.coarse.value);
   const coverBox = cover.box, coverW = cover.width, coverH = cover.height;
   const step=(coverBox[2]-coverBox[0])/coverW;
   const canStride=Math.max(1,Math.ceil(Math.max(coverW,coverH)/1280));
@@ -552,9 +639,9 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       if(uploadMesh)await uploadMesh(mesh,keep);
       if(!keep()){mesh.geometry.dispose();material.dispose();photo.dispose();return;}
       mesh.name='regional-ground';
-      freezeStaticObject(mesh);
       state.mesh=mesh;
       scene.add(mesh);
+      freezeStaticObject(mesh);
       onShadowDirty?.();
     }).catch(()=>{state.retry=Math.max(last, performance.now()/1000)+10;}).finally(()=>{state.pending=false;state.pendingPromise=null;running--;});
     state.pendingPromise = job;
@@ -685,7 +772,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
   // Every patch that overlaps Kyoto's terrain south-west of BAY_HANDOFF is on screen.
   const handoff=states.filter(({patch:{box:b}})=>b[0]<BAY_HANDOFF.x && b[2]>kyoto[0] && b[3]>BAY_HANDOFF.z && b[1]<kyoto[3]);
   const bayHandoffReady=()=>handoff.length>0 && handoff.every(s=>s.mesh);
-  return {bounds:grid.box,ground,canopy,update,preloadArea,bayHandoffReady,imagery:{uDistrict,uDistrictBox,uInset,uInsetBox}};
+  return {bounds:grid.box,ground,canopy,update,preloadArea,bayHandoffReady,imagery:{uDistrict,uDistrictBox,uInset,uInsetBox},boundaryMask};
 }
 
 /** Zero-network warmup proxy for the regional-ground terrain/sea shader on no-KHR devices. */
