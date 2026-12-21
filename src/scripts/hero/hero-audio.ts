@@ -275,40 +275,61 @@ function getAudioContextCtor(): AudioContextCtor | null {
   return w.AudioContext ?? w.webkitAudioContext ?? null;
 }
 
-/** Generate a seamless loopable pink-tinted noise buffer for organic wind, city murmur, and feather beats. */
-function buildNoiseBuffer(ctx: AudioContext, seconds: number, pink: boolean): AudioBuffer {
+/**
+ * Cooperatively generate a seamless loopable pink- or white-noise AudioBuffer in small time slices
+ * so unlocking audio on a user click never stalls the main thread on slow mobile CPUs.
+ */
+function buildNoiseBufferAsync(
+  ctx: AudioContext,
+  seconds: number,
+  pink: boolean,
+  isCancelled: () => boolean,
+  onReady: (buf: AudioBuffer) => void,
+): void {
   const length = Math.max(1, Math.floor(ctx.sampleRate * seconds));
   const buf = ctx.createBuffer(1, length, ctx.sampleRate);
   const data = buf.getChannelData(0);
   let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
   let seed = pink ? 0x51a7c3 : 0x9b2d17;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return (seed / 0xffffffff) * 2 - 1;
-  };
-  for (let i = 0; i < length; i++) {
-    const white = rand();
+  let i = 0;
+  const CHUNK = 8192;
+
+  const step = () => {
+    if (isCancelled()) return;
+    const end = Math.min(length, i + CHUNK);
     if (!pink) {
-      data[i] = white * 0.55;
+      for (; i < end; i++) {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        data[i] = ((seed / 0xffffffff) * 2 - 1) * 0.55;
+      }
     } else {
-      b0 = 0.99886 * b0 + white * 0.0555179;
-      b1 = 0.99332 * b1 + white * 0.0750759;
-      b2 = 0.96900 * b2 + white * 0.1538520;
-      b3 = 0.86650 * b3 + white * 0.3104856;
-      b4 = 0.55000 * b4 + white * 0.5329522;
-      b5 = -0.7616 * b5 - white * 0.0168980;
-      data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.075;
-      b6 = white * 0.115926;
+      for (; i < end; i++) {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        const white = (seed / 0xffffffff) * 2 - 1;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.96900 * b2 + white * 0.1538520;
+        b3 = 0.86650 * b3 + white * 0.3104856;
+        b4 = 0.55000 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.0168980;
+        data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.075;
+        b6 = white * 0.115926;
+      }
     }
-  }
-  // Crossfade loop ends (last 5% blended into first 5%) so loops never click.
-  const fade = Math.min(Math.floor(length * 0.06), Math.floor(ctx.sampleRate * 0.12));
-  for (let i = 0; i < fade; i++) {
-    const t = i / fade;
-    const tail = length - fade + i;
-    data[i] = data[i] * t + data[tail] * (1 - t);
-  }
-  return buf;
+    if (i < length) {
+      setTimeout(step, 0);
+      return;
+    }
+    // Crossfade loop ends (last ~8% blended into first ~8%) so loops never click.
+    const fade = Math.min(Math.floor(length * 0.08), Math.floor(ctx.sampleRate * 0.12));
+    for (let k = 0; k < fade; k++) {
+      const t = k / fade;
+      const tail = length - fade + k;
+      data[k] = data[k] * t + data[tail] * (1 - t);
+    }
+    if (!isCancelled()) onReady(buf);
+  };
+  setTimeout(step, 0);
 }
 
 /**
@@ -324,6 +345,16 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
   let ctx: AudioContext | null = null;
   let disposed = false;
   let suspendTimer: ReturnType<typeof setTimeout> | null = null;
+  let hydrateTimer: ReturnType<typeof setTimeout> | null = null;
+  let hydrateRaf = 0;
+  let unlockTimer: ReturnType<typeof setTimeout> | null = null;
+  let unlockRaf = 0;
+  let unlockScheduled = false;
+  let pendingChime: 'flight-enter' | 'eagle' | 'airliner' | 'itami' | 'takeoff' | 'stopped' | null = null;
+  let hydrationStarted = false;
+  let baseGraphReady = false;
+  let rainBranchReady = false;
+  let airlinerBranchReady = false;
 
   // Persistent synthesis graph nodes (zero per-frame allocations)
   let masterGain: GainNode | null = null;
@@ -378,6 +409,173 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     return src;
   };
 
+  const wireBaseGraph = (ac: AudioContext, master: GainNode) => {
+    if (baseGraphReady || disposed || ctx !== ac || !pinkBuffer || !whiteBuffer) return;
+    baseGraphReady = true;
+
+    // 1. City & Sky Ambience
+    const citySrc = makeLoopedNoise(ac, pinkBuffer);
+    cityFilter = ac.createBiquadFilter();
+    cityFilter.type = 'lowpass';
+    cityFilter.frequency.value = 260;
+    cityFilter.Q.value = 0.65;
+    cityGain = ac.createGain();
+    cityGain.gain.value = 0;
+    citySrc.connect(cityFilter);
+    cityFilter.connect(cityGain);
+    cityGain.connect(master);
+
+    const breezeSrc = makeLoopedNoise(ac, pinkBuffer);
+    breezeFilter = ac.createBiquadFilter();
+    breezeFilter.type = 'bandpass';
+    breezeFilter.frequency.value = 420;
+    breezeFilter.Q.value = 0.9;
+    breezeGain = ac.createGain();
+    breezeGain.gain.value = 0;
+    breezeSrc.connect(breezeFilter);
+    breezeFilter.connect(breezeGain);
+    breezeGain.connect(master);
+
+    // 2. Eagle Flight Wind + Dive Whistle
+    eaglePanner = typeof ac.createStereoPanner === 'function' ? ac.createStereoPanner() : null;
+    const eagleOut: AudioNode = eaglePanner ?? master;
+    if (eaglePanner) eaglePanner.connect(master);
+
+    const ewSrc = makeLoopedNoise(ac, pinkBuffer);
+    eagleWindFilter = ac.createBiquadFilter();
+    eagleWindFilter.type = 'bandpass';
+    eagleWindFilter.frequency.value = 340;
+    eagleWindFilter.Q.value = 0.85;
+    eagleWindGain = ac.createGain();
+    eagleWindGain.gain.value = 0;
+    ewSrc.connect(eagleWindFilter);
+    eagleWindFilter.connect(eagleWindGain);
+    eagleWindGain.connect(eagleOut);
+
+    const edSrc = makeLoopedNoise(ac, whiteBuffer);
+    eagleDiveFilter = ac.createBiquadFilter();
+    eagleDiveFilter.type = 'bandpass';
+    eagleDiveFilter.frequency.value = 950;
+    eagleDiveFilter.Q.value = 2.4;
+    eagleDiveGain = ac.createGain();
+    eagleDiveGain.gain.value = 0;
+    edSrc.connect(eagleDiveFilter);
+    eagleDiveFilter.connect(eagleDiveGain);
+    eagleDiveGain.connect(eagleOut);
+  };
+
+  /** Lazily construct the rain noise branch only when weather actually produces precipitation. */
+  const ensureRainBranch = () => {
+    if (rainBranchReady || disposed || !ctx || !masterGain || !whiteBuffer) return;
+    rainBranchReady = true;
+    const rainSrc = makeLoopedNoise(ctx, whiteBuffer);
+    rainFilter = ctx.createBiquadFilter();
+    rainFilter.type = 'bandpass';
+    rainFilter.frequency.value = 1500;
+    rainFilter.Q.value = 0.7;
+    rainGain = ctx.createGain();
+    rainGain.gain.value = 0;
+    rainSrc.connect(rainFilter);
+    rainFilter.connect(rainGain);
+    rainGain.connect(masterGain);
+  };
+
+  /** Lazily construct the airliner synthesis branch only when flying the Boeing 787. */
+  const ensureAirlinerBranch = () => {
+    if (airlinerBranchReady || disposed || !ctx || !masterGain || !pinkBuffer) return;
+    airlinerBranchReady = true;
+    const ac = ctx;
+    const master = masterGain;
+    planePanner = typeof ac.createStereoPanner === 'function' ? ac.createStereoPanner() : null;
+    const planeOut: AudioNode = planePanner ?? master;
+    if (planePanner) planePanner.connect(master);
+
+    planeHumOscA = ac.createOscillator();
+    planeHumOscA.type = 'triangle';
+    planeHumOscA.frequency.value = 110;
+    planeHumOscB = ac.createOscillator();
+    planeHumOscB.type = 'triangle';
+    planeHumOscB.frequency.value = 111.3;
+    planeHumOscC = ac.createOscillator();
+    planeHumOscC.type = 'sine';
+    planeHumOscC.frequency.value = 165; // Warm musical fifth harmonic for playful arcade character
+    const fifthGain = ac.createGain();
+    fifthGain.gain.value = 0.28;
+    planeHumFilter = ac.createBiquadFilter();
+    planeHumFilter.type = 'lowpass';
+    planeHumFilter.frequency.value = 540;
+    planeHumFilter.Q.value = 1.1;
+    planeHumGain = ac.createGain();
+    planeHumGain.gain.value = 0;
+    planeHumOscA.connect(planeHumFilter);
+    planeHumOscB.connect(planeHumFilter);
+    planeHumOscC.connect(fifthGain);
+    fifthGain.connect(planeHumFilter);
+    planeHumFilter.connect(planeHumGain);
+    planeHumGain.connect(planeOut);
+    planeHumOscA.start();
+    planeHumOscB.start();
+    planeHumOscC.start();
+
+    planeWhineOsc = ac.createOscillator();
+    planeWhineOsc.type = 'sine';
+    planeWhineOsc.frequency.value = 560;
+    planeWhineGain = ac.createGain();
+    planeWhineGain.gain.value = 0;
+    planeWhineOsc.connect(planeWhineGain);
+    planeWhineGain.connect(planeOut);
+    planeWhineOsc.start();
+
+    const paSrc = makeLoopedNoise(ac, pinkBuffer);
+    planeAirFilter = ac.createBiquadFilter();
+    planeAirFilter.type = 'bandpass';
+    planeAirFilter.frequency.value = 480;
+    planeAirFilter.Q.value = 0.75;
+    planeAirGain = ac.createGain();
+    planeAirGain.gain.value = 0;
+    paSrc.connect(planeAirFilter);
+    planeAirFilter.connect(planeAirGain);
+    planeAirGain.connect(planeOut);
+
+    const pbSrc = makeLoopedNoise(ac, pinkBuffer);
+    planeBrakeFilter = ac.createBiquadFilter();
+    planeBrakeFilter.type = 'lowpass';
+    planeBrakeFilter.frequency.value = 620;
+    planeBrakeFilter.Q.value = 1.2;
+    planeBrakeGain = ac.createGain();
+    planeBrakeGain.gain.value = 0;
+    pbSrc.connect(planeBrakeFilter);
+    planeBrakeFilter.connect(planeBrakeGain);
+    planeBrakeGain.connect(planeOut);
+  };
+
+  const scheduleGraphHydration = (ac: AudioContext, master: GainNode) => {
+    if (hydrationStarted || disposed) return;
+    hydrationStarted = true;
+    const isCancelled = () => disposed || ctx !== ac;
+    const startBuffers = () => {
+      hydrateTimer = null;
+      if (isCancelled()) return;
+      buildNoiseBufferAsync(ac, 1.2, true, isCancelled, (pink) => {
+        pinkBuffer = pink;
+        buildNoiseBufferAsync(ac, 0.9, false, isCancelled, (white) => {
+          whiteBuffer = white;
+          wireBaseGraph(ac, master);
+        });
+      });
+    };
+    // Defer noise-buffer synthesis past the current click/gesture paint so first tap is instant.
+    if (typeof requestAnimationFrame === 'function') {
+      hydrateRaf = requestAnimationFrame(() => {
+        hydrateRaf = 0;
+        if (isCancelled()) return;
+        hydrateTimer = setTimeout(startBuffers, 0);
+      });
+    } else {
+      hydrateTimer = setTimeout(startBuffers, 0);
+    }
+  };
+
   const buildGraph = (): AudioContext | null => {
     if (disposed) return null;
     if (ctx) return ctx;
@@ -386,9 +584,6 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     try {
       const ac = new Ctor();
       ctx = ac;
-      pinkBuffer = buildNoiseBuffer(ac, 2.4, true);
-      whiteBuffer = buildNoiseBuffer(ac, 1.8, false);
-
       const master = ac.createGain();
       master.gain.value = 0;
       const masterTone = ac.createBiquadFilter();
@@ -405,131 +600,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       masterTone.connect(limiter);
       limiter.connect(ac.destination);
       masterGain = master;
-
-      // 1. City & Sky Ambience
-      const citySrc = makeLoopedNoise(ac, pinkBuffer);
-      cityFilter = ac.createBiquadFilter();
-      cityFilter.type = 'lowpass';
-      cityFilter.frequency.value = 260;
-      cityFilter.Q.value = 0.65;
-      cityGain = ac.createGain();
-      cityGain.gain.value = 0;
-      citySrc.connect(cityFilter);
-      cityFilter.connect(cityGain);
-      cityGain.connect(master);
-
-      const breezeSrc = makeLoopedNoise(ac, pinkBuffer);
-      breezeFilter = ac.createBiquadFilter();
-      breezeFilter.type = 'bandpass';
-      breezeFilter.frequency.value = 420;
-      breezeFilter.Q.value = 0.9;
-      breezeGain = ac.createGain();
-      breezeGain.gain.value = 0;
-      breezeSrc.connect(breezeFilter);
-      breezeFilter.connect(breezeGain);
-      breezeGain.connect(master);
-
-      const rainSrc = makeLoopedNoise(ac, whiteBuffer);
-      rainFilter = ac.createBiquadFilter();
-      rainFilter.type = 'bandpass';
-      rainFilter.frequency.value = 1500;
-      rainFilter.Q.value = 0.7;
-      rainGain = ac.createGain();
-      rainGain.gain.value = 0;
-      rainSrc.connect(rainFilter);
-      rainFilter.connect(rainGain);
-      rainGain.connect(master);
-
-      // 2. Eagle Flight Wind + Dive Whistle
-      eaglePanner = typeof ac.createStereoPanner === 'function' ? ac.createStereoPanner() : null;
-      const eagleOut: AudioNode = eaglePanner ?? master;
-      if (eaglePanner) eaglePanner.connect(master);
-
-      const ewSrc = makeLoopedNoise(ac, pinkBuffer);
-      eagleWindFilter = ac.createBiquadFilter();
-      eagleWindFilter.type = 'bandpass';
-      eagleWindFilter.frequency.value = 340;
-      eagleWindFilter.Q.value = 0.85;
-      eagleWindGain = ac.createGain();
-      eagleWindGain.gain.value = 0;
-      ewSrc.connect(eagleWindFilter);
-      eagleWindFilter.connect(eagleWindGain);
-      eagleWindGain.connect(eagleOut);
-
-      const edSrc = makeLoopedNoise(ac, whiteBuffer);
-      eagleDiveFilter = ac.createBiquadFilter();
-      eagleDiveFilter.type = 'bandpass';
-      eagleDiveFilter.frequency.value = 950;
-      eagleDiveFilter.Q.value = 2.4;
-      eagleDiveGain = ac.createGain();
-      eagleDiveGain.gain.value = 0;
-      edSrc.connect(eagleDiveFilter);
-      eagleDiveFilter.connect(eagleDiveGain);
-      eagleDiveGain.connect(eagleOut);
-
-      // 3. Arcade-Charming Airliner Engine + Silky Fan Whine + Airframe Wind + Spoilers/Reverser
-      planePanner = typeof ac.createStereoPanner === 'function' ? ac.createStereoPanner() : null;
-      const planeOut: AudioNode = planePanner ?? master;
-      if (planePanner) planePanner.connect(master);
-
-      planeHumOscA = ac.createOscillator();
-      planeHumOscA.type = 'triangle';
-      planeHumOscA.frequency.value = 110;
-      planeHumOscB = ac.createOscillator();
-      planeHumOscB.type = 'triangle';
-      planeHumOscB.frequency.value = 111.3;
-      planeHumOscC = ac.createOscillator();
-      planeHumOscC.type = 'sine';
-      planeHumOscC.frequency.value = 165; // Warm musical fifth harmonic for playful arcade character
-      const fifthGain = ac.createGain();
-      fifthGain.gain.value = 0.28;
-      planeHumFilter = ac.createBiquadFilter();
-      planeHumFilter.type = 'lowpass';
-      planeHumFilter.frequency.value = 540;
-      planeHumFilter.Q.value = 1.1;
-      planeHumGain = ac.createGain();
-      planeHumGain.gain.value = 0;
-      planeHumOscA.connect(planeHumFilter);
-      planeHumOscB.connect(planeHumFilter);
-      planeHumOscC.connect(fifthGain);
-      fifthGain.connect(planeHumFilter);
-      planeHumFilter.connect(planeHumGain);
-      planeHumGain.connect(planeOut);
-      planeHumOscA.start();
-      planeHumOscB.start();
-      planeHumOscC.start();
-
-      planeWhineOsc = ac.createOscillator();
-      planeWhineOsc.type = 'sine';
-      planeWhineOsc.frequency.value = 560;
-      planeWhineGain = ac.createGain();
-      planeWhineGain.gain.value = 0;
-      planeWhineOsc.connect(planeWhineGain);
-      planeWhineGain.connect(planeOut);
-      planeWhineOsc.start();
-
-      const paSrc = makeLoopedNoise(ac, pinkBuffer);
-      planeAirFilter = ac.createBiquadFilter();
-      planeAirFilter.type = 'bandpass';
-      planeAirFilter.frequency.value = 480;
-      planeAirFilter.Q.value = 0.75;
-      planeAirGain = ac.createGain();
-      planeAirGain.gain.value = 0;
-      paSrc.connect(planeAirFilter);
-      planeAirFilter.connect(planeAirGain);
-      planeAirGain.connect(planeOut);
-
-      const pbSrc = makeLoopedNoise(ac, pinkBuffer);
-      planeBrakeFilter = ac.createBiquadFilter();
-      planeBrakeFilter.type = 'lowpass';
-      planeBrakeFilter.frequency.value = 620;
-      planeBrakeFilter.Q.value = 1.2;
-      planeBrakeGain = ac.createGain();
-      planeBrakeGain.gain.value = 0;
-      pbSrc.connect(planeBrakeFilter);
-      planeBrakeFilter.connect(planeBrakeGain);
-      planeBrakeGain.connect(planeOut);
-
+      scheduleGraphHydration(ac, master);
       return ac;
     } catch {
       return null;
@@ -696,6 +767,35 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     }
   };
 
+  const playChimeNow = (kind: 'flight-enter' | 'eagle' | 'airliner' | 'itami' | 'takeoff' | 'stopped') => {
+    if (!canScheduleOneShot()) return;
+    if (kind === 'itami' || kind === 'airliner') {
+      // Warm Japanese airline 2-tone cabin chime (E5 -> C5)
+      playTone(659.25, 0.0, 0.34, 0.11, 'triangle');
+      playTone(1318.5, 0.0, 0.24, 0.035, 'sine');
+      playTone(523.25, 0.19, 0.48, 0.12, 'triangle');
+      playTone(1046.5, 0.19, 0.32, 0.035, 'sine');
+    } else if (kind === 'flight-enter' || kind === 'eagle') {
+      playNoiseBurst({
+        pink: true,
+        dur: 0.24,
+        gain: 0.16,
+        filterType: 'bandpass',
+        startFreq: 260,
+        endFreq: 720,
+        q: 1.2,
+        attack: 0.04,
+      });
+      playTone(523.25, 0.02, 0.16, 0.06, 'sine', 659.25);
+    } else if (kind === 'takeoff') {
+      playTone(523.25, 0, 0.16, 0.08, 'triangle');
+      playTone(783.99, 0.11, 0.28, 0.09, 'triangle');
+    } else if (kind === 'stopped') {
+      playTone(587.33, 0, 0.22, 0.08, 'triangle');
+      playTone(783.99, 0.14, 0.36, 0.09, 'triangle');
+    }
+  };
+
   return {
     get mode() {
       return mode;
@@ -713,12 +813,44 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     },
     unlock() {
       if (disposed || mode === 'off') return;
-      const ac = buildGraph();
-      if (!ac) return;
-      if (ac.state === 'suspended' && !hidden) {
-        void ac.resume().catch(() => {});
+      if (ctx) {
+        if (ctx.state === 'suspended' && !hidden) {
+          void ctx.resume().catch(() => {});
+        }
+        syncMasterState();
+        return;
       }
-      syncMasterState();
+      // Defer `new AudioContext()` past the current click/gesture frame paint (still inside the
+      // browser's transient user-activation window) because Chromium's AudioContext constructor can
+      // block the main thread 300-600 ms on cold audio-device IPC and freeze a button tap.
+      if (unlockScheduled) return;
+      unlockScheduled = true;
+      const runUnlock = () => {
+        unlockTimer = null;
+        unlockScheduled = false;
+        if (disposed || mode === 'off') return;
+        const ac = buildGraph();
+        if (!ac) return;
+        if (ac.state === 'suspended' && !hidden) {
+          void ac.resume().catch(() => {});
+        }
+        syncMasterState();
+        const chime = pendingChime;
+        pendingChime = null;
+        if (chime) playChimeNow(chime);
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        unlockRaf = requestAnimationFrame(() => {
+          unlockRaf = 0;
+          if (disposed || mode === 'off') {
+            unlockScheduled = false;
+            return;
+          }
+          unlockTimer = setTimeout(runUnlock, 0);
+        });
+      } else {
+        unlockTimer = setTimeout(runUnlock, 0);
+      }
     },
     setHidden(nextHidden: boolean) {
       hidden = Boolean(nextHidden);
@@ -747,6 +879,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       cityFilter?.frequency.setTargetAtTime(amb.cityCutoff, now, 0.16);
       breezeGain?.gain.setTargetAtTime(amb.breezeGain, now, 0.14);
       breezeFilter?.frequency.setTargetAtTime(amb.breezeFreq, now, 0.16);
+      if (amb.rainGain > 0.001) ensureRainBranch();
       rainGain?.gain.setTargetAtTime(amb.rainGain, now, 0.12);
       rainFilter?.frequency.setTargetAtTime(amb.rainFreq, now, 0.14);
 
@@ -815,44 +948,47 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
         prevFlapPhase = NaN;
       }
 
-      // 3. Airliner Flight
+      // 3. Airliner Flight (lazily wired only when flying the Boeing 787)
       const planeActive = frame.flying && frame.vehicle === 'airliner' && Boolean(frame.airliner);
-      const ap = computeAirlinerAudioParams(
-        planeActive && frame.airliner
-          ? {
-              active: true,
-              phase: frame.airliner.phase,
-              speed: frame.airliner.speed,
-              engineN1: frame.airliner.engineN1,
-              bankDeg: frame.airliner.bankDeg,
-              spoilers: frame.airliner.spoilers,
-              reverser: frame.airliner.reverser,
-              cameraMode: frame.airliner.cameraMode,
-              cloudVeil: frame.airliner.cloudVeil,
-            }
-          : {
-              active: false,
-              phase: 'flying',
-              speed: 0,
-              engineN1: 0,
-              bankDeg: 0,
-              spoilers: 0,
-              reverser: 0,
-              cameraMode: 'chase',
-              cloudVeil: 0,
-            },
-      );
-      planeHumOscA?.frequency.setTargetAtTime(ap.humFreq, now, tau);
-      planeHumOscB?.frequency.setTargetAtTime(ap.humFreq * 1.012, now, tau);
-      planeHumOscC?.frequency.setTargetAtTime(ap.humFreq * 1.5, now, tau);
-      planeHumFilter?.frequency.setTargetAtTime(ap.humCutoff, now, tau);
-      planeHumGain?.gain.setTargetAtTime(ap.humGain, now, tau);
-      planeWhineOsc?.frequency.setTargetAtTime(ap.whineFreq, now, tau);
-      planeWhineGain?.gain.setTargetAtTime(ap.whineGain, now, tau);
-      planeAirFilter?.frequency.setTargetAtTime(ap.airFreq, now, tau);
-      planeAirGain?.gain.setTargetAtTime(ap.airGain, now, tau);
-      planeBrakeGain?.gain.setTargetAtTime(ap.brakeGain, now, tau);
-      planePanner?.pan.setTargetAtTime(ap.pan, now, 0.08);
+      if (planeActive) ensureAirlinerBranch();
+      if (airlinerBranchReady) {
+        const ap = computeAirlinerAudioParams(
+          planeActive && frame.airliner
+            ? {
+                active: true,
+                phase: frame.airliner.phase,
+                speed: frame.airliner.speed,
+                engineN1: frame.airliner.engineN1,
+                bankDeg: frame.airliner.bankDeg,
+                spoilers: frame.airliner.spoilers,
+                reverser: frame.airliner.reverser,
+                cameraMode: frame.airliner.cameraMode,
+                cloudVeil: frame.airliner.cloudVeil,
+              }
+            : {
+                active: false,
+                phase: 'flying',
+                speed: 0,
+                engineN1: 0,
+                bankDeg: 0,
+                spoilers: 0,
+                reverser: 0,
+                cameraMode: 'chase',
+                cloudVeil: 0,
+              },
+        );
+        planeHumOscA?.frequency.setTargetAtTime(ap.humFreq, now, tau);
+        planeHumOscB?.frequency.setTargetAtTime(ap.humFreq * 1.012, now, tau);
+        planeHumOscC?.frequency.setTargetAtTime(ap.humFreq * 1.5, now, tau);
+        planeHumFilter?.frequency.setTargetAtTime(ap.humCutoff, now, tau);
+        planeHumGain?.gain.setTargetAtTime(ap.humGain, now, tau);
+        planeWhineOsc?.frequency.setTargetAtTime(ap.whineFreq, now, tau);
+        planeWhineGain?.gain.setTargetAtTime(ap.whineGain, now, tau);
+        planeAirFilter?.frequency.setTargetAtTime(ap.airFreq, now, tau);
+        planeAirGain?.gain.setTargetAtTime(ap.airGain, now, tau);
+        planeBrakeGain?.gain.setTargetAtTime(ap.brakeGain, now, tau);
+        planePanner?.pan.setTargetAtTime(ap.pan, now, 0.08);
+      }
 
       if (planeActive && frame.airliner && now >= nextWarnAt) {
         if (frame.airliner.stallWarning) {
@@ -865,33 +1001,14 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       }
     },
     playModeChime(kind) {
-      this.unlock();
-      if (!canScheduleOneShot()) return;
-      if (kind === 'itami' || kind === 'airliner') {
-        // Warm Japanese airline 2-tone cabin chime (E5 -> C5)
-        playTone(659.25, 0.0, 0.34, 0.11, 'triangle');
-        playTone(1318.5, 0.0, 0.24, 0.035, 'sine');
-        playTone(523.25, 0.19, 0.48, 0.12, 'triangle');
-        playTone(1046.5, 0.19, 0.32, 0.035, 'sine');
-      } else if (kind === 'flight-enter' || kind === 'eagle') {
-        playNoiseBurst({
-          pink: true,
-          dur: 0.24,
-          gain: 0.16,
-          filterType: 'bandpass',
-          startFreq: 260,
-          endFreq: 720,
-          q: 1.2,
-          attack: 0.04,
-        });
-        playTone(523.25, 0.02, 0.16, 0.06, 'sine', 659.25);
-      } else if (kind === 'takeoff') {
-        playTone(523.25, 0, 0.16, 0.08, 'triangle');
-        playTone(783.99, 0.11, 0.28, 0.09, 'triangle');
-      } else if (kind === 'stopped') {
-        playTone(587.33, 0, 0.22, 0.08, 'triangle');
-        playTone(783.99, 0.14, 0.36, 0.09, 'triangle');
+      if (disposed || mode === 'off') return;
+      if (!ctx) {
+        pendingChime = kind;
+        this.unlock();
+        return;
       }
+      this.unlock();
+      playChimeNow(kind);
     },
     playFlapChange(flaps) {
       this.unlock();
@@ -1040,6 +1157,24 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
         clearTimeout(suspendTimer);
         suspendTimer = null;
       }
+      if (hydrateTimer !== null) {
+        clearTimeout(hydrateTimer);
+        hydrateTimer = null;
+      }
+      if (hydrateRaf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(hydrateRaf);
+        hydrateRaf = 0;
+      }
+      if (unlockTimer !== null) {
+        clearTimeout(unlockTimer);
+        unlockTimer = null;
+      }
+      if (unlockRaf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(unlockRaf);
+        unlockRaf = 0;
+      }
+      unlockScheduled = false;
+      pendingChime = null;
       if (ctx) {
         const ac = ctx;
         ctx = null;

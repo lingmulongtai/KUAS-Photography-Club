@@ -133,6 +133,6 @@ test('scene startup yields quickly when KHR_parallel_shader_compile is absent an
   assert.match(scene, /await prepare\(railways\.group\);\s*basinLod\.detail\.add\(railways\.group\)/);
   assert.match(scene, /void prepare\(item\.mesh\)\.then\(\(\)=>\{if\(!removed\)parent\.add\(item\.mesh\);\}\)/);
   assert.match(scene, /void prepare\(skyline\.mesh\)\.then\(\(\)=>\{if\(!removed\)scene\.add\(skyline\.mesh\);\}\)/);
-  assert.match(scene, /birdRigReady\s*=\s*prepare\(rig\.group\)\.then/);
+  assert.match(scene, /birdRigReady\s*=\s*(?:post\.)?prepare(?:WithPriority)?\(rig\.group(?:\s*,\s*priority)?\)\.then/);
   assert.match(expo, /void prepare\(ringTimber\)\.then\(\(\)=>\{if\(!disposed\)scene\.add\(ringTimber\);\}\)/);
 });

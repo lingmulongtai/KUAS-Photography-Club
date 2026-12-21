@@ -1215,11 +1215,17 @@ export function buildTerracedNearShell(
 
 /* ---------- Dedicated Web Worker Message Protocol ---------- */
 
+export interface PackedTerraceRoadLines {
+  pts: Float32Array;
+  offsets: Uint32Array;
+  attrs: Uint8Array;
+}
+
 export type TerraceWorkerReq =
   | { id: number; kind: 'init'; terrain: ReturnType<Heightfield['snapshot']> }
   | { id: number; kind: 'channel'; waterLines: LineFeature[] }
   | { id: number; kind: 'woodland'; sampler: WoodlandCpuSampler | null }
-  | { id: number; kind: 'roads'; lines: LineFeature[] }
+  | { id: number; kind: 'roads'; lines?: LineFeature[]; packed?: PackedTerraceRoadLines }
   | { id: number; kind: 'build'; eyeX: number; eyeZ: number; bayHandoff: boolean };
 
 export interface SerializedTerraceRing {
@@ -1285,7 +1291,17 @@ if (isDedicatedWorker) {
         return;
       }
       if (data.kind === 'roads') {
-        workerRoadCells = data.lines.length > 0 ? buildRoadCellSet(data.lines) : null;
+        if (data.packed) {
+          const { pts, offsets, attrs } = data.packed;
+          const count = attrs.length;
+          const unpacked: LineFeature[] = new Array(count);
+          for (let i = 0; i < count; i++) {
+            unpacked[i] = { kind: LINE.road, attr: attrs[i], pts: pts.subarray(offsets[i], offsets[i + 1]) };
+          }
+          workerRoadCells = count > 0 ? buildRoadCellSet(unpacked) : null;
+        } else {
+          workerRoadCells = data.lines && data.lines.length > 0 ? buildRoadCellSet(data.lines) : null;
+        }
         post({ id: data.id, kind: 'ack' });
         return;
       }

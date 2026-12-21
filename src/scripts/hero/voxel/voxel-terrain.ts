@@ -1020,10 +1020,11 @@ export function buildVoxelTerrain(
     }
   };
 
-  const postToWorker = (msg: TerraceWorkerReq) => {
+  const postToWorker = (msg: TerraceWorkerReq, transfer?: Transferable[]) => {
     if (!worker || disposed) return;
     try {
-      worker.postMessage(msg);
+      if (transfer && transfer.length > 0) worker.postMessage(msg, transfer);
+      else worker.postMessage(msg);
     } catch {
       teardownWorker(true);
     }
@@ -1405,14 +1406,35 @@ export function buildVoxelTerrain(
     disableTerraceShadows();
     if (worker) {
       roadCells = null;
-      const roadOnly: LineFeature[] = [];
+      let count = 0;
+      let totalFloats = 0;
       for (let i = 0; i < lines.length; i++) {
         const f = lines[i];
         if (f.kind === LINE.road && (f.attr & 15) >= 1) {
-          roadOnly.push({ kind: f.kind, attr: f.attr, pts: f.pts });
+          count++;
+          totalFloats += f.pts.length;
         }
       }
-      postToWorker({ id: ++nextWorkerReqId, kind: 'roads', lines: roadOnly });
+      const pts = new Float32Array(totalFloats);
+      const offsets = new Uint32Array(count + 1);
+      const attrs = new Uint8Array(count);
+      let idx = 0;
+      let cursor = 0;
+      for (let i = 0; i < lines.length; i++) {
+        const f = lines[i];
+        if (f.kind === LINE.road && (f.attr & 15) >= 1) {
+          offsets[idx] = cursor;
+          attrs[idx] = f.attr;
+          pts.set(f.pts, cursor);
+          cursor += f.pts.length;
+          idx++;
+        }
+      }
+      offsets[count] = cursor;
+      postToWorker(
+        { id: ++nextWorkerReqId, kind: 'roads', packed: { pts, offsets, attrs } },
+        [pts.buffer, offsets.buffer, attrs.buffer],
+      );
       scheduleDebouncedWorkerBuild(latestEyeX, latestEyeZ, true, 24);
     } else {
       roadCells = buildRoadCellSet(lines);

@@ -16,13 +16,16 @@
 
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
+import { buildSync } from 'esbuild';
 import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { BYODOIN_CENTER } from '../src/scripts/hero/byodoin.ts';
+import { loadBuildings } from '../src/scripts/hero/buildings-data.ts';
 import { decodeElevationGrid } from '../src/scripts/hero/data.ts';
 import { createEnv } from '../src/scripts/hero/env.ts';
 import { INARI_BUILDINGS } from '../src/scripts/hero/fushimi-inari.ts';
@@ -31,6 +34,7 @@ import { plazaSurface, STATION_CENTER } from '../src/scripts/hero/kyoto-station.
 import {
   buildVoxelDeferredLandmarksAsync,
   buildVoxelOpeningLandmarksAsync,
+  voxelizeParts,
   voxelizeThreeObject,
 } from '../src/scripts/hero/voxel/voxel-landmarks.ts';
 import { VoxelLightRig } from '../src/scripts/hero/voxel/voxel-shader.ts';
@@ -74,6 +78,49 @@ async function loadKyotoHeightfield() {
     loadKyotoGrid(terrainMeta.near),
   ]);
   return new Heightfield(far, near);
+}
+
+function installLocalKyotoFetch() {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const clean = rawUrl.split('?')[0];
+    const rel = clean.replace(/^\/?kyoto\//, '').replace(/^\//, '');
+    const filePath = resolve(KYOTO_DIR, rel);
+    const data = await readFile(filePath);
+    return new Response(data, { status: 200 });
+  };
+  return () => {
+    globalThis.fetch = origFetch;
+  };
+}
+
+async function loadKyotoBuildings() {
+  const restoreFetch = installLocalKyotoFetch();
+  try {
+    return await loadBuildings();
+  } finally {
+    restoreFetch();
+  }
+}
+
+function loadKatsuraStation() {
+  const code = buildSync({
+    entryPoints: [resolve(REPO_ROOT, 'src/scripts/hero/katsura-station.ts')],
+    bundle: true,
+    format: 'cjs',
+    platform: 'node',
+    packages: 'external',
+    write: false,
+  }).outputFiles[0].text;
+  const mod = { exports: {} };
+  const req = createRequire(import.meta.url);
+  new Function('require', 'module', 'exports', code)(
+    (id) => (id === 'three' ? THREE : req(id)),
+    mod,
+    mod.exports,
+  );
+  return mod.exports.katsuraStation;
 }
 
 function meshToRawVoxelMesh(mesh) {
@@ -379,13 +426,23 @@ async function main() {
   );
   disposeGroup(opening.mesh);
 
-  // 2. Deferred landmarks (without dynamic extraParts such as Katsura station)
+  // 2. Deferred landmarks (including pre-baked Katsura Station under 'voxel-landmarks-deferred-extra')
   const deferredRig = new CapturingLightRig();
   const tDef0 = performance.now();
   const deferred = await buildVoxelDeferredLandmarksAsync(env, deferredRig, hf, [], -10);
+  const buildings = await loadKyotoBuildings();
+  const katsuraStation = loadKatsuraStation();
+  const tKat0 = performance.now();
+  const katsura = katsuraStation(buildings.polys, (x, z) => hf.height(x, z));
+  assert.ok(katsura.complete, 'Expected all 4 surveyed Katsura Station footprints');
+  assert.ok(katsura.parts.length > 0, 'Expected Katsura Station geometry parts');
+  const katsuraRaw = voxelizeParts(katsura.parts, 0.65, { maxDim: 256, chunkSpan: 100 });
+  for (const part of katsura.parts) part.geo.dispose();
+  assert.ok(katsuraRaw.quadCount > 0, 'Expected non-empty voxelized Katsura Station mesh');
+  const katsuraMs = performance.now() - tKat0;
   const defBuildMs = performance.now() - tDef0;
   const deferredLights = deferredRig.captured.get('landmarks-deferred') ?? [];
-  // Sample 5 static far/near DEM checkpoints (Togetsukyo adjusts dynamically if Arashiyama 10m DEM is attached).
+  // Sample static far/near DEM checkpoints (Togetsukyo adjusts dynamically if Arashiyama 10m DEM is attached).
   const inariRomon = INARI_BUILDINGS[0];
   const deferredCheckPoints = [
     deferred.positions['ninomaru-tozamurai'],
@@ -393,12 +450,16 @@ async function main() {
     deferred.positions.seiryoden,
     { x: BYODOIN_CENTER.x, z: BYODOIN_CENTER.z },
     { x: inariRomon.x, z: inariRomon.z },
+    { x: -5148, z: 2687 },
   ];
   const deferredHeightCheck = deferredCheckPoints.map((p, idx) => {
     assert.ok(p, `Missing deferred heightCheck point #${idx}`);
     return { x: p.x, z: p.z, y: hf.height(p.x, p.z) };
   });
-  const deferredMeshes = extractGroupMeshes(deferred.mesh);
+  const deferredMeshes = [
+    ...extractGroupMeshes(deferred.mesh),
+    { name: 'voxel-landmarks-deferred-extra', raw: katsuraRaw },
+  ];
   const deferredBundle = {
     meta: {
       heightCheck: deferredHeightCheck,
@@ -409,7 +470,7 @@ async function main() {
     meshes: deferredMeshes,
   };
   await encodeWriteAndVerify(
-    `deferred (procedural ${defBuildMs.toFixed(0)} ms)`,
+    `deferred (procedural ${defBuildMs.toFixed(0)} ms, katsura ${katsuraMs.toFixed(0)} ms)`,
     resolve(KYOTO_DIR, 'voxel-landmarks-deferred.vxb.gz'),
     deferredBundle,
   );

@@ -377,7 +377,14 @@ export function createLabels(
   const placed: ScreenRect[] = [];
   let blocks: ScreenRect[] = [];
   let forceAvoid = true;
-  let forceMeasure = true;
+  let forceMeasure = false;
+  const resetMeasures = () => {
+    for (const it of items) {
+      it.labelWidth = 0;
+      it.labelHeight = 0;
+    }
+    forceMeasure = true;
+  };
   const invalidateLayout = () => { forceAvoid = true; };
   // The HUD moves with the page and viewport. Turning the 3D camera only moves the pins.
   window.addEventListener('scroll', invalidateLayout, { passive: true });
@@ -393,7 +400,7 @@ export function createLabels(
   const occluded = new Map<string, boolean>();
 
   // Font loads, viewport changes and translated text can each resize the labels.
-  const labelSizes = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { forceMeasure = true; }) : null;
+  const labelSizes = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { resetMeasures(); }) : null;
   if (labelSizes) for (const item of items) labelSizes.observe(item.text, { box: 'border-box' });
 
   function applySlot(it: (typeof items)[number], slot: PinSlot) {
@@ -409,7 +416,7 @@ export function createLabels(
     layer,
     setLanguage(language: 'ja' | 'en') {
       items.forEach((item) => item.translate(language));
-      forceMeasure = true;
+      resetMeasures();
       invalidateLayout();
     },
     /** Upgrade ground elevations and occlusion sampling once the Kansai survey finishes loading. */
@@ -465,13 +472,8 @@ export function createLabels(
         blocks = avoid ? avoid() : [];
         forceAvoid = false;
       }
-      if (forceMeasure) {
-        forceMeasure = false;
-        for (const it of items) {
-          it.labelWidth = it.text.offsetWidth;
-          it.labelHeight = it.text.offsetHeight;
-        }
-      }
+      // Lazily measure only on-screen visible pins below instead of forcing layout across all 65 pins.
+      forceMeasure = false;
 
       const cam = camera.position;
       for (const it of order) {

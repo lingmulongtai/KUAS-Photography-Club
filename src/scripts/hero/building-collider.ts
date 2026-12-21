@@ -1,16 +1,24 @@
 import type { Box } from './geo.ts';
 import type { BoxBuilding, PolyBuilding } from './buildings-data.ts';
+import type { Heightfield } from './heightfield.ts';
+import { yieldFrameWork } from './task-yield.ts';
+import {
+  COLLIDER_CELL_SIZE as CELL_SIZE,
+  COLLIDER_COS_LUT as COS_LUT,
+  COLLIDER_SIN_LUT as SIN_LUT,
+  collectBoxGridInputTransferables,
+  type BuildingColliderWorkerRequest,
+  type BuildingColliderWorkerResponse,
+  type HeightfieldSnapshot,
+  type PackedBoxGridInput,
+  type PackedBoxGridSource,
+} from './building-collider-pack.ts';
+
+export type { PackedBoxGridInput, PackedBoxGridSource };
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
-
-const CELL_SIZE = 64;
-const COS_LUT = new Float32Array(256);
-const SIN_LUT = new Float32Array(256);
-for (let i = 0; i < 256; i++) {
-  const a = (i / 256) * Math.PI;
-  COS_LUT[i] = Math.cos(a);
-  SIN_LUT[i] = Math.sin(a);
-}
+const WORKER_MIN_BUILDINGS = 2000;
+const COOPERATIVE_PACK_SLICE_MS = 3;
 
 export interface ColliderObb {
   kind: 'obb';
@@ -764,47 +772,13 @@ export interface BoxGridSourceOptions {
   absoluteBase?: boolean;
 }
 
-interface PackedBoxGridData {
-  minX: number;
-  minZ: number;
-  maxX: number;
-  maxZ: number;
-  maxY: number;
-  cols: number;
-  rows: number;
-  spanX: number;
-  spanZ: number;
-  boxCount: number;
-  qx: Uint16Array;
-  qz: Uint16Array;
-  qhx: Uint16Array;
-  qhz: Uint16Array;
-  qBase: Int16Array;
-  qTop: Int16Array;
-  qAng: Uint8Array;
-  boxCellStart: Uint32Array;
-  boxCellItems: Uint32Array;
-  polyCount: number;
-  polyRingStart: Uint32Array;
-  polyRingLen: Uint16Array;
-  polyCoords: Float32Array;
-  polyMinX: Float32Array;
-  polyMinZ: Float32Array;
-  polyMaxX: Float32Array;
-  polyMaxZ: Float32Array;
-  polyBase: Float32Array;
-  polyTop: Float32Array;
-  polyCellStart: Uint32Array;
-  polyCellItems: Uint32Array;
-}
-
 function* packBoxGridSteps(
   bounds: Box,
   boxes: readonly BoxBuilding[],
   polys: readonly PolyBuilding[],
   ground: (x: number, z: number) => number,
   options?: BoxGridSourceOptions,
-): Generator<void, PackedBoxGridData> {
+): Generator<void, PackedBoxGridSource> {
   const [bx0, bz0, bx1, bz1] = bounds;
   const spanX = Math.max(1, bx1 - bx0);
   const spanZ = Math.max(1, bz1 - bz0);
@@ -1024,8 +998,220 @@ function* packBoxGridSteps(
   };
 }
 
+/**
+ * Cooperatively scans `boxes` and `polys` once in `<= 3 ms` slices, evaluating `boxFilter` /
+ * `polyFilter` and packing only kept entries into flat TypedArrays for zero-copy Worker transfer.
+ * Never mutates caller arrays.
+ */
+async function packBoxGridInputCooperative(
+  bounds: Box,
+  boxes: readonly BoxBuilding[],
+  polys: readonly PolyBuilding[],
+  options: BoxGridSourceOptions | undefined,
+  yieldSlice: () => Promise<void>,
+  isCancelled: () => boolean,
+): Promise<PackedBoxGridInput | null> {
+  const filterBox = options?.boxFilter;
+  const filterPoly = options?.polyFilter;
+  const absBase = Boolean(options?.absoluteBase);
+
+  const rawNb = boxes.length;
+  let boxGeom = new Float32Array(rawNb * 6);
+  let boxAngle = new Float64Array(rawNb);
+  let boxRoofRidge: Float32Array | null = null;
+  let keptBoxes = 0;
+  let sliceStart = performance.now();
+
+  for (let i = 0; i < rawNb; i++) {
+    if (i && (i & 511) === 0 && performance.now() - sliceStart >= COOPERATIVE_PACK_SLICE_MS) {
+      await yieldSlice();
+      if (isCancelled()) return null;
+      sliceStart = performance.now();
+    }
+    const b = boxes[i];
+    if (!b || b.h <= 0.4 || b.w <= 0.4 || b.d <= 0.4) continue;
+    if (filterBox && !filterBox(b)) continue;
+    const o6 = keptBoxes * 6;
+    boxGeom[o6] = b.x;
+    boxGeom[o6 + 1] = b.z;
+    boxGeom[o6 + 2] = b.w;
+    boxGeom[o6 + 3] = b.d;
+    boxGeom[o6 + 4] = b.h;
+    boxGeom[o6 + 5] = b.ground;
+    boxAngle[keptBoxes] = b.angle;
+    if (b.roof) {
+      if (!boxRoofRidge) boxRoofRidge = new Float32Array(rawNb);
+      boxRoofRidge[keptBoxes] = b.roof.type > 0 ? b.roof.rh * 0.5 : b.roof.rh;
+    }
+    keptBoxes++;
+  }
+
+  if (keptBoxes === 0) {
+    boxGeom = new Float32Array(0);
+    boxAngle = new Float64Array(0);
+    boxRoofRidge = null;
+  } else if (keptBoxes < rawNb * 0.75) {
+    boxGeom = boxGeom.slice(0, keptBoxes * 6);
+    boxAngle = boxAngle.slice(0, keptBoxes);
+    if (boxRoofRidge) boxRoofRidge = boxRoofRidge.slice(0, keptBoxes);
+  }
+
+  if (performance.now() - sliceStart >= COOPERATIVE_PACK_SLICE_MS) {
+    await yieldSlice();
+    if (isCancelled()) return null;
+    sliceStart = performance.now();
+  }
+
+  const rawNp = polys.length;
+  let polyRingOffsets = new Uint32Array(rawNp + 1);
+  let polyH = new Float32Array(rawNp);
+  let polyGround = new Float32Array(rawNp);
+  let polyRingCoords = new Float32Array(rawNp > 0 ? Math.max(256, rawNp * 20) : 0);
+  let keptPolys = 0;
+  let ringCursor = 0;
+
+  for (let i = 0; i < rawNp; i++) {
+    if (i && (i & 255) === 0 && performance.now() - sliceStart >= COOPERATIVE_PACK_SLICE_MS) {
+      await yieldSlice();
+      if (isCancelled()) return null;
+      sliceStart = performance.now();
+    }
+    const p = polys[i];
+    if (!p || p.h <= 0.4 || p.ring.length < 6) continue;
+    if (filterPoly) {
+      const ring = p.ring;
+      const verts = ring.length >> 1;
+      let sx = 0;
+      let sz = 0;
+      for (let k = 0; k < ring.length; k += 2) {
+        sx += ring[k];
+        sz += ring[k + 1];
+      }
+      if (!filterPoly(p, sx / verts, sz / verts)) continue;
+    }
+    const len = p.ring.length;
+    if (ringCursor + len > polyRingCoords.length) {
+      let nextCap = Math.max(256, polyRingCoords.length * 2);
+      while (nextCap < ringCursor + len) nextCap *= 2;
+      const grown = new Float32Array(nextCap);
+      grown.set(polyRingCoords.subarray(0, ringCursor));
+      polyRingCoords = grown;
+    }
+    polyRingOffsets[keptPolys] = ringCursor;
+    polyRingCoords.set(p.ring, ringCursor);
+    ringCursor += len;
+    polyH[keptPolys] = p.h;
+    polyGround[keptPolys] = p.ground;
+    keptPolys++;
+  }
+  polyRingOffsets[keptPolys] = ringCursor;
+
+  if (keptPolys === 0) {
+    polyRingCoords = new Float32Array(0);
+    polyRingOffsets = new Uint32Array(1);
+    polyH = new Float32Array(0);
+    polyGround = new Float32Array(0);
+  } else {
+    if (ringCursor !== polyRingCoords.length) polyRingCoords = polyRingCoords.slice(0, ringCursor);
+    if (keptPolys < rawNp) {
+      polyRingOffsets = polyRingOffsets.slice(0, keptPolys + 1);
+      polyH = polyH.slice(0, keptPolys);
+      polyGround = polyGround.slice(0, keptPolys);
+    }
+  }
+
+  return {
+    bounds,
+    boxCount: keptBoxes,
+    boxGeom,
+    boxAngle,
+    boxRoofRidge,
+    polyCount: keptPolys,
+    polyRingCoords,
+    polyRingOffsets,
+    polyH,
+    polyGround,
+    absoluteBase: absBase,
+  };
+}
+
+type BoxGridWorkerOutcome =
+  | { status: 'ok'; result: PackedBoxGridSource }
+  | { status: 'cancelled' }
+  | { status: 'failed' };
+
+async function runBoxGridWorker(
+  input: PackedBoxGridInput,
+  heightfieldSnapshot: HeightfieldSnapshot,
+  isCancelled: () => boolean,
+  onRegisterCancel: (cancel: () => void) => () => void,
+): Promise<BoxGridWorkerOutcome> {
+  if (isCancelled()) return { status: 'cancelled' };
+  let worker: Worker | null = null;
+  try {
+    worker = new Worker(new URL('./building-collider.worker.ts', import.meta.url), { type: 'module' });
+  } catch {
+    return { status: 'failed' };
+  }
+
+  let terminated = false;
+  const terminateWorker = () => {
+    if (!terminated && worker) {
+      terminated = true;
+      worker.terminate();
+    }
+  };
+
+  let unregisterCancel = () => {};
+  try {
+    return await new Promise<BoxGridWorkerOutcome>((resolve) => {
+      let settled = false;
+      const settle = (outcome: BoxGridWorkerOutcome) => {
+        if (settled) return;
+        settled = true;
+        unregisterCancel();
+        unregisterCancel = () => {};
+        resolve(outcome);
+      };
+
+      unregisterCancel = onRegisterCancel(() => {
+        terminateWorker();
+        settle({ status: 'cancelled' });
+      });
+
+      worker!.onmessage = ({ data }: MessageEvent<BuildingColliderWorkerResponse>) => {
+        if (isCancelled()) {
+          settle({ status: 'cancelled' });
+          return;
+        }
+        if (data && data.ok) {
+          settle({ status: 'ok', result: data.result });
+          return;
+        }
+        settle({ status: 'failed' });
+      };
+      worker!.onerror = () => settle(isCancelled() ? { status: 'cancelled' } : { status: 'failed' });
+      worker!.onmessageerror = () => settle(isCancelled() ? { status: 'cancelled' } : { status: 'failed' });
+
+      try {
+        const req: BuildingColliderWorkerRequest = {
+          ...input,
+          heightfieldSnapshot,
+        };
+        const transfer = collectBoxGridInputTransferables(input);
+        worker!.postMessage(req, transfer);
+      } catch {
+        settle({ status: 'failed' });
+      }
+    });
+  } finally {
+    unregisterCancel();
+    terminateWorker();
+  }
+}
+
 /** Packed spatial grid source for dense city blocks (up to 300k+ boxes and 30k+ polys in ~5 MB). */
-class PackedBoxGridSource {
+class BoxGridColliderSource {
   readonly id: string;
   readonly minX: number;
   readonly minZ: number;
@@ -1064,7 +1250,7 @@ class PackedBoxGridSource {
   private readonly polyCellStart: Uint32Array;
   private readonly polyCellItems: Uint32Array;
 
-  private constructor(id: string, data: PackedBoxGridData) {
+  private constructor(id: string, data: PackedBoxGridSource) {
     this.id = id;
     this.minX = data.minX;
     this.minZ = data.minZ;
@@ -1099,6 +1285,11 @@ class PackedBoxGridSource {
     this.polyCellItems = data.polyCellItems;
   }
 
+  /** Zero-copy O(1) attachment of pre-packed CSR TypedArrays (e.g. from `building-collider.worker.ts`). */
+  static fromPacked(id: string, data: PackedBoxGridSource): BoxGridColliderSource {
+    return new BoxGridColliderSource(id, data);
+  }
+
   static createSync(
     id: string,
     bounds: Box,
@@ -1106,11 +1297,11 @@ class PackedBoxGridSource {
     polys: readonly PolyBuilding[],
     ground: (x: number, z: number) => number,
     options?: BoxGridSourceOptions,
-  ): PackedBoxGridSource {
+  ): BoxGridColliderSource {
     const gen = packBoxGridSteps(bounds, boxes, polys, ground, options);
     for (;;) {
       const step = gen.next();
-      if (step.done) return new PackedBoxGridSource(id, step.value);
+      if (step.done) return new BoxGridColliderSource(id, step.value);
     }
   }
 
@@ -1123,14 +1314,14 @@ class PackedBoxGridSource {
     options: BoxGridSourceOptions | undefined,
     yieldSlice: () => Promise<void>,
     isCancelled: () => boolean,
-  ): Promise<PackedBoxGridSource | null> {
+  ): Promise<BoxGridColliderSource | null> {
     const gen = packBoxGridSteps(bounds, boxes, polys, ground, options);
     let sliceStart = performance.now();
     try {
       for (;;) {
         if (isCancelled()) return null;
         const step = gen.next();
-        if (step.done) return new PackedBoxGridSource(id, step.value);
+        if (step.done) return new BoxGridColliderSource(id, step.value);
         if (performance.now() - sliceStart >= 5) {
           await yieldSlice();
           if (isCancelled()) return null;
@@ -1736,7 +1927,7 @@ class PrimitiveColliderSource {
   }
 }
 
-type ColliderSource = PackedBoxGridSource | PrimitiveColliderSource;
+type ColliderSource = BoxGridColliderSource | PrimitiveColliderSource;
 
 /**
  * World-wide 3D building collision registry combining dense city OBB/polygon CSR grids
@@ -1745,6 +1936,7 @@ type ColliderSource = PackedBoxGridSource | PrimitiveColliderSource;
 export class BuildingColliderWorld implements BuildingColliderQuery {
   private readonly sources = new Map<string, ColliderSource>();
   private readonly sourceGen = new Map<string, number>();
+  private readonly activeCancel = new Map<string, () => void>();
   private clearGen = 0;
   private sourceList: ColliderSource[] = [];
   private readonly scratchBest = makeEmptyContact();
@@ -1753,6 +1945,11 @@ export class BuildingColliderWorld implements BuildingColliderQuery {
   private bumpSourceGen(id: string): number {
     const next = (this.sourceGen.get(id) ?? 0) + 1;
     this.sourceGen.set(id, next);
+    const cancel = this.activeCancel.get(id);
+    if (cancel) {
+      this.activeCancel.delete(id);
+      cancel();
+    }
     return next;
   }
 
@@ -1773,7 +1970,17 @@ export class BuildingColliderWorld implements BuildingColliderQuery {
     options?: BoxGridSourceOptions,
   ): void {
     this.bumpSourceGen(id);
-    const src = PackedBoxGridSource.createSync(id, bounds, boxes, polys, ground, options);
+    const src = BoxGridColliderSource.createSync(id, bounds, boxes, polys, ground, options);
+    this.sources.set(id, src);
+    this.rebuildList();
+  }
+
+  /**
+   * Attaches a pre-built flat CSR `PackedBoxGridSource` directly in O(1) (< 0.1 ms, zero copy).
+   */
+  registerPackedBoxGridSource(id: string, packed: PackedBoxGridSource): void {
+    this.bumpSourceGen(id);
+    const src = BoxGridColliderSource.fromPacked(id, packed);
     this.sources.set(id, src);
     this.rebuildList();
   }
@@ -1795,10 +2002,87 @@ export class BuildingColliderWorld implements BuildingColliderQuery {
     const clearGen = this.clearGen;
     const gen = this.bumpSourceGen(id);
     const isCancelled = () => this.clearGen !== clearGen || this.sourceGen.get(id) !== gen;
-    const src = await PackedBoxGridSource.createAsync(id, bounds, boxes, polys, ground, options, yieldSlice, isCancelled);
+    const src = await BoxGridColliderSource.createAsync(id, bounds, boxes, polys, ground, options, yieldSlice, isCancelled);
     if (!src || isCancelled()) return;
     this.sources.set(id, src);
     this.rebuildList();
+  }
+
+  /**
+   * Off-thread Web Worker variant of `registerBoxGridSource`: cooperatively packs filtered
+   * boxes/polys in `<= 3 ms` slices on the main thread, transfers flat TypedArrays zero-copy to
+   * `building-collider.worker.ts` to build the CSR spatial grid off-thread, and attaches the
+   * result in O(1). Falls back cleanly to `registerBoxGridSourceAsync` for small sources,
+   * non-Worker environments, or worker runtime/CSP errors.
+   */
+  async registerBoxGridSourceWorkerAsync(
+    id: string,
+    bounds: Box,
+    boxes: readonly BoxBuilding[],
+    polys: readonly PolyBuilding[],
+    hf: Pick<Heightfield, 'height'> & { snapshot?: () => HeightfieldSnapshot },
+    options?: BoxGridSourceOptions,
+    yieldSlice?: () => Promise<void>,
+  ): Promise<void> {
+    const resolvedYield = yieldSlice ?? (() => yieldFrameWork(3));
+    if (
+      typeof Worker !== 'function' ||
+      typeof hf.snapshot !== 'function' ||
+      boxes.length + polys.length < WORKER_MIN_BUILDINGS
+    ) {
+      return this.registerBoxGridSourceAsync(
+        id,
+        bounds,
+        boxes,
+        polys,
+        (x, z) => hf.height(x, z),
+        options,
+        resolvedYield,
+      );
+    }
+
+    const clearGen = this.clearGen;
+    const gen = this.bumpSourceGen(id);
+    const isCancelled = () => this.clearGen !== clearGen || this.sourceGen.get(id) !== gen;
+
+    const packedInput = await packBoxGridInputCooperative(
+      bounds,
+      boxes,
+      polys,
+      options,
+      resolvedYield,
+      isCancelled,
+    );
+    if (!packedInput || isCancelled()) return;
+
+    const outcome = await runBoxGridWorker(
+      packedInput,
+      hf.snapshot(),
+      isCancelled,
+      (cancel) => {
+        this.activeCancel.set(id, cancel);
+        return () => {
+          if (this.activeCancel.get(id) === cancel) this.activeCancel.delete(id);
+        };
+      },
+    );
+
+    if (outcome.status === 'cancelled' || isCancelled()) return;
+    if (outcome.status === 'ok') {
+      this.registerPackedBoxGridSource(id, outcome.result);
+      return;
+    }
+
+    // Worker construction / CSP / runtime failure: fall back seamlessly to cooperative main-thread build.
+    await this.registerBoxGridSourceAsync(
+      id,
+      bounds,
+      boxes,
+      polys,
+      (x, z) => hf.height(x, z),
+      options,
+      resolvedYield,
+    );
   }
 
   registerPrimitiveSource(id: string, primitives: readonly ColliderPrimitive[]): void {
@@ -1824,6 +2108,11 @@ export class BuildingColliderWorld implements BuildingColliderQuery {
     this.sourceGen.clear();
     this.sources.clear();
     this.sourceList = [];
+    if (this.activeCancel.size > 0) {
+      const cancels = Array.from(this.activeCancel.values());
+      this.activeCancel.clear();
+      for (const cancel of cancels) cancel();
+    }
   }
 
   resolveSphere(pos: Vec3Like, radius: number, opts?: SphereCollisionOptions): SphereCollisionResult {
