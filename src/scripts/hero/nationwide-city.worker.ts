@@ -4,9 +4,10 @@
  *
  * - Fetches `https://cyberjapandata.gsi.go.jp/xyz/experimental_bvmap/{z}/{x}/{y}.pbf`
  *   with `AbortController` cancellation.
- * - Caches raw PBF blobs and HTTP 404 empty/ocean tiles in an LRU cache so empty tiles
- *   never refetch.
- * - Transfers compiled Float32Array / Uint32Array buffers zero-copy back to main thread.
+ * - Caches raw PBF blobs and HTTP 404 empty/ocean tiles in a configurable LRU cache
+ *   so empty tiles never refetch and `{ type: 'trim' }` frees memory on return to Kyoto.
+ * - Packs indices directly into Uint16Array when vertexCount <= 65535 and transfers
+ *   compiled typed-array buffers zero-copy back to the main thread.
  */
 
 import {
@@ -22,7 +23,7 @@ import {
   type SkylineTower,
 } from './nationwide-city-math.ts';
 
-const MAX_BLOB_CACHE_ENTRIES = 256;
+const DEFAULT_MAX_BLOB_CACHE_ENTRIES = 256;
 
 export type NationwideCityWorkerRequest =
   | {
@@ -31,6 +32,7 @@ export type NationwideCityWorkerRequest =
       towers?: SkylineTower[];
       exclusionCircles?: ExclusionCircle[];
       exclusionObbs?: ExclusionObb[];
+      maxBlobCacheEntries?: number;
     }
   | {
       type: 'compile';
@@ -45,6 +47,10 @@ export type NationwideCityWorkerRequest =
   | {
       type: 'cancel';
       id: number;
+    }
+  | {
+      type: 'trim';
+      keepEntries?: number;
     };
 
 export type NationwideCityWorkerResponse =
@@ -80,9 +86,23 @@ const scope: WorkerScopeLike | null =
 let cachedCbds: SkylineCbd[] = [];
 let cachedTowers: SkylineTower[] = [];
 let cachedIsExcluded: ((wx: number, wz: number) => boolean) | null = null;
+let maxBlobCacheEntries = DEFAULT_MAX_BLOB_CACHE_ENTRIES;
 /** LRU cache: key `z/x/y` -> raw PBF bytes, or `null` for cached HTTP 404/204 ocean/empty tile. */
 const blobCache = new Map<string, Uint8Array | null>();
 const inFlight = new Map<number, AbortController>();
+
+function trimBlobCache(limit: number): void {
+  const safeLimit = Math.max(0, Math.floor(limit));
+  if (safeLimit === 0) {
+    blobCache.clear();
+    return;
+  }
+  while (blobCache.size > safeLimit) {
+    const oldest = blobCache.keys().next().value;
+    if (oldest !== undefined) blobCache.delete(oldest);
+    else break;
+  }
+}
 
 function lruGet(key: string): Uint8Array | null | undefined {
   if (!blobCache.has(key)) return undefined;
@@ -95,11 +115,7 @@ function lruGet(key: string): Uint8Array | null | undefined {
 function lruSet(key: string, val: Uint8Array | null): void {
   if (blobCache.has(key)) blobCache.delete(key);
   blobCache.set(key, val);
-  while (blobCache.size > MAX_BLOB_CACHE_ENTRIES) {
-    const oldest = blobCache.keys().next().value;
-    if (oldest !== undefined) blobCache.delete(oldest);
-    else break;
-  }
+  trimBlobCache(maxBlobCacheEntries);
 }
 
 async function maybeInflate(bytes: Uint8Array): Promise<Uint8Array> {
@@ -166,7 +182,10 @@ async function handleCompile(req: Extract<NationwideCityWorkerRequest, { type: '
       return;
     }
 
-    const empty = compiled.buildingCount === 0 && compiled.ribbons.triangleCount === 0;
+    const empty =
+      compiled.buildingCount === 0 &&
+      compiled.ribbons.triangleCount === 0 &&
+      compiled.water.triangleCount === 0;
     if (empty) {
       scope?.postMessage({ type: 'result', id, x, y, zoom, empty: true, tile: null });
       return;
@@ -199,6 +218,10 @@ if (scope) {
     if (data.type === 'init') {
       cachedCbds = Array.isArray(data.cbds) ? data.cbds : [];
       cachedTowers = Array.isArray(data.towers) ? data.towers : [];
+      if (typeof data.maxBlobCacheEntries === 'number' && Number.isFinite(data.maxBlobCacheEntries)) {
+        maxBlobCacheEntries = Math.max(16, Math.min(512, Math.round(data.maxBlobCacheEntries)));
+        trimBlobCache(maxBlobCacheEntries);
+      }
       if (data.exclusionCircles !== undefined || data.exclusionObbs !== undefined) {
         const circles = Array.isArray(data.exclusionCircles) ? data.exclusionCircles : [];
         const obbs = Array.isArray(data.exclusionObbs) ? data.exclusionObbs : [];
@@ -207,6 +230,10 @@ if (scope) {
             ? createExclusionMatcher(circles, obbs)
             : null;
       }
+      return;
+    }
+    if (data.type === 'trim') {
+      trimBlobCache(typeof data.keepEntries === 'number' ? data.keepEntries : 0);
       return;
     }
     if (data.type === 'cancel') {

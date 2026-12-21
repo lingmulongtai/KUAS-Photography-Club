@@ -21,7 +21,13 @@ import {
   worldToTileXY,
 } from '../src/scripts/hero/nationwide-city-math.ts';
 import { NATIONWIDE_LANDMARK_SPECS } from '../src/scripts/hero/nationwide-landmarks.ts';
-import { createNationwideCity } from '../src/scripts/hero/nationwide-city.ts';
+import { createNationwideCity, sampleUrbanDensity } from '../src/scripts/hero/nationwide-city.ts';
+import {
+  HARBOR_LANES,
+  NATIONWIDE_PARK_ZONES,
+  SHINKANSEN_CORRIDORS,
+  createNationwideLiving,
+} from '../src/scripts/hero/nationwide-living.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -919,5 +925,500 @@ test('createNationwideCity re-seats skyline batch and resident z16 tile Y + coll
     soloCity.dispose();
     globalThis.fetch = origFetch;
     globalThis.Worker = origWorker;
+  }
+});
+
+test('skyline-cores.json and buildSkylineBatchMesh emit iconic arch silhouettes (twin, spire, sail, crown) with Uint16 indices', () => {
+  const { towers } = JSON.parse(fs.readFileSync(SKYLINE_JSON_PATH, 'utf8'));
+  const byId = new Map(towers.map((t) => [t.id, t]));
+
+  assert.equal(byId.get('tokyo-metro-gov-1')?.arch, 'twin');
+  assert.equal(byId.get('ntt-docomo-yoyogi')?.arch, 'spire');
+  assert.equal(byId.get('yokohama-grand-intercon')?.arch, 'sail');
+  assert.equal(byId.get('roppongi-hills-mori')?.arch, 'crown');
+
+  const tmGov = byId.get('tokyo-metro-gov-1');
+  const docomo = byId.get('ntt-docomo-yoyogi');
+  const intercon = byId.get('yokohama-grand-intercon');
+  const roppongi = byId.get('roppongi-hills-mori');
+  const boxTower = { ...roppongi, id: 'plain-box', arch: 'box' };
+
+  const lpTwin = toLocal(tmGov.lat, tmGov.lon);
+  const twinBatch = buildSkylineBatchMesh([tmGov], lpTwin.x, lpTwin.z, () => 20);
+  // Twin towers emit 2 separate beacons (one on each twin peak) and more geometry than a plain box
+  assert.equal(twinBatch.beaconPositions.length, 6, 'Twin tower must emit 2 rooftop aviation beacons');
+  assert.ok(twinBatch.mesh.indices instanceof Uint16Array, 'Small skyline batch should pack Uint16Array directly');
+
+  const lpSpire = toLocal(docomo.lat, docomo.lon);
+  const spireBatch = buildSkylineBatchMesh([docomo], lpSpire.x, lpSpire.z, () => 20);
+  let spireMaxY = -Infinity;
+  for (let i = 1; i < spireBatch.mesh.positions.length; i += 3) {
+    if (spireBatch.mesh.positions[i] > spireMaxY) spireMaxY = spireBatch.mesh.positions[i];
+  }
+  assert.ok(
+    spireMaxY > 20 + docomo.h + 10,
+    `Spire tower should extend antenna mast above nominal h (${20 + docomo.h}), got maxY=${spireMaxY}`,
+  );
+
+  const lpSail = toLocal(intercon.lat, intercon.lon);
+  const sailBatch = buildSkylineBatchMesh([intercon], lpSail.x, lpSail.z, () => 5);
+  assert.ok(sailBatch.mesh.triangleCount >= 40, 'Sail tower must emit multi-slice curved voxel geometry');
+
+  const lpCrown = toLocal(roppongi.lat, roppongi.lon);
+  const crownBatch = buildSkylineBatchMesh([roppongi], lpCrown.x, lpCrown.z, () => 15);
+  const boxBatch = buildSkylineBatchMesh([boxTower], lpCrown.x, lpCrown.z, () => 15);
+  assert.ok(
+    crownBatch.mesh.triangleCount > boxBatch.mesh.triangleCount,
+    'Crown silhouette should have richer waist+crown geometry than plain box',
+  );
+});
+
+test('compileMvtVoxelTile parses waterarea / WA urban rivers into upward CCW Uint16 meshes and mounts river-only tiles', async () => {
+  const { cbds } = JSON.parse(fs.readFileSync(SKYLINE_JSON_PATH, 'utf8'));
+  const skylineRaw = fs.readFileSync(SKYLINE_JSON_PATH, 'utf8');
+  const lpSkytree = toLocal(35.710063, 139.8107);
+  const { x: tx, y: ty } = worldToTileXY(lpSkytree.x, lpSkytree.z, 16);
+
+  // Synthetic Sumida River tile with `waterarea` polygon (including an island hole + tile-straddling edge)
+  const riverPbf = encodeSyntheticMvt([
+    {
+      name: 'waterarea',
+      extent: 4096,
+      features: [
+        {
+          type: 3,
+          properties: { ftCode: 5001 },
+          geometry: [
+            // Outer polygon extending slightly outside [0, 4096] to test Sutherland-Hodgman tile clip
+            [[-100, 1200], [4200, 1200], [4200, 2900], [-100, 2900]],
+            // Counter-wound island hole inside the river
+            [[1800, 1800], [1800, 2200], [2300, 2200], [2300, 1800]],
+          ],
+        },
+      ],
+    },
+  ]);
+
+  const elevGrid = makeSlopedElevations(8, 4, 2, 3);
+  const compiled = compileMvtVoxelTile(riverPbf, tx, ty, 16, elevGrid, cbds);
+  assert.equal(compiled.buildingCount, 0);
+  assert.ok(compiled.water.triangleCount >= 4, `Expected triangulated urban river mesh, got ${compiled.water.triangleCount} tris`);
+  assert.ok(compiled.water.indices instanceof Uint16Array, 'Urban river indices should pack into Uint16Array');
+
+  // Verify every river triangle has strictly +Y upward CCW winding and hugs local terrain
+  const { positions, indices, triangleCount } = compiled.water;
+  for (let t = 0; t < triangleCount; t++) {
+    const i0 = indices[t * 3] * 3;
+    const i1 = indices[t * 3 + 1] * 3;
+    const i2 = indices[t * 3 + 2] * 3;
+    const e1x = positions[i1] - positions[i0];
+    const e1z = positions[i1 + 2] - positions[i0 + 2];
+    const e2x = positions[i2] - positions[i0];
+    const e2z = positions[i2 + 2] - positions[i0 + 2];
+    const crossY = e1z * e2x - e1x * e2z;
+    assert.ok(crossY > 0, `River triangle ${t} must face +Y upward, got crossY=${crossY}`);
+    assert.ok(positions[i0 + 1] >= 4 && positions[i0 + 1] <= 10, `River elevation out of range: ${positions[i0 + 1]}`);
+  }
+
+  // Also test optimal_bvmap `WA` layer alias
+  const waPbf = encodeSyntheticMvt([
+    {
+      name: 'WA',
+      extent: 4096,
+      features: [
+        {
+          type: 3,
+          properties: { vt_code: 5001 },
+          geometry: [[[600, 600], [3400, 600], [3400, 1800], [600, 1800]]],
+        },
+      ],
+    },
+  ]);
+  const compiledWa = compileMvtVoxelTile(waPbf, tx, ty, 16, elevGrid, cbds);
+  assert.ok(compiledWa.water.triangleCount >= 2, 'WA optimal_bvmap layer must produce river triangles');
+
+  // Verify river-only tile mounts cleanly in createNationwideCity (not dropped as empty!)
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.includes('skyline-cores.json')) return new Response(skylineRaw, { status: 200 });
+    if (s.endsWith(`/16/${tx}/${ty}.pbf`)) return new Response(riverPbf, { status: 200 });
+    return new Response(null, { status: 404 });
+  };
+  const city = createNationwideCity(createEnv());
+  try {
+    await city.preloadArea(lpSkytree.x, lpSkytree.z, 1500, () => 5);
+    assert.equal(city.getStats().residentCityTiles, 1, 'River-only tile must mount instead of being treated as empty');
+    const waterObj = city.group.getObjectByName('nationwide-tile-water');
+    assert.ok(waterObj, 'Mounted river tile must contain nationwide-tile-water mesh');
+  } finally {
+    city.dispose();
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('regional latitude roof palettes differentiate Okinawa (white concrete + terracotta), Hokkaido (colorful steep metal), and Honshu (dark kawara)', () => {
+  const { cbds } = JSON.parse(fs.readFileSync(SKYLINE_JSON_PATH, 'utf8'));
+
+  // Create a 4x4 grid of 16 ordinary 3101 houses so stochastic shares (e.g. Okinawa ~22% terracotta) always appear
+  const houseFeatures = [];
+  for (let r = 0; r < 4; r++) {
+    for (let c = 0; c < 4; c++) {
+      const u0 = 400 + c * 850;
+      const v0 = 400 + r * 850;
+      houseFeatures.push({
+        type: 3,
+        properties: { ftCode: 3101 },
+        geometry: [[[u0, v0], [u0 + 260, v0], [u0 + 260, v0 + 220], [u0, v0 + 220]]],
+      });
+    }
+  }
+  const pbf = encodeSyntheticMvt([{ name: 'building', extent: 4096, features: houseFeatures }]);
+  const elev = makeSlopedElevations(4, 15, 0, 0);
+
+  const compileAt = (lat, lon) => {
+    const lp = toLocal(lat, lon);
+    const { x, y } = worldToTileXY(lp.x, lp.z, 16);
+    return compileMvtVoxelTile(pbf, x, y, 16, elev, cbds);
+  };
+
+  const inspectRoofs = (tile) => {
+    const { colors, meta, vertexCount } = tile.buildings;
+    let flatBrightCount = 0;
+    let terracottaCount = 0;
+    let colorfulChromaCount = 0;
+    let darkRoofCount = 0;
+    let totalRoofVerts = 0;
+    for (let i = 0; i < vertexCount; i++) {
+      const mw = meta[i * 4 + 3];
+      if (mw >= -0.5) continue; // skip walls
+      totalRoofVerts++;
+      const r = colors[i * 3];
+      const g = colors[i * 3 + 1];
+      const b = colors[i * 3 + 2];
+      const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+      if (mw < -1.5 && mw > -2.5 && luma > 0.45) flatBrightCount++;
+      if (mw > -1.5 && r > 0.30 && r > g * 2.0) terracottaCount++;
+      if (mw > -1.5 && chroma > 0.08) colorfulChromaCount++;
+      if (mw > -1.5 && luma < 0.12) darkRoofCount++;
+    }
+    return { flatBrightCount, terracottaCount, colorfulChromaCount, darkRoofCount, totalRoofVerts };
+  };
+
+  const okinawa = inspectRoofs(compileAt(26.22, 127.69));
+  const hokkaido = inspectRoofs(compileAt(43.06, 141.35));
+  const honshu = inspectRoofs(compileAt(35.69, 139.69));
+
+  assert.ok(okinawa.flatBrightCount > 0, 'Okinawa 3101 houses must feature bright white concrete flat roofs');
+  assert.ok(okinawa.terracottaCount > 0, 'Okinawa 3101 houses should include occasional terracotta red Ryukyu tiles');
+  assert.ok(
+    hokkaido.colorfulChromaCount > hokkaido.totalRoofVerts * 0.4,
+    `Hokkaido 3101 houses must feature colorful steep metal roofs (${hokkaido.colorfulChromaCount}/${hokkaido.totalRoofVerts})`,
+  );
+  assert.ok(
+    honshu.darkRoofCount > honshu.totalRoofVerts * 0.85,
+    `Honshu 3101 houses must retain authentic dark kawara/slate roofs (${honshu.darkRoofCount}/${honshu.totalRoofVerts})`,
+  );
+});
+
+test('ribbons separate road vs rail kinds, emit elevated viaduct fascia + piers, and extract major roadPaths', () => {
+  const { cbds } = JSON.parse(fs.readFileSync(SKYLINE_JSON_PATH, 'utf8'));
+  const lp = toLocal(35.6896, 139.6917);
+  const { x: tx, y: ty } = worldToTileXY(lp.x, lp.z, 16);
+
+  const pbf = encodeSyntheticMvt([
+    {
+      name: 'road',
+      extent: 4096,
+      features: [
+        // Elevated expressway viaduct (motorway=1, ftCode=2703 bridge, width=22 m)
+        { type: 2, properties: { ftCode: 2703, rnkWidth: 4, motorway: 1, lvOrder: 1 }, geometry: [[[200, 1200], [3800, 1200]]] },
+        // Ground arterial road (width=15 m)
+        { type: 2, properties: { ftCode: 2701, rnkWidth: 3 }, geometry: [[[200, 2200], [3800, 2200]]] },
+        // Narrow alley (width=2.8 m -> must NOT enter roadPaths)
+        { type: 2, properties: { ftCode: 2701, rnkWidth: 0 }, geometry: [[[200, 3200], [3800, 3200]]] },
+      ],
+    },
+    {
+      name: 'railway',
+      extent: 4096,
+      features: [
+        // Elevated Shinkansen viaduct (railState=1)
+        { type: 2, properties: { ftCode: 2801, railState: 1, snglDbl: 2 }, geometry: [[[1600, 200], [1600, 3800]]] },
+      ],
+    },
+  ]);
+
+  const elev = makeSlopedElevations(8, 20, 0, 0);
+  const compiled = compileMvtVoxelTile(pbf, tx, ty, 16, elev, cbds);
+
+  assert.ok(compiled.ribbons.indices instanceof Uint16Array, 'Ribbon indices should pack directly into Uint16Array');
+  assert.equal(compiled.ribbons.kinds.length, compiled.ribbons.vertexCount);
+
+  let roadVerts = 0;
+  let railVerts = 0;
+  let viaductVerts = 0;
+  let sideNormals = 0;
+  let minY = Infinity;
+  for (let i = 0; i < compiled.ribbons.vertexCount; i++) {
+    const k = compiled.ribbons.kinds[i];
+    if (k === 0) roadVerts++;
+    else if (k === 1) railVerts++;
+    else if (k === 2) viaductVerts++;
+    if (Math.abs(compiled.ribbons.normals[i * 3 + 1]) < 0.1) sideNormals++;
+    const y = compiled.ribbons.positions[i * 3 + 1];
+    if (y < minY) minY = y;
+  }
+
+  assert.ok(roadVerts > 0, 'Must emit kind=0 road deck vertices');
+  assert.ok(railVerts > 0, 'Must emit kind=1 railway vertices (no road streetlights)');
+  assert.ok(viaductVerts > 0 && sideNormals > 0, 'Elevated viaducts must emit kind=2 side fascia & support piers');
+  assert.ok(minY < 19.0, `Viaduct piers must anchor below terrain (20 m), got minY=${minY}`);
+
+  // Major road polylines extracted for nationwide-living.ts (motorway + arterial only, excluding narrow alley)
+  assert.equal(compiled.roadPaths.pathCount, 2, `Expected 2 major road paths, got ${compiled.roadPaths.pathCount}`);
+  assert.ok(compiled.roadPaths.points.length >= 12);
+  assert.equal(compiled.roadPaths.spans.length, compiled.roadPaths.pathCount * 4);
+});
+
+test('createNationwideCity enforces frame-capped upload queue, Tier 0-1 worker cap, detailEye centering, sampleUrbanDensity, trimCaches, and prepareShaders', async () => {
+  const skylineRaw = fs.readFileSync(SKYLINE_JSON_PATH, 'utf8');
+  const lpSkytree = toLocal(35.710063, 139.8107);
+  const skyTile = worldToTileXY(lpSkytree.x, lpSkytree.z, 16);
+
+  const syntheticPbf = encodeSyntheticMvt([
+    {
+      name: 'building',
+      extent: 4096,
+      features: [
+        { type: 3, properties: { ftCode: 3102 }, geometry: [[[1600, 1600], [2300, 1600], [2300, 2300], [1600, 2300]]] },
+      ],
+    },
+    {
+      name: 'road',
+      extent: 4096,
+      features: [
+        { type: 2, properties: { ftCode: 2701, rnkWidth: 3 }, geometry: [[[300, 2000], [3700, 2000]]] },
+      ],
+    },
+  ]);
+
+  const { cbds } = JSON.parse(skylineRaw);
+  const workerInstances = [];
+  const postedTrimMsgs = [];
+  const postedInitMsgs = [];
+  const origFetch = globalThis.fetch;
+  const origWorker = globalThis.Worker;
+
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('skyline-cores.json')) return new Response(skylineRaw, { status: 200 });
+    return new Response(null, { status: 404 });
+  };
+
+  // Mock worker that compiles syntheticPbf synchronously via queueMicrotask
+  globalThis.Worker = class MockCityWorker {
+    constructor() {
+      this.onmessage = null;
+      this.onerror = null;
+      workerInstances.push(this);
+    }
+    postMessage(msg) {
+      if (msg?.type === 'init') postedInitMsgs.push(msg);
+      if (msg?.type === 'trim') postedTrimMsgs.push(msg);
+      if (msg?.type === 'compile') {
+        const compiled = compileMvtVoxelTile(
+          syntheticPbf,
+          msg.x,
+          msg.y,
+          msg.zoom,
+          { n: msg.gridN, samples: msg.elevations },
+          cbds,
+        );
+        queueMicrotask(() => {
+          this.onmessage?.({
+            data: { type: 'result', id: msg.id, x: msg.x, y: msg.y, zoom: msg.zoom, empty: false, tile: compiled },
+          });
+        });
+      }
+    }
+    terminate() {}
+  };
+
+  const city = createNationwideCity(createEnv());
+  try {
+    // 1. Tier 0 mobile scenario: camera is 1,500 m south of Skytree (outside Tier 0's ~980 m radius!),
+    //    while detailEye points directly at Tokyo Skytree!
+    const camWx = lpSkytree.x;
+    const camWz = lpSkytree.z + 1500;
+    const origin = { ox: camWx, oz: camWz, sx: 1, sy: 1 };
+    const tier0Budget = { tier: 0, maxCityTiles: 12, maxConcurrentIdle: 3, maxUploadsPerFrame: 1 };
+
+    // Frame 1: dispatches up to 3 concurrent tiles centered on detailEye (Skytree!)
+    city.update(camWx, 180, camWz, 0, -1, origin, tier0Budget, () => 6, false, lpSkytree.x, lpSkytree.z);
+    // Let microtasks deliver all 3 compiled tiles simultaneously
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Verify Tier 0 capped worker pool to 1 worker and configured compact blob cache limit (<= 64)
+    assert.equal(workerInstances.length, 1, `Tier 0 must cap worker pool to 1 worker, got ${workerInstances.length}`);
+    assert.ok(
+      postedInitMsgs.some((m) => typeof m.maxBlobCacheEntries === 'number' && m.maxBlobCacheEntries <= 64),
+      'Tier 0 must configure compact worker blob cache limit <= 64',
+    );
+    assert.ok(
+      postedInitMsgs.some((m) => Array.isArray(m.exclusionCircles) && m.exclusionCircles.length > NATIONWIDE_LANDMARK_SPECS.length),
+      'Worker init must propagate secondary landmark exclusionPoints circles (Rainbow Bridge / Fuji TV / Itsukushima Shrine)',
+    );
+
+    // Frame 2: Skyline rebuild happens after skyline-cores.json resolves OR first upload mounts;
+    // verify resident tiles grow by AT MOST 1 per frame (frame-capped upload queue)!
+    let prevResident = city.getStats().residentCityTiles;
+    for (let f = 0; f < 5; f++) {
+      city.update(camWx, 180, camWz, 0, -1, origin, tier0Budget, () => 6, false, lpSkytree.x, lpSkytree.z);
+      await new Promise((r) => setTimeout(r, 5));
+      const nowResident = city.getStats().residentCityTiles;
+      assert.ok(
+        nowResident - prevResident <= 1,
+        `Tier 0 upload queue must commit <= 1 tile/frame (jumped ${prevResident} -> ${nowResident})`,
+      );
+      prevResident = nowResident;
+    }
+
+    assert.ok(prevResident >= 2, `Expected tiles mounted around Skytree detailEye, got ${prevResident}`);
+    // Verify Skytree's exact z16 tile was loaded even though camera was 1.5 km away!
+    const loadedSkytreeTile = city.group.getObjectByName(`nationwide-tile-16/${skyTile.x}/${skyTile.y}`);
+    assert.ok(loadedSkytreeTile, 'Tier 0 mobile detailEye must load Skytree tile even when camera is 1.5 km away');
+
+    // Verify getLoadedRoadPaths() returns extracted arterial polylines
+    const roadPaths = city.getLoadedRoadPaths();
+    assert.ok(roadPaths.length >= 1 && roadPaths[0].pathCount >= 1, 'getLoadedRoadPaths must expose mounted MVT road polylines');
+
+    // Verify sampleUrbanDensity(wx, wz) returns high density in Shinjuku CBD and ~0 in remote ocean
+    const lpShinjuku = toLocal(35.6896, 139.6917);
+    const lpPacific = toLocal(31.0, 145.0);
+    const dShinjuku = city.sampleUrbanDensity(lpShinjuku.x, lpShinjuku.z);
+    const dModule = sampleUrbanDensity(lpShinjuku.x, lpShinjuku.z);
+    const dOcean = city.sampleUrbanDensity(lpPacific.x, lpPacific.z);
+    assert.ok(dShinjuku > 0.7 && dShinjuku <= 1.0, `Expected high Shinjuku CBD density (>0.7), got ${dShinjuku}`);
+    assert.equal(dShinjuku, dModule, 'Named sampleUrbanDensity export should match active controller');
+    assert.equal(dOcean, 0, `Expected 0 density in open ocean, got ${dOcean}`);
+
+    // Verify prepareShaders calls renderer.compile cleanly
+    let compiledCalls = 0;
+    const mockRenderer = { compile: () => { compiledCalls++; } };
+    city.prepareShaders(mockRenderer, {});
+    assert.equal(compiledCalls, 1, 'prepareShaders must invoke renderer.compile');
+
+    // Verify trimCaches sends { type: 'trim' } to worker
+    city.trimCaches();
+    assert.ok(postedTrimMsgs.length >= 1 && postedTrimMsgs[0].type === 'trim', 'trimCaches must post { type: "trim" } to worker');
+  } finally {
+    city.dispose();
+    globalThis.fetch = origFetch;
+    globalThis.Worker = origWorker;
+  }
+});
+
+test('createNationwideLiving renders traffic, Shinkansen, ships, and park trees within 4 draw calls, re-seats on DEM, scales by tier, and shuts down in Kansai', () => {
+  assert.ok(SHINKANSEN_CORRIDORS.length >= 7, 'Should include Tokaido, Sanyo, Kyushu, and Tohoku Shinkansen corridors');
+  assert.ok(HARBOR_LANES.length >= 10, 'Should include Tokyo Bay, Yokohama, Miyajima, Hakata, and Hakodate lanes');
+  assert.ok(NATIONWIDE_PARK_ZONES.length >= 12, 'Should include major nationwide parks & foothills');
+
+  const env = createEnv();
+  let demElevation = 12;
+  const dynamicGround = () => demElevation;
+  const mockRoadTiles = [];
+
+  const living = createNationwideLiving(env, dynamicGround, () => mockRoadTiles);
+  try {
+    // 1. Inside Kansai: completely inactive (0 draw calls, invisible)
+    living.update(0.016, 0, 0, 3, true);
+    assert.equal(living.group.visible, false);
+    assert.deepEqual(living.getStats(), {
+      trafficLights: 0,
+      shinkansenCars: 0,
+      ships: 0,
+      trees: 0,
+      activeDrawCalls: 0,
+    });
+
+    // 2. Tokyo Bay / Rainbow Bridge: all 4 living systems active within <= 4 draw calls!
+    const lpRainbow = toLocal(35.6366, 139.7631);
+    const originTokyo = { ox: lpRainbow.x, oz: lpRainbow.z, sx: 1, sy: 1 };
+    living.update(0.016, lpRainbow.x, lpRainbow.z, 3, false, originTokyo);
+    const tokyoTier3 = living.getStats();
+    assert.equal(living.group.visible, true);
+    assert.ok(tokyoTier3.activeDrawCalls >= 3 && tokyoTier3.activeDrawCalls <= 4, `Expected 3-4 draw calls in Tokyo Bay, got ${tokyoTier3.activeDrawCalls}`);
+    assert.ok(tokyoTier3.trafficLights > 0, 'Guaranteed Rainbow Bridge deck traffic must run even before MVT arrives');
+    assert.ok(tokyoTier3.shinkansenCars > 0, 'Tokyo/Tohoku Shinkansen corridors must activate within 35 km');
+    assert.ok(tokyoTier3.ships > 0, 'Tokyo Bay ferries & ships must activate within 35 km');
+    assert.ok(tokyoTier3.trees > 0, 'Tokyo parks must populate nearby 3D trees');
+
+    // Tier 0 scaling reduces density cleanly
+    living.update(0.016, lpRainbow.x, lpRainbow.z, 0, false, originTokyo);
+    const tokyoTier0 = living.getStats();
+    assert.ok(tokyoTier0.trees < tokyoTier3.trees, `Tier 0 tree count (${tokyoTier0.trees}) must be lower than Tier 3 (${tokyoTier3.trees})`);
+    assert.ok(tokyoTier0.ships <= tokyoTier3.ships, 'Tier 0 ship count must not exceed Tier 3');
+
+    // Live MVT road path ingestion lifts traffic count cleanly
+    mockRoadTiles.push({
+      key: '16/58214/25812',
+      centerWx: lpRainbow.x,
+      centerWz: lpRainbow.z,
+      yOffset: 0,
+      points: new Float32Array([-200, 14, 0, 0, 14, 0, 200, 14, 0]),
+      spans: new Float32Array([0, 3, 18, 1]),
+      pathCount: 1,
+    });
+    living.update(0.5, lpRainbow.x, lpRainbow.z, 3, false, originTokyo);
+    assert.ok(living.getStats().trafficLights >= tokyoTier3.trafficLights);
+
+    // 3. Dynamic DEM re-seating of park trees (12 m -> 57 m)
+    const treeMesh = living.group.getObjectByName('nationwide-living-trees');
+    assert.ok(treeMesh, 'Must expose nationwide-living-trees mesh');
+    const posAttr = treeMesh.geometry.getAttribute('iPos');
+    const treeYBefore = posAttr.getY(0);
+    demElevation = 57;
+    living.update(0.016, lpRainbow.x, lpRainbow.z, 3, false, originTokyo);
+    const treeYAfter = posAttr.getY(0);
+    assert.ok(
+      Math.abs((treeYAfter - treeYBefore) - 45) < 0.2,
+      `Park trees must re-seat +45 m when DEM sharpens (before=${treeYBefore}, after=${treeYAfter})`,
+    );
+
+    // 4. Miyajima Ferry Channel: ferries + Hiroshima Sanyo Shinkansen + Mt. Misen park trees!
+    const lpMiyajima = toLocal(34.303, 132.318);
+    living.update(0.016, lpMiyajima.x, lpMiyajima.z, 2, false, { ox: lpMiyajima.x, oz: lpMiyajima.z, sx: 1, sy: 1 });
+    const miyaStats = living.getStats();
+    assert.ok(miyaStats.ships > 0, 'Miyajima Ferry Channel must mount ferries');
+    assert.ok(miyaStats.shinkansenCars > 0, 'Hiroshima Sanyo Shinkansen must activate near Miyajima');
+    assert.ok(miyaStats.trees > 0, 'Mt. Misen / Momijidani park trees must activate at Miyajima');
+
+    // 5. Okinawa Shuri hills: Okinawa palm trees active, zero Shinkansen!
+    const lpShuri = toLocal(26.217, 127.719);
+    living.update(0.016, lpShuri.x, lpShuri.z, 2, false, { ox: lpShuri.x, oz: lpShuri.z, sx: 1, sy: 1 });
+    const okiStats = living.getStats();
+    assert.equal(okiStats.shinkansenCars, 0, 'Okinawa has no Shinkansen corridors');
+    assert.ok(okiStats.trees > 0, 'Shuri Castle hills must mount Okinawa palm trees');
+
+    // 6. Sapporo: Hokkaido conifer trees active, zero Tokyo ships/trains!
+    const lpSapporo = toLocal(43.061, 141.354);
+    living.update(0.016, lpSapporo.x, lpSapporo.z, 2, false, { ox: lpSapporo.x, oz: lpSapporo.z, sx: 1, sy: 1 });
+    const sapStats = living.getStats();
+    assert.equal(sapStats.shinkansenCars, 0, 'Sapporo is outside Tohoku/Tokaido 35 km radius');
+    assert.equal(sapStats.ships, 0, 'Sapporo is outside Hakodate 35 km radius');
+    assert.ok(sapStats.trees > 0, 'Odori & Maruyama Hokkaido conifer trees must activate in Sapporo');
+
+    // 7. Return to Kansai: cleanly disables all draw calls
+    living.update(0.016, 0, 0, 2, true);
+    assert.equal(living.group.visible, false);
+    assert.equal(living.getStats().activeDrawCalls, 0);
+
+    // 8. prepareShaders compiles all 4 living materials cleanly
+    let compileCount = 0;
+    living.prepareShaders({ compile: () => { compileCount++; } }, {});
+    assert.equal(compileCount, 1);
+  } finally {
+    living.dispose();
   }
 });

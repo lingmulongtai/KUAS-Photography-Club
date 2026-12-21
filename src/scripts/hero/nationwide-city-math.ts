@@ -6,6 +6,7 @@
  */
 
 import { VectorTile, classifyRings, type VectorTileFeature } from '@mapbox/vector-tile';
+import earcut from 'earcut';
 import Pbf from 'pbf';
 import {
   M_PER_DEG_LAT,
@@ -31,6 +32,7 @@ export interface SkylineCbd {
 }
 
 export type SkylineTowerStyle = 'glass' | 'stone' | 'dark' | 'residential';
+export type SkylineTowerArch = 'box' | 'setback' | 'twin' | 'spire' | 'sail' | 'crown';
 
 export interface SkylineTower {
   id: string;
@@ -42,6 +44,7 @@ export interface SkylineTower {
   yaw: number;
   style: SkylineTowerStyle;
   beacon?: boolean;
+  arch?: SkylineTowerArch;
 }
 
 export interface SkylineCoresData {
@@ -72,7 +75,7 @@ export interface CompiledMvtVoxelMesh {
    *  - `w < -2.5`: rooftop mechanical penthouse / AC equipment
    */
   meta: Float32Array;
-  indices: Uint32Array;
+  indices: Uint16Array | Uint32Array;
   vertexCount: number;
   triangleCount: number;
 }
@@ -81,9 +84,27 @@ export interface CompiledMvtRibbonMesh {
   positions: Float32Array;
   normals: Float32Array;
   colors: Float32Array;
-  indices: Uint32Array;
+  /** Per-vertex ribbon kind: `0` = road top deck, `1` = railway track, `2` = concrete viaduct fascia/pier. */
+  kinds: Float32Array;
+  indices: Uint16Array | Uint32Array;
   vertexCount: number;
   triangleCount: number;
+}
+
+export interface CompiledMvtWaterMesh {
+  /** Tile-local XYZ vertices relative to `(centerWx, 0, centerWz)` in metres. */
+  positions: Float32Array;
+  indices: Uint16Array | Uint32Array;
+  vertexCount: number;
+  triangleCount: number;
+}
+
+export interface CompiledMvtRoadPaths {
+  /** Packed tile-local `(lx, y, lz)` sampled vertices for major motorways & arterials (3 floats/pt). */
+  points: Float32Array;
+  /** Per-path header (4 floats/path): `[pointOffset, pointCount, widthM, flags]` (bit0=motorway, bit1=elevated). */
+  spans: Float32Array;
+  pathCount: number;
 }
 
 export interface CompiledMvtVoxelTile {
@@ -95,6 +116,8 @@ export interface CompiledMvtVoxelTile {
   buildingCount: number;
   buildings: CompiledMvtVoxelMesh;
   ribbons: CompiledMvtRibbonMesh;
+  water: CompiledMvtWaterMesh;
+  roadPaths: CompiledMvtRoadPaths;
   /** Compact building AABBs (6 floats/building): `[wx, wz, hw, hd, baseY, topY]` in global metric world coordinates. */
   colliders: Float32Array;
 }
@@ -371,6 +394,40 @@ const PALETTE_KAWARA_ROOF: readonly RGB3[] = [
 ];
 const PALETTE_KAWARA_RIDGE: RGB3 = [0.026, 0.029, 0.036];
 
+/** Okinawa (`lat < 29°N`): bright Ryukyu white concrete walls/flat roofs + terracotta akagawara tiles. */
+const PALETTE_OKINAWA_WALLS: readonly RGB3[] = [
+  [0.64, 0.62, 0.58], // coral limestone white
+  [0.58, 0.56, 0.52], // sun-bleached concrete
+  [0.54, 0.52, 0.49], // warm off-white plaster
+  [0.48, 0.47, 0.45], // light coastal concrete
+];
+const PALETTE_OKINAWA_FLAT_ROOF: readonly RGB3[] = [
+  [0.63, 0.63, 0.60], // bright white waterproofed concrete slab
+  [0.57, 0.58, 0.56], // light concrete terrace
+  [0.52, 0.53, 0.52], // weathered bright concrete
+];
+const PALETTE_OKINAWA_AKAGAWARA: readonly RGB3[] = [
+  [0.42, 0.14, 0.078], // classic Ryukyu red terracotta tile
+  [0.37, 0.12, 0.068], // deep terracotta
+  [0.46, 0.165, 0.090], // sun-baked orange-red tile
+];
+const PALETTE_OKINAWA_RIDGE: RGB3 = [0.58, 0.56, 0.52]; // white lime mortar (shikkui) ridge
+
+/** Hokkaido (`lat > 41°N`): colorful steep snow-shedding metal roofs (totan / sankaku-yane). */
+const PALETTE_HOKKAIDO_ROOF: readonly RGB3[] = [
+  [0.32, 0.072, 0.064], // crimson metal
+  [0.062, 0.175, 0.105], // forest green metal
+  [0.074, 0.145, 0.245], // slate blue metal
+  [0.066, 0.165, 0.178], // northern teal metal
+  [0.24, 0.105, 0.062], // warm rust-red metal
+  [0.090, 0.102, 0.125], // steel charcoal metal
+];
+const PALETTE_HOKKAIDO_RIDGE: RGB3 = [0.14, 0.15, 0.165];
+
+const VIADUCT_FASCIA_RGB: RGB3 = [0.29, 0.30, 0.31];
+const VIADUCT_SOFFIT_RGB: RGB3 = [0.20, 0.21, 0.22];
+const VIADUCT_PIER_RGB: RGB3 = [0.25, 0.26, 0.27];
+
 const PALETTE_MID_WALLS: readonly RGB3[] = [
   [0.36, 0.36, 0.34],   // concreteLight
   [0.39, 0.355, 0.305], // warm concrete
@@ -591,13 +648,15 @@ class VoxelBuildingMeshBuilder {
   }
 
   finish(): CompiledMvtVoxelMesh {
+    const vertexCount = this.pos.length / 3;
+    const indices = vertexCount <= 65535 ? new Uint16Array(this.idx) : new Uint32Array(this.idx);
     return {
       positions: new Float32Array(this.pos),
       normals: new Float32Array(this.nrm),
       colors: new Float32Array(this.col),
       meta: new Float32Array(this.meta),
-      indices: new Uint32Array(this.idx),
-      vertexCount: this.pos.length / 3,
+      indices,
+      vertexCount,
       triangleCount: this.idx.length / 3,
     };
   }
@@ -607,7 +666,25 @@ class RibbonMeshBuilder {
   private pos: number[] = [];
   private nrm: number[] = [];
   private col: number[] = [];
+  private knd: number[] = [];
   private idx: number[] = [];
+
+  private pushQuad(
+    x0: number, y0: number, z0: number,
+    x1: number, y1: number, z1: number,
+    x2: number, y2: number, z2: number,
+    x3: number, y3: number, z3: number,
+    nx: number, ny: number, nz: number,
+    r: number, g: number, b: number,
+    kind: number,
+  ): void {
+    const base = this.pos.length / 3;
+    this.pos.push(x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3);
+    this.nrm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
+    this.col.push(r, g, b, r, g, b, r, g, b, r, g, b);
+    this.knd.push(kind, kind, kind, kind);
+    this.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
 
   addSegment(
     ax: number, ay: number, az: number,
@@ -615,35 +692,135 @@ class RibbonMeshBuilder {
     halfW: number,
     lonScale: number,
     r: number, g: number, b: number,
+    kind = 0,
+    viaductDepth = 0,
   ): void {
     const dx = bx - ax;
     const dz = bz - az;
     const len = Math.hypot(dx, dz);
     if (len < 0.25) return;
-    // Perpendicular vector in XZ, scaled mildly along X for latitude projection consistency.
-    const px = (-dz / len) * halfW * lonScale;
-    const pz = (dx / len) * halfW;
+    // Perpendicular unit vector in XZ
+    const ux = -dz / len;
+    const uz = dx / len;
+    // Scaled mildly along X for latitude projection consistency.
+    const px = ux * halfW * lonScale;
+    const pz = uz * halfW;
 
-    const base = this.pos.length / 3;
-    // CCW upward (+Y) quad
-    this.pos.push(
+    // Top deck CCW upward (+Y) quad
+    this.pushQuad(
       ax - px, ay, az - pz,
       ax + px, ay, az + pz,
       bx + px, by, bz + pz,
       bx - px, by, bz - pz,
+      0, 1, 0,
+      r, g, b,
+      kind,
     );
-    this.nrm.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
-    this.col.push(r, g, b, r, g, b, r, g, b, r, g, b);
-    this.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+
+    if (viaductDepth > 0.1) {
+      const ayB = ay - viaductDepth;
+      const byB = by - viaductDepth;
+      const [fr, fg, fb] = VIADUCT_FASCIA_RGB;
+      // +P outer side fascia (outward normal = +u)
+      this.pushQuad(
+        ax + px, ayB, az + pz,
+        bx + px, byB, bz + pz,
+        bx + px, by, bz + pz,
+        ax + px, ay, az + pz,
+        ux, 0, uz,
+        fr, fg, fb,
+        2,
+      );
+      // -P outer side fascia (outward normal = -u)
+      this.pushQuad(
+        bx - px, byB, bz - pz,
+        ax - px, ayB, az - pz,
+        ax - px, ay, az - pz,
+        bx - px, by, bz - pz,
+        -ux, 0, -uz,
+        fr, fg, fb,
+        2,
+      );
+      // Underside deck soffit (downward normal = -Y)
+      const [sr, sg, sb] = VIADUCT_SOFFIT_RGB;
+      this.pushQuad(
+        ax - px, ayB, az - pz,
+        bx - px, byB, bz - pz,
+        bx + px, byB, bz + pz,
+        ax + px, ayB, az + pz,
+        0, -1, 0,
+        sr, sg, sb,
+        2,
+      );
+    }
+  }
+
+  /** Emit a vertical axis-aligned concrete viaduct support pier down into terrain. */
+  addPier(cx: number, cz: number, yBottom: number, yTop: number, halfW: number, lonScale: number): void {
+    if (yTop <= yBottom + 0.35) return;
+    const hx = halfW * lonScale;
+    const hz = halfW;
+    const x0 = cx - hx;
+    const x1 = cx + hx;
+    const z0 = cz - hz;
+    const z1 = cz + hz;
+    const [pr, pg, pb] = VIADUCT_PIER_RGB;
+    // +Z
+    this.pushQuad(x0, yBottom, z1, x1, yBottom, z1, x1, yTop, z1, x0, yTop, z1, 0, 0, 1, pr, pg, pb, 2);
+    // -Z
+    this.pushQuad(x1, yBottom, z0, x0, yBottom, z0, x0, yTop, z0, x1, yTop, z0, 0, 0, -1, pr, pg, pb, 2);
+    // +X
+    this.pushQuad(x1, yBottom, z1, x1, yBottom, z0, x1, yTop, z0, x1, yTop, z1, 1, 0, 0, pr, pg, pb, 2);
+    // -X
+    this.pushQuad(x0, yBottom, z0, x0, yBottom, z1, x0, yTop, z1, x0, yTop, z0, -1, 0, 0, pr, pg, pb, 2);
   }
 
   finish(): CompiledMvtRibbonMesh {
+    const vertexCount = this.pos.length / 3;
+    const indices = vertexCount <= 65535 ? new Uint16Array(this.idx) : new Uint32Array(this.idx);
     return {
       positions: new Float32Array(this.pos),
       normals: new Float32Array(this.nrm),
       colors: new Float32Array(this.col),
-      indices: new Uint32Array(this.idx),
-      vertexCount: this.pos.length / 3,
+      kinds: new Float32Array(this.knd),
+      indices,
+      vertexCount,
+      triangleCount: this.idx.length / 3,
+    };
+  }
+}
+
+class WaterMeshBuilder {
+  private pos: number[] = [];
+  private idx: number[] = [];
+
+  addTriangle(
+    x0: number, y0: number, z0: number,
+    x1: number, y1: number, z1: number,
+    x2: number, y2: number, z2: number,
+  ): void {
+    const e1x = x1 - x0;
+    const e1z = z1 - z0;
+    const e2x = x2 - x0;
+    const e2z = z2 - z0;
+    const crossY = e1z * e2x - e1x * e2z;
+    if (Math.abs(crossY) < 1e-4) return;
+    const base = this.pos.length / 3;
+    if (crossY > 0) {
+      this.pos.push(x0, y0, z0, x1, y1, z1, x2, y2, z2);
+    } else {
+      this.pos.push(x0, y0, z0, x2, y2, z2, x1, y1, z1);
+    }
+    this.idx.push(base, base + 1, base + 2);
+  }
+
+  finish(): CompiledMvtWaterMesh {
+    const vertexCount = this.pos.length / 3;
+    const indices = vertexCount <= 65535 ? new Uint16Array(this.idx) : new Uint32Array(this.idx);
+    return {
+      positions: new Float32Array(this.pos),
+      indices,
+      vertexCount,
       triangleCount: this.idx.length / 3,
     };
   }
@@ -720,6 +897,78 @@ function clipSegmentToUnitBox(
   return [ax + dx * t0, ay + dy * t0, ax + dx * t1, ay + dy * t1];
 }
 
+/** Sutherland-Hodgman clip of a 2D polygon ring against the unit tile square `[0, 1] x [0, 1]`. */
+function clipPolygonToUnitBox(ring: readonly Point[]): Point[] {
+  let pts: Point[] = ring.slice();
+  if (pts.length < 3) return [];
+
+  const clipEdge = (
+    input: readonly Point[],
+    inside: (p: Point) => boolean,
+    intersect: (a: Point, b: Point) => Point,
+  ): Point[] => {
+    const out: Point[] = [];
+    const n = input.length;
+    if (n < 3) return out;
+    let prev = input[n - 1];
+    let prevIn = inside(prev);
+    for (let i = 0; i < n; i++) {
+      const curr = input[i];
+      const currIn = inside(curr);
+      if (currIn) {
+        if (!prevIn) out.push(intersect(prev, curr));
+        out.push(curr);
+      } else if (prevIn) {
+        out.push(intersect(prev, curr));
+      }
+      prev = curr;
+      prevIn = currIn;
+    }
+    return out;
+  };
+
+  // x >= 0
+  pts = clipEdge(
+    pts,
+    (p) => p[0] >= 0,
+    (a, b) => {
+      const t = (0 - a[0]) / (b[0] - a[0] || 1e-12);
+      return [0, a[1] + (b[1] - a[1]) * t];
+    },
+  );
+  if (pts.length < 3) return [];
+  // x <= 1
+  pts = clipEdge(
+    pts,
+    (p) => p[0] <= 1,
+    (a, b) => {
+      const t = (1 - a[0]) / (b[0] - a[0] || 1e-12);
+      return [1, a[1] + (b[1] - a[1]) * t];
+    },
+  );
+  if (pts.length < 3) return [];
+  // y >= 0
+  pts = clipEdge(
+    pts,
+    (p) => p[1] >= 0,
+    (a, b) => {
+      const t = (0 - a[1]) / (b[1] - a[1] || 1e-12);
+      return [a[0] + (b[0] - a[0]) * t, 0];
+    },
+  );
+  if (pts.length < 3) return [];
+  // y <= 1
+  pts = clipEdge(
+    pts,
+    (p) => p[1] <= 1,
+    (a, b) => {
+      const t = (1 - a[1]) / (b[1] - a[1] || 1e-12);
+      return [a[0] + (b[0] - a[0]) * t, 1];
+    },
+  );
+  return pts.length >= 3 ? pts : [];
+}
+
 function parseRoadWidth(props: Record<string, unknown>): number {
   const raw = props.rnkWidth ?? props.vt_rnkwidth;
   if (typeof raw === 'number' && Number.isFinite(raw)) {
@@ -777,6 +1026,7 @@ function emitBuildingGeometry(
   h: number,
   ftCode: number,
   seed: number,
+  lat = 35.5,
 ): void {
   const w = x1 - x0;
   const d = z1 - z0;
@@ -851,22 +1101,65 @@ function emitBuildingGeometry(
     return;
   }
 
-  // Ordinary Japanese house (3101): Option-B walls + 3-step strictly orthogonal kawara roof cap!
-  const wall = PALETTE_HOUSE_WALLS[Math.floor(s1 * PALETTE_HOUSE_WALLS.length) % PALETTE_HOUSE_WALLS.length];
+  // Ordinary Japanese house (3101): latitude-aware regional walls & roof architecture!
+  const isOkinawa = lat < 29.0;
+  const isHokkaido = lat > 41.0;
+
+  const wallPalette = isOkinawa ? PALETTE_OKINAWA_WALLS : PALETTE_HOUSE_WALLS;
+  const wall = wallPalette[Math.floor(s1 * wallPalette.length) % wallPalette.length];
   const tone = 0.93 + 0.14 * s2;
   const wallRgb: RGB3 = [wall[0] * tone, wall[1] * tone, wall[2] * tone];
   const wallMetaW = 0 + clampedSeed;
 
-  const roofBase = PALETTE_KAWARA_ROOF[Math.floor(s3 * PALETTE_KAWARA_ROOF.length) % PALETTE_KAWARA_ROOF.length];
-  const eaveH = h * 0.76;
+  // Okinawa (< 29°N): mostly bright white concrete flat roofs (~78%) + occasional Ryukyu red terracotta tiles (~22%)
+  if (isOkinawa && s3 >= 0.22) {
+    const flatRoof =
+      PALETTE_OKINAWA_FLAT_ROOF[
+        Math.floor(s2 * PALETTE_OKINAWA_FLAT_ROOF.length) % PALETTE_OKINAWA_FLAT_ROOF.length
+      ];
+    const roofTone = 0.96 + 0.08 * s1;
+    const roofRgb: RGB3 = [flatRoof[0] * roofTone, flatRoof[1] * roofTone, flatRoof[2] * roofTone];
+    const parapetH = Math.min(0.55, h * 0.08);
+    builder.emitAxisBox(x0, x1, skirtY, baseY + h - parapetH, z0, z1, baseY, h, wallRgb, wallMetaW, null, -2.0);
+    // Crisp concrete slab parapet cap
+    const capRgb: RGB3 = [
+      Math.min(0.74, wallRgb[0] * 1.04),
+      Math.min(0.74, wallRgb[1] * 1.04),
+      Math.min(0.72, wallRgb[2] * 1.04),
+    ];
+    builder.emitAxisBox(
+      x0 - 0.12, x1 + 0.12,
+      baseY + h - parapetH, baseY + h,
+      z0 - 0.12, z1 + 0.12,
+      baseY, h,
+      capRgb, -2.0,
+      roofRgb, -2.0,
+    );
+    return;
+  }
+
+  const roofPalette = isOkinawa
+    ? PALETTE_OKINAWA_AKAGAWARA
+    : isHokkaido
+      ? PALETTE_HOKKAIDO_ROOF
+      : PALETTE_KAWARA_ROOF;
+  const ridgeRgb = isOkinawa
+    ? PALETTE_OKINAWA_RIDGE
+    : isHokkaido
+      ? PALETTE_HOKKAIDO_RIDGE
+      : PALETTE_KAWARA_RIDGE;
+  const roofBase = roofPalette[Math.floor(s3 * roofPalette.length) % roofPalette.length];
+
+  // Hokkaido snow-shedding metal roofs sit slightly steeper (eave at 70% height, 4 steps)
+  const eaveH = isHokkaido ? h * 0.70 : h * 0.76;
   const roofH = Math.max(0.8, h - eaveH);
   const eaveY = baseY + eaveH;
 
   // Main wall block up to eave (top covered by roof)
   builder.emitAxisBox(x0, x1, skirtY, eaveY, z0, z1, baseY, eaveH, wallRgb, wallMetaW, null, -1.0);
 
-  // 3-step strictly orthogonal stepped kawara roof (ridge along longer axis, zero sloped triangles!)
-  const STEPS = 3;
+  // Strictly orthogonal stepped roof (ridge along longer axis, zero sloped triangles!)
+  const STEPS = isHokkaido ? 4 : 3;
   const ohX = Math.min(0.35, w * 0.06);
   const ohZ = Math.min(0.35, d * 0.06);
   const ridgeAlongX = w >= d;
@@ -876,8 +1169,8 @@ function emitBuildingGeometry(
     const frac = k / STEPS;
     const y0 = eaveY + k * stepH;
     const y1 = eaveY + (k + 1) * stepH;
-    const shrinkMajor = frac * 0.14;
-    const shrinkMinor = frac * 0.34;
+    const shrinkMajor = frac * (isHokkaido ? 0.10 : 0.14);
+    const shrinkMinor = frac * (isHokkaido ? 0.37 : 0.34);
     const rx0 = (x0 - ohX) + (w + ohX * 2) * (ridgeAlongX ? shrinkMajor : shrinkMinor);
     const rx1 = (x1 + ohX) - (w + ohX * 2) * (ridgeAlongX ? shrinkMajor : shrinkMinor);
     const rz0 = (z0 - ohZ) + (d + ohZ * 2) * (ridgeAlongX ? shrinkMinor : shrinkMajor);
@@ -887,20 +1180,20 @@ function emitBuildingGeometry(
     builder.emitAxisBox(rx0, rx1, y0, y1, rz0, rz1, baseY, eaveH, stepRgb, -1.0, stepRgb, -1.0);
   }
 
-  // Dark kawara ridge cap block (棟瓦)
+  // Ridge cap block (棟瓦 / metal ridge flashing)
   const capH = Math.min(0.32, stepH * 0.45);
   if (ridgeAlongX) {
     const cz = (z0 + z1) * 0.5;
     const halfCapZ = Math.max(0.22, d * 0.07);
     const rx0 = x0 + w * 0.12;
     const rx1 = x1 - w * 0.12;
-    builder.emitAxisBox(rx0, rx1, baseY + h, baseY + h + capH, cz - halfCapZ, cz + halfCapZ, baseY, eaveH, PALETTE_KAWARA_RIDGE, -1.0, PALETTE_KAWARA_RIDGE, -1.0);
+    builder.emitAxisBox(rx0, rx1, baseY + h, baseY + h + capH, cz - halfCapZ, cz + halfCapZ, baseY, eaveH, ridgeRgb, -1.0, ridgeRgb, -1.0);
   } else {
     const cx = (x0 + x1) * 0.5;
     const halfCapX = Math.max(0.22, w * 0.07);
     const rz0 = z0 + d * 0.12;
     const rz1 = z1 - d * 0.12;
-    builder.emitAxisBox(cx - halfCapX, cx + halfCapX, baseY + h, baseY + h + capH, rz0, rz1, baseY, eaveH, PALETTE_KAWARA_RIDGE, -1.0, PALETTE_KAWARA_RIDGE, -1.0);
+    builder.emitAxisBox(cx - halfCapX, cx + halfCapX, baseY + h, baseY + h + capH, rz0, rz1, baseY, eaveH, ridgeRgb, -1.0, ridgeRgb, -1.0);
   }
 }
 
@@ -929,38 +1222,36 @@ export function compileMvtVoxelTile(
   const info = tileBoundsInfo(x, y, zoom);
   const buildingBuilder = new VoxelBuildingMeshBuilder();
   const ribbonBuilder = new RibbonMeshBuilder();
+  const waterBuilder = new WaterMeshBuilder();
+  const roadPathPoints: number[] = [];
+  const roadPathSpans: number[] = [];
+  let roadPathCount = 0;
   const colliderList: number[] = [];
   let buildingCount = 0;
 
+  const emptyResult = (): CompiledMvtVoxelTile => ({
+    x,
+    y,
+    zoom,
+    centerWx: info.centerWx,
+    centerWz: info.centerWz,
+    buildingCount: 0,
+    buildings: buildingBuilder.finish(),
+    ribbons: ribbonBuilder.finish(),
+    water: waterBuilder.finish(),
+    roadPaths: { points: new Float32Array(0), spans: new Float32Array(0), pathCount: 0 },
+    colliders: new Float32Array(0),
+  });
+
   if (!pbfBytes || pbfBytes.byteLength === 0) {
-    return {
-      x,
-      y,
-      zoom,
-      centerWx: info.centerWx,
-      centerWz: info.centerWz,
-      buildingCount: 0,
-      buildings: buildingBuilder.finish(),
-      ribbons: ribbonBuilder.finish(),
-      colliders: new Float32Array(0),
-    };
+    return emptyResult();
   }
 
   let tile: VectorTile;
   try {
     tile = new VectorTile(new Pbf(pbfBytes));
   } catch {
-    return {
-      x,
-      y,
-      zoom,
-      centerWx: info.centerWx,
-      centerWz: info.centerWz,
-      buildingCount: 0,
-      buildings: buildingBuilder.finish(),
-      ribbons: ribbonBuilder.finish(),
-      colliders: new Float32Array(0),
-    };
+    return emptyResult();
   }
   const lonSpan = info.east - info.west;
   const latSpan = info.north - info.south;
@@ -1135,7 +1426,7 @@ export function compileMvtVoxelTile(
                 const bx1 = minX + c * cellW;
                 const bz0 = minZ + r * cellD;
                 const bz1 = minZ + (r + 1) * cellD;
-                emitBuildingGeometry(buildingBuilder, bx0, bx1, bz0, bz1, baseY, skirtY, h, ftCode, hash01);
+                emitBuildingGeometry(buildingBuilder, bx0, bx1, bz0, bz1, baseY, skirtY, h, ftCode, hash01, midLat);
                 emittedAny = true;
                 if (bx0 < bMinX) bMinX = bx0;
                 if (bx1 > bMaxX) bMaxX = bx1;
@@ -1155,7 +1446,7 @@ export function compileMvtVoxelTile(
               buildingBuilder,
               localCx - hw, localCx + hw,
               localCz - hd, localCz + hd,
-              baseY, skirtY, h, ftCode, hash01,
+              baseY, skirtY, h, ftCode, hash01, midLat,
             );
             colliderList.push(globalWx, globalWz, hw, hd, skirtY, baseY + h);
           } else {
@@ -1180,7 +1471,7 @@ export function compileMvtVoxelTile(
             buildingBuilder,
             localCx - hw, localCx + hw,
             localCz - hd, localCz + hd,
-            baseY, skirtY, h, ftCode, hash01,
+            baseY, skirtY, h, ftCode, hash01, midLat,
           );
           colliderList.push(globalWx, globalWz, hw, hd, skirtY, baseY + h);
           buildingCount++;
@@ -1189,19 +1480,60 @@ export function compileMvtVoxelTile(
     }
   }
 
-  // --- 2. Roads & Railways: merged flat ribbon mesh hugging terrain ---
+  // --- 2. Roads & Railways: separate road/rail kinds + viaduct fascia & piers + major road polylines ---
+  const MAX_ROAD_PATHS_PER_TILE = 64;
+  const MAX_ROAD_PATH_POINTS = 512;
+  const VIADUCT_PIER_STEP_M = 28;
+
   const emitPolyline = (
     line: readonly { x: number; y: number }[],
     ext: number,
     halfW: number,
     liftM: number,
     rgb: RGB3,
+    kind: number, // 0 = road, 1 = rail
+    recordTrafficMeta?: { widthM: number; flags: number },
   ) => {
+    const isViaduct = liftM > 1.5;
+    const viaductDepth = isViaduct ? Math.min(1.4, Math.max(0.85, liftM * 0.28)) : 0;
+    const pierHalfW = clamp(halfW * 0.24, 0.55, 1.25);
+    const twinPierOffset = halfW >= 5.5 ? halfW * 0.52 : 0;
+    let pierDistAcc = VIADUCT_PIER_STEP_M * 0.45;
+
+    // Optional compact sampled polyline buffer for living traffic (only major roads)
+    const shouldRecord =
+      Boolean(recordTrafficMeta) &&
+      roadPathCount < MAX_ROAD_PATHS_PER_TILE &&
+      roadPathPoints.length / 3 < MAX_ROAD_PATH_POINTS - 2;
+    let curPathPts: number[] | null = shouldRecord ? [] : null;
+    let curPathLen = 0;
+
+    const flushTrafficRun = () => {
+      if (!curPathPts || !recordTrafficMeta) return;
+      const ptCount = curPathPts.length / 3;
+      if (
+        ptCount >= 2 &&
+        curPathLen >= 35 &&
+        roadPathCount < MAX_ROAD_PATHS_PER_TILE &&
+        roadPathPoints.length / 3 + ptCount <= MAX_ROAD_PATH_POINTS
+      ) {
+        const ptOffset = roadPathPoints.length / 3;
+        for (let i = 0; i < curPathPts.length; i++) roadPathPoints.push(curPathPts[i]);
+        roadPathSpans.push(ptOffset, ptCount, recordTrafficMeta.widthM, recordTrafficMeta.flags);
+        roadPathCount++;
+      }
+      curPathPts = [];
+      curPathLen = 0;
+    };
+
     for (let k = 1; k < line.length; k++) {
       const a = line[k - 1];
       const b = line[k];
       const clipped = clipSegmentToUnitBox(a.x / ext, a.y / ext, b.x / ext, b.y / ext);
-      if (!clipped) continue;
+      if (!clipped) {
+        flushTrafficRun();
+        continue;
+      }
       const [u0, v0, u1, v1] = clipped;
       const [lon0, lat0] = lonLat(x + u0, y + v0, zoom);
       const [lon1, lat1] = lonLat(x + u1, y + v1, zoom);
@@ -1212,6 +1544,37 @@ export function compileMvtVoxelTile(
       const segLen = Math.hypot(bx - ax, bz - az);
       if (segLen < 0.35) continue;
 
+      if (curPathPts) {
+        const yA = groundAtLocal(ax, az) + liftM;
+        const yB = groundAtLocal(bx, bz) + liftM;
+        const nPts = curPathPts.length;
+        if (nPts === 0) {
+          curPathPts.push(ax, yA, az, bx, yB, bz);
+          curPathLen += segLen;
+        } else {
+          const prevX = curPathPts[nPts - 3];
+          const prevZ = curPathPts[nPts - 1];
+          const gap = Math.hypot(ax - prevX, az - prevZ);
+          if (gap > 3.0) {
+            flushTrafficRun();
+            curPathPts!.push(ax, yA, az, bx, yB, bz);
+            curPathLen += segLen;
+          } else {
+            const distFromPrev = Math.hypot(bx - prevX, bz - prevZ);
+            if (distFromPrev >= 12.0 || k === line.length - 1) {
+              curPathPts.push(bx, yB, bz);
+            } else {
+              curPathPts[nPts - 3] = bx;
+              curPathPts[nPts - 2] = yB;
+              curPathPts[nPts - 1] = bz;
+            }
+            curPathLen += segLen;
+          }
+        }
+      }
+
+      const ux = -(bz - az) / segLen;
+      const uz = (bx - ax) / segLen;
       const subSteps = Math.max(1, Math.min(8, Math.ceil(segLen / 30)));
       for (let s = 0; s < subSteps; s++) {
         const t0 = s / subSteps;
@@ -1220,11 +1583,42 @@ export function compileMvtVoxelTile(
         const sz0 = az + (bz - az) * t0;
         const sx1 = ax + (bx - ax) * t1;
         const sz1 = az + (bz - az) * t1;
-        const sy0 = groundAtLocal(sx0, sz0) + liftM;
-        const sy1 = groundAtLocal(sx1, sz1) + liftM;
-        ribbonBuilder.addSegment(sx0, sy0, sz0, sx1, sy1, sz1, halfW, info.lonScale, rgb[0], rgb[1], rgb[2]);
+        const g0 = groundAtLocal(sx0, sz0);
+        const g1 = groundAtLocal(sx1, sz1);
+        const sy0 = g0 + liftM;
+        const sy1 = g1 + liftM;
+        ribbonBuilder.addSegment(
+          sx0, sy0, sz0,
+          sx1, sy1, sz1,
+          halfW, info.lonScale,
+          rgb[0], rgb[1], rgb[2],
+          kind,
+          viaductDepth,
+        );
+
+        if (isViaduct) {
+          const subLen = segLen / subSteps;
+          pierDistAcc += subLen;
+          if (pierDistAcc >= VIADUCT_PIER_STEP_M) {
+            pierDistAcc -= VIADUCT_PIER_STEP_M;
+            const pxM = (sx0 + sx1) * 0.5;
+            const pzM = (sz0 + sz1) * 0.5;
+            const gM = (g0 + g1) * 0.5;
+            const pierTop = gM + liftM - viaductDepth + 0.1;
+            const pierBot = gM - 2.0;
+            if (twinPierOffset > 0) {
+              const ox = ux * twinPierOffset * info.lonScale;
+              const oz = uz * twinPierOffset;
+              ribbonBuilder.addPier(pxM - ox, pzM - oz, pierBot, pierTop, pierHalfW, info.lonScale);
+              ribbonBuilder.addPier(pxM + ox, pzM + oz, pierBot, pierTop, pierHalfW, info.lonScale);
+            } else {
+              ribbonBuilder.addPier(pxM, pzM, pierBot, pierTop, pierHalfW, info.lonScale);
+            }
+          }
+        }
       }
     }
+    flushTrafficRun();
   };
 
   const roadLayers = [tile.layers.road, tile.layers.RdCL].filter(
@@ -1249,8 +1643,12 @@ export function compileMvtVoxelTile(
             : [0.068, 0.070, 0.076];
       const ext = f.extent || 4096;
       const lines = f.loadGeometry();
+      const trafficMeta =
+        isMotorway || width >= 8.5
+          ? { widthM: width, flags: (isMotorway ? 1 : 0) | (isBridge ? 2 : 0) }
+          : undefined;
       for (let l = 0; l < lines.length; l++) {
-        if (lines[l].length >= 2) emitPolyline(lines[l], ext, width * 0.5, liftM, rgb);
+        if (lines[l].length >= 2) emitPolyline(lines[l], ext, width * 0.5, liftM, rgb, 0, trafficMeta);
       }
     }
   }
@@ -1277,7 +1675,112 @@ export function compileMvtVoxelTile(
       const ext = f.extent || 4096;
       const lines = f.loadGeometry();
       for (let l = 0; l < lines.length; l++) {
-        if (lines[l].length >= 2) emitPolyline(lines[l], ext, width * 0.5, liftM, rgb);
+        if (lines[l].length >= 2) emitPolyline(lines[l], ext, width * 0.5, liftM, rgb, 1);
+      }
+    }
+  }
+
+  // --- 3. Urban Rivers & Canals from GSI `waterarea` / `WA` polygons ---
+  const WATER_LIFT_M = 0.16;
+  const WATER_SUBDIV_EDGE_M = 95;
+  const emitWaterTri = (
+    ax: number, az: number,
+    bx: number, bz: number,
+    cx: number, cz: number,
+    depth: number,
+  ): void => {
+    if (depth > 0) {
+      const ab = Math.hypot(bx - ax, bz - az);
+      const bc = Math.hypot(cx - bx, cz - bz);
+      const ca = Math.hypot(ax - cx, az - cz);
+      const maxE = Math.max(ab, bc, ca);
+      if (maxE > WATER_SUBDIV_EDGE_M) {
+        if (ab >= bc && ab >= ca) {
+          const mx = (ax + bx) * 0.5;
+          const mz = (az + bz) * 0.5;
+          emitWaterTri(ax, az, mx, mz, cx, cz, depth - 1);
+          emitWaterTri(mx, mz, bx, bz, cx, cz, depth - 1);
+          return;
+        }
+        if (bc >= ca) {
+          const mx = (bx + cx) * 0.5;
+          const mz = (bz + cz) * 0.5;
+          emitWaterTri(ax, az, bx, bz, mx, mz, depth - 1);
+          emitWaterTri(ax, az, mx, mz, cx, cz, depth - 1);
+          return;
+        }
+        const mx = (cx + ax) * 0.5;
+        const mz = (cz + az) * 0.5;
+        emitWaterTri(ax, az, bx, bz, mx, mz, depth - 1);
+        emitWaterTri(mx, mz, bx, bz, cx, cz, depth - 1);
+        return;
+      }
+    }
+    const ay = groundAtLocal(ax, az) + WATER_LIFT_M;
+    const by = groundAtLocal(bx, bz) + WATER_LIFT_M;
+    const cy = groundAtLocal(cx, cz) + WATER_LIFT_M;
+    waterBuilder.addTriangle(ax, ay, az, bx, by, bz, cx, cy, cz);
+  };
+
+  const waterLayers = [tile.layers.waterarea, tile.layers.WA].filter(
+    (l): l is NonNullable<typeof l> => Boolean(l),
+  );
+  for (const layer of waterLayers) {
+    for (let i = 0; i < layer.length; i++) {
+      const f = layer.feature(i);
+      const ext = f.extent || 4096;
+      let groups: ReturnType<typeof classifyRings>;
+      try {
+        groups = classifyRings(f.loadGeometry());
+      } catch {
+        continue;
+      }
+      for (let g = 0; g < groups.length; g++) {
+        const polyGroup = groups[g];
+        if (!polyGroup.length) continue;
+
+        const rawOuter: Point[] = [];
+        for (let k = 0; k < polyGroup[0].length; k++) {
+          rawOuter.push([polyGroup[0][k].x / ext, polyGroup[0][k].y / ext]);
+        }
+        const outerNorm = clipPolygonToUnitBox(openRing2D(rawOuter));
+        if (outerNorm.length < 3 || ringArea2D(outerNorm) < 1e-6) continue;
+
+        const flatCoords: number[] = [];
+        const holeIndices: number[] = [];
+        const pushNormRing = (ring: readonly Point[]) => {
+          for (let k = 0; k < ring.length; k++) {
+            const [lon, lat] = lonLat(x + ring[k][0], y + ring[k][1], zoom);
+            const lx = (lon - info.centerLon) * M_PER_DEG_LON;
+            const lz = -(lat - info.centerLat) * M_PER_DEG_LAT;
+            flatCoords.push(lx, lz);
+          }
+        };
+        pushNormRing(outerNorm);
+
+        for (let rIdx = 1; rIdx < polyGroup.length; rIdx++) {
+          const rawHole: Point[] = [];
+          for (let k = 0; k < polyGroup[rIdx].length; k++) {
+            rawHole.push([polyGroup[rIdx][k].x / ext, polyGroup[rIdx][k].y / ext]);
+          }
+          const holeNorm = clipPolygonToUnitBox(openRing2D(rawHole));
+          if (holeNorm.length < 3 || ringArea2D(holeNorm) < 1e-6) continue;
+          holeIndices.push(flatCoords.length / 2);
+          pushNormRing(holeNorm);
+        }
+
+        const tris = earcut(flatCoords, holeIndices.length > 0 ? holeIndices : undefined, 2);
+        for (let t = 0; t + 2 < tris.length; t += 3) {
+          const i0 = tris[t] * 2;
+          const i1 = tris[t + 1] * 2;
+          const i2 = tris[t + 2] * 2;
+          emitWaterTri(
+            flatCoords[i0], flatCoords[i0 + 1],
+            flatCoords[i1], flatCoords[i1 + 1],
+            flatCoords[i2], flatCoords[i2 + 1],
+            2,
+          );
+        }
       }
     }
   }
@@ -1291,6 +1794,12 @@ export function compileMvtVoxelTile(
     buildingCount,
     buildings: buildingBuilder.finish(),
     ribbons: ribbonBuilder.finish(),
+    water: waterBuilder.finish(),
+    roadPaths: {
+      points: new Float32Array(roadPathPoints),
+      spans: new Float32Array(roadPathSpans),
+      pathCount: roadPathCount,
+    },
     colliders: new Float32Array(colliderList),
   };
 }
@@ -1337,25 +1846,179 @@ export function buildSkylineBatchMesh(
     const wallRgb = TOWER_STYLE_WALL[t.style] ?? TOWER_STYLE_WALL.glass;
     const crownRgb = TOWER_STYLE_CROWN[t.style] ?? TOWER_STYLE_CROWN.glass;
     const wallMetaW = (t.style === 'residential' ? 1 : 2) + seed;
+    const arch: SkylineTowerArch = t.arch ?? (t.h >= 150 ? 'setback' : 'box');
+    const offsetWorld = (ox: number, oz: number): [number, number] => [
+      lx + cosY * ox - sinY * oz,
+      lz + sinY * ox + cosY * oz,
+    ];
 
-    if (t.h >= 150) {
-      // Sculpted tiered skyscraper silhouette: main shaft (82%) + recessed upper crown (18%) + mechanical core
-      const mainH = t.h * 0.82;
-      const crownTop = baseY + t.h;
+    let topPeakY = baseY + t.h;
+    const emitBeacon = (bx: number, by: number, bz: number, phaseOffset = 0) => {
+      const isMedium = t.h >= 150 ? 1 : 0;
+      beaconPos.push(bx, by, bz);
+      beaconMeta.push((seed + phaseOffset) % 1, isMedium);
+    };
+
+    if (arch === 'twin') {
+      // Iconic twin-tower silhouette (e.g. Tokyo Metropolitan Gov Bldg No. 1, Shinjuku Park Tower, Fuji TV)
+      const splitH = t.h * 0.56;
+      const towerTop = baseY + t.h;
+      const shaftTop = baseY + t.h * 0.93;
       builder.emitRotatedBox(
-        lx, lz, hw, hd, skirtY, baseY + mainH, cosY, sinY, baseY, mainH,
+        lx, lz, hw, hd, skirtY, baseY + splitH, cosY, sinY, baseY, splitH,
+        wallRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+      );
+      const splitAlongX = hw >= hd;
+      const gapOffset = splitAlongX ? hw * 0.56 : hd * 0.56;
+      const subHw = splitAlongX ? hw * 0.36 : hw * 0.88;
+      const subHd = splitAlongX ? hd * 0.88 : hd * 0.36;
+      const coreH = Math.min(6, t.h * 0.026);
+      for (let side = -1; side <= 1; side += 2) {
+        const [sx, sz] = offsetWorld(splitAlongX ? side * gapOffset : 0, splitAlongX ? 0 : side * gapOffset);
+        builder.emitRotatedBox(
+          sx, sz, subHw, subHd, baseY + splitH, shaftTop, cosY, sinY, baseY, t.h,
+          wallRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+        );
+        // Gothic stepped twin crown cap
+        builder.emitRotatedBox(
+          sx, sz, subHw * 0.84, subHd * 0.84, shaftTop, towerTop, cosY, sinY, baseY, t.h,
+          crownRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+        );
+        builder.emitRotatedBox(
+          sx, sz, subHw * 0.45, subHd * 0.45, towerTop, towerTop + coreH, cosY, sinY, baseY, t.h,
+          PALETTE_PENTHOUSE, -3.0, PALETTE_PENTHOUSE, -3.0,
+        );
+        if (t.beacon || t.h >= 120) {
+          emitBeacon(sx, towerTop + coreH + 1.8, sz, side > 0 ? 0.37 : 0);
+        }
+      }
+      topPeakY = towerTop + coreH;
+    } else if (arch === 'spire') {
+      // Stepped pinnacle + tall telecommunications/architectural spire (e.g. NTT Docomo Yoyogi, Tokyo Opera City)
+      const h1 = t.h * 0.62;
+      const h2 = t.h * 0.78;
+      const h3 = t.h * 0.88;
+      const spireH = t.h * 1.07;
+      builder.emitRotatedBox(
+        lx, lz, hw, hd, skirtY, baseY + h1, cosY, sinY, baseY, h1,
         wallRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
       );
       builder.emitRotatedBox(
-        lx, lz, hw * 0.84, hd * 0.84, baseY + mainH, crownTop, cosY, sinY, baseY, t.h,
+        lx, lz, hw * 0.78, hd * 0.78, baseY + h1, baseY + h2, cosY, sinY, baseY, h2,
+        wallRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+      );
+      builder.emitRotatedBox(
+        lx, lz, hw * 0.52, hd * 0.52, baseY + h2, baseY + h3, cosY, sinY, baseY, h3,
+        crownRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+      );
+      const stHw = Math.max(1.8, hw * 0.22);
+      const stHd = Math.max(1.8, hd * 0.22);
+      builder.emitRotatedBox(
+        lx, lz, stHw, stHd, baseY + h3, baseY + t.h, cosY, sinY, baseY, t.h,
+        crownRgb, -3.0, PALETTE_PENTHOUSE, -3.0,
+      );
+      const mastR = Math.max(0.75, Math.min(hw, hd) * 0.065);
+      builder.emitRotatedBox(
+        lx, lz, mastR, mastR, baseY + t.h, baseY + spireH, cosY, sinY, baseY, t.h,
+        PALETTE_PENTHOUSE, -3.0, PALETTE_PENTHOUSE, -3.0,
+      );
+      topPeakY = baseY + spireH;
+      if (t.beacon || t.h >= 120) {
+        emitBeacon(lx, topPeakY + 1.5, lz);
+      }
+    } else if (arch === 'sail') {
+      // Sweeping stepped yacht-sail / curved fin silhouette (e.g. Yokohama Grand InterContinental, Hilton Sea Hawk, Dentsu)
+      const sailAlongX = hw >= hd;
+      const majorHalf = sailAlongX ? hw : hd;
+      const minorHalf = sailAlongX ? hd : hw;
+      const slices: readonly [number, number, number, number, number][] = [
+        // [fracStart, fracEnd, majorScale, minorScale, shiftAlongMajor]
+        [0.00, 0.24, 0.92, 0.98, 0.00],
+        [0.24, 0.48, 1.00, 1.00, 0.04],
+        [0.48, 0.70, 0.90, 0.94, 0.09],
+        [0.70, 0.87, 0.68, 0.84, 0.15],
+        [0.87, 1.00, 0.40, 0.66, 0.21],
+      ];
+      for (let sIdx = 0; sIdx < slices.length; sIdx++) {
+        const [f0, f1, majS, minS, shift] = slices[sIdx];
+        const y0 = sIdx === 0 ? skirtY : baseY + t.h * f0;
+        const y1 = baseY + t.h * f1;
+        const off = majorHalf * shift;
+        const [sx, sz] = offsetWorld(sailAlongX ? off : 0, sailAlongX ? 0 : off);
+        const sHw = sailAlongX ? majorHalf * majS : minorHalf * minS;
+        const sHd = sailAlongX ? minorHalf * minS : majorHalf * majS;
+        const rgb = sIdx >= 3 ? crownRgb : wallRgb;
+        builder.emitRotatedBox(
+          sx, sz, sHw, sHd, y0, y1, cosY, sinY, baseY, t.h,
+          rgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+        );
+      }
+      const crestOff = majorHalf * 0.21;
+      const [bx, bz] = offsetWorld(sailAlongX ? crestOff : 0, sailAlongX ? 0 : crestOff);
+      topPeakY = baseY + t.h;
+      if (t.beacon || t.h >= 120) {
+        emitBeacon(bx, topPeakY + 2.0, bz);
+      }
+    } else if (arch === 'crown') {
+      // Sculpted waist + overhanging framed architectural crown (e.g. Roppongi Hills Mori, Azabudai, Midland Square, Shibuya Scramble Sq)
+      const shaftH = t.h * 0.82;
+      const waistTop = baseY + t.h * 0.88;
+      const crownTop = baseY + t.h;
+      const waistRgb: RGB3 = [wallRgb[0] * 0.78, wallRgb[1] * 0.78, wallRgb[2] * 0.82];
+      const brightCrownRgb: RGB3 = [
+        Math.min(0.68, crownRgb[0] * 1.12),
+        Math.min(0.68, crownRgb[1] * 1.12),
+        Math.min(0.72, crownRgb[2] * 1.14),
+      ];
+      builder.emitRotatedBox(
+        lx, lz, hw, hd, skirtY, baseY + shaftH, cosY, sinY, baseY, shaftH,
+        wallRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+      );
+      builder.emitRotatedBox(
+        lx, lz, hw * 0.88, hd * 0.88, baseY + shaftH, waistTop, cosY, sinY, baseY, t.h,
+        waistRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+      );
+      builder.emitRotatedBox(
+        lx, lz, hw * 0.97, hd * 0.97, waistTop, crownTop, cosY, sinY, baseY, t.h,
+        brightCrownRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+      );
+      const coreH = Math.min(7.5, t.h * 0.032);
+      builder.emitRotatedBox(
+        lx, lz, hw * 0.50, hd * 0.50, crownTop, crownTop + coreH, cosY, sinY, baseY, t.h,
+        PALETTE_PENTHOUSE, -3.0, PALETTE_PENTHOUSE, -3.0,
+      );
+      topPeakY = crownTop + coreH;
+      if (t.beacon || t.h >= 120) {
+        emitBeacon(lx, topPeakY + 1.8, lz);
+      }
+    } else if (arch === 'setback') {
+      // Three-tier stepped setback skyscraper silhouette
+      const h1 = t.h * 0.68;
+      const h2 = t.h * 0.88;
+      const crownTop = baseY + t.h;
+      builder.emitRotatedBox(
+        lx, lz, hw, hd, skirtY, baseY + h1, cosY, sinY, baseY, h1,
+        wallRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+      );
+      builder.emitRotatedBox(
+        lx, lz, hw * 0.85, hd * 0.85, baseY + h1, baseY + h2, cosY, sinY, baseY, h2,
+        wallRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+      );
+      builder.emitRotatedBox(
+        lx, lz, hw * 0.68, hd * 0.68, baseY + h2, crownTop, cosY, sinY, baseY, t.h,
         crownRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
       );
       const coreH = Math.min(8, t.h * 0.032);
       builder.emitRotatedBox(
-        lx, lz, hw * 0.42, hd * 0.42, crownTop, crownTop + coreH, cosY, sinY, baseY, t.h,
+        lx, lz, hw * 0.38, hd * 0.38, crownTop, crownTop + coreH, cosY, sinY, baseY, t.h,
         PALETTE_PENTHOUSE, -3.0, PALETTE_PENTHOUSE, -3.0,
       );
+      topPeakY = crownTop + coreH;
+      if (t.beacon || t.h >= 120) {
+        emitBeacon(lx, topPeakY + 1.8, lz);
+      }
     } else {
+      // Clean modern rectangular prism ('box')
       builder.emitRotatedBox(
         lx, lz, hw, hd, skirtY, baseY + t.h, cosY, sinY, baseY, t.h,
         wallRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
@@ -1365,13 +2028,10 @@ export function buildSkylineBatchMesh(
         lx, lz, hw * 0.38, hd * 0.38, baseY + t.h, baseY + t.h + coreH, cosY, sinY, baseY, t.h,
         PALETTE_PENTHOUSE, -3.0, PALETTE_PENTHOUSE, -3.0,
       );
-    }
-
-    if (t.beacon || t.h >= 120) {
-      const beaconY = baseY + t.h + (t.h >= 150 ? Math.min(8, t.h * 0.032) : Math.min(5, t.h * 0.035)) + 1.8;
-      const isMedium = t.h >= 150 ? 1 : 0;
-      beaconPos.push(lx, beaconY, lz);
-      beaconMeta.push(seed, isMedium);
+      topPeakY = baseY + t.h + coreH;
+      if (t.beacon || t.h >= 120) {
+        emitBeacon(lx, topPeakY + 1.8, lz);
+      }
     }
 
     colliders.push({
@@ -1381,7 +2041,7 @@ export function buildSkylineBatchMesh(
       hz: hd,
       yawRad,
       baseY: skirtY,
-      topY: baseY + t.h,
+      topY: Math.max(baseY + t.h, topPeakY),
     });
   }
 
@@ -1408,7 +2068,12 @@ export function collectCompiledTileTransferables(tile: CompiledMvtVoxelTile): Ar
   add(tile.ribbons.positions.buffer);
   add(tile.ribbons.normals.buffer);
   add(tile.ribbons.colors.buffer);
+  add(tile.ribbons.kinds.buffer);
   add(tile.ribbons.indices.buffer);
+  add(tile.water.positions.buffer);
+  add(tile.water.indices.buffer);
+  add(tile.roadPaths.points.buffer);
+  add(tile.roadPaths.spans.buffer);
   add(tile.colliders.buffer);
   return Array.from(seen);
 }
