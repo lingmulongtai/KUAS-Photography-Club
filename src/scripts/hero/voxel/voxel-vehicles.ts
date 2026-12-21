@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
 import type { Heightfield } from '../heightfield.ts';
 import { LINE, RAIL, type LineFeature } from '../lines-data.ts';
-import { finishSteps } from '../task-yield.ts';
+import { finishSteps, yieldFrameWork } from '../task-yield.ts';
 import { rng } from '../util.ts';
 import { trafficSegments, trafficLaneFraction } from '../traffic-access.ts';
 import { trafficJunctions, chooseConnection } from '../traffic-junctions.ts';
@@ -64,21 +64,26 @@ function isSentinel(r: number, g: number, b: number): boolean {
   );
 }
 
+const vehicleRawCache = new Map<VoxelVehicleType, RawVoxelMesh>();
+const trainCarRawCache = new Map<string, RawVoxelMesh>();
+
 /** Convert a `RawVoxelMesh` into a Three.js `BufferGeometry` with `aPaint` mask for instanced body colors. */
 function vehicleRawToGeometry(raw: RawVoxelMesh): THREE.BufferGeometry {
   const geo = voxelMeshToGeometry(raw);
   const vCount = raw.positions.length / 3;
   const paint = new Float32Array(vCount);
-  const colAttr = geo.getAttribute('aColor') as THREE.BufferAttribute;
+  // Clone colors before clearing PAINT_SENTINEL so the module-cached RawVoxelMesh stays immutable.
+  const colors = new Float32Array(raw.colors);
   for (let i = 0; i < vCount; i++) {
-    const r = colAttr.getX(i);
-    const g = colAttr.getY(i);
-    const b = colAttr.getZ(i);
-    if (isSentinel(r, g, b)) {
+    const i3 = i * 3;
+    if (isSentinel(colors[i3], colors[i3 + 1], colors[i3 + 2])) {
       paint[i] = 1.0;
-      colAttr.setXYZ(i, 1.0, 1.0, 1.0);
+      colors[i3] = 1.0;
+      colors[i3 + 1] = 1.0;
+      colors[i3 + 2] = 1.0;
     }
   }
+  geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
   geo.setAttribute('aPaint', new THREE.BufferAttribute(paint, 1));
   return geo;
 }
@@ -120,6 +125,9 @@ function carveWheelArches(
  * Local coordinate convention: `+X` forward, `+Y` up (tires resting at `y = 0`), `+Z` across.
  */
 export function buildVoxelVehicleRaw(type: VoxelVehicleType): RawVoxelMesh {
+  const cached = vehicleRawCache.get(type);
+  if (cached) return cached;
+
   const vs = VEHICLE_VOXEL_SIZE;
   const palette = new VoxelPalette();
   const mPaint = palette.add({ rgb: PAINT_SENTINEL });
@@ -301,12 +309,14 @@ export function buildVoxelVehicleRaw(type: VoxelVehicleType): RawVoxelMesh {
     carveWheelArches(grid, [10, 34], 10, mTire, mRim, mVoid);
   }
 
-  return meshVoxelGrid(grid, palette, {
+  const raw = meshVoxelGrid(grid, palette, {
     voxelSize: vs,
     origin: [-grid.nx * 0.5 * vs, 0, -grid.nz * 0.5 * vs],
     emitBottomAtZero: false,
     greedy: true,
   });
+  vehicleRawCache.set(type, raw);
+  return raw;
 }
 
 export function buildVoxelVehicleGeometry(type: VoxelVehicleType): {
@@ -703,6 +713,7 @@ export function* buildVoxelCarsSteps(
   }
 
   /* ---- Build 5 Greedy-Meshed InstancedMeshes with compact 24 B/car dynamic attributes ---- */
+  yield;
   const fadeStartUniform = { value: -10 };
   const steadyBodyMat = createVoxelVehicleMaterial(env, voxelLights, null);
   const fadeBodyMat = createVoxelVehicleMaterial(env, voxelLights, fadeStartUniform);
@@ -724,6 +735,7 @@ export function* buildVoxelCarsSteps(
 
   for (let ti = 0; ti < VOXEL_VEHICLE_TYPES.length; ti++) {
     const baseGeo = buildVoxelVehicleGeometry(VOXEL_VEHICLE_TYPES[ti]).geometry;
+    yield;
     const instGeo = new THREE.InstancedBufferGeometry();
     instGeo.setIndex(baseGeo.getIndex());
     for (const name of ['position', 'normal', 'aColor', 'aVoxel', 'aPaint']) {
@@ -762,6 +774,7 @@ export function* buildVoxelCarsSteps(
       colU32: new Uint32Array(colArr.buffer),
     });
   }
+  yield;
 
   /* ---- Night light sprites (stays visible as moving ribbons from hills) ---- */
   const lpos = new THREE.InstancedBufferAttribute(new Float32Array(count * 2 * 3), 3);
@@ -1067,6 +1080,7 @@ export function* buildVoxelCarsSteps(
     uploadAttr(ldir, lgeo.instanceCount);
   }
   update(0);
+  yield;
 
   const group = new THREE.Group();
   group.name = 'voxel-traffic';
@@ -1167,6 +1181,10 @@ export function buildVoxelTrainCarRaw(
   livery: VoxelTrainLivery,
   role: VoxelTrainCarRole = 'middle',
 ): RawVoxelMesh {
+  const cacheKey = `${livery}:${role}`;
+  const cached = trainCarRawCache.get(cacheKey);
+  if (cached) return cached;
+
   const vs = TRAIN_VOXEL_SIZE;
   const palette = new VoxelPalette();
   const mBogie = palette.add({ rgb: [0.025, 0.026, 0.028] });
@@ -1329,12 +1347,14 @@ export function buildVoxelTrainCarRaw(
     }
   }
 
-  return meshVoxelGrid(grid, palette, {
+  const raw = meshVoxelGrid(grid, palette, {
     voxelSize: vs,
     origin: [-nx * 0.5 * vs, 0, -nz * 0.5 * vs],
     emitBottomAtZero: false,
     greedy: true,
   });
+  trainCarRawCache.set(cacheKey, raw);
+  return raw;
 }
 
 export function buildVoxelTrainCarGeometry(
@@ -1421,12 +1441,13 @@ function pushRailOrientedBox(
   quad(b00, t00, t10, b10, [uz, 0, -ux], uL, vL, 0.92, 0.68);
 }
 
-/**
- * Drop-in voxel replacement for `buildRailways(env, ground, routes, katsuraModeled?, network?, trackBox?)`.
- * Features voxelized ballast/ties/rails, chunky orthogonal viaducts & piers,
- * voxel station platforms with glowing warm canopy lights, and 5 iconic Kyoto voxel train liveries.
- */
-export function buildVoxelRailways(
+type RailwayBuildYield = 'check' | 'livery';
+type VoxelRailwaysResult = {
+  group: THREE.Group;
+  update: (dt: number) => void;
+};
+
+function* buildVoxelRailwaysSteps(
   env: Env,
   voxelLights: VoxelLightRig,
   ground: (x: number, z: number) => number,
@@ -1434,7 +1455,7 @@ export function buildVoxelRailways(
   katsuraModeled = false,
   network: LineFeature[] = [],
   trackBox?: Box,
-) {
+): Generator<RailwayBuildYield, VoxelRailwaysResult> {
   const group = new THREE.Group();
   group.name = 'kyoto-railways';
 
@@ -1465,10 +1486,15 @@ export function buildVoxelRailways(
     }
   }
 
-  const paths = routes.map((route) => railwayPath(route, ground));
-  routes.forEach((route, r) => {
-    const path = paths[r];
+  const paths: ReturnType<typeof railwayPath>[] = [];
+  for (let r = 0; r < routes.length; r++) {
+    const route = routes[r];
+    const path = railwayPath(route, ground);
+    paths.push(path);
+    yield 'check';
+
     for (let i = 0; i < route.points.length - 1; i++) {
+      if (i > 0 && (i & 63) === 0) yield 'check';
       const a = path.at(path.distances[i] + 0.001);
       const b = path.at(path.distances[i + 1] - 0.001);
       if (!a.visible) continue;
@@ -1519,7 +1545,9 @@ export function buildVoxelRailways(
 
     const viaduct = route.viaduct;
     if (viaduct) {
+      let pierCount = 0;
       for (const [distance, first, second] of viaduct.piers) {
+        if (++pierCount % 64 === 0) yield 'check';
         const p = path.at(distance);
         const top = p.y - 1.42;
         pushRailOrientedBox(structAcc, p.x, top - 0.4, p.z, p.dx, p.dz, 1.5, 0.8, viaduct.width * 0.94, concreteLight, 0.5);
@@ -1578,15 +1606,21 @@ export function buildVoxelRailways(
         }
       }
     }
-  });
+    yield 'check';
+  }
 
   voxelLights.setSource('rail-stations', stationLights);
+  yield 'check';
 
   // Individual running tracks & sidings
+  let netFeatures = 0;
+  let netSegs = 0;
   for (const { kind, attr, pts } of network) {
+    if (++netFeatures % 64 === 0) yield 'check';
     if (kind !== LINE.rail || !(attr & (RAIL.siding | RAIL.individual)) || (attr & RAIL.elevated)) continue;
     let distance = 0;
     for (let i = 2; i < pts.length; i += 2) {
+      if (++netSegs % 128 === 0) yield 'check';
       const ax = pts[i - 2];
       const az = pts[i - 1];
       const vx = pts[i] - ax;
@@ -1611,6 +1645,7 @@ export function buildVoxelRailways(
       distance += length;
     }
   }
+  yield 'check';
 
   // Track ballast / voxel ties / steel rails mesh
   const trackGeo = new THREE.BufferGeometry();
@@ -1680,6 +1715,7 @@ export function buildVoxelRailways(
   trackMat.customProgramCacheKey = () => 'voxel-rail-track';
   const trackMesh = new THREE.Mesh(trackGeo, trackMat);
   group.add(trackMesh);
+  yield 'check';
 
   // Viaduct & station voxel structure mesh
   const structGeo = new THREE.BufferGeometry();
@@ -1705,6 +1741,7 @@ export function buildVoxelRailways(
   });
   const structMesh = new THREE.Mesh(structGeo, structMat);
   group.add(structMesh);
+  yield 'check';
 
   /* ---- Multi-Car Greedy-Meshed Voxel Trains ---- */
   const trainMat = createVoxelMaterial(env, voxelLights, {
@@ -1734,7 +1771,9 @@ export function buildVoxelRailways(
     halfCarPad: number;
     bounds: THREE.Box3;
   };
-  const flatRoutes: FlatRouteData[] = routes.map((route, r) => {
+  const flatRoutes: FlatRouteData[] = [];
+  for (let r = 0; r < routes.length; r++) {
+    const route = routes[r];
     const path = paths[r];
     const nPts = route.points.length;
     const nSeg = Math.max(0, nPts - 1);
@@ -1774,7 +1813,7 @@ export function buildVoxelRailways(
       states[i] = route.states[i] ?? 0;
       tracks[i] = route.tracks[i] ?? 1;
     }
-    return {
+    flatRoutes.push({
       length: path.length,
       distances,
       heights,
@@ -1789,8 +1828,9 @@ export function buildVoxelRailways(
       carStep: route.carLength + 1,
       halfCarPad: route.carLength * 0.5 + 3,
       bounds,
-    };
-  });
+    });
+    yield 'check';
+  }
 
   const routeServiceOffset = new Int32Array(routes.length);
   let totalServices = 0;
@@ -1848,13 +1888,17 @@ export function buildVoxelRailways(
   const slotsByKey = new Map<string, TrainSlot[]>();
   const meshMeta = new Map<string, { livery: VoxelTrainLivery; role: VoxelTrainCarRole; baseLength: number; geometry: THREE.BufferGeometry }>();
 
-  routes.forEach((route, r) => {
+  const yieldedLiveries = new Set<VoxelTrainLivery>();
+  for (let r = 0; r < routes.length; r++) {
+    const route = routes[r];
     const livery = resolveTrainLivery(route.id);
     const base = routeServiceOffset[r];
     const step = route.carLength + 1;
+    let builtAnyForRoute = false;
     for (let service = 0; service < services[r]; service++) {
       const svcIndex = base + service;
       for (let car = 0; car < route.cars; car++) {
+        builtAnyForRoute = true;
         const role: VoxelTrainCarRole =
           livery === 'randen' || route.cars === 1 ? 'front' :
           car === 0 ? 'rear' :
@@ -1863,9 +1907,11 @@ export function buildVoxelRailways(
         const key = `${livery}:${role}`;
         let meta = meshMeta.get(key);
         if (!meta) {
+          yield 'check';
           const built = buildVoxelTrainCarGeometry(livery, role);
           meta = { livery, role, baseLength: built.baseLength, geometry: built.geometry };
           meshMeta.set(key, meta);
+          yield 'check';
         }
         let arr = slotsByKey.get(key);
         if (!arr) {
@@ -1880,7 +1926,13 @@ export function buildVoxelRailways(
         });
       }
     }
-  });
+    if (builtAnyForRoute && !yieldedLiveries.has(livery)) {
+      yieldedLiveries.add(livery);
+      yield 'livery';
+    } else {
+      yield 'check';
+    }
+  }
 
   type TrainBatch = {
     slots: TrainSlot[];
@@ -1912,6 +1964,7 @@ export function buildVoxelRailways(
 
     group.add(mesh);
     trainBatches.push({ slots, mesh, routeBounds, routeSphere, liveBox, liveSphere });
+    yield 'check';
   }
 
   let clock = 0;
@@ -2019,4 +2072,74 @@ export function buildVoxelRailways(
 
   update(0);
   return { group, update };
+}
+
+/**
+ * Drop-in voxel replacement for `buildRailways(env, ground, routes, katsuraModeled?, network?, trackBox?)`.
+ * Features voxelized ballast/ties/rails, chunky orthogonal viaducts & piers,
+ * voxel station platforms with glowing warm canopy lights, and 5 iconic Kyoto voxel train liveries.
+ */
+export function buildVoxelRailways(
+  env: Env,
+  voxelLights: VoxelLightRig,
+  ground: (x: number, z: number) => number,
+  routes: RailwayRoute[],
+  katsuraModeled = false,
+  network: LineFeature[] = [],
+  trackBox?: Box,
+): VoxelRailwaysResult {
+  const steps = buildVoxelRailwaysSteps(
+    env,
+    voxelLights,
+    ground,
+    routes,
+    katsuraModeled,
+    network,
+    trackBox,
+  );
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+const DEFAULT_RAILWAY_YIELD = (): Promise<void> => yieldFrameWork(3);
+
+/**
+ * Cooperative async variant of `buildVoxelRailways(...)` that yields between each Kyoto train livery
+ * and whenever a build slice reaches 3 ms, eliminating 500–600 ms Long Tasks on mobile CPUs.
+ */
+export async function buildVoxelRailwaysAsync(
+  env: Env,
+  voxelLights: VoxelLightRig,
+  ground: (x: number, z: number) => number,
+  routes: RailwayRoute[],
+  katsuraModeled = false,
+  network: LineFeature[] = [],
+  trackBox?: Box,
+  options?: { yieldSlice?: () => Promise<void> },
+): Promise<VoxelRailwaysResult> {
+  const yieldSlice = options?.yieldSlice ?? DEFAULT_RAILWAY_YIELD;
+  const steps = buildVoxelRailwaysSteps(
+    env,
+    voxelLights,
+    ground,
+    routes,
+    katsuraModeled,
+    network,
+    trackBox,
+  );
+  let sliceStart = performance.now();
+  try {
+    for (;;) {
+      const step = steps.next();
+      if (step.done) return step.value;
+      if (step.value === 'livery' || performance.now() - sliceStart >= 3) {
+        await yieldSlice();
+        sliceStart = performance.now();
+      }
+    }
+  } finally {
+    steps.return(undefined as unknown as VoxelRailwaysResult);
+  }
 }

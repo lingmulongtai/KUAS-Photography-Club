@@ -2810,14 +2810,9 @@ export async function buildVoxelOsakaLandmarksAsync(
 ): Promise<THREE.Group> {
   const mod = await import('../osaka-landmarks.ts');
   const smoothGroup = await mod.buildOsakaLandmarksAsync(env, ground, extras);
-  const voxelGroup = voxelizeThreeObject(smoothGroup, env, voxelLights, 1.15, {
-    maxDim: 272,
-    chunkSpan: 140,
-    name: 'voxel-osaka-landmarks',
-    srgbVertexColors: true,
-    // Keep Osaka/Nara landmarks as separate named meshes for 40 km frustum culling & USJ/Heijo collider lookup.
-    mergeByRole: false,
-  });
+  smoothGroup.updateMatrixWorld(true);
+  const voxelGroup = new THREE.Group();
+  voxelGroup.name = 'voxel-osaka-landmarks';
 
   // Preserve THREE.Points lights & aviation beacons (Tsutenkaku, Abeno Harukas, etc.) instead of disposing them
   const preservedPoints: THREE.Points[] = [];
@@ -2827,6 +2822,28 @@ export async function buildVoxelOsakaLandmarksAsync(
   for (const pts of preservedPoints) {
     pts.parent?.remove(pts);
     voxelGroup.add(pts);
+  }
+
+  // Voxelize each top-level landmark child cooperatively across frames so distant Osaka/Nara landmarks
+  // never block bird flight or exploration with a 1.5-2.1 s monolithic main-thread freeze.
+  const topChildren = smoothGroup.children.slice();
+  for (let i = 0; i < topChildren.length; i++) {
+    const child = topChildren[i];
+    const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+    const sub = voxelizeThreeObject(child, env, voxelLights, 1.15, {
+      maxDim: 272,
+      chunkSpan: 140,
+      name: child.name ? `voxel-${child.name}` : `voxel-osaka-${i}`,
+      srgbVertexColors: true,
+      // Keep Osaka/Nara landmarks as separate named meshes for 40 km frustum culling & USJ/Heijo collider lookup.
+      mergeByRole: false,
+    });
+    const subChildren = sub.children.slice();
+    for (let j = 0; j < subChildren.length; j++) {
+      voxelGroup.add(subChildren[j]);
+    }
+    const elapsed = typeof performance !== 'undefined' ? performance.now() - t0 : 0;
+    await yieldFrameWork(elapsed);
   }
 
   // Dispose only the temporary smooth meshes & their materials (keep preserved Points intact)
