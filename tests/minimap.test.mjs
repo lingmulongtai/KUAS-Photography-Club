@@ -9,11 +9,20 @@ import {
   resolvePlaceName,
 } from '../src/scripts/hero/place-name.ts';
 import {
+  DEFAULT_JAPAN_BOUNDS,
+  DEFAULT_MINIMAP_MARKERS,
   FINE_LOD_MAX_SPAN_M,
   LOCAL_SPAN_M,
+  MINIMAP_AIRPORT_MARKERS,
+  MINIMAP_HIT_RADIUS_DESKTOP_PX,
+  MINIMAP_HIT_RADIUS_TOUCH_PX,
+  MINIMAP_VIEWPOINT_MARKERS,
+  computeFlightPlanArc,
   computeMinimapViewport,
   getMinimapGeometry,
+  hitTestMinimap,
   minimapFrameIntervalMs,
+  minimapToWorld,
   mountMinimap,
   selectMinimapLod,
   shouldRedrawMinimap,
@@ -365,4 +374,249 @@ test('minimap hides .minimap-place pill initially and over open water where no p
   assert.equal(primaryEl.textContent, '京都タワー');
   assert.equal(placeEl.hidden, false);
   assert.equal(placeEl.style.display, '');
+});
+
+test('minimapToWorld is the exact inverse of worldToMinimap across local, region, japan modes and arbitrary sizes', () => {
+  const samplePoints = [
+    toLocal(34.9875572, 135.7593223), // Kyoto Tower
+    toLocal(35.710063, 139.8107),     // Tokyo Skytree
+    toLocal(43.061108, 141.35638),    // Sapporo
+    toLocal(26.217014, 127.719517),   // Naha
+    { x: -123456.78, z: 98765.43 },
+  ];
+  const sizes = [
+    [160, 160],
+    [420, 420],
+    [380, 320],
+    [280, 400],
+  ];
+  const modes = ['local', 'region', 'japan'];
+
+  for (const mode of modes) {
+    for (const [w, h] of sizes) {
+      for (const center of [samplePoints[0], samplePoints[1]]) {
+        const vp = computeMinimapViewport(mode, center.x, center.z, minimapData.bounds, w, h, DEFAULT_JAPAN_BOUNDS);
+
+        // World -> Minimap -> World round-trip
+        for (const pt of samplePoints) {
+          const screen = worldToMinimap(pt.x, pt.z, vp);
+          const back = minimapToWorld(screen.px, screen.py, vp);
+          assert.ok(
+            Math.abs(back.x - pt.x) < 1e-4 && Math.abs(back.z - pt.z) < 1e-4,
+            `world->px->world drift in ${mode} (${w}x${h}): (${pt.x},${pt.z}) -> (${back.x},${back.z})`,
+          );
+        }
+
+        // Minimap -> World -> Minimap round-trip across corners and centre
+        for (const [px, py] of [[0, 0], [w * 0.5, h * 0.5], [w, h], [w * 0.23, h * 0.77]]) {
+          const world = minimapToWorld(px, py, vp);
+          const back = worldToMinimap(world.x, world.z, vp);
+          assert.ok(
+            Math.abs(back.px - px) < 1e-7 && Math.abs(back.py - py) < 1e-7,
+            `px->world->px drift in ${mode} (${w}x${h}): (${px},${py}) -> (${back.px},${back.py})`,
+          );
+        }
+      }
+    }
+  }
+});
+
+test('hitTestMinimap resolves markers within desktop/touch radii and falls back to world point + region polygons', () => {
+  assert.equal(MINIMAP_HIT_RADIUS_DESKTOP_PX, 12);
+  assert.equal(MINIMAP_HIT_RADIUS_TOUCH_PX, 16);
+  assert.equal(MINIMAP_AIRPORT_MARKERS.length, 11);
+  assert.equal(MINIMAP_VIEWPOINT_MARKERS.length, 21);
+  assert.equal(DEFAULT_MINIMAP_MARKERS.length, 24);
+
+  const vp = computeMinimapViewport('region', 0, 0, minimapData.bounds, 420, 420, DEFAULT_JAPAN_BOUNDS);
+  const itami = MINIMAP_AIRPORT_MARKERS.find((m) => m.airportId === 'itami');
+  assert.ok(itami);
+  const itamiPx = worldToMinimap(itami.x, itami.z, vp);
+
+  // Exact marker hit on desktop
+  const hitExact = hitTestMinimap(itamiPx.px, itamiPx.py, vp, DEFAULT_MINIMAP_MARKERS, minimapData, { lang: 'ja' });
+  assert.equal(hitExact.kind, 'marker');
+  assert.equal(hitExact.marker.airportId, 'itami');
+  assert.equal(hitExact.marker.iata, 'ITM');
+  assert.match(hitExact.secondary, /ITM/);
+
+  // 14 px away: misses desktop 12 px radius (falls back to location), hits touch 16 px radius!
+  const missDesktop = hitTestMinimap(itamiPx.px + 14, itamiPx.py, vp, DEFAULT_MINIMAP_MARKERS, minimapData, { lang: 'en' });
+  assert.equal(missDesktop.kind, 'location');
+  assert.equal(missDesktop.onLand, true);
+  assert.ok(missDesktop.prefecture, 'fallback location near Itami matches Kansai prefecture');
+
+  const hitTouch = hitTestMinimap(itamiPx.px + 14, itamiPx.py, vp, DEFAULT_MINIMAP_MARKERS, minimapData, { touch: true, lang: 'en' });
+  assert.equal(hitTouch.kind, 'marker');
+  assert.equal(hitTouch.marker.airportId, 'itami');
+
+  // Non-marker click in northern Kyoto (Maizuru) returns world coords + municipality + prefecture
+  const maizuru = toLocal(35.4748, 135.3859);
+  const maizuruPx = worldToMinimap(maizuru.x, maizuru.z, vp);
+  const hitMuni = hitTestMinimap(maizuruPx.px, maizuruPx.py, vp, DEFAULT_MINIMAP_MARKERS, minimapData, { lang: 'ja' });
+  assert.equal(hitMuni.kind, 'location');
+  assert.equal(hitMuni.onLand, true);
+  assert.equal(hitMuni.label, '舞鶴市');
+  assert.equal(hitMuni.secondary, '京都府');
+  assert.equal(hitMuni.prefecture?.code, '26');
+  assert.ok(Math.hypot(hitMuni.wx - maizuru.x, hitMuni.wz - maizuru.z) < 1);
+
+  // Open water in Osaka Bay returns onLand=false with empty label
+  const openBay = toLocal(34.55, 135.25);
+  const bayPx = worldToMinimap(openBay.x, openBay.z, vp);
+  const hitSea = hitTestMinimap(bayPx.px, bayPx.py, vp, DEFAULT_MINIMAP_MARKERS, minimapData, { lang: 'ja' });
+  assert.equal(hitSea.kind, 'location');
+  assert.equal(hitSea.onLand, false);
+  assert.equal(hitSea.label, '');
+});
+
+test('flight-plan route arc computes clean northward curve, renders dashed overlay, and supports expanded Atlas scaling & callbacks', async (t) => {
+  const itami = toLocal(34.7855, 135.4382);
+  const haneda = toLocal(35.5494, 139.7798);
+  const japanVp = computeMinimapViewport('japan', 0, 0, minimapData.bounds, 420, 420, DEFAULT_JAPAN_BOUNDS);
+  const arc = computeFlightPlanArc({ fromX: itami.x, fromZ: itami.z, toX: haneda.x, toZ: haneda.z, destCode: 'HND' }, japanVp);
+  assert.ok(arc.distPx > 30, 'ITM->HND spans visible distance on 420px Japan Atlas');
+  const midY = (arc.fromPy + arc.toPy) * 0.5;
+  assert.ok(arc.ctrlPy < midY, 'cross-Honshu arc arches gracefully northward (smaller canvas py)');
+  assert.equal(arc.destCode, 'HND');
+
+  // Verify mounted controller: expanded Atlas DPR scaling, lazy japan fetch on expand, flight-plan drawing, hover & select.
+  let boxSize = 160;
+  let dpr = 2;
+  const fetched = [];
+  const drawnCurves = [];
+  const drawnTexts = [];
+  const pending = new Map();
+  let rafSeq = 0;
+
+  const ctx = new Proxy(
+    {
+      quadraticCurveTo(...args) { drawnCurves.push(args); },
+      fillText(text, x, y) { drawnTexts.push({ text, x, y }); },
+    },
+    { get(target, key) { return target[key] ?? (() => {}); } },
+  );
+
+  const canvasListeners = new Map();
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: boxSize, height: boxSize }),
+    addEventListener(type, fn) {
+      if (!canvasListeners.has(type)) canvasListeners.set(type, new Set());
+      canvasListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { canvasListeners.get(type)?.delete(fn); },
+    dispatch(type, evt) { for (const fn of canvasListeners.get(type) ?? []) fn(evt); },
+  };
+  const toggleListeners = new Map();
+  const toggleBtn = {
+    title: '',
+    setAttribute() {},
+    addEventListener(type, fn) {
+      if (!toggleListeners.has(type)) toggleListeners.set(type, new Set());
+      toggleListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { toggleListeners.get(type)?.delete(fn); },
+    dispatch(type, evt) { for (const fn of toggleListeners.get(type) ?? []) fn(evt); },
+    querySelector: (sel) => (sel === 'canvas' ? canvas : null),
+  };
+  const classes = new Set();
+  const container = {
+    classList: {
+      toggle(c, f) { const on = f === undefined ? !classes.has(c) : Boolean(f); if (on) classes.add(c); else classes.delete(c); return on; },
+      contains(c) { return classes.has(c); },
+    },
+    dataset: {},
+    setAttribute() {},
+    querySelector(sel) {
+      if (sel === '[data-minimap-toggle]') return toggleBtn;
+      if (sel === '[data-minimap-primary]' || sel === '[data-minimap-secondary]') return { textContent: '', hidden: true };
+      return null;
+    },
+  };
+
+  const original = Object.fromEntries(['window', 'requestAnimationFrame', 'cancelAnimationFrame', 'fetch'].map((k) => [k, globalThis[k]]));
+  let map = null;
+  t.after(() => {
+    map?.destroy();
+    for (const [k, v] of Object.entries(original)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  });
+  globalThis.window = { get devicePixelRatio() { return dpr; } };
+  globalThis.requestAnimationFrame = (fn) => { pending.set(++rafSeq, fn); return rafSeq; };
+  globalThis.cancelAnimationFrame = (id) => pending.delete(id);
+  globalThis.fetch = async (url) => {
+    fetched.push(String(url));
+    return new Response(JSON.stringify(rawData), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  const flush = (ms = 16) => {
+    const fns = [...pending.values()];
+    pending.clear();
+    for (const fn of fns) fn(ms);
+  };
+
+  const hoverHits = [];
+  const selectHits = [];
+  map = mountMinimap(container, {
+    lang: 'ja',
+    onHover: (hit) => hoverHits.push(hit),
+    onSelect: (hit) => selectHits.push(hit),
+  });
+  map.update({ x: itami.x, z: itami.z, headingDeg: 80 });
+  map.setVisible(true);
+  flush(0);
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Zero Japan fetch on Kyoto startup.
+  assert.deepEqual(fetched, ['/kansai/minimap.json']);
+  assert.equal(map.isExpanded(), false);
+  assert.equal(canvas.width, 320);
+
+  // Expanding Japan Atlas resizes crisply at 420x420 @ DPR 2 (840x840) and triggers lazy minimap-japan.json fetch!
+  boxSize = 420;
+  map.setExpanded(true, { mode: 'japan' });
+  assert.equal(map.isExpanded(), true);
+  assert.equal(map.getMode(), 'japan');
+  assert.equal(container.classList.contains('is-expanded'), true);
+  assert.equal(container.dataset.expanded, 'true');
+  map.setFlightPlan({ fromX: itami.x, fromZ: itami.z, toX: haneda.x, toZ: haneda.z, destCode: 'HND' });
+  flush(100);
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.deepEqual(fetched, ['/kansai/minimap.json', '/japan/minimap-japan.json']);
+  assert.equal(canvas.width, 840);
+  assert.equal(canvas.height, 840);
+  assert.ok(drawnCurves.length >= 1, 'active flight plan draws quadratic Bezier route arc');
+  assert.ok(drawnTexts.some((t) => t.text === 'HND'), 'active flight plan labels destination IATA code');
+
+  // Hover & click over Haneda marker in expanded Atlas triggers onHover & onSelect cleanly.
+  const hndPx = worldToMinimap(haneda.x, haneda.z, map.getViewport());
+  canvas.dispatch('pointermove', { clientX: hndPx.px, clientY: hndPx.py, pointerType: 'mouse' });
+  assert.equal(hoverHits.at(-1)?.kind, 'marker');
+  assert.equal(hoverHits.at(-1)?.marker.airportId, 'haneda');
+
+  toggleBtn.dispatch('click', { clientX: hndPx.px, clientY: hndPx.py, stopPropagation() {} });
+  assert.equal(selectHits.length, 1);
+  assert.equal(selectHits[0].kind, 'marker');
+  assert.equal(selectHits[0].marker.viewKey, 'haneda');
+  assert.equal(map.getMode(), 'japan', 'selecting in expanded Atlas does not cycle zoom mode');
+
+  canvas.dispatch('pointerleave', {});
+  assert.equal(hoverHits.at(-1), null);
+
+  // Collapsing back to mobile 360x360 @ DPR 3 scales canvas cleanly.
+  boxSize = 360;
+  dpr = 3;
+  map.resize();
+  flush(200);
+  assert.equal(canvas.width, 1080);
+
+  map.setExpanded(false);
+  assert.equal(map.isExpanded(), false);
+  assert.equal(container.dataset.expanded, 'false');
 });

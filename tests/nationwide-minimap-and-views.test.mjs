@@ -9,9 +9,12 @@ import { toLocal } from '../src/scripts/hero/geo.ts';
 import { SPOTS } from '../src/data/spots.ts';
 import {
   EXTRA_LANDMARKS,
+  HERO_SPOT_GROUPS,
   KANSAI_BOUNDS,
   NATIONWIDE_LANDMARKS,
+  NATIONWIDE_REGIONS,
   NATIONWIDE_VIEW_GROUPS,
+  NATIONWIDE_VIEW_MARKERS,
   REGIONAL_PLACES,
   VIEWS,
   isNationwideView,
@@ -24,11 +27,16 @@ import {
 } from '../src/scripts/hero/place-name.ts';
 import {
   DEFAULT_JAPAN_BOUNDS,
+  DEFAULT_MINIMAP_MARKERS,
   LOCAL_SPAN_M,
+  MINIMAP_AIRPORT_MARKERS,
+  MINIMAP_VIEWPOINT_MARKERS,
   MINIMAP_ZOOM_MODES,
   REGION_SPAN_M,
   computeMinimapViewport,
+  hitTestMinimap,
   isInsideKansaiBounds,
+  minimapToWorld,
   mountMinimap,
   nextMinimapZoomMode,
   worldToMinimap,
@@ -762,5 +770,124 @@ test('labels invert sx/sz for Sapporo & Naha occlusion, track blend-band scale, 
       if (v === undefined) delete globalThis[k];
       else globalThis[k] = v;
     }
+  }
+});
+
+test('NATIONWIDE_VIEW_MARKERS, NATIONWIDE_VIEW_GROUPS, HERO_SPOT_GROUPS, and DEFAULT_MINIMAP_MARKERS are complete and consistent', () => {
+  assert.equal(NATIONWIDE_VIEW_MARKERS.length, EXPECTED_NATIONWIDE_IDS.length);
+  for (const m of NATIONWIDE_VIEW_MARKERS) {
+    assert.ok(m.key in VIEWS);
+    assert.equal(m.nameJa, VIEWS[m.key].ja);
+    assert.equal(m.nameEn, VIEWS[m.key].en);
+    assert.ok(m.regionKey in NATIONWIDE_REGIONS);
+    assert.equal(m.regionJa, NATIONWIDE_REGIONS[m.regionKey].ja);
+    assert.equal(m.regionEn, NATIONWIDE_REGIONS[m.regionKey].en);
+    assert.ok(Number.isFinite(m.lat) && Number.isFinite(m.lon) && Number.isFinite(m.x) && Number.isFinite(m.z));
+  }
+
+  for (const g of NATIONWIDE_VIEW_GROUPS) {
+    assert.equal(g.regionKey, g.id);
+    assert.equal(g.markers.length, g.views.length);
+    assert.deepEqual(g.markers.map((m) => m.key), [...g.views]);
+  }
+
+  // HERO_SPOT_GROUPS covers every Kyoto, Kansai, and Nationwide spot without duplicates.
+  const allGroupOptions = HERO_SPOT_GROUPS.flatMap((g) => g.options);
+  const expectedSpotValues = [
+    ...SPOTS.map((s) => s.id),
+    ...REGIONAL_PLACES.map((p) => `region-${p.id}`),
+    ...EXTRA_LANDMARKS.map((m) => m.id),
+    ...EXPECTED_NATIONWIDE_IDS,
+  ];
+  assert.equal(new Set(allGroupOptions.map((o) => o.value)).size, allGroupOptions.length, 'zero duplicate values in HERO_SPOT_GROUPS');
+  assert.deepEqual(new Set(allGroupOptions.map((o) => o.value)), new Set(expectedSpotValues));
+  for (const g of HERO_SPOT_GROUPS) {
+    assert.ok(g.ja.length > 0 && g.en.length > 0 && g.options.length > 0);
+    for (const o of g.options) {
+      assert.ok(o.ja.length > 0 && o.en.length > 0 && o.search.length > 0);
+    }
+  }
+
+  // Interactive Atlas markers cover all 21 nationwide views + all 11 major airports with zero overlapping duplicates.
+  assert.equal(MINIMAP_VIEWPOINT_MARKERS.length, 21);
+  assert.equal(MINIMAP_AIRPORT_MARKERS.length, 11);
+  assert.equal(DEFAULT_MINIMAP_MARKERS.length, 24);
+  const coveredViewKeys = new Set(DEFAULT_MINIMAP_MARKERS.map((m) => m.viewKey));
+  for (const id of EXPECTED_NATIONWIDE_IDS) {
+    assert.ok(coveredViewKeys.has(id), `DEFAULT_MINIMAP_MARKERS must expose viewKey ${id}`);
+  }
+});
+
+test('hitTestMinimap works across the full 47-prefecture Japan Atlas for markers and prefecture fallbacks', () => {
+  const atlasVp = computeMinimapViewport('japan', 0, 0, kansaiData.bounds, 420, 420, japanData.bounds);
+
+  // Round-trip projection across archipelago extremes in 420x420 Atlas
+  for (const [lat, lon] of [[43.061108, 141.35638], [35.710063, 139.8107], [26.217014, 127.719517]]) {
+    const loc = toLocal(lat, lon);
+    const p = worldToMinimap(loc.x, loc.z, atlasVp);
+    const inv = minimapToWorld(p.px, p.py, atlasVp);
+    assert.ok(Math.hypot(inv.x - loc.x, inv.z - loc.z) < 1e-3);
+  }
+
+  // Direct hit on Naha Airport marker
+  const nahaAp = MINIMAP_AIRPORT_MARKERS.find((m) => m.airportId === 'naha');
+  assert.ok(nahaAp);
+  const nahaApPx = worldToMinimap(nahaAp.x, nahaAp.z, atlasVp);
+  const nahaHit = hitTestMinimap(nahaApPx.px, nahaApPx.py, atlasVp, DEFAULT_MINIMAP_MARKERS, mergedData, { lang: 'en' });
+  assert.equal(nahaHit.kind, 'marker');
+  assert.equal(nahaHit.marker.iata, 'OKA');
+  assert.equal(nahaHit.marker.viewKey, 'nahaAirport');
+
+  // Direct hit on Sapporo viewpoint marker
+  const sapporoMarker = DEFAULT_MINIMAP_MARKERS.find((m) => m.viewKey === 'sapporo');
+  assert.ok(sapporoMarker);
+  const sapporoPx = worldToMinimap(sapporoMarker.x, sapporoMarker.z, atlasVp);
+  const sapporoHit = hitTestMinimap(sapporoPx.px, sapporoPx.py, atlasVp, DEFAULT_MINIMAP_MARKERS, mergedData, { lang: 'ja' });
+  assert.equal(sapporoHit.kind, 'marker');
+  assert.equal(sapporoHit.marker.viewKey, 'sapporo');
+  assert.equal(sapporoHit.label, '札幌・大通公園');
+
+  // Non-marker prefecture fallback in Nagano (code 20) and Hokkaido interior (code 01)
+  const nagano = toLocal(36.35, 138.05);
+  const naganoPx = worldToMinimap(nagano.x, nagano.z, atlasVp);
+  const naganoHit = hitTestMinimap(naganoPx.px, naganoPx.py, atlasVp, DEFAULT_MINIMAP_MARKERS, mergedData, { lang: 'ja' });
+  assert.equal(naganoHit.kind, 'location');
+  assert.equal(naganoHit.onLand, true);
+  assert.equal(naganoHit.prefecture?.code, '20');
+  assert.equal(naganoHit.label, '長野県');
+
+  const hokkaidoEast = toLocal(43.5, 143.8);
+  const hokPx = worldToMinimap(hokkaidoEast.x, hokkaidoEast.z, atlasVp);
+  const hokHit = hitTestMinimap(hokPx.px, hokPx.py, atlasVp, DEFAULT_MINIMAP_MARKERS, mergedData, { lang: 'en' });
+  assert.equal(hokHit.kind, 'location');
+  assert.equal(hokHit.prefecture?.code, '01');
+  assert.equal(hokHit.label, 'Hokkaido');
+});
+
+test('camera framing for shibuya, yokohama, rainbowBridge, hakodate, miyajima, and mtFuji keeps the 6 new landmarks prominently in view', () => {
+  const bearingDeg = (from, to) => ((Math.atan2(to.x - from.x, from.z - to.z) * 180) / Math.PI + 360) % 360;
+  const angleOffset = (a, b) => ((((a - b) % 360) + 540) % 360) - 180;
+
+  const framingChecks = [
+    // [viewKey, landmarkName, lat, lon, maxHorizontalOffsetDeg]
+    ['shibuya', 'SHIBUYA 109', 35.65948, 139.6987, 10],
+    ['yokohama', 'Cosmo Clock 21', 35.45528, 139.63675, 14],
+    ['rainbowBridge', 'Fuji TV Sphere', 35.6271, 139.7745, 12],
+    ['hakodate', 'Goryokaku Tower', 41.7947, 140.754, 8],
+    ['miyajima', 'Itsukushima Grand Torii', 34.297789, 132.318075, 5],
+    ['miyajima', 'Itsukushima Shrine Corridors', 34.295972, 132.319822, 5],
+    ['mtFuji', 'Chureito Pagoda', 35.50126, 138.80141, 10],
+    ['mtFuji', 'Mt. Fuji Summit', 35.360626, 138.727363, 10],
+  ];
+
+  for (const [viewKey, name, lat, lon, maxDeg] of framingChecks) {
+    const view = VIEWS[viewKey];
+    const target = toLocal(lat, lon);
+    const toTarget = bearingDeg(view.eye, target);
+    const off = Math.abs(angleOffset(toTarget, view.bearing));
+    assert.ok(
+      off <= maxDeg,
+      `${viewKey} must frame ${name} within ±${maxDeg}° of bearing ${view.bearing}° (actual bearing ${toTarget.toFixed(1)}°, offset ${off.toFixed(1)}°)`,
+    );
   }
 });

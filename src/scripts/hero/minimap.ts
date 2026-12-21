@@ -1,5 +1,6 @@
 import {
   decodeMinimapData,
+  findRegionAt,
   mergeMinimapData,
   resolvePlaceName,
   type MinimapData,
@@ -7,6 +8,9 @@ import {
   type MinimapLodGeometry,
   type MinimapRawData,
 } from './place-name.ts';
+import { toLocal } from './geo.ts';
+import { AIRPORTS_CATALOG, type AirportId } from './airports-data.ts';
+import { NATIONWIDE_VIEW_MARKERS, type HeroView } from './views.ts';
 
 export interface MinimapPose {
   x: number;
@@ -34,11 +38,112 @@ export interface MinimapViewport {
   height: number;
 }
 
+export type MinimapMarkerKind = 'viewpoint' | 'airport';
+
+export interface MinimapMarker {
+  id: string;
+  kind: MinimapMarkerKind;
+  x: number;
+  z: number;
+  lat: number;
+  lon: number;
+  ja: string;
+  en: string;
+  /** Corresponding HeroView key when directly flyable as a curated viewpoint. */
+  viewKey?: HeroView;
+  regionKey?: string;
+  regionJa?: string;
+  regionEn?: string;
+  /** Airport metadata (populated when kind === 'airport'). */
+  airportId?: AirportId;
+  iata?: string;
+  icao?: string;
+  runwayId?: string;
+}
+
+export interface MinimapFlightPlan {
+  fromX: number;
+  fromZ: number;
+  toX: number;
+  toZ: number;
+  destCode: string;
+}
+
+export interface MinimapFlightPlanArc {
+  fromPx: number;
+  fromPy: number;
+  ctrlPx: number;
+  ctrlPy: number;
+  toPx: number;
+  toPy: number;
+  distPx: number;
+  destCode: string;
+}
+
+/** Comfortable desktop & touch marker hit radii in CSS pixels. */
+export const MINIMAP_HIT_RADIUS_DESKTOP_PX = 12;
+export const MINIMAP_HIT_RADIUS_TOUCH_PX = 16;
+
+export interface MinimapHitOptions {
+  /** Override marker hit radius in CSS pixels (defaults to 12 px desktop, 16 px when touch=true). */
+  hitRadiusPx?: number;
+  /** Use the wider 16 px touch hit radius when `hitRadiusPx` is omitted. */
+  touch?: boolean;
+  /** Display language for resolved labels (defaults to 'ja'). */
+  lang?: MinimapLang;
+}
+
+export interface MinimapMarkerHit {
+  kind: 'marker';
+  marker: MinimapMarker;
+  distPx: number;
+  wx: number;
+  wz: number;
+  px: number;
+  py: number;
+  label: string;
+  secondary: string;
+}
+
+export interface MinimapLocationHit {
+  kind: 'location';
+  wx: number;
+  wz: number;
+  px: number;
+  py: number;
+  prefecture: { code: string; ja: string; en: string } | null;
+  municipality: { code: string; pref: string; ja: string; en: string } | null;
+  label: string;
+  secondary: string;
+  onLand: boolean;
+}
+
+export type MinimapHitResult = MinimapMarkerHit | MinimapLocationHit;
+
+export type MinimapClickMode = 'cycle' | 'smart' | 'select';
+
 export interface MountMinimapOptions {
   lang?: MinimapLang;
   dataUrl?: string;
   japanDataUrl?: string;
   reducedMotion?: () => boolean;
+  /** Initial zoom mode (defaults to 'local'). */
+  initialMode?: MinimapZoomMode;
+  /** Mount already expanded as a Japan Atlas panel (triggers lazy nationwide fetch when visible). */
+  expanded?: boolean;
+  /** Custom marker list (defaults to `DEFAULT_MINIMAP_MARKERS`). */
+  markers?: readonly MinimapMarker[];
+  /** Optional active Airliner flight plan to draw as a dashed arc to the destination airport. */
+  flightPlan?: MinimapFlightPlan | null;
+  /**
+   * Click behavior on the minimap canvas:
+   * - `'cycle'`: cycle zoom modes (default when `onSelect` is omitted).
+   * - `'smart'`: clicking a marker or anything while expanded calls `onSelect`; empty corner clicks cycle zoom (default when `onSelect` is provided).
+   * - `'select'`: every click resolves via `hitTestMinimap` and invokes `onSelect`.
+   */
+  clickMode?: MinimapClickMode;
+  onHover?: (hit: MinimapHitResult | null, event?: PointerEvent) => void;
+  onSelect?: (hit: MinimapHitResult, event?: MouseEvent) => void;
 }
 
 export interface MinimapController {
@@ -46,7 +151,15 @@ export interface MinimapController {
   setVisible(visible: boolean): void;
   setLanguage(lang: MinimapLang): void;
   toggleMode(): void;
+  setMode(mode: MinimapZoomMode): void;
   getMode(): MinimapZoomMode;
+  setExpanded(expanded: boolean, opts?: { mode?: MinimapZoomMode }): void;
+  isExpanded(): boolean;
+  setFlightPlan(plan: MinimapFlightPlan | null): void;
+  setMarkers(markers: readonly MinimapMarker[]): void;
+  getViewport(): MinimapViewport;
+  hitTest(px: number, py: number, opts?: MinimapHitOptions): MinimapHitResult;
+  resize(): void;
   destroy(): void;
 }
 
@@ -72,6 +185,83 @@ export const DEFAULT_JAPAN_BOUNDS: readonly [number, number, number, number] = [
   -1170600,
   1198600,
   1215400,
+];
+
+const AIRPORT_VIEW_KEY: Record<AirportId, HeroView> = {
+  kix: 'kix',
+  itami: 'itami',
+  kobeAirport: 'kobeAirport',
+  haneda: 'haneda',
+  narita: 'narita',
+  newChitose: 'newChitose',
+  sendai: 'sendaiAirport',
+  centrair: 'centrair',
+  hiroshima: 'hiroshimaAirport',
+  fukuoka: 'fukuokaAirport',
+  naha: 'nahaAirport',
+};
+
+const AIRPORT_REGION_LABELS: Record<string, { key: string; ja: string; en: string }> = {
+  Kansai: { key: 'kansai', ja: '関西', en: 'Kansai' },
+  Kanto: { key: 'kanto', ja: '関東', en: 'Kanto' },
+  Chubu: { key: 'chubu', ja: '中部', en: 'Chubu' },
+  Hokkaido: { key: 'hokkaido', ja: '北海道', en: 'Hokkaido' },
+  Tohoku: { key: 'tohoku', ja: '東北', en: 'Tohoku' },
+  Chugoku: { key: 'chugoku', ja: '中国', en: 'Chugoku' },
+  Kyushu: { key: 'kyushu', ja: '九州', en: 'Kyushu' },
+  Okinawa: { key: 'kyushu', ja: '沖縄', en: 'Okinawa' },
+};
+
+/** All 11 major Japanese airports as interactive minimap markers (3 Kansai + 8 nationwide). */
+export const MINIMAP_AIRPORT_MARKERS: readonly MinimapMarker[] = AIRPORTS_CATALOG.map((ap) => {
+  const loc = toLocal(ap.lat, ap.lon);
+  const reg = AIRPORT_REGION_LABELS[ap.region] ?? { key: ap.region.toLowerCase(), ja: ap.region, en: ap.region };
+  return {
+    id: `airport:${ap.id}`,
+    kind: 'airport',
+    x: loc.x,
+    z: loc.z,
+    lat: ap.lat,
+    lon: ap.lon,
+    ja: ap.ja,
+    en: ap.en,
+    viewKey: AIRPORT_VIEW_KEY[ap.id],
+    regionKey: reg.key,
+    regionJa: reg.ja,
+    regionEn: reg.en,
+    airportId: ap.id,
+    iata: ap.iata,
+    icao: ap.icao,
+    runwayId: ap.defaultApproachRunwayId,
+  };
+});
+
+/** All 21 curated nationwide viewpoints as minimap markers. */
+export const MINIMAP_VIEWPOINT_MARKERS: readonly MinimapMarker[] = NATIONWIDE_VIEW_MARKERS.map((m) => ({
+  id: `view:${m.key}`,
+  kind: 'viewpoint',
+  x: m.x,
+  z: m.z,
+  lat: m.lat,
+  lon: m.lon,
+  ja: m.nameJa,
+  en: m.nameEn,
+  viewKey: m.key,
+  regionKey: m.regionKey,
+  regionJa: m.regionJa,
+  regionEn: m.regionEn,
+}));
+
+const AIRPORT_VIEW_KEY_SET = new Set<HeroView>(Object.values(AIRPORT_VIEW_KEY));
+
+/**
+ * Default non-overlapping interactive Atlas markers:
+ * 13 scenic nationwide viewpoints (warm amber dots) + 11 major airports (cyan/teal diamonds,
+ * including the 8 nationwide airports with their `viewKey` intact) = 24 unique locations.
+ */
+export const DEFAULT_MINIMAP_MARKERS: readonly MinimapMarker[] = [
+  ...MINIMAP_VIEWPOINT_MARKERS.filter((m) => !m.viewKey || !AIRPORT_VIEW_KEY_SET.has(m.viewKey)),
+  ...MINIMAP_AIRPORT_MARKERS,
 ];
 
 /** Return true when `(x, z)` lies within the Kansai 5-prefecture minimap bounds. */
@@ -134,6 +324,7 @@ interface MinimapPalette {
   outsideBg: string;
   hatchStroke: string;
   landFill: string;
+  prefHoverFill: string;
   waterFill: string;
   waterEdge: string;
   prefStroke: string;
@@ -144,6 +335,20 @@ interface MinimapPalette {
   arrowFill: string;
   arrowStroke: string;
   arrowShadow: string;
+  viewpointFill: string;
+  viewpointCore: string;
+  viewpointStroke: string;
+  airportFill: string;
+  airportCore: string;
+  airportStroke: string;
+  hoverRing: string;
+  hoverGlow: string;
+  routeStroke: string;
+  routeHalo: string;
+  routeTargetRing: string;
+  routeTargetGlow: string;
+  labelInk: string;
+  labelHalo: string;
 }
 
 function parseRgb(color: string, fallback: Rgb): Rgb {
@@ -230,11 +435,17 @@ function resolveMinimapPalette(container: HTMLElement): MinimapPalette {
   const waterEdgeRgb = isDark
     ? mixRgb(brandRgb, accentRgb, 0.35)
     : mixRgb(brandRgb, accentRgb, 0.48);
+  const prefHoverRgb = isDark
+    ? mixRgb(landRgb, accentRgb, 0.24)
+    : mixRgb(landRgb, [227, 154, 45], 0.16);
+  const amberRgb: Rgb = isDark ? [246, 194, 96] : [217, 134, 24];
+  const tealRgb: Rgb = isDark ? [66, 216, 206] : [15, 138, 138];
 
   return {
     outsideBg: toRgbCss(outsideRgb),
     hatchStroke: toRgba(inkRgb, isDark ? 0.085 : 0.08),
     landFill: landRaw,
+    prefHoverFill: toRgbCss(prefHoverRgb),
     waterFill: toRgbCss(waterFillRgb),
     waterEdge: toRgba(waterEdgeRgb, isDark ? 0.56 : 0.62),
     prefStroke: strokeRaw,
@@ -245,6 +456,20 @@ function resolveMinimapPalette(container: HTMLElement): MinimapPalette {
     arrowFill: accentRaw,
     arrowStroke: inkRaw,
     arrowShadow: isDark ? 'rgba(0, 0, 0, 0.48)' : 'rgba(18, 42, 48, 0.28)',
+    viewpointFill: toRgbCss(amberRgb),
+    viewpointCore: isDark ? '#fff7e0' : '#fdfaf2',
+    viewpointStroke: isDark ? 'rgba(11, 20, 32, 0.88)' : 'rgba(27, 54, 61, 0.82)',
+    airportFill: toRgbCss(tealRgb),
+    airportCore: isDark ? '#0b1826' : '#fdfaf2',
+    airportStroke: isDark ? 'rgba(235, 250, 252, 0.86)' : 'rgba(18, 42, 48, 0.86)',
+    hoverRing: accentRaw,
+    hoverGlow: toRgba(accentRgb, isDark ? 0.34 : 0.25),
+    routeStroke: isDark ? toRgbCss(tealRgb) : accentRaw,
+    routeHalo: isDark ? 'rgba(9, 17, 28, 0.72)' : 'rgba(253, 250, 242, 0.84)',
+    routeTargetRing: toRgbCss(amberRgb),
+    routeTargetGlow: toRgba(amberRgb, isDark ? 0.30 : 0.24),
+    labelInk: inkRaw,
+    labelHalo: isDark ? 'rgba(12, 24, 38, 0.86)' : 'rgba(253, 250, 242, 0.92)',
   };
 }
 
@@ -336,6 +561,174 @@ export function worldToMinimap(
   };
 }
 
+/**
+ * Exact inverse of `worldToMinimap`: map north-up canvas CSS pixels `(px, py)`
+ * back into hero local metres `(x, z)` (+x east, +z south).
+ */
+export function minimapToWorld(
+  px: number,
+  py: number,
+  vp: MinimapViewport,
+): { x: number; z: number } {
+  const minDim = Math.min(vp.width, vp.height);
+  const invScale = minDim > 0 ? Math.max(1, vp.spanM) / minDim : 0;
+  return {
+    x: vp.centerX + (px - vp.width * 0.5) * invScale,
+    z: vp.centerZ + (py - vp.height * 0.5) * invScale,
+  };
+}
+
+/**
+ * Compute quadratic Bézier screen coordinates for an active Airliner flight-plan route arc,
+ * curving gracefully toward the northern/upper perpendicular for clean legibility across Japan.
+ */
+export function computeFlightPlanArc(
+  plan: MinimapFlightPlan,
+  vp: MinimapViewport,
+): MinimapFlightPlanArc {
+  const from = worldToMinimap(plan.fromX, plan.fromZ, vp);
+  const to = worldToMinimap(plan.toX, plan.toZ, vp);
+  const dx = to.px - from.px;
+  const dy = to.py - from.py;
+  const distPx = Math.hypot(dx, dy);
+  const midX = (from.px + to.px) * 0.5;
+  const midY = (from.py + to.py) * 0.5;
+  if (distPx < 2) {
+    return {
+      fromPx: from.px,
+      fromPy: from.py,
+      ctrlPx: midX,
+      ctrlPy: midY,
+      toPx: to.px,
+      toPy: to.py,
+      distPx,
+      destCode: plan.destCode,
+    };
+  }
+  const tx = dx / distPx;
+  const ty = dy / distPx;
+  // Choose the perpendicular that arches northward/upward (-y) when horizontal, or smoothly westward when vertical.
+  let nx = -ty;
+  let ny = tx;
+  if (ny > 0 || (ny === 0 && nx > 0)) {
+    nx = -nx;
+    ny = -ny;
+  }
+  const archPx = Math.min(36, Math.max(6, distPx * 0.16));
+  return {
+    fromPx: from.px,
+    fromPy: from.py,
+    ctrlPx: midX + nx * archPx,
+    ctrlPy: midY + ny * archPx,
+    toPx: to.px,
+    toPy: to.py,
+    distPx,
+    destCode: plan.destCode,
+  };
+}
+
+/**
+ * Hit-test canvas CSS coordinates `(px, py)` against interactive markers first (within `12 px`
+ * desktop / `16 px` touch radius), falling back to the exact world coordinate `(wx, wz)` and
+ * matched municipality / prefecture polygon from decoded minimap data.
+ */
+export function hitTestMinimap(
+  px: number,
+  py: number,
+  vp: MinimapViewport,
+  markers: readonly MinimapMarker[] = DEFAULT_MINIMAP_MARKERS,
+  data: MinimapData | null = null,
+  opts: MinimapHitOptions = {},
+): MinimapHitResult {
+  const lang: MinimapLang = opts.lang ?? 'ja';
+  const radius =
+    opts.hitRadiusPx ?? (opts.touch ? MINIMAP_HIT_RADIUS_TOUCH_PX : MINIMAP_HIT_RADIUS_DESKTOP_PX);
+
+  let bestMarker: MinimapMarker | null = null;
+  let bestDist = radius;
+  let bestMx = 0;
+  let bestMy = 0;
+
+  for (let i = 0; i < markers.length; i++) {
+    const marker = markers[i];
+    const { px: mx, py: my } = worldToMinimap(marker.x, marker.z, vp);
+    if (mx < -radius || mx > vp.width + radius || my < -radius || my > vp.height + radius) continue;
+    const dist = Math.hypot(px - mx, py - my);
+    if (dist <= bestDist) {
+      const tieAirport =
+        bestMarker &&
+        Math.abs(dist - bestDist) <= 1e-6 &&
+        marker.kind === 'airport' &&
+        bestMarker.kind !== 'airport';
+      if (!bestMarker || dist < bestDist - 1e-6 || tieAirport) {
+        bestMarker = marker;
+        bestDist = dist;
+        bestMx = mx;
+        bestMy = my;
+      }
+    }
+  }
+
+  if (bestMarker) {
+    const regionLabel = lang === 'en' ? (bestMarker.regionEn ?? '') : (bestMarker.regionJa ?? '');
+    const secondary =
+      bestMarker.kind === 'airport' && bestMarker.iata
+        ? regionLabel
+          ? `${bestMarker.iata} · ${regionLabel}`
+          : bestMarker.iata
+        : regionLabel;
+    return {
+      kind: 'marker',
+      marker: bestMarker,
+      distPx: bestDist,
+      wx: bestMarker.x,
+      wz: bestMarker.z,
+      px: bestMx,
+      py: bestMy,
+      label: bestMarker[lang],
+      secondary,
+    };
+  }
+
+  const { x: wx, z: wz } = minimapToWorld(px, py, vp);
+  const muniList = data ? (data.municipalities.length > 0 ? (data.fine?.municipalities ?? data.municipalities) : []) : [];
+  const prefList = data ? (data.prefectures.length > 0 ? (data.fine?.prefectures ?? data.prefectures) : []) : [];
+  const muni = muniList.length > 0 ? findRegionAt(wx, wz, muniList) : null;
+  const pref = data
+    ? muni
+      ? data.prefByCode.get(muni.pref) ?? null
+      : findRegionAt(wx, wz, prefList)
+    : null;
+
+  let label = '';
+  let secondary = '';
+  if (muni) {
+    label = muni[lang];
+    secondary = muni.code.startsWith('261')
+      ? lang === 'en'
+        ? 'Kyoto'
+        : '京都市'
+      : pref
+        ? pref[lang]
+        : '';
+  } else if (pref) {
+    label = pref[lang];
+  }
+
+  return {
+    kind: 'location',
+    wx,
+    wz,
+    px,
+    py,
+    prefecture: pref ? { code: pref.code, ja: pref.ja, en: pref.en } : null,
+    municipality: muni ? { code: muni.code, pref: muni.pref, ja: muni.ja, en: muni.en } : null,
+    label,
+    secondary,
+    onLand: Boolean(pref || muni),
+  };
+}
+
 function traceRings(ctx: CanvasRenderingContext2D, rings: readonly Float32Array[], vp: MinimapViewport) {
   const scale = Math.min(vp.width, vp.height) / Math.max(1, vp.spanM);
   const halfW = vp.width * 0.5;
@@ -362,8 +755,167 @@ function viewportIntersection(vp: MinimapViewport) {
     bbox[2] >= left && bbox[0] <= right && bbox[3] >= top && bbox[1] <= bottom;
 }
 
+function drawViewpointMarker(
+  ctx: CanvasRenderingContext2D,
+  mx: number,
+  my: number,
+  radius: number,
+  hovered: boolean,
+  palette: MinimapPalette,
+) {
+  if (hovered) {
+    ctx.beginPath();
+    ctx.arc(mx, my, radius + 4.2, 0, Math.PI * 2);
+    ctx.fillStyle = palette.hoverGlow;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(mx, my, radius + 2.4, 0, Math.PI * 2);
+    ctx.strokeStyle = palette.hoverRing;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+  }
+
+  ctx.beginPath();
+  ctx.arc(mx, my, radius, 0, Math.PI * 2);
+  ctx.fillStyle = palette.viewpointFill;
+  ctx.fill();
+  ctx.strokeStyle = palette.viewpointStroke;
+  ctx.lineWidth = hovered ? 1.3 : 0.95;
+  ctx.stroke();
+
+  if (radius >= 3.4) {
+    ctx.beginPath();
+    ctx.arc(mx, my, radius * 0.34, 0, Math.PI * 2);
+    ctx.fillStyle = palette.viewpointCore;
+    ctx.fill();
+  }
+}
+
+function drawAirportMarker(
+  ctx: CanvasRenderingContext2D,
+  mx: number,
+  my: number,
+  radius: number,
+  hovered: boolean,
+  palette: MinimapPalette,
+) {
+  if (hovered) {
+    ctx.beginPath();
+    ctx.arc(mx, my, radius + 4.6, 0, Math.PI * 2);
+    ctx.fillStyle = palette.hoverGlow;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(mx, my, radius + 2.6, 0, Math.PI * 2);
+    ctx.strokeStyle = palette.hoverRing;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+  }
+
+  // Crisp cyan/teal rotated diamond with subtle inner runway glyph.
+  ctx.beginPath();
+  ctx.moveTo(mx, my - radius);
+  ctx.lineTo(mx + radius, my);
+  ctx.lineTo(mx, my + radius);
+  ctx.lineTo(mx - radius, my);
+  ctx.closePath();
+  ctx.fillStyle = palette.airportFill;
+  ctx.fill();
+  ctx.strokeStyle = palette.airportStroke;
+  ctx.lineWidth = hovered ? 1.3 : 0.95;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  if (radius >= 4.0) {
+    const bar = radius * 0.44;
+    ctx.beginPath();
+    ctx.moveTo(mx - bar * 0.65, my + bar * 0.65);
+    ctx.lineTo(mx + bar * 0.65, my - bar * 0.65);
+    ctx.strokeStyle = palette.airportCore;
+    ctx.lineWidth = 1.15;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+  }
+}
+
+function drawFlightPlanOverlay(
+  ctx: CanvasRenderingContext2D,
+  plan: MinimapFlightPlan,
+  vp: MinimapViewport,
+  expanded: boolean,
+  palette: MinimapPalette,
+) {
+  const arc = computeFlightPlanArc(plan, vp);
+  const dash = expanded ? [6, 4] : [4.5, 3.5];
+
+  if (arc.distPx >= 2) {
+    ctx.save();
+    // Subtle paper halo for readability across coastlines and prefecture strokes.
+    ctx.beginPath();
+    ctx.moveTo(arc.fromPx, arc.fromPy);
+    ctx.quadraticCurveTo(arc.ctrlPx, arc.ctrlPy, arc.toPx, arc.toPy);
+    ctx.strokeStyle = palette.routeHalo;
+    ctx.lineWidth = expanded ? 3.8 : 2.8;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(arc.fromPx, arc.fromPy);
+    ctx.quadraticCurveTo(arc.ctrlPx, arc.ctrlPy, arc.toPx, arc.toPy);
+    ctx.strokeStyle = palette.routeStroke;
+    ctx.lineWidth = expanded ? 2.0 : 1.5;
+    ctx.lineCap = 'round';
+    ctx.setLineDash?.(dash);
+    ctx.stroke();
+    ctx.setLineDash?.([]);
+    ctx.restore();
+  }
+
+  // Destination target ring + optional IATA code badge.
+  const tx = arc.toPx;
+  const ty = arc.toPy;
+  const inBounds = tx >= -14 && tx <= vp.width + 14 && ty >= -14 && ty <= vp.height + 14;
+  if (!inBounds) return;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(tx, ty, expanded ? 9.5 : 6.8, 0, Math.PI * 2);
+  ctx.fillStyle = palette.routeTargetGlow;
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(tx, ty, expanded ? 6.4 : 4.5, 0, Math.PI * 2);
+  ctx.strokeStyle = palette.routeTargetRing;
+  ctx.lineWidth = expanded ? 1.8 : 1.35;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(tx, ty, expanded ? 2.1 : 1.5, 0, Math.PI * 2);
+  ctx.fillStyle = palette.routeTargetRing;
+  ctx.fill();
+
+  if (arc.destCode) {
+    const code = arc.destCode.trim().toUpperCase();
+    if (code) {
+      const fontSize = expanded ? 10 : 8.5;
+      ctx.font = `700 ${fontSize}px ${palette.bodyFont}`;
+      const placeLeft = tx > vp.width - 42;
+      ctx.textAlign = placeLeft ? 'right' : 'left';
+      ctx.textBaseline = 'middle';
+      const lx = placeLeft ? tx - (expanded ? 9 : 7) : tx + (expanded ? 9 : 7);
+      const ly = Math.max(10, Math.min(vp.height - 10, ty));
+      ctx.strokeStyle = palette.labelHalo;
+      ctx.lineWidth = 3;
+      ctx.lineJoin = 'round';
+      ctx.strokeText?.(code, lx, ly);
+      ctx.fillStyle = palette.labelInk;
+      ctx.fillText(code, lx, ly);
+    }
+  }
+  ctx.restore();
+}
+
 /**
- * Mount the minimal explore-mode minimap & current place label inside `container`.
+ * Mount the minimal explore-mode minimap & interactive Japan Atlas inside `container`.
  * Expects optional `[data-minimap-primary]`, `[data-minimap-secondary]`, `[data-minimap-toggle]`
  * and `canvas` descendants, or creates them if absent.
  */
@@ -372,6 +924,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   const dataUrl = opts.dataUrl ?? '/kansai/minimap.json';
   const japanDataUrl = opts.japanDataUrl ?? '/japan/minimap-japan.json';
   const isReducedMotion = opts.reducedMotion ?? (() => false);
+  const clickMode: MinimapClickMode = opts.clickMode ?? (opts.onSelect ? 'smart' : 'cycle');
 
   const placeEl = container.querySelector<HTMLElement>('.minimap-place');
   const primaryEl =
@@ -421,7 +974,12 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   let japanFetchStarted = false;
 
   let visible = false;
-  let mode: MinimapZoomMode = 'local';
+  let mode: MinimapZoomMode = opts.initialMode ?? 'local';
+  let expanded = Boolean(opts.expanded);
+  let markers: readonly MinimapMarker[] = opts.markers ?? DEFAULT_MINIMAP_MARKERS;
+  let flightPlan: MinimapFlightPlan | null = opts.flightPlan ?? null;
+  let hoveredMarkerId: string | null = null;
+  let hoveredPrefCode: string | null = null;
   let destroyed = false;
 
   let pose: MinimapPose | null = null;
@@ -483,7 +1041,8 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     if (!force && !sizeDirty && dpr === lastDpr && cssWidth > 0 && cssHeight > 0) return false;
     sizeDirty = false;
     const rect = canvas.getBoundingClientRect();
-    const w = Math.round(rect.width) || 160;
+    const fallbackDim = expanded ? 420 : 160;
+    const w = Math.round(rect.width) || fallbackDim;
     const h = Math.round(rect.height) || w;
     if (w === cssWidth && h === cssHeight && dpr === lastDpr) return false;
     cssWidth = w;
@@ -520,11 +1079,24 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   const targetViewport = (): MinimapViewport => {
     const regionBounds = kansaiData?.bounds ?? DEFAULT_REGION_BOUNDS;
     const japanBounds = japanData?.bounds ?? DEFAULT_JAPAN_BOUNDS;
-    const w = cssWidth || 160;
+    const fallbackDim = expanded ? 420 : 160;
+    const w = cssWidth || fallbackDim;
     const h = cssHeight || w;
     const ux = pose?.x ?? 0;
     const uz = pose?.z ?? 0;
     return computeMinimapViewport(mode, ux, uz, regionBounds, w, h, japanBounds);
+  };
+
+  const activeViewport = (): MinimapViewport => {
+    if (!smoothInitialized) return targetViewport();
+    const fallbackDim = expanded ? 420 : 160;
+    return {
+      centerX: smoothX,
+      centerZ: smoothZ,
+      spanM: smoothSpan,
+      width: cssWidth || fallbackDim,
+      height: cssHeight || cssWidth || fallbackDim,
+    };
   };
 
   const draw = () => {
@@ -556,7 +1128,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     if (data) {
       const geom = getMinimapGeometry(data, vp.spanM);
       const intersects = viewportIntersection(vp);
-      const visiblePrefectures = geom.prefectures.filter(pref => intersects(pref.bbox));
+      const visiblePrefectures = geom.prefectures.filter((pref) => intersects(pref.bbox));
       const isZoomedIn = vp.spanM <= FINE_LOD_MAX_SPAN_M;
       const isJapanOverview = vp.spanM > 600_000;
 
@@ -567,6 +1139,17 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       }
       ctx.fillStyle = palette.landFill;
       ctx.fill();
+
+      // 1b. Subtle warm hover tint on the hovered prefecture in interactive / Atlas mode.
+      if (hoveredPrefCode) {
+        const hoveredPref = visiblePrefectures.find((p) => p.code === hoveredPrefCode);
+        if (hoveredPref) {
+          ctx.beginPath();
+          traceRings(ctx, hoveredPref.rings, vp);
+          ctx.fillStyle = palette.prefHoverFill;
+          ctx.fill();
+        }
+      }
 
       // 2. Municipal / ward boundaries: subtle ink lines, skipped in nationwide overview to stay crisp.
       if (!isJapanOverview && geom.municipalities.length > 0) {
@@ -624,18 +1207,92 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
         traceRings(ctx, pref.rings, vp);
       }
       ctx.strokeStyle = palette.prefStroke;
-      ctx.lineWidth = isJapanOverview ? 0.85 : 1.2;
+      ctx.lineWidth = isJapanOverview ? (expanded ? 1.05 : 0.85) : 1.2;
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
       ctx.stroke();
     }
 
+    // 4b. Interactive markers: nationwide viewpoints (warm amber) & major airports (cyan/teal diamonds).
+    if (markers.length > 0) {
+      const vpRadius = expanded ? 4.2 : w < 130 ? 2.3 : 2.8;
+      const apRadius = expanded ? 5.0 : w < 130 ? 2.8 : 3.4;
+      const margin = 10;
+      const placedLabels: [number, number, number, number][] = [];
+      const showAtlasIata = expanded && w >= 240;
+
+      // Viewpoint dots first, airports second, hovered marker last on top.
+      let hoveredEntry: { marker: MinimapMarker; mx: number; my: number } | null = null;
+      const visibleAirports: { marker: MinimapMarker; mx: number; my: number }[] = [];
+
+      for (let i = 0; i < markers.length; i++) {
+        const marker = markers[i];
+        const { px: mx, py: my } = worldToMinimap(marker.x, marker.z, vp);
+        if (mx < -margin || mx > w + margin || my < -margin || my > h + margin) continue;
+        if (marker.id === hoveredMarkerId) {
+          hoveredEntry = { marker, mx, my };
+          continue;
+        }
+        if (marker.kind === 'airport') {
+          visibleAirports.push({ marker, mx, my });
+        } else {
+          drawViewpointMarker(ctx, mx, my, vpRadius, false, palette);
+        }
+      }
+
+      for (let i = 0; i < visibleAirports.length; i++) {
+        const { marker, mx, my } = visibleAirports[i];
+        drawAirportMarker(ctx, mx, my, apRadius, false, palette);
+        if (showAtlasIata && marker.iata) {
+          const code = marker.iata;
+          const bw = code.length * 6.2 + 4;
+          const bh = 11;
+          const lx = mx + apRadius + 3;
+          const ly = my;
+          const box: [number, number, number, number] = [lx, ly - bh * 0.5, lx + bw, ly + bh * 0.5];
+          const collides =
+            box[2] > w - 16 ||
+            box[1] < 8 ||
+            box[3] > h - 8 ||
+            placedLabels.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1]);
+          if (!collides) {
+            placedLabels.push(box);
+            ctx.save();
+            ctx.font = `700 8.5px ${palette.bodyFont}`;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.strokeStyle = palette.labelHalo;
+            ctx.lineWidth = 2.6;
+            ctx.lineJoin = 'round';
+            ctx.strokeText?.(code, lx, ly);
+            ctx.fillStyle = palette.labelInk;
+            ctx.fillText(code, lx, ly);
+            ctx.restore();
+          }
+        }
+      }
+
+      if (hoveredEntry) {
+        const { marker, mx, my } = hoveredEntry;
+        if (marker.kind === 'airport') {
+          drawAirportMarker(ctx, mx, my, apRadius + 1.1, true, palette);
+        } else {
+          drawViewpointMarker(ctx, mx, my, vpRadius + 1.0, true, palette);
+        }
+      }
+    }
+
+    // 4c. Optional active Airliner flight-plan route arc & destination target ring.
+    if (flightPlan) {
+      drawFlightPlanOverlay(ctx, flightPlan, vp, expanded, palette);
+    }
+
     // 5. Minimal north indicator in the top-right corner using the site's body font.
     ctx.fillStyle = palette.northColor;
-    ctx.font = `700 9px ${palette.bodyFont}`;
+    ctx.font = `700 ${expanded ? 11 : 9}px ${palette.bodyFont}`;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'top';
-    ctx.fillText('N', w - 6, 5);
+    ctx.fillText('N', w - (expanded ? 9 : 6), expanded ? 7 : 5);
 
     // 6. User position: sketch-accent arrowhead with ink outline and subtle soft shadow.
     if (pose) {
@@ -643,7 +1300,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       const clampedX = Math.max(7, Math.min(w - 7, px));
       const clampedY = Math.max(7, Math.min(h - 7, py));
       const rad = (pose.headingDeg * Math.PI) / 180;
-      const s = w < 130 ? 0.84 : 1;
+      const s = w < 130 ? 0.84 : w >= 300 ? 1.15 : 1;
 
       ctx.save();
       ctx.translate(clampedX, clampedY);
@@ -764,7 +1421,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       });
   };
 
-  /** Lazy-fetch nationwide 47-prefecture data only when viewing Japan mode or travelling outside Kansai. */
+  /** Lazy-fetch nationwide 47-prefecture data only on Japan mode, Atlas expand, or leaving Kansai. */
   const ensureJapanData = () => {
     if (japanFetchStarted || destroyed) return;
     japanFetchStarted = true;
@@ -786,21 +1443,70 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   };
 
   const maybeEnsureJapanData = () => {
-    if (mode === 'japan' || (pose && !isInsideKansaiBounds(pose.x, pose.z))) {
+    if (mode === 'japan' || expanded || (pose && !isInsideKansaiBounds(pose.x, pose.z))) {
       ensureJapanData();
     }
   };
 
-  const cycleMode = (forceDirty: boolean) => {
-    mode = nextMinimapZoomMode(mode);
+  const applyMode = (nextMode: MinimapZoomMode, forceDirty: boolean) => {
+    mode = nextMode;
     container.dataset.zoom = mode;
     syncAria();
     maybeEnsureJapanData();
     scheduleDraw(forceDirty);
   };
 
+  const cycleMode = (forceDirty: boolean) => {
+    applyMode(nextMinimapZoomMode(mode), forceDirty);
+  };
+
+  const eventToCanvasPx = (e: { clientX?: number; clientY?: number }): { px: number; py: number } | null => {
+    if (typeof e.clientX !== 'number' || typeof e.clientY !== 'number') return null;
+    if (typeof canvas.getBoundingClientRect !== 'function') return null;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect || typeof rect.left !== 'number' || typeof rect.top !== 'number') return null;
+    return { px: e.clientX - rect.left, py: e.clientY - rect.top };
+  };
+
+  const runHitTest = (px: number, py: number, hitOpts?: MinimapHitOptions): MinimapHitResult =>
+    hitTestMinimap(px, py, activeViewport(), markers, data, { lang, ...hitOpts });
+
+  const onCanvasPointerMove = (e: PointerEvent) => {
+    if (!visible || destroyed) return;
+    const pt = eventToCanvasPx(e);
+    if (!pt) return;
+    const hit = runHitTest(pt.px, pt.py, { touch: e.pointerType === 'touch' });
+    const nextMarkerId = hit.kind === 'marker' ? hit.marker.id : null;
+    const nextPrefCode = hit.kind === 'location' ? (hit.prefecture?.code ?? null) : null;
+    if (nextMarkerId !== hoveredMarkerId || nextPrefCode !== hoveredPrefCode) {
+      hoveredMarkerId = nextMarkerId;
+      hoveredPrefCode = nextPrefCode;
+      scheduleDraw(true);
+    }
+    opts.onHover?.(hit, e);
+  };
+
+  const onCanvasPointerLeave = (e: PointerEvent) => {
+    if (hoveredMarkerId !== null || hoveredPrefCode !== null) {
+      hoveredMarkerId = null;
+      hoveredPrefCode = null;
+      scheduleDraw(true);
+    }
+    opts.onHover?.(null, e);
+  };
+
   const onToggleClick = (e: MouseEvent) => {
     e.stopPropagation();
+    if (opts.onSelect && clickMode !== 'cycle') {
+      const pt = eventToCanvasPx(e);
+      if (pt) {
+        const hit = runHitTest(pt.px, pt.py);
+        if (clickMode === 'select' || expanded || hit.kind === 'marker') {
+          opts.onSelect(hit, e);
+          return;
+        }
+      }
+    }
     cycleMode(true);
   };
 
@@ -808,6 +1514,10 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   toggleBtn.addEventListener('click', onToggleClick);
   toggleBtn.addEventListener('pointerdown', stopProp);
   toggleBtn.addEventListener('wheel', stopProp, { passive: true });
+  if (typeof canvas.addEventListener === 'function') {
+    canvas.addEventListener('pointermove', onCanvasPointerMove);
+    canvas.addEventListener('pointerleave', onCanvasPointerLeave);
+  }
 
   const resizeObserver =
     typeof ResizeObserver === 'function'
@@ -834,6 +1544,8 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   }
 
   container.dataset.zoom = mode;
+  container.dataset.expanded = expanded ? 'true' : 'false';
+  container.classList.toggle('is-expanded', expanded);
   container.setAttribute('aria-hidden', 'true');
   container.inert = true;
   syncAria();
@@ -888,6 +1600,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       lang = nextLang;
       syncAria();
       updateLabels();
+      if (visible && expanded) scheduleDraw(true);
     },
 
     toggleMode() {
@@ -895,8 +1608,82 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       cycleMode(false);
     },
 
+    setMode(nextMode: MinimapZoomMode) {
+      if (destroyed || nextMode === mode) return;
+      applyMode(nextMode, true);
+    },
+
     getMode() {
       return mode;
+    },
+
+    setExpanded(nextExpanded: boolean, expOpts?: { mode?: MinimapZoomMode }) {
+      if (destroyed) return;
+      const modeChanged = expOpts?.mode !== undefined && expOpts.mode !== mode;
+      if (nextExpanded === expanded && !modeChanged) return;
+      expanded = nextExpanded;
+      container.classList.toggle('is-expanded', expanded);
+      container.dataset.expanded = expanded ? 'true' : 'false';
+      if (expOpts?.mode !== undefined) {
+        mode = expOpts.mode;
+        container.dataset.zoom = mode;
+        syncAria();
+      }
+      if (!expanded) {
+        hoveredMarkerId = null;
+        hoveredPrefCode = null;
+      }
+      if (expanded) {
+        ensureData();
+        ensureJapanData();
+      }
+      sizeDirty = true;
+      smoothInitialized = false;
+      if (visible) scheduleDraw(true);
+    },
+
+    isExpanded() {
+      return expanded;
+    },
+
+    setFlightPlan(nextPlan: MinimapFlightPlan | null) {
+      if (destroyed) return;
+      const prev = flightPlan;
+      if (!prev && !nextPlan) return;
+      flightPlan = nextPlan ? { ...nextPlan } : null;
+      if (!visible) return;
+      if (!prev || !nextPlan || prev.destCode !== nextPlan.destCode || prev.toX !== nextPlan.toX || prev.toZ !== nextPlan.toZ) {
+        scheduleDraw(true);
+        return;
+      }
+      const vp = activeViewport();
+      const scale = Math.min(vp.width, vp.height) / Math.max(1, vp.spanM);
+      if (Math.hypot(nextPlan.fromX - prev.fromX, nextPlan.fromZ - prev.fromZ) * scale >= 0.35) {
+        scheduleDraw(false);
+      }
+    },
+
+    setMarkers(nextMarkers: readonly MinimapMarker[]) {
+      if (destroyed) return;
+      markers = nextMarkers;
+      if (hoveredMarkerId && !markers.some((m) => m.id === hoveredMarkerId)) {
+        hoveredMarkerId = null;
+      }
+      if (visible) scheduleDraw(true);
+    },
+
+    getViewport() {
+      return activeViewport();
+    },
+
+    hitTest(px: number, py: number, hitOpts?: MinimapHitOptions) {
+      return runHitTest(px, py, hitOpts);
+    },
+
+    resize() {
+      if (destroyed) return;
+      sizeDirty = true;
+      if (visible) scheduleDraw(true);
     },
 
     destroy() {
@@ -913,6 +1700,10 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       toggleBtn.removeEventListener('click', onToggleClick);
       toggleBtn.removeEventListener('pointerdown', stopProp);
       toggleBtn.removeEventListener('wheel', stopProp);
+      if (typeof canvas.removeEventListener === 'function') {
+        canvas.removeEventListener('pointermove', onCanvasPointerMove);
+        canvas.removeEventListener('pointerleave', onCanvasPointerLeave);
+      }
     },
   };
 }
