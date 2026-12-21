@@ -72,7 +72,7 @@ const toc = [
 </section>
 
 <nav class="toc" aria-label={en ? 'On this page' : 'このページの目次'} data-about-toc>
-  <ol class="wrap">
+  <ol class="wrap" data-custom-scroll="x" data-custom-scroll-always="true">
     {toc.map((item) => <li><a href={`#${item.id}`} data-toc-link={item.id}>{item.label}</a></li>)}
   </ol>
 </nav>

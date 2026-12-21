@@ -18,6 +18,7 @@ import {
   type PinSlot,
   type ScreenRect,
 } from './pin-layout';
+import { attachCustomScrollbar, refreshCustomScrollbars } from '../custom-scrollbar';
 
 export interface LabelDef {
   id: SpotId;
@@ -344,7 +345,12 @@ export function createLabels(
     const popup = document.createElement('div');
     popup.className = 'pin-trips';
     popup.id = `hero-trips-${d.id}`;
+    popup.dataset.customScrollShell = '';
     popup.hidden = true;
+    const popupScroll = document.createElement('div');
+    popupScroll.className = 'pin-trips-scroll';
+    popupScroll.dataset.customScroll = 'y';
+    popup.appendChild(popupScroll);
     let leaveTimer: ReturnType<typeof setTimeout>;
     const close = () => {
       clearTimeout(leaveTimer);
@@ -359,6 +365,7 @@ export function createLabels(
       });
       popup.hidden = false;
       node.classList.add('is-open');
+      refreshCustomScrollbars(popupScroll);
     };
     trigger.addEventListener('click', () => { close(); onAction(d.destination); });
     const records = related.map((trip) => {
@@ -370,7 +377,7 @@ export function createLabels(
       }
       const title = document.createElement('strong'), credit = document.createElement('small');
       link.append(title, credit);
-      popup.appendChild(link);
+      popupScroll.appendChild(link);
       return { trip, link, title, credit };
     });
     function translate(language: 'ja' | 'en') {
@@ -388,15 +395,23 @@ export function createLabels(
       }
     }
     translate(lang);
+    layer.appendChild(node);
     if (records.length) {
       popup.setAttribute('role', 'region');
       node.appendChild(popup);
+      attachCustomScrollbar(popupScroll, { axis: 'y', shell: popup });
       const canHoverPopup = () => window.innerWidth > 900 && matchMedia('(hover: hover)').matches;
       node.addEventListener('pointerenter', (e) => {
         if (e.pointerType === 'mouse' && canHoverPopup()) open();
       });
       node.addEventListener('pointerleave', () => {
+        if (popup.hasAttribute('data-ksb-dragging')) return;
         leaveTimer = setTimeout(close, 180);
+      });
+      popup.addEventListener('ksb:dragend', () => {
+        if (!node.matches(':hover')) {
+          leaveTimer = setTimeout(close, 180);
+        }
       });
       node.addEventListener('focusin', (e) => {
         if (canHoverPopup() && (e.target as Element | null)?.matches?.(':focus-visible')) open();
@@ -413,7 +428,6 @@ export function createLabels(
       });
       node.addEventListener('close-pin', close);
     }
-    layer.appendChild(node);
     return {
       def: d,
       node,

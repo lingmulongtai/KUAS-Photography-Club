@@ -135,6 +135,10 @@ const hasLanguagePair = languagePath(englishPath, 'ja') === japanesePath;
     </noscript>
     <script>import '../scripts/language';</script>
     <script>
+      import { initCustomScrollbars } from '../scripts/custom-scrollbar';
+      initCustomScrollbars();
+    </script>
+    <script>
       // Dynamic import only when an active cross-page site tour exists in sessionStorage.
       try {
         if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('kuas-site-tour-v1')) {

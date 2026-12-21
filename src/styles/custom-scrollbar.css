@@ -1,0 +1,518 @@
+/*
+ * KUAS Sketchbook & Exposure-Scale Custom Scrollbar
+ *
+ * Harmonized with --sketch-* paper/ink tokens across light, dark, and black themes.
+ * Progressive enhancement: provides a subtle styled fallback before JS boots / under <noscript>,
+ * then hides native scrollbars completely once `html.ksb-ready` is set by custom-scrollbar.ts.
+ */
+
+:root {
+  --ksb-track-bg: color-mix(in srgb, var(--sketch-fill) 78%, transparent);
+  --ksb-track-bg-active: color-mix(in srgb, var(--sketch-fill) 90%, transparent);
+  --ksb-track-hairline: color-mix(in srgb, var(--sketch-stroke) 14%, transparent);
+  --ksb-track-hairline-active: color-mix(in srgb, var(--sketch-accent) 28%, transparent);
+  --ksb-track-outer: color-mix(in srgb, var(--sketch-fill) 48%, transparent);
+  --ksb-scale-hairline: color-mix(in srgb, var(--sketch-stroke) 16%, transparent);
+
+  --ksb-thumb-rest: color-mix(in srgb, var(--sketch-stroke) 42%, transparent);
+  --ksb-thumb-active: var(--sketch-accent);
+  --ksb-thumb-halo: color-mix(in srgb, var(--sketch-fill) 86%, transparent);
+  --ksb-thumb-shadow: rgba(12, 28, 36, 0.16);
+  --ksb-thumb-shadow-active: color-mix(in srgb, var(--sketch-accent) 30%, transparent);
+
+  --ksb-rail-hit: 14px;
+  --ksb-track-thick: 6px;
+  --ksb-track-thick-active: 8.5px;
+  --ksb-thumb-thick: 4px;
+  --ksb-thumb-thick-active: 6.5px;
+
+  --ksb-inset-y: 11px;
+  --ksb-inset-x: 10px;
+  --ksb-edge-offset: 4px;
+  --ksb-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --ksb-rest-opacity: 0.72;
+  --ksb-root-rest-opacity: 0.62;
+  --ksb-always-opacity: 0.84;
+
+  /* Tasteful pre-JS / noscript fallback so native white Windows scrollbars never flash. */
+  scrollbar-color: color-mix(in srgb, var(--sketch-stroke) 42%, transparent) transparent;
+  scrollbar-width: thin;
+}
+
+:root[data-theme="dark"],
+:root[data-theme="black"] {
+  --ksb-track-bg: color-mix(in srgb, var(--sketch-fill) 78%, transparent);
+  --ksb-track-bg-active: color-mix(in srgb, var(--sketch-fill) 92%, transparent);
+  --ksb-track-hairline: color-mix(in srgb, var(--sketch-stroke) 16%, transparent);
+  --ksb-track-outer: rgba(0, 0, 0, 0.28);
+  --ksb-thumb-rest: color-mix(in srgb, var(--sketch-stroke) 46%, transparent);
+  --ksb-thumb-halo: color-mix(in srgb, var(--sketch-fill) 88%, transparent);
+  --ksb-thumb-shadow: rgba(0, 0, 0, 0.36);
+}
+
+/* Pre-JS / noscript WebKit fallback */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: color-mix(in srgb, var(--sketch-fill) 68%, transparent);
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--sketch-stroke) 42%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--sketch-accent);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ---------- Hide native scrollbars once JS custom scrollbar runtime is active ---------- */
+
+html.ksb-ready {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none;
+}
+
+html.ksb-ready::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+html.ksb-ready [data-custom-scroll],
+html.ksb-ready [data-ksb-bound] {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none;
+}
+
+html.ksb-ready [data-custom-scroll]::-webkit-scrollbar,
+html.ksb-ready [data-ksb-bound]::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+html.ksb-dragging,
+html.ksb-dragging * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  cursor: grabbing !important;
+}
+
+[data-ksb-dragging="true"] {
+  scroll-snap-type: none !important;
+  scroll-behavior: auto !important;
+}
+
+/* ---------- Shell & slot container helpers ---------- */
+
+.ksb-shell-rel {
+  position: relative;
+}
+
+/* Zero-box wrapper so fixed/root rails participate directly in the root stacking context
+   and honor their own --ksb-z / z-index above .site-header (50) and .map-tour (60). */
+.ksb-overlay-host {
+  display: contents;
+}
+
+[data-custom-scroll-bar] {
+  display: block;
+  min-width: 0;
+}
+
+[data-custom-scroll-bar][hidden],
+[data-custom-scroll-bar].is-empty {
+  display: none !important;
+}
+
+/* Defensive outer-shell & inner-scroller styling for 3D map pin popovers (.pin-trips). */
+html.ksb-ready .pin-trips[data-custom-scroll-shell] {
+  overflow: hidden !important;
+  padding: 0 !important;
+}
+
+.pin-trips-scroll {
+  max-height: 316px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 13px;
+}
+
+.pin-trips-scroll[data-ksb-overflow-y="true"] {
+  padding-inline-end: 18px;
+}
+
+/* Give scrollable custom dropdown menus room on the right when vertical overflow is active. */
+.cs-menu[data-ksb-overflow-y="true"] {
+  padding-inline-end: 18px;
+}
+
+/* ---------- Surface tone overrides ---------- */
+
+/* Dark-surface scrollers (e.g. film-base code previews even in light mode) */
+.ksb-rail[data-ksb-tone="dark"] {
+  --ksb-track-bg: rgba(15, 25, 28, 0.72);
+  --ksb-track-bg-active: rgba(15, 25, 28, 0.88);
+  --ksb-track-hairline: rgba(168, 228, 234, 0.22);
+  --ksb-track-hairline-active: rgba(139, 224, 232, 0.42);
+  --ksb-track-outer: rgba(0, 0, 0, 0.34);
+  --ksb-scale-hairline: rgba(168, 228, 234, 0.22);
+  --ksb-thumb-rest: rgba(182, 232, 237, 0.48);
+  --ksb-thumb-active: #8be0e8;
+  --ksb-thumb-halo: rgba(15, 25, 28, 0.86);
+  --ksb-thumb-shadow: rgba(0, 0, 0, 0.36);
+}
+
+/* Club teal brand surface (e.g. HeroIntro modal curtain) */
+.ksb-rail[data-ksb-tone="brand"] {
+  --ksb-track-bg: rgba(16, 40, 48, 0.22);
+  --ksb-track-bg-active: rgba(16, 40, 48, 0.34);
+  --ksb-track-hairline: rgba(255, 255, 255, 0.26);
+  --ksb-track-hairline-active: rgba(255, 255, 255, 0.48);
+  --ksb-track-outer: transparent;
+  --ksb-scale-hairline: rgba(255, 255, 255, 0.24);
+  --ksb-thumb-rest: rgba(255, 255, 255, 0.58);
+  --ksb-thumb-active: #ffffff;
+  --ksb-thumb-halo: rgba(16, 40, 48, 0.28);
+  --ksb-thumb-shadow: rgba(12, 28, 36, 0.22);
+}
+
+/* ---------- Core rail anatomy (shared by vertical & horizontal) ---------- */
+
+.ksb-rail {
+  box-sizing: border-box;
+  display: flex;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  transition: opacity 240ms var(--ksb-ease);
+}
+
+.ksb-rail.is-overflowing {
+  opacity: var(--ksb-rest-opacity);
+  pointer-events: auto;
+}
+
+.ksb-rail.is-always.is-overflowing {
+  opacity: var(--ksb-always-opacity);
+}
+
+.ksb-rail--root.is-overflowing {
+  opacity: var(--ksb-root-rest-opacity);
+}
+
+.ksb-rail.is-overflowing:hover,
+.ksb-rail.is-overflowing.is-scrolling,
+.ksb-rail.is-overflowing.is-dragging {
+  opacity: 1;
+}
+
+.ksb-rail.is-hidden {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Mounting modes */
+.ksb-rail--shell {
+  position: absolute;
+  z-index: 6;
+}
+
+.ksb-rail--anchored {
+  position: absolute;
+  z-index: 22;
+}
+
+.ksb-rail--fixed {
+  position: fixed;
+  z-index: var(--ksb-z, 48);
+}
+
+.ksb-rail--root {
+  position: fixed;
+  top: max(12px, calc(var(--header-h, 72px) + 10px));
+  bottom: max(12px, env(safe-area-inset-bottom, 0px) + 8px);
+  right: max(4px, env(safe-area-inset-right, 0px));
+  z-index: 48;
+}
+
+/* Hide root page scrollbar cleanly when full-screen overlays lock document scroll */
+html.hero-intro-open .ksb-rail--root,
+html.menu-open .ksb-rail--root {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.ksb-rail--slot {
+  position: relative;
+  z-index: 1;
+}
+
+/* ---------- Vertical rail geometry ---------- */
+
+.ksb-rail--y {
+  width: var(--ksb-rail-hit);
+  align-items: stretch;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ksb-rail--shell.ksb-rail--y {
+  top: var(--ksb-inset-start, var(--ksb-inset-y));
+  bottom: var(--ksb-inset-end, var(--ksb-inset-y));
+  right: var(--ksb-edge-offset);
+}
+
+.ksb-rail--shell.ksb-rail--y.has-sibling-axis {
+  bottom: var(--ksb-inset-end, 20px);
+}
+
+.ksb-rail--slot.ksb-rail--y {
+  height: 100%;
+  padding-block: var(--ksb-slot-inset, var(--ksb-inset-y));
+}
+
+/* ---------- Horizontal rail geometry ---------- */
+
+.ksb-rail--x {
+  height: var(--ksb-rail-hit);
+  align-items: center;
+  justify-content: stretch;
+  cursor: pointer;
+}
+
+.ksb-rail--shell.ksb-rail--x {
+  left: var(--ksb-inset-start, var(--ksb-inset-x));
+  right: var(--ksb-inset-end, var(--ksb-inset-x));
+  bottom: var(--ksb-edge-offset);
+}
+
+.ksb-rail--shell.ksb-rail--x.has-sibling-axis {
+  right: var(--ksb-inset-end, 20px);
+}
+
+.ksb-rail--slot.ksb-rail--x {
+  width: 100%;
+  padding-inline: var(--ksb-slot-inset, var(--ksb-inset-x));
+}
+
+/* ---------- Track (sketchbook paper cushion + exposure-scale hairline) ---------- */
+
+.ksb-track {
+  position: relative;
+  flex: none;
+  border-radius: 999px;
+  background: var(--ksb-track-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--ksb-track-hairline),
+    0 0 0 1px var(--ksb-track-outer);
+  transition:
+    width 220ms var(--ksb-ease),
+    height 220ms var(--ksb-ease),
+    background-color 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.ksb-rail--y .ksb-track {
+  width: var(--ksb-track-thick);
+  height: 100%;
+}
+
+.ksb-rail--x .ksb-track {
+  width: 100%;
+  height: var(--ksb-track-thick);
+}
+
+.ksb-rail:hover .ksb-track,
+.ksb-rail.is-scrolling .ksb-track,
+.ksb-rail.is-dragging .ksb-track {
+  background: var(--ksb-track-bg-active);
+  box-shadow:
+    inset 0 0 0 1px var(--ksb-track-hairline-active),
+    0 0 0 1px var(--ksb-track-outer);
+}
+
+.ksb-rail--y:hover .ksb-track,
+.ksb-rail--y.is-scrolling .ksb-track,
+.ksb-rail--y.is-dragging .ksb-track {
+  width: var(--ksb-track-thick-active);
+}
+
+.ksb-rail--x:hover .ksb-track,
+.ksb-rail--x.is-scrolling .ksb-track,
+.ksb-rail--x.is-dragging .ksb-track {
+  height: var(--ksb-track-thick-active);
+}
+
+/* Subtle camera exposure-scale center ink hairline */
+.ksb-track::before {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  border-radius: 999px;
+}
+
+.ksb-rail--y .ksb-track::before {
+  top: 5px;
+  bottom: 5px;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    var(--ksb-scale-hairline) 12%,
+    var(--ksb-scale-hairline) 88%,
+    transparent
+  );
+}
+
+.ksb-rail--x .ksb-track::before {
+  left: 5px;
+  right: 5px;
+  top: 50%;
+  height: 1px;
+  transform: translateY(-50%);
+  background: linear-gradient(
+    to right,
+    transparent,
+    var(--ksb-scale-hairline) 12%,
+    var(--ksb-scale-hairline) 88%,
+    transparent
+  );
+}
+
+/* Midpoint calibration tick (echoing the camera exposure meter) */
+.ksb-track::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: var(--ksb-scale-hairline);
+  pointer-events: none;
+}
+
+.ksb-rail--y .ksb-track::after {
+  width: 4px;
+  height: 1px;
+}
+
+.ksb-rail--x .ksb-track::after {
+  width: 1px;
+  height: 4px;
+}
+
+/* ---------- Thumb (precision ink-teal capsule with warm paper halo) ---------- */
+
+.ksb-thumb {
+  position: absolute;
+  border-radius: 999px;
+  background: var(--ksb-thumb-rest);
+  box-shadow:
+    0 0 0 1.25px var(--ksb-thumb-halo),
+    0 1px 3px var(--ksb-thumb-shadow);
+  cursor: grab;
+  will-change: transform;
+  transition:
+    width 220ms var(--ksb-ease),
+    height 220ms var(--ksb-ease),
+    background-color 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.ksb-rail--y .ksb-thumb {
+  top: 0;
+  left: 50%;
+  width: var(--ksb-thumb-thick);
+  height: var(--ksb-thumb-size, 32px);
+  transform: translate3d(-50%, var(--ksb-thumb-offset, 0px), 0);
+}
+
+.ksb-rail--x .ksb-thumb {
+  left: 0;
+  top: 50%;
+  height: var(--ksb-thumb-thick);
+  width: var(--ksb-thumb-size, 32px);
+  transform: translate3d(var(--ksb-thumb-offset, 0px), -50%, 0);
+}
+
+.ksb-rail:hover .ksb-thumb,
+.ksb-rail.is-scrolling .ksb-thumb,
+.ksb-rail.is-dragging .ksb-thumb {
+  background: var(--ksb-thumb-active);
+  box-shadow:
+    0 0 0 1.5px var(--ksb-thumb-halo),
+    0 2px 6px var(--ksb-thumb-shadow-active);
+}
+
+.ksb-rail--y:hover .ksb-thumb,
+.ksb-rail--y.is-scrolling .ksb-thumb,
+.ksb-rail--y.is-dragging .ksb-thumb {
+  width: var(--ksb-thumb-thick-active);
+}
+
+.ksb-rail--x:hover .ksb-thumb,
+.ksb-rail--x.is-scrolling .ksb-thumb,
+.ksb-rail--x.is-dragging .ksb-thumb {
+  height: var(--ksb-thumb-thick-active);
+}
+
+.ksb-rail.is-dragging .ksb-thumb {
+  cursor: grabbing;
+}
+
+/* ---------- Touch / coarse pointer refinements ---------- */
+
+@media (pointer: coarse) {
+  :root {
+    --ksb-rail-hit: 12px;
+    --ksb-track-thick: 5px;
+    --ksb-track-thick-active: 7px;
+    --ksb-thumb-thick: 3.5px;
+    --ksb-thumb-thick-active: 5.5px;
+  }
+
+  .ksb-rail--root {
+    right: max(2px, env(safe-area-inset-right, 0px));
+  }
+}
+
+/* ---------- Reduced motion & print ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .ksb-rail,
+  .ksb-track,
+  .ksb-thumb {
+    transition: none !important;
+  }
+}
+
+@media print {
+  .ksb-rail,
+  .ksb-overlay-host,
+  [data-custom-scroll-bar] {
+    display: none !important;
+  }
+}

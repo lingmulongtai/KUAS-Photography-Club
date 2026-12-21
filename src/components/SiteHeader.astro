@@ -53,7 +53,7 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
       <span class="menu-label">MENU</span>
     </button>
 
-    <nav id="site-nav" class="nav" aria-label={en ? 'Main menu' : 'メインメニュー'}>
+    <nav id="site-nav" class="nav" aria-label={en ? 'Main menu' : 'メインメニュー'} data-custom-scroll="y">
       <ul>
         {nav.map((item, i) => (
           <li style={`--i: ${i}`}>
@@ -97,6 +97,8 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
 </header>
 
 <script>
+  import { refreshCustomScrollbars } from '../scripts/custom-scrollbar';
+
   const header = document.querySelector<HTMLElement>('.site-header');
   const btn = header?.querySelector<HTMLButtonElement>('button.menu-btn');
   const menuLink = header?.querySelector<HTMLAnchorElement>('a.menu-btn');
@@ -109,7 +111,13 @@ const isCurrent = (href: string) => path === href || path.startsWith(href) || (h
     header.classList.toggle('open', open);
     btn.setAttribute('aria-expanded', String(open));
     document.documentElement.classList.toggle('menu-open', open);
+    refreshCustomScrollbars(navEl ?? undefined);
   };
+  navEl?.addEventListener('transitionend', (e) => {
+    if (e.target === navEl && e.propertyName === 'opacity') {
+      refreshCustomScrollbars(navEl);
+    }
+  });
   if (btn && menuLink) {
     btn.addEventListener('click', () => setOpen(!header?.classList.contains('open')));
     btn.hidden = false;

@@ -480,7 +480,11 @@ html.is-site-tour-open .sticky-join {
   max-width: none;
   max-height: calc(100dvh - var(--header-h, 72px) - 24px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   transform: translateY(16px);
+}
+.tour-bubble.is-docked[data-ksb-overflow-y='true'] .tour-content {
+  padding-inline-end: 28px;
 }
 .map-tour.is-shown .tour-bubble.is-docked:not([hidden]) {
   opacity: 1;

@@ -1,4 +1,5 @@
 @import "./tokens.css";
+@import "./custom-scrollbar.css";
 
 /* Hand-drawn paper surface tokens shared by the site tour and UI controls. */
 :root {
