@@ -757,6 +757,273 @@ function raycastPoly(
   return false;
 }
 
+export interface BoxGridSourceOptions {
+  boxFilter?: (b: BoxBuilding) => boolean;
+  polyFilter?: (p: PolyBuilding, cx: number, cz: number) => boolean;
+  /** When true, treat b.ground as absolute elevation rather than offset above ground(x, z). */
+  absoluteBase?: boolean;
+}
+
+interface PackedBoxGridData {
+  minX: number;
+  minZ: number;
+  maxX: number;
+  maxZ: number;
+  maxY: number;
+  cols: number;
+  rows: number;
+  spanX: number;
+  spanZ: number;
+  boxCount: number;
+  qx: Uint16Array;
+  qz: Uint16Array;
+  qhx: Uint16Array;
+  qhz: Uint16Array;
+  qBase: Int16Array;
+  qTop: Int16Array;
+  qAng: Uint8Array;
+  boxCellStart: Uint32Array;
+  boxCellItems: Uint32Array;
+  polyCount: number;
+  polyRingStart: Uint32Array;
+  polyRingLen: Uint16Array;
+  polyCoords: Float32Array;
+  polyMinX: Float32Array;
+  polyMinZ: Float32Array;
+  polyMaxX: Float32Array;
+  polyMaxZ: Float32Array;
+  polyBase: Float32Array;
+  polyTop: Float32Array;
+  polyCellStart: Uint32Array;
+  polyCellItems: Uint32Array;
+}
+
+function* packBoxGridSteps(
+  bounds: Box,
+  boxes: readonly BoxBuilding[],
+  polys: readonly PolyBuilding[],
+  ground: (x: number, z: number) => number,
+  options?: BoxGridSourceOptions,
+): Generator<void, PackedBoxGridData> {
+  const [bx0, bz0, bx1, bz1] = bounds;
+  const spanX = Math.max(1, bx1 - bx0);
+  const spanZ = Math.max(1, bz1 - bz0);
+  const cols = Math.max(1, Math.ceil(spanX / CELL_SIZE));
+  const rows = Math.max(1, Math.ceil(spanZ / CELL_SIZE));
+  const cellCount = cols * rows;
+
+  const filterBox = options?.boxFilter;
+  const filterPoly = options?.polyFilter;
+  const absBase = Boolean(options?.absoluteBase);
+
+  // 1. Pack boxes
+  const keptBoxes: BoxBuilding[] = [];
+  for (let i = 0; i < boxes.length; i++) {
+    if ((i & 2047) === 2047) yield;
+    const b = boxes[i];
+    if (b.h <= 0.4 || b.w <= 0.4 || b.d <= 0.4) continue;
+    if (filterBox && !filterBox(b)) continue;
+    keptBoxes.push(b);
+  }
+  yield;
+
+  const nb = keptBoxes.length;
+  const qx = new Uint16Array(nb);
+  const qz = new Uint16Array(nb);
+  const qhx = new Uint16Array(nb);
+  const qhz = new Uint16Array(nb);
+  const qBase = new Int16Array(nb);
+  const qTop = new Int16Array(nb);
+  const qAng = new Uint8Array(nb);
+
+  const boxCounts = new Uint32Array(cellCount);
+  const invSpanX = 65535 / spanX;
+  const invSpanZ = 65535 / spanZ;
+  let maxY = -Infinity;
+
+  for (let i = 0; i < nb; i++) {
+    if ((i & 2047) === 2047) yield;
+    const b = keptBoxes[i];
+    const hx = b.w * 0.5;
+    const hz = b.d * 0.5;
+    const groundBase = absBase ? b.ground : ground(b.x, b.z) + b.ground;
+    const base = groundBase - 1.5;
+    const ridge = b.roof ? (b.roof.type > 0 ? b.roof.rh * 0.5 : b.roof.rh) : 0;
+    const top = groundBase + b.h + ridge;
+    if (top > maxY) maxY = top;
+
+    qx[i] = clamp(Math.round((b.x - bx0) * invSpanX), 0, 65535);
+    qz[i] = clamp(Math.round((b.z - bz0) * invSpanZ), 0, 65535);
+    qhx[i] = clamp(Math.round(hx * 20), 1, 65535);
+    qhz[i] = clamp(Math.round(hz * 20), 1, 65535);
+    qBase[i] = clamp(Math.round(base * 10), -32768, 32767);
+    qTop[i] = clamp(Math.round(top * 10), -32768, 32767);
+    const normAng = ((b.angle % Math.PI) + Math.PI) % Math.PI;
+    const angIdx = Math.round((normAng / Math.PI) * 256) & 255;
+    qAng[i] = angIdx;
+
+    const c = COS_LUT[angIdx];
+    const s = SIN_LUT[angIdx];
+    const ex = Math.abs(c) * hx + Math.abs(s) * hz;
+    const ez = Math.abs(s) * hx + Math.abs(c) * hz;
+    const c0 = clamp(Math.floor((b.x - ex - bx0) / CELL_SIZE), 0, cols - 1);
+    const c1 = clamp(Math.floor((b.x + ex - bx0) / CELL_SIZE), 0, cols - 1);
+    const r0 = clamp(Math.floor((b.z - ez - bz0) / CELL_SIZE), 0, rows - 1);
+    const r1 = clamp(Math.floor((b.z + ez - bz0) / CELL_SIZE), 0, rows - 1);
+    for (let r = r0; r <= r1; r++) {
+      const baseIdx = r * cols;
+      for (let col = c0; col <= c1; col++) boxCounts[baseIdx + col]++;
+    }
+  }
+  yield;
+
+  const boxCellStart = new Uint32Array(cellCount + 1);
+  for (let i = 0; i < cellCount; i++) boxCellStart[i + 1] = boxCellStart[i] + boxCounts[i];
+  const boxCellItems = new Uint32Array(boxCellStart[cellCount]);
+  const boxCursor = new Uint32Array(boxCellStart.subarray(0, cellCount));
+  for (let i = 0; i < nb; i++) {
+    if ((i & 2047) === 2047) yield;
+    const b = keptBoxes[i];
+    const hx = b.w * 0.5;
+    const hz = b.d * 0.5;
+    const angIdx = qAng[i];
+    const c = COS_LUT[angIdx];
+    const s = SIN_LUT[angIdx];
+    const ex = Math.abs(c) * hx + Math.abs(s) * hz;
+    const ez = Math.abs(s) * hx + Math.abs(c) * hz;
+    const c0 = clamp(Math.floor((b.x - ex - bx0) / CELL_SIZE), 0, cols - 1);
+    const c1 = clamp(Math.floor((b.x + ex - bx0) / CELL_SIZE), 0, cols - 1);
+    const r0 = clamp(Math.floor((b.z - ez - bz0) / CELL_SIZE), 0, rows - 1);
+    const r1 = clamp(Math.floor((b.z + ez - bz0) / CELL_SIZE), 0, rows - 1);
+    for (let r = r0; r <= r1; r++) {
+      const baseIdx = r * cols;
+      for (let col = c0; col <= c1; col++) {
+        boxCellItems[boxCursor[baseIdx + col]++] = i;
+      }
+    }
+  }
+  yield;
+
+  // 2. Pack polygons
+  const keptPolys: { p: PolyBuilding; minX: number; minZ: number; maxX: number; maxZ: number; cx: number; cz: number }[] = [];
+  let totalCoordFloats = 0;
+  for (let i = 0; i < polys.length; i++) {
+    if ((i & 511) === 511) yield;
+    const p = polys[i];
+    if (p.h <= 0.4 || p.ring.length < 6) continue;
+    let pMinX = Infinity, pMinZ = Infinity, pMaxX = -Infinity, pMaxZ = -Infinity;
+    let sx = 0, sz = 0;
+    const verts = p.ring.length >> 1;
+    for (let k = 0; k < p.ring.length; k += 2) {
+      const vx = p.ring[k], vz = p.ring[k + 1];
+      if (vx < pMinX) pMinX = vx;
+      if (vx > pMaxX) pMaxX = vx;
+      if (vz < pMinZ) pMinZ = vz;
+      if (vz > pMaxZ) pMaxZ = vz;
+      sx += vx;
+      sz += vz;
+    }
+    const cx = sx / verts;
+    const cz = sz / verts;
+    if (filterPoly && !filterPoly(p, cx, cz)) continue;
+    keptPolys.push({ p, minX: pMinX, minZ: pMinZ, maxX: pMaxX, maxZ: pMaxZ, cx, cz });
+    totalCoordFloats += p.ring.length;
+  }
+  yield;
+
+  const np = keptPolys.length;
+  const polyRingStart = new Uint32Array(np);
+  const polyRingLen = new Uint16Array(np);
+  const polyCoords = new Float32Array(totalCoordFloats);
+  const polyMinX = new Float32Array(np);
+  const polyMinZ = new Float32Array(np);
+  const polyMaxX = new Float32Array(np);
+  const polyMaxZ = new Float32Array(np);
+  const polyBase = new Float32Array(np);
+  const polyTop = new Float32Array(np);
+
+  const polyCounts = new Uint32Array(cellCount);
+  let coordOffset = 0;
+  for (let i = 0; i < np; i++) {
+    if ((i & 511) === 511) yield;
+    const { p, minX, minZ, maxX, maxZ, cx, cz } = keptPolys[i];
+    polyRingStart[i] = coordOffset;
+    polyRingLen[i] = p.ring.length >> 1;
+    polyCoords.set(p.ring, coordOffset);
+    coordOffset += p.ring.length;
+    polyMinX[i] = minX;
+    polyMinZ[i] = minZ;
+    polyMaxX[i] = maxX;
+    polyMaxZ[i] = maxZ;
+    const baseRef = absBase ? p.ground : ground(cx, cz) + p.ground;
+    polyBase[i] = baseRef - 1.5;
+    polyTop[i] = baseRef + p.h;
+    if (polyTop[i] > maxY) maxY = polyTop[i];
+
+    const c0 = clamp(Math.floor((minX - bx0) / CELL_SIZE), 0, cols - 1);
+    const c1 = clamp(Math.floor((maxX - bx0) / CELL_SIZE), 0, cols - 1);
+    const r0 = clamp(Math.floor((minZ - bz0) / CELL_SIZE), 0, rows - 1);
+    const r1 = clamp(Math.floor((maxZ - bz0) / CELL_SIZE), 0, rows - 1);
+    for (let r = r0; r <= r1; r++) {
+      const baseIdx = r * cols;
+      for (let col = c0; col <= c1; col++) polyCounts[baseIdx + col]++;
+    }
+  }
+  yield;
+
+  const polyCellStart = new Uint32Array(cellCount + 1);
+  for (let i = 0; i < cellCount; i++) polyCellStart[i + 1] = polyCellStart[i] + polyCounts[i];
+  const polyCellItems = new Uint32Array(polyCellStart[cellCount]);
+  const polyCursor = new Uint32Array(polyCellStart.subarray(0, cellCount));
+  for (let i = 0; i < np; i++) {
+    if ((i & 511) === 511) yield;
+    const c0 = clamp(Math.floor((polyMinX[i] - bx0) / CELL_SIZE), 0, cols - 1);
+    const c1 = clamp(Math.floor((polyMaxX[i] - bx0) / CELL_SIZE), 0, cols - 1);
+    const r0 = clamp(Math.floor((polyMinZ[i] - bz0) / CELL_SIZE), 0, rows - 1);
+    const r1 = clamp(Math.floor((polyMaxZ[i] - bz0) / CELL_SIZE), 0, rows - 1);
+    for (let r = r0; r <= r1; r++) {
+      const baseIdx = r * cols;
+      for (let col = c0; col <= c1; col++) {
+        polyCellItems[polyCursor[baseIdx + col]++] = i;
+      }
+    }
+  }
+
+  return {
+    minX: bx0,
+    minZ: bz0,
+    maxX: bx1,
+    maxZ: bz1,
+    maxY,
+    cols,
+    rows,
+    spanX,
+    spanZ,
+    boxCount: nb,
+    qx,
+    qz,
+    qhx,
+    qhz,
+    qBase,
+    qTop,
+    qAng,
+    boxCellStart,
+    boxCellItems,
+    polyCount: np,
+    polyRingStart,
+    polyRingLen,
+    polyCoords,
+    polyMinX,
+    polyMinZ,
+    polyMaxX,
+    polyMaxZ,
+    polyBase,
+    polyTop,
+    polyCellStart,
+    polyCellItems,
+  };
+}
+
 /** Packed spatial grid source for dense city blocks (up to 300k+ boxes and 30k+ polys in ~5 MB). */
 class PackedBoxGridSource {
   readonly id: string;
@@ -797,198 +1064,82 @@ class PackedBoxGridSource {
   private readonly polyCellStart: Uint32Array;
   private readonly polyCellItems: Uint32Array;
 
-  constructor(
+  private constructor(id: string, data: PackedBoxGridData) {
+    this.id = id;
+    this.minX = data.minX;
+    this.minZ = data.minZ;
+    this.maxX = data.maxX;
+    this.maxZ = data.maxZ;
+    this.maxY = data.maxY;
+    this.cols = data.cols;
+    this.rows = data.rows;
+    this.spanX = data.spanX;
+    this.spanZ = data.spanZ;
+    this.boxCount = data.boxCount;
+    this.qx = data.qx;
+    this.qz = data.qz;
+    this.qhx = data.qhx;
+    this.qhz = data.qhz;
+    this.qBase = data.qBase;
+    this.qTop = data.qTop;
+    this.qAng = data.qAng;
+    this.boxCellStart = data.boxCellStart;
+    this.boxCellItems = data.boxCellItems;
+    this.polyCount = data.polyCount;
+    this.polyRingStart = data.polyRingStart;
+    this.polyRingLen = data.polyRingLen;
+    this.polyCoords = data.polyCoords;
+    this.polyMinX = data.polyMinX;
+    this.polyMinZ = data.polyMinZ;
+    this.polyMaxX = data.polyMaxX;
+    this.polyMaxZ = data.polyMaxZ;
+    this.polyBase = data.polyBase;
+    this.polyTop = data.polyTop;
+    this.polyCellStart = data.polyCellStart;
+    this.polyCellItems = data.polyCellItems;
+  }
+
+  static createSync(
     id: string,
     bounds: Box,
     boxes: readonly BoxBuilding[],
     polys: readonly PolyBuilding[],
     ground: (x: number, z: number) => number,
-    options?: {
-      boxFilter?: (b: BoxBuilding) => boolean;
-      polyFilter?: (p: PolyBuilding, cx: number, cz: number) => boolean;
-      /** When true, treat b.ground as absolute elevation rather than offset above ground(x, z). */
-      absoluteBase?: boolean;
-    },
-  ) {
-    this.id = id;
-    const [bx0, bz0, bx1, bz1] = bounds;
-    this.minX = bx0;
-    this.minZ = bz0;
-    this.maxX = bx1;
-    this.maxZ = bz1;
-    this.spanX = Math.max(1, bx1 - bx0);
-    this.spanZ = Math.max(1, bz1 - bz0);
-    this.cols = Math.max(1, Math.ceil(this.spanX / CELL_SIZE));
-    this.rows = Math.max(1, Math.ceil(this.spanZ / CELL_SIZE));
-    const cellCount = this.cols * this.rows;
-
-    const filterBox = options?.boxFilter;
-    const filterPoly = options?.polyFilter;
-    const absBase = Boolean(options?.absoluteBase);
-
-    // 1. Pack boxes
-    const keptBoxes: BoxBuilding[] = [];
-    for (let i = 0; i < boxes.length; i++) {
-      const b = boxes[i];
-      if (b.h <= 0.4 || b.w <= 0.4 || b.d <= 0.4) continue;
-      if (filterBox && !filterBox(b)) continue;
-      keptBoxes.push(b);
+    options?: BoxGridSourceOptions,
+  ): PackedBoxGridSource {
+    const gen = packBoxGridSteps(bounds, boxes, polys, ground, options);
+    for (;;) {
+      const step = gen.next();
+      if (step.done) return new PackedBoxGridSource(id, step.value);
     }
+  }
 
-    const nb = keptBoxes.length;
-    this.boxCount = nb;
-    this.qx = new Uint16Array(nb);
-    this.qz = new Uint16Array(nb);
-    this.qhx = new Uint16Array(nb);
-    this.qhz = new Uint16Array(nb);
-    this.qBase = new Int16Array(nb);
-    this.qTop = new Int16Array(nb);
-    this.qAng = new Uint8Array(nb);
-
-    const boxCounts = new Uint32Array(cellCount);
-    const invSpanX = 65535 / this.spanX;
-    const invSpanZ = 65535 / this.spanZ;
-    let maxY = -Infinity;
-
-    for (let i = 0; i < nb; i++) {
-      const b = keptBoxes[i];
-      const hx = b.w * 0.5;
-      const hz = b.d * 0.5;
-      const base = (absBase ? b.ground : ground(b.x, b.z) + b.ground) - 1.5;
-      const ridge = b.roof ? (b.roof.type > 0 ? b.roof.rh * 0.5 : b.roof.rh) : 0;
-      const top = (absBase ? b.ground : ground(b.x, b.z) + b.ground) + b.h + ridge;
-      if (top > maxY) maxY = top;
-
-      this.qx[i] = clamp(Math.round((b.x - bx0) * invSpanX), 0, 65535);
-      this.qz[i] = clamp(Math.round((b.z - bz0) * invSpanZ), 0, 65535);
-      this.qhx[i] = clamp(Math.round(hx * 20), 1, 65535);
-      this.qhz[i] = clamp(Math.round(hz * 20), 1, 65535);
-      this.qBase[i] = clamp(Math.round(base * 10), -32768, 32767);
-      this.qTop[i] = clamp(Math.round(top * 10), -32768, 32767);
-      const normAng = ((b.angle % Math.PI) + Math.PI) % Math.PI;
-      const angIdx = Math.round((normAng / Math.PI) * 256) & 255;
-      this.qAng[i] = angIdx;
-
-      const c = COS_LUT[angIdx];
-      const s = SIN_LUT[angIdx];
-      const ex = Math.abs(c) * hx + Math.abs(s) * hz;
-      const ez = Math.abs(s) * hx + Math.abs(c) * hz;
-      const c0 = clamp(Math.floor((b.x - ex - bx0) / CELL_SIZE), 0, this.cols - 1);
-      const c1 = clamp(Math.floor((b.x + ex - bx0) / CELL_SIZE), 0, this.cols - 1);
-      const r0 = clamp(Math.floor((b.z - ez - bz0) / CELL_SIZE), 0, this.rows - 1);
-      const r1 = clamp(Math.floor((b.z + ez - bz0) / CELL_SIZE), 0, this.rows - 1);
-      for (let r = r0; r <= r1; r++) {
-        const baseIdx = r * this.cols;
-        for (let col = c0; col <= c1; col++) boxCounts[baseIdx + col]++;
-      }
-    }
-
-    this.boxCellStart = new Uint32Array(cellCount + 1);
-    for (let i = 0; i < cellCount; i++) this.boxCellStart[i + 1] = this.boxCellStart[i] + boxCounts[i];
-    this.boxCellItems = new Uint32Array(this.boxCellStart[cellCount]);
-    const boxCursor = new Uint32Array(this.boxCellStart.subarray(0, cellCount));
-    for (let i = 0; i < nb; i++) {
-      const b = keptBoxes[i];
-      const hx = b.w * 0.5;
-      const hz = b.d * 0.5;
-      const angIdx = this.qAng[i];
-      const c = COS_LUT[angIdx];
-      const s = SIN_LUT[angIdx];
-      const ex = Math.abs(c) * hx + Math.abs(s) * hz;
-      const ez = Math.abs(s) * hx + Math.abs(c) * hz;
-      const c0 = clamp(Math.floor((b.x - ex - bx0) / CELL_SIZE), 0, this.cols - 1);
-      const c1 = clamp(Math.floor((b.x + ex - bx0) / CELL_SIZE), 0, this.cols - 1);
-      const r0 = clamp(Math.floor((b.z - ez - bz0) / CELL_SIZE), 0, this.rows - 1);
-      const r1 = clamp(Math.floor((b.z + ez - bz0) / CELL_SIZE), 0, this.rows - 1);
-      for (let r = r0; r <= r1; r++) {
-        const baseIdx = r * this.cols;
-        for (let col = c0; col <= c1; col++) {
-          this.boxCellItems[boxCursor[baseIdx + col]++] = i;
+  static async createAsync(
+    id: string,
+    bounds: Box,
+    boxes: readonly BoxBuilding[],
+    polys: readonly PolyBuilding[],
+    ground: (x: number, z: number) => number,
+    options: BoxGridSourceOptions | undefined,
+    yieldSlice: () => Promise<void>,
+    isCancelled: () => boolean,
+  ): Promise<PackedBoxGridSource | null> {
+    const gen = packBoxGridSteps(bounds, boxes, polys, ground, options);
+    let sliceStart = performance.now();
+    try {
+      for (;;) {
+        if (isCancelled()) return null;
+        const step = gen.next();
+        if (step.done) return new PackedBoxGridSource(id, step.value);
+        if (performance.now() - sliceStart >= 5) {
+          await yieldSlice();
+          if (isCancelled()) return null;
+          sliceStart = performance.now();
         }
       }
+    } finally {
+      gen.return(undefined as never);
     }
-
-    // 2. Pack polygons
-    const keptPolys: { p: PolyBuilding; minX: number; minZ: number; maxX: number; maxZ: number; cx: number; cz: number }[] = [];
-    let totalCoordFloats = 0;
-    for (let i = 0; i < polys.length; i++) {
-      const p = polys[i];
-      if (p.h <= 0.4 || p.ring.length < 6) continue;
-      let pMinX = Infinity, pMinZ = Infinity, pMaxX = -Infinity, pMaxZ = -Infinity;
-      let sx = 0, sz = 0;
-      const verts = p.ring.length >> 1;
-      for (let k = 0; k < p.ring.length; k += 2) {
-        const vx = p.ring[k], vz = p.ring[k + 1];
-        if (vx < pMinX) pMinX = vx;
-        if (vx > pMaxX) pMaxX = vx;
-        if (vz < pMinZ) pMinZ = vz;
-        if (vz > pMaxZ) pMaxZ = vz;
-        sx += vx;
-        sz += vz;
-      }
-      const cx = sx / verts;
-      const cz = sz / verts;
-      if (filterPoly && !filterPoly(p, cx, cz)) continue;
-      keptPolys.push({ p, minX: pMinX, minZ: pMinZ, maxX: pMaxX, maxZ: pMaxZ, cx, cz });
-      totalCoordFloats += p.ring.length;
-    }
-
-    const np = keptPolys.length;
-    this.polyCount = np;
-    this.polyRingStart = new Uint32Array(np);
-    this.polyRingLen = new Uint16Array(np);
-    this.polyCoords = new Float32Array(totalCoordFloats);
-    this.polyMinX = new Float32Array(np);
-    this.polyMinZ = new Float32Array(np);
-    this.polyMaxX = new Float32Array(np);
-    this.polyMaxZ = new Float32Array(np);
-    this.polyBase = new Float32Array(np);
-    this.polyTop = new Float32Array(np);
-
-    const polyCounts = new Uint32Array(cellCount);
-    let coordOffset = 0;
-    for (let i = 0; i < np; i++) {
-      const { p, minX, minZ, maxX, maxZ, cx, cz } = keptPolys[i];
-      this.polyRingStart[i] = coordOffset;
-      this.polyRingLen[i] = p.ring.length >> 1;
-      this.polyCoords.set(p.ring, coordOffset);
-      coordOffset += p.ring.length;
-      this.polyMinX[i] = minX;
-      this.polyMinZ[i] = minZ;
-      this.polyMaxX[i] = maxX;
-      this.polyMaxZ[i] = maxZ;
-      const baseRef = absBase ? p.ground : ground(cx, cz) + p.ground;
-      this.polyBase[i] = baseRef - 1.5;
-      this.polyTop[i] = baseRef + p.h;
-      if (this.polyTop[i] > maxY) maxY = this.polyTop[i];
-
-      const c0 = clamp(Math.floor((minX - bx0) / CELL_SIZE), 0, this.cols - 1);
-      const c1 = clamp(Math.floor((maxX - bx0) / CELL_SIZE), 0, this.cols - 1);
-      const r0 = clamp(Math.floor((minZ - bz0) / CELL_SIZE), 0, this.rows - 1);
-      const r1 = clamp(Math.floor((maxZ - bz0) / CELL_SIZE), 0, this.rows - 1);
-      for (let r = r0; r <= r1; r++) {
-        const baseIdx = r * this.cols;
-        for (let col = c0; col <= c1; col++) polyCounts[baseIdx + col]++;
-      }
-    }
-
-    this.polyCellStart = new Uint32Array(cellCount + 1);
-    for (let i = 0; i < cellCount; i++) this.polyCellStart[i + 1] = this.polyCellStart[i] + polyCounts[i];
-    this.polyCellItems = new Uint32Array(this.polyCellStart[cellCount]);
-    const polyCursor = new Uint32Array(this.polyCellStart.subarray(0, cellCount));
-    for (let i = 0; i < np; i++) {
-      const c0 = clamp(Math.floor((this.polyMinX[i] - bx0) / CELL_SIZE), 0, this.cols - 1);
-      const c1 = clamp(Math.floor((this.polyMaxX[i] - bx0) / CELL_SIZE), 0, this.cols - 1);
-      const r0 = clamp(Math.floor((this.polyMinZ[i] - bz0) / CELL_SIZE), 0, this.rows - 1);
-      const r1 = clamp(Math.floor((this.polyMaxZ[i] - bz0) / CELL_SIZE), 0, this.rows - 1);
-      for (let r = r0; r <= r1; r++) {
-        const baseIdx = r * this.cols;
-        for (let col = c0; col <= c1; col++) {
-          this.polyCellItems[polyCursor[baseIdx + col]++] = i;
-        }
-      }
-    }
-    this.maxY = maxY;
   }
 
   private decodeBox(i: number) {
@@ -1593,9 +1744,17 @@ type ColliderSource = PackedBoxGridSource | PrimitiveColliderSource;
  */
 export class BuildingColliderWorld implements BuildingColliderQuery {
   private readonly sources = new Map<string, ColliderSource>();
+  private readonly sourceGen = new Map<string, number>();
+  private clearGen = 0;
   private sourceList: ColliderSource[] = [];
   private readonly scratchBest = makeEmptyContact();
   private readonly scratchProbe = makeEmptyContact();
+
+  private bumpSourceGen(id: string): number {
+    const next = (this.sourceGen.get(id) ?? 0) + 1;
+    this.sourceGen.set(id, next);
+    return next;
+  }
 
   private rebuildList() {
     this.sourceList = Array.from(this.sources.values());
@@ -1611,20 +1770,41 @@ export class BuildingColliderWorld implements BuildingColliderQuery {
     boxes: readonly BoxBuilding[],
     polys: readonly PolyBuilding[],
     ground: (x: number, z: number) => number,
-    options?: {
-      boxFilter?: (b: BoxBuilding) => boolean;
-      polyFilter?: (p: PolyBuilding, cx: number, cz: number) => boolean;
-      absoluteBase?: boolean;
-    },
+    options?: BoxGridSourceOptions,
   ): void {
-    const src = new PackedBoxGridSource(id, bounds, boxes, polys, ground, options);
+    this.bumpSourceGen(id);
+    const src = PackedBoxGridSource.createSync(id, bounds, boxes, polys, ground, options);
+    this.sources.set(id, src);
+    this.rebuildList();
+  }
+
+  /**
+   * Cooperative time-sliced variant of `registerBoxGridSource` yielding whenever a slice reaches
+   * ~5 ms (checked every 2048 boxes / 512 polys) so 282k+ Kyoto buildings register without Long Tasks.
+   * Aborts cleanly if superseded by a synchronous registration, unregistration, or `clear()`.
+   */
+  async registerBoxGridSourceAsync(
+    id: string,
+    bounds: Box,
+    boxes: readonly BoxBuilding[],
+    polys: readonly PolyBuilding[],
+    ground: (x: number, z: number) => number,
+    options?: BoxGridSourceOptions,
+    yieldSlice: () => Promise<void> = () => new Promise<void>((resolve) => setTimeout(resolve, 0)),
+  ): Promise<void> {
+    const clearGen = this.clearGen;
+    const gen = this.bumpSourceGen(id);
+    const isCancelled = () => this.clearGen !== clearGen || this.sourceGen.get(id) !== gen;
+    const src = await PackedBoxGridSource.createAsync(id, bounds, boxes, polys, ground, options, yieldSlice, isCancelled);
+    if (!src || isCancelled()) return;
     this.sources.set(id, src);
     this.rebuildList();
   }
 
   registerPrimitiveSource(id: string, primitives: readonly ColliderPrimitive[]): void {
+    this.bumpSourceGen(id);
     if (!primitives.length) {
-      this.unregisterSource(id);
+      if (this.sources.delete(id)) this.rebuildList();
       return;
     }
     const src = new PrimitiveColliderSource(id, primitives);
@@ -1633,12 +1813,15 @@ export class BuildingColliderWorld implements BuildingColliderQuery {
   }
 
   unregisterSource(id: string): void {
+    this.bumpSourceGen(id);
     if (this.sources.delete(id)) {
       this.rebuildList();
     }
   }
 
   clear(): void {
+    this.clearGen++;
+    this.sourceGen.clear();
     this.sources.clear();
     this.sourceList = [];
   }

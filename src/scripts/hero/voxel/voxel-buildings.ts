@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { finishSteps, hasFrameBudget, yieldFrameWork } from '../task-yield.ts';
+import { hasFrameBudget, yieldFrameWork } from '../task-yield.ts';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
 import type { Heightfield } from '../heightfield.ts';
 import { CLASS, USAGE, type BoxBuilding, type PolyBuilding } from '../buildings-data.ts';
@@ -15,7 +15,6 @@ import {
   DEFAULT_FOCAL_PIXELS,
   buildingLodBudgetForTier,
   classifyPolyForFarLod,
-  mergeFarBlockHouses,
   selectChunkFarLod,
   selectDetailRadiiSq,
   selectRoofLod,
@@ -1557,7 +1556,7 @@ function* instancedSteps(
   const meta = new Float32Array(n * 4);
   let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity, maxY = -Infinity, minY = Infinity;
   for (let i = 0; i < n; i++) {
-    if (i && i % 512 === 0) yield;
+    if (i && (i & 255) === 0) yield;
     const { b, y, seed, roofSource } = list[i];
     const r = pitched ? voxelRoofFor(roofSource ?? b) : { type: 0, rh: 0 };
     const { lift, inset } = separation(seed);
@@ -1602,15 +1601,6 @@ function* instancedSteps(
     releaseAttributeOnUpload(geo.getAttribute('iMeta') as THREE.BufferAttribute);
   }
   return geo;
-}
-
-function instanced(
-  shape: THREE.InstancedBufferGeometry,
-  list: PlacedHouse[],
-  pitched: boolean,
-  releaseBuffers = true,
-) {
-  return finishSteps(instancedSteps(shape, list, pitched, releaseBuffers));
 }
 
 function instanceShape(shape: THREE.InstancedBufferGeometry, source: THREE.InstancedBufferGeometry) {
@@ -1669,12 +1659,14 @@ function exitLodFade(mesh: THREE.Mesh) {
   delete (mesh as { onAfterRender?: unknown }).onAfterRender;
 }
 
-function splitPolysForFarLod(
+function* splitPolysForFarLodSteps(
   polys: readonly { p: PolyBuilding; y: number; seed: number }[],
-): { compactBoxes: PlacedHouse[]; complexPolys: { p: PolyBuilding; y: number; seed: number }[] } {
+): Generator<void, { compactBoxes: PlacedHouse[]; complexPolys: { p: PolyBuilding; y: number; seed: number }[] }> {
   const compactBoxes: PlacedHouse[] = [];
   const complexPolys: { p: PolyBuilding; y: number; seed: number }[] = [];
-  for (const entry of polys) {
+  for (let i = 0; i < polys.length; i++) {
+    if (i && (i & 127) === 0) yield;
+    const entry = polys[i];
     const cls = classifyPolyForFarLod(entry.p.ring);
     if (cls.compact) {
       compactBoxes.push({
@@ -1702,6 +1694,108 @@ function splitPolysForFarLod(
     }
   }
   return { compactBoxes, complexPolys };
+}
+
+/**
+ * Cooperative time-sliced equivalent of `mergeFarBlockHouses` (exact same clustering thresholds)
+ * using numeric cell keys and yielding every 256 houses so large city chunks never stall > 8 ms.
+ */
+function* mergeFarBlockHousesSteps(
+  houses: readonly PlacedHouse[],
+  protectedBuilding: (house: BoxBuilding) => boolean,
+): Generator<void, PlacedHouse[]> {
+  const result: PlacedHouse[] = [];
+  const cells = new Map<number, number[]>();
+  for (let hi = 0; hi < houses.length; hi++) {
+    if (hi && (hi & 255) === 0) yield;
+    const house = houses[hi];
+    const b = house.b;
+    if (
+      b.h > 14 ||
+      b.w > 28 ||
+      b.d > 18 ||
+      b.w * b.d > 260 ||
+      (b.kind >> 2) > 2 ||
+      protectedBuilding(b)
+    ) {
+      result.push(house);
+      continue;
+    }
+    const cx = Math.floor(b.x / 32);
+    const cz = Math.floor(b.z / 32);
+    let joined = false;
+    outer: for (let dz = -1; dz <= 1; dz++) {
+      const zKey = cz + dz + 32768;
+      for (let dx = -1; dx <= 1; dx++) {
+        const row = cells.get((cx + dx + 32768) * 65536 + zKey);
+        if (!row) continue;
+        for (let i = 0; i < row.length; i++) {
+          const idx = row[i];
+          const a = result[idx];
+          const first = a.b;
+          if (
+            (first.kind & 3) !== (b.kind & 3) ||
+            Math.abs(a.y - house.y) > 2.5 ||
+            Math.abs(first.h - b.h) > 3.2
+          ) {
+            continue;
+          }
+          const diff = b.angle - first.angle;
+          const par = Math.abs(Math.cos(diff));
+          const sk = Math.abs(Math.sin(diff));
+          if (par < 0.94 && sk < 0.94) continue;
+          const cos = Math.cos(first.angle);
+          const sin = Math.sin(first.angle);
+          const rx = b.x - first.x;
+          const rz = b.z - first.z;
+          const along = rx * cos + rz * sin;
+          const across = rz * cos - rx * sin;
+          const hw = (b.w * par + b.d * sk) * 0.5;
+          const hd = (b.d * par + b.w * sk) * 0.5;
+          if (Math.abs(along) > first.w * 0.5 + hw + 2.6 || Math.abs(across) > first.d * 0.5 + hd + 2.6) {
+            continue;
+          }
+          const left = Math.min(-first.w * 0.5, along - hw);
+          const right = Math.max(first.w * 0.5, along + hw);
+          const back = Math.min(-first.d * 0.5, across - hd);
+          const front = Math.max(first.d * 0.5, across + hd);
+          const nw = right - left;
+          const nd = front - back;
+          const area = first.w * first.d + b.w * b.d;
+          if (nw > 48 || nd > 26 || nw * nd * 0.72 > area) continue;
+          const ox = (left + right) * 0.5;
+          const oz = (back + front) * 0.5;
+          const wt = (b.w * b.d) / area;
+          const swapped = nd > nw;
+          result[idx] = {
+            b: {
+              ...first,
+              x: first.x + ox * cos - oz * sin,
+              z: first.z + ox * sin + oz * cos,
+              w: swapped ? nd : nw,
+              d: swapped ? nw : nd,
+              angle: swapped ? first.angle + Math.PI * 0.5 : first.angle,
+              h: first.h + (b.h - first.h) * wt,
+            },
+            y: a.y + (house.y - a.y) * wt,
+            seed: a.seed,
+            roofSource: a.roofSource ?? first,
+          };
+          if (Math.max(nw, nd) > 40) row.splice(i, 1);
+          joined = true;
+          break outer;
+        }
+      }
+    }
+    if (!joined) {
+      const idx = result.push(house) - 1;
+      const key = (cx + 32768) * 65536 + (cz + 32768);
+      let row = cells.get(key);
+      if (!row) cells.set(key, (row = []));
+      row.push(idx);
+    }
+  }
+  return result;
 }
 
 function* extrudedSteps(
@@ -1749,7 +1843,7 @@ function* extrudedSteps(
   for (const { p, y, seed } of list) {
     const r = p.ring;
     const m = r.length / 2;
-    if (pointsSinceYield >= 256) { yield; pointsSinceYield = 0; }
+    if (pointsSinceYield >= 96) { yield; pointsSinceYield = 0; }
     pointsSinceYield += m;
     const top = y + p.h + separation(seed).lift;
     const bottom = y - FOOTING;
@@ -1816,7 +1910,17 @@ export function* buildVoxelCitySteps(
   panoramaEye?: PanoramaEye,
   replaceable?: ReadonlySet<BoxBuilding | PolyBuilding>,
   emitBeacons = true,
+  onProgress?: (fraction: number) => void,
 ) {
+  let lastProgress = 0;
+  const reportProgress = (fraction: number) => {
+    if (!onProgress) return;
+    const clamped = Math.max(lastProgress, Math.min(1, fraction));
+    if (clamped >= 1 ? lastProgress < 1 : clamped - lastProgress >= 0.05) {
+      lastProgress = clamped;
+      onProgress(clamped);
+    }
+  };
   const group = new THREE.Group();
   group.name = 'voxel-city';
   const fallback = new THREE.Group();
@@ -2011,8 +2115,12 @@ export function* buildVoxelCitySteps(
       return c;
     };
 
+    const boxTotal = Math.max(1, data.boxes.length);
     for (let i = 0; i < data.boxes.length; i++) {
-      if (i && i % 512 === 0) yield;
+      if (i && (i & 255) === 0) {
+        reportProgress(0.2 * (i / boxTotal));
+        yield;
+      }
       const b = data.boxes[i];
       if (!keep(b)) continue;
       const y = hf.height(b.x, b.z) + b.ground;
@@ -2038,9 +2146,14 @@ export function* buildVoxelCitySteps(
         }
       }
     }
+    reportProgress(0.2);
 
+    const polyTotal = Math.max(1, data.polys.length);
     for (let i = 0; i < data.polys.length; i++) {
-      if (i && i % 512 === 0) yield;
+      if (i && (i & 255) === 0) {
+        reportProgress(0.2 + 0.05 * (i / polyTotal));
+        yield;
+      }
       const p = data.polys[i];
       const cx = p.ring[0];
       const cz = p.ring[1];
@@ -2061,6 +2174,7 @@ export function* buildVoxelCitySteps(
         }
       }
     }
+    reportProgress(0.25);
 
     // Streamed 400 m detail tiles for close-up concrete ledges, balconies & roof clutter
     type Tile = {
@@ -2085,17 +2199,27 @@ export function* buildVoxelCitySteps(
       }
       return t;
     };
+    let tileItemsTotal = 0;
+    for (const c of chunks.values()) tileItemsTotal += c.flat.length + c.polys.length;
+    const tileTotalSafe = Math.max(1, tileItemsTotal);
     let tiled = 0;
     for (const c of chunks.values()) {
       for (const e of c.flat) {
-        if (++tiled % 512 === 0) yield;
+        if (++tiled % 256 === 0) {
+          reportProgress(0.25 + 0.1 * (tiled / tileTotalSafe));
+          yield;
+        }
         if (!inCampus(e.b.x, e.b.z) && !dressed(e.b)) tileOf(e.b.x, e.b.z, c.parent).flat.push(e);
       }
       for (const e of c.polys) {
-        if (++tiled % 512 === 0) yield;
+        if (++tiled % 256 === 0) {
+          reportProgress(0.25 + 0.1 * (tiled / tileTotalSafe));
+          yield;
+        }
         if (!inCampus(e.p.ring[0], e.p.ring[1]) && !dressed(e.p)) tileOf(e.p.ring[0], e.p.ring[1], c.parent).polys.push(e);
       }
     }
+    reportProgress(0.35);
     const tileList = Array.from(tiles.values());
     const appendNonRedundantFlatDetails = (src: DetailList, dst: DetailList) => {
       for (let i = 0; i < src.count; i++) {
@@ -2150,16 +2274,21 @@ export function* buildVoxelCitySteps(
 
     const keepForPanorama = Boolean(panoramaEye);
     const isProtected = (b: BoxBuilding) => dressed(b) || inCampus(b.x, b.z);
-    const blockGeometry = (
+    function* blockGeometrySteps(
       shape: THREE.InstancedBufferGeometry,
       full: THREE.InstancedBufferGeometry,
       houses: PlacedHouse[],
       hasRoofs: boolean,
-    ) => {
+    ) {
       const compact = panoramaHouses(houses, isProtected);
-      return compact.length === houses.length ? instanceShape(shape, full) : instanced(shape, compact, hasRoofs, !keepForPanorama);
-    };
+      yield;
+      return compact.length === houses.length
+        ? instanceShape(shape, full)
+        : yield* instancedSteps(shape, compact, hasRoofs, !keepForPanorama);
+    }
 
+    const totalChunks = Math.max(1, chunks.size);
+    let chunkDone = 0;
     for (const c of chunks.values()) {
       yield;
       const add = (
@@ -2199,7 +2328,7 @@ export function* buildVoxelCitySteps(
       let centerZ = c.z;
 
       if (c.flat.length) {
-        const full = instanced(flatShape, c.flat, false, !keepForPanorama);
+        const full = yield* instancedSteps(flatShape, c.flat, false, !keepForPanorama);
         flatMesh = add(full, flatMat, flatFadeMat, flatDepth);
         if (full.boundingSphere) {
           centerX = full.boundingSphere.center.x;
@@ -2208,7 +2337,7 @@ export function* buildVoxelCitySteps(
         }
         if (block && proxyFlatMat) {
           block.originals.push(flatMesh);
-          block.proxy.add(new THREE.Mesh(blockGeometry(farBoxShape, full, c.flat, false), proxyFlatMat));
+          block.proxy.add(new THREE.Mesh(yield* blockGeometrySteps(farBoxShape, full, c.flat, false), proxyFlatMat));
         }
       }
 
@@ -2224,7 +2353,7 @@ export function* buildVoxelCitySteps(
 
       if (c.pitched.length) {
         // Far pitched LOD = 3-step orthogonal kawara; Near/Mid pitched LOD = 7-step orthogonal kawara
-        const farStepGeo = instanced(farSteppedShape, c.pitched, true, !keepForPanorama);
+        const farStepGeo = yield* instancedSteps(farSteppedShape, c.pitched, true, !keepForPanorama);
         const nearStepGeo = instanceShape(nearSteppedShape, farStepGeo);
         const center = farStepGeo.boundingSphere!.center;
         centerX = center.x;
@@ -2235,22 +2364,30 @@ export function* buildVoxelCitySteps(
         steppedMesh.visible = false;
         if (block && proxyStepMat) {
           block.originals.push(steppedMesh, pitchedMesh);
-          block.proxy.add(new THREE.Mesh(blockGeometry(farSteppedShape, farStepGeo, c.pitched, true), proxyStepMat));
+          block.proxy.add(new THREE.Mesh(yield* blockGeometrySteps(farSteppedShape, farStepGeo, c.pitched, true), proxyStepMat));
         }
       }
 
+      reportProgress(0.35 + 0.65 * ((chunkDone + 0.5) / totalChunks));
+
       const { compactBoxes, complexPolys } = c.polys.length
-        ? splitPolysForFarLod(c.polys)
+        ? yield* splitPolysForFarLodSteps(c.polys)
         : { compactBoxes: [], complexPolys: [] };
       const farHouses: PlacedHouse[] = [];
-      if (c.flat.length) for (const h of mergeFarBlockHouses(c.flat, isProtected)) farHouses.push(h);
-      if (c.pitched.length) for (const h of mergeFarBlockHouses(c.pitched, isProtected)) farHouses.push(h);
+      if (c.flat.length) {
+        const mergedFlat = yield* mergeFarBlockHousesSteps(c.flat, isProtected);
+        for (const h of mergedFlat) farHouses.push(h);
+      }
+      if (c.pitched.length) {
+        const mergedPitched = yield* mergeFarBlockHousesSteps(c.pitched, isProtected);
+        for (const h of mergedPitched) farHouses.push(h);
+      }
       for (const h of compactBoxes) farHouses.push(h);
 
       let farBoxMesh: THREE.Mesh | null = null;
       let farPolyMesh: THREE.Mesh | null = null;
       if (farHouses.length) {
-        const farBoxGeo = instanced(farBoxShape, farHouses, true, true);
+        const farBoxGeo = yield* instancedSteps(farBoxShape, farHouses, true, true);
         farBoxMesh = add(farBoxGeo, farBoxMat, farBoxFadeMat, farBoxDepth);
         farBoxMesh.visible = false;
         if (block) block.originals.push(farBoxMesh);
@@ -2280,12 +2417,15 @@ export function* buildVoxelCitySteps(
           fadeIn: [],
         });
       }
+      chunkDone++;
+      reportProgress(0.35 + 0.65 * (chunkDone / totalChunks));
     }
 
     if (beaconMat && beaconPos.length) {
       const beacons = makeAviationBeaconPoints(new Float32Array(beaconPos), new Float32Array(beaconMeta), beaconMat);
       if (beacons) group.add(beacons);
     }
+    reportProgress(1);
 
     let lastPanoramaScale = 0;
     // Quantized integer LOD/tile keys (8 m cells) eliminate per-frame string churn and jitter rescans.
@@ -2575,8 +2715,9 @@ export async function buildVoxelCityAsync(
   panoramaEye?: PanoramaEye,
   replaceable?: ReadonlySet<BoxBuilding | PolyBuilding>,
   emitBeacons = true,
+  onProgress?: (fraction: number) => void,
 ) {
-  const steps = buildVoxelCitySteps(env, voxelLights, hf, data, keep, quality, dressed, panoramaEye, replaceable, emitBeacons);
+  const steps = buildVoxelCitySteps(env, voxelLights, hf, data, keep, quality, dressed, panoramaEye, replaceable, emitBeacons, onProgress);
   try {
     while (current()) {
       const start = performance.now();
@@ -2732,6 +2873,18 @@ export async function buildVoxelResidentCity(
   };
   const tileLods: ResidentTileLod[] = [];
 
+  const drainSteps = async <T>(gen: Generator<void, T>): Promise<T> => {
+    try {
+      for (;;) {
+        const next = gen.next();
+        if (next.done) return next.value;
+        await checkSlice();
+      }
+    } finally {
+      gen.return(undefined as never);
+    }
+  };
+
   for (const t of tiles.values()) {
     const near: ResidentMeshEntry[] = [];
     const far: ResidentMeshEntry[] = [];
@@ -2749,38 +2902,39 @@ export async function buildVoxelResidentCity(
       lodMesh.add(m);
     };
 
-    if (t.flat.length) recordNear(new THREE.Mesh(instanced(flatShape, t.flat, false), flatMat), flatMat, flatCutMat);
-    if (t.pitched.length) recordNear(new THREE.Mesh(instanced(pitchedShape, t.pitched, true), pitchedMat), pitchedMat, pitchedCutMat);
+    if (t.flat.length) {
+      const flatGeo = await drainSteps(instancedSteps(flatShape, t.flat, false));
+      recordNear(new THREE.Mesh(flatGeo, flatMat), flatMat, flatCutMat);
+    }
+    if (t.pitched.length) {
+      const pitchedGeo = await drainSteps(instancedSteps(pitchedShape, t.pitched, true));
+      recordNear(new THREE.Mesh(pitchedGeo, pitchedMat), pitchedMat, pitchedCutMat);
+    }
     if (t.polys.length) {
-      const steps = extrudedSteps(t.polys);
-      for (;;) {
-        const next = steps.next();
-        if (next.done) {
-          recordNear(new THREE.Mesh(next.value, polygonsMat), polygonsMat, polygonsCutMat);
-          break;
-        }
-        await checkSlice();
-      }
+      const polyGeo = await drainSteps(extrudedSteps(t.polys));
+      recordNear(new THREE.Mesh(polyGeo, polygonsMat), polygonsMat, polygonsCutMat);
     }
 
     const { compactBoxes, complexPolys } = t.polys.length
-      ? splitPolysForFarLod(t.polys)
+      ? await drainSteps(splitPolysForFarLodSteps(t.polys))
       : { compactBoxes: [], complexPolys: [] };
     const farList: PlacedHouse[] = [];
-    if (t.flat.length) for (const h of mergeFarBlockHouses(t.flat, () => false)) farList.push(h);
-    if (t.pitched.length) for (const h of mergeFarBlockHouses(t.pitched, () => false)) farList.push(h);
+    if (t.flat.length) {
+      const mergedFlat = await drainSteps(mergeFarBlockHousesSteps(t.flat, () => false));
+      for (const h of mergedFlat) farList.push(h);
+    }
+    if (t.pitched.length) {
+      const mergedPitched = await drainSteps(mergeFarBlockHousesSteps(t.pitched, () => false));
+      for (const h of mergedPitched) farList.push(h);
+    }
     for (const h of compactBoxes) farList.push(h);
-    if (farList.length) recordFar(new THREE.Mesh(instanced(farBoxShape, farList, true), farHousesMat), farHousesMat, farHousesCutMat);
+    if (farList.length) {
+      const farGeo = await drainSteps(instancedSteps(farBoxShape, farList, true));
+      recordFar(new THREE.Mesh(farGeo, farHousesMat), farHousesMat, farHousesCutMat);
+    }
     if (complexPolys.length) {
-      const steps = extrudedSteps(complexPolys);
-      for (;;) {
-        const next = steps.next();
-        if (next.done) {
-          recordFar(new THREE.Mesh(next.value, polygonsMat), polygonsMat, polygonsCutMat);
-          break;
-        }
-        await checkSlice();
-      }
+      const farPolyGeo = await drainSteps(extrudedSteps(complexPolys));
+      recordFar(new THREE.Mesh(farPolyGeo, polygonsMat), polygonsMat, polygonsCutMat);
     }
     if (near.length) {
       tileLods.push({ x: t.x, y: hf.height(t.x, t.z), z: t.z, near, far, bounds, clipped: false, isFar: false });
