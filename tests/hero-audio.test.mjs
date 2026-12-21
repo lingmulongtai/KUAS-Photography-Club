@@ -6,6 +6,7 @@ import {
   computeAirlinerAudioParams,
   computeAmbientAudioParams,
   computeEagleAudioParams,
+  createHeroAudio,
   detectWingbeatCrossing,
   parseSoundMode,
   soundModeGain,
@@ -152,4 +153,82 @@ test('sound controls are tucked cleanly inside the sky panel with zero extra her
   const controlsEnd = astro.indexOf('<p class="scene-finishing"', controlsStart);
   const heroBar = astro.slice(controlsStart, controlsEnd);
   assert.doesNotMatch(heroBar, /data-sound/, 'sound toggle must not add buttons to the main hero control bar');
+});
+
+test('heroAudio.unlock defers AudioContext and noise-buffer synthesis off the click frame and builds airliner/rain lazily', async (t) => {
+  let contextsCreated = 0;
+  let buffersCreated = 0;
+  let oscillatorsCreated = 0;
+  const makeParam = (v = 0) => ({
+    value: v,
+    setValueAtTime() {},
+    linearRampToValueAtTime() {},
+    exponentialRampToValueAtTime() {},
+    setTargetAtTime() {},
+  });
+  class FakeAudioContext {
+    sampleRate = 48000;
+    currentTime = 1;
+    state = 'running';
+    destination = {};
+    constructor() { contextsCreated++; }
+    resume() { return Promise.resolve(); }
+    suspend() { return Promise.resolve(); }
+    close() { return Promise.resolve(); }
+    createGain() { return { gain: makeParam(0), connect() {} }; }
+    createBiquadFilter() { return { type: 'lowpass', frequency: makeParam(440), Q: makeParam(1), connect() {} }; }
+    createDynamicsCompressor() {
+      return {
+        threshold: makeParam(-10), knee: makeParam(14), ratio: makeParam(6),
+        attack: makeParam(0.005), release: makeParam(0.14), connect() {},
+      };
+    }
+    createStereoPanner() { return { pan: makeParam(0), connect() {} }; }
+    createBuffer(_ch, len) {
+      buffersCreated++;
+      const arr = new Float32Array(len);
+      return { duration: len / this.sampleRate, getChannelData: () => arr };
+    }
+    createBufferSource() { return { buffer: null, loop: false, connect() {}, start() {}, stop() {} }; }
+    createOscillator() {
+      oscillatorsCreated++;
+      return { type: 'sine', frequency: makeParam(440), connect() {}, start() {}, stop() {} };
+    }
+  }
+  const origWindow = globalThis.window;
+  globalThis.window = { AudioContext: FakeAudioContext };
+  t.after(() => {
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+  });
+
+  const audio = createHeroAudio('on');
+  t.after(() => audio.dispose());
+
+  // Unlocking inside a user click must NOT synchronously construct AudioContext or noise buffers.
+  audio.unlock();
+  assert.equal(contextsCreated, 0, 'AudioContext creation must defer past the click frame paint');
+  assert.equal(buffersCreated, 0, 'noise buffers must be synthesized cooperatively after the click frame');
+  assert.equal(oscillatorsCreated, 0, 'airliner oscillators must remain unbuilt during unlock');
+
+  // Chime queued during first tap plays automatically once AudioContext initializes on the next task.
+  audio.playModeChime('flight-enter');
+  assert.equal(contextsCreated, 0, 'mode chime still respects deferred unlock on the click frame');
+
+  // Allow deferred unlock + cooperative buffer slices to complete.
+  await new Promise((r) => setTimeout(r, 140));
+  assert.equal(contextsCreated, 1, 'AudioContext initializes asynchronously right after the click frame');
+  assert.equal(buffersCreated, 2, 'pink and white buffers hydrate asynchronously in slices');
+  assert.equal(oscillatorsCreated, 1, 'queued flight-enter chime played while airliner branch stays unbuilt');
+
+  // Switching to airliner mode lazily wires the 4 persistent airliner oscillators.
+  audio.update({
+    dt: 0.016, aglM: 200, nightFactor: 0, rainIntensity: 0, snowIntensity: 0, stormFlash: 0, urbanFactor: 0.5,
+    flying: true, vehicle: 'airliner',
+    airliner: {
+      phase: 'flying', speed: 80, engineN1: 0.7, bankDeg: 0, spoilers: 0, reverser: 0,
+      cameraMode: 'chase', stallWarning: false, gearWarning: false, cloudVeil: 0,
+    },
+  });
+  assert.equal(oscillatorsCreated, 5, 'airliner oscillators wire lazily only when airliner is active');
 });

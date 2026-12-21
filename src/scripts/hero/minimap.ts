@@ -724,12 +724,11 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
         const dprChanged = lastDpr !== currentDpr();
         const headingJump = Math.abs((((nextPose.headingDeg - pose.headingDeg) % 360) + 540) % 360 - 180) >= 0.5;
         pose = nextPose;
-        if (dprChanged || headingJump) scheduleDraw(dprChanged);
+        if (visible && (dprChanged || headingJump)) scheduleDraw(dprChanged);
         return;
       }
       pose = nextPose;
-      if (!smoothInitialized) {
-        syncCanvasSize(true);
+      if (visible && !smoothInitialized) {
         const target = targetViewport();
         smoothX = target.centerX;
         smoothZ = target.centerZ;
@@ -748,16 +747,10 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       container.inert = !visible;
       if (visible) {
         ensureData();
-        // Snap immediately to current pose when revealing so the map never flies in from (0,0).
-        if (pose) {
-          syncCanvasSize(true);
-          const target = targetViewport();
-          smoothX = target.centerX;
-          smoothZ = target.centerZ;
-          smoothSpan = target.spanM;
-          smoothInitialized = true;
-          updateLabels();
-        }
+        // Snap on the next animation frame once layout settles so revealing never forces a synchronous reflow.
+        sizeDirty = true;
+        smoothInitialized = false;
+        if (pose) updateLabels();
         scheduleDraw(true);
       } else {
         stopAnim();

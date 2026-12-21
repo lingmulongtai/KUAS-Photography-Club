@@ -1533,7 +1533,7 @@ export async function startHome(driver?: SceneDriver) {
           exploreGuideOpen = false;
           syncSpaceMouseVisibility();
           updateExploreGuide();
-          if (enabled && mobileExplore.matches) hero.scrollIntoView({block:'start',behavior:'instant'});
+          if (enabled && mobileExplore.matches && window.scrollY > 4) hero.scrollIntoView({block:'start',behavior:'instant'});
           card.hidden=enabled||demo?.mode!=='campus'||minimalActive||birdActive;
           spotCard.hidden=enabled||!currentAtSpot||minimalActive||birdActive;
           if (enabled) { const t = demo?.getTelemetry(); if (t) renderTelemetry(t); }
@@ -1561,7 +1561,7 @@ export async function startHome(driver?: SceneDriver) {
             updateExploreGuide();
             card.hidden = true;
             spotCard.hidden = true;
-            if (mobileExplore.matches) hero.scrollIntoView({ block: 'start', behavior: 'instant' });
+            if (mobileExplore.matches && window.scrollY > 4) hero.scrollIntoView({ block: 'start', behavior: 'instant' });
             const t = demo?.getTelemetry();
             if (t) renderTelemetry(t);
           } else {
@@ -1576,70 +1576,82 @@ export async function startHome(driver?: SceneDriver) {
         },
         onAction: (target) => demo?.flyTo(target),
         onMode: setView,
-        avoid: () => {
-          if (cinemaActive || !hero.classList.contains('is-ready')) return [];
-          const base = stage.getBoundingClientRect();
-          const isExploring = hero.classList.contains('is-exploring');
-          const isFlying = hero.classList.contains('is-flying');
-          const isCampus = hero.dataset.view === 'campus';
-          const isSpot = hero.dataset.view === 'spot';
-          const copyVisible = !isExploring && !isFlying && !isCampus && !isSpot;
-          const skyVisible = (!isCampus && !isSpot) || isExploring || isFlying;
-          const rectOf = (el: Element | null, tightText = false) => {
-            if (!el) return null;
-            const cs = getComputedStyle(el);
-            if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.05) return null;
-            let r = el.getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0) return null;
-            if (tightText) {
-              const range = document.createRange();
-              range.selectNodeContents(el);
-              const tr = range.getBoundingClientRect();
-              if (tr.width > 0 && tr.height > 0) r = tr;
-            }
-            return { x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height };
+        avoid: (() => {
+          const copyNextChip = hero.querySelector('.copy .next-chip');
+          const copyEyebrow = hero.querySelector('.copy .eyebrow');
+          const copyH1 = hero.querySelector('.copy h1');
+          const copyLeadFull = hero.querySelector('.copy .lead-full');
+          const copyLeadShort = hero.querySelector('.copy .lead-short');
+          const copyTraits = hero.querySelector('.copy .traits');
+          const copyCtas = Array.from(hero.querySelectorAll('.copy .ctas > *'));
+          const siteHeader = document.querySelector('.site-header');
+          const viewsBar = hero.querySelector('.views');
+          const spotNavBar = hero.querySelector('.spot-nav');
+          const minimapBoxEl = hero.querySelector<HTMLElement>('[data-minimap]');
+          return () => {
+            if (cinemaActive || !hero.classList.contains('is-ready')) return [];
+            const base = stage.getBoundingClientRect();
+            const isExploring = hero.classList.contains('is-exploring');
+            const isFlying = hero.classList.contains('is-flying');
+            const isCampus = hero.dataset.view === 'campus';
+            const isSpot = hero.dataset.view === 'spot';
+            const copyVisible = !isExploring && !isFlying && !isCampus && !isSpot;
+            const skyVisible = (!isCampus && !isSpot) || isExploring || isFlying;
+            const rectOf = (el: Element | null, tightText = false) => {
+              if (!el || (el as HTMLElement).hidden) return null;
+              let r = el.getBoundingClientRect();
+              if (r.width <= 0 || r.height <= 0) return null;
+              const cs = getComputedStyle(el);
+              if (cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.05) return null;
+              if (tightText) {
+                const range = document.createRange();
+                range.selectNodeContents(el);
+                const tr = range.getBoundingClientRect();
+                if (tr.width > 0 && tr.height > 0) r = tr;
+              }
+              return { x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height };
+            };
+            // Only avoid visible HUD elements, hugging copy text tightly so empty grid track space never hides centre landmarks.
+            const boxes = [
+              ...(copyVisible
+                ? [
+                    rectOf(copyNextChip),
+                    rectOf(copyEyebrow, true),
+                    rectOf(copyH1, true),
+                    rectOf(copyLeadFull, true),
+                    rectOf(copyLeadShort, true),
+                    rectOf(copyTraits),
+                    ...copyCtas.map((n) => rectOf(n)),
+                  ]
+                : []),
+              skyVisible ? rectOf(skyChip) : null,
+              rectOf(skyToggle),
+              exploreGuide.hidden ? null : rectOf(exploreGuide),
+              minimalDock?.hidden ? null : rectOf(minimalDock),
+              rideHud?.hidden ? null : rectOf(rideHud),
+              birdHud?.hidden ? null : rectOf(birdHud),
+              birdBoostBtn?.hidden ? null : rectOf(birdBoostBtn),
+              birdBrakeBtn?.hidden ? null : rectOf(birdBrakeBtn),
+              flightApproachHud?.hidden ? null : rectOf(flightApproachHud),
+              flightTouchdownCard?.hidden ? null : rectOf(flightTouchdownCard),
+              eagleBadge?.hidden ? null : rectOf(eagleBadge),
+              card.hidden ? null : rectOf(card),
+              spotCard.hidden ? null : rectOf(spotCard),
+              rectOf(siteHeader),
+              rectOf(heroControls),
+              rectOf(viewsBar),
+              rectOf(spotNavBar),
+              (() => {
+                const r = heroTour?.getActiveBubbleRect();
+                if (!r || r.width <= 0 || r.height <= 0) return null;
+                return { x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height };
+              })(),
+              smPanel && !smPanel.hidden ? rectOf(smPanel) : null,
+              minimapBoxEl?.classList.contains('is-visible') ? rectOf(minimapBoxEl) : null,
+            ];
+            return boxes.filter((r): r is { x: number; y: number; w: number; h: number } => !!r);
           };
-          // Only avoid visible HUD elements, hugging copy text tightly so empty grid track space never hides centre landmarks.
-          const boxes = [
-            ...(copyVisible
-              ? [
-                  rectOf(hero.querySelector('.copy .next-chip')),
-                  rectOf(hero.querySelector('.copy .eyebrow'), true),
-                  rectOf(hero.querySelector('.copy h1'), true),
-                  rectOf(hero.querySelector('.copy .lead-full'), true),
-                  rectOf(hero.querySelector('.copy .lead-short'), true),
-                  rectOf(hero.querySelector('.copy .traits')),
-                  ...Array.from(hero.querySelectorAll('.copy .ctas > *')).map((n) => rectOf(n)),
-                ]
-              : []),
-            skyVisible ? rectOf(skyChip) : null,
-            rectOf(skyToggle),
-            exploreGuide.hidden ? null : rectOf(exploreGuide),
-            minimalDock?.hidden ? null : rectOf(minimalDock),
-            rideHud?.hidden ? null : rectOf(rideHud),
-            birdHud?.hidden ? null : rectOf(birdHud),
-            birdBoostBtn?.hidden ? null : rectOf(birdBoostBtn),
-            birdBrakeBtn?.hidden ? null : rectOf(birdBrakeBtn),
-            flightApproachHud?.hidden ? null : rectOf(flightApproachHud),
-            flightTouchdownCard?.hidden ? null : rectOf(flightTouchdownCard),
-            eagleBadge?.hidden ? null : rectOf(eagleBadge),
-            card.hidden ? null : rectOf(card),
-            spotCard.hidden ? null : rectOf(spotCard),
-            rectOf(document.querySelector('.site-header')),
-            rectOf(heroControls),
-            rectOf(hero.querySelector('.views')),
-            rectOf(hero.querySelector('.spot-nav')),
-            (() => {
-              const r = heroTour?.getActiveBubbleRect();
-              if (!r || r.width <= 0 || r.height <= 0) return null;
-              const s = stage.getBoundingClientRect();
-              return { x: r.left - s.left, y: r.top - s.top, w: r.width, h: r.height };
-            })(),
-            smPanel && !smPanel.hidden ? rectOf(smPanel) : null,
-            hero.querySelector('[data-minimap].is-visible') ? rectOf(hero.querySelector('[data-minimap]')) : null,
-          ];
-          return boxes.filter((r): r is { x: number; y: number; w: number; h: number } => !!r);
-        },
+        })(),
       });
       h.spaceMouse.setSettings(savedSpaceMouseSettings);
       h.setBirdSpeed(birdSpeed);
@@ -2708,46 +2720,32 @@ export async function startHome(driver?: SceneDriver) {
         (hero.classList.contains('is-exploring') || hero.classList.contains('is-flying')),
       );
 
-    let lastMinimapMobileTopPx = -1;
-    const syncMinimapMobileTop = () => {
-      if (!mobileExplore.matches) {
-        if (lastMinimapMobileTopPx !== -1) {
-          lastMinimapMobileTopPx = -1;
-          hero.style.removeProperty('--minimap-mobile-top');
-        }
-        return;
-      }
-      const controlsRect = heroControls?.getBoundingClientRect();
-      const navRect = hero.querySelector<HTMLElement>('.spot-nav')?.getBoundingClientRect();
-      const activeRect = controlsRect && controlsRect.height > 0 ? controlsRect : navRect;
-      if (!activeRect || activeRect.height <= 0) return;
-      const heroRect = hero.getBoundingClientRect();
-      let bottomEdge = activeRect.bottom;
-      if (flightApproachHud && !flightApproachHud.hidden) {
-        const approachRect = flightApproachHud.getBoundingClientRect();
-        if (approachRect.height > 0) bottomEdge = Math.max(bottomEdge, approachRect.bottom);
-      }
-      const topPx = Math.max(96, Math.round(bottomEdge - heroRect.top + 10));
-      if (topPx !== lastMinimapMobileTopPx) {
-        lastMinimapMobileTopPx = topPx;
-        hero.style.setProperty('--minimap-mobile-top', `${topPx}px`);
-      }
-    };
-
+    const spotNavEl = hero.querySelector<HTMLElement>('.spot-nav');
     const creditEl = hero.querySelector<HTMLElement>('.credit');
+    let lastMinimapMobileTopPx = -1;
     let lastFlightHudH = -1;
     let lastCreditClearPx = -1;
-    const syncFlightHudClearance = () => {
-      if (creditEl && !mobileExplore.matches) {
-        const creditRect = creditEl.getBoundingClientRect();
-        const heroRect = hero.getBoundingClientRect();
-        if (creditRect.height > 0 && heroRect.height > 0) {
-          const clearPx = Math.max(42, Math.ceil(heroRect.bottom - creditRect.top) + 12);
-          if (clearPx !== lastCreditClearPx) {
-            lastCreditClearPx = clearPx;
-            hero.style.setProperty('--flight-hud-bottom', `${clearPx}px`);
-            hero.style.setProperty('--minimap-bottom', `${clearPx}px`);
-          }
+
+    /** Batched READ-then-WRITE layout pass for flight HUD clearance & mobile minimap top (zero layout thrash). */
+    const syncMinimapLayout = (includeMobileTop: boolean) => {
+      const isMobile = mobileExplore.matches;
+      // --- READ PHASE ---
+      const heroRect = (includeMobileTop && isMobile) || (creditEl && !isMobile) ? hero.getBoundingClientRect() : null;
+      const creditRect = creditEl && !isMobile ? creditEl.getBoundingClientRect() : null;
+      const birdHudH = birdHud && !birdHud.hidden ? Math.ceil(birdHud.getBoundingClientRect().height) : 0;
+      const controlsRect = includeMobileTop && isMobile ? heroControls?.getBoundingClientRect() : null;
+      const navRect = includeMobileTop && isMobile && !(controlsRect && controlsRect.height > 0) ? spotNavEl?.getBoundingClientRect() : null;
+      const approachRect = includeMobileTop && isMobile && flightApproachHud && !flightApproachHud.hidden
+        ? flightApproachHud.getBoundingClientRect()
+        : null;
+
+      // --- WRITE PHASE ---
+      if (creditRect && heroRect && creditRect.height > 0 && heroRect.height > 0) {
+        const clearPx = Math.max(42, Math.ceil(heroRect.bottom - creditRect.top) + 12);
+        if (clearPx !== lastCreditClearPx) {
+          lastCreditClearPx = clearPx;
+          hero.style.setProperty('--flight-hud-bottom', `${clearPx}px`);
+          hero.style.setProperty('--minimap-bottom', `${clearPx}px`);
         }
       } else if (lastCreditClearPx !== -1) {
         lastCreditClearPx = -1;
@@ -2755,25 +2753,41 @@ export async function startHome(driver?: SceneDriver) {
         hero.style.removeProperty('--minimap-bottom');
       }
 
-      if (!birdHud || birdHud.hidden) {
-        if (lastFlightHudH !== -1) {
-          lastFlightHudH = -1;
-          hero.style.removeProperty('--flight-hud-h');
+      if (birdHudH > 0) {
+        if (birdHudH !== lastFlightHudH) {
+          lastFlightHudH = birdHudH;
+          hero.style.setProperty('--flight-hud-h', `${birdHudH}px`);
         }
-        return;
+      } else if (lastFlightHudH !== -1) {
+        lastFlightHudH = -1;
+        hero.style.removeProperty('--flight-hud-h');
       }
-      const h = Math.ceil(birdHud.getBoundingClientRect().height);
-      if (h > 0 && h !== lastFlightHudH) {
-        lastFlightHudH = h;
-        hero.style.setProperty('--flight-hud-h', `${h}px`);
+
+      if (includeMobileTop) {
+        if (!isMobile) {
+          if (lastMinimapMobileTopPx !== -1) {
+            lastMinimapMobileTopPx = -1;
+            hero.style.removeProperty('--minimap-mobile-top');
+          }
+        } else if (heroRect) {
+          const activeRect = controlsRect && controlsRect.height > 0 ? controlsRect : navRect;
+          if (activeRect && activeRect.height > 0) {
+            let bottomEdge = activeRect.bottom;
+            if (approachRect && approachRect.height > 0) bottomEdge = Math.max(bottomEdge, approachRect.bottom);
+            const topPx = Math.max(96, Math.round(bottomEdge - heroRect.top + 10));
+            if (topPx !== lastMinimapMobileTopPx) {
+              lastMinimapMobileTopPx = topPx;
+              hero.style.setProperty('--minimap-mobile-top', `${topPx}px`);
+            }
+          }
+        }
       }
     };
 
     const syncMinimapVisibility = () => {
       const show = canToggleMinimap() && !minimapUserHidden && heroVisible;
-      syncFlightHudClearance();
+      syncMinimapLayout(show);
       if (show) {
-        syncMinimapMobileTop();
         pushMinimapPose();
         minimap.setVisible(true);
         if (!minimapTimer) minimapTimer = window.setInterval(pushMinimapPose, 100);
@@ -2787,27 +2801,42 @@ export async function startHome(driver?: SceneDriver) {
       demo?.invalidateLabels?.();
     };
 
-    window.addEventListener('resize', () => {
-      if (minimapEl.classList.contains('is-visible')) syncMinimapMobileTop();
-      syncFlightHudClearance();
-    });
+    let minimapSyncRaf = 0;
+    const scheduleMinimapVisibilitySync = () => {
+      if (minimapSyncRaf) return;
+      minimapSyncRaf = requestAnimationFrame(() => {
+        minimapSyncRaf = 0;
+        syncMinimapVisibility();
+      });
+    };
+
+    let layoutSyncRaf = 0;
+    const scheduleLayoutSync = () => {
+      if (layoutSyncRaf) return;
+      layoutSyncRaf = requestAnimationFrame(() => {
+        layoutSyncRaf = 0;
+        syncMinimapLayout(minimapEl.classList.contains('is-visible'));
+      });
+    };
+
+    window.addEventListener('resize', scheduleLayoutSync);
 
     const birdHudResizeObserver =
       typeof ResizeObserver !== 'undefined' && (birdHud || creditEl)
-        ? new ResizeObserver(syncFlightHudClearance)
+        ? new ResizeObserver(scheduleLayoutSync)
         : null;
     if (birdHud) birdHudResizeObserver?.observe(birdHud);
     if (creditEl) birdHudResizeObserver?.observe(creditEl);
 
     const minimapClassObserver =
       typeof MutationObserver !== 'undefined'
-        ? new MutationObserver(syncMinimapVisibility)
+        ? new MutationObserver(scheduleMinimapVisibilitySync)
         : null;
     minimapClassObserver?.observe(hero, { attributes: true, attributeFilter: ['class'] });
     const approachHudObserver =
       typeof MutationObserver !== 'undefined' && flightApproachHud
         ? new MutationObserver(() => {
-            if (mobileExplore.matches && minimapEl.classList.contains('is-visible')) syncMinimapMobileTop();
+            if (mobileExplore.matches && minimapEl.classList.contains('is-visible')) scheduleLayoutSync();
           })
         : null;
     if (flightApproachHud) {
@@ -2821,7 +2850,7 @@ export async function startHome(driver?: SceneDriver) {
     document.addEventListener('home:language', () => {
       minimapEl.setAttribute('aria-label', hero.dataset.lang === 'en' ? 'Current location minimap' : '現在地ミニマップ');
       minimap.setLanguage(hero.dataset.lang === 'en' ? 'en' : 'ja');
-      syncFlightHudClearance();
+      scheduleLayoutSync();
     });
 
     document.addEventListener('keydown', (e) => {
@@ -2856,6 +2885,14 @@ export async function startHome(driver?: SceneDriver) {
       if (minimapTimer) {
         window.clearInterval(minimapTimer);
         minimapTimer = 0;
+      }
+      if (minimapSyncRaf) {
+        cancelAnimationFrame(minimapSyncRaf);
+        minimapSyncRaf = 0;
+      }
+      if (layoutSyncRaf) {
+        cancelAnimationFrame(layoutSyncRaf);
+        layoutSyncRaf = 0;
       }
       birdHudResizeObserver?.disconnect();
       approachHudObserver?.disconnect();
