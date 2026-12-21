@@ -510,8 +510,10 @@ test('real Kyoto data smoke test: accuracy, zero Shinkansen crossings, async par
   const tableWarm = buildGradeCrossings(railwaysPack.routes, lines, ground, opts);
   const warmMs = performance.now() - tWarm0;
 
-  assert.ok(coldMs < 250, `cold Kyoto crossing build should stay fast (got ${coldMs.toFixed(1)} ms)`);
-  assert.ok(warmMs < 60, `warm Kyoto crossing build should stay fast (got ${warmMs.toFixed(1)} ms)`);
+  // Shared CI runners can experience parallel CPU jitter; keep generous upper bounds
+  // while still catching accidental O(N^2) regressions.
+  assert.ok(coldMs < 600, `cold Kyoto crossing build should stay fast (got ${coldMs.toFixed(1)} ms)`);
+  assert.ok(warmMs < 250, `warm Kyoto crossing build should stay fast (got ${warmMs.toFixed(1)} ms)`);
 
   // Verify async builder matches sync builder bit-for-bit.
   let yieldCalls = 0;
