@@ -23,7 +23,6 @@ import {
   DenseVoxelGrid,
   VoxelPalette,
   voxelCornerOcclusion,
-  voxelMeshToGeometry,
 } from './voxel-mesher.ts';
 import { VOXEL_PALETTE } from './voxel-palette.ts';
 import { VOXEL_SHADE_GLSL, VoxelLightRig } from './voxel-shader.ts';
@@ -77,8 +76,11 @@ const EMPTY_CHUNK_BYTES = 64;
 const SHADOW_MARGIN = 180;
 const CHUNK_META_SLOTS = 512; // Persistent RGBA32F DataTexture: .x = childMask, .y = fadeStart, .z/.w = reserved
 const MAX_WORKER_IN_FLIGHT = 3;
-const REPACK_STEP_DIST = 12;
-const REPACK_DIST_PAD = 14;
+const VIEW_CONE_MOVE_DIST = 48;
+const VIEW_CONE_FAR_MOVE_DIST = 192;
+const VIEW_CONE_TURN_COS = Math.cos(18 * RAD);
+const VIEW_CONE_PAD_RAD = 22 * RAD;
+const VIEW_CONE_STALE_SLACK = 0.25;
 
 const STATIC_GEO_ATTRS = [
   'position',
@@ -94,6 +96,8 @@ const STATIC_GEO_ATTRS = [
 export interface CreateVoxelForestOptions {
   /** Optional WebGLRenderer to bake 8x8 upper-hemisphere octahedral impostors for L2–L6. */
   renderer?: THREE.WebGLRenderer;
+  /** Defer impostor atlas GPU baking to cooperative `bakeAsync()` slices during `plantInitialAsync`. */
+  deferImpostorBake?: boolean;
   /** Optional serializable snapshots to offload chunk scanning & 24B packing to `voxel-forest.worker.ts`. */
   workerInputs?: VoxelForestWorkerInputs;
 }
@@ -386,6 +390,55 @@ function meshTreeVoxelGrid(
   };
 }
 
+interface CachedVoxelTreeTemplateData {
+  name: VoxelTreeTemplateName;
+  species: VoxelTreeSpecies;
+  lod: number;
+  voxelSize: number;
+  origin: readonly [number, number, number];
+  grid: DenseVoxelGrid;
+  palette: VoxelPalette;
+  raw: RawVoxelMesh;
+  parts: Float32Array;
+  cells: Float32Array;
+  localY: Float32Array;
+  indices: Uint16Array | Uint32Array;
+  boundingBox: THREE.Box3;
+  boundingSphere: THREE.Sphere;
+  naturalRadius: number;
+  naturalHeight: number;
+}
+
+const cachedTemplateData: Partial<Record<VoxelTreeTemplateName, CachedVoxelTreeTemplateData>> = {};
+
+function materializeTemplate(cached: CachedVoxelTreeTemplateData): VoxelTreeTemplate {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(cached.raw.positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(cached.raw.normals, 3));
+  geometry.setAttribute('aColor', new THREE.BufferAttribute(cached.raw.colors, 3));
+  geometry.setAttribute('aVoxel', new THREE.BufferAttribute(cached.raw.voxels, 4));
+  geometry.setAttribute('aPart', new THREE.BufferAttribute(cached.parts, 1));
+  geometry.setAttribute('aCell', new THREE.BufferAttribute(cached.cells, 3));
+  geometry.setAttribute('aLocalY', new THREE.BufferAttribute(cached.localY, 1));
+  geometry.setIndex(new THREE.BufferAttribute(cached.indices, 1));
+  geometry.boundingBox = cached.boundingBox.clone();
+  geometry.boundingSphere = cached.boundingSphere.clone();
+
+  return {
+    name: cached.name,
+    species: cached.species,
+    lod: cached.lod,
+    voxelSize: cached.voxelSize,
+    origin: cached.origin,
+    grid: cached.grid,
+    palette: cached.palette,
+    raw: cached.raw,
+    geometry,
+    naturalRadius: cached.naturalRadius,
+    naturalHeight: cached.naturalHeight,
+  };
+}
+
 function finalizeTemplate(
   name: VoxelTreeTemplateName,
   species: VoxelTreeSpecies,
@@ -396,9 +449,8 @@ function finalizeTemplate(
   origin: readonly [number, number, number],
   barkColors: readonly LinearRGB[],
   petalColors: readonly LinearRGB[],
-): VoxelTreeTemplate {
+): CachedVoxelTreeTemplateData {
   const raw = meshTreeVoxelGrid(grid, palette, voxelSize, origin, false);
-  const geometry = voxelMeshToGeometry(raw);
 
   // Add per-vertex part tag (0 = foliage, 1 = bark, 2 = fallen sakura petal),
   // continuous local voxel cell coordinates, and normalized above-ground canopy height [0..1].
@@ -466,9 +518,13 @@ function finalizeTemplate(
     localY[i] = py <= 0 ? 0 : py >= naturalHeight ? 1 : py * invNatH;
   }
 
-  geometry.setAttribute('aPart', new THREE.BufferAttribute(parts, 1));
-  geometry.setAttribute('aCell', new THREE.BufferAttribute(cells, 3));
-  geometry.setAttribute('aLocalY', new THREE.BufferAttribute(localY, 1));
+  const indices = vertCount <= 65535 ? new Uint16Array(raw.indices) : raw.indices;
+  const boundingBox = new THREE.Box3(
+    new THREE.Vector3(raw.bounds.min[0], raw.bounds.min[1], raw.bounds.min[2]),
+    new THREE.Vector3(raw.bounds.max[0], raw.bounds.max[1], raw.bounds.max[2]),
+  );
+  const boundingSphere = new THREE.Sphere();
+  boundingBox.getBoundingSphere(boundingSphere);
 
   return {
     name,
@@ -479,7 +535,12 @@ function finalizeTemplate(
     grid,
     palette,
     raw,
-    geometry,
+    parts,
+    cells,
+    localY,
+    indices,
+    boundingBox,
+    boundingSphere,
     naturalRadius,
     naturalHeight,
   };
@@ -540,7 +601,7 @@ function paintBroadleafBoxCluster(
 }
 
 /** Upright Sakura (0.35m voxels): dark crooked bark, 5-shade layered cube-cluster clouds, fallen petals at base. */
-function buildSakuraNear(): VoxelTreeTemplate {
+function buildSakuraNear(): CachedVoxelTreeTemplateData {
   const voxelSize = 0.35;
   const nx = 22;
   const ny = 25;
@@ -598,7 +659,7 @@ function buildSakuraNear(): VoxelTreeTemplate {
 }
 
 /** Weeping Sakura / Shidarezakura (0.35m voxels): wide umbrella crown + cascading voxel curtains + petals. */
-function buildSakuraWeepingNear(): VoxelTreeTemplate {
+function buildSakuraWeepingNear(): CachedVoxelTreeTemplateData {
   const voxelSize = 0.35;
   const nx = 24;
   const ny = 24;
@@ -664,7 +725,7 @@ function buildSakuraWeepingNear(): VoxelTreeTemplate {
 }
 
 /** Broadleaf / Japanese Maple (0.38m voxels): 3-shade lush stepped cube-cluster crown turning crimson/gold per-voxel in autumn. */
-function buildBroadleafNear(): VoxelTreeTemplate {
+function buildBroadleafNear(): CachedVoxelTreeTemplateData {
   const voxelSize = 0.38;
   const nx = 21;
   const ny = 25;
@@ -704,7 +765,7 @@ function buildBroadleafNear(): VoxelTreeTemplate {
 }
 
 /** Kitayama Cedar / Cypress Conifer (0.48m voxels): crisp tiered orthogonal voxel needle layers — zero cones/pyramids. */
-function buildCedarNear(): VoxelTreeTemplate {
+function buildCedarNear(): CachedVoxelTreeTemplateData {
   const voxelSize = 0.48;
   const nx = 13;
   const ny = 31;
@@ -756,7 +817,7 @@ function buildCedarNear(): VoxelTreeTemplate {
 }
 
 /** Bamboo Grove (0.35m voxels): tall segmented culms with dark node rings + crisp overhanging orthogonal leaf tufts. */
-function buildBambooNear(): VoxelTreeTemplate {
+function buildBambooNear(): CachedVoxelTreeTemplateData {
   const voxelSize = 0.35;
   const nx = 16;
   const ny = 36;
@@ -815,7 +876,7 @@ function buildBambooNear(): VoxelTreeTemplate {
 }
 
 /** Multi-tier orthogonal voxel Mid LOD (Level 1: 215..680m) for Sakura: centered 4-side-tapered multi-lobe dome + 2 crown tufts. */
-function buildSakuraMid(): VoxelTreeTemplate {
+function buildSakuraMid(): CachedVoxelTreeTemplateData {
   const voxelSize = 0.66;
   const nx = 10;
   const ny = 13;
@@ -850,7 +911,7 @@ function buildSakuraMid(): VoxelTreeTemplate {
 }
 
 /** Multi-tier orthogonal voxel Mid LOD (Level 1: 215..680m) for Broadleaf / Maple: centered 4-side-tapered dome + 2 overlapping crown lobes. */
-function buildBroadleafMid(): VoxelTreeTemplate {
+function buildBroadleafMid(): CachedVoxelTreeTemplateData {
   const voxelSize = 0.72;
   const nx = 9;
   const ny = 12;
@@ -884,7 +945,7 @@ function buildBroadleafMid(): VoxelTreeTemplate {
 }
 
 /** Symmetrically tapered Kitayama Cedar Mid LOD (Level 1: 215..680m): 4 concentric square tiers + staggered lower bough. */
-function buildCedarMid(): VoxelTreeTemplate {
+function buildCedarMid(): CachedVoxelTreeTemplateData {
   const voxelSize = 0.84;
   const nx = 7;
   const ny = 17;
@@ -920,7 +981,7 @@ function buildCedarMid(): VoxelTreeTemplate {
 }
 
 /** Staggered 3-culm Bamboo Mid LOD (Level 1: 215..680m): slender stalks + asymmetric multi-tier tapered canopy tufts. */
-function buildBambooMid(): VoxelTreeTemplate {
+function buildBambooMid(): CachedVoxelTreeTemplateData {
   const voxelSize = 0.72;
   const nx = 7;
   const ny = 17;
@@ -954,7 +1015,7 @@ function buildBambooMid(): VoxelTreeTemplate {
 }
 
 /** Level 2 (680..1480m) Sakura Stand: centered 3-tier twin-dome blossom cluster + dark downward slope footing skirt. */
-function buildSakuraStand(): VoxelTreeTemplate {
+function buildSakuraStand(): CachedVoxelTreeTemplateData {
   const voxelSize = 1.2;
   const nx = 6;
   const ny = 8;
@@ -988,7 +1049,7 @@ function buildSakuraStand(): VoxelTreeTemplate {
 }
 
 /** Level 2 (680..1480m) Broadleaf Stand: centered 3-tier twin-dome canopy + dark downward slope footing skirt. */
-function buildBroadleafStand(): VoxelTreeTemplate {
+function buildBroadleafStand(): CachedVoxelTreeTemplateData {
   const voxelSize = 1.2;
   const nx = 6;
   const ny = 8;
@@ -1022,7 +1083,7 @@ function buildBroadleafStand(): VoxelTreeTemplate {
 }
 
 /** Level 2 (680..1480m) Cedar Stand: centered 3-peak stepped conifer ridge grove + dark downward slope footing skirt. */
-function buildCedarStand(): VoxelTreeTemplate {
+function buildCedarStand(): CachedVoxelTreeTemplateData {
   const voxelSize = 1.35;
   const nx = 6;
   const ny = 10;
@@ -1057,7 +1118,7 @@ function buildCedarStand(): VoxelTreeTemplate {
 }
 
 /** Level 2 (680..1480m) Bamboo Stand: 3 staggered culms rooted with downward slope footing + tapered multi-tier canopy. */
-function buildBambooStand(): VoxelTreeTemplate {
+function buildBambooStand(): CachedVoxelTreeTemplateData {
   const voxelSize = 1.25;
   const nx = 5;
   const ny = 11;
@@ -1092,7 +1153,7 @@ function buildBambooStand(): VoxelTreeTemplate {
 }
 
 /** Level 3 (1480..3250m) Broadleaf Clump: strictly centered 3-shade 4-side-tapered stepped dome + slope footing skirt. */
-function buildBroadleafClump(): VoxelTreeTemplate {
+function buildBroadleafClump(): CachedVoxelTreeTemplateData {
   const voxelSize = 1.4;
   const nx = 6;
   const ny = 6;
@@ -1125,7 +1186,7 @@ function buildBroadleafClump(): VoxelTreeTemplate {
 }
 
 /** Level 3 (1480..3250m) Cedar Clump: strictly centered 3-shade 2-peak tapered conifer silhouette + slope footing skirt. */
-function buildCedarClump(): VoxelTreeTemplate {
+function buildCedarClump(): CachedVoxelTreeTemplateData {
   const voxelSize = 1.6;
   const nx = 5;
   const ny = 8;
@@ -1159,7 +1220,7 @@ function buildCedarClump(): VoxelTreeTemplate {
 }
 
 /** Level 4 (3250..6300m) Broadleaf Far: strictly centered 3-shade 4-side-tapered stepped dome + slope footing skirt. */
-function buildBroadleafFar(): VoxelTreeTemplate {
+function buildBroadleafFar(): CachedVoxelTreeTemplateData {
   const voxelSize = 1.8;
   const nx = 4;
   const ny = 5;
@@ -1192,7 +1253,7 @@ function buildBroadleafFar(): VoxelTreeTemplate {
 }
 
 /** Level 4 (3250..6300m) Cedar Far: strictly centered 3-shade 2-peak tapered conifer silhouette + slope footing skirt. */
-function buildCedarFar(): VoxelTreeTemplate {
+function buildCedarFar(): CachedVoxelTreeTemplateData {
   const voxelSize = 1.8;
   const nx = 5;
   const ny = 7;
@@ -1226,7 +1287,7 @@ function buildCedarFar(): VoxelTreeTemplate {
 }
 
 /** Level 5 & Level 6 (6.3km..60km) centered 2-tier 4-side-tapered organic forest mounds + dark slope footing skirts. */
-function buildHorizonNear(): VoxelTreeTemplate {
+function buildHorizonNear(): CachedVoxelTreeTemplateData {
   const voxelSize = 1.6;
   const nx = 4;
   const ny = 4;
@@ -1255,7 +1316,7 @@ function buildHorizonNear(): VoxelTreeTemplate {
   );
 }
 
-function buildHorizonFar(): VoxelTreeTemplate {
+function buildHorizonFar(): CachedVoxelTreeTemplateData {
   const voxelSize = 1.9;
   const nx = 4;
   const ny = 4;
@@ -1284,29 +1345,92 @@ function buildHorizonFar(): VoxelTreeTemplate {
   );
 }
 
-/** Build the complete set of fine & coarse MagicaVoxel tree templates (strictly orthogonal, greedy-meshed). */
+const VOXEL_TREE_TEMPLATE_BUILDERS: readonly (readonly [
+  VoxelTreeTemplateName,
+  () => CachedVoxelTreeTemplateData,
+])[] = [
+  ['sakuraNear', buildSakuraNear],
+  ['sakuraWeepingNear', buildSakuraWeepingNear],
+  ['broadleafNear', buildBroadleafNear],
+  ['cedarNear', buildCedarNear],
+  ['bambooNear', buildBambooNear],
+  ['sakuraMid', buildSakuraMid],
+  ['broadleafMid', buildBroadleafMid],
+  ['cedarMid', buildCedarMid],
+  ['bambooMid', buildBambooMid],
+  ['sakuraStand', buildSakuraStand],
+  ['broadleafStand', buildBroadleafStand],
+  ['cedarStand', buildCedarStand],
+  ['bambooStand', buildBambooStand],
+  ['broadleafClump', buildBroadleafClump],
+  ['cedarClump', buildCedarClump],
+  ['broadleafFar', buildBroadleafFar],
+  ['cedarFar', buildCedarFar],
+  ['horizonNear', buildHorizonNear],
+  ['horizonFar', buildHorizonFar],
+];
+
+const DEFAULT_TEMPLATE_PREWARM_YIELD = (): Promise<void> => yieldFrameWork(3);
+let prewarmTemplatesInFlight: Promise<void> | null = null;
+
+/**
+ * Cooperatively build and cache all 19 procedural voxel tree templates into module-scope
+ * raw buffers so subsequent `buildVoxelTreeTemplates()` / `createVoxelForest()` calls do not
+ * trigger a synchronous 450+ ms Long Task on slow mobile CPUs.
+ */
+export async function prewarmVoxelTreeTemplatesAsync(
+  yieldSlice: () => Promise<void> = DEFAULT_TEMPLATE_PREWARM_YIELD,
+): Promise<void> {
+  if (prewarmTemplatesInFlight) return prewarmTemplatesInFlight;
+
+  const explicitYield = yieldSlice !== DEFAULT_TEMPLATE_PREWARM_YIELD;
+  const run = (async () => {
+    let sliceStart = performance.now();
+    let builtInSlice = 0;
+
+    for (let i = 0; i < VOXEL_TREE_TEMPLATE_BUILDERS.length; i++) {
+      const [name, build] = VOXEL_TREE_TEMPLATE_BUILDERS[i];
+      if (cachedTemplateData[name]) continue;
+
+      cachedTemplateData[name] = build();
+      builtInSlice++;
+
+      if (performance.now() - sliceStart >= 3 || (explicitYield && builtInSlice >= 2)) {
+        await yieldSlice();
+        sliceStart = performance.now();
+        builtInSlice = 0;
+      }
+    }
+  })();
+
+  prewarmTemplatesInFlight = run;
+  try {
+    await run;
+  } finally {
+    if (prewarmTemplatesInFlight === run) {
+      prewarmTemplatesInFlight = null;
+    }
+  }
+}
+
+/**
+ * Build the complete set of fine & coarse MagicaVoxel tree templates (strictly orthogonal, greedy-meshed).
+ * Meshing and attribute arrays are cached at module scope; each call returns fresh lightweight
+ * `BufferGeometry` wrappers referencing the shared typed arrays so `dispose()` never corrupts the cache.
+ */
 export function buildVoxelTreeTemplates(): Record<VoxelTreeTemplateName, VoxelTreeTemplate> {
-  return {
-    sakuraNear: buildSakuraNear(),
-    sakuraWeepingNear: buildSakuraWeepingNear(),
-    broadleafNear: buildBroadleafNear(),
-    cedarNear: buildCedarNear(),
-    bambooNear: buildBambooNear(),
-    sakuraMid: buildSakuraMid(),
-    broadleafMid: buildBroadleafMid(),
-    cedarMid: buildCedarMid(),
-    bambooMid: buildBambooMid(),
-    sakuraStand: buildSakuraStand(),
-    broadleafStand: buildBroadleafStand(),
-    cedarStand: buildCedarStand(),
-    bambooStand: buildBambooStand(),
-    broadleafClump: buildBroadleafClump(),
-    cedarClump: buildCedarClump(),
-    broadleafFar: buildBroadleafFar(),
-    cedarFar: buildCedarFar(),
-    horizonNear: buildHorizonNear(),
-    horizonFar: buildHorizonFar(),
-  };
+  for (let i = 0; i < VOXEL_TREE_TEMPLATE_BUILDERS.length; i++) {
+    const [name, build] = VOXEL_TREE_TEMPLATE_BUILDERS[i];
+    if (!cachedTemplateData[name]) {
+      cachedTemplateData[name] = build();
+    }
+  }
+  const out = {} as Record<VoxelTreeTemplateName, VoxelTreeTemplate>;
+  for (let i = 0; i < VOXEL_TREE_TEMPLATE_BUILDERS.length; i++) {
+    const name = VOXEL_TREE_TEMPLATE_BUILDERS[i][0];
+    out[name] = materializeTemplate(cachedTemplateData[name]!);
+  }
+  return out;
 }
 
 interface ChunkLaneData {
@@ -1364,6 +1488,10 @@ interface PooledBucket {
   capacity: number;
   count: number;
   dirty: boolean;
+  packedChunks: ChunkRecord[];
+  packedSlots: number[];
+  packedCounts: number[];
+  packedExtraTiles: ExtraTile[];
 }
 
 interface ExtraTile {
@@ -1944,15 +2072,24 @@ export function createVoxelForest(
     freeChunkSlots.push(slot);
   };
 
+  let disposed = false;
+
   // Optional 8×8 upper-hemisphere octahedral impostor atlas for mid-far LODs (L2–L6) when renderer is supplied.
   const impostorAtlas: VoxelTreeImpostorAtlas | null = options?.renderer
-    ? createVoxelTreeImpostorAtlas(options.renderer, {
-        broadleaf: templates.broadleafNear,
-        cedar: templates.cedarNear,
-        sakura: templates.sakuraNear,
-        bamboo: templates.bambooNear,
-      })
+    ? createVoxelTreeImpostorAtlas(
+        options.renderer,
+        {
+          broadleaf: templates.broadleafNear,
+          cedar: templates.cedarNear,
+          sakura: templates.sakuraNear,
+          bamboo: templates.bambooNear,
+        },
+        { deferBake: options.deferImpostorBake },
+      )
     : null;
+
+  const bucketCanShow = (bucket: PooledBucket): boolean =>
+    !bucket.isImpostor || Boolean(impostorAtlas?.isBaked);
 
   const pickMetrics = (level: number, lane: number): WorkerTemplateMetric => {
     if (impostorAtlas && level >= 2) {
@@ -2121,6 +2258,28 @@ export function createVoxelForest(
     geo.dispose();
   };
 
+  const clearRangesOnUpload = function (
+    this: THREE.BufferAttribute | THREE.InstancedInterleavedBuffer,
+  ) {
+    this.clearUpdateRanges();
+  };
+
+  const markSubRangeDirty = (
+    attr: THREE.BufferAttribute | THREE.InstancedInterleavedBuffer,
+    start: number,
+    count: number,
+  ) => {
+    if (count <= 0) return;
+    const ranges = attr.updateRanges;
+    const last = ranges.length > 0 ? ranges[ranges.length - 1] : null;
+    if (last && last.start + last.count === start) {
+      last.count += count;
+    } else {
+      attr.addUpdateRange(start, count);
+    }
+    attr.needsUpdate = true;
+  };
+
   const allocateBucketGeometry = (shapeGeo: THREE.BufferGeometry, capacity: number) => {
     const geo = new THREE.InstancedBufferGeometry();
     attachStaticAttrs(geo, shapeGeo);
@@ -2131,14 +2290,18 @@ export function createVoxelForest(
 
     const iPosAttr = new THREE.InstancedBufferAttribute(pos, 3);
     iPosAttr.setUsage(THREE.DynamicDrawUsage);
+    iPosAttr.onUpload(clearRangesOnUpload);
     const iSizeAttr = new THREE.InstancedBufferAttribute(size, 2, true);
     iSizeAttr.setUsage(THREE.DynamicDrawUsage);
+    iSizeAttr.onUpload(clearRangesOnUpload);
     const metaBuf = new THREE.InstancedInterleavedBuffer(meta, 8);
     metaBuf.setUsage(THREE.DynamicDrawUsage);
+    metaBuf.onUpload(clearRangesOnUpload);
     const iTint = new THREE.InterleavedBufferAttribute(metaBuf, 4, 0, true);
     const iShape = new THREE.InterleavedBufferAttribute(metaBuf, 4, 4, true);
     const iSlotAttr = new THREE.InstancedBufferAttribute(slot, 1, false);
     iSlotAttr.setUsage(THREE.DynamicDrawUsage);
+    iSlotAttr.onUpload(clearRangesOnUpload);
 
     geo.setAttribute('iPos', iPosAttr);
     geo.setAttribute('iSize', iSizeAttr);
@@ -2152,7 +2315,8 @@ export function createVoxelForest(
 
   const ensureBucketCapacity = (bucket: PooledBucket, needed: number) => {
     if (needed <= bucket.capacity) return;
-    const nextCap = Math.max(needed, Math.ceil(bucket.capacity * 1.5), 64);
+    // Leave 25% headroom above `needed` so incremental chunk arrivals append in-place without reallocating.
+    const nextCap = Math.max(Math.ceil(needed * 1.25), Math.ceil(bucket.capacity * 1.5), 128);
     const next = allocateBucketGeometry(bucket.shapeGeo, nextCap);
     const prevGeo = bucket.geo;
     bucket.geo = next.geo;
@@ -2213,6 +2377,10 @@ export function createVoxelForest(
       capacity: 1,
       count: 0,
       dirty: false,
+      packedChunks: [],
+      packedSlots: [],
+      packedCounts: [],
+      packedExtraTiles: [],
     };
   };
 
@@ -2345,13 +2513,33 @@ export function createVoxelForest(
   const repackExtraBuckets = () => {
     for (let bi = 0; bi < extraBuckets.length; bi++) {
       const bucket = extraBuckets[bi];
+      const matching: ExtraTile[] = [];
       let needed = 0;
       for (let i = 0; i < extraTiles.length; i++) {
         const tile = extraTiles[i];
         if (tile.lane !== bucket.lane) continue;
         if (bucket.isShadow && !boxInShadow(tile.box)) continue;
+        matching.push(tile);
         needed += tile.count;
       }
+
+      // Skip GPU re-upload when the exact same extra tiles remain active in this bucket.
+      const prev = bucket.packedExtraTiles;
+      if (prev.length === matching.length) {
+        let same = true;
+        for (let i = 0; i < matching.length; i++) {
+          if (prev[i] !== matching[i]) {
+            same = false;
+            break;
+          }
+        }
+        if (same && (needed === 0 ? bucket.count === 0 : bucket.count === needed)) {
+          bucket.mesh.visible = bucket.count > 0;
+          continue;
+        }
+      }
+
+      bucket.packedExtraTiles = matching;
       if (needed === 0) {
         bucket.count = 0;
         bucket.geo.instanceCount = 0;
@@ -2361,10 +2549,8 @@ export function createVoxelForest(
       ensureBucketCapacity(bucket, needed);
       bucket.bounds.makeEmpty();
       let write = 0;
-      for (let i = 0; i < extraTiles.length; i++) {
-        const tile = extraTiles[i];
-        if (tile.lane !== bucket.lane) continue;
-        if (bucket.isShadow && !boxInShadow(tile.box)) continue;
+      for (let i = 0; i < matching.length; i++) {
+        const tile = matching[i];
         bucket.pos.set(tile.pos, write * 3);
         bucket.size.set(tile.size, write * 2);
         bucket.meta.set(tile.meta, write * 8);
@@ -2760,7 +2946,6 @@ export function createVoxelForest(
   let buildQueue: WantedChunk[] = [];
   let planted: { eye: { x: number; z: number }; bearing: number } | undefined;
   let syncEye: { x: number; z: number } | undefined;
-  let lastRepackEye: { x: number; z: number } | undefined;
   let syncBearing = 0;
 
   let streamFadeEnabled = false;
@@ -2777,13 +2962,9 @@ export function createVoxelForest(
 
   const setRecordChildMask = (rec: ChunkRecord, mask: number) => {
     if (rec.childMask === mask) return;
-    const crossedBoundaryFilter = rec.level === 1 && ((rec.childMask === 15) !== (mask === 15));
     rec.childMask = mask;
     if (rec.active && rec.chunkSlot > 0) {
       updateChunkSlot(rec.chunkSlot, mask, rec.fadeStart);
-    }
-    if (crossedBoundaryFilter && rec.active) {
-      markRecordDirty(rec);
     }
   };
 
@@ -2808,6 +2989,8 @@ export function createVoxelForest(
   let viewConeActive = false;
   let viewEyeX = 0;
   let viewEyeZ = 0;
+  let viewFarEyeX = 0;
+  let viewFarEyeZ = 0;
   let viewFwdX = 0;
   let viewFwdZ = -1;
   let viewSinA = 0.85;
@@ -2837,25 +3020,128 @@ export function createVoxelForest(
     return chunkInViewCone(rec.box);
   };
 
+  const findChunkLane = (rec: ChunkRecord, lane: number): ChunkLaneData | undefined => {
+    for (let i = 0; i < rec.lanes.length; i++) {
+      if (rec.lanes[i].lane === lane) return rec.lanes[i];
+    }
+    return undefined;
+  };
+
+  const copyChunkIntoBucket = (
+    bucket: PooledBucket,
+    rec: ChunkRecord,
+    ld: ChunkLaneData,
+    write: number,
+  ): number => {
+    // Pure bulk TypedArray.set() copy across all levels L0–L6: the vertex shader enforces exact
+    // per-tree inner/outer distance culling and childMask via uChunkMeta, eliminating CPU repacks on walk steps.
+    bucket.pos.set(ld.pos, write * 3);
+    bucket.size.set(ld.size, write * 2);
+    bucket.meta.set(ld.meta, write * 8);
+    bucket.slot.fill(rec.chunkSlot, write, write + ld.count);
+    bucket.bounds.union(ld.bounds);
+    return ld.count;
+  };
+
   const repackBucket = (bucket: PooledBucket) => {
     bucket.dirty = false;
     const level = bucket.level;
     const lane = bucket.lane;
     const isShadow = bucket.isShadow;
 
+    const eligibleRecs: ChunkRecord[] = [];
+    const eligibleLanes: ChunkLaneData[] = [];
+    const eligibleSet = new Set<ChunkRecord>();
     let maxNeeded = 0;
     for (const rec of activeChunks.values()) {
       if (rec.level !== level) continue;
       if (!chunkMatchesBucketShadow(rec, isShadow)) continue;
-      for (let i = 0; i < rec.lanes.length; i++) {
-        if (rec.lanes[i].lane === lane) {
-          maxNeeded += rec.lanes[i].count;
+      const ld = findChunkLane(rec, lane);
+      if (!ld || ld.count === 0) continue;
+      eligibleRecs.push(rec);
+      eligibleLanes.push(ld);
+      eligibleSet.add(rec);
+      maxNeeded += ld.count;
+    }
+
+    // Check whether existing GPU-resident prefix can be preserved (zero-change skip or append-only upload).
+    const prevChunks = bucket.packedChunks;
+    if (prevChunks.length > 0) {
+      let prefixValid = true;
+      let staleConeInst = 0;
+      const packedSet = new Set<ChunkRecord>();
+      for (let i = 0; i < prevChunks.length; i++) {
+        const rec = prevChunks[i];
+        // Any evicted/rebuilt chunk or chunkSlot reassignment requires compact repack.
+        if (
+          !rec.active ||
+          activeChunks.get(rec.key) !== rec ||
+          rec.chunkSlot !== bucket.packedSlots[i]
+        ) {
+          prefixValid = false;
           break;
+        }
+        if (!eligibleSet.has(rec)) {
+          if (isShadow) {
+            prefixValid = false;
+            break;
+          }
+          staleConeInst += bucket.packedCounts[i];
+        }
+        packedSet.add(rec);
+      }
+
+      if (prefixValid && staleConeInst <= bucket.count * VIEW_CONE_STALE_SLACK) {
+        let appendCapNeeded = 0;
+        const appendIndices: number[] = [];
+        for (let i = 0; i < eligibleRecs.length; i++) {
+          const rec = eligibleRecs[i];
+          if (packedSet.has(rec)) continue;
+          appendIndices.push(i);
+          appendCapNeeded += eligibleLanes[i].count;
+        }
+
+        if (appendIndices.length === 0) {
+          // Zero-change fast path: GPU buffers already hold the exact instance data.
+          bucket.mesh.visible = bucket.count > 0 && bucketCanShow(bucket);
+          return;
+        }
+
+        if (bucket.count + appendCapNeeded <= bucket.capacity) {
+          // Append-only fast path: copy & bufferSubData ONLY the newly entered/arrived chunks at the tail.
+          const prevCount = bucket.count;
+          let write = prevCount;
+          for (let j = 0; j < appendIndices.length; j++) {
+            const idx = appendIndices[j];
+            const rec = eligibleRecs[idx];
+            const ld = eligibleLanes[idx];
+            const added = copyChunkIntoBucket(bucket, rec, ld, write);
+            bucket.packedChunks.push(rec);
+            bucket.packedSlots.push(rec.chunkSlot);
+            bucket.packedCounts.push(added);
+            write += added;
+          }
+          const totalAdded = write - prevCount;
+          bucket.count = write;
+          bucket.geo.instanceCount = write;
+          bucket.mesh.visible = write > 0 && bucketCanShow(bucket);
+          if (totalAdded > 0) {
+            bucket.geo.boundingBox = bucket.bounds;
+            bucket.geo.boundingSphere = bucket.bounds.getBoundingSphere(bucket.sphere);
+            markSubRangeDirty(bucket.iPosAttr, prevCount * 3, totalAdded * 3);
+            markSubRangeDirty(bucket.iSizeAttr, prevCount * 2, totalAdded * 2);
+            markSubRangeDirty(bucket.metaBuf, prevCount * 8, totalAdded * 8);
+            markSubRangeDirty(bucket.iSlotAttr, prevCount, totalAdded);
+          }
+          return;
         }
       }
     }
 
     if (maxNeeded === 0) {
+      bucket.packedChunks.length = 0;
+      bucket.packedSlots.length = 0;
+      bucket.packedCounts.length = 0;
       bucket.count = 0;
       bucket.geo.instanceCount = 0;
       bucket.mesh.visible = false;
@@ -2863,98 +3149,28 @@ export function createVoxelForest(
     }
 
     ensureBucketCapacity(bucket, maxNeeded);
-    const dstPos = bucket.pos;
-    const dstSize = bucket.size;
-    const dstMeta = bucket.meta;
-    const dstSlot = bucket.slot;
-    const bounds = bucket.bounds;
-    bounds.makeEmpty();
-
-    const eye = syncEye;
-    const canFilter = (level === 0 || level === 1) && eye !== undefined;
-    const eyeX = eye ? eye.x : 0;
-    const eyeZ = eye ? eye.z : 0;
-    const lv = levels[level];
-    const rMin = canFilter ? Math.max(0, lv.inner * 0.9 - REPACK_DIST_PAD) : 0;
-    const rMax = canFilter ? lv.outer * 1.1 + REPACK_DIST_PAD : Infinity;
-    const minD2 = rMin * rMin;
-    const maxD2 = rMax * rMax;
+    bucket.bounds.makeEmpty();
+    bucket.packedChunks.length = 0;
+    bucket.packedSlots.length = 0;
+    bucket.packedCounts.length = 0;
 
     let write = 0;
-    for (const rec of activeChunks.values()) {
-      if (rec.level !== level) continue;
-      if (!chunkMatchesBucketShadow(rec, isShadow)) continue;
-      let ld: ChunkLaneData | undefined;
-      for (let i = 0; i < rec.lanes.length; i++) {
-        if (rec.lanes[i].lane === lane) {
-          ld = rec.lanes[i];
-          break;
-        }
-      }
-      if (!ld || ld.count === 0) continue;
-
-      const slotVal = rec.chunkSlot;
-      if (canFilter && rec.childMask === 15) {
-        const dNear = boxDistNear(eyeX, eyeZ, rec.box);
-        if (dNear >= rMax) continue;
-        const dFar = boxDistFar(eyeX, eyeZ, rec.box);
-        if (dFar < rMin) continue;
-        const fullyInside = dNear >= rMin && dFar < rMax;
-        if (!fullyInside) {
-          const srcPos = ld.pos;
-          const srcSize = ld.size;
-          const srcMeta = ld.meta;
-          let added = 0;
-          for (let k = 0; k < ld.count; k++) {
-            const p3 = k * 3;
-            const px = srcPos[p3];
-            const pz = srcPos[p3 + 2];
-            const dx = px - eyeX;
-            const dz = pz - eyeZ;
-            const d2 = dx * dx + dz * dz;
-            if (d2 < minD2 || d2 >= maxD2) continue;
-            const w3 = write * 3;
-            dstPos[w3] = px;
-            dstPos[w3 + 1] = srcPos[p3 + 1];
-            dstPos[w3 + 2] = pz;
-            const w2 = write * 2;
-            const k2 = k * 2;
-            dstSize[w2] = srcSize[k2];
-            dstSize[w2 + 1] = srcSize[k2 + 1];
-            const w8 = write * 8;
-            const k8 = k * 8;
-            dstMeta[w8] = srcMeta[k8];
-            dstMeta[w8 + 1] = srcMeta[k8 + 1];
-            dstMeta[w8 + 2] = srcMeta[k8 + 2];
-            dstMeta[w8 + 3] = srcMeta[k8 + 3];
-            dstMeta[w8 + 4] = srcMeta[k8 + 4];
-            dstMeta[w8 + 5] = srcMeta[k8 + 5];
-            dstMeta[w8 + 6] = srcMeta[k8 + 6];
-            dstMeta[w8 + 7] = srcMeta[k8 + 7];
-            dstSlot[write] = slotVal;
-            write++;
-            added++;
-          }
-          if (added > 0) bounds.union(ld.bounds);
-          continue;
-        }
-      }
-
-      // Fast bulk TypedArray.set() copy for interior chunks and L2–L6 chunks.
-      dstPos.set(ld.pos, write * 3);
-      dstSize.set(ld.size, write * 2);
-      dstMeta.set(ld.meta, write * 8);
-      dstSlot.fill(slotVal, write, write + ld.count);
-      bounds.union(ld.bounds);
-      write += ld.count;
+    for (let i = 0; i < eligibleRecs.length; i++) {
+      const rec = eligibleRecs[i];
+      const ld = eligibleLanes[i];
+      const added = copyChunkIntoBucket(bucket, rec, ld, write);
+      bucket.packedChunks.push(rec);
+      bucket.packedSlots.push(rec.chunkSlot);
+      bucket.packedCounts.push(added);
+      write += added;
     }
 
     bucket.count = write;
     bucket.geo.instanceCount = write;
-    bucket.mesh.visible = write > 0;
+    bucket.mesh.visible = write > 0 && bucketCanShow(bucket);
     if (write > 0) {
-      bucket.geo.boundingBox = bounds;
-      bucket.geo.boundingSphere = bounds.getBoundingSphere(bucket.sphere);
+      bucket.geo.boundingBox = bucket.bounds;
+      bucket.geo.boundingSphere = bucket.bounds.getBoundingSphere(bucket.sphere);
       bucket.iPosAttr.clearUpdateRanges();
       bucket.iPosAttr.addUpdateRange(0, write * 3);
       bucket.iPosAttr.needsUpdate = true;
@@ -2970,10 +3186,47 @@ export function createVoxelForest(
     }
   };
 
+  let dirtyFlushScheduled = false;
+
   const flushDirtyBuckets = () => {
+    dirtyFlushScheduled = false;
     for (let i = 0; i < levelBuckets.length; i++) {
       if (levelBuckets[i].dirty) repackBucket(levelBuckets[i]);
     }
+  };
+
+  const scheduleDirtyFlush = () => {
+    if (dirtyFlushScheduled || disposed) return;
+    dirtyFlushScheduled = true;
+    queueMicrotask(() => {
+      if (!dirtyFlushScheduled || disposed) return;
+      flushDirtyBuckets();
+    });
+  };
+
+  const revealBakedImpostorBuckets = () => {
+    if (disposed || !impostorAtlas?.isBaked) return;
+    let shadowTouched = false;
+    for (let i = 0; i < levelBuckets.length; i++) {
+      const b = levelBuckets[i];
+      if (!b.isImpostor) continue;
+      const shouldShow = b.count > 0;
+      if (b.mesh.visible !== shouldShow) {
+        b.mesh.visible = shouldShow;
+        if (b.isShadow && shouldShow) shadowTouched = true;
+      }
+    }
+    if (shadowTouched) {
+      pendingShadowNotify = true;
+      flushShadowCommit(true);
+    }
+  };
+
+  const ensureImpostorBaked = (): Promise<void> | null => {
+    if (!impostorAtlas || impostorAtlas.isBaked) return null;
+    return impostorAtlas.bakeAsync(() => yieldFrameWork(4)).then(() => {
+      revealBakedImpostorBuckets();
+    });
   };
 
   const removeActiveRecord = (rec: ChunkRecord) => {
@@ -3003,8 +3256,6 @@ export function createVoxelForest(
 
   const syncActive = (eye: { x: number; z: number }, bearing: number, deferFlush = false) => {
     uForestEye.value.set(eye.x, eye.z);
-    const eyeMovedForRepack =
-      !lastRepackEye || Math.hypot(eye.x - lastRepackEye.x, eye.z - lastRepackEye.z) >= REPACK_STEP_DIST;
     syncEye = { x: eye.x, z: eye.z };
     syncBearing = bearing;
     const bounds = hf.bounds;
@@ -3078,6 +3329,22 @@ export function createVoxelForest(
       }
     }
 
+    // Retain recently-active clean chunks within a small hysteresis band outside the strict ring so
+    // smooth walking appends newly-entered forward chunks without constantly compact-reuploading trailing ones.
+    // The vertex shader still enforces exact per-tree inner/outer distance bounds with zero visual overlap.
+    if (freeChunkSlots.length >= 64) {
+      for (const rec of activeChunks.values()) {
+        if (nextActive.has(rec.key) || rec.dirty || !cache.has(rec.key)) continue;
+        const lv = levels[rec.level];
+        const keepPad = Math.min(lv.chunkSize * 0.5, 180);
+        const dNear = boxDistNear(eye.x, eye.z, rec.box);
+        if (dNear >= lv.outer * 1.1 + keepPad) continue;
+        const dFar = boxDistFar(eye.x, eye.z, rec.box);
+        if (dFar < Math.max(0, lv.inner * 0.9 - keepPad)) continue;
+        nextActive.set(rec.key, rec);
+      }
+    }
+
     for (const rec of [...activeChunks.values()]) {
       if (!nextActive.has(rec.key)) removeActiveRecord(rec);
     }
@@ -3085,12 +3352,6 @@ export function createVoxelForest(
     for (const rec of nextActive.values()) {
       setRecordChildMask(rec, computeChildMask(rec));
       if (addActiveRecord(rec)) shadowTouched = true;
-    }
-    if (eyeMovedForRepack) {
-      lastRepackEye = { x: eye.x, z: eye.z };
-      for (let i = 0; i < levelBuckets.length; i++) {
-        if (levelBuckets[i].level <= 1) levelBuckets[i].dirty = true;
-      }
     }
     if (!deferFlush) flushDirtyBuckets();
     evictLru();
@@ -3114,7 +3375,7 @@ export function createVoxelForest(
     onCommit?.(true);
   };
 
-  const commitChunk = (rec: ChunkRecord, deferFlush = false) => {
+  const commitChunk = (rec: ChunkRecord, deferFlush = false, coalesceFlush = false) => {
     const prev = cache.get(rec.key);
     if (prev) {
       if (prev.active) removeActiveRecord(prev);
@@ -3141,7 +3402,10 @@ export function createVoxelForest(
         }
       }
     }
-    if (!deferFlush) flushDirtyBuckets();
+    if (!deferFlush) {
+      if (coalesceFlush) scheduleDirtyFlush();
+      else flushDirtyBuckets();
+    }
     evictLru();
     if (shadowTouched) {
       pendingShadowNotify = true;
@@ -3179,6 +3443,7 @@ export function createVoxelForest(
         }
       }
       if (!stillPending) {
+        if (!disposed) flushDirtyBuckets();
         initialWaiters.splice(i, 1);
         waiter.resolve();
       }
@@ -3244,7 +3509,7 @@ export function createVoxelForest(
                 }
                 if (wantedChunks.has(item.key)) {
                   const rec = finalizeWorkerChunk(res, item.box);
-                  commitChunk(rec, false);
+                  commitChunk(rec, false, true);
                   checkInitialWaiters();
                   if (hadNear && !hasNearRemaining()) {
                     hadNear = false;
@@ -3351,7 +3616,7 @@ export function createVoxelForest(
             continue;
           }
           const rec = finalizeScratchChunk(lv, item.cx, item.cz, item.box);
-          commitChunk(rec, false);
+          commitChunk(rec, false, true);
           checkInitialWaiters();
           if (hadNear && !hasNearRemaining()) {
             hadNear = false;
@@ -3369,6 +3634,7 @@ export function createVoxelForest(
         finished = true;
         buildingChunk = null;
         buildingInvalidated = false;
+        if (!disposed) flushDirtyBuckets();
         resolveAllInitialWaiters();
         if (pumpPromise === work) pumpPromise = null;
       }
@@ -3398,12 +3664,16 @@ export function createVoxelForest(
   function plantAsync(eye: { x: number; z: number }, bearing: number): Promise<void> {
     planted = { eye: { x: eye.x, z: eye.z }, bearing };
     syncActive(eye, bearing);
-    return ensurePump();
+    const pumpWork = ensurePump();
+    const bakeWork = ensureImpostorBaked();
+    if (!bakeWork) return pumpWork;
+    return Promise.all([pumpWork, bakeWork]).then(() => {});
   }
 
   function plantInitialAsync(eye: { x: number; z: number }, bearing: number, maxPriority = 4500): Promise<void> {
     planted = { eye: { x: eye.x, z: eye.z }, bearing };
     syncActive(eye, bearing);
+    const bakeWork = ensureImpostorBaked();
     let hasPendingNear =
       (buildingChunk !== null && buildingChunk.priority < maxPriority) ||
       buildQueue.some((w) => w.priority < maxPriority);
@@ -3416,11 +3686,15 @@ export function createVoxelForest(
       }
     }
     const work = ensurePump();
-    if (!hasPendingNear) return Promise.resolve();
-    return new Promise<void>((resolve) => {
+    if (!hasPendingNear) {
+      return bakeWork ?? Promise.resolve();
+    }
+    const nearWork = new Promise<void>((resolve) => {
       initialWaiters.push({ maxPriority, resolve });
       void work.then(() => checkInitialWaiters());
     });
+    if (!bakeWork) return nearWork;
+    return Promise.all([nearWork, bakeWork]).then(() => {});
   }
 
   const cancelPlant = () => {
@@ -3545,20 +3819,14 @@ export function createVoxelForest(
 
   function follow(eye: { x: number; z: number }, bearing: number): Promise<void> | undefined {
     uForestEye.value.set(eye.x, eye.z);
+    if (impostorAtlas && !impostorAtlas.isBaked) {
+      void ensureImpostorBaked();
+    }
     const stepDist = quality > 0.75 ? 24 : 32;
     const moved = !syncEye || Math.hypot(eye.x - syncEye.x, eye.z - syncEye.z) >= stepDist;
     const deltaBearing = Math.abs((((bearing - syncBearing) % 360) + 540) % 360 - 180);
     const turned = buildQueue.length > 0 && deltaBearing >= 25;
     if (!moved && !turned) {
-      // Keep L0/L1 boundary-filtered buckets fresh every 12m even between chunk-ring syncs.
-      if (lastRepackEye && Math.hypot(eye.x - lastRepackEye.x, eye.z - lastRepackEye.z) >= REPACK_STEP_DIST) {
-        syncEye = { x: eye.x, z: eye.z };
-        lastRepackEye = { x: eye.x, z: eye.z };
-        for (let i = 0; i < levelBuckets.length; i++) {
-          if (levelBuckets[i].level <= 1) levelBuckets[i].dirty = true;
-        }
-        flushDirtyBuckets();
-      }
       return undefined;
     }
     planted = { eye: { x: eye.x, z: eye.z }, bearing };
@@ -3608,10 +3876,14 @@ export function createVoxelForest(
 
   /**
    * Update horizontal frustum-cone culling for Layer-0 color buckets before scene render.
-   * Synchronous repack triggers only when the camera turns > 10°, moves > 24 m, changes FOV, or tilts steep.
+   * Re-checks buckets only when the camera turns > 18°, moves > 48 m (near L0–L2) / > 192 m (far L3–L6),
+   * changes FOV, or tilts steep, skipping unchanged buckets and appending newly-entered chunks without full re-uploads.
    * Layer-1 shadow buckets are never cone-culled so off-screen trees continue casting sun shadows into view.
    */
   function updateView(camera: THREE.PerspectiveCamera) {
+    if (dirtyFlushScheduled) {
+      flushDirtyBuckets();
+    }
     camera.getWorldDirection(viewTmpDir);
     const steep = Math.abs(viewTmpDir.y) > 0.78;
     const hLen = Math.hypot(viewTmpDir.x, viewTmpDir.z);
@@ -3619,26 +3891,33 @@ export function createVoxelForest(
     const fz = hLen > 1e-4 ? viewTmpDir.z / hLen : viewFwdZ;
     const halfV = (camera.fov * RAD) * 0.5;
     const halfH = Math.atan(Math.tan(halfV) * Math.max(0.5, camera.aspect || 1.6));
-    const alpha = Math.min(Math.PI * 0.48, halfH + 18 * RAD);
+    const alpha = Math.min(Math.PI * 0.48, halfH + VIEW_CONE_PAD_RAD);
     const nextSin = Math.sin(alpha);
     const nextCos = Math.cos(alpha);
     const nextX = camera.position.x;
     const nextZ = camera.position.z;
-    const moved = !viewConeActive || Math.hypot(nextX - viewEyeX, nextZ - viewEyeZ) >= 24;
-    const turned = !viewConeActive || fx * viewFwdX + fz * viewFwdZ < Math.cos(10 * RAD);
+    const movedNear = !viewConeActive || Math.hypot(nextX - viewEyeX, nextZ - viewEyeZ) >= VIEW_CONE_MOVE_DIST;
+    const movedFar = !viewConeActive || Math.hypot(nextX - viewFarEyeX, nextZ - viewFarEyeZ) >= VIEW_CONE_FAR_MOVE_DIST;
+    const turned = !viewConeActive || fx * viewFwdX + fz * viewFwdZ < VIEW_CONE_TURN_COS;
     const fovChanged = !viewConeActive || Math.abs(nextCos - viewCosA) > 0.05;
     const steepChanged = !viewConeActive || steep !== viewSteep;
-    if (!moved && !turned && !fovChanged && !steepChanged) return;
+    if (!movedNear && !movedFar && !turned && !fovChanged && !steepChanged) return;
+    const updateFar = movedFar || turned || fovChanged || steepChanged;
     viewConeActive = true;
     viewEyeX = nextX;
     viewEyeZ = nextZ;
-    viewFwdX = fx;
-    viewFwdZ = fz;
-    viewSinA = nextSin;
-    viewCosA = nextCos;
-    viewSteep = steep;
+    if (updateFar) {
+      viewFarEyeX = nextX;
+      viewFarEyeZ = nextZ;
+      viewFwdX = fx;
+      viewFwdZ = fz;
+      viewSinA = nextSin;
+      viewCosA = nextCos;
+      viewSteep = steep;
+    }
     for (let i = 0; i < levelBuckets.length; i++) {
-      if (!levelBuckets[i].isShadow) levelBuckets[i].dirty = true;
+      const b = levelBuckets[i];
+      if (!b.isShadow && (updateFar || b.level <= 2)) b.dirty = true;
     }
     flushDirtyBuckets();
   }
@@ -3649,6 +3928,8 @@ export function createVoxelForest(
   }
 
   function dispose() {
+    disposed = true;
+    dirtyFlushScheduled = false;
     cancelPlant();
     workerClient?.dispose();
     workerClient = null;
@@ -3723,6 +4004,7 @@ export function createVoxelForest(
     dispose,
     get warmupMeshes(): readonly THREE.Mesh[] { return allWarmupMeshes; },
     get impostorsEnabled() { return impostorAtlas !== null; },
+    get impostorsBaked() { return !impostorAtlas || impostorAtlas.isBaked; },
     get workerEnabled() { return Boolean(workerClient?.available); },
     get count() { return count; },
     get cachedBytes() { return cachedBytes; },

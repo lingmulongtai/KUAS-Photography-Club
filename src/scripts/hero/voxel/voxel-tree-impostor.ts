@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
+import { yieldFrameWork } from '../task-yield.ts';
 import type { VoxelTreeTemplate } from './voxel-trees.ts';
 
 export const IMPOSTOR_GRID = 8;
@@ -37,10 +38,19 @@ export interface ImpostorSpeciesGeometry {
   naturalHeight: number;
 }
 
+export interface CreateVoxelTreeImpostorAtlasOptions {
+  /** Allocate array render targets & hulls with zero GL draw calls until `bakeAsync()` runs. */
+  deferBake?: boolean;
+}
+
 export interface VoxelTreeImpostorAtlas {
   readonly surfaceTexture: THREE.DataArrayTexture;
   readonly normalMetaTexture: THREE.DataArrayTexture;
   readonly species: Readonly<Record<ImpostorSpecies, ImpostorSpeciesGeometry>>;
+  /** True once all 4 species layers x 64 octahedral cells have been rendered into both array targets. */
+  readonly isBaked: boolean;
+  /** Cooperatively bake all 512 draws in short slices so startup never incurs a single Long Task. */
+  bakeAsync(yieldSlice?: () => Promise<void>): Promise<void>;
   /** Re-render all 4 species layers (e.g. after WebGL context loss/restore). */
   restored(): void;
   /** Release WebGL array render targets, bake resources, hull geometries, and listeners. */
@@ -135,6 +145,42 @@ function clipPolyHalfPlane(
   return out;
 }
 
+interface CachedImpostorHull {
+  positions: Float32Array;
+  uvs: Float32Array;
+  indices: Uint16Array;
+  vertexCount: number;
+  triangleCount: number;
+  hull2D: readonly (readonly [number, number])[];
+  centerY: number;
+  bakeRadius: number;
+  orthoHalf: number;
+  naturalRadius: number;
+  naturalHeight: number;
+}
+
+const cachedImpostorHulls = new WeakMap<ArrayBufferView, Map<ImpostorSpecies, CachedImpostorHull>>();
+
+function materializeImpostorHull(species: ImpostorSpecies, cached: CachedImpostorHull): ImpostorSpeciesGeometry {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(cached.positions, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(cached.uvs, 2));
+  geometry.setIndex(new THREE.BufferAttribute(cached.indices, 1));
+  return {
+    species,
+    layer: IMPOSTOR_SPECIES_INDEX[species],
+    geometry,
+    vertexCount: cached.vertexCount,
+    triangleCount: cached.triangleCount,
+    hull2D: cached.hull2D,
+    centerY: cached.centerY,
+    bakeRadius: cached.bakeRadius,
+    orthoHalf: cached.orthoHalf,
+    naturalRadius: cached.naturalRadius,
+    naturalHeight: cached.naturalHeight,
+  };
+}
+
 /**
  * Compute a tight 6–8 sided enclosing convex hull polygon in normalized `[-1, 1]^2` ortho-cell space
  * across all 64 upper-hemisphere octahedral projections of a hero voxel tree template.
@@ -145,6 +191,13 @@ export function buildImpostorHullGeometry(
   species: ImpostorSpecies,
 ): ImpostorSpeciesGeometry {
   const posAttr = template.geometry.getAttribute('position');
+  const cacheKey = posAttr?.array as ArrayBufferView | undefined;
+  let speciesMap = cacheKey ? cachedImpostorHulls.get(cacheKey) : undefined;
+  const hit = speciesMap?.get(species);
+  if (hit) {
+    return materializeImpostorHull(species, hit);
+  }
+
   const partAttr = template.geometry.getAttribute('aPart');
   const verts: number[] = [];
 
@@ -259,15 +312,10 @@ export function buildImpostorHullGeometry(
     indices[t * 3 + 2] = t + 2;
   }
 
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-
-  return {
-    species,
-    layer: IMPOSTOR_SPECIES_INDEX[species],
-    geometry,
+  const cached: CachedImpostorHull = {
+    positions,
+    uvs,
+    indices,
     vertexCount: vCount,
     triangleCount: triCount,
     hull2D: hull,
@@ -277,6 +325,14 @@ export function buildImpostorHullGeometry(
     naturalRadius: template.naturalRadius,
     naturalHeight: template.naturalHeight,
   };
+  if (cacheKey) {
+    if (!speciesMap) {
+      speciesMap = new Map();
+      cachedImpostorHulls.set(cacheKey, speciesMap);
+    }
+    speciesMap.set(species, cached);
+  }
+  return materializeImpostorHull(species, cached);
 }
 
 /** Shared GLSL octahedral helpers used by both bake shaders and runtime impostor shaders. */
@@ -421,13 +477,20 @@ function createBakeNormalMetaMaterial(): THREE.ShaderMaterial {
   });
 }
 
+const MAX_BAKE_DRAWS_PER_SLICE = 16; // 8 cells x 2 passes equivalent per slice
+const BAKE_SLICE_BUDGET_MS = 3;
+
 /**
- * Bake the 8×8 upper-hemisphere octahedral impostor atlas once at startup into two `512×512×4`
+ * Bake the 8×8 upper-hemisphere octahedral impostor atlas into two `512×512×4`
  * `WebGLArrayRenderTarget`s directly from the high-detail hero voxel templates.
+ *
+ * When `options?.deferBake` is true, targets and hull geometries are allocated with zero GL draw
+ * calls (`isBaked === false`) so the caller can drive cooperative sliced baking via `bakeAsync()`.
  */
 export function createVoxelTreeImpostorAtlas(
   renderer: THREE.WebGLRenderer,
   heroTemplates: Readonly<Record<ImpostorSpecies, VoxelTreeTemplate>>,
+  options?: CreateVoxelTreeImpostorAtlasOptions,
 ): VoxelTreeImpostorAtlas {
   const speciesGeos: Record<ImpostorSpecies, ImpostorSpeciesGeometry> = {
     broadleaf: buildImpostorHullGeometry(heroTemplates.broadleaf, 'broadleaf'),
@@ -476,76 +539,18 @@ export function createVoxelTreeImpostorAtlas(
   const prevViewport = new THREE.Vector4();
   const prevScissor = new THREE.Vector4();
   const centerVec = new THREE.Vector3();
+  const deferBake = Boolean(options?.deferBake);
   let disposed = false;
+  let baked = false;
+  let bakeGen = 0;
+  let bakePromise: Promise<void> | null = null;
+  let restartAsyncBake = false;
 
   // Neutral clear colors prevent dark borders or false bark hits when linear-filtering silhouette edges.
   const surfaceBg = new THREE.Color(0.45, 0.55, 0.88);
   const normalBg = new THREE.Color(0.5, 0.5, 0.5);
 
-  const renderPass = (
-    target: THREE.WebGLArrayRenderTarget,
-    mat: THREE.ShaderMaterial,
-    bgColor: THREE.Color,
-    bgAlpha: number,
-    isNormalMeta: boolean,
-  ) => {
-    bakeMesh.material = mat;
-    for (let layer = 0; layer < IMPOSTOR_SPECIES.length; layer++) {
-      const sp = IMPOSTOR_SPECIES[layer];
-      const tpl = heroTemplates[sp];
-      const info = speciesGeos[sp];
-      const half = info.orthoHalf;
-
-      bakeMesh.geometry = tpl.geometry;
-      if (isNormalMeta) {
-        normalMetaMat.uniforms.uCenter.value.set(0, info.centerY, 0);
-        normalMetaMat.uniforms.uOrthoHalf.value = half;
-      } else {
-        surfaceMat.uniforms.uSpecies.value = layer;
-      }
-
-      bakeCam.left = -half;
-      bakeCam.right = half;
-      bakeCam.top = half;
-      bakeCam.bottom = -half;
-      bakeCam.near = 0.05;
-      bakeCam.far = half * 4.5;
-      bakeCam.updateProjectionMatrix();
-
-      renderer.setRenderTarget(target, layer);
-      renderer.setScissorTest(false);
-      renderer.setViewport(0, 0, IMPOSTOR_ATLAS_SIZE, IMPOSTOR_ATLAS_SIZE);
-      renderer.setClearColor(bgColor, bgAlpha);
-      renderer.clear(true, true, false);
-
-      centerVec.set(0, info.centerY, 0);
-      const dist = half * 2.25;
-
-      renderer.setScissorTest(true);
-      for (let iy = 0; iy < IMPOSTOR_GRID; iy++) {
-        for (let ix = 0; ix < IMPOSTOR_GRID; ix++) {
-          const [dx, dy, dz] = hemiOctDecode(ix / (IMPOSTOR_GRID - 1), iy / (IMPOSTOR_GRID - 1));
-          bakeCam.up.set(0, Math.abs(dy) > 0.999 ? 0 : 1, Math.abs(dy) > 0.999 ? -1 : 0);
-          bakeCam.position.set(dx * dist, info.centerY + dy * dist, dz * dist);
-          bakeCam.lookAt(centerVec);
-          bakeCam.updateMatrixWorld(true);
-
-          if (isNormalMeta) {
-            normalMetaMat.uniforms.uViewDir.value.set(dx, dy, dz);
-          }
-
-          const vx = ix * IMPOSTOR_CELL_SIZE;
-          const vy = iy * IMPOSTOR_CELL_SIZE;
-          renderer.setViewport(vx, vy, IMPOSTOR_CELL_SIZE, IMPOSTOR_CELL_SIZE);
-          renderer.setScissor(vx, vy, IMPOSTOR_CELL_SIZE, IMPOSTOR_CELL_SIZE);
-          renderer.render(bakeScene, bakeCam);
-        }
-      }
-    }
-  };
-
-  const bake = () => {
-    if (disposed) return;
+  const saveAndRunSlice = (fn: () => void) => {
     const prevTarget = renderer.getRenderTarget();
     const prevAlpha = renderer.getClearAlpha();
     const prevAutoClear = renderer.autoClear;
@@ -558,8 +563,7 @@ export function createVoxelTreeImpostorAtlas(
     try {
       renderer.autoClear = false;
       renderer.toneMapping = THREE.NoToneMapping;
-      renderPass(surfaceTarget, surfaceMat, surfaceBg, 0, false);
-      renderPass(normalMetaTarget, normalMetaMat, normalBg, 0.5, true);
+      fn();
     } finally {
       renderer.setRenderTarget(prevTarget);
       renderer.setScissorTest(prevScissorTest);
@@ -571,28 +575,223 @@ export function createVoxelTreeImpostorAtlas(
     }
   };
 
-  bake();
+  const configureLayer = (
+    target: THREE.WebGLArrayRenderTarget,
+    mat: THREE.ShaderMaterial,
+    bgColor: THREE.Color,
+    bgAlpha: number,
+    isNormalMeta: boolean,
+    layer: number,
+    clearLayer: boolean,
+  ) => {
+    const sp = IMPOSTOR_SPECIES[layer];
+    const tpl = heroTemplates[sp];
+    const info = speciesGeos[sp];
+    const half = info.orthoHalf;
 
-  const onContextRestored = () => {
-    if (!disposed) bake();
+    bakeMesh.material = mat;
+    bakeMesh.geometry = tpl.geometry;
+    if (isNormalMeta) {
+      normalMetaMat.uniforms.uCenter.value.set(0, info.centerY, 0);
+      normalMetaMat.uniforms.uOrthoHalf.value = half;
+    } else {
+      surfaceMat.uniforms.uSpecies.value = layer;
+    }
+
+    bakeCam.left = -half;
+    bakeCam.right = half;
+    bakeCam.top = half;
+    bakeCam.bottom = -half;
+    bakeCam.near = 0.05;
+    bakeCam.far = half * 4.5;
+    bakeCam.updateProjectionMatrix();
+
+    renderer.setRenderTarget(target, layer);
+    if (clearLayer) {
+      renderer.setScissorTest(false);
+      renderer.setViewport(0, 0, IMPOSTOR_ATLAS_SIZE, IMPOSTOR_ATLAS_SIZE);
+      renderer.setClearColor(bgColor, bgAlpha);
+      renderer.clear(true, true, false);
+    }
+    renderer.setScissorTest(true);
   };
+
+  const renderCell = (isNormalMeta: boolean, layer: number, ix: number, iy: number) => {
+    const sp = IMPOSTOR_SPECIES[layer];
+    const info = speciesGeos[sp];
+    const dist = info.orthoHalf * 2.25;
+    centerVec.set(0, info.centerY, 0);
+
+    const [dx, dy, dz] = hemiOctDecode(ix / (IMPOSTOR_GRID - 1), iy / (IMPOSTOR_GRID - 1));
+    bakeCam.up.set(0, Math.abs(dy) > 0.999 ? 0 : 1, Math.abs(dy) > 0.999 ? -1 : 0);
+    bakeCam.position.set(dx * dist, info.centerY + dy * dist, dz * dist);
+    bakeCam.lookAt(centerVec);
+    bakeCam.updateMatrixWorld(true);
+
+    if (isNormalMeta) {
+      normalMetaMat.uniforms.uViewDir.value.set(dx, dy, dz);
+    }
+
+    const vx = ix * IMPOSTOR_CELL_SIZE;
+    const vy = iy * IMPOSTOR_CELL_SIZE;
+    renderer.setViewport(vx, vy, IMPOSTOR_CELL_SIZE, IMPOSTOR_CELL_SIZE);
+    renderer.setScissor(vx, vy, IMPOSTOR_CELL_SIZE, IMPOSTOR_CELL_SIZE);
+    renderer.render(bakeScene, bakeCam);
+  };
+
+  const renderPass = (
+    target: THREE.WebGLArrayRenderTarget,
+    mat: THREE.ShaderMaterial,
+    bgColor: THREE.Color,
+    bgAlpha: number,
+    isNormalMeta: boolean,
+  ) => {
+    for (let layer = 0; layer < IMPOSTOR_SPECIES.length; layer++) {
+      target.texture.generateMipmaps = layer === IMPOSTOR_SPECIES.length - 1;
+      configureLayer(target, mat, bgColor, bgAlpha, isNormalMeta, layer, true);
+      for (let iy = 0; iy < IMPOSTOR_GRID; iy++) {
+        for (let ix = 0; ix < IMPOSTOR_GRID; ix++) {
+          renderCell(isNormalMeta, layer, ix, iy);
+        }
+      }
+    }
+  };
+
+  const bake = () => {
+    if (disposed) return;
+    bakeGen++;
+    bakePromise = null;
+    restartAsyncBake = false;
+    surfaceTarget.texture.generateMipmaps = true;
+    normalMetaTarget.texture.generateMipmaps = true;
+    saveAndRunSlice(() => {
+      renderPass(surfaceTarget, surfaceMat, surfaceBg, 0, false);
+      renderPass(normalMetaTarget, normalMetaMat, normalBg, 0.5, true);
+    });
+    baked = true;
+  };
+
+  const bakeAsync = (
+    yieldSlice: () => Promise<void> = () => yieldFrameWork(4),
+  ): Promise<void> => {
+    if (disposed || baked) return Promise.resolve();
+    if (bakePromise) return bakePromise;
+    const myGen = ++bakeGen;
+    restartAsyncBake = false;
+
+    let finished = false;
+    let run: Promise<void> | null = null;
+    run = (async () => {
+      try {
+        const cellsPerLayer = IMPOSTOR_GRID * IMPOSTOR_GRID;
+        const stepsPerPass = IMPOSTOR_SPECIES.length * cellsPerLayer;
+        const totalSteps = 2 * stepsPerPass;
+        let step = 0;
+
+        while (step < totalSteps) {
+          if (disposed || myGen !== bakeGen) return;
+          if (restartAsyncBake) {
+            restartAsyncBake = false;
+            step = 0;
+          }
+
+          const sliceStart = performance.now();
+          let drawsInSlice = 0;
+
+          saveAndRunSlice(() => {
+            let activePass = -1;
+            let activeLayer = -1;
+
+            while (step < totalSteps && drawsInSlice < MAX_BAKE_DRAWS_PER_SLICE) {
+              if (drawsInSlice > 0 && performance.now() - sliceStart >= BAKE_SLICE_BUDGET_MS) break;
+
+              const passIdx = step < stepsPerPass ? 0 : 1;
+              const passOffset = passIdx === 0 ? step : step - stepsPerPass;
+              const layer = Math.floor(passOffset / cellsPerLayer);
+              const cell = passOffset - layer * cellsPerLayer;
+              const isNormalMeta = passIdx === 1;
+              const target = isNormalMeta ? normalMetaTarget : surfaceTarget;
+              const mat = isNormalMeta ? normalMetaMat : surfaceMat;
+              const bgColor = isNormalMeta ? normalBg : surfaceBg;
+              const bgAlpha = isNormalMeta ? 0.5 : 0;
+
+              // Only trigger mipmap generation once all 4 species layers of this target are complete.
+              target.texture.generateMipmaps = passOffset === stepsPerPass - 1;
+
+              if (passIdx !== activePass || layer !== activeLayer) {
+                configureLayer(target, mat, bgColor, bgAlpha, isNormalMeta, layer, cell === 0);
+                activePass = passIdx;
+                activeLayer = layer;
+              }
+
+              const iy = Math.floor(cell / IMPOSTOR_GRID);
+              const ix = cell - iy * IMPOSTOR_GRID;
+              renderCell(isNormalMeta, layer, ix, iy);
+
+              step++;
+              drawsInSlice++;
+            }
+          });
+
+          if (step < totalSteps && !disposed && myGen === bakeGen) {
+            await yieldSlice();
+          }
+        }
+
+        if (!disposed && myGen === bakeGen) {
+          surfaceTarget.texture.generateMipmaps = true;
+          normalMetaTarget.texture.generateMipmaps = true;
+          baked = true;
+        }
+      } finally {
+        finished = true;
+        if (bakePromise === run) bakePromise = null;
+      }
+    })();
+
+    if (!finished) bakePromise = run;
+    return run;
+  };
+
+  if (!deferBake) {
+    bake();
+  }
+
+  const handleRestore = () => {
+    if (disposed) return;
+    if (bakePromise) {
+      restartAsyncBake = true;
+      return;
+    }
+    if (baked || !deferBake) {
+      bake();
+    }
+  };
+
   const domEl = renderer.domElement;
   if (domEl && typeof domEl.addEventListener === 'function') {
-    domEl.addEventListener('webglcontextrestored', onContextRestored);
+    domEl.addEventListener('webglcontextrestored', handleRestore);
   }
 
   return {
     surfaceTexture: surfaceTarget.texture,
     normalMetaTexture: normalMetaTarget.texture,
     species: speciesGeos,
+    get isBaked() {
+      return baked;
+    },
+    bakeAsync,
     restored() {
-      if (!disposed) bake();
+      handleRestore();
     },
     dispose() {
       if (disposed) return;
       disposed = true;
+      bakeGen++;
+      bakePromise = null;
+      baked = false;
       if (domEl && typeof domEl.removeEventListener === 'function') {
-        domEl.removeEventListener('webglcontextrestored', onContextRestored);
+        domEl.removeEventListener('webglcontextrestored', handleRestore);
       }
       surfaceTarget.dispose();
       normalMetaTarget.dispose();
