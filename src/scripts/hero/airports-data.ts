@@ -55,23 +55,25 @@ export interface AirportMeta {
   region: string;
   lat: number;
   lon: number;
+  /** Surveyed AIP aerodrome field elevation (m ASL). */
+  elevationM: number;
   defaultApproachRunwayId: string;
   offshore?: boolean;
 }
 
 /** Catalog of 11 major Japanese airports (3 Kansai + 8 nationwide streamed airports). */
 export const AIRPORTS_CATALOG: readonly AirportMeta[] = [
-  { id: 'kix', iata: 'KIX', icao: 'RJBB', ja: '関西国際空港', en: 'Kansai International Airport', region: 'Kansai', lat: 34.4336, lon: 135.2336, defaultApproachRunwayId: 'kix-06R', offshore: true },
-  { id: 'itami', iata: 'ITM', icao: 'RJOO', ja: '大阪国際空港（伊丹）', en: 'Osaka International Airport (Itami)', region: 'Kansai', lat: 34.7855, lon: 135.4382, defaultApproachRunwayId: 'itm-32L' },
-  { id: 'kobeAirport', iata: 'UKB', icao: 'RJBE', ja: '神戸空港', en: 'Kobe Airport', region: 'Kansai', lat: 34.6327, lon: 135.2239, defaultApproachRunwayId: 'ukb-09', offshore: true },
-  { id: 'haneda', iata: 'HND', icao: 'RJTT', ja: '羽田空港', en: 'Tokyo Haneda Airport', region: 'Kanto', lat: 35.5494, lon: 139.7798, defaultApproachRunwayId: 'hnd-34L' },
-  { id: 'narita', iata: 'NRT', icao: 'RJAA', ja: '成田国際空港', en: 'Narita International Airport', region: 'Kanto', lat: 35.7647, lon: 140.3863, defaultApproachRunwayId: 'nrt-34L' },
-  { id: 'newChitose', iata: 'CTS', icao: 'RJCC', ja: '新千歳空港', en: 'New Chitose Airport', region: 'Hokkaido', lat: 42.7752, lon: 141.6923, defaultApproachRunwayId: 'cts-01L' },
-  { id: 'sendai', iata: 'SDJ', icao: 'RJSS', ja: '仙台空港', en: 'Sendai Airport', region: 'Tohoku', lat: 38.1397, lon: 140.9170, defaultApproachRunwayId: 'sdj-27' },
-  { id: 'centrair', iata: 'NGO', icao: 'RJGG', ja: '中部国際空港セントレア', en: 'Chubu Centrair International Airport', region: 'Chubu', lat: 34.8584, lon: 136.8054, defaultApproachRunwayId: 'ngo-36', offshore: true },
-  { id: 'hiroshima', iata: 'HIJ', icao: 'RJOA', ja: '広島空港', en: 'Hiroshima Airport', region: 'Chugoku', lat: 34.4361, lon: 132.9194, defaultApproachRunwayId: 'hij-10' },
-  { id: 'fukuoka', iata: 'FUK', icao: 'RJFF', ja: '福岡空港', en: 'Fukuoka Airport', region: 'Kyushu', lat: 33.5859, lon: 130.4506, defaultApproachRunwayId: 'fuk-16' },
-  { id: 'naha', iata: 'OKA', icao: 'ROAH', ja: '那覇空港', en: 'Naha Airport', region: 'Okinawa', lat: 26.1958, lon: 127.6459, defaultApproachRunwayId: 'oka-36R' },
+  { id: 'kix', iata: 'KIX', icao: 'RJBB', ja: '関西国際空港', en: 'Kansai International Airport', region: 'Kansai', lat: 34.4336, lon: 135.2336, elevationM: 5, defaultApproachRunwayId: 'kix-06R', offshore: true },
+  { id: 'itami', iata: 'ITM', icao: 'RJOO', ja: '大阪国際空港（伊丹）', en: 'Osaka International Airport (Itami)', region: 'Kansai', lat: 34.7855, lon: 135.4382, elevationM: 12, defaultApproachRunwayId: 'itm-32L' },
+  { id: 'kobeAirport', iata: 'UKB', icao: 'RJBE', ja: '神戸空港', en: 'Kobe Airport', region: 'Kansai', lat: 34.6327, lon: 135.2239, elevationM: 5, defaultApproachRunwayId: 'ukb-09', offshore: true },
+  { id: 'haneda', iata: 'HND', icao: 'RJTT', ja: '羽田空港', en: 'Tokyo Haneda Airport', region: 'Kanto', lat: 35.5494, lon: 139.7798, elevationM: 6, defaultApproachRunwayId: 'hnd-34L' },
+  { id: 'narita', iata: 'NRT', icao: 'RJAA', ja: '成田国際空港', en: 'Narita International Airport', region: 'Kanto', lat: 35.7647, lon: 140.3863, elevationM: 43, defaultApproachRunwayId: 'nrt-34L' },
+  { id: 'newChitose', iata: 'CTS', icao: 'RJCC', ja: '新千歳空港', en: 'New Chitose Airport', region: 'Hokkaido', lat: 42.7752, lon: 141.6923, elevationM: 25, defaultApproachRunwayId: 'cts-01L' },
+  { id: 'sendai', iata: 'SDJ', icao: 'RJSS', ja: '仙台空港', en: 'Sendai Airport', region: 'Tohoku', lat: 38.1397, lon: 140.9170, elevationM: 2, defaultApproachRunwayId: 'sdj-27' },
+  { id: 'centrair', iata: 'NGO', icao: 'RJGG', ja: '中部国際空港セントレア', en: 'Chubu Centrair International Airport', region: 'Chubu', lat: 34.8584, lon: 136.8054, elevationM: 5, defaultApproachRunwayId: 'ngo-36', offshore: true },
+  { id: 'hiroshima', iata: 'HIJ', icao: 'RJOA', ja: '広島空港', en: 'Hiroshima Airport', region: 'Chugoku', lat: 34.4361, lon: 132.9194, elevationM: 331, defaultApproachRunwayId: 'hij-10' },
+  { id: 'fukuoka', iata: 'FUK', icao: 'RJFF', ja: '福岡空港', en: 'Fukuoka Airport', region: 'Kyushu', lat: 33.5859, lon: 130.4506, elevationM: 9, defaultApproachRunwayId: 'fuk-16' },
+  { id: 'naha', iata: 'OKA', icao: 'ROAH', ja: '那覇空港', en: 'Naha Airport', region: 'Okinawa', lat: 26.1958, lon: 127.6459, elevationM: 4, defaultApproachRunwayId: 'oka-36R' },
 ];
 
 export interface RunwaySpec {
@@ -314,4 +316,244 @@ export function inAirportBuildingMask(x: number, z: number): boolean {
     if (dx * dx + dz * dz < 24 * 24) return true;
   }
   return false;
+}
+
+/** Primary runway display labels shared between HUD approach selectors and airliner flight guidance. */
+export const PRIMARY_RUNWAY_LABELS: Readonly<Record<string, string>> = {
+  'kix-06R': 'KIX 06R',
+  'kix-06L': 'KIX 06L',
+  'itm-32L': 'ITM 32L',
+  'itm-32R': 'ITM 32R',
+  'ukb-09': 'UKB 09',
+  'hnd-34L': 'HND 34L',
+  'hnd-34R': 'HND 34R',
+  'hnd-05': 'HND 05',
+  'hnd-22': 'HND 22',
+  'nrt-34L': 'NRT 34L',
+  'nrt-34R': 'NRT 34R',
+  'cts-01L': 'CTS 01L',
+  'cts-01R': 'CTS 01R',
+  'sdj-27': 'SDJ 27',
+  'sdj-12': 'SDJ 12',
+  'ngo-36': 'NGO 36',
+  'hij-10': 'HIJ 10',
+  'fuk-16': 'FUK 16',
+  'oka-36R': 'OKA 36R',
+  'oka-36L': 'OKA 36L',
+};
+
+/** Reciprocal runway approach identifiers and display labels for all 20 surveyed runways. */
+export const RECIPROCAL_RUNWAY_INFO: Readonly<Record<string, { readonly id: string; readonly label: string }>> = {
+  'itm-32L': { id: 'itm-14R', label: 'ITM 14R' },
+  'itm-32R': { id: 'itm-14L', label: 'ITM 14L' },
+  'kix-06R': { id: 'kix-24L', label: 'KIX 24L' },
+  'kix-06L': { id: 'kix-24R', label: 'KIX 24R' },
+  'ukb-09': { id: 'ukb-27', label: 'UKB 27' },
+  'hnd-34L': { id: 'hnd-16R', label: 'HND 16R' },
+  'hnd-34R': { id: 'hnd-16L', label: 'HND 16L' },
+  'hnd-05': { id: 'hnd-23', label: 'HND 23' },
+  'hnd-22': { id: 'hnd-04', label: 'HND 04' },
+  'nrt-34L': { id: 'nrt-16R', label: 'NRT 16R' },
+  'nrt-34R': { id: 'nrt-16L', label: 'NRT 16L' },
+  'cts-01L': { id: 'cts-19R', label: 'CTS 19R' },
+  'cts-01R': { id: 'cts-19L', label: 'CTS 19L' },
+  'sdj-27': { id: 'sdj-09', label: 'SDJ 09' },
+  'sdj-12': { id: 'sdj-30', label: 'SDJ 30' },
+  'ngo-36': { id: 'ngo-18', label: 'NGO 18' },
+  'hij-10': { id: 'hij-28', label: 'HIJ 28' },
+  'fuk-16': { id: 'fuk-34', label: 'FUK 34' },
+  'oka-36R': { id: 'oka-18L', label: 'OKA 18L' },
+  'oka-36L': { id: 'oka-18R', label: 'OKA 18R' },
+};
+
+/** Resolve an airport catalog entry from AirportId, IATA code (case-insensitive), or ICAO code. */
+export function resolveAirportMeta(airportCode: string): AirportMeta | null {
+  if (!airportCode) return null;
+  const trimmed = airportCode.trim();
+  const upper = trimmed.toUpperCase();
+  const lower = trimmed.toLowerCase();
+  for (let i = 0; i < AIRPORTS_CATALOG.length; i++) {
+    const a = AIRPORTS_CATALOG[i];
+    if (a.id === trimmed || a.id.toLowerCase() === lower || a.iata === upper || a.icao === upper) {
+      return a;
+    }
+  }
+  return null;
+}
+
+export interface AirportApproachRunwayOption {
+  /** Runway approach ID accepted by `createRunwayApproachState` / `getRunwayFrame` (e.g. 'hnd-34L', 'hnd-16R'). */
+  runwayId: string;
+  airportId: AirportId;
+  iata: string;
+  /** Short runway designator (e.g. '34L', '16R', '05'). */
+  designator: string;
+  /** Display label for HUD selector (e.g. 'HND 34L'). */
+  label: string;
+  /** True runway heading in degrees [0, 360). */
+  headingDeg: number;
+  /** True WGS84 geodesic runway length (m). */
+  lengthM: number;
+  /** Runway pavement width (m). */
+  widthM: number;
+  /** True for the primary catalog runway direction, false for reciprocal. */
+  isPrimary: boolean;
+  /** True for the airport's default approach runway. */
+  isDefault: boolean;
+  /** True for offshore pier / reclaimed island runways. */
+  offshore: boolean;
+}
+
+/**
+ * Return all selectable approach runways (primary directions first with default at index 0,
+ * followed by reciprocals) for any of the 11 Japanese airports (by AirportId, IATA, or ICAO).
+ */
+export function getAirportApproachRunways(airportCode: string): AirportApproachRunwayOption[] {
+  const meta = resolveAirportMeta(airportCode);
+  if (!meta) return [];
+  const specs = AIRPORT_RUNWAYS.filter((r) => r.airportId === meta.id);
+  const primaries: AirportApproachRunwayOption[] = [];
+  const reciprocals: AirportApproachRunwayOption[] = [];
+
+  for (const spec of specs) {
+    const a = toLocal(spec.start[0], spec.start[1]);
+    const b = toLocal(spec.end[0], spec.end[1]);
+    const midLat = (spec.start[0] + spec.end[0]) * 0.5;
+    const { sx, sy } = metricScaleAtLat(midLat);
+    const dxM = (b.x - a.x) * sx;
+    const dzM = (b.z - a.z) * sy;
+    const lengthM = Math.round(Math.hypot(dxM, dzM));
+    const ux = dxM / (lengthM || 1);
+    const uz = dzM / (lengthM || 1);
+    const rawHdg = ((Math.atan2(ux, -uz) / RAD) % 360 + 360) % 360;
+    const recipHdg = (rawHdg + 180) % 360;
+    const offshore = Boolean(spec.offshore || meta.offshore);
+
+    const primLabel = PRIMARY_RUNWAY_LABELS[spec.id] ?? spec.id.toUpperCase();
+    const primDesig = primLabel.includes(' ') ? primLabel.slice(primLabel.indexOf(' ') + 1) : spec.id;
+    primaries.push({
+      runwayId: spec.id,
+      airportId: meta.id,
+      iata: meta.iata,
+      designator: primDesig,
+      label: primLabel,
+      headingDeg: Math.round(rawHdg),
+      lengthM,
+      widthM: spec.width,
+      isPrimary: true,
+      isDefault: spec.id === meta.defaultApproachRunwayId,
+      offshore,
+    });
+
+    const recipInfo = RECIPROCAL_RUNWAY_INFO[spec.id] ?? {
+      id: `${spec.id}-rev`,
+      label: `${meta.iata} ${Math.round(recipHdg / 10).toString().padStart(2, '0')}`,
+    };
+    const recipDesig = recipInfo.label.includes(' ')
+      ? recipInfo.label.slice(recipInfo.label.indexOf(' ') + 1)
+      : recipInfo.id;
+    reciprocals.push({
+      runwayId: recipInfo.id,
+      airportId: meta.id,
+      iata: meta.iata,
+      designator: recipDesig,
+      label: recipInfo.label,
+      headingDeg: Math.round(recipHdg),
+      lengthM,
+      widthM: spec.width,
+      isPrimary: false,
+      isDefault: recipInfo.id === meta.defaultApproachRunwayId,
+      offshore,
+    });
+  }
+
+  primaries.sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+  return [...primaries, ...reciprocals];
+}
+
+export interface AirportTerminalSpec {
+  airportId: AirportId;
+  /** Concourse architectural profile: curved multi-wing hub vs sleek linear concourse. */
+  style: 'curved' | 'linear';
+  /** Total concourse span along the apron (m). */
+  concourseLengthM: number;
+  /** Terminal concourse building depth across the apron (m). */
+  concourseDepthM: number;
+  /** Main glazed concourse roofline height (m). */
+  concourseHeightM: number;
+  /** Number of glazed boarding jetbridge fingers protruding airside. */
+  jetbridgeCount: number;
+  /** Number of corrugated steel maintenance hangars flanking the apron. */
+  hangarCount: number;
+}
+
+/** Procedural terminal concourse, jetbridge, and hangar descriptors for all 8 nationwide airports. */
+export const AIRPORT_TERMINAL_SPECS: readonly AirportTerminalSpec[] = [
+  { airportId: 'haneda', style: 'curved', concourseLengthM: 820, concourseDepthM: 56, concourseHeightM: 22, jetbridgeCount: 9, hangarCount: 2 },
+  { airportId: 'narita', style: 'curved', concourseLengthM: 760, concourseDepthM: 54, concourseHeightM: 21, jetbridgeCount: 8, hangarCount: 2 },
+  { airportId: 'newChitose', style: 'curved', concourseLengthM: 640, concourseDepthM: 50, concourseHeightM: 20, jetbridgeCount: 7, hangarCount: 2 },
+  { airportId: 'sendai', style: 'linear', concourseLengthM: 420, concourseDepthM: 42, concourseHeightM: 17, jetbridgeCount: 5, hangarCount: 1 },
+  { airportId: 'centrair', style: 'curved', concourseLengthM: 660, concourseDepthM: 48, concourseHeightM: 20, jetbridgeCount: 7, hangarCount: 1 },
+  { airportId: 'hiroshima', style: 'linear', concourseLengthM: 360, concourseDepthM: 40, concourseHeightM: 16, jetbridgeCount: 4, hangarCount: 1 },
+  { airportId: 'fukuoka', style: 'curved', concourseLengthM: 620, concourseDepthM: 48, concourseHeightM: 19, jetbridgeCount: 7, hangarCount: 1 },
+  { airportId: 'naha', style: 'curved', concourseLengthM: 560, concourseDepthM: 46, concourseHeightM: 19, jetbridgeCount: 6, hangarCount: 1 },
+];
+
+export function getAirportTerminalSpec(airportId: AirportId): AirportTerminalSpec | null {
+  return AIRPORT_TERMINAL_SPECS.find((t) => t.airportId === airportId) ?? null;
+}
+
+export interface OffshoreBridgeSpec {
+  id: string;
+  airportId: AirportId;
+  ja: string;
+  en: string;
+  /** Bridge span start [lat, lon]. */
+  start: [number, number];
+  /** Bridge span end [lat, lon]. */
+  end: [number, number];
+  /** Optional quadratic midpoint [lat, lon] for gentle marine curve. */
+  mid?: [number, number];
+  /** True-metre bridge deck width (m). */
+  widthM: number;
+  /** Peak clearance height above sea level (m). */
+  peakHeightM: number;
+  /** Number of marine concrete/steel pier bents. */
+  piers: number;
+  /** Road/rail sea truss (Centrair Ohashi) vs offshore taxiway trestle (Haneda D-runway). */
+  kind: 'road-rail-truss' | 'taxiway-trestle';
+}
+
+/** Surveyed iconic offshore access & taxiway connector bridges merged into nationwide airports (0 extra draw calls). */
+export const AIRPORT_OFFSHORE_BRIDGES: readonly OffshoreBridgeSpec[] = [
+  {
+    id: 'centrair-ohashi',
+    airportId: 'centrair',
+    ja: 'セントレア大橋',
+    en: 'Centrair Ohashi Access Bridge',
+    start: [34.8584, 136.8142],
+    end: [34.8652, 136.8355],
+    mid: [34.8619, 136.8248],
+    widthM: 28,
+    peakHeightM: 26,
+    piers: 18,
+    kind: 'road-rail-truss',
+  },
+  {
+    id: 'haneda-d-runway-bridge',
+    airportId: 'haneda',
+    ja: '羽田D滑走路連絡誘導路桟橋',
+    en: 'Haneda D-Runway Connecting Trestle Bridge',
+    start: [35.5335, 139.7805],
+    end: [35.5262, 139.7905],
+    mid: [35.5301, 139.7852],
+    widthM: 42,
+    peakHeightM: 12,
+    piers: 12,
+    kind: 'taxiway-trestle',
+  },
+];
+
+export function getAirportOffshoreBridges(airportId: AirportId): readonly OffshoreBridgeSpec[] {
+  return AIRPORT_OFFSHORE_BRIDGES.filter((b) => b.airportId === airportId);
 }

@@ -3,9 +3,14 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { toLocal } from '../src/scripts/hero/geo.ts';
 import {
+  AIRPORT_OFFSHORE_BRIDGES,
   AIRPORT_RUNWAYS,
+  AIRPORT_TERMINAL_SPECS,
   AIRPORTS_CATALOG,
   ATC_TOWERS,
+  getAirportApproachRunways,
+  getAirportOffshoreBridges,
+  getAirportTerminalSpec,
   inAirportBuildingMask,
   inAirportClearing,
   metricScaleAtLat,
@@ -336,13 +341,14 @@ test('createNationwideAirports lazily mounts Haneda near Tokyo, positions floati
   wrapDispose(hndRunways);
   wrapDispose(hndTower);
 
-  const kyotoOrigin = { ox: 0, oz: 0, sx: 1, sy: 1 };
+  const kyotoOrigin = { ox: 0, oz: 0, sx: 1, sy: 1, inKansai: true };
   ctrl.update(0, 0, kyotoOrigin, flatGround, 4.0);
   assert.deepEqual(ctrl.getMountedIds(), [], 'expected Haneda unmounted after moving to Kyoto');
   assert.equal(ctrl.runwayGroup.children.length, 0);
   assert.equal(ctrl.towerGroup.children.length, 0);
+  assert.equal(ctrl.trafficGroup.visible, false, 'expected ambient traffic hidden in Kyoto/Kansai');
   assert.ok(disposedGeos >= 4, `expected geometries disposed cleanly, got ${disposedGeos}`);
-  assert.ok(disposedMats >= 4, `expected materials disposed cleanly, got ${disposedMats}`);
+  assert.equal(disposedMats, 0, 'shared ShaderMaterials must NOT be disposed on individual airport unmount');
 
   // Synchronous ensureAirport builds Sapporo immediately even before update()
   const cts = AIRPORTS_CATALOG.find((a) => a.id === 'newChitose');
@@ -355,6 +361,7 @@ test('createNationwideAirports lazily mounts Haneda near Tokyo, positions floati
   assert.deepEqual(ctrl.getMountedIds(), []);
   assert.equal(ctrl.runwayGroup.children.length, 0);
   assert.equal(ctrl.towerGroup.children.length, 0);
+  assert.ok(disposedMats >= 3, `expected shared materials disposed cleanly on ctrl.dispose(), got ${disposedMats}`);
 });
 
 test('createNationwideAirports re-drapes Hiroshima runways from 0 m to 331 m when late-arriving DEM streams in', () => {
@@ -418,7 +425,8 @@ test('createNationwideAirports re-drapes Hiroshima runways from 0 m to 331 m whe
   // 2. Late-arriving DEM raises Hiroshima hilltop plateau to 331 m ASL -> re-drapes immediately
   groundElev = 331;
   ctrl.update(hijLocal.x, hijLocal.z, hijOrigin, groundAt, 1.1);
-  assert.ok(disposedGeos >= 1 && disposedMats >= 1, 'expected stale 0 m geometries/materials disposed on re-drape');
+  assert.ok(disposedGeos >= 1, 'expected stale 0 m geometries disposed on re-drape');
+  assert.equal(disposedMats, 0, 'shared ShaderMaterials stay alive across airport re-drape');
 
   const draped = getSolidYRange();
   assert.notEqual(draped.rwyNode, initial.rwyNode, 'expected fresh runwayNode after re-drape');
@@ -450,6 +458,179 @@ test('createNationwideAirports re-drapes Hiroshima runways from 0 m to 331 m whe
     ensured.minY >= 340 && ensured.minY <= 344 && ensured.maxY >= 342.4,
     `expected ensureAirport re-drape near 342 m, got [${ensured.minY.toFixed(2)}, ${ensured.maxY.toFixed(2)}]`,
   );
+
+  ctrl.dispose();
+});
+
+test('multi-runway approach helper, terminal specs, and offshore bridge descriptors cover nationwide airports accurately', () => {
+  // Multi-runway approach list supports IATA, AirportId, ICAO, and case-insensitivity
+  const hndRunways = getAirportApproachRunways('HND');
+  assert.equal(hndRunways.length, 8, 'Haneda has 4 runways × 2 directions = 8 approach options');
+  assert.equal(hndRunways[0].runwayId, 'hnd-34L', 'default approach runway must come first');
+  assert.equal(hndRunways[0].isDefault, true);
+  assert.equal(hndRunways[0].isPrimary, true);
+  assert.deepEqual(
+    getAirportApproachRunways('haneda').map((r) => r.runwayId),
+    hndRunways.map((r) => r.runwayId),
+  );
+  assert.deepEqual(
+    getAirportApproachRunways('RJTT').map((r) => r.runwayId),
+    hndRunways.map((r) => r.runwayId),
+  );
+  assert.ok(hndRunways.some((r) => r.runwayId === 'hnd-05' && r.offshore === true));
+  assert.ok(hndRunways.some((r) => r.runwayId === 'hnd-16R' && r.isPrimary === false));
+
+  for (const meta of AIRPORTS_CATALOG) {
+    const opts = getAirportApproachRunways(meta.iata);
+    const expectedCount = AIRPORT_RUNWAYS.filter((r) => r.airportId === meta.id).length * 2;
+    assert.equal(opts.length, expectedCount, `${meta.iata} runway option count mismatch`);
+    assert.equal(opts[0].runwayId, meta.defaultApproachRunwayId, `${meta.iata} default runway not first`);
+    for (const o of opts) {
+      assert.ok(o.headingDeg >= 0 && o.headingDeg < 360);
+      assert.ok(o.lengthM >= 1100 && o.lengthM <= 4200);
+    }
+  }
+  assert.deepEqual(getAirportApproachRunways('UNKNOWN'), []);
+
+  // All 8 nationwide airports have procedural terminal/jetbridge/hangar descriptors
+  assert.equal(AIRPORT_TERMINAL_SPECS.length, 8);
+  for (const spec of AIRPORT_TERMINAL_SPECS) {
+    assert.ok(spec.concourseLengthM >= 350 && spec.jetbridgeCount >= 4 && spec.hangarCount >= 1);
+    assert.equal(getAirportTerminalSpec(spec.airportId), spec);
+  }
+
+  // Iconic offshore bridges for Centrair (NGO) & Haneda D-runway (HND-05)
+  assert.equal(AIRPORT_OFFSHORE_BRIDGES.length, 2);
+  const ngoBridges = getAirportOffshoreBridges('centrair');
+  const hndBridges = getAirportOffshoreBridges('haneda');
+  assert.equal(ngoBridges.length, 1);
+  assert.equal(ngoBridges[0].id, 'centrair-ohashi');
+  assert.equal(ngoBridges[0].kind, 'road-rail-truss');
+  assert.equal(hndBridges.length, 1);
+  assert.equal(hndBridges[0].id, 'haneda-d-runway-bridge');
+  assert.equal(hndBridges[0].kind, 'taxiway-trestle');
+});
+
+test('shared ShaderMaterials, prepareShaders, merged terminals/bridges, multi-endpoint redrape, 1-rebuild/frame cap, and ambient traffic work together', () => {
+  const { createNationwideAirports, createEnv } = loadAirportsBundle();
+  const env = createEnv();
+  const ctrl = createNationwideAirports(env);
+
+  // 1. prepareShaders precompiles cleanly once per renderer
+  let compileCalls = 0;
+  let compiledChildren = 0;
+  const fakeRenderer = {
+    compile(scratch) {
+      compileCalls++;
+      compiledChildren = scratch.children.length;
+    },
+  };
+  ctrl.prepareShaders(fakeRenderer, {});
+  ctrl.prepareShaders(fakeRenderer, {}); // idempotent second call
+  assert.equal(compileCalls, 1, 'prepareShaders should compile once per renderer');
+  assert.ok(compiledChildren >= 5, `expected all shared airport/traffic shader proxies compiled, got ${compiledChildren}`);
+
+  // 2. 1-rebuild-per-frame cap when both Haneda & Narita are within 48 km (midpoint over Tokyo Bay/Chiba)
+  const midLat = 35.657;
+  const midLon = 140.083;
+  const midLocal = toLocal(midLat, midLon);
+  const midScale = metricScaleAtLat(midLat);
+  const midOrigin = { ox: midLocal.x, oz: midLocal.z, sx: midScale.sx, sy: midScale.sy, inKansai: false };
+  const flatGround = () => 6;
+
+  ctrl.update(midLocal.x, midLocal.z, midOrigin, flatGround, 1.0);
+  assert.equal(ctrl.getMountedIds().length, 1, 'rate-limit must mount at most 1 airport per update() call');
+
+  ctrl.update(midLocal.x, midLocal.z, midOrigin, flatGround, 1.05);
+  assert.equal(ctrl.getMountedIds().length, 2, 'second update() mounts the second nearby airport');
+  assert.ok(ctrl.getMountedIds().includes('haneda') && ctrl.getMountedIds().includes('narita'));
+
+  // 3. Verify Haneda & Narita share the exact same 3 ShaderMaterials with explicit customProgramCacheKey
+  const hndSolid = ctrl.runwayGroup.getObjectByName('nationwide-airport-runways-haneda-solid');
+  const nrtSolid = ctrl.runwayGroup.getObjectByName('nationwide-airport-runways-narita-solid');
+  const hndTowerSolid = ctrl.towerGroup.getObjectByName('nationwide-airport-tower-haneda-solid');
+  const hndGlow = ctrl.runwayGroup.getObjectByName('nationwide-airport-runways-haneda-glow');
+  const nrtGlow = ctrl.runwayGroup.getObjectByName('nationwide-airport-runways-narita-glow');
+  const hndLights = ctrl.runwayGroup.getObjectByName('nationwide-airport-runways-haneda-lights');
+  const nrtLights = ctrl.runwayGroup.getObjectByName('nationwide-airport-runways-narita-lights');
+  assert.ok(hndSolid && nrtSolid && hndTowerSolid && hndGlow && nrtGlow && hndLights && nrtLights);
+  assert.equal(hndSolid.material, nrtSolid.material, 'solid ShaderMaterial must be shared across airports');
+  assert.equal(hndSolid.material, hndTowerSolid.material, 'solid ShaderMaterial must be shared across runways & towers');
+  assert.equal(hndGlow.material, nrtGlow.material, 'glow ShaderMaterial must be shared across airports');
+  assert.equal(hndLights.material, nrtLights.material, 'lights ShaderMaterial must be shared across airports');
+  assert.ok(hndSolid.material.customProgramCacheKey().length > 0);
+  assert.ok(hndGlow.material.customProgramCacheKey().length > 0);
+  assert.ok(hndLights.material.customProgramCacheKey().length > 0);
+
+  // Merged terminals + jetbridges + hangars + Haneda D-runway bridge add 0 extra draw calls (3 meshes per runwayNode)
+  const hndRunwayNode = ctrl.runwayGroup.getObjectByName('nationwide-airport-runways-haneda');
+  assert.equal(hndRunwayNode.children.length, 3, 'runwayNode must stay batched to 3 draw calls (solid, glow, lights)');
+  // Confirm post-upload release hook was attached to large static buffers
+  const posAttr = hndSolid.geometry.getAttribute('position');
+  assert.ok(posAttr.count > 2000, 'merged airport geometry should contain runways, terminals, hangars, and D-runway bridge');
+  assert.equal(typeof posAttr.onUploadCallback, 'function');
+
+  // 4. Verify Centrair Ohashi bridge + curved terminal merge into 3 draw calls and span eastward to mainland
+  const ngo = AIRPORTS_CATALOG.find((a) => a.id === 'centrair');
+  const ngoLocal = toLocal(ngo.lat, ngo.lon);
+  const ngoScale = metricScaleAtLat(ngo.lat);
+  const ngoOrigin = { ox: ngoLocal.x, oz: ngoLocal.z, sx: ngoScale.sx, sy: ngoScale.sy, inKansai: false };
+  ctrl.ensureAirport('centrair', ngoOrigin, () => 2);
+  const ngoNode = ctrl.runwayGroup.getObjectByName('nationwide-airport-runways-centrair');
+  const ngoSolid = ngoNode.getObjectByName('nationwide-airport-runways-centrair-solid');
+  assert.equal(ngoNode.children.length, 3, 'Centrair with Centrair Ohashi bridge + terminal stays 3 draw calls');
+  const ngoPos = ngoSolid.geometry.getAttribute('position');
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < ngoPos.count; i++) {
+    if (ngoPos.getX(i) > maxX) maxX = ngoPos.getX(i);
+    if (ngoPos.getY(i) > maxY) maxY = ngoPos.getY(i);
+  }
+  assert.ok(maxX > 2200, `expected Centrair Ohashi bridge extending >2.2 km east, maxX=${maxX.toFixed(1)}`);
+  assert.ok(maxY >= 24, `expected Centrair Ohashi bridge / terminal roofline >= 24 m, maxY=${maxY.toFixed(1)}`);
+
+  // 5. Multi-endpoint DEM redrape: center stays 0 m, ONLY runway end threshold changes -> still re-drapes!
+  const hnd05 = AIRPORT_RUNWAYS.find((r) => r.id === 'hnd-05');
+  const hnd05End = toLocal(hnd05.end[0], hnd05.end[1]);
+  let endLift = 0;
+  const endpointGround = (x, z) => (Math.hypot(x - hnd05End.x, z - hnd05End.z) < 120 ? endLift : 6);
+  const hnd = AIRPORTS_CATALOG.find((a) => a.id === 'haneda');
+  const hndLocal = toLocal(hnd.lat, hnd.lon);
+  const hndScale = metricScaleAtLat(hnd.lat);
+  const hndOrigin = { ox: hndLocal.x, oz: hndLocal.z, sx: hndScale.sx, sy: hndScale.sy, inKansai: false };
+
+  ctrl.update(hndLocal.x, hndLocal.z, hndOrigin, endpointGround, 5.0);
+  const beforeNode = ctrl.runwayGroup.getObjectByName('nationwide-airport-runways-haneda');
+  endLift = 14;
+  ctrl.update(hndLocal.x, hndLocal.z, hndOrigin, endpointGround, 6.0);
+  const afterNode = ctrl.runwayGroup.getObjectByName('nationwide-airport-runways-haneda');
+  assert.notEqual(afterNode, beforeNode, 'expected multi-endpoint DEM change at HND-05 threshold to trigger re-drape');
+
+  // 6. Lightweight local AI ambient airliner traffic (2 draw calls, animates smoothly, avoids player, hides in Kansai)
+  assert.equal(ctrl.trafficGroup.children.length, 2, 'ambient traffic must stay within 2 draw calls (body + lights)');
+  assert.equal(ctrl.trafficGroup.visible, true, 'ambient traffic visible when within 48 km of Haneda');
+  const jetMesh = ctrl.trafficGroup.getObjectByName('nationwide-ambient-airliners');
+  assert.equal(jetMesh.count, 3, 'expected 3 ambient airliners');
+
+  const matA = new Float32Array(16);
+  const matB = new Float32Array(16);
+  matA.set(jetMesh.instanceMatrix.array.subarray(0, 16));
+  ctrl.update(hndLocal.x, hndLocal.z, hndOrigin, flatGround, 8.0);
+  matB.set(jetMesh.instanceMatrix.array.subarray(0, 16));
+  const movedM = Math.hypot(matB[12] - matA[12], matB[13] - matA[13], matB[14] - matA[14]);
+  assert.ok(movedM > 50, `expected ambient airliner to move smoothly over 2 s, moved=${movedM.toFixed(1)} m`);
+
+  // Player avoidance: place player right on jet 0's world position and verify jet climbs clear
+  const jet0Wx = hndOrigin.ox + matB[12] / hndOrigin.sx;
+  const jet0Wy = matB[13];
+  const jet0Wz = hndOrigin.oz + matB[14] / hndOrigin.sy;
+  ctrl.update(hndLocal.x, hndLocal.z, hndOrigin, flatGround, 8.0, { x: jet0Wx, y: jet0Wy, z: jet0Wz });
+  const avoidedY = jetMesh.instanceMatrix.array[13];
+  assert.ok(avoidedY > jet0Wy + 100, `expected ambient jet to execute go-around avoidance above player: ${avoidedY.toFixed(1)} vs ${jet0Wy.toFixed(1)}`);
+
+  // Hidden/paused when in Kansai
+  ctrl.update(hndLocal.x, hndLocal.z, { ...hndOrigin, inKansai: true }, flatGround, 9.0);
+  assert.equal(ctrl.trafficGroup.visible, false, 'ambient traffic must hide when origin.inKansai is true');
 
   ctrl.dispose();
 });

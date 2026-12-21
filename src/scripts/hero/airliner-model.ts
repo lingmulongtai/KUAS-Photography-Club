@@ -1,10 +1,33 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ENV_GLSL, type Env } from './env';
+import { M_PER_DEG_LAT, M_PER_DEG_LON, fromLocal } from './geo';
+import { KANSAI_BLEND_BAND_M, KANSAI_CORE_BOX, distOutsideBox, tileMetresPerDegree } from './render-origin';
 import type { AirlinerFlightState } from './airliner-flight';
 
 const RAD = Math.PI / 180;
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+function resolveAirlinerRenderScale(
+  wx: number,
+  wz: number,
+  scaleX?: number,
+  scaleZ?: number,
+): { sx: number; sy: number } {
+  if (Number.isFinite(scaleX) && Number.isFinite(scaleZ) && (scaleX as number) > 0 && (scaleZ as number) > 0) {
+    return { sx: scaleX as number, sy: scaleZ as number };
+  }
+  const dist = distOutsideBox(wx, wz, KANSAI_CORE_BOX);
+  if (dist === 0) return { sx: 1, sy: 1 };
+  const t = clamp(dist / KANSAI_BLEND_BAND_M, 0, 1);
+  const blend = t * t * (3 - 2 * t);
+  const { lat } = fromLocal(wx, wz);
+  const [mx, my] = tileMetresPerDegree(lat);
+  return {
+    sx: 1 + (mx / M_PER_DEG_LON - 1) * blend,
+    sy: 1 + (my / M_PER_DEG_LAT - 1) * blend,
+  };
+}
 
 type RGB = readonly [number, number, number];
 
@@ -526,7 +549,13 @@ const SMOKE_COUNT = 16;
 export interface PlayerAirlinerRig {
   group: THREE.Group;
   setVisible(visible: boolean): void;
-  update(state: AirlinerFlightState, dtSec: number, reducedMotion: boolean): void;
+  update(
+    state: AirlinerFlightState,
+    dtSec: number,
+    reducedMotion: boolean,
+    scaleX?: number,
+    scaleZ?: number,
+  ): void;
   dispose(): void;
 }
 
@@ -806,16 +835,18 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
   ];
   let elapsed = 0;
 
-  const spawnTireSmoke = (state: AirlinerFlightState) => {
+  const spawnTireSmoke = (state: AirlinerFlightState, sx: number, sy: number) => {
     planeRoot.updateMatrix();
     for (let burst = 0; burst < 6; burst++) {
       const side = burst % 2 === 0 ? -1 : 1;
       localVec.set(side * 4.85, -3.9, 1.6 + (burst - 2.5) * 0.45).applyMatrix4(planeRoot.matrix);
       const p = puffs[nextPuff++ % SMOKE_COUNT];
-      p.x = localVec.x;
-      p.y = localVec.y;
-      p.z = localVec.z;
-      p.vx = state.vx * 0.18 + side * (1.5 + burst * 0.35);
+      // Store smoke puff in Float64 canonical Kyoto-local coordinates so floating-origin latitude
+      // scaling never stretches or drifts puffs along the runway at Okinawa (26N) or Sapporo (43N).
+      p.x = state.x + localVec.x / sx;
+      p.y = state.y + localVec.y;
+      p.z = state.z + localVec.z / sy;
+      p.vx = state.vx * 0.18 + (side * (1.5 + burst * 0.35)) / sx;
       p.vy = 1.8 + (burst % 3) * 0.65;
       p.vz = state.vz * 0.18;
       p.age = 0;
@@ -832,13 +863,15 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         smokePoints.visible = false;
       }
     },
-    update(state, dtSec, reducedMotion) {
+    update(state, dtSec, reducedMotion, scaleX, scaleZ) {
       const dt = clamp(dtSec, 0, 0.1);
       elapsed += dt;
+      const { sx, sy } = resolveAirlinerRenderScale(state.x, state.z, scaleX, scaleZ);
 
-      // Hide exterior airframe only if camera is inside cockpit? Cockpit eye sits cleanly at +2.35 m above nose,
-      // keeping the sleek nose tip subtly grounded in peripheral view while never clipping walls.
-      planeRoot.position.set(state.x, state.y, state.z);
+      // Keep planeRoot at local (0, 0, 0) so nav/strobe light sprites and smoke puffs sit near zero
+      // with full Float32 precision everywhere in Japan; root holds the world/render anchor.
+      root.position.set(state.x, state.y, state.z);
+      planeRoot.position.set(0, 0, 0);
       planeRoot.rotation.set(state.pitchDeg * RAD, -state.yawDeg * RAD, -state.bankDeg * RAD);
 
       // Turbofan rotation & thrust-reverser aft cowl translation
@@ -919,9 +952,9 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
       lSizeAttr.needsUpdate = true;
       lAlphaAttr.needsUpdate = true;
 
-      // Touchdown tire smoke puffs
+      // Touchdown tire smoke puffs (project relative horizontal offsets by (sx, sy) around plane anchor)
       if (state.justTouchedDown && !reducedMotion) {
-        spawnTireSmoke(state);
+        spawnTireSmoke(state, sx, sy);
       }
       let anySmoke = false;
       for (let i = 0; i < SMOKE_COUNT; i++) {
@@ -934,9 +967,9 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
           p.vx *= Math.exp(-1.5 * dt);
           p.vz *= Math.exp(-1.5 * dt);
           const life = clamp(1 - p.age / p.maxAge, 0, 1);
-          sPos[i * 3] = p.x;
-          sPos[i * 3 + 1] = p.y;
-          sPos[i * 3 + 2] = p.z;
+          sPos[i * 3] = (p.x - state.x) * sx;
+          sPos[i * 3 + 1] = p.y - state.y;
+          sPos[i * 3 + 2] = (p.z - state.z) * sy;
           sSize[i] = 2.4 + (1 - life) * 7.5;
           sAlpha[i] = life * life;
           if (sAlpha[i] > 0.01) anySmoke = true;

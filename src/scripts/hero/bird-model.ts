@@ -1,11 +1,34 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ENV_GLSL, type Env } from './env';
+import { M_PER_DEG_LAT, M_PER_DEG_LON, fromLocal } from './geo';
+import { KANSAI_BLEND_BAND_M, KANSAI_CORE_BOX, distOutsideBox, tileMetresPerDegree } from './render-origin';
 import { computeWingtipTrailIntensity, type BirdFlightState } from './bird-flight';
 
 const RAD = Math.PI / 180;
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+function resolveRenderScale(
+  wx: number,
+  wz: number,
+  scaleX?: number,
+  scaleZ?: number,
+): { sx: number; sy: number } {
+  if (Number.isFinite(scaleX) && Number.isFinite(scaleZ) && (scaleX as number) > 0 && (scaleZ as number) > 0) {
+    return { sx: scaleX as number, sy: scaleZ as number };
+  }
+  const dist = distOutsideBox(wx, wz, KANSAI_CORE_BOX);
+  if (dist === 0) return { sx: 1, sy: 1 };
+  const t = clamp(dist / KANSAI_BLEND_BAND_M, 0, 1);
+  const blend = t * t * (3 - 2 * t);
+  const { lat } = fromLocal(wx, wz);
+  const [mx, my] = tileMetresPerDegree(lat);
+  return {
+    sx: 1 + (mx / M_PER_DEG_LON - 1) * blend,
+    sy: 1 + (my / M_PER_DEG_LAT - 1) * blend,
+  };
+}
 
 type RGB = readonly [number, number, number];
 
@@ -924,6 +947,8 @@ export interface BirdRig {
     reducedMotion: boolean,
     cameraPos?: THREE.Vector3,
     trailScale?: number,
+    scaleX?: number,
+    scaleZ?: number,
   ): void;
   dispose(): void;
 }
@@ -931,6 +956,58 @@ export interface BirdRig {
 const AMBIENT_BIRD_COUNT = 5;
 const TRAIL_SAMPLES = 18;
 const TRAIL_MAX_AGE = 0.28;
+const THERMAL_MOTE_COUNT = 28;
+
+function createThermalShimmerMaterial(env: Env, sceneDepth: BirdSceneDepthUniforms): THREE.ShaderMaterial {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      ...env,
+      ...sceneDepth,
+    },
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */ `
+      attribute float aSize;
+      attribute float aAlpha;
+      attribute float aPhase;
+      varying float vAlpha;
+      varying float vPhase;
+      void main() {
+        vec4 mv = viewMatrix * modelMatrix * vec4(position, 1.0);
+        float dist = max(4.0, -mv.z);
+        vAlpha = aAlpha;
+        vPhase = aPhase;
+        gl_PointSize = clamp(aSize * 210.0 / dist, 1.5, 14.0);
+        gl_Position = vAlpha > 0.008 ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      ${ENV_GLSL}
+      ${BIRD_SCENE_DEPTH_GLSL}
+      varying float vAlpha;
+      varying float vPhase;
+      void main() {
+        if (vAlpha < 0.008 || occludedBySceneDepth()) discard;
+        // Slightly vertically stretched sunlit thermal wisp
+        vec2 d = gl_PointCoord - 0.5;
+        vec2 stretched = vec2(d.x * 1.65, d.y * 0.92);
+        float r2 = dot(stretched, stretched);
+        if (r2 > 0.25) discard;
+        float core = exp(-r2 * 16.0) * (1.0 - smoothstep(0.14, 0.25, r2));
+        float dayMix = smoothstep(-0.04, 0.16, uSunDir.y);
+        float twinkle = 0.78 + 0.22 * sin(uTime * 2.4 + vPhase * 6.28318);
+        vec3 warmSun = mix(uHorizon, vec3(1.0, 0.94, 0.78), 0.58) * (0.85 + 0.35 * length(uSunLight));
+        vec3 duskCol = skyLight(vec3(0.0, 1.0, 0.0)) * 1.4 + vec3(0.82, 0.88, 1.0) * 0.22;
+        vec3 col = clamp(mix(duskCol, warmSun, dayMix), 0.0, 2.4);
+        gl_FragColor = vec4(col * core * twinkle * 0.55, vAlpha * core * 0.36);
+      }
+    `,
+  });
+  mat.customProgramCacheKey = () => 'bird-thermal-shimmer-v1';
+  return mat;
+}
 
 function createWingtipTrailMaterial(env: Env, sceneDepth: BirdSceneDepthUniforms): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
@@ -1117,33 +1194,77 @@ export function buildBirdRig(env: Env): BirdRig {
   root.add(trailMesh);
 
   interface RibbonBuf {
-    x: Float32Array;
-    y: Float32Array;
-    z: Float32Array;
+    x: Float64Array;
+    y: Float64Array;
+    z: Float64Array;
     age: Float32Array;
     strength: Float32Array;
     count: number;
   }
   const makeRibbon = (): RibbonBuf => ({
-    x: new Float32Array(TRAIL_SAMPLES),
-    y: new Float32Array(TRAIL_SAMPLES),
-    z: new Float32Array(TRAIL_SAMPLES),
+    x: new Float64Array(TRAIL_SAMPLES),
+    y: new Float64Array(TRAIL_SAMPLES),
+    z: new Float64Array(TRAIL_SAMPLES),
     age: new Float32Array(TRAIL_SAMPLES),
     strength: new Float32Array(TRAIL_SAMPLES),
     count: 0,
   });
   const ribbons: [RibbonBuf, RibbonBuf] = [makeRibbon(), makeRibbon()];
+
+  // Subtle sunlit rising thermal shimmer motes around the soaring eagle (zero per-frame allocations)
+  const thermalPositions = new Float32Array(THERMAL_MOTE_COUNT * 3);
+  const thermalSizes = new Float32Array(THERMAL_MOTE_COUNT);
+  const thermalAlphas = new Float32Array(THERMAL_MOTE_COUNT);
+  const thermalPhases = new Float32Array(THERMAL_MOTE_COUNT);
+  const moteAngle = new Float32Array(THERMAL_MOTE_COUNT);
+  const moteRadius = new Float32Array(THERMAL_MOTE_COUNT);
+  const moteRelY = new Float32Array(THERMAL_MOTE_COUNT);
+  const moteRise = new Float32Array(THERMAL_MOTE_COUNT);
+  const moteSwirl = new Float32Array(THERMAL_MOTE_COUNT);
+  for (let i = 0; i < THERMAL_MOTE_COUNT; i++) {
+    const f = i / THERMAL_MOTE_COUNT;
+    const h1 = ((Math.sin(i * 127.1 + 1.3) * 43758.5453) % 1 + 1) % 1;
+    const h2 = ((Math.sin(i * 269.5 + 3.7) * 43758.5453) % 1 + 1) % 1;
+    moteAngle[i] = f * Math.PI * 2 + h1 * 1.4;
+    moteRadius[i] = 3.2 + h2 * 12.5;
+    moteRelY[i] = -6.0 + f * 14.0;
+    moteRise[i] = 2.1 + h1 * 2.3;
+    moteSwirl[i] = (i % 2 === 0 ? 1 : -1) * (0.28 + h2 * 0.42);
+    thermalSizes[i] = 0.28 + h2 * 0.34;
+    thermalPhases[i] = h1;
+  }
+  const thermalPosAttr = new THREE.BufferAttribute(thermalPositions, 3).setUsage(THREE.DynamicDrawUsage);
+  const thermalAlphaAttr = new THREE.BufferAttribute(thermalAlphas, 1).setUsage(THREE.DynamicDrawUsage);
+  const thermalGeo = new THREE.BufferGeometry();
+  thermalGeo.setAttribute('position', thermalPosAttr);
+  thermalGeo.setAttribute('aSize', new THREE.BufferAttribute(thermalSizes, 1));
+  thermalGeo.setAttribute('aAlpha', thermalAlphaAttr);
+  thermalGeo.setAttribute('aPhase', new THREE.BufferAttribute(thermalPhases, 1));
+  geometries.push(thermalGeo);
+  const thermalMat = createThermalShimmerMaterial(env, sceneDepth);
+  const thermalPoints = new THREE.Points(thermalGeo, thermalMat);
+  thermalPoints.name = 'bird-thermal-shimmer';
+  thermalPoints.frustumCulled = false;
+  thermalPoints.renderOrder = 3;
+  thermalPoints.visible = false;
+  root.add(thermalPoints);
+  let thermalVis = 0;
+
   const resetTrails = () => {
     ribbons[0].count = 0;
     ribbons[1].count = 0;
     trailAlphas.fill(0);
     trailAlphaAttr.needsUpdate = true;
     trailMesh.visible = false;
+    thermalVis = 0;
+    thermalAlphas.fill(0);
+    thermalAlphaAttr.needsUpdate = true;
+    thermalPoints.visible = false;
   };
   const tipBindL = new THREE.Vector3(-1.46, 0.17, 0.06);
   const tipBindR = new THREE.Vector3(1.46, 0.17, 0.06);
   const tipWorld = new THREE.Vector3();
-  const fallbackCam = new THREE.Vector3();
+  const camLocalVec = new THREE.Vector3();
   const segDir = new THREE.Vector3();
   const toCam = new THREE.Vector3();
   const sideVec = new THREE.Vector3();
@@ -1151,22 +1272,29 @@ export function buildBirdRig(env: Env): BirdRig {
   const updateRibbon = (
     rib: RibbonBuf,
     sideIndex: number,
-    tip: THREE.Vector3,
+    tipCanonX: number,
+    tipCanonY: number,
+    tipCanonZ: number,
+    anchorX: number,
+    anchorY: number,
+    anchorZ: number,
+    sx: number,
+    sy: number,
     intensity: number,
     dt: number,
-    cam: THREE.Vector3,
+    camLocal: THREE.Vector3,
   ): boolean => {
     for (let i = 0; i < rib.count; i++) rib.age[i] += dt;
     while (rib.count > 0 && rib.age[rib.count - 1] >= TRAIL_MAX_AGE) rib.count--;
 
     const movedSq =
       rib.count > 0
-        ? (tip.x - rib.x[0]) ** 2 + (tip.y - rib.y[0]) ** 2 + (tip.z - rib.z[0]) ** 2
+        ? ((tipCanonX - rib.x[0]) * sx) ** 2 + (tipCanonY - rib.y[0]) ** 2 + ((tipCanonZ - rib.z[0]) * sy) ** 2
         : Infinity;
     if (intensity > 0.02 || rib.count > 0) {
       if (rib.count === 0) {
         if (intensity > 0.02) {
-          rib.x[0] = tip.x; rib.y[0] = tip.y; rib.z[0] = tip.z;
+          rib.x[0] = tipCanonX; rib.y[0] = tipCanonY; rib.z[0] = tipCanonZ;
           rib.age[0] = 0; rib.strength[0] = intensity; rib.count = 1;
         }
       } else if (movedSq > 0.16) {
@@ -1175,10 +1303,10 @@ export function buildBirdRig(env: Env): BirdRig {
           rib.x[i] = rib.x[i - 1]; rib.y[i] = rib.y[i - 1]; rib.z[i] = rib.z[i - 1];
           rib.age[i] = rib.age[i - 1]; rib.strength[i] = rib.strength[i - 1];
         }
-        rib.x[0] = tip.x; rib.y[0] = tip.y; rib.z[0] = tip.z;
+        rib.x[0] = tipCanonX; rib.y[0] = tipCanonY; rib.z[0] = tipCanonZ;
         rib.age[0] = 0; rib.strength[0] = intensity; rib.count = nextCount;
       } else {
-        rib.x[0] = tip.x; rib.y[0] = tip.y; rib.z[0] = tip.z;
+        rib.x[0] = tipCanonX; rib.y[0] = tipCanonY; rib.z[0] = tipCanonZ;
         rib.age[0] = 0; rib.strength[0] = intensity;
       }
     }
@@ -1195,13 +1323,21 @@ export function buildBirdRig(env: Env): BirdRig {
     let anyVisible = false;
     for (let s = 0; s < TRAIL_SAMPLES; s++) {
       const idx = Math.min(s, rib.count - 1);
-      const px = rib.x[idx], py = rib.y[idx], pz = rib.z[idx];
+      // Rebase Float64 canonical world trail history relative to the current eagle anchor before
+      // Float32 GPU upload so ribbons stay sub-millimetre sharp from Okinawa (26N) to Sapporo (43N).
+      const px = (rib.x[idx] - anchorX) * sx;
+      const py = rib.y[idx] - anchorY;
+      const pz = (rib.z[idx] - anchorZ) * sy;
       const prevIdx = Math.max(0, idx - 1);
       const nextIdx = Math.min(rib.count - 1, idx + 1);
-      segDir.set(rib.x[prevIdx] - rib.x[nextIdx], rib.y[prevIdx] - rib.y[nextIdx], rib.z[prevIdx] - rib.z[nextIdx]);
+      segDir.set(
+        (rib.x[prevIdx] - rib.x[nextIdx]) * sx,
+        rib.y[prevIdx] - rib.y[nextIdx],
+        (rib.z[prevIdx] - rib.z[nextIdx]) * sy,
+      );
       if (segDir.lengthSq() < 1e-6) segDir.set(0, 0, -1); else segDir.normalize();
 
-      toCam.set(cam.x - px, cam.y - py, cam.z - pz);
+      toCam.set(camLocal.x - px, camLocal.y - py, camLocal.z - pz);
       if (toCam.lengthSq() < 1e-6) toCam.set(0, 1, 0); else toCam.normalize();
 
       sideVec.crossVectors(segDir, toCam);
@@ -1239,9 +1375,10 @@ export function buildBirdRig(env: Env): BirdRig {
       sceneDepth.uDepthRes.value.set(Math.max(1, width), Math.max(1, height));
       sceneDepth.uUseSceneDepth.value = Boolean(depth);
     },
-    update(state, dtSec, surfaceHeight, reducedMotion, cameraPos, trailScale = 1) {
+    update(state, dtSec, surfaceHeight, reducedMotion, cameraPos, trailScale = 1, scaleX, scaleZ) {
       const dt = Math.max(0, Math.min(0.1, dtSec));
       elapsed += dt;
+      const { sx, sy } = resolveRenderScale(state.x, state.z, scaleX, scaleZ);
 
       const perch = clamp(state.perchBlend ?? 0, 0, 1);
       const diveTuck = clamp(state.diveTuck ?? 0, 0, 1);
@@ -1253,9 +1390,11 @@ export function buildBirdRig(env: Env): BirdRig {
       uPose.value.set(diveTuck, spreadBrake, wingLoad, tailFan);
       uPosture.value.set(perch, tailPitch);
 
-      // Orient player eagle: -Z forward, +Y up, +X right (including 360° barrel-roll visual spin).
+      // Orient player eagle around local (0, 0, 0) so all dynamic GPU buffers sit near zero with full Float32 precision;
+      // root holds the world/render anchor (scene.ts overrides root.position with worldToRenderX/Z).
       const totalRollDeg = state.bankDeg + (state.visualRollDeg ?? 0);
-      birdRoot.position.set(state.x, state.y, state.z);
+      root.position.set(state.x, state.y, state.z);
+      birdRoot.position.set(0, 0, 0);
       birdRoot.rotation.set(state.pitchDeg * RAD, -state.yawDeg * RAD, -totalRollDeg * RAD);
 
       const amp = state.flapAmp * (1 - perch);
@@ -1317,11 +1456,26 @@ export function buildBirdRig(env: Env): BirdRig {
 
       // Wingtip vapour trails (off under reduced motion, perched, or tier 0)
       if (reducedMotion || trailScale <= 0 || perch > 0.15) {
-        if (trailMesh.visible || ribbons[0].count > 0 || ribbons[1].count > 0) resetTrails();
+        if (trailMesh.visible || ribbons[0].count > 0 || ribbons[1].count > 0) {
+          ribbons[0].count = 0;
+          ribbons[1].count = 0;
+          trailAlphas.fill(0);
+          trailAlphaAttr.needsUpdate = true;
+          trailMesh.visible = false;
+        }
       } else {
-        // Transform wingtips in root-local canonical space so root.matrixWorld applies the floating-origin shift once.
+        // Transform wingtips in (0, 0, 0)-centered local space, store in Float64 canonical coords,
+        // and write Float32 GPU ribbon vertices relative to the current anchor.
         birdRoot.updateMatrix();
-        const cam = cameraPos ?? fallbackCam.set(state.x, state.y + 4, state.z + 12);
+        if (cameraPos) {
+          camLocalVec.set(
+            (cameraPos.x - state.x) * sx,
+            cameraPos.y - state.y,
+            (cameraPos.z - state.z) * sy,
+          );
+        } else {
+          camLocalVec.set(0, 4, 12);
+        }
         const rollActive = state.rollDir ? Math.sin(Math.PI * clamp(state.rollProgress ?? 0, 0, 1)) : 0;
         const rawTrail =
           computeWingtipTrailIntensity({
@@ -1330,10 +1484,19 @@ export function buildBirdRig(env: Env): BirdRig {
             speed: state.speed,
             rollActive,
           }) * trailScale;
+
         tipWorld.copy(tipBindL).applyMatrix4(boneUniforms[BONE_L_OUTER]).applyMatrix4(birdRoot.matrix);
-        const visL = updateRibbon(ribbons[0], 0, tipWorld, rawTrail, dt, cam);
+        const tipLCX = state.x + tipWorld.x / sx;
+        const tipLCY = state.y + tipWorld.y;
+        const tipLCZ = state.z + tipWorld.z / sy;
+        const visL = updateRibbon(ribbons[0], 0, tipLCX, tipLCY, tipLCZ, state.x, state.y, state.z, sx, sy, rawTrail, dt, camLocalVec);
+
         tipWorld.copy(tipBindR).applyMatrix4(boneUniforms[BONE_R_OUTER]).applyMatrix4(birdRoot.matrix);
-        const visR = updateRibbon(ribbons[1], 1, tipWorld, rawTrail, dt, cam);
+        const tipRCX = state.x + tipWorld.x / sx;
+        const tipRCY = state.y + tipWorld.y;
+        const tipRCZ = state.z + tipWorld.z / sy;
+        const visR = updateRibbon(ribbons[1], 1, tipRCX, tipRCY, tipRCZ, state.x, state.y, state.z, sx, sy, rawTrail, dt, camLocalVec);
+
         const anyVis = visL || visR;
         trailMesh.visible = anyVis;
         if (anyVis) {
@@ -1342,7 +1505,37 @@ export function buildBirdRig(env: Env): BirdRig {
         }
       }
 
-      // Update lightweight instanced ambient companions soaring nearby
+      // Subtle rising sunlit thermal shimmer air-mote wisps when thermalLift > 0.35
+      const lift = Number.isFinite(state.thermalLift) ? state.thermalLift : 0;
+      const thermalTarget =
+        reducedMotion || trailScale <= 0 || perch > 0.15 || lift <= 0.35
+          ? 0
+          : clamp((lift - 0.35) / 1.65, 0, 1) * trailScale;
+      thermalVis += (thermalTarget - thermalVis) * (1 - Math.exp(-(thermalTarget > thermalVis ? 4.2 : 3.2) * dt));
+      if (thermalVis < 0.01 && thermalTarget === 0) {
+        thermalVis = 0;
+        thermalPoints.visible = false;
+      } else {
+        thermalPoints.visible = true;
+        const riseBoost = 0.72 + 0.35 * clamp(lift, 0, 4.5);
+        for (let i = 0; i < THERMAL_MOTE_COUNT; i++) {
+          moteAngle[i] += moteSwirl[i] * dt;
+          moteRelY[i] += moteRise[i] * riseBoost * dt;
+          if (moteRelY[i] > 8.0) moteRelY[i] -= 14.0;
+          const frac = clamp((moteRelY[i] + 6.0) / 14.0, 0, 1);
+          const envFade = Math.sin(frac * Math.PI);
+          const r = moteRadius[i];
+          const p3 = i * 3;
+          thermalPositions[p3] = Math.cos(moteAngle[i]) * r;
+          thermalPositions[p3 + 1] = moteRelY[i];
+          thermalPositions[p3 + 2] = Math.sin(moteAngle[i]) * r;
+          thermalAlphas[i] = thermalVis * envFade * envFade;
+        }
+        thermalPosAttr.needsUpdate = true;
+        thermalAlphaAttr.needsUpdate = true;
+      }
+
+      // Update lightweight instanced ambient companions soaring nearby (true-metre offsets around eagle)
       const yawRad = state.yawDeg * RAD;
       const sinY = Math.sin(yawRad);
       const cosY = Math.cos(yawRad);
@@ -1362,19 +1555,19 @@ export function buildBirdRig(env: Env): BirdRig {
         const localRight = ca * m.orbitRadius;
         const localAhead = m.aheadOffset + sa * m.orbitRadius * 0.65;
 
-        const wx = state.x + sinY * localAhead + rightX * localRight;
-        const wz = state.z - cosY * localAhead + rightZ * localRight;
-        const floor = surfaceHeight(wx, wz);
+        const offX = sinY * localAhead + rightX * localRight;
+        const offZ = -cosY * localAhead + rightZ * localRight;
+        const floor = surfaceHeight(state.x + offX / sx, state.z + offZ / sy);
         const wy = Math.max(floor + 24, state.y + m.heightOffset + Math.sin(m.orbitAngle * 1.5) * 3.5);
 
         const dLocalRight = -sa * m.orbitRadius * m.orbitSpeed;
         const dLocalAhead = ca * m.orbitRadius * 0.65 * m.orbitSpeed;
-        const vx = state.vx * 0.72 + sinY * dLocalAhead + rightX * dLocalRight;
-        const vz = state.vz * 0.72 - cosY * dLocalAhead + rightZ * dLocalRight;
+        const vx = state.vx * sx * 0.72 + sinY * dLocalAhead + rightX * dLocalRight;
+        const vz = state.vz * sy * 0.72 - cosY * dLocalAhead + rightZ * dLocalRight;
         const heading = Math.atan2(vx, -vz);
         const bank = Math.max(-0.45, Math.min(0.45, m.orbitSpeed * 1.25));
 
-        dummy.position.set(wx, wy, wz);
+        dummy.position.set(offX, wy - state.y, offZ);
         dummy.rotation.set(0, -heading, -bank);
         dummy.scale.setScalar(m.scale);
         dummy.updateMatrix();
@@ -1395,6 +1588,7 @@ export function buildBirdRig(env: Env): BirdRig {
       eagleMat.dispose();
       flockMat.dispose();
       trailMat.dispose();
+      thermalMat.dispose();
     },
   };
 }

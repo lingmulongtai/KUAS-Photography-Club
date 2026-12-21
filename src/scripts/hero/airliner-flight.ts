@@ -1,19 +1,28 @@
 import type { Box } from './geo.ts';
-import { M_PER_DEG_LAT, ORIGIN, toLocal } from './geo.ts';
+import { M_PER_DEG_LAT, ORIGIN, fromLocal, toLocal } from './geo.ts';
 import {
   AIRPORT_RUNWAYS,
   AIRPORTS_CATALOG,
+  PRIMARY_RUNWAY_LABELS,
+  RECIPROCAL_RUNWAY_INFO,
+  getAirportApproachRunways,
   inAirportClearing,
   metricScaleAtLat,
+  resolveAirportMeta,
+  type AirportId,
   type RunwaySpec,
 } from './airports-data.ts';
 import { viewForward } from './spacemouse-camera.ts';
 import { stepCriticallyDampedSpring } from './bird-flight.ts';
 import type { BuildingColliderQuery } from './building-collider.ts';
 
+export { getAirportApproachRunways, type AirportApproachRunwayOption } from './airports-data.ts';
+
 const RAD = Math.PI / 180;
 const MPS_TO_KT = 1.94384449;
 const MPS_TO_FPM = 196.850394;
+const METRES_TO_FEET = 3.280839895;
+const EARTH_MEAN_RADIUS_KM = 6371.0088;
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const smooth01 = (x: number, edge0: number, edge1: number) => {
@@ -281,52 +290,6 @@ export interface AirlinerChaseCameraState {
   /** Spring-arm distance scale in (0, 1] keeping chase camera clear of nearby towers. */
   armScale?: number;
 }
-
-const RECIPROCAL_RUNWAY_INFO: Record<string, { id: string; label: string }> = {
-  'itm-32L': { id: 'itm-14R', label: 'ITM 14R' },
-  'itm-32R': { id: 'itm-14L', label: 'ITM 14L' },
-  'kix-06R': { id: 'kix-24L', label: 'KIX 24L' },
-  'kix-06L': { id: 'kix-24R', label: 'KIX 24R' },
-  'ukb-09': { id: 'ukb-27', label: 'UKB 27' },
-  'hnd-34L': { id: 'hnd-16R', label: 'HND 16R' },
-  'hnd-34R': { id: 'hnd-16L', label: 'HND 16L' },
-  'hnd-05': { id: 'hnd-23', label: 'HND 23' },
-  'hnd-22': { id: 'hnd-04', label: 'HND 04' },
-  'nrt-34L': { id: 'nrt-16R', label: 'NRT 16R' },
-  'nrt-34R': { id: 'nrt-16L', label: 'NRT 16L' },
-  'cts-01L': { id: 'cts-19R', label: 'CTS 19R' },
-  'cts-01R': { id: 'cts-19L', label: 'CTS 19L' },
-  'sdj-27': { id: 'sdj-09', label: 'SDJ 09' },
-  'sdj-12': { id: 'sdj-30', label: 'SDJ 30' },
-  'ngo-36': { id: 'ngo-18', label: 'NGO 18' },
-  'hij-10': { id: 'hij-28', label: 'HIJ 28' },
-  'fuk-16': { id: 'fuk-34', label: 'FUK 34' },
-  'oka-36R': { id: 'oka-18L', label: 'OKA 18L' },
-  'oka-36L': { id: 'oka-18R', label: 'OKA 18R' },
-};
-
-const PRIMARY_RUNWAY_LABELS: Record<string, string> = {
-  'itm-32L': 'ITM 32L',
-  'itm-32R': 'ITM 32R',
-  'kix-06R': 'KIX 06R',
-  'kix-06L': 'KIX 06L',
-  'ukb-09': 'UKB 09',
-  'hnd-34L': 'HND 34L',
-  'hnd-34R': 'HND 34R',
-  'hnd-05': 'HND 05',
-  'hnd-22': 'HND 22',
-  'nrt-34L': 'NRT 34L',
-  'nrt-34R': 'NRT 34R',
-  'cts-01L': 'CTS 01L',
-  'cts-01R': 'CTS 01R',
-  'sdj-27': 'SDJ 27',
-  'sdj-12': 'SDJ 12',
-  'ngo-36': 'NGO 36',
-  'hij-10': 'HIJ 10',
-  'fuk-16': 'FUK 16',
-  'oka-36R': 'OKA 36R',
-  'oka-36L': 'OKA 36L',
-};
 
 const AIRPORT_OFFSHORE_MAP = new Map(AIRPORTS_CATALOG.map((a) => [a.id, Boolean(a.offshore)]));
 
@@ -1610,4 +1573,205 @@ export function stepAirlinerChaseCamera(
   cam.rollVel = reducedMotion ? 0 : sr.velocity;
 
   return cam;
+}
+
+/** Live cruise navigation & descent telemetry toward any target Japanese airport. */
+export interface AirlinerFlightPlan {
+  /** Destination IATA code (e.g. 'ITM', 'CTS', 'OKA'). */
+  destCode: string;
+  /** Destination AirportId (e.g. 'itami', 'newChitose', 'naha'). */
+  destAirportId: AirportId;
+  destNameJa: string;
+  destNameEn: string;
+  destRunwayId: string;
+  destLat: number;
+  destLon: number;
+  destX: number;
+  destZ: number;
+  /** Great-circle geodesic distance to destination (km). */
+  distanceKm: number;
+  /** Compass heading to destination in [0, 360) degrees (0 = North, 90 = East). */
+  bearingDeg: number;
+  /** Relative bearing from aircraft heading in [-180, +180] degrees (+ = right, - = left). */
+  relativeBearingDeg: number;
+  /** Estimated time of arrival at current speed (seconds). */
+  etaSec: number;
+  /** 3.0° Top-of-Descent distance from current altitude to destination field elevation (km). */
+  todDistanceKm: number;
+  /** True when airborne within 15 km of TOD or already past TOD. */
+  todActive: boolean;
+  /** Aviation Flight Level (e.g. 280 for FL280) when altitude ASL >= 1,500 m, else null. */
+  flightLevel: number | null;
+}
+
+export interface ScenicFlightPlanPreset {
+  id: string;
+  originCode: string;
+  originAirportId: AirportId;
+  destCode: string;
+  destAirportId: AirportId;
+  destRunwayId: string;
+  nameJa: string;
+  nameEn: string;
+  highlightJa: string;
+  highlightEn: string;
+  cruiseAltM: number;
+  approxDistanceKm: number;
+}
+
+/** Curated scenic cross-Japan airliner cruise routes connecting Japan's signature hubs. */
+export const SCENIC_FLIGHT_PLANS: readonly ScenicFlightPlanPreset[] = [
+  {
+    id: 'hnd-itm',
+    originCode: 'HND',
+    originAirportId: 'haneda',
+    destCode: 'ITM',
+    destAirportId: 'itami',
+    destRunwayId: 'itm-32L',
+    nameJa: '羽田 → 伊丹（富士山ルート）',
+    nameEn: 'HND → ITM (Via Mt. Fuji)',
+    highlightJa: '東京湾・富士山・伊勢湾・千里川ファイナル',
+    highlightEn: 'Tokyo Bay, Mt. Fuji, Ise Bay & Senrigawa Final',
+    cruiseAltM: 8500,
+    approxDistanceKm: 400,
+  },
+  {
+    id: 'hnd-cts',
+    originCode: 'HND',
+    originAirportId: 'haneda',
+    destCode: 'CTS',
+    destAirportId: 'newChitose',
+    destRunwayId: 'cts-01L',
+    nameJa: '羽田 → 新千歳（北の大地ルート）',
+    nameEn: 'HND → CTS (Northern Skyway)',
+    highlightJa: '関東平野・東北脊梁山脈・津軽海峡・石狩平野',
+    highlightEn: 'Kanto Plain, Tohoku Ridge, Tsugaru Strait & Hokkaido',
+    cruiseAltM: 10400,
+    approxDistanceKm: 820,
+  },
+  {
+    id: 'itm-oka',
+    originCode: 'ITM',
+    originAirportId: 'itami',
+    destCode: 'OKA',
+    destAirportId: 'naha',
+    destRunwayId: 'oka-36R',
+    nameJa: '伊丹 → 那覇（南西諸島クルーズ）',
+    nameEn: 'ITM → OKA (Okinawa Island Hop)',
+    highlightJa: '大阪湾・紀伊半島・薩南諸島・エメラルドの海',
+    highlightEn: 'Osaka Bay, Ryukyu Islands & Emerald Coral Reefs',
+    cruiseAltM: 10700,
+    approxDistanceKm: 1210,
+  },
+  {
+    id: 'kix-fuk',
+    originCode: 'KIX',
+    originAirportId: 'kix',
+    destCode: 'FUK',
+    destAirportId: 'fukuoka',
+    destRunwayId: 'fuk-16',
+    nameJa: '関西 → 福岡（瀬戸内海クルーズ）',
+    nameEn: 'KIX → FUK (Seto Inland Sea)',
+    highlightJa: '明石海峡・瀬戸内多島美・関門海峡・博多湾アプローチ',
+    highlightEn: 'Seto Inland Sea Islands, Kanmon Strait & Hakata Bay',
+    cruiseAltM: 8500,
+    approxDistanceKm: 450,
+  },
+  {
+    id: 'hnd-oka',
+    originCode: 'HND',
+    originAirportId: 'haneda',
+    destCode: 'OKA',
+    destAirportId: 'naha',
+    destRunwayId: 'oka-36R',
+    nameJa: '羽田 → 那覇（太平洋ロングクルーズ）',
+    nameEn: 'HND → OKA (Pacific Long-Haul)',
+    highlightJa: '相模湾・紀伊半島・黒潮・沖縄本島アプローチ',
+    highlightEn: 'Sagami Bay, Kuroshio Pacific & Okinawa Final',
+    cruiseAltM: 11000,
+    approxDistanceKm: 1550,
+  },
+  {
+    id: 'ngo-cts',
+    originCode: 'NGO',
+    originAirportId: 'centrair',
+    destCode: 'CTS',
+    destAirportId: 'newChitose',
+    destRunwayId: 'cts-01L',
+    nameJa: '中部 → 新千歳（日本アルプス縦断）',
+    nameEn: 'NGO → CTS (Japanese Alps to Hokkaido)',
+    highlightJa: '伊勢湾・北アルプス・日本海・津軽海峡',
+    highlightEn: 'Ise Bay, Japanese Alps, Sea of Japan & Hokkaido',
+    cruiseAltM: 10400,
+    approxDistanceKm: 950,
+  },
+];
+
+/**
+ * Pure flight-plan evaluator returning great-circle distance, compass & relative bearing,
+ * ETA, 3.0° Top-of-Descent distance/alert, and Flight Level toward any of the 11 Japanese airports.
+ */
+export function evaluateFlightPlan(
+  state: Pick<AirlinerFlightState, 'x' | 'y' | 'z' | 'yawDeg' | 'speed'> & { phase?: AirlinerPhase },
+  destAirportCode: string,
+  destRunwayId?: string,
+  destElevationM?: number,
+): AirlinerFlightPlan | null {
+  const meta = resolveAirportMeta(destAirportCode);
+  if (!meta) return null;
+
+  const validRunways = getAirportApproachRunways(meta.id);
+  const resolvedRunwayId =
+    destRunwayId && validRunways.some((r) => r.runwayId === destRunwayId)
+      ? destRunwayId
+      : meta.defaultApproachRunwayId;
+
+  const destLocal = toLocal(meta.lat, meta.lon);
+  const src = fromLocal(state.x, state.z);
+
+  const phi1 = src.lat * RAD;
+  const phi2 = meta.lat * RAD;
+  const dPhi = (meta.lat - src.lat) * RAD;
+  const dLon = (meta.lon - src.lon) * RAD;
+  const sinDPhi = Math.sin(dPhi * 0.5);
+  const sinDLon = Math.sin(dLon * 0.5);
+  const aHav = sinDPhi * sinDPhi + Math.cos(phi1) * Math.cos(phi2) * sinDLon * sinDLon;
+  const centralAng = 2 * Math.atan2(Math.sqrt(aHav), Math.sqrt(Math.max(0, 1 - aHav)));
+  const distanceKm = EARTH_MEAN_RADIUS_KM * centralAng;
+
+  const yB = Math.sin(dLon) * Math.cos(phi2);
+  const xB = Math.cos(phi1) * Math.sin(phi2) - Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLon);
+  const rawBearing = distanceKm < 1e-4 ? state.yawDeg : Math.atan2(yB, xB) / RAD;
+  const bearingDeg = wrapAngle360(rawBearing);
+  const relativeBearingDeg = wrapAngle180(bearingDeg - state.yawDeg);
+
+  const effSpeed = Number.isFinite(state.speed) && state.speed >= 5 ? state.speed : AIRLINER_CRUISE_SPEED;
+  const etaSec = distanceKm <= 1e-6 ? 0 : (distanceKm * 1000) / effSpeed;
+
+  const destElev = Number.isFinite(destElevationM) ? (destElevationM as number) : meta.elevationM;
+  const altToLoseM = Math.max(0, state.y - destElev);
+  const todDistanceKm = altToLoseM / Math.tan(AIRLINER_GLIDESLOPE_DEG * RAD) / 1000;
+  const isAirborne = state.phase === undefined || state.phase === 'flying';
+  const todActive = isAirborne && altToLoseM > 50 && distanceKm <= todDistanceKm + 15;
+
+  const flightLevel = state.y >= 1500 ? Math.round((state.y * METRES_TO_FEET) / 100) : null;
+
+  return {
+    destCode: meta.iata,
+    destAirportId: meta.id,
+    destNameJa: meta.ja,
+    destNameEn: meta.en,
+    destRunwayId: resolvedRunwayId,
+    destLat: meta.lat,
+    destLon: meta.lon,
+    destX: destLocal.x,
+    destZ: destLocal.z,
+    distanceKm,
+    bearingDeg,
+    relativeBearingDeg,
+    etaSec,
+    todDistanceKm,
+    todActive,
+    flightLevel,
+  };
 }

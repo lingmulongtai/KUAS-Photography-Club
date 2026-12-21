@@ -603,7 +603,17 @@ export interface AdaptiveQualityState {
   dprChanged: boolean;
   sustainedTier0: boolean;
   sustainedTier0Changed: boolean;
+  /** True when user picked an explicit preset (e.g. high/ultra) and safety lowered tier below its target. */
+  degradedFromPreset: boolean;
 }
+
+const PRESET_TARGET_TIER: Record<Exclude<QualityPreset, 'auto'>, QualityTier> = {
+  lowest: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+  ultra: 4,
+};
 
 /**
  * Bidirectional runtime quality controller: lowers regional draw distance or pixel ratio when
@@ -645,6 +655,10 @@ export function createAdaptiveQuality(
   let dprDowngradeCooldown = 10;
   let dprPromoteCooldown = 16;
   let startedAt: number | undefined;
+  let settleRemainingSec = 0;
+
+  const isDegradedFromPreset = (): boolean =>
+    preset !== 'auto' && tier < PRESET_TARGET_TIER[preset];
 
   // Coarse 0.25x DPR rungs keep canvas/FBO reallocations rare (at most 3 steps from 2.0x -> 1.25x).
   const dprStep = 0.25;
@@ -671,6 +685,7 @@ export function createAdaptiveQuality(
       dprChanged,
       sustainedTier0,
       sustainedTier0Changed,
+      degradedFromPreset: isDegradedFromPreset(),
     };
   }
 
@@ -683,6 +698,23 @@ export function createAdaptiveQuality(
     get budget() { return regionalBudgetForTier(tier); },
     get effects() { return effectBudgetForTier(tier); },
     get sustainedTier0() { return sustainedTier0; },
+    get degradedFromPreset() { return isDegradedFromPreset(); },
+    get settleHolding() { return settleRemainingSec > 0; },
+    /**
+     * Pause adaptive tier/DPR downgrades for `durationSec` seconds while post-teleport /
+     * airport-jump / warp-exit streaming bursts settle.
+     */
+    holdSettle(durationSec = 3.0): void {
+      const dur = Number.isFinite(durationSec) ? Math.max(0, durationSec) : 3.0;
+      if (dur <= 0) return;
+      settleRemainingSec = Math.max(settleRemainingSec, dur);
+      slowSeconds = 0;
+      fastSeconds = 0;
+      dprSlowSeconds = 0;
+      dprFastSeconds = 0;
+      ultraHeadroomSeconds = 0;
+      ultraOverloadSeconds = 0;
+    },
     setPreset(nextPreset: QualityPreset): AdaptiveQualityState {
       const normalized = parseQualityPreset(nextPreset);
       if (normalized === preset) return snapshot();
@@ -747,11 +779,20 @@ export function createAdaptiveQuality(
     step(dt: number, nowSec: number, settleHold = false, gpuMs: number | null = null): AdaptiveQualityState {
       if (dt <= 0 || !Number.isFinite(dt)) return snapshot();
       startedAt ??= nowSec;
+      const holdingTimer = settleRemainingSec > 0;
+      if (holdingTimer) {
+        settleRemainingSec = Math.max(0, settleRemainingSec - dt);
+      }
       // Ignore single-frame spikes (tab switch / initial shader compile) so they never permanently latch low quality.
       const clampedMs = Math.min(80, dt * 1000);
-      emaMs = emaMs * 0.88 + clampedMs * 0.12;
+      if (holdingTimer) {
+        // Keep EMA from latching onto temporary post-teleport streaming bursts while settle hold is active.
+        emaMs = emaMs * 0.85 + Math.min(clampedMs, 16.67) * 0.15;
+      } else {
+        emaMs = emaMs * 0.88 + clampedMs * 0.12;
+      }
 
-      if (settleHold || nowSec - startedAt < 3.5) {
+      if (settleHold || holdingTimer || nowSec - startedAt < 3.5) {
         slowSeconds = 0;
         fastSeconds = 0;
         dprSlowSeconds = 0;
