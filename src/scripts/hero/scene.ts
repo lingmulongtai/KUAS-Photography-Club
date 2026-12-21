@@ -27,7 +27,26 @@ import { parseStarCatalog } from './stars-data';
 import { createPost } from './post';
 import { createSunRays } from './sun-rays';
 import { createStarburst } from './starburst';
-import { createVoxelWorldRuntime, type VoxelWorldRuntime } from './voxel/voxel-world';
+import {
+  createTrafficAudioProbe,
+  createVoxelWorldRuntime,
+  resetTrafficAudioProbe,
+  type LiveTrainFleet,
+  type TrafficAudioProbe,
+  type VoxelWorldRuntime,
+} from './voxel/voxel-world';
+import {
+  buildGradeCrossingsAsync,
+  createCrossingEvalResult,
+  evaluateNearestActiveCrossing,
+  type GradeCrossingTable,
+  type RiderTrainHint,
+} from './rail-crossings';
+import {
+  createAudioEnvContext,
+  updateAudioEnvContext,
+  type BuiltOcclusionSource,
+} from './hero-audio-context';
 import { decodeForestTintBinary, type ForestTintLayer } from './voxel/forest-tint-data';
 import { loadBuildings } from './buildings-data';
 import { buildingCutout } from './building-cutout';
@@ -36,7 +55,6 @@ import { SHADOW_LAYER, createSunShadow } from './shadow';
 import { installDevLazyLinkGuard } from './shader-compile';
 import {isLiveScene,nextAnimationFrame,prepareSteps,recordRenderCpu,setLiveScene,yieldFrameWork} from './task-yield';
 import { buildLampsSteps, lampsFromBuffers, type buildLamps } from './lights';
-import type { buildCars } from './cars';
 import { buildRoadField } from './roads';
 import { BUILDINGS_BOX, CAMPUS_CENTER } from './geo';
 import { buildBeacons } from './landmarks';
@@ -44,7 +62,7 @@ import { biwaSurface, buildWaterAsync, meshFromWaterBuffers, osakaWaterSurface, 
 import { createWaterReflection } from './water-reflection';
 import { inYogoLake } from './yogo-shoreline';
 import { inAirportClearing } from './airports-data';
-import { createAdaptiveQuality, effectiveCarsHz, writeSustainedTier0, type QualityPreset } from './adaptive-quality';
+import { createAdaptiveQuality, effectiveCarsHz, writeSustainedTier0, type QualityPreset, type QualityTier } from './adaptive-quality';
 import { createStaticGroupCuller, freezeStaticObject, updateDynamicSceneMatrices } from './static-scene';
 import { createLabels, type HeroTrip } from './labels';
 import { buildMeteors } from './meteors';
@@ -285,6 +303,7 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   onContextRestored?: () => void;
   onRailwaysReady?: (routeIds: string[]) => void;
   onRideState?: (state: RideSnapshot | null) => void;
+  onQualityChange?: (tier: QualityTier, preset: QualityPreset) => void;
 }
 
 export type HeroMode = 'city' | 'campus';
@@ -539,23 +558,28 @@ export function createHero(
   const effectiveMaxDpr = (w: number, h: number, baseDpr: number) => {
     const eff = adaptiveQuality.effects;
     const nativeDpr = typeof window !== 'undefined' ? (window.devicePixelRatio || baseDpr) : baseDpr;
-    const desired = adaptiveQuality.tier >= 4 ? Math.max(baseDpr, Math.min(nativeDpr, 3)) : baseDpr;
+    const tierCeiling = adaptiveQuality.tier >= 4 ? 3 : adaptiveQuality.tier >= 3 ? (coarse ? 2.0 : 2.25) : baseDpr;
+    const desired = Math.max(baseDpr, Math.min(nativeDpr, tierCeiling));
     return capDprForPixels(w, h, desired, eff.maxRenderPixels);
   };
   const defaultCloudSteps = clouds.uniforms.uMarchSteps.value;
+  const maxCloudSteps = cloudsV2 ? (opts.quality > 0.75 ? 56 : 36) : defaultCloudSteps;
   const applyQualityTier = (immediate = false) => {
     const eff = adaptiveQuality.effects;
     el.dataset.qualityTier = String(adaptiveQuality.tier);
     el.dataset.qualityPreset = adaptiveQuality.preset;
     sunRays.setBudget(eff.sunRays, eff.sunRaysScale, immediate);
+    starburst.setEnabled(eff.starburst);
     starburst.setQualityTier(adaptiveQuality.tier);
-    // The march loop has a fixed MAX_ITERS: more steps than the shader default shorten each step and
-    // run out of iterations before distant/high clouds, so tiers may only coarsen, never refine.
-    clouds.uniforms.uMarchSteps.value = Math.min(eff.cloudSteps, defaultCloudSteps);
+    clouds.uniforms.uMarchSteps.value = Math.min(eff.cloudSteps, maxCloudSteps);
     clouds.setQualityTier(adaptiveQuality.tier);
     precipitation?.setQualityTier(adaptiveQuality.tier);
     cloudBlur.setBudget(eff.cloudScale, eff.cloudMaxPixels);
-    waterReflection.setBudget(eff.waterReflectionScale, eff.waterReflectionMaxWidth);
+    waterReflection.setBudget(
+      eff.waterReflectionScale,
+      eff.waterReflectionMaxWidth,
+      eff.waterReflection && adaptiveQuality.preset !== 'auto',
+    );
     shadow.setSize(eff.shadowSize);
     post.setQuality({
       samples: eff.msaaSamples,
@@ -574,6 +598,7 @@ export function createHero(
       const nextRatio = adaptiveQuality.setMaxDpr(effectiveMaxDpr(width, height, stageDpr));
       if (Math.abs(nextRatio - pixelRatio) > 0.01) pendingPixelRatio = nextRatio;
     }
+    opts.onQualityChange?.(adaptiveQuality.tier, adaptiveQuality.preset);
   };
   applyQualityTier(true);
   let lastCloudNoiseRevision = clouds.noiseRevision;
@@ -752,6 +777,123 @@ export function createHero(
   let rebuildRegionRoads: (() => void) | null = null;
   let lastTrafficLights: boolean | undefined;
   let driveCars: ((dt: number) => void) | null = null;
+  // Pre-allocated spatial & seasonal audio context state (zero per-frame heap allocations).
+  let railFleet: LiveTrainFleet | null = null;
+  let gradeCrossings: GradeCrossingTable | null = null;
+  let pendingSpanPaths: TransportSpan[] | null = null;
+  let audioWoodlandSampler: ((x: number, z: number) => number) | null = null;
+  let audioWaterTester: ((x: number, z: number) => boolean) | null = null;
+  const audioBuiltCoreBox: [number, number, number, number] = [...BUILDINGS_BOX];
+  const audioBuiltRegionBox: [number, number, number, number] = [0, 0, 0, 0];
+  const audioBuiltSource: BuiltOcclusionSource = {
+    data: new Uint8Array(0),
+    width: 0,
+    height: 0,
+    stride: 1,
+    coreBox: audioBuiltCoreBox,
+    regionBox: audioBuiltRegionBox,
+    regionActive: false,
+  };
+  const trafficAudioProbe: TrafficAudioProbe = createTrafficAudioProbe();
+  const crossingEval = createCrossingEvalResult();
+  const audioEnvCtx = createAudioEnvContext();
+  const audioCamFwd = new THREE.Vector3();
+  const audioCamRight = new THREE.Vector3();
+  const audioRiderHint: RiderTrainHint = { routeId: '', alongDist: 0, speedMps: 0, inTunnel: false, halfSpanM: 28 };
+  const audioRiderEnv = { routeId: '', speedMps: 0, inTunnel: false };
+  const audioSeasonsArg = { spring: 0, summer: 0, autumn: 0, winter: 0 };
+  const audioCarPassArg = { strength: 0, pan: 0, speedMps: 0, isBus: false };
+  const audioTrainArg: {
+    presence: number;
+    distM: number;
+    speedMps: number;
+    pan: number;
+    kind: 'shinkansen' | 'commuter' | 'randen';
+    elevated: boolean;
+    radialVel: number;
+  } = { presence: 0, distM: Infinity, speedMps: 0, pan: 0, kind: 'commuter', elevated: false, radialVel: 0 };
+  const audioCrossingArg = { active: false, intensity: 0, distM: Infinity, pan: 0, isTram: false };
+  const audioEnvSources: {
+    camX: number;
+    camY: number;
+    camZ: number;
+    rx: number;
+    ry: number;
+    rz: number;
+    groundY: number;
+    aglM: number;
+    builtSource: BuiltOcclusionSource | null;
+    sampleWoodland: ((x: number, z: number) => number) | null;
+    isWater: ((x: number, z: number) => boolean) | null;
+    trafficProbe: TrafficAudioProbe | null;
+    trainFleet: LiveTrainFleet | null;
+    crossingResult: ReturnType<typeof createCrossingEvalResult> | null;
+    riderTrain: { routeId: string; speedMps: number; inTunnel: boolean } | null;
+  } = {
+    camX: 0,
+    camY: 0,
+    camZ: 0,
+    rx: 1,
+    ry: 0,
+    rz: 0,
+    groundY: 45,
+    aglM: 0,
+    builtSource: null,
+    sampleWoodland: null,
+    isWater: null,
+    trafficProbe: null,
+    trainFleet: null,
+    crossingResult: null,
+    riderTrain: null,
+  };
+  const audioEagleArg: NonNullable<Parameters<(typeof heroAudio)['update']>[0]['eagle']> = {
+    phase: 'flying',
+    speed: 0,
+    vy: 0,
+    bankDeg: 0,
+    boostBlend: 0,
+    flapPhase: 0,
+    flapAmp: 0,
+    diveTuck: 0,
+    spreadBrake: 0,
+    thermalLift: 0,
+    cloudVeil: 0,
+  };
+  const audioAirlinerArg: NonNullable<Parameters<(typeof heroAudio)['update']>[0]['airliner']> = {
+    phase: 'flying',
+    speed: 0,
+    engineN1: 0,
+    bankDeg: 0,
+    spoilers: 0,
+    reverser: 0,
+    cameraMode: 'chase',
+    stallWarning: false,
+    gearWarning: false,
+    cloudVeil: 0,
+  };
+  const audioFrameArg: Parameters<(typeof heroAudio)['update']>[0] = {
+    dt: 0,
+    aglM: 0,
+    nightFactor: 0,
+    rainIntensity: 0,
+    snowIntensity: 0,
+    stormFlash: 0,
+    urbanFactor: 0,
+    forestFactor: 0,
+    mountainFactor: 0,
+    waterFactor: 0,
+    roadProximity: 0,
+    sunAltDeg: 0,
+    clockHour: 12,
+    seasons: audioSeasonsArg,
+    carPass: audioCarPassArg,
+    train: audioTrainArg,
+    crossing: audioCrossingArg,
+    flying: false,
+    vehicle: 'eagle',
+    eagle: undefined,
+    airliner: undefined,
+  };
   const voxelWorld: VoxelWorldRuntime = createVoxelWorldRuntime();
   let updateVoxelTerrainCamera: ((eye: THREE.Vector3) => void) | null = null;
   let updateVoxelRoads: ((eye: THREE.Vector3) => void) | null = null;
@@ -1773,6 +1915,8 @@ export function createHero(
       }
       return regional?.canopy(x, z) ?? 0;
     };
+    audioWoodlandSampler = sampleWoodlandCoverage;
+    audioWaterTester = (x, z) => waterArea(x, z) || channel.contains(x, z);
     const forestExcluded = (x: number, z: number) => (roadsAndWater(x,z) && !island(x,z)) || buildingsMask(x,z) || outerExcluded(x,z) || !!cultivated?.(x,z) ||
       fireClearing(x,z) || rockGarden(x,z) || inariClearing(x,z) || replacesByodoin(x,z) || todaijiClearing(x,z) ||
       inAirportClearing(x,z) || inYogoLake(x,z) || landmarkTreeExclusionFn?.(x,z)===true || regionalCity?.excludesTree(x,z)===true;
@@ -2050,8 +2194,9 @@ export function createHero(
     const scenePrograms = prepare(scene);
     // Neighbouring basins are intentionally absent from the initial transfer. At most
     // one additional city is alive, and switching destinations never queues all four.
-    let cars: ReturnType<typeof buildCars> | null = null;
-    let regionalDrive: ReturnType<typeof buildCars>['update'] | null = null;
+    type VoxelTrafficHandle = ReturnType<typeof voxel.buildCarsSteps> extends Generator<unknown, infer R, unknown> ? R : never;
+    let cars: VoxelTrafficHandle | null = null;
+    let regionalDrive: VoxelTrafficHandle['update'] | null = null;
     let railDrive:((dt:number)=>void)|null=null;
     const loadRailways = async () => {
       try {
@@ -2063,7 +2208,20 @@ export function createHero(
           transportLines.length?meta.basinTransport?.trackBox:undefined);
         freezeStaticObject(railways.group);
         await prepare(railways.group);
-        basinLod.detail.add(railways.group);railDrive=railways.update;shadow.invalidate();
+        basinLod.detail.add(railways.group);
+        railDrive=railways.update;
+        railFleet=railways.fleet;
+        shadow.invalidate();
+        const spanSnapshot = pendingSpanPaths ?? undefined;
+        pendingSpanPaths = null;
+        void buildGradeCrossingsAsync(routes, coreRoadLines, (x, z) => hf.height(x, z), {
+          roadHeight,
+          transportSpans: spanSnapshot,
+        }).then((table) => {
+          gradeCrossings = table;
+        }).catch((error) => {
+          console.warn('Grade crossing spatial audio table unavailable', error);
+        });
       } catch (error) {
         console.warn('Railway scenery unavailable', error);
       }
@@ -2077,7 +2235,11 @@ export function createHero(
     driveCars=(dt)=>{
       if(typeof document!=='undefined' && document.hidden)return;
       const kyotoNearby=kyotoDetailVisible && camera.position.lengthSq()<18000*18000;
-      if((!kyotoNearby || (!cars && !railDrive)) && !regionalDrive){if(cars)cars.group.visible=false;return;}
+      if((!kyotoNearby || (!cars && !railDrive)) && !regionalDrive){
+        if(cars)cars.group.visible=false;
+        resetTrafficAudioProbe(trafficAudioProbe);
+        return;
+      }
       // Cap CPU traffic simulation while preserving immediate updates on time scrubs (dt === 0).
       if(dt>0){
         carStepAcc+=dt;
@@ -2097,9 +2259,10 @@ export function createHero(
       trafficView.setFromProjectionMatrix(trafficProjection.multiply(camera.matrixWorldInverse));
       const kyotoCarsInView=kyotoNearby && trafficView.intersectsBox(kyotoCarsBounds);
       if(cars)cars.group.visible=kyotoCarsInView;
-      if(kyotoCarsInView){cars?.update(dt,trafficView,streetView.contains);railDrive?.(dt);}
+      resetTrafficAudioProbe(trafficAudioProbe);
+      if(kyotoCarsInView){cars?.update(dt,trafficView,streetView.contains,camera.position,trafficAudioProbe);railDrive?.(dt);}
       else if(kyotoNearby){railDrive?.(dt);}
-      regionalDrive?.(dt,trafficView,streetView.contains);
+      regionalDrive?.(dt,trafficView,streetView.contains,camera.position,trafficAudioProbe);
     };
     const overviews:((region:CityRegion|null)=>void)[]=[];
     let detailRegion:CityRegion|null=null;
@@ -2227,7 +2390,7 @@ export function createHero(
       let campusNormal:THREE.Texture|null=null;
       let regionKameokaClearing:((u:number,v:number)=>boolean)|null=null;
       let road!:ReturnType<typeof buildRoadField>,built!:THREE.Texture,bakeRegionRoads!:()=>void;
-      let city:ReturnType<typeof buildCity>,lamps:ReturnType<typeof buildLamps>,traffic:ReturnType<typeof buildCars>;
+      let city:ReturnType<typeof buildCity>,lamps:ReturnType<typeof buildLamps>,traffic:VoxelTrafficHandle;
       let regionSacredLod:SacredLodController|null=null;
       let mask:ReturnType<typeof createBuildingMask>,infrastructure:ReturnType<typeof infrastructureMask>;
       let regionSacredList: SacredSite[] = [];
@@ -2777,6 +2940,7 @@ export function createHero(
         if (bytes) {
           await nextAnimationFrame();
           const { paths } = JSON.parse(new TextDecoder().decode(bytes)) as { paths: TransportSpan[] };
+          pendingSpanPaths = paths;
           const built = await voxel.buildTransportSpans(env, paths, (x, z) => hf.height(x, z), bridges.bridges);
           releaseObjectGeometriesOnUpload(built.group);
           await nextAnimationFrame();
@@ -4321,6 +4485,7 @@ export function createHero(
     return { mod: rideMod, ctrl: rideCtrl };
   };
   let rideSession: RideSession | null = null;
+  let latestRideSnap: RideSnapshot | null = null;
   let lastRideEmitMs = 0;
   let lastRideEmitKey = '';
   const rideRecenterAt = new THREE.Vector3(Infinity, 0, Infinity);
@@ -4341,6 +4506,7 @@ export function createHero(
     });
   };
   const emitRideState = (snap: RideSnapshot, force = false) => {
+    latestRideSnap = snap;
     const now = performance.now();
     const key = `${snap.route.id}|${snap.seat}|${snap.paused}|${snap.speedMult}|${snap.inTunnel}|${snap.calloutJa}`;
     if (!force && key === lastRideEmitKey && now - lastRideEmitMs < 120) return;
@@ -4353,6 +4519,7 @@ export function createHero(
     if (!rideCtrl?.active) return;
     rideCtrl.stop();
     rideSession = null;
+    latestRideSnap = null;
     lastRideEmitKey = '';
     setNearPlane(DEFAULT_NEAR);
     resetLook();
@@ -5347,47 +5514,159 @@ export function createHero(
         : birdFlying && birdState
           ? Math.max(0, birdState.y - audioGround)
           : Math.max(0, camera.position.y - audioGround);
-    const urbanFactor = 1 - THREE.MathUtils.smoothstep(audioGround, 100, 260);
-    heroAudio.update({
-      dt: inputDt,
-      aglM: audioAgl,
-      nightFactor: env.uCity.value,
-      rainIntensity: currentAtmo.rainIntensity,
-      snowIntensity: currentAtmo.snowIntensity,
-      stormFlash: currentStormFlash,
-      urbanFactor,
-      flying: birdFlying,
-      vehicle: flightVehicle,
-      eagle: birdState
-        ? {
-            phase: birdState.phase,
-            speed: birdState.speed,
-            vy: birdState.vy,
-            bankDeg: birdState.bankDeg,
-            boostBlend: birdState.boostBlend,
-            flapPhase: birdState.flapPhase,
-            flapAmp: birdState.flapAmp,
-            diveTuck: birdState.diveTuck,
-            spreadBrake: birdState.spreadBrake,
-            thermalLift: birdState.thermalLift,
-            cloudVeil: birdCloudVeil,
-          }
-        : undefined,
-      airliner: airlinerState
-        ? {
-            phase: airlinerState.phase,
-            speed: airlinerState.speed,
-            engineN1: airlinerState.engineN1,
-            bankDeg: airlinerState.bankDeg,
-            spoilers: airlinerState.spoilers,
-            reverser: airlinerState.reverser,
-            cameraMode: airlinerState.cameraMode,
-            stallWarning: airlinerState.stallWarning,
-            gearWarning: airlinerState.gearWarning,
-            cloudVeil: birdCloudVeil,
-          }
-        : undefined,
-    });
+
+    // Derive camera right vector zero-GC (scene.matrixWorldAutoUpdate is false).
+    audioCamFwd.subVectors(lastTarget, camera.position);
+    if (audioCamFwd.lengthSq() < 1e-6) audioCamFwd.set(0, 0, -1);
+    else audioCamFwd.normalize();
+    audioCamRight.crossVectors(audioCamFwd, camera.up);
+    if (audioCamRight.lengthSq() < 1e-6) audioCamRight.set(1, 0, 0);
+    else audioCamRight.normalize();
+
+    // Refresh CPU-side building occlusion descriptor without heap allocation.
+    const builtTex = env.uBuilt.value as THREE.DataTexture | null;
+    const builtImg = builtTex?.image as { data?: Uint8Array; width?: number; height?: number } | undefined;
+    let builtSrc: BuiltOcclusionSource | null = null;
+    if (builtImg?.data && builtImg.width && builtImg.height) {
+      const pixels = builtImg.width * builtImg.height;
+      audioBuiltSource.data = builtImg.data;
+      audioBuiltSource.width = builtImg.width;
+      audioBuiltSource.height = builtImg.height;
+      audioBuiltSource.stride = pixels > 0 ? Math.max(1, Math.round(builtImg.data.length / pixels)) : 1;
+      const bb = env.uBuiltBox.value;
+      audioBuiltCoreBox[0] = bb.x;
+      audioBuiltCoreBox[1] = bb.y;
+      audioBuiltCoreBox[2] = bb.z;
+      audioBuiltCoreBox[3] = bb.w;
+      const rb = env.uRegionBuiltBox.value;
+      audioBuiltRegionBox[0] = rb.x;
+      audioBuiltRegionBox[1] = rb.y;
+      audioBuiltRegionBox[2] = rb.z;
+      audioBuiltRegionBox[3] = rb.w;
+      audioBuiltSource.regionActive = env.uRegionBuiltTexel.value > 0;
+      builtSrc = audioBuiltSource;
+    }
+
+    let activeRiderHint: RiderTrainHint | null = null;
+    let activeRiderEnv: { routeId: string; speedMps: number; inTunnel: boolean } | null = null;
+    if (rideCtrl?.active && rideSession?.route.kind === 'rail' && latestRideSnap && rideSession.lengthM > 0) {
+      const speedMps = latestRideSnap.paused ? 0 : latestRideSnap.speedKmh / 3.6;
+      audioRiderHint.routeId = latestRideSnap.route.id;
+      audioRiderHint.alongDist = latestRideSnap.progress * rideSession.lengthM;
+      audioRiderHint.speedMps = speedMps;
+      audioRiderHint.inTunnel = latestRideSnap.inTunnel;
+      activeRiderHint = audioRiderHint;
+      audioRiderEnv.routeId = latestRideSnap.route.id;
+      audioRiderEnv.speedMps = speedMps;
+      audioRiderEnv.inTunnel = latestRideSnap.inTunnel;
+      activeRiderEnv = audioRiderEnv;
+    }
+
+    const motionFrozen = Boolean(opts.reducedMotion) && dt === 0;
+    if (gradeCrossings && !motionFrozen) {
+      evaluateNearestActiveCrossing(
+        gradeCrossings,
+        railFleet,
+        camera.position.x,
+        camera.position.y,
+        camera.position.z,
+        audioCamRight.x,
+        audioCamRight.y,
+        audioCamRight.z,
+        crossingEval,
+        activeRiderHint,
+      );
+    }
+
+    audioEnvSources.camX = camera.position.x;
+    audioEnvSources.camY = camera.position.y;
+    audioEnvSources.camZ = camera.position.z;
+    audioEnvSources.rx = audioCamRight.x;
+    audioEnvSources.ry = audioCamRight.y;
+    audioEnvSources.rz = audioCamRight.z;
+    audioEnvSources.groundY = audioGround;
+    audioEnvSources.aglM = audioAgl;
+    audioEnvSources.builtSource = builtSrc;
+    audioEnvSources.sampleWoodland = audioWoodlandSampler;
+    audioEnvSources.isWater = audioWaterTester;
+    audioEnvSources.trafficProbe = motionFrozen ? null : trafficAudioProbe;
+    audioEnvSources.trainFleet = motionFrozen ? null : railFleet;
+    audioEnvSources.crossingResult = !motionFrozen && gradeCrossings ? crossingEval : null;
+    audioEnvSources.riderTrain = motionFrozen ? null : activeRiderEnv;
+    updateAudioEnvContext(audioEnvSources, audioEnvCtx);
+
+    audioSeasonsArg.spring = env.uSpring.value;
+    audioSeasonsArg.summer = env.uSummer.value;
+    audioSeasonsArg.autumn = env.uAutumn.value;
+    audioSeasonsArg.winter = env.uSnow.value;
+
+    audioCarPassArg.strength = audioEnvCtx.carPassStrength;
+    audioCarPassArg.pan = audioEnvCtx.carPassPan;
+    audioCarPassArg.speedMps = audioEnvCtx.carPassSpeed;
+    audioCarPassArg.isBus = audioEnvCtx.carIsBus;
+
+    audioTrainArg.presence = audioEnvCtx.trainPresence;
+    audioTrainArg.distM = audioEnvCtx.trainDistM;
+    audioTrainArg.speedMps = audioEnvCtx.trainSpeedMps;
+    audioTrainArg.pan = audioEnvCtx.trainPan;
+    audioTrainArg.kind = audioEnvCtx.trainKind;
+    audioTrainArg.elevated = audioEnvCtx.trainElevated;
+    // hero-audio-context emits +radialVel approaching; hero-audio Doppler expects d(dist)/dt (< 0 approaching).
+    audioTrainArg.radialVel = -audioEnvCtx.trainRadialVel;
+
+    audioCrossingArg.active = audioEnvCtx.crossingActive;
+    audioCrossingArg.intensity = audioEnvCtx.crossingIntensity;
+    audioCrossingArg.distM = audioEnvCtx.crossingDistM;
+    audioCrossingArg.pan = audioEnvCtx.crossingPan;
+    audioCrossingArg.isTram = audioEnvCtx.crossingIsTram;
+
+    audioFrameArg.dt = inputDt;
+    audioFrameArg.aglM = audioAgl;
+    audioFrameArg.nightFactor = env.uCity.value;
+    audioFrameArg.rainIntensity = currentAtmo.rainIntensity;
+    audioFrameArg.snowIntensity = currentAtmo.snowIntensity;
+    audioFrameArg.stormFlash = currentStormFlash;
+    audioFrameArg.urbanFactor = audioEnvCtx.urbanFactor;
+    audioFrameArg.forestFactor = audioEnvCtx.forestFactor;
+    audioFrameArg.mountainFactor = audioEnvCtx.mountainFactor;
+    audioFrameArg.waterFactor = audioEnvCtx.waterFactor;
+    audioFrameArg.roadProximity = audioEnvCtx.roadProximity;
+    audioFrameArg.sunAltDeg = lastSunAltDeg;
+    audioFrameArg.clockHour = env.uClock.value;
+    audioFrameArg.flying = birdFlying;
+    audioFrameArg.vehicle = flightVehicle;
+    if (birdState) {
+      audioEagleArg.phase = birdState.phase;
+      audioEagleArg.speed = birdState.speed;
+      audioEagleArg.vy = birdState.vy;
+      audioEagleArg.bankDeg = birdState.bankDeg;
+      audioEagleArg.boostBlend = birdState.boostBlend;
+      audioEagleArg.flapPhase = birdState.flapPhase;
+      audioEagleArg.flapAmp = birdState.flapAmp;
+      audioEagleArg.diveTuck = birdState.diveTuck;
+      audioEagleArg.spreadBrake = birdState.spreadBrake;
+      audioEagleArg.thermalLift = birdState.thermalLift;
+      audioEagleArg.cloudVeil = birdCloudVeil;
+      audioFrameArg.eagle = audioEagleArg;
+    } else {
+      audioFrameArg.eagle = undefined;
+    }
+    if (airlinerState) {
+      audioAirlinerArg.phase = airlinerState.phase;
+      audioAirlinerArg.speed = airlinerState.speed;
+      audioAirlinerArg.engineN1 = airlinerState.engineN1;
+      audioAirlinerArg.bankDeg = airlinerState.bankDeg;
+      audioAirlinerArg.spoilers = airlinerState.spoilers;
+      audioAirlinerArg.reverser = airlinerState.reverser;
+      audioAirlinerArg.cameraMode = airlinerState.cameraMode;
+      audioAirlinerArg.stallWarning = airlinerState.stallWarning;
+      audioAirlinerArg.gearWarning = airlinerState.gearWarning;
+      audioAirlinerArg.cloudVeil = birdCloudVeil;
+      audioFrameArg.airliner = audioAirlinerArg;
+    } else {
+      audioFrameArg.airliner = undefined;
+    }
+    heroAudio.update(audioFrameArg);
   }
 
   const forward = new THREE.Vector3();
@@ -5842,10 +6121,11 @@ export function createHero(
     flyTo: (target) => flyTo(target),
     setSeason(value){season=value;},
     setQualityPreset(nextPreset) {
-      const state = adaptiveQuality.setPreset(nextPreset);
+      adaptiveQuality.setPreset(nextPreset);
       applyQualityTier(true);
-      if (state.dprChanged && Math.abs(state.pixelRatio - pixelRatio) > 0.01) {
-        pendingPixelRatio = state.pixelRatio;
+      const targetRatio = adaptiveQuality.pixelRatio;
+      if (Math.abs(targetRatio - pixelRatio) > 0.01) {
+        pendingPixelRatio = targetRatio;
       }
       mustPaint = true;
     },
