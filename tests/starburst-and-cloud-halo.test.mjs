@@ -34,8 +34,10 @@ test('starburst tier config scales cleanly across quality tiers 0..4', () => {
   assert.equal(t3.passes, 3);
   assert.equal(t4.axes, STARBURST_AXES_8);
   assert.equal(t4.passes, 3);
-  assert.ok(t0.maxWidth < t1.maxWidth && t1.maxWidth < t2.maxWidth && t2.maxWidth < t3.maxWidth);
-  assert.ok(t0.scale < t1.scale && t1.scale < t2.scale && t2.scale < t3.scale);
+  assert.equal(t4.maxWidth, 1120);
+  assert.equal(t4.scale, 0.68);
+  assert.ok(t0.maxWidth < t1.maxWidth && t1.maxWidth < t2.maxWidth && t2.maxWidth < t3.maxWidth && t3.maxWidth < t4.maxWidth);
+  assert.ok(t0.scale < t1.scale && t1.scale < t2.scale && t2.scale < t3.scale && t3.scale < t4.scale);
 });
 
 test('projectSunScreenUv maps sun in front, off-screen fade, and behind camera accurately', () => {
@@ -115,6 +117,7 @@ test('createStarburst exposes extractPass, compositePass, 6 warmup meshes with u
   sb.setDepthTexture(null);
   sb.setQualityTier(0);
   sb.setQualityTier(3);
+  sb.setQualityTier(4);
   sb.setEnabled(false);
   sb.setEnabled(true);
   sb.restored();

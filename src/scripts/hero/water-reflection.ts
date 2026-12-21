@@ -57,6 +57,7 @@ export interface PlanarReflectionPolicyInput {
   birdFlying?: boolean;
   cameraFlight?: boolean;
   hasSite: boolean;
+  allowLiteOverride?: boolean;
 }
 
 /** Disable the costly second-scene planar reflection pass during bird flight or camera flights; fall back to procedural sky/shore reflection. */
@@ -66,8 +67,9 @@ export function shouldRenderPlanarReflection({
   birdFlying = false,
   cameraFlight = false,
   hasSite,
+  allowLiteOverride = false,
 }: PlanarReflectionPolicyInput): boolean {
-  return enabled && quality >= 0.75 && !birdFlying && !cameraFlight && hasSite;
+  return enabled && (quality >= 0.75 || allowLiteOverride) && !birdFlying && !cameraFlight && hasSite;
 }
 
 /** Fast frustum AABB test so nearby off-screen water bodies (e.g. Kamo River behind camera) skip the 2nd scene render. */
@@ -205,6 +207,7 @@ export function createWaterReflection(
   let runtimeScale = 0.5;
   let runtimeMaxWidth = 960;
   let budgetEnabled = true;
+  let liteOverride = false;
   let planarStale = false;
   let fadeIn = false;
 
@@ -232,10 +235,11 @@ export function createWaterReflection(
     unregisterWater(obj: THREE.Object3D | null | undefined) {
       if (obj) waterObjects.delete(obj);
     },
-    setBudget(scale: number, maxWidth = 960) {
+    setBudget(scale: number, maxWidth = 960, allowLiteOverride = false) {
       const hasScale = Number.isFinite(scale) && scale > 0;
       const hasWidth = Number.isFinite(maxWidth) && maxWidth > 0;
       budgetEnabled = hasScale && hasWidth;
+      liteOverride = Boolean(allowLiteOverride);
       if (hasScale) runtimeScale = Math.max(0.25, Math.min(0.85, scale));
       if (hasWidth) runtimeMaxWidth = Math.max(320, Math.min(1600, Math.round(maxWidth)));
     },
@@ -282,12 +286,13 @@ export function createWaterReflection(
 
       const deferOpening = openingDeferFrames > 0 && frameCount <= openingDeferFrames;
       const planarEnabled = enabled && budgetEnabled;
-      if (deferOpening || !shouldRenderPlanarReflection({ enabled: planarEnabled, quality, birdFlying, hasSite: siteVisible })) {
+      const qualityBlocked = quality < 0.75 && !liteOverride;
+      if (deferOpening || !shouldRenderPlanarReflection({ enabled: planarEnabled, quality, birdFlying, hasSite: siteVisible, allowLiteOverride: liteOverride })) {
         planarStale = true;
-        if (deferOpening || birdFlying || !planarEnabled) fadeIn = true;
+        if (deferOpening || birdFlying || !planarEnabled || qualityBlocked) fadeIn = true;
         // Cross-fade smoothly into procedural environment/sky reflection when visible water loses planar budget;
         // when opening reflection is deferred or the site is out of frustum, drop mix/texture immediately.
-        if (!deferOpening && target && siteVisible && (birdFlying || !planarEnabled) && env.uPlanarMix.value > 0.01) {
+        if (!deferOpening && target && siteVisible && (birdFlying || !planarEnabled || qualityBlocked) && env.uPlanarMix.value > 0.01) {
           env.uPlanarMix.value = Math.max(0, env.uPlanarMix.value - 0.12);
           if (env.uPlanarMix.value <= 0.01) {
             env.uPlanarMix.value = 0;

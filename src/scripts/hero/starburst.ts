@@ -25,7 +25,8 @@ export function starburstTierConfig(tier: number) {
   if (tier <= 0) return { axes: STARBURST_AXES_6, passes: 3, maxWidth: 540, scale: 0.44 };
   if (tier === 1) return { axes: STARBURST_AXES_6, passes: 3, maxWidth: 680, scale: 0.50 };
   if (tier === 2) return { axes: STARBURST_AXES_8, passes: 3, maxWidth: 840, scale: 0.56 };
-  return { axes: STARBURST_AXES_8, passes: 3, maxWidth: 960, scale: 0.62 };
+  if (tier === 3) return { axes: STARBURST_AXES_8, passes: 3, maxWidth: 960, scale: 0.62 };
+  return { axes: STARBURST_AXES_8, passes: 3, maxWidth: 1120, scale: 0.68 };
 }
 
 /** Project sun direction into screen UV `[0..1]` (allows slight off-screen margin for incoming rays). */

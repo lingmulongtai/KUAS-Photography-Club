@@ -1,12 +1,35 @@
 export type QualityTier = 0 | 1 | 2 | 3 | 4;
-export type QualityPreset = 'auto' | 'light' | 'standard' | 'high';
+export type QualityPreset = 'auto' | 'lowest' | 'low' | 'medium' | 'high' | 'ultra';
+export const QUALITY_PRESETS: readonly QualityPreset[] = [
+  'auto',
+  'lowest',
+  'low',
+  'medium',
+  'high',
+  'ultra',
+] as const;
 
 export const QUALITY_PRESET_KEY = 'kuas-hero-quality-v1';
 export const SUSTAINED_TIER0_KEY = 'kuas-hero-sustained-tier0-v1';
 export const SUSTAINED_TIER0_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function parseQualityPreset(value: unknown): QualityPreset {
-  return value === 'light' || value === 'standard' || value === 'high' ? value : 'auto';
+  if (typeof value !== 'string') return 'auto';
+  const normalized = value.trim().toLowerCase();
+  switch (normalized) {
+    case 'lowest':
+    case 'low':
+    case 'medium':
+    case 'high':
+    case 'ultra':
+      return normalized;
+    case 'light':
+      return 'lowest';
+    case 'standard':
+      return 'medium';
+    default:
+      return 'auto';
+  }
 }
 
 export function readSustainedTier0(
@@ -69,6 +92,8 @@ export interface RegionalQualityBudget {
 
 export interface EffectBudget {
   tier: QualityTier;
+  /** Enable optical starburst (光芒) post-processing pass. */
+  starburst: boolean;
   /** Enable volumetric crepuscular sun rays. */
   sunRays: boolean;
   /** Maximum offscreen render scale for volumetric sun rays (0 when disabled). */
@@ -186,101 +211,106 @@ const BUDGETS: readonly RegionalQualityBudget[] = [
 const EFFECT_BUDGETS: readonly EffectBudget[] = [
   {
     tier: 0,
+    starburst: false,
     sunRays: false,
     sunRaysScale: 0,
-    cloudSteps: 20,
-    cloudScale: 0.42,
-    cloudMaxPixels: 640_000,
-    cloudHistoryMaxPixels: 900_000,
+    cloudSteps: 18,
+    cloudScale: 0.38,
+    cloudMaxPixels: 480_000,
+    cloudHistoryMaxPixels: 720_000,
     waterReflection: false,
     waterReflectionScale: 0,
     waterReflectionMaxWidth: 0,
     shadowSize: 1024,
     msaaSamples: 0,
-    bloomMaxWidth: 640,
+    bloomMaxWidth: 512,
     carsHz: 15,
-    carsFraction: 0.28,
+    carsFraction: 0.25,
     forestCacheBytes: 6_000_000,
     terrainCacheLimit: 1,
-    maxRenderPixels: 3_600_000,
+    maxRenderPixels: 2_400_000,
   },
   {
     tier: 1,
+    starburst: true,
     sunRays: true,
-    sunRaysScale: 0.36,
-    cloudSteps: 28,
-    cloudScale: 0.5,
-    cloudMaxPixels: 1_000_000,
-    cloudHistoryMaxPixels: 1_500_000,
+    sunRaysScale: 0.34,
+    cloudSteps: 26,
+    cloudScale: 0.48,
+    cloudMaxPixels: 780_000,
+    cloudHistoryMaxPixels: 1_250_000,
     waterReflection: true,
-    waterReflectionScale: 0.35,
-    waterReflectionMaxWidth: 640,
+    waterReflectionScale: 0.32,
+    waterReflectionMaxWidth: 512,
     shadowSize: 2048,
     msaaSamples: 2,
-    bloomMaxWidth: 960,
-    carsHz: 30,
-    carsFraction: 0.55,
+    bloomMaxWidth: 768,
+    carsHz: 20,
+    carsFraction: 0.50,
     forestCacheBytes: 10_000_000,
     terrainCacheLimit: 2,
-    maxRenderPixels: 6_220_800,
+    maxRenderPixels: 3_600_000,
   },
   {
     tier: 2,
+    starburst: true,
     sunRays: true,
-    sunRaysScale: 0.45,
-    cloudSteps: 38,
-    cloudScale: 0.625,
-    cloudMaxPixels: 1_000_000,
-    cloudHistoryMaxPixels: 2_140_000,
+    sunRaysScale: 0.44,
+    cloudSteps: 36,
+    cloudScale: 0.58,
+    cloudMaxPixels: 1_050_000,
+    cloudHistoryMaxPixels: 1_750_000,
     waterReflection: true,
-    waterReflectionScale: 0.5,
-    waterReflectionMaxWidth: 960,
+    waterReflectionScale: 0.42,
+    waterReflectionMaxWidth: 768,
     shadowSize: 3072,
     msaaSamples: 4,
-    bloomMaxWidth: 1280,
+    bloomMaxWidth: 1024,
     carsHz: 30,
-    carsFraction: 1,
+    carsFraction: 0.75,
     forestCacheBytes: 16_000_000,
-    terrainCacheLimit: 3,
-    maxRenderPixels: 6_220_800,
+    terrainCacheLimit: 2,
+    maxRenderPixels: 5_000_000,
   },
   {
     tier: 3,
+    starburst: true,
     sunRays: true,
-    sunRaysScale: 0.5,
+    sunRaysScale: 0.52,
     cloudSteps: 44,
-    cloudScale: 0.625,
-    cloudMaxPixels: 1_000_000,
+    cloudScale: 0.72,
+    cloudMaxPixels: 1_500_000,
     cloudHistoryMaxPixels: 2_140_000,
     waterReflection: true,
-    waterReflectionScale: 0.5,
+    waterReflectionScale: 0.52,
     waterReflectionMaxWidth: 960,
     shadowSize: 4096,
     msaaSamples: 4,
     bloomMaxWidth: 1280,
     carsHz: 30,
-    carsFraction: 1,
-    forestCacheBytes: 22_000_000,
+    carsFraction: 1.0,
+    forestCacheBytes: 24_000_000,
     terrainCacheLimit: 3,
     maxRenderPixels: 6_220_800,
   },
   {
     tier: 4,
+    starburst: true,
     sunRays: true,
-    sunRaysScale: 0.625,
+    sunRaysScale: 0.65,
     cloudSteps: 56,
     cloudScale: 1.0,
     cloudMaxPixels: 2_600_000,
     cloudHistoryMaxPixels: 3_600_000,
     waterReflection: true,
-    waterReflectionScale: 0.65,
+    waterReflectionScale: 0.68,
     waterReflectionMaxWidth: 1280,
     shadowSize: 6144,
     msaaSamples: 8,
     bloomMaxWidth: 1600,
     carsHz: 30,
-    carsFraction: 1,
-    forestCacheBytes: 32_000_000,
+    carsFraction: 1.0,
+    forestCacheBytes: 36_000_000,
     terrainCacheLimit: 4,
     maxRenderPixels: 9_600_000,
   },
@@ -339,7 +369,7 @@ export interface HeroQualityInput {
  * Pick initial Hero rendering quality scale (lite data path when < 0.75).
  * Lower-end phones (RAM <= 4 GB, cores <= 6, weak mobile GPU, or prior sustained tier-0 drop)
  * take the lite data path, while high-end phones (8 GB, 8+ cores) keep 0.85 full mobile quality.
- * Explicit user presets (`light` / `standard` / `high`) override automatic classification.
+ * Explicit user presets (`lowest` / `low` / `medium` / `high` / `ultra`) override automatic classification.
  */
 export function detectHeroQuality({
   coarse,
@@ -353,15 +383,17 @@ export function detectHeroQuality({
   const software = SOFTWARE_RENDERER.test(renderer);
   if (software) return 0.58;
 
+  const constrained = (memoryGb !== undefined && memoryGb <= 2) || cores <= 2;
   const normalizedPreset = parseQualityPreset(preset);
-  if (normalizedPreset === 'light') return 0.58;
+  if (normalizedPreset === 'lowest') return 0.58;
+  if (normalizedPreset === 'low') return constrained ? 0.58 : 0.68;
+  if (normalizedPreset === 'medium') return constrained ? 0.58 : 0.85;
   if (normalizedPreset === 'high') return coarse || width < 900 ? 0.85 : 1.0;
-  if (normalizedPreset === 'standard') {
-    if ((memoryGb !== undefined && memoryGb <= 2) || cores <= 2) return 0.58;
-    return 0.85;
+  if (normalizedPreset === 'ultra') {
+    return coarse && width < 900 ? ((memoryGb === undefined || memoryGb >= 8) ? 1.0 : 0.85) : 1.0;
   }
 
-  if ((memoryGb !== undefined && memoryGb <= 2) || cores <= 2) {
+  if (constrained) {
     return 0.58;
   }
   if (sustainedTier0) {
@@ -424,24 +456,21 @@ export function resolvePresetRange(
   renderer = '',
 ): PresetRange {
   const software = SOFTWARE_RENDERER.test(renderer);
-  switch (preset) {
-    case 'light':
-      return { initial: 0, max: 0, dprCap: 1.25, preferUltra: false };
-    case 'standard':
-      return {
-        initial: Math.min(2, base.initial) as QualityTier,
-        max: Math.min(2, base.max) as QualityTier,
-        dprCap: 1.5,
-        preferUltra: false,
-      };
+  switch (parseQualityPreset(preset)) {
+    case 'lowest':
+      return { initial: 0, max: 0, dprCap: 1.0, preferUltra: false };
+    case 'low':
+      if (software) return { initial: 0, max: 1, dprCap: 1.0, preferUltra: false };
+      return { initial: 1, max: 1, dprCap: 1.25, preferUltra: false };
+    case 'medium':
+      if (software) return { initial: 0, max: 1, dprCap: 1.25, preferUltra: false };
+      return { initial: 2, max: 2, dprCap: 1.5, preferUltra: false };
     case 'high':
       if (software) return { initial: 0, max: 1, dprCap: 1.25, preferUltra: false };
-      return {
-        initial: Math.max(base.initial, base.max >= 3 ? 3 : 2) as QualityTier,
-        max: 4,
-        dprCap: null,
-        preferUltra: true,
-      };
+      return { initial: 3, max: 3, dprCap: 2.0, preferUltra: false };
+    case 'ultra':
+      if (software) return { initial: 0, max: 1, dprCap: 1.25, preferUltra: false };
+      return { initial: 4, max: 4, dprCap: null, preferUltra: true };
     case 'auto':
     default:
       return { initial: base.initial, max: base.max, dprCap: null, preferUltra: false };
@@ -543,6 +572,7 @@ export function createAdaptiveQuality(
       if (normalized === preset) return snapshot();
       const prevTier = tier;
       const prevDpr = pixelRatio;
+      const prevRange = range;
       preset = normalized;
       range = resolvePresetRange(baseRange, preset, renderer);
       slowSeconds = 0;
@@ -553,30 +583,33 @@ export function createAdaptiveQuality(
       ultraOverloadSeconds = 0;
       tier0Seconds = 0;
       const prevSustained = sustainedTier0;
-      if (preset === 'high' || preset === 'standard') sustainedTier0 = false;
+      if (preset === 'low' || preset === 'medium' || preset === 'high' || preset === 'ultra') {
+        sustainedTier0 = false;
+      }
       lastChangeAt = -Infinity;
       lastDprChangeAt = -Infinity;
       promoteCooldown = 6;
       dprDowngradeCooldown = 10;
       dprPromoteCooldown = 16;
-      if (preset === 'light') {
-        tier = 0;
-      } else if (preset === 'standard') {
-        tier = Math.min(tier, range.max) as QualityTier;
-      } else if (preset === 'high') {
-        tier = Math.max(tier, range.initial) as QualityTier;
+      if (preset !== 'auto') {
+        tier = range.initial;
       } else {
-        tier = Math.max(0, Math.min(range.max, tier)) as QualityTier;
+        const restored = prevRange.max < range.initial ? Math.max(tier, range.initial) : tier;
+        tier = Math.max(0, Math.min(range.max, restored)) as QualityTier;
       }
       const prevMax = maxDpr;
       maxDpr = computeMaxDpr(baseMaxDpr, range.dprCap);
       const floor = activeMinDpr();
-      if (pixelRatio > maxDpr) {
-        pixelRatio = maxDpr;
-      } else if (preset === 'high' || Math.abs(pixelRatio - prevMax) < 1e-3) {
-        pixelRatio = maxDpr;
+      if (preset !== 'auto') {
+        pixelRatio = Math.max(floor, maxDpr);
+      } else {
+        if (pixelRatio > maxDpr) {
+          pixelRatio = maxDpr;
+        } else if (Math.abs(pixelRatio - prevMax) < 1e-3) {
+          pixelRatio = maxDpr;
+        }
+        if (pixelRatio < floor) pixelRatio = floor;
       }
-      if (pixelRatio < floor) pixelRatio = floor;
       return snapshot(tier !== prevTier, Math.abs(pixelRatio - prevDpr) > 1e-3, sustainedTier0 !== prevSustained);
     },
     setMaxDpr(nextMax: number) {
@@ -631,12 +664,17 @@ export function createAdaptiveQuality(
 
       const validGpuMs = gpuMs !== null && Number.isFinite(gpuMs) && gpuMs > 0 ? gpuMs : null;
 
-      // Step down fast from Ultra (tier 4) as soon as GPU frame time or pacing loses headroom.
+      // Step down from Ultra (tier 4) when GPU frame time or pacing loses headroom;
+      // relax thresholds when the user explicitly selected Ultra while preserving FPS-collapse protection.
       if (tier === 4) {
-        const ultraHeavy = (validGpuMs !== null && validGpuMs > 17.5) || emaMs > 23.5;
+        const explicitUltra = preset === 'ultra';
+        const gpuLimit = explicitUltra ? 28.0 : 17.5;
+        const emaLimit = explicitUltra ? 34.0 : 23.5;
+        const holdSeconds = explicitUltra ? 2.4 : 1.2;
+        const ultraHeavy = (validGpuMs !== null && validGpuMs > gpuLimit) || emaMs > emaLimit;
         if (ultraHeavy) {
           ultraOverloadSeconds += dt;
-          if (ultraOverloadSeconds >= 1.2) {
+          if (ultraOverloadSeconds >= holdSeconds) {
             ultraOverloadSeconds = 0;
             ultraHeadroomSeconds = 0;
             slowSeconds = 0;
@@ -644,7 +682,7 @@ export function createAdaptiveQuality(
             lastChangeAt = nowSec;
             promoteCooldown = Math.min(18, promoteCooldown * 1.5);
             tier = 3;
-            return snapshot(true, false);
+            return snapshot(true, false, sustainedChanged);
           }
         } else {
           ultraOverloadSeconds = Math.max(0, ultraOverloadSeconds - dt * 1.5);
@@ -701,22 +739,23 @@ export function createAdaptiveQuality(
           slowSeconds = 0;
           lastChangeAt = nowSec;
           tier = 4;
-          return snapshot(true, false);
+          return snapshot(true, false, sustainedChanged);
         }
       } else {
         ultraHeadroomSeconds = 0;
       }
 
       // Downgrade draw-distance tier first when FPS stays below target; react faster under severe (<20 fps) stall.
+      // Tier 4 uses its dedicated overload gate above so explicit Ultra honors its relaxed 28/34 ms / 2.4 s window.
       const downgradeCooldown = emaMs > 50 ? 2.2 : 4.5;
-      if (tier > 0 && slowSeconds >= 2.2 && nowSec - lastChangeAt >= downgradeCooldown) {
+      if (tier > 0 && tier < 4 && slowSeconds >= 2.2 && nowSec - lastChangeAt >= downgradeCooldown) {
         slowSeconds = 0;
         fastSeconds = 0;
         dprSlowSeconds = 0;
         lastChangeAt = nowSec;
         promoteCooldown = Math.min(14, promoteCooldown * 1.4);
         tier = (tier - 1) as QualityTier;
-        return snapshot(true, false);
+        return snapshot(true, false, sustainedChanged);
       }
 
       // Only resize framebuffers (DPR step-down) at tier 0 after a sustained deficit and dedicated hysteresis cooldown.

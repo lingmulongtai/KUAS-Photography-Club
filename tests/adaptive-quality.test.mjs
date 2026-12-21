@@ -72,11 +72,26 @@ test('detectHeroQuality routes lower-end phones to lite (<0.75), keeps flagship 
   assert.equal(detectHeroQuality({ coarse: false, cores: 4, memoryGb: 8, width: 1440 }), 0.85);
   assert.equal(detectHeroQuality({ coarse: false, cores: 8, memoryGb: 8, width: 1440 }), 1.0);
 
-  // Explicit user presets override automatic classification.
-  assert.equal(detectHeroQuality({ coarse: false, cores: 16, memoryGb: 16, width: 1440, preset: 'light' }), 0.58);
+  // Explicit user presets (plus legacy aliases) override automatic classification cleanly.
+  assert.equal(detectHeroQuality({ coarse: false, cores: 16, memoryGb: 16, width: 1440, preset: 'lowest' }), 0.58);
+  assert.equal(detectHeroQuality({ coarse: false, cores: 16, memoryGb: 16, width: 1440, preset: 'low' }), 0.68);
+  assert.equal(detectHeroQuality({ coarse: false, cores: 2, memoryGb: 8, width: 1440, preset: 'low' }), 0.58);
+  assert.equal(detectHeroQuality({ coarse: true, cores: 4, memoryGb: 2, width: 390, preset: 'low' }), 0.58);
+  assert.equal(detectHeroQuality({ coarse: true, cores: 4, memoryGb: 4, width: 390, preset: 'medium' }), 0.85);
+  assert.equal(detectHeroQuality({ coarse: true, cores: 2, memoryGb: 4, width: 390, preset: 'medium' }), 0.58);
   assert.equal(detectHeroQuality({ coarse: true, cores: 4, memoryGb: 4, width: 390, preset: 'high' }), 0.85);
-  assert.equal(detectHeroQuality({ coarse: true, cores: 4, memoryGb: 4, width: 390, preset: 'standard' }), 0.85);
+  assert.equal(detectHeroQuality({ coarse: false, cores: 8, memoryGb: 8, width: 800, preset: 'high' }), 0.85);
+  assert.equal(detectHeroQuality({ coarse: false, cores: 8, memoryGb: 8, width: 1440, preset: 'high' }), 1.0);
   assert.equal(detectHeroQuality({ coarse: true, cores: 8, memoryGb: 8, width: 390, sustainedTier0: true, preset: 'high' }), 0.85);
+  assert.equal(detectHeroQuality({ coarse: false, cores: 8, memoryGb: 8, width: 1440, preset: 'ultra' }), 1.0);
+  assert.equal(detectHeroQuality({ coarse: true, cores: 8, memoryGb: 8, width: 390, preset: 'ultra' }), 1.0);
+  assert.equal(detectHeroQuality({ coarse: true, cores: 8, memoryGb: undefined, width: 390, preset: 'ultra' }), 1.0);
+  assert.equal(detectHeroQuality({ coarse: true, cores: 4, memoryGb: 4, width: 390, preset: 'ultra' }), 0.85);
+  assert.equal(detectHeroQuality({ coarse: true, cores: 4, memoryGb: 4, width: 1024, preset: 'ultra' }), 1.0);
+  assert.equal(detectHeroQuality({ coarse: false, cores: 16, memoryGb: 16, width: 1440, renderer: 'SwiftShader', preset: 'ultra' }), 0.58);
+  // Legacy aliases map cleanly via parseQualityPreset.
+  assert.equal(detectHeroQuality({ coarse: false, cores: 16, memoryGb: 16, width: 1440, preset: 'light' }), 0.58);
+  assert.equal(detectHeroQuality({ coarse: true, cores: 4, memoryGb: 4, width: 390, preset: 'standard' }), 0.85);
 
   // Weak mobile GPU classifier covers entry GPUs without penalizing flagships.
   assert.equal(isWeakMobileGpu('Adreno (TM) 619'), true);
@@ -271,4 +286,23 @@ test('sustained tier-0 runtime fallback flags high-end phones after >= 10 s unde
   assert.equal(readSustainedTier0(storage, t0 + SUSTAINED_TIER0_TTL_MS + 1), false, 'expired hint is ignored');
   writeSustainedTier0(storage, false, t0);
   assert.equal(readSustainedTier0(storage, t0 + 1000), false);
+});
+
+test('lowest -> ultra preset switch + setMaxDpr raises pixelRatio to the new tier budget', () => {
+  const aq = createAdaptiveQuality(
+    { cores: 12, memoryGb: 16, coarse: false, width: 1440, quality: 1, renderer: 'NVIDIA GeForce RTX 4070' },
+    2.0,
+    'lowest',
+  );
+  // Simulate tier-0 maxRenderPixels clamping baseMaxDpr to 1.05
+  aq.setMaxDpr(1.05);
+  assert.equal(aq.tier, 0);
+  assert.equal(aq.pixelRatio, 1.0);
+
+  // Switch to ultra, then lift baseMaxDpr to tier-4's 2.0 cap (same order as scene.ts setQualityPreset)
+  aq.setPreset('ultra');
+  assert.equal(aq.tier, 4);
+  const upgraded = aq.setMaxDpr(2.0);
+  assert.equal(upgraded, 2.0);
+  assert.equal(aq.pixelRatio, 2.0, 'pixelRatio must reach 2.0 after setPreset(ultra) + setMaxDpr(2.0)');
 });
