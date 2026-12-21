@@ -24,8 +24,14 @@ import {
   tileToLocalBounds,
   tileYToLat,
 } from '../src/scripts/hero/nationwide-dem-math.ts';
-import { createEnv } from '../src/scripts/hero/env.ts';
-import { createNationwideGround } from '../src/scripts/hero/nationwide-ground.ts';
+import { ENV_GLSL, computeSnowLatitudeParams, createEnv } from '../src/scripts/hero/env.ts';
+import { buildSnow } from '../src/scripts/hero/season-effects.ts';
+import { SHADOW_LAYER } from '../src/scripts/hero/shadow.ts';
+import { AIRPORTS_CATALOG, isKansaiAirport } from '../src/scripts/hero/airports-data.ts';
+import {
+  createNationwideGround,
+  isInNationwideAirportExclusion,
+} from '../src/scripts/hero/nationwide-ground.ts';
 
 /** Encode an elevation in metres (or NaN for NODATA) into GSI DEM PNG RGB bytes. */
 function encodeGsiDemRgb(meters) {
@@ -436,21 +442,23 @@ test('createNationwideGround handles quadtree parent hiding, hierarchical ground
     assert.ok(Math.abs((ground.groundAt(fuji.x, fuji.z) ?? 0) - 830) < 0.1);
     assert.equal(ground.sampleWater(fuji.x, fuji.z), 0.5, 'elevated lake mask reports 0.5');
 
-    // Deliver all 16 z14 children of fujiZ12 (fetching any missing ones via a wider budget).
+    // Deliver all 16 z14 children of fujiZ12 (fetching any missing ones via a wider budget across the 2-worker pool).
     const t4Budget = { ...nationwideBudgetForTier(4), maxConcurrentIdle: 200, maxUploadsPerFrame: 200 };
     ground.update(fuji.x, 400, fuji.z, 0, -1, { ox: 0, oz: 0, sx: 1, sy: 1 }, t4Budget, false);
-    const childReqs = worker.requests.filter(
-      (r) => r.z === 14 && (r.tx >> 2) === fujiZ12.x && (r.ty >> 2) === fujiZ12.y,
+    const childReqs = spawned.flatMap((w) =>
+      w.requests
+        .filter((r) => r.type === 'tile' && r.z === 14 && (r.tx >> 2) === fujiZ12.x && (r.ty >> 2) === fujiZ12.y)
+        .map((req) => ({ w, req })),
     );
     assert.equal(childReqs.length, 16, 'all 16 z14 children of under-camera z12 tile requested');
 
     // Deliver 15 of 16 children -> parent MUST still be visible!
-    for (let i = 0; i < 15; i++) worker.deliver(childReqs[i], { elev: 3776, maskVal: WATER_MASK_LAND });
+    for (let i = 0; i < 15; i++) childReqs[i].w.deliver(childReqs[i].req, { elev: 3776, maskVal: WATER_MASK_LAND });
     ground.update(fuji.x, 400, fuji.z, 0, -1, { ox: 0, oz: 0, sx: 1, sy: 1 }, t4Budget, false);
     assert.equal(z12Mesh.visible, true, 'parent stays visible with 15/16 children ready');
 
     // Deliver the 16th child -> parent hides cleanly!
-    worker.deliver(childReqs[15], { elev: 3776, maskVal: WATER_MASK_LAND });
+    childReqs[15].w.deliver(childReqs[15].req, { elev: 3776, maskVal: WATER_MASK_LAND });
     ground.update(fuji.x, 400, fuji.z, 0, -1, { ox: 0, oz: 0, sx: 1, sy: 1 }, t4Budget, false);
     assert.equal(z12Mesh.visible, false, 'parent hides once all 16 children are ready');
     assert.ok(Math.abs((ground.groundAt(fuji.x, fuji.z) ?? 0) - 3776) < 0.1, 'groundAt prefers z14 over z12');
@@ -535,16 +543,16 @@ test('createNationwideGround computes exact 16-bit uChildMask for partial and fu
     const budget = { ...nationwideBudgetForTier(4), maxConcurrentIdle: 200, maxUploadsPerFrame: 200 };
 
     ground.update(fuji.x, 400, fuji.z, 0, -1, { ox: 0, oz: 0, sx: 1, sy: 1 }, budget, false);
-    const worker = spawned[0];
+    const allReqs = spawned.flatMap((w) => w.requests.map((req) => ({ w, req })));
     const fujiZ12 = latLonToTile(35.3606, 138.7274, 12);
     const fujiZ10 = { x: fujiZ12.x >> 2, y: fujiZ12.y >> 2 };
 
     // Deliver z10 and z12 parent tiles covering Mt. Fuji first (no z14 children yet).
-    const z10Req = worker.requests.find((r) => r.z === 10 && r.tx === fujiZ10.x && r.ty === fujiZ10.y);
-    const z12Req = worker.requests.find((r) => r.z === 12 && r.tx === fujiZ12.x && r.ty === fujiZ12.y);
-    assert.ok(z10Req && z12Req, 'z10 and z12 tiles under Mt. Fuji requested');
-    worker.deliver(z10Req, { elev: 400 });
-    worker.deliver(z12Req, { elev: 800 });
+    const z10Entry = allReqs.find(({ req }) => req.z === 10 && req.tx === fujiZ10.x && req.ty === fujiZ10.y);
+    const z12Entry = allReqs.find(({ req }) => req.z === 12 && req.tx === fujiZ12.x && req.ty === fujiZ12.y);
+    assert.ok(z10Entry && z12Entry, 'z10 and z12 tiles under Mt. Fuji requested');
+    z10Entry.w.deliver(z10Entry.req, { elev: 400 });
+    z12Entry.w.deliver(z12Entry.req, { elev: 800 });
     ground.update(fuji.x, 400, fuji.z, 0, -1, { ox: 0, oz: 0, sx: 1, sy: 1 }, budget, false);
 
     const z10Mesh = /** @type {any} */ (
@@ -565,8 +573,8 @@ test('createNationwideGround computes exact 16-bit uChildMask for partial and fu
     assert.equal(z10Mesh.material.uniforms.uChildMask.value, expectedZ10Bit);
 
     // Deliver a sparse subset of 4 z14 children: (dx=0,dy=0), (dx=3,dy=1), (dx=1,dy=2), (dx=2,dy=3).
-    const childReqs = worker.requests.filter(
-      (r) => r.z === 14 && (r.tx >> 2) === fujiZ12.x && (r.ty >> 2) === fujiZ12.y,
+    const childReqs = allReqs.filter(
+      ({ req }) => req.z === 14 && (req.tx >> 2) === fujiZ12.x && (req.ty >> 2) === fujiZ12.y,
     );
     assert.equal(childReqs.length, 16);
     const subsetCoords = [
@@ -578,10 +586,10 @@ test('createNationwideGround computes exact 16-bit uChildMask for partial and fu
     let expectedSubsetMask = 0;
     const deliveredIds = new Set();
     for (const [dx, dy] of subsetCoords) {
-      const req = childReqs.find((r) => r.tx === fujiZ12.x * 4 + dx && r.ty === fujiZ12.y * 4 + dy);
-      assert.ok(req, `found z14 child (${dx},${dy})`);
-      worker.deliver(req, { elev: 3776 });
-      deliveredIds.add(req.id);
+      const entry = childReqs.find(({ req }) => req.tx === fujiZ12.x * 4 + dx && req.ty === fujiZ12.y * 4 + dy);
+      assert.ok(entry, `found z14 child (${dx},${dy})`);
+      entry.w.deliver(entry.req, { elev: 3776 });
+      deliveredIds.add(entry.req.id);
       expectedSubsetMask |= 1 << (dy * 4 + dx);
     }
     ground.update(fuji.x, 400, fuji.z, 0, -1, { ox: 0, oz: 0, sx: 1, sy: 1 }, budget, false);
@@ -605,14 +613,14 @@ test('createNationwideGround computes exact 16-bit uChildMask for partial and fu
     }
 
     // Deliver 11 more children (15/16 total) -> only 1 bit remains clear, parent still visible.
-    const remaining = childReqs.filter((r) => !deliveredIds.has(r.id));
+    const remaining = childReqs.filter(({ req }) => !deliveredIds.has(req.id));
     assert.equal(remaining.length, 12);
     for (let i = 0; i < 11; i++) {
-      worker.deliver(remaining[i], { elev: 3776 });
+      remaining[i].w.deliver(remaining[i].req, { elev: 3776 });
     }
     const lastChild = remaining[11];
-    const lastDx = lastChild.tx - fujiZ12.x * 4;
-    const lastDy = lastChild.ty - fujiZ12.y * 4;
+    const lastDx = lastChild.req.tx - fujiZ12.x * 4;
+    const lastDy = lastChild.req.ty - fujiZ12.y * 4;
     const expected15Mask = 0xffff ^ (1 << (lastDy * 4 + lastDx));
     ground.update(fuji.x, 400, fuji.z, 0, -1, { ox: 0, oz: 0, sx: 1, sy: 1 }, budget, false);
 
@@ -620,7 +628,7 @@ test('createNationwideGround computes exact 16-bit uChildMask for partial and fu
     assert.equal(z12Mesh.material.uniforms.uChildMask.value, expected15Mask);
 
     // Deliver the 16th child -> parent hides cleanly (fast path) and z10 retains its bit for the covered z12 quadrant.
-    worker.deliver(lastChild, { elev: 3776 });
+    lastChild.w.deliver(lastChild.req, { elev: 3776 });
     ground.update(fuji.x, 400, fuji.z, 0, -1, { ox: 0, oz: 0, sx: 1, sy: 1 }, budget, false);
 
     assert.equal(z12Mesh.visible, false, 'parent hides once all 16 in-Japan children are resident');
@@ -930,4 +938,417 @@ test('nationwide-dem.worker closes ImageBitmap on DEM error, abort, and blobCach
     globalThis.createImageBitmap = prevCreateImageBitmap;
     globalThis.OffscreenCanvas = prevOffscreen;
   }
+});
+
+test('env.ts snow latitude uniforms & computeSnowLatitudeParams preserve Kyoto and scale Okinawa -> Hokkaido', () => {
+  const env = createEnv();
+  assert.equal(env.uSnowLatScale.value, 1.0);
+  assert.equal(env.uSnowAltFloor.value, 90.0);
+
+  // Okinawa <= 28.5N -> zero snow
+  assert.deepEqual(computeSnowLatitudeParams(26.2124), { latScale: 0, altFloor: 90 });
+  assert.deepEqual(computeSnowLatitudeParams(28.5), { latScale: 0, altFloor: 90 });
+  // Kansai / Kyoto (35N) -> exact 1.0 & 90 m
+  assert.deepEqual(computeSnowLatitudeParams(35.0), { latScale: 1, altFloor: 90 });
+  assert.deepEqual(computeSnowLatitudeParams(34.69), { latScale: 1, altFloor: 90 });
+  assert.deepEqual(computeSnowLatitudeParams(Number.NaN), { latScale: 1, altFloor: 90 });
+  // Hokkaido >= 42N (Sapporo 43.06N) -> 1.35 & -80 m
+  assert.deepEqual(computeSnowLatitudeParams(42.0), { latScale: 1.35, altFloor: -80 });
+  assert.deepEqual(computeSnowLatitudeParams(43.0618), { latScale: 1.35, altFloor: -80 });
+
+  // Monotonic transition between Okinawa -> Kyoto -> Hokkaido
+  let prevScale = -1;
+  let prevFloor = Infinity;
+  for (let lat = 26; lat <= 45; lat += 0.5) {
+    const p = computeSnowLatitudeParams(lat);
+    assert.ok(p.latScale >= prevScale - 1e-9, `latScale monotonic at ${lat}`);
+    assert.ok(p.altFloor <= prevFloor + 1e-9, `altFloor non-increasing at ${lat}`);
+    prevScale = p.latScale;
+    prevFloor = p.altFloor;
+  }
+
+  assert.match(ENV_GLSL, /uniform float uSnowLatScale;/);
+  assert.match(ENV_GLSL, /uniform float uSnowAltFloor;/);
+  assert.match(ENV_GLSL, /smoothstep\(uSnowAltFloor,\s*uSnowAltFloor\s*\+\s*430\.,\s*wp\.y\)/);
+});
+
+test('season-effects.ts buildSnow uses AGL altitude fade (uGroundY) and respects uSnowLatScale', () => {
+  const env = createEnv();
+  const snow = buildSnow(env, 1);
+  assert.equal(snow.uniforms.uGroundY.value, 0);
+  snow.setGroundY(830);
+  assert.equal(snow.uniforms.uGroundY.value, 830);
+  snow.setGroundY(-50);
+  assert.equal(snow.uniforms.uGroundY.value, 0);
+  snow.setGroundY(Number.NaN);
+  assert.equal(snow.uniforms.uGroundY.value, 0);
+
+  const vs = snow.points.material.vertexShader;
+  assert.match(vs, /uniform float uGroundY;/);
+  assert.match(vs, /uniform float uSnowLatScale;/);
+  assert.match(vs, /vWorld\.y\s*-\s*max\(uGroundY,\s*0\.\)/);
+  assert.match(vs, /smoothstep\(1150\.,\s*820\.,\s*agl\)/);
+  snow.points.geometry.dispose();
+  snow.points.material.dispose();
+});
+
+test('nationwide-dem.worker reuses persistent OffscreenCanvases and serves non-blocking 10m + async 5m upgrades + trim', async () => {
+  const prevSelf = globalThis.self;
+  const prevFetch = globalThis.fetch;
+  const prevCreateImageBitmap = globalThis.createImageBitmap;
+  const prevOffscreen = globalThis.OffscreenCanvas;
+
+  /** @type {Array<{ w: number, h: number }>} */
+  const allocatedCanvases = [];
+  /** @type {Array<{ data: any, transfer?: any[] }>} */
+  const posted = [];
+  /** @type {Array<() => void>} */
+  const replyWaiters = [];
+
+  const fakeSelf = {
+    onmessage: null,
+    postMessage(data, opts) {
+      posted.push({ data, transfer: opts?.transfer });
+      const w = replyWaiters.shift();
+      if (w) w();
+    },
+  };
+  const nextReply = () =>
+    new Promise((resolve) => {
+      if (posted.length > 0) resolve(undefined);
+      else replyWaiters.push(() => resolve(undefined));
+    });
+
+  let dem5aAvailable = false;
+  let dem5aFetchCount = 0;
+
+  // Encode 100 m for 10m DEM and 142 m for 5m DEM to distinguish upgraded heights cleanly.
+  const rgba10m = new Uint8ClampedArray(256 * 256 * 4);
+  const rgba5m = new Uint8ClampedArray(256 * 256 * 4);
+  for (let i = 0; i < 256 * 256; i++) {
+    const [r10, g10, b10] = encodeGsiDemRgb(100);
+    rgba10m[i * 4] = r10;
+    rgba10m[i * 4 + 1] = g10;
+    rgba10m[i * 4 + 2] = b10;
+    rgba10m[i * 4 + 3] = 255;
+    const [r5, g5, b5] = encodeGsiDemRgb(142);
+    rgba5m[i * 4] = r5;
+    rgba5m[i * 4 + 1] = g5;
+    rgba5m[i * 4 + 2] = b5;
+    rgba5m[i * 4 + 3] = 255;
+  }
+
+  class TrackingOffscreenCanvas {
+    constructor(w, h) {
+      this.width = w;
+      this.height = h;
+      this.lastTag = '10m';
+      allocatedCanvases.push({ w, h });
+    }
+    getContext() {
+      return {
+        clearRect() {},
+        drawImage: (bm) => {
+          if (bm?.tag) this.lastTag = bm.tag;
+        },
+        getImageData: () => ({ data: this.lastTag === '5m' ? rgba5m : rgba10m }),
+      };
+    }
+    transferToImageBitmap() {
+      return { closed: false, close() { this.closed = true; } };
+    }
+  }
+
+  globalThis.self = /** @type {any} */ (fakeSelf);
+  globalThis.OffscreenCanvas = /** @type {any} */ (TrackingOffscreenCanvas);
+  globalThis.createImageBitmap = /** @type {any} */ (async (blob) => {
+    const txt = await blob.text();
+    return { tag: txt, closed: false, close() { this.closed = true; } };
+  });
+  globalThis.fetch = /** @type {any} */ (async (url) => {
+    const u = String(url);
+    if (u.includes('/dem5a_png/') || u.includes('/dem5b_png/')) {
+      dem5aFetchCount++;
+      if (!dem5aAvailable) return { ok: false, status: 404, blob: async () => new Blob() };
+      return { ok: true, status: 200, blob: async () => new Blob(['5m']) };
+    }
+    if (u.includes('/dem_png/')) {
+      return { ok: true, status: 200, blob: async () => new Blob(['10m']) };
+    }
+    if (u.includes('/seamlessphoto/')) {
+      return { ok: true, status: 200, blob: async () => new Blob(['photo']) };
+    }
+    return { ok: false, status: 404, blob: async () => new Blob() };
+  });
+
+  try {
+    // Worker module is cached in Node ESM registry; import a cache-busted query to bind fresh fakeSelf.
+    await import('../src/scripts/hero/nationwide-dem.worker.ts?w1test=1');
+    assert.equal(typeof fakeSelf.onmessage, 'function');
+
+    // 1. Primary z14 tile request with upgrade5m:true + maxTexturePx:512 MUST NOT touch dem5a/dem5b!
+    posted.length = 0;
+    fakeSelf.onmessage({
+      data: { type: 'tile', id: 101, z: 14, tx: 14500, ty: 6450, gridSegments: 8, maxTexturePx: 512, sxApprox: 1, upgrade5m: true },
+    });
+    await nextReply();
+    assert.equal(posted[0].data.id, 101);
+    assert.equal(dem5aFetchCount, 0, 'primary tile reply must NOT block on 5 m DEM probes');
+    assert.ok(Math.abs(posted[0].data.cpuHeights[0] - 100) < 0.05);
+
+    // 2. Second 512px composite reuses the exact same persistent 512x512 OffscreenCanvas (no extra 512 canvas allocated).
+    posted.length = 0;
+    fakeSelf.onmessage({
+      data: { type: 'tile', id: 102, z: 14, tx: 14501, ty: 6450, gridSegments: 8, maxTexturePx: 512, sxApprox: 1 },
+    });
+    await nextReply();
+    const canvases512 = allocatedCanvases.filter((c) => c.w === 512 && c.h === 512);
+    assert.equal(canvases512.length, 1, 'persistent 512x512 OffscreenCanvas reused across composite jobs');
+
+    // 3. Follow-up upgrade5m when 5m DEM 404s -> replies upgraded:false without mesh payload.
+    posted.length = 0;
+    dem5aAvailable = false;
+    fakeSelf.onmessage({
+      data: { type: 'upgrade5m', id: 103, z: 14, tx: 14500, ty: 6450, gridSegments: 8, sxApprox: 1 },
+    });
+    await nextReply();
+    assert.equal(posted[0].data.isUpgrade, true);
+    assert.equal(posted[0].data.upgraded, false);
+    assert.equal(posted[0].data.positions, undefined);
+
+    // 4. Follow-up upgrade5m when 5m DEM succeeds -> replies upgraded:true with 142 m heights!
+    posted.length = 0;
+    dem5aAvailable = true;
+    fakeSelf.onmessage({
+      data: { type: 'upgrade5m', id: 104, z: 14, tx: 14501, ty: 6450, gridSegments: 8, sxApprox: 1 },
+    });
+    await nextReply();
+    assert.equal(posted[0].data.isUpgrade, true);
+    assert.equal(posted[0].data.upgraded, true);
+    assert.ok(Math.abs(posted[0].data.cpuHeights[0] - 142) < 0.05, 'upgraded heightfield reflects 5 m DEM');
+
+    // 5. Trim clears cache cleanly.
+    fakeSelf.onmessage({ data: { type: 'trim', maxEntries: 0 } });
+  } finally {
+    globalThis.self = prevSelf;
+    globalThis.fetch = prevFetch;
+    globalThis.createImageBitmap = prevCreateImageBitmap;
+    globalThis.OffscreenCanvas = prevOffscreen;
+  }
+});
+
+test('createNationwideGround: 2-worker pool, zero-tile drain, trimCaches, preloadArea budget+direction, teleport snap, SHADOW_LAYER, reflectPass, prepareShaders, async 5m upgrade', async () => {
+  const prevWorker = globalThis.Worker;
+  const prevOffscreen = globalThis.OffscreenCanvas;
+
+  /** @type {Array<{ onmessage: ((ev: any) => void) | null, requests: any[], upgrades: any[], canceled: number[], trims: number, deliver: (req: any, opts?: any) => void, deliverUpgrade: (req: any, elev?: number) => void }>} */
+  const spawned = [];
+
+  class PoolFakeWorker {
+    constructor() {
+      this.onmessage = null;
+      this.onerror = null;
+      this.requests = [];
+      this.upgrades = [];
+      this.canceled = [];
+      this.trims = 0;
+      spawned.push(this);
+    }
+    postMessage(req) {
+      if (req.type === 'cancel') {
+        this.canceled.push(req.id);
+        return;
+      }
+      if (req.type === 'trim') {
+        this.trims++;
+        return;
+      }
+      if (req.type === 'upgrade5m') {
+        this.upgrades.push(req);
+        return;
+      }
+      this.requests.push(req);
+    }
+    deliver(req, { elev = 500, maskVal = WATER_MASK_LAND } = {}) {
+      const bounds = tileToLocalBounds(req.z, req.tx, req.ty);
+      const heights = new Float32Array(16).fill(elev);
+      const mesh = buildDemTileMeshData(heights, 4, bounds, req.gridSegments, req.sxApprox);
+      const waterMask128 = new Uint8Array(128 * 128).fill(maskVal);
+      this.onmessage?.({
+        data: {
+          id: req.id,
+          isOcean: false,
+          hasLand: true,
+          hasWater: maskVal !== WATER_MASK_LAND,
+          gridSegments: mesh.gridSegments,
+          minY: mesh.minY,
+          maxY: mesh.maxY,
+          positions: mesh.positions,
+          normals: mesh.normals,
+          uvs: mesh.uvs,
+          indices: mesh.indices,
+          cpuHeights: mesh.cpuHeights,
+          waterMask128,
+          photoBitmap: null,
+        },
+      });
+    }
+    deliverUpgrade(req, elev = 555) {
+      const bounds = tileToLocalBounds(14, req.tx, req.ty);
+      const heights = new Float32Array(16).fill(elev);
+      const mesh = buildDemTileMeshData(heights, 4, bounds, req.gridSegments, req.sxApprox);
+      const waterMask128 = new Uint8Array(128 * 128).fill(WATER_MASK_LAND);
+      this.onmessage?.({
+        data: {
+          id: req.id,
+          isUpgrade: true,
+          upgraded: true,
+          isOcean: false,
+          hasLand: true,
+          hasWater: false,
+          gridSegments: mesh.gridSegments,
+          minY: mesh.minY,
+          maxY: mesh.maxY,
+          positions: mesh.positions,
+          normals: mesh.normals,
+          uvs: mesh.uvs,
+          indices: mesh.indices,
+          cpuHeights: mesh.cpuHeights,
+          waterMask128,
+        },
+      });
+    }
+    terminate() {}
+  }
+
+  globalThis.Worker = /** @type {any} */ (PoolFakeWorker);
+  globalThis.OffscreenCanvas = /** @type {any} */ (class FakeOffscreenCanvas {});
+
+  try {
+    const env = createEnv();
+    const ground = createNationwideGround(env);
+    const kawaguchi = toLocal(35.518, 138.758); // Lake Kawaguchi north shore looking south toward Mt. Fuji
+    const t4Budget = nationwideBudgetForTier(4);
+
+    // 1. preloadArea accepts explicit budget (Tier 4: 512px) AND south look direction (fwdX=0, fwdZ=1 -> Mt. Fuji!).
+    const preloadPromise = ground.preloadArea(kawaguchi.x, kawaguchi.z, 18000, 2000, t4Budget, 0, 1);
+    const totalWorkers = spawned.length;
+    const expectedPool = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency <= 4) ? 1 : 2;
+    assert.equal(totalWorkers, expectedPool, `Tier 4 spawns ${expectedPool} worker(s)`);
+    const preloadReqs = spawned.flatMap((w) => w.requests.map((req) => ({ w, req })));
+    assert.ok(preloadReqs.length > 0);
+    assert.ok(preloadReqs.every(({ req }) => req.maxTexturePx === 512), 'preloadArea honors passed Tier 4 budget');
+
+    // South-facing preload prioritizes tiles south of Lake Kawaguchi (cz > kawaguchi.z, toward Mt. Fuji).
+    const southCount = preloadReqs.filter(({ req }) => tileToLocalBounds(req.z, req.tx, req.ty).cz > kawaguchi.z).length;
+    const northCount = preloadReqs.filter(({ req }) => tileToLocalBounds(req.z, req.tx, req.ty).cz < kawaguchi.z).length;
+    assert.ok(southCount > northCount, `south-facing preload (${southCount}) beats north (${northCount})`);
+
+    // Deliver all preload tiles and verify frame-paced commit completes with live groundAt & SHADOW_LAYER enabled.
+    for (const { w, req } of preloadReqs) w.deliver(req, { elev: 830 });
+    await preloadPromise;
+    assert.ok(ground.getStats().residentTiles > 0);
+    assert.ok(Math.abs((ground.groundAt(kawaguchi.x, kawaguchi.z) ?? 0) - 830) < 0.1);
+    const firstMesh = /** @type {any} */ (ground.group.children[0]);
+    assert.equal(firstMesh.layers.isEnabled(SHADOW_LAYER), true, 'nationwide terrain mesh enables SHADOW_LAYER');
+
+    // 2. setReflectPass toggles shared uReflectPass uniform.
+    assert.equal(firstMesh.material.uniforms.uReflectPass.value, 0);
+    ground.setReflectPass(true);
+    assert.equal(firstMesh.material.uniforms.uReflectPass.value, 1);
+    ground.setReflectPass(false);
+    assert.equal(firstMesh.material.uniforms.uReflectPass.value, 0);
+
+    // 3. Large teleport (>30 km) snaps uNationwideFar immediately without sluggish lerp.
+    const sapporo = toLocal(43.0618, 141.3545);
+    ground.update(kawaguchi.x, 1200, kawaguchi.z, 0, 1, { ox: 0, oz: 0, sx: 1, sy: 1 }, t4Budget, false);
+    const farLow = firstMesh.material.uniforms.uNationwideFar.value;
+    ground.update(sapporo.x, 7000, sapporo.z, 0, -1, { ox: 0, oz: 0, sx: 1, sy: 1 }, t4Budget, false);
+    const expectedCruiseFar = effectiveHorizonFar(4, 7000);
+    assert.ok(
+      Math.abs(firstMesh.material.uniforms.uNationwideFar.value - expectedCruiseFar) < 1,
+      `teleport snapped uNationwideFar from ${farLow} straight to ${expectedCruiseFar}`,
+    );
+
+    // 4. Async follow-up 5m DEM upgrade updates resident z14 heightfield in place.
+    const z14Tile = latLonToTile(43.0618, 141.3545, 14);
+    const z14Entry = spawned
+      .flatMap((w) => w.requests.map((req) => ({ w, req })))
+      .find(({ req }) => req.z === 14 && req.tx === z14Tile.x && req.ty === z14Tile.y);
+    if (z14Entry) {
+      z14Entry.w.deliver(z14Entry.req, { elev: 26 });
+      ground.update(sapporo.x, 300, sapporo.z, 0, -1, { ox: 0, oz: 0, sx: 1, sy: 1 }, { ...t4Budget, maxUploadsPerFrame: 16 }, false);
+      const upJob = z14Entry.w.upgrades.find((u) => u.tx === z14Tile.x && u.ty === z14Tile.y);
+      assert.ok(upJob, 'follow-up upgrade5m dispatched for committed z14 land tile');
+      z14Entry.w.deliverUpgrade(upJob, 31.5);
+      assert.ok(Math.abs((ground.groundAt(sapporo.x, sapporo.z) ?? 0) - 31.5) < 0.1, '5m upgrade updated height in place');
+    }
+
+    // 5. prepareShaders compiles cleanly via fallback compile() mock renderer.
+    let compiledCount = 0;
+    const mockRenderer = /** @type {any} */ ({
+      compile() { compiledCount++; },
+    });
+    ground.prepareShaders(mockRenderer, /** @type {any} */ ({}));
+    ground.prepareShaders(mockRenderer, /** @type {any} */ ({})); // second call is idempotent no-op
+    assert.equal(compiledCount, 1);
+
+    // 6. Zero-tile drain (maxTerrainTiles: 0) evicts ALL resident tiles (zero stray tile leak!) and trimCaches sends 'trim'.
+    const drainBudget = { ...t4Budget, maxTerrainTiles: 0, maxConcurrentIdle: 0, maxConcurrentFlight: 0, maxUploadsPerFrame: 0 };
+    ground.update(0, 300, 0, 0, -1, { ox: 0, oz: 0, sx: 1, sy: 1 }, drainBudget, false);
+    assert.equal(ground.getStats().residentTiles, 0, 'maxTerrainTiles: 0 drains to exact 0 resident tiles');
+    assert.equal(ground.getStats().pendingTiles, 0, 'maxTerrainTiles: 0 drains all pending & queued tiles');
+
+    ground.trimCaches();
+    assert.ok(spawned.every((w) => w.trims >= 1), 'trimCaches sends trim message to every DEM worker');
+
+    ground.dispose();
+  } finally {
+    globalThis.Worker = prevWorker;
+    globalThis.OffscreenCanvas = prevOffscreen;
+  }
+});
+
+test('nationwide-ground shader enforces 8-airport night exclusion, organic night lights (no waffle grid), continuous snowline, and water upgrades', () => {
+  // All 8 non-Kansai airports must be excluded at their surveyed centers.
+  const nwAirports = AIRPORTS_CATALOG.filter((a) => !isKansaiAirport(a.id));
+  assert.equal(nwAirports.length, 8);
+  for (const a of nwAirports) {
+    const p = toLocal(a.lat, a.lon);
+    assert.equal(
+      isInNationwideAirportExclusion(p.x, p.z),
+      true,
+      `airport ${a.iata} (${a.id}) center must be excluded from fake orange streetlights`,
+    );
+  }
+  // Major downtown centers nearby must NOT be excluded.
+  for (const [name, lat, lon] of [
+    ['Tokyo Station', 35.6812, 139.7671],
+    ['Hakata Station', 33.5902, 130.4207],
+    ['Sapporo Odori', 43.0618, 141.3545],
+    ['Naha Shuri', 26.2170, 127.7195],
+  ]) {
+    const p = toLocal(lat, lon);
+    assert.equal(isInNationwideAirportExclusion(p.x, p.z), false, `${name} must retain night lights`);
+  }
+
+  const groundSrc = readFileSync(
+    new URL('../src/scripts/hero/nationwide-ground.ts', import.meta.url),
+    'utf8',
+  );
+  // Planar reflection water discard
+  assert.match(groundSrc, /if \(uReflectPass > 0\.5 && waterAlpha > 0\.5\) discard;/);
+  // Rebase-invariant periodic wave coords + 4th fine wave octave + coastline foam + tropical palette
+  assert.match(groundSrc, /vec2 q = mod\(vGridXZ, 2048\.0\);/);
+  assert.match(groundSrc, /if \(fine > 0\.001\)/);
+  assert.match(groundSrc, /float shoreBand = smoothstep\(0\.08,\s*0\.26,\s*waterAlpha\)/);
+  assert.match(groundSrc, /smoothstep\(26\.0,\s*32\.0,\s*lat\)/);
+  // No discontinuous hard 2400 m branch; spring sakura & autumn evgF active
+  assert.doesNotMatch(groundSrc, /if \(vElev > 2400\.0\)/);
+  assert.match(groundSrc, /if \(uSpring > 0\.001\)/);
+  assert.match(groundSrc, /float evgF = clamp\(/);
+  // Organic night lights: NO orthogonal arterialX/arterialZ checkerboard waffle grid, 16m periodic streetlamps + Voronoi boulevards
+  assert.doesNotMatch(groundSrc, /arterialX|arterialZ|240\.0|\/ 18\.0/);
+  assert.match(groundSrc, /voronoiEdgeP\(/);
+  assert.match(groundSrc, /nationwideAirportExclusion\(/);
 });

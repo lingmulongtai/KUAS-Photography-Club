@@ -1,10 +1,22 @@
 import * as THREE from 'three';
 import { EMPTY_PLANAR_TEX, type Env } from './env.ts';
+import { toLocal } from './geo.ts';
 import { KAMO_BOX } from './kamo-channel.ts';
 import { YOGO_BOUNDS } from './yogo-shoreline.ts';
 
+export type KansaiReflectionSiteId = 'yogo' | 'biwaSouth' | 'biwaNorth' | 'osakaBay' | 'kamo';
+export type NationwideReflectionSiteId =
+  | 'kawaguchiko'
+  | 'tokyoBay'
+  | 'yokohamaPort'
+  | 'miyajima'
+  | 'hakataBay'
+  | 'hakodateBay';
+export type ReflectionSiteId = KansaiReflectionSiteId | NationwideReflectionSiteId;
+
 export interface ReflectionSite {
-  id: 'yogo' | 'biwaSouth' | 'biwaNorth' | 'osakaBay' | 'kamo';
+  id: ReflectionSiteId;
+  kansai: boolean;
   x: number;
   z: number;
   y: number;
@@ -14,6 +26,32 @@ export interface ReflectionSite {
   maxMix: number;
   bounds: THREE.Box3;
 }
+
+export interface WaterReflectionOrigin {
+  ox: number;
+  oz: number;
+  sx: number;
+  sy: number;
+  inKansai: boolean;
+}
+
+export interface WaterReflectionCreateOptions {
+  deferOpeningFrames?: number;
+  onReflectPass?: (active: boolean) => void;
+}
+
+export interface WaterReflectionUpdateOptions {
+  origin?: WaterReflectionOrigin;
+  onReflectPass?: (active: boolean) => void;
+}
+
+const IDENTITY_ORIGIN: Readonly<WaterReflectionOrigin> = {
+  ox: 0,
+  oz: 0,
+  sx: 1,
+  sy: 1,
+  inKansai: true,
+};
 
 const BIWA_BOUNDS = new THREE.Box3(new THREE.Vector3(9200, 80, -57000), new THREE.Vector3(47400, 91, 4300));
 const YOGO_SITE_BOUNDS = new THREE.Box3(
@@ -26,17 +64,64 @@ const KAMO_SITE_BOUNDS = new THREE.Box3(
   new THREE.Vector3(KAMO_BOX[2], 56, KAMO_BOX[3]),
 );
 
+function makeNationwideSite(
+  id: NationwideReflectionSiteId,
+  lat: number,
+  lon: number,
+  y: number,
+  halfX: number,
+  halfZ: number,
+  radius: number,
+  maxAlt: number,
+  heightTol: number,
+  maxMix: number,
+): ReflectionSite {
+  const c = toLocal(lat, lon);
+  const minY = y > 10 ? y - 6 : y - 5;
+  const maxY = y > 10 ? y + 6 : y + 7;
+  return {
+    id,
+    kansai: false,
+    x: c.x,
+    z: c.z,
+    y,
+    radius,
+    maxAlt,
+    heightTol,
+    maxMix,
+    bounds: new THREE.Box3(
+      new THREE.Vector3(c.x - halfX, minY, c.z - halfZ),
+      new THREE.Vector3(c.x + halfX, maxY, c.z + halfZ),
+    ),
+  };
+}
+
 export const REFLECTION_SITES: readonly ReflectionSite[] = [
-  { id: 'yogo', x: 39620, z: -57800, y: 132.8, radius: 5500, maxAlt: 650, heightTol: 4.5, maxMix: 0.92, bounds: YOGO_SITE_BOUNDS },
-  { id: 'biwaSouth', x: 15500, z: -3200, y: 85.0, radius: 10500, maxAlt: 900, heightTol: 3.5, maxMix: 0.85, bounds: BIWA_BOUNDS },
-  { id: 'biwaNorth', x: 38000, z: -31000, y: 85.0, radius: 22000, maxAlt: 900, heightTol: 3.5, maxMix: 0.85, bounds: BIWA_BOUNDS },
-  { id: 'osakaBay', x: -24500, z: 37500, y: 0.4, radius: 20000, maxAlt: 900, heightTol: 4.0, maxMix: 0.78, bounds: OSAKA_BAY_BOUNDS },
-  { id: 'kamo', x: 900, z: 0, y: 42.0, radius: 1400, maxAlt: 260, heightTol: 4.5, maxMix: 0.65, bounds: KAMO_SITE_BOUNDS },
+  // Kansai core waters (Kyoto-local metres, kansai: true)
+  { id: 'yogo', kansai: true, x: 39620, z: -57800, y: 132.8, radius: 5500, maxAlt: 650, heightTol: 4.5, maxMix: 0.92, bounds: YOGO_SITE_BOUNDS },
+  { id: 'biwaSouth', kansai: true, x: 15500, z: -3200, y: 85.0, radius: 10500, maxAlt: 900, heightTol: 3.5, maxMix: 0.85, bounds: BIWA_BOUNDS },
+  { id: 'biwaNorth', kansai: true, x: 38000, z: -31000, y: 85.0, radius: 22000, maxAlt: 900, heightTol: 3.5, maxMix: 0.85, bounds: BIWA_BOUNDS },
+  { id: 'osakaBay', kansai: true, x: -24500, z: 37500, y: 0.4, radius: 20000, maxAlt: 900, heightTol: 4.0, maxMix: 0.78, bounds: OSAKA_BAY_BOUNDS },
+  { id: 'kamo', kansai: true, x: 900, z: 0, y: 42.0, radius: 1400, maxAlt: 260, heightTol: 4.5, maxMix: 0.65, bounds: KAMO_SITE_BOUNDS },
+  // Iconic nationwide Japanese waters (kansai: false)
+  // Lake Kawaguchi (~4.5 km x 2.5 km) for Sakasa-Fuji (逆さ富士) from the north shore
+  makeNationwideSite('kawaguchiko', 35.515, 138.755, 830.5, 2250, 1250, 6500, 900, 5.0, 0.92),
+  // Tokyo Bay / Odaiba / Rainbow Bridge / Shibaura waterfront (~8 km x 6 km)
+  makeNationwideSite('tokyoBay', 35.632, 139.766, 0.0, 4000, 3000, 14000, 900, 4.0, 0.82),
+  // Yokohama Port / Minato Mirai (~5 km x 5 km)
+  makeNationwideSite('yokohamaPort', 35.455, 139.645, 0.0, 2500, 2500, 10000, 900, 4.0, 0.82),
+  // Miyajima / Itsukushima Channel (~4 km x 4 km) for the Floating Torii & Shrine
+  makeNationwideSite('miyajima', 34.298, 132.318, 0.0, 2000, 2000, 8500, 750, 4.0, 0.88),
+  // Hakata Bay / Fukuoka Tower (~6 km x 5 km)
+  makeNationwideSite('hakataBay', 33.600, 130.352, 0.0, 3000, 2500, 11000, 900, 4.0, 0.82),
+  // Hakodate Bay (~6 km true E-W x 6 km N-S at 41.77 deg N)
+  makeNationwideSite('hakodateBay', 41.770, 140.715, 0.0, 3300, 3000, 11000, 900, 4.0, 0.82),
 ];
 
 const _invProj = new THREE.Matrix4();
 const _projScreen = new THREE.Matrix4();
 const _frustum = new THREE.Frustum();
+const _renderBounds = new THREE.Box3();
 const _clipQ = new THREE.Vector4();
 const _fwd = new THREE.Vector3();
 const _lookAt = new THREE.Vector3();
@@ -49,6 +134,21 @@ const _virtualCam = new THREE.PerspectiveCamera();
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);
+}
+
+function resolveOrigin(origin?: WaterReflectionOrigin): Readonly<WaterReflectionOrigin> {
+  if (!origin) return IDENTITY_ORIGIN;
+  const ox = Number.isFinite(origin.ox) ? origin.ox : 0;
+  const oz = Number.isFinite(origin.oz) ? origin.oz : 0;
+  const sx = Number.isFinite(origin.sx) && origin.sx > 0 ? origin.sx : 1;
+  const sy = Number.isFinite(origin.sy) && origin.sy > 0 ? origin.sy : 1;
+  const inKansai = Boolean(origin.inKansai);
+  if (ox === 0 && oz === 0 && sx === 1 && sy === 1 && inKansai) return IDENTITY_ORIGIN;
+  return { ox, oz, sx, sy, inKansai };
+}
+
+function isOriginObject(value: WaterReflectionOrigin | WaterReflectionUpdateOptions): value is WaterReflectionOrigin {
+  return 'ox' in value;
 }
 
 export interface PlanarReflectionPolicyInput {
@@ -73,22 +173,45 @@ export function shouldRenderPlanarReflection({
 }
 
 /** Fast frustum AABB test so nearby off-screen water bodies (e.g. Kamo River behind camera) skip the 2nd scene render. */
-export function isReflectionSiteInFrustum(camera: THREE.PerspectiveCamera, site: ReflectionSite): boolean {
+export function isReflectionSiteInFrustum(
+  camera: THREE.PerspectiveCamera,
+  site: ReflectionSite,
+  origin?: WaterReflectionOrigin,
+): boolean {
+  const o = resolveOrigin(origin);
   camera.updateMatrixWorld();
   _projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   _frustum.setFromProjectionMatrix(_projScreen);
-  return _frustum.intersectsBox(site.bounds);
+  if (o === IDENTITY_ORIGIN) {
+    return _frustum.intersectsBox(site.bounds);
+  }
+  _renderBounds.min.set(
+    (site.bounds.min.x - o.ox) * o.sx,
+    site.bounds.min.y,
+    (site.bounds.min.z - o.oz) * o.sy,
+  );
+  _renderBounds.max.set(
+    (site.bounds.max.x - o.ox) * o.sx,
+    site.bounds.max.y,
+    (site.bounds.max.z - o.oz) * o.sy,
+  );
+  return _frustum.intersectsBox(_renderBounds);
 }
 
 export function pickReflectionSite(
   pos: { x: number; y: number; z: number },
   forwardY: number,
+  origin?: WaterReflectionOrigin,
 ): { site: ReflectionSite; weight: number } | null {
   if (forwardY >= 0.45) return null;
+  const o = resolveOrigin(origin);
   let bestSite: ReflectionSite | null = null;
   let bestDist = Infinity;
   for (const site of REFLECTION_SITES) {
-    const d = Math.hypot(pos.x - site.x, pos.z - site.z);
+    if (site.kansai !== o.inKansai) continue;
+    const siteRx = (site.x - o.ox) * o.sx;
+    const siteRz = (site.z - o.oz) * o.sy;
+    const d = Math.hypot(pos.x - siteRx, pos.z - siteRz);
     if (d >= site.radius) continue;
     if (pos.y <= site.y + 0.5 || pos.y >= site.y + site.maxAlt) continue;
     if (d < bestDist) {
@@ -110,6 +233,7 @@ export function computeTerrainSunVisibility(
   sunDir: { x: number; y: number; z: number },
   ground: (x: number, z: number) => number,
   maxDist = 28000,
+  scale?: { sx?: number; sy?: number },
 ): number {
   if (sunDir.y <= 0.002) return 0;
   if (sunDir.y >= 0.45) return 1;
@@ -118,13 +242,15 @@ export function computeTerrainSunVisibility(
   const dx = sunDir.x / horiz;
   const dz = sunDir.z / horiz;
   const slope = sunDir.y / horiz;
+  const invSx = scale?.sx !== undefined && Number.isFinite(scale.sx) && scale.sx > 0 ? 1 / scale.sx : 1;
+  const invSy = scale?.sy !== undefined && Number.isFinite(scale.sy) && scale.sy > 0 ? 1 / scale.sy : 1;
   const minDist = 250;
-  const steps = 14;
+  const steps = 20;
   let maxExcess = -Infinity;
   for (let i = 0; i < steps; i++) {
     const d = minDist * Math.pow(maxDist / minDist, i / (steps - 1));
-    const gx = origin.x + dx * d;
-    const gz = origin.z + dz * d;
+    const gx = origin.x + dx * d * invSx;
+    const gz = origin.z + dz * d * invSy;
     const rayY = origin.y + slope * d;
     const h = ground(gx, gz);
     if (!Number.isFinite(h)) continue;
@@ -184,9 +310,15 @@ export function createWaterReflection(
   skyMesh: THREE.Object3D,
   celestialGroup: THREE.Object3D,
   hideExtras: readonly THREE.Object3D[] = [],
-  deferOpeningFrames = 0,
+  deferOpeningFrames: number | WaterReflectionCreateOptions = 0,
+  onReflectPass?: (active: boolean) => void,
 ) {
-  const openingDeferFrames = Math.max(0, Math.floor(Number.isFinite(deferOpeningFrames) ? deferOpeningFrames : 0));
+  const rawDefer = typeof deferOpeningFrames === 'number'
+    ? deferOpeningFrames
+    : (deferOpeningFrames?.deferOpeningFrames ?? 0);
+  const openingDeferFrames = Math.max(0, Math.floor(Number.isFinite(rawDefer) ? rawDefer : 0));
+  let defaultOnReflectPass: ((active: boolean) => void) | undefined =
+    onReflectPass ?? (typeof deferOpeningFrames === 'object' ? deferOpeningFrames?.onReflectPass : undefined);
   const waterObjects = new Set<THREE.Object3D>();
   let target: THREE.WebGLRenderTarget | null = null;
   let targetW = 0;
@@ -201,6 +333,11 @@ export function createWaterReflection(
   let lastFwdX = NaN;
   let lastFwdY = NaN;
   let lastFwdZ = NaN;
+  let lastOriginOx = NaN;
+  let lastOriginOz = NaN;
+  let lastOriginSx = NaN;
+  let lastOriginSy = NaN;
+  let lastOriginInKansai = true;
   let lastSiteId: string | null = null;
   let lastSunSiteId: string | null = null;
   let lastSunCheckAt = -Infinity;
@@ -235,6 +372,9 @@ export function createWaterReflection(
     unregisterWater(obj: THREE.Object3D | null | undefined) {
       if (obj) waterObjects.delete(obj);
     },
+    setOnReflectPass(cb: ((active: boolean) => void) | null | undefined) {
+      defaultOnReflectPass = cb ?? undefined;
+    },
     setBudget(scale: number, maxWidth = 960, allowLiteOverride = false) {
       const hasScale = Number.isFinite(scale) && scale > 0;
       const hasWidth = Number.isFinite(maxWidth) && maxWidth > 0;
@@ -252,6 +392,8 @@ export function createWaterReflection(
       enabled = true,
       birdFlying = false,
       allowSiteLookup = true,
+      originOrOptions?: WaterReflectionOrigin | WaterReflectionUpdateOptions,
+      onReflectPassOverride?: (active: boolean) => void,
     ) {
       frameCount++;
       if (!allowSiteLookup) {
@@ -261,27 +403,58 @@ export function createWaterReflection(
         planarStale = true;
         lastSiteId = null;
         lastSunSiteId = null;
+        lastOriginOx = NaN;
         lastSunCheckAt = -Infinity;
         return;
       }
+
+      let rawOrigin: WaterReflectionOrigin | undefined;
+      let updateOnReflectPass: ((active: boolean) => void) | undefined = onReflectPassOverride;
+      if (originOrOptions) {
+        if (isOriginObject(originOrOptions)) {
+          rawOrigin = originOrOptions;
+        } else {
+          rawOrigin = originOrOptions.origin;
+          updateOnReflectPass ??= originOrOptions.onReflectPass;
+        }
+      }
+      const o = resolveOrigin(rawOrigin);
+
       camera.getWorldDirection(_fwd);
-      const picked = pickReflectionSite(camera.position, _fwd.y);
-      const siteVisible = Boolean(picked && isReflectionSiteInFrustum(camera, picked.site));
+      const picked = pickReflectionSite(camera.position, _fwd.y, o);
+      const siteVisible = Boolean(picked && isReflectionSiteInFrustum(camera, picked.site, o));
       const sun = env.uSunDir.value;
       const sunMoved =
         Math.hypot(sun.x - lastSunX, sun.y - lastSunY, sun.z - lastSunZ) > 0.004;
+      const originChanged =
+        !Number.isFinite(lastOriginOx) ||
+        o.ox !== lastOriginOx ||
+        o.oz !== lastOriginOz ||
+        Math.abs(o.sx - lastOriginSx) > 1e-5 ||
+        Math.abs(o.sy - lastOriginSy) > 1e-5 ||
+        o.inKansai !== lastOriginInKansai;
       const camMoved =
         !Number.isFinite(lastCamX) ||
         Math.hypot(camera.position.x - lastCamX, camera.position.y - lastCamY, camera.position.z - lastCamZ) > 3 ||
         Math.hypot(_fwd.x - lastFwdX, _fwd.y - lastFwdY, _fwd.z - lastFwdZ) > 0.002;
       const siteId = picked?.site.id ?? null;
 
-      if (sunMoved || siteId !== lastSunSiteId || camMoved || frameCount - lastSunCheckAt >= 20) {
-        const sunOrigin = picked
-          ? { x: picked.site.x, y: picked.site.y, z: picked.site.z }
-          : { x: camera.position.x, y: ground(camera.position.x, camera.position.z), z: camera.position.z };
-        env.uWaterSunOrigin.value.set(sunOrigin.x, sunOrigin.z);
-        env.uWaterSunVis.value = computeTerrainSunVisibility(sunOrigin, sun, ground);
+      if (sunMoved || originChanged || siteId !== lastSunSiteId || camMoved || frameCount - lastSunCheckAt >= 20) {
+        const camWorldX = o.ox + camera.position.x / o.sx;
+        const camWorldZ = o.oz + camera.position.z / o.sy;
+        let sunOriginWorld: { x: number; y: number; z: number };
+        if (picked) {
+          sunOriginWorld = { x: picked.site.x, y: picked.site.y, z: picked.site.z };
+        } else {
+          const gY = ground(camWorldX, camWorldZ);
+          sunOriginWorld = { x: camWorldX, y: Number.isFinite(gY) ? gY : 0, z: camWorldZ };
+        }
+        // Keep uWaterSunOrigin in render space so length(wp.xz - uWaterSunOrigin) matches water/sea shaders nationwide.
+        env.uWaterSunOrigin.value.set(
+          (sunOriginWorld.x - o.ox) * o.sx,
+          (sunOriginWorld.z - o.oz) * o.sy,
+        );
+        env.uWaterSunVis.value = computeTerrainSunVisibility(sunOriginWorld, sun, ground, 28000, o);
         lastSunCheckAt = frameCount;
         lastSunSiteId = siteId;
         lastSunX = sun.x;
@@ -293,6 +466,11 @@ export function createWaterReflection(
         lastFwdX = _fwd.x;
         lastFwdY = _fwd.y;
         lastFwdZ = _fwd.z;
+        lastOriginOx = o.ox;
+        lastOriginOz = o.oz;
+        lastOriginSx = o.sx;
+        lastOriginSy = o.sy;
+        lastOriginInKansai = o.inKansai;
       }
 
       const deferOpening = openingDeferFrames > 0 && frameCount <= openingDeferFrames;
@@ -321,7 +499,7 @@ export function createWaterReflection(
       const maxH = Math.max(180, Math.round((runtimeMaxWidth * 9) / 16));
       const rtW = Math.max(160, Math.min(runtimeMaxWidth, Math.round(width * pixelRatio * runtimeScale)));
       const rtH = Math.max(90, Math.min(maxH, Math.round(height * pixelRatio * runtimeScale)));
-      const needRender = planarStale || !target || targetW !== rtW || targetH !== rtH || camMoved || sunMoved || siteId !== lastSiteId || frameCount % 6 === 0;
+      const needRender = planarStale || !target || targetW !== rtW || targetH !== rtH || camMoved || sunMoved || originChanged || siteId !== lastSiteId || frameCount % 6 === 0;
       const rt = ensureTarget(rtW, rtH);
       const planeY = picked!.site.y;
 
@@ -358,23 +536,39 @@ export function createWaterReflection(
         const prevTarget = renderer.getRenderTarget();
         const prevShadow = renderer.shadowMap.enabled;
         const prevAutoClear = renderer.autoClear;
+        const reflectPassCb = updateOnReflectPass ?? defaultOnReflectPass;
+        let reflectPassActive = false;
         try {
-          // Unbind rt before rendering into it so regional-ground (renderSea) never forms a WebGL2 feedback loop.
+          // Unbind rt before rendering into it so regional-ground & nationwide-ground (renderSea) never form a WebGL2 feedback loop.
           env.uPlanarTex.value = EMPTY_PLANAR_TEX;
           env.uPlanarMix.value = 0;
           skyMesh.position.copy(_virtualCam.position);
           celestialGroup.position.copy(_virtualCam.position);
+          skyMesh.updateMatrixWorld();
+          celestialGroup.updateMatrixWorld();
           renderer.shadowMap.enabled = false;
           renderer.autoClear = true;
           renderer.setRenderTarget(rt);
+          if (reflectPassCb) {
+            reflectPassActive = true;
+            reflectPassCb(true);
+          }
           renderer.render(scene, _virtualCam);
         } finally {
-          for (const [obj, vis] of hiddenStates) obj.visible = vis;
-          skyMesh.position.copy(camera.position);
-          celestialGroup.position.copy(camera.position);
-          renderer.setRenderTarget(prevTarget);
-          renderer.shadowMap.enabled = prevShadow;
-          renderer.autoClear = prevAutoClear;
+          try {
+            if (reflectPassActive && reflectPassCb) {
+              reflectPassCb(false);
+            }
+          } finally {
+            for (const [obj, vis] of hiddenStates) obj.visible = vis;
+            skyMesh.position.copy(camera.position);
+            celestialGroup.position.copy(camera.position);
+            skyMesh.updateMatrixWorld();
+            celestialGroup.updateMatrixWorld();
+            renderer.setRenderTarget(prevTarget);
+            renderer.shadowMap.enabled = prevShadow;
+            renderer.autoClear = prevAutoClear;
+          }
         }
         lastSunX = sun.x;
         lastSunY = sun.y;
@@ -385,6 +579,11 @@ export function createWaterReflection(
         lastFwdX = _fwd.x;
         lastFwdY = _fwd.y;
         lastFwdZ = _fwd.z;
+        lastOriginOx = o.ox;
+        lastOriginOz = o.oz;
+        lastOriginSx = o.sx;
+        lastOriginSy = o.sy;
+        lastOriginInKansai = o.inKansai;
         lastSiteId = siteId;
         planarStale = false;
         env.uPlanarVP.value.multiplyMatrices(_virtualCam.projectionMatrix, _virtualCam.matrixWorldInverse);
@@ -412,6 +611,7 @@ export function createWaterReflection(
       env.uPlanarMix.value = 0;
       env.uPlanarTex.value = EMPTY_PLANAR_TEX;
       lastCamX = NaN;
+      lastOriginOx = NaN;
       lastSiteId = null;
       lastSunSiteId = null;
       lastSunCheckAt = -Infinity;

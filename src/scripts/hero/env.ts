@@ -26,6 +26,10 @@ export function createEnv() {
   return {
     uTime: { value: 0 },
     uSpring:{value:0},uSummer:{value:0},uAutumn:{value:0},uSnow:{value:0},
+    /** Latitude-aware winter snow scaling (1.0 Kyoto/Kansai, 0.0 Okinawa <=28.5N, 1.35 Hokkaido >=42N). */
+    uSnowLatScale: { value: 1.0 },
+    /** Altitude floor (m ASL) where winter snow accumulation begins (90 m Kyoto, -80 m Hokkaido >=42N). */
+    uSnowAltFloor: { value: 90.0 },
     uSunDir: { value: new THREE.Vector3(0, 1, 0) },
     uMoonDir: { value: new THREE.Vector3(0, -1, 0) },
     uZenith: { value: new THREE.Color() },
@@ -112,6 +116,32 @@ export function createEnv() {
 
 export type Env = ReturnType<typeof createEnv>;
 
+function smoothstep01(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Compute latitude-aware winter snow parameters across Japan:
+ * - Okinawa (`<= 28.5°N`): `{ latScale: 0, altFloor: 90 }` (no snow on roofs, roads, landmarks, or runways)
+ * - Kansai / Kyoto (`34.2°N..35.8°N`, including `35°N`): `{ latScale: 1, altFloor: 90 }` (100% Kyoto-identical)
+ * - Hokkaido (`>= 42°N`): `{ latScale: 1.35, altFloor: -80 }` (full lowland accumulation at Sapporo's 26 m ASL)
+ */
+export function computeSnowLatitudeParams(latDeg: number): { latScale: number; altFloor: number } {
+  if (!Number.isFinite(latDeg)) return { latScale: 1, altFloor: 90 };
+  if (latDeg <= 28.5) return { latScale: 0, altFloor: 90 };
+  if (latDeg >= 42.0) return { latScale: 1.35, altFloor: -80 };
+  if (latDeg >= 34.2 && latDeg <= 35.8) return { latScale: 1, altFloor: 90 };
+  if (latDeg < 34.2) {
+    return { latScale: smoothstep01(28.5, 34.2, latDeg), altFloor: 90 };
+  }
+  const northT = smoothstep01(35.8, 42.0, latDeg);
+  return {
+    latScale: 1 + 0.35 * northT,
+    altFloor: 90 - 170 * northT,
+  };
+}
+
 /** Hash, value noise and fbm. */
 export const NOISE_GLSL = /* glsl */ `
 float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -145,6 +175,8 @@ uniform float uSpring;
 uniform float uSummer;
 uniform float uAutumn;
 uniform float uSnow;
+uniform float uSnowLatScale;
+uniform float uSnowAltFloor;
 uniform vec3 uSunDir;
 uniform vec3 uMoonDir;
 uniform vec3 uZenith;
@@ -341,14 +373,16 @@ vec3 surveyedGroundAlbedo(vec3 photo){
   return photo*.68*shoulder*tint;
 }
 float snowCoverFrom(vec3 n, vec3 wp, float curvature, float mottle){
+  float effSnow = uSnow * uSnowLatScale;
+  if (effSnow <= .001) return 0.;
   float slope = smoothstep(.38, .86, n.y);
-  float alt = .28 + .72 * smoothstep(90., 520., wp.y);
+  float alt = .28 + .72 * smoothstep(uSnowAltFloor, uSnowAltFloor + 430., wp.y);
   float curvBias = clamp(curvature * .42, -.28, .32);
-  float raw = clamp(uSnow * slope * alt + curvBias * uSnow * slope, 0., 1.);
+  float raw = clamp(effSnow * slope * alt + curvBias * effSnow * slope, 0., 1.);
   return smoothstep(.18, .62, raw + (mottle - .5) * .42) * smoothstep(.04, .18, raw);
 }
 float snowCoverAt(vec3 n, vec3 wp, float curvature){
-  if (uSnow <= .001) return 0.;
+  if (uSnow <= .001 || uSnowLatScale <= .001) return 0.;
   float mottle = vnoise(wp.xz * .018) * .62 + vnoise(wp.xz * .095 + 17.3) * .38;
   return snowCoverFrom(n, wp, curvature, mottle);
 }
@@ -357,16 +391,17 @@ vec3 snowMixAlbedo(vec3 albedo, vec3 wp, float cover){
   return mix(albedo, snowTone, cover);
 }
 vec3 seasonalSurfaceCurved(vec3 albedo, vec3 n, vec3 wp, float curvature){
-  if (uSnow <= .001) return albedo;
+  if (uSnow <= .001 || uSnowLatScale <= .001) return albedo;
   return snowMixAlbedo(albedo, wp, snowCoverAt(n, wp, curvature));
 }
 vec3 seasonalSurface(vec3 albedo,vec3 n,vec3 wp){
   if (uSnow <= .001) return albedo;
+  if (uSnowLatScale <= .001) return albedo;
   float mottle = vnoise(wp.xz * .018) * .62 + vnoise(wp.xz * .095 + 17.3) * .38;
   return snowMixAlbedo(albedo, wp, snowCoverFrom(n, wp, 0., mottle));
 }
 vec3 applySnowShading(vec3 lit, vec3 n, vec3 wp, float sh, float cover){
-  if (uSnow <= .001 || cover <= .01) return lit;
+  if (uSnow <= .001 || uSnowLatScale <= .001 || cover <= .01) return lit;
   float dayAmt = smoothstep(.02, .22, uSunDir.y);
   float inShade = (1. - smoothstep(.1, .75, sh * max(dot(n, uSunDir), 0.) * 2.2)) * dayAmt;
   lit *= mix(vec3(1.), vec3(.78, .89, 1.14), inShade * cover * .72);

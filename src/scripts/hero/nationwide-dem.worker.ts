@@ -24,15 +24,37 @@ export interface NationwideTileRequest {
   cacheLimit?: number;
 }
 
+export interface NationwideUpgrade5mRequest {
+  type: 'upgrade5m';
+  id: number;
+  z: 14;
+  tx: number;
+  ty: number;
+  gridSegments: number;
+  sxApprox: number;
+  cacheLimit?: number;
+}
+
 export interface NationwideCancelRequest {
   type: 'cancel';
   id: number;
 }
 
-export type NationwideWorkerRequest = NationwideTileRequest | NationwideCancelRequest;
+export interface NationwideTrimRequest {
+  type: 'trim';
+  maxEntries?: number;
+}
+
+export type NationwideWorkerRequest =
+  | NationwideTileRequest
+  | NationwideUpgrade5mRequest
+  | NationwideCancelRequest
+  | NationwideTrimRequest;
 
 export interface NationwideTileReply {
   id: number;
+  isUpgrade?: boolean;
+  upgraded?: boolean;
   aborted?: boolean;
   error?: string;
   isOcean?: boolean;
@@ -54,9 +76,13 @@ const activeJobs = new Map<number, AbortController>();
 const blobCache = new Map<string, Blob | null>();
 let maxCacheEntries = 320;
 
-// Reusable 256x256 canvas for reading raw GSI DEM RGB pixels without per-tile canvas churn.
+// Reusable persistent OffscreenCanvases to avoid per-tile canvas allocations & GC churn.
 let demDecodeCanvas: OffscreenCanvas | null = null;
 let demDecodeCtx: OffscreenCanvasRenderingContext2D | null = null;
+let photoCanvas512: OffscreenCanvas | null = null;
+let photoCtx512: OffscreenCanvasRenderingContext2D | null = null;
+let photoCanvas256: OffscreenCanvas | null = null;
+let photoCtx256: OffscreenCanvasRenderingContext2D | null = null;
 
 function getDemDecodeCtx(): OffscreenCanvasRenderingContext2D {
   if (!demDecodeCtx) {
@@ -67,8 +93,43 @@ function getDemDecodeCtx(): OffscreenCanvasRenderingContext2D {
   return demDecodeCtx;
 }
 
-function trimCache(): void {
-  while (blobCache.size > maxCacheEntries) {
+function getPhotoCanvas512(): { canvas: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D } | null {
+  if (!photoCanvas512 || !photoCtx512) {
+    photoCanvas512 = new OffscreenCanvas(512, 512);
+    photoCtx512 = photoCanvas512.getContext('2d');
+    if (!photoCtx512) {
+      photoCanvas512 = null;
+      return null;
+    }
+  }
+  return { canvas: photoCanvas512, ctx: photoCtx512 };
+}
+
+function getPhotoCanvas256(): { canvas: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D } | null {
+  if (!photoCanvas256 || !photoCtx256) {
+    photoCanvas256 = new OffscreenCanvas(PHOTO_TILE_PX, PHOTO_TILE_PX);
+    photoCtx256 = photoCanvas256.getContext('2d');
+    if (!photoCtx256) {
+      photoCanvas256 = null;
+      return null;
+    }
+  }
+  return { canvas: photoCanvas256, ctx: photoCtx256 };
+}
+
+function trimCache(limit = maxCacheEntries): void {
+  const cap = Math.max(0, Math.round(limit));
+  if (cap === 0) {
+    blobCache.clear();
+    demDecodeCanvas = null;
+    demDecodeCtx = null;
+    photoCanvas512 = null;
+    photoCtx512 = null;
+    photoCanvas256 = null;
+    photoCtx256 = null;
+    return;
+  }
+  while (blobCache.size > cap) {
     const oldest = blobCache.keys().next().value;
     if (oldest === undefined) break;
     blobCache.delete(oldest);
@@ -138,15 +199,15 @@ async function fetch5mQuadrantBlob(x15: number, y15: number, signal: AbortSignal
 }
 
 /**
- * Optionally overlay z15 5 m LiDAR/photogrammetry DEM (`dem5a_png` / `dem5b_png`) onto a z14 10 m height grid.
- * Bounded by a short timeout so 404s or slow responses never stall the tile.
+ * Fetch and decode z15 5 m LiDAR/photogrammetry DEM quadrants (`dem5a_png` / `dem5b_png`)
+ * for an asynchronous follow-up upgrade. Returns the decoded non-empty quadrants (or `null` if
+ * aborted or if no 5 m data exists). Bounded by a short timeout so slow responses never hang.
  */
-async function tryOverlay5mDem(
-  baseHeights: Float32Array,
+async function fetch5mQuadrants(
   tx: number,
   ty: number,
   parentSignal: AbortSignal,
-): Promise<void> {
+): Promise<Array<{ dx: number; dy: number; heights: Float32Array }> | null> {
   const ctrl = new AbortController();
   const onParentAbort = () => ctrl.abort();
   parentSignal.addEventListener('abort', onParentAbort, { once: true });
@@ -159,28 +220,20 @@ async function tryOverlay5mDem(
       { dx: 1, dy: 1, x15: tx * 2 + 1, y15: ty * 2 + 1 },
     ];
     const blobs = await Promise.all(quads.map((q) => fetch5mQuadrantBlob(q.x15, q.y15, ctrl.signal)));
-    if (parentSignal.aborted) return;
+    if (parentSignal.aborted) return null;
+    if (!blobs.some((b) => b !== null)) return null;
+
+    const decoded: Array<{ dx: number; dy: number; heights: Float32Array }> = [];
     for (let i = 0; i < quads.length; i++) {
       const blob = blobs[i];
       if (!blob) continue;
       const hi = await decodeDemBlobToHeights(blob, parentSignal);
-      if (!hi || parentSignal.aborted) return;
-      const ox = quads[i].dx * 128;
-      const oy = quads[i].dy * 128;
-      // Decimate in decoded metre space (never RGB-interpolated!) to preserve exact 5 m shoreline/elevation precision.
-      for (let qy = 0; qy < 128; qy++) {
-        const dstRow = (oy + qy) * DEM_TILE_PX + ox;
-        const srcRow = qy * 2 * DEM_TILE_PX;
-        for (let qx = 0; qx < 128; qx++) {
-          const h5 = hi[srcRow + qx * 2];
-          if (!Number.isNaN(h5)) {
-            baseHeights[dstRow + qx] = h5;
-          }
-        }
-      }
+      if (!hi || parentSignal.aborted) return null;
+      decoded.push({ dx: quads[i].dx, dy: quads[i].dy, heights: hi });
     }
+    return decoded.length > 0 ? decoded : null;
   } catch {
-    // 5 m upgrade is best-effort; fall back cleanly to 10 m DEM.
+    return null;
   } finally {
     clearTimeout(timer);
     parentSignal.removeEventListener('abort', onParentAbort);
@@ -252,41 +305,47 @@ async function buildPhotoBitmap(
     if (signal.aborted) return null;
     const anyChild = results.some((b) => b !== null);
     if (anyChild) {
-      const canvas = new OffscreenCanvas(512, 512);
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        let drawn = 0;
+      // Decode all 4 quadrants BEFORE touching the shared 512x512 OffscreenCanvas so concurrent
+      // async jobs never interleave draws across awaits.
+      const prepared: Array<{ dx: number; dy: number; bm: ImageBitmap; sx: number; sy: number; sw: number }> = [];
+      try {
         for (let i = 0; i < quads.length; i++) {
           if (signal.aborted) return null;
           const q = quads[i];
           const childBlob = results[i];
           if (childBlob) {
             const bm = await createImageBitmap(childBlob);
-            try {
-              if (!signal.aborted) {
-                ctx.drawImage(bm, 0, 0, PHOTO_TILE_PX, PHOTO_TILE_PX, q.dx * 256, q.dy * 256, 256, 256);
-                drawn++;
-              }
-            } finally {
+            if (signal.aborted) {
               bm.close();
+              return null;
             }
+            prepared.push({ dx: q.dx, dy: q.dy, bm, sx: 0, sy: 0, sw: PHOTO_TILE_PX });
           } else {
             const fb = await fetchPhotoWithFallback(childZ, q.cx, q.cy, signal).catch(() => null);
             if (fb && !signal.aborted) {
               const bm = await createImageBitmap(fb.blob);
-              try {
-                if (!signal.aborted) {
-                  ctx.drawImage(bm, fb.sx, fb.sy, fb.sw, fb.sw, q.dx * 256, q.dy * 256, 256, 256);
-                  drawn++;
-                }
-              } finally {
+              if (signal.aborted) {
                 bm.close();
+                return null;
               }
+              prepared.push({ dx: q.dx, dy: q.dy, bm, sx: fb.sx, sy: fb.sy, sw: fb.sw });
             }
           }
         }
-        if (drawn > 0 && !signal.aborted) {
-          return canvas.transferToImageBitmap();
+        if (prepared.length > 0 && !signal.aborted) {
+          const pair = getPhotoCanvas512();
+          if (pair) {
+            pair.ctx.clearRect(0, 0, 512, 512);
+            for (let i = 0; i < prepared.length; i++) {
+              const p = prepared[i];
+              pair.ctx.drawImage(p.bm, p.sx, p.sy, p.sw, p.sw, p.dx * 256, p.dy * 256, 256, 256);
+            }
+            return pair.canvas.transferToImageBitmap();
+          }
+        }
+      } finally {
+        for (let i = 0; i < prepared.length; i++) {
+          prepared[i].bm.close();
         }
       }
     }
@@ -305,12 +364,11 @@ async function buildPhotoBitmap(
   const bm = await createImageBitmap(found.blob);
   try {
     if (signal.aborted) return null;
-    const outPx = PHOTO_TILE_PX;
-    const canvas = new OffscreenCanvas(outPx, outPx);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    ctx.drawImage(bm, found.sx, found.sy, found.sw, found.sw, 0, 0, outPx, outPx);
-    return canvas.transferToImageBitmap();
+    const pair = getPhotoCanvas256();
+    if (!pair) return null;
+    pair.ctx.clearRect(0, 0, PHOTO_TILE_PX, PHOTO_TILE_PX);
+    pair.ctx.drawImage(bm, found.sx, found.sy, found.sw, found.sw, 0, 0, PHOTO_TILE_PX, PHOTO_TILE_PX);
+    return pair.canvas.transferToImageBitmap();
   } finally {
     bm.close();
   }
@@ -394,11 +452,8 @@ async function runTileRequest(req: NationwideTileRequest): Promise<void> {
       return;
     }
 
-    // Optional z15 5 m LiDAR/photogrammetry upgrade for close z14 land tiles, running alongside orthophoto fetch.
-    if (req.z === 14 && req.upgrade5m) {
-      await tryOverlay5mDem(baseHeights, req.tx, req.ty, signal);
-    }
-
+    // Fast primary path: return the 10 m DEM tile immediately without blocking on 5 m 404 probes.
+    // Optional z15 5 m LiDAR upgrades run asynchronously via a follow-up `{ type: 'upgrade5m' }` job.
     const classified = classifyDemHeights(baseHeights, DEM_TILE_PX);
     const isPureOcean = !classified.hasLand && classified.hasWater;
     const segs = isPureOcean ? 2 : req.gridSegments;
@@ -475,6 +530,126 @@ async function runTileRequest(req: NationwideTileRequest): Promise<void> {
   }
 }
 
+async function runUpgrade5mRequest(req: NationwideUpgrade5mRequest): Promise<void> {
+  if (typeof req.cacheLimit === 'number' && Number.isFinite(req.cacheLimit) && req.cacheLimit > 0) {
+    maxCacheEntries = Math.max(48, Math.min(800, Math.round(req.cacheLimit)));
+    trimCache();
+  }
+
+  const controller = new AbortController();
+  const { signal } = controller;
+  activeJobs.set(req.id, controller);
+
+  try {
+    const quads = await fetch5mQuadrants(req.tx, req.ty, signal);
+    if (signal.aborted) {
+      self.postMessage({ id: req.id, isUpgrade: true, aborted: true } satisfies NationwideTileReply);
+      return;
+    }
+    if (!quads) {
+      self.postMessage({ id: req.id, isUpgrade: true, upgraded: false } satisfies NationwideTileReply);
+      return;
+    }
+
+    const demUrl = `https://cyberjapandata.gsi.go.jp/xyz/dem_png/14/${req.tx}/${req.ty}.png`;
+    const demBlob = await fetchCachedBlob(`dem:14/${req.tx}/${req.ty}`, demUrl, signal);
+    if (!demBlob || signal.aborted) {
+      self.postMessage({
+        id: req.id,
+        isUpgrade: true,
+        ...(signal.aborted ? { aborted: true } : { upgraded: false }),
+      } satisfies NationwideTileReply);
+      return;
+    }
+
+    const baseHeights = await decodeDemBlobToHeights(demBlob, signal);
+    if (!baseHeights || signal.aborted) {
+      self.postMessage({
+        id: req.id,
+        isUpgrade: true,
+        ...(signal.aborted ? { aborted: true } : { upgraded: false }),
+      } satisfies NationwideTileReply);
+      return;
+    }
+
+    let applied = 0;
+    for (let i = 0; i < quads.length; i++) {
+      const q = quads[i];
+      const ox = q.dx * 128;
+      const oy = q.dy * 128;
+      const hi = q.heights;
+      // Decimate in decoded metre space (never RGB-interpolated!) to preserve exact 5 m shoreline/elevation precision.
+      for (let qy = 0; qy < 128; qy++) {
+        const dstRow = (oy + qy) * DEM_TILE_PX + ox;
+        const srcRow = qy * 2 * DEM_TILE_PX;
+        for (let qx = 0; qx < 128; qx++) {
+          const h5 = hi[srcRow + qx * 2];
+          if (!Number.isNaN(h5)) {
+            baseHeights[dstRow + qx] = h5;
+            applied++;
+          }
+        }
+      }
+    }
+
+    if (applied === 0) {
+      self.postMessage({ id: req.id, isUpgrade: true, upgraded: false } satisfies NationwideTileReply);
+      return;
+    }
+
+    const bounds = tileToLocalBounds(14, req.tx, req.ty);
+    const classified = classifyDemHeights(baseHeights, DEM_TILE_PX);
+    const isPureOcean = !classified.hasLand && classified.hasWater;
+    const segs = isPureOcean ? 2 : req.gridSegments;
+    const mesh = buildDemTileMeshData(classified.heights, DEM_TILE_PX, bounds, segs, req.sxApprox);
+
+    if (signal.aborted) {
+      self.postMessage({ id: req.id, isUpgrade: true, aborted: true } satisfies NationwideTileReply);
+      return;
+    }
+
+    const reply: NationwideTileReply = {
+      id: req.id,
+      isUpgrade: true,
+      upgraded: true,
+      isOcean: isPureOcean,
+      hasLand: classified.hasLand,
+      hasWater: classified.hasWater,
+      gridSegments: mesh.gridSegments,
+      minY: mesh.minY,
+      maxY: mesh.maxY,
+      positions: mesh.positions,
+      normals: mesh.normals,
+      uvs: mesh.uvs,
+      indices: mesh.indices,
+      cpuHeights: mesh.cpuHeights,
+      waterMask128: classified.waterMask128,
+    };
+    const transfer: Transferable[] = [
+      mesh.positions.buffer,
+      mesh.normals.buffer,
+      mesh.uvs.buffer,
+      mesh.indices.buffer,
+      mesh.cpuHeights.buffer,
+      classified.waterMask128.buffer,
+    ];
+    self.postMessage(reply, { transfer });
+  } catch (error) {
+    if (signal.aborted) {
+      self.postMessage({ id: req.id, isUpgrade: true, aborted: true } satisfies NationwideTileReply);
+    } else {
+      self.postMessage({
+        id: req.id,
+        isUpgrade: true,
+        upgraded: false,
+        error: error instanceof Error ? error.message : String(error),
+      } satisfies NationwideTileReply);
+    }
+  } finally {
+    activeJobs.delete(req.id);
+  }
+}
+
 self.onmessage = ({ data }: MessageEvent<NationwideWorkerRequest>) => {
   if (data.type === 'cancel') {
     const ctrl = activeJobs.get(data.id);
@@ -482,6 +657,14 @@ self.onmessage = ({ data }: MessageEvent<NationwideWorkerRequest>) => {
       ctrl.abort();
       activeJobs.delete(data.id);
     }
+    return;
+  }
+  if (data.type === 'trim') {
+    trimCache(typeof data.maxEntries === 'number' && Number.isFinite(data.maxEntries) ? data.maxEntries : 0);
+    return;
+  }
+  if (data.type === 'upgrade5m') {
+    void runUpgrade5mRequest(data);
     return;
   }
   void runTileRequest(data);
