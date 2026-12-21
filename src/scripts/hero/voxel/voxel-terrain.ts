@@ -400,18 +400,21 @@ function buildMosaicFragmentShader(
       float fwy = max(fwidth(vElevRaw), 1e-3);
 
       // Adaptive power-of-two voxel-mosaic cell sizes:
-      // C = 16 * exp2(ceil(log2(max(fwWorld * 5.0, 4.0) / 16.0))) with C1-smooth octave crossfade
+      // C = 16 * exp2(ceil(log2(max(fwWorld * 5.0, 4.0) / 16.0))) with C1-smooth octave crossfade.
+      // Fade mosaic quantization out cleanly at high-altitude footprints (fwWorld > 4.5..14 m/px)
+      // so distant Uji, Fushimi, and Otsu never collapse into 256-512 m pixelated blocks.
       float octTarget = log2(max(fwWorld * 5.0, 4.0) / 16.0);
       float octHi = ceil(octTarget);
       float octLo = octHi - 1.0;
       float C1 = 16.0 * exp2(octHi);
       float C0 = max(4.0, 16.0 * exp2(octLo));
       float octMix = C1 > C0 + 0.01 ? smoothstep(0.12, 0.88, 1.0 - (octHi - octTarget)) : 0.0;
+      float mosaicWeight = 1.0 - smoothstep(4.5, 14.0, fwWorld);
 
       vec2 cell0 = floor(p / C0);
       vec2 cell1 = floor(p / C1);
-      vec2 p0 = (cell0 + 0.5) * C0;
-      vec2 p1 = (cell1 + 0.5) * C1;
+      vec2 p0 = mix(p, (cell0 + 0.5) * C0, mosaicWeight);
+      vec2 p1 = mix(p, (cell1 + 0.5) * C1, mosaicWeight);
       vec2 pMosaic = mix(p0, p1, octMix);
 
       ${allowCutout ? `
@@ -420,9 +423,10 @@ function buildMosaicFragmentShader(
       vec2 river = texture2D(uKamoMask, riverUv).rg * inside(uKamoBox, p, 1.) * uKamoOn;
       ` : ''}
 
-      // Quantized mosaic terrain normals across the two octaves via explicit LOD 0 (no mip-gradient corruption)
-      vec4 basinSurface = textureLod(uNormalFar, boxUv(uNormalFarBox, pMosaic), 0.);
-      vec4 outerSurface = textureLod(uOuterNormal, boxUv(uOuterBox, pMosaic), 0.);
+      // Sample overview normal/night-light sheets at continuous p so high-altitude Uji/Otsu
+      // night lights and mountain ridges never quantize into giant square blocks.
+      vec4 basinSurface = textureLod(uNormalFar, boxUv(uNormalFarBox, p), 0.);
+      vec4 outerSurface = textureLod(uOuterNormal, boxUv(uOuterBox, p), 0.);
       vec3 nf = basinSurface.xyz * 2. - 1.;
       vec3 nn = unpackLocalNormal(textureLod(uLocalNormals, vec3(boxUv(uNormalNearBox, pMosaic), 0.), 0.).rg);
       vec3 no = outerSurface.xyz * 2. - 1.;
@@ -433,18 +437,18 @@ function buildMosaicFragmentShader(
       vec3 nr = unpackLocalNormal(textureLod(uLocalNormals, vec3(boxUv(uRegionalBox, pMosaic), 1.), 0.).rg);
       n = normalize(mix(n, nr, regional));
 
-      // Two-octave zero-shimmer voxel-mosaic aerial + woodland sampling
+      // Two-octave zero-shimmer voxel-mosaic aerial + woodland sampling (collapses to single continuous sample at high alt)
       float mf0 = 0., mf1 = 0.;
       vec3 sv0 = vec3(0.), sv1 = vec3(0.);
       vec3 photo0 = sampleMosaicAerial(p0, dx, dy, mf0, sv0);
-      vec3 photo1 = octMix > .001 ? sampleMosaicAerial(p1, dx, dy, mf1, sv1) : photo0;
+      vec3 photo1 = (octMix > .001 && mosaicWeight > .001) ? sampleMosaicAerial(p1, dx, dy, mf1, sv1) : photo0;
 
       // Subtle world-locked per-voxel block tone variation, crossfaded cleanly across octaves
-      float tone0 = 1. + (hash12(cell0 + 19.7) * 2. - 1.) * .048;
-      float tone1 = 1. + (hash12(cell1 + 19.7) * 2. - 1.) * .048;
-      vec3 photo = mix(photo0 * tone0, photo1 * tone1, octMix);
-      vec3 surveyPhoto = mix(sv0 * tone0, sv1 * tone1, octMix);
-      float mappedForest = mix(mf0, mf1, octMix);
+      float tone0 = 1. + (hash12(cell0 + 19.7) * 2. - 1.) * .048 * mosaicWeight;
+      float tone1 = 1. + (hash12(cell1 + 19.7) * 2. - 1.) * .048 * mosaicWeight;
+      vec3 photo = mix(photo0 * tone0, photo1 * tone1, octMix * mosaicWeight);
+      vec3 surveyPhoto = mix(sv0 * tone0, sv1 * tone1, octMix * mosaicWeight);
+      float mappedForest = mix(mf0, mf1, octMix * mosaicWeight);
 
       float photoGreen = smoothstep(.0, .05, photo.g - max(photo.r, photo.b * .9)) * (1. - smoothstep(.05, .2, dot(photo, vec3(.33))));
       float green = max(photoGreen, mappedForest);
@@ -589,7 +593,7 @@ function buildMosaicFragmentShader(
       float fw1 = fwWorld / C1;
       vec2 l1 = 1.0 - smoothstep(vec2(0.036) - fw1, vec2(0.036) + fw1, e1);
       float grid1 = max(l1.x, l1.y) * octMix * (1.0 - smoothstep(0.18, 0.34, fw1));
-      float voxelGridLine = clamp(grid0 + grid1, 0.0, 1.0) * (1.0 - onRoad * 0.65);
+      float voxelGridLine = clamp(grid0 + grid1, 0.0, 1.0) * (1.0 - onRoad * 0.65) * mosaicWeight;
 
       // Snow cover
       float snowCover = 0.;
@@ -635,6 +639,8 @@ function buildMosaicFragmentShader(
       }
 
       vec3 emit = vec3(0.);
+      float distantLight = 0.;
+      float closeDetail = 0.;
       if (uCity > .01) {
         float inKerb = max(-rd.avenue, 0.);
         float ph = fract(s / 28.) - .5;
@@ -646,7 +652,7 @@ function buildMosaicFragmentShader(
         float halo = smoothstep(900., 4000., dist);
         emit += vec3(1., .70, .42) * exp(-max(rd.avenue, 0.) / 14.) * (1. - smoothstep(16., 30., rd.avenue)) * halo * .18;
 
-        float distantLight = (1. - basinSurface.a) * basin
+        distantLight = (1. - basinSurface.a) * basin
           + (1. - outerSurface.a) * (1. - basin) * uOuterOn * inside(uOuterBox, p, 120.);
         float coreInset = boxInset(uBuiltBox, p);
         float core = uRoadsOn * smoothstep(0., 180., coreInset);
@@ -655,7 +661,7 @@ function buildMosaicFragmentShader(
           uRegionRoadsOn * smoothstep(-30., 0., boxInset(uRegionRoadBox, p))
         );
         float resolved = 1. - smoothstep(30., 110., fwWorld);
-        float closeDetail = detailed * resolved;
+        closeDetail = detailed * resolved;
         emit *= mix(1., resolved, max(core, detailed));
         float overviewGain = mix(.08, 1., smoothstep(1200., 4000., dist));
         vec2 lampCell = p / 18.;
@@ -663,10 +669,21 @@ function buildMosaicFragmentShader(
         vec2 lampAt = fract(lampCell) - .5 - (vec2(lampSeed, fract(lampSeed * 7.13)) - .5) * .5;
         float lampAA = max(fwWorld / 18., .02);
         float lampDot = 1. - smoothstep(.22 - lampAA, .22 + lampAA, length(lampAt));
-        float lamps = mix(lampDot * step(lampSeed, .7) / (.7 * 3.1416 * .22 * .22), 1., smoothstep(.35, 1., lampAA * 2.));
+        // At high altitudes where 18 m lamps alias to 1.0, preserve organic town-block sparkle
+        // and orthophoto urban contrast so Uji/Fushimi sparkle crisply instead of glowing flat tan.
+        vec2 farRot = mat2(.819, -.574, .574, .819) * (p / 64.);
+        float farSeed = hash12(floor(farRot));
+        vec2 farAt = fract(farRot) - .5 - (vec2(farSeed, fract(farSeed * 5.71)) - .5) * .48;
+        float farAA = max(fwWorld / 64., .04);
+        float farDot = (1. - smoothstep(.24 - farAA, .24 + farAA, length(farAt))) * smoothstep(.22, .85, farSeed);
+        float photoBuilt = (1. - smoothstep(.008, .042, surveyPhoto.g - max(surveyPhoto.r, surveyPhoto.b * .92)))
+          * smoothstep(.04, .22, dot(surveyPhoto, vec3(.2126, .7152, .0722)));
+        float farGrain = mix(.38, 1.32, clamp(farDot * 1.45 + photoBuilt * .42, 0., 1.));
+        float lamps = mix(lampDot * step(lampSeed, .7) / (.7 * 3.1416 * .22 * .22), farGrain, smoothstep(.35, 1., lampAA * 2.));
         float overview = distantLight * overviewGain * (1. - max(core * resolved, closeDetail));
-        overview = (1. - exp(-overview * 1.6)) / 1.6 * .62;
-        emit = max(emit, vec3(.68, .45, .24) * overview * lamps);
+        overview = (1. - exp(-overview * 1.6)) / 1.6 * .54;
+        vec3 overviewCol = mix(vec3(.78, .50, .24), vec3(.96, .78, .54), smoothstep(.42, .85, farSeed) * .45 + photoBuilt * .25);
+        emit = max(emit, overviewCol * overview * lamps);
         emit *= uCity * cityLightShimmer(vWorld);
       }
 
@@ -685,13 +702,60 @@ function buildMosaicFragmentShader(
         float outerBlend = 1. - inside(uAerialWideBox, p, 1200.);
         if (outerBlend > 0.) {
           vec3 baseOuter = surveyedGroundAlbedo(surveyPhoto);
+          if (uCity > .01) {
+            float albLuma = dot(baseOuter, vec3(.2126, .7152, .0722));
+            float albChroma = max(baseOuter.r, max(baseOuter.g, baseOuter.b)) - min(baseOuter.r, min(baseOuter.g, baseOuter.b));
+            float paleGround = (1. - smoothstep(.03, .14, albChroma)) * smoothstep(.11, .34, albLuma);
+            baseOuter *= 1. - .38 * paleGround * uCity;
+          }
           if (farCanopyWeight > .001) baseOuter = mix(baseOuter, farCanopyAlb, farCanopyWeight);
           baseOuter *= 1.0 - 0.06 * terraceBand;
           vec3 albedoOuter = (uSnow > .001 ? snowMixAlbedo(baseOuter, vWorld, snowCover) : baseOuter) * litLift;
           vec3 outerCol = shade(albedoOuter, n, vWorld, sh) * (1.0 - 0.068 * voxelGridLine);
           if (uSnow > .001) outerCol = applySnowShading(outerCol, n, vWorld, sh, snowSheenCover);
-          if (uCity > .01) outerCol += albedoOuter * vec3(.020, .026, .040) * uCity;
+          if (uCity > .01) outerCol += albedoOuter * vec3(.018, .024, .036) * uCity;
           col = mix(col, outerCol, outerBlend);
+
+          // Seamless orthophoto-driven organic night-light fallback where southern-night-lights.bin
+          // has zero coverage (western Otsu x in [9000..14000] & Joyo/northern Nara), matching regional-ground.ts.
+          if (uCity > .01 && distantLight < .06) {
+            float fallbackGate = outerBlend * (1. - smoothstep(.015, .06, distantLight)) * (1. - closeDetail);
+            if (fallbackGate > .005) {
+              vec2 itmD = p - vec2(-29138., 24612.);
+              float itmAlong = dot(itmD, vec2(-.706, -.708));
+              float itmAcross = dot(itmD, vec2(.708, -.706));
+              float airfieldMask = (itmAlong > -1720. && itmAlong < 2120. && itmAcross > -180. && itmAcross < 680.) ? 0. : 1.;
+              float oGreen = smoothstep(.005, .036, surveyPhoto.g - max(surveyPhoto.r, surveyPhoto.b * .92));
+              float oLuma = dot(surveyPhoto, vec3(.2126, .7152, .0722));
+              float oChroma = max(surveyPhoto.r, max(surveyPhoto.g, surveyPhoto.b)) - min(surveyPhoto.r, min(surveyPhoto.g, surveyPhoto.b));
+              float oNeutral = 1. - smoothstep(.03, .14, oChroma);
+              float oWater = smoothstep(.012, .048, surveyPhoto.b - max(surveyPhoto.r, surveyPhoto.g * .96));
+              float oFlat = smoothstep(.86, .97, n.y) * (1. - smoothstep(135., 320., vElevRaw));
+              float oForest = 1. - smoothstep(.18, .55, mappedForest);
+              float oUrban = (1. - oGreen) * (1. - oWater) * smoothstep(.07, .24, oLuma) * (.32 + .68 * oNeutral) * oFlat * oForest * airfieldMask;
+              if (oUrban > .01) {
+                vec2 oCell = p / 20.;
+                float oSeed = hash12(floor(oCell));
+                vec2 oAt = fract(oCell) - .5 - (vec2(oSeed, fract(oSeed * 7.13)) - .5) * .54;
+                float oAA = max(fwWorld / 20., .025);
+                float oDot = 1. - smoothstep(.19 - oAA, .19 + oAA, length(oAt));
+                float oLamps = mix(oDot * step(oSeed, .62) / (.62 * 3.1416 * .19 * .19), .85, smoothstep(.35, 1., oAA * 2.));
+                vec2 oBlk = mat2(.819, -.574, .574, .819) * (p / 58.);
+                float oBlkSeed = hash12(floor(oBlk));
+                vec2 oBlkAt = fract(oBlk) - .5 - (vec2(oBlkSeed, fract(oBlkSeed * 5.71)) - .5) * .48;
+                float oBlkAA = max(fwWorld / 58., .04);
+                float oBlkSpark = (1. - smoothstep(.24 - oBlkAA, .24 + oBlkAA, length(oBlkAt))) * smoothstep(.25, .82, oBlkSeed);
+                vec2 oWarp = vec2(vnoise(p * .0016 + 3.1), vnoise(p * .0016 + 17.4)) * 220.;
+                float oFil = exp(-pow(abs(vnoise((p + oWarp) * .0024) - .5) * 16., 2.)) * smoothstep(.28, .72, vnoise(p * .0009 + 5.2));
+                vec3 oCol = mix(vec3(.95, .60, .24), vec3(1., .84, .60), step(.66, oSeed) * .48 + oFil * .32);
+                float oGain = mix(.035, .078, smoothstep(500., 4000., dist));
+                float oStrength = .072 * oLamps * oGain + oBlkSpark * .045 + oFil * .034;
+                float oEnergy = (1. - exp(-oStrength * oUrban * 2.4)) / 2.4;
+                vec3 fallbackEmit = oCol * oEnergy * uCity * cityLightShimmer(vWorld);
+                emit = mix(emit, max(emit, fallbackEmit), fallbackGate);
+              }
+            }
+          }
         }
       }
 

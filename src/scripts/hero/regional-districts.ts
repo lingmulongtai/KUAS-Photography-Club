@@ -11,30 +11,43 @@ export interface DistrictUniforms {
 }
 
 export const districtSampling=`
-  vec3 overlay(vec3 base,sampler2D map,vec4 box,vec2 p,float feather){
+  vec3 overlay(vec3 base,sampler2D map,vec4 box,vec2 p,float feather,vec2 geoDx,vec2 geoDy){
     if(box.z<=box.x || box.w<=box.y)return base;
-    vec2 uv=(p-box.xy)/(box.zw-box.xy);
-    if(any(lessThanEqual(uv,vec2(0.))) || any(greaterThanEqual(uv,vec2(1.))))return base;
-    vec4 aerial=texture2D(map,vec2(uv.x,1.-uv.y));
-    vec2 edge=min(uv,1.-uv);
-    return mix(base,aerial.rgb,aerial.a*smoothstep(0.,feather,min(edge.x,edge.y)));
-  }
-  vec3 overlayMatched(vec3 base,sampler2D map,vec4 box,vec2 p,float feather,vec3 baseLow,float matchTone){
-    if(box.z<=box.x || box.w<=box.y)return base;
-    vec2 uv=(p-box.xy)/(box.zw-box.xy);
+    vec2 boxSize=box.zw-box.xy;
+    vec2 uv=(p-box.xy)/boxSize;
     if(any(lessThanEqual(uv,vec2(0.))) || any(greaterThanEqual(uv,vec2(1.))))return base;
     vec2 texUv=vec2(uv.x,1.-uv.y);
-    vec4 aerial=texture2D(map,texUv);
+    vec2 uvScale=vec2(1.,-1.)/boxSize;
+    vec4 aerial=textureGrad(map,texUv,geoDx*uvScale,geoDy*uvScale);
+    vec2 edge=min(uv,1.-uv);
+    vec2 fe=smoothstep(vec2(0.),vec2(feather),edge);
+    return mix(base,aerial.rgb,aerial.a*fe.x*fe.y);
+  }
+  vec3 overlay(vec3 base,sampler2D map,vec4 box,vec2 p,float feather){
+    return overlay(base,map,box,p,feather,dFdx(p),dFdy(p));
+  }
+  vec3 overlayMatched(vec3 base,sampler2D map,vec4 box,vec2 p,float feather,vec3 baseLow,float matchTone,vec2 geoDx,vec2 geoDy){
+    if(box.z<=box.x || box.w<=box.y)return base;
+    vec2 boxSize=box.zw-box.xy;
+    vec2 uv=(p-box.xy)/boxSize;
+    if(any(lessThanEqual(uv,vec2(0.))) || any(greaterThanEqual(uv,vec2(1.))))return base;
+    vec2 texUv=vec2(uv.x,1.-uv.y);
+    vec2 uvScale=vec2(1.,-1.)/boxSize;
+    vec4 aerial=textureGrad(map,texUv,geoDx*uvScale,geoDy*uvScale);
     if(aerial.a<.02)return base;
     vec3 rgb=aerial.a<.99?clamp(aerial.rgb/aerial.a,0.,1.):aerial.rgb;
-    if(matchTone>.5){
+    if(matchTone>.01){
       vec4 mapLow=textureGrad(map,texUv,vec2(.026,0.),vec2(0.,.026));
-      float valid=smoothstep(.82,.99,mapLow.a);
+      float valid=smoothstep(.82,.99,mapLow.a)*clamp(matchTone,0.,1.);
       vec3 gain=mix(vec3(1.),clamp((baseLow+.05)/(mapLow.rgb+.05),vec3(.62),vec3(1.56)),valid);
       rgb=clamp(rgb*gain,0.,1.);
     }
     vec2 edge=min(uv,1.-uv);
-    return mix(base,rgb,aerial.a*smoothstep(0.,feather,min(edge.x,edge.y)));
+    vec2 fe=smoothstep(vec2(0.),vec2(feather),edge);
+    return mix(base,rgb,aerial.a*fe.x*fe.y);
+  }
+  vec3 overlayMatched(vec3 base,sampler2D map,vec4 box,vec2 p,float feather,vec3 baseLow,float matchTone){
+    return overlayMatched(base,map,box,p,feather,baseLow,matchTone,dFdx(p),dFdy(p));
   }`;
 
 export function districtImagery(districts:District[],aniso:number,prepare:(photo:THREE.Texture,needed:()=>boolean)=>Promise<boolean>,onChange:(broad:RegionalPhoto|null,inset:RegionalPhoto|null)=>void){

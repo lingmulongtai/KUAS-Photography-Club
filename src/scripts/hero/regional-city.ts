@@ -69,15 +69,20 @@ function streetMaterial(env:Env,boundary:Boundary){
         vec3 color=shade(seasonalSurface(pow(vColor,vec3(2.2)),n,vWorld),n,vWorld,sh);
         vec3 emit=vec3(0.);
         if(uCity>.01 && n.y>.5){
-          // Warm pools of streetlamp light along regional avenues, viaducts & waterfront promenades at night.
+          // Warm jittered streetlamp pools & distant avenue ribbons matching Kyoto's night roads
+          // along Uji outskirts, Otsu, Seta, Kusatsu, viaducts, and waterfront promenades.
           vec2 p=vWorld.xz;
-          vec2 cell=p/24.;
+          float dist=length(vWorld-cameraPosition);
+          vec2 cell=p/26.;
           float s=hash12(floor(cell));
-          vec2 d=fract(cell)-.5;
-          float pool=exp(-dot(d,d)*14.)*step(.35,s);
-          float soft=mix(pool,.38,smoothstep(4.,14.,fp));
-          vec3 lampCol=mix(vec3(1.,.68,.36),vec3(1.,.84,.62),step(.68,s));
-          emit=lampCol*(.010+.038*soft)*uCity*cityLightShimmer(vWorld);
+          vec2 jitter=(vec2(s,fract(s*7.13))-.5)*.38;
+          vec2 d=fract(cell)-.5-jitter;
+          float pool=exp(-dot(d,d)*15.)*step(.28,s);
+          float soft=mix(pool,.46,smoothstep(3.5,14.,fp));
+          float farGlow=smoothstep(700.,3600.,dist);
+          float roadBright=smoothstep(.16,.38,dot(vColor,vec3(.2126,.7152,.0722)));
+          vec3 lampCol=mix(vec3(1.,.68,.36),vec3(1.,.84,.62),step(.62,s)*.65+roadBright*.35);
+          emit=lampCol*(.016+.056*soft+farGlow*(.024+.028*roadBright))*uCity*cityLightShimmer(vWorld);
         }
         gl_FragColor=vec4(applyHaze(color,emit,vWorld),1.);
       }`});
@@ -377,27 +382,36 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
     const [ex16,ey16]=tileXY(ORIGIN.lon+eye.x/M_PER_DEG_LON,ORIGIN.lat-eye.z/M_PER_DEG_LAT,16);
     const cx=Math.floor(tx16),cy=Math.floor(ty16),ex=Math.floor(ex16),ey=Math.floor(ey16);
     const heading=Math.round(Math.atan2(dirX,-dirZ)*4);
-    const signature=[cx,cy,ex,ey,heading,budget.tier].join('/');
+    const highAlt=eye.y>2000 && budget.tier>=1?1:0;
+    const signature=[cx,cy,ex,ey,heading,budget.tier,highAlt].join('/');
     if(last===signature)return;
     last=signature;
     const jobs:Layer[]=[];
-    const insideKyoto=legacy.some(b=>px>b[0]+1400 && px<b[2]-1400 && pz>b[1]+1400 && pz<b[3]-1400);
+    // Scale the legacy-box skip margin to match detailRadius so approaching Yamashina/Otsu or
+    // Uji/Joyo borders streams adjacent z16 regional buildings & streets before crossing the line.
+    const detailMargin=Math.max(1400,budget.detailRadius*540);
+    const insideKyoto=legacy.some(b=>px>b[0]+detailMargin && px<b[2]-detailMargin && pz>b[1]+detailMargin && pz<b[3]-detailMargin);
+    const forwardSkyExtra=highAlt?0.8:0;
     for(const zoom of insideKyoto?[12]:[16,12]){
       const maxR=zoom===16?budget.detailRadius:budget.skylineRadius;
-      const span=Math.ceil(maxR);
+      const span=Math.ceil(maxR+(zoom===12?forwardSkyExtra:0));
       const [ftx,fty]=zoom===16?[tx16,ty16]:[tx16/16,ty16/16];
       const ax=Math.floor(ftx),ay=Math.floor(fty);
       for(let j=-span;j<=span;j++)for(let i=-span;i<=span;i++){
         const x=ax+i,y=ay+j;
         if(zoom===12 ? !skyline.has(x+'/'+y) : !packs.has((x>>4)+'/'+(y>>4)))continue;
-        // Isotropic Euclidean circle so turning the camera never shows farther at screen edges than center.
+        // Isotropic Euclidean circle, plus a modest forward-cone z12 skyline extension at high altitude
+        // so Otsu, Seta, Kusatsu, and Moriyama skylines appear crisply from Kyoto/Kameoka overlooks.
         const dx=x+.5-ftx,dz=y+.5-fty,radial=Math.hypot(dx,dz);
-        if(radial>maxR)continue;
+        const forward=(dx*dirX+dz*dirZ)/Math.max(.01,radial);
+        const limitR=zoom===12 && forwardSkyExtra>0 && forward>0.35
+          ? maxR+forwardSkyExtra*Math.min(1,(forward-0.35)/0.45)
+          : maxR;
+        if(radial>limitR)continue;
         const [w,n]=lonLat(x,y,zoom),[e,s]=lonLat(x+1,y+1,zoom);
         const a=toLocal(n,w),b=toLocal(s,e);
         if(legacy.some(box=>a.x>=box[0] && a.z>=box[1] && b.x<=box[2] && b.z<=box[3]))continue;
-        const forward=(dx*dirX+dz*dirZ)/Math.max(.01,radial);
-        // Load tiles straight ahead first while keeping the outer boundary strictly circular.
+        // Load tiles straight ahead first while keeping the outer boundary smooth.
         jobs.push({x,y,zoom,distance:radial*(1-.35*Math.max(0,forward))+(zoom===12?2.2:0)});
       }
     }
@@ -406,7 +420,7 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
     // Keep already-loaded tiles inside a slightly larger circular hysteresis band or around the departure eye.
     for(const [id,t] of previous){
       if(wanted.has(id) || !loaded.has(id))continue;
-      const keepR=(t.zoom===16?budget.detailRadius+.75:budget.skylineRadius+.55);
+      const keepR=(t.zoom===16?budget.detailRadius+.75:budget.skylineRadius+forwardSkyExtra+.55);
       const [ftx,fty]=t.zoom===16?[tx16,ty16]:[tx16/16,ty16/16];
       const [fex,fey]=t.zoom===16?[ex16,ey16]:[ex16/16,ey16/16];
       if(Math.hypot(t.x+.5-ftx,t.y+.5-fty)<=keepR || Math.hypot(t.x+.5-fex,t.y+.5-fey)<=keepR)wanted.set(id,t);

@@ -734,3 +734,170 @@ test('districtImagery interiorMarginM keeps liveMid active near borders while 3-
   assert.equal(update(14000, 3800, 9, 2000), 0, '1000 m from south edge returns 0 so liveMid stays active');
   assert.equal(update(7500, 35500, 10, 2000), 17, 'close z17 inset still reports 17');
 });
+
+test('high-altitude overviews adapt zooms (z12 far / z13 wide / z14 mid) with hysteresis and cover Uji, Otsu, Kusatsu, and Moriyama from Kameoka', async () => {
+  const {
+    computePhotoLayerTargets,
+    selectBackdropPhotoZooms,
+    regionalPhoto,
+  } = loadExports('./src/scripts/hero/regional-photo.ts', [
+    'computePhotoLayerTargets',
+    'selectBackdropPhotoZooms',
+    'regionalPhoto',
+  ]);
+  const { M_PER_DEG_LON, toLocal } = loadExports('./src/scripts/hero/geo.ts', [
+    'M_PER_DEG_LON',
+    'toLocal',
+  ]);
+
+  // Zoom adaptation and hysteresis around 2800 m / 4500 m.
+  assert.deepEqual(selectBackdropPhotoZooms(1200), { farZoom: 13, wideZoom: 14, midZoom: 15 });
+  assert.deepEqual(selectBackdropPhotoZooms(2800), { farZoom: 13, wideZoom: 14, midZoom: 15 });
+  assert.deepEqual(selectBackdropPhotoZooms(3000), { farZoom: 12, wideZoom: 13, midZoom: 15 });
+  assert.deepEqual(selectBackdropPhotoZooms(12000), { farZoom: 12, wideZoom: 13, midZoom: 14 });
+  assert.deepEqual(selectBackdropPhotoZooms(2600, 12, 13, 15), { farZoom: 12, wideZoom: 13, midZoom: 15 }, 'hysteresis retains z12/z13 above 2400 m');
+  assert.deepEqual(selectBackdropPhotoZooms(2300, 12, 13, 15), { farZoom: 13, wideZoom: 14, midZoom: 15 }, 'drops back to z13/z14 below 2400 m');
+  assert.deepEqual(selectBackdropPhotoZooms(4100, 12, 13, 14), { farZoom: 12, wideZoom: 13, midZoom: 14 }, 'hysteresis retains z14 mid above 3900 m');
+  assert.deepEqual(selectBackdropPhotoZooms(3800, 12, 13, 14), { farZoom: 12, wideZoom: 13, midZoom: 15 }, 'drops back to z15 mid below 3900 m');
+
+  // High-altitude overview from Kameoka (ALT 12000 m) looking across Kyoto toward Uji & Otsu/Shiga.
+  const camX = -18000;
+  const camZ = 0;
+  const byodoin = toLocal(34.8893, 135.8077);
+  const otsuPort = toLocal(35.0169, 135.8713);
+  const seta = toLocal(34.9730, 135.9063);
+  const kusatsu = toLocal(35.0224, 135.9616);
+  const moriyama = toLocal(35.0504, 135.9957);
+
+  // Mid-corridor heading spanning both Uji (SE) and Otsu/Lake Biwa (E) from Kameoka.
+  const midAimX = (byodoin.x + otsuPort.x) * 0.5 - camX;
+  const midAimZ = (byodoin.z + otsuPort.z) * 0.5 - camZ;
+  const dirLen = Math.hypot(midAimX, midAimZ);
+  const targets = computePhotoLayerTargets({
+    x: camX,
+    z: camZ,
+    altitude: 12000,
+    dirX: midAimX / dirLen,
+    dirZ: midAimZ / dirLen,
+    dirY: -0.42,
+    closeRadius: 3,
+    midRadius: 3,
+    wideRadius: 3,
+    farRadius: 3,
+  });
+
+  const tileWidthM = (zoom) => (360 / 2 ** zoom) * M_PER_DEG_LON;
+  const halfSpan = (zoom, radius) => 0.5 * (2 * radius + 1) * tileWidthM(zoom);
+  const farHalf = halfSpan(12, 3);
+  const wideHalf = halfSpan(13, 3);
+  const inSquare = (center, half, pt) =>
+    Math.abs(pt.x - center.x) <= half && Math.abs(pt.z - center.z) <= half;
+
+  assert.ok(inSquare(targets.wide, wideHalf, byodoin), 'z13 wide sheet covers Uji / Byodoin from Kameoka ALT 12000 m');
+  assert.ok(inSquare(targets.wide, wideHalf, otsuPort), 'z13 wide sheet covers Otsu Port from Kameoka ALT 12000 m');
+  assert.ok(inSquare(targets.wide, wideHalf, seta), 'z13 wide sheet covers Seta from Kameoka ALT 12000 m');
+  for (const [name, pt] of [['Uji', byodoin], ['Otsu Port', otsuPort], ['Seta', seta], ['Kusatsu', kusatsu], ['Moriyama', moriyama]]) {
+    assert.ok(inSquare(targets.far, farHalf, pt), `z12 far sheet covers ${name} from Kameoka ALT 12000 m`);
+  }
+
+  // SE Uji-focused heading also keeps Uji + Seta inside z13 wide and all Uji/Shiga towns inside z12 far.
+  const seLen = Math.hypot(byodoin.x - camX, byodoin.z - camZ);
+  const seTargets = computePhotoLayerTargets({
+    x: camX,
+    z: camZ,
+    altitude: 12000,
+    dirX: (byodoin.x - camX) / seLen,
+    dirZ: (byodoin.z - camZ) / seLen,
+    dirY: -0.42,
+    closeRadius: 3,
+    midRadius: 3,
+    wideRadius: 3,
+    farRadius: 3,
+  });
+  assert.ok(inSquare(seTargets.wide, wideHalf, byodoin), 'SE heading z13 wide covers Uji / Byodoin');
+  assert.ok(inSquare(seTargets.wide, wideHalf, seta), 'SE heading z13 wide covers Seta');
+  for (const [name, pt] of [['Uji', byodoin], ['Otsu Port', otsuPort], ['Seta', seta], ['Kusatsu', kusatsu], ['Moriyama', moriyama]]) {
+    assert.ok(inSquare(seTargets.far, farHalf, pt), `SE heading z12 far covers ${name}`);
+  }
+
+  // Monotonic ordering across high altitudes and all radius combos (including Tier 0 and birdFlying).
+  for (const altitude of [2000, 3500, 7000, 12000]) {
+    for (const birdFlying of [false, true]) {
+      for (const [cr, mr, wr, fr] of [[1, 2, 3, 2], [2, 2, 3, 3], [3, 3, 3, 3]]) {
+        const t = computePhotoLayerTargets({
+          x: camX,
+          z: camZ,
+          altitude,
+          dirX: 1,
+          dirZ: 0,
+          dirY: -0.35,
+          birdFlying,
+          closeRadius: cr,
+          midRadius: mr,
+          wideRadius: wr,
+          farRadius: fr,
+        });
+        assert.ok(t.close.x <= t.mid.x + 1e-6 && t.mid.x <= t.wide.x + 1e-6 && t.wide.x <= t.far.x + 1e-6);
+      }
+    }
+  }
+
+  // Worker path dispatches z12 far, z13 wide, and z14 mid sheets at ALT 12000 m.
+  const posted = [];
+  class FakeWorker {
+    constructor() {
+      this.onmessage = null;
+      this.onerror = null;
+    }
+    postMessage(msg) {
+      posted.push(msg);
+      if (msg.type === 'compose') {
+        queueMicrotask(() => {
+          this.onmessage?.({
+            data: {
+              id: msg.id,
+              count: (msg.radius * 2 + 1) ** 2,
+              bitmap: { width: (msg.radius * 2 + 1) * msg.tilePx, height: (msg.radius * 2 + 1) * msg.tilePx, close() {} },
+            },
+          });
+        });
+      }
+    }
+    terminate() {}
+  }
+
+  await withMockedGlobals(
+    { window: {}, Worker: FakeWorker, OffscreenCanvas: class {} },
+    async () => {
+      const sheets = {};
+      const photos = regionalPhoto(
+        4,
+        (s) => { sheets.close = s; },
+        (s) => { sheets.mid = s; },
+        undefined,
+        (s) => { sheets.wide = s; },
+        (s) => { sheets.far = s; },
+      );
+      photos(targets.close.x, targets.close.z, 12000, 1.0, true, {
+        radius: 3,
+        wideRadius: 3,
+        farRadius: 3,
+        midTarget: targets.mid,
+        wideTarget: targets.wide,
+        farTarget: targets.far,
+      });
+      photos(targets.close.x, targets.close.z, 12000, 1.2, true, {
+        radius: 3,
+        wideRadius: 3,
+        farRadius: 3,
+        midTarget: targets.mid,
+        wideTarget: targets.wide,
+        farTarget: targets.far,
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      const zooms = posted.filter((m) => m.type === 'compose').map((m) => m.zoom).sort((a, b) => a - b);
+      assert.deepEqual(zooms, [12, 13, 14], 'ALT 12000 m composes z12 far, z13 wide, and z14 mid sheets');
+      assert.ok(sheets.far && sheets.wide && sheets.mid);
+    },
+  );
+});
