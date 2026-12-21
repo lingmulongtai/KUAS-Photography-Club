@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { buildOcclusion } from '../src/scripts/hero/building-occlusion.ts';
+import { toLocal } from '../src/scripts/hero/geo.ts';
+import { AIRPORTS_CATALOG } from '../src/scripts/hero/airports-data.ts';
 import {
+  computeNearestAirportDistM,
   computeStereoPan,
   createAudioEnvContext,
   sampleBuiltDensity,
@@ -565,6 +568,12 @@ test('zero-allocation reuse of AudioEnvContext mutates in-place and resets all o
   assert.equal(ctx.crossingPan, 0);
   assert.equal(ctx.crossingId, 0);
   assert.equal(ctx.crossingIsTram, false);
+  assert.equal(ctx.oceanFactor, 0);
+  assert.equal(ctx.coastSurfFactor, 0);
+  assert.equal(ctx.lakeFactor, 0);
+  assert.equal(ctx.alpineWindFactor, 0);
+  assert.equal(ctx.airportFactor, 0);
+  assert.equal(ctx.latDeg, 35.01);
 
   // Repeated hot-loop invocations preserve exact struct identity and key shape
   const expectedKeys = Object.keys(ctx);
@@ -614,5 +623,263 @@ test('hero-audio-context stays pure TypeScript with zero Three.js runtime import
   const source = readFileSync(new URL('../src/scripts/hero/hero-audio-context.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /from\s+['"]three['"]/);
   assert.doesNotMatch(source, /import\s+['"]three['"]/);
+});
+
+test('nationwide Tokyo CBD, Okinawa beach, Mt. Fuji summit, Hokkaido winter field, and inland lakes compute accurate environmental factors', () => {
+  const ctx = createAudioEnvContext();
+
+  // 1. Tokyo CBD (Shibuya/Marunouchi): dense nationwide urban density -> urbanFactor > 0.6, minimal forest, no surf/alpine
+  const tokyo = toLocal(35.6812, 139.7671);
+  updateAudioEnvContext(
+    {
+      camX: tokyo.x, camY: 42, camZ: tokyo.z,
+      rx: 1, ry: 0, rz: 0,
+      groundY: 12, aglM: 30,
+      inKansai: false,
+      nationwideUrbanDensity: () => 0.86,
+      waterSample: () => 0,
+    },
+    ctx,
+  );
+  assert.ok(ctx.urbanFactor > 0.6, `expected Tokyo CBD urbanFactor > 0.6, got ${ctx.urbanFactor}`);
+  assert.ok(ctx.distantUrbanFactor > 0.3);
+  assert.ok(ctx.forestFactor < 0.1);
+  assert.equal(ctx.oceanFactor, 0);
+  assert.equal(ctx.coastSurfFactor, 0);
+  assert.equal(ctx.alpineWindFactor, 0);
+  assert.ok(Math.abs(ctx.latDeg - 35.68) < 0.05, 'latDeg auto-derives cleanly from camZ outside Kansai');
+
+  // 2. Okinawa sandy beach: low-elevation coastline -> urbanFactor < 0.1, coastSurfFactor > 0.4, latDeg ~ 26.2°N
+  const okinawa = toLocal(26.2124, 127.6792);
+  updateAudioEnvContext(
+    {
+      camX: okinawa.x, camY: 12, camZ: okinawa.z,
+      rx: 1, ry: 0, rz: 0,
+      groundY: 2, aglM: 10,
+      inKansai: false,
+      latDeg: 26.21,
+      nationwideUrbanDensity: () => 0.02,
+      // Straight N-S shoreline: ocean (1.0) just west of beach, land (0.0) on beach & east
+      waterSample: (wx) => (wx < okinawa.x - 10 ? 1.0 : 0.0),
+    },
+    ctx,
+  );
+  assert.ok(ctx.urbanFactor < 0.1, `expected Okinawa beach urbanFactor < 0.1, got ${ctx.urbanFactor}`);
+  assert.ok(ctx.coastSurfFactor > 0.4, `expected Okinawa beach coastSurfFactor > 0.4, got ${ctx.coastSurfFactor}`);
+  assert.equal(ctx.lakeFactor, 0);
+  assert.equal(ctx.alpineWindFactor, 0);
+  assert.ok(Math.abs(ctx.latDeg - 26.21) < 1e-6);
+
+  // 3. High coastal cliff (> 32 m) suppresses beach surf cleanly
+  updateAudioEnvContext(
+    {
+      camX: okinawa.x, camY: 55, camZ: okinawa.z,
+      rx: 1, ry: 0, rz: 0,
+      groundY: 45, aglM: 10,
+      inKansai: false,
+      latDeg: 26.21,
+      nationwideUrbanDensity: () => 0,
+      waterSample: (wx) => (wx < okinawa.x - 10 ? 1.0 : 0.0),
+    },
+    ctx,
+  );
+  assert.equal(ctx.coastSurfFactor, 0, 'high cliff above 32 m should have zero beach surf');
+
+  // 4. Mt. Fuji summit (3,776 m): barren volcanic rock/snow -> forestFactor === 0, alpineWindFactor > 0.8
+  const fuji = toLocal(35.3606, 138.7274);
+  updateAudioEnvContext(
+    {
+      camX: fuji.x, camY: 3820, camZ: fuji.z,
+      rx: 1, ry: 0, rz: 0,
+      groundY: 3776, aglM: 44,
+      inKansai: false,
+      latDeg: 35.36,
+      nationwideUrbanDensity: () => 0,
+      waterSample: () => 0,
+    },
+    ctx,
+  );
+  assert.equal(ctx.urbanFactor, 0);
+  assert.equal(ctx.forestFactor, 0, 'Mt. Fuji summit above 2,350 m treeline must have forestFactor === 0');
+  assert.ok(ctx.alpineWindFactor > 0.8, `expected Mt. Fuji alpineWindFactor > 0.8, got ${ctx.alpineWindFactor}`);
+  assert.equal(ctx.mountainFactor, 1);
+
+  // 5. Mt. Fuji forested foothills (900 m): lush forest, zero alpine wind
+  updateAudioEnvContext(
+    {
+      camX: fuji.x + 9000, camY: 930, camZ: fuji.z,
+      rx: 1, ry: 0, rz: 0,
+      groundY: 900, aglM: 30,
+      inKansai: false,
+      nationwideUrbanDensity: () => 0,
+      waterSample: () => 0,
+    },
+    ctx,
+  );
+  assert.ok(ctx.forestFactor > 0.9, 'forested foothills below treeline should have strong forestFactor');
+  assert.equal(ctx.alpineWindFactor, 0);
+
+  // 6. Inland alpine lake (Lake Kawaguchi, groundY = 830 m, waterSample = 0.5)
+  updateAudioEnvContext(
+    {
+      camX: fuji.x, camY: 850, camZ: fuji.z - 14000,
+      rx: 1, ry: 0, rz: 0,
+      groundY: 830, aglM: 20,
+      inKansai: false,
+      nationwideUrbanDensity: () => 0,
+      waterSample: () => 0.5,
+    },
+    ctx,
+  );
+  assert.equal(ctx.lakeFactor, 1);
+  assert.equal(ctx.waterFactor, 1);
+  assert.equal(ctx.oceanFactor, 0);
+  assert.equal(ctx.coastSurfFactor, 0);
+  assert.equal(ctx.forestFactor, 0);
+
+  // 7. Hokkaido winter rural field (no nationwideUrbanDensity passed -> NEVER invents urbanFactor = 1)
+  const hokkaido = toLocal(43.25, 142.35);
+  updateAudioEnvContext(
+    {
+      camX: hokkaido.x, camY: 60, camZ: hokkaido.z,
+      rx: 1, ry: 0, rz: 0,
+      groundY: 35, aglM: 25,
+      inKansai: false,
+      waterSample: () => 0,
+    },
+    ctx,
+  );
+  assert.equal(ctx.urbanFactor, 0, 'nationwide rural plains must never fall back to fake urbanFactor = 1');
+  assert.ok(ctx.latDeg > 42.5);
+  assert.ok(ctx.forestFactor > 0.2 && ctx.forestFactor < 0.6);
+});
+
+test('Kansai Osaka Bay and Lake Biwa heuristics produce ocean/surf and lake factors cleanly', () => {
+  const ctx = createAudioEnvContext();
+
+  // Osaka Bay water inside Kansai (wx < -22000, wz > 28000, sea level)
+  updateAudioEnvContext(
+    {
+      camX: -30000, camY: 20, camZ: 35000,
+      rx: 1, ry: 0, rz: 0,
+      groundY: 0.5, aglM: 19.5,
+      inKansai: true,
+    },
+    ctx,
+  );
+  assert.ok(ctx.oceanFactor > 0.9, 'Osaka Bay must register oceanFactor');
+  assert.ok(ctx.waterFactor > 0.9);
+  assert.equal(ctx.lakeFactor, 0);
+  assert.ok(ctx.coastSurfFactor > 0.3, 'near-shore Osaka Bay gets gentle bay surf');
+
+  // Lake Biwa inside Kansai (wx > 14000, wz < 12000, groundY ~ 85 m)
+  updateAudioEnvContext(
+    {
+      camX: 20000, camY: 110, camZ: -6000,
+      rx: 1, ry: 0, rz: 0,
+      groundY: 85, aglM: 25,
+      inKansai: true,
+    },
+    ctx,
+  );
+  assert.ok(ctx.lakeFactor > 0.9, 'Lake Biwa must register lakeFactor');
+  assert.ok(ctx.waterFactor > 0.9);
+  assert.equal(ctx.oceanFactor, 0);
+  assert.equal(ctx.coastSurfFactor, 0);
+});
+
+test('airportFactor detects all 11 major Japanese airports within 2,500 m and attenuates smoothly above 450 m AGL', () => {
+  const ctx = createAudioEnvContext();
+  const haneda = AIRPORTS_CATALOG.find((a) => a.id === 'haneda');
+  assert.ok(haneda);
+  const hPos = toLocal(haneda.lat, haneda.lon);
+
+  assert.ok(computeNearestAirportDistM(hPos.x, hPos.z) < 1, 'Haneda center distance should be ~0 m');
+
+  // Low over Haneda terminal/apron -> airportFactor > 0.5 (=== 1)
+  updateAudioEnvContext(
+    {
+      camX: hPos.x, camY: 35, camZ: hPos.z,
+      rx: 1, ry: 0, rz: 0,
+      groundY: 5, aglM: 30,
+      inKansai: false,
+      nationwideUrbanDensity: () => 0.3,
+    },
+    ctx,
+  );
+  assert.ok(ctx.airportFactor > 0.5, `expected Haneda airportFactor > 0.5, got ${ctx.airportFactor}`);
+  assert.equal(ctx.airportFactor, 1);
+
+  // At ~1,000 m from Haneda center (runway threshold) -> still > 0.5
+  updateAudioEnvContext(
+    {
+      camX: hPos.x + 1000, camY: 45, camZ: hPos.z,
+      rx: 1, ry: 0, rz: 0,
+      groundY: 5, aglM: 40,
+      inKansai: false,
+    },
+    ctx,
+  );
+  assert.ok(ctx.airportFactor > 0.5, `expected runway airportFactor > 0.5, got ${ctx.airportFactor}`);
+
+  // High altitude over Haneda (aglM = 950 -> ~half, aglM = 1500 -> 0)
+  updateAudioEnvContext(
+    {
+      camX: hPos.x, camY: 955, camZ: hPos.z,
+      rx: 1, ry: 0, rz: 0,
+      groundY: 5, aglM: 950,
+      inKansai: false,
+    },
+    ctx,
+  );
+  assert.ok(ctx.airportFactor > 0.3 && ctx.airportFactor < 0.7);
+
+  updateAudioEnvContext(
+    {
+      camX: hPos.x, camY: 1505, camZ: hPos.z,
+      rx: 1, ry: 0, rz: 0,
+      groundY: 5, aglM: 1500,
+      inKansai: false,
+    },
+    ctx,
+  );
+  assert.equal(ctx.airportFactor, 0, 'high cruise above 1,450 m AGL silences airport apron factor');
+
+  // Verify every one of the 11 catalog airports registers airportFactor === 1 at low AGL
+  for (const ap of AIRPORTS_CATALOG) {
+    const p = toLocal(ap.lat, ap.lon);
+    updateAudioEnvContext(
+      {
+        camX: p.x, camY: 40, camZ: p.z,
+        rx: 1, ry: 0, rz: 0,
+        groundY: 10, aglM: 30,
+        inKansai: false,
+      },
+      ctx,
+    );
+    assert.equal(ctx.airportFactor, 1, `expected airportFactor === 1 at ${ap.id}`);
+  }
+
+  // Explicit nearestAirportDistM override works cleanly
+  updateAudioEnvContext(
+    {
+      camX: 0, camY: 40, camZ: 0,
+      rx: 1, ry: 0, rz: 0,
+      groundY: 10, aglM: 30,
+      nearestAirportDistM: 600,
+    },
+    ctx,
+  );
+  assert.ok(ctx.airportFactor > 0.9);
+  updateAudioEnvContext(
+    {
+      camX: 0, camY: 40, camZ: 0,
+      rx: 1, ry: 0, rz: 0,
+      groundY: 10, aglM: 30,
+      nearestAirportDistM: 3000,
+    },
+    ctx,
+  );
+  assert.equal(ctx.airportFactor, 0);
 });
 

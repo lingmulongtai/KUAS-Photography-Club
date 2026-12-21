@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   MAX_ONE_SHOT_VOICES,
   WINGBEAT_TRIGGER_RAD,
+  adjustSeasonsForLocation,
   computeAirlinerAudioParams,
   computeAmbientAudioParams,
   computeCrossingAudioParams,
@@ -67,12 +68,16 @@ test('eagle audio scales wind and dive whistle with speed, vertical dive, therma
   assert.ok(dive.windGain > glide.windGain && dive.windFreq > glide.windFreq);
   assert.ok(dive.diveGain > glide.diveGain && dive.diveFreq > glide.diveFreq);
   assert.ok(dive.pan > 0.1 && thermal.pan < -0.05);
-  assert.equal(thermal.thermalGain, 0, 'thermal updraft tone must remain silent');
+  assert.ok(thermal.thermalGain > 0 && thermal.thermalGain <= 0.055, 'thermal updraft activates subtle airy shimmer');
+  assert.ok(thermal.thermalFreq > 680 && thermal.thermalFreq <= 1780, 'thermal shimmer frequency rises into airy high-mid band');
   assert.equal(glide.thermalGain, 0);
+  assert.equal(glide.thermalFreq, 0);
+  assert.equal(landed.thermalGain, 0);
+  assert.equal(inactive.thermalGain, 0);
   assert.ok(landed.windGain < glide.windGain && landed.diveGain === 0);
 
   const audioSrc = readFileSync(new URL('../src/scripts/hero/hero-audio.ts', import.meta.url), 'utf8');
-  assert.doesNotMatch(audioSrc, /eagleThermalOsc/, 'thermal synth oscillators should be removed from audio graph');
+  assert.doesNotMatch(audioSrc, /eagleThermalOsc/, 'thermal shimmer uses filtered noise with zero synth oscillators');
 });
 
 test('airliner audio responds smoothly to throttle, spoilers/reverser, cockpit muffling, and stop state', () => {
@@ -788,4 +793,203 @@ test('lazy traffic, leaf rustle, summer cicada bed, and 4-season wildlife synthe
       flying: false, vehicle: 'eagle',
     });
   });
+});
+
+test('adjustSeasonsForLocation keeps Kyoto exact while adapting Okinawa, Hokkaido, and Mt. Fuji summit', () => {
+  // Kyoto baseline (35.01°N, 50 m) is exact identity
+  const kyotoWinter = adjustSeasonsForLocation({ spring: 0, summer: 0, autumn: 0, winter: 1 }, 35.01, 50);
+  assert.deepEqual(kyotoWinter, { spring: 0, summer: 0, autumn: 0, winter: 1 });
+  const kyotoSummer = adjustSeasonsForLocation({ spring: 0, summer: 0.8, autumn: 0.2, winter: 0 }, 35.01, 50);
+  assert.deepEqual(kyotoSummer, { spring: 0, summer: 0.8, autumn: 0.2, winter: 0 });
+
+  // Okinawa winter (26.2°N, 2 m): zero Kyoto winter snow-hush, warm coastal spring balance
+  const okinawaWinter = adjustSeasonsForLocation({ spring: 0, summer: 0, autumn: 0, winter: 1 }, 26.2, 2);
+  assert.equal(okinawaWinter.winter, 0, 'Okinawa must suppress Kyoto winter snow-hush completely');
+  assert.ok(okinawaWinter.spring > 0.5, 'Okinawa winter shifts into warm mild coastal ambience');
+
+  // Okinawa summer (26.2°N, 5 m): stronger summer cicada presence
+  const okinawaSummer = adjustSeasonsForLocation({ spring: 0, summer: 0.75, autumn: 0, winter: 0 }, 26.2, 5);
+  assert.ok(okinawaSummer.summer > 0.75);
+
+  // Hokkaido winter (43.0°N, 35 m): amplifies crisp winter hush & cools summer
+  const hokkaidoWinter = adjustSeasonsForLocation({ spring: 0, summer: 0, autumn: 0, winter: 0.7 }, 43.0, 35);
+  assert.ok(hokkaidoWinter.winter > 0.9, 'Hokkaido amplifies winter intensity');
+  const hokkaidoSummer = adjustSeasonsForLocation({ spring: 0, summer: 0.8, autumn: 0, winter: 0 }, 43.0, 35);
+  assert.ok(hokkaidoSummer.summer < 0.65, 'Hokkaido keeps cooler summer air');
+
+  // Mt. Fuji summit (3,776 m) in summer: zero lowland summer/spring/autumn, shifts to alpine winter air
+  const fujiSummer = adjustSeasonsForLocation({ spring: 0, summer: 1, autumn: 0, winter: 0 }, 35.36, 3776);
+  assert.equal(fujiSummer.summer, 0, 'Mt. Fuji summit suppresses lowland summer cicadas completely');
+  assert.equal(fujiSummer.spring, 0);
+  assert.equal(fujiSummer.autumn, 0);
+  assert.ok(fujiSummer.winter >= 0.8);
+
+  // Zero-GC scratch target mutates in place and returns same object reference
+  const scratch = { spring: 0, summer: 0, autumn: 0, winter: 0 };
+  const ret = adjustSeasonsForLocation({ spring: 0, summer: 0, autumn: 0, winter: 1 }, 26.2, 2, scratch);
+  assert.strictEqual(ret, scratch);
+  assert.equal(scratch.winter, 0);
+});
+
+test('nationwide ambient & seasonal params cover Okinawa beach, Mt. Fuji summit, Hokkaido winter, lakes, and airports', () => {
+  // 1. Okinawa beach in winter: zero winter snow hush, strong coastal surf & foam, warm breeze, low city hum
+  const okinawaBeachAmb = computeAmbientAudioParams({
+    aglM: 18, nightFactor: 0, rainIntensity: 0, snowIntensity: 0.8,
+    urbanFactor: 0.03, coastSurfFactor: 0.8, oceanFactor: 0.4,
+    groundY: 2, latDeg: 26.2, winterFactor: 1,
+    flying: false, vehicle: 'eagle',
+  });
+  assert.equal(okinawaBeachAmb.winterHush, 0, 'Okinawa winter beach must have zero winter snow-hush');
+  assert.ok((okinawaBeachAmb.surfSwellGain ?? 0) > 0.06);
+  assert.ok((okinawaBeachAmb.surfFoamGain ?? 0) > 0.03);
+  assert.equal(okinawaBeachAmb.lakeShimmerGain, 0);
+  assert.equal(okinawaBeachAmb.alpineWindGain, 0);
+  assert.equal(okinawaBeachAmb.airportHumGain, 0);
+
+  // Okinawa summer cicadas are stronger than Kyoto summer cicadas
+  const kyotoSummer = computeSeasonalAudioParams({
+    aglM: 25, nightFactor: 0, sunAltDeg: 45, clockHour: 13,
+    rainIntensity: 0, snowIntensity: 0, forestFactor: 0.6, mountainFactor: 0.2, urbanFactor: 0.1,
+    flying: false, vehicle: 'eagle', spring: 0, summer: 0.8, autumn: 0, winter: 0,
+    groundY: 50, latDeg: 35.01,
+  });
+  const okinawaSummer = computeSeasonalAudioParams({
+    aglM: 25, nightFactor: 0, sunAltDeg: 45, clockHour: 13,
+    rainIntensity: 0, snowIntensity: 0, forestFactor: 0.6, mountainFactor: 0.2, urbanFactor: 0.1,
+    flying: false, vehicle: 'eagle', spring: 0, summer: 0.8, autumn: 0, winter: 0,
+    groundY: 10, latDeg: 26.2,
+  });
+  assert.ok(okinawaSummer.cicadaBedGain > kyotoSummer.cicadaBedGain, 'Okinawa summer cicadas are stronger than Kyoto');
+
+  // 2. Mt. Fuji summit (3,776 m) in summer: hollow alpine wind active, zero leaf rustle, zero cicadas
+  const fujiAmb = computeAmbientAudioParams({
+    aglM: 45, nightFactor: 0, rainIntensity: 0, snowIntensity: 0,
+    urbanFactor: 0, forestFactor: 0, mountainFactor: 1, alpineWindFactor: 1,
+    groundY: 3776, latDeg: 35.36, flying: false, vehicle: 'eagle',
+  });
+  const fujiSeasonal = computeSeasonalAudioParams({
+    aglM: 45, nightFactor: 0, sunAltDeg: 55, clockHour: 13,
+    rainIntensity: 0, snowIntensity: 0, forestFactor: 0, mountainFactor: 1, urbanFactor: 0,
+    flying: false, vehicle: 'eagle', spring: 0, summer: 1, autumn: 0, winter: 0,
+    groundY: 3776, latDeg: 35.36,
+  });
+  assert.ok((fujiAmb.alpineWindGain ?? 0) > 0.06, 'Mt. Fuji summit drives hollow alpine ridge wind');
+  assert.ok((fujiAmb.alpineWindQ ?? 0) > 3.0);
+  assert.equal(fujiAmb.natureFactor, 0);
+  assert.equal(fujiSeasonal.leafGain, 0, 'barren Mt. Fuji summit above 2,200 m has zero foliage leaf rustle');
+  assert.equal(fujiSeasonal.cicadaBedGain, 0, 'Mt. Fuji summit has zero cicadas in summer');
+  assert.equal(fujiSeasonal.dayCicadaWeight, 0);
+  assert.equal(fujiSeasonal.higurashiWeight, 0);
+  assert.equal(fujiSeasonal.uguisuWeight, 0);
+
+  // 3. Hokkaido winter field: amplified winter hush compared to Kyoto at identical raw winter/snow
+  const kyotoWinterAmb = computeAmbientAudioParams({
+    aglM: 25, nightFactor: 0, rainIntensity: 0, snowIntensity: 0.4,
+    urbanFactor: 0.05, groundY: 50, latDeg: 35.01, winterFactor: 0.75,
+    flying: false, vehicle: 'eagle',
+  });
+  const hokkaidoWinterAmb = computeAmbientAudioParams({
+    aglM: 25, nightFactor: 0, rainIntensity: 0, snowIntensity: 0.4,
+    urbanFactor: 0.05, groundY: 35, latDeg: 43.06, winterFactor: 0.75,
+    flying: false, vehicle: 'eagle',
+  });
+  assert.ok((hokkaidoWinterAmb.winterHush ?? 0) > (kyotoWinterAmb.winterHush ?? 0));
+
+  // 4. Inland lake shimmer (Lake Kawaguchi / Lake Biwa): rippling shimmer with zero ocean surf
+  const lakeAmb = computeAmbientAudioParams({
+    aglM: 20, nightFactor: 0, rainIntensity: 0, snowIntensity: 0,
+    urbanFactor: 0.05, waterFactor: 0.9, lakeFactor: 0.9, coastSurfFactor: 0,
+    flying: false, vehicle: 'eagle',
+  });
+  assert.ok((lakeAmb.lakeShimmerGain ?? 0) > 0.02);
+  assert.equal(lakeAmb.surfSwellGain, 0);
+  assert.equal(lakeAmb.surfFoamGain, 0);
+
+  // 5. Haneda Airport apron ambience & cockpit attenuation
+  const hanedaExplore = computeAmbientAudioParams({
+    aglM: 30, nightFactor: 0, rainIntensity: 0, snowIntensity: 0,
+    urbanFactor: 0.4, airportFactor: 0.95,
+    flying: false, vehicle: 'eagle',
+  });
+  const hanedaCockpit = computeAmbientAudioParams({
+    aglM: 15, nightFactor: 0, rainIntensity: 0, snowIntensity: 0,
+    urbanFactor: 0.4, airportFactor: 0.95,
+    flying: true, vehicle: 'airliner', airlinerCockpit: true,
+  });
+  assert.ok((hanedaExplore.airportHumGain ?? 0) > 0.04);
+  assert.ok((hanedaExplore.airportJetWeight ?? 0) > 0.5);
+  assert.ok(
+    (hanedaCockpit.airportHumGain ?? 0) < (hanedaExplore.airportHumGain ?? 0) * 0.25,
+    'airliner cockpit heavily attenuates external apron hum so it does not fight 787 engines',
+  );
+  assert.equal(hanedaCockpit.airportJetWeight, 0, 'distant airport jet spools stay silent while flying the airliner');
+});
+
+test('lazy nationwide branches (coastal surf, lake, alpine wind, airport, eagle thermal) stay zero-CPU when inactive and wire lazily on demand', async (t) => {
+  const env = createInstrumentedAudioEnv();
+  const origWindow = globalThis.window;
+  globalThis.window = { AudioContext: env.AudioContext };
+  t.after(() => {
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+  });
+
+  const audio = createHeroAudio('on');
+  t.after(() => audio.dispose());
+  audio.unlock();
+  await waitForBaseHydration(env);
+
+  const baseSources = env.createdSources.length;
+  const calmBase = {
+    dt: 0.016, aglM: 30, nightFactor: 0, rainIntensity: 0, snowIntensity: 0, stormFlash: 0,
+    urbanFactor: 0.5, forestFactor: 0, mountainFactor: 0,
+    coastSurfFactor: 0, lakeFactor: 0, alpineWindFactor: 0, airportFactor: 0,
+    roadProximity: 0, flying: false, vehicle: 'eagle',
+  };
+
+  // Sub-threshold nationwide cues create ZERO nodes
+  audio.update(calmBase);
+  assert.equal(env.createdSources.length, baseSources, 'inactive coastal/lake/alpine/airport branches stay unbuilt');
+  assert.equal(env.createdOscs.length, 0);
+
+  // 1. Coastal surf wires lazily (2 looped noise sources: pink swell + white foam, 0 oscillators)
+  audio.update({ ...calmBase, coastSurfFactor: 0.75, oceanFactor: 0.4, groundY: 2, latDeg: 26.2 });
+  assert.equal(env.createdSources.length, baseSources + 2, 'coastal surf adds swell + foam noise beds');
+  assert.equal(env.createdOscs.length, 0);
+
+  // 2. Inland lake shimmer wires lazily (1 looped noise source, 0 oscillators)
+  audio.update({ ...calmBase, lakeFactor: 0.85, waterFactor: 0.85 });
+  assert.equal(env.createdSources.length, baseSources + 3, 'inland lake adds 1 shimmer bed');
+  assert.equal(env.createdOscs.length, 0);
+
+  // 3. Alpine ridge wind wires lazily (1 looped noise source, 0 oscillators)
+  audio.update({ ...calmBase, alpineWindFactor: 0.95, groundY: 3776, urbanFactor: 0 });
+  assert.equal(env.createdSources.length, baseSources + 4, 'alpine wind adds 1 hollow band-pass bed');
+  assert.equal(env.createdOscs.length, 0);
+
+  // 4. Airport apron wires lazily (1 looped noise source, 0 persistent oscillators) + distant jet spool after timer
+  audio.update({ ...calmBase, airportFactor: 0.9 });
+  assert.equal(env.createdSources.length, baseSources + 5, 'airport apron adds 1 warm low-pass bed');
+  assert.equal(env.createdOscs.length, 0);
+  // Advance past distant jet spool cadence to trigger occasional jet spool one-shot
+  env.ctx.currentTime += 25;
+  audio.update({ ...calmBase, airportFactor: 0.9 });
+  assert.ok(env.createdSources.length >= baseSources + 6, 'airport triggers occasional distant filtered jet spool');
+  for (const osc of env.createdOscs) osc.onended?.();
+  for (let i = baseSources + 5; i < env.createdSources.length; i++) env.createdSources[i].onended?.();
+
+  // 5. Eagle thermal lift shimmer wires lazily (1 looped white-noise bed, 0 oscillators)
+  const sourcesBeforeThermal = env.createdSources.length;
+  const oscsBeforeThermal = env.createdOscs.length;
+  audio.update({
+    ...calmBase,
+    flying: true,
+    vehicle: 'eagle',
+    eagle: {
+      phase: 'flying', speed: 24, vy: 2.5, bankDeg: 10, boostBlend: 0,
+      flapPhase: 0, flapAmp: 0, diveTuck: 0, spreadBrake: 0, thermalLift: 1.8, cloudVeil: 0,
+    },
+  });
+  assert.equal(env.createdSources.length, sourcesBeforeThermal + 1, 'eagle thermal shimmer adds 1 filtered noise bed');
+  assert.equal(env.createdOscs.length, oscsBeforeThermal, 'eagle thermal shimmer uses zero oscillators');
 });
