@@ -15,7 +15,7 @@ import type { TerrainTextures } from './voxel-terrain.ts';
 import type { CreateVoxelForestOptions, ForestPhotoSource } from './voxel-trees.ts';
 import { VoxelLightRig } from './voxel-shader.ts';
 import { buildVoxelTerrain } from './voxel-terrain.ts';
-import { buildVoxelRoads, type RoadHeightFn } from './voxel-roads.ts';
+import { buildVoxelRoads, buildVoxelRoadsAsync, type RoadHeightFn } from './voxel-roads.ts';
 import { buildVoxelBridges, buildVoxelBiwaBridges, buildVoxelTransportSpans } from './voxel-bridges.ts';
 import {
   buildVoxelCityAsync,
@@ -25,8 +25,12 @@ import {
   type VoxelCityData,
   type VoxelCityPredicate,
 } from './voxel-buildings.ts';
-import { buildVoxelStreetProps } from './voxel-street-props.ts';
-import { createVoxelForest } from './voxel-trees.ts';
+import {
+  buildVoxelStreetProps,
+  buildVoxelStreetPropsAsync,
+  type VoxelStreetPropsBakeOptions,
+} from './voxel-street-props.ts';
+import { createVoxelForest, prewarmVoxelTreeTemplatesAsync } from './voxel-trees.ts';
 import {
   buildVoxelCampusSteps,
   buildVoxelDeferredLandmarksAsync,
@@ -37,7 +41,7 @@ import {
   type VoxelLandmarkBakeOptions,
 } from './voxel-landmarks.ts';
 import { buildVoxelSacredLodSteps, type BuildVoxelSacredLodOptions } from './voxel-sacred.ts';
-import { buildVoxelCarsSteps, buildVoxelRailways } from './voxel-vehicles.ts';
+import { buildVoxelCarsSteps, buildVoxelRailways, buildVoxelRailwaysAsync } from './voxel-vehicles.ts';
 
 /**
  * Integrated MagicaVoxel-inspired 3D Kyoto/Kansai world builder (#1-#6: terrain, buildings,
@@ -98,6 +102,16 @@ export function createVoxelWorldRuntime() {
       return buildVoxelRoads(env, lights, hf, lines, roadHeight);
     },
 
+    buildRoadsAsync(
+      env: Env,
+      hf: Heightfield,
+      lines: LineFeature[],
+      roadHeight?: RoadHeightFn,
+      options?: { yieldSlice?: () => Promise<void> },
+    ) {
+      return buildVoxelRoadsAsync(env, lights, hf, lines, roadHeight, options);
+    },
+
     buildStreetProps(
       env: Env,
       hf: Pick<Heightfield, 'height'>,
@@ -106,6 +120,17 @@ export function createVoxelWorldRuntime() {
       roadHeight?: (x: number, z: number, dx: number, dz: number) => number,
     ) {
       return buildVoxelStreetProps(env, lights, hf, lines, buildings, roadHeight);
+    },
+
+    buildStreetPropsAsync(
+      env: Env,
+      hf: Pick<Heightfield, 'height'>,
+      lines: LineFeature[],
+      buildings: { boxes: BoxBuilding[]; polys: PolyBuilding[] },
+      roadHeight?: (x: number, z: number, dx: number, dz: number) => number,
+      options?: VoxelStreetPropsBakeOptions,
+    ) {
+      return buildVoxelStreetPropsAsync(env, lights, hf, lines, buildings, roadHeight, options);
     },
 
     buildBridges(env: Env, hf: Heightfield, lines: LineFeature[], channel: KamoChannel) {
@@ -127,7 +152,7 @@ export function createVoxelWorldRuntime() {
 
     buildCityAsync(
       env: Env,
-      hf: Pick<Heightfield, 'height'>,
+      hf: Pick<Heightfield, 'height'> & { snapshot?: () => ReturnType<Heightfield['snapshot']> },
       data: VoxelCityData,
       keep: (b: BoxBuilding) => boolean,
       quality: number,
@@ -189,6 +214,10 @@ export function createVoxelWorldRuntime() {
       yieldStep?: () => Promise<void>,
     ) {
       return buildVoxelResidentCity(env, lights, hf, data, detailBox, yieldStep);
+    },
+
+    prewarmTreeTemplatesAsync(yieldSlice?: () => Promise<void>) {
+      return prewarmVoxelTreeTemplatesAsync(yieldSlice);
     },
 
     createForest(
@@ -283,6 +312,18 @@ export function createVoxelWorldRuntime() {
       trackBox?: Box,
     ) {
       return buildVoxelRailways(env, lights, ground, routes, katsuraModeled, network, trackBox);
+    },
+
+    buildRailwaysAsync(
+      env: Env,
+      ground: (x: number, z: number) => number,
+      routes: RailwayRoute[],
+      katsuraModeled = false,
+      network: LineFeature[] = [],
+      trackBox?: Box,
+      options?: { yieldSlice?: () => Promise<void> },
+    ) {
+      return buildVoxelRailwaysAsync(env, lights, ground, routes, katsuraModeled, network, trackBox, options);
     },
 
     /**

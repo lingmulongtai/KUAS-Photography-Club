@@ -28,6 +28,7 @@ import { createPost } from './post';
 import { createSunRays } from './sun-rays';
 import { createStarburst } from './starburst';
 import { createVoxelWorldRuntime, type VoxelWorldRuntime } from './voxel/voxel-world';
+import { decodeForestTintBinary, type ForestTintLayer } from './voxel/forest-tint-data';
 import { loadBuildings } from './buildings-data';
 import { buildingCutout } from './building-cutout';
 import { prepareCityMaterials, type buildCity, type CityLodOptions } from './buildings';
@@ -136,6 +137,7 @@ import {
   abenoHarukasColliders,
   atcTowerColliders,
   extractMeshVoxelColliders,
+  extractMeshVoxelCollidersAsync,
   heianToriiColliders,
   kyotoTowerColliders,
   sacredBuildingColliders,
@@ -530,7 +532,7 @@ export function createHero(
   let precipitation: ReturnType<typeof buildPrecipitation> | null = null;
   let precipitationReady = false;
   let precipitationCompiling = false;
-  const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points, precipitationHost]);
+  const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points, precipitationHost], 2);
   let setTerrainCacheLimit: ((limit: number) => void) | null = null;
   let setForestCacheLimit: ((bytes: number) => void) | null = null;
   let setCarsFraction: ((fraction: number) => void) | null = null;
@@ -819,8 +821,8 @@ export function createHero(
       requestAnimationFrame(() => setTimeout(drainPostOpenUpgrades, 250));
     },
   }, 100, 1);
-  // A task boundary lets the intro paint and accept input between expensive setup steps.
-  const yieldToBrowser = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+  // A task boundary lets the intro paint and accept input without nested setTimeout(0) 4ms clamping.
+  const yieldToBrowser = () => yieldFrameWork(0);
 
   (async () => {
     const voxel = voxelWorld;
@@ -879,6 +881,9 @@ export function createHero(
     const coreBuildings = loading.track(loadBuildings(), 8);
     const cityCoverage = coverageFor('buildings.bin');
     const coreForestBits = forestBits('lines.bin');
+    const forestTintPromise: Promise<ForestTintLayer[] | null> = loadBinary('forest-tint-kyoto.bin.gz', 'high')
+      .then(decodeForestTintBinary)
+      .catch(() => null);
     const maxCatalogStars = opts.quality >= 0.9 ? undefined : opts.quality >= 0.75 ? 5000 : 3200;
     let starsLoaded = false;
     const ensureStarsCatalog = (priority?: RequestPriority) => {
@@ -1279,6 +1284,7 @@ export function createHero(
     const basinLod=distantBasin(env,scene,(x,z)=>hf.height(x,z),prepare);
     freezeStaticObject(basinLod.detail);
     basinLod.register(buildings);
+    await yieldFrameWork(0);
     updateBasinLod=()=>{
       const far=basinLod.update(camera.position.x,camera.position.z,pxPerM);
       kyotoDetailVisible=basinLod.detail.visible;
@@ -1287,6 +1293,7 @@ export function createHero(
     const channel=createKamoChannel(lines,(x,z)=>hf.height(x,z));
     terrain.setChannel(channel,kamoMask(channel));
     terrain.setRoadLines(lines);
+    await yieldFrameWork(0);
     const bridges = voxel.buildBridges(env, hf, lines, channel);
     releaseObjectGeometriesOnUpload(bridges.mesh);
     basinLod.detail.add(freezeStaticObject(bridges.mesh));casts(bridges.mesh);shadow.invalidate();warmProgram(bridges.mesh);
@@ -1318,8 +1325,11 @@ export function createHero(
     scene.add(freezeStaticObject(buildKiyomizuBeam(env,(x,z)=>hf.height(x,z))));
     loading.step(4);
     const eyes = Object.values(VIEWS).map(v=>v.eye).filter(p=>p.x>=BUILDINGS_BOX[0]-3000 && p.z>=BUILDINGS_BOX[1]-3000 && p.x<=BUILDINGS_BOX[2]+3000 && p.z<=BUILDINGS_BOX[3]+3000);
-    const kawaramachi = kawaramachiFacades(buildings,hf,{dressedOnly:true}), gion = gionStreetscape(buildings,hf,{dressedOnly:true});
+    const kawaramachi = kawaramachiFacades(buildings,hf,{dressedOnly:true});
+    await yieldFrameWork(0);
+    const gion = gionStreetscape(buildings,hf,{dressedOnly:true});
     const katsura=katsuraStation(buildings.polys,(x,z)=>hf.height(x,z));
+    await yieldFrameWork(0);
     // Skip Kawaramachi/Gion thin facade strips so they don't z-fight voxel-buildings.ts; keep dressed set.
     const deferredLandmarkParts = [...katsura.parts];
     const landmarks = await voxel.buildOpeningLandmarksAsync(env, hf, { loadBinary });
@@ -1435,23 +1445,41 @@ export function createHero(
     const coreSacred = (await coreSacredPromise).filter(s => !sacredExcludedCore(s));
     const replacesCoreSacred = sacredMatcher(coreSacred);
     const replacesCoreCatalog = catalogBuildingMatcher(BUILDINGS_BOX);
+    const filteredCorePolys: typeof buildings.polys = [];
+    const stationExcludedPolys: typeof buildings.polys = [];
+    {
+      let sliceStart = performance.now();
+      const rawPolys = buildings.polys;
+      for (let i = 0; i < rawPolys.length; i++) {
+        const p = rawPolys[i];
+        if (replacesKyotoStation(p.ring)) stationExcludedPolys.push(p);
+        if (!katsura.replaced.has(p) && !replacesHeianFootprint(p.ring) && !replacesNijoFootprint(p.ring)) {
+          const cutPolys = buildingCutout(p, hojoBox, (x, z) => hf.height(x, z));
+          for (let j = 0; j < cutPolys.length; j++) {
+            const cp = cutPolys[j];
+            let x = 0, z = 0;
+            for (let k = 0; k < cp.ring.length; k += 2) { x += cp.ring[k]; z += cp.ring[k + 1]; }
+            const cx = x / (cp.ring.length / 2), cz = z / (cp.ring.length / 2);
+            if (!replaced(cx, cz) && !polyOverlapsFn(cp.ring, replacesCoreSacred) && !polyOverlapsFn(cp.ring, replacesCoreCatalog)) {
+              filteredCorePolys.push(cp);
+            }
+          }
+        }
+        if ((i & 255) === 255 && performance.now() - sliceStart >= 3) {
+          await yieldFrameWork(performance.now() - sliceStart);
+          sliceStart = performance.now();
+        }
+      }
+    }
     const modeledBuildings = {
       ...buildings,
-      polys: buildings.polys
-        .filter(p => !katsura.replaced.has(p) && !replacesHeianFootprint(p.ring) && !replacesNijoFootprint(p.ring))
-        .flatMap(p => buildingCutout(p, hojoBox, (x, z) => hf.height(x, z)))
-        .filter(p => {
-          let x = 0, z = 0;
-          for (let i = 0; i < p.ring.length; i += 2) { x += p.ring[i]; z += p.ring[i + 1]; }
-          const cx = x / (p.ring.length / 2), cz = z / (p.ring.length / 2);
-          return !replaced(cx, cz) && !polyOverlapsFn(p.ring, replacesCoreSacred) && !polyOverlapsFn(p.ring, replacesCoreCatalog);
-        }),
+      polys: filteredCorePolys,
     };
     await yieldToBrowser();
     const stationExcludedSet = new Set([
       ...stationMatches.boxes.map(([i]) => buildings.boxes[i]),
       ...stationMatches.polys.map(([i]) => buildings.polys[i]),
-      ...buildings.polys.filter(p => replacesKyotoStation(p.ring)),
+      ...stationExcludedPolys,
     ]);
     const cityKeep = (b: typeof buildings.boxes[number]) =>
       !replaced(b.x, b.z) &&
@@ -1467,7 +1495,9 @@ export function createHero(
         cityProgressAwarded = target;
       }
     };
-    const city = await voxel.buildCityAsync(
+    // Kick off off-thread voxel city worker in parallel with sacred LOD, building mask, forest, and impostor baking!
+    // Caller arrays (`buildings.boxes`, `modeledBuildings.polys`, `stationExcludedSet`) remain read-only until awaited below.
+    const cityPromise = voxel.buildCityAsync(
       env,
       hf,
       modeledBuildings,
@@ -1480,11 +1510,6 @@ export function createHero(
       true,
       reportCityProgress,
     );
-    if (!city) throw new Error('Initial city preparation cancelled');
-    if (cityProgressAwarded < 16) {
-      loading.step(16 - cityProgressAwarded);
-      cityProgressAwarded = 16;
-    }
     const sacredLod = await prepareSteps(
       voxel.buildSacredLodSteps(coreSacred, (x, z) => hf.height(x, z), env, {
         lazyNear: true,
@@ -1505,15 +1530,7 @@ export function createHero(
       sacredLod.updateLod(eyeOf(VIEW), { tier: adaptiveQuality.tier, focalPixels: pxPerM, groundY: hf.height(VIEW.eye.x, VIEW.eye.z) });
       sacredLods.add(sacredLod);
     }
-    warmProgram(city.group);
-    if (city.overview) warmProgram(city.overview);
     warmProgram(landmarks.mesh);
-    const streetPrograms=prepareCityMaterials(city.materials,prepare);
-    city.fallback.name = 'Station district fallback';
-    // Pure Early-Z opaque voxel-buildings eliminate the legacy 12-sector panoramaCity split (~470 saved draws/frame + lower JS heap).
-    if(view==='shogunzuka'){
-      city.updateLod(eyeOf(VIEW),0,undefined,{tier:adaptiveQuality.tier,focalPixels:pxPerM,groundY:hf.height(VIEW.eye.x,VIEW.eye.z),dt:0});
-    }
     loading.step(3);
     await yieldToBrowser();
     const coverage = await cityCoverage;
@@ -1522,7 +1539,7 @@ export function createHero(
     env.uBuiltBox.value.set(...BUILDINGS_BOX);
     env.uBuiltTexel.value = (BUILDINGS_BOX[2] - BUILDINGS_BOX[0]) / builtSize;
     env.uBuiltOn.value = 1;
-    const buildingsMask = await createBuildingMaskAsync(buildings.boxes, buildings.polys,yieldToBrowser);
+    const buildingsMask = await createBuildingMaskAsync(buildings.boxes, buildings.polys);
     loading.step(3);
     let outerExcluded:(x:number,z:number)=>boolean=()=>false;
     // Defer core Kyoto collider indexing until Priority 0 (time-sliced async), with an instant sync guard
@@ -1541,6 +1558,14 @@ export function createHero(
       colliderSacredSites = null;
       stationExcludedSet.clear();
     };
+    const openingLandmarkExcludePoint = (x: number, z: number) => {
+      const towerPos = landmarks.positions.kyotoTower;
+      const toriiPos = landmarks.positions.heianTorii;
+      return (
+        (Boolean(towerPos) && Math.hypot(x - towerPos.x, z - towerPos.z) < 30) ||
+        (Boolean(toriiPos) && Math.hypot(x - toriiPos.x, z - toriiPos.z) < 22)
+      );
+    };
     const registerOpeningLandmarkColliders = () => {
       if (openingLandmarksColliderDone) return;
       openingLandmarksColliderDone = true;
@@ -1552,10 +1577,27 @@ export function createHero(
         ...extractMeshVoxelColliders(landmarks.mesh, {
           cellXZ: 5,
           cellY: 5,
-          excludePoint: (x, z) =>
-            (Boolean(towerPos) && Math.hypot(x - towerPos.x, z - towerPos.z) < 30) ||
-            (Boolean(toriiPos) && Math.hypot(x - toriiPos.x, z - toriiPos.z) < 22),
+          excludePoint: openingLandmarkExcludePoint,
         }),
+      ];
+      buildingCollider.registerPrimitiveSource('kyoto-landmarks-opening', openingPrimitives);
+      releaseDeferredColliderGeometry(landmarks.mesh);
+    };
+    const registerOpeningLandmarkCollidersAsync = async () => {
+      if (openingLandmarksColliderDone) return;
+      const towerPos = landmarks.positions.kyotoTower;
+      const toriiPos = landmarks.positions.heianTorii;
+      const meshPrims = await extractMeshVoxelCollidersAsync(landmarks.mesh, {
+        cellXZ: 5,
+        cellY: 5,
+        excludePoint: openingLandmarkExcludePoint,
+      });
+      if (openingLandmarksColliderDone) return;
+      openingLandmarksColliderDone = true;
+      const openingPrimitives: ColliderPrimitive[] = [
+        ...(towerPos ? kyotoTowerColliders(towerPos) : []),
+        ...(toriiPos ? heianToriiColliders(toriiPos) : []),
+        ...meshPrims,
       ];
       buildingCollider.registerPrimitiveSource('kyoto-landmarks-opening', openingPrimitives);
       releaseDeferredColliderGeometry(landmarks.mesh);
@@ -1603,7 +1645,7 @@ export function createHero(
       coreCollidersState = 'running';
       await nextAnimationFrame();
       if (isCoreCollidersDone()) return;
-      registerOpeningLandmarkColliders();
+      await registerOpeningLandmarkCollidersAsync();
       await nextAnimationFrame();
       if (isCoreCollidersDone()) return;
       registerCoreSacredColliders();
@@ -1648,11 +1690,6 @@ export function createHero(
       }
       return outerExcluded(x, z) ? 18 : 0;
     };
-    // Detach top-level decoded building arrays from the outer closure immediately; colliderBoxes/colliderPolys clear after Priority 0.
-    buildings.boxes = [];
-    buildings.polys.length = 0;
-    modeledBuildings.boxes = [];
-    modeledBuildings.polys = [];
     const forestMaskBox=regions.reduce<Box>((a,{meta:{box:b}})=>[Math.min(a[0],b[0]),Math.min(a[1],b[1]),
       Math.max(a[2],b[2]),Math.max(a[3],b[3])],BUILDINGS_BOX);
     const bakedCoreForestBits = await coreForestBits;
@@ -1683,26 +1720,34 @@ export function createHero(
       normal:hf.normal.bind(hf),
     };
     const forestPhotoMaxW = !hadCover && opts.quality > 0.75 ? 1024 : 512;
-    const rawForestPhotos: { texture: THREE.Texture; box: Box; uv?: Box }[] = [
-      { texture: basin.texture, box: meta.aerialCity.box, uv: basin.sheets[0].uv },
-      { texture: wide, box: meta.aerialWide.box },
-      ...(outer && meta.aerialOuter ? [{ texture: outer, box: meta.aerialOuter.box }] : []),
-    ];
-    const compressedIndices: number[] = [];
-    const compressedRequests: { texture: THREE.CompressedTexture; uv?: Box; maxWidth: number }[] = [];
-    rawForestPhotos.forEach((entry, idx) => {
-      if ((entry.texture as { isCompressedTexture?: boolean }).isCompressedTexture) {
-        compressedIndices.push(idx);
-        compressedRequests.push({ texture: entry.texture as THREE.CompressedTexture, uv: entry.uv, maxWidth: forestPhotoMaxW });
-      }
-    });
-    const sampledBatch = compressedRequests.length ? sampleCompressedTextureBatch(renderer, compressedRequests) : [];
-    const sampledByIndex = new Map(compressedIndices.map((idx, i) => [idx, sampledBatch[i]]));
-    const forestPhotos = rawForestPhotos.map((entry, idx) => {
-      const sampled = sampledByIndex.get(idx);
-      if (sampled) return { pixels: sampled.pixels, width: sampled.width, height: sampled.height, box: entry.box };
-      return { photo: entry.texture.image as HTMLImageElement, box: entry.box, ...(entry.uv ? { uv: entry.uv } : {}) };
-    });
+    const bakedForestTint = await forestTintPromise;
+    const hasBakedOuterTint = Boolean(bakedForestTint && bakedForestTint.length >= 3);
+    let forestPhotos: ({ pixels: Uint8Array; width: number; height: number; box: Box } | { photo: HTMLImageElement; box: Box; uv?: Box })[];
+    if (bakedForestTint && bakedForestTint.length > 0) {
+      // Pre-baked compact aerial tint map (~97 KB) eliminates synchronous GPU gl.readPixels stalls during startup.
+      forestPhotos = bakedForestTint;
+    } else {
+      const rawForestPhotos: { texture: THREE.Texture; box: Box; uv?: Box }[] = [
+        { texture: basin.texture, box: meta.aerialCity.box, uv: basin.sheets[0].uv },
+        { texture: wide, box: meta.aerialWide.box },
+        ...(outer && meta.aerialOuter ? [{ texture: outer, box: meta.aerialOuter.box }] : []),
+      ];
+      const compressedIndices: number[] = [];
+      const compressedRequests: { texture: THREE.CompressedTexture; uv?: Box; maxWidth: number }[] = [];
+      rawForestPhotos.forEach((entry, idx) => {
+        if ((entry.texture as { isCompressedTexture?: boolean }).isCompressedTexture) {
+          compressedIndices.push(idx);
+          compressedRequests.push({ texture: entry.texture as THREE.CompressedTexture, uv: entry.uv, maxWidth: forestPhotoMaxW });
+        }
+      });
+      const sampledBatch = compressedRequests.length ? sampleCompressedTextureBatch(renderer, compressedRequests) : [];
+      const sampledByIndex = new Map(compressedIndices.map((idx, i) => [idx, sampledBatch[i]]));
+      forestPhotos = rawForestPhotos.map((entry, idx) => {
+        const sampled = sampledByIndex.get(idx);
+        if (sampled) return { pixels: sampled.pixels, width: sampled.width, height: sampled.height, box: entry.box };
+        return { photo: entry.texture.image as HTMLImageElement, box: entry.box, ...(entry.uv ? { uv: entry.uv } : {}) };
+      });
+    }
     let landmarkTreeExclusionFn: ((x: number, z: number) => boolean) | null = null;
     const sampleWoodlandCoverage = (x: number, z: number) => {
       const b = activeWoodlandRaster!.box;
@@ -1727,11 +1772,14 @@ export function createHero(
     const workerForestPhotos = forestPhotos.filter(
       (p): p is { pixels: Uint8Array; width: number; height: number; box: Box } => 'pixels' in p,
     );
+    // Cooperatively slice the 19 procedural voxel tree template meshes before createForest so first call never blocks ~450 ms.
+    await voxel.prewarmTreeTemplatesAsync();
     const forest = voxel.createForest(env, forestTerrain, opts.quality, forestPhotos, sampleWoodlandCoverage,
       forestExcluded, [...campusTreeSpots(hf),...cherries], !hadCover, (x,z) => sampleForestBiome(activeForestBiome, x, z),
       (shadowTouched) => { if (shadowTouched) shadow.invalidate(false); },
       {
         renderer,
+        deferImpostorBake: true,
         workerInputs: workerWoodlandGrid ? {
           heightfieldSnapshot: hf.snapshot(),
           woodlandGrid: workerWoodlandGrid,
@@ -1796,7 +1844,7 @@ export function createHero(
     ensureCampusModel = () => {
       ensureCampusModel = undefined;
       void prepareSteps(voxel.buildCampusSteps(env, hf)).then(async ({mesh}) => {
-        buildingCollider.registerPrimitiveSource('kuas-uzumasa-campus', extractMeshVoxelColliders(mesh, { cellXZ: 5, cellY: 4 }));
+        buildingCollider.registerPrimitiveSource('kuas-uzumasa-campus', await extractMeshVoxelCollidersAsync(mesh, { cellXZ: 5, cellY: 4 }));
         releaseObjectGeometriesOnUpload(mesh);
         casts(mesh);
         await prepare(mesh);
@@ -1805,6 +1853,26 @@ export function createHero(
         campusModel = mesh;
       }).catch(error => console.warn('Campus detail unavailable', error));
     };
+    // Join off-thread voxel city worker now that sacred LOD, building mask, forest, and sliced impostors finished.
+    const city = await cityPromise;
+    if (!city) throw new Error('Initial city preparation cancelled');
+    if (cityProgressAwarded < 16) {
+      loading.step(16 - cityProgressAwarded);
+      cityProgressAwarded = 16;
+    }
+    // Detach top-level decoded building arrays once city worker scan has finished; colliderBoxes/colliderPolys clear after Priority 0.
+    buildings.boxes = [];
+    buildings.polys.length = 0;
+    modeledBuildings.boxes = [];
+    modeledBuildings.polys = [];
+    warmProgram(city.group);
+    if (city.overview) warmProgram(city.overview);
+    const streetPrograms=prepareCityMaterials(city.materials,prepare);
+    city.fallback.name = 'Station district fallback';
+    // Pure Early-Z opaque voxel-buildings eliminate the legacy 12-sector panoramaCity split (~470 saved draws/frame + lower JS heap).
+    if(view==='shogunzuka'){
+      city.updateLod(eyeOf(VIEW),0,undefined,{tier:adaptiveQuality.tier,focalPixels:pxPerM,groundY:hf.height(VIEW.eye.x,VIEW.eye.z),dt:0});
+    }
     basinLod.detail.add(freezeStaticObject(city.group));
     freezeStaticObject(landmarks.mesh);
     staticCuller.register(landmarks.mesh);
@@ -1832,7 +1900,7 @@ export function createHero(
             await nextAnimationFrame();
             buildingCollider.registerPrimitiveSource(
               'kyoto-station',
-              extractMeshVoxelColliders(baked.group, { cellXZ: 8, cellY: 6 }),
+              await extractMeshVoxelCollidersAsync(baked.group, { cellXZ: 8, cellY: 6 }),
             );
           }
           releaseObjectGeometriesOnUpload(baked.group);
@@ -1856,7 +1924,7 @@ export function createHero(
           await nextAnimationFrame();
           buildingCollider.registerPrimitiveSource(
             'kyoto-station',
-            extractMeshVoxelColliders(model.group, { cellXZ: 8, cellY: 6, skipNamePattern: /^Plaza-/i }),
+            await extractMeshVoxelCollidersAsync(model.group, { cellXZ: 8, cellY: 6, skipNamePattern: /^Plaza-/i }),
           );
         }
         await nextAnimationFrame();
@@ -1903,7 +1971,7 @@ export function createHero(
           // Pre-compile station shaders and stream its 10 textures + 10 MB buffers before swapping it in.
           buildingCollider.registerPrimitiveSource(
             'kyoto-station',
-            extractMeshVoxelColliders(detail.group, { cellXZ: 6, cellY: 5, skipNamePattern: /^Plaza-/i }),
+            await extractMeshVoxelCollidersAsync(detail.group, { cellXZ: 6, cellY: 5, skipNamePattern: /^Plaza-/i }),
           );
           await yieldToBrowser();
           {
@@ -1974,7 +2042,7 @@ export function createHero(
         const routes=(JSON.parse(new TextDecoder().decode(bytes)) as {routes:RailwayRoute[]}).routes;
         loadedRailways = new Map(routes.map(r => [r.id, r]));
         opts.onRailwaysReady?.(routes.map(r => r.id));
-        const railways = voxel.buildRailways(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
+        const railways = await voxel.buildRailwaysAsync(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
           transportLines.length?meta.basinTransport?.trackBox:undefined);
         freezeStaticObject(railways.group);
         await prepare(railways.group);
@@ -2167,15 +2235,29 @@ export function createHero(
       const polys=detailedCampus?data.buildings.polys.filter(p=>{
         let x=0,z=0;for(let i=0;i<p.ring.length;i+=2){x+=p.ring[i];z+=p.ring[i+1];}return !isKameokaBuilding(x/(p.ring.length/2),z/(p.ring.length/2));
       }):data.buildings.polys;
-      const filteredPolys=polys.filter(p=>{
-        let x=0,z=0;for(let i=0;i<p.ring.length;i+=2){x+=p.ring[i];z+=p.ring[i+1];}
-        const cx=x/(p.ring.length/2),cz=z/(p.ring.length/2);
-        return !replacesByodoin(cx,cz)&&!polyOverlapsFn(p.ring,replacesRegionSacred)&&!polyOverlapsFn(p.ring,replacesRegionCatalog)&&(!isOsakaLandmark||!polyOverlapsFn(p.ring,isOsakaLandmark));
-      });
+      const filteredPolys: typeof data.buildings.polys = [];
+      {
+        let sliceStart = performance.now();
+        for (let i = 0; i < polys.length; i++) {
+          const p = polys[i];
+          let x = 0, z = 0;
+          for (let j = 0; j < p.ring.length; j += 2) { x += p.ring[j]; z += p.ring[j + 1]; }
+          const cx = x / (p.ring.length / 2), cz = z / (p.ring.length / 2);
+          if (!replacesByodoin(cx, cz) && !polyOverlapsFn(p.ring, replacesRegionSacred) && !polyOverlapsFn(p.ring, replacesRegionCatalog) && (!isOsakaLandmark || !polyOverlapsFn(p.ring, isOsakaLandmark))) {
+            filteredPolys.push(p);
+          }
+          if ((i & 255) === 255 && performance.now() - sliceStart >= 3) {
+            await step();
+            sliceStart = performance.now();
+          }
+        }
+      }
       regionPolys = filteredPolys;
       await step();
       const regionKeep = (b: typeof data.buildings.boxes[number]) => !replacesByodoin(b.x,b.z)&&!replacesRegionSacred(b.x,b.z)&&!replacesRegionCatalog(b.x,b.z)&&(!isOsakaLandmark||!isOsakaLandmark(b.x,b.z))&&(!detailedCampus||!isKameokaBuilding(b.x,b.z))&&(!lite||r.id==='tennozan'||r.id==='yamashina'||b.w*b.d>65||b.h>10);
-      city=await prepareSteps(voxel.buildCitySteps(env,hf,{...data.buildings,polys:filteredPolys},regionKeep,opts.quality),step);
+      const builtCity = await voxel.buildCityAsync(env, hf, { ...data.buildings, polys: filteredPolys }, regionKeep, opts.quality, current);
+      if (!builtCity || !current()) throw new Error('Region superseded');
+      city = builtCity;
       group.add(city.group);
       if(regionSacred.length){
         regionSacredLod=await prepareSteps(voxel.buildSacredLodSteps(regionSacred,(x,z)=>hf.height(x,z),env,{
@@ -2210,7 +2292,7 @@ export function createHero(
         ]);
         regionKameokaClearing=kameokaClearing;
         const campusRaw = buildKameokaCampus(env,hf);
-        regionCampusColliders = extractMeshVoxelColliders(campusRaw, { cellXZ: 5, cellY: 4 });
+        regionCampusColliders = await extractMeshVoxelCollidersAsync(campusRaw, { cellXZ: 5, cellY: 4 });
         const campus = voxel.voxelizeObjectInPlace(campusRaw, env, 0.9, { name: 'voxel-kameoka-campus' }).object;
         group.add(campus);casts(campus);
         if(meta.kameokaCampus) {
@@ -2595,6 +2677,7 @@ export function createHero(
         return null;
       });
       const stationFarBakedBytesPromise = loadBinary('voxel-kyoto-station-far.vxb.gz', 'low').catch(() => null);
+      const streetPropsBakedBytesPromise = loadBinary('voxel-street-props.vsp.gz', 'low').catch(() => null);
       const deferredLandmarksPromise = voxel
         .buildDeferredLandmarksAsync(env, hf, deferredLandmarkParts, env.uTime.value, { loadBinary })
         .catch(error => {
@@ -2608,10 +2691,10 @@ export function createHero(
       // 1. Time-sliced core Kyoto colliders (opening landmarks, sacred sites, 282k buildings).
       await registerCoreCollidersAsync();
 
-      // 2. Raised 3D voxel roads and street-life props (staggered across separate frames).
+      // 2. Raised 3D voxel roads and street-life props (pre-baked + cooperatively sliced across frames).
       try {
         await nextAnimationFrame();
-        const vRoads = voxel.buildRoads(env, hf, lines, roadHeight);
+        const vRoads = await voxel.buildRoadsAsync(env, hf, lines, roadHeight);
         await nextAnimationFrame();
         await prepare(vRoads.group);
         basinLod.detail.add(vRoads.group);
@@ -2619,7 +2702,23 @@ export function createHero(
         vRoads.update(camera.position);
 
         await nextAnimationFrame();
-        const vProps = voxel.buildStreetProps(env, hf, lines, modeledBuildings, roadHeight);
+        const vProps = await voxel.buildStreetPropsAsync(
+          env,
+          hf,
+          lines,
+          { boxes: colliderBoxes ?? [], polys: colliderPolys ?? [] },
+          roadHeight,
+          {
+            loadBinary: async (file, priority) => {
+              if (file === 'voxel-street-props.vsp.gz') {
+                const preloaded = await streetPropsBakedBytesPromise;
+                if (preloaded) return preloaded;
+                throw new Error('Pre-baked street props unavailable');
+              }
+              return loadBinary(file, priority);
+            },
+          },
+        );
         await nextAnimationFrame();
         await prepare(vProps.group);
         basinLod.detail.add(vProps.group);
@@ -2643,7 +2742,7 @@ export function createHero(
           await nextAnimationFrame();
           buildingCollider.registerPrimitiveSource(
             'kyoto-landmarks-deferred',
-            extractMeshVoxelColliders(extra.mesh, { cellXZ: 5, cellY: 5 }),
+            await extractMeshVoxelCollidersAsync(extra.mesh, { cellXZ: 5, cellY: 5 }),
           );
           releaseObjectGeometriesOnUpload(extra.mesh);
           await nextAnimationFrame();
@@ -2725,8 +2824,10 @@ export function createHero(
       ]);
     }, 0);
 
-    // Priority 1 (outer-basin): full woodland/biome grids, outer Kansai DEM+imagery, remaining DEMs, basin roads, active city region.
+    // Priority 1 (outer-basin): full woodland/biome grids, outer Kansai DEM+imagery, remaining DEMs, basin roads, active city region, idle bird rig pre-warm.
     schedulePostOpenUpgrade(async () => {
+      // Pre-warm Eagle + companion flock shaders in idle priority right after Priority 0 so clicking Bird Flight never hitches.
+      void Promise.resolve().then(() => { ensureBirdRig('idle'); });
       // 1a. Upgrade from compact 20x18 km near forest grids to full 49x56 km coverage without rebuilding near chunks.
       if (usedNearWoodland || usedNearBiome) {
         const [fullWoodland, fullBiome] = await Promise.all([
@@ -2773,11 +2874,13 @@ export function createHero(
           if (!regional) travelBounds = hf.bounds;
           forest.syncWorkerHeightfield(hf.snapshot());
           terrain.setOuterLayer(nextOuterNormal, outerTex, meta.outer.box, env.uTime.value);
-          if ((outerTex as { isCompressedTexture?: boolean }).isCompressedTexture) {
-            const sampled = sampleCompressedTexturePixels(renderer, outerTex as THREE.CompressedTexture, [0, 0, 1, 1], forestPhotoMaxW);
-            forest.addPhotoSampler({ pixels: sampled.pixels, width: sampled.width, height: sampled.height, box: meta.aerialOuter.box });
-          } else {
-            forest.addPhotoSampler(outerTex.image as HTMLImageElement, meta.aerialOuter.box);
+          if (!hasBakedOuterTint) {
+            if ((outerTex as { isCompressedTexture?: boolean }).isCompressedTexture) {
+              const sampled = sampleCompressedTexturePixels(renderer, outerTex as THREE.CompressedTexture, [0, 0, 1, 1], forestPhotoMaxW);
+              forest.addPhotoSampler({ pixels: sampled.pixels, width: sampled.width, height: sampled.height, box: meta.aerialOuter.box });
+            } else {
+              forest.addPhotoSampler(outerTex.image as HTMLImageElement, meta.aerialOuter.box);
+            }
           }
           void terrain.recenterAsync(VIEW.eye, () => shadow.invalidate(!flight), false);
           mustPaint = true;
@@ -2886,9 +2989,11 @@ export function createHero(
         labels?.setGround(result.ground,result.bounds);
         terrain.uniforms.uTerrainBounds.value.set(...result.bounds);
         terrain.uniforms.uSurveyOn.value=1;
-        // Wait for any active camera flight to finish before building distant Kansai water, airports
-        // and Osaka/Nara landmarks so the flight animation itself stays free of background geometry churn.
-        const waitForFlight = async () => { while (flight) await nextAnimationFrame(); };
+        // Wait for any active camera transition or Kyoto-basin eagle flight to finish before building distant
+        // Kansai water, airports and Osaka/Nara landmarks (35 km south) so flying over Kyoto stays hitch-free.
+        const waitForFlight = async () => {
+          while (flight || (birdFlying && camera.position.z < 12000)) await nextAnimationFrame();
+        };
         void (async()=>{
           await waitForFlight();
           if(!biwaMesh)await ensureLake();
@@ -2912,7 +3017,7 @@ export function createHero(
             ];
             for (const child of osakaIcons.children) {
               if (child instanceof THREE.Mesh && /(?:voxel-)?osaka-usj|(?:voxel-)?nara-heijo-palace/.test(child.name)) {
-                osakaPrims.push(...extractMeshVoxelColliders(child, { cellXZ: 6, cellY: 5 }));
+                osakaPrims.push(...(await extractMeshVoxelCollidersAsync(child, { cellXZ: 6, cellY: 5 })));
               }
             }
             buildingCollider.registerPrimitiveSource('osaka-nara-landmarks', osakaPrims);
@@ -3335,7 +3440,7 @@ export function createHero(
     return g + Math.max(b, c);
   };
   let birdRigReady: Promise<unknown> | null = null;
-  const ensureBirdRig = () => {
+  const ensureBirdRig = (priority: WarmupPriority = 'normal') => {
     if (!birdRig && !birdRigReady) {
       // Keep the published sculpted Golden Eagle rig (#9) realistic and render it in post.setBirdOverlay()
       // after CloudOverlayPass so flying birds never cut halos out of clouds.
@@ -3344,12 +3449,13 @@ export function createHero(
         .then((rig) => {
           birdRig = rig;
           rig.setSceneDepth?.(post.depthTexture, post.width, post.height);
-          rig.setVisible(birdFlying && flightVehicle === 'eagle');
-          if (birdState) rig.update(birdState, 0, birdSurfaceAt, Boolean(opts.reducedMotion));
-          birdRigReady = prepare(rig.group).then(() => {
-            if (birdRig === rig) post.setBirdOverlay(rig.group);
+          // Temporarily keep visible=true while detached so compileAsync compiles every child mesh.
+          rig.group.visible = true;
+          birdRigReady = post.prepare(rig.group, priority).then(() => {
             rig.setVisible(birdFlying && flightVehicle === 'eagle');
-            mustPaint = true;
+            if (birdState) rig.update(birdState, 0, birdSurfaceAt, Boolean(opts.reducedMotion));
+            if (birdRig === rig) post.setBirdOverlay(rig.group);
+            if (birdFlying && flightVehicle === 'eagle') mustPaint = true;
           });
           return birdRigReady;
         })
