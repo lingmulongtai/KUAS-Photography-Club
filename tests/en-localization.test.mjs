@@ -47,3 +47,34 @@ test('MapSources, SiteFooter, and KyotoHero align GSI, PLATEAU, JAXA HRLULC, BSC
   assert.match(hero, /JAXA HRLULC/);
   assert.match(hero, /Yale BSC5 & JMA/);
 });
+
+test('KyotoHero English quality select options and descriptions contain no Japanese characters', () => {
+  const hero = read('src/components/KyotoHero.astro');
+  const qualityBlock = hero.match(/<div class="sky-quality"[\s\S]*?<\/div>/)?.[0];
+  assert.ok(qualityBlock, 'expected .sky-quality control block');
+
+  const enLabel = qualityBlock.match(/data-quality-label>\{en \? '([^']+)' : '[^']+'\}/)?.[1];
+  assert.ok(enLabel, 'expected English quality label');
+  assert.doesNotMatch(enLabel, CJK);
+
+  const enAria = qualityBlock.match(/aria-label=\{en \? '([^']+)' : '[^']+'\}/)?.[1];
+  assert.ok(enAria, 'expected English quality aria-label');
+  assert.doesNotMatch(enAria, CJK);
+
+  const optionMatches = [
+    ...qualityBlock.matchAll(
+      /<option value="([^"]+)" data-desc=\{en \? '([^']+)' : '[^']+'\}>\{en \? '([^']+)' : '[^']+'\}<\/option>/g,
+    ),
+  ];
+  assert.deepEqual(
+    optionMatches.map((m) => m[1]),
+    ['auto', 'lowest', 'low', 'medium', 'high', 'ultra'],
+    'expected all 6 quality levels in order',
+  );
+  for (const [, value, enDesc, enText] of optionMatches) {
+    assert.ok(enDesc.trim().length > 0, `expected non-empty English data-desc for ${value}`);
+    assert.ok(enText.trim().length > 0, `expected non-empty English option label for ${value}`);
+    assert.doesNotMatch(enDesc, CJK, `English data-desc for ${value} must contain zero Japanese/CJK text`);
+    assert.doesNotMatch(enText, CJK, `English option label for ${value} must contain zero Japanese/CJK text`);
+  }
+});

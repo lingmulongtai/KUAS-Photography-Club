@@ -8,7 +8,9 @@ export interface CustomSelectIcon {
 export interface CustomSelectOptions {
   className?: string;
   align?: 'left' | 'right';
+  preferUp?: boolean;
   icon?: CustomSelectIcon;
+  formatLabel?: (opt: HTMLOptionElement | undefined) => string;
   onClose?: () => void;
 }
 
@@ -101,7 +103,29 @@ export function enhanceSelect(select: HTMLSelectElement, opts: CustomSelectOptio
 
   let isOpen = false;
   let optionItems: HTMLLIElement[] = [];
+  let optionSignature = '';
   let activeIndex = -1;
+
+  function findVerticalClipBounds(): { top: number; bottom: number } {
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    let top = 8;
+    let bottom = vh - 8;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      let cur = wrap.parentElement;
+      while (cur && cur !== document.documentElement) {
+        const oy = window.getComputedStyle(cur).overflowY;
+        if (oy === 'auto' || oy === 'scroll' || oy === 'hidden' || oy === 'clip') {
+          const r = cur.getBoundingClientRect?.();
+          if (r && r.height > 0) {
+            top = Math.max(top, r.top + 8);
+            bottom = Math.min(bottom, r.bottom - 8);
+          }
+        }
+        cur = cur.parentElement;
+      }
+    }
+    return { top, bottom };
+  }
 
   function updateActive(nextIdx: number) {
     if (!optionItems.length) {
@@ -123,6 +147,7 @@ export function enhanceSelect(select: HTMLSelectElement, opts: CustomSelectOptio
     if (!isOpen) return;
     isOpen = false;
     menu.hidden = true;
+    if (menu.style) menu.style.maxHeight = '';
     trigger.setAttribute('aria-expanded', 'false');
     trigger.removeAttribute('aria-activedescendant');
     wrap.classList.remove('is-open', 'cs-up');
@@ -134,8 +159,16 @@ export function enhanceSelect(select: HTMLSelectElement, opts: CustomSelectOptio
     if (select.disabled || isOpen || !optionItems.length) return;
     isOpen = true;
     const rect = trigger.getBoundingClientRect?.();
-    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-    const flipUp = rect ? vh - rect.bottom < 220 && rect.top > vh - rect.bottom : false;
+    const bounds = findVerticalClipBounds();
+    const spaceAbove = rect ? Math.max(0, rect.top - bounds.top - 6) : 340;
+    const spaceBelow = rect ? Math.max(0, bounds.bottom - rect.bottom - 6) : 340;
+    const flipUp = opts.preferUp
+      ? (rect ? (spaceAbove >= 166 && (spaceAbove >= Math.min(260, spaceBelow) || spaceBelow < 180)) : true)
+      : (rect ? spaceBelow < 220 && spaceAbove > spaceBelow : false);
+    if (menu.style) {
+      const avail = flipUp ? spaceAbove : spaceBelow;
+      menu.style.maxHeight = rect ? `${Math.round(Math.max(110, Math.min(340, avail)))}px` : '';
+    }
     wrap.classList.toggle('cs-up', flipUp);
     wrap.classList.add('is-open');
     menu.hidden = false;
@@ -172,29 +205,64 @@ export function enhanceSelect(select: HTMLSelectElement, opts: CustomSelectOptio
     const selected = options.find((opt) => opt.value === select.value) ?? options[select.selectedIndex];
     const placeholder = options.find((opt) => opt.disabled && opt.value === '') ?? options[0];
     const displayOpt = selected && !selected.disabled ? selected : placeholder;
-    label.textContent = displayOpt?.textContent ?? '';
+    label.textContent = opts.formatLabel ? opts.formatLabel(displayOpt) : (displayOpt?.textContent ?? '');
+    const triggerDesc = displayOpt?.dataset?.desc?.trim() ?? '';
+    if (triggerDesc) {
+      trigger.title = triggerDesc;
+    } else {
+      if (trigger.title) trigger.title = '';
+      trigger.removeAttribute('title');
+    }
     trigger.classList.toggle('cs-placeholder', Boolean(!selected || selected.disabled || selected.value === ''));
 
-    menu.textContent = '';
-    optionItems = [];
-    let itemSeq = 0;
+    let nextSig = '';
     for (const opt of options) {
       if (opt.disabled) continue;
-      const li = document.createElement('li');
-      li.id = `${menuId}-opt-${itemSeq++}`;
-      li.className = 'cs-option';
-      li.setAttribute('role', 'option');
-      li.dataset.value = opt.value;
-      const isSelected = opt.value === select.value;
-      li.setAttribute('aria-selected', String(isSelected));
-      if (isSelected) li.classList.add('is-selected');
-      li.textContent = opt.textContent ?? '';
-      li.addEventListener('click', (e) => {
-        e.stopPropagation();
-        choose(opt.value);
-      });
-      menu.appendChild(li);
-      optionItems.push(li);
+      nextSig += `${opt.value}\x1f${opt.textContent ?? ''}\x1f${opt.dataset?.desc?.trim() ?? ''}\x1e`;
+    }
+
+    if (nextSig === optionSignature && optionItems.length > 0) {
+      for (const li of optionItems) {
+        const isSelected = li.dataset.value === select.value;
+        li.setAttribute('aria-selected', String(isSelected));
+        li.classList.toggle('is-selected', isSelected);
+      }
+    } else {
+      optionSignature = nextSig;
+      menu.textContent = '';
+      optionItems = [];
+      let itemSeq = 0;
+      for (const opt of options) {
+        if (opt.disabled) continue;
+        const li = document.createElement('li');
+        li.id = `${menuId}-opt-${itemSeq++}`;
+        li.className = 'cs-option';
+        li.setAttribute('role', 'option');
+        li.dataset.value = opt.value;
+        const isSelected = opt.value === select.value;
+        li.setAttribute('aria-selected', String(isSelected));
+        if (isSelected) li.classList.add('is-selected');
+        const desc = opt.dataset?.desc?.trim() ?? '';
+        if (desc) {
+          li.classList.add('cs-option--detailed');
+          const titleEl = document.createElement('span');
+          titleEl.className = 'cs-option-title';
+          titleEl.textContent = opt.textContent ?? '';
+          const descEl = document.createElement('span');
+          descEl.className = 'cs-option-desc';
+          descEl.textContent = desc;
+          li.appendChild(titleEl);
+          li.appendChild(descEl);
+        } else {
+          li.textContent = opt.textContent ?? '';
+        }
+        li.addEventListener('click', (e) => {
+          e.stopPropagation();
+          choose(opt.value);
+        });
+        menu.appendChild(li);
+        optionItems.push(li);
+      }
     }
     if (isOpen) updateActive(activeIndex >= 0 ? activeIndex : 0);
   }
@@ -246,6 +314,10 @@ export function enhanceSelect(select: HTMLSelectElement, opts: CustomSelectOptio
     }
   };
 
+  const onSelectFocus = () => {
+    if (!select.disabled) trigger.focus?.({ preventScroll: true });
+  };
+
   const onDocPointerDown = (e: Event) => {
     if (isOpen && !wrap.contains(e.target as Node)) close();
   };
@@ -254,6 +326,7 @@ export function enhanceSelect(select: HTMLSelectElement, opts: CustomSelectOptio
   trigger.addEventListener('keydown', onTriggerKeydown);
   trigger.addEventListener('keyup', onTriggerKeyup);
   select.addEventListener('change', sync);
+  select.addEventListener('focus', onSelectFocus);
   document.addEventListener('pointerdown', onDocPointerDown, true);
 
   sync();
@@ -269,6 +342,7 @@ export function enhanceSelect(select: HTMLSelectElement, opts: CustomSelectOptio
       trigger.removeEventListener('keydown', onTriggerKeydown);
       trigger.removeEventListener('keyup', onTriggerKeyup);
       select.removeEventListener('change', sync);
+      select.removeEventListener('focus', onSelectFocus);
       document.removeEventListener('pointerdown', onDocPointerDown, true);
     },
   };
