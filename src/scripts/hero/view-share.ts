@@ -16,6 +16,10 @@ export interface ViewShareState {
 }
 
 const VALID_SEASONS = new Set<Season>(['auto', 'spring', 'summer', 'autumn', 'winter']);
+/** Maximum absolute free-explore horizontal coordinate (m) covering Yonaguni to Cape Soya. */
+const MAX_FREE_COORD_M = 2000000;
+/** Maximum free-explore altitude (m). */
+const MAX_FREE_ALT_M = 20000;
 
 function isValidViewId(id: string): boolean {
   return id === 'campus' || Object.prototype.hasOwnProperty.call(VIEWS, id);
@@ -96,7 +100,7 @@ export function encodeViewHash(state: ViewShareState): string {
     }
   } else if (state.fp && state.fp.every((n) => Number.isFinite(n))) {
     const [x, y, z] = state.fp;
-    if (Math.abs(x) <= 250000 && Math.abs(z) <= 250000 && y >= -50 && y <= 20000) {
+    if (Math.abs(x) <= MAX_FREE_COORD_M && Math.abs(z) <= MAX_FREE_COORD_M && y >= -50 && y <= MAX_FREE_ALT_M) {
       parts.push(`fp=${round1(x)},${round1(y)},${round1(z)}`);
       if (typeof state.fb === 'number' && Number.isFinite(state.fb)) {
         const fb = round1(wrapDeg(state.fb));
@@ -137,7 +141,7 @@ function parseFreePose(raw: string | null): [number, number, number] | undefined
   const y = Number(nums[1]);
   const z = Number(nums[2]);
   if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return undefined;
-  if (Math.abs(x) > 250000 || Math.abs(z) > 250000 || y < -50 || y > 20000) return undefined;
+  if (Math.abs(x) > MAX_FREE_COORD_M || Math.abs(z) > MAX_FREE_COORD_M || y < -50 || y > MAX_FREE_ALT_M) return undefined;
   return [cleanZero(x), cleanZero(y), cleanZero(z)];
 }
 

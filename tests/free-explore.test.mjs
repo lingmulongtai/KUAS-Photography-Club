@@ -20,7 +20,7 @@ import { fromLocal, toLocal } from '../src/scripts/hero/geo.ts';
 test('manual travel is frame bounded, keeps terrain clearance and cannot leave the mapped area',()=>{
   const p={x:0,y:100,z:0};moveExplorer(p,0,1,0,0,.1,false,()=>40);assert.equal(p.z,-18);
   moveExplorer(p,90,1,0,0,.1,false,()=>110);assert.ok(p.x>17);assert.equal(p.y,135);
-  p.x=12499;p.z=19499;p.y=2999;moveExplorer(p,180,1,-1,1,30,true,()=>200);assert.ok(p.x<=12500&&p.z<=19500&&p.y<=3000);
+  p.x=12499;p.z=19499;p.y=EXPLORE_CEILING-1;moveExplorer(p,180,1,-1,1,30,true,()=>200);assert.ok(p.x<=12500&&p.z<=19500&&p.y<=EXPLORE_CEILING);
 });
 
 
@@ -251,18 +251,21 @@ test('zoomExplorerTowardRay moves toward ray without breaching floor and applyAl
 });
 
 test('zoomExplorerTowardRay stops zoom-out at EXPLORE_CEILING without sliding backwards', () => {
-  assert.equal(EXPLORE_CEILING, 3000);
+  assert.equal(EXPLORE_CEILING, 12000);
   const ground = () => 50;
   const ray = { x: 0, y: -0.5, z: -0.866 };
 
-  const atCeiling = { x: 0, y: 3000, z: 0 };
+  const atCeiling = { x: 0, y: EXPLORE_CEILING, z: 0 };
   zoomExplorerTowardRay(atCeiling, ray, 0.7, ground);
-  assert.deepEqual(atCeiling, { x: 0, y: 3000, z: 0 });
+  assert.deepEqual(atCeiling, { x: 0, y: EXPLORE_CEILING, z: 0 });
 
-  const nearCeiling = { x: 0, y: 2900, z: 0 };
+  const nearCeiling = { x: 0, y: EXPLORE_CEILING - 100, z: 0 };
   zoomExplorerTowardRay(nearCeiling, ray, 0.3, ground);
-  assert.ok(nearCeiling.y <= 3000 && nearCeiling.y >= 2999, `expected y in [2999, 3000], got ${nearCeiling.y}`);
-  const dyMove = nearCeiling.y - 2900;
+  assert.ok(
+    nearCeiling.y <= EXPLORE_CEILING && nearCeiling.y >= EXPLORE_CEILING - 1,
+    `expected y in [${EXPLORE_CEILING - 1}, ${EXPLORE_CEILING}], got ${nearCeiling.y}`,
+  );
+  const dyMove = nearCeiling.y - (EXPLORE_CEILING - 100);
   const xzMove = Math.hypot(nearCeiling.x, nearCeiling.z);
   assert.ok(Math.abs(xzMove - dyMove * (0.866 / 0.5)) < 1e-6, `expected xzMove=${dyMove * (0.866 / 0.5)}, got ${xzMove}`);
 
@@ -273,7 +276,7 @@ test('zoomExplorerTowardRay stops zoom-out at EXPLORE_CEILING without sliding ba
   assert.ok(shallow.y > 150 && shallow.z > 0);
   assert.ok(shallow.z <= (shallow.y - 150) * 1.75 + 1e-9, `slid ${shallow.z} m for ${shallow.y - 150} m of climb`);
 
-  const zoomInAtCeiling = { x: 0, y: 3000, z: 0 };
+  const zoomInAtCeiling = { x: 0, y: EXPLORE_CEILING, z: 0 };
   zoomExplorerTowardRay(zoomInAtCeiling, ray, 2, ground);
-  assert.ok(zoomInAtCeiling.z < 0 && zoomInAtCeiling.y < 3000);
+  assert.ok(zoomInAtCeiling.z < 0 && zoomInAtCeiling.y < EXPLORE_CEILING);
 });

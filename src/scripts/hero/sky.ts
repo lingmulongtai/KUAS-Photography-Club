@@ -5,7 +5,8 @@ import { rng } from './util';
 import type { StarCatalogBuffers } from './stars-data';
 
 /** Radius of the sky dome in metres: inside the camera's far plane, beyond the farthest mountains. */
-export const RADIUS = 125000;
+export const RADIUS = 240000;
+export const SKY_RADIUS = RADIUS;
 
 /**
  * Optical atmospheric reddening for a rising/setting moon near the horizon (clean-room airmass curve).
@@ -235,20 +236,45 @@ export function buildCelestial(env: Env, quality: number) {
   milky.renderOrder = -1;
   group.add(milky, stars);
 
-  // Equatorial frame → scene: x toward the meridian on the equator (south, 55° up),
-  // y toward east, z toward the celestial pole (north, 35° up).
-  const phi = (KYOTO.lat * Math.PI) / 180;
-  const basis = new THREE.Matrix4().makeBasis(
-    new THREE.Vector3(0, Math.cos(phi), Math.sin(phi)),
-    new THREE.Vector3(1, 0, 0),
-    new THREE.Vector3(0, Math.sin(phi), -Math.cos(phi)),
-  );
+  // Equatorial frame → scene: x toward the meridian on the equator (south, (90°-lat) up),
+  // y toward east, z toward the celestial pole (north, lat° up).
+  const bx = new THREE.Vector3();
+  const by = new THREE.Vector3(1, 0, 0);
+  const bz = new THREE.Vector3();
+  const basis = new THREE.Matrix4();
   const spin = new THREE.Matrix4();
   const m = new THREE.Matrix4();
-  const setSidereal = (lst: number) => {
-    spin.makeRotationZ(-lst);
+  let currentLat = KYOTO.lat;
+  let currentLst = 0;
+
+  const updateBasis = (latDeg: number) => {
+    const phi = (latDeg * Math.PI) / 180;
+    const c = Math.cos(phi);
+    const s = Math.sin(phi);
+    bx.set(0, c, s);
+    bz.set(0, s, -c);
+    basis.makeBasis(bx, by, bz);
+  };
+  updateBasis(currentLat);
+
+  const applyOrientation = () => {
+    spin.makeRotationZ(-currentLst);
     m.multiplyMatrices(basis, spin);
     group.quaternion.setFromRotationMatrix(m);
+  };
+
+  const setSidereal = (lst: number) => {
+    currentLst = lst;
+    applyOrientation();
+  };
+
+  const setLatitude = (latDeg: number) => {
+    if (!Number.isFinite(latDeg)) return;
+    const nextLat = THREE.MathUtils.clamp(latDeg, -89.9, 89.9);
+    if (Math.abs(nextLat - currentLat) <= 0.05) return;
+    currentLat = nextLat;
+    updateBasis(currentLat);
+    applyOrientation();
   };
   const setCatalog = (cat: StarCatalogBuffers) => {
     const nextGeo = new THREE.BufferGeometry();
@@ -264,7 +290,7 @@ export function buildCelestial(env: Env, quality: number) {
   const setBoost = (boost: number) => {
     starBoost.value = THREE.MathUtils.clamp(boost, 0, 1);
   };
-  return { group, setSidereal, setCatalog, setBoost, starUniforms: starMat.uniforms };
+  return { group, setSidereal, setLatitude, setCatalog, setBoost, starUniforms: starMat.uniforms };
 }
 
 /** Unit vector for right ascension / declination in degrees (equatorial frame). */

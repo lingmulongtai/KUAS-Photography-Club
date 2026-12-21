@@ -1,5 +1,4 @@
 import type { Box } from './geo.ts';
-import { EXPLORE_CEILING } from './free-explore.ts';
 import { viewForward } from './spacemouse-camera.ts';
 import type { BuildingColliderQuery } from './building-collider.ts';
 
@@ -53,8 +52,8 @@ export const BIRD_ROLL_DURATION_SEC = 0.62;
 export const BIRD_BOUNDS_MARGIN = 500;
 /** Distance inside the inner boundary where smooth turn-back starts (metres). */
 export const BIRD_BOUNDS_TURN_ZONE = 900;
-/** Altitude ceiling matching free-explore (metres). */
-export const BIRD_CEILING = EXPLORE_CEILING;
+/** Golden Eagle soaring ceiling (metres), clearing Mt. Fuji's 3,776 m summit with headroom. */
+export const BIRD_CEILING = 5200;
 /** Extra FOV degrees added at full 1x boost (suppressed under prefers-reduced-motion). */
 export const BIRD_BOOST_FOV_DEG = 8;
 /** Maximum total dynamic FOV widening across speed, boost, low-altitude rush, and cloud fly-through. */
@@ -290,13 +289,15 @@ export function createInitialBirdState(
     }
   }
   const safeMinY = Math.max(baseFloor + BIRD_MIN_CLEARANCE + 4, effectiveSurf + 4);
-  let spawnY = clamp(baseFloor + desiredAgl, safeMinY, BIRD_CEILING - 20);
+  const maxSpawnY = Math.max(BIRD_CEILING - 20, safeMinY);
+  let spawnY = clamp(baseFloor + desiredAgl, safeMinY, maxSpawnY);
   if (collider) {
     const spawnPos = { x: spawnX, y: spawnY, z: spawnZ };
     collider.resolveSphere(spawnPos, EAGLE_COLLISION_RADIUS + 0.4, { verticalRadius: EAGLE_COLLISION_VERT_RADIUS + 0.4 });
     spawnX = clamp(spawnPos.x, minX, maxX);
     spawnZ = clamp(spawnPos.z, minZ, maxZ);
-    spawnY = clamp(spawnPos.y, baseFloor + BIRD_MIN_CLEARANCE, BIRD_CEILING - 20);
+    const minResolvedY = baseFloor + BIRD_MIN_CLEARANCE;
+    spawnY = clamp(spawnPos.y, minResolvedY, Math.max(BIRD_CEILING - 20, minResolvedY));
   }
 
   const speed = BIRD_BASE_SPEED * clampBirdSpeed(speedMult);
@@ -502,7 +503,9 @@ export function stepBirdFlight(
     state.x = clamp(state.x + fwd.x * state.speed * dt, minX, maxX);
     state.z = clamp(state.z + fwd.z * state.speed * dt, minZ, maxZ);
     const launchLift = 7.5 + Math.max(0, Math.sin(state.flapPhase)) * 3.5;
-    state.y = Math.min(BIRD_CEILING, state.y + (fwd.y * state.speed + launchLift) * dt);
+    const takeoffFloor = baseTerrainFn(state.x, state.z);
+    const takeoffCeiling = Math.max(BIRD_CEILING, takeoffFloor + BIRD_MIN_CLEARANCE + 200);
+    state.y = Math.min(takeoffCeiling, state.y + (fwd.y * state.speed + launchLift) * dt);
     if (collider) {
       const nextPos = { x: state.x, y: state.y, z: state.z };
       collider.sweepSphere(
@@ -513,7 +516,10 @@ export function stepBirdFlight(
       );
       state.x = clamp(nextPos.x, minX, maxX);
       state.z = clamp(nextPos.z, minZ, maxZ);
-      state.y = clamp(nextPos.y, baseTerrainFn(state.x, state.z) + EAGLE_PERCH_HEIGHT, BIRD_CEILING);
+      const colFloor = baseTerrainFn(state.x, state.z);
+      const colMinY = colFloor + EAGLE_PERCH_HEIGHT;
+      const colMaxY = Math.max(BIRD_CEILING, colFloor + BIRD_MIN_CLEARANCE + 200);
+      state.y = clamp(nextPos.y, colMinY, colMaxY);
     }
     const nextFloor = exactPerchSurfaceAt(state.x, state.z, state.y + 4);
     state.y = Math.max(nextFloor + EAGLE_PERCH_HEIGHT, state.y);
@@ -633,8 +639,14 @@ export function stepBirdFlight(
     if (Math.abs(state.pitchDeg) < 0.02 && Math.abs(steepBankNoseBias) < 0.01) state.pitchDeg = 0;
   }
 
-  // Softly level pitch near the altitude ceiling so we glide under EXPLORE_CEILING smoothly.
-  const ceilingHeadroom = BIRD_CEILING - state.y;
+  const yawRad = state.yawDeg * RAD;
+  const sinY = Math.sin(yawRad);
+  const cosY = Math.cos(yawRad);
+  const terrainHere = hasSeparateTerrain ? baseTerrainFn(state.x, state.z) : floorHere;
+
+  // Softly level pitch near the altitude ceiling so we glide under BIRD_CEILING smoothly.
+  const effectiveCeilingHere = Math.max(BIRD_CEILING, terrainHere + BIRD_MIN_CLEARANCE + 200);
+  const ceilingHeadroom = effectiveCeilingHere - state.y;
   if (ceilingHeadroom < 140 && state.pitchDeg > 0) {
     const maxClimbNearCeiling = BIRD_PITCH_MAX_DEG * smooth01(ceilingHeadroom, 0, 140);
     state.pitchDeg = Math.min(state.pitchDeg, maxClimbNearCeiling);
@@ -644,10 +656,6 @@ export function stepBirdFlight(
   // When a real 3D BuildingColliderQuery is supplied, skip artificial rooftop lift cushions so
   // flying over roofs or down narrow avenues glides completely level with ZERO vertical bouncing,
   // while actual 3D building walls/roofs collide cleanly in step 7!
-  const yawRad = state.yawDeg * RAD;
-  const sinY = Math.sin(yawRad);
-  const cosY = Math.cos(yawRad);
-  const terrainHere = hasSeparateTerrain ? baseTerrainFn(state.x, state.z) : floorHere;
 
   const useSmoothRoofCushion = hasSeparateTerrain && !collider;
   const rawBuildingHere = useSmoothRoofCushion ? Math.max(0, floorHere - terrainHere) : 0;
@@ -901,8 +909,9 @@ export function stepBirdFlight(
       if (state.pitchDeg < 2) state.pitchDeg = 2;
     }
   }
-  if (state.y > BIRD_CEILING) {
-    state.y = BIRD_CEILING;
+  const effectiveMaxY = Math.max(BIRD_CEILING, nextTerrain + BIRD_MIN_CLEARANCE + 200);
+  if (state.y > effectiveMaxY) {
+    state.y = effectiveMaxY;
     if (state.pitchDeg > 0) state.pitchDeg = 0;
   }
 

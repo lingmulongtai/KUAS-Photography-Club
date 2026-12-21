@@ -98,10 +98,11 @@ test('clearance never drops below 12 m over a raised ground / building ridge and
   assert.ok(sawSoftLiftBeforeWall, 'expected anticipatory soft push-up before hitting the ridge');
 });
 
-test('altitude never exceeds EXPLORE_CEILING even under sustained full climb and boost', () => {
-  assert.equal(BIRD_CEILING, EXPLORE_CEILING);
-  const state = createInitialBirdState({ x: 0, y: EXPLORE_CEILING - 120, z: 0 }, 0, 10, flatGround, testBounds);
-  state.y = EXPLORE_CEILING - 60;
+test('altitude never exceeds BIRD_CEILING even under sustained full climb and boost', () => {
+  assert.equal(BIRD_CEILING, 5200);
+  assert.ok(BIRD_CEILING <= EXPLORE_CEILING);
+  const state = createInitialBirdState({ x: 0, y: BIRD_CEILING - 120, z: 0 }, 0, 10, flatGround, testBounds);
+  state.y = BIRD_CEILING - 60;
 
   let maxY = -Infinity;
   for (let i = 0; i < 300; i++) {
@@ -109,7 +110,7 @@ test('altitude never exceeds EXPLORE_CEILING even under sustained full climb and
     if (state.y > maxY) maxY = state.y;
   }
 
-  assert.ok(maxY <= EXPLORE_CEILING + 1e-6, `expected y <= ${EXPLORE_CEILING}, got ${maxY}`);
+  assert.ok(maxY <= BIRD_CEILING + 1e-6, `expected y <= ${BIRD_CEILING}, got ${maxY}`);
   assert.ok(state.pitchDeg <= 1, `expected pitch to level near ceiling, got ${state.pitchDeg}`);
 });
 
