@@ -252,11 +252,11 @@ const readyPhrases = en
     const STALL_TIMEOUT_MS = 14000;
     const HARD_MAX_MS = 35000;
     const FLAVOR_INTERVAL_MS = 1500;
-    const CREEP_MAX = 0.95;
+    const CREEP_MAX = 0.985;
     const PRE_READY_MAX = 0.99;
     const INITIAL_CREEP_MS = 5500;
     const CREEP_MS = 6500;
-    const EXTEND_CREEP_MS = 8000;
+    const EXTEND_CREEP_MS = 10000;
     const animates = el => !!el && typeof el.animate === 'function';
     const ringOnCompositor = turns.every(animates);
     let finished = false;
@@ -350,7 +350,7 @@ const readyPhrases = en
     const easeOut = t => 1 - (1 - t) ** 3;
     const creepEase = t => 1 - (1 - t) ** 2.2;
     const smooth = t => t * t * (3 - 2 * t);
-    const creepCap = real => Math.min(CREEP_MAX, Math.max(real + 0.22, 0.28));
+    const creepCap = real => Math.min(CREEP_MAX, Math.max(real + 0.24, 0.30));
     let glide = {start: 0, duration: 1, eval: () => 0};
     const at = now => {
       const u = Math.min(1, Math.max(0, (now - glide.start) / glide.duration));
@@ -458,10 +458,10 @@ const readyPhrases = en
     const dismiss = (brisk = false) => {
       if (finished) return;
       finished = true;
-      cleanup();
       const animate = !motion.matches && animates(iris);
-      // measured while the dialog is still laid out
+      // Measure while dialog & html.hero-intro-open are still untouched so cleanup() never triggers a forced reflow.
       const box = animate && progress.getBoundingClientRect();
+      cleanup();
       intro.close();
       // the page can greet the visitor once the intro is out of the way
       const gone = () => {
@@ -491,10 +491,20 @@ const readyPhrases = en
         .finished.catch(() => {}).finally(() => { intro.classList.remove('is-leaving'); gone(); });
     };
     const fail = () => dismiss(true);
+    let lastProgressProp = '';
+    let lastPercentText = '';
     const show = () => {
       // The city draws from this; the ring follows the same curve on the compositor.
-      intro.style.setProperty('--progress', String(Math.round(shown * 1000) / 1000));
-      percent.textContent = `${String(Math.round(shown * 100)).padStart(2, '0')}%`;
+      const prop = String(Math.round(shown * 1000) / 1000);
+      if (prop !== lastProgressProp) {
+        lastProgressProp = prop;
+        intro.style.setProperty('--progress', prop);
+      }
+      const txt = `${String(Math.round(shown * 100)).padStart(2, '0')}%`;
+      if (txt !== lastPercentText) {
+        lastPercentText = txt;
+        percent.textContent = txt;
+      }
       if (motion.matches || !ringOnCompositor) place(shown);
     };
     const tick = (now) => {
@@ -516,7 +526,7 @@ const readyPhrases = en
       }
       if (now >= glide.start + glide.duration) {
         if (shown < CREEP_MAX - 1e-4) {
-          const nextCap = Math.min(CREEP_MAX, shown + (0.96 - shown) * 0.45);
+          const nextCap = Math.min(CREEP_MAX, shown + (PRE_READY_MAX - shown) * 0.45);
           startGlide(shown, nextCap, EXTEND_CREEP_MS, creepEase, now);
           frame = requestAnimationFrame(tick);
         }

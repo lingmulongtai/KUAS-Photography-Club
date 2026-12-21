@@ -34,6 +34,8 @@ import { decodeVxb, decompressGzipBrowser, type VxbBundleMeta } from './vxm-code
 
 export interface VoxelLandmarkBakeOptions {
   loadBinary?: (file: string, priority?: RequestPriority) => Promise<Uint8Array>;
+  /** Ignore a pre-baked `'voxel-landmarks-deferred-extra'` mesh in the bundle and voxelize `extraParts` live. */
+  skipBakedExtra?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -1312,20 +1314,10 @@ function voxelizeInputsChunked(
   return mergeRawVoxelMeshes(meshes);
 }
 
-/**
- * Convert legacy procedural `Part[]` arrays (Toji halls, Heian compound, Ryoan-ji, Imperial Palace,
- * Nijo Castle, Fushimi Inari, Byodoin, Togetsukyo, Katsura) into a crisp
- * Greedy-Meshed, AO-baked `RawVoxelMesh` with ZERO smooth/sloped surfaces left.
- */
-export function voxelizeParts(
+function collectPartsTriangleInputs(
   parts: readonly Part[],
-  voxelSize: number,
-  originOffsetOrOptions?: readonly [number, number, number] | VoxelizePartsOptions,
-): RawVoxelMesh {
-  const opts: VoxelizePartsOptions = Array.isArray(originOffsetOrOptions)
-    ? { originOffset: originOffsetOrOptions as readonly [number, number, number] }
-    : ((originOffsetOrOptions as VoxelizePartsOptions | undefined) ?? {});
-
+  opts: VoxelizePartsOptions,
+): VoxelTriangleInput[] {
   const offset = opts.originOffset ?? [0, 0, 0];
   const rotY = opts.rotY ?? 0;
   const hasRot = Math.abs(rotY) > 1e-6;
@@ -1367,6 +1359,155 @@ export function voxelizeParts(
       priority: classifyPartPriority(part),
     });
   }
+  return inputs;
+}
+
+/**
+ * Cooperatively time-sliced variant of `voxelizeParts` used only for unbaked fallback `extraParts`:
+ * yields between spatial chunk tiles so live fallback voxelization never blocks the main thread.
+ */
+async function voxelizePartsAsync(
+  parts: readonly Part[],
+  voxelSize: number,
+  opts: VoxelizePartsOptions = {},
+): Promise<RawVoxelMesh> {
+  const inputs = collectPartsTriangleInputs(parts, opts);
+  const maxDim = opts.maxDim ?? 256;
+  const chunkSpan = opts.chunkSpan ?? 0;
+  const hollow = opts.hollow ?? true;
+  const emitBottomAtZero = opts.emitBottomAtZero ?? false;
+
+  if (inputs.length === 0) {
+    return voxelizeInputsChunked(inputs, voxelSize, {
+      maxDim,
+      chunkSpan,
+      hollow,
+      emitBottomAtZero,
+      preferLater: true,
+    });
+  }
+
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const inp of inputs) {
+    const pos = inp.positions;
+    for (let i = 0; i < pos.length; i += 3) {
+      const x = pos[i], z = pos[i + 2];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+  }
+  const spanX = maxX - minX;
+  const spanZ = maxZ - minZ;
+  if (chunkSpan <= 0 || (spanX <= chunkSpan && spanZ <= chunkSpan)) {
+    return voxelizeInputsChunked(inputs, voxelSize, {
+      maxDim,
+      chunkSpan,
+      hollow,
+      emitBottomAtZero,
+      preferLater: true,
+    });
+  }
+
+  type SubBucket = { pos: number[]; col: number[]; emit: number[]; priority: number; alwaysLit: boolean };
+  const buckets = new Map<string, Map<string, SubBucket>>();
+  for (const inp of inputs) {
+    const pos = inp.positions;
+    const idx = inp.indices;
+    const col = inp.colors;
+    const em = inp.emits;
+    const dc = inp.defaultColor ?? [0.45, 0.45, 0.45];
+    const de = inp.defaultEmit ?? 0;
+    const pri = inp.priority ?? 0;
+    const alwaysLit = inp.alwaysLit ?? false;
+    const subKey = `${pri}:${alwaysLit ? 1 : 0}`;
+    const triCount = idx ? Math.floor(idx.length / 3) : Math.floor(pos.length / 9);
+
+    for (let t = 0; t < triCount; t++) {
+      const i0 = idx ? idx[t * 3] : t * 3;
+      const i1 = idx ? idx[t * 3 + 1] : t * 3 + 1;
+      const i2 = idx ? idx[t * 3 + 2] : t * 3 + 2;
+      const ax = pos[i0 * 3], ay = pos[i0 * 3 + 1], az = pos[i0 * 3 + 2];
+      const bx = pos[i1 * 3], by = pos[i1 * 3 + 1], bz = pos[i1 * 3 + 2];
+      const cxp = pos[i2 * 3], cyp = pos[i2 * 3 + 1], czp = pos[i2 * 3 + 2];
+      const mx = (ax + bx + cxp) / 3;
+      const mz = (az + bz + czp) / 3;
+      const key = `${Math.floor(mx / chunkSpan)},${Math.floor(mz / chunkSpan)}`;
+      let tile = buckets.get(key);
+      if (!tile) buckets.set(key, (tile = new Map()));
+      let b = tile.get(subKey);
+      if (!b) tile.set(subKey, (b = { pos: [], col: [], emit: [], priority: pri, alwaysLit }));
+      b.pos.push(ax, ay, az, bx, by, bz, cxp, cyp, czp);
+      if (col) {
+        b.col.push(
+          col[i0 * 3], col[i0 * 3 + 1], col[i0 * 3 + 2],
+          col[i1 * 3], col[i1 * 3 + 1], col[i1 * 3 + 2],
+          col[i2 * 3], col[i2 * 3 + 1], col[i2 * 3 + 2],
+        );
+      } else {
+        b.col.push(dc[0], dc[1], dc[2], dc[0], dc[1], dc[2], dc[0], dc[1], dc[2]);
+      }
+      if (em) {
+        b.emit.push(em[i0], em[i1], em[i2]);
+      } else {
+        b.emit.push(de, de, de);
+      }
+    }
+  }
+
+  const meshes: RawVoxelMesh[] = [];
+  const tiles = [...buckets.values()];
+  let sliceStart = performance.now();
+  for (let ti = 0; ti < tiles.length; ti++) {
+    const tile = tiles[ti];
+    const subInputs: VoxelTriangleInput[] = [];
+    for (const b of tile.values()) {
+      subInputs.push({
+        positions: new Float32Array(b.pos),
+        colors: new Float32Array(b.col),
+        emits: new Float32Array(b.emit),
+        priority: b.priority,
+        alwaysLit: b.alwaysLit,
+      });
+    }
+    const { grid, palette, origin, voxelSize: actualSize } = voxelizeTriangles(subInputs, {
+      voxelSize,
+      maxDim,
+      hollow,
+      preferLater: true,
+    });
+    const m = meshVoxelGrid(grid, palette, {
+      voxelSize: actualSize,
+      origin,
+      emitBottomAtZero,
+      greedy: true,
+    });
+    if (m.quadCount > 0) meshes.push(m);
+    const elapsed = performance.now() - sliceStart;
+    if (ti + 1 < tiles.length && elapsed >= 8) {
+      await yieldFrameWork(elapsed);
+      sliceStart = performance.now();
+    }
+  }
+  return mergeRawVoxelMeshes(meshes);
+}
+
+/**
+ * Convert legacy procedural `Part[]` arrays (Toji halls, Heian compound, Ryoan-ji, Imperial Palace,
+ * Nijo Castle, Fushimi Inari, Byodoin, Togetsukyo, Katsura) into a crisp
+ * Greedy-Meshed, AO-baked `RawVoxelMesh` with ZERO smooth/sloped surfaces left.
+ */
+export function voxelizeParts(
+  parts: readonly Part[],
+  voxelSize: number,
+  originOffsetOrOptions?: readonly [number, number, number] | VoxelizePartsOptions,
+): RawVoxelMesh {
+  const opts: VoxelizePartsOptions = Array.isArray(originOffsetOrOptions)
+    ? { originOffset: originOffsetOrOptions as readonly [number, number, number] }
+    : ((originOffsetOrOptions as VoxelizePartsOptions | undefined) ?? {});
+
+  const inputs = collectPartsTriangleInputs(parts, opts);
 
   return voxelizeInputsChunked(inputs, voxelSize, {
     maxDim: opts.maxDim,
@@ -2559,16 +2700,21 @@ export async function buildVoxelDeferredLandmarksAsync(
 
       const mesh = new THREE.Group();
       mesh.name = 'voxel-landmarks-deferred';
+      let hasBakedExtra = false;
       for (const entry of bundle.meshes) {
         if (entry.raw.quadCount === 0) continue;
+        if (entry.name === 'voxel-landmarks-deferred-extra') {
+          if (options?.skipBakedExtra) continue;
+          hasBakedExtra = true;
+        }
         const geo = voxelMeshToGeometry(entry.raw);
         const child = new THREE.Mesh(geo, fadeMat);
         child.name = entry.name;
         child.userData.voxelCount = entry.raw.voxelCount;
         mesh.add(child);
       }
-      if (extraParts.length > 0) {
-        const extraRaw = voxelizeParts(extraParts, 0.65, { maxDim: 256, chunkSpan: 100 });
+      if (extraParts.length > 0 && !hasBakedExtra) {
+        const extraRaw = await voxelizePartsAsync(extraParts, 0.65, { maxDim: 256, chunkSpan: 100 });
         if (extraRaw.quadCount > 0) {
           const extraGeo = voxelMeshToGeometry(extraRaw);
           const extraMesh = new THREE.Mesh(extraGeo, fadeMat);
@@ -2593,7 +2739,7 @@ export async function buildVoxelDeferredLandmarksAsync(
   const nijoEntries = Object.entries(nijoCastle());
   const imperialEntries = Object.entries(imperialPalace());
 
-  const tasks: Array<() => void> = [
+  const tasks: Array<() => void | Promise<void>> = [
     ...nijoEntries.map(([name, l]) => () => {
       const y = hf.height(l.x, l.z);
       positions[name] = new THREE.Vector3(l.x, y, l.z);
@@ -2679,9 +2825,9 @@ export async function buildVoxelDeferredLandmarksAsync(
         deferredLights.push({ x: l.x, y: y + 7, z: l.z + 8, radius: 38, color: [1.35, 0.72, 0.28], r0: 4.5 });
       }
     }),
-    () => {
+    async () => {
       if (extraParts.length > 0) {
-        const raw = voxelizeParts(extraParts, 0.65, { maxDim: 256, chunkSpan: 100 });
+        const raw = await voxelizePartsAsync(extraParts, 0.65, { maxDim: 256, chunkSpan: 100 });
         if (raw.quadCount > 0) rawMeshes.push(raw);
       }
     },
@@ -2689,7 +2835,7 @@ export async function buildVoxelDeferredLandmarksAsync(
 
   let sliceStart = performance.now();
   for (let i = 0; i < tasks.length; i++) {
-    tasks[i]();
+    await tasks[i]();
     const elapsed = performance.now() - sliceStart;
     if (i + 1 < tasks.length && elapsed >= 10) {
       await yieldFrameWork(elapsed);

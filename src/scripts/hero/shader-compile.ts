@@ -14,9 +14,11 @@ export const LIVE_COMPILE_SAFETY_MS = 60000;
 /** Budgets for time-sliced shader compilation on devices without KHR_parallel_shader_compile. */
 export const WARMUP_BUDGETS = {
   /** Max wall time per task slice behind the loading screen before yielding to paint/network. */
-  startupSliceMs: 28,
+  startupSliceMs: 16,
   /** Max unique programs linked in one startup slice even when driver cache hits are fast. */
-  startupMaxPerSlice: 4,
+  startupMaxPerSlice: 3,
+  /** Max wall time between animation-frame yields during startup warmup so the loading UI paints smoothly. */
+  startupPaintIntervalMs: 64,
   /** If a live-scene single-program link exceeds this, yield an extra frame before the next one. */
   liveCooldownMs: 28,
 } as const;
@@ -56,6 +58,7 @@ export interface SlicedWarmupOptions {
   now?: () => number;
   startupSliceMs?: number;
   startupMaxPerSlice?: number;
+  startupPaintIntervalMs?: number;
   liveCooldownMs?: number;
   /** Force the offscreen 1x1 render path even on mock renderers (for unit tests). */
   forceRender?: boolean;
@@ -66,6 +69,8 @@ export interface SlicedWarmupEnqueueOptions {
   targetScene: THREE.Scene;
   target: SlicedWarmupTarget;
   priority?: WarmupPriority;
+  /** Optional progress callback invoked after each finalized program in this enqueue batch. */
+  onProgress?: (done: number, total: number) => void;
 }
 
 function classifyRenderable(object: THREE.Object3D): WarmupEntry['kind'] | null {
@@ -273,6 +278,7 @@ export function createSlicedShaderWarmup(
   const now = options.now ?? (() => performance.now());
   const startupSliceMs = options.startupSliceMs ?? WARMUP_BUDGETS.startupSliceMs;
   const startupMaxPerSlice = options.startupMaxPerSlice ?? WARMUP_BUDGETS.startupMaxPerSlice;
+  const startupPaintIntervalMs = options.startupPaintIntervalMs ?? WARMUP_BUDGETS.startupPaintIntervalMs;
   const liveCooldownMs = options.liveCooldownMs ?? WARMUP_BUDGETS.liveCooldownMs;
 
   let finalized = new WeakMap<THREE.Material, Set<string>>();
@@ -289,11 +295,14 @@ export function createSlicedShaderWarmup(
   interface QueuedJob {
     entries: WarmupEntry[];
     index: number;
+    done: number;
+    total: number;
     camera: THREE.Camera;
     targetScene: THREE.Scene;
     target: SlicedWarmupTarget;
     priority: number;
     order: number;
+    onProgress?: (done: number, total: number) => void;
     resolve: () => void;
   }
 
@@ -432,6 +441,7 @@ export function createSlicedShaderWarmup(
     running = true;
     try {
       let cooldownFrames = 0;
+      let lastStartupPaintAt = now();
       while (queue.length) {
         if (isContextLost()) {
           while (queue.length) queue.shift()!.resolve();
@@ -445,7 +455,11 @@ export function createSlicedShaderWarmup(
             await yieldLiveFrame();
           }
           cooldownFrames = 0;
+          lastStartupPaintAt = now();
           if (checkLive()) await yieldAfterFrame();
+        } else if (now() - lastStartupPaintAt >= startupPaintIntervalMs && yieldLiveFrame) {
+          await yieldLiveFrame();
+          lastStartupPaintAt = now();
         } else {
           await yieldStartup();
         }
@@ -464,10 +478,16 @@ export function createSlicedShaderWarmup(
           while (job.index < job.entries.length) {
             const entry = job.entries[job.index++];
             const cacheKey = `${job.target.tag}:${entry.variantKey}`;
-            if (isAlreadyFinalized(entry.material, cacheKey)) continue;
+            if (isAlreadyFinalized(entry.material, cacheKey)) {
+              job.done++;
+              job.onProgress?.(job.done, job.total);
+              continue;
+            }
             const t0 = now();
             forceLinkEntry(entry, job.camera, job.targetScene, job.target);
             markFinalized(entry.material, cacheKey);
+            job.done++;
+            job.onProgress?.(job.done, job.total);
             const elapsed = now() - t0;
             processed++;
             if (checkLive()) {
@@ -509,11 +529,14 @@ export function createSlicedShaderWarmup(
         queue.push({
           entries,
           index: 0,
+          done: 0,
+          total: entries.length,
           camera: opts.camera,
           targetScene: opts.targetScene,
           target: opts.target,
           priority: PRIORITY_RANK[opts.priority ?? 'normal'],
           order: nextOrder++,
+          onProgress: opts.onProgress,
           resolve,
         });
         void drain();
