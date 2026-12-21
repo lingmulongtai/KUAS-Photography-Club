@@ -1,9 +1,60 @@
 import * as THREE from 'three';
 import { CLOUD_SHADOW_GLSL, ENV_GLSL, type Env } from './env';
 import { toLocal } from './geo';
-import { AIRPORT_RUNWAYS, ATC_TOWERS, HELIPADS } from './airports-data';
+import {
+  AIRPORT_RUNWAYS,
+  AIRPORTS_CATALOG,
+  ATC_TOWERS,
+  HELIPADS,
+  isKansaiAirport,
+  metricScaleAtLat,
+  type AirportId,
+  type AirportMeta,
+  type AtcTowerSpec,
+  type RunwaySpec,
+} from './airports-data';
 import { yieldFrameWork } from './task-yield';
-export { AIRPORT_RUNWAYS, ATC_TOWERS, HELIPADS, inAirportBuildingMask, type AtcTowerSpec, type RunwaySpec, type HelipadSpec } from './airports-data';
+export {
+  AIRPORT_RUNWAYS,
+  AIRPORTS_CATALOG,
+  ATC_TOWERS,
+  HELIPADS,
+  inAirportBuildingMask,
+  inAirportClearing,
+  type AirportId,
+  type AirportMeta,
+  type AtcTowerSpec,
+  type RunwaySpec,
+  type HelipadSpec,
+} from './airports-data';
+
+export type SceneEnv = Env;
+
+export interface RenderOriginLike {
+  ox: number;
+  oz: number;
+  sx: number;
+  sy: number;
+}
+
+export interface NationwideAirportsController {
+  readonly runwayGroup: THREE.Group;
+  readonly towerGroup: THREE.Group;
+  update(
+    camWx: number,
+    camWz: number,
+    origin: RenderOriginLike,
+    groundAt: (x: number, z: number) => number,
+    tSec: number,
+  ): void;
+  ensureAirport(
+    airportId: AirportId,
+    origin: RenderOriginLike,
+    groundAt: (x: number, z: number) => number,
+  ): void;
+  getMountedIds(): AirportId[];
+  dispose(): void;
+}
 
 type RGB = [number, number, number];
 type GroundFn = (x: number, z: number) => number;
@@ -710,6 +761,7 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
   // 4. Surveyed ATC Control Towers (KIX 86 m, Itami 50 m, Kobe 46 m)
   // =========================================================================
   for (const tower of ATC_TOWERS) {
+    if (!isKansaiAirport(tower.id)) continue;
     pushWorldControlTower(b, tower.lat, tower.lon, tower.height, ground, tower.id === 'itami' ? 0 : 0.5);
   }
 
@@ -724,7 +776,76 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
   const group = new THREE.Group();
   group.name = 'kansai-airports';
 
-  const mat = new THREE.ShaderMaterial({
+  const mat = createAirportSolidMaterial(env);
+  // Partition KIX, Itami, Kobe, and Kyoto helipads into separate frustum-culled meshes sharing
+  // one material so off-screen airports (30-60 km away) are skipped cleanly.
+  const CLUSTER = 12000;
+  type Bucket = { pos: number[]; nrm: number[]; col: number[]; emit: number[]; glass: number[]; surf: number[] };
+  const buckets = new Map<string, Bucket>();
+  const triCount = Math.floor(b.pos.length / 9);
+  for (let t = 0; t < triCount; t++) {
+    const o9 = t * 9, o3 = t * 3;
+    const cx = (b.pos[o9] + b.pos[o9 + 3] + b.pos[o9 + 6]) / 3;
+    const cz = (b.pos[o9 + 2] + b.pos[o9 + 5] + b.pos[o9 + 8]) / 3;
+    const key = `${Math.floor(cx / CLUSTER)},${Math.floor(cz / CLUSTER)}`;
+    let dst = buckets.get(key);
+    if (!dst) buckets.set(key, (dst = { pos: [], nrm: [], col: [], emit: [], glass: [], surf: [] }));
+    for (let k = 0; k < 9; k++) {
+      dst.pos.push(b.pos[o9 + k]);
+      dst.nrm.push(b.nrm[o9 + k]);
+      dst.col.push(b.col[o9 + k]);
+    }
+    for (let k = 0; k < 3; k++) {
+      dst.emit.push(b.emit[o3 + k]);
+      dst.glass.push(b.glass[o3 + k]);
+      dst.surf.push(b.surf[o3 + k]);
+    }
+  }
+  for (const [key, dst] of buckets) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(dst.pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(dst.nrm, 3));
+    geo.setAttribute('aColor', new THREE.Float32BufferAttribute(dst.col, 3));
+    geo.setAttribute('aEmit', new THREE.Float32BufferAttribute(dst.emit, 1));
+    geo.setAttribute('aGlass', new THREE.Float32BufferAttribute(dst.glass, 1));
+    geo.setAttribute('aSurf', new THREE.Float32BufferAttribute(dst.surf, 1));
+    geo.computeBoundingSphere();
+    const solidMesh = new THREE.Mesh(geo, mat);
+    solidMesh.name = `kansai-airports-structures-${key}`;
+    group.add(solidMesh);
+  }
+
+  // Smooth additive radial apron floodlight pools illuminating KIX, Itami and Kobe concrete gates at night
+  if (b.glowPos.length) {
+    const glowGeo = new THREE.BufferGeometry();
+    glowGeo.setAttribute('position', new THREE.Float32BufferAttribute(b.glowPos, 3));
+    glowGeo.setAttribute('aUv', new THREE.Float32BufferAttribute(b.glowUv, 2));
+    glowGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(b.glowCol, 3));
+    glowGeo.computeBoundingSphere();
+    const glowMat = createAirportApronGlowMaterial(env);
+    const glowMesh = new THREE.Mesh(glowGeo, glowMat);
+    glowMesh.name = 'kansai-airports-apron-glow';
+    group.add(glowMesh);
+  }
+
+  // Crisp, vivid jewel-colored additive airfield lighting points (runway edge/centerline/TDZ, PAPI, ALSF-II, taxiways, wig-wags, floodlights)
+  const lightGeo = new THREE.BufferGeometry();
+  lightGeo.setAttribute('position', new THREE.Float32BufferAttribute(b.lightPos, 3));
+  lightGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(b.lightCol, 3));
+  lightGeo.setAttribute('aSize', new THREE.Float32BufferAttribute(b.lightSize, 1));
+  lightGeo.setAttribute('aPhase', new THREE.Float32BufferAttribute(b.lightPhase, 1));
+  lightGeo.computeBoundingSphere();
+
+  const lightMat = createAirfieldLightsMaterial(env);
+  const lights = new THREE.Points(lightGeo, lightMat);
+  lights.name = 'kansai-airports-lights';
+  group.add(lights);
+
+  return group;
+}
+
+function createAirportSolidMaterial(env: Env): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
     uniforms: env,
     polygonOffset: true,
     polygonOffsetFactor: -1,
@@ -817,104 +938,52 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
       }
     `,
   });
-  // Partition KIX, Itami, Kobe, and Kyoto helipads into separate frustum-culled meshes sharing
-  // one material so off-screen airports (30-60 km away) are skipped cleanly.
-  const CLUSTER = 12000;
-  type Bucket = { pos: number[]; nrm: number[]; col: number[]; emit: number[]; glass: number[]; surf: number[] };
-  const buckets = new Map<string, Bucket>();
-  const triCount = Math.floor(b.pos.length / 9);
-  for (let t = 0; t < triCount; t++) {
-    const o9 = t * 9, o3 = t * 3;
-    const cx = (b.pos[o9] + b.pos[o9 + 3] + b.pos[o9 + 6]) / 3;
-    const cz = (b.pos[o9 + 2] + b.pos[o9 + 5] + b.pos[o9 + 8]) / 3;
-    const key = `${Math.floor(cx / CLUSTER)},${Math.floor(cz / CLUSTER)}`;
-    let dst = buckets.get(key);
-    if (!dst) buckets.set(key, (dst = { pos: [], nrm: [], col: [], emit: [], glass: [], surf: [] }));
-    for (let k = 0; k < 9; k++) {
-      dst.pos.push(b.pos[o9 + k]);
-      dst.nrm.push(b.nrm[o9 + k]);
-      dst.col.push(b.col[o9 + k]);
-    }
-    for (let k = 0; k < 3; k++) {
-      dst.emit.push(b.emit[o3 + k]);
-      dst.glass.push(b.glass[o3 + k]);
-      dst.surf.push(b.surf[o3 + k]);
-    }
-  }
-  for (const [key, dst] of buckets) {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(dst.pos, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(dst.nrm, 3));
-    geo.setAttribute('aColor', new THREE.Float32BufferAttribute(dst.col, 3));
-    geo.setAttribute('aEmit', new THREE.Float32BufferAttribute(dst.emit, 1));
-    geo.setAttribute('aGlass', new THREE.Float32BufferAttribute(dst.glass, 1));
-    geo.setAttribute('aSurf', new THREE.Float32BufferAttribute(dst.surf, 1));
-    geo.computeBoundingSphere();
-    const solidMesh = new THREE.Mesh(geo, mat);
-    solidMesh.name = `kansai-airports-structures-${key}`;
-    group.add(solidMesh);
-  }
+}
 
-  // Smooth additive radial apron floodlight pools illuminating KIX, Itami and Kobe concrete gates at night
-  if (b.glowPos.length) {
-    const glowGeo = new THREE.BufferGeometry();
-    glowGeo.setAttribute('position', new THREE.Float32BufferAttribute(b.glowPos, 3));
-    glowGeo.setAttribute('aUv', new THREE.Float32BufferAttribute(b.glowUv, 2));
-    glowGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(b.glowCol, 3));
-    glowGeo.computeBoundingSphere();
-    const glowMat = new THREE.ShaderMaterial({
-      uniforms: env,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -4,
-      vertexShader: /* glsl */ `
-        attribute vec2 aUv;
-        attribute vec3 aColor;
-        varying vec2 vUv;
-        varying vec3 vColor;
-        varying vec3 vWorld;
-        void main(){
-          vec4 wp = modelMatrix * vec4(position, 1.);
-          vWorld = wp.xyz;
-          vUv = aUv;
-          vColor = aColor;
-          gl_Position = projectionMatrix * viewMatrix * wp;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        ${ENV_GLSL}
-        varying vec2 vUv;
-        varying vec3 vColor;
-        varying vec3 vWorld;
-        void main(){
-          float r2 = dot(vUv, vUv);
-          if (r2 > 1.) discard;
-          float falloff = exp(-r2 * 3.4) * (1. - smoothstep(.62, 1., r2));
-          float night = smoothstep(.04, .42, uCity);
-          float dist = length(vWorld - cameraPosition);
-          float distFade = 1. - smoothstep(4500., 12500., dist);
-          vec3 col = vColor * falloff * night * distFade * .20;
-          gl_FragColor = vec4(col, 1.);
-        }
-      `,
-    });
-    const glowMesh = new THREE.Mesh(glowGeo, glowMat);
-    glowMesh.name = 'kansai-airports-apron-glow';
-    group.add(glowMesh);
-  }
+function createAirportApronGlowMaterial(env: Env): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: env,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -4,
+    vertexShader: /* glsl */ `
+      attribute vec2 aUv;
+      attribute vec3 aColor;
+      varying vec2 vUv;
+      varying vec3 vColor;
+      varying vec3 vWorld;
+      void main(){
+        vec4 wp = modelMatrix * vec4(position, 1.);
+        vWorld = wp.xyz;
+        vUv = aUv;
+        vColor = aColor;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      ${ENV_GLSL}
+      varying vec2 vUv;
+      varying vec3 vColor;
+      varying vec3 vWorld;
+      void main(){
+        float r2 = dot(vUv, vUv);
+        if (r2 > 1.) discard;
+        float falloff = exp(-r2 * 3.4) * (1. - smoothstep(.62, 1., r2));
+        float night = smoothstep(.04, .42, uCity);
+        float dist = length(vWorld - cameraPosition);
+        float distFade = 1. - smoothstep(4500., 12500., dist);
+        vec3 col = vColor * falloff * night * distFade * .20;
+        gl_FragColor = vec4(col, 1.);
+      }
+    `,
+  });
+}
 
-  // Crisp, vivid jewel-colored additive airfield lighting points (runway edge/centerline/TDZ, PAPI, ALSF-II, taxiways, wig-wags, floodlights)
-  const lightGeo = new THREE.BufferGeometry();
-  lightGeo.setAttribute('position', new THREE.Float32BufferAttribute(b.lightPos, 3));
-  lightGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(b.lightCol, 3));
-  lightGeo.setAttribute('aSize', new THREE.Float32BufferAttribute(b.lightSize, 1));
-  lightGeo.setAttribute('aPhase', new THREE.Float32BufferAttribute(b.lightPhase, 1));
-  lightGeo.computeBoundingSphere();
-
-  const lightMat = new THREE.ShaderMaterial({
+function createAirfieldLightsMaterial(env: Env): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
     uniforms: env,
     transparent: true,
     depthWrite: false,
@@ -1003,11 +1072,6 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
       }
     `,
   });
-  const lights = new THREE.Points(lightGeo, lightMat);
-  lights.name = 'kansai-airports-lights';
-  group.add(lights);
-
-  return group;
 }
 
 export function buildKansaiAirports(env: Env, ground: GroundFn): THREE.Group {
@@ -1026,4 +1090,434 @@ export async function buildKansaiAirportsAsync(env: Env, ground: GroundFn): Prom
     if (step.done) return step.value;
     await yieldFrameWork(performance.now() - start);
   }
+}
+
+const NATIONWIDE_AIRPORT_MOUNT_M = 48_000;
+const NATIONWIDE_AIRPORT_UNMOUNT_M = 66_000;
+const NATIONWIDE_AIRPORT_REDRAPE_EPS_M = 0.75;
+const NATIONWIDE_AIRPORT_REDRAPE_MIN_INTERVAL_S = 0.5;
+
+interface NationwideAirportDescriptor {
+  id: AirportId;
+  meta: AirportMeta;
+  cx: number;
+  cz: number;
+  sx: number;
+  sy: number;
+  runways: readonly RunwaySpec[];
+  tower: AtcTowerSpec | null;
+  tx: number;
+  tz: number;
+}
+
+interface MountedNationwideAirport {
+  desc: NationwideAirportDescriptor;
+  runwayNode: THREE.Group;
+  towerNode: THREE.Group;
+  beaconNode: THREE.Group | null;
+  geometries: THREE.BufferGeometry[];
+  materials: THREE.Material[];
+  bakedGroundY: number;
+  lastRedrapeSec: number;
+}
+
+function pushOffshoreApronDeck(
+  b: MeshBuilder,
+  f: LocalFrame,
+  lenM: number,
+  widthM: number,
+  acrossOffset: number,
+  deckY = -0.04,
+) {
+  const concreteDeck: RGB = [0.42, 0.44, 0.46];
+  const seawallSide: RGB = [0.34, 0.36, 0.38];
+  pushBox(b, f, 0, acrossOffset, deckY - 3.6, lenM, widthM, 3.6, seawallSide, {
+    topRgb: concreteDeck,
+    surf: SURF.seawall,
+    topSurf: SURF.concrete,
+    skipBottom: true,
+  });
+}
+
+function buildAirportGeometriesFromBuilder(
+  b: MeshBuilder,
+  namePrefix: string,
+  env: Env,
+  targetGroup: THREE.Group,
+  geometries: THREE.BufferGeometry[],
+  materials: THREE.Material[],
+) {
+  if (b.pos.length) {
+    const solidGeo = new THREE.BufferGeometry();
+    solidGeo.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
+    solidGeo.setAttribute('normal', new THREE.Float32BufferAttribute(b.nrm, 3));
+    solidGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(b.col, 3));
+    solidGeo.setAttribute('aEmit', new THREE.Float32BufferAttribute(b.emit, 1));
+    solidGeo.setAttribute('aGlass', new THREE.Float32BufferAttribute(b.glass, 1));
+    solidGeo.setAttribute('aSurf', new THREE.Float32BufferAttribute(b.surf, 1));
+    solidGeo.computeBoundingSphere();
+    const solidMat = createAirportSolidMaterial(env);
+    const solidMesh = new THREE.Mesh(solidGeo, solidMat);
+    solidMesh.name = `${namePrefix}-solid`;
+    targetGroup.add(solidMesh);
+    geometries.push(solidGeo);
+    materials.push(solidMat);
+  }
+  if (b.glowPos.length) {
+    const glowGeo = new THREE.BufferGeometry();
+    glowGeo.setAttribute('position', new THREE.Float32BufferAttribute(b.glowPos, 3));
+    glowGeo.setAttribute('aUv', new THREE.Float32BufferAttribute(b.glowUv, 2));
+    glowGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(b.glowCol, 3));
+    glowGeo.computeBoundingSphere();
+    const glowMat = createAirportApronGlowMaterial(env);
+    const glowMesh = new THREE.Mesh(glowGeo, glowMat);
+    glowMesh.name = `${namePrefix}-glow`;
+    targetGroup.add(glowMesh);
+    geometries.push(glowGeo);
+    materials.push(glowMat);
+  }
+  if (b.lightPos.length) {
+    const lightGeo = new THREE.BufferGeometry();
+    lightGeo.setAttribute('position', new THREE.Float32BufferAttribute(b.lightPos, 3));
+    lightGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(b.lightCol, 3));
+    lightGeo.setAttribute('aSize', new THREE.Float32BufferAttribute(b.lightSize, 1));
+    lightGeo.setAttribute('aPhase', new THREE.Float32BufferAttribute(b.lightPhase, 1));
+    lightGeo.computeBoundingSphere();
+    const lightMat = createAirfieldLightsMaterial(env);
+    const lights = new THREE.Points(lightGeo, lightMat);
+    lights.name = `${namePrefix}-lights`;
+    targetGroup.add(lights);
+    geometries.push(lightGeo);
+    materials.push(lightMat);
+  }
+}
+
+function buildRotatingAerodromeBeacon(
+  towerHeight: number,
+  geometries: THREE.BufferGeometry[],
+  materials: THREE.Material[],
+): THREE.Group {
+  const rig = new THREE.Group();
+  rig.name = 'aerodrome-beacon';
+  rig.position.set(7, towerHeight - 0.3, 0);
+
+  const housingGeo = new THREE.BoxGeometry(1.1, 0.9, 1.8);
+  const housingMat = new THREE.MeshBasicMaterial({ color: 0x2b3036 });
+  const housing = new THREE.Mesh(housingGeo, housingMat);
+  rig.add(housing);
+
+  const greenGeo = new THREE.BoxGeometry(0.85, 0.72, 0.32);
+  const greenMat = new THREE.MeshBasicMaterial({ color: 0x28ff78 });
+  const greenLens = new THREE.Mesh(greenGeo, greenMat);
+  greenLens.position.set(0, 0, 0.98);
+  rig.add(greenLens);
+
+  const whiteGeo = new THREE.BoxGeometry(0.85, 0.72, 0.32);
+  const whiteMat = new THREE.MeshBasicMaterial({ color: 0xfff8e6 });
+  const whiteLens = new THREE.Mesh(whiteGeo, whiteMat);
+  whiteLens.position.set(0, 0, -0.98);
+  rig.add(whiteLens);
+
+  geometries.push(housingGeo, greenGeo, whiteGeo);
+  materials.push(housingMat, greenMat, whiteMat);
+  return rig;
+}
+
+function resolveTaxiwaySide(
+  rwy: RunwaySpec,
+  midX: number,
+  midZ: number,
+  rSx: number,
+  rSy: number,
+  rxM: number,
+  rzM: number,
+  tx: number,
+  tz: number,
+): 1 | -1 {
+  if (rwy.id === 'cts-01L') return -1;
+  if (rwy.id === 'cts-01R') return 1;
+  if (rwy.id === 'fuk-16') return 1;
+  if (rwy.id === 'oka-36L') return 1;
+  const acrossTower = (tx - midX) * rSx * rxM + (tz - midZ) * rSy * rzM;
+  return acrossTower >= 0 ? 1 : -1;
+}
+
+/**
+ * Lazy per-airport floating-origin streaming controller for the 8 major Japanese airports outside Kansai
+ * (Haneda, Narita, New Chitose, Sendai, Centrair, Hiroshima, Fukuoka, Naha).
+ *
+ * - `runwayGroup` mounts inside `nationwideMetricGroup` (airport-local vertices positioned at `(cx - ox, 0, cz - oz)`).
+ * - `towerGroup` mounts inside `trueMetricGroup` (sculpted glazed ATC towers & rotating beacons in true metres
+ *   at `((tx - ox) * sx, groundY, (tz - oz) * sy)`).
+ * - Streams in within 48 km and disposes all geometries/materials cleanly beyond 66 km.
+ */
+export function createNationwideAirports(env: SceneEnv): NationwideAirportsController {
+  const runwayGroup = new THREE.Group();
+  runwayGroup.name = 'nationwide-airports-runways';
+
+  const towerGroup = new THREE.Group();
+  towerGroup.name = 'nationwide-airports-towers';
+
+  const descriptors: NationwideAirportDescriptor[] = AIRPORTS_CATALOG.filter(
+    (meta) => !isKansaiAirport(meta.id),
+  ).map((meta) => {
+    const center = toLocal(meta.lat, meta.lon);
+    const { sx, sy } = metricScaleAtLat(meta.lat);
+    const tower = ATC_TOWERS.find((t) => t.id === meta.id) ?? null;
+    const towerPos = tower ? toLocal(tower.lat, tower.lon) : center;
+    return {
+      id: meta.id,
+      meta,
+      cx: center.x,
+      cz: center.z,
+      sx,
+      sy,
+      runways: AIRPORT_RUNWAYS.filter((r) => r.airportId === meta.id),
+      tower,
+      tx: towerPos.x,
+      tz: towerPos.z,
+    };
+  });
+
+  const descriptorById = new Map<AirportId, NationwideAirportDescriptor>();
+  for (const d of descriptors) descriptorById.set(d.id, d);
+
+  const mounted = new Map<AirportId, MountedNationwideAirport>();
+
+  const syncOrigin = (
+    entry: MountedNationwideAirport,
+    origin: RenderOriginLike,
+    groundAt: GroundFn,
+  ) => {
+    const { desc } = entry;
+    entry.runwayNode.position.set(desc.cx - origin.ox, 0, desc.cz - origin.oz);
+    const towerGroundY = Math.max(desc.meta.offshore ? 0.5 : 0, groundAt(desc.tx, desc.tz));
+    entry.towerNode.position.set(
+      (desc.tx - origin.ox) * origin.sx,
+      towerGroundY,
+      (desc.tz - origin.oz) * origin.sy,
+    );
+  };
+
+  const sampleLiveGroundY = (desc: NationwideAirportDescriptor, groundAt: GroundFn): number => {
+    const raw = groundAt(desc.cx, desc.cz);
+    if (!Number.isFinite(raw)) return NaN;
+    const minGround = desc.meta.offshore ? 0.5 : 0;
+    return Math.max(minGround, raw);
+  };
+
+  const mountAirport = (
+    desc: NationwideAirportDescriptor,
+    origin: RenderOriginLike,
+    groundAt: GroundFn,
+    lastRedrapeSec = -Infinity,
+  ): MountedNationwideAirport => {
+    const existing = mounted.get(desc.id);
+    if (existing) return existing;
+
+    const liveCenterY = sampleLiveGroundY(desc, groundAt);
+    const bakedGroundY = Number.isFinite(liveCenterY)
+      ? liveCenterY
+      : desc.meta.offshore
+        ? 0.5
+        : 0;
+
+    const geometries: THREE.BufferGeometry[] = [];
+    const materials: THREE.Material[] = [];
+
+    // 1. Airport-local runways, offshore decks, taxiways, PAPI, ALSF-II, apron floodlights
+    const runwayNode = new THREE.Group();
+    runwayNode.name = `nationwide-airport-runways-${desc.id}`;
+    const rb = createBuilder();
+
+    const warmLamp: RGB = [1.0, 0.85, 0.50];
+    const coolLamp: RGB = [0.86, 0.94, 1.0];
+
+    for (const rwy of desc.runways) {
+      const a = toLocal(rwy.start[0], rwy.start[1]);
+      const b = toLocal(rwy.end[0], rwy.end[1]);
+      const midX = (a.x + b.x) * 0.5;
+      const midZ = (a.z + b.z) * 0.5;
+      const midLat = (rwy.start[0] + rwy.end[0]) * 0.5;
+      const { sx: rSx, sy: rSy } = metricScaleAtLat(midLat);
+      const dxM = (b.x - a.x) * rSx;
+      const dzM = (b.z - a.z) * rSy;
+      const lenM = Math.hypot(dxM, dzM) || 1;
+      const uxM = dxM / lenM;
+      const uzM = dzM / lenM;
+      const rxM = -uzM;
+      const rzM = uxM;
+
+      const isOffshore = Boolean(rwy.offshore || desc.meta.offshore);
+      const minGround = isOffshore ? 0.5 : 0;
+      const rwyDrape = (lx: number, lz: number) =>
+        Math.max(minGround, groundAt(desc.cx + lx, desc.cz + lz));
+
+      // Pre-compensate frame basis by (1 / rSx, 1 / rSy) so nationwideMetricGroup's scale(sx, 1, sy)
+      // renders exact true-metre widths, markings, PAPI spacings, and right angles at every latitude.
+      const frame: LocalFrame = {
+        cx: midX - desc.cx,
+        cy: rwy.deckOffset,
+        cz: midZ - desc.cz,
+        ux: uxM / rSx,
+        uz: uzM / rSy,
+        rx: rxM / rSx,
+        rz: rzM / rSy,
+        drape: rwyDrape,
+      };
+
+      const taxiSide = resolveTaxiwaySide(rwy, midX, midZ, rSx, rSy, rxM, rzM, desc.tx, desc.tz);
+
+      if (rwy.id === 'hnd-05') {
+        pushOffshoreApronDeck(rb, frame, lenM + 220, 220, taxiSide * 55);
+      } else if (rwy.id === 'ngo-36') {
+        pushOffshoreApronDeck(rb, frame, lenM + 320, 380, taxiSide * 120);
+      } else if (rwy.id === 'oka-36L') {
+        pushOffshoreApronDeck(rb, frame, lenM + 260, 260, taxiSide * 65);
+      }
+
+      const approachLen = lenM >= 2400 ? 540 : 280;
+      const overWater = isOffshore || rwy.id === 'hnd-34R';
+      pushRunway(rb, frame, lenM, rwy.width, 0, { approachLen, overWater });
+
+      if (rwy.id !== 'sdj-12') {
+        const taxiAcross = taxiSide * (rwy.width >= 55 ? 160 : 145);
+        const connectors = [-0.42, -0.22, 0, 0.22, 0.42].map((f) => Math.round(lenM * f));
+        pushTaxiway(rb, frame, lenM + 100, taxiAcross, 0, connectors, 0, isOffshore, true);
+
+        if (rwy.id === desc.meta.defaultApproachRunwayId || rwy.id === 'hnd-34R' || rwy.id === 'nrt-34R') {
+          const apronAcross = taxiSide * 290;
+          const span = Math.min(lenM * 0.48, 1300);
+          const mastStep = 220;
+          for (let s = -span * 0.5; s <= span * 0.5; s += mastStep) {
+            const col = Math.abs(s) < 250 ? coolLamp : warmLamp;
+            pushApronFloodlight(rb, frame, s, apronAcross, 23, col, 115);
+          }
+          pushApronGlow(rb, frame, 0, apronAcross, span + 260, 260, [0.36, 0.31, 0.22], 0.62);
+        }
+      }
+    }
+
+    buildAirportGeometriesFromBuilder(
+      rb,
+      `nationwide-airport-runways-${desc.id}`,
+      env,
+      runwayNode,
+      geometries,
+      materials,
+    );
+
+    // 2. Sculpted glazed ATC control tower + rotating green/white aerodrome beacon in true metres
+    const towerNode = new THREE.Group();
+    towerNode.name = `nationwide-airport-tower-${desc.id}`;
+    let beaconNode: THREE.Group | null = null;
+    if (desc.tower) {
+      const tb = createBuilder();
+      const towerFrame: LocalFrame = { cx: 0, cy: 0, cz: 0, ux: 1, uz: 0, rx: 0, rz: 1 };
+      pushControlTower(tb, towerFrame, 0, 0, 0, desc.tower.height);
+      buildAirportGeometriesFromBuilder(
+        tb,
+        `nationwide-airport-tower-${desc.id}`,
+        env,
+        towerNode,
+        geometries,
+        materials,
+      );
+      beaconNode = buildRotatingAerodromeBeacon(desc.tower.height, geometries, materials);
+      towerNode.add(beaconNode);
+    }
+
+    const entry: MountedNationwideAirport = {
+      desc,
+      runwayNode,
+      towerNode,
+      beaconNode,
+      geometries,
+      materials,
+      bakedGroundY,
+      lastRedrapeSec,
+    };
+    syncOrigin(entry, origin, groundAt);
+    runwayGroup.add(runwayNode);
+    towerGroup.add(towerNode);
+    mounted.set(desc.id, entry);
+    return entry;
+  };
+
+  const unmountAirport = (id: AirportId) => {
+    const entry = mounted.get(id);
+    if (!entry) return;
+    runwayGroup.remove(entry.runwayNode);
+    towerGroup.remove(entry.towerNode);
+    for (const geo of entry.geometries) geo.dispose();
+    for (const mat of entry.materials) mat.dispose();
+    entry.geometries.length = 0;
+    entry.materials.length = 0;
+    mounted.delete(id);
+  };
+
+  return {
+    runwayGroup,
+    towerGroup,
+    update(camWx, camWz, origin, groundAt, tSec) {
+      for (let i = 0; i < descriptors.length; i++) {
+        const desc = descriptors[i];
+        const dx = (camWx - desc.cx) * desc.sx;
+        const dz = (camWz - desc.cz) * desc.sy;
+        const dist = Math.hypot(dx, dz);
+        const existing = mounted.get(desc.id);
+        if (!existing && dist <= NATIONWIDE_AIRPORT_MOUNT_M) {
+          mountAirport(desc, origin, groundAt);
+        } else if (existing && dist > NATIONWIDE_AIRPORT_UNMOUNT_M) {
+          unmountAirport(desc.id);
+        } else if (existing) {
+          const liveGroundY = sampleLiveGroundY(desc, groundAt);
+          const canRedrape =
+            !Number.isFinite(existing.lastRedrapeSec) ||
+            tSec - existing.lastRedrapeSec >= NATIONWIDE_AIRPORT_REDRAPE_MIN_INTERVAL_S ||
+            tSec < existing.lastRedrapeSec;
+          if (
+            Number.isFinite(liveGroundY) &&
+            Math.abs(liveGroundY - existing.bakedGroundY) > NATIONWIDE_AIRPORT_REDRAPE_EPS_M &&
+            canRedrape
+          ) {
+            unmountAirport(desc.id);
+            mountAirport(desc, origin, groundAt, tSec);
+          }
+        }
+      }
+      for (const entry of mounted.values()) {
+        syncOrigin(entry, origin, groundAt);
+        if (entry.beaconNode) {
+          entry.beaconNode.rotation.y = tSec * 1.8;
+        }
+      }
+    },
+    ensureAirport(airportId, origin, groundAt) {
+      const desc = descriptorById.get(airportId);
+      if (!desc) return;
+      let entry = mounted.get(airportId);
+      if (!entry) {
+        entry = mountAirport(desc, origin, groundAt);
+      } else {
+        const liveGroundY = sampleLiveGroundY(desc, groundAt);
+        if (
+          Number.isFinite(liveGroundY) &&
+          Math.abs(liveGroundY - entry.bakedGroundY) > NATIONWIDE_AIRPORT_REDRAPE_EPS_M
+        ) {
+          unmountAirport(desc.id);
+          entry = mountAirport(desc, origin, groundAt);
+        }
+      }
+      syncOrigin(entry, origin, groundAt);
+    },
+    getMountedIds() {
+      return Array.from(mounted.keys());
+    },
+    dispose() {
+      for (const id of Array.from(mounted.keys())) {
+        unmountAirport(id);
+      }
+    },
+  };
 }

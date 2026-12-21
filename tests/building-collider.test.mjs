@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { build } from 'esbuild';
 import * as THREE from 'three';
+import { ATC_TOWERS } from '../src/scripts/hero/airports-data.ts';
 import { createBuildingColliderWorld } from '../src/scripts/hero/building-collider.ts';
 
 let extractorPromise;
@@ -218,7 +219,7 @@ test('landmark colliders match Kyoto Tower, Heian Torii archway, Abeno Harukas 3
   const tsutenkaku = tsutenkakuColliders(flat);
   assert.ok(tsutenkaku.length >= 8);
   const atc = atcTowerColliders(flat);
-  assert.equal(atc.length, 3);
+  assert.equal(atc.length, ATC_TOWERS.length);
 });
 
 test('mesh voxel extractor preserves twin-tower archways while blocking solid towers and skybridge', async () => {
