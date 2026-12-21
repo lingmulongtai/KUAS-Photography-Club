@@ -52,6 +52,81 @@ export type VoxelTrainCarRole = 'front' | 'middle' | 'rear';
 export const VEHICLE_VOXEL_SIZE = 0.22;
 export const TRAIN_VOXEL_SIZE = 0.25;
 
+/** Reusable live traffic audio snapshot filled with zero allocations by `buildVoxelCarsSteps().update`. */
+export interface TrafficAudioProbe {
+  /** Weighted moving-car flow density near audio anchor (0..1) */
+  flowDensity: number;
+  /** True if a moving car (velocity > 1.5 m/s) is within 180 m of audio anchor */
+  hasNearest: boolean;
+  /** Squared distance from audio anchor to nearest moving car (`Infinity` when none) */
+  nearestDistSq: number;
+  carX: number;
+  carY: number;
+  carZ: number;
+  carVx: number;
+  carVz: number;
+  carSpeed: number;
+  carIsBus: boolean;
+}
+
+export function createTrafficAudioProbe(): TrafficAudioProbe {
+  return {
+    flowDensity: 0,
+    hasNearest: false,
+    nearestDistSq: Infinity,
+    carX: 0,
+    carY: 0,
+    carZ: 0,
+    carVx: 0,
+    carVz: 0,
+    carSpeed: 0,
+    carIsBus: false,
+  };
+}
+
+export function resetTrafficAudioProbe(probe: TrafficAudioProbe): void {
+  probe.flowDensity = 0;
+  probe.hasNearest = false;
+  probe.nearestDistSq = Infinity;
+  probe.carX = 0;
+  probe.carY = 0;
+  probe.carZ = 0;
+  probe.carVx = 0;
+  probe.carVz = 0;
+  probe.carSpeed = 0;
+  probe.carIsBus = false;
+}
+
+/** Pre-allocated typed-array snapshot of every active Kyoto train service, updated in place with zero GC. */
+export interface LiveTrainFleet {
+  readonly routeCount: number;
+  readonly serviceCount: number;
+  readonly routeIds: readonly string[];
+  readonly routeLiveries: readonly VoxelTrainLivery[];
+  readonly routeServiceStart: Int32Array;
+  readonly routeServiceCount: Int32Array;
+  readonly routeLengths: Float64Array;
+  readonly svcRoute: Int16Array;
+  readonly svcX: Float32Array;
+  readonly svcY: Float32Array;
+  readonly svcZ: Float32Array;
+  readonly svcDx: Float32Array;
+  readonly svcDz: Float32Array;
+  readonly svcDist: Float64Array;
+  readonly svcHalfSpan: Float32Array;
+  readonly svcSpeed: Float32Array;
+  readonly svcDir: Int8Array;
+  readonly svcVisible: Uint8Array;
+  /** 0 = surface, 1 = elevated viaduct, 2 = tunnel, 3 = underground */
+  readonly svcState: Uint8Array;
+}
+
+const TRAFFIC_PROBE_RADIUS = 180;
+const TRAFFIC_PROBE_RADIUS_SQ = TRAFFIC_PROBE_RADIUS * TRAFFIC_PROBE_RADIUS;
+const TRAFFIC_PROBE_INV_RADIUS_SQ = 1 / TRAFFIC_PROBE_RADIUS_SQ;
+const TRAFFIC_PROBE_MIN_SPEED = 1.5;
+const TRAFFIC_PROBE_FLOW_SCALE = 1 / 8;
+
 // Distinct sentinel RGB used in vehicle grids so Greedy Meshing keeps paintable body voxels
 // cleanly separated from fixed trim, windows, wheels, stripes, and lights.
 const PAINT_SENTINEL: LinearRGB = [0.992, 0.992, 0.992];
@@ -928,27 +1003,58 @@ export function* buildVoxelCarsSteps(
     }
   }
 
-  function update(dt: number, frustum?: THREE.Frustum, inHorizontalView?: (x: number, z: number, margin: number) => boolean) {
+  function update(
+    dt: number,
+    frustum?: THREE.Frustum,
+    inHorizontalView?: (x: number, z: number, margin: number) => boolean,
+    audioAnchor?: { x: number; y: number; z: number } | null,
+    audioProbe?: TrafficAudioProbe | null,
+  ) {
     // Once the 0.45 s spawn fade finishes, switch all 5 vehicle batches to pure Early-Z steadyBodyMat (ZERO discard).
     if (!usingSteadyMat && (fadeStartUniform.value < 0 || env.uTime.value - fadeStartUniform.value >= 0.46)) {
       usingSteadyMat = true;
       for (let ti = 0; ti < typeMeshes.length; ti++) typeMeshes[ti].material = steadyBodyMat;
     }
 
+    const safeDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    const probeActive =
+      !!audioAnchor &&
+      !!audioProbe &&
+      Number.isFinite(audioAnchor.x) &&
+      Number.isFinite(audioAnchor.y) &&
+      Number.isFinite(audioAnchor.z);
+    const anchorX = probeActive ? audioAnchor.x : 0;
+    const anchorY = probeActive ? audioAnchor.y : 0;
+    const anchorZ = probeActive ? audioAnchor.z : 0;
+    let flowSum = 0;
+    let bestD2 =
+      probeActive && audioProbe.hasNearest && Number.isFinite(audioProbe.nearestDistSq)
+        ? audioProbe.nearestDistSq
+        : Infinity;
+    let foundCloser = false;
+    let bestX = 0;
+    let bestY = 0;
+    let bestZ = 0;
+    let bestVx = 0;
+    let bestVz = 0;
+    let bestSpeed = 0;
+    let bestIsBus = false;
+
     const lampsLit = env.uCity.value > 0;
-    const sameCulling = initialized && dt === 0 && cullingUnchanged(frustum, inHorizontalView);
+    const sameCulling = initialized && safeDt === 0 && cullingUnchanged(frustum, inHorizontalView);
     if (sameCulling) {
-      if (lampsLit === lastLampsLit) return;
+      if (lampsLit === lastLampsLit && !probeActive) return;
       if (!lampsLit) {
         lgeo.instanceCount = 0;
         points.visible = false;
         lastLampsLit = false;
-        return;
+        if (!probeActive) return;
       }
     }
     const lightsOnly = sameCulling && lampsLit && !lastLampsLit;
-    if (!lightsOnly) {
-      planMovement(dt);
+    const audioOnly = sameCulling && !lightsOnly;
+    if (!sameCulling) {
+      planMovement(safeDt);
       drawnByType.fill(0);
     }
 
@@ -956,9 +1062,9 @@ export function* buildVoxelCarsSteps(
     for (let i = 0; i < activeCount; i++) {
       let path = paths[pathOf[i]];
       let n = path.cum.length;
-      if (!lightsOnly) {
+      if (!sameCulling) {
         dist[i] += dir[i] * advance[i];
-        if (dt > 0) velocity[i] = advance[i] / dt;
+        if (safeDt > 0) velocity[i] = advance[i] / safeDt;
         if (dist[i] < 0 || dist[i] > path.cum[n - 1]) {
           const end = dir[i] > 0 ? 1 : 0;
           const pts = path.pts;
@@ -1008,23 +1114,79 @@ export function* buildVoxelCarsSteps(
       const uz = ((bz - az) / len) * dir[i];
       const cx = ax + (bx - ax) * t;
       const cz = az + (bz - az) * t;
+
+      let posComputed = false;
+      let x = 0;
+      let y = 0;
+      let z = 0;
+
+      // Sample moving cars near the audio anchor BEFORE view-frustum culling so off-screen cars remain audible.
+      if (
+        probeActive &&
+        Math.abs(cx - anchorX) < TRAFFIC_PROBE_RADIUS &&
+        Math.abs(cz - anchorZ) < TRAFFIC_PROBE_RADIUS
+      ) {
+        const vel = velocity[i];
+        if (vel > TRAFFIC_PROBE_MIN_SPEED) {
+          const fraction = trafficLaneFraction(cx, cz, uz * lane[i], -ux * lane[i]);
+          x = cx + uz * lane[i] * fraction;
+          z = cz - ux * lane[i] * fraction;
+          if (groundPath[i] !== pathOf[i] || Math.abs(groundDistance[i] - dist[i]) > 3) {
+            groundHeight[i] = hf.height(x, z);
+            groundDistance[i] = dist[i];
+            groundPath[i] = pathOf[i];
+          }
+          const gY = groundHeight[i];
+          if (roadHeight && (deckHeight[i] > gY || deckPath[i] !== pathOf[i] || Math.abs(deckDistance[i] - dist[i]) > 2)) {
+            const elevation = roadHeight(x, z, ux, uz);
+            deckHeight[i] = Number.isFinite(elevation) && elevation > gY ? elevation : -Infinity;
+            deckDistance[i] = dist[i];
+            deckPath[i] = pathOf[i];
+          }
+          y = Math.max(gY, deckHeight[i]) + 0.05;
+          posComputed = true;
+
+          const ddx = x - anchorX;
+          const ddy = y - anchorY;
+          const ddz = z - anchorZ;
+          const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+          if (d2 < TRAFFIC_PROBE_RADIUS_SQ && Number.isFinite(d2)) {
+            flowSum += Math.min(1, vel / 12) * (1 - d2 * TRAFFIC_PROBE_INV_RADIUS_SQ);
+            if (d2 < bestD2 && Number.isFinite(ux) && Number.isFinite(uz)) {
+              bestD2 = d2;
+              foundCloser = true;
+              bestX = x;
+              bestY = y;
+              bestZ = z;
+              bestVx = ux * vel;
+              bestVz = uz * vel;
+              bestSpeed = vel;
+              bestIsBus = typeOf[i] === 3;
+            }
+          }
+        }
+      }
+
+      if (audioOnly) continue;
       if (inHorizontalView && !inHorizontalView(cx, cz, Math.abs(lane[i]) + carBounds.radius)) continue;
-      const fraction = trafficLaneFraction(cx, cz, uz * lane[i], -ux * lane[i]);
-      const x = cx + uz * lane[i] * fraction;
-      const z = cz - ux * lane[i] * fraction;
-      if (groundPath[i] !== pathOf[i] || Math.abs(groundDistance[i] - dist[i]) > 3) {
-        groundHeight[i] = hf.height(x, z);
-        groundDistance[i] = dist[i];
-        groundPath[i] = pathOf[i];
+      if (!posComputed) {
+        const fraction = trafficLaneFraction(cx, cz, uz * lane[i], -ux * lane[i]);
+        x = cx + uz * lane[i] * fraction;
+        z = cz - ux * lane[i] * fraction;
+        if (groundPath[i] !== pathOf[i] || Math.abs(groundDistance[i] - dist[i]) > 3) {
+          groundHeight[i] = hf.height(x, z);
+          groundDistance[i] = dist[i];
+          groundPath[i] = pathOf[i];
+        }
+        const gY = groundHeight[i];
+        if (roadHeight && (deckHeight[i] > gY || deckPath[i] !== pathOf[i] || Math.abs(deckDistance[i] - dist[i]) > 2)) {
+          const elevation = roadHeight(x, z, ux, uz);
+          deckHeight[i] = Number.isFinite(elevation) && elevation > gY ? elevation : -Infinity;
+          deckDistance[i] = dist[i];
+          deckPath[i] = pathOf[i];
+        }
+        y = Math.max(gY, deckHeight[i]) + 0.05;
       }
-      const gY = groundHeight[i];
-      if (roadHeight && (deckHeight[i] > gY || deckPath[i] !== pathOf[i] || Math.abs(deckDistance[i] - dist[i]) > 2)) {
-        const elevation = roadHeight(x, z, ux, uz);
-        deckHeight[i] = Number.isFinite(elevation) && elevation > gY ? elevation : -Infinity;
-        deckDistance[i] = dist[i];
-        deckPath[i] = pathOf[i];
-      }
-      const y = Math.max(gY, deckHeight[i]) + 0.05;
       carBounds.center.set(x, y + 1.1, z);
       if (frustum && !frustum.intersectsSphere(carBounds)) continue;
 
@@ -1057,6 +1219,24 @@ export function* buildVoxelCarsSteps(
       ld[drawnLamps * 4 + 3] = uz;
       drawnLamps++;
     }
+
+    if (probeActive && audioProbe) {
+      const prevFlow = Number.isFinite(audioProbe.flowDensity) ? audioProbe.flowDensity : 0;
+      audioProbe.flowDensity = Math.min(1, Math.max(0, prevFlow + flowSum * TRAFFIC_PROBE_FLOW_SCALE));
+      if (foundCloser) {
+        audioProbe.hasNearest = true;
+        audioProbe.nearestDistSq = bestD2;
+        audioProbe.carX = bestX;
+        audioProbe.carY = bestY;
+        audioProbe.carZ = bestZ;
+        audioProbe.carVx = bestVx;
+        audioProbe.carVz = bestVz;
+        audioProbe.carSpeed = bestSpeed;
+        audioProbe.carIsBus = bestIsBus;
+      }
+    }
+
+    if (audioOnly) return;
 
     initialized = true;
     lastLampsLit = lampsLit;
@@ -1442,9 +1622,10 @@ function pushRailOrientedBox(
 }
 
 type RailwayBuildYield = 'check' | 'livery';
-type VoxelRailwaysResult = {
+export type VoxelRailwaysResult = {
   group: THREE.Group;
   update: (dt: number) => void;
+  fleet: LiveTrainFleet;
 };
 
 function* buildVoxelRailwaysSteps(
@@ -1850,6 +2031,27 @@ function* buildVoxelRailwaysSteps(
   const progDist = new Float64Array(totalServices);
   const progVis = new Uint8Array(totalServices);
 
+  // Pre-allocated LiveTrainFleet typed arrays (zero per-frame heap allocations)
+  const fleetRouteIds: readonly string[] = routes.map((route) => route.id);
+  const fleetRouteLiveries: readonly VoxelTrainLivery[] = routes.map((route) => resolveTrainLivery(route.id));
+  const fleetRouteServiceCount = new Int32Array(routes.length);
+  const fleetRouteLengths = new Float64Array(routes.length);
+  for (let r = 0; r < routes.length; r++) {
+    fleetRouteServiceCount[r] = services[r];
+    fleetRouteLengths[r] = flatRoutes[r].length;
+  }
+  const fleetSvcRoute = new Int16Array(totalServices);
+  const fleetSvcX = new Float32Array(totalServices);
+  const fleetSvcY = new Float32Array(totalServices);
+  const fleetSvcZ = new Float32Array(totalServices);
+  const fleetSvcDx = new Float32Array(totalServices);
+  const fleetSvcDz = new Float32Array(totalServices);
+  const fleetSvcDist = new Float64Array(totalServices);
+  const fleetSvcHalfSpan = new Float32Array(totalServices);
+  const fleetSvcSpeed = new Float32Array(totalServices);
+  const fleetSvcVisible = new Uint8Array(totalServices);
+  const fleetSvcState = new Uint8Array(totalServices);
+
   for (let r = 0; r < routes.length; r++) {
     const route = routes[r];
     const pathLen = paths[r].length;
@@ -1876,8 +2078,33 @@ function* buildVoxelRailwaysSteps(
       svcTimeOff[idx] = r * 97;
       svcPhaseOff[idx] = perDirection > 0 ? (order * range) / perDirection : 0;
       svcDir[idx] = directionSign;
+      fleetSvcRoute[idx] = r;
+      fleetSvcHalfSpan[idx] = span * 0.5;
+      fleetSvcSpeed[idx] = spd;
     }
   }
+
+  const fleet: LiveTrainFleet = {
+    routeCount: routes.length,
+    serviceCount: totalServices,
+    routeIds: fleetRouteIds,
+    routeLiveries: fleetRouteLiveries,
+    routeServiceStart: routeServiceOffset,
+    routeServiceCount: fleetRouteServiceCount,
+    routeLengths: fleetRouteLengths,
+    svcRoute: fleetSvcRoute,
+    svcX: fleetSvcX,
+    svcY: fleetSvcY,
+    svcZ: fleetSvcZ,
+    svcDx: fleetSvcDx,
+    svcDz: fleetSvcDz,
+    svcDist: fleetSvcDist,
+    svcHalfSpan: fleetSvcHalfSpan,
+    svcSpeed: fleetSvcSpeed,
+    svcDir,
+    svcVisible: fleetSvcVisible,
+    svcState: fleetSvcState,
+  };
 
   type TrainSlot = {
     routeIndex: number;
@@ -1969,7 +2196,7 @@ function* buildVoxelRailwaysSteps(
 
   let clock = 0;
   function update(dt: number) {
-    clock += dt;
+    if (Number.isFinite(dt)) clock += dt;
     // Zero-GC train progress evaluation across all (route, service) pairs
     for (let s = 0; s < totalServices; s++) {
       const range = svcRange[s];
@@ -1983,6 +2210,56 @@ function* buildVoxelRailwaysSteps(
       const margin = svcMargin[s];
       progDist[s] = svcDir[s] === 1 ? svcLow[s] + phase : svcHigh[s] - phase;
       progVis[s] = phase > margin && phase < range - margin ? 1 : 0;
+    }
+
+    // Zero-GC live fleet center pose evaluation for audio & grade-crossing consumers
+    for (let s = 0; s < totalServices; s++) {
+      const r = fleetSvcRoute[s];
+      const fr = flatRoutes[r];
+      if (fr.segInvSpan.length === 0) {
+        fleetSvcX[s] = fr.ptsX.length > 0 && Number.isFinite(fr.ptsX[0]) ? fr.ptsX[0] : 0;
+        fleetSvcY[s] = fr.heights.length > 0 && Number.isFinite(fr.heights[0]) ? fr.heights[0] + 0.08 : 0;
+        fleetSvcZ[s] = fr.ptsZ.length > 0 && Number.isFinite(fr.ptsZ[0]) ? fr.ptsZ[0] : 0;
+        fleetSvcDx[s] = 1;
+        fleetSvcDz[s] = 0;
+        fleetSvcDist[s] = 0;
+        fleetSvcVisible[s] = 0;
+        fleetSvcState[s] = 0;
+        continue;
+      }
+      const rawD = progDist[s];
+      const d = Number.isFinite(rawD) ? (rawD < 0 ? 0 : rawD > fr.length ? fr.length : rawD) : 0;
+      const dists = fr.distances;
+      let lo = 0;
+      let hi = dists.length - 2;
+      while (lo < hi) {
+        const m = (lo + hi + 1) >> 1;
+        if (dists[m] <= d) lo = m;
+        else hi = m - 1;
+      }
+      const t = (d - dists[lo]) * fr.segInvSpan[lo];
+      const px = fr.ptsX[lo] + (fr.ptsX[lo + 1] - fr.ptsX[lo]) * t;
+      const pz = fr.ptsZ[lo] + (fr.ptsZ[lo + 1] - fr.ptsZ[lo]) * t;
+      const py = fr.heights[lo] + (fr.heights[lo + 1] - fr.heights[lo]) * t;
+      const pdx = fr.segDx[lo];
+      const pdz = fr.segDz[lo];
+      const dirSign = svcDir[s];
+      const side = fr.tracks[lo] === 2 ? 1.45 * dirSign : 0;
+      const wx = px - pdz * side;
+      const wy = py + 0.08;
+      const wz = pz + pdx * side;
+      const dx = pdx * dirSign;
+      const dz = pdz * dirSign;
+      const validPos = Number.isFinite(wx) && Number.isFinite(wy) && Number.isFinite(wz);
+      const validDir = Number.isFinite(dx) && Number.isFinite(dz);
+      fleetSvcX[s] = validPos ? wx : 0;
+      fleetSvcY[s] = validPos ? wy : 0;
+      fleetSvcZ[s] = validPos ? wz : 0;
+      fleetSvcDx[s] = validDir ? dx : 1;
+      fleetSvcDz[s] = validDir ? dz : 0;
+      fleetSvcDist[s] = d;
+      fleetSvcVisible[s] = validPos ? progVis[s] : 0;
+      fleetSvcState[s] = fr.states[lo];
     }
 
     for (let b = 0; b < trainBatches.length; b++) {
@@ -2071,7 +2348,7 @@ function* buildVoxelRailwaysSteps(
   }
 
   update(0);
-  return { group, update };
+  return { group, update, fleet };
 }
 
 /**

@@ -41,7 +41,22 @@ import {
   type VoxelLandmarkBakeOptions,
 } from './voxel-landmarks.ts';
 import { buildVoxelSacredLodSteps, type BuildVoxelSacredLodOptions } from './voxel-sacred.ts';
-import { buildVoxelCarsSteps, buildVoxelRailways, buildVoxelRailwaysAsync } from './voxel-vehicles.ts';
+import {
+  buildVoxelCarsSteps,
+  buildVoxelRailways,
+  buildVoxelRailwaysAsync,
+  createTrafficAudioProbe,
+  resetTrafficAudioProbe,
+  type LiveTrainFleet,
+  type TrafficAudioProbe,
+} from './voxel-vehicles.ts';
+
+export {
+  createTrafficAudioProbe,
+  resetTrafficAudioProbe,
+  type LiveTrainFleet,
+  type TrafficAudioProbe,
+};
 
 /**
  * Integrated MagicaVoxel-inspired 3D Kyoto/Kansai world builder (#1-#6: terrain, buildings,
