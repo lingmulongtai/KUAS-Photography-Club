@@ -90,6 +90,32 @@ export interface RegionalQualityBudget {
   photoZ17MaxAlt: number;
 }
 
+export interface NationwideQualityBudget {
+  tier: QualityTier;
+  /** Maximum resident DEM+orthophoto quadtree terrain tiles across Japan. */
+  maxTerrainTiles: number;
+  /** Default mesh segments per side for z8/z10/z12 terrain tiles. */
+  gridSegments: number;
+  /** Mesh segments per side for close-range z14 terrain tiles. */
+  closeGridSegments: number;
+  /** Maximum orthophoto texture dimension (px) per terrain tile. */
+  maxTexturePx: number;
+  /** Horizon fade radius at low altitude (AGL <= 500 m), in metres. */
+  groundFarLow: number;
+  /** Horizon fade radius at cruise altitude (AGL >= 6000 m), in metres. */
+  groundFarCruise: number;
+  /** Maximum resident nationwide procedural city tiles. */
+  maxCityTiles: number;
+  /** Worker LRU blob cache entry limit for GSI DEM/photo tiles. */
+  workerCacheLimit: number;
+  /** Maximum concurrent tile fetches while hovering/exploring. */
+  maxConcurrentIdle: number;
+  /** Maximum concurrent tile fetches during fast cruise flight. */
+  maxConcurrentFlight: number;
+  /** Maximum terrain tile GPU texture/mesh uploads committed per frame. */
+  maxUploadsPerFrame: number;
+}
+
 export interface EffectBudget {
   tier: QualityTier;
   /** Enable optical starburst (光芒) post-processing pass. */
@@ -318,6 +344,96 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
 
 export function regionalBudgetForTier(tier: QualityTier): RegionalQualityBudget {
   return BUDGETS[Math.max(0, Math.min(4, tier)) as QualityTier];
+}
+
+export const NATIONWIDE_BUDGETS: readonly NationwideQualityBudget[] = [
+  {
+    tier: 0,
+    maxTerrainTiles: 48,
+    gridSegments: 16,
+    closeGridSegments: 32,
+    maxTexturePx: 256,
+    groundFarLow: 62000,
+    groundFarCruise: 115000,
+    maxCityTiles: 12,
+    workerCacheLimit: 120,
+    maxConcurrentIdle: 3,
+    maxConcurrentFlight: 2,
+    maxUploadsPerFrame: 1,
+  },
+  {
+    tier: 1,
+    maxTerrainTiles: 72,
+    gridSegments: 32,
+    closeGridSegments: 32,
+    maxTexturePx: 256,
+    groundFarLow: 76000,
+    groundFarCruise: 145000,
+    maxCityTiles: 24,
+    workerCacheLimit: 200,
+    maxConcurrentIdle: 4,
+    maxConcurrentFlight: 2,
+    maxUploadsPerFrame: 1,
+  },
+  {
+    tier: 2,
+    maxTerrainTiles: 110,
+    gridSegments: 32,
+    closeGridSegments: 32,
+    maxTexturePx: 256,
+    groundFarLow: 95000,
+    groundFarCruise: 175000,
+    maxCityTiles: 40,
+    workerCacheLimit: 320,
+    maxConcurrentIdle: 6,
+    maxConcurrentFlight: 3,
+    maxUploadsPerFrame: 2,
+  },
+  {
+    tier: 3,
+    maxTerrainTiles: 150,
+    gridSegments: 32,
+    closeGridSegments: 32,
+    maxTexturePx: 512,
+    groundFarLow: 115000,
+    groundFarCruise: 205000,
+    maxCityTiles: 64,
+    workerCacheLimit: 420,
+    maxConcurrentIdle: 8,
+    maxConcurrentFlight: 4,
+    maxUploadsPerFrame: 2,
+  },
+  {
+    tier: 4,
+    maxTerrainTiles: 200,
+    gridSegments: 32,
+    closeGridSegments: 48,
+    maxTexturePx: 512,
+    groundFarLow: 135000,
+    groundFarCruise: 240000,
+    maxCityTiles: 96,
+    workerCacheLimit: 600,
+    maxConcurrentIdle: 10,
+    maxConcurrentFlight: 4,
+    maxUploadsPerFrame: 3,
+  },
+];
+
+export function nationwideBudgetForTier(tier: QualityTier): NationwideQualityBudget {
+  return NATIONWIDE_BUDGETS[Math.max(0, Math.min(4, tier)) as QualityTier];
+}
+
+/**
+ * Smoothly interpolate the nationwide horizon fade distance between low-altitude (`agl <= 500 m`)
+ * and cruise-altitude (`agl >= 6000 m`), clamped to `[55000, 240000]` metres.
+ */
+export function effectiveHorizonFar(tier: QualityTier, aglM: number): number {
+  const budget = nationwideBudgetForTier(tier);
+  const safeAgl = Number.isNaN(aglM) ? 0 : aglM;
+  const t = Math.max(0, Math.min(1, (safeAgl - 500) / (6000 - 500)));
+  const smooth = t * t * (3 - 2 * t);
+  const far = budget.groundFarLow + (budget.groundFarCruise - budget.groundFarLow) * smooth;
+  return Math.max(55000, Math.min(240000, far));
 }
 
 export function effectBudgetForTier(tier: QualityTier): EffectBudget {

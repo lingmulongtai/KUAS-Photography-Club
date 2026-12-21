@@ -72,7 +72,7 @@ async function drawTile(
 ): Promise<boolean> {
   let z = zoom, tx = x, ty = y;
   let sx = 0, sy = 0, sw = TILE_PX;
-  const minZoom = Math.min(14, zoom);
+  const minZoom = Math.min(10, zoom);
   while (z >= minZoom) {
     if (signal.aborted) return false;
     const blob = await loadBlob(z, tx, ty, signal);
