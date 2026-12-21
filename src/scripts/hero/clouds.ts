@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { EMPTY_CLOUD_COLUMNS, ENV_GLSL, type Env } from './env';
 import { cloudWeather, lerpCloudWeather, type CloudWeather } from './cloud-weather';
 import { CLOUD_COLUMN_LOOKUP, createCloudColumns, WEATHER_SCALE } from './cloud-columns.ts';
-import { cloudNoiseTexture } from './cloud-noise.ts';
+import { cloudNoiseTexture, getCachedCloudNoiseTexture, loadCloudNoiseTextureAsync } from './cloud-noise.ts';
 import { createCloudNoiseV2, type CloudNoisePath } from './cloud-noise-v2.ts';
 import { buildCloudsV2FragmentShader } from './clouds-v2-shader.ts';
 import type { Climate } from './seasons';
@@ -34,6 +34,8 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
   let currentTier = detail === 2 ? 3 : 1;
   let activeNoisePath: CloudNoisePath = 'legacy-48-pending';
   let noiseRevision = 0;
+  let disposed = false;
+  let legacyNoiseRequested = false;
   const baseUniforms = {
     ...env,
     uCloudNoise: { value: (noiseV2 ? noiseV2.placeholder : cloudNoiseTexture()) as THREE.Texture },
@@ -451,18 +453,48 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
   };
   const syncNoiseBindings = (path: CloudNoisePath, allowCpuPending: boolean) => {
     if (!noiseV2 || !v2Uniforms) return;
+    let changed = false;
     if (path === 'v2-gpu') {
       v2Uniforms.uCloudShape.value = noiseV2.shapeTexture;
       v2Uniforms.uCloudDetail.value = noiseV2.detailTexture;
       v2Uniforms.uUseV2Noise.value = true;
     } else {
       if (path === 'legacy-48-tier' || path === 'legacy-48-fallback' || allowCpuPending) {
-        baseUniforms.uCloudNoise.value = cloudNoiseTexture();
+        const cached = getCachedCloudNoiseTexture();
+        if (cached) {
+          if (baseUniforms.uCloudNoise.value !== cached) {
+            baseUniforms.uCloudNoise.value = cached;
+            changed = true;
+          }
+        } else if (typeof Worker === 'function') {
+          if (!legacyNoiseRequested) {
+            legacyNoiseRequested = true;
+            void loadCloudNoiseTextureAsync().then((tex) => {
+              legacyNoiseRequested = false;
+              if (disposed) return;
+              if (baseUniforms.uCloudNoise.value !== tex) {
+                baseUniforms.uCloudNoise.value = tex;
+                if (activeNoisePath !== 'v2-gpu') {
+                  noiseRevision++;
+                }
+              }
+            });
+          }
+        } else {
+          const tex = cloudNoiseTexture();
+          if (baseUniforms.uCloudNoise.value !== tex) {
+            baseUniforms.uCloudNoise.value = tex;
+            changed = true;
+          }
+        }
       }
       v2Uniforms.uUseV2Noise.value = false;
     }
     if (path !== activeNoisePath) {
       activeNoisePath = path;
+      changed = true;
+    }
+    if (changed) {
       noiseRevision++;
     }
   };
@@ -554,6 +586,12 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
       shown = next;
       if (liveOverride) return;
       transitionTo(cloudWeather(seed, next), 2.0, !smooth);
+    },
+    dispose() {
+      disposed = true;
+      noiseV2?.dispose();
+      geometry.dispose();
+      material.dispose();
     },
   };
 }

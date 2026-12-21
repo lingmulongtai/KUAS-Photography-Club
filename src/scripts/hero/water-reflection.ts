@@ -182,7 +182,9 @@ export function createWaterReflection(
   skyMesh: THREE.Object3D,
   celestialGroup: THREE.Object3D,
   hideExtras: readonly THREE.Object3D[] = [],
+  deferOpeningFrames = 0,
 ) {
+  const openingDeferFrames = Math.max(0, Math.floor(Number.isFinite(deferOpeningFrames) ? deferOpeningFrames : 0));
   const waterObjects = new Set<THREE.Object3D>();
   let target: THREE.WebGLRenderTarget | null = null;
   let targetW = 0;
@@ -278,13 +280,14 @@ export function createWaterReflection(
         lastFwdZ = _fwd.z;
       }
 
+      const deferOpening = openingDeferFrames > 0 && frameCount <= openingDeferFrames;
       const planarEnabled = enabled && budgetEnabled;
-      if (!shouldRenderPlanarReflection({ enabled: planarEnabled, quality, birdFlying, hasSite: siteVisible })) {
+      if (deferOpening || !shouldRenderPlanarReflection({ enabled: planarEnabled, quality, birdFlying, hasSite: siteVisible })) {
         planarStale = true;
-        if (birdFlying || !planarEnabled) fadeIn = true;
+        if (deferOpening || birdFlying || !planarEnabled) fadeIn = true;
         // Cross-fade smoothly into procedural environment/sky reflection when visible water loses planar budget;
-        // when the site is out of frustum, drop mix/texture immediately with zero visual impact.
-        if (target && siteVisible && (birdFlying || !planarEnabled) && env.uPlanarMix.value > 0.01) {
+        // when opening reflection is deferred or the site is out of frustum, drop mix/texture immediately.
+        if (!deferOpening && target && siteVisible && (birdFlying || !planarEnabled) && env.uPlanarMix.value > 0.01) {
           env.uPlanarMix.value = Math.max(0, env.uPlanarMix.value - 0.12);
           if (env.uPlanarMix.value <= 0.01) {
             env.uPlanarMix.value = 0;
@@ -294,7 +297,7 @@ export function createWaterReflection(
           env.uPlanarMix.value = 0;
           env.uPlanarTex.value = EMPTY_PLANAR_TEX;
         }
-        lastSiteId = siteVisible ? siteId : null;
+        lastSiteId = siteVisible && !deferOpening ? siteId : null;
         return;
       }
 
