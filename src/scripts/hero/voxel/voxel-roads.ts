@@ -3,6 +3,7 @@ import type { Env } from '../env.ts';
 import type { Heightfield } from '../heightfield.ts';
 import { LINE, type LineFeature } from '../lines-data.ts';
 import { releaseGeometryOnUpload } from '../geometry-memory.ts';
+import { hasFrameBudget, yieldFrameWork } from '../task-yield.ts';
 import { hash1 } from '../util.ts';
 import { voxelMeshToGeometry } from './voxel-mesher.ts';
 import { VOXEL_PALETTE } from './voxel-palette.ts';
@@ -157,6 +158,389 @@ function evalRoadSurfaceY(
     return { y: rh, elevated: rh > base + 1.15 };
   }
   return { y: base, elevated: false };
+}
+
+const ROAD_ASYNC_SLICE_MS = 3;
+
+function shouldYieldRoadSlice(sliceStart: number): boolean {
+  const elapsed = performance.now() - sliceStart;
+  return elapsed >= ROAD_ASYNC_SLICE_MS || !hasFrameBudget(elapsed);
+}
+
+function addArmsForSegAt(arms: CandidateArm[], s: RawRoadSeg, tParam: number): void {
+  const epsT = Math.min(0.18, 2.2 / s.len);
+  if (tParam <= 1 - epsT) {
+    arms.push({ ux: s.ux, uz: s.uz, rank: s.rank, width: s.width });
+  }
+  if (tParam >= epsT) {
+    arms.push({ ux: -s.ux, uz: -s.uz, rank: s.rank, width: s.width });
+  }
+}
+
+function testMajorSegPair(
+  sA: RawRoadSeg,
+  sB: RawRoadSeg,
+  hf: HeightfieldRoadLike,
+  roadHeight: RoadHeightFn | undefined,
+  candidates: CandidateNode[],
+): void {
+  // Skip adjacent segments of the same polyline that merely bend smoothly
+  const crossDir = sA.ux * sB.uz - sA.uz * sB.ux;
+  const absSin = Math.abs(crossDir);
+  if (sA.featureIdx === sB.featureIdx) {
+    const shareEnd =
+      Math.hypot(sA.ax - sB.bx, sA.az - sB.bz) < 0.5 ||
+      Math.hypot(sA.bx - sB.ax, sA.bz - sB.az) < 0.5;
+    if (shareEnd) return;
+  }
+
+  // Fast AABB reject with 1.8 m node snap tolerance
+  if (
+    Math.max(sA.ax, sA.bx) + 1.8 < Math.min(sB.ax, sB.bx) ||
+    Math.max(sB.ax, sB.bx) + 1.8 < Math.min(sA.ax, sA.bx) ||
+    Math.max(sA.az, sA.bz) + 1.8 < Math.min(sB.az, sB.bz) ||
+    Math.max(sB.az, sB.bz) + 1.8 < Math.min(sA.az, sA.bz)
+  ) {
+    return;
+  }
+
+  let hitX = NaN;
+  let hitZ = NaN;
+  let tA = 0;
+  let tB = 0;
+
+  // 1. Exact 2D segment-segment crossing when non-parallel
+  const dAx = sA.bx - sA.ax;
+  const dAz = sA.bz - sA.az;
+  const dBx = sB.bx - sB.ax;
+  const dBz = sB.bz - sB.az;
+  const denom = dAx * dBz - dAz * dBx;
+
+  if (Math.abs(denom) > 1e-6 && absSin >= 0.36) {
+    const rx = sB.ax - sA.ax;
+    const rz = sB.az - sA.az;
+    const t = (rx * dBz - rz * dBx) / denom;
+    const u = (rx * dAz - rz * dAx) / denom;
+    const tolA = 1.6 / sA.len;
+    const tolB = 1.6 / sB.len;
+    if (t >= -tolA && t <= 1 + tolA && u >= -tolB && u <= 1 + tolB) {
+      tA = Math.max(0, Math.min(1, t));
+      tB = Math.max(0, Math.min(1, u));
+      hitX = 0.5 * (sA.ax + dAx * tA + sB.ax + dBx * tB);
+      hitZ = 0.5 * (sA.az + dAz * tA + sB.az + dBz * tB);
+    }
+  }
+
+  // 2. Fallback endpoint-to-segment proximity for T-junctions & split polyline nodes
+  if (Number.isNaN(hitX) && absSin >= 0.32) {
+    const endpoints: readonly [number, number, number, boolean][] = [
+      [sA.ax, sA.az, 0, true],
+      [sA.bx, sA.bz, 1, true],
+      [sB.ax, sB.az, 0, false],
+      [sB.bx, sB.bz, 1, false],
+    ];
+    for (let e = 0; e < endpoints.length; e++) {
+      const [px, pz, endParam, fromA] = endpoints[e];
+      const other = fromA ? sB : sA;
+      const odx = other.bx - other.ax;
+      const odz = other.bz - other.az;
+      const proj = Math.max(0, Math.min(1, ((px - other.ax) * odx + (pz - other.az) * odz) / (other.len * other.len)));
+      const qx = other.ax + odx * proj;
+      const qz = other.az + odz * proj;
+      if (Math.hypot(px - qx, pz - qz) <= 1.65) {
+        hitX = 0.5 * (px + qx);
+        hitZ = 0.5 * (pz + qz);
+        tA = fromA ? endParam : proj;
+        tB = fromA ? proj : endParam;
+        break;
+      }
+    }
+  }
+
+  if (Number.isNaN(hitX)) return;
+
+  // Verify at-grade (exclude overpasses / bridges crossing high above lower roads)
+  const surfA = evalRoadSurfaceY(hf, roadHeight, hitX, hitZ, sA.ux, sA.uz);
+  const surfB = evalRoadSurfaceY(hf, roadHeight, hitX, hitZ, sB.ux, sB.uz);
+  if (surfA.elevated || surfB.elevated || Math.abs(surfA.y - surfB.y) > 2.0) return;
+
+  const arms: CandidateArm[] = [];
+  addArmsForSegAt(arms, sA, tA);
+  addArmsForSegAt(arms, sB, tB);
+  candidates.push({ x: hitX, z: hitZ, arms });
+}
+
+interface CandidateCluster {
+  sumX: number;
+  sumZ: number;
+  count: number;
+  arms: CandidateArm[];
+}
+
+function finalizeClusterIntersection(
+  cl: CandidateCluster,
+  hf: HeightfieldRoadLike,
+  roadHeight: RoadHeightFn | undefined,
+): RoadIntersection | null {
+  const jx = cl.sumX / cl.count;
+  const jz = cl.sumZ / cl.count;
+
+  const mergedArms: CandidateArm[] = [];
+  for (let a = 0; a < cl.arms.length; a++) {
+    const arm = cl.arms[a];
+    let existing: CandidateArm | null = null;
+    for (let m = 0; m < mergedArms.length; m++) {
+      if (mergedArms[m].ux * arm.ux + mergedArms[m].uz * arm.uz > 0.84) {
+        existing = mergedArms[m];
+        break;
+      }
+    }
+    if (!existing) {
+      mergedArms.push({ ...arm });
+    } else if (arm.rank > existing.rank) {
+      existing.rank = arm.rank;
+      existing.width = arm.width;
+    }
+  }
+
+  // Require >= 3 distinct arms (T-junction or 4-way crossroad) with a genuine transverse crossing
+  if (mergedArms.length < 3) return null;
+  let hasTransverse = false;
+  for (let a = 0; a < mergedArms.length && !hasTransverse; a++) {
+    for (let b = a + 1; b < mergedArms.length; b++) {
+      if (Math.abs(mergedArms[a].ux * mergedArms[b].ux + mergedArms[a].uz * mergedArms[b].uz) < 0.72) {
+        hasTransverse = true;
+        break;
+      }
+    }
+  }
+  if (!hasTransverse) return null;
+
+  let maxWidth = 9;
+  const finalArms: RoadIntersectionArm[] = [];
+  for (let a = 0; a < mergedArms.length; a++) {
+    const arm = mergedArms[a];
+    if (arm.width > maxWidth) maxWidth = arm.width;
+
+    let maxCrossHalf = arm.width * 0.5;
+    for (let b = 0; b < mergedArms.length; b++) {
+      if (a === b) continue;
+      const dot = Math.abs(arm.ux * mergedArms[b].ux + arm.uz * mergedArms[b].uz);
+      if (dot < 0.82) {
+        maxCrossHalf = Math.max(maxCrossHalf, mergedArms[b].width * 0.5);
+      }
+    }
+    const setback = maxCrossHalf + 2.5;
+    const crosswalkX = jx + arm.ux * setback;
+    const crosswalkZ = jz + arm.uz * setback;
+
+    // Skip arms that step directly onto an elevated bridge span
+    const armSurf = evalRoadSurfaceY(hf, roadHeight, crosswalkX, crosswalkZ, arm.ux, arm.uz);
+    if (armSurf.elevated) continue;
+
+    const usableWidth = Math.max(3.6, arm.width - 1.2);
+    const barCount = Math.max(4, Math.floor(usableWidth / CROSSWALK_BAR_SPACING));
+    finalArms.push({
+      ux: arm.ux,
+      uz: arm.uz,
+      rank: arm.rank,
+      width: arm.width,
+      setback,
+      crosswalkX,
+      crosswalkZ,
+      barCount,
+    });
+  }
+
+  if (finalArms.length < 2) return null;
+
+  const maxSetback = Math.max(...finalArms.map((a) => a.setback));
+  return {
+    x: jx,
+    z: jz,
+    clearRadius: Math.max(maxWidth * 0.5 + 1.5, maxSetback + CROSSWALK_BAR_LENGTH * 0.5 + 1.4),
+    arms: finalArms,
+  };
+}
+
+/**
+ * Cooperative async version of `detectRoadIntersections` that yields every `<= 3 ms`
+ * and produces identical `RoadIntersection[]` output.
+ */
+async function detectRoadIntersectionsAsync(
+  lines: readonly LineFeature[],
+  hf: HeightfieldRoadLike,
+  roadHeight: RoadHeightFn | undefined,
+  yieldSlice: () => Promise<void>,
+): Promise<{ intersections: RoadIntersection[]; yielded: boolean; sliceStart: number }> {
+  const majorSegs: RawRoadSeg[] = [];
+  let sliceStart = performance.now();
+  let yielded = false;
+
+  for (let fIdx = 0; fIdx < lines.length; fIdx++) {
+    const f = lines[fIdx];
+    if (f.kind === LINE.road) {
+      const rank = f.attr & 15;
+      const motorway = (f.attr >> 4) === 3;
+      if (rank >= 2 && rank < VOXEL_ROAD_WIDTH.length && !motorway) {
+        const width = VOXEL_ROAD_WIDTH[rank];
+        const pts = f.pts;
+        for (let i = 0; i < pts.length - 2; i += 2) {
+          const ax = pts[i];
+          const az = pts[i + 1];
+          const bx = pts[i + 2];
+          const bz = pts[i + 3];
+          const dx = bx - ax;
+          const dz = bz - az;
+          const len = Math.hypot(dx, dz);
+          if (len < 1.0) continue;
+          majorSegs.push({
+            featureIdx: fIdx,
+            ax,
+            az,
+            bx,
+            bz,
+            ux: dx / len,
+            uz: dz / len,
+            len,
+            rank,
+            width,
+          });
+        }
+      }
+    }
+    if ((fIdx & 127) === 127 && shouldYieldRoadSlice(sliceStart)) {
+      await yieldSlice();
+      yielded = true;
+      sliceStart = performance.now();
+    }
+  }
+
+  if (majorSegs.length === 0) return { intersections: [], yielded, sliceStart };
+
+  const cellSize = 32;
+  const grid = new Map<string, number[]>();
+  for (let i = 0; i < majorSegs.length; i++) {
+    const s = majorSegs[i];
+    const pad = 2.0;
+    const x0 = Math.floor((Math.min(s.ax, s.bx) - pad) / cellSize);
+    const x1 = Math.floor((Math.max(s.ax, s.bx) + pad) / cellSize);
+    const z0 = Math.floor((Math.min(s.az, s.bz) - pad) / cellSize);
+    const z1 = Math.floor((Math.max(s.az, s.bz) + pad) / cellSize);
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        const key = `${cx},${cz}`;
+        let bucket = grid.get(key);
+        if (!bucket) {
+          bucket = [];
+          grid.set(key, bucket);
+        }
+        bucket.push(i);
+      }
+    }
+    if ((i & 255) === 255 && shouldYieldRoadSlice(sliceStart)) {
+      await yieldSlice();
+      yielded = true;
+      sliceStart = performance.now();
+    }
+  }
+
+  const candidates: CandidateNode[] = [];
+  const testedPairs = new Set<number>();
+  const stridePair = majorSegs.length + 1;
+  let pairChecks = 0;
+
+  for (const bucket of grid.values()) {
+    for (let a = 0; a < bucket.length; a++) {
+      const idxA = bucket[a];
+      const sA = majorSegs[idxA];
+      for (let b = a + 1; b < bucket.length; b++) {
+        const idxB = bucket[b];
+        const sB = majorSegs[idxB];
+        const lo = idxA < idxB ? idxA : idxB;
+        const hi = idxA < idxB ? idxB : idxA;
+        const pairKey = lo * stridePair + hi;
+        if ((++pairChecks & 127) === 0 && shouldYieldRoadSlice(sliceStart)) {
+          await yieldSlice();
+          yielded = true;
+          sliceStart = performance.now();
+        }
+        if (testedPairs.has(pairKey)) continue;
+        testedPairs.add(pairKey);
+        testMajorSegPair(sA, sB, hf, roadHeight, candidates);
+      }
+    }
+  }
+
+  if (candidates.length === 0) return { intersections: [], yielded, sliceStart };
+
+  const mergeRadius = 15;
+  const clusterCell = 16;
+  const clusterGrid = new Map<string, number[]>();
+  const clusters: CandidateCluster[] = [];
+
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    const gx = Math.floor(c.x / clusterCell);
+    const gz = Math.floor(c.z / clusterCell);
+    let matched = -1;
+    let bestD2 = mergeRadius * mergeRadius;
+
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const list = clusterGrid.get(`${gx + dx},${gz + dz}`);
+        if (!list) continue;
+        for (let k = 0; k < list.length; k++) {
+          const cid = list[k];
+          const cl = clusters[cid];
+          const cx = cl.sumX / cl.count;
+          const cz = cl.sumZ / cl.count;
+          const d2 = (c.x - cx) ** 2 + (c.z - cz) ** 2;
+          if (d2 <= bestD2) {
+            bestD2 = d2;
+            matched = cid;
+          }
+        }
+      }
+    }
+
+    if (matched >= 0) {
+      const cl = clusters[matched];
+      cl.sumX += c.x;
+      cl.sumZ += c.z;
+      cl.count++;
+      for (let a = 0; a < c.arms.length; a++) cl.arms.push(c.arms[a]);
+    } else {
+      const id = clusters.length;
+      clusters.push({ sumX: c.x, sumZ: c.z, count: 1, arms: c.arms.slice() });
+      const key = `${gx},${gz}`;
+      let list = clusterGrid.get(key);
+      if (!list) {
+        list = [];
+        clusterGrid.set(key, list);
+      }
+      list.push(id);
+    }
+
+    if ((i & 255) === 255 && shouldYieldRoadSlice(sliceStart)) {
+      await yieldSlice();
+      yielded = true;
+      sliceStart = performance.now();
+    }
+  }
+
+  const intersections: RoadIntersection[] = [];
+  for (let i = 0; i < clusters.length; i++) {
+    const built = finalizeClusterIntersection(clusters[i], hf, roadHeight);
+    if (built) intersections.push(built);
+    if ((i & 127) === 127 && shouldYieldRoadSlice(sliceStart)) {
+      await yieldSlice();
+      yielded = true;
+      sliceStart = performance.now();
+    }
+  }
+
+  return { intersections, yielded, sliceStart };
 }
 
 /**
@@ -1137,6 +1521,10 @@ export interface BuildVoxelRoadsOptions {
   maxBuildsPerFrame?: number;
 }
 
+export interface BuildVoxelRoadsAsyncOptions extends BuildVoxelRoadsOptions {
+  yieldSlice?: () => Promise<void>;
+}
+
 export interface VoxelRoadsController {
   group: THREE.Group;
   /** Shared voxel road ShaderMaterial (for inspection or external warmup). */
@@ -1156,6 +1544,8 @@ export interface VoxelRoadsController {
   /** True when additional in-range tiles are queued to build on subsequent frames. */
   readonly hasPendingBuilds: boolean;
 }
+
+export type VoxelRoadsResult = VoxelRoadsController;
 
 function createRoadWarmupMesh(material: THREE.ShaderMaterial): THREE.Mesh {
   const geo = new THREE.BufferGeometry();
@@ -1392,6 +1782,32 @@ export function buildVoxelRoads(
     }
   }
 
+  return createVoxelRoadsController(
+    group,
+    material,
+    warmupMesh,
+    hf,
+    roadHeight,
+    defaultMaxBuildsPerFrame,
+    intersections,
+    tiles,
+    isInsideJunction,
+    isNearCrossStreet,
+  );
+}
+
+function createVoxelRoadsController(
+  group: THREE.Group,
+  material: THREE.ShaderMaterial,
+  warmupMesh: THREE.Mesh,
+  hf: Heightfield,
+  roadHeight: RoadHeightFn | undefined,
+  defaultMaxBuildsPerFrame: number,
+  intersections: RoadIntersection[],
+  tiles: Map<number, RoadTileData>,
+  isInsideJunction: (x: number, z: number, extraMargin?: number) => boolean,
+  isNearCrossStreet: (x: number, z: number) => boolean,
+): VoxelRoadsController {
   let activeTiles: RoadTileData[] = [];
   let scratchNextActive: RoadTileData[] = [];
   const pendingUnbuilt: RoadTileData[] = [];
@@ -1594,4 +2010,269 @@ export function buildVoxelRoads(
       return pendingBuildsRemaining;
     },
   };
+}
+
+/**
+ * Cooperative async version of `buildVoxelRoads` that slices intersection detection,
+ * spatial grid indexing (`junctionGrid` / `minorGrid`), and 400 m tile bucketing into
+ * `<= 3 ms` chunks via `yieldSlice`, producing output 100% identical to `buildVoxelRoads`.
+ */
+export async function buildVoxelRoadsAsync(
+  env: Env,
+  voxelLights: VoxelLightRig,
+  hf: Heightfield,
+  lines: LineFeature[],
+  roadHeight?: RoadHeightFn,
+  options?: BuildVoxelRoadsAsyncOptions,
+): Promise<VoxelRoadsResult> {
+  const yieldSlice = options?.yieldSlice ?? (() => yieldFrameWork(3));
+
+  const group = new THREE.Group();
+  group.name = 'voxel-roads-3d';
+
+  const material = createVoxelMaterial(env, voxelLights, {
+    toneAmp: 0.06,
+    hueAmp: 0.015,
+    cacheKey: 'voxel-roads-3d',
+  });
+  const warmupMesh = createRoadWarmupMesh(material);
+  group.add(warmupMesh);
+
+  const defaultMaxBuildsPerFrame =
+    options?.maxBuildsPerFrame !== undefined
+      ? Math.max(1, Math.floor(options.maxBuildsPerFrame))
+      : typeof window !== 'undefined'
+        ? 1
+        : Infinity;
+
+  const detected = await detectRoadIntersectionsAsync(lines, hf, roadHeight, yieldSlice);
+  const intersections = detected.intersections;
+  let yielded = detected.yielded;
+  let sliceStart = detected.sliceStart;
+  if ((!yielded && lines.length > 0) || shouldYieldRoadSlice(sliceStart)) {
+    await yieldSlice();
+    yielded = true;
+    sliceStart = performance.now();
+  }
+  const jCell = 32;
+  const junctionGrid = new Map<string, RoadIntersection[]>();
+  for (let i = 0; i < intersections.length; i++) {
+    const j = intersections[i];
+    const r = j.clearRadius + 4;
+    const x0 = Math.floor((j.x - r) / jCell);
+    const x1 = Math.floor((j.x + r) / jCell);
+    const z0 = Math.floor((j.z - r) / jCell);
+    const z1 = Math.floor((j.z + r) / jCell);
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        const key = `${cx},${cz}`;
+        let list = junctionGrid.get(key);
+        if (!list) {
+          list = [];
+          junctionGrid.set(key, list);
+        }
+        list.push(j);
+      }
+    }
+    if ((i & 127) === 127 && shouldYieldRoadSlice(sliceStart)) {
+      await yieldSlice();
+      yielded = true;
+      sliceStart = performance.now();
+    }
+  }
+
+  const isInsideJunction = (x: number, z: number, extraMargin = 0): boolean => {
+    const list = junctionGrid.get(`${Math.floor(x / jCell)},${Math.floor(z / jCell)}`);
+    if (!list) return false;
+    for (let i = 0; i < list.length; i++) {
+      const j = list[i];
+      const rad = j.clearRadius + extraMargin;
+      if ((x - j.x) ** 2 + (z - j.z) ** 2 <= rad * rad) return true;
+    }
+    return false;
+  };
+
+  const minorGrid = new Map<string, MinorNodePoint[]>();
+  for (let i = 0; i < lines.length; i++) {
+    const f = lines[i];
+    if (f.kind === LINE.road) {
+      const rank = f.attr & 15;
+      if (rank < 2 && rank < VOXEL_ROAD_WIDTH.length && f.pts.length >= 4) {
+        const pts = f.pts;
+        const rad = VOXEL_ROAD_WIDTH[rank] * 0.5 + 1.1;
+        for (const idx of [0, pts.length - 2]) {
+          const px = pts[idx];
+          const pz = pts[idx + 1];
+          const key = `${Math.floor(px / jCell)},${Math.floor(pz / jCell)}`;
+          let list = minorGrid.get(key);
+          if (!list) {
+            list = [];
+            minorGrid.set(key, list);
+          }
+          list.push({ x: px, z: pz, radius: rad });
+        }
+      }
+    }
+    if ((i & 255) === 255 && shouldYieldRoadSlice(sliceStart)) {
+      await yieldSlice();
+      yielded = true;
+      sliceStart = performance.now();
+    }
+  }
+
+  const isNearCrossStreet = (x: number, z: number): boolean => {
+    const gx = Math.floor(x / jCell);
+    const gz = Math.floor(z / jCell);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const list = minorGrid.get(`${gx + dx},${gz + dz}`);
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const m = list[i];
+          if ((x - m.x) ** 2 + (z - m.z) ** 2 <= m.radius * m.radius) return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const tiles = new Map<number, RoadTileData>();
+  const getOrCreateTile = (wx: number, wz: number): RoadTileData => {
+    const tx = Math.floor(wx / ROAD_TILE_SIZE);
+    const tz = Math.floor(wz / ROAD_TILE_SIZE);
+    const key = roadTileKey(tx, tz);
+    let tile = tiles.get(key);
+    if (!tile) {
+      tile = {
+        tx,
+        tz,
+        minX: tx * ROAD_TILE_SIZE,
+        minZ: tz * ROAD_TILE_SIZE,
+        maxX: (tx + 1) * ROAD_TILE_SIZE,
+        maxZ: (tz + 1) * ROAD_TILE_SIZE,
+        spans: [],
+        crosswalkArms: [],
+        junctionPads: [],
+        mesh: null,
+        triangleCount: 0,
+      };
+      tiles.set(key, tile);
+    }
+    return tile;
+  };
+
+  for (let i = 0; i < intersections.length; i++) {
+    const j = intersections[i];
+    getOrCreateTile(j.x, j.z).junctionPads.push(j);
+    for (let a = 0; a < j.arms.length; a++) {
+      const arm = j.arms[a];
+      getOrCreateTile(arm.crosswalkX, arm.crosswalkZ).crosswalkArms.push({
+        junctionX: j.x,
+        junctionZ: j.z,
+        arm,
+      });
+    }
+    if ((i & 127) === 127 && shouldYieldRoadSlice(sliceStart)) {
+      await yieldSlice();
+      yielded = true;
+      sliceStart = performance.now();
+    }
+  }
+
+  let spanSteps = 0;
+  for (let fIdx = 0; fIdx < lines.length; fIdx++) {
+    const f = lines[fIdx];
+    if (f.kind === LINE.road) {
+      const rank = f.attr & 15;
+      const motorway = (f.attr >> 4) === 3;
+      if (rank < VOXEL_ROAD_WIDTH.length && !motorway) {
+        const width = VOXEL_ROAD_WIDTH[rank];
+        const pts = f.pts;
+        let cumulative = 0;
+
+        for (let i = 0; i < pts.length - 2; i += 2) {
+          const ax = pts[i];
+          const az = pts[i + 1];
+          const bx = pts[i + 2];
+          const bz = pts[i + 3];
+          const dx = bx - ax;
+          const dz = bz - az;
+          const segLen = Math.hypot(dx, dz);
+          if (segLen < 0.8) continue;
+
+          if (rank === 0) {
+            cumulative += segLen;
+            continue;
+          }
+          if (rank === 1) {
+            const midCobble = getHistoricCobbleZone(0.5 * (ax + bx), 0.5 * (az + bz));
+            if (!midCobble) {
+              cumulative += segLen;
+              continue;
+            }
+          }
+
+          const ux = dx / segLen;
+          const uz = dz / segLen;
+          const chunkTarget = rank === 1 ? 8.0 : 12.0;
+          const subCount = Math.max(1, Math.ceil(segLen / chunkTarget));
+          const subLen = segLen / subCount;
+
+          for (let k = 0; k < subCount; k++) {
+            const t0 = k / subCount;
+            const t1 = (k + 1) / subCount;
+            const sAx = ax + dx * t0;
+            const sAz = az + dz * t0;
+            const sBx = ax + dx * t1;
+            const sBz = az + dz * t1;
+            const mx = 0.5 * (sAx + sBx);
+            const mz = 0.5 * (sAz + sBz);
+            const cobbleZone = getHistoricCobbleZone(mx, mz);
+
+            if (rank < 2 && !cobbleZone) continue;
+
+            getOrCreateTile(mx, mz).spans.push({
+              ax: sAx,
+              az: sAz,
+              bx: sBx,
+              bz: sBz,
+              mx,
+              mz,
+              ux,
+              uz,
+              len: subLen,
+              rank,
+              width,
+              cobbleZone,
+              alongOffset: cumulative + (k + 0.5) * subLen,
+            });
+            if ((++spanSteps & 63) === 0 && shouldYieldRoadSlice(sliceStart)) {
+              await yieldSlice();
+              yielded = true;
+              sliceStart = performance.now();
+            }
+          }
+          cumulative += segLen;
+        }
+      }
+    }
+    if ((fIdx & 31) === 31 && shouldYieldRoadSlice(sliceStart)) {
+      await yieldSlice();
+      yielded = true;
+      sliceStart = performance.now();
+    }
+  }
+
+  return createVoxelRoadsController(
+    group,
+    material,
+    warmupMesh,
+    hf,
+    roadHeight,
+    defaultMaxBuildsPerFrame,
+    intersections,
+    tiles,
+    isInsideJunction,
+    isNearCrossStreet,
+  );
 }

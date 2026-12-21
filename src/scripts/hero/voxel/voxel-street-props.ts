@@ -6,10 +6,12 @@ import { LINE, RAIL, type LineFeature } from '../lines-data.ts';
 import { toLocal } from '../geo.ts';
 import { hash1 } from '../util.ts';
 import { releaseAttributeOnUpload } from '../geometry-memory.ts';
+import { hasFrameBudget, yieldFrameWork } from '../task-yield.ts';
 import { DenseVoxelGrid, VoxelPalette, meshVoxelGrid, voxelMeshToGeometry } from './voxel-mesher.ts';
 import { VOXEL_PALETTE } from './voxel-palette.ts';
 import { createVoxelMaterial, type VoxelLightRig, type VoxelPointLight } from './voxel-shader.ts';
 import type { LinearRGB, RawVoxelMesh } from './voxel-types.ts';
+import { decompressGzipBrowser } from './vxm-codec.ts';
 
 /** Supported Kyoto street-life MagicaVoxel prop archetypes. */
 export const STREET_PROP_KINDS = ['lantern', 'vending', 'stall', 'bench', 'bicycle', 'streetlamp'] as const;
@@ -47,6 +49,243 @@ export interface VoxelStreetPropsResult {
   lights: VoxelPointLight[];
   update(camPos: THREE.Vector3): void;
   dispose(): void;
+}
+
+export interface PlacedProp {
+  kind: StreetPropKind;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  scale: number;
+}
+
+export interface VspHeightCheck {
+  x: number;
+  z: number;
+  y: number;
+}
+
+export interface VoxelStreetPropsVsp {
+  heightCheck: VspHeightCheck[];
+  props: PlacedProp[];
+}
+
+export interface VoxelStreetPropsBakeOptions {
+  loadBinary?: (file: string, priority?: RequestPriority) => Promise<Uint8Array>;
+  yieldSlice?: () => Promise<void>;
+}
+
+const VSP_MAGIC0 = 0x56; // 'V'
+const VSP_MAGIC1 = 0x53; // 'S'
+const VSP_MAGIC2 = 0x50; // 'P'
+const VSP_MAGIC3 = 0x31; // '1'
+const VSP_VERSION = 1;
+const VSP_HEADER_BYTES = 16;
+const VSP_HEIGHT_CHECK_TOLERANCE = 0.35;
+const ASYNC_SLICE_MS = 3;
+
+const PROP_KIND_TO_INDEX: Record<StreetPropKind, number> = {
+  lantern: 0,
+  vending: 1,
+  stall: 2,
+  bench: 3,
+  bicycle: 4,
+  streetlamp: 5,
+};
+
+function align4(n: number): number {
+  return (n + 3) & ~3;
+}
+
+function wrapYawRad(rad: number): number {
+  let a = rad % (Math.PI * 2);
+  if (a > Math.PI) a -= Math.PI * 2;
+  else if (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function shouldYieldSlice(sliceStart: number): boolean {
+  const elapsed = performance.now() - sliceStart;
+  return elapsed >= ASYNC_SLICE_MS || !hasFrameBudget(elapsed);
+}
+
+/**
+ * Encode pre-baked Kyoto street-life prop placements and DEM height checkpoints into
+ * compact uncompressed `'VSP1'` SoA binary bytes (compresses cleanly with gzip level 9).
+ */
+export function encodeVoxelStreetPropsVsp(payload: VoxelStreetPropsVsp): Uint8Array {
+  const props = payload.props;
+  const heightCheck = payload.heightCheck;
+  const propCount = props.length;
+  const hcCount = heightCheck.length;
+
+  const hcOffset = VSP_HEADER_BYTES;
+  const hcBytes = hcCount * 12;
+  const kindsOffset = hcOffset + hcBytes;
+  const xsOffset = align4(kindsOffset + propCount);
+  const ysOffset = xsOffset + propCount * 4;
+  const zsOffset = ysOffset + propCount * 4;
+  const yawOffset = zsOffset + propCount * 4;
+  const scaleOffset = yawOffset + propCount * 2;
+  const totalBytes = scaleOffset + propCount * 2;
+
+  const buf = new ArrayBuffer(totalBytes);
+  const u8 = new Uint8Array(buf);
+  const dv = new DataView(buf);
+
+  u8[0] = VSP_MAGIC0;
+  u8[1] = VSP_MAGIC1;
+  u8[2] = VSP_MAGIC2;
+  u8[3] = VSP_MAGIC3;
+  dv.setUint32(4, VSP_VERSION, true);
+  dv.setUint32(8, propCount, true);
+  dv.setUint32(12, hcCount, true);
+
+  let off = hcOffset;
+  for (let i = 0; i < hcCount; i++) {
+    const c = heightCheck[i];
+    dv.setFloat32(off, c.x, true);
+    dv.setFloat32(off + 4, c.z, true);
+    dv.setFloat32(off + 8, c.y, true);
+    off += 12;
+  }
+
+  const kinds = new Uint8Array(buf, kindsOffset, propCount);
+  const xs = new Float32Array(buf, xsOffset, propCount);
+  const ys = new Float32Array(buf, ysOffset, propCount);
+  const zs = new Float32Array(buf, zsOffset, propCount);
+  const yawI16 = new Int16Array(buf, yawOffset, propCount);
+  const scaleU16 = new Uint16Array(buf, scaleOffset, propCount);
+
+  const yawScale = 32767 / Math.PI;
+  for (let i = 0; i < propCount; i++) {
+    const p = props[i];
+    const kindIdx = PROP_KIND_TO_INDEX[p.kind];
+    if (kindIdx === undefined) {
+      throw new Error(`Unsupported street prop kind: ${String(p.kind)}`);
+    }
+    kinds[i] = kindIdx;
+    xs[i] = p.x;
+    ys[i] = p.y;
+    zs[i] = p.z;
+    const qYaw = Math.round(wrapYawRad(p.yaw) * yawScale);
+    yawI16[i] = qYaw < -32767 ? -32767 : qYaw > 32767 ? 32767 : qYaw;
+    const qScale = Math.round(p.scale * 10000);
+    scaleU16[i] = qScale < 0 ? 0 : qScale > 65535 ? 65535 : qScale;
+  }
+
+  return u8;
+}
+
+/** Decode uncompressed `'VSP1'` bytes synchronously. */
+export function decodeVoxelStreetPropsVspRaw(rawBytes: Uint8Array): VoxelStreetPropsVsp {
+  if (rawBytes.byteLength < VSP_HEADER_BYTES) {
+    throw new Error(`Invalid VSP1 payload: too short (${rawBytes.byteLength} bytes)`);
+  }
+  if (
+    rawBytes[0] !== VSP_MAGIC0 ||
+    rawBytes[1] !== VSP_MAGIC1 ||
+    rawBytes[2] !== VSP_MAGIC2 ||
+    rawBytes[3] !== VSP_MAGIC3
+  ) {
+    throw new Error('Invalid VSP1 payload: bad magic header');
+  }
+
+  let view = rawBytes;
+  if ((rawBytes.byteOffset & 3) !== 0) {
+    const aligned = new Uint8Array(rawBytes.byteLength);
+    aligned.set(rawBytes);
+    view = aligned;
+  }
+
+  const buf = view.buffer;
+  const baseOff = view.byteOffset;
+  const dv = new DataView(buf, baseOff, view.byteLength);
+  const version = dv.getUint32(4, true);
+  if (version !== VSP_VERSION) {
+    throw new Error(`Unsupported VSP version: ${version}`);
+  }
+  const propCount = dv.getUint32(8, true);
+  const hcCount = dv.getUint32(12, true);
+
+  const hcOffset = VSP_HEADER_BYTES;
+  const hcBytes = hcCount * 12;
+  const kindsOffset = hcOffset + hcBytes;
+  const xsOffset = align4(kindsOffset + propCount);
+  const ysOffset = xsOffset + propCount * 4;
+  const zsOffset = ysOffset + propCount * 4;
+  const yawOffset = zsOffset + propCount * 4;
+  const scaleOffset = yawOffset + propCount * 2;
+  const expectedBytes = scaleOffset + propCount * 2;
+
+  if (view.byteLength < expectedBytes) {
+    throw new Error(`Invalid VSP1 payload: truncated body (${view.byteLength} < ${expectedBytes})`);
+  }
+
+  const heightCheck: VspHeightCheck[] = new Array(hcCount);
+  let off = hcOffset;
+  for (let i = 0; i < hcCount; i++) {
+    heightCheck[i] = {
+      x: dv.getFloat32(off, true),
+      z: dv.getFloat32(off + 4, true),
+      y: dv.getFloat32(off + 8, true),
+    };
+    off += 12;
+  }
+
+  const kinds = new Uint8Array(buf, baseOff + kindsOffset, propCount);
+  const xs = new Float32Array(buf, baseOff + xsOffset, propCount);
+  const ys = new Float32Array(buf, baseOff + ysOffset, propCount);
+  const zs = new Float32Array(buf, baseOff + zsOffset, propCount);
+  const yawI16 = new Int16Array(buf, baseOff + yawOffset, propCount);
+  const scaleU16 = new Uint16Array(buf, baseOff + scaleOffset, propCount);
+
+  const invYaw = Math.PI / 32767;
+  const props: PlacedProp[] = new Array(propCount);
+  for (let i = 0; i < propCount; i++) {
+    const kind = STREET_PROP_KINDS[kinds[i]];
+    if (!kind) {
+      throw new Error(`Invalid VSP1 payload: unknown prop kind index ${kinds[i]}`);
+    }
+    props[i] = {
+      kind,
+      x: xs[i],
+      y: ys[i],
+      z: zs[i],
+      yaw: yawI16[i] * invYaw,
+      scale: scaleU16[i] * 0.0001,
+    };
+  }
+
+  return { heightCheck, props };
+}
+
+/**
+ * Decode `'VSP1'` bytes (either raw or gzip-compressed `.vsp.gz`) using the browser-safe
+ * `decompressGzipBrowser` helper with zero Node-only imports.
+ */
+export async function decodeVoxelStreetPropsVsp(bytes: Uint8Array): Promise<VoxelStreetPropsVsp> {
+  const raw = await decompressGzipBrowser(bytes);
+  return decodeVoxelStreetPropsVspRaw(raw);
+}
+
+function verifyStreetPropsHeightCheck(
+  heightCheck: readonly VspHeightCheck[],
+  hf: Pick<Heightfield, 'height'>,
+): void {
+  if (!heightCheck || heightCheck.length === 0) {
+    throw new Error('Pre-baked street props bundle missing heightCheck entries');
+  }
+  for (let i = 0; i < heightCheck.length; i++) {
+    const c = heightCheck[i];
+    const actual = hf.height(c.x, c.z);
+    if (!Number.isFinite(actual) || Math.abs(actual - c.y) >= VSP_HEIGHT_CHECK_TOLERANCE) {
+      throw new Error(
+        `Heightfield mismatch at (${c.x.toFixed(1)}, ${c.z.toFixed(1)}): expected ${c.y.toFixed(2)} m, got ${actual.toFixed(2)} m`,
+      );
+    }
+  }
 }
 
 /* ---------- 6 MagicaVoxel Kyoto street-life prop sculptors ---------- */
@@ -511,70 +750,100 @@ class SpatialGuard {
   private readonly waterPolys: WaterPoly[] = [];
   private readonly placedGrid = new Map<number, number[]>();
 
-  constructor(lines: readonly LineFeature[], boxes: readonly BoxBuilding[]) {
-    // 1. Index roads, rails, and water channels
+  constructor(lines: readonly LineFeature[], boxes: readonly BoxBuilding[], skipInit = false) {
+    if (skipInit) return;
+    for (let i = 0; i < lines.length; i++) this.indexLine(lines[i]);
+    for (let i = 0; i < boxes.length; i++) this.indexBox(boxes[i]);
+  }
+
+  static async createAsync(
+    lines: readonly LineFeature[],
+    boxes: readonly BoxBuilding[],
+    yieldSlice: () => Promise<void>,
+  ): Promise<{ guard: SpatialGuard; yielded: boolean }> {
+    const guard = new SpatialGuard(lines, boxes, true);
+    let sliceStart = performance.now();
+    let yielded = false;
+
     for (let i = 0; i < lines.length; i++) {
-      const f = lines[i];
-      const p = f.pts;
-      if (f.kind === LINE.road || f.kind === LINE.rail) {
-        let half: number;
-        if (f.kind === LINE.road) {
-          const rank = f.attr & 15;
-          if (rank >= ROAD_WIDTH.length) continue;
-          half = rank === 0 ? 1.15 : ROAD_WIDTH[rank] * 0.5;
-        } else {
-          if (f.attr & RAIL.elevated) continue;
-          half = f.attr & (RAIL.siding | RAIL.individual) ? 1.8 : f.attr & RAIL.multiple ? 5.2 : 3.0;
-        }
-        for (let k = 0; k < p.length - 2; k += 2) {
-          const ax = p[k], az = p[k + 1], bx = p[k + 2], bz = p[k + 3];
-          if (ax === bx && az === bz) continue;
-          const item: SegItem = { ax, az, bx, bz, half };
-          const pad = half + 2;
-          const x0 = Math.floor((Math.min(ax, bx) - pad) / this.segCell);
-          const x1 = Math.floor((Math.max(ax, bx) + pad) / this.segCell);
-          const z0 = Math.floor((Math.min(az, bz) - pad) / this.segCell);
-          const z1 = Math.floor((Math.max(az, bz) + pad) / this.segCell);
-          for (let gz = z0; gz <= z1; gz++) {
-            for (let gx = x0; gx <= x1; gx++) {
-              const key = cellKey(gx, gz);
-              let arr = this.segGrid.get(key);
-              if (!arr) this.segGrid.set(key, (arr = []));
-              arr.push(item);
-            }
-          }
-        }
-      } else if (f.kind === LINE.water || f.kind === LINE.waterHole) {
-        if (p.length < 6) continue;
-        let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
-        for (let k = 0; k < p.length; k += 2) {
-          const x = p[k], z = p[k + 1];
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (z < minZ) minZ = z;
-          if (z > maxZ) maxZ = z;
-        }
-        this.waterPolys.push({ minX, minZ, maxX, maxZ, pts: p, isHole: f.kind === LINE.waterHole });
+      guard.indexLine(lines[i]);
+      if ((i & 63) === 63 && shouldYieldSlice(sliceStart)) {
+        await yieldSlice();
+        yielded = true;
+        sliceStart = performance.now();
       }
     }
 
-    // 2. Index building box footprints
     for (let i = 0; i < boxes.length; i++) {
-      const b = boxes[i];
-      const hw = b.w * 0.5, hd = b.d * 0.5;
-      const r = Math.hypot(hw, hd) + 1;
-      const fp: BoxFootprint = { x: b.x, z: b.z, hw, hd, c: Math.cos(b.angle), s: Math.sin(b.angle) };
-      const x0 = Math.floor((b.x - r) / this.bldCell);
-      const x1 = Math.floor((b.x + r) / this.bldCell);
-      const z0 = Math.floor((b.z - r) / this.bldCell);
-      const z1 = Math.floor((b.z + r) / this.bldCell);
-      for (let gz = z0; gz <= z1; gz++) {
-        for (let gx = x0; gx <= x1; gx++) {
-          const key = cellKey(gx, gz);
-          let arr = this.bldGrid.get(key);
-          if (!arr) this.bldGrid.set(key, (arr = []));
-          arr.push(fp);
+      guard.indexBox(boxes[i]);
+      if ((i & 255) === 255 && shouldYieldSlice(sliceStart)) {
+        await yieldSlice();
+        yielded = true;
+        sliceStart = performance.now();
+      }
+    }
+
+    return { guard, yielded };
+  }
+
+  private indexLine(f: LineFeature): void {
+    const p = f.pts;
+    if (f.kind === LINE.road || f.kind === LINE.rail) {
+      let half: number;
+      if (f.kind === LINE.road) {
+        const rank = f.attr & 15;
+        if (rank >= ROAD_WIDTH.length) return;
+        half = rank === 0 ? 1.15 : ROAD_WIDTH[rank] * 0.5;
+      } else {
+        if (f.attr & RAIL.elevated) return;
+        half = f.attr & (RAIL.siding | RAIL.individual) ? 1.8 : f.attr & RAIL.multiple ? 5.2 : 3.0;
+      }
+      for (let k = 0; k < p.length - 2; k += 2) {
+        const ax = p[k], az = p[k + 1], bx = p[k + 2], bz = p[k + 3];
+        if (ax === bx && az === bz) continue;
+        const item: SegItem = { ax, az, bx, bz, half };
+        const pad = half + 2;
+        const x0 = Math.floor((Math.min(ax, bx) - pad) / this.segCell);
+        const x1 = Math.floor((Math.max(ax, bx) + pad) / this.segCell);
+        const z0 = Math.floor((Math.min(az, bz) - pad) / this.segCell);
+        const z1 = Math.floor((Math.max(az, bz) + pad) / this.segCell);
+        for (let gz = z0; gz <= z1; gz++) {
+          for (let gx = x0; gx <= x1; gx++) {
+            const key = cellKey(gx, gz);
+            let arr = this.segGrid.get(key);
+            if (!arr) this.segGrid.set(key, (arr = []));
+            arr.push(item);
+          }
         }
+      }
+    } else if (f.kind === LINE.water || f.kind === LINE.waterHole) {
+      if (p.length < 6) return;
+      let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+      for (let k = 0; k < p.length; k += 2) {
+        const x = p[k], z = p[k + 1];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+      this.waterPolys.push({ minX, minZ, maxX, maxZ, pts: p, isHole: f.kind === LINE.waterHole });
+    }
+  }
+
+  private indexBox(b: BoxBuilding): void {
+    const hw = b.w * 0.5, hd = b.d * 0.5;
+    const r = Math.hypot(hw, hd) + 1;
+    const fp: BoxFootprint = { x: b.x, z: b.z, hw, hd, c: Math.cos(b.angle), s: Math.sin(b.angle) };
+    const x0 = Math.floor((b.x - r) / this.bldCell);
+    const x1 = Math.floor((b.x + r) / this.bldCell);
+    const z0 = Math.floor((b.z - r) / this.bldCell);
+    const z1 = Math.floor((b.z + r) / this.bldCell);
+    for (let gz = z0; gz <= z1; gz++) {
+      for (let gx = x0; gx <= x1; gx++) {
+        const key = cellKey(gx, gz);
+        let arr = this.bldGrid.get(key);
+        if (!arr) this.bldGrid.set(key, (arr = []));
+        arr.push(fp);
       }
     }
   }
@@ -658,15 +927,6 @@ class SpatialGuard {
   }
 }
 
-interface PlacedProp {
-  kind: StreetPropKind;
-  x: number;
-  y: number;
-  z: number;
-  yaw: number;
-  scale: number;
-}
-
 const PROP_CLEARANCE: Record<StreetPropKind, { roadMargin: number; bldMargin: number; peerDist: number }> = {
   lantern: { roadMargin: 0.12, bldMargin: 0.10, peerDist: 3.0 },
   vending: { roadMargin: 0.18, bldMargin: 0.10, peerDist: 4.0 },
@@ -676,31 +936,12 @@ const PROP_CLEARANCE: Record<StreetPropKind, { roadMargin: number; bldMargin: nu
   streetlamp: { roadMargin: 0.12, bldMargin: 0.12, peerDist: 6.5 },
 };
 
-/**
- * Build deterministic instanced Kyoto street-life voxel props grouped into 400 m culled tiles
- * and register their warm/cool nocturnal pseudo-GI lights on `voxelLights`.
- */
-export function buildVoxelStreetProps(
-  env: Env,
-  voxelLights: VoxelLightRig,
+function createTryPlace(
+  guard: SpatialGuard,
+  placed: PlacedProp[],
   hf: Pick<Heightfield, 'height'>,
-  lines: LineFeature[],
-  buildings: { boxes: BoxBuilding[]; polys: PolyBuilding[] },
   roadHeight?: (x: number, z: number, dx: number, dz: number) => number,
-): VoxelStreetPropsResult {
-  const templates = buildVoxelStreetPropTemplates();
-  const material = createVoxelMaterial(env, voxelLights, {
-    instanced: true,
-    toneAmp: 0.04,
-    hueAmp: 0.015,
-    seamStrength: 0.85,
-    snow: true,
-    cacheKey: 'voxel-street-props-inst',
-  });
-
-  const guard = new SpatialGuard(lines, buildings.boxes);
-  const placed: PlacedProp[] = [];
-
+) {
   const sampleGround = (x: number, z: number, dx = 1, dz = 0): number => {
     if (roadHeight) {
       const h = roadHeight(x, z, dx, dz);
@@ -710,7 +951,7 @@ export function buildVoxelStreetProps(
     return Number.isFinite(h) ? h : 0;
   };
 
-  const tryPlace = (
+  return (
     kind: StreetPropKind,
     x: number,
     z: number,
@@ -730,135 +971,169 @@ export function buildVoxelStreetProps(
     placed.push({ kind, x, y, z, yaw, scale });
     return true;
   };
+}
+
+function placeRoadFeature(
+  f: LineFeature,
+  i: number,
+  priorityOnly: boolean,
+  startCount: number,
+  passBudget: number,
+  placed: PlacedProp[],
+  tryPlace: ReturnType<typeof createTryPlace>,
+): void {
+  if (f.kind !== LINE.road) return;
+  const rank = f.attr & 15;
+  if (rank >= ROAD_WIDTH.length) return;
+  const halfW = rank === 0 ? 1.15 : ROAD_WIDTH[rank] * 0.5;
+  const pts = f.pts;
+
+  for (let k = 0; k < pts.length - 2 && placed.length - startCount < passBudget && placed.length < MAX_TOTAL_PROPS; k += 2) {
+    const ax = pts[k], az = pts[k + 1], bx = pts[k + 2], bz = pts[k + 3];
+    const segLen = Math.hypot(bx - ax, bz - az);
+    if (segLen < 6) continue;
+    const midX = (ax + bx) * 0.5;
+    const midZ = (az + bz) * 0.5;
+    const distInfo = districtAt(midX, midZ);
+    const isPriority = distInfo.weight > 0.05;
+    if (priorityOnly !== isPriority) continue;
+
+    // Outside priority zones, only dress wider streets/avenues (rank >= 2) to keep density crisp
+    if (!isPriority && rank < 2) continue;
+
+    const tx = (bx - ax) / segLen;
+    const tz = (bz - az) / segLen;
+    const nx = -tz;
+    const nz = tx;
+
+    const lampSpacing = isPriority ? (rank >= 2 ? 26 : 22) : (rank >= 3 ? 42 : 58);
+    const steps = Math.max(1, Math.floor(segLen / lampSpacing));
+
+    for (let s = 0; s < steps && placed.length - startCount < passBudget && placed.length < MAX_TOTAL_PROPS; s++) {
+      const frac = (s + 0.5) / steps;
+      const cx = ax + tx * segLen * frac;
+      const cz = az + tz * segLen * frac;
+      const h = hash1(i * 193 + k * 37 + s * 17 + 11);
+      const side = (s + i) % 2 === 0 ? 1 : -1;
+      const curbOffset = halfW + (rank >= 3 ? 0.72 : 0.58);
+      const px = cx + side * nx * curbOffset;
+      const pz = cz + side * nz * curbOffset;
+      // Face inward toward the road center
+      const faceRoadYaw = Math.atan2(-side * nx, -side * nz);
+      const alongRoadYaw = Math.atan2(tx, tz);
+
+      if (rank >= 2 || isPriority) {
+        if (distInfo.style === 'historic' && rank <= 1) {
+          tryPlace('lantern', px, pz, faceRoadYaw, 1.0, tx, tz);
+        } else {
+          tryPlace('streetlamp', px, pz, faceRoadYaw, 1.0, tx, tz);
+        }
+      }
+
+      // Secondary sidewalk furniture opposite the lamp
+      if (isPriority || (rank >= 3 && h < 0.45)) {
+        const altSide = -side;
+        const bxPos = cx + altSide * nx * (halfW + 0.72);
+        const bzPos = cz + altSide * nz * (halfW + 0.72);
+        const altYaw = Math.atan2(-altSide * nx, -altSide * nz);
+        if (distInfo.style === 'riverside' || (rank >= 3 && h < 0.28)) {
+          tryPlace('bench', bxPos, bzPos, altYaw, 1.0, tx, tz);
+        } else if (distInfo.style === 'historic' && h < 0.35) {
+          tryPlace('lantern', bxPos, bzPos, altYaw, 1.0, tx, tz);
+        } else if ((distInfo.style === 'historic' || distInfo.style === 'downtown') && h < 0.54) {
+          tryPlace('stall', cx + altSide * nx * (halfW + 1.05), cz + altSide * nz * (halfW + 1.05), altYaw, 1.0, tx, tz);
+        } else if (h < 0.72) {
+          tryPlace('bicycle', bxPos, bzPos, alongRoadYaw, 1.0, tx, tz);
+        } else if (distInfo.style === 'downtown' || distInfo.style === 'station') {
+          tryPlace('vending', bxPos, bzPos, altYaw, 1.0, tx, tz);
+        }
+      }
+    }
+  }
+}
+
+function placeBuildingFeature(
+  b: BoxBuilding,
+  i: number,
+  priorityOnly: boolean,
+  tryPlace: ReturnType<typeof createTryPlace>,
+): void {
+  if (b.w < 3 || b.d < 3) return;
+  const distInfo = districtAt(b.x, b.z);
+  const isPriority = distInfo.weight > 0.05;
+  if (priorityOnly !== isPriority) return;
+
+  const h0 = hash1(i * 97 + 13);
+  const keepRate = isPriority ? 0.48 : 0.055;
+  if (h0 > keepRate) return;
+
+  const h1 = hash1(i * 149 + 29);
+  const h2 = hash1(i * 251 + 47);
+  const wooden = (b.kind & 3) === CLASS.wooden;
+  const use = b.kind >> 2;
+  const isCommercial = use === USAGE.shop || use === USAGE.hotel || distInfo.style === 'downtown';
+
+  let kind: StreetPropKind;
+  if (distInfo.style === 'historic') {
+    kind = h1 < 0.42 ? 'lantern' : h1 < 0.72 ? 'stall' : h1 < 0.88 ? 'bicycle' : 'bench';
+  } else if (distInfo.style === 'riverside') {
+    kind = h1 < 0.40 ? 'bench' : h1 < 0.66 ? 'lantern' : h1 < 0.84 ? 'bicycle' : 'stall';
+  } else if (isCommercial || distInfo.style === 'station') {
+    kind = h1 < 0.30 ? 'vending' : h1 < 0.54 ? 'lantern' : h1 < 0.76 ? 'stall' : h1 < 0.90 ? 'bicycle' : 'bench';
+  } else if (wooden) {
+    kind = h1 < 0.40 ? 'lantern' : h1 < 0.70 ? 'bicycle' : h1 < 0.86 ? 'vending' : 'stall';
+  } else {
+    kind = h1 < 0.40 ? 'vending' : h1 < 0.68 ? 'bicycle' : h1 < 0.84 ? 'bench' : h1 < 0.94 ? 'lantern' : 'stall';
+  }
+
+  const cos = Math.cos(b.angle);
+  const sin = Math.sin(b.angle);
+  const pad = kind === 'stall' ? 1.35 : kind === 'vending' ? 0.72 : 0.85;
+  const sideStart = Math.floor(h2 * 4);
+  for (let s = 0; s < 4; s++) {
+    const faceIdx = (sideStart + s) & 3;
+    let lx = 0, lz = 0, outLx = 0, outLz = 0;
+    if (faceIdx === 0) { lz = b.d * 0.5 + pad; outLz = 1; }
+    else if (faceIdx === 1) { lz = -(b.d * 0.5 + pad); outLz = -1; }
+    else if (faceIdx === 2) { lx = b.w * 0.5 + pad; outLx = 1; }
+    else { lx = -(b.w * 0.5 + pad); outLx = -1; }
+
+    const px = b.x + cos * lx - sin * lz;
+    const pz = b.z + sin * lx + cos * lz;
+    const outX = cos * outLx - sin * outLz;
+    const outZ = sin * outLx + cos * outLz;
+    const yaw = kind === 'bicycle'
+      ? Math.atan2(-outZ, outX)
+      : Math.atan2(outX, outZ);
+    if (tryPlace(kind, px, pz, yaw, 1.0, cos, sin)) break;
+  }
+}
+
+/**
+ * Deterministic Kyoto street-life prop placement shared identically by the runtime builder,
+ * cooperative async fallback, and offline `tools/bake-voxel-street-props.mjs` baker.
+ */
+export function computeVoxelStreetPropPlacements(
+  hf: Pick<Heightfield, 'height'>,
+  lines: LineFeature[],
+  buildings: { boxes: BoxBuilding[]; polys: PolyBuilding[] },
+  roadHeight?: (x: number, z: number, dx: number, dz: number) => number,
+): PlacedProp[] {
+  const guard = new SpatialGuard(lines, buildings.boxes);
+  const placed: PlacedProp[] = [];
+  const tryPlace = createTryPlace(guard, placed, hf, roadHeight);
 
   const placeAlongRoads = (priorityOnly: boolean, passBudget: number) => {
     const startCount = placed.length;
     for (let i = 0; i < lines.length && placed.length - startCount < passBudget && placed.length < MAX_TOTAL_PROPS; i++) {
-      const f = lines[i];
-      if (f.kind !== LINE.road) continue;
-      const rank = f.attr & 15;
-      if (rank >= ROAD_WIDTH.length) continue;
-      const halfW = rank === 0 ? 1.15 : ROAD_WIDTH[rank] * 0.5;
-      const pts = f.pts;
-
-      for (let k = 0; k < pts.length - 2 && placed.length - startCount < passBudget && placed.length < MAX_TOTAL_PROPS; k += 2) {
-        const ax = pts[k], az = pts[k + 1], bx = pts[k + 2], bz = pts[k + 3];
-        const segLen = Math.hypot(bx - ax, bz - az);
-        if (segLen < 6) continue;
-        const midX = (ax + bx) * 0.5;
-        const midZ = (az + bz) * 0.5;
-        const distInfo = districtAt(midX, midZ);
-        const isPriority = distInfo.weight > 0.05;
-        if (priorityOnly !== isPriority) continue;
-
-        // Outside priority zones, only dress wider streets/avenues (rank >= 2) to keep density crisp
-        if (!isPriority && rank < 2) continue;
-
-        const tx = (bx - ax) / segLen;
-        const tz = (bz - az) / segLen;
-        const nx = -tz;
-        const nz = tx;
-
-        const lampSpacing = isPriority ? (rank >= 2 ? 26 : 22) : (rank >= 3 ? 42 : 58);
-        const steps = Math.max(1, Math.floor(segLen / lampSpacing));
-
-        for (let s = 0; s < steps && placed.length - startCount < passBudget && placed.length < MAX_TOTAL_PROPS; s++) {
-          const frac = (s + 0.5) / steps;
-          const cx = ax + tx * segLen * frac;
-          const cz = az + tz * segLen * frac;
-          const h = hash1(i * 193 + k * 37 + s * 17 + 11);
-          const side = (s + i) % 2 === 0 ? 1 : -1;
-          const curbOffset = halfW + (rank >= 3 ? 0.72 : 0.58);
-          const px = cx + side * nx * curbOffset;
-          const pz = cz + side * nz * curbOffset;
-          // Face inward toward the road center
-          const faceRoadYaw = Math.atan2(-side * nx, -side * nz);
-          const alongRoadYaw = Math.atan2(tx, tz);
-
-          if (rank >= 2 || isPriority) {
-            if (distInfo.style === 'historic' && rank <= 1) {
-              tryPlace('lantern', px, pz, faceRoadYaw, 1.0, tx, tz);
-            } else {
-              tryPlace('streetlamp', px, pz, faceRoadYaw, 1.0, tx, tz);
-            }
-          }
-
-          // Secondary sidewalk furniture opposite the lamp
-          if (isPriority || (rank >= 3 && h < 0.45)) {
-            const altSide = -side;
-            const bxPos = cx + altSide * nx * (halfW + 0.72);
-            const bzPos = cz + altSide * nz * (halfW + 0.72);
-            const altYaw = Math.atan2(-altSide * nx, -altSide * nz);
-            if (distInfo.style === 'riverside' || (rank >= 3 && h < 0.28)) {
-              tryPlace('bench', bxPos, bzPos, altYaw, 1.0, tx, tz);
-            } else if (distInfo.style === 'historic' && h < 0.35) {
-              tryPlace('lantern', bxPos, bzPos, altYaw, 1.0, tx, tz);
-            } else if ((distInfo.style === 'historic' || distInfo.style === 'downtown') && h < 0.54) {
-              tryPlace('stall', cx + altSide * nx * (halfW + 1.05), cz + altSide * nz * (halfW + 1.05), altYaw, 1.0, tx, tz);
-            } else if (h < 0.72) {
-              tryPlace('bicycle', bxPos, bzPos, alongRoadYaw, 1.0, tx, tz);
-            } else if (distInfo.style === 'downtown' || distInfo.style === 'station') {
-              tryPlace('vending', bxPos, bzPos, altYaw, 1.0, tx, tz);
-            }
-          }
-        }
-      }
+      placeRoadFeature(lines[i], i, priorityOnly, startCount, passBudget, placed, tryPlace);
     }
   };
 
   const placeAlongBuildings = (priorityOnly: boolean, passBudget: number) => {
     const startCount = placed.length;
     for (let i = 0; i < buildings.boxes.length && placed.length - startCount < passBudget && placed.length < MAX_TOTAL_PROPS; i++) {
-      const b = buildings.boxes[i];
-      if (b.w < 3 || b.d < 3) continue;
-      const distInfo = districtAt(b.x, b.z);
-      const isPriority = distInfo.weight > 0.05;
-      if (priorityOnly !== isPriority) continue;
-
-      const h0 = hash1(i * 97 + 13);
-      const keepRate = isPriority ? 0.48 : 0.055;
-      if (h0 > keepRate) continue;
-
-      const h1 = hash1(i * 149 + 29);
-      const h2 = hash1(i * 251 + 47);
-      const wooden = (b.kind & 3) === CLASS.wooden;
-      const use = b.kind >> 2;
-      const isCommercial = use === USAGE.shop || use === USAGE.hotel || distInfo.style === 'downtown';
-
-      let kind: StreetPropKind;
-      if (distInfo.style === 'historic') {
-        kind = h1 < 0.42 ? 'lantern' : h1 < 0.72 ? 'stall' : h1 < 0.88 ? 'bicycle' : 'bench';
-      } else if (distInfo.style === 'riverside') {
-        kind = h1 < 0.40 ? 'bench' : h1 < 0.66 ? 'lantern' : h1 < 0.84 ? 'bicycle' : 'stall';
-      } else if (isCommercial || distInfo.style === 'station') {
-        kind = h1 < 0.30 ? 'vending' : h1 < 0.54 ? 'lantern' : h1 < 0.76 ? 'stall' : h1 < 0.90 ? 'bicycle' : 'bench';
-      } else if (wooden) {
-        kind = h1 < 0.40 ? 'lantern' : h1 < 0.70 ? 'bicycle' : h1 < 0.86 ? 'vending' : 'stall';
-      } else {
-        kind = h1 < 0.40 ? 'vending' : h1 < 0.68 ? 'bicycle' : h1 < 0.84 ? 'bench' : h1 < 0.94 ? 'lantern' : 'stall';
-      }
-
-      const cos = Math.cos(b.angle);
-      const sin = Math.sin(b.angle);
-      const pad = kind === 'stall' ? 1.35 : kind === 'vending' ? 0.72 : 0.85;
-      const sideStart = Math.floor(h2 * 4);
-      for (let s = 0; s < 4; s++) {
-        const faceIdx = (sideStart + s) & 3;
-        let lx = 0, lz = 0, outLx = 0, outLz = 0;
-        if (faceIdx === 0) { lz = b.d * 0.5 + pad; outLz = 1; }
-        else if (faceIdx === 1) { lz = -(b.d * 0.5 + pad); outLz = -1; }
-        else if (faceIdx === 2) { lx = b.w * 0.5 + pad; outLx = 1; }
-        else { lx = -(b.w * 0.5 + pad); outLx = -1; }
-
-        const px = b.x + cos * lx - sin * lz;
-        const pz = b.z + sin * lx + cos * lz;
-        const outX = cos * outLx - sin * outLz;
-        const outZ = sin * outLx + cos * outLz;
-        const yaw = kind === 'bicycle'
-          ? Math.atan2(-outZ, outX)
-          : Math.atan2(outX, outZ);
-        if (tryPlace(kind, px, pz, yaw, 1.0, cos, sin)) break;
-      }
+      placeBuildingFeature(buildings.boxes[i], i, priorityOnly, tryPlace);
     }
   };
 
@@ -867,106 +1142,132 @@ export function buildVoxelStreetProps(
   placeAlongBuildings(true, 3500);
   placeAlongRoads(false, 2800);
   placeAlongBuildings(false, 2200);
+  return placed;
+}
 
-  // --- Group placed instances into 1000 m spatial tiles (tight per-tile AABBs) + collect nocturnal pseudo-GI lights ---
-  interface TileBucket {
-    minX: number;
-    minZ: number;
-    maxX: number;
-    maxZ: number;
-    byKind: Map<StreetPropKind, PlacedProp[]>;
-  }
-  const tileMap = new Map<number, TileBucket>();
-  const lights: VoxelPointLight[] = [];
-
-  for (let i = 0; i < placed.length; i++) {
-    const p = placed[i];
-    const tx = Math.floor(p.x / STREET_PROP_TILE_SIZE);
-    const tz = Math.floor(p.z / STREET_PROP_TILE_SIZE);
-    const key = (tx + 32768) * 65536 + (tz + 32768);
-    let tile = tileMap.get(key);
-    if (!tile) {
-      tile = {
-        minX: p.x - 2,
-        minZ: p.z - 2,
-        maxX: p.x + 2,
-        maxZ: p.z + 2,
-        byKind: new Map(),
-      };
-      tileMap.set(key, tile);
-    } else {
-      if (p.x - 2 < tile.minX) tile.minX = p.x - 2;
-      if (p.z - 2 < tile.minZ) tile.minZ = p.z - 2;
-      if (p.x + 2 > tile.maxX) tile.maxX = p.x + 2;
-      if (p.z + 2 > tile.maxZ) tile.maxZ = p.z + 2;
-    }
-    let arr = tile.byKind.get(p.kind);
-    if (!arr) {
-      arr = [];
-      tile.byKind.set(p.kind, arr);
-    }
-    arr.push(p);
-
-    const tpl = templates[p.kind];
-    if (tpl.lightOffset && tpl.lightSpec) {
-      const [ox, oy, oz] = tpl.lightOffset;
-      const sy = Math.sin(p.yaw);
-      const cy = Math.cos(p.yaw);
-      // Matches Three.js makeRotationY(yaw): x' = cx + ox*cy + oz*sy, z' = cz - ox*sy + oz*cy
-      lights.push({
-        x: p.x + (ox * cy + oz * sy) * p.scale,
-        y: p.y + oy * p.scale,
-        z: p.z + (-ox * sy + oz * cy) * p.scale,
-        radius: tpl.lightSpec.radius,
-        color: tpl.lightSpec.color,
-        r0: tpl.lightSpec.r0,
-      });
-    }
+async function computeVoxelStreetPropPlacementsAsync(
+  hf: Pick<Heightfield, 'height'>,
+  lines: LineFeature[],
+  buildings: { boxes: BoxBuilding[]; polys: PolyBuilding[] },
+  roadHeight: ((x: number, z: number, dx: number, dz: number) => number) | undefined,
+  yieldSlice: () => Promise<void>,
+): Promise<{ placed: PlacedProp[]; yielded: boolean }> {
+  const { guard, yielded: guardYielded } = await SpatialGuard.createAsync(lines, buildings.boxes, yieldSlice);
+  let yielded = guardYielded;
+  if (!yielded && (lines.length > 0 || buildings.boxes.length > 0)) {
+    await yieldSlice();
+    yielded = true;
   }
 
-  const group = new THREE.Group();
-  group.name = 'voxel-street-props';
+  const placed: PlacedProp[] = [];
+  const tryPlace = createTryPlace(guard, placed, hf, roadHeight);
+  let sliceStart = performance.now();
 
-  interface CulledTile {
-    minX: number;
-    minZ: number;
-    maxX: number;
-    maxZ: number;
-    group: THREE.Group;
-  }
-  const tiles: CulledTile[] = [];
-  const dummy = new THREE.Object3D();
-
-  for (const tile of tileMap.values()) {
-    const tileGroup = new THREE.Group();
-    for (const [kind, list] of tile.byKind.entries()) {
-      const tpl = templates[kind];
-      const inst = new THREE.InstancedMesh(tpl.geometry, material, list.length);
-      inst.name = `voxel-prop-${kind}`;
-      for (let i = 0; i < list.length; i++) {
-        const p = list[i];
-        dummy.position.set(p.x, p.y, p.z);
-        dummy.rotation.set(0, p.yaw, 0);
-        dummy.scale.setScalar(p.scale);
-        dummy.updateMatrix();
-        inst.setMatrixAt(i, dummy.matrix);
+  const placeAlongRoadsAsync = async (priorityOnly: boolean, passBudget: number) => {
+    const startCount = placed.length;
+    for (let i = 0; i < lines.length && placed.length - startCount < passBudget && placed.length < MAX_TOTAL_PROPS; i++) {
+      placeRoadFeature(lines[i], i, priorityOnly, startCount, passBudget, placed, tryPlace);
+      if ((i & 31) === 31 && shouldYieldSlice(sliceStart)) {
+        await yieldSlice();
+        yielded = true;
+        sliceStart = performance.now();
       }
-      inst.instanceMatrix.needsUpdate = true;
-      inst.computeBoundingSphere();
-      releaseAttributeOnUpload(inst.instanceMatrix);
-      // Sub-texel street props (< 1m poles/lanterns/vending/stalls) do not cast sun shadows at 3.4-13.7 m/texel.
-      tileGroup.add(inst);
     }
-    group.add(tileGroup);
-    tiles.push({
-      minX: tile.minX,
-      minZ: tile.minZ,
-      maxX: tile.maxX,
-      maxZ: tile.maxZ,
-      group: tileGroup,
+  };
+
+  const placeAlongBuildingsAsync = async (priorityOnly: boolean, passBudget: number) => {
+    const startCount = placed.length;
+    for (let i = 0; i < buildings.boxes.length && placed.length - startCount < passBudget && placed.length < MAX_TOTAL_PROPS; i++) {
+      placeBuildingFeature(buildings.boxes[i], i, priorityOnly, tryPlace);
+      if ((i & 127) === 127 && shouldYieldSlice(sliceStart)) {
+        await yieldSlice();
+        yielded = true;
+        sliceStart = performance.now();
+      }
+    }
+  };
+
+  await placeAlongRoadsAsync(true, 3500);
+  await placeAlongBuildingsAsync(true, 3500);
+  await placeAlongRoadsAsync(false, 2800);
+  await placeAlongBuildingsAsync(false, 2200);
+  return { placed, yielded };
+}
+
+interface StreetPropTileBucket {
+  minX: number;
+  minZ: number;
+  maxX: number;
+  maxZ: number;
+  byKind: Map<StreetPropKind, PlacedProp[]>;
+}
+
+interface StreetPropCulledTile {
+  minX: number;
+  minZ: number;
+  maxX: number;
+  maxZ: number;
+  group: THREE.Group;
+}
+
+function addPropToBucketAndLights(
+  p: PlacedProp,
+  templates: Record<StreetPropKind, StreetPropTemplate>,
+  tileMap: Map<number, StreetPropTileBucket>,
+  lights: VoxelPointLight[],
+): void {
+  const tx = Math.floor(p.x / STREET_PROP_TILE_SIZE);
+  const tz = Math.floor(p.z / STREET_PROP_TILE_SIZE);
+  const key = (tx + 32768) * 65536 + (tz + 32768);
+  let tile = tileMap.get(key);
+  if (!tile) {
+    tile = {
+      minX: p.x - 2,
+      minZ: p.z - 2,
+      maxX: p.x + 2,
+      maxZ: p.z + 2,
+      byKind: new Map(),
+    };
+    tileMap.set(key, tile);
+  } else {
+    if (p.x - 2 < tile.minX) tile.minX = p.x - 2;
+    if (p.z - 2 < tile.minZ) tile.minZ = p.z - 2;
+    if (p.x + 2 > tile.maxX) tile.maxX = p.x + 2;
+    if (p.z + 2 > tile.maxZ) tile.maxZ = p.z + 2;
+  }
+  let arr = tile.byKind.get(p.kind);
+  if (!arr) {
+    arr = [];
+    tile.byKind.set(p.kind, arr);
+  }
+  arr.push(p);
+
+  const tpl = templates[p.kind];
+  if (tpl.lightOffset && tpl.lightSpec) {
+    const [ox, oy, oz] = tpl.lightOffset;
+    const sy = Math.sin(p.yaw);
+    const cy = Math.cos(p.yaw);
+    // Matches Three.js makeRotationY(yaw): x' = cx + ox*cy + oz*sy, z' = cz - ox*sy + oz*cy
+    lights.push({
+      x: p.x + (ox * cy + oz * sy) * p.scale,
+      y: p.y + oy * p.scale,
+      z: p.z + (-ox * sy + oz * cy) * p.scale,
+      radius: tpl.lightSpec.radius,
+      color: tpl.lightSpec.color,
+      r0: tpl.lightSpec.r0,
     });
   }
+}
 
+function finalizeStreetPropsResult(
+  voxelLights: VoxelLightRig,
+  hf: Pick<Heightfield, 'height'>,
+  templates: Record<StreetPropKind, StreetPropTemplate>,
+  material: THREE.ShaderMaterial,
+  group: THREE.Group,
+  tiles: StreetPropCulledTile[],
+  lights: VoxelPointLight[],
+): VoxelStreetPropsResult {
   voxelLights.setSource('street-props', lights);
 
   const maxCullDistSq = STREET_PROP_CULL_DISTANCE * STREET_PROP_CULL_DISTANCE;
@@ -1023,4 +1324,212 @@ export function buildVoxelStreetProps(
       material.dispose();
     },
   };
+}
+
+/**
+ * Build deterministic instanced Kyoto street-life voxel props grouped into 1000 m culled tiles
+ * and register their warm/cool nocturnal pseudo-GI lights on `voxelLights`.
+ */
+export function buildVoxelStreetProps(
+  env: Env,
+  voxelLights: VoxelLightRig,
+  hf: Pick<Heightfield, 'height'>,
+  lines: LineFeature[],
+  buildings: { boxes: BoxBuilding[]; polys: PolyBuilding[] },
+  roadHeight?: (x: number, z: number, dx: number, dz: number) => number,
+): VoxelStreetPropsResult {
+  const templates = buildVoxelStreetPropTemplates();
+  const material = createVoxelMaterial(env, voxelLights, {
+    instanced: true,
+    toneAmp: 0.04,
+    hueAmp: 0.015,
+    seamStrength: 0.85,
+    snow: true,
+    cacheKey: 'voxel-street-props-inst',
+  });
+
+  const placed = computeVoxelStreetPropPlacements(hf, lines, buildings, roadHeight);
+
+  const tileMap = new Map<number, StreetPropTileBucket>();
+  const lights: VoxelPointLight[] = [];
+  for (let i = 0; i < placed.length; i++) {
+    addPropToBucketAndLights(placed[i], templates, tileMap, lights);
+  }
+
+  const group = new THREE.Group();
+  group.name = 'voxel-street-props';
+  const tiles: StreetPropCulledTile[] = [];
+  const dummy = new THREE.Object3D();
+
+  for (const tile of tileMap.values()) {
+    const tileGroup = new THREE.Group();
+    for (const [kind, list] of tile.byKind.entries()) {
+      const tpl = templates[kind];
+      const inst = new THREE.InstancedMesh(tpl.geometry, material, list.length);
+      inst.name = `voxel-prop-${kind}`;
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        dummy.position.set(p.x, p.y, p.z);
+        dummy.rotation.set(0, p.yaw, 0);
+        dummy.scale.setScalar(p.scale);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      releaseAttributeOnUpload(inst.instanceMatrix);
+      // Sub-texel street props (< 1m poles/lanterns/vending/stalls) do not cast sun shadows at 3.4-13.7 m/texel.
+      tileGroup.add(inst);
+    }
+    group.add(tileGroup);
+    tiles.push({
+      minX: tile.minX,
+      minZ: tile.minZ,
+      maxX: tile.maxX,
+      maxZ: tile.maxZ,
+      group: tileGroup,
+    });
+  }
+
+  return finalizeStreetPropsResult(voxelLights, hf, templates, material, group, tiles, lights);
+}
+
+async function buildVoxelStreetPropTemplatesAsync(
+  yieldSlice: () => Promise<void>,
+): Promise<Record<StreetPropKind, StreetPropTemplate>> {
+  const builders: readonly [StreetPropKind, () => StreetPropTemplate][] = [
+    ['lantern', buildLanternTemplate],
+    ['vending', buildVendingTemplate],
+    ['stall', buildStallTemplate],
+    ['bench', buildBenchTemplate],
+    ['bicycle', buildBicycleTemplate],
+    ['streetlamp', buildStreetlampTemplate],
+  ];
+  const out = {} as Record<StreetPropKind, StreetPropTemplate>;
+  let sliceStart = performance.now();
+  for (let i = 0; i < builders.length; i++) {
+    const [kind, fn] = builders[i];
+    out[kind] = fn();
+    if (shouldYieldSlice(sliceStart)) {
+      await yieldSlice();
+      sliceStart = performance.now();
+    }
+  }
+  return out;
+}
+
+/**
+ * Cooperative async builder for Kyoto street-life voxel props:
+ * 1. Tries pre-baked `'voxel-street-props.vsp.gz'` via `options.loadBinary` and verifies DEM `heightCheck`.
+ * 2. On hit, yields and builds the 6 templates + 1000 m instanced tiles in `<= 3 ms` slices.
+ * 3. On missing asset or DEM mismatch, runs the exact procedural `SpatialGuard` + 4-stage placement
+ *    and instanced tile construction cooperatively in `<= 3 ms` slices.
+ */
+export async function buildVoxelStreetPropsAsync(
+  env: Env,
+  voxelLights: VoxelLightRig,
+  hf: Pick<Heightfield, 'height'>,
+  lines: LineFeature[],
+  buildings: { boxes: BoxBuilding[]; polys: PolyBuilding[] },
+  roadHeight?: (x: number, z: number, dx: number, dz: number) => number,
+  options?: VoxelStreetPropsBakeOptions,
+): Promise<VoxelStreetPropsResult> {
+  const yieldSlice = options?.yieldSlice ?? (() => yieldFrameWork(3));
+  let placed: PlacedProp[] | null = null;
+  let yielded = false;
+
+  if (options?.loadBinary) {
+    try {
+      const payload = await options.loadBinary('voxel-street-props.vsp.gz', 'low');
+      const decoded = await decodeVoxelStreetPropsVsp(payload);
+      verifyStreetPropsHeightCheck(decoded.heightCheck, hf);
+      placed = decoded.props;
+      await yieldSlice();
+      yielded = true;
+    } catch (error) {
+      console.warn(
+        '[voxel-street-props] Pre-baked voxel-street-props.vsp.gz unavailable or mismatched; falling back to procedural placement',
+        error,
+      );
+    }
+  }
+
+  if (placed === null) {
+    const procedural = await computeVoxelStreetPropPlacementsAsync(hf, lines, buildings, roadHeight, yieldSlice);
+    placed = procedural.placed;
+    yielded = yielded || procedural.yielded;
+  }
+
+  const templates = await buildVoxelStreetPropTemplatesAsync(yieldSlice);
+  const material = createVoxelMaterial(env, voxelLights, {
+    instanced: true,
+    toneAmp: 0.04,
+    hueAmp: 0.015,
+    seamStrength: 0.85,
+    snow: true,
+    cacheKey: 'voxel-street-props-inst',
+  });
+
+  const tileMap = new Map<number, StreetPropTileBucket>();
+  const lights: VoxelPointLight[] = [];
+  let sliceStart = performance.now();
+
+  for (let i = 0; i < placed.length; i++) {
+    addPropToBucketAndLights(placed[i], templates, tileMap, lights);
+    if ((i & 127) === 127 && shouldYieldSlice(sliceStart)) {
+      await yieldSlice();
+      yielded = true;
+      sliceStart = performance.now();
+    }
+  }
+
+  const group = new THREE.Group();
+  group.name = 'voxel-street-props';
+  const tiles: StreetPropCulledTile[] = [];
+  const dummy = new THREE.Object3D();
+
+  for (const tile of tileMap.values()) {
+    const tileGroup = new THREE.Group();
+    for (const [kind, list] of tile.byKind.entries()) {
+      const tpl = templates[kind];
+      const inst = new THREE.InstancedMesh(tpl.geometry, material, list.length);
+      inst.name = `voxel-prop-${kind}`;
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        dummy.position.set(p.x, p.y, p.z);
+        dummy.rotation.set(0, p.yaw, 0);
+        dummy.scale.setScalar(p.scale);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+        if ((i & 127) === 127 && shouldYieldSlice(sliceStart)) {
+          await yieldSlice();
+          yielded = true;
+          sliceStart = performance.now();
+        }
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      releaseAttributeOnUpload(inst.instanceMatrix);
+      tileGroup.add(inst);
+      if (shouldYieldSlice(sliceStart)) {
+        await yieldSlice();
+        yielded = true;
+        sliceStart = performance.now();
+      }
+    }
+    group.add(tileGroup);
+    tiles.push({
+      minX: tile.minX,
+      minZ: tile.minZ,
+      maxX: tile.maxX,
+      maxZ: tile.maxZ,
+      group: tileGroup,
+    });
+  }
+
+  if (!yielded && placed.length > 0) {
+    await yieldSlice();
+  }
+
+  return finalizeStreetPropsResult(voxelLights, hf, templates, material, group, tiles, lights);
 }
