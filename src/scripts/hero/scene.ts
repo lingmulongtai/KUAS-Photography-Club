@@ -27,6 +27,7 @@ import { parseStarCatalog } from './stars-data';
 import { createPost } from './post';
 import { createSunRays } from './sun-rays';
 import { createStarburst } from './starburst';
+import { createVolumetricAtmosphere } from './volumetric-atmosphere';
 import {
   createTrafficAudioProbe,
   createVoxelWorldRuntime,
@@ -552,15 +553,19 @@ export function createHero(
   const shadow = createSunShadow(renderer, scene, env, opts.quality >= 0.95 ? 4096 : opts.quality > 0.75 ? 3072 : 2048);
   const sunRays = createSunRays(env, camera, opts.quality);
   const starburst = createStarburst(env, camera, opts.quality);
+  const volAtmo = createVolumetricAtmosphere(env, camera, adaptiveQuality.effects);
   renderer.domElement.addEventListener('webglcontextrestored', clouds.restored);
   renderer.domElement.addEventListener('webglcontextrestored', cloudBlur.restored);
   renderer.domElement.addEventListener('webglcontextrestored', cloudHistory.restored);
   renderer.domElement.addEventListener('webglcontextrestored', sunRays.restored);
   renderer.domElement.addEventListener('webglcontextrestored', starburst.restored);
+  renderer.domElement.addEventListener('webglcontextrestored', volAtmo.restored);
   scene.add(sky.mesh, celestial.group, meteors.group);
-  const post = createPost(renderer, scene, camera, opts.quality > 0.75 ? 4 : 2, clouds.mesh, sunRays.pass, starburst);
+  const post = createPost(renderer, scene, camera, opts.quality > 0.75 ? 4 : 2, clouds.mesh, sunRays.pass, starburst, volAtmo);
+  renderer.domElement.addEventListener('webglcontextrestored', post.restored);
   sunRays.setDepthTexture(post.depthTexture);
   starburst.setDepthTexture(post.depthTexture);
+  volAtmo.setSceneDepth(post.depthTexture);
   clouds.uniforms.uSceneDepth.value = post.depthTexture;
   const frameQueue = createFrameQueue(renderer.getContext());
   const gpuTimer = createGpuFrameTimer(gl);
@@ -650,7 +655,10 @@ export function createHero(
   let precipitationReady = false;
   let precipitationCompiling = false;
   const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points, precipitationHost], 2);
-  waterReflection.setOnReflectPass((active) => nationwide?.ground.setReflectPass(active));
+  waterReflection.setOnReflectPass((active) => {
+    env.uReflectPass.value = active ? 1 : 0;
+    nationwide?.ground.setReflectPass(active);
+  });
   let setTerrainCacheLimit: ((limit: number) => void) | null = null;
   let setForestCacheLimit: ((bytes: number) => void) | null = null;
   let setCarsFraction: ((fraction: number) => void) | null = null;
@@ -671,6 +679,7 @@ export function createHero(
     sunRays.setBudget(eff.sunRays, eff.sunRaysScale, immediate);
     starburst.setEnabled(eff.starburst);
     starburst.setQualityTier(adaptiveQuality.tier);
+    volAtmo.setBudget(eff);
     clouds.uniforms.uMarchSteps.value = Math.min(eff.cloudSteps, maxCloudSteps);
     clouds.setQualityTier(adaptiveQuality.tier);
     precipitation?.setQualityTier(adaptiveQuality.tier);
@@ -684,9 +693,11 @@ export function createHero(
     post.setQuality({
       samples: eff.msaaSamples,
       bloomMaxWidth: eff.bloomMaxWidth,
+      bloomMips: eff.bloomMips,
       onDepthTextureChange: (tex) => {
         sunRays.setDepthTexture(tex);
         starburst.setDepthTexture(tex);
+        volAtmo.setSceneDepth(tex);
         clouds.uniforms.uSceneDepth.value = tex;
         birdRig?.setSceneDepth?.(tex, post.width, post.height);
       },
@@ -1298,7 +1309,7 @@ export function createHero(
     const earlyPrograms: Promise<unknown>[] = [
       ...[sky.mesh, celestial.group, meteors.group, snow.points, clouds.mesh, cloudBlur.compositeMesh, cloudHistory.compositeMesh].map(prepare),
       warmRegionUploadProbe(renderer, camera),
-      post.preparePasses([sunRays.rayMesh, sunRays.compositeMesh, ...starburst.warmupMeshes, clouds.columnMesh, cloudBlur.reconMesh]),
+      post.preparePasses([sunRays.rayMesh, ...starburst.warmupMeshes, clouds.columnMesh, cloudBlur.reconMesh]),
     ];
     if (cloudsV2) void clouds.warmupNoise(renderer);
     const warmProgram = (object: THREE.Object3D) => { earlyPrograms.push(prepare(object)); };
@@ -3628,6 +3639,7 @@ export function createHero(
     };
   }
 
+  const WARM_GROUND_BOUNCE = new THREE.Color(0.55, 0.45, 0.32);
   let lastDirectSun = 0;
   function applyTime(date: Date, t: number, dt = 0) {
     const astroGeo = renderOrigin.inKansai ? KYOTO : fromLocal(camWorldPos.x, camWorldPos.z);
@@ -3771,8 +3783,14 @@ export function createHero(
     // Keep Three.js PBR lights (used by Expo 3D Tiles and regional GLB landmarks) evenly balanced across all angles.
     landmarkLights.sun.color.copy(env.uSunLight.value).add(env.uMoonLight.value);
     landmarkLights.sun.position.copy(directSun > 0 ? env.uSunDir.value : env.uMoonDir.value);
-    landmarkLights.sky.color.copy(env.uMid.value).lerp(env.uHorizon.value, .45);
-    landmarkLights.sky.groundColor.copy(env.uHorizon.value).multiplyScalar(.55);
+    landmarkLights.sky.color.copy(env.uMid.value).lerp(env.uZenith.value, .28);
+    landmarkLights.sky.groundColor.copy(env.uHorizon.value).multiplyScalar(.42);
+    const warmBounce = directSun * Math.max(0, env.uSunDir.value.y) * 0.14;
+    if (warmBounce > 0) {
+      landmarkLights.sky.groundColor.r += WARM_GROUND_BOUNCE.r * warmBounce;
+      landmarkLights.sky.groundColor.g += WARM_GROUND_BOUNCE.g * warmBounce;
+      landmarkLights.sky.groundColor.b += WARM_GROUND_BOUNCE.b * warmBounce;
+    }
     // moonlight brightens much faster than the lit fraction grows (a full moon is ~10× a half
     // moon): under a full moon only the brighter stars show and the Milky Way fades; with the
     // moon new or down the sky fills with faint stars
@@ -3789,7 +3807,7 @@ export function createHero(
     const night = THREE.MathUtils.smoothstep(look.city, .55, 1);
     post.bloom.strength = look.bloom * (1 + .12 * look.city + .7 * night);
     post.bloom.radius = .5 + .18 * look.city;
-    post.bloom.threshold = THREE.MathUtils.lerp(.85, .12, night);
+    post.bloom.threshold = THREE.MathUtils.lerp(1.05, .14, night);
     // by day and at sunset the sun and the sky round it glow with all their light, so the setting
     // sun spreads into a big soft glow; at night only the light above the low threshold glows
     post.bloomWhole.value = 1 - night;
@@ -4448,6 +4466,19 @@ export function createHero(
     }
     nationwideLoad = null;
     buildingCollider.clear();
+    renderer.domElement.removeEventListener('webglcontextrestored', clouds.restored);
+    renderer.domElement.removeEventListener('webglcontextrestored', cloudBlur.restored);
+    renderer.domElement.removeEventListener('webglcontextrestored', cloudHistory.restored);
+    renderer.domElement.removeEventListener('webglcontextrestored', sunRays.restored);
+    renderer.domElement.removeEventListener('webglcontextrestored', starburst.restored);
+    renderer.domElement.removeEventListener('webglcontextrestored', volAtmo.restored);
+    renderer.domElement.removeEventListener('webglcontextrestored', post.restored);
+    renderer.domElement.removeEventListener('webglcontextrestored', frameQueue.restored);
+    renderer.domElement.removeEventListener('webglcontextrestored', gpuTimer.restored);
+    starburst.dispose();
+    sunRays.dispose();
+    volAtmo.dispose();
+    post.dispose();
     heroAudio.dispose();
     navlib.destroy();
     spaceMouse.destroy();
@@ -7893,6 +7924,22 @@ export function createHero(
         updateVoxelForestView?.(camera);
       }
       updateDynamicSceneMatrices(scene);
+      volAtmo.updateContext({
+        camera,
+        clockHour: env.uClock.value,
+        latDeg: renderOrigin.lat0,
+        cloudCover: clouds.weather.cover,
+        cloudWindX: clouds.uniforms.uWind.value.x,
+        cloudWindZ: clouds.uniforms.uWind.value.y,
+        inKansai: renderOrigin.inKansai,
+        originX: renderOrigin.ox,
+        originZ: renderOrigin.oz,
+        scaleX: renderOrigin.sx,
+        scaleZ: renderOrigin.sy,
+        time: t,
+        reducedMotion: Boolean(opts.reducedMotion),
+      });
+      env.uAurora.value = volAtmo.active && volAtmo.mode === 1 ? volAtmo.auroraIntensity : 0;
       gpuTimer.begin();
       try {
         shadow.update(env.uSunDir.value, lastDirectSun);
@@ -7904,6 +7951,7 @@ export function createHero(
         clouds.uniforms.uUseDepth.value = true;
         birdRig?.setSceneDepth?.(post.depthTexture, post.width, post.height);
         starburst.setDepthTexture(post.depthTexture);
+        volAtmo.setSceneDepth(post.depthTexture);
         const compose = () => post.compose(t);
         const steadySky = mode === 'city' && !flight && !birdFlying && !rideCtrl?.active &&
           !clouds.transitioning && currentStormFlash <= 0.002 &&
