@@ -111,6 +111,12 @@ export function initKtx2Textures(
   activeLoader?.dispose();
   const loader = new LoaderCtor().setWorkerLimit(KTX2_WORKER_LIMIT).detectSupport(renderer);
   activeLoader = loader;
+  // Pre-fetch & compile basis_transcoder.js + basis_transcoder.wasm in parallel with terrain/aerial
+  // downloads instead of waiting serially until the first .ktx2 finishes downloading.
+  const initFn = (loader as unknown as { init?: () => Promise<unknown> }).init;
+  if (typeof initFn === 'function') {
+    void Promise.resolve(initFn.call(loader)).catch(() => {});
+  }
 
   return {
     loader,
