@@ -450,13 +450,18 @@ function buildMosaicFragmentShader(
       vec3 surveyPhoto = mix(sv0 * tone0, sv1 * tone1, octMix * mosaicWeight);
       float mappedForest = mix(mf0, mf1, octMix * mosaicWeight);
 
+      float photoLuma = dot(photo, vec3(.2126, .7152, .0722));
+      photo = max(photo - vec3(.006, .007, .009) * smoothstep(.02, .18, photoLuma), vec3(0.));
       float photoGreen = smoothstep(.0, .05, photo.g - max(photo.r, photo.b * .9)) * (1. - smoothstep(.05, .2, dot(photo, vec3(.33))));
       float green = max(photoGreen, mappedForest);
-      // Harmonize woodland toward MagicaVoxel Kyoto cedar/moss greens
-      photo = mix(photo, mix(photo, vec3(.105, .178, .068), mix(.65, .40, photoGreen)), mappedForest);
+      // Harmonize woodland toward clean Kyoto cedar/moss greens without khaki mud
+      photo = mix(photo, mix(photo, vec3(.068, .165, .062), mix(.65, .40, photoGreen)), mappedForest);
 
-      vec3 albedo = photo * .68 * mix(vec3(1.), vec3(1.06, 1.02, .88), green);
-      albedo = mix(vec3(dot(albedo, vec3(.3, .55, .15))), albedo, .94);
+      vec3 albedo = photo * .75 * mix(vec3(1.), vec3(.92, 1.08, .94), green);
+      float albChroma = max(albedo.r, max(albedo.g, albedo.b)) - min(albedo.r, min(albedo.g, albedo.b));
+      float albNeutral = 1. - smoothstep(.025, .095, albChroma);
+      float albLuma = dot(albedo, vec3(.2126, .7152, .0722));
+      albedo = max(mix(vec3(albLuma), albedo, mix(1.14, 1.0, albNeutral)), vec3(0.));
 
       ${allowCutout ? `
       // Kamo riverbank masonry/gravel fringe
@@ -478,8 +483,8 @@ function buildMosaicFragmentShader(
       float dense = builtAt(pMosaic, 40.);
       float urban = smoothstep(.04, .3, dense);
       luminance = dot(albedo, vec3(.3, .55, .15));
-      float squeeze = mix(2.6, 5.5, urban);
-      albedo = mix(albedo, albedo / (1. + luminance * squeeze) * vec3(1.05, 1., .91), neutral);
+      float squeeze = mix(1.8, 3.8, urban);
+      albedo = mix(albedo, albedo / (1. + luminance * squeeze) * vec3(1.00, 1.00, .98), neutral);
 
       // Daimonji firebed mown strips
       float fireBed = 0.;
@@ -525,7 +530,7 @@ function buildMosaicFragmentShader(
       albedo = mix(albedo, vec3(${RAIL_BALLAST.join(',')}), onRail * .9);
 
       float contact = builtAt(pMosaic, 9.);
-      albedo *= 1. - .46 * smoothstep(.05, .6, contact) - .20 * urban;
+      albedo *= 1. - .42 * smoothstep(.06, .62, contact) - .12 * urban;
 
       // Seasonal MagicaVoxel hillside foliage palette
       float evgCached = -1.;
@@ -550,19 +555,19 @@ function buildMosaicFragmentShader(
       if (farForest > .001) {
         if (evgCached < 0.) evgCached = forestEvergreenMask(pMosaic, vElevRaw, n.z);
         float patchTone = mix(hash12(floor(p0 / 32.) + 3.1), hash12(floor(p1 / 64.) + 3.1), octMix);
-        vec3 conAlb = vec3(.022, .058, .022);
-        vec3 decAlb = vec3(.048, .096, .024);
-        if (uSpring > .001) decAlb = mix(decAlb, vec3(.092, .095, .052), uSpring * .45);
+        vec3 conAlb = vec3(.026, .072, .030);
+        vec3 decAlb = vec3(.052, .118, .034);
+        if (uSpring > .001) decAlb = mix(decAlb, vec3(.092, .115, .052), uSpring * .45);
         if (uSummer > .001) {
-          conAlb = mix(conAlb, vec3(.018, .068, .018), uSummer);
-          decAlb = mix(decAlb, vec3(.036, .118, .018), uSummer);
+          conAlb = mix(conAlb, vec3(.022, .084, .026), uSummer);
+          decAlb = mix(decAlb, vec3(.042, .138, .026), uSummer);
         }
         if (uAutumn > .001) {
           conAlb = mix(conAlb, conAlb * vec3(1.04, .97, .88), uAutumn * .25);
           vec3 autDec = mix(vec3(.22, .042, .013), vec3(.34, .148, .023), patchTone);
           decAlb = mix(decAlb, autDec, uAutumn * .72);
         }
-        conAlb = mix(conAlb, vec3(.015, .044, .016), uSnow);
+        conAlb = mix(conAlb, vec3(.018, .054, .022), uSnow);
         decAlb = mix(decAlb, mix(vec3(.038, .028, .020), vec3(.062, .046, .033), patchTone), uSnow);
         farCanopyAlb = mix(decAlb, conAlb, evgCached) * (.86 + .28 * patchTone);
         farCanopyWeight = farForest * mix(.48, .82, smoothstep(2400., 10500., dist));

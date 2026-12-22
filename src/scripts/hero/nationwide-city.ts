@@ -277,6 +277,7 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
 
         vec3 albedo = vColor;
         float ao = 1.0;
+        float glassSpecMask = 0.;
         vec3 emit = vec3(0.);
 
         float packed = vMeta.w;
@@ -391,6 +392,7 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
               }
               albedo = mix(albedo, glassCol, winMask);
               ao *= mix(1., f.y > .68 ? .52 : .64, winMask);
+              glassSpecMask = winMask * (isHigh ? 1.24 : (isHouse ? .65 : .95));
             }
           }
         }
@@ -405,12 +407,15 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
 
         vec3 lit = shade(albedo, n, vWorld, sh);
 
-        // Option-B directional face contrast (strong cardinal readability)
+        // Option-B directional face contrast (balanced cardinal readability under AgX)
         float sunT = max(dot(n, uSunDir), 0.) * sh;
         vec3 an = abs(n);
         float faceK = n.y > .5 ? 1.0 : (n.y < -.5 ? .52 : (an.x >= an.z ? .86 : .74));
-        lit *= mix(1., faceK, .62 * (1. - .58 * sunT));
-        lit *= clamp(ao, .42, 1.0);
+        lit *= mix(1., faceK, .48 * (1. - .58 * sunT));
+        float aoFactor = clamp(ao, .42, 1.0);
+        float dayAo = smoothstep(-.02, .22, uSunDir.y) * (1. - uCity);
+        vec3 aoTint = mix(vec3(aoFactor), mix(vec3(.88, .94, 1.06), vec3(1.), aoFactor) * aoFactor, dayAo);
+        lit *= aoTint;
         lit *= 1. - .07 * seam;
 
         if (snowCov > .01) {
@@ -418,13 +423,28 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
         }
 
         // Cool cyan-teal nocturnal shadow floor matching Kyoto's crisp dark building contrast
-        lit += albedo * vec3(.015, .020, .032) * uCity * ao * faceK;
+        lit += albedo * vec3(.015, .020, .032) * uCity * aoFactor * faceK;
 
-        // Soft highlight compression below bloom threshold (1.0) so sunlit buildings stay crisp
+        // Soft highlight compression tuned for AgX diffuse highlight shoulder
         float litPeak = max(max(lit.r, lit.g), lit.b);
-        if (litPeak > .74) {
-          float compressed = .74 + .22 * (1. - exp(-(litPeak - .74) * 1.8));
+        if (litPeak > .92) {
+          float compressed = .92 + .26 * (1. - exp(-(litPeak - .92) * 1.8));
           lit *= compressed / litPeak;
+        }
+
+        // View-dependent Fresnel sky reflection + crisp solar glint on architectural glass windows (matching voxel-buildings.ts)
+        if (glassSpecMask > .001 && uCity < .99) {
+          vec3 viewW = normalize(vWorld - cameraPosition);
+          float ndotv = clamp(dot(-viewW, n), 0., 1.);
+          float omv = 1. - ndotv;
+          float omv2 = omv * omv;
+          float fres = .08 + .62 * (omv2 * omv2 * omv);
+          vec3 reflDir = reflect(viewW, n);
+          reflDir.y = clamp(reflDir.y + .06, .01, 1.);
+          vec3 rNorm = normalize(reflDir);
+          vec3 skyRefl = skyColor(rNorm);
+          float sunGlint = pow(max(dot(rNorm, uSunDir), 0.), 64.) * .55 * sh;
+          lit += (skyRefl * fres * .46 + uSunLight * sunGlint) * glassSpecMask * (1. - uCity);
         }
 
         gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.);

@@ -246,7 +246,6 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform vec4 uKansaiBox;
   uniform vec4 uBoundaryBox;
   uniform float uNationwideFar;
-  uniform float uReflectPass;
   uniform sampler2D uPlanarTex;
   uniform float uWaterSunVis;
   uniform float uPlanarMix;
@@ -388,6 +387,7 @@ const FRAGMENT_SHADER = /* glsl */ `
       shoreCol += vec3(1.0, 0.64, 0.32) * glow * uCity * 0.24;
     }
     vec3 envRefl = mix(sky, shoreCol, sill * mix(0.48, 0.58, isInland));
+    float planarBlend = 0.0;
     if (uReflectPass < 0.5 && uPlanarMix > 0.001) {
       vec4 reflClip = uPlanarVP * vec4(wp.x, uPlanarPlaneY, wp.z, 1.0);
       if (reflClip.w > 0.01) {
@@ -401,7 +401,8 @@ const FRAGMENT_SHADER = /* glsl */ `
           float edgeFade = smoothstep(0.0, 0.06, min(edge.x, edge.y));
           float planeFade = 1.0 - smoothstep(uPlanarTol * 0.3, uPlanarTol, abs(wp.y - uPlanarPlaneY));
           float distFade = 1.0 - smoothstep(6000.0, 18000.0, length(wp - cameraPosition));
-          envRefl = mix(envRefl, refl, clamp(uPlanarMix * edgeFade * planeFade * distFade, 0.0, 0.96));
+          planarBlend = clamp(uPlanarMix * edgeFade * planeFade * distFade, 0.0, 0.96);
+          envRefl = mix(envRefl, refl, planarBlend);
         }
       }
     }
@@ -413,20 +414,23 @@ const FRAGMENT_SHADER = /* glsl */ `
     float shallowProx = (1.0 - smoothstep(0.38, 0.985, waterAlpha)) * (1.0 - isInland);
     float reefPatch = vnoiseP(q * (5.0 / 2048.0) + 4.1, 5.0) * 0.58 + vnoiseP(q * (14.0 / 2048.0) + 9.2, 14.0) * 0.42;
     float shallowMix = clamp(shallowProx + tropical * smoothstep(0.56, 0.90, reefPatch) * 0.28, 0.0, 1.0);
-    vec3 northOcean = mix(vec3(0.009, 0.031, 0.047), vec3(0.013, 0.047, 0.056), shallowProx * 0.45);
+    vec3 northOcean = mix(vec3(0.008, 0.035, 0.056), vec3(0.013, 0.047, 0.056), shallowProx * 0.45);
     vec3 tropOcean = mix(vec3(0.010, 0.056, 0.095), vec3(0.030, 0.155, 0.162), shallowMix);
     vec3 oceanBase = mix(northOcean, tropOcean, tropical);
-    vec3 lakeBase = vec3(0.007, 0.030, 0.045);
+    vec3 lakeBase = vec3(0.008, 0.036, 0.058);
     vec3 waterBase = mix(oceanBase, lakeBase, isInland);
     float seaFres = fres * mix(1.0, 0.87, seaUnresolved) * mix(1.0, 0.74, tropical * shallowMix);
     vec3 col = mix(waterBase * ambient, envRefl, seaFres);
+    if (uAurora > 0.001) {
+      col += auroraReflectionGlow(rn, uTime) * fres * (1.0 - planarBlend) * (1.0 - sill * 0.55);
+    }
     float sunDot = max(dot(rn, uSunDir), 0.0);
     float moonDot = max(dot(rn, uMoonDir), 0.0);
     float seaTight = mix(mix(170.0, 210.0, isInland), 56.0, seaUnresolved);
     float seaBroad = mix(mix(24.0, 28.0, isInland), 16.0, seaUnresolved);
     float seaTightGain = mix(1.0, 0.42, seaUnresolved);
     float seaBroadGain = mix(1.0, 1.2, seaUnresolved);
-    col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (0.55 * seaTightGain) + pow(sunDot, seaBroad) * (0.065 * seaBroadGain));
+    col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (1.15 * seaTightGain) + pow(sunDot, seaBroad) * (0.095 * seaBroadGain));
     col += uMoonLight * (pow(moonDot, seaTight) * (2.8 * seaTightGain) + pow(moonDot, seaBroad) * (0.28 * seaBroadGain));
     return fadeHorizon(applyHaze(col, vec3(0.0), wp), wp);
   }
@@ -499,11 +503,15 @@ ${AIRPORT_MASK_GLSL}
       smoothstep(700.0, 2400.0, vElev)
     );
     vec3 rawPhoto = mix(fallbackRgb, photoSample.rgb, uHasPhoto);
-    // Calibrated single-pass photographic ground albedo (avoid double-tinting warm urban concrete/rivers).
+    // De-mud GSI seamlessphoto tiles: subtract baked aerial shadow veil, lift foliage/tile chroma
+    // selectively, and soften bright neutral urban roofs without crushing color clarity.
     float photoLuma = dot(rawPhoto, vec3(0.2126, 0.7152, 0.0722));
     float photoNeutral = 1.0 - smoothstep(0.04, 0.19, max(rawPhoto.r, max(rawPhoto.g, rawPhoto.b)) - min(rawPhoto.r, min(rawPhoto.g, rawPhoto.b)));
-    float photoShoulder = 1.0 - 0.22 * photoNeutral * smoothstep(0.18, 0.72, photoLuma);
-    vec3 albedo = rawPhoto * (0.76 * photoShoulder);
+    vec3 cleanPhoto = max(rawPhoto - vec3(0.006, 0.007, 0.009) * smoothstep(0.02, 0.18, photoLuma), vec3(0.0));
+    float cleanLuma = dot(cleanPhoto, vec3(0.2126, 0.7152, 0.0722));
+    cleanPhoto = max(mix(vec3(cleanLuma), cleanPhoto, mix(1.18, 1.03, photoNeutral)), vec3(0.0));
+    float photoShoulder = 1.0 - 0.22 * photoNeutral * smoothstep(0.22, 0.74, photoLuma);
+    vec3 albedo = cleanPhoto * (0.78 * photoShoulder);
 
     // Strictly detect genuine green foliage/forests (g > max(r, b)) so roads, concrete, beaches, and rivers keep natural color.
     float green = smoothstep(0.014, 0.055, rawPhoto.g - max(rawPhoto.r, rawPhoto.b * 0.96));
@@ -891,7 +899,7 @@ export function createNationwideGround(
   const dummyBoundaryTex = createSolidRedTex(0);
 
   const uNationwideFar = { value: effectiveHorizonFar(2, 300) };
-  const uReflectPass = { value: 0 };
+  const uReflectPass = env.uReflectPass ?? { value: 0 };
   const uKansaiMaskActive = { value: opts?.kansaiBox ? 1 : 0 };
   const uKansaiBox = {
     value: opts?.kansaiBox
@@ -955,6 +963,7 @@ export function createNationwideGround(
     const material = new THREE.ShaderMaterial({
       uniforms: {
         ...env,
+        uAurora: env.uAurora,
         uTileCenter: { value: new THREE.Vector2(cx, cz) },
         uTileGridPhase: { value: new THREE.Vector2(gridPhaseX, gridPhaseZ) },
         uBasePhoto: { value: photoTex ?? dummyPhotoTex },
