@@ -482,7 +482,8 @@ const fragmentShader = `
       float waterLike=smoothstep(.008,.032,photo.b-photo.r)*(1.-smoothstep(.08,.18,luma));
       float bareSoil=smoothstep(.032,.095,photo.r-photo.b)*smoothstep(.014,.055,photo.g-photo.b);
       float canopyClear=1.-smoothstep(.16,.46,mappedForest);
-      float flatUrban=smoothstep(.85,.965,n.y)*(1.-smoothstep(140.,360.,vWorld.y));
+      float inTamba=1.-smoothstep(-14000.,-10500.,vGeo.x);
+      float flatUrban=smoothstep(.85,.965,n.y)*(1.-smoothstep(mix(140.,265.,inTamba),mix(360.,470.,inTamba),vWorld.y));
       float builtMask=(1.-green)*(1.-waterLike)*(1.-bareSoil*.72)*canopyClear
                      *smoothstep(.065,.20,luma)*(.24+.76*neutral)*flatUrban*airfieldMask;
       if(builtMask>.01){
@@ -537,8 +538,12 @@ const fragmentShader = `
         float naraHub=exp(-dot(p-vec2(5520.,35340.),p-vec2(5520.,35340.))/(5500.*5500.));
         float osakaMetro=exp(-dot(p-vec2(-23500.,36500.),p-vec2(-23500.,36500.))/(9500.*9500.));
         float kobeMetro=exp(-dot(p-vec2(-51800.,35000.),p-vec2(-51800.,35000.))/(5500.*5500.));
+        float kameokaHub=exp(-dot(p-vec2(-16800.,-1200.),p-vec2(-16800.,-1200.))/(4200.*4200.));
+        float yagiHub=exp(-dot(p-vec2(-21383.,-7378.),p-vec2(-21383.,-7378.))/(2800.*2800.));
+        float sonobeHub=exp(-dot(p-vec2(-25400.,-11100.),p-vec2(-25400.,-11100.))/(4200.*4200.));
+        float tambaHub=max(kameokaHub,max(yagiHub,sonobeHub));
         float regionalHub=max(max(ujiHub,otsuHub),max(max(kusatsuHub,moriyamaHub),max(hirakataHub,naraHub)));
-        float metro=1.+.42*max(osakaMetro,kobeMetro)+.26*regionalHub;
+        float metro=1.+.42*max(osakaMetro,kobeMetro)+.26*regionalHub+.95*tambaHub;
 
         // Warm-sodium, warm-white streetlamp & subtle cool-LED station/commercial palette
         // calibrated to Kyoto's terrain.ts warm amber night radiance.

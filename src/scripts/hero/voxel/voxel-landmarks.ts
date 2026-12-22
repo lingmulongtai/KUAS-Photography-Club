@@ -1784,7 +1784,7 @@ const CAMPUS_MATERIAL_MAP: Record<number, { rgb: LinearRGB; emit: number }> = {
   [CM.leaves]: { rgb: VOXEL_PALETTE.cedar[1], emit: 0 },
   [CM.steel]: { rgb: VOXEL_PALETTE.concreteDark, emit: 0 },
   [CM.white]: { rgb: VOXEL_PALETTE.carWhite, emit: 0 },
-  [CM.lamp]: { rgb: VOXEL_PALETTE.lampLed, emit: 2.2 },
+  [CM.lamp]: { rgb: VOXEL_PALETTE.lampLed, emit: 6.2 },
   [CM.lawn]: { rgb: VOXEL_PALETTE.broadleaf[1], emit: 0 },
   [CM.terracotta]: { rgb: VOXEL_PALETTE.jurakuWall, emit: 0 },
   [CM.sportsGround]: { rgb: VOXEL_PALETTE.riverGravel, emit: 0 },
@@ -2037,12 +2037,16 @@ export function voxelizeThreeObject(
           const x = worldPos[i * 3];
           const y = worldPos[i * 3 + 1];
           const z = worldPos[i * 3 + 2];
-          const lit = hash2i(Math.floor(x / 3.2) + Math.floor(z / 3.2), Math.floor(y / 3.8)) < 0.42;
-          const c = lit ? VOXEL_PALETTE.windowWarm : VOXEL_PALETTE.windowGlassDay;
+          const cellH = hash2i(Math.floor(x / 3.2) + Math.floor(z / 3.2), Math.floor(y / 3.8));
+          const lit = cellH < 0.56;
+          const warm = hash2i(Math.floor(x / 3.2) + 17, Math.floor(z / 3.2) + 31) < 0.72;
+          const c = lit
+            ? (warm ? VOXEL_PALETTE.windowWarm : ([1.0, 0.90, 0.72] as LinearRGB))
+            : VOXEL_PALETTE.windowGlassDay;
           vertColors[i * 3] = c[0];
           vertColors[i * 3 + 1] = c[1];
           vertColors[i * 3 + 2] = c[2];
-          vertEmits[i] = lit ? 0.95 : 0;
+          vertEmits[i] = lit ? 3.2 : 0;
         } else {
           const entry = CAMPUS_MATERIAL_MAP[mCode] ?? { rgb: VOXEL_PALETTE.plaster, emit: 0 };
           vertColors[i * 3] = entry.rgb[0];

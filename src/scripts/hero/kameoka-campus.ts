@@ -141,6 +141,43 @@ export function kameokaArchitecture(hf:Ground){
     for(const u of [-15,15])shell(b,rect(8,44).map(([x,z])=>[x+u,z]),2,3.3,CM.white);
     shell(b,[[-19,14],[19,14],[19,22],[-19,22]],2,3.3,CM.white);
   });
+  // Campus pathway & plaza streetlamp poles placed in architecture geometry (keeps kameokaGrounds surface-only).
+  const lampBuilder=new CampusBuilder(0,KAMEOKA_CENTER,0);
+  lampBuilder.part('campus-pathway-lamps',()=>{
+    const lamp=(u:number,v:number,h=5.2)=>{
+      const y0=hf.height(KAMEOKA_CENTER.x+u,KAMEOKA_CENTER.z+v);
+      lampBuilder.box(u-.18,u+.18,v-.18,v+.18,y0,y0+h,CM.steel);
+      lampBuilder.box(u-.65,u+.65,v-.65,v+.65,y0+h,y0+h+1.1,CM.lamp);
+    };
+    const walks=[
+      [[0,-285],[0,-210],[0,-140],[0,-75],[-15,-25],[-30,30],[-45,120]],
+      [[-170,-75],[-80,-75],[0,-75],[75,-75]],
+      [[-15,-260],[30,-260]],
+      [[0,-200],[45,-200],[90,-150]],
+      [[0,-140],[40,-140]],
+      [[0,-95],[35,-95]],
+      [[-15,-25],[25,-25]],
+      [[-45,30],[-93,30]],
+      [[-45,120],[30,140],[75,140]],
+    ] as const;
+    for(const path of walks){
+      for(let i=1;i<path.length;i++){
+        const p0=path[i-1],p1=path[i],len=Math.hypot(p1[0]-p0[0],p1[1]-p0[1]);
+        const steps=Math.max(1,Math.floor(len/32));
+        const nx=-(p1[1]-p0[1])/Math.max(len,1),nz=(p1[0]-p0[0])/Math.max(len,1);
+        for(let j=0;j<=steps;j++){
+          const t=j/steps;
+          const side=(j%2===0?1:-1)*3.6;
+          lamp(p0[0]+(p1[0]-p0[0])*t+nx*side,p0[1]+(p1[1]-p0[1])*t+nz*side);
+        }
+      }
+    }
+    for(const [u,v] of [[8,-260],[22,-200],[72,-75],[-55,-75],[-132,-65],[12,-19],[-65,57],[10,120]] as const){
+      lamp(u,v,6.0);
+    }
+  });
+  const lampGeo=lampBuilder.geometry();
+  geometries.push(lampGeo);
   const geometry=mergeGeometries(geometries)!;geometries.forEach(g=>g.dispose());geometry.userData.facilities=facilities;
   return geometry;
 }

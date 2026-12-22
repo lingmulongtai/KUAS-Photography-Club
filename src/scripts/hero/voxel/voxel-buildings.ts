@@ -1314,10 +1314,12 @@ ${allowDiscard ? `
       }
     }
 
-    // Attenuate distant building window emission so overview night skylines sparkle crisply without bloom fog.
+    // Attenuate distant building window emission so dense Kyoto skylines sparkle crisply without bloom fog,
+    // while keeping sparser Tamba basin towns (Kameoka / Yagi / Sonobe) warmly visible through morning mist.
     if (signedEmit > .001) {
       float camDist = length(vWorld - cameraPosition);
-      signedEmit *= mix(1.0, .42, smoothstep(420., 2600., camDist));
+      float inTamba = 1. - smoothstep(-13500., -10500., vWorld.x);
+      signedEmit *= mix(1.0, mix(.42, 1.10, inTamba), smoothstep(420., 2600., camDist)) * (1. + .45 * inTamba);
     }
 
     vec3 col = shadeVoxelSurface(albedo, vWorld, n, nLoc, shadeUv, ao, signedEmit, sh, shadeFw, shadeFwv);
@@ -1436,10 +1438,12 @@ const VOXEL_DETAIL_FS = /* glsl */ `
     float alley = smoothstep(.15, .65, builtAt(vWorld.xz, 30.)) * (1. - smoothstep(1., 11., vAbove));
     ao *= 1. - .34 * alley;
 
-    // Attenuate distant building window emission so overview night skylines sparkle crisply without bloom fog.
+    // Attenuate distant building window emission so dense Kyoto skylines sparkle crisply without bloom fog,
+    // while keeping sparser Tamba basin towns (Kameoka / Yagi / Sonobe) warmly visible through morning mist.
     if (signedEmit > .001) {
       float camDist = length(vWorld - cameraPosition);
-      signedEmit *= mix(1.0, .42, smoothstep(420., 2600., camDist));
+      float inTamba = 1. - smoothstep(-13500., -10500., vWorld.x);
+      signedEmit *= mix(1.0, mix(.42, 1.10, inTamba), smoothstep(420., 2600., camDist)) * (1. + .45 * inTamba);
     }
 
     vec3 col = shadeVoxelSurface(albedo, vWorld, n, nLoc, voxelUv, ao, signedEmit, sh, fw, fwv);
