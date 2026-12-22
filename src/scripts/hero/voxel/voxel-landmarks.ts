@@ -1784,7 +1784,7 @@ const CAMPUS_MATERIAL_MAP: Record<number, { rgb: LinearRGB; emit: number }> = {
   [CM.leaves]: { rgb: VOXEL_PALETTE.cedar[1], emit: 0 },
   [CM.steel]: { rgb: VOXEL_PALETTE.concreteDark, emit: 0 },
   [CM.white]: { rgb: VOXEL_PALETTE.carWhite, emit: 0 },
-  [CM.lamp]: { rgb: VOXEL_PALETTE.lampLed, emit: 6.2 },
+  [CM.lamp]: { rgb: VOXEL_PALETTE.lampLed, emit: 2.35 },
   [CM.lawn]: { rgb: VOXEL_PALETTE.broadleaf[1], emit: 0 },
   [CM.terracotta]: { rgb: VOXEL_PALETTE.jurakuWall, emit: 0 },
   [CM.sportsGround]: { rgb: VOXEL_PALETTE.riverGravel, emit: 0 },
@@ -2046,7 +2046,7 @@ export function voxelizeThreeObject(
           vertColors[i * 3] = c[0];
           vertColors[i * 3 + 1] = c[1];
           vertColors[i * 3 + 2] = c[2];
-          vertEmits[i] = lit ? 3.2 : 0;
+          vertEmits[i] = lit ? 2.1 : 0;
         } else {
           const entry = CAMPUS_MATERIAL_MAP[mCode] ?? { rgb: VOXEL_PALETTE.plaster, emit: 0 };
           vertColors[i * 3] = entry.rgb[0];

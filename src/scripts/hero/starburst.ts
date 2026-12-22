@@ -353,7 +353,9 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
               if (allowAurora) c = min(c + vaRgb, vec3(32.0));
             } else {
               float vaA = clamp(va.a, 0.0, 1.0);
-              c = min(vaRgb + c * (1.0 - vaA), vec3(32.0));
+              // Valley fog droplets diffuse point-source coherence into soft bloom rather than crisp diffraction spikes.
+              float mistClear = 1.0 - smoothstep(0.06, 0.34, vaA);
+              c = min(c * (1.0 - vaA) * mistClear, vec3(32.0));
             }
           }
         }

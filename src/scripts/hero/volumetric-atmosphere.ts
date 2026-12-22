@@ -52,9 +52,9 @@ export const MIST_ZONES: readonly MistZone[] = Object.freeze([
     semiX: 6600,
     semiZ: 4200,
     slabMinY: 92,
-    slabMaxY: 270,
-    density: 0.0022,
-    maxOpacity: 0.76,
+    slabMaxY: 238,
+    density: 0.00128,
+    maxOpacity: 0.56,
     radius: 34000,
     inKansai: true,
     duskRiver: false,
@@ -70,9 +70,9 @@ export const MIST_ZONES: readonly MistZone[] = Object.freeze([
     semiX: 5600,
     semiZ: 3200,
     slabMinY: 115,
-    slabMaxY: 280,
-    density: 0.0020,
-    maxOpacity: 0.72,
+    slabMaxY: 248,
+    density: 0.00118,
+    maxOpacity: 0.52,
     radius: 38000,
     inKansai: true,
     duskRiver: false,
@@ -88,9 +88,9 @@ export const MIST_ZONES: readonly MistZone[] = Object.freeze([
     semiX: 3200,
     semiZ: 950,
     slabMinY: 42,
-    slabMaxY: 175,
-    density: 0.0018,
-    maxOpacity: 0.68,
+    slabMaxY: 152,
+    density: 0.0011,
+    maxOpacity: 0.48,
     radius: 18000,
     inKansai: true,
     duskRiver: true,
@@ -106,9 +106,9 @@ export const MIST_ZONES: readonly MistZone[] = Object.freeze([
     semiX: 520,
     semiZ: 3400,
     slabMinY: 30,
-    slabMaxY: 96,
-    density: 0.0011,
-    maxOpacity: 0.42,
+    slabMaxY: 90,
+    density: 0.00085,
+    maxOpacity: 0.34,
     radius: 14000,
     inKansai: true,
     duskRiver: true,
@@ -124,9 +124,9 @@ export const MIST_ZONES: readonly MistZone[] = Object.freeze([
     semiX: 4600,
     semiZ: 2600,
     slabMinY: 790,
-    slabMaxY: 895,
-    density: 0.0016,
-    maxOpacity: 0.56,
+    slabMaxY: 880,
+    density: 0.00105,
+    maxOpacity: 0.44,
     radius: 36000,
     inKansai: false,
     duskRiver: false,
@@ -182,6 +182,8 @@ export interface VolumetricAtmoPass {
   readonly active: boolean;
   readonly auroraIntensity: number;
   readonly warmupMeshes: readonly THREE.Mesh[];
+  readonly mistWarmupMeshes: readonly THREE.Mesh[];
+  readonly auroraWarmupMeshes: readonly THREE.Mesh[];
   setBudget(budget: VolumetricAtmoBudget): void;
   setSize(w: number, h: number): void;
   setSceneDepth(depthTex: THREE.DepthTexture | null): void;
@@ -260,12 +262,12 @@ function fillMistZoneWeights(
   const summer = Number.isFinite(uSummer) ? Math.max(0, uSummer) : 0;
   const snow = Number.isFinite(uSnow) ? Math.max(0, uSnow) : 0;
 
-  const dawn = smoothstep(4.0, 5.1, hour) * (1 - smoothstep(7.2, 8.8, hour));
-  const seasonMod = Math.max(0.55, 1 + 0.25 * autumn + 0.15 * snow - 0.25 * summer);
+  const dawn = smoothstep(4.0, 5.0, hour) * (1 - smoothstep(6.75, 8.5, hour));
+  const seasonMod = Math.max(0.55, 0.92 + 0.16 * autumn + 0.10 * snow - 0.25 * summer);
   const dawnStrength = dawn * seasonMod;
 
-  const dusk = smoothstep(17.0, 17.8, hour) * (1 - smoothstep(18.8, 20.0, hour)) * 0.38;
-  const weatherMist = smoothstep(5.2e-5, 8.0e-5, fogDensity) * 0.72;
+  const dusk = smoothstep(17.0, 17.8, hour) * (1 - smoothstep(18.8, 20.0, hour)) * 0.32;
+  const weatherMist = smoothstep(5.2e-5, 8.0e-5, fogDensity) * 0.62;
 
   if (dawnStrength <= 0.01 && dusk <= 0.01 && weatherMist <= 0.01) {
     return 0;
@@ -294,8 +296,8 @@ function fillMistZoneWeights(
 
     const timeStrength = zone.duskRiver ? Math.max(dawnStrength, dusk) : dawnStrength;
     const atmoStrength = Math.min(
-      1.25,
-      Math.max(timeStrength, weatherMist) + Math.min(timeStrength, weatherMist) * 0.25,
+      1.08,
+      Math.max(timeStrength, weatherMist) + Math.min(timeStrength, weatherMist) * 0.22,
     );
     const distFade = 1 - smoothstep(zone.radius * 0.72, zone.radius, distM);
     const weight = atmoStrength * distFade;
@@ -473,9 +475,9 @@ const MIST_FS = /* glsl */ `
       vec3 warmTown = vec3(1.0, 0.56, 0.18);
       vec3 campusGold = vec3(1.0, 0.74, 0.36);
 
-      vec3 tambaGlow = campusGold * (gCamp * 0.46)
-                     + sodium * (gRoad * 0.30 + gKic * 0.22 + gShino * 0.18)
-                     + warmTown * (gKame * 0.34 + gChiyo * 0.25 + gYagi * 0.34 + gSono * 0.48);
+      vec3 tambaGlow = campusGold * (gCamp * 0.52)
+                     + sodium * (gRoad * 0.34 + gKic * 0.25 + gShino * 0.21)
+                     + warmTown * (gKame * 0.39 + gChiyo * 0.29 + gYagi * 0.39 + gSono * 0.55);
       tambaGlow = tambaGlow / (vec3(1.0) + tambaGlow * 1.15);
       glow += tambaGlow * heightScatter;
     } else if (wxz.x > -4500.0) {
@@ -493,7 +495,8 @@ const MIST_FS = /* glsl */ `
     float billow,
     float topSurface,
     inout float sigma,
-    inout float hSum
+    inout float hSum,
+    inout float capSum
   ) {
     float slabSpan = max(ys.w - ys.z, 1.0);
     float hRaw = (pos.y - ys.z) / slabSpan;
@@ -507,9 +510,10 @@ const MIST_FS = /* glsl */ `
       float topFade = 1.0 - smoothstep(topSurface - 0.28, topSurface, hRaw);
       float hNorm = clamp(hRaw / max(topSurface, 0.2), 0.0, 1.0);
       float hProf = bottomFade * topFade * (0.55 + 0.45 * (1.0 - smoothstep(0.15, 0.85, hNorm)));
-      float sZ = zp.x * edge * hProf * (0.65 + 0.55 * billow);
+      float sZ = zp.x * edge * hProf * (0.40 + 0.88 * billow);
       sigma += sZ;
       hSum += hNorm * sZ;
+      capSum += zp.y * sZ;
     }
   }
 
@@ -629,16 +633,18 @@ const MIST_FS = /* glsl */ `
 
     vec3 sunDir = normalize(uSunDir);
     float cosA = clamp(dot(rd, sunDir), -1.0, 1.0);
-    float phase = 0.34 + hg(cosA, 0.58) * 3.6;
+    float phase = 0.34 + hg(cosA, 0.50) * 2.1;
     float sunVis = smoothstep(-0.08, 0.14, sunDir.y);
-    vec3 sunScatter = (uSunLight + uGlow * 0.62) * phase * sunVis;
-    vec3 troughCol = mix(uHorizon, uMid, 0.52) * mix(0.20, 0.36, sunVis);
+    vec3 sunScatter = (uSunLight + uGlow * 0.55) * phase * sunVis * 0.78;
+    vec3 troughCol = mix(uHorizon, uMid, 0.52) * mix(0.20, 0.34, sunVis);
 
     float span = tEnd - tStart;
     float jitter = ign(gl_FragCoord.xy);
     float invSteps = 1.0 / float(max(uSteps, 1));
     vec3 L = vec3(0.0);
     float T = 1.0;
+    float tauMist = 0.0;
+    float opCapNum = 0.0;
 
     for (int i = 0; i < MAX_STEPS; i++) {
       if (i >= uSteps) break;
@@ -656,29 +662,34 @@ const MIST_FS = /* glsl */ `
       float billowBase = fbm2(q + warp * 0.95);
       float billowFine = vnoise(q * 2.8 + warp * 1.4);
       float billow = billowBase * 0.72 + billowFine * 0.28;
-      float topSurface = 0.50 + 0.50 * billow;
+      float topSurface = 0.46 + 0.54 * billow;
 
       float sigma = 0.0;
       float hSum = 0.0;
-      evalMistZone(pos, uZoneCenterAxes[0], uZoneYawSlab[0], uZoneParams[0], billow, topSurface, sigma, hSum);
+      float capSum = 0.0;
+      evalMistZone(pos, uZoneCenterAxes[0], uZoneYawSlab[0], uZoneParams[0], billow, topSurface, sigma, hSum, capSum);
       if (uZoneCount > 1) {
-        evalMistZone(pos, uZoneCenterAxes[1], uZoneYawSlab[1], uZoneParams[1], billow, topSurface, sigma, hSum);
+        evalMistZone(pos, uZoneCenterAxes[1], uZoneYawSlab[1], uZoneParams[1], billow, topSurface, sigma, hSum, capSum);
       }
       if (uZoneCount > 2) {
-        evalMistZone(pos, uZoneCenterAxes[2], uZoneYawSlab[2], uZoneParams[2], billow, topSurface, sigma, hSum);
+        evalMistZone(pos, uZoneCenterAxes[2], uZoneYawSlab[2], uZoneParams[2], billow, topSurface, sigma, hSum, capSum);
       }
 
       if (sigma > 1e-6) {
         float h = clamp(hSum / sigma, 0.0, 1.0);
-        float depthSoft = sceneDist < 1e8 ? smoothstep(0.0, 55.0, sceneDist - t) : 1.0;
-        float nearFade = smoothstep(45.0, 260.0, t);
-        float effSigma = sigma * depthSoft * nearFade;
-        float stepT = exp(-effSigma * dt);
+        float depthSoft = sceneDist < 1e8 ? smoothstep(0.0, 75.0, sceneDist - t) : 1.0;
+        float nearFade = smoothstep(70.0, 340.0, t);
+        float farRelief = 1.0 - 0.26 * smoothstep(7000.0, 16000.0, t);
+        float effSigma = sigma * depthSoft * nearFade * farRelief;
+        float stepTau = effSigma * dt;
+        float stepT = exp(-stepTau);
+        tauMist += stepTau;
+        opCapNum += (capSum / sigma) * stepTau;
 
         float crest = pow(smoothstep(0.18, 0.92, h), 1.35) * (0.45 + 0.78 * billow);
         vec3 cityGlow = uCity > 0.01 ? mistSubsurfaceGlow(pos.xz, h, billow) * uCity : vec3(0.0);
         vec3 stepCol = troughCol * (0.62 + 0.38 * h)
-                     + sunScatter * (0.16 + 0.96 * crest)
+                     + sunScatter * (0.16 + 0.92 * crest)
                      + cityGlow;
 
         L += T * stepCol * (1.0 - stepT);
@@ -688,7 +699,11 @@ const MIST_FS = /* glsl */ `
     }
 
     float rawAlpha = clamp(1.0 - T, 0.0, 1.0);
-    float alpha = clamp(rawAlpha, 0.0, uMaxOpacity);
+    // Soft asymptotic per-zone cap: preserves linear translucency on thin mist/troughs while
+    // strictly honoring each zone's cap (so Kamo/Hozukyo never inherit Kameoka's higher cap)
+    // without hard-clipping the valley into a flat opaque blanket.
+    float localCap = tauMist > 1e-6 ? clamp(opCapNum / tauMist, 0.0, uMaxOpacity) : 0.0;
+    float alpha = localCap > 1e-5 ? localCap * (1.0 - exp(-tauMist / localCap)) : 0.0;
     if (rawAlpha > 1e-5 && alpha < rawAlpha) {
       L *= alpha / rawAlpha;
     }
@@ -1087,6 +1102,8 @@ export function createVolumetricAtmosphere(
   blurScene.add(blurMesh);
 
   const warmupMeshes: readonly THREE.Mesh[] = Object.freeze([mistMesh, auroraMesh, blurMesh]);
+  const mistWarmupMeshes: readonly THREE.Mesh[] = Object.freeze([mistMesh, blurMesh]);
+  const auroraWarmupMeshes: readonly THREE.Mesh[] = Object.freeze([auroraMesh]);
 
   const isEnabled = (): boolean =>
     !disposed &&
@@ -1142,6 +1159,8 @@ export function createVolumetricAtmosphere(
       return auroraIntensity;
     },
     warmupMeshes,
+    mistWarmupMeshes,
+    auroraWarmupMeshes,
 
     setBudget(next: VolumetricAtmoBudget) {
       budget = normalizeBudget(next, budget);

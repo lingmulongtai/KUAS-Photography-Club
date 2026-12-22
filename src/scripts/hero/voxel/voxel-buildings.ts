@@ -1319,7 +1319,7 @@ ${allowDiscard ? `
     if (signedEmit > .001) {
       float camDist = length(vWorld - cameraPosition);
       float inTamba = 1. - smoothstep(-13500., -10500., vWorld.x);
-      signedEmit *= mix(1.0, mix(.42, 1.10, inTamba), smoothstep(420., 2600., camDist)) * (1. + .45 * inTamba);
+      signedEmit *= mix(1.0, mix(.56, 1.05, inTamba), smoothstep(420., 2600., camDist)) * (1. + .40 * inTamba);
     }
 
     vec3 col = shadeVoxelSurface(albedo, vWorld, n, nLoc, shadeUv, ao, signedEmit, sh, shadeFw, shadeFwv);
@@ -1443,7 +1443,7 @@ const VOXEL_DETAIL_FS = /* glsl */ `
     if (signedEmit > .001) {
       float camDist = length(vWorld - cameraPosition);
       float inTamba = 1. - smoothstep(-13500., -10500., vWorld.x);
-      signedEmit *= mix(1.0, mix(.42, 1.10, inTamba), smoothstep(420., 2600., camDist)) * (1. + .45 * inTamba);
+      signedEmit *= mix(1.0, mix(.56, 1.05, inTamba), smoothstep(420., 2600., camDist)) * (1. + .40 * inTamba);
     }
 
     vec3 col = shadeVoxelSurface(albedo, vWorld, n, nLoc, voxelUv, ao, signedEmit, sh, fw, fwv);

@@ -21,6 +21,8 @@ export interface VolumetricAtmoLike {
   readonly outputRes: THREE.Vector2;
   readonly active: boolean;
   readonly warmupMeshes: readonly THREE.Mesh[];
+  readonly mistWarmupMeshes?: readonly THREE.Mesh[];
+  readonly auroraWarmupMeshes?: readonly THREE.Mesh[];
   setSize(w: number, h: number): void;
   setSceneDepth(depthTex: THREE.DepthTexture | null): void;
   render(renderer: THREE.WebGLRenderer): void;
@@ -676,7 +678,7 @@ const FinishShader = {
           vec4 mist = bilateralVolAtmoLookup(vUv, centerDist, rawDepth);
           // At night / pre-dawn, bright streetlamps & campus lights softly shine through the mist core
           // at the center of their multi-mip diffused bloom halos (0 effect during daylight).
-          float pinBleed = smoothstep(0.20, 1.25, lC) * 0.52 * mist.a * (1.0 - uGrade);
+          float pinBleed = smoothstep(0.28, 1.45, lC) * 0.28 * mist.a * (1.0 - uGrade);
           hdr = mist.rgb + hdr * clamp(1.0 - mist.a + pinBleed, 0.0, 1.0);
         }
       }
@@ -930,13 +932,13 @@ const BrightPassShader = {
           } else {
             float vaA = clamp(va.a, 0., 1.);
             // Forward Mie scattering in valley mist at night / pre-dawn: suppress flat mist self-bloom
-            // (so unlit clouds never wash milky) while diffusing EVERY real streetlamp, campus lamp,
-            // road & distant town behind the fog warmly into the multi-mip Gaussian bloom pyramid.
+            // (so unlit clouds never wash milky and sunrise mist never explodes into an opaque orange veil)
+            // while diffusing EVERY real streetlamp, campus lamp, road & distant town behind the fog warmly.
             float nightMist = (1. - uWhole) * vaA;
             float rawL = dot(c, vec3(.2126, .7152, .0722));
-            float mistScatter = smoothstep(luminosityThreshold * .55, luminosityThreshold * 2.0 + .18, rawL) * nightMist;
-            vec3 scattered = c * vec3(1.16, .78, .38) * (mistScatter * 3.15);
-            vec3 mistBloom = vaRgb * mix(.32, 1., uWhole);
+            float mistScatter = smoothstep(luminosityThreshold * .65, luminosityThreshold * 2.2 + .22, rawL) * nightMist;
+            vec3 scattered = min(c * vec3(1.16, .76, .34) * (mistScatter * 0.90), vec3(1.30));
+            vec3 mistBloom = vaRgb * mix(.32, .55, uWhole);
             c = clamp(mistBloom + c * (1. - vaA) + scattered, 0., 2000.);
           }
         }
@@ -1562,7 +1564,10 @@ export function createPost(
         bloom.compositeMaterial.uniforms.uActiveMips.value = activeBloomMips;
       }
     },
-    preparePasses(extraOffscreenMeshes: THREE.Object3D[] = []) {
+    preparePasses(
+      extraOffscreenMeshes: THREE.Object3D[] = [],
+      options?: { warmVolAtmoMist?: boolean; warmVolAtmoAurora?: boolean },
+    ) {
       const emptyScene = new THREE.Scene();
       const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
       const fsQuadSample = new FullScreenQuad(bright);
@@ -1589,7 +1594,14 @@ export function createPost(
       }
       for (const extra of extraOffscreenMeshes) pushOffscreen(extra);
       if (volAtmo) {
-        for (const m of volAtmo.warmupMeshes) pushOffscreen(m);
+        const warmMist = options?.warmVolAtmoMist ?? true;
+        const warmAurora = options?.warmVolAtmoAurora ?? true;
+        if (volAtmo.mistWarmupMeshes && volAtmo.auroraWarmupMeshes) {
+          if (warmMist) for (const m of volAtmo.mistWarmupMeshes) pushOffscreen(m);
+          if (warmAurora) for (const m of volAtmo.auroraWarmupMeshes) pushOffscreen(m);
+        } else if (warmMist || warmAurora) {
+          for (const m of volAtmo.warmupMeshes) pushOffscreen(m);
+        }
       }
       for (const m of offscreenMeshes) {
         jobs.push(compileScreenMesh(m, hdrTarget, orthoCam, emptyScene));
@@ -1597,6 +1609,13 @@ export function createPost(
       // Warm up FusedFinalPass directly against null (default framebuffer) for zero lazy recompile.
       jobs.push(compileScreenMesh(fusedFinalPass.mesh, null, orthoCam, emptyScene));
       return Promise.all(jobs).finally(() => fsQuadSample.dispose());
+    },
+    prepareOffscreenMeshes(meshes: readonly THREE.Object3D[]) {
+      if (!meshes.length) return Promise.resolve();
+      const emptyScene = new THREE.Scene();
+      const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+      const hdrTarget = composer.writeBuffer;
+      return Promise.all(meshes.map((m) => compileScreenMesh(m, hdrTarget, orthoCam, emptyScene)));
     },
     async prepare(object: THREE.Object3D, priority: WarmupPriority = 'normal') {
       if (renderer.extensions.has('KHR_parallel_shader_compile')) {

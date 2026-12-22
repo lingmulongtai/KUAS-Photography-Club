@@ -28,9 +28,9 @@ interface Key {
 }
 
 const KEYS: Key[] = [
-  { alt: -90, zenith: '#060f29', mid: '#0c1b43', horizon: '#1d2f63', glow: '#000000', glowAmt: 0, sun: '#000000', sunAmt: 0, cloud: '#000000', cloudAmt: 0, stars: 1, city: 1, exposure: 1.20, bloom: 1 },
-  { alt: -18, zenith: '#07112d', mid: '#0e2049', horizon: '#22366e', glow: '#1a2244', glowAmt: 0.06, sun: '#000000', sunAmt: 0, cloud: '#000000', cloudAmt: 0, stars: 1, city: 1, exposure: 1.20, bloom: 1 },
-  { alt: -12, zenith: '#08142f', mid: '#122450', horizon: '#2a3f7a', glow: '#33326a', glowAmt: 0.2, sun: '#000000', sunAmt: 0, cloud: '#1c1e3c', cloudAmt: 0.25, stars: 0.85, city: 1, exposure: 1.18, bloom: 0.95 },
+  { alt: -90, zenith: '#060f29', mid: '#0c1b43', horizon: '#1d2f63', glow: '#000000', glowAmt: 0, sun: '#000000', sunAmt: 0, cloud: '#000000', cloudAmt: 0, stars: 1, city: 1, exposure: 1.28, bloom: 1 },
+  { alt: -18, zenith: '#07112d', mid: '#0e2049', horizon: '#22366e', glow: '#1a2244', glowAmt: 0.06, sun: '#000000', sunAmt: 0, cloud: '#000000', cloudAmt: 0, stars: 1, city: 1, exposure: 1.28, bloom: 1 },
+  { alt: -12, zenith: '#08142f', mid: '#122450', horizon: '#2a3f7a', glow: '#33326a', glowAmt: 0.2, sun: '#000000', sunAmt: 0, cloud: '#1c1e3c', cloudAmt: 0.25, stars: 0.85, city: 1, exposure: 1.26, bloom: 0.95 },
   { alt: -8, zenith: '#091740', mid: '#1e3478', horizon: '#4a5a9e', glow: '#7a5aa2', glowAmt: 0.4, sun: '#000000', sunAmt: 0, cloud: '#6c4c8e', cloudAmt: 0.6, stars: 0.4, city: 0.95, exposure: 1.24, bloom: 0.8 },
   { alt: -4, zenith: '#132460', mid: '#46468c', horizon: '#d4787a', glow: '#ff7a52', glowAmt: 0.75, sun: '#000000', sunAmt: 0, cloud: '#ff6878', cloudAmt: 1.1, stars: 0.1, city: 0.8, exposure: 1.30, bloom: 0.7 },
   { alt: -1, zenith: '#1d3272', mid: '#86588e', horizon: '#ff965a', glow: '#ff8a40', glowAmt: 1, sun: '#ff6a28', sunAmt: 0.4, cloud: '#ff7a44', cloudAmt: 1.4, stars: 0, city: 0.55, exposure: 1.28, bloom: 0.6 },
