@@ -151,6 +151,30 @@ test('shouldRenderPlanarReflection disables second-scene render during bird flig
     'lite quality skips planar reflection pass',
   );
   assert.equal(
+    shouldRenderPlanarReflection({
+      enabled: true,
+      quality: 0.58,
+      birdFlying: false,
+      cameraFlight: false,
+      hasSite: true,
+      allowLiteOverride: true,
+    }),
+    true,
+    'allowLiteOverride unlocks planar reflection pass for live preset upgrade from lite startup',
+  );
+  assert.equal(
+    shouldRenderPlanarReflection({
+      enabled: true,
+      quality: 0.58,
+      birdFlying: true,
+      cameraFlight: false,
+      hasSite: true,
+      allowLiteOverride: true,
+    }),
+    false,
+    'allowLiteOverride still defers to bird flight policy',
+  );
+  assert.equal(
     shouldRenderPlanarReflection({ enabled: true, quality: 1.0, birdFlying: false, cameraFlight: false, hasSite: false }),
     false,
   );
@@ -259,6 +283,65 @@ test('waterReflection smoothly decays on Tier 0 setBudget(0, 0) without extra re
   refl.update(cam, 1280, 720, 1, () => 40, false, false);
   assert.ok(env.uPlanarMix.value > 0.5);
   refl.invalidate();
+  assert.equal(env.uPlanarMix.value, 0);
+  assert.equal(env.uPlanarTex.value, EMPTY_PLANAR_TEX);
+});
+
+test('waterReflection setBudget allowLiteOverride unlocks planar reflection live from lite startup and decays cleanly when cleared', () => {
+  const env = createLiveEnv();
+  env.uSunDir.value.set(0.3, 0.5, 0.8).normalize();
+  const scene = new THREE.Scene();
+  const sky = new THREE.Object3D();
+  const celestial = new THREE.Object3D();
+  let renderCalls = 0;
+  let currentTarget = null;
+  const renderer = {
+    shadowMap: { enabled: true },
+    autoClear: true,
+    getRenderTarget: () => currentTarget,
+    setRenderTarget: (rt) => { currentTarget = rt; },
+    render: () => { renderCalls++; },
+  };
+  const cam = new THREE.PerspectiveCamera(45, 16 / 9, 20, 150000);
+  cam.position.set(15500, 180, -3200);
+  cam.lookAt(15500, 140, -6000);
+  cam.updateMatrixWorld(true);
+  cam.updateProjectionMatrix();
+
+  // Lite startup (quality = 0.58 < 0.75) skips planar reflection by default.
+  const refl = createWaterReflection(renderer, scene, env, 0.58, sky, celestial);
+  refl.setBudget(0.32, 512);
+  refl.update(cam, 1280, 720, 1, () => 40, true, false);
+  assert.equal(renderCalls, 0);
+  assert.equal(env.uPlanarMix.value, 0);
+  assert.equal(env.uPlanarTex.value, EMPTY_PLANAR_TEX);
+
+  // Live preset upgrade sets allowLiteOverride = true -> unlocks planar reflection smoothly.
+  refl.setBudget(0.42, 768, true);
+  refl.update(cam, 1280, 720, 1, () => 40, true, false);
+  assert.equal(renderCalls, 1, 'renders planar reflection when allowLiteOverride is true');
+  const liveTex = env.uPlanarTex.value;
+  assert.notEqual(liveTex, EMPTY_PLANAR_TEX);
+  assert.ok(Math.abs(env.uPlanarMix.value - 0.12) < 1e-6, 'ramps in smoothly after lite block');
+  for (let i = 0; i < 8; i++) {
+    refl.update(cam, 1280, 720, 1, () => 40, true, false);
+  }
+  const fullMix = env.uPlanarMix.value;
+  assert.ok(fullMix > 0.7, `reaches full planar mix after live upgrade, got ${fullMix}`);
+
+  // Bird flight still suspends planar reflection even with allowLiteOverride = true.
+  const rendersBeforeFlight = renderCalls;
+  refl.update(cam, 1280, 720, 1, () => 40, true, true);
+  assert.equal(renderCalls, rendersBeforeFlight);
+  assert.ok(env.uPlanarMix.value < fullMix);
+
+  // Clearing allowLiteOverride smoothly decays back to procedural reflection without extra renders.
+  refl.setBudget(0.32, 512, false);
+  const rendersBeforeClear = renderCalls;
+  for (let i = 0; i < 10; i++) {
+    refl.update(cam, 1280, 720, 1, () => 40, true, false);
+  }
+  assert.equal(renderCalls, rendersBeforeClear);
   assert.equal(env.uPlanarMix.value, 0);
   assert.equal(env.uPlanarTex.value, EMPTY_PLANAR_TEX);
 });

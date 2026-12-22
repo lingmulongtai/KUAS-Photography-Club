@@ -2,10 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  MAX_ONE_SHOT_VOICES,
   WINGBEAT_TRIGGER_RAD,
   computeAirlinerAudioParams,
   computeAmbientAudioParams,
+  computeCrossingAudioParams,
   computeEagleAudioParams,
+  computeSeasonalAudioParams,
+  computeTrainAudioParams,
   createHeroAudio,
   detectWingbeatCrossing,
   parseSoundMode,
@@ -231,4 +235,557 @@ test('heroAudio.unlock defers AudioContext and noise-buffer synthesis off the cl
     },
   });
   assert.equal(oscillatorsCreated, 5, 'airliner oscillators wire lazily only when airliner is active');
+});
+
+test('computeTrainAudioParams handles silence threshold, Shinkansen Doppler/no-clack, commuter/Randen elevation & cadence, and flight ducking', () => {
+  const silent = computeTrainAudioParams({
+    presence: 0.005, distM: 400, speedMps: 60, pan: 0.5,
+    kind: 'shinkansen', elevated: true, radialVel: -40,
+  });
+  assert.deepEqual(silent, {
+    rumbleGain: 0, rumbleCutoff: 0, rumbleQ: 0,
+    aeroGain: 0, aeroFreq: 0,
+    motorGain: 0, motorFreq: 0,
+    clackGain: 0, clackIntervalSec: 0,
+    pan: 0,
+  });
+
+  const shinkApproach = computeTrainAudioParams({
+    presence: 1, distM: 45, speedMps: 72, pan: -0.4,
+    kind: 'shinkansen', elevated: true, radialVel: -60,
+  });
+  const shinkRecede = computeTrainAudioParams({
+    presence: 1, distM: 45, speedMps: 72, pan: 0.4,
+    kind: 'shinkansen', elevated: true, radialVel: 60,
+  });
+  const shinkSlow = computeTrainAudioParams({
+    presence: 1, distM: 45, speedMps: 15, pan: 0,
+    kind: 'shinkansen', elevated: true, radialVel: 0,
+  });
+  assert.ok(shinkApproach.aeroGain > shinkApproach.rumbleGain, 'shinkansen aero whoosh dominates rumble');
+  assert.ok(shinkApproach.aeroGain <= 0.11);
+  assert.ok(shinkApproach.aeroFreq > shinkRecede.aeroFreq, 'approaching shinkansen is Doppler-shifted higher');
+  assert.equal(shinkApproach.clackGain, 0, 'continuous welded rail has zero rail-joint clack');
+  assert.equal(shinkApproach.clackIntervalSec, 0);
+  assert.equal(shinkApproach.motorGain, 0, 'shinkansen motor hum is muted above 30 m/s');
+  assert.ok(shinkSlow.motorGain > 0 && shinkSlow.motorGain <= 0.014, 'slow departing shinkansen keeps subtle traction hum');
+
+  const commuterGround = computeTrainAudioParams({
+    presence: 1, distM: 35, speedMps: 20, pan: 0.25,
+    kind: 'commuter', elevated: false, radialVel: 0,
+  });
+  const commuterElevated = computeTrainAudioParams({
+    presence: 1, distM: 35, speedMps: 20, pan: 0.25,
+    kind: 'commuter', elevated: true, radialVel: 0,
+  });
+  assert.ok(commuterElevated.rumbleGain > 0 && commuterElevated.rumbleGain <= 0.16);
+  assert.equal(commuterElevated.rumbleQ, 1.35);
+  assert.ok(commuterElevated.rumbleCutoff < commuterGround.rumbleCutoff, 'elevated viaduct lowers rumble cutoff');
+  assert.ok(commuterGround.motorGain > 0 && commuterGround.motorGain <= 0.014);
+  assert.ok(Math.abs(commuterGround.clackIntervalSec - 25 / 20) < 1e-6);
+  assert.ok(commuterGround.clackGain > 0);
+
+  const randen = computeTrainAudioParams({
+    presence: 0.9, distM: 25, speedMps: 10, pan: -0.3,
+    kind: 'randen', elevated: false, radialVel: 0,
+  });
+  assert.ok(randen.motorGain > 0 && randen.motorGain <= 0.014);
+  assert.ok(Math.abs(randen.clackIntervalSec - 14 / 10) < 1e-6);
+  assert.ok(randen.clackGain > 0);
+
+  const inEagle = computeTrainAudioParams({
+    presence: 1, distM: 35, speedMps: 20, pan: 0,
+    kind: 'commuter', elevated: false, radialVel: 0,
+    flying: true, vehicle: 'eagle',
+  });
+  const inAirliner = computeTrainAudioParams({
+    presence: 1, distM: 35, speedMps: 20, pan: 0,
+    kind: 'commuter', elevated: false, radialVel: 0,
+    flying: true, vehicle: 'airliner',
+  });
+  assert.ok(Math.abs(inEagle.rumbleGain / commuterGround.rumbleGain - 0.55) < 1e-6);
+  assert.ok(Math.abs(inAirliner.rumbleGain / commuterGround.rumbleGain - 0.28) < 1e-6);
+});
+
+test('computeCrossingAudioParams enforces strict inactive silence, distance air-absorption, tram cadence, and flight ducking', () => {
+  const inactiveFlag = computeCrossingAudioParams({
+    active: false, intensity: 0.95, distM: 12, pan: 0.6, isTram: false,
+  });
+  assert.deepEqual(inactiveFlag, {
+    active: false, bellGain: 0, cutoffHz: 2400, strikeIntervalSec: 0.48, pan: 0,
+  });
+
+  const belowFloor = computeCrossingAudioParams({
+    active: true, intensity: 0.015, distM: 450, pan: -0.5, isTram: true,
+  });
+  assert.deepEqual(belowFloor, {
+    active: false, bellGain: 0, cutoffHz: 2400, strikeIntervalSec: 0.48, pan: 0,
+  });
+
+  const nearRail = computeCrossingAudioParams({
+    active: true, intensity: 0.9, distM: 18, pan: -0.35, isTram: false,
+  });
+  const farRail = computeCrossingAudioParams({
+    active: true, intensity: 0.2, distM: 180, pan: 0.35, isTram: false,
+  });
+  const tram = computeCrossingAudioParams({
+    active: true, intensity: 0.6, distM: 30, pan: 0.1, isTram: true,
+  });
+  const inAirliner = computeCrossingAudioParams({
+    active: true, intensity: 0.9, distM: 18, pan: 0, isTram: false,
+    flying: true, vehicle: 'airliner',
+  });
+
+  assert.equal(nearRail.active, true);
+  assert.ok(nearRail.bellGain > 0 && nearRail.bellGain <= 0.085 * 0.9 + 1e-9);
+  assert.equal(nearRail.strikeIntervalSec, 0.48);
+  assert.equal(tram.strikeIntervalSec, 0.54);
+  assert.ok(nearRail.cutoffHz > farRail.cutoffHz, 'distant crossing bell is muffled by air absorption');
+  assert.ok(Math.abs(nearRail.cutoffHz - (1100 + (5600 - 1100) * 0.9)) < 1e-6);
+  assert.ok(Math.abs(inAirliner.bellGain - nearRail.bellGain * 0.28) < 1e-6);
+});
+
+test('computeSeasonalAudioParams captures all 4 Kyoto seasons, dawn/dusk higurashi swap, winter ridge wind, and suppression gates', () => {
+  const base = {
+    aglM: 35, nightFactor: 0, sunAltDeg: 25, clockHour: 8,
+    rainIntensity: 0, snowIntensity: 0,
+    forestFactor: 0.85, mountainFactor: 0.4, urbanFactor: 0.1,
+    flying: false, vehicle: 'eagle',
+    spring: 0, summer: 0, autumn: 0, winter: 0,
+  };
+
+  const springMorningForest = computeSeasonalAudioParams({ ...base, spring: 1, clockHour: 7, sunAltDeg: 22 });
+  const springAfternoonForest = computeSeasonalAudioParams({ ...base, spring: 1, clockHour: 15, sunAltDeg: 22 });
+  const springUrban = computeSeasonalAudioParams({
+    ...base, spring: 1, clockHour: 7, sunAltDeg: 22, forestFactor: 0, mountainFactor: 0, urbanFactor: 0.95,
+  });
+  const springNight = computeSeasonalAudioParams({ ...base, spring: 1, clockHour: 22, sunAltDeg: -10, nightFactor: 0.9 });
+
+  assert.ok(springMorningForest.uguisuWeight > 0.5 && springMorningForest.springBirdWeight > 0.5);
+  assert.ok(springMorningForest.uguisuWeight > springAfternoonForest.uguisuWeight, 'morning boosts uguisu');
+  assert.ok(springMorningForest.uguisuWeight > springUrban.uguisuWeight, 'forest boosts uguisu over urban');
+  assert.equal(springNight.uguisuWeight, 0);
+  assert.equal(springNight.springBirdWeight, 0);
+
+  const summerMidday = computeSeasonalAudioParams({ ...base, summer: 1, clockHour: 13, sunAltDeg: 48, nightFactor: 0 });
+  const summerDusk = computeSeasonalAudioParams({ ...base, summer: 1, clockHour: 18.5, sunAltDeg: 4, nightFactor: 0.2 });
+
+  assert.ok(summerMidday.cicadaBedGain > 0.01 && summerMidday.cicadaBedGain <= 0.022);
+  assert.ok(summerMidday.dayCicadaWeight > 0.5);
+  assert.equal(summerMidday.higurashiWeight, 0);
+  assert.ok(summerDusk.higurashiWeight > 0.5, 'dusk activates Kyoto higurashi');
+  assert.equal(summerDusk.dayCicadaWeight, 0, 'twilight drops daytime cicada');
+  assert.equal(summerDusk.cicadaBedGain, 0);
+
+  const autumnNight = computeSeasonalAudioParams({ ...base, autumn: 1, clockHour: 21, sunAltDeg: -12, nightFactor: 0.85 });
+  const autumnNoon = computeSeasonalAudioParams({ ...base, autumn: 1, clockHour: 12, sunAltDeg: 35, nightFactor: 0 });
+
+  assert.ok(autumnNight.autumnInsectWeight > 0.5);
+  assert.equal(autumnNoon.autumnInsectWeight, 0);
+  assert.ok(autumnNight.leafCutoff >= 950 && autumnNight.leafCutoff <= 1550, 'autumn leaves have crisp brighter cutoff');
+  assert.ok(autumnNight.leafCutoff > summerMidday.leafCutoff);
+
+  const winterMountain = computeSeasonalAudioParams({
+    ...base, winter: 1, clockHour: 8, sunAltDeg: 22, forestFactor: 0.25, mountainFactor: 0.85,
+  });
+  assert.ok(winterMountain.winterHush > 0.5);
+  assert.equal(winterMountain.cicadaBedGain, 0);
+  assert.equal(winterMountain.dayCicadaWeight, 0);
+  assert.equal(winterMountain.higurashiWeight, 0);
+  assert.equal(winterMountain.autumnInsectWeight, 0);
+  assert.ok(winterMountain.leafCutoff >= 520 && winterMountain.leafCutoff <= 860, 'winter ridge leaf cutoff is narrow & low');
+  assert.ok(Math.abs(winterMountain.leafQ - 2.1) < 1e-6, 'winter mountain ridge has Q = 2.1');
+  assert.ok(
+    winterMountain.springBirdWeight < springMorningForest.springBirdWeight * 0.22,
+    'winter drops daytime birds by ~85%',
+  );
+
+  // Delicate wildlife suppression gates: rain > 0.15, snow > 0.15, aglM > 280, airliner mode
+  for (const suppressed of [
+    computeSeasonalAudioParams({ ...base, summer: 1, sunAltDeg: 45, rainIntensity: 0.2 }),
+    computeSeasonalAudioParams({ ...base, spring: 1, sunAltDeg: 25, snowIntensity: 0.2 }),
+    computeSeasonalAudioParams({ ...base, summer: 1, sunAltDeg: 45, aglM: 290 }),
+    computeSeasonalAudioParams({ ...base, spring: 1, sunAltDeg: 25, flying: true, vehicle: 'airliner' }),
+  ]) {
+    assert.equal(suppressed.cicadaBedGain, 0);
+    assert.equal(suppressed.uguisuWeight, 0);
+    assert.equal(suppressed.springBirdWeight, 0);
+    assert.equal(suppressed.dayCicadaWeight, 0);
+    assert.equal(suppressed.higurashiWeight, 0);
+    assert.equal(suppressed.autumnInsectWeight, 0);
+  }
+});
+
+function createInstrumentedAudioEnv() {
+  const createdOscs = [];
+  const createdSources = [];
+  const createdFilters = [];
+  const createdGains = [];
+  const createdPanners = [];
+  let activeCtx = null;
+
+  const makeParam = (v = 0) => {
+    const p = {
+      value: v,
+      targets: [],
+      setValueAtTime(val) { p.value = val; },
+      linearRampToValueAtTime(val) { p.value = val; },
+      exponentialRampToValueAtTime(val) { p.value = val; },
+      setTargetAtTime(val, t, tau) {
+        p.value = val;
+        p.targets.push({ val, t, tau });
+      },
+    };
+    return p;
+  };
+
+  class InstrumentedAudioContext {
+    sampleRate = 48000;
+    currentTime = 1;
+    state = 'running';
+    destination = {};
+    constructor() { activeCtx = this; }
+    resume() { return Promise.resolve(); }
+    suspend() { return Promise.resolve(); }
+    close() { return Promise.resolve(); }
+    createGain() {
+      const node = { gain: makeParam(0), connect() {}, disconnect() {} };
+      createdGains.push(node);
+      return node;
+    }
+    createBiquadFilter() {
+      const node = { type: 'lowpass', frequency: makeParam(440), Q: makeParam(1), connect() {}, disconnect() {} };
+      createdFilters.push(node);
+      return node;
+    }
+    createDynamicsCompressor() {
+      return {
+        threshold: makeParam(-10), knee: makeParam(14), ratio: makeParam(6),
+        attack: makeParam(0.005), release: makeParam(0.14), connect() {},
+      };
+    }
+    createStereoPanner() {
+      const node = { pan: makeParam(0), connect() {}, disconnect() {} };
+      createdPanners.push(node);
+      return node;
+    }
+    createBuffer(_ch, len) {
+      const arr = new Float32Array(len);
+      return { duration: len / this.sampleRate, getChannelData: () => arr };
+    }
+    createBufferSource() {
+      const node = { buffer: null, loop: false, onended: null, connect() {}, start() {}, stop() {}, disconnect() {} };
+      createdSources.push(node);
+      return node;
+    }
+    createOscillator() {
+      const node = {
+        type: 'sine',
+        frequency: makeParam(440),
+        onended: null,
+        connect() {},
+        start() {},
+        stop() {},
+        disconnect() {},
+      };
+      createdOscs.push(node);
+      return node;
+    }
+  }
+
+  return {
+    AudioContext: InstrumentedAudioContext,
+    get ctx() { return activeCtx; },
+    createdOscs,
+    createdSources,
+    createdFilters,
+    createdGains,
+    createdPanners,
+  };
+}
+
+/** Wait until async cooperative pink + white noise buffers finish and wireBaseGraph creates the 4 base beds. */
+async function waitForBaseHydration(env, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (env.createdSources.length >= 4) return;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.ok(env.createdSources.length >= 4, 'expected base noise graph to finish hydrating');
+}
+
+test('crossing bell stays strictly silent when inactive, rings 4 partials + click when active, and stops immediately', async (t) => {
+  const env = createInstrumentedAudioEnv();
+  const origWindow = globalThis.window;
+  globalThis.window = { AudioContext: env.AudioContext };
+  t.after(() => {
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+  });
+
+  const audio = createHeroAudio('on');
+  t.after(() => audio.dispose());
+  audio.unlock();
+  await waitForBaseHydration(env);
+
+  const baseFrame = {
+    dt: 0.016, aglM: 40, nightFactor: 0, rainIntensity: 0, snowIntensity: 0, stormFlash: 0, urbanFactor: 0.6,
+    flying: false, vehicle: 'eagle',
+    roadProximity: 0.3,
+  };
+
+  // Inactive crossing (even at high intensity) or intensity <= 0.015 must create ZERO oscillators
+  audio.update({ ...baseFrame, crossing: { active: false, intensity: 0.95, distM: 15, pan: 0.2, isTram: false } });
+  env.ctx.currentTime += 1.0;
+  audio.update({ ...baseFrame, crossing: { active: true, intensity: 0.01, distM: 400, pan: 0.2, isTram: false } });
+  assert.equal(env.createdOscs.length, 0, 'inactive or sub-threshold crossing must never ring');
+
+  // Active crossing rings immediately with 4 bell partials (710, 745, 1485, 2290 Hz) + 1 striker noise click
+  const sourcesBefore = env.createdSources.length;
+  env.ctx.currentTime += 0.2;
+  audio.update({ ...baseFrame, crossing: { active: true, intensity: 0.85, distM: 20, pan: -0.4, isTram: false } });
+  assert.equal(env.createdOscs.length, 4, 'first crossing strike spawns 4 bell partial oscillators');
+  assert.deepEqual(
+    env.createdOscs.map((o) => o.frequency.value),
+    [710, 745, 1485, 2290],
+    'bell partials match Japanese crossing frequencies',
+  );
+  assert.equal(env.createdSources.length - sourcesBefore, 1, 'strike includes 9 ms white-noise striker click');
+
+  // Within strike interval (0.2 s < 0.48 s): no new strike yet
+  env.ctx.currentTime += 0.2;
+  audio.update({ ...baseFrame, crossing: { active: true, intensity: 0.85, distM: 20, pan: -0.4, isTram: false } });
+  assert.equal(env.createdOscs.length, 4);
+
+  // After strike interval (0.35 s -> total 0.55 s >= 0.48 s): 2nd strike fires
+  env.ctx.currentTime += 0.35;
+  audio.update({ ...baseFrame, crossing: { active: true, intensity: 0.85, distM: 20, pan: -0.4, isTram: false } });
+  assert.equal(env.createdOscs.length, 8, 'second crossing strike fires after 0.48 s interval');
+
+  // Flip active -> false: stops IMMEDIATELY even as time advances well past strike interval
+  env.ctx.currentTime += 0.6;
+  audio.update({ ...baseFrame, crossing: { active: false, intensity: 0.85, distM: 20, pan: -0.4, isTram: false } });
+  env.ctx.currentTime += 1.0;
+  audio.update({ ...baseFrame, crossing: { active: false, intensity: 0.85, distM: 20, pan: -0.4, isTram: false } });
+  assert.equal(env.createdOscs.length, 8, 'crossing bell stops immediately when active becomes false');
+});
+
+test('train branch constructs lazily only when train presence exceeds threshold and clacks only for commuter/Randen', async (t) => {
+  const env = createInstrumentedAudioEnv();
+  const origWindow = globalThis.window;
+  globalThis.window = { AudioContext: env.AudioContext };
+  t.after(() => {
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+  });
+
+  const audio = createHeroAudio('on');
+  t.after(() => audio.dispose());
+  audio.unlock();
+  await waitForBaseHydration(env);
+
+  const baseFrame = {
+    dt: 0.016, aglM: 50, nightFactor: 0, rainIntensity: 0, snowIntensity: 0, stormFlash: 0, urbanFactor: 0.6,
+    flying: false, vehicle: 'eagle',
+    roadProximity: 0.2,
+  };
+
+  // Sub-threshold train presence must NOT wire the train branch
+  audio.update({
+    ...baseFrame,
+    train: { presence: 0.002, distM: 500, speedMps: 20, pan: 0, kind: 'commuter', elevated: false, radialVel: 0 },
+  });
+  assert.equal(env.createdOscs.length, 0, 'train motor oscillator stays unbuilt below presence threshold');
+
+  // Shinkansen wires the 1 lazy traction oscillator + 2 looped noise beds, with ZERO clack bursts
+  const sourcesBeforeTrain = env.createdSources.length;
+  audio.update({
+    ...baseFrame,
+    train: { presence: 0.85, distM: 55, speedMps: 68, pan: -0.2, kind: 'shinkansen', elevated: true, radialVel: -45 },
+  });
+  assert.equal(env.createdOscs.length, 1, 'train branch lazily creates 1 traction oscillator');
+  assert.equal(env.createdSources.length - sourcesBeforeTrain, 2, 'shinkansen adds only rumble + aero beds (0 clacks)');
+
+  // Commuter train triggers 4-impulse clickety-clack noise bursts on the existing lazy train branch
+  const sourcesBeforeClack = env.createdSources.length;
+  env.ctx.currentTime += 0.5;
+  audio.update({
+    ...baseFrame,
+    train: { presence: 0.85, distM: 40, speedMps: 18, pan: 0.3, kind: 'commuter', elevated: false, radialVel: 0 },
+  });
+  assert.equal(env.createdOscs.length, 1, 'train branch is reused without extra oscillators');
+  assert.equal(env.createdSources.length - sourcesBeforeClack, 4, 'commuter fires 4-impulse clickety-clack');
+});
+
+test('global voice cap (MAX_ONE_SHOT_VOICES = 14) caps ambient voices at 10 while reserving 4 slots for flight/UI SFX', async (t) => {
+  assert.equal(MAX_ONE_SHOT_VOICES, 14);
+  const env = createInstrumentedAudioEnv();
+  const origWindow = globalThis.window;
+  globalThis.window = { AudioContext: env.AudioContext };
+  t.after(() => {
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+  });
+
+  const audio = createHeroAudio('on');
+  t.after(() => audio.dispose());
+  audio.unlock();
+  await waitForBaseHydration(env);
+
+  const baseFrame = {
+    dt: 0.016, aglM: 40, nightFactor: 0, rainIntensity: 0, snowIntensity: 0, stormFlash: 0, urbanFactor: 0.5,
+    flying: false, vehicle: 'eagle',
+    roadProximity: 0.1,
+  };
+  const baseSources = env.createdSources.length;
+
+  // Fire crossing strikes rapidly without letting onended fire -> caps ambient one-shots at 10 (MAX - 4)
+  for (let i = 0; i < 6; i++) {
+    env.ctx.currentTime += 0.6;
+    audio.update({
+      ...baseFrame,
+      crossing: { active: true, intensity: 0.9, distM: 20, pan: 0, isTram: false },
+    });
+  }
+  const ambientVoices = env.createdOscs.length + (env.createdSources.length - baseSources);
+  assert.equal(ambientVoices, MAX_ONE_SHOT_VOICES - 4, 'ambient one-shots stop cleanly at 10 voices');
+
+  // Reserved 4 SFX slots MUST still allow flight/UI SFX to fire (playCameraClick = 1 noise + 1 osc = 2 voices each)
+  audio.playCameraClick();
+  audio.playCameraClick();
+  audio.playCameraClick(); // 3rd call exceeds 14 -> capped!
+  const totalVoices = env.createdOscs.length + (env.createdSources.length - baseSources);
+  assert.equal(totalVoices, MAX_ONE_SHOT_VOICES, 'SFX use the 4 reserved slots and hard-cap total voices at 14');
+
+  // Releasing finished voices via onended frees slots for new audio
+  for (const osc of env.createdOscs) osc.onended?.();
+  for (let i = baseSources; i < env.createdSources.length; i++) env.createdSources[i].onended?.();
+
+  const beforeReopen = env.createdOscs.length;
+  audio.playCameraClick();
+  assert.equal(env.createdOscs.length, beforeReopen + 1, 'released voice slots allow subsequent SFX to play');
+});
+
+test('lazy traffic, leaf rustle, summer cicada bed, and 4-season wildlife synthesize cleanly with zero idle oscillators', async (t) => {
+  const env = createInstrumentedAudioEnv();
+  const origWindow = globalThis.window;
+  globalThis.window = { AudioContext: env.AudioContext };
+  t.after(() => {
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+  });
+
+  const audio = createHeroAudio('on');
+  t.after(() => audio.dispose());
+  audio.unlock();
+  await waitForBaseHydration(env);
+
+  const baseSources = env.createdSources.length;
+
+  // 1. Traffic swoosh wires lazily (1 looped pink-noise bed, 0 oscillators)
+  audio.update({
+    dt: 0.016, aglM: 35, nightFactor: 0, rainIntensity: 0, snowIntensity: 0, stormFlash: 0, urbanFactor: 0.8,
+    flying: false, vehicle: 'eagle',
+    roadProximity: 0.8,
+    carPass: { strength: 0.75, pan: -0.35, speedMps: 14, isBus: true },
+  });
+  assert.equal(env.createdOscs.length, 0, 'traffic swoosh uses 0 oscillators');
+  assert.equal(env.createdSources.length, baseSources + 1, 'traffic branch adds 1 looped pink noise source');
+
+  // 2. Forest leaf rustle + summer daytime cicada bed wire lazily with 0 oscillators
+  audio.update({
+    dt: 0.016, aglM: 35, nightFactor: 0, rainIntensity: 0, snowIntensity: 0, stormFlash: 0, urbanFactor: 0.1,
+    forestFactor: 0.85, mountainFactor: 0.4, sunAltDeg: 45, clockHour: 13,
+    seasons: { spring: 0, summer: 1, autumn: 0, winter: 0 },
+    flying: false, vehicle: 'eagle',
+    roadProximity: 0,
+  });
+  assert.equal(env.createdOscs.length, 0, 'leaf rustle and cicada bed use 0 oscillators');
+  assert.equal(env.createdSources.length, baseSources + 3, 'leaf rustle + cicada bed each add 1 looped noise source');
+
+  // 3. Advancing time triggers summer daytime minmin-zemi (2 oscillators)
+  env.ctx.currentTime += 12;
+  audio.update({
+    dt: 0.016, aglM: 35, nightFactor: 0, rainIntensity: 0, snowIntensity: 0, stormFlash: 0, urbanFactor: 0.1,
+    forestFactor: 0.85, mountainFactor: 0.4, sunAltDeg: 45, clockHour: 13,
+    seasons: { spring: 0, summer: 1, autumn: 0, winter: 0 },
+    flying: false, vehicle: 'eagle',
+    roadProximity: 0,
+  });
+  assert.ok(env.createdOscs.length >= 2, 'summer daytime spawns minmin-zemi call');
+  for (const osc of env.createdOscs) osc.onended?.();
+
+  // 4. Summer dusk triggers Kyoto higurashi ("カナカナカナ...")
+  const beforeHigurashi = env.createdOscs.length;
+  env.ctx.currentTime += 12;
+  audio.update({
+    dt: 0.016, aglM: 35, nightFactor: 0.2, rainIntensity: 0, snowIntensity: 0, stormFlash: 0, urbanFactor: 0.1,
+    forestFactor: 0.85, mountainFactor: 0.4, sunAltDeg: 4, clockHour: 18.5,
+    seasons: { spring: 0, summer: 1, autumn: 0, winter: 0 },
+    flying: false, vehicle: 'eagle',
+    roadProximity: 0,
+  });
+  assert.equal(env.createdOscs.length - beforeHigurashi, 2, 'summer dusk spawns 2-voice higurashi phrase');
+  for (const osc of env.createdOscs) osc.onended?.();
+
+  // 5. Spring morning forest triggers uguisu / spring bird song
+  const beforeSpring = env.createdOscs.length;
+  env.ctx.currentTime += 12;
+  audio.update({
+    dt: 0.016, aglM: 35, nightFactor: 0, rainIntensity: 0, snowIntensity: 0, stormFlash: 0, urbanFactor: 0.1,
+    forestFactor: 0.9, mountainFactor: 0.4, sunAltDeg: 22, clockHour: 7,
+    seasons: { spring: 1, summer: 0, autumn: 0, winter: 0 },
+    flying: false, vehicle: 'eagle',
+    roadProximity: 0,
+  });
+  assert.ok(env.createdOscs.length - beforeSpring >= 2, 'spring morning triggers uguisu or melodic songbird');
+  for (const osc of env.createdOscs) osc.onended?.();
+
+  // 6. Autumn night triggers suzumushi / koorogi
+  const beforeAutumn = env.createdOscs.length;
+  env.ctx.currentTime += 12;
+  audio.update({
+    dt: 0.016, aglM: 35, nightFactor: 0.85, rainIntensity: 0, snowIntensity: 0, stormFlash: 0, urbanFactor: 0.1,
+    forestFactor: 0.85, mountainFactor: 0.4, sunAltDeg: -12, clockHour: 21,
+    seasons: { spring: 0, summer: 0, autumn: 1, winter: 0 },
+    flying: false, vehicle: 'eagle',
+    roadProximity: 0,
+  });
+  // First autumn frame arms nextCricketAt; advance time to fire the call
+  env.ctx.currentTime += 12;
+  audio.update({
+    dt: 0.016, aglM: 35, nightFactor: 0.85, rainIntensity: 0, snowIntensity: 0, stormFlash: 0, urbanFactor: 0.1,
+    forestFactor: 0.85, mountainFactor: 0.4, sunAltDeg: -12, clockHour: 21,
+    seasons: { spring: 0, summer: 0, autumn: 1, winter: 0 },
+    flying: false, vehicle: 'eagle',
+    roadProximity: 0,
+  });
+  assert.ok(env.createdOscs.length - beforeAutumn >= 2, 'autumn night triggers suzumushi or night cricket');
+
+  // 7. Boundary flicker on crossing active/inactive must NOT machine-gun bell strikes faster than strikeIntervalSec.
+  for (const osc of env.createdOscs) osc.onended?.();
+  const beforeCrossing = env.createdOscs.length;
+  env.ctx.currentTime += 2;
+  for (let i = 0; i < 6; i++) {
+    // Alternate active and inactive every 30 ms (< 0.48 s bell cadence) in winter city (no bird/insect one-shots)
+    env.ctx.currentTime += 0.03;
+    audio.update({
+      dt: 0.03, aglM: 10, nightFactor: 0, rainIntensity: 0, snowIntensity: 0, stormFlash: 0, urbanFactor: 0.95,
+      forestFactor: 0, seasons: { spring: 0, summer: 0, autumn: 0, winter: 1 },
+      crossing: { active: i % 2 === 0, intensity: i % 2 === 0 ? 0.8 : 0, distM: 35, pan: 0, isTram: false },
+      flying: false, vehicle: 'eagle',
+    });
+  }
+  // Only ONE bell strike (4 oscillators) should have fired across the 180 ms flicker window!
+  assert.equal(env.createdOscs.length - beforeCrossing, 4, 'rapid crossing threshold flicker must rate-limit bell strikes');
+
+  // 8. NaN inputs must never propagate to Web Audio params or throw.
+  assert.doesNotThrow(() => {
+    audio.update({
+      dt: 0.016, aglM: NaN, nightFactor: NaN, rainIntensity: NaN, snowIntensity: NaN, stormFlash: NaN, urbanFactor: NaN,
+      train: { presence: NaN, distM: NaN, speedMps: NaN, pan: NaN, kind: 'commuter', elevated: false, radialVel: NaN },
+      crossing: { active: true, intensity: NaN, distM: NaN, pan: NaN, isTram: false },
+      flying: false, vehicle: 'eagle',
+    });
+  });
 });

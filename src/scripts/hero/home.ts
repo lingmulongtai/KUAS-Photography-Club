@@ -6,6 +6,7 @@ import {
   readSustainedTier0,
   writeSustainedTier0,
   type QualityPreset,
+  type QualityTier,
 } from './adaptive-quality';
 import { createLook, kelvin, lookAt, phaseName } from './palette';
 import { compassPoint, jstDateFromYMD, jstMinutes, jstParts, moonPhaseName, moonPosition, moonTimes, sunPosition } from './astro';
@@ -132,22 +133,56 @@ export async function startHome(driver?: SceneDriver) {
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   // One-time cleanup so visitors who previously paused auto camera are never left frozen.
   try { localStorage.removeItem('kuas-camera-paused'); } catch { /* Storage is optional. */ }
+  const urlQualityParam = new URLSearchParams(location.search).get('quality');
   let qualityPreset: QualityPreset = 'auto';
-  try { qualityPreset = parseQualityPreset(localStorage.getItem(QUALITY_PRESET_KEY)); } catch { /* Storage is optional. */ }
+  if (urlQualityParam !== null) {
+    qualityPreset = parseQualityPreset(urlQualityParam);
+  } else {
+    try { qualityPreset = parseQualityPreset(localStorage.getItem(QUALITY_PRESET_KEY)); } catch { /* Storage is optional. */ }
+  }
+  let activeQualityTier: QualityTier | null = null;
   const qualityLabel = hero.querySelector<HTMLElement>('[data-quality-label]');
-  const qualityGroup = hero.querySelector<HTMLElement>('.sky-quality-pills');
-  const qualityButtons = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-quality-preset]'));
+  const qualitySelect = hero.querySelector<HTMLSelectElement>('[data-quality-select]');
+  const QUALITY_TIER_LABELS_JA = ['最軽量', '軽量', '標準', '高画質', '最高画質'] as const;
+  const QUALITY_TIER_LABELS_EN = ['Lowest', 'Low', 'Medium', 'High', 'Ultra'] as const;
+  const qualityCustom = qualitySelect
+    ? enhanceSelect(qualitySelect, {
+        className: 'cs-quality',
+        align: 'right',
+        preferUp: true,
+        formatLabel: (opt) => {
+          const base = opt?.textContent ?? '';
+          if (opt?.value === 'auto' && activeQualityTier !== null) {
+            const tierLabel = en ? QUALITY_TIER_LABELS_EN[activeQualityTier] : QUALITY_TIER_LABELS_JA[activeQualityTier];
+            return en ? `${base} (${tierLabel})` : `${base}（${tierLabel}）`;
+          }
+          return base;
+        },
+      })
+    : null;
+  const QUALITY_OPTION_COPY: Record<QualityPreset, { ja: [string, string]; en: [string, string] }> = {
+    auto: { ja: ['自動', '端末に合わせて自動調整'], en: ['Auto', 'Adapts automatically to your device'] },
+    lowest: { ja: ['最軽量', '最軽量・省電力（古い端末・省エネ向け）'], en: ['Lowest', 'Fastest · lowest GPU & battery use'] },
+    low: { ja: ['軽量', '軽快動作・基本的な影と光'], en: ['Low', 'Smooth framerate with basic shadows'] },
+    medium: { ja: ['標準', '画質と軽さのバランス'], en: ['Medium', 'Balanced detail & smoothness'] },
+    high: { ja: ['高画質', 'くっきり影・高精細な雲と街並み'], en: ['High', 'Sharp shadows, rich clouds & city detail'] },
+    ultra: { ja: ['最高画質', 'フル解像度の雲・最高品質（高性能GPU）'], en: ['Ultra', 'Full-res clouds & max detail (high-end GPU)'] },
+  };
   const syncQualityUi = () => {
     if (qualityLabel) qualityLabel.textContent = en ? 'Quality' : '画質';
-    qualityGroup?.setAttribute('aria-label', en ? 'Rendering quality' : '画質設定');
-    const labels: Record<QualityPreset, string> = en
-      ? { auto: 'Auto', light: 'Light', standard: 'Standard', high: 'High' }
-      : { auto: '自動', light: '軽量', standard: '標準', high: '高画質' };
-    for (const btn of qualityButtons) {
-      const preset = parseQualityPreset(btn.dataset.qualityPreset);
-      btn.textContent = labels[preset];
-      btn.setAttribute('aria-pressed', String(preset === qualityPreset));
+    if (qualitySelect) {
+      qualitySelect.setAttribute('aria-label', en ? 'Rendering quality' : '画質設定');
+      for (const opt of Array.from(qualitySelect.options)) {
+        const entry = QUALITY_OPTION_COPY[parseQualityPreset(opt.value)];
+        if (entry) {
+          const [title, desc] = en ? entry.en : entry.ja;
+          opt.textContent = title;
+          opt.dataset.desc = desc;
+        }
+      }
+      if (qualitySelect.value !== qualityPreset) qualitySelect.value = qualityPreset;
     }
+    qualityCustom?.sync();
   };
   syncQualityUi();
   const applyQualityPreset = (next: QualityPreset) => {
@@ -156,13 +191,16 @@ export async function startHome(driver?: SceneDriver) {
     try {
       if (qualityPreset === 'auto') localStorage.removeItem(QUALITY_PRESET_KEY);
       else localStorage.setItem(QUALITY_PRESET_KEY, qualityPreset);
-      if (qualityPreset === 'high' || qualityPreset === 'standard') {
+      if (qualityPreset === 'low' || qualityPreset === 'medium' || qualityPreset === 'high' || qualityPreset === 'ultra') {
         writeSustainedTier0(localStorage, false);
       }
     } catch { /* Preference still applies to this visit. */ }
     demo?.setQualityPreset(qualityPreset);
   };
-  qualityButtons.forEach((btn) => btn.addEventListener('click', () => applyQualityPreset(parseQualityPreset(btn.dataset.qualityPreset))));
+  qualitySelect?.addEventListener('change', () => {
+    applyQualityPreset(parseQualityPreset(qualitySelect.value));
+    if (birdActive) qualityCustom?.trigger.blur();
+  });
   let soundMode: SoundMode = 'on';
   try { soundMode = parseSoundMode(localStorage.getItem(SOUND_STORAGE_KEY)); } catch { /* Storage is optional. */ }
   const soundLabel = hero.querySelector<HTMLElement>('[data-sound-label]');
@@ -1476,6 +1514,10 @@ export async function startHome(driver?: SceneDriver) {
         onBuilt: invalidate,
         onContextLost: () => { if (contextNotice) contextNotice.hidden = false; },
         onContextRestored: () => { if (contextNotice) contextNotice.hidden = true; },
+        onQualityChange: (tier) => {
+          activeQualityTier = tier;
+          qualityCustom?.sync();
+        },
         onSpaceMouse: (status, settings) => syncSpaceMouseUI(status, settings),
         onRailwaysReady: (routeIds) => {
           for (const id of routeIds) availableRailways.add(id);
@@ -1516,6 +1558,7 @@ export async function startHome(driver?: SceneDriver) {
           viewCustom.sync();
           spotCustom.sync();
           seasonCustom.sync();
+          qualityCustom?.sync();
           invalidate();
           setView('city',true,true);
           try { localStorage.setItem(openingKey,panorama); } catch { /* Random selection still works. */ }

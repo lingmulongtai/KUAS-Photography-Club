@@ -301,9 +301,9 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
 
           float emptyStride = useCeilings ? 2.6 : 3.2;
           #if DETAIL > 1
-          const int MAX_ITERS = 240;
+          const int MAX_ITERS = 280;
           #else
-          const int MAX_ITERS = 160;
+          const int MAX_ITERS = 200;
           #endif
 
           int bisectSteps = min(uMarchSteps, 2);
