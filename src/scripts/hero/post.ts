@@ -674,7 +674,10 @@ const FinishShader = {
           if (rawDepth >= 0.99999) hdr += skyAuroraLookup(vUv);
         } else {
           vec4 mist = bilateralVolAtmoLookup(vUv, centerDist, rawDepth);
-          hdr = mist.rgb + hdr * (1.0 - mist.a);
+          // At night / pre-dawn, bright streetlamps & campus lights softly shine through the mist core
+          // at the center of their multi-mip diffused bloom halos (0 effect during daylight).
+          float pinBleed = smoothstep(0.20, 1.25, lC) * 0.52 * mist.a * (1.0 - uGrade);
+          hdr = mist.rgb + hdr * clamp(1.0 - mist.a + pinBleed, 0.0, 1.0);
         }
       }
 
@@ -926,7 +929,15 @@ const BrightPassShader = {
             if (depth >= .99999) c = clamp(c + vaRgb, 0., 2000.);
           } else {
             float vaA = clamp(va.a, 0., 1.);
-            c = clamp(vaRgb + c * (1. - vaA), 0., 2000.);
+            // Forward Mie scattering in valley mist at night / pre-dawn: suppress flat mist self-bloom
+            // (so unlit clouds never wash milky) while diffusing EVERY real streetlamp, campus lamp,
+            // road & distant town behind the fog warmly into the multi-mip Gaussian bloom pyramid.
+            float nightMist = (1. - uWhole) * vaA;
+            float rawL = dot(c, vec3(.2126, .7152, .0722));
+            float mistScatter = smoothstep(luminosityThreshold * .55, luminosityThreshold * 2.0 + .18, rawL) * nightMist;
+            vec3 scattered = c * vec3(1.16, .78, .38) * (mistScatter * 3.15);
+            vec3 mistBloom = vaRgb * mix(.32, 1., uWhole);
+            c = clamp(mistBloom + c * (1. - vaA) + scattered, 0., 2000.);
           }
         }
       }

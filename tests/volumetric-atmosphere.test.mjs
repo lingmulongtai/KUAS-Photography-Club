@@ -70,22 +70,35 @@ function makeCamera(x = 0, y = 260, z = 0) {
   return cam;
 }
 
-test('MIST_ZONES exposes exact 4 geographic mist zones with valid coordinates and slabs', () => {
-  assert.equal(MIST_ZONES.length, 4);
+test('MIST_ZONES exposes exact 5 geographic mist zones with valid coordinates and slabs', () => {
+  assert.equal(MIST_ZONES.length, 5);
   const byId = Object.fromEntries(MIST_ZONES.map((z) => [z.id, z]));
 
-  assert.equal(byId.kameoka.x, -16950);
-  assert.equal(byId.kameoka.z, -1450);
-  assert.equal(byId.kameoka.yawDeg, -32);
-  assert.equal(byId.kameoka.semiX, 6200);
-  assert.equal(byId.kameoka.semiZ, 3800);
+  assert.equal(byId.kameoka.x, -17100);
+  assert.equal(byId.kameoka.z, -1550);
+  assert.equal(byId.kameoka.yawDeg, -34);
+  assert.equal(byId.kameoka.semiX, 6600);
+  assert.equal(byId.kameoka.semiZ, 4200);
   assert.equal(byId.kameoka.slabMinY, 92);
-  assert.equal(byId.kameoka.slabMaxY, 305);
-  assert.equal(byId.kameoka.density, 0.0024);
-  assert.equal(byId.kameoka.maxOpacity, 0.80);
+  assert.equal(byId.kameoka.slabMaxY, 270);
+  assert.equal(byId.kameoka.density, 0.0022);
+  assert.equal(byId.kameoka.maxOpacity, 0.76);
   assert.equal(byId.kameoka.radius, 34000);
   assert.equal(byId.kameoka.inKansai, true);
   assert.equal(byId.kameoka.duskRiver, false);
+
+  assert.equal(byId.sonobe.x, -23400);
+  assert.equal(byId.sonobe.z, -9100);
+  assert.equal(byId.sonobe.yawDeg, -42);
+  assert.equal(byId.sonobe.semiX, 5600);
+  assert.equal(byId.sonobe.semiZ, 3200);
+  assert.equal(byId.sonobe.slabMinY, 115);
+  assert.equal(byId.sonobe.slabMaxY, 280);
+  assert.equal(byId.sonobe.density, 0.002);
+  assert.equal(byId.sonobe.maxOpacity, 0.72);
+  assert.equal(byId.sonobe.radius, 38000);
+  assert.equal(byId.sonobe.inKansai, true);
+  assert.equal(byId.sonobe.duskRiver, false);
 
   assert.equal(byId.hozukyo.x, -10100);
   assert.equal(byId.hozukyo.z, -1350);
@@ -181,9 +194,10 @@ test('computeMistZoneWeights peaks at dawn/dusk/rain hotspots and returns empty 
     fogDensity: 4.5e-5,
     inKansai: true,
   });
-  assert.equal(kameokaDawn.length, 2);
+  assert.equal(kameokaDawn.length, 3);
   assert.equal(kameokaDawn[0].zone.id, 'kameoka');
   assert.equal(kameokaDawn[1].zone.id, 'hozukyo');
+  assert.equal(kameokaDawn[2].zone.id, 'sonobe');
   assert.ok(kameokaDawn[0].weight >= 1.2, `autumn dawn kameoka weight ${kameokaDawn[0].weight}`);
 
   // Summer dawn stays weaker than autumn dawn.
@@ -210,7 +224,7 @@ test('computeMistZoneWeights peaks at dawn/dusk/rain hotspots and returns empty 
     fogDensity: 4.5e-5,
     inKansai: true,
   });
-  assert.ok(kamoDawn.length >= 1 && kamoDawn.length <= 2);
+  assert.ok(kamoDawn.length >= 1 && kamoDawn.length <= 3);
   assert.equal(kamoDawn[0].zone.id, 'kamo');
   assert.ok(kamoDawn[0].weight >= 0.99);
 
@@ -267,7 +281,7 @@ test('computeMistZoneWeights peaks at dawn/dusk/rain hotspots and returns empty 
     fogDensity: 7.5e-5,
     inKansai: true,
   });
-  assert.equal(rainyMidday.length, 2);
+  assert.equal(rainyMidday.length, 3);
   assert.equal(rainyMidday[0].zone.id, 'hozukyo');
   assert.ok(rainyMidday[0].weight > 0.55);
 

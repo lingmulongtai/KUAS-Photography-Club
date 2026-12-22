@@ -6,7 +6,7 @@ import { NOISE_GLSL, type Env } from './env.ts';
  * Geographic valley mist & sea-of-clouds zone descriptor (world metres in Kyoto tangent frame).
  */
 export interface MistZone {
-  readonly id: 'kameoka' | 'hozukyo' | 'kamo' | 'kawaguchiko';
+  readonly id: 'kameoka' | 'sonobe' | 'hozukyo' | 'kamo' | 'kawaguchiko';
   readonly name: string;
   readonly labelJa: string;
   /** World center X in local Kyoto tangent metres (+x east). */
@@ -45,17 +45,35 @@ export const MIST_ZONES: readonly MistZone[] = Object.freeze([
     id: 'kameoka',
     name: 'Kameoka Basin Sea of Clouds',
     labelJa: '亀岡盆地・丹波霧',
-    x: -16950,
-    z: -1450,
-    yawDeg: -32,
-    yawRad: -32 * DEG2RAD,
-    semiX: 6200,
-    semiZ: 3800,
+    x: -17100,
+    z: -1550,
+    yawDeg: -34,
+    yawRad: -34 * DEG2RAD,
+    semiX: 6600,
+    semiZ: 4200,
     slabMinY: 92,
-    slabMaxY: 305,
-    density: 0.0024,
-    maxOpacity: 0.80,
+    slabMaxY: 270,
+    density: 0.0022,
+    maxOpacity: 0.76,
     radius: 34000,
+    inKansai: true,
+    duskRiver: false,
+  }),
+  Object.freeze({
+    id: 'sonobe',
+    name: 'Yagi & Sonobe Valley Sea of Clouds',
+    labelJa: '八木・園部盆地・丹波霧',
+    x: -23400,
+    z: -9100,
+    yawDeg: -42,
+    yawRad: -42 * DEG2RAD,
+    semiX: 5600,
+    semiZ: 3200,
+    slabMinY: 115,
+    slabMaxY: 280,
+    density: 0.0020,
+    maxOpacity: 0.72,
+    radius: 38000,
     inKansai: true,
     duskRiver: false,
   }),
@@ -225,7 +243,8 @@ function fillMistZoneWeights(
   params: MistZoneQuery,
   slot0: MutableMistSlot,
   slot1: MutableMistSlot,
-): 0 | 1 | 2 {
+  slot2: MutableMistSlot,
+): 0 | 1 | 2 | 3 {
   const { camWorldX, camWorldZ, clockHour, uAutumn, uSummer, uSnow, fogDensity, inKansai } = params;
   if (
     !Number.isFinite(camWorldX) ||
@@ -252,7 +271,18 @@ function fillMistZoneWeights(
     return 0;
   }
 
-  let count: 0 | 1 | 2 = 0;
+  const copySlot = (dst: MutableMistSlot, src: MutableMistSlot) => {
+    dst.zone = src.zone;
+    dst.weight = src.weight;
+    dst.distM = src.distM;
+  };
+  const setSlot = (dst: MutableMistSlot, zone: MistZone, weight: number, distM: number) => {
+    dst.zone = zone;
+    dst.weight = weight;
+    dst.distM = distM;
+  };
+
+  let count: 0 | 1 | 2 | 3 = 0;
   for (let i = 0; i < MIST_ZONES.length; i++) {
     const zone = MIST_ZONES[i];
     if (zone.inKansai !== inKansai) continue;
@@ -272,35 +302,37 @@ function fillMistZoneWeights(
     if (weight <= 0.01) continue;
 
     if (count === 0) {
-      slot0.zone = zone;
-      slot0.weight = weight;
-      slot0.distM = distM;
+      setSlot(slot0, zone, weight, distM);
       count = 1;
     } else if (count === 1) {
       if (distM < slot0.distM) {
-        slot1.zone = slot0.zone;
-        slot1.weight = slot0.weight;
-        slot1.distM = slot0.distM;
-        slot0.zone = zone;
-        slot0.weight = weight;
-        slot0.distM = distM;
+        copySlot(slot1, slot0);
+        setSlot(slot0, zone, weight, distM);
       } else {
-        slot1.zone = zone;
-        slot1.weight = weight;
-        slot1.distM = distM;
+        setSlot(slot1, zone, weight, distM);
       }
       count = 2;
+    } else if (count === 2) {
+      if (distM < slot0.distM) {
+        copySlot(slot2, slot1);
+        copySlot(slot1, slot0);
+        setSlot(slot0, zone, weight, distM);
+      } else if (distM < slot1.distM) {
+        copySlot(slot2, slot1);
+        setSlot(slot1, zone, weight, distM);
+      } else {
+        setSlot(slot2, zone, weight, distM);
+      }
+      count = 3;
     } else if (distM < slot0.distM) {
-      slot1.zone = slot0.zone;
-      slot1.weight = slot0.weight;
-      slot1.distM = slot0.distM;
-      slot0.zone = zone;
-      slot0.weight = weight;
-      slot0.distM = distM;
+      copySlot(slot2, slot1);
+      copySlot(slot1, slot0);
+      setSlot(slot0, zone, weight, distM);
     } else if (distM < slot1.distM) {
-      slot1.zone = zone;
-      slot1.weight = weight;
-      slot1.distM = distM;
+      copySlot(slot2, slot1);
+      setSlot(slot1, zone, weight, distM);
+    } else if (distM < slot2.distM) {
+      setSlot(slot2, zone, weight, distM);
     }
   }
   return count;
@@ -308,21 +340,29 @@ function fillMistZoneWeights(
 
 const QUERY_SLOT_0: MutableMistSlot = { zone: MIST_ZONES[0], weight: 0, distM: 0 };
 const QUERY_SLOT_1: MutableMistSlot = { zone: MIST_ZONES[0], weight: 0, distM: 0 };
+const QUERY_SLOT_2: MutableMistSlot = { zone: MIST_ZONES[0], weight: 0, distM: 0 };
 
 /**
- * Evaluate up to 2 nearest active valley mist / sea-of-clouds zones for the camera's world
+ * Evaluate up to 3 nearest active valley mist / sea-of-clouds zones for the camera's world
  * position, time of day, season, and fog density. Returns an empty array when clear midday
  * or midnight conditions warrant zero volumetric mist work.
  */
 export function computeMistZoneWeights(params: MistZoneQuery): ActiveMistZone[] {
-  const count = fillMistZoneWeights(params, QUERY_SLOT_0, QUERY_SLOT_1);
+  const count = fillMistZoneWeights(params, QUERY_SLOT_0, QUERY_SLOT_1, QUERY_SLOT_2);
   if (count === 0) return [];
   if (count === 1) {
     return [{ zone: QUERY_SLOT_0.zone, weight: QUERY_SLOT_0.weight, distM: QUERY_SLOT_0.distM }];
   }
+  if (count === 2) {
+    return [
+      { zone: QUERY_SLOT_0.zone, weight: QUERY_SLOT_0.weight, distM: QUERY_SLOT_0.distM },
+      { zone: QUERY_SLOT_1.zone, weight: QUERY_SLOT_1.weight, distM: QUERY_SLOT_1.distM },
+    ];
+  }
   return [
     { zone: QUERY_SLOT_0.zone, weight: QUERY_SLOT_0.weight, distM: QUERY_SLOT_0.distM },
     { zone: QUERY_SLOT_1.zone, weight: QUERY_SLOT_1.weight, distM: QUERY_SLOT_1.distM },
+    { zone: QUERY_SLOT_2.zone, weight: QUERY_SLOT_2.weight, distM: QUERY_SLOT_2.distM },
   ];
 }
 
@@ -347,14 +387,15 @@ const MIST_FS = /* glsl */ `
   uniform vec3 uHorizon;
   uniform vec3 uMid;
   uniform float uCity;
+  uniform float uInKansai;
   uniform vec2 uDrift;
   uniform vec2 uNoiseScale;
   uniform vec2 uNoiseOrigin;
   uniform int uSteps;
   uniform int uZoneCount;
-  uniform vec4 uZoneCenterAxes[2];
-  uniform vec4 uZoneYawSlab[2];
-  uniform vec4 uZoneParams[2];
+  uniform vec4 uZoneCenterAxes[3];
+  uniform vec4 uZoneYawSlab[3];
+  uniform vec4 uZoneParams[3];
   uniform vec2 uSlabBounds;
   uniform float uMaxOpacity;
   varying vec2 vUv;
@@ -377,6 +418,71 @@ const MIST_FS = /* glsl */ `
     mat2 rot = mat2(0.8, -0.6, 0.6, 0.8);
     float n1 = vnoise(rot * p * 2.07 + vec2(11.3, 7.1));
     return n0 * 0.65 + n1 * 0.35;
+  }
+
+  float segDist2(vec2 p, vec2 a, vec2 b) {
+    vec2 ab = b - a;
+    float t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1.0), 0.0, 1.0);
+    vec2 d = p - (a + ab * t);
+    return dot(d, d);
+  }
+
+  // 3D subsurface nocturnal light scattering inside valley sea of clouds:
+  // keeps unlit basin clouds deep moody indigo while glowing warm sodium-amber right above
+  // Kameoka Campus, Route 9 / Kyoto Jukan, Kameoka town, Chiyokawa, Yagi & distant Sonobe
+  // (calibrated below milky washout so real scene streetlamps + bloom bleed stay the star).
+  vec3 mistSubsurfaceGlow(vec2 wxz, float h, float billow) {
+    float heightScatter = exp(-h * 1.90) * (0.34 + 0.92 * billow);
+    if (uInKansai < 0.5) {
+      return vec3(0.08, 0.048, 0.018) * heightScatter;
+    }
+    vec3 glow = vec3(0.014, 0.016, 0.026) * (1.0 - h * 0.70);
+    // Tamba basin (Kameoka Campus, Route 9 / Kyoto Jukan, Kameoka Station, Chiyokawa, Yagi, Sonobe)
+    if (wxz.x < -10000.0) {
+      // KUAS Kameoka Campus (-18758, 1149): localized warm university glow
+      vec2 dCamp = wxz - vec2(-18758.0, 1149.0);
+      float gCamp = exp(-dot(dCamp, dCamp) / (520.0 * 520.0));
+
+      // Kameoka Station / Downtown (-16039, -1420), Kameoka IC (-17370, 166), Shino (-14042, 388)
+      vec2 dKame = wxz - vec2(-16039.0, -1420.0);
+      float gKame = exp(-dot(dKame, dKame) / (1450.0 * 1450.0));
+      vec2 dKic = wxz - vec2(-17370.0, 166.0);
+      float gKic = exp(-dot(dKic, dKic) / (900.0 * 900.0));
+      vec2 dShino = wxz - vec2(-14042.0, 388.0);
+      float gShino = exp(-dot(dShino, dShino) / (1050.0 * 1050.0));
+
+      // Chiyokawa (-18738, -4493), Yagi (-21383, -7378), and distant Sonobe (-25350, -11050)
+      vec2 dChiyo = wxz - vec2(-18738.0, -4493.0);
+      float gChiyo = exp(-dot(dChiyo, dChiyo) / (1250.0 * 1250.0));
+      vec2 dYagi = wxz - vec2(-21383.0, -7378.0);
+      float gYagi = exp(-dot(dYagi, dYagi) / (1750.0 * 1750.0));
+      vec2 dSono = wxz - vec2(-25350.0, -11050.0);
+      float gSono = exp(-dot(dSono, dSono) / (3000.0 * 3000.0));
+
+      // Route 9 / Kyoto Jukan Expressway + campus access road sodium-orange streetlamp corridors
+      float r1 = segDist2(wxz, vec2(-14042.0, 388.0), vec2(-17370.0, 166.0));
+      float r2 = segDist2(wxz, vec2(-17370.0, 166.0), vec2(-18738.0, -4493.0));
+      float r3 = segDist2(wxz, vec2(-18738.0, -4493.0), vec2(-21383.0, -7378.0));
+      float r4 = segDist2(wxz, vec2(-21383.0, -7378.0), vec2(-25350.0, -11050.0));
+      float rCamp = segDist2(wxz, vec2(-18758.0, 1149.0), vec2(-17370.0, 166.0));
+      float rSta = segDist2(wxz, vec2(-17370.0, 166.0), vec2(-16039.0, -1420.0));
+      float dRoad2 = min(min(min(r1, r2), min(r3, r4)), min(rCamp, rSta));
+      float gRoad = exp(-dRoad2 / (420.0 * 420.0));
+
+      vec3 sodium = vec3(1.0, 0.44, 0.11);
+      vec3 warmTown = vec3(1.0, 0.56, 0.18);
+      vec3 campusGold = vec3(1.0, 0.74, 0.36);
+
+      vec3 tambaGlow = campusGold * (gCamp * 0.46)
+                     + sodium * (gRoad * 0.30 + gKic * 0.22 + gShino * 0.18)
+                     + warmTown * (gKame * 0.34 + gChiyo * 0.25 + gYagi * 0.34 + gSono * 0.48);
+      tambaGlow = tambaGlow / (vec3(1.0) + tambaGlow * 1.15);
+      glow += tambaGlow * heightScatter;
+    } else if (wxz.x > -4500.0) {
+      // Subtle Kamo River / Kyoto riverside nocturnal mist underglow
+      glow += vec3(0.14, 0.08, 0.03) * heightScatter;
+    }
+    return glow;
   }
 
   void evalMistZone(
@@ -503,6 +609,19 @@ const MIST_FS = /* glsl */ `
         tEnd
       );
     }
+    if (uZoneCount > 2) {
+      intersectZoneInterval(
+        ro,
+        rd,
+        uZoneCenterAxes[2].xy,
+        uZoneParams[2].w,
+        uZoneYawSlab[2].z,
+        uZoneYawSlab[2].w,
+        maxDist,
+        tStart,
+        tEnd
+      );
+    }
     if (tEnd <= tStart + 1.0) {
       gl_FragColor = vec4(0.0);
       return;
@@ -513,7 +632,7 @@ const MIST_FS = /* glsl */ `
     float phase = 0.34 + hg(cosA, 0.58) * 3.6;
     float sunVis = smoothstep(-0.08, 0.14, sunDir.y);
     vec3 sunScatter = (uSunLight + uGlow * 0.62) * phase * sunVis;
-    vec3 troughCol = mix(uHorizon, uMid, 0.52) * 0.36;
+    vec3 troughCol = mix(uHorizon, uMid, 0.52) * mix(0.20, 0.36, sunVis);
 
     float span = tEnd - tStart;
     float jitter = ign(gl_FragCoord.xy);
@@ -545,6 +664,9 @@ const MIST_FS = /* glsl */ `
       if (uZoneCount > 1) {
         evalMistZone(pos, uZoneCenterAxes[1], uZoneYawSlab[1], uZoneParams[1], billow, topSurface, sigma, hSum);
       }
+      if (uZoneCount > 2) {
+        evalMistZone(pos, uZoneCenterAxes[2], uZoneYawSlab[2], uZoneParams[2], billow, topSurface, sigma, hSum);
+      }
 
       if (sigma > 1e-6) {
         float h = clamp(hSum / sigma, 0.0, 1.0);
@@ -554,9 +676,10 @@ const MIST_FS = /* glsl */ `
         float stepT = exp(-effSigma * dt);
 
         float crest = pow(smoothstep(0.18, 0.92, h), 1.35) * (0.45 + 0.78 * billow);
+        vec3 cityGlow = uCity > 0.01 ? mistSubsurfaceGlow(pos.xz, h, billow) * uCity : vec3(0.0);
         vec3 stepCol = troughCol * (0.62 + 0.38 * h)
                      + sunScatter * (0.16 + 0.96 * crest)
-                     + vec3(0.18, 0.10, 0.04) * uCity * (1.0 - h);
+                     + cityGlow;
 
         L += T * stepCol * (1.0 - stepT);
         T *= stepT;
@@ -842,7 +965,7 @@ export function createVolumetricAtmosphere(
   let mode: 0 | 1 = 0;
   let active = false;
   let auroraIntensity = 0;
-  let activeMistCount: 0 | 1 | 2 = 0;
+  let activeMistCount: 0 | 1 | 2 | 3 = 0;
   let failed = false;
   let disposed = false;
   let verified = false;
@@ -861,6 +984,7 @@ export function createVolumetricAtmosphere(
 
   const slot0: MutableMistSlot = { zone: MIST_ZONES[0], weight: 0, distM: 0 };
   const slot1: MutableMistSlot = { zone: MIST_ZONES[0], weight: 0, distM: 0 };
+  const slot2: MutableMistSlot = { zone: MIST_ZONES[0], weight: 0, distM: 0 };
 
   // Dummy 1x1 textures bound at init so post.preparePasses() warms all 3 programs cleanly before any FBO exists.
   const fallbackDepth = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
@@ -880,14 +1004,15 @@ export function createVolumetricAtmosphere(
     uHorizon: env.uHorizon,
     uMid: env.uMid,
     uCity: env.uCity,
+    uInKansai: { value: 1 },
     uDrift: { value: new THREE.Vector2(0, 0) },
     uNoiseScale: { value: new THREE.Vector2(0.00075, 0.00075) },
     uNoiseOrigin: { value: new THREE.Vector2(0, 0) },
     uSteps: { value: Math.max(1, budget.volAtmoMistSteps) },
     uZoneCount: { value: 0 },
-    uZoneCenterAxes: { value: [new THREE.Vector4(0, 0, 1, 1), new THREE.Vector4(0, 0, 1, 1)] },
-    uZoneYawSlab: { value: [new THREE.Vector4(1, 0, 0, 1), new THREE.Vector4(1, 0, 0, 1)] },
-    uZoneParams: { value: [new THREE.Vector4(0, 0, 0, 0), new THREE.Vector4(0, 0, 0, 0)] },
+    uZoneCenterAxes: { value: [new THREE.Vector4(0, 0, 1, 1), new THREE.Vector4(0, 0, 1, 1), new THREE.Vector4(0, 0, 1, 1)] },
+    uZoneYawSlab: { value: [new THREE.Vector4(1, 0, 0, 1), new THREE.Vector4(1, 0, 0, 1), new THREE.Vector4(1, 0, 0, 1)] },
+    uZoneParams: { value: [new THREE.Vector4(0, 0, 0, 0), new THREE.Vector4(0, 0, 0, 0), new THREE.Vector4(0, 0, 0, 0)] },
     uSlabBounds: { value: new THREE.Vector2(0, 1) },
     uMaxOpacity: { value: 0 },
   };
@@ -1077,6 +1202,7 @@ export function createVolumetricAtmosphere(
         },
         slot0,
         slot1,
+        slot2,
       );
 
       recomputeActiveMode();
@@ -1102,6 +1228,7 @@ export function createVolumetricAtmosphere(
       mistUniforms.uCamPos.value.copy(ctx.camera.position);
       mistUniforms.uSteps.value = Math.max(1, Math.min(24, budget.volAtmoMistSteps));
       mistUniforms.uZoneCount.value = activeMistCount;
+      mistUniforms.uInKansai.value = ctx.inKansai ? 1 : 0;
 
       mistUniforms.uNoiseScale.value.set(0.00075 / sx, 0.00075 / sz);
       mistUniforms.uNoiseOrigin.value.set(ox * 0.00075, oz * 0.00075);
@@ -1120,9 +1247,9 @@ export function createVolumetricAtmosphere(
       let slabMin = Infinity;
       let slabMax = -Infinity;
       let maxOpacity = 0;
-      for (let i = 0; i < 2; i++) {
+      for (let i = 0; i < 3; i++) {
         if (i < activeMistCount) {
-          const slot = i === 0 ? slot0 : slot1;
+          const slot = i === 0 ? slot0 : i === 1 ? slot1 : slot2;
           const zone = slot.zone;
           const weight = slot.weight;
           const cx = (zone.x - ox) * sx;
