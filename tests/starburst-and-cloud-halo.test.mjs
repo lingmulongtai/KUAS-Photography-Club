@@ -177,19 +177,96 @@ test('bird-model supports scene depth occlusion and premultiplied alpha for post
   assert.match(src, /gl_FragColor = vec4\(outCol \* vOpacity, vOpacity\)/);
 });
 
-test('post.ts wires BirdOverlayPass after CloudOverlayPass and brackets UnrealBloomPass with starburst', () => {
+test('post.ts wires fused pass chain (CloudOverlayPass -> BirdOverlayPass -> starburst.extractPass -> bloom -> sunRays -> FinishShader / FusedFinalPass)', () => {
   const src = readHero('post.ts');
   const cloudIdx = src.indexOf('new CloudOverlayPass');
   const birdIdx = src.indexOf('new BirdOverlayPass');
   const extractIdx = src.indexOf('composer.addPass(starburst.extractPass)');
   const bloomIdx = src.indexOf('composer.addPass(bloom)');
-  const compIdx = src.indexOf('composer.addPass(starburst.compositePass)');
-  const outputIdx = src.indexOf('composer.addPass(outputPass)');
+  const raysIdx = src.indexOf('if (sunRaysPass) composer.addPass(sunRaysPass)');
+  const finalIdx = src.indexOf('composer.addPass(fusedFinalPass)');
 
   assert.ok(cloudIdx > 0 && birdIdx > cloudIdx, 'BirdOverlayPass must run after CloudOverlayPass');
   assert.ok(extractIdx > birdIdx && bloomIdx > extractIdx, 'starburst.extractPass must run before UnrealBloomPass');
-  assert.ok(compIdx > bloomIdx && outputIdx > compIdx, 'starburst.compositePass must run after UnrealBloomPass and before OutputPass');
+  assert.ok(raysIdx > bloomIdx && finalIdx > raysIdx, 'sunRaysPass must sit between bloom and FusedFinalPass');
+  assert.match(src, /const FinishShader\s*=/, 'FinishShader must define the fused final shader');
+  assert.match(src, /starburst\?\.setFusedComposite\?\.\(true\)/, 'post.ts must enable fused composite on starburst');
+  assert.doesNotMatch(src, /composer\.addPass\(starburst\.compositePass\)/, 'fused pipeline skips standalone starburst composite pass');
+  assert.doesNotMatch(src, /\bSanitizeShader\b/, 'SanitizeShader full-res blit must be removed');
   assert.match(src, /setBirdOverlay\s*\(/);
+});
+
+test('starburst fused mode reads scene/overlay/volAtmo sources, skips compositePass draw, and exposes getFusedOutputs()', () => {
+  const env = createEnv();
+  env.uCity.value = 0.85;
+  env.uStars.value = 0.9;
+  env.uSunDir.value.set(0, 0.3, -1).normalize();
+  const cam = new THREE.PerspectiveCamera(45, 16 / 9, 1, 100000);
+  cam.position.set(0, 100, 0);
+  cam.lookAt(0, 100, -1000);
+  cam.updateMatrixWorld(true);
+  cam.updateProjectionMatrix();
+
+  const sb = createStarburst(env, cam, 1);
+  const sceneTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  const overlayTex = new THREE.DataTexture(new Uint8Array([128, 128, 128, 128]), 1, 1);
+  const volAtmoTex = new THREE.DataTexture(new Uint8Array([64, 192, 128, 64]), 1, 1);
+  const dummyBuf = new THREE.WebGLRenderTarget(1, 1);
+
+  sb.setSceneSources(sceneTex, overlayTex, volAtmoTex, 1);
+  sb.setFusedComposite(true);
+  sb.extractPass.setSize(1280, 720);
+
+  let currentTarget = null;
+  let clearColor = new THREE.Color();
+  let clearAlpha = 1;
+  let setTargetCalls = 0;
+  let renderCalls = 0;
+  const renderer = {
+    autoClear: true,
+    getRenderTarget: () => currentTarget,
+    setRenderTarget(rt) { currentTarget = rt; setTargetCalls++; },
+    getClearColor: (out) => out.copy(clearColor),
+    getClearAlpha: () => clearAlpha,
+    setClearColor(c, a = 1) { clearColor.set(c); clearAlpha = a; },
+    clear() {},
+    render() { renderCalls++; },
+  };
+
+  sb.extractPass.render(renderer, dummyBuf, dummyBuf, 0.016);
+  assert.ok(renderCalls > 0, 'extractPass runs sub-res probe/extract/persist/streak/accum');
+  const extractMat = sb.warmupMeshes[1].material;
+  assert.equal(extractMat.uniforms.tScene.value, sceneTex, 'extract samples supplied tScene');
+  assert.equal(extractMat.uniforms.tOverlay.value, overlayTex, 'extract samples supplied tOverlay');
+  assert.equal(extractMat.uniforms.uHasOverlay.value, 1);
+  assert.equal(extractMat.uniforms.tVolAtmo.value, volAtmoTex, 'extract samples supplied tVolAtmo');
+  assert.equal(extractMat.uniforms.uHasVolAtmo.value, 1);
+  assert.equal(extractMat.uniforms.uVolAtmoMode.value, 1);
+
+  setTargetCalls = 0;
+  renderCalls = 0;
+  sb.compositePass.render(renderer, dummyBuf, dummyBuf);
+  assert.equal(setTargetCalls, 0, 'fused compositePass binds 0 render targets');
+  assert.equal(renderCalls, 0, 'fused compositePass issues 0 draws');
+
+  const out = sb.getFusedOutputs();
+  assert.equal(out.active, true);
+  assert.ok(out.cityTex instanceof THREE.Texture);
+  assert.ok(out.sunVisTex instanceof THREE.Texture);
+  assert.ok(out.cityGain > 0.5);
+  assert.ok(out.sunActive > 0.5);
+  assert.ok(Math.abs(out.aspect - 16 / 9) < 1e-3);
+
+  sb.setEnabled(false);
+  assert.equal(sb.getFusedOutputs().active, false);
+  assert.equal(sb.getFusedOutputs().cityGain, 0);
+  assert.equal(sb.getFusedOutputs().sunActive, 0);
+
+  sceneTex.dispose();
+  overlayTex.dispose();
+  volAtmoTex.dispose();
+  dummyBuf.dispose();
+  sb.dispose();
 });
 
 test('scene.ts uses published realistic eagle rig for both / and /voxel/ and mounts it in BirdOverlayPass', () => {
