@@ -69,9 +69,19 @@ export interface EagleAudioParams {
   pan: number;
 }
 
-export function computeEagleAudioParams(input: EagleAudioInput): EagleAudioParams {
+export function computeEagleAudioParams(input: EagleAudioInput, out?: EagleAudioParams): EagleAudioParams {
   if (!input.active) {
-    return { windGain: 0, windFreq: 280, diveGain: 0, diveFreq: 800, thermalGain: 0, thermalFreq: 523.25, pan: 0 };
+    if (out) {
+      out.windGain = 0;
+      out.windFreq = 280;
+      out.diveGain = 0;
+      out.diveFreq = 800;
+      out.thermalGain = 0;
+      out.thermalFreq = 0;
+      out.pan = 0;
+      return out;
+    }
+    return { windGain: 0, windFreq: 280, diveGain: 0, diveFreq: 800, thermalGain: 0, thermalFreq: 0, pan: 0 };
   }
   const landed = input.phase === 'landed';
   const speedNorm = smooth01(input.speed, 6, 72);
@@ -91,10 +101,23 @@ export function computeEagleAudioParams(input: EagleAudioInput): EagleAudioParam
   const diveGain = landed ? 0 : clamp(dive * (0.04 + speedNorm * 0.14) + boost * 0.035, 0, 0.20);
   const diveFreq = clamp(680 + speedNorm * 720 + dive * 560 + boost * 220, 520, 2200);
 
-  const thermalGain = 0;
-  const thermalFreq = 0;
+  // Airy high-mid rising updraft shimmer when the Golden Eagle catches mountain thermals
+  const lift = clamp(input.thermalLift, 0, 3);
+  const thermalNorm = landed ? 0 : smooth01(lift, 0.15, 2.2);
+  const thermalGain = thermalNorm > 0 ? clamp(thermalNorm * 0.052, 0, 0.055) : 0;
+  const thermalFreq = thermalNorm > 0 ? clamp(760 + thermalNorm * 680 + climb * 220, 680, 1780) : 0;
 
   const pan = landed ? 0 : clamp(input.bankDeg / 45, -1, 1) * 0.28;
+  if (out) {
+    out.windGain = windGain;
+    out.windFreq = windFreq;
+    out.diveGain = diveGain;
+    out.diveFreq = diveFreq;
+    out.thermalGain = thermalGain;
+    out.thermalFreq = thermalFreq;
+    out.pan = pan;
+    return out;
+  }
   return { windGain, windFreq, diveGain, diveFreq, thermalGain, thermalFreq, pan };
 }
 
@@ -122,8 +145,20 @@ export interface AirlinerAudioParams {
   pan: number;
 }
 
-export function computeAirlinerAudioParams(input: AirlinerAudioInput): AirlinerAudioParams {
+export function computeAirlinerAudioParams(input: AirlinerAudioInput, out?: AirlinerAudioParams): AirlinerAudioParams {
   if (!input.active) {
+    if (out) {
+      out.humFreq = 85;
+      out.humGain = 0;
+      out.humCutoff = 320;
+      out.whineFreq = 420;
+      out.whineGain = 0;
+      out.airGain = 0;
+      out.airFreq = 340;
+      out.brakeGain = 0;
+      out.pan = 0;
+      return out;
+    }
     return {
       humFreq: 85,
       humGain: 0,
@@ -162,6 +197,18 @@ export function computeAirlinerAudioParams(input: AirlinerAudioInput): AirlinerA
   const brakeGain = stopped ? 0 : clamp((spoilers * 0.10 + reverser * 0.15) * brakeSpeed, 0, 0.24);
 
   const pan = stopped ? 0 : clamp(input.bankDeg / 35, -1, 1) * 0.22;
+  if (out) {
+    out.humFreq = humFreq;
+    out.humGain = humGain;
+    out.humCutoff = humCutoff;
+    out.whineFreq = whineFreq;
+    out.whineGain = whineGain;
+    out.airGain = airGain;
+    out.airFreq = airFreq;
+    out.brakeGain = brakeGain;
+    out.pan = pan;
+    return out;
+  }
   return { humFreq, humGain, humCutoff, whineFreq, whineGain, airGain, airFreq, brakeGain, pan };
 }
 
@@ -172,6 +219,63 @@ export interface HeroAudioSeasons {
   summer: number;
   autumn: number;
   winter: number;
+}
+
+const DEFAULT_KYOTO_LAT_DEG = 35.01;
+const DEFAULT_KYOTO_GROUND_Y = 50;
+const _seasonAdjScratch: HeroAudioSeasons = { spring: 0, summer: 0, autumn: 0, winter: 0 };
+
+/**
+ * Pure latitude + elevation seasonal adjustment matching `nationwide-ground.ts`:
+ * - Kyoto (`~35.0°N`, lowland) is the exact identity baseline.
+ * - Okinawa (`<= 28.5°N`) suppresses Kyoto winter snow-hush (shifting winter into warm coastal spring)
+ *   and strengthens summer cicadas.
+ * - Hokkaido (`>= 41.5°N`) amplifies crisp winter wind/hush and keeps cooler alpine air.
+ * - High peaks (`groundY > 2000 m`, e.g. Mt. Fuji 3,776 m) suppress lowland summer cicadas and shift
+ *   cleanly toward crisp alpine winter air.
+ *
+ * Pass an optional pre-allocated `out` struct for zero-GC per-frame updates.
+ */
+export function adjustSeasonsForLocation(
+  seasons: HeroAudioSeasons,
+  latDeg = DEFAULT_KYOTO_LAT_DEG,
+  groundY = DEFAULT_KYOTO_GROUND_Y,
+  out?: HeroAudioSeasons,
+): HeroAudioSeasons {
+  const rawSpring = clamp(seasons.spring, 0, 1);
+  const rawSummer = clamp(seasons.summer, 0, 1);
+  const rawAutumn = clamp(seasons.autumn, 0, 1);
+  const rawWinter = clamp(seasons.winter, 0, 1);
+  const lat = Number.isFinite(latDeg) ? clamp(latDeg, 20, 50) : DEFAULT_KYOTO_LAT_DEG;
+  const elev = Number.isFinite(groundY) ? Math.max(0, groundY) : DEFAULT_KYOTO_GROUND_Y;
+
+  const subtropical = 1 - smooth01(lat, 28.5, 33.0);
+  const latWinterFactor = smooth01(lat, 28.5, 33.5);
+  const latAutumnScale = smooth01(lat, 27.5, 33.5);
+  const boreal = smooth01(lat, 37.5, 42.5);
+  const highPeak = smooth01(elev, 1800, 2600);
+
+  let winter = clamp(rawWinter * latWinterFactor * (1 + 0.35 * boreal) + rawAutumn * 0.18 * boreal, 0, 1);
+  let autumn = clamp(rawAutumn * latAutumnScale * (1 - 0.12 * boreal), 0, 1);
+  let summer = clamp(rawSummer * (1 + 0.25 * subtropical) * (1 - 0.32 * boreal), 0, 1);
+  let spring = clamp(rawSpring + rawWinter * 0.65 * subtropical + rawAutumn * (1 - latAutumnScale) * 0.45, 0, 1);
+
+  if (highPeak > 0) {
+    const lowScale = 1 - highPeak;
+    spring *= lowScale;
+    summer *= lowScale;
+    autumn *= lowScale;
+    winter = clamp(Math.max(winter, highPeak * 0.85), 0, 1);
+  }
+
+  if (out) {
+    out.spring = spring;
+    out.summer = summer;
+    out.autumn = autumn;
+    out.winter = winter;
+    return out;
+  }
+  return { spring, summer, autumn, winter };
 }
 
 export interface HeroAudioCarPass {
@@ -210,6 +314,14 @@ export interface AmbientAudioInput {
   forestFactor?: number;
   mountainFactor?: number;
   waterFactor?: number;
+  oceanFactor?: number;
+  coastSurfFactor?: number;
+  lakeFactor?: number;
+  alpineWindFactor?: number;
+  airportFactor?: number;
+  groundY?: number;
+  latDeg?: number;
+  airlinerCockpit?: boolean;
   roadProximity?: number;
   winterFactor?: number;
 }
@@ -225,29 +337,61 @@ export interface AmbientAudioParams {
   nightCricketFactor: number;
   waterGain?: number;
   winterHush?: number;
+  surfSwellGain?: number;
+  surfSwellFreq?: number;
+  surfFoamGain?: number;
+  surfFoamFreq?: number;
+  lakeShimmerGain?: number;
+  lakeShimmerFreq?: number;
+  alpineWindGain?: number;
+  alpineWindFreq?: number;
+  alpineWindQ?: number;
+  airportHumGain?: number;
+  airportHumCutoff?: number;
+  airportJetWeight?: number;
 }
 
-export function computeAmbientAudioParams(input: AmbientAudioInput): AmbientAudioParams {
+export function computeAmbientAudioParams(input: AmbientAudioInput, out?: AmbientAudioParams): AmbientAudioParams {
   const agl = Math.max(0, Number.isFinite(input.aglM) ? input.aglM : 120);
   const night = clamp(input.nightFactor, 0, 1);
   const rain = clamp(input.rainIntensity, 0, 1);
-  const snow = clamp(input.snowIntensity, 0, 1);
+  const rawSnow = clamp(input.snowIntensity, 0, 1);
   const urban = clamp(input.urbanFactor, 0, 1);
   const forest = clamp(input.forestFactor ?? 0, 0, 1);
   const mountain = clamp(input.mountainFactor ?? 0, 0, 1);
   const water = clamp(input.waterFactor ?? 0, 0, 1);
+  const ocean = clamp(input.oceanFactor ?? 0, 0, 1);
+  const coastSurf = clamp(input.coastSurfFactor ?? 0, 0, 1);
+  const lake = clamp(input.lakeFactor ?? 0, 0, 1);
+  const alpine = clamp(input.alpineWindFactor ?? 0, 0, 1);
+  const airport = clamp(input.airportFactor ?? 0, 0, 1);
   const road = clamp(input.roadProximity ?? 0, 0, 1);
-  const winter = clamp(input.winterFactor ?? 0, 0, 1);
+  const lat = Number.isFinite(input.latDeg) ? clamp(input.latDeg!, 20, 50) : DEFAULT_KYOTO_LAT_DEG;
+  const elev = Number.isFinite(input.groundY) ? Math.max(0, input.groundY!) : DEFAULT_KYOTO_GROUND_Y;
+
+  const subtropical = 1 - smooth01(lat, 28.5, 33.0);
+  const latWinterFactor = smooth01(lat, 28.5, 33.5);
+  const boreal = smooth01(lat, 37.5, 42.5);
+  const highPeak = smooth01(elev, 1800, 2600);
+
+  const snow = clamp(rawSnow * latWinterFactor, 0, 1);
+  const winter = clamp((input.winterFactor ?? 0) * latWinterFactor, 0, 1);
 
   const lowCityAlt = 1 - smooth01(agl, 90, 420);
   const highSkyAlt = smooth01(agl, 110, 480);
   const flightDuck = input.flying ? (input.vehicle === 'airliner' ? 0.32 : 0.52) : 1.0;
-  const winterHush = clamp(winter * (0.65 + snow * 0.35), 0, 1);
+  const winterHush = clamp(winter * (0.65 + snow * 0.35 + boreal * 0.18), 0, 1);
   const snowHush = (1 - snow * 0.42) * (1 - winterHush * 0.28);
 
-  // Cozy low-altitude city hum that gently dissolves as you climb into the open sky
+  // Cozy low-altitude city hum that gently dissolves as you climb into the open sky or out onto natural coasts/peaks
+  const naturalSilence = (1 - alpine * 0.85) * (1 - coastSurf * 0.45 * (1 - urban));
   const cityGain = clamp(
-    (0.028 + 0.082 * urban + 0.024 * road) * lowCityAlt * (1 - night * 0.34) * snowHush * flightDuck,
+    (0.028 + 0.082 * urban + 0.024 * road) *
+      lowCityAlt *
+      (1 - night * 0.34) *
+      snowHush *
+      flightDuck *
+      naturalSilence,
     0,
     0.12,
   );
@@ -260,25 +404,108 @@ export function computeAmbientAudioParams(input: AmbientAudioInput): AmbientAudi
   // Soft open-sky breeze when perched at high overlooks (Shogunzuka / Hiei) or exploring aloft
   const breezeDuck = input.flying ? 0.25 : 1.0;
   const waterGain = clamp(water * 0.048 * lowCityAlt * (1 - snow * 0.35) * flightDuck, 0, 0.055);
+  const subtropicalBreeze = subtropical * (0.008 + coastSurf * 0.010);
+  const borealBreeze = boreal * (0.006 + winter * 0.010);
   const breezeGain = clamp(
-    (0.018 + highSkyAlt * 0.058 + mountain * 0.024 + rain * 0.025) * snowHush * breezeDuck + waterGain * 0.45,
+    (0.018 + highSkyAlt * 0.058 + mountain * 0.024 + rain * 0.025 + subtropicalBreeze + borealBreeze) *
+      snowHush *
+      breezeDuck +
+      waterGain * 0.45,
     0,
     0.095,
   );
-  const breezeFreq = clamp(320 + highSkyAlt * 340 + mountain * 85 + water * 140 + rain * 160 - snow * 90, 220, 820);
+  const breezeFreq = clamp(
+    320 + highSkyAlt * 340 + mountain * 85 + water * 140 + rain * 160 + subtropical * 45 + boreal * 35 - snow * 90,
+    220,
+    820,
+  );
 
-  const rainGain = clamp(rain * 0.19 * (input.flying && input.vehicle === 'airliner' ? 0.55 : 1.0), 0, 0.21);
+  // Dedicated coastal ocean surf / swell + breaking foam wash (zero CPU when coastSurfFactor < 0.01)
+  const surfAlt = 1 - smooth01(agl, 50, 380);
+  const surfDuck = input.flying ? (input.vehicle === 'airliner' ? 0.24 : 0.58) : 1.0;
+  const surfActive = coastSurf >= 0.01;
+  const surfWarmth = 1 + 0.12 * subtropical;
+  const surfSwellGain = surfActive
+    ? clamp((coastSurf * 0.088 + ocean * coastSurf * 0.015) * surfAlt * surfDuck * surfWarmth, 0, 0.11)
+    : 0;
+  const surfSwellFreq = clamp(180 + coastSurf * 120 + rain * 60 + subtropical * 25, 150, 360);
+  const surfFoamGain = surfActive
+    ? clamp(coastSurf * 0.044 * surfAlt * surfDuck * (1 - snow * 0.35) * surfWarmth, 0, 0.058)
+    : 0;
+  const surfFoamFreq = clamp(1020 + coastSurf * 420 + rain * 220 + subtropical * 90, 880, 1750);
+
+  // Calm rippling water shimmer for inland lakes (Lake Kawaguchi, Lake Biwa)
+  const lakeAlt = 1 - smooth01(agl, 40, 260);
+  const lakeShimmerGain =
+    lake >= 0.01 ? clamp(lake * 0.036 * lakeAlt * (1 - snow * 0.4) * (1 - winterHush * 0.3) * flightDuck, 0, 0.042) : 0;
+  const lakeShimmerFreq = clamp(720 + lake * 260 + rain * 200 - winterHush * 140, 560, 1280);
+
+  // High-altitude hollow band-pass alpine ridge wind (Mt. Fuji & Japanese Alps)
+  const alpineAlt = 1 - smooth01(agl, 450, 2200);
+  const alpineDuck = input.flying ? (input.vehicle === 'airliner' ? 0.25 : 0.65) : 1.0;
+  const alpineWindGain =
+    alpine >= 0.01
+      ? clamp(alpine * (0.072 + rain * 0.02 + snow * 0.018) * alpineAlt * alpineDuck * (1 + 0.18 * boreal), 0, 0.12)
+      : 0;
+  const alpineWindFreq = clamp(360 + alpine * 210 + boreal * 45 + (1 - alpineAlt) * 80, 320, 680);
+  const alpineWindQ = clamp(2.15 + alpine * 1.25, 2.0, 3.6);
+
+  // Airport apron / distant turbine ambience (attenuated cleanly inside airliner cockpit)
+  const isAirliner = input.flying && input.vehicle === 'airliner';
+  const airportDuck = isAirliner
+    ? input.airlinerCockpit
+      ? 0.15
+      : 0.32
+    : input.flying
+      ? 0.62
+      : 1.0;
+  const airportHumGain =
+    airport >= 0.01 ? clamp(airport * 0.058 * (1 - night * 0.28) * airportDuck, 0, 0.068) : 0;
+  const airportHumCutoff = clamp(185 + airport * 135 - night * 30, 150, 340);
+  const airportJetWeight =
+    airport >= 0.15 && !isAirliner ? clamp(airport * (1 - night * 0.45) * (input.flying ? 0.55 : 1.0), 0, 1) : 0;
+
+  const rainGain = clamp(rain * 0.19 * (isAirliner ? 0.55 : 1.0), 0, 0.21);
   const rainFreq = clamp(1200 + rain * 950, 900, 2400);
 
-  // Gentle nature/night life cues when calm and near the ground
+  // Gentle nature/night life cues when calm, below alpine treeline, and near the ground
   const calmAlt = 1 - smooth01(agl, 60, 280);
-  const noAirliner = !(input.flying && input.vehicle === 'airliner');
+  const noAirliner = !isAirliner;
+  const lowElevLife = 1 - highPeak;
   const birdWinterScale = 1 - winter * 0.85;
   const insectWinterGate = winter >= 0.5 ? 0 : 1 - winter * 2;
   const natureFactor =
-    noAirliner && rain < 0.15 && snow < 0.2 ? calmAlt * (1 - night * 0.85) * birdWinterScale : 0;
+    noAirliner && rain < 0.15 && snow < 0.2 ? calmAlt * (1 - night * 0.85) * birdWinterScale * lowElevLife : 0;
   const nightCricketFactor =
-    noAirliner && rain < 0.12 && snow < 0.12 ? calmAlt * smooth01(night, 0.4, 0.85) * insectWinterGate : 0;
+    noAirliner && rain < 0.12 && snow < 0.12
+      ? calmAlt * smooth01(night, 0.4, 0.85) * insectWinterGate * lowElevLife
+      : 0;
+
+  if (out) {
+    out.cityGain = cityGain;
+    out.cityCutoff = cityCutoff;
+    out.breezeGain = breezeGain;
+    out.breezeFreq = breezeFreq;
+    out.rainGain = rainGain;
+    out.rainFreq = rainFreq;
+    out.natureFactor = natureFactor;
+    out.nightCricketFactor = nightCricketFactor;
+    out.waterGain = waterGain;
+    out.winterHush = winterHush;
+    out.surfSwellGain = surfSwellGain;
+    out.surfSwellFreq = surfSwellFreq;
+    out.surfFoamGain = surfFoamGain;
+    out.surfFoamFreq = surfFoamFreq;
+    out.lakeShimmerGain = lakeShimmerGain;
+    out.lakeShimmerFreq = lakeShimmerFreq;
+    out.alpineWindGain = alpineWindGain;
+    out.alpineWindFreq = alpineWindFreq;
+    out.alpineWindQ = alpineWindQ;
+    out.airportHumGain = airportHumGain;
+    out.airportHumCutoff = airportHumCutoff;
+    out.airportJetWeight = airportJetWeight;
+    return out;
+  }
 
   return {
     cityGain,
@@ -291,6 +518,18 @@ export function computeAmbientAudioParams(input: AmbientAudioInput): AmbientAudi
     nightCricketFactor,
     waterGain,
     winterHush,
+    surfSwellGain,
+    surfSwellFreq,
+    surfFoamGain,
+    surfFoamFreq,
+    lakeShimmerGain,
+    lakeShimmerFreq,
+    alpineWindGain,
+    alpineWindFreq,
+    alpineWindQ,
+    airportHumGain,
+    airportHumCutoff,
+    airportJetWeight,
   };
 }
 
@@ -320,20 +559,49 @@ export interface TrainAudioParams {
   pan: number;
 }
 
-export function computeTrainAudioParams(input: TrainAudioInput): TrainAudioParams {
+function writeTrainAudioParams(
+  out: TrainAudioParams | undefined,
+  rumbleGain: number,
+  rumbleCutoff: number,
+  rumbleQ: number,
+  aeroGain: number,
+  aeroFreq: number,
+  motorGain: number,
+  motorFreq: number,
+  clackGain: number,
+  clackIntervalSec: number,
+  pan: number,
+): TrainAudioParams {
+  if (out) {
+    out.rumbleGain = rumbleGain;
+    out.rumbleCutoff = rumbleCutoff;
+    out.rumbleQ = rumbleQ;
+    out.aeroGain = aeroGain;
+    out.aeroFreq = aeroFreq;
+    out.motorGain = motorGain;
+    out.motorFreq = motorFreq;
+    out.clackGain = clackGain;
+    out.clackIntervalSec = clackIntervalSec;
+    out.pan = pan;
+    return out;
+  }
+  return {
+    rumbleGain,
+    rumbleCutoff,
+    rumbleQ,
+    aeroGain,
+    aeroFreq,
+    motorGain,
+    motorFreq,
+    clackGain,
+    clackIntervalSec,
+    pan,
+  };
+}
+
+export function computeTrainAudioParams(input: TrainAudioInput, out?: TrainAudioParams): TrainAudioParams {
   if (!Number.isFinite(input.presence) || input.presence <= 0.005) {
-    return {
-      rumbleGain: 0,
-      rumbleCutoff: 0,
-      rumbleQ: 0,
-      aeroGain: 0,
-      aeroFreq: 0,
-      motorGain: 0,
-      motorFreq: 0,
-      clackGain: 0,
-      clackIntervalSec: 0,
-      pan: 0,
-    };
+    return writeTrainAudioParams(out, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   }
 
   const presence = clamp(input.presence, 0, 1);
@@ -360,18 +628,7 @@ export function computeTrainAudioParams(input: TrainAudioInput): TrainAudioParam
     const motorGain = clamp(0.011 * lowSpeedMotor * presence, 0, 0.012) * flightDuck;
     const motorFreq = lowSpeedMotor > 0 ? clamp((135 + speed * 8.5) * doppler, 95, 480) : 0;
 
-    return {
-      rumbleGain,
-      rumbleCutoff,
-      rumbleQ,
-      aeroGain,
-      aeroFreq,
-      motorGain,
-      motorFreq,
-      clackGain: 0,
-      clackIntervalSec: 0,
-      pan,
-    };
+    return writeTrainAudioParams(out, rumbleGain, rumbleCutoff, rumbleQ, aeroGain, aeroFreq, motorGain, motorFreq, 0, 0, pan);
   }
 
   if (input.kind === 'randen') {
@@ -393,7 +650,8 @@ export function computeTrainAudioParams(input: TrainAudioInput): TrainAudioParam
       ? clamp((0.024 + 0.068 * smooth01(speed, 2, 12)) * presence * airClarity, 0, 0.095) * flightDuck
       : 0;
 
-    return {
+    return writeTrainAudioParams(
+      out,
       rumbleGain,
       rumbleCutoff,
       rumbleQ,
@@ -404,7 +662,7 @@ export function computeTrainAudioParams(input: TrainAudioInput): TrainAudioParam
       clackGain,
       clackIntervalSec,
       pan,
-    };
+    );
   }
 
   // Commuter (JR / Hankyu / Keihan — 25 m standard jointed rails)
@@ -426,7 +684,8 @@ export function computeTrainAudioParams(input: TrainAudioInput): TrainAudioParam
     ? clamp((0.025 + 0.075 * smooth01(speed, 3, 24)) * presence * airClarity, 0, 0.10) * flightDuck
     : 0;
 
-  return {
+  return writeTrainAudioParams(
+    out,
     rumbleGain,
     rumbleCutoff,
     rumbleQ,
@@ -437,7 +696,7 @@ export function computeTrainAudioParams(input: TrainAudioInput): TrainAudioParam
     clackGain,
     clackIntervalSec,
     pan,
-  };
+  );
 }
 
 export interface CrossingAudioInput {
@@ -458,9 +717,17 @@ export interface CrossingAudioParams {
   pan: number;
 }
 
-export function computeCrossingAudioParams(input: CrossingAudioInput): CrossingAudioParams {
+export function computeCrossingAudioParams(input: CrossingAudioInput, out?: CrossingAudioParams): CrossingAudioParams {
   const intensity = Number.isFinite(input.intensity) ? clamp(input.intensity, 0, 1) : 0;
   if (!input.active || intensity <= 0.015) {
+    if (out) {
+      out.active = false;
+      out.bellGain = 0;
+      out.cutoffHz = 2400;
+      out.strikeIntervalSec = 0.48;
+      out.pan = 0;
+      return out;
+    }
     return { active: false, bellGain: 0, cutoffHz: 2400, strikeIntervalSec: 0.48, pan: 0 };
   }
   const flightDuck = input.flying ? (input.vehicle === 'airliner' ? 0.28 : 0.55) : 1.0;
@@ -468,6 +735,14 @@ export function computeCrossingAudioParams(input: CrossingAudioInput): CrossingA
   const cutoffHz = lerp(1100, 5600, intensity);
   const strikeIntervalSec = input.isTram ? 0.54 : 0.48;
   const pan = clamp(Number.isFinite(input.pan) ? input.pan : 0, -1, 1);
+  if (out) {
+    out.active = true;
+    out.bellGain = bellGain;
+    out.cutoffHz = cutoffHz;
+    out.strikeIntervalSec = strikeIntervalSec;
+    out.pan = pan;
+    return out;
+  }
   return { active: true, bellGain, cutoffHz, strikeIntervalSec, pan };
 }
 
@@ -487,6 +762,8 @@ export interface SeasonalAudioInput {
   summer: number;
   autumn: number;
   winter: number;
+  groundY?: number;
+  latDeg?: number;
 }
 
 export interface SeasonalAudioParams {
@@ -502,25 +779,40 @@ export interface SeasonalAudioParams {
   winterHush: number;
 }
 
-export function computeSeasonalAudioParams(input: SeasonalAudioInput): SeasonalAudioParams {
+export function computeSeasonalAudioParams(input: SeasonalAudioInput, out?: SeasonalAudioParams): SeasonalAudioParams {
   const agl = Math.max(0, Number.isFinite(input.aglM) ? input.aglM : 120);
   const night = clamp(input.nightFactor, 0, 1);
   const sunAlt = Number.isFinite(input.sunAltDeg) ? input.sunAltDeg : (1 - night) * 35 - night * 15;
   const hour = Number.isFinite(input.clockHour) ? ((input.clockHour % 24) + 24) % 24 : 12;
   const rain = clamp(input.rainIntensity, 0, 1);
-  const snow = clamp(input.snowIntensity, 0, 1);
+  const rawSnow = clamp(input.snowIntensity, 0, 1);
   const forest = clamp(input.forestFactor, 0, 1);
   const mountain = clamp(input.mountainFactor, 0, 1);
   const urban = clamp(input.urbanFactor, 0, 1);
-  const spring = clamp(input.spring, 0, 1);
-  const summer = clamp(input.summer, 0, 1);
-  const autumn = clamp(input.autumn, 0, 1);
-  const winter = clamp(input.winter, 0, 1);
+  const lat = Number.isFinite(input.latDeg) ? clamp(input.latDeg!, 20, 50) : DEFAULT_KYOTO_LAT_DEG;
+  const elev = Number.isFinite(input.groundY) ? Math.max(0, input.groundY!) : DEFAULT_KYOTO_GROUND_Y;
+
+  const subtropical = 1 - smooth01(lat, 28.5, 33.0);
+  const latWinterFactor = smooth01(lat, 28.5, 33.5);
+  const boreal = smooth01(lat, 37.5, 42.5);
+  const highPeak = smooth01(elev, 1800, 2600);
+  const snow = clamp(rawSnow * latWinterFactor, 0, 1);
+
+  _seasonAdjScratch.spring = input.spring;
+  _seasonAdjScratch.summer = input.summer;
+  _seasonAdjScratch.autumn = input.autumn;
+  _seasonAdjScratch.winter = input.winter;
+  adjustSeasonsForLocation(_seasonAdjScratch, lat, elev, _seasonAdjScratch);
+  const spring = _seasonAdjScratch.spring;
+  const summer = _seasonAdjScratch.summer;
+  const autumn = _seasonAdjScratch.autumn;
+  const winter = _seasonAdjScratch.winter;
 
   const isAirliner = input.flying && input.vehicle === 'airliner';
-  const winterHush = clamp(winter * (0.65 + snow * 0.35) + snow * 0.25 * (1 - winter), 0, 1);
+  const winterHush = clamp(winter * (0.65 + snow * 0.35 + boreal * 0.18) + snow * 0.25 * (1 - winter), 0, 1);
 
-  // Leaf rustle / ridge wind character across the 4 seasons
+  // Leaf rustle character across the 4 seasons (strictly requires forestFactor > 0.05 & groundY < 2200 m;
+  // above treeline, barren peaks are handled by the hollow alpine ridge wind branch instead).
   const seasonSum = spring + summer + autumn + winter;
   const wSp = seasonSum > 1e-4 ? spring / seasonSum : 0.35;
   const wSu = seasonSum > 1e-4 ? summer / seasonSum : 0.35;
@@ -544,8 +836,10 @@ export function computeSeasonalAudioParams(input: SeasonalAudioInput): SeasonalA
   const leafAlt = 1 - smooth01(agl, 120, 420);
   const leafWeather = clamp(1 + rain * 0.25 - snow * 0.25, 0.5, 1.25);
   const winterFoliageScale = 1 - winter * (0.55 - mountain * 0.35);
+  const treelineLeafFade = 1 - smooth01(elev, 1750, 2200);
+  const hasFoliage = forest > 0.05 && elev < 2200;
   const leafGain =
-    isAirliner || foliage <= 0.01
+    isAirliner || !hasFoliage || foliage <= 0.01
       ? 0
       : clamp(
           (0.014 + foliage * 0.051) *
@@ -553,14 +847,28 @@ export function computeSeasonalAudioParams(input: SeasonalAudioInput): SeasonalA
             leafAlt *
             leafWeather *
             winterFoliageScale *
+            treelineLeafFade *
             (input.flying ? 0.38 : 1.0),
           0,
           0.065,
         );
 
-  // Delicate wildlife suppression under rain, snow, high altitude, or airliner cabin
-  const wildlifeSuppressed = isAirliner || rain > 0.15 || snow > 0.15 || agl > 280;
+  // Delicate wildlife suppression under rain, snow, high altitude, high alpine peaks, or airliner cabin
+  const wildlifeSuppressed = isAirliner || rain > 0.15 || snow > 0.15 || agl > 280 || highPeak >= 0.99;
   if (wildlifeSuppressed) {
+    if (out) {
+      out.leafGain = leafGain;
+      out.leafCutoff = leafCutoff;
+      out.leafQ = leafQ;
+      out.cicadaBedGain = 0;
+      out.uguisuWeight = 0;
+      out.springBirdWeight = 0;
+      out.dayCicadaWeight = 0;
+      out.higurashiWeight = 0;
+      out.autumnInsectWeight = 0;
+      out.winterHush = winterHush;
+      return out;
+    }
     return {
       leafGain,
       leafCutoff,
@@ -578,7 +886,7 @@ export function computeSeasonalAudioParams(input: SeasonalAudioInput): SeasonalA
   const altFactor = 1 - smooth01(agl, 55, 280);
   const weatherFactor = (1 - smooth01(rain, 0.03, 0.15)) * (1 - smooth01(snow, 0.03, 0.15));
   const flightWildlife = input.flying ? 0.55 : 1.0;
-  const wildlifeEnv = altFactor * weatherFactor * flightWildlife;
+  const wildlifeEnv = altFactor * weatherFactor * flightWildlife * (1 - highPeak);
   const insectWinterGate = winter >= 0.5 ? 0 : 1 - winter * 2;
 
   // Spring: uguisu + daytime songbirds boosted in forests & morning (05:00..11:00 JST)
@@ -603,9 +911,19 @@ export function computeSeasonalAudioParams(input: SeasonalAudioInput): SeasonalA
   const dayCicadaSun = sunAlt > 6 ? smooth01(sunAlt, 6, 18) : 0;
   const cicadaHabitat = clamp(0.45 + forest * 0.45 + mountain * 0.22 - urban * 0.12, 0.3, 1.0);
   const higurashiHabitat = clamp(0.32 + forest * 0.52 + mountain * 0.30 - urban * 0.12, 0.2, 1.0);
+  const subtropicalCicadaBoost = 1 + 0.18 * subtropical;
+  const cicadaBedCap = 0.022 * subtropicalCicadaBoost;
 
-  const dayCicadaWeight = clamp(summer * dayCicadaSun * cicadaHabitat * wildlifeEnv * insectWinterGate, 0, 1);
-  const cicadaBedGain = clamp(0.022 * summer * dayCicadaSun * cicadaHabitat * wildlifeEnv * insectWinterGate, 0, 0.022);
+  const dayCicadaWeight = clamp(
+    summer * dayCicadaSun * cicadaHabitat * wildlifeEnv * insectWinterGate * subtropicalCicadaBoost,
+    0,
+    1,
+  );
+  const cicadaBedGain = clamp(
+    0.022 * summer * dayCicadaSun * cicadaHabitat * wildlifeEnv * insectWinterGate * subtropicalCicadaBoost,
+    0,
+    cicadaBedCap,
+  );
   const higurashiWeight = clamp(summer * higurashiSun * higurashiHabitat * wildlifeEnv * insectWinterGate, 0, 1);
 
   // Autumn: evening/night suzumushi & koorogi chorus (nightFactor > 0.25 or sunAltDeg < 5 deg)
@@ -623,6 +941,20 @@ export function computeSeasonalAudioParams(input: SeasonalAudioInput): SeasonalA
     1,
   );
 
+  if (out) {
+    out.leafGain = leafGain;
+    out.leafCutoff = leafCutoff;
+    out.leafQ = leafQ;
+    out.cicadaBedGain = cicadaBedGain;
+    out.uguisuWeight = uguisuWeight;
+    out.springBirdWeight = springBirdWeight;
+    out.dayCicadaWeight = dayCicadaWeight;
+    out.higurashiWeight = higurashiWeight;
+    out.autumnInsectWeight = autumnInsectWeight;
+    out.winterHush = winterHush;
+    return out;
+  }
+
   return {
     leafGain,
     leafCutoff,
@@ -637,6 +969,174 @@ export function computeSeasonalAudioParams(input: SeasonalAudioInput): SeasonalA
   };
 }
 
+// Reusable module-level scratch structs for zero-GC per-frame update() computation.
+const _ambientInputScratch: AmbientAudioInput = {
+  aglM: 0,
+  nightFactor: 0,
+  rainIntensity: 0,
+  snowIntensity: 0,
+  urbanFactor: 0,
+  flying: false,
+  vehicle: 'eagle',
+  forestFactor: undefined,
+  mountainFactor: undefined,
+  waterFactor: undefined,
+  oceanFactor: undefined,
+  coastSurfFactor: undefined,
+  lakeFactor: undefined,
+  alpineWindFactor: undefined,
+  airportFactor: undefined,
+  groundY: DEFAULT_KYOTO_GROUND_Y,
+  latDeg: DEFAULT_KYOTO_LAT_DEG,
+  airlinerCockpit: false,
+  roadProximity: undefined,
+  winterFactor: undefined,
+};
+const _ambientParamsScratch: AmbientAudioParams = {
+  cityGain: 0,
+  cityCutoff: 240,
+  breezeGain: 0,
+  breezeFreq: 320,
+  rainGain: 0,
+  rainFreq: 1200,
+  natureFactor: 0,
+  nightCricketFactor: 0,
+  waterGain: 0,
+  winterHush: 0,
+  surfSwellGain: 0,
+  surfSwellFreq: 180,
+  surfFoamGain: 0,
+  surfFoamFreq: 1020,
+  lakeShimmerGain: 0,
+  lakeShimmerFreq: 720,
+  alpineWindGain: 0,
+  alpineWindFreq: 360,
+  alpineWindQ: 2.15,
+  airportHumGain: 0,
+  airportHumCutoff: 185,
+  airportJetWeight: 0,
+};
+const _seasonalInputScratch: SeasonalAudioInput = {
+  aglM: 0,
+  nightFactor: 0,
+  sunAltDeg: 0,
+  clockHour: 12,
+  rainIntensity: 0,
+  snowIntensity: 0,
+  forestFactor: 0,
+  mountainFactor: 0,
+  urbanFactor: 0,
+  flying: false,
+  vehicle: 'eagle',
+  spring: 0,
+  summer: 0,
+  autumn: 0,
+  winter: 0,
+  groundY: DEFAULT_KYOTO_GROUND_Y,
+  latDeg: DEFAULT_KYOTO_LAT_DEG,
+};
+const _seasonalParamsScratch: SeasonalAudioParams = {
+  leafGain: 0,
+  leafCutoff: 760,
+  leafQ: 1.0,
+  cicadaBedGain: 0,
+  uguisuWeight: 0,
+  springBirdWeight: 0,
+  dayCicadaWeight: 0,
+  higurashiWeight: 0,
+  autumnInsectWeight: 0,
+  winterHush: 0,
+};
+const _trainInputScratch: TrainAudioInput = {
+  presence: 0,
+  distM: 0,
+  speedMps: 0,
+  pan: 0,
+  kind: 'commuter',
+  elevated: false,
+  radialVel: 0,
+  flying: false,
+  vehicle: 'eagle',
+};
+const _trainParamsScratch: TrainAudioParams = {
+  rumbleGain: 0,
+  rumbleCutoff: 0,
+  rumbleQ: 0,
+  aeroGain: 0,
+  aeroFreq: 0,
+  motorGain: 0,
+  motorFreq: 0,
+  clackGain: 0,
+  clackIntervalSec: 0,
+  pan: 0,
+};
+const _crossingInputScratch: CrossingAudioInput = {
+  active: false,
+  intensity: 0,
+  distM: 0,
+  pan: 0,
+  isTram: false,
+  flying: false,
+  vehicle: 'eagle',
+};
+const _crossingParamsScratch: CrossingAudioParams = {
+  active: false,
+  bellGain: 0,
+  cutoffHz: 2400,
+  strikeIntervalSec: 0.48,
+  pan: 0,
+};
+const INACTIVE_CROSSING_PARAMS: Readonly<CrossingAudioParams> = {
+  active: false,
+  bellGain: 0,
+  cutoffHz: 2400,
+  strikeIntervalSec: 0.48,
+  pan: 0,
+};
+const _eagleInputScratch: EagleAudioInput = {
+  active: false,
+  phase: 'flying',
+  speed: 0,
+  vy: 0,
+  bankDeg: 0,
+  boostBlend: 0,
+  diveTuck: 0,
+  spreadBrake: 0,
+  thermalLift: 0,
+  cloudVeil: 0,
+};
+const _eagleParamsScratch: EagleAudioParams = {
+  windGain: 0,
+  windFreq: 280,
+  diveGain: 0,
+  diveFreq: 800,
+  thermalGain: 0,
+  thermalFreq: 0,
+  pan: 0,
+};
+const _airlinerInputScratch: AirlinerAudioInput = {
+  active: false,
+  phase: 'flying',
+  speed: 0,
+  engineN1: 0,
+  bankDeg: 0,
+  spoilers: 0,
+  reverser: 0,
+  cameraMode: 'chase',
+  cloudVeil: 0,
+};
+const _airlinerParamsScratch: AirlinerAudioParams = {
+  humFreq: 85,
+  humGain: 0,
+  humCutoff: 320,
+  whineFreq: 420,
+  whineGain: 0,
+  airGain: 0,
+  airFreq: 340,
+  brakeGain: 0,
+  pan: 0,
+};
+
 export interface HeroAudioFrame {
   dt: number;
   aglM: number;
@@ -650,6 +1150,13 @@ export interface HeroAudioFrame {
   forestFactor?: number;
   mountainFactor?: number;
   waterFactor?: number;
+  oceanFactor?: number;
+  coastSurfFactor?: number;
+  lakeFactor?: number;
+  alpineWindFactor?: number;
+  airportFactor?: number;
+  groundY?: number;
+  latDeg?: number;
   roadProximity?: number;
   sunAltDeg?: number;
   clockHour?: number;
@@ -793,6 +1300,11 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
   let trainBranchReady = false;
   let crossingBranchReady = false;
   let cicadaBranchReady = false;
+  let oceanSurfBranchReady = false;
+  let lakeBranchReady = false;
+  let alpineWindBranchReady = false;
+  let airportBranchReady = false;
+  let eagleThermalBranchReady = false;
 
   // Global one-shot voice cap tracking (SFX reserve 4 of MAX_ONE_SHOT_VOICES)
   let activeOneShotVoices = 0;
@@ -829,12 +1341,27 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
   let crossingFilter: BiquadFilterNode | null = null;
   let crossingGain: GainNode | null = null;
   let crossingPanner: StereoPannerNode | null = null;
+  let surfSwellFilter: BiquadFilterNode | null = null;
+  let surfSwellGain: GainNode | null = null;
+  let surfSwellPanner: StereoPannerNode | null = null;
+  let surfFoamFilter: BiquadFilterNode | null = null;
+  let surfFoamGain: GainNode | null = null;
+  let surfFoamPanner: StereoPannerNode | null = null;
+  let lakeFilter: BiquadFilterNode | null = null;
+  let lakeGainNode: GainNode | null = null;
+  let alpineWindFilter: BiquadFilterNode | null = null;
+  let alpineWindGain: GainNode | null = null;
+  let alpineWindPanner: StereoPannerNode | null = null;
+  let airportHumFilter: BiquadFilterNode | null = null;
+  let airportHumGain: GainNode | null = null;
 
   // Eagle nodes
   let eagleWindFilter: BiquadFilterNode | null = null;
   let eagleWindGain: GainNode | null = null;
   let eagleDiveFilter: BiquadFilterNode | null = null;
   let eagleDiveGain: GainNode | null = null;
+  let eagleThermalFilter: BiquadFilterNode | null = null;
+  let eagleThermalGain: GainNode | null = null;
   let eaglePanner: StereoPannerNode | null = null;
 
   // Airliner nodes
@@ -855,6 +1382,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
   let prevFlapPhase = NaN;
   let prevStormFlash = 0;
   let leafGustPhase = 0;
+  let surfWavePhase = 0;
   let nextWarnAt = 0;
   let nextChirpAt = 0;
   let nextCicadaAt = 0;
@@ -862,6 +1390,8 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
   let nextCityPulseAt = 0;
   let nextTrainClackAt = 0;
   let nextCrossingBellAt = 0;
+  let nextAirportJetAt = 0;
+  const adjustedSeasonsScratch: HeroAudioSeasons = { spring: 0, summer: 0, autumn: 0, winter: 0 };
 
   const canPlay = () => !disposed && !hidden && mode !== 'off' && ctx !== null && ctx.state === 'running';
   const canScheduleOneShot = () => !disposed && !hidden && mode !== 'off' && ctx !== null && masterGain !== null;
@@ -1128,6 +1658,118 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
 
     crossingFilter.connect(crossingGain);
     crossingGain.connect(out);
+  };
+
+  /** Lazily construct the coastal ocean surf / swell + foam wash branch (zero CPU when coastSurfFactor < 0.01). */
+  const ensureOceanSurfBranch = () => {
+    if (oceanSurfBranchReady || disposed || !ctx || !masterGain || !pinkBuffer || !whiteBuffer) return;
+    oceanSurfBranchReady = true;
+    const ac = ctx;
+    const master = masterGain;
+
+    surfSwellPanner = typeof ac.createStereoPanner === 'function' ? ac.createStereoPanner() : null;
+    const swellOut: AudioNode = surfSwellPanner ?? master;
+    if (surfSwellPanner) surfSwellPanner.connect(master);
+
+    const swellSrc = makeLoopedNoise(ac, pinkBuffer);
+    surfSwellFilter = ac.createBiquadFilter();
+    surfSwellFilter.type = 'lowpass';
+    surfSwellFilter.frequency.value = 240;
+    surfSwellFilter.Q.value = 0.85;
+    surfSwellGain = ac.createGain();
+    surfSwellGain.gain.value = 0;
+    swellSrc.connect(surfSwellFilter);
+    surfSwellFilter.connect(surfSwellGain);
+    surfSwellGain.connect(swellOut);
+
+    surfFoamPanner = typeof ac.createStereoPanner === 'function' ? ac.createStereoPanner() : null;
+    const foamOut: AudioNode = surfFoamPanner ?? master;
+    if (surfFoamPanner) surfFoamPanner.connect(master);
+
+    const foamSrc = makeLoopedNoise(ac, whiteBuffer);
+    surfFoamFilter = ac.createBiquadFilter();
+    surfFoamFilter.type = 'bandpass';
+    surfFoamFilter.frequency.value = 1240;
+    surfFoamFilter.Q.value = 1.15;
+    surfFoamGain = ac.createGain();
+    surfFoamGain.gain.value = 0;
+    foamSrc.connect(surfFoamFilter);
+    surfFoamFilter.connect(surfFoamGain);
+    surfFoamGain.connect(foamOut);
+  };
+
+  /** Lazily construct the calm inland lake rippling shimmer branch (Lake Kawaguchi, Lake Biwa). */
+  const ensureLakeBranch = () => {
+    if (lakeBranchReady || disposed || !ctx || !masterGain || !pinkBuffer) return;
+    lakeBranchReady = true;
+    const ac = ctx;
+    const src = makeLoopedNoise(ac, pinkBuffer);
+    lakeFilter = ac.createBiquadFilter();
+    lakeFilter.type = 'bandpass';
+    lakeFilter.frequency.value = 840;
+    lakeFilter.Q.value = 1.65;
+    lakeGainNode = ac.createGain();
+    lakeGainNode.gain.value = 0;
+    src.connect(lakeFilter);
+    lakeFilter.connect(lakeGainNode);
+    lakeGainNode.connect(masterGain);
+  };
+
+  /** Lazily construct the hollow band-pass alpine ridge wind branch (Mt. Fuji & Japanese Alps). */
+  const ensureAlpineWindBranch = () => {
+    if (alpineWindBranchReady || disposed || !ctx || !masterGain || !pinkBuffer) return;
+    alpineWindBranchReady = true;
+    const ac = ctx;
+    const master = masterGain;
+    alpineWindPanner = typeof ac.createStereoPanner === 'function' ? ac.createStereoPanner() : null;
+    const out: AudioNode = alpineWindPanner ?? master;
+    if (alpineWindPanner) alpineWindPanner.connect(master);
+
+    const src = makeLoopedNoise(ac, pinkBuffer);
+    alpineWindFilter = ac.createBiquadFilter();
+    alpineWindFilter.type = 'bandpass';
+    alpineWindFilter.frequency.value = 460;
+    alpineWindFilter.Q.value = 2.8;
+    alpineWindGain = ac.createGain();
+    alpineWindGain.gain.value = 0;
+    src.connect(alpineWindFilter);
+    alpineWindFilter.connect(alpineWindGain);
+    alpineWindGain.connect(out);
+  };
+
+  /** Lazily construct the subtle warm airport apron / turbine hum branch (zero CPU when airportFactor < 0.01). */
+  const ensureAirportBranch = () => {
+    if (airportBranchReady || disposed || !ctx || !masterGain || !pinkBuffer) return;
+    airportBranchReady = true;
+    const ac = ctx;
+    const src = makeLoopedNoise(ac, pinkBuffer);
+    airportHumFilter = ac.createBiquadFilter();
+    airportHumFilter.type = 'lowpass';
+    airportHumFilter.frequency.value = 240;
+    airportHumFilter.Q.value = 0.85;
+    airportHumGain = ac.createGain();
+    airportHumGain.gain.value = 0;
+    src.connect(airportHumFilter);
+    airportHumFilter.connect(airportHumGain);
+    airportHumGain.connect(masterGain);
+  };
+
+  /** Lazily construct the airy rising eagle thermal shimmer branch (filtered breeze, 0 oscillators). */
+  const ensureEagleThermalBranch = () => {
+    if (eagleThermalBranchReady || disposed || !ctx || !masterGain || !whiteBuffer) return;
+    eagleThermalBranchReady = true;
+    const ac = ctx;
+    const eagleOut: AudioNode = eaglePanner ?? masterGain;
+    const src = makeLoopedNoise(ac, whiteBuffer);
+    eagleThermalFilter = ac.createBiquadFilter();
+    eagleThermalFilter.type = 'bandpass';
+    eagleThermalFilter.frequency.value = 1080;
+    eagleThermalFilter.Q.value = 5.2;
+    eagleThermalGain = ac.createGain();
+    eagleThermalGain.gain.value = 0;
+    src.connect(eagleThermalFilter);
+    eagleThermalFilter.connect(eagleThermalGain);
+    eagleThermalGain.connect(eagleOut);
   };
 
   const scheduleGraphHydration = (ac: AudioContext, master: GainNode) => {
@@ -1676,6 +2318,30 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     });
   };
 
+  /** Occasional distant filtered jet spool heard near any of the 11 major Japanese airports. */
+  const triggerDistantJetSpool = (weight: number) => {
+    if (!canPlay() || !canAcquireVoice('ambient', 2)) return;
+    const w = clamp(weight, 0, 1);
+    const pan = (Math.random() * 2 - 1) * 0.65;
+    playNoiseBurst({
+      pink: true,
+      dur: 2.6,
+      gain: 0.022 * w,
+      filterType: 'bandpass',
+      startFreq: 240,
+      endFreq: 720,
+      q: 2.2,
+      attack: 0.85,
+      pan,
+      priority: 'ambient',
+    });
+    playTone(480, 0.12, 2.2, 0.0042 * w, 'sine', 760, {
+      priority: 'ambient',
+      pan,
+      attackSec: 0.7,
+    });
+  };
+
   const triggerWarningPip = (kind: 'stall' | 'gear') => {
     if (kind === 'stall') {
       playTone(620, 0, 0.08, 0.065, 'triangle', 580);
@@ -1783,22 +2449,40 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       }
       const now = ctx.currentTime;
       const tau = 0.075;
+      const dtClamped = Math.max(0, Math.min(0.1, Number.isFinite(frame.dt) ? frame.dt : 0.016));
+      leafGustPhase += dtClamped;
+      surfWavePhase += dtClamped;
 
-      // 1. Ambience (city hum, sky breeze, rain/snow, thunder, seasonal & spatial Kyoto soundscape)
-      const amb = computeAmbientAudioParams({
-        aglM: frame.aglM,
-        nightFactor: frame.nightFactor,
-        rainIntensity: frame.rainIntensity,
-        snowIntensity: frame.snowIntensity,
-        urbanFactor: frame.urbanFactor,
-        flying: frame.flying,
-        vehicle: frame.vehicle,
-        forestFactor: frame.forestFactor,
-        mountainFactor: frame.mountainFactor,
-        waterFactor: frame.waterFactor,
-        roadProximity: frame.roadProximity,
-        winterFactor: frame.seasons?.winter,
-      });
+      const latDeg = frame.latDeg ?? DEFAULT_KYOTO_LAT_DEG;
+      const groundY = frame.groundY ?? DEFAULT_KYOTO_GROUND_Y;
+      const hasSeasons = frame.seasons !== undefined;
+      if (hasSeasons && frame.seasons) {
+        adjustSeasonsForLocation(frame.seasons, latDeg, groundY, adjustedSeasonsScratch);
+      }
+
+      // 1. Ambience (city hum, sky breeze, rain/snow, coastal surf, lake shimmer, alpine wind, airport apron)
+      _ambientInputScratch.aglM = frame.aglM;
+      _ambientInputScratch.nightFactor = frame.nightFactor;
+      _ambientInputScratch.rainIntensity = frame.rainIntensity;
+      _ambientInputScratch.snowIntensity = frame.snowIntensity;
+      _ambientInputScratch.urbanFactor = frame.urbanFactor;
+      _ambientInputScratch.flying = frame.flying;
+      _ambientInputScratch.vehicle = frame.vehicle;
+      _ambientInputScratch.forestFactor = frame.forestFactor;
+      _ambientInputScratch.mountainFactor = frame.mountainFactor;
+      _ambientInputScratch.waterFactor = frame.waterFactor;
+      _ambientInputScratch.oceanFactor = frame.oceanFactor;
+      _ambientInputScratch.coastSurfFactor = frame.coastSurfFactor;
+      _ambientInputScratch.lakeFactor = frame.lakeFactor;
+      _ambientInputScratch.alpineWindFactor = frame.alpineWindFactor;
+      _ambientInputScratch.airportFactor = frame.airportFactor;
+      _ambientInputScratch.groundY = groundY;
+      _ambientInputScratch.latDeg = latDeg;
+      _ambientInputScratch.airlinerCockpit =
+        frame.flying && frame.vehicle === 'airliner' && frame.airliner?.cameraMode === 'cockpit';
+      _ambientInputScratch.roadProximity = frame.roadProximity;
+      _ambientInputScratch.winterFactor = hasSeasons ? adjustedSeasonsScratch.winter : undefined;
+      const amb = computeAmbientAudioParams(_ambientInputScratch, _ambientParamsScratch);
       cityGain?.gain.setTargetAtTime(amb.cityGain, now, 0.14);
       cityFilter?.frequency.setTargetAtTime(amb.cityCutoff, now, 0.16);
       breezeGain?.gain.setTargetAtTime(amb.breezeGain, now, 0.14);
@@ -1807,36 +2491,104 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       rainGain?.gain.setTargetAtTime(amb.rainGain, now, 0.12);
       rainFilter?.frequency.setTargetAtTime(amb.rainFreq, now, 0.14);
 
+      // 1a-i. Dedicated coastal ocean surf / swell (0.11–0.15 Hz organic wave roll + delayed foam wash + stereo spread)
+      const surfSwellBase = amb.surfSwellGain ?? 0;
+      const surfFoamBase = amb.surfFoamGain ?? 0;
+      if (surfSwellBase > 0.001 || surfFoamBase > 0.001) ensureOceanSurfBranch();
+      if (oceanSurfBranchReady) {
+        const waveA = 0.5 + 0.5 * Math.sin(surfWavePhase * (Math.PI * 2 * 0.128));
+        const waveB = 0.5 + 0.5 * Math.sin(surfWavePhase * (Math.PI * 2 * 0.146) + 1.9);
+        const swellEnv = 0.42 + 0.42 * waveA + 0.16 * waveB;
+        const foamCrest = 0.5 + 0.5 * Math.sin(surfWavePhase * (Math.PI * 2 * 0.128) - 0.85);
+        const foamEnv = foamCrest * foamCrest * (0.65 + 0.35 * waveB);
+        surfSwellGain?.gain.setTargetAtTime(clamp(surfSwellBase * swellEnv, 0, 0.11), now, 0.18);
+        surfSwellFilter?.frequency.setTargetAtTime(
+          clamp((amb.surfSwellFreq ?? 240) * (0.82 + 0.32 * waveA), 130, 420),
+          now,
+          0.20,
+        );
+        surfSwellPanner?.pan.setTargetAtTime(0.24 * Math.sin(surfWavePhase * 0.27), now, 0.22);
+        surfFoamGain?.gain.setTargetAtTime(clamp(surfFoamBase * foamEnv, 0, 0.058), now, 0.15);
+        surfFoamFilter?.frequency.setTargetAtTime(
+          clamp((amb.surfFoamFreq ?? 1240) * (0.88 + 0.24 * foamCrest), 760, 1950),
+          now,
+          0.16,
+        );
+        surfFoamPanner?.pan.setTargetAtTime(-0.32 * Math.sin(surfWavePhase * 0.27 + 0.9), now, 0.22);
+      }
+
+      // 1a-ii. Calm inland lake shimmering water (Lake Kawaguchi, Lake Biwa)
+      const lakeBase = amb.lakeShimmerGain ?? 0;
+      if (lakeBase > 0.001) ensureLakeBranch();
+      if (lakeBranchReady) {
+        const ripple = 0.82 + 0.18 * Math.sin(leafGustPhase * 0.61 + 0.7);
+        lakeGainNode?.gain.setTargetAtTime(clamp(lakeBase * ripple, 0, 0.042), now, 0.18);
+        lakeFilter?.frequency.setTargetAtTime(
+          clamp((amb.lakeShimmerFreq ?? 840) * (0.93 + 0.14 * Math.sin(leafGustPhase * 0.37)), 520, 1380),
+          now,
+          0.20,
+        );
+      }
+
+      // 1a-iii. High-altitude hollow band-pass alpine ridge wind (Mt. Fuji & Japanese Alps)
+      const alpineBase = amb.alpineWindGain ?? 0;
+      if (alpineBase > 0.001) ensureAlpineWindBranch();
+      if (alpineWindBranchReady) {
+        const ridgeGust = 0.68 + 0.22 * Math.sin(leafGustPhase * 0.31) + 0.10 * Math.sin(leafGustPhase * 0.89 + 2.1);
+        const ridgeFreqMod = 0.88 + 0.24 * (0.5 + 0.5 * Math.sin(leafGustPhase * 0.31 - 0.4));
+        alpineWindGain?.gain.setTargetAtTime(clamp(alpineBase * ridgeGust, 0, 0.12), now, 0.18);
+        alpineWindFilter?.frequency.setTargetAtTime(
+          clamp((amb.alpineWindFreq ?? 460) * ridgeFreqMod, 280, 780),
+          now,
+          0.20,
+        );
+        alpineWindFilter?.Q.setTargetAtTime(amb.alpineWindQ ?? 2.8, now, 0.25);
+        alpineWindPanner?.pan.setTargetAtTime(0.28 * Math.sin(leafGustPhase * 0.23 + 0.5), now, 0.24);
+      }
+
+      // 1a-iv. Airport apron / distant turbine ambience (lazy-built, zero CPU away from all 11 airports)
+      const airportHumBase = amb.airportHumGain ?? 0;
+      if (airportHumBase > 0.001) ensureAirportBranch();
+      if (airportBranchReady) {
+        const apronPulse = 0.92 + 0.08 * Math.sin(leafGustPhase * 0.38);
+        airportHumGain?.gain.setTargetAtTime(clamp(airportHumBase * apronPulse, 0, 0.068), now, 0.18);
+        airportHumFilter?.frequency.setTargetAtTime(amb.airportHumCutoff ?? 240, now, 0.20);
+      }
+      const airportJetWeight = amb.airportJetWeight ?? 0;
+      if (airportJetWeight > 0.15 && now >= nextAirportJetAt) {
+        if (nextAirportJetAt > 0) {
+          triggerDistantJetSpool(airportJetWeight);
+        }
+        nextAirportJetAt = now + (11.0 + Math.random() * 11.0) / clamp(0.65 + airportJetWeight * 0.55, 0.65, 1.2);
+      }
+
       if (frame.stormFlash > 0.35 && prevStormFlash <= 0.35) {
         triggerThunderRumble();
       }
       prevStormFlash = frame.stormFlash;
 
-      // 1b. Seasonal foliage wind, cicada chorus, and 4-season Kyoto wildlife
-      const hasSeasons = frame.seasons !== undefined;
+      // 1b. Seasonal foliage wind, cicada chorus, and 4-season nationwide wildlife
       const sunAltDeg =
         frame.sunAltDeg ?? (1 - clamp(frame.nightFactor, 0, 1)) * 35 - clamp(frame.nightFactor, 0, 1) * 15;
       const clockHour = frame.clockHour ?? (frame.nightFactor > 0.5 ? 22 : 12);
-      const seasonal = computeSeasonalAudioParams({
-        aglM: frame.aglM,
-        nightFactor: frame.nightFactor,
-        sunAltDeg,
-        clockHour,
-        rainIntensity: frame.rainIntensity,
-        snowIntensity: frame.snowIntensity,
-        forestFactor: frame.forestFactor ?? 0,
-        mountainFactor: frame.mountainFactor ?? 0,
-        urbanFactor: frame.urbanFactor,
-        flying: frame.flying,
-        vehicle: frame.vehicle,
-        spring: frame.seasons?.spring ?? 0,
-        summer: frame.seasons?.summer ?? 0,
-        autumn: frame.seasons?.autumn ?? 0,
-        winter: frame.seasons?.winter ?? 0,
-      });
-
-      const dtClamped = Math.max(0, Math.min(0.1, Number.isFinite(frame.dt) ? frame.dt : 0.016));
-      leafGustPhase += dtClamped;
+      _seasonalInputScratch.aglM = frame.aglM;
+      _seasonalInputScratch.nightFactor = frame.nightFactor;
+      _seasonalInputScratch.sunAltDeg = sunAltDeg;
+      _seasonalInputScratch.clockHour = clockHour;
+      _seasonalInputScratch.rainIntensity = frame.rainIntensity;
+      _seasonalInputScratch.snowIntensity = frame.snowIntensity;
+      _seasonalInputScratch.forestFactor = frame.forestFactor ?? 0;
+      _seasonalInputScratch.mountainFactor = frame.mountainFactor ?? 0;
+      _seasonalInputScratch.urbanFactor = frame.urbanFactor;
+      _seasonalInputScratch.flying = frame.flying;
+      _seasonalInputScratch.vehicle = frame.vehicle;
+      _seasonalInputScratch.spring = frame.seasons?.spring ?? 0;
+      _seasonalInputScratch.summer = frame.seasons?.summer ?? 0;
+      _seasonalInputScratch.autumn = frame.seasons?.autumn ?? 0;
+      _seasonalInputScratch.winter = frame.seasons?.winter ?? 0;
+      _seasonalInputScratch.groundY = groundY;
+      _seasonalInputScratch.latDeg = latDeg;
+      const seasonal = computeSeasonalAudioParams(_seasonalInputScratch, _seasonalParamsScratch);
 
       if (seasonal.leafGain > 0.002) ensureNatureBranch();
       if (natureBranchReady) {
@@ -1850,7 +2602,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       if (seasonal.cicadaBedGain > 0.0015) ensureCicadaBranch();
       if (cicadaBranchReady) {
         const shimmer = 0.90 + 0.10 * Math.sin(leafGustPhase * 0.71);
-        cicadaGainNode?.gain.setTargetAtTime(clamp(seasonal.cicadaBedGain * shimmer, 0, 0.022), now, 0.22);
+        cicadaGainNode?.gain.setTargetAtTime(clamp(seasonal.cicadaBedGain * shimmer, 0, 0.026), now, 0.22);
       }
 
       if (hasSeasons) {
@@ -1927,19 +2679,19 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       }
 
       // 1d. Live train soundscape (lazy branch + commuter/Randen clickety-clack)
-      const tp = frame.train
-        ? computeTrainAudioParams({
-            presence: frame.train.presence,
-            distM: frame.train.distM,
-            speedMps: frame.train.speedMps,
-            pan: frame.train.pan,
-            kind: frame.train.kind,
-            elevated: frame.train.elevated,
-            radialVel: frame.train.radialVel,
-            flying: frame.flying,
-            vehicle: frame.vehicle,
-          })
-        : null;
+      let tp: TrainAudioParams | null = null;
+      if (frame.train) {
+        _trainInputScratch.presence = frame.train.presence;
+        _trainInputScratch.distM = frame.train.distM;
+        _trainInputScratch.speedMps = frame.train.speedMps;
+        _trainInputScratch.pan = frame.train.pan;
+        _trainInputScratch.kind = frame.train.kind;
+        _trainInputScratch.elevated = frame.train.elevated;
+        _trainInputScratch.radialVel = frame.train.radialVel;
+        _trainInputScratch.flying = frame.flying;
+        _trainInputScratch.vehicle = frame.vehicle;
+        tp = computeTrainAudioParams(_trainInputScratch, _trainParamsScratch);
+      }
       if (tp && (tp.rumbleGain > 0.001 || tp.aeroGain > 0.001 || tp.motorGain > 0.001)) {
         ensureTrainBranch();
         if (trainBranchReady) {
@@ -1969,17 +2721,17 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       }
 
       // 1e. Japanese rail-crossing bell ("カンカンカン") — strictly silent when inactive
-      const cp = frame.crossing
-        ? computeCrossingAudioParams({
-            active: frame.crossing.active,
-            intensity: frame.crossing.intensity,
-            distM: frame.crossing.distM,
-            pan: frame.crossing.pan,
-            isTram: frame.crossing.isTram,
-            flying: frame.flying,
-            vehicle: frame.vehicle,
-          })
-        : { active: false, bellGain: 0, cutoffHz: 2400, strikeIntervalSec: 0.48, pan: 0 };
+      let cp: Readonly<CrossingAudioParams> = INACTIVE_CROSSING_PARAMS;
+      if (frame.crossing) {
+        _crossingInputScratch.active = frame.crossing.active;
+        _crossingInputScratch.intensity = frame.crossing.intensity;
+        _crossingInputScratch.distM = frame.crossing.distM;
+        _crossingInputScratch.pan = frame.crossing.pan;
+        _crossingInputScratch.isTram = frame.crossing.isTram;
+        _crossingInputScratch.flying = frame.flying;
+        _crossingInputScratch.vehicle = frame.vehicle;
+        cp = computeCrossingAudioParams(_crossingInputScratch, _crossingParamsScratch);
+      }
       if (cp.active) {
         ensureCrossingBranch();
         if (crossingBranchReady) {
@@ -1999,37 +2751,43 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
 
       // 2. Eagle Flight
       const eagleActive = frame.flying && frame.vehicle === 'eagle' && Boolean(frame.eagle);
-      const ep = computeEagleAudioParams(
-        eagleActive && frame.eagle
-          ? {
-              active: true,
-              phase: frame.eagle.phase,
-              speed: frame.eagle.speed,
-              vy: frame.eagle.vy,
-              bankDeg: frame.eagle.bankDeg,
-              boostBlend: frame.eagle.boostBlend,
-              diveTuck: frame.eagle.diveTuck,
-              spreadBrake: frame.eagle.spreadBrake,
-              thermalLift: frame.eagle.thermalLift,
-              cloudVeil: frame.eagle.cloudVeil,
-            }
-          : {
-              active: false,
-              phase: 'flying',
-              speed: 0,
-              vy: 0,
-              bankDeg: 0,
-              boostBlend: 0,
-              diveTuck: 0,
-              spreadBrake: 0,
-              thermalLift: 0,
-              cloudVeil: 0,
-            },
-      );
+      if (eagleActive && frame.eagle) {
+        _eagleInputScratch.active = true;
+        _eagleInputScratch.phase = frame.eagle.phase;
+        _eagleInputScratch.speed = frame.eagle.speed;
+        _eagleInputScratch.vy = frame.eagle.vy;
+        _eagleInputScratch.bankDeg = frame.eagle.bankDeg;
+        _eagleInputScratch.boostBlend = frame.eagle.boostBlend;
+        _eagleInputScratch.diveTuck = frame.eagle.diveTuck;
+        _eagleInputScratch.spreadBrake = frame.eagle.spreadBrake;
+        _eagleInputScratch.thermalLift = frame.eagle.thermalLift;
+        _eagleInputScratch.cloudVeil = frame.eagle.cloudVeil;
+      } else {
+        _eagleInputScratch.active = false;
+        _eagleInputScratch.phase = 'flying';
+        _eagleInputScratch.speed = 0;
+        _eagleInputScratch.vy = 0;
+        _eagleInputScratch.bankDeg = 0;
+        _eagleInputScratch.boostBlend = 0;
+        _eagleInputScratch.diveTuck = 0;
+        _eagleInputScratch.spreadBrake = 0;
+        _eagleInputScratch.thermalLift = 0;
+        _eagleInputScratch.cloudVeil = 0;
+      }
+      const ep = computeEagleAudioParams(_eagleInputScratch, _eagleParamsScratch);
       eagleWindGain?.gain.setTargetAtTime(ep.windGain, now, tau);
       eagleWindFilter?.frequency.setTargetAtTime(ep.windFreq, now, tau);
       eagleDiveGain?.gain.setTargetAtTime(ep.diveGain, now, tau);
       eagleDiveFilter?.frequency.setTargetAtTime(ep.diveFreq, now, tau);
+      if (ep.thermalGain > 0.001) ensureEagleThermalBranch();
+      if (eagleThermalBranchReady) {
+        const thermalShimmer = 0.88 + 0.12 * Math.sin(leafGustPhase * 1.9);
+        const thermalFreqSweep = 1 + 0.06 * Math.sin(leafGustPhase * 1.35 + 0.7);
+        eagleThermalGain?.gain.setTargetAtTime(clamp(ep.thermalGain * thermalShimmer, 0, 0.055), now, 0.11);
+        if (ep.thermalFreq > 0) {
+          eagleThermalFilter?.frequency.setTargetAtTime(clamp(ep.thermalFreq * thermalFreqSweep, 620, 1950), now, 0.12);
+        }
+      }
       eaglePanner?.pan.setTargetAtTime(ep.pan, now, 0.08);
 
       if (eagleActive && frame.eagle) {
@@ -2048,31 +2806,28 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       const planeActive = frame.flying && frame.vehicle === 'airliner' && Boolean(frame.airliner);
       if (planeActive) ensureAirlinerBranch();
       if (airlinerBranchReady) {
-        const ap = computeAirlinerAudioParams(
-          planeActive && frame.airliner
-            ? {
-                active: true,
-                phase: frame.airliner.phase,
-                speed: frame.airliner.speed,
-                engineN1: frame.airliner.engineN1,
-                bankDeg: frame.airliner.bankDeg,
-                spoilers: frame.airliner.spoilers,
-                reverser: frame.airliner.reverser,
-                cameraMode: frame.airliner.cameraMode,
-                cloudVeil: frame.airliner.cloudVeil,
-              }
-            : {
-                active: false,
-                phase: 'flying',
-                speed: 0,
-                engineN1: 0,
-                bankDeg: 0,
-                spoilers: 0,
-                reverser: 0,
-                cameraMode: 'chase',
-                cloudVeil: 0,
-              },
-        );
+        if (planeActive && frame.airliner) {
+          _airlinerInputScratch.active = true;
+          _airlinerInputScratch.phase = frame.airliner.phase;
+          _airlinerInputScratch.speed = frame.airliner.speed;
+          _airlinerInputScratch.engineN1 = frame.airliner.engineN1;
+          _airlinerInputScratch.bankDeg = frame.airliner.bankDeg;
+          _airlinerInputScratch.spoilers = frame.airliner.spoilers;
+          _airlinerInputScratch.reverser = frame.airliner.reverser;
+          _airlinerInputScratch.cameraMode = frame.airliner.cameraMode;
+          _airlinerInputScratch.cloudVeil = frame.airliner.cloudVeil;
+        } else {
+          _airlinerInputScratch.active = false;
+          _airlinerInputScratch.phase = 'flying';
+          _airlinerInputScratch.speed = 0;
+          _airlinerInputScratch.engineN1 = 0;
+          _airlinerInputScratch.bankDeg = 0;
+          _airlinerInputScratch.spoilers = 0;
+          _airlinerInputScratch.reverser = 0;
+          _airlinerInputScratch.cameraMode = 'chase';
+          _airlinerInputScratch.cloudVeil = 0;
+        }
+        const ap = computeAirlinerAudioParams(_airlinerInputScratch, _airlinerParamsScratch);
         planeHumOscA?.frequency.setTargetAtTime(ap.humFreq, now, tau);
         planeHumOscB?.frequency.setTargetAtTime(ap.humFreq * 1.012, now, tau);
         planeHumOscC?.frequency.setTargetAtTime(ap.humFreq * 1.5, now, tau);

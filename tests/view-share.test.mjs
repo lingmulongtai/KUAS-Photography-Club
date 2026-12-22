@@ -86,7 +86,7 @@ test('decodeViewHash rejects invalid views and sanitizes malformed optional para
   assert.equal(decodeViewHash('#v=nonexistentView'), null);
   assert.equal(decodeViewHash('#v=free&fp=10,20'), null);
   assert.equal(decodeViewHash('#v=free&fp=NaN,20,30'), null);
-  assert.equal(decodeViewHash('#v=free&fp=999999,20,30'), null);
+  assert.equal(decodeViewHash('#v=free&fp=2500000,20,30'), null);
 
   const sanitized = decodeViewHash('#v=atago&y=NaN&p=120&z=9&d=2026-02-31&t=1500&s=monsoon&sl=0');
   assert.deepEqual(sanitized, {

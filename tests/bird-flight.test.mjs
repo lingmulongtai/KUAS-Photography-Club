@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { build } from 'esbuild';
 import {
   BIRD_BANK_MAX_DEG,
   BIRD_BASE_SPEED,
@@ -8,6 +10,7 @@ import {
   BIRD_BOUNDS_MARGIN,
   BIRD_CAM_BANK_MAX_DEG,
   BIRD_CEILING,
+  BIRD_CHASE_DIST,
   BIRD_ENTER_MAX_AGL,
   BIRD_ENTER_SOFT_AGL,
   BIRD_MAX_FOV_OFFSET_DEG,
@@ -36,6 +39,9 @@ import {
   stepBirdFlight,
   triggerBirdBarrelRoll,
 } from '../src/scripts/hero/bird-flight.ts';
+import { metricScaleAtLat } from '../src/scripts/hero/airports-data.ts';
+import { toLocal } from '../src/scripts/hero/geo.ts';
+import { JAPAN_BOUNDS } from '../src/scripts/hero/render-origin.ts';
 import { EXPLORE_CEILING } from '../src/scripts/hero/free-explore.ts';
 import { createBuildingColliderWorld } from '../src/scripts/hero/building-collider.ts';
 
@@ -98,10 +104,11 @@ test('clearance never drops below 12 m over a raised ground / building ridge and
   assert.ok(sawSoftLiftBeforeWall, 'expected anticipatory soft push-up before hitting the ridge');
 });
 
-test('altitude never exceeds EXPLORE_CEILING even under sustained full climb and boost', () => {
-  assert.equal(BIRD_CEILING, EXPLORE_CEILING);
-  const state = createInitialBirdState({ x: 0, y: EXPLORE_CEILING - 120, z: 0 }, 0, 10, flatGround, testBounds);
-  state.y = EXPLORE_CEILING - 60;
+test('altitude never exceeds BIRD_CEILING even under sustained full climb and boost', () => {
+  assert.equal(BIRD_CEILING, 5200);
+  assert.ok(BIRD_CEILING <= EXPLORE_CEILING);
+  const state = createInitialBirdState({ x: 0, y: BIRD_CEILING - 120, z: 0 }, 0, 10, flatGround, testBounds);
+  state.y = BIRD_CEILING - 60;
 
   let maxY = -Infinity;
   for (let i = 0; i < 300; i++) {
@@ -109,7 +116,7 @@ test('altitude never exceeds EXPLORE_CEILING even under sustained full climb and
     if (state.y > maxY) maxY = state.y;
   }
 
-  assert.ok(maxY <= EXPLORE_CEILING + 1e-6, `expected y <= ${EXPLORE_CEILING}, got ${maxY}`);
+  assert.ok(maxY <= BIRD_CEILING + 1e-6, `expected y <= ${BIRD_CEILING}, got ${maxY}`);
   assert.ok(state.pitchDeg <= 1, `expected pitch to level near ceiling, got ${state.pitchDeg}`);
 });
 
@@ -512,4 +519,143 @@ test('3D building collider blocks skyscraper walls, slides smoothly without roof
   }
   assert.equal(roofBird.phase, 'landed', 'expected eagle to perch cleanly on skyscraper rooftop');
   assert.ok(Math.abs(roofBird.y - (160 + EAGLE_PERCH_HEIGHT)) < 0.25, `expected exact rooftop perch at 160.72 m, got ${roofBird.y.toFixed(2)}`);
+});
+
+test('eagle E-W vs N-S true-metric speed and chase distance are 100% symmetric at 26N (Okinawa), 35N (Kyoto), and 43N (Sapporo)', () => {
+  const sites = [
+    { name: 'Okinawa 26N', lat: 26.2, lon: 127.68 },
+    { name: 'Kyoto 35N', lat: 35.0036, lon: 135.7595 },
+    { name: 'Sapporo 43N', lat: 43.06, lon: 141.35 },
+  ];
+  const seaLevel = () => 10;
+
+  for (const site of sites) {
+    const p0 = toLocal(site.lat, site.lon);
+    const { sx, sy } = metricScaleAtLat(site.lat);
+
+    const flyTrueDist = (yawDeg) => {
+      const bird = createInitialBirdState({ x: p0.x, y: 260, z: p0.z }, yawDeg, 0, seaLevel, JAPAN_BOUNDS, 1.0, seaLevel);
+      const startX = bird.x;
+      const startZ = bird.z;
+      for (let i = 0; i < 120; i++) {
+        stepBirdFlight(bird, { steerX: 0, steerY: 0, boost: false, speedMult: 1.0 }, 1 / 60, seaLevel, JAPAN_BOUNDS, seaLevel);
+      }
+      return Math.hypot((bird.x - startX) * sx, (bird.z - startZ) * sy);
+    };
+
+    const distNorth = flyTrueDist(0);
+    const distEast = flyTrueDist(90);
+    const distSouth = flyTrueDist(180);
+    const distWest = flyTrueDist(270);
+    const expected = BIRD_BASE_SPEED * 2.0;
+
+    for (const [dir, d] of [['N', distNorth], ['E', distEast], ['S', distSouth], ['W', distWest]]) {
+      assert.ok(
+        Math.abs(d - expected) / expected < 0.015,
+        `${site.name} ${dir} true distance=${d.toFixed(2)} m deviates from ${expected} m`,
+      );
+    }
+    const ewNsRatio = distEast / distNorth;
+    assert.ok(
+      Math.abs(ewNsRatio - 1) < 0.005,
+      `${site.name} E-W vs N-S speed asymmetry: ratio=${ewNsRatio.toFixed(5)} (E=${distEast.toFixed(2)}, N=${distNorth.toFixed(2)})`,
+    );
+
+    // Chase camera horizontal distance in true metres is identical facing North vs East
+    const birdN = createInitialBirdState({ x: p0.x, y: 260, z: p0.z }, 0, 0, seaLevel, JAPAN_BOUNDS, 1.0, seaLevel);
+    const birdE = createInitialBirdState({ x: p0.x, y: 260, z: p0.z }, 90, 0, seaLevel, JAPAN_BOUNDS, 1.0, seaLevel);
+    const camN = computeBirdChaseTarget(birdN, seaLevel);
+    const camE = computeBirdChaseTarget(birdE, seaLevel);
+    const chaseN = Math.hypot((birdN.x - camN.posX) * sx, (birdN.z - camN.posZ) * sy);
+    const chaseE = Math.hypot((birdE.x - camE.posX) * sx, (birdE.z - camE.posZ) * sy);
+    assert.ok(Math.abs(chaseN - BIRD_CHASE_DIST) < 0.1, `${site.name} N chaseDist=${chaseN.toFixed(2)}`);
+    assert.ok(Math.abs(chaseE - BIRD_CHASE_DIST) < 0.1, `${site.name} E chaseDist=${chaseE.toFixed(2)}`);
+  }
+});
+
+test('high-mountain Mt. Fuji alpine thermals exceed 2.6 m/s (up to 4.5 m/s), extend to 900 m AGL, and use 120 m wide ridge probe', () => {
+  const fujiSlope = (x, _z) => 2200 + Math.max(-400, x) * 0.45;
+  const groundAt0 = fujiSlope(0, 0);
+
+  // 1. High-mountain slope lift exceeds legacy 2.6 m/s cap and reaches up to 4.5 m/s when circling
+  const straightLift = computeEagleThermalLift(0, groundAt0 + 180, 0, 0, fujiSlope);
+  const circlingLift = computeEagleThermalLift(0, groundAt0 + 180, 0, 35, fujiSlope);
+  assert.ok(straightLift > 2.6 && straightLift <= 4.5, `expected Fuji straight ridge lift > 2.6 m/s, got ${straightLift.toFixed(2)}`);
+  assert.ok(circlingLift > straightLift && circlingLift <= 4.5, `expected Fuji circling lift near 4.5 m/s, got ${circlingLift.toFixed(2)}`);
+
+  // 2. Effective AGL ceiling extends up to 900 m (well above Kyoto's 420 m ceiling)
+  const highAglLift = computeEagleThermalLift(0, groundAt0 + 750, 0, 30, fujiSlope);
+  const aboveCeilingLift = computeEagleThermalLift(0, groundAt0 + 910, 0, 30, fujiSlope);
+  assert.ok(highAglLift > 0.8, `expected strong alpine thermal lift at 750 m AGL, got ${highAglLift.toFixed(2)}`);
+  assert.equal(aboveCeilingLift, 0, 'alpine thermal lift must drop to 0 above 900 m AGL');
+
+  // 3. Secondary 120 m wide probe catches broad massif slopes even across a flat 80 m local terrace
+  const terracedMountain = (x, _z) => (Math.abs(x) < 45 ? 2400 : 2400 + x * 0.42);
+  const wideProbeLift = computeEagleThermalLift(0, 2400 + 200, 0, 0, terracedMountain);
+  assert.ok(wideProbeLift > 2.0, `expected 120 m secondary ridge probe to lift over terraced massif, got ${wideProbeLift.toFixed(2)}`);
+
+  // 4. Low Kyoto hills (groundY <= 800 m) preserve legacy 420 m ceiling & 2.6 m/s cap
+  const kyotoHill = (x, _z) => 400 + Math.max(0, x) * 0.55;
+  assert.equal(computeEagleThermalLift(200, kyotoHill(200, 0) + 430, 0, 35, kyotoHill), 0);
+  assert.ok(computeEagleThermalLift(200, kyotoHill(200, 0) + 120, 0, 35, kyotoHill) <= 2.6 + 1e-6);
+});
+
+test('bird-model thermal shimmer activates above 0.35 lift and wingtip trails stay latitude-anchored at 43N', async () => {
+  const bundled = await build({
+    stdin: {
+      contents: `
+        export { buildBirdRig } from './src/scripts/hero/bird-model.ts';
+        export { createEnv } from './src/scripts/hero/env.ts';
+      `,
+      resolveDir: process.cwd(),
+      loader: 'ts',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'node',
+    write: false,
+  });
+  const mod = { exports: {} };
+  new Function('exports', 'require', 'module', bundled.outputFiles[0].text)(mod.exports, createRequire(import.meta.url), mod);
+  const env = mod.exports.createEnv();
+  const rig = mod.exports.buildBirdRig(env);
+  rig.setVisible(true);
+
+  const pSapporo = toLocal(43.06, 141.35);
+  const { sx, sy } = metricScaleAtLat(43.06);
+  const bird = createInitialBirdState({ x: pSapporo.x, y: 400, z: pSapporo.z }, 90, 0, () => 25, JAPAN_BOUNDS);
+  bird.boostBlend = 1.0;
+  bird.speed = 55;
+  bird.thermalLift = 0.2;
+
+  const thermalPts = rig.group.getObjectByName('bird-thermal-shimmer');
+  assert.ok(thermalPts, 'expected bird-thermal-shimmer Points object');
+
+  // Below 0.35 thermalLift -> shimmer stays hidden
+  rig.update(bird, 1 / 60, () => 25, false, undefined, 1, sx, sy);
+  assert.equal(thermalPts.visible, false, 'thermal shimmer must stay hidden when thermalLift <= 0.35');
+
+  // Above 0.35 thermalLift -> shimmer activates cleanly
+  bird.thermalLift = 2.4;
+  for (let i = 0; i < 8; i++) {
+    bird.x += (bird.speed * (1 / 60)) / sx;
+    rig.update(bird, 1 / 60, () => 25, false, undefined, 1, sx, sy);
+  }
+  assert.equal(thermalPts.visible, true, 'thermal shimmer must activate when thermalLift > 0.35');
+
+  // Wingtip trail ribbon width & tail sample distance in true metres stays locked behind the bird at 43N
+  const trailMesh = rig.group.getObjectByName('bird-wingtip-trails');
+  assert.ok(trailMesh && trailMesh.visible, 'expected wingtip trails visible at boost speed');
+  const pos = trailMesh.geometry.getAttribute('position');
+  // Tail vertex s=4 should be ~4 frames (~3.67 m) west of bird.x in scaled local space (NOT 4.1 m unscaled!)
+  const headX = pos.getX(0);
+  const tailX = pos.getX(4 * 2);
+  const spanM = headX - tailX;
+  const expectedM = bird.speed * (4 / 60);
+  assert.ok(
+    Math.abs(spanM - expectedM) < 0.8,
+    `expected latitude-scaled trail span ~${expectedM.toFixed(2)} m at 43N, got ${spanM.toFixed(2)} m`,
+  );
+
+  rig.dispose();
 });

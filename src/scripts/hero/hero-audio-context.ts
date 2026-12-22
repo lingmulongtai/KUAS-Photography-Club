@@ -1,10 +1,13 @@
 /**
- * Zero-GC per-frame spatial audio environmental context estimator for the 3D Kyoto map.
+ * Zero-GC per-frame spatial audio environmental context estimator for the 3D Kyoto/Japan map.
  *
- * Pure TypeScript (zero Three.js runtime imports) calibrated to real Kyoto basin elevations,
+ * Pure TypeScript (zero Three.js runtime imports) calibrated to Kansai basin elevations,
  * building footprint occlusion textures, woodland/water samplers, live road traffic probes,
- * live train consists, and railway grade crossings.
+ * live train consists, railway grade crossings, and nationwide Japan urban/coastal/alpine/airport cues.
  */
+
+import { AIRPORTS_CATALOG, metricScaleAtLat } from './airports-data.ts';
+import { M_PER_DEG_LAT, ORIGIN, toLocal } from './geo.ts';
 
 export type TrainAudioKind = 'shinkansen' | 'commuter' | 'randen';
 
@@ -25,6 +28,12 @@ export interface AudioEnvContext {
   forestFactor: number;
   mountainFactor: number;
   waterFactor: number;
+  oceanFactor: number;
+  coastSurfFactor: number;
+  lakeFactor: number;
+  alpineWindFactor: number;
+  airportFactor: number;
+  latDeg: number;
   ruralNatureFactor: number;
   roadProximity: number;
   carPassStrength: number;
@@ -98,6 +107,16 @@ export interface AudioEnvSources {
   rz: number;
   groundY: number;
   aglM: number;
+  /** True inside the Kansai terrain/occlusion region (default `true` for backwards compatibility). */
+  inKansai?: boolean;
+  /** Listener geographic latitude in degrees N (default `35.01` Kyoto; auto-derived from `camZ` when `!inKansai`). */
+  latDeg?: number;
+  /** Nationwide urban density sampler (`0..1`) from `skyline-cores` + resident MVT tiles. */
+  nationwideUrbanDensity?: ((wx: number, wz: number) => number) | null;
+  /** Continuous water sampler (`0` land, `0.5` inland lake/river, `1.0` ocean). */
+  waterSample?: ((wx: number, wz: number) => number) | null;
+  /** Optional precomputed distance to nearest airport in metres; otherwise scanned from `AIRPORTS_CATALOG`. */
+  nearestAirportDistM?: number | null;
   builtSource?: BuiltOcclusionSource | null;
   sampleWoodland?: ((x: number, z: number) => number) | null;
   isWater?: ((x: number, z: number) => boolean) | null;
@@ -111,11 +130,66 @@ const SQRT1_2 = Math.SQRT1_2;
 const KERNEL9_X = [0, 1, -1, 0, 0, SQRT1_2, SQRT1_2, -SQRT1_2, -SQRT1_2] as const;
 const KERNEL9_Z = [0, 0, 0, 1, -1, SQRT1_2, -SQRT1_2, SQRT1_2, -SQRT1_2] as const;
 
+const DEFAULT_KYOTO_LAT_DEG = 35.01;
 const WOODLAND_TAP_RADIUS_M = 85;
 const WATER_TAP_RADIUS_M = 55;
+const COAST_PROBE_RADIUS_M = 160;
 const BUILT_NEAR_RADIUS_M = 95;
 const BUILT_FAR_RADIUS_M = 340;
+const AIRPORT_MAX_DIST_M = 2500;
 const PAN_LIMIT = 0.88;
+
+// Precomputed flat coordinate tables for all 11 major Japanese airports (zero per-frame allocations).
+const AIRPORT_COUNT = AIRPORTS_CATALOG.length;
+const AIRPORT_X = new Float64Array(AIRPORT_COUNT);
+const AIRPORT_Z = new Float64Array(AIRPORT_COUNT);
+const AIRPORT_SX = new Float64Array(AIRPORT_COUNT);
+const AIRPORT_SY = new Float64Array(AIRPORT_COUNT);
+for (let i = 0; i < AIRPORT_COUNT; i++) {
+  const a = AIRPORTS_CATALOG[i];
+  const p = toLocal(a.lat, a.lon);
+  const scale = metricScaleAtLat(a.lat);
+  AIRPORT_X[i] = p.x;
+  AIRPORT_Z[i] = p.z;
+  AIRPORT_SX[i] = scale.sx;
+  AIRPORT_SY[i] = scale.sy;
+}
+
+/** Lightweight zero-GC scan returning true metric distance (m) to the nearest of the 11 Japanese airports. */
+export function computeNearestAirportDistM(wx: number, wz: number): number {
+  if (!Number.isFinite(wx) || !Number.isFinite(wz)) return Infinity;
+  let bestSq = Infinity;
+  for (let i = 0; i < AIRPORT_COUNT; i++) {
+    const dx = (wx - AIRPORT_X[i]) * AIRPORT_SX[i];
+    const dz = (wz - AIRPORT_Z[i]) * AIRPORT_SY[i];
+    const dSq = dx * dx + dz * dz;
+    if (dSq < bestSq) bestSq = dSq;
+  }
+  return bestSq < Infinity ? Math.sqrt(bestSq) : Infinity;
+}
+
+function evalWaterPoint(
+  x: number,
+  z: number,
+  groundY: number,
+  inKansai: boolean,
+  waterSample: ((wx: number, wz: number) => number) | null | undefined,
+  isWater: ((x: number, z: number) => boolean) | null | undefined,
+): number {
+  if (waterSample) {
+    return clamp01Finite(waterSample(x, z));
+  }
+  if (isWater) {
+    if (!isWater(x, z)) return 0;
+    if (inKansai) {
+      // Osaka Bay (southwest low-elevation bay) vs Lake Biwa (northeast ~85 m ASL) vs Kyoto rivers
+      if (x < -22000 && z > 28000 && groundY <= 18) return 1.0;
+      if (x > 14000 && z < 12000 && groundY >= 60 && groundY <= 115) return 0.5;
+    }
+    return 0.5;
+  }
+  return 0;
+}
 
 function clamp(v: number, lo: number, hi: number): number {
   if (v !== v) return lo;
@@ -336,6 +410,12 @@ export function createAudioEnvContext(): AudioEnvContext {
     forestFactor: 0,
     mountainFactor: 0,
     waterFactor: 0,
+    oceanFactor: 0,
+    coastSurfFactor: 0,
+    lakeFactor: 0,
+    alpineWindFactor: 0,
+    airportFactor: 0,
+    latDeg: DEFAULT_KYOTO_LAT_DEG,
     ruralNatureFactor: 0,
     roadProximity: 0,
     carPassStrength: 0,
@@ -371,51 +451,165 @@ export function updateAudioEnvContext(src: AudioEnvSources, out: AudioEnvContext
   const rz = Number.isFinite(src.rz) ? src.rz : 0;
   const groundY = Number.isFinite(src.groundY) ? src.groundY : 0;
   const aglM = Number.isNaN(src.aglM) ? 0 : Math.max(0, src.aglM);
+  const inKansai = src.inKansai !== false;
+  const latDeg =
+    src.latDeg !== undefined && Number.isFinite(src.latDeg)
+      ? clamp(src.latDeg, -90, 90)
+      : !inKansai && camZ !== 0
+        ? clamp(ORIGIN.lat - camZ / M_PER_DEG_LAT, -90, 90)
+        : DEFAULT_KYOTO_LAT_DEG;
 
-  // 1. Forest & water 5-tap neighborhood sampling
-  let forestFactor = 0;
-  const sampleWoodland = src.sampleWoodland;
-  if (sampleWoodland) {
-    const wSum =
-      clamp01Finite(sampleWoodland(camX, camZ)) +
-      clamp01Finite(sampleWoodland(camX + WOODLAND_TAP_RADIUS_M, camZ)) +
-      clamp01Finite(sampleWoodland(camX - WOODLAND_TAP_RADIUS_M, camZ)) +
-      clamp01Finite(sampleWoodland(camX, camZ + WOODLAND_TAP_RADIUS_M)) +
-      clamp01Finite(sampleWoodland(camX, camZ - WOODLAND_TAP_RADIUS_M));
-    forestFactor = smooth01(wSum * 0.2, 0.08, 0.62);
-  }
-
-  let waterFactor = 0;
+  // 1. Continuous water sampling (ocean >= 0.8, inland lake/river 0.25..0.8, land < 0.25)
+  //    + 4-neighbor finite coastline surf probe at ±160 m where ocean meets low-elevation land (groundY <= 18 m).
+  const waterSample = src.waterSample;
   const isWater = src.isWater;
-  if (isWater) {
-    let hits = 0;
-    if (isWater(camX, camZ)) hits++;
-    if (isWater(camX + WATER_TAP_RADIUS_M, camZ)) hits++;
-    if (isWater(camX - WATER_TAP_RADIUS_M, camZ)) hits++;
-    if (isWater(camX, camZ + WATER_TAP_RADIUS_M)) hits++;
-    if (isWater(camX, camZ - WATER_TAP_RADIUS_M)) hits++;
-    waterFactor = clamp(hits * 0.2, 0, 1);
+  let waterFactor = 0;
+  let oceanFactor = 0;
+  let lakeFactor = 0;
+  let coastSurfFactor = 0;
+
+  if (waterSample || isWater) {
+    const wC = evalWaterPoint(camX, camZ, groundY, inKansai, waterSample, isWater);
+    const wE55 = evalWaterPoint(camX + WATER_TAP_RADIUS_M, camZ, groundY, inKansai, waterSample, isWater);
+    const wW55 = evalWaterPoint(camX - WATER_TAP_RADIUS_M, camZ, groundY, inKansai, waterSample, isWater);
+    const wS55 = evalWaterPoint(camX, camZ + WATER_TAP_RADIUS_M, groundY, inKansai, waterSample, isWater);
+    const wN55 = evalWaterPoint(camX, camZ - WATER_TAP_RADIUS_M, groundY, inKansai, waterSample, isWater);
+
+    let oceanHits55 = 0;
+    let lakeHits55 = 0;
+    if (wC >= 0.8) oceanHits55++;
+    else if (wC >= 0.25) lakeHits55++;
+    if (wE55 >= 0.8) oceanHits55++;
+    else if (wE55 >= 0.25) lakeHits55++;
+    if (wW55 >= 0.8) oceanHits55++;
+    else if (wW55 >= 0.25) lakeHits55++;
+    if (wS55 >= 0.8) oceanHits55++;
+    else if (wS55 >= 0.25) lakeHits55++;
+    if (wN55 >= 0.8) oceanHits55++;
+    else if (wN55 >= 0.25) lakeHits55++;
+
+    const waterHits55 = oceanHits55 + lakeHits55;
+    oceanFactor = clamp(oceanHits55 * 0.2, 0, 1);
+    lakeFactor = clamp(lakeHits55 * 0.2, 0, 1);
+    waterFactor = clamp(waterHits55 * 0.2, 0, 1);
+
+    // 4-neighbor finite coastline probe at ±160 m around (camX, camZ) for low-elevation shore surf
+    if (groundY <= 32) {
+      const wE160 = evalWaterPoint(camX + COAST_PROBE_RADIUS_M, camZ, groundY, inKansai, waterSample, isWater);
+      const wW160 = evalWaterPoint(camX - COAST_PROBE_RADIUS_M, camZ, groundY, inKansai, waterSample, isWater);
+      const wS160 = evalWaterPoint(camX, camZ + COAST_PROBE_RADIUS_M, groundY, inKansai, waterSample, isWater);
+      const wN160 = evalWaterPoint(camX, camZ - COAST_PROBE_RADIUS_M, groundY, inKansai, waterSample, isWater);
+
+      let oceanHits160 = 0;
+      let landHits160 = 0;
+      if (wC >= 0.8) oceanHits160++;
+      else if (wC < 0.25) landHits160++;
+      if (wE160 >= 0.8) oceanHits160++;
+      else if (wE160 < 0.25) landHits160++;
+      if (wW160 >= 0.8) oceanHits160++;
+      else if (wW160 < 0.25) landHits160++;
+      if (wS160 >= 0.8) oceanHits160++;
+      else if (wS160 < 0.25) landHits160++;
+      if (wN160 >= 0.8) oceanHits160++;
+      else if (wN160 < 0.25) landHits160++;
+
+      const coastMix160 = Math.min(1, 4.2 * (oceanHits160 * 0.2) * (landHits160 * 0.2));
+      const coastMix55 = Math.min(1, 4.2 * (oceanHits55 * 0.2) * ((5 - waterHits55) * 0.2));
+      const lowElevGate = 1 - smooth01(groundY, 18, 32);
+      coastSurfFactor = clamp(Math.max(coastMix160, coastMix55) * lowElevGate, 0, 1);
+    }
   }
 
-  // 2. Urban density (built-footprint occlusion with elevation/forest/water fallback)
-  const occNear = sampleBuiltDensity(src.builtSource, camX, camZ, BUILT_NEAR_RADIUS_M);
-  const occFar = sampleBuiltDensity(src.builtSource, camX, camZ, BUILT_FAR_RADIUS_M);
-  let urbanFactor: number;
-  let distantUrbanFactor: number;
-  if (occNear >= 0) {
-    urbanFactor = smooth01(occNear, 0.04, 0.42);
-    distantUrbanFactor = occFar >= 0 ? smooth01(occFar, 0.05, 0.40) * 0.45 : urbanFactor * 0.4;
-  } else {
-    urbanFactor =
-      (1 - smooth01(groundY, 100, 260)) * (1 - forestFactor * 0.85) * (1 - waterFactor * 0.7);
-    distantUrbanFactor = urbanFactor * 0.35;
+  // Kansai regional sea/lake detection (Osaka Bay & Lake Biwa) when Kyoto-only masks don't extend there
+  const occNear = inKansai ? sampleBuiltDensity(src.builtSource, camX, camZ, BUILT_NEAR_RADIUS_M) : -1;
+  const occFar = inKansai ? sampleBuiltDensity(src.builtSource, camX, camZ, BUILT_FAR_RADIUS_M) : -1;
+  const kansaiNotDenseBuilt = occNear < 0 || occNear <= 0.04;
+  if (inKansai && !waterSample && kansaiNotDenseBuilt) {
+    // Osaka Bay: southwest of (-22000, +28000) at sea level / low bayfront
+    if (camX < -22000 && camZ > 28000 && groundY <= 2.5) {
+      const baySea = 1 - smooth01(groundY, 1.0, 2.5);
+      if (baySea > oceanFactor) oceanFactor = baySea;
+      if (baySea > waterFactor) waterFactor = baySea;
+      // Gentle bay surf when close to the Osaka Bay shoreline/islands
+      if (coastSurfFactor < 0.01 && (camX > -34000 || camZ < 38000)) {
+        coastSurfFactor = clamp(baySea * 0.45, 0, 1);
+      }
+    }
+    // Lake Biwa: northeast of (+14000, < +12000) at lake surface elevation (~85 m ASL)
+    if (
+      camX > 14000 &&
+      camZ < 12000 &&
+      Math.abs(groundY - 85) <= 3.5 &&
+      (!src.sampleWoodland || clamp01Finite(src.sampleWoodland(camX, camZ)) < 0.15)
+    ) {
+      const biwaLake = 1 - smooth01(Math.abs(groundY - 85), 1.5, 3.5);
+      if (biwaLake > lakeFactor) lakeFactor = biwaLake;
+      if (biwaLake > waterFactor) waterFactor = biwaLake;
+    }
   }
+
+  // 2. Alpine wind, urban density, forest, mountain & rural nature factors
+  const alpineWindFactor = smooth01(groundY, 1150, 3100);
+  let forestFactor = 0;
+  let urbanFactor = 0;
+  let distantUrbanFactor = 0;
+
+  if (inKansai) {
+    // Kansai woodland 5-tap neighborhood sampling (preserves Kyoto basin behavior verbatim)
+    const sampleWoodland = src.sampleWoodland;
+    if (sampleWoodland) {
+      const wSum =
+        clamp01Finite(sampleWoodland(camX, camZ)) +
+        clamp01Finite(sampleWoodland(camX + WOODLAND_TAP_RADIUS_M, camZ)) +
+        clamp01Finite(sampleWoodland(camX - WOODLAND_TAP_RADIUS_M, camZ)) +
+        clamp01Finite(sampleWoodland(camX, camZ + WOODLAND_TAP_RADIUS_M)) +
+        clamp01Finite(sampleWoodland(camX, camZ - WOODLAND_TAP_RADIUS_M));
+      forestFactor = smooth01(wSum * 0.2, 0.08, 0.62);
+    }
+
+    // Kansai built-footprint occlusion with elevation/forest/water fallback
+    if (occNear >= 0) {
+      urbanFactor = smooth01(occNear, 0.04, 0.42);
+      distantUrbanFactor = occFar >= 0 ? smooth01(occFar, 0.05, 0.40) * 0.45 : urbanFactor * 0.4;
+    } else {
+      urbanFactor =
+        (1 - smooth01(groundY, 100, 260)) * (1 - forestFactor * 0.85) * (1 - waterFactor * 0.7);
+      distantUrbanFactor = urbanFactor * 0.35;
+    }
+  } else {
+    // Nationwide Japan: direct skyline/MVT urban density (never fake urbanFactor=1 on beaches/plains!)
+    const nwUrban = src.nationwideUrbanDensity;
+    if (nwUrban) {
+      const rawCenter = clamp01Finite(nwUrban(camX, camZ));
+      urbanFactor = clamp(rawCenter * (1 - oceanFactor * 0.6), 0, 1);
+      const farAvg =
+        (clamp01Finite(nwUrban(camX + BUILT_FAR_RADIUS_M, camZ)) +
+          clamp01Finite(nwUrban(camX - BUILT_FAR_RADIUS_M, camZ)) +
+          clamp01Finite(nwUrban(camX, camZ + BUILT_FAR_RADIUS_M)) +
+          clamp01Finite(nwUrban(camX, camZ - BUILT_FAR_RADIUS_M))) *
+        0.25;
+      distantUrbanFactor = clamp(farAvg * 0.45, 0, 1);
+    }
+
+    // Estimate nationwide forest from elevation, non-urban, non-water, non-beach, and alpine treeline
+    // (descending smoothstep(2350, 1700, groundY) => 0 above 2,350 m barren rock/snow on Mt. Fuji!).
+    const treeline = 1 - smooth01(groundY, 1700, 2350);
+    const elevForest = 0.25 + 0.75 * smooth01(groundY, 15, 220);
+    forestFactor = clamp(
+      elevForest * (1 - urbanFactor) * (1 - waterFactor) * (1 - coastSurfFactor * 0.65) * treeline,
+      0,
+      1,
+    );
+  }
+
   urbanFactor = clamp(urbanFactor, 0, 1);
   distantUrbanFactor = clamp(distantUrbanFactor, 0, 1);
 
-  // 3. Mountain & rural nature factors
+  // 3. Mountain, rural nature & airport proximity factors
   const mountainFactor = clamp(
-    smooth01(groundY, 105, 380) * (0.55 + 0.45 * forestFactor) * (1 - urbanFactor * 0.7),
+    smooth01(groundY, 105, 380) *
+      (0.55 + 0.45 * (inKansai ? forestFactor : Math.max(forestFactor, alpineWindFactor))) *
+      (1 - urbanFactor * 0.7),
     0,
     1,
   );
@@ -425,11 +619,27 @@ export function updateAudioEnvContext(src: AudioEnvSources, out: AudioEnvContext
     1,
   );
 
+  const airportDistM =
+    src.nearestAirportDistM !== undefined &&
+    src.nearestAirportDistM !== null &&
+    Number.isFinite(src.nearestAirportDistM)
+      ? Math.max(0, src.nearestAirportDistM)
+      : computeNearestAirportDistM(camX, camZ);
+  const airportProx = 1 - smooth01(airportDistM, 350, AIRPORT_MAX_DIST_M);
+  const airportAltFade = 1 - smooth01(aglM, 450, 1450);
+  const airportFactor = clamp(airportProx * airportAltFade, 0, 1);
+
   out.urbanFactor = urbanFactor;
   out.distantUrbanFactor = distantUrbanFactor;
   out.forestFactor = forestFactor;
   out.mountainFactor = mountainFactor;
   out.waterFactor = waterFactor;
+  out.oceanFactor = oceanFactor;
+  out.coastSurfFactor = coastSurfFactor;
+  out.lakeFactor = lakeFactor;
+  out.alpineWindFactor = alpineWindFactor;
+  out.airportFactor = airportFactor;
+  out.latDeg = latDeg;
   out.ruralNatureFactor = ruralNatureFactor;
 
   // 4. Live road traffic probe

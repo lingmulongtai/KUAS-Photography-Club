@@ -10,6 +10,7 @@ import {
   AIRLINER_STALL_CLEAN,
   AIRLINER_STALL_FLAPS15,
   AIRLINER_STALL_FLAPS30,
+  SCENIC_FLIGHT_PLANS,
   airlinerStallSpeed,
   beginAirlinerTakeoff,
   classifyTouchdown,
@@ -17,6 +18,7 @@ import {
   createAirlinerChaseCamera,
   createAirlinerCruiseState,
   createItamiApproachState,
+  evaluateFlightPlan,
   evaluateRunwayGuidance,
   findBestRunwayGuidance,
   getRunwayFrame,
@@ -24,6 +26,8 @@ import {
   stepAirlinerChaseCamera,
   stepAirlinerFlight,
 } from '../src/scripts/hero/airliner-flight.ts';
+import { AIRPORTS_CATALOG, metricScaleAtLat } from '../src/scripts/hero/airports-data.ts';
+import { toLocal } from '../src/scripts/hero/geo.ts';
 import { createBuildingColliderWorld } from '../src/scripts/hero/building-collider.ts';
 
 const itamiGround = () => 12;
@@ -352,4 +356,133 @@ test('airliner deflects cleanly around tall 3D skyscrapers without clipping fuse
     assert.equal(camInside, false, `airliner chase camera clipped inside supertall`);
   }
   assert.ok(sawBump, 'expected airliner collisionBump on skyscraper deflection');
+});
+
+test('evaluateFlightPlan computes accurate geodesic distance, bearing, ETA, 3-deg TOD, and Flight Level across Japan', () => {
+  // Verify all 6 curated scenic cross-Japan routes exist and target valid airports/runways
+  assert.ok(SCENIC_FLIGHT_PLANS.length >= 6);
+  const routeIds = SCENIC_FLIGHT_PLANS.map((p) => p.id);
+  for (const id of ['hnd-itm', 'hnd-cts', 'itm-oka', 'kix-fuk', 'hnd-oka', 'ngo-cts']) {
+    assert.ok(routeIds.includes(id), `missing scenic flight plan ${id}`);
+  }
+
+  // Every one of the 11 airports can be targeted via IATA, AirportId, or ICAO
+  const hnd = AIRPORTS_CATALOG.find((a) => a.id === 'haneda');
+  const hndLocal = toLocal(hnd.lat, hnd.lon);
+  for (const airport of AIRPORTS_CATALOG) {
+    const byIata = evaluateFlightPlan({ x: hndLocal.x, y: 8534, z: hndLocal.z, yawDeg: 0, speed: 240 }, airport.iata);
+    const byId = evaluateFlightPlan({ x: hndLocal.x, y: 8534, z: hndLocal.z, yawDeg: 0, speed: 240 }, airport.id);
+    const byIcao = evaluateFlightPlan({ x: hndLocal.x, y: 8534, z: hndLocal.z, yawDeg: 0, speed: 240 }, airport.icao);
+    assert.ok(byIata && byId && byIcao, `failed to evaluate flight plan for ${airport.iata}`);
+    assert.equal(byIata.destCode, airport.iata);
+    assert.equal(byId.destCode, airport.iata);
+    assert.equal(byIcao.destCode, airport.iata);
+    assert.equal(byIata.destRunwayId, airport.defaultApproachRunwayId);
+  }
+  assert.equal(evaluateFlightPlan({ x: 0, y: 5000, z: 0, yawDeg: 0, speed: 200 }, 'NOPE'), null);
+
+  // 1. Haneda -> New Chitose (HND -> CTS): ~820 km almost due NNE (~10 deg), FL280 at 8,534 m
+  const hndToCts = evaluateFlightPlan(
+    { x: hndLocal.x, y: 8534.4, z: hndLocal.z, yawDeg: 350, speed: 250, phase: 'flying' },
+    'CTS',
+    'cts-01R',
+  );
+  assert.equal(hndToCts.destCode, 'CTS');
+  assert.equal(hndToCts.destRunwayId, 'cts-01R');
+  assert.ok(hndToCts.distanceKm > 800 && hndToCts.distanceKm < 840, `HND->CTS dist=${hndToCts.distanceKm.toFixed(1)} km`);
+  assert.ok(hndToCts.bearingDeg > 8 && hndToCts.bearingDeg < 16, `HND->CTS bearing=${hndToCts.bearingDeg.toFixed(1)} deg`);
+  assert.ok(hndToCts.relativeBearingDeg > 18 && hndToCts.relativeBearingDeg < 26, `relBearing=${hndToCts.relativeBearingDeg.toFixed(1)}`);
+  assert.ok(Math.abs(hndToCts.etaSec - (hndToCts.distanceKm * 1000) / 250) < 1e-3);
+  assert.equal(hndToCts.flightLevel, 280, '8,534.4 m should report FL280');
+  // 3° descent from 8,534.4 m to CTS 25 m elevation => 8509.4 / tan(3°) ≈ 162.37 km
+  assert.ok(Math.abs(hndToCts.todDistanceKm - 162.37) < 0.5, `todDistanceKm=${hndToCts.todDistanceKm.toFixed(2)}`);
+  assert.equal(hndToCts.todActive, false, '820 km out must not trigger TOD yet');
+
+  // 2. Haneda -> Itami (HND -> ITM): ~400 km WSW (~257 deg); test TOD alert threshold (within 15 km of TOD!)
+  const itm = AIRPORTS_CATALOG.find((a) => a.id === 'itami');
+  const itmLocal = toLocal(itm.lat, itm.lon);
+  const hndToItm = evaluateFlightPlan(
+    { x: hndLocal.x, y: 1200, z: hndLocal.z, yawDeg: 270, speed: 200, phase: 'flying' },
+    'ITM',
+  );
+  assert.ok(hndToItm.distanceKm > 385 && hndToItm.distanceKm < 415, `HND->ITM dist=${hndToItm.distanceKm.toFixed(1)} km`);
+  assert.ok(hndToItm.bearingDeg > 252 && hndToItm.bearingDeg < 262, `HND->ITM bearing=${hndToItm.bearingDeg.toFixed(1)}`);
+  assert.ok(hndToItm.relativeBearingDeg < -8 && hndToItm.relativeBearingDeg > -18, `relBearing=${hndToItm.relativeBearingDeg.toFixed(1)}`);
+  assert.equal(hndToItm.flightLevel, null, 'altitude < 1500 m must report flightLevel=null');
+
+  // Position aircraft 100 km east of Itami at 4,800 m (~91.3 km TOD -> distance 100 <= 91.3 + 15 => todActive = true!)
+  const { sx: itmSx } = metricScaleAtLat(itm.lat);
+  const nearTod = evaluateFlightPlan(
+    { x: itmLocal.x + 100_000 / itmSx, y: 4800, z: itmLocal.z, yawDeg: 270, speed: 220, phase: 'flying' },
+    'ITM',
+  );
+  assert.ok(nearTod.todDistanceKm > 89 && nearTod.todDistanceKm < 94, `todDistanceKm=${nearTod.todDistanceKm.toFixed(1)}`);
+  assert.equal(nearTod.todActive, true, 'within 15 km of TOD must set todActive=true');
+  assert.ok(nearTod.flightLevel >= 157 && nearTod.flightLevel <= 158, `4800 m FL=${nearTod.flightLevel}`);
+
+  // 120 km east of Itami at 4,800 m (28 km before TOD -> todActive = false)
+  const beforeTod = evaluateFlightPlan(
+    { x: itmLocal.x + 120_000 / itmSx, y: 4800, z: itmLocal.z, yawDeg: 270, speed: 220, phase: 'flying' },
+    'ITM',
+  );
+  assert.equal(beforeTod.todActive, false, '> 15 km before TOD must keep todActive=false');
+});
+
+test('787 touchdown tire smoke puffs stay latitude-anchored at Sapporo (43N) without floating-origin drift', async () => {
+  const bundled = await build({
+    stdin: {
+      contents: `
+        export { buildPlayerAirlinerRig } from './src/scripts/hero/airliner-model.ts';
+        export { createEnv } from './src/scripts/hero/env.ts';
+      `,
+      resolveDir: process.cwd(),
+      loader: 'ts',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'node',
+    write: false,
+  });
+  const mod = { exports: {} };
+  new Function('exports', 'require', 'module', bundled.outputFiles[0].text)(mod.exports, createRequire(import.meta.url), mod);
+  const env = mod.exports.createEnv();
+  const rig = mod.exports.buildPlayerAirlinerRig(env);
+  rig.setVisible(true);
+
+  const cts = AIRPORTS_CATALOG.find((a) => a.id === 'newChitose');
+  const ctsLocal = toLocal(cts.lat, cts.lon);
+  const { sx, sy } = metricScaleAtLat(cts.lat);
+  assert.ok(Math.abs(sx - 1) > 0.08, `expected non-unit sx at Sapporo 43N, got ${sx}`);
+
+  const state = createAirlinerCruiseState({ x: ctsLocal.x, y: 30, z: ctsLocal.z }, 90, 0, () => 25);
+  state.x = ctsLocal.x;
+  state.y = 30;
+  state.z = ctsLocal.z;
+  state.vx = 0;
+  state.vy = 0;
+  state.vz = 0;
+  state.justTouchedDown = true;
+
+  // Frame 1: spawn tire smoke puffs at Sapporo
+  rig.update(state, 1 / 60, false, sx, sy);
+  const smokePts = rig.group.getObjectByName('player-airliner-smoke');
+  assert.ok(smokePts && smokePts.visible, 'expected tire smoke visible on touchdown');
+  const sPos = smokePts.geometry.getAttribute('position');
+  const ox = ctsLocal.x;
+  // Render-space X = (state.x - ox) * sx + vertexX (smoke vertices are anchor-relative around 0,0,0 for float32 precision)
+  const groupPosX0 = (state.x - ox) * sx;
+  const renderSmokeX0 = groupPosX0 + sPos.getX(0);
+  assert.ok(Math.abs(sPos.getX(0)) < 50 && Math.abs(sPos.getZ(0)) < 50, 'smoke vertex coordinates stay anchor-relative near 0 for float32 precision');
+
+  // Frame 2: aircraft rolls 100 m east in true metres (delta local X = 100 / sx); smoke puff itself has tiny sideways vel
+  state.justTouchedDown = false;
+  state.x += 100 / sx;
+  rig.update(state, 1 / 60, false, sx, sy);
+  const groupPosX1 = (state.x - ox) * sx;
+  const renderSmokeX1 = groupPosX1 + sPos.getX(0);
+
+  // Without the latitude fix, renderSmokeX would drift by 100 * (1 - 1/sx) ≈ 12 m on a single frame!
+  const driftX = Math.abs(renderSmokeX1 - renderSmokeX0);
+  assert.ok(driftX < 0.25, `expected smoke puff anchored to Sapporo runway (<0.25 m drift), got ${driftX.toFixed(3)} m`);
+  rig.dispose();
 });

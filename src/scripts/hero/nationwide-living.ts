@@ -1,0 +1,2067 @@
+/**
+ * "Living Japan" — Ultra-light Nationwide Ambient Life Controller (4 Draw Calls Total!).
+ *
+ * Mounted inside `nationwideMetricGroup` so every subsystem automatically shares floating
+ * origin `(origin.ox, origin.oz)` and latitude metric scaling `(sx, 1, sy)` with zero precision
+ * loss from Okinawa (26°N) to Hokkaido (45°N), and stays completely dormant (0 draw calls,
+ * 0 CPU work) inside Kansai.
+ *
+ * Four batched/instanced draw calls:
+ *  1. Flowing expressway & arterial headlights/taillights along loaded MVT road polylines
+ *     within 3 km of the camera (+ guaranteed iconic deck paths like Rainbow Bridge & Shibuya).
+ *  2. Iconic Shinkansen corridors — N700S (Tokaido/Sanyo/Kyushu) & E5 Hayabusa (Tohoku),
+ *     mounted only within 35 km of a corridor.
+ *  3. Harbor ferries & bay ships with V-shaped bow wakes and red/green/white night navigation
+ *     lights in Tokyo Bay, Yokohama Port, Miyajima Channel, Hakata Bay, and Hakodate Harbor
+ *     (mounted only within 35 km).
+ *  4. Lightweight instanced nationwide 3D park & foothill trees (Imperial Palace, Yoyogi,
+ *     Shinjuku Gyoen, Ueno, Odori Park, Nagoya Castle Park, Arakurayama/Mt. Fuji foothills,
+ *     Miyajima Misen, Shuri Castle hills) with latitude-appropriate canopies (Hokkaido
+ *     conifers, Honshu cedars/broadleaf + spring sakura, Okinawa palms), dynamic DEM
+ *     re-seating, and seasonal `uSpring / uAutumn / uSnow` response.
+ */
+
+import * as THREE from 'three';
+import { ENV_GLSL, SHADOW_GLSL, type Env } from './env.ts';
+import { M_PER_DEG_LAT, ORIGIN, toLocal } from './geo.ts';
+import { SHADOW_LAYER } from './shadow.ts';
+import { NATIONWIDE_LANDMARK_SPECS } from './nationwide-landmarks.ts';
+import { deterministicHash01 } from './nationwide-city-math.ts';
+import type { LoadedRoadPathTile, RenderOriginLike } from './nationwide-city.ts';
+
+export type SceneEnv = Env;
+
+export type ShinkansenLivery = 'n700s' | 'e5';
+export type ParkBiome = 'broadleaf' | 'hokkaido-conifer' | 'honshu-cedar' | 'okinawa-palm';
+
+export interface ShinkansenCorridorSpec {
+  readonly id: string;
+  readonly name: string;
+  readonly livery: ShinkansenLivery;
+  readonly speedMps: number;
+  readonly carsPerTrain: number;
+  readonly waypoints: readonly (readonly [number, number])[];
+}
+
+export interface HarborLaneSpec {
+  readonly id: string;
+  readonly harbor: string;
+  readonly speedMps: number;
+  readonly shipScale: number;
+  readonly hullType: number; // 0 = white/navy ferry, 1 = red/white ferry, 2 = bay freighter/cruise
+  readonly waypoints: readonly (readonly [number, number])[];
+}
+
+export interface NationwideParkSpec {
+  readonly id: string;
+  readonly name: string;
+  readonly lat: number;
+  readonly lon: number;
+  readonly radiusM: number;
+  readonly biome: ParkBiome;
+  readonly treeCount: number;
+  /** Fraction of trees blooming pink in spring (0..1). */
+  readonly cherryShare: number;
+  /** Extra autumn crimson/maple intensity (0..1). */
+  readonly mapleBoost: number;
+}
+
+export interface GuaranteedRoadSpec {
+  readonly id: string;
+  readonly widthM: number;
+  readonly speedMps: number;
+  /** `[lat, lon, optionalFixedDeckY]` — fixedDeckY overrides groundAt (e.g. Rainbow Bridge over bay). */
+  readonly waypoints: readonly (readonly [number, number, number?])[];
+}
+
+export interface NationwideLivingStats {
+  trafficLights: number;
+  shinkansenCars: number;
+  ships: number;
+  trees: number;
+  activeDrawCalls: number;
+}
+
+export interface NationwideLivingController {
+  readonly group: THREE.Group;
+  update(
+    dt: number,
+    camWorldX: number,
+    camWorldZ: number,
+    tier: number,
+    inKansai: boolean,
+    origin?: RenderOriginLike,
+  ): void;
+  prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void;
+  getStats(): NationwideLivingStats;
+  dispose(): void;
+}
+
+/* ---------- Surveyed Real-World Nationwide Corridors, Harbors, Roads & Parks ---------- */
+
+export const SHINKANSEN_CORRIDORS: readonly ShinkansenCorridorSpec[] = Object.freeze([
+  {
+    id: 'tokaido-tokyo-yokohama',
+    name: 'Tokaido Shinkansen (Tokyo–Shinagawa–Yokohama)',
+    livery: 'n700s',
+    speedMps: 62,
+    carsPerTrain: 8,
+    waypoints: [
+      [35.6812, 139.7671],
+      [35.6750, 139.7634],
+      [35.6555, 139.7570],
+      [35.6285, 139.7387],
+      [35.6015, 139.7218],
+      [35.5762, 139.6602],
+      [35.5074, 139.6176],
+      [35.4250, 139.5200],
+    ],
+  },
+  {
+    id: 'tokaido-fuji',
+    name: 'Tokaido Shinkansen (Mt. Fuji / Shin-Fuji Foothills)',
+    livery: 'n700s',
+    speedMps: 74,
+    carsPerTrain: 8,
+    waypoints: [
+      [35.1264, 138.9107],
+      [35.1465, 138.7650],
+      [35.1422, 138.6632],
+      [35.1340, 138.6180],
+      [35.0650, 138.5150],
+      [34.9717, 138.3891],
+    ],
+  },
+  {
+    id: 'tokaido-nagoya',
+    name: 'Tokaido Shinkansen (Nagoya)',
+    livery: 'n700s',
+    speedMps: 68,
+    carsPerTrain: 8,
+    waypoints: [
+      [34.9690, 137.0608],
+      [35.0680, 136.9420],
+      [35.1060, 136.9210],
+      [35.1430, 136.9005],
+      [35.1709, 136.8815],
+      [35.2140, 136.8420],
+      [35.3157, 136.6855],
+    ],
+  },
+  {
+    id: 'sanyo-hiroshima',
+    name: 'Sanyo Shinkansen (Hiroshima)',
+    livery: 'n700s',
+    speedMps: 70,
+    carsPerTrain: 8,
+    waypoints: [
+      [34.4050, 132.6150],
+      [34.3970, 132.5150],
+      [34.3977, 132.4754],
+      [34.4090, 132.4480],
+      [34.3950, 132.3520],
+    ],
+  },
+  {
+    id: 'sanyo-kyushu-hakata',
+    name: 'Sanyo/Kyushu Shinkansen (Hakata)',
+    livery: 'n700s',
+    speedMps: 68,
+    carsPerTrain: 8,
+    waypoints: [
+      [33.8867, 130.8825],
+      [33.7600, 130.5600],
+      [33.5897, 130.4207],
+      [33.5190, 130.4360],
+      [33.3702, 130.4910],
+    ],
+  },
+  {
+    id: 'tohoku-tokyo-omiya',
+    name: 'Tohoku Shinkansen (Tokyo–Ueno–Omiya)',
+    livery: 'e5',
+    speedMps: 62,
+    carsPerTrain: 8,
+    waypoints: [
+      [35.6812, 139.7671],
+      [35.7138, 139.7773],
+      [35.7380, 139.7608],
+      [35.7780, 139.7209],
+      [35.8150, 139.6700],
+      [35.8458, 139.6465],
+      [35.9062, 139.6240],
+    ],
+  },
+  {
+    id: 'tohoku-sendai',
+    name: 'Tohoku Shinkansen (Sendai)',
+    livery: 'e5',
+    speedMps: 74,
+    carsPerTrain: 8,
+    waypoints: [
+      [38.0750, 140.7200],
+      [38.1720, 140.8800],
+      [38.2270, 140.8855],
+      [38.2601, 140.8824],
+      [38.3380, 140.9150],
+      [38.4450, 140.9450],
+    ],
+  },
+]);
+
+export const HARBOR_LANES: readonly HarborLaneSpec[] = Object.freeze([
+  // Tokyo Bay: Hinode/Takeshiba <-> Rainbow Bridge <-> Odaiba waterbus & outer bay freighter lane
+  {
+    id: 'tokyo-bay-waterbus',
+    harbor: 'Tokyo Bay',
+    speedMps: 7.5,
+    shipScale: 1.0,
+    hullType: 0,
+    waypoints: [
+      [35.6540, 139.7650],
+      [35.6435, 139.7638],
+      [35.6365, 139.7632],
+      [35.6318, 139.7715],
+      [35.6275, 139.7765],
+    ],
+  },
+  {
+    id: 'tokyo-bay-freight',
+    harbor: 'Tokyo Bay',
+    speedMps: 6.2,
+    shipScale: 1.65,
+    hullType: 2,
+    waypoints: [
+      [35.6220, 139.7660],
+      [35.5980, 139.7890],
+      [35.5620, 139.8110],
+      [35.5200, 139.8210],
+    ],
+  },
+  // Yokohama Port: Minato Mirai / Osanbashi / Bay Bridge
+  {
+    id: 'yokohama-seabass',
+    harbor: 'Yokohama Port',
+    speedMps: 7.0,
+    shipScale: 0.95,
+    hullType: 0,
+    waypoints: [
+      [35.4582, 139.6395],
+      [35.4535, 139.6448],
+      [35.4510, 139.6512],
+      [35.4568, 139.6585],
+    ],
+  },
+  {
+    id: 'yokohama-bay-cruise',
+    harbor: 'Yokohama Port',
+    speedMps: 6.5,
+    shipScale: 1.45,
+    hullType: 1,
+    waypoints: [
+      [35.4515, 139.6485],
+      [35.4548, 139.6660],
+      [35.4560, 139.6890],
+      [35.4420, 139.7080],
+    ],
+  },
+  // Miyajima Ferry Channel: Miyajimaguchi <-> Miyajima (respecting Itsukushima Torii)
+  {
+    id: 'miyajima-ferry-outbound',
+    harbor: 'Miyajima Ferry Channel',
+    speedMps: 6.8,
+    shipScale: 1.05,
+    hullType: 1,
+    waypoints: [
+      [34.3118, 132.3036],
+      [34.3072, 132.3110],
+      [34.3030, 132.3182],
+      [34.3005, 132.3230],
+    ],
+  },
+  {
+    id: 'miyajima-ferry-inbound',
+    harbor: 'Miyajima Ferry Channel',
+    speedMps: 6.6,
+    shipScale: 1.0,
+    hullType: 0,
+    waypoints: [
+      [34.3012, 132.3244],
+      [34.3055, 132.3164],
+      [34.3108, 132.3052],
+    ],
+  },
+  // Hakata Bay: Bayside Place <-> Momochi / Nokonoshima
+  {
+    id: 'hakata-bay-nokonoshima',
+    harbor: 'Hakata Bay',
+    speedMps: 7.4,
+    shipScale: 1.1,
+    hullType: 0,
+    waypoints: [
+      [33.6050, 130.3990],
+      [33.6118, 130.3660],
+      [33.6160, 130.3260],
+    ],
+  },
+  {
+    id: 'hakata-bay-momochi',
+    harbor: 'Hakata Bay',
+    speedMps: 6.8,
+    shipScale: 0.95,
+    hullType: 1,
+    waypoints: [
+      [33.5978, 130.3515],
+      [33.6055, 130.3760],
+      [33.6068, 130.3988],
+    ],
+  },
+  // Hakodate Harbor: Hakodate Bay <-> Tsugaru Strait
+  {
+    id: 'hakodate-harbor-strait',
+    harbor: 'Hakodate Harbor',
+    speedMps: 7.2,
+    shipScale: 1.35,
+    hullType: 1,
+    waypoints: [
+      [41.7710, 140.7180],
+      [41.7780, 140.7030],
+      [41.7850, 140.6800],
+      [41.7650, 140.6650],
+    ],
+  },
+  {
+    id: 'hakodate-bay-cruise',
+    harbor: 'Hakodate Harbor',
+    speedMps: 6.0,
+    shipScale: 0.95,
+    hullType: 0,
+    waypoints: [
+      [41.7662, 140.7130],
+      [41.7750, 140.7148],
+      [41.7855, 140.7090],
+    ],
+  },
+]);
+
+export const GUARANTEED_TRAFFIC_ROADS: readonly GuaranteedRoadSpec[] = Object.freeze([
+  // Rainbow Bridge upper Shuto Expressway No. 11 Daiba deck (arching across Tokyo Bay)
+  {
+    id: 'rainbow-bridge-deck',
+    widthM: 18,
+    speedMps: 18,
+    waypoints: [
+      [35.6392, 139.7564, 34],
+      [35.6378, 139.7598, 48],
+      [35.6366, 139.7631, 54],
+      [35.6350, 139.7664, 48],
+      [35.6331, 139.7697, 34],
+    ],
+  },
+  // Shibuya Scramble / Shuto Expressway No. 3 Shibuya Line & Aoyama-dori
+  {
+    id: 'shibuya-aoyama-dori',
+    widthM: 20,
+    speedMps: 14,
+    waypoints: [
+      [35.6558, 139.6948],
+      [35.6580, 139.7016],
+      [35.6612, 139.7092],
+    ],
+  },
+  {
+    id: 'shibuya-meiji-dori',
+    widthM: 16,
+    speedMps: 12,
+    waypoints: [
+      [35.6534, 139.7026],
+      [35.6580, 139.7016],
+      [35.6642, 139.7004],
+    ],
+  },
+  // Tokyo Station / Ginza / Shuto Inner Circular C1
+  {
+    id: 'tokyo-c1-ginza',
+    widthM: 20,
+    speedMps: 16,
+    waypoints: [
+      [35.6725, 139.7575],
+      [35.6765, 139.7662],
+      [35.6838, 139.7720],
+    ],
+  },
+  // Shinjuku Koshu-kaido / Shuto No. 4
+  {
+    id: 'shinjuku-koshu-kaido',
+    widthM: 20,
+    speedMps: 14,
+    waypoints: [
+      [35.6886, 139.6838],
+      [35.6894, 139.6952],
+      [35.6902, 139.7052],
+    ],
+  },
+  // Yokohama Minato Mirai Ring
+  {
+    id: 'yokohama-minatomirai',
+    widthM: 18,
+    speedMps: 13,
+    waypoints: [
+      [35.4508, 139.6312],
+      [35.4564, 139.6352],
+      [35.4622, 139.6274],
+    ],
+  },
+  // Nagoya Sakura-dori (Meieki - Sakae)
+  {
+    id: 'nagoya-sakura-dori',
+    widthM: 22,
+    speedMps: 14,
+    waypoints: [
+      [35.1709, 136.8805],
+      [35.1715, 136.8940],
+      [35.1704, 136.9085],
+    ],
+  },
+  // Sapporo Ekimae-dori & Odori
+  {
+    id: 'sapporo-ekimae-dori',
+    widthM: 20,
+    speedMps: 13,
+    waypoints: [
+      [43.0686, 141.3510],
+      [43.0604, 141.3534],
+      [43.0535, 141.3548],
+    ],
+  },
+  // Fukuoka Watanabe-dori / Urban Expressway
+  {
+    id: 'fukuoka-urban-exp',
+    widthM: 18,
+    speedMps: 15,
+    waypoints: [
+      [33.5955, 130.3515],
+      [33.5916, 130.3985],
+      [33.5900, 130.4210],
+    ],
+  },
+]);
+
+export const NATIONWIDE_PARK_ZONES: readonly NationwideParkSpec[] = Object.freeze([
+  { id: 'tokyo-imperial-palace', name: 'Imperial Palace', lat: 35.6852, lon: 139.7528, radiusM: 600, biome: 'broadleaf', treeCount: 340, cherryShare: 0.22, mapleBoost: 0.30 },
+  { id: 'tokyo-yoyogi-meiji', name: 'Yoyogi & Meiji Jingu', lat: 35.6745, lon: 139.6968, radiusM: 540, biome: 'honshu-cedar', treeCount: 340, cherryShare: 0.16, mapleBoost: 0.22 },
+  { id: 'tokyo-shinjuku-gyoen', name: 'Shinjuku Gyoen', lat: 35.6852, lon: 139.7100, radiusM: 350, biome: 'broadleaf', treeCount: 220, cherryShare: 0.45, mapleBoost: 0.38 },
+  { id: 'tokyo-ueno-park', name: 'Ueno Park', lat: 35.7148, lon: 139.7730, radiusM: 340, biome: 'broadleaf', treeCount: 210, cherryShare: 0.48, mapleBoost: 0.28 },
+  { id: 'tokyo-shiba-park', name: 'Shiba Park', lat: 35.6566, lon: 139.7488, radiusM: 220, biome: 'broadleaf', treeCount: 110, cherryShare: 0.26, mapleBoost: 0.25 },
+  { id: 'yokohama-yamashita', name: 'Yamashita & Harbor View', lat: 35.4425, lon: 139.6515, radiusM: 280, biome: 'broadleaf', treeCount: 140, cherryShare: 0.22, mapleBoost: 0.20 },
+  { id: 'sapporo-odori-park', name: 'Odori Park', lat: 43.0598, lon: 141.3475, radiusM: 460, biome: 'hokkaido-conifer', treeCount: 240, cherryShare: 0.12, mapleBoost: 0.24 },
+  { id: 'sapporo-maruyama', name: 'Maruyama Foothills', lat: 43.0545, lon: 141.3160, radiusM: 520, biome: 'hokkaido-conifer', treeCount: 280, cherryShare: 0.08, mapleBoost: 0.22 },
+  { id: 'sendai-aoba-hirose', name: 'Aoba Castle & Hirose Gorge', lat: 38.2525, lon: 140.8555, radiusM: 520, biome: 'honshu-cedar', treeCount: 260, cherryShare: 0.20, mapleBoost: 0.45 },
+  { id: 'nagoya-castle-park', name: 'Nagoya Castle & Meijo Park', lat: 35.1885, lon: 136.9005, radiusM: 430, biome: 'broadleaf', treeCount: 240, cherryShare: 0.36, mapleBoost: 0.28 },
+  { id: 'fuji-arakurayama', name: 'Arakurayama & Mt. Fuji Foothills', lat: 35.5010, lon: 138.8010, radiusM: 680, biome: 'honshu-cedar', treeCount: 320, cherryShare: 0.34, mapleBoost: 0.42 },
+  { id: 'fuji-kawaguchiko-foothills', name: 'Kawaguchiko Foothills', lat: 35.4750, lon: 138.7650, radiusM: 760, biome: 'honshu-cedar', treeCount: 320, cherryShare: 0.22, mapleBoost: 0.48 },
+  { id: 'miyajima-misen', name: 'Miyajima Mt. Misen & Momijidani', lat: 34.2940, lon: 132.3235, radiusM: 580, biome: 'broadleaf', treeCount: 290, cherryShare: 0.15, mapleBoost: 0.85 },
+  { id: 'fukuoka-ohori-maizuru', name: 'Ohori & Maizuru Park', lat: 33.5860, lon: 130.3790, radiusM: 360, biome: 'broadleaf', treeCount: 210, cherryShare: 0.38, mapleBoost: 0.26 },
+  { id: 'okinawa-shuri-hills', name: 'Shuri Castle Hills & Sueyoshi', lat: 26.2215, lon: 127.7165, radiusM: 440, biome: 'okinawa-palm', treeCount: 260, cherryShare: 0.0, mapleBoost: 0.0 },
+]);
+
+/* ---------- Constants & Precomputed Polyline Structures ---------- */
+
+const TRAFFIC_RADIUS_M = 3_000;
+const CORRIDOR_ACTIVE_RADIUS_M = 35_000;
+const HARBOR_ACTIVE_RADIUS_M = 35_000;
+const PARK_ACTIVE_RADIUS_M = 12_000;
+const ANCHOR_REBASE_M = 4_000;
+
+const MAX_TRAFFIC_SEGMENTS = 512;
+const MAX_TRAFFIC_VEHICLES = 540;
+const MAX_TRAFFIC_LIGHTS = MAX_TRAFFIC_VEHICLES * 2;
+const MAX_SHINKANSEN_CARS = 192;
+const MAX_SHIPS = 40;
+const MAX_TREES = 2_400;
+const TREE_RESEAT_PER_FRAME = 48;
+const GROUND_RESEAT_EPS_M = 0.65;
+
+const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+
+interface CompiledCorridor {
+  readonly spec: ShinkansenCorridorSpec;
+  readonly centerWx: number;
+  readonly centerWz: number;
+  readonly boundR: number;
+  readonly ptsX: Float64Array;
+  readonly ptsZ: Float64Array;
+  readonly cumLen: Float64Array;
+  readonly totalLen: number;
+  readonly liveryId: number;
+}
+
+interface CompiledHarborLane {
+  readonly spec: HarborLaneSpec;
+  readonly centerWx: number;
+  readonly centerWz: number;
+  readonly boundR: number;
+  readonly ptsX: Float64Array;
+  readonly ptsZ: Float64Array;
+  readonly cumLen: Float64Array;
+  readonly totalLen: number;
+}
+
+interface CompiledGuaranteedRoad {
+  readonly spec: GuaranteedRoadSpec;
+  readonly centerWx: number;
+  readonly centerWz: number;
+  readonly boundR: number;
+  readonly ptsX: Float64Array;
+  readonly ptsZ: Float64Array;
+  readonly fixedY: Float32Array; // NaN when groundAt should be sampled
+}
+
+interface CompiledPark {
+  readonly spec: NationwideParkSpec;
+  readonly wx: number;
+  readonly wz: number;
+  readonly biomeId: number;
+  /** Pre-generated deterministic tree offsets & styling in flat typed arrays (zero alloc on activate). */
+  readonly treeWx: Float64Array;
+  readonly treeWz: Float64Array;
+  readonly treeRadius: Float32Array;
+  readonly treeHeight: Float32Array;
+  readonly treeBiome: Float32Array;
+  readonly treeTintR: Float32Array;
+  readonly treeTintG: Float32Array;
+  readonly treeTintB: Float32Array;
+  readonly treeSeason: Float32Array;
+  readonly count: number;
+}
+
+function biomeToId(b: ParkBiome): number {
+  switch (b) {
+    case 'broadleaf': return 0;
+    case 'hokkaido-conifer': return 1;
+    case 'honshu-cedar': return 2;
+    case 'okinawa-palm': return 3;
+  }
+}
+
+function compilePolylineData(waypoints: readonly (readonly [number, number, ...unknown[]])[]): {
+  centerWx: number;
+  centerWz: number;
+  boundR: number;
+  ptsX: Float64Array;
+  ptsZ: Float64Array;
+  cumLen: Float64Array;
+  totalLen: number;
+} {
+  const n = waypoints.length;
+  const ptsX = new Float64Array(n);
+  const ptsZ = new Float64Array(n);
+  const cumLen = new Float64Array(n);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+
+  for (let i = 0; i < n; i++) {
+    const lp = toLocal(waypoints[i][0], waypoints[i][1]);
+    ptsX[i] = lp.x;
+    ptsZ[i] = lp.z;
+    if (lp.x < minX) minX = lp.x;
+    if (lp.x > maxX) maxX = lp.x;
+    if (lp.z < minZ) minZ = lp.z;
+    if (lp.z > maxZ) maxZ = lp.z;
+    if (i > 0) {
+      cumLen[i] = cumLen[i - 1] + Math.hypot(ptsX[i] - ptsX[i - 1], ptsZ[i] - ptsZ[i - 1]);
+    }
+  }
+  const centerWx = (minX + maxX) * 0.5;
+  const centerWz = (minZ + maxZ) * 0.5;
+  const boundR = Math.hypot((maxX - minX) * 0.5, (maxZ - minZ) * 0.5);
+  return { centerWx, centerWz, boundR, ptsX, ptsZ, cumLen, totalLen: cumLen[n - 1] || 1 };
+}
+
+// Precompute static landmark exclusion circles (primary + optional span exclusionPoints) once
+const LANDMARK_EXCLUSIONS: readonly { wx: number; wz: number; rSq: number }[] = (() => {
+  const out: { wx: number; wz: number; rSq: number }[] = [];
+  for (let i = 0; i < NATIONWIDE_LANDMARK_SPECS.length; i++) {
+    const s = NATIONWIDE_LANDMARK_SPECS[i];
+    const r = s.exclusionRadiusM + 10;
+    out.push({ wx: s.wx, wz: s.wz, rSq: r * r });
+    const pts = (s as { exclusionPoints?: readonly { lat: number; lon: number; radiusM: number }[] }).exclusionPoints;
+    if (Array.isArray(pts)) {
+      for (let j = 0; j < pts.length; j++) {
+        const pt = pts[j];
+        const lp = toLocal(pt.lat, pt.lon);
+        const pr = pt.radiusM + 8;
+        out.push({ wx: lp.x, wz: lp.z, rSq: pr * pr });
+      }
+    }
+  }
+  return out;
+})();
+
+function isInsideLandmarkExclusion(wx: number, wz: number): boolean {
+  for (let i = 0; i < LANDMARK_EXCLUSIONS.length; i++) {
+    const e = LANDMARK_EXCLUSIONS[i];
+    const dx = wx - e.wx;
+    const dz = wz - e.wz;
+    if (dx * dx + dz * dz <= e.rSq) return true;
+  }
+  return false;
+}
+
+const COMPILED_CORRIDORS: readonly CompiledCorridor[] = SHINKANSEN_CORRIDORS.map((spec) => {
+  const poly = compilePolylineData(spec.waypoints);
+  return {
+    spec,
+    ...poly,
+    liveryId: spec.livery === 'e5' ? 1 : 0,
+  };
+});
+
+const COMPILED_HARBOR_LANES: readonly CompiledHarborLane[] = HARBOR_LANES.map((spec) => {
+  const poly = compilePolylineData(spec.waypoints);
+  return { spec, ...poly };
+});
+
+const COMPILED_GUARANTEED_ROADS: readonly CompiledGuaranteedRoad[] = GUARANTEED_TRAFFIC_ROADS.map((spec) => {
+  const poly = compilePolylineData(spec.waypoints);
+  const fixedY = new Float32Array(spec.waypoints.length);
+  for (let i = 0; i < spec.waypoints.length; i++) {
+    const fy = spec.waypoints[i][2];
+    fixedY[i] = typeof fy === 'number' && Number.isFinite(fy) ? fy : NaN;
+  }
+  return {
+    spec,
+    centerWx: poly.centerWx,
+    centerWz: poly.centerWz,
+    boundR: poly.boundR,
+    ptsX: poly.ptsX,
+    ptsZ: poly.ptsZ,
+    fixedY,
+  };
+});
+
+const COMPILED_PARKS: readonly CompiledPark[] = NATIONWIDE_PARK_ZONES.map((spec, parkIdx) => {
+  const lp = toLocal(spec.lat, spec.lon);
+  const biomeId = biomeToId(spec.biome);
+  const maxN = spec.treeCount;
+  const wxArr = new Float64Array(maxN);
+  const wzArr = new Float64Array(maxN);
+  const radArr = new Float32Array(maxN);
+  const hArr = new Float32Array(maxN);
+  const bioArr = new Float32Array(maxN);
+  const rArr = new Float32Array(maxN);
+  const gArr = new Float32Array(maxN);
+  const bArr = new Float32Array(maxN);
+  const sArr = new Float32Array(maxN);
+
+  let count = 0;
+  for (let i = 0; i < maxN * 2 && count < maxN; i++) {
+    const u1 = deterministicHash01(parkIdx * 1009 + i, 17, 3);
+    const u2 = deterministicHash01(parkIdx * 1009 + i, 53, 7);
+    const u3 = deterministicHash01(parkIdx * 1009 + i, 97, 13);
+    const u4 = deterministicHash01(parkIdx * 1009 + i, 131, 29);
+
+    // Uniform disk with slightly organic clustered edge
+    const angle = u1 * Math.PI * 2;
+    const radFrac = Math.sqrt(u2) * (0.86 + 0.14 * Math.sin(angle * 3.0 + parkIdx));
+    const dist = radFrac * spec.radiusM;
+    const twx = lp.x + Math.cos(angle) * dist;
+    const twz = lp.z + Math.sin(angle) * dist;
+    if (isInsideLandmarkExclusion(twx, twz)) continue;
+
+    // Select species variant within park
+    let bId = biomeId;
+    if (biomeId === 0 && u4 < 0.24) bId = 2; // Mix evergreen pines/cedars in Honshu parks
+    if (biomeId === 2 && u4 < 0.30) bId = 0; // Mix broadleaf/cherry in cedar parks
+    if (biomeId === 1 && u4 < 0.16) bId = 0; // Occasional birch/broadleaf in Sapporo parks
+
+    let radius: number;
+    let height: number;
+    let cr: number;
+    let cg: number;
+    let cb: number;
+    let seasonVal = 0;
+
+    if (bId === 1) {
+      // Hokkaido spruce/fir conifer
+      radius = 3.2 + u3 * 2.4;
+      height = 11.5 + u4 * 8.5;
+      cr = 0.045 + u3 * 0.025;
+      cg = 0.115 + u4 * 0.045;
+      cb = 0.065 + u3 * 0.025;
+      seasonVal = 0;
+    } else if (bId === 2) {
+      // Honshu cedar / pine
+      radius = 3.5 + u3 * 2.6;
+      height = 11.0 + u4 * 8.0;
+      cr = 0.058 + u3 * 0.028;
+      cg = 0.125 + u4 * 0.048;
+      cb = 0.055 + u3 * 0.020;
+      seasonVal = 0;
+    } else if (bId === 3) {
+      // Okinawa subtropical palm & banyan
+      radius = 3.4 + u3 * 2.5;
+      height = 9.0 + u4 * 6.5;
+      cr = 0.075 + u3 * 0.035;
+      cg = 0.195 + u4 * 0.065;
+      cb = 0.062 + u3 * 0.025;
+      seasonVal = 0;
+    } else {
+      // Honshu deciduous broadleaf / sakura / maple
+      radius = 4.2 + u3 * 3.2;
+      height = 8.5 + u4 * 6.5;
+      cr = 0.082 + u3 * 0.042;
+      cg = 0.168 + u4 * 0.058;
+      cb = 0.056 + u3 * 0.024;
+      if (u3 < spec.cherryShare) {
+        seasonVal = 0.65 + 0.35 * u4; // Spring cherry blossom
+      } else if (spec.mapleBoost > 0 && u4 < spec.mapleBoost) {
+        seasonVal = -(0.55 + 0.45 * u3); // Autumn crimson maple
+      }
+    }
+
+    wxArr[count] = twx;
+    wzArr[count] = twz;
+    radArr[count] = radius;
+    hArr[count] = height;
+    bioArr[count] = bId;
+    rArr[count] = cr;
+    gArr[count] = cg;
+    bArr[count] = cb;
+    sArr[count] = seasonVal;
+    count++;
+  }
+
+  return {
+    spec,
+    wx: lp.x,
+    wz: lp.z,
+    biomeId,
+    treeWx: wxArr.subarray(0, count),
+    treeWz: wzArr.subarray(0, count),
+    treeRadius: radArr.subarray(0, count),
+    treeHeight: hArr.subarray(0, count),
+    treeBiome: bioArr.subarray(0, count),
+    treeTintR: rArr.subarray(0, count),
+    treeTintG: gArr.subarray(0, count),
+    treeTintB: bArr.subarray(0, count),
+    treeSeason: sArr.subarray(0, count),
+    count,
+  };
+});
+
+/** Sample position + unit tangent along a precompiled polyline without allocating any objects. */
+const _sampleOut = { x: 0, z: 0, dx: 0, dz: 1 };
+function samplePolylineInto(
+  ptsX: Float64Array,
+  ptsZ: Float64Array,
+  cumLen: Float64Array,
+  totalLen: number,
+  dist: number,
+): void {
+  const n = ptsX.length;
+  if (n < 2) {
+    _sampleOut.x = ptsX[0] ?? 0;
+    _sampleOut.z = ptsZ[0] ?? 0;
+    _sampleOut.dx = 0;
+    _sampleOut.dz = 1;
+    return;
+  }
+  const d = clamp(dist, 0, totalLen);
+  let lo = 0;
+  let hi = n - 2;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (cumLen[mid] <= d) lo = mid;
+    else hi = mid - 1;
+  }
+  const segStart = cumLen[lo];
+  const segLen = Math.max(1e-4, cumLen[lo + 1] - segStart);
+  const t = clamp((d - segStart) / segLen, 0, 1);
+  const ax = ptsX[lo];
+  const az = ptsZ[lo];
+  const vx = ptsX[lo + 1] - ax;
+  const vz = ptsZ[lo + 1] - az;
+  const invLen = 1 / Math.max(1e-4, Math.hypot(vx, vz));
+  _sampleOut.x = ax + vx * t;
+  _sampleOut.z = az + vz * t;
+  _sampleOut.dx = vx * invLen;
+  _sampleOut.dz = vz * invLen;
+}
+
+/* ---------- Unit Geometries (1 Draw Call Each) ---------- */
+
+function pushBoxPart(
+  pos: number[],
+  nrm: number[],
+  part: number[],
+  sx: number, sy: number, sz: number,
+  cx: number, cy: number, cz: number,
+  partId: number,
+): void {
+  const box = new THREE.BoxGeometry(sx, sy, sz).toNonIndexed();
+  box.translate(cx, cy, cz);
+  const pAttr = box.getAttribute('position');
+  const nAttr = box.getAttribute('normal');
+  const pArr = pAttr.array as Float32Array;
+  const nArr = nAttr.array as Float32Array;
+  for (let i = 0; i < pArr.length; i++) pos.push(pArr[i]);
+  for (let i = 0; i < nArr.length; i++) nrm.push(nArr[i]);
+  for (let i = 0; i < pAttr.count; i++) part.push(partId);
+  box.dispose();
+}
+
+/** Unit Shinkansen car box: local X = width (3.38 m), Y = height (3.65 m, base at 0), Z = normalized [-0.5..0.5]. */
+function createShinkansenCarUnitGeometry(): THREE.BufferGeometry {
+  const box = new THREE.BoxGeometry(3.38, 3.65, 1.0).toNonIndexed();
+  box.translate(0, 1.825, 0);
+  return box;
+}
+
+/**
+ * Single merged Option-B voxel harbor ferry/vessel geometry with integrated V-shaped bow/stern wake
+ * and port-red / starboard-green / masthead-white navigation lights (all rendered in 1 draw call!).
+ * Local +Z = bow (forward), +Y = up, -X = starboard, +X = port (in Y-up looking along +Z: left is +X, right is -X!).
+ */
+function createShipUnitGeometry(): { positions: Float32Array; normals: Float32Array; parts: Float32Array } {
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const part: number[] = [];
+
+  // Part 0: Lower hull + tapered bow block
+  pushBoxPart(pos, nrm, part, 8.4, 3.0, 26.0, 0, 1.5, -1.0, 0);
+  pushBoxPart(pos, nrm, part, 5.4, 2.8, 7.5, 0, 1.6, 15.2, 0);
+  pushBoxPart(pos, nrm, part, 2.8, 2.4, 3.5, 0, 1.7, 20.2, 0);
+
+  // Part 1: White passenger ferry superstructure & bridge deck
+  pushBoxPart(pos, nrm, part, 7.4, 3.6, 18.5, 0, 4.8, -1.5, 1);
+  pushBoxPart(pos, nrm, part, 6.2, 2.6, 10.5, 0, 7.9, 1.0, 1);
+
+  // Part 2: Funnel & radar mast
+  pushBoxPart(pos, nrm, part, 2.2, 3.4, 3.2, 0, 10.6, -3.2, 2);
+  pushBoxPart(pos, nrm, part, 0.7, 3.2, 0.7, 0, 10.8, 4.2, 2);
+
+  // Part 4: Port (left, +X) red navigation light voxel
+  pushBoxPart(pos, nrm, part, 1.1, 1.1, 1.1, 3.4, 8.6, 5.2, 4);
+  // Part 5: Starboard (right, -X) green navigation light voxel
+  pushBoxPart(pos, nrm, part, 1.1, 1.1, 1.1, -3.4, 8.6, 5.2, 5);
+  // Part 6: Masthead & stern white navigation light voxels
+  pushBoxPart(pos, nrm, part, 1.1, 1.1, 1.1, 0, 12.8, 4.2, 6);
+  pushBoxPart(pos, nrm, part, 1.0, 1.0, 1.0, 0, 4.4, -14.2, 6);
+
+  // Part 3: Flat V-shaped foam bow/stern wake plane right on the water surface (+Y CCW upward)
+  // Two triangles forming a wide trailing wake behind bow (+21) to stern wake (-54)
+  const wy = 0.24;
+  const wakeQuads: readonly [number, number, number, number, number, number, number, number][] = [
+    // Left (+X) V-wake arm
+    [0.0, 21.5, 1.8, 17.5, 17.5, -52.0, 6.5, -52.0],
+    // Right (-X) V-wake arm
+    [-1.8, 17.5, 0.0, 21.5, -6.5, -52.0, -17.5, -52.0],
+    // Center stern prop wash
+    [-3.2, -13.5, 3.2, -13.5, 5.8, -46.0, -5.8, -46.0],
+  ];
+  for (let q = 0; q < wakeQuads.length; q++) {
+    const [x0, z0, x1, z1, x2, z2, x3, z3] = wakeQuads[q];
+    // Ensure strictly +Y upward CCW winding in right-handed Y-up
+    const pushTri = (ax: number, az: number, bx: number, bz: number, cx: number, cz: number) => {
+      const crossY = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+      if (crossY > 0) {
+        pos.push(ax, wy, az, bx, wy, bz, cx, wy, cz);
+      } else {
+        pos.push(ax, wy, az, cx, wy, cz, bx, wy, bz);
+      }
+      nrm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+      part.push(3, 3, 3);
+    };
+    pushTri(x0, z0, x1, z1, x2, z2);
+    pushTri(x0, z0, x2, z2, x3, z3);
+  }
+
+  return {
+    positions: new Float32Array(pos),
+    normals: new Float32Array(nrm),
+    parts: new Float32Array(part),
+  };
+}
+
+/**
+ * Lightweight 4-box stepped Option-B voxel tree unit geometry (trunk + 3 foliage tiers)
+ * that vertex-morphs cleanly into Honshu broadleaf, Hokkaido conifer, Honshu cedar, or Okinawa palm!
+ */
+function createTreeUnitGeometry(): { positions: Float32Array; normals: Float32Array; parts: Float32Array } {
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const part: number[] = [];
+
+  // Part 0: Trunk (normalized radius 0.16, y in [0, 0.42])
+  pushBoxPart(pos, nrm, part, 0.30, 0.44, 0.30, 0, 0.22, 0, 0);
+  // Part 1: Lower foliage tier (y in [0.34, 0.62])
+  pushBoxPart(pos, nrm, part, 1.80, 0.28, 1.80, 0, 0.48, 0, 1);
+  // Part 2: Mid foliage tier (y in [0.58, 0.84])
+  pushBoxPart(pos, nrm, part, 1.56, 0.26, 1.56, 0, 0.71, 0, 2);
+  // Part 3: Upper crown cap (y in [0.80, 1.00])
+  pushBoxPart(pos, nrm, part, 0.96, 0.20, 0.96, 0, 0.90, 0, 3);
+
+  return {
+    positions: new Float32Array(pos),
+    normals: new Float32Array(nrm),
+    parts: new Float32Array(part),
+  };
+}
+
+/* ---------- Shaders (4 Ultra-Light Specialized Materials) ---------- */
+
+function createTrafficLightsMaterial(env: SceneEnv): THREE.ShaderMaterial {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { ...env },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */ `
+      ${ENV_GLSL}
+      attribute vec3 aLightDir; // xy: normalized travel dir XZ, z: 1 = headlight, 0 = taillight
+      varying vec3 vCol;
+      varying float vAlpha;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vec4 mv = viewMatrix * wp;
+        float dist = max(18.0, -mv.z);
+        vec2 toCam = cameraPosition.xz - wp.xz;
+        float tcLen = max(length(toCam), 1e-4);
+        vec2 camDir = toCam / tcLen;
+        bool isHead = aLightDir.z > 0.5;
+        vec2 emitDir = isHead ? aLightDir.xy : -aLightDir.xy;
+        float facing = mix(0.24, 1.0, smoothstep(-0.35, 0.58, dot(emitDir, camDir)));
+        float nightGain = mix(0.18, 1.0, smoothstep(0.03, 0.42, uCity));
+        float distFade = 1.0 - smoothstep(2100.0, 3250.0, dist);
+        float tr = hazeTransmittance(wp.xyz);
+        vCol = isHead ? vec3(1.0, 0.93, 0.78) : vec3(1.0, 0.08, 0.04);
+        vAlpha = facing * nightGain * distFade * mix(0.45, 1.0, tr) * (isHead ? 1.45 : 1.25);
+        float pxSize = clamp((isHead ? 260.0 : 230.0) / dist, 2.2, 8.0);
+        gl_PointSize = vAlpha > 0.01 ? pxSize : 0.0;
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec3 vCol;
+      varying float vAlpha;
+      void main() {
+        if (vAlpha <= 0.01) discard;
+        vec2 c = gl_PointCoord - 0.5;
+        float r2 = dot(c, c) * 4.0;
+        if (r2 > 1.0) discard;
+        float core = exp(-r2 * 4.5);
+        float halo = (1.0 - r2) * (1.0 - r2) * 0.35;
+        gl_FragColor = vec4(vCol * (core + halo) * vAlpha, 1.0);
+      }
+    `,
+  });
+  mat.customProgramCacheKey = () => 'nationwide-living-traffic-v1';
+  return mat;
+}
+
+function createShinkansenMaterial(env: SceneEnv): THREE.ShaderMaterial {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { ...env },
+    vertexShader: /* glsl */ `
+      attribute vec3 iPos;  // anchor-relative car center
+      attribute vec3 iDir;  // xy: normalized travel dir XZ, z: car length (m)
+      attribute vec3 iMeta; // x: livery (0=N700S, 1=E5), y: nose (-1 tail, 0 mid, +1 lead), z: unused
+      varying vec3 vWorld;
+      varying vec3 vNormal;
+      varying vec3 vLocal;
+      varying vec3 vLocalN;
+      flat varying float vLivery;
+      flat varying float vNose;
+      void main() {
+        vec3 p = position;
+        p.z *= iDir.z;
+        float noseSign = iMeta.y;
+        bool isE5 = iMeta.x > 0.5;
+        // Sleek aerodynamic nose taper on lead (+1) and tail (-1) cars
+        if (abs(noseSign) > 0.5) {
+          float tipZ = position.z * noseSign; // +0.5 at nose tip
+          if (tipZ > 0.12) {
+            float t = clamp((tipZ - 0.12) / 0.38, 0.0, 1.0);
+            float taper = isE5 ? (t * t * 0.72) : (t * t * 0.56);
+            p.x *= (1.0 - taper * 0.62);
+            p.y *= (1.0 - taper * 0.58);
+          }
+        }
+        vec2 fwd = iDir.xy;
+        vec2 side = vec2(fwd.y, -fwd.x);
+        vec3 localOff = vec3(
+          side.x * p.x + fwd.x * p.z,
+          p.y,
+          side.y * p.x + fwd.y * p.z
+        );
+        vec3 nRot = normalize(vec3(
+          side.x * normal.x + fwd.x * normal.z,
+          normal.y,
+          side.y * normal.x + fwd.y * normal.z
+        ));
+        vec4 wp = modelMatrix * vec4(iPos + localOff, 1.0);
+        vWorld = wp.xyz;
+        vNormal = normalize(mat3(modelMatrix) * nRot);
+        vLocal = vec3(position.x, p.y, p.z);
+        vLocalN = normal;
+        vLivery = iMeta.x;
+        vNose = noseSign;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      ${ENV_GLSL}
+      ${SHADOW_GLSL}
+      varying vec3 vWorld;
+      varying vec3 vNormal;
+      varying vec3 vLocal;
+      varying vec3 vLocalN;
+      flat varying float vLivery;
+      flat varying float vNose;
+
+      void main() {
+        vec3 n = normalize(vNormal);
+        float sh = sunShadow(vWorld, n);
+        bool isSide = abs(vLocalN.x) > 0.5;
+        bool isRoof = vLocalN.y > 0.5;
+        bool isEnd = abs(vLocalN.z) > 0.5;
+        float y = vLocal.y;
+
+        vec3 alb;
+        if (vLivery > 0.5) {
+          // E5 Hayabusa: Tokiwa emerald green upper + Hayate magenta pinstripe + Hiun silver-white lower
+          alb = y > 1.75 ? vec3(0.04, 0.44, 0.34) : vec3(0.76, 0.79, 0.82);
+          if (isSide && y > 1.48 && y < 1.84) {
+            alb = vec3(0.86, 0.14, 0.48); // signature magenta stripe
+          }
+          if (isRoof) alb = vec3(0.05, 0.38, 0.30);
+        } else {
+          // N700S: porcelain white + dual JR Central cobalt-blue stripes
+          alb = vec3(0.84, 0.86, 0.88);
+          if (isSide && ((y > 1.25 && y < 1.52) || (y > 1.62 && y < 1.80))) {
+            alb = vec3(0.03, 0.22, 0.62);
+          }
+          if (isRoof) alb = vec3(0.68, 0.70, 0.73);
+        }
+
+        // Dark underframe bogie skirt
+        if (y < 0.62) alb = vec3(0.09, 0.10, 0.11);
+
+        // Passenger window ribbon along side walls
+        vec3 emit = vec3(0.0);
+        if (isSide && y > 2.02 && y < 2.86) {
+          float winCell = fract((vLocal.z + 40.0) / 1.45);
+          float pane = step(0.18, winCell) * step(winCell, 0.84);
+          alb = mix(alb, vec3(0.025, 0.045, 0.065), pane);
+          emit += vec3(1.0, 0.86, 0.62) * pane * uCity * 1.15;
+        }
+
+        // Front nose LED headlights (+1) and rear nose ruby taillights (-1)
+        if (isEnd && abs(vNose) > 0.5 && vLocalN.z * vNose > 0.5 && y > 0.7 && y < 1.7) {
+          if (vNose > 0.5) {
+            emit += vec3(1.0, 0.96, 0.86) * (0.65 + 2.4 * uCity);
+          } else {
+            emit += vec3(1.0, 0.06, 0.03) * (0.45 + 1.9 * uCity);
+          }
+        }
+
+        vec3 lit = shade(alb, n, vWorld, sh);
+        vec3 an = abs(n);
+        float faceK = n.y > 0.5 ? 1.0 : (an.x >= an.z ? 0.88 : 0.78);
+        lit *= mix(1.0, faceK, 0.45);
+        gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
+      }
+    `,
+    side: THREE.FrontSide,
+    transparent: false,
+  });
+  mat.customProgramCacheKey = () => 'nationwide-living-shinkansen-v1';
+  return mat;
+}
+
+function createHarborShipsMaterial(env: SceneEnv): THREE.ShaderMaterial {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { ...env },
+    vertexShader: /* glsl */ `
+      ${ENV_GLSL}
+      attribute float aPart; // 0 hull, 1 cabin, 2 funnel/mast, 3 wake, 4 port-red, 5 stbd-green, 6 white-nav
+      attribute vec3 iPos;   // anchor-relative vessel position
+      attribute vec3 iDir;   // xy: normalized heading XZ, z: vessel scale
+      attribute vec3 iStyle; // x: hullType (0..2), y: phase, z: wakeAmp
+      varying vec3 vWorld;
+      varying vec3 vNormal;
+      varying vec3 vLocal;
+      flat varying float vPart;
+      flat varying float vHullType;
+      flat varying float vPhase;
+
+      void main() {
+        vec3 p = position * iDir.z;
+        float bob = sin(uTime * 1.15 + iStyle.y * 6.28318) * 0.16;
+        // Keep wake locked to sea level while vessel gently heaves
+        if (abs(aPart - 3.0) > 0.4) {
+          p.y += bob;
+        }
+        vec2 fwd = iDir.xy;
+        vec2 left = vec2(fwd.y, -fwd.x);
+        vec3 localOff = vec3(
+          left.x * p.x + fwd.x * p.z,
+          p.y,
+          left.y * p.x + fwd.y * p.z
+        );
+        vec3 nRot = normalize(vec3(
+          left.x * normal.x + fwd.x * normal.z,
+          normal.y,
+          left.y * normal.x + fwd.y * normal.z
+        ));
+        vec4 wp = modelMatrix * vec4(iPos + localOff, 1.0);
+        vWorld = wp.xyz;
+        vNormal = normalize(mat3(modelMatrix) * nRot);
+        vLocal = position;
+        vPart = aPart;
+        vHullType = iStyle.x;
+        vPhase = iStyle.y;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      ${ENV_GLSL}
+      ${SHADOW_GLSL}
+      varying vec3 vWorld;
+      varying vec3 vNormal;
+      varying vec3 vLocal;
+      flat varying float vPart;
+      flat varying float vHullType;
+      flat varying float vPhase;
+
+      void main() {
+        vec3 n = normalize(vNormal);
+        float sh = sunShadow(vWorld, n);
+
+        // Animated V-shaped white foam bow/stern wake
+        if (abs(vPart - 3.0) < 0.4) {
+          float backT = clamp((21.5 - vLocal.z) / 73.5, 0.0, 1.0);
+          float ripple = sin(vLocal.z * 0.65 + uTime * 4.5 + vPhase * 12.0) * 0.5 + 0.5;
+          float nFoam = vnoise(vLocal.xz * 0.28 + vec2(0.0, uTime * 1.4));
+          float alpha = (1.0 - backT * backT) * (0.45 + 0.55 * nFoam) * (0.65 + 0.35 * ripple);
+          if (alpha < 0.30) discard;
+          vec3 foamCol = mix(vec3(0.45, 0.58, 0.64), vec3(0.84, 0.90, 0.93), smoothstep(0.30, 0.78, alpha));
+          vec3 litFoam = shade(foamCol, vec3(0.0, 1.0, 0.0), vWorld, sh);
+          gl_FragColor = vec4(applyHaze(litFoam, vec3(0.0), vWorld), 1.0);
+          return;
+        }
+
+        vec3 alb = vec3(0.76, 0.78, 0.80);
+        vec3 emit = vec3(0.0);
+
+        if (vPart < 0.5) {
+          // Vessel hull
+          alb = vHullType > 1.5
+            ? vec3(0.11, 0.14, 0.19)  // deep cargo navy
+            : (vHullType > 0.5 ? vec3(0.44, 0.11, 0.09) : vec3(0.09, 0.18, 0.29)); // crimson or maritime blue ferry
+        } else if (vPart < 1.5) {
+          // White passenger cabin + warm illuminated deck portholes at night
+          alb = vec3(0.82, 0.84, 0.86);
+          if (abs(n.y) < 0.5 && vLocal.y > 4.0 && vLocal.y < 8.4) {
+            float wCell = fract((vLocal.z + 30.0) / 2.4);
+            float yCell = fract((vLocal.y - 3.6) / 2.2);
+            float pane = step(0.22, wCell) * step(wCell, 0.78) * step(0.28, yCell) * step(yCell, 0.76);
+            alb = mix(alb, vec3(0.04, 0.07, 0.10), pane);
+            emit += vec3(1.0, 0.78, 0.44) * pane * uCity * 1.35;
+          }
+        } else if (vPart < 2.5) {
+          // Funnel / mast accent
+          alb = vHullType > 0.5 ? vec3(0.74, 0.24, 0.10) : vec3(0.12, 0.34, 0.64);
+        } else if (vPart < 4.5) {
+          // Port red navigation light
+          alb = vec3(0.5, 0.06, 0.05);
+          emit = vec3(1.0, 0.08, 0.04) * (0.35 + 2.8 * uCity);
+        } else if (vPart < 5.5) {
+          // Starboard green navigation light
+          alb = vec3(0.06, 0.45, 0.16);
+          emit = vec3(0.08, 1.0, 0.30) * (0.35 + 2.8 * uCity);
+        } else {
+          // Masthead / stern white navigation light
+          alb = vec3(0.88, 0.88, 0.82);
+          emit = vec3(1.0, 0.96, 0.84) * (0.35 + 2.6 * uCity);
+        }
+
+        vec3 lit = shade(alb, n, vWorld, sh);
+        vec3 an = abs(n);
+        float faceK = n.y > 0.5 ? 1.0 : (an.x >= an.z ? 0.86 : 0.76);
+        lit *= mix(1.0, faceK, 0.50);
+        gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
+      }
+    `,
+    side: THREE.FrontSide,
+    transparent: false,
+  });
+  mat.customProgramCacheKey = () => 'nationwide-living-ships-v1';
+  return mat;
+}
+
+function createNationwideTreesMaterial(
+  env: SceneEnv,
+  uOriginZ: { value: number },
+): THREE.ShaderMaterial {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { ...env, uOriginZ },
+    vertexShader: /* glsl */ `
+      ${ENV_GLSL}
+      attribute float aPart;   // 0 trunk, 1 low tier, 2 mid tier, 3 top tier
+      attribute vec3 iPos;     // anchor-relative tree base position
+      attribute vec3 iScale;   // x: radiusM, y: heightM, z: biome (0 broadleaf, 1 conifer, 2 cedar, 3 palm)
+      attribute vec4 iTint;    // rgb: base canopy color, a: >0 spring cherry weight, <0 autumn maple boost
+      varying vec3 vWorld;
+      varying vec3 vNormal;
+      varying vec3 vColor;
+      flat varying float vPart;
+      flat varying float vBiome;
+      flat varying float vSeason;
+      varying float vGeoZ;
+
+      void main() {
+        vec3 p = position;
+        float biome = iScale.z;
+
+        // Shape the 4-box Option-B voxel tree cleanly per Japanese regional biome
+        if (biome > 0.5 && biome < 2.5) {
+          // Hokkaido conifer (1) & Honshu cedar (2): crisp stepped evergreen spire
+          if (aPart > 0.5 && aPart < 1.5) {
+            p.xz *= 0.92;
+            p.y = mix(0.20, 0.54, clamp((position.y - 0.34) / 0.28, 0.0, 1.0));
+          } else if (aPart > 1.5 && aPart < 2.5) {
+            p.xz *= 0.68;
+            p.y = mix(0.50, 0.80, clamp((position.y - 0.58) / 0.26, 0.0, 1.0));
+          } else if (aPart > 2.5) {
+            p.xz *= 0.42;
+            p.y = mix(0.76, 1.06, clamp((position.y - 0.80) / 0.20, 0.0, 1.0));
+          }
+        } else if (biome > 2.5) {
+          // Okinawa subtropical palm (3): taller slender trunk + wide splayed flat frond crown at top
+          if (aPart < 0.5) {
+            p.xz *= 0.72;
+            p.y *= 1.68;
+          } else if (aPart < 1.5) {
+            p.xz *= 1.38;
+            p.y = mix(0.68, 0.82, clamp((position.y - 0.34) / 0.28, 0.0, 1.0));
+          } else if (aPart < 2.5) {
+            p.xz *= 1.15;
+            p.y = mix(0.80, 0.93, clamp((position.y - 0.58) / 0.26, 0.0, 1.0));
+          } else {
+            p.xz *= 0.65;
+            p.y = mix(0.91, 1.02, clamp((position.y - 0.80) / 0.20, 0.0, 1.0));
+          }
+        }
+
+        // Subtle wind sway on upper foliage tiers
+        float sway = aPart > 0.5 ? sin(uTime * 1.2 + iPos.x * 0.08 + iPos.z * 0.06) * 0.12 * aPart : 0.0;
+        vec3 scaled = vec3(p.x * iScale.x + sway, p.y * iScale.y, p.z * iScale.x);
+
+        vec4 wp = modelMatrix * vec4(iPos + scaled, 1.0);
+        vWorld = wp.xyz;
+        vNormal = normalize(mat3(modelMatrix) * normal);
+        vColor = iTint.rgb;
+        vPart = aPart;
+        vBiome = biome;
+        vSeason = iTint.a;
+        vGeoZ = iPos.z;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      ${ENV_GLSL}
+      ${SHADOW_GLSL}
+      uniform float uOriginZ;
+      varying vec3 vWorld;
+      varying vec3 vNormal;
+      varying vec3 vColor;
+      flat varying float vPart;
+      flat varying float vBiome;
+      flat varying float vSeason;
+      varying float vGeoZ;
+
+      void main() {
+        vec3 n = normalize(vNormal);
+        float sh = sunShadow(vWorld, n);
+
+        vec3 alb;
+        if (vPart < 0.5) {
+          // Bark trunk
+          alb = vBiome > 2.5 ? vec3(0.24, 0.21, 0.16) : vec3(0.14, 0.10, 0.075);
+        } else {
+          alb = vColor * mix(0.86, 1.08, (vPart - 1.0) * 0.5);
+          bool isDeciduous = vBiome < 0.5;
+
+          // Spring sakura cherry blossoms
+          if (uSpring > 0.001 && vSeason > 0.05) {
+            vec3 sakuraCol = vec3(0.86, 0.56, 0.66);
+            alb = mix(alb, sakuraCol, uSpring * vSeason * 0.88);
+          }
+
+          // Summer lushness
+          if (uSummer > 0.001) {
+            alb *= mix(vec3(1.0), vec3(0.86, 1.14, 0.84), uSummer * 0.45);
+          }
+
+          // Autumn crimson/amber foliage (broadleaf & Miyajima maples; conifers & Okinawa palms stay green)
+          if (uAutumn > 0.001 && isDeciduous) {
+            float mapleAmt = vSeason < -0.05 ? clamp(-vSeason, 0.0, 1.0) : 0.42;
+            vec3 autumnCol = vSeason < -0.05 ? vec3(0.68, 0.13, 0.06) : vec3(0.76, 0.44, 0.10);
+            alb = mix(alb, autumnCol, uAutumn * mapleAmt * 0.85);
+          }
+        }
+
+        // Latitude-aware snow cover on upper canopy faces (Okinawa palms stay snow-free!)
+        float snowCov = 0.0;
+        if (uSnow > 0.001 && vPart > 0.5 && n.y > 0.55 && vBiome < 2.5) {
+          float geoZ = vGeoZ + uOriginZ;
+          float lat = ${ORIGIN.lat.toFixed(6)} - geoZ * ${(1 / M_PER_DEG_LAT).toFixed(10)};
+          float latSnow = smoothstep(29.5, 40.5, lat);
+          snowCov = clamp(uSnow * latSnow * 0.92, 0.0, 1.0);
+          if (snowCov > 0.01) alb = snowMixAlbedo(alb, vWorld, snowCov);
+        }
+
+        vec3 lit = shade(alb, n, vWorld, sh);
+        vec3 an = abs(n);
+        float faceK = n.y > 0.5 ? 1.0 : (n.y < -0.5 ? 0.54 : (an.x >= an.z ? 0.86 : 0.74));
+        lit *= mix(1.0, faceK, 0.58);
+        if (snowCov > 0.01) lit = applySnowShading(lit, n, vWorld, sh, snowCov);
+
+        gl_FragColor = vec4(applyHaze(lit, vec3(0.0), vWorld), 1.0);
+      }
+    `,
+    side: THREE.FrontSide,
+    transparent: false,
+  });
+  mat.customProgramCacheKey = () => 'nationwide-living-trees-v1';
+  return mat;
+}
+
+/* ---------- Main Controller ---------- */
+
+export function createNationwideLiving(
+  env: SceneEnv,
+  groundAt: (wx: number, wz: number) => number,
+  getRoadPaths: () => readonly LoadedRoadPathTile[],
+): NationwideLivingController {
+  const group = new THREE.Group();
+  group.name = 'nationwide-living';
+  group.visible = false;
+
+  const uOriginZ = { value: 0 };
+  const trafficMat = createTrafficLightsMaterial(env);
+  const shinkansenMat = createShinkansenMaterial(env);
+  const shipMat = createHarborShipsMaterial(env);
+  const treeMat = createNationwideTreesMaterial(env, uOriginZ);
+
+  // --- Draw Call 1: Traffic Headlights & Taillights (THREE.Points) ---
+  const trafficPosArr = new Float32Array(MAX_TRAFFIC_LIGHTS * 3);
+  const trafficDirArr = new Float32Array(MAX_TRAFFIC_LIGHTS * 3);
+  const trafficPosAttr = new THREE.BufferAttribute(trafficPosArr, 3);
+  const trafficDirAttr = new THREE.BufferAttribute(trafficDirArr, 3);
+  trafficPosAttr.setUsage(THREE.DynamicDrawUsage);
+  trafficDirAttr.setUsage(THREE.DynamicDrawUsage);
+  const trafficGeo = new THREE.BufferGeometry();
+  trafficGeo.setAttribute('position', trafficPosAttr);
+  trafficGeo.setAttribute('aLightDir', trafficDirAttr);
+  trafficGeo.setDrawRange(0, 0);
+  const trafficMesh = new THREE.Points(trafficGeo, trafficMat);
+  trafficMesh.name = 'nationwide-living-traffic';
+  trafficMesh.frustumCulled = false;
+  trafficMesh.visible = false;
+  group.add(trafficMesh);
+
+  // Preallocated flat traffic segment pool (zero GC!)
+  const segAx = new Float64Array(MAX_TRAFFIC_SEGMENTS);
+  const segAy = new Float32Array(MAX_TRAFFIC_SEGMENTS);
+  const segAz = new Float64Array(MAX_TRAFFIC_SEGMENTS);
+  const segBx = new Float64Array(MAX_TRAFFIC_SEGMENTS);
+  const segBy = new Float32Array(MAX_TRAFFIC_SEGMENTS);
+  const segBz = new Float64Array(MAX_TRAFFIC_SEGMENTS);
+  const segDx = new Float32Array(MAX_TRAFFIC_SEGMENTS);
+  const segDz = new Float32Array(MAX_TRAFFIC_SEGMENTS);
+  const segLen = new Float32Array(MAX_TRAFFIC_SEGMENTS);
+  const segCum = new Float32Array(MAX_TRAFFIC_SEGMENTS);
+  const segHalfLane = new Float32Array(MAX_TRAFFIC_SEGMENTS);
+  const segSpeed = new Float32Array(MAX_TRAFFIC_SEGMENTS);
+  let activeSegCount = 0;
+  let totalSegLen = 0;
+
+  // Preallocated deterministic vehicle seeds (phase, dirSign, speedJitter, laneSign)
+  const vehPhase0 = new Float32Array(MAX_TRAFFIC_VEHICLES);
+  const vehDirSign = new Int8Array(MAX_TRAFFIC_VEHICLES);
+  const vehSpeedMul = new Float32Array(MAX_TRAFFIC_VEHICLES);
+  for (let i = 0; i < MAX_TRAFFIC_VEHICLES; i++) {
+    vehPhase0[i] = deterministicHash01(i + 11, 37, 5);
+    vehDirSign[i] = (i & 1) === 0 ? 1 : -1;
+    vehSpeedMul[i] = 0.78 + 0.44 * deterministicHash01(i + 71, 19, 13);
+  }
+
+  // --- Draw Call 2: Iconic Shinkansen Corridors (1 InstancedBufferGeometry) ---
+  const carUnit = createShinkansenCarUnitGeometry();
+  const shinkPosArr = new Float32Array(MAX_SHINKANSEN_CARS * 3);
+  const shinkDirArr = new Float32Array(MAX_SHINKANSEN_CARS * 3);
+  const shinkMetaArr = new Float32Array(MAX_SHINKANSEN_CARS * 3);
+  const shinkPosAttr = new THREE.InstancedBufferAttribute(shinkPosArr, 3);
+  const shinkDirAttr = new THREE.InstancedBufferAttribute(shinkDirArr, 3);
+  const shinkMetaAttr = new THREE.InstancedBufferAttribute(shinkMetaArr, 3);
+  shinkPosAttr.setUsage(THREE.DynamicDrawUsage);
+  shinkDirAttr.setUsage(THREE.DynamicDrawUsage);
+  shinkMetaAttr.setUsage(THREE.DynamicDrawUsage);
+
+  const shinkGeo = new THREE.InstancedBufferGeometry();
+  shinkGeo.setAttribute('position', carUnit.getAttribute('position'));
+  shinkGeo.setAttribute('normal', carUnit.getAttribute('normal'));
+  shinkGeo.setAttribute('iPos', shinkPosAttr);
+  shinkGeo.setAttribute('iDir', shinkDirAttr);
+  shinkGeo.setAttribute('iMeta', shinkMetaAttr);
+  shinkGeo.instanceCount = 0;
+  carUnit.dispose();
+  const shinkMesh = new THREE.Mesh(shinkGeo, shinkansenMat);
+  shinkMesh.name = 'nationwide-living-shinkansen';
+  shinkMesh.frustumCulled = false;
+  shinkMesh.layers.enable(SHADOW_LAYER);
+  shinkMesh.visible = false;
+  group.add(shinkMesh);
+
+  // --- Draw Call 3: Harbor Ferries & Bay Ships (1 InstancedBufferGeometry) ---
+  const shipUnit = createShipUnitGeometry();
+  const shipPosArr = new Float32Array(MAX_SHIPS * 3);
+  const shipDirArr = new Float32Array(MAX_SHIPS * 3);
+  const shipStyleArr = new Float32Array(MAX_SHIPS * 3);
+  const shipPosAttr = new THREE.InstancedBufferAttribute(shipPosArr, 3);
+  const shipDirAttr = new THREE.InstancedBufferAttribute(shipDirArr, 3);
+  const shipStyleAttr = new THREE.InstancedBufferAttribute(shipStyleArr, 3);
+  shipPosAttr.setUsage(THREE.DynamicDrawUsage);
+  shipDirAttr.setUsage(THREE.DynamicDrawUsage);
+  shipStyleAttr.setUsage(THREE.DynamicDrawUsage);
+
+  const shipGeo = new THREE.InstancedBufferGeometry();
+  shipGeo.setAttribute('position', new THREE.BufferAttribute(shipUnit.positions, 3));
+  shipGeo.setAttribute('normal', new THREE.BufferAttribute(shipUnit.normals, 3));
+  shipGeo.setAttribute('aPart', new THREE.BufferAttribute(shipUnit.parts, 1));
+  shipGeo.setAttribute('iPos', shipPosAttr);
+  shipGeo.setAttribute('iDir', shipDirAttr);
+  shipGeo.setAttribute('iStyle', shipStyleAttr);
+  shipGeo.instanceCount = 0;
+  const shipMesh = new THREE.Mesh(shipGeo, shipMat);
+  shipMesh.name = 'nationwide-living-ships';
+  shipMesh.frustumCulled = false;
+  shipMesh.layers.enable(SHADOW_LAYER);
+  shipMesh.visible = false;
+  group.add(shipMesh);
+
+  // --- Draw Call 4: Nationwide 3D Park & Foothill Trees (1 InstancedBufferGeometry) ---
+  const treeUnit = createTreeUnitGeometry();
+  const treePosArr = new Float32Array(MAX_TREES * 3);
+  const treeScaleArr = new Float32Array(MAX_TREES * 3);
+  const treeTintArr = new Float32Array(MAX_TREES * 4);
+  const treePosAttr = new THREE.InstancedBufferAttribute(treePosArr, 3);
+  const treeScaleAttr = new THREE.InstancedBufferAttribute(treeScaleArr, 3);
+  const treeTintAttr = new THREE.InstancedBufferAttribute(treeTintArr, 4);
+  treePosAttr.setUsage(THREE.DynamicDrawUsage);
+  treeScaleAttr.setUsage(THREE.DynamicDrawUsage);
+  treeTintAttr.setUsage(THREE.DynamicDrawUsage);
+
+  const treeGeo = new THREE.InstancedBufferGeometry();
+  treeGeo.setAttribute('position', new THREE.BufferAttribute(treeUnit.positions, 3));
+  treeGeo.setAttribute('normal', new THREE.BufferAttribute(treeUnit.normals, 3));
+  treeGeo.setAttribute('aPart', new THREE.BufferAttribute(treeUnit.parts, 1));
+  treeGeo.setAttribute('iPos', treePosAttr);
+  treeGeo.setAttribute('iScale', treeScaleAttr);
+  treeGeo.setAttribute('iTint', treeTintAttr);
+  treeGeo.instanceCount = 0;
+  const treeMesh = new THREE.Mesh(treeGeo, treeMat);
+  treeMesh.name = 'nationwide-living-trees';
+  treeMesh.frustumCulled = false;
+  treeMesh.layers.enable(SHADOW_LAYER);
+  treeMesh.visible = false;
+  group.add(treeMesh);
+
+  // Preallocated active tree world positions for O(1) incremental DEM re-seating (zero GC!)
+  const activeTreeWx = new Float64Array(MAX_TREES);
+  const activeTreeWz = new Float64Array(MAX_TREES);
+  const activeTreeBakedY = new Float32Array(MAX_TREES);
+  const parkActiveFlags = new Uint8Array(COMPILED_PARKS.length);
+  const parkCenterBakedY = new Float32Array(COMPILED_PARKS.length);
+  let activeTreeCount = 0;
+  let treeReseatCursor = 0;
+  let lastTreeTier = -1;
+
+  // Floating-origin & state tracking
+  let disposed = false;
+  let simTime = 0;
+  let anchorWx = NaN;
+  let anchorWz = NaN;
+  let lastRoadBuildWx = NaN;
+  let lastRoadBuildWz = NaN;
+  let lastRoadTileSig = -1;
+  let lastTrafficLightCount = 0;
+  let lastShinkansenCarCount = 0;
+  let lastShipCount = 0;
+
+  function safeGround(wx: number, wz: number): number {
+    const h = groundAt(wx, wz);
+    return Number.isFinite(h) ? h : 0;
+  }
+
+  function computeRoadPathsSignature(tiles: readonly LoadedRoadPathTile[]): number {
+    let h = tiles.length * 2654435761;
+    for (let i = 0; i < tiles.length; i++) {
+      const t = tiles[i];
+      h = (Math.imul(h ^ (t.pathCount + 17), 2246822507) + Math.round(t.yOffset * 10) + Math.round(t.centerWx)) | 0;
+    }
+    return h;
+  }
+
+  function appendTrafficSegment(
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    widthM: number,
+    speedMps: number,
+  ): void {
+    if (activeSegCount >= MAX_TRAFFIC_SEGMENTS) return;
+    const vx = bx - ax;
+    const vz = bz - az;
+    const len = Math.hypot(vx, vz);
+    if (len < 6.0) return;
+    const idx = activeSegCount++;
+    segAx[idx] = ax;
+    segAy[idx] = ay;
+    segAz[idx] = az;
+    segBx[idx] = bx;
+    segBy[idx] = by;
+    segBz[idx] = bz;
+    segDx[idx] = vx / len;
+    segDz[idx] = vz / len;
+    segLen[idx] = len;
+    totalSegLen += len;
+    segCum[idx] = totalSegLen;
+    segHalfLane[idx] = clamp(widthM * 0.23, 1.8, 5.2);
+    segSpeed[idx] = speedMps;
+  }
+
+  function rebuildTrafficSegmentPool(camWx: number, camWz: number, tiles: readonly LoadedRoadPathTile[]): void {
+    activeSegCount = 0;
+    totalSegLen = 0;
+    lastRoadBuildWx = camWx;
+    lastRoadBuildWz = camWz;
+
+    const rPlus = TRAFFIC_RADIUS_M + 400;
+
+    // 1. Guaranteed iconic expressways & bridges (Rainbow Bridge, Shibuya, etc.)
+    for (let r = 0; r < COMPILED_GUARANTEED_ROADS.length; r++) {
+      const road = COMPILED_GUARANTEED_ROADS[r];
+      const dist = Math.hypot(camWx - road.centerWx, camWz - road.centerWz);
+      if (dist > rPlus + road.boundR) continue;
+      const n = road.ptsX.length;
+      for (let i = 1; i < n; i++) {
+        const ax = road.ptsX[i - 1];
+        const az = road.ptsZ[i - 1];
+        const bx = road.ptsX[i];
+        const bz = road.ptsZ[i];
+        const fyA = road.fixedY[i - 1];
+        const fyB = road.fixedY[i];
+        const ay = Number.isFinite(fyA) ? fyA : safeGround(ax, az) + 1.1;
+        const by = Number.isFinite(fyB) ? fyB : safeGround(bx, bz) + 1.1;
+        appendTrafficSegment(ax, ay, az, bx, by, bz, road.spec.widthM, road.spec.speedMps);
+      }
+    }
+
+    // 2. Live loaded MVT major road polylines within 3 km of camera
+    const maxTileDist = TRAFFIC_RADIUS_M + 350;
+    for (let tIdx = 0; tIdx < tiles.length && activeSegCount < MAX_TRAFFIC_SEGMENTS; tIdx++) {
+      const tile = tiles[tIdx];
+      const dxT = tile.centerWx - camWx;
+      const dzT = tile.centerWz - camWz;
+      if (dxT * dxT + dzT * dzT > maxTileDist * maxTileDist) continue;
+
+      const pts = tile.points;
+      const spans = tile.spans;
+      const yOff = tile.yOffset;
+      const cwx = tile.centerWx;
+      const cwz = tile.centerWz;
+
+      for (let p = 0; p < tile.pathCount && activeSegCount < MAX_TRAFFIC_SEGMENTS; p++) {
+        const sOff = p * 4;
+        const ptStart = spans[sOff];
+        const ptCount = spans[sOff + 1];
+        const widthM = spans[sOff + 2];
+        const flags = spans[sOff + 3];
+        const isMotorway = (flags & 1) !== 0;
+        const speed = isMotorway ? 20.0 : widthM >= 14 ? 14.5 : 11.0;
+
+        for (let k = 1; k < ptCount && activeSegCount < MAX_TRAFFIC_SEGMENTS; k++) {
+          const i0 = (ptStart + k - 1) * 3;
+          const i1 = (ptStart + k) * 3;
+          const ax = cwx + pts[i0];
+          const ay = pts[i0 + 1] + yOff + 0.85;
+          const az = cwz + pts[i0 + 2];
+          const bx = cwx + pts[i1];
+          const by = pts[i1 + 1] + yOff + 0.85;
+          const bz = cwz + pts[i1 + 2];
+          appendTrafficSegment(ax, ay, az, bx, by, bz, widthM, speed);
+        }
+      }
+    }
+  }
+
+  function updateTraffic(camWx: number, camWz: number, tier: number): void {
+    const roadTiles = getRoadPaths();
+    const sig = computeRoadPathsSignature(roadTiles);
+    const movedFar =
+      !Number.isFinite(lastRoadBuildWx) ||
+      Math.hypot(camWx - lastRoadBuildWx, camWz - lastRoadBuildWz) > 350;
+
+    if (sig !== lastRoadTileSig || movedFar) {
+      lastRoadTileSig = sig;
+      rebuildTrafficSegmentPool(camWx, camWz, roadTiles);
+    }
+
+    if (activeSegCount === 0 || totalSegLen <= 10) {
+      trafficGeo.setDrawRange(0, 0);
+      trafficMesh.visible = false;
+      lastTrafficLightCount = 0;
+      return;
+    }
+
+    const tierCap = tier <= 0 ? 120 : tier === 1 ? 220 : tier === 2 ? 360 : MAX_TRAFFIC_VEHICLES;
+    const densityTarget = Math.min(tierCap, Math.max(12, Math.floor(totalSegLen / 42)));
+
+    let outVert = 0;
+    for (let v = 0; v < densityTarget; v++) {
+      const dirSign = vehDirSign[v];
+      const baseDist = vehPhase0[v] * totalSegLen;
+      const avgSpeed = 14.5 * vehSpeedMul[v];
+      let d = (baseDist + dirSign * simTime * avgSpeed) % totalSegLen;
+      if (d < 0) d += totalSegLen;
+
+      // Binary search cumulative segment length (O(log N), zero alloc)
+      let lo = 0;
+      let hi = activeSegCount - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (segCum[mid] < d) lo = mid + 1;
+        else hi = mid;
+      }
+      const prevCum = lo > 0 ? segCum[lo - 1] : 0;
+      const frac = clamp((d - prevCum) / Math.max(1e-4, segLen[lo]), 0, 1);
+
+      const dx = segDx[lo] * dirSign;
+      const dz = segDz[lo] * dirSign;
+      // Japan left-hand driving: left of (dx, dz) in (+X East, +Z South) is (dz, -dx)
+      const laneOff = segHalfLane[lo];
+      const cx = segAx[lo] + (segBx[lo] - segAx[lo]) * frac + dz * laneOff;
+      const cy = segAy[lo] + (segBy[lo] - segAy[lo]) * frac;
+      const cz = segAz[lo] + (segBz[lo] - segAz[lo]) * frac - dx * laneOff;
+
+      // Local anchor-relative coords
+      const lx = cx - anchorWx;
+      const lz = cz - anchorWz;
+
+      // Headlight (front +1.8 m)
+      const hOff = outVert * 3;
+      trafficPosArr[hOff] = lx + dx * 1.8;
+      trafficPosArr[hOff + 1] = cy;
+      trafficPosArr[hOff + 2] = lz + dz * 1.8;
+      trafficDirArr[hOff] = dx;
+      trafficDirArr[hOff + 1] = dz;
+      trafficDirArr[hOff + 2] = 1.0;
+      outVert++;
+
+      // Taillight (rear -1.8 m)
+      const tOff = outVert * 3;
+      trafficPosArr[tOff] = lx - dx * 1.8;
+      trafficPosArr[tOff + 1] = cy;
+      trafficPosArr[tOff + 2] = lz - dz * 1.8;
+      trafficDirArr[tOff] = dx;
+      trafficDirArr[tOff + 1] = dz;
+      trafficDirArr[tOff + 2] = 0.0;
+      outVert++;
+    }
+
+    trafficPosAttr.needsUpdate = true;
+    trafficDirAttr.needsUpdate = true;
+    trafficGeo.setDrawRange(0, outVert);
+    trafficMesh.visible = outVert > 0;
+    lastTrafficLightCount = outVert;
+  }
+
+  function updateShinkansen(camWx: number, camWz: number, tier: number): void {
+    const trainsPerCorridor = tier <= 1 ? 2 : tier === 2 ? 3 : 4;
+    const carLen = 24.0;
+    const carPitch = 25.0;
+    let outCar = 0;
+
+    for (let c = 0; c < COMPILED_CORRIDORS.length; c++) {
+      const cor = COMPILED_CORRIDORS[c];
+      const dist = Math.hypot(camWx - cor.centerWx, camWz - cor.centerWz);
+      if (dist > CORRIDOR_ACTIVE_RADIUS_M + cor.boundR) continue;
+
+      const nCars = cor.spec.carsPerTrain;
+      const trainSpan = nCars * carPitch;
+      const loopLen = cor.totalLen + trainSpan + 400;
+
+      for (let s = 0; s < trainsPerCorridor; s++) {
+        if (outCar + nCars > MAX_SHINKANSEN_CARS) break;
+        const dirSign = (s & 1) === 0 ? 1 : -1;
+        const phaseOffset = ((s + 0.37 * c) / trainsPerCorridor) * loopLen;
+        let headDist = (simTime * cor.spec.speedMps + phaseOffset) % loopLen;
+        if (dirSign < 0) headDist = loopLen - headDist;
+        headDist -= 200;
+
+        for (let k = 0; k < nCars; k++) {
+          const carDist = headDist - dirSign * (k * carPitch);
+          if (carDist < 0 || carDist > cor.totalLen) continue;
+
+          samplePolylineInto(cor.ptsX, cor.ptsZ, cor.cumLen, cor.totalLen, carDist);
+          const dx = _sampleOut.dx * dirSign;
+          const dz = _sampleOut.dz * dirSign;
+          // Left-hand double-track offset (±2.2 m)
+          const wx = _sampleOut.x + dz * 2.2;
+          const wz = _sampleOut.z - dx * 2.2;
+          const wy = safeGround(wx, wz) + 6.5;
+
+          const off = outCar * 3;
+          shinkPosArr[off] = wx - anchorWx;
+          shinkPosArr[off + 1] = wy;
+          shinkPosArr[off + 2] = wz - anchorWz;
+
+          shinkDirArr[off] = dx;
+          shinkDirArr[off + 1] = dz;
+          shinkDirArr[off + 2] = carLen;
+
+          shinkMetaArr[off] = cor.liveryId;
+          shinkMetaArr[off + 1] = k === 0 ? 1.0 : k === nCars - 1 ? -1.0 : 0.0;
+          shinkMetaArr[off + 2] = 0;
+          outCar++;
+        }
+      }
+    }
+
+    shinkGeo.instanceCount = outCar;
+    shinkMesh.visible = outCar > 0;
+    if (outCar > 0) {
+      shinkPosAttr.needsUpdate = true;
+      shinkDirAttr.needsUpdate = true;
+      shinkMetaAttr.needsUpdate = true;
+    }
+    lastShinkansenCarCount = outCar;
+  }
+
+  function updateShips(camWx: number, camWz: number, tier: number): void {
+    const shipsPerLane = tier <= 0 ? 1 : tier === 1 ? 2 : 3;
+    let outShip = 0;
+
+    for (let l = 0; l < COMPILED_HARBOR_LANES.length; l++) {
+      const lane = COMPILED_HARBOR_LANES[l];
+      const dist = Math.hypot(camWx - lane.centerWx, camWz - lane.centerWz);
+      if (dist > HARBOR_ACTIVE_RADIUS_M + lane.boundR) continue;
+
+      const total = lane.totalLen;
+      const cycle = total * 2;
+      for (let s = 0; s < shipsPerLane; s++) {
+        if (outShip >= MAX_SHIPS) break;
+        const phase = deterministicHash01(l * 31 + s, 17, 9);
+        const raw = (simTime * lane.spec.speedMps + phase * cycle) % cycle;
+        const goingBack = raw > total;
+        const d = goingBack ? cycle - raw : raw;
+        const dirSign = goingBack ? -1 : 1;
+
+        samplePolylineInto(lane.ptsX, lane.ptsZ, lane.cumLen, total, d);
+        const dx = _sampleOut.dx * dirSign;
+        const dz = _sampleOut.dz * dirSign;
+        // Starboard separation between outbound & return vessels (22 m)
+        const wx = _sampleOut.x - dz * 22.0;
+        const wz = _sampleOut.z + dx * 22.0;
+
+        const off = outShip * 3;
+        shipPosArr[off] = wx - anchorWx;
+        shipPosArr[off + 1] = 0.15;
+        shipPosArr[off + 2] = wz - anchorWz;
+
+        shipDirArr[off] = dx;
+        shipDirArr[off + 1] = dz;
+        shipDirArr[off + 2] = lane.spec.shipScale;
+
+        shipStyleArr[off] = lane.spec.hullType;
+        shipStyleArr[off + 1] = phase;
+        shipStyleArr[off + 2] = 1.0;
+        outShip++;
+      }
+    }
+
+    shipGeo.instanceCount = outShip;
+    shipMesh.visible = outShip > 0;
+    if (outShip > 0) {
+      shipPosAttr.needsUpdate = true;
+      shipDirAttr.needsUpdate = true;
+      shipStyleAttr.needsUpdate = true;
+    }
+    lastShipCount = outShip;
+  }
+
+  function rebuildActiveTrees(camWx: number, camWz: number, tier: number): void {
+    const densityScale = tier <= 0 ? 0.35 : tier === 1 ? 0.55 : tier === 2 ? 0.75 : 1.0;
+    activeTreeCount = 0;
+    treeReseatCursor = 0;
+    lastTreeTier = tier;
+
+    for (let p = 0; p < COMPILED_PARKS.length; p++) {
+      const park = COMPILED_PARKS[p];
+      const dist = Math.hypot(camWx - park.wx, camWz - park.wz);
+      const isActive = dist <= PARK_ACTIVE_RADIUS_M + park.spec.radiusM;
+      parkActiveFlags[p] = isActive ? 1 : 0;
+      if (!isActive) continue;
+
+      parkCenterBakedY[p] = safeGround(park.wx, park.wz);
+      const targetN = Math.min(park.count, Math.max(8, Math.floor(park.count * densityScale)));
+      for (let i = 0; i < targetN && activeTreeCount < MAX_TREES; i++) {
+        const twx = park.treeWx[i];
+        const twz = park.treeWz[i];
+        const gy = safeGround(twx, twz);
+        const idx = activeTreeCount++;
+
+        activeTreeWx[idx] = twx;
+        activeTreeWz[idx] = twz;
+        activeTreeBakedY[idx] = gy;
+
+        const pOff = idx * 3;
+        treePosArr[pOff] = twx - anchorWx;
+        treePosArr[pOff + 1] = gy - 0.35; // slight subterranean seat for sloped hills
+        treePosArr[pOff + 2] = twz - anchorWz;
+
+        treeScaleArr[pOff] = park.treeRadius[i];
+        treeScaleArr[pOff + 1] = park.treeHeight[i];
+        treeScaleArr[pOff + 2] = park.treeBiome[i];
+
+        const tOff = idx * 4;
+        treeTintArr[tOff] = park.treeTintR[i];
+        treeTintArr[tOff + 1] = park.treeTintG[i];
+        treeTintArr[tOff + 2] = park.treeTintB[i];
+        treeTintArr[tOff + 3] = park.treeSeason[i];
+      }
+    }
+
+    treeGeo.instanceCount = activeTreeCount;
+    treeMesh.visible = activeTreeCount > 0;
+    if (activeTreeCount > 0) {
+      treePosAttr.needsUpdate = true;
+      treeScaleAttr.needsUpdate = true;
+      treeTintAttr.needsUpdate = true;
+    }
+  }
+
+  function updateTrees(camWx: number, camWz: number, tier: number, anchorRebased: boolean): void {
+    let needsRebuild = anchorRebased || tier !== lastTreeTier;
+    if (!needsRebuild) {
+      for (let p = 0; p < COMPILED_PARKS.length; p++) {
+        const park = COMPILED_PARKS[p];
+        const dist = Math.hypot(camWx - park.wx, camWz - park.wz);
+        const shouldBeActive = dist <= PARK_ACTIVE_RADIUS_M + park.spec.radiusM ? 1 : 0;
+        if (shouldBeActive !== parkActiveFlags[p]) {
+          needsRebuild = true;
+          break;
+        }
+        // Detect coarse->fine DEM jump at park center
+        if (shouldBeActive === 1) {
+          const liveCenterY = safeGround(park.wx, park.wz);
+          if (Math.abs(liveCenterY - parkCenterBakedY[p]) > 1.5) {
+            needsRebuild = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (needsRebuild) {
+      rebuildActiveTrees(camWx, camWz, tier);
+      return;
+    }
+
+    // Incremental O(1) per-frame DEM re-seating slice so sloped foothills refine smoothly
+    if (activeTreeCount > 0) {
+      let dirty = false;
+      const steps = Math.min(TREE_RESEAT_PER_FRAME, activeTreeCount);
+      for (let s = 0; s < steps; s++) {
+        const idx = treeReseatCursor;
+        treeReseatCursor = idx + 1 >= activeTreeCount ? 0 : idx + 1;
+        const liveY = safeGround(activeTreeWx[idx], activeTreeWz[idx]);
+        if (Math.abs(liveY - activeTreeBakedY[idx]) > GROUND_RESEAT_EPS_M) {
+          activeTreeBakedY[idx] = liveY;
+          treePosArr[idx * 3 + 1] = liveY - 0.35;
+          dirty = true;
+        }
+      }
+      if (dirty) {
+        treePosAttr.needsUpdate = true;
+      }
+    }
+  }
+
+  function deactivateInKansai(): void {
+    if (!group.visible && activeTreeCount === 0 && lastTrafficLightCount === 0 && lastShinkansenCarCount === 0 && lastShipCount === 0) {
+      return;
+    }
+    group.visible = false;
+    trafficGeo.setDrawRange(0, 0);
+    trafficMesh.visible = false;
+    shinkGeo.instanceCount = 0;
+    shinkMesh.visible = false;
+    shipGeo.instanceCount = 0;
+    shipMesh.visible = false;
+    treeGeo.instanceCount = 0;
+    treeMesh.visible = false;
+    activeSegCount = 0;
+    totalSegLen = 0;
+    activeTreeCount = 0;
+    lastTrafficLightCount = 0;
+    lastShinkansenCarCount = 0;
+    lastShipCount = 0;
+    lastRoadTileSig = -1;
+    parkActiveFlags.fill(0);
+  }
+
+  return {
+    group,
+
+    update(
+      dt: number,
+      camWorldX: number,
+      camWorldZ: number,
+      tier: number,
+      inKansai: boolean,
+      origin?: RenderOriginLike,
+    ): void {
+      if (disposed) return;
+
+      if (inKansai) {
+        deactivateInKansai();
+        return;
+      }
+
+      const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.25) : 0;
+      simTime += safeDt;
+
+      const ox = origin && Number.isFinite(origin.ox) ? origin.ox : 0;
+      const oz = origin && Number.isFinite(origin.oz) ? origin.oz : 0;
+
+      let anchorRebased = false;
+      if (
+        !Number.isFinite(anchorWx) ||
+        !Number.isFinite(anchorWz) ||
+        Math.hypot(camWorldX - anchorWx, camWorldZ - anchorWz) > ANCHOR_REBASE_M
+      ) {
+        anchorWx = camWorldX;
+        anchorWz = camWorldZ;
+        anchorRebased = true;
+      }
+
+      group.position.set(anchorWx - ox, 0, anchorWz - oz);
+      uOriginZ.value = anchorWz;
+
+      const clampedTier = clamp(Math.round(Number.isFinite(tier) ? tier : 2), 0, 4);
+
+      updateTraffic(camWorldX, camWorldZ, clampedTier);
+      updateShinkansen(camWorldX, camWorldZ, clampedTier);
+      updateShips(camWorldX, camWorldZ, clampedTier);
+      updateTrees(camWorldX, camWorldZ, clampedTier, anchorRebased);
+
+      group.visible =
+        trafficMesh.visible ||
+        shinkMesh.visible ||
+        shipMesh.visible ||
+        treeMesh.visible;
+    },
+
+    prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
+      if (disposed || !renderer || typeof renderer.compile !== 'function') return;
+      const scratch = new THREE.Scene();
+
+      // 1. Traffic point-sprite proxy
+      const tGeo = new THREE.BufferGeometry();
+      tGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 10, 0]), 3));
+      tGeo.setAttribute('aLightDir', new THREE.BufferAttribute(new Float32Array([0, 1, 1]), 3));
+      const tPts = new THREE.Points(tGeo, trafficMat);
+      tPts.frustumCulled = false;
+
+      // 2. Shinkansen instanced proxy (owned dummy 3-vertex attributes so dispose() never deletes live GPU buffers)
+      const sGeo = new THREE.InstancedBufferGeometry();
+      sGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
+      sGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
+      sGeo.setAttribute('iPos', new THREE.InstancedBufferAttribute(new Float32Array([0, 10, 0]), 3));
+      sGeo.setAttribute('iDir', new THREE.InstancedBufferAttribute(new Float32Array([0, 1, 24]), 3));
+      sGeo.setAttribute('iMeta', new THREE.InstancedBufferAttribute(new Float32Array([0, 1, 0]), 3));
+      sGeo.instanceCount = 1;
+      const sMesh = new THREE.Mesh(sGeo, shinkansenMat);
+      sMesh.frustumCulled = false;
+
+      // 3. Harbor ship instanced proxy
+      const hGeo = new THREE.InstancedBufferGeometry();
+      hGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
+      hGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
+      hGeo.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array([0, 0, 0]), 1));
+      hGeo.setAttribute('iPos', new THREE.InstancedBufferAttribute(new Float32Array([0, 0, 0]), 3));
+      hGeo.setAttribute('iDir', new THREE.InstancedBufferAttribute(new Float32Array([0, 1, 1]), 3));
+      hGeo.setAttribute('iStyle', new THREE.InstancedBufferAttribute(new Float32Array([0, 0, 1]), 3));
+      hGeo.instanceCount = 1;
+      const hMesh = new THREE.Mesh(hGeo, shipMat);
+      hMesh.frustumCulled = false;
+
+      // 4. Nationwide tree instanced proxy
+      const trGeo = new THREE.InstancedBufferGeometry();
+      trGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
+      trGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
+      trGeo.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array([0, 0, 0]), 1));
+      trGeo.setAttribute('iPos', new THREE.InstancedBufferAttribute(new Float32Array([0, 0, 0]), 3));
+      trGeo.setAttribute('iScale', new THREE.InstancedBufferAttribute(new Float32Array([4, 10, 0]), 3));
+      trGeo.setAttribute('iTint', new THREE.InstancedBufferAttribute(new Float32Array([0.1, 0.2, 0.08, 0]), 4));
+      trGeo.instanceCount = 1;
+      const trMesh = new THREE.Mesh(trGeo, treeMat);
+      trMesh.frustumCulled = false;
+
+      scratch.add(tPts, sMesh, hMesh, trMesh);
+      try {
+        renderer.compile(scratch, camera);
+      } finally {
+        tGeo.dispose();
+        sGeo.dispose();
+        hGeo.dispose();
+        trGeo.dispose();
+      }
+    },
+
+    getStats(): NationwideLivingStats {
+      const activeDrawCalls =
+        (trafficMesh.visible ? 1 : 0) +
+        (shinkMesh.visible ? 1 : 0) +
+        (shipMesh.visible ? 1 : 0) +
+        (treeMesh.visible ? 1 : 0);
+      return {
+        trafficLights: lastTrafficLightCount,
+        shinkansenCars: lastShinkansenCarCount,
+        ships: lastShipCount,
+        trees: activeTreeCount,
+        activeDrawCalls,
+      };
+    },
+
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      trafficGeo.dispose();
+      shinkGeo.dispose();
+      shipGeo.dispose();
+      treeGeo.dispose();
+      trafficMat.dispose();
+      shinkansenMat.dispose();
+      shipMat.dispose();
+      treeMat.dispose();
+      group.clear();
+    },
+  };
+}

@@ -50,7 +50,9 @@ test('KyotoHero.astro and home.ts integrate Minimal HUD, streamlined explore/fli
   assert.doesNotMatch(homeSrc, /spotSelect\.focus\(/);
   assert.doesNotMatch(homeSrc, /syncAutoOrbitLoop/);
   assert.doesNotMatch(homeSrc, /createExploreButtons/);
-  assert.doesNotMatch(homeSrc, /上昇気流|Ridge lift/);
+  assert.match(homeSrc, /eagleThermalLift/);
+  assert.match(homeSrc, /is-thermal/);
+  assert.match(homeSrc, /上昇気流|Thermal \+/);
   assert.match(homeSrc, /--flight-hud-bottom/);
   assert.match(homeSrc, /const prevSheet = dockSheet;/);
   assert.match(homeSrc, /minimalActive \? dockExploreBtn : exploreToggle/);

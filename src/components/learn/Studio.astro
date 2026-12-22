@@ -87,10 +87,13 @@ const main = [
       </div>
 
       <div class="sl-card sl-tabs">
-        <div class="sl-tablist" role="tablist" aria-label={t('カメラの設定', 'Camera settings')}>
-          {tabs.map(([id, name], i) => (
-            <button type="button" role="tab" id={`tab-${id}`} aria-controls={`panel-${id}`} tabindex={i === 0 ? 0 : -1} aria-selected={i === 0 ? 'true' : 'false'} data-tab={id}>{name}</button>
-          ))}
+        <div class="sl-tablist-wrap">
+          <div class="sl-tablist" role="tablist" aria-label={t('カメラの設定', 'Camera settings')} data-custom-scroll="x" data-custom-scroll-always="true">
+            {tabs.map(([id, name], i) => (
+              <button type="button" role="tab" id={`tab-${id}`} aria-controls={`panel-${id}`} tabindex={i === 0 ? 0 : -1} aria-selected={i === 0 ? 'true' : 'false'} data-tab={id}>{name}</button>
+            ))}
+          </div>
+          <div class="sl-tablist-bar" data-custom-scroll-bar="x" hidden></div>
         </div>
 
         <div class="sl-panel" role="tabpanel" id="panel-hold" aria-labelledby="tab-hold" data-panel="hold">
@@ -211,7 +214,7 @@ const main = [
       </div>
     </div>
 
-    <aside class="sl-side" aria-label={t('アドバイスと真上から見た図', 'Advice and top view')}>
+    <aside class="sl-side" aria-label={t('アドバイスと真上から見た図', 'Advice and top view')} data-custom-scroll="y">
       <div class="sl-card">
         <h3 class="sl-title"><span>ADVICE</span>{t('アドバイス', 'Advice')}</h3>
         <ul class="sl-advice" data-advice aria-live="polite"></ul>
@@ -351,9 +354,12 @@ const main = [
     max-height: calc(100vh - var(--header-h) - 32px);
     overflow-y: auto;
     overscroll-behavior: contain;
-    scrollbar-width: thin;
     display: grid;
     gap: 16px;
+  }
+
+  .sl-side[data-ksb-overflow-y="true"] {
+    padding-inline-end: 16px;
   }
 
   .sl-card {
@@ -956,13 +962,21 @@ const main = [
 
   /* ---------- settings tabs ---------- */
 
+  .sl-tablist-wrap {
+    display: grid;
+    gap: 4px;
+    margin: -4px -4px 0;
+  }
+
   .sl-tablist {
     display: flex;
     gap: 2px;
-    margin: -4px -4px 0;
     overflow-x: auto;
     border-bottom: 1px solid var(--line);
-    scrollbar-width: thin;
+  }
+
+  .sl-tablist-bar {
+    margin-top: -2px;
   }
 
   .sl-tablist button {

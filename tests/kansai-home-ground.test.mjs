@@ -46,3 +46,29 @@ test('the Kobe and Nara city and park photographs cover the foreground at distin
     for(const d of [city,detail])assert.equal(asset('kyoto/'+d.file).toString('ascii',8,12),'WEBP');
   }
 });
+
+test('regional ground uses orthophoto-driven organic night lights, tone-matched district overlays, and live Kyoto bounds sync without 240 m waffle grids',()=>{
+  const groundSrc=readFileSync(new URL('../src/scripts/hero/regional-ground.ts',import.meta.url),'utf8');
+  const citySrc=readFileSync(new URL('../src/scripts/hero/regional-city.ts',import.meta.url),'utf8');
+
+  // Artificial 240 m axis-aligned waffle grid must never return.
+  assert.doesNotMatch(groundSrc,/fract\(p\.[xy]\/240\./);
+  assert.doesNotMatch(groundSrc,/\barterial[XZ]\b/);
+
+  // Organic orthophoto-driven road/urban extraction, canopy forest exclusion, and Uji/Otsu/Kusatsu hubs.
+  assert.match(groundSrc,/orthophotoRoadContrast\(/);
+  assert.match(groundSrc,/mappedForest/);
+  assert.match(groundSrc,/ujiHub/);
+  assert.match(groundSrc,/otsuHub/);
+  assert.match(groundSrc,/kusatsuHub/);
+
+  // Harmonized district/inset overlays and live uKyotoBox synchronization prevent Uji/Otsu seams.
+  assert.match(groundSrc,/overlayMatched\(photo\.rgb,uDistrict,uDistrictBox/);
+  assert.match(groundSrc,/overlayMatched\(photo\.rgb,uInset,uInsetBox/);
+  assert.match(groundSrc,/syncKyotoBox\(\)/);
+  assert.match(groundSrc,/altitude>1400/);
+
+  // Regional city scales border margin with detailRadius and extends high-altitude forward skyline reach.
+  assert.match(citySrc,/budget\.detailRadius\*540/);
+  assert.match(citySrc,/forwardSkyExtra/);
+});

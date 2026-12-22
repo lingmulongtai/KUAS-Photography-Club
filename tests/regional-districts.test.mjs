@@ -29,7 +29,10 @@ test('districtImagery reports covered zoom level for wide districts and close in
   assert.equal(update(7500,35500,3),17);
   // Inside nara outside nara-park (>150 m from inset): reports zoom 15.
   assert.equal(update(3000,33000,4),15);
-  // Shader helper exposes both standard overlay and tone-matched live overlay with empty-box guard.
+  // Shader helper exposes both standard overlay and tone-matched live overlay with empty-box guard,
+  // separable rounded-corner feathering, and fractional tone-match support for district sheets.
   assert.match(districtSampling,/vec3 overlayMatched\(/);
   assert.match(districtSampling,/box\.z<=box\.x \|\| box\.w<=box\.y/);
+  assert.match(districtSampling,/fe\.x\*fe\.y/);
+  assert.match(districtSampling,/matchTone>\.01/);
 });

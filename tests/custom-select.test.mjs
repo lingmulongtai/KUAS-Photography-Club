@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { enhanceSelect } from '../src/scripts/hero/custom-select.ts';
+import { enhanceSelect, normalizeSearchText } from '../src/scripts/hero/custom-select.ts';
 
 function createMockDom() {
   const docListeners = new Map();
@@ -186,7 +186,7 @@ test('enhanceSelect syncs options, dispatches change on click & keyboard, transl
 });
 
 test('enhanceSelect renders data-desc detailed options, syncs trigger.title, respects preferUp, and applies formatLabel', (t) => {
-  const { MockNode, MockSelect, document } = createMockDom();
+  const { MockNode, MockSelect, document, docListeners } = createMockDom();
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
   const prevEvent = globalThis.Event;
@@ -289,6 +289,288 @@ test('enhanceSelect renders data-desc detailed options, syncs trigger.title, res
   ctrl.trigger.focused = false;
   select.dispatchEvent({ type: 'focus' });
   assert.equal(ctrl.trigger.focused, true, 'native select focus forwards to custom trigger');
+
+  // Every enhanced dropdown list carries data-custom-scroll="y" for custom sketchbook scrollbars.
+  assert.equal(menu.dataset.customScroll, 'y');
+  assert.equal(menu.getAttribute('data-custom-scroll'), 'y');
+  assert.ok(menu.classList.contains('cs-list'));
+
+  ctrl.destroy();
+});
+
+test('enhanceSelect natively renders <optgroup> headers and skips them during click & keyboard navigation', (t) => {
+  const { MockNode, MockSelect, document, docListeners } = createMockDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevEvent = globalThis.Event;
+  globalThis.document = document;
+  globalThis.window = { innerHeight: 800 };
+  globalThis.Event = class Event { constructor(type, opts = {}) { this.type = type; this.bubbles = !!opts.bubbles; } };
+  t.after(() => {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.Event = prevEvent;
+  });
+
+  const makeOpt = (value, text, extra = {}) => {
+    const opt = new MockNode('option');
+    opt._value = value;
+    opt.value = value;
+    opt.textContent = text;
+    opt.disabled = Boolean(extra.disabled);
+    opt.dataset = extra.dataset ?? {};
+    return opt;
+  };
+  const makeGroup = (label, opts) => {
+    const grp = new MockNode('optgroup');
+    grp.label = label;
+    grp.setAttribute('label', label);
+    for (const o of opts) grp.appendChild(o);
+    return grp;
+  };
+
+  const placeholder = makeOpt('', 'スポットへ移動', { disabled: true });
+  const kiyomizu = makeOpt('kiyomizu', '清水寺');
+  const kinkaku = makeOpt('kinkaku', '金閣寺');
+  const skytree = makeOpt('tokyoSkytree', '東京スカイツリー');
+  const haneda = makeOpt('haneda', '羽田空港');
+
+  const gKyoto = makeGroup('京都', [kiyomizu, kinkaku]);
+  const gKanto = makeGroup('関東', [skytree, haneda]);
+
+  const parent = new MockNode('div');
+  const select = new MockSelect([placeholder, kiyomizu, kinkaku, skytree, haneda]);
+  select.id = 'hero-spot-grouped';
+  select.value = '';
+  select.appendChild(placeholder);
+  select.appendChild(gKyoto);
+  select.appendChild(gKanto);
+  parent.appendChild(select);
+
+  const ctrl = enhanceSelect(select, { className: 'cs-spot' });
+  const wrap = select.parentNode;
+  const list = wrap.children[2];
+  assert.equal(list.dataset.customScroll, 'y');
+  assert.equal(list.getAttribute('data-custom-scroll'), 'y');
+
+  // List renders [header(京都), opt(kiyomizu), opt(kinkaku), header(関東), opt(tokyoSkytree), opt(haneda)]
+  assert.equal(list.children.length, 6);
+  assert.ok(list.children[0].classList.contains('cs-group-label'));
+  assert.equal(list.children[0].getAttribute('role'), 'presentation');
+  assert.equal(list.children[0].textContent, '京都');
+  assert.ok(list.children[3].classList.contains('cs-group-label'));
+  assert.equal(list.children[3].textContent, '関東');
+
+  // Clicking a group header does NOT select anything or close the dropdown.
+  ctrl.open();
+  let changes = 0;
+  select.addEventListener('change', () => { changes++; });
+  list.children[3].dispatchEvent({ type: 'click' });
+  assert.equal(list.hidden, false, 'clicking group header must keep dropdown open');
+  assert.equal(changes, 0, 'clicking group header must not fire change');
+
+  // Keyboard ArrowDown/ArrowUp/Home/End and aria-activedescendant skip group headers cleanly.
+  assert.equal(ctrl.trigger.getAttribute('aria-activedescendant'), list.children[1].id);
+  ctrl.trigger.dispatchEvent({ type: 'keydown', key: 'ArrowDown' }); // kinkaku
+  assert.equal(ctrl.trigger.getAttribute('aria-activedescendant'), list.children[2].id);
+  ctrl.trigger.dispatchEvent({ type: 'keydown', key: 'ArrowDown' }); // skips header[3] -> tokyoSkytree[4]
+  assert.equal(ctrl.trigger.getAttribute('aria-activedescendant'), list.children[4].id);
+  assert.ok(list.children[4].classList.contains('cs-active'));
+  assert.ok(!list.children[3].classList.contains('cs-active'));
+
+  ctrl.trigger.dispatchEvent({ type: 'keydown', key: 'End' }); // haneda[5]
+  assert.equal(ctrl.trigger.getAttribute('aria-activedescendant'), list.children[5].id);
+  ctrl.trigger.dispatchEvent({ type: 'keydown', key: 'Home' }); // kiyomizu[1]
+  assert.equal(ctrl.trigger.getAttribute('aria-activedescendant'), list.children[1].id);
+  ctrl.trigger.dispatchEvent({ type: 'keydown', key: 'ArrowDown' });
+  ctrl.trigger.dispatchEvent({ type: 'keydown', key: 'ArrowDown' });
+  ctrl.trigger.dispatchEvent({ type: 'keydown', key: 'Enter' });
+  assert.equal(select.value, 'tokyoSkytree');
+  assert.equal(changes, 1);
+  assert.equal(list.hidden, true);
+
+  // Translating <optgroup> & <option> labels refreshes group headers cleanly on sync().
+  gKyoto.label = 'Kyoto';
+  gKanto.label = 'Kanto';
+  skytree.textContent = 'Tokyo Skytree';
+  ctrl.sync();
+  assert.equal(list.children[0].textContent, 'Kyoto');
+  assert.equal(list.children[3].textContent, 'Kanto');
+  assert.equal(ctrl.trigger.children[0].textContent, 'Tokyo Skytree');
+
+  ctrl.destroy();
+});
+
+test('enhanceSelect searchable mode filters options & hides empty <optgroup>s across JP/EN queries with keyboard support', (t) => {
+  assert.equal(normalizeSearchText('ＴＯＫＹＯ　フジ'), 'tokyo ふじ');
+
+  const { MockNode, MockSelect, document, docListeners } = createMockDom();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevEvent = globalThis.Event;
+  globalThis.document = document;
+  globalThis.window = { innerHeight: 800 };
+  globalThis.Event = class Event { constructor(type, opts = {}) { this.type = type; this.bubbles = !!opts.bubbles; } };
+  t.after(() => {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.Event = prevEvent;
+  });
+
+  const makeOpt = (value, text, extra = {}) => {
+    const opt = new MockNode('option');
+    opt._value = value;
+    opt.value = value;
+    opt.textContent = text;
+    opt.disabled = Boolean(extra.disabled);
+    opt.dataset = extra.dataset ?? {};
+    return opt;
+  };
+  const makeGroup = (label, opts) => {
+    const grp = new MockNode('optgroup');
+    grp.label = label;
+    grp.setAttribute('label', label);
+    for (const o of opts) grp.appendChild(o);
+    return grp;
+  };
+
+  const placeholder = makeOpt('', 'スポットへ移動', { disabled: true });
+  const fuji = makeOpt('mtFuji', '富士山・河口湖', { dataset: { search: '富士山 Mt. Fuji Lake Kawaguchi 忠霊塔' } });
+  const skytree = makeOpt('tokyoSkytree', '東京スカイツリー', { dataset: { search: '東京スカイツリー Tokyo Skytree 関東' } });
+  const haneda = makeOpt('haneda', '羽田空港', { dataset: { search: '羽田空港 Tokyo Haneda Airport HND 東京' } });
+  const sapporo = makeOpt('sapporo', '札幌・大通公園', { dataset: { search: '札幌 Sapporo Odori Park 北海道' } });
+  const naha = makeOpt('naha', '那覇・首里城', { dataset: { search: '那覇 首里城 Naha Shuri Castle 沖縄 Okinawa' } });
+
+  const gChubu = makeGroup('中部', [fuji]);
+  const gKanto = makeGroup('関東', [skytree, haneda]);
+  const gHokkaido = makeGroup('北海道', [sapporo]);
+  const gKyushu = makeGroup('九州・沖縄', [naha]);
+
+  const parent = new MockNode('div');
+  const select = new MockSelect([placeholder, fuji, skytree, haneda, sapporo, naha]);
+  select.id = 'hero-spot';
+  select.value = '';
+  select.appendChild(placeholder);
+  select.appendChild(gChubu);
+  select.appendChild(gKanto);
+  select.appendChild(gHokkaido);
+  select.appendChild(gKyushu);
+  parent.appendChild(select);
+
+  const ctrl = enhanceSelect(select, { className: 'cs-spot', searchable: true, lang: 'ja' });
+  const wrap = select.parentNode;
+  const panel = wrap.children[2];
+  assert.ok(panel.classList.contains('cs-menu'));
+  assert.ok(panel.classList.contains('cs-menu--searchable'));
+
+  const searchWrap = panel.children[0];
+  const searchInput = searchWrap.children[0];
+  const clearBtn = searchWrap.children[1];
+  const list = panel.children[1];
+  assert.equal(searchInput.className, 'cs-search');
+  assert.equal(clearBtn.className, 'cs-search-clear');
+  assert.equal(clearBtn.hidden, true);
+  assert.equal(list.className, 'cs-list');
+  assert.equal(list.dataset.customScroll, 'y');
+  assert.equal(list.getAttribute('data-custom-scroll'), 'y');
+  assert.match(searchInput.placeholder, /検索/);
+
+  const visibleOptionValues = () =>
+    list.children
+      .filter((el) => el.classList.contains('cs-option') && !el.hidden)
+      .map((el) => el.dataset.value);
+  const visibleGroupLabels = () =>
+    list.children
+      .filter((el) => el.classList.contains('cs-group-label') && !el.hidden)
+      .map((el) => el.textContent);
+  const emptyRow = () => list.children.find((el) => el.classList.contains('cs-empty'));
+
+  const typeQuery = (q) => {
+    searchInput.value = q;
+    searchInput.dispatchEvent({ type: 'input' });
+  };
+
+  ctrl.open();
+  assert.equal(panel.hidden, false);
+  assert.equal(searchInput.focused, true, 'opening searchable dropdown focuses the filter input');
+  assert.equal(visibleOptionValues().length, 5);
+  assert.equal(visibleGroupLabels().length, 4);
+
+  // Japanese & English queries filter accurately and hide empty <optgroup> headers.
+  typeQuery('富士');
+  assert.deepEqual(visibleOptionValues(), ['mtFuji']);
+  assert.deepEqual(visibleGroupLabels(), ['中部']);
+  assert.equal(clearBtn.hidden, false);
+  assert.equal(emptyRow().hidden, true);
+
+  typeQuery('fuji');
+  assert.deepEqual(visibleOptionValues(), ['mtFuji']);
+  assert.deepEqual(visibleGroupLabels(), ['中部']);
+
+  typeQuery('東京');
+  assert.deepEqual(visibleOptionValues(), ['tokyoSkytree', 'haneda']);
+  assert.deepEqual(visibleGroupLabels(), ['関東']);
+
+  typeQuery('tokyo');
+  assert.deepEqual(visibleOptionValues(), ['tokyoSkytree', 'haneda']);
+
+  typeQuery('札幌');
+  assert.deepEqual(visibleOptionValues(), ['sapporo']);
+  assert.deepEqual(visibleGroupLabels(), ['北海道']);
+
+  typeQuery('羽田');
+  assert.deepEqual(visibleOptionValues(), ['haneda']);
+  assert.deepEqual(visibleGroupLabels(), ['関東']);
+
+  typeQuery('naha');
+  assert.deepEqual(visibleOptionValues(), ['naha']);
+  assert.deepEqual(visibleGroupLabels(), ['九州・沖縄']);
+
+  // No match shows empty row and hides every group header.
+  typeQuery('zzzz-nonexistent');
+  assert.deepEqual(visibleOptionValues(), []);
+  assert.deepEqual(visibleGroupLabels(), []);
+  assert.equal(emptyRow().hidden, false);
+
+  // Clear button resets query & restores every group and option without closing.
+  clearBtn.dispatchEvent({ type: 'click' });
+  assert.equal(searchInput.value, '');
+  assert.equal(clearBtn.hidden, true);
+  assert.equal(panel.hidden, false);
+  assert.equal(visibleOptionValues().length, 5);
+  assert.equal(visibleGroupLabels().length, 4);
+
+  // Keydown in searchInput stops propagation (so hero hotkeys never fire) and supports ArrowDown + Enter selection.
+  let propagated = true;
+  typeQuery('tokyo');
+  searchInput.dispatchEvent({
+    type: 'keydown',
+    key: 'ArrowDown',
+    stopPropagation() { propagated = false; },
+    preventDefault() {},
+  });
+  assert.equal(propagated, false, 'search input keydown must stopPropagation to protect hero hotkeys');
+  searchInput.dispatchEvent({ type: 'keydown', key: 'Enter' });
+  assert.equal(select.value, 'haneda', 'ArrowDown from tokyoSkytree -> haneda, Enter selects haneda');
+  assert.equal(panel.hidden, true);
+  assert.equal(searchInput.value, '', 'closing resets search query for next open');
+
+  // Language switch updates placeholder and empty state text.
+  ctrl.setLanguage('en');
+  assert.match(searchInput.placeholder, /Search/i);
+  assert.match(emptyRow().textContent, /No matching/i);
+
+  // Interacting with an external custom-scrollbar overlay rail (.ksb-rail) must NOT close the open dropdown.
+  ctrl.open();
+  const fakeRailThumb = new MockNode('div');
+  fakeRailThumb.closest = (sel) => (sel.includes('.ksb-rail') ? fakeRailThumb : null);
+  for (const fn of docListeners.get('pointerdown') ?? []) fn({ target: fakeRailThumb });
+  assert.equal(panel.hidden, false, 'dragging .ksb-rail custom scrollbar thumb must keep dropdown open');
+  // Clicking outside wrap & outside scrollbar rails still closes cleanly.
+  const outsideNode = new MockNode('div');
+  outsideNode.closest = () => null;
+  for (const fn of docListeners.get('pointerdown') ?? []) fn({ target: outsideNode });
+  assert.equal(panel.hidden, true);
 
   ctrl.destroy();
 });

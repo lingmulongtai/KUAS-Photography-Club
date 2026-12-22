@@ -43,7 +43,7 @@ export const WORLD_BOUNDS = {
   minZ: -18500,
   maxZ: 19500,
   minAgl: 25,
-  maxY: 3000,
+  maxY: 12000,
 } as const;
 
 const RAD = Math.PI / 180;
@@ -241,7 +241,10 @@ export function stepSpaceMouseCamera(
   // Step E: World & terrain clearance bounds (500 m margin inside travelBounds, matching free-explore.ts)
   x = clamp(x, bounds[0] + 500, bounds[2] - 500);
   z = clamp(z, bounds[1] + 500, bounds[3] - 500);
-  y = clamp(y, ground(x, z) + WORLD_BOUNDS.minAgl, WORLD_BOUNDS.maxY);
+  const groundY = ground(x, z);
+  const minY = groundY + WORLD_BOUNDS.minAgl;
+  const maxY = Math.max(WORLD_BOUNDS.maxY, groundY + 4000);
+  y = clamp(y, minY, maxY);
 
   pose.x = x;
   pose.y = y;
@@ -349,7 +352,10 @@ export function decomposeCameraAffine(
   const bounds = options.bounds ?? [-34000, -19000, 13000, 20000];
   const x = clamp(matrix16[12], bounds[0] + 500, bounds[2] - 500);
   const z = clamp(matrix16[14], bounds[1] + 500, bounds[3] - 500);
-  const y = clamp(matrix16[13], ground(x, z) + WORLD_BOUNDS.minAgl, WORLD_BOUNDS.maxY);
+  const groundY = ground(x, z);
+  const minY = groundY + WORLD_BOUNDS.minAgl;
+  const maxY = Math.max(WORLD_BOUNDS.maxY, groundY + 4000);
+  const y = clamp(matrix16[13], minY, maxY);
 
   return { x, y, z, yaw, pitch, roll };
 }

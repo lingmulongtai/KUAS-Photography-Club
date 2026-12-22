@@ -30,7 +30,7 @@ const href = (lang: SiteLanguage) => `${languagePath('/guidelines/', lang)}?lang
   </nav>
 
   <div class="layout">
-    <aside class="toc" aria-label={current.id === 'en' ? 'Table of contents' : '目次'}>
+    <aside class="toc" aria-label={current.id === 'en' ? 'Table of contents' : '目次'} data-custom-scroll="y">
       <p class="edge">CONTENTS</p>
       <ol>
         {toc.map((h) => <li><a href={`#${h.slug}`} lang={current.lang} dir={rtl ? 'rtl' : 'ltr'}>{h.text}</a></li>)}
@@ -92,6 +92,10 @@ const href = (lang: SiteLanguage) => `${languagePath('/guidelines/', lang)}?lang
     gap: 12px;
     max-height: calc(100vh - var(--header-h) - 48px);
     overflow-y: auto;
+  }
+
+  .toc[data-ksb-overflow-y="true"] {
+    padding-inline-end: 16px;
   }
 
   .toc ol {

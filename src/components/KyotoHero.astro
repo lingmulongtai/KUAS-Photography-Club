@@ -16,8 +16,9 @@ const en = lang === 'en';
 const local = (href: string) => languagePath(href, lang);
 import { getTrips, pinTripsFrom } from '../lib/trips';
 import { completeSpotPreviews } from '../data/spot-samples';
-import { SPOTS } from '../data/spots';
-import { REGIONAL_PLACES, EXTRA_LANDMARKS, PANORAMA_VIEWS, VIEWS } from '../scripts/hero/views';
+import { HERO_SPOT_GROUPS, PANORAMA_VIEWS, VIEWS } from '../scripts/hero/views';
+import { AIRPORTS_CATALOG, getAirportApproachRunways } from '../scripts/hero/airports-data';
+import { SCENIC_FLIGHT_PLANS } from '../scripts/hero/airliner-flight';
 import { MAP_DATA_VERSION } from '../scripts/hero/asset-cache';
 import { RIDE_ROUTES } from '../scripts/hero/ride-mode';
 const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
@@ -47,10 +48,10 @@ const kuasGalleryHref =
         if (poster.complete && !poster.naturalWidth) useOriginal();
       })();
     </script>
-    <canvas aria-label={en ? 'Explore Kyoto, Shiga, Osaka, Nara and Hyogo using real terrain and building data. Drag to look around or select a place to fly there.' : '京都・滋賀・大阪・奈良・兵庫の地形と街並みを巡る3D風景。ドラッグで見回し、地点を選ぶと移動できます。'}></canvas>
+    <canvas aria-label={en ? 'Explore Kyoto, Kansai, and destinations across Japan using real terrain and building data. Drag to look around or select a place to fly there.' : '京都・関西をはじめ日本全国の地形と街並みを巡る3D風景。ドラッグで見回し、地点を選ぶと移動できます。'}></canvas>
   </div>
   <div class="hero-controls">
-    <nav class="views" aria-label={en ? 'Scenic viewpoints' : '展望地点'}>
+    <nav class="views" data-custom-scroll="x" data-custom-scroll-always="true" aria-label={en ? 'Scenic viewpoints' : '展望地点'}>
       <img
         class="hero-btn-icon views-bar-icon"
         src="/icons/hero/hero-icon-view-48.webp"
@@ -91,9 +92,13 @@ const kuasGalleryHref =
       <label class="visually-hidden" for="hero-spot">{en ? 'Explore a place in 3D' : '3Dで近づくスポット'}</label>
       <select id="hero-spot" class="spot-select" disabled>
         <option value="" selected disabled>{en ? 'Explore a place' : 'スポットへ移動'}</option>
-        {SPOTS.map(spot => <option value={spot.id}>{spot[lang]}</option>)}
-        {REGIONAL_PLACES.map(p => <option value={'region-'+p.id}>{p[lang]}</option>)}
-        {EXTRA_LANDMARKS.map(m => <option value={m.id}>{m[lang]}</option>)}
+        {HERO_SPOT_GROUPS.map(g => (
+          <optgroup label={g[lang]} data-group-id={g.id}>
+            {g.options.map(opt => (
+              <option value={opt.value} data-search={opt.search}>{opt[lang]}</option>
+            ))}
+          </optgroup>
+        ))}
       </select>
       <button type="button" class="spot-return" hidden>{en ? 'Back to view' : '展望へ戻る'}</button>
       <a class="spot-records" hidden>{en ? 'Outing records' : '活動記録'}</a>
@@ -111,6 +116,14 @@ const kuasGalleryHref =
         />
         <span class="explore-label-full" data-explore-label-full>{en ? 'Explore freely ↗' : '自由散策を始める ↗'}</span>
         <span class="explore-label-short" data-explore-label-short>{en ? 'Explore' : '散策'}</span>
+      </button>
+      <button type="button" class="atlas-toggle" data-atlas-open aria-expanded="false" aria-controls="hero-minimap" aria-label={en ? 'Open Japan Atlas map' : '日本全国マップを開く'} title={en ? 'Open interactive 47-prefecture Japan Atlas' : '47都道府県の全国マップを開く'} disabled>
+        <svg class="hero-btn-icon atlas-icon" viewBox="0 0 22 22" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.5 5.8 8 3.5l6 2.5 5.5-2.3v12.5L14 18.5 8 16l-5.5 2.3V5.8Z" />
+          <path d="M8 3.5V16M14 6v12.5" />
+        </svg>
+        <span class="atlas-label-full" data-atlas-label-full>{en ? 'Japan Atlas' : '全国マップ'}</span>
+        <span class="atlas-label-short" data-atlas-label-short>{en ? 'Atlas' : '地図'}</span>
       </button>
       <!-- bird flight toggle -->
       <button type="button" class="bird-toggle" data-bird-toggle aria-pressed="false" disabled>
@@ -295,11 +308,12 @@ const kuasGalleryHref =
   <aside class="flight-approach-hud" data-flight-approach aria-label={en ? 'Airliner instruments and approach guidance' : '旅客機計器・着陸誘導'} hidden>
     <div class="flight-inst-row">
       <span class="flight-inst-item"><small data-inst-spd-lbl>{en ? 'SPD' : '速度'}</small><strong class="num" data-inst-spd>140 kt</strong></span>
-      <span class="flight-inst-item"><small data-inst-alt-lbl>{en ? 'AGL' : '対地'}</small><strong class="num" data-inst-alt>185 m</strong></span>
+      <span class="flight-inst-item"><small data-inst-hdg-lbl>{en ? 'HDG' : '方位'}</small><strong class="num" data-inst-hdg>320°</strong></span>
+      <span class="flight-inst-item"><small data-inst-alt-lbl>{en ? 'ALT' : '高度'}</small><strong class="num" data-inst-alt>185 m</strong></span>
       <span class="flight-inst-item"><small data-inst-vsi-lbl>{en ? 'V/S' : '昇降'}</small><strong class="num" data-inst-vsi>-700 fpm</strong></span>
       <span class="flight-warn-badge is-danger" data-inst-stall hidden>{en ? 'STALL' : '失速注意'}</span>
       <span class="flight-warn-badge is-amber" data-inst-gear-warn hidden>{en ? 'GEAR' : '脚未展開'}</span>
-      <span class="flight-warn-badge is-info" data-inst-loading hidden>{en ? 'Loading Itami & surroundings…' : '伊丹空港と周辺の街並みを読み込み中…'}</span>
+      <span class="flight-warn-badge is-info" data-inst-loading hidden>{en ? 'Loading airport & surroundings…' : '空港と周辺の街並みを読み込み中…'}</span>
     </div>
     <div class="flight-ils-row" data-flight-ils hidden>
       <span class="flight-rwy-tag num" data-inst-rwy>ITM 32L · 3.5 km</span>
@@ -321,6 +335,18 @@ const kuasGalleryHref =
         <i data-papi-dot="0"></i><i data-papi-dot="1"></i><i data-papi-dot="2"></i><i data-papi-dot="3"></i>
       </span>
     </div>
+    <div class="flight-nav-row" data-flight-nav hidden>
+      <span class="flight-nav-dest num" data-nav-dest>DEST HND</span>
+      <span class="flight-nav-sep" aria-hidden="true">·</span>
+      <span class="flight-nav-item num" data-nav-dist>362 km</span>
+      <span class="flight-nav-sep" aria-hidden="true">·</span>
+      <span class="flight-nav-item num" data-nav-brg>BRG 074°</span>
+      <span class="flight-nav-sep" aria-hidden="true">·</span>
+      <span class="flight-nav-item num" data-nav-eta>ETA 14m</span>
+      <span class="flight-nav-sep" aria-hidden="true">·</span>
+      <span class="flight-nav-item num" data-nav-tod>TOD 65 km</span>
+      <span class="flight-warn-badge is-amber" data-nav-tod-alert hidden>{en ? 'TOD' : '降下開始'}</span>
+    </div>
   </aside>
 
   <div class="flight-eagle-badge" data-eagle-badge role="status" aria-live="polite" hidden></div>
@@ -332,7 +358,7 @@ const kuasGalleryHref =
     </div>
     <div class="flight-td-actions" data-td-actions hidden>
       <button type="button" class="flight-hud-btn is-primary" data-flight-takeoff>{en ? 'Take off' : '離陸する'}</button>
-      <button type="button" class="flight-hud-btn" data-itami-retry>{en ? 'Retry Itami' : 'もう一度伊丹に着陸'}</button>
+      <button type="button" class="flight-hud-btn" data-itami-retry>{en ? 'Retry ITM' : 'もう一度ITMに着陸'}</button>
     </div>
   </aside>
 
@@ -350,16 +376,57 @@ const kuasGalleryHref =
       <button type="button" class="flight-hud-btn" data-eagle-land-btn title={en ? 'Hold B to slow and land; press Space to take off' : 'B長押しで減速・着地、Spaceで離陸'}>{en ? 'Slow/Land' : '減速・着地'}</button>
     </div>
     <div class="flight-airliner-ctrls" data-airliner-ctrls hidden>
-      <button type="button" class="flight-hud-btn is-primary" data-itami-approach>{en ? 'Land at Itami' : '伊丹に着陸'}</button>
-      <label class="bird-speed flight-throttle">
-        <span class="bird-speed-label" data-throttle-label>{en ? 'THR' : '推力'}</span>
-        <input class="bird-speed-range" type="range" min="0" max="100" step="2" value="64" data-airliner-throttle aria-label={en ? 'Engine throttle' : 'エンジン推力'} />
-        <strong class="bird-speed-val num" data-throttle-val>64%</strong>
-      </label>
-      <button type="button" class="flight-hud-btn num" data-airliner-flaps title={en ? 'Cycle flaps (F)' : 'フラップ切替 (F)'}>F0</button>
-      <button type="button" class="flight-hud-btn" data-airliner-gear aria-pressed="false" title={en ? 'Toggle landing gear (G)' : '着陸脚 (G)'}>{en ? 'Gear' : '脚'}</button>
-      <button type="button" class="flight-hud-btn" data-airliner-cam aria-pressed="false" title={en ? 'Toggle chase / cockpit view (V)' : '視点切替 (V)'}>{en ? 'View' : '視点'}</button>
-      <button type="button" class="flight-hud-btn" data-airliner-assist aria-pressed="false" title={en ? 'Gentle approach & landing assist' : '着陸アシスト'}>{en ? 'Assist' : 'アシスト'}</button>
+      <div class="flight-airliner-row flight-airliner-row--nav">
+        <label class="visually-hidden" for="hero-airport-approach">{en ? 'Choose landing airport & runway' : '着陸する空港・滑走路を選択'}</label>
+        <select id="hero-airport-approach" class="flight-airport-select" data-airport-approach-select aria-label={en ? 'Choose landing airport & runway' : '着陸する空港・滑走路を選択'}>
+          {AIRPORTS_CATALOG.map(ap => (
+            <optgroup label={`${ap.iata} · ${ap[lang]}`} data-airport-id={ap.id}>
+              {getAirportApproachRunways(ap.id).map(rwy => (
+                <option
+                  value={rwy.runwayId}
+                  selected={rwy.runwayId === 'itm-32L'}
+                  data-short-label={rwy.label}
+                  data-search={`${ap.iata} ${ap.icao} ${ap.ja} ${ap.en} ${rwy.label} ${rwy.designator}`}
+                >{`${rwy.label} (${rwy.lengthM}m)`}</option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+        <button type="button" class="flight-hud-btn is-primary" data-itami-approach>{en ? 'Land' : '着陸'}</button>
+        <label class="visually-hidden" for="hero-flight-plan">{en ? 'Flight plan or destination' : 'フライトプラン・目的地'}</label>
+        <select id="hero-flight-plan" class="flight-plan-select" data-flight-plan-select aria-label={en ? 'Flight plan or destination' : 'フライトプラン・目的地'}>
+          <option value="" selected data-short-label={en ? 'Route' : '航路'}>{en ? 'None (Clear route)' : '解除（航路なし）'}</option>
+          <optgroup label={en ? 'Scenic Routes' : 'おすすめ遊覧ルート'} data-plan-group="scenic">
+            {SCENIC_FLIGHT_PLANS.map(plan => (
+              <option
+                value={`scenic:${plan.id}`}
+                data-short-label={`${plan.originCode}→${plan.destCode}`}
+                data-desc={en ? plan.highlightEn : plan.highlightJa}
+              >{en ? plan.nameEn : plan.nameJa}</option>
+            ))}
+          </optgroup>
+          <optgroup label={en ? 'Destination Airport' : '目的地空港'} data-plan-group="dest">
+            {AIRPORTS_CATALOG.map(ap => (
+              <option
+                value={`dest:${ap.iata}`}
+                data-short-label={`→ ${ap.iata}`}
+              >{`${ap.iata} ${ap[lang]}`}</option>
+            ))}
+          </optgroup>
+        </select>
+        <button type="button" class="flight-hud-btn" data-airliner-warp aria-pressed="false" title={en ? 'High-altitude cruise warp (×3 speed above 1,500 m AGL)' : '高高度ワープ巡航（対地1,500m以上で超高速移動）'}>{en ? 'Warp' : '高速巡航'}</button>
+      </div>
+      <div class="flight-airliner-row flight-airliner-row--sys">
+        <label class="bird-speed flight-throttle">
+          <span class="bird-speed-label" data-throttle-label>{en ? 'THR' : '推力'}</span>
+          <input class="bird-speed-range" type="range" min="0" max="100" step="2" value="64" data-airliner-throttle aria-label={en ? 'Engine throttle' : 'エンジン推力'} />
+          <strong class="bird-speed-val num" data-throttle-val>64%</strong>
+        </label>
+        <button type="button" class="flight-hud-btn num" data-airliner-flaps title={en ? 'Cycle flaps (F)' : 'フラップ切替 (F)'}>F0</button>
+        <button type="button" class="flight-hud-btn" data-airliner-gear aria-pressed="false" title={en ? 'Toggle landing gear (G)' : '着陸脚 (G)'}>{en ? 'Gear' : '脚'}</button>
+        <button type="button" class="flight-hud-btn" data-airliner-cam aria-pressed="false" title={en ? 'Toggle chase / cockpit view (V)' : '視点切替 (V)'}>{en ? 'View' : '視点'}</button>
+        <button type="button" class="flight-hud-btn" data-airliner-assist aria-pressed="false" title={en ? 'Gentle approach & landing assist' : '着陸アシスト'}>{en ? 'Assist' : 'アシスト'}</button>
+      </div>
     </div>
     <button type="button" class="bird-exit" data-bird-exit>{en ? 'Exit' : '降りる'}</button>
   </aside>
@@ -403,7 +470,7 @@ const kuasGalleryHref =
       <span class="sky-toggle-label">{en ? 'Sky · Season' : '時間・季節'}</span>
     </button>
 
-    <aside id="hero-sky-chip" class="sky-chip" tabindex="-1" aria-label={en ? 'Kyoto sky' : '京都の空'}>
+    <aside id="hero-sky-chip" class="sky-chip" data-custom-scroll="y" tabindex="-1" aria-label={en ? 'Kyoto sky' : '京都の空'}>
       <button type="button" class="sky-close" aria-label={en ? 'Close time and season controls' : '時間・季節パネルを閉じる'}>✕</button>
       <p class="now">
         <span class="clock num" data-clock title={en ? 'Drag left or right to scrub time' : '左右にドラッグして時刻を調整'}>--:--</span>
@@ -542,7 +609,8 @@ const kuasGalleryHref =
     <h2 id="spot-card-title" data-spot-title></h2>
     <div class="card-pane card-info-pane" data-card-pane="info">
       <p class="small spot-card-meta" data-spot-meta></p>
-      <div class="spot-thumbs" data-spot-thumbs hidden></div>
+      <div class="spot-thumbs" data-spot-thumbs data-custom-scroll="x" data-custom-scroll-always="true" hidden></div>
+      <div class="spot-thumbs-bar" data-custom-scroll-bar="x" hidden></div>
     </div>
     <div class="card-pane card-sky-pane" data-card-pane="sky" hidden>
       <div class="card-sky-head">
@@ -632,7 +700,7 @@ const kuasGalleryHref =
           </div>
           <div class="tour-copy">
             <p class="tour-headline" id="tour-card-1-title">
-              {en ? 'Explore Kyoto, Osaka, Nara, Shiga and Hyogo just like Google Maps.' : 'Google マップと同じ感覚で、京都・大阪・奈良・滋賀・兵庫を見て回れます。'}
+              {en ? 'Explore Kyoto, Kansai, and all of Japan just like Google Maps.' : 'Google マップと同じ感覚で、京都・関西から日本全国まで見て回れます。'}
             </p>
             <svg class="tour-wave" viewBox="0 0 140 8" preserveAspectRatio="none" aria-hidden="true">
               <path d="M2 5 Q20 1.5 38 5 T74 5 T110 5 T138 4.5" />
@@ -721,22 +789,50 @@ const kuasGalleryHref =
     </div>
   </aside>
 
-  <!-- Minimap & current place HUD (visible during free explore / flight) -->
-  <aside class="hero-minimap" data-minimap aria-label={en ? 'Current location minimap' : '現在地ミニマップ'} aria-hidden="true">
+  <!-- Interactive Minimap & Expandable Japan Atlas (compact HUD in explore/flight; centered Atlas modal anytime) -->
+  <div class="atlas-backdrop" data-atlas-backdrop hidden></div>
+  <div id="hero-minimap" class="hero-minimap" data-minimap role="region" aria-label={en ? 'Current location minimap' : '現在地ミニマップ'} aria-hidden="true">
+    <div class="minimap-atlas-head" data-minimap-atlas-head hidden>
+      <div class="minimap-atlas-title-wrap">
+        <strong class="minimap-atlas-title" data-minimap-atlas-title>{en ? 'Japan Atlas · 47 Prefectures' : '日本全国アトラス · Japan Atlas'}</strong>
+        <span class="minimap-atlas-hint" data-minimap-atlas-hint>{en ? 'Click map to fly anywhere in Japan' : '地図をクリックして移動'}</span>
+      </div>
+      <button type="button" class="minimap-atlas-close" data-minimap-close aria-label={en ? 'Close Japan Atlas' : '全国アトラスを閉じる'}>×</button>
+    </div>
     <div class="minimap-place" aria-live="polite" aria-atomic="true">
       <p class="minimap-primary" data-minimap-primary></p>
       <p class="minimap-secondary" data-minimap-secondary hidden></p>
     </div>
-    <button
-      type="button"
-      class="minimap-pad"
-      data-minimap-toggle
-      aria-pressed="false"
-      aria-label={en ? 'Minimap (25 km view). Click to show the whole Kansai region.' : 'ミニマップ（周辺25 km表示）。クリックで関西全域に切り替え。'}
-    >
-      <canvas class="minimap-canvas"></canvas>
-    </button>
-  </aside>
+    <div class="minimap-frame">
+      <div
+        class="minimap-pad"
+        data-minimap-stage
+        data-minimap-toggle
+        role="application"
+        tabindex="0"
+        aria-label={en ? 'Minimap (25 km view). Click markers to fly or click map to cycle zoom.' : 'ミニマップ（周辺25 km表示）。マーカーで移動、空白クリックで縮尺切替。'}
+      >
+        <canvas class="minimap-canvas"></canvas>
+        <div class="minimap-tooltip" data-minimap-tooltip hidden></div>
+      </div>
+      <div class="minimap-controls">
+        <button
+          type="button"
+          class="minimap-ctrl-btn minimap-zoom-btn"
+          data-minimap-zoom
+          aria-label={en ? 'Cycle map zoom (Local / Region / Japan)' : 'マップ縮尺を切替（周辺 / 関西 / 日本）'}
+        >{en ? 'Local' : '周辺'}</button>
+        <button
+          type="button"
+          class="minimap-ctrl-btn minimap-expand-btn"
+          data-minimap-expand
+          aria-expanded="false"
+          aria-label={en ? 'Expand Japan Atlas' : '日本全国アトラスを拡大'}
+          title={en ? 'Expand Japan Atlas' : '日本全国アトラスを拡大'}
+        >⤢</button>
+      </div>
+    </div>
+  </div>
 
   <p class="credit">{en ? 'Terrain & aerials: GSI · Buildings: GSI & PLATEAU (MLIT) · Forests: © OpenStreetMap contributors, ESA WorldCover 2021 & JAXA HRLULC · Sky & Weather: Yale BSC5 & JMA · ' : '地形・航空写真：国土地理院　建物：国土地理院・PLATEAU（国土交通省）　森林：© OpenStreetMap contributors・ESA WorldCover 2021・JAXA HRLULC　星空・気象：Yale BSC5・気象庁　'}<a href={local('/map-sources/')}>{en?'Sources':'出典'}</a></p>
   <a class="scroll-cue" href="#intro"><span>{en ? 'About the club' : '写真部の紹介へ'}</span></a>
@@ -806,7 +902,8 @@ const kuasGalleryHref =
     margin-right: 1px;
   }
 
-  .explore-label-short {
+  .explore-label-short,
+  .atlas-label-short {
     display: none;
   }
 
@@ -960,7 +1057,7 @@ const kuasGalleryHref =
   .hero.is-cinema .area-status,
   .hero.is-riding .area-status,
   .hero.is-minimal .area-status { display: none; }
-  .explore-toggle, .ride-toggle, .explore-help, .cinema-toggle {
+  .explore-toggle, .atlas-toggle, .ride-toggle, .explore-help, .cinema-toggle {
     position: relative;
     display: inline-flex;
     align-items: center;
@@ -978,12 +1075,17 @@ const kuasGalleryHref =
     transition: background-color 0.18s, border-color 0.18s, color 0.18s, transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1);
   }
   .explore-help { border-radius: var(--sketch-radius-chip); }
-  .explore-toggle[aria-pressed='true'], .ride-toggle[aria-pressed='true'], .explore-help[aria-expanded='true'], .cinema-toggle[aria-pressed='true'] {
+  .atlas-toggle .atlas-icon {
+    width: 17px;
+    height: 17px;
+    color: var(--sketch-accent);
+  }
+  .explore-toggle[aria-pressed='true'], .atlas-toggle[aria-expanded='true'], .ride-toggle[aria-pressed='true'], .explore-help[aria-expanded='true'], .cinema-toggle[aria-pressed='true'] {
     border-color: var(--sketch-accent);
     background: var(--sketch-active-bg);
     color: var(--sketch-accent);
   }
-  .explore-toggle:disabled, .ride-toggle:disabled, .explore-help:disabled, .cinema-toggle:disabled { opacity: .55; cursor: default; transform: none; }
+  .explore-toggle:disabled, .atlas-toggle:disabled, .ride-toggle:disabled, .explore-help:disabled, .cinema-toggle:disabled { opacity: .55; cursor: default; transform: none; }
   .explore-guide {
     position: absolute;
     z-index: 4;
@@ -1113,14 +1215,14 @@ const kuasGalleryHref =
   .sky-sound-pills button:hover { background: var(--sketch-fill-hover); border-color: var(--sketch-accent); }
   .sky-sound-pills button[aria-pressed='true'] { background: var(--sketch-active-bg); border-color: var(--sketch-accent); color: var(--sketch-accent); }
   .sky-sound-pills button:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
-  .explore-toggle:hover:not(:disabled), .ride-toggle:hover:not(:disabled), .explore-help:hover:not(:disabled), .cinema-toggle:hover:not(:disabled) {
+  .explore-toggle:hover:not(:disabled), .atlas-toggle:hover:not(:disabled), .ride-toggle:hover:not(:disabled), .explore-help:hover:not(:disabled), .cinema-toggle:hover:not(:disabled) {
     background: var(--sketch-fill-hover);
     border-color: var(--sketch-accent);
     color: var(--sketch-accent);
     transform: translateY(-1px) rotate(0.45deg);
   }
-  .explore-help:hover:not(:disabled) { transform: translateY(-1px) rotate(-0.45deg); }
-  .explore-toggle:focus-visible, .ride-toggle:focus-visible, .explore-help:focus-visible, .cinema-toggle:focus-visible, .minimal-toggle:focus-visible, .spacemouse-toggle:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
+  .explore-help:hover:not(:disabled), .atlas-toggle:hover:not(:disabled) { transform: translateY(-1px) rotate(-0.45deg); }
+  .explore-toggle:focus-visible, .atlas-toggle:focus-visible, .ride-toggle:focus-visible, .explore-help:focus-visible, .cinema-toggle:focus-visible, .minimal-toggle:focus-visible, .spacemouse-toggle:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
   .spacemouse-toggle {
     position: relative;
     display: inline-flex;
@@ -1310,6 +1412,7 @@ const kuasGalleryHref =
   .no-3d .sky-date-picker, .no-3d .sky-mode-row { display: none; }
   .no-3d .live-weather-meta { display: none; }
   .no-3d .cinema-toggle { display: none; }
+  .no-3d .atlas-toggle { display: none; }
   .no-3d .minimal-toggle { display: none; }
   .no-3d .ride-toggle, .no-3d .ride-hud { display: none; }
   .no-3d .spacemouse-toggle, .no-3d .spacemouse-panel { display: none; }
@@ -1684,12 +1787,115 @@ const kuasGalleryHref =
   :global(.cs-wrap.is-open .cs-caret) { transform: rotate(180deg); }
   :global(.cs-menu) {
     position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; min-width: 100%; max-width: min(280px, 82vw);
-    max-height: min(260px, 45vh); overflow-y: auto; margin: 0; padding: 6px; list-style: none;
+    max-height: min(260px, 45vh); overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 6px; list-style: none;
     border: 1.8px solid var(--sketch-stroke); border-radius: var(--sketch-radius-card);
     background: var(--sketch-fill);
     box-shadow: var(--sketch-shadow-lg);
   }
   :global(.cs-menu.cs-right) { left: auto; right: 0; }
+  :global(.cs-menu--searchable) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 0;
+    max-height: min(380px, 58vh);
+  }
+  :global(.cs-spot .cs-menu) {
+    min-width: min(244px, 82vw);
+    max-width: min(304px, 88vw);
+  }
+  :global(.cs-search-wrap) {
+    position: relative;
+    flex: none;
+    display: flex;
+    align-items: center;
+    padding: 7px 8px 6px;
+    border-bottom: 1.5px dashed color-mix(in srgb, var(--sketch-stroke) 36%, transparent);
+    background: var(--sketch-fill);
+  }
+  :global(.cs-search) {
+    width: 100%;
+    min-height: 30px;
+    padding: 4px 26px 4px 9px;
+    border: 1.4px solid color-mix(in srgb, var(--sketch-stroke) 52%, transparent);
+    border-radius: var(--sketch-radius-chip);
+    background: var(--sketch-fill-hover);
+    color: var(--sketch-ink);
+    font: 600 12px/1.25 var(--body);
+    outline: none;
+    transition: border-color 0.16s, background-color 0.16s;
+  }
+  :global(.cs-search::-webkit-search-cancel-button),
+  :global(.cs-search::-webkit-search-decoration) {
+    display: none;
+  }
+  :global(.cs-search::placeholder) {
+    color: var(--sketch-muted);
+    font-weight: 500;
+  }
+  :global(.cs-search:focus) {
+    border-color: var(--sketch-accent);
+    background: var(--sketch-fill);
+  }
+  :global(.cs-search-clear) {
+    position: absolute;
+    right: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--sketch-muted);
+    font: 700 14px/1 var(--body);
+    cursor: pointer;
+    transition: background-color 0.14s, color 0.14s;
+  }
+  :global(.cs-search-clear:hover),
+  :global(.cs-search-clear:focus-visible) {
+    background: var(--sketch-active-bg);
+    color: var(--sketch-accent);
+  }
+  :global(.cs-search-clear[hidden]) { display: none; }
+  :global(.cs-list) {
+    margin: 0;
+    list-style: none;
+    overscroll-behavior: contain;
+  }
+  :global(.cs-menu--searchable .cs-list) {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 5px 6px 6px;
+  }
+  :global(.cs-list[data-ksb-overflow-y='true']) {
+    padding-inline-end: 18px;
+  }
+  :global(.cs-group-label) {
+    margin: 6px 2px 3px;
+    padding: 3px 8px 2px;
+    border-bottom: 1px dashed color-mix(in srgb, var(--sketch-stroke) 28%, transparent);
+    font: 700 10px/1.3 var(--body);
+    letter-spacing: 0.06em;
+    color: var(--sketch-muted);
+    user-select: none;
+    cursor: default;
+  }
+  :global(.cs-group-label:first-child) {
+    margin-top: 1px;
+  }
+  :global(.cs-group-label[hidden]) { display: none; }
+  :global(.cs-empty) {
+    padding: 14px 10px;
+    text-align: center;
+    font: 600 11.5px/1.35 var(--body);
+    color: var(--sketch-muted);
+  }
+  :global(.cs-empty[hidden]) { display: none; }
   :global(.cs-quality .cs-menu) {
     left: auto;
     right: 0;
@@ -1697,6 +1903,31 @@ const kuasGalleryHref =
     max-width: min(272px, calc(100vw - 32px));
     max-height: min(340px, 56vh);
     padding: 5px;
+  }
+  :global(.cs-flight-rwy .cs-trigger),
+  :global(.cs-flight-plan .cs-trigger) {
+    min-height: 29px;
+    padding: 0 9px;
+    gap: 5px;
+    border-width: 1.4px;
+    border-radius: var(--sketch-radius-chip);
+    background: var(--sketch-fill-hover);
+    box-shadow: none;
+    font: 700 11px/1.15 var(--body);
+  }
+  :global(.cs-flight-rwy .cs-trigger) { min-width: 84px; max-width: 120px; }
+  :global(.cs-flight-plan .cs-trigger) { min-width: 84px; max-width: 132px; }
+  :global(.cs-flight-rwy .cs-trigger:hover:not(:disabled)),
+  :global(.cs-flight-plan .cs-trigger:hover:not(:disabled)) {
+    transform: none;
+    background: var(--sketch-fill);
+    border-color: var(--sketch-accent);
+  }
+  :global(.cs-flight-rwy .cs-menu),
+  :global(.cs-flight-plan .cs-menu) {
+    width: min(244px, calc(100vw - 28px));
+    max-width: min(268px, calc(100vw - 20px));
+    max-height: min(300px, 52vh);
   }
   :global(.cs-wrap.cs-up .cs-menu) { top: auto; bottom: calc(100% + 6px); }
   :global(.cs-menu[hidden]) { display: none; }
@@ -1716,6 +1947,7 @@ const kuasGalleryHref =
     overflow: visible;
     text-overflow: clip;
   }
+  :global(.cs-option[hidden]) { display: none; }
   :global(.cs-option--detailed + .cs-option--detailed) { margin-top: 2px; }
   :global(.cs-option-title) {
     font: 700 11.5px/1.25 var(--body);
@@ -1929,6 +2161,12 @@ const kuasGalleryHref =
     right: var(--gutter);
     bottom: calc(clamp(40px, 6vw, 72px) + 46px);
     z-index: 6;
+    max-height: calc(100svh - 128px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .sky-chip[data-ksb-overflow-y='true'] {
+    padding-inline-end: 24px;
   }
   .hero.is-sky-open .sky-close {
     display: inline-grid;
@@ -2331,6 +2569,12 @@ const kuasGalleryHref =
   }
   .spot-thumbs::-webkit-scrollbar { display: none; }
   .spot-thumbs[hidden] { display: none; }
+  .spot-thumbs-bar {
+    margin-top: 2px;
+  }
+  .spot-thumbs-bar[hidden] {
+    display: none;
+  }
   .spot-thumbs :global(.spot-thumb) {
     flex: 0 0 144px;
     height: 100px;
@@ -2543,14 +2787,23 @@ const kuasGalleryHref =
     left: clamp(calc(16px - var(--pin-x)), -124px, calc(var(--stage-w) - var(--pin-x) - 264px));
     width: min(248px, calc(100vw - 32px));
     max-height: 320px;
-    overflow: auto;
-    overscroll-behavior: contain;
-    padding: 13px;
+    overflow: hidden;
+    padding: 0;
     border: 1.6px solid var(--sketch-stroke);
     border-radius: var(--sketch-radius-card);
     background: var(--sketch-fill);
     color: var(--sketch-ink);
     box-shadow: var(--sketch-shadow-lg);
+  }
+  .hero :global(.pin-trips-scroll) {
+    max-height: 316px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    padding: 13px;
+  }
+  .hero :global(.pin-trips-scroll[data-ksb-overflow-y='true']) {
+    padding-inline-end: 20px;
   }
   .hero :global(.pin-trips[hidden]) { display: none; }
   .hero :global(.opens-below .pin-trips) { bottom: auto; top: 12px; }
@@ -2701,6 +2954,7 @@ const kuasGalleryHref =
     }
     .spot-select,
     .explore-toggle,
+    .atlas-toggle,
     .ride-toggle,
     .cinema-toggle,
     .explore-help {
@@ -3129,8 +3383,16 @@ const kuasGalleryHref =
       gap: 4px;
     }
 
+    .atlas-label-full {
+      display: none;
+    }
+
     .explore-label-full {
       display: none;
+    }
+
+    .atlas-label-short {
+      display: inline;
     }
 
     .explore-label-short {
@@ -3150,6 +3412,7 @@ const kuasGalleryHref =
     }
 
     .hero:not(.is-minimal) .explore-toggle,
+    .hero:not(.is-minimal) .atlas-toggle,
     .hero:not(.is-minimal) .bird-toggle,
     .hero:not(.is-minimal) .cinema-toggle,
     .hero:not(.is-minimal) .explore-help {
@@ -3159,7 +3422,7 @@ const kuasGalleryHref =
       gap: 5px;
       height: 40px;
       min-height: 40px;
-      padding: 0 10px;
+      padding: 0 9px;
       font-size: 12px;
       line-height: 1;
       text-align: center;
@@ -3168,19 +3431,26 @@ const kuasGalleryHref =
       text-overflow: ellipsis;
     }
 
-    /* Row 2: bird flight + cinema + guide (basis >= 36% keeps it cleanly on Row 2) */
+    /* Row 2: atlas + bird flight + cinema + guide */
+    .hero:not(.is-minimal) .atlas-toggle {
+      flex: 0.85 1 18%;
+      min-width: 0;
+      border-radius: var(--sketch-radius-chip);
+      gap: 4px;
+    }
+
     .hero:not(.is-minimal) .bird-toggle {
-      flex: 1.35 1 36%;
+      flex: 1.25 1 28%;
       min-width: 0;
     }
 
     .hero:not(.is-minimal) .cinema-toggle {
-      flex: 0.9 1 22%;
+      flex: 0.9 1 20%;
       min-width: 0;
     }
 
     .hero:not(.is-minimal) .explore-help {
-      flex: 0.95 1 24%;
+      flex: 0.9 1 20%;
       min-width: 0;
     }
 
@@ -3272,6 +3542,7 @@ const kuasGalleryHref =
     }
 
     .hero:not(.is-minimal) .explore-toggle,
+    .hero:not(.is-minimal) .atlas-toggle,
     .hero:not(.is-minimal) .bird-toggle,
     .hero:not(.is-minimal) .cinema-toggle,
     .hero:not(.is-minimal) .explore-help {
@@ -3306,12 +3577,13 @@ const kuasGalleryHref =
     .hero:not(.is-minimal) :global(.cs-spot .cs-trigger),
     .hero:not(.is-minimal) .spot-select,
     .hero:not(.is-minimal) .explore-toggle,
+    .hero:not(.is-minimal) .atlas-toggle,
     .hero:not(.is-minimal) .bird-toggle,
     .hero:not(.is-minimal) .cinema-toggle,
     .hero:not(.is-minimal) .explore-help {
-      padding: 0 6px;
+      padding: 0 5px;
       gap: 3px;
-      font-size: 11px;
+      font-size: 10.5px;
     }
 
     .hero-btn-icon,
@@ -3395,6 +3667,7 @@ const kuasGalleryHref =
     transform: rotate(var(--sketch-tilt));
   }
   .bird-hud[hidden] { display: none; }
+  .bird-hud:has(:global(.cs-wrap.is-open)) { z-index: 8; }
   .flight-vehicle-seg {
     display: inline-flex;
     align-items: center;
@@ -3429,9 +3702,27 @@ const kuasGalleryHref =
     background: var(--sketch-accent);
     color: var(--sketch-fill);
   }
-  .flight-hud-btn.is-primary:hover { filter: brightness(1.06); transform: translateY(-1px); }
+  .flight-hud-btn.is-armed {
+    border-style: dashed;
+    border-color: #d97706;
+    background: color-mix(in srgb, #f59e0b 14%, var(--sketch-fill));
+    color: #b45309;
+  }
+  :global(:root[data-theme='dark']) .flight-hud-btn.is-armed,
+  :global(:root[data-theme='black']) .flight-hud-btn.is-armed {
+    border-color: #fbbf24;
+    color: #fde68a;
+  }
+  .flight-hud-btn.is-active {
+    border-color: var(--sketch-accent);
+    background: var(--sketch-accent);
+    color: var(--sketch-fill);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--sketch-accent) 26%, transparent);
+  }
+  .flight-hud-btn.is-primary:hover,
+  .flight-hud-btn.is-active:hover { filter: brightness(1.06); transform: translateY(-1px); }
   .flight-seg-btn:hover,
-  .flight-hud-btn:not(.is-primary):hover {
+  .flight-hud-btn:not(.is-primary):not(.is-active):hover {
     background: var(--sketch-fill-hover);
     border-color: var(--sketch-accent);
     color: var(--sketch-accent);
@@ -3445,8 +3736,25 @@ const kuasGalleryHref =
     align-items: center;
     gap: 7px;
   }
+  .flight-airliner-row {
+    display: contents;
+  }
   .flight-eagle-ctrls[hidden],
   .flight-airliner-ctrls[hidden] { display: none; }
+  .flight-airport-select,
+  .flight-plan-select {
+    min-height: 28px;
+    max-width: 148px;
+    padding: 0 7px;
+    border: 1.4px solid color-mix(in srgb, var(--sketch-stroke) 65%, transparent);
+    border-radius: var(--sketch-radius-pill);
+    background: var(--sketch-fill-hover);
+    color: var(--sketch-ink);
+    font: 700 11px/1.2 var(--body);
+    cursor: pointer;
+  }
+  .flight-airport-select:focus-visible,
+  .flight-plan-select:focus-visible { outline: 2px solid var(--sketch-accent); outline-offset: 2px; }
 
   .flight-approach-hud {
     position: absolute;
@@ -3475,18 +3783,37 @@ const kuasGalleryHref =
   }
   .flight-approach-hud[hidden] { display: none; }
   .flight-inst-row,
-  .flight-ils-row {
+  .flight-ils-row,
+  .flight-nav-row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: center;
-    gap: 10px;
+    gap: 8px 10px;
     font: 700 11.5px/1.1 var(--body);
   }
-  .flight-ils-row[hidden] { display: none; }
-  .flight-ils-row {
+  .flight-ils-row[hidden],
+  .flight-nav-row[hidden] { display: none; }
+  .flight-ils-row,
+  .flight-nav-row {
     padding-top: 4px;
     border-top: 1px dashed var(--sketch-line);
+  }
+  .flight-nav-row {
+    gap: 5px;
+    font-size: 11px;
+  }
+  .flight-nav-dest {
+    color: var(--sketch-accent);
+    white-space: nowrap;
+  }
+  .flight-nav-item {
+    color: var(--sketch-ink);
+    white-space: nowrap;
+  }
+  .flight-nav-sep {
+    color: var(--sketch-muted);
+    opacity: 0.7;
   }
   .flight-inst-item {
     display: inline-flex;
@@ -3589,6 +3916,11 @@ const kuasGalleryHref =
     white-space: nowrap;
   }
   .flight-eagle-badge[hidden] { display: none; }
+  .flight-eagle-badge.is-thermal {
+    border-color: var(--sketch-accent);
+    background: var(--sketch-active-bg);
+    color: var(--sketch-accent);
+  }
 
   .flight-touchdown-card {
     position: absolute;
@@ -3725,7 +4057,7 @@ const kuasGalleryHref =
   @media (pointer: coarse), (max-width: 900px) {
     .bird-boost-btn:not([hidden]),
     .bird-brake-btn:not([hidden]) { display: inline-flex; }
-    .hero.is-flying [data-eagle-land] { display: none; }
+    .hero.is-flying [data-eagle-land-btn] { display: none; }
   }
   @media (max-width: 900px) and (min-width: 761px) {
     .bird-toggle {
@@ -3781,13 +4113,82 @@ const kuasGalleryHref =
     .hero.is-flying .bird-hud {
       right: max(10px, env(safe-area-inset-right, 0px));
       bottom: max(12px, env(safe-area-inset-bottom, 0px) + 8px);
-      max-width: calc(100vw - 98px);
+      max-width: calc(100vw - 92px);
       justify-content: flex-start;
       gap: 5px;
       padding: 6px 8px;
       border-radius: var(--sketch-radius-card);
     }
-    .hero.is-flying .flight-airliner-ctrls,
+    .hero.is-flying.is-airliner .bird-hud {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 4px 6px;
+      width: min(360px, calc(100vw - 88px));
+      padding: 6px 7px;
+      transform: none;
+    }
+    .hero.is-flying.is-airliner .flight-vehicle-seg {
+      grid-column: 1;
+      grid-row: 1;
+      padding-right: 0;
+      border-right: 0;
+    }
+    .hero.is-flying.is-airliner .bird-exit {
+      grid-column: 2;
+      grid-row: 1;
+      justify-self: end;
+    }
+    .hero.is-flying.is-airliner .flight-airliner-ctrls {
+      grid-column: 1 / -1;
+      grid-row: 2;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 4px;
+      min-width: 0;
+    }
+    .hero.is-flying.is-airliner .flight-airliner-row {
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+    }
+    .hero.is-flying.is-airliner .flight-airliner-row--nav :global(.cs-flight-rwy) {
+      flex: 1 1 0;
+      min-width: 66px;
+    }
+    .hero.is-flying.is-airliner .flight-airliner-row--nav :global(.cs-flight-plan) {
+      flex: 1.05 1 0;
+      min-width: 68px;
+    }
+    .hero.is-flying.is-airliner .flight-airliner-row--nav :global(.cs-trigger) {
+      width: 100%;
+      min-width: 0;
+      max-width: none;
+      min-height: 27px;
+      padding: 0 6px;
+      font-size: 10.5px;
+    }
+    .hero.is-flying.is-airliner .flight-airliner-row--sys {
+      justify-content: space-between;
+    }
+    .hero.is-flying.is-airliner .flight-throttle {
+      flex: 1 1 auto;
+      min-width: 0;
+      gap: 4px;
+    }
+    .hero.is-flying.is-airliner .flight-throttle .bird-speed-range {
+      flex: 1 1 42px;
+      width: auto;
+      min-width: 36px;
+      max-width: 66px;
+    }
+    .hero.is-flying.is-airliner .flight-throttle .bird-speed-val {
+      min-width: 28px;
+      font-size: 10.5px;
+    }
     .hero.is-flying .flight-eagle-ctrls {
       gap: 5px;
     }
@@ -3801,12 +4202,13 @@ const kuasGalleryHref =
       max-width: calc(100vw - 20px);
     }
     .hero.is-flying .flight-inst-row,
-    .hero.is-flying .flight-ils-row { gap: 7px; font-size: 11px; }
+    .hero.is-flying .flight-ils-row,
+    .hero.is-flying .flight-nav-row { gap: 5px 7px; font-size: 10.5px; }
     .hero.is-flying .flight-dot-track { width: 48px; }
     .hero.is-flying .bird-speed-range { width: 52px; }
-    .hero.is-flying .bird-exit { min-height: 28px; padding: 0 9px; font-size: 11px; }
+    .hero.is-flying .bird-exit { min-height: 27px; padding: 0 8px; font-size: 10.5px; }
     .hero.is-flying .flight-seg-btn,
-    .hero.is-flying .flight-hud-btn { min-height: 27px; padding: 0 7px; font-size: 10.5px; }
+    .hero.is-flying .flight-hud-btn { min-height: 27px; padding: 0 6px; font-size: 10.5px; }
     .hero.is-flying .flight-touchdown-card {
       bottom: calc(max(12px, env(safe-area-inset-bottom, 0px) + 8px) + var(--flight-hud-h, 52px) + 56px);
       max-width: calc(100vw - 24px);
@@ -3821,7 +4223,24 @@ const kuasGalleryHref =
     .hero.is-flying .bird-speed-range { width: 54px; }
   }
 
-  /* ── Minimap HUD (free explore / flight) ───────────────────────────────── */
+  /* ── Interactive Minimap & Expandable Japan Atlas ─────────────────────── */
+  .hero.is-atlas-open {
+    z-index: 55;
+  }
+  :global(html.hero-atlas-open .site-header.overlay:not(.open)) {
+    z-index: 20;
+    pointer-events: none;
+  }
+
+  .atlas-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 24;
+    background: rgba(8, 16, 28, 0.48);
+    backdrop-filter: blur(3px);
+  }
+  .atlas-backdrop[hidden] { display: none; }
+
   .hero-minimap {
     position: absolute;
     z-index: 4;
@@ -3851,12 +4270,85 @@ const kuasGalleryHref =
       visibility 0s linear 0s;
   }
 
-  .hero.is-cinema .hero-minimap,
-  .hero.is-minimal .hero-minimap,
-  .hero:not(.is-exploring):not(.is-flying) .hero-minimap {
+  .hero.is-cinema .hero-minimap:not(.is-atlas-open),
+  .hero.is-minimal .hero-minimap:not(.is-atlas-open),
+  .hero:not(.is-exploring):not(.is-flying) .hero-minimap:not(.is-atlas-open) {
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
+  }
+
+  .hero-minimap.is-atlas-open {
+    position: fixed;
+    z-index: 25;
+    left: 50%;
+    top: 50%;
+    right: auto;
+    bottom: auto;
+    transform: translate(-50%, -50%);
+    align-items: stretch;
+    gap: 10px;
+    width: min(464px, calc(100vw - 24px));
+    max-height: calc(100dvh - 24px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 14px 16px 16px;
+    border: 1.8px solid var(--sketch-stroke);
+    border-radius: var(--sketch-radius-panel);
+    background: var(--sketch-fill);
+    color: var(--sketch-ink);
+    box-shadow: var(--sketch-shadow-lg);
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  .minimap-atlas-head {
+    flex: none;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .minimap-atlas-head[hidden] { display: none; }
+  .minimap-atlas-title-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .minimap-atlas-title {
+    font: 700 14.5px/1.25 var(--body);
+    color: var(--sketch-ink);
+    letter-spacing: 0.02em;
+  }
+  .minimap-atlas-hint {
+    font: 600 11px/1.3 var(--body);
+    color: var(--sketch-muted);
+  }
+  .minimap-atlas-close {
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 48%, transparent);
+    border-radius: var(--sketch-radius-round);
+    background: var(--sketch-fill-hover);
+    color: var(--sketch-ink);
+    font: 700 17px/1 var(--body);
+    cursor: pointer;
+    transition: background-color 0.16s, border-color 0.16s, color 0.16s;
+  }
+  .minimap-atlas-close:hover {
+    background: var(--sketch-active-bg);
+    border-color: var(--sketch-accent);
+    color: var(--sketch-accent);
+  }
+  .minimap-atlas-close:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
+
+  .hero-minimap.is-atlas-open .minimap-place {
+    display: none !important;
   }
 
   .minimap-place {
@@ -3891,6 +4383,21 @@ const kuasGalleryHref =
     display: none;
   }
 
+  .minimap-frame {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 5px;
+    pointer-events: none;
+  }
+
+  .hero-minimap.is-visible .minimap-frame,
+  .hero-minimap.is-atlas-open .minimap-frame {
+    flex: none;
+    pointer-events: auto;
+  }
+
   .minimap-pad {
     position: relative;
     display: block;
@@ -3909,13 +4416,29 @@ const kuasGalleryHref =
     transition: border-color 0.18s ease, transform 0.2s ease;
   }
 
-  .hero-minimap.is-visible .minimap-pad {
+  .hero-minimap.is-visible .minimap-pad,
+  .hero-minimap.is-atlas-open .minimap-pad {
     pointer-events: auto;
+  }
+
+  .hero-minimap.is-atlas-open .minimap-pad {
+    width: min(420px, calc(100vw - 56px), calc(100dvh - 150px));
+    height: min(420px, calc(100vw - 56px), calc(100dvh - 150px));
+    max-width: 100%;
+    margin: 0 auto;
+    padding: 6px;
+    cursor: crosshair;
+    transform: none;
+    box-shadow: var(--sketch-shadow-sm);
   }
 
   .minimap-pad:hover {
     border-color: var(--sketch-accent);
     transform: translateY(-1px) rotate(0.2deg);
+  }
+
+  .hero-minimap.is-atlas-open .minimap-pad:hover {
+    transform: none;
   }
 
   .minimap-pad:focus-visible {
@@ -3931,18 +4454,97 @@ const kuasGalleryHref =
     background: var(--sketch-fill-hover);
   }
 
+  .minimap-tooltip {
+    position: absolute;
+    z-index: 3;
+    left: 0;
+    top: 0;
+    max-width: calc(100% - 14px);
+    padding: 3px 8px;
+    border: 1.4px solid var(--sketch-stroke);
+    border-radius: var(--sketch-radius-chip);
+    background: var(--sketch-fill);
+    color: var(--sketch-ink);
+    box-shadow: var(--sketch-shadow-sm);
+    font: 700 11px/1.25 var(--body);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+    transform: translate(-50%, calc(-100% - 10px));
+  }
+  .minimap-tooltip.is-below {
+    transform: translate(-50%, 12px);
+  }
+  .minimap-tooltip[hidden] { display: none; }
+
+  .minimap-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .minimap-ctrl-btn {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 24px;
+    padding: 2px 9px;
+    border: 1.4px solid var(--sketch-stroke);
+    border-radius: var(--sketch-radius-chip);
+    background: var(--sketch-fill);
+    color: var(--sketch-ink);
+    font: 700 10.5px/1.2 var(--body);
+    box-shadow: var(--sketch-shadow-sm);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color 0.16s, border-color 0.16s, color 0.16s, transform 0.16s;
+  }
+  .minimap-ctrl-btn:hover {
+    background: var(--sketch-active-bg);
+    border-color: var(--sketch-accent);
+    color: var(--sketch-accent);
+  }
+  .minimap-ctrl-btn:focus-visible { outline: 2px solid var(--sketch-accent); outline-offset: 2px; }
+  .minimap-expand-btn {
+    min-width: 26px;
+    padding: 2px 6px;
+    font-size: 12px;
+  }
+  .hero-minimap.is-atlas-open .minimap-controls {
+    justify-content: flex-end;
+    margin-top: 2px;
+  }
+  .hero-minimap.is-atlas-open .minimap-ctrl-btn {
+    min-height: 28px;
+    padding: 3px 11px;
+    font-size: 11.5px;
+  }
+
   @media (pointer: coarse) and (min-width: 901px) {
-    .hero.is-flying .hero-minimap {
+    .hero.is-flying .hero-minimap:not(.is-atlas-open) {
       bottom: 132px;
     }
   }
 
   @media (max-width: 900px) {
-    .hero-minimap {
+    .hero-minimap:not(.is-atlas-open) {
       top: var(--minimap-mobile-top, calc(env(safe-area-inset-top, 0px) + 140px));
       left: max(12px, var(--gutter));
       bottom: auto;
       gap: 5px;
+    }
+
+    .hero-minimap.is-atlas-open {
+      top: 50%;
+      left: 50%;
+      right: auto;
+      bottom: auto;
+      transform: translate(-50%, -50%);
+      width: min(92vw, 408px);
+      padding: 12px 14px 14px;
     }
 
     .minimap-place {
@@ -3957,10 +4559,22 @@ const kuasGalleryHref =
       font-size: 10.5px;
     }
 
-    .minimap-pad {
+    .hero-minimap:not(.is-atlas-open) .minimap-pad {
       width: 114px;
       height: 114px;
       border-radius: 8px;
+    }
+
+    .hero-minimap.is-atlas-open .minimap-pad {
+      width: min(calc(92vw - 32px), 380px, calc(100dvh - 140px));
+      height: min(calc(92vw - 32px), 380px, calc(100dvh - 140px));
+      border-radius: 12px;
+    }
+
+    .hero-minimap:not(.is-atlas-open) .minimap-ctrl-btn {
+      min-height: 22px;
+      padding: 1px 6px;
+      font-size: 10px;
     }
   }
 
@@ -3969,6 +4583,9 @@ const kuasGalleryHref =
     .hero-minimap.is-visible,
     .minimap-pad {
       transition: none;
+    }
+    .hero-minimap:not(.is-atlas-open),
+    .hero-minimap:not(.is-atlas-open) .minimap-pad {
       transform: none;
     }
   }

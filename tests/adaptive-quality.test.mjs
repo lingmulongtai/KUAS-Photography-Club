@@ -306,3 +306,106 @@ test('lowest -> ultra preset switch + setMaxDpr raises pixelRatio to the new tie
   assert.equal(upgraded, 2.0);
   assert.equal(aq.pixelRatio, 2.0, 'pixelRatio must reach 2.0 after setPreset(ultra) + setMaxDpr(2.0)');
 });
+
+test('holdSettle pauses tier/DPR downgrades during post-teleport streaming bursts without blocking later real overload', () => {
+  const aq = createAdaptiveQuality(
+    { cores: 8, memoryGb: 8, coarse: false, width: 1440, quality: 1, renderer: 'Intel Iris Xe' },
+    1.5,
+  );
+  assert.equal(aq.tier, 2);
+  assert.equal(aq.settleHolding, false);
+
+  let now = 0;
+  // Pass initial 3.5 s startup settle at 60 FPS
+  for (let i = 0; i < 240; i++) {
+    now += 1 / 60;
+    aq.step(1 / 60, now);
+  }
+  assert.equal(aq.tier, 2);
+
+  // Trigger a 3.0 s post-teleport settle hold and feed heavy 60 ms tile-streaming bursts
+  aq.holdSettle(3.0);
+  assert.equal(aq.settleHolding, true);
+  for (let i = 0; i < 50; i++) {
+    now += 0.06; // 3.0 s total of 60 ms streaming frames!
+    const s = aq.step(0.06, now);
+    assert.equal(s.tierChanged, false, 'must not downgrade tier during holdSettle streaming burst');
+    assert.equal(s.dprChanged, false, 'must not downgrade DPR during holdSettle streaming burst');
+  }
+  assert.equal(aq.tier, 2, 'tier must remain 2 after 3 s post-teleport streaming burst');
+  assert.equal(aq.pixelRatio, 1.5, 'pixelRatio must remain 1.5 after 3 s post-teleport streaming burst');
+  assert.equal(aq.settleHolding, false, 'settleHolding clears once 3.0 s elapses');
+
+  // Once streaming settles back to 60 FPS, lingering burst EMA must NOT trigger a false downgrade
+  for (let i = 0; i < 180; i++) {
+    now += 1 / 60;
+    aq.step(1 / 60, now);
+  }
+  assert.equal(aq.tier, 2, 'no false downgrade after streaming settles');
+
+  // If genuine heavy 45 ms load persists AFTER settle expires, adaptive quality still downgrades cleanly
+  for (let i = 0; i < 120; i++) {
+    now += 0.045;
+    aq.step(0.045, now);
+  }
+  assert.equal(aq.tier, 1, 'real sustained load after settle hold still steps tier down');
+});
+
+test('degradedFromPreset flags safety downgrades on explicit presets and stays false in auto mode', () => {
+  const spec = { cores: 12, memoryGb: 16, coarse: false, width: 1440, quality: 1, renderer: 'NVIDIA GeForce RTX 4070' };
+
+  // 1. Auto preset never sets degradedFromPreset even after downgrading
+  const autoAq = createAdaptiveQuality(spec, 2.0, 'auto');
+  let now = 0;
+  for (let i = 0; i < 240; i++) {
+    now += 1 / 60;
+    autoAq.step(1 / 60, now);
+  }
+  for (let i = 0; i < 120; i++) {
+    now += 0.045;
+    const s = autoAq.step(0.045, now);
+    assert.equal(s.degradedFromPreset, false);
+  }
+  assert.ok(autoAq.tier < 3);
+  assert.equal(autoAq.degradedFromPreset, false);
+
+  // 2. Explicit 'ultra' preset flags degradedFromPreset=true when safety lowers tier 4 -> 3
+  const ultraAq = createAdaptiveQuality(spec, 2.0, 'ultra');
+  assert.equal(ultraAq.tier, 4);
+  assert.equal(ultraAq.degradedFromPreset, false);
+  now = 0;
+  for (let i = 0; i < 240; i++) {
+    now += 1 / 60;
+    ultraAq.step(1 / 60, now);
+  }
+  let state = ultraAq.step(0.05, (now += 0.05), false, 35);
+  for (let i = 0; i < 80 && ultraAq.tier === 4; i++) {
+    now += 0.05;
+    state = ultraAq.step(0.05, now, false, 35);
+  }
+  assert.equal(ultraAq.tier, 3, 'safety should step explicit Ultra down to tier 3 under 35 ms GPU overload');
+  assert.equal(ultraAq.degradedFromPreset, true);
+  assert.equal(state.degradedFromPreset, true);
+
+  // 3. Explicit 'high' preset flags degradedFromPreset on tier 3 -> 2 and clears when recovering back to tier 3
+  const highAq = createAdaptiveQuality(spec, 2.0, 'high');
+  assert.equal(highAq.tier, 3);
+  assert.equal(highAq.degradedFromPreset, false);
+  now = 0;
+  for (let i = 0; i < 240; i++) {
+    now += 1 / 60;
+    highAq.step(1 / 60, now);
+  }
+  for (let i = 0; i < 120; i++) {
+    now += 0.045;
+    highAq.step(0.045, now);
+  }
+  assert.ok(highAq.tier < 3);
+  assert.equal(highAq.degradedFromPreset, true);
+  for (let i = 0; i < 1800; i++) {
+    now += 1 / 60;
+    highAq.step(1 / 60, now);
+  }
+  assert.equal(highAq.tier, 3);
+  assert.equal(highAq.degradedFromPreset, false, 'degradedFromPreset clears once tier recovers to preset target');
+});

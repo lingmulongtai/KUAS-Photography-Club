@@ -1,0 +1,1393 @@
+import * as THREE from 'three';
+import type { BuildingColliderWorld, ColliderPrimitive } from './building-collider.ts';
+import { ENV_GLSL, SHADOW_GLSL, type Env } from './env.ts';
+import { M_PER_DEG_LAT, M_PER_DEG_LON, toLocal } from './geo.ts';
+import { releaseGeometryOnUpload } from './geometry-memory.ts';
+import { tileMetresPerDegree } from './render-origin.ts';
+import { voxelMeshToGeometry } from './voxel/voxel-mesher.ts';
+import { VOXEL_SHADE_GLSL, VoxelLightRig, type VoxelPointLight } from './voxel/voxel-shader.ts';
+import type { LinearRGB, RawVoxelMesh } from './voxel/voxel-types.ts';
+import {
+  buildNationwideLandmarkRaw,
+  type NationwideLandmarkId,
+  type NationwideLandmarkWorkerRequest,
+  type NationwideLandmarkWorkerResponse,
+} from './nationwide-landmarks.worker.ts';
+
+export type { NationwideLandmarkId };
+export type SceneEnv = Env;
+
+export interface NationwideExclusionPoint {
+  readonly lat: number;
+  readonly lon: number;
+  readonly radiusM: number;
+}
+
+export interface NationwideLandmarkSpec {
+  id: NationwideLandmarkId;
+  region: string;
+  ja: string;
+  en: string;
+  lat: number;
+  lon: number;
+  wx: number;
+  wz: number;
+  heightM: number;
+  exclusionRadiusM: number;
+  /** Optional secondary exclusion circles covering elongated spans (e.g. Rainbow Bridge 798 m, Fuji TV, Itsukushima Shrine). */
+  exclusionPoints?: readonly NationwideExclusionPoint[];
+  waterLevel?: boolean;
+}
+
+export interface RenderOriginLike {
+  ox: number;
+  oz: number;
+  sx: number;
+  sy: number;
+}
+
+export interface NationwideLandmarksOptions {
+  collider?: BuildingColliderWorld | null;
+  /** Force synchronous pure-function meshing fallback instead of spawning a Web Worker. */
+  disableWorker?: boolean;
+}
+
+export interface NationwideLandmarksController {
+  group: THREE.Group;
+  update(
+    camWx: number,
+    camWz: number,
+    origin: RenderOriginLike,
+    groundAt: (x: number, z: number) => number,
+    camY?: number,
+  ): void;
+  setCollider(collider: BuildingColliderWorld | null): void;
+  prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void;
+  getMountedIds(): NationwideLandmarkId[];
+  getPendingCount(): number;
+  getLightRig(): VoxelLightRig;
+  dispose(): void;
+}
+
+/** Sun-shadow caster layer matching `SHADOW_LAYER` in `shadow.ts`. */
+const SHADOW_LAYER = 1;
+/** Horizontal mount radius in metres (lazy mount when approaching within 48 km). */
+const MOUNT_RADIUS_M = 48_000;
+/** Horizontal dispose radius in metres (16 km hysteresis prevents thrashing). */
+const UNMOUNT_RADIUS_M = 64_000;
+/** Minimum ground elevation delta (metres) before re-seating a mounted landmark on higher-res DEM arrival. */
+const GROUND_RESEAT_EPS_M = 0.5;
+/** Mount at most 1 heavy landmark per frame to eliminate teleport frame stalls. */
+const MAX_MOUNTS_PER_FRAME = 1;
+/** Maximum camera distance (metres) for selecting nearest landmark floodlights into `VoxelLightRig`. */
+const LANDMARK_LIGHT_RANGE_M = 24_000;
+/** Collider source ID prefix in `BuildingColliderWorld`. */
+const COLLIDER_ID_PREFIX = 'nationwide-landmark-';
+
+function clamp01(t: number): number {
+  return t < 0 ? 0 : t > 1 ? 1 : t;
+}
+
+/** Geographic yaw orientation (radians, right-handed Y-up) applied at mesh mount so geometry keeps strict cardinal normals. */
+const LANDMARK_YAW_RAD: Partial<Record<NationwideLandmarkId, number>> = {
+  // Shibaura (NW) -> Daiba (SE) crossing across Tokyo Bay (~26.5 deg SE)
+  'rainbow-bridge': -0.46,
+  // Faces Miyajima strait / Seto Inland Sea approach (~35 deg NW-SE)
+  'itsukushima-torii': 0.61,
+  // Seiden palace terrace faces WSW over Naha (~15 deg)
+  'shuri-castle': -0.26,
+  // Cosmo Clock 21 wheel plane faces Minato Mirai / Yokohama Bay
+  'cosmo-clock-21': 0.55,
+  // Fuji TV Odaiba HQ faces Rainbow Bridge & Tokyo Bay
+  'fuji-tv-odaiba': -0.52,
+  // Itsukushima Shrine main sanctuary & Hirabutai face NW directly toward the Floating Torii
+  'itsukushima-shrine': 0.61,
+  // Chureito Pagoda angled naturally on Arakurayama ridge overlooking Mt. Fuji
+  'chureito-pagoda': 0.42,
+};
+
+/** Generate geographic `exclusionPoints` along a rotated local metric offset list `([localX, localZ, radiusM])`. */
+function makeLocalExclusionPoints(
+  lat: number,
+  lon: number,
+  yawRad: number,
+  offsets: readonly (readonly [number, number, number])[],
+): readonly NationwideExclusionPoint[] {
+  const [mLon, mLat] = tileMetresPerDegree(lat);
+  const c = Math.cos(yawRad);
+  const s = Math.sin(yawRad);
+  return Object.freeze(
+    offsets.map(([lx, lz, radiusM]) => {
+      // Matches Three.js rotation.y = yawRad: dxM = lx*cos + lz*sin, dzM = -lx*sin + lz*cos (+Z is south)
+      const dxM = lx * c + lz * s;
+      const dzM = -lx * s + lz * c;
+      return Object.freeze({
+        lat: lat - dzM / mLat,
+        lon: lon + dxM / mLon,
+        radiusM,
+      });
+    }),
+  );
+}
+
+function makeSpec(
+  id: NationwideLandmarkId,
+  region: string,
+  ja: string,
+  en: string,
+  lat: number,
+  lon: number,
+  heightM: number,
+  exclusionRadiusM: number,
+  opts?: {
+    waterLevel?: boolean;
+    exclusionPoints?: readonly NationwideExclusionPoint[];
+  },
+): NationwideLandmarkSpec {
+  const local = toLocal(lat, lon);
+  const spec: NationwideLandmarkSpec = {
+    id,
+    region,
+    ja,
+    en,
+    lat,
+    lon,
+    wx: local.x,
+    wz: local.z,
+    heightM,
+    exclusionRadiusM,
+  };
+  if (opts?.exclusionPoints && opts.exclusionPoints.length > 0) {
+    spec.exclusionPoints = opts.exclusionPoints;
+  }
+  if (opts?.waterLevel) {
+    spec.waterLevel = true;
+  }
+  return Object.freeze(spec);
+}
+
+const RAINBOW_BRIDGE_EXCLUSION_POINTS = makeLocalExclusionPoints(
+  35.636564,
+  139.763144,
+  LANDMARK_YAW_RAD['rainbow-bridge'] ?? 0,
+  [
+    [-380, 0, 85],
+    [-285, 0, 85],
+    [-190, 0, 65],
+    [-95, 0, 65],
+    [0, 0, 90],
+    [95, 0, 65],
+    [190, 0, 65],
+    [285, 0, 85],
+    [380, 0, 85],
+  ],
+);
+
+const FUJI_TV_EXCLUSION_POINTS = makeLocalExclusionPoints(
+  35.627,
+  139.7745,
+  LANDMARK_YAW_RAD['fuji-tv-odaiba'] ?? 0,
+  [
+    [-75, 0, 62],
+    [0, 0, 75],
+    [75, 0, 62],
+  ],
+);
+
+const ITSUKUSHIMA_SHRINE_EXCLUSION_POINTS = makeLocalExclusionPoints(
+  34.296,
+  132.3198,
+  LANDMARK_YAW_RAD['itsukushima-shrine'] ?? 0,
+  [
+    [-32, -4, 30],
+    [0, -8, 36],
+    [32, -4, 30],
+  ],
+);
+
+export const NATIONWIDE_LANDMARK_SPECS: readonly NationwideLandmarkSpec[] = Object.freeze([
+  // Original 10 surveyed nationwide landmarks (100% backwards-compatible IDs & ordering)
+  makeSpec('tokyo-skytree', 'Kanto', '東京スカイツリー', 'Tokyo Skytree', 35.710063, 139.8107, 634, 130),
+  makeSpec('tokyo-tower', 'Kanto', '東京タワー', 'Tokyo Tower', 35.658581, 139.745433, 333, 75),
+  makeSpec('rainbow-bridge', 'Kanto', 'レインボーブリッジ', 'Rainbow Bridge', 35.636564, 139.763144, 126, 90, {
+    waterLevel: true,
+    exclusionPoints: RAINBOW_BRIDGE_EXCLUSION_POINTS,
+  }),
+  makeSpec('yokohama-landmark', 'Kanto', '横浜ランドマークタワー', 'Yokohama Landmark Tower', 35.454954, 139.631386, 296, 70),
+  makeSpec('nagoya-castle', 'Chubu', '名古屋城', 'Nagoya Castle', 35.185588, 136.899064, 48, 65),
+  makeSpec('sapporo-tv-tower', 'Hokkaido', 'さっぽろテレビ塔', 'Sapporo TV Tower', 43.061096, 141.356432, 147, 40),
+  makeSpec('sendai-trust-tower', 'Tohoku', '仙台トラストタワー', 'Sendai Trust Tower', 38.256556, 140.876417, 180, 55),
+  makeSpec('itsukushima-torii', 'Chugoku', '厳島神社 大鳥居', 'Itsukushima Floating Torii', 34.297789, 132.318075, 16.6, 35, {
+    waterLevel: true,
+  }),
+  makeSpec('fukuoka-tower', 'Kyushu', '福岡タワー', 'Fukuoka Tower', 33.593282, 130.35151, 234, 50),
+  makeSpec('shuri-castle', 'Okinawa', '首里城 正殿', 'Shuri Castle Seiden', 26.217014, 127.719517, 16, 60),
+  // 6 new iconic Option-B orthogonal voxel landmarks
+  makeSpec('shibuya-scramble', 'Kanto', '渋谷スクランブル交差点', 'Shibuya Scramble Crossing', 35.6595, 139.7004, 48, 82),
+  makeSpec('cosmo-clock-21', 'Kanto', 'コスモクロック21', 'Cosmo Clock 21 Ferris Wheel', 35.4553, 139.6368, 112.5, 65),
+  makeSpec('fuji-tv-odaiba', 'Kanto', 'フジテレビ本社ビル', 'Fuji TV Odaiba HQ', 35.627, 139.7745, 123, 90, {
+    exclusionPoints: FUJI_TV_EXCLUSION_POINTS,
+  }),
+  makeSpec('goryokaku-tower', 'Hokkaido', '五稜郭タワー', 'Goryokaku Tower', 41.7946, 140.7539, 107, 45),
+  makeSpec('itsukushima-shrine', 'Chugoku', '厳島神社 本社・回廊', 'Itsukushima Shrine Pavilion & Corridors', 34.296, 132.3198, 11, 55, {
+    waterLevel: true,
+    exclusionPoints: ITSUKUSHIMA_SHRINE_EXCLUSION_POINTS,
+  }),
+  makeSpec('chureito-pagoda', 'Chubu', '忠霊塔（新倉山浅間公園）', 'Chureito Pagoda', 35.5013, 138.8014, 19.5, 35),
+]);
+
+const SPEC_BY_ID = new Map<NationwideLandmarkId, NationwideLandmarkSpec>(
+  NATIONWIDE_LANDMARK_SPECS.map((s) => [s.id, s]),
+);
+
+/** Precomputed flat lookup for zero-allocation exclusion queries covering both primary centers & span `exclusionPoints`. */
+const EXCLUSION_TABLE: readonly { wx: number; wz: number; r: number; r2: number }[] = (() => {
+  const out: { wx: number; wz: number; r: number; r2: number }[] = [];
+  for (let i = 0; i < NATIONWIDE_LANDMARK_SPECS.length; i++) {
+    const s = NATIONWIDE_LANDMARK_SPECS[i];
+    out.push({ wx: s.wx, wz: s.wz, r: s.exclusionRadiusM, r2: s.exclusionRadiusM * s.exclusionRadiusM });
+    if (s.exclusionPoints) {
+      for (let j = 0; j < s.exclusionPoints.length; j++) {
+        const pt = s.exclusionPoints[j];
+        const lp = toLocal(pt.lat, pt.lon);
+        out.push({ wx: lp.x, wz: lp.z, r: pt.radiusM, r2: pt.radiusM * pt.radiusM });
+      }
+    }
+  }
+  return out;
+})();
+
+/**
+ * Fast spatial exclusion test so MVT buildings never clip through sculpted nationwide landmarks
+ * (including Rainbow Bridge's full 798 m span, Fuji TV's twin wings, and Itsukushima sea corridors).
+ */
+export function isNearNationwideLandmark(wx: number, wz: number): boolean {
+  for (let i = 0; i < EXCLUSION_TABLE.length; i++) {
+    const e = EXCLUSION_TABLE[i];
+    const dx = wx - e.wx;
+    if (dx > e.r || dx < -e.r) continue;
+    const dz = wz - e.wz;
+    if (dz > e.r || dz < -e.r) continue;
+    if (dx * dx + dz * dz <= e.r2) return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Accurate Collision Primitive Envelopes (Kyoto-local world space)
+// ---------------------------------------------------------------------------
+
+/**
+ * Build accurate OBB/cylinder collision envelopes for a mounted nationwide landmark in Kyoto-local
+ * world space so Golden Eagles and Boeing 787 airliners collide solidly with towers, castles,
+ * Ferris wheels, and bridge pylons/decks while keeping open archways & shipping channels flyable.
+ */
+export function buildNationwideLandmarkColliders(
+  id: NationwideLandmarkId,
+  baseY: number,
+): ColliderPrimitive[] {
+  const spec = getNationwideLandmarkSpec(id);
+  const yaw = LANDMARK_YAW_RAD[id] ?? 0;
+  const c = Math.cos(yaw);
+  const s = Math.sin(yaw);
+  const [mLon, mLat] = tileMetresPerDegree(spec.lat);
+  const invSx = M_PER_DEG_LON / mLon;
+  const invSy = M_PER_DEG_LAT / mLat;
+  const scaleXZ = (invSx + invSy) * 0.5;
+
+  const toWorld = (lx: number, lz: number): [number, number] => {
+    const dxM = lx * c + lz * s;
+    const dzM = -lx * s + lz * c;
+    return [spec.wx + dxM * invSx, spec.wz + dzM * invSy];
+  };
+
+  const obb = (
+    lx: number,
+    lz: number,
+    hx: number,
+    hz: number,
+    y0: number,
+    y1: number,
+    elevated = false,
+  ): ColliderPrimitive => {
+    const [x, z] = toWorld(lx, lz);
+    return {
+      kind: 'obb',
+      x,
+      z,
+      hx: hx * scaleXZ,
+      hz: hz * scaleXZ,
+      // building-collider.ts uses u = (cos(a), sin(a)), opposite sign to Three.js rotation.y
+      angle: -yaw,
+      yBase: baseY + y0,
+      yTop: baseY + y1,
+      ...(elevated ? { elevated: true } : {}),
+    };
+  };
+
+  const cyl = (
+    lx: number,
+    lz: number,
+    r: number,
+    y0: number,
+    y1: number,
+    elevated = false,
+  ): ColliderPrimitive => {
+    const [x, z] = toWorld(lx, lz);
+    return {
+      kind: 'cylinder',
+      x,
+      z,
+      r: r * scaleXZ,
+      yBase: baseY + y0,
+      yTop: baseY + y1,
+      ...(elevated ? { elevated: true } : {}),
+    };
+  };
+
+  switch (id) {
+    case 'tokyo-skytree':
+      return [
+        cyl(0, 0, 35, 0, 20),
+        cyl(0, 0, 24, 20, 180),
+        cyl(0, 0, 15, 180, 336),
+        cyl(0, 0, 21, 336, 364),
+        cyl(0, 0, 12, 364, 441),
+        cyl(0, 0, 14.5, 441, 460),
+        cyl(0, 0, 6.5, 460, 570),
+        cyl(0, 0, 2.5, 570, 634),
+      ];
+    case 'tokyo-tower':
+      return [
+        obb(0, 0, 21, 21, 0, 22),
+        obb(0, 0, 30, 30, 22, 75),
+        obb(0, 0, 20, 20, 75, 144),
+        obb(0, 0, 15, 15, 144, 160),
+        obb(0, 0, 8.5, 8.5, 160, 246),
+        obb(0, 0, 7.5, 7.5, 246, 259),
+        obb(0, 0, 3.5, 3.5, 259, 333),
+      ];
+    case 'rainbow-bridge':
+      return [
+        // Twin concrete anchorages at +-390 m
+        obb(-390, 0, 12, 18, 0, 57),
+        obb(390, 0, 12, 18, 0, 57),
+        // West H-pylon legs + crossbeams (+-285 m, open arch above deck)
+        obb(-285, -15, 5, 5, 0, 126),
+        obb(-285, 15, 5, 5, 0, 126),
+        obb(-285, 0, 5, 16, 82, 90, true),
+        obb(-285, 0, 5, 16, 114, 124, true),
+        // East H-pylon legs + crossbeams
+        obb(285, -15, 5, 5, 0, 126),
+        obb(285, 15, 5, 5, 0, 126),
+        obb(285, 0, 5, 16, 82, 90, true),
+        obb(285, 0, 5, 16, 114, 124, true),
+        // Elevated 798 m double-deck roadway (shipping channel underneath remains open!)
+        obb(0, 0, 399, 13, 49, 60, true),
+      ];
+    case 'yokohama-landmark':
+      return [
+        obb(0, 0, 33, 33, 0, 100),
+        obb(0, 0, 27, 27, 100, 200),
+        obb(0, 0, 21, 21, 200, 296),
+      ];
+    case 'nagoya-castle':
+      return [
+        obb(0, 0, 20, 18, 0, 12),
+        obb(0, 0, 16, 14, 12, 30),
+        obb(0, 0, 11, 9.5, 30, 48),
+      ];
+    case 'sapporo-tv-tower':
+      return [
+        obb(0, 0, 16, 16, 0, 17),
+        obb(0, 0, 11, 11, 17, 87),
+        obb(0, 0, 10, 10, 87, 100),
+        obb(0, 0, 5, 5, 100, 147),
+      ];
+    case 'sendai-trust-tower':
+      return [
+        obb(0, 0, 25, 20, 0, 22),
+        obb(0, 0, 21, 16, 22, 148),
+        obb(0, 0, 16, 12, 148, 180),
+      ];
+    case 'itsukushima-torii':
+      return [
+        // Twin main + chigo-bashira pillar clusters (central sea archway remains passable!)
+        obb(-5.4, 0, 1.6, 4.2, 0, 13.5),
+        obb(5.4, 0, 1.6, 4.2, 0, 13.5),
+        // Overhead nuki + kasagi roof beam
+        obb(0, 0, 12.0, 2.2, 9.8, 16.6, true),
+      ];
+    case 'fukuoka-tower':
+      return [
+        cyl(0, 0, 19, 0, 80),
+        cyl(0, 0, 12, 80, 158),
+        cyl(0, 0, 3.2, 158, 234),
+      ];
+    case 'shuri-castle':
+      return [
+        obb(0, 0, 18.5, 13.5, 0, 4),
+        obb(0, 0, 15.5, 10.5, 4, 16),
+      ];
+    case 'shibuya-scramble':
+      return [
+        // SHIBUYA 109 cylindrical tower (NW)
+        cyl(-25.5, -24.0, 12.5, 0, 48),
+        // QFRONT giant LED vision tower (NE)
+        obb(29.0, -28.0, 13.5, 12.5, 0, 46),
+        // Framing Center-Gai (SW) & Hachiko Square (SE) commercial towers
+        obb(-28.0, 28.0, 13.5, 12.0, 0, 37),
+        obb(28.5, 29.0, 12.5, 11.5, 0, 40),
+      ];
+    case 'cosmo-clock-21':
+      return [
+        obb(0, 0, 33, 12, 0, 14),
+        obb(0, 0, 51, 7.5, 12, 112.5),
+      ];
+    case 'fuji-tv-odaiba':
+      return [
+        obb(0, 0, 98, 28, 0, 22),
+        obb(-55, 0, 33, 22, 22, 124),
+        obb(55, 0, 33, 22, 22, 124),
+        // Suspended Hachitama titanium sphere + sky corridors
+        cyl(0, 14, 16.5, 64, 96, true),
+        obb(0, -10, 22, 6, 48, 54, true),
+        obb(0, -10, 22, 6, 76, 82, true),
+        obb(0, -10, 22, 6, 104, 110, true),
+      ];
+    case 'goryokaku-tower':
+      return [
+        cyl(0, 0, 14.5, 0, 15),
+        cyl(0, 0, 6.4, 15, 82),
+        cyl(0, 0, 16.5, 82, 97),
+        cyl(0, 0, 3.0, 97, 107),
+      ];
+    case 'itsukushima-shrine':
+      return [
+        obb(0, 5.5, 12.5, 8.0, 0, 11),
+        obb(0, -11.5, 9.0, 9.5, 0, 2.8),
+        obb(-24.0, 3.0, 12.5, 3.5, 0, 6.5),
+        obb(24.0, 3.0, 12.5, 3.5, 0, 6.5),
+        obb(-34.0, -4.5, 3.0, 9.5, 0, 6.5),
+        obb(34.0, -4.5, 3.0, 9.5, 0, 6.5),
+      ];
+    case 'chureito-pagoda':
+      return [
+        obb(0, 0, 7.0, 7.0, 0, 2.2),
+        obb(0, 0, 4.4, 4.4, 2.2, 15.8),
+        cyl(0, 0, 1.0, 15.8, 19.6),
+      ];
+    default: {
+      const exhaustive: never = id;
+      throw new Error(`Unknown nationwide landmark id: ${String(exhaustive)}`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Dramatic Per-Landmark Night Illumination (`VoxelLightRig` Floodlights & Uplights)
+// ---------------------------------------------------------------------------
+
+interface LocalLightDef {
+  lx: number;
+  ly: number;
+  lz: number;
+  radius: number;
+  r0: number;
+  color: LinearRGB;
+}
+
+/** Smooth [0..1] blend between Tokyo Skytree Iki (0 = pale cyan) and Miyabi (1 = Edo purple). */
+function computeSkytreeMiyabiMix(env: SceneEnv): number {
+  const clock = env.uClock.value;
+  const time = env.uTime.value;
+  const seasonBias = env.uAutumn.value * 1.4 + env.uSpring.value * 0.6;
+  return 0.5 + 0.5 * Math.sin(clock * 0.52 + time * 0.06 + seasonBias);
+}
+
+/** Seasonal RGB pair [primary, secondary] for Fukuoka Tower facade LEDs & floodlights. */
+function computeFukuokaSeasonalColors(env: SceneEnv): readonly [LinearRGB, LinearRGB] {
+  const sp = clamp01(env.uSpring.value);
+  const su = clamp01(env.uSummer.value);
+  const au = clamp01(env.uAutumn.value);
+  const wi = Math.max(clamp01(env.uSnow.value), clamp01(1 - sp - su - au));
+  const sum = Math.max(1e-4, sp + su + au + wi);
+  const wSp = sp / sum;
+  const wSu = su / sum;
+  const wAu = au / sum;
+  const wWi = wi / sum;
+
+  // Spring cherry pink / Summer Milky Way cyan-gold / Autumn harvest gold-crimson / Winter Christmas emerald-gold
+  const pR = wSp * 1.0 + wSu * 0.14 + wAu * 1.0 + wWi * 0.12;
+  const pG = wSp * 0.34 + wSu * 0.78 + wAu * 0.62 + wWi * 0.90;
+  const pB = wSp * 0.58 + wSu * 1.0 + wAu * 0.14 + wWi * 0.36;
+
+  const sR = wSp * 1.0 + wSu * 1.0 + wAu * 0.96 + wWi * 1.0;
+  const sG = wSp * 0.74 + wSu * 0.80 + wAu * 0.22 + wWi * 0.74;
+  const sB = wSp * 0.84 + wSu * 0.24 + wAu * 0.10 + wWi * 0.18;
+
+  return [
+    [pR, pG, pB],
+    [sR, sG, sB],
+  ] as const;
+}
+
+function getLocalLandmarkLights(id: NationwideLandmarkId, env: SceneEnv): LocalLightDef[] {
+  switch (id) {
+    case 'tokyo-skytree': {
+      const m = computeSkytreeMiyabiMix(env);
+      const cMain: LinearRGB = [
+        0.12 + (0.62 - 0.12) * m,
+        0.68 + (0.18 - 0.68) * m,
+        0.84,
+      ];
+      const cCrown: LinearRGB = [0.54, 0.64, 0.78];
+      return [
+        { lx: 0, ly: 68, lz: -42, radius: 140, r0: 36, color: cMain },
+        { lx: 36, ly: 68, lz: 24, radius: 140, r0: 36, color: cMain },
+        { lx: -36, ly: 68, lz: 24, radius: 140, r0: 36, color: cMain },
+        { lx: 24, ly: 220, lz: 24, radius: 150, r0: 40, color: cMain },
+        { lx: -24, ly: 350, lz: -24, radius: 135, r0: 36, color: cMain },
+        { lx: 0, ly: 472, lz: 22, radius: 120, r0: 32, color: cCrown },
+      ];
+    }
+    case 'tokyo-tower': {
+      const landmarkAmber: LinearRGB = [1.02, 0.40, 0.08];
+      const deckGold: LinearRGB = [0.92, 0.48, 0.15];
+      return [
+        { lx: 38, ly: 48, lz: 38, radius: 125, r0: 34, color: landmarkAmber },
+        { lx: -38, ly: 48, lz: 38, radius: 125, r0: 34, color: landmarkAmber },
+        { lx: 38, ly: 48, lz: -38, radius: 125, r0: 34, color: landmarkAmber },
+        { lx: -38, ly: 48, lz: -38, radius: 125, r0: 34, color: landmarkAmber },
+        { lx: 0, ly: 150, lz: 28, radius: 115, r0: 32, color: deckGold },
+        { lx: 0, ly: 248, lz: -24, radius: 110, r0: 30, color: landmarkAmber },
+      ];
+    }
+    case 'rainbow-bridge': {
+      const crispWhite: LinearRGB = [0.64, 0.66, 0.70];
+      const deckWarm: LinearRGB = [0.56, 0.44, 0.28];
+      return [
+        { lx: -285, ly: 78, lz: 32, radius: 135, r0: 32, color: crispWhite },
+        { lx: -285, ly: 78, lz: -32, radius: 135, r0: 32, color: crispWhite },
+        { lx: 285, ly: 78, lz: 32, radius: 135, r0: 32, color: crispWhite },
+        { lx: 285, ly: 78, lz: -32, radius: 135, r0: 32, color: crispWhite },
+        { lx: -115, ly: 68, lz: 22, radius: 150, r0: 34, color: deckWarm },
+        { lx: 115, ly: 68, lz: -22, radius: 150, r0: 34, color: deckWarm },
+      ];
+    }
+    case 'yokohama-landmark': {
+      const ivoryFlood: LinearRGB = [0.58, 0.54, 0.46];
+      const crownCool: LinearRGB = [0.54, 0.62, 0.76];
+      return [
+        { lx: 42, ly: 65, lz: 42, radius: 125, r0: 34, color: ivoryFlood },
+        { lx: -42, ly: 65, lz: -42, radius: 125, r0: 34, color: ivoryFlood },
+        { lx: 30, ly: 268, lz: 30, radius: 100, r0: 28, color: crownCool },
+        { lx: -30, ly: 268, lz: -30, radius: 100, r0: 28, color: crownCool },
+      ];
+    }
+    case 'nagoya-castle': {
+      const castleWarm: LinearRGB = [1.08, 0.68, 0.28];
+      const shachihokoSpot: LinearRGB = [1.15, 0.82, 0.30];
+      return [
+        { lx: 24, ly: 16, lz: 22, radius: 56, r0: 12, color: castleWarm },
+        { lx: -24, ly: 16, lz: 22, radius: 56, r0: 12, color: castleWarm },
+        { lx: 24, ly: 16, lz: -22, radius: 56, r0: 12, color: castleWarm },
+        { lx: -24, ly: 16, lz: -22, radius: 56, r0: 12, color: castleWarm },
+        { lx: 0, ly: 46, lz: 18, radius: 44, r0: 11, color: shachihokoSpot },
+      ];
+    }
+    case 'sapporo-tv-tower': {
+      const redLatticeWarm: LinearRGB = [0.84, 0.40, 0.16];
+      const clockGreenTint: LinearRGB = [0.25, 0.66, 0.34];
+      return [
+        { lx: 18, ly: 40, lz: 18, radius: 62, r0: 19, color: redLatticeWarm },
+        { lx: -18, ly: 40, lz: -18, radius: 62, r0: 19, color: redLatticeWarm },
+        { lx: 15, ly: 78, lz: -15, radius: 54, r0: 17, color: clockGreenTint },
+        { lx: -15, ly: 78, lz: 15, radius: 54, r0: 17, color: clockGreenTint },
+      ];
+    }
+    case 'sendai-trust-tower': {
+      const sandstoneFlood: LinearRGB = [0.66, 0.52, 0.36];
+      const crownCool: LinearRGB = [0.58, 0.62, 0.72];
+      return [
+        { lx: 28, ly: 48, lz: 24, radius: 86, r0: 25, color: sandstoneFlood },
+        { lx: -28, ly: 48, lz: -24, radius: 86, r0: 25, color: sandstoneFlood },
+        { lx: 20, ly: 168, lz: 18, radius: 72, r0: 22, color: crownCool },
+        { lx: -20, ly: 168, lz: -18, radius: 72, r0: 22, color: crownCool },
+      ];
+    }
+    case 'itsukushima-torii': {
+      const toriiWarm: LinearRGB = [0.96, 0.48, 0.18];
+      return [
+        { lx: -6.5, ly: 4.5, lz: -9.5, radius: 32, r0: 10, color: toriiWarm },
+        { lx: 6.5, ly: 4.5, lz: -9.5, radius: 32, r0: 10, color: toriiWarm },
+        { lx: -6.5, ly: 4.5, lz: 9.5, radius: 32, r0: 10, color: toriiWarm },
+        { lx: 6.5, ly: 4.5, lz: 9.5, radius: 32, r0: 10, color: toriiWarm },
+      ];
+    }
+    case 'fukuoka-tower': {
+      const [p, s] = computeFukuokaSeasonalColors(env);
+      const c1: LinearRGB = [p[0] * 0.86, p[1] * 0.86, p[2] * 0.86];
+      const c2: LinearRGB = [s[0] * 0.76, s[1] * 0.76, s[2] * 0.76];
+      return [
+        { lx: 0, ly: 66, lz: -30, radius: 110, r0: 30, color: c1 },
+        { lx: 26, ly: 66, lz: 18, radius: 110, r0: 30, color: c2 },
+        { lx: -26, ly: 66, lz: 18, radius: 110, r0: 30, color: c1 },
+        { lx: 0, ly: 138, lz: 20, radius: 92, r0: 26, color: c1 },
+      ];
+    }
+    case 'shuri-castle': {
+      const seidenWarm: LinearRGB = [0.90, 0.46, 0.18];
+      const wallWarm: LinearRGB = [0.70, 0.44, 0.20];
+      return [
+        { lx: -11, ly: 7, lz: 18, radius: 40, r0: 11, color: seidenWarm },
+        { lx: 11, ly: 7, lz: 18, radius: 40, r0: 11, color: seidenWarm },
+        { lx: -22, ly: 6, lz: -7, radius: 36, r0: 10, color: wallWarm },
+        { lx: 22, ly: 6, lz: -7, radius: 36, r0: 10, color: wallWarm },
+      ];
+    }
+    case 'shibuya-scramble': {
+      const qfrontCyan: LinearRGB = [0.16, 0.52, 0.70];
+      const shibuyaMagenta: LinearRGB = [0.70, 0.14, 0.44];
+      const crossingGold: LinearRGB = [0.66, 0.42, 0.16];
+      return [
+        { lx: 0, ly: 14, lz: 0, radius: 56, r0: 17, color: crossingGold },
+        { lx: -18, ly: 28, lz: -16, radius: 54, r0: 16, color: shibuyaMagenta },
+        { lx: 18, ly: 26, lz: -16, radius: 54, r0: 16, color: qfrontCyan },
+        { lx: -16, ly: 18, lz: 18, radius: 46, r0: 14, color: qfrontCyan },
+        { lx: 16, ly: 18, lz: 18, radius: 46, r0: 14, color: shibuyaMagenta },
+      ];
+    }
+    case 'cosmo-clock-21': {
+      const t = env.uTime.value * 0.45;
+      const rimA: LinearRGB = [
+        0.40 + 0.34 * Math.sin(t),
+        0.46 + 0.32 * Math.sin(t + 2.094),
+        0.52 + 0.32 * Math.sin(t + 4.188),
+      ];
+      const rimB: LinearRGB = [
+        0.40 + 0.34 * Math.sin(t + 3.14),
+        0.46 + 0.32 * Math.sin(t + 5.23),
+        0.52 + 0.32 * Math.sin(t + 1.04),
+      ];
+      const hubGreen: LinearRGB = [0.18, 0.68, 0.32];
+      return [
+        { lx: 0, ly: 62, lz: 18, radius: 80, r0: 23, color: hubGreen },
+        { lx: 0, ly: 62, lz: -18, radius: 80, r0: 23, color: hubGreen },
+        { lx: 38, ly: 76, lz: 14, radius: 68, r0: 20, color: rimA },
+        { lx: -38, ly: 76, lz: -14, radius: 68, r0: 20, color: rimB },
+      ];
+    }
+    case 'fuji-tv-odaiba': {
+      const sphereCyan: LinearRGB = [0.22, 0.62, 0.80];
+      const titaniumFlood: LinearRGB = [0.56, 0.60, 0.68];
+      const atriumWarm: LinearRGB = [0.68, 0.46, 0.24];
+      return [
+        { lx: 0, ly: 82, lz: 34, radius: 86, r0: 25, color: sphereCyan },
+        { lx: -56, ly: 68, lz: 32, radius: 98, r0: 28, color: titaniumFlood },
+        { lx: 56, ly: 68, lz: 32, radius: 98, r0: 28, color: titaniumFlood },
+        { lx: 0, ly: 32, lz: 34, radius: 78, r0: 23, color: atriumWarm },
+        { lx: 0, ly: 76, lz: -30, radius: 94, r0: 27, color: titaniumFlood },
+      ];
+    }
+    case 'goryokaku-tower': {
+      const whiteShaft: LinearRGB = [0.62, 0.65, 0.70];
+      const starWarm: LinearRGB = [0.74, 0.54, 0.28];
+      return [
+        { lx: 16, ly: 36, lz: 16, radius: 66, r0: 19, color: whiteShaft },
+        { lx: -16, ly: 36, lz: -16, radius: 66, r0: 19, color: whiteShaft },
+        { lx: 18, ly: 90, lz: -14, radius: 56, r0: 17, color: starWarm },
+        { lx: -18, ly: 90, lz: 14, radius: 56, r0: 17, color: starWarm },
+      ];
+    }
+    case 'itsukushima-shrine': {
+      const shrineAmber: LinearRGB = [0.84, 0.45, 0.18];
+      return [
+        { lx: 0, ly: 7, lz: -14, radius: 34, r0: 11, color: shrineAmber },
+        { lx: 0, ly: 8, lz: 18, radius: 38, r0: 11, color: shrineAmber },
+        { lx: -28, ly: 6, lz: -4, radius: 32, r0: 10, color: shrineAmber },
+        { lx: 28, ly: 6, lz: -4, radius: 32, r0: 10, color: shrineAmber },
+        { lx: 0, ly: 5, lz: -28, radius: 30, r0: 10, color: shrineAmber },
+      ];
+    }
+    case 'chureito-pagoda': {
+      const pagodaLantern: LinearRGB = [0.86, 0.46, 0.18];
+      const sakuraBlush: LinearRGB = [0.72, 0.42, 0.39];
+      return [
+        { lx: 8, ly: 6, lz: 8, radius: 30, r0: 10, color: pagodaLantern },
+        { lx: -8, ly: 6, lz: 8, radius: 30, r0: 10, color: pagodaLantern },
+        { lx: 8, ly: 10, lz: -8, radius: 30, r0: 10, color: pagodaLantern },
+        { lx: -8, ly: 8, lz: -8, radius: 28, r0: 10, color: sakuraBlush },
+      ];
+    }
+    default: {
+      const exhaustive: never = id;
+      throw new Error(`Unknown nationwide landmark id: ${String(exhaustive)}`);
+    }
+  }
+}
+
+function isDynamicLightLandmark(id: NationwideLandmarkId): boolean {
+  return id === 'tokyo-skytree' || id === 'fukuoka-tower' || id === 'cosmo-clock-21';
+}
+
+function landmarkFxMode(id: NationwideLandmarkId): number {
+  switch (id) {
+    case 'tokyo-skytree':
+      return 1;
+    case 'fukuoka-tower':
+      return 2;
+    case 'cosmo-clock-21':
+      return 3;
+    case 'shibuya-scramble':
+      return 4;
+    default:
+      return 0;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Unified Nationwide Landmark Shader (1 Shared WebGLProgram for All 16 Landmarks)
+// ---------------------------------------------------------------------------
+
+const NATIONWIDE_LANDMARK_VERTEX_SHADER = /* glsl */ `
+  attribute vec3 aColor;
+  attribute vec4 aVoxel;
+  varying vec3 vWorld;
+  varying vec3 vLocal;
+  varying vec3 vNormalW;
+  varying vec3 vNormalL;
+  varying vec3 vColor;
+  varying vec4 vVoxel;
+
+  void main() {
+    vLocal = position;
+    vNormalL = normal;
+    vVoxel = aVoxel;
+    vColor = aColor;
+    vec4 worldPos = modelMatrix * vec4(position, 1.);
+    vNormalW = normalize(mat3(modelMatrix) * normal);
+    vWorld = worldPos.xyz;
+    gl_Position = projectionMatrix * viewMatrix * worldPos;
+  }
+`;
+
+const NATIONWIDE_LANDMARK_FRAGMENT_SHADER = /* glsl */ `
+  ${ENV_GLSL}
+  ${SHADOW_GLSL}
+  ${VOXEL_SHADE_GLSL}
+
+  // x = fxMode (0: standard, 1: Skytree Iki/Miyabi + searchlight, 2: Fukuoka seasonal LEDs,
+  //             3: Cosmo Clock 21 neon rim sweep, 4: Shibuya giant LED screens)
+  // y = live phase parameter (Skytree Iki->Miyabi blend in [0..1])
+  uniform vec4 uLandmarkFx;
+
+  varying vec3 vWorld;
+  varying vec3 vLocal;
+  varying vec3 vNormalW;
+  varying vec3 vNormalL;
+  varying vec3 vColor;
+  varying vec4 vVoxel;
+
+  void main() {
+    // Uniform control flow: derivatives and sunShadow always run before any branch.
+    vec2 fwv = fwidth(vVoxel.xy);
+    float fw = max(fwv.x, fwv.y);
+    vec3 n = normalize(vNormalW);
+    float sh = sunShadow(vWorld, n);
+
+    vec3 effColor = vColor;
+    float effEmit = vVoxel.w;
+    float fxMode = uLandmarkFx.x;
+    float nightBlend = smoothstep(.05, .35, uCity);
+
+    if (fxMode > .5 && uCity > .01) {
+      if (fxMode < 1.5) {
+        // 1. Tokyo Skytree: richly saturated Iki (pale cyan) <-> Miyabi (Edo purple) alternation
+        float miyabiMix = clamp(uLandmarkFx.y, 0., 1.);
+        if (effEmit > .5 && effEmit < 1.85 && effColor.b > effColor.r * .85) {
+          vec3 ikiCol = vec3(.08, .74, 1.0);
+          vec3 miyabiCol = vec3(.58, .16, 1.0);
+          float pulse = .92 + .08 * sin(vLocal.y * .045 - uTime * 1.15);
+          effColor = mix(ikiCol, miyabiCol, miyabiMix);
+          effEmit *= pulse;
+        }
+      } else if (fxMode < 2.5) {
+        // 2. Fukuoka Tower: seasonal facade LEDs (Spring cherry / Summer Milky Way / Autumn harvest / Winter Christmas)
+        if (effEmit > .5 && effEmit < 1.65) {
+          float sp = clamp(uSpring, 0., 1.);
+          float su = clamp(uSummer, 0., 1.);
+          float au = clamp(uAutumn, 0., 1.);
+          float wi = max(clamp(uSnow, 0., 1.), clamp(1. - sp - su - au, 0., 1.));
+          float invSum = 1. / max(sp + su + au + wi, 1e-4);
+          sp *= invSum; su *= invSum; au *= invSum; wi *= invSum;
+
+          bool isPrimary = effColor.b > effColor.r;
+          vec3 cSpring = isPrimary ? vec3(1.0, .34, .58) : vec3(1.0, .74, .84);
+          vec3 cSummer = isPrimary ? vec3(.14, .78, 1.0) : vec3(1.0, .82, .26);
+          vec3 cAutumn = isPrimary ? vec3(1.0, .62, .14) : vec3(.95, .20, .10);
+          float xmasRed = step(.62, fract(vLocal.y * .045 + .25));
+          vec3 cWinter = isPrimary
+            ? mix(vec3(.10, .92, .36), vec3(1.0, .18, .14), xmasRed * .55)
+            : vec3(1.0, .78, .18);
+          float wave = .88 + .14 * sin(vLocal.y * .11 - uTime * 1.6);
+          effColor = cSpring * sp + cSummer * su + cAutumn * au + cWinter * wi;
+          effEmit *= wave;
+        }
+      } else if (fxMode < 3.5) {
+        // 3. Yokohama Cosmo Clock 21: continuous animated neon rim sweep around 100 m Ferris wheel
+        if (effEmit > .5 && effEmit < 2.15 && effColor.b > .45) {
+          float wheelAng = atan(vLocal.y - 61.5, vLocal.x);
+          float sweep = wheelAng * 2.0 - uTime * 1.35;
+          vec3 rainbow = .55 + .45 * cos(sweep + vec3(0., 2.094, 4.188));
+          float sparkle = .86 + .16 * sin(wheelAng * 12.0 + uTime * 2.4);
+          effColor = mix(effColor, rainbow, .82);
+          effEmit *= sparkle;
+        }
+      } else {
+        // 4. Shibuya Scramble: vibrant cycling neon & QFRONT giant LED vision screens
+        if (effEmit > 1.75) {
+          float tilePhase = floor(vLocal.x * .25) * 1.3 + floor(vLocal.y * .25) * 1.9 + uTime * .9;
+          float pulse = .88 + .12 * sin(tilePhase);
+          effEmit *= pulse;
+        }
+      }
+    }
+
+    // Calibrate linear HDR emissive gain at night (~72% reduction) so large-area landmark
+    // illuminations stay richly saturated in ~0.45-0.90 linear HDR (accounting for VoxelLightRig
+    // bounce added inside shadeVoxelSurface) without clipping to white bloom/starburst fog.
+    if (effEmit > .001) {
+      float colLuma = dot(effColor, vec3(.2126, .7152, .0722));
+      float neutralDamp = mix(1.0, .84, smoothstep(.62, .94, colLuma));
+      effEmit *= mix(1.0, .28 * neutralDamp, nightBlend);
+      if (nightBlend > .5) {
+        effEmit = min(effEmit, .64);
+      }
+    } else if (effEmit < -.001) {
+      if (effEmit <= -2.8) {
+        // Tasteful ruby-red aviation beacons (no giant white/red starburst wash over spires)
+        effEmit = -mix(1.85, 1.20, nightBlend);
+      } else {
+        // Always-lit giant digital clock faces (Sapporo TV Tower, Cosmo Clock 21)
+        effEmit *= mix(.55, .28, nightBlend);
+      }
+    }
+
+    // Tokyo Skytree: narrow, tasteful rotating searchlight highlight around upper crown (455..530 m)
+    if (fxMode > .5 && fxMode < 1.5 && nightBlend > .01 && vLocal.y > 455. && vLocal.y < 535. && effEmit >= 0.) {
+      float az = atan(vLocal.z, vLocal.x);
+      float beamA = pow(max(0., cos(az - uTime * .85)), 22.);
+      float beamB = pow(max(0., cos(az - uTime * .85 + 3.14159)), 22.);
+      float beam = max(beamA, beamB) * smoothstep(455., 472., vLocal.y) * (1. - smoothstep(510., 535., vLocal.y));
+      if (beam > .05) {
+        effColor = mix(effColor, vec3(.82, .92, 1.0), beam * .72);
+        effEmit = max(effEmit, beam * .52 * nightBlend);
+      }
+    }
+
+    vec3 col = shadeVoxelSurface(
+      effColor,
+      vWorld,
+      n,
+      vNormalL,
+      vVoxel.xy,
+      vVoxel.z,
+      effEmit,
+      sh,
+      fw,
+      fwv
+    );
+    gl_FragColor = vec4(col, 1.);
+  }
+`;
+
+function createNationwideLandmarkMaterial(
+  env: Env,
+  voxelLights: VoxelLightRig,
+  fxUniform: { value: THREE.Vector4 },
+): THREE.ShaderMaterial {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      ...env,
+      ...voxelLights.uniforms,
+      uVoxelToneAmp: { value: 0.04 },
+      uVoxelHueAmp: { value: 0.015 },
+      uVoxelSeamStrength: { value: 0.9 },
+      uVoxelSnowEnable: { value: 1 },
+      uLandmarkFx: fxUniform,
+    },
+    vertexShader: NATIONWIDE_LANDMARK_VERTEX_SHADER,
+    fragmentShader: NATIONWIDE_LANDMARK_FRAGMENT_SHADER,
+    side: THREE.FrontSide,
+    transparent: false,
+  });
+  // Every landmark shares the exact same WebGLProgram so `prepareShaders` warms all 16 at once.
+  mat.customProgramCacheKey = () => 'nationwide-voxel-landmarks-v2';
+  return mat;
+}
+
+// ---------------------------------------------------------------------------
+// Public Pure Geometry Builder (Node-testable without WebGL)
+// ---------------------------------------------------------------------------
+
+function rawToLandmarkGeometry(raw: RawVoxelMesh): THREE.BufferGeometry {
+  const geo = voxelMeshToGeometry(raw);
+  const aColor = geo.getAttribute('aColor');
+  if (aColor) {
+    // Expose standard `color` alias sharing the exact same Float32Array buffer (zero extra memory).
+    geo.setAttribute('color', aColor);
+  }
+  return geo;
+}
+
+/**
+ * Build a pure Three.js `BufferGeometry` for any of the 16 nationwide Japan voxel landmarks.
+ * Uses strictly orthogonal faces from `voxel-mesher.ts` with per-vertex AO (`aVoxel`) and
+ * linear RGB colors aliased on both `aColor` (for `createVoxelMaterial`) and `color`.
+ */
+export function buildNationwideLandmarkGeometry(id: NationwideLandmarkId): THREE.BufferGeometry {
+  return rawToLandmarkGeometry(buildNationwideLandmarkRaw(id));
+}
+
+// ---------------------------------------------------------------------------
+// Lazy Regional Mount / Worker Queue / Collider / Night Light Controller
+// ---------------------------------------------------------------------------
+
+interface MountedLandmark {
+  spec: NationwideLandmarkSpec;
+  mesh: THREE.Mesh;
+  mountedGroundY: number;
+  material: THREE.ShaderMaterial;
+  ownsMaterial: boolean;
+  fxUniform: { value: THREE.Vector4 } | null;
+  lightsVersion: number;
+}
+
+/**
+ * Creates a lazy-mounting controller for all 16 nationwide procedural voxel landmarks.
+ * - Meshes voxel landmarks off-thread in `nationwide-landmarks.worker.ts` (with clean pure-function
+ *   fallback when `Worker` is unavailable).
+ * - Mounts at most 1 landmark per frame from the completed-worker queue (nearest first) and calls
+ *   `releaseGeometryOnUpload(geometry)` to free CPU vertex buffers after GPU upload.
+ * - Registers accurate OBB/cylinder collision primitives in `BuildingColliderWorld` and cleanly
+ *   unregisters on unmount/re-seat/dispose.
+ * - Populates `VoxelLightRig` with per-landmark floodlights & uplights synced to floating origin,
+ *   `env.uCity`, `env.uLit`, time, and season.
+ */
+export function createNationwideLandmarks(
+  env: SceneEnv,
+  options: NationwideLandmarksOptions = {},
+): NationwideLandmarksController {
+  const group = new THREE.Group();
+  group.name = 'nationwide-voxel-landmarks';
+
+  const voxelLights = new VoxelLightRig();
+  const baseFxUniform = { value: new THREE.Vector4(0, 0, 0, 0) };
+  const baseMaterial = createNationwideLandmarkMaterial(env, voxelLights, baseFxUniform);
+
+  let collider: BuildingColliderWorld | null = options.collider ?? null;
+  const mounted = new Map<NationwideLandmarkId, MountedLandmark>();
+  const pendingReqById = new Map<NationwideLandmarkId, number>();
+  const readyQueue = new Map<NationwideLandmarkId, RawVoxelMesh>();
+  let disposed = false;
+
+  // Lazy Web Worker state (never spawned until a nationwide landmark enters mount range)
+  let worker: Worker | null = null;
+  let workerUnavailable = Boolean(options.disableWorker) || typeof Worker !== 'function';
+  let nextReqId = 1;
+
+  // Floating-origin & dynamic light sync cache
+  let lastOriginOx = NaN;
+  let lastOriginOz = NaN;
+  let lastOriginSx = NaN;
+  let lastOriginSy = NaN;
+  let lastDynamicColorBucket = -1;
+  let wasNightActive = false;
+
+  const resolveGroundY = (
+    spec: NationwideLandmarkSpec,
+    groundAt: (x: number, z: number) => number,
+    fallback: number,
+  ): number => {
+    if (spec.waterLevel) return 0;
+    const raw = groundAt(spec.wx, spec.wz);
+    return Number.isFinite(raw) ? Math.max(0, raw) : fallback;
+  };
+
+  function ensureWorker(): Worker | null {
+    if (workerUnavailable || disposed) return null;
+    if (worker) return worker;
+    try {
+      const w = new Worker(new URL('./nationwide-landmarks.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+      w.onmessage = ({ data }: MessageEvent<NationwideLandmarkWorkerResponse>) => {
+        if (disposed || !data) return;
+        const expectedReq = pendingReqById.get(data.id);
+        if (expectedReq !== data.reqId) return;
+        pendingReqById.delete(data.id);
+        if (data.type === 'result' && data.mesh) {
+          if (!mounted.has(data.id)) {
+            readyQueue.set(data.id, data.mesh);
+          }
+        }
+      };
+      w.onerror = () => {
+        workerUnavailable = true;
+        pendingReqById.clear();
+        if (worker === w) {
+          try {
+            w.terminate();
+          } catch {
+            // Ignore worker termination errors
+          }
+          worker = null;
+        }
+      };
+      worker = w;
+      return w;
+    } catch {
+      workerUnavailable = true;
+      return null;
+    }
+  }
+
+  function registerLandmarkCollider(spec: NationwideLandmarkSpec, baseY: number): void {
+    if (!collider) return;
+    collider.registerPrimitiveSource(
+      COLLIDER_ID_PREFIX + spec.id,
+      buildNationwideLandmarkColliders(spec.id, baseY),
+    );
+  }
+
+  function unregisterLandmarkCollider(id: NationwideLandmarkId): void {
+    collider?.unregisterSource(COLLIDER_ID_PREFIX + id);
+  }
+
+  function syncLandmarkLights(entry: MountedLandmark, origin: RenderOriginLike): void {
+    const { spec, mountedGroundY } = entry;
+    const sx = origin.sx || 1;
+    const sy = origin.sy || 1;
+    const anchorX = (spec.wx - origin.ox) * sx;
+    const anchorZ = (spec.wz - origin.oz) * sy;
+    const yaw = LANDMARK_YAW_RAD[spec.id] ?? 0;
+    const cy = Math.cos(yaw);
+    const sn = Math.sin(yaw);
+    const localLights = getLocalLandmarkLights(spec.id, env);
+    const worldLights: VoxelPointLight[] = new Array(localLights.length);
+    for (let i = 0; i < localLights.length; i++) {
+      const l = localLights[i];
+      worldLights[i] = {
+        x: anchorX + l.lx * cy + l.lz * sn,
+        y: mountedGroundY + l.ly,
+        z: anchorZ - l.lx * sn + l.lz * cy,
+        radius: l.radius,
+        color: l.color,
+        r0: l.r0,
+      };
+    }
+    voxelLights.setSource(spec.id, worldLights);
+  }
+
+  function unmountLandmark(id: NationwideLandmarkId): void {
+    const existing = mounted.get(id);
+    if (!existing) return;
+    group.remove(existing.mesh);
+    existing.mesh.geometry.dispose();
+    if (existing.ownsMaterial) {
+      existing.material.dispose();
+    }
+    mounted.delete(id);
+    unregisterLandmarkCollider(id);
+    voxelLights.removeSource(id);
+  }
+
+  function mountLandmarkFromRaw(
+    spec: NationwideLandmarkSpec,
+    raw: RawVoxelMesh,
+    origin: RenderOriginLike,
+    groundAt: (x: number, z: number) => number,
+  ): void {
+    const sx = origin.sx || 1;
+    const sy = origin.sy || 1;
+    const geo = rawToLandmarkGeometry(raw);
+    releaseGeometryOnUpload(geo);
+
+    const fxMode = landmarkFxMode(spec.id);
+    let mat = baseMaterial;
+    let ownsMaterial = false;
+    let fxUniform: { value: THREE.Vector4 } | null = null;
+    if (fxMode > 0) {
+      fxUniform = { value: new THREE.Vector4(fxMode, fxMode === 1 ? computeSkytreeMiyabiMix(env) : 0, 0, 0) };
+      mat = createNationwideLandmarkMaterial(env, voxelLights, fxUniform);
+      ownsMaterial = true;
+    }
+
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = `nationwide-landmark-${spec.id}`;
+    mesh.scale.set(1, 1, 1);
+    const baseY = resolveGroundY(spec, groundAt, 0);
+    mesh.position.set(
+      (spec.wx - origin.ox) * sx,
+      baseY,
+      (spec.wz - origin.oz) * sy,
+    );
+    const yaw = LANDMARK_YAW_RAD[spec.id];
+    if (yaw !== undefined) mesh.rotation.y = yaw;
+    mesh.layers.enable(SHADOW_LAYER);
+    mesh.frustumCulled = true;
+    group.add(mesh);
+
+    const entry: MountedLandmark = {
+      spec,
+      mesh,
+      mountedGroundY: baseY,
+      material: mat,
+      ownsMaterial,
+      fxUniform,
+      lightsVersion: 0,
+    };
+    mounted.set(spec.id, entry);
+    registerLandmarkCollider(spec, baseY);
+    syncLandmarkLights(entry, origin);
+  }
+
+  function setCollider(nextCollider: BuildingColliderWorld | null): void {
+    if (disposed || collider === nextCollider) return;
+    if (collider) {
+      for (const id of mounted.keys()) {
+        collider.unregisterSource(COLLIDER_ID_PREFIX + id);
+      }
+    }
+    collider = nextCollider;
+    if (collider) {
+      for (const entry of mounted.values()) {
+        registerLandmarkCollider(entry.spec, entry.mountedGroundY);
+      }
+    }
+  }
+
+  function prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
+    if (disposed) return;
+    const dummyGeo = new THREE.BufferGeometry();
+    dummyGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+    dummyGeo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
+    dummyGeo.setAttribute('aColor', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
+    dummyGeo.setAttribute('aVoxel', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1, 0], 4));
+    const dummyMesh = new THREE.Mesh(dummyGeo, baseMaterial);
+    const scratchScene = new THREE.Scene();
+    scratchScene.add(dummyMesh);
+    try {
+      renderer.compile(scratchScene, camera);
+    } finally {
+      scratchScene.remove(dummyMesh);
+      dummyGeo.dispose();
+    }
+  }
+
+  function update(
+    camWx: number,
+    camWz: number,
+    origin: RenderOriginLike,
+    groundAt: (x: number, z: number) => number,
+    camY?: number,
+  ): void {
+    if (disposed) return;
+    const sx = origin.sx || 1;
+    const sy = origin.sy || 1;
+    const originChanged =
+      origin.ox !== lastOriginOx ||
+      origin.oz !== lastOriginOz ||
+      sx !== lastOriginSx ||
+      sy !== lastOriginSy;
+    if (originChanged) {
+      lastOriginOx = origin.ox;
+      lastOriginOz = origin.oz;
+      lastOriginSx = sx;
+      lastOriginSy = sy;
+    }
+
+    const isNight = env.uCity.value > 0.01;
+    const nightTransition = isNight && !wasNightActive;
+    wasNightActive = isNight;
+    const skytreeMiyabi = computeSkytreeMiyabiMix(env);
+    // Bucket dynamic floodlight updates at ~4 Hz so animated Skytree/Cosmo/Fukuoka bounce lights stay fluid without GC churn
+    const dynamicBucket = Math.floor(env.uTime.value * 4) + Math.floor(env.uClock.value * 12) * 1024 +
+      Math.round((env.uSpring.value * 8 + env.uSummer.value * 16 + env.uAutumn.value * 32 + env.uSnow.value * 64) * 100);
+    const dynamicLightsDirty = nightTransition || dynamicBucket !== lastDynamicColorBucket;
+    if (dynamicLightsDirty) {
+      lastDynamicColorBucket = dynamicBucket;
+    }
+
+    const needed: { spec: NationwideLandmarkSpec; dist: number }[] = [];
+
+    for (let i = 0; i < NATIONWIDE_LANDMARK_SPECS.length; i++) {
+      const spec = NATIONWIDE_LANDMARK_SPECS[i];
+      const dx = (spec.wx - camWx) * sx;
+      const dz = (spec.wz - camWz) * sy;
+      const dist = Math.hypot(dx, dz);
+      const existing = mounted.get(spec.id);
+
+      if (existing) {
+        if (dist > UNMOUNT_RADIUS_M) {
+          unmountLandmark(spec.id);
+          continue;
+        }
+        // Track floating render-origin rebases cleanly in true-metric coordinates
+        existing.mesh.position.x = (spec.wx - origin.ox) * sx;
+        existing.mesh.position.z = (spec.wz - origin.oz) * sy;
+
+        let reseated = false;
+        if (!spec.waterLevel) {
+          const nextGroundY = resolveGroundY(spec, groundAt, existing.mountedGroundY);
+          if (Math.abs(nextGroundY - existing.mountedGroundY) > GROUND_RESEAT_EPS_M) {
+            existing.mountedGroundY = nextGroundY;
+            existing.mesh.position.y = nextGroundY;
+            registerLandmarkCollider(spec, nextGroundY);
+            reseated = true;
+          }
+        }
+
+        if (existing.fxUniform && spec.id === 'tokyo-skytree') {
+          existing.fxUniform.value.y = skytreeMiyabi;
+        }
+
+        if (originChanged || reseated || (dynamicLightsDirty && isNight && isDynamicLightLandmark(spec.id))) {
+          syncLandmarkLights(existing, origin);
+        }
+      } else {
+        if (dist > UNMOUNT_RADIUS_M) {
+          pendingReqById.delete(spec.id);
+          readyQueue.delete(spec.id);
+        } else if (dist <= MOUNT_RADIUS_M) {
+          needed.push({ spec, dist });
+        }
+      }
+    }
+
+    // Sort needed unmounted landmarks nearest-first so teleport targets always build & mount first.
+    if (needed.length > 1) {
+      needed.sort((a, b) => a.dist - b.dist);
+    }
+
+    // Dispatch unqueued needed landmarks to the off-thread worker (or build 1 synchronously on fallback).
+    if (needed.length > 0) {
+      const activeWorker = ensureWorker();
+      if (activeWorker) {
+        for (let i = 0; i < needed.length; i++) {
+          const { spec } = needed[i];
+          if (pendingReqById.has(spec.id) || readyQueue.has(spec.id)) continue;
+          const reqId = nextReqId++;
+          pendingReqById.set(spec.id, reqId);
+          const msg: NationwideLandmarkWorkerRequest = { type: 'build', reqId, id: spec.id };
+          activeWorker.postMessage(msg);
+        }
+      } else if (readyQueue.size === 0) {
+        // Pure-function synchronous fallback (Node tests / CSP): build at most 1 nearest landmark per frame!
+        const nearest = needed[0].spec;
+        readyQueue.set(nearest.id, buildNationwideLandmarkRaw(nearest.id));
+      }
+    }
+
+    // Mount at most MAX_MOUNTS_PER_FRAME (1) completed landmark per frame, prioritizing nearest to camera.
+    let mountedThisFrame = 0;
+    while (mountedThisFrame < MAX_MOUNTS_PER_FRAME && readyQueue.size > 0) {
+      let bestId: NationwideLandmarkId | null = null;
+      let bestDist = Infinity;
+      for (const id of readyQueue.keys()) {
+        const spec = SPEC_BY_ID.get(id);
+        if (!spec) {
+          readyQueue.delete(id);
+          continue;
+        }
+        const dist = Math.hypot((spec.wx - camWx) * sx, (spec.wz - camWz) * sy);
+        if (dist > UNMOUNT_RADIUS_M) {
+          readyQueue.delete(id);
+          continue;
+        }
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestId = id;
+        }
+      }
+      if (!bestId) break;
+      const raw = readyQueue.get(bestId)!;
+      readyQueue.delete(bestId);
+      const spec = SPEC_BY_ID.get(bestId)!;
+      if (!mounted.has(bestId)) {
+        mountLandmarkFromRaw(spec, raw, origin, groundAt);
+        mountedThisFrame++;
+      }
+    }
+
+    // Update shared VoxelLightRig in render space cleanly with `env.uCity`, `env.uLit`, and floating origin.
+    const camRx = (camWx - origin.ox) * sx;
+    const camRz = (camWz - origin.oz) * sy;
+    const camGround = groundAt(camWx, camWz);
+    const camRy = camY !== undefined && Number.isFinite(camY)
+      ? camY
+      : (Number.isFinite(camGround) ? Math.max(0, camGround) : 0) + 120;
+    voxelLights.updateForCamera(camRx, camRy, camRz, LANDMARK_LIGHT_RANGE_M, env.uCity.value);
+    const activeLightCount = voxelLights.uniforms.uVLN.value;
+    if (activeLightCount > 0) {
+      const litGain = 0.70 + 0.30 * clamp01(env.uLit.value);
+      const colArr = voxelLights.uniforms.uVLCol.value;
+      for (let i = 0; i < activeLightCount; i++) {
+        colArr[i].x *= litGain;
+        colArr[i].y *= litGain;
+        colArr[i].z *= litGain;
+      }
+    }
+  }
+
+  function getMountedIds(): NationwideLandmarkId[] {
+    return Array.from(mounted.keys());
+  }
+
+  function getPendingCount(): number {
+    return pendingReqById.size + readyQueue.size;
+  }
+
+  function getLightRig(): VoxelLightRig {
+    return voxelLights;
+  }
+
+  function dispose(): void {
+    if (disposed) return;
+    disposed = true;
+    pendingReqById.clear();
+    readyQueue.clear();
+    if (worker) {
+      try {
+        worker.terminate();
+      } catch {
+        // Ignore termination errors
+      }
+      worker = null;
+    }
+    for (const id of Array.from(mounted.keys())) {
+      unmountLandmark(id);
+    }
+    mounted.clear();
+    voxelLights.setCityActive(false);
+    baseMaterial.dispose();
+  }
+
+  return {
+    group,
+    update,
+    setCollider,
+    prepareShaders,
+    getMountedIds,
+    getPendingCount,
+    getLightRig,
+    dispose,
+  };
+}
+
+export function getNationwideLandmarkSpec(id: NationwideLandmarkId): NationwideLandmarkSpec {
+  const spec = SPEC_BY_ID.get(id);
+  if (!spec) throw new Error(`Unknown nationwide landmark id: ${String(id)}`);
+  return spec;
+}

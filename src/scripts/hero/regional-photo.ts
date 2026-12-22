@@ -87,15 +87,35 @@ export function computePhotoLayerTargets(params: {
   const pitchDown = Math.max(0.14, -params.dirY);
   const sightDist = altitude / pitchDown;
 
-  const closeMaxAhead = params.closeRadius === 1 ? 520 : params.closeRadius === 2 ? 950 : 1400;
-  const midMaxAhead = params.midRadius === 1 ? 700 : params.midRadius === 2 ? 1350 : 2000;
-  const wideMaxAhead = params.wideRadius === 1 ? 1500 : params.wideRadius === 2 ? 2800 : 4800;
-  const farMaxAhead = params.farRadius === 1 ? 3000 : params.farRadius === 2 ? 7500 : 11000;
+  const closeBaseMax = params.closeRadius === 1 ? 520 : params.closeRadius === 2 ? 950 : 1400;
+  const midBaseMax = params.midRadius === 1 ? 700 : params.midRadius === 2 ? 1350 : 2000;
+  const wideBaseMax = params.wideRadius === 1 ? 1500 : params.wideRadius === 2 ? 2800 : 4800;
+  const farBaseMax = params.farRadius === 1 ? 3000 : params.farRadius === 2 ? 7500 : 11000;
+
+  // For high-altitude overviews (ALT > 1500 m, e.g. 3–12 km over Kyoto/Kameoka), project the
+  // mid/wide/far orthophoto sheets dynamically along the sightline (up to 24–38 km ahead) as
+  // wide adapts to z13 (~28 km) and far adapts to z12 (~48–57 km), covering Uji, Otsu, Kusatsu,
+  // and Lake Biwa without falling back to coarse 50 m/px baked ground patches.
+  const highAltT = clampValue((altitude - 1500) / 1300, 0, 1);
+  const superAltT = clampValue((altitude - 2800) / 4200, 0, 1);
+  const highAltBoost = highAltT * highAltT * (3 - 2 * highAltT);
+  const superAltBoost = superAltT * superAltT * (3 - 2 * superAltT);
+
+  const midHighExtra = params.midRadius === 1 ? 2800 : params.midRadius === 2 ? 5600 : 9000;
+  const wideHighExtra = params.wideRadius === 1 ? 4500 : params.wideRadius === 2 ? 8500 : 13200;
+  const wideSuperExtra = params.wideRadius === 1 ? 2000 : params.wideRadius === 2 ? 3500 : 6000;
+  const farHighExtra = params.farRadius === 1 ? 7500 : params.farRadius === 2 ? 13500 : 17000;
+  const farSuperExtra = params.farRadius === 1 ? 3500 : params.farRadius === 2 ? 5500 : 10000;
+
+  const closeMaxAhead = closeBaseMax;
+  const midMaxAhead = midBaseMax + midHighExtra * superAltBoost;
+  const wideMaxAhead = wideBaseMax + wideHighExtra * highAltBoost + wideSuperExtra * superAltBoost;
+  const farMaxAhead = farBaseMax + farHighExtra * highAltBoost + farSuperExtra * superAltBoost;
 
   const closeCap = params.birdFlying ? Math.min(closeMaxAhead, 900) : closeMaxAhead;
-  const midCap = params.birdFlying ? Math.min(midMaxAhead, 1400) : midMaxAhead;
-  const wideCap = params.birdFlying ? Math.min(wideMaxAhead, 3600) : wideMaxAhead;
-  const farCap = params.birdFlying ? Math.min(farMaxAhead, 7500) : farMaxAhead;
+  const midCap = params.birdFlying ? Math.min(midMaxAhead, 1400 + 4600 * superAltBoost) : midMaxAhead;
+  const wideCap = params.birdFlying ? Math.min(wideMaxAhead, 3600 + 10400 * highAltBoost + 4000 * superAltBoost) : wideMaxAhead;
+  const farCap = params.birdFlying ? Math.min(farMaxAhead, 7500 + 13500 * highAltBoost + 7000 * superAltBoost) : farMaxAhead;
 
   let closeAhead = clampValue(sightDist * 0.65, Math.min(altitude * 0.5, 250), closeCap);
   let midAhead = clampValue(sightDist * 0.85, Math.min(altitude * 0.7, 350), midCap);
@@ -108,6 +128,9 @@ export function computePhotoLayerTargets(params: {
     wideAhead = quantizeAhead(wideAhead, 800, wideCap);
     farAhead = quantizeAhead(farAhead, 800, farCap);
   }
+  if (midAhead < closeAhead && midCap >= closeAhead) midAhead = closeAhead;
+  if (wideAhead < midAhead && wideCap >= midAhead) wideAhead = midAhead;
+  if (farAhead < wideAhead && farCap >= wideAhead) farAhead = wideAhead;
 
   return {
     close: { x: params.x + nx * closeAhead, z: params.z + nz * closeAhead },
@@ -273,7 +296,7 @@ function createTileCache(limit = WORKER_CACHE_LIMIT) {
   ): Promise<boolean> {
     let z = zoom, tx = x, ty = y;
     let sx = 0, sy = 0, sw = TILE_PX;
-    const minZoom = Math.min(14, zoom);
+    const minZoom = Math.min(10, zoom);
     while (z >= minZoom) {
       if (signal.aborted) return false;
       const blob = await loadBlob(z, tx, ty, signal);
@@ -312,6 +335,33 @@ export function selectRegionalPhotoZoom(height: number, fast: boolean, maxZoom: 
   if (height < z17MaxAlt) return maxZoom;
   if (height < 1650) return 16;
   return 15;
+}
+
+export interface BackdropPhotoZooms {
+  farZoom: 12 | 13;
+  wideZoom: 13 | 14;
+  midZoom: 14 | 15;
+}
+
+/**
+ * Adapt backdrop orthophoto zoom tiers for high-altitude overviews with hysteresis so ALT > 2800 m
+ * covers ~56 km (far z12) + ~28 km (wide z13) across Uji, Otsu, Kusatsu, and Lake Biwa cleanly
+ * while low/mid-altitude views (<= 2400 m) keep z13/z14/z15 detail untouched.
+ */
+export function selectBackdropPhotoZooms(
+  altitudeM: number,
+  activeFarZoom = 0,
+  activeWideZoom = 0,
+  activeMidZoom = 0,
+): BackdropPhotoZooms {
+  const highAltFar = altitudeM > 2800 || (activeFarZoom === 12 && altitudeM > 2400);
+  const highAltWide = altitudeM > 2800 || (activeWideZoom === 13 && altitudeM > 2400);
+  const superAltMid = altitudeM > 4500 || (activeMidZoom === 14 && altitudeM > 3900);
+  return {
+    farZoom: highAltFar ? 12 : 13,
+    wideZoom: highAltWide ? 13 : 14,
+    midZoom: superAltMid ? 14 : 15,
+  };
 }
 
 interface PhotoLayerState {
@@ -579,17 +629,23 @@ export function regionalPhoto(
     const farRadius: RegionalPhotoRadius = options.farRadius ?? (radius === 1 ? 2 : 3);
     const wideTilePx = normalizeTilePx(options.wideTilePx ?? (radius === 1 ? 192 : 256));
     const farTilePx = normalizeTilePx(options.farTilePx ?? (radius === 1 ? 224 : 256));
+    const { farZoom, wideZoom, midZoom } = selectBackdropPhotoZooms(
+      height,
+      far.activeZoom,
+      wide.activeZoom,
+      mid.activeZoom,
+    );
     const [w, s, e, n] = expo.bounds;
     if (lon >= w && lon <= e && lat >= s && lat <= n) {
       lastX = x; lastZ = z; lastTime = now;
       if (onFarChange) {
-        requestLayer(far, onFarChange, farLon, farLat, 13, farRadius, now, Math.max(1, farRadius - 1), farRadius + 1, 0.12, 0, farTilePx);
+        requestLayer(far, onFarChange, farLon, farLat, farZoom, farRadius, now, Math.max(1, farRadius - 1), farRadius + 1, 0.12, 0, farTilePx);
       }
       if (onWideChange) {
-        requestLayer(wide, onWideChange, wideLon, wideLat, 14, wideRadius, now, Math.max(1, wideRadius - 1), wideRadius + 1, 0.12, 0, wideTilePx);
+        requestLayer(wide, onWideChange, wideLon, wideLat, wideZoom, wideRadius, now, Math.max(1, wideRadius - 1), wideRadius + 1, 0.12, 0, wideTilePx);
       }
       if (onMidChange) {
-        requestLayer(mid, onMidChange, midLon, midLat, 15, midRadius, now, Math.max(1, midRadius - 1), midRadius + 1);
+        requestLayer(mid, onMidChange, midLon, midLat, midZoom, midRadius, now, Math.max(1, midRadius - 1), midRadius + 1);
       }
       if (close.inFlightKey === 'expo' || (close.active && close.activeZoom === 99) || now < close.retryAt) return;
       close.controller?.abort();
@@ -634,14 +690,14 @@ export function regionalPhoto(
     const closeZoom = selectRegionalPhotoZoom(height, now < fastUntil, maxZoom, !!options.prefetch, z17MaxAlt, !!options.approach);
     const coveredZoom = options.coveredZoom ?? 0;
 
-    // 1. Always maintain wide z13 far (20–28 km) and z14 wide (14.1 km) live backdrops while enabled.
+    // 1. Always maintain wide far (z13 at low/mid alt -> z12 ~56 km at ALT > 2800 m) and wide (z14 -> z13) live backdrops.
     if (onFarChange) {
       requestLayer(
         far,
         onFarChange,
         farLon,
         farLat,
-        13,
+        farZoom,
         farRadius,
         now,
         Math.max(1, farRadius - 1),
@@ -657,7 +713,7 @@ export function regionalPhoto(
         onWideChange,
         wideLon,
         wideLat,
-        14,
+        wideZoom,
         wideRadius,
         now,
         Math.max(1, wideRadius - 1),
@@ -668,15 +724,15 @@ export function regionalPhoto(
       );
     }
 
-    // 2. Always maintain a wide 5–7 km z15 mid-range backdrop unless a local district covers z15+.
+    // 2. Always maintain a mid-range backdrop (z15 -> z14 above 4500 m) unless a local district covers that zoom.
     if (onMidChange) {
-      if (coveredZoom >= 15) clearLayer(mid, onMidChange);
+      if (coveredZoom >= midZoom) clearLayer(mid, onMidChange);
       else requestLayer(
         mid,
         onMidChange,
         midLon,
         midLat,
-        15,
+        midZoom,
         midRadius,
         now,
         Math.max(1, midRadius - 1),
@@ -717,7 +773,7 @@ export function regionalPhoto(
   const preload = async (
     x: number,
     z: number,
-    _height: number,
+    height: number,
     now: number,
     options: RegionalPhotoOptions = {},
   ): Promise<void> => {
@@ -741,6 +797,7 @@ export function regionalPhoto(
     const maxZoom = options.maxZoom ?? 17;
     const closeZoom = Math.min(maxZoom, 16);
     const coveredZoom = options.coveredZoom ?? 0;
+    const { farZoom, wideZoom, midZoom } = selectBackdropPhotoZooms(height);
     const jobs: Promise<void>[] = [];
     if (onFarChange) {
       const farJob = requestLayer(
@@ -748,7 +805,7 @@ export function regionalPhoto(
         onFarChange,
         farLon,
         farLat,
-        13,
+        farZoom,
         farRadius,
         now,
         Math.max(1, farRadius - 1),
@@ -765,7 +822,7 @@ export function regionalPhoto(
         onWideChange,
         wideLon,
         wideLat,
-        14,
+        wideZoom,
         wideRadius,
         now,
         Math.max(1, wideRadius - 1),
@@ -776,13 +833,13 @@ export function regionalPhoto(
       );
       if (wideJob) jobs.push(wideJob);
     }
-    if (onMidChange && coveredZoom < 15) {
+    if (onMidChange && coveredZoom < midZoom) {
       const midJob = requestLayer(
         mid,
         onMidChange,
         midLon,
         midLat,
-        15,
+        midZoom,
         midRadius,
         now,
         Math.max(1, midRadius - 1),

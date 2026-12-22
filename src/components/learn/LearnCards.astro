@@ -16,7 +16,12 @@ const topics = learnTopics.filter((t) => t.slug !== exclude);
 ---
 <div class="cards-wrap">
   {heading && <h2 class="cards-heading">{heading}</h2>}
-  <ul class:list={['cards', { 'is-rail': rail }]} data-learn-cards>
+  <ul
+    class:list={['cards', { 'is-rail': rail }]}
+    data-learn-cards
+    data-custom-scroll={rail ? 'x' : undefined}
+    data-custom-scroll-always={rail ? 'true' : undefined}
+  >
     {topics.map((t) => (
       <li>
         <a class="card" href={`${en ? '/en' : ''}/learn/${t.slug}/`} style={`--fb: ${t.fb}`}>
@@ -29,6 +34,7 @@ const topics = learnTopics.filter((t) => t.slug !== exclude);
       </li>
     ))}
   </ul>
+  {rail && <div class="cards-rail-bar" data-custom-scroll-bar="x" hidden></div>}
 </div>
 
 <script>
@@ -158,6 +164,7 @@ const topics = learnTopics.filter((t) => t.slug !== exclude);
     .cards.is-rail::-webkit-scrollbar { display: none; }
     .cards.is-rail li { scroll-snap-align: start; }
     .cards.is-rail .card { min-height: 200px; height: 100%; }
+    .cards-rail-bar { margin-top: -14px; }
   }
 
   .no {
