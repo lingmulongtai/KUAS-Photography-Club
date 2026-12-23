@@ -682,6 +682,17 @@ export function createAdaptiveQuality(
   };
   let maxDpr = computeMaxDpr(baseMaxDpr, range.dprCap);
   let pixelRatio = maxDpr;
+  const BASE_PROMOTE_COOLDOWN = 6;
+  const MAX_THERMAL_PROMOTE_COOLDOWN = 22;
+  const MAX_BOUNCE_PROMOTE_COOLDOWN = 180;
+  const BASE_DPR_DOWNGRADE_COOLDOWN = 10;
+  const BASE_DPR_PROMOTE_COOLDOWN = 16;
+  const MAX_THERMAL_DPR_PROMOTE_COOLDOWN = 30;
+  const MAX_BOUNCE_DPR_PROMOTE_COOLDOWN = 240;
+  const HEALTHY_RESET_SEC = 30;
+  const BOUNCE_WINDOW_SEC = 30;
+  const SPIKE_THRESHOLD_MS = 100;
+
   let emaMs = 16.67;
   let slowSeconds = 0;
   let fastSeconds = 0;
@@ -690,12 +701,22 @@ export function createAdaptiveQuality(
   let ultraHeadroomSeconds = 0;
   let ultraOverloadSeconds = 0;
   let tier0Seconds = 0;
+  let healthySeconds = 0;
+  let consecutiveSpikes = 0;
   let sustainedTier0 = false;
   let lastChangeAt = -Infinity;
   let lastDprChangeAt = -Infinity;
-  let promoteCooldown = 6;
-  let dprDowngradeCooldown = 10;
-  let dprPromoteCooldown = 16;
+  let lastTierPromoteAt = -Infinity;
+  let lastPromotedToTier: QualityTier | null = null;
+  let bouncedTier: QualityTier | null = null;
+  let tierBounceCooldown = 0;
+  let lastDprPromoteAt = -Infinity;
+  let lastPromotedToDpr: number | null = null;
+  let bouncedDpr: number | null = null;
+  let dprBounceCooldown = 0;
+  let promoteCooldown = BASE_PROMOTE_COOLDOWN;
+  let dprDowngradeCooldown = BASE_DPR_DOWNGRADE_COOLDOWN;
+  let dprPromoteCooldown = BASE_DPR_PROMOTE_COOLDOWN;
   let startedAt: number | undefined;
   let settleRemainingSec = 0;
 
@@ -756,6 +777,7 @@ export function createAdaptiveQuality(
       dprFastSeconds = 0;
       ultraHeadroomSeconds = 0;
       ultraOverloadSeconds = 0;
+      consecutiveSpikes = 0;
     },
     setPreset(nextPreset: QualityPreset): AdaptiveQualityState {
       const normalized = parseQualityPreset(nextPreset);
@@ -772,15 +794,25 @@ export function createAdaptiveQuality(
       ultraHeadroomSeconds = 0;
       ultraOverloadSeconds = 0;
       tier0Seconds = 0;
+      healthySeconds = 0;
+      consecutiveSpikes = 0;
       const prevSustained = sustainedTier0;
       if (preset === 'low' || preset === 'medium' || preset === 'high' || preset === 'ultra') {
         sustainedTier0 = false;
       }
       lastChangeAt = -Infinity;
       lastDprChangeAt = -Infinity;
-      promoteCooldown = 6;
-      dprDowngradeCooldown = 10;
-      dprPromoteCooldown = 16;
+      lastTierPromoteAt = -Infinity;
+      lastPromotedToTier = null;
+      bouncedTier = null;
+      tierBounceCooldown = 0;
+      lastDprPromoteAt = -Infinity;
+      lastPromotedToDpr = null;
+      bouncedDpr = null;
+      dprBounceCooldown = 0;
+      promoteCooldown = BASE_PROMOTE_COOLDOWN;
+      dprDowngradeCooldown = BASE_DPR_DOWNGRADE_COOLDOWN;
+      dprPromoteCooldown = BASE_DPR_PROMOTE_COOLDOWN;
       if (preset !== 'auto') {
         tier = range.initial;
       } else {
@@ -821,12 +853,24 @@ export function createAdaptiveQuality(
     step(dt: number, nowSec: number, settleHold = false, gpuMs: number | null = null): AdaptiveQualityState {
       if (dt <= 0 || !Number.isFinite(dt)) return snapshot();
       startedAt ??= nowSec;
+      const rawMs = dt * 1000;
+      // Cap per-frame timer accumulation so a single long stall/GC frame can never trip sustained overload windows.
+      const accumDt = Math.min(dt, 0.08);
       const holdingTimer = settleRemainingSec > 0;
       if (holdingTimer) {
-        settleRemainingSec = Math.max(0, settleRemainingSec - dt);
+        settleRemainingSec = Math.max(0, settleRemainingSec - accumDt);
       }
-      // Ignore single-frame spikes (tab switch / initial shader compile) so they never permanently latch low quality.
-      const clampedMs = Math.min(80, dt * 1000);
+      // Reject isolated single-frame spikes (shader compile / GC pause / tab switch) before touching EMA or timers.
+      if (rawMs > SPIKE_THRESHOLD_MS) {
+        consecutiveSpikes++;
+        if (consecutiveSpikes === 1 && !holdingTimer) {
+          return snapshot();
+        }
+      } else {
+        consecutiveSpikes = 0;
+      }
+
+      const clampedMs = Math.min(80, rawMs);
       if (holdingTimer) {
         // Keep EMA from latching onto temporary post-teleport streaming bursts while settle hold is active.
         emaMs = emaMs * 0.85 + Math.min(clampedMs, 16.67) * 0.15;
@@ -845,23 +889,46 @@ export function createAdaptiveQuality(
       }
 
       let sustainedChanged = false;
-      if (tier === 0 && emaMs > 28) {
-        tier0Seconds += dt;
+      if (tier === 0 && emaMs > 30) {
+        tier0Seconds += accumDt;
         if (!sustainedTier0 && tier0Seconds >= 10.0) {
           sustainedTier0 = true;
           sustainedChanged = true;
         }
       } else if (tier > 0) {
-        tier0Seconds = Math.max(0, tier0Seconds - dt * 2);
+        tier0Seconds = Math.max(0, tier0Seconds - accumDt * 2);
         if (sustainedTier0 && tier >= 2) {
           sustainedTier0 = false;
           sustainedChanged = true;
         }
       } else {
-        tier0Seconds = Math.max(0, tier0Seconds - dt * 0.5);
+        tier0Seconds = Math.max(0, tier0Seconds - accumDt * 0.5);
       }
 
       const validGpuMs = gpuMs !== null && Number.isFinite(gpuMs) && gpuMs > 0 ? gpuMs : null;
+
+      const recordTierDowngrade = (fromTier: QualityTier) => {
+        const isBounce =
+          lastPromotedToTier === fromTier && nowSec - lastTierPromoteAt <= BOUNCE_WINDOW_SEC;
+        slowSeconds = 0;
+        fastSeconds = 0;
+        dprSlowSeconds = 0;
+        ultraHeadroomSeconds = 0;
+        ultraOverloadSeconds = 0;
+        healthySeconds = 0;
+        lastChangeAt = nowSec;
+        if (isBounce) {
+          bouncedTier =
+            bouncedTier === null ? fromTier : (Math.min(bouncedTier, fromTier) as QualityTier);
+          tierBounceCooldown = Math.min(
+            MAX_BOUNCE_PROMOTE_COOLDOWN,
+            Math.max(tierBounceCooldown * 2.5, 60),
+          );
+        }
+        const factor = fromTier === 4 ? 1.5 : 1.4;
+        promoteCooldown = Math.min(MAX_THERMAL_PROMOTE_COOLDOWN, promoteCooldown * factor);
+        tier = (fromTier - 1) as QualityTier;
+      };
 
       // Step down from Ultra (tier 4) when GPU frame time or pacing loses headroom;
       // relax thresholds when the user explicitly selected Ultra while preserving FPS-collapse protection.
@@ -872,50 +939,82 @@ export function createAdaptiveQuality(
         const holdSeconds = explicitUltra ? 2.4 : 1.2;
         const ultraHeavy = (validGpuMs !== null && validGpuMs > gpuLimit) || emaMs > emaLimit;
         if (ultraHeavy) {
-          ultraOverloadSeconds += dt;
+          ultraOverloadSeconds += accumDt;
           if (ultraOverloadSeconds >= holdSeconds) {
-            ultraOverloadSeconds = 0;
-            ultraHeadroomSeconds = 0;
-            slowSeconds = 0;
-            fastSeconds = 0;
-            lastChangeAt = nowSec;
-            promoteCooldown = Math.min(18, promoteCooldown * 1.5);
-            tier = 3;
+            recordTierDowngrade(4);
             return snapshot(true, false, sustainedChanged);
           }
         } else {
-          ultraOverloadSeconds = Math.max(0, ultraOverloadSeconds - dt * 1.5);
+          ultraOverloadSeconds = Math.max(0, ultraOverloadSeconds - accumDt * 1.5);
         }
       } else {
         ultraOverloadSeconds = 0;
       }
 
-      const isSlow = emaMs > 30; // < ~33 FPS sustained
-      const isFast = emaMs < 19.5; // > ~51 FPS sustained
-      const isDprSlow = emaMs > 34; // < ~29 FPS sustained before reallocating framebuffers
-      const isDprFast = emaMs < 18.0; // > ~55 FPS sustained before stepping resolution back up
+      // Wide asymmetric hysteresis deadbands prevent tier/DPR oscillation under steady borderline or thermal noise.
+      const isSlow = emaMs > 32.0; // < ~31.25 FPS sustained
+      const isFast = emaMs < 18.5; // > ~54 FPS sustained
+      const isDprSlow = emaMs > 34.5; // < ~29 FPS sustained before reallocating framebuffers
+      const isDprFast = emaMs < 18.0; // > ~55.5 FPS sustained before stepping resolution back up
 
       if (isSlow) {
-        slowSeconds += dt;
-        fastSeconds = Math.max(0, fastSeconds - dt * 2);
+        slowSeconds += accumDt;
+        fastSeconds = Math.max(0, fastSeconds - accumDt * 2);
         ultraHeadroomSeconds = 0;
       } else if (isFast) {
-        fastSeconds += dt;
-        slowSeconds = Math.max(0, slowSeconds - dt * 2);
+        fastSeconds += accumDt;
+        slowSeconds = Math.max(0, slowSeconds - accumDt * 2);
       } else {
-        slowSeconds = Math.max(0, slowSeconds - dt * 0.5);
-        fastSeconds = Math.max(0, fastSeconds - dt * 0.5);
+        // Drain both accumulators symmetrically inside the deadband so slow thermal waves cannot ratchet.
+        slowSeconds = Math.max(0, slowSeconds - accumDt);
+        fastSeconds = Math.max(0, fastSeconds - accumDt);
       }
 
       if (isDprSlow) {
-        dprSlowSeconds += dt;
-        dprFastSeconds = Math.max(0, dprFastSeconds - dt * 2.5);
+        dprSlowSeconds += accumDt;
+        dprFastSeconds = Math.max(0, dprFastSeconds - accumDt * 2.5);
       } else if (isDprFast) {
-        dprFastSeconds += dt;
-        dprSlowSeconds = Math.max(0, dprSlowSeconds - dt * 2.5);
+        dprFastSeconds += accumDt;
+        dprSlowSeconds = Math.max(0, dprSlowSeconds - accumDt * 2.5);
       } else {
-        dprSlowSeconds = Math.max(0, dprSlowSeconds - dt * 0.75);
-        dprFastSeconds = Math.max(0, dprFastSeconds - dt * 0.75);
+        dprSlowSeconds = Math.max(0, dprSlowSeconds - accumDt);
+        dprFastSeconds = Math.max(0, dprFastSeconds - accumDt);
+      }
+
+      // Smoothly reset escalated cooldowns after sustained healthy headroom (> 30 s) for genuine thermal recovery.
+      const isHealthy =
+        emaMs < 19.0 &&
+        slowSeconds === 0 &&
+        dprSlowSeconds === 0 &&
+        ultraOverloadSeconds === 0;
+      if (isHealthy) {
+        healthySeconds += accumDt;
+        if (healthySeconds >= HEALTHY_RESET_SEC) {
+          promoteCooldown = Math.max(BASE_PROMOTE_COOLDOWN, promoteCooldown - accumDt * 3.0);
+          dprPromoteCooldown = Math.max(BASE_DPR_PROMOTE_COOLDOWN, dprPromoteCooldown - accumDt * 3.0);
+          dprDowngradeCooldown = Math.max(
+            BASE_DPR_DOWNGRADE_COOLDOWN,
+            dprDowngradeCooldown - accumDt * 1.5,
+          );
+          if (
+            bouncedTier !== null &&
+            tier >= bouncedTier &&
+            nowSec - lastTierPromoteAt >= HEALTHY_RESET_SEC
+          ) {
+            bouncedTier = null;
+            tierBounceCooldown = 0;
+          }
+          if (
+            bouncedDpr !== null &&
+            pixelRatio >= bouncedDpr - 0.04 &&
+            nowSec - lastDprPromoteAt >= HEALTHY_RESET_SEC
+          ) {
+            bouncedDpr = null;
+            dprBounceCooldown = 0;
+          }
+        }
+      } else if (emaMs > 24.0 || slowSeconds > 0 || dprSlowSeconds > 0 || ultraOverloadSeconds > 0) {
+        healthySeconds = Math.max(0, healthySeconds - accumDt * 2);
       }
 
       // Measure sustained GPU headroom for promoting into Ultra (tier 4); prefer GPU timer queries over vsync-capped rAF FPS.
@@ -927,16 +1026,22 @@ export function createAdaptiveQuality(
           ? (validGpuMs < gpuLimit && emaMs < emaLimit)
           : ((strongGpu || range.preferUltra) && emaMs < fallbackEma);
         if (hasUltraHeadroom) {
-          ultraHeadroomSeconds += dt;
+          ultraHeadroomSeconds += accumDt;
         } else {
-          ultraHeadroomSeconds = Math.max(0, ultraHeadroomSeconds - dt * 2);
+          ultraHeadroomSeconds = Math.max(0, ultraHeadroomSeconds - accumDt * 2);
         }
         const neededSec = validGpuMs !== null ? (range.preferUltra ? 2.5 : 3.5) : (range.preferUltra ? 3.0 : 5.0);
-        if (ultraHeadroomSeconds >= neededSec && nowSec - lastChangeAt >= promoteCooldown) {
+        const effectiveUltraPromoteCooldown =
+          bouncedTier !== null && 4 >= bouncedTier
+            ? Math.max(promoteCooldown, tierBounceCooldown)
+            : promoteCooldown;
+        if (ultraHeadroomSeconds >= neededSec && nowSec - lastChangeAt >= effectiveUltraPromoteCooldown) {
           ultraHeadroomSeconds = 0;
           fastSeconds = 0;
           slowSeconds = 0;
           lastChangeAt = nowSec;
+          lastTierPromoteAt = nowSec;
+          lastPromotedToTier = 4;
           tier = 4;
           return snapshot(true, false, sustainedChanged);
         }
@@ -948,12 +1053,7 @@ export function createAdaptiveQuality(
       // Tier 4 uses its dedicated overload gate above so explicit Ultra honors its relaxed 28/34 ms / 2.4 s window.
       const downgradeCooldown = emaMs > 50 ? 2.2 : 4.5;
       if (tier > 0 && tier < 4 && slowSeconds >= 2.2 && nowSec - lastChangeAt >= downgradeCooldown) {
-        slowSeconds = 0;
-        fastSeconds = 0;
-        dprSlowSeconds = 0;
-        lastChangeAt = nowSec;
-        promoteCooldown = Math.min(14, promoteCooldown * 1.4);
-        tier = (tier - 1) as QualityTier;
+        recordTierDowngrade(tier);
         return snapshot(true, false, sustainedChanged);
       }
 
@@ -969,50 +1069,74 @@ export function createAdaptiveQuality(
       ) {
         const nextDpr = snapDownDpr(pixelRatio, floorDpr);
         if (pixelRatio - nextDpr >= 0.04 || nextDpr === floorDpr) {
+          const isDprBounce =
+            lastPromotedToDpr !== null &&
+            Math.abs(pixelRatio - lastPromotedToDpr) < 0.04 &&
+            nowSec - lastDprPromoteAt <= BOUNCE_WINDOW_SEC;
           slowSeconds = 0;
           fastSeconds = 0;
           dprSlowSeconds = 0;
           dprFastSeconds = 0;
+          healthySeconds = 0;
           lastChangeAt = nowSec;
           lastDprChangeAt = nowSec;
+          if (isDprBounce) {
+            bouncedDpr = bouncedDpr === null ? pixelRatio : Math.min(bouncedDpr, pixelRatio);
+            dprBounceCooldown = Math.min(
+              MAX_BOUNCE_DPR_PROMOTE_COOLDOWN,
+              Math.max(dprBounceCooldown * 2.5, 60),
+            );
+          }
           dprDowngradeCooldown = Math.min(24, dprDowngradeCooldown * 1.35);
-          dprPromoteCooldown = Math.min(30, Math.max(16, dprPromoteCooldown * 1.25));
+          dprPromoteCooldown = Math.min(
+            MAX_THERMAL_DPR_PROMOTE_COOLDOWN,
+            Math.max(BASE_DPR_PROMOTE_COOLDOWN, dprPromoteCooldown * 1.25),
+          );
           pixelRatio = nextDpr;
           return snapshot(false, true, sustainedChanged);
         }
       }
 
       // Recover sharpness with strict hysteresis (never bounce DPR back up on a brief glance at the sky).
-      if (
-        pixelRatio < maxDpr - 0.04 &&
-        dprFastSeconds >= 6.0 &&
-        nowSec - lastDprChangeAt >= dprPromoteCooldown &&
-        nowSec - lastChangeAt >= promoteCooldown
-      ) {
+      if (pixelRatio < maxDpr - 0.04 && dprFastSeconds >= 6.0) {
         const nextDpr = snapUpDpr(pixelRatio, maxDpr);
-        if (nextDpr - pixelRatio >= 0.04 || nextDpr === maxDpr) {
+        const effectiveDprPromoteCooldown =
+          bouncedDpr !== null && nextDpr >= bouncedDpr - 0.04
+            ? Math.max(dprPromoteCooldown, dprBounceCooldown)
+            : dprPromoteCooldown;
+        if (
+          nowSec - lastDprChangeAt >= effectiveDprPromoteCooldown &&
+          nowSec - lastChangeAt >= promoteCooldown &&
+          (nextDpr - pixelRatio >= 0.04 || nextDpr === maxDpr)
+        ) {
           fastSeconds = 0;
           slowSeconds = 0;
           dprFastSeconds = 0;
           dprSlowSeconds = 0;
           lastChangeAt = nowSec;
           lastDprChangeAt = nowSec;
-          promoteCooldown = Math.max(6, promoteCooldown * 0.9);
-          dprPromoteCooldown = Math.max(16, dprPromoteCooldown * 0.9);
+          lastDprPromoteAt = nowSec;
+          lastPromotedToDpr = nextDpr;
           pixelRatio = nextDpr;
           return snapshot(false, true, sustainedChanged);
         }
       }
 
       // Once sharpness is restored, promote regional draw-distance tier (up to 3; tier 4 uses GPU headroom above).
-      if (pixelRatio >= maxDpr - 0.04 && fastSeconds >= 3.0 && nowSec - lastChangeAt >= promoteCooldown) {
+      if (pixelRatio >= maxDpr - 0.04 && fastSeconds >= 4.0) {
         const regularMax = Math.min(3, range.max);
-        if (tier < regularMax && emaMs < 18.5) {
+        const nextTier = (tier + 1) as QualityTier;
+        const effectivePromoteCooldown =
+          bouncedTier !== null && nextTier >= bouncedTier
+            ? Math.max(promoteCooldown, tierBounceCooldown)
+            : promoteCooldown;
+        if (tier < regularMax && emaMs < 18.5 && nowSec - lastChangeAt >= effectivePromoteCooldown) {
           fastSeconds = 0;
           slowSeconds = 0;
           lastChangeAt = nowSec;
-          promoteCooldown = Math.max(6, promoteCooldown * 0.85);
-          tier = (tier + 1) as QualityTier;
+          lastTierPromoteAt = nowSec;
+          lastPromotedToTier = nextTier;
+          tier = nextTier;
           return snapshot(true, false, sustainedChanged);
         }
       }
