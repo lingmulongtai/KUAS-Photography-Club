@@ -302,9 +302,9 @@ export const WALL_GLSL = /* glsl */ `
     float r1 = fract(seed * 13.17);
     float r2 = fract(seed * 71.31);
     vec3 wall;
-    if (cls < .5) wall = pick4(r1, vec3(.36, .33, .28), vec3(.09, .065, .045), vec3(.24, .21, .18), vec3(.17, .16, .15));
-    else if (use == 4. || H > 31.) wall = pick4(r1, vec3(.3, .31, .32), vec3(.2, .22, .24), vec3(.36, .34, .31), vec3(.14, .16, .19));
-    else wall = pick4(r1, vec3(.4, .37, .33), vec3(.3, .27, .23), vec3(.44, .43, .41), vec3(.23, .2, .18));
+    if (cls < .5) wall = pick4(r1, vec3(.44, .41, .36), vec3(.105, .076, .054), vec3(.29, .255, .215), vec3(.22, .21, .20));
+    else if (use == 4. || H > 31.) wall = pick4(r1, vec3(.38, .395, .41), vec3(.26, .285, .315), vec3(.44, .42, .385), vec3(.18, .205, .245));
+    else wall = pick4(r1, vec3(.48, .45, .405), vec3(.36, .325, .28), vec3(.52, .51, .485), vec3(.28, .25, .225));
     return wall * (.85 + .3 * r2);
   }
 `;

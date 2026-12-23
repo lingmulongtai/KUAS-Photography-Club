@@ -819,6 +819,7 @@ ${allowDiscard ? `
     float shadeFw = fw;
     float ao = vAux.y;
     float signedEmit = 0.;
+    float glassSpecMask = 0.;
     vec3 albedo = C_PLASTER;
 
     // Alley ambient occlusion based on actual height above ground (vAux.z, never roof local-Z)
@@ -1080,6 +1081,7 @@ ${allowDiscard ? `
               float rate = max(uLit, .22) * .44 * awake;
               float litRoom = step(hash12(vec2(bxId, 1.) * vec2(1.7, 3.1) + seed * 31.3), rate);
               float glassCov = winMask * (1. - frameCov);
+              if (!isMushiko) glassSpecMask = glassCov * .75;
               if (uCity > .02 && litRoom > .5 && (glassCov > .30 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
                 paneCol = mix(paneCol, C_WIN_WARM * .92, smoothstep(.05, .40, uCity) * (1. - frameCov));
                 signedEmit = litRoom * glassCov * .92 * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
@@ -1143,6 +1145,7 @@ ${allowDiscard ? `
             float awakeB = step(.16, fract(seed * 5.31));
             float litB = step(hash12(vec2(3.7, 1.3) + seed * 31.3), max(uLit, .22) * .45 * awakeB);
             float alcoveCov = balMask * (1. - wallPanel) * (1. - coping);
+            glassSpecMask = alcoveCov * .65;
             if (uCity > .02 && litB > .5 && alcoveCov > .30) {
               alcoveGlass = mix(alcoveGlass, C_WIN_WARM, smoothstep(.05, .40, uCity));
               signedEmit = litB * alcoveCov * .88 * nightOn;
@@ -1212,6 +1215,7 @@ ${allowDiscard ? `
             float litRoom = step(hash12(floor(bayId / k0) * vec2(1.7, 3.1) + seed * 31.3), rate);
             vec3 glassCol = dayGlass;
             float glassCov = winMask * (1. - frameCov);
+            glassSpecMask = glassCov * .92;
             if (uCity > .02 && litRoom > .5 && (glassCov > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
               glassCol = mix(dayGlass, C_WIN_WARM, smoothstep(.05, .40, uCity));
               signedEmit = litRoom * glassCov * .95 * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
@@ -1259,6 +1263,7 @@ ${allowDiscard ? `
           if (shopGlass > .001) {
             float shopOn = step(.22, fract(seed * 17.7 + bayId.x * .13));
             vec3 glassCol = C_WIN_DAY + mix(uHorizon, uMid, .45) * (.04 * skyHint);
+            glassSpecMask = shopGlass * .95;
             if (uCity > .02 && shopOn > .5 && (shopGlass > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
               glassCol = mix(glassCol, C_WIN_WARM, smoothstep(.05, .40, uCity));
               signedEmit = shopOn * shopGlass * 1.10 * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
@@ -1286,6 +1291,7 @@ ${allowDiscard ? `
             float coolOffice = ((abs(use - 4.) < .5 || urbanTall > .5) && hash12(bayId + seed * 4.7) > .52) ? 1. : 0.;
             vec3 glowCol = mix(C_WIN_WARM, vec3(.95, .86, .74), coolOffice * .68);
             vec3 glassCol = dayGlass;
+            glassSpecMask = winMask * mix(.92, 1.28, urbanTall);
             if (uCity > .02 && litRoom > .5 && (winMask > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
               glassCol = mix(dayGlass, glowCol, smoothstep(.05, .40, uCity));
               signedEmit = litRoom * winMask * 1.05 * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
@@ -1308,13 +1314,29 @@ ${allowDiscard ? `
       }
     }
 
-    // Attenuate distant building window emission so overview night skylines sparkle crisply without bloom fog.
+    // Attenuate distant building window emission so dense Kyoto skylines sparkle crisply without bloom fog,
+    // while keeping sparser Tamba basin towns (Kameoka / Yagi / Sonobe) warmly visible through morning mist.
     if (signedEmit > .001) {
       float camDist = length(vWorld - cameraPosition);
-      signedEmit *= mix(1.0, .42, smoothstep(420., 2600., camDist));
+      float inTamba = 1. - smoothstep(-13500., -10500., vWorld.x);
+      signedEmit *= mix(1.0, mix(.56, 1.05, inTamba), smoothstep(420., 2600., camDist)) * (1. + .40 * inTamba);
     }
 
     vec3 col = shadeVoxelSurface(albedo, vWorld, n, nLoc, shadeUv, ao, signedEmit, sh, shadeFw, shadeFwv);
+    if (glassSpecMask > .001 && uCity < .99) {
+      vec3 viewW = normalize(vWorld - cameraPosition);
+      float ndotv = clamp(dot(-viewW, n), 0., 1.);
+      float omv = 1. - ndotv;
+      float omv2 = omv * omv;
+      float fres = .08 + .62 * (omv2 * omv2 * omv);
+      vec3 reflDir = reflect(viewW, n);
+      reflDir.y = clamp(reflDir.y + .06, .01, 1.);
+      vec3 rNorm = normalize(reflDir);
+      vec3 skyRefl = skyColor(rNorm);
+      float sunGlint = pow(max(dot(rNorm, uSunDir), 0.), 64.) * .55 * sh;
+      float tr = hazeTransmittance(vWorld);
+      col += (skyRefl * fres * .46 + uSunLight * sunGlint) * glassSpecMask * (1. - uCity) * tr;
+    }
     gl_FragColor = vec4(col, 1.);
   }
 `;
@@ -1416,10 +1438,12 @@ const VOXEL_DETAIL_FS = /* glsl */ `
     float alley = smoothstep(.15, .65, builtAt(vWorld.xz, 30.)) * (1. - smoothstep(1., 11., vAbove));
     ao *= 1. - .34 * alley;
 
-    // Attenuate distant building window emission so overview night skylines sparkle crisply without bloom fog.
+    // Attenuate distant building window emission so dense Kyoto skylines sparkle crisply without bloom fog,
+    // while keeping sparser Tamba basin towns (Kameoka / Yagi / Sonobe) warmly visible through morning mist.
     if (signedEmit > .001) {
       float camDist = length(vWorld - cameraPosition);
-      signedEmit *= mix(1.0, .42, smoothstep(420., 2600., camDist));
+      float inTamba = 1. - smoothstep(-13500., -10500., vWorld.x);
+      signedEmit *= mix(1.0, mix(.56, 1.05, inTamba), smoothstep(420., 2600., camDist)) * (1. + .40 * inTamba);
     }
 
     vec3 col = shadeVoxelSurface(albedo, vWorld, n, nLoc, voxelUv, ao, signedEmit, sh, fw, fwv);

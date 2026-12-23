@@ -27,6 +27,7 @@ import { parseStarCatalog } from './stars-data';
 import { createPost } from './post';
 import { createSunRays } from './sun-rays';
 import { createStarburst } from './starburst';
+import { createVolumetricAtmosphere } from './volumetric-atmosphere';
 import {
   createTrafficAudioProbe,
   createVoxelWorldRuntime,
@@ -552,15 +553,19 @@ export function createHero(
   const shadow = createSunShadow(renderer, scene, env, opts.quality >= 0.95 ? 4096 : opts.quality > 0.75 ? 3072 : 2048);
   const sunRays = createSunRays(env, camera, opts.quality);
   const starburst = createStarburst(env, camera, opts.quality);
+  const volAtmo = createVolumetricAtmosphere(env, camera, adaptiveQuality.effects);
   renderer.domElement.addEventListener('webglcontextrestored', clouds.restored);
   renderer.domElement.addEventListener('webglcontextrestored', cloudBlur.restored);
   renderer.domElement.addEventListener('webglcontextrestored', cloudHistory.restored);
   renderer.domElement.addEventListener('webglcontextrestored', sunRays.restored);
   renderer.domElement.addEventListener('webglcontextrestored', starburst.restored);
+  renderer.domElement.addEventListener('webglcontextrestored', volAtmo.restored);
   scene.add(sky.mesh, celestial.group, meteors.group);
-  const post = createPost(renderer, scene, camera, opts.quality > 0.75 ? 4 : 2, clouds.mesh, sunRays.pass, starburst);
+  const post = createPost(renderer, scene, camera, opts.quality > 0.75 ? 4 : 2, clouds.mesh, sunRays.pass, starburst, volAtmo);
+  renderer.domElement.addEventListener('webglcontextrestored', post.restored);
   sunRays.setDepthTexture(post.depthTexture);
   starburst.setDepthTexture(post.depthTexture);
+  volAtmo.setSceneDepth(post.depthTexture);
   clouds.uniforms.uSceneDepth.value = post.depthTexture;
   const frameQueue = createFrameQueue(renderer.getContext());
   const gpuTimer = createGpuFrameTimer(gl);
@@ -650,7 +655,10 @@ export function createHero(
   let precipitationReady = false;
   let precipitationCompiling = false;
   const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points, precipitationHost], 2);
-  waterReflection.setOnReflectPass((active) => nationwide?.ground.setReflectPass(active));
+  waterReflection.setOnReflectPass((active) => {
+    env.uReflectPass.value = active ? 1 : 0;
+    nationwide?.ground.setReflectPass(active);
+  });
   let setTerrainCacheLimit: ((limit: number) => void) | null = null;
   let setForestCacheLimit: ((bytes: number) => void) | null = null;
   let setCarsFraction: ((fraction: number) => void) | null = null;
@@ -671,6 +679,7 @@ export function createHero(
     sunRays.setBudget(eff.sunRays, eff.sunRaysScale, immediate);
     starburst.setEnabled(eff.starburst);
     starburst.setQualityTier(adaptiveQuality.tier);
+    volAtmo.setBudget(eff);
     clouds.uniforms.uMarchSteps.value = Math.min(eff.cloudSteps, maxCloudSteps);
     clouds.setQualityTier(adaptiveQuality.tier);
     precipitation?.setQualityTier(adaptiveQuality.tier);
@@ -684,9 +693,11 @@ export function createHero(
     post.setQuality({
       samples: eff.msaaSamples,
       bloomMaxWidth: eff.bloomMaxWidth,
+      bloomMips: eff.bloomMips,
       onDepthTextureChange: (tex) => {
         sunRays.setDepthTexture(tex);
         starburst.setDepthTexture(tex);
+        volAtmo.setSceneDepth(tex);
         clouds.uniforms.uSceneDepth.value = tex;
         birdRig?.setSceneDepth?.(tex, post.width, post.height);
       },
@@ -1130,7 +1141,7 @@ export function createHero(
   let birdFlying = false;
   let airlinerLoadingItami = false;
   let upgradeOrder = 0;
-  const postOpenUpgrades: { priority: number; order: number; task: () => Promise<void> }[] = [];
+  const postOpenUpgrades: { priority: number; order: number; essential?: boolean; task: () => Promise<void> }[] = [];
   let runningUpgrades = false;
   let postOpenCalmTimer: ReturnType<typeof setTimeout> | null = null;
   const drainPostOpenUpgrades = () => {
@@ -1161,8 +1172,8 @@ export function createHero(
           try { await next.task(); }
           catch (error) { console.warn('Background texture upgrade skipped', error); }
           if (!postOpenUpgrades.length || birdFlying) break;
-          // Give the user breathing room between post-open tasks so camera pans & clicks stay responsive.
-          const gapMs = next.priority < 0 ? 60 : next.priority === 0 ? 120 : 260;
+          // Give the user breathing room between post-open tasks without stalling visible streams.
+          const gapMs = next.priority < 0 ? 16 : next.priority === 0 ? 40 : 80;
           await new Promise<void>(r => setTimeout(r, gapMs));
         }
       } finally {
@@ -1171,8 +1182,8 @@ export function createHero(
       }
     })();
   };
-  const schedulePostOpenUpgrade = (task: () => Promise<void>, priority = 1) => {
-    postOpenUpgrades.push({ priority, order: upgradeOrder++, task });
+  const schedulePostOpenUpgrade = (task: () => Promise<void>, priority = 1, essential = false) => {
+    postOpenUpgrades.push({ priority, order: upgradeOrder++, essential, task });
     if (heroOpened) drainPostOpenUpgrades();
   };
   let mustPaint = false;
@@ -1295,11 +1306,26 @@ export function createHero(
         console.warn(`City overview unavailable: ${area}`, error);
         return null;
       });
+    const openingHour = ((openingMin / 60) % 24 + 24) % 24;
+    const isOpeningMistLikely = (openingHour >= 3.8 && openingHour <= 9.0) || (openingHour >= 16.8 && openingHour <= 20.2);
     const earlyPrograms: Promise<unknown>[] = [
       ...[sky.mesh, celestial.group, meteors.group, snow.points, clouds.mesh, cloudBlur.compositeMesh, cloudHistory.compositeMesh].map(prepare),
       warmRegionUploadProbe(renderer, camera),
-      post.preparePasses([sunRays.rayMesh, sunRays.compositeMesh, ...starburst.warmupMeshes, clouds.columnMesh, cloudBlur.reconMesh]),
+      post.preparePasses(
+        [sunRays.rayMesh, ...starburst.warmupMeshes, clouds.columnMesh, cloudBlur.reconMesh],
+        { warmVolAtmoMist: isOpeningMistLikely, warmVolAtmoAurora: false },
+      ),
     ];
+    if (!isOpeningMistLikely && volAtmo.mistWarmupMeshes.length) {
+      schedulePostOpenUpgrade(async () => {
+        await post.prepareOffscreenMeshes(volAtmo.mistWarmupMeshes);
+      }, 2);
+    }
+    if (volAtmo.auroraWarmupMeshes.length) {
+      schedulePostOpenUpgrade(async () => {
+        await post.prepareOffscreenMeshes(volAtmo.auroraWarmupMeshes);
+      }, 4);
+    }
     if (cloudsV2) void clouds.warmupNoise(renderer);
     const warmProgram = (object: THREE.Object3D) => { earlyPrograms.push(prepare(object)); };
     let eastTexture: Promise<THREE.Texture> | undefined;
@@ -1677,6 +1703,11 @@ export function createHero(
     const bridges = voxel.buildBridges(env, hf, lines, channel);
     releaseObjectGeometriesOnUpload(bridges.mesh);
     basinLod.detail.add(freezeStaticObject(bridges.mesh));casts(bridges.mesh);shadow.invalidate();warmProgram(bridges.mesh);
+    // Build Kyoto street lamps off-thread in parallel with city/forest workers so night & twilight
+    // openings (Shogunzuka, Inari, Daimonji) illuminate on Frame 1 instead of waiting for Priority 0e.
+    const openingLampsJob = startupWorker.available
+      ? startupWorker.buildLamps(lines, opts.quality, bridges.bridges).catch(() => null)
+      : null;
     await yieldToBrowser();
     const streetGround=Object.create(hf) as Heightfield;
     streetGround.height=bridges.heightAt;
@@ -2398,6 +2429,25 @@ export function createHero(
     releaseObjectGeometriesOnUpload(islands);
     basinLod.detail.add(freezeStaticObject(islands));
     warmProgram(islands);
+    let openingLampsMounted = false;
+    if (openingLampsJob) {
+      try {
+        const bufs = await openingLampsJob;
+        if (bufs) {
+          const built = lampsFromBuffers(env, bufs, -2);
+          pointLayers.push(built.uniforms);
+          kyotoLamps = built.points;
+          releaseObjectGeometriesOnUpload(built.points, { keep: ['position', 'uv', 'index'], skipBounds: true });
+          kansaiRoot.add(freezeStaticObject(built.points));
+          warmProgram(built.points);
+          openingLampsMounted = true;
+        }
+      } catch (error) {
+        console.warn('Opening street lamps unavailable', error);
+      } finally {
+        startupWorker.dispose();
+      }
+    }
     labels = createLabels(el, hf, (id) => opts.onAction?.(id), opts.avoid, opts.trips, labelLanguage, {
       worldToRender: (wx, wz) => ({
         x: worldToRenderX(renderOrigin, wx),
@@ -2627,7 +2677,7 @@ export function createHero(
       let replacesRegionCatalogFn: (x: number, z: number) => boolean = () => false;
       let isOsakaLandmarkFn: ((x: number, z: number) => boolean) | null = null;
       let regionPolys: typeof data.buildings.polys = [];
-      let regionCampusColliders: ColliderPrimitive[] | null = null;
+      let campusForColliders: THREE.Object3D | null = null;
       const regionColliderId = `region-${r.id}`;
       const regionSacredColliderId = `region-${r.id}-sacred`;
       const regionCampusColliderId = `region-${r.id}-campus`;
@@ -2701,8 +2751,8 @@ export function createHero(
         ]);
         regionKameokaClearing=kameokaClearing;
         const campusRaw = buildKameokaCampus(env,hf);
-        regionCampusColliders = await extractMeshVoxelCollidersAsync(campusRaw, { cellXZ: 5, cellY: 4 });
-        const campus = voxel.voxelizeObjectInPlace(campusRaw, env, 0.9, { name: 'voxel-kameoka-campus' }).object;
+        const campus = voxel.voxelizeObjectInPlace(campusRaw, env, 1.25, { name: 'voxel-kameoka-campus' }).object;
+        campusForColliders = campus;
         group.add(campus);casts(campus);
         if(meta.kameokaCampus) {
           const grid = meta.kameokaCampus.elevation;
@@ -2793,33 +2843,43 @@ export function createHero(
       regionalDrive=traffic.update;
       pointLayers.push(lamps.uniforms,traffic.uniforms);updatePointScale();
       kansaiRoot.add(freezeStaticObject(group));casts(city.group);cityLods.add(city);if(regionSacredLod)sacredLods.add(regionSacredLod);shadow.invalidate();
-      await buildingCollider.registerBoxGridSourceAsync(
-        regionColliderId,
-        r.box,
-        data.buildings.boxes,
-        regionPolys,
-        (x, z) => hf.height(x, z),
-        {
-          boxFilter: (b) =>
-            !replacesByodoin(b.x, b.z) &&
-            !replacesRegionSacredFn(b.x, b.z) &&
-            !replacesRegionCatalogFn(b.x, b.z) &&
-            (!isOsakaLandmarkFn || !isOsakaLandmarkFn(b.x, b.z)) &&
-            (!detailedCampus || !isKameokaBuilding(b.x, b.z)),
-        },
-        () => yieldFrameWork(5),
-      );
-      if (released) return () => {};
-      if (regionSacredList.length) {
-        buildingCollider.registerPrimitiveSource(
-          regionSacredColliderId,
-          sacredBuildingColliders(regionSacredList, (x, z) => hf.height(x, z)),
-        );
-      }
-      if (regionCampusColliders?.length) {
-        buildingCollider.registerPrimitiveSource(regionCampusColliderId, regionCampusColliders);
-      }
       setOverviewDetail(r);
+      // Index regional building colliders asynchronously after visual meshes mount so first-frame
+      // and viewpoint-switch building visibility never waits on collider grid generation.
+      void (async () => {
+        try {
+          await buildingCollider.registerBoxGridSourceAsync(
+            regionColliderId,
+            r.box,
+            data.buildings.boxes,
+            regionPolys,
+            (x, z) => hf.height(x, z),
+            {
+              boxFilter: (b) =>
+                !replacesByodoin(b.x, b.z) &&
+                !replacesRegionSacredFn(b.x, b.z) &&
+                !replacesRegionCatalogFn(b.x, b.z) &&
+                (!isOsakaLandmarkFn || !isOsakaLandmarkFn(b.x, b.z)) &&
+                (!detailedCampus || !isKameokaBuilding(b.x, b.z)),
+            },
+            () => yieldFrameWork(5),
+          );
+          if (released) return;
+          if (regionSacredList.length) {
+            buildingCollider.registerPrimitiveSource(
+              regionSacredColliderId,
+              sacredBuildingColliders(regionSacredList, (x, z) => hf.height(x, z)),
+            );
+          }
+          if (campusForColliders) {
+            const prims = await extractMeshVoxelCollidersAsync(campusForColliders, { cellXZ: 5, cellY: 4 });
+            if (released) return;
+            if (prims.length) buildingCollider.registerPrimitiveSource(regionCampusColliderId, prims);
+          }
+        } catch (error) {
+          console.warn(`Regional collider indexing skipped: ${r.id}`, error);
+        }
+      })();
       } catch(error) {release(false);throw error;}
       return ()=>release();
     },error=>console.warn('Neighbouring Kyoto area unavailable; retaining terrain',error));
@@ -3006,13 +3066,18 @@ export function createHero(
         if (item.tier !== 'opening' && (!item.kyotoOnly || !farFromKyoto)) void item.run();
       }
     };
-    // Open the first complete Kyoto view and enable controls as soon as core meshes & shaders are ready;
-    // stream neighbouring regions, distant prefectural overviews, station far GLB, and railways right after.
+    // Open the first complete view and enable controls as soon as core meshes, active regional
+    // buildings (e.g. Kameoka Campus / Tennozan when opened directly), and shaders are ready.
+    const openingViewCenter = landscapeCenter(VIEW);
+    const openingCityRegion = resolveCityRegion(openingViewCenter);
+    const openingCityRegionReady = openingCityRegion
+      ? (ensureCityRegion(openingViewCenter) ?? Promise.resolve()).catch(() => {})
+      : Promise.resolve();
     const earlyProgramsReady = Promise.all(earlyPrograms).finally(() => loading.step(2));
     const sceneProgramsReady = scenePrograms.finally(() => loading.step(2));
     const streetProgramsReady = streetPrograms.finally(() => loading.step(3));
     const shadersReady = Promise.all([earlyProgramsReady, sceneProgramsReady, streetProgramsReady]);
-    await Promise.all([openingRegionalPhoto, shadersReady]);
+    await Promise.all([openingRegionalPhoto, openingCityRegionReady, shadersReady]);
     forest.enableStreamFade();
     loading.built();
     setLiveScene(true);
@@ -3082,7 +3147,17 @@ export function createHero(
     schedulePostOpenUpgrade(async () => {
       void registerCoreCollidersAsync();
       void ensureBirdRig('idle');
-    }, -1);
+    }, -1, true);
+    // Keep neighbouring basin buildings and distant Tamba/Sonobe silhouettes ahead of heavy cosmetic upgrades.
+    schedulePostOpenUpgrade(async () => {
+      await (ensureCityRegion?.(landscapeCenter(VIEW)) ?? Promise.resolve());
+      prefetchCityRegion?.(landscapeCenter(VIEW), view);
+    }, -1, true);
+    if (openingViewCenter.x < -6000) {
+      schedulePostOpenUpgrade(async () => {
+        await loadOverview('tamba');
+      }, -1, true);
+    }
 
     // Split Priority 0 into individual bird-flight-pausable tasks so clicking Bird Flight right after
     // entering immediately pauses all non-essential background geometry builds and network downloads.
@@ -3183,29 +3258,26 @@ export function createHero(
       }
     }, 0);
 
-    // Priority 0e: Street lamps (built off-thread when worker is available) + worker teardown.
-    schedulePostOpenUpgrade(async () => {
-      try {
-        const bufs = startupWorker.available
-          ? await startupWorker.buildLamps(lines, opts.quality, bridges.bridges).catch(() => null)
-          : null;
-        await nextAnimationFrame();
-        const built = bufs
-          ? lampsFromBuffers(env, bufs, env.uTime.value)
-          : await prepareSteps(buildLampsSteps(env, streetGround, lines, opts.quality), liveStep);
-        pointLayers.push(built.uniforms);
-        kyotoLamps = built.points;
-        releaseObjectGeometriesOnUpload(built.points, { keep: ['position', 'uv', 'index'], skipBounds: true });
-        await prepare(built.points);
-        kansaiRoot.add(freezeStaticObject(built.points));
-        updatePointScale();
-        mustPaint = true;
-      } catch (error) {
-        console.warn('Street lamps unavailable', error);
-      } finally {
-        startupWorker.dispose();
-      }
-    }, 0);
+    // Fallback street lamps when startupWorker is unavailable (essential Priority -2 so Kyoto lights up right away).
+    if (!openingLampsMounted) {
+      schedulePostOpenUpgrade(async () => {
+        try {
+          await nextAnimationFrame();
+          const built = await prepareSteps(buildLampsSteps(env, streetGround, lines, opts.quality), liveStep);
+          pointLayers.push(built.uniforms);
+          kyotoLamps = built.points;
+          releaseObjectGeometriesOnUpload(built.points, { keep: ['position', 'uv', 'index'], skipBounds: true });
+          await prepare(built.points);
+          kansaiRoot.add(freezeStaticObject(built.points));
+          updatePointScale();
+          mustPaint = true;
+        } catch (error) {
+          console.warn('Street lamps unavailable', error);
+        } finally {
+          startupWorker.dispose();
+        }
+      }, -2, true);
+    }
 
     // Priority 0f: Kyoto street traffic (cooperative steps after spans).
     schedulePostOpenUpgrade(async () => {
@@ -3365,14 +3437,10 @@ export function createHero(
         console.warn('Aircraft scenery unavailable', error);
       }
     }, 2);
-    schedulePostOpenUpgrade(async () => {
-      await (ensureCityRegion?.(landscapeCenter(VIEW)) ?? Promise.resolve());
-      prefetchCityRegion?.(landscapeCenter(VIEW), view);
-    }, 3);
     if (!coarse) {
       schedulePostOpenUpgrade(async () => {
         await Promise.all([loadOverview('south'), loadOverview('osaka'), loadOverview('north'), loadOverview('tamba')]);
-      }, 3);
+      }, 0, true);
     }
     let regionalLoad:Promise<void>|undefined;
     ensureRegionalGround=()=>regionalLoad??=import('./regional-ground')
@@ -3628,6 +3696,7 @@ export function createHero(
     };
   }
 
+  const WARM_GROUND_BOUNCE = new THREE.Color(0.55, 0.45, 0.32);
   let lastDirectSun = 0;
   function applyTime(date: Date, t: number, dt = 0) {
     const astroGeo = renderOrigin.inKansai ? KYOTO : fromLocal(camWorldPos.x, camWorldPos.z);
@@ -3771,8 +3840,14 @@ export function createHero(
     // Keep Three.js PBR lights (used by Expo 3D Tiles and regional GLB landmarks) evenly balanced across all angles.
     landmarkLights.sun.color.copy(env.uSunLight.value).add(env.uMoonLight.value);
     landmarkLights.sun.position.copy(directSun > 0 ? env.uSunDir.value : env.uMoonDir.value);
-    landmarkLights.sky.color.copy(env.uMid.value).lerp(env.uHorizon.value, .45);
-    landmarkLights.sky.groundColor.copy(env.uHorizon.value).multiplyScalar(.55);
+    landmarkLights.sky.color.copy(env.uMid.value).lerp(env.uZenith.value, .28);
+    landmarkLights.sky.groundColor.copy(env.uHorizon.value).multiplyScalar(.42);
+    const warmBounce = directSun * Math.max(0, env.uSunDir.value.y) * 0.14;
+    if (warmBounce > 0) {
+      landmarkLights.sky.groundColor.r += WARM_GROUND_BOUNCE.r * warmBounce;
+      landmarkLights.sky.groundColor.g += WARM_GROUND_BOUNCE.g * warmBounce;
+      landmarkLights.sky.groundColor.b += WARM_GROUND_BOUNCE.b * warmBounce;
+    }
     // moonlight brightens much faster than the lit fraction grows (a full moon is ~10× a half
     // moon): under a full moon only the brighter stars show and the Milky Way fades; with the
     // moon new or down the sky fills with faint stars
@@ -3789,7 +3864,7 @@ export function createHero(
     const night = THREE.MathUtils.smoothstep(look.city, .55, 1);
     post.bloom.strength = look.bloom * (1 + .12 * look.city + .7 * night);
     post.bloom.radius = .5 + .18 * look.city;
-    post.bloom.threshold = THREE.MathUtils.lerp(.85, .12, night);
+    post.bloom.threshold = THREE.MathUtils.lerp(1.05, .14, night);
     // by day and at sunset the sun and the sky round it glow with all their light, so the setting
     // sun spreads into a big soft glow; at night only the light above the low threshold glows
     post.bloomWhole.value = 1 - night;
@@ -4448,6 +4523,19 @@ export function createHero(
     }
     nationwideLoad = null;
     buildingCollider.clear();
+    renderer.domElement.removeEventListener('webglcontextrestored', clouds.restored);
+    renderer.domElement.removeEventListener('webglcontextrestored', cloudBlur.restored);
+    renderer.domElement.removeEventListener('webglcontextrestored', cloudHistory.restored);
+    renderer.domElement.removeEventListener('webglcontextrestored', sunRays.restored);
+    renderer.domElement.removeEventListener('webglcontextrestored', starburst.restored);
+    renderer.domElement.removeEventListener('webglcontextrestored', volAtmo.restored);
+    renderer.domElement.removeEventListener('webglcontextrestored', post.restored);
+    renderer.domElement.removeEventListener('webglcontextrestored', frameQueue.restored);
+    renderer.domElement.removeEventListener('webglcontextrestored', gpuTimer.restored);
+    starburst.dispose();
+    sunRays.dispose();
+    volAtmo.dispose();
+    post.dispose();
     heroAudio.dispose();
     navlib.destroy();
     spaceMouse.destroy();
@@ -7893,6 +7981,22 @@ export function createHero(
         updateVoxelForestView?.(camera);
       }
       updateDynamicSceneMatrices(scene);
+      volAtmo.updateContext({
+        camera,
+        clockHour: env.uClock.value,
+        latDeg: renderOrigin.lat0,
+        cloudCover: clouds.weather.cover,
+        cloudWindX: clouds.uniforms.uWind.value.x,
+        cloudWindZ: clouds.uniforms.uWind.value.y,
+        inKansai: renderOrigin.inKansai,
+        originX: renderOrigin.ox,
+        originZ: renderOrigin.oz,
+        scaleX: renderOrigin.sx,
+        scaleZ: renderOrigin.sy,
+        time: t,
+        reducedMotion: Boolean(opts.reducedMotion),
+      });
+      env.uAurora.value = volAtmo.active && volAtmo.mode === 1 ? volAtmo.auroraIntensity : 0;
       gpuTimer.begin();
       try {
         shadow.update(env.uSunDir.value, lastDirectSun);
@@ -7904,6 +8008,7 @@ export function createHero(
         clouds.uniforms.uUseDepth.value = true;
         birdRig?.setSceneDepth?.(post.depthTexture, post.width, post.height);
         starburst.setDepthTexture(post.depthTexture);
+        volAtmo.setSceneDepth(post.depthTexture);
         const compose = () => post.compose(t);
         const steadySky = mode === 'city' && !flight && !birdFlying && !rideCtrl?.active &&
           !clouds.transitioning && currentStormFlash <= 0.002 &&
@@ -7973,7 +8078,9 @@ export function createHero(
         if (qualityState.sustainedTier0Changed && adaptiveQuality.preset === 'auto') {
           writeSustainedTier0(typeof localStorage !== 'undefined' ? localStorage : null, qualityState.sustainedTier0);
           if (qualityState.sustainedTier0) {
+            const essentialOnly = postOpenUpgrades.filter((u) => u.essential);
             postOpenUpgrades.length = 0;
+            postOpenUpgrades.push(...essentialOnly);
             if (el.dataset.heroLite !== '1') el.dataset.heroLite = 'runtime';
           }
         }

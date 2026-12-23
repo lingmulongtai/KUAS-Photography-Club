@@ -33,6 +33,8 @@ export function starlightNightFactor(altDeg: number): number {
 export function buildSkyDome(env: Env) {
   const uniforms = {
     ...env,
+    uAurora: env.uAurora,
+    uReflectPass: env.uReflectPass,
     uMoonVis: { value: 0 },
     uMoonIllum: { value: 0 },
     uMoonTint: { value: new THREE.Vector3(1, 0.98, 0.95) },
@@ -58,10 +60,14 @@ export function buildSkyDome(env: Env) {
         vec3 dir = normalize(vDir);
         vec3 c = skyBackground(dir);
 
+        // Reflected Hokkaido northern aurora glow ONLY during planar water reflection passes
+        // (the main sky pass renders the 0.4x volumetric aurora mesh separately).
+        if (uAurora > .001 && uReflectPass > .5) c += auroraReflectionGlow(dir, uTime);
+
         // sun disc
         float cosA = dot(dir, uSunDir);
         float sunR = .0072;
-        c += uSunLight * smoothstep(cos(sunR * 1.25), cos(sunR), cosA) * 4.5;
+        c += uSunLight * smoothstep(cos(sunR * 1.25), cos(sunR), cosA) * 7.5;
 
         // moon: a sphere lit by the sun, reddened optically near the horizon
         vec3 m = normalize(uMoonDir);

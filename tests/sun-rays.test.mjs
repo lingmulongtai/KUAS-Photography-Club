@@ -416,12 +416,37 @@ test('sun-ray pass suppresses clear daytime skies, permits sunset rays, peaks ob
   assert.ok(dayHeadOn.maxEnergy <= 0.20, `daytime head-on energy ceiling should stay legible, got ${dayHeadOn.maxEnergy}`);
   assert.ok(sunsetHeadOn.maxEnergy > dayHeadOn.maxEnergy * 1.8, 'sunset permits warmer head-on glow than harsh midday');
 
-  // 4. post.ts adds sunRaysPass after UnrealBloomPass and before OutputPass (prevents bloom white-wall blowup).
+  // 4. post.ts adds sunRaysPass after UnrealBloomPass and before FusedFinalPass (prevents bloom white-wall blowup).
   const postSrc = fs.readFileSync(new URL('../src/scripts/hero/post.ts', import.meta.url), 'utf8');
   const bloomIdx = postSrc.indexOf('composer.addPass(bloom);');
   const raysIdx = postSrc.indexOf('if (sunRaysPass) composer.addPass(sunRaysPass);');
-  const outputIdx = postSrc.indexOf('composer.addPass(outputPass);');
-  assert.ok(bloomIdx > 0 && raysIdx > bloomIdx && outputIdx > raysIdx, 'sunRaysPass must sit between bloom and OutputPass');
+  const finalIdx = postSrc.indexOf('composer.addPass(fusedFinalPass);');
+  assert.ok(bloomIdx > 0 && raysIdx > bloomIdx && finalIdx > raysIdx, 'sunRaysPass must sit between bloom and FusedFinalPass');
+
+  // 5. Fused composite mode runs ONLY the sub-res raymarch pass and exposes live ray output for FusedFinalPass.
+  const fused = setup(1);
+  fused.rays.pass.setSize(1440, 900);
+  fused.rays.setFusedComposite(true);
+  fused.rays.pass.render(fused.renderer, fused.writeBuffer, fused.readBuffer);
+  assert.equal(fused.renders.length, 1, 'fused mode renders only sub-res rayTarget and skips full-res composite draw');
+  assert.equal(fused.renders[0].material, fused.rays.rayMesh.material);
+  const out = fused.rays.getFusedOutput();
+  assert.equal(out, fused.rays.pass.getFusedOutput(), 'pass.getFusedOutput matches controller getFusedOutput');
+  assert.equal(out.active, true);
+  assert.ok(out.rayTex instanceof THREE.Texture);
+  assert.deepEqual(out.rayRes.toArray(), [720, 450]);
+  assert.equal(out.near, 20);
+  assert.equal(out.far, 100000);
+
+  // When sky conditions skip drawing, fused output marks active = false immediately.
+  fused.env.uCloudShadowOn.value = 0;
+  fused.rays.pass.render(fused.renderer, fused.writeBuffer, fused.readBuffer);
+  assert.equal(fused.renders.length, 1);
+  assert.equal(fused.rays.getFusedOutput().active, false);
+
+  fused.rays.dispose();
+  fused.readBuffer.dispose();
+  fused.writeBuffer.dispose();
 
   h.rays.dispose();
   h.readBuffer.dispose();

@@ -358,12 +358,12 @@ const fragmentShader = `
     vec3 ambient=skyLight(vec3(0.,1.,0.))+uSunLight*max(uSunDir.y,0.)*(directVis+.16*sunSpark);
     float seaUnresolved=clamp((1.-med)*.48+(1.-broad)*.52,0.,1.);
     float seaFres=fres*mix(1.,.88,seaUnresolved);
-    vec3 col=mix(vec3(.009,.031,.047)*ambient,envRefl,seaFres);
+    vec3 col=mix(vec3(.008,.035,.056)*ambient,envRefl,seaFres);
     float sunDot=max(dot(rn,uSunDir),0.);
     float moonDot=max(dot(rn,uMoonDir),0.);
     float seaTight=mix(170.,56.,seaUnresolved),seaBroad=mix(24.,16.,seaUnresolved);
     float seaTightGain=mix(1.,.42,seaUnresolved),seaBroadGain=mix(1.,1.2,seaUnresolved);
-    col+=uSunLight*sunSpark*(pow(sunDot,seaTight)*(.55*seaTightGain)+pow(sunDot,seaBroad)*(.065*seaBroadGain));
+    col+=uSunLight*sunSpark*(pow(sunDot,seaTight)*(1.15*seaTightGain)+pow(sunDot,seaBroad)*(.095*seaBroadGain));
     col+=uMoonLight*(pow(moonDot,seaTight)*(2.8*seaTightGain)+pow(moonDot,seaBroad)*(.28*seaBroadGain));
     return fadeHorizon(applyHaze(col,vec3(0.),wp),wp);
   }
@@ -434,19 +434,19 @@ const fragmentShader = `
       float grove=smoothstep(.30,.70,vnoise(vGeo*.004545)*.72+vnoise(vGeo*.01333)*.28);
       evgF=clamp(grove*.48+smoothstep(180.,580.,vWorld.y)*.34+(1.-smoothstep(-.32,.18,n.z))*.16,.06,.94);
       float patchTone=vnoise(vGeo*.009+2.7);
-      vec3 conAlb=vec3(.019,.050,.018);
-      vec3 decAlb=vec3(.042,.081,.019);
-      if(uSpring>.001)decAlb=mix(decAlb,vec3(.082,.088,.042),uSpring*.45);
+      vec3 conAlb=vec3(.026,.072,.030);
+      vec3 decAlb=vec3(.052,.118,.034);
+      if(uSpring>.001)decAlb=mix(decAlb,vec3(.092,.115,.052),uSpring*.45);
       if(uSummer>.001){
-        conAlb=mix(conAlb,vec3(.016,.062,.015),uSummer);
-        decAlb=mix(decAlb,vec3(.032,.105,.015),uSummer);
+        conAlb=mix(conAlb,vec3(.022,.084,.026),uSummer);
+        decAlb=mix(decAlb,vec3(.042,.138,.026),uSummer);
       }
       if(uAutumn>.001){
         conAlb=mix(conAlb,conAlb*vec3(1.04,.97,.88),uAutumn*.25);
-        decAlb=mix(decAlb,mix(vec3(.17,.036,.007),vec3(.25,.115,.016),patchTone),uAutumn*.68);
+        decAlb=mix(decAlb,mix(vec3(.22,.042,.013),vec3(.34,.148,.023),patchTone),uAutumn*.72);
       }
-      conAlb=mix(conAlb,vec3(.013,.041,.014),uSnow);
-      decAlb=mix(decAlb,mix(vec3(.036,.026,.019),vec3(.058,.043,.031),patchTone),uSnow);
+      conAlb=mix(conAlb,vec3(.018,.054,.022),uSnow);
+      decAlb=mix(decAlb,mix(vec3(.038,.028,.020),vec3(.062,.046,.033),patchTone),uSnow);
       float m1=mix(.5,vnoise(vGeo*.045+3.1),1.-smoothstep(6.,22.,groundFp));
       float m2=mix(.5,vnoise(vGeo*.014+11.7),1.-smoothstep(18.,65.,groundFp));
       vec3 canopyAlb=mix(decAlb,conAlb,evgF)*(.84+.32*(m1*.55+m2*.45));
@@ -482,7 +482,8 @@ const fragmentShader = `
       float waterLike=smoothstep(.008,.032,photo.b-photo.r)*(1.-smoothstep(.08,.18,luma));
       float bareSoil=smoothstep(.032,.095,photo.r-photo.b)*smoothstep(.014,.055,photo.g-photo.b);
       float canopyClear=1.-smoothstep(.16,.46,mappedForest);
-      float flatUrban=smoothstep(.85,.965,n.y)*(1.-smoothstep(140.,360.,vWorld.y));
+      float inTamba=1.-smoothstep(-14000.,-10500.,vGeo.x);
+      float flatUrban=smoothstep(.85,.965,n.y)*(1.-smoothstep(mix(140.,265.,inTamba),mix(360.,470.,inTamba),vWorld.y));
       float builtMask=(1.-green)*(1.-waterLike)*(1.-bareSoil*.72)*canopyClear
                      *smoothstep(.065,.20,luma)*(.24+.76*neutral)*flatUrban*airfieldMask;
       if(builtMask>.01){
@@ -537,8 +538,12 @@ const fragmentShader = `
         float naraHub=exp(-dot(p-vec2(5520.,35340.),p-vec2(5520.,35340.))/(5500.*5500.));
         float osakaMetro=exp(-dot(p-vec2(-23500.,36500.),p-vec2(-23500.,36500.))/(9500.*9500.));
         float kobeMetro=exp(-dot(p-vec2(-51800.,35000.),p-vec2(-51800.,35000.))/(5500.*5500.));
+        float kameokaHub=exp(-dot(p-vec2(-16800.,-1200.),p-vec2(-16800.,-1200.))/(4200.*4200.));
+        float yagiHub=exp(-dot(p-vec2(-21383.,-7378.),p-vec2(-21383.,-7378.))/(2800.*2800.));
+        float sonobeHub=exp(-dot(p-vec2(-25400.,-11100.),p-vec2(-25400.,-11100.))/(4200.*4200.));
+        float tambaHub=max(kameokaHub,max(yagiHub,sonobeHub));
         float regionalHub=max(max(ujiHub,otsuHub),max(max(kusatsuHub,moriyamaHub),max(hirakataHub,naraHub)));
-        float metro=1.+.42*max(osakaMetro,kobeMetro)+.26*regionalHub;
+        float metro=1.+.42*max(osakaMetro,kobeMetro)+.26*regionalHub+.95*tambaHub;
 
         // Warm-sodium, warm-white streetlamp & subtle cool-LED station/commercial palette
         // calibrated to Kyoto's terrain.ts warm amber night radiance.

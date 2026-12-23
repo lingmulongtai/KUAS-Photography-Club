@@ -64,6 +64,14 @@ export function createHeroAssetHandoff(request: typeof fetchWithRetry = fetchWit
     prime() {
       if (started) return;
       started = true;
+      const host = globalThis as typeof globalThis & {
+        __heroPrimedOwned?: boolean;
+        __heroStartWave2?: () => void;
+      };
+      if (typeof host.__heroStartWave2 === 'function') {
+        host.__heroStartWave2();
+      }
+      if (host.__heroPrimedOwned) return;
       const early = earlyPrimedStore();
       for (const url of openingAssets) {
         const versioned = versionedAssetUrl(url);

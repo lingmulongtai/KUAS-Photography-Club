@@ -52,6 +52,12 @@ test('effectBudgetForTier scales smoothly and strictly across Tier 0 (Lowest) th
   assert.equal(tiers[0].msaaSamples, 0);
   assert.equal(tiers[0].shadowSize, 1024);
   assert.equal(tiers[0].bloomMaxWidth, 512);
+  assert.equal(tiers[0].bloomMips, 3);
+  assert.equal(tiers[0].volAtmoScale, 0.30);
+  assert.equal(tiers[0].volAtmoMaxPixels, 135_000);
+  assert.equal(tiers[0].volAtmoMistSteps, 10);
+  assert.equal(tiers[0].volAtmoAuroraSteps, 14);
+  assert.equal(tiers[0].volAtmoBlurPasses, 1);
   assert.equal(tiers[0].carsFraction, 0.25);
   assert.equal(tiers[0].carsHz, 15);
   assert.equal(tiers[0].maxRenderPixels, 2_400_000);
@@ -81,6 +87,12 @@ test('effectBudgetForTier scales smoothly and strictly across Tier 0 (Lowest) th
     assert.ok(tiers[i].shadowSize > tiers[i - 1].shadowSize, `tier ${i} shadowSize strictly increases`);
     assert.ok(tiers[i].msaaSamples >= tiers[i - 1].msaaSamples, `tier ${i} msaaSamples non-decreasing`);
     assert.ok(tiers[i].bloomMaxWidth > tiers[i - 1].bloomMaxWidth, `tier ${i} bloomMaxWidth strictly increases`);
+    assert.ok(tiers[i].bloomMips >= tiers[i - 1].bloomMips, `tier ${i} bloomMips non-decreasing`);
+    assert.ok(tiers[i].volAtmoScale > tiers[i - 1].volAtmoScale, `tier ${i} volAtmoScale strictly increases`);
+    assert.ok(tiers[i].volAtmoMaxPixels > tiers[i - 1].volAtmoMaxPixels, `tier ${i} volAtmoMaxPixels strictly increases`);
+    assert.ok(tiers[i].volAtmoMistSteps > tiers[i - 1].volAtmoMistSteps, `tier ${i} volAtmoMistSteps strictly increases`);
+    assert.ok(tiers[i].volAtmoAuroraSteps > tiers[i - 1].volAtmoAuroraSteps, `tier ${i} volAtmoAuroraSteps strictly increases`);
+    assert.ok(tiers[i].volAtmoBlurPasses >= tiers[i - 1].volAtmoBlurPasses, `tier ${i} volAtmoBlurPasses non-decreasing`);
     assert.ok(tiers[i].carsHz >= tiers[i - 1].carsHz, `tier ${i} carsHz non-decreasing`);
     assert.ok(tiers[i].carsFraction >= tiers[i - 1].carsFraction, `tier ${i} carsFraction non-decreasing`);
     assert.ok(tiers[i].forestCacheBytes > tiers[i - 1].forestCacheBytes, `tier ${i} forestCacheBytes strictly increases`);
@@ -98,7 +110,20 @@ test('effectBudgetForTier scales smoothly and strictly across Tier 0 (Lowest) th
   assert.equal(tiers[4].shadowSize, 6144);
   assert.equal(tiers[4].msaaSamples, 8);
   assert.equal(tiers[4].bloomMaxWidth, 1600);
+  assert.equal(tiers[4].bloomMips, 5);
+  assert.equal(tiers[4].volAtmoScale, 0.48);
+  assert.equal(tiers[4].volAtmoMaxPixels, 520_000);
+  assert.equal(tiers[4].volAtmoMistSteps, 24);
+  assert.equal(tiers[4].volAtmoAuroraSteps, 24);
+  assert.equal(tiers[4].volAtmoBlurPasses, 2);
   assert.equal(tiers[4].maxRenderPixels, 9_600_000);
+
+  assert.deepEqual(tiers.map((t) => t.bloomMips), [3, 3, 3, 4, 5]);
+  assert.deepEqual(tiers.map((t) => t.volAtmoScale), [0.30, 0.35, 0.40, 0.42, 0.48]);
+  assert.deepEqual(tiers.map((t) => t.volAtmoMaxPixels), [135_000, 200_000, 280_000, 360_000, 520_000]);
+  assert.deepEqual(tiers.map((t) => t.volAtmoMistSteps), [10, 12, 16, 20, 24]);
+  assert.deepEqual(tiers.map((t) => t.volAtmoAuroraSteps), [14, 16, 18, 22, 24]);
+  assert.deepEqual(tiers.map((t) => t.volAtmoBlurPasses), [1, 2, 2, 2, 2]);
 
   // Cloud v2 shader iteration budget accommodates Tier 4 uMarchSteps = 56 on grazing rays.
   const v2Src = readFileSync(new URL('../src/scripts/hero/clouds-v2-shader.ts', import.meta.url), 'utf8');

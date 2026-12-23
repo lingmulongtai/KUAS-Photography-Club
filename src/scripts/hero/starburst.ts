@@ -93,6 +93,12 @@ const FALLBACK_DEPTH_TEX = (() => {
   return tex;
 })();
 
+const FALLBACK_ZERO_TEX = (() => {
+  const tex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
+  tex.needsUpdate = true;
+  return tex;
+})();
+
 /**
  * Photographic optical starburst (光芒) post-processing system:
  *
@@ -113,7 +119,14 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
   let targetH = 1;
   let screenW = 1;
   let screenH = 1;
+  let srcWidth = 1;
+  let srcHeight = 1;
   let depthTexture: THREE.DepthTexture | null = null;
+  let srcSceneTex: THREE.Texture | null = null;
+  let srcOverlayTex: THREE.Texture | null = null;
+  let srcVolAtmoTex: THREE.Texture | null = null;
+  let srcVolAtmoMode = 0;
+  let fusedComposite = false;
   let enabled = true;
 
   const extractTarget = createHalfFloatTarget(1, 1);
@@ -143,6 +156,11 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
   const sunProbeMat = new THREE.ShaderMaterial({
     uniforms: {
       tScene: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
+      tOverlay: { value: FALLBACK_ZERO_TEX as THREE.Texture },
+      uHasOverlay: { value: 0 },
+      tVolAtmo: { value: FALLBACK_ZERO_TEX as THREE.Texture },
+      uHasVolAtmo: { value: 0 },
+      uVolAtmoMode: { value: 0 },
       uSceneDepth: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
       uUseDepth: { value: false },
       uSunUv: { value: sunUv },
@@ -154,6 +172,11 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
     vertexShader: FULLSCREEN_VS,
     fragmentShader: /* glsl */ `
       uniform sampler2D tScene;
+      uniform sampler2D tOverlay;
+      uniform float uHasOverlay;
+      uniform sampler2D tVolAtmo;
+      uniform float uHasVolAtmo;
+      uniform float uVolAtmoMode;
       uniform sampler2D uSceneDepth;
       uniform bool uUseDepth;
       uniform vec2 uSunUv;
@@ -162,6 +185,39 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       uniform vec2 uTexel;
       uniform float uSunActive;
       varying vec2 vUv;
+
+      vec3 sampleProbeHDR(vec2 uv, out bool ok) {
+        vec3 c = textureLod(tScene, uv, 0.0).rgb;
+        ok = c.r < 1e20 && c.g < 1e20 && c.b < 1e20 && !any(isnan(c));
+        if (!ok) return vec3(0.0);
+        c = clamp(c, 0.0, 64.0);
+        if (uHasVolAtmo > 0.5) {
+          vec4 va = textureLod(tVolAtmo, uv, 0.0);
+          bool vaOk = va.r < 1e20 && va.g < 1e20 && va.b < 1e20 && va.a < 1e20
+                   && va.r >= 0.0 && va.g >= 0.0 && va.b >= 0.0 && va.a >= 0.0
+                   && !any(isnan(va));
+          if (vaOk) {
+            vec3 vaRgb = clamp(va.rgb, 0.0, 64.0);
+            if (uVolAtmoMode > 0.5) {
+              c = clamp(c + vaRgb, 0.0, 64.0);
+            } else {
+              float vaA = clamp(va.a, 0.0, 1.0);
+              c = clamp(vaRgb + c * (1.0 - vaA), 0.0, 64.0);
+            }
+          }
+        }
+        if (uHasOverlay > 0.5) {
+          vec4 ov = textureLod(tOverlay, uv, 0.0);
+          bool ovOk = ov.r < 1e20 && ov.g < 1e20 && ov.b < 1e20 && ov.a < 1e20
+                   && ov.r >= 0.0 && ov.g >= 0.0 && ov.b >= 0.0 && ov.a >= 0.0
+                   && !any(isnan(ov));
+          if (ovOk) {
+            float ovA = clamp(ov.a, 0.0, 1.0);
+            c = clamp(clamp(ov.rgb, 0.0, 64.0) + c * (1.0 - ovA), 0.0, 64.0);
+          }
+        }
+        return c;
+      }
 
       void main() {
         if (uSunActive <= 0.001 || uSunDir.y <= -0.025) {
@@ -185,7 +241,9 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
         // Reference sky luminance slightly outside the sun disc so uniform bright haze never false-triggers.
         vec2 refUv0 = clamp(uSunUv + vec2(28.0, 14.0) * uTexel, vec2(0.002), vec2(0.998));
         vec2 refUv1 = clamp(uSunUv + vec2(-28.0, 14.0) * uTexel, vec2(0.002), vec2(0.998));
-        vec3 refC = 0.5 * (textureLod(tScene, refUv0, 0.0).rgb + textureLod(tScene, refUv1, 0.0).rgb);
+        bool refOk0;
+        bool refOk1;
+        vec3 refC = 0.5 * (sampleProbeHDR(refUv0, refOk0) + sampleProbeHDR(refUv1, refOk1));
         refC = clamp(refC, 0.0, 12.0);
         float refPeak = max(refC.r, max(refC.g, refC.b));
 
@@ -205,10 +263,9 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
             depthOk = step(0.99999, d);
           }
           if (depthOk < 0.5) continue;
-          vec3 c = textureLod(tScene, suv, 0.0).rgb;
-          bool ok = c.r < 1e20 && c.g < 1e20 && c.b < 1e20 && !any(isnan(c));
+          bool ok;
+          vec3 c = sampleProbeHDR(suv, ok);
           if (!ok) continue;
-          c = clamp(c, 0.0, 64.0);
           // Use peak channel so deep red-orange low sunset suns (high R, lower luma) still trigger boldly.
           float peak = max(c.r, max(c.g, c.b));
           float minPeak = max(1.15, refPeak * 1.18 + 0.42);
@@ -242,6 +299,11 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
   const extractMat = new THREE.ShaderMaterial({
     uniforms: {
       tScene: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
+      tOverlay: { value: FALLBACK_ZERO_TEX as THREE.Texture },
+      uHasOverlay: { value: 0 },
+      tVolAtmo: { value: FALLBACK_ZERO_TEX as THREE.Texture },
+      uHasVolAtmo: { value: 0 },
+      uVolAtmoMode: { value: 0 },
       uSceneDepth: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
       uUseDepth: { value: false },
       uViewFromClip: { value: new THREE.Matrix4() },
@@ -257,6 +319,11 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
     vertexShader: FULLSCREEN_VS,
     fragmentShader: /* glsl */ `
       uniform sampler2D tScene;
+      uniform sampler2D tOverlay;
+      uniform float uHasOverlay;
+      uniform sampler2D tVolAtmo;
+      uniform float uHasVolAtmo;
+      uniform float uVolAtmoMode;
       uniform sampler2D uSceneDepth;
       uniform bool uUseDepth;
       uniform mat4 uViewFromClip;
@@ -270,10 +337,39 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       uniform float uAspect;
       varying vec2 vUv;
 
-      vec3 safeSample(vec2 uv) {
-        vec3 c = textureLod(tScene, clamp(uv, vec2(0.0005), vec2(0.9995)), 0.0).rgb;
-        bool ok = c.r < 1e20 && c.g < 1e20 && c.b < 1e20 && c.r >= 0.0 && c.g >= 0.0 && c.b >= 0.0 && !any(isnan(c));
-        return ok ? min(c, vec3(32.0)) : vec3(0.0);
+      vec3 safeSample(vec2 uv, bool allowAurora) {
+        vec2 cuv = clamp(uv, vec2(0.0005), vec2(0.9995));
+        vec3 raw = textureLod(tScene, cuv, 0.0).rgb;
+        bool ok = raw.r < 1e20 && raw.g < 1e20 && raw.b < 1e20 && raw.r >= 0.0 && raw.g >= 0.0 && raw.b >= 0.0 && !any(isnan(raw));
+        vec3 c = ok ? min(raw, vec3(32.0)) : vec3(0.0);
+        if (uHasVolAtmo > 0.5) {
+          vec4 va = textureLod(tVolAtmo, cuv, 0.0);
+          bool vaOk = va.r < 1e20 && va.g < 1e20 && va.b < 1e20 && va.a < 1e20
+                   && va.r >= 0.0 && va.g >= 0.0 && va.b >= 0.0 && va.a >= 0.0
+                   && !any(isnan(va));
+          if (vaOk) {
+            vec3 vaRgb = min(va.rgb, vec3(32.0));
+            if (uVolAtmoMode > 0.5) {
+              if (allowAurora) c = min(c + vaRgb, vec3(32.0));
+            } else {
+              float vaA = clamp(va.a, 0.0, 1.0);
+              // Valley fog droplets diffuse point-source coherence into soft bloom rather than crisp diffraction spikes.
+              float mistClear = 1.0 - smoothstep(0.06, 0.34, vaA);
+              c = min(c * (1.0 - vaA) * mistClear, vec3(32.0));
+            }
+          }
+        }
+        if (uHasOverlay > 0.5) {
+          vec4 ov = textureLod(tOverlay, cuv, 0.0);
+          bool ovOk = ov.r < 1e20 && ov.g < 1e20 && ov.b < 1e20 && ov.a < 1e20
+                   && ov.r >= 0.0 && ov.g >= 0.0 && ov.b >= 0.0 && ov.a >= 0.0
+                   && !any(isnan(ov));
+          if (ovOk) {
+            float ovA = clamp(ov.a, 0.0, 1.0);
+            c = min(min(ov.rgb, vec3(32.0)) + c * (1.0 - ovA), vec3(32.0));
+          }
+        }
+        return c;
       }
 
       float luma(vec3 c) {
@@ -312,11 +408,11 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
         // Full-footprint pinpoint-preserving 5-tap sample: eliminates sub-pixel gaps between
         // half-res texels so 1-2px stars, meteors, and streetlamps stay steady without beat flicker.
         vec2 o = uTexel * clamp(uSpan * 0.36, 0.40, 1.05);
-        vec3 cCenter = safeSample(vUv);
-        vec3 c0 = safeSample(vUv + vec2(-o.x, -o.y));
-        vec3 c1 = safeSample(vUv + vec2( o.x, -o.y));
-        vec3 c2 = safeSample(vUv + vec2(-o.x,  o.y));
-        vec3 c3 = safeSample(vUv + vec2( o.x,  o.y));
+        vec3 cCenter = safeSample(vUv, isSky);
+        vec3 c0 = safeSample(vUv + vec2(-o.x, -o.y), isSky);
+        vec3 c1 = safeSample(vUv + vec2( o.x, -o.y), isSky);
+        vec3 c2 = safeSample(vUv + vec2(-o.x,  o.y), isSky);
+        vec3 c3 = safeSample(vUv + vec2( o.x,  o.y), isSky);
         vec3 cAvg = 0.25 * (c0 + c1 + c2 + c3);
         vec3 cMax = max(cCenter, max(max(c0, c1), max(c2, c3)));
 
@@ -337,20 +433,20 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
         }
 
         vec2 r1 = uTexel * 4.5;
-        float n0 = sampleMetric(safeSample(vUv + vec2( r1.x,  0.0)));
-        float n1 = sampleMetric(safeSample(vUv + vec2(-r1.x,  0.0)));
-        float n2 = sampleMetric(safeSample(vUv + vec2( 0.0,  r1.y)));
-        float n3 = sampleMetric(safeSample(vUv + vec2( 0.0, -r1.y)));
+        float n0 = sampleMetric(safeSample(vUv + vec2( r1.x,  0.0), isSky));
+        float n1 = sampleMetric(safeSample(vUv + vec2(-r1.x,  0.0), isSky));
+        float n2 = sampleMetric(safeSample(vUv + vec2( 0.0,  r1.y), isSky));
+        float n3 = sampleMetric(safeSample(vUv + vec2( 0.0, -r1.y), isSky));
         float lo01 = min(n0, n1), hi01 = max(n0, n1);
         float lo23 = min(n2, n3), hi23 = max(n2, n3);
         float secondMax = max(min(hi01, hi23), max(lo01, lo23));
 
         vec2 r2 = uTexel * 9.5;
         float outerLum = 0.25 * (
-          sampleMetric(safeSample(vUv + vec2( r2.x,  r2.y * 0.5))) +
-          sampleMetric(safeSample(vUv + vec2(-r2.x,  r2.y * 0.5))) +
-          sampleMetric(safeSample(vUv + vec2( r2.x, -r2.y * 0.5))) +
-          sampleMetric(safeSample(vUv + vec2(-r2.x, -r2.y * 0.5)))
+          sampleMetric(safeSample(vUv + vec2( r2.x,  r2.y * 0.5), isSky)) +
+          sampleMetric(safeSample(vUv + vec2(-r2.x,  r2.y * 0.5), isSky)) +
+          sampleMetric(safeSample(vUv + vec2( r2.x, -r2.y * 0.5), isSky)) +
+          sampleMetric(safeSample(vUv + vec2(-r2.x, -r2.y * 0.5), isSky))
         );
 
         float gate;
@@ -739,14 +835,31 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       super();
       this.needsSwap = false;
     }
+    override setSize(width: number, height: number) {
+      srcWidth = Math.max(1, Math.round(width));
+      srcHeight = Math.max(1, Math.round(height));
+    }
     override render(
       renderer: THREE.WebGLRenderer,
       _writeBuffer: THREE.WebGLRenderTarget,
       readBuffer: THREE.WebGLRenderTarget,
       deltaTime?: number,
     ) {
-      if (!enabled) return;
-      ensureSizes(readBuffer.width, readBuffer.height);
+      if (!enabled) {
+        compositeMat.uniforms.uCityGain.value = 0;
+        compositeMat.uniforms.uSunActive.value = 0;
+        lastSunActive = 0;
+        return;
+      }
+      const inW = readBuffer && readBuffer.width > 1 ? readBuffer.width : (srcWidth > 1 ? srcWidth : (readBuffer?.width || 1));
+      const inH = readBuffer && readBuffer.height > 1 ? readBuffer.height : (srcHeight > 1 ? srcHeight : (readBuffer?.height || 1));
+      ensureSizes(inW, inH);
+
+      const activeSceneTex = srcSceneTex ?? readBuffer.texture;
+      const hasOverlay = Boolean(srcSceneTex && srcOverlayTex);
+      const hasVolAtmo = Boolean(srcSceneTex && srcVolAtmoTex);
+      const activeOverlayTex = hasOverlay ? srcOverlayTex! : FALLBACK_ZERO_TEX;
+      const activeVolAtmoTex = hasVolAtmo ? srcVolAtmoTex! : FALLBACK_ZERO_TEX;
 
       const dayOnly = env.uCity.value <= 0.01 && env.uStars.value <= 0.01;
       const proj = projectSunScreenUv(camera, env.uSunDir.value, sunUv);
@@ -781,7 +894,12 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
             accumClearedForDay = true;
           }
           if (sunActive > 0.001) {
-            sunProbeMat.uniforms.tScene.value = readBuffer.texture;
+            sunProbeMat.uniforms.tScene.value = activeSceneTex;
+            sunProbeMat.uniforms.tOverlay.value = activeOverlayTex;
+            sunProbeMat.uniforms.uHasOverlay.value = hasOverlay ? 1.0 : 0.0;
+            sunProbeMat.uniforms.tVolAtmo.value = activeVolAtmoTex;
+            sunProbeMat.uniforms.uHasVolAtmo.value = hasVolAtmo ? 1.0 : 0.0;
+            sunProbeMat.uniforms.uVolAtmoMode.value = srcVolAtmoMode;
             sunProbeMat.uniforms.uSceneDepth.value = depthTexture ?? FALLBACK_DEPTH_TEX;
             sunProbeMat.uniforms.uUseDepth.value = Boolean(depthTexture);
             sunProbeMat.uniforms.uTexel.value.set(1 / screenW, 1 / screenH);
@@ -811,7 +929,12 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
 
         // 1. 1×1 Sun visibility probe on sharp pre-bloom HDR (only when sun is in front and above horizon)
         if (sunActive > 0.001) {
-          sunProbeMat.uniforms.tScene.value = readBuffer.texture;
+          sunProbeMat.uniforms.tScene.value = activeSceneTex;
+          sunProbeMat.uniforms.tOverlay.value = activeOverlayTex;
+          sunProbeMat.uniforms.uHasOverlay.value = hasOverlay ? 1.0 : 0.0;
+          sunProbeMat.uniforms.tVolAtmo.value = activeVolAtmoTex;
+          sunProbeMat.uniforms.uHasVolAtmo.value = hasVolAtmo ? 1.0 : 0.0;
+          sunProbeMat.uniforms.uVolAtmoMode.value = srcVolAtmoMode;
           sunProbeMat.uniforms.uSceneDepth.value = depthTexture ?? FALLBACK_DEPTH_TEX;
           sunProbeMat.uniforms.uUseDepth.value = Boolean(depthTexture);
           sunProbeMat.uniforms.uTexel.value.set(1 / screenW, 1 / screenH);
@@ -824,7 +947,12 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
 
         // 2. Half-res pinpoint HDR extract with separate sky (stars/meteors) & ground (city) gates
         moonDirView.copy(env.uMoonDir.value).transformDirection(camera.matrixWorldInverse).normalize();
-        extractMat.uniforms.tScene.value = readBuffer.texture;
+        extractMat.uniforms.tScene.value = activeSceneTex;
+        extractMat.uniforms.tOverlay.value = activeOverlayTex;
+        extractMat.uniforms.uHasOverlay.value = hasOverlay ? 1.0 : 0.0;
+        extractMat.uniforms.tVolAtmo.value = activeVolAtmoTex;
+        extractMat.uniforms.uHasVolAtmo.value = hasVolAtmo ? 1.0 : 0.0;
+        extractMat.uniforms.uVolAtmoMode.value = srcVolAtmoMode;
         extractMat.uniforms.uSceneDepth.value = depthTexture ?? FALLBACK_DEPTH_TEX;
         extractMat.uniforms.uUseDepth.value = Boolean(depthTexture);
         extractMat.uniforms.uViewFromClip.value.copy(camera.projectionMatrixInverse);
@@ -940,7 +1068,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       _writeBuffer: THREE.WebGLRenderTarget,
       readBuffer: THREE.WebGLRenderTarget,
     ) {
-      if (!enabled) return;
+      if (!enabled || fusedComposite) return;
       if (lastDayOnly && lastSunActive <= 0.001) return;
       const prevAuto = renderer.autoClear;
       renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
@@ -957,18 +1085,70 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
   const compositePass = new StarburstCompositePass();
 
   const meshOf = (q: FullScreenQuad) => (q as unknown as { _mesh: THREE.Mesh })._mesh;
+  const fusedOutputs = {
+    active: false,
+    cityTex: accumTarget.texture as THREE.Texture,
+    cityGain: 0,
+    cityScale: 1,
+    streakWeight: 1,
+    sunVisTex: sunVisTarget.texture as THREE.Texture,
+    sunActive: 0,
+    sunUv,
+    sunRot: 0.28,
+    sunDirY: 0,
+    sunColor: env.uSunLight.value,
+    sunRadius: 0.78,
+    sunIntensity: 1,
+    aspect: 1.6,
+  };
+
+  const allWarmupMeshes = [
+    meshOf(probeQuad),
+    meshOf(extractQuad),
+    meshOf(persistQuad),
+    meshOf(streakQuad),
+    meshOf(accumQuad),
+    meshOf(compositeQuad),
+  ];
+  const fusedWarmupMeshes = allWarmupMeshes.slice(0, 5);
 
   return {
     extractPass,
     compositePass,
-    warmupMeshes: [
-      meshOf(probeQuad),
-      meshOf(extractQuad),
-      meshOf(persistQuad),
-      meshOf(streakQuad),
-      meshOf(accumQuad),
-      meshOf(compositeQuad),
-    ],
+    get warmupMeshes() {
+      return fusedComposite ? fusedWarmupMeshes : allWarmupMeshes;
+    },
+    setSceneSources(
+      sceneTex: THREE.Texture | null,
+      overlayTex: THREE.Texture | null,
+      volAtmoTex?: THREE.Texture | null,
+      volAtmoMode = 0,
+    ) {
+      srcSceneTex = sceneTex;
+      srcOverlayTex = overlayTex;
+      srcVolAtmoTex = volAtmoTex ?? null;
+      srcVolAtmoMode = volAtmoMode;
+    },
+    setFusedComposite(value: boolean) {
+      fusedComposite = Boolean(value);
+    },
+    getFusedOutputs() {
+      const active = enabled && !(lastDayOnly && lastSunActive <= 0.001);
+      fusedOutputs.active = active;
+      fusedOutputs.cityTex = accumTarget.texture;
+      fusedOutputs.cityGain = active ? compositeMat.uniforms.uCityGain.value : 0;
+      fusedOutputs.cityScale = 1;
+      fusedOutputs.streakWeight = 1;
+      fusedOutputs.sunVisTex = sunVisTarget.texture;
+      fusedOutputs.sunActive = active ? compositeMat.uniforms.uSunActive.value : 0;
+      fusedOutputs.sunRot = compositeMat.uniforms.uSunRot.value;
+      fusedOutputs.sunDirY = env.uSunDir.value.y;
+      fusedOutputs.sunColor = env.uSunLight.value;
+      fusedOutputs.sunRadius = 0.78;
+      fusedOutputs.sunIntensity = 1;
+      fusedOutputs.aspect = compositeMat.uniforms.uAspect.value;
+      return fusedOutputs;
+    },
     setDepthTexture(depth: THREE.DepthTexture | null) {
       depthTexture = depth;
     },
@@ -984,6 +1164,10 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
         lastDayOnly = false;
         lastSunActive = 0;
         lastRenderMs = 0;
+        if (!value) {
+          compositeMat.uniforms.uCityGain.value = 0;
+          compositeMat.uniforms.uSunActive.value = 0;
+        }
       }
     },
     restored() {

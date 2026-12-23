@@ -32,33 +32,90 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
       // tryLoadKtx2Texture seamlessly falls back to .webp on any device without one.
       const useKtx2 = typeof Worker === 'function' && typeof WebAssembly === 'object';
       const texExt = useKtx2 ? '.ktx2' : '.webp';
-      const assets = [
-        ['/kyoto/terrain.json', 'high'],
-        ['/kyoto/buildings.json', 'high'],
-        ['/kyoto/buildings.bin', 'high'],
-        ['/kyoto/terrain-near.bin', 'high'],
-        ['/kyoto/terrain-far.bin', 'high'],
-        ['/kyoto/lines.bin', 'high'],
-        ['/kyoto/woodland-density-near.bin', 'high'],
-        ['/kyoto/forest-biome-near.bin', 'high'],
-        ['/kyoto/forest-masks/lines.bin', 'high'],
-        ['/kyoto/forest-tint-kyoto.bin.gz', 'high'],
-        ['/kyoto/voxel-landmarks-opening.vxb.gz', 'high'],
-        ['/kyoto/aerial-basin-mobile' + texExt, 'high'],
-        ['/kyoto/aerial-wide' + texExt, 'high'],
-      ];
-      if (!location.hash.startsWith('#v=') || location.hash.includes('v=shogunzuka')) {
-        assets.push(['/kyoto/aerial-higashiyama-mobile' + texExt, 'high']);
-      }
+      const hashParams = new URLSearchParams(location.hash.startsWith('#') ? location.hash.slice(1) : '');
+      const queryView = new URLSearchParams(location.search).get('view');
+      const requestedView = queryView || hashParams.get('v') || '';
+      const isKameoka = requestedView === 'kameokaTerrace';
+      const isTennozan = requestedView === 'tennozan';
+      const isOuterOpening = isKameoka || isTennozan;
+      const hashTimeRaw = hashParams.get('t');
+      const hashMin = hashTimeRaw !== null && hashTimeRaw !== '' ? Number(hashTimeRaw) : NaN;
+      const nowJstMin = ((Date.now() / 60000) + 540) % 1440;
+      const openingMin = Number.isFinite(hashMin) ? hashMin : nowJstMin;
+      const isOpeningDark = openingMin < 390 || openingMin > 1000;
       const ver = typeof mapVer === 'string' ? mapVer : '';
-      for (const [base, priority] of assets) {
-        if (store.has(base)) continue;
-        const url = ver ? `${base}?v=${encodeURIComponent(ver)}` : base;
-        const abort = new AbortController();
-        const response = fetch(url, { signal: abort.signal, priority })
-          .then((res) => (res.ok ? res : undefined), () => undefined);
-        store.set(base, { response, abort });
-      }
+      const queueAssets = (list) => {
+        for (const [base, priority] of list) {
+          if (store.has(base)) continue;
+          const url = ver ? `${base}?v=${encodeURIComponent(ver)}` : base;
+          const abort = new AbortController();
+          const response = fetch(url, { signal: abort.signal, priority })
+            .then((res) => (res.ok ? res : undefined), () => undefined);
+          store.set(base, { response, abort });
+        }
+      };
+      // Wave 1 (pre-DCL): prime ONLY tiny metadata + opening DEMs at 'low' priority so the browser
+      // never congests connections or starves CSS / <script type="module"> JS bundles!
+      const headAssets = [
+        ['/kyoto/terrain.json', 'low'],
+        ['/kyoto/regions.json', 'low'],
+        ['/kyoto/terrain-far.bin', 'low'],
+        [isOuterOpening ? '/kyoto/terrain-outer.bin' : '/kyoto/terrain-near.bin', 'low'],
+      ];
+      queueAssets(headAssets);
+      // Wave 2: fired by startup-assets.ts the instant JS bundles finish downloading (with a load fallback)
+      // so JS modules download at 100% uncontested bandwidth and buildings.bin is never double-fetched!
+      let wave2Queued = false;
+      const queueBodyAssets = () => {
+        if (wave2Queued) return;
+        wave2Queued = true;
+        const bodyAssets = isKameoka
+          ? [
+              ['/kyoto/terrain-near.bin', 'low'],
+              ['/kyoto/terrain-kameoka-campus.bin', 'low'],
+              ['/kyoto/aerial-wide' + texExt, 'low'],
+              ['/kyoto/kansai/basin-mobile' + texExt, 'low'],
+              ['/kyoto/buildings-kameoka.json', 'low'],
+              ['/kyoto/buildings-kameoka.bin', 'low'],
+              ['/kyoto/lines-kameoka.bin', 'low'],
+              ['/kyoto/occlusion/buildings-kameoka-2048.bin', 'low'],
+              ['/kyoto/forest-masks/lines-kameoka.bin', 'low'],
+              ['/kyoto/aerial-kameoka-campus-mobile' + texExt, 'low'],
+              ['/kyoto/buildings-tamba-lod.json.gz', 'low'],
+              ['/kyoto/woodland-density.bin', 'low'],
+              ['/kyoto/forest-biome.bin', 'low'],
+              ['/kyoto/forest-tint-kyoto.bin.gz', 'low'],
+              ['/kyoto/buildings.json', 'low'],
+              ['/kyoto/buildings.bin', 'low'],
+              ['/kyoto/lines.bin', 'low'],
+              ['/kyoto/aerial-basin-mobile' + texExt, 'low'],
+              ['/kyoto/voxel-landmarks-opening.vxb.gz', 'low'],
+            ]
+          : [
+              ['/kyoto/buildings.json', 'low'],
+              ['/kyoto/buildings.bin', 'low'],
+              ['/kyoto/lines.bin', 'low'],
+              ['/kyoto/woodland-density-near.bin', 'low'],
+              ['/kyoto/forest-biome-near.bin', 'low'],
+              ['/kyoto/forest-masks/lines.bin', 'low'],
+              ['/kyoto/forest-tint-kyoto.bin.gz', 'low'],
+              ['/kyoto/voxel-landmarks-opening.vxb.gz', 'low'],
+              ['/kyoto/aerial-basin-mobile' + texExt, 'low'],
+              ['/kyoto/aerial-wide' + texExt, 'low'],
+              ['/kyoto/occlusion/buildings-2048.bin', 'low'],
+            ];
+        if (!requestedView || requestedView === 'shogunzuka') {
+          bodyAssets.push(['/kyoto/aerial-higashiyama-mobile' + texExt, 'low']);
+        }
+        if (isOpeningDark) {
+          bodyAssets.push(['/kyoto/southern-night-lights.bin', 'low']);
+          bodyAssets.push(['/kyoto/stars.bin', 'low']);
+        }
+        queueAssets(bodyAssets);
+      };
+      window.__heroPrimedOwned = true;
+      window.__heroStartWave2 = queueBodyAssets;
+      window.addEventListener('load', queueBodyAssets, { once: true });
     })();
   </script>
   <KyotoHero lang={lang} />

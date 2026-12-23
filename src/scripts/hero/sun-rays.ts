@@ -215,14 +215,14 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
 
       void main(){
         // Uniform-only early return before any per-pixel divergence keeps ANGLE D3D11's SampleCmp loop warning-free (0 X3595).
-        float camVis = smoothstep(uCloudShadowTop, uCloudShadowBase - 60., uCameraPos.y);
+        float camVis = 1. - smoothstep(uCloudShadowBase - 60., max(uCloudShadowTop, uCloudShadowBase - 59.), uCameraPos.y);
         vec3 sunDir = normalize(uSunDir);
         float lowSun = 1. - smoothstep(.10, .28, sunDir.y);
         float highSunTaper = mix(1., .58, smoothstep(.22, .72, sunDir.y)) * mix(1., .68, uSummer * smoothstep(.32, .74, sunDir.y));
         float altFade = smoothstep(.015, .11, sunDir.y) * highSunTaper;
         float skyCloudiness = uCloudShadowCover * (1. - uCloudShadowClear * .72);
         float fairDamp = abs(uCloudShadowStyle - 1.) < .5 ? 1. - .55 * (1. - lowSun) : 1.;
-        float dayCloudPresent = smoothstep(.145, .30, skyCloudiness) * smoothstep(.76, .56, uCloudShadowClear) * fairDamp;
+        float dayCloudPresent = smoothstep(.145, .30, skyCloudiness) * (1. - smoothstep(.56, .76, uCloudShadowClear)) * fairDamp;
         float sunsetCloudPresent = smoothstep(.055, .19, skyCloudiness);
         float cloudPresent = mix(dayCloudPresent, sunsetCloudPresent, lowSun);
         if (camVis <= .001 || altFade <= 1e-6 || cloudPresent <= 1e-6 || uBudgetFade <= 1e-4) {
@@ -318,7 +318,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
             vec2 spanVec = blurDir * (penumbra + softBlur);
             occ = .4 * outerCloudOcc(pBase) + .3 * (outerCloudOcc(pBase + spanVec) + outerCloudOcc(pBase - spanVec));
           }
-          float lit = smoothstep(.46, .04, occ);
+          float lit = 1. - smoothstep(.04, .46, occ);
 
           float ang = float(i) * 2.3999632;
           vec2 rot = vec2(cos(ang), sin(ang));
@@ -454,7 +454,30 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
   let fboVerified = false;
   let verifiedW = 0;
   let verifiedH = 0;
+  let fusedComposite = false;
+  let active = false;
   const clearColor = new THREE.Color();
+  const fusedOutput = {
+    rayTex: rayTarget.texture as THREE.Texture,
+    rayRes: compositeUniforms.uRayRes.value,
+    active: false,
+    near: 20,
+    far: 280000,
+    viewFromClip: compositeUniforms.uViewFromClip.value,
+  };
+
+  const setFusedComposite = (value: boolean) => {
+    fusedComposite = Boolean(value);
+  };
+
+  const getFusedOutput = () => {
+    const cam = camera as THREE.PerspectiveCamera;
+    fusedOutput.rayTex = rayTarget.texture;
+    fusedOutput.active = active;
+    fusedOutput.near = Number.isFinite(cam.near) ? cam.near : 20;
+    fusedOutput.far = Number.isFinite(cam.far) ? cam.far : 280000;
+    return fusedOutput;
+  };
 
   const shouldDraw = () =>
     (budgetEnabled || budgetFade > 0.001) &&
@@ -476,6 +499,14 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
       this.needsSwap = false;
     }
 
+    setFusedComposite(value: boolean) {
+      setFusedComposite(value);
+    }
+
+    getFusedOutput() {
+      return getFusedOutput();
+    }
+
     override setSize(width: number, height: number) {
       fullWidth = Math.max(1, Math.round(width));
       fullHeight = Math.max(1, Math.round(height));
@@ -486,6 +517,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
       _writeBuffer: THREE.WebGLRenderTarget,
       readBuffer: THREE.WebGLRenderTarget,
     ) {
+      active = false;
       const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const rawDt = Number.isFinite(lastRenderMs) ? (nowMs - lastRenderMs) / 1000 : NaN;
       lastRenderMs = nowMs;
@@ -564,15 +596,27 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
         renderer.render(rayScene, rayCamera);
         if (shaderFailed) {
           failed = true;
+          active = false;
           return;
         }
 
-        renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
-        renderer.render(compositeScene, rayCamera);
-        if (shaderFailed) failed = true;
-        else verified = true;
+        if (fusedComposite) {
+          verified = true;
+          active = true;
+        } else {
+          renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
+          renderer.render(compositeScene, rayCamera);
+          if (shaderFailed) {
+            failed = true;
+            active = false;
+          } else {
+            verified = true;
+            active = true;
+          }
+        }
       } catch (error) {
         failed = true;
+        active = false;
         console.warn('Volumetric sun rays unavailable', error);
       } finally {
         renderer.debug.checkShaderErrors = diagnostics;
@@ -597,6 +641,8 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
     pass,
     rayMesh,
     compositeMesh,
+    setFusedComposite,
+    getFusedOutput,
     setDepthTexture(texture: THREE.Texture | null) {
       depthTexture = texture;
       rayUniforms.uSceneDepth.value = texture;
@@ -608,6 +654,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
       if (immediate) {
         budgetFade = budgetTarget;
         rayUniforms.uBudgetFade.value = budgetFade;
+        if (budgetTarget === 0) active = false;
       }
       if (typeof nextScale === 'number' && Number.isFinite(nextScale) && nextScale > 0) {
         maxScale = Math.max(0.25, Math.min(0.75, nextScale));
@@ -621,6 +668,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
       verifiedH = 0;
       fallbackCleared = false;
       lastRenderMs = NaN;
+      active = false;
     },
     dispose() {
       pass.dispose();

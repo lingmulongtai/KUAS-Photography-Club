@@ -293,11 +293,13 @@ vec3 shadeVoxelSurface(
   float sunT = max(dot(n, uSunDir), 0.) * sh;
   vec3 an = abs(nLoc);
   float faceK = nLoc.y > .5 ? 1.0 : (nLoc.y < -.5 ? .52 : (an.x > .5 ? .86 : .74));
-  lit *= mix(1., faceK, .65 * (1. - .60 * sunT));
+  lit *= mix(1., faceK, .48 * (1. - .60 * sunT));
 
-  // Baked 4-neighbor vertex AO: deep sculptural pockets in shade, slightly relieved in direct sun.
+  // Baked 4-neighbor vertex AO: cool sky-tinted chromatic AO in daylight, neutral pockets at night.
   float aoFactor = clamp(ao, .34, 1.);
-  lit *= mix(1., aoFactor, 1. - .45 * sunT);
+  float dayAo = smoothstep(-.02, .22, uSunDir.y) * (1. - uCity);
+  vec3 aoTint = mix(vec3(aoFactor), mix(vec3(.88, .94, 1.06), vec3(1.), aoFactor) * aoFactor, dayAo);
+  lit *= mix(vec3(1.), aoTint, 1. - .45 * sunT);
   lit *= 1. - .075 * seam;
 
   if (snowCov > .01) {
@@ -325,11 +327,11 @@ vec3 shadeVoxelSurface(
     lit += albedo * bounce * aoFactor * uCity;
   }
 
-  // Gently compress diffuse non-emissive peak highlights below bloom threshold (1.0)
-  // so sunlit white plaster/787/sakura retain razor-sharp voxel seams & AO while emissives keep full HDR bloom.
+  // Gently compress diffuse non-emissive peak highlights for AgX (knee 0.92, asymptote 1.18)
+  // so sunlit white plaster/787/sakura look crisp & bright without triggering daytime bloom (1.05).
   float litPeak = max(max(lit.r, lit.g), lit.b);
-  if (litPeak > .74) {
-    float compressed = .74 + .22 * (1. - exp(-(litPeak - .74) * 1.8));
+  if (litPeak > .92) {
+    float compressed = .92 + .26 * (1. - exp(-(litPeak - .92) * 1.8));
     lit *= compressed / litPeak;
   }
 

@@ -450,13 +450,18 @@ function buildMosaicFragmentShader(
       vec3 surveyPhoto = mix(sv0 * tone0, sv1 * tone1, octMix * mosaicWeight);
       float mappedForest = mix(mf0, mf1, octMix * mosaicWeight);
 
+      float photoLuma = dot(photo, vec3(.2126, .7152, .0722));
+      photo = max(photo - vec3(.006, .007, .009) * smoothstep(.02, .18, photoLuma), vec3(0.));
       float photoGreen = smoothstep(.0, .05, photo.g - max(photo.r, photo.b * .9)) * (1. - smoothstep(.05, .2, dot(photo, vec3(.33))));
       float green = max(photoGreen, mappedForest);
-      // Harmonize woodland toward MagicaVoxel Kyoto cedar/moss greens
-      photo = mix(photo, mix(photo, vec3(.105, .178, .068), mix(.65, .40, photoGreen)), mappedForest);
+      // Harmonize woodland toward clean Kyoto cedar/moss greens without khaki mud
+      photo = mix(photo, mix(photo, vec3(.068, .165, .062), mix(.65, .40, photoGreen)), mappedForest);
 
-      vec3 albedo = photo * .68 * mix(vec3(1.), vec3(1.06, 1.02, .88), green);
-      albedo = mix(vec3(dot(albedo, vec3(.3, .55, .15))), albedo, .94);
+      vec3 albedo = photo * .75 * mix(vec3(1.), vec3(.92, 1.08, .94), green);
+      float albChroma = max(albedo.r, max(albedo.g, albedo.b)) - min(albedo.r, min(albedo.g, albedo.b));
+      float albNeutral = 1. - smoothstep(.025, .095, albChroma);
+      float albLuma = dot(albedo, vec3(.2126, .7152, .0722));
+      albedo = max(mix(vec3(albLuma), albedo, mix(1.14, 1.0, albNeutral)), vec3(0.));
 
       ${allowCutout ? `
       // Kamo riverbank masonry/gravel fringe
@@ -478,8 +483,8 @@ function buildMosaicFragmentShader(
       float dense = builtAt(pMosaic, 40.);
       float urban = smoothstep(.04, .3, dense);
       luminance = dot(albedo, vec3(.3, .55, .15));
-      float squeeze = mix(2.6, 5.5, urban);
-      albedo = mix(albedo, albedo / (1. + luminance * squeeze) * vec3(1.05, 1., .91), neutral);
+      float squeeze = mix(1.8, 3.8, urban);
+      albedo = mix(albedo, albedo / (1. + luminance * squeeze) * vec3(1.00, 1.00, .98), neutral);
 
       // Daimonji firebed mown strips
       float fireBed = 0.;
@@ -525,7 +530,7 @@ function buildMosaicFragmentShader(
       albedo = mix(albedo, vec3(${RAIL_BALLAST.join(',')}), onRail * .9);
 
       float contact = builtAt(pMosaic, 9.);
-      albedo *= 1. - .46 * smoothstep(.05, .6, contact) - .20 * urban;
+      albedo *= 1. - .42 * smoothstep(.06, .62, contact) - .12 * urban;
 
       // Seasonal MagicaVoxel hillside foliage palette
       float evgCached = -1.;
@@ -550,19 +555,19 @@ function buildMosaicFragmentShader(
       if (farForest > .001) {
         if (evgCached < 0.) evgCached = forestEvergreenMask(pMosaic, vElevRaw, n.z);
         float patchTone = mix(hash12(floor(p0 / 32.) + 3.1), hash12(floor(p1 / 64.) + 3.1), octMix);
-        vec3 conAlb = vec3(.022, .058, .022);
-        vec3 decAlb = vec3(.048, .096, .024);
-        if (uSpring > .001) decAlb = mix(decAlb, vec3(.092, .095, .052), uSpring * .45);
+        vec3 conAlb = vec3(.026, .072, .030);
+        vec3 decAlb = vec3(.052, .118, .034);
+        if (uSpring > .001) decAlb = mix(decAlb, vec3(.092, .115, .052), uSpring * .45);
         if (uSummer > .001) {
-          conAlb = mix(conAlb, vec3(.018, .068, .018), uSummer);
-          decAlb = mix(decAlb, vec3(.036, .118, .018), uSummer);
+          conAlb = mix(conAlb, vec3(.022, .084, .026), uSummer);
+          decAlb = mix(decAlb, vec3(.042, .138, .026), uSummer);
         }
         if (uAutumn > .001) {
           conAlb = mix(conAlb, conAlb * vec3(1.04, .97, .88), uAutumn * .25);
           vec3 autDec = mix(vec3(.22, .042, .013), vec3(.34, .148, .023), patchTone);
           decAlb = mix(decAlb, autDec, uAutumn * .72);
         }
-        conAlb = mix(conAlb, vec3(.015, .044, .016), uSnow);
+        conAlb = mix(conAlb, vec3(.018, .054, .022), uSnow);
         decAlb = mix(decAlb, mix(vec3(.038, .028, .020), vec3(.062, .046, .033), patchTone), uSnow);
         farCanopyAlb = mix(decAlb, conAlb, evgCached) * (.86 + .28 * patchTone);
         farCanopyWeight = farForest * mix(.48, .82, smoothstep(2400., 10500., dist));
@@ -642,15 +647,17 @@ function buildMosaicFragmentShader(
       float distantLight = 0.;
       float closeDetail = 0.;
       if (uCity > .01) {
+        float inTamba = 1. - smoothstep(-13500., -10500., p.x);
+        float roadBoost = 1. + 2.4 * inTamba;
         float inKerb = max(-rd.avenue, 0.);
         float ph = fract(s / 28.) - .5;
         float pool = exp(-inKerb * inKerb / 14.) * exp(-ph * ph * 40.);
         pool = mix(.3, pool * 1.7, (1. - smoothstep(3., 9., fwWorld)) * straight);
-        emit += vec3(1., .62, .32) * .03 * (onRoad - onAve * onRoad);
-        emit += vec3(1., .80, .56) * onAve * (.012 + .1 * pool) * (1. + mark * .6);
-        emit += vec3(1., .82, .60) * walk * (.01 + .05 * pool);
+        emit += vec3(1., .62, .32) * (.03 * roadBoost) * (onRoad - onAve * onRoad);
+        emit += vec3(1., .80, .56) * onAve * ((.012 + .1 * pool) * roadBoost) * (1. + mark * .6);
+        emit += vec3(1., .82, .60) * walk * ((.01 + .05 * pool) * roadBoost);
         float halo = smoothstep(900., 4000., dist);
-        emit += vec3(1., .70, .42) * exp(-max(rd.avenue, 0.) / 14.) * (1. - smoothstep(16., 30., rd.avenue)) * halo * .18;
+        emit += vec3(1., .70, .42) * exp(-max(rd.avenue, 0.) / 14.) * (1. - smoothstep(16., 30., rd.avenue)) * halo * (.18 * roadBoost);
 
         distantLight = (1. - basinSurface.a) * basin
           + (1. - outerSurface.a) * (1. - basin) * uOuterOn * inside(uOuterBox, p, 120.);
@@ -681,7 +688,7 @@ function buildMosaicFragmentShader(
         float farGrain = mix(.38, 1.32, clamp(farDot * 1.45 + photoBuilt * .42, 0., 1.));
         float lamps = mix(lampDot * step(lampSeed, .7) / (.7 * 3.1416 * .22 * .22), farGrain, smoothstep(.35, 1., lampAA * 2.));
         float overview = distantLight * overviewGain * (1. - max(core * resolved, closeDetail));
-        overview = (1. - exp(-overview * 1.6)) / 1.6 * .54;
+        overview = (1. - exp(-overview * (1.6 + 1.4 * inTamba))) / 1.6 * (.54 + .52 * inTamba);
         vec3 overviewCol = mix(vec3(.78, .50, .24), vec3(.96, .78, .54), smoothstep(.42, .85, farSeed) * .45 + photoBuilt * .25);
         emit = max(emit, overviewCol * overview * lamps);
         emit *= uCity * cityLightShimmer(vWorld);
@@ -730,7 +737,10 @@ function buildMosaicFragmentShader(
               float oChroma = max(surveyPhoto.r, max(surveyPhoto.g, surveyPhoto.b)) - min(surveyPhoto.r, min(surveyPhoto.g, surveyPhoto.b));
               float oNeutral = 1. - smoothstep(.03, .14, oChroma);
               float oWater = smoothstep(.012, .048, surveyPhoto.b - max(surveyPhoto.r, surveyPhoto.g * .96));
-              float oFlat = smoothstep(.86, .97, n.y) * (1. - smoothstep(135., 320., vElevRaw));
+              float oInTamba = 1. - smoothstep(-14000., -10500., p.x);
+              float oElevLo = mix(135., 265., oInTamba);
+              float oElevHi = mix(320., 460., oInTamba);
+              float oFlat = smoothstep(.86, .97, n.y) * (1. - smoothstep(oElevLo, oElevHi, vElevRaw));
               float oForest = 1. - smoothstep(.18, .55, mappedForest);
               float oUrban = (1. - oGreen) * (1. - oWater) * smoothstep(.07, .24, oLuma) * (.32 + .68 * oNeutral) * oFlat * oForest * airfieldMask;
               if (oUrban > .01) {
@@ -747,10 +757,14 @@ function buildMosaicFragmentShader(
                 float oBlkSpark = (1. - smoothstep(.24 - oBlkAA, .24 + oBlkAA, length(oBlkAt))) * smoothstep(.25, .82, oBlkSeed);
                 vec2 oWarp = vec2(vnoise(p * .0016 + 3.1), vnoise(p * .0016 + 17.4)) * 220.;
                 float oFil = exp(-pow(abs(vnoise((p + oWarp) * .0024) - .5) * 16., 2.)) * smoothstep(.28, .72, vnoise(p * .0009 + 5.2));
-                vec3 oCol = mix(vec3(.95, .60, .24), vec3(1., .84, .60), step(.66, oSeed) * .48 + oFil * .32);
-                float oGain = mix(.035, .078, smoothstep(500., 4000., dist));
-                float oStrength = .072 * oLamps * oGain + oBlkSpark * .045 + oFil * .034;
-                float oEnergy = (1. - exp(-oStrength * oUrban * 2.4)) / 2.4;
+                // Boost Yagi & Sonobe town basins in Tamba (higher elevation valley floor) so distant towns shine warmly
+                float yagiHub = exp(-dot(p - vec2(-21383., -7378.), p - vec2(-21383., -7378.)) / (2800. * 2800.));
+                float sonobeHub = exp(-dot(p - vec2(-25400., -11100.), p - vec2(-25400., -11100.)) / (4000. * 4000.));
+                float tambaTown = 1. + 2.6 * max(yagiHub, sonobeHub) + 1.15 * oInTamba;
+                vec3 oCol = mix(vec3(.98, .58, .20), vec3(1., .84, .56), step(.66, oSeed) * .48 + oFil * .32);
+                float oGain = mix(.045, .105, smoothstep(500., 4000., dist)) * tambaTown;
+                float oStrength = .085 * oLamps * oGain + oBlkSpark * (.062 * tambaTown) + oFil * (.048 * tambaTown);
+                float oEnergy = (1. - exp(-oStrength * oUrban * 2.2)) / 1.8;
                 vec3 fallbackEmit = oCol * oEnergy * uCity * cityLightShimmer(vWorld);
                 emit = mix(emit, max(emit, fallbackEmit), fallbackGate);
               }

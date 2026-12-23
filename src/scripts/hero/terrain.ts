@@ -347,11 +347,13 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         }`).join('')}
 
         vec3 surveyPhoto=photo;
+        float photoLuma = dot(photo, vec3(.2126, .7152, .0722));
+        photo = max(photo - vec3(.006, .007, .009) * smoothstep(.02, .18, photoLuma), vec3(0.));
         // forest: green and dark in the photo. Up close add canopy texture the photo can't resolve.
         float photoGreen = smoothstep(.0, .05, photo.g - max(photo.r, photo.b * .9)) * (1. - smoothstep(.05, .2, dot(photo, vec3(.33))));
         float green = max(photoGreen, mappedForest);
         // mapped woods that the photo shows bare (leafless or autumn imagery) lean further to canopy
-        photo = mix(photo, mix(photo, vec3(.12, .17, .075), mix(.6, .35, photoGreen)), mappedForest);
+        photo = mix(photo, mix(photo, vec3(.068, .165, .062), mix(.6, .35, photoGreen)), mappedForest);
         float near = 1. - smoothstep(600., 3500., dist);
         if (near > 0.){
           // each layer of canopy fades to its average once its blobs shrink below a few pixels
@@ -369,8 +371,11 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         }
 
         // photos carry their own midday light: bring them down to something like albedo
-        vec3 albedo = photo * .68 * mix(vec3(1.), vec3(1.07, 1., .9), green);
-        albedo = mix(vec3(dot(albedo, vec3(.3, .55, .15))), albedo, .9);
+        vec3 albedo = photo * .75 * mix(vec3(1.), vec3(.92, 1.08, .94), green);
+        float albChroma = max(albedo.r, max(albedo.g, albedo.b)) - min(albedo.r, min(albedo.g, albedo.b));
+        float albNeutral = 1. - smoothstep(.025, .095, albChroma);
+        float albLuma = dot(albedo, vec3(.2126, .7152, .0722));
+        albedo = max(mix(vec3(albLuma), albedo, mix(1.14, 1.0, albNeutral)), vec3(0.));
         // A quiet gravel fringe joins the mapped water to the existing floodplain.
         // Keep islands and the delta: only the actual water mask is cut away.
         float bank=clamp((river.g-river.r)*2.2,0.,.9);
@@ -390,8 +395,8 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         float dense = builtAt(p, 40.);
         float urban = smoothstep(.04, .3, dense);
         luminance = dot(albedo,vec3(.3,.55,.15));
-        float squeeze = mix(2.6, 5.5, urban);
-        albedo = mix(albedo, albedo / (1. + luminance * squeeze) * vec3(1.06, 1., .9), neutral);
+        float squeeze = mix(1.8, 3.8, urban);
+        albedo = mix(albedo, albedo / (1. + luminance * squeeze) * vec3(1.00, 1.00, .98), neutral);
         float groundNear = 1. - smoothstep(450.,1800.,dist);
         if (groundNear > 0.) {
           // Broad, world-fixed moss / leaf-litter patches; subpixel grain fades to its mean.
@@ -466,7 +471,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         albedo = mix(albedo, vec3(${RAIL_BALLAST.join(',')}), onRail * .9);
         // ambient occlusion: the ground along walls and in narrow alleys gets little sky
         float contact = builtAt(p, 9.);
-        albedo *= 1. - .5 * smoothstep(.05, .6, contact) - .22 * urban;
+        albedo *= 1. - .42 * smoothstep(.06, .62, contact) - .12 * urban;
 
         float evgCached = -1.;
         if (uAutumn > .001 || uSummer > .001) {
@@ -491,20 +496,20 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         if (farForest > .001) {
           if (evgCached < 0.) evgCached = forestEvergreenMask(p, vWorld.y, n.z);
           float patchTone = vnoise(p * .009 + 2.7);
-          vec3 conAlb = vec3(.019, .050, .018);
-          vec3 decAlb = vec3(.042, .081, .019);
-          if (uSpring > .001) decAlb = mix(decAlb, vec3(.082, .088, .042), uSpring * .45);
+          vec3 conAlb = vec3(.026, .072, .030);
+          vec3 decAlb = vec3(.052, .118, .034);
+          if (uSpring > .001) decAlb = mix(decAlb, vec3(.092, .115, .052), uSpring * .45);
           if (uSummer > .001) {
-            conAlb = mix(conAlb, vec3(.016, .062, .015), uSummer);
-            decAlb = mix(decAlb, vec3(.032, .105, .015), uSummer);
+            conAlb = mix(conAlb, vec3(.022, .084, .026), uSummer);
+            decAlb = mix(decAlb, vec3(.042, .138, .026), uSummer);
           }
           if (uAutumn > .001) {
             conAlb = mix(conAlb, conAlb * vec3(1.04, .97, .88), uAutumn * .25);
-            vec3 autDec = mix(vec3(.17, .036, .007), vec3(.25, .115, .016), patchTone);
-            decAlb = mix(decAlb, autDec, uAutumn * .68);
+            vec3 autDec = mix(vec3(.22, .042, .013), vec3(.34, .148, .023), patchTone);
+            decAlb = mix(decAlb, autDec, uAutumn * .72);
           }
-          conAlb = mix(conAlb, vec3(.013, .041, .014), uSnow);
-          decAlb = mix(decAlb, mix(vec3(.036, .026, .019), vec3(.058, .043, .031), patchTone), uSnow);
+          conAlb = mix(conAlb, vec3(.018, .054, .022), uSnow);
+          decAlb = mix(decAlb, mix(vec3(.038, .028, .020), vec3(.062, .046, .033), patchTone), uSnow);
           float m1 = mix(.5, vnoise(p * .045 + 3.1), 1. - smoothstep(6., 22., fp));
           float m2 = mix(.5, vnoise(p * .014 + 11.7), 1. - smoothstep(18., 65., fp));
           farCanopyAlb = mix(decAlb, conAlb, evgCached) * (.84 + .32 * (m1 * .55 + m2 * .45));

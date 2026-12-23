@@ -401,14 +401,14 @@ export function waterMaterial(
         vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * (directVis + .16 * sunSpark);
         float seaUnresolved = clamp((1. - med) * .48 + (1. - broad) * .52, 0., 1.);
         float seaFres = fres * mix(1., .88, seaUnresolved);
-        vec3 col = mix(vec3(.009, .031, .047) * ambient, envRefl, seaFres);
+        vec3 col = mix(vec3(.008, .035, .056) * ambient, envRefl, seaFres);
         float sunDot = max(dot(rn, uSunDir), 0.);
         float moonDot = max(dot(rn, uMoonDir), 0.);
         float seaTight = mix(170., 56., seaUnresolved);
         float seaBroad = mix(24., 16., seaUnresolved);
         float seaTightGain = mix(1., .42, seaUnresolved);
         float seaBroadGain = mix(1., 1.2, seaUnresolved);
-        col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (.55 * seaTightGain) + pow(sunDot, seaBroad) * (.065 * seaBroadGain));
+        col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (1.15 * seaTightGain) + pow(sunDot, seaBroad) * (.095 * seaBroadGain));
         col += uMoonLight * (pow(moonDot, seaTight) * (2.8 * seaTightGain) + pow(moonDot, seaBroad) * (.28 * seaBroadGain));
         return col;
       }
@@ -472,7 +472,7 @@ export function waterMaterial(
           float unresolved = clamp((1. - fine) * .30 + (1. - med) * .38 + (1. - broad) * .32, 0., 1.);
           float facing = clamp(dot(-view, n), 0., 1.);
           float fres = (.04 + .90 * pow(1. - facing, 4.6)) * mix(1., .86, unresolved);
-          vec3 deep = lake ? vec3(.009, .032, .045) : river ? vec3(.020, .039, .033) : vec3(.016, .032, .024);
+          vec3 deep = lake ? vec3(.008, .036, .058) : river ? vec3(.014, .044, .042) : vec3(.016, .032, .024);
           vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * (directVis + .16 * sunSpark);
           vec3 envRefl = reflectScenery(rn, vWorld, lake, river, directVis);
           envRefl = blendPlanarReflection(envRefl, slope, distToCam, !lake && !river, planeY);
@@ -487,7 +487,7 @@ export function waterMaterial(
           float broadGloss = mix(baseBroad, baseBroad * .65, unresolved);
           float tightGain = mix(1., .38, unresolved);
           float broadGain = mix(1., 1.25, unresolved);
-          col += uSunLight * sunSpark * (pow(sunDot, tight) * (.55 * tightGain) + pow(sunDot, broadGloss) * (.065 * broadGain));
+          col += uSunLight * sunSpark * (pow(sunDot, tight) * (1.15 * tightGain) + pow(sunDot, broadGloss) * (.095 * broadGain));
           col += uMoonLight * (pow(moonDot, tight) * (2.8 * tightGain) + pow(moonDot, broadGloss) * (.28 * broadGain));
         }
         // Single seaSurface call site prevents FXC from inlining two full copies of the sea shader.

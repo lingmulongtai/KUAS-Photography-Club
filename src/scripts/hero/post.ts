@@ -3,8 +3,6 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { HASH } from '../gl/shaders';
 import { isLiveScene } from './task-yield';
 import {
@@ -15,55 +13,180 @@ import {
   type WarmupPriority,
 } from './shader-compile.ts';
 
-/** Alpha-blends depth-aware clouds onto composer.readBuffer after sceneTarget resolves its depth texture. */
+/** Structural interface for optional volumetric atmosphere (valley mist / Hokkaido aurora). */
+export interface VolumetricAtmoLike {
+  readonly enabled: boolean;
+  readonly mode: 0 | 1; // 0 = valley mist (premul RGBA), 1 = Hokkaido aurora (additive sky RGB)
+  readonly outputTexture: THREE.Texture | null;
+  readonly outputRes: THREE.Vector2;
+  readonly active: boolean;
+  readonly warmupMeshes: readonly THREE.Mesh[];
+  readonly mistWarmupMeshes?: readonly THREE.Mesh[];
+  readonly auroraWarmupMeshes?: readonly THREE.Mesh[];
+  setSize(w: number, h: number): void;
+  setSceneDepth(depthTex: THREE.DepthTexture | null): void;
+  render(renderer: THREE.WebGLRenderer): void;
+}
+
+export interface StarburstFusedLike {
+  readonly active: boolean;
+  readonly cityTex: THREE.Texture;
+  readonly cityGain: number;
+  readonly cityScale: number;
+  readonly streakWeight: number;
+  readonly sunVisTex: THREE.Texture;
+  readonly sunActive: number;
+  readonly sunUv: THREE.Vector2;
+  readonly sunRot?: number;
+  readonly sunDirY?: number;
+  readonly sunColor?: THREE.Color;
+  readonly sunRadius?: number;
+  readonly sunIntensity?: number;
+  readonly aspect: number;
+}
+
+export interface StarburstPostLike {
+  readonly extractPass: Pass;
+  readonly compositePass: Pass;
+  setSceneSources?(
+    sceneTex: THREE.Texture | null,
+    overlayTex: THREE.Texture | null,
+    volAtmoTex?: THREE.Texture | null,
+    volAtmoMode?: number,
+  ): void;
+  setFusedComposite?(enabled: boolean): void;
+  getFusedOutputs?(): StarburstFusedLike;
+}
+
+export interface SunRaysFusedLike {
+  readonly rayTex: THREE.Texture;
+  readonly rayRes: THREE.Vector2;
+  readonly active: boolean;
+  readonly near: number;
+  readonly far: number;
+}
+
+export interface SunRaysPassLike extends Pass {
+  setFusedComposite?(enabled: boolean): void;
+  getFusedOutput?(): SunRaysFusedLike;
+}
+
+export interface SunRaysPostLike {
+  readonly pass: SunRaysPassLike;
+  setFusedComposite?(enabled: boolean): void;
+  getFusedOutput?(): SunRaysFusedLike;
+}
+
+function createDummyTexture(r: number, g: number, b: number, a: number): THREE.DataTexture {
+  const tex = new THREE.DataTexture(new Uint8Array([r, g, b, a]), 1, 1);
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Renders depth-aware clouds into a dedicated cleared RGBA16F overlayTarget (loadOp CLEAR ->
+ * zero DRAM read on TBDR GPUs). Hardware NormalBlending over (0, 0, 0, 0) stores exact
+ * premultiplied (cloud.rgb * cloud.a, cloud.a) for Porter-Duff composition in FusedFinalPass.
+ */
 class CloudOverlayPass extends Pass {
+  private readonly cloudMesh: THREE.Mesh;
   private readonly cloudScene: THREE.Scene;
   private readonly camera: THREE.Camera;
-  constructor(cloudMesh: THREE.Mesh, camera: THREE.Camera) {
+  private readonly getOverlayTarget: () => THREE.WebGLRenderTarget;
+  private readonly onFrameStart: () => void;
+  private readonly onRendered: () => void;
+  private readonly clearCol = new THREE.Color();
+
+  constructor(
+    cloudMesh: THREE.Mesh,
+    camera: THREE.Camera,
+    getOverlayTarget: () => THREE.WebGLRenderTarget,
+    onFrameStart: () => void,
+    onRendered: () => void,
+  ) {
     super();
     this.needsSwap = false;
+    this.cloudMesh = cloudMesh;
     this.cloudScene = new THREE.Scene();
     // Match main scene light counts so Three's program cache reuses the precompiled cloud programs.
     this.cloudScene.add(cloudMesh, new THREE.DirectionalLight(0), new THREE.HemisphereLight(0, 0));
     this.camera = camera;
+    this.getOverlayTarget = getOverlayTarget;
+    this.onFrameStart = onFrameStart;
+    this.onRendered = onRendered;
   }
-  override render(renderer: THREE.WebGLRenderer, _writeBuffer: THREE.WebGLRenderTarget, readBuffer: THREE.WebGLRenderTarget) {
+
+  override render(renderer: THREE.WebGLRenderer) {
+    this.onFrameStart();
+    if (!this.cloudMesh.visible) return;
+    const overlayTarget = this.getOverlayTarget();
+    const prevTarget = renderer.getRenderTarget();
     const prevAuto = renderer.autoClear;
-    renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
-    renderer.autoClear = false;
+    renderer.getClearColor(this.clearCol);
+    const prevAlpha = renderer.getClearAlpha();
     try {
+      renderer.autoClear = false;
+      renderer.setRenderTarget(overlayTarget);
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear(true, false, false);
       renderer.render(this.cloudScene, this.camera);
+      this.onRendered();
     } finally {
       renderer.autoClear = prevAuto;
+      renderer.setRenderTarget(prevTarget);
+      renderer.setClearColor(this.clearCol, prevAlpha);
     }
   }
 }
 
 /**
  * Renders the flying eagle + ambient flock into a private lazily-allocated MSAA HDR target AFTER
- * CloudOverlayPass, then composites with exact premultiplied alpha over unbroken clouds.
- * Because birds never write into sceneTarget.depthTexture, clouds never get cut out or ringed around them.
+ * CloudOverlayPass, then composites with exact premultiplied alpha onto overlayTarget
+ * (Porter-Duff associativity: B OVER (C OVER S) === (B OVER C) OVER S).
  */
 class BirdOverlayPass extends Pass {
   private readonly birdScene: THREE.Scene;
   private readonly camera: THREE.Camera;
   private readonly getSamples: () => number;
+  private readonly getOverlayTarget: () => THREE.WebGLRenderTarget;
+  private readonly hasOverlayContent: () => boolean;
+  private readonly onFrameStart: (() => void) | null;
+  private readonly onRendered: () => void;
+  private readonly onAfterPass: () => void;
   private readonly compositeMat: THREE.ShaderMaterial;
   private readonly compositeQuad: FullScreenQuad;
+  private readonly fallbackBirdTex: THREE.DataTexture;
   private readonly clearCol = new THREE.Color();
   private group: THREE.Object3D | null = null;
   private target: THREE.WebGLRenderTarget | null = null;
   private targetSamples = -1;
 
-  constructor(camera: THREE.Camera, getSamples: () => number) {
+  constructor(
+    camera: THREE.Camera,
+    getSamples: () => number,
+    getOverlayTarget: () => THREE.WebGLRenderTarget,
+    hasOverlayContent: () => boolean,
+    onFrameStart: (() => void) | null,
+    onRendered: () => void,
+    onAfterPass: () => void,
+  ) {
     super();
     this.needsSwap = false;
     this.birdScene = new THREE.Scene();
     this.camera = camera;
     this.getSamples = getSamples;
+    this.getOverlayTarget = getOverlayTarget;
+    this.hasOverlayContent = hasOverlayContent;
+    this.onFrameStart = onFrameStart;
+    this.onRendered = onRendered;
+    this.onAfterPass = onAfterPass;
+    this.fallbackBirdTex = createDummyTexture(0, 0, 0, 0);
     this.compositeMat = new THREE.ShaderMaterial({
       uniforms: {
-        tBird: { value: null as THREE.Texture | null },
+        tBird: { value: this.fallbackBirdTex as THREE.Texture | null },
       },
       vertexShader: /* glsl */ `
         varying vec2 vUv;
@@ -120,14 +243,15 @@ class BirdOverlayPass extends Pass {
     this.targetSamples = -1;
   }
 
-  override render(
-    renderer: THREE.WebGLRenderer,
-    _writeBuffer: THREE.WebGLRenderTarget,
-    readBuffer: THREE.WebGLRenderTarget,
-  ) {
-    if (!this.group || !this.group.visible) return;
-    const w = Math.max(1, readBuffer.width);
-    const h = Math.max(1, readBuffer.height);
+  override render(renderer: THREE.WebGLRenderer) {
+    this.onFrameStart?.();
+    if (!this.group || !this.group.visible) {
+      this.onAfterPass();
+      return;
+    }
+    const overlayTarget = this.getOverlayTarget();
+    const w = Math.max(1, overlayTarget.width);
+    const h = Math.max(1, overlayTarget.height);
     const samples = this.getSamples();
     if (!this.target || this.targetSamples !== samples) {
       this.target?.dispose();
@@ -154,45 +278,129 @@ class BirdOverlayPass extends Pass {
       renderer.render(this.birdScene, this.camera);
 
       this.compositeMat.uniforms.tBird.value = this.target.texture;
-      renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
+      renderer.setRenderTarget(overlayTarget);
+      if (!this.hasOverlayContent()) {
+        renderer.setClearColor(0x000000, 0);
+        renderer.clear(true, false, false);
+      }
       this.compositeQuad.render(renderer);
+      this.onRendered();
     } finally {
       renderer.autoClear = prevAuto;
       renderer.setRenderTarget(prevTarget);
       renderer.setClearColor(this.clearCol, prevAlpha);
     }
+    this.onAfterPass();
   }
 
   override dispose() {
     this.releaseTarget();
     this.compositeQuad.dispose();
     this.compositeMat.dispose();
+    this.fallbackBirdTex.dispose();
   }
 }
 
-/** Finish applied after tone mapping: very fine grain and a gentle vignette. */
+/** Runs optional sub-resolution volumetric atmosphere (valley mist / aurora) before starburst & bloom. */
+class VolumetricAtmoPass extends Pass {
+  private readonly volAtmo: VolumetricAtmoLike;
+  private readonly onAfterPass: (active: boolean) => void;
+
+  constructor(volAtmo: VolumetricAtmoLike, onAfterPass: (active: boolean) => void) {
+    super();
+    this.needsSwap = false;
+    this.volAtmo = volAtmo;
+    this.onAfterPass = onAfterPass;
+  }
+
+  override setSize(width: number, height: number) {
+    this.volAtmo.setSize(width, height);
+  }
+
+  override render(renderer: THREE.WebGLRenderer) {
+    if (this.volAtmo.enabled) {
+      this.volAtmo.render(renderer);
+    }
+    const active = Boolean(this.volAtmo.enabled && this.volAtmo.active && this.volAtmo.outputTexture);
+    this.onAfterPass(active);
+  }
+}
+
+/**
+ * Single fused final pass rendered directly to screen (`null`, NoBlending):
+ * 1. Scene HDR read + NaN/Inf sanitization + perceptual luma-ratio CAS sharpening
+ * 2. Shared single scene depth linearization (only when sun rays or volumetric atmosphere is active)
+ * 3. Volumetric atmosphere composite (aurora additive on sky / valley mist 4-tap bilateral upsample)
+ * 4. Premultiplied cloud + bird overlay composite (Porter-Duff OVER)
+ * 5. Half-res bloom additive composite
+ * 6. Fused Kawase city starburst + full-res analytical f/16 Sunstar
+ * 7. Fused 3×3 B-spline depth-aware bilateral sun-ray upsample
+ * 8. Exact Three.js AgX tone mapping + sRGB OETF
+ * 9. Calibrated AgX Punchy Look in sRGB + vignette + cloud veil + wind streaks + static fine grain
+ */
 const FinishShader = {
   uniforms: {
-    tDiffuse: { value: null as THREE.Texture | null },
+    // 8 sampler budget (all inactive slots bound to 1×1 dummy textures)
+    tScene: { value: null as THREE.Texture | null },
+    tOverlay: { value: null as THREE.Texture | null },
+    tVolAtmo: { value: null as THREE.Texture | null },
+    tBloom: { value: null as THREE.Texture | null },
+    tStarburst: { value: null as THREE.Texture | null },
+    tSunVis: { value: null as THREE.Texture | null },
+    tSunRays: { value: null as THREE.Texture | null },
+    uSceneDepth: { value: null as THREE.Texture | null },
+
+    uViewFromClip: { value: new THREE.Matrix4() },
+    uExposure: { value: 1.0 },
     uTime: { value: 0 },
     uRes: { value: new THREE.Vector2(1, 1) },
     uGrain: { value: 0.018 },
     /** 0..1: how much of the daylight print look to apply (none at night) */
     uGrade: { value: 0 },
-    /** unsharp mask: crisper block edges and window grids, the clean look of a voxel game */
+    /** perceptual CAS sharpening for crisp roofs, trusses, and window grids */
     uSharp: { value: 0.3 },
     /** 0..1 screen-edge wind streaks during fast bird flight (0 at tier 0 / reduced motion) */
     uWindStreaks: { value: 0 },
     /** 0..1 soft white veil when flying through volumetric clouds */
     uCloudVeil: { value: 0 },
+
+    uHasOverlay: { value: 0 },
+    uHasVolAtmo: { value: 0 },
+    uVolAtmoMode: { value: 0 },
+    uVolAtmoRes: { value: new THREE.Vector2(1, 1) },
+    uHasBloom: { value: 0 },
+
+    uHasStarburst: { value: 0 },
+    uCityGain: { value: 0 },
+    uSunActive: { value: 0 },
+    uSunUv: { value: new THREE.Vector2(-2, -2) },
+    uSunRot: { value: 0.28 },
+    uSunDirY: { value: 0 },
+    uStarburstAspect: { value: 1.6 },
+
+    uHasSunRays: { value: 0 },
+    uRayRes: { value: new THREE.Vector2(1, 1) },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
-    void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }
+    void main(){
+      vUv = uv;
+      gl_Position = vec4(position.xy, 0.0, 1.0);
+    }
   `,
   fragmentShader: /* glsl */ `
     ${HASH}
-    uniform sampler2D tDiffuse;
+    uniform sampler2D tScene;
+    uniform sampler2D tOverlay;
+    uniform sampler2D tVolAtmo;
+    uniform sampler2D tBloom;
+    uniform sampler2D tStarburst;
+    uniform sampler2D tSunVis;
+    uniform sampler2D tSunRays;
+    uniform sampler2D uSceneDepth;
+
+    uniform mat4 uViewFromClip;
+    uniform float uExposure;
     uniform float uTime;
     uniform vec2 uRes;
     uniform float uGrain;
@@ -200,32 +408,387 @@ const FinishShader = {
     uniform float uSharp;
     uniform float uWindStreaks;
     uniform float uCloudVeil;
+
+    uniform float uHasOverlay;
+    uniform float uHasVolAtmo;
+    uniform float uVolAtmoMode;
+    uniform vec2 uVolAtmoRes;
+    uniform float uHasBloom;
+
+    uniform float uHasStarburst;
+    uniform float uCityGain;
+    uniform float uSunActive;
+    uniform vec2 uSunUv;
+    uniform float uSunRot;
+    uniform float uSunDirY;
+    uniform float uStarburstAspect;
+
+    uniform float uHasSunRays;
+    uniform vec2 uRayRes;
     varying vec2 vUv;
-    void main(){
-      vec3 c = texture2D(tDiffuse, vUv).rgb;
+
+    vec3 sanitizeHDR(vec3 v) {
+      bool ok = v.r < 1e20 && v.g < 1e20 && v.b < 1e20 && v.r > -1e20 && v.g > -1e20 && v.b > -1e20 && !any(isnan(v));
+      return ok ? clamp(v, 0.0, 2000.0) : vec3(0.0);
+    }
+
+    vec4 sanitizeHDR4(vec4 v) {
+      bool ok = v.r < 1e20 && v.g < 1e20 && v.b < 1e20 && v.a < 1e20
+             && v.r > -1e20 && v.g > -1e20 && v.b > -1e20 && v.a > -1e20
+             && !any(isnan(v));
+      return ok ? vec4(clamp(v.rgb, 0.0, 2000.0), clamp(v.a, 0.0, 1.0)) : vec4(0.0);
+    }
+
+    float hdrLuma(vec3 col) {
+      return max(dot(col, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+    }
+
+    float perceptualLuma(float l, float exposure) {
+      float le = max(l * exposure, 0.0);
+      return le / (1.0 + le);
+    }
+
+    float linearDistFromRaw(vec2 uv, float raw) {
+      if (raw >= 0.99999) return 1e9;
+      vec4 vp = uViewFromClip * vec4(uv * 2.0 - 1.0, raw * 2.0 - 1.0, 1.0);
+      return length(vp.xyz) / max(abs(vp.w), 1e-6);
+    }
+
+    vec4 bilateralVolAtmoLookup(vec2 uv, float sceneDist, float rawCenter) {
+      vec2 safeRes = max(uVolAtmoRes, vec2(1.0));
+      vec2 tc = uv * safeRes - 0.5;
+      ivec2 b0 = ivec2(floor(tc));
+      vec2 f = clamp(tc - vec2(b0), 0.0, 1.0);
+      ivec2 maxCoord = max(ivec2(safeRes) - 1, ivec2(0));
+      ivec2 p00 = clamp(b0, ivec2(0), maxCoord);
+      ivec2 p10 = clamp(b0 + ivec2(1, 0), ivec2(0), maxCoord);
+      ivec2 p01 = clamp(b0 + ivec2(0, 1), ivec2(0), maxCoord);
+      ivec2 p11 = clamp(b0 + ivec2(1, 1), ivec2(0), maxCoord);
+
+      vec2 uv00 = (vec2(p00) + 0.5) / safeRes;
+      vec2 uv10 = (vec2(p10) + 0.5) / safeRes;
+      vec2 uv01 = (vec2(p01) + 0.5) / safeRes;
+      vec2 uv11 = (vec2(p11) + 0.5) / safeRes;
+
+      float r00 = textureLod(uSceneDepth, uv00, 0.0).r;
+      float r10 = textureLod(uSceneDepth, uv10, 0.0).r;
+      float r01 = textureLod(uSceneDepth, uv01, 0.0).r;
+      float r11 = textureLod(uSceneDepth, uv11, 0.0).r;
+
+      float minR = min(rawCenter, min(min(r00, r10), min(r01, r11)));
+      float maxR = max(rawCenter, max(max(r00, r10), max(r01, r11)));
+      if (minR >= 0.99999 || (maxR - minR) < 1.5e-4) {
+        return sanitizeHDR4(textureLod(tVolAtmo, uv, 0.0));
+      }
+
+      const float ATMO_FAR = 44000.0;
+      float zFull = min(sceneDist, ATMO_FAR);
+      float z00 = min(linearDistFromRaw(uv00, r00), ATMO_FAR);
+      float z10 = min(linearDistFromRaw(uv10, r10), ATMO_FAR);
+      float z01 = min(linearDistFromRaw(uv01, r01), ATMO_FAR);
+      float z11 = min(linearDistFromRaw(uv11, r11), ATMO_FAR);
+
+      float d00 = abs(zFull - z00) / max(max(zFull, z00), 60.0);
+      float d10 = abs(zFull - z10) / max(max(zFull, z10), 60.0);
+      float d01 = abs(zFull - z01) / max(max(zFull, z01), 60.0);
+      float d11 = abs(zFull - z11) / max(max(zFull, z11), 60.0);
+
+      float w00 = (1.0 - f.x) * (1.0 - f.y) * exp(-d00 * d00 * 48.0);
+      float w10 = f.x * (1.0 - f.y) * exp(-d10 * d10 * 48.0);
+      float w01 = (1.0 - f.x) * f.y * exp(-d01 * d01 * 48.0);
+      float w11 = f.x * f.y * exp(-d11 * d11 * 48.0);
+      float wSum = w00 + w10 + w01 + w11;
+
+      vec4 c00 = sanitizeHDR4(texelFetch(tVolAtmo, p00, 0));
+      vec4 c10 = sanitizeHDR4(texelFetch(tVolAtmo, p10, 0));
+      vec4 c01 = sanitizeHDR4(texelFetch(tVolAtmo, p01, 0));
+      vec4 c11 = sanitizeHDR4(texelFetch(tVolAtmo, p11, 0));
+
+      if (wSum > 1e-4) {
+        return (c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11) / wSum;
+      }
+      return sanitizeHDR4(textureLod(tVolAtmo, uv, 0.0));
+    }
+
+    vec3 skyAuroraLookup(vec2 uv) {
+      vec2 safeRes = max(uVolAtmoRes, vec2(1.0));
+      vec2 maxCoord = safeRes - vec2(1.0);
+      vec2 fc = uv * safeRes - 0.5;
+      vec2 base = floor(fc);
+      vec2 f = clamp(fc - base, 0.0, 1.0);
+      ivec2 p00 = ivec2(clamp(base, vec2(0.0), maxCoord));
+      ivec2 p10 = ivec2(clamp(base + vec2(1.0, 0.0), vec2(0.0), maxCoord));
+      ivec2 p01 = ivec2(clamp(base + vec2(0.0, 1.0), vec2(0.0), maxCoord));
+      ivec2 p11 = ivec2(clamp(base + vec2(1.0, 1.0), vec2(0.0), maxCoord));
+      vec2 uv00 = (vec2(p00) + 0.5) / safeRes;
+      vec2 uv10 = (vec2(p10) + 0.5) / safeRes;
+      vec2 uv01 = (vec2(p01) + 0.5) / safeRes;
+      vec2 uv11 = (vec2(p11) + 0.5) / safeRes;
+      float r00 = textureLod(uSceneDepth, uv00, 0.0).r;
+      float r10 = textureLod(uSceneDepth, uv10, 0.0).r;
+      float r01 = textureLod(uSceneDepth, uv01, 0.0).r;
+      float r11 = textureLod(uSceneDepth, uv11, 0.0).r;
+      float minR = min(min(r00, r10), min(r01, r11));
+      if (minR >= 0.99999) {
+        return sanitizeHDR(textureLod(tVolAtmo, uv, 0.0).rgb);
+      }
+      float s00 = step(0.99999, r00);
+      float s10 = step(0.99999, r10);
+      float s01 = step(0.99999, r01);
+      float s11 = step(0.99999, r11);
+      float w00 = (1.0 - f.x) * (1.0 - f.y) * s00;
+      float w10 = f.x * (1.0 - f.y) * s10;
+      float w01 = (1.0 - f.x) * f.y * s01;
+      float w11 = f.x * f.y * s11;
+      float wSum = w00 + w10 + w01 + w11;
+      if (wSum > 1e-4) {
+        vec3 a00 = sanitizeHDR(texelFetch(tVolAtmo, p00, 0).rgb);
+        vec3 a10 = sanitizeHDR(texelFetch(tVolAtmo, p10, 0).rgb);
+        vec3 a01 = sanitizeHDR(texelFetch(tVolAtmo, p01, 0).rgb);
+        vec3 a11 = sanitizeHDR(texelFetch(tVolAtmo, p11, 0).rgb);
+        return (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11) / wSum;
+      }
+      return sanitizeHDR(textureLod(tVolAtmo, uv, 0.0).rgb);
+    }
+
+    float bsplineWeight(float d) {
+      float ad = abs(d);
+      return ad < 0.5 ? 0.75 - ad * ad : ad < 1.5 ? 0.5 * (1.5 - ad) * (1.5 - ad) : 0.0;
+    }
+
+    // Exact Three.js AgX Tone Mapping (Filament / Blender Rec.2020 primaries)
+    const mat3 LINEAR_REC2020_TO_LINEAR_SRGB = mat3(
+      vec3( 1.6605, -0.1246, -0.0182 ),
+      vec3( -0.5876, 1.1329, -0.1006 ),
+      vec3( -0.0728, -0.0083, 1.1187 )
+    );
+
+    const mat3 LINEAR_SRGB_TO_LINEAR_REC2020 = mat3(
+      vec3( 0.6274, 0.0691, 0.0164 ),
+      vec3( 0.3293, 0.9195, 0.0880 ),
+      vec3( 0.0433, 0.0113, 0.8956 )
+    );
+
+    vec3 agxDefaultContrastApprox(vec3 x) {
+      vec3 x2 = x * x;
+      vec3 x4 = x2 * x2;
+      return + 15.5 * x4 * x2
+        - 40.14 * x4 * x
+        + 31.96 * x4
+        - 6.868 * x2 * x
+        + 0.4298 * x2
+        + 0.1191 * x
+        - 0.00232;
+    }
+
+    vec3 agxToneMap(vec3 color, float exposure) {
+      const mat3 AgXInsetMatrix = mat3(
+        vec3( 0.856627153315983, 0.137318972929847, 0.11189821299995 ),
+        vec3( 0.0951212405381588, 0.761241990602591, 0.0767994186031903 ),
+        vec3( 0.0482516061458583, 0.101439036467562, 0.811302368396859 )
+      );
+      const mat3 AgXOutsetMatrix = mat3(
+        vec3( 1.1271005818144368, -0.1413297634984383, -0.14132976349843826 ),
+        vec3( -0.11060664309660323, 1.157823702216272, -0.11060664309660294 ),
+        vec3( -0.016493938717834573, -0.016493938717834257, 1.2519364065950405 )
+      );
+      const float AgxMinEv = -12.47393;
+      const float AgxMaxEv = 4.026069;
+
+      color = max(color, vec3(0.0)) * exposure;
+      color = LINEAR_SRGB_TO_LINEAR_REC2020 * color;
+      color = AgXInsetMatrix * color;
+      color = max(color, vec3(1e-10));
+      color = log2(color);
+      color = (color - AgxMinEv) / (AgxMaxEv - AgxMinEv);
+      color = clamp(color, 0.0, 1.0);
+      color = agxDefaultContrastApprox(color);
+      color = AgXOutsetMatrix * color;
+      color = pow(max(vec3(0.0), color), vec3(2.2));
+      color = LINEAR_REC2020_TO_LINEAR_SRGB * color;
+      return clamp(color, 0.0, 1.0);
+    }
+
+    vec3 srgbTransferOETF(vec3 value) {
+      vec3 v = clamp(value, 0.0, 1.0);
+      return mix(
+        pow(v, vec3(0.41666)) * 1.055 - vec3(0.055),
+        v * 12.92,
+        vec3(lessThanEqual(v, vec3(0.0031308)))
+      );
+    }
+
+    void main() {
+      // 1. Read + sanitize scene HDR + 4 cardinal neighbors, plus perceptual luma-ratio CAS sharpening
+      vec3 c = textureLod(tScene, vUv, 0.0).rgb;
       bool ok = c.r < 1e20 && c.g < 1e20 && c.b < 1e20 && c.r > -1e20 && c.g > -1e20 && c.b > -1e20;
       if (!ok || any(isnan(c))) c = vec3(0.);
-      vec2 px = 1. / uRes;
-      vec3 n = texture2D(tDiffuse, vUv + vec2(0., px.y)).rgb;
-      vec3 s = texture2D(tDiffuse, vUv - vec2(0., px.y)).rgb;
-      vec3 e = texture2D(tDiffuse, vUv + vec2(px.x, 0.)).rgb;
-      vec3 w = texture2D(tDiffuse, vUv - vec2(px.x, 0.)).rgb;
+      c = clamp(c, 0., 2000.);
+
+      vec2 px = 1. / max(uRes, vec2(1.));
+      vec3 n = textureLod(tScene, vUv + vec2(0., px.y), 0.0).rgb;
+      vec3 s = textureLod(tScene, vUv - vec2(0., px.y), 0.0).rgb;
+      vec3 e = textureLod(tScene, vUv + vec2(px.x, 0.), 0.0).rgb;
+      vec3 w = textureLod(tScene, vUv - vec2(px.x, 0.), 0.0).rgb;
       vec3 around = n + s + e + w;
       bool aroundOk = around.r < 1e20 && around.g < 1e20 && around.b < 1e20 && around.r > -1e20 && around.g > -1e20 && around.b > -1e20;
       if (!aroundOk || any(isnan(around))) { n = s = e = w = c; around = c * 4.; }
-      // CAS-style local min/max neighborhood clamp sharpens roofs, trusses, and windows without haloing.
-      vec3 minNeighbor = min(c, min(min(n, s), min(e, w)));
-      vec3 maxNeighbor = max(c, max(max(n, s), max(e, w)));
-      vec3 sharpened = c + (c - around * .25) * (uSharp * 4.);
-      c = clamp(clamp(sharpened, minNeighbor - .02, maxNeighbor + .02), 0., 1.);
-      float l = dot(c, vec3(.299, .587, .114));
-      // daylight print look: a touch more contrast and colour, cool shade, warm highlights,
-      // so the grey city under a flat sky reads like a photograph rather than a model
-      vec3 graded = mix(vec3(l), c, 1.12);
-      graded = mix(graded, graded * graded * (3. - 2. * graded), .28);
-      graded += vec3(-.012, .002, .016) * (1. - l) * (1. - l) + vec3(.02, .008, -.016) * l * l;
-      c = mix(c, clamp(graded, 0., 1.), uGrade);
-      l = dot(c, vec3(.299, .587, .114));
+      n = clamp(n, 0., 2000.);
+      s = clamp(s, 0., 2000.);
+      e = clamp(e, 0., 2000.);
+      w = clamp(w, 0., 2000.);
+
+      // Sample premultiplied cloud+bird overlay once so CAS attenuates under clouds and step 4 reuses it
+      vec4 ov = uHasOverlay > 0.5 ? sanitizeHDR4(textureLod(tOverlay, vUv, 0.0)) : vec4(0.0);
+
+      float lC = hdrLuma(c);
+      float pC = perceptualLuma(lC, uExposure);
+      float pN = perceptualLuma(hdrLuma(n), uExposure);
+      float pS = perceptualLuma(hdrLuma(s), uExposure);
+      float pE = perceptualLuma(hdrLuma(e), uExposure);
+      float pW = perceptualLuma(hdrLuma(w), uExposure);
+      float pAvg = 0.25 * (pN + pS + pE + pW);
+      float pMin = min(pC, min(min(pN, pS), min(pE, pW)));
+      float pMax = max(pC, max(max(pN, pS), max(pE, pW)));
+      float emissiveAtten = 1.0 - smoothstep(1.2, 4.5, lC * uExposure);
+      float sharpAmt = uSharp * 4.0 * emissiveAtten * (1.0 - ov.a);
+      float pSharp = clamp(pC + (pC - pAvg) * sharpAmt, max(0.0, pMin - 0.02), min(0.999, pMax + 0.02));
+      float casGain = pC > 1e-4
+        ? clamp((pSharp / pC) * ((1.0 - pC) / max(1.0 - pSharp, 1e-4)), 0.55, 1.75)
+        : 1.0;
+      vec3 hdr = c * casGain;
+
+      // 2. Linearize scene depth ONCE when volumetric atmosphere or sun rays need it
+      float rawDepth = 1.0;
+      float centerDist = 1e9;
+      float centerRayDepth = 1.0;
+      if (uHasSunRays > 0.5 || uHasVolAtmo > 0.5) {
+        rawDepth = textureLod(uSceneDepth, vUv, 0.0).r;
+        if (rawDepth < 0.99999) {
+          centerDist = linearDistFromRaw(vUv, rawDepth);
+          centerRayDepth = clamp(centerDist / 40000.0, 0.0, 1.0);
+        }
+      }
+
+      // 3. Composite volumetric atmosphere (aurora sky-only upsample / valley mist depth-bilateral premul OVER)
+      if (uHasVolAtmo > 0.5) {
+        if (uVolAtmoMode > 0.5) {
+          if (rawDepth >= 0.99999) hdr += skyAuroraLookup(vUv);
+        } else {
+          vec4 mist = bilateralVolAtmoLookup(vUv, centerDist, rawDepth);
+          // At night / pre-dawn, bright streetlamps & campus lights softly shine through the mist core
+          // at the center of their multi-mip diffused bloom halos (0 effect during daylight).
+          float pinBleed = smoothstep(0.28, 1.45, lC) * 0.28 * mist.a * (1.0 - uGrade);
+          hdr = mist.rgb + hdr * clamp(1.0 - mist.a + pinBleed, 0.0, 1.0);
+        }
+      }
+
+      // 4. Composite premultiplied cloud + bird overlay
+      if (uHasOverlay > 0.5) {
+        hdr = ov.rgb + hdr * (1.0 - ov.a);
+      }
+
+      // 5. Add half-res bloom directly (replaces full-res blendMaterial pass)
+      if (uHasBloom > 0.5) {
+        hdr += sanitizeHDR(textureLod(tBloom, vUv, 0.0).rgb);
+      }
+
+      // 6. Add fused Starburst (Kawase city streaks + full-res analytical f/16 Sunstar)
+      if (uHasStarburst > 0.5) {
+        vec3 sbRgb = vec3(0.0);
+        if (uCityGain > 0.001) {
+          vec3 cityStar = textureLod(tStarburst, vUv, 0.0).rgb;
+          bool okCity = cityStar.r < 1e20 && cityStar.g < 1e20 && cityStar.b < 1e20 && !any(isnan(cityStar));
+          vec3 rawCity = okCity ? clamp(cityStar, 0.0, 12.0) : vec3(0.0);
+          float cityPeak = max(rawCity.r, max(rawCity.g, rawCity.b));
+          float sharpGain = cityPeak > 1e-4 ? pow(cityPeak / (cityPeak + 0.10), 0.22) : 0.0;
+          vec3 scaledCity = rawCity * sharpGain * uCityGain;
+          sbRgb = scaledCity / (1.0 + scaledCity * 0.28);
+        }
+        if (uSunActive > 0.001 && uSunDirY > -0.02) {
+          vec4 probe = textureLod(tSunVis, vec2(0.5), 0.0);
+          float vis = clamp(probe.a, 0.0, 1.0);
+          if (vis > 0.004) {
+            vec2 d = (vUv - uSunUv) * vec2(uStarburstAspect, 1.0);
+            float r = length(d);
+            if (r < 0.78) {
+              float ang = atan(d.y, d.x) - uSunRot;
+              float golden = 1.0 - smoothstep(0.06, 0.34, uSunDirY);
+
+              float c4 = abs(cos(ang * 4.0));
+              float c4Sub = abs(cos((ang + 0.39269908) * 4.0));
+              float sharpMain = mix(42.0, 290.0, smoothstep(0.0, 0.20, r));
+              float sharpSub = mix(52.0, 320.0, smoothstep(0.0, 0.15, r));
+              float mainRay = pow(c4, sharpMain);
+              float subRay = pow(c4Sub, sharpSub);
+
+              float lenMain = mix(0.45, 0.58, golden);
+              float lenSub = mix(0.22, 0.31, golden);
+              float fallMain = (1.0 - smoothstep(0.0, lenMain, r)) / (1.0 + r * 14.0 + r * r * 46.0);
+              float fallSub = (1.0 - smoothstep(0.0, lenSub, r)) / (1.0 + r * 18.0 + r * r * 64.0);
+
+              float prismWave = sin(r * 46.0 - 1.2);
+              vec3 prismTint = vec3(
+                1.0 + 0.24 * prismWave * smoothstep(0.03, 0.16, r),
+                1.0 + 0.06 * sin(r * 46.0 + 0.8) * smoothstep(0.03, 0.16, r),
+                1.0 - 0.20 * prismWave * smoothstep(0.03, 0.16, r)
+              );
+
+              float core = exp(-r * 36.0) * 0.52 + exp(-r * 12.0) * 0.12;
+              float rayEnergy = mainRay * fallMain * 2.65 + subRay * fallSub * 0.90;
+
+              vec3 baseHue = mix(
+                max(probe.rgb, vec3(0.85, 0.80, 0.72)),
+                vec3(1.0, 0.80, 0.52),
+                golden * 0.45
+              );
+              float intensity = vis * mix(1.08, 1.42, golden);
+              vec3 sunStar = baseHue * (rayEnergy * prismTint + core) * intensity;
+              sbRgb += clamp(sunStar, 0.0, 14.0);
+            }
+          }
+        }
+        hdr += clamp(sbRgb, 0.0, 16.0);
+      }
+
+      // 7. Add fused SunRays (3×3 B-spline depth-aware bilateral upsample)
+      if (uHasSunRays > 0.5) {
+        vec2 rayCoord = vUv * uRayRes;
+        ivec2 kBase = ivec2(floor(rayCoord));
+        vec2 rs = fract(rayCoord) - 0.5;
+        ivec2 rayMaxIdx = max(ivec2(uRayRes) - 1, ivec2(0));
+
+        vec3 sumRgb = vec3(0.0);
+        float sumW = 0.0;
+        for (int j = -1; j <= 1; j++) {
+          float wy = bsplineWeight(float(j) - rs.y);
+          for (int i = -1; i <= 1; i++) {
+            float wx = bsplineWeight(float(i) - rs.x);
+            ivec2 tc = clamp(kBase + ivec2(i, j), ivec2(0), rayMaxIdx);
+            vec4 tap = texelFetch(tSunRays, tc, 0);
+            float rw = wx * wy * exp(-abs(tap.a - centerRayDepth) * 80.0);
+            sumRgb += tap.rgb * rw;
+            sumW += rw;
+          }
+        }
+        vec3 rayRgb = sumW > 1e-4 ? sumRgb / sumW : texelFetch(tSunRays, clamp(kBase, ivec2(0), rayMaxIdx), 0).rgb;
+        bool rayOk = rayRgb.r < 1e20 && rayRgb.g < 1e20 && rayRgb.b < 1e20 && rayRgb.r > -1e20 && rayRgb.g > -1e20 && rayRgb.b > -1e20;
+        if (!rayOk || any(isnan(rayRgb))) rayRgb = vec3(0.0);
+        hdr += clamp(rayRgb, 0.0, 16.0);
+      }
+
+      // 8. Exact Three.js AgXToneMapping + sRGBTransferOETF
+      c = srgbTransferOETF(agxToneMap(hdr, uExposure));
+
+      // 9. Single calibrated AgX Punchy Look in sRGB + micro-vignette, veil, streaks, and static grain
+      float pwr = mix(1.18, 1.22, uGrade);
+      c = pow(max(c, vec3(0.)), vec3(pwr));
+      c = mix(c, c * c * (3. - 2. * c), .14 * uGrade);
+      float l = dot(c, vec3(.2126, .7152, .0722));
+      c = clamp(mix(vec3(l), c, mix(1.16, 1.28, uGrade)), 0., 1.);
+      l = dot(c, vec3(.2126, .7152, .0722));
+      c = clamp(c + uGrade * (vec3(-.005, .001, .008) * (1. - l) * (1. - l) + vec3(.010, .004, -.007) * l * l), 0., 1.);
+
       float v = 1. - smoothstep(.4, 1.25, length((vUv - .5) * vec2(1.1, 1.)));
       c *= mix(.78, 1., v);
       if (uCloudVeil > .002) {
@@ -263,39 +826,58 @@ const FinishShader = {
   `,
 };
 
-/**
- * Replaces NaN and infinite pixels before bloom. A single bad pixel would otherwise be smeared
- * across the whole frame by the bloom blur and flash the screen black.
- */
-const SanitizeShader = {
-  uniforms: { sceneHDR: { value: null as THREE.Texture | null } },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }
-  `,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D sceneHDR;
-    varying vec2 vUv;
-    void main(){
-      vec3 c = texture2D(sceneHDR, vUv).rgb;
-      // comparisons with NaN are always false, which survives compilers that drop isnan()
-      bool ok = c.r < 1e20 && c.g < 1e20 && c.b < 1e20 && c.r > -1e20 && c.g > -1e20 && c.b > -1e20;
-      if (!ok || any(isnan(c))) c = vec3(0.);
-      gl_FragColor = vec4(clamp(c, 0., 2000.), 1.);
-    }
-  `,
-};
+class FusedFinalPass extends Pass {
+  readonly material: THREE.ShaderMaterial;
+  readonly uniforms: Record<string, THREE.IUniform>;
+  private readonly _fsQuad: FullScreenQuad;
+  private readonly syncUniforms: (renderer: THREE.WebGLRenderer, uniforms: Record<string, THREE.IUniform>) => void;
+
+  constructor(syncUniforms: (renderer: THREE.WebGLRenderer, uniforms: Record<string, THREE.IUniform>) => void) {
+    super();
+    this.needsSwap = false;
+    this.syncUniforms = syncUniforms;
+    this.uniforms = THREE.UniformsUtils.clone(FinishShader.uniforms);
+    this.material = new THREE.ShaderMaterial({
+      uniforms: this.uniforms,
+      vertexShader: FinishShader.vertexShader,
+      fragmentShader: FinishShader.fragmentShader,
+      blending: THREE.NoBlending,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.material.customProgramCacheKey = () => 'post-fused-final';
+    this._fsQuad = new FullScreenQuad(this.material);
+  }
+
+  get mesh(): THREE.Mesh {
+    return (this._fsQuad as unknown as { _mesh: THREE.Mesh })._mesh;
+  }
+
+  override render(renderer: THREE.WebGLRenderer) {
+    this.syncUniforms(renderer, this.uniforms);
+    renderer.setRenderTarget(null);
+    this._fsQuad.render(renderer);
+  }
+
+  override dispose() {
+    this._fsQuad.dispose();
+    this.material.dispose();
+  }
+}
 
 /**
- * Bright-pass for the bloom. Each bloom texel averages the whole patch of screen pixels it covers
- * (four bilinear taps, up to 4×4 pixels), so a light one pixel across is never skipped between
- * taps and does not blink as it moves. A soft knee replaces the hard cut-off: a light just above
- * the threshold glows a little instead of popping on and off, and the glow grows with its energy.
+ * Bright-pass for the bloom. Samples sceneTarget directly (plus optional overlayTarget and
+ * volAtmo), sanitizing NaNs inline without a full-res sanitize blit. Each bloom texel
+ * averages 4 bilinear taps across the pixels it covers so 1-px lights never blink as they move.
  */
 const BrightPassShader = {
   uniforms: {
+    tScene: { value: null as THREE.Texture | null },
     tDiffuse: { value: null as THREE.Texture | null },
-    uDepth: { value: null as THREE.DepthTexture | null },
+    tOverlay: { value: null as THREE.Texture | null },
+    tVolAtmo: { value: null as THREE.Texture | null },
+    uDepth: { value: null as THREE.Texture | null },
     uViewFromClip: { value: new THREE.Matrix4() },
     luminosityThreshold: { value: 1 },
     /** one screen pixel, in uv */
@@ -308,26 +890,69 @@ const BrightPassShader = {
      * when the threshold is low enough for every lamp and window to glow by its own brightness).
      */
     uWhole: { value: 1 },
+    uHasOverlay: { value: 0 },
+    uHasVolAtmo: { value: 0 },
+    uVolAtmoMode: { value: 0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
-    void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }
+    void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
   `,
   fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
+    uniform sampler2D tScene;
+    uniform sampler2D tOverlay;
+    uniform sampler2D tVolAtmo;
     uniform sampler2D uDepth;
     uniform mat4 uViewFromClip;
     uniform float luminosityThreshold;
     uniform vec2 uTexel;
     uniform float uSpan;
     uniform float uWhole;
+    uniform float uHasOverlay;
+    uniform float uHasVolAtmo;
+    uniform float uVolAtmoMode;
     varying vec2 vUv;
     vec3 bright(vec2 uv){
-      vec3 c = textureLod(tDiffuse, uv, 0.).rgb;
-      // CloudOverlayPass runs after SanitizeShader; guard bloom input so no cloud NaN/Inf can flash the screen black.
+      vec3 c = textureLod(tScene, uv, 0.).rgb;
+      // Sanitize scene HDR inline so no NaN/Inf pixel can smear across bloom mips and black out the frame.
       bool ok = c.r < 1e20 && c.g < 1e20 && c.b < 1e20 && c.r > -1e20 && c.g > -1e20 && c.b > -1e20;
       if (!ok || any(isnan(c))) return vec3(0.);
       c = clamp(c, 0., 2000.);
+      float depth = -1.;
+      if (uHasVolAtmo > .5) {
+        vec4 va = textureLod(tVolAtmo, uv, 0.);
+        bool vaOk = va.r < 1e20 && va.g < 1e20 && va.b < 1e20 && va.a < 1e20
+                 && va.r > -1e20 && va.g > -1e20 && va.b > -1e20 && va.a > -1e20
+                 && !any(isnan(va));
+        if (vaOk) {
+          vec3 vaRgb = clamp(va.rgb, 0., 2000.);
+          if (uVolAtmoMode > .5) {
+            depth = textureLod(uDepth, uv, 0.).r;
+            if (depth >= .99999) c = clamp(c + vaRgb, 0., 2000.);
+          } else {
+            float vaA = clamp(va.a, 0., 1.);
+            // Forward Mie scattering in valley mist at night / pre-dawn: suppress flat mist self-bloom
+            // (so unlit clouds never wash milky and sunrise mist never explodes into an opaque orange veil)
+            // while diffusing EVERY real streetlamp, campus lamp, road & distant town behind the fog warmly.
+            float nightMist = (1. - uWhole) * vaA;
+            float rawL = dot(c, vec3(.2126, .7152, .0722));
+            float mistScatter = smoothstep(luminosityThreshold * .65, luminosityThreshold * 2.2 + .22, rawL) * nightMist;
+            vec3 scattered = min(c * vec3(1.16, .76, .34) * (mistScatter * 0.90), vec3(1.30));
+            vec3 mistBloom = vaRgb * mix(.32, .55, uWhole);
+            c = clamp(mistBloom + c * (1. - vaA) + scattered, 0., 2000.);
+          }
+        }
+      }
+      if (uHasOverlay > .5) {
+        vec4 ov = textureLod(tOverlay, uv, 0.);
+        bool ovOk = ov.r < 1e20 && ov.g < 1e20 && ov.b < 1e20 && ov.a < 1e20
+                 && ov.r > -1e20 && ov.g > -1e20 && ov.b > -1e20 && ov.a > -1e20
+                 && !any(isnan(ov));
+        if (ovOk) {
+          float ovA = clamp(ov.a, 0., 1.);
+          c = clamp(clamp(ov.rgb, 0., 2000.) + c * (1. - ovA), 0., 2000.);
+        }
+      }
       float l = dot(c, vec3(.2126, .7152, .0722));
       float t = luminosityThreshold, k = t * .6 + 1e-4;
       float soft = clamp(l - t + k, 0., 2. * k);
@@ -338,7 +963,7 @@ const BrightPassShader = {
       float whole = smoothstep(max(0., t - .18), t + .32, l);
       float halo = mix(part, whole, uWhole);
       if (uWhole < 1. && halo > 0.) {
-        float depth = textureLod(uDepth, uv, 0.).r;
+        if (depth < 0.) depth = textureLod(uDepth, uv, 0.).r;
         vec4 view = uViewFromClip * vec4(uv*2.-1., depth*2.-1., 1.);
         float distanceM = length(view.xyz) / max(abs(view.w), 1e-6);
         float nightGain = mix(.22, 1., smoothstep(150., 1050., distanceM));
@@ -356,8 +981,10 @@ const BrightPassShader = {
 };
 
 /**
- * HDR pipeline: the scene renders into a multisampled half-float target (4× MSAA, so building
- * edges and power lines of light stay clean), then bloom, ACES tone mapping and the finish.
+ * Fused HDR pipeline: the scene renders into a multisampled half-float target (4× MSAA),
+ * clouds/birds render into a single cleared overlayTarget, sub-res atmosphere/starburst/bloom/sun-rays
+ * run directly from those sources, and FusedFinalPass composites everything + AgX tone mapping +
+ * sRGB OETF + finish directly to the default framebuffer in a single full-resolution pass.
  */
 export function createPost(
   renderer: THREE.WebGLRenderer,
@@ -365,36 +992,152 @@ export function createPost(
   camera: THREE.Camera,
   samples = 4,
   cloudOverlay?: THREE.Mesh,
-  sunRaysPass?: Pass,
-  starburst?: { extractPass: Pass; compositePass: Pass },
+  sunRays?: SunRaysPassLike | SunRaysPostLike,
+  starburst?: StarburstPostLike,
+  volAtmo?: VolumetricAtmoLike,
 ) {
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMapping = THREE.AgXToneMapping;
   const maxSamples = Math.max(0, renderer.capabilities?.maxSamples ?? 4);
   let currentSamples = Math.max(0, Math.min(maxSamples, Math.round(samples)));
   let sceneTarget = new THREE.WebGLRenderTarget(1, 1, {
-    type: THREE.HalfFloatType, samples: currentSamples, resolveDepthBuffer: true, storeMultisampledDepthBuffer: false,
+    type: THREE.HalfFloatType,
+    samples: currentSamples,
+    resolveDepthBuffer: true,
+    storeMultisampledDepthBuffer: false,
     depthTexture: new THREE.DepthTexture(1, 1),
   });
+  const overlayTarget = new THREE.WebGLRenderTarget(1, 1, {
+    type: THREE.HalfFloatType,
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    depthBuffer: false,
+    stencilBuffer: false,
+    generateMipmaps: false,
+  });
+  const dummyZeroTex = createDummyTexture(0, 0, 0, 0);
+  const dummyDepthTex = createDummyTexture(255, 255, 255, 255);
+
+  const sunRaysPass: SunRaysPassLike | undefined =
+    sunRays && 'pass' in sunRays ? sunRays.pass : sunRays;
+  const sunRaysFused =
+    sunRays && typeof sunRays.setFusedComposite === 'function'
+      ? sunRays
+      : sunRaysPass && typeof sunRaysPass.setFusedComposite === 'function'
+        ? sunRaysPass
+        : undefined;
+
   const scenePass = new RenderPass(scene, camera);
-  // Only the scene needs per-sample visibility. All subsequent passes cover every pixel.
+
+  // Keep EffectComposer's redundant ping-pong render targets pinned at 1×1 (~50 MB VRAM saved).
   const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, {
-    type: THREE.HalfFloatType, depthBuffer: false,
+    type: THREE.HalfFloatType,
+    depthBuffer: false,
+    stencilBuffer: false,
   }));
-  const sanitize = new ShaderPass(SanitizeShader);
-  sanitize.uniforms.sceneHDR.value = sceneTarget.texture;
-  composer.addPass(sanitize);
-  if (cloudOverlay) composer.addPass(new CloudOverlayPass(cloudOverlay, camera));
-  const birdOverlayPass = new BirdOverlayPass(camera, () => currentSamples);
+  composer.setSize = (w: number, h: number) => {
+    const internal = composer as unknown as { _width: number; _height: number; _pixelRatio: number };
+    internal._width = w;
+    internal._height = h;
+    const effectiveW = Math.max(1, Math.round(w * internal._pixelRatio));
+    const effectiveH = Math.max(1, Math.round(h * internal._pixelRatio));
+    for (const pass of composer.passes) {
+      pass.setSize(effectiveW, effectiveH);
+    }
+  };
+
+  let hasOverlay = false;
+  let volAtmoActive = false;
+  let bloomActive = false;
+  let activeBloomMips = 5;
+
+  const ensureOverlayTarget = () => {
+    const w = Math.max(1, sceneTarget.width);
+    const h = Math.max(1, sceneTarget.height);
+    if (overlayTarget.width !== w || overlayTarget.height !== h) {
+      overlayTarget.setSize(w, h);
+    }
+    return overlayTarget;
+  };
+
+  const resetFrameFlags = () => {
+    hasOverlay = false;
+    volAtmoActive = false;
+    bloomActive = false;
+  };
+
+  const syncPreExtractSources = () => {
+    starburst?.setSceneSources?.(
+      sceneTarget.texture,
+      hasOverlay ? overlayTarget.texture : null,
+      volAtmoActive && volAtmo?.outputTexture ? volAtmo.outputTexture : null,
+      volAtmo?.mode ?? 0,
+    );
+  };
+
+  // Wire fused composite mode on starburst & sunRays so full-res intermediate composites are skipped.
+  starburst?.setFusedComposite?.(true);
+  starburst?.setSceneSources?.(sceneTarget.texture, null, null, 0);
+  sunRaysFused?.setFusedComposite?.(true);
+  volAtmo?.setSceneDepth(sceneTarget.depthTexture);
+
+  // 1. Cloud overlay into cleared overlayTarget (zero DRAM read on TBDR)
+  if (cloudOverlay) {
+    composer.addPass(
+      new CloudOverlayPass(
+        cloudOverlay,
+        camera,
+        ensureOverlayTarget,
+        resetFrameFlags,
+        () => { hasOverlay = true; },
+      ),
+    );
+  }
+
+  // 2. Bird overlay composited onto overlayTarget with exact premultiplied alpha
+  const birdOverlayPass = new BirdOverlayPass(
+    camera,
+    () => currentSamples,
+    ensureOverlayTarget,
+    () => hasOverlay,
+    cloudOverlay ? null : resetFrameFlags,
+    () => { hasOverlay = true; },
+    () => { if (!volAtmo) syncPreExtractSources(); },
+  );
   composer.addPass(birdOverlayPass);
-  // Extract sharp pinpoint HDR peaks & live sun occlusion BEFORE UnrealBloomPass blurs them.
+
+  // 3. Optional volumetric atmosphere (valley mist / aurora) before starburst & bloom
+  if (volAtmo) {
+    composer.addPass(
+      new VolumetricAtmoPass(volAtmo, (active) => {
+        volAtmoActive = active;
+        syncPreExtractSources();
+      }),
+    );
+  }
+
+  // 4. Extract sharp pinpoint HDR peaks & live sun occlusion BEFORE UnrealBloomPass blurs them.
   if (starburst) composer.addPass(starburst.extractPass);
+
+  // 5. Diet UnrealBloomPass: zero-draw skip at strength<=0.001, tier mip scaling (3|4|5), no full-res blend pass.
   const bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.7, 0.5, 0.85);
-  const bright = new THREE.ShaderMaterial(BrightPassShader);
-  bright.uniforms.uDepth.value = sceneTarget.depthTexture;
+  const bright = new THREE.ShaderMaterial({
+    uniforms: THREE.UniformsUtils.clone(BrightPassShader.uniforms),
+    vertexShader: BrightPassShader.vertexShader,
+    fragmentShader: BrightPassShader.fragmentShader,
+    depthTest: false,
+    depthWrite: false,
+  });
+  bright.customProgramCacheKey = () => 'bloom-bright-pass';
+  bright.uniforms.tScene.value = sceneTarget.texture;
+  bright.uniforms.tDiffuse.value = sceneTarget.texture;
+  bright.uniforms.tOverlay.value = dummyZeroTex;
+  bright.uniforms.tVolAtmo.value = dummyZeroTex;
+  bright.uniforms.uDepth.value = sceneTarget.depthTexture ?? dummyDepthTex;
   bright.uniforms.uViewFromClip.value = camera.projectionMatrixInverse;
   bloom.materialHighPassFilter.dispose();
   bloom.materialHighPassFilter = bright;
   bloom.highPassUniforms = bright.uniforms;
+
   // The glow is sized in CSS pixels, not device pixels: on a phone or a Retina screen the blur
   // would otherwise cover half or a third of the area and the lights barely glow, and it would
   // shrink again whenever the frame rate guard lowers the resolution.
@@ -404,12 +1147,15 @@ export function createPost(
   let bloomMaxWidth = 1280;
   const sizeBloom = bloom.setSize.bind(bloom);
   bloom.setSize = (w: number, h: number) => {
+    const safeW = Math.max(1, w);
+    const safeH = Math.max(1, h);
     const bw = Math.min(cssWidth, bloomMaxWidth);
     const bh = Math.min(cssHeight, Math.max(1, Math.round(bloomMaxWidth * cssHeight / Math.max(1, cssWidth))));
     sizeBloom(bw, bh);
-    bright.uniforms.uTexel.value.set(1 / w, 1 / h);
-    bright.uniforms.uSpan.value = w / Math.max(1, Math.round(bw / 2));
+    bright.uniforms.uTexel.value.set(1 / safeW, 1 / safeH);
+    bright.uniforms.uSpan.value = safeW / Math.max(1, Math.round(bw / 2));
   };
+
   // Bloom targets have no mipmaps. Explicit level-zero sampling keeps ANGLE from
   // estimating undefined gradients inside the separable blur's filter loop.
   // Also unify all 5 mip-level blur shaders into a single WebGLProgram driven by uKernelPairs
@@ -431,6 +1177,9 @@ export function createPost(
     material.uniforms.gaussianOffsets.value = offsets;
     material.uniforms.gaussianWeights.value = weights;
     material.uniforms.uKernelPairs = { value: ownPairs };
+    if (material.uniforms.colorTexture) {
+      material.uniforms.colorTexture.value = dummyZeroTex;
+    }
     material.defines = { ...material.defines, KERNEL_PAIRS: maxBloomPairs };
     material.fragmentShader = material.fragmentShader
       .replace(
@@ -448,26 +1197,217 @@ export function createPost(
     material.customProgramCacheKey = () => 'bloom-separable-blur';
     material.needsUpdate = true;
   }
+
+  // Patch compositeMaterial once for tier mip scaling (uActiveMips = 3..5) and weight renormalization.
+  bloom.compositeMaterial.uniforms.uActiveMips = { value: activeBloomMips };
+  bloom.compositeMaterial.uniforms.uMipRenorm = { value: 1.0 };
+  bloom.compositeMaterial.fragmentShader = /* glsl */ `
+    varying vec2 vUv;
+
+    uniform sampler2D blurTexture1;
+    uniform sampler2D blurTexture2;
+    uniform sampler2D blurTexture3;
+    uniform sampler2D blurTexture4;
+    uniform sampler2D blurTexture5;
+    uniform float bloomStrength;
+    uniform float bloomRadius;
+    uniform float bloomFactors[NUM_MIPS];
+    uniform vec3 bloomTintColors[NUM_MIPS];
+    uniform int uActiveMips;
+    uniform float uMipRenorm;
+
+    float lerpBloomFactor( const in float factor ) {
+      float mirrorFactor = 1.2 - factor;
+      return mix( factor, mirrorFactor, bloomRadius );
+    }
+
+    void main() {
+      vec3 acc =
+        lerpBloomFactor( bloomFactors[ 0 ] ) * bloomTintColors[ 0 ] * textureLod( blurTexture1, vUv, 0.0 ).rgb +
+        lerpBloomFactor( bloomFactors[ 1 ] ) * bloomTintColors[ 1 ] * textureLod( blurTexture2, vUv, 0.0 ).rgb +
+        lerpBloomFactor( bloomFactors[ 2 ] ) * bloomTintColors[ 2 ] * textureLod( blurTexture3, vUv, 0.0 ).rgb;
+      if ( uActiveMips > 3 ) {
+        acc += lerpBloomFactor( bloomFactors[ 3 ] ) * bloomTintColors[ 3 ] * textureLod( blurTexture4, vUv, 0.0 ).rgb;
+      }
+      if ( uActiveMips > 4 ) {
+        acc += lerpBloomFactor( bloomFactors[ 4 ] ) * bloomTintColors[ 4 ] * textureLod( blurTexture5, vUv, 0.0 ).rgb;
+      }
+      // 3.0 for backwards compatibility with previous alpha-based intensity
+      vec3 bloom = 3.0 * bloomStrength * uMipRenorm * acc;
+      float bloomAlpha = max( bloom.r, max( bloom.g, bloom.b ) );
+      gl_FragColor = vec4( bloom, bloomAlpha );
+    }
+  `;
+  bloom.compositeMaterial.customProgramCacheKey = () => 'bloom-composite';
+  bloom.compositeMaterial.needsUpdate = true;
+
+  const bloomDirX = new THREE.Vector2(1, 0);
+  const bloomDirY = new THREE.Vector2(0, 1);
+  const bloomInternals = bloom as unknown as {
+    _oldClearColor: THREE.Color;
+    _oldClearAlpha: number;
+    _fsQuad: FullScreenQuad;
+  };
+  bloom.render = (
+    r: THREE.WebGLRenderer,
+    _writeBuffer: THREE.WebGLRenderTarget,
+    _readBuffer: THREE.WebGLRenderTarget,
+    _deltaTime?: number,
+    maskActive?: boolean,
+  ) => {
+    if (bloom.strength <= 0.001) {
+      bloomActive = false;
+      return;
+    }
+    bloomActive = true;
+    r.getClearColor(bloomInternals._oldClearColor);
+    bloomInternals._oldClearAlpha = r.getClearAlpha();
+    const oldAutoClear = r.autoClear;
+    r.autoClear = false;
+    r.setClearColor(bloom.clearColor, 0);
+    if (maskActive) r.state.buffers.stencil.setTest(false);
+    try {
+      // 1. Extract bright areas directly from sceneTarget (+ overlayTarget + volAtmo)
+      bright.uniforms.tScene.value = sceneTarget.texture;
+      bright.uniforms.tDiffuse.value = sceneTarget.texture;
+      bright.uniforms.tOverlay.value = hasOverlay ? overlayTarget.texture : dummyZeroTex;
+      bright.uniforms.uHasOverlay.value = hasOverlay ? 1.0 : 0.0;
+      bright.uniforms.tVolAtmo.value = volAtmoActive && volAtmo?.outputTexture ? volAtmo.outputTexture : dummyZeroTex;
+      bright.uniforms.uHasVolAtmo.value = volAtmoActive ? 1.0 : 0.0;
+      bright.uniforms.uVolAtmoMode.value = volAtmo?.mode ?? 0;
+      bright.uniforms.uDepth.value = sceneTarget.depthTexture ?? dummyDepthTex;
+      bright.uniforms.luminosityThreshold.value = bloom.threshold;
+      bloomInternals._fsQuad.material = bloom.materialHighPassFilter;
+      r.setRenderTarget(bloom.renderTargetBright);
+      r.clear(true, false, false);
+      bloomInternals._fsQuad.render(r);
+
+      // 2. Separable blur over active mip levels only (3 | 4 | 5)
+      const mips = Math.max(3, Math.min(bloom.nMips, activeBloomMips));
+      let inputRenderTarget = bloom.renderTargetBright;
+      for (let i = 0; i < mips; i++) {
+        const blurMat = bloom.separableBlurMaterials[i];
+        bloomInternals._fsQuad.material = blurMat;
+
+        blurMat.uniforms['colorTexture'].value = inputRenderTarget.texture;
+        blurMat.uniforms['direction'].value = bloomDirX;
+        r.setRenderTarget(bloom.renderTargetsHorizontal[i]);
+        r.clear(true, false, false);
+        bloomInternals._fsQuad.render(r);
+
+        blurMat.uniforms['colorTexture'].value = bloom.renderTargetsHorizontal[i].texture;
+        blurMat.uniforms['direction'].value = bloomDirY;
+        r.setRenderTarget(bloom.renderTargetsVertical[i]);
+        r.clear(true, false, false);
+        bloomInternals._fsQuad.render(r);
+
+        inputRenderTarget = bloom.renderTargetsVertical[i];
+      }
+
+      // 3. Composite active mips into half-res renderTargetsHorizontal[0]; FusedFinalPass adds it to HDR directly.
+      const factors = bloom.compositeMaterial.uniforms['bloomFactors'].value as number[];
+      const rad = bloom.radius;
+      let sumAll = 0;
+      let sumAct = 0;
+      for (let i = 0; i < bloom.nMips; i++) {
+        const f = factors[i];
+        const w = f + (1.2 - 2 * f) * rad;
+        sumAll += w;
+        if (i < mips) sumAct += w;
+      }
+      bloom.compositeMaterial.uniforms['bloomStrength'].value = bloom.strength;
+      bloom.compositeMaterial.uniforms['bloomRadius'].value = rad;
+      bloom.compositeMaterial.uniforms['bloomTintColors'].value = bloom.bloomTintColors;
+      bloom.compositeMaterial.uniforms['uActiveMips'].value = mips;
+      // Attenuate mip renormalization at night (uWhole -> 0) so pinpoint streetlamps/beacons on
+      // Tier 0-1 (3 mips) do not double in core intensity, while keeping wide sunset/daylight bloom balanced.
+      const rawRenorm = mips >= bloom.nMips ? 1.0 : sumAll / Math.max(sumAct, 1e-4);
+      const wideShare = Math.max(0, Math.min(1, bright.uniforms.uWhole.value));
+      bloom.compositeMaterial.uniforms['uMipRenorm'].value = 1.0 + (rawRenorm - 1.0) * (0.25 + 0.75 * wideShare);
+
+      bloomInternals._fsQuad.material = bloom.compositeMaterial;
+      r.setRenderTarget(bloom.renderTargetsHorizontal[0]);
+      r.clear(true, false, false);
+      bloomInternals._fsQuad.render(r);
+    } finally {
+      if (maskActive) r.state.buffers.stencil.setTest(true);
+      r.setClearColor(bloomInternals._oldClearColor, bloomInternals._oldClearAlpha);
+      r.autoClear = oldAutoClear;
+    }
+  };
   composer.addPass(bloom);
-  // Composite crisp photographic starbursts (night city lamps & optical f/16 sunstar) in linear HDR
-  // after bloom and before ACES tone mapping so diffraction spikes stay sharp without bloom smear.
-  if (starburst) composer.addPass(starburst.compositePass);
-  // Composite volumetric sun rays in linear HDR after bloom and before ACES tone mapping so
-  // crepuscular shafts stay crisp instead of inflating into an opaque white bloom wall toward the sun.
+
+  // 6. Sub-res volumetric sun rays (fused composite skips its full-res draw)
   if (sunRaysPass) composer.addPass(sunRaysPass);
-  const outputPass = new OutputPass();
-  composer.addPass(outputPass);
-  const finish = new ShaderPass(FinishShader);
-  // The full-screen finish replaces both the color and depth of the previous canvas frame.
-  finish.material.depthFunc = THREE.AlwaysDepth;
-  composer.addPass(finish);
+
+  // 7. Single fused final pass: CAS + volAtmo + overlay + bloom + starburst + sunRays + AgX + sRGB + finish
+  const fusedFinalPass = new FusedFinalPass((r, u) => {
+    u.tScene.value = sceneTarget.texture;
+    u.uSceneDepth.value = sceneTarget.depthTexture ?? dummyDepthTex;
+    (u.uViewFromClip.value as THREE.Matrix4).copy(camera.projectionMatrixInverse);
+    u.uExposure.value = Number.isFinite(r.toneMappingExposure) ? r.toneMappingExposure : 1.0;
+
+    u.tOverlay.value = hasOverlay ? overlayTarget.texture : dummyZeroTex;
+    u.uHasOverlay.value = hasOverlay ? 1.0 : 0.0;
+
+    const vaReady = volAtmoActive && Boolean(volAtmo?.outputTexture);
+    u.tVolAtmo.value = vaReady ? volAtmo!.outputTexture! : dummyZeroTex;
+    u.uHasVolAtmo.value = vaReady ? 1.0 : 0.0;
+    u.uVolAtmoMode.value = volAtmo?.mode ?? 0;
+    if (vaReady && volAtmo) (u.uVolAtmoRes.value as THREE.Vector2).copy(volAtmo.outputRes);
+    else (u.uVolAtmoRes.value as THREE.Vector2).set(1, 1);
+
+    u.tBloom.value = bloomActive ? bloom.renderTargetsHorizontal[0].texture : dummyZeroTex;
+    u.uHasBloom.value = bloomActive ? 1.0 : 0.0;
+
+    const sbOut = starburst?.getFusedOutputs?.();
+    if (sbOut && sbOut.active) {
+      u.uHasStarburst.value = 1.0;
+      u.tStarburst.value = sbOut.cityTex;
+      u.uCityGain.value = sbOut.cityGain;
+      u.tSunVis.value = sbOut.sunVisTex;
+      u.uSunActive.value = sbOut.sunActive;
+      (u.uSunUv.value as THREE.Vector2).copy(sbOut.sunUv);
+      u.uSunRot.value = sbOut.sunRot ?? 0.28;
+      u.uSunDirY.value = sbOut.sunDirY ?? 0;
+      u.uStarburstAspect.value = sbOut.aspect;
+    } else {
+      u.uHasStarburst.value = 0.0;
+      u.tStarburst.value = dummyZeroTex;
+      u.uCityGain.value = 0.0;
+      u.tSunVis.value = dummyZeroTex;
+      u.uSunActive.value = 0.0;
+    }
+
+    const rayOut = sunRaysFused?.getFusedOutput?.();
+    if (rayOut && rayOut.active) {
+      u.uHasSunRays.value = 1.0;
+      u.tSunRays.value = rayOut.rayTex;
+      (u.uRayRes.value as THREE.Vector2).copy(rayOut.rayRes);
+    } else {
+      u.uHasSunRays.value = 0.0;
+      u.tSunRays.value = dummyZeroTex;
+      (u.uRayRes.value as THREE.Vector2).set(1, 1);
+    }
+  });
+  // Bind valid dummy textures to all 8 sampler slots upfront so warmup never sees unbound samplers.
+  fusedFinalPass.uniforms.tScene.value = sceneTarget.texture;
+  fusedFinalPass.uniforms.tOverlay.value = dummyZeroTex;
+  fusedFinalPass.uniforms.tVolAtmo.value = dummyZeroTex;
+  fusedFinalPass.uniforms.tBloom.value = dummyZeroTex;
+  fusedFinalPass.uniforms.tStarburst.value = dummyZeroTex;
+  fusedFinalPass.uniforms.tSunVis.value = dummyZeroTex;
+  fusedFinalPass.uniforms.tSunRays.value = dummyZeroTex;
+  fusedFinalPass.uniforms.uSceneDepth.value = sceneTarget.depthTexture ?? dummyDepthTex;
+  composer.addPass(fusedFinalPass);
 
   const renderScene = () => {
-    // Always resolve depth when depth-aware clouds, birds, starburst sun probe, sun rays, or nocturnal bright-pass read sceneTarget.depthTexture.
+    // Always resolve depth when depth-aware clouds, birds, volumetric atmosphere, starburst sun probe, sun rays, or nocturnal bright-pass read sceneTarget.depthTexture.
     const needsDepth =
       Boolean(cloudOverlay) ||
       Boolean(sunRaysPass) ||
       Boolean(starburst) ||
+      Boolean(volAtmo && volAtmo.enabled) ||
       birdOverlayPass.hasVisibleGroup() ||
       bright.uniforms.uWhole.value < 1;
     sceneTarget.resolveDepthBuffer = needsDepth;
@@ -476,8 +1416,10 @@ export function createPost(
     try { scenePass.render(renderer, sceneTarget, sceneTarget, 0, false); }
     finally { renderer.setRenderTarget(previous); }
   };
+
   const compose = (time: number) => {
-    finish.uniforms.uTime.value = time;
+    fusedFinalPass.uniforms.uTime.value = time;
+    resetFrameFlags();
     const autoClear = renderer.autoClear;
     renderer.autoClear = false;
     try { composer.render(); }
@@ -525,14 +1467,31 @@ export function createPost(
     getRenderTarget: () => null,
   };
 
-  renderer.domElement?.addEventListener?.('webglcontextlost', () => {
+  const handleContextLost = () => {
     sceneWarmupTarget?.dispose();
     sceneWarmupTarget = null;
     sceneWarmupSamples = -1;
     postWarmupTarget?.dispose();
     postWarmupTarget = null;
     birdOverlayPass.releaseTarget();
-  });
+    resetFrameFlags();
+  };
+  renderer.domElement?.addEventListener?.('webglcontextlost', handleContextLost);
+
+  const rebindSceneTextures = () => {
+    bright.uniforms.tScene.value = sceneTarget.texture;
+    bright.uniforms.tDiffuse.value = sceneTarget.texture;
+    bright.uniforms.uDepth.value = sceneTarget.depthTexture ?? dummyDepthTex;
+    fusedFinalPass.uniforms.tScene.value = sceneTarget.texture;
+    fusedFinalPass.uniforms.uSceneDepth.value = sceneTarget.depthTexture ?? dummyDepthTex;
+    volAtmo?.setSceneDepth(sceneTarget.depthTexture);
+    starburst?.setSceneSources?.(
+      sceneTarget.texture,
+      hasOverlay ? overlayTarget.texture : null,
+      volAtmoActive && volAtmo?.outputTexture ? volAtmo.outputTexture : null,
+      volAtmo?.mode ?? 0,
+    );
+  };
 
   const compileScreenMesh = (
     mesh: THREE.Object3D,
@@ -566,9 +1525,12 @@ export function createPost(
     get width() { return sceneTarget.width; },
     get height() { return sceneTarget.height; },
     get samples() { return currentSamples; },
+    get bloomMips() { return activeBloomMips; },
+    get bloomActive() { return bloomActive; },
     setQuality(options: {
       samples?: number;
       bloomMaxWidth?: number;
+      bloomMips?: number;
       onDepthTextureChange?: (depth: THREE.DepthTexture | null) => void;
     }) {
       if (typeof options.samples === 'number' && Number.isFinite(options.samples)) {
@@ -584,8 +1546,7 @@ export function createPost(
             depthTexture: new THREE.DepthTexture(prev.width, prev.height),
           });
           sceneTarget = next;
-          sanitize.uniforms.sceneHDR.value = next.texture;
-          bright.uniforms.uDepth.value = next.depthTexture;
+          rebindSceneTextures();
           options.onDepthTextureChange?.(next.depthTexture);
           prev.depthTexture?.dispose();
           prev.dispose();
@@ -598,67 +1559,63 @@ export function createPost(
           if (cssWidth > 1 && cssHeight > 1) bloom.setSize(sceneTarget.width, sceneTarget.height);
         }
       }
+      if (typeof options.bloomMips === 'number' && Number.isFinite(options.bloomMips)) {
+        activeBloomMips = Math.max(3, Math.min(bloom.nMips, Math.round(options.bloomMips)));
+        bloom.compositeMaterial.uniforms.uActiveMips.value = activeBloomMips;
+      }
     },
-    preparePasses(extraOffscreenMeshes: THREE.Object3D[] = []) {
+    preparePasses(
+      extraOffscreenMeshes: THREE.Object3D[] = [],
+      options?: { warmVolAtmoMist?: boolean; warmVolAtmoAurora?: boolean },
+    ) {
       const emptyScene = new THREE.Scene();
       const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-      const quadMeshOf = (pass: unknown): THREE.Mesh | null => {
-        const p = pass as { _fsQuad?: { _mesh?: THREE.Mesh }; fsQuad?: { _mesh?: THREE.Mesh } };
-        return p._fsQuad?._mesh ?? p.fsQuad?._mesh ?? null;
-      };
       const fsQuadSample = new FullScreenQuad(bright);
       const fsGeo = (fsQuadSample as unknown as { _mesh: THREE.Mesh })._mesh.geometry;
       const jobs: Promise<unknown>[] = [];
       const hdrTarget = composer.writeBuffer;
       const offscreenMeshes: THREE.Object3D[] = [];
-      const sanitizeMesh = quadMeshOf(sanitize);
-      if (sanitizeMesh) offscreenMeshes.push(sanitizeMesh);
-      offscreenMeshes.push(birdOverlayPass.compositeMesh);
+      const seen = new Set<THREE.Object3D>();
+      const pushOffscreen = (m: THREE.Object3D) => {
+        if (!seen.has(m)) {
+          seen.add(m);
+          offscreenMeshes.push(m);
+        }
+      };
+
+      pushOffscreen(birdOverlayPass.compositeMesh);
       const bloomMats: THREE.Material[] = [
         bloom.materialHighPassFilter,
         ...(bloom.separableBlurMaterials.length ? [bloom.separableBlurMaterials[0]] : []),
         bloom.compositeMaterial,
       ];
-      const bloomExtra = bloom as unknown as {
-        blendMaterial?: THREE.Material;
-        materialCopy?: THREE.Material;
-      };
-      const blendMat = bloomExtra.blendMaterial ?? bloomExtra.materialCopy;
-      if (blendMat) bloomMats.push(blendMat);
       for (const mat of bloomMats) {
-        offscreenMeshes.push(new THREE.Mesh(fsGeo, mat));
+        pushOffscreen(new THREE.Mesh(fsGeo, mat));
       }
-      // OutputPass populates SRGB_TRANSFER / ACES_FILMIC_TONE_MAPPING lazily inside its first render().
-      // Sync those defines ahead of precompile so the exact live variant links during preparePasses().
-      const outputInternals = outputPass as unknown as {
-        material: THREE.RawShaderMaterial;
-        _outputColorSpace: string | null;
-        _toneMapping: THREE.ToneMapping | null;
-      };
-      if (outputInternals.material) {
-        const defs: Record<string, string> = {};
-        if (THREE.ColorManagement.getTransfer(renderer.outputColorSpace as THREE.ColorSpace) === THREE.SRGBTransfer) {
-          defs.SRGB_TRANSFER = '';
+      for (const extra of extraOffscreenMeshes) pushOffscreen(extra);
+      if (volAtmo) {
+        const warmMist = options?.warmVolAtmoMist ?? true;
+        const warmAurora = options?.warmVolAtmoAurora ?? true;
+        if (volAtmo.mistWarmupMeshes && volAtmo.auroraWarmupMeshes) {
+          if (warmMist) for (const m of volAtmo.mistWarmupMeshes) pushOffscreen(m);
+          if (warmAurora) for (const m of volAtmo.auroraWarmupMeshes) pushOffscreen(m);
+        } else if (warmMist || warmAurora) {
+          for (const m of volAtmo.warmupMeshes) pushOffscreen(m);
         }
-        if (renderer.toneMapping === THREE.ACESFilmicToneMapping) {
-          defs.ACES_FILMIC_TONE_MAPPING = '';
-        }
-        outputInternals.material.defines = defs;
-        outputInternals.material.needsUpdate = true;
-        outputInternals._outputColorSpace = renderer.outputColorSpace;
-        outputInternals._toneMapping = renderer.toneMapping;
       }
-      const outputMesh = quadMeshOf(outputPass);
-      if (outputMesh) offscreenMeshes.push(outputMesh);
-      for (const extra of extraOffscreenMeshes) offscreenMeshes.push(extra);
       for (const m of offscreenMeshes) {
         jobs.push(compileScreenMesh(m, hdrTarget, orthoCam, emptyScene));
       }
-      const finishMesh = quadMeshOf(finish);
-      if (finishMesh) {
-        jobs.push(compileScreenMesh(finishMesh, null, orthoCam, emptyScene));
-      }
+      // Warm up FusedFinalPass directly against null (default framebuffer) for zero lazy recompile.
+      jobs.push(compileScreenMesh(fusedFinalPass.mesh, null, orthoCam, emptyScene));
       return Promise.all(jobs).finally(() => fsQuadSample.dispose());
+    },
+    prepareOffscreenMeshes(meshes: readonly THREE.Object3D[]) {
+      if (!meshes.length) return Promise.resolve();
+      const emptyScene = new THREE.Scene();
+      const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+      const hdrTarget = composer.writeBuffer;
+      return Promise.all(meshes.map((m) => compileScreenMesh(m, hdrTarget, orthoCam, emptyScene)));
     },
     async prepare(object: THREE.Object3D, priority: WarmupPriority = 'normal') {
       if (renderer.extensions.has('KHR_parallel_shader_compile')) {
@@ -688,9 +1645,9 @@ export function createPost(
     },
     /** how much of a bright pixel's light the bloom takes (see BrightPassShader) */
     bloomWhole: bright.uniforms.uWhole,
-    grade: finish.uniforms.uGrade,
-    windStreaks: finish.uniforms.uWindStreaks,
-    cloudVeil: finish.uniforms.uCloudVeil,
+    grade: fusedFinalPass.uniforms.uGrade,
+    windStreaks: fusedFinalPass.uniforms.uWindStreaks,
+    cloudVeil: fusedFinalPass.uniforms.uCloudVeil,
     setSize(w: number, h: number, dpr: number) {
       const targetW = Math.max(1, Math.floor(w * dpr));
       const targetH = Math.max(1, Math.floor(h * dpr));
@@ -702,21 +1659,47 @@ export function createPost(
       if (sceneTarget.width !== targetW || sceneTarget.height !== targetH) {
         sceneTarget.setSize(targetW, targetH);
       }
-      // EffectComposer.setPixelRatio() already calls setSize(_width, _height), so avoid resizing all
-      // composer and bloom render targets twice when only one of CSS dimensions or DPR changed.
-      if (sameCss && !sameDpr) {
-        composer.setPixelRatio(dpr);
-      } else if (!sameCss && sameDpr) {
-        composer.setSize(w, h);
-      } else {
-        composer.setPixelRatio(dpr);
-        composer.setSize(w, h);
+      if ((Boolean(cloudOverlay) || birdOverlayPass.hasVisibleGroup()) &&
+          (overlayTarget.width !== targetW || overlayTarget.height !== targetH)) {
+        overlayTarget.setSize(targetW, targetH);
+      }
+      // Update every pass's pixel size without expanding EffectComposer's unused 1×1 ping-pong targets.
+      for (const pass of composer.passes) {
+        pass.setSize(targetW, targetH);
       }
       lastDpr = dpr;
-      finish.uniforms.uRes.value.set(w * dpr, h * dpr);
+      fusedFinalPass.uniforms.uRes.value.set(targetW, targetH);
     },
     setBirdOverlay(group: THREE.Object3D | null) {
       birdOverlayPass.setGroup(group);
+    },
+    restored() {
+      resetFrameFlags();
+      birdOverlayPass.releaseTarget();
+      rebindSceneTextures();
+      fusedFinalPass.uniforms.tOverlay.value = dummyZeroTex;
+      fusedFinalPass.uniforms.tVolAtmo.value = dummyZeroTex;
+      fusedFinalPass.uniforms.tBloom.value = dummyZeroTex;
+      fusedFinalPass.uniforms.tStarburst.value = dummyZeroTex;
+      fusedFinalPass.uniforms.tSunVis.value = dummyZeroTex;
+      fusedFinalPass.uniforms.tSunRays.value = dummyZeroTex;
+    },
+    dispose() {
+      renderer.domElement?.removeEventListener?.('webglcontextlost', handleContextLost);
+      slicedWarmup.dispose();
+      sceneWarmupTarget?.dispose();
+      sceneWarmupTarget = null;
+      postWarmupTarget?.dispose();
+      postWarmupTarget = null;
+      sceneTarget.depthTexture?.dispose();
+      sceneTarget.dispose();
+      overlayTarget.dispose();
+      birdOverlayPass.dispose();
+      bloom.dispose();
+      fusedFinalPass.dispose();
+      composer.dispose();
+      dummyZeroTex.dispose();
+      dummyDepthTex.dispose();
     },
     renderScene,
     compose,

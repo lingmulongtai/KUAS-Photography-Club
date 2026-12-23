@@ -325,6 +325,7 @@ test('deduplicated shaders share cache keys across building variants, bloom blur
     // Post bloom blur materials all share one program cache key and uniform uKernelPairs.
     const fakeRenderer = {
       toneMapping: THREE.NoToneMapping,
+      toneMappingExposure: 1.0,
       outputColorSpace: THREE.SRGBColorSpace,
       capabilities: { maxSamples: 4 },
       extensions: { has: () => false },
@@ -336,16 +337,134 @@ test('deduplicated shaders share cache keys across building variants, bloom blur
       getSize: (v) => v.set(1, 1),
     };
     const post = createPost(fakeRenderer, new THREE.Scene(), new THREE.PerspectiveCamera(), 0);
+    assert.equal(fakeRenderer.toneMapping, THREE.AgXToneMapping, 'createPost switches renderer to AgXToneMapping');
     const blurKeys = new Set(post.bloom.separableBlurMaterials.map((m) => m.customProgramCacheKey()));
     const blurDefines = new Set(post.bloom.separableBlurMaterials.map((m) => m.defines.KERNEL_PAIRS));
     assert.equal(blurKeys.size, 1, 'all 5 bloom separable blur mips share one program cache key');
     assert.equal(blurDefines.size, 1, 'all 5 bloom blur materials share the same KERNEL_PAIRS define');
     assert.ok(post.bloom.separableBlurMaterials.every((m) => typeof m.uniforms.uKernelPairs?.value === 'number'));
     assert.ok(WARMUP_BUDGETS.startupSliceMs <= 50 && WARMUP_BUDGETS.liveCooldownMs <= 50);
+    post.dispose();
   } finally {
     city.dispose();
     nearbyTex.dispose();
     districtBatch.geometry.dispose();
     districtBatch.material.dispose();
   }
+});
+
+test('post.ts uses AgXToneMapping, skips bloom at strength <= 0.001, scales bloomMips 3..5, and keeps composer ping-pong targets at 1x1', () => {
+  let currentTarget = null;
+  const clearColor = new THREE.Color();
+  let clearAlpha = 1;
+  const drawEvents = [];
+  const targetBinds = [];
+  const fakeRenderer = {
+    autoClear: true,
+    toneMapping: THREE.NoToneMapping,
+    toneMappingExposure: 1.15,
+    outputColorSpace: THREE.SRGBColorSpace,
+    capabilities: { maxSamples: 4 },
+    extensions: { has: () => false },
+    domElement: new EventTarget(),
+    state: { buffers: { stencil: { setTest() {} } } },
+    getRenderTarget: () => currentTarget,
+    setRenderTarget(rt) { currentTarget = rt; targetBinds.push(rt); },
+    getClearColor: (out) => out.copy(clearColor),
+    getClearAlpha: () => clearAlpha,
+    setClearColor(c, a = 1) { clearColor.set(c); clearAlpha = a; },
+    clear() {},
+    render(obj) {
+      const mat = obj?.material ?? obj?.children?.[0]?.material;
+      const key = typeof mat?.customProgramCacheKey === 'function' ? mat.customProgramCacheKey() : 'unknown';
+      drawEvents.push({ key, target: currentTarget });
+    },
+    getContext: () => ({ isContextLost: () => false }),
+    getPixelRatio: () => 1,
+    getSize: (v) => v.set(1, 1),
+  };
+
+  let volRenderCount = 0;
+  const volTex = new THREE.DataTexture(new Uint8Array([10, 20, 30, 40]), 1, 1);
+  const volAtmo = {
+    enabled: true,
+    mode: 0,
+    outputTexture: volTex,
+    outputRes: new THREE.Vector2(320, 180),
+    active: true,
+    warmupMeshes: [],
+    setSize() {},
+    setSceneDepth() {},
+    render() { volRenderCount++; },
+  };
+
+  const post = createPost(
+    fakeRenderer,
+    new THREE.Scene(),
+    new THREE.PerspectiveCamera(),
+    0,
+    undefined,
+    undefined,
+    undefined,
+    volAtmo,
+  );
+  assert.equal(fakeRenderer.toneMapping, THREE.AgXToneMapping);
+
+  // Composer's unused ping-pong targets stay pinned at 1x1 even after resizing to Retina resolution.
+  post.setSize(1440, 900, 2);
+  assert.equal(post.width, 2880);
+  assert.equal(post.height, 1800);
+  assert.equal(post.composer.renderTarget1.width, 1);
+  assert.equal(post.composer.renderTarget1.height, 1);
+  assert.equal(post.composer.renderTarget2.width, 1);
+  assert.equal(post.composer.renderTarget2.height, 1);
+
+  // 1. Zero-cost bloom skip when bloom.strength <= 0.001 (0 FBO binds, 0 draws for bloom).
+  post.bloom.strength = 0.0005;
+  drawEvents.length = 0;
+  targetBinds.length = 0;
+  post.bloom.render(fakeRenderer, post.composer.writeBuffer, post.composer.readBuffer);
+  assert.equal(post.bloomActive, false);
+  assert.equal(drawEvents.length, 0, 'bloom.strength <= 0.001 issues 0 draws');
+  assert.equal(targetBinds.length, 0, 'bloom.strength <= 0.001 binds 0 FBOs');
+
+  // 2. bloomMips scaling across 3, 4, 5 mips (no full-res blendMaterial pass).
+  post.bloom.strength = 0.7;
+  post.bloom.radius = 0.5;
+  for (const [mips, expectedDraws] of [[3, 8], [4, 10], [5, 12]]) {
+    post.setQuality({ bloomMips: mips });
+    assert.equal(post.bloomMips, mips);
+    drawEvents.length = 0;
+    post.bloom.render(fakeRenderer, post.composer.writeBuffer, post.composer.readBuffer);
+    assert.equal(post.bloomActive, true);
+    assert.equal(drawEvents.length, expectedDraws, `bloomMips=${mips} runs 1 bright + ${mips * 2} blur + 1 composite = ${expectedDraws} draws`);
+    assert.equal(post.bloom.compositeMaterial.uniforms.uActiveMips.value, mips);
+    if (mips < 5) {
+      assert.ok(post.bloom.compositeMaterial.uniforms.uMipRenorm.value > 1.0, `bloomMips=${mips} renormalizes weights > 1`);
+    } else {
+      assert.equal(post.bloom.compositeMaterial.uniforms.uMipRenorm.value, 1.0);
+    }
+    assert.equal(drawEvents[drawEvents.length - 1].key, 'bloom-composite', 'bloom stops after compositeMaterial (no full-res blendMaterial)');
+  }
+
+  // 3. Full compose runs volAtmo before bloom and finishes with a single FusedFinalPass directly to screen (null).
+  drawEvents.length = 0;
+  volRenderCount = 0;
+  post.bloom.strength = 0;
+  post.compose(1.25);
+  assert.equal(volRenderCount, 1, 'volAtmo renders once during compose');
+  assert.equal(drawEvents.length, 1, 'with bloom skipped and no overlays, compose issues only 1 FusedFinalPass draw');
+  assert.equal(drawEvents[0].key, 'post-fused-final');
+  assert.equal(drawEvents[0].target, null, 'FusedFinalPass renders directly to screen (null)');
+
+  // Verify FinishShader stays within <= 8 sampler budget and uses NoBlending.
+  const finalPass = post.composer.passes[post.composer.passes.length - 1];
+  const samplerMatches = [...finalPass.material.fragmentShader.matchAll(/\buniform\s+sampler2D\s+\w+\s*;/g)];
+  assert.ok(samplerMatches.length <= 8, `FinishShader uses ${samplerMatches.length} samplers (budget <= 8)`);
+  assert.equal(finalPass.material.blending, THREE.NoBlending);
+  assert.equal(finalPass.material.depthTest, false);
+  assert.equal(finalPass.material.depthWrite, false);
+
+  volTex.dispose();
+  post.dispose();
 });

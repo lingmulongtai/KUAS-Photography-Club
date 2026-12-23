@@ -403,14 +403,14 @@ export const BUILDING_FS = /* glsl */ `
     float modernGlass = 0.;
     if (roof){
       if (wooden || role < 2.5){
-        // kawara: blue-grey tiles, a few newer brown or slate roofs
-        albedo = pick4(r1, vec3(.055, .06, .068), vec3(.075, .078, .085), vec3(.045, .046, .05), vec3(.09, .065, .05));
+        // kawara: crisp silver-blue ibushi tiles, a few newer brown or slate roofs
+        albedo = pick4(r1, vec3(.064, .072, .088), vec3(.092, .102, .118), vec3(.052, .060, .078), vec3(.096, .074, .058));
         // rows of tiles, faded to their average once a row is thinner than a couple of pixels
         float rows = 1. - smoothstep(.15, .4, max(fwWall.x * .6, fwWall.y * 3.));
         albedo *= .9 + .25 * mix(.5, vnoise(vWall * vec2(.6, 3.)), rows);
       } else {
         // flat concrete roofs: waterproof membrane tone + mid/far penthouse & rooftop equipment texture
-        albedo = pick4(r1, vec3(.12, .13, .145), vec3(.175, .165, .148), vec3(.095, .118, .135), vec3(.22, .208, .185));
+        albedo = pick4(r1, vec3(.15, .162, .178), vec3(.215, .205, .185), vec3(.125, .148, .168), vec3(.265, .252, .228));
         float rFoot = max(fwWall.x, fwWall.y);
         float fineR = 1. - smoothstep(.2, .55, rFoot * .15);
         float medR = 1. - smoothstep(.25, .85, rFoot * .055);
@@ -429,11 +429,13 @@ export const BUILDING_FS = /* glsl */ `
       // so mid & far skylines read as distinct buildings instead of uniform grey blocks.
       if (!wooden) {
         float archStyle = fract(seed * 23.71);
-        vec3 archTint = archStyle < .22 ? vec3(.90, .95, 1.04)   // cool steel / slate office
-                      : archStyle < .46 ? vec3(1.06, 1.00, .91)  // warm limestone / cream tile
-                      : archStyle < .66 ? vec3(1.04, .92, .83)   // sandstone / terracotta masonry
-                      : archStyle < .84 ? vec3(.84, .88, .92)    // sleek charcoal / dark granite
-                      : vec3(1.02, 1.01, .98);                   // crisp architectural white concrete
+        vec3 archTint = archStyle < .18 ? vec3(.90, .96, 1.08)   // cool blue-steel / slate office
+                      : archStyle < .36 ? vec3(1.08, 1.02, .92)  // warm limestone / cream tile
+                      : archStyle < .52 ? vec3(1.08, .92, .81)   // sandstone / terracotta masonry
+                      : archStyle < .66 ? vec3(.94, 1.01, .98)   // pale celadon / glazed ceramic tile
+                      : archStyle < .78 ? vec3(.82, .86, .92)    // sleek charcoal / dark granite
+                      : archStyle < .90 ? vec3(1.06, 1.01, .95)  // champagne anodized / travertine
+                      : vec3(1.06, 1.05, 1.03);                  // crisp architectural white concrete
         wall *= archTint;
       }
       // Vertical architectural massing: darker lobby/plinth base, brighter upper exposure, crisp roof crown/parapet.
@@ -541,7 +543,7 @@ export const BUILDING_FS = /* glsl */ `
           float cBand = smoothstep(.46, .78, fbm(cUv * 2.1)) * smoothstep(.04, .32, rNorm.y);
           skyRefl = mix(skyRefl, mix(uCloudLight * .88 + uHorizon * .24, uHorizon * .45, uCity), cBand * .38);
         } else {
-          skyRefl = mix(skyRefl, uHorizon * .42 + vec3(.03, .035, .04), smoothstep(.04, -.08, rNorm.y) * .65);
+          skyRefl = mix(skyRefl, uHorizon * .42 + vec3(.03, .035, .04), (1. - smoothstep(-.08, .04, rNorm.y)) * .65);
         }
         // Direct specular reflection added after diffuse shading so curtain-wall & mid-rise windows genuinely mirror the sky & sun.
         float skyscraperBoost = 1. + .38 * smoothstep(46., 110., H) * modernGlass;

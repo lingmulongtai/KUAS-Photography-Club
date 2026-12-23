@@ -144,6 +144,18 @@ export interface EffectBudget {
   msaaSamples: number;
   /** Maximum bloom input width in CSS-equivalent pixels. */
   bloomMaxWidth: number;
+  /** Active UnrealBloomPass mip levels (3..5; lower tiers skip wide blurs and renormalize weights). */
+  bloomMips: number;
+  /** Offscreen volumetric atmosphere (valley mist / Hokkaido aurora) render scale. */
+  volAtmoScale: number;
+  /** Pixel cap for offscreen volumetric atmosphere render target. */
+  volAtmoMaxPixels: number;
+  /** Raymarch step budget for valley mist mode. */
+  volAtmoMistSteps: number;
+  /** Raymarch step budget for Hokkaido aurora mode. */
+  volAtmoAuroraSteps: number;
+  /** Separable bilateral blur passes for volumetric atmosphere. */
+  volAtmoBlurPasses: 1 | 2;
   /** Traffic simulation update frequency cap (Hz). */
   carsHz: number;
   /** Fraction of city vehicles actively simulated per frame (0.15..1.0). */
@@ -250,6 +262,12 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     shadowSize: 1024,
     msaaSamples: 0,
     bloomMaxWidth: 512,
+    bloomMips: 3,
+    volAtmoScale: 0.30,
+    volAtmoMaxPixels: 135_000,
+    volAtmoMistSteps: 10,
+    volAtmoAuroraSteps: 14,
+    volAtmoBlurPasses: 1,
     carsHz: 15,
     carsFraction: 0.25,
     forestCacheBytes: 6_000_000,
@@ -271,6 +289,12 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     shadowSize: 2048,
     msaaSamples: 2,
     bloomMaxWidth: 768,
+    bloomMips: 3,
+    volAtmoScale: 0.35,
+    volAtmoMaxPixels: 200_000,
+    volAtmoMistSteps: 12,
+    volAtmoAuroraSteps: 16,
+    volAtmoBlurPasses: 2,
     carsHz: 20,
     carsFraction: 0.50,
     forestCacheBytes: 10_000_000,
@@ -292,6 +316,12 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     shadowSize: 3072,
     msaaSamples: 4,
     bloomMaxWidth: 1024,
+    bloomMips: 3,
+    volAtmoScale: 0.40,
+    volAtmoMaxPixels: 280_000,
+    volAtmoMistSteps: 16,
+    volAtmoAuroraSteps: 18,
+    volAtmoBlurPasses: 2,
     carsHz: 30,
     carsFraction: 0.75,
     forestCacheBytes: 16_000_000,
@@ -313,6 +343,12 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     shadowSize: 4096,
     msaaSamples: 4,
     bloomMaxWidth: 1280,
+    bloomMips: 4,
+    volAtmoScale: 0.42,
+    volAtmoMaxPixels: 360_000,
+    volAtmoMistSteps: 20,
+    volAtmoAuroraSteps: 22,
+    volAtmoBlurPasses: 2,
     carsHz: 30,
     carsFraction: 1.0,
     forestCacheBytes: 24_000_000,
@@ -334,6 +370,12 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     shadowSize: 6144,
     msaaSamples: 8,
     bloomMaxWidth: 1600,
+    bloomMips: 5,
+    volAtmoScale: 0.48,
+    volAtmoMaxPixels: 520_000,
+    volAtmoMistSteps: 24,
+    volAtmoAuroraSteps: 24,
+    volAtmoBlurPasses: 2,
     carsHz: 30,
     carsFraction: 1.0,
     forestCacheBytes: 36_000_000,

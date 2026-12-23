@@ -99,6 +99,10 @@ export function createEnv() {
     /** 0..1 time-travel intensity used to gently soften and dim sun rays while time moves. */
     uSunRayMotion: { value: 0 },
     uSunbreak: { value: 0 },
+    /** Hokkaido winter low-latitude aurora intensity, 0..1. */
+    uAurora: { value: 0 },
+    /** 1 during planar water reflection pass, 0 otherwise. */
+    uReflectPass: { value: 0 },
     uWaterSunVis: { value: 1 },
     uWaterSunOrigin: { value: new THREE.Vector2() },
     uPlanarTex: { value: EMPTY_PLANAR_TEX as THREE.Texture },
@@ -198,6 +202,8 @@ uniform float uHighlight;
 uniform vec2 uCampus;
 uniform float uCampusDetail;
 uniform float uSunbreak;
+uniform float uAurora;
+uniform float uReflectPass;
 
 #include <packing>
 ${NOISE_GLSL}
@@ -257,18 +263,51 @@ vec3 skyColor(vec3 dir){
   return c;
 }
 
+/* Fast analytical Hokkaido winter northern aurora glow for planar water reflection passes (-z = true north). */
+vec3 auroraReflectionGlow(vec3 dir, float t){
+  if (uAurora <= .001 || dir.y <= .012 || dir.z >= .25) return vec3(0.);
+  float north = -dir.z / max(length(dir.xz), 1e-4);
+  float azEnv = smoothstep(-.24, .35, north);
+  float elevEnv = smoothstep(.012, .12, dir.y) * (1. - smoothstep(.52, .86, dir.y));
+  float az = dir.x / max(-dir.z + .35, .25);
+  float wave1 = sin(az * 3.4 + t * .22 + sin(az * 1.9 - t * .14) * 1.15);
+  float wave2 = sin(az * 6.8 - t * .31 + cos(az * 4.1 + t * .19) * .85);
+  float fold = .55 + .45 * (wave1 * .62 + wave2 * .38);
+  float ribbonCenter = .15 + .075 * wave1 + .035 * wave2;
+  float dy1 = (dir.y - ribbonCenter) / .16;
+  float dy2 = (dir.y - (ribbonCenter + .13)) / .20;
+  float band = exp(-dy1 * dy1) * .68 + exp(-dy2 * dy2) * .42;
+  float rays = .68 + .32 * (.5 + .5 * sin(az * 16.5 + wave1 * 2.4 + t * .45))
+             * (.55 + .45 * sin(az * 29. - t * .62 + wave2 * 1.8));
+  float redMix = smoothstep(.13, .36, dir.y - .03 * wave1);
+  float lowEdge = smoothstep(.03, .14, dir.y) * (1. - smoothstep(.18, .34, dir.y));
+  vec3 green557 = vec3(.04, .96, .48);
+  vec3 red630 = vec3(.98, .10, .34);
+  vec3 col = mix(green557, red630, redMix) + green557 * (.16 * lowEdge);
+  // Subtle dark-water photographic reflection (0.10x) so Hakodate Bay shimmers organically without neon blowout.
+  return col * (band * fold * rays * azEnv * elevEnv * uAurora * .10);
+}
+
 /* Background behind the last surveyed ridge, also visible when looking down from altitude. */
 vec3 skyBackground(vec3 dir){
   return mix(skyColor(dir), uHorizon * .35, smoothstep(0., .08, -dir.y));
 }
 
-/* Colour of the aerosol haze seen in a direction: the horizon sky, brighter toward the sun via Mie scatter. */
+/* Colour of the aerosol haze seen in a direction: cleaner midday blue, golden-amber forward Mie at dawn/dusk. */
 vec3 hazeColor(vec3 dir){
   vec3 d = normalize(vec3(dir.x, max(dir.y, 0.) * .5 + .02, dir.z));
   // haze lit by the sky; at night it stays darker than the sky behind it so buildings keep their silhouettes
-  vec3 c = skyColor(d) * mix(.92, .55, uCity);
+  vec3 c = skyColor(d) * mix(.92, .52, uCity);
   float cosA = clamp(dot(normalize(dir), uSunDir), -1., 1.);
-  c += uSunLight * (miePhase(cosA, .62) * .045 + pow(max(cosA, 0.), 8.) * .025);
+  float dayVis = smoothstep(-.08, .05, uSunDir.y);
+  float golden = smoothstep(-.06, .04, uSunDir.y) * (1. - smoothstep(.14, .44, uSunDir.y));
+  float mieBroad = miePhase(cosA, .66);
+  float mieCore = miePhase(cosA, .84);
+  vec3 mieTint = mix(vec3(.96, .98, 1.04), vec3(1.14, .92, .68), golden);
+  float mieGain = mix(.055, .145, golden) * dayVis;
+  float forwardSheen = pow(max(cosA, 0.), 8.);
+  c += (uSunLight * mieTint * (mieBroad * mieGain + mieCore * (.016 * dayVis))
+     + uGlow * (forwardSheen * mix(.045, .12, golden) * dayVis)) * (1. - .85 * uCity);
   return c;
 }
 
@@ -279,13 +318,15 @@ vec2 hazeOpticalDepths(vec3 wp){
   float h0 = cameraPosition.y - uFogBase;
   float kA = uFogFalloff * d.y;
   float shapeA = abs(kA) > 1e-4 ? (1. - exp(-kA)) / kA : 1.;
-  float tauA = uFogDensity * exp(-uFogFalloff * h0) * dist * shapeA;
+  float clearSky = 1. - smoothstep(4.6e-5, 6.2e-5, uFogDensity);
+  float middayClear = 1. - .24 * smoothstep(.24, .58, uSunDir.y) * clearSky;
+  float tauA = uFogDensity * middayClear * exp(-uFogFalloff * h0) * dist * shapeA;
 
   float rFalloff = 1. / 8000.;
   float kR = rFalloff * d.y;
   float shapeR = abs(kR) > 1e-4 ? (1. - exp(-kR)) / kR : 1.;
-  float rayStart = smoothstep(1800., 9000., dist);
-  float tauR = 2.6e-5 * exp(-rFalloff * max(cameraPosition.y, 0.)) * dist * shapeR * rayStart * mix(1., .2, uCity);
+  float rayStart = smoothstep(1400., 7600., dist);
+  float tauR = 2.9e-5 * exp(-rFalloff * max(cameraPosition.y, 0.)) * dist * shapeR * rayStart * mix(1., .2, uCity);
   return vec2(tauA, tauR);
 }
 
@@ -324,30 +365,64 @@ vec3 applyHaze(vec3 lit, vec3 emit, vec3 wp){
   float tauR = taus.y;
   float trA = exp(-tauA);
   vec3 col = mix(hazeColor(dir), lit, trA);
-  float trR = exp(-tauR) * (1. - smoothstep(20000., 60000., dist) * .18);
-  vec3 rayleighCol = mix(uMid, uHorizon, .38) * mix(.95, .44, uCity);
+  float farFade = 1. - smoothstep(20000., 60000., dist) * .18;
+  vec3 trR_rgb = exp(-tauR * vec3(.80, .97, 1.22)) * farFade;
   float cosA = clamp(dot(dir, uSunDir), -1., 1.);
-  rayleighCol += uSunLight * (.04 * (1. + cosA * cosA) * .5);
-  col = mix(rayleighCol, col, trR);
+  float golden = smoothstep(-.06, .04, uSunDir.y) * (1. - smoothstep(.14, .44, uSunDir.y));
+  vec2 sh = normalize(uSunDir.xz + 1e-5);
+  vec2 dh = normalize(dir.xz + 1e-5);
+  float toward = clamp(dot(dh, sh) * .5 + .5, 0., 1.);
+  vec3 rayCool = mix(mix(uZenith, uMid, .58), uHorizon, .14);
+  vec3 rayWarm = mix(uMid, uHorizon, .52) + uGlow * (.18 * golden * toward * toward);
+  vec3 rayleighCol = mix(rayCool, rayWarm, clamp(toward * (.24 + .52 * golden), 0., 1.)) * mix(.95, .44, uCity);
+  rayleighCol += uSunLight * (.042 * (1. + cosA * cosA) * .5) * (1. - .82 * uCity);
+  col = mix(rayleighCol, col, trR_rgb);
+  float trR = exp(-tauR) * farFade;
   return col + emit * mix(trA * trR, 1., .38);
 }
 
-/* Sky light reaching a surface facing n. */
+/* Directional azimuthal sky dome irradiance reaching a surface facing n. */
 vec3 skyLight(vec3 n){
-  vec3 up = mix(uZenith, uMid, .45) * .6 + uHorizon * .12;
-  vec3 side = uHorizon * .35 + uMid * .15;
+  float dayAmt = smoothstep(-.08, .12, uSunDir.y);
+  float sunAz = clamp(dot(n.xz, uSunDir.xz) * .5 + .5, 0., 1.) * dayAmt;
+  vec3 up = mix(uZenith, uMid, .32) * .68 + uHorizon * .10;
+  vec3 coolSide = uMid * .34 + uZenith * .14 + uHorizon * .18;
+  vec3 warmSide = uHorizon * .38 + uMid * .18 + uGlow * (.06 * dayAmt);
+  vec3 side = mix(coolSide, warmSide, sunAz);
   vec3 c = mix(side, up, clamp(n.y, 0., 1.));
   // Lift reflected night light without increasing window/lamp emission or the exposure.
   return c * (.6 + .4 * n.y) * (1. + .18 * uCity) + vec3(.012, .007, .004) * uCity * (1. - n.y);
 }
 
-/* Diffuse lighting from sun (with shadows), moon, sky dome and ground bounce.
+/* Grazing sky-dome Fresnel sheen for roofs, masonry, roads and concrete; suppresses gloss on rough green foliage. */
+vec3 skyFresnelIBL(vec3 albedo, vec3 n, vec3 wp, float sh){
+  float nightAtten = 1. - .82 * uCity;
+  if (nightAtten <= .001) return vec3(0.);
+  vec3 dCam = cameraPosition - wp;
+  vec3 viewDir = dCam * inversesqrt(max(dot(dCam, dCam), 1e-6));
+  float ndv = clamp(dot(n, viewDir), 0., 1.);
+  float omv = 1. - ndv;
+  float omv2 = omv * omv;
+  float fres = omv2 * omv2 * omv;
+  float foliageRough = smoothstep(.012, .055, albedo.g - max(albedo.r, albedo.b * .95));
+  float dielec = (1. - .88 * foliageRough) * smoothstep(-.18, .22, n.y);
+  vec3 refl = reflect(-viewDir, n);
+  float rh = clamp(refl.y, 0., 1.);
+  vec3 skySample = mix(uHorizon, mix(uMid, uZenith, smoothstep(.20, .75, rh)), smoothstep(0., .38, rh));
+  float skyVis = .55 + .45 * sh;
+  return skySample * ((.022 + .145 * fres) * dielec * skyVis * nightAtten);
+}
+
+/* Diffuse lighting from sun (with shadows), moon, sky dome and ground/opposing-facade bounce.
  * Sunbreaks inside partial cloud cover receive warmer, richer direct sunlight, sunlit-pool bounce,
  * and a subtle solar sheen so lit patches glow naturally beside cool cloud shade. */
 vec3 shade(vec3 albedo, vec3 n, vec3 wp, float sh){
   float sun = max(dot(n, uSunDir), 0.) * sh;
   float moon = max(dot(n, uMoonDir), 0.);
-  vec3 bounce = (uSunLight * max(uSunDir.y, 0.) * .06 + uHorizon * .04) * (.5 - .5 * n.y);
+  float sunUp = max(uSunDir.y, 0.);
+  float downHem = .5 - .5 * n.y;
+  float backBounce = max(-dot(n, uSunDir), 0.) * (1. - abs(n.y));
+  vec3 bounce = uSunLight * sunUp * vec3(1.08, .90, .68) * (.115 * downHem + .065 * backBounce) * mix(.55, 1., sh) + uHorizon * (.045 * downHem);
   vec3 sunIrrad = uSunLight * sun;
   vec3 poolBounce = vec3(0.);
   vec3 sunSheen = vec3(0.);
@@ -359,18 +434,21 @@ vec3 shade(vec3 albedo, vec3 n, vec3 wp, float sh){
     float sheen = pow(max(dot(n, halfV), 0.), 12.) * max(dot(n, uSunDir), 0.);
     sunSheen = uSunLight * vec3(1.08, 1.01, .90) * sheen * (.065 * sunPatch) * mix(.4, 1., clamp(dot(albedo, vec3(.333)) * 2.2, 0., 1.));
   }
-  return albedo * (sunIrrad + uMoonLight * moon + skyLight(n) + bounce + poolBounce) + sunSheen;
+  return albedo * (sunIrrad + uMoonLight * moon + skyLight(n) + bounce + poolBounce) + sunSheen + skyFresnelIBL(albedo, n, wp, sh);
 }
 
-/* A light dusting on upward-facing surfaces, strongest in the higher hills. */
+/* De-mud aerial orthophoto albedo: remove shadow haze veil, gently restore chroma, and lift highlight shoulder. */
 vec3 surveyedGroundAlbedo(vec3 photo){
   float luma=dot(photo,vec3(.2126,.7152,.0722));
-  float neutral=1.-smoothstep(.04,.19,max(photo.r,max(photo.g,photo.b))-min(photo.r,min(photo.g,photo.b)));
-  float shoulder=1.-.30*neutral*smoothstep(.14,.68,luma);
-  if (uAutumn <= .001 && uSummer <= .001) return photo * (.68 * shoulder);
-  float green=smoothstep(.006,.035,photo.g-min(photo.r,photo.b));
+  vec3 clean=max(photo-vec3(.006,.007,.009)*smoothstep(.02,.18,luma),vec3(0.));
+  float neutral=1.-smoothstep(.04,.19,max(clean.r,max(clean.g,clean.b))-min(clean.r,min(clean.g,clean.b)));
+  float cleanLuma=dot(clean,vec3(.2126,.7152,.0722));
+  clean=max(mix(vec3(cleanLuma),clean,mix(1.18,1.03,neutral)),vec3(0.));
+  float shoulder=1.-.24*neutral*smoothstep(.22,.74,luma);
+  if (uAutumn <= .001 && uSummer <= .001) return clean * (.76 * shoulder);
+  float green=smoothstep(.006,.035,clean.g-min(clean.r,clean.b));
   vec3 tint=mix(vec3(1.),vec3(1.65,.72,.38),green*uAutumn*.6)*mix(vec3(1.),vec3(.82,1.18,.78),green*uSummer*.72);
-  return photo*.68*shoulder*tint;
+  return clean*.76*shoulder*tint;
 }
 float snowCoverFrom(vec3 n, vec3 wp, float curvature, float mottle){
   float effSnow = uSnow * uSnowLatScale;
