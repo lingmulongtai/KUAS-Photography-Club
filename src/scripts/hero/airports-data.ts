@@ -381,6 +381,48 @@ export function resolveAirportMeta(airportCode: string): AirportMeta | null {
   return null;
 }
 
+/** Alias for `resolveAirportMeta` accepting AirportId, IATA (e.g. 'HND', 'HIJ'), or ICAO ('RJTT', 'RJOA'). */
+export function getAirportByCode(code: string): AirportMeta | null {
+  return resolveAirportMeta(code);
+}
+
+const AIRPORT_LOCAL_ENTRIES = AIRPORTS_CATALOG.map((meta) => {
+  const p = toLocal(meta.lat, meta.lon);
+  const { sx, sy } = metricScaleAtLat(meta.lat);
+  return { meta, x: p.x, z: p.z, sx, sy };
+});
+
+/**
+ * Resolve AIP surveyed aerodrome field elevation (m ASL) for coordinates within `maxRadiusM`
+ * true metres of any cataloged Japanese airport (e.g. Hiroshima HIJ = 331 m, Haneda HND = 6 m).
+ * Returns `null` when outside `maxRadiusM` of every airport.
+ */
+export function resolveAirportLedgerElevation(
+  wx: number,
+  wz: number,
+  maxRadiusM = 3000,
+): number | null {
+  if (!Number.isFinite(wx) || !Number.isFinite(wz) || !Number.isFinite(maxRadiusM) || maxRadiusM <= 0) {
+    return null;
+  }
+  const maxR2 = maxRadiusM * maxRadiusM;
+  let bestDistSq = maxR2;
+  let bestElev: number | null = null;
+  for (let i = 0; i < AIRPORT_LOCAL_ENTRIES.length; i++) {
+    const entry = AIRPORT_LOCAL_ENTRIES[i];
+    const dxM = (wx - entry.x) * entry.sx;
+    if (Math.abs(dxM) > maxRadiusM) continue;
+    const dzM = (wz - entry.z) * entry.sy;
+    if (Math.abs(dzM) > maxRadiusM) continue;
+    const distSq = dxM * dxM + dzM * dzM;
+    if (distSq <= bestDistSq) {
+      bestDistSq = distSq;
+      bestElev = entry.meta.elevationM;
+    }
+  }
+  return bestElev;
+}
+
 export interface AirportApproachRunwayOption {
   /** Runway approach ID accepted by `createRunwayApproachState` / `getRunwayFrame` (e.g. 'hnd-34L', 'hnd-16R'). */
   runwayId: string;

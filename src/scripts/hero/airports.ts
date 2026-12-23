@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import type { BuildingColliderWorld, ColliderPrimitive } from './building-collider';
 import { CLOUD_SHADOW_GLSL, ENV_GLSL, type Env } from './env';
 import { toLocal } from './geo';
+import type { GroundElevationSample } from './navigation-plan';
 import {
   AIRPORT_RUNWAYS,
   AIRPORTS_CATALOG,
@@ -10,6 +12,7 @@ import {
   getAirportTerminalSpec,
   isKansaiAirport,
   metricScaleAtLat,
+  resolveAirportMeta,
   type AirportId,
   type AirportMeta,
   type AirportTerminalSpec,
@@ -27,10 +30,12 @@ export {
   ATC_TOWERS,
   HELIPADS,
   getAirportApproachRunways,
+  getAirportByCode,
   getAirportOffshoreBridges,
   getAirportTerminalSpec,
   inAirportBuildingMask,
   inAirportClearing,
+  resolveAirportLedgerElevation,
   resolveAirportMeta,
   type AirportApproachRunwayOption,
   type AirportId,
@@ -44,6 +49,9 @@ export {
 
 export type SceneEnv = Env;
 
+/** Collider source ID registered in `BuildingColliderWorld` when pilot Haneda (`HND`) is mounted. */
+export const HANEDA_COLLIDER_SOURCE_ID = 'nationwide-airport-HND';
+
 export interface RenderOriginLike {
   ox: number;
   oz: number;
@@ -53,6 +61,13 @@ export interface RenderOriginLike {
   inKansai?: boolean;
 }
 
+export interface NationwideAirportsOptions {
+  /** Optional 3D building collider world for pilot Haneda (`HND`) tower & terminal rooftop colliders. */
+  collider?: BuildingColliderWorld | null;
+  /** Optional ground elevation sampler reporting loaded vs unloaded DEM state for AIP ledger fallback. */
+  sampleGround?: (wx: number, wz: number) => GroundElevationSample;
+}
+
 export interface NationwideAirportsController {
   readonly runwayGroup: THREE.Group;
   readonly towerGroup: THREE.Group;
@@ -60,6 +75,7 @@ export interface NationwideAirportsController {
   readonly trafficGroup: THREE.Group;
   /** Precompile shared airport, tower, lighting, and ambient-traffic ShaderMaterials ahead of first draw. */
   prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera, targetScene?: THREE.Scene): void;
+  setCollider?(collider: BuildingColliderWorld | null): void;
   update(
     camWx: number,
     camWz: number,
@@ -67,11 +83,13 @@ export interface NationwideAirportsController {
     groundAt: (x: number, z: number) => number,
     tSec: number,
     playerPos?: { x: number; y: number; z: number } | null,
+    sampleGround?: (wx: number, wz: number) => GroundElevationSample,
   ): void;
   ensureAirport(
     airportId: AirportId,
     origin: RenderOriginLike,
     groundAt: (x: number, z: number) => number,
+    sampleGround?: (wx: number, wz: number) => GroundElevationSample,
   ): void;
   getMountedIds(): AirportId[];
   dispose(): void;
@@ -1921,6 +1939,174 @@ function resolveTaxiwaySide(
 }
 
 /**
+ * Build accurate Kyoto-local world-space collision primitives (AABB/OBB boxes) matching the
+ * rendered ATC control tower rooftops, curved/linear terminal concourse roofs, skylight crown,
+ * and flanking maintenance hangars for a nationwide airport (pilot: Haneda `HND`).
+ */
+export function buildAirportColliderPrimitives(
+  airport: AirportMeta | AirportId | string,
+  baseY?: number | ((wx: number, wz: number) => number),
+): ColliderPrimitive[] {
+  const meta = typeof airport === 'string' ? resolveAirportMeta(airport) : airport;
+  if (!meta) return [];
+
+  const minGround = meta.offshore ? 0.5 : 0;
+  const resolveY = (wx: number, wz: number): number => {
+    if (typeof baseY === 'function') {
+      const sampled = baseY(wx, wz);
+      return Number.isFinite(sampled) ? Math.max(minGround, sampled) : Math.max(minGround, meta.elevationM);
+    }
+    if (typeof baseY === 'number' && Number.isFinite(baseY)) {
+      return Math.max(minGround, baseY);
+    }
+    return Math.max(minGround, meta.elevationM);
+  };
+
+  const primitives: ColliderPrimitive[] = [];
+
+  // 1. Surveyed ATC Control Tower (matches `pushControlTower` geometry in true metres)
+  const tower = ATC_TOWERS.find((t) => t.id === meta.id) ?? null;
+  const centerPos = toLocal(meta.lat, meta.lon);
+  const towerPos = tower ? toLocal(tower.lat, tower.lon) : centerPos;
+  if (tower) {
+    const { sx, sy } = metricScaleAtLat(tower.lat);
+    const gy = resolveY(towerPos.x, towerPos.z);
+    const shaftH = tower.height - 11.5;
+    const podiumH = Math.min(14, tower.height * 0.24);
+    const pushTowerBox = (lenM: number, widM: number, y0: number, y1: number, elevated = false) => {
+      const hx = (lenM * 0.5) / sx;
+      const hz = (widM * 0.5) / sy;
+      primitives.push({
+        kind: 'aabb',
+        minX: towerPos.x - hx,
+        maxX: towerPos.x + hx,
+        minZ: towerPos.z - hz,
+        maxZ: towerPos.z + hz,
+        minY: gy + y0,
+        maxY: gy + y1,
+        ...(elevated ? { elevated: true } : {}),
+      });
+    };
+
+    // Operations base podium (34 × 28 m)
+    pushTowerBox(34, 28, -1.5, podiumH);
+    // Fluted vertical concrete shaft + core ribs (13.6 × 13.6 m)
+    pushTowerBox(13.6, 13.6, 0, shaftH);
+    // Cantilevered equipment gallery + flared panoramic ATC cab (20.5 × 20.5 m)
+    pushTowerBox(20.5, 20.5, shaftH - 3.2, shaftH + 7.8, true);
+    // Overhanging sun-visor roof terrace (24.0 × 24.0 m — wide eagle perch deck)
+    pushTowerBox(24.0, 24.0, shaftH + 7.8, shaftH + 9.6, true);
+    // Upper white ASR radome rooftop housing (8.2 × 8.2 m)
+    pushTowerBox(8.2, 8.2, shaftH + 9.6, shaftH + 14.4);
+  }
+
+  // 2. Procedural Terminal Concourse, Skylight Crown & Flanking Hangars (matches `pushProceduralTerminalComplex`)
+  const terminalSpec = getAirportTerminalSpec(meta.id);
+  const defaultRwy = AIRPORT_RUNWAYS.find((r) => r.id === meta.defaultApproachRunwayId) ?? null;
+  if (terminalSpec && defaultRwy) {
+    const a = toLocal(defaultRwy.start[0], defaultRwy.start[1]);
+    const b = toLocal(defaultRwy.end[0], defaultRwy.end[1]);
+    const midX = (a.x + b.x) * 0.5;
+    const midZ = (a.z + b.z) * 0.5;
+    const midLat = (defaultRwy.start[0] + defaultRwy.end[0]) * 0.5;
+    const { sx: rSx, sy: rSy } = metricScaleAtLat(midLat);
+    const dxM = (b.x - a.x) * rSx;
+    const dzM = (b.z - a.z) * rSy;
+    const lenM = Math.hypot(dxM, dzM) || 1;
+    const uxM = dxM / lenM;
+    const uzM = dzM / lenM;
+    const rxM = -uzM;
+    const rzM = uxM;
+    const taxiSide = resolveTaxiwaySide(
+      defaultRwy,
+      midX,
+      midZ,
+      rSx,
+      rSy,
+      rxM,
+      rzM,
+      towerPos.x,
+      towerPos.z,
+    );
+
+    const ax = uxM / rSx;
+    const az = uzM / rSy;
+    const bx = rxM / rSx;
+    const bz = rzM / rSy;
+    const aScale = Math.hypot(ax, az);
+    const bScale = Math.hypot(bx, bz);
+    const angle = Math.atan2(az, ax);
+
+    const pushTerminalObb = (
+      along: number,
+      across: number,
+      yBottom: number,
+      boxLenM: number,
+      boxWidM: number,
+      h: number,
+      elevated = false,
+    ) => {
+      const wx = midX + ax * along + bx * across;
+      const wz = midZ + az * along + bz * across;
+      const anchorY = resolveY(wx, wz) + defaultRwy.deckOffset;
+      primitives.push({
+        kind: 'obb',
+        x: wx,
+        z: wz,
+        hx: boxLenM * 0.5 * aScale,
+        hz: boxWidM * 0.5 * bScale,
+        angle,
+        yBase: anchorY + yBottom,
+        yTop: anchorY + yBottom + h,
+        ...(elevated ? { elevated: true } : {}),
+      });
+    };
+
+    const apronAcross = taxiSide * 290;
+    const L = terminalSpec.concourseLengthM;
+    const D = terminalSpec.concourseDepthM;
+    const H = terminalSpec.concourseHeightM;
+    const termAcross = apronAcross + taxiSide * (D * 0.5 + 56);
+
+    if (terminalSpec.style === 'curved') {
+      const segCount = 7;
+      const segLen = L / segCount;
+      for (let i = 0; i < segCount; i++) {
+        const u = (i / (segCount - 1)) * 2 - 1;
+        const along = u * (L * 0.5 - segLen * 0.5);
+        const curveBack = u * u * 26;
+        const centerFactor = 1 - Math.abs(u) * 0.65;
+        const segH = H * (0.76 + 0.28 * centerFactor);
+        const segD = D * (0.78 + 0.26 * centerFactor);
+        const segAcross = termAcross + taxiSide * curveBack;
+
+        // Main podium + glazed departure concourse
+        pushTerminalObb(along, segAcross, -1.2, segLen + 2.5, segD, segH + 1.2);
+        // Cantilevered sculpted wing-roof slab
+        pushTerminalObb(along, segAcross - taxiSide * 3.5, segH, segLen + 4.0, segD + 11, 2.2, true);
+      }
+      // Central grand skylight spine & observation terrace crown
+      pushTerminalObb(0, termAcross, H + 2.4, L * 0.30, D * 0.42, 4.2);
+    } else {
+      pushTerminalObb(0, termAcross, -1.2, L, D, H + 1.2);
+      pushTerminalObb(0, termAcross - taxiSide * 3.0, H, L + 12, D + 10, 2.0, true);
+      pushTerminalObb(0, termAcross, H + 2.0, L * 0.32, D * 0.65, 3.8);
+    }
+
+    // Flanking corrugated-steel maintenance hangars
+    const hangarAcross = apronAcross + taxiSide * (D * 0.5 + 52);
+    const hangarSides = terminalSpec.hangarCount >= 2 ? [-1, 1] : [1];
+    for (const hSide of hangarSides) {
+      const hAlong = hSide * (L * 0.5 + 96);
+      pushTerminalObb(hAlong, hangarAcross, -1.2, 86, 62, 23.2);
+      pushTerminalObb(hAlong, hangarAcross, 21.5, 80, 62 * 0.62, 3.6);
+    }
+  }
+
+  return primitives;
+}
+
+/**
  * Lazy per-airport floating-origin streaming controller for the 8 major Japanese airports outside Kansai
  * (Haneda, Narita, New Chitose, Sendai, Centrair, Hiroshima, Fukuoka, Naha).
  *
@@ -1928,11 +2114,16 @@ function resolveTaxiwaySide(
  *   mounted airports and towers with explicit `customProgramCacheKey` and post-upload geometry buffer release.
  * - Merges procedural glazed terminals, jetbridges, hangars, and iconic offshore bridges (Centrair Ohashi &
  *   Haneda D-runway trestle) into each airport's batched meshes (0 extra draw calls).
- * - Multi-endpoint DEM redrape sampling (center + runway thresholds/midpoints) with 1 rebuild/frame rate cap.
+ * - Multi-endpoint DEM redrape sampling (center + runway thresholds/midpoints) with 1 rebuild/frame rate cap,
+ *   plus AIP ledger elevation anchoring when DEM is not loaded yet.
+ * - Pilot Haneda (`HND`) control tower & terminal rooftop colliders registered/unregistered cleanly.
  * - Lightweight self-contained local ambient airliner traffic (3 sleek jets + wingtip/strobe lights, 2 draw calls).
  * - `runwayGroup` mounts inside `nationwideMetricGroup`; `towerGroup` & `trafficGroup` mount inside `trueMetricGroup`.
  */
-export function createNationwideAirports(env: SceneEnv): NationwideAirportsController {
+export function createNationwideAirports(
+  env: SceneEnv,
+  options: NationwideAirportsOptions = {},
+): NationwideAirportsController {
   const runwayGroup = new THREE.Group();
   runwayGroup.name = 'nationwide-airports-runways';
 
@@ -1942,6 +2133,9 @@ export function createNationwideAirports(env: SceneEnv): NationwideAirportsContr
   const trafficGroup = new THREE.Group();
   trafficGroup.name = 'nationwide-airports-traffic';
   trafficGroup.visible = false;
+
+  let collider: BuildingColliderWorld | null = options.collider ?? null;
+  const defaultSampleGround = options.sampleGround;
 
   const sharedMats: SharedAirportMaterials = {
     solid: createAirportSolidMaterial(env),
@@ -2094,14 +2288,71 @@ export function createNationwideAirports(env: SceneEnv): NationwideAirportsContr
   const mounted = new Map<AirportId, MountedNationwideAirport>();
   const preparedRenderers = new WeakSet<object>();
 
+  /**
+   * Resolve ground elevation at an airport coordinate:
+   * - When `sampleGround` is supplied and reports `loaded === false`, anchor cleanly to the airport's
+   *   surveyed AIP `elevationM` (e.g. Hiroshima 331 m) instead of collapsing to 0 m before DEM arrives.
+   * - When `sampleGround` is omitted and `groundAt` returns a non-finite sentinel (`NaN`), fall back
+   *   cleanly to `desc.meta.elevationM`; finite `groundAt` values preserve exact backward compatibility.
+   */
+  const resolveAirportGroundY = (
+    desc: NationwideAirportDescriptor,
+    wx: number,
+    wz: number,
+    minGround: number,
+    groundAt: GroundFn,
+    sampleGround?: (wx: number, wz: number) => GroundElevationSample,
+  ): number => {
+    const sampler = sampleGround ?? defaultSampleGround;
+    if (sampler) {
+      const sample = sampler(wx, wz);
+      if (sample.loaded && Number.isFinite(sample.y)) {
+        return Math.max(minGround, sample.y);
+      }
+      return Math.max(minGround, desc.meta.elevationM);
+    }
+    const raw = groundAt(wx, wz);
+    if (Number.isFinite(raw)) {
+      return Math.max(minGround, raw);
+    }
+    return Math.max(minGround, desc.meta.elevationM);
+  };
+
+  const registerPilotCollider = (
+    desc: NationwideAirportDescriptor,
+    groundAt: GroundFn,
+    sampleGround?: (wx: number, wz: number) => GroundElevationSample,
+  ) => {
+    if (!collider || desc.id !== 'haneda') return;
+    const minGround = desc.meta.offshore ? 0.5 : 0;
+    const primitives = buildAirportColliderPrimitives(desc.meta, (wx, wz) =>
+      resolveAirportGroundY(desc, wx, wz, minGround, groundAt, sampleGround),
+    );
+    collider.registerPrimitiveSource(HANEDA_COLLIDER_SOURCE_ID, primitives);
+  };
+
+  const unregisterPilotCollider = (id: AirportId) => {
+    if (id === 'haneda') {
+      collider?.unregisterSource(HANEDA_COLLIDER_SOURCE_ID);
+    }
+  };
+
   const syncOrigin = (
     entry: MountedNationwideAirport,
     origin: RenderOriginLike,
     groundAt: GroundFn,
+    sampleGround?: (wx: number, wz: number) => GroundElevationSample,
   ) => {
     const { desc } = entry;
     entry.runwayNode.position.set(desc.cx - origin.ox, 0, desc.cz - origin.oz);
-    const towerGroundY = Math.max(desc.meta.offshore ? 0.5 : 0, groundAt(desc.tx, desc.tz));
+    const towerGroundY = resolveAirportGroundY(
+      desc,
+      desc.tx,
+      desc.tz,
+      desc.meta.offshore ? 0.5 : 0,
+      groundAt,
+      sampleGround,
+    );
     entry.towerNode.position.set(
       (desc.tx - origin.ox) * origin.sx,
       towerGroundY,
@@ -2109,12 +2360,15 @@ export function createNationwideAirports(env: SceneEnv): NationwideAirportsContr
     );
   };
 
-  const sampleLiveProbeYs = (desc: NationwideAirportDescriptor, groundAt: GroundFn): number[] => {
+  const sampleLiveProbeYs = (
+    desc: NationwideAirportDescriptor,
+    groundAt: GroundFn,
+    sampleGround?: (wx: number, wz: number) => GroundElevationSample,
+  ): number[] => {
     const out = new Array<number>(desc.probes.length);
     for (let i = 0; i < desc.probes.length; i++) {
       const p = desc.probes[i];
-      const raw = groundAt(p.x, p.z);
-      out[i] = Number.isFinite(raw) ? Math.max(p.minGround, raw) : NaN;
+      out[i] = resolveAirportGroundY(desc, p.x, p.z, p.minGround, groundAt, sampleGround);
     }
     return out;
   };
@@ -2137,13 +2391,14 @@ export function createNationwideAirports(env: SceneEnv): NationwideAirportsContr
     origin: RenderOriginLike,
     groundAt: GroundFn,
     lastRedrapeSec = -Infinity,
+    sampleGround?: (wx: number, wz: number) => GroundElevationSample,
   ): MountedNationwideAirport => {
     const existing = mounted.get(desc.id);
     if (existing) return existing;
 
-    const liveProbes = sampleLiveProbeYs(desc, groundAt);
+    const liveProbes = sampleLiveProbeYs(desc, groundAt, sampleGround);
     const bakedProbeYs = liveProbes.map((y, i) =>
-      Number.isFinite(y) ? y : desc.probes[i].minGround,
+      Number.isFinite(y) ? y : Math.max(desc.probes[i].minGround, desc.meta.elevationM),
     );
 
     const geometries: THREE.BufferGeometry[] = [];
@@ -2175,7 +2430,7 @@ export function createNationwideAirports(env: SceneEnv): NationwideAirportsContr
       const isOffshore = Boolean(rwy.offshore || desc.meta.offshore);
       const minGround = isOffshore ? 0.5 : 0;
       const rwyDrape = (lx: number, lz: number) =>
-        Math.max(minGround, groundAt(desc.cx + lx, desc.cz + lz));
+        resolveAirportGroundY(desc, desc.cx + lx, desc.cz + lz, minGround, groundAt, sampleGround);
 
       // Pre-compensate frame basis by (1 / rSx, 1 / rSy) so nationwideMetricGroup's scale(sx, 1, sy)
       // renders exact true-metre widths, markings, PAPI spacings, and right angles at every latitude.
@@ -2268,10 +2523,11 @@ export function createNationwideAirports(env: SceneEnv): NationwideAirportsContr
       bakedProbeYs,
       lastRedrapeSec,
     };
-    syncOrigin(entry, origin, groundAt);
+    syncOrigin(entry, origin, groundAt, sampleGround);
     runwayGroup.add(runwayNode);
     towerGroup.add(towerNode);
     mounted.set(desc.id, entry);
+    registerPilotCollider(desc, groundAt, sampleGround);
     return entry;
   };
 
@@ -2283,6 +2539,7 @@ export function createNationwideAirports(env: SceneEnv): NationwideAirportsContr
     for (const geo of entry.geometries) geo.dispose();
     entry.geometries.length = 0;
     mounted.delete(id);
+    unregisterPilotCollider(id);
   };
 
   const updateAmbientTraffic = (
@@ -2291,6 +2548,7 @@ export function createNationwideAirports(env: SceneEnv): NationwideAirportsContr
     groundAt: GroundFn,
     tSec: number,
     playerPos?: { x: number; y: number; z: number } | null,
+    sampleGround?: (wx: number, wz: number) => GroundElevationSample,
   ) => {
     if (!activeDesc || origin.inKansai || activeDesc.trafficTracks.length === 0) {
       trafficGroup.visible = false;
@@ -2309,7 +2567,9 @@ export function createNationwideAirports(env: SceneEnv): NationwideAirportsContr
       evalClosedCatmullRom(TRAFFIC_CIRCUIT_PTS, u + du, sideSign, sampleAhead);
       evalClosedCatmullRom(TRAFFIC_CIRCUIT_PTS, u - du, sideSign, sampleBehind);
 
-      const deckY = Math.max(tr.minGround, groundAt(tr.midX, tr.midZ)) + tr.deckOffset;
+      const deckY =
+        resolveAirportGroundY(activeDesc, tr.midX, tr.midZ, tr.minGround, groundAt, sampleGround) +
+        tr.deckOffset;
       const alongFromMid = sampleNow[0] - tr.halfLenM;
       let wx = tr.midX + (tr.uxM * alongFromMid + tr.rxM * sampleNow[1]) / tr.sx;
       let wz = tr.midZ + (tr.uzM * alongFromMid + tr.rzM * sampleNow[1]) / tr.sy;
@@ -2433,7 +2693,22 @@ export function createNationwideAirports(env: SceneEnv): NationwideAirportsContr
         for (const geo of tempGeos) geo.dispose();
       }
     },
-    update(camWx, camWz, origin, groundAt, tSec, playerPos = null) {
+    setCollider(nextCollider) {
+      if (collider === nextCollider) return;
+      if (collider) {
+        collider.unregisterSource(HANEDA_COLLIDER_SOURCE_ID);
+      }
+      collider = nextCollider;
+      const haneda = mounted.get('haneda');
+      if (collider && haneda) {
+        const bakedBase = haneda.bakedProbeYs[0] ?? haneda.desc.meta.elevationM;
+        collider.registerPrimitiveSource(
+          HANEDA_COLLIDER_SOURCE_ID,
+          buildAirportColliderPrimitives(haneda.desc.meta, bakedBase),
+        );
+      }
+    },
+    update(camWx, camWz, origin, groundAt, tSec, playerPos = null, sampleGround) {
       let pendingRebuild: {
         kind: 'mount' | 'redrape';
         desc: NationwideAirportDescriptor;
@@ -2456,7 +2731,7 @@ export function createNationwideAirports(env: SceneEnv): NationwideAirportsContr
         } else if (existing && dist > NATIONWIDE_AIRPORT_UNMOUNT_M) {
           unmountAirport(desc.id);
         } else if (existing) {
-          const liveProbes = sampleLiveProbeYs(desc, groundAt);
+          const liveProbes = sampleLiveProbeYs(desc, groundAt, sampleGround);
           const delta = maxProbeDelta(existing.bakedProbeYs, liveProbes);
           const canRedrape =
             !Number.isFinite(existing.lastRedrapeSec) ||
@@ -2474,14 +2749,14 @@ export function createNationwideAirports(env: SceneEnv): NationwideAirportsContr
       if (pendingRebuild) {
         if (pendingRebuild.kind === 'redrape') {
           unmountAirport(pendingRebuild.desc.id);
-          mountAirport(pendingRebuild.desc, origin, groundAt, tSec);
+          mountAirport(pendingRebuild.desc, origin, groundAt, tSec, sampleGround);
         } else {
-          mountAirport(pendingRebuild.desc, origin, groundAt);
+          mountAirport(pendingRebuild.desc, origin, groundAt, -Infinity, sampleGround);
         }
       }
 
       for (const entry of mounted.values()) {
-        syncOrigin(entry, origin, groundAt);
+        syncOrigin(entry, origin, groundAt, sampleGround);
         if (entry.beaconNode) {
           entry.beaconNode.rotation.y = tSec * 1.8;
         }
@@ -2494,22 +2769,22 @@ export function createNationwideAirports(env: SceneEnv): NationwideAirportsContr
         }
       }
 
-      updateAmbientTraffic(closestTrafficDesc, origin, groundAt, tSec, playerPos);
+      updateAmbientTraffic(closestTrafficDesc, origin, groundAt, tSec, playerPos, sampleGround);
     },
-    ensureAirport(airportId, origin, groundAt) {
+    ensureAirport(airportId, origin, groundAt, sampleGround) {
       const desc = descriptorById.get(airportId);
       if (!desc) return;
       let entry = mounted.get(airportId);
       if (!entry) {
-        entry = mountAirport(desc, origin, groundAt);
+        entry = mountAirport(desc, origin, groundAt, -Infinity, sampleGround);
       } else {
-        const liveProbes = sampleLiveProbeYs(desc, groundAt);
+        const liveProbes = sampleLiveProbeYs(desc, groundAt, sampleGround);
         if (maxProbeDelta(entry.bakedProbeYs, liveProbes) > NATIONWIDE_AIRPORT_REDRAPE_EPS_M) {
           unmountAirport(desc.id);
-          entry = mountAirport(desc, origin, groundAt);
+          entry = mountAirport(desc, origin, groundAt, -Infinity, sampleGround);
         }
       }
-      syncOrigin(entry, origin, groundAt);
+      syncOrigin(entry, origin, groundAt, sampleGround);
     },
     getMountedIds() {
       return Array.from(mounted.keys());
@@ -2518,6 +2793,7 @@ export function createNationwideAirports(env: SceneEnv): NationwideAirportsContr
       for (const id of Array.from(mounted.keys())) {
         unmountAirport(id);
       }
+      collider?.unregisterSource(HANEDA_COLLIDER_SOURCE_ID);
       trafficGroup.visible = false;
       ambientJetGeo.dispose();
       ambientJetMesh.dispose();
