@@ -49,7 +49,7 @@ const unsplashTotal = sections.reduce(
       )}
       <div class="spot-links">
         <a class="link-arrow" href="/gallery/">フォトギャラリーを見る →</a>
-        <a class="link-arrow" href="/">京都の眺めに戻る →</a>
+        <a class="link-arrow" href="/" data-hero-return>京都の眺めに戻る →</a>
       </div>
     </header>
 
@@ -70,6 +70,18 @@ const unsplashTotal = sections.reduce(
     ))}
   </section>
 </Base>
+
+<script>
+  if (new URLSearchParams(location.search).has('from')) {
+    void import('../../../scripts/hero/spot-works').then(({ resolveHeroReturnHref }) => {
+      for (const link of document.querySelectorAll<HTMLAnchorElement>('[data-hero-return]')) {
+        const fallback = link.getAttribute('href') || '/';
+        const resolved = resolveHeroReturnHref(location.search, fallback);
+        if (resolved !== fallback) link.href = resolved;
+      }
+    });
+  }
+</script>
 
 <style>
   .spot-page {
