@@ -23,9 +23,43 @@ import {
   type TileLocalBounds,
 } from './nationwide-dem-math.ts';
 import type { NationwideTileReply, NationwideWorkerRequest } from './nationwide-dem.worker.ts';
+import {
+  classifyTileError,
+  computeTileBudgetLimits,
+  createRegionRequestEpoch,
+  createTileFailureTracker,
+  estimateGeometryByteSize,
+  estimateTextureByteSize,
+  type TileBudgetLimits,
+  type TileFailureCounts,
+} from './nationwide-tile-budget.ts';
 import { SHADOW_LAYER } from './shadow.ts';
 
 export type SceneEnv = Env;
+
+export const DEFAULT_MAY_ALPINE_SNOWLINE_M = 2600;
+
+/**
+ * Pure CPU mirror of the GLSL continuous alpine snowline formula.
+ * - Uses `overrideMeters` directly when finite and `> 0`.
+ * - Falls back to `2600 m` when all 4 seasonal weights are near-zero (auto May), preventing 0 m collapse.
+ * - Otherwise computes the smooth seasonal weighted average (1800..3200 m).
+ */
+export function resolveAlpineSnowLineMeters(
+  weights: { snow: number; spring: number; autumn: number; summer: number },
+  overrideMeters?: number | null,
+): number {
+  if (typeof overrideMeters === 'number' && Number.isFinite(overrideMeters) && overrideMeters > 0) {
+    return overrideMeters;
+  }
+  const snow = Number.isFinite(weights.snow) ? Math.max(0, weights.snow) : 0;
+  const spring = Number.isFinite(weights.spring) ? Math.max(0, weights.spring) : 0;
+  const autumn = Number.isFinite(weights.autumn) ? Math.max(0, weights.autumn) : 0;
+  const summer = Number.isFinite(weights.summer) ? Math.max(0, weights.summer) : 0;
+  const rawSum = snow + spring + autumn + summer;
+  if (rawSum < 0.01) return DEFAULT_MAY_ALPINE_SNOWLINE_M;
+  return (snow * 1800 + spring * 2150 + autumn * 2650 + summer * 3200) / rawSum;
+}
 
 export interface RenderOriginLike {
   ox: number;
@@ -39,6 +73,24 @@ export interface NationwideGroundOptions {
   boundaryTex?: THREE.DataTexture | null;
   boundaryBox?: Box;
   aniso?: number;
+}
+
+export interface NationwideGroundStats {
+  residentTiles: number;
+  pendingTiles: number;
+  visibleTiles: number;
+  hardMaxTiles: number;
+  pendingRequests: number;
+  preloadRequests: number;
+  queuedUploads: number;
+  abortedRequests: number;
+  discardedLateResults: number;
+  earlyZTiles: number;
+  maskedTiles: number;
+  estimatedGeometryBytes: number;
+  estimatedTextureBytes: number;
+  failureCounts: TileFailureCounts;
+  evictedTiles: number;
 }
 
 export interface NationwideGroundController {
@@ -61,16 +113,26 @@ export interface NationwideGroundController {
     budget?: NationwideQualityBudget,
     fwdX?: number,
     fwdZ?: number,
+    signal?: AbortSignal,
   ): Promise<void>;
+  /** Return resident terrain height in metres (`0` for loaded ocean/sea-level) or `null` when unloaded. */
   groundAt(wx: number, wz: number): number | null;
+  /** Return `true` iff a resident terrain tile covers `(wx, wz)` (including loaded ocean at `0 m`). */
+  hasLoadedGroundAt(wx: number, wz: number): boolean;
   sampleWater(wx: number, wz: number): number;
   setKansaiMask(active: boolean, boundaryTex?: THREE.DataTexture | null, boundaryBox?: Box): void;
   setReflectPass(active: boolean): void;
+  /** Override alpine snowline elevation in metres (`null` or `<= 0` restores seasonal/May 2600 m curve). */
+  setAlpineSnowLine(meters: number | null): void;
+  /** Reset transient/timeout tile backoffs on network recovery so the active location resumes cleanly. */
+  onNetworkOnline(): void;
   prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void;
   trimCaches(): void;
-  getStats(): { residentTiles: number; pendingTiles: number };
+  getStats(): NationwideGroundStats;
   dispose(): void;
 }
+
+export type NationwideGroundHandle = NationwideGroundController;
 
 // Precompute Mt. Fuji and 8 major nationwide metropolitan night-light hubs in Kyoto-local metres.
 const FUJI_LOCAL = toLocal(35.3606, 138.7274);
@@ -235,17 +297,54 @@ const VERTEX_SHADER = /* glsl */ `
   }
 `;
 
-const FRAGMENT_SHADER = /* glsl */ `
-  uniform sampler2D uBasePhoto;
-  uniform float uHasPhoto;
-  uniform sampler2D uWaterMask;
+function buildNationwideFragmentShader(allowDiscard: boolean): string {
+  const maskUniforms = allowDiscard
+    ? `
   uniform float uChildMask;
   uniform sampler2D uBoundaryTex;
   uniform float uHasBoundaryTex;
   uniform float uKansaiMaskActive;
   uniform vec4 uKansaiBox;
-  uniform vec4 uBoundaryBox;
+  uniform vec4 uBoundaryBox;`
+    : '';
+
+  const maskPreSample = allowDiscard
+    ? `
+    vec2 bUv = (vGeoXZ - uBoundaryBox.xy) / max(uBoundaryBox.zw - uBoundaryBox.xy, vec2(1.0));
+    float inBBox = step(0.0, bUv.x) * step(bUv.x, 1.0) * step(0.0, bUv.y) * step(bUv.y, 1.0);
+    float bMask = texture2D(uBoundaryTex, clamp(bUv, 0.0, 1.0)).r;
+
+    if (uChildMask > 0.5) {
+      vec2 cq = clamp(floor(vUv * 4.0), vec2(0.0), vec2(3.0));
+      float bitIdx = cq.y * 4.0 + cq.x;
+      float pow2 = floor(exp2(bitIdx) + 0.5);
+      float bitVal = mod(floor((uChildMask + 0.5) / pow2), 2.0);
+      if (bitVal > 0.5) discard;
+    }
+
+    if (uKansaiMaskActive > 0.5) {
+      bool inKansaiBox = vGeoXZ.x >= uKansaiBox.x && vGeoXZ.y >= uKansaiBox.y
+        && vGeoXZ.x <= uKansaiBox.z && vGeoXZ.y <= uKansaiBox.w;
+      if (uHasBoundaryTex > 0.5) {
+        if ((inBBox > 0.5 && bMask > 0.5) || (inKansaiBox && inBBox < 0.5)) discard;
+      } else if (inKansaiBox) {
+        discard;
+      }
+    }`
+    : '';
+
+  const reflectDiscardBlock = allowDiscard
+    ? `
+    // Planar reflection pass: discard water fragments so terrain/Mt. Fuji above the lake renders cleanly.
+    if (uReflectPass > 0.5 && waterAlpha > 0.5) discard;`
+    : '';
+
+  return /* glsl */ `
+  uniform sampler2D uBasePhoto;
+  uniform float uHasPhoto;
+  uniform sampler2D uWaterMask;${maskUniforms}
   uniform float uNationwideFar;
+  uniform float uAlpineSnowLine;
   uniform sampler2D uPlanarTex;
   uniform float uWaterSunVis;
   uniform float uPlanarMix;
@@ -448,35 +547,13 @@ ${AIRPORT_MASK_GLSL}
   }
 
   void main() {
-    // Evaluate derivatives, shadows, and textures in uniform control flow before any discard/return.
+    // Evaluate derivatives, shadows, and textures in uniform control flow before any ${allowDiscard ? 'discard/return' : 'early return'}.
     vec3 n = normalize(vNormal);
     float sh = sunShadow(vWorld, n);
     float groundFp = max(length(dFdx(vWorld.xz)), length(dFdy(vWorld.xz)));
     float fwy = fwidth(vElev);
     vec4 photoSample = texture2D(uBasePhoto, vUv);
-    float wm = texture2D(uWaterMask, vUv).r;
-
-    vec2 bUv = (vGeoXZ - uBoundaryBox.xy) / max(uBoundaryBox.zw - uBoundaryBox.xy, vec2(1.0));
-    float inBBox = step(0.0, bUv.x) * step(bUv.x, 1.0) * step(0.0, bUv.y) * step(bUv.y, 1.0);
-    float bMask = texture2D(uBoundaryTex, clamp(bUv, 0.0, 1.0)).r;
-
-    if (uChildMask > 0.5) {
-      vec2 cq = clamp(floor(vUv * 4.0), vec2(0.0), vec2(3.0));
-      float bitIdx = cq.y * 4.0 + cq.x;
-      float pow2 = floor(exp2(bitIdx) + 0.5);
-      float bitVal = mod(floor((uChildMask + 0.5) / pow2), 2.0);
-      if (bitVal > 0.5) discard;
-    }
-
-    if (uKansaiMaskActive > 0.5) {
-      bool inKansaiBox = vGeoXZ.x >= uKansaiBox.x && vGeoXZ.y >= uKansaiBox.y
-        && vGeoXZ.x <= uKansaiBox.z && vGeoXZ.y <= uKansaiBox.w;
-      if (uHasBoundaryTex > 0.5) {
-        if ((inBBox > 0.5 && bMask > 0.5) || (inKansaiBox && inBBox < 0.5)) discard;
-      } else if (inKansaiBox) {
-        discard;
-      }
-    }
+    float wm = texture2D(uWaterMask, vUv).r;${maskPreSample}
 
     // Rebase-invariant continuous phase coordinate in [0, 2048) and pixel latitude.
     vec2 q = mod(vGridXZ, 2048.0);
@@ -486,10 +563,7 @@ ${AIRPORT_MASK_GLSL}
     float isInland = smoothstep(1.5, 3.2, vElev);
     float seaAlpha = smoothstep(0.35, 0.65, wm);
     float lakeAlpha = smoothstep(0.18, 0.42, wm);
-    float waterAlpha = mix(seaAlpha, lakeAlpha, isInland);
-
-    // Planar reflection pass: discard water fragments so terrain/Mt. Fuji above the lake renders cleanly.
-    if (uReflectPass > 0.5 && waterAlpha > 0.5) discard;
+    float waterAlpha = mix(seaAlpha, lakeAlpha, isInland);${reflectDiscardBlock}
 
     if (waterAlpha >= 0.995) {
       gl_FragColor = vec4(renderSea(vWorld, vGeoXZ, q, groundFp, isInland, waterAlpha, lat), 1.0);
@@ -618,9 +692,13 @@ ${AIRPORT_MASK_GLSL}
       snowCover = smoothstep(0.18, 0.62, raw + (mottle - 0.5) * 0.42) * smoothstep(0.04, 0.18, raw);
     }
 
-    // Continuous alpine snowline (NO hard vElev branch): winter ~1,800 m, spring ~2,150 m, autumn ~2,650 m, summer ~3,200 m.
-    float seasonSum = max(uSnow + uSpring + uAutumn + uSummer, 0.001);
-    float baseSnowLine = (uSnow * 1800.0 + uSpring * 2150.0 + uAutumn * 2650.0 + uSummer * 3200.0) / seasonSum;
+    // Continuous alpine snowline (NO hard vElev branch): winter ~1,800 m, spring ~2,150 m, May fallback 2,600 m, autumn ~2,650 m, summer ~3,200 m.
+    float rawSeasonSum = uSnow + uSpring + uAutumn + uSummer;
+    float baseSnowLine = uAlpineSnowLine > 0.0
+      ? uAlpineSnowLine
+      : (rawSeasonSum < 0.01
+          ? ${DEFAULT_MAY_ALPINE_SNOWLINE_M.toFixed(1)}
+          : (uSnow * 1800.0 + uSpring * 2150.0 + uAutumn * 2650.0 + uSummer * 3200.0) / rawSeasonSum);
     float latSnowLineShift = -620.0 * smoothstep(36.0, 44.0, lat) + 520.0 * (1.0 - smoothstep(28.0, 34.0, lat));
     float alpinePreMask = smoothstep(950.0, 1300.0, vElev);
     if (alpinePreMask > 0.001) {
@@ -741,6 +819,10 @@ ${AIRPORT_MASK_GLSL}
     gl_FragColor = vec4(landColor, 1.0);
   }
 `;
+}
+
+export const NATIONWIDE_GROUND_MASKED_FRAGMENT_SHADER = buildNationwideFragmentShader(true);
+export const NATIONWIDE_GROUND_EARLYZ_FRAGMENT_SHADER = buildNationwideFragmentShader(false);
 
 const ZOOM_LEVELS: readonly NationwideDemZoom[] = [14, 12, 10, 8];
 const ZOOM_SCALES = [16384, 4096, 1024, 256] as const;
@@ -831,10 +913,21 @@ interface ResidentTile {
   cpuHeights: Float32Array;
   waterMask128: Uint8Array;
   isOcean: boolean;
+  hasWater: boolean;
   has5mUpgrade: boolean;
   mesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  uniforms: Record<string, THREE.IUniform>;
+  polyOffset: { factor: number; units: number };
+  earlyZMat: THREE.ShaderMaterial | null;
+  maskedMat: THREE.ShaderMaterial | null;
+  usesEarlyZ: boolean;
+  childMask: number;
   photoTex: THREE.Texture | null;
   waterTex: THREE.DataTexture | null;
+  geoBytes: number;
+  texBytes: number;
+  fromPreload: boolean;
+  epoch: number;
   lastUsedFrame: number;
   lastDistM: number;
   inForwardCone: boolean;
@@ -849,8 +942,10 @@ interface PendingJob {
   bounds: TileLocalBounds;
   priority: number;
   preload: boolean;
+  epoch: number;
   workerIdx: number;
   gridSegments: number;
+  maxTexturePx: number;
   sxApprox: number;
   upgrade5m: boolean;
   waiters: Array<() => void>;
@@ -872,12 +967,30 @@ interface QueuedUpload {
   ty: number;
   bounds: TileLocalBounds;
   priority: number;
+  preload: boolean;
+  epoch: number;
   workerIdx: number;
   gridSegments: number;
+  maxTexturePx: number;
   sxApprox: number;
   upgrade5m: boolean;
   reply: NationwideTileReply;
   waiters?: Array<() => void>;
+}
+
+interface PreloadSession {
+  epoch: number;
+  budget: NationwideQualityBudget;
+  maxPreloadConc: number;
+  maxTotalConc: number;
+  queue: QuadtreeTileDescriptor[];
+  inFlightKeys: Set<string>;
+  pendingCommits: number;
+  settled: boolean;
+  signal?: AbortSignal;
+  onSignalAbort?: () => void;
+  timer?: ReturnType<typeof setTimeout>;
+  resolve: () => void;
 }
 
 interface WorkerSlot {
@@ -900,6 +1013,7 @@ export function createNationwideGround(
 
   const uNationwideFar = { value: effectiveHorizonFar(2, 300) };
   const uReflectPass = env.uReflectPass ?? { value: 0 };
+  const uAlpineSnowLine = { value: -1.0 };
   const uKansaiMaskActive = { value: opts?.kansaiBox ? 1 : 0 };
   const uKansaiBox = {
     value: opts?.kansaiBox
@@ -929,11 +1043,13 @@ export function createNationwideGround(
   const pendingUpgradesById = new Map<number, PendingUpgradeJob>();
   const MAX_NO_5M_DATA_KEYS = 512;
   const no5mDataKeys = new Set<string>();
-  const retryAfter = new Map<string, number>();
+  const failureTracker = createTileFailureTracker({ maxEntries: 1024 });
+  const requestEpoch = createRegionRequestEpoch();
   const uploadQueue: QueuedUpload[] = [];
   const uploadKeys = new Set<string>();
   const preloadUploadQueue: QueuedUpload[] = [];
   let preloadDraining = false;
+  let activePreload: PreloadSession | null = null;
 
   // 2-worker DEM pool (1 worker when tier <= 1 or hardwareConcurrency <= 4, up to 2 on mid/high hardware).
   const workerSlots: Array<WorkerSlot | null> = [];
@@ -944,48 +1060,129 @@ export function createNationwideGround(
   let disposed = false;
   let shaderPrepared = false;
   let lastBudget: NationwideQualityBudget = nationwideBudgetForTier(2);
+  let activeLimits: TileBudgetLimits = computeTileBudgetLimits(lastBudget.tier, lastBudget.maxTerrainTiles, 0);
   let lastOrigin: RenderOriginLike = { ox: 0, oz: 0, sx: 1, sy: 1 };
   let lastCamWx = Number.NaN;
   let lastCamWz = Number.NaN;
+  let lastRegionWx = Number.NaN;
+  let lastRegionWz = Number.NaN;
   let lastHorizonFarM = uNationwideFar.value;
   let visibilityDirty = false;
   let desiredKeys = new Set<string>();
+  let abortedRequests = 0;
+  let discardedLateResults = 0;
+  let evictedTiles = 0;
+  let drainedWorkerTrimmed = false;
 
-  function createTileMaterial(
+  const handleWindowOnline = () => {
+    if (!disposed) failureTracker.resetOnReconnect();
+  };
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('online', handleWindowOnline);
+  }
+
+  function tileOverlapsKansaiMask(bounds: TileLocalBounds): boolean {
+    if (uKansaiMaskActive.value <= 0.5) return false;
+    const pad = 1.0;
+    const kb = uKansaiBox.value;
+    if (
+      bounds.maxX >= kb.x - pad &&
+      bounds.minX <= kb.z + pad &&
+      bounds.maxZ >= kb.y - pad &&
+      bounds.minZ <= kb.w + pad
+    ) {
+      return true;
+    }
+    if (uHasBoundaryTex.value > 0.5) {
+      const bb = uBoundaryBox.value;
+      if (
+        bounds.maxX >= bb.x - pad &&
+        bounds.minX <= bb.z + pad &&
+        bounds.maxZ >= bb.y - pad &&
+        bounds.minZ <= bb.w + pad
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function createTileUniforms(
     cx: number,
     cz: number,
     photoTex: THREE.Texture | null,
     boundWaterTex: THREE.Texture,
-    polyOffset: { factor: number; units: number },
-  ): THREE.ShaderMaterial {
+  ): Record<string, THREE.IUniform> {
     const gridPhaseX = ((cx % 2048) + 2048) % 2048;
     const gridPhaseZ = ((cz % 2048) + 2048) % 2048;
+    return {
+      ...env,
+      uAurora: env.uAurora,
+      uTileCenter: { value: new THREE.Vector2(cx, cz) },
+      uTileGridPhase: { value: new THREE.Vector2(gridPhaseX, gridPhaseZ) },
+      uBasePhoto: { value: photoTex ?? dummyPhotoTex },
+      uHasPhoto: { value: photoTex ? 1 : 0 },
+      uWaterMask: { value: boundWaterTex },
+      uChildMask: { value: 0 },
+      uBoundaryTex,
+      uHasBoundaryTex,
+      uKansaiMaskActive,
+      uKansaiBox,
+      uBoundaryBox,
+      uNationwideFar,
+      uAlpineSnowLine,
+      uReflectPass,
+    };
+  }
+
+  function buildTileShaderMaterial(
+    uniforms: Record<string, THREE.IUniform>,
+    polyOffset: { factor: number; units: number },
+    earlyZ: boolean,
+  ): THREE.ShaderMaterial {
     const material = new THREE.ShaderMaterial({
-      uniforms: {
-        ...env,
-        uAurora: env.uAurora,
-        uTileCenter: { value: new THREE.Vector2(cx, cz) },
-        uTileGridPhase: { value: new THREE.Vector2(gridPhaseX, gridPhaseZ) },
-        uBasePhoto: { value: photoTex ?? dummyPhotoTex },
-        uHasPhoto: { value: photoTex ? 1 : 0 },
-        uWaterMask: { value: boundWaterTex },
-        uChildMask: { value: 0 },
-        uBoundaryTex,
-        uHasBoundaryTex,
-        uKansaiMaskActive,
-        uKansaiBox,
-        uBoundaryBox,
-        uNationwideFar,
-        uReflectPass,
-      },
+      uniforms,
       vertexShader: VERTEX_SHADER,
-      fragmentShader: FRAGMENT_SHADER,
+      fragmentShader: earlyZ
+        ? NATIONWIDE_GROUND_EARLYZ_FRAGMENT_SHADER
+        : NATIONWIDE_GROUND_MASKED_FRAGMENT_SHADER,
       polygonOffset: true,
       polygonOffsetFactor: polyOffset.factor,
       polygonOffsetUnits: polyOffset.units,
     });
-    material.customProgramCacheKey = () => 'nationwide-ground-v2';
+    material.customProgramCacheKey = () =>
+      earlyZ ? 'nationwide-ground-earlyz-v3' : 'nationwide-ground-masked-v3';
     return material;
+  }
+
+  function syncTileMaterial(tile: ResidentTile): void {
+    const needsMasked =
+      tile.childMask > 0 ||
+      uReflectPass.value > 0.5 ||
+      tileOverlapsKansaiMask(tile.bounds);
+    if (needsMasked) {
+      if (!tile.maskedMat) {
+        tile.maskedMat = buildTileShaderMaterial(tile.uniforms, tile.polyOffset, false);
+      }
+      tile.usesEarlyZ = false;
+      if (tile.mesh.material !== tile.maskedMat) {
+        tile.mesh.material = tile.maskedMat;
+      }
+    } else {
+      if (!tile.earlyZMat) {
+        tile.earlyZMat = buildTileShaderMaterial(tile.uniforms, tile.polyOffset, true);
+      }
+      tile.usesEarlyZ = true;
+      if (tile.mesh.material !== tile.earlyZMat) {
+        tile.mesh.material = tile.earlyZMat;
+      }
+    }
+  }
+
+  function syncAllTileMaterials(): void {
+    for (const tile of resident.values()) {
+      syncTileMaterial(tile);
+    }
   }
 
   function spawnWorkerSlot(slotIdx: number): WorkerSlot | null {
@@ -1008,7 +1205,10 @@ export function createNationwideGround(
           if (job.workerIdx !== slotIdx) continue;
           pendingById.delete(job.id);
           pendingByKey.delete(job.key);
-          retryAfter.set(job.key, now + 5000);
+          failureTracker.record(job.key, 'transient', now);
+          if (activePreload && job.epoch === activePreload.epoch) {
+            activePreload.inFlightKeys.delete(job.key);
+          }
           for (const waiter of job.waiters) waiter();
         }
         for (const up of Array.from(pendingUpgradesById.values())) {
@@ -1016,6 +1216,7 @@ export function createNationwideGround(
           pendingUpgradesById.delete(up.id);
           pendingUpgradesByKey.delete(up.key);
         }
+        pumpPreloadSession();
       };
       workerSlots[slotIdx] = slot;
       return slot;
@@ -1049,7 +1250,16 @@ export function createNationwideGround(
     return { idx: bestIdx, slot: workerSlots[bestIdx]! };
   }
 
-  function buildTileGeometry(reply: NationwideTileReply, bounds: TileLocalBounds): THREE.BufferGeometry {
+  function buildTileGeometry(
+    reply: NationwideTileReply,
+    bounds: TileLocalBounds,
+  ): { geometry: THREE.BufferGeometry; geoBytes: number } {
+    const geoBytes = estimateGeometryByteSize([
+      reply.positions,
+      reply.normals,
+      reply.uvs,
+      reply.indices,
+    ]);
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(reply.positions!, 3));
     geometry.setAttribute('normal', new THREE.BufferAttribute(reply.normals!, 3));
@@ -1066,12 +1276,16 @@ export function createNationwideGround(
     );
     geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new THREE.Sphere());
     releaseGeometryOnUpload(geometry, { skipBounds: true });
-    return geometry;
+    return { geometry, geoBytes };
   }
 
-  function createWaterTexture(reply: NationwideTileReply): { waterTex: THREE.DataTexture | null; boundWaterTex: THREE.Texture } {
-    if (reply.isOcean) return { waterTex: null, boundWaterTex: oceanMaskTex };
-    if (reply.hasWater === false) return { waterTex: null, boundWaterTex: landMaskTex };
+  function createWaterTexture(reply: NationwideTileReply): {
+    waterTex: THREE.DataTexture | null;
+    boundWaterTex: THREE.Texture;
+    waterTexBytes: number;
+  } {
+    if (reply.isOcean) return { waterTex: null, boundWaterTex: oceanMaskTex, waterTexBytes: 0 };
+    if (reply.hasWater === false) return { waterTex: null, boundWaterTex: landMaskTex, waterTexBytes: 0 };
     const waterTex = new THREE.DataTexture(reply.waterMask128!, 128, 128, THREE.RedFormat);
     waterTex.unpackAlignment = 1;
     waterTex.flipY = false;
@@ -1081,7 +1295,11 @@ export function createNationwideGround(
     waterTex.wrapT = THREE.ClampToEdgeWrapping;
     waterTex.generateMipmaps = false;
     waterTex.needsUpdate = true;
-    return { waterTex, boundWaterTex: waterTex };
+    return {
+      waterTex,
+      boundWaterTex: waterTex,
+      waterTexBytes: estimateTextureByteSize(128, 128, 1, false),
+    };
   }
 
   function cancelUpgradeJob(up: PendingUpgradeJob): void {
@@ -1094,17 +1312,21 @@ export function createNationwideGround(
     }
   }
 
-  function disposeTile(tile: ResidentTile): void {
+  function disposeTile(tile: ResidentTile, countAsEviction = false): void {
     const pendingUp = pendingUpgradesByKey.get(tile.key);
     if (pendingUp) cancelUpgradeJob(pendingUp);
     group.remove(tile.mesh);
     tile.mesh.geometry.dispose();
     tile.photoTex?.dispose();
     tile.waterTex?.dispose();
-    tile.mesh.material.dispose();
+    tile.earlyZMat?.dispose();
+    tile.maskedMat?.dispose();
+    tile.earlyZMat = null;
+    tile.maskedMat = null;
     resident.delete(tile.key);
     zoomMaps[zoomToIndex(tile.z)].delete(tileNumKey(tile.tx, tile.ty));
     visibilityDirty = true;
+    if (countAsEviction) evictedTiles++;
   }
 
   function recordNo5mDataKey(key: string): void {
@@ -1175,29 +1397,84 @@ export function createNationwideGround(
     const tile = resident.get(up.key);
     if (!tile) return;
 
-    const nextGeo = buildTileGeometry(reply, tile.bounds);
+    const { geometry: nextGeo, geoBytes } = buildTileGeometry(reply, tile.bounds);
     const prevGeo = tile.mesh.geometry;
     tile.mesh.geometry = nextGeo;
     prevGeo.dispose();
 
     const prevWaterTex = tile.waterTex;
-    const { waterTex, boundWaterTex } = createWaterTexture(reply);
+    const prevWaterBytes = prevWaterTex ? estimateTextureByteSize(128, 128, 1, false) : 0;
+    const { waterTex, boundWaterTex, waterTexBytes } = createWaterTexture(reply);
     tile.waterTex = waterTex;
-    tile.mesh.material.uniforms.uWaterMask.value = boundWaterTex;
+    tile.uniforms.uWaterMask.value = boundWaterTex;
     prevWaterTex?.dispose();
 
+    tile.geoBytes = geoBytes;
+    tile.texBytes = Math.max(0, tile.texBytes - prevWaterBytes) + waterTexBytes;
     tile.cpuHeights = reply.cpuHeights;
     tile.waterMask128 = reply.waterMask128;
     tile.gridSegments = reply.gridSegments ?? tile.gridSegments;
     tile.isOcean = Boolean(reply.isOcean);
+    tile.hasWater = Boolean(reply.isOcean || reply.hasWater !== false);
     tile.has5mUpgrade = true;
     no5mDataKeys.delete(up.key);
+  }
+
+  function computeTileDistM(bounds: TileLocalBounds, refWx: number, refWz: number): number {
+    if (!Number.isFinite(refWx) || !Number.isFinite(refWz)) return 0;
+    const dx = Math.max(bounds.minX - refWx, 0, refWx - bounds.maxX);
+    const dz = Math.max(bounds.minZ - refWz, 0, refWz - bounds.maxZ);
+    return Math.hypot(dx, dz);
+  }
+
+  function evictionRank(tile: ResidentTile): number {
+    const isUnderfoot = tile.lastDistM === 0;
+    const isDesired = desiredKeys.has(tile.key);
+    const isStalePreload = tile.fromPreload && !isDesired && tile.epoch < requestEpoch.current;
+    const isCoarseParent = tile.z <= 10 || (tile.z < 14 && tile.childMask !== 0xffff);
+    if (isUnderfoot) return 6;
+    if (isStalePreload) return 0;
+    if (!isDesired && !tile.inForwardCone && tile.z === 14) return 1;
+    if (!isDesired && !isCoarseParent) return 2;
+    if (!isDesired && isCoarseParent) return 3;
+    if (isDesired && !tile.inForwardCone && tile.z === 14) return 4;
+    if (isDesired && !isCoarseParent) return 4.5;
+    return 5;
+  }
+
+  function enforceHardCeiling(hardCap: number): void {
+    const cap = Math.max(0, Math.floor(hardCap));
+    if (cap === 0) {
+      for (const tile of Array.from(resident.values())) {
+        disposeTile(tile, true);
+      }
+      return;
+    }
+    if (resident.size <= cap) return;
+    const candidates = Array.from(resident.values());
+    candidates.sort((a, b) => {
+      const ra = evictionRank(a);
+      const rb = evictionRank(b);
+      if (ra !== rb) return ra - rb;
+      const aCone = a.inForwardCone ? 1 : 0;
+      const bCone = b.inForwardCone ? 1 : 0;
+      if (aCone !== bCone) return aCone - bCone;
+      if (a.z !== b.z) return b.z - a.z;
+      if (a.lastDistM !== b.lastDistM) return b.lastDistM - a.lastDistM;
+      return a.lastUsedFrame - b.lastUsedFrame;
+    });
+    const excess = resident.size - cap;
+    for (let i = 0; i < excess && i < candidates.length; i++) {
+      disposeTile(candidates[i], true);
+    }
   }
 
   function commitUpload(item: QueuedUpload): void {
     const { reply, key, z, tx, ty, bounds } = item;
     if (
       disposed ||
+      !requestEpoch.isCurrent(item.epoch) ||
+      activeLimits.hardMaxTiles <= 0 ||
       !reply.positions ||
       !reply.normals ||
       !reply.uvs ||
@@ -1206,17 +1483,22 @@ export function createNationwideGround(
       !reply.waterMask128
     ) {
       reply.photoBitmap?.close();
+      if (!disposed) discardedLateResults++;
       return;
     }
 
     const existing = resident.get(key);
-    if (existing) disposeTile(existing);
+    if (existing) disposeTile(existing, false);
 
-    const geometry = buildTileGeometry(reply, bounds);
+    const { geometry, geoBytes } = buildTileGeometry(reply, bounds);
 
     let photoTex: THREE.Texture | null = null;
+    let photoTexBytes = 0;
     if (reply.photoBitmap) {
       const bm = reply.photoBitmap;
+      const bmW = typeof bm.width === 'number' && bm.width > 0 ? bm.width : item.maxTexturePx;
+      const bmH = typeof bm.height === 'number' && bm.height > 0 ? bm.height : item.maxTexturePx;
+      photoTexBytes = estimateTextureByteSize(bmW, bmH, 4, true);
       photoTex = new THREE.Texture(bm);
       photoTex.flipY = false;
       photoTex.colorSpace = THREE.SRGBColorSpace;
@@ -1231,10 +1513,14 @@ export function createNationwideGround(
     }
 
     const isOcean = Boolean(reply.isOcean);
-    const { waterTex, boundWaterTex } = createWaterTexture(reply);
-    const material = createTileMaterial(bounds.cx, bounds.cz, photoTex, boundWaterTex, polygonOffsetForZoom(z));
+    const hasWater = Boolean(isOcean || reply.hasWater !== false);
+    const { waterTex, boundWaterTex, waterTexBytes } = createWaterTexture(reply);
+    const polyOffset = polygonOffsetForZoom(z);
+    const uniforms = createTileUniforms(bounds.cx, bounds.cz, photoTex, boundWaterTex);
+    const initialNeedsMasked = uReflectPass.value > 0.5 || tileOverlapsKansaiMask(bounds);
+    const initialMat = buildTileShaderMaterial(uniforms, polyOffset, !initialNeedsMasked);
 
-    const mesh = new THREE.Mesh(geometry, material);
+    const mesh = new THREE.Mesh(geometry, initialMat);
     mesh.name = `nationwide-tile-${key}`;
     mesh.layers.enable(SHADOW_LAYER);
     mesh.matrixAutoUpdate = false;
@@ -1252,22 +1538,129 @@ export function createNationwideGround(
       cpuHeights: reply.cpuHeights,
       waterMask128: reply.waterMask128,
       isOcean,
+      hasWater,
       has5mUpgrade: false,
       mesh,
+      uniforms,
+      polyOffset,
+      earlyZMat: initialNeedsMasked ? null : initialMat,
+      maskedMat: initialNeedsMasked ? initialMat : null,
+      usesEarlyZ: !initialNeedsMasked,
+      childMask: 0,
       photoTex,
       waterTex,
+      geoBytes,
+      texBytes: photoTexBytes + waterTexBytes,
+      fromPreload: item.preload,
+      epoch: item.epoch,
       lastUsedFrame: frameCounter,
-      lastDistM: 0,
+      lastDistM: computeTileDistM(bounds, lastRegionWx, lastRegionWz),
       inForwardCone: true,
     };
     resident.set(key, tile);
     zoomMaps[zoomToIndex(z)].set(tileNumKey(tx, ty), tile);
+    failureTracker.clearKey(key);
     visibilityDirty = true;
 
+    if (resident.size > activeLimits.hardMaxTiles) {
+      enforceHardCeiling(activeLimits.hardMaxTiles);
+    }
+
     // Schedule non-blocking 5 m LiDAR DEM follow-up upgrade for close z14 land tiles.
-    if (item.upgrade5m && z === 14 && !isOcean) {
+    if (item.upgrade5m && z === 14 && !isOcean && resident.has(key)) {
       scheduleUpgrade5m(tile, item.workerIdx, item.gridSegments, item.sxApprox);
     }
+  }
+
+  function finishPreloadSession(session: PreloadSession, abortInFlight: boolean): void {
+    if (session.settled) return;
+    session.settled = true;
+    if (session.timer !== undefined) {
+      clearTimeout(session.timer);
+      session.timer = undefined;
+    }
+    if (session.signal && session.onSignalAbort) {
+      session.signal.removeEventListener('abort', session.onSignalAbort);
+      session.onSignalAbort = undefined;
+    }
+    session.queue.length = 0;
+
+    if (abortInFlight) {
+      for (const job of Array.from(pendingById.values())) {
+        if (job.epoch === session.epoch && job.preload) {
+          cancelPendingJob(job);
+        }
+      }
+      for (let i = preloadUploadQueue.length - 1; i >= 0; i--) {
+        const item = preloadUploadQueue[i];
+        if (item.epoch === session.epoch) {
+          preloadUploadQueue.splice(i, 1);
+          item.reply.photoBitmap?.close();
+          discardedLateResults++;
+          if (item.waiters) {
+            for (let w = 0; w < item.waiters.length; w++) item.waiters[w]();
+          }
+        }
+      }
+      session.inFlightKeys.clear();
+      session.pendingCommits = 0;
+    } else {
+      for (const job of Array.from(pendingById.values())) {
+        if (job.epoch === session.epoch && job.preload) {
+          job.preload = false;
+        }
+      }
+    }
+
+    if (activePreload === session) {
+      activePreload = null;
+    }
+    if (!disposed && visibilityDirty) updateQuadtreeVisibility();
+    session.resolve();
+  }
+
+  function maybeCompletePreloadSession(session: PreloadSession | null): void {
+    if (!session || session.settled) return;
+    if (
+      session.queue.length === 0 &&
+      session.inFlightKeys.size === 0 &&
+      session.pendingCommits <= 0
+    ) {
+      finishPreloadSession(session, false);
+    }
+  }
+
+  function pumpPreloadSession(): void {
+    const session = activePreload;
+    if (!session || session.settled || disposed) return;
+    if (!requestEpoch.isCurrent(session.epoch) || session.signal?.aborted) {
+      finishPreloadSession(session, true);
+      return;
+    }
+
+    const nowMs = performance.now();
+    while (
+      session.queue.length > 0 &&
+      session.inFlightKeys.size < session.maxPreloadConc &&
+      pendingByKey.size < session.maxTotalConc
+    ) {
+      const desc = session.queue.shift()!;
+      if (resident.has(desc.key) || uploadKeys.has(desc.key)) continue;
+      if (!failureTracker.canAttempt(desc.key, nowMs)) continue;
+      const existing = pendingByKey.get(desc.key);
+      if (existing) {
+        if (existing.epoch === session.epoch) {
+          existing.preload = true;
+          session.inFlightKeys.add(desc.key);
+        }
+        continue;
+      }
+      const job = dispatchTileFetch(desc, session.budget, false, true, session.epoch);
+      if (!job) break;
+      session.inFlightKeys.add(desc.key);
+    }
+
+    maybeCompletePreloadSession(session);
   }
 
   function schedulePreloadDrain(): void {
@@ -1281,18 +1674,23 @@ export function createNationwideGround(
           while (!disposed && preloadUploadQueue.length > 0 && committed < chunkBudget) {
             const next = preloadUploadQueue.shift()!;
             commitUpload(next);
+            if (activePreload && next.epoch === activePreload.epoch) {
+              activePreload.pendingCommits = Math.max(0, activePreload.pendingCommits - 1);
+            }
             if (next.waiters) {
               for (let i = 0; i < next.waiters.length; i++) next.waiters[i]();
             }
             committed++;
           }
           if (!disposed && visibilityDirty) updateQuadtreeVisibility();
+          maybeCompletePreloadSession(activePreload);
           if (!disposed && preloadUploadQueue.length > 0) {
             await yieldPreloadFrame();
           }
         }
       } finally {
         preloadDraining = false;
+        maybeCompletePreloadSession(activePreload);
         if (!disposed && preloadUploadQueue.length > 0) schedulePreloadDrain();
       }
     })();
@@ -1320,20 +1718,38 @@ export function createNationwideGround(
     const job = pendingById.get(reply.id);
     if (!job) {
       reply.photoBitmap?.close();
+      if (!disposed && !reply.aborted) discardedLateResults++;
       return;
     }
     pendingById.delete(reply.id);
-    pendingByKey.delete(job.key);
+    if (pendingByKey.get(job.key) === job) pendingByKey.delete(job.key);
+
+    const sessionForJob = activePreload && activePreload.epoch === job.epoch ? activePreload : null;
+    if (sessionForJob) {
+      sessionForJob.inFlightKeys.delete(job.key);
+    }
 
     if (disposed || reply.aborted) {
       reply.photoBitmap?.close();
       for (const w of job.waiters) w();
+      pumpPreloadSession();
       return;
     }
+
+    if (!requestEpoch.isCurrent(job.epoch) || activeLimits.hardMaxTiles <= 0) {
+      reply.photoBitmap?.close();
+      discardedLateResults++;
+      for (const w of job.waiters) w();
+      pumpPreloadSession();
+      return;
+    }
+
     if (reply.error || !reply.positions) {
       reply.photoBitmap?.close();
-      retryAfter.set(job.key, performance.now() + 8000);
+      const kind = classifyTileError(reply.error ?? 'empty');
+      failureTracker.record(job.key, kind, performance.now());
       for (const w of job.waiters) w();
+      pumpPreloadSession();
       return;
     }
 
@@ -1344,8 +1760,11 @@ export function createNationwideGround(
       ty: job.ty,
       bounds: job.bounds,
       priority: job.priority,
+      preload: job.preload,
+      epoch: job.epoch,
       workerIdx: job.workerIdx,
       gridSegments: job.gridSegments,
+      maxTexturePx: job.maxTexturePx,
       sxApprox: job.sxApprox,
       upgrade5m: job.upgrade5m,
       reply,
@@ -1354,12 +1773,15 @@ export function createNationwideGround(
     if (job.preload) {
       // Frame-pace preload GPU uploads in small chunks so cached bursts never dump 24 512px textures in 1 frame.
       item.waiters = job.waiters;
+      if (sessionForJob) sessionForJob.pendingCommits++;
       preloadUploadQueue.push(item);
       schedulePreloadDrain();
+      pumpPreloadSession();
     } else {
       uploadQueue.push(item);
       uploadKeys.add(job.key);
       for (const w of job.waiters) w();
+      pumpPreloadSession();
     }
   }
 
@@ -1390,8 +1812,10 @@ export function createNationwideGround(
     visibilityDirty = false;
     for (const tile of resident.values()) {
       if (tile.z === 14) {
-        tile.mesh.material.uniforms.uChildMask.value = 0;
+        tile.childMask = 0;
+        tile.uniforms.uChildMask.value = 0;
         tile.mesh.visible = true;
+        syncTileMaterial(tile);
         continue;
       }
       const childZ = (tile.z + 2) as NationwideDemZoom;
@@ -1415,8 +1839,10 @@ export function createNationwideGround(
           }
         }
       }
-      tile.mesh.material.uniforms.uChildMask.value = mask;
+      tile.childMask = mask;
+      tile.uniforms.uChildMask.value = mask;
       tile.mesh.visible = !(inJapanCount > 0 && coveredInJapanCount === inJapanCount);
+      syncTileMaterial(tile);
     }
   }
 
@@ -1429,7 +1855,8 @@ export function createNationwideGround(
 
   function cancelPendingJob(job: PendingJob): void {
     pendingById.delete(job.id);
-    pendingByKey.delete(job.key);
+    if (pendingByKey.get(job.key) === job) pendingByKey.delete(job.key);
+    abortedRequests++;
     const slot = workerSlots[job.workerIdx];
     if (slot) {
       slot.inFlight = Math.max(0, slot.inFlight - 1);
@@ -1438,15 +1865,46 @@ export function createNationwideGround(
     for (const w of job.waiters) w();
   }
 
+  function abortOlderEpochWork(): void {
+    const curEpoch = requestEpoch.current;
+    if (activePreload && activePreload.epoch < curEpoch) {
+      finishPreloadSession(activePreload, true);
+    }
+    for (const job of Array.from(pendingById.values())) {
+      if (job.epoch < curEpoch) {
+        cancelPendingJob(job);
+      }
+    }
+    for (let i = uploadQueue.length - 1; i >= 0; i--) {
+      if (uploadQueue[i].epoch < curEpoch) {
+        const item = uploadQueue.splice(i, 1)[0];
+        uploadKeys.delete(item.key);
+        item.reply.photoBitmap?.close();
+        discardedLateResults++;
+      }
+    }
+    for (let i = preloadUploadQueue.length - 1; i >= 0; i--) {
+      if (preloadUploadQueue[i].epoch < curEpoch) {
+        const item = preloadUploadQueue.splice(i, 1)[0];
+        item.reply.photoBitmap?.close();
+        discardedLateResults++;
+        if (item.waiters) {
+          for (let w = 0; w < item.waiters.length; w++) item.waiters[w]();
+        }
+      }
+    }
+  }
+
   function dispatchTileFetch(
     desc: QuadtreeTileDescriptor,
     budget: NationwideQualityBudget,
     fastFlight: boolean,
     preload: boolean,
+    epoch = requestEpoch.current,
   ): PendingJob | null {
     const existing = pendingByKey.get(desc.key);
     if (existing) {
-      if (preload) existing.preload = true;
+      if (preload && existing.epoch === epoch) existing.preload = true;
       return existing;
     }
 
@@ -1469,8 +1927,10 @@ export function createNationwideGround(
       bounds: desc.bounds,
       priority: desc.score,
       preload,
+      epoch,
       workerIdx: picked.idx,
       gridSegments,
+      maxTexturePx,
       sxApprox,
       upgrade5m,
       waiters: [],
@@ -1501,12 +1961,12 @@ export function createNationwideGround(
     fwdX: number,
     fwdZ: number,
     horizonFarM: number,
-    maxTerrainTiles: number,
+    hardMaxTerrainTiles: number,
   ): void {
-    const cap = maxTerrainTiles <= 0 ? 0 : maxTerrainTiles;
+    const cap = hardMaxTerrainTiles <= 0 ? 0 : hardMaxTerrainTiles;
     if (cap === 0) {
       for (const tile of Array.from(resident.values())) {
-        disposeTile(tile);
+        disposeTile(tile, true);
       }
       return;
     }
@@ -1536,6 +1996,9 @@ export function createNationwideGround(
       const desired = desiredKeys.has(tile.key);
       if (desired) {
         tile.lastUsedFrame = frameCounter;
+      } else if (tile.fromPreload && requestEpoch.isCurrent(tile.epoch)) {
+        // Protect tiles preloaded for the current navigation epoch until arrival or a new epoch.
+        tile.lastUsedFrame = frameCounter;
       } else {
         const unloadDist = ringRadiusForZoom(tile.z, horizonFarM) * 1.25;
         if (distM > unloadDist) {
@@ -1544,41 +2007,16 @@ export function createNationwideGround(
       }
     }
     for (let i = 0; i < toEvict.length; i++) {
-      disposeTile(toEvict[i]);
+      disposeTile(toEvict[i], true);
     }
 
-    // Step 2: Enforce strict tier cap, evicting non-desired & frustum-outside tiles first, then LRU/furthest.
-    if (resident.size > cap) {
-      const candidates = Array.from(resident.values());
-      candidates.sort((a, b) => {
-        // Keep tiles directly under the camera last to be evicted.
-        const aUnder = a.lastDistM === 0 ? 1 : 0;
-        const bUnder = b.lastDistM === 0 ? 1 : 0;
-        if (aUnder !== bUnder) return aUnder - bUnder;
-
-        const aDesired = desiredKeys.has(a.key) ? 1 : 0;
-        const bDesired = desiredKeys.has(b.key) ? 1 : 0;
-        if (aDesired !== bDesired) return aDesired - bDesired;
-
-        // Evict frustum/forward-cone outside tiles first.
-        const aCone = a.inForwardCone ? 1 : 0;
-        const bCone = b.inForwardCone ? 1 : 0;
-        if (aCone !== bCone) return aCone - bCone;
-
-        // Older LRU frames first, then further distance, then finer zoom before z8 horizon skeleton.
-        if (a.lastUsedFrame !== b.lastUsedFrame) return a.lastUsedFrame - b.lastUsedFrame;
-        if (a.lastDistM !== b.lastDistM) return b.lastDistM - a.lastDistM;
-        return b.z - a.z;
-      });
-
-      const excess = resident.size - cap;
-      for (let i = 0; i < excess && i < candidates.length; i++) {
-        disposeTile(candidates[i]);
-      }
-    }
+    // Step 2: Enforce strict tier hard cap with eviction priority:
+    // (1) stale/superseded preloads, (2) behind-camera z14, (3) distant high-res, protecting coarse parents & underfoot ground.
+    enforceHardCeiling(cap);
   }
 
-  function groundAt(wx: number, wz: number): number | null {
+  function findCoveringTile(wx: number, wz: number): { tile: ResidentTile; fy0: number; n: number; ty: number } | null {
+    if (!Number.isFinite(wx) || !Number.isFinite(wz)) return null;
     const lat = ORIGIN.lat - wz / M_PER_DEG_LAT;
     const lon = ORIGIN.lon + wx / M_PER_DEG_LON;
     const clampedLat = lat < -MAX_MERCATOR_LAT ? -MAX_MERCATOR_LAT : lat > MAX_MERCATOR_LAT ? MAX_MERCATOR_LAT : lat;
@@ -1598,45 +2036,90 @@ export function createNationwideGround(
       else if (ty >= n) ty = n - 1;
       const tile = map.get(tileNumKey(tx, ty));
       if (tile) {
-        return sampleTileHeight(tile.cpuHeights, tile.gridSegments, tile.bounds, wx, wz);
+        return { tile, fy0, n, ty };
       }
     }
     return null;
   }
 
-  function sampleWater(wx: number, wz: number): number {
-    const lat = ORIGIN.lat - wz / M_PER_DEG_LAT;
-    const lon = ORIGIN.lon + wx / M_PER_DEG_LON;
-    const clampedLat = lat < -MAX_MERCATOR_LAT ? -MAX_MERCATOR_LAT : lat > MAX_MERCATOR_LAT ? MAX_MERCATOR_LAT : lat;
-    const rad = (clampedLat * Math.PI) / 180;
-    const fx0 = (lon + 180) / 360;
-    const fy0 = (1 - Math.asinh(Math.tan(rad)) / Math.PI) * 0.5;
+  function groundAt(wx: number, wz: number): number | null {
+    const found = findCoveringTile(wx, wz);
+    if (!found) return null;
+    const { tile } = found;
+    return sampleTileHeight(tile.cpuHeights, tile.gridSegments, tile.bounds, wx, wz);
+  }
 
-    for (let zi = 0; zi < 4; zi++) {
-      const map = zoomMaps[zi];
-      if (map.size === 0) continue;
-      const n = ZOOM_SCALES[zi];
-      let tx = Math.floor(fx0 * n);
-      let ty = Math.floor(fy0 * n);
-      if (tx < 0) tx = 0;
-      else if (tx >= n) tx = n - 1;
-      if (ty < 0) ty = 0;
-      else if (ty >= n) ty = n - 1;
-      const tile = map.get(tileNumKey(tx, ty));
-      if (!tile) continue;
-      if (tile.isOcean) return 1;
-      const b = tile.bounds;
-      const uNorm = (wx - b.minX) / Math.max(1e-6, b.widthM);
-      const vNorm = fy0 * n - ty;
-      const ix = Math.max(0, Math.min(127, Math.floor((uNorm < 0 ? 0 : uNorm > 1 ? 1 : uNorm) * 128)));
-      const iy = Math.max(0, Math.min(127, Math.floor((vNorm < 0 ? 0 : vNorm > 1 ? 1 : vNorm) * 128)));
-      const raw = tile.waterMask128[iy * 128 + ix];
-      if (raw >= 192) return 1;
-      if (raw < 64) return 0;
-      const elev = sampleTileHeight(tile.cpuHeights, tile.gridSegments, b, wx, wz);
-      return elev > 1.8 ? 0.5 : raw >= 128 ? 1 : 0;
+  function hasLoadedGroundAt(wx: number, wz: number): boolean {
+    return findCoveringTile(wx, wz) !== null;
+  }
+
+  function sampleWater(wx: number, wz: number): number {
+    const found = findCoveringTile(wx, wz);
+    if (!found) return 0;
+    const { tile, fy0, n, ty } = found;
+    if (tile.isOcean) return 1;
+    const b = tile.bounds;
+    const uNorm = (wx - b.minX) / Math.max(1e-6, b.widthM);
+    const vNorm = fy0 * n - ty;
+    const ix = Math.max(0, Math.min(127, Math.floor((uNorm < 0 ? 0 : uNorm > 1 ? 1 : uNorm) * 128)));
+    const iy = Math.max(0, Math.min(127, Math.floor((vNorm < 0 ? 0 : vNorm > 1 ? 1 : vNorm) * 128)));
+    const raw = tile.waterMask128[iy * 128 + ix];
+    if (raw >= 192) return 1;
+    if (raw < 64) return 0;
+    const elev = sampleTileHeight(tile.cpuHeights, tile.gridSegments, b, wx, wz);
+    return elev > 1.8 ? 0.5 : raw >= 128 ? 1 : 0;
+  }
+
+  function drainAllForKansai(): void {
+    const hadWork =
+      resident.size > 0 ||
+      pendingById.size > 0 ||
+      uploadQueue.length > 0 ||
+      preloadUploadQueue.length > 0 ||
+      pendingUpgradesById.size > 0 ||
+      activePreload !== null;
+
+    if (hadWork) {
+      requestEpoch.bump('kansai-drain');
+      if (activePreload) {
+        finishPreloadSession(activePreload, true);
+      }
+      for (const job of Array.from(pendingById.values())) {
+        cancelPendingJob(job);
+      }
+      for (let i = 0; i < uploadQueue.length; i++) {
+        uploadQueue[i].reply.photoBitmap?.close();
+        discardedLateResults++;
+      }
+      uploadQueue.length = 0;
+      uploadKeys.clear();
+      for (let i = 0; i < preloadUploadQueue.length; i++) {
+        const item = preloadUploadQueue[i];
+        item.reply.photoBitmap?.close();
+        discardedLateResults++;
+        if (item.waiters) {
+          for (let w = 0; w < item.waiters.length; w++) item.waiters[w]();
+        }
+      }
+      preloadUploadQueue.length = 0;
+      for (const up of Array.from(pendingUpgradesById.values())) {
+        cancelUpgradeJob(up);
+      }
+      for (const tile of Array.from(resident.values())) {
+        disposeTile(tile, true);
+      }
+      drainedWorkerTrimmed = false;
     }
-    return 0;
+
+    if (!drainedWorkerTrimmed) {
+      drainedWorkerTrimmed = true;
+      for (let i = 0; i < workerSlots.length; i++) {
+        const slot = workerSlots[i];
+        if (slot) {
+          slot.worker.postMessage({ type: 'trim', maxEntries: 0 } satisfies NationwideWorkerRequest);
+        }
+      }
+    }
   }
 
   function update(
@@ -1652,6 +2135,7 @@ export function createNationwideGround(
     if (disposed) return;
     frameCounter++;
     lastBudget = budget;
+    activeLimits = computeTileBudgetLimits(budget.tier, budget.maxTerrainTiles, 0);
 
     const originMoved = origin.ox !== lastOrigin.ox || origin.oz !== lastOrigin.oz;
     lastOrigin = { ox: origin.ox, oz: origin.oz, sx: origin.sx, sy: origin.sy };
@@ -1659,11 +2143,39 @@ export function createNationwideGround(
       rebaseAllTiles(origin.ox, origin.oz);
     }
 
+    const preloadInProgress = activePreload !== null && requestEpoch.isCurrent(activePreload.epoch);
+
     const jumpedFar =
       !Number.isFinite(lastCamWx) ||
       Math.hypot(camWx - lastCamWx, camWz - lastCamWz) > TELEPORT_SNAP_DIST_M;
     lastCamWx = camWx;
     lastCamWz = camWz;
+
+    const regionJumped =
+      !preloadInProgress &&
+      Number.isFinite(lastRegionWx) &&
+      Math.hypot(camWx - lastRegionWx, camWz - lastRegionWz) > TELEPORT_SNAP_DIST_M;
+    if (!preloadInProgress) {
+      lastRegionWx = camWx;
+      lastRegionWz = camWz;
+    }
+
+    // On return to Kansai (`maxTerrainTiles <= 0`), abort ALL in-flight fetches (including preloads),
+    // close queued ImageBitmaps, dispose all resident terrain tiles, and trim worker caches cleanly.
+    // Never drain while a Kyoto->nationwide preload for the current epoch is actively running.
+    if (budget.maxTerrainTiles <= 0 || activeLimits.hardMaxTiles <= 0) {
+      if (preloadInProgress) return;
+      desiredKeys = new Set<string>();
+      drainAllForKansai();
+      return;
+    }
+    drainedWorkerTrimmed = false;
+
+    // On large cross-region jump (>30 km), bump epoch immediately so stale requests abort & late results discard.
+    if (regionJumped) {
+      requestEpoch.bump('region-jump');
+      abortOlderEpochWork();
+    }
 
     const groundH = groundAt(camWx, camWz) ?? 0;
     const aglM = Math.max(0, camY - groundH);
@@ -1673,7 +2185,15 @@ export function createNationwideGround(
       : THREE.MathUtils.lerp(uNationwideFar.value, targetFar, 0.18);
     lastHorizonFarM = Math.max(uNationwideFar.value, targetFar);
 
-    const desired = selectQuadtreeTiles(camWx, camWz, camY, fwdX, fwdZ, lastHorizonFarM, budget.maxTerrainTiles);
+    const desired = selectQuadtreeTiles(
+      camWx,
+      camWz,
+      camY,
+      fwdX,
+      fwdZ,
+      lastHorizonFarM,
+      activeLimits.targetMaxTiles,
+    );
     desiredKeys = new Set<string>();
     for (let i = 0; i < desired.length; i++) {
       desiredKeys.add(desired[i].key);
@@ -1686,34 +2206,17 @@ export function createNationwideGround(
       }
     }
 
-    // When draining back inside Kansai (`maxTerrainTiles <= 0`), clear queued uploads and pending upgrades cleanly.
-    if (budget.maxTerrainTiles <= 0) {
-      for (let i = 0; i < uploadQueue.length; i++) {
-        uploadQueue[i].reply.photoBitmap?.close();
-      }
-      uploadQueue.length = 0;
-      uploadKeys.clear();
-      for (let i = 0; i < preloadUploadQueue.length; i++) {
-        const item = preloadUploadQueue[i];
-        item.reply.photoBitmap?.close();
-        if (item.waiters) {
-          for (let w = 0; w < item.waiters.length; w++) item.waiters[w]();
-        }
-      }
-      preloadUploadQueue.length = 0;
-      for (const up of Array.from(pendingUpgradesById.values())) {
-        cancelUpgradeJob(up);
-      }
-    } else if (uploadQueue.length > 0 && budget.maxUploadsPerFrame > 0) {
-      // Pump bounded GPU uploads per frame (dropping uploads that are no longer desired).
+    if (uploadQueue.length > 0 && budget.maxUploadsPerFrame > 0) {
+      // Pump bounded GPU uploads per frame (dropping uploads that are no longer desired or from older epochs).
       uploadQueue.sort((a, b) => a.priority - b.priority);
       let uploaded = 0;
       const maxUploads = budget.maxUploadsPerFrame;
       while (uploadQueue.length > 0 && uploaded < maxUploads) {
         const next = uploadQueue.shift()!;
         uploadKeys.delete(next.key);
-        if (!desiredKeys.has(next.key)) {
+        if (!desiredKeys.has(next.key) || !requestEpoch.isCurrent(next.epoch)) {
           next.reply.photoBitmap?.close();
+          discardedLateResults++;
           continue;
         }
         commitUpload(next);
@@ -1721,25 +2224,24 @@ export function createNationwideGround(
       }
     }
 
-    // Evict distant / excess tiles according to strict tier budget & 1.25x hysteresis.
-    evictStaleTiles(camWx, camWz, fwdX, fwdZ, lastHorizonFarM, budget.maxTerrainTiles);
+    // Evict distant / excess tiles according to strict tier hard budget & 1.25x hysteresis.
+    evictStaleTiles(camWx, camWz, fwdX, fwdZ, lastHorizonFarM, activeLimits.hardMaxTiles);
 
     if (visibilityDirty) {
       updateQuadtreeVisibility();
     }
 
-    // Dispatch new tile fetches up to concurrency budget.
+    // Dispatch new tile fetches up to shared concurrency budget.
     const maxConcurrent = fastFlight ? budget.maxConcurrentFlight : budget.maxConcurrentIdle;
     const nowMs = performance.now();
     for (let i = 0; i < desired.length && pendingByKey.size < maxConcurrent; i++) {
       const desc = desired[i];
       if (resident.has(desc.key) || pendingByKey.has(desc.key) || uploadKeys.has(desc.key)) continue;
-      const retryAt = retryAfter.get(desc.key);
-      if (retryAt !== undefined && nowMs < retryAt) continue;
-      dispatchTileFetch(desc, budget, fastFlight, false);
+      if (!failureTracker.canAttempt(desc.key, nowMs)) continue;
+      dispatchTileFetch(desc, budget, fastFlight, false, requestEpoch.current);
     }
 
-    //Opportunistically schedule background 5 m LiDAR upgrades for resident z14 land tiles (e.g. after preloadArea).
+    // Opportunistically schedule background 5 m LiDAR upgrades for resident z14 land tiles (e.g. after preloadArea).
     if (!fastFlight && budget.tier >= 2 && pendingUpgradesByKey.size < MAX_CONCURRENT_UPGRADES_5M) {
       for (const tile of zoomMaps[0].values()) {
         if (pendingUpgradesByKey.size >= MAX_CONCURRENT_UPGRADES_5M) break;
@@ -1761,13 +2263,25 @@ export function createNationwideGround(
     budget?: NationwideQualityBudget,
     fwdX?: number,
     fwdZ?: number,
+    signal?: AbortSignal,
   ): Promise<void> {
-    if (disposed) return;
+    if (disposed || signal?.aborted) return;
     const activeBudget = budget ?? lastBudget;
     lastBudget = activeBudget;
-    if (activeBudget.maxTerrainTiles <= 0) return;
+    activeLimits = computeTileBudgetLimits(activeBudget.tier, activeBudget.maxTerrainTiles, 0);
+    if (activeBudget.maxTerrainTiles <= 0 || activeLimits.hardMaxTiles <= 0) return;
 
     if (!workerSlots[0] && !spawnWorkerSlot(0)) return;
+
+    // Supersede any previous preload / region fetch generation immediately.
+    const epoch = requestEpoch.bump('preload-area');
+    abortOlderEpochWork();
+    lastRegionWx = wx;
+    lastRegionWz = wz;
+    drainedWorkerTrimmed = false;
+    for (const tile of resident.values()) {
+      tile.lastDistM = computeTileDistM(tile.bounds, wx, wz);
+    }
 
     const safeRadius = Math.max(2000, Number.isFinite(radiusM) ? radiusM : 12000);
     const safeTimeout = Math.max(200, Number.isFinite(timeoutMs) ? timeoutMs : 6000);
@@ -1781,44 +2295,52 @@ export function createNationwideGround(
       dirX,
       dirZ,
       Math.max(safeRadius, 24000),
-      Math.min(activeBudget.maxTerrainTiles, 24),
+      Math.min(activeLimits.hardMaxTiles, 24),
     );
 
-    const covering = desired.filter((d) => d.distM <= safeRadius || d.distM === 0);
-    if (covering.length === 0) return;
+    const nowMs = performance.now();
+    const queue = desired.filter(
+      (d) =>
+        (d.distM <= safeRadius || d.distM === 0) &&
+        !resident.has(d.key) &&
+        !uploadKeys.has(d.key) &&
+        failureTracker.canAttempt(d.key, nowMs),
+    );
+    if (queue.length === 0) return;
 
-    const waits: Promise<void>[] = [];
-    const trackedJobs: PendingJob[] = [];
-    for (let i = 0; i < covering.length; i++) {
-      const desc = covering[i];
-      if (resident.has(desc.key)) continue;
-      const job = dispatchTileFetch(desc, activeBudget, false, true);
-      if (!job) continue;
-      trackedJobs.push(job);
-      waits.push(
-        new Promise<void>((resolve) => {
-          job.waiters.push(resolve);
-        }),
-      );
-    }
+    const idleCap = Math.max(1, Math.floor(activeBudget.maxConcurrentIdle));
+    const maxPreloadConc = Math.max(1, Math.min(idleCap, activeLimits.maxPreloadConcurrent));
+    const maxTotalConc = Math.max(maxPreloadConc, Math.min(idleCap, activeLimits.maxConcurrentTotal));
 
-    if (waits.length === 0) return;
+    await new Promise<void>((resolve) => {
+      const session: PreloadSession = {
+        epoch,
+        budget: activeBudget,
+        maxPreloadConc,
+        maxTotalConc,
+        queue,
+        inFlightKeys: new Set<string>(),
+        pendingCommits: 0,
+        settled: false,
+        signal,
+        resolve,
+      };
+      activePreload = session;
 
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        Promise.allSettled(waits),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, safeTimeout);
-        }),
-      ]);
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-      for (let i = 0; i < trackedJobs.length; i++) {
-        trackedJobs[i].preload = false;
+      if (signal) {
+        const onAbort = () => {
+          finishPreloadSession(session, true);
+        };
+        session.onSignalAbort = onAbort;
+        signal.addEventListener('abort', onAbort, { once: true });
       }
-      if (!disposed && visibilityDirty) updateQuadtreeVisibility();
-    }
+
+      session.timer = setTimeout(() => {
+        finishPreloadSession(session, false);
+      }, safeTimeout);
+
+      pumpPreloadSession();
+    });
   }
 
   function setKansaiMask(
@@ -1834,10 +2356,31 @@ export function createNationwideGround(
     if (boundaryBox !== undefined) {
       uBoundaryBox.value.set(boundaryBox[0], boundaryBox[1], boundaryBox[2], boundaryBox[3]);
     }
+    syncAllTileMaterials();
   }
 
+  let lastReflectPassActive = uReflectPass.value > 0.5;
   function setReflectPass(active: boolean): void {
-    uReflectPass.value = active ? 1 : 0;
+    const nextActive = Boolean(active);
+    const next = nextActive ? 1 : 0;
+    uReflectPass.value = next;
+    // Compare against internal state (not shared env.uReflectPass.value, which scene.ts writes first).
+    if (lastReflectPassActive === nextActive) return;
+    lastReflectPassActive = nextActive;
+    syncAllTileMaterials();
+  }
+
+  function setAlpineSnowLine(meters: number | null): void {
+    if (typeof meters === 'number' && Number.isFinite(meters) && meters > 0) {
+      uAlpineSnowLine.value = meters;
+    } else {
+      uAlpineSnowLine.value = -1.0;
+    }
+  }
+
+  function onNetworkOnline(): void {
+    if (disposed) return;
+    failureTracker.resetOnReconnect();
   }
 
   function prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
@@ -1850,11 +2393,15 @@ export function createNationwideGround(
     proxyGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
     proxyGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1]), 2));
     proxyGeo.setIndex([0, 1, 2]);
-    const proxyMat = createTileMaterial(0, 0, dummyPhotoTex, landMaskTex, { factor: 0, units: 0 });
-    const proxyMesh = new THREE.Mesh(proxyGeo, proxyMat);
-    proxyMesh.frustumCulled = false;
+    const proxyUniforms = createTileUniforms(0, 0, dummyPhotoTex, landMaskTex);
+    const maskedProxyMat = buildTileShaderMaterial(proxyUniforms, { factor: 0, units: 0 }, false);
+    const earlyZProxyMat = buildTileShaderMaterial(proxyUniforms, { factor: 0, units: 0 }, true);
+    const maskedProxyMesh = new THREE.Mesh(proxyGeo, maskedProxyMat);
+    maskedProxyMesh.frustumCulled = false;
+    const earlyZProxyMesh = new THREE.Mesh(proxyGeo, earlyZProxyMat);
+    earlyZProxyMesh.frustumCulled = false;
     const scratchScene = new THREE.Scene();
-    scratchScene.add(proxyMesh);
+    scratchScene.add(maskedProxyMesh, earlyZProxyMesh);
 
     let rt: THREE.WebGLRenderTarget | null = null;
     try {
@@ -1883,13 +2430,14 @@ export function createNationwideGround(
     } finally {
       rt?.dispose();
       proxyGeo.dispose();
-      proxyMat.dispose();
+      maskedProxyMat.dispose();
+      earlyZProxyMat.dispose();
     }
   }
 
   function trimCaches(): void {
     if (disposed) return;
-    retryAfter.clear();
+    failureTracker.clear();
     no5mDataKeys.clear();
     for (const up of Array.from(pendingUpgradesById.values())) {
       cancelUpgradeJob(up);
@@ -1910,16 +2458,60 @@ export function createNationwideGround(
     }
   }
 
-  function getStats(): { residentTiles: number; pendingTiles: number } {
+  function getStats(): NationwideGroundStats {
+    let visibleTiles = 0;
+    let earlyZTiles = 0;
+    let maskedTiles = 0;
+    let estimatedGeometryBytes = 0;
+    let estimatedTextureBytes = 0;
+
+    for (const tile of resident.values()) {
+      estimatedGeometryBytes += tile.geoBytes;
+      estimatedTextureBytes += tile.texBytes;
+      if (tile.mesh.visible) {
+        visibleTiles++;
+        if (tile.usesEarlyZ) earlyZTiles++;
+        else maskedTiles++;
+      }
+    }
+
+    let inFlightPreload = 0;
+    for (const job of pendingByKey.values()) {
+      if (job.preload) inFlightPreload++;
+    }
+    const queuedPreload = activePreload ? activePreload.queue.length : 0;
+    const queuedUploads = uploadQueue.length + preloadUploadQueue.length;
+    const pendingRequests = pendingByKey.size;
+
     return {
       residentTiles: resident.size,
-      pendingTiles: pendingByKey.size + uploadQueue.length + preloadUploadQueue.length,
+      pendingTiles: pendingRequests + queuedUploads + queuedPreload,
+      visibleTiles,
+      hardMaxTiles: activeLimits.hardMaxTiles,
+      pendingRequests,
+      preloadRequests: inFlightPreload + queuedPreload,
+      queuedUploads,
+      abortedRequests,
+      discardedLateResults,
+      earlyZTiles,
+      maskedTiles,
+      estimatedGeometryBytes,
+      estimatedTextureBytes,
+      failureCounts: failureTracker.getStats(),
+      evictedTiles,
     };
   }
 
   function dispose(): void {
     if (disposed) return;
     disposed = true;
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('online', handleWindowOnline);
+    }
+    requestEpoch.bump('dispose');
+    if (activePreload) {
+      finishPreloadSession(activePreload, true);
+    }
     for (const job of Array.from(pendingById.values())) {
       cancelPendingJob(job);
     }
@@ -1952,11 +2544,11 @@ export function createNationwideGround(
     }
     preloadUploadQueue.length = 0;
     for (const tile of Array.from(resident.values())) {
-      disposeTile(tile);
+      disposeTile(tile, false);
     }
     resident.clear();
     no5mDataKeys.clear();
-    retryAfter.clear();
+    failureTracker.clear();
     for (let i = 0; i < ZOOM_LEVELS.length; i++) zoomMaps[i].clear();
     dummyPhotoTex.dispose();
     oceanMaskTex.dispose();
@@ -1969,9 +2561,12 @@ export function createNationwideGround(
     update,
     preloadArea,
     groundAt,
+    hasLoadedGroundAt,
     sampleWater,
     setKansaiMask,
     setReflectPass,
+    setAlpineSnowLine,
+    onNetworkOnline,
     prepareShaders,
     trimCaches,
     getStats,

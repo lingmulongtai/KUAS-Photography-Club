@@ -512,7 +512,10 @@ test('createNationwideCity skips Kansai, streams mocked MVT outside Kansai, regi
     // 1. Inside Kansai: stays completely dormant, zero fetches
     city.update(0, 120, 0, 0, -1, originKyoto, { maxCityTiles: 24 }, () => 45, false);
     assert.equal(fetchedUrls.length, 0, 'Must not fetch anything while camera stays inside Kansai');
-    assert.deepEqual(city.getStats(), { skylineTowers: 0, residentCityTiles: 0, pendingCityTiles: 0 });
+    const dormantStats = city.getStats();
+    assert.equal(dormantStats.skylineTowers, 0);
+    assert.equal(dormantStats.residentCityTiles, 0);
+    assert.equal(dormantStats.pendingCityTiles, 0);
 
     // 2. Outside Kansai (Tokyo Shinjuku): preloadArea loads skyline + streams center tile + registers colliders
     const originTokyo = { ox: lpShinjuku.x, oz: lpShinjuku.z, sx: 1, sy: 1 };
@@ -555,7 +558,11 @@ test('createNationwideCity skips Kansai, streams mocked MVT outside Kansai, regi
   }
 
   assert.equal(collider.sourceCount, 0, 'dispose() must unregister all collider sources');
-  assert.deepEqual(city.getStats(), { skylineTowers: 0, residentCityTiles: 0, pendingCityTiles: 0 });
+  const finalStats = city.getStats();
+  assert.equal(finalStats.skylineTowers, 0);
+  assert.equal(finalStats.residentCityTiles, 0);
+  assert.equal(finalStats.pendingCityTiles, 0);
+  assert.equal(finalStats.activeColliderSources, 0);
 });
 
 test('road and railway ribbon triangles have strictly +Y upward CCW geometric normals across all orientations', () => {
