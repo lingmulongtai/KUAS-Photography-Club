@@ -13,10 +13,11 @@ import {
   type RunwaySpec,
 } from './airports-data.ts';
 import { viewForward } from './spacemouse-camera.ts';
-import { stepCriticallyDampedSpring } from './bird-flight.ts';
+import { stepCriticallyDampedSpring, type FlightStreamFocus } from './bird-flight.ts';
 import type { BuildingColliderQuery } from './building-collider.ts';
 
 export { getAirportApproachRunways, type AirportApproachRunwayOption } from './airports-data.ts';
+export type { FlightStreamFocus };
 
 const RAD = Math.PI / 180;
 const MPS_TO_KT = 1.94384449;
@@ -121,6 +122,24 @@ export interface RunwayApproachFrame {
   deckOffset: number;
   aimingAlong: number;
   offshore: boolean;
+  /** Surveyed AIP aerodrome field elevation (m ASL) used as fallback while DEM streams in. */
+  elevationM: number;
+}
+
+export interface RunwayElevationOptions {
+  /** Returns false while DEM elevation at (wx, wz) has not finished streaming yet. */
+  groundLoaded?: (wx: number, wz: number) => boolean;
+  /** Explicit AIP/ledger field elevation override (m ASL); defaults to the runway's catalog `elevationM`. */
+  ledgerElevationM?: number;
+}
+
+export interface AirlinerStreamFocusOptions {
+  /** Optional active flight plan enabling early pre-descent runway bias when TOD is active. */
+  flightPlan?: Pick<AirlinerFlightPlan, 'destRunwayId' | 'distanceKm' | 'todActive'> | null;
+  /** Optional explicit destination runway ID to prioritize during pre-descent/approach. */
+  targetRunwayId?: string | null;
+  /** Optional terrain elevation beneath the aircraft (m ASL); defaults to `state.wheelAgl` when omitted. */
+  groundY?: number;
 }
 
 export interface TouchdownReport {
@@ -234,7 +253,14 @@ export interface AirlinerFlightState {
   cruiseWarp?: boolean;
   /** Instantaneous building collision impulse in [0, 1] when deflecting off a tall structure. */
   collisionBump?: number;
+  /** Smoothed runway deck reference elevation (m ASL) for jump-free DEM arrival reconciliation. */
+  anchoredDeckY?: number;
+  /** Runway ID currently associated with `anchoredDeckY`. */
+  anchoredRunwayId?: string | null;
 }
+
+/** Alias for `AirlinerFlightState`. */
+export type AirlinerState = AirlinerFlightState;
 
 export interface AirlinerFlightInput {
   /** Roll / nosewheel steer in [-1, 1] (-1 = left, +1 = right). */
@@ -292,9 +318,48 @@ export interface AirlinerChaseCameraState {
 }
 
 const AIRPORT_OFFSHORE_MAP = new Map(AIRPORTS_CATALOG.map((a) => [a.id, Boolean(a.offshore)]));
+const AIRPORT_ELEVATION_MAP = new Map(AIRPORTS_CATALOG.map((a) => [a.id, a.elevationM]));
 
-function runwayMinFloor(rwy: RunwayApproachFrame): number {
+function runwayMinFloor(rwy: Pick<RunwayApproachFrame, 'offshore'>): number {
   return rwy.offshore ? 0.5 : -50;
+}
+
+/**
+ * Resolve true ground elevation beneath a runway point, anchoring safely to the airport's
+ * surveyed AIP ledger elevation (`elevationM`, e.g. Hiroshima HIJ 331 m) whenever DEM has not
+ * finished streaming (`!groundLoaded` or `ground` returns 0 m on an inland high-elevation airport).
+ */
+export function resolveRunwayGroundElevation(
+  wx: number,
+  wz: number,
+  runway: Pick<RunwayApproachFrame, 'offshore' | 'elevationM'>,
+  ground: (x: number, z: number) => number,
+  options?: RunwayElevationOptions,
+): { elevationM: number; fromLedger: boolean } {
+  const minFloor = runwayMinFloor(runway);
+  const ledger = Number.isFinite(options?.ledgerElevationM)
+    ? (options!.ledgerElevationM as number)
+    : Number.isFinite(runway.elevationM)
+      ? runway.elevationM
+      : 0;
+
+  if (options?.groundLoaded && !options.groundLoaded(wx, wz)) {
+    return { elevationM: Math.max(minFloor, ledger), fromLedger: true };
+  }
+
+  const raw = ground(wx, wz);
+  const rawValid = Number.isFinite(raw);
+  if (!rawValid) {
+    return { elevationM: Math.max(minFloor, ledger), fromLedger: true };
+  }
+
+  // Without an explicit groundLoaded predicate, treat a 0 m reading on an inland high-elevation
+  // airport (e.g. Hiroshima HIJ 331 m, Narita NRT 43 m) as unloaded DEM and anchor to ledger.
+  if (!options?.groundLoaded && !runway.offshore && ledger >= 30 && Math.abs(raw) < 0.5) {
+    return { elevationM: Math.max(minFloor, ledger), fromLedger: true };
+  }
+
+  return { elevationM: Math.max(minFloor, raw), fromLedger: false };
 }
 
 function buildRunwayFrame(spec: RunwaySpec, reverse = false): RunwayApproachFrame {
@@ -335,6 +400,7 @@ function buildRunwayFrame(spec: RunwaySpec, reverse = false): RunwayApproachFram
     deckOffset: spec.deckOffset,
     aimingAlong: AIRLINER_AIMING_OFFSET_M,
     offshore: Boolean(spec.offshore || AIRPORT_OFFSHORE_MAP.get(spec.airportId)),
+    elevationM: AIRPORT_ELEVATION_MAP.get(spec.airportId) ?? 0,
   };
 }
 
@@ -344,14 +410,20 @@ export const RUNWAY_APPROACH_FRAMES: readonly RunwayApproachFrame[] = [
   ...AIRPORT_RUNWAYS.map((r) => buildRunwayFrame(r, true)),
 ];
 
-export function getRunwayFrame(runwayId: string): RunwayApproachFrame {
+function findRunwayFrame(runwayId: string | null | undefined): RunwayApproachFrame | null {
+  if (!runwayId) return null;
   const exact = RUNWAY_APPROACH_FRAMES.find((r) => r.runwayId === runwayId);
   if (exact) return exact;
-  const meta = AIRPORTS_CATALOG.find((a) => a.id === runwayId);
+  const meta = resolveAirportMeta(runwayId);
   if (meta) {
-    const byAirport = RUNWAY_APPROACH_FRAMES.find((r) => r.runwayId === meta.defaultApproachRunwayId);
-    if (byAirport) return byAirport;
+    return RUNWAY_APPROACH_FRAMES.find((r) => r.runwayId === meta.defaultApproachRunwayId) ?? null;
   }
+  return null;
+}
+
+export function getRunwayFrame(runwayId: string): RunwayApproachFrame {
+  const found = findRunwayFrame(runwayId);
+  if (found) return found;
   return (
     RUNWAY_APPROACH_FRAMES.find((r) => r.runwayId === 'itm-32L') ??
     RUNWAY_APPROACH_FRAMES[0]
@@ -393,6 +465,7 @@ export function evaluateRunwayGuidance(
   pos: { x: number; y: number; z: number; yawDeg: number },
   runway: RunwayApproachFrame,
   ground: (x: number, z: number) => number,
+  options?: RunwayElevationOptions,
 ): ApproachGuidance {
   const dxM = (pos.x - runway.startX) * runway.sx;
   const dzM = (pos.z - runway.startZ) * runway.sy;
@@ -401,12 +474,11 @@ export function evaluateRunwayGuidance(
   const projAlong = clamp(alongM, 0, runway.length);
   const projX = runway.startX + (runway.ux * projAlong) / runway.sx;
   const projZ = runway.startZ + (runway.uz * projAlong) / runway.sy;
-  const minFloor = runwayMinFloor(runway);
-  const deckY = Math.max(minFloor, ground(projX, projZ)) + runway.deckOffset;
+  const deckY = resolveRunwayGroundElevation(projX, projZ, runway, ground, options).elevationM + runway.deckOffset;
 
   const aimX = runway.startX + (runway.ux * runway.aimingAlong) / runway.sx;
   const aimZ = runway.startZ + (runway.uz * runway.aimingAlong) / runway.sy;
-  const aimDeckY = Math.max(minFloor, ground(aimX, aimZ)) + runway.deckOffset;
+  const aimDeckY = resolveRunwayGroundElevation(aimX, aimZ, runway, ground, options).elevationM + runway.deckOffset;
 
   const distToThresholdM = Math.max(0, -alongM);
   const distToAimingM = Math.max(1, runway.aimingAlong - alongM);
@@ -456,6 +528,7 @@ export function findBestRunwayGuidance(
   pos: { x: number; y: number; z: number; yawDeg: number },
   ground: (x: number, z: number) => number,
   preferredRunwayId: string | null = null,
+  options?: RunwayElevationOptions,
 ): ApproachGuidance | null {
   // Pre-filter nationwide runways to only those within 40 km true metric distance before sampling terrain.
   const nearby: RunwayApproachFrame[] = [];
@@ -473,7 +546,7 @@ export function findBestRunwayGuidance(
   let bestOver: ApproachGuidance | null = null;
   let bestOverScore = Infinity;
   for (const r of nearby) {
-    const g = evaluateRunwayGuidance(pos, r, ground);
+    const g = evaluateRunwayGuidance(pos, r, ground, options);
     if (g.overRunway && Math.abs(g.headingErrDeg) <= 85) {
       const score = Math.abs(g.acrossM) + Math.abs(g.headingErrDeg) * 3;
       if (score < bestOverScore) {
@@ -487,7 +560,7 @@ export function findBestRunwayGuidance(
   if (preferredRunwayId) {
     const pref = nearby.find((r) => r.runwayId === preferredRunwayId);
     if (pref) {
-      const g = evaluateRunwayGuidance(pos, pref, ground);
+      const g = evaluateRunwayGuidance(pos, pref, ground, options);
       if (
         g.alongM > -12000 &&
         g.alongM < pref.length + 1500 &&
@@ -502,7 +575,7 @@ export function findBestRunwayGuidance(
   let best: ApproachGuidance | null = null;
   let bestScore = Infinity;
   for (const r of nearby) {
-    const g = evaluateRunwayGuidance(pos, r, ground);
+    const g = evaluateRunwayGuidance(pos, r, ground, options);
     if (!g.inApproachCone) continue;
     const score = g.distToThresholdM + Math.abs(g.acrossM) * 2.5 + Math.abs(g.headingErrDeg) * 25;
     if (score < bestScore) {
@@ -517,7 +590,7 @@ export function findBestRunwayGuidance(
     let closest: ApproachGuidance | null = null;
     let closestScore = Infinity;
     for (const r of nearby) {
-      const g = evaluateRunwayGuidance(pos, r, ground);
+      const g = evaluateRunwayGuidance(pos, r, ground, options);
       const dist = Math.hypot(Math.max(0, -g.alongM, g.alongM - r.length), g.acrossM);
       if (dist > 2500) continue;
       const score = dist + Math.abs(g.headingErrDeg) * 12;
@@ -629,8 +702,91 @@ export function createAirlinerCruiseState(
 }
 
 /**
+ * Construct a stable airborne cruise state after a mid-flight map/atlas jump
+ * (e.g. cruising over Kyoto -> clicking Mt. Fuji or Sapporo), preserving `cameraMode`
+ * (`chase` / `cockpit`) and `assistEnabled` while guaranteeing safe clearance above `groundY`.
+ */
+export function computeResumedAirlinerSpawn(
+  wx: number,
+  wz: number,
+  groundY: number,
+  prevState: Pick<AirlinerFlightState, 'cameraMode' | 'assistEnabled'> &
+    Partial<Pick<AirlinerFlightState, 'yawDeg' | 'speed' | 'cruiseWarp'>>,
+  headingDeg?: number,
+  aglM = 650,
+): AirlinerFlightState {
+  const safeWx = Number.isFinite(wx) ? wx : 0;
+  const safeWz = Number.isFinite(wz) ? wz : 0;
+  const safeGroundY = Number.isFinite(groundY) ? groundY : 0;
+  const rawHeading =
+    typeof headingDeg === 'number' && Number.isFinite(headingDeg)
+      ? headingDeg
+      : typeof prevState.yawDeg === 'number' && Number.isFinite(prevState.yawDeg)
+        ? prevState.yawDeg
+        : 0;
+  const safeYaw = wrapAngle360(rawHeading);
+
+  const minSafeAgl = Math.max(AIRLINER_MIN_CLEARANCE + 216, 240);
+  const desiredAgl = Number.isFinite(aglM) ? Math.max(minSafeAgl, aglM) : 650;
+  const minSafeY = safeGroundY + minSafeAgl;
+  const maxSafeY = Math.max(AIRLINER_CEILING - 60, minSafeY);
+  const spawnY = clamp(safeGroundY + desiredAgl, minSafeY, maxSafeY);
+
+  const safeSpeed =
+    typeof prevState.speed === 'number' && Number.isFinite(prevState.speed) && prevState.speed >= AIRLINER_CRUISE_SPEED * 0.85
+      ? clamp(prevState.speed, AIRLINER_CRUISE_SPEED, AIRLINER_HIGH_ALT_MAX_SPEED)
+      : AIRLINER_CRUISE_SPEED;
+
+  const yawRad = safeYaw * RAD;
+  const { sx, sy } = metricScaleAtZ(safeWz);
+  const cameraMode: AirlinerCameraMode = prevState.cameraMode === 'cockpit' ? 'cockpit' : 'chase';
+
+  return {
+    x: safeWx,
+    y: spawnY,
+    z: safeWz,
+    yawDeg: safeYaw,
+    pitchDeg: 0,
+    bankDeg: 0,
+    speed: safeSpeed,
+    vx: (Math.sin(yawRad) * safeSpeed) / sx,
+    vy: 0,
+    vz: (-Math.cos(yawRad) * safeSpeed) / sy,
+    phase: 'flying',
+    throttle: 0.64,
+    engineN1: 0.64,
+    flaps: 0,
+    flapsDeploy: 0,
+    gearDown: false,
+    gearDeploy: 0,
+    spoilers: 0,
+    reverser: 0,
+    aileron: 0,
+    elevator: 0,
+    rudder: 0,
+    stallWarning: false,
+    gearWarning: false,
+    wheelAgl: Math.max(0, spawnY - (safeGroundY + AIRLINER_GEAR_HEIGHT)),
+    verticalSpeedMps: 0,
+    activeRunwayId: null,
+    touchdown: null,
+    justTouchedDown: false,
+    gearSquat: 0,
+    fanPhase: 0,
+    cameraMode,
+    assistEnabled: Boolean(prevState.assistEnabled),
+    runwayRemainingM: 0,
+    cruiseWarp: Boolean(prevState.cruiseWarp),
+    collisionBump: 0,
+    anchoredDeckY: undefined,
+    anchoredRunwayId: null,
+  };
+}
+
+/**
  * Spawn the airliner configured and stabilized on a 3° final approach to any runway in `AIRPORT_RUNWAYS`
  * nationwide, using true latitude-corrected WGS84 metrics for length, heading, localizer, and glideslope.
+ * Anchors safely to the airport's AIP ledger elevation (`elevationM`) whenever DEM is not yet loaded.
  */
 export function createRunwayApproachState(
   groundAt: (x: number, z: number) => number,
@@ -638,6 +794,7 @@ export function createRunwayApproachState(
   distBeforeThresholdM = 3400,
   assistEnabled = false,
   cameraMode: AirlinerCameraMode = 'chase',
+  options?: RunwayElevationOptions,
 ): AirlinerFlightState {
   const rwy = getRunwayFrame(runwayId);
   const along = -Math.max(400, distBeforeThresholdM);
@@ -646,7 +803,7 @@ export function createRunwayApproachState(
 
   const aimX = rwy.startX + (rwy.ux * rwy.aimingAlong) / rwy.sx;
   const aimZ = rwy.startZ + (rwy.uz * rwy.aimingAlong) / rwy.sy;
-  const deckY = Math.max(runwayMinFloor(rwy), groundAt(aimX, aimZ)) + rwy.deckOffset;
+  const deckY = resolveRunwayGroundElevation(aimX, aimZ, rwy, groundAt, options).elevationM + rwy.deckOffset;
   const distToAim = rwy.aimingAlong - along;
   const y = deckY + AIRLINER_GEAR_HEIGHT + distToAim * Math.tan(AIRLINER_GLIDESLOPE_DEG * RAD);
 
@@ -693,6 +850,8 @@ export function createRunwayApproachState(
     assistEnabled,
     runwayRemainingM: rwy.length,
     cruiseWarp: false,
+    anchoredDeckY: deckY,
+    anchoredRunwayId: rwy.runwayId,
   };
 }
 
@@ -706,14 +865,16 @@ export function createItamiApproachState(
   distBeforeThresholdM = AIRLINER_FINAL_DIST_M,
   assistEnabled = false,
   cameraMode: AirlinerCameraMode = 'chase',
+  options?: RunwayElevationOptions,
 ): AirlinerFlightState {
-  return createRunwayApproachState(ground, runwayId, distBeforeThresholdM, assistEnabled, cameraMode);
+  return createRunwayApproachState(ground, runwayId, distBeforeThresholdM, assistEnabled, cameraMode, options);
 }
 
 /** Line up the airliner for takeoff from its current stopped runway position (or reset to threshold if near end). */
 export function beginAirlinerTakeoff(
   state: AirlinerFlightState,
   ground: (x: number, z: number) => number,
+  options?: RunwayElevationOptions,
 ): AirlinerFlightState {
   const rwy = getRunwayFrame(state.activeRunwayId ?? 'itm-32L');
   const dxM = (state.x - rwy.startX) * rwy.sx;
@@ -726,10 +887,12 @@ export function beginAirlinerTakeoff(
     const startAlong = 95;
     state.x = rwy.startX + (rwy.ux * startAlong) / rwy.sx;
     state.z = rwy.startZ + (rwy.uz * startAlong) / rwy.sy;
-    const deckY = Math.max(runwayMinFloor(rwy), ground(state.x, state.z)) + rwy.deckOffset;
+    const deckY = resolveRunwayGroundElevation(state.x, state.z, rwy, ground, options).elevationM + rwy.deckOffset;
     state.y = deckY + AIRLINER_GEAR_HEIGHT;
     state.yawDeg = rwy.headingDeg;
     state.runwayRemainingM = rwy.length - startAlong;
+    state.anchoredDeckY = deckY;
+    state.anchoredRunwayId = rwy.runwayId;
   }
 
   state.phase = 'takeoff';
@@ -785,6 +948,269 @@ function computeAirlinerBoundsTurnBack(
   return { steer, weight: clamp(proximity * headingWeight * 1.2, 0, 1) };
 }
 
+function patchGuidanceDeck(
+  state: AirlinerFlightState,
+  guidance: ApproachGuidance,
+  deckY: number,
+): ApproachGuidance {
+  const delta = deckY - guidance.deckY;
+  if (Math.abs(delta) < 1e-4) return guidance;
+  const aimY = guidance.aimingWorld.y + delta;
+  const wheelAglM = state.y - (deckY + AIRLINER_GEAR_HEIGHT);
+  const heightAboveAim = Math.max(0, state.y - aimY);
+  const glideSlopeAngleDeg = Math.atan2(heightAboveAim, guidance.distToAimingM) / RAD;
+  const glideSlopeDots = clamp((glideSlopeAngleDeg - AIRLINER_GLIDESLOPE_DEG) / 0.35, -2.5, 2.5);
+  return {
+    ...guidance,
+    deckY,
+    wheelAglM,
+    glideSlopeAngleDeg,
+    glideSlopeDots,
+    papiWhiteLeftToRight: computePapiLights(glideSlopeAngleDeg),
+    aimingWorld: {
+      x: guidance.aimingWorld.x,
+      y: aimY,
+      z: guidance.aimingWorld.z,
+    },
+  };
+}
+
+/** Read-only view of guidance using the state's currently anchored deck elevation (without advancing dt). */
+function withAnchoredDeck(
+  state: AirlinerFlightState,
+  guidance: ApproachGuidance | null,
+): ApproachGuidance | null {
+  if (!guidance) return null;
+  if (state.anchoredRunwayId === guidance.runway.runwayId && Number.isFinite(state.anchoredDeckY)) {
+    return patchGuidanceDeck(state, guidance, state.anchoredDeckY as number);
+  }
+  return guidance;
+}
+
+/**
+ * Smoothly reconcile `state.anchoredDeckY` toward real DEM arrival once per simulation step so
+ * neither runway guidance nor aircraft altitude jumps when delayed DEM streams in.
+ */
+function reconcileAnchoredDeck(
+  state: AirlinerFlightState,
+  guidance: ApproachGuidance | null,
+  dt: number,
+): { guidance: ApproachGuidance | null; deckDelta: number } {
+  if (!guidance) return { guidance: null, deckDelta: 0 };
+  const rwyId = guidance.runway.runwayId;
+  const targetDeckY = guidance.deckY;
+  if (state.anchoredRunwayId !== rwyId || !Number.isFinite(state.anchoredDeckY)) {
+    state.anchoredRunwayId = rwyId;
+    state.anchoredDeckY = targetDeckY;
+    return { guidance, deckDelta: 0 };
+  }
+  const prevDeckY = state.anchoredDeckY as number;
+  const err = targetDeckY - prevDeckY;
+  if (Math.abs(err) < 1e-4) {
+    state.anchoredDeckY = targetDeckY;
+    return { guidance, deckDelta: targetDeckY - prevDeckY };
+  }
+  const alpha = 1 - Math.exp(-3.5 * dt);
+  const maxStep = 6.0 * dt;
+  const step = clamp(err * alpha, -maxStep, maxStep);
+  const nextDeckY = prevDeckY + step;
+  state.anchoredDeckY = nextDeckY;
+  return {
+    guidance: patchGuidanceDeck(state, guidance, nextDeckY),
+    deckDelta: step,
+  };
+}
+
+/**
+ * Predict the airliner's streaming focus for wide high-altitude cruise prefetch vs early
+ * pre-descent & approach runway prioritization.
+ * - High-altitude cruise (`aglM > 900 && !descending && !onApproach`): `priority: 'cruise'`,
+ *   projecting `clamp(speed * fetchTimeSec, 800, 14000)` m forward along the cruise corridor.
+ * - Pre-descent & approach (`onApproach || descentPhase || aglM <= 900`): `priority: 'descent-runway'`,
+ *   biasing `(focusWx, focusWz)` smoothly onto the target runway threshold & touchdown city blocks
+ *   before final descent begins so runway + buildings + colliders are ready before touchdown.
+ */
+export function computeAirlinerStreamFocus(
+  state: AirlinerFlightState,
+  fetchTimeSec = 3.5,
+  options?: AirlinerStreamFocusOptions,
+): FlightStreamFocus {
+  const safeX = Number.isFinite(state.x) ? state.x : 0;
+  const safeY = Number.isFinite(state.y) ? state.y : 1000;
+  const safeZ = Number.isFinite(state.z) ? state.z : 0;
+  const safeSpeed = Number.isFinite(state.speed) ? Math.max(0, state.speed) : AIRLINER_CRUISE_SPEED;
+  const safeFetchSec = Number.isFinite(fetchTimeSec) ? clamp(fetchTimeSec, 0.5, 25) : 3.5;
+  const rawLookaheadM = clamp(safeSpeed * safeFetchSec, 800, 14000);
+  const yawDeg = wrapAngle360(Number.isFinite(state.yawDeg) ? state.yawDeg : 0);
+  const yawRad = yawDeg * RAD;
+  const baseFwdX = Math.sin(yawRad);
+  const baseFwdZ = -Math.cos(yawRad);
+  const { sx, sy } = metricScaleAtZ(safeZ);
+
+  const aglM =
+    typeof options?.groundY === 'number' && Number.isFinite(options.groundY)
+      ? Math.max(0, safeY - options.groundY)
+      : Number.isFinite(state.wheelAgl)
+        ? Math.max(0, state.wheelAgl)
+        : Math.max(0, safeY);
+
+  const vertSpeed = Number.isFinite(state.verticalSpeedMps)
+    ? state.verticalSpeedMps
+    : Number.isFinite(state.vy)
+      ? state.vy
+      : 0;
+  const sinkRateMps = -vertSpeed;
+  const pitchDeg = Number.isFinite(state.pitchDeg) ? state.pitchDeg : 0;
+  const bankDeg = clamp(Number.isFinite(state.bankDeg) ? state.bankDeg : 0, -AIRLINER_BANK_MAX_DEG, AIRLINER_BANK_MAX_DEG);
+  const onGround = state.phase === 'rollout' || state.phase === 'stopped' || state.phase === 'takeoff';
+
+  // Resolve active / planned target runway, or discover an aligned runway within 25 km ahead.
+  const explicitRunwayId =
+    options?.targetRunwayId ?? state.activeRunwayId ?? options?.flightPlan?.destRunwayId ?? null;
+  let targetRwy = findRunwayFrame(explicitRunwayId);
+  if (!targetRwy) {
+    let bestScore = Infinity;
+    for (let i = 0; i < RUNWAY_APPROACH_FRAMES.length; i++) {
+      const r = RUNWAY_APPROACH_FRAMES[i];
+      const dxMid = (safeX - r.midX) * r.sx;
+      const dzMid = (safeZ - r.midZ) * r.sy;
+      const distSq = dxMid * dxMid + dzMid * dzMid;
+      if (distSq > 25_000 * 25_000) continue;
+      const dxS = (safeX - r.startX) * r.sx;
+      const dzS = (safeZ - r.startZ) * r.sy;
+      const along = dxS * r.ux + dzS * r.uz;
+      const across = dxS * r.rx + dzS * r.rz;
+      const headingErr = Math.abs(wrapAngle180(yawDeg - r.headingDeg));
+      if (along < -25000 || along > r.length + 200 || headingErr > 45) continue;
+      if (Math.abs(across) > Math.max(1200, Math.abs(along) * 0.45 + 600)) continue;
+      const score = Math.max(0, -along) + Math.abs(across) * 2 + headingErr * 30;
+      if (score < bestScore) {
+        bestScore = score;
+        targetRwy = r;
+      }
+    }
+  }
+
+  let alongM = 0;
+  let distToTargetM = Infinity;
+  let toTargetDxM = 0;
+  let toTargetDzM = 0;
+  let towardDot = -1;
+  let targetRwyUsable = false;
+
+  if (targetRwy) {
+    const dxS = (safeX - targetRwy.startX) * targetRwy.sx;
+    const dzS = (safeZ - targetRwy.startZ) * targetRwy.sy;
+    alongM = dxS * targetRwy.ux + dzS * targetRwy.uz;
+    const desiredAlong =
+      alongM <= targetRwy.length
+        ? clamp(Math.max(250, alongM + 800), 250, Math.max(250, targetRwy.length - 100))
+        : alongM + 800;
+    const focusX = targetRwy.startX + (targetRwy.ux * desiredAlong) / targetRwy.sx;
+    const focusZ = targetRwy.startZ + (targetRwy.uz * desiredAlong) / targetRwy.sy;
+    toTargetDxM = (focusX - safeX) * sx;
+    toTargetDzM = (focusZ - safeZ) * sy;
+    distToTargetM = Math.hypot(toTargetDxM, toTargetDzM);
+    towardDot = distToTargetM > 1 ? (toTargetDxM * baseFwdX + toTargetDzM * baseFwdZ) / distToTargetM : 1;
+    // Ignore stale activeRunwayId when far away or flying away past the runway.
+    targetRwyUsable =
+      onGround ||
+      (alongM <= targetRwy.length &&
+        distToTargetM <= 35_000 &&
+        (towardDot > 0.2 || distToTargetM < 5000));
+  }
+
+  const onApproach = Boolean(
+    targetRwy &&
+      targetRwyUsable &&
+      (onGround ||
+        (aglM <= 2600 &&
+          (distToTargetM <= 20_000 ||
+            (state.activeRunwayId === targetRwy.runwayId && distToTargetM <= 30_000)))),
+  );
+  const descentPhase =
+    onGround ||
+    sinkRateMps > 2.5 ||
+    pitchDeg < -2.5 ||
+    Boolean(state.gearDown) ||
+    state.flaps > 0 ||
+    (Number.isFinite(state.flapsDeploy) && state.flapsDeploy > 0.1) ||
+    Boolean(options?.flightPlan?.todActive);
+
+  const isCruise = aglM > 900 && !descentPhase && !onApproach;
+  const priority: FlightStreamFocus['priority'] = isCruise ? 'cruise' : 'descent-runway';
+
+  // Gentle turn lead along curved cruise path when banked, identical to straight heading at bank = 0.
+  const bankRad = bankDeg * RAD;
+  const yawRateRad = clamp(((9.81 * Math.tan(bankRad)) / Math.max(48, safeSpeed)) * 1.45, -24 * RAD, 24 * RAD);
+  const leadAngle = 0.5 * clamp(yawRateRad * safeFetchSec, -35 * RAD, 35 * RAD);
+  const cruiseYaw = yawRad + leadAngle;
+  const cruiseFwdX = Math.sin(cruiseYaw);
+  const cruiseFwdZ = -Math.cos(cruiseYaw);
+
+  let dxM = cruiseFwdX * rawLookaheadM;
+  let dzM = cruiseFwdZ * rawLookaheadM;
+  let blendedWithRunway = false;
+
+  if (!isCruise && targetRwy && targetRwyUsable) {
+    blendedWithRunway = true;
+    // Keep runway focus vector within [800, 14000] true metres:
+    // if near the far end of the runway, extend forward along runway heading to 800 m;
+    // if further than 14 km out during early pre-descent, cap at 14 km toward the threshold.
+    let rwyVecX = toTargetDxM;
+    let rwyVecZ = toTargetDzM;
+    if (distToTargetM < 800) {
+      rwyVecX = targetRwy.ux * 800;
+      rwyVecZ = targetRwy.uz * 800;
+    } else if (distToTargetM > 14000) {
+      const scale = 14000 / distToTargetM;
+      rwyVecX *= scale;
+      rwyVecZ *= scale;
+    }
+
+    const rwyWeight = onGround
+      ? 1
+      : clamp(1 - smooth01(distToTargetM, 8000, 28000), onApproach ? 0.45 : 0.25, 1);
+    dxM = dxM * (1 - rwyWeight) + rwyVecX * rwyWeight;
+    dzM = dzM * (1 - rwyWeight) + rwyVecZ * rwyWeight;
+  }
+
+  let lookaheadM: number;
+  let fwdX: number;
+  let fwdZ: number;
+  if (!blendedWithRunway) {
+    fwdX = cruiseFwdX;
+    fwdZ = cruiseFwdZ;
+    lookaheadM = rawLookaheadM;
+  } else {
+    const mag = Math.hypot(dxM, dzM);
+    if (mag > 1e-4) {
+      fwdX = dxM / mag;
+      fwdZ = dzM / mag;
+      lookaheadM = clamp(mag, 800, 14000);
+      if (Math.abs(lookaheadM - mag) > 1e-6) {
+        dxM = fwdX * lookaheadM;
+        dzM = fwdZ * lookaheadM;
+      }
+    } else {
+      fwdX = baseFwdX;
+      fwdZ = baseFwdZ;
+      lookaheadM = rawLookaheadM;
+      dxM = fwdX * lookaheadM;
+      dzM = fwdZ * lookaheadM;
+    }
+  }
+
+  return {
+    focusWx: safeX + dxM / sx,
+    focusWz: safeZ + dzM / sy,
+    fwdX,
+    fwdZ,
+    priority,
+    lookaheadM,
+  };
+}
+
 /**
  * Step simplified but believable Boeing 787-8 flight dynamics, Itami/Kansai runway approach,
  * optional landing assist, touchdown detection, rollout braking, and takeoff.
@@ -797,12 +1223,14 @@ export function stepAirlinerFlight(
   groundHeight: (x: number, z: number) => number = surfaceHeight,
   bounds: Box = DEFAULT_AIRLINER_BOUNDS,
   collider?: BuildingColliderQuery,
+  options?: RunwayElevationOptions,
 ): { state: AirlinerFlightState; guidance: ApproachGuidance | null } {
   const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
   state.justTouchedDown = false;
   state.collisionBump = 0;
   if (dt <= 0) {
-    return { state, guidance: findBestRunwayGuidance(state, groundHeight, state.activeRunwayId) };
+    const rawG = findBestRunwayGuidance(state, groundHeight, state.activeRunwayId, options);
+    return { state, guidance: withAnchoredDeck(state, rawG) };
   }
 
   const rawSteerX = Number.isFinite(input.steerX) ? clamp(input.steerX, -1, 1) : 0;
@@ -835,7 +1263,8 @@ export function stepAirlinerFlight(
   state.engineN1 += (targetN1 - state.engineN1) * (1 - Math.exp(-2.1 * dt));
   state.fanPhase = (state.fanPhase + (14 + state.engineN1 * 48) * dt) % (Math.PI * 2);
 
-  const guidance = findBestRunwayGuidance(state, groundHeight, state.activeRunwayId);
+  const rawGuidance = findBestRunwayGuidance(state, groundHeight, state.activeRunwayId, options);
+  const guidance = withAnchoredDeck(state, rawGuidance);
   if (guidance && (guidance.inApproachCone || guidance.overRunway)) {
     state.activeRunwayId = guidance.runway.runwayId;
   }
@@ -846,6 +1275,10 @@ export function stepAirlinerFlight(
 
   // ── 1. STOPPED ON RUNWAY ──────────────────────────────────────────────────
   if (state.phase === 'stopped') {
+    const reconciled = reconcileAnchoredDeck(state, rawGuidance, dt);
+    if (reconciled.guidance && Math.abs(reconciled.deckDelta) > 1e-6) {
+      state.y += reconciled.deckDelta;
+    }
     state.speed = 0;
     state.vx = 0;
     state.vy = 0;
@@ -862,15 +1295,15 @@ export function stepAirlinerFlight(
     state.elevator *= Math.exp(-6 * dt);
     state.rudder *= Math.exp(-6 * dt);
     if (input.throttleUp || state.throttle > 0.55) {
-      beginAirlinerTakeoff(state, groundHeight);
+      beginAirlinerTakeoff(state, groundHeight, options);
     }
-    return { state, guidance };
+    return { state, guidance: reconciled.guidance };
   }
 
   // ── 2. ROLLOUT AFTER TOUCHDOWN ────────────────────────────────────────────
   if (state.phase === 'rollout') {
     const rwy = guidance?.runway ?? getRunwayFrame(state.activeRunwayId ?? 'itm-32L');
-    const gNow = evaluateRunwayGuidance(state, rwy, groundHeight);
+    const gNow = withAnchoredDeck(state, evaluateRunwayGuidance(state, rwy, groundHeight, options))!;
     state.runwayRemainingM = Math.max(0, rwy.length - gNow.alongM);
 
     // Touch-and-go if pilot pushes full throttle early in rollout
@@ -919,11 +1352,12 @@ export function stepAirlinerFlight(
     state.x += (Math.sin(yawRad) * state.speed * dt) / rwy.sx;
     state.z += (-Math.cos(yawRad) * state.speed * dt) / rwy.sy;
 
-    // Keep smoothly anchored to runway or airfield surface elevation
-    const gAfter = evaluateRunwayGuidance(state, rwy, groundHeight);
+    // Keep smoothly anchored to runway or airfield surface elevation (jump-free on delayed DEM arrival)
+    const gAfterRaw = evaluateRunwayGuidance(state, rwy, groundHeight, options);
+    const gAfter = reconcileAnchoredDeck(state, gAfterRaw, dt).guidance!;
     const rollDeckY = gAfter.overRunway
       ? gAfter.deckY
-      : Math.max(runwayMinFloor(rwy), groundHeight(state.x, state.z)) + rwy.deckOffset;
+      : resolveRunwayGroundElevation(state.x, state.z, rwy, groundHeight, options).elevationM + rwy.deckOffset;
     state.y = rollDeckY + AIRLINER_GEAR_HEIGHT + 0.14 - state.gearSquat * 0.22;
     state.wheelAgl = 0;
     state.vx = (state.x - prevX) / dt;
@@ -944,7 +1378,7 @@ export function stepAirlinerFlight(
   // ── 3. TAKEOFF ROLL ───────────────────────────────────────────────────────
   if (state.phase === 'takeoff') {
     const rwy = guidance?.runway ?? getRunwayFrame(state.activeRunwayId ?? 'itm-32L');
-    const gNow = evaluateRunwayGuidance(state, rwy, groundHeight);
+    const gNow = withAnchoredDeck(state, evaluateRunwayGuidance(state, rwy, groundHeight, options))!;
     state.runwayRemainingM = Math.max(0, rwy.length - gNow.alongM);
 
     state.spoilers *= Math.exp(-8 * dt);
@@ -978,7 +1412,8 @@ export function stepAirlinerFlight(
     state.pitchDeg += (targetPitch - state.pitchDeg) * (1 - Math.exp(-3.4 * dt));
     state.elevator += (rotateCmd - state.elevator) * (1 - Math.exp(-7 * dt));
 
-    const gAfter = evaluateRunwayGuidance(state, rwy, groundHeight);
+    const gAfterRaw = evaluateRunwayGuidance(state, rwy, groundHeight, options);
+    const gAfter = reconcileAnchoredDeck(state, gAfterRaw, dt).guidance!;
     state.y = gAfter.deckY + AIRLINER_GEAR_HEIGHT + 0.14 - state.gearSquat * 0.20;
     state.gearSquat *= Math.exp(-3 * dt);
     state.wheelAgl = 0;
@@ -1108,7 +1543,9 @@ export function stepAirlinerFlight(
 
   // Longitudinal thrust vs drag + gravity along path, with high-altitude TAS envelope (>1200 m AGL -> 250 m/s)
   // and optional high-altitude cruiseWarp (>1500 m AGL -> 650 m/s) for smooth cross-Honshu flights.
-  const groundNow = groundHeight(state.x, state.z);
+  const groundNow = guidance
+    ? resolveRunwayGroundElevation(state.x, state.z, guidance.runway, groundHeight, options).elevationM
+    : groundHeight(state.x, state.z);
   const aglNow = Math.max(0, state.y - groundNow);
   const highAltBlend = smooth01(aglNow, 1200, 6500);
   const baseMaxSpeed = AIRLINER_MAX_SPEED + (AIRLINER_HIGH_ALT_MAX_SPEED - AIRLINER_MAX_SPEED) * highAltBlend;
@@ -1159,10 +1596,17 @@ export function stepAirlinerFlight(
   state.y = Math.min(AIRLINER_CEILING, state.y + vy * dt);
 
   // Check runway / airfield contact vs terrain/building safety floor
-  const gAfter = findBestRunwayGuidance(state, groundHeight, state.activeRunwayId);
+  const gAfterRaw = findBestRunwayGuidance(state, groundHeight, state.activeRunwayId, options);
+  const gAfter = reconcileAnchoredDeck(state, gAfterRaw, dt).guidance;
   const onAirfield = inAirportClearing(state.x, state.z);
+  if (!gAfter && !onAirfield) {
+    state.anchoredDeckY = undefined;
+    state.anchoredRunwayId = null;
+  }
   const surfHere = surfaceHeight(state.x, state.z);
-  const groundHere = groundHeight(state.x, state.z);
+  const groundHere = gAfter
+    ? resolveRunwayGroundElevation(state.x, state.z, gAfter.runway, groundHeight, options).elevationM
+    : groundHeight(state.x, state.z);
   const isOverRunway = Boolean(gAfter && gAfter.overRunway);
   const runwayDeckY = gAfter ? gAfter.deckY : groundHere + 0.45;
   const closeFinal = Boolean(gAfter && gAfter.inApproachCone && gAfter.distToThresholdM < 1500);
@@ -1263,12 +1707,15 @@ export function stepAirlinerFlight(
       }
       // Prevent clipping through terrain outside airports (use smooth ground when 3D collider handles buildings).
       const terrainFloorFn = collider ? groundHeight : surfaceHeight;
-      const floorNow = terrainFloorFn(state.x, state.z);
+      const rawFloorNow = terrainFloorFn(state.x, state.z);
+      const floorNow = gAfter ? Math.max(rawFloorNow, groundHere) : rawFloorNow;
       const look = Math.max(90, state.speed * 1.4);
-      const aheadSurf = terrainFloorFn(
-        state.x + (Math.sin(yawRad) * look) / localScale.sx,
-        state.z - (Math.cos(yawRad) * look) / localScale.sy,
-      );
+      const aheadX = state.x + (Math.sin(yawRad) * look) / localScale.sx;
+      const aheadZ = state.z - (Math.cos(yawRad) * look) / localScale.sy;
+      const rawAheadSurf = terrainFloorFn(aheadX, aheadZ);
+      const aheadSurf = gAfter
+        ? Math.max(rawAheadSurf, resolveRunwayGroundElevation(aheadX, aheadZ, gAfter.runway, groundHeight, options).elevationM)
+        : rawAheadSurf;
       const minAllowedY = Math.max(floorNow, aheadSurf - 18) + AIRLINER_MIN_CLEARANCE;
       if (state.y < minAllowedY + 28) {
         const cushion = 1 - smooth01(state.y - minAllowedY, 0, 28);

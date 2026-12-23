@@ -71,9 +71,9 @@ export interface TrainFleetSnapshot {
   serviceCount: number;
   routeIds: readonly string[];
   svcRoute: Int16Array;
-  svcX: Float32Array;
-  svcY: Float32Array;
-  svcZ: Float32Array;
+  svcX: Float32Array | Float64Array;
+  svcY: Float32Array | Float64Array;
+  svcZ: Float32Array | Float64Array;
   svcDx: Float32Array;
   svcDz: Float32Array;
   svcHalfSpan: Float32Array;
@@ -210,7 +210,9 @@ function smooth01(x: number, edge0: number, edge1: number): number {
 }
 
 function classifyTrainKind(routeId: string): TrainAudioKind {
-  if (routeId === 'jr-shinkansen') return 'shinkansen';
+  if (routeId === 'jr-shinkansen' || routeId === 'shinkansen' || routeId.startsWith('shinkansen-')) {
+    return 'shinkansen';
+  }
   if (routeId.startsWith('randen')) return 'randen';
   return 'commuter';
 }
@@ -593,13 +595,23 @@ export function updateAudioEnvContext(src: AudioEnvSources, out: AudioEnvContext
 
     // Estimate nationwide forest from elevation, non-urban, non-water, non-beach, and alpine treeline
     // (descending smoothstep(2350, 1700, groundY) => 0 above 2,350 m barren rock/snow on Mt. Fuji!).
+    // Also honor an optional nationwide park/woodland sampler (e.g. Imperial Palace, Yoyogi, Shinjuku Gyoen,
+    // Odori Park, Miyajima, Shuri Hills) so major parks outside Kansai get crisp woodland birds & breeze.
     const treeline = 1 - smooth01(groundY, 1700, 2350);
     const elevForest = 0.25 + 0.75 * smooth01(groundY, 15, 220);
-    forestFactor = clamp(
-      elevForest * (1 - urbanFactor) * (1 - waterFactor) * (1 - coastSurfFactor * 0.65) * treeline,
-      0,
-      1,
-    );
+    let parkWoodland = 0;
+    const sampleWoodland = src.sampleWoodland;
+    if (sampleWoodland) {
+      const wSum =
+        clamp01Finite(sampleWoodland(camX, camZ)) +
+        clamp01Finite(sampleWoodland(camX + WOODLAND_TAP_RADIUS_M, camZ)) +
+        clamp01Finite(sampleWoodland(camX - WOODLAND_TAP_RADIUS_M, camZ)) +
+        clamp01Finite(sampleWoodland(camX, camZ + WOODLAND_TAP_RADIUS_M)) +
+        clamp01Finite(sampleWoodland(camX, camZ - WOODLAND_TAP_RADIUS_M));
+      parkWoodland = smooth01(wSum * 0.2, 0.08, 0.62);
+    }
+    const baseForest = elevForest * (1 - urbanFactor) * (1 - waterFactor) * (1 - coastSurfFactor * 0.65);
+    forestFactor = clamp(Math.max(baseForest, parkWoodland * (1 - waterFactor)) * treeline, 0, 1);
   }
 
   urbanFactor = clamp(urbanFactor, 0, 1);
@@ -613,11 +625,17 @@ export function updateAudioEnvContext(src: AudioEnvSources, out: AudioEnvContext
     0,
     1,
   );
-  const ruralNatureFactor = clamp(
-    Math.max(forestFactor, (1 - urbanFactor) * (1 - waterFactor * 0.5) * 0.65),
-    0,
-    1,
-  );
+  const ruralNatureFactor = inKansai
+    ? clamp(Math.max(forestFactor, (1 - urbanFactor) * (1 - waterFactor * 0.5) * 0.65), 0, 1)
+    : clamp(
+        Math.max(
+          forestFactor,
+          (1 - urbanFactor) * (1 - oceanFactor * 0.55) * (1 - lakeFactor * 0.15) * 0.72,
+          alpineWindFactor * (1 - urbanFactor) * 0.85,
+        ),
+        0,
+        1,
+      );
 
   const airportDistM =
     src.nearestAirportDistM !== undefined &&
@@ -642,24 +660,33 @@ export function updateAudioEnvContext(src: AudioEnvSources, out: AudioEnvContext
   out.latDeg = latDeg;
   out.ruralNatureFactor = ruralNatureFactor;
 
-  // 4. Live road traffic probe
+  // 4. Live road traffic probe (works identically inside Kansai and nationwide outside Kansai)
   const traffic = src.trafficProbe;
   if (traffic) {
     out.roadProximity = clamp01Finite(traffic.flowDensity);
-    if (traffic.hasNearest && aglM < 135) {
+    const speed = Number.isFinite(traffic.carSpeed) ? Math.max(0, traffic.carSpeed) : 0;
+    if (traffic.hasNearest && aglM < 135 && speed > 0.25) {
       const dx = traffic.carX - camX;
       const dy = traffic.carY - camY;
       const dz = traffic.carZ - camZ;
       const dist = Math.hypot(dx, dy, dz);
-      const speed = Number.isFinite(traffic.carSpeed) ? Math.max(0, traffic.carSpeed) : 0;
       const strength =
-        (1 - smooth01(dist, 18, 165)) *
-        clamp(speed / 14, 0.25, 1) *
-        (1 - smooth01(aglM, 45, 135));
-      out.carPassStrength = clamp01Finite(strength);
-      out.carPassPan = computeStereoPan(dx, dy, dz, rx, ry, rz);
-      out.carPassSpeed = speed;
-      out.carIsBus = Boolean(traffic.carIsBus);
+        Number.isFinite(dist) && dist < 165
+          ? (1 - smooth01(dist, 18, 165)) *
+            clamp(speed / 14, 0.25, 1) *
+            (1 - smooth01(aglM, 45, 135))
+          : 0;
+      if (strength > 0) {
+        out.carPassStrength = clamp01Finite(strength);
+        out.carPassPan = computeStereoPan(dx, dy, dz, rx, ry, rz);
+        out.carPassSpeed = speed;
+        out.carIsBus = Boolean(traffic.carIsBus);
+      } else {
+        out.carPassStrength = 0;
+        out.carPassPan = 0;
+        out.carPassSpeed = 0;
+        out.carIsBus = false;
+      }
     } else {
       out.carPassStrength = 0;
       out.carPassPan = 0;
@@ -747,7 +774,7 @@ export function updateAudioEnvContext(src: AudioEnvSources, out: AudioEnvContext
       const dy = py - camY;
       const dz = pz - camZ;
       const dist3d = Math.hypot(dx, dy, dz);
-      if (dist3d >= maxRange) continue;
+      if (!Number.isFinite(dist3d) || dist3d >= maxRange) continue;
 
       const speed = Number.isFinite(svcSpeed[s]) ? Math.max(0, svcSpeed[s]) : 0;
       if (speed <= 0.05) continue;
@@ -805,11 +832,13 @@ export function updateAudioEnvContext(src: AudioEnvSources, out: AudioEnvContext
     }
   }
 
-  // 6. Grade crossing copy (all zeroes/false when null)
-  const crossing = src.crossingResult;
-  if (crossing) {
-    out.crossingActive = Boolean(crossing.active);
-    out.crossingIntensity = clamp01Finite(crossing.intensity);
+  // 6. Grade crossing copy — strict invariant: ALWAYS inactive/zero outside Kansai,
+  //    when `crossingResult` is null, or when inactive / zero intensity (never rings on Shinkansen or elevated tracks).
+  const crossing = inKansai ? src.crossingResult : null;
+  const crossingIntensity = crossing && crossing.active ? clamp01Finite(crossing.intensity) : 0;
+  if (crossing && crossing.active && crossingIntensity > 0) {
+    out.crossingActive = true;
+    out.crossingIntensity = crossingIntensity;
     out.crossingDistM = Number.isFinite(crossing.distM) ? Math.max(0, crossing.distM) : 0;
     const cPan = Number.isFinite(crossing.pan) ? clamp(crossing.pan, -1, 1) : 0;
     out.crossingPan = cPan === 0 ? 0 : cPan;

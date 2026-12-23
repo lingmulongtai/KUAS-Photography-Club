@@ -345,7 +345,9 @@ test('createNationwideGround initializes cleanly without Worker in Node and regi
   const env = createEnv();
   const ground = createNationwideGround(env, { kansaiBox: [-80000, -70000, 70000, 80000] });
   assert.equal(ground.group.name, 'nationwide-ground');
-  assert.deepEqual(ground.getStats(), { residentTiles: 0, pendingTiles: 0 });
+  const initStats = ground.getStats();
+  assert.equal(initStats.residentTiles, 0);
+  assert.equal(initStats.pendingTiles, 0);
   assert.equal(ground.groundAt(0, 0), null);
   assert.equal(ground.sampleWater(0, 0), 0);
 
@@ -482,7 +484,9 @@ test('createNationwideGround handles quadtree parent hiding, hierarchical ground
     );
 
     ground.dispose();
-    assert.deepEqual(ground.getStats(), { residentTiles: 0, pendingTiles: 0 });
+    const disposedStats = ground.getStats();
+    assert.equal(disposedStats.residentTiles, 0);
+    assert.equal(disposedStats.pendingTiles, 0);
   } finally {
     globalThis.Worker = prevWorker;
     globalThis.OffscreenCanvas = prevOffscreen;
@@ -1230,11 +1234,26 @@ test('createNationwideGround: 2-worker pool, zero-tile drain, trimCaches, preloa
     const kawaguchi = toLocal(35.518, 138.758); // Lake Kawaguchi north shore looking south toward Mt. Fuji
     const t4Budget = nationwideBudgetForTier(4);
 
-    // 1. preloadArea accepts explicit budget (Tier 4: 512px) AND south look direction (fwdX=0, fwdZ=1 -> Mt. Fuji!).
+    // 1. preloadArea accepts explicit budget (Tier 4: 512px) AND south look direction (fwdX=0, fwdZ=1 -> Mt. Fuji!),
+    //    while capping simultaneous in-flight preload requests cleanly under shared concurrency budget.
     const preloadPromise = ground.preloadArea(kawaguchi.x, kawaguchi.z, 18000, 2000, t4Budget, 0, 1);
     const totalWorkers = spawned.length;
     const expectedPool = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency <= 4) ? 1 : 2;
     assert.equal(totalWorkers, expectedPool, `Tier 4 spawns ${expectedPool} worker(s)`);
+    const firstWave = spawned.flatMap((w) => w.requests.map((req) => ({ w, req })));
+    assert.ok(firstWave.length > 0 && firstWave.length <= t4Budget.maxConcurrentIdle, `first preload wave (${firstWave.length}) respects concurrency cap <= ${t4Budget.maxConcurrentIdle}`);
+
+    // Drain concurrency-capped preload waves and verify frame-paced commit completes with live groundAt & SHADOW_LAYER enabled.
+    const deliveredIds = new Set();
+    let safety = 0;
+    while (safety++ < 16) {
+      const batch = spawned.flatMap((w) => w.requests.filter((r) => !deliveredIds.has(r.id)).map((req) => ({ w, req })));
+      if (batch.length === 0) break;
+      for (const { w, req } of batch) {
+        deliveredIds.add(req.id);
+        w.deliver(req, { elev: 830 });
+      }
+    }
     const preloadReqs = spawned.flatMap((w) => w.requests.map((req) => ({ w, req })));
     assert.ok(preloadReqs.length > 0);
     assert.ok(preloadReqs.every(({ req }) => req.maxTexturePx === 512), 'preloadArea honors passed Tier 4 budget');
@@ -1244,8 +1263,6 @@ test('createNationwideGround: 2-worker pool, zero-tile drain, trimCaches, preloa
     const northCount = preloadReqs.filter(({ req }) => tileToLocalBounds(req.z, req.tx, req.ty).cz < kawaguchi.z).length;
     assert.ok(southCount > northCount, `south-facing preload (${southCount}) beats north (${northCount})`);
 
-    // Deliver all preload tiles and verify frame-paced commit completes with live groundAt & SHADOW_LAYER enabled.
-    for (const { w, req } of preloadReqs) w.deliver(req, { elev: 830 });
     await preloadPromise;
     assert.ok(ground.getStats().residentTiles > 0);
     assert.ok(Math.abs((ground.groundAt(kawaguchi.x, kawaguchi.z) ?? 0) - 830) < 0.1);

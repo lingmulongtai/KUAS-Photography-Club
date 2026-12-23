@@ -39,6 +39,8 @@ export const BIRD_YAW_RATE_DEG = 86;
 
 /** Minimum clearance above smooth terrain during flight (metres). */
 export const BIRD_MIN_CLEARANCE = 12;
+/** Safe minimum altitude floor (m ASL) enforced when DEM terrain beneath the eagle is not yet loaded. */
+export const BIRD_UNLOADED_MIN_ALTITUDE = 180;
 /** Vertical band above minimum clearance where aerodynamic push-up begins (metres). */
 export const BIRD_SOFT_CLEARANCE_BAND = 24;
 /** Height of the eagle torso center above the perch surface when standing (metres). */
@@ -79,6 +81,27 @@ export const EAGLE_PERCH_CHASE_HEIGHT = 2.05;
 export const DEFAULT_BIRD_BOUNDS: Box = [-34000, -19000, 13000, 20000];
 
 export type EagleFlightPhase = 'flying' | 'flaring' | 'landed' | 'takeoff';
+export type BirdCameraMode = 'chase' | 'first-person' | 'cockpit';
+
+export interface FlightStreamFocus {
+  /** World coordinate (Kyoto tangent frame) to prioritize for terrain/city/collider streaming. */
+  readonly focusWx: number;
+  readonly focusWz: number;
+  /** Unit lookahead heading (+x east, +z south). */
+  readonly fwdX: number;
+  readonly fwdZ: number;
+  /** Recommended detail streaming priority mode. */
+  readonly priority: 'low-turn' | 'cruise' | 'descent-runway';
+  /** Lookahead distance in true metres. */
+  readonly lookaheadM: number;
+}
+
+export interface BirdFlightOptions {
+  /** Returns false while DEM elevation at (x, z) is still streaming in. */
+  groundLoaded?: (x: number, z: number) => boolean;
+  /** Safe minimum altitude floor (m ASL) while flying over unloaded DEM tiles. Defaults to BIRD_UNLOADED_MIN_ALTITUDE. */
+  unloadedMinAltitudeM?: number;
+}
 
 export interface BirdFlightState {
   x: number;
@@ -132,6 +155,8 @@ export interface BirdFlightState {
   visualRollDeg: number;
   /** Instantaneous building collision impulse in [0, 1] for subtle audio/tactile feedback (decays to 0). */
   collisionBump?: number;
+  /** Active eagle camera mode preserved across mid-flight atlas jumps. */
+  cameraMode?: BirdCameraMode;
 }
 
 export interface BirdFlightInput {
@@ -364,6 +389,72 @@ export function createInitialBirdState(
     rollProgress: 0,
     visualRollDeg: 0,
     collisionBump: 0,
+    cameraMode: 'chase',
+  };
+}
+
+/**
+ * Construct a safe resumed airborne eagle state after a mid-flight map/atlas jump
+ * (e.g. flying in Kyoto -> clicking Mt. Fuji or Sapporo), preserving heading, soaring speed,
+ * and camera mode while guaranteeing safe clearance above `groundY`.
+ */
+export function computeResumedEagleSpawn(
+  wx: number,
+  wz: number,
+  groundY: number,
+  prevState: Pick<BirdFlightState, 'yawDeg' | 'speed' | 'cameraMode'>,
+  aglM = BIRD_ENTER_AGL,
+): BirdFlightState {
+  const safeWx = Number.isFinite(wx) ? wx : 0;
+  const safeWz = Number.isFinite(wz) ? wz : 0;
+  const safeGroundY = Number.isFinite(groundY) ? groundY : 0;
+  const safeYaw = wrapAngle360(Number.isFinite(prevState.yawDeg) ? prevState.yawDeg : 0);
+
+  const minAirSpeed = BIRD_BASE_SPEED * BIRD_SPEED_MIN;
+  const maxAirSpeed = BIRD_BASE_SPEED * BIRD_SPEED_MAX * BIRD_BOOST_MULT;
+  const safeSpeed =
+    Number.isFinite(prevState.speed) && prevState.speed > 1
+      ? clamp(prevState.speed, minAirSpeed, maxAirSpeed)
+      : BIRD_BASE_SPEED;
+
+  const minSafeAgl = Math.max(BIRD_MIN_CLEARANCE + 18, 30);
+  const desiredAgl = Number.isFinite(aglM) ? Math.max(minSafeAgl, aglM) : BIRD_ENTER_AGL;
+  const minSafeY = safeGroundY + minSafeAgl;
+  const maxSafeY = Math.max(BIRD_CEILING - 20, safeGroundY + BIRD_MIN_CLEARANCE + 180);
+  const spawnY = clamp(safeGroundY + desiredAgl, minSafeY, maxSafeY);
+
+  const fwd = viewForward(safeYaw, 0);
+  const { sx, sy } = metricScaleAtZ(safeWz);
+  return {
+    x: safeWx,
+    y: spawnY,
+    z: safeWz,
+    yawDeg: safeYaw,
+    pitchDeg: 0,
+    bankDeg: 0,
+    speed: safeSpeed,
+    swoopSpeed: 0,
+    boostBlend: 0,
+    flapPhase: 0,
+    flapAmp: 0,
+    vx: (fwd.x * safeSpeed) / sx,
+    vy: 0,
+    vz: (fwd.z * safeSpeed) / sy,
+    phase: 'flying',
+    thermalLift: 0,
+    diveTuck: 0,
+    spreadBrake: 0,
+    tailFan: 0.3,
+    tailPitch: 0,
+    wingLoad: 0.15,
+    perchBlend: 0,
+    phaseTime: 0,
+    smoothBuildingHeight: 0,
+    rollDir: 0,
+    rollProgress: 0,
+    visualRollDeg: 0,
+    collisionBump: 0,
+    cameraMode: prevState.cameraMode ?? 'chase',
   };
 }
 
@@ -419,6 +510,111 @@ export function computeEagleYawRateDeg(bankDeg: number): number {
 }
 
 /**
+ * Predict the eagle's streaming focus along its live curved turning arc in true WGS84 metres.
+ * Sharp banks (`|bankDeg| > 10`) or low altitude switch to `'low-turn'` and bias the focus
+ * closer along the actual curved corridor so terrain, rooftops, and building colliders load
+ * ahead of the turning wing rather than along an obsolete straight tangent.
+ */
+export function computeEagleStreamFocus(
+  state: BirdFlightState,
+  lookaheadSec = 2.6,
+  groundY?: number,
+): FlightStreamFocus {
+  const safeX = Number.isFinite(state.x) ? state.x : 0;
+  const safeY = Number.isFinite(state.y) ? state.y : BIRD_ENTER_AGL;
+  const safeZ = Number.isFinite(state.z) ? state.z : 0;
+  const safeYaw = wrapAngle360(Number.isFinite(state.yawDeg) ? state.yawDeg : 0);
+  const safePitch = clamp(Number.isFinite(state.pitchDeg) ? state.pitchDeg : 0, BIRD_PITCH_MIN_DEG, BIRD_PITCH_MAX_DEG);
+  const safeBank = clamp(Number.isFinite(state.bankDeg) ? state.bankDeg : 0, -BIRD_BANK_MAX_DEG, BIRD_BANK_MAX_DEG);
+  const safeSpeed = Number.isFinite(state.speed) ? Math.max(0, state.speed) : BIRD_BASE_SPEED;
+  const safeLookaheadSec = Number.isFinite(lookaheadSec) ? clamp(lookaheadSec, 0.25, 8) : 2.6;
+  const { sx, sy } = metricScaleAtZ(safeZ);
+  const yawRad = safeYaw * RAD;
+
+  const estAgl =
+    typeof groundY === 'number' && Number.isFinite(groundY)
+      ? Math.max(0, safeY - groundY)
+      : Math.max(0, safeY - (Number.isFinite(state.smoothBuildingHeight) ? state.smoothBuildingHeight : 0));
+
+  const absBank = Math.abs(safeBank);
+  const isAirborneCruise = state.phase === 'flying' || !state.phase;
+  const isLowAgl = estAgl <= 120;
+  const isSharpBank = absBank > 10;
+  const isLowTurn = !isAirborneCruise || isLowAgl || isSharpBank;
+  const priority: FlightStreamFocus['priority'] = isLowTurn ? 'low-turn' : 'cruise';
+
+  if (state.phase === 'landed' || safeSpeed < 1) {
+    const idleLookM = 18;
+    const fwdX = Math.sin(yawRad);
+    const fwdZ = -Math.cos(yawRad);
+    return {
+      focusWx: safeX + (fwdX * idleLookM) / sx,
+      focusWz: safeZ + (fwdZ * idleLookM) / sy,
+      fwdX,
+      fwdZ,
+      priority: 'low-turn',
+      lookaheadM: idleLookM,
+    };
+  }
+
+  // Bias lookahead closer along the turning arc during low-altitude or sharply banked flight
+  // so rooftop landing surfaces and obstacle colliders stay prioritized immediately ahead of the wing.
+  const bankSharpness = smooth01(absBank, 10, BIRD_BANK_MAX_DEG);
+  const lowFactor = isLowAgl ? 1 - smooth01(estAgl, 24, 120) : 0;
+  const phaseBias = state.phase === 'flaring' ? 0.14 : state.phase === 'takeoff' ? 0.08 : 0;
+  const closeBias = isLowTurn
+    ? clamp(0.84 - 0.18 * bankSharpness - 0.14 * lowFactor - phaseBias, 0.45, 0.85)
+    : 1.0;
+  const effectiveSec = safeLookaheadSec * closeBias;
+
+  const pitchCos = Math.max(0.45, Math.cos(safePitch * RAD));
+  const horizSpeed = Math.max(8, safeSpeed * pitchCos);
+
+  const boostBlend = clamp(Number.isFinite(state.boostBlend) ? state.boostBlend : 0, 0, 1);
+  const turnBoost = state.phase === 'flaring' ? 1 : 1 + 0.14 * boostBlend;
+  const omega = computeEagleYawRateDeg(safeBank) * turnBoost * RAD;
+
+  let dxM: number;
+  let dzM: number;
+  if (Math.abs(omega) < 1e-4) {
+    const dist = horizSpeed * effectiveSec;
+    dxM = Math.sin(yawRad) * dist;
+    dzM = -Math.cos(yawRad) * dist;
+  } else {
+    // Cap angular integration at 95 deg so sustained full-bank carving stays strictly forward
+    // into the turning corridor instead of curling back behind the eagle.
+    const maxTurnRad = 95 * RAD;
+    const tArc = Math.min(effectiveSec, maxTurnRad / Math.abs(omega));
+    const endYaw = yawRad + omega * tArc;
+    dxM = (horizSpeed / omega) * (Math.cos(yawRad) - Math.cos(endYaw));
+    dzM = (horizSpeed / omega) * (Math.sin(yawRad) - Math.sin(endYaw));
+  }
+
+  let lookaheadM = Math.hypot(dxM, dzM);
+  let fwdX: number;
+  let fwdZ: number;
+  if (lookaheadM > 1e-4) {
+    fwdX = dxM / lookaheadM;
+    fwdZ = dzM / lookaheadM;
+  } else {
+    fwdX = Math.sin(yawRad);
+    fwdZ = -Math.cos(yawRad);
+    lookaheadM = 12;
+    dxM = fwdX * lookaheadM;
+    dzM = fwdZ * lookaheadM;
+  }
+
+  return {
+    focusWx: safeX + dxM / sx,
+    focusWz: safeZ + dzM / sy,
+    fwdX,
+    fwdZ,
+    priority,
+    lookaheadM,
+  };
+}
+
+/**
  * Advance the eagle soaring/gliding/landing flight model by `dtSec` seconds.
  * Handles soaring energy & gentle glide sink, ridge/thermal lift, coordinated banking
  * (with slight nose-down in steep banks), wing/tail pose dynamics, flare landing onto
@@ -432,6 +628,7 @@ export function stepBirdFlight(
   bounds: Box = DEFAULT_BIRD_BOUNDS,
   terrainHeight?: (x: number, z: number) => number,
   collider?: BuildingColliderQuery,
+  options?: BirdFlightOptions | ((x: number, z: number) => boolean),
 ): BirdFlightState {
   const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
   if (dt <= 0) return state;
@@ -460,6 +657,12 @@ export function stepBirdFlight(
   const braking = Boolean(input.brake);
   const hasSeparateTerrain = typeof terrainHeight === 'function';
   const baseTerrainFn = terrainHeight ?? surfaceHeight;
+  const groundLoadedFn = typeof options === 'function' ? options : options?.groundLoaded;
+  const unloadedMinAlt =
+    typeof options === 'object' && options && Number.isFinite(options.unloadedMinAltitudeM)
+      ? Math.max(BIRD_MIN_CLEARANCE + 20, options.unloadedMinAltitudeM as number)
+      : BIRD_UNLOADED_MIN_ALTITUDE;
+  const isGroundLoaded = (x: number, z: number): boolean => (groundLoadedFn ? Boolean(groundLoadedFn(x, z)) : true);
   const { sx, sy } = metricScaleAtZ(state.z);
 
   /** Exact perchable elevation directly beneath (x, z), preferring exact 3D building rooftops when collider is active. */
@@ -473,7 +676,9 @@ export function stepBirdFlight(
   // ── 1. LANDED / PERCHED STATE ─────────────────────────────────────────────
   if (state.phase === 'landed') {
     const floorHere = exactPerchSurfaceAt(state.x, state.z, state.y + 3);
-    state.y = floorHere + EAGLE_PERCH_HEIGHT;
+    state.y = isGroundLoaded(state.x, state.z)
+      ? floorHere + EAGLE_PERCH_HEIGHT
+      : Math.max(state.y, floorHere + EAGLE_PERCH_HEIGHT);
     state.speed = 0;
     state.swoopSpeed = 0;
     state.vx = 0;
@@ -583,20 +788,23 @@ export function stepBirdFlight(
   state.perchBlend *= Math.exp(-8 * dt);
   if (state.perchBlend < 0.005) state.perchBlend = 0;
 
+  const hereLoaded = isGroundLoaded(state.x, state.z);
   const floorHere = exactPerchSurfaceAt(state.x, state.z, state.y + 6);
   const aglHere = state.y - floorHere;
 
   // Decide whether to enter or sustain landing flare:
   // Triggered explicitly by holding Brake/Land near the ground/rooftops/trees, OR by flying
   // gently slow (speed slider <= 0.75x or speed < 17 m/s) while descending softly without boost.
+  // Reject landing/perching attempts whenever DEM beneath the eagle is not yet loaded.
   const canApproachLand =
+    hereLoaded &&
     !input.boost &&
     (braking
       ? aglHere < 48
       : speedMult <= 0.75 && state.speed < 17.5 && aglHere < 18 && rawSteerY >= -0.2);
 
   if (state.phase === 'flaring') {
-    if (input.boost || aglHere > 54 || (!braking && rawSteerY > 0.55 && aglHere > 8)) {
+    if (!hereLoaded || input.boost || aglHere > 54 || (!braking && rawSteerY > 0.55 && aglHere > 8)) {
       state.phase = 'flying';
       state.phaseTime = 0;
     }
@@ -685,6 +893,15 @@ export function stepBirdFlight(
     const maxClimbNearCeiling = BIRD_PITCH_MAX_DEG * smooth01(ceilingHeadroom, 0, 140);
     state.pitchDeg = Math.min(state.pitchDeg, maxClimbNearCeiling);
   }
+  // Symmetrically level nose-down pitch near the unloaded-DEM floor so the eagle levels out
+  // cleanly instead of diving nose-down against the safety cushion over streaming mountain tiles.
+  if (!hereLoaded && !isFlaring) {
+    const unloadedHeadroom = state.y - unloadedMinAlt;
+    if (unloadedHeadroom < 68 && state.pitchDeg < 0) {
+      const maxDiveNearUnloaded = BIRD_PITCH_MIN_DEG * smooth01(unloadedHeadroom, BIRD_SOFT_CLEARANCE_BAND * 0.5, 68);
+      state.pitchDeg = Math.max(state.pitchDeg, maxDiveNearUnloaded);
+    }
+  }
 
   // 4. Anticipatory terrain clearance + building collision mode:
   // When a real 3D BuildingColliderQuery is supplied, skip artificial rooftop lift cushions so
@@ -711,9 +928,17 @@ export function stepBirdFlight(
   if (!isFlaring) {
     const look1 = Math.max(24, state.speed * 0.75);
     const look2 = Math.max(58, state.speed * 1.65);
-    const terrAhead1 = baseTerrainFn(state.x + (sinY * look1) / sx, state.z - (cosY * look1) / sy);
-    const terrAhead2 = baseTerrainFn(state.x + (sinY * look2) / sx, state.z - (cosY * look2) / sy);
-    const anticipatedTerrain = Math.max(terrainHere, terrAhead1 - 3, terrAhead2 - 12);
+    const ax1 = state.x + (sinY * look1) / sx;
+    const az1 = state.z - (cosY * look1) / sy;
+    const ax2 = state.x + (sinY * look2) / sx;
+    const az2 = state.z - (cosY * look2) / sy;
+    const unloadedTerrainFloor = unloadedMinAlt - BIRD_MIN_CLEARANCE;
+    const safeHereTerrain = hereLoaded ? terrainHere : Math.max(terrainHere, unloadedTerrainFloor);
+    const rawAhead1 = baseTerrainFn(ax1, az1);
+    const rawAhead2 = baseTerrainFn(ax2, az2);
+    const terrAhead1 = isGroundLoaded(ax1, az1) ? rawAhead1 : Math.max(rawAhead1, unloadedTerrainFloor);
+    const terrAhead2 = isGroundLoaded(ax2, az2) ? rawAhead2 : Math.max(rawAhead2, unloadedTerrainFloor);
+    const anticipatedTerrain = Math.max(safeHereTerrain, terrAhead1 - 3, terrAhead2 - 12);
     const safeTerrainY = anticipatedTerrain + BIRD_MIN_CLEARANCE;
 
     const marginAboveTerrain = state.y - safeTerrainY;
@@ -795,16 +1020,17 @@ export function stepBirdFlight(
 
   // 6. Soaring vertical physics: gentle glide sink offset by ridge/thermal lift & climbing wingbeats.
   const ridgeHeight = baseTerrainFn;
-  const thermalLift = isFlaring
-    ? 0
-    : computeEagleThermalLift(
-        state.x,
-        state.y,
-        state.z,
-        state.bankDeg,
-        ridgeHeight,
-        terrainHere,
-      );
+  const thermalLift =
+    isFlaring || !hereLoaded
+      ? 0
+      : computeEagleThermalLift(
+          state.x,
+          state.y,
+          state.z,
+          state.bankDeg,
+          ridgeHeight,
+          terrainHere,
+        );
   state.thermalLift += (thermalLift - state.thermalLift) * (1 - Math.exp(-3.0 * dt));
 
   let soaringVy = 0;
@@ -814,7 +1040,10 @@ export function stepBirdFlight(
     soaringVy = desiredSink - Math.sin(state.pitchDeg * RAD) * state.speed;
   } else {
     const glideFactor = (1 - state.boostBlend) * (1 - smooth01(state.pitchDeg, 2.5, 12));
-    const smoothAgl = state.y - (terrainHere + state.smoothBuildingHeight);
+    const effFloorForGlide = hereLoaded
+      ? terrainHere + state.smoothBuildingHeight
+      : Math.max(terrainHere, unloadedMinAlt - BIRD_MIN_CLEARANCE);
+    const smoothAgl = state.y - effFloorForGlide;
     const lowFade = smooth01(smoothAgl, BIRD_MIN_CLEARANCE + 4, BIRD_MIN_CLEARANCE + 28);
     const bankLoss = 1 - Math.cos(state.bankDeg * RAD);
     const glideSink = (0.72 + bankLoss * 1.9 + (braking ? 1.8 : 0)) * glideFactor * lowFade;
@@ -916,11 +1145,12 @@ export function stepBirdFlight(
     }
   }
 
+  const nextLoaded = isGroundLoaded(state.x, state.z);
   const nextTerrain = hasSeparateTerrain ? baseTerrainFn(state.x, state.z) : surfaceHeight(state.x, state.z);
   const nextSurface = collider
     ? Math.max(nextTerrain, landedRoofY ?? collider.roofHeightAt(state.x, state.z, 0.7, state.y + 3) ?? -Infinity)
     : surfaceHeight(state.x, state.z);
-  if (isFlaring) {
+  if (isFlaring && nextLoaded) {
     const perchY = nextSurface + EAGLE_PERCH_HEIGHT;
     if ((landedRoofY !== null || state.y <= perchY + 0.18) && softLiftVy < 1) {
       // Touchdown! Land smoothly and stand perched on the exact terrain or building rooftop.
@@ -940,8 +1170,15 @@ export function stepBirdFlight(
     }
     if (state.y < perchY) state.y = perchY;
   } else {
-    // Hard floor uses smooth terrain (buildings are enforced in full 3D above with zero vertical bouncing!).
-    const minY = nextTerrain + BIRD_MIN_CLEARANCE;
+    if (isFlaring && !nextLoaded) {
+      state.phase = 'flying';
+      state.phaseTime = 0;
+    }
+    // Hard floor uses smooth terrain, plus a safe minimum altitude hold over unloaded DEM tiles
+    // so the eagle never nose-dives toward 0 m sea level before mountain elevation streams in.
+    const loadedMinY = nextTerrain + BIRD_MIN_CLEARANCE;
+    const unloadedGuardY = Math.min(unloadedMinAlt, Math.max(loadedMinY, prevY));
+    const minY = nextLoaded ? loadedMinY : Math.max(loadedMinY, unloadedGuardY);
     if (state.y < minY) {
       state.y = minY;
       if (state.pitchDeg < 2) state.pitchDeg = 2;

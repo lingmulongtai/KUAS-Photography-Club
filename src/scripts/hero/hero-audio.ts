@@ -219,6 +219,8 @@ export interface HeroAudioSeasons {
   summer: number;
   autumn: number;
   winter: number;
+  /** Optional May/late-spring fresh-green foliage & birdsong blend (0..1, default 0). */
+  freshGreen?: number;
 }
 
 const DEFAULT_KYOTO_LAT_DEG = 35.01;
@@ -246,6 +248,8 @@ export function adjustSeasonsForLocation(
   const rawSummer = clamp(seasons.summer, 0, 1);
   const rawAutumn = clamp(seasons.autumn, 0, 1);
   const rawWinter = clamp(seasons.winter, 0, 1);
+  const hasFreshGreen = seasons.freshGreen !== undefined;
+  const rawFreshGreen = hasFreshGreen ? clamp(seasons.freshGreen!, 0, 1) : 0;
   const lat = Number.isFinite(latDeg) ? clamp(latDeg, 20, 50) : DEFAULT_KYOTO_LAT_DEG;
   const elev = Number.isFinite(groundY) ? Math.max(0, groundY) : DEFAULT_KYOTO_GROUND_Y;
 
@@ -259,12 +263,14 @@ export function adjustSeasonsForLocation(
   let autumn = clamp(rawAutumn * latAutumnScale * (1 - 0.12 * boreal), 0, 1);
   let summer = clamp(rawSummer * (1 + 0.25 * subtropical) * (1 - 0.32 * boreal), 0, 1);
   let spring = clamp(rawSpring + rawWinter * 0.65 * subtropical + rawAutumn * (1 - latAutumnScale) * 0.45, 0, 1);
+  let freshGreen = rawFreshGreen;
 
   if (highPeak > 0) {
     const lowScale = 1 - highPeak;
     spring *= lowScale;
     summer *= lowScale;
     autumn *= lowScale;
+    freshGreen *= lowScale;
     winter = clamp(Math.max(winter, highPeak * 0.85), 0, 1);
   }
 
@@ -273,9 +279,14 @@ export function adjustSeasonsForLocation(
     out.summer = summer;
     out.autumn = autumn;
     out.winter = winter;
+    if (hasFreshGreen) {
+      out.freshGreen = freshGreen;
+    } else if (out.freshGreen !== undefined) {
+      out.freshGreen = 0;
+    }
     return out;
   }
-  return { spring, summer, autumn, winter };
+  return hasFreshGreen ? { spring, summer, autumn, winter, freshGreen } : { spring, summer, autumn, winter };
 }
 
 export interface HeroAudioCarPass {
@@ -324,6 +335,7 @@ export interface AmbientAudioInput {
   airlinerCockpit?: boolean;
   roadProximity?: number;
   winterFactor?: number;
+  freshGreenFactor?: number;
 }
 
 export interface AmbientAudioParams {
@@ -376,6 +388,7 @@ export function computeAmbientAudioParams(input: AmbientAudioInput, out?: Ambien
 
   const snow = clamp(rawSnow * latWinterFactor, 0, 1);
   const winter = clamp((input.winterFactor ?? 0) * latWinterFactor, 0, 1);
+  const freshGreen = clamp((input.freshGreenFactor ?? 0) * (1 - highPeak), 0, 1);
 
   const lowCityAlt = 1 - smooth01(agl, 90, 420);
   const highSkyAlt = smooth01(agl, 110, 480);
@@ -406,8 +419,9 @@ export function computeAmbientAudioParams(input: AmbientAudioInput, out?: Ambien
   const waterGain = clamp(water * 0.048 * lowCityAlt * (1 - snow * 0.35) * flightDuck, 0, 0.055);
   const subtropicalBreeze = subtropical * (0.008 + coastSurf * 0.010);
   const borealBreeze = boreal * (0.006 + winter * 0.010);
+  const freshGreenBreeze = freshGreen * 0.008 * (1 - urban * 0.45);
   const breezeGain = clamp(
-    (0.018 + highSkyAlt * 0.058 + mountain * 0.024 + rain * 0.025 + subtropicalBreeze + borealBreeze) *
+    (0.018 + highSkyAlt * 0.058 + mountain * 0.024 + rain * 0.025 + subtropicalBreeze + borealBreeze + freshGreenBreeze) *
       snowHush *
       breezeDuck +
       waterGain * 0.45,
@@ -415,7 +429,15 @@ export function computeAmbientAudioParams(input: AmbientAudioInput, out?: Ambien
     0.095,
   );
   const breezeFreq = clamp(
-    320 + highSkyAlt * 340 + mountain * 85 + water * 140 + rain * 160 + subtropical * 45 + boreal * 35 - snow * 90,
+    320 +
+      highSkyAlt * 340 +
+      mountain * 85 +
+      water * 140 +
+      rain * 160 +
+      subtropical * 45 +
+      boreal * 35 +
+      freshGreen * 25 -
+      snow * 90,
     220,
     820,
   );
@@ -762,6 +784,7 @@ export interface SeasonalAudioInput {
   summer: number;
   autumn: number;
   winter: number;
+  freshGreen?: number;
   groundY?: number;
   latDeg?: number;
 }
@@ -798,15 +821,31 @@ export function computeSeasonalAudioParams(input: SeasonalAudioInput, out?: Seas
   const highPeak = smooth01(elev, 1800, 2600);
   const snow = clamp(rawSnow * latWinterFactor, 0, 1);
 
+  const rawSeasonSum =
+    clamp(input.spring, 0, 1) +
+    clamp(input.summer, 0, 1) +
+    clamp(input.autumn, 0, 1) +
+    clamp(input.winter, 0, 1);
+  const rawFreshGreen = input.freshGreen !== undefined ? clamp(input.freshGreen, 0, 1) : 0;
+  // When all 4 visual foliage weights are 0 (May auto-season: cherry blossoms ended, not yet peak summer)
+  // or when `freshGreen` is explicitly provided, drive natural May fresh-green birdsong & gentle breeze.
+  const effectiveFreshGreen = clamp(
+    Math.max(rawFreshGreen, rawSeasonSum <= 1e-4 ? 1 : 0) * (1 - highPeak),
+    0,
+    1,
+  );
+
   _seasonAdjScratch.spring = input.spring;
   _seasonAdjScratch.summer = input.summer;
   _seasonAdjScratch.autumn = input.autumn;
   _seasonAdjScratch.winter = input.winter;
+  _seasonAdjScratch.freshGreen = effectiveFreshGreen;
   adjustSeasonsForLocation(_seasonAdjScratch, lat, elev, _seasonAdjScratch);
   const spring = _seasonAdjScratch.spring;
   const summer = _seasonAdjScratch.summer;
   const autumn = _seasonAdjScratch.autumn;
   const winter = _seasonAdjScratch.winter;
+  const freshGreen = clamp(_seasonAdjScratch.freshGreen ?? 0, 0, 1);
 
   const isAirliner = input.flying && input.vehicle === 'airliner';
   const winterHush = clamp(winter * (0.65 + snow * 0.35 + boreal * 0.18) + snow * 0.25 * (1 - winter), 0, 1);
@@ -814,10 +853,10 @@ export function computeSeasonalAudioParams(input: SeasonalAudioInput, out?: Seas
   // Leaf rustle character across the 4 seasons (strictly requires forestFactor > 0.05 & groundY < 2200 m;
   // above treeline, barren peaks are handled by the hollow alpine ridge wind branch instead).
   const seasonSum = spring + summer + autumn + winter;
-  const wSp = seasonSum > 1e-4 ? spring / seasonSum : 0.35;
-  const wSu = seasonSum > 1e-4 ? summer / seasonSum : 0.35;
-  const wAu = seasonSum > 1e-4 ? autumn / seasonSum : 0.15;
-  const wWi = seasonSum > 1e-4 ? winter / seasonSum : 0.15;
+  const wSp = seasonSum > 1e-4 ? spring / seasonSum : freshGreen > 1e-4 ? 0.75 : 0.35;
+  const wSu = seasonSum > 1e-4 ? summer / seasonSum : freshGreen > 1e-4 ? 0.25 : 0.35;
+  const wAu = seasonSum > 1e-4 ? autumn / seasonSum : freshGreen > 1e-4 ? 0 : 0.15;
+  const wWi = seasonSum > 1e-4 ? winter / seasonSum : freshGreen > 1e-4 ? 0 : 0.15;
 
   const springCutoff = 760 + forest * 200;
   const summerCutoff = 680 + forest * 220;
@@ -836,6 +875,7 @@ export function computeSeasonalAudioParams(input: SeasonalAudioInput, out?: Seas
   const leafAlt = 1 - smooth01(agl, 120, 420);
   const leafWeather = clamp(1 + rain * 0.25 - snow * 0.25, 0.5, 1.25);
   const winterFoliageScale = 1 - winter * (0.55 - mountain * 0.35);
+  const freshGreenLeafLift = 1 + freshGreen * 0.12;
   const treelineLeafFade = 1 - smooth01(elev, 1750, 2200);
   const hasFoliage = forest > 0.05 && elev < 2200;
   const leafGain =
@@ -847,6 +887,7 @@ export function computeSeasonalAudioParams(input: SeasonalAudioInput, out?: Seas
             leafAlt *
             leafWeather *
             winterFoliageScale *
+            freshGreenLeafLift *
             treelineLeafFade *
             (input.flying ? 0.38 : 1.0),
           0,
@@ -889,23 +930,28 @@ export function computeSeasonalAudioParams(input: SeasonalAudioInput, out?: Seas
   const wildlifeEnv = altFactor * weatherFactor * flightWildlife * (1 - highPeak);
   const insectWinterGate = winter >= 0.5 ? 0 : 1 - winter * 2;
 
-  // Spring: uguisu + daytime songbirds boosted in forests & morning (05:00..11:00 JST)
+  // Spring & May fresh-green: uguisu + daytime songbirds boosted in forests & morning (05:00..11:00 JST)
   const dayBirdGate = sunAlt > 2 ? smooth01(sunAlt, 2, 10) : 0;
   const morningFactor = smooth01(hour, 4.5, 6.0) * (1 - smooth01(hour, 10.0, 12.0));
   const morningBoost = 0.52 + 0.48 * morningFactor;
   const uguisuHabitat = clamp(0.22 + forest * 0.68 + mountain * 0.22 - urban * 0.15, 0.1, 1.0);
   const birdHabitat = clamp(0.32 + forest * 0.55 + mountain * 0.18 - urban * 0.10, 0.15, 1.0);
+  const effSpringBirdSeason = Math.max(spring, freshGreen * 0.65);
   const birdSeason =
-    seasonSum > 1e-4 ? spring * 1.0 + summer * 0.38 + autumn * 0.45 + winter * 0.15 : 0.5 * (1 - winter * 0.85);
+    seasonSum > 1e-4
+      ? Math.max(spring * 1.0 + summer * 0.38 + autumn * 0.45 + winter * 0.15, freshGreen * 0.72)
+      : Math.max(freshGreen * 0.72, 0.5) * (1 - winter * 0.85);
 
   const uguisuWeight = clamp(
-    spring * dayBirdGate * morningBoost * uguisuHabitat * wildlifeEnv * (1 - winter * 0.85),
+    effSpringBirdSeason * dayBirdGate * morningBoost * uguisuHabitat * wildlifeEnv * (1 - winter * 0.85),
     0,
     1,
   );
   const springBirdWeight = clamp(birdSeason * dayBirdGate * morningBoost * birdHabitat * wildlifeEnv, 0, 1);
 
-  // Summer: bright daytime minmin-zemi & chorus (> 6 deg) vs dawn/dusk higurashi ([-4, +14] deg)
+  // Summer: bright daytime minmin-zemi & chorus (> 6 deg) vs dawn/dusk higurashi ([-4, +14] deg).
+  // May fresh-green (`freshGreen > 0`) suppresses midsummer cicadas even when mild early-summer breeze weight is present.
+  const cicadaSeasonGate = clamp(1 - freshGreen * 0.9, 0, 1);
   const higurashiSun =
     sunAlt > -4 && sunAlt < 14 ? smooth01(sunAlt, -4, 2) * (1 - smooth01(sunAlt, 7, 14)) : 0;
   const dayCicadaSun = sunAlt > 6 ? smooth01(sunAlt, 6, 18) : 0;
@@ -915,16 +961,27 @@ export function computeSeasonalAudioParams(input: SeasonalAudioInput, out?: Seas
   const cicadaBedCap = 0.022 * subtropicalCicadaBoost;
 
   const dayCicadaWeight = clamp(
-    summer * dayCicadaSun * cicadaHabitat * wildlifeEnv * insectWinterGate * subtropicalCicadaBoost,
+    summer * cicadaSeasonGate * dayCicadaSun * cicadaHabitat * wildlifeEnv * insectWinterGate * subtropicalCicadaBoost,
     0,
     1,
   );
   const cicadaBedGain = clamp(
-    0.022 * summer * dayCicadaSun * cicadaHabitat * wildlifeEnv * insectWinterGate * subtropicalCicadaBoost,
+    0.022 *
+      summer *
+      cicadaSeasonGate *
+      dayCicadaSun *
+      cicadaHabitat *
+      wildlifeEnv *
+      insectWinterGate *
+      subtropicalCicadaBoost,
     0,
     cicadaBedCap,
   );
-  const higurashiWeight = clamp(summer * higurashiSun * higurashiHabitat * wildlifeEnv * insectWinterGate, 0, 1);
+  const higurashiWeight = clamp(
+    summer * cicadaSeasonGate * higurashiSun * higurashiHabitat * wildlifeEnv * insectWinterGate,
+    0,
+    1,
+  );
 
   // Autumn: evening/night suzumushi & koorogi chorus (nightFactor > 0.25 or sunAltDeg < 5 deg)
   const autumnEveningGate =
@@ -991,6 +1048,7 @@ const _ambientInputScratch: AmbientAudioInput = {
   airlinerCockpit: false,
   roadProximity: undefined,
   winterFactor: undefined,
+  freshGreenFactor: undefined,
 };
 const _ambientParamsScratch: AmbientAudioParams = {
   cityGain: 0,
@@ -1032,6 +1090,7 @@ const _seasonalInputScratch: SeasonalAudioInput = {
   summer: 0,
   autumn: 0,
   winter: 0,
+  freshGreen: 0,
   groundY: DEFAULT_KYOTO_GROUND_Y,
   latDeg: DEFAULT_KYOTO_LAT_DEG,
 };
@@ -2456,7 +2515,15 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       const latDeg = frame.latDeg ?? DEFAULT_KYOTO_LAT_DEG;
       const groundY = frame.groundY ?? DEFAULT_KYOTO_GROUND_Y;
       const hasSeasons = frame.seasons !== undefined;
+      let effectiveFreshGreen = 0;
       if (hasSeasons && frame.seasons) {
+        const rawSum =
+          clamp(frame.seasons.spring, 0, 1) +
+          clamp(frame.seasons.summer, 0, 1) +
+          clamp(frame.seasons.autumn, 0, 1) +
+          clamp(frame.seasons.winter, 0, 1);
+        const rawFresh = frame.seasons.freshGreen !== undefined ? clamp(frame.seasons.freshGreen, 0, 1) : 0;
+        effectiveFreshGreen = rawFresh > 0 ? rawFresh : rawSum <= 1e-4 ? 1 : 0;
         adjustSeasonsForLocation(frame.seasons, latDeg, groundY, adjustedSeasonsScratch);
       }
 
@@ -2482,6 +2549,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
         frame.flying && frame.vehicle === 'airliner' && frame.airliner?.cameraMode === 'cockpit';
       _ambientInputScratch.roadProximity = frame.roadProximity;
       _ambientInputScratch.winterFactor = hasSeasons ? adjustedSeasonsScratch.winter : undefined;
+      _ambientInputScratch.freshGreenFactor = effectiveFreshGreen;
       const amb = computeAmbientAudioParams(_ambientInputScratch, _ambientParamsScratch);
       cityGain?.gain.setTargetAtTime(amb.cityGain, now, 0.14);
       cityFilter?.frequency.setTargetAtTime(amb.cityCutoff, now, 0.16);
@@ -2586,6 +2654,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       _seasonalInputScratch.summer = frame.seasons?.summer ?? 0;
       _seasonalInputScratch.autumn = frame.seasons?.autumn ?? 0;
       _seasonalInputScratch.winter = frame.seasons?.winter ?? 0;
+      _seasonalInputScratch.freshGreen = effectiveFreshGreen;
       _seasonalInputScratch.groundY = groundY;
       _seasonalInputScratch.latDeg = latDeg;
       const seasonal = computeSeasonalAudioParams(_seasonalInputScratch, _seasonalParamsScratch);

@@ -23,6 +23,7 @@ import { AIRPORT_RUNWAYS, isKansaiAirport, metricScaleAtLat } from './airports-d
 import {
   DEFAULT_KANSAI_BOX,
   GSI_BVMAP_BASE_URL,
+  SUBTERRANEAN_SKIRT_M,
   buildSkylineBatchMesh,
   compileMvtVoxelTile,
   createExclusionMatcher,
@@ -42,6 +43,15 @@ import type {
   NationwideCityWorkerRequest,
   NationwideCityWorkerResponse,
 } from './nationwide-city.worker.ts';
+import {
+  classifyTileError,
+  computeTileBudgetLimits,
+  createRegionRequestEpoch,
+  createTileFailureTracker,
+  estimateGeometryByteSize,
+  type TileBudgetLimits,
+  type TileFailureCounts,
+} from './nationwide-tile-budget.ts';
 
 export type SceneEnv = Env;
 
@@ -83,6 +93,19 @@ export interface NationwideCityStats {
   skylineTowers: number;
   residentCityTiles: number;
   pendingCityTiles: number;
+  residentTiles: number;
+  visibleTiles: number;
+  hardMaxTiles: number;
+  pendingRequests: number;
+  preloadRequests: number;
+  queuedUploads: number;
+  abortedRequests: number;
+  discardedLateResults: number;
+  activeColliderSources: number;
+  estimatedGeometryBytes: number;
+  failureCounts: TileFailureCounts;
+  evictedTiles: number;
+  culledSmallBuildings: number;
 }
 
 export interface LoadedRoadPathTile {
@@ -118,6 +141,8 @@ export interface NationwideCityController {
     wz: number,
     timeoutMs?: number,
     groundAt?: (wx: number, wz: number) => number,
+    budget?: NationwideCityBudgetLike | null,
+    signal?: AbortSignal,
   ): Promise<void>;
   /** Zero-GC urban density estimator (0..1) combining CBD falloffs and resident z16 tile density. */
   sampleUrbanDensity(wx: number, wz: number): number;
@@ -125,6 +150,10 @@ export interface NationwideCityController {
   getLoadedRoadPaths(): readonly LoadedRoadPathTile[];
   /** Precompile city building, ribbon, urban river, and aviation beacon shaders offscreen. */
   prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void;
+  /** Abort in-flight requests, evict all resident city tiles & skyline, unregister all colliders, and trim caches. */
+  drainForKansai(): void;
+  /** Reset transient/timeout tile backoffs on network recovery so the active location resumes cleanly. */
+  onNetworkOnline(): void;
   /** Drop cached raw PBF blobs on workers and main thread (e.g. when returning to Kyoto). */
   trimCaches(): void;
   getStats(): NationwideCityStats;
@@ -138,12 +167,175 @@ const DEFAULT_SKYLINE_RADIUS_M = 65_000;
 const SKYLINE_REBUILD_MOVE_M = 12_000;
 const HYSTERESIS_FACTOR = 1.25;
 const FAST_FLIGHT_PAUSE_AGL_M = 750;
-const MAX_EMPTY_TILE_CACHE = 512;
-const RETRY_COOLDOWN_MS = 20_000;
 const SKYLINE_COLLIDER_SOURCE_ID = 'nationwide-skyline';
 const GROUND_RESEAT_EPS_M = 0.75;
 const SKYLINE_GROUND_CHECK_INTERVAL = 15;
+const TELEPORT_JUMP_DIST_M = 30_000;
 const DEG_TO_RAD = Math.PI / 180;
+
+/** Low-tier distant simplification constants (Bonus #2). */
+export const LOW_TIER_SMALL_BUILDING_MAX_HEIGHT_M = 6.0;
+export const LOW_TIER_NEAR_PROTECTED_RADIUS_TILES = 1.45;
+
+export function lowTierFootprintThresholdM2(tier: number): number {
+  if (tier <= 0) return 72;
+  if (tier <= 1) return 48;
+  return 0;
+}
+
+export interface LowTierSimplifyResult {
+  tile: CompiledMvtVoxelTile;
+  culledCount: number;
+  simplified: boolean;
+}
+
+/**
+ * At low quality tiers (`tier <= 1`), simplify outer/distant z16 city tiles (strictly beyond
+ * `LOW_TIER_NEAR_PROTECTED_RADIUS_TILES` so underfoot landing surfaces and the immediate 3x3
+ * neighborhood around camera/detailEye stay 100% intact) by skipping tiny low sheds/micro-structures
+ * (`footprint < threshold && height < 6 m`). All prominent roofs, mid-rises, and skyscrapers are preserved.
+ */
+export function simplifyLowTierDistantCityTile(
+  tile: CompiledMvtVoxelTile,
+  tier: number,
+  distTiles: number,
+): LowTierSimplifyResult {
+  const footprintThresholdM2 = lowTierFootprintThresholdM2(tier);
+  if (
+    footprintThresholdM2 <= 0 ||
+    !Number.isFinite(distTiles) ||
+    distTiles <= LOW_TIER_NEAR_PROTECTED_RADIUS_TILES ||
+    tile.buildingCount <= 0 ||
+    tile.colliders.length < 6
+  ) {
+    return { tile, culledCount: 0, simplified: false };
+  }
+
+  const rawColliders = tile.colliders;
+  const totalBuildings = Math.floor(rawColliders.length / 6);
+  const culledBoxes: Array<{
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    maxTopY: number;
+  }> = [];
+  const keptColliderFloats: number[] = [];
+
+  for (let b = 0; b < totalBuildings; b++) {
+    const off = b * 6;
+    const wx = rawColliders[off];
+    const wz = rawColliders[off + 1];
+    const hw = rawColliders[off + 2];
+    const hd = rawColliders[off + 3];
+    const baseY = rawColliders[off + 4];
+    const topY = rawColliders[off + 5];
+    const footprintM2 = 4 * hw * hd;
+    const approxH = topY - baseY - SUBTERRANEAN_SKIRT_M;
+
+    if (footprintM2 < footprintThresholdM2 && approxH < LOW_TIER_SMALL_BUILDING_MAX_HEIGHT_M) {
+      const lx = wx - tile.centerWx;
+      const lz = wz - tile.centerWz;
+      culledBoxes.push({
+        minX: lx - hw - 0.6,
+        maxX: lx + hw + 0.6,
+        minZ: lz - hd - 0.6,
+        maxZ: lz + hd + 0.6,
+        maxTopY: topY + 0.6,
+      });
+    } else {
+      keptColliderFloats.push(wx, wz, hw, hd, baseY, topY);
+    }
+  }
+
+  if (culledBoxes.length === 0) {
+    return { tile, culledCount: 0, simplified: false };
+  }
+
+  const src = tile.buildings;
+  const { positions, normals, colors, meta, indices, vertexCount, triangleCount } = src;
+  const remap = new Int32Array(vertexCount);
+  remap.fill(-1);
+
+  const outPos: number[] = [];
+  const outNrm: number[] = [];
+  const outCol: number[] = [];
+  const outMeta: number[] = [];
+  const outIdx: number[] = [];
+
+  const copyVert = (vi: number): number => {
+    const mapped = remap[vi];
+    if (mapped >= 0) return mapped;
+    const ni = outPos.length / 3;
+    remap[vi] = ni;
+    const v3 = vi * 3;
+    const v4 = vi * 4;
+    outPos.push(positions[v3], positions[v3 + 1], positions[v3 + 2]);
+    outNrm.push(normals[v3], normals[v3 + 1], normals[v3 + 2]);
+    outCol.push(colors[v3], colors[v3 + 1], colors[v3 + 2]);
+    outMeta.push(meta[v4], meta[v4 + 1], meta[v4 + 2], meta[v4 + 3]);
+    return ni;
+  };
+
+  for (let t = 0; t < triangleCount; t++) {
+    const i0 = indices[t * 3];
+    const i1 = indices[t * 3 + 1];
+    const i2 = indices[t * 3 + 2];
+    const wallTopH = meta[i0 * 4 + 2];
+
+    let skip = false;
+    if (wallTopH < LOW_TIER_SMALL_BUILDING_MAX_HEIGHT_M) {
+      const p0 = i0 * 3;
+      const p1 = i1 * 3;
+      const p2 = i2 * 3;
+      const cx = (positions[p0] + positions[p1] + positions[p2]) / 3;
+      const cz = (positions[p0 + 2] + positions[p1 + 2] + positions[p2 + 2]) / 3;
+      const maxY = Math.max(positions[p0 + 1], positions[p1 + 1], positions[p2 + 1]);
+      for (let c = 0; c < culledBoxes.length; c++) {
+        const box = culledBoxes[c];
+        if (
+          cx >= box.minX &&
+          cx <= box.maxX &&
+          cz >= box.minZ &&
+          cz <= box.maxZ &&
+          maxY <= box.maxTopY
+        ) {
+          skip = true;
+          break;
+        }
+      }
+    }
+
+    if (!skip) {
+      outIdx.push(copyVert(i0), copyVert(i1), copyVert(i2));
+    }
+  }
+
+  const newVertCount = outPos.length / 3;
+  const newIndices = newVertCount <= 65535 ? new Uint16Array(outIdx) : new Uint32Array(outIdx);
+  const keptBuildingCount = Math.max(0, tile.buildingCount - culledBoxes.length);
+
+  const simplifiedTile: CompiledMvtVoxelTile = {
+    ...tile,
+    buildingCount: keptBuildingCount,
+    buildings: {
+      positions: new Float32Array(outPos),
+      normals: new Float32Array(outNrm),
+      colors: new Float32Array(outCol),
+      meta: new Float32Array(outMeta),
+      indices: newIndices,
+      vertexCount: newVertCount,
+      triangleCount: outIdx.length / 3,
+    },
+    colliders: new Float32Array(keptColliderFloats),
+  };
+
+  return {
+    tile: simplifiedTile,
+    culledCount: culledBoxes.length,
+    simplified: true,
+  };
+}
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 
@@ -757,10 +949,15 @@ interface ResidentTileEntry {
   yOffset: number;
   group: THREE.Group;
   geometries: THREE.BufferGeometry[];
+  geoBytes: number;
   colliderSourceId: string | null;
   rawColliders: Float32Array | null;
   roadPathEntry: LoadedRoadPathTile | null;
+  simplifiedForLowTier: boolean;
+  upgradingDetail: boolean;
   lastUsedFrame: number;
+  fromPreload: boolean;
+  epoch: number;
 }
 
 interface PendingJob {
@@ -772,6 +969,7 @@ interface PendingJob {
   workerIdx: number; // -1 for main-thread fallback
   controller?: AbortController;
   preloaded: boolean;
+  epoch: number;
   waiters: (() => void)[];
 }
 
@@ -780,7 +978,21 @@ interface QueuedTileUpload {
   x: number;
   y: number;
   bakedGroundY: number;
+  epoch: number;
   tile: CompiledMvtVoxelTile;
+}
+
+interface CityPreloadSession {
+  epoch: number;
+  maxPreloadConc: number;
+  maxTotalConc: number;
+  queue: Array<{ x: number; y: number; key: string }>;
+  inFlightKeys: Set<string>;
+  settled: boolean;
+  signal?: AbortSignal;
+  onSignalAbort?: () => void;
+  timer?: ReturnType<typeof setTimeout>;
+  resolve: () => void;
 }
 
 interface SkylineGroundProbe {
@@ -844,11 +1056,35 @@ export function createNationwideCity(
   let nextJobId = 1;
   let currentTier = 2;
   let currentBlobCacheLimit = 256;
+  let lastMaxCityTiles = 36;
+  let lastMaxConcurrency = 6;
+  let activeLimits: TileBudgetLimits = computeTileBudgetLimits(currentTier, 0, lastMaxCityTiles);
+
+  // Unified failure tracker, region epoch cancellation, and telemetry counters
+  const failureTracker = createTileFailureTracker({ maxEntries: 1024 });
+  const requestEpoch = createRegionRequestEpoch();
+  const activeTileColliderIds = new Set<string>();
+  let skylineColliderActive = false;
+  let skylineGeoBytes = 0;
+  let abortedRequests = 0;
+  let discardedLateResults = 0;
+  let evictedTiles = 0;
+  let culledSmallBuildings = 0;
+  let activePreload: CityPreloadSession | null = null;
+
+  const handleWindowOnline = () => {
+    if (!disposed) failureTracker.resetOnReconnect();
+  };
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('online', handleWindowOnline);
+  }
 
   // Floating-origin tracking
   let currentOrigin: RenderOriginLike = { ox: 0, oz: 0, sx: 1, sy: 1 };
   let syncedOx = NaN;
   let syncedOz = NaN;
+  let lastRegionWx = NaN;
+  let lastRegionWz = NaN;
   let lastGroundAt: (wx: number, wz: number) => number = () => 0;
   let groundAtSupplied = false;
   let hasRealGroundAt = false;
@@ -878,14 +1114,14 @@ export function createNationwideCity(
   const pendingById = new Map<number, PendingJob>();
   const pendingUploads: QueuedTileUpload[] = [];
   const pendingUploadKeys = new Set<string>();
-  const emptyTiles = new Set<string>();
-  const failedAt = new Map<string, number>();
   const mainThreadBlobCache = new Map<string, Uint8Array | null>();
 
   // Lazy worker pool
   let workers: (Worker | null)[] = [];
   let workersInitialized = false;
   let workerRR = 0;
+  let lastCamFx = 0;
+  let lastCamFy = 0;
   let lastEyeFx = 0;
   let lastEyeFy = 0;
   let lastEvictRadiusTiles = 4;
@@ -913,13 +1149,7 @@ export function createNationwideCity(
   }
 
   function recordEmptyTile(key: string): void {
-    if (emptyTiles.has(key)) emptyTiles.delete(key);
-    emptyTiles.add(key);
-    while (emptyTiles.size > MAX_EMPTY_TILE_CACHE) {
-      const oldest = emptyTiles.values().next().value;
-      if (oldest !== undefined) emptyTiles.delete(oldest);
-      else break;
-    }
+    failureTracker.record(key, 'empty', Date.now());
   }
 
   function sendInitToWorkers(): void {
@@ -1003,6 +1233,7 @@ export function createNationwideCity(
       };
     }
     collider.registerPrimitiveSource(colliderSourceId, aabbs);
+    activeTileColliderIds.add(colliderSourceId);
   }
 
   function reseatResidentTile(
@@ -1058,9 +1289,15 @@ export function createNationwideCity(
       skylineBeacons = null;
     }
     skylineTowerCount = 0;
+    skylineGeoBytes = 0;
     skylineBakedGroundY = NaN;
     skylineGroundProbes = [];
-    collider?.unregisterSource(SKYLINE_COLLIDER_SOURCE_ID);
+    if (skylineColliderActive) {
+      collider?.unregisterSource(SKYLINE_COLLIDER_SOURCE_ID);
+      skylineColliderActive = false;
+    } else {
+      collider?.unregisterSource(SKYLINE_COLLIDER_SOURCE_ID);
+    }
   }
 
   function rebuildSkylineBatch(
@@ -1111,8 +1348,16 @@ export function createNationwideCity(
     skylineGroundProbes = probes;
 
     const compiled = buildSkylineBatchMesh(nearby, anchorWx, anchorWz, groundAt);
+    let batchGeoBytes = 0;
     const geo = voxelMeshToBufferGeometry(compiled.mesh);
     if (geo) {
+      batchGeoBytes += estimateGeometryByteSize([
+        compiled.mesh.positions,
+        compiled.mesh.normals,
+        compiled.mesh.colors,
+        compiled.mesh.meta,
+        compiled.mesh.indices,
+      ]);
       skylineMesh = new THREE.Mesh(geo, buildingMat);
       skylineMesh.name = 'nationwide-skyline-towers';
       skylineMesh.layers.enable(SHADOW_LAYER);
@@ -1120,6 +1365,7 @@ export function createNationwideCity(
     }
 
     if (compiled.beaconPositions.length > 0) {
+      batchGeoBytes += estimateGeometryByteSize([compiled.beaconPositions, compiled.beaconMeta]);
       const bGeo = new THREE.BufferGeometry();
       bGeo.setAttribute('position', new THREE.BufferAttribute(compiled.beaconPositions, 3));
       bGeo.setAttribute('aBeacon', new THREE.BufferAttribute(compiled.beaconMeta, 2));
@@ -1129,6 +1375,7 @@ export function createNationwideCity(
       skylineBeacons.name = 'nationwide-skyline-beacons';
       skylineGroup.add(skylineBeacons);
     }
+    skylineGeoBytes = batchGeoBytes;
 
     if (collider && compiled.colliders.length > 0) {
       const prims: ColliderPrimitive[] = compiled.colliders.map((c) => ({
@@ -1142,6 +1389,7 @@ export function createNationwideCity(
         yTop: c.topY,
       }));
       collider.registerPrimitiveSource(SKYLINE_COLLIDER_SOURCE_ID, prims);
+      skylineColliderActive = true;
     }
 
     skylineTowerCount = compiled.towerCount;
@@ -1149,7 +1397,7 @@ export function createNationwideCity(
     skylineGroup.visible = true;
   }
 
-  function evictTile(key: string): void {
+  function evictTile(key: string, countAsEviction = true): void {
     const entry = resident.get(key);
     if (!entry) return;
     resident.delete(key);
@@ -1168,14 +1416,108 @@ export function createNationwideCity(
     for (let i = 0; i < entry.geometries.length; i++) {
       entry.geometries[i].dispose();
     }
-    if (entry.colliderSourceId && collider) {
-      collider.unregisterSource(entry.colliderSourceId);
+    if (entry.colliderSourceId) {
+      if (collider) collider.unregisterSource(entry.colliderSourceId);
+      activeTileColliderIds.delete(entry.colliderSourceId);
     }
+    if (countAsEviction) evictedTiles++;
+  }
+
+  function finishPreloadSession(session: CityPreloadSession, abortInFlight: boolean): void {
+    if (session.settled) return;
+    session.settled = true;
+    if (session.timer !== undefined) {
+      clearTimeout(session.timer);
+      session.timer = undefined;
+    }
+    if (session.signal && session.onSignalAbort) {
+      session.signal.removeEventListener('abort', session.onSignalAbort);
+      session.onSignalAbort = undefined;
+    }
+    session.queue.length = 0;
+
+    if (abortInFlight) {
+      for (const job of Array.from(pendingById.values())) {
+        if (job.epoch === session.epoch && job.preloaded) {
+          cancelPending(job);
+        }
+      }
+      session.inFlightKeys.clear();
+    } else {
+      for (const job of Array.from(pendingById.values())) {
+        if (job.epoch === session.epoch && job.preloaded) {
+          job.preloaded = false;
+        }
+      }
+    }
+
+    if (activePreload === session) activePreload = null;
+    session.resolve();
+  }
+
+  function maybeCompletePreloadSession(session: CityPreloadSession | null): void {
+    if (!session || session.settled) return;
+    if (session.queue.length === 0 && session.inFlightKeys.size === 0) {
+      finishPreloadSession(session, false);
+    }
+  }
+
+  function pumpPreloadSession(): void {
+    const session = activePreload;
+    if (!session || session.settled || disposed) return;
+    if (!requestEpoch.isCurrent(session.epoch) || session.signal?.aborted) {
+      finishPreloadSession(session, true);
+      return;
+    }
+
+    const nowMs = Date.now();
+    while (
+      session.queue.length > 0 &&
+      session.inFlightKeys.size < session.maxPreloadConc &&
+      pendingByKey.size < session.maxTotalConc
+    ) {
+      const next = session.queue.shift()!;
+      if (resident.has(next.key) || !failureTracker.canAttempt(next.key, nowMs)) continue;
+      if (pendingUploadKeys.has(next.key)) {
+        for (let q = 0; q < pendingUploads.length; q++) {
+          if (pendingUploads[q].key === next.key) {
+            const item = pendingUploads.splice(q, 1)[0];
+            pendingUploadKeys.delete(next.key);
+            if (requestEpoch.isCurrent(item.epoch)) {
+              commitTileUpload(item.key, item.bakedGroundY, item.tile, item.epoch, true);
+            } else {
+              discardedLateResults++;
+            }
+            break;
+          }
+        }
+        if (resident.has(next.key)) continue;
+      }
+      const existing = pendingByKey.get(next.key);
+      if (existing) {
+        if (existing.epoch === session.epoch) {
+          existing.preloaded = true;
+          session.inFlightKeys.add(next.key);
+        }
+        continue;
+      }
+      const job = dispatchTile(next.x, next.y, lastGroundAt, true, session.epoch);
+      if (job && pendingById.has(job.id)) {
+        session.inFlightKeys.add(next.key);
+      }
+    }
+
+    maybeCompletePreloadSession(session);
   }
 
   function settlePending(job: PendingJob): void {
     pendingById.delete(job.id);
     if (pendingByKey.get(job.key) === job) pendingByKey.delete(job.key);
+    if (activePreload && job.epoch === activePreload.epoch) {
+      activePreload.inFlightKeys.delete(job.key);
+    }
+    const existing = resident.get(job.key);
+    if (existing && existing.upgradingDetail) existing.upgradingDetail = false;
     for (let i = 0; i < job.waiters.length; i++) {
       try {
         job.waiters[i]();
@@ -1187,6 +1529,7 @@ export function createNationwideCity(
   }
 
   function cancelPending(job: PendingJob): void {
+    abortedRequests++;
     if (job.workerIdx >= 0 && workers[job.workerIdx]) {
       const msg: NationwideCityWorkerRequest = { type: 'cancel', id: job.id };
       workers[job.workerIdx]!.postMessage(msg);
@@ -1195,30 +1538,92 @@ export function createNationwideCity(
     settlePending(job);
   }
 
+  function abortOlderEpochWork(): void {
+    const curEpoch = requestEpoch.current;
+    if (activePreload && activePreload.epoch < curEpoch) {
+      finishPreloadSession(activePreload, true);
+    }
+    for (const job of Array.from(pendingById.values())) {
+      if (job.epoch < curEpoch) {
+        cancelPending(job);
+      }
+    }
+    for (let i = pendingUploads.length - 1; i >= 0; i--) {
+      if (pendingUploads[i].epoch < curEpoch) {
+        const item = pendingUploads.splice(i, 1)[0];
+        pendingUploadKeys.delete(item.key);
+        discardedLateResults++;
+      }
+    }
+  }
+
+  function enforceResidentHardCap(hardCap: number): void {
+    const cap = Math.max(0, Math.floor(hardCap));
+    if (cap === 0) {
+      for (const key of Array.from(resident.keys())) {
+        evictTile(key, true);
+      }
+      return;
+    }
+    if (resident.size <= cap) return;
+    const entries = Array.from(resident.values()).sort((a, b) => {
+      const da = Math.hypot(a.x + 0.5 - lastEyeFx, a.y + 0.5 - lastEyeFy);
+      const db = Math.hypot(b.x + 0.5 - lastEyeFx, b.y + 0.5 - lastEyeFy);
+      return db - da || a.lastUsedFrame - b.lastUsedFrame;
+    });
+    const toDrop = resident.size - cap;
+    for (let i = 0; i < toDrop && i < entries.length; i++) {
+      evictTile(entries[i].key, true);
+    }
+  }
+
   function commitTileUpload(
     key: string,
     bakedGroundYInit: number,
-    tile: CompiledMvtVoxelTile,
+    rawTile: CompiledMvtVoxelTile,
+    epoch: number,
     skipRangeCheck = false,
   ): boolean {
-    if (disposed) return false;
+    if (disposed || !requestEpoch.isCurrent(epoch) || activeLimits.hardMaxTiles <= 0) {
+      if (!disposed) discardedLateResults++;
+      return false;
+    }
+
+    const distToEyeTiles = Math.hypot(rawTile.x + 0.5 - lastEyeFx, rawTile.y + 0.5 - lastEyeFy);
+    const distToCamTiles = Math.hypot(rawTile.x + 0.5 - lastCamFx, rawTile.y + 0.5 - lastCamFy);
 
     // Drop stale non-preloaded tile if detail eye already moved past eviction radius
-    if (!skipRangeCheck) {
-      const distTiles = Math.hypot(tile.x + 0.5 - lastEyeFx, tile.y + 0.5 - lastEyeFy);
-      if (distTiles > lastEvictRadiusTiles * 1.15) return false;
+    if (!skipRangeCheck && distToEyeTiles > lastEvictRadiusTiles * 1.15) {
+      discardedLateResults++;
+      return false;
+    }
+
+    // Bonus #2: Low-quality distant small-building simplification (never touches near/underfoot/preloaded landing zone!)
+    const minProtectedDist = skipRangeCheck ? 0 : Math.min(distToEyeTiles, distToCamTiles);
+    const simplifiedRes = simplifyLowTierDistantCityTile(rawTile, currentTier, minProtectedDist);
+    const tile = simplifiedRes.tile;
+    if (simplifiedRes.culledCount > 0) {
+      culledSmallBuildings += simplifiedRes.culledCount;
     }
 
     if (resident.has(key)) {
-      evictTile(key);
+      evictTile(key, false);
     }
 
     const tileGroup = new THREE.Group();
     tileGroup.name = `nationwide-tile-${key}`;
     const geometries: THREE.BufferGeometry[] = [];
+    let geoBytes = 0;
 
     const bldGeo = voxelMeshToBufferGeometry(tile.buildings);
     if (bldGeo) {
+      geoBytes += estimateGeometryByteSize([
+        tile.buildings.positions,
+        tile.buildings.normals,
+        tile.buildings.colors,
+        tile.buildings.meta,
+        tile.buildings.indices,
+      ]);
       const bldMesh = new THREE.Mesh(bldGeo, buildingMat);
       bldMesh.name = 'nationwide-tile-buildings';
       bldMesh.layers.enable(SHADOW_LAYER);
@@ -1228,6 +1633,13 @@ export function createNationwideCity(
 
     const ribGeo = ribbonMeshToBufferGeometry(tile.ribbons);
     if (ribGeo) {
+      geoBytes += estimateGeometryByteSize([
+        tile.ribbons.positions,
+        tile.ribbons.normals,
+        tile.ribbons.colors,
+        tile.ribbons.kinds,
+        tile.ribbons.indices,
+      ]);
       const ribMesh = new THREE.Mesh(ribGeo, ribbonMat);
       ribMesh.name = 'nationwide-tile-ribbons';
       tileGroup.add(ribMesh);
@@ -1236,6 +1648,7 @@ export function createNationwideCity(
 
     const waterGeo = tile.water ? waterMeshToBufferGeometry(tile.water) : null;
     if (waterGeo) {
+      geoBytes += estimateGeometryByteSize([tile.water.positions, tile.water.indices]);
       const waterMesh = new THREE.Mesh(waterGeo, waterMat);
       waterMesh.name = 'nationwide-tile-water';
       tileGroup.add(waterMesh);
@@ -1297,13 +1710,23 @@ export function createNationwideCity(
       yOffset,
       group: tileGroup,
       geometries,
+      geoBytes,
       colliderSourceId,
       rawColliders,
       roadPathEntry,
+      simplifiedForLowTier: simplifiedRes.simplified,
+      upgradingDetail: false,
       lastUsedFrame: frameCounter,
+      fromPreload: skipRangeCheck,
+      epoch,
     };
     resident.set(key, entry);
     residentByNumKey.set(numKey, entry);
+    failureTracker.clearKey(key);
+
+    if (resident.size > activeLimits.hardMaxTiles) {
+      enforceResidentHardCap(activeLimits.hardMaxTiles);
+    }
     return true;
   }
 
@@ -1311,17 +1734,26 @@ export function createNationwideCity(
     const isPreloaded = job.preloaded;
     const key = job.key;
     const bakedGroundY = job.bakedGroundY;
+    const jobEpoch = job.epoch;
     settlePending(job);
     if (disposed) return;
 
+    if (!requestEpoch.isCurrent(jobEpoch) || activeLimits.hardMaxTiles <= 0) {
+      if (!empty && tile) discardedLateResults++;
+      pumpPreloadSession();
+      return;
+    }
+
     if (empty || !tile) {
       recordEmptyTile(key);
+      pumpPreloadSession();
       return;
     }
 
     if (isPreloaded) {
       // Preloaded tiles mount immediately so preloadArea() resolves with live meshes & colliders ready.
-      commitTileUpload(key, bakedGroundY, tile, true);
+      commitTileUpload(key, bakedGroundY, tile, jobEpoch, true);
+      pumpPreloadSession();
       return;
     }
 
@@ -1329,13 +1761,15 @@ export function createNationwideCity(
     if (pendingUploadKeys.has(key)) {
       for (let i = 0; i < pendingUploads.length; i++) {
         if (pendingUploads[i].key === key) {
-          pendingUploads[i] = { key, x: tile.x, y: tile.y, bakedGroundY, tile };
+          pendingUploads[i] = { key, x: tile.x, y: tile.y, bakedGroundY, epoch: jobEpoch, tile };
+          pumpPreloadSession();
           return;
         }
       }
     }
     pendingUploadKeys.add(key);
-    pendingUploads.push({ key, x: tile.x, y: tile.y, bakedGroundY, tile });
+    pendingUploads.push({ key, x: tile.x, y: tile.y, bakedGroundY, epoch: jobEpoch, tile });
+    pumpPreloadSession();
   }
 
   function drainUploadQueue(maxUploads: number): number {
@@ -1351,7 +1785,7 @@ export function createNationwideCity(
     while (pendingUploads.length > 0 && committed < maxUploads) {
       const item = pendingUploads.shift()!;
       pendingUploadKeys.delete(item.key);
-      if (commitTileUpload(item.key, item.bakedGroundY, item.tile, false)) {
+      if (commitTileUpload(item.key, item.bakedGroundY, item.tile, item.epoch, false)) {
         committed++;
       }
     }
@@ -1362,14 +1796,22 @@ export function createNationwideCity(
     const data = ev.data;
     if (!data) return;
     const job = pendingById.get(data.id);
-    if (!job) return;
+    if (!job) {
+      if (!disposed && data.type === 'result' && !data.empty && data.tile) {
+        discardedLateResults++;
+      }
+      return;
+    }
     if (data.type === 'cancelled') {
       settlePending(job);
+      pumpPreloadSession();
       return;
     }
     if (data.type === 'error') {
-      failedAt.set(job.key, Date.now());
+      const kind = classifyTileError(data.error);
+      failureTracker.record(job.key, kind, Date.now());
       settlePending(job);
+      pumpPreloadSession();
       return;
     }
     if (data.type === 'result') {
@@ -1390,9 +1832,14 @@ export function createNationwideCity(
           workers[i] = null;
           w.terminate();
           // Fail any pending jobs assigned to this worker cleanly so they can retry
+          const nowMs = Date.now();
           for (const job of Array.from(pendingById.values())) {
-            if (job.workerIdx === i) settlePending(job);
+            if (job.workerIdx === i) {
+              failureTracker.record(job.key, 'transient', nowMs);
+              settlePending(job);
+            }
           }
+          pumpPreloadSession();
         };
         workers.push(w);
       } catch {
@@ -1414,7 +1861,9 @@ export function createNationwideCity(
           if (res.status === 404 || res.status === 204) {
             raw = null;
           } else if (!res.ok) {
-            throw new Error(`HTTP ${res.status}`);
+            const err = new Error(`HTTP ${res.status}`) as Error & { status?: number };
+            err.status = res.status;
+            throw err;
           } else {
             const bytes = new Uint8Array(await res.arrayBuffer());
             raw = bytes.byteLength > 0 ? bytes : null;
@@ -1429,6 +1878,13 @@ export function createNationwideCity(
         }
         if (controller.signal.aborted || disposed) {
           settlePending(job);
+          pumpPreloadSession();
+          return;
+        }
+        if (!requestEpoch.isCurrent(job.epoch)) {
+          if (raw) discardedLateResults++;
+          settlePending(job);
+          pumpPreloadSession();
           return;
         }
         if (!raw) {
@@ -1452,9 +1908,12 @@ export function createNationwideCity(
           compiled.ribbons.triangleCount === 0 &&
           compiled.water.triangleCount === 0;
         mountCompiledTile(job, empty ? null : compiled, empty);
-      } catch {
-        if (!controller.signal.aborted) failedAt.set(job.key, Date.now());
+      } catch (err) {
+        if (!controller.signal.aborted && !disposed) {
+          failureTracker.record(job.key, classifyTileError(err), Date.now());
+        }
         settlePending(job);
+        pumpPreloadSession();
       }
     })();
   }
@@ -1464,11 +1923,12 @@ export function createNationwideCity(
     y: number,
     groundAt: (wx: number, wz: number) => number,
     preloaded = false,
+    epoch = requestEpoch.current,
   ): PendingJob | null {
     const key = `${CITY_ZOOM}/${x}/${y}`;
     const existing = pendingByKey.get(key);
     if (existing) {
-      if (preloaded) existing.preloaded = true;
+      if (preloaded && existing.epoch === epoch) existing.preloaded = true;
       return existing;
     }
 
@@ -1497,6 +1957,7 @@ export function createNationwideCity(
       bakedGroundY,
       workerIdx: chosenIdx,
       preloaded,
+      epoch,
       waiters: [],
     };
     pendingByKey.set(key, job);
@@ -1520,41 +1981,33 @@ export function createNationwideCity(
     return job;
   }
 
-  function evictOutOfRange(eyeFx: number, eyeFy: number, evictRadiusTiles: number, maxResident: number): void {
+  function evictOutOfRange(eyeFx: number, eyeFy: number, evictRadiusTiles: number, hardMaxResident: number): void {
     for (const entry of Array.from(resident.values())) {
+      if (entry.fromPreload && requestEpoch.isCurrent(entry.epoch)) continue;
       const d = Math.hypot(entry.x + 0.5 - eyeFx, entry.y + 0.5 - eyeFy);
       if (d > evictRadiusTiles) {
-        evictTile(entry.key);
+        evictTile(entry.key, true);
       }
     }
     for (const job of Array.from(pendingByKey.values())) {
-      if (job.preloaded) continue;
+      if (job.preloaded && requestEpoch.isCurrent(job.epoch)) continue;
       const d = Math.hypot(job.x + 0.5 - eyeFx, job.y + 0.5 - eyeFy);
-      if (d > evictRadiusTiles) {
+      if (d > evictRadiusTiles || !requestEpoch.isCurrent(job.epoch)) {
         cancelPending(job);
       }
     }
-    // Drop queued uploads that fell outside eviction radius
+    // Drop queued uploads that fell outside eviction radius or belong to older epochs
     for (let i = pendingUploads.length - 1; i >= 0; i--) {
       const q = pendingUploads[i];
       const d = Math.hypot(q.x + 0.5 - eyeFx, q.y + 0.5 - eyeFy);
-      if (d > evictRadiusTiles) {
+      if (d > evictRadiusTiles || !requestEpoch.isCurrent(q.epoch)) {
         pendingUploadKeys.delete(q.key);
         pendingUploads.splice(i, 1);
+        discardedLateResults++;
       }
     }
 
-    if (resident.size > maxResident) {
-      const entries = Array.from(resident.values()).sort((a, b) => {
-        const da = Math.hypot(a.x + 0.5 - eyeFx, a.y + 0.5 - eyeFy);
-        const db = Math.hypot(b.x + 0.5 - eyeFx, b.y + 0.5 - eyeFy);
-        return db - da || a.lastUsedFrame - b.lastUsedFrame;
-      });
-      const toDrop = resident.size - maxResident;
-      for (let i = 0; i < toDrop; i++) {
-        evictTile(entries[i].key);
-      }
-    }
+    enforceResidentHardCap(hardMaxResident);
   }
 
   /** Zero-GC urban density estimator (0..1) combining CBD radial falloffs & resident z16 tile building density. */
@@ -1658,16 +2111,63 @@ export function createNationwideCity(
     }
   }
 
-  function trimCachesImpl(): void {
+  function trimCachesImpl(clearFailures = true): void {
     mainThreadBlobCache.clear();
-    emptyTiles.clear();
-    failedAt.clear();
-    pendingUploads.length = 0;
-    pendingUploadKeys.clear();
+    if (clearFailures) failureTracker.clear();
+    if (pendingUploads.length > 0) {
+      discardedLateResults += pendingUploads.length;
+      pendingUploads.length = 0;
+      pendingUploadKeys.clear();
+    }
     const msg: NationwideCityWorkerRequest = { type: 'trim', keepEntries: 0 };
     for (let i = 0; i < workers.length; i++) {
       workers[i]?.postMessage(msg);
     }
+  }
+
+  function drainForKansaiImpl(): void {
+    if (disposed) return;
+    const hadWork =
+      resident.size > 0 ||
+      pendingById.size > 0 ||
+      pendingUploads.length > 0 ||
+      skylineTowerCount > 0 ||
+      skylineColliderActive ||
+      activePreload !== null;
+
+    activeLimits = computeTileBudgetLimits(currentTier, 0, 0);
+
+    if (hadWork) {
+      requestEpoch.bump('kansai-drain');
+      if (activePreload) {
+        finishPreloadSession(activePreload, true);
+      }
+      for (const job of Array.from(pendingById.values())) {
+        cancelPending(job);
+      }
+      if (pendingUploads.length > 0) {
+        discardedLateResults += pendingUploads.length;
+        pendingUploads.length = 0;
+        pendingUploadKeys.clear();
+      }
+      for (const key of Array.from(resident.keys())) {
+        evictTile(key, true);
+      }
+      residentByNumKey.clear();
+      loadedRoadPaths.length = 0;
+      tileReseatIter = null;
+      clearSkylineMeshes();
+      skylineAnchorWx = NaN;
+      skylineAnchorWz = NaN;
+      skylineNeedsRebuild = false;
+    }
+    // Preserve 10-minute 404 'empty' tile skip records across Kansai returns.
+    trimCachesImpl(false);
+  }
+
+  function onNetworkOnlineImpl(): void {
+    if (disposed) return;
+    failureTracker.resetOnReconnect();
   }
 
   const controller: NationwideCityController = {
@@ -1703,12 +2203,29 @@ export function createNationwideCity(
         if (workersInitialized) sendInitToWorkers();
       }
 
+      const preloadInProgress = activePreload !== null && requestEpoch.isCurrent(activePreload.epoch);
+
+      // Explicit zero-tile budget drains all nationwide city tiles, colliders, skyline & worker caches cleanly.
+      // Never drain while a destination preload for the current epoch is actively running.
+      if (budget?.maxCityTiles !== undefined && budget.maxCityTiles <= 0) {
+        if (preloadInProgress) return;
+        drainForKansaiImpl();
+        lastRegionWx = eyeWx;
+        lastRegionWz = eyeWz;
+        return;
+      }
+
       const inKansai = pointInBox(camWx, camWz, kansaiBox) && pointInBox(eyeWx, eyeWz, kansaiBox);
-      const maxTiles = clamp(Math.round(budget?.maxCityTiles ?? 36), 12, 96);
+      const rawMaxTiles = clamp(Math.round(budget?.maxCityTiles ?? 36), 1, 96);
+      lastMaxCityTiles = rawMaxTiles;
+      activeLimits = computeTileBudgetLimits(nextTier, 0, rawMaxTiles);
+
       const rawConcurrency = fastFlight
-        ? (budget?.maxConcurrentFlight ?? budget?.cityConcurrency ?? 3)
-        : (budget?.maxConcurrentIdle ?? budget?.cityConcurrency ?? 4);
-      const maxConcurrency = clamp(Math.round(rawConcurrency), 2, 8);
+        ? (budget?.maxConcurrentFlight ?? budget?.cityConcurrency ?? Math.min(3, activeLimits.maxConcurrentTotal))
+        : (budget?.maxConcurrentIdle ?? budget?.cityConcurrency ?? activeLimits.maxConcurrentTotal);
+      const maxConcurrency = clamp(Math.round(rawConcurrency), 1, Math.min(8, Math.max(1, activeLimits.maxConcurrentTotal)));
+      lastMaxConcurrency = maxConcurrency;
+
       const maxUploadsPerFrame =
         budget?.maxUploadsPerFrame !== undefined
           ? clamp(Math.round(budget.maxUploadsPerFrame), 1, nextTier <= 1 ? 1 : 2)
@@ -1717,13 +2234,25 @@ export function createNationwideCity(
             : 2;
       const skylineRadiusM = Math.max(15_000, budget?.skylineRadiusM ?? DEFAULT_SKYLINE_RADIUS_M);
 
-      const radiusTiles = Math.max(1.5, Math.sqrt(maxTiles / Math.PI));
+      const radiusTiles = Math.max(1.5, Math.sqrt(activeLimits.targetMaxTiles / Math.PI));
       const evictRadiusTiles = radiusTiles * HYSTERESIS_FACTOR;
-      const maxResident = Math.ceil(maxTiles * HYSTERESIS_FACTOR);
+      const hardMaxResident = activeLimits.hardMaxTiles;
       const { x: eyeTx, y: eyeTy, fx: eyeFx, fy: eyeFy } = worldToTileXY(eyeWx, eyeWz, CITY_ZOOM);
+      const { fx: camFx, fy: camFy } = worldToTileXY(camWx, camWz, CITY_ZOOM);
       lastEyeFx = eyeFx;
       lastEyeFy = eyeFy;
+      lastCamFx = camFx;
+      lastCamFy = camFy;
       lastEvictRadiusTiles = evictRadiusTiles;
+
+      const regionJumped =
+        !preloadInProgress &&
+        Number.isFinite(lastRegionWx) &&
+        Math.hypot(eyeWx - lastRegionWx, eyeWz - lastRegionWz) > TELEPORT_JUMP_DIST_M;
+      if (!preloadInProgress) {
+        lastRegionWx = eyeWx;
+        lastRegionWz = eyeWz;
+      }
 
       // Stay completely dormant (zero network, zero workers) while never having left Kansai
       if (
@@ -1731,13 +2260,19 @@ export function createNationwideCity(
         !skylineLoadPromise &&
         resident.size === 0 &&
         pendingByKey.size === 0 &&
-        pendingUploads.length === 0
+        pendingUploads.length === 0 &&
+        skylineTowerCount === 0
       ) {
         return;
       }
 
+      if (regionJumped) {
+        requestEpoch.bump('region-jump');
+        abortOlderEpochWork();
+      }
+
       // Evict far tiles relative to detailEye even when flying back into Kansai
-      evictOutOfRange(eyeFx, eyeFy, evictRadiusTiles, maxResident);
+      evictOutOfRange(eyeFx, eyeFy, evictRadiusTiles, hardMaxResident);
 
       // Re-seat 1 resident z16 tile per frame (round-robin, O(1)) if real DEM elevation shifted
       let tileDemChanged = false;
@@ -1809,10 +2344,23 @@ export function createNationwideCity(
         return;
       }
 
-      // Touch resident tiles inside active detailEye radius so LRU reflects active usage
+      // Touch resident tiles inside active detailEye radius so LRU reflects active usage;
+      // seamlessly upgrade any previously low-tier-simplified tile if it enters underfoot landing range.
       for (const entry of resident.values()) {
-        if (Math.hypot(entry.x + 0.5 - eyeFx, entry.y + 0.5 - eyeFy) <= radiusTiles) {
+        const dEye = Math.hypot(entry.x + 0.5 - eyeFx, entry.y + 0.5 - eyeFy);
+        if (dEye <= radiusTiles) {
           entry.lastUsedFrame = frameCounter;
+        }
+        if (
+          entry.simplifiedForLowTier &&
+          !entry.upgradingDetail &&
+          pendingByKey.size < maxConcurrency &&
+          Math.min(dEye, Math.hypot(entry.x + 0.5 - camFx, entry.y + 0.5 - camFy)) <= 0.85 &&
+          !pendingByKey.has(entry.key) &&
+          !pendingUploadKeys.has(entry.key)
+        ) {
+          entry.upgradingDetail = true;
+          dispatchTile(entry.x, entry.y, groundAt, false, requestEpoch.current);
         }
       }
 
@@ -1836,9 +2384,8 @@ export function createNationwideCity(
           if (distTiles > radiusTiles) continue;
 
           const key = `${CITY_ZOOM}/${tx}/${ty}`;
-          if (resident.has(key) || pendingByKey.has(key) || pendingUploadKeys.has(key) || emptyTiles.has(key)) continue;
-          const lastFail = failedAt.get(key);
-          if (lastFail !== undefined && now - lastFail < RETRY_COOLDOWN_MS) continue;
+          if (resident.has(key) || pendingByKey.has(key) || pendingUploadKeys.has(key)) continue;
+          if (!failureTracker.canAttempt(key, now)) continue;
 
           const info = tileBoundsInfo(tx, ty, CITY_ZOOM);
           if (pointInBox(info.centerWx, info.centerWz, kansaiBox)) continue;
@@ -1861,7 +2408,7 @@ export function createNationwideCity(
 
       const slots = Math.min(candidates.length, maxConcurrency - pendingByKey.size);
       for (let i = 0; i < slots; i++) {
-        dispatchTile(candidates[i].x, candidates[i].y, groundAt, false);
+        dispatchTile(candidates[i].x, candidates[i].y, groundAt, false, requestEpoch.current);
       }
     },
 
@@ -1870,8 +2417,32 @@ export function createNationwideCity(
       wz: number,
       timeoutMs = 4500,
       groundAt?: (wx: number, wz: number) => number,
+      budget?: NationwideCityBudgetLike | null,
+      signal?: AbortSignal,
     ): Promise<void> {
-      if (disposed || pointInBox(wx, wz, kansaiBox)) return;
+      if (disposed || signal?.aborted || pointInBox(wx, wz, kansaiBox)) return;
+
+      if (budget) {
+        if (budget.maxCityTiles !== undefined && budget.maxCityTiles <= 0) return;
+        const nextTier = typeof budget.tier === 'number' && Number.isFinite(budget.tier) ? budget.tier : currentTier;
+        const nextCacheLimit = resolveBlobCacheLimit(nextTier, budget.workerCacheLimit);
+        if (nextTier !== currentTier || nextCacheLimit !== currentBlobCacheLimit) {
+          currentTier = nextTier;
+          currentBlobCacheLimit = nextCacheLimit;
+          if (workersInitialized) sendInitToWorkers();
+        }
+        if (budget.maxCityTiles !== undefined) {
+          lastMaxCityTiles = clamp(Math.round(budget.maxCityTiles), 1, 96);
+        }
+        const rawConc = budget.maxConcurrentIdle ?? budget.cityConcurrency;
+        if (rawConc !== undefined && Number.isFinite(rawConc)) {
+          lastMaxConcurrency = clamp(Math.round(rawConc), 1, 8);
+        }
+      }
+
+      activeLimits = computeTileBudgetLimits(currentTier, 0, Math.max(1, lastMaxCityTiles));
+      if (activeLimits.hardMaxTiles <= 0) return;
+
       if (groundAt) {
         lastGroundAt = groundAt;
         groundAtSupplied = true;
@@ -1880,6 +2451,19 @@ export function createNationwideCity(
           skylineNeedsRebuild = true;
         }
       }
+
+      // Bump epoch immediately to cancel any superseded preload or stale cross-region fetches.
+      const epoch = requestEpoch.bump('city-preload');
+      abortOlderEpochWork();
+      lastRegionWx = wx;
+      lastRegionWz = wz;
+
+      const { x: cx, y: cy, fx, fy } = worldToTileXY(wx, wz, CITY_ZOOM);
+      lastEyeFx = fx;
+      lastEyeFy = fy;
+      lastCamFx = fx;
+      lastCamFy = fy;
+
       const deadline = Date.now() + Math.max(100, timeoutMs);
 
       // Load skyline envelopes first so preloaded MVT tiles use full metropolitan heights
@@ -1891,7 +2475,7 @@ export function createNationwideCity(
         }),
       ]);
       if (skyTimer !== undefined) clearTimeout(skyTimer);
-      if (disposed) return;
+      if (disposed || signal?.aborted || !requestEpoch.isCurrent(epoch)) return;
 
       if (skylineData) {
         const movedFar =
@@ -1903,9 +2487,9 @@ export function createNationwideCity(
         }
       }
 
-      const { x: cx, y: cy } = worldToTileXY(wx, wz, CITY_ZOOM);
       const maxTileCoord = (1 << CITY_ZOOM) - 1;
-      const jobs: PendingJob[] = [];
+      const nowMs = Date.now();
+      const targets: Array<{ x: number; y: number; key: string; distSq: number }> = [];
 
       for (let dy = -1; dy <= 1; dy++) {
         const ty = cy + dy;
@@ -1914,46 +2498,47 @@ export function createNationwideCity(
           const tx = cx + dx;
           if (tx < 0 || tx > maxTileCoord) continue;
           const key = `${CITY_ZOOM}/${tx}/${ty}`;
-          if (resident.has(key) || emptyTiles.has(key)) continue;
-          // If already compiled and waiting in upload queue, commit immediately for preloadArea!
-          if (pendingUploadKeys.has(key)) {
-            for (let q = 0; q < pendingUploads.length; q++) {
-              if (pendingUploads[q].key === key) {
-                const item = pendingUploads.splice(q, 1)[0];
-                pendingUploadKeys.delete(key);
-                commitTileUpload(item.key, item.bakedGroundY, item.tile, true);
-                break;
-              }
-            }
-            if (resident.has(key) || emptyTiles.has(key)) continue;
-          }
+          if (resident.has(key) || !failureTracker.canAttempt(key, nowMs)) continue;
           const info = tileBoundsInfo(tx, ty, CITY_ZOOM);
           if (pointInBox(info.centerWx, info.centerWz, kansaiBox)) continue;
-          const job = dispatchTile(tx, ty, lastGroundAt, true);
-          if (job && pendingById.has(job.id)) jobs.push(job);
+          targets.push({ x: tx, y: ty, key, distSq: dx * dx + dy * dy });
         }
       }
 
-      if (jobs.length === 0) return;
+      if (targets.length === 0) return;
+      // Load center tile first, then cardinals, then diagonals.
+      targets.sort((a, b) => a.distSq - b.distSq);
 
+      const maxPreloadConc = Math.max(1, Math.min(lastMaxConcurrency, activeLimits.maxPreloadConcurrent));
+      const maxTotalConc = Math.max(maxPreloadConc, Math.min(lastMaxConcurrency, activeLimits.maxConcurrentTotal));
       const remaining = Math.max(20, deadline - Date.now());
+
       await new Promise<void>((resolve) => {
-        let pendingCount = jobs.length;
-        let finished = false;
-        const done = () => {
-          if (finished) return;
-          finished = true;
-          clearTimeout(timer);
-          for (let i = 0; i < jobs.length; i++) jobs[i].preloaded = false;
-          resolve();
+        const session: CityPreloadSession = {
+          epoch,
+          maxPreloadConc,
+          maxTotalConc,
+          queue: targets.map(({ x, y, key }) => ({ x, y, key })),
+          inFlightKeys: new Set<string>(),
+          settled: false,
+          signal,
+          resolve,
         };
-        const timer = setTimeout(done, remaining);
-        for (let i = 0; i < jobs.length; i++) {
-          jobs[i].waiters.push(() => {
-            pendingCount--;
-            if (pendingCount <= 0) done();
-          });
+        activePreload = session;
+
+        if (signal) {
+          const onAbort = () => {
+            finishPreloadSession(session, true);
+          };
+          session.onSignalAbort = onAbort;
+          signal.addEventListener('abort', onAbort, { once: true });
         }
+
+        session.timer = setTimeout(() => {
+          finishPreloadSession(session, false);
+        }, remaining);
+
+        pumpPreloadSession();
       });
     },
 
@@ -1965,20 +2550,58 @@ export function createNationwideCity(
 
     prepareShaders: prepareShadersImpl,
 
+    drainForKansai: drainForKansaiImpl,
+
+    onNetworkOnline: onNetworkOnlineImpl,
+
     trimCaches: trimCachesImpl,
 
     getStats(): NationwideCityStats {
+      let visibleTiles = 0;
+      let estimatedGeometryBytes = skylineGeoBytes;
+      for (const entry of resident.values()) {
+        estimatedGeometryBytes += entry.geoBytes;
+        if (entry.group.visible && cityTilesGroup.visible) visibleTiles++;
+      }
+      let inFlightPreload = 0;
+      for (const job of pendingByKey.values()) {
+        if (job.preloaded) inFlightPreload++;
+      }
+      const queuedPreload = activePreload ? activePreload.queue.length : 0;
+      const pendingRequests = pendingByKey.size;
+      const queuedUploads = pendingUploads.length;
+
       return {
         skylineTowers: skylineTowerCount,
         residentCityTiles: resident.size,
-        pendingCityTiles: pendingByKey.size + pendingUploads.length,
+        pendingCityTiles: pendingRequests + queuedUploads + queuedPreload,
+        residentTiles: resident.size,
+        visibleTiles,
+        hardMaxTiles: activeLimits.hardMaxTiles,
+        pendingRequests,
+        preloadRequests: inFlightPreload + queuedPreload,
+        queuedUploads,
+        abortedRequests,
+        discardedLateResults,
+        activeColliderSources: (skylineColliderActive ? 1 : 0) + activeTileColliderIds.size,
+        estimatedGeometryBytes,
+        failureCounts: failureTracker.getStats(),
+        evictedTiles,
+        culledSmallBuildings,
       };
     },
 
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('online', handleWindowOnline);
+      }
       if (activeCityController === controller) activeCityController = null;
+      requestEpoch.bump('dispose');
+      if (activePreload) {
+        finishPreloadSession(activePreload, true);
+      }
       for (const job of Array.from(pendingByKey.values())) {
         cancelPending(job);
       }
@@ -1993,13 +2616,16 @@ export function createNationwideCity(
       workers = [];
 
       for (const key of Array.from(resident.keys())) {
-        evictTile(key);
+        evictTile(key, false);
       }
       residentByNumKey.clear();
+      activeTileColliderIds.clear();
       loadedRoadPaths.length = 0;
       cbdDensityTable = new Float64Array(0);
       tileReseatIter = null;
       clearSkylineMeshes();
+      failureTracker.clear();
+      activeLimits = computeTileBudgetLimits(currentTier, 0, 0);
       buildingMat.dispose();
       ribbonMat.dispose();
       waterMat.dispose();
