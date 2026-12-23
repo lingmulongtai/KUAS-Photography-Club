@@ -24,7 +24,8 @@ import { connectHeroTour, type HeroTourHandle } from '../site-tour-runtime';
 import { SPOTS, type SpotId } from '../../data/spots';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, NATIONWIDE_LANDMARKS, HERO_SPOT_GROUPS, PANORAMA_VIEWS, VIEWS, isNationwideView, spotDestination } from './views';
 import { AIRPORTS_CATALOG, getAirportApproachRunways } from './airports-data';
-import type { ViewShareState } from './view-share';
+import { encodeViewHash, type ViewShareState } from './view-share';
+import { buildSpotWorksHref, findNearestVerifiedSpotWorks, type NearbySpotWorksMatch } from './spot-works';
 import type { CinemaCut } from './cinema-mode';
 import type { HeroTrip } from './labels';
 import type {Season} from './seasons';
@@ -1439,6 +1440,112 @@ export async function startHome(driver?: SceneDriver) {
     if (rect.bottom >= 0 && rect.top <= window.innerHeight) showTimeStatus(jstMinutes(new Date()));
   }, 30_000);
 
+  const spotWorksCta = hero.querySelector<HTMLElement>('[data-spot-works-cta]');
+  const spotWorksLink = hero.querySelector<HTMLAnchorElement>('[data-spot-works-link]');
+  const spotWorksSpotEl = hero.querySelector<HTMLElement>('[data-spot-works-spot]');
+  const spotWorksLabelEl = hero.querySelector<HTMLElement>('[data-spot-works-label]');
+  const spotWorksCountEl = hero.querySelector<HTMLElement>('[data-spot-works-count]');
+  const spotWorksCloseBtn = hero.querySelector<HTMLButtonElement>('[data-spot-works-close]');
+  let activeSpotWorksMatch: NearbySpotWorksMatch | null = null;
+  let dismissedSpotWorksId: string | null = null;
+  let pendingPostFlightWorksCheck = false;
+
+  const buildCurrentViewHash = (): string | null => {
+    if (!demo) return null;
+    const share = demo.getShareState();
+    const { year, month, day } = activeYmd();
+    const fullState: ViewShareState = {
+      ...share,
+      t: Math.round(wrapDay(shown())),
+      ...(selectedYmd
+        ? { d: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}` }
+        : {}),
+    };
+    return encodeViewHash(fullState);
+  };
+
+  const withHeroReturnHref = (baseHref: string): string => {
+    const hash = buildCurrentViewHash();
+    return buildSpotWorksHref(baseHref, hash, en ? 'en' : 'ja');
+  };
+
+  const hideSpotWorksCta = () => {
+    activeSpotWorksMatch = null;
+    if (spotWorksCta && !spotWorksCta.hidden) spotWorksCta.hidden = true;
+  };
+
+  const renderSpotWorksCta = (match: NearbySpotWorksMatch | null) => {
+    if (!spotWorksCta || !spotWorksLink) return;
+    if (!match || minimalActive || cinemaActive || rideActive || !spotCard.hidden || !card.hidden) {
+      hideSpotWorksCta();
+      return;
+    }
+    activeSpotWorksMatch = match;
+    if (spotWorksCta) {
+      spotWorksCta.setAttribute('aria-label', en ? 'Club photos from this spot' : 'この場所の写真部作品');
+    }
+    if (spotWorksSpotEl) spotWorksSpotEl.textContent = en ? match.en : match.ja;
+    if (spotWorksLabelEl) spotWorksLabelEl.textContent = en ? 'View club photos here' : 'この場所の作品を見る';
+    if (spotWorksCountEl) {
+      spotWorksCountEl.textContent = en ? `${match.totalPhotos}` : `${match.totalPhotos}枚`;
+    }
+    if (spotWorksCloseBtn) {
+      spotWorksCloseBtn.setAttribute('aria-label', en ? 'Dismiss photo suggestion' : '作品案内を閉じる');
+    }
+    spotWorksLink.href = withHeroReturnHref(match.primaryHref);
+    spotWorksCta.hidden = false;
+  };
+
+  const updateSpotWorksNear = (wx: number, wz: number, force = false) => {
+    if (!Number.isFinite(wx) || !Number.isFinite(wz)) {
+      hideSpotWorksCta();
+      return;
+    }
+    const match = findNearestVerifiedSpotWorks(wx, wz, stageTrips, 650);
+    if (!match) {
+      if (dismissedSpotWorksId) {
+        const wider = findNearestVerifiedSpotWorks(wx, wz, stageTrips, 900);
+        if (!wider || wider.spotId !== dismissedSpotWorksId) dismissedSpotWorksId = null;
+      }
+      hideSpotWorksCta();
+      return;
+    }
+    if (dismissedSpotWorksId === match.spotId && !force) {
+      hideSpotWorksCta();
+      return;
+    }
+    if (!force && activeSpotWorksMatch?.spotId === match.spotId && spotWorksCta && !spotWorksCta.hidden) {
+      return;
+    }
+    if (force) dismissedSpotWorksId = null;
+    renderSpotWorksCta(match);
+  };
+
+  if (spotWorksLink) {
+    const refreshSpotWorksLink = () => {
+      if (activeSpotWorksMatch) spotWorksLink.href = withHeroReturnHref(activeSpotWorksMatch.primaryHref);
+    };
+    spotWorksLink.addEventListener('pointerenter', refreshSpotWorksLink);
+    spotWorksLink.addEventListener('focus', refreshSpotWorksLink);
+    spotWorksLink.addEventListener('click', refreshSpotWorksLink);
+  }
+  spotWorksCloseBtn?.addEventListener('click', () => {
+    if (activeSpotWorksMatch) dismissedSpotWorksId = activeSpotWorksMatch.spotId;
+    hideSpotWorksCta();
+  });
+  const refreshTripLinkFromAttr = (target: EventTarget | null) => {
+    if (!(target instanceof Element)) return;
+    const anchor = target.closest<HTMLAnchorElement>('a[data-base-trip-href], .campus-card a[href^="/trips/"]');
+    if (!anchor) return;
+    const baseHref = anchor.dataset.baseTripHref ?? anchor.getAttribute('href') ?? '';
+    if (!baseHref.startsWith('/trips')) return;
+    if (!anchor.dataset.baseTripHref) anchor.dataset.baseTripHref = baseHref.split('?')[0];
+    anchor.href = withHeroReturnHref(anchor.dataset.baseTripHref);
+  };
+  hero.addEventListener('pointerdown', (e) => refreshTripLinkFromAttr(e.target), true);
+  hero.addEventListener('focusin', (e) => refreshTripLinkFromAttr(e.target), true);
+  hero.addEventListener('click', (e) => refreshTripLinkFromAttr(e.target), true);
+
   const stageTrips = JSON.parse(stage.dataset.trips ?? '[]') as HeroTrip[];
   let viewArrived = false;
   let atlasWorldJumpActive = false;
@@ -1481,7 +1588,11 @@ export async function startHome(driver?: SceneDriver) {
           : en
             ? '/en/gallery/'
             : '/gallery/';
-    if (selected || realTrips.length) spotRecords.href = en && !realTrips.length ? '/en/gallery/' : galleryHref;
+    if (selected || realTrips.length) {
+      const targetHref = en && !realTrips.length ? '/en/gallery/' : galleryHref;
+      spotRecords.href = targetHref.startsWith('/trips') ? withHeroReturnHref(targetHref) : targetHref;
+      spotRecords.dataset.baseTripHref = targetHref;
+    }
     const placeName = selected?.[en ? 'en' : 'ja'] ?? VIEWS[demo?.view ?? 'shogunzuka'][en ? 'en' : 'ja'];
     placeStatus.textContent = arrived
       ? en
@@ -1510,7 +1621,8 @@ export async function startHome(driver?: SceneDriver) {
         ...previews.map((p) => {
           const link = document.createElement('a');
           link.className = 'spot-thumb';
-          link.href = galleryHref;
+          link.href = withHeroReturnHref(galleryHref);
+          link.dataset.baseTripHref = galleryHref;
           link.setAttribute('aria-label', `${placeName} · ${p.alt}`);
           const im = document.createElement('img');
           im.src = p.src;
@@ -1527,7 +1639,8 @@ export async function startHome(driver?: SceneDriver) {
       if (spotThumbsBar && previews.length <= 1) spotThumbsBar.hidden = true;
       refreshCustomScrollbars(spotThumbs);
       requestAnimationFrame(() => refreshCustomScrollbars(spotThumbs));
-      spotMore.href = galleryHref;
+      spotMore.href = withHeroReturnHref(galleryHref);
+      spotMore.dataset.baseTripHref = galleryHref;
       spotMoreLabel.textContent = realTrips.length > 0 ? (en ? 'View gallery' : '詳しく見る') : en ? 'Photo gallery' : 'ギャラリーへ';
       spotBack.textContent = en ? '← Back to view' : '← 街の眺めに戻る';
     }
@@ -1581,6 +1694,7 @@ export async function startHome(driver?: SceneDriver) {
     if ((mode === 'campus' || atSpot) && !exploring && skyOpen) setSkyOpen(false);
     card.hidden = mode !== 'campus' || exploring || cinemaActive || minimalActive || birdActive;
     spotCard.hidden = !atSpot || exploring || cinemaActive || minimalActive || birdActive;
+    if (!card.hidden || !spotCard.hidden) hideSpotWorksCta();
     if (!spotCard.hidden) {
       refreshCustomScrollbars(spotThumbs);
       requestAnimationFrame(() => refreshCustomScrollbars(spotThumbs));
@@ -1855,8 +1969,19 @@ export async function startHome(driver?: SceneDriver) {
           card.hidden=enabled||demo?.mode!=='campus'||minimalActive||birdActive;
           spotCard.hidden=enabled||!currentAtSpot||minimalActive||birdActive;
           if (!spotCard.hidden) requestAnimationFrame(() => refreshCustomScrollbars(spotThumbs));
-          if (enabled) { const t = demo?.getTelemetry(); if (t) renderTelemetry(t); }
-          else if (!minimalActive && !cinemaActive && !birdActive) clearTelemetry();
+          if (enabled) {
+            const t = demo?.getTelemetry();
+            if (t) renderTelemetry(t);
+            if (pendingPostFlightWorksCheck && demo && !minimalActive && !cinemaActive && !rideActive) {
+              pendingPostFlightWorksCheck = false;
+              const wp = demo.getWorldPosition();
+              updateSpotWorksNear(wp.x, wp.z, true);
+            }
+          } else {
+            pendingPostFlightWorksCheck = false;
+            if (!card.hidden || !spotCard.hidden) hideSpotWorksCta();
+            if (!minimalActive && !cinemaActive && !birdActive) clearTelemetry();
+          }
           demo?.invalidateLabels?.();
         },
         onBirdFlight: (flying) => {
@@ -1886,6 +2011,8 @@ export async function startHome(driver?: SceneDriver) {
             renderFlightHud(null);
           }
           if (flying) {
+            pendingPostFlightWorksCheck = false;
+            hideSpotWorksCta();
             exploreGuideOpen = false;
             setSpaceMousePanelOpen(false);
             updateExploreGuide();
@@ -1899,13 +2026,33 @@ export async function startHome(driver?: SceneDriver) {
             spotCard.hidden = demo?.exploring || !currentAtSpot || minimalActive || cinemaActive;
             if (!spotCard.hidden) requestAnimationFrame(() => refreshCustomScrollbars(spotThumbs));
             if (!minimalActive && !cinemaActive && !rideActive && !demo?.exploring) clearTelemetry();
+            // `onExplore(true)` runs immediately after `onBirdFlight(false)` during flight-to-explore handover,
+            // so arm a post-flight check that fires once handover completes as well as checking immediately.
+            pendingPostFlightWorksCheck = true;
+            if (demo && card.hidden && spotCard.hidden && !minimalActive && !cinemaActive && !rideActive) {
+              pendingPostFlightWorksCheck = false;
+              const wp = demo.getWorldPosition();
+              updateSpotWorksNear(wp.x, wp.z, true);
+            } else {
+              hideSpotWorksCta();
+            }
           }
           demo?.invalidateLabels?.();
         },
         onFlightHud: (snap) => {
           renderFlightHud(snap);
+          if (!snap || !snap.flying) return;
+          const settledOnGround =
+            (snap.vehicle === 'eagle' && snap.eaglePhase === 'landed') ||
+            (snap.vehicle === 'airliner' && snap.airlinerPhase === 'stopped');
+          if (settledOnGround && typeof snap.posX === 'number' && typeof snap.posZ === 'number') {
+            updateSpotWorksNear(snap.posX, snap.posZ, false);
+          } else {
+            hideSpotWorksCta();
+          }
         },
         onAction: (target) => {
+          hideSpotWorksCta();
           clearAtlasWorldJump();
           demo?.flyTo(target);
         },
@@ -2391,6 +2538,7 @@ export async function startHome(driver?: SceneDriver) {
     syncLiveWeatherUi();
     syncQualityUi();
     syncSoundUi();
+    if (activeSpotWorksMatch) renderSpotWorksCta(activeSpotWorksMatch);
     demo?.invalidateLabels?.();
   });
 
@@ -3207,6 +3355,10 @@ export async function startHome(driver?: SceneDriver) {
         }
         if (m.viewKey) {
           if (wasAtlas) setAtlasOpen(false);
+          if (birdActive) {
+            flyToAtlasHit(hit);
+            return;
+          }
           clearAtlasWorldJump();
           void demo.flyTo(m.viewKey);
           return;
