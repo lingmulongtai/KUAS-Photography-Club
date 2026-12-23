@@ -28,6 +28,7 @@ import { SHADOW_LAYER } from './shadow.ts';
 import { NATIONWIDE_LANDMARK_SPECS } from './nationwide-landmarks.ts';
 import { deterministicHash01 } from './nationwide-city-math.ts';
 import type { LoadedRoadPathTile, RenderOriginLike } from './nationwide-city.ts';
+import type { TrafficAudioProbe, TrainFleetSnapshot } from './hero-audio-context.ts';
 
 export type SceneEnv = Env;
 
@@ -82,6 +83,11 @@ export interface NationwideLivingStats {
   activeDrawCalls: number;
 }
 
+export interface NationwideAudioSnapshot {
+  readonly trafficProbe: TrafficAudioProbe;
+  readonly trainFleet: TrainFleetSnapshot;
+}
+
 export interface NationwideLivingController {
   readonly group: THREE.Group;
   update(
@@ -92,10 +98,17 @@ export interface NationwideLivingController {
     inKansai: boolean,
     origin?: RenderOriginLike,
   ): void;
+  /**
+   * Zero-GC spatial audio snapshot synchronized to the exact live rendered Shinkansen consists
+   * and nationwide road vehicles. Returns `null` immediately with 0 iterations when `!enabled`.
+   */
+  sampleAudioSources(camWx: number, camWz: number, enabled: boolean): NationwideAudioSnapshot | null;
   prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void;
   getStats(): NationwideLivingStats;
   dispose(): void;
 }
+
+export type NationwideLivingHandle = NationwideLivingController;
 
 /* ---------- Surveyed Real-World Nationwide Corridors, Harbors, Roads & Parks ---------- */
 
@@ -390,6 +403,18 @@ export const GUARANTEED_TRAFFIC_ROADS: readonly GuaranteedRoadSpec[] = Object.fr
       [35.6838, 139.7720],
     ],
   },
+  // National Route 15 (Dai-ichi Keihin) along Shimbashi – Hamamatsucho/Shiba – Tamachi – Shinagawa
+  {
+    id: 'tokyo-shinagawa-daiichi-keihin',
+    widthM: 22,
+    speedMps: 15,
+    waypoints: [
+      [35.6660, 139.7582],
+      [35.6550, 139.7524],
+      [35.6455, 139.7470],
+      [35.6285, 139.7392],
+    ],
+  },
   // Shinjuku Koshu-kaido / Shuto No. 4
   {
     id: 'shinjuku-koshu-kaido',
@@ -481,6 +506,10 @@ const MAX_SHIPS = 40;
 const MAX_TREES = 2_400;
 const TREE_RESEAT_PER_FRAME = 48;
 const GROUND_RESEAT_EPS_M = 0.65;
+const AUDIO_TRAFFIC_PROBE_RADIUS_M = 350;
+const AUDIO_TRAFFIC_PROBE_RADIUS_SQ = AUDIO_TRAFFIC_PROBE_RADIUS_M * AUDIO_TRAFFIC_PROBE_RADIUS_M;
+const AUDIO_TRAFFIC_INV_RADIUS_SQ = 1 / AUDIO_TRAFFIC_PROBE_RADIUS_SQ;
+const AUDIO_TRAFFIC_FLOW_SCALE = 0.12;
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 
@@ -751,6 +780,24 @@ const COMPILED_PARKS: readonly CompiledPark[] = NATIONWIDE_PARK_ZONES.map((spec,
     count,
   };
 });
+
+/** Zero-GC woodland density sampler (`0..1`) for major nationwide Japanese parks & foothills. */
+export function sampleNationwideParkWoodland(wx: number, wz: number): number {
+  if (!Number.isFinite(wx) || !Number.isFinite(wz)) return 0;
+  let best = 0;
+  for (let i = 0; i < COMPILED_PARKS.length; i++) {
+    const park = COMPILED_PARKS[i];
+    const outer = park.spec.radiusM * 1.15;
+    const dx = wx - park.wx;
+    const dz = wz - park.wz;
+    const d2 = dx * dx + dz * dz;
+    if (d2 >= outer * outer) continue;
+    const t = Math.sqrt(d2) / outer;
+    const w = 1 - t * t * (3 - 2 * t);
+    if (w > best) best = w;
+  }
+  return best;
+}
 
 /** Sample position + unit tangent along a precompiled polyline without allocating any objects. */
 const _sampleOut = { x: 0, z: 0, dx: 0, dz: 1 };
@@ -1391,14 +1438,84 @@ export function createNationwideLiving(
   let activeSegCount = 0;
   let totalSegLen = 0;
 
-  // Preallocated deterministic vehicle seeds (phase, dirSign, speedJitter, laneSign)
+  // Preallocated deterministic vehicle seeds (phase, dirSign, speedJitter, heavy/bus flag)
   const vehPhase0 = new Float32Array(MAX_TRAFFIC_VEHICLES);
   const vehDirSign = new Int8Array(MAX_TRAFFIC_VEHICLES);
   const vehSpeedMul = new Float32Array(MAX_TRAFFIC_VEHICLES);
+  const vehIsBus = new Uint8Array(MAX_TRAFFIC_VEHICLES);
   for (let i = 0; i < MAX_TRAFFIC_VEHICLES; i++) {
     vehPhase0[i] = deterministicHash01(i + 11, 37, 5);
     vehDirSign[i] = (i & 1) === 0 ? 1 : -1;
     vehSpeedMul[i] = 0.78 + 0.44 * deterministicHash01(i + 71, 19, 13);
+    vehIsBus[i] = deterministicHash01(i + 137, 43, 17) < 0.14 ? 1 : 0;
+  }
+
+  // Zero-GC live world-space state arrays synced 1:1 with rendered vehicles & Shinkansen for spatial audio
+  const liveVehWx = new Float64Array(MAX_TRAFFIC_VEHICLES);
+  const liveVehWy = new Float32Array(MAX_TRAFFIC_VEHICLES);
+  const liveVehWz = new Float64Array(MAX_TRAFFIC_VEHICLES);
+  const liveVehVx = new Float32Array(MAX_TRAFFIC_VEHICLES);
+  const liveVehVz = new Float32Array(MAX_TRAFFIC_VEHICLES);
+  const liveVehSpeed = new Float32Array(MAX_TRAFFIC_VEHICLES);
+  let activeTrafficVehicleCount = 0;
+
+  const MAX_SHINKANSEN_CONSISTS = COMPILED_CORRIDORS.length * 4;
+  const shinkansenRouteIds: readonly string[] = Object.freeze(
+    COMPILED_CORRIDORS.map((cor) => `shinkansen-${cor.spec.id}`),
+  );
+  const audioSvcRoute = new Int16Array(MAX_SHINKANSEN_CONSISTS);
+  const audioSvcX = new Float64Array(MAX_SHINKANSEN_CONSISTS);
+  const audioSvcY = new Float32Array(MAX_SHINKANSEN_CONSISTS);
+  const audioSvcZ = new Float64Array(MAX_SHINKANSEN_CONSISTS);
+  const audioSvcDx = new Float32Array(MAX_SHINKANSEN_CONSISTS);
+  const audioSvcDz = new Float32Array(MAX_SHINKANSEN_CONSISTS);
+  const audioSvcHalfSpan = new Float32Array(MAX_SHINKANSEN_CONSISTS);
+  const audioSvcSpeed = new Float32Array(MAX_SHINKANSEN_CONSISTS);
+  const audioSvcDir = new Int8Array(MAX_SHINKANSEN_CONSISTS);
+  const audioSvcVisible = new Uint8Array(MAX_SHINKANSEN_CONSISTS);
+  const audioSvcState = new Uint8Array(MAX_SHINKANSEN_CONSISTS);
+
+  const audioTrafficProbe: TrafficAudioProbe = {
+    flowDensity: 0,
+    hasNearest: false,
+    carX: 0,
+    carY: 0,
+    carZ: 0,
+    carVx: 0,
+    carVz: 0,
+    carSpeed: 0,
+    carIsBus: false,
+  };
+  const audioTrainFleet: TrainFleetSnapshot = {
+    serviceCount: 0,
+    routeIds: shinkansenRouteIds,
+    svcRoute: audioSvcRoute,
+    svcX: audioSvcX,
+    svcY: audioSvcY,
+    svcZ: audioSvcZ,
+    svcDx: audioSvcDx,
+    svcDz: audioSvcDz,
+    svcHalfSpan: audioSvcHalfSpan,
+    svcSpeed: audioSvcSpeed,
+    svcDir: audioSvcDir,
+    svcVisible: audioSvcVisible,
+    svcState: audioSvcState,
+  };
+  const audioSnapshot: NationwideAudioSnapshot = {
+    trafficProbe: audioTrafficProbe,
+    trainFleet: audioTrainFleet,
+  };
+
+  function resetAudioTrafficProbe(): void {
+    audioTrafficProbe.flowDensity = 0;
+    audioTrafficProbe.hasNearest = false;
+    audioTrafficProbe.carX = 0;
+    audioTrafficProbe.carY = 0;
+    audioTrafficProbe.carZ = 0;
+    audioTrafficProbe.carVx = 0;
+    audioTrafficProbe.carVz = 0;
+    audioTrafficProbe.carSpeed = 0;
+    audioTrafficProbe.carIsBus = false;
   }
 
   // --- Draw Call 2: Iconic Shinkansen Corridors (1 InstancedBufferGeometry) ---
@@ -1626,6 +1743,7 @@ export function createNationwideLiving(
       trafficGeo.setDrawRange(0, 0);
       trafficMesh.visible = false;
       lastTrafficLightCount = 0;
+      activeTrafficVehicleCount = 0;
       return;
     }
 
@@ -1659,6 +1777,14 @@ export function createNationwideLiving(
       const cy = segAy[lo] + (segBy[lo] - segAy[lo]) * frac;
       const cz = segAz[lo] + (segBz[lo] - segAz[lo]) * frac - dx * laneOff;
 
+      // Store exact live rendered vehicle state for zero-GC spatial audio sampling
+      liveVehWx[v] = cx;
+      liveVehWy[v] = cy;
+      liveVehWz[v] = cz;
+      liveVehVx[v] = dx * avgSpeed;
+      liveVehVz[v] = dz * avgSpeed;
+      liveVehSpeed[v] = avgSpeed;
+
       // Local anchor-relative coords
       const lx = cx - anchorWx;
       const lz = cz - anchorWz;
@@ -1684,6 +1810,7 @@ export function createNationwideLiving(
       outVert++;
     }
 
+    activeTrafficVehicleCount = densityTarget;
     trafficPosAttr.needsUpdate = true;
     trafficDirAttr.needsUpdate = true;
     trafficGeo.setDrawRange(0, outVert);
@@ -1696,6 +1823,7 @@ export function createNationwideLiving(
     const carLen = 24.0;
     const carPitch = 25.0;
     let outCar = 0;
+    let outConsist = 0;
 
     for (let c = 0; c < COMPILED_CORRIDORS.length; c++) {
       const cor = COMPILED_CORRIDORS[c];
@@ -1714,9 +1842,17 @@ export function createNationwideLiving(
         if (dirSign < 0) headDist = loopLen - headDist;
         headDist -= 200;
 
+        let renderedCars = 0;
+        let firstCarDist = 0;
+        let lastCarDist = 0;
+
         for (let k = 0; k < nCars; k++) {
           const carDist = headDist - dirSign * (k * carPitch);
           if (carDist < 0 || carDist > cor.totalLen) continue;
+
+          if (renderedCars === 0) firstCarDist = carDist;
+          lastCarDist = carDist;
+          renderedCars++;
 
           samplePolylineInto(cor.ptsX, cor.ptsZ, cor.cumLen, cor.totalLen, carDist);
           const dx = _sampleOut.dx * dirSign;
@@ -1740,9 +1876,34 @@ export function createNationwideLiving(
           shinkMetaArr[off + 2] = 0;
           outCar++;
         }
+
+        // Record exact live rendered Shinkansen consist midpoint, heading, half-span & speed (zero GC)
+        if (renderedCars > 0 && outConsist < MAX_SHINKANSEN_CONSISTS) {
+          const midDist = clamp((firstCarDist + lastCarDist) * 0.5, 0, cor.totalLen);
+          samplePolylineInto(cor.ptsX, cor.ptsZ, cor.cumLen, cor.totalLen, midDist);
+          const mdx = _sampleOut.dx * dirSign;
+          const mdz = _sampleOut.dz * dirSign;
+          const mwx = _sampleOut.x + mdz * 2.2;
+          const mwz = _sampleOut.z - mdx * 2.2;
+          const mwy = safeGround(mwx, mwz) + 6.5;
+
+          audioSvcRoute[outConsist] = c;
+          audioSvcX[outConsist] = mwx;
+          audioSvcY[outConsist] = mwy;
+          audioSvcZ[outConsist] = mwz;
+          audioSvcDx[outConsist] = mdx;
+          audioSvcDz[outConsist] = mdz;
+          audioSvcHalfSpan[outConsist] = (renderedCars * carPitch) * 0.5;
+          audioSvcSpeed[outConsist] = cor.spec.speedMps;
+          audioSvcDir[outConsist] = dirSign;
+          audioSvcVisible[outConsist] = 1;
+          audioSvcState[outConsist] = 1; // Elevated Shinkansen viaduct (never grade crossing)
+          outConsist++;
+        }
       }
     }
 
+    audioTrainFleet.serviceCount = outConsist;
     shinkGeo.instanceCount = outCar;
     shinkMesh.visible = outCar > 0;
     if (outCar > 0) {
@@ -1919,6 +2080,9 @@ export function createNationwideLiving(
     activeSegCount = 0;
     totalSegLen = 0;
     activeTreeCount = 0;
+    activeTrafficVehicleCount = 0;
+    audioTrainFleet.serviceCount = 0;
+    resetAudioTrafficProbe();
     lastTrafficLightCount = 0;
     lastShinkansenCarCount = 0;
     lastShipCount = 0;
@@ -1976,6 +2140,46 @@ export function createNationwideLiving(
         shinkMesh.visible ||
         shipMesh.visible ||
         treeMesh.visible;
+    },
+
+    sampleAudioSources(camWx: number, camWz: number, enabled: boolean): NationwideAudioSnapshot | null {
+      // Strict zero-CPU / zero-allocation gate whenever sound is OFF
+      if (!enabled || disposed) return null;
+
+      resetAudioTrafficProbe();
+      if (Number.isFinite(camWx) && Number.isFinite(camWz) && activeTrafficVehicleCount > 0) {
+        let flowSum = 0;
+        let bestD2 = AUDIO_TRAFFIC_PROBE_RADIUS_SQ;
+        let bestIdx = -1;
+
+        for (let v = 0; v < activeTrafficVehicleCount; v++) {
+          const dx = liveVehWx[v] - camWx;
+          const dz = liveVehWz[v] - camWz;
+          const d2 = dx * dx + dz * dz;
+          if (d2 >= AUDIO_TRAFFIC_PROBE_RADIUS_SQ) continue;
+          const spd = liveVehSpeed[v];
+          if (spd <= 1.5) continue;
+          flowSum += Math.min(1, spd / 12) * (1 - d2 * AUDIO_TRAFFIC_INV_RADIUS_SQ);
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestIdx = v;
+          }
+        }
+
+        audioTrafficProbe.flowDensity = clamp(flowSum * AUDIO_TRAFFIC_FLOW_SCALE, 0, 1);
+        if (bestIdx >= 0) {
+          audioTrafficProbe.hasNearest = true;
+          audioTrafficProbe.carX = liveVehWx[bestIdx];
+          audioTrafficProbe.carY = liveVehWy[bestIdx];
+          audioTrafficProbe.carZ = liveVehWz[bestIdx];
+          audioTrafficProbe.carVx = liveVehVx[bestIdx];
+          audioTrafficProbe.carVz = liveVehVz[bestIdx];
+          audioTrafficProbe.carSpeed = liveVehSpeed[bestIdx];
+          audioTrafficProbe.carIsBus = vehIsBus[bestIdx] === 1;
+        }
+      }
+
+      return audioSnapshot;
     },
 
     prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
