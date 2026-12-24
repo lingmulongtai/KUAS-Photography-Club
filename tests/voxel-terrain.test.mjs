@@ -384,27 +384,29 @@ test('detectRoadIntersections and buildVoxelRoads produce raised 3D crosswalks, 
   for (const mesh of activeMeshes) {
     const geo = mesh.geometry;
     const pos = geo.getAttribute('position').array;
-    const nrm = geo.getAttribute('normal').array;
-    const col = geo.getAttribute('aColor').array;
+    const nAttr = geo.getAttribute('normal');
+    const cAttr = geo.getAttribute('aColor');
+    const nrm = nAttr.array;
     const vox = geo.getAttribute('aVoxel').array;
     const idx = geo.index.array;
+    const nLenTol = nAttr.normalized ? 1e-2 : 1e-4;
 
     assert.equal(pos.length, nrm.length);
-    assert.equal(pos.length, col.length);
+    assert.equal(pos.length, cAttr.array.length);
 
-    for (let i = 0; i < pos.length; i += 3) {
+    for (let i = 0, v = 0; i < pos.length; i += 3, v++) {
       const x = pos[i], y = pos[i + 1], z = pos[i + 2];
-      const nx = nrm[i], ny = nrm[i + 1], nz = nrm[i + 2];
-      const r = col[i], g = col[i + 1], b = col[i + 2];
+      const nx = nAttr.getX(v), ny = nAttr.getY(v), nz = nAttr.getZ(v);
+      const r = cAttr.getX(v), g = cAttr.getY(v), b = cAttr.getZ(v);
 
       assert.ok(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z), 'NaN/Inf in road vertex position');
       assert.ok(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz), 'NaN/Inf in road vertex normal');
 
       // Unit normal & strictly orthogonal top (+Y) or vertical side (ny === 0)
       const nLen = Math.hypot(nx, ny, nz);
-      assert.ok(Math.abs(nLen - 1) < 1e-4, `non-unit normal length ${nLen}`);
+      assert.ok(Math.abs(nLen - 1) < nLenTol, `non-unit normal length ${nLen}`);
       const isHorizontalTop = Math.abs(nx) < 1e-5 && Math.abs(ny - 1) < 1e-5 && Math.abs(nz) < 1e-5;
-      const isVerticalSide = Math.abs(ny) < 1e-5 && Math.abs(Math.hypot(nx, nz) - 1) < 1e-4;
+      const isVerticalSide = Math.abs(ny) < 1e-5 && Math.abs(Math.hypot(nx, nz) - 1) < nLenTol;
       assert.ok(isHorizontalTop || isVerticalSide, `non-orthogonal normal (${nx}, ${ny}, ${nz})`);
 
       // Positive elevation clearance >= 0.04 m above ground at every vertex
@@ -434,9 +436,9 @@ test('detectRoadIntersections and buildVoxelRoads produce raised 3D crosswalks, 
     // Verify every extruded 5-face box has mutually orthogonal face normals & outward CCW winding
     assert.equal(pos.length / 3 % 20, 0, 'each extruded 3D prism emits 5 quads = 20 vertices');
     for (let bBase = 0; bBase < pos.length / 3; bBase += 20) {
-      const topN = [nrm[bBase * 3], nrm[bBase * 3 + 1], nrm[bBase * 3 + 2]];
-      const frontN = [nrm[(bBase + 4) * 3], nrm[(bBase + 4) * 3 + 1], nrm[(bBase + 4) * 3 + 2]];
-      const rightN = [nrm[(bBase + 12) * 3], nrm[(bBase + 12) * 3 + 1], nrm[(bBase + 12) * 3 + 2]];
+      const topN = [nAttr.getX(bBase), nAttr.getY(bBase), nAttr.getZ(bBase)];
+      const frontN = [nAttr.getX(bBase + 4), nAttr.getY(bBase + 4), nAttr.getZ(bBase + 4)];
+      const rightN = [nAttr.getX(bBase + 12), nAttr.getY(bBase + 12), nAttr.getZ(bBase + 12)];
       const dotTF = topN[0] * frontN[0] + topN[1] * frontN[1] + topN[2] * frontN[2];
       const dotTR = topN[0] * rightN[0] + topN[1] * rightN[1] + topN[2] * rightN[2];
       const dotFR = frontN[0] * rightN[0] + frontN[1] * rightN[1] + frontN[2] * rightN[2];
@@ -449,7 +451,7 @@ test('detectRoadIntersections and buildVoxelRoads produce raised 3D crosswalks, 
         boxTopY - boxBotY >= 0.03,
         `expected extruded 3D relief >= 3 cm, got ${((boxTopY - boxBotY) * 100).toFixed(1)} cm`,
       );
-      if (approxRgb(col[bBase * 3], col[bBase * 3 + 1], col[bBase * 3 + 2], VOXEL_PALETTE.crosswalk)) {
+      if (approxRgb(cAttr.getX(bBase), cAttr.getY(bBase), cAttr.getZ(bBase), VOXEL_PALETTE.crosswalk)) {
         // Crosswalk bar (0.06 m) or stop bar (0.05 m)
         assert.ok(boxTopY - boxBotY >= 0.049 && boxTopY - boxBotY <= CROSSWALK_BAR_HEIGHT + 0.002);
       }

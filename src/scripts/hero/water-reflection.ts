@@ -38,11 +38,23 @@ export interface WaterReflectionOrigin {
 export interface WaterReflectionCreateOptions {
   deferOpeningFrames?: number;
   onReflectPass?: (active: boolean) => void;
+  /** Optional custom render callback (e.g. `staticCuller.withFrustumCulling(cam, () => renderer.render(scene, cam))`). */
+  renderScene?: (cam: THREE.Camera) => void;
+  /** Idle duration (ms) with no active water site before disposing the reflection RT. Defaults to 6000 ms. */
+  idleDisposeMs?: number;
+  /** Disabled duration (ms) after fade-out completes before disposing the reflection RT. Defaults to 1500 ms. */
+  disabledDisposeMs?: number;
+  /** Minimum interval (ms) between continuous-motion reflection redraws (~20 Hz). Defaults to 50 ms. */
+  minMotionIntervalMs?: number;
+  /** Optional clock override for deterministic tests. */
+  now?: () => number;
 }
 
 export interface WaterReflectionUpdateOptions {
   origin?: WaterReflectionOrigin;
   onReflectPass?: (active: boolean) => void;
+  /** Optional per-call render callback overriding `createWaterReflection`'s `renderScene`. */
+  renderScene?: (cam: THREE.Camera) => void;
 }
 
 const IDENTITY_ORIGIN: Readonly<WaterReflectionOrigin> = {
@@ -302,6 +314,12 @@ export function computeObliqueClipProjection(
   return out;
 }
 
+const DEFAULT_IDLE_DISPOSE_MS = 6000;
+const DEFAULT_DISABLED_DISPOSE_MS = 1500;
+const DEFAULT_MIN_MOTION_INTERVAL_MS = 50;
+const REFL_CAM_MOVE_DIST = 6;
+const REFL_CAM_MOVE_ANGLE = 0.006;
+
 export function createWaterReflection(
   renderer: THREE.WebGLRenderer,
   scene: THREE.Scene,
@@ -313,17 +331,26 @@ export function createWaterReflection(
   deferOpeningFrames: number | WaterReflectionCreateOptions = 0,
   onReflectPass?: (active: boolean) => void,
 ) {
+  const createOpts = typeof deferOpeningFrames === 'object' && deferOpeningFrames !== null ? deferOpeningFrames : undefined;
   const rawDefer = typeof deferOpeningFrames === 'number'
     ? deferOpeningFrames
-    : (deferOpeningFrames?.deferOpeningFrames ?? 0);
+    : (createOpts?.deferOpeningFrames ?? 0);
   const openingDeferFrames = Math.max(0, Math.floor(Number.isFinite(rawDefer) ? rawDefer : 0));
+  const idleDisposeMs = Math.max(0, Number.isFinite(createOpts?.idleDisposeMs) ? createOpts!.idleDisposeMs! : DEFAULT_IDLE_DISPOSE_MS);
+  const disabledDisposeMs = Math.max(0, Number.isFinite(createOpts?.disabledDisposeMs) ? createOpts!.disabledDisposeMs! : DEFAULT_DISABLED_DISPOSE_MS);
+  const minMotionIntervalMs = Math.max(0, Number.isFinite(createOpts?.minMotionIntervalMs) ? createOpts!.minMotionIntervalMs! : DEFAULT_MIN_MOTION_INTERVAL_MS);
+  const getNowMs = createOpts?.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
+
   let defaultOnReflectPass: ((active: boolean) => void) | undefined =
-    onReflectPass ?? (typeof deferOpeningFrames === 'object' ? deferOpeningFrames?.onReflectPass : undefined);
+    onReflectPass ?? createOpts?.onReflectPass;
+  let defaultRenderScene: ((cam: THREE.Camera) => void) | undefined = createOpts?.renderScene;
   const waterObjects = new Set<THREE.Object3D>();
   let target: THREE.WebGLRenderTarget | null = null;
   let targetW = 0;
   let targetH = 0;
   let frameCount = 0;
+
+  // Sun-visibility raymarch cache state
   let lastSunX = 0;
   let lastSunY = 0;
   let lastSunZ = 0;
@@ -338,9 +365,28 @@ export function createWaterReflection(
   let lastOriginSx = NaN;
   let lastOriginSy = NaN;
   let lastOriginInKansai = true;
-  let lastSiteId: string | null = null;
   let lastSunSiteId: string | null = null;
   let lastSunCheckAt = -Infinity;
+
+  // Reflection pass pose/time cache (updated ONLY when a reflection pass actually renders)
+  let lastReflSunX = NaN;
+  let lastReflSunY = NaN;
+  let lastReflSunZ = NaN;
+  let lastReflCamX = NaN;
+  let lastReflCamY = NaN;
+  let lastReflCamZ = NaN;
+  let lastReflFwdX = NaN;
+  let lastReflFwdY = NaN;
+  let lastReflFwdZ = NaN;
+  let lastReflOriginOx = NaN;
+  let lastReflOriginOz = NaN;
+  let lastReflOriginSx = NaN;
+  let lastReflOriginSy = NaN;
+  let lastReflOriginInKansai = true;
+  let lastSiteId: string | null = null;
+  let lastRenderMs = -Infinity;
+  let lastActiveMs = -Infinity;
+
   let runtimeScale = 0.5;
   let runtimeMaxWidth = 960;
   let budgetEnabled = true;
@@ -365,6 +411,33 @@ export function createWaterReflection(
     return target;
   };
 
+  const releaseTarget = (markFadeIn = false) => {
+    if (target) {
+      if (env.uPlanarTex.value === target.texture) {
+        env.uPlanarTex.value = EMPTY_PLANAR_TEX;
+      }
+      target.dispose();
+      target = null;
+    } else {
+      env.uPlanarTex.value = EMPTY_PLANAR_TEX;
+    }
+    targetW = 0;
+    targetH = 0;
+    env.uPlanarMix.value = 0;
+    planarStale = true;
+    if (markFadeIn) fadeIn = true;
+    lastReflCamX = NaN;
+    lastReflOriginOx = NaN;
+    lastSiteId = null;
+    lastRenderMs = -Infinity;
+  };
+
+  const onContextLost = () => {
+    releaseTarget(true);
+  };
+  const domElement = (renderer as { domElement?: EventTarget | null }).domElement ?? null;
+  domElement?.addEventListener?.('webglcontextlost', onContextLost);
+
   return {
     registerWater(obj: THREE.Object3D | null | undefined) {
       if (obj) waterObjects.add(obj);
@@ -374,6 +447,20 @@ export function createWaterReflection(
     },
     setOnReflectPass(cb: ((active: boolean) => void) | null | undefined) {
       defaultOnReflectPass = cb ?? undefined;
+    },
+    setRenderScene(cb: ((cam: THREE.Camera) => void) | null | undefined) {
+      defaultRenderScene = cb ?? undefined;
+    },
+    hasTarget() {
+      return target !== null;
+    },
+    getRenderTargetBytes(): number {
+      if (!target || targetW <= 0 || targetH <= 0) return 0;
+      // HalfFloat RGBA (8 B/px) + 24/32-bit depth renderbuffer (4 B/px), no mipmaps, samples = 0.
+      return targetW * targetH * 12;
+    },
+    getRenderTargetTextures(): THREE.Texture[] {
+      return target ? [target.texture] : [];
     },
     setBudget(scale: number, maxWidth = 960, allowLiteOverride = false) {
       const hasScale = Number.isFinite(scale) && scale > 0;
@@ -396,6 +483,7 @@ export function createWaterReflection(
       onReflectPassOverride?: (active: boolean) => void,
     ) {
       frameCount++;
+      const nowMs = getNowMs();
       if (!allowSiteLookup) {
         env.uWaterSunVis.value = 1;
         env.uPlanarMix.value = 0;
@@ -405,17 +493,22 @@ export function createWaterReflection(
         lastSunSiteId = null;
         lastOriginOx = NaN;
         lastSunCheckAt = -Infinity;
+        if (target && (!Number.isFinite(lastActiveMs) || nowMs - lastActiveMs >= idleDisposeMs)) {
+          releaseTarget(true);
+        }
         return;
       }
 
       let rawOrigin: WaterReflectionOrigin | undefined;
       let updateOnReflectPass: ((active: boolean) => void) | undefined = onReflectPassOverride;
+      let updateRenderScene: ((cam: THREE.Camera) => void) | undefined;
       if (originOrOptions) {
         if (isOriginObject(originOrOptions)) {
           rawOrigin = originOrOptions;
         } else {
           rawOrigin = originOrOptions.origin;
           updateOnReflectPass ??= originOrOptions.onReflectPass;
+          updateRenderScene = originOrOptions.renderScene;
         }
       }
       const o = resolveOrigin(rawOrigin);
@@ -435,8 +528,8 @@ export function createWaterReflection(
         o.inKansai !== lastOriginInKansai;
       const camMoved =
         !Number.isFinite(lastCamX) ||
-        Math.hypot(camera.position.x - lastCamX, camera.position.y - lastCamY, camera.position.z - lastCamZ) > 3 ||
-        Math.hypot(_fwd.x - lastFwdX, _fwd.y - lastFwdY, _fwd.z - lastFwdZ) > 0.002;
+        Math.hypot(camera.position.x - lastCamX, camera.position.y - lastCamY, camera.position.z - lastCamZ) > REFL_CAM_MOVE_DIST ||
+        Math.hypot(_fwd.x - lastFwdX, _fwd.y - lastFwdY, _fwd.z - lastFwdZ) > REFL_CAM_MOVE_ANGLE;
       const siteId = picked?.site.id ?? null;
 
       if (sunMoved || originChanged || siteId !== lastSunSiteId || camMoved || frameCount - lastSunCheckAt >= 20) {
@@ -491,16 +584,48 @@ export function createWaterReflection(
           env.uPlanarMix.value = 0;
           env.uPlanarTex.value = EMPTY_PLANAR_TEX;
         }
+        // Release the 6-11 MB half-float + depth RT once faded out and idle (or disabled on Tier 0).
+        if (target && env.uPlanarMix.value <= 0.01) {
+          const ttl = (!planarEnabled || qualityBlocked) ? disabledDisposeMs : idleDisposeMs;
+          if (!Number.isFinite(lastActiveMs) || nowMs - lastActiveMs >= ttl) {
+            releaseTarget(true);
+          }
+        }
         lastSiteId = siteVisible && !deferOpening ? siteId : null;
         return;
       }
 
+      lastActiveMs = nowMs;
       const prevMix = env.uPlanarMix.value;
       const maxH = Math.max(180, Math.round((runtimeMaxWidth * 9) / 16));
       const rtW = Math.max(160, Math.min(runtimeMaxWidth, Math.round(width * pixelRatio * runtimeScale)));
       const rtH = Math.max(90, Math.min(maxH, Math.round(height * pixelRatio * runtimeScale)));
-      const needRender = planarStale || !target || targetW !== rtW || targetH !== rtH || camMoved || sunMoved || originChanged || siteId !== lastSiteId || frameCount % 6 === 0;
-      const rt = ensureTarget(rtW, rtH);
+
+      const reflSunMoved =
+        !Number.isFinite(lastReflSunX) ||
+        Math.hypot(sun.x - lastReflSunX, sun.y - lastReflSunY, sun.z - lastReflSunZ) > 0.004;
+      const reflOriginChanged =
+        !Number.isFinite(lastReflOriginOx) ||
+        o.ox !== lastReflOriginOx ||
+        o.oz !== lastReflOriginOz ||
+        Math.abs(o.sx - lastReflOriginSx) > 1e-5 ||
+        Math.abs(o.sy - lastReflOriginSy) > 1e-5 ||
+        o.inKansai !== lastReflOriginInKansai;
+      const reflCamMoved =
+        !Number.isFinite(lastReflCamX) ||
+        Math.hypot(camera.position.x - lastReflCamX, camera.position.y - lastReflCamY, camera.position.z - lastReflCamZ) > REFL_CAM_MOVE_DIST ||
+        Math.hypot(_fwd.x - lastReflFwdX, _fwd.y - lastReflFwdY, _fwd.z - lastReflFwdZ) > REFL_CAM_MOVE_ANGLE;
+
+      const forceRender =
+        planarStale ||
+        !target ||
+        targetW !== rtW ||
+        targetH !== rtH ||
+        reflOriginChanged ||
+        siteId !== lastSiteId;
+      const motionDue = !Number.isFinite(lastRenderMs) || nowMs - lastRenderMs >= minMotionIntervalMs;
+      const needRender = forceRender || ((reflCamMoved || reflSunMoved) && motionDue);
+      const rt = needRender ? ensureTarget(rtW, rtH) : target!;
       const planeY = picked!.site.y;
 
       if (needRender) {
@@ -537,6 +662,7 @@ export function createWaterReflection(
         const prevShadow = renderer.shadowMap.enabled;
         const prevAutoClear = renderer.autoClear;
         const reflectPassCb = updateOnReflectPass ?? defaultOnReflectPass;
+        const renderSceneCb = updateRenderScene ?? defaultRenderScene;
         let reflectPassActive = false;
         try {
           // Unbind rt before rendering into it so regional-ground & nationwide-ground (renderSea) never form a WebGL2 feedback loop.
@@ -553,7 +679,11 @@ export function createWaterReflection(
             reflectPassActive = true;
             reflectPassCb(true);
           }
-          renderer.render(scene, _virtualCam);
+          if (renderSceneCb) {
+            renderSceneCb(_virtualCam);
+          } else {
+            renderer.render(scene, _virtualCam);
+          }
         } finally {
           try {
             if (reflectPassActive && reflectPassCb) {
@@ -570,21 +700,22 @@ export function createWaterReflection(
             renderer.autoClear = prevAutoClear;
           }
         }
-        lastSunX = sun.x;
-        lastSunY = sun.y;
-        lastSunZ = sun.z;
-        lastCamX = camera.position.x;
-        lastCamY = camera.position.y;
-        lastCamZ = camera.position.z;
-        lastFwdX = _fwd.x;
-        lastFwdY = _fwd.y;
-        lastFwdZ = _fwd.z;
-        lastOriginOx = o.ox;
-        lastOriginOz = o.oz;
-        lastOriginSx = o.sx;
-        lastOriginSy = o.sy;
-        lastOriginInKansai = o.inKansai;
+        lastReflSunX = sun.x;
+        lastReflSunY = sun.y;
+        lastReflSunZ = sun.z;
+        lastReflCamX = camera.position.x;
+        lastReflCamY = camera.position.y;
+        lastReflCamZ = camera.position.z;
+        lastReflFwdX = _fwd.x;
+        lastReflFwdY = _fwd.y;
+        lastReflFwdZ = _fwd.z;
+        lastReflOriginOx = o.ox;
+        lastReflOriginOz = o.oz;
+        lastReflOriginSx = o.sx;
+        lastReflOriginSy = o.sy;
+        lastReflOriginInKansai = o.inKansai;
         lastSiteId = siteId;
+        lastRenderMs = nowMs;
         planarStale = false;
         env.uPlanarVP.value.multiplyMatrices(_virtualCam.projectionMatrix, _virtualCam.matrixWorldInverse);
       }
@@ -602,19 +733,26 @@ export function createWaterReflection(
       }
     },
     invalidate() {
-      target?.dispose();
-      target = null;
-      targetW = 0;
-      targetH = 0;
+      releaseTarget(false);
       planarStale = false;
       fadeIn = false;
-      env.uPlanarMix.value = 0;
-      env.uPlanarTex.value = EMPTY_PLANAR_TEX;
       lastCamX = NaN;
       lastOriginOx = NaN;
-      lastSiteId = null;
       lastSunSiteId = null;
       lastSunCheckAt = -Infinity;
+      lastActiveMs = -Infinity;
+    },
+    dispose() {
+      domElement?.removeEventListener?.('webglcontextlost', onContextLost);
+      releaseTarget(false);
+      planarStale = false;
+      fadeIn = false;
+      waterObjects.clear();
+      lastCamX = NaN;
+      lastOriginOx = NaN;
+      lastSunSiteId = null;
+      lastSunCheckAt = -Infinity;
+      lastActiveMs = -Infinity;
     },
   };
 }
