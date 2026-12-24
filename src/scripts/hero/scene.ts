@@ -143,6 +143,7 @@ import {
 } from './free-explore';
 import { BIRD_SPEED_DEFAULT, clampBirdSpeed } from './flight-prefs';
 import type {
+  BirdCameraMode,
   BirdChaseCameraState,
   BirdFlightState,
   EagleFlightPhase,
@@ -237,10 +238,11 @@ export interface FlightHudSnapshot {
   throttle: number;
   flaps: FlapsSetting;
   gearDown: boolean;
+  gearDeploy?: number;
   stallWarning: boolean;
   gearWarning: boolean;
   assistEnabled: boolean;
-  cameraMode: AirlinerCameraMode;
+  cameraMode: AirlinerCameraMode | BirdCameraMode;
   runwayRemainingM: number;
   touchdown: TouchdownReport | null;
   approach: {
@@ -256,6 +258,18 @@ export interface FlightHudSnapshot {
   cruiseWarp?: boolean;
   approachRunwayId?: string;
   headingDeg?: number;
+  pitchDeg?: number;
+  bankDeg?: number;
+  flightPathDeg?: number;
+  camYawDeg?: number;
+  camPitchDeg?: number;
+  camRollDeg?: number;
+  camFovDeg?: number;
+  gLoad?: number;
+  machNumber?: number;
+  spoilers?: number;
+  reverser?: number;
+  touchdownZoneM?: number;
   flightLevel?: number | null;
   warpArmed?: boolean;
   warpActive?: boolean;
@@ -350,6 +364,7 @@ export function createHero(
   setAirlinerAssist(enabled: boolean): void;
   setAirlinerCruiseWarp(enabled: boolean): void;
   toggleAirlinerCamera(): void;
+  toggleFlightCamera(): void;
   flyToWorldPoint(wx: number, wz: number, opts?: { altM?: number; label?: string; preserveFlight?: boolean }): Promise<void>;
   setFlightPlan(destAirportCode: string | null, destRunwayId?: string): void;
   startScenicFlightPlan(planId: string): Promise<void>;
@@ -1172,6 +1187,7 @@ export function createHero(
     spreadBrake: 0,
     thermalLift: 0,
     cloudVeil: 0,
+    gLoad: 1,
   };
   const audioAirlinerArg: NonNullable<Parameters<HeroAudioController['update']>[0]['airliner']> = {
     phase: 'flying',
@@ -1180,6 +1196,7 @@ export function createHero(
     bankDeg: 0,
     spoilers: 0,
     reverser: 0,
+    gearDeploy: 0,
     cameraMode: 'chase',
     stallWarning: false,
     gearWarning: false,
@@ -4648,8 +4665,9 @@ export function createHero(
     return birdRig;
   };
   // Strictly lazy-loaded: keep realistic Boeing 787-8 (#7), never voxelized; nothing downloads until user picks 旅客機.
+  let airlinerRigReady = false;
   const ensureAirliner = () => {
-    if (airlinerMod && airlinerRig) {
+    if (airlinerMod && airlinerRig && airlinerRigReady) {
       return Promise.resolve({ mod: airlinerMod, rig: airlinerRig });
     }
     airlinerRigPromise ??= Promise.all([import('./airliner-flight'), import('./airliner-model')])
@@ -4657,12 +4675,25 @@ export function createHero(
         airlinerMod = flightModule;
         const rig = modelModule.buildPlayerAirlinerRig(env);
         airlinerRig = rig;
+        const hiddenChildren: THREE.Object3D[] = [];
+        rig.group.traverse((obj) => {
+          if (obj !== rig.group && !obj.visible) {
+            hiddenChildren.push(obj);
+            obj.visible = true;
+          }
+        });
+        const prevRootVisible = rig.group.visible;
+        rig.group.visible = true;
         await prepareWithPriority(rig.group, 'high');
         if (airlinerRig === rig && !rig.group.parent) scene.add(rig.group);
+        for (const obj of hiddenChildren) obj.visible = false;
+        rig.group.visible = prevRootVisible;
+        airlinerRigReady = true;
         return { mod: flightModule, rig };
       })
       .catch((err) => {
         airlinerRigPromise = null;
+        airlinerRigReady = false;
         throw err;
       });
     return airlinerRigPromise;
@@ -4676,7 +4707,8 @@ export function createHero(
       return;
     }
     const nowMs = performance.now();
-    if (!force && nowMs - lastFlightHudMs < 85) return;
+    const hudIntervalMs = flightVehicle === 'airliner' && airlinerState?.cameraMode === 'cockpit' ? 20 : 85;
+    if (!force && nowMs - lastFlightHudMs < hudIntervalMs) return;
     if (flightVehicle === 'airliner' && airlinerState && airlinerMod) {
       lastFlightHudMs = nowMs;
       lastEagleHudKey = '';
@@ -4694,6 +4726,21 @@ export function createHero(
       const flightPlan = activeFlightPlanDestCode
         ? airlinerMod.evaluateFlightPlan(airlinerState, activeFlightPlanDestCode, activeFlightPlanDestRunwayId)
         : null;
+      const flightPathDeg = airlinerState.speed > 1
+        ? Math.asin(THREE.MathUtils.clamp(airlinerState.verticalSpeedMps / airlinerState.speed, -1, 1)) / RAD
+        : airlinerState.pitchDeg;
+      let camYawDeg = airlinerHeadingDeg;
+      let camPitchDeg = airlinerState.pitchDeg - 2.6;
+      if (airlinerChase) {
+        const ldx = (airlinerChase.lookX - airlinerChase.x) * renderOrigin.sx;
+        const ldy = airlinerChase.lookY - airlinerChase.y;
+        const ldz = (airlinerChase.lookZ - airlinerChase.z) * renderOrigin.sy;
+        const lLen = Math.hypot(ldx, ldy, ldz);
+        if (lLen > 1e-4) {
+          camYawDeg = (((Math.atan2(ldx / lLen, -ldz / lLen) / RAD) % 360) + 360) % 360;
+          camPitchDeg = Math.asin(THREE.MathUtils.clamp(ldy / lLen, -1, 1)) / RAD;
+        }
+      }
       opts.onFlightHud({
         flying: true,
         vehicle: 'airliner',
@@ -4709,6 +4756,7 @@ export function createHero(
         throttle: airlinerState.throttle,
         flaps: airlinerState.flaps,
         gearDown: airlinerState.gearDown,
+        gearDeploy: airlinerState.gearDeploy,
         stallWarning: airlinerState.stallWarning,
         gearWarning: airlinerState.gearWarning,
         assistEnabled: airlinerState.assistEnabled,
@@ -4730,6 +4778,18 @@ export function createHero(
         cruiseWarp: airlinerCruiseWarp,
         approachRunwayId: airlinerApproachRunwayId,
         headingDeg: airlinerHeadingDeg,
+        pitchDeg: airlinerState.pitchDeg,
+        bankDeg: airlinerState.bankDeg,
+        flightPathDeg,
+        camYawDeg,
+        camPitchDeg,
+        camRollDeg: airlinerChase?.rollDeg ?? 0,
+        camFovDeg: camera.fov,
+        gLoad: airlinerState.gLoad ?? 1,
+        machNumber: airlinerState.machNumber,
+        spoilers: airlinerState.spoilers,
+        reverser: airlinerState.reverser,
+        touchdownZoneM: airlinerState.touchdown?.alongM,
         flightLevel: airlinerFlightLevel,
         warpArmed: airlinerCruiseWarp,
         warpActive: airlinerWarpActive,
@@ -4742,9 +4802,10 @@ export function createHero(
     }
     const st = birdState;
     const eaglePhase = st?.phase ?? 'flying';
+    const eagleCameraMode: BirdCameraMode = st?.cameraMode ?? 'chase';
     const lift = st?.thermalLift ?? 0;
     const eagleHeadingDeg = st ? (((st.yawDeg % 360) + 360) % 360) : 0;
-    const hudKey = `${eaglePhase}:${airlinerLoadingItami ? 1 : 0}:${Math.round(eagleHeadingDeg / 3)}:${Math.round((st?.x ?? 0) / 250)}:${Math.round((st?.z ?? 0) / 250)}`;
+    const hudKey = `${eaglePhase}:${eagleCameraMode}:${airlinerLoadingItami ? 1 : 0}:${Math.round(eagleHeadingDeg / 3)}:${Math.round((st?.x ?? 0) / 250)}:${Math.round((st?.z ?? 0) / 250)}`;
     if (!force && hudKey === lastEagleHudKey) return;
     lastFlightHudMs = nowMs;
     lastEagleHudKey = hudKey;
@@ -4767,7 +4828,7 @@ export function createHero(
       stallWarning: false,
       gearWarning: false,
       assistEnabled: airlinerAssist,
-      cameraMode: 'chase',
+      cameraMode: eagleCameraMode,
       runwayRemainingM: 0,
       touchdown: null,
       approach: null,
@@ -4775,6 +4836,9 @@ export function createHero(
       cruiseWarp: false,
       approachRunwayId: airlinerApproachRunwayId,
       headingDeg: eagleHeadingDeg,
+      pitchDeg: st?.pitchDeg,
+      bankDeg: st?.bankDeg,
+      gLoad: st?.gLoad ?? 1,
       flightLevel: null,
       warpArmed: false,
       warpActive: false,
@@ -4878,6 +4942,12 @@ export function createHero(
       gearWasDown: boolean,
     ) {
       heroAudioReal?.playTouchdown(grade, sinkMps, gearWasDown);
+    },
+    playNoseTouchdown(speedMps?: number) {
+      heroAudioReal?.playNoseTouchdown(speedMps);
+    },
+    playGpwsCallout(altM: number) {
+      heroAudioReal?.playGpwsCallout(altM);
     },
     playEagleEvent(kind: Parameters<HeroAudioController['playEagleEvent']>[0]) {
       heroAudioReal?.playEagleEvent(kind);
@@ -5371,6 +5441,11 @@ export function createHero(
     sunRays.dispose();
     volAtmo.dispose();
     post.dispose();
+    birdRig?.dispose();
+    birdRig = null;
+    airlinerRig?.dispose();
+    airlinerRig = null;
+    airlinerRigReady = false;
     sharedShaderWarmup.dispose();
     heroAudio.dispose();
     navlib.destroy();
@@ -5410,6 +5485,11 @@ export function createHero(
           birdRollQueued = 1;
           birdLastRollDir = 1;
           mustPaint = true;
+        } else if (e.code === 'KeyV') {
+          birdState.cameraMode = birdState.cameraMode === 'first-person' ? 'chase' : 'first-person';
+          heroAudio.playCameraClick();
+          emitFlightHud(true);
+          mustPaint = true;
         } else if (e.code === 'KeyA' || e.code === 'ArrowLeft' || e.code === 'KeyD' || e.code === 'ArrowRight') {
           const tapDir: -1 | 1 = e.code === 'KeyA' || e.code === 'ArrowLeft' ? -1 : 1;
           const nowTap = performance.now();
@@ -5436,6 +5516,7 @@ export function createHero(
           airlinerState.cameraMode = airlinerState.cameraMode === 'chase' ? 'cockpit' : 'chase';
           heroAudio.playCameraClick();
           emitFlightHud(true);
+          mustPaint = true;
         }
       }
       keys.add(e.code);
@@ -6567,6 +6648,12 @@ export function createHero(
         lastTouchdownRunwayId = airlinerState.activeRunwayId ?? airlinerLastGuidance?.runway.runwayId ?? lastTouchdownRunwayId;
         if (td) heroAudio.playTouchdown(td.grade, td.sinkMps, td.gearWasDown);
       }
+      if (airlinerState.justNoseTouchedDown) {
+        heroAudio.playNoseTouchdown(airlinerState.speed);
+      }
+      if (typeof airlinerState.gpwsCalloutM === 'number') {
+        heroAudio.playGpwsCallout(airlinerState.gpwsCalloutM);
+      }
       if (prevAirlinerPhase === 'rollout' && airlinerState.phase === 'stopped') {
         heroAudio.playModeChime('stopped');
       } else if (prevAirlinerPhase === 'stopped' && airlinerState.phase === 'takeoff') {
@@ -6586,7 +6673,7 @@ export function createHero(
       setNearPlane(airlinerState.cameraMode === 'cockpit' ? 1.4 : BIRD_NEAR);
       camera.position.set(airlinerChase.x, airlinerChase.y, airlinerChase.z);
       lastTarget.set(airlinerChase.lookX, airlinerChase.lookY, airlinerChase.lookZ);
-      airlinerRig?.update(airlinerState, inputDt, reduced, renderOrigin.sx, renderOrigin.sy);
+      airlinerRig?.update(airlinerState, inputDt, reduced, renderOrigin.sx, renderOrigin.sy, airlinerChase.rollDeg);
 
       // Drive live ICAO PAPI lights on the runways from exact airliner world position
       env.uPapiActive.value = 1;
@@ -6632,7 +6719,7 @@ export function createHero(
         });
         shadow.setRegion(shadowRegion(VIEW, birdPosVec, true));
       }
-      emitFlightHud(airlinerState.justTouchedDown);
+      emitFlightHud(airlinerState.justTouchedDown || Boolean(airlinerState.justNoseTouchedDown));
       mustPaint = true;
     } else if (birdFlying && birdState && birdChase) {
       orbitLift = null;
@@ -6706,7 +6793,11 @@ export function createHero(
         );
       }
 
-      setNearPlane(birdState.perchBlend > 0.15 ? 1.6 : BIRD_NEAR);
+      const eagleFirstPerson =
+        birdState.cameraMode === 'first-person' ||
+        birdState.cameraMode === 'cockpit' ||
+        (birdChase.fpBlend ?? 0) > 0.12;
+      setNearPlane(eagleFirstPerson ? 1.2 : birdState.perchBlend > 0.15 ? 1.6 : BIRD_NEAR);
       camera.position.set(birdChase.x, birdChase.y, birdChase.z);
       lastTarget.set(birdChase.lookX, birdChase.lookY, birdChase.lookZ);
       const effectsAllowed = !reduced && adaptiveQuality.tier > 0;
@@ -7188,6 +7279,7 @@ export function createHero(
       audioEagleArg.spreadBrake = birdState.spreadBrake;
       audioEagleArg.thermalLift = birdState.thermalLift;
       audioEagleArg.cloudVeil = birdCloudVeil;
+      audioEagleArg.gLoad = birdState.gLoad ?? 1;
       audioFrameArg.eagle = audioEagleArg;
     } else {
       audioFrameArg.eagle = undefined;
@@ -7199,6 +7291,7 @@ export function createHero(
       audioAirlinerArg.bankDeg = airlinerState.bankDeg;
       audioAirlinerArg.spoilers = airlinerState.spoilers;
       audioAirlinerArg.reverser = airlinerState.reverser;
+      audioAirlinerArg.gearDeploy = airlinerState.gearDeploy;
       audioAirlinerArg.cameraMode = airlinerState.cameraMode;
       audioAirlinerArg.stallWarning = airlinerState.stallWarning;
       audioAirlinerArg.gearWarning = airlinerState.gearWarning;
@@ -8126,6 +8219,19 @@ export function createHero(
       emitFlightHud(true);
       mustPaint = true;
     },
+    toggleFlightCamera() {
+      if (flightVehicle === 'airliner' && airlinerState) {
+        airlinerState.cameraMode = airlinerState.cameraMode === 'chase' ? 'cockpit' : 'chase';
+        heroAudio.playCameraClick();
+        emitFlightHud(true);
+        mustPaint = true;
+      } else if (flightVehicle === 'eagle' && birdState) {
+        birdState.cameraMode = birdState.cameraMode === 'first-person' ? 'chase' : 'first-person';
+        heroAudio.playCameraClick();
+        emitFlightHud(true);
+        mustPaint = true;
+      }
+    },
     async flyToWorldPoint(wx: number, wz: number, pointOpts?: { altM?: number; label?: string; preserveFlight?: boolean }) {
       if (!Number.isFinite(wx) || !Number.isFinite(wz)) return;
       const keepFlight = birdFlying && pointOpts?.preserveFlight !== false;
@@ -8236,7 +8342,9 @@ export function createHero(
             camWorldPos.copy(camera.position);
             camWorldTarget.copy(lastTarget);
             freeCenter.set(resumed.x, resumed.y, resumed.z);
-            setNearPlane(BIRD_NEAR);
+            setNearPlane(
+              resumed.cameraMode === 'first-person' || resumed.cameraMode === 'cockpit' ? 1.2 : BIRD_NEAR,
+            );
             updateZoom();
           } else if (prevAirlinerSnap) {
             const { mod, rig } = await ensureAirliner();
