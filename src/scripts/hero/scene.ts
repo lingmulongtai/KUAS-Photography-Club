@@ -895,7 +895,9 @@ export function createHero(
         getBuildingColliderAsync(),
       ]);
       const airports = await buildKansaiAirportsAsync(env, groundFn);
-      collider.registerPrimitiveSource('airport-atc-towers', atcTowerColliders(groundFn));
+      // Scope static Kansai ground ATC tower colliders to Kansai airports only; all 8 nationwide
+      // airports own their true-elevation tower/terminal/jetbridge/hangar/bridge colliders.
+      collider.registerPrimitiveSource('airport-atc-towers', atcTowerColliders(groundFn, { kansaiOnly: true }));
       releaseObjectGeometriesOnUpload(airports);
       await prepareWithPriority(airports, priority);
       freezeStaticObject(airports);
@@ -979,7 +981,12 @@ export function createHero(
           sampleGround: sampleUnifiedGround,
         });
         sampleNationwideParkWoodlandFn = livingMod.sampleNationwideParkWoodland;
-        const nwLiving = livingMod.createNationwideLiving(env, unifiedGroundAt, () => nwCity.getLoadedRoadPaths());
+        const nwLiving = livingMod.createNationwideLiving(
+          env,
+          unifiedGroundAt,
+          () => nwCity.getLoadedRoadPaths(),
+          (wx, wz) => nwGround.sampleWater(wx, wz),
+        );
 
         // Pre-warm all nationwide shader programs across yielded frames before mounting
         // so the first jump to Tokyo, Mt. Fuji, Sapporo, or Okinawa has zero D3D11 link freeze.
@@ -1035,7 +1042,17 @@ export function createHero(
   let flightRequest=0;
   let waitingForGround=false;
   let activeNavAbort: AbortController | null = null;
+  let prefetchAbort: AbortController | null = null;
+  let prefetchGen = 0;
+  const cancelPrefetch = () => {
+    prefetchGen++;
+    if (prefetchAbort) {
+      prefetchAbort.abort();
+      prefetchAbort = null;
+    }
+  };
   const abortActiveNav = () => {
+    cancelPrefetch();
     if (activeNavAbort) {
       activeNavAbort.abort();
       activeNavAbort = null;
@@ -6195,15 +6212,27 @@ export function createHero(
   /** Warm caches for an upcoming destination without moving the camera or changing what is on screen. */
   function prefetchView(target: 'campus' | HeroView) {
     if (target !== 'campus' && isNationwideView(target)) {
+      cancelPrefetch();
+      const myGen = prefetchGen;
+      const ctrl = new AbortController();
+      prefetchAbort = ctrl;
+      const signal = ctrl.signal;
       const destV: ViewDef = VIEWS[target];
       const destPt = destV.orbit?.center ?? destV.ref;
       const rawFwdX = destV.orbit ? destV.orbit.center.x - destV.eye.x : Math.sin(destV.bearing * RAD);
       const rawFwdZ = destV.orbit ? destV.orbit.center.z - destV.eye.z : -Math.cos(destV.bearing * RAD);
       const rawFwdLen = Math.hypot(rawFwdX, rawFwdZ) || 1;
       void ensureNationwide().then((nw) => {
-        if (!nw) return;
+        if (!nw || pageHidden || signal.aborted || myGen !== prefetchGen) return;
         const nwBudget = nationwideBudgetForTier(adaptiveQuality.tier);
-        void nw.ground.preloadArea(destPt.x, destPt.z, 14000, 4000, nwBudget, rawFwdX / rawFwdLen, rawFwdZ / rawFwdLen);
+        void nw.ground
+          .preloadArea(destPt.x, destPt.z, 14000, 4000, nwBudget, rawFwdX / rawFwdLen, rawFwdZ / rawFwdLen, signal)
+          .then(() => {
+            if (!pageHidden && !signal.aborted && myGen === prefetchGen) {
+              return nw.city.preloadArea(destPt.x, destPt.z, 2000, unifiedGroundAt, nwBudget, signal);
+            }
+          })
+          .catch(() => {});
       });
       return;
     }
@@ -8922,7 +8951,22 @@ export function createHero(
             detailWorldX = camWorldPos.x + (dirX * aheadM) / (renderOrigin.sx || 1);
             detailWorldZ = camWorldPos.z + (dirZ * aheadM) / (renderOrigin.sy || 1);
           }
-          nationwide.ground.update(camWorldPos.x, camWorldPos.y, camWorldPos.z, nwStreamDirX, nwStreamDirZ, renderOrigin, nwGroundBudget, fastFlight);
+          const nwFlightSpeedMps = birdFlying
+            ? (flightVehicle === 'airliner' ? (airlinerState?.speed ?? 0) : (birdState?.speed ?? 0))
+            : 0;
+          nationwide.ground.update(
+            camWorldPos.x,
+            camWorldPos.y,
+            camWorldPos.z,
+            nwStreamDirX,
+            nwStreamDirZ,
+            renderOrigin,
+            nwGroundBudget,
+            fastFlight,
+            detailWorldX,
+            detailWorldZ,
+            nwFlightSpeedMps,
+          );
           if (!nwZoneActive && renderOrigin.inKansai) {
             if (cachedCityStats.residentCityTiles > 0 || cachedCityStats.skylineTowers > 0 || cachedCityStats.activeColliderSources > 0 || cachedCityStats.pendingRequests > 0) {
               nationwide.city.drainForKansai();
@@ -8930,7 +8974,7 @@ export function createHero(
           } else {
             nationwide.city.update(camWorldPos.x, camWorldPos.y, camWorldPos.z, nwStreamDirX, nwStreamDirZ, renderOrigin, nwCityBudget, unifiedGroundAt, fastFlight, detailWorldX, detailWorldZ);
           }
-          nationwide.living.update(dt, camWorldPos.x, camWorldPos.z, adaptiveQuality.tier, renderOrigin.inKansai, renderOrigin);
+          nationwide.living.update(dt, camWorldPos.x, camWorldPos.z, adaptiveQuality.tier, renderOrigin.inKansai, renderOrigin, Boolean(opts.reducedMotion));
           nationwide.landmarks.update(camWorldPos.x, camWorldPos.z, renderOrigin, unifiedGroundAt, camera.position.y);
           const playerPosForAirports = birdFlying
             ? (flightVehicle === 'airliner' ? airlinerState : birdState)

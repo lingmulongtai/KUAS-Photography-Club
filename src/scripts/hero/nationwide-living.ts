@@ -14,17 +14,21 @@
  *  3. Harbor ferries & bay ships with V-shaped bow wakes and red/green/white night navigation
  *     lights in Tokyo Bay, Yokohama Port, Miyajima Channel, Hakata Bay, and Hakodate Harbor
  *     (mounted only within 35 km).
- *  4. Lightweight instanced nationwide 3D park & foothill trees (Imperial Palace, Yoyogi,
- *     Shinjuku Gyoen, Ueno, Odori Park, Nagoya Castle Park, Arakurayama/Mt. Fuji foothills,
- *     Miyajima Misen, Shuri Castle hills) with latitude-appropriate canopies (Hokkaido
- *     conifers, Honshu cedars/broadleaf + spring sakura, Okinawa palms), dynamic DEM
- *     re-seating, and seasonal `uSpring / uAutumn / uSnow` response.
+ *  4. Lightweight instanced nationwide 3D vegetation (1 draw call total, up to 4,200 trees):
+ *     - 34 iconic Japanese parks, castle hills, groves & waterfronts (Tokyo, Yokohama, Sapporo,
+ *       Hakodate, Sendai, Nagoya, Kanazawa, Mt. Fuji, Hiroshima, Miyajima, Matsuyama, Fukuoka,
+ *       Kagoshima, Okinawa)
+ *     - Procedural urban street & boulevard avenue trees extracted from already-loaded MVT roads
+ *     - Procedural foothill, riverbank & rural woodland clusters around the viewer Japan-wide
+ *     - Pop-free vertex distance taper + smooth birth scale-in, pure Early-Z opaque fragment shader,
+ *       airport/sea/alpine-treeline exclusion, incremental DEM re-seating, and seasonal response.
  */
 
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env.ts';
 import { M_PER_DEG_LAT, ORIGIN, toLocal } from './geo.ts';
 import { SHADOW_LAYER } from './shadow.ts';
+import { inAirportClearing } from './airports-data.ts';
 import { NATIONWIDE_LANDMARK_SPECS } from './nationwide-landmarks.ts';
 import { deterministicHash01 } from './nationwide-city-math.ts';
 import type { LoadedRoadPathTile, RenderOriginLike } from './nationwide-city.ts';
@@ -97,6 +101,7 @@ export interface NationwideLivingController {
     tier: number,
     inKansai: boolean,
     origin?: RenderOriginLike,
+    reducedMotion?: boolean,
   ): void;
   /**
    * Zero-GC spatial audio snapshot synchronized to the exact live rendered Shinkansen consists
@@ -473,21 +478,51 @@ export const GUARANTEED_TRAFFIC_ROADS: readonly GuaranteedRoadSpec[] = Object.fr
 ]);
 
 export const NATIONWIDE_PARK_ZONES: readonly NationwideParkSpec[] = Object.freeze([
+  // Greater Tokyo & Yokohama
   { id: 'tokyo-imperial-palace', name: 'Imperial Palace', lat: 35.6852, lon: 139.7528, radiusM: 600, biome: 'broadleaf', treeCount: 340, cherryShare: 0.22, mapleBoost: 0.30 },
   { id: 'tokyo-yoyogi-meiji', name: 'Yoyogi & Meiji Jingu', lat: 35.6745, lon: 139.6968, radiusM: 540, biome: 'honshu-cedar', treeCount: 340, cherryShare: 0.16, mapleBoost: 0.22 },
   { id: 'tokyo-shinjuku-gyoen', name: 'Shinjuku Gyoen', lat: 35.6852, lon: 139.7100, radiusM: 350, biome: 'broadleaf', treeCount: 220, cherryShare: 0.45, mapleBoost: 0.38 },
   { id: 'tokyo-ueno-park', name: 'Ueno Park', lat: 35.7148, lon: 139.7730, radiusM: 340, biome: 'broadleaf', treeCount: 210, cherryShare: 0.48, mapleBoost: 0.28 },
   { id: 'tokyo-shiba-park', name: 'Shiba Park', lat: 35.6566, lon: 139.7488, radiusM: 220, biome: 'broadleaf', treeCount: 110, cherryShare: 0.26, mapleBoost: 0.25 },
+  { id: 'tokyo-odaiba-shiokaze', name: 'Odaiba Marine & Shiokaze Park', lat: 35.6272, lon: 139.7728, radiusM: 300, biome: 'broadleaf', treeCount: 150, cherryShare: 0.22, mapleBoost: 0.20 },
+  { id: 'tokyo-kasai-rinkai', name: 'Kasai Rinkai Park', lat: 35.6425, lon: 139.8602, radiusM: 520, biome: 'broadleaf', treeCount: 260, cherryShare: 0.25, mapleBoost: 0.20 },
+  { id: 'tokyo-inokashira', name: 'Inokashira Park', lat: 35.6998, lon: 139.5742, radiusM: 380, biome: 'broadleaf', treeCount: 240, cherryShare: 0.45, mapleBoost: 0.35 },
+  { id: 'tokyo-meiji-aoyama', name: 'Meiji Jingu Gaien & Aoyama Corridor', lat: 35.6765, lon: 139.7212, radiusM: 360, biome: 'broadleaf', treeCount: 210, cherryShare: 0.30, mapleBoost: 0.45 },
+  { id: 'tokyo-sumida-park', name: 'Sumida Park Riverbank', lat: 35.7145, lon: 139.8058, radiusM: 260, biome: 'broadleaf', treeCount: 160, cherryShare: 0.62, mapleBoost: 0.20 },
   { id: 'yokohama-yamashita', name: 'Yamashita & Harbor View', lat: 35.4425, lon: 139.6515, radiusM: 280, biome: 'broadleaf', treeCount: 140, cherryShare: 0.22, mapleBoost: 0.20 },
+
+  // Hokkaido (Sapporo & Hakodate)
   { id: 'sapporo-odori-park', name: 'Odori Park', lat: 43.0598, lon: 141.3475, radiusM: 460, biome: 'hokkaido-conifer', treeCount: 240, cherryShare: 0.12, mapleBoost: 0.24 },
   { id: 'sapporo-maruyama', name: 'Maruyama Foothills', lat: 43.0545, lon: 141.3160, radiusM: 520, biome: 'hokkaido-conifer', treeCount: 280, cherryShare: 0.08, mapleBoost: 0.22 },
+  { id: 'sapporo-nakajima-park', name: 'Nakajima Park', lat: 43.0458, lon: 141.3545, radiusM: 310, biome: 'hokkaido-conifer', treeCount: 180, cherryShare: 0.22, mapleBoost: 0.40 },
+  { id: 'sapporo-hokudai-grove', name: 'Hokkaido University Campus Grove', lat: 43.0748, lon: 141.3418, radiusM: 440, biome: 'broadleaf', treeCount: 240, cherryShare: 0.14, mapleBoost: 0.48 },
+  { id: 'hakodate-goryokaku', name: 'Hakodate Goryokaku Park', lat: 41.7969, lon: 140.7569, radiusM: 340, biome: 'broadleaf', treeCount: 210, cherryShare: 0.65, mapleBoost: 0.22 },
+  { id: 'hakodate-mt-slopes', name: 'Mt. Hakodate Slopes', lat: 41.7590, lon: 140.7040, radiusM: 620, biome: 'hokkaido-conifer', treeCount: 300, cherryShare: 0.10, mapleBoost: 0.35 },
+
+  // Tohoku (Sendai)
   { id: 'sendai-aoba-hirose', name: 'Aoba Castle & Hirose Gorge', lat: 38.2525, lon: 140.8555, radiusM: 520, biome: 'honshu-cedar', treeCount: 260, cherryShare: 0.20, mapleBoost: 0.45 },
+  { id: 'sendai-jozenji-nishikoen', name: 'Jozenji-dori & Nishi Park', lat: 38.2645, lon: 140.8665, radiusM: 340, biome: 'broadleaf', treeCount: 200, cherryShare: 0.35, mapleBoost: 0.42 },
+
+  // Chubu & Hokuriku (Nagoya, Kanazawa & Mt. Fuji)
   { id: 'nagoya-castle-park', name: 'Nagoya Castle & Meijo Park', lat: 35.1885, lon: 136.9005, radiusM: 430, biome: 'broadleaf', treeCount: 240, cherryShare: 0.36, mapleBoost: 0.28 },
+  { id: 'nagoya-higashiyama', name: 'Higashiyama Park & Woodland', lat: 35.1578, lon: 136.9815, radiusM: 640, biome: 'broadleaf', treeCount: 320, cherryShare: 0.30, mapleBoost: 0.55 },
+  { id: 'kanazawa-kenrokuen', name: 'Kanazawa Kenrokuen & Castle Park', lat: 36.5621, lon: 136.6626, radiusM: 460, biome: 'broadleaf', treeCount: 280, cherryShare: 0.38, mapleBoost: 0.52 },
   { id: 'fuji-arakurayama', name: 'Arakurayama & Mt. Fuji Foothills', lat: 35.5010, lon: 138.8010, radiusM: 680, biome: 'honshu-cedar', treeCount: 320, cherryShare: 0.34, mapleBoost: 0.42 },
   { id: 'fuji-kawaguchiko-foothills', name: 'Kawaguchiko Foothills', lat: 35.4750, lon: 138.7650, radiusM: 760, biome: 'honshu-cedar', treeCount: 320, cherryShare: 0.22, mapleBoost: 0.48 },
+
+  // Chugoku & Shikoku (Hiroshima, Miyajima & Matsuyama)
+  { id: 'hiroshima-peace-park', name: 'Hiroshima Peace Memorial Park', lat: 34.3926, lon: 132.4525, radiusM: 260, biome: 'broadleaf', treeCount: 150, cherryShare: 0.42, mapleBoost: 0.25 },
+  { id: 'hiroshima-hijiyama', name: 'Hiroshima Hijiyama Park', lat: 34.3852, lon: 132.4730, radiusM: 380, biome: 'broadleaf', treeCount: 220, cherryShare: 0.50, mapleBoost: 0.30 },
   { id: 'miyajima-misen', name: 'Miyajima Mt. Misen & Momijidani', lat: 34.2940, lon: 132.3235, radiusM: 580, biome: 'broadleaf', treeCount: 290, cherryShare: 0.15, mapleBoost: 0.85 },
+  { id: 'matsuyama-shiroyama', name: 'Matsuyama Castle Hill', lat: 33.8455, lon: 132.7656, radiusM: 440, biome: 'broadleaf', treeCount: 250, cherryShare: 0.42, mapleBoost: 0.32 },
+
+  // Kyushu & Okinawa (Fukuoka, Kagoshima & Naha)
   { id: 'fukuoka-ohori-maizuru', name: 'Ohori & Maizuru Park', lat: 33.5860, lon: 130.3790, radiusM: 360, biome: 'broadleaf', treeCount: 210, cherryShare: 0.38, mapleBoost: 0.26 },
+  { id: 'fukuoka-nishi-maizuru', name: 'Nishi Park & Maizuru Ridge', lat: 33.5998, lon: 130.3752, radiusM: 300, biome: 'broadleaf', treeCount: 170, cherryShare: 0.52, mapleBoost: 0.28 },
+  { id: 'fukuoka-nokonoshima', name: 'Nokonoshima Island Hills', lat: 33.6195, lon: 130.3020, radiusM: 580, biome: 'broadleaf', treeCount: 260, cherryShare: 0.32, mapleBoost: 0.30 },
+  { id: 'kagoshima-shiroyama', name: 'Kagoshima Shiroyama', lat: 31.6015, lon: 130.5515, radiusM: 480, biome: 'broadleaf', treeCount: 260, cherryShare: 0.20, mapleBoost: 0.25 },
   { id: 'okinawa-shuri-hills', name: 'Shuri Castle Hills & Sueyoshi', lat: 26.2215, lon: 127.7165, radiusM: 440, biome: 'okinawa-palm', treeCount: 260, cherryShare: 0.0, mapleBoost: 0.0 },
+  { id: 'okinawa-yogi-shikinaen', name: 'Naha Yogi Park & Shikinaen Garden', lat: 26.2055, lon: 127.7095, radiusM: 420, biome: 'okinawa-palm', treeCount: 230, cherryShare: 0.0, mapleBoost: 0.0 },
 ]);
 
 /* ---------- Constants & Precomputed Polyline Structures ---------- */
@@ -495,23 +530,165 @@ export const NATIONWIDE_PARK_ZONES: readonly NationwideParkSpec[] = Object.freez
 const TRAFFIC_RADIUS_M = 3_000;
 const CORRIDOR_ACTIVE_RADIUS_M = 35_000;
 const HARBOR_ACTIVE_RADIUS_M = 35_000;
-const PARK_ACTIVE_RADIUS_M = 12_000;
+const PARK_ACTIVE_RADIUS_M = 12_500;
+const STREET_TREE_RADIUS_M = 2_600;
+const STREET_TREE_MIN_ROAD_WIDTH_M = 9.5;
+const FOOTHILL_CELL_M = 110;
+const FOOTHILL_GEN_RADIUS_M = 3_400;
+const CLUSTER_REBASE_M = 900;
 const ANCHOR_REBASE_M = 4_000;
+
+const TREE_MIN_GROUND_Y_M = 1.2;
+const FOOTHILL_SEA_SKIP_Y_M = 1.5;
+const FOOTHILL_LOWLAND_Y_M = 16.0;
+const TREE_HARD_MAX_ELEV_M = 2_200;
+const FOOTHILL_HARD_MAX_ELEV_M = 2_150;
+const TREE_FADE_INNER_M = 2_400;
+const TREE_FADE_OUTER_M = 3_400;
+const PARK_FADE_INNER_M = 9_500;
+const PARK_FADE_OUTER_M = 12_400;
+const TREE_REBUILD_THROTTLE_S = 0.20;
 
 const MAX_TRAFFIC_SEGMENTS = 512;
 const MAX_TRAFFIC_VEHICLES = 540;
 const MAX_TRAFFIC_LIGHTS = MAX_TRAFFIC_VEHICLES * 2;
 const MAX_SHINKANSEN_CARS = 192;
 const MAX_SHIPS = 40;
-const MAX_TREES = 2_400;
-const TREE_RESEAT_PER_FRAME = 48;
+const MAX_TREES = 4_200;
+const TREE_RESEAT_PER_FRAME = 64;
 const GROUND_RESEAT_EPS_M = 0.65;
+const MAX_STREET_SEGS = 1_536;
+const ROAD_GRID_CELL_M = 80;
+const ROAD_GRID_BUCKETS = 1_024;
+const ROAD_GRID_MASK = ROAD_GRID_BUCKETS - 1;
+const MAX_ROAD_GRID_NODES = 4_096;
+const TREE_GRID_CELL_M = 20;
+const TREE_GRID_BUCKETS = 1_024;
+const TREE_GRID_MASK = TREE_GRID_BUCKETS - 1;
+const MAX_SORTED_ROAD_TILES = 128;
 const AUDIO_TRAFFIC_PROBE_RADIUS_M = 350;
 const AUDIO_TRAFFIC_PROBE_RADIUS_SQ = AUDIO_TRAFFIC_PROBE_RADIUS_M * AUDIO_TRAFFIC_PROBE_RADIUS_M;
 const AUDIO_TRAFFIC_INV_RADIUS_SQ = 1 / AUDIO_TRAFFIC_PROBE_RADIUS_SQ;
 const AUDIO_TRAFFIC_FLOW_SCALE = 0.12;
 
+interface TreeTierBudget {
+  readonly totalCap: number;
+  readonly parkDensity: number;
+  readonly parkMax: number;
+  readonly streetSpacingM: number;
+  readonly streetMax: number;
+  readonly foothillMax: number;
+  readonly maxPerCell: number;
+  readonly fadeInnerM: number;
+  readonly fadeOuterM: number;
+}
+
+const TREE_TIER_BUDGETS: readonly TreeTierBudget[] = Object.freeze([
+  // Tier 0: ultra-light mobile (<= 520 trees -> < 25k tris, < 0.2 MB VBO)
+  { totalCap: 520, parkDensity: 0.24, parkMax: 300, streetSpacingM: 44, streetMax: 120, foothillMax: 240, maxPerCell: 1, fadeInnerM: 1_300, fadeOuterM: 1_950 },
+  // Tier 1: <= 1,800 trees
+  { totalCap: 1_800, parkDensity: 0.50, parkMax: 1_000, streetSpacingM: 40, streetMax: 420, foothillMax: 900, maxPerCell: 2, fadeInnerM: 1_850, fadeOuterM: 2_650 },
+  // Tier 2: <= 2,800 trees
+  { totalCap: 2_800, parkDensity: 0.75, parkMax: 1_500, streetSpacingM: 36, streetMax: 650, foothillMax: 1_400, maxPerCell: 2, fadeInnerM: 2_150, fadeOuterM: 3_100 },
+  // Tier 3: <= 4,200 trees
+  { totalCap: 4_200, parkDensity: 1.00, parkMax: 2_200, streetSpacingM: 32, streetMax: 950, foothillMax: 2_000, maxPerCell: 3, fadeInnerM: TREE_FADE_INNER_M, fadeOuterM: TREE_FADE_OUTER_M },
+  // Tier 4: <= 4,200 trees
+  { totalCap: 4_200, parkDensity: 1.00, parkMax: 2_200, streetSpacingM: 32, streetMax: 950, foothillMax: 2_000, maxPerCell: 3, fadeInnerM: TREE_FADE_INNER_M, fadeOuterM: TREE_FADE_OUTER_M },
+]);
+
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+
+function smoothstep01(t: number): number {
+  return t * t * (3 - 2 * t);
+}
+
+function hashCellBucket(cx: number, cz: number, mask: number): number {
+  let h = Math.imul((cx | 0) ^ 0x9e3779b9, 2654435761);
+  h = Math.imul(h ^ (cz | 0), 2246822507);
+  return (h ^ (h >>> 16)) & mask;
+}
+
+function valueNoise2D(x: number, z: number, seed: number): number {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = smoothstep01(x - ix);
+  const fz = smoothstep01(z - iz);
+  const a = deterministicHash01(ix, iz, seed);
+  const b = deterministicHash01(ix + 1, iz, seed);
+  const c = deterministicHash01(ix, iz + 1, seed);
+  const d = deterministicHash01(ix + 1, iz + 1, seed);
+  const ab = a + (b - a) * fx;
+  const cd = c + (d - c) * fx;
+  return ab + (cd - ab) * fz;
+}
+
+/** Multi-scale organic grove/clearing clustering field in `[0, 1]` (zero GC). */
+function sampleGroveField(wx: number, wz: number): number {
+  const macro = valueNoise2D(wx * (1 / 480), wz * (1 / 480), 401);
+  const detail = valueNoise2D(wx * (1 / 190), wz * (1 / 190), 809);
+  return macro * 0.65 + detail * 0.35;
+}
+
+function distSqPointToSegment(
+  px: number, pz: number,
+  ax: number, az: number,
+  bx: number, bz: number,
+): number {
+  const vx = bx - ax;
+  const vz = bz - az;
+  const lenSq = vx * vx + vz * vz;
+  if (lenSq <= 1e-6) {
+    const dx = px - ax;
+    const dz = pz - az;
+    return dx * dx + dz * dz;
+  }
+  let t = ((px - ax) * vx + (pz - az) * vz) / lenSq;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  const cx = ax + vx * t;
+  const cz = az + vz * t;
+  const dx = px - cx;
+  const dz = pz - cz;
+  return dx * dx + dz * dz;
+}
+
+/**
+ * Pure seasonal treeline ceiling matching `nationwide-ground.ts` continuous alpine snowline:
+ * falls back to `2600 m` when seasonal weights are near-zero (May / fresh env), capped by
+ * `Math.min(hardCapM, alpineSnowline - 350)`.
+ */
+function computeMaxTreeElevationM(env: SceneEnv, hardCapM = TREE_HARD_MAX_ELEV_M): number {
+  const snow = Math.max(0, Number.isFinite(env.uSnow?.value) ? env.uSnow.value : 0);
+  const spring = Math.max(0, Number.isFinite(env.uSpring?.value) ? env.uSpring.value : 0);
+  const autumn = Math.max(0, Number.isFinite(env.uAutumn?.value) ? env.uAutumn.value : 0);
+  const summer = Math.max(0, Number.isFinite(env.uSummer?.value) ? env.uSummer.value : 0);
+  const rawSum = snow + spring + autumn + summer;
+  const alpineSnowline =
+    rawSum < 0.01
+      ? 2600
+      : (snow * 1800 + spring * 2150 + autumn * 2650 + summer * 3200) / rawSum;
+  return Math.min(hardCapM, alpineSnowline - 350);
+}
+
+/** Precomputed center-outward cell offsets `(dx, dz)` within `FOOTHILL_GEN_RADIUS_M` so tier caps fill radially. */
+const FOOTHILL_CELL_OFFSETS: Int8Array = (() => {
+  const maxStep = Math.ceil((FOOTHILL_GEN_RADIUS_M + FOOTHILL_CELL_M) / FOOTHILL_CELL_M);
+  const maxStepSq = maxStep * maxStep;
+  const list: { dx: number; dz: number; d2: number }[] = [];
+  for (let dz = -maxStep; dz <= maxStep; dz++) {
+    for (let dx = -maxStep; dx <= maxStep; dx++) {
+      const d2 = dx * dx + dz * dz;
+      if (d2 <= maxStepSq) list.push({ dx, dz, d2 });
+    }
+  }
+  list.sort((a, b) => a.d2 - b.d2);
+  const packed = new Int8Array(list.length * 2);
+  for (let i = 0; i < list.length; i++) {
+    packed[i * 2] = list[i].dx;
+    packed[i * 2 + 1] = list[i].dz;
+  }
+  return packed;
+})();
 
 interface CompiledCorridor {
   readonly spec: ShinkansenCorridorSpec;
@@ -698,13 +875,14 @@ const COMPILED_PARKS: readonly CompiledPark[] = NATIONWIDE_PARK_ZONES.map((spec,
     const dist = radFrac * spec.radiusM;
     const twx = lp.x + Math.cos(angle) * dist;
     const twz = lp.z + Math.sin(angle) * dist;
-    if (isInsideLandmarkExclusion(twx, twz)) continue;
+    if (isInsideLandmarkExclusion(twx, twz) || inAirportClearing(twx, twz)) continue;
 
     // Select species variant within park
     let bId = biomeId;
-    if (biomeId === 0 && u4 < 0.24) bId = 2; // Mix evergreen pines/cedars in Honshu parks
+    if (biomeId === 0 && u4 < 0.24) bId = spec.lat >= 41.2 ? 1 : 2; // Mix regional evergreen accents in broadleaf parks
     if (biomeId === 2 && u4 < 0.30) bId = 0; // Mix broadleaf/cherry in cedar parks
-    if (biomeId === 1 && u4 < 0.16) bId = 0; // Occasional birch/broadleaf in Sapporo parks
+    if (biomeId === 1 && u4 < 0.22) bId = 0; // Occasional birch/broadleaf in Hokkaido parks
+    if (biomeId === 3 && u4 < 0.28) bId = 0; // Subtropical banyan broadleaf beneath Okinawa palms
 
     let radius: number;
     let height: number;
@@ -1253,14 +1431,34 @@ function createHarborShipsMaterial(env: SceneEnv): THREE.ShaderMaterial {
 function createNationwideTreesMaterial(
   env: SceneEnv,
   uOriginZ: { value: number },
+  uCamLocalXZ: { value: THREE.Vector2 },
+  uMetricScaleXZ: { value: THREE.Vector2 },
+  uTreeTime: { value: number },
 ): THREE.ShaderMaterial {
   const mat = new THREE.ShaderMaterial({
-    uniforms: { ...env, uOriginZ },
+    uniforms: {
+      ...env,
+      uOriginZ,
+      uCamLocalXZ,
+      uMetricScaleXZ,
+      uTreeTime,
+      uTreeFadeInner: { value: TREE_FADE_INNER_M },
+      uTreeFadeOuter: { value: TREE_FADE_OUTER_M },
+      uParkFadeInner: { value: PARK_FADE_INNER_M },
+      uParkFadeOuter: { value: PARK_FADE_OUTER_M },
+    },
     vertexShader: /* glsl */ `
       ${ENV_GLSL}
+      uniform vec2 uCamLocalXZ;
+      uniform vec2 uMetricScaleXZ;
+      uniform float uTreeTime;
+      uniform float uTreeFadeInner;
+      uniform float uTreeFadeOuter;
+      uniform float uParkFadeInner;
+      uniform float uParkFadeOuter;
       attribute float aPart;   // 0 trunk, 1 low tier, 2 mid tier, 3 top tier
       attribute vec3 iPos;     // anchor-relative tree base position
-      attribute vec3 iScale;   // x: radiusM, y: heightM, z: biome (0 broadleaf, 1 conifer, 2 cedar, 3 palm)
+      attribute vec4 iScale;   // x: radiusM, y: heightM, z: biome (0..3) + isPark*4.0, w: birthTime (s)
       attribute vec4 iTint;    // rgb: base canopy color, a: >0 spring cherry weight, <0 autumn maple boost
       varying vec3 vWorld;
       varying vec3 vNormal;
@@ -1272,7 +1470,19 @@ function createNationwideTreesMaterial(
 
       void main() {
         vec3 p = position;
-        float biome = iScale.z;
+        float isPark = step(3.5, iScale.z);
+        float biome = iScale.z - isPark * 4.0;
+        float birthTime = iScale.w;
+
+        // Pop-free smooth outer-distance taper + 0.65 s birth scale-in (identical in main & shadow passes)
+        vec2 dCam = (iPos.xz - uCamLocalXZ) * uMetricScaleXZ;
+        float camDist = length(dCam);
+        float fadeIn = mix(uTreeFadeInner, uParkFadeInner, isPark);
+        float fadeOut = mix(uTreeFadeOuter, uParkFadeOuter, isPark);
+        float distScale = 1.0 - smoothstep(fadeIn, fadeOut, camDist);
+        float birthT = clamp((uTreeTime - birthTime) * 1.5384615, 0.0, 1.0);
+        float birthScale = birthT * birthT * (3.0 - 2.0 * birthT);
+        float visScale = distScale * birthScale;
 
         // Shape the 4-box Option-B voxel tree cleanly per Japanese regional biome
         if (biome > 0.5 && biome < 2.5) {
@@ -1304,9 +1514,9 @@ function createNationwideTreesMaterial(
           }
         }
 
-        // Subtle wind sway on upper foliage tiers
-        float sway = aPart > 0.5 ? sin(uTime * 1.2 + iPos.x * 0.08 + iPos.z * 0.06) * 0.12 * aPart : 0.0;
-        vec3 scaled = vec3(p.x * iScale.x + sway, p.y * iScale.y, p.z * iScale.x);
+        // Subtle wind sway on upper foliage tiers (scales down cleanly to 0 at fade edge -> zero-area cull)
+        float sway = aPart > 0.5 ? sin(uTime * 1.2 + iPos.x * 0.08 + iPos.z * 0.06) * 0.12 * aPart * visScale : 0.0;
+        vec3 scaled = vec3(p.x * iScale.x * visScale + sway, p.y * iScale.y * visScale, p.z * iScale.x * visScale);
 
         vec4 wp = modelMatrix * vec4(iPos + scaled, 1.0);
         vWorld = wp.xyz;
@@ -1334,6 +1544,8 @@ function createNationwideTreesMaterial(
       void main() {
         vec3 n = normalize(vNormal);
         float sh = sunShadow(vWorld, n);
+        float geoZ = vGeoZ + uOriginZ;
+        float lat = ${ORIGIN.lat.toFixed(6)} - geoZ * ${(1 / M_PER_DEG_LAT).toFixed(10)};
 
         vec3 alb;
         if (vPart < 0.5) {
@@ -1354,19 +1566,18 @@ function createNationwideTreesMaterial(
             alb *= mix(vec3(1.0), vec3(0.86, 1.14, 0.84), uSummer * 0.45);
           }
 
-          // Autumn crimson/amber foliage (broadleaf & Miyajima maples; conifers & Okinawa palms stay green)
+          // Autumn crimson/amber foliage (temperate broadleaf & maples; conifers & Okinawa subtropical stay green)
           if (uAutumn > 0.001 && isDeciduous) {
+            float latAutumn = smoothstep(28.5, 31.5, lat);
             float mapleAmt = vSeason < -0.05 ? clamp(-vSeason, 0.0, 1.0) : 0.42;
             vec3 autumnCol = vSeason < -0.05 ? vec3(0.68, 0.13, 0.06) : vec3(0.76, 0.44, 0.10);
-            alb = mix(alb, autumnCol, uAutumn * mapleAmt * 0.85);
+            alb = mix(alb, autumnCol, uAutumn * latAutumn * mapleAmt * 0.85);
           }
         }
 
-        // Latitude-aware snow cover on upper canopy faces (Okinawa palms stay snow-free!)
+        // Latitude-aware snow cover on upper canopy faces (Okinawa stays snow-free!)
         float snowCov = 0.0;
         if (uSnow > 0.001 && vPart > 0.5 && n.y > 0.55 && vBiome < 2.5) {
-          float geoZ = vGeoZ + uOriginZ;
-          float lat = ${ORIGIN.lat.toFixed(6)} - geoZ * ${(1 / M_PER_DEG_LAT).toFixed(10)};
           float latSnow = smoothstep(29.5, 40.5, lat);
           snowCov = clamp(uSnow * latSnow * 0.92, 0.0, 1.0);
           if (snowCov > 0.01) alb = snowMixAlbedo(alb, vWorld, snowCov);
@@ -1384,7 +1595,93 @@ function createNationwideTreesMaterial(
     side: THREE.FrontSide,
     transparent: false,
   });
-  mat.customProgramCacheKey = () => 'nationwide-living-trees-v1';
+  mat.customProgramCacheKey = () => 'nationwide-living-trees-v2';
+  return mat;
+}
+
+function createNationwideTreesDepthMaterial(
+  treeMat: THREE.ShaderMaterial,
+): THREE.ShaderMaterial {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: treeMat.uniforms.uTime,
+      uCamLocalXZ: treeMat.uniforms.uCamLocalXZ,
+      uMetricScaleXZ: treeMat.uniforms.uMetricScaleXZ,
+      uTreeTime: treeMat.uniforms.uTreeTime,
+      uTreeFadeInner: treeMat.uniforms.uTreeFadeInner,
+      uTreeFadeOuter: treeMat.uniforms.uTreeFadeOuter,
+      uParkFadeInner: treeMat.uniforms.uParkFadeInner,
+      uParkFadeOuter: treeMat.uniforms.uParkFadeOuter,
+    },
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec2 uCamLocalXZ;
+      uniform vec2 uMetricScaleXZ;
+      uniform float uTreeTime;
+      uniform float uTreeFadeInner;
+      uniform float uTreeFadeOuter;
+      uniform float uParkFadeInner;
+      uniform float uParkFadeOuter;
+      attribute float aPart;
+      attribute vec3 iPos;
+      attribute vec4 iScale;
+
+      void main() {
+        vec3 p = position;
+        float isPark = step(3.5, iScale.z);
+        float biome = iScale.z - isPark * 4.0;
+        float birthTime = iScale.w;
+
+        vec2 dCam = (iPos.xz - uCamLocalXZ) * uMetricScaleXZ;
+        float camDist = length(dCam);
+        float fadeIn = mix(uTreeFadeInner, uParkFadeInner, isPark);
+        float fadeOut = mix(uTreeFadeOuter, uParkFadeOuter, isPark);
+        float distScale = 1.0 - smoothstep(fadeIn, fadeOut, camDist);
+        float birthT = clamp((uTreeTime - birthTime) * 1.5384615, 0.0, 1.0);
+        float birthScale = birthT * birthT * (3.0 - 2.0 * birthT);
+        float visScale = distScale * birthScale;
+
+        if (biome > 0.5 && biome < 2.5) {
+          if (aPart > 0.5 && aPart < 1.5) {
+            p.xz *= 0.92;
+            p.y = mix(0.20, 0.54, clamp((position.y - 0.34) / 0.28, 0.0, 1.0));
+          } else if (aPart > 1.5 && aPart < 2.5) {
+            p.xz *= 0.68;
+            p.y = mix(0.50, 0.80, clamp((position.y - 0.58) / 0.26, 0.0, 1.0));
+          } else if (aPart > 2.5) {
+            p.xz *= 0.42;
+            p.y = mix(0.76, 1.06, clamp((position.y - 0.80) / 0.20, 0.0, 1.0));
+          }
+        } else if (biome > 2.5) {
+          if (aPart < 0.5) {
+            p.xz *= 0.72;
+            p.y *= 1.68;
+          } else if (aPart > 0.5 && aPart < 1.5) {
+            p.xz *= 1.38;
+            p.y = mix(0.68, 0.82, clamp((position.y - 0.34) / 0.28, 0.0, 1.0));
+          } else if (aPart > 1.5 && aPart < 2.5) {
+            p.xz *= 1.15;
+            p.y = mix(0.80, 0.93, clamp((position.y - 0.58) / 0.26, 0.0, 1.0));
+          } else {
+            p.xz *= 0.65;
+            p.y = mix(0.91, 1.02, clamp((position.y - 0.80) / 0.20, 0.0, 1.0));
+          }
+        }
+
+        float sway = aPart > 0.5 ? sin(uTime * 1.2 + iPos.x * 0.08 + iPos.z * 0.06) * 0.12 * aPart * visScale : 0.0;
+        vec3 scaled = vec3(p.x * iScale.x * visScale + sway, p.y * iScale.y * visScale, p.z * iScale.x * visScale);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(iPos + scaled, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      void main() {
+        gl_FragColor = vec4(1.0);
+      }
+    `,
+    side: THREE.FrontSide,
+    colorWrite: false,
+  });
+  mat.customProgramCacheKey = () => 'nationwide-living-trees-depth-v1';
   return mat;
 }
 
@@ -1394,16 +1691,21 @@ export function createNationwideLiving(
   env: SceneEnv,
   groundAt: (wx: number, wz: number) => number,
   getRoadPaths: () => readonly LoadedRoadPathTile[],
+  sampleWater?: (wx: number, wz: number) => number,
 ): NationwideLivingController {
   const group = new THREE.Group();
   group.name = 'nationwide-living';
   group.visible = false;
 
   const uOriginZ = { value: 0 };
+  const uCamLocalXZ = { value: new THREE.Vector2(0, 0) };
+  const uMetricScaleXZ = { value: new THREE.Vector2(1, 1) };
+  const uTreeTime = { value: 0 };
   const trafficMat = createTrafficLightsMaterial(env);
   const shinkansenMat = createShinkansenMaterial(env);
   const shipMat = createHarborShipsMaterial(env);
-  const treeMat = createNationwideTreesMaterial(env, uOriginZ);
+  const treeMat = createNationwideTreesMaterial(env, uOriginZ, uCamLocalXZ, uMetricScaleXZ, uTreeTime);
+  const treeDepthMat = createNationwideTreesDepthMaterial(treeMat);
 
   // --- Draw Call 1: Traffic Headlights & Taillights (THREE.Points) ---
   const trafficPosArr = new Float32Array(MAX_TRAFFIC_LIGHTS * 3);
@@ -1572,13 +1874,13 @@ export function createNationwideLiving(
   shipMesh.visible = false;
   group.add(shipMesh);
 
-  // --- Draw Call 4: Nationwide 3D Park & Foothill Trees (1 InstancedBufferGeometry) ---
+  // --- Draw Call 4: Nationwide 3D Park, Street & Foothill Trees (1 InstancedBufferGeometry) ---
   const treeUnit = createTreeUnitGeometry();
   const treePosArr = new Float32Array(MAX_TREES * 3);
-  const treeScaleArr = new Float32Array(MAX_TREES * 3);
+  const treeScaleArr = new Float32Array(MAX_TREES * 4);
   const treeTintArr = new Float32Array(MAX_TREES * 4);
   const treePosAttr = new THREE.InstancedBufferAttribute(treePosArr, 3);
-  const treeScaleAttr = new THREE.InstancedBufferAttribute(treeScaleArr, 3);
+  const treeScaleAttr = new THREE.InstancedBufferAttribute(treeScaleArr, 4);
   const treeTintAttr = new THREE.InstancedBufferAttribute(treeTintArr, 4);
   treePosAttr.setUsage(THREE.DynamicDrawUsage);
   treeScaleAttr.setUsage(THREE.DynamicDrawUsage);
@@ -1596,18 +1898,56 @@ export function createNationwideLiving(
   treeMesh.name = 'nationwide-living-trees';
   treeMesh.frustumCulled = false;
   treeMesh.layers.enable(SHADOW_LAYER);
+  treeMesh.userData.depthMaterial = treeDepthMat;
   treeMesh.visible = false;
   group.add(treeMesh);
 
-  // Preallocated active tree world positions for O(1) incremental DEM re-seating (zero GC!)
+  // Preallocated active tree world positions & zero-GC spatial hash grids for streets & foothills
   const activeTreeWx = new Float64Array(MAX_TREES);
   const activeTreeWz = new Float64Array(MAX_TREES);
   const activeTreeBakedY = new Float32Array(MAX_TREES);
+  const activeTreeBaseRadius = new Float32Array(MAX_TREES);
+  const activeTreeBaseHeight = new Float32Array(MAX_TREES);
   const parkActiveFlags = new Uint8Array(COMPILED_PARKS.length);
   const parkCenterBakedY = new Float32Array(COMPILED_PARKS.length);
+  const sortedParkIdx = new Int16Array(COMPILED_PARKS.length);
+  const sortedParkDistSq = new Float64Array(COMPILED_PARKS.length);
+  const sortedRoadTileIdx = new Int16Array(MAX_SORTED_ROAD_TILES);
+  const sortedRoadTileDistSq = new Float64Array(MAX_SORTED_ROAD_TILES);
+
+  // Zero-GC spatial hash grid of nearby road segments (cross-street exclusion + CBD road density)
+  const stAx = new Float64Array(MAX_STREET_SEGS);
+  const stAz = new Float64Array(MAX_STREET_SEGS);
+  const stBx = new Float64Array(MAX_STREET_SEGS);
+  const stBz = new Float64Array(MAX_STREET_SEGS);
+  const stHalfW = new Float32Array(MAX_STREET_SEGS);
+  const stVisitStamp = new Uint32Array(MAX_STREET_SEGS);
+  const roadGridHead = new Int16Array(ROAD_GRID_BUCKETS);
+  const roadNodeSeg = new Int16Array(MAX_ROAD_GRID_NODES);
+  const roadNodeNext = new Int16Array(MAX_ROAD_GRID_NODES);
+  let streetSegCount = 0;
+  let roadNodeCount = 0;
+  let roadQueryStamp = 1;
+
+  // Zero-GC spatial hash grid of placed active trees (prevents overlapping street/grove trees)
+  const treeGridHead = new Int16Array(TREE_GRID_BUCKETS);
+  const treeGridNext = new Int16Array(MAX_TREES);
+
+  // Per-MVT-tile birth timestamps for pop-free 0.65 s street-tree fade-in
+  const roadTileBirthTimes = new Map<string, number>();
+  const activeRoadKeysScratch = new Set<string>();
+
   let activeTreeCount = 0;
   let treeReseatCursor = 0;
   let lastTreeTier = -1;
+  let lastTreeRoadSig = -1;
+  let lastTreeRoadTileCount = 0;
+  let lastTreeRebuildTime = -10;
+  let lastClusterAnchorWx = NaN;
+  let lastClusterAnchorWz = NaN;
+  let lastFoothillActualMaxRSq = FOOTHILL_GEN_RADIUS_M * FOOTHILL_GEN_RADIUS_M;
+  let clusterAnchorBakedY = 0;
+  let lastMaxTreeElev = TREE_HARD_MAX_ELEV_M;
 
   // Floating-origin & state tracking
   let disposed = false;
@@ -1624,6 +1964,12 @@ export function createNationwideLiving(
   function safeGround(wx: number, wz: number): number {
     const h = groundAt(wx, wz);
     return Number.isFinite(h) ? h : 0;
+  }
+
+  function isWaterAt(wx: number, wz: number): boolean {
+    if (!sampleWater) return false;
+    const w = sampleWater(wx, wz);
+    return Number.isFinite(w) && w > 0.25;
   }
 
   function computeRoadPathsSignature(tiles: readonly LoadedRoadPathTile[]): number {
@@ -1727,9 +2073,13 @@ export function createNationwideLiving(
     }
   }
 
-  function updateTraffic(camWx: number, camWz: number, tier: number): void {
-    const roadTiles = getRoadPaths();
-    const sig = computeRoadPathsSignature(roadTiles);
+  function updateTraffic(
+    camWx: number,
+    camWz: number,
+    tier: number,
+    roadTiles: readonly LoadedRoadPathTile[],
+    sig: number,
+  ): void {
     const movedFar =
       !Number.isFinite(lastRoadBuildWx) ||
       Math.hypot(camWx - lastRoadBuildWx, camWz - lastRoadBuildWz) > 350;
@@ -1966,46 +2316,655 @@ export function createNationwideLiving(
     lastShipCount = outShip;
   }
 
-  function rebuildActiveTrees(camWx: number, camWz: number, tier: number): void {
-    const densityScale = tier <= 0 ? 0.35 : tier === 1 ? 0.55 : tier === 2 ? 0.75 : 1.0;
+  function appendRoadExclusionSegment(
+    ax: number, az: number,
+    bx: number, bz: number,
+    halfW: number,
+  ): void {
+    if (streetSegCount >= MAX_STREET_SEGS) return;
+    const segIdx = streetSegCount++;
+    stAx[segIdx] = ax;
+    stAz[segIdx] = az;
+    stBx[segIdx] = bx;
+    stBz[segIdx] = bz;
+    stHalfW[segIdx] = halfW;
+
+    const minCx = Math.floor(Math.min(ax, bx) / ROAD_GRID_CELL_M);
+    const maxCx = Math.min(minCx + 6, Math.floor(Math.max(ax, bx) / ROAD_GRID_CELL_M));
+    const minCz = Math.floor(Math.min(az, bz) / ROAD_GRID_CELL_M);
+    const maxCz = Math.min(minCz + 6, Math.floor(Math.max(az, bz) / ROAD_GRID_CELL_M));
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        if (roadNodeCount >= MAX_ROAD_GRID_NODES) return;
+        const b = hashCellBucket(cx, cz, ROAD_GRID_MASK);
+        const node = roadNodeCount++;
+        roadNodeSeg[node] = segIdx;
+        roadNodeNext[node] = roadGridHead[b];
+        roadGridHead[b] = node;
+      }
+    }
+  }
+
+  function rebuildRoadExclusionGrid(
+    camWx: number,
+    camWz: number,
+    roadTiles: readonly LoadedRoadPathTile[],
+  ): void {
+    streetSegCount = 0;
+    roadNodeCount = 0;
+    roadGridHead.fill(-1);
+
+    const gridRadius = FOOTHILL_GEN_RADIUS_M + 350;
+    const gridRadiusSq = gridRadius * gridRadius;
+
+    // 1. Nearby guaranteed iconic roads (prevents woodland clusters spawning on arterials/expressways)
+    for (let r = 0; r < COMPILED_GUARANTEED_ROADS.length && streetSegCount < MAX_STREET_SEGS; r++) {
+      const road = COMPILED_GUARANTEED_ROADS[r];
+      const dist = Math.hypot(camWx - road.centerWx, camWz - road.centerWz);
+      if (dist > gridRadius + road.boundR) continue;
+      const halfW = road.spec.widthM * 0.5;
+      const n = road.ptsX.length;
+      for (let i = 1; i < n && streetSegCount < MAX_STREET_SEGS; i++) {
+        appendRoadExclusionSegment(road.ptsX[i - 1], road.ptsZ[i - 1], road.ptsX[i], road.ptsZ[i], halfW);
+      }
+    }
+
+    // 2. Loaded MVT road polylines within procedural tree range
+    for (let tIdx = 0; tIdx < roadTiles.length && streetSegCount < MAX_STREET_SEGS; tIdx++) {
+      const tile = roadTiles[tIdx];
+      const dxT = tile.centerWx - camWx;
+      const dzT = tile.centerWz - camWz;
+      if (dxT * dxT + dzT * dzT > gridRadiusSq) continue;
+      const pts = tile.points;
+      const spans = tile.spans;
+      const cwx = tile.centerWx;
+      const cwz = tile.centerWz;
+      for (let p = 0; p < tile.pathCount && streetSegCount < MAX_STREET_SEGS; p++) {
+        const sOff = p * 4;
+        const ptStart = spans[sOff];
+        const ptCount = spans[sOff + 1];
+        const halfW = spans[sOff + 2] * 0.5;
+        for (let k = 1; k < ptCount && streetSegCount < MAX_STREET_SEGS; k++) {
+          const i0 = (ptStart + k - 1) * 3;
+          const i1 = (ptStart + k) * 3;
+          appendRoadExclusionSegment(
+            cwx + pts[i0],
+            cwz + pts[i0 + 2],
+            cwx + pts[i1],
+            cwz + pts[i1 + 2],
+            halfW,
+          );
+        }
+      }
+    }
+  }
+
+  /**
+   * Returns `-1` when `(wx, wz)` intrudes closer than `halfW + extraMarginM` to any road segment,
+   * otherwise returns the count of distinct major road segments within `140 m` (for CBD detection).
+   */
+  function queryRoadContext(wx: number, wz: number, extraMarginM: number): number {
+    if (streetSegCount === 0) return 0;
+    roadQueryStamp++;
+    if (roadQueryStamp >= 0xfffffff0) {
+      stVisitStamp.fill(0);
+      roadQueryStamp = 1;
+    }
+    const stamp = roadQueryStamp;
+    const baseCx = Math.floor(wx / ROAD_GRID_CELL_M);
+    const baseCz = Math.floor(wz / ROAD_GRID_CELL_M);
+    const cbdRadiusSq = 140 * 140;
+    let nearbyCount = 0;
+
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        let node = roadGridHead[hashCellBucket(baseCx + dx, baseCz + dz, ROAD_GRID_MASK)];
+        while (node !== -1) {
+          const s = roadNodeSeg[node];
+          node = roadNodeNext[node];
+          if (stVisitStamp[s] === stamp) continue;
+          stVisitStamp[s] = stamp;
+
+          const d2 = distSqPointToSegment(wx, wz, stAx[s], stAz[s], stBx[s], stBz[s]);
+          const clear = stHalfW[s] + extraMarginM;
+          if (d2 < clear * clear) return -1;
+          if (d2 <= cbdRadiusSq) nearbyCount++;
+        }
+      }
+    }
+    return nearbyCount;
+  }
+
+  function hasNearbyPlacedTree(wx: number, wz: number, minDistM: number): boolean {
+    const minDistSq = minDistM * minDistM;
+    const baseCx = Math.floor(wx / TREE_GRID_CELL_M);
+    const baseCz = Math.floor(wz / TREE_GRID_CELL_M);
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        let idx = treeGridHead[hashCellBucket(baseCx + dx, baseCz + dz, TREE_GRID_MASK)];
+        while (idx !== -1) {
+          const ddx = wx - activeTreeWx[idx];
+          const ddz = wz - activeTreeWz[idx];
+          if (ddx * ddx + ddz * ddz < minDistSq) return true;
+          idx = treeGridNext[idx];
+        }
+      }
+    }
+    return false;
+  }
+
+  function pushActiveTree(
+    twx: number,
+    gy: number,
+    twz: number,
+    radius: number,
+    height: number,
+    biome: number,
+    isPark: number,
+    r: number,
+    g: number,
+    b: number,
+    seasonVal: number,
+    birthTime: number,
+  ): void {
+    if (activeTreeCount >= MAX_TREES) return;
+    const idx = activeTreeCount++;
+
+    activeTreeWx[idx] = twx;
+    activeTreeWz[idx] = twz;
+    activeTreeBakedY[idx] = gy;
+    activeTreeBaseRadius[idx] = radius;
+    activeTreeBaseHeight[idx] = height;
+
+    const pOff = idx * 3;
+    treePosArr[pOff] = twx - anchorWx;
+    treePosArr[pOff + 1] = gy - 0.35; // slight subterranean seat for sloped hills
+    treePosArr[pOff + 2] = twz - anchorWz;
+
+    const sOff = idx * 4;
+    treeScaleArr[sOff] = radius;
+    treeScaleArr[sOff + 1] = height;
+    treeScaleArr[sOff + 2] = biome + (isPark > 0 ? 4.0 : 0.0);
+    treeScaleArr[sOff + 3] = birthTime;
+
+    treeTintArr[sOff] = r;
+    treeTintArr[sOff + 1] = g;
+    treeTintArr[sOff + 2] = b;
+    treeTintArr[sOff + 3] = seasonVal;
+
+    // Register in 20 m spatial proximity grid (zero alloc)
+    const bucket = hashCellBucket(
+      Math.floor(twx / TREE_GRID_CELL_M),
+      Math.floor(twz / TREE_GRID_CELL_M),
+      TREE_GRID_MASK,
+    );
+    treeGridNext[idx] = treeGridHead[bucket];
+    treeGridHead[bucket] = idx;
+  }
+
+  function syncRoadTileBirthTimes(
+    roadTiles: readonly LoadedRoadPathTile[],
+    immediateBorn: boolean,
+  ): void {
+    const bornTime = immediateBorn ? simTime - 10.0 : simTime;
+    activeRoadKeysScratch.clear();
+    for (let i = 0; i < roadTiles.length; i++) {
+      const key = roadTiles[i].key;
+      activeRoadKeysScratch.add(key);
+      if (!roadTileBirthTimes.has(key)) {
+        roadTileBirthTimes.set(key, bornTime);
+      } else if (immediateBorn) {
+        roadTileBirthTimes.set(key, bornTime);
+      }
+    }
+    for (const key of roadTileBirthTimes.keys()) {
+      if (!activeRoadKeysScratch.has(key)) {
+        roadTileBirthTimes.delete(key);
+      }
+    }
+  }
+
+  function rebuildActiveTrees(
+    camWx: number,
+    camWz: number,
+    tier: number,
+    roadTiles: readonly LoadedRoadPathTile[],
+    roadSig: number,
+    immediateBorn: boolean,
+  ): void {
+    const cfg = TREE_TIER_BUDGETS[clamp(tier, 0, TREE_TIER_BUDGETS.length - 1)];
+    const totalCap = Math.min(MAX_TREES, cfg.totalCap);
+    const maxTreeElev = computeMaxTreeElevationM(env, TREE_HARD_MAX_ELEV_M);
+    const maxFoothillElev = Math.min(FOOTHILL_HARD_MAX_ELEV_M, maxTreeElev);
+
+    const prevClusterWx = lastClusterAnchorWx;
+    const prevClusterWz = lastClusterAnchorWz;
+    const prevFoothillMaxRSq = lastFoothillActualMaxRSq;
+    const hasPrevCluster =
+      !immediateBorn && Number.isFinite(prevClusterWx) && Number.isFinite(prevClusterWz);
+
+    treeMat.uniforms.uTreeFadeInner.value = cfg.fadeInnerM;
+    treeMat.uniforms.uTreeFadeOuter.value = cfg.fadeOuterM;
+
     activeTreeCount = 0;
     treeReseatCursor = 0;
+    treeGridHead.fill(-1);
     lastTreeTier = tier;
+    lastTreeRoadSig = roadSig;
+    lastTreeRoadTileCount = roadTiles.length;
+    lastTreeRebuildTime = simTime;
+    lastMaxTreeElev = maxTreeElev;
+    lastClusterAnchorWx = camWx;
+    lastClusterAnchorWz = camWz;
+    lastFoothillActualMaxRSq = 0;
+    clusterAnchorBakedY = safeGround(camWx, camWz);
 
+    const alreadyBorn = simTime - 10.0;
+    syncRoadTileBirthTimes(roadTiles, immediateBorn);
+
+    // --- Pass 1: Iconic Nationwide Parks & Groves (closest-first, emitted at index 0..N-1) ---
+    let activeParkCount = 0;
     for (let p = 0; p < COMPILED_PARKS.length; p++) {
       const park = COMPILED_PARKS[p];
-      const dist = Math.hypot(camWx - park.wx, camWz - park.wz);
-      const isActive = dist <= PARK_ACTIVE_RADIUS_M + park.spec.radiusM;
+      const dx = camWx - park.wx;
+      const dz = camWz - park.wz;
+      const distSq = dx * dx + dz * dz;
+      const maxR = PARK_ACTIVE_RADIUS_M + park.spec.radiusM;
+      const isActive = distSq <= maxR * maxR;
       parkActiveFlags[p] = isActive ? 1 : 0;
       if (!isActive) continue;
-
       parkCenterBakedY[p] = safeGround(park.wx, park.wz);
-      const targetN = Math.min(park.count, Math.max(8, Math.floor(park.count * densityScale)));
-      for (let i = 0; i < targetN && activeTreeCount < MAX_TREES; i++) {
+      sortedParkIdx[activeParkCount] = p;
+      sortedParkDistSq[activeParkCount] = distSq;
+      activeParkCount++;
+    }
+    // Insertion sort (<= 34 parks, zero alloc) so nearest parks always get priority
+    for (let i = 1; i < activeParkCount; i++) {
+      const idx = sortedParkIdx[i];
+      const d2 = sortedParkDistSq[i];
+      let j = i - 1;
+      while (j >= 0 && sortedParkDistSq[j] > d2) {
+        sortedParkIdx[j + 1] = sortedParkIdx[j];
+        sortedParkDistSq[j + 1] = sortedParkDistSq[j];
+        j--;
+      }
+      sortedParkIdx[j + 1] = idx;
+      sortedParkDistSq[j + 1] = d2;
+    }
+
+    const parkLimit = Math.min(totalCap, cfg.parkMax);
+    for (let k = 0; k < activeParkCount && activeTreeCount < parkLimit; k++) {
+      const park = COMPILED_PARKS[sortedParkIdx[k]];
+      const targetN = Math.min(park.count, Math.max(8, Math.floor(park.count * cfg.parkDensity)));
+      let emitted = 0;
+      for (let i = 0; i < park.count && emitted < targetN && activeTreeCount < parkLimit; i++) {
         const twx = park.treeWx[i];
         const twz = park.treeWz[i];
         const gy = safeGround(twx, twz);
-        const idx = activeTreeCount++;
-
-        activeTreeWx[idx] = twx;
-        activeTreeWz[idx] = twz;
-        activeTreeBakedY[idx] = gy;
-
-        const pOff = idx * 3;
-        treePosArr[pOff] = twx - anchorWx;
-        treePosArr[pOff + 1] = gy - 0.35; // slight subterranean seat for sloped hills
-        treePosArr[pOff + 2] = twz - anchorWz;
-
-        treeScaleArr[pOff] = park.treeRadius[i];
-        treeScaleArr[pOff + 1] = park.treeHeight[i];
-        treeScaleArr[pOff + 2] = park.treeBiome[i];
-
-        const tOff = idx * 4;
-        treeTintArr[tOff] = park.treeTintR[i];
-        treeTintArr[tOff + 1] = park.treeTintG[i];
-        treeTintArr[tOff + 2] = park.treeTintB[i];
-        treeTintArr[tOff + 3] = park.treeSeason[i];
+        if (gy <= TREE_MIN_GROUND_Y_M || gy > maxTreeElev || isWaterAt(twx, twz)) continue;
+        pushActiveTree(
+          twx, gy, twz,
+          park.treeRadius[i],
+          park.treeHeight[i],
+          park.treeBiome[i],
+          1,
+          park.treeTintR[i],
+          park.treeTintG[i],
+          park.treeTintB[i],
+          park.treeSeason[i],
+          alreadyBorn,
+        );
+        emitted++;
       }
+    }
+
+    // Build shared road spatial hash grid once for both street-tree cross-road checks & CBD culling
+    rebuildRoadExclusionGrid(camWx, camWz, roadTiles);
+
+    // --- Pass 2: Procedural Urban Street & Boulevard Avenue Trees (from loaded MVT roads) ---
+    const streetBudget = Math.min(cfg.streetMax, totalCap - activeTreeCount);
+    if (streetBudget > 0 && roadTiles.length > 0) {
+      const maxTileDist = STREET_TREE_RADIUS_M + 350;
+      const maxTileDistSq = maxTileDist * maxTileDist;
+      const streetRadiusSq = STREET_TREE_RADIUS_M * STREET_TREE_RADIUS_M;
+      const spacing = cfg.streetSpacingM;
+
+      let nearTileCount = 0;
+      for (let i = 0; i < roadTiles.length && nearTileCount < MAX_SORTED_ROAD_TILES; i++) {
+        const tile = roadTiles[i];
+        const dx = tile.centerWx - camWx;
+        const dz = tile.centerWz - camWz;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > maxTileDistSq) continue;
+        sortedRoadTileIdx[nearTileCount] = i;
+        sortedRoadTileDistSq[nearTileCount] = d2;
+        nearTileCount++;
+      }
+      for (let i = 1; i < nearTileCount; i++) {
+        const idx = sortedRoadTileIdx[i];
+        const d2 = sortedRoadTileDistSq[i];
+        let j = i - 1;
+        while (j >= 0 && sortedRoadTileDistSq[j] > d2) {
+          sortedRoadTileIdx[j + 1] = sortedRoadTileIdx[j];
+          sortedRoadTileDistSq[j + 1] = sortedRoadTileDistSq[j];
+          j--;
+        }
+        sortedRoadTileIdx[j + 1] = idx;
+        sortedRoadTileDistSq[j + 1] = d2;
+      }
+
+      let streetEmitted = 0;
+      for (let ti = 0; ti < nearTileCount && streetEmitted < streetBudget && activeTreeCount < totalCap; ti++) {
+        const tile = roadTiles[sortedRoadTileIdx[ti]];
+        const tileBirth = roadTileBirthTimes.get(tile.key) ?? alreadyBorn;
+        const pts = tile.points;
+        const spans = tile.spans;
+        const cwx = tile.centerWx;
+        const cwz = tile.centerWz;
+        const tileSeedX = Math.round(cwx);
+        const tileSeedZ = Math.round(cwz);
+
+        for (let p = 0; p < tile.pathCount && streetEmitted < streetBudget && activeTreeCount < totalCap; p++) {
+          const sOff = p * 4;
+          const ptStart = spans[sOff];
+          const ptCount = spans[sOff + 1];
+          const widthM = spans[sOff + 2];
+          const flags = spans[sOff + 3];
+          // Wider boulevards & arterials only; skip elevated bridges/viaducts (flags & 2)
+          if (widthM < STREET_TREE_MIN_ROAD_WIDTH_M || (flags & 2) !== 0 || ptCount < 2) continue;
+
+          const baseOffset = widthM * 0.5 + 3.0;
+          let distAcc = 0;
+          let nextPlant = deterministicHash01(tileSeedX, tileSeedZ, p * 37 + 11) * spacing * 0.85;
+          let stationIdx = Math.floor(deterministicHash01(tileSeedX, p, 91) * 2);
+
+          for (let k = 1; k < ptCount && streetEmitted < streetBudget && activeTreeCount < totalCap; k++) {
+            const i0 = (ptStart + k - 1) * 3;
+            const i1 = (ptStart + k) * 3;
+            const ax = cwx + pts[i0];
+            const az = cwz + pts[i0 + 2];
+            const bx = cwx + pts[i1];
+            const bz = cwz + pts[i1 + 2];
+            const vx = bx - ax;
+            const vz = bz - az;
+            const segLen = Math.hypot(vx, vz);
+            if (segLen < 2.0) continue;
+
+            const invLen = 1 / segLen;
+            const ux = vx * invLen;
+            const uz = vz * invLen;
+            // Left sidewalk normal in (+X East, +Z South)
+            const nx = uz;
+            const nz = -ux;
+            const segEnd = distAcc + segLen;
+
+            while (nextPlant <= segEnd && streetEmitted < streetBudget && activeTreeCount < totalCap) {
+              const along = nextPlant - distAcc;
+              const px = ax + ux * along;
+              const pz = az + uz * along;
+              const qx = Math.round(px * 0.5);
+              const qz = Math.round(pz * 0.5);
+
+              const h0 = deterministicHash01(qx, qz, 211);
+              const h1 = deterministicHash01(qx, qz, 307);
+              const h2 = deterministicHash01(qx, qz, 439);
+              const h3 = deterministicHash01(qx, qz, 577);
+
+              const sideSign = (stationIdx & 1) === 0 ? 1 : -1;
+              stationIdx++;
+              nextPlant += spacing * (0.88 + h0 * 0.24);
+
+              // Natural ~12% gaps for crosswalks, bus bays & intersections
+              if (h0 < 0.12) continue;
+
+              const sideOff = baseOffset + (h1 - 0.5) * 1.4;
+              const twx = px + nx * sideOff * sideSign;
+              const twz = pz + nz * sideOff * sideSign;
+
+              const dCamX = twx - camWx;
+              const dCamZ = twz - camWz;
+              if (dCamX * dCamX + dCamZ * dCamZ > streetRadiusSq) continue;
+              if (isInsideLandmarkExclusion(twx, twz) || inAirportClearing(twx, twz)) continue;
+              if (queryRoadContext(twx, twz, 1.8) < 0) continue;
+              if (hasNearbyPlacedTree(twx, twz, 12.0)) continue;
+              if (sampleNationwideParkWoodland(twx, twz) > 0.82) continue;
+
+              const gy = safeGround(twx, twz);
+              if (gy <= TREE_MIN_GROUND_Y_M || gy > maxTreeElev || isWaterAt(twx, twz)) continue;
+
+              const lat = ORIGIN.lat - twz / M_PER_DEG_LAT;
+              let biome = 0;
+              let radius: number;
+              let height: number;
+              let cr: number;
+              let cg: number;
+              let cb: number;
+              let seasonVal = 0;
+
+              if (lat < 29.0) {
+                // Okinawa: tropical avenue palms & subtropical banyan broadleaf
+                biome = h2 < 0.56 ? 3 : 0;
+                radius = 3.0 + h3 * 1.6;
+                height = biome === 3 ? 8.0 + h2 * 4.2 : 7.0 + h2 * 3.5;
+                cr = 0.070 + h3 * 0.032;
+                cg = 0.195 + h2 * 0.060;
+                cb = 0.060 + h3 * 0.022;
+                seasonVal = 0;
+              } else if (lat >= 41.2) {
+                // Hokkaido: hardy birch / elm / poplar avenues + occasional spruce conifer
+                biome = h2 < 0.30 ? 1 : 0;
+                if (biome === 1) {
+                  radius = 2.9 + h3 * 1.6;
+                  height = 9.5 + h2 * 4.5;
+                  cr = 0.048 + h3 * 0.022;
+                  cg = 0.120 + h2 * 0.040;
+                  cb = 0.066 + h3 * 0.022;
+                } else {
+                  radius = 3.4 + h3 * 1.8;
+                  height = 8.2 + h2 * 4.0;
+                  cr = 0.088 + h3 * 0.036;
+                  cg = 0.174 + h2 * 0.052;
+                  cb = 0.058 + h3 * 0.022;
+                  if (h3 < 0.14) seasonVal = 0.65 + 0.30 * h2; // Spring cherry avenue
+                }
+              } else {
+                // Honshu / Shikoku / Kyushu: ginkgo (golden autumn), zelkova & sakura street avenues
+                biome = 0;
+                radius = 3.4 + h3 * 1.9;
+                height = 7.8 + h2 * 4.4;
+                cr = 0.085 + h3 * 0.040;
+                cg = 0.172 + h2 * 0.056;
+                cb = 0.054 + h3 * 0.022;
+                if (h2 < 0.22) {
+                  seasonVal = 0.68 + 0.32 * h3; // Spring sakura street lining
+                } else if (h2 > 0.84) {
+                  seasonVal = -(0.45 + 0.35 * h3); // Autumn maple/zelkova crimson accent
+                }
+              }
+
+              pushActiveTree(
+                twx, gy, twz,
+                radius, height, biome, 0,
+                cr, cg, cb, seasonVal,
+                tileBirth,
+              );
+              streetEmitted++;
+            }
+            distAcc = segEnd;
+          }
+        }
+      }
+    }
+
+    // --- Pass 3: Procedural Foothill, Riverbank & Rural Woodland Clusters (Japan-Wide!) ---
+    const foothillBudget = Math.min(cfg.foothillMax, totalCap - activeTreeCount);
+    if (foothillBudget > 0) {
+      const baseGx = Math.floor(camWx / FOOTHILL_CELL_M);
+      const baseGz = Math.floor(camWz / FOOTHILL_CELL_M);
+      const effectiveGenRadius = Math.min(FOOTHILL_GEN_RADIUS_M, cfg.fadeOuterM);
+      const genRadiusSq = effectiveGenRadius * effectiveGenRadius;
+      const offsetCount = FOOTHILL_CELL_OFFSETS.length >> 1;
+      let foothillEmitted = 0;
+      let actualMaxRSq = 0;
+
+      for (let oi = 0; oi < offsetCount && foothillEmitted < foothillBudget && activeTreeCount < totalCap; oi++) {
+        const gx = baseGx + FOOTHILL_CELL_OFFSETS[oi * 2];
+        const gz = baseGz + FOOTHILL_CELL_OFFSETS[oi * 2 + 1];
+
+        const h0 = deterministicHash01(gx, gz, 613);
+        const h1 = deterministicHash01(gx, gz, 733);
+        const cx = (gx + 0.12 + h0 * 0.76) * FOOTHILL_CELL_M;
+        const cz = (gz + 0.12 + h1 * 0.76) * FOOTHILL_CELL_M;
+
+        const dCamX = cx - camWx;
+        const dCamZ = cz - camWz;
+        const cellDistSq = dCamX * dCamX + dCamZ * dCamZ;
+        if (cellDistSq > genRadiusSq) continue;
+
+        const groveField = sampleGroveField(cx, cz);
+        if (groveField < 0.44) continue;
+        if (isInsideLandmarkExclusion(cx, cz) || inAirportClearing(cx, cz)) continue;
+        if (sampleNationwideParkWoodland(cx, cz) > 0.55) continue;
+
+        const gy = safeGround(cx, cz);
+        if (gy <= FOOTHILL_SEA_SKIP_Y_M || gy > maxFoothillElev || isWaterAt(cx, cz)) continue;
+
+        const roadCount = queryRoadContext(cx, cz, 5.5);
+        // Skip on-road positions and dense CBD road cores
+        if (roadCount < 0 || roadCount >= 4) continue;
+
+        let slope = 0;
+        let clusterCount = 0;
+        let isSteepFoothill = false;
+
+        if (gy >= FOOTHILL_LOWLAND_Y_M) {
+          const gxY = safeGround(cx + 45, cz);
+          const gzY = safeGround(cx, cz + 45);
+          slope = Math.hypot(gxY - gy, gzY - gy) * (1 / 45);
+          isSteepFoothill = gy >= 60.0 || slope >= 0.14;
+          if (isSteepFoothill) {
+            clusterCount =
+              groveField > 0.72
+                ? cfg.maxPerCell
+                : groveField > 0.56
+                  ? Math.min(2, cfg.maxPerCell)
+                  : 1;
+          } else {
+            if (roadCount > 2 || groveField < 0.50) continue;
+            clusterCount = groveField > 0.68 ? Math.min(2, cfg.maxPerCell) : 1;
+          }
+        } else {
+          // Gentle lowlands outside dense MVT road corridors: scattered neighborhood & shrine groves
+          if (gy < 2.2 || roadCount > 1 || groveField < 0.66) continue;
+          clusterCount = 1;
+        }
+
+        for (let ci = 0; ci < clusterCount && foothillEmitted < foothillBudget && activeTreeCount < totalCap; ci++) {
+          let twx = cx;
+          let twz = cz;
+          let tgy = gy;
+          let treeDistSq = cellDistSq;
+          const th0 = deterministicHash01(gx * 7 + ci, gz * 11 + ci, 827);
+          const th1 = deterministicHash01(gx * 13 + ci, gz * 5 + ci, 941);
+          const th2 = deterministicHash01(gx * 17 + ci, gz * 19 + ci, 1063);
+
+          if (ci > 0) {
+            const ang = th0 * Math.PI * 2;
+            const rad = 16.0 + th1 * 20.0;
+            twx = cx + Math.cos(ang) * rad;
+            twz = cz + Math.sin(ang) * rad;
+            const dx2 = twx - camWx;
+            const dz2 = twz - camWz;
+            treeDistSq = dx2 * dx2 + dz2 * dz2;
+            if (treeDistSq > genRadiusSq) continue;
+            if (isInsideLandmarkExclusion(twx, twz) || inAirportClearing(twx, twz)) continue;
+            if (queryRoadContext(twx, twz, 5.0) < 0) continue;
+            tgy = safeGround(twx, twz);
+            if (tgy <= FOOTHILL_SEA_SKIP_Y_M || tgy > maxFoothillElev || isWaterAt(twx, twz)) continue;
+          }
+
+          if (hasNearbyPlacedTree(twx, twz, 13.5)) continue;
+
+          // Trees newly entering beyond the previous build's reached radius smoothly scale in over 0.65 s
+          let birth = alreadyBorn;
+          if (hasPrevCluster) {
+            const pdx = twx - prevClusterWx;
+            const pdz = twz - prevClusterWz;
+            if (pdx * pdx + pdz * pdz > prevFoothillMaxRSq) {
+              birth = simTime;
+            }
+          }
+          if (treeDistSq > actualMaxRSq) actualMaxRSq = treeDistSq;
+
+          const lat = ORIGIN.lat - twz / M_PER_DEG_LAT;
+          let biome = 0;
+          let radius: number;
+          let height: number;
+          let cr: number;
+          let cg: number;
+          let cb: number;
+          let seasonVal = 0;
+
+          if (lat < 29.0) {
+            // Okinawa subtropical hills & coastal groves
+            biome = th2 < 0.42 ? 3 : 0;
+            radius = 3.6 + th0 * 2.4;
+            height = biome === 3 ? 9.0 + th1 * 5.8 : 8.2 + th1 * 5.0;
+            cr = 0.068 + th0 * 0.032;
+            cg = 0.190 + th1 * 0.062;
+            cb = 0.058 + th2 * 0.024;
+          } else if (lat >= 41.2) {
+            // Hokkaido conifer foothills & birch groves
+            const coniferShare = isSteepFoothill ? 0.78 : 0.56;
+            biome = th2 < coniferShare ? 1 : 0;
+            if (biome === 1) {
+              radius = 3.4 + th0 * 2.5;
+              height = 12.0 + th1 * 8.5;
+              cr = 0.044 + th0 * 0.024;
+              cg = 0.112 + th1 * 0.044;
+              cb = 0.064 + th2 * 0.024;
+            } else {
+              radius = 4.0 + th0 * 2.8;
+              height = 9.0 + th1 * 6.0;
+              cr = 0.082 + th0 * 0.036;
+              cg = 0.168 + th1 * 0.052;
+              cb = 0.056 + th2 * 0.022;
+              if (th1 < 0.28) seasonVal = -(0.45 + 0.40 * th0);
+            }
+          } else {
+            // Honshu / Shikoku / Kyushu: denser cedar/cypress stands on steeper foothills, mixed broadleaf/shrine groves below
+            const cedarShare = isSteepFoothill ? 0.66 : 0.34;
+            biome = th2 < cedarShare ? 2 : 0;
+            if (biome === 2) {
+              radius = 3.6 + th0 * 2.6;
+              height = 11.5 + th1 * 8.5;
+              cr = 0.054 + th0 * 0.026;
+              cg = 0.122 + th1 * 0.046;
+              cb = 0.052 + th2 * 0.020;
+            } else {
+              radius = 4.3 + th0 * 3.0;
+              height = 8.8 + th1 * 6.2;
+              cr = 0.078 + th0 * 0.040;
+              cg = 0.164 + th1 * 0.056;
+              cb = 0.054 + th2 * 0.022;
+              if (th0 < 0.10) {
+                seasonVal = 0.62 + 0.34 * th1; // Wild yamazakura / village sakura
+              } else if (th1 < (isSteepFoothill ? 0.42 : 0.24)) {
+                seasonVal = -(0.52 + 0.44 * th0); // Autumn mountain maple
+              }
+            }
+          }
+
+          pushActiveTree(
+            twx, tgy, twz,
+            radius, height, biome, 0,
+            cr, cg, cb, seasonVal,
+            birth,
+          );
+          foothillEmitted++;
+        }
+      }
+      lastFoothillActualMaxRSq = actualMaxRSq > 0 ? actualMaxRSq : genRadiusSq;
     }
 
     treeGeo.instanceCount = activeTreeCount;
@@ -2017,8 +2976,49 @@ export function createNationwideLiving(
     }
   }
 
-  function updateTrees(camWx: number, camWz: number, tier: number, anchorRebased: boolean): void {
-    let needsRebuild = anchorRebased || tier !== lastTreeTier;
+  function updateTrees(
+    camWx: number,
+    camWz: number,
+    tier: number,
+    anchorRebased: boolean,
+    roadTiles: readonly LoadedRoadPathTile[],
+    roadSig: number,
+    instantReveal: boolean,
+  ): void {
+    const liveMaxTreeElev = computeMaxTreeElevationM(env, TREE_HARD_MAX_ELEV_M);
+    const isInitialBuild = lastTreeTier < 0;
+    let needsRebuild = anchorRebased || isInitialBuild || tier !== lastTreeTier;
+
+    if (!needsRebuild && Math.abs(liveMaxTreeElev - lastMaxTreeElev) > 50) {
+      needsRebuild = true;
+    }
+
+    if (!needsRebuild) {
+      const movedFromCluster =
+        !Number.isFinite(lastClusterAnchorWx) ||
+        !Number.isFinite(lastClusterAnchorWz) ||
+        Math.hypot(camWx - lastClusterAnchorWx, camWz - lastClusterAnchorWz) > CLUSTER_REBASE_M;
+      if (movedFromCluster) {
+        needsRebuild = true;
+      }
+    }
+
+    // Detect coarse->fine DEM jump at the stored cluster anchor coordinate (not moving hillside slope!)
+    if (!needsRebuild && Number.isFinite(lastClusterAnchorWx) && Number.isFinite(lastClusterAnchorWz)) {
+      const liveAnchorGround = safeGround(lastClusterAnchorWx, lastClusterAnchorWz);
+      if (Math.abs(liveAnchorGround - clusterAnchorBakedY) > 1.0) {
+        needsRebuild = true;
+      }
+    }
+
+    // Throttled rebuild when loaded MVT road paths update significantly
+    if (!needsRebuild && roadSig !== lastTreeRoadSig) {
+      const firstRoadArrival = lastTreeRoadTileCount === 0 && roadTiles.length > 0;
+      if (lastTreeRoadSig === -1 || firstRoadArrival || simTime - lastTreeRebuildTime >= TREE_REBUILD_THROTTLE_S) {
+        needsRebuild = true;
+      }
+    }
+
     if (!needsRebuild) {
       for (let p = 0; p < COMPILED_PARKS.length; p++) {
         const park = COMPILED_PARKS[p];
@@ -2031,7 +3031,7 @@ export function createNationwideLiving(
         // Detect coarse->fine DEM jump at park center
         if (shouldBeActive === 1) {
           const liveCenterY = safeGround(park.wx, park.wz);
-          if (Math.abs(liveCenterY - parkCenterBakedY[p]) > 1.5) {
+          if (Math.abs(liveCenterY - parkCenterBakedY[p]) > 1.0) {
             needsRebuild = true;
             break;
           }
@@ -2040,27 +3040,58 @@ export function createNationwideLiving(
     }
 
     if (needsRebuild) {
-      rebuildActiveTrees(camWx, camWz, tier);
+      rebuildActiveTrees(
+        camWx,
+        camWz,
+        tier,
+        roadTiles,
+        roadSig,
+        anchorRebased || isInitialBuild || instantReveal,
+      );
       return;
     }
 
-    // Incremental O(1) per-frame DEM re-seating slice so sloped foothills refine smoothly
+    // Incremental O(1) per-frame DEM re-seating slice (64 trees/frame) covering all active trees
     if (activeTreeCount > 0) {
-      let dirty = false;
+      let posDirty = false;
+      let scaleDirty = false;
       const steps = Math.min(TREE_RESEAT_PER_FRAME, activeTreeCount);
       for (let s = 0; s < steps; s++) {
         const idx = treeReseatCursor;
         treeReseatCursor = idx + 1 >= activeTreeCount ? 0 : idx + 1;
-        const liveY = safeGround(activeTreeWx[idx], activeTreeWz[idx]);
-        if (Math.abs(liveY - activeTreeBakedY[idx]) > GROUND_RESEAT_EPS_M) {
+        const twx = activeTreeWx[idx];
+        const twz = activeTreeWz[idx];
+        const liveY = safeGround(twx, twz);
+        const invalidSpot =
+          liveY <= TREE_MIN_GROUND_Y_M || liveY > liveMaxTreeElev || isWaterAt(twx, twz);
+        const sOff = idx * 4;
+        const hidden = treeScaleArr[sOff] === 0 && treeScaleArr[sOff + 1] === 0;
+        if (invalidSpot) {
           activeTreeBakedY[idx] = liveY;
-          treePosArr[idx * 3 + 1] = liveY - 0.35;
-          dirty = true;
+          if (!hidden) {
+            // DEM refinement revealed ocean/lake water or alpine snowline: collapse cleanly to 0 scale
+            treeScaleArr[sOff] = 0;
+            treeScaleArr[sOff + 1] = 0;
+            scaleDirty = true;
+          }
+        } else {
+          if (hidden) {
+            // Restore original base radius/height if DEM refinement turned a previously hidden slot back to land
+            treeScaleArr[sOff] = activeTreeBaseRadius[idx];
+            treeScaleArr[sOff + 1] = activeTreeBaseHeight[idx];
+            scaleDirty = true;
+            activeTreeBakedY[idx] = liveY;
+            treePosArr[idx * 3 + 1] = liveY - 0.35;
+            posDirty = true;
+          } else if (Math.abs(liveY - activeTreeBakedY[idx]) > GROUND_RESEAT_EPS_M) {
+            activeTreeBakedY[idx] = liveY;
+            treePosArr[idx * 3 + 1] = liveY - 0.35;
+            posDirty = true;
+          }
         }
       }
-      if (dirty) {
-        treePosAttr.needsUpdate = true;
-      }
+      if (posDirty) treePosAttr.needsUpdate = true;
+      if (scaleDirty) treeScaleAttr.needsUpdate = true;
     }
   }
 
@@ -2079,6 +3110,8 @@ export function createNationwideLiving(
     treeMesh.visible = false;
     activeSegCount = 0;
     totalSegLen = 0;
+    streetSegCount = 0;
+    roadNodeCount = 0;
     activeTreeCount = 0;
     activeTrafficVehicleCount = 0;
     audioTrainFleet.serviceCount = 0;
@@ -2087,6 +3120,14 @@ export function createNationwideLiving(
     lastShinkansenCarCount = 0;
     lastShipCount = 0;
     lastRoadTileSig = -1;
+    lastTreeTier = -1;
+    lastTreeRoadSig = -1;
+    lastTreeRoadTileCount = 0;
+    lastClusterAnchorWx = NaN;
+    lastClusterAnchorWz = NaN;
+    anchorWx = NaN;
+    anchorWz = NaN;
+    roadTileBirthTimes.clear();
     parkActiveFlags.fill(0);
   }
 
@@ -2100,6 +3141,7 @@ export function createNationwideLiving(
       tier: number,
       inKansai: boolean,
       origin?: RenderOriginLike,
+      reducedMotion = false,
     ): void {
       if (disposed) return;
 
@@ -2113,6 +3155,8 @@ export function createNationwideLiving(
 
       const ox = origin && Number.isFinite(origin.ox) ? origin.ox : 0;
       const oz = origin && Number.isFinite(origin.oz) ? origin.oz : 0;
+      const sx = origin && Number.isFinite(origin.sx) && origin.sx > 0 ? origin.sx : 1;
+      const sy = origin && Number.isFinite(origin.sy) && origin.sy > 0 ? origin.sy : 1;
 
       let anchorRebased = false;
       if (
@@ -2127,13 +3171,18 @@ export function createNationwideLiving(
 
       group.position.set(anchorWx - ox, 0, anchorWz - oz);
       uOriginZ.value = anchorWz;
+      uCamLocalXZ.value.set(camWorldX - anchorWx, camWorldZ - anchorWz);
+      uMetricScaleXZ.value.set(sx, sy);
+      uTreeTime.value = simTime;
 
       const clampedTier = clamp(Math.round(Number.isFinite(tier) ? tier : 2), 0, 4);
+      const roadTiles = getRoadPaths();
+      const roadSig = computeRoadPathsSignature(roadTiles);
 
-      updateTraffic(camWorldX, camWorldZ, clampedTier);
+      updateTraffic(camWorldX, camWorldZ, clampedTier, roadTiles, roadSig);
       updateShinkansen(camWorldX, camWorldZ, clampedTier);
       updateShips(camWorldX, camWorldZ, clampedTier);
-      updateTrees(camWorldX, camWorldZ, clampedTier, anchorRebased);
+      updateTrees(camWorldX, camWorldZ, clampedTier, anchorRebased, roadTiles, roadSig, Boolean(reducedMotion) || safeDt === 0);
 
       group.visible =
         trafficMesh.visible ||
@@ -2222,7 +3271,7 @@ export function createNationwideLiving(
       trGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
       trGeo.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array([0, 0, 0]), 1));
       trGeo.setAttribute('iPos', new THREE.InstancedBufferAttribute(new Float32Array([0, 0, 0]), 3));
-      trGeo.setAttribute('iScale', new THREE.InstancedBufferAttribute(new Float32Array([4, 10, 0]), 3));
+      trGeo.setAttribute('iScale', new THREE.InstancedBufferAttribute(new Float32Array([4, 10, 0, -10]), 4));
       trGeo.setAttribute('iTint', new THREE.InstancedBufferAttribute(new Float32Array([0.1, 0.2, 0.08, 0]), 4));
       trGeo.instanceCount = 1;
       const trMesh = new THREE.Mesh(trGeo, treeMat);
@@ -2265,6 +3314,7 @@ export function createNationwideLiving(
       shinkansenMat.dispose();
       shipMat.dispose();
       treeMat.dispose();
+      treeDepthMat.dispose();
       group.clear();
     },
   };

@@ -19,6 +19,7 @@ import {
   sampleTileHeight,
   selectQuadtreeTiles,
   type NationwideDemZoom,
+  type QuadtreeLookaheadOptions,
   type QuadtreeTileDescriptor,
   type TileLocalBounds,
 } from './nationwide-dem-math.ts';
@@ -38,6 +39,18 @@ import { SHADOW_LAYER } from './shadow.ts';
 export type SceneEnv = Env;
 
 export const DEFAULT_MAY_ALPINE_SNOWLINE_M = 2600;
+export const TILE_REVEAL_DURATION_SEC = 0.32;
+export const LOW_ALT_CRISP_MAX_Y_M = 2600;
+
+/** Cubic ease-out reveal curve (`0 -> 1` over `TILE_REVEAL_DURATION_SEC`) for smooth tile promotion & 5 m upgrades. */
+export function computeTileReveal(nowSec: number, startTimeSec: number): number {
+  if (!Number.isFinite(startTimeSec)) return 1;
+  const elapsed = nowSec - startTimeSec;
+  if (!Number.isFinite(elapsed) || elapsed <= 0) return 0;
+  if (elapsed >= TILE_REVEAL_DURATION_SEC) return 1;
+  const inv = 1 - elapsed / TILE_REVEAL_DURATION_SEC;
+  return 1 - inv * inv * inv;
+}
 
 /**
  * Pure CPU mirror of the GLSL continuous alpine snowline formula.
@@ -104,6 +117,20 @@ export interface NationwideGroundController {
     origin: RenderOriginLike,
     budget: NationwideQualityBudget,
     fastFlight: boolean,
+    focusWx?: number,
+    focusWz?: number,
+    speedMps?: number,
+  ): void;
+  update(
+    camWx: number,
+    camY: number,
+    camWz: number,
+    fwdX: number,
+    fwdZ: number,
+    origin: RenderOriginLike,
+    budget: NationwideQualityBudget,
+    fastFlight: boolean,
+    lookahead?: QuadtreeLookaheadOptions,
   ): void;
   preloadArea(
     wx: number,
@@ -345,6 +372,7 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
   uniform sampler2D uWaterMask;${maskUniforms}
   uniform float uNationwideFar;
   uniform float uAlpineSnowLine;
+  uniform float uTileReveal;
   uniform sampler2D uPlanarTex;
   uniform float uWaterSunVis;
   uniform float uPlanarMix;
@@ -548,8 +576,9 @@ ${AIRPORT_MASK_GLSL}
 
   void main() {
     // Evaluate derivatives, shadows, and textures in uniform control flow before any ${allowDiscard ? 'discard/return' : 'early return'}.
-    vec3 n = normalize(vNormal);
-    float sh = sunShadow(vWorld, n);
+    vec3 geomN = normalize(vNormal);
+    vec3 n = geomN;
+    float sh = sunShadow(vWorld, geomN);
     float groundFp = max(length(dFdx(vWorld.xz)), length(dFdy(vWorld.xz)));
     float fwy = fwidth(vElev);
     vec4 photoSample = texture2D(uBasePhoto, vUv);
@@ -570,13 +599,23 @@ ${AIRPORT_MASK_GLSL}
       return;
     }
 
+    float shoreBand = smoothstep(0.08, 0.26, waterAlpha) * (1.0 - smoothstep(0.42, 0.65, waterAlpha));
+    float vDist = length(vWorld - cameraPosition);
+    float revealT = clamp(uTileReveal, 0.0, 1.0);
+    float revealGain = clamp(mix(0.35, 1.0, uTileReveal), 0.35, 1.0);
+
     // Base orthophoto blended with natural elevation fallback if imagery is absent.
     vec3 fallbackRgb = mix(
       vec3(0.11, 0.17, 0.09),
       vec3(0.24, 0.22, 0.20),
       smoothstep(700.0, 2400.0, vElev)
     );
-    vec3 rawPhoto = mix(fallbackRgb, photoSample.rgb, uHasPhoto);
+    vec3 photoRgb = photoSample.rgb;
+    if (revealT < 0.999 && uHasPhoto > 0.5) {
+      vec3 softPhoto = textureLod(uBasePhoto, vUv, (1.0 - revealT) * 1.6).rgb;
+      photoRgb = mix(softPhoto, photoRgb, revealGain);
+    }
+    vec3 rawPhoto = mix(fallbackRgb, photoRgb, uHasPhoto);
     // De-mud GSI seamlessphoto tiles: subtract baked aerial shadow veil, lift foliage/tile chroma
     // selectively, and soften bright neutral urban roofs without crushing color clarity.
     float photoLuma = dot(rawPhoto, vec3(0.2126, 0.7152, 0.0722));
@@ -729,6 +768,83 @@ ${AIRPORT_MASK_GLSL}
       albedo *= 1.0 - 0.40 * paleGround * uCity;
     }
 
+    // Distance-gated low-altitude procedural micro-detail & analytical micro-normal perturbation
+    // (ZERO fragment cost at cruise altitude >= 4.8 km; seamless periodic 2.2 m & 7.5 m octaves over 2,048 m).
+    float waterMask = waterAlpha;
+    float closeMicro = (1.0 - smoothstep(1400.0, 4800.0, vDist)) * (1.0 - waterMask);
+    if (closeMicro > 0.001) {
+      float fineAA = 1.0 - smoothstep(0.65, 2.4, groundFp);
+      float medAA = 1.0 - smoothstep(2.4, 8.5, groundFp);
+      float microEff = closeMicro * revealGain;
+
+      // Exact integer periods over 2,048 m: 273 (~7.50 m) & 931 (~2.20 m) -> zero tile border seams.
+      float hMed0 = medAA > 0.005 ? vnoiseP(q * (273.0 / 2048.0) + vec2(3.7, 11.3), 273.0) : 0.5;
+      float hFine0 = fineAA > 0.005 ? vnoiseP(q * (931.0 / 2048.0) + vec2(17.1, 5.9), 931.0) : 0.5;
+
+      float greenish = max(green, smoothstep(0.012, 0.050, cleanPhoto.g - max(cleanPhoto.r, cleanPhoto.b * 0.96)));
+      float woodMask = greenish > 0.22 ? smoothstep(0.22, 0.58, greenish) * (1.0 - snowCover * 0.85) : 0.0;
+      float steepSlope = 1.0 - smoothstep(0.70, 0.86, geomN.y);
+      float alpineBand = smoothstep(1200.0, 1850.0, vElev) * (1.0 - greenish * 0.72);
+      float rockMask = clamp(max(steepSlope, alpineBand), 0.0, 1.0) * (1.0 - snowCover * 0.80);
+      float urbanMask = photoNeutral
+        * smoothstep(0.90, 0.97, geomN.y)
+        * (1.0 - smoothstep(200.0, 260.0, vElev))
+        * (1.0 - greenish)
+        * (1.0 - shoreBand)
+        * (1.0 - snowCover * 0.90);
+
+      // 1. Woodland / parks / grass: dappled 2-8 m canopy clump albedo (+/-14%) + subtle warm sunlit crown highlights.
+      if (woodMask > 0.005) {
+        float canopyVar = ((hMed0 - 0.5) * 0.62 * medAA + (hFine0 - 0.5) * 0.38 * fineAA) * 2.0;
+        albedo *= 1.0 + 0.14 * canopyVar * woodMask * microEff;
+        float crownPeak = smoothstep(0.56, 0.88, hMed0 * 0.65 + hFine0 * 0.35) * medAA;
+        float sunDay = smoothstep(0.0, 0.22, uSunDir.y);
+        albedo = mix(albedo, albedo * vec3(1.14, 1.11, 0.90), crownPeak * woodMask * microEff * 0.52 * sunDay);
+      }
+
+      // 2. Urban pavement / concrete: fine aggregate micro-grain + faint 8 m paved block cadence.
+      if (urbanMask > 0.005) {
+        float aggGrain = ((hFine0 - 0.5) * 0.72 * fineAA + (hMed0 - 0.5) * 0.28 * medAA) * 2.0;
+        vec2 paveCell = fract(q * (256.0 / 2048.0));
+        vec2 paveEdge = min(paveCell, 1.0 - paveCell);
+        float paveFw = max(groundFp / 8.0, 0.015);
+        vec2 paveSeam = 1.0 - smoothstep(vec2(0.035) - paveFw, vec2(0.035) + paveFw, paveEdge);
+        float paveCadence = max(paveSeam.x, paveSeam.y) * (1.0 - smoothstep(0.18, 0.36, paveFw));
+        albedo *= 1.0 + (aggGrain * 0.075 - paveCadence * 0.045) * urbanMask * microEff;
+      }
+
+      // 3. Mountain rock / steep slopes: stratified stone/scree grain & cliff fracture detail.
+      if (rockMask > 0.005) {
+        float strata = (vnoiseP(vec2((q.x + q.y) * (273.0 / 2048.0), vElev * 0.085 + hMed0 * 1.4), 273.0) - 0.5) * 2.0 * medAA;
+        float fracture = (1.0 - smoothstep(0.0, 0.22, abs(hFine0 - 0.5))) * fineAA;
+        float scree = (hFine0 - 0.5) * 2.0 * fineAA;
+        albedo *= 1.0 + (strata * 0.11 + scree * 0.09 - fracture * 0.13) * rockMask * microEff;
+      }
+
+      // 4. Coastal shore: fine sand/shingle grain along the shore transition band.
+      if (shoreBand > 0.05) {
+        float shoreGrain = ((hFine0 - 0.5) * 0.75 * fineAA + (hMed0 - 0.5) * 0.25 * medAA) * 2.0;
+        float shoreWeight = shoreBand * (1.0 - isInland * 0.45) * (1.0 - snowCover * 0.85);
+        albedo *= 1.0 + (shoreGrain * 0.12 - smoothstep(0.20, 0.50, waterAlpha) * 0.08) * shoreWeight * microEff;
+      }
+
+      // Analytical 2-tap finite-difference micro-normal perturbation BEFORE diffuse/sun/sky/specular lighting.
+      float hMedX = medAA > 0.005 ? vnoiseP((q + vec2(1.5, 0.0)) * (273.0 / 2048.0) + vec2(3.7, 11.3), 273.0) : hMed0;
+      float hMedZ = medAA > 0.005 ? vnoiseP((q + vec2(0.0, 1.5)) * (273.0 / 2048.0) + vec2(3.7, 11.3), 273.0) : hMed0;
+      float hFineX = fineAA > 0.005 ? vnoiseP((q + vec2(0.55, 0.0)) * (931.0 / 2048.0) + vec2(17.1, 5.9), 931.0) : hFine0;
+      float hFineZ = fineAA > 0.005 ? vnoiseP((q + vec2(0.0, 0.55)) * (931.0 / 2048.0) + vec2(17.1, 5.9), 931.0) : hFine0;
+      float h0 = hMed0 * (0.58 * medAA) + hFine0 * (0.42 * fineAA);
+      float hx = hMedX * (0.58 * medAA) + hFineX * (0.42 * fineAA);
+      float hz = hMedZ * (0.58 * medAA) + hFineZ * (0.42 * fineAA);
+      float dMicroX = (h0 - hx) * 2.4;
+      float dMicroZ = (h0 - hz) * 2.4;
+      float microBumpAmp = max(
+        max(rockMask * 0.44, woodMask * 0.36),
+        max(shoreBand * 0.16, mix(0.14 * (1.0 - snowCover * 0.72), 0.08, urbanMask))
+      ) * revealGain;
+      n = normalize(n + vec3(dMicroX, 0.0, dMicroZ) * microBumpAmp * closeMicro);
+    }
+
     vec3 lit = shade(albedo, n, vWorld, sh);
     lit *= 1.0 - 0.062 * voxelGridLine;
     if (snowCover > 0.005) {
@@ -746,12 +862,12 @@ ${AIRPORT_MASK_GLSL}
         float luma = photoLuma;
         float chroma = max(rawPhoto.r, max(rawPhoto.g, rawPhoto.b)) - min(rawPhoto.r, min(rawPhoto.g, rawPhoto.b));
         float neutral = 1.0 - smoothstep(0.03, 0.14, chroma);
-        float flatUrban = smoothstep(0.84, 0.965, n.y) * (1.0 - smoothstep(180.0, 520.0, vElev));
+        float flatUrban = smoothstep(0.84, 0.965, geomN.y) * (1.0 - smoothstep(180.0, 520.0, vElev));
         float photoUrban = (1.0 - green) * smoothstep(0.08, 0.28, luma) * (0.28 + 0.72 * neutral);
         float metroFill = (1.0 - green * 0.85) * metro * flatUrban * 0.26;
         float urban = clamp(max(photoUrban * flatUrban, metroFill), 0.0, 1.0) * (1.0 - waterAlpha) * airportMask;
         if (urban > 0.01) {
-          float dist = length(vWorld - cameraPosition);
+          float dist = vDist;
           // Photo-derived local road / urban roofline contrast (explicit LOD avoids non-uniform derivative issues).
           vec3 loPhoto = mix(fallbackRgb, textureLod(uBasePhoto, vUv, 2.5).rgb, uHasPhoto);
           float loLuma = dot(loPhoto, vec3(0.2126, 0.7152, 0.0722));
@@ -802,7 +918,6 @@ ${AIRPORT_MASK_GLSL}
       vec3 seaColor = renderSea(vWorld, vGeoXZ, q, groundFp, isInland, waterAlpha, lat);
       landColor = mix(landColor, seaColor, waterAlpha);
       // Animated white coastline surf foam along the ocean shore transition band (0.08..0.65).
-      float shoreBand = smoothstep(0.08, 0.26, waterAlpha) * (1.0 - smoothstep(0.42, 0.65, waterAlpha));
       float foamFade = (1.0 - smoothstep(3.5, 20.0, groundFp)) * (1.0 - isInland);
       if (shoreBand * foamFade > 0.005) {
         float surfWave = sin(waterAlpha * 18.0 - uTime * 2.1 + vnoiseP(q * (12.0 / 2048.0), 12.0) * 6.2831853);
@@ -920,17 +1035,21 @@ interface ResidentTile {
   polyOffset: { factor: number; units: number };
   earlyZMat: THREE.ShaderMaterial | null;
   maskedMat: THREE.ShaderMaterial | null;
+  depthMat: THREE.ShaderMaterial | null;
   usesEarlyZ: boolean;
   childMask: number;
   photoTex: THREE.Texture | null;
   waterTex: THREE.DataTexture | null;
   geoBytes: number;
   texBytes: number;
+  requestedTexPx: number;
   fromPreload: boolean;
   epoch: number;
   lastUsedFrame: number;
   lastDistM: number;
   inForwardCone: boolean;
+  mountTimeSec: number;
+  upgradeTimeSec: number;
 }
 
 interface PendingJob {
@@ -1131,6 +1250,7 @@ export function createNationwideGround(
       uBoundaryBox,
       uNationwideFar,
       uAlpineSnowLine,
+      uTileReveal: { value: 1.0 },
       uReflectPass,
     };
   }
@@ -1155,6 +1275,39 @@ export function createNationwideGround(
     return material;
   }
 
+  function buildTileMaskedDepthMaterial(
+    uniforms: Record<string, THREE.IUniform>,
+  ): THREE.ShaderMaterial {
+    const material = new THREE.ShaderMaterial({
+      uniforms: { uChildMask: uniforms.uChildMask },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uChildMask;
+        varying vec2 vUv;
+        void main() {
+          if (uChildMask > 0.5) {
+            vec2 cq = clamp(floor(vUv * 4.0), vec2(0.0), vec2(3.0));
+            float bitIdx = cq.y * 4.0 + cq.x;
+            float pow2 = floor(exp2(bitIdx) + 0.5);
+            float bitVal = mod(floor((uChildMask + 0.5) / pow2), 2.0);
+            if (bitVal > 0.5) discard;
+          }
+          gl_FragColor = vec4(1.0);
+        }
+      `,
+      side: THREE.FrontSide,
+      colorWrite: false,
+    });
+    material.customProgramCacheKey = () => 'nationwide-ground-depth-masked-v1';
+    return material;
+  }
+
   function syncTileMaterial(tile: ResidentTile): void {
     const needsMasked =
       tile.childMask > 0 ||
@@ -1175,6 +1328,24 @@ export function createNationwideGround(
       tile.usesEarlyZ = true;
       if (tile.mesh.material !== tile.earlyZMat) {
         tile.mesh.material = tile.earlyZMat;
+      }
+    }
+
+    // Keep ocean-only tiles off the sun shadow map, and ensure any partially-covered
+    // parent tile (z8/z10/z12) discards child-covered quadrants in the shadow pass so
+    // coarse parent geometry never casts phantom shadows onto finer child tiles.
+    if (tile.isOcean) {
+      tile.mesh.layers.disable(SHADOW_LAYER);
+      if (tile.mesh.userData.depthMaterial) delete tile.mesh.userData.depthMaterial;
+    } else {
+      tile.mesh.layers.enable(SHADOW_LAYER);
+      if (tile.childMask > 0) {
+        if (!tile.depthMat) {
+          tile.depthMat = buildTileMaskedDepthMaterial(tile.uniforms);
+        }
+        tile.mesh.userData.depthMaterial = tile.depthMat;
+      } else if (tile.mesh.userData.depthMaterial) {
+        delete tile.mesh.userData.depthMaterial;
       }
     }
   }
@@ -1321,8 +1492,10 @@ export function createNationwideGround(
     tile.waterTex?.dispose();
     tile.earlyZMat?.dispose();
     tile.maskedMat?.dispose();
+    tile.depthMat?.dispose();
     tile.earlyZMat = null;
     tile.maskedMat = null;
+    tile.depthMat = null;
     resident.delete(tile.key);
     zoomMaps[zoomToIndex(tile.z)].delete(tileNumKey(tile.tx, tile.ty));
     visibilityDirty = true;
@@ -1417,6 +1590,9 @@ export function createNationwideGround(
     tile.isOcean = Boolean(reply.isOcean);
     tile.hasWater = Boolean(reply.isOcean || reply.hasWater !== false);
     tile.has5mUpgrade = true;
+    tile.upgradeTimeSec = performance.now() * 0.001;
+    if (tile.earlyZMat) tile.earlyZMat.uniformsNeedUpdate = true;
+    if (tile.maskedMat) tile.maskedMat.uniformsNeedUpdate = true;
     no5mDataKeys.delete(up.key);
   }
 
@@ -1522,7 +1698,7 @@ export function createNationwideGround(
 
     const mesh = new THREE.Mesh(geometry, initialMat);
     mesh.name = `nationwide-tile-${key}`;
-    mesh.layers.enable(SHADOW_LAYER);
+    if (!isOcean) mesh.layers.enable(SHADOW_LAYER);
     mesh.matrixAutoUpdate = false;
     mesh.position.set(bounds.cx - lastOrigin.ox, 0, bounds.cz - lastOrigin.oz);
     mesh.updateMatrix();
@@ -1545,17 +1721,42 @@ export function createNationwideGround(
       polyOffset,
       earlyZMat: initialNeedsMasked ? null : initialMat,
       maskedMat: initialNeedsMasked ? initialMat : null,
+      depthMat: null,
       usesEarlyZ: !initialNeedsMasked,
       childMask: 0,
       photoTex,
       waterTex,
       geoBytes,
       texBytes: photoTexBytes + waterTexBytes,
+      requestedTexPx: item.maxTexturePx,
       fromPreload: item.preload,
       epoch: item.epoch,
       lastUsedFrame: frameCounter,
       lastDistM: computeTileDistM(bounds, lastRegionWx, lastRegionWz),
       inForwardCone: true,
+      mountTimeSec: z > 8 ? performance.now() * 0.001 : -Infinity,
+      upgradeTimeSec: -Infinity,
+    };
+    mesh.onBeforeRender = (_renderer, _scene, _camera, _geometry, material) => {
+      const activeStart = Math.max(tile.mountTimeSec, tile.upgradeTimeSec);
+      if (activeStart === -Infinity) return;
+      const shaderMat = material as THREE.ShaderMaterial | undefined;
+      if (!shaderMat?.uniforms?.uTileReveal) return;
+      const nowSec = performance.now() * 0.001;
+      const reveal = computeTileReveal(nowSec, activeStart);
+      shaderMat.uniforms.uTileReveal.value = reveal;
+      shaderMat.uniformsNeedUpdate = true;
+      if (reveal >= 1) {
+        tile.mountTimeSec = -Infinity;
+        tile.upgradeTimeSec = -Infinity;
+      }
+    };
+    mesh.onAfterRender = (_renderer, _scene, _camera, _geometry, material) => {
+      const shaderMat = material as THREE.ShaderMaterial | undefined;
+      if (shaderMat?.uniforms?.uTileReveal && shaderMat.uniforms.uTileReveal.value !== 1.0) {
+        shaderMat.uniforms.uTileReveal.value = 1.0;
+        shaderMat.uniformsNeedUpdate = true;
+      }
     };
     resident.set(key, tile);
     zoomMaps[zoomToIndex(z)].set(tileNumKey(tx, ty), tile);
@@ -1785,6 +1986,10 @@ export function createNationwideGround(
     }
   }
 
+  function isTileResidentReady(tile: ResidentTile | undefined): boolean {
+    return tile !== undefined && tile.mesh.parent === group;
+  }
+
   function isCoveredByChildren(z: NationwideDemZoom, tx: number, ty: number): boolean {
     if (z === 14) return false;
     const childZ = (z + 2) as NationwideDemZoom;
@@ -1800,7 +2005,8 @@ export function createNationwideGround(
         const cx = baseX + dx;
         if (!isTileInJapan(childZ, cx, cy)) continue;
         inJapanCount++;
-        if (!childMap.has(tileNumKey(cx, cy)) && !isCoveredByChildren(childZ, cx, cy)) {
+        const child = childMap.get(tileNumKey(cx, cy));
+        if (!isTileResidentReady(child) && !isCoveredByChildren(childZ, cx, cy)) {
           return false;
         }
       }
@@ -1829,7 +2035,8 @@ export function createNationwideGround(
         const cy = baseY + dy;
         for (let dx = 0; dx < 4; dx++) {
           const cx = baseX + dx;
-          const covered = childMap.has(tileNumKey(cx, cy)) || isCoveredByChildren(childZ, cx, cy);
+          const child = childMap.get(tileNumKey(cx, cy));
+          const covered = isTileResidentReady(child) || isCoveredByChildren(childZ, cx, cy);
           if (covered) {
             mask |= 1 << (dy * 4 + dx);
           }
@@ -1901,6 +2108,7 @@ export function createNationwideGround(
     fastFlight: boolean,
     preload: boolean,
     epoch = requestEpoch.current,
+    camY = 500,
   ): PendingJob | null {
     const existing = pendingByKey.get(desc.key);
     if (existing) {
@@ -1915,7 +2123,14 @@ export function createNationwideGround(
     const midLat = ORIGIN.lat - desc.bounds.cz / M_PER_DEG_LAT;
     const sxApprox = approxSxForLat(midLat);
     const gridSegments = desc.z === 14 ? budget.closeGridSegments : budget.gridSegments;
-    const maxTexturePx = fastFlight ? 256 : budget.maxTexturePx;
+    const keepCrispLowAltZ14 =
+      fastFlight &&
+      Number.isFinite(camY) &&
+      camY < LOW_ALT_CRISP_MAX_Y_M &&
+      budget.maxTexturePx >= 512 &&
+      desc.z === 14 &&
+      desc.inForwardCone;
+    const maxTexturePx = fastFlight && !keepCrispLowAltZ14 ? 256 : budget.maxTexturePx;
     const upgrade5m = desc.z === 14 && !fastFlight && !preload && budget.tier >= 2;
 
     const job: PendingJob = {
@@ -2131,11 +2346,38 @@ export function createNationwideGround(
     origin: RenderOriginLike,
     budget: NationwideQualityBudget,
     fastFlight: boolean,
+    focusWxOrOpts?: number | QuadtreeLookaheadOptions,
+    focusWzArg?: number,
+    speedMpsArg?: number,
   ): void {
     if (disposed) return;
     frameCounter++;
     lastBudget = budget;
     activeLimits = computeTileBudgetLimits(budget.tier, budget.maxTerrainTiles, 0);
+
+    let focusWx: number | undefined;
+    let focusWz: number | undefined;
+    let speedMps: number | undefined;
+    if (typeof focusWxOrOpts === 'object' && focusWxOrOpts !== null) {
+      focusWx = focusWxOrOpts.focusWx;
+      focusWz = focusWxOrOpts.focusWz;
+      speedMps = focusWxOrOpts.speedMps;
+    } else {
+      focusWx = focusWxOrOpts;
+      focusWz = focusWzArg;
+      speedMps = speedMpsArg;
+    }
+    const effectiveSpeedMps =
+      typeof speedMps === 'number' && Number.isFinite(speedMps)
+        ? speedMps
+        : fastFlight
+          ? 120
+          : undefined;
+    const lookahead: QuadtreeLookaheadOptions | undefined =
+      (typeof focusWx === 'number' && Number.isFinite(focusWx) && typeof focusWz === 'number' && Number.isFinite(focusWz)) ||
+      (typeof effectiveSpeedMps === 'number' && effectiveSpeedMps > 35)
+        ? { focusWx, focusWz, speedMps: effectiveSpeedMps }
+        : undefined;
 
     const originMoved = origin.ox !== lastOrigin.ox || origin.oz !== lastOrigin.oz;
     lastOrigin = { ox: origin.ox, oz: origin.oz, sx: origin.sx, sy: origin.sy };
@@ -2193,6 +2435,7 @@ export function createNationwideGround(
       fwdZ,
       lastHorizonFarM,
       activeLimits.targetMaxTiles,
+      lookahead,
     );
     desiredKeys = new Set<string>();
     for (let i = 0; i < desired.length; i++) {
@@ -2231,14 +2474,24 @@ export function createNationwideGround(
       updateQuadtreeVisibility();
     }
 
-    // Dispatch new tile fetches up to shared concurrency budget.
+    // Dispatch new tile fetches (plus crisp 512 px aerial promotion for close forward 256 px z14 tiles) up to shared budget.
     const maxConcurrent = fastFlight ? budget.maxConcurrentFlight : budget.maxConcurrentIdle;
     const nowMs = performance.now();
     for (let i = 0; i < desired.length && pendingByKey.size < maxConcurrent; i++) {
       const desc = desired[i];
-      if (resident.has(desc.key) || pendingByKey.has(desc.key) || uploadKeys.has(desc.key)) continue;
+      if (pendingByKey.has(desc.key) || uploadKeys.has(desc.key)) continue;
+      const existingTile = resident.get(desc.key);
+      if (existingTile) {
+        const wantsCrispUpgrade =
+          desc.z === 14 &&
+          !existingTile.isOcean &&
+          budget.maxTexturePx >= 512 &&
+          existingTile.requestedTexPx < budget.maxTexturePx &&
+          (!fastFlight || (aglM < LOW_ALT_CRISP_MAX_Y_M && desc.inForwardCone));
+        if (!wantsCrispUpgrade) continue;
+      }
       if (!failureTracker.canAttempt(desc.key, nowMs)) continue;
-      dispatchTileFetch(desc, budget, fastFlight, false, requestEpoch.current);
+      dispatchTileFetch(desc, budget, fastFlight, false, requestEpoch.current, aglM);
     }
 
     // Opportunistically schedule background 5 m LiDAR upgrades for resident z14 land tiles (e.g. after preloadArea).

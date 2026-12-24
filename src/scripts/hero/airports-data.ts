@@ -201,7 +201,7 @@ const ATC_TOWER_LOCAL = ATC_TOWERS.map((t) => {
   return { x, z, sx, sy };
 });
 
-interface RunwayClearingObb {
+export interface RunwayClearingObb {
   cx: number;
   cz: number;
   sx: number;
@@ -222,9 +222,95 @@ interface AirportClearingCluster {
   obbs: RunwayClearingObb[];
 }
 
-// Precomputed OBB clearing envelopes with coarse AABB rejects for all 8 non-Kansai nationwide airports.
+export interface AirportTerminalSpec {
+  airportId: AirportId;
+  /** Concourse architectural profile: curved multi-wing hub vs sleek linear concourse. */
+  style: 'curved' | 'linear';
+  /** Total concourse span along the apron (m). */
+  concourseLengthM: number;
+  /** Terminal concourse building depth across the apron (m). */
+  concourseDepthM: number;
+  /** Main glazed concourse roofline height (m). */
+  concourseHeightM: number;
+  /** Number of glazed boarding jetbridge fingers protruding airside. */
+  jetbridgeCount: number;
+  /** Number of corrugated steel maintenance hangars flanking the apron. */
+  hangarCount: number;
+  /** Optional shift along the airport's default runway direction (m). */
+  alongOffsetM?: number;
+  /** Optional shift perpendicular to the default runway along `taxiSide` (m; positive moves away from runway). */
+  acrossOffsetM?: number;
+  /** Optional explicit terminal/taxiway side (`1` = +r, `-1` = -r of the default runway). */
+  taxiSideOverride?: 1 | -1;
+}
+
+/** Procedural terminal concourse, jetbridge, and hangar descriptors for all 8 nationwide airports. */
+export const AIRPORT_TERMINAL_SPECS: readonly AirportTerminalSpec[] = [
+  { airportId: 'haneda', style: 'curved', concourseLengthM: 820, concourseDepthM: 56, concourseHeightM: 22, jetbridgeCount: 9, hangarCount: 2, alongOffsetM: -380 },
+  { airportId: 'narita', style: 'curved', concourseLengthM: 760, concourseDepthM: 54, concourseHeightM: 21, jetbridgeCount: 8, hangarCount: 2, acrossOffsetM: 110 },
+  { airportId: 'newChitose', style: 'curved', concourseLengthM: 640, concourseDepthM: 50, concourseHeightM: 20, jetbridgeCount: 7, hangarCount: 2, taxiSideOverride: -1 },
+  { airportId: 'sendai', style: 'linear', concourseLengthM: 420, concourseDepthM: 42, concourseHeightM: 17, jetbridgeCount: 5, hangarCount: 1, taxiSideOverride: -1 },
+  { airportId: 'centrair', style: 'curved', concourseLengthM: 660, concourseDepthM: 48, concourseHeightM: 20, jetbridgeCount: 7, hangarCount: 1, acrossOffsetM: -45 },
+  { airportId: 'hiroshima', style: 'linear', concourseLengthM: 360, concourseDepthM: 40, concourseHeightM: 16, jetbridgeCount: 4, hangarCount: 1, acrossOffsetM: -70 },
+  { airportId: 'fukuoka', style: 'curved', concourseLengthM: 620, concourseDepthM: 48, concourseHeightM: 19, jetbridgeCount: 7, hangarCount: 1, taxiSideOverride: 1 },
+  { airportId: 'naha', style: 'curved', concourseLengthM: 560, concourseDepthM: 46, concourseHeightM: 19, jetbridgeCount: 6, hangarCount: 1, acrossOffsetM: 90 },
+];
+
+export function getAirportTerminalSpec(airportId: AirportId): AirportTerminalSpec | null {
+  return AIRPORT_TERMINAL_SPECS.find((t) => t.airportId === airportId) ?? null;
+}
+
+/** Resolve taxiway / terminal side (`1` = +r, `-1` = -r) for any nationwide runway consistently across mesh, collider, and clearing builders. */
+export function resolveRunwayTaxiSide(
+  rwy: RunwaySpec,
+  midX: number,
+  midZ: number,
+  rSx: number,
+  rSy: number,
+  rxM: number,
+  rzM: number,
+  tx: number,
+  tz: number,
+  terminalSpec?: AirportTerminalSpec | null,
+  isDefaultRunway = false,
+): 1 | -1 {
+  if (isDefaultRunway && terminalSpec?.taxiSideOverride !== undefined) {
+    return terminalSpec.taxiSideOverride;
+  }
+  if (rwy.id === 'cts-01L') return -1;
+  if (rwy.id === 'cts-01R') return 1;
+  if (rwy.id === 'fuk-16') return 1;
+  if (rwy.id === 'oka-36L') return 1;
+  const acrossTower = (tx - midX) * rSx * rxM + (tz - midZ) * rSy * rzM;
+  return acrossTower >= 0 ? 1 : -1;
+}
+
+// Precomputed OBB clearing envelopes with coarse AABB rejects for all 8 non-Kansai nationwide airports,
+// covering every runway strip PLUS each airport's procedural terminal/apron/hangar complex & ATC tower.
 const NATIONWIDE_CLEARINGS: readonly AirportClearingCluster[] = (() => {
   const byAirport = new Map<AirportId, AirportClearingCluster>();
+  const addObb = (airportId: AirportId, obb: RunwayClearingObb) => {
+    const extX = (Math.abs(obb.ux) * obb.halfAlong + Math.abs(obb.rx) * obb.halfAcross) / obb.sx;
+    const extZ = (Math.abs(obb.uz) * obb.halfAlong + Math.abs(obb.rz) * obb.halfAcross) / obb.sy;
+    let cluster = byAirport.get(airportId);
+    if (!cluster) {
+      cluster = {
+        minX: obb.cx - extX,
+        maxX: obb.cx + extX,
+        minZ: obb.cz - extZ,
+        maxZ: obb.cz + extZ,
+        obbs: [],
+      };
+      byAirport.set(airportId, cluster);
+    } else {
+      if (obb.cx - extX < cluster.minX) cluster.minX = obb.cx - extX;
+      if (obb.cx + extX > cluster.maxX) cluster.maxX = obb.cx + extX;
+      if (obb.cz - extZ < cluster.minZ) cluster.minZ = obb.cz - extZ;
+      if (obb.cz + extZ > cluster.maxZ) cluster.maxZ = obb.cz + extZ;
+    }
+    cluster.obbs.push(obb);
+  };
+
   for (const r of AIRPORT_RUNWAYS) {
     if (isKansaiAirport(r.airportId)) continue;
     const p0 = toLocal(r.start[0], r.start[1]);
@@ -243,23 +329,96 @@ const NATIONWIDE_CLEARINGS: readonly AirportClearingCluster[] = (() => {
     const halfAlong = lenM * 0.5 + 260;
     const halfAcross = r.width * 0.5 + 240;
 
-    const extX = (Math.abs(ux) * halfAlong + Math.abs(rx) * halfAcross) / sx;
-    const extZ = (Math.abs(uz) * halfAlong + Math.abs(rz) * halfAcross) / sy;
-
-    let cluster = byAirport.get(r.airportId);
-    if (!cluster) {
-      cluster = { minX: cx - extX, maxX: cx + extX, minZ: cz - extZ, maxZ: cz + extZ, obbs: [] };
-      byAirport.set(r.airportId, cluster);
-    } else {
-      if (cx - extX < cluster.minX) cluster.minX = cx - extX;
-      if (cx + extX > cluster.maxX) cluster.maxX = cx + extX;
-      if (cz - extZ < cluster.minZ) cluster.minZ = cz - extZ;
-      if (cz + extZ > cluster.maxZ) cluster.maxZ = cz + extZ;
-    }
-    cluster.obbs.push({ cx, cz, sx, sy, ux, uz, rx, rz, halfAlong, halfAcross });
+    addObb(r.airportId, { cx, cz, sx, sy, ux, uz, rx, rz, halfAlong, halfAcross });
   }
+
+  // Expand clearing OBBs around each nationwide airport's procedural terminal/apron/hangar complex & ATC tower
+  for (const meta of AIRPORTS_CATALOG) {
+    if (isKansaiAirport(meta.id)) continue;
+    const tower = ATC_TOWERS.find((t) => t.id === meta.id) ?? null;
+    const towerPos = tower ? toLocal(tower.lat, tower.lon) : toLocal(meta.lat, meta.lon);
+    if (tower) {
+      const { sx: tSx, sy: tSy } = metricScaleAtLat(tower.lat);
+      addObb(meta.id, {
+        cx: towerPos.x,
+        cz: towerPos.z,
+        sx: tSx,
+        sy: tSy,
+        ux: 1,
+        uz: 0,
+        rx: 0,
+        rz: 1,
+        halfAlong: 48,
+        halfAcross: 48,
+      });
+    }
+
+    const spec = getAirportTerminalSpec(meta.id);
+    const defRwy = AIRPORT_RUNWAYS.find((r) => r.id === meta.defaultApproachRunwayId) ?? null;
+    if (!spec || !defRwy) continue;
+
+    const p0 = toLocal(defRwy.start[0], defRwy.start[1]);
+    const p1 = toLocal(defRwy.end[0], defRwy.end[1]);
+    const midX = (p0.x + p1.x) * 0.5;
+    const midZ = (p0.z + p1.z) * 0.5;
+    const midLat = (defRwy.start[0] + defRwy.end[0]) * 0.5;
+    const { sx, sy } = metricScaleAtLat(midLat);
+    const dxM = (p1.x - p0.x) * sx;
+    const dzM = (p1.z - p0.z) * sy;
+    const lenM = Math.hypot(dxM, dzM) || 1;
+    const ux = dxM / lenM;
+    const uz = dzM / lenM;
+    const rx = -uz;
+    const rz = ux;
+    const taxiSide = resolveRunwayTaxiSide(
+      defRwy,
+      midX,
+      midZ,
+      sx,
+      sy,
+      rx,
+      rz,
+      towerPos.x,
+      towerPos.z,
+      spec,
+      true,
+    );
+
+    const alongOffset = spec.alongOffsetM ?? 0;
+    const acrossOffset = spec.acrossOffsetM ?? 0;
+    const L = spec.concourseLengthM;
+    const D = spec.concourseDepthM;
+    const alongMin = alongOffset - (L * 0.5 + (spec.hangarCount >= 2 ? 139 : 90) + 45);
+    const alongMax = alongOffset + (L * 0.5 + 139 + 45);
+    const alongCenter = (alongMin + alongMax) * 0.5;
+    const halfAlong = (alongMax - alongMin) * 0.5;
+
+    const innerAbs = Math.min(220, 290 + acrossOffset - 75);
+    const curveExtra = spec.style === 'curved' ? 26 : 0;
+    const outerAbs = 290 + acrossOffset + D + 56 + curveExtra + 65;
+    const acrossCenter = taxiSide * (innerAbs + outerAbs) * 0.5;
+    const halfAcross = (outerAbs - innerAbs) * 0.5;
+
+    const cx = midX + (ux * alongCenter + rx * acrossCenter) / sx;
+    const cz = midZ + (uz * alongCenter + rz * acrossCenter) / sy;
+    addObb(meta.id, { cx, cz, sx, sy, ux, uz, rx, rz, halfAlong, halfAcross });
+  }
+
   return Array.from(byAirport.values());
 })();
+
+const NATIONWIDE_CLEARING_OBBS_FLAT: readonly RunwayClearingObb[] = Object.freeze(
+  NATIONWIDE_CLEARINGS.flatMap((c) => c.obbs),
+);
+
+/**
+ * Return the full list of oriented clearing boxes for all 8 nationwide airports
+ * (runways, terminal/apron/hangar complexes, and ATC towers) so MVT building
+ * workers and procedural tree placement share identical exclusion geometry.
+ */
+export function getNationwideClearingObbs(): readonly RunwayClearingObb[] {
+  return NATIONWIDE_CLEARING_OBBS_FLAT;
+}
 
 /** Keep procedural trees & MVT buildings off active airport runways, taxiways and aprons nationwide (all 11 airports). */
 export function inAirportClearing(x: number, z: number): boolean {
@@ -513,38 +672,6 @@ export function getAirportApproachRunways(airportCode: string): AirportApproachR
   return [...primaries, ...reciprocals];
 }
 
-export interface AirportTerminalSpec {
-  airportId: AirportId;
-  /** Concourse architectural profile: curved multi-wing hub vs sleek linear concourse. */
-  style: 'curved' | 'linear';
-  /** Total concourse span along the apron (m). */
-  concourseLengthM: number;
-  /** Terminal concourse building depth across the apron (m). */
-  concourseDepthM: number;
-  /** Main glazed concourse roofline height (m). */
-  concourseHeightM: number;
-  /** Number of glazed boarding jetbridge fingers protruding airside. */
-  jetbridgeCount: number;
-  /** Number of corrugated steel maintenance hangars flanking the apron. */
-  hangarCount: number;
-}
-
-/** Procedural terminal concourse, jetbridge, and hangar descriptors for all 8 nationwide airports. */
-export const AIRPORT_TERMINAL_SPECS: readonly AirportTerminalSpec[] = [
-  { airportId: 'haneda', style: 'curved', concourseLengthM: 820, concourseDepthM: 56, concourseHeightM: 22, jetbridgeCount: 9, hangarCount: 2 },
-  { airportId: 'narita', style: 'curved', concourseLengthM: 760, concourseDepthM: 54, concourseHeightM: 21, jetbridgeCount: 8, hangarCount: 2 },
-  { airportId: 'newChitose', style: 'curved', concourseLengthM: 640, concourseDepthM: 50, concourseHeightM: 20, jetbridgeCount: 7, hangarCount: 2 },
-  { airportId: 'sendai', style: 'linear', concourseLengthM: 420, concourseDepthM: 42, concourseHeightM: 17, jetbridgeCount: 5, hangarCount: 1 },
-  { airportId: 'centrair', style: 'curved', concourseLengthM: 660, concourseDepthM: 48, concourseHeightM: 20, jetbridgeCount: 7, hangarCount: 1 },
-  { airportId: 'hiroshima', style: 'linear', concourseLengthM: 360, concourseDepthM: 40, concourseHeightM: 16, jetbridgeCount: 4, hangarCount: 1 },
-  { airportId: 'fukuoka', style: 'curved', concourseLengthM: 620, concourseDepthM: 48, concourseHeightM: 19, jetbridgeCount: 7, hangarCount: 1 },
-  { airportId: 'naha', style: 'curved', concourseLengthM: 560, concourseDepthM: 46, concourseHeightM: 19, jetbridgeCount: 6, hangarCount: 1 },
-];
-
-export function getAirportTerminalSpec(airportId: AirportId): AirportTerminalSpec | null {
-  return AIRPORT_TERMINAL_SPECS.find((t) => t.airportId === airportId) ?? null;
-}
-
 export interface OffshoreBridgeSpec {
   id: string;
   airportId: AirportId;
@@ -587,8 +714,8 @@ export const AIRPORT_OFFSHORE_BRIDGES: readonly OffshoreBridgeSpec[] = [
     ja: '羽田D滑走路連絡誘導路桟橋',
     en: 'Haneda D-Runway Connecting Trestle Bridge',
     start: [35.5335, 139.7805],
-    end: [35.5262, 139.7905],
-    mid: [35.5301, 139.7852],
+    end: [35.5274, 139.7889],
+    mid: [35.5305, 139.7847],
     widthM: 42,
     peakHeightM: 12,
     piers: 12,

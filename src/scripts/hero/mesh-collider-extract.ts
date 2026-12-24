@@ -7,7 +7,7 @@ import { tileMetresPerDegree } from '../kansai/coordinates.ts';
 import { M_PER_DEG_LAT, M_PER_DEG_LON, toLocal } from './geo.ts';
 import { OUTLINES } from './landmark-outlines.ts';
 import { at, centroid, dominantAngle, frame, localBounds, ringOf } from './landmark-kit.ts';
-import { ATC_TOWERS } from './airports-data.ts';
+import { ATC_TOWERS, isKansaiAirport } from './airports-data.ts';
 import { hasFrameBudget, yieldFrameWork } from './task-yield.ts';
 
 /** Exact multi-stage collision primitives for Kyoto Tower (matches kyoto-tower.ts geometry). */
@@ -125,9 +125,13 @@ export function tsutenkakuColliders(ground: (x: number, z: number) => number): C
   return out;
 }
 
-/** Airport ATC control towers (KIX 86 m, Itami 50 m, Kobe 46 m), clear of all runways. */
-export function atcTowerColliders(ground: (x: number, z: number) => number): ColliderPrimitive[] {
-  return ATC_TOWERS.map((t) => {
+/** Airport ATC control towers (Kansai-only when `opts.kansaiOnly` is true, else all 11 nationwide), clear of all runways. */
+export function atcTowerColliders(
+  ground: (x: number, z: number) => number,
+  opts?: { kansaiOnly?: boolean },
+): ColliderPrimitive[] {
+  const towers = opts?.kansaiOnly ? ATC_TOWERS.filter((t) => isKansaiAirport(t.id)) : ATC_TOWERS;
+  return towers.map((t) => {
     const p = toLocal(t.lat, t.lon);
     const gy = ground(p.x, p.z);
     return { kind: 'cylinder', x: p.x, z: p.z, r: 9.5, yBase: gy - 2, yTop: gy + t.height };
