@@ -138,9 +138,9 @@ export type KamoChannel=ReturnType<typeof createKamoChannel>;
 
 /** R=precise water mask, G=soft bank fringe. Rasterize once, never per frame. */
 export function kamoMask(channel:KamoChannel) {
-  const width=512,height=2176,[x0,z0,x1,z1]=channel.box;
+  const width=256,height=1088,[x0,z0,x1,z1]=channel.box;
   const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
-  const ctx=canvas.getContext('2d')!;
+  const ctx=canvas.getContext('2d',{willReadFrequently:true})!;
   ctx.fillStyle='#000';ctx.fillRect(0,0,width,height);ctx.fillStyle='#fff';
   for(const p of channel.polygons) {
     ctx.beginPath();
@@ -154,11 +154,42 @@ export function kamoMask(channel:KamoChannel) {
     ctx.fill('evenodd');
   }
   const water=ctx.getImageData(0,0,width,height).data;
-  const blur=document.createElement('canvas');blur.width=width;blur.height=height;
-  const bc=blur.getContext('2d')!;bc.fillStyle='#000';bc.fillRect(0,0,width,height);bc.filter='blur(3px)';bc.drawImage(canvas,0,0);
-  const banks=bc.getImageData(0,0,width,height).data,data=new Uint8Array(width*height*2);
-  for(let src=0,dst=0;dst<data.length;src+=4,dst+=2){data[dst]=water[src];data[dst+1]=banks[src];}
+  // Fast 2-pass separable box blur (radius 2, zero-padded borders) directly on Uint8Array
+  // avoids allocating a second canvas, slow ctx.filter='blur(3px)', and a second getImageData readback.
+  const radius=2,windowSize=radius*2+1;
+  const horiz=new Uint8Array(width*height);
+  for(let y=0;y<height;y++) {
+    const rowOff=y*width;
+    let sum=0;
+    for(let k=0;k<=radius&&k<width;k++)sum+=water[(rowOff+k)*4];
+    for(let x=0;x<width;x++) {
+      horiz[rowOff+x]=((sum+radius)/windowSize)|0;
+      const leave=x-radius;
+      if(leave>=0)sum-=water[(rowOff+leave)*4];
+      const enter=x+radius+1;
+      if(enter<width)sum+=water[(rowOff+enter)*4];
+    }
+  }
+  const data=new Uint8Array(width*height*2);
+  const colSum=new Int32Array(width);
+  for(let k=0;k<=radius&&k<height;k++) {
+    const off=k*width;
+    for(let x=0;x<width;x++)colSum[x]+=horiz[off+x];
+  }
+  for(let y=0;y<height;y++) {
+    const rowOff=y*width;
+    const leaveRow=y-radius,enterRow=y+radius+1;
+    const leaveOff=leaveRow*width,enterOff=enterRow*width;
+    for(let x=0;x<width;x++) {
+      const idx=rowOff+x;
+      data[idx*2]=water[idx*4];
+      data[idx*2+1]=((colSum[x]+radius)/windowSize)|0;
+      if(leaveRow>=0)colSum[x]-=horiz[leaveOff+x];
+      if(enterRow<height)colSum[x]+=horiz[enterOff+x];
+    }
+  }
   const texture=new THREE.DataTexture(data,width,height,THREE.RGFormat);
+  texture.magFilter=THREE.LinearFilter;
   texture.minFilter=THREE.LinearMipmapLinearFilter;texture.generateMipmaps=true;texture.needsUpdate=true;
   return texture;
 }

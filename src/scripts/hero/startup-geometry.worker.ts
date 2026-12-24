@@ -1,9 +1,7 @@
 import { Heightfield } from './heightfield';
 import { createKamoChannel } from './kamo-channel';
 import { buildWaterBuffers } from './water';
-import { buildTransportSpansBuffers, type TransportSpan } from './transport-spans';
 import { buildLampsBuffers } from './lights';
-import { buildSacredBlockBuffers, type SacredBuilding } from '../kansai/sacred-models';
 import type { LineFeature } from './lines-data';
 import type { Bridge } from './bridges';
 
@@ -11,9 +9,7 @@ type HeightfieldSnapshot = ReturnType<Heightfield['snapshot']>;
 
 type WorkerReq =
   | { id: number; kind: 'init'; terrain: HeightfieldSnapshot }
-  | { id: number; kind: 'sacred'; records: SacredBuilding[] }
   | { id: number; kind: 'water'; lines: LineFeature[]; regionalEdge: number; withChannel: boolean; regionalSurface: boolean }
-  | { id: number; kind: 'spans'; bytes: Uint8Array; custom: Pick<Bridge, 'x' | 'z' | 'angle' | 'length' | 'width'>[] }
   | { id: number; kind: 'lamps'; lines: LineFeature[]; quality: number; bridges?: Pick<Bridge, 'x' | 'z' | 'angle' | 'length' | 'width' | 'deck' | 'ramps'>[] };
 
 let terrain: Heightfield | null = null;
@@ -71,13 +67,6 @@ self.onmessage = ({ data }: MessageEvent<WorkerReq>) => {
       return;
     }
     if (!terrain) throw new Error('Startup geometry worker uninitialized');
-    if (data.kind === 'sacred') {
-      const result = buildSacredBlockBuffers(data.records, (x, z) => terrain!.height(x, z));
-      const transfers: Transferable[] = [result.palette.buffer];
-      for (const b of result.blocks) transfers.push(b.pos.buffer, b.nrm.buffer, b.surfaces.buffer);
-      self.postMessage({ id: data.id, result }, { transfer: transfers });
-      return;
-    }
     if (data.kind === 'water') {
       const channel = data.withChannel ? createKamoChannel(data.lines, (x, z) => terrain!.height(x, z)) : undefined;
       const result = buildWaterBuffers(terrain, data.lines, data.regionalEdge, channel, data.regionalSurface);
@@ -85,14 +74,6 @@ self.onmessage = ({ data }: MessageEvent<WorkerReq>) => {
         { id: data.id, result },
         { transfer: [result.pos.buffer, result.stable.buffer, result.profiles.buffer] },
       );
-      return;
-    }
-    if (data.kind === 'spans') {
-      const { paths } = JSON.parse(new TextDecoder().decode(data.bytes)) as { paths: TransportSpan[] };
-      const result = buildTransportSpansBuffers(paths, (x, z) => terrain!.height(x, z), data.custom);
-      const transfers: Transferable[] = [result.segments.buffer];
-      for (const b of result.batches) transfers.push(b.position.buffer, b.color.buffer, b.index.buffer);
-      self.postMessage({ id: data.id, result }, { transfer: transfers });
       return;
     }
     if (data.kind === 'lamps') {

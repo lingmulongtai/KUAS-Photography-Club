@@ -2,15 +2,13 @@ import type { Heightfield } from './heightfield';
 import type { LineFeature } from './lines-data';
 import type { Bridge } from './bridges';
 import type { WaterGeometryBuffers } from './water';
-import type { TransportSpansBuffers } from './transport-spans';
 import type { LampsBuffers } from './lights';
-import type { SacredBuilding, SacredBlockBuffersResult } from '../kansai/sacred-models';
 
 type PendingJob = { resolve: (value: unknown) => void; reject: (err: Error) => void };
 
 /**
- * Offloads heavy static procedural geometry generation (sacred blocks, water triangulation,
- * elevated transport spans, street lamps) off the main thread during startup & post-open streaming.
+ * Offloads heavy static procedural geometry generation (water triangulation and street lamps)
+ * off the main thread during startup & post-open streaming.
  */
 export function createStartupGeometryWorker(hf: Heightfield) {
   let worker: Worker | null = null;
@@ -64,17 +62,10 @@ export function createStartupGeometryWorker(hf: Heightfield) {
       if (!worker) return;
       void call({ kind: 'init', terrain: nextHf.snapshot() }).catch(() => {});
     },
-    buildSacred(records: SacredBuilding[]) {
-      return call<SacredBlockBuffersResult>({ kind: 'sacred', records });
-    },
     buildWater(lines: LineFeature[], regionalEdge: number, withChannel: boolean, regionalSurface: boolean) {
       // Send only water + waterHole features to keep structured cloning lightweight.
       const waterLines = lines.filter((f) => f.kind === 2 || f.kind === 3);
       return call<WaterGeometryBuffers>({ kind: 'water', lines: waterLines, regionalEdge, withChannel, regionalSurface });
-    },
-    buildSpans(bytes: Uint8Array, custom: Pick<Bridge, 'x' | 'z' | 'angle' | 'length' | 'width'>[]) {
-      const compactBridges = custom.map(({ x, z, angle, length, width }) => ({ x, z, angle, length, width }));
-      return call<TransportSpansBuffers>({ kind: 'spans', bytes, custom: compactBridges });
     },
     buildLamps(lines: LineFeature[], quality: number, bridges?: Bridge[]) {
       const roadLines = lines.filter((f) => f.kind === 0 && (f.attr & 15) >= 1);

@@ -16,13 +16,23 @@ export interface LineFeature {
 }
 
 export async function loadLines(waterFile?:string|string[],file='lines.bin',box:Box=BUILDINGS_BOX,q=.5,priority?:RequestPriority) {
-  const bytes = await loadBinary(file, priority);
+  const waterList=waterFile?(Array.isArray(waterFile)?waterFile:[waterFile]):null;
+  const linesPromise=loadBinary(file, priority);
+  const waterPromise=waterList
+    ? Promise.all(waterList.map(async wf=>
+        JSON.parse(new TextDecoder().decode(await loadBinary(wf, priority))) as WaterDetail))
+        .then(details=>({ok:true as const,details}),error=>({ok:false as const,error}))
+    : null;
+  const bytes = await linesPromise;
   const out=await prepareSteps(decodeLines(bytes,box,q));
-  if(!waterFile) return out;
+  if(!waterPromise) return out;
+  const water=await waterPromise;
+  if(!water.ok) {
+    console.warn('Regional water unavailable; retaining base water',water.error);
+    return out;
+  }
   try {
-    const details=await Promise.all((Array.isArray(waterFile)?waterFile:[waterFile]).map(async file=>
-      JSON.parse(new TextDecoder().decode(await loadBinary(file, priority))) as WaterDetail));
-    return applyWaterDetails(out,details,waterChecksum(bytes));
+    return applyWaterDetails(out,water.details,waterChecksum(bytes));
   } catch(error) {
     console.warn('Regional water unavailable; retaining base water',error);
     return out;
