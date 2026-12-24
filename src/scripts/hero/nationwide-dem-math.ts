@@ -74,6 +74,25 @@ export interface QuadtreeTileDescriptor {
   inForwardCone: boolean;
 }
 
+export interface QuadtreeLookaheadOptions {
+  /** Optional world-space focus/target X (Kyoto-local metres) to shift z12/z14 selection ahead of camera. */
+  focusWx?: number;
+  /** Optional world-space focus/target Z (Kyoto-local metres) to shift z12/z14 selection ahead of camera. */
+  focusWz?: number;
+  /** Optional horizontal flight speed (m/s); above 35 m/s smoothly shifts z14/z12 selection ahead along (fwdX, fwdZ). */
+  speedMps?: number;
+}
+
+const LOOKAHEAD_SPEED_MIN_MPS = 35;
+const LOOKAHEAD_SPEED_FULL_MPS = 220;
+const MAX_LOOKAHEAD_Z14_M = 2800;
+const MAX_LOOKAHEAD_Z12_M = 8000;
+
+function smoothstep01(t: number): number {
+  const c = t <= 0 ? 0 : t >= 1 ? 1 : t;
+  return c * c * (3 - 2 * c);
+}
+
 const MAX_MERCATOR_LAT = 85.05112878;
 const COS_ORIGIN_LAT = Math.cos((ORIGIN.lat * Math.PI) / 180);
 
@@ -685,6 +704,10 @@ export function sampleTileHeight(
  * Select Japan-clipped quadtree tiles across `z8` (horizon), `z10` (20–75 km),
  * `z12` (5–20 km), and `z14` (0–5 km), prioritized by distance + forward view cone,
  * capped to `maxTiles`.
+ *
+ * When optional `lookahead` (`focusWx`/`focusWz` or `speedMps > 35`) is supplied,
+ * shifts the z14/z12 selection centers smoothly ahead of the camera (up to 2,800 m
+ * for z14 and 8,000 m for z12) while always keeping the underfoot tile at highest priority.
  */
 export function selectQuadtreeTiles(
   camWx: number,
@@ -694,6 +717,7 @@ export function selectQuadtreeTiles(
   fwdZ: number,
   horizonFarM: number,
   maxTiles: number,
+  lookahead?: QuadtreeLookaheadOptions,
 ): QuadtreeTileDescriptor[] {
   const safeMax = Math.max(0, Math.floor(maxTiles));
   if (safeMax === 0) return [];
@@ -704,6 +728,64 @@ export function selectQuadtreeTiles(
   const hasFwd = fwdLen > 1e-4;
   const nx = hasFwd ? fwdX / fwdLen : 0;
   const nz = hasFwd ? fwdZ / fwdLen : -1;
+
+  let z14CenterX = camWx;
+  let z14CenterZ = camWz;
+  let z12CenterX = camWx;
+  let z12CenterZ = camWz;
+
+  if (lookahead) {
+    const rawSpeed = lookahead.speedMps;
+    const speedT =
+      hasFwd && typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed > LOOKAHEAD_SPEED_MIN_MPS
+        ? smoothstep01((rawSpeed - LOOKAHEAD_SPEED_MIN_MPS) / (LOOKAHEAD_SPEED_FULL_MPS - LOOKAHEAD_SPEED_MIN_MPS))
+        : 0;
+    const speedShift14 = speedT * MAX_LOOKAHEAD_Z14_M;
+    const speedShift12 = speedT * MAX_LOOKAHEAD_Z12_M;
+
+    const hasFocus =
+      typeof lookahead.focusWx === 'number' &&
+      Number.isFinite(lookahead.focusWx) &&
+      typeof lookahead.focusWz === 'number' &&
+      Number.isFinite(lookahead.focusWz);
+
+    let focusDirX = nx;
+    let focusDirZ = nz;
+    let focusShift14 = 0;
+    let focusShift12 = 0;
+
+    if (hasFocus) {
+      const dfx = lookahead.focusWx! - camWx;
+      const dfz = lookahead.focusWz! - camWz;
+      const fDist = Math.hypot(dfx, dfz);
+      if (fDist > 1) {
+        const fwdDot = hasFwd ? dfx * nx + dfz * nz : fDist;
+        if (fwdDot > 0) {
+          focusDirX = dfx / fDist;
+          focusDirZ = dfz / fDist;
+          const effectiveDist = hasFwd ? Math.min(fDist, fwdDot * 1.15) : fDist;
+          focusShift14 = Math.min(MAX_LOOKAHEAD_Z14_M, effectiveDist);
+          focusShift12 = Math.min(MAX_LOOKAHEAD_Z12_M, effectiveDist);
+        }
+      }
+    }
+
+    if (speedShift14 > focusShift14) {
+      z14CenterX = camWx + nx * speedShift14;
+      z14CenterZ = camWz + nz * speedShift14;
+    } else if (focusShift14 > 0) {
+      z14CenterX = camWx + focusDirX * focusShift14;
+      z14CenterZ = camWz + focusDirZ * focusShift14;
+    }
+
+    if (speedShift12 > focusShift12) {
+      z12CenterX = camWx + nx * speedShift12;
+      z12CenterZ = camWz + nz * speedShift12;
+    } else if (focusShift12 > 0) {
+      z12CenterX = camWx + focusDirX * focusShift12;
+      z12CenterZ = camWz + focusDirZ * focusShift12;
+    }
+  }
 
   // Altitude-aware detail gating: skip sub-pixel z14 tiles during high-altitude cruise.
   const z14Radius = safeCamY > 8500 ? 0 : safeCamY > 4500 ? 3000 : 5000;
@@ -720,9 +802,16 @@ export function selectQuadtreeTiles(
     const { z, radiusM, horizonBoost } = rings[r];
     if (radiusM <= 0) continue;
 
-    // Project camera search AABB to geographic bounds and clip against Japan before enumerating tiles.
-    const nwGeo = fromLocal(camWx - radiusM, camWz - radiusM);
-    const seGeo = fromLocal(camWx + radiusM, camWz + radiusM);
+    const selCx = z === 14 ? z14CenterX : z === 12 ? z12CenterX : camWx;
+    const selCz = z === 14 ? z14CenterZ : z === 12 ? z12CenterZ : camWz;
+
+    // Project search AABB (always including underfoot camera position) to geographic bounds and clip against Japan.
+    const minSearchX = Math.min(selCx - radiusM, camWx - 100);
+    const maxSearchX = Math.max(selCx + radiusM, camWx + 100);
+    const minSearchZ = Math.min(selCz - radiusM, camWz - 100);
+    const maxSearchZ = Math.max(selCz + radiusM, camWz + 100);
+    const nwGeo = fromLocal(minSearchX, minSearchZ);
+    const seGeo = fromLocal(maxSearchX, maxSearchZ);
     const northLat = nwGeo.lat;
     const westLon = nwGeo.lon;
     const southLat = seGeo.lat;
@@ -749,10 +838,14 @@ export function selectQuadtreeTiles(
       for (let tx = nwTile.x; tx <= seTile.x; tx++) {
         if (!isTileInJapan(z, tx, ty)) continue;
         const bounds = tileToLocalBounds(z, tx, ty);
-        const dx = Math.max(bounds.minX - camWx, 0, camWx - bounds.maxX);
-        const dz = Math.max(bounds.minZ - camWz, 0, camWz - bounds.maxZ);
-        const distM = Math.hypot(dx, dz);
-        if (distM > radiusM) continue;
+        const camDx = Math.max(bounds.minX - camWx, 0, camWx - bounds.maxX);
+        const camDz = Math.max(bounds.minZ - camWz, 0, camWz - bounds.maxZ);
+        const distM = Math.hypot(camDx, camDz);
+
+        const selDx = Math.max(bounds.minX - selCx, 0, selCx - bounds.maxX);
+        const selDz = Math.max(bounds.minZ - selCz, 0, selCz - bounds.maxZ);
+        const selDistM = Math.hypot(selDx, selDz);
+        if (selDistM > radiusM && distM > 0) continue;
 
         const toCx = bounds.cx - camWx;
         const toCz = bounds.cz - camWz;
@@ -777,8 +870,8 @@ export function selectQuadtreeTiles(
         }
 
         // Normalized score: lower is higher priority. Under-camera tiles always load first,
-        // horizon z8 skeleton stays intact, and forward-cone tiles beat rear tiles under cap.
-        const normDist = (distM / Math.max(1, radiusM)) * coneFactor;
+        // horizon z8 skeleton stays intact, and forward-cone/lookahead tiles beat rear tiles under cap.
+        const normDist = (selDistM / Math.max(1, radiusM)) * coneFactor;
         const underCamBias = distM === 0 ? -1.0 + z * 0.001 : 0;
         const score = underCamBias + normDist + horizonBoost + z * 0.0005;
 
