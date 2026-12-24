@@ -24,18 +24,23 @@ const CHUNK_SIZES = [144, 288, 576, 1152, 2304, 4608, 9216] as const;
 const LEVEL_LODS = [0, 1, 1, 2, 3, 4, 5] as const;
 const LEVEL_SPREADS = [1.0, 1.25, 1.75, 2.85, 4.3, 6.2, 11.0] as const;
 const SPLIT_SPECIES = [true, true, true, true, true, false, false] as const;
-const DESKTOP_OUTERS = [215, 680, 1480, 3250, 6300, 12200, 60000] as const;
-const MID_OUTERS = [165, 635, 1380, 3050, 6050, 11600, 60000] as const;
-const LOW_OUTERS = [145, 620, 1340, 2950, 6000, 11400, 60000] as const;
+const DESKTOP_OUTERS = [215, 440, 1480, 3250, 6300, 12200, 60000] as const;
+const MID_OUTERS = [165, 390, 1380, 3050, 6050, 11600, 60000] as const;
+const LOW_OUTERS = [145, 340, 1340, 2950, 6000, 11400, 60000] as const;
+
+const TIER_OUTERS: readonly (readonly [number, number, number, number, number, number, number])[] = [
+  [90, 185, 960, 2200, 4800, 9600, 24000],   // Tier 0 (Lowest): 90m L0, 185m L1, 24km max far
+  [130, 280, 1200, 2750, 5600, 11000, 36000], // Tier 1 (Low): 130m L0, 280m L1, 36km max far
+  [185, 410, 1380, 3050, 6050, 11600, 50000], // Tier 2 (Medium): 185m L0, 410m L1, 50km max far
+  [215, 450, 1480, 3250, 6300, 12200, 60000], // Tier 3 (High): 215m L0, 450m L1, 60km max far
+  [215, 450, 1480, 3250, 6300, 12200, 60000], // Tier 4 (Ultra): 215m L0, 450m L1, 60km max far
+];
 
 export function forestFineStep(quality: number): number {
   return quality > 0.75 ? 8 : 12;
 }
 
-/** Quadtree of eye-independent forest levels: each chunk covers exactly 2x2 chunks of level - 1. */
-export function forestLevels(quality: number): readonly ForestLevel[] {
-  const fine = forestFineStep(quality);
-  const outers = quality >= 0.95 ? DESKTOP_OUTERS : quality > 0.75 ? MID_OUTERS : LOW_OUTERS;
+function buildLevels(fine: number, outers: readonly number[]): readonly ForestLevel[] {
   return outers.map((outer, level) => ({
     level,
     step: fine * (1 << TREE_DEPTHS[level]),
@@ -48,6 +53,20 @@ export function forestLevels(quality: number): readonly ForestLevel[] {
     spread: LEVEL_SPREADS[level],
     splitSpecies: SPLIT_SPECIES[level],
   }));
+}
+
+/** Quadtree of eye-independent forest levels: each chunk covers exactly 2x2 chunks of level - 1. */
+export function forestLevels(quality: number): readonly ForestLevel[] {
+  const fine = forestFineStep(quality);
+  const outers = quality >= 0.95 ? DESKTOP_OUTERS : quality > 0.75 ? MID_OUTERS : LOW_OUTERS;
+  return buildLevels(fine, outers);
+}
+
+/** Dynamic ring-radius override for adaptive quality tier 0..4 (keeps chunk sizes & steps invariant so cached chunks stay valid). */
+export function forestLevelsForTier(quality: number, tier: number): readonly ForestLevel[] {
+  const fine = forestFineStep(quality);
+  const clamped = Math.max(0, Math.min(TIER_OUTERS.length - 1, Math.round(tier)));
+  return buildLevels(fine, TIER_OUTERS[clamped]);
 }
 
 /** Stable stagger in [0.9, 1.1], matching GLSL hash12(iPos.xz) across adjacent levels. */
