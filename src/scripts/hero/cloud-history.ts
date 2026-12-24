@@ -11,10 +11,11 @@ const MAX_TURN = THREE.MathUtils.degToRad(2);
 function skyImage() {
   const target = new THREE.WebGLRenderTarget(1, 1, {
     type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
-    depthBuffer: false, stencilBuffer: false,
+    depthBuffer: false, stencilBuffer: false, generateMipmaps: false,
   });
+  target.texture.generateMipmaps = false;
   target.scissorTest = true;
-  return { target, camera: new THREE.PerspectiveCamera(), clip: new THREE.Matrix4(), checked: false };
+  return { target, camera: new THREE.PerspectiveCamera(), clip: new THREE.Matrix4(), checked: false, allocated: false };
 }
 type SkyImage = ReturnType<typeof skyImage>;
 
@@ -28,6 +29,8 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
   // Match main scene light counts so Three's program cache reuses the precompiled CLOUDS program.
   scene.add(proxy, new THREE.DirectionalLight(0), new THREE.HemisphereLight(0, 0));
   const images = [skyImage(), skyImage(), skyImage()];
+  const fallbackTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
+  fallbackTex.needsUpdate = true;
   const uniforms = {
     uSceneDepth: { value: null as THREE.Texture | null },
     uViewFromClip: { value: new THREE.Matrix4() },
@@ -36,7 +39,7 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
     uBase: { value: 850 },
     uTop: { value: 2600 },
     ...original.uniforms,
-    uCloudPast: { value: images[0].target.texture }, uCloudPresent: { value: images[0].target.texture },
+    uCloudPast: { value: fallbackTex as THREE.Texture }, uCloudPresent: { value: fallbackTex as THREE.Texture },
     uPastClip: { value: images[0].clip }, uPresentClip: { value: images[0].clip }, uCloudMix: { value: 0 },
   };
   const composite = new THREE.ShaderMaterial({
@@ -92,14 +95,25 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
 
   function reset() { past = present = writing = undefined; strip = 0; }
 
-  function invalidate() {
+  function disposeAllocatedTargets() {
     reset();
-    weather = undefined;
+    uniforms.uCloudPast.value = fallbackTex;
+    uniforms.uCloudPresent.value = fallbackTex;
     for (const image of images) {
-      if (!image.checked) continue;
+      if (!image.allocated && !image.checked) continue;
       image.target.dispose();
+      image.allocated = false;
       image.checked = false;
     }
+  }
+
+  function releaseTargets() {
+    disposeAllocatedTargets();
+    weather = undefined;
+  }
+
+  function invalidate() {
+    releaseTargets();
   }
 
   // All four live viewport corners must project inside the actual source image.
@@ -158,6 +172,7 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
         }
         image.checked = true;
       }
+      image.allocated = true;
       renderer.autoClear = false;
       renderer.setClearColor(0, 0);
       renderer.clear(true, false, false);
@@ -172,14 +187,37 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
   function disable(error: unknown) {
     console.warn('Using direct cloud rendering', error);
     failed = true;
-    reset();
-    for (const image of images) { image.target.dispose(); image.checked = false; }
+    releaseTargets();
   }
 
   return {
     compositeMesh:new THREE.Mesh(mesh.geometry,composite),
     invalidate,
-    restored() { reset(); weather = undefined; failed = verified = fboVerified = false; for (const image of images) image.checked = false; },
+    releaseTargets,
+    getRenderTargetBytes(): number {
+      let bytes = 0;
+      for (const image of images) {
+        if (image.allocated) bytes += image.target.width * image.target.height * 8;
+      }
+      return bytes;
+    },
+    restored() {
+      reset();
+      weather = undefined;
+      failed = verified = fboVerified = false;
+      uniforms.uCloudPast.value = fallbackTex;
+      uniforms.uCloudPresent.value = fallbackTex;
+      for (const image of images) {
+        image.allocated = false;
+        image.checked = false;
+      }
+    },
+    dispose() {
+      releaseTargets();
+      fallbackTex.dispose();
+      frozen.dispose();
+      composite.dispose();
+    },
     render(w: number, h: number, currentWeather: object, travel: number, date: number, draw: () => void, elapsed = .05) {
       if (failed) return false;
       let paddedW = w + 2 * Math.ceil(w / 8), paddedH = h + 2 * Math.ceil(h / 8);
@@ -202,7 +240,7 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
       weather = currentWeather; lastTravel = travel; lastDate = date; lastW = w; lastH = h; lastFov = camera.fov;
       lastEye.copy(camera.position); lastTurn.copy(camera.quaternion);
       const activeSource = present ?? writing;
-      if (cut || (activeSource && coverage(activeSource) > .995)) { reset(); return false; }
+      if (cut || (activeSource && coverage(activeSource) > .995)) { disposeAllocatedTargets(); return false; }
 
       let shaderFailed = false;
       const oldHandler = renderer.debug.onShaderError,diagnostics=renderer.debug.checkShaderErrors;

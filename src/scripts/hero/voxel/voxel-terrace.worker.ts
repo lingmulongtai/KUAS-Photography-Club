@@ -91,6 +91,40 @@ export const TERRACE_RINGS: readonly [TerraceRingConfig, TerraceRingConfig, Terr
   },
 ] as const;
 
+/**
+ * Compact 2-ring stepped voxel terrain shell for Mobile Tier 0-1:
+ * drops Ring 2 (896..1552 m) and uses coarser 8 m / 16 m cells for Ring 0/1,
+ * cutting terrace mesh GPU VBO by ~65-75% while preserving a smooth outer skirt blend.
+ */
+export const TERRACE_RINGS_LITE: readonly [TerraceRingConfig, TerraceRingConfig] = [
+  {
+    index: 0,
+    cellSize: 8,
+    stepY: 1.5,
+    innerHalf: 0,
+    outerHalf: 384,
+    circularOuter: false,
+    blendStart: 750,
+    blendEnd: 896,
+    skirtDepth: 2.2,
+  },
+  {
+    index: 1,
+    cellSize: 16,
+    stepY: 2.5,
+    innerHalf: 384,
+    outerHalf: 896,
+    circularOuter: true,
+    blendStart: 750,
+    blendEnd: 896,
+    skirtDepth: 3.2,
+  },
+] as const;
+
+export function terraceRingsForMode(lite: boolean): readonly TerraceRingConfig[] {
+  return lite ? TERRACE_RINGS_LITE : TERRACE_RINGS;
+}
+
 export type ChannelLike = Pick<KamoChannel, 'contains' | 'level'> &
   Partial<Pick<KamoChannel, 'surface' | 'inBounds' | 'box'>>;
 
@@ -244,26 +278,95 @@ function getTerrainShellPalette(): TerrainShellPalette {
   return cachedShellPalette;
 }
 
+export interface RoadCellBitfield {
+  readonly minGx: number;
+  readonly minGz: number;
+  readonly cols: number;
+  readonly rows: number;
+  readonly bits: Uint8Array;
+  readonly count: number;
+}
+
+export type RoadCellLookup = RoadCellBitfield | ReadonlySet<number>;
+
 const ROAD_CELL_METRES = 4;
+const MAX_ROAD_BITFIELD_CELLS = 64_000_000;
 const roadCellKey = (gx: number, gz: number): number => ((gx + 32768) << 16) ^ (gz + 32768);
 
-/** Fast 4 m rasterized spatial set of Kyoto road corridors for crisp dark voxel asphalt & unburied 3D crosswalks. */
-export function buildRoadCellSet(lines: readonly LineFeature[]): Set<number> {
-  const cells = new Set<number>();
+/** O(1) bounds-checked bit test for a 4 m road grid cell `(gx, gz)` in a compact `RoadCellBitfield`. */
+export function hasRoadCell(cells: RoadCellBitfield | null | undefined, gx: number, gz: number): boolean {
+  if (!cells || cells.count === 0) return false;
+  const lx = gx - cells.minGx;
+  const lz = gz - cells.minGz;
+  if (lx < 0 || lx >= cells.cols || lz < 0 || lz >= cells.rows) return false;
+  const bit = lz * cells.cols + lx;
+  return (cells.bits[bit >>> 3] & (1 << (bit & 7))) !== 0;
+}
+
+/**
+ * Compact 4 m rasterized bitfield of Kyoto road corridors (~1.4 MB Uint8Array vs 30-80 MB JS Set)
+ * for crisp dark voxel asphalt & unburied 3D crosswalks.
+ */
+export function buildRoadCellSet(lines: readonly LineFeature[]): RoadCellBitfield {
+  let minGx = Infinity;
+  let minGz = Infinity;
+  let maxGx = -Infinity;
+  let maxGz = -Infinity;
+
   for (let i = 0; i < lines.length; i++) {
     const f = lines[i];
     if (f.kind !== LINE.road) continue;
     const rank = f.attr & 15;
     if (rank < 1 || rank >= VOXEL_ROAD_WIDTH.length) continue;
     const halfW = VOXEL_ROAD_WIDTH[rank] * 0.5 + 1.2;
+    const radCells = Math.max(1, Math.ceil(halfW / ROAD_CELL_METRES));
+    const pts = f.pts;
+    for (let k = 0; k < pts.length - 1; k += 2) {
+      const px = pts[k];
+      const pz = pts[k + 1];
+      if (!Number.isFinite(px) || !Number.isFinite(pz)) continue;
+      const gx = Math.floor(px / ROAD_CELL_METRES);
+      const gz = Math.floor(pz / ROAD_CELL_METRES);
+      if (gx - radCells < minGx) minGx = gx - radCells;
+      if (gx + radCells > maxGx) maxGx = gx + radCells;
+      if (gz - radCells < minGz) minGz = gz - radCells;
+      if (gz + radCells > maxGz) maxGz = gz + radCells;
+    }
+  }
+
+  if (!Number.isFinite(minGx) || minGx > maxGx || minGz > maxGz) {
+    return { minGx: 0, minGz: 0, cols: 0, rows: 0, bits: new Uint8Array(0), count: 0 };
+  }
+
+  let cols = maxGx - minGx + 1;
+  let rows = maxGz - minGz + 1;
+  if (cols * rows > MAX_ROAD_BITFIELD_CELLS) {
+    // Clamp extreme outlier coordinates to standard Kyoto road bounds [-9500..5000] x [-7500..6500].
+    minGx = Math.floor(-9500 / ROAD_CELL_METRES);
+    maxGx = Math.ceil(5000 / ROAD_CELL_METRES);
+    minGz = Math.floor(-7500 / ROAD_CELL_METRES);
+    maxGz = Math.ceil(6500 / ROAD_CELL_METRES);
+    cols = maxGx - minGx + 1;
+    rows = maxGz - minGz + 1;
+  }
+
+  const bits = new Uint8Array((cols * rows + 7) >>> 3);
+  let count = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const f = lines[i];
+    if (f.kind !== LINE.road) continue;
+    const rank = f.attr & 15;
+    if (rank < 1 || rank >= VOXEL_ROAD_WIDTH.length) continue;
+    const halfW = VOXEL_ROAD_WIDTH[rank] * 0.5 + 1.2;
+    const radCells = Math.max(1, Math.ceil(halfW / ROAD_CELL_METRES));
+    const thresh2 = (halfW + 1.4) * (halfW + 1.4);
     const pts = f.pts;
     for (let k = 0; k < pts.length - 2; k += 2) {
       const ax = pts[k], az = pts[k + 1], bx = pts[k + 2], bz = pts[k + 3];
       const len = Math.hypot(bx - ax, bz - az);
       if (len < 0.5) continue;
       const steps = Math.max(1, Math.ceil(len / (ROAD_CELL_METRES * 0.65)));
-      const radCells = Math.max(1, Math.ceil(halfW / ROAD_CELL_METRES));
-      const thresh2 = (halfW + 1.4) * (halfW + 1.4);
       for (let s = 0; s <= steps; s++) {
         const t = s / steps;
         const px = ax + (bx - ax) * t;
@@ -271,24 +374,46 @@ export function buildRoadCellSet(lines: readonly LineFeature[]): Set<number> {
         const cgx = Math.floor(px / ROAD_CELL_METRES);
         const cgz = Math.floor(pz / ROAD_CELL_METRES);
         for (let oz = -radCells; oz <= radCells; oz++) {
+          const gz = cgz + oz;
+          const lz = gz - minGz;
+          if (lz < 0 || lz >= rows) continue;
+          const cz = (gz + 0.5) * ROAD_CELL_METRES;
+          const dz = cz - pz;
+          const dz2 = dz * dz;
+          if (dz2 > thresh2) continue;
+          const rowBit = lz * cols;
           for (let ox = -radCells; ox <= radCells; ox++) {
-            const cx = (cgx + ox + 0.5) * ROAD_CELL_METRES;
-            const cz = (cgz + oz + 0.5) * ROAD_CELL_METRES;
-            const dx = cx - px, dz = cz - pz;
-            if (dx * dx + dz * dz <= thresh2) {
-              cells.add(roadCellKey(cgx + ox, cgz + oz));
+            const gx = cgx + ox;
+            const lx = gx - minGx;
+            if (lx < 0 || lx >= cols) continue;
+            const cx = (gx + 0.5) * ROAD_CELL_METRES;
+            const dx = cx - px;
+            if (dx * dx + dz2 <= thresh2) {
+              const bit = rowBit + lx;
+              const byteIdx = bit >>> 3;
+              const mask = 1 << (bit & 7);
+              if ((bits[byteIdx] & mask) === 0) {
+                bits[byteIdx] |= mask;
+                count++;
+              }
             }
           }
         }
       }
     }
   }
-  return cells;
+  return { minGx, minGz, cols, rows, bits, count };
 }
 
-function isRoadCellAt(roadCells: ReadonlySet<number> | null | undefined, wx: number, wz: number): boolean {
-  if (!roadCells || roadCells.size === 0) return false;
-  return roadCells.has(roadCellKey(Math.floor(wx / ROAD_CELL_METRES), Math.floor(wz / ROAD_CELL_METRES)));
+function isRoadCellAt(roadCells: RoadCellLookup | null | undefined, wx: number, wz: number): boolean {
+  if (!roadCells) return false;
+  const gx = Math.floor(wx / ROAD_CELL_METRES);
+  const gz = Math.floor(wz / ROAD_CELL_METRES);
+  if ('bits' in roadCells) {
+    return hasRoadCell(roadCells, gx, gz);
+  }
+  if (roadCells.size === 0) return false;
+  return roadCells.has(roadCellKey(gx, gz));
 }
 
 function pointToSegmentDistSq(px: number, pz: number, s: readonly [number, number, number, number]): number {
@@ -419,8 +544,9 @@ function classifyTerraceMaterials(
 export interface BuildTerracedShellOptions {
   channel?: ChannelLike;
   woodland?: WoodlandCpuSampler | null;
-  roadCells?: ReadonlySet<number> | null;
+  roadCells?: RoadCellLookup | null;
   bayHandoff?: boolean;
+  lite?: boolean;
   rings?: readonly TerraceRingConfig[];
 }
 
@@ -1110,7 +1236,7 @@ export function buildTerracedNearShellQuadrants(
   opts: BuildTerracedShellOptions = {},
 ): TerracedShellQuadrantsResult {
   const anchor = snapTerraceAnchor(eye.x, eye.z);
-  const ringConfigs = opts.rings ?? TERRACE_RINGS;
+  const ringConfigs = opts.rings ?? terraceRingsForMode(Boolean(opts.lite));
   const rings: BuiltTerraceQuadrantRing[] = [];
   let totalTriangles = 0;
   let totalQuads = 0;
@@ -1193,7 +1319,7 @@ export function buildTerracedNearShell(
   opts: BuildTerracedShellOptions = {},
 ): TerracedShellResult {
   const anchor = snapTerraceAnchor(eye.x, eye.z);
-  const ringConfigs = opts.rings ?? TERRACE_RINGS;
+  const ringConfigs = opts.rings ?? terraceRingsForMode(Boolean(opts.lite));
   const rings: BuiltTerraceRing[] = [];
   let totalTriangles = 0;
   let totalQuads = 0;
@@ -1222,11 +1348,11 @@ export interface PackedTerraceRoadLines {
 }
 
 export type TerraceWorkerReq =
-  | { id: number; kind: 'init'; terrain: ReturnType<Heightfield['snapshot']> }
+  | { id: number; kind: 'init'; terrain: ReturnType<Heightfield['snapshot']>; lite?: boolean }
   | { id: number; kind: 'channel'; waterLines: LineFeature[] }
   | { id: number; kind: 'woodland'; sampler: WoodlandCpuSampler | null }
   | { id: number; kind: 'roads'; lines?: LineFeature[]; packed?: PackedTerraceRoadLines }
-  | { id: number; kind: 'build'; eyeX: number; eyeZ: number; bayHandoff: boolean };
+  | { id: number; kind: 'build'; eyeX: number; eyeZ: number; bayHandoff: boolean; lite?: boolean };
 
 export interface SerializedTerraceRing {
   ringIndex: 0 | 1 | 2;
@@ -1243,6 +1369,8 @@ export type TerraceWorkerRes =
       rings: SerializedTerraceRing[];
       totalTriangles: number;
       totalQuads: number;
+      lite: boolean;
+      outerRadius: number;
     }
   | { id: number; kind: 'error'; error: string };
 
@@ -1256,7 +1384,8 @@ if (isDedicatedWorker) {
   let workerWaterLines: LineFeature[] | null = null;
   let workerChannel: KamoChannel | undefined;
   let workerWoodland: WoodlandCpuSampler | null = null;
-  let workerRoadCells: Set<number> | null = null;
+  let workerRoadCells: RoadCellBitfield | null = null;
+  let workerLite = false;
 
   const post = (msg: TerraceWorkerRes, transfer?: Transferable[]) => {
     const scope = self as unknown as {
@@ -1269,6 +1398,7 @@ if (isDedicatedWorker) {
   self.onmessage = ({ data }: MessageEvent<TerraceWorkerReq>) => {
     try {
       if (data.kind === 'init') {
+        if (typeof data.lite === 'boolean') workerLite = data.lite;
         workerTerrain = Heightfield.fromSnapshot(data.terrain);
         if (workerWaterLines && workerWaterLines.length > 0) {
           workerChannel = createKamoChannel(workerWaterLines, (x, z) => workerTerrain!.height(x, z));
@@ -1307,6 +1437,9 @@ if (isDedicatedWorker) {
       }
       if (data.kind === 'build') {
         if (!workerTerrain) throw new Error('Terrace worker terrain uninitialized');
+        if (typeof data.lite === 'boolean') workerLite = data.lite;
+        const ringConfigs = terraceRingsForMode(workerLite);
+        const outerRadius = ringConfigs[ringConfigs.length - 1]?.blendEnd ?? 1550;
         const shell = buildTerracedNearShellQuadrants(
           workerTerrain,
           { x: data.eyeX, z: data.eyeZ },
@@ -1315,6 +1448,8 @@ if (isDedicatedWorker) {
             woodland: workerWoodland,
             roadCells: workerRoadCells,
             bayHandoff: data.bayHandoff,
+            lite: workerLite,
+            rings: ringConfigs,
           },
         );
         const transfers: Transferable[] = [];
@@ -1347,6 +1482,8 @@ if (isDedicatedWorker) {
             rings,
             totalTriangles: shell.totalTriangles,
             totalQuads: shell.totalQuads,
+            lite: workerLite,
+            outerRadius,
           },
           transfers,
         );

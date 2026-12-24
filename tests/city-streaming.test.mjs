@@ -48,9 +48,9 @@ test('roof shadows update on crossing the horizontal detail range and stay stabl
   assert.equal(city.updateLod({x:0, y:40, z:0}), true);
   assert.ok(near.visible && !far.visible);
   assert.equal(city.updateLod({x:0, y:400, z:0}, 800), false);
-  assert.equal(city.updateLod({x:0, y:400, z:3000}), true);
+  assert.equal(city.updateLod({x:0, y:400, z:1600}), true);
   assert.ok(far.visible && !near.visible);
-  assert.equal(city.updateLod({x:0, y:400, z:3000}), false);
+  assert.equal(city.updateLod({x:0, y:400, z:1600}), false);
   assert.equal(city.updateLod({x:0, y:40, z:0}), true);
   assert.ok(near.visible && !far.visible);
 });

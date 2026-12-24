@@ -4,6 +4,7 @@ import { toLocal } from '../geo.ts';
 import { KAMO_BRIDGES, bridgeFrame, type Bridge } from '../bridges.ts';
 import { LAKE_BRIDGES } from '../biwa-bridges-data.ts';
 import { hasFrameBudget, yieldFrameWork } from '../task-yield.ts';
+import { releaseObjectGeometriesOnUpload } from '../geometry-memory.ts';
 import { RAIL_BALLAST } from '../rail-ballast.ts';
 import type { Heightfield } from '../heightfield.ts';
 import type { LineFeature } from '../lines-data.ts';
@@ -14,6 +15,8 @@ import {
   DenseVoxelGrid,
   VoxelPalette,
   meshVoxelGrid,
+  packVoxelColors,
+  packVoxelNormals,
   voxelMeshToGeometry,
 } from './voxel-mesher.ts';
 import { VOXEL_PALETTE } from './voxel-palette.ts';
@@ -202,8 +205,12 @@ function appendRawVoxelMeshOriented(
 function accToBufferGeometry(acc: VoxelBufferAcc): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(acc.positions, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(acc.normals, 3));
-  geo.setAttribute('aColor', new THREE.Float32BufferAttribute(acc.colors, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(packVoxelNormals(acc.normals), 3, true));
+  const packedColors = packVoxelColors(acc.colors);
+  geo.setAttribute(
+    'aColor',
+    new THREE.BufferAttribute(packedColors, 3, packedColors instanceof Uint8Array),
+  );
   geo.setAttribute('aVoxel', new THREE.Float32BufferAttribute(acc.voxels, 4));
   const vertCount = acc.positions.length / 3;
   if (vertCount <= 65535) {
@@ -607,6 +614,7 @@ export function buildVoxelBridges(
   });
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'voxel-kamo-bridges';
+  releaseObjectGeometriesOnUpload(mesh);
 
   // Fast spatial lookup grid identical in contract to buildBridges()
   type Span = { bridge: Bridge; cos: number; sin: number; halfLength: number; halfWidth: number };
@@ -824,6 +832,7 @@ export function buildVoxelBiwaBridges(env: Env, voxelLights: VoxelLightRig): THR
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'biwa-bridges';
   group.add(mesh);
+  releaseObjectGeometriesOnUpload(group);
   return group;
 }
 
@@ -1033,6 +1042,7 @@ export async function buildVoxelTransportSpans(
     group.add(mesh);
   }
 
+  releaseObjectGeometriesOnUpload(group);
   return { group, heightAt: roads.heightAt };
 }
 

@@ -5,6 +5,7 @@ import type { VoxelTreeTemplate } from './voxel-trees.ts';
 
 export const IMPOSTOR_GRID = 8;
 export const IMPOSTOR_ATLAS_SIZE = 512;
+export const IMPOSTOR_ATLAS_SIZE_LITE = 256;
 export const IMPOSTOR_CELL_SIZE = IMPOSTOR_ATLAS_SIZE / IMPOSTOR_GRID; // 64 px per octahedral cell
 export const IMPOSTOR_BAKE_MARGIN = 1.04;
 
@@ -41,11 +42,19 @@ export interface ImpostorSpeciesGeometry {
 export interface CreateVoxelTreeImpostorAtlasOptions {
   /** Allocate array render targets & hulls with zero GL draw calls until `bakeAsync()` runs. */
   deferBake?: boolean;
+  /** Use compact 256x256x4 atlas (4x VRAM savings: ~3.2 MB vs ~12.7 MB) for mobile Tier 0–1. */
+  lite?: boolean;
+  /** Explicit square atlas texture resolution in pixels (multiple of `IMPOSTOR_GRID`, default `lite ? 256 : 512`). */
+  atlasSize?: number;
+  /** Optional hook invoked immediately after CPU hull computation and before any GPU bake draws. */
+  onHullsReady?: () => void;
 }
 
 export interface VoxelTreeImpostorAtlas {
   readonly surfaceTexture: THREE.DataArrayTexture;
   readonly normalMetaTexture: THREE.DataArrayTexture;
+  readonly atlasSize: number;
+  readonly cellSize: number;
   readonly species: Readonly<Record<ImpostorSpecies, ImpostorSpeciesGeometry>>;
   /** True once all 4 species layers x 64 octahedral cells have been rendered into both array targets. */
   readonly isBaked: boolean;
@@ -480,9 +489,18 @@ function createBakeNormalMetaMaterial(): THREE.ShaderMaterial {
 const MAX_BAKE_DRAWS_PER_SLICE = 16; // 8 cells x 2 passes equivalent per slice
 const BAKE_SLICE_BUDGET_MS = 3;
 
+function resolveAtlasSize(options?: { lite?: boolean; atlasSize?: number }): number {
+  const raw = options?.atlasSize ?? (options?.lite ? IMPOSTOR_ATLAS_SIZE_LITE : IMPOSTOR_ATLAS_SIZE);
+  const finite = Number.isFinite(raw) ? raw : IMPOSTOR_ATLAS_SIZE;
+  return Math.max(
+    IMPOSTOR_GRID * 8,
+    Math.min(1024, Math.round(finite / IMPOSTOR_GRID) * IMPOSTOR_GRID),
+  );
+}
+
 /**
- * Bake the 8×8 upper-hemisphere octahedral impostor atlas into two `512×512×4`
- * `WebGLArrayRenderTarget`s directly from the high-detail hero voxel templates.
+ * Bake the 8×8 upper-hemisphere octahedral impostor atlas into two `atlasSize×atlasSize×4`
+ * (`512²` desktop / `256²` mobile lite) `WebGLArrayRenderTarget`s directly from the high-detail hero voxel templates.
  *
  * When `options?.deferBake` is true, targets and hull geometries are allocated with zero GL draw
  * calls (`isBaked === false`) so the caller can drive cooperative sliced baking via `bakeAsync()`.
@@ -492,12 +510,25 @@ export function createVoxelTreeImpostorAtlas(
   heroTemplates: Readonly<Record<ImpostorSpecies, VoxelTreeTemplate>>,
   options?: CreateVoxelTreeImpostorAtlasOptions,
 ): VoxelTreeImpostorAtlas {
+  const atlasSize = resolveAtlasSize(options);
+  const cellSize = atlasSize / IMPOSTOR_GRID;
+
   const speciesGeos: Record<ImpostorSpecies, ImpostorSpeciesGeometry> = {
     broadleaf: buildImpostorHullGeometry(heroTemplates.broadleaf, 'broadleaf'),
     cedar: buildImpostorHullGeometry(heroTemplates.cedar, 'cedar'),
     sakura: buildImpostorHullGeometry(heroTemplates.sakura, 'sakura'),
     bamboo: buildImpostorHullGeometry(heroTemplates.bamboo, 'bamboo'),
   };
+
+  // Capture ONLY the BufferGeometry handles (never retain full VoxelTreeTemplate / DenseVoxelGrid / raw arrays).
+  const heroGeometries: Record<ImpostorSpecies, THREE.BufferGeometry> = {
+    broadleaf: heroTemplates.broadleaf.geometry,
+    cedar: heroTemplates.cedar.geometry,
+    sakura: heroTemplates.sakura.geometry,
+    bamboo: heroTemplates.bamboo.geometry,
+  };
+
+  options?.onHullsReady?.();
 
   const targetOpts = {
     minFilter: THREE.LinearMipmapLinearFilter,
@@ -510,8 +541,8 @@ export function createVoxelTreeImpostorAtlas(
   } as const;
 
   const surfaceTarget = new THREE.WebGLArrayRenderTarget(
-    IMPOSTOR_ATLAS_SIZE,
-    IMPOSTOR_ATLAS_SIZE,
+    atlasSize,
+    atlasSize,
     IMPOSTOR_SPECIES.length,
     targetOpts,
   );
@@ -519,8 +550,8 @@ export function createVoxelTreeImpostorAtlas(
   surfaceTarget.texture.wrapT = THREE.ClampToEdgeWrapping;
 
   const normalMetaTarget = new THREE.WebGLArrayRenderTarget(
-    IMPOSTOR_ATLAS_SIZE,
-    IMPOSTOR_ATLAS_SIZE,
+    atlasSize,
+    atlasSize,
     IMPOSTOR_SPECIES.length,
     targetOpts,
   );
@@ -530,7 +561,7 @@ export function createVoxelTreeImpostorAtlas(
   const surfaceMat = createBakeSurfaceMaterial();
   const normalMetaMat = createBakeNormalMetaMaterial();
   const bakeScene = new THREE.Scene();
-  const bakeMesh = new THREE.Mesh(heroTemplates.broadleaf.geometry, surfaceMat);
+  const bakeMesh = new THREE.Mesh(heroGeometries.broadleaf, surfaceMat);
   bakeMesh.frustumCulled = false;
   bakeScene.add(bakeMesh);
   const bakeCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
@@ -585,12 +616,11 @@ export function createVoxelTreeImpostorAtlas(
     clearLayer: boolean,
   ) => {
     const sp = IMPOSTOR_SPECIES[layer];
-    const tpl = heroTemplates[sp];
     const info = speciesGeos[sp];
     const half = info.orthoHalf;
 
     bakeMesh.material = mat;
-    bakeMesh.geometry = tpl.geometry;
+    bakeMesh.geometry = heroGeometries[sp];
     if (isNormalMeta) {
       normalMetaMat.uniforms.uCenter.value.set(0, info.centerY, 0);
       normalMetaMat.uniforms.uOrthoHalf.value = half;
@@ -609,7 +639,7 @@ export function createVoxelTreeImpostorAtlas(
     renderer.setRenderTarget(target, layer);
     if (clearLayer) {
       renderer.setScissorTest(false);
-      renderer.setViewport(0, 0, IMPOSTOR_ATLAS_SIZE, IMPOSTOR_ATLAS_SIZE);
+      renderer.setViewport(0, 0, atlasSize, atlasSize);
       renderer.setClearColor(bgColor, bgAlpha);
       renderer.clear(true, true, false);
     }
@@ -632,10 +662,10 @@ export function createVoxelTreeImpostorAtlas(
       normalMetaMat.uniforms.uViewDir.value.set(dx, dy, dz);
     }
 
-    const vx = ix * IMPOSTOR_CELL_SIZE;
-    const vy = iy * IMPOSTOR_CELL_SIZE;
-    renderer.setViewport(vx, vy, IMPOSTOR_CELL_SIZE, IMPOSTOR_CELL_SIZE);
-    renderer.setScissor(vx, vy, IMPOSTOR_CELL_SIZE, IMPOSTOR_CELL_SIZE);
+    const vx = ix * cellSize;
+    const vy = iy * cellSize;
+    renderer.setViewport(vx, vy, cellSize, cellSize);
+    renderer.setScissor(vx, vy, cellSize, cellSize);
     renderer.render(bakeScene, bakeCam);
   };
 
@@ -757,8 +787,16 @@ export function createVoxelTreeImpostorAtlas(
     bake();
   }
 
+  const canRebakeHeroes = (): boolean => {
+    for (let i = 0; i < IMPOSTOR_SPECIES.length; i++) {
+      const pos = heroGeometries[IMPOSTOR_SPECIES[i]].getAttribute('position');
+      if (!pos || !pos.array || pos.array.byteLength === 0) return false;
+    }
+    return true;
+  };
+
   const handleRestore = () => {
-    if (disposed) return;
+    if (disposed || !canRebakeHeroes()) return;
     if (bakePromise) {
       restartAsyncBake = true;
       return;
@@ -776,6 +814,8 @@ export function createVoxelTreeImpostorAtlas(
   return {
     surfaceTexture: surfaceTarget.texture,
     normalMetaTexture: normalMetaTarget.texture,
+    atlasSize,
+    cellSize,
     species: speciesGeos,
     get isBaked() {
       return baked;
@@ -820,6 +860,10 @@ export interface ImpostorMaterialOptions {
   orthoHalf: number;
   scaleXZMax: number;
   scaleYMax: number;
+  /** Square atlas resolution in pixels (defaults to `IMPOSTOR_ATLAS_SIZE` = 512). */
+  atlasSize?: number;
+  /** Optional `(scaleXZ, scaleY)` multiplier converting instance `iSize` units into hero-template units (default `[1, 1]`). */
+  scaleRatio?: readonly [number, number];
 }
 
 /** Build the runtime impostor color `ShaderMaterial` for L2 (3-cell blend) or L3–L6 (1-tap nearest). */
@@ -833,8 +877,11 @@ export function createImpostorColorMaterial(
 ): THREE.ShaderMaterial {
   const { species, highDetail, allowFarBlossom, level } = opts;
   const layer = IMPOSTOR_SPECIES_INDEX[species];
-  const cellPad = (0.5 / IMPOSTOR_CELL_SIZE).toFixed(6);
-  const cellMax = (1 - 0.5 / IMPOSTOR_CELL_SIZE).toFixed(6);
+  const atlasSize = resolveAtlasSize({ atlasSize: opts.atlasSize });
+  const cellSize = atlasSize / IMPOSTOR_GRID;
+  const cellPad = 0.5 / cellSize;
+  const cellMax = 1 - cellPad;
+  const maxMip = Math.max(1, Math.min(3, Math.log2(cellSize) - 3));
   const gridMax = (IMPOSTOR_GRID - 1).toFixed(1);
   const invGrid = (1 / IMPOSTOR_GRID).toFixed(6);
 
@@ -854,6 +901,10 @@ export function createImpostorColorMaterial(
     uniform sampler2D uChunkMeta;
     uniform float uCenterY;
     uniform float uOrthoHalf;
+    uniform float uCellPad;
+    uniform float uCellMax;
+    uniform float uCellSize;
+    uniform float uMaxMip;
 
     ${IMPOSTOR_OCT_GLSL}
 
@@ -903,7 +954,7 @@ export function createImpostorColorMaterial(
       vec3 cR, cU;
       impBasis(cellDir, cR, cU);
       vec2 cellUv = vec2(dot(localOffsetNorm, cR), dot(localOffsetNorm, cU)) * .5 + .5;
-      cellUv = clamp(cellUv, vec2(${cellPad}), vec2(${cellMax}));
+      cellUv = clamp(cellUv, vec2(uCellPad), vec2(uCellMax));
       return (cellIdx + cellUv) * ${invGrid};
     }
 
@@ -976,7 +1027,7 @@ export function createImpostorColorMaterial(
       // Explicit analytical mip level (zero fragment derivatives needed -> legal early discard).
       float worldDia = 2. * max(max(instScale.x, instScale.z), instScale.y) * uOrthoHalf;
       float screenPx = worldDia * abs(projectionMatrix[1][1]) * 540. / distCam;
-      vMip = clamp(log2(${IMPOSTOR_CELL_SIZE.toFixed(1)} / max(screenPx, 1.)), 0., 3.);
+      vMip = clamp(log2(uCellSize / max(screenPx, 1.)), 0., uMaxMip);
 
       float groveBand = sin(iPos.x * .0042 + sin(iPos.z * .0031) * 1.9) * .25
                       + sin(iPos.z * .0053 - iPos.x * .0027) * .25 + .5;
@@ -1099,6 +1150,7 @@ export function createImpostorColorMaterial(
     uniform highp sampler2DArray tImpNormalMeta;
     uniform float uSpeciesLayer;
     uniform float uTreeFarness;
+    uniform float uMaxMip;
 
     varying vec3 vWorld;
     varying vec3 vDepthVec;
@@ -1123,7 +1175,7 @@ export function createImpostorColorMaterial(
 
     void main(){
       // Explicit analytical textureLod() allows early silhouette discard BEFORE normal fetch, shadows, or lighting.
-      float alphaCut = mix(.48, .24, clamp(vMip / 3., 0., 1.));
+      float alphaCut = mix(.48, .24, clamp(vMip / max(uMaxMip, 1.), 0., 1.));
       ${highDetail ? `
       vec4 sA = textureLod(tImpSurface, vec3(vUvA, uSpeciesLayer), vMip);
       vec4 sB = textureLod(tImpSurface, vec3(vUvB, uSpeciesLayer), vMip);
@@ -1244,6 +1296,10 @@ export function createImpostorColorMaterial(
       uChunkSize: { value: opts.chunkSize },
       uCenterY: { value: opts.centerY },
       uOrthoHalf: { value: opts.orthoHalf },
+      uCellPad: { value: cellPad },
+      uCellMax: { value: cellMax },
+      uCellSize: { value: cellSize },
+      uMaxMip: { value: maxMip },
     },
     vertexShader,
     fragmentShader,
@@ -1255,7 +1311,7 @@ export function createImpostorColorMaterial(
   return mat;
 }
 
-/** Build the L2 impostor shadow-caster depth material (sun-aligned 1-tap alpha test). */
+/** Build the L1/L2 impostor shadow-caster depth material (sun-aligned 1-tap alpha test). */
 export function createImpostorDepthMaterial(
   env: Env,
   uForestEye: { value: THREE.Vector2 },
@@ -1264,8 +1320,15 @@ export function createImpostorDepthMaterial(
   opts: ImpostorMaterialOptions,
 ): THREE.ShaderMaterial {
   const layer = IMPOSTOR_SPECIES_INDEX[opts.species];
-  const cellPad = (0.5 / IMPOSTOR_CELL_SIZE).toFixed(6);
-  const cellMax = (1 - 0.5 / IMPOSTOR_CELL_SIZE).toFixed(6);
+  const atlasSize = resolveAtlasSize({ atlasSize: opts.atlasSize });
+  const cellSize = atlasSize / IMPOSTOR_GRID;
+  const cellPad = 0.5 / cellSize;
+  const cellMax = 1 - cellPad;
+  const depthMip = cellSize >= 64 ? 1.0 : 0.0;
+  const scaleRatio = new THREE.Vector2(
+    opts.scaleRatio ? opts.scaleRatio[0] : 1,
+    opts.scaleRatio ? opts.scaleRatio[1] : 1,
+  );
   const gridMax = (IMPOSTOR_GRID - 1).toFixed(1);
   const invGrid = (1 / IMPOSTOR_GRID).toFixed(6);
 
@@ -1284,6 +1347,9 @@ export function createImpostorDepthMaterial(
     uniform sampler2D uChunkMeta;
     uniform float uCenterY;
     uniform float uOrthoHalf;
+    uniform vec2 uScaleRatio;
+    uniform float uCellPad;
+    uniform float uCellMax;
 
     ${IMPOSTOR_OCT_GLSL}
 
@@ -1341,7 +1407,7 @@ export function createImpostorDepthMaterial(
         gl_Position = vec4(2., 2., 2., 1.);
         return;
       }
-      vec2 sc = iSize * vec2(${opts.scaleXZMax.toFixed(1)}, ${opts.scaleYMax.toFixed(1)});
+      vec2 sc = iSize * vec2(${opts.scaleXZMax.toFixed(1)}, ${opts.scaleYMax.toFixed(1)}) * uScaleRatio;
       vec2 xzAspect = aspectScaleXZ(iShape.z);
       vec3 instScale = vec3(sc.x * xzAspect.x * mix(.35, 1., grow), sc.y * grow, sc.x * xzAspect.y * mix(.35, 1., grow));
       vec3 centerW = iPos + vec3(0., uCenterY * instScale.y, 0.);
@@ -1360,7 +1426,7 @@ export function createImpostorDepthMaterial(
       vec3 cellDir = hemiOctDecode(cell / ${gridMax});
       vec3 cR, cU;
       impBasis(cellDir, cR, cU);
-      vec2 cellUv = clamp(vec2(dot(localOffsetNorm, cR), dot(localOffsetNorm, cU)) * .5 + .5, vec2(${cellPad}), vec2(${cellMax}));
+      vec2 cellUv = clamp(vec2(dot(localOffsetNorm, cR), dot(localOffsetNorm, cU)) * .5 + .5, vec2(uCellPad), vec2(uCellMax));
       vUv = (cell + cellUv) * ${invGrid};
       gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.);
     }
@@ -1370,9 +1436,10 @@ export function createImpostorDepthMaterial(
     #include <packing>
     uniform highp sampler2DArray tImpSurface;
     uniform float uSpeciesLayer;
+    uniform float uDepthMip;
     varying vec2 vUv;
     void main(){
-      if (textureLod(tImpSurface, vec3(vUv, uSpeciesLayer), 1.).a < .42) discard;
+      if (textureLod(tImpSurface, vec3(vUv, uSpeciesLayer), uDepthMip).a < .42) discard;
       gl_FragColor = packDepthToRGBA(gl_FragCoord.z);
     }
   `;
@@ -1390,6 +1457,10 @@ export function createImpostorDepthMaterial(
       uChunkSize: { value: opts.chunkSize },
       uCenterY: { value: opts.centerY },
       uOrthoHalf: { value: opts.orthoHalf },
+      uScaleRatio: { value: scaleRatio },
+      uCellPad: { value: cellPad },
+      uCellMax: { value: cellMax },
+      uDepthMip: { value: depthMip },
     },
     vertexShader,
     fragmentShader,

@@ -65,7 +65,7 @@ test('effectBudgetForTier scales smoothly and strictly across Tier 0 (Lowest) th
   assert.equal(tiers[0].volAtmoBlurPasses, 1);
   assert.equal(tiers[0].carsFraction, 0.25);
   assert.equal(tiers[0].carsHz, 15);
-  assert.equal(tiers[0].maxRenderPixels, 2_400_000);
+  assert.equal(tiers[0].maxRenderPixels, 950_000);
   assert.equal(regionalBudgetForTier(0).photoRadius, 1);
 
   // Strict monotonic scaling across every tier 0 -> 4 (no T2 === T3 plateau).
@@ -109,11 +109,11 @@ test('effectBudgetForTier scales smoothly and strictly across Tier 0 (Lowest) th
   assert.ok(tiers[3].carsFraction > tiers[2].carsFraction);
   assert.ok(tiers[3].terrainCacheLimit > tiers[2].terrainCacheLimit);
 
-  // Tier 4 Ultra runs full-res clouds, larger shadows, MSAA 8x ceiling, and expanded pixel cap.
+  // Tier 4 Ultra runs full-res clouds, 4096px shadows, MSAA 4x VRAM-safe ceiling, and 4K-class pixel cap.
   assert.equal(tiers[4].cloudScale, 1.0);
   assert.equal(tiers[4].cloudSteps, 56);
-  assert.equal(tiers[4].shadowSize, 6144);
-  assert.equal(tiers[4].msaaSamples, 8);
+  assert.equal(tiers[4].shadowSize, 4096);
+  assert.equal(tiers[4].msaaSamples, 4);
   assert.equal(tiers[4].bloomMaxWidth, 1600);
   assert.equal(tiers[4].bloomMips, 5);
   assert.equal(tiers[4].volAtmoScale, 0.48);
@@ -121,7 +121,7 @@ test('effectBudgetForTier scales smoothly and strictly across Tier 0 (Lowest) th
   assert.equal(tiers[4].volAtmoMistSteps, 24);
   assert.equal(tiers[4].volAtmoAuroraSteps, 24);
   assert.equal(tiers[4].volAtmoBlurPasses, 2);
-  assert.equal(tiers[4].maxRenderPixels, 9_600_000);
+  assert.equal(tiers[4].maxRenderPixels, 6_220_800);
 
   assert.deepEqual(tiers.map((t) => t.bloomMips), [3, 3, 3, 4, 5]);
   assert.deepEqual(tiers.map((t) => t.volAtmoScale), [0.30, 0.35, 0.40, 0.42, 0.48]);

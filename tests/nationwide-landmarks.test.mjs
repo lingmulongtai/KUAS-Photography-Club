@@ -88,13 +88,13 @@ test('all 16 nationwide voxel landmarks build cleanly with zero degenerate trian
     }
 
     // Strict orthogonal cardinal normals: |nx| + |ny| + |nz| === 1 and max(|nx|, |ny|, |nz|) === 1
-    for (let i = 0; i < nrm.array.length; i += 3) {
-      const nx = nrm.array[i];
-      const ny = nrm.array[i + 1];
-      const nz = nrm.array[i + 2];
+    for (let v = 0; v < nrm.count; v++) {
+      const nx = nrm.getX(v);
+      const ny = nrm.getY(v);
+      const nz = nrm.getZ(v);
       assert.ok(
         Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz),
-        `${spec.id}: finite normal at vertex ${i / 3}`,
+        `${spec.id}: finite normal at vertex ${v}`,
       );
       const ax = Math.abs(nx);
       const ay = Math.abs(ny);
@@ -103,7 +103,7 @@ test('all 16 nationwide voxel landmarks build cleanly with zero degenerate trian
       const linf = Math.max(ax, ay, az);
       assert.ok(
         Math.abs(l1 - 1) <= 1e-4 && Math.abs(linf - 1) <= 1e-4,
-        `${spec.id}: non-orthogonal normal (${nx}, ${ny}, ${nz}) at vertex ${i / 3}`,
+        `${spec.id}: non-orthogonal normal (${nx}, ${ny}, ${nz}) at vertex ${v}`,
       );
     }
 

@@ -216,7 +216,7 @@ test('pooled draw-call compaction, front-to-back renderOrder, L1 no duplicate sa
   // Verify front-to-back renderOrder by level (L0=1 .. L6=7), L1 sakura has ONLY 1 bucket per shadow flag (no lane 3 dup)
   const expectedOrderByOuter = new Map([
     [215, 1],
-    [680, 2],
+    [440, 2],
     [1480, 3],
     [3250, 4],
     [6300, 5],
@@ -234,7 +234,7 @@ test('pooled draw-call compaction, front-to-back renderOrder, L1 no duplicate sa
     assert.ok(mesh.renderOrder < 50, 'forest renderOrder must remain well below sky renderOrder');
 
     const key = mesh.material.customProgramCacheKey();
-    if (outerR === 680 && key === 'voxel-trees-sakura') l1SakuraBuckets++;
+    if (outerR === 440 && key === 'voxel-trees-sakura') l1SakuraBuckets++;
     if (outerR === 215 && key === 'voxel-trees-sakura') l0SakuraBuckets++;
     if (outerR >= 3250 && mesh.layers.isEnabled(SHADOW_LAYER)) l3PlusShadowEnabled++;
 
@@ -665,15 +665,23 @@ test('upper-hemisphere octahedral impostor bijection, tight 6-8 sided convex hul
   impForest.plant(arashiyama, 0);
 
   let l013dCount = 0;
+  let l1ShadowImpCount = 0;
   let l2ImpCount = 0;
   let l36ImpCount = 0;
 
   for (const mesh of impForest.group.children) {
     const key = mesh.material.customProgramCacheKey();
     const outerR = Math.round(Math.sqrt(mesh.material.uniforms.uOuterSq.value));
-    if (outerR <= 680) {
-      assert.ok(!key.includes('impostor'), `L0/L1 must stay 3D voxel geometry, got ${key}`);
-      l013dCount++;
+    if (outerR <= 440) {
+      if (mesh.layers.isEnabled(0)) {
+        assert.ok(!key.includes('impostor'), `L0/L1 color must stay 3D voxel geometry, got ${key}`);
+        l013dCount++;
+      } else if (outerR === 440 && mesh.layers.isEnabled(SHADOW_LAYER)) {
+        assert.equal(key, 'voxel-trees-impostor-depth', `L1 shadow proxy must use impostor depth, got ${key}`);
+        const tris = mesh.geometry.index.count / 3;
+        assert.ok(tris >= 4 && tris <= 6, `L1 shadow impostor must use 4-6 tri hull, got ${tris}`);
+        l1ShadowImpCount++;
+      }
     } else if (outerR === 1480) {
       assert.match(key, /^voxel-trees-impostor-.*-l2$/);
       const tris = mesh.geometry.index.count / 3;
@@ -705,7 +713,7 @@ test('upper-hemisphere octahedral impostor bijection, tight 6-8 sided convex hul
       l36ImpCount++;
     }
   }
-  assert.ok(l013dCount > 0 && l2ImpCount > 0 && l36ImpCount > 0);
+  assert.ok(l013dCount > 0 && l1ShadowImpCount > 0 && l2ImpCount > 0 && l36ImpCount > 0);
   assert.ok(impForest.warmupMeshes.length === impForest.group.children.length);
   impForest.restored();
   impForest.dispose();

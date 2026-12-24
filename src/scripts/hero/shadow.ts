@@ -22,21 +22,28 @@ export const SHADOW_LAYER = 1;
  */
 export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scene, env: Env, size: number) {
   let shadowSize = Math.max(1, Math.round(size));
-  const depth = new THREE.DepthTexture(1, 1);
-  depth.compareFunction = THREE.LessEqualCompare;
-  depth.minFilter = THREE.LinearFilter;
-  depth.magFilter = THREE.LinearFilter;
-  // Three requires a color attachment. Only the comparison depth texture is sampled.
-  const target = new THREE.WebGLRenderTarget(1, 1, {
-    format: THREE.RedFormat,
-    type: THREE.UnsignedByteType,
-    depthTexture: depth,
-    minFilter: THREE.NearestFilter,
-    magFilter: THREE.NearestFilter,
-    generateMipmaps: false,
-    depthBuffer: true,
-    stencilBuffer: false,
-  });
+  const createShadowTarget = (w: number, h: number) => {
+    const nextDepth = new THREE.DepthTexture(w, h);
+    nextDepth.compareFunction = THREE.LessEqualCompare;
+    nextDepth.minFilter = THREE.LinearFilter;
+    nextDepth.magFilter = THREE.LinearFilter;
+    // Three requires a color attachment. RedFormat (1 B/px) is the slimmest WebGL2-valid format;
+    // only the comparison depth texture is sampled.
+    const nextTarget = new THREE.WebGLRenderTarget(w, h, {
+      format: THREE.RedFormat,
+      type: THREE.UnsignedByteType,
+      depthTexture: nextDepth,
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      generateMipmaps: false,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    nextTarget.texture.generateMipmaps = false;
+    return { target: nextTarget, depth: nextDepth };
+  };
+  let { target, depth } = createShadowTarget(1, 1);
+  let targetAllocated = false;
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 4000);
   camera.layers.set(SHADOW_LAYER);
   // Use BasicDepthPacking (color buffer is disabled via gl.drawBuffers([gl.NONE])) and FrontSide
@@ -67,6 +74,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
     renderer.setRenderTarget(target);
     renderer.clear(false, true, false);
     renderer.setRenderTarget(prev);
+    targetAllocated = true;
   }
   clearShadow();
   env.uShadowTexel.value.set(1 / shadowSize, 1 / shadowSize);
@@ -77,12 +85,22 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   const last = new THREE.Vector3(0, -1, 0);
   let dirty = true;
   let softDirty = false;
-  renderer.domElement.addEventListener('webglcontextlost', () => target.dispose());
-  renderer.domElement.addEventListener('webglcontextrestored', () => {
+  let disposed = false;
+  const onContextLost = () => {
+    target.dispose();
+    targetAllocated = false;
+    warmupTarget?.depthTexture?.dispose();
+    warmupTarget?.dispose();
+    warmupTarget = null;
+  };
+  const onContextRestored = () => {
+    if (disposed) return;
     clearShadow();
     dirty = true;
     softDirty = false;
-  });
+  };
+  renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+  renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
   let lastRender = 0;
   const slicedWarmup = createSlicedShaderWarmup(renderer);
   let warmupTarget: THREE.WebGLRenderTarget | null = null;
@@ -102,6 +120,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
         depthBuffer: true,
         stencilBuffer: false,
       });
+      warmupTarget.texture.generateMipmaps = false;
     }
     return warmupTarget;
   };
@@ -114,11 +133,6 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
       }
     },
   };
-  renderer.domElement.addEventListener('webglcontextlost', () => {
-    warmupTarget?.depthTexture?.dispose();
-    warmupTarget?.dispose();
-    warmupTarget = null;
-  });
   const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
 
   function visitVisible(node: THREE.Object3D) {
@@ -248,11 +262,45 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
     },
     /** Resize the shadow map dynamically when the quality tier changes. */
     setSize(nextSize: number) {
+      if (disposed) return;
       const clamped = Math.max(1, Math.min(renderer.capabilities?.maxTextureSize || 8192, Math.round(nextSize)));
       if (clamped === shadowSize) return;
       shadowSize = clamped;
       env.uShadowTexel.value.set(1 / shadowSize, 1 / shadowSize);
+      // Immediately dispose an oversized RT so shrinking tiers or nighttime changes free VRAM right away.
+      if (target.width > 1 && target.width !== shadowSize) {
+        const oldTarget = target;
+        const oldDepth = depth;
+        oldTarget.dispose();
+        oldDepth.dispose();
+        const fresh = createShadowTarget(1, 1);
+        target = fresh.target;
+        depth = fresh.depth;
+        env.uShadowMap.value = depth;
+        clearShadow();
+      }
       dirty = true;
+    },
+    /** Estimated GPU bytes held by the sun shadow depth + R8 color render target. */
+    getRenderTargetBytes(): number {
+      let bytes = 0;
+      if (targetAllocated && !disposed) {
+        // R8 color (1 B/px) + 24/32-bit depth texture (4 B/px) = 5 B/px, no mipmaps.
+        bytes += target.width * target.height * 5;
+      }
+      if (warmupTarget && !disposed) {
+        bytes += warmupTarget.width * warmupTarget.height * 5;
+      }
+      return bytes;
+    },
+    getRenderTargetTextures(): THREE.Texture[] {
+      if (disposed) return [];
+      const out: THREE.Texture[] = [depth, target.texture];
+      if (warmupTarget) {
+        out.push(warmupTarget.texture);
+        if (warmupTarget.depthTexture) out.push(warmupTarget.depthTexture);
+      }
+      return out;
     },
     invalidate(immediate = true) {
       if (immediate) dirty = true;
@@ -260,6 +308,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
     },
     /** The first directly lit frame needs the current shadow, including below the horizon at twilight. */
     update(sunDir: THREE.Vector3, directSun: number) {
+      if (disposed) return;
       env.uShadowOn.value = directSun > 0 ? 1 : 0;
       if (directSun <= 0) {
         dirty = true;
@@ -280,13 +329,23 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
       dirty = false;
       softDirty = false;
       last.copy(sunDir);
-      if (target.width !== shadowSize) target.setSize(shadowSize, shadowSize);
+      if (target.width !== shadowSize) {
+        const oldTarget = target;
+        const oldDepth = depth;
+        oldTarget.dispose();
+        oldDepth.dispose();
+        const fresh = createShadowTarget(shadowSize, shadowSize);
+        target = fresh.target;
+        depth = fresh.depth;
+        env.uShadowMap.value = depth;
+      }
       fit(sunDir);
       visitVisible(scene);
       const prevTarget = renderer.getRenderTarget();
       const prevAutoClear = renderer.autoClear;
       try {
         renderer.setRenderTarget(target);
+        targetAllocated = true;
         // The draw buffer selection belongs to this framebuffer. Casters still run their discard tests.
         const gl = renderer.getContext() as WebGL2RenderingContext;
         gl.drawBuffers([gl.NONE]);
@@ -299,6 +358,21 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
         renderer.setRenderTarget(prevTarget);
         renderer.autoClear = prevAutoClear;
       }
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      targetAllocated = false;
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
+      slicedWarmup.dispose();
+      warmupTarget?.depthTexture?.dispose();
+      warmupTarget?.dispose();
+      warmupTarget = null;
+      target.dispose();
+      depth.dispose();
+      fallbackFront.dispose();
+      fallbackDouble.dispose();
     },
   };
 }

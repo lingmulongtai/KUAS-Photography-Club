@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { FIELD, PADDY, type GroundFeature } from './ground-relief-data.ts';
+import { releaseGeometryOnUpload } from './geometry-memory.ts';
 
 type Point = { x: number; z: number };
 type Section = readonly [offset: number, height: number];
@@ -26,6 +27,7 @@ export class GroundGeometry {
     geometry.setAttribute('aSurface', new THREE.Float32BufferAttribute(this.surface, 4));
     geometry.setIndex(this.indices);
     geometry.computeBoundingSphere();
+    releaseGeometryOnUpload(geometry);
     return geometry;
   }
 }

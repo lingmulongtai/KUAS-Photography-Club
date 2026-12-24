@@ -196,7 +196,7 @@ export function buildKansaiBoundaryMask(coarseTex: THREE.Texture): KansaiBoundar
 let cachedBoundaryMaskPromise: Promise<KansaiBoundaryMask | null> | null = null;
 /** Lightweight 3.5 KB Kansai 5-prefecture mask loader for nationwide streaming before full regional-ground loads. */
 export function loadKansaiBoundaryMask(): Promise<KansaiBoundaryMask | null> {
-  return (cachedBoundaryMaskPromise ??= decodedTexture('/kansai/borders/prefectures.webp')
+  return (cachedBoundaryMaskPromise ??= decodedTexture('/kansai/borders/prefectures.webp', undefined, { keepBitmap: true })
     .then((tex) => {
       const mask = buildKansaiBoundaryMask(tex);
       tex.dispose();
@@ -570,18 +570,22 @@ const fragmentShader = `
 
 export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,aniso:number,legacy:Box[],onPhoto:(layers:RegionalPhotoLayers)=>void,prepare:(model:THREE.Object3D)=>Promise<unknown>,upload:(photo:THREE.Texture,needed:()=>boolean)=>Promise<void>,onShadowDirty?:()=>void,uploadMesh?:(model:THREE.Object3D,needed:()=>boolean)=>Promise<void>) {
   const [{grid,patches},surveys]=await Promise.all([loadJSON<GroundSurvey>('kansai/ground.json'),loadJSON<District[]>('kansai/districts/index.json')]);
+  let boundaryMask: KansaiBoundaryMask | null = null;
   const [heights,boundary,cover,fine]=await Promise.all([
     loadGrid(grid),boundaryUniforms().then(async uniforms=>{
+      // Extract CPU boundary mask before GPU upload closes the ImageBitmap backing store.
+      boundaryMask = buildKansaiBoundaryMask(uniforms.coarse.value);
       // These integer lookups decide land ownership. Upload them intact before the first regional draw.
       for(const {value} of Object.values(uniforms)){
         await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
         await upload(value,()=>true);
+        if(value.source?.dataReady)value.onUpdate?.(value);
       }
       return uniforms;
     }),loadBinary('kansai/canopy.bin').then(decodeTreeCover),
     Promise.all(surveys.flatMap(s=>s.grid?[s.grid]:[]).map(async grid=>new Grid(grid,await loadGrid(grid)))),
   ]);
-  const boundaryMask = buildKansaiBoundaryMask(boundary.coarse.value);
+  if (!boundaryMask) boundaryMask = await loadKansaiBoundaryMask();
   const coverBox = cover.box, coverW = cover.width, coverH = cover.height;
   const step=(coverBox[2]-coverBox[0])/coverW;
   const canStride=Math.max(1,Math.ceil(Math.max(coverW,coverH)/1280));
@@ -607,29 +611,22 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       sliceStart = performance.now();
     }
   }
-  // Nibble-pack canopy values (0..15; sentinel 16 = 0) to halve the 26.8 MB full-grid array.
-  const nibbleLen = Math.ceil((coverW * coverH) / 2);
-  const canopyNibbles = new Uint8Array(nibbleLen);
-  const rawCells = cover.cells;
-  for (let i = 0, n = rawCells.length; i < n; i += 2) {
-    const a = rawCells[i] === 16 ? 0 : (rawCells[i] & 0x0f);
-    const b = i + 1 < n && rawCells[i + 1] !== 16 ? (rawCells[i + 1] & 0x0f) : 0;
-    canopyNibbles[i >> 1] = a | (b << 4);
-    if ((i & 0x3fffe) === 0x3fffe) {
-      const elapsed = performance.now() - sliceStart;
-      if (!hasFrameBudget(elapsed)) {
-        await yieldFrameWork(elapsed);
-        sliceStart = performance.now();
-      }
-    }
-  }
+  // Drop the 26.8 MB full-res canopy grid immediately; serve coarse regional audio/forest queries
+  // directly from `canBytes` (~1 MB, bilinearly interpolated) instead of retaining a 13.4 MB nibble array.
+  // Central Kyoto uses `woodland.bin` (`activeWoodlandRaster`), never `regional.canopy`.
   (cover as { cells: Uint8Array }).cells = new Uint8Array(0);
+  const canInvStep = 1 / (step * canStride);
   function canopy(x:number,z:number){
-    const col=Math.floor((x-coverBox[0])/step),row=Math.floor((z-coverBox[1])/step);
-    if(col<0 || row<0 || col>=coverW || row>=coverH)return 0;
-    const idx=row*coverW+col;
-    const byte=canopyNibbles[idx>>1];
-    return ((idx&1)?(byte>>4):(byte&0x0f))/15;
+    if(x<coverBox[0] || x>=coverBox[2] || z<coverBox[1] || z>=coverBox[3])return 0;
+    const fx=THREE.MathUtils.clamp((x-coverBox[0])*canInvStep-0.5,0,canW-1);
+    const fz=THREE.MathUtils.clamp((z-coverBox[1])*canInvStep-0.5,0,canH-1);
+    const x0=Math.floor(fx),z0=Math.floor(fz);
+    const x1=Math.min(x0+1,canW-1),z1=Math.min(z0+1,canH-1);
+    const tx=fx-x0,tz=fz-z0;
+    const row0=z0*canW,row1=z1*canW;
+    const top=canBytes[row0+x0]*(1-tx)+canBytes[row0+x1]*tx;
+    const bot=canBytes[row1+x0]*(1-tx)+canBytes[row1+x1]*tx;
+    return (top*(1-tz)+bot*tz)/255;
   }
   const canopyTex=new THREE.DataTexture(canBytes,canW,canH,THREE.RedFormat);
   canopyTex.generateMipmaps=true;
@@ -696,7 +693,11 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
             await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
             if (!job.needed()) { job.resolve(false); continue; }
             await upload(job.photo, job.needed);
-            job.resolve(job.needed());
+            const stillNeeded = job.needed();
+            if (stillNeeded && job.photo.source?.dataReady) {
+              job.photo.onUpdate?.(job.photo);
+            }
+            job.resolve(stillNeeded);
           } catch (err) {
             job.reject(err);
           }
@@ -748,9 +749,31 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       emitPhoto();
     },
   );
-  let running=0,last= -Infinity;
+  const PATCH_SHADOW_DIST = 18000;
   const fallbackBudget=regionalBudgetForTier(2);
+  let activeTier:number=fallbackBudget.tier;
   let activeUnload=fallbackBudget.groundUnload;
+  const patchShouldCastShadow=(distance:number,tier:number)=>tier>=2 && distance<=PATCH_SHADOW_DIST;
+  const applyQualityTier=(tier:number)=>{
+    const normalized=Math.max(0,Math.min(4,Math.round(tier)));
+    if(normalized===activeTier)return;
+    activeTier=normalized;
+    photos.setCacheLimit(activeTier<=1?80:180);
+    let shadowTouched=false;
+    for(const state of states){
+      if(!state.mesh)continue;
+      const wantShadow=patchShouldCastShadow(state.distance,activeTier);
+      const hasShadow=state.mesh.layers.isEnabled(SHADOW_LAYER);
+      if(wantShadow!==hasShadow){
+        if(wantShadow)state.mesh.layers.enable(SHADOW_LAYER);
+        else state.mesh.layers.disable(SHADOW_LAYER);
+        shadowTouched=true;
+      }
+    }
+    if(shadowTouched)onShadowDirty?.();
+  };
+  photos.setCacheLimit(activeTier<=1?80:180);
+  let running=0,last= -Infinity;
   function startPatchLoad(state:(typeof states)[number], keepPredicate?:()=>boolean, urgent=false):Promise<void>{
     if(state.mesh)return Promise.resolve();
     if(state.pending && state.pendingPromise)return state.pendingPromise;
@@ -764,7 +787,8 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       if(!geometry){photo.dispose();return;}
       const material=new THREE.ShaderMaterial({uniforms:{...env,...boundary,uPhoto:{value:photo},uFarPhoto,uFarPhotoBox,uFarPhotoMatch,uWidePhoto,uWidePhotoBox,uWidePhotoMatch,uMidPhoto,uMidPhotoBox,uMidPhotoMatch,uClose,uCloseBox,uCloseMatch,uGroundFar,uDistrict,uDistrictBox,uInset,uInsetBox,uKyotoBox,uCanopy,uCanopyBox,uCanopyOn},vertexShader,fragmentShader,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
       const mesh=new THREE.Mesh(geometry,material);
-      mesh.layers.enable(SHADOW_LAYER);
+      const castsShadow=patchShouldCastShadow(state.distance,activeTier);
+      if(castsShadow)mesh.layers.enable(SHADOW_LAYER);
       await prepare(mesh);
       if(!keep()){mesh.geometry.dispose();material.dispose();photo.dispose();return;}
       if(uploadMesh)await uploadMesh(mesh,keep);
@@ -773,7 +797,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       state.mesh=mesh;
       scene.add(mesh);
       freezeStaticObject(mesh);
-      onShadowDirty?.();
+      if(castsShadow)onShadowDirty?.();
     }).catch(()=>{state.retry=Math.max(last, performance.now()/1000)+10;}).finally(()=>{state.pending=false;state.pendingPromise=null;running--;});
     state.pendingPromise = job;
     return job;
@@ -781,6 +805,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
 
   function update(x:number,z:number,y:number,now:number,destination?:{x:number;z:number},dirX=0,dirZ=0,budget:RegionalQualityBudget=fallbackBudget,dirY=-0.25,birdFlying=false,approach=false) {
     syncKyotoBox();
+    applyQualityTier(budget.tier);
     const minInterval = birdFlying && !approach ? 0.35 : 0.15;
     if(now-last<minInterval)return;
     last=now;
@@ -790,8 +815,10 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     const altitude=Math.max(0,y-ground(x,z));
     const closeRadius:RegionalPhotoRadius=budget.photoRadius;
     const midRadius:RegionalPhotoRadius=closeRadius>=3?3:2;
-    const wideRadius:RegionalPhotoRadius=3;
+    const wideRadius:RegionalPhotoRadius=activeTier<=1?2:3;
     const farRadius:RegionalPhotoRadius=closeRadius===1?2:3;
+    const farMinAlt=activeTier<=1?700:0;
+    const closeMaxAlt=activeTier<=1?700:0;
     const targets=computePhotoLayerTargets({
       x,z,altitude,dirX,dirZ,dirY,destination,birdFlying,
       closeRadius,midRadius,wideRadius,farRadius,
@@ -809,6 +836,9 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       farRadius,
       wideTilePx:closeRadius===1?192:256,
       farTilePx:closeRadius===1?224:256,
+      farMinAlt,
+      closeMaxAlt,
+      idleDisposeSec:10,
       midTarget:targets.mid,
       wideTarget:targets.wide,
       farTarget:targets.far,
@@ -819,17 +849,28 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       birdFlying,
       approach,
     });
+    let shadowTouched=false;
     for(const state of states){
       state.distance=boxDistance(x,z,state.patch.box);
       if(state.mesh && state.distance>activeUnload){
+        const hadShadow=state.mesh.layers.isEnabled(SHADOW_LAYER);
         scene.remove(state.mesh);
         state.mesh.geometry.dispose();
         state.mesh.material.uniforms.uPhoto.value.dispose();
         state.mesh.material.dispose();
         state.mesh=null;
-        onShadowDirty?.();
+        if(hadShadow)shadowTouched=true;
+      } else if(state.mesh){
+        const wantShadow=patchShouldCastShadow(state.distance,activeTier);
+        const hasShadow=state.mesh.layers.isEnabled(SHADOW_LAYER);
+        if(wantShadow!==hasShadow){
+          if(wantShadow)state.mesh.layers.enable(SHADOW_LAYER);
+          else state.mesh.layers.disable(SHADOW_LAYER);
+          shadowTouched=true;
+        }
       }
     }
+    if(shadowTouched)onShadowDirty?.();
     const maxGroundConcurrency = birdFlying && !approach ? 1 : budget.groundConcurrency;
     const maxGroundLoad = birdFlying && !approach ? Math.min(budget.groundLoad, budget.groundFar + 8000) : budget.groundLoad;
     const ordered = states.sort((a,b)=>a.distance-b.distance);
@@ -854,6 +895,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     opts?:{focusX?:number;focusZ?:number;radiusM?:number;timeoutMs?:number;stillNeeded?:()=>boolean},
   ):Promise<void>{
     syncKyotoBox();
+    applyQualityTier(budget.tier);
     const focusX = opts?.focusX ?? x;
     const focusZ = opts?.focusZ ?? z;
     const radiusM = opts?.radiusM ?? 18000;
@@ -880,13 +922,19 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     const insideLegacy = legacy.some(b => boxDistance(focusX, focusZ, b) === 0);
     // Kick off orthophotos alongside the immediately covering ground patches so z13..z16 imagery uploads promptly.
     const closeRadius: RegionalPhotoRadius = budget.photoRadius;
+    const wideRadius: RegionalPhotoRadius = activeTier <= 1 ? 2 : 3;
+    const farMinAlt = activeTier <= 1 ? 700 : 0;
+    const closeMaxAlt = activeTier <= 1 ? 700 : 0;
     const photoJob = !insideLegacy
       ? photos.preload(focusX, focusZ, Math.min(Math.max(40, y - ground(focusX, focusZ)), 180), now, {
           radius: closeRadius,
-          wideRadius: 3,
+          wideRadius,
           farRadius: closeRadius === 1 ? 2 : 3,
           wideTilePx: closeRadius === 1 ? 192 : 256,
           farTilePx: closeRadius === 1 ? 224 : 256,
+          farMinAlt,
+          closeMaxAlt,
+          idleDisposeSec: 10,
           maxZoom: budget.photoMaxZoom,
           z17MaxAlt: budget.photoZ17MaxAlt,
           coveredZoom,
@@ -913,7 +961,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     const handoff=states.filter(({patch:{box:b}})=>b[0]<BAY_HANDOFF.x && b[2]>k[0] && b[3]>BAY_HANDOFF.z && b[1]<k[3]);
     return handoff.length>0 && handoff.every(s=>s.mesh);
   };
-  return {bounds:grid.box,ground,canopy,update,preloadArea,bayHandoffReady,imagery:{uDistrict,uDistrictBox,uInset,uInsetBox},boundaryMask};
+  return {bounds:grid.box,ground,canopy,update,preloadArea,bayHandoffReady,setQualityTier:applyQualityTier,setPhotoCacheLimit:photos.setCacheLimit,imagery:{uDistrict,uDistrictBox,uInset,uInsetBox},boundaryMask};
 }
 
 /** Zero-network warmup proxy for the regional-ground terrain/sea shader on no-KHR devices. */

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { freezeStaticObject } from '../static-scene.ts';
+import { releaseGeometryOnUpload } from '../geometry-memory.ts';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
 import type { Heightfield } from '../heightfield.ts';
 import type { Box } from '../geo.ts';
@@ -10,6 +11,7 @@ import {
   chunkBounds,
   forestFineStep,
   forestLevels,
+  forestLevelsForTier,
   woodland,
   seasonalWoodland,
   type ForestLevel,
@@ -80,7 +82,24 @@ const VIEW_CONE_MOVE_DIST = 48;
 const VIEW_CONE_FAR_MOVE_DIST = 192;
 const VIEW_CONE_TURN_COS = Math.cos(18 * RAD);
 const VIEW_CONE_PAD_RAD = 22 * RAD;
-const VIEW_CONE_STALE_SLACK = 0.25;
+const VIEW_CONE_STALE_SLACK = 0.10;
+const VIEW_CONE_FAR_STALE_SLACK = 0.20;
+const HYSTERESIS_RETENTION_PAD_M = 64;
+const BUCKET_SHRINK_MIN_CAP = 512;
+const BUCKET_SHRINK_RATIO = 0.30;
+const BUCKET_SHRINK_HOLD_MS = 10_000;
+const BUCKET_SHRINK_SWEEP_MS = 2_000;
+const EXTRA_NEAR_OUTER_DESKTOP = 320;
+const EXTRA_NEAR_OUTER_MOBILE = 150;
+const EXTRA_REPACK_MOVE_DIST = 32;
+// Aligned with adaptive-quality.ts `forestCacheBytes` so initial setup and dynamic tier changes match.
+const TIER_CACHE_BYTES = [
+  6_000_000,  // Tier 0 (Lowest)
+  10_000_000, // Tier 1 (Low)
+  16_000_000, // Tier 2 (Medium)
+  24_000_000, // Tier 3 (High)
+  36_000_000, // Tier 4 (Ultra)
+] as const;
 
 const STATIC_GEO_ATTRS = [
   'position',
@@ -94,10 +113,14 @@ const STATIC_GEO_ATTRS = [
 ] as const;
 
 export interface CreateVoxelForestOptions {
-  /** Optional WebGLRenderer to bake 8x8 upper-hemisphere octahedral impostors for L2–L6. */
+  /** Optional WebGLRenderer to bake 8x8 upper-hemisphere octahedral impostors for L2–L6 (and L1 shadows). */
   renderer?: THREE.WebGLRenderer;
   /** Defer impostor atlas GPU baking to cooperative `bakeAsync()` slices during `plantInitialAsync`. */
   deferImpostorBake?: boolean;
+  /** Use compact 256×256×4 impostor atlas (4x VRAM savings) for mobile Tier 0–1. */
+  lite?: boolean;
+  /** Explicit square impostor atlas resolution in pixels (default `lite ? 256 : 512`). */
+  atlasSize?: number;
   /** Optional serializable snapshots to offload chunk scanning & 24B packing to `voxel-forest.worker.ts`. */
   workerInputs?: VoxelForestWorkerInputs;
 }
@@ -1433,6 +1456,106 @@ export function buildVoxelTreeTemplates(): Record<VoxelTreeTemplateName, VoxelTr
   return out;
 }
 
+/**
+ * Release module-scope cached CPU `DenseVoxelGrid` and `RawVoxelMesh` buffers once template
+ * geometries and impostors have been baked/uploaded. Future `buildVoxelTreeTemplates()` calls
+ * cleanly rebuild on demand if ever invoked again.
+ */
+export function releaseVoxelTreeTemplateCache(): void {
+  for (let i = 0; i < VOXEL_TREE_TEMPLATE_BUILDERS.length; i++) {
+    delete cachedTemplateData[VOXEL_TREE_TEMPLATE_BUILDERS[i][0]];
+  }
+}
+
+/**
+ * Compact 12-triangle closed axis-aligned shadow crown proxy for L1 fallback shadows when
+ * octahedral impostors are unavailable (84 tris -> 12 tris per instance).
+ */
+function buildL1ShadowCrownGeometry(
+  naturalRadius: number,
+  naturalHeight: number,
+  taperXZ = 0.88,
+): THREE.BufferGeometry {
+  const rx = naturalRadius * taperXZ;
+  const rz = naturalRadius * taperXZ;
+  const y0 = naturalHeight * 0.22;
+  const y1 = naturalHeight;
+  const x0 = -rx, x1 = rx;
+  const z0 = -rz, z1 = rz;
+
+  const positions = new Float32Array(24 * 3);
+  const normals = new Float32Array(24 * 3);
+  const colors = new Float32Array(24 * 3);
+  const voxels = new Float32Array(24 * 4);
+  const parts = new Float32Array(24);
+  const cells = new Float32Array(24 * 3);
+  const localY = new Float32Array(24);
+  const indices = new Uint16Array(36);
+
+  const faces: readonly {
+    n: readonly [number, number, number];
+    verts: readonly (readonly [number, number, number, number, number])[];
+  }[] = [
+    { n: [1, 0, 0], verts: [[x1, y0, z1, 0, 0], [x1, y0, z0, 1, 0], [x1, y1, z0, 1, 1], [x1, y1, z1, 0, 1]] },
+    { n: [-1, 0, 0], verts: [[x0, y0, z0, 0, 0], [x0, y0, z1, 1, 0], [x0, y1, z1, 1, 1], [x0, y1, z0, 0, 1]] },
+    { n: [0, 1, 0], verts: [[x0, y1, z1, 0, 0], [x1, y1, z1, 1, 0], [x1, y1, z0, 1, 1], [x0, y1, z0, 0, 1]] },
+    { n: [0, -1, 0], verts: [[x0, y0, z0, 0, 0], [x1, y0, z0, 1, 0], [x1, y0, z1, 1, 1], [x0, y0, z1, 0, 1]] },
+    { n: [0, 0, 1], verts: [[x0, y0, z1, 0, 0], [x1, y0, z1, 1, 0], [x1, y1, z1, 1, 1], [x0, y1, z1, 0, 1]] },
+    { n: [0, 0, -1], verts: [[x1, y0, z0, 0, 0], [x0, y0, z0, 1, 0], [x0, y1, z0, 1, 1], [x1, y1, z0, 0, 1]] },
+  ];
+
+  const invH = 1 / Math.max(0.5, naturalHeight);
+  for (let f = 0; f < 6; f++) {
+    const face = faces[f];
+    const base = f * 4;
+    for (let c = 0; c < 4; c++) {
+      const vi = base + c;
+      const v3 = vi * 3;
+      const v4 = vi * 4;
+      const [px, py, pz, u, v] = face.verts[c];
+      positions[v3] = px;
+      positions[v3 + 1] = py;
+      positions[v3 + 2] = pz;
+      normals[v3] = face.n[0];
+      normals[v3 + 1] = face.n[1];
+      normals[v3 + 2] = face.n[2];
+      colors[v3] = 0.062;
+      colors[v3 + 1] = 0.128;
+      colors[v3 + 2] = 0.030;
+      voxels[v4] = u;
+      voxels[v4 + 1] = v;
+      voxels[v4 + 2] = 1.0;
+      voxels[v4 + 3] = 0.0;
+      parts[vi] = 0;
+      cells[v3] = px;
+      cells[v3 + 1] = py;
+      cells[v3 + 2] = pz;
+      localY[vi] = py * invH;
+    }
+    const i6 = f * 6;
+    indices[i6] = base;
+    indices[i6 + 1] = base + 1;
+    indices[i6 + 2] = base + 2;
+    indices[i6 + 3] = base;
+    indices[i6 + 4] = base + 2;
+    indices[i6 + 5] = base + 3;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('aVoxel', new THREE.BufferAttribute(voxels, 4));
+  geo.setAttribute('aPart', new THREE.BufferAttribute(parts, 1));
+  geo.setAttribute('aCell', new THREE.BufferAttribute(cells, 3));
+  geo.setAttribute('aLocalY', new THREE.BufferAttribute(localY, 1));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.boundingBox = new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
+  geo.boundingSphere = new THREE.Sphere();
+  geo.boundingBox.getBoundingSphere(geo.boundingSphere);
+  return geo;
+}
+
 interface ChunkLaneData {
   lane: number;
   pos: Float32Array;
@@ -1487,11 +1610,12 @@ interface PooledBucket {
   sphere: THREE.Sphere;
   capacity: number;
   count: number;
+  underutilizedSinceMs: number;
   dirty: boolean;
   packedChunks: ChunkRecord[];
   packedSlots: number[];
   packedCounts: number[];
-  packedExtraTiles: ExtraTile[];
+  packedExtraSig: string;
 }
 
 interface ExtraTile {
@@ -1539,56 +1663,122 @@ export function createVoxelForest(
   onCommit?: (shadowTouched: boolean) => void,
   options?: CreateVoxelForestOptions,
 ) {
-  const levels = forestLevels(quality);
+  let levels: readonly ForestLevel[] = forestLevels(quality);
   const fine = forestFineStep(quality);
   let maxCacheBytes = quality >= 0.95 ? 24 * 1024 * 1024 : quality > 0.75 ? 12 * 1024 * 1024 : 8 * 1024 * 1024;
+  let currentQualityTier: number | null = null;
+  let maxShadowLevel = 2; // Default: L0 + L1 + L2 (+ extra -1); Tier 1 -> L0 only (0), Tier 0 -> disabled (-2)
+  let reflectionModeActive = false;
+  let extraNearOuter = EXTRA_NEAR_OUTER_DESKTOP;
+  let extraPackEyeX = 0;
+  let extraPackEyeZ = 0;
+  let extraEyeInitialized = false;
+  const shadowLevelAllowed = (level: number): boolean => level <= maxShadowLevel;
 
   let coverageFn = coverage;
   let evergreenFn = evergreenAt;
   let photoFallbackFlag = photoFallback;
 
-  const templates = buildVoxelTreeTemplates();
-
-  const pickTemplate = (level: number, lane: number): { template: VoxelTreeTemplate; mode: ShaderMode } => {
-    if (level < 0) {
-      if (lane === 2) return { template: templates.sakuraNear, mode: 'sakura' };
-      if (lane === 3) return { template: templates.sakuraWeepingNear, mode: 'sakura' };
-      if (lane === 4) return { template: templates.bambooNear, mode: 'bamboo' };
-      if (lane === 1) return { template: templates.cedarNear, mode: 'cedar' };
-      return { template: templates.broadleafNear, mode: 'near' };
-    }
-    if (level === 0) {
-      if (lane === 2) return { template: templates.sakuraNear, mode: 'sakura' };
-      if (lane === 3) return { template: templates.sakuraWeepingNear, mode: 'sakura' };
-      if (lane === 4) return { template: templates.bambooNear, mode: 'bamboo' };
-      if (lane === 1) return { template: templates.cedarNear, mode: 'cedar' };
-      return { template: templates.broadleafNear, mode: 'near' };
+  const pickTemplateSpec = (level: number, lane: number): { name: VoxelTreeTemplateName; mode: ShaderMode } => {
+    if (level <= 0) {
+      if (lane === 2) return { name: 'sakuraNear', mode: 'sakura' };
+      if (lane === 3) return { name: 'sakuraWeepingNear', mode: 'sakura' };
+      if (lane === 4) return { name: 'bambooNear', mode: 'bamboo' };
+      if (lane === 1) return { name: 'cedarNear', mode: 'cedar' };
+      return { name: 'broadleafNear', mode: 'near' };
     }
     if (level === 1) {
-      if (lane === 2 || lane === 3) return { template: templates.sakuraMid, mode: 'sakura' };
-      if (lane === 4) return { template: templates.bambooMid, mode: 'bamboo' };
-      if (lane === 1) return { template: templates.cedarMid, mode: 'cedar' };
-      return { template: templates.broadleafMid, mode: 'near' };
+      if (lane === 2 || lane === 3) return { name: 'sakuraMid', mode: 'sakura' };
+      if (lane === 4) return { name: 'bambooMid', mode: 'bamboo' };
+      if (lane === 1) return { name: 'cedarMid', mode: 'cedar' };
+      return { name: 'broadleafMid', mode: 'near' };
     }
     if (level === 2) {
-      if (lane === 2 || lane === 3) return { template: templates.sakuraStand, mode: 'sakura' };
-      if (lane === 4) return { template: templates.bambooStand, mode: 'bamboo' };
-      if (lane === 1) return { template: templates.cedarStand, mode: 'cedar' };
-      return { template: templates.broadleafStand, mode: 'far' };
+      if (lane === 2 || lane === 3) return { name: 'sakuraStand', mode: 'sakura' };
+      if (lane === 4) return { name: 'bambooStand', mode: 'bamboo' };
+      if (lane === 1) return { name: 'cedarStand', mode: 'cedar' };
+      return { name: 'broadleafStand', mode: 'far' };
     }
     if (level === 3) {
-      if (lane === 1) return { template: templates.cedarClump, mode: 'cedar' };
-      return { template: templates.broadleafClump, mode: 'far' };
+      if (lane === 1) return { name: 'cedarClump', mode: 'cedar' };
+      return { name: 'broadleafClump', mode: 'far' };
     }
     if (level === 4) {
-      if (lane === 1) return { template: templates.cedarFar, mode: 'cedar' };
-      return { template: templates.broadleafFar, mode: 'far' };
+      if (lane === 1) return { name: 'cedarFar', mode: 'cedar' };
+      return { name: 'broadleafFar', mode: 'far' };
     }
     if (level === 5) {
-      return { template: templates.horizonNear, mode: 'far' };
+      return { name: 'horizonNear', mode: 'far' };
     }
-    return { template: templates.horizonFar, mode: 'far' };
+    return { name: 'horizonFar', mode: 'far' };
   };
+
+  // Extract lightweight metrics and only the BufferGeometries actually rendered so closures never
+  // retain DenseVoxelGrid / RawVoxelMesh CPU buffers after setup & impostor baking.
+  const templateMetrics = {} as Record<VoxelTreeTemplateName, WorkerTemplateMetric>;
+  const templateGeos: Partial<Record<VoxelTreeTemplateName, THREE.BufferGeometry>> = {};
+  const l1ShadowCrownGeos = new Map<number, THREE.BufferGeometry>();
+  let impostorAtlas: VoxelTreeImpostorAtlas | null = null;
+
+  const releaseUsedTemplateGeometries = () => {
+    for (const geo of Object.values(templateGeos)) {
+      if (geo) releaseGeometryOnUpload(geo, { skipBounds: true });
+    }
+    for (const geo of l1ShadowCrownGeos.values()) {
+      releaseGeometryOnUpload(geo, { skipBounds: true });
+    }
+  };
+
+  {
+    const rawTemplates = buildVoxelTreeTemplates();
+    const useImpostors = Boolean(options?.renderer);
+    for (const [rawName, tpl] of Object.entries(rawTemplates) as [VoxelTreeTemplateName, VoxelTreeTemplate][]) {
+      templateMetrics[rawName] = {
+        naturalRadius: tpl.naturalRadius,
+        naturalHeight: tpl.naturalHeight,
+        footingDepthLocal: Math.max(0, -tpl.raw.bounds.min[1]),
+      };
+      if (useImpostors && tpl.lod >= 2) {
+        // L2–L6 render via 4–6 tri octahedral impostors; discard unused 3D far template wrappers immediately.
+        tpl.geometry.dispose();
+      } else {
+        templateGeos[rawName] = tpl.geometry;
+      }
+    }
+
+    if (options?.renderer) {
+      impostorAtlas = createVoxelTreeImpostorAtlas(
+        options.renderer,
+        {
+          broadleaf: rawTemplates.broadleafNear,
+          cedar: rawTemplates.cedarNear,
+          sakura: rawTemplates.sakuraNear,
+          bamboo: rawTemplates.bambooNear,
+        },
+        {
+          deferBake: options.deferImpostorBake,
+          lite: options.lite,
+          atlasSize: options.atlasSize,
+          onHullsReady: releaseUsedTemplateGeometries,
+        },
+      );
+      if (impostorAtlas.isBaked) {
+        releaseVoxelTreeTemplateCache();
+      }
+    } else {
+      // Fallback 12-tri closed shadow crown proxies for L1 shadow buckets when impostors are unavailable.
+      for (const [lane, name, taper] of [
+        [0, 'broadleafMid', 0.90],
+        [1, 'cedarMid', 0.80],
+        [2, 'sakuraMid', 0.90],
+        [4, 'bambooMid', 0.86],
+      ] as const) {
+        const m = templateMetrics[name];
+        l1ShadowCrownGeos.set(lane, buildL1ShadowCrownGeometry(m.naturalRadius, m.naturalHeight, taper));
+      }
+      releaseUsedTemplateGeometries();
+    }
+  }
 
   const makePhotoSampler = (entry: ForestPhotoSource) => {
     const { box: photoBox } = entry;
@@ -2074,22 +2264,12 @@ export function createVoxelForest(
 
   let disposed = false;
 
-  // Optional 8×8 upper-hemisphere octahedral impostor atlas for mid-far LODs (L2–L6) when renderer is supplied.
-  const impostorAtlas: VoxelTreeImpostorAtlas | null = options?.renderer
-    ? createVoxelTreeImpostorAtlas(
-        options.renderer,
-        {
-          broadleaf: templates.broadleafNear,
-          cedar: templates.cedarNear,
-          sakura: templates.sakuraNear,
-          bamboo: templates.bambooNear,
-        },
-        { deferBake: options.deferImpostorBake },
-      )
-    : null;
-
-  const bucketCanShow = (bucket: PooledBucket): boolean =>
-    !bucket.isImpostor || Boolean(impostorAtlas?.isBaked);
+  const bucketCanShow = (bucket: PooledBucket): boolean => {
+    if (bucket.isImpostor && !impostorAtlas?.isBaked) return false;
+    if (bucket.isShadow && !shadowLevelAllowed(bucket.level)) return false;
+    if (reflectionModeActive && !bucket.isShadow && !bucket.isImpostor && bucket.level <= 1) return false;
+    return true;
+  };
 
   const pickMetrics = (level: number, lane: number): WorkerTemplateMetric => {
     if (impostorAtlas && level >= 2) {
@@ -2101,12 +2281,8 @@ export function createVoxelForest(
         footingDepthLocal: 0,
       };
     }
-    const { template } = pickTemplate(level, lane);
-    return {
-      naturalRadius: template.naturalRadius,
-      naturalHeight: template.naturalHeight,
-      footingDepthLocal: Math.max(0, -template.raw.bounds.min[1]),
-    };
+    const { name } = pickTemplateSpec(level, lane);
+    return templateMetrics[name];
   };
 
   // 1 steady ShaderMaterial per (level, mode) — zero 4-bit childMask explosion & zero fade cloning!
@@ -2114,6 +2290,14 @@ export function createVoxelForest(
   const depthMaterials = new Map<string, THREE.ShaderMaterial>();
   const impostorColorMaterials = new Map<string, THREE.ShaderMaterial>();
   const impostorDepthMaterials = new Map<string, THREE.ShaderMaterial>();
+  const levelMaterials: THREE.ShaderMaterial[][] = Array.from({ length: levels.length }, () => []);
+  const extra3dMaterials: THREE.ShaderMaterial[] = [];
+  const extraImpostorMaterials: THREE.ShaderMaterial[] = [];
+  const registerLevelMaterial = (level: number, mat: THREE.ShaderMaterial) => {
+    if (level >= 0 && level < levelMaterials.length) {
+      levelMaterials[level].push(mat);
+    }
+  };
 
   const makeLevelUniforms = (level: number, mode: ShaderMode) => {
     const seamStrength = level >= 2 ? 0.0 : level === 1 ? 0.30 : 0.95;
@@ -2135,7 +2319,7 @@ export function createVoxelForest(
       return {
         ...base,
         uInnerSq: { value: 0 },
-        uOuterSq: { value: 1e14 },
+        uOuterSq: { value: impostorAtlas ? extraNearOuter * extraNearOuter : 1e14 },
         uFallbackInnerSq: { value: 0 },
         uChunkSize: { value: 0 },
       };
@@ -2162,6 +2346,8 @@ export function createVoxelForest(
       const programKey = cacheKeyFor(mode);
       m.customProgramCacheKey = () => programKey;
       colorMaterials.set(k, m);
+      registerLevelMaterial(level, m);
+      if (level < 0) extra3dMaterials.push(m);
     }
     return m;
   };
@@ -2178,14 +2364,25 @@ export function createVoxelForest(
       const programKey = sakura ? 'voxel-trees-sakura-depth' : 'voxel-trees-depth';
       m.customProgramCacheKey = () => programKey;
       depthMaterials.set(k, m);
+      registerLevelMaterial(level, m);
+      if (level < 0) extra3dMaterials.push(m);
     }
     return m;
   };
 
-  const makeImpostorOpts = (level: number, sp: ImpostorSpecies) => {
+  const makeImpostorOpts = (level: number, sp: ImpostorSpecies, forL1Mid = false) => {
     const lv = levels[level];
     const info = impostorAtlas!.species[sp];
-    const farness = level === 2 ? 0.68 : level === 3 ? 0.85 : 1.0;
+    const farness = level <= 1 ? 0.30 : level === 2 ? 0.68 : level === 3 ? 0.85 : 1.0;
+    let scaleRatio: readonly [number, number] | undefined;
+    if (forL1Mid) {
+      const midLane = sp === 'cedar' ? 1 : sp === 'sakura' ? 2 : sp === 'bamboo' ? 4 : 0;
+      const midMetric = templateMetrics[pickTemplateSpec(1, midLane).name];
+      scaleRatio = [
+        midMetric.naturalRadius / info.naturalRadius,
+        midMetric.naturalHeight / info.naturalHeight,
+      ];
+    }
     return {
       species: sp,
       highDetail: level === 2,
@@ -2200,6 +2397,8 @@ export function createVoxelForest(
       orthoHalf: info.orthoHalf,
       scaleXZMax: SCALE_XZ_MAX,
       scaleYMax: SCALE_Y_MAX,
+      atlasSize: impostorAtlas!.atlasSize,
+      scaleRatio,
     };
   };
 
@@ -2216,6 +2415,42 @@ export function createVoxelForest(
         makeImpostorOpts(level, sp),
       );
       impostorColorMaterials.set(k, m);
+      registerLevelMaterial(level, m);
+    }
+    return m;
+  };
+
+  const getExtraImpostorColorMaterial = (sp: ImpostorSpecies): THREE.ShaderMaterial => {
+    const k = `${sp}:extra`;
+    let m = impostorColorMaterials.get(k);
+    if (!m) {
+      const info = impostorAtlas!.species[sp];
+      const farOuter = levels[levels.length - 1].outer;
+      m = createImpostorColorMaterial(
+        env,
+        uForestEye,
+        uChunkMeta,
+        impostorAtlas!.surfaceTexture,
+        impostorAtlas!.normalMetaTexture,
+        {
+          species: sp,
+          highDetail: true,
+          allowFarBlossom: false,
+          level: -1,
+          farness: 0.35,
+          innerSq: reflectionModeActive ? 0 : extraNearOuter * extraNearOuter,
+          outerSq: farOuter * farOuter,
+          fallbackInnerSq: 0,
+          chunkSize: 0,
+          centerY: info.centerY,
+          orthoHalf: info.orthoHalf,
+          scaleXZMax: SCALE_XZ_MAX,
+          scaleYMax: SCALE_Y_MAX,
+          atlasSize: impostorAtlas!.atlasSize,
+        },
+      );
+      impostorColorMaterials.set(k, m);
+      extraImpostorMaterials.push(m);
     }
     return m;
   };
@@ -2229,9 +2464,10 @@ export function createVoxelForest(
         uForestEye,
         uChunkMeta,
         impostorAtlas!.surfaceTexture,
-        makeImpostorOpts(level, sp),
+        makeImpostorOpts(level, sp, level === 1),
       );
       impostorDepthMaterials.set(k, m);
+      registerLevelMaterial(level, m);
     }
     return m;
   };
@@ -2313,12 +2549,26 @@ export function createVoxelForest(
     return { geo, pos, size, meta, slot, iPosAttr, iSizeAttr, metaBuf, iSlotAttr };
   };
 
-  const ensureBucketCapacity = (bucket: PooledBucket, needed: number) => {
-    if (needed <= bucket.capacity) return;
-    // Leave 25% headroom above `needed` so incremental chunk arrivals append in-place without reallocating.
-    const nextCap = Math.max(Math.ceil(needed * 1.25), Math.ceil(bucket.capacity * 1.5), 128);
+  const reallocateBucketGeometry = (bucket: PooledBucket, nextCap: number, copyCount = 0) => {
     const next = allocateBucketGeometry(bucket.shapeGeo, nextCap);
     const prevGeo = bucket.geo;
+    if (copyCount > 0) {
+      next.pos.set(bucket.pos.subarray(0, copyCount * 3));
+      next.size.set(bucket.size.subarray(0, copyCount * 2));
+      next.meta.set(bucket.meta.subarray(0, copyCount * 8));
+      next.slot.set(bucket.slot.subarray(0, copyCount));
+      next.geo.instanceCount = copyCount;
+      next.geo.boundingBox = bucket.bounds;
+      next.geo.boundingSphere = bucket.sphere;
+      next.iPosAttr.addUpdateRange(0, copyCount * 3);
+      next.iPosAttr.needsUpdate = true;
+      next.iSizeAttr.addUpdateRange(0, copyCount * 2);
+      next.iSizeAttr.needsUpdate = true;
+      next.metaBuf.addUpdateRange(0, copyCount * 8);
+      next.metaBuf.needsUpdate = true;
+      next.iSlotAttr.addUpdateRange(0, copyCount);
+      next.iSlotAttr.needsUpdate = true;
+    }
     bucket.geo = next.geo;
     bucket.pos = next.pos;
     bucket.size = next.size;
@@ -2333,20 +2583,89 @@ export function createVoxelForest(
     disposePooledGeo(prevGeo);
   };
 
-  const createPooledBucket = (level: number, lane: number, isShadow: boolean): PooledBucket => {
-    const useImpostor = Boolean(impostorAtlas && level >= 2);
+  const ensureBucketCapacity = (bucket: PooledBucket, needed: number) => {
+    if (needed <= bucket.capacity) return;
+    // Leave 25% headroom above `needed` so incremental chunk arrivals append in-place without reallocating.
+    const nextCap = Math.max(Math.ceil(needed * 1.25), Math.ceil(bucket.capacity * 1.5), 128);
+    bucket.underutilizedSinceMs = 0;
+    reallocateBucketGeometry(bucket, nextCap);
+  };
+
+  const shouldShrinkBucket = (bucket: PooledBucket, activeCount: number, nowMs: number): number => {
+    if (bucket.capacity <= BUCKET_SHRINK_MIN_CAP || activeCount >= bucket.capacity * BUCKET_SHRINK_RATIO) {
+      bucket.underutilizedSinceMs = 0;
+      return 0;
+    }
+    if (bucket.underutilizedSinceMs === 0) {
+      bucket.underutilizedSinceMs = nowMs;
+      return 0;
+    }
+    if (nowMs - bucket.underutilizedSinceMs <= BUCKET_SHRINK_HOLD_MS) {
+      return 0;
+    }
+    const targetCap = Math.max(256, Math.ceil(activeCount * 1.4));
+    if (targetCap >= bucket.capacity) {
+      bucket.underutilizedSinceMs = 0;
+      return 0;
+    }
+    return targetCap;
+  };
+
+  let lastShrinkSweepMs = 0;
+  const maybeShrinkUnderutilizedBuckets = (nowMs = performance.now()) => {
+    if (nowMs - lastShrinkSweepMs < BUCKET_SHRINK_SWEEP_MS) return;
+    lastShrinkSweepMs = nowMs;
+    for (let i = 0; i < levelBuckets.length; i++) {
+      const b = levelBuckets[i];
+      const targetCap = shouldShrinkBucket(b, b.count, nowMs);
+      if (targetCap > 0) {
+        b.underutilizedSinceMs = 0;
+        reallocateBucketGeometry(b, targetCap, b.count);
+      }
+    }
+    for (let i = 0; i < extraBuckets.length; i++) {
+      const b = extraBuckets[i];
+      const targetCap = shouldShrinkBucket(b, b.count, nowMs);
+      if (targetCap > 0) {
+        b.underutilizedSinceMs = 0;
+        reallocateBucketGeometry(b, targetCap, b.count);
+      }
+    }
+  };
+
+  const createPooledBucket = (
+    level: number,
+    lane: number,
+    isShadow: boolean,
+    forceImpostor = false,
+  ): PooledBucket => {
+    const useL1ShadowImpostor = Boolean(impostorAtlas && level === 1 && isShadow);
+    const useFarImpostor = Boolean(impostorAtlas && (level >= 2 || forceImpostor));
+    const useImpostor = useL1ShadowImpostor || useFarImpostor;
     let shapeGeo: THREE.BufferGeometry;
     let colorMat: THREE.ShaderMaterial;
     let depthMat: THREE.ShaderMaterial | undefined;
 
-    if (useImpostor) {
+    if (useL1ShadowImpostor) {
+      // L1 shadow pass uses 4–6 tri octahedral impostor hull + alpha-tested depth shader (84 -> 5 tris!).
       const sp = laneToImpostorSpecies(lane);
       shapeGeo = impostorAtlas!.species[sp].geometry;
-      colorMat = getImpostorColorMaterial(level, sp);
+      depthMat = getImpostorDepthMaterial(1, sp);
+      colorMat = depthMat;
+    } else if (useFarImpostor) {
+      const sp = laneToImpostorSpecies(lane);
+      shapeGeo = impostorAtlas!.species[sp].geometry;
+      colorMat = level < 0 ? getExtraImpostorColorMaterial(sp) : getImpostorColorMaterial(level, sp);
       if (level === 2) depthMat = getImpostorDepthMaterial(level, sp);
+    } else if (level === 1 && isShadow) {
+      // Fallback when impostors are unavailable: 12-tri closed canopy crown instead of 84-tri 3D Mid mesh.
+      const { name, mode } = pickTemplateSpec(1, lane);
+      shapeGeo = l1ShadowCrownGeos.get(lane === 3 ? 2 : lane) ?? templateGeos[name]!;
+      colorMat = getColorMaterial(1, mode);
+      depthMat = getDepthMaterial(1, mode === 'sakura');
     } else {
-      const { template, mode } = pickTemplate(level, lane);
-      shapeGeo = template.geometry;
+      const { name, mode } = pickTemplateSpec(level, lane);
+      shapeGeo = templateGeos[name]!;
       colorMat = getColorMaterial(level, mode);
       depthMat = getDepthMaterial(level, mode === 'sakura');
     }
@@ -2358,8 +2677,8 @@ export function createVoxelForest(
     // and lets Layer-0 color buckets frustum-cull behind-camera chunks while Layer-1 shadows stay 360°.
     if (isShadow) mesh.layers.set(SHADOW_LAYER);
     else mesh.layers.set(0);
-    // Front-to-back renderOrder (L0: 1, L1: 2, L2: 3, L3: 4, L4: 5, L5: 6, L6: 7) maximizes GPU Early-Z.
-    mesh.renderOrder = level <= 0 ? 1 : level + 1;
+    // Front-to-back renderOrder (L0/3D-extra: 1, L1: 2, L2/impostor-extra: 3, L3: 4 .. L6: 7) maximizes GPU Early-Z.
+    mesh.renderOrder = level < 0 && useImpostor ? 3 : level <= 0 ? 1 : level + 1;
     mesh.visible = false;
     freezeStaticObject(mesh);
     group.add(mesh);
@@ -2376,11 +2695,12 @@ export function createVoxelForest(
       sphere: new THREE.Sphere(),
       capacity: 1,
       count: 0,
+      underutilizedSinceMs: 0,
       dirty: false,
       packedChunks: [],
       packedSlots: [],
       packedCounts: [],
-      packedExtraTiles: [],
+      packedExtraSig: '',
     };
   };
 
@@ -2505,62 +2825,178 @@ export function createVoxelForest(
     if (z + extent > max.z) max.z = z + extent;
   };
 
-  // Build static campus/promenade extra trees into pooled (lane, isShadow) buckets.
+  // Build static campus/promenade extra trees into pooled (lane, isShadow) + optional far-impostor buckets.
   const extraTiles: ExtraTile[] = [];
   const extraBuckets: PooledBucket[] = [];
   let extraCount = 0;
 
+  type ExtraPackSlice = {
+    tile: ExtraTile;
+    indices: number[] | null;
+  };
+
   const repackExtraBuckets = () => {
+    const nowMs = performance.now();
+    const useNearDistanceCull = impostorAtlas !== null;
+    // Include max 1.1x transition stagger + repack move hysteresis + safety pad so trees enter 3D before crossing handoff.
+    const nearCullDist = extraNearOuter * 1.1 + EXTRA_REPACK_MOVE_DIST + 16;
+    const nearCullDistSq = nearCullDist * nearCullDist;
+
     for (let bi = 0; bi < extraBuckets.length; bi++) {
       const bucket = extraBuckets[bi];
-      const matching: ExtraTile[] = [];
+      const slices: ExtraPackSlice[] = [];
       let needed = 0;
-      for (let i = 0; i < extraTiles.length; i++) {
-        const tile = extraTiles[i];
-        if (tile.lane !== bucket.lane) continue;
-        if (bucket.isShadow && !boxInShadow(tile.box)) continue;
-        matching.push(tile);
-        needed += tile.count;
-      }
+      let sig = '';
 
-      // Skip GPU re-upload when the exact same extra tiles remain active in this bucket.
-      const prev = bucket.packedExtraTiles;
-      if (prev.length === matching.length) {
-        let same = true;
-        for (let i = 0; i < matching.length; i++) {
-          if (prev[i] !== matching[i]) {
-            same = false;
-            break;
+      if (bucket.isImpostor) {
+        const targetSpecies = laneToImpostorSpecies(bucket.lane);
+        for (let i = 0; i < extraTiles.length; i++) {
+          const tile = extraTiles[i];
+          if (laneToImpostorSpecies(tile.lane) !== targetSpecies) continue;
+          slices.push({ tile, indices: null });
+          needed += tile.count;
+          sig += `${i}:a|`;
+        }
+      } else if (!bucket.isShadow || shadowLevelAllowed(bucket.level)) {
+        for (let i = 0; i < extraTiles.length; i++) {
+          const tile = extraTiles[i];
+          if (tile.lane !== bucket.lane) continue;
+          if (bucket.isShadow && !boxInShadow(tile.box)) continue;
+          if (useNearDistanceCull) {
+            const dNear = boxDistNear(extraPackEyeX, extraPackEyeZ, tile.box);
+            if (dNear > nearCullDist) continue;
+            const dFar = boxDistFar(extraPackEyeX, extraPackEyeZ, tile.box);
+            if (dFar <= nearCullDist) {
+              slices.push({ tile, indices: null });
+              needed += tile.count;
+              sig += `${i}:a|`;
+            } else {
+              const picked: number[] = [];
+              const tPos = tile.pos;
+              for (let k = 0; k < tile.count; k++) {
+                const dx = tPos[k * 3] - extraPackEyeX;
+                const dz = tPos[k * 3 + 2] - extraPackEyeZ;
+                if (dx * dx + dz * dz <= nearCullDistSq) picked.push(k);
+              }
+              if (picked.length > 0) {
+                if (picked.length === tile.count) {
+                  slices.push({ tile, indices: null });
+                  sig += `${i}:a|`;
+                } else {
+                  slices.push({ tile, indices: picked });
+                  sig += `${i}:${picked.join(',')}|`;
+                }
+                needed += picked.length;
+              }
+            }
+          } else {
+            slices.push({ tile, indices: null });
+            needed += tile.count;
+            sig += `${i}:a|`;
           }
         }
-        if (same && (needed === 0 ? bucket.count === 0 : bucket.count === needed)) {
-          bucket.mesh.visible = bucket.count > 0;
-          continue;
-        }
       }
 
-      bucket.packedExtraTiles = matching;
+      // Skip GPU re-upload when the exact same extra instances remain active in this bucket.
+      if (
+        bucket.packedExtraSig === sig &&
+        (needed === 0 ? bucket.count === 0 : bucket.count === needed)
+      ) {
+        bucket.mesh.visible = bucket.count > 0 && bucketCanShow(bucket);
+        continue;
+      }
+
+      bucket.packedExtraSig = sig;
       if (needed === 0) {
         bucket.count = 0;
         bucket.geo.instanceCount = 0;
         bucket.mesh.visible = false;
+        const shrinkCap = shouldShrinkBucket(bucket, 0, nowMs);
+        if (shrinkCap > 0) {
+          bucket.underutilizedSinceMs = 0;
+          reallocateBucketGeometry(bucket, shrinkCap);
+        }
         continue;
       }
-      ensureBucketCapacity(bucket, needed);
+      if (needed > bucket.capacity) {
+        ensureBucketCapacity(bucket, needed);
+      } else {
+        const shrinkCap = shouldShrinkBucket(bucket, needed, nowMs);
+        if (shrinkCap > 0) {
+          bucket.underutilizedSinceMs = 0;
+          reallocateBucketGeometry(bucket, shrinkCap);
+        }
+      }
       bucket.bounds.makeEmpty();
       let write = 0;
-      for (let i = 0; i < matching.length; i++) {
-        const tile = matching[i];
-        bucket.pos.set(tile.pos, write * 3);
-        bucket.size.set(tile.size, write * 2);
-        bucket.meta.set(tile.meta, write * 8);
-        bucket.slot.fill(0, write, write + tile.count);
-        bucket.bounds.union(tile.bounds);
-        write += tile.count;
+      for (let i = 0; i < slices.length; i++) {
+        const { tile, indices } = slices[i];
+        if (indices === null) {
+          bucket.pos.set(tile.pos, write * 3);
+          if (bucket.isImpostor && impostorAtlas) {
+            const srcMetric = templateMetrics[pickTemplateSpec(-1, tile.lane).name];
+            const impInfo = impostorAtlas.species[laneToImpostorSpecies(tile.lane)];
+            const ratioXZ = srcMetric.naturalRadius / impInfo.naturalRadius;
+            const ratioY = srcMetric.naturalHeight / impInfo.naturalHeight;
+            if (Math.abs(ratioXZ - 1) > 1e-4 || Math.abs(ratioY - 1) > 1e-4) {
+              for (let k = 0; k < tile.count; k++) {
+                const s2 = k * 2;
+                const d2 = (write + k) * 2;
+                bucket.size[d2] = Math.max(0, Math.min(65535, Math.round(tile.size[s2] * ratioXZ)));
+                bucket.size[d2 + 1] = Math.max(0, Math.min(65535, Math.round(tile.size[s2 + 1] * ratioY)));
+              }
+            } else {
+              bucket.size.set(tile.size, write * 2);
+            }
+          } else {
+            bucket.size.set(tile.size, write * 2);
+          }
+          bucket.meta.set(tile.meta, write * 8);
+          bucket.slot.fill(0, write, write + tile.count);
+          bucket.bounds.union(tile.bounds);
+          write += tile.count;
+        } else {
+          const srcMetric = templateMetrics[pickTemplateSpec(-1, tile.lane).name];
+          const min = bucket.bounds.min;
+          const max = bucket.bounds.max;
+          for (let j = 0; j < indices.length; j++) {
+            const k = indices[j];
+            const s3 = k * 3;
+            const d3 = write * 3;
+            const x = tile.pos[s3];
+            const y = tile.pos[s3 + 1];
+            const z = tile.pos[s3 + 2];
+            bucket.pos[d3] = x;
+            bucket.pos[d3 + 1] = y;
+            bucket.pos[d3 + 2] = z;
+
+            const s2 = k * 2;
+            const d2 = write * 2;
+            const uXZ = tile.size[s2];
+            const uY = tile.size[s2 + 1];
+            bucket.size[d2] = uXZ;
+            bucket.size[d2 + 1] = uY;
+
+            const s8 = k * 8;
+            const d8 = write * 8;
+            for (let b = 0; b < 8; b++) bucket.meta[d8 + b] = tile.meta[s8 + b];
+            bucket.slot[write] = 0;
+
+            const extent = (uXZ / 65535) * SCALE_XZ_MAX * srcMetric.naturalRadius * 1.45;
+            const h = (uY / 65535) * SCALE_Y_MAX * srcMetric.naturalHeight;
+            if (x - extent < min.x) min.x = x - extent;
+            if (y < min.y) min.y = y;
+            if (z - extent < min.z) min.z = z - extent;
+            if (x + extent > max.x) max.x = x + extent;
+            if (y + h * 1.25 > max.y) max.y = y + h * 1.25;
+            if (z + extent > max.z) max.z = z + extent;
+            write++;
+          }
+        }
       }
       bucket.count = write;
       bucket.geo.instanceCount = write;
-      bucket.mesh.visible = write > 0;
+      bucket.mesh.visible = write > 0 && bucketCanShow(bucket);
       bucket.geo.boundingBox = bucket.bounds;
       bucket.geo.boundingSphere = bucket.bounds.getBoundingSphere(bucket.sphere);
       bucket.iPosAttr.clearUpdateRanges();
@@ -2576,6 +3012,20 @@ export function createVoxelForest(
       bucket.iSlotAttr.addUpdateRange(0, write);
       bucket.iSlotAttr.needsUpdate = true;
     }
+  };
+
+  const maybeRepackExtraForEye = (x: number, z: number) => {
+    if (!impostorAtlas || extraBuckets.length === 0) return;
+    if (
+      extraEyeInitialized &&
+      Math.hypot(x - extraPackEyeX, z - extraPackEyeZ) <= EXTRA_REPACK_MOVE_DIST
+    ) {
+      return;
+    }
+    extraPackEyeX = x;
+    extraPackEyeZ = z;
+    extraEyeInitialized = true;
+    repackExtraBuckets();
   };
 
   if (extra.length > 0) {
@@ -2594,11 +3044,11 @@ export function createVoxelForest(
         ? (weepingPick(t.x, t.z) < 0.28 ? 3 : 2)
         : (isBambooTree(t.x, t.z) ? 4 : 0);
       usedLanes.add(lane);
-      const { template } = pickTemplate(-1, lane);
+      const extraMetric = templateMetrics[pickTemplateSpec(-1, lane).name];
       const targetRadius = (lane === 4 ? 2.8 : 3.7) * s;
       const targetHeight = (lane === 4 ? 11.5 : 9.2) * s;
-      const scaleXZ = targetRadius / template.naturalRadius;
-      const scaleY = targetHeight / template.naturalHeight;
+      const scaleXZ = targetRadius / extraMetric.naturalRadius;
+      const scaleY = targetHeight / extraMetric.naturalHeight;
       const rotIdx = Math.floor(r() * 4) & 3;
       const treeSeed = r();
 
@@ -2645,6 +3095,17 @@ export function createVoxelForest(
       const nsb = createPooledBucket(-1, lane, false);
       extraBuckets.push(sb, nsb);
       allWarmupMeshes.push(sb.mesh, nsb.mesh);
+    }
+    if (impostorAtlas) {
+      const usedImpostorLanes = new Set<number>();
+      for (const lane of usedLanes) {
+        usedImpostorLanes.add(lane === 3 ? 2 : lane);
+      }
+      for (const impLane of usedImpostorLanes) {
+        const ib = createPooledBucket(-1, impLane, false, true);
+        extraBuckets.push(ib);
+        allWarmupMeshes.push(ib.mesh);
+      }
     }
     repackExtraBuckets();
   }
@@ -3016,7 +3477,7 @@ export function createVoxelForest(
   };
 
   const chunkMatchesBucketShadow = (rec: ChunkRecord, isShadow: boolean): boolean => {
-    if (isShadow) return rec.level <= 2 && boxInShadow(rec.box);
+    if (isShadow) return shadowLevelAllowed(rec.level) && boxInShadow(rec.box);
     return chunkInViewCone(rec.box);
   };
 
@@ -3045,6 +3506,7 @@ export function createVoxelForest(
 
   const repackBucket = (bucket: PooledBucket) => {
     bucket.dirty = false;
+    const nowMs = performance.now();
     const level = bucket.level;
     const lane = bucket.lane;
     const isShadow = bucket.isShadow;
@@ -3053,20 +3515,22 @@ export function createVoxelForest(
     const eligibleLanes: ChunkLaneData[] = [];
     const eligibleSet = new Set<ChunkRecord>();
     let maxNeeded = 0;
-    for (const rec of activeChunks.values()) {
-      if (rec.level !== level) continue;
-      if (!chunkMatchesBucketShadow(rec, isShadow)) continue;
-      const ld = findChunkLane(rec, lane);
-      if (!ld || ld.count === 0) continue;
-      eligibleRecs.push(rec);
-      eligibleLanes.push(ld);
-      eligibleSet.add(rec);
-      maxNeeded += ld.count;
+    if (!isShadow || shadowLevelAllowed(level)) {
+      for (const rec of activeChunks.values()) {
+        if (rec.level !== level) continue;
+        if (!chunkMatchesBucketShadow(rec, isShadow)) continue;
+        const ld = findChunkLane(rec, lane);
+        if (!ld || ld.count === 0) continue;
+        eligibleRecs.push(rec);
+        eligibleLanes.push(ld);
+        eligibleSet.add(rec);
+        maxNeeded += ld.count;
+      }
     }
 
     // Check whether existing GPU-resident prefix can be preserved (zero-change skip or append-only upload).
     const prevChunks = bucket.packedChunks;
-    if (prevChunks.length > 0) {
+    if (prevChunks.length > 0 && (!isShadow || shadowLevelAllowed(level))) {
       let prefixValid = true;
       let staleConeInst = 0;
       const packedSet = new Set<ChunkRecord>();
@@ -3091,7 +3555,8 @@ export function createVoxelForest(
         packedSet.add(rec);
       }
 
-      if (prefixValid && staleConeInst <= bucket.count * VIEW_CONE_STALE_SLACK) {
+      const staleSlack = level <= 1 ? VIEW_CONE_STALE_SLACK : VIEW_CONE_FAR_STALE_SLACK;
+      if (prefixValid && staleConeInst <= bucket.count * staleSlack) {
         let appendCapNeeded = 0;
         const appendIndices: number[] = [];
         for (let i = 0; i < eligibleRecs.length; i++) {
@@ -3101,39 +3566,43 @@ export function createVoxelForest(
           appendCapNeeded += eligibleLanes[i].count;
         }
 
-        if (appendIndices.length === 0) {
-          // Zero-change fast path: GPU buffers already hold the exact instance data.
-          bucket.mesh.visible = bucket.count > 0 && bucketCanShow(bucket);
-          return;
-        }
+        const projectedCount = bucket.count + appendCapNeeded;
+        const shrinkCap = shouldShrinkBucket(bucket, projectedCount, nowMs);
+        if (shrinkCap === 0) {
+          if (appendIndices.length === 0) {
+            // Zero-change fast path: GPU buffers already hold the exact instance data.
+            bucket.mesh.visible = bucket.count > 0 && bucketCanShow(bucket);
+            return;
+          }
 
-        if (bucket.count + appendCapNeeded <= bucket.capacity) {
-          // Append-only fast path: copy & bufferSubData ONLY the newly entered/arrived chunks at the tail.
-          const prevCount = bucket.count;
-          let write = prevCount;
-          for (let j = 0; j < appendIndices.length; j++) {
-            const idx = appendIndices[j];
-            const rec = eligibleRecs[idx];
-            const ld = eligibleLanes[idx];
-            const added = copyChunkIntoBucket(bucket, rec, ld, write);
-            bucket.packedChunks.push(rec);
-            bucket.packedSlots.push(rec.chunkSlot);
-            bucket.packedCounts.push(added);
-            write += added;
+          if (projectedCount <= bucket.capacity) {
+            // Append-only fast path: copy & bufferSubData ONLY the newly entered/arrived chunks at the tail.
+            const prevCount = bucket.count;
+            let write = prevCount;
+            for (let j = 0; j < appendIndices.length; j++) {
+              const idx = appendIndices[j];
+              const rec = eligibleRecs[idx];
+              const ld = eligibleLanes[idx];
+              const added = copyChunkIntoBucket(bucket, rec, ld, write);
+              bucket.packedChunks.push(rec);
+              bucket.packedSlots.push(rec.chunkSlot);
+              bucket.packedCounts.push(added);
+              write += added;
+            }
+            const totalAdded = write - prevCount;
+            bucket.count = write;
+            bucket.geo.instanceCount = write;
+            bucket.mesh.visible = write > 0 && bucketCanShow(bucket);
+            if (totalAdded > 0) {
+              bucket.geo.boundingBox = bucket.bounds;
+              bucket.geo.boundingSphere = bucket.bounds.getBoundingSphere(bucket.sphere);
+              markSubRangeDirty(bucket.iPosAttr, prevCount * 3, totalAdded * 3);
+              markSubRangeDirty(bucket.iSizeAttr, prevCount * 2, totalAdded * 2);
+              markSubRangeDirty(bucket.metaBuf, prevCount * 8, totalAdded * 8);
+              markSubRangeDirty(bucket.iSlotAttr, prevCount, totalAdded);
+            }
+            return;
           }
-          const totalAdded = write - prevCount;
-          bucket.count = write;
-          bucket.geo.instanceCount = write;
-          bucket.mesh.visible = write > 0 && bucketCanShow(bucket);
-          if (totalAdded > 0) {
-            bucket.geo.boundingBox = bucket.bounds;
-            bucket.geo.boundingSphere = bucket.bounds.getBoundingSphere(bucket.sphere);
-            markSubRangeDirty(bucket.iPosAttr, prevCount * 3, totalAdded * 3);
-            markSubRangeDirty(bucket.iSizeAttr, prevCount * 2, totalAdded * 2);
-            markSubRangeDirty(bucket.metaBuf, prevCount * 8, totalAdded * 8);
-            markSubRangeDirty(bucket.iSlotAttr, prevCount, totalAdded);
-          }
-          return;
         }
       }
     }
@@ -3145,10 +3614,23 @@ export function createVoxelForest(
       bucket.count = 0;
       bucket.geo.instanceCount = 0;
       bucket.mesh.visible = false;
+      const shrinkCap = shouldShrinkBucket(bucket, 0, nowMs);
+      if (shrinkCap > 0) {
+        bucket.underutilizedSinceMs = 0;
+        reallocateBucketGeometry(bucket, shrinkCap);
+      }
       return;
     }
 
-    ensureBucketCapacity(bucket, maxNeeded);
+    if (maxNeeded > bucket.capacity) {
+      ensureBucketCapacity(bucket, maxNeeded);
+    } else {
+      const shrinkCap = shouldShrinkBucket(bucket, maxNeeded, nowMs);
+      if (shrinkCap > 0) {
+        bucket.underutilizedSinceMs = 0;
+        reallocateBucketGeometry(bucket, shrinkCap);
+      }
+    }
     bucket.bounds.makeEmpty();
     bucket.packedChunks.length = 0;
     bucket.packedSlots.length = 0;
@@ -3210,11 +3692,16 @@ export function createVoxelForest(
     for (let i = 0; i < levelBuckets.length; i++) {
       const b = levelBuckets[i];
       if (!b.isImpostor) continue;
-      const shouldShow = b.count > 0;
+      const shouldShow = b.count > 0 && bucketCanShow(b);
       if (b.mesh.visible !== shouldShow) {
         b.mesh.visible = shouldShow;
         if (b.isShadow && shouldShow) shadowTouched = true;
       }
+    }
+    for (let i = 0; i < extraBuckets.length; i++) {
+      const b = extraBuckets[i];
+      if (!b.isImpostor) continue;
+      b.mesh.visible = b.count > 0 && bucketCanShow(b);
     }
     if (shadowTouched) {
       pendingShadowNotify = true;
@@ -3225,6 +3712,9 @@ export function createVoxelForest(
   const ensureImpostorBaked = (): Promise<void> | null => {
     if (!impostorAtlas || impostorAtlas.isBaked) return null;
     return impostorAtlas.bakeAsync(() => yieldFrameWork(4)).then(() => {
+      if (impostorAtlas?.isBaked) {
+        releaseVoxelTreeTemplateCache();
+      }
       revealBakedImpostorBuckets();
     });
   };
@@ -3244,7 +3734,7 @@ export function createVoxelForest(
     if (!rec.active) {
       rec.active = true;
       rec.chunkSlot = allocChunkSlot(rec.childMask, rec.fadeStart);
-      if (rec.level <= 2 && boxInShadow(rec.box) && rec.count > 0) shadowTouched = true;
+      if (shadowLevelAllowed(rec.level) && boxInShadow(rec.box) && rec.count > 0) shadowTouched = true;
       count += rec.count;
       activeChunks.set(rec.key, rec);
       markRecordDirty(rec);
@@ -3254,8 +3744,14 @@ export function createVoxelForest(
     return shadowTouched;
   };
 
-  const syncActive = (eye: { x: number; z: number }, bearing: number, deferFlush = false) => {
+  const syncActive = (
+    eye: { x: number; z: number },
+    bearing: number,
+    deferFlush = false,
+    skipHysteresis = false,
+  ) => {
     uForestEye.value.set(eye.x, eye.z);
+    maybeRepackExtraForEye(eye.x, eye.z);
     syncEye = { x: eye.x, z: eye.z };
     syncBearing = bearing;
     const bounds = hf.bounds;
@@ -3332,11 +3828,11 @@ export function createVoxelForest(
     // Retain recently-active clean chunks within a small hysteresis band outside the strict ring so
     // smooth walking appends newly-entered forward chunks without constantly compact-reuploading trailing ones.
     // The vertex shader still enforces exact per-tree inner/outer distance bounds with zero visual overlap.
-    if (freeChunkSlots.length >= 64) {
+    if (!skipHysteresis && freeChunkSlots.length >= 64) {
       for (const rec of activeChunks.values()) {
         if (nextActive.has(rec.key) || rec.dirty || !cache.has(rec.key)) continue;
         const lv = levels[rec.level];
-        const keepPad = Math.min(lv.chunkSize * 0.5, 180);
+        const keepPad = Math.min(lv.chunkSize * 0.5, HYSTERESIS_RETENTION_PAD_M);
         const dNear = boxDistNear(eye.x, eye.z, rec.box);
         if (dNear >= lv.outer * 1.1 + keepPad) continue;
         const dFar = boxDistFar(eye.x, eye.z, rec.box);
@@ -3819,9 +4315,11 @@ export function createVoxelForest(
 
   function follow(eye: { x: number; z: number }, bearing: number): Promise<void> | undefined {
     uForestEye.value.set(eye.x, eye.z);
+    maybeRepackExtraForEye(eye.x, eye.z);
     if (impostorAtlas && !impostorAtlas.isBaked) {
       void ensureImpostorBaked();
     }
+    maybeShrinkUnderutilizedBuckets();
     const stepDist = quality > 0.75 ? 24 : 32;
     const moved = !syncEye || Math.hypot(eye.x - syncEye.x, eye.z - syncEye.z) >= stepDist;
     const deltaBearing = Math.abs((((bearing - syncBearing) % 360) + 540) % 360 - 180);
@@ -3865,6 +4363,113 @@ export function createVoxelForest(
     return ensurePump();
   }
 
+  /**
+   * Dynamically adapt LOD ring radii, tree shadow casting tier, and chunk cache memory limit
+   * to the active adaptive quality tier (0..4) without rebuilding cached chunks.
+   */
+  function setQualityTier(tier: number, cacheBytes?: number) {
+    const clamped = Math.max(0, Math.min(4, Math.round(tier)));
+    if (clamped === currentQualityTier) return;
+    currentQualityTier = clamped;
+
+    levels = forestLevelsForTier(quality, clamped);
+    for (let l = 0; l < levels.length; l++) {
+      const lv = levels[l];
+      const innerSq = lv.inner * lv.inner;
+      const outerSq = lv.outer * lv.outer;
+      const fallbackInnerSq = lv.fallbackInner * lv.fallbackInner;
+      const mats = levelMaterials[l];
+      for (let i = 0; i < mats.length; i++) {
+        const u = mats[i].uniforms;
+        if (u.uInnerSq) u.uInnerSq.value = innerSq;
+        if (u.uOuterSq) u.uOuterSq.value = outerSq;
+        if (u.uFallbackInnerSq) u.uFallbackInnerSq.value = fallbackInnerSq;
+      }
+    }
+
+    const nextExtraNearOuter = clamped <= 1 ? EXTRA_NEAR_OUTER_MOBILE : EXTRA_NEAR_OUTER_DESKTOP;
+    const extraCutoffChanged = nextExtraNearOuter !== extraNearOuter;
+    extraNearOuter = nextExtraNearOuter;
+    if (impostorAtlas) {
+      const extraNearOuterSq = extraNearOuter * extraNearOuter;
+      const farOuter = levels[levels.length - 1].outer;
+      const farOuterSq = farOuter * farOuter;
+      for (let i = 0; i < extra3dMaterials.length; i++) {
+        extra3dMaterials[i].uniforms.uOuterSq.value = extraNearOuterSq;
+      }
+      for (let i = 0; i < extraImpostorMaterials.length; i++) {
+        const u = extraImpostorMaterials[i].uniforms;
+        u.uInnerSq.value = reflectionModeActive ? 0 : extraNearOuterSq;
+        u.uOuterSq.value = farOuterSq;
+      }
+    }
+
+    // Tier 0: zero tree shadows; Tier 1: L0 (+ extra close trees) only; Tier 2+: L0 + L1-impostor + L2-impostor.
+    const nextMaxShadowLevel = clamped === 0 ? -2 : clamped === 1 ? 0 : 2;
+    const shadowTierChanged = nextMaxShadowLevel !== maxShadowLevel;
+    maxShadowLevel = nextMaxShadowLevel;
+
+    maxCacheBytes =
+      typeof cacheBytes === 'number' && Number.isFinite(cacheBytes)
+        ? Math.max(2 * 1024 * 1024, Math.round(cacheBytes))
+        : TIER_CACHE_BYTES[clamped];
+
+    const extraShadowChanged = Boolean(impostorAtlas && extraCutoffChanged && shadowLevelAllowed(-1));
+    if (shadowTierChanged) {
+      for (let i = 0; i < levelBuckets.length; i++) {
+        if (levelBuckets[i].isShadow) levelBuckets[i].dirty = true;
+      }
+      pendingShadowNotify = true;
+    } else if (extraShadowChanged && extraBuckets.length > 0) {
+      pendingShadowNotify = true;
+    }
+    if (extraBuckets.length > 0 && (shadowTierChanged || (impostorAtlas !== null && extraCutoffChanged))) {
+      repackExtraBuckets();
+    }
+
+    if (planted) {
+      syncActive(planted.eye, planted.bearing, false, true);
+      if (buildQueue.length > 0 || inFlightChunks.size > 0) {
+        void ensurePump();
+      }
+    } else {
+      flushDirtyBuckets();
+      evictLru();
+    }
+
+    if (shadowTierChanged || (extraShadowChanged && extraBuckets.length > 0)) {
+      flushShadowCommit(true);
+    }
+    maybeShrinkUnderutilizedBuckets();
+  }
+
+  /**
+   * Zero-allocation planar water reflection toggle: hides heavy L0/L1 and 3D extra tree buckets
+   * during planar reflection passes while leaving lightweight 4–6 tri L2–L6 and extra impostors visible.
+   */
+  function setReflectionMode(active: boolean) {
+    if (active === reflectionModeActive) return;
+    reflectionModeActive = active;
+    for (let i = 0; i < levelBuckets.length; i++) {
+      const b = levelBuckets[i];
+      if (b.isShadow || b.level > 1) continue;
+      b.mesh.visible = active ? false : b.count > 0 && bucketCanShow(b);
+    }
+    const extraImpInnerSq = active ? 0 : extraNearOuter * extraNearOuter;
+    for (let i = 0; i < extraImpostorMaterials.length; i++) {
+      extraImpostorMaterials[i].uniforms.uInnerSq.value = extraImpInnerSq;
+    }
+    for (let i = 0; i < extraBuckets.length; i++) {
+      const b = extraBuckets[i];
+      if (b.isShadow) continue;
+      if (b.isImpostor) {
+        b.mesh.visible = b.count > 0 && bucketCanShow(b);
+      } else {
+        b.mesh.visible = active ? false : b.count > 0 && bucketCanShow(b);
+      }
+    }
+  }
+
   function setShadowRegion(box: THREE.Box3) {
     shadowBox = [box.min.x, box.min.z, box.max.x, box.max.z];
     for (let i = 0; i < levelBuckets.length; i++) {
@@ -3884,6 +4489,8 @@ export function createVoxelForest(
     if (dirtyFlushScheduled) {
       flushDirtyBuckets();
     }
+    maybeRepackExtraForEye(uForestEye.value.x, uForestEye.value.y);
+    maybeShrinkUnderutilizedBuckets();
     camera.getWorldDirection(viewTmpDir);
     const steep = Math.abs(viewTmpDir.y) > 0.78;
     const hLen = Math.hypot(viewTmpDir.x, viewTmpDir.z);
@@ -3964,7 +4571,9 @@ export function createVoxelForest(
     count = 0;
     impostorAtlas?.dispose();
     chunkMetaTex.dispose();
-    for (const tpl of Object.values(templates)) tpl.geometry.dispose();
+    for (const geo of Object.values(templateGeos)) geo?.dispose();
+    for (const geo of l1ShadowCrownGeos.values()) geo.dispose();
+    l1ShadowCrownGeos.clear();
     for (const m of colorMaterials.values()) m.dispose();
     for (const m of depthMaterials.values()) m.dispose();
     for (const m of impostorColorMaterials.values()) m.dispose();
@@ -3973,6 +4582,9 @@ export function createVoxelForest(
     depthMaterials.clear();
     impostorColorMaterials.clear();
     impostorDepthMaterials.clear();
+    for (let l = 0; l < levelMaterials.length; l++) levelMaterials[l].length = 0;
+    extra3dMaterials.length = 0;
+    extraImpostorMaterials.length = 0;
   }
 
   return {
@@ -3987,6 +4599,8 @@ export function createVoxelForest(
     cancelPlant,
     contains,
     refreshExclusions,
+    setQualityTier,
+    setReflectionMode,
     setShadowRegion,
     updateView,
     setCacheLimit(bytes: number) {

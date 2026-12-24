@@ -147,53 +147,129 @@ export const CLOUD_COLUMN_LOOKUP = /* glsl */ `
   }
 `;
 
+export interface CloudColumnsOptions {
+  /** Total column map width in texels (2 side-by-side pages; default 2048). */
+  width?: number;
+  /** Column map height in texels (default 1024). */
+  height?: number;
+}
+
+const CEIL_PAGE = SIZE / BLOCK;
+
+function normalizeColumnDims(width?: number, height?: number): { width: number; height: number } {
+  const rawH = Number.isFinite(height) && (height as number) > 0
+    ? (height as number)
+    : Number.isFinite(width) && (width as number) > 0
+      ? (width as number) / 2
+      : SIZE;
+  const h = Math.max(128, Math.min(SIZE, Math.round(rawH)));
+  const rawW = Number.isFinite(width) && (width as number) > 0 ? (width as number) : h * 2;
+  const pageW = Math.max(128, Math.min(SIZE, Math.round(rawW / 2)));
+  return { width: pageW * 2, height: h };
+}
+
+function createColumnTarget(w: number, h: number): THREE.WebGLRenderTarget {
+  // Half-float precision prevents 8-bit elevation staircasing across cloud crowns and undersides.
+  const rt = new THREE.WebGLRenderTarget(w, h, {
+    type: THREE.HalfFloatType,
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    depthBuffer: false,
+    stencilBuffer: false,
+    generateMipmaps: false,
+  });
+  rt.texture.generateMipmaps = false;
+  return rt;
+}
+
 /** Store the cloud crown, edge coverage and anvil coverage in the moving weather field.
  * The volume still evaluates billows, lighting and erosion at their actual 3D positions. */
-export function createCloudColumns(shape: Record<'uStyle' | 'uClear' | 'uCover', THREE.IUniform<number>>) {
-  // Half-float precision prevents 8-bit elevation staircasing across cloud crowns and undersides.
-  const target = new THREE.WebGLRenderTarget(2 * SIZE, SIZE, {
-    type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
-    depthBuffer: false, stencilBuffer: false, generateMipmaps: false,
-  });
+export function createCloudColumns(
+  shape: Record<'uStyle' | 'uClear' | 'uCover', THREE.IUniform<number>>,
+  options?: CloudColumnsOptions,
+) {
+  let dims = normalizeColumnDims(options?.width, options?.height);
+  let target = createColumnTarget(dims.width, dims.height);
   const anchor = new THREE.Vector2();
-  const ceilings = new THREE.WebGLRenderTarget(2 * SIZE / BLOCK, SIZE / BLOCK, {
-    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false, stencilBuffer: false,
+  const ceilings = new THREE.WebGLRenderTarget(2 * CEIL_PAGE, CEIL_PAGE, {
+    format: THREE.RedFormat,
+    type: THREE.UnsignedByteType,
+    minFilter: THREE.NearestFilter,
+    magFilter: THREE.NearestFilter,
+    depthBuffer: false,
+    stencilBuffer: false,
+    generateMipmaps: false,
   });
+  ceilings.texture.generateMipmaps = false;
   const uniforms = {
     uColumnAnchor: { value: anchor }, uColumnEye: { value: new THREE.Vector2() },
     uCloudColumns: { value: null as THREE.Texture | null }, uColumnCeilings: { value: null as THREE.Texture | null },
     uColumnsReady: { value: false },
   };
+  const bakeSizeUniform = { value: new THREE.Vector2(dims.width, dims.height) };
+  const targetPageSizeUniform = { value: new THREE.Vector2(dims.width / 2, dims.height) };
   const material = new THREE.ShaderMaterial({
-    uniforms: { uStyle: shape.uStyle, uClear: shape.uClear, uCover: shape.uCover, uColumnAnchor: uniforms.uColumnAnchor },
+    uniforms: {
+      uStyle: shape.uStyle,
+      uClear: shape.uClear,
+      uCover: shape.uCover,
+      uColumnAnchor: uniforms.uColumnAnchor,
+      uBakeSize: bakeSizeUniform,
+    },
     depthTest: false, depthWrite: false, blending: THREE.NoBlending,
     vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }',
     fragmentShader: /* glsl */ `
       ${NOISE_GLSL}
       ${CLOUD_COLUMN_GLSL}
       uniform vec2 uColumnAnchor;
+      uniform vec2 uBakeSize;
       void main(){
-        bool nearPage = gl_FragCoord.x < ${SIZE}.;
-        vec2 texel = gl_FragCoord.xy - vec2(nearPage ? 0. : ${SIZE}., 0.) - ${SIZE / 2}.;
+        vec2 uv = gl_FragCoord.xy / max(uBakeSize, vec2(1.));
+        bool nearPage = uv.x < .5;
+        vec2 pageUv = vec2(nearPage ? uv.x * 2. : (uv.x - .5) * 2., uv.y);
+        // Map normalized page UV back to canonical ${SIZE}x${SIZE} world cells so
+        // 512x256, 1024x512, and 2048x1024 targets cover the exact same world footprint.
+        vec2 texel = (pageUv - .5) * ${SIZE}.;
         // Always evaluate the same integer world cell at its centre, including after a recenter.
         float scale = nearPage ? 3. : 1.;
         gl_FragColor = vec4(cloudColumn((uColumnAnchor * scale + texel) / (${GRID} * scale)), 1.);
       }
     `,
   });
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  const planeGeo = new THREE.PlaneGeometry(2, 2);
+  const mesh = new THREE.Mesh(planeGeo, material);
   const maxMaterial = new THREE.ShaderMaterial({
-    uniforms: { uCloudColumns: {value:target.texture} }, depthTest: false, depthWrite: false, blending: THREE.NoBlending,
+    uniforms: {
+      uCloudColumns: { value: target.texture },
+      uTargetPageSize: targetPageSizeUniform,
+    },
+    depthTest: false, depthWrite: false, blending: THREE.NoBlending,
     vertexShader: material.vertexShader,
     fragmentShader: /* glsl */ `
       uniform sampler2D uCloudColumns;
+      uniform vec2 uTargetPageSize;
       void main(){
-        ivec2 first = ivec2(gl_FragCoord.xy) * ${BLOCK};
-        int page = first.x / ${SIZE} * ${SIZE};
+        ivec2 tile = ivec2(gl_FragCoord.xy);
+        int pageIdx = tile.x >= ${CEIL_PAGE} ? 1 : 0;
+        ivec2 localTile = ivec2(tile.x - pageIdx * ${CEIL_PAGE}, tile.y);
+        int pageW = max(1, int(uTargetPageSize.x + .5));
+        int pageH = max(1, int(uTargetPageSize.y + .5));
+        int pageStart = pageIdx * pageW;
+        // Cover the full canonical ${BLOCK}x${BLOCK} cell footprint plus a 1-texel bilinear apron at any target resolution.
+        int x0 = (localTile.x * pageW) / ${CEIL_PAGE} - 1;
+        int x1 = ((localTile.x + 1) * pageW + ${CEIL_PAGE - 1}) / ${CEIL_PAGE};
+        int y0 = (localTile.y * pageH) / ${CEIL_PAGE} - 1;
+        int y1 = ((localTile.y + 1) * pageH + ${CEIL_PAGE - 1}) / ${CEIL_PAGE};
         float top = 0.;
-        for (int y=-1; y<=${BLOCK}; ++y) for (int x=-1; x<=${BLOCK}; ++x) {
-          ivec2 p = clamp(first + ivec2(x,y), ivec2(page,0), ivec2(page+${SIZE-1},${SIZE-1}));
-          top = max(top, texelFetch(uCloudColumns, p, 0).r);
+        for (int dy = 0; dy <= ${BLOCK + 1}; ++dy) {
+          int py = y0 + dy;
+          if (py > y1) break;
+          for (int dx = 0; dx <= ${BLOCK + 1}; ++dx) {
+            int px = x0 + dx;
+            if (px > x1) break;
+            ivec2 p = clamp(ivec2(pageStart + px, py), ivec2(pageStart, 0), ivec2(pageStart + pageW - 1, pageH - 1));
+            top = max(top, texelFetch(uCloudColumns, p, 0).r);
+          }
         }
         gl_FragColor = vec4(top,0.,0.,1.);
       }
@@ -202,45 +278,97 @@ export function createCloudColumns(shape: Record<'uStyle' | 'uClear' | 'uCover',
   mesh.frustumCulled = false;
   const scene = new THREE.Scene(), camera = new THREE.Camera();
   scene.add(mesh);
-  let lastWeather: object | undefined, failed = false;
+  let lastWeather: object | undefined, failed = false, disposed = false, allocated = false, fboVerified = false;
+  let verifiedW = 0, verifiedH = 0;
+
   return {
     uniforms, mesh,
+    get width() { return dims.width; },
+    get height() { return dims.height; },
+    setSize(width: number, height: number) {
+      if (disposed) return;
+      const next = normalizeColumnDims(width, height);
+      if (next.width === dims.width && next.height === dims.height) return;
+      dims = next;
+      target.dispose();
+      target = createColumnTarget(dims.width, dims.height);
+      bakeSizeUniform.value.set(dims.width, dims.height);
+      targetPageSizeUniform.value.set(dims.width / 2, dims.height);
+      maxMaterial.uniforms.uCloudColumns.value = target.texture;
+      uniforms.uColumnsReady.value = false;
+      uniforms.uCloudColumns.value = null;
+      lastWeather = undefined;
+      allocated = false;
+    },
+    getRenderTargetBytes(): number {
+      if (disposed || failed || !allocated) return 0;
+      return target.width * target.height * 8 + ceilings.width * ceilings.height * 1;
+    },
+    getRenderTargetTextures(): THREE.Texture[] {
+      if (disposed) return [];
+      return [target.texture, ceilings.texture];
+    },
     restored() {
       uniforms.uColumnsReady.value = failed = false;
       uniforms.uCloudColumns.value = uniforms.uColumnCeilings.value = null;
       lastWeather = undefined;
+      allocated = false;
+      fboVerified = false;
+      verifiedW = 0;
+      verifiedH = 0;
     },
     update(renderer: THREE.WebGLRenderer, x: number, z: number, weather: object) {
+      if (disposed) return;
       const cx = x * GRID, cz = z * GRID;
       uniforms.uColumnEye.value.set(cx - anchor.x, cz - anchor.y);
       if (failed || (lastWeather === weather &&
         Math.max(Math.abs(cx - anchor.x), Math.abs(cz - anchor.y)) < RECENTER)) return;
-      const previous = renderer.getRenderTarget(), onError = renderer.debug.onShaderError, diagnostics=renderer.debug.checkShaderErrors;
+      const previous = renderer.getRenderTarget(), onError = renderer.debug.onShaderError, diagnostics = renderer.debug.checkShaderErrors;
       anchor.set(Math.floor(cx), Math.floor(cz));
       uniforms.uColumnEye.value.set(cx - anchor.x, cz - anchor.y);
+      const grew = dims.width > verifiedW || dims.height > verifiedH;
+      const needCheck = !fboVerified || grew;
       try {
         renderer.setRenderTarget(target);
         const gl = renderer.getContext();
-        if (!uniforms.uColumnsReady.value && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) { failed = true; return; }
-        if(!uniforms.uColumnsReady.value && diagnostics!==false)renderer.debug.checkShaderErrors=true;
+        if (needCheck && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) { failed = true; return; }
+        if (!uniforms.uColumnsReady.value && diagnostics !== false) renderer.debug.checkShaderErrors = true;
         renderer.debug.onShaderError = (...args) => { failed = true; onError?.(...args); };
         renderer.render(scene, camera);
         if (failed) return;
         renderer.setRenderTarget(ceilings);
-        if (!uniforms.uColumnsReady.value && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) { failed = true; return; }
+        if (!fboVerified && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) { failed = true; return; }
         mesh.material = maxMaterial;
         renderer.render(scene, camera);
+        if (failed) return;
+        fboVerified = true;
+        if (dims.width > verifiedW) verifiedW = dims.width;
+        if (dims.height > verifiedH) verifiedH = dims.height;
+        allocated = true;
         lastWeather = weather;
       } catch { failed = true; }
       finally {
         mesh.material = material;
-        renderer.debug.onShaderError = onError;renderer.debug.checkShaderErrors=diagnostics;
+        renderer.debug.onShaderError = onError; renderer.debug.checkShaderErrors = diagnostics;
         renderer.setRenderTarget(previous);
         uniforms.uColumnsReady.value = !failed;
         uniforms.uCloudColumns.value = failed ? null : target.texture;
         uniforms.uColumnCeilings.value = failed ? null : ceilings.texture;
-        if (failed) { target.dispose(); ceilings.dispose(); }
+        if (failed) { target.dispose(); ceilings.dispose(); allocated = false; }
       }
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      allocated = false;
+      uniforms.uColumnsReady.value = false;
+      uniforms.uCloudColumns.value = null;
+      uniforms.uColumnCeilings.value = null;
+      target.dispose();
+      ceilings.dispose();
+      planeGeo.dispose();
+      material.dispose();
+      maxMaterial.dispose();
     },
   };
 }

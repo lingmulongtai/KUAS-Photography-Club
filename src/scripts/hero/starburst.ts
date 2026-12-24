@@ -77,7 +77,7 @@ const FULLSCREEN_VS = /* glsl */ `
 `;
 
 function createHalfFloatTarget(w = 1, h = 1) {
-  return new THREE.WebGLRenderTarget(w, h, {
+  const rt = new THREE.WebGLRenderTarget(w, h, {
     type: THREE.HalfFloatType,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
@@ -85,6 +85,8 @@ function createHalfFloatTarget(w = 1, h = 1) {
     stencilBuffer: false,
     generateMipmaps: false,
   });
+  rt.texture.generateMipmaps = false;
+  return rt;
 }
 
 const FALLBACK_DEPTH_TEX = (() => {
@@ -129,11 +131,11 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
   let fusedComposite = false;
   let enabled = true;
 
-  const extractTarget = createHalfFloatTarget(1, 1);
-  const histA = createHalfFloatTarget(1, 1);
-  const histB = createHalfFloatTarget(1, 1);
-  let histRead = histA;
-  let histWrite = histB;
+  let extractTarget: THREE.WebGLRenderTarget | null = null;
+  let histA: THREE.WebGLRenderTarget | null = null;
+  let histB: THREE.WebGLRenderTarget | null = null;
+  let histRead: THREE.WebGLRenderTarget | null = null;
+  let histWrite: THREE.WebGLRenderTarget | null = null;
   let historyValid = false;
   let accumClearedForDay = false;
   let lastDayOnly = false;
@@ -144,11 +146,17 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
   const prevCamPos = new THREE.Vector3();
   const moonDirView = new THREE.Vector3(0, -1, 0);
   let lastRenderMs = 0;
+  let dayIdleSec = 0;
+  let dayIdleLastMs = 0;
+  let cityTargetsAllocated = false;
 
-  const pingTarget = createHalfFloatTarget(1, 1);
-  const pongTarget = createHalfFloatTarget(1, 1);
-  const accumTarget = createHalfFloatTarget(1, 1);
-  const sunVisTarget = createHalfFloatTarget(1, 1);
+  let pingTarget: THREE.WebGLRenderTarget | null = null;
+  let pongTarget: THREE.WebGLRenderTarget | null = null;
+  // Tiny 1x1 stub kept for initial daytime clear transition; half-res targets allocate lazily only when needed.
+  let accumTarget: THREE.WebGLRenderTarget | null = createHalfFloatTarget(1, 1);
+  let accumTargetBound = false;
+  let sunVisTarget: THREE.WebGLRenderTarget | null = null;
+  const DAYTIME_RELEASE_SEC = 5.0;
 
   const sunUv = new THREE.Vector2(-2, -2);
 
@@ -703,8 +711,8 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
   // Final full-resolution additive composite: Kawase city starbursts + razor-sharp analytical f/16 Sunstar
   const compositeMat = new THREE.ShaderMaterial({
     uniforms: {
-      tStarburst: { value: accumTarget.texture as THREE.Texture },
-      tSunVis: { value: sunVisTarget.texture as THREE.Texture },
+      tStarburst: { value: FALLBACK_ZERO_TEX as THREE.Texture },
+      tSunVis: { value: FALLBACK_ZERO_TEX as THREE.Texture },
       uSunUv: { value: sunUv },
       uSunDir: env.uSunDir,
       uSunLight: env.uSunLight,
@@ -806,6 +814,50 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
   const accumQuad = new FullScreenQuad(accumMat);
   const compositeQuad = new FullScreenQuad(compositeMat);
 
+  const releaseCityTargets = () => {
+    extractTarget?.dispose();
+    extractTarget = null;
+    histA?.dispose();
+    histA = null;
+    histB?.dispose();
+    histB = null;
+    histRead = null;
+    histWrite = null;
+    pingTarget?.dispose();
+    pingTarget = null;
+    pongTarget?.dispose();
+    pongTarget = null;
+    accumTarget?.dispose();
+    accumTarget = null;
+    accumTargetBound = false;
+    cityTargetsAllocated = false;
+    targetW = 0;
+    targetH = 0;
+    historyValid = false;
+    dayIdleSec = 0;
+    dayIdleLastMs = 0;
+    persistMat.uniforms.tCur.value = FALLBACK_ZERO_TEX;
+    persistMat.uniforms.tPrevHist.value = FALLBACK_ZERO_TEX;
+    streakMat.uniforms.tInput.value = FALLBACK_ZERO_TEX;
+    accumMat.uniforms.tAxis.value = FALLBACK_ZERO_TEX;
+    compositeMat.uniforms.tStarburst.value = FALLBACK_ZERO_TEX;
+  };
+
+  const releaseAllTargets = () => {
+    releaseCityTargets();
+    sunVisTarget?.dispose();
+    sunVisTarget = null;
+    compositeMat.uniforms.tSunVis.value = FALLBACK_ZERO_TEX;
+  };
+
+  const ensureSunVisTarget = () => {
+    if (!sunVisTarget) {
+      sunVisTarget = createHalfFloatTarget(1, 1);
+      compositeMat.uniforms.tSunVis.value = sunVisTarget.texture;
+    }
+    return sunVisTarget;
+  };
+
   const ensureSizes = (w: number, h: number) => {
     screenW = Math.max(1, w);
     screenH = Math.max(1, h);
@@ -814,7 +866,29 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
     const ratio = targetLong / maxDim;
     const rw = Math.max(64, Math.round(screenW * ratio));
     const rh = Math.max(64, Math.round(screenH * ratio));
-    if (rw !== targetW || rh !== targetH) {
+    if (!cityTargetsAllocated || !extractTarget || !histA || !histB || !pingTarget || !pongTarget || !accumTarget) {
+      targetW = rw;
+      targetH = rh;
+      extractTarget?.dispose();
+      histA?.dispose();
+      histB?.dispose();
+      pingTarget?.dispose();
+      pongTarget?.dispose();
+      accumTarget?.dispose();
+      extractTarget = createHalfFloatTarget(targetW, targetH);
+      histA = createHalfFloatTarget(targetW, targetH);
+      histB = createHalfFloatTarget(targetW, targetH);
+      histRead = histA;
+      histWrite = histB;
+      pingTarget = createHalfFloatTarget(targetW, targetH);
+      pongTarget = createHalfFloatTarget(targetW, targetH);
+      accumTarget = createHalfFloatTarget(targetW, targetH);
+      accumTargetBound = true;
+      cityTargetsAllocated = true;
+      compositeMat.uniforms.tStarburst.value = accumTarget.texture;
+      historyValid = false;
+      accumClearedForDay = false;
+    } else if (rw !== targetW || rh !== targetH) {
       targetW = rw;
       targetH = rh;
       extractTarget.setSize(targetW, targetH);
@@ -846,6 +920,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       deltaTime?: number,
     ) {
       if (!enabled) {
+        if (cityTargetsAllocated || accumTarget || sunVisTarget) releaseAllTargets();
         compositeMat.uniforms.uCityGain.value = 0;
         compositeMat.uniforms.uSunActive.value = 0;
         lastSunActive = 0;
@@ -853,7 +928,8 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       }
       const inW = readBuffer && readBuffer.width > 1 ? readBuffer.width : (srcWidth > 1 ? srcWidth : (readBuffer?.width || 1));
       const inH = readBuffer && readBuffer.height > 1 ? readBuffer.height : (srcHeight > 1 ? srcHeight : (readBuffer?.height || 1));
-      ensureSizes(inW, inH);
+      screenW = Math.max(1, inW);
+      screenH = Math.max(1, inH);
 
       const activeSceneTex = srcSceneTex ?? readBuffer.texture;
       const hasOverlay = Boolean(srcSceneTex && srcOverlayTex);
@@ -877,6 +953,25 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
         historyValid = false;
         lastRenderMs = 0;
         compositeMat.uniforms.uCityGain.value = 0;
+
+        // Release all 6 half-res RGBA16F city starburst RTs after >5 s of bright daytime inactivity
+        // (and never allocate half-res RTs during pure daytime).
+        if (cityTargetsAllocated) {
+          const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          const stepSec =
+            typeof deltaTime === 'number' && Number.isFinite(deltaTime) && deltaTime > 0
+              ? deltaTime
+              : dayIdleLastMs > 0
+                ? Math.max(0, (nowMs - dayIdleLastMs) * 0.001)
+                : 0;
+          dayIdleLastMs = nowMs;
+          dayIdleSec += stepSec;
+          if (dayIdleSec >= DAYTIME_RELEASE_SEC) {
+            releaseCityTargets();
+            accumClearedForDay = true;
+          }
+        }
+
         // Pure daytime fast-path: skip extract, persistence, and all 12-16 Kawase streak/accum passes.
         // Only clear accumTarget once on transition into daytime, and run the 1x1 sun probe when facing the sun.
         if (accumClearedForDay && sunActive <= 0.001) return;
@@ -888,12 +983,17 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
         try {
           renderer.autoClear = false;
           if (!accumClearedForDay) {
-            renderer.setRenderTarget(accumTarget);
-            renderer.setClearColor(0, 0);
-            renderer.clear(true, false, false);
+            if (accumTarget) {
+              renderer.setRenderTarget(accumTarget);
+              renderer.setClearColor(0, 0);
+              renderer.clear(true, false, false);
+              accumTargetBound = true;
+              compositeMat.uniforms.tStarburst.value = accumTarget.texture;
+            }
             accumClearedForDay = true;
           }
           if (sunActive > 0.001) {
+            const svTarget = ensureSunVisTarget();
             sunProbeMat.uniforms.tScene.value = activeSceneTex;
             sunProbeMat.uniforms.tOverlay.value = activeOverlayTex;
             sunProbeMat.uniforms.uHasOverlay.value = hasOverlay ? 1.0 : 0.0;
@@ -904,7 +1004,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
             sunProbeMat.uniforms.uUseDepth.value = Boolean(depthTexture);
             sunProbeMat.uniforms.uTexel.value.set(1 / screenW, 1 / screenH);
             sunProbeMat.uniforms.uSunActive.value = sunActive;
-            renderer.setRenderTarget(sunVisTarget);
+            renderer.setRenderTarget(svTarget);
             renderer.setClearColor(0, 0);
             renderer.clear(true, false, false);
             probeQuad.render(renderer);
@@ -917,6 +1017,9 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
         return;
       }
 
+      dayIdleSec = 0;
+      dayIdleLastMs = 0;
+      ensureSizes(inW, inH);
       accumClearedForDay = false;
 
       const prevTarget = renderer.getRenderTarget();
@@ -929,6 +1032,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
 
         // 1. 1×1 Sun visibility probe on sharp pre-bloom HDR (only when sun is in front and above horizon)
         if (sunActive > 0.001) {
+          const svTarget = ensureSunVisTarget();
           sunProbeMat.uniforms.tScene.value = activeSceneTex;
           sunProbeMat.uniforms.tOverlay.value = activeOverlayTex;
           sunProbeMat.uniforms.uHasOverlay.value = hasOverlay ? 1.0 : 0.0;
@@ -939,7 +1043,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
           sunProbeMat.uniforms.uUseDepth.value = Boolean(depthTexture);
           sunProbeMat.uniforms.uTexel.value.set(1 / screenW, 1 / screenH);
           sunProbeMat.uniforms.uSunActive.value = sunActive;
-          renderer.setRenderTarget(sunVisTarget);
+          renderer.setRenderTarget(svTarget);
           renderer.setClearColor(0, 0);
           renderer.clear(true, false, false);
           probeQuad.render(renderer);
@@ -960,7 +1064,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
         extractMat.uniforms.uSpan.value = screenW / Math.max(1, targetW);
         extractMat.uniforms.uSunActive.value = sunActive;
         extractMat.uniforms.uAspect.value = aspect;
-        renderer.setRenderTarget(extractTarget);
+        renderer.setRenderTarget(extractTarget!);
         renderer.setClearColor(0, 0);
         renderer.clear(true, false, false);
         extractQuad.render(renderer);
@@ -982,8 +1086,8 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
           historyValid = false;
         }
 
-        persistMat.uniforms.tCur.value = extractTarget.texture;
-        persistMat.uniforms.tPrevHist.value = histRead.texture;
+        persistMat.uniforms.tCur.value = extractTarget!.texture;
+        persistMat.uniforms.tPrevHist.value = histRead!.texture;
         persistMat.uniforms.uSceneDepth.value = depthTexture ?? FALLBACK_DEPTH_TEX;
         persistMat.uniforms.uUseDepth.value = Boolean(depthTexture);
         persistMat.uniforms.uHistoryValid.value = historyValid;
@@ -991,11 +1095,11 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
         persistMat.uniforms.uInvViewProj.value.copy(curInvViewProj);
         persistMat.uniforms.uHistTexel.value.set(1 / targetW, 1 / targetH);
         persistMat.uniforms.uDt.value = dt;
-        renderer.setRenderTarget(histWrite);
+        renderer.setRenderTarget(histWrite!);
         persistQuad.render(renderer);
 
         // 3. Clear accumulation target, then run Kawase separable streaks along each aperture axis
-        renderer.setRenderTarget(accumTarget);
+        renderer.setRenderTarget(accumTarget!);
         renderer.setClearColor(0, 0);
         renderer.clear(true, false, false);
 
@@ -1016,8 +1120,8 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
           const dx = Math.cos(rad) * invW;
           const dy = Math.sin(rad) * invH * (aspect / aspectRatio);
 
-          let src: THREE.WebGLRenderTarget = histWrite;
-          let dst: THREE.WebGLRenderTarget = pingTarget;
+          let src: THREE.WebGLRenderTarget = histWrite!;
+          let dst: THREE.WebGLRenderTarget = pingTarget!;
 
           for (let p = 0; p < passes; p++) {
             const stride = strides[p] ?? 9.0;
@@ -1030,12 +1134,12 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
             renderer.setRenderTarget(dst);
             streakQuad.render(renderer);
             src = dst;
-            dst = dst === pingTarget ? pongTarget : pingTarget;
+            dst = dst === pingTarget ? pongTarget! : pingTarget!;
           }
 
           accumMat.uniforms.tAxis.value = src.texture;
           accumMat.uniforms.uAxisWeight.value = axis.weight;
-          renderer.setRenderTarget(accumTarget);
+          renderer.setRenderTarget(accumTarget!);
           accumQuad.render(renderer);
         }
 
@@ -1087,11 +1191,11 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
   const meshOf = (q: FullScreenQuad) => (q as unknown as { _mesh: THREE.Mesh })._mesh;
   const fusedOutputs = {
     active: false,
-    cityTex: accumTarget.texture as THREE.Texture,
+    cityTex: FALLBACK_ZERO_TEX as THREE.Texture,
     cityGain: 0,
     cityScale: 1,
     streakWeight: 1,
-    sunVisTex: sunVisTarget.texture as THREE.Texture,
+    sunVisTex: FALLBACK_ZERO_TEX as THREE.Texture,
     sunActive: 0,
     sunUv,
     sunRot: 0.28,
@@ -1135,11 +1239,11 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
     getFusedOutputs() {
       const active = enabled && !(lastDayOnly && lastSunActive <= 0.001);
       fusedOutputs.active = active;
-      fusedOutputs.cityTex = accumTarget.texture;
+      fusedOutputs.cityTex = accumTarget ? accumTarget.texture : FALLBACK_ZERO_TEX;
       fusedOutputs.cityGain = active ? compositeMat.uniforms.uCityGain.value : 0;
       fusedOutputs.cityScale = 1;
       fusedOutputs.streakWeight = 1;
-      fusedOutputs.sunVisTex = sunVisTarget.texture;
+      fusedOutputs.sunVisTex = sunVisTarget ? sunVisTarget.texture : FALLBACK_ZERO_TEX;
       fusedOutputs.sunActive = active ? compositeMat.uniforms.uSunActive.value : 0;
       fusedOutputs.sunRot = compositeMat.uniforms.uSunRot.value;
       fusedOutputs.sunDirY = env.uSunDir.value.y;
@@ -1154,7 +1258,13 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
     },
     setQualityTier(tier: number) {
       config = starburstTierConfig(tier);
-      if (screenW > 1 && screenH > 1) ensureSizes(screenW, screenH);
+      if (!enabled) {
+        releaseAllTargets();
+        return;
+      }
+      if (cityTargetsAllocated && screenW > 1 && screenH > 1) {
+        ensureSizes(screenW, screenH);
+      }
     },
     setEnabled(value: boolean) {
       if (enabled !== value) {
@@ -1165,26 +1275,33 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
         lastSunActive = 0;
         lastRenderMs = 0;
         if (!value) {
+          releaseAllTargets();
           compositeMat.uniforms.uCityGain.value = 0;
           compositeMat.uniforms.uSunActive.value = 0;
         }
       }
     },
+    releaseTargets() {
+      releaseAllTargets();
+    },
+    getRenderTargetBytes(): number {
+      let bytes = 0;
+      if (extractTarget) bytes += extractTarget.width * extractTarget.height * 8;
+      if (histA) bytes += histA.width * histA.height * 8;
+      if (histB) bytes += histB.width * histB.height * 8;
+      if (pingTarget) bytes += pingTarget.width * pingTarget.height * 8;
+      if (pongTarget) bytes += pongTarget.width * pongTarget.height * 8;
+      if (accumTarget && accumTargetBound) bytes += accumTarget.width * accumTarget.height * 8;
+      if (sunVisTarget) bytes += sunVisTarget.width * sunVisTarget.height * 8;
+      return bytes;
+    },
     restored() {
-      targetW = 0;
-      targetH = 0;
-      historyValid = false;
+      releaseAllTargets();
       accumClearedForDay = false;
       lastRenderMs = 0;
     },
     dispose() {
-      extractTarget.dispose();
-      histA.dispose();
-      histB.dispose();
-      pingTarget.dispose();
-      pongTarget.dispose();
-      accumTarget.dispose();
-      sunVisTarget.dispose();
+      releaseAllTargets();
       probeQuad.dispose();
       extractQuad.dispose();
       persistQuad.dispose();

@@ -386,7 +386,7 @@ test('createVoxelForest exposes full createForest API, uses strict 90-deg rotati
     const outerR = Math.round(Math.sqrt(mat.uniforms.uOuterSq.value));
     if (outerR === 215 || outerR > 1e6) {
       assert.equal(mat.uniforms.uVoxelSeamStrength.value, 0.95);
-    } else if (outerR === 680) {
+    } else if (outerR === 440) {
       assert.equal(mat.uniforms.uVoxelSeamStrength.value, 0.3);
     } else if (outerR >= 1480) {
       assert.equal(mat.uniforms.uVoxelSeamStrength.value, 0);

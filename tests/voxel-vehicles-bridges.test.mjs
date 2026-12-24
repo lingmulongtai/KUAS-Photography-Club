@@ -66,7 +66,8 @@ function assertZeroSlopedFaces(geometry, label) {
     const ny = nAttr.getY(i);
     const nz = nAttr.getZ(i);
     const len = Math.hypot(nx, ny, nz);
-    assert.ok(Math.abs(len - 1) < 1e-3, `${label}: non-unit normal (${nx},${ny},${nz})`);
+    const lenTol = nAttr.normalized ? 1e-2 : 1e-3;
+    assert.ok(Math.abs(len - 1) < lenTol, `${label}: non-unit normal (${nx},${ny},${nz})`);
     const absY = Math.abs(ny);
     assert.ok(
       absY < 1e-4 || absY > 0.999,

@@ -4,6 +4,7 @@ import { versionedAssetUrl } from './asset-cache.ts';
 import {expandGzip} from './gzip.ts';
 import {hasFrameBudget,yieldFrameWork} from './task-yield.ts';
 import { tryLoadKtx2Texture } from './ktx2-textures.ts';
+import { markStaticBufferReleased } from './geometry-memory.ts';
 import type { Box } from './geo';
 
 export { fetchWithRetry } from './startup-assets.ts';
@@ -135,8 +136,91 @@ export async function decodeElevationGrid(bytes: Uint8Array, nx: number, nz: num
   return h;
 }
 
+export interface TextureDecodeOptions {
+  /** Retain the CPU ImageBitmap after WebGL upload (only needed when CPU Canvas 2D reads pixels post-upload). */
+  keepBitmap?: boolean;
+}
+
+interface ClosableImageBitmapLike {
+  width: number;
+  height: number;
+  close: () => void;
+}
+
+const bitmapReleaseHooked = new WeakSet<THREE.Texture>();
+const bitmapUploaded = new WeakSet<THREE.Texture>();
+
+function isClosableImageBitmap(data: unknown): data is ClosableImageBitmapLike {
+  if (!data || typeof data !== 'object') return false;
+  if (typeof ImageBitmap !== 'undefined' && data instanceof ImageBitmap) return true;
+  const candidate = data as { width?: unknown; height?: unknown; close?: unknown; data?: unknown };
+  return (
+    typeof candidate.close === 'function' &&
+    typeof candidate.width === 'number' &&
+    typeof candidate.height === 'number' &&
+    candidate.data === undefined
+  );
+}
+
+function closeTextureImageBitmap(texture: THREE.Texture): boolean {
+  const data = texture.source?.data;
+  if (!isClosableImageBitmap(data)) return false;
+  // Capture dimensions before close(), as ImageBitmap.close() zeroes width/height synchronously.
+  const width = data.width;
+  const height = data.height;
+  texture.source.data = { width, height };
+  try {
+    data.close();
+  } catch {
+    // Ignore already-closed bitmaps.
+  }
+  markStaticBufferReleased();
+  return true;
+}
+
+/**
+ * Release a texture's CPU-side `ImageBitmap` backing store once WebGLRenderer uploads it to the GPU.
+ * Mirrors `releaseCompressedMipmapsOnUpload`: replaces `source.data` with a lightweight `{ width, height }`
+ * dimension stub (preserving GPU telemetry and safe `dispose()`), clears our `onUpdate` hook while
+ * preserving any prior `onUpdate`, and marks static CPU buffers as released for context-restore reload.
+ */
+export function releaseImageBitmapOnUpload(texture: THREE.Texture): THREE.Texture {
+  if (!texture || (texture as { isCompressedTexture?: boolean }).isCompressedTexture) return texture;
+  if (bitmapReleaseHooked.has(texture)) return texture;
+  if (!isClosableImageBitmap(texture.source?.data)) return texture;
+  bitmapReleaseHooked.add(texture);
+  const prevOnUpdate = texture.onUpdate;
+  texture.onUpdate = (uploaded) => {
+    if (prevOnUpdate) prevOnUpdate(uploaded);
+    if (!uploaded.source?.dataReady) return;
+    bitmapUploaded.add(uploaded);
+    closeTextureImageBitmap(uploaded);
+    uploaded.onUpdate = prevOnUpdate ?? null;
+  };
+  return texture;
+}
+
+/**
+ * Release a texture initially decoded with `keepBitmap: true` once CPU sampling is complete.
+ * Closes the ImageBitmap immediately if WebGLRenderer already uploaded it (e.g. during shader
+ * warmup without KHR_parallel_shader_compile), or arms deferred release on its first GPU upload.
+ */
+export function releaseKeptImageBitmap(texture: THREE.Texture | null | undefined): THREE.Texture | null | undefined {
+  if (!texture || (texture as { isCompressedTexture?: boolean }).isCompressedTexture) return texture;
+  if (!isClosableImageBitmap(texture.source?.data)) return texture;
+  if (bitmapUploaded.has(texture)) {
+    closeTextureImageBitmap(texture);
+    return texture;
+  }
+  return releaseImageBitmapOnUpload(texture);
+}
+
 /** Decode before the first GPU upload. Data maps retain their original colour channels. */
-export async function decodedTexture(url:string,priority?:RequestPriority){
+export async function decodedTexture(
+  url:string,
+  priority?:RequestPriority,
+  options?:TextureDecodeOptions,
+){
   const loadImage=async(source:string)=>{
     const value=await new THREE.TextureLoader().loadAsync(source);
     await (value.image as HTMLImageElement).decode?.();
@@ -152,7 +236,25 @@ export async function decodedTexture(url:string,priority?:RequestPriority){
     if(bitmap){
       texture=new THREE.Texture(bitmap);
       texture.flipY=false;
-      texture.addEventListener('dispose',()=>bitmap.close());
+      texture.addEventListener('dispose',()=>{
+        if(texture.source.data===bitmap){
+          const width=bitmap.width;
+          const height=bitmap.height;
+          texture.source.data={width,height};
+          try{bitmap.close();}catch{/* already closed */}
+        }
+      });
+      if(!options?.keepBitmap){
+        releaseImageBitmapOnUpload(texture);
+      }else{
+        const prevOnUpdate=texture.onUpdate;
+        texture.onUpdate=(uploaded)=>{
+          if(prevOnUpdate)prevOnUpdate(uploaded);
+          if(!uploaded.source?.dataReady)return;
+          bitmapUploaded.add(uploaded);
+          uploaded.onUpdate=prevOnUpdate??null;
+        };
+      }
     }else{
       const objectUrl=URL.createObjectURL(blob);
       try{texture=await loadImage(objectUrl);}
@@ -165,10 +267,15 @@ export async function decodedTexture(url:string,priority?:RequestPriority){
   return texture;
 }
 
-export async function loadTexture(file:string,maxAniso:number,priority?:RequestPriority): Promise<THREE.Texture>{
+export async function loadTexture(
+  file:string,
+  maxAniso:number,
+  priority?:RequestPriority,
+  options?:TextureDecodeOptions,
+): Promise<THREE.Texture>{
   const compressed=await tryLoadKtx2Texture(BASE,file,maxAniso,priority);
   if(compressed)return compressed;
-  const texture=await decodedTexture(BASE+file,priority);
+  const texture=await decodedTexture(BASE+file,priority,options);
   texture.colorSpace=THREE.SRGBColorSpace;
   texture.anisotropy=maxAniso;
   texture.generateMipmaps=true;

@@ -111,6 +111,9 @@ export async function uploadPhoto(
         renderer.copyTextureToTexture(source,texture,region,offset.set(0,y));
         y+=sliceHeight;
       }
+      if(canUpload()&&texture.source.dataReady){
+        texture.onUpdate?.(texture);
+      }
     }catch{
       if(!canUpload())return;
       // Fall back to a complete upload if the driver cannot copy subregions.

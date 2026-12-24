@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {lonLat,tileXY} from '../kansai/coordinates';
 import expo from '../../../public/kansai/expo-imagery/index.json';
 import {M_PER_DEG_LAT,M_PER_DEG_LON,ORIGIN,toLocal,type Box} from './geo';
-import {decodedTexture} from './data';
+import {decodedTexture,releaseImageBitmapOnUpload} from './data';
 import {hasFrameBudget,yieldFrameWork} from './task-yield';
 
 export interface RegionalPhoto {photo:THREE.Texture;box:Box;raw?:boolean}
@@ -34,6 +34,12 @@ export interface RegionalPhotoOptions {
   wideTilePx?: number;
   /** Composited pixel size per tile for the z13 far layer (default radius === 1 ? 224 : 256). */
   farTilePx?: number;
+  /** Minimum camera AGL (metres) at which the `far` (z13/z12) backdrop layer is needed (default 0 = always active). */
+  farMinAlt?: number;
+  /** Maximum camera AGL (metres) at which the `close` (z16/z17) layer is needed (default 0 = use built-in 1650 m zoom rule). */
+  closeMaxAlt?: number;
+  /** Seconds an unneeded `far` or `close` layer stays resident before being disposed (default 10 s). */
+  idleDisposeSec?: number;
 }
 
 export interface PhotoLayerTargets {
@@ -176,7 +182,13 @@ export function selectRegionalPhotoSchedule(params: {
 }
 
 const TILE_PX = 256;
-const WORKER_CACHE_LIMIT = 420;
+const DEFAULT_WORKER_CACHE_LIMIT = 420;
+const DEFAULT_IDLE_DISPOSE_SEC = 10;
+
+function normalizeCacheLimit(limit: number): number {
+  if (!Number.isFinite(limit) || limit <= 0) return 180;
+  return Math.max(32, Math.min(500, Math.round(limit)));
+}
 
 function normalizeTilePx(value?: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return TILE_PX;
@@ -194,6 +206,12 @@ interface WorkerReply {
 const pendingWorkerJobs = new Map<number, { resolve: (r: WorkerReply) => void; reject: (e: Error) => void }>();
 let photoWorker: Worker | null | undefined;
 let photoWorkerJobId = 0;
+
+function configurePhotoWorkerCache(limit: number): void {
+  if (photoWorker) {
+    photoWorker.postMessage({ type: 'config', maxCacheEntries: normalizeCacheLimit(limit) });
+  }
+}
 
 function getPhotoWorker(): Worker | null {
   if (photoWorker !== undefined) return photoWorker;
@@ -232,6 +250,7 @@ async function composeSheetInWorker(
   radius: RegionalPhotoRadius,
   signal: AbortSignal,
   tilePx = TILE_PX,
+  cacheLimit = DEFAULT_WORKER_CACHE_LIMIT,
 ): Promise<{ count: number; bitmap: ImageBitmap | null } | null> {
   const worker = getPhotoWorker();
   if (!worker) return null;
@@ -243,7 +262,7 @@ async function composeSheetInWorker(
   try {
     const reply = await new Promise<WorkerReply>((resolve, reject) => {
       pendingWorkerJobs.set(id, { resolve, reject });
-      worker.postMessage({ type: 'compose', id, cx, cy, zoom, radius, tilePx: destPx, cacheLimit: WORKER_CACHE_LIMIT });
+      worker.postMessage({ type: 'compose', id, cx, cy, zoom, radius, tilePx: destPx, cacheLimit: normalizeCacheLimit(cacheLimit) });
     });
     if (signal.aborted || reply.aborted) {
       reply.bitmap?.close();
@@ -259,12 +278,24 @@ async function composeSheetInWorker(
 }
 
 /** Fetch a GSI seamlessphoto tile, falling back to cropping the parent quadrant on 404 (e.g. open water). */
-function createTileCache(limit = WORKER_CACHE_LIMIT) {
+function createTileCache(initialLimit = DEFAULT_WORKER_CACHE_LIMIT) {
+  let limit = normalizeCacheLimit(initialLimit);
   const blobs = new Map<string, Blob | null>();
+  function trim() {
+    while (blobs.size > limit) {
+      const oldest = blobs.keys().next().value;
+      if (oldest === undefined) break;
+      blobs.delete(oldest);
+    }
+  }
+  function setLimit(nextLimit: number) {
+    limit = normalizeCacheLimit(nextLimit);
+    trim();
+  }
   function remember(key: string, value: Blob | null) {
     blobs.delete(key);
     blobs.set(key, value);
-    if (blobs.size > limit) blobs.delete(blobs.keys().next().value!);
+    trim();
   }
   async function loadBlob(zoom: number, x: number, y: number, signal: AbortSignal): Promise<Blob | null> {
     const k = `${zoom}/${x}/${y}`;
@@ -321,7 +352,7 @@ function createTileCache(limit = WORKER_CACHE_LIMIT) {
     }
     return false;
   }
-  return { drawTile };
+  return { drawTile, setLimit };
 }
 
 /**
@@ -379,6 +410,7 @@ interface PhotoLayerState {
   since: number;
   retryAt: number;
   lastStartAt: number;
+  lastNeededAt: number;
 }
 
 function createLayerState(): PhotoLayerState {
@@ -395,6 +427,7 @@ function createLayerState(): PhotoLayerState {
     since: 0,
     retryAt: 0,
     lastStartAt: -Infinity,
+    lastNeededAt: -Infinity,
   };
 }
 
@@ -413,12 +446,20 @@ export function regionalPhoto(
   onWideChange?: (sheet: RegionalPhoto | null) => void,
   onFarChange?: (sheet: RegionalPhoto | null) => void,
 ) {
-  const tileCache = createTileCache(WORKER_CACHE_LIMIT);
+  let cacheLimit = DEFAULT_WORKER_CACHE_LIMIT;
+  const tileCache = createTileCache(cacheLimit);
   const close = createLayerState();
   const mid = createLayerState();
   const wide = createLayerState();
   const far = createLayerState();
   let lastX = NaN, lastZ = NaN, lastTime = 0, fastUntil = 0;
+
+  function setCacheLimit(limit: number): void {
+    const normalized = normalizeCacheLimit(limit);
+    cacheLimit = normalized;
+    tileCache.setLimit(normalized);
+    configurePhotoWorkerCache(normalized);
+  }
 
   function toLonLat(x: number, z: number): [number, number] {
     return [ORIGIN.lon + x / M_PER_DEG_LON, ORIGIN.lat - z / M_PER_DEG_LAT];
@@ -444,6 +485,42 @@ export function regionalPhoto(
     if (state.active) install(state, null, notify);
   }
 
+  function abortPending(state: PhotoLayerState) {
+    if (!state.controller && !state.inFlightKey && !state.candidate) return;
+    state.controller?.abort();
+    state.controller = undefined;
+    state.inFlightKey = state.candidate = '';
+    state.inFlightZoom = 0;
+    state.inFlightCx = state.inFlightCy = NaN;
+    state.inFlightPromise = undefined;
+  }
+
+  function disposeLayerIfIdle(
+    state: PhotoLayerState,
+    notify: (s: RegionalPhoto | null) => void,
+    now: number,
+    idleDisposeSec: number,
+  ) {
+    abortPending(state);
+    if (!state.active) return;
+    if (!Number.isFinite(state.lastNeededAt) || now - state.lastNeededAt > idleDisposeSec) {
+      clearLayer(state, notify);
+    }
+  }
+
+  function attachBitmapCleanup(photo: THREE.Texture, bitmap: ImageBitmap) {
+    photo.flipY = false;
+    photo.addEventListener('dispose', () => {
+      if (photo.source.data === bitmap) {
+        const width = bitmap.width;
+        const height = bitmap.height;
+        photo.source.data = { width, height };
+        try { bitmap.close(); } catch { /* already closed */ }
+      }
+    });
+    releaseImageBitmapOnUpload(photo);
+  }
+
   async function prepare(
     state: PhotoLayerState,
     notify: (s: RegionalPhoto | null) => void,
@@ -458,7 +535,7 @@ export function regionalPhoto(
     const grid = radius * 2 + 1;
     const west = cx - radius, north = cy - radius;
     let photo: THREE.Texture | null = null;
-    const workerResult = await composeSheetInWorker(cx, cy, zoom, radius, signal, destPx);
+    const workerResult = await composeSheetInWorker(cx, cy, zoom, radius, signal, destPx, cacheLimit);
     if (signal.aborted) { workerResult?.bitmap?.close(); return; }
     if (workerResult) {
       if (!workerResult.count || !workerResult.bitmap) {
@@ -470,8 +547,7 @@ export function regionalPhoto(
       }
       const bitmap = workerResult.bitmap;
       photo = new THREE.Texture(bitmap);
-      photo.flipY = false;
-      photo.addEventListener('dispose', () => bitmap.close());
+      attachBitmapCleanup(photo, bitmap);
     } else {
       const canvas = document.createElement('canvas');
       canvas.width = canvas.height = grid * destPx;
@@ -513,8 +589,7 @@ export function regionalPhoto(
       if (bitmap) {
         canvas.width = canvas.height = 0;
         photo = new THREE.Texture(bitmap);
-        photo.flipY = false;
-        photo.addEventListener('dispose', () => bitmap.close());
+        attachBitmapCleanup(photo, bitmap);
       } else {
         photo = new THREE.CanvasTexture(canvas);
       }
@@ -527,6 +602,7 @@ export function regionalPhoto(
     if (upload) {
       await upload(photo, () => !signal.aborted);
       if (signal.aborted) { photo.dispose(); return; }
+      if (photo.source?.dataReady) photo.onUpdate?.(photo);
     }
     const a = lonLat(west, north, zoom), b = lonLat(west + grid, north + grid, zoom);
     const nw = toLocal(a[1], a[0]), se = toLocal(b[1], b[0]);
@@ -629,6 +705,11 @@ export function regionalPhoto(
     const farRadius: RegionalPhotoRadius = options.farRadius ?? (radius === 1 ? 2 : 3);
     const wideTilePx = normalizeTilePx(options.wideTilePx ?? (radius === 1 ? 192 : 256));
     const farTilePx = normalizeTilePx(options.farTilePx ?? (radius === 1 ? 224 : 256));
+    const farMinAlt = Math.max(0, options.farMinAlt ?? 0);
+    const closeMaxAlt = Math.max(0, options.closeMaxAlt ?? 0);
+    const idleDisposeSec = Math.max(0, options.idleDisposeSec ?? DEFAULT_IDLE_DISPOSE_SEC);
+    const farNeeded = farMinAlt <= 0 || height >= farMinAlt;
+    const closeAltSuppressed = closeMaxAlt > 0 && height >= closeMaxAlt && !options.approach;
     const { farZoom, wideZoom, midZoom } = selectBackdropPhotoZooms(
       height,
       far.activeZoom,
@@ -639,14 +720,22 @@ export function regionalPhoto(
     if (lon >= w && lon <= e && lat >= s && lat <= n) {
       lastX = x; lastZ = z; lastTime = now;
       if (onFarChange) {
-        requestLayer(far, onFarChange, farLon, farLat, farZoom, farRadius, now, Math.max(1, farRadius - 1), farRadius + 1, 0.12, 0, farTilePx);
+        if (farNeeded) {
+          far.lastNeededAt = now;
+          requestLayer(far, onFarChange, farLon, farLat, farZoom, farRadius, now, Math.max(1, farRadius - 1), farRadius + 1, 0.12, 0, farTilePx);
+        } else {
+          disposeLayerIfIdle(far, onFarChange, now, idleDisposeSec);
+        }
       }
       if (onWideChange) {
+        wide.lastNeededAt = now;
         requestLayer(wide, onWideChange, wideLon, wideLat, wideZoom, wideRadius, now, Math.max(1, wideRadius - 1), wideRadius + 1, 0.12, 0, wideTilePx);
       }
       if (onMidChange) {
+        mid.lastNeededAt = now;
         requestLayer(mid, onMidChange, midLon, midLat, midZoom, midRadius, now, Math.max(1, midRadius - 1), midRadius + 1);
       }
+      close.lastNeededAt = now;
       if (close.inFlightKey === 'expo' || (close.active && close.activeZoom === 99) || now < close.retryAt) return;
       close.controller?.abort();
       close.inFlightKey = close.candidate = 'expo';
@@ -657,7 +746,11 @@ export function regionalPhoto(
         photo.generateMipmaps = true;
         photo.minFilter = THREE.LinearMipmapLinearFilter;
         photo.needsUpdate = true;
-        if (upload) await upload(photo, () => close.inFlightKey === 'expo');
+        if (upload) {
+          await upload(photo, () => close.inFlightKey === 'expo');
+          if (close.inFlightKey !== 'expo') { photo.dispose(); return; }
+          if (photo.source?.dataReady) photo.onUpdate?.(photo);
+        }
         if (close.inFlightKey !== 'expo') { photo.dispose(); return; }
         close.inFlightKey = '';
         const nw = toLocal(n, w), se = toLocal(s, e);
@@ -690,24 +783,32 @@ export function regionalPhoto(
     const closeZoom = selectRegionalPhotoZoom(height, now < fastUntil, maxZoom, !!options.prefetch, z17MaxAlt, !!options.approach);
     const coveredZoom = options.coveredZoom ?? 0;
 
-    // 1. Always maintain wide far (z13 at low/mid alt -> z12 ~56 km at ALT > 2800 m) and wide (z14 -> z13) live backdrops.
+    // 1. Maintain wide far (z13 at low/mid alt -> z12 ~56 km at ALT > 2800 m) and wide (z14 -> z13) live backdrops.
+    //    When `farMinAlt` is set (e.g. mobile Tier 0-1), dispose an unneeded `far` layer after `idleDisposeSec` (>10 s)
+    //    and re-fetch lazily once altitude climbs above `farMinAlt`.
     if (onFarChange) {
-      requestLayer(
-        far,
-        onFarChange,
-        farLon,
-        farLat,
-        farZoom,
-        farRadius,
-        now,
-        Math.max(1, farRadius - 1),
-        farRadius + 1,
-        schedule.debounceSec,
-        schedule.minIntervalSec,
-        farTilePx,
-      );
+      if (farNeeded) {
+        far.lastNeededAt = now;
+        requestLayer(
+          far,
+          onFarChange,
+          farLon,
+          farLat,
+          farZoom,
+          farRadius,
+          now,
+          Math.max(1, farRadius - 1),
+          farRadius + 1,
+          schedule.debounceSec,
+          schedule.minIntervalSec,
+          farTilePx,
+        );
+      } else {
+        disposeLayerIfIdle(far, onFarChange, now, idleDisposeSec);
+      }
     }
     if (onWideChange) {
+      wide.lastNeededAt = now;
       requestLayer(
         wide,
         onWideChange,
@@ -727,19 +828,22 @@ export function regionalPhoto(
     // 2. Always maintain a mid-range backdrop (z15 -> z14 above 4500 m) unless a local district covers that zoom.
     if (onMidChange) {
       if (coveredZoom >= midZoom) clearLayer(mid, onMidChange);
-      else requestLayer(
-        mid,
-        onMidChange,
-        midLon,
-        midLat,
-        midZoom,
-        midRadius,
-        now,
-        Math.max(1, midRadius - 1),
-        midRadius + 1,
-        schedule.debounceSec,
-        schedule.minIntervalSec,
-      );
+      else {
+        mid.lastNeededAt = now;
+        requestLayer(
+          mid,
+          onMidChange,
+          midLon,
+          midLat,
+          midZoom,
+          midRadius,
+          now,
+          Math.max(1, midRadius - 1),
+          midRadius + 1,
+          schedule.debounceSec,
+          schedule.minIntervalSec,
+        );
+      }
     }
 
     // 3. Load the sharper close-up sheet (z16 or z17, up to 3.5 km wide) right over the active focus area.
@@ -747,13 +851,18 @@ export function regionalPhoto(
       clearLayer(close, onCloseChange);
       return;
     }
-    // Never wipe an active close sheet during transient fast pan; pause close rebuilds until motion settles.
+    if (closeAltSuppressed) {
+      disposeLayerIfIdle(close, onCloseChange, now, idleDisposeSec);
+      return;
+    }
+    // Never wipe or abort an active/in-flight close sheet during transient fast pan; pause close rebuilds until motion settles.
     if (now < fastUntil && closeZoom <= 15 && steadyZoom > 15) {
       return;
     }
     if (coveredZoom >= closeZoom || (onMidChange && closeZoom <= 15)) {
       return;
     }
+    close.lastNeededAt = now;
     requestLayer(
       close,
       onCloseChange,
@@ -797,9 +906,14 @@ export function regionalPhoto(
     const maxZoom = options.maxZoom ?? 17;
     const closeZoom = Math.min(maxZoom, 16);
     const coveredZoom = options.coveredZoom ?? 0;
+    const farMinAlt = Math.max(0, options.farMinAlt ?? 0);
+    const closeMaxAlt = Math.max(0, options.closeMaxAlt ?? 0);
+    const farNeeded = farMinAlt <= 0 || height >= farMinAlt;
+    const closeNeeded = closeMaxAlt <= 0 || height < closeMaxAlt || !!options.approach;
     const { farZoom, wideZoom, midZoom } = selectBackdropPhotoZooms(height);
     const jobs: Promise<void>[] = [];
-    if (onFarChange) {
+    if (onFarChange && farNeeded) {
+      far.lastNeededAt = now;
       const farJob = requestLayer(
         far,
         onFarChange,
@@ -817,6 +931,7 @@ export function regionalPhoto(
       if (farJob) jobs.push(farJob);
     }
     if (onWideChange) {
+      wide.lastNeededAt = now;
       const wideJob = requestLayer(
         wide,
         onWideChange,
@@ -834,6 +949,7 @@ export function regionalPhoto(
       if (wideJob) jobs.push(wideJob);
     }
     if (onMidChange && coveredZoom < midZoom) {
+      mid.lastNeededAt = now;
       const midJob = requestLayer(
         mid,
         onMidChange,
@@ -849,7 +965,8 @@ export function regionalPhoto(
       );
       if (midJob) jobs.push(midJob);
     }
-    if (coveredZoom < closeZoom) {
+    if (closeNeeded && coveredZoom < closeZoom) {
+      close.lastNeededAt = now;
       const closeJob = requestLayer(
         close,
         onCloseChange,
@@ -868,5 +985,18 @@ export function regionalPhoto(
     if (jobs.length) await Promise.allSettled(jobs);
   };
 
-  return Object.assign(update, { preload });
+  const disposeIdle = (now: number, maxIdleSec = DEFAULT_IDLE_DISPOSE_SEC): void => {
+    const idleSec = Math.max(0, maxIdleSec);
+    if (onFarChange) disposeLayerIfIdle(far, onFarChange, now, idleSec);
+    disposeLayerIfIdle(close, onCloseChange, now, idleSec);
+  };
+
+  const dispose = (): void => {
+    clearLayer(close, onCloseChange);
+    if (onMidChange) clearLayer(mid, onMidChange);
+    if (onWideChange) clearLayer(wide, onWideChange);
+    if (onFarChange) clearLayer(far, onFarChange);
+  };
+
+  return Object.assign(update, { preload, setCacheLimit, disposeIdle, dispose });
 }

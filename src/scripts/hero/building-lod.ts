@@ -12,7 +12,7 @@ export type RoofLod = 'stepped' | 'pitched' | 'far';
 
 export interface BuildingLodBudget {
   tier: QualityTier;
-  /** Max horizontal distance (metres) for 54-tri stepped roofs at ground level (focalPixels = 1000). */
+  /** Max horizontal distance (metres) for stepped roofs at ground level (focalPixels = 1000). */
   steppedNear: number;
   /** Altitude AGL (metres) above which stepped roof stairs are sub-pixel and fall back to pitched roofs. */
   steppedMaxAlt: number;
@@ -37,17 +37,19 @@ export interface BuildingLodBudget {
 }
 
 export const DEFAULT_FOCAL_PIXELS = 1000;
+export const MIN_FOCAL_MULTIPLIER = 0.55;
+export const MAX_FOCAL_MULTIPLIER = 1.3;
 export const LOD_HYSTERESIS_RATIO = 0.15;
 export const LOD_ALT_HYSTERESIS_M = 16;
 
 const BUILDING_LOD_BUDGETS: readonly BuildingLodBudget[] = [
   {
     tier: 0,
-    steppedNear: 650,
+    steppedNear: 240,
     steppedMaxAlt: 95,
-    farDistance: 2050,
+    farDistance: 1000,
     farAltScale: 0.75,
-    sacredNear: 650,
+    sacredNear: 450,
     sacredMaxAlt: 160,
     detailMid: 420,
     detailNear: 190,
@@ -57,11 +59,11 @@ const BUILDING_LOD_BUDGETS: readonly BuildingLodBudget[] = [
   },
   {
     tier: 1,
-    steppedNear: 950,
+    steppedNear: 380,
     steppedMaxAlt: 135,
-    farDistance: 2750,
+    farDistance: 1450,
     farAltScale: 0.7,
-    sacredNear: 1000,
+    sacredNear: 650,
     sacredMaxAlt: 240,
     detailMid: 620,
     detailNear: 280,
@@ -71,11 +73,11 @@ const BUILDING_LOD_BUDGETS: readonly BuildingLodBudget[] = [
   },
   {
     tier: 2,
-    steppedNear: 1400,
+    steppedNear: 560,
     steppedMaxAlt: 210,
-    farDistance: 3800,
+    farDistance: 1950,
     farAltScale: 0.65,
-    sacredNear: 1450,
+    sacredNear: 900,
     sacredMaxAlt: 340,
     detailMid: 800,
     detailNear: 380,
@@ -85,11 +87,11 @@ const BUILDING_LOD_BUDGETS: readonly BuildingLodBudget[] = [
   },
   {
     tier: 3,
-    steppedNear: 2000,
+    steppedNear: 780,
     steppedMaxAlt: 360,
-    farDistance: 5400,
+    farDistance: 2350,
     farAltScale: 0.55,
-    sacredNear: 2100,
+    sacredNear: 1150,
     sacredMaxAlt: 480,
     detailMid: 950,
     detailNear: 450,
@@ -99,11 +101,11 @@ const BUILDING_LOD_BUDGETS: readonly BuildingLodBudget[] = [
   },
   {
     tier: 4,
-    steppedNear: 2200,
+    steppedNear: 1050,
     steppedMaxAlt: 520,
-    farDistance: 7200,
+    farDistance: 3000,
     farAltScale: 0.45,
-    sacredNear: 2800,
+    sacredNear: 1500,
     sacredMaxAlt: 650,
     detailMid: 950,
     detailNear: 450,
@@ -119,12 +121,13 @@ export function buildingLodBudgetForTier(tier: QualityTier): BuildingLodBudget {
 
 function focalMultiplier(focalPixels: number): number {
   if (!Number.isFinite(focalPixels) || focalPixels <= 0) return 1;
-  return Math.max(0.55, Math.min(2.5, focalPixels / DEFAULT_FOCAL_PIXELS));
+  return Math.max(MIN_FOCAL_MULTIPLIER, Math.min(MAX_FOCAL_MULTIPLIER, focalPixels / DEFAULT_FOCAL_PIXELS));
 }
 
 /**
- * Effective horizontal radius for 54-tri stepped roofs, scaled by screen focal length
- * and attenuated at aerial altitude where roof steps become sub-pixel.
+ * Effective horizontal radius for stepped roofs, scaled by screen focal length
+ * (capped at 1.30x to prevent HiDPI physical-pixel inflation) and attenuated at aerial altitude
+ * where roof steps become sub-pixel.
  */
 export function effectiveSteppedRadius(
   altitudeAgl: number,
@@ -152,7 +155,7 @@ export function effectiveFarDistance(
 ): number {
   const alt = Math.max(0, altitudeAgl);
   const base = Math.max(
-    1250,
+    900,
     budget.farDistance * focalMultiplier(focalPixels) - Math.min(alt, 700) * budget.farAltScale,
   );
   return currentlyFar ? base * (1 - LOD_HYSTERESIS_RATIO) : base;

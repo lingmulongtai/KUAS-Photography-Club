@@ -490,17 +490,26 @@ test('voxel buildings restore Early-Z (zero steady/depth discard, VS campus excl
   assert.match(city.materials[0].vertexShader, /iMeta\.x > 767\.5 && uCampusDetail > \.5/);
   assert.match(city.materials[4].vertexShader, /aInfo\.x > 767\.5 && uCampusDetail > \.5/);
 
-  // 3. Steady-state city meshes use zero-discard steady materials and carry ZERO own onBeforeRender/onAfterRender hooks
+  // 3. Steady-state visual chunk meshes use zero-discard steady materials, stay off SHADOW_LAYER,
+  // and dedicated Layer-1 shadow proxies carry zero-discard depth materials.
   const chunkMeshes = [];
+  const shadowProxies = [];
   city.group.traverse(o => {
-    if (o instanceof THREE.Mesh && o.userData.depthMaterial) chunkMeshes.push(o);
+    if (!(o instanceof THREE.Mesh)) return;
+    if (o.userData.isShadowProxy) shadowProxies.push(o);
+    else if (o.userData.steadyMaterial) chunkMeshes.push(o);
   });
   assert.ok(chunkMeshes.length >= 4);
+  assert.ok(shadowProxies.length >= 3, 'dedicated Layer-1 shadow proxy meshes must exist');
   for (const m of chunkMeshes) {
     assert.doesNotMatch(m.material.fragmentShader, /\bdiscard\s*;/, 'steady chunk mesh must use zero-discard material');
-    assert.doesNotMatch(m.userData.depthMaterial.fragmentShader, /\bdiscard\s*;/, 'chunk depth material must have zero discard');
+    assert.equal(m.userData.noShadowCast, true, 'visual chunk mesh must stay off SHADOW_LAYER');
     assert.equal(Object.prototype.hasOwnProperty.call(m, 'onBeforeRender'), false, 'steady chunk must not have own onBeforeRender callback');
     assert.equal(Object.prototype.hasOwnProperty.call(m, 'onAfterRender'), false, 'steady chunk must not have own onAfterRender callback');
+  }
+  for (const p of shadowProxies) {
+    assert.ok(p.userData.depthMaterial, 'shadow proxy must define depthMaterial');
+    assert.doesNotMatch(p.userData.depthMaterial.fragmentShader, /\bdiscard\s*;/, 'shadow proxy depth material must have zero discard');
   }
 
   // 4. Cosmetic pitched <-> stepped transition fades temporarily with discard mat, restores steady mat & returns false (no shadow rebuild)

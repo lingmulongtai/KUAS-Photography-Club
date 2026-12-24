@@ -34,10 +34,11 @@ import {
 
 function assertStrictCardinalNormals(normals, label) {
   assert.ok(normals.length >= 12 && normals.length % 3 === 0, `${label}: expected non-empty normals`);
+  const scale = normals instanceof Int8Array ? 1 / 127 : 1;
   for (let i = 0; i < normals.length; i += 3) {
-    const nx = normals[i];
-    const ny = normals[i + 1];
-    const nz = normals[i + 2];
+    const nx = normals[i] * scale;
+    const ny = normals[i + 1] * scale;
+    const nz = normals[i + 2] * scale;
     assert.ok(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz), `${label}: finite normal`);
     const ax = Math.abs(nx);
     const ay = Math.abs(ny);
@@ -52,12 +53,14 @@ function assertStrictCardinalNormals(normals, label) {
 
 function assertNoSlopedNormals(normals, label) {
   assert.ok(normals.length >= 12 && normals.length % 3 === 0, `${label}: expected non-empty normals`);
+  const scale = normals instanceof Int8Array ? 1 / 127 : 1;
+  const lenTol = normals instanceof Int8Array ? 1e-2 : 1e-3;
   for (let i = 0; i < normals.length; i += 3) {
-    const nx = normals[i];
-    const ny = normals[i + 1];
-    const nz = normals[i + 2];
+    const nx = normals[i] * scale;
+    const ny = normals[i + 1] * scale;
+    const nz = normals[i + 2] * scale;
     const len = Math.hypot(nx, ny, nz);
-    assert.ok(Math.abs(len - 1) < 1e-3, `${label}: non-unit normal length ${len}`);
+    assert.ok(Math.abs(len - 1) < lenTol, `${label}: non-unit normal length ${len}`);
     const ay = Math.abs(ny);
     assert.ok(ay < 1e-4 || Math.abs(ay - 1) < 1e-4, `${label}: sloped normal ny=${ny} at vertex ${i / 3}`);
   }
@@ -685,12 +688,12 @@ test('voxelizeThreeObject merges multi-mesh Kyoto Station by role (<=3 draw call
     child.geometry.dispose();
   }
 
-  // 3. Sacred clustering uses 2.2 km spatial cells (sites 1500 m apart merge into 1 block = 2 meshes)
+  // 3. Sacred clustering uses compact 1.1 km spatial cells (sites within 1.1 km merge into 1 block = 2 meshes)
   const sacredSites = [
     { x: 200, z: 200, w: 14, d: 10, angle: 0, h: 10, kind: SACRED.temple, seed: 0.2 },
-    { x: 1700, z: 200, w: 12, d: 9, angle: 0.2, h: 9, kind: SACRED.shrine, seed: 0.5 },
+    { x: 900, z: 200, w: 12, d: 9, angle: 0.2, h: 9, kind: SACRED.shrine, seed: 0.5 },
   ];
   const sacredLod = finishSteps(buildVoxelSacredLodSteps(sacredSites, () => 42, env, rig));
-  assert.equal(sacredLod.group.children.length, 2, 'two sites 1500 m apart must cluster into one 2.2 km block (1 near + 1 far)');
+  assert.equal(sacredLod.group.children.length, 2, 'two sites 700 m apart must cluster into one 1.1 km block (1 near + 1 far)');
   sacredLod.dispose();
 });

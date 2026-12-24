@@ -583,12 +583,51 @@ export function meshVoxelGrid(
   };
 }
 
+/**
+ * Pack unit normal vectors `[-1..1]` into normalized signed bytes `[-127..127]` (`Int8Array`, 3 B/vert).
+ * Matches `THREE.BufferAttribute(arr, 3, true)` so WebGL2 normalizes back to `[-1..1]` with zero shader changes.
+ */
+export function packVoxelNormals(normals: ArrayLike<number>): Int8Array {
+  const len = normals.length;
+  const out = new Int8Array(len);
+  for (let i = 0; i < len; i++) {
+    const v = Math.round(normals[i] * 127);
+    out[i] = v < -127 ? -127 : v > 127 ? 127 : v;
+  }
+  return out;
+}
+
+/**
+ * Pack linear RGB vertex colors into normalized `Uint8Array` (`[0..255]`, 3 B/vert) whenever every
+ * channel stays within `[0, 1.001]` (true for 100% of `VOXEL_PALETTE` entries). If any HDR/out-of-range
+ * channel exists, safely preserves `Float32Array` losslessly.
+ */
+export function packVoxelColors(colors: ArrayLike<number>): Uint8Array | Float32Array {
+  const len = colors.length;
+  for (let i = 0; i < len; i++) {
+    const c = colors[i];
+    if (c < -0.001 || c > 1.001 || !Number.isFinite(c)) {
+      return colors instanceof Float32Array ? colors : new Float32Array(colors);
+    }
+  }
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    const v = Math.round(colors[i] * 255);
+    out[i] = v < 0 ? 0 : v > 255 ? 255 : v;
+  }
+  return out;
+}
+
 /** Convert a `RawVoxelMesh` into a Three.js `BufferGeometry` compatible with `voxel-shader.ts`. */
 export function voxelMeshToGeometry(raw: RawVoxelMesh): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(raw.positions, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(raw.normals, 3));
-  geo.setAttribute('aColor', new THREE.BufferAttribute(raw.colors, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(packVoxelNormals(raw.normals), 3, true));
+  const packedColors = packVoxelColors(raw.colors);
+  geo.setAttribute(
+    'aColor',
+    new THREE.BufferAttribute(packedColors, 3, packedColors instanceof Uint8Array),
+  );
   geo.setAttribute('aVoxel', new THREE.BufferAttribute(raw.voxels, 4));
   if (raw.positions.length / 3 <= 65535) {
     geo.setIndex(new THREE.BufferAttribute(new Uint16Array(raw.indices), 1));

@@ -5,7 +5,9 @@ import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
 import type { Heightfield } from './heightfield';
 import { SHADOW_LAYER } from './shadow';
 import { plazaSurface } from './kyoto-station';
-import { getSharedKtx2Loader } from './ktx2-textures';
+import { getSharedKtx2Loader, releaseCompressedMipmapsOnUpload } from './ktx2-textures';
+import { releaseImageBitmapOnUpload } from './data';
+import { releaseObjectGeometriesOnUpload } from './geometry-memory.ts';
 import { hasFrameBudget, yieldFrameWork } from './task-yield';
 
 const STATION_FALLBACK_TEX = (() => {
@@ -189,7 +191,28 @@ export type StationProfile = 'full' | 'compact' | 'far';
 const stationFile = (profile: StationProfile) =>
   `kyoto-station-district${profile === 'full' ? '' : '-' + profile}.glb`;
 
-export async function loadStationDetail(env: Env, hf: Heightfield, center: THREE.Vector3, profile: StationProfile, bytes?: Uint8Array) {
+export interface StationDetailOptions {
+  /**
+   * Skip attaching post-upload geometry release hooks inside `loadStationDetail` when a caller
+   * uploads the GLB before extracting CPU colliders and will call `releaseGeometries()` afterward.
+   */
+  deferGeometryRelease?: boolean;
+}
+
+export interface StationDetailAsset {
+  group: THREE.Group;
+  dispose(): void;
+  releaseGeometries?: () => void;
+}
+
+export async function loadStationDetail(
+  env: Env,
+  hf: Heightfield,
+  center: THREE.Vector3,
+  profile: StationProfile,
+  bytes?: Uint8Array,
+  options?: StationDetailOptions,
+): Promise<StationDetailAsset> {
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const ktx2 = getSharedKtx2Loader();
   if (ktx2) loader.setKTX2Loader(ktx2);
@@ -233,7 +256,15 @@ export async function loadStationDetail(env: Env, hf: Heightfield, center: THREE
     if (!material) {
       material = stationMaterial(source, env, center.y);
       materials.set(source, material);
-      if (source.map) textures.add(source.map);
+      if (source.map && !textures.has(source.map)) {
+        textures.add(source.map);
+        if ((source.map as { isCompressedTexture?: boolean }).isCompressedTexture) {
+          releaseCompressedMipmapsOnUpload(source.map as THREE.CompressedTexture);
+        } else {
+          // Handles ImageBitmap cleanly while leaving HTMLImageElement untouched.
+          releaseImageBitmapOnUpload(source.map);
+        }
+      }
       source.dispose();
     }
     obj.material = material;
@@ -241,14 +272,24 @@ export async function loadStationDetail(env: Env, hf: Heightfield, center: THREE
   }
   group.name = profile === 'far' ? 'Kyoto station distant' : 'Kyoto station detail';
   group.position.copy(center);
-  return { group, dispose() {
+  // Attaches `onUpload` hooks only (CPU arrays stay intact for pre-upload collider extraction / voxelization
+  // and release automatically right after WebGL VBO upload).
+  const releaseGeometries = () => releaseObjectGeometriesOnUpload(group);
+  if (!options?.deferGeometryRelease) releaseGeometries();
+  return { group, releaseGeometries, dispose() {
     geometries.forEach(g => g.dispose());
     materials.forEach(m => m.dispose());
     const images = new Set<ImageBitmap>();
     for (const texture of textures) {
+      const data = texture.source?.data;
+      if (typeof ImageBitmap !== 'undefined' && data instanceof ImageBitmap) {
+        images.add(data);
+        texture.source.data = { width: data.width, height: data.height };
+      }
       texture.dispose();
-      if (typeof ImageBitmap !== 'undefined' && texture.image instanceof ImageBitmap) images.add(texture.image);
     }
-    for (const image of images) image.close();
+    for (const image of images) {
+      try { image.close(); } catch { /* already closed */ }
+    }
   }};
 }

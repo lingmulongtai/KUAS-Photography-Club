@@ -8,6 +8,7 @@ import type { Heightfield } from '../heightfield.ts';
 import type { BasinSheet, GridMeta } from '../data.ts';
 import type { KamoChannel } from '../kamo-channel.ts';
 import { LINE, type LineFeature } from '../lines-data.ts';
+import { SHADOW_LAYER } from '../shadow.ts';
 import { terrainPositions, terrainPositionsAsync } from '../terrain-grid.ts';
 import { terrainTiles } from '../terrain-tiles.ts';
 import { yieldFrameWork } from '../task-yield.ts';
@@ -22,21 +23,26 @@ import {
   KINKAKU_LOCAL,
   KIYOMIZU_LOCAL,
   TERRACE_RINGS,
+  TERRACE_RINGS_LITE,
   buildRoadCellSet,
   buildTerraceRingMesh,
   buildTerraceRingQuadrants,
   buildTerracedNearShell,
   buildTerracedNearShellQuadrants,
+  hasRoadCell,
   ringShelfOffset,
   sampleTerraceCellHeight,
   snapTerraceAnchor,
   terraceRadialOffset,
+  terraceRingsForMode,
   type BuildTerracedShellOptions,
   type BuiltTerraceQuadrantRing,
   type BuiltTerraceRing,
   type ChannelLike,
   type HeightfieldLike,
   type PackedTerraceMesh,
+  type RoadCellBitfield,
+  type RoadCellLookup,
   type SerializedTerraceRing,
   type TerraceCellSample,
   type TerraceRingConfig,
@@ -49,20 +55,26 @@ import {
 
 export {
   TERRACE_RINGS,
+  TERRACE_RINGS_LITE,
+  buildRoadCellSet,
   buildTerraceRingMesh,
   buildTerraceRingQuadrants,
   buildTerracedNearShell,
   buildTerracedNearShellQuadrants,
+  hasRoadCell,
   ringShelfOffset,
   sampleTerraceCellHeight,
   snapTerraceAnchor,
   terraceRadialOffset,
+  terraceRingsForMode,
   type BuildTerracedShellOptions,
   type BuiltTerraceQuadrantRing,
   type BuiltTerraceRing,
   type ChannelLike,
   type HeightfieldLike,
   type PackedTerraceMesh,
+  type RoadCellBitfield,
+  type RoadCellLookup,
   type TerraceCellSample,
   type TerraceRingConfig,
   type TerracedShellQuadrantsResult,
@@ -136,21 +148,13 @@ export interface TerrainTextures {
 
 const v4 = (b: Box) => new THREE.Vector4(b[0], b[1], b[2], b[3]);
 
-function packLocalNormals(near: THREE.Texture, regional?: THREE.Texture): THREE.DataArrayTexture {
-  const nearImg = near.image as { data?: Uint8Array; width?: number; height?: number } | undefined;
-  const w = Math.max(1, nearImg?.width ?? 1);
-  const h = Math.max(1, nearImg?.height ?? 1);
+function writeRegionalNormalLayer(
+  bytes: Uint8Array,
+  w: number,
+  h: number,
+  regional?: THREE.Texture,
+): void {
   const layerBytes = w * h * 2;
-  const bytes = new Uint8Array(layerBytes * 2);
-  if (nearImg?.data && nearImg.data.length >= w * h * 4) {
-    const src = nearImg.data;
-    for (let p = 0, n = w * h; p < n; p++) {
-      bytes[p * 2] = src[p * 4];
-      bytes[p * 2 + 1] = src[p * 4 + 2];
-    }
-  } else {
-    bytes.fill(128, 0, layerBytes);
-  }
   const regImg = regional?.image as { data?: Uint8Array; width?: number; height?: number } | undefined;
   const rw = regImg?.width ?? 0;
   const rh = regImg?.height ?? 0;
@@ -189,6 +193,9 @@ function packLocalNormals(near: THREE.Texture, regional?: THREE.Texture): THREE.
   } else {
     bytes.fill(128, layerBytes);
   }
+}
+
+function finalizeLocalNormalsTexture(bytes: Uint8Array, w: number, h: number): THREE.DataArrayTexture {
   const tex = new THREE.DataArrayTexture(bytes, w, h, 2);
   tex.format = THREE.RGFormat;
   tex.type = THREE.UnsignedByteType;
@@ -199,6 +206,44 @@ function packLocalNormals(near: THREE.Texture, regional?: THREE.Texture): THREE.
   tex.generateMipmaps = true;
   tex.needsUpdate = true;
   return tex;
+}
+
+function packLocalNormals(near: THREE.Texture, regional?: THREE.Texture): THREE.DataArrayTexture {
+  const nearImg = near.image as { data?: Uint8Array; width?: number; height?: number } | undefined;
+  const w = Math.max(1, nearImg?.width ?? 1);
+  const h = Math.max(1, nearImg?.height ?? 1);
+  const layerBytes = w * h * 2;
+  const bytes = new Uint8Array(layerBytes * 2);
+  if (nearImg?.data && nearImg.data.length >= w * h * 4) {
+    const src = nearImg.data;
+    for (let p = 0, n = w * h; p < n; p++) {
+      bytes[p * 2] = src[p * 4];
+      bytes[p * 2 + 1] = src[p * 4 + 2];
+    }
+  } else {
+    bytes.fill(128, 0, layerBytes);
+  }
+  writeRegionalNormalLayer(bytes, w, h, regional);
+  return finalizeLocalNormalsTexture(bytes, w, h);
+}
+
+/** Rebuild `uLocalNormals` preserving layer 0 directly from the existing packed DataArrayTexture so `normalNear` can be disposed right after init. */
+function repackLocalNormalsFromExisting(
+  prev: THREE.DataArrayTexture,
+  regional?: THREE.Texture,
+): THREE.DataArrayTexture {
+  const prevImg = prev.image as { data?: Uint8Array; width?: number; height?: number } | undefined;
+  const w = Math.max(1, prevImg?.width ?? 1);
+  const h = Math.max(1, prevImg?.height ?? 1);
+  const layerBytes = w * h * 2;
+  const bytes = new Uint8Array(layerBytes * 2);
+  if (prevImg?.data && prevImg.data.length >= layerBytes) {
+    bytes.set(prevImg.data.subarray(0, layerBytes), 0);
+  } else {
+    bytes.fill(128, 0, layerBytes);
+  }
+  writeRegionalNormalLayer(bytes, w, h, regional);
+  return finalizeLocalNormalsTexture(bytes, w, h);
 }
 
 export function normalTexture(meta: GridMeta, data: Uint8Array): THREE.DataTexture {
@@ -234,6 +279,8 @@ function packedTerraceToGeometry(packed: PackedTerraceMesh): THREE.BufferGeometr
   );
   geo.boundingBox = box;
   geo.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+  // boundingBox & boundingSphere are pre-populated from packed.bounds -> safe skipBounds
+  releaseGeometryOnUpload(geo, { skipBounds: true });
   return geo;
 }
 
@@ -802,6 +849,11 @@ function buildMosaicFragmentShader(
  * - Depressed Kamo River channel bed + Kyoto stone masonry embankments (`VOXEL_PALETTE.riverStone*`) so realistic
  *   reflective water (`water.ts`) stays 100% unchanged with ZERO z-fighting.
  */
+export interface BuildVoxelTerrainOptions {
+  /** Initial quality tier (0..4). Tier 0-1 enables lite 2-ring terrace profile, stride=2 coarse base tiles, and 1-entry cache cap. */
+  tier?: number;
+}
+
 export function buildVoxelTerrain(
   env: Env,
   voxelLights: VoxelLightRig,
@@ -810,11 +862,11 @@ export function buildVoxelTerrain(
   tex: TerrainTextures,
   segments = 640,
   initialPositions?: Float32Array,
+  options?: BuildVoxelTerrainOptions,
 ) {
   let channel: KamoChannel | undefined;
   let woodlandSampler: WoodlandCpuSampler | null = null;
-  let roadCells: Set<number> | null = null;
-  let lastRoadLines: readonly LineFeature[] | null = null;
+  let roadCells: RoadCellBitfield | null = null;
   let activeCenter = { x: initialEye.x, z: initialEye.z };
   let activeAnchored = false;
   const center = { x: initialEye.x, z: initialEye.z };
@@ -827,6 +879,29 @@ export function buildVoxelTerrain(
 
   let currentRegionalNormal: THREE.Texture | null = tex.regional?.normal ?? null;
   const localNormals = packLocalNormals(tex.normalNear, currentRegionalNormal ?? undefined);
+  // `normalNear` is packed losslessly into layer 0 of `uLocalNormals` and never bound elsewhere.
+  // Dispose its standalone texture and drop its CPU backing array immediately unless shared with another slot.
+  const normalNearShared =
+    tex.normalNear === tex.normalFar ||
+    tex.normalNear === tex.aerialWide ||
+    tex.normalNear === tex.aerialCity ||
+    tex.normalNear === tex.regional?.normal ||
+    tex.normalNear === tex.outer?.normal;
+  if (!normalNearShared) {
+    tex.normalNear.dispose();
+    const nearImg = tex.normalNear.image as { data?: Uint8Array | null } | undefined;
+    if (nearImg && 'data' in nearImg) {
+      nearImg.data = null;
+    }
+  }
+
+  let qualityTier: number | null =
+    options?.tier !== undefined && Number.isFinite(options.tier)
+      ? Math.max(0, Math.min(4, Math.round(options.tier)))
+      : null;
+  let liteMode = qualityTier !== null && qualityTier <= 1;
+  let tierCoarse = qualityTier !== null && qualityTier <= 1;
+  let reflectionActive = false;
 
   const sheets = tex.sheets ?? [{ id: 'city', box: tex.aerialCityBox, uv: [0, 0, 1, 1] as Box }];
   const initialAnchor = snapTerraceAnchor(initialEye.x, initialEye.z);
@@ -871,6 +946,8 @@ export function buildVoxelTerrain(
     uRegionRoadsOn: { value: 0 },
     /** `(anchorX, anchorZ, activeFlag)` so the smooth base mesh yields cleanly underneath the 3D terraced shell. */
     uTerraceAnchor: { value: new THREE.Vector3(initialAnchor.x, initialAnchor.z, 0) },
+    /** `(yieldInner, yieldOuter)` radial blend bounds matching either desktop 3-ring or mobile lite 2-ring terrace shell. */
+    uTerraceRadii: { value: new THREE.Vector2(1340, 1515) },
   };
 
   const photos = (tex.photos ?? []).map((box) => ({
@@ -891,6 +968,7 @@ export function buildVoxelTerrain(
 
   const baseVertexShader = /* glsl */ `
     uniform vec3 uTerraceAnchor;
+    uniform vec2 uTerraceRadii;
     varying vec3 vWorld;
     varying vec2 vGeo;
     varying float vElevRaw;
@@ -899,11 +977,11 @@ export function buildVoxelTerrain(
       vGeo = position.xz;
       vec4 wp = modelMatrix * vec4(position, 1.);
       vElevRaw = wp.y;
-      // Yield slightly underneath the opaque 3D stepped near voxel shell (inside r < 1350 m, restoring smoothly
-      // across Ring 2's 1370..1550 m blend skirt) so diagonal DEM triangles never slice across flat terrace treads.
+      // Yield slightly underneath the opaque 3D stepped near voxel shell (restoring smoothly across
+      // the outer ring's blend skirt) so diagonal DEM triangles never slice across flat terrace treads.
       if (uTerraceAnchor.z > .5) {
         float rShell = length(position.xz - uTerraceAnchor.xy);
-        float shellYield = 2.65 * (1. - smoothstep(1340., 1515., rShell));
+        float shellYield = 2.65 * (1. - smoothstep(uTerraceRadii.x, uTerraceRadii.y, rShell));
         wp.y -= shellYield;
       }
       vWorld = wp.xyz;
@@ -931,11 +1009,12 @@ export function buildVoxelTerrain(
   cutoutTerrainMaterial.depthFunc = THREE.LessDepth;
   cutoutTerrainMaterial.customProgramCacheKey = () => `voxel-mosaic-terrain-cutout-${sheets.length}-${photos.length}`;
 
-  const { mesh, position, setPositions, patchBox, setDistant: baseSetDistant } = terrainTiles(
+  const tilesApi = terrainTiles(
     pos,
     segments,
     opaqueTerrainMaterial,
   );
+  const { mesh, position, shadowMesh, setPositions, patchBox, setDistant: baseSetDistant } = tilesApi;
   const baseTileMeshes = mesh.children.slice(0, Math.max(0, mesh.children.length - 1)) as THREE.Mesh[];
   const distantMesh = (mesh.children[mesh.children.length - 1] as THREE.Mesh | undefined) ?? null;
 
@@ -947,6 +1026,13 @@ export function buildVoxelTerrain(
     distantMesh.material = cutoutTerrainMaterial;
     distantMesh.renderOrder = BASE_TERRAIN_RENDER_ORDER;
   }
+  if (tierCoarse) tilesApi.setCoarseMode(true);
+
+  // Wrap coarse shadow-only mesh in a Group child so base tile lists keep exact leaf Mesh counts.
+  const shadowGroup = new THREE.Group();
+  shadowGroup.name = 'voxel-terrain-shadow-group';
+  shadowGroup.add(shadowMesh);
+  mesh.add(shadowGroup);
 
   let lastSyncKamoOn = false;
   let lastSyncBayOn = false;
@@ -1006,11 +1092,13 @@ export function buildVoxelTerrain(
   }
   mesh.add(terraceGroup);
 
-  const disableTerraceShadows = () => {
+  const enforceShadowLayers = () => {
+    tilesApi.setBaseShadowCasting(false);
     for (let i = 0; i < ringMeshes.length; i++) {
-      ringMeshes[i].layers.disable(1);
+      ringMeshes[i].layers.disable(SHADOW_LAYER);
     }
   };
+  enforceShadowLayers();
 
   let lastShellEyeX = initialEye.x;
   let lastShellEyeZ = initialEye.z;
@@ -1022,12 +1110,49 @@ export function buildVoxelTerrain(
   let highAltitudeHidden = false;
   let shellDirty = false;
   let hasBuiltShellOnce = false;
+  let hasVisibleTerraceCells = false;
+  let builtLite = liteMode;
+  let builtOuterRadius = 0;
+  let builtFullCoverage = false;
   let disposed = false;
 
-  const applySerializedRings = (anchor: { x: number; z: number }, rings: readonly SerializedTerraceRing[]) => {
+  const syncTerraceVisibility = () => {
+    const active =
+      !reflectionActive &&
+      !distantActive &&
+      !highAltitudeHidden &&
+      hasBuiltShellOnce &&
+      hasVisibleTerraceCells;
+    terraceGroup.visible = active;
+    uniforms.uTerraceAnchor.value.set(lastShellAnchorX, lastShellAnchorZ, active ? 1 : 0);
+    if (builtLite) {
+      uniforms.uTerraceRadii.value.set(730, 875);
+    } else {
+      uniforms.uTerraceRadii.value.set(1340, 1515);
+    }
+    const bayOverlap =
+      uniforms.uBayHandoff.value > 0.5 &&
+      lastShellAnchorX - builtOuterRadius < BAY_HANDOFF.x &&
+      lastShellAnchorZ + builtOuterRadius > BAY_HANDOFF.z;
+    if (active && builtFullCoverage && builtOuterRadius > 60 && !bayOverlap) {
+      // Conservative 60 m overlap margin so zero seams can ever appear at the terrace perimeter.
+      tilesApi.setInnerOccludeRadius(lastShellAnchorX, lastShellAnchorZ, builtOuterRadius, 60);
+    } else {
+      tilesApi.setInnerOccludeRadius(0, 0, 0);
+    }
+  };
+
+  const applySerializedRings = (
+    anchor: { x: number; z: number },
+    rings: readonly SerializedTerraceRing[],
+    isLite: boolean,
+    outerRadius: number,
+  ) => {
     let anyCells = false;
+    const expectedRingCount = isLite ? TERRACE_RINGS_LITE.length : TERRACE_RINGS.length;
+    let allExpectedQuadsFilled = expectedRingCount > 0;
     for (let r = 0; r < TERRACE_RINGS.length; r++) {
-      const builtRing = rings[r];
+      const builtRing = rings.find((entry) => entry.ringIndex === r);
       for (let q = 0; q < 4; q++) {
         const meshIdx = r * 4 + q;
         const rm = ringMeshes[meshIdx];
@@ -1035,7 +1160,6 @@ export function buildVoxelTerrain(
         const packed = builtRing?.quadrants[q];
         if (packed && packed.quadCount > 0) {
           const nextGeo = packedTerraceToGeometry(packed);
-          // boundingBox & boundingSphere are pre-populated from packed.bounds -> safe skipBounds
           releaseGeometryOnUpload(nextGeo, { skipBounds: true });
           rm.geometry = nextGeo;
           rm.visible = true;
@@ -1043,31 +1167,36 @@ export function buildVoxelTerrain(
         } else {
           rm.geometry = new THREE.BufferGeometry();
           rm.visible = false;
+          if (r < expectedRingCount) allExpectedQuadsFilled = false;
         }
-        rm.layers.disable(1);
+        rm.layers.disable(SHADOW_LAYER);
         prevGeo.dispose();
       }
     }
     hasBuiltShellOnce = true;
+    hasVisibleTerraceCells = anyCells;
     lastShellAnchorX = anchor.x;
     lastShellAnchorZ = anchor.z;
-    const active = anyCells && !distantActive && !highAltitudeHidden;
-    terraceGroup.visible = active;
-    uniforms.uTerraceAnchor.value.set(anchor.x, anchor.z, active ? 1 : 0);
-  };
-
-  const ensureMainThreadRoadCells = () => {
-    if (!roadCells && lastRoadLines) {
-      roadCells = buildRoadCellSet(lastRoadLines);
-    }
+    builtLite = isLite;
+    builtOuterRadius = anyCells ? outerRadius : 0;
+    const insideHf =
+      builtOuterRadius > 0 &&
+      anchor.x - builtOuterRadius >= hf.bounds[0] &&
+      anchor.x + builtOuterRadius <= hf.bounds[2] &&
+      anchor.z - builtOuterRadius >= hf.bounds[1] &&
+      anchor.z + builtOuterRadius <= hf.bounds[3];
+    builtFullCoverage = anyCells && allExpectedQuadsFilled && insideHf;
+    syncTerraceVisibility();
   };
 
   const rebuildShellAtSync = (ex: number, ez: number) => {
     if (disposed) return;
-    ensureMainThreadRoadCells();
     lastShellEyeX = ex;
     lastShellEyeZ = ez;
     shellDirty = false;
+    const isLite = liteMode;
+    const ringConfigs = terraceRingsForMode(isLite);
+    const outerRadius = ringConfigs[ringConfigs.length - 1]?.blendEnd ?? 1550;
     const shell = buildTerracedNearShellQuadrants(
       hf,
       { x: ex, z: ez },
@@ -1076,11 +1205,15 @@ export function buildVoxelTerrain(
         woodland: woodlandSampler,
         roadCells,
         bayHandoff: uniforms.uBayHandoff.value > 0.5,
+        lite: isLite,
+        rings: ringConfigs,
       },
     );
     applySerializedRings(
       shell.anchor,
       shell.rings.map((b) => ({ ringIndex: b.ring.index, activeCells: b.activeCells, quadrants: b.quadrants })),
+      isLite,
+      outerRadius,
     );
   };
 
@@ -1174,6 +1307,7 @@ export function buildVoxelTerrain(
       eyeX: ex,
       eyeZ: ez,
       bayHandoff: uniforms.uBayHandoff.value > 0.5,
+      lite: liteMode,
     });
   };
 
@@ -1220,7 +1354,11 @@ export function buildVoxelTerrain(
         if (!staleJump) {
           lastShellEyeX = inFlightEyeX;
           lastShellEyeZ = inFlightEyeZ;
-          applySerializedRings(data.anchor, data.rings);
+          const resLite = Boolean(data.lite);
+          const resOuter = Number.isFinite(data.outerRadius)
+            ? data.outerRadius
+            : (resLite ? TERRACE_RINGS_LITE[TERRACE_RINGS_LITE.length - 1].blendEnd : TERRACE_RINGS[TERRACE_RINGS.length - 1].blendEnd);
+          applySerializedRings(data.anchor, data.rings, resLite, resOuter);
         }
 
         if (pendingBuild || shellDirty) {
@@ -1246,7 +1384,7 @@ export function buildVoxelTerrain(
       terraceGroup.visible = false;
       uniforms.uTerraceAnchor.value.set(initialAnchor.x, initialAnchor.z, 0);
 
-      postToWorker({ id: ++nextWorkerReqId, kind: 'init', terrain: hf.snapshot() });
+      postToWorker({ id: ++nextWorkerReqId, kind: 'init', terrain: hf.snapshot(), lite: liteMode });
       scheduleDebouncedWorkerBuild(initialEye.x, initialEye.z, true, 32);
     } catch {
       worker = null;
@@ -1259,7 +1397,7 @@ export function buildVoxelTerrain(
 
   const updateVoxelCamera = (eye: THREE.Vector3 | { x: number; y?: number; z: number }) => {
     if (disposed) return;
-    disableTerraceShadows();
+    enforceShadowLayers();
 
     // Catch direct uniform mutations (e.g. `scene.ts` toggling `terrain.uniforms.uBayHandoff.value`)
     const curKamoOn = uniforms.uKamoOn.value > 0.5;
@@ -1267,7 +1405,10 @@ export function buildVoxelTerrain(
     if (curKamoOn !== lastSyncKamoOn || curBayOn !== lastSyncBayOn) {
       const bayChanged = curBayOn !== lastSyncBayOn;
       syncBaseTileMaterials();
-      if (bayChanged) shellDirty = true;
+      if (bayChanged) {
+        shellDirty = true;
+        syncTerraceVisibility();
+      }
     }
 
     latestEyeX = eye.x;
@@ -1280,9 +1421,7 @@ export function buildVoxelTerrain(
     const nextHigh = highAltitudeHidden ? agl > 290 : agl > 320;
     if (nextHigh !== highAltitudeHidden) {
       highAltitudeHidden = nextHigh;
-      const show = !distantActive && !highAltitudeHidden && hasBuiltShellOnce && ringMeshes.some((m) => m.visible);
-      terraceGroup.visible = show;
-      uniforms.uTerraceAnchor.value.z = show ? 1 : 0;
+      syncTerraceVisibility();
       if (highAltitudeHidden) pendingBuild = null;
     }
     if (highAltitudeHidden || distantActive) return;
@@ -1308,17 +1447,49 @@ export function buildVoxelTerrain(
   const setDistant = (value: boolean) => {
     distantActive = value;
     baseSetDistant(value);
-    const show = !value && !highAltitudeHidden && hasBuiltShellOnce && ringMeshes.some((m) => m.visible);
-    terraceGroup.visible = show;
-    uniforms.uTerraceAnchor.value.z = show ? 1 : 0;
+    syncTerraceVisibility();
     if (value) pendingBuild = null;
+  };
+
+  /** Toggle lightweight planar reflection mode: hides `terraceGroup`, clears inner occlusion, and switches base tiles to stride=2. */
+  const setReflectionMode = (active: boolean) => {
+    const next = Boolean(active);
+    if (next === reflectionActive) return;
+    reflectionActive = next;
+    tilesApi.setCoarseMode(reflectionActive || tierCoarse);
+    syncTerraceVisibility();
   };
 
   // Base terrain viewpoint caching & streaming hooks (100% compatible with `buildTerrain`)
   const cache = new Map<string, Float32Array>([[`${center.x},${center.z}`, pos]]);
-  let cacheLimit = segments <= 420 ? 2 : 3;
+  const effectiveCacheCap = () =>
+    qualityTier !== null ? (qualityTier <= 1 ? 1 : 2) : (segments <= 420 ? 1 : 2);
+  let requestedCacheLimit = effectiveCacheCap();
+  let cacheLimit = requestedCacheLimit;
   const trimCache = () => {
     while (cache.size > cacheLimit) cache.delete(cache.keys().next().value!);
+  };
+
+  /** Apply quality tier (0..4): switches Tier 0-1 to lite 2-ring terrace profile, stride=2 base tiles, and 1-entry cache cap. */
+  const setQualityTier = (tier: number) => {
+    const clamped = Math.max(0, Math.min(4, Math.round(Number.isFinite(tier) ? tier : 2)));
+    const prevLite = liteMode;
+    qualityTier = clamped;
+    liteMode = clamped <= 1;
+    tierCoarse = clamped <= 1;
+    cacheLimit = Math.min(requestedCacheLimit, effectiveCacheCap());
+    trimCache();
+    tilesApi.setCoarseMode(reflectionActive || tierCoarse);
+    if (liteMode !== prevLite && !disposed) {
+      shellDirty = true;
+      if (!highAltitudeHidden && !distantActive) {
+        if (worker) {
+          scheduleDebouncedWorkerBuild(latestEyeX, latestEyeZ, true, 16);
+        } else {
+          rebuildShellAtSync(latestEyeX, latestEyeZ);
+        }
+      }
+    }
   };
   let generation = 0;
   const prepare = (c: { x: number; z: number }, anchored = false) => {
@@ -1389,7 +1560,8 @@ export function buildVoxelTerrain(
     trimCache();
   };
   const setCacheLimit = (limit: number) => {
-    cacheLimit = Math.max(1, Math.round(limit));
+    requestedCacheLimit = Math.max(1, Math.round(limit));
+    cacheLimit = Math.min(requestedCacheLimit, effectiveCacheCap());
     trimCache();
   };
 
@@ -1438,7 +1610,7 @@ export function buildVoxelTerrain(
     uniforms.uTerrainBounds.value.set(...hf.bounds);
     cache.clear();
     if (worker && typeof (hf as Partial<Heightfield>).snapshot === 'function') {
-      postToWorker({ id: ++nextWorkerReqId, kind: 'init', terrain: hf.snapshot() });
+      postToWorker({ id: ++nextWorkerReqId, kind: 'init', terrain: hf.snapshot(), lite: liteMode });
       scheduleDebouncedWorkerBuild(latestEyeX, latestEyeZ, true, 24);
     } else {
       shellDirty = true;
@@ -1451,7 +1623,7 @@ export function buildVoxelTerrain(
     uniforms.uWoodland.value = texture;
     uniforms.uWoodlandBox.value.set(...box);
     uniforms.uWoodlandOn.value = 1;
-    disableTerraceShadows();
+    enforceShadowLayers();
     const img = texture.image as { data?: Uint8Array; width?: number; height?: number } | undefined;
     if (img?.data && img.width && img.height && img.data.length >= img.width * img.height) {
       const stride = Math.max(1, Math.floor(img.data.length / (img.width * img.height)));
@@ -1469,7 +1641,7 @@ export function buildVoxelTerrain(
     uniforms.uTerrainBounds.value.set(...hf.bounds);
     cache.clear();
     if (worker && typeof (hf as Partial<Heightfield>).snapshot === 'function') {
-      postToWorker({ id: ++nextWorkerReqId, kind: 'init', terrain: hf.snapshot() });
+      postToWorker({ id: ++nextWorkerReqId, kind: 'init', terrain: hf.snapshot(), lite: liteMode });
       scheduleDebouncedWorkerBuild(latestEyeX, latestEyeZ, true, 24);
     } else {
       shellDirty = true;
@@ -1483,8 +1655,7 @@ export function buildVoxelTerrain(
     if (box) photos[i].box.value.set(...box);
   };
   const setRoadLines = (lines: readonly LineFeature[]) => {
-    lastRoadLines = lines;
-    disableTerraceShadows();
+    enforceShadowLayers();
     if (worker) {
       roadCells = null;
       let count = 0;
@@ -1533,7 +1704,7 @@ export function buildVoxelTerrain(
     const key = `${activeAnchored ? 'travel:' : ''}${activeCenter.x},${activeCenter.z}`;
     cache.set(key, position.array as Float32Array);
     syncBaseTileMaterials();
-    disableTerraceShadows();
+    enforceShadowLayers();
     if (worker) {
       postToWorker({ id: ++nextWorkerReqId, kind: 'channel', waterLines: extractChannelWaterLines(next) });
       scheduleDebouncedWorkerBuild(latestEyeX, latestEyeZ, true, 24);
@@ -1549,7 +1720,7 @@ export function buildVoxelTerrain(
   const setRegionalNormal = (normal: THREE.Texture | null, box?: Box | THREE.Vector4, on = normal ? 1 : 0) => {
     currentRegionalNormal = normal;
     const prev = uniforms.uLocalNormals.value;
-    const next = packLocalNormals(tex.normalNear, normal ?? undefined);
+    const next = repackLocalNormalsFromExisting(prev, normal ?? undefined);
     uniforms.uLocalNormals.value = next;
     if (box) {
       if (Array.isArray(box)) uniforms.uRegionalBox.value.set(box[0], box[1], box[2], box[3]);
@@ -1562,9 +1733,13 @@ export function buildVoxelTerrain(
     if (disposed) return;
     disposed = true;
     teardownWorker(false);
+    roadCells = null;
+    woodlandSampler = null;
+    cache.clear();
     for (let r = 0; r < ringMeshes.length; r++) {
       ringMeshes[r].geometry.dispose();
     }
+    tilesApi.dispose();
     terraceMaterial.dispose();
     opaqueTerrainMaterial.dispose();
     cutoutTerrainMaterial.dispose();
@@ -1573,10 +1748,15 @@ export function buildVoxelTerrain(
 
   return {
     mesh,
+    shadowMesh,
     terraceGroup,
     updateVoxelCamera,
     position,
     setDistant,
+    setQualityTier,
+    setReflectionMode,
+    setCoarseMode: tilesApi.setCoarseMode,
+    setInnerOccludeRadius: tilesApi.setInnerOccludeRadius,
     uniforms,
     opaqueTerrainMaterial,
     cutoutTerrainMaterial,
