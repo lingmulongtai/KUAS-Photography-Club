@@ -111,6 +111,13 @@ export interface VoxelCityBuildOptions {
    * LRU eviction when over `maxBuiltDetailTiles`. Defaults to 1500.
    */
   detailEvictDistance?: number;
+  /**
+   * When true, `updateLod` snaps LOD visibility on steady opaque materials without
+   * switching to Bayer `fadeMaterial` until `enableFadeMaterials()` is called,
+   * preventing synchronous shader-compile stalls on Frames 1-3 before deferred fade
+   * shaders finish compiling post-open. Defaults to `false`.
+   */
+  deferFadeUntilEnabled?: boolean;
 }
 
 export type VoxelCityData = { boxes: BoxBuilding[]; polys: PolyBuilding[] };
@@ -2157,7 +2164,15 @@ function createVoxelCityResources(
     : null;
   if (proxyStepMat) proxyStepMat.customProgramCacheKey = () => 'voxel-building-inst-color';
 
-  const publicMaterials = [
+  const steadyMaterials: THREE.Material[] = [
+    flatMat, stepNearMat, stepFarMat, farBoxMat, polyMat,
+  ];
+  const deferredMaterials: THREE.Material[] = [
+    detailMat,
+    flatFadeMat, stepNearFadeMat, stepFarFadeMat, farBoxFadeMat, polyFadeMat,
+    ...(beaconMat ? [beaconMat] : []),
+  ];
+  const publicMaterials: THREE.Material[] = [
     flatMat, stepNearMat, stepFarMat, farBoxMat, polyMat, detailMat,
     flatFadeMat, stepNearFadeMat, stepFarFadeMat, farBoxFadeMat, polyFadeMat,
   ];
@@ -2200,6 +2215,8 @@ function createVoxelCityResources(
     flatShape, nearSteppedShape, farSteppedShape, farBoxShape,
     flatShadowShape, pitchedShadowShape,
     publicMaterials,
+    steadyMaterials,
+    deferredMaterials,
     disposeResources,
   };
 }
@@ -2219,6 +2236,7 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
   maxBuiltDetailTiles: number;
   detailEvictDistance: number;
   canRebuildDetailTiles: () => boolean;
+  deferFadeUntilEnabled?: boolean;
   onDispose?: () => void;
 }) {
   const {
@@ -2236,8 +2254,11 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
     maxBuiltDetailTiles,
     detailEvictDistance,
     canRebuildDetailTiles,
+    deferFadeUntilEnabled = false,
     onDispose,
   } = params;
+
+  let fadeMaterialsEnabled = !deferFadeUntilEnabled;
 
   let lastPanoramaScale = 0;
   // Quantized integer LOD/tile keys (8 m cells) eliminate per-frame string churn and jitter rescans.
@@ -2428,6 +2449,11 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
     overview,
     fallback,
     materials: resources.publicMaterials,
+    steadyMaterials: resources.steadyMaterials,
+    deferredMaterials: resources.deferredMaterials,
+    enableFadeMaterials() {
+      fadeMaterialsEnabled = true;
+    },
     setReflectionMode,
     dispose() {
       disposed = true;
@@ -2544,7 +2570,7 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
             const outMeshes = prevActive.filter(m => !nextActive.includes(m));
             const inMeshes = nextActive.filter(m => !prevActive.includes(m));
 
-            if (dt > 0 && outMeshes.length && inMeshes.length) {
+            if (fadeMaterialsEnabled && dt > 0 && outMeshes.length && inMeshes.length) {
               const startT = Math.min(0.95, Math.max(0.06, dt / LOD_FADE_SECONDS));
               l.fadeOut = outMeshes;
               l.fadeIn = inMeshes;
@@ -3019,6 +3045,7 @@ export async function buildVoxelCityFromPackedAsync(
       maxBuiltDetailTiles,
       detailEvictDistance,
       canRebuildDetailTiles: () => detailStore !== null,
+      deferFadeUntilEnabled: Boolean(options?.deferFadeUntilEnabled),
       onDispose() {
         detailStore = null;
       },
@@ -3677,6 +3704,7 @@ export function* buildVoxelCitySteps(
       maxBuiltDetailTiles,
       detailEvictDistance,
       canRebuildDetailTiles: () => !disableDetailStore && canEvictDetailTiles,
+      deferFadeUntilEnabled: Boolean(options?.deferFadeUntilEnabled),
       onDispose() {
         for (const t of tiles.values()) {
           t.flat.length = 0;
@@ -4055,17 +4083,24 @@ export async function buildVoxelResidentCity(
     for (const e of tl.far) e.mesh.visible = useFar && !e.insideBox;
   };
 
-  const allResidentMaterials = [
+  const steadyResidentMaterials: THREE.Material[] = [
     flatMat, pitchedMat, farHousesMat, polygonsMat,
-    ...(flatCutMat && pitchedCutMat && farHousesCutMat && polygonsCutMat
+  ];
+  const deferredResidentMaterials: THREE.Material[] =
+    flatCutMat && pitchedCutMat && farHousesCutMat && polygonsCutMat
       ? [flatCutMat, pitchedCutMat, farHousesCutMat, polygonsCutMat]
-      : []),
+      : [];
+  const allResidentMaterials: THREE.Material[] = [
+    ...steadyResidentMaterials,
+    ...deferredResidentMaterials,
   ];
 
   return {
     mesh,
     lodMesh,
     materials: allResidentMaterials,
+    steadyMaterials: steadyResidentMaterials,
+    deferredMaterials: deferredResidentMaterials,
     setReflectionMode(active: boolean) {
       if (active === reflectionMode) return;
       reflectionMode = active;

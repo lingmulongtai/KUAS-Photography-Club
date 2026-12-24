@@ -24,11 +24,6 @@ import {
   KIYOMIZU_LOCAL,
   TERRACE_RINGS,
   TERRACE_RINGS_LITE,
-  buildRoadCellSet,
-  buildTerraceRingMesh,
-  buildTerraceRingQuadrants,
-  buildTerracedNearShell,
-  buildTerracedNearShellQuadrants,
   hasRoadCell,
   ringShelfOffset,
   sampleTerraceCellHeight,
@@ -41,26 +36,106 @@ import {
   type ChannelLike,
   type HeightfieldLike,
   type PackedTerraceMesh,
+  type PackedTerraceRoadLines,
   type RoadCellBitfield,
   type RoadCellLookup,
   type SerializedTerraceRing,
   type TerraceCellSample,
   type TerraceRingConfig,
+  type TerraceRingSpec,
   type TerraceWorkerReq,
   type TerraceWorkerRes,
   type TerracedShellQuadrantsResult,
   type TerracedShellResult,
   type WoodlandCpuSampler,
-} from './voxel-terrace.worker.ts';
+} from './voxel-terrace-config.ts';
+
+type TerraceWorkerModule = typeof import('./voxel-terrace.worker.ts');
+
+let syncTerraceModule: TerraceWorkerModule | null = null;
+let syncTerraceModulePromise: Promise<TerraceWorkerModule> | null = null;
+
+function tryLoadSyncTerraceModuleNode(): TerraceWorkerModule | null {
+  if (syncTerraceModule) return syncTerraceModule;
+  if (typeof Worker !== 'undefined') return null;
+  const proc = (globalThis as {
+    process?: {
+      getBuiltinModule?: (id: string) => { createRequire?: (url: string) => (spec: string) => unknown } | undefined;
+    };
+  }).process;
+  const nodeModule = proc?.getBuiltinModule?.('node:module');
+  if (typeof nodeModule?.createRequire !== 'function') return null;
+  try {
+    const req = nodeModule.createRequire(import.meta.url);
+    syncTerraceModule = req('./voxel-terrace.worker.ts') as TerraceWorkerModule;
+    return syncTerraceModule;
+  } catch {
+    return null;
+  }
+}
+
+async function loadTerraceFallbackModule(): Promise<TerraceWorkerModule> {
+  if (syncTerraceModule) return syncTerraceModule;
+  const nodeMod = tryLoadSyncTerraceModuleNode();
+  if (nodeMod) return nodeMod;
+  if (!syncTerraceModulePromise) {
+    syncTerraceModulePromise = import('./voxel-terrace.worker.ts').then((mod) => {
+      syncTerraceModule = mod;
+      return mod;
+    });
+  }
+  return syncTerraceModulePromise;
+}
+
+function requireSyncTerraceModule(): TerraceWorkerModule {
+  const mod = tryLoadSyncTerraceModuleNode();
+  if (!mod) {
+    throw new Error('Synchronous terrace mesh builders require Node or a preloaded voxel-terrace.worker.ts fallback');
+  }
+  return mod;
+}
+
+export function buildRoadCellSet(lines: readonly LineFeature[]): RoadCellBitfield {
+  return requireSyncTerraceModule().buildRoadCellSet(lines);
+}
+
+export function buildTerraceRingMesh(
+  hf: HeightfieldLike,
+  anchor: { x: number; z: number },
+  ring: TerraceRingConfig,
+  opts?: BuildTerracedShellOptions,
+): BuiltTerraceRing {
+  return requireSyncTerraceModule().buildTerraceRingMesh(hf, anchor, ring, opts);
+}
+
+export function buildTerraceRingQuadrants(
+  hf: HeightfieldLike,
+  anchor: { x: number; z: number },
+  ring: TerraceRingConfig,
+  opts?: BuildTerracedShellOptions,
+): BuiltTerraceQuadrantRing {
+  return requireSyncTerraceModule().buildTerraceRingQuadrants(hf, anchor, ring, opts);
+}
+
+export function buildTerracedNearShell(
+  hf: HeightfieldLike,
+  eye: { x: number; z: number },
+  opts?: BuildTerracedShellOptions,
+): TerracedShellResult {
+  return requireSyncTerraceModule().buildTerracedNearShell(hf, eye, opts);
+}
+
+export function buildTerracedNearShellQuadrants(
+  hf: HeightfieldLike,
+  eye: { x: number; z: number },
+  opts?: BuildTerracedShellOptions,
+): TerracedShellQuadrantsResult {
+  return requireSyncTerraceModule().buildTerracedNearShellQuadrants(hf, eye, opts);
+}
 
 export {
   TERRACE_RINGS,
   TERRACE_RINGS_LITE,
-  buildRoadCellSet,
-  buildTerraceRingMesh,
-  buildTerraceRingQuadrants,
-  buildTerracedNearShell,
-  buildTerracedNearShellQuadrants,
   hasRoadCell,
   ringShelfOffset,
   sampleTerraceCellHeight,
@@ -77,6 +152,7 @@ export {
   type RoadCellLookup,
   type TerraceCellSample,
   type TerraceRingConfig,
+  type TerraceRingSpec,
   type TerracedShellQuadrantsResult,
   type TerracedShellResult,
   type WoodlandCpuSampler,
@@ -294,6 +370,35 @@ function extractChannelWaterLines(channel: KamoChannel): LineFeature[] {
     }
   }
   return out;
+}
+
+function packTerraceRoadLines(lines: readonly LineFeature[]): PackedTerraceRoadLines {
+  let count = 0;
+  let totalFloats = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const f = lines[i];
+    if (f.kind === LINE.road && (f.attr & 15) >= 1) {
+      count++;
+      totalFloats += f.pts.length;
+    }
+  }
+  const pts = new Float32Array(totalFloats);
+  const offsets = new Uint32Array(count + 1);
+  const attrs = new Uint8Array(count);
+  let idx = 0;
+  let cursor = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const f = lines[i];
+    if (f.kind === LINE.road && (f.attr & 15) >= 1) {
+      offsets[idx] = cursor;
+      attrs[idx] = f.attr;
+      pts.set(f.pts, cursor);
+      cursor += f.pts.length;
+      idx++;
+    }
+  }
+  offsets[count] = cursor;
+  return { pts, offsets, attrs };
 }
 
 function buildMosaicFragmentShader(
@@ -852,6 +957,12 @@ function buildMosaicFragmentShader(
 export interface BuildVoxelTerrainOptions {
   /** Initial quality tier (0..4). Tier 0-1 enables lite 2-ring terrace profile, stride=2 coarse base tiles, and 1-entry cache cap. */
   tier?: number;
+  /**
+   * When true, defer spawning `voxel-terrace.worker` and building the 3D terraced near shell
+   * until `startTerraceWorker()` is called so Frame 1 stays free of worker boot overhead.
+   * Defaults to `false`.
+   */
+  deferTerraceStart?: boolean;
 }
 
 export function buildVoxelTerrain(
@@ -867,6 +978,7 @@ export function buildVoxelTerrain(
   let channel: KamoChannel | undefined;
   let woodlandSampler: WoodlandCpuSampler | null = null;
   let roadCells: RoadCellBitfield | null = null;
+  let pendingRoadLines: LineFeature[] | null = null;
   let activeCenter = { x: initialEye.x, z: initialEye.z };
   let activeAnchored = false;
   const center = { x: initialEye.x, z: initialEye.z };
@@ -1189,15 +1301,19 @@ export function buildVoxelTerrain(
     syncTerraceVisibility();
   };
 
-  const rebuildShellAtSync = (ex: number, ez: number) => {
-    if (disposed) return;
+  const runSyncBuildWith = (mod: TerraceWorkerModule, ex: number, ez: number) => {
+    if (disposed || worker || !terraceStarted) return;
+    if (pendingRoadLines !== null) {
+      roadCells = mod.buildRoadCellSet(pendingRoadLines);
+      pendingRoadLines = null;
+    }
     lastShellEyeX = ex;
     lastShellEyeZ = ez;
     shellDirty = false;
     const isLite = liteMode;
     const ringConfigs = terraceRingsForMode(isLite);
     const outerRadius = ringConfigs[ringConfigs.length - 1]?.blendEnd ?? 1550;
-    const shell = buildTerracedNearShellQuadrants(
+    const shell = mod.buildTerracedNearShellQuadrants(
       hf,
       { x: ex, z: ez },
       {
@@ -1217,8 +1333,33 @@ export function buildVoxelTerrain(
     );
   };
 
+  let syncBuildPending = false;
+  const rebuildShellAtSync = (ex: number, ez: number) => {
+    if (disposed || !terraceStarted) return;
+    const mod = syncTerraceModule ?? tryLoadSyncTerraceModuleNode();
+    if (mod) {
+      runSyncBuildWith(mod, ex, ez);
+      return;
+    }
+    lastShellEyeX = ex;
+    lastShellEyeZ = ez;
+    shellDirty = true;
+    if (syncBuildPending) return;
+    syncBuildPending = true;
+    void loadTerraceFallbackModule()
+      .then((loaded) => {
+        syncBuildPending = false;
+        if (disposed || worker || !terraceStarted || highAltitudeHidden || distantActive) return;
+        runSyncBuildWith(loaded, latestEyeX, latestEyeZ);
+      })
+      .catch(() => {
+        syncBuildPending = false;
+      });
+  };
+
   // Dedicated browser Web Worker with single-flight coalescing & stale-result discarding
   let worker: Worker | null = null;
+  let terraceStarted = false;
   let nextWorkerReqId = 0;
   let inFlightBuildId = 0;
   let inFlightEyeX = initialEye.x;
@@ -1253,7 +1394,7 @@ export function buildVoxelTerrain(
     inFlightBuildId = 0;
     const queued = pendingBuild;
     pendingBuild = null;
-    if (fallbackSync && !disposed && !highAltitudeHidden && !distantActive) {
+    if (fallbackSync && terraceStarted && !disposed && !highAltitudeHidden && !distantActive) {
       const targetX = queued?.x ?? latestEyeX;
       const targetZ = queued?.z ?? latestEyeZ;
       rebuildShellAtSync(targetX, targetZ);
@@ -1261,7 +1402,7 @@ export function buildVoxelTerrain(
   };
 
   const dispatchWorkerBuild = (ex: number, ez: number, force = false) => {
-    if (disposed) return;
+    if (disposed || !terraceStarted) return;
     if (!worker) {
       rebuildShellAtSync(ex, ez);
       return;
@@ -1312,7 +1453,7 @@ export function buildVoxelTerrain(
   };
 
   const scheduleDebouncedWorkerBuild = (ex: number, ez: number, force: boolean, delayMs: number) => {
-    if (disposed) return;
+    if (disposed || !terraceStarted) return;
     if (!worker) {
       shellDirty = true;
       return;
@@ -1329,70 +1470,105 @@ export function buildVoxelTerrain(
     }, delayMs);
   };
 
-  const canUseWorker =
-    typeof window !== 'undefined' &&
-    typeof Worker === 'function' &&
-    typeof (hf as Partial<Heightfield>).snapshot === 'function';
+  // Keep 1-triangle warmup geometry on ring 0 while invisible so `warmProgram(terrain.mesh)` links `terraceMaterial`.
+  ringMeshes[0].geometry.dispose();
+  ringMeshes[0].geometry = createTerraceWarmupGeometry();
+  terraceGroup.visible = false;
+  uniforms.uTerraceAnchor.value.set(initialAnchor.x, initialAnchor.z, 0);
 
-  if (canUseWorker) {
-    try {
-      worker = new Worker(new URL('./voxel-terrace.worker.ts', import.meta.url), { type: 'module' });
-      worker.onmessage = ({ data }: MessageEvent<TerraceWorkerRes>) => {
-        if (disposed) return;
-        if (data.kind === 'error') {
-          teardownWorker(true);
-          return;
+  const startTerraceWorker = () => {
+    if (disposed || terraceStarted) return;
+    terraceStarted = true;
+
+    const canUseWorker =
+      typeof window !== 'undefined' &&
+      typeof Worker === 'function' &&
+      typeof (hf as Partial<Heightfield>).snapshot === 'function';
+
+    if (canUseWorker) {
+      try {
+        worker = new Worker(new URL('./voxel-terrace.worker.ts', import.meta.url), { type: 'module' });
+        worker.onmessage = ({ data }: MessageEvent<TerraceWorkerRes>) => {
+          if (disposed) return;
+          if (data.kind === 'error') {
+            teardownWorker(true);
+            return;
+          }
+          if (data.kind !== 'built') return;
+          if (data.id !== inFlightBuildId) return;
+          inFlightBuildId = 0;
+
+          // Discard obsolete worker buffers if camera jumped far away while this job was running.
+          const staleJump =
+            pendingBuild !== null &&
+            Math.hypot(latestEyeX - data.anchor.x, latestEyeZ - data.anchor.z) > 400;
+          if (!staleJump) {
+            lastShellEyeX = inFlightEyeX;
+            lastShellEyeZ = inFlightEyeZ;
+            const resLite = Boolean(data.lite);
+            const resOuter = Number.isFinite(data.outerRadius)
+              ? data.outerRadius
+              : (resLite ? TERRACE_RINGS_LITE[TERRACE_RINGS_LITE.length - 1].blendEnd : TERRACE_RINGS[TERRACE_RINGS.length - 1].blendEnd);
+            applySerializedRings(data.anchor, data.rings, resLite, resOuter);
+          }
+
+          if (pendingBuild || shellDirty) {
+            const next = pendingBuild ?? { x: latestEyeX, z: latestEyeZ, force: shellDirty };
+            pendingBuild = null;
+            const nextAnchor = snapTerraceAnchor(next.x, next.z);
+            const needFollowup =
+              next.force ||
+              shellDirty ||
+              ((nextAnchor.x !== data.anchor.x || nextAnchor.z !== data.anchor.z) &&
+                Math.hypot(next.x - data.anchor.x, next.z - data.anchor.z) > TERRACE_REBUILD_DIST_WORKER);
+            if (needFollowup && !highAltitudeHidden && !distantActive) {
+              dispatchWorkerBuild(next.x, next.z, next.force || shellDirty);
+            }
+          }
+        };
+        worker.onerror = () => teardownWorker(true);
+        worker.onmessageerror = () => teardownWorker(true);
+
+        postToWorker({ id: ++nextWorkerReqId, kind: 'init', terrain: hf.snapshot(), lite: liteMode });
+        if (channel) {
+          postToWorker({ id: ++nextWorkerReqId, kind: 'channel', waterLines: extractChannelWaterLines(channel) });
         }
-        if (data.kind !== 'built') return;
-        if (data.id !== inFlightBuildId) return;
-        inFlightBuildId = 0;
-
-        // Discard obsolete worker buffers if camera jumped far away while this job was running.
-        const staleJump =
-          pendingBuild !== null &&
-          Math.hypot(latestEyeX - data.anchor.x, latestEyeZ - data.anchor.z) > 400;
-        if (!staleJump) {
-          lastShellEyeX = inFlightEyeX;
-          lastShellEyeZ = inFlightEyeZ;
-          const resLite = Boolean(data.lite);
-          const resOuter = Number.isFinite(data.outerRadius)
-            ? data.outerRadius
-            : (resLite ? TERRACE_RINGS_LITE[TERRACE_RINGS_LITE.length - 1].blendEnd : TERRACE_RINGS[TERRACE_RINGS.length - 1].blendEnd);
-          applySerializedRings(data.anchor, data.rings, resLite, resOuter);
+        if (woodlandSampler) {
+          postToWorker({ id: ++nextWorkerReqId, kind: 'woodland', sampler: woodlandSampler });
         }
-
-        if (pendingBuild || shellDirty) {
-          const next = pendingBuild ?? { x: latestEyeX, z: latestEyeZ, force: shellDirty };
-          pendingBuild = null;
-          const nextAnchor = snapTerraceAnchor(next.x, next.z);
-          const needFollowup =
-            next.force ||
-            shellDirty ||
-            ((nextAnchor.x !== data.anchor.x || nextAnchor.z !== data.anchor.z) &&
-              Math.hypot(next.x - data.anchor.x, next.z - data.anchor.z) > TERRACE_REBUILD_DIST_WORKER);
-          if (needFollowup && !highAltitudeHidden && !distantActive) {
-            dispatchWorkerBuild(next.x, next.z, next.force || shellDirty);
+        if (pendingRoadLines !== null) {
+          const queuedRoads = pendingRoadLines;
+          pendingRoadLines = null;
+          roadCells = null;
+          if (queuedRoads.length > 0) {
+            const packed = packTerraceRoadLines(queuedRoads);
+            postToWorker(
+              { id: ++nextWorkerReqId, kind: 'roads', packed },
+              [packed.pts.buffer, packed.offsets.buffer, packed.attrs.buffer],
+            );
           }
         }
-      };
-      worker.onerror = () => teardownWorker(true);
-      worker.onmessageerror = () => teardownWorker(true);
-
-      // Keep 1-triangle warmup geometry on ring 0 while invisible so `warmProgram(terrain.mesh)` links `terraceMaterial`.
-      ringMeshes[0].geometry.dispose();
-      ringMeshes[0].geometry = createTerraceWarmupGeometry();
-      terraceGroup.visible = false;
-      uniforms.uTerraceAnchor.value.set(initialAnchor.x, initialAnchor.z, 0);
-
-      postToWorker({ id: ++nextWorkerReqId, kind: 'init', terrain: hf.snapshot(), lite: liteMode });
-      scheduleDebouncedWorkerBuild(initialEye.x, initialEye.z, true, 32);
-    } catch {
-      worker = null;
+        if (!highAltitudeHidden && !distantActive) {
+          scheduleDebouncedWorkerBuild(latestEyeX, latestEyeZ, true, 32);
+        } else {
+          shellDirty = true;
+        }
+      } catch {
+        worker = null;
+      }
     }
-  }
 
-  if (!worker) {
-    rebuildShellAtSync(initialEye.x, initialEye.z);
+    if (!worker) {
+      if (!highAltitudeHidden && !distantActive) {
+        rebuildShellAtSync(latestEyeX, latestEyeZ);
+      } else {
+        shellDirty = true;
+      }
+    }
+  };
+
+  if (!options?.deferTerraceStart) {
+    startTerraceWorker();
   }
 
   const updateVoxelCamera = (eye: THREE.Vector3 | { x: number; y?: number; z: number }) => {
@@ -1424,22 +1600,23 @@ export function buildVoxelTerrain(
       syncTerraceVisibility();
       if (highAltitudeHidden) pendingBuild = null;
     }
-    if (highAltitudeHidden || distantActive) return;
+    if (highAltitudeHidden || distantActive || !terraceStarted) return;
 
     if (worker) {
       const refX = inFlightBuildId !== 0 ? inFlightEyeX : lastShellAnchorX;
       const refZ = inFlightBuildId !== 0 ? inFlightEyeZ : lastShellAnchorZ;
       const dx = eye.x - refX;
       const dz = eye.z - refZ;
-      if (shellDirty || dx * dx + dz * dz > TERRACE_REBUILD_DIST_WORKER * TERRACE_REBUILD_DIST_WORKER) {
-        dispatchWorkerBuild(eye.x, eye.z, shellDirty);
+      const needInitial = !hasBuiltShellOnce && inFlightBuildId === 0 && pendingBuild === null;
+      if (shellDirty || needInitial || dx * dx + dz * dz > TERRACE_REBUILD_DIST_WORKER * TERRACE_REBUILD_DIST_WORKER) {
+        dispatchWorkerBuild(eye.x, eye.z, shellDirty || needInitial);
       }
       return;
     }
 
     const dx = eye.x - lastShellEyeX;
     const dz = eye.z - lastShellEyeZ;
-    if (shellDirty || dx * dx + dz * dz > TERRACE_REBUILD_DIST_SYNC * TERRACE_REBUILD_DIST_SYNC) {
+    if (shellDirty || !hasBuiltShellOnce || dx * dx + dz * dz > TERRACE_REBUILD_DIST_SYNC * TERRACE_REBUILD_DIST_SYNC) {
       rebuildShellAtSync(eye.x, eye.z);
     }
   };
@@ -1482,7 +1659,7 @@ export function buildVoxelTerrain(
     tilesApi.setCoarseMode(reflectionActive || tierCoarse);
     if (liteMode !== prevLite && !disposed) {
       shellDirty = true;
-      if (!highAltitudeHidden && !distantActive) {
+      if (terraceStarted && !highAltitudeHidden && !distantActive) {
         if (worker) {
           scheduleDebouncedWorkerBuild(latestEyeX, latestEyeZ, true, 16);
         } else {
@@ -1656,41 +1833,46 @@ export function buildVoxelTerrain(
   };
   const setRoadLines = (lines: readonly LineFeature[]) => {
     enforceShadowLayers();
-    if (worker) {
+    if (disposed) return;
+    if (!terraceStarted) {
       roadCells = null;
-      let count = 0;
-      let totalFloats = 0;
-      for (let i = 0; i < lines.length; i++) {
-        const f = lines[i];
-        if (f.kind === LINE.road && (f.attr & 15) >= 1) {
-          count++;
-          totalFloats += f.pts.length;
-        }
-      }
-      const pts = new Float32Array(totalFloats);
-      const offsets = new Uint32Array(count + 1);
-      const attrs = new Uint8Array(count);
-      let idx = 0;
-      let cursor = 0;
-      for (let i = 0; i < lines.length; i++) {
-        const f = lines[i];
-        if (f.kind === LINE.road && (f.attr & 15) >= 1) {
-          offsets[idx] = cursor;
-          attrs[idx] = f.attr;
-          pts.set(f.pts, cursor);
-          cursor += f.pts.length;
-          idx++;
-        }
-      }
-      offsets[count] = cursor;
+      pendingRoadLines = lines.filter((f) => f.kind === LINE.road && (f.attr & 15) >= 1);
+      shellDirty = true;
+      return;
+    }
+    if (worker) {
+      pendingRoadLines = null;
+      roadCells = null;
+      const packed = packTerraceRoadLines(lines);
       postToWorker(
-        { id: ++nextWorkerReqId, kind: 'roads', packed: { pts, offsets, attrs } },
-        [pts.buffer, offsets.buffer, attrs.buffer],
+        { id: ++nextWorkerReqId, kind: 'roads', packed },
+        [packed.pts.buffer, packed.offsets.buffer, packed.attrs.buffer],
       );
       scheduleDebouncedWorkerBuild(latestEyeX, latestEyeZ, true, 24);
     } else {
-      roadCells = buildRoadCellSet(lines);
-      shellDirty = true;
+      const mod = syncTerraceModule ?? tryLoadSyncTerraceModuleNode();
+      if (mod) {
+        pendingRoadLines = null;
+        roadCells = mod.buildRoadCellSet(lines);
+        shellDirty = true;
+      } else {
+        pendingRoadLines = lines.filter((f) => f.kind === LINE.road && (f.attr & 15) >= 1);
+        roadCells = null;
+        shellDirty = true;
+        void loadTerraceFallbackModule()
+          .then((loaded) => {
+            if (disposed || worker || !terraceStarted) return;
+            if (pendingRoadLines !== null) {
+              roadCells = loaded.buildRoadCellSet(pendingRoadLines);
+              pendingRoadLines = null;
+              shellDirty = true;
+            }
+            if (!highAltitudeHidden && !distantActive) {
+              runSyncBuildWith(loaded, latestEyeX, latestEyeZ);
+            }
+          })
+          .catch(() => {});
+      }
     }
   };
   const setChannel = (next: KamoChannel, mask: THREE.Texture) => {
@@ -1734,6 +1916,7 @@ export function buildVoxelTerrain(
     disposed = true;
     teardownWorker(false);
     roadCells = null;
+    pendingRoadLines = null;
     woodlandSampler = null;
     cache.clear();
     for (let r = 0; r < ringMeshes.length; r++) {
@@ -1750,6 +1933,7 @@ export function buildVoxelTerrain(
     mesh,
     shadowMesh,
     terraceGroup,
+    startTerraceWorker,
     updateVoxelCamera,
     position,
     setDistant,
