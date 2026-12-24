@@ -156,6 +156,16 @@ export interface CloudColumnsOptions {
 
 const CEIL_PAGE = SIZE / BLOCK;
 
+/** WebGL2 with EXT_color_buffer_(half_)float spec-guarantees RGBA16F and R8 FBO completeness. */
+export function hasGuaranteedHalfFloatFbo(renderer: THREE.WebGLRenderer): boolean {
+  const caps = (renderer as { capabilities?: { isWebGL2?: boolean } }).capabilities;
+  const exts = (renderer as { extensions?: { has?: (name: string) => boolean } }).extensions;
+  return Boolean(
+    caps?.isWebGL2 &&
+    (exts?.has?.('EXT_color_buffer_float') || exts?.has?.('EXT_color_buffer_half_float')),
+  );
+}
+
 function normalizeColumnDims(width?: number, height?: number): { width: number; height: number } {
   const rawH = Number.isFinite(height) && (height as number) > 0
     ? (height as number)
@@ -276,13 +286,15 @@ export function createCloudColumns(
     `,
   });
   mesh.frustumCulled = false;
+  const columnMaxMesh = new THREE.Mesh(planeGeo, maxMaterial);
+  columnMaxMesh.frustumCulled = false;
   const scene = new THREE.Scene(), camera = new THREE.Camera();
   scene.add(mesh);
   let lastWeather: object | undefined, failed = false, disposed = false, allocated = false, fboVerified = false;
   let verifiedW = 0, verifiedH = 0;
 
   return {
-    uniforms, mesh,
+    uniforms, mesh, columnMaxMesh,
     get width() { return dims.width; },
     get height() { return dims.height; },
     setSize(width: number, height: number) {
@@ -326,8 +338,9 @@ export function createCloudColumns(
       const previous = renderer.getRenderTarget(), onError = renderer.debug.onShaderError, diagnostics = renderer.debug.checkShaderErrors;
       anchor.set(Math.floor(cx), Math.floor(cz));
       uniforms.uColumnEye.value.set(cx - anchor.x, cz - anchor.y);
+      const skipFboCheck = hasGuaranteedHalfFloatFbo(renderer);
       const grew = dims.width > verifiedW || dims.height > verifiedH;
-      const needCheck = !fboVerified || grew;
+      const needCheck = !skipFboCheck && (!fboVerified || grew);
       try {
         renderer.setRenderTarget(target);
         const gl = renderer.getContext();
@@ -337,7 +350,7 @@ export function createCloudColumns(
         renderer.render(scene, camera);
         if (failed) return;
         renderer.setRenderTarget(ceilings);
-        if (!fboVerified && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) { failed = true; return; }
+        if (!skipFboCheck && !fboVerified && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) { failed = true; return; }
         mesh.material = maxMaterial;
         renderer.render(scene, camera);
         if (failed) return;

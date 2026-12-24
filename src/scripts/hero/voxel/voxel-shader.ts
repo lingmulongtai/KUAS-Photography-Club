@@ -363,7 +363,7 @@ export interface CreateVoxelMaterialOptions {
   doubleSided?: boolean;
   /** Optional smooth alpha fade-in start time (`uFadeStart`). */
   fadeIn?: boolean;
-  /** Stable cache key suffix to prevent redundant shader links under no-KHR warmup. */
+  /** Optional debug label applied to `material.name` (does not split the WebGL program cache). */
   cacheKey?: string;
 }
 
@@ -378,6 +378,7 @@ export function createVoxelMaterial(
 ): THREE.ShaderMaterial {
   const instanced = opts.instanced ?? false;
   const fadeIn = opts.fadeIn ?? false;
+  const doubleSided = opts.doubleSided ?? false;
   const uniforms: Record<string, THREE.IUniform> = {
     ...env,
     ...voxelLights.uniforms,
@@ -478,10 +479,11 @@ export function createVoxelMaterial(
     uniforms,
     vertexShader,
     fragmentShader,
-    side: opts.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
+    side: doubleSided ? THREE.DoubleSide : THREE.FrontSide,
     transparent: false,
   });
-  const key = opts.cacheKey ?? `voxel-std-${instanced ? 'inst' : 'static'}-${fadeIn ? 'fade' : 'opaque'}`;
-  mat.customProgramCacheKey = () => key;
+  const programKey = `voxel-std-${instanced ? 'inst' : 'static'}-${fadeIn ? 'fade' : 'opaque'}${doubleSided ? '-ds' : ''}`;
+  if (opts.cacheKey) mat.name = opts.cacheKey;
+  mat.customProgramCacheKey = () => programKey;
   return mat;
 }

@@ -25,6 +25,26 @@ export const WARMUP_BUDGETS = {
 
 export type WarmupPriority = 'high' | 'normal' | 'idle';
 
+export type WarmupProgressListener = (done: number, total: number) => void;
+
+export interface SlicedWarmupProgress {
+  done: number;
+  total: number;
+  pending: number;
+}
+
+export interface SlicedShaderWarmup {
+  /** Reset finalized program tracking (e.g. after WebGL context loss/restore). */
+  reset(): void;
+  /** Enqueue all unique renderable programs in `object` for sliced force-link warm-up. */
+  enqueue(object: THREE.Object3D, opts: SlicedWarmupEnqueueOptions): Promise<void>;
+  /** Subscribe to aggregate per-program progress across all callers sharing this warmup scheduler. */
+  onProgress(listener: WarmupProgressListener): () => void;
+  /** Snapshot of the current aggregate warmup wave progress. */
+  getProgress(): SlicedWarmupProgress;
+  dispose(): void;
+}
+
 const PRIORITY_RANK: Record<WarmupPriority, number> = {
   high: 0,
   normal: 1,
@@ -62,6 +82,8 @@ export interface SlicedWarmupOptions {
   liveCooldownMs?: number;
   /** Force the offscreen 1x1 render path even on mock renderers (for unit tests). */
   forceRender?: boolean;
+  /** Optional aggregate progress listener invoked after each finalized program across all callers. */
+  onProgress?: WarmupProgressListener;
 }
 
 export interface SlicedWarmupEnqueueOptions {
@@ -70,7 +92,7 @@ export interface SlicedWarmupEnqueueOptions {
   target: SlicedWarmupTarget;
   priority?: WarmupPriority;
   /** Optional progress callback invoked after each finalized program in this enqueue batch. */
-  onProgress?: (done: number, total: number) => void;
+  onProgress?: WarmupProgressListener;
 }
 
 function classifyRenderable(object: THREE.Object3D): WarmupEntry['kind'] | null {
@@ -270,7 +292,7 @@ function minimalDrawCount(entry: WarmupEntry): number {
 export function createSlicedShaderWarmup(
   renderer: THREE.WebGLRenderer,
   options: SlicedWarmupOptions = {},
-) {
+): SlicedShaderWarmup {
   const checkLive = options.isLive ?? isLiveScene;
   const yieldStartup = options.yieldStartup ?? yieldTask;
   const yieldLiveFrame = options.yieldLiveFrame ?? nextAnimationFrame;
@@ -302,13 +324,24 @@ export function createSlicedShaderWarmup(
     target: SlicedWarmupTarget;
     priority: number;
     order: number;
-    onProgress?: (done: number, total: number) => void;
+    onProgress?: WarmupProgressListener;
     resolve: () => void;
   }
 
   const queue: QueuedJob[] = [];
+  const progressListeners = new Set<WarmupProgressListener>();
+  if (options.onProgress) progressListeners.add(options.onProgress);
+  let batchDone = 0;
+  let batchTotal = 0;
   let nextOrder = 0;
   let running = false;
+
+  const notifyAggregateProgress = () => {
+    if (!progressListeners.size) return;
+    for (const listener of Array.from(progressListeners)) {
+      listener(batchDone, batchTotal);
+    }
+  };
 
   const isContextLost = (): boolean => {
     try {
@@ -445,6 +478,8 @@ export function createSlicedShaderWarmup(
       while (queue.length) {
         if (isContextLost()) {
           while (queue.length) queue.shift()!.resolve();
+          batchDone = 0;
+          batchTotal = 0;
           return;
         }
         const live = checkLive();
@@ -465,6 +500,8 @@ export function createSlicedShaderWarmup(
         }
         if (isContextLost()) {
           while (queue.length) queue.shift()!.resolve();
+          batchDone = 0;
+          batchTotal = 0;
           return;
         }
 
@@ -480,14 +517,18 @@ export function createSlicedShaderWarmup(
             const cacheKey = `${job.target.tag}:${entry.variantKey}`;
             if (isAlreadyFinalized(entry.material, cacheKey)) {
               job.done++;
+              batchDone++;
               job.onProgress?.(job.done, job.total);
+              notifyAggregateProgress();
               continue;
             }
             const t0 = now();
             forceLinkEntry(entry, job.camera, job.targetScene, job.target);
             markFinalized(entry.material, cacheKey);
             job.done++;
+            batchDone++;
             job.onProgress?.(job.done, job.total);
+            notifyAggregateProgress();
             const elapsed = now() - t0;
             processed++;
             if (checkLive()) {
@@ -510,6 +551,10 @@ export function createSlicedShaderWarmup(
 
   const onContextRestored = () => {
     finalized = new WeakMap<THREE.Material, Set<string>>();
+    if (!running && queue.length === 0) {
+      batchDone = 0;
+      batchTotal = 0;
+    }
   };
   renderer.domElement?.addEventListener?.('webglcontextrestored', onContextRestored);
 
@@ -517,6 +562,10 @@ export function createSlicedShaderWarmup(
     /** Reset finalized program tracking (e.g. after WebGL context loss/restore). */
     reset() {
       finalized = new WeakMap<THREE.Material, Set<string>>();
+      if (!running && queue.length === 0) {
+        batchDone = 0;
+        batchTotal = 0;
+      }
     },
     /** Enqueue all unique renderable programs in `object` for sliced force-link warm-up. */
     enqueue(object: THREE.Object3D, opts: SlicedWarmupEnqueueOptions): Promise<void> {
@@ -525,6 +574,11 @@ export function createSlicedShaderWarmup(
         (entry) => !isAlreadyFinalized(entry.material, `${opts.target.tag}:${entry.variantKey}`),
       );
       if (!entries.length) return Promise.resolve();
+      if (!running && queue.length === 0) {
+        batchDone = 0;
+        batchTotal = 0;
+      }
+      batchTotal += entries.length;
       return new Promise<void>((resolve) => {
         queue.push({
           entries,
@@ -542,8 +596,24 @@ export function createSlicedShaderWarmup(
         void drain();
       });
     },
+    onProgress(listener: WarmupProgressListener): () => void {
+      progressListeners.add(listener);
+      return () => {
+        progressListeners.delete(listener);
+      };
+    },
+    getProgress(): SlicedWarmupProgress {
+      return {
+        done: batchDone,
+        total: batchTotal,
+        pending: Math.max(0, batchTotal - batchDone),
+      };
+    },
     dispose() {
       renderer.domElement?.removeEventListener?.('webglcontextrestored', onContextRestored);
+      progressListeners.clear();
+      batchDone = 0;
+      batchTotal = 0;
       while (queue.length) queue.shift()!.resolve();
     },
   };

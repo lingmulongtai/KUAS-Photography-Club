@@ -944,6 +944,15 @@ function createAtmoTarget(w: number, h: number): THREE.WebGLRenderTarget {
   });
 }
 
+function hasGuaranteedHalfFloatFbo(renderer: THREE.WebGLRenderer): boolean {
+  const caps = (renderer as { capabilities?: { isWebGL2?: boolean } }).capabilities;
+  const exts = (renderer as { extensions?: { has?: (name: string) => boolean } }).extensions;
+  return Boolean(
+    caps?.isWebGL2 &&
+    (exts?.has?.('EXT_color_buffer_float') || exts?.has?.('EXT_color_buffer_half_float')),
+  );
+}
+
 function normalizeBudget(
   incoming: Partial<VolumetricAtmoBudget> | undefined,
   base: VolumetricAtmoBudget,
@@ -1380,6 +1389,7 @@ export function createVolumetricAtmosphere(
         renderer.setRenderTarget(targetA);
         const grew = tw > verifiedW || th > verifiedH;
         if (
+          !hasGuaranteedHalfFloatFbo(renderer) &&
           gl &&
           (!fboVerified || grew) &&
           typeof gl.checkFramebufferStatus === 'function' &&

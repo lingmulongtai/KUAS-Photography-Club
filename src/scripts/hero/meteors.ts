@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { rng } from './util';
+import { rng } from './util.ts';
 
 /*
  * Occasional shooting stars with short, fine tails and a faint trace of glitter.
@@ -25,6 +25,8 @@ interface Meteor {
 export function buildMeteors(quality: number) {
   const r = rng((Date.now() & 0xffff) ^ 0x5eed);
   const group = new THREE.Group();
+  // Keep hidden when no meteors/glitter are active so daytime Frame 1 skips compiling & drawing them.
+  group.visible = false;
 
   /* tails: one ribbon of SEG quads per meteor, rebuilt each frame */
   const tailPos = new Float32Array(MAX * (SEG + 1) * 2 * 3);
@@ -165,6 +167,7 @@ export function buildMeteors(quality: number) {
   }
 
   let pending = 0;
+  let hasActiveGlitter = false;
 
   return {
     group,
@@ -172,6 +175,7 @@ export function buildMeteors(quality: number) {
     /** Send some shooting stars right away (a tap on the sky). */
     burst(n = 1) {
       pending += n;
+      if (n > 0) group.visible = true;
     },
     /**
      * @param cam camera position (meteors live on a sphere around it)
@@ -181,6 +185,10 @@ export function buildMeteors(quality: number) {
      * @param pxPerM pixels per metre at 1 m distance (for ribbon width)
      */
     update(time: number, dt: number, cam: THREE.Vector3, view: { az: number; half: number; top: number }, night: number, pxPerM: number) {
+      if (time <= next && pending === 0 && live.length === 0 && !hasActiveGlitter) {
+        group.visible = false;
+        return;
+      }
       tailMat.uniforms.uTime.value = time;
       const vis = Math.max(night, 0.16);
       if (time > next && live.length < MAX) {
@@ -196,16 +204,21 @@ export function buildMeteors(quality: number) {
       }
       pending = 0;
 
-      tailPos.fill(0);
-      tailCol.fill(0);
-      spriteCol.fill(0);
-      const worldPerPx = R / pxPerM;
-
       for (let m = live.length - 1; m >= 0; m--) {
         const s = live[m];
         s.t += dt / s.dur;
         if (s.t >= 1.15) live.splice(m, 1);
       }
+      if (live.length === 0 && !hasActiveGlitter) {
+        group.visible = false;
+        return;
+      }
+      group.visible = true;
+
+      tailPos.fill(0);
+      tailCol.fill(0);
+      spriteCol.fill(0);
+      const worldPerPx = R / pxPerM;
       live.forEach((s, m) => {
         const t = Math.min(s.t, 1);
         // fade in fast, burn, then flare and die
@@ -249,10 +262,12 @@ export function buildMeteors(quality: number) {
           g.size = 1 + r() * 2;
           g.col.copy(palette[Math.floor(r() * palette.length)]);
           g.phase = r() * 10;
+          hasActiveGlitter = true;
         }
       });
       for (let m = live.length; m < MAX; m++) spriteSize[m] = 0;
 
+      let anyGlitter = false;
       for (let k = 0; k < GLITTER; k++) {
         const g = glitter[k];
         const i = MAX + k;
@@ -260,6 +275,7 @@ export function buildMeteors(quality: number) {
           spriteSize[i] = 0;
           continue;
         }
+        anyGlitter = true;
         g.age += dt;
         g.p.addScaledVector(g.v, dt);
         const f = 1 - g.age / g.life;
@@ -267,6 +283,10 @@ export function buildMeteors(quality: number) {
         spritePos.set([g.p.x, g.p.y, g.p.z], i * 3);
         spriteCol.set([g.col.r, g.col.g, g.col.b, Math.max(0, f) * tw * vis * .25], i * 4);
         spriteSize[i] = g.size * (0.6 + 0.4 * f);
+      }
+      hasActiveGlitter = anyGlitter;
+      if (live.length === 0 && !hasActiveGlitter) {
+        group.visible = false;
       }
 
       tailGeo.attributes.position.needsUpdate = true;

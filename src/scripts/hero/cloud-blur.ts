@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { ENV_GLSL } from './env.ts';
 import { CLOUD_DEPTH_GLSL, HIGH_CLOUD_GLSL } from './high-clouds.ts';
-import { WEATHER_SCALE } from './cloud-columns.ts';
+import { hasGuaranteedHalfFloatFbo, WEATHER_SCALE } from './cloud-columns.ts';
 import {
   applySubpixelProjectionOffset,
   assessCloudMotionFrame,
@@ -504,6 +504,7 @@ export function createCloudBlur(
   let frameIndex = 0;
 
   let failed = false, verified = false, fboVerified = false, verifiedW = 0, verifiedH = 0;
+  let allowSubsample = true;
   let runtimeScale = cloudVolumeScale(quality);
   let runtimeMaxPixels = 1_000_000;
   let lastRenderMs = 0;
@@ -545,6 +546,12 @@ export function createCloudBlur(
   }
 
   function ensureFboVerified(gl: WebGLRenderingContext | WebGL2RenderingContext, tw: number, th: number) {
+    if (hasGuaranteedHalfFloatFbo(renderer)) {
+      fboVerified = true;
+      if (tw > verifiedW) verifiedW = tw;
+      if (th > verifiedH) verifiedH = th;
+      return;
+    }
     const grew = tw > verifiedW || th > verifiedH;
     if ((!fboVerified || grew) && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
       throw new Error('Cloud framebuffer is incomplete');
@@ -557,6 +564,12 @@ export function createCloudBlur(
   return {
     compositeMesh: new THREE.Mesh(clouds.geometry, material),
     reconMesh: reconQuadMesh,
+    get allowSubsample() {
+      return allowSubsample;
+    },
+    setAllowSubsample(allow: boolean) {
+      allowSubsample = Boolean(allow);
+    },
     invalidate,
     releaseTargets,
     getRenderTargetBytes(): number {
@@ -597,7 +610,10 @@ export function createCloudBlur(
       const perspCam = (camera as THREE.PerspectiveCamera).isPerspectiveCamera
         ? (camera as THREE.PerspectiveCamera)
         : null;
-      const requestedSubsample: CloudSubsample = !moving && temporal && perspCam ? temporal.subsample : 1;
+      const requestedSubsample: CloudSubsample =
+        !moving && allowSubsample && temporal && perspCam && temporal.subsample > 1
+          ? temporal.subsample
+          : 1;
       const useTemporalGrid = Boolean(!moving && temporal && perspCam);
 
       const scale = moving

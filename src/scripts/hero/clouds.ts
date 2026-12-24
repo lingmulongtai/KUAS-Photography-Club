@@ -506,7 +506,7 @@ export function buildClouds(
     }
   };
   return {
-    mesh, uniforms, columnMesh: columns.mesh, isV2: v2,
+    mesh, uniforms, columnMesh: columns.mesh, columnMaxMesh: columns.columnMaxMesh, isV2: v2,
     get noiseRevision() { return noiseRevision; },
     get noiseStats() { return noiseV2 ? noiseV2.getStats(currentTier) : null; },
     get transitioning() { return transition !== null; },
@@ -559,15 +559,15 @@ export function buildClouds(
       return out;
     },
     async warmupNoise(renderer: THREE.WebGLRenderer) {
-      if (!noiseV2) return;
+      if (!noiseV2 || disposed) return;
       const nextTick = () => new Promise<void>(resolve => {
         if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve());
         else setTimeout(resolve, 0);
       });
-      while (!noiseV2.ready && !noiseV2.failed && currentTier >= 2) {
+      while (!disposed && !noiseV2.ready && !noiseV2.failed && currentTier >= 2) {
         const { path } = noiseV2.step(renderer, currentTier);
         syncNoiseBindings(path, false);
-        if (!noiseV2.ready && !noiseV2.failed && currentTier >= 2) {
+        if (!disposed && !noiseV2.ready && !noiseV2.failed && currentTier >= 2) {
           await nextTick();
         }
       }
@@ -585,7 +585,7 @@ export function buildClouds(
         noiseRevision++;
       }
     },
-    prepareField(renderer: THREE.WebGLRenderer, eye: THREE.Vector3) {
+    prepareField(renderer: THREE.WebGLRenderer, eye: THREE.Vector3, skipV2Step = false) {
       columns.update(renderer, eye.x * WEATHER_SCALE - uniforms.uWind.value.x + weather.offset[0],
         eye.z * WEATHER_SCALE - uniforms.uWind.value.y + weather.offset[1], columnWeather);
       env.uCloudShadowAnchor.value.copy(columns.uniforms.uColumnAnchor.value);
@@ -593,8 +593,12 @@ export function buildClouds(
       env.uCloudShadowReady.value = columns.uniforms.uColumnsReady.value ? 1 : 0;
       env.uCloudShadowColumns.value = columns.uniforms.uCloudColumns.value ?? EMPTY_CLOUD_COLUMNS;
       if (noiseV2) {
-        const { path } = noiseV2.step(renderer, currentTier);
-        syncNoiseBindings(path, true);
+        if (skipV2Step && !noiseV2.ready) {
+          syncNoiseBindings(activeNoisePath, true);
+        } else {
+          const { path } = noiseV2.step(renderer, currentTier);
+          syncNoiseBindings(path, true);
+        }
       }
     },
     get weather() { return weather; },

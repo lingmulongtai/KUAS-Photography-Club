@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { ENV_GLSL } from './env.ts';
 import { CLOUD_DEPTH_GLSL, HIGH_CLOUD_GLSL } from './high-clouds.ts';
-import { WEATHER_SCALE } from './cloud-columns.ts';
+import { hasGuaranteedHalfFloatFbo, WEATHER_SCALE } from './cloud-columns.ts';
 
 // Update vertical strips so every frame gets a similar share of the expensive sky rays.
 const MIN_STRIPS = 6, MAX_STRIPS = 12;
@@ -164,10 +164,13 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
       renderer.setRenderTarget(target);
       if (!image.checked) {
         // checkFramebufferStatus forces a synchronous GPU-process IPC flush on Chromium/ANGLE;
-        // once half-float completeness passes for this context, avoid re-stalling on every view arrival.
+        // skip it when WebGL2 + EXT_color_buffer_(half_)float spec-guarantees RGBA16F completeness,
+        // and otherwise verify once per context to avoid re-stalling on every view arrival.
         if (!fboVerified) {
-          const gl = renderer.getContext();
-          if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('Incomplete cloud framebuffer');
+          if (!hasGuaranteedHalfFloatFbo(renderer)) {
+            const gl = renderer.getContext();
+            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('Incomplete cloud framebuffer');
+          }
           fboVerified = true;
         }
         image.checked = true;
