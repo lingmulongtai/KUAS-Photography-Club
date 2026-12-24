@@ -670,6 +670,19 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
       lastRenderMs = NaN;
       active = false;
     },
+    getRenderTargetBytes(): number {
+      let bytes = 0;
+      if (rayTarget.width > 1 || rayTarget.height > 1) {
+        bytes += rayTarget.width * rayTarget.height * 8;
+      }
+      if (fallbackShadow) bytes += 5;
+      return bytes;
+    },
+    getRenderTargetTextures(): THREE.Texture[] {
+      const out: THREE.Texture[] = [rayTarget.texture];
+      if (fallbackShadow) out.push(fallbackShadow.depth, fallbackShadow.target.texture);
+      return out;
+    },
     dispose() {
       pass.dispose();
     },

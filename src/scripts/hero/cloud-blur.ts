@@ -23,8 +23,8 @@ const RECON_QUAD_VS = /* glsl */ `
   }
 `;
 
-function createCloudTarget(filter: THREE.MagnificationTextureFilter) {
-  return new THREE.WebGLRenderTarget(1, 1, {
+function createCloudTarget(filter: THREE.MagnificationTextureFilter, w = 1, h = 1) {
+  const rt = new THREE.WebGLRenderTarget(w, h, {
     type: THREE.HalfFloatType,
     minFilter: filter,
     magFilter: filter,
@@ -32,6 +32,8 @@ function createCloudTarget(filter: THREE.MagnificationTextureFilter) {
     stencilBuffer: false,
     generateMipmaps: false,
   });
+  rt.texture.generateMipmaps = false;
+  return rt;
 }
 
 /**
@@ -49,11 +51,8 @@ export function createCloudBlur(
   quality = 1,
 ) {
   const original = clouds.material as THREE.ShaderMaterial;
-  const marchTarget = createCloudTarget(THREE.NearestFilter);
-  const historyTargets = [
-    createCloudTarget(THREE.LinearFilter),
-    createCloudTarget(THREE.LinearFilter),
-  ] as const;
+  let marchTarget: THREE.WebGLRenderTarget | null = null;
+  const historyTargets: [THREE.WebGLRenderTarget | null, THREE.WebGLRenderTarget | null] = [null, null];
 
   const isolated = new THREE.Scene();
   const proxy = new THREE.Mesh(clouds.geometry, original);
@@ -65,10 +64,12 @@ export function createCloudBlur(
 
   const fallbackDepth = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
   fallbackDepth.needsUpdate = true;
+  const fallbackColor = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
+  fallbackColor.needsUpdate = true;
 
   const reconUniforms = {
-    uMarchTex: { value: marchTarget.texture as THREE.Texture },
-    uHistoryTex: { value: historyTargets[0].texture as THREE.Texture },
+    uMarchTex: { value: fallbackColor as THREE.Texture },
+    uHistoryTex: { value: fallbackColor as THREE.Texture },
     uSceneDepth: { value: ((original.uniforms.uSceneDepth?.value as THREE.Texture | null) ?? fallbackDepth) as THREE.Texture | null },
     uUseDepth: { value: false },
     uViewFromClip: { value: new THREE.Matrix4() },
@@ -360,7 +361,7 @@ export function createCloudBlur(
     uBase: { value: 850 },
     uTop: { value: 2600 },
     ...original.uniforms,
-    uCloud: { value: historyTargets[0].texture as THREE.Texture },
+    uCloud: { value: fallbackColor as THREE.Texture },
     uCloudRes: { value: new THREE.Vector2(1, 1) },
     uResolution: { value: new THREE.Vector2(1, 1) },
     uStep: { value: new THREE.Vector2() },
@@ -505,12 +506,42 @@ export function createCloudBlur(
   let failed = false, verified = false, fboVerified = false, verifiedW = 0, verifiedH = 0;
   let runtimeScale = cloudVolumeScale(quality);
   let runtimeMaxPixels = 1_000_000;
+  let lastRenderMs = 0;
 
-  function invalidate() {
+  const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+  function resetHistoryState() {
     historyValid = false;
     frameIndex = 0;
     prevFov = NaN;
     prevStyle = NaN;
+  }
+
+  function releaseTargets() {
+    resetHistoryState();
+    lastRenderMs = 0;
+    marchTarget?.dispose();
+    marchTarget = null;
+    historyTargets[0]?.dispose();
+    historyTargets[0] = null;
+    historyTargets[1]?.dispose();
+    historyTargets[1] = null;
+    reconUniforms.uMarchTex.value = fallbackColor;
+    reconUniforms.uHistoryTex.value = fallbackColor;
+    uniforms.uCloud.value = fallbackColor;
+  }
+
+  function invalidate() {
+    resetHistoryState();
+    // Auto-release the 3-RT pool when cloudHistory has been driving steady clouds for > 1 s
+    // so cloudBlur and cloudHistory never hold both RGBA16F pools simultaneously.
+    if (
+      lastRenderMs > 0 &&
+      (marchTarget || historyTargets[0] || historyTargets[1]) &&
+      nowMs() - lastRenderMs > 1000
+    ) {
+      releaseTargets();
+    }
   }
 
   function ensureFboVerified(gl: WebGLRenderingContext | WebGL2RenderingContext, tw: number, th: number) {
@@ -527,14 +558,22 @@ export function createCloudBlur(
     compositeMesh: new THREE.Mesh(clouds.geometry, material),
     reconMesh: reconQuadMesh,
     invalidate,
+    releaseTargets,
+    getRenderTargetBytes(): number {
+      let bytes = 0;
+      if (marchTarget) bytes += marchTarget.width * marchTarget.height * 8;
+      if (historyTargets[0]) bytes += historyTargets[0].width * historyTargets[0].height * 8;
+      if (historyTargets[1]) bytes += historyTargets[1].width * historyTargets[1].height * 8;
+      return bytes;
+    },
     restored() {
       failed = verified = fboVerified = false;
       verifiedW = verifiedH = 0;
-      invalidate();
+      releaseTargets();
     },
     setBudget(scale: number, maxPixels = 1_000_000) {
       if (Number.isFinite(scale) && scale > 0) runtimeScale = Math.max(0.3, Math.min(1.0, scale));
-      if (Number.isFinite(maxPixels) && maxPixels > 0) runtimeMaxPixels = Math.max(250_000, Math.round(maxPixels));
+      if (Number.isFinite(maxPixels) && maxPixels > 0) runtimeMaxPixels = Math.max(65_536, Math.round(maxPixels));
     },
     render(
       blur: readonly [number, number],
@@ -581,18 +620,41 @@ export function createCloudBlur(
         reconH = marchH = Math.max(1, Math.round(h * scale));
       }
 
-      if (moving) invalidate();
+      if (moving) resetHistoryState();
+      lastRenderMs = nowMs();
 
       const writeIdx: 0 | 1 = historyReadIdx === 0 ? 1 : 0;
-      const outTarget = historyTargets[writeIdx];
-      const resizedRecon = outTarget.width !== reconW || outTarget.height !== reconH;
-      if (resizedRecon) {
-        historyTargets[0].setSize(reconW, reconH);
-        historyTargets[1].setSize(reconW, reconH);
-        historyValid = false;
+      let outTarget = historyTargets[writeIdx];
+      if (useTemporalGrid) {
+        if (!historyTargets[0]) {
+          historyTargets[0] = createCloudTarget(THREE.LinearFilter, reconW, reconH);
+          historyValid = false;
+        } else if (historyTargets[0].width !== reconW || historyTargets[0].height !== reconH) {
+          historyTargets[0].setSize(reconW, reconH);
+          historyValid = false;
+        }
+        if (!historyTargets[1]) {
+          historyTargets[1] = createCloudTarget(THREE.LinearFilter, reconW, reconH);
+          historyValid = false;
+        } else if (historyTargets[1].width !== reconW || historyTargets[1].height !== reconH) {
+          historyTargets[1].setSize(reconW, reconH);
+          historyValid = false;
+        }
+        outTarget = historyTargets[writeIdx]!;
+      } else {
+        if (!outTarget) {
+          outTarget = createCloudTarget(THREE.LinearFilter, reconW, reconH);
+          historyTargets[writeIdx] = outTarget;
+        } else if (outTarget.width !== reconW || outTarget.height !== reconH) {
+          outTarget.setSize(reconW, reconH);
+        }
       }
-      if (requestedSubsample > 1 && (marchTarget.width !== marchW || marchTarget.height !== marchH)) {
-        marchTarget.setSize(marchW, marchH);
+      if (requestedSubsample > 1) {
+        if (!marchTarget) {
+          marchTarget = createCloudTarget(THREE.NearestFilter, marchW, marchH);
+        } else if (marchTarget.width !== marchW || marchTarget.height !== marchH) {
+          marchTarget.setSize(marchW, marchH);
+        }
       }
 
       proxy.position.copy(clouds.position);
@@ -680,8 +742,8 @@ export function createCloudBlur(
           renderer.render(isolated, marchCamera);
 
           // Pass 2: 3D world + wind temporal reprojection with depth-aware 3x3 variance clamping.
-          reconUniforms.uMarchTex.value = marchTarget.texture;
-          reconUniforms.uHistoryTex.value = historyTargets[historyReadIdx].texture;
+          reconUniforms.uMarchTex.value = marchTarget!.texture;
+          reconUniforms.uHistoryTex.value = historyTargets[historyReadIdx]!.texture;
           reconUniforms.uSceneDepth.value = (original.uniforms.uSceneDepth?.value as THREE.Texture | null) ?? fallbackDepth;
           reconUniforms.uUseDepth.value = Boolean(original.uniforms.uUseDepth?.value);
           reconUniforms.uViewFromClip.value.copy(perspCam.projectionMatrixInverse);
@@ -793,9 +855,8 @@ export function createCloudBlur(
       if (shaderFailed) { failed = true; invalidate(); draw(); } else verified = true;
     },
     dispose() {
-      marchTarget.dispose();
-      historyTargets[0].dispose();
-      historyTargets[1].dispose();
+      releaseTargets();
+      fallbackColor.dispose();
       fallbackDepth.dispose();
       reconQuadGeo.dispose();
       reconMaterial.dispose();

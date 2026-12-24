@@ -86,6 +86,35 @@ function createDummyTexture(r: number, g: number, b: number, a: number): THREE.D
   return tex;
 }
 
+function estimateRenderTargetBytes(rt: THREE.WebGLRenderTarget | null | undefined): number {
+  if (!rt || rt.width <= 0 || rt.height <= 0) return 0;
+  const px = rt.width * rt.height;
+  const type = rt.texture.type;
+  const format = rt.texture.format;
+  const compBytes =
+    type === THREE.FloatType ? 4 :
+    type === THREE.HalfFloatType || type === THREE.UnsignedShortType || type === THREE.ShortType ? 2 : 1;
+  const channels =
+    format === THREE.RedFormat || format === THREE.AlphaFormat ? 1 :
+    format === THREE.RGFormat ? 2 :
+    format === THREE.RGBFormat ? 3 : 4;
+  const colorBpp = compBytes * channels;
+  const mipMult = rt.texture.generateMipmaps && (rt.width > 1 || rt.height > 1) ? 4 / 3 : 1;
+  const resolvedColor = Math.round(px * colorBpp * mipMult);
+  const samples = Math.max(0, rt.samples || 0);
+  const depthTexBpp = rt.depthTexture
+    ? (rt.depthTexture.type === THREE.UnsignedShortType ? 2 : 4)
+    : 0;
+  if (samples > 0) {
+    const msaaColor = px * colorBpp * samples;
+    const msaaDepth = rt.depthBuffer ? px * 4 * samples : 0;
+    const resolvedDepth = rt.depthTexture ? px * depthTexBpp : 0;
+    return msaaColor + msaaDepth + resolvedColor + resolvedDepth;
+  }
+  const depthBytes = rt.depthTexture ? px * depthTexBpp : (rt.depthBuffer ? px * 4 : 0);
+  return resolvedColor + depthBytes;
+}
+
 /**
  * Renders depth-aware clouds into a dedicated cleared RGBA16F overlayTarget (loadOp CLEAR ->
  * zero DRAM read on TBDR GPUs). Hardware NormalBlending over (0, 0, 0, 0) stores exact
@@ -163,6 +192,7 @@ class BirdOverlayPass extends Pass {
   private group: THREE.Object3D | null = null;
   private target: THREE.WebGLRenderTarget | null = null;
   private targetSamples = -1;
+  private hiddenSinceMs = 0;
 
   constructor(
     camera: THREE.Camera,
@@ -231,6 +261,11 @@ class BirdOverlayPass extends Pass {
     }
     this.group = group;
     if (group) this.birdScene.add(group);
+    if (!group || !group.visible) {
+      this.releaseTarget();
+    } else {
+      this.hiddenSinceMs = 0;
+    }
   }
 
   hasVisibleGroup(): boolean {
@@ -241,14 +276,30 @@ class BirdOverlayPass extends Pass {
     this.target?.dispose();
     this.target = null;
     this.targetSamples = -1;
+    this.hiddenSinceMs = 0;
+    this.compositeMat.uniforms.tBird.value = this.fallbackBirdTex;
+  }
+
+  getRenderTargetBytes(): number {
+    return estimateRenderTargetBytes(this.target);
   }
 
   override render(renderer: THREE.WebGLRenderer) {
     this.onFrameStart?.();
     if (!this.group || !this.group.visible) {
+      if (this.target) {
+        if (!this.group) {
+          this.releaseTarget();
+        } else {
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          if (this.hiddenSinceMs === 0) this.hiddenSinceMs = now;
+          else if (now - this.hiddenSinceMs >= 1000) this.releaseTarget();
+        }
+      }
       this.onAfterPass();
       return;
     }
+    this.hiddenSinceMs = 0;
     const overlayTarget = this.getOverlayTarget();
     const w = Math.max(1, overlayTarget.width);
     const h = Math.max(1, overlayTarget.height);
@@ -261,7 +312,9 @@ class BirdOverlayPass extends Pass {
         samples,
         depthBuffer: true,
         stencilBuffer: false,
+        generateMipmaps: false,
       });
+      this.target.texture.generateMipmaps = false;
     } else if (this.target.width !== w || this.target.height !== h) {
       this.target.setSize(w, h);
     }
@@ -1005,15 +1058,12 @@ export function createPost(
     resolveDepthBuffer: true,
     storeMultisampledDepthBuffer: false,
     depthTexture: new THREE.DepthTexture(1, 1),
-  });
-  const overlayTarget = new THREE.WebGLRenderTarget(1, 1, {
-    type: THREE.HalfFloatType,
-    minFilter: THREE.LinearFilter,
-    magFilter: THREE.LinearFilter,
-    depthBuffer: false,
-    stencilBuffer: false,
     generateMipmaps: false,
   });
+  sceneTarget.texture.generateMipmaps = false;
+  // Lazily allocated only while CloudOverlayPass or BirdOverlayPass actually renders into it.
+  let overlayTarget: THREE.WebGLRenderTarget | null = null;
+  let overlayIdleSinceMs = 0;
   const dummyZeroTex = createDummyTexture(0, 0, 0, 0);
   const dummyDepthTex = createDummyTexture(255, 255, 255, 255);
 
@@ -1053,9 +1103,20 @@ export function createPost(
   const ensureOverlayTarget = () => {
     const w = Math.max(1, sceneTarget.width);
     const h = Math.max(1, sceneTarget.height);
-    if (overlayTarget.width !== w || overlayTarget.height !== h) {
+    if (!overlayTarget) {
+      overlayTarget = new THREE.WebGLRenderTarget(w, h, {
+        type: THREE.HalfFloatType,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        depthBuffer: false,
+        stencilBuffer: false,
+        generateMipmaps: false,
+      });
+      overlayTarget.texture.generateMipmaps = false;
+    } else if (overlayTarget.width !== w || overlayTarget.height !== h) {
       overlayTarget.setSize(w, h);
     }
+    overlayIdleSinceMs = 0;
     return overlayTarget;
   };
 
@@ -1068,7 +1129,7 @@ export function createPost(
   const syncPreExtractSources = () => {
     starburst?.setSceneSources?.(
       sceneTarget.texture,
-      hasOverlay ? overlayTarget.texture : null,
+      hasOverlay && overlayTarget ? overlayTarget.texture : null,
       volAtmoActive && volAtmo?.outputTexture ? volAtmo.outputTexture : null,
       volAtmo?.mode ?? 0,
     );
@@ -1119,7 +1180,7 @@ export function createPost(
   if (starburst) composer.addPass(starburst.extractPass);
 
   // 5. Diet UnrealBloomPass: zero-draw skip at strength<=0.001, tier mip scaling (3|4|5), no full-res blend pass.
-  const bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.7, 0.5, 0.85);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(2, 2), 0.7, 0.5, 0.85);
   const bright = new THREE.ShaderMaterial({
     uniforms: THREE.UniformsUtils.clone(BrightPassShader.uniforms),
     vertexShader: BrightPassShader.vertexShader,
@@ -1138,6 +1199,57 @@ export function createPost(
   bloom.materialHighPassFilter = bright;
   bloom.highPassUniforms = bright.uniforms;
 
+  // Track active mip-level allocations so unused higher-index mip pairs (e.g. mips 3-4 on Tier 0-2)
+  // are never allocated or are disposed immediately when bloomMips shrinks.
+  const bloomMipAllocated = new Array<boolean>(bloom.nMips).fill(false);
+  let bloomBrightAllocated = false;
+  bloom.renderTargetBright.dispose();
+  for (let i = 0; i < bloom.nMips; i++) {
+    bloom.renderTargetsHorizontal[i].dispose();
+    bloom.renderTargetsVertical[i].dispose();
+    bloom.compositeMaterial.uniforms[`blurTexture${i + 1}`].value = dummyZeroTex;
+  }
+
+  const createBloomMipTarget = (w: number, h: number, name: string) => {
+    const rt = new THREE.WebGLRenderTarget(w, h, {
+      type: THREE.HalfFloatType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+      generateMipmaps: false,
+    });
+    rt.texture.name = name;
+    rt.texture.generateMipmaps = false;
+    return rt;
+  };
+
+  const releaseAllBloomTargets = () => {
+    if (bloomBrightAllocated) {
+      bloom.renderTargetBright.dispose();
+      bloomBrightAllocated = false;
+    }
+    for (let i = 0; i < bloom.nMips; i++) {
+      bloom.compositeMaterial.uniforms[`blurTexture${i + 1}`].value = dummyZeroTex;
+      if (bloomMipAllocated[i]) {
+        bloom.renderTargetsHorizontal[i].dispose();
+        bloom.renderTargetsVertical[i].dispose();
+        bloomMipAllocated[i] = false;
+      }
+    }
+  };
+
+  const disposeUnusedBloomMips = (mips: number) => {
+    for (let i = mips; i < bloom.nMips; i++) {
+      bloom.compositeMaterial.uniforms[`blurTexture${i + 1}`].value = dummyZeroTex;
+      if (bloomMipAllocated[i]) {
+        bloom.renderTargetsHorizontal[i].dispose();
+        bloom.renderTargetsVertical[i].dispose();
+        bloomMipAllocated[i] = false;
+      }
+    }
+  };
+
   // The glow is sized in CSS pixels, not device pixels: on a phone or a Retina screen the blur
   // would otherwise cover half or a third of the area and the lights barely glow, and it would
   // shrink again whenever the frame rate guard lowers the resolution.
@@ -1145,15 +1257,58 @@ export function createPost(
   let cssHeight = 1;
   let lastDpr = 0;
   let bloomMaxWidth = 1280;
-  const sizeBloom = bloom.setSize.bind(bloom);
-  bloom.setSize = (w: number, h: number) => {
+  const syncBloomTargets = (w: number, h: number) => {
     const safeW = Math.max(1, w);
     const safeH = Math.max(1, h);
-    const bw = Math.min(cssWidth, bloomMaxWidth);
-    const bh = Math.min(cssHeight, Math.max(1, Math.round(bloomMaxWidth * cssHeight / Math.max(1, cssWidth))));
-    sizeBloom(bw, bh);
+    const bw = Math.max(2, Math.min(cssWidth, bloomMaxWidth));
+    const bh = Math.max(
+      2,
+      Math.min(cssHeight, Math.max(1, Math.round(bloomMaxWidth * cssHeight / Math.max(1, cssWidth)))),
+    );
+    const mips = Math.max(3, Math.min(bloom.nMips, activeBloomMips));
+    let resx = Math.max(1, Math.round(bw / 2));
+    let resy = Math.max(1, Math.round(bh / 2));
+
+    if (!bloomBrightAllocated) {
+      bloom.renderTargetBright = createBloomMipTarget(resx, resy, 'UnrealBloomPass.bright');
+      bloomBrightAllocated = true;
+    } else if (bloom.renderTargetBright.width !== resx || bloom.renderTargetBright.height !== resy) {
+      bloom.renderTargetBright.setSize(resx, resy);
+    }
+
+    for (let i = 0; i < bloom.nMips; i++) {
+      const uniformKey = `blurTexture${i + 1}`;
+      if (i < mips) {
+        if (!bloomMipAllocated[i]) {
+          bloom.renderTargetsHorizontal[i] = createBloomMipTarget(resx, resy, `UnrealBloomPass.h${i}`);
+          bloom.renderTargetsVertical[i] = createBloomMipTarget(resx, resy, `UnrealBloomPass.v${i}`);
+          bloom.compositeMaterial.uniforms[uniformKey].value = bloom.renderTargetsVertical[i].texture;
+          bloomMipAllocated[i] = true;
+        } else if (
+          bloom.renderTargetsHorizontal[i].width !== resx ||
+          bloom.renderTargetsHorizontal[i].height !== resy
+        ) {
+          bloom.renderTargetsHorizontal[i].setSize(resx, resy);
+          bloom.renderTargetsVertical[i].setSize(resx, resy);
+        }
+        bloom.separableBlurMaterials[i].uniforms['invSize'].value.set(1 / resx, 1 / resy);
+      } else {
+        bloom.compositeMaterial.uniforms[uniformKey].value = dummyZeroTex;
+        if (bloomMipAllocated[i]) {
+          bloom.renderTargetsHorizontal[i].dispose();
+          bloom.renderTargetsVertical[i].dispose();
+          bloomMipAllocated[i] = false;
+        }
+      }
+      resx = Math.max(1, Math.round(resx / 2));
+      resy = Math.max(1, Math.round(resy / 2));
+    }
+
     bright.uniforms.uTexel.value.set(1 / safeW, 1 / safeH);
     bright.uniforms.uSpan.value = safeW / Math.max(1, Math.round(bw / 2));
+  };
+  bloom.setSize = (w: number, h: number) => {
+    syncBloomTargets(w, h);
   };
 
   // Bloom targets have no mipmaps. Explicit level-zero sampling keeps ANGLE from
@@ -1259,6 +1414,10 @@ export function createPost(
       bloomActive = false;
       return;
     }
+    const mips = Math.max(3, Math.min(bloom.nMips, activeBloomMips));
+    if (!bloomBrightAllocated || !bloomMipAllocated[mips - 1]) {
+      syncBloomTargets(sceneTarget.width, sceneTarget.height);
+    }
     bloomActive = true;
     r.getClearColor(bloomInternals._oldClearColor);
     bloomInternals._oldClearAlpha = r.getClearAlpha();
@@ -1270,8 +1429,8 @@ export function createPost(
       // 1. Extract bright areas directly from sceneTarget (+ overlayTarget + volAtmo)
       bright.uniforms.tScene.value = sceneTarget.texture;
       bright.uniforms.tDiffuse.value = sceneTarget.texture;
-      bright.uniforms.tOverlay.value = hasOverlay ? overlayTarget.texture : dummyZeroTex;
-      bright.uniforms.uHasOverlay.value = hasOverlay ? 1.0 : 0.0;
+      bright.uniforms.tOverlay.value = hasOverlay && overlayTarget ? overlayTarget.texture : dummyZeroTex;
+      bright.uniforms.uHasOverlay.value = hasOverlay && overlayTarget ? 1.0 : 0.0;
       bright.uniforms.tVolAtmo.value = volAtmoActive && volAtmo?.outputTexture ? volAtmo.outputTexture : dummyZeroTex;
       bright.uniforms.uHasVolAtmo.value = volAtmoActive ? 1.0 : 0.0;
       bright.uniforms.uVolAtmoMode.value = volAtmo?.mode ?? 0;
@@ -1283,7 +1442,6 @@ export function createPost(
       bloomInternals._fsQuad.render(r);
 
       // 2. Separable blur over active mip levels only (3 | 4 | 5)
-      const mips = Math.max(3, Math.min(bloom.nMips, activeBloomMips));
       let inputRenderTarget = bloom.renderTargetBright;
       for (let i = 0; i < mips; i++) {
         const blurMat = bloom.separableBlurMaterials[i];
@@ -1347,8 +1505,8 @@ export function createPost(
     (u.uViewFromClip.value as THREE.Matrix4).copy(camera.projectionMatrixInverse);
     u.uExposure.value = Number.isFinite(r.toneMappingExposure) ? r.toneMappingExposure : 1.0;
 
-    u.tOverlay.value = hasOverlay ? overlayTarget.texture : dummyZeroTex;
-    u.uHasOverlay.value = hasOverlay ? 1.0 : 0.0;
+    u.tOverlay.value = hasOverlay && overlayTarget ? overlayTarget.texture : dummyZeroTex;
+    u.uHasOverlay.value = hasOverlay && overlayTarget ? 1.0 : 0.0;
 
     const vaReady = volAtmoActive && Boolean(volAtmo?.outputTexture);
     u.tVolAtmo.value = vaReady ? volAtmo!.outputTexture! : dummyZeroTex;
@@ -1357,8 +1515,8 @@ export function createPost(
     if (vaReady && volAtmo) (u.uVolAtmoRes.value as THREE.Vector2).copy(volAtmo.outputRes);
     else (u.uVolAtmoRes.value as THREE.Vector2).set(1, 1);
 
-    u.tBloom.value = bloomActive ? bloom.renderTargetsHorizontal[0].texture : dummyZeroTex;
-    u.uHasBloom.value = bloomActive ? 1.0 : 0.0;
+    u.tBloom.value = bloomActive && bloomMipAllocated[0] ? bloom.renderTargetsHorizontal[0].texture : dummyZeroTex;
+    u.uHasBloom.value = bloomActive && bloomMipAllocated[0] ? 1.0 : 0.0;
 
     const sbOut = starburst?.getFusedOutputs?.();
     if (sbOut && sbOut.active) {
@@ -1417,6 +1575,15 @@ export function createPost(
     finally { renderer.setRenderTarget(previous); }
   };
 
+  const releaseOverlayTarget = () => {
+    if (!overlayTarget) return;
+    overlayTarget.dispose();
+    overlayTarget = null;
+    overlayIdleSinceMs = 0;
+    bright.uniforms.tOverlay.value = dummyZeroTex;
+    fusedFinalPass.uniforms.tOverlay.value = dummyZeroTex;
+  };
+
   const compose = (time: number) => {
     fusedFinalPass.uniforms.uTime.value = time;
     resetFrameFlags();
@@ -1424,6 +1591,13 @@ export function createPost(
     renderer.autoClear = false;
     try { composer.render(); }
     finally { renderer.autoClear = autoClear; }
+    if (hasOverlay) {
+      overlayIdleSinceMs = 0;
+    } else if (overlayTarget) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (overlayIdleSinceMs === 0) overlayIdleSinceMs = now;
+      else if (now - overlayIdleSinceMs >= 1000) releaseOverlayTarget();
+    }
   };
 
   const slicedWarmup = createSlicedShaderWarmup(renderer);
@@ -1474,6 +1648,8 @@ export function createPost(
     postWarmupTarget?.dispose();
     postWarmupTarget = null;
     birdOverlayPass.releaseTarget();
+    releaseOverlayTarget();
+    releaseAllBloomTargets();
     resetFrameFlags();
   };
   renderer.domElement?.addEventListener?.('webglcontextlost', handleContextLost);
@@ -1487,7 +1663,7 @@ export function createPost(
     volAtmo?.setSceneDepth(sceneTarget.depthTexture);
     starburst?.setSceneSources?.(
       sceneTarget.texture,
-      hasOverlay ? overlayTarget.texture : null,
+      hasOverlay && overlayTarget ? overlayTarget.texture : null,
       volAtmoActive && volAtmo?.outputTexture ? volAtmo.outputTexture : null,
       volAtmo?.mode ?? 0,
     );
@@ -1527,6 +1703,29 @@ export function createPost(
     get samples() { return currentSamples; },
     get bloomMips() { return activeBloomMips; },
     get bloomActive() { return bloomActive; },
+    getRenderTargetBytes(): number {
+      let bytes = estimateRenderTargetBytes(sceneTarget);
+      bytes += estimateRenderTargetBytes(overlayTarget);
+      bytes += birdOverlayPass.getRenderTargetBytes();
+      if (bloomBrightAllocated) bytes += estimateRenderTargetBytes(bloom.renderTargetBright);
+      for (let i = 0; i < bloom.nMips; i++) {
+        if (bloomMipAllocated[i]) {
+          bytes += estimateRenderTargetBytes(bloom.renderTargetsHorizontal[i]);
+          bytes += estimateRenderTargetBytes(bloom.renderTargetsVertical[i]);
+        }
+      }
+      bytes += estimateRenderTargetBytes(composer.renderTarget1);
+      bytes += estimateRenderTargetBytes(composer.renderTarget2);
+      bytes += estimateRenderTargetBytes(sceneWarmupTarget);
+      bytes += estimateRenderTargetBytes(postWarmupTarget);
+      return bytes;
+    },
+    getRenderTargetTextures(): THREE.Texture[] {
+      const out: THREE.Texture[] = [sceneTarget.texture];
+      if (sceneTarget.depthTexture) out.push(sceneTarget.depthTexture);
+      if (overlayTarget) out.push(overlayTarget.texture);
+      return out;
+    },
     setQuality(options: {
       samples?: number;
       bloomMaxWidth?: number;
@@ -1544,7 +1743,9 @@ export function createPost(
             resolveDepthBuffer: true,
             storeMultisampledDepthBuffer: false,
             depthTexture: new THREE.DepthTexture(prev.width, prev.height),
+            generateMipmaps: false,
           });
+          next.texture.generateMipmaps = false;
           sceneTarget = next;
           rebindSceneTextures();
           options.onDepthTextureChange?.(next.depthTexture);
@@ -1560,8 +1761,16 @@ export function createPost(
         }
       }
       if (typeof options.bloomMips === 'number' && Number.isFinite(options.bloomMips)) {
-        activeBloomMips = Math.max(3, Math.min(bloom.nMips, Math.round(options.bloomMips)));
-        bloom.compositeMaterial.uniforms.uActiveMips.value = activeBloomMips;
+        const nextMips = Math.max(3, Math.min(bloom.nMips, Math.round(options.bloomMips)));
+        if (nextMips !== activeBloomMips) {
+          activeBloomMips = nextMips;
+          bloom.compositeMaterial.uniforms.uActiveMips.value = activeBloomMips;
+          if (cssWidth > 1 && cssHeight > 1) {
+            syncBloomTargets(sceneTarget.width, sceneTarget.height);
+          } else {
+            disposeUnusedBloomMips(activeBloomMips);
+          }
+        }
       }
     },
     preparePasses(
@@ -1659,9 +1868,14 @@ export function createPost(
       if (sceneTarget.width !== targetW || sceneTarget.height !== targetH) {
         sceneTarget.setSize(targetW, targetH);
       }
-      if ((Boolean(cloudOverlay) || birdOverlayPass.hasVisibleGroup()) &&
-          (overlayTarget.width !== targetW || overlayTarget.height !== targetH)) {
-        overlayTarget.setSize(targetW, targetH);
+      if (overlayTarget) {
+        if (Boolean(cloudOverlay?.visible) || birdOverlayPass.hasVisibleGroup()) {
+          if (overlayTarget.width !== targetW || overlayTarget.height !== targetH) {
+            overlayTarget.setSize(targetW, targetH);
+          }
+        } else {
+          releaseOverlayTarget();
+        }
       }
       // Update every pass's pixel size without expanding EffectComposer's unused 1×1 ping-pong targets.
       for (const pass of composer.passes) {
@@ -1676,6 +1890,8 @@ export function createPost(
     restored() {
       resetFrameFlags();
       birdOverlayPass.releaseTarget();
+      releaseOverlayTarget();
+      releaseAllBloomTargets();
       rebindSceneTextures();
       fusedFinalPass.uniforms.tOverlay.value = dummyZeroTex;
       fusedFinalPass.uniforms.tVolAtmo.value = dummyZeroTex;
@@ -1693,8 +1909,9 @@ export function createPost(
       postWarmupTarget = null;
       sceneTarget.depthTexture?.dispose();
       sceneTarget.dispose();
-      overlayTarget.dispose();
+      releaseOverlayTarget();
       birdOverlayPass.dispose();
+      releaseAllBloomTargets();
       bloom.dispose();
       fusedFinalPass.dispose();
       composer.dispose();

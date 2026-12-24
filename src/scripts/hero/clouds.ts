@@ -16,7 +16,14 @@ const FAR = 44000;
  * jittered adaptive raymarching (free of slice banding), and multi-scattering sun/sky lighting.
  * Above the low convective slab, high altocumulus and feathered cirrus sheets retain twilight glow.
  */
-export function buildClouds(env: Env, seed = Math.floor(Math.random() * 4294967296), quality = 1, climate: Climate = 'spring', v2 = false) {
+export function buildClouds(
+  env: Env,
+  seed = Math.floor(Math.random() * 4294967296),
+  quality = 1,
+  climate: Climate = 'spring',
+  v2 = false,
+  columnOptions?: { width?: number; height?: number },
+) {
   let weather = cloudWeather(seed, climate);
   const syncShadowEnv = (w: CloudWeather) => {
     env.uCloudShadowStyle.value = w.style;
@@ -67,7 +74,7 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
     uTemporalJitter: { value: 0 },
   } : null;
   const uniforms = v2Uniforms ? { ...baseUniforms, ...v2Uniforms } : baseUniforms;
-  const columns = createCloudColumns(uniforms);
+  const columns = createCloudColumns(uniforms, columnOptions);
   const defines: Record<string, number> = v2 ? { DETAIL: detail, CLOUDS_V2: 1 } : { DETAIL: detail };
   const material = new THREE.ShaderMaterial({
     uniforms: { ...uniforms, ...columns.uniforms },
@@ -535,6 +542,22 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
       const path = noiseV2.noteTier(tier);
       syncNoiseBindings(path, false);
     },
+    setColumnSize(width: number, height: number) {
+      columns.setSize(width, height);
+      env.uCloudShadowReady.value = 0;
+      env.uCloudShadowColumns.value = EMPTY_CLOUD_COLUMNS;
+    },
+    getRenderTargetBytes(): number {
+      const noiseBytes = noiseV2 && noiseV2.ready ? (128 * 128 * 128 * 4 + 32 * 32 * 32 * 4) : 0;
+      return columns.getRenderTargetBytes() + noiseBytes;
+    },
+    getRenderTargetTextures(): THREE.Texture[] {
+      const out = columns.getRenderTargetTextures();
+      if (noiseV2 && noiseV2.ready) {
+        out.push(noiseV2.shapeTexture, noiseV2.detailTexture);
+      }
+      return out;
+    },
     async warmupNoise(renderer: THREE.WebGLRenderer) {
       if (!noiseV2) return;
       const nextTick = () => new Promise<void>(resolve => {
@@ -589,6 +612,7 @@ export function buildClouds(env: Env, seed = Math.floor(Math.random() * 42949672
     },
     dispose() {
       disposed = true;
+      columns.dispose();
       noiseV2?.dispose();
       geometry.dispose();
       material.dispose();

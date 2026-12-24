@@ -189,6 +189,8 @@ export interface VolumetricAtmoPass {
   setSceneDepth(depthTex: THREE.DepthTexture | null): void;
   updateContext(ctx: VolumetricAtmoContext): void;
   render(renderer: THREE.WebGLRenderer): void;
+  releaseTargets(): void;
+  getRenderTargetBytes(): number;
   restored(): void;
   dispose(): void;
 }
@@ -991,6 +993,9 @@ export function createVolumetricAtmosphere(
   let targetA: THREE.WebGLRenderTarget | null = null;
   let targetB: THREE.WebGLRenderTarget | null = null;
   let lastOutputTarget: THREE.WebGLRenderTarget | null = null;
+  let inactiveSinceMs = 0;
+  const IDLE_RELEASE_MS = 5000;
+  const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
   const outputRes = new THREE.Vector2(1, 1);
   const invProj = new THREE.Matrix4().copy(camera.projectionMatrixInverse);
@@ -1136,7 +1141,26 @@ export function createVolumetricAtmosphere(
     targetB?.dispose();
     targetB = null;
     lastOutputTarget = null;
+    inactiveSinceMs = 0;
+    outputRes.set(1, 1);
     blurUniforms.uSrc.value = fallbackColor;
+  }
+
+  function checkIdleRelease() {
+    if (!targetA && !targetB) {
+      inactiveSinceMs = 0;
+      return;
+    }
+    if (!isEnabled()) {
+      releaseTargets();
+      return;
+    }
+    const now = nowMs();
+    if (inactiveSinceMs === 0) {
+      inactiveSinceMs = now;
+    } else if (now - inactiveSinceMs >= IDLE_RELEASE_MS) {
+      releaseTargets();
+    }
   }
 
   return {
@@ -1162,12 +1186,22 @@ export function createVolumetricAtmosphere(
     mistWarmupMeshes,
     auroraWarmupMeshes,
 
+    releaseTargets,
+
+    getRenderTargetBytes(): number {
+      let bytes = 0;
+      if (targetA) bytes += targetA.width * targetA.height * 8;
+      if (targetB) bytes += targetB.width * targetB.height * 8;
+      return bytes;
+    },
+
     setBudget(next: VolumetricAtmoBudget) {
       budget = normalizeBudget(next, budget);
       if (budget.volAtmoMistSteps > 0) mistUniforms.uSteps.value = budget.volAtmoMistSteps;
       if (budget.volAtmoAuroraSteps > 0) auroraUniforms.uSteps.value = budget.volAtmoAuroraSteps;
       blurUniforms.uTent.value = budget.volAtmoBlurPasses === 1 ? 1 : 0;
       recomputeActiveMode();
+      if (!isEnabled()) releaseTargets();
     },
 
     setSize(w: number, h: number) {
@@ -1225,7 +1259,11 @@ export function createVolumetricAtmosphere(
       );
 
       recomputeActiveMode();
-      if (!active) return;
+      if (!active) {
+        checkIdleRelease();
+        return;
+      }
+      inactiveSinceMs = 0;
 
       ctx.camera.updateMatrixWorld();
       invProj.copy(ctx.camera.projectionMatrixInverse);
@@ -1300,7 +1338,11 @@ export function createVolumetricAtmosphere(
     },
 
     render(renderer: THREE.WebGLRenderer) {
-      if (!active || failed || disposed) return;
+      if (!active || failed || disposed) {
+        if (!disposed) checkIdleRelease();
+        return;
+      }
+      inactiveSinceMs = 0;
 
       const w = Math.max(1, fullW);
       const h = Math.max(1, fullH);
