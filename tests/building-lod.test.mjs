@@ -59,7 +59,7 @@ test('buildingLodBudgetForTier grows monotonically across tiers 0..4', () => {
     assert.ok(tiers[i].neighborhoodFarTiles > tiers[i - 1].neighborhoodFarTiles, `tier ${i} neighborhoodFarTiles grows`);
   }
   assert.ok(tiers[0].steppedMaxAlt < 120, 'tier 0 drops sub-pixel stepped roofs at bird flight altitude');
-  assert.equal(tiers[4].steppedNear, 2200, 'tier 4 preserves full original stepped near radius');
+  assert.equal(tiers[4].steppedNear, 1050, 'tier 4 keeps crisp stepped near radius without sub-pixel blowup');
 });
 
 test('selectRoofLod and selectChunkFarLod respond to altitude, focal length, and hysteresis without oscillation', () => {
@@ -67,7 +67,7 @@ test('selectRoofLod and selectChunkFarLod respond to altitude, focal length, and
   const t4 = buildingLodBudgetForTier(4);
 
   // Low walk on tier 0 keeps stepped roofs close up, switches to pitched at mid range, far beyond farDistance.
-  assert.equal(selectRoofLod('pitched', 300, 300, 10, DEFAULT_FOCAL_PIXELS, t0), 'stepped');
+  assert.equal(selectRoofLod('pitched', 180, 180, 10, DEFAULT_FOCAL_PIXELS, t0), 'stepped');
   assert.equal(selectRoofLod('pitched', 900, 900, 10, DEFAULT_FOCAL_PIXELS, t0), 'pitched');
   assert.equal(selectRoofLod('pitched', 2200, 2200, 10, DEFAULT_FOCAL_PIXELS, t0), 'far');
 
@@ -76,7 +76,7 @@ test('selectRoofLod and selectChunkFarLod respond to altitude, focal length, and
   assert.equal(selectRoofLod('pitched', 100, 164, 130, DEFAULT_FOCAL_PIXELS, t0), 'pitched');
 
   // Tier 4 still keeps stepped detail at 130 m AGL directly below.
-  assert.ok(effectiveSteppedRadius(130, DEFAULT_FOCAL_PIXELS, t4, false) > 1000);
+  assert.ok(effectiveSteppedRadius(130, DEFAULT_FOCAL_PIXELS, t4, false) > 850);
   assert.equal(selectRoofLod('pitched', 100, 164, 130, DEFAULT_FOCAL_PIXELS, t4), 'stepped');
 
   // Zooming in (2x focalPixels) pushes both stepped and far thresholds outward.
@@ -109,9 +109,9 @@ test('selectDetailRadiiSq and selectSacredFarLod attenuate cleanly at bird altit
   const highGpuBird = selectDetailRadiiSq(140, DEFAULT_FOCAL_PIXELS, t3, 1.0);
   assert.ok(highGpuBird.nearSq > 0 && highGpuBird.midSq > birdDetail.midSq, 'tier 3 preserves far more aerial detail');
 
-  assert.equal(selectSacredFarLod(false, 500, 10, DEFAULT_FOCAL_PIXELS, t0), false);
-  assert.equal(selectSacredFarLod(false, 500, 140, DEFAULT_FOCAL_PIXELS, t0), true);
-  assert.equal(selectSacredFarLod(false, 500, 140, DEFAULT_FOCAL_PIXELS, t3), false);
+  assert.equal(selectSacredFarLod(false, 380, 10, DEFAULT_FOCAL_PIXELS, t0), false);
+  assert.equal(selectSacredFarLod(false, 380, 140, DEFAULT_FOCAL_PIXELS, t0), true);
+  assert.equal(selectSacredFarLod(false, 380, 140, DEFAULT_FOCAL_PIXELS, t3), false);
 });
 
 test('mergeFarBlockHouses chain-merges adjoining row houses while keeping streets and protected buildings intact', () => {

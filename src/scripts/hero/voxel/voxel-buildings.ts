@@ -57,21 +57,27 @@ export { ANGLE_QUANT_RAD, quantizeBuildingAngle, voxelRoofFor, type PanoramaEye 
  * - Preserves each building's real Kyoto street orientation (quantized to 0.5 deg) so diagonal
  *   streets never turn into jagged staircases, while every wall, eave, roof step, ridge cap,
  *   parapet, penthouse, and AC block is 100% strictly axis-aligned orthogonal voxels.
- * - Zero sloped roof triangles at ANY LOD:
- *     Near/Mid pitched: 7-step half-height kawara roof (0.50 m x 0.25 m = 26.6 deg Kyoto 5-sun pitch)
- *     Far pitched:      3-step orthogonal kawara roof (never diagonal slopes)
+ * - Zero sloped roof triangles at ANY visual LOD:
+ *     Near/Mid pitched: 5-step half-height kawara roof (0.35 m steps, 26.6 deg Kyoto 5-sun pitch)
+ *     Far pitched:      2-step orthogonal kawara roof (34 tris, zero sloped triangles)
  *     Ultra-far box:    merged orthogonal block
- *     Flat/commercial:  1-voxel parapet wall, recessed rooftop terrace, penthouse & AC blocks
+ *     Flat/commercial:  watertight parapet roofline, shader-framed terrace, penthouse & AC block
+ * - Dedicated Layer-1 shadow proxies (10-tri flat box, 14-tri pitched prism, far merged boxes/polys)
+ *   sharing instance buffers for zero duplicate VRAM and -85..95% shadow pass triangles.
  * - Unified VOXEL_SHADE_GLSL shading + VoxelLightRig nocturnal pseudo-GI bounce + 0.50 m facade grid.
  */
 
 const CHUNK = VOXEL_CITY_CHUNK;
 /** Edge of one facade voxel block in metres (0.50 m). */
 export const VOXEL_FACADE_STEP = 0.5;
-/** Near/Mid pitched kawara step count (7 half-height steps: 0.50 m x 0.25 m = 26.6 deg). */
-export const NEAR_ROOF_STEPS = 7;
-/** Far pitched kawara step count (3 orthogonal steps, zero sloped triangles). */
-export const FAR_ROOF_STEPS = 3;
+/** Near/Mid pitched kawara step count (5 half-height steps, ~0.35 m treads). */
+export const NEAR_ROOF_STEPS = 5;
+/** Far pitched kawara step count (2 orthogonal steps, 34 tris, zero sloped triangles). */
+export const FAR_ROOF_STEPS = 2;
+/** Default max materialized 400 m facade-detail tiles kept resident in GPU memory. */
+export const DEFAULT_MAX_BUILT_DETAIL_TILES = 16;
+/** Default distance (metres) beyond which resident detail tiles are eligible for LRU eviction. */
+export const DEFAULT_DETAIL_EVICT_DISTANCE = 1500;
 /** Duration (seconds) of the screen-door dithered cross-fade between chunk LOD levels. */
 const LOD_FADE_SECONDS = 0.28;
 /** Size of the tiles facade details are modelled and shown in. */
@@ -86,6 +92,25 @@ export interface VoxelCityLodOptions {
   focalPixels?: number;
   groundY?: number;
   dt?: number;
+}
+
+export interface VoxelCityBuildOptions {
+  /**
+   * Drop the lazy 400 m facade-detail tile store immediately and never materialize
+   * per-tile detail meshes (recommended on mobile / low-memory devices).
+   */
+  disableDetailStore?: boolean;
+  /**
+   * Maximum number of materialized 400 m detail tiles kept resident in GPU memory.
+   * Distant tiles (> `detailEvictDistance`) are evicted LRU-first when over budget.
+   * Defaults to 16 (or 0 when `disableDetailStore` is true).
+   */
+  maxBuiltDetailTiles?: number;
+  /**
+   * Distance (metres) beyond which a materialized detail tile becomes eligible for
+   * LRU eviction when over `maxBuiltDetailTiles`. Defaults to 1500.
+   */
+  detailEvictDistance?: number;
 }
 
 export type VoxelCityData = { boxes: BoxBuilding[]; polys: PolyBuilding[] };
@@ -220,73 +245,43 @@ function pushTopBlockFaces(
 }
 
 /**
- * Flat/modern/commercial voxel building unit shape:
- * - 4 outer walls rising to a crisp 1-voxel parapet wall
- * - Recessed rooftop terrace floor inside the parapet
- * - Rooftop mechanical penthouse block + 2 voxel AC unit blocks
- * - Clean stepped roofline cornice band
- * Every single face is strictly axis-aligned.
+ * Flat/modern/commercial voxel building unit shape (30 triangles, strictly axis-aligned):
+ * - 4 outer walls rising to the parapet roofline (8 tris)
+ * - Watertight rooftop deck with anti-aliased fragment parapet coping & recessed terrace (2 tris)
+ * - Rooftop mechanical penthouse block (10 tris) + 1 voxel AC unit block (10 tris) on tall non-houses
  */
 export function createVoxelFlatShape(): THREE.InstancedBufferGeometry {
   const faces: VoxelUnitFace[] = [...WALL_FACES];
 
-  // Recessed rooftop terrace (y = 1.0, inset by 1 voxel in VS via aPart = 1 & inner coords +/-0.4)
-  // Using inner coordinate +/-0.4 to distinguish inner parapet perimeter from outer perimeter (+/-0.5)
-  const IN = 0.4;
-  const PTOP = 1.08; // decoded in VS to h + parapetH (0.50 m)
-  const TBASE = 1.0; // decoded in VS to h (recessed terrace floor)
-
-  // Terrace floor
+  // Watertight top roof deck at parapet top (step = 1 flags FS parapet coping rim + inner shadow)
   faces.push({
-    pts: [[-IN, TBASE, -IN], [IN, TBASE, -IN], [IN, TBASE, IN], [-IN, TBASE, IN]],
+    pts: [[-0.5, 1, -0.5], [0.5, 1, -0.5], [0.5, 1, 0.5], [-0.5, 1, 0.5]],
     n: [0, 1, 0],
     role: 3,
     part: 1,
+    step: 1,
   });
-
-  // 4 parapet top cap strips (between outer +/-0.5 and inner +/-IN at y = PTOP)
-  faces.push(
-    { pts: [[-0.5, PTOP, IN], [0.5, PTOP, IN], [0.5, PTOP, 0.5], [-0.5, PTOP, 0.5]], n: [0, 1, 0], role: 6, part: 1 },
-    { pts: [[-0.5, PTOP, -0.5], [0.5, PTOP, -0.5], [0.5, PTOP, -IN], [-0.5, PTOP, -IN]], n: [0, 1, 0], role: 6, part: 1 },
-    { pts: [[IN, PTOP, -IN], [0.5, PTOP, -IN], [0.5, PTOP, IN], [IN, PTOP, IN]], n: [0, 1, 0], role: 6, part: 1 },
-    { pts: [[-0.5, PTOP, -IN], [-IN, PTOP, -IN], [-IN, PTOP, IN], [-0.5, PTOP, IN]], n: [0, 1, 0], role: 6, part: 1 },
-  );
-
-  // 4 inner parapet walls facing inward across the recessed terrace
-  faces.push(
-    { pts: [[IN, TBASE, IN], [-IN, TBASE, IN], [-IN, PTOP, IN], [IN, PTOP, IN]], n: [0, 0, -1], role: 6, part: 1 },
-    { pts: [[-IN, TBASE, -IN], [IN, TBASE, -IN], [IN, PTOP, -IN], [-IN, PTOP, -IN]], n: [0, 0, 1], role: 6, part: 1 },
-    { pts: [[IN, TBASE, -IN], [IN, TBASE, IN], [IN, PTOP, IN], [IN, PTOP, -IN]], n: [-1, 0, 0], role: 6, part: 1 },
-    { pts: [[-IN, TBASE, IN], [-IN, TBASE, -IN], [-IN, PTOP, -IN], [-IN, PTOP, IN]], n: [1, 0, 0], role: 6, part: 1 },
-  );
 
   // Rooftop mechanical penthouse block (unit cube in [-0.5..0.5] x [0..1] x [-0.5..0.5], decoded in VS via aPart = 2)
   pushTopBlockFaces(faces, -0.5, 0.5, 0, 1, -0.5, 0.5, 6, 2);
 
-  // Two voxel AC unit blocks sitting on the terrace (decoded in VS via aPart = 3 and aPart = 4)
+  // Single voxel AC unit block sitting on the terrace (decoded in VS via aPart = 3)
   pushTopBlockFaces(faces, -0.5, 0.5, 0, 1, -0.5, 0.5, 7, 3);
-  pushTopBlockFaces(faces, -0.5, 0.5, 0, 1, -0.5, 0.5, 7, 4);
-
-  // Stepped cornice ledge band jutting slightly proud near top of walls (aPart = 5)
-  const C0 = 0.96, C1 = 1.0;
-  faces.push(
-    { pts: [[-0.5, C0, 0.5], [0.5, C0, 0.5], [0.5, C1, 0.5], [-0.5, C1, 0.5]], n: [0, 0, 1], role: 6, part: 5 },
-    { pts: [[0.5, C0, -0.5], [-0.5, C0, -0.5], [-0.5, C1, -0.5], [0.5, C1, -0.5]], n: [0, 0, -1], role: 6, part: 5 },
-    { pts: [[0.5, C0, 0.5], [0.5, C0, -0.5], [0.5, C1, -0.5], [0.5, C1, 0.5]], n: [1, 0, 0], role: 6, part: 5 },
-    { pts: [[-0.5, C0, -0.5], [-0.5, C0, 0.5], [-0.5, C1, 0.5], [-0.5, C1, -0.5]], n: [-1, 0, 0], role: 6, part: 5 },
-  );
 
   return buildVoxelUnitShape(faces);
 }
 
 /**
  * Stepped orthogonal kawara voxel roof unit shape (ZERO sloped faces!).
- * - `steps = 7` (`NEAR_ROOF_STEPS`): authentic 7-step half-height Kyoto kawara roof (0.50 m x 0.25 m = 26.6 deg)
- * - `steps = 3` (`FAR_ROOF_STEPS`): crisp 3-step orthogonal far LOD roof
- * Includes overhanging eaves with dark wooden soffit, wooden gable fascia, and raised dark ridge cap (`tileRidge`).
+ * - `steps = 5` (`NEAR_ROOF_STEPS`): crisp 5-step half-height Kyoto kawara roof (152 tris;
+ *   merges top step, keeps lower eave bargeboard soffits/lips, eave soffits & ridge cap while
+ *   omitting unseen upper-step undersides/lips)
+ * - `steps = 2` (`FAR_ROOF_STEPS`): compact 2-step mid-range roof (34 tris; strips sub-pixel
+ *   bargeboards, downward eave soffits & 0.26 m ridge cap while keeping orthogonal stepped silhouette)
  */
 export function createVoxelPitchedShape(steps: number): THREE.InstancedBufferGeometry {
   const N = Math.max(2, Math.floor(steps));
+  const includeNearTrim = N > FAR_ROOF_STEPS;
   const faces: VoxelUnitFace[] = [...WALL_FACES];
 
   for (let k = 0; k < N; k++) {
@@ -295,9 +290,13 @@ export function createVoxelPitchedShape(steps: number): THREE.InstancedBufferGeo
     const y0 = 1 + k / N;
     const y1 = 1 + (k + 1) / N;
 
-    // Long-side horizontal treads (+Z and -Z)
-    faces.push({ pts: [[-0.5, y1, inner], [0.5, y1, inner], [0.5, y1, w], [-0.5, y1, w]], n: [0, 1, 0], role: 1, level: w, step: k });
-    faces.push({ pts: [[-0.5, y1, -w], [0.5, y1, -w], [0.5, y1, -inner], [-0.5, y1, -inner]], n: [0, 1, 0], role: 1, level: w, step: k });
+    // Long-side horizontal treads (+Z and -Z; top step inner === 0 merges into one contiguous quad)
+    if (inner > 0) {
+      faces.push({ pts: [[-0.5, y1, inner], [0.5, y1, inner], [0.5, y1, w], [-0.5, y1, w]], n: [0, 1, 0], role: 1, level: w, step: k });
+      faces.push({ pts: [[-0.5, y1, -w], [0.5, y1, -w], [0.5, y1, -inner], [-0.5, y1, -inner]], n: [0, 1, 0], role: 1, level: w, step: k });
+    } else {
+      faces.push({ pts: [[-0.5, y1, -w], [0.5, y1, -w], [0.5, y1, w], [-0.5, y1, w]], n: [0, 1, 0], role: 1, level: w, step: k });
+    }
 
     // Hip-end treads (collapse cleanly to zero width on gable roofs when hip == 0)
     if (inner > 0) {
@@ -313,44 +312,77 @@ export function createVoxelPitchedShape(steps: number): THREE.InstancedBufferGeo
     faces.push({ pts: [[0.5, y0, w], [0.5, y0, -w], [0.5, y1, -w], [0.5, y1, w]], n: [1, 0, 0], role: 2, level: w, step: k });
     faces.push({ pts: [[-0.5, y0, -w], [-0.5, y0, w], [-0.5, y1, w], [-0.5, y1, -w]], n: [-1, 0, 0], role: 2, level: w, step: k });
 
-    // Watertight stepped gable bargeboard overhang (けらば, role = 5, part = 3; collapsed on hip roofs):
-    // Outer X fascia caps at x = ±0.55 (decoded in VS to ±(w/2 + ohX))
-    faces.push({ pts: [[0.55, y0, w], [0.55, y0, inner], [0.55, y1, inner], [0.55, y1, w]], n: [1, 0, 0], role: 5, level: w, part: 3, step: k });
-    faces.push({ pts: [[0.55, y0, -inner], [0.55, y0, -w], [0.55, y1, -w], [0.55, y1, -inner]], n: [1, 0, 0], role: 5, level: w, part: 3, step: k });
-    faces.push({ pts: [[-0.55, y0, inner], [-0.55, y0, w], [-0.55, y1, w], [-0.55, y1, inner]], n: [-1, 0, 0], role: 5, level: w, part: 3, step: k });
-    faces.push({ pts: [[-0.55, y0, -w], [-0.55, y0, -inner], [-0.55, y1, -inner], [-0.55, y1, -w]], n: [-1, 0, 0], role: 5, level: w, part: 3, step: k });
+    // Near stepped gable bargeboard overhang (けらば, role = 5, part = 3; collapsed on hip roofs, stripped on far 2-step):
+    if (includeNearTrim) {
+      // Outer X fascia caps at x = ±0.55 (decoded in VS to ±(w/2 + ohX); top step merges into 2 quads)
+      if (inner > 0) {
+        faces.push({ pts: [[0.55, y0, w], [0.55, y0, inner], [0.55, y1, inner], [0.55, y1, w]], n: [1, 0, 0], role: 5, level: w, part: 3, step: k });
+        faces.push({ pts: [[0.55, y0, -inner], [0.55, y0, -w], [0.55, y1, -w], [0.55, y1, -inner]], n: [1, 0, 0], role: 5, level: w, part: 3, step: k });
+        faces.push({ pts: [[-0.55, y0, inner], [-0.55, y0, w], [-0.55, y1, w], [-0.55, y1, inner]], n: [-1, 0, 0], role: 5, level: w, part: 3, step: k });
+        faces.push({ pts: [[-0.55, y0, -w], [-0.55, y0, -inner], [-0.55, y1, -inner], [-0.55, y1, -w]], n: [-1, 0, 0], role: 5, level: w, part: 3, step: k });
+      } else {
+        faces.push({ pts: [[0.55, y0, w], [0.55, y0, -w], [0.55, y1, -w], [0.55, y1, w]], n: [1, 0, 0], role: 5, level: w, part: 3, step: k });
+        faces.push({ pts: [[-0.55, y0, -w], [-0.55, y0, w], [-0.55, y1, w], [-0.55, y1, -w]], n: [-1, 0, 0], role: 5, level: w, part: 3, step: k });
+      }
 
-    // Stepped bargeboard underside soffits between wall plane (±0.50) and verge edge (±0.55)
-    faces.push({ pts: [[0.5, y0, inner], [0.55, y0, inner], [0.55, y0, w], [0.5, y0, w]], n: [0, -1, 0], role: 5, level: w, part: 3, step: k });
-    faces.push({ pts: [[0.5, y0, -w], [0.55, y0, -w], [0.55, y0, -inner], [0.5, y0, -inner]], n: [0, -1, 0], role: 5, level: w, part: 3, step: k });
-    faces.push({ pts: [[-0.55, y0, inner], [-0.5, y0, inner], [-0.5, y0, w], [-0.55, y0, w]], n: [0, -1, 0], role: 5, level: w, part: 3, step: k });
-    faces.push({ pts: [[-0.55, y0, -w], [-0.5, y0, -w], [-0.5, y0, -inner], [-0.55, y0, -inner]], n: [0, -1, 0], role: 5, level: w, part: 3, step: k });
+      // Lowest eave step (k === 0) protrudes past ±d/2: keep underside soffits & inner Z lips there,
+      // while omitting unseen underside soffits & interior Z lips on upper steps backed directly by the gable wall.
+      if (k === 0) {
+        faces.push({ pts: [[0.5, y0, inner], [0.55, y0, inner], [0.55, y0, w], [0.5, y0, w]], n: [0, -1, 0], role: 5, level: w, part: 3, step: k });
+        faces.push({ pts: [[0.5, y0, -w], [0.55, y0, -w], [0.55, y0, -inner], [0.5, y0, -inner]], n: [0, -1, 0], role: 5, level: w, part: 3, step: k });
+        faces.push({ pts: [[-0.55, y0, inner], [-0.5, y0, inner], [-0.5, y0, w], [-0.55, y0, w]], n: [0, -1, 0], role: 5, level: w, part: 3, step: k });
+        faces.push({ pts: [[-0.55, y0, -w], [-0.5, y0, -w], [-0.5, y0, -inner], [-0.55, y0, -inner]], n: [0, -1, 0], role: 5, level: w, part: 3, step: k });
 
-    // Stepped bargeboard inner Z lips closing each overhanging step cleanly when viewed from below
-    if (inner > 0) {
-      faces.push({ pts: [[0.55, y0, inner], [0.5, y0, inner], [0.5, y1, inner], [0.55, y1, inner]], n: [0, 0, -1], role: 5, level: w, part: 3, step: k });
-      faces.push({ pts: [[0.5, y0, -inner], [0.55, y0, -inner], [0.55, y1, -inner], [0.5, y1, -inner]], n: [0, 0, 1], role: 5, level: w, part: 3, step: k });
-      faces.push({ pts: [[-0.5, y0, inner], [-0.55, y0, inner], [-0.55, y1, inner], [-0.5, y1, inner]], n: [0, 0, -1], role: 5, level: w, part: 3, step: k });
-      faces.push({ pts: [[-0.55, y0, -inner], [-0.5, y0, -inner], [-0.5, y1, -inner], [-0.55, y1, -inner]], n: [0, 0, 1], role: 5, level: w, part: 3, step: k });
+        if (inner > 0) {
+          faces.push({ pts: [[0.55, y0, inner], [0.5, y0, inner], [0.5, y1, inner], [0.55, y1, inner]], n: [0, 0, -1], role: 5, level: w, part: 3, step: k });
+          faces.push({ pts: [[0.5, y0, -inner], [0.55, y0, -inner], [0.55, y1, -inner], [0.5, y1, -inner]], n: [0, 0, 1], role: 5, level: w, part: 3, step: k });
+          faces.push({ pts: [[-0.5, y0, inner], [-0.55, y0, inner], [-0.55, y1, inner], [-0.5, y1, inner]], n: [0, 0, -1], role: 5, level: w, part: 3, step: k });
+          faces.push({ pts: [[-0.55, y0, -inner], [-0.5, y0, -inner], [-0.5, y1, -inner], [-0.55, y1, -inner]], n: [0, 0, 1], role: 5, level: w, part: 3, step: k });
+        }
+      }
     }
   }
 
-  // Overhanging eaves soffit perimeter strips at y = eave (no flat jettying shelf across gable wall!)
-  // ±Z eave soffits (part = 1): span z from wall edge (±0.45 -> ±d/2) to eave tip (±0.50 -> ±(d/2 + ohZ))
-  faces.push(
-    { pts: [[-0.5, 1, 0.45], [0.5, 1, 0.45], [0.5, 1, 0.5], [-0.5, 1, 0.5]], n: [0, -1, 0], role: 5, level: 0.5, part: 1, step: 0 },
-    { pts: [[-0.5, 1, -0.5], [0.5, 1, -0.5], [0.5, 1, -0.45], [-0.5, 1, -0.45]], n: [0, -1, 0], role: 5, level: 0.5, part: 1, step: 0 },
-  );
-  // ±X hip eave soffits (part = 4; active on hip roofs only, collapsed on gable roofs)
-  faces.push(
-    { pts: [[0.45, 1, -0.5], [0.5, 1, -0.5], [0.5, 1, 0.5], [0.45, 1, 0.5]], n: [0, -1, 0], role: 5, level: 0.5, part: 4, step: 0 },
-    { pts: [[-0.5, 1, -0.5], [-0.45, 1, -0.5], [-0.45, 1, 0.5], [-0.5, 1, 0.5]], n: [0, -1, 0], role: 5, level: 0.5, part: 4, step: 0 },
-  );
-
-  // Raised dark kawara ridge cap block (棟瓦, role = 4, part = 2) sitting crisply atop the apex
-  pushTopBlockFaces(faces, -0.5, 0.5, 2.0, 2.15, -0.5, 0.5, 4, 2, N);
+  // Near-LOD eave soffit undersides & raised kawara ridge cap (sub-pixel at mid/far range, stripped on 2-step far LOD)
+  if (includeNearTrim) {
+    // ±Z eave soffits (part = 1): span z from wall edge (±0.45 -> ±d/2) to eave tip (±0.50 -> ±(d/2 + ohZ))
+    faces.push(
+      { pts: [[-0.5, 1, 0.45], [0.5, 1, 0.45], [0.5, 1, 0.5], [-0.5, 1, 0.5]], n: [0, -1, 0], role: 5, level: 0.5, part: 1, step: 0 },
+      { pts: [[-0.5, 1, -0.5], [0.5, 1, -0.5], [0.5, 1, -0.45], [-0.5, 1, -0.45]], n: [0, -1, 0], role: 5, level: 0.5, part: 1, step: 0 },
+    );
+    // ±X hip eave soffits (part = 4; active on near hip roofs only)
+    faces.push(
+      { pts: [[0.45, 1, -0.5], [0.5, 1, -0.5], [0.5, 1, 0.5], [0.45, 1, 0.5]], n: [0, -1, 0], role: 5, level: 0.5, part: 4, step: 0 },
+      { pts: [[-0.5, 1, -0.5], [-0.45, 1, -0.5], [-0.45, 1, 0.5], [-0.5, 1, 0.5]], n: [0, -1, 0], role: 5, level: 0.5, part: 4, step: 0 },
+    );
+    // Raised dark kawara ridge cap block (棟瓦, role = 4, part = 2) sitting crisply atop the apex
+    pushTopBlockFaces(faces, -0.5, 0.5, 2.0, 2.15, -0.5, 0.5, 4, 2, N);
+  }
 
   return buildVoxelUnitShape(faces);
+}
+
+/** Lightweight 10-triangle watertight flat box shadow proxy for SHADOW_LAYER only (4 walls + flat top). */
+export function createVoxelFlatShadowShape(): THREE.InstancedBufferGeometry {
+  return buildVoxelUnitShape([
+    ...WALL_FACES,
+    { pts: [[-0.5, 1, -0.5], [0.5, 1, -0.5], [0.5, 1, 0.5], [-0.5, 1, 0.5]], n: [0, 1, 0], role: 3, part: 1 },
+  ]);
+}
+
+/**
+ * Lightweight 14-triangle watertight pitched prism shadow proxy for SHADOW_LAYER only:
+ * 4 vertical walls (8 tris) + 2 pitched roof planes (4 tris) + 2 gable/hip end triangles (2 tris).
+ * Decoded in `VOXEL_INST_VS` via `uShadowPrism` to match exact gable & hip silhouettes without roof-step cost.
+ */
+export function createVoxelPitchedShadowShape(): THREE.InstancedBufferGeometry {
+  return buildVoxelUnitShape([
+    ...WALL_FACES,
+    { pts: [[-0.5, 1, 0.5], [0.5, 1, 0.5], [0.5, 2, 0], [-0.5, 2, 0]], n: [0, 0, 1], role: 1 },
+    { pts: [[0.5, 1, -0.5], [-0.5, 1, -0.5], [-0.5, 2, 0], [0.5, 2, 0]], n: [0, 0, -1], role: 1 },
+    { pts: [[0.5, 1, 0.5], [0.5, 1, -0.5], [0.5, 2, 0]], n: [1, 0, 0], role: 2 },
+    { pts: [[-0.5, 1, -0.5], [-0.5, 1, 0.5], [-0.5, 2, 0]], n: [-1, 0, 0], role: 2 },
+  ]);
 }
 
 /** Compact 6-triangle orthogonal box shape for ultra-far merged blocks (2 camera-facing walls + flat top). */
@@ -374,6 +406,7 @@ const EMPTY_DETAIL_BOX = new THREE.Vector4();
 interface VoxelBuildingUniformOverrides {
   roofSteps?: number;
   flatShape?: boolean;
+  shadowPrism?: boolean;
   blockOverview?: boolean;
   blockOverviewShadow?: boolean;
   farBox?: boolean;
@@ -398,6 +431,7 @@ function voxelBuildingUniforms(
     uVoxelSnowEnable: { value: 1 },
     uRoofSteps: { value: overrides.roofSteps ?? 0 },
     uFlatShape: { value: overrides.flatShape ? 1 : 0 },
+    uShadowPrism: { value: overrides.shadowPrism ? 1 : 0 },
     uBlockOverview: { value: overrides.blockOverview ? 1 : 0 },
     uBlockOverviewShadow: { value: overrides.blockOverviewShadow ? 1 : 0 },
     uFarBox: { value: overrides.farBox ? 1 : 0 },
@@ -421,6 +455,7 @@ const VOXEL_INST_VS = /* glsl */ `
   uniform vec3 uSunDir;
   uniform float uRoofSteps;
   uniform float uFlatShape;
+  uniform float uShadowPrism;
   uniform float uBlockOverview;
   uniform float uBlockOverviewShadow;
   uniform float uFarBox;
@@ -504,10 +539,10 @@ const VOXEL_INST_VS = /* glsl */ `
     }
 
     if (uRoofSteps > .5) {
-      // Strictly orthogonal N-step kawara / slate roof (N = 7 near/mid, N = 3 far)
+      // Strictly orthogonal N-step kawara / slate roof (N = 5 near/mid, N = 2 compact mid-range far)
       float ohZ = min(.46, d * .072);
       float ohHip = min(ohZ, w * .072);
-      float ohX = min(.34, d * .052) * (1. - hip);
+      float ohX = min(.34, d * .052) * (1. - hip) * step(3.5, uRoofSteps);
       float spanZ = d * .5 + ohZ;
       float spanX = w * .5 + ohHip;
       float hipSpanMin = min(spanX, spanZ);
@@ -578,7 +613,7 @@ const VOXEL_INST_VS = /* glsl */ `
         y = p.y < .5 ? -${FOOTING.toFixed(1)} : eave;
       }
     } else if (uFlatShape > .5) {
-      // Flat/modern/commercial building: clean parapet, recessed terrace, penthouse & AC blocks on non-house >= 9 m
+      // Flat/modern/commercial building: watertight parapet deck, penthouse & AC block on non-house >= 9 m
       bool isHouseOrShed = isHouseUse || isShed;
       float hasParapet = step(4.8, h) * step(3.5, min(w, d));
       float parapetH = (isShed ? .15 : (isHouseUse ? .35 : .50)) * hasParapet;
@@ -590,12 +625,9 @@ const VOXEL_INST_VS = /* glsl */ `
         // Outer walls rise to parapet top
         y = p.y < .5 ? -${FOOTING.toFixed(1)} : (h + parapetH);
       } else if (aPart < 1.5) {
-        // Parapet top rim, inner parapet walls, and recessed terrace floor
-        float ix = abs(p.x) < .45 ? sign(p.x) * max(.25, w * .5 - insetW) : sign(p.x) * (w * .5);
-        float iz = abs(p.z) < .45 ? sign(p.z) * max(.25, d * .5 - insetD) : sign(p.z) * (d * .5);
-        xz = vec2(ix, iz);
-        y = p.y > 1.04 ? (h + parapetH) : h;
-        if (aRole > 2.5 && aRole < 3.5) aoHint = .86;
+        // Watertight roof deck at parapet top (parapet coping rim & terrace shaded cleanly in FS)
+        y = h + parapetH;
+        aoHint = .86;
       } else if (aPart < 2.5) {
         // Mechanical rooftop penthouse block (non-house/non-shed >= 9 m only)
         float showPH = allowRoofEquip * step(6.0, w) * step(5.0, d) * step(.28, fract(seed * 17.3));
@@ -605,9 +637,9 @@ const VOXEL_INST_VS = /* glsl */ `
         float ox = (fract(seed * 23.1) - .5) * max(0., w - insetW * 2. - pw - 1.2);
         float oz = (fract(seed * 59.3) - .5) * max(0., d - insetD * 2. - pd - 1.2);
         xz = vec2(ox + p.x * pw, oz + p.z * pd);
-        y = h + p.y * ph;
-      } else if (aPart < 4.5) {
-        // Two voxel AC unit blocks on the recessed terrace (non-house/non-shed >= 9 m only)
+        y = h + parapetH + p.y * ph;
+      } else {
+        // Single voxel AC unit block on the terrace (non-house/non-shed >= 9 m only)
         float idx = aPart > 3.5 ? 1. : 0.;
         float showAC = allowRoofEquip * step(5.0, w) * step(4.0, d) * step(.22, fract(seed * 31.7 + idx * .41));
         float aw = 1.0 * showAC;
@@ -616,13 +648,24 @@ const VOXEL_INST_VS = /* glsl */ `
         float ox = (fract(seed * 67.1 + idx * .37) - .5) * max(0., w - insetW * 2. - 2.0);
         float oz = (fract(seed * 83.9 + idx * .53) - .5) * max(0., d - insetD * 2. - 1.5);
         xz = vec2(ox + p.x * aw, oz + p.z * ad);
-        y = h + p.y * ah;
+        y = h + parapetH + p.y * ah;
+      }
+    } else if (uShadowPrism > .5) {
+      // Lightweight 14-tri watertight pitched prism shadow proxy (SHADOW_LAYER only)
+      if (aRole > .5) {
+        if (p.y > 1.5) {
+          float hipRidgeX = max(w * .5 - d * .5, 0.);
+          xz.x = sign(p.x) * mix(w * .5, hipRidgeX, hip);
+          xz.y = 0.;
+          y = eave + rh;
+        } else {
+          float ohZ = min(.46, d * .072);
+          xz.x = sign(p.x) * (w * .5);
+          xz.y = sign(p.z) * (d * .5 + ohZ);
+          y = eave;
+        }
       } else {
-        // Clean stepped cornice rim near roofline (part = 5; non-house/non-shed >= 8.5 m only)
-        float showCornice = hasParapet * step(8.5, h) * (isHouseOrShed ? 0. : 1.);
-        float outOff = .22 * showCornice;
-        xz = vec2(sign(p.x) * (w * .5 + outOff), sign(p.z) * (d * .5 + outOff));
-        y = p.y > .98 ? (h + parapetH) : (h + parapetH - .45 * showCornice);
+        y = p.y < .5 ? -${FOOTING.toFixed(1)} : eave;
       }
     } else if (uFarBox > .5) {
       // Compact 6-triangle distant orthogonal building box
@@ -647,7 +690,9 @@ const VOXEL_INST_VS = /* glsl */ `
     float isLongFace = roof > .5
       ? step(.5, abs(face.z))
       : (w >= d * .98 ? step(.5, abs(face.z)) : step(.5, abs(face.x)));
-    vAux = vec4(localU, aoHint, y, halfSpan);
+    vAux = (uFlatShape > .5 && aRole > 2.5 && aRole < 3.5)
+      ? vec4(d * .5, aoHint, y, w * .5)
+      : vec4(localU, aoHint, y, halfSpan);
     vBuild = vec4(eave, aStep, archMode, isLongFace + 2. * roof);
     vInfo = vec4(iMeta.x, seed, h, role);
     gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.);
@@ -904,6 +949,25 @@ ${allowDiscard ? `
         float tileGrid = mod(vcell.x + vcell.y, 2.) > .5 ? 1.03 : 0.97;
         albedo = roofBase * mix(1., tileGrid, 1. - smoothstep(.4, 1.2, fw));
         ao *= .84;
+        if (stepIdx > .5) {
+          // Crisp anti-aliased 0.50 m concrete parapet coping border + inner recessed terrace shadow
+          float hasPar = step(4.8, H) * step(1.75, min(vAux.w, vAux.x));
+          float insetX = min(.50, vAux.w * .36);
+          float insetZ = min(.50, vAux.x * .36);
+          float edgeX = vAux.w - abs(vWall.x);
+          float edgeZ = vAux.x - abs(vWall.y);
+          float rimX = 1. - smoothstep(insetX - fwWall.x, insetX + fwWall.x, edgeX);
+          float rimZ = 1. - smoothstep(insetZ - fwWall.y, insetZ + fwWall.y, edgeZ);
+          float rim = clamp(max(rimX, rimZ), 0., 1.) * hasPar;
+          float innerSh = clamp(
+            (1. - smoothstep(insetX + .35 - fwWall.x, insetX + .55 + fwWall.x, edgeX))
+            + (1. - smoothstep(insetZ + .35 - fwWall.y, insetZ + .55 + fwWall.y, edgeZ)),
+            0., 1.
+          ) * hasPar;
+          vec3 parCol = (isModernHouse ? mix(baseWall, C_SIDING_GREIGE, .20) : mix(baseWall, C_CONC_LIGHT, .35)) * 1.06;
+          albedo = mix(albedo, parCol, rim);
+          ao = mix(ao * (1. - .16 * innerSh), 1., rim);
+        }
       }
     } else if (role > 5.5 && role < 6.5) {
       // Flat roof parapet wall, mechanical penthouse, and cornice ledges
@@ -1898,15 +1962,23 @@ interface ChunkLod {
   z: number;
   flatMesh: THREE.Mesh | null;
   polyMesh: THREE.Mesh | null;
-  pitchedMesh: THREE.Mesh | null;   // 3-step orthogonal far pitched LOD
-  steppedMesh: THREE.Mesh | null;   // 7-step orthogonal near/mid pitched LOD
-  farBoxMesh: THREE.Mesh | null;    // orthogonal far box
-  farPolyMesh: THREE.Mesh | null;
+  pitchedMesh: THREE.Mesh | null;        // 2-step orthogonal far pitched LOD (Layer 0)
+  steppedMesh: THREE.Mesh | null;        // 5-step orthogonal near/mid pitched LOD (Layer 0)
+  farBoxMesh: THREE.Mesh | null;         // 6-tri orthogonal far box (Layer 0)
+  farPolyMesh: THREE.Mesh | null;        // simplified far complex polys (Layer 0)
+  flatShadowMesh: THREE.Mesh | null;     // 10-tri shadow proxy (Layer 1 only)
+  polyShadowMesh: THREE.Mesh | null;     // extruded poly shadow proxy (Layer 1 only)
+  pitchedShadowMesh: THREE.Mesh | null;  // 14-tri pitched prism shadow proxy (Layer 1 only)
+  farBoxShadowMesh: THREE.Mesh | null;   // 6-tri merged far shadow proxy (Layer 1 only)
+  farPolyShadowMesh: THREE.Mesh | null;  // simplified far complex poly shadow proxy (Layer 1 only)
   roofState: RoofLod;
   isFar: boolean;
   fadeT: number;
   fadeOut: THREE.Mesh[];
   fadeIn: THREE.Mesh[];
+  reflSavedMask: number;
+  reflSavedFarBoxMat: THREE.Material | null;
+  reflSavedFarPolyMat: THREE.Material | null;
 }
 
 interface OverviewBlock {
@@ -1923,6 +1995,9 @@ interface DetailTileBase {
   done: boolean;
   near: THREE.Mesh | null;
   mid: THREE.Mesh | null;
+  lastUsed: number;
+  reflSavedNearVis: boolean;
+  reflSavedMidVis: boolean;
 }
 
 function appendNonRedundantFlatDetails(src: DetailList, dst: DetailList): void {
@@ -2027,26 +2102,19 @@ function createVoxelCityResources(
   });
   polyFadeMat.customProgramCacheKey = () => 'voxel-building-poly-fade';
 
-  const flatDepth = new THREE.ShaderMaterial({
+  const flatShadowDepth = new THREE.ShaderMaterial({
     uniforms: voxelBuildingUniforms(env, voxelLights, { flatShape: true }),
     vertexShader: VOXEL_INST_VS,
     fragmentShader: VOXEL_DEPTH_FS,
   });
-  flatDepth.customProgramCacheKey = () => 'voxel-building-inst-depth';
+  flatShadowDepth.customProgramCacheKey = () => 'voxel-building-inst-depth';
 
-  const stepNearDepth = new THREE.ShaderMaterial({
-    uniforms: voxelBuildingUniforms(env, voxelLights, { roofSteps: NEAR_ROOF_STEPS }),
+  const pitchedShadowDepth = new THREE.ShaderMaterial({
+    uniforms: voxelBuildingUniforms(env, voxelLights, { shadowPrism: true }),
     vertexShader: VOXEL_INST_VS,
     fragmentShader: VOXEL_DEPTH_FS,
   });
-  stepNearDepth.customProgramCacheKey = () => 'voxel-building-inst-depth';
-
-  const stepFarDepth = new THREE.ShaderMaterial({
-    uniforms: voxelBuildingUniforms(env, voxelLights, { roofSteps: FAR_ROOF_STEPS }),
-    vertexShader: VOXEL_INST_VS,
-    fragmentShader: VOXEL_DEPTH_FS,
-  });
-  stepFarDepth.customProgramCacheKey = () => 'voxel-building-inst-depth';
+  pitchedShadowDepth.customProgramCacheKey = () => 'voxel-building-inst-depth';
 
   const farBoxDepth = new THREE.ShaderMaterial({
     uniforms: voxelBuildingUniforms(env, voxelLights, { blockOverview: true, blockOverviewShadow: true, farBox: true }),
@@ -2064,11 +2132,13 @@ function createVoxelCityResources(
 
   const beaconMat = emitBeacons ? createVoxelBeaconMaterial(env) : null;
 
-  // Strictly orthogonal unit geometries (zero sloped faces at any LOD)
+  // Strictly orthogonal visual unit geometries + lightweight Layer-1 shadow-proxy shapes
   const flatShape = createVoxelFlatShape();
   const nearSteppedShape = createVoxelPitchedShape(NEAR_ROOF_STEPS);
   const farSteppedShape = createVoxelPitchedShape(FAR_ROOF_STEPS);
   const farBoxShape = createVoxelFarBoxShape();
+  const flatShadowShape = createVoxelFlatShadowShape();
+  const pitchedShadowShape = createVoxelPitchedShadowShape();
 
   const proxyFlatMat = hasOverview
     ? new THREE.ShaderMaterial({
@@ -2093,16 +2163,22 @@ function createVoxelCityResources(
   ];
 
   const disposeResources = (group: THREE.Group, overview: THREE.Group | null) => {
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposeGeo = (geo: THREE.BufferGeometry) => {
+      if (disposedGeos.has(geo)) return;
+      disposedGeos.add(geo);
+      geo.dispose();
+    };
     group.traverse(object => {
-      if (object instanceof THREE.Mesh || object instanceof THREE.Points) object.geometry.dispose();
+      if (object instanceof THREE.Mesh || object instanceof THREE.Points) disposeGeo(object.geometry);
     });
     overview?.traverse(object => {
-      if (object instanceof THREE.Mesh) object.geometry.dispose();
+      if (object instanceof THREE.Mesh) disposeGeo(object.geometry);
     });
     for (const material of [
       flatMat, stepNearMat, stepFarMat, farBoxMat, polyMat, detailMat,
       flatFadeMat, stepNearFadeMat, stepFarFadeMat, farBoxFadeMat, polyFadeMat,
-      flatDepth, stepNearDepth, stepFarDepth, farBoxDepth, polyDepth,
+      flatShadowDepth, pitchedShadowDepth, farBoxDepth, polyDepth,
       proxyFlatMat, proxyStepMat, beaconMat,
     ]) {
       material?.dispose();
@@ -2111,15 +2187,18 @@ function createVoxelCityResources(
     nearSteppedShape.dispose();
     farSteppedShape.dispose();
     farBoxShape.dispose();
+    flatShadowShape.dispose();
+    pitchedShadowShape.dispose();
   };
 
   return {
     detailMat,
     flatMat, stepNearMat, stepFarMat, farBoxMat, polyMat,
     flatFadeMat, stepNearFadeMat, stepFarFadeMat, farBoxFadeMat, polyFadeMat,
-    flatDepth, stepNearDepth, stepFarDepth, farBoxDepth, polyDepth,
+    flatShadowDepth, pitchedShadowDepth, farBoxDepth, polyDepth,
     beaconMat, proxyFlatMat, proxyStepMat,
     flatShape, nearSteppedShape, farSteppedShape, farBoxShape,
+    flatShadowShape, pitchedShadowShape,
     publicMaterials,
     disposeResources,
   };
@@ -2137,6 +2216,9 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
   blocks: OverviewBlock[];
   tileList: T[];
   modelDetails: (tile: T) => void;
+  maxBuiltDetailTiles: number;
+  detailEvictDistance: number;
+  canRebuildDetailTiles: () => boolean;
   onDispose?: () => void;
 }) {
   const {
@@ -2151,6 +2233,9 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
     blocks,
     tileList,
     modelDetails,
+    maxBuiltDetailTiles,
+    detailEvictDistance,
+    canRebuildDetailTiles,
     onDispose,
   } = params;
 
@@ -2160,8 +2245,64 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
   let lastLodTier = -1, lastLodFocal = -1, lastLodAllowFar = -1;
   let lastTileCellX = NaN, lastTileCellY = NaN, lastTileCellZ = NaN;
   let lastTileTier = -1, lastTileFocal = -1;
-  let lastGroupVis = false, lastFallbackVis = false, hasPendingTile = true;
+  let lastGroupVis = false, lastFallbackVis = false;
+  let hasPendingTile = maxBuiltDetailTiles > 0 && tileList.length > 0;
   let activeFades = 0;
+  let reflectionMode = false;
+  let disposed = false;
+  let useTick = 0;
+  let lastEyeX = 0, lastEyeY = 0, lastEyeZ = 0;
+  const builtTiles: T[] = [];
+
+  const disposeDetailMesh = (mesh: THREE.Mesh, parent: THREE.Group) => {
+    parent.remove(mesh);
+    const geo = mesh.geometry;
+    // Detach shared unit-cube attributes from building-details.ts before disposing per-tile instance buffers.
+    geo.setIndex(null);
+    geo.deleteAttribute('position');
+    geo.deleteAttribute('normal');
+    geo.dispose();
+  };
+
+  const evictDistantDetailTiles = (ex: number, ey: number, ez: number) => {
+    if (builtTiles.length <= maxBuiltDetailTiles) return;
+    const evictDistSq = detailEvictDistance * detailEvictDistance;
+    while (builtTiles.length > maxBuiltDetailTiles) {
+      let victimIdx = -1;
+      let victimLastUsed = Infinity;
+      let victimDistSq = -1;
+      for (let i = 0; i < builtTiles.length; i++) {
+        const t = builtTiles[i];
+        const dx = t.x - ex, dy = t.y - ey, dz = t.z - ez;
+        const distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq <= evictDistSq) continue;
+        if (
+          t.lastUsed < victimLastUsed ||
+          (t.lastUsed === victimLastUsed && distSq > victimDistSq)
+        ) {
+          victimIdx = i;
+          victimLastUsed = t.lastUsed;
+          victimDistSq = distSq;
+        }
+      }
+      if (victimIdx < 0) break;
+      const [victim] = builtTiles.splice(victimIdx, 1);
+      if (victim.near) {
+        disposeDetailMesh(victim.near, victim.parent);
+        victim.near = null;
+      }
+      if (victim.mid) {
+        disposeDetailMesh(victim.mid, victim.parent);
+        victim.mid = null;
+      }
+      victim.reflSavedNearVis = false;
+      victim.reflSavedMidVis = false;
+      if (canRebuildDetailTiles()) {
+        victim.done = false;
+        hasPendingTile = true;
+      }
+    }
+  };
 
   const activeMeshesOf = (l: ChunkLod, isFar: boolean, roof: RoofLod): THREE.Mesh[] => {
     const out: THREE.Mesh[] = [];
@@ -2174,6 +2315,15 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
       if (l.pitchedMesh && l.steppedMesh) out.push(roof === 'stepped' ? l.steppedMesh : l.pitchedMesh);
     }
     return out;
+  };
+
+  const syncShadowVisibility = (l: ChunkLod) => {
+    const nearVis = !l.isFar;
+    if (l.flatShadowMesh) l.flatShadowMesh.visible = nearVis;
+    if (l.polyShadowMesh) l.polyShadowMesh.visible = nearVis;
+    if (l.pitchedShadowMesh) l.pitchedShadowMesh.visible = nearVis;
+    if (l.farBoxShadowMesh) l.farBoxShadowMesh.visible = l.isFar;
+    if (l.farPolyShadowMesh) l.farPolyShadowMesh.visible = l.isFar;
   };
 
   const finishFade = (l: ChunkLod) => {
@@ -2190,12 +2340,109 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
     l.fadeT = 1;
   };
 
+  const setReflectionMode = (active: boolean) => {
+    if (active === reflectionMode) return;
+    reflectionMode = active;
+    if (active) {
+      for (let i = 0; i < chunkLods.length; i++) {
+        const l = chunkLods[i];
+        if (!l.farBoxMesh && !l.farPolyMesh) continue;
+        let mask = 0;
+        if (l.flatMesh) {
+          if (l.flatMesh.visible) mask |= 1;
+          l.flatMesh.visible = false;
+        }
+        if (l.polyMesh) {
+          if (l.polyMesh.visible) mask |= 2;
+          l.polyMesh.visible = false;
+        }
+        if (l.pitchedMesh) {
+          if (l.pitchedMesh.visible) mask |= 4;
+          l.pitchedMesh.visible = false;
+        }
+        if (l.steppedMesh) {
+          if (l.steppedMesh.visible) mask |= 8;
+          l.steppedMesh.visible = false;
+        }
+        if (l.farBoxMesh) {
+          if (l.farBoxMesh.visible) mask |= 16;
+          l.farBoxMesh.visible = true;
+          const steadyMat = l.farBoxMesh.userData.steadyMaterial as THREE.Material | undefined;
+          if (steadyMat && l.farBoxMesh.material !== steadyMat) {
+            l.reflSavedFarBoxMat = l.farBoxMesh.material as THREE.Material;
+            l.farBoxMesh.material = steadyMat;
+          }
+        }
+        if (l.farPolyMesh) {
+          if (l.farPolyMesh.visible) mask |= 32;
+          l.farPolyMesh.visible = true;
+          const steadyMat = l.farPolyMesh.userData.steadyMaterial as THREE.Material | undefined;
+          if (steadyMat && l.farPolyMesh.material !== steadyMat) {
+            l.reflSavedFarPolyMat = l.farPolyMesh.material as THREE.Material;
+            l.farPolyMesh.material = steadyMat;
+          }
+        }
+        l.reflSavedMask = mask;
+      }
+      for (let i = 0; i < tileList.length; i++) {
+        const t = tileList[i];
+        t.reflSavedNearVis = Boolean(t.near?.visible);
+        t.reflSavedMidVis = Boolean(t.mid?.visible);
+        if (t.near) t.near.visible = false;
+        if (t.mid) t.mid.visible = false;
+      }
+    } else {
+      for (let i = 0; i < chunkLods.length; i++) {
+        const l = chunkLods[i];
+        if (!l.farBoxMesh && !l.farPolyMesh) continue;
+        const mask = l.reflSavedMask;
+        if (l.flatMesh) l.flatMesh.visible = (mask & 1) !== 0;
+        if (l.polyMesh) l.polyMesh.visible = (mask & 2) !== 0;
+        if (l.pitchedMesh) l.pitchedMesh.visible = (mask & 4) !== 0;
+        if (l.steppedMesh) l.steppedMesh.visible = (mask & 8) !== 0;
+        if (l.farBoxMesh) {
+          l.farBoxMesh.visible = (mask & 16) !== 0;
+          if (l.reflSavedFarBoxMat) {
+            l.farBoxMesh.material = l.reflSavedFarBoxMat;
+            l.reflSavedFarBoxMat = null;
+          }
+        }
+        if (l.farPolyMesh) {
+          l.farPolyMesh.visible = (mask & 32) !== 0;
+          if (l.reflSavedFarPolyMat) {
+            l.farPolyMesh.material = l.reflSavedFarPolyMat;
+            l.reflSavedFarPolyMat = null;
+          }
+        }
+      }
+      for (let i = 0; i < tileList.length; i++) {
+        const t = tileList[i];
+        if (t.near) t.near.visible = t.reflSavedNearVis;
+        if (t.mid) t.mid.visible = t.reflSavedMidVis;
+      }
+    }
+  };
+
   return {
     group,
     overview,
     fallback,
     materials: resources.publicMaterials,
+    setReflectionMode,
     dispose() {
+      disposed = true;
+      for (let i = 0; i < builtTiles.length; i++) {
+        const t = builtTiles[i];
+        if (t.near) {
+          disposeDetailMesh(t.near, t.parent);
+          t.near = null;
+        }
+        if (t.mid) {
+          disposeDetailMesh(t.mid, t.parent);
+          t.mid = null;
+        }
+      }
+      builtTiles.length = 0;
       tileList.length = 0;
       onDispose?.();
       resources.disposeResources(group, overview);
@@ -2206,167 +2453,201 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
       scheduleDetail?: (distance: number, build: () => void) => void,
       options?: VoxelCityLodOptions,
     ) {
-      let changed = false;
-      const tier: QualityTier = options?.tier ?? 4;
-      const budget = buildingLodBudgetForTier(tier);
-      const focalPixels = options?.focalPixels ?? (panoramaFocalPixels > 0 ? panoramaFocalPixels : DEFAULT_FOCAL_PIXELS);
-      const groundY = options?.groundY ?? hf.height(eye.x, eye.z);
-      const altitudeAgl = Math.max(0, eye.y - groundY);
-      const dt = options?.dt ?? 0;
-      const allowFar = panoramaFocalPixels <= 0 || blocks.length === 0;
+      const wasReflecting = reflectionMode;
+      if (wasReflecting) setReflectionMode(false);
+      try {
+        let changed = false;
+        lastEyeX = eye.x;
+        lastEyeY = eye.y;
+        lastEyeZ = eye.z;
+        const tier: QualityTier = options?.tier ?? 4;
+        const budget = buildingLodBudgetForTier(tier);
+        const focalPixels = options?.focalPixels ?? (panoramaFocalPixels > 0 ? panoramaFocalPixels : DEFAULT_FOCAL_PIXELS);
+        const groundY = options?.groundY ?? hf.height(eye.x, eye.z);
+        const altitudeAgl = Math.max(0, eye.y - groundY);
+        const dt = options?.dt ?? 0;
+        const allowFar = panoramaFocalPixels <= 0 || blocks.length === 0;
 
-      if (panoramaFocalPixels !== lastPanoramaScale) {
-        lastPanoramaScale = panoramaFocalPixels;
-        for (let i = 0; i < blocks.length; i++) {
-          const block = blocks[i];
-          const use = panoramaFocalPixels > 0 && block.distance > 1.5 * panoramaFocalPixels;
-          if (use === block.proxy.visible) continue;
-          block.proxy.visible = use;
-          for (let j = 0; j < block.originals.length; j++) {
-            const mesh = block.originals[j];
-            if (use) mesh.layers.disable(0);
-            else mesh.layers.enable(0);
-          }
-        }
-      }
-
-      if (activeFades > 0) {
-        activeFades = 0;
-        const step = dt > 0 ? dt / LOD_FADE_SECONDS : 1;
-        for (let i = 0; i < chunkLods.length; i++) {
-          const l = chunkLods[i];
-          if (l.fadeT >= 1) continue;
-          l.fadeT = Math.min(1, l.fadeT + step);
-          if (l.fadeT >= 1) {
-            finishFade(l);
-          } else {
-            for (let j = 0; j < l.fadeIn.length; j++) l.fadeIn[j].userData.lodFade = l.fadeT;
-            for (let j = 0; j < l.fadeOut.length; j++) l.fadeOut[j].userData.lodFade = -l.fadeT;
-            activeFades++;
-          }
-        }
-      }
-
-      const cellX = Math.round(eye.x / 8);
-      const cellY = Math.round(eye.y / 8);
-      const cellZ = Math.round(eye.z / 8);
-      const roundedFocal = Math.round(focalPixels);
-      const allowFarInt = allowFar ? 1 : 0;
-      if (
-        cellX !== lastLodCellX ||
-        cellY !== lastLodCellY ||
-        cellZ !== lastLodCellZ ||
-        tier !== lastLodTier ||
-        roundedFocal !== lastLodFocal ||
-        allowFarInt !== lastLodAllowFar
-      ) {
-        lastLodCellX = cellX;
-        lastLodCellY = cellY;
-        lastLodCellZ = cellZ;
-        lastLodTier = tier;
-        lastLodFocal = roundedFocal;
-        lastLodAllowFar = allowFarInt;
-        for (let i = 0; i < chunkLods.length; i++) {
-          const l = chunkLods[i];
-          const dx = l.x - eye.x;
-          const dy = l.y - eye.y;
-          const dz = l.z - eye.z;
-          const horizDist = Math.hypot(dx, dz);
-          const dist3d = Math.hypot(horizDist, dy);
-          const canFar = allowFar && Boolean(l.farBoxMesh || l.farPolyMesh);
-          const nextRoof = l.pitchedMesh
-            ? selectRoofLod(l.roofState, horizDist, dist3d, altitudeAgl, focalPixels, budget, canFar)
-            : 'pitched';
-          const nextFar = l.pitchedMesh
-            ? nextRoof === 'far'
-            : selectChunkFarLod(l.isFar, dist3d, altitudeAgl, focalPixels, budget, canFar);
-          if (nextFar === l.isFar && nextRoof === l.roofState) continue;
-
-          if (l.fadeT < 1) finishFade(l);
-          const prevFar = l.isFar;
-          const prevActive = activeMeshesOf(l, prevFar, l.roofState);
-          l.isFar = nextFar;
-          l.roofState = nextRoof;
-          const nextActive = activeMeshesOf(l, nextFar, nextRoof);
-          const outMeshes = prevActive.filter(m => !nextActive.includes(m));
-          const inMeshes = nextActive.filter(m => !prevActive.includes(m));
-
-          if (dt > 0 && outMeshes.length && inMeshes.length) {
-            const startT = Math.min(0.95, Math.max(0.06, dt / LOD_FADE_SECONDS));
-            l.fadeOut = outMeshes;
-            l.fadeIn = inMeshes;
-            l.fadeT = startT;
-            for (let j = 0; j < inMeshes.length; j++) {
-              inMeshes[j].visible = true;
-              enterLodFade(inMeshes[j], startT);
-            }
-            for (let j = 0; j < outMeshes.length; j++) {
-              outMeshes[j].visible = true;
-              enterLodFade(outMeshes[j], -startT);
-            }
-            activeFades++;
-          } else {
-            for (let j = 0; j < outMeshes.length; j++) {
-              outMeshes[j].visible = false;
-              exitLodFade(outMeshes[j]);
-            }
-            for (let j = 0; j < inMeshes.length; j++) {
-              inMeshes[j].visible = true;
-              exitLodFade(inMeshes[j]);
+        if (panoramaFocalPixels !== lastPanoramaScale) {
+          lastPanoramaScale = panoramaFocalPixels;
+          for (let i = 0; i < blocks.length; i++) {
+            const block = blocks[i];
+            const use = panoramaFocalPixels > 0 && block.distance > 1.5 * panoramaFocalPixels;
+            if (use === block.proxy.visible) continue;
+            block.proxy.visible = use;
+            for (let j = 0; j < block.originals.length; j++) {
+              const mesh = block.originals[j];
+              if (use) mesh.layers.disable(0);
+              else mesh.layers.enable(0);
             }
           }
-          // Cosmetic 3-step <-> 7-step roof transitions are sub-texel identical at 3.4 m/texel shadow resolution;
-          // only signal shadow rebuilds when a chunk actually swaps between near/mid detail and far merged boxes.
-          if (nextFar !== prevFar) changed = true;
         }
-      }
 
-      const groupVis = group.visible;
-      const fallbackVis = !hasReplaceable || fallback.visible;
-      if (
-        cellX !== lastTileCellX ||
-        cellY !== lastTileCellY ||
-        cellZ !== lastTileCellZ ||
-        tier !== lastTileTier ||
-        roundedFocal !== lastTileFocal ||
-        groupVis !== lastGroupVis ||
-        fallbackVis !== lastFallbackVis ||
-        hasPendingTile
-      ) {
-        lastTileCellX = cellX;
-        lastTileCellY = cellY;
-        lastTileCellZ = cellZ;
-        lastTileTier = tier;
-        lastTileFocal = roundedFocal;
-        lastGroupVis = groupVis;
-        lastFallbackVis = fallbackVis;
-        const { midSq: detailMidSq, nearSq: detailNearSq } = selectDetailRadiiSq(altitudeAgl, focalPixels, budget, quality);
-        let next: T | null = null, nextDistanceSq = detailMidSq;
-        for (let i = 0; i < tileList.length; i++) {
-          const t = tileList[i];
-          if (!t.parent.visible) continue;
-          const dx = t.x - eye.x, dy = t.y - eye.y, dz = t.z - eye.z;
-          const distanceSq = dx * dx + dy * dy + dz * dz;
-          if (!t.done && distanceSq < nextDistanceSq) {
-            next = t;
-            nextDistanceSq = distanceSq;
+        if (activeFades > 0) {
+          activeFades = 0;
+          const step = dt > 0 ? dt / LOD_FADE_SECONDS : 1;
+          for (let i = 0; i < chunkLods.length; i++) {
+            const l = chunkLods[i];
+            if (l.fadeT >= 1) continue;
+            l.fadeT = Math.min(1, l.fadeT + step);
+            if (l.fadeT >= 1) {
+              finishFade(l);
+            } else {
+              for (let j = 0; j < l.fadeIn.length; j++) l.fadeIn[j].userData.lodFade = l.fadeT;
+              for (let j = 0; j < l.fadeOut.length; j++) l.fadeOut[j].userData.lodFade = -l.fadeT;
+              activeFades++;
+            }
           }
-          if (t.mid) t.mid.visible = distanceSq < detailMidSq;
-          if (t.near) t.near.visible = distanceSq < detailNearSq;
         }
-        hasPendingTile = next !== null;
-        if (next) {
-          const tile = next;
-          const build = () => {
-            modelDetails(tile);
-            if (tile.mid) tile.mid.visible = true;
-            if (tile.near) tile.near.visible = nextDistanceSq < detailNearSq;
-          };
-          if (scheduleDetail) scheduleDetail(Math.sqrt(nextDistanceSq), build);
-          else build();
+
+        const cellX = Math.round(eye.x / 8);
+        const cellY = Math.round(eye.y / 8);
+        const cellZ = Math.round(eye.z / 8);
+        const roundedFocal = Math.round(focalPixels);
+        const allowFarInt = allowFar ? 1 : 0;
+        if (
+          cellX !== lastLodCellX ||
+          cellY !== lastLodCellY ||
+          cellZ !== lastLodCellZ ||
+          tier !== lastLodTier ||
+          roundedFocal !== lastLodFocal ||
+          allowFarInt !== lastLodAllowFar
+        ) {
+          lastLodCellX = cellX;
+          lastLodCellY = cellY;
+          lastLodCellZ = cellZ;
+          lastLodTier = tier;
+          lastLodFocal = roundedFocal;
+          lastLodAllowFar = allowFarInt;
+          for (let i = 0; i < chunkLods.length; i++) {
+            const l = chunkLods[i];
+            const dx = l.x - eye.x;
+            const dy = l.y - eye.y;
+            const dz = l.z - eye.z;
+            const horizDist = Math.hypot(dx, dz);
+            const dist3d = Math.hypot(horizDist, dy);
+            const canFar = allowFar && Boolean(l.farBoxMesh || l.farPolyMesh);
+            const nextRoof = l.pitchedMesh
+              ? selectRoofLod(l.roofState, horizDist, dist3d, altitudeAgl, focalPixels, budget, canFar)
+              : 'pitched';
+            const nextFar = l.pitchedMesh
+              ? nextRoof === 'far'
+              : selectChunkFarLod(l.isFar, dist3d, altitudeAgl, focalPixels, budget, canFar);
+            if (nextFar === l.isFar && nextRoof === l.roofState) continue;
+
+            if (l.fadeT < 1) finishFade(l);
+            const prevFar = l.isFar;
+            const prevActive = activeMeshesOf(l, prevFar, l.roofState);
+            l.isFar = nextFar;
+            l.roofState = nextRoof;
+            const nextActive = activeMeshesOf(l, nextFar, nextRoof);
+            const outMeshes = prevActive.filter(m => !nextActive.includes(m));
+            const inMeshes = nextActive.filter(m => !prevActive.includes(m));
+
+            if (dt > 0 && outMeshes.length && inMeshes.length) {
+              const startT = Math.min(0.95, Math.max(0.06, dt / LOD_FADE_SECONDS));
+              l.fadeOut = outMeshes;
+              l.fadeIn = inMeshes;
+              l.fadeT = startT;
+              for (let j = 0; j < inMeshes.length; j++) {
+                inMeshes[j].visible = true;
+                enterLodFade(inMeshes[j], startT);
+              }
+              for (let j = 0; j < outMeshes.length; j++) {
+                outMeshes[j].visible = true;
+                enterLodFade(outMeshes[j], -startT);
+              }
+              activeFades++;
+            } else {
+              for (let j = 0; j < outMeshes.length; j++) {
+                outMeshes[j].visible = false;
+                exitLodFade(outMeshes[j]);
+              }
+              for (let j = 0; j < inMeshes.length; j++) {
+                inMeshes[j].visible = true;
+                exitLodFade(inMeshes[j]);
+              }
+            }
+            // Dedicated Layer-1 shadow proxies only swap between individual near/mid proxies and merged far boxes.
+            if (nextFar !== prevFar) {
+              syncShadowVisibility(l);
+              changed = true;
+            }
+          }
         }
+
+        const groupVis = group.visible;
+        const fallbackVis = !hasReplaceable || fallback.visible;
+        if (
+          maxBuiltDetailTiles > 0 &&
+          tileList.length > 0 &&
+          (
+            cellX !== lastTileCellX ||
+            cellY !== lastTileCellY ||
+            cellZ !== lastTileCellZ ||
+            tier !== lastTileTier ||
+            roundedFocal !== lastTileFocal ||
+            groupVis !== lastGroupVis ||
+            fallbackVis !== lastFallbackVis ||
+            hasPendingTile
+          )
+        ) {
+          lastTileCellX = cellX;
+          lastTileCellY = cellY;
+          lastTileCellZ = cellZ;
+          lastTileTier = tier;
+          lastTileFocal = roundedFocal;
+          lastGroupVis = groupVis;
+          lastFallbackVis = fallbackVis;
+          const { midSq: detailMidSq, nearSq: detailNearSq } = selectDetailRadiiSq(altitudeAgl, focalPixels, budget, quality);
+          const tick = ++useTick;
+          let next: T | null = null, nextDistanceSq = detailMidSq;
+          for (let i = 0; i < tileList.length; i++) {
+            const t = tileList[i];
+            if (!t.parent.visible) continue;
+            const dx = t.x - eye.x, dy = t.y - eye.y, dz = t.z - eye.z;
+            const distanceSq = dx * dx + dy * dy + dz * dz;
+            if (!t.done && distanceSq < nextDistanceSq) {
+              next = t;
+              nextDistanceSq = distanceSq;
+            }
+            const inMid = distanceSq < detailMidSq;
+            if (inMid && (t.mid || t.near)) t.lastUsed = tick;
+            if (t.mid) t.mid.visible = inMid;
+            if (t.near) t.near.visible = distanceSq < detailNearSq;
+          }
+          hasPendingTile = next !== null;
+          if (next) {
+            const tile = next;
+            const build = () => {
+              if (disposed || tile.done) return;
+              modelDetails(tile);
+              if (tile.near || tile.mid) {
+                tile.lastUsed = ++useTick;
+                builtTiles.push(tile);
+              }
+              const dx = tile.x - lastEyeX, dy = tile.y - lastEyeY, dz = tile.z - lastEyeZ;
+              const liveDistSq = dx * dx + dy * dy + dz * dz;
+              if (reflectionMode) {
+                tile.reflSavedMidVis = liveDistSq < detailMidSq;
+                tile.reflSavedNearVis = liveDistSq < detailNearSq;
+                if (tile.mid) tile.mid.visible = false;
+                if (tile.near) tile.near.visible = false;
+              } else {
+                if (tile.mid) tile.mid.visible = liveDistSq < detailMidSq;
+                if (tile.near) tile.near.visible = liveDistSq < detailNearSq;
+              }
+              evictDistantDetailTiles(lastEyeX, lastEyeY, lastEyeZ);
+            };
+            if (scheduleDetail) scheduleDetail(Math.sqrt(nextDistanceSq), build);
+            else build();
+          }
+          evictDistantDetailTiles(eye.x, eye.y, eye.z);
+        }
+        return changed;
+      } finally {
+        if (wasReflecting) setReflectionMode(true);
       }
-      return changed;
     },
   };
 }
@@ -2443,7 +2724,14 @@ export async function buildVoxelCityFromPackedAsync(
   panoramaEye?: PanoramaEye,
   emitBeacons = true,
   onProgress?: (fraction: number) => void,
+  options?: VoxelCityBuildOptions,
 ) {
+  const disableDetailStore = Boolean(options?.disableDetailStore);
+  const maxBuiltDetailTiles = disableDetailStore
+    ? 0
+    : Math.max(0, Math.floor(options?.maxBuiltDetailTiles ?? DEFAULT_MAX_BUILT_DETAIL_TILES));
+  const detailEvictDistance = Math.max(0, options?.detailEvictDistance ?? DEFAULT_DETAIL_EVICT_DISTANCE);
+
   const group = new THREE.Group();
   group.name = 'voxel-city';
   const fallback = new THREE.Group();
@@ -2456,14 +2744,15 @@ export async function buildVoxelCityFromPackedAsync(
     detailMat,
     flatMat, stepNearMat, stepFarMat, farBoxMat, polyMat,
     flatFadeMat, stepNearFadeMat, stepFarFadeMat, farBoxFadeMat, polyFadeMat,
-    flatDepth, stepNearDepth, stepFarDepth, farBoxDepth, polyDepth,
+    flatShadowDepth, pitchedShadowDepth, farBoxDepth, polyDepth,
     beaconMat, proxyFlatMat, proxyStepMat,
     flatShape, nearSteppedShape, farSteppedShape, farBoxShape,
+    flatShadowShape, pitchedShadowShape,
   } = resources;
 
   const blocks: OverviewBlock[] = [];
   const chunkLods: ChunkLod[] = [];
-  let detailStore: PackedDetailTileStore | null = packed.detailStore;
+  let detailStore: PackedDetailTileStore | null = disableDetailStore ? null : packed.detailStore;
   let complete = false;
 
   try {
@@ -2483,18 +2772,31 @@ export async function buildVoxelCityFromPackedAsync(
 
       const ch = packed.chunks[ci];
       const parent = ch.isFallback ? fallback : group;
-      const add = (
+      const addVisual = (
         geo: THREE.BufferGeometry,
         steadyMat: THREE.ShaderMaterial,
         fadeMat: THREE.ShaderMaterial,
-        depth: THREE.ShaderMaterial,
       ) => {
         const mesh = new THREE.Mesh(geo, steadyMat);
-        mesh.userData.depthMaterial = depth;
         mesh.userData.steadyMaterial = steadyMat;
         mesh.userData.fadeMaterial = fadeMat;
         mesh.userData.lodFade = 1;
-        mesh.layers.enable(SHADOW_LAYER);
+        mesh.userData.noShadowCast = true;
+        mesh.layers.set(0);
+        parent.add(mesh);
+        return mesh;
+      };
+      const addShadowProxy = (
+        geo: THREE.BufferGeometry,
+        depth: THREE.ShaderMaterial,
+        visible = true,
+      ) => {
+        const mesh = new THREE.Mesh(geo, depth);
+        mesh.userData.depthMaterial = depth;
+        mesh.customDepthMaterial = depth;
+        mesh.userData.isShadowProxy = true;
+        mesh.layers.set(SHADOW_LAYER);
+        mesh.visible = visible;
         parent.add(mesh);
         return mesh;
       };
@@ -2511,10 +2813,14 @@ export async function buildVoxelCityFromPackedAsync(
       let polyMesh: THREE.Mesh | null = null;
       let pitchedMesh: THREE.Mesh | null = null;
       let steppedMesh: THREE.Mesh | null = null;
+      let flatShadowMesh: THREE.Mesh | null = null;
+      let polyShadowMesh: THREE.Mesh | null = null;
+      let pitchedShadowMesh: THREE.Mesh | null = null;
 
       if (ch.flat) {
         const full = instancedFromPacked(flatShape, ch.flat, !keepForPanorama);
-        flatMesh = add(full, flatMat, flatFadeMat, flatDepth);
+        flatMesh = addVisual(full, flatMat, flatFadeMat);
+        flatShadowMesh = addShadowProxy(instanceShape(flatShadowShape, full), flatShadowDepth, true);
         if (block && proxyFlatMat && ch.overviewBlock?.flat) {
           block.originals.push(flatMesh);
           const proxyGeo =
@@ -2527,15 +2833,17 @@ export async function buildVoxelCityFromPackedAsync(
 
       if (ch.poly) {
         const polyGeo = extrudedFromPacked(ch.poly, keepForPanorama);
-        polyMesh = add(polyGeo, polyMat, polyFadeMat, polyDepth);
+        polyMesh = addVisual(polyGeo, polyMat, polyFadeMat);
+        polyShadowMesh = addShadowProxy(polyGeo, polyDepth, true);
       }
 
       if (ch.pitched) {
         const farStepGeo = instancedFromPacked(farSteppedShape, ch.pitched, !keepForPanorama);
         const nearStepGeo = instanceShape(nearSteppedShape, farStepGeo);
-        pitchedMesh = add(farStepGeo, stepFarMat, stepFarFadeMat, stepFarDepth);
-        steppedMesh = add(nearStepGeo, stepNearMat, stepNearFadeMat, stepNearDepth);
+        pitchedMesh = addVisual(farStepGeo, stepFarMat, stepFarFadeMat);
+        steppedMesh = addVisual(nearStepGeo, stepNearMat, stepNearFadeMat);
         steppedMesh.visible = false;
+        pitchedShadowMesh = addShadowProxy(instanceShape(pitchedShadowShape, farStepGeo), pitchedShadowDepth, true);
         if (block && proxyStepMat && ch.overviewBlock?.pitched) {
           block.originals.push(steppedMesh, pitchedMesh);
           const proxyGeo =
@@ -2548,16 +2856,20 @@ export async function buildVoxelCityFromPackedAsync(
 
       let farBoxMesh: THREE.Mesh | null = null;
       let farPolyMesh: THREE.Mesh | null = null;
+      let farBoxShadowMesh: THREE.Mesh | null = null;
+      let farPolyShadowMesh: THREE.Mesh | null = null;
       if (ch.farBox) {
         const farBoxGeo = instancedFromPacked(farBoxShape, ch.farBox, true);
-        farBoxMesh = add(farBoxGeo, farBoxMat, farBoxFadeMat, farBoxDepth);
+        farBoxMesh = addVisual(farBoxGeo, farBoxMat, farBoxFadeMat);
         farBoxMesh.visible = false;
+        farBoxShadowMesh = addShadowProxy(farBoxGeo, farBoxDepth, false);
         if (block) block.originals.push(farBoxMesh);
       }
       if (ch.farPoly) {
         const farPolyGeo = extrudedFromPacked(ch.farPoly, false);
-        farPolyMesh = add(farPolyGeo, polyMat, polyFadeMat, polyDepth);
+        farPolyMesh = addVisual(farPolyGeo, polyMat, polyFadeMat);
         farPolyMesh.visible = false;
+        farPolyShadowMesh = addShadowProxy(farPolyGeo, polyDepth, false);
         if (block) block.originals.push(farPolyMesh);
       }
 
@@ -2572,11 +2884,19 @@ export async function buildVoxelCityFromPackedAsync(
           steppedMesh,
           farBoxMesh,
           farPolyMesh,
+          flatShadowMesh,
+          polyShadowMesh,
+          pitchedShadowMesh,
+          farBoxShadowMesh,
+          farPolyShadowMesh,
           roofState: 'pitched',
           isFar: false,
           fadeT: 1,
           fadeOut: [],
           fadeIn: [],
+          reflSavedMask: 0,
+          reflSavedFarBoxMat: null,
+          reflSavedFarPolyMat: null,
         });
       }
       onProgress?.((ci + 1) / totalChunks);
@@ -2595,20 +2915,26 @@ export async function buildVoxelCityFromPackedAsync(
       polyStart: number;
       polyCount: number;
     };
-    const tileList: PackedDetailTile[] = packed.detailStore.tiles.map(t => ({
-      x: t.x,
-      y: t.y,
-      z: t.z,
-      parent: t.isFallback ? fallback : group,
-      flatStart: t.flatStart,
-      flatCount: t.flatCount,
-      polyStart: t.polyStart,
-      polyCount: t.polyCount,
-      done: false,
-      near: null,
-      mid: null,
-    }));
+    const tileList: PackedDetailTile[] = disableDetailStore
+      ? []
+      : packed.detailStore.tiles.map(t => ({
+          x: t.x,
+          y: t.y,
+          z: t.z,
+          parent: t.isFallback ? fallback : group,
+          flatStart: t.flatStart,
+          flatCount: t.flatCount,
+          polyStart: t.polyStart,
+          polyCount: t.polyCount,
+          done: false,
+          near: null,
+          mid: null,
+          lastUsed: 0,
+          reflSavedNearVis: false,
+          reflSavedMidVis: false,
+        }));
 
+    const canEvictDetailTiles = maxBuiltDetailTiles > 0 && tileList.length > maxBuiltDetailTiles;
     const boxArg = { x: 0, z: 0, angle: 0, kind: 0 };
     let remainingDetailTiles = tileList.length;
     const modelDetails = (t: PackedDetailTile) => {
@@ -2661,6 +2987,8 @@ export async function buildVoxelCityFromPackedAsync(
           if (!list.count) return null;
           const m = detailMesh(list, detailMat);
           m.visible = false;
+          m.layers.set(0);
+          m.userData.noShadowCast = true;
           t.parent.add(m);
           return m;
         };
@@ -2668,8 +2996,10 @@ export async function buildVoxelCityFromPackedAsync(
         t.mid = makeMesh(lists.mid);
       }
       t.done = true;
-      remainingDetailTiles--;
-      if (remainingDetailTiles <= 0) detailStore = null;
+      if (!canEvictDetailTiles) {
+        remainingDetailTiles--;
+        if (remainingDetailTiles <= 0) detailStore = null;
+      }
     };
 
     onProgress?.(1);
@@ -2686,6 +3016,9 @@ export async function buildVoxelCityFromPackedAsync(
       blocks,
       tileList,
       modelDetails,
+      maxBuiltDetailTiles,
+      detailEvictDistance,
+      canRebuildDetailTiles: () => detailStore !== null,
       onDispose() {
         detailStore = null;
       },
@@ -2918,7 +3251,14 @@ export function* buildVoxelCitySteps(
   replaceable?: ReadonlySet<BoxBuilding | PolyBuilding>,
   emitBeacons = true,
   onProgress?: (fraction: number) => void,
+  options?: VoxelCityBuildOptions,
 ) {
+  const disableDetailStore = Boolean(options?.disableDetailStore);
+  const maxBuiltDetailTiles = disableDetailStore
+    ? 0
+    : Math.max(0, Math.floor(options?.maxBuiltDetailTiles ?? DEFAULT_MAX_BUILT_DETAIL_TILES));
+  const detailEvictDistance = Math.max(0, options?.detailEvictDistance ?? DEFAULT_DETAIL_EVICT_DISTANCE);
+
   let lastProgress = 0;
   const reportProgress = (fraction: number) => {
     if (!onProgress) return;
@@ -2940,9 +3280,10 @@ export function* buildVoxelCitySteps(
     detailMat,
     flatMat, stepNearMat, stepFarMat, farBoxMat, polyMat,
     flatFadeMat, stepNearFadeMat, stepFarFadeMat, farBoxFadeMat, polyFadeMat,
-    flatDepth, stepNearDepth, stepFarDepth, farBoxDepth, polyDepth,
+    flatShadowDepth, pitchedShadowDepth, farBoxDepth, polyDepth,
     beaconMat, proxyFlatMat, proxyStepMat,
     flatShape, nearSteppedShape, farSteppedShape, farBoxShape,
+    flatShadowShape, pitchedShadowShape,
   } = resources;
 
   const beaconPos: number[] = [];
@@ -3044,50 +3385,62 @@ export function* buildVoxelCitySteps(
     reportProgress(0.25);
 
     // Streamed 400 m detail tiles for close-up concrete ledges, balconies & roof clutter
-    type Tile = {
-      x: number;
-      y: number;
-      z: number;
-      parent: THREE.Group;
+    type Tile = DetailTileBase & {
       flat: Chunk['flat'];
       polys: Chunk['polys'];
-      done: boolean;
-      near: THREE.Mesh | null;
-      mid: THREE.Mesh | null;
     };
     const tiles = new Map<string, Tile>();
-    const tileOf = (x: number, z: number, parent: THREE.Group) => {
-      const kx = Math.floor(x / DETAIL_TILE), kz = Math.floor(z / DETAIL_TILE);
-      const key = `${kx},${kz}${parent === fallback ? ':fallback' : ''}`;
-      let t = tiles.get(key);
-      if (!t) {
-        const cx = (kx + 0.5) * DETAIL_TILE, cz = (kz + 0.5) * DETAIL_TILE;
-        tiles.set(key, (t = { x: cx, y: hf.height(cx, cz), z: cz, parent, flat: [], polys: [], done: false, near: null, mid: null }));
-      }
-      return t;
-    };
-    let tileItemsTotal = 0;
-    for (const c of chunks.values()) tileItemsTotal += c.flat.length + c.polys.length;
-    const tileTotalSafe = Math.max(1, tileItemsTotal);
-    let tiled = 0;
-    for (const c of chunks.values()) {
-      for (const e of c.flat) {
-        if (++tiled % 256 === 0) {
-          reportProgress(0.25 + 0.1 * (tiled / tileTotalSafe));
-          yield;
+    if (!disableDetailStore) {
+      const tileOf = (x: number, z: number, parent: THREE.Group) => {
+        const kx = Math.floor(x / DETAIL_TILE), kz = Math.floor(z / DETAIL_TILE);
+        const key = `${kx},${kz}${parent === fallback ? ':fallback' : ''}`;
+        let t = tiles.get(key);
+        if (!t) {
+          const cx = (kx + 0.5) * DETAIL_TILE, cz = (kz + 0.5) * DETAIL_TILE;
+          tiles.set(
+            key,
+            (t = {
+              x: cx,
+              y: hf.height(cx, cz),
+              z: cz,
+              parent,
+              flat: [],
+              polys: [],
+              done: false,
+              near: null,
+              mid: null,
+              lastUsed: 0,
+              reflSavedNearVis: false,
+              reflSavedMidVis: false,
+            }),
+          );
         }
-        if (!inCampus(e.b.x, e.b.z) && !dressed(e.b)) tileOf(e.b.x, e.b.z, c.parent).flat.push(e);
-      }
-      for (const e of c.polys) {
-        if (++tiled % 256 === 0) {
-          reportProgress(0.25 + 0.1 * (tiled / tileTotalSafe));
-          yield;
+        return t;
+      };
+      let tileItemsTotal = 0;
+      for (const c of chunks.values()) tileItemsTotal += c.flat.length + c.polys.length;
+      const tileTotalSafe = Math.max(1, tileItemsTotal);
+      let tiled = 0;
+      for (const c of chunks.values()) {
+        for (const e of c.flat) {
+          if (++tiled % 256 === 0) {
+            reportProgress(0.25 + 0.1 * (tiled / tileTotalSafe));
+            yield;
+          }
+          if (!inCampus(e.b.x, e.b.z) && !dressed(e.b)) tileOf(e.b.x, e.b.z, c.parent).flat.push(e);
         }
-        if (!inCampus(e.p.ring[0], e.p.ring[1]) && !dressed(e.p)) tileOf(e.p.ring[0], e.p.ring[1], c.parent).polys.push(e);
+        for (const e of c.polys) {
+          if (++tiled % 256 === 0) {
+            reportProgress(0.25 + 0.1 * (tiled / tileTotalSafe));
+            yield;
+          }
+          if (!inCampus(e.p.ring[0], e.p.ring[1]) && !dressed(e.p)) tileOf(e.p.ring[0], e.p.ring[1], c.parent).polys.push(e);
+        }
       }
     }
     reportProgress(0.35);
     const tileList = Array.from(tiles.values());
+    const canEvictDetailTiles = maxBuiltDetailTiles > 0 && tileList.length > maxBuiltDetailTiles;
     const modelDetails = (t: Tile) => {
       const lists = { near: new DetailList(), mid: new DetailList() };
       const flatTmp = { near: new DetailList(), mid: new DetailList() };
@@ -3108,13 +3461,17 @@ export function* buildVoxelCitySteps(
         if (!list.count) return null;
         const m = detailMesh(list, detailMat);
         m.visible = false;
+        m.layers.set(0);
+        m.userData.noShadowCast = true;
         t.parent.add(m);
         return m;
       };
       t.near = makeMesh(lists.near);
       t.mid = makeMesh(lists.mid);
-      t.flat.length = 0;
-      t.polys.length = 0;
+      if (!canEvictDetailTiles) {
+        t.flat.length = 0;
+        t.polys.length = 0;
+      }
       t.done = true;
     };
 
@@ -3137,18 +3494,31 @@ export function* buildVoxelCitySteps(
     let chunkDone = 0;
     for (const c of chunks.values()) {
       yield;
-      const add = (
+      const addVisual = (
         geo: THREE.BufferGeometry,
         steadyMat: THREE.ShaderMaterial,
         fadeMat: THREE.ShaderMaterial,
-        depth: THREE.ShaderMaterial,
       ) => {
         const mesh = new THREE.Mesh(geo, steadyMat);
-        mesh.userData.depthMaterial = depth;
         mesh.userData.steadyMaterial = steadyMat;
         mesh.userData.fadeMaterial = fadeMat;
         mesh.userData.lodFade = 1;
-        mesh.layers.enable(SHADOW_LAYER);
+        mesh.userData.noShadowCast = true;
+        mesh.layers.set(0);
+        c.parent.add(mesh);
+        return mesh;
+      };
+      const addShadowProxy = (
+        geo: THREE.BufferGeometry,
+        depth: THREE.ShaderMaterial,
+        visible = true,
+      ) => {
+        const mesh = new THREE.Mesh(geo, depth);
+        mesh.userData.depthMaterial = depth;
+        mesh.customDepthMaterial = depth;
+        mesh.userData.isShadowProxy = true;
+        mesh.layers.set(SHADOW_LAYER);
+        mesh.visible = visible;
         c.parent.add(mesh);
         return mesh;
       };
@@ -3169,13 +3539,17 @@ export function* buildVoxelCitySteps(
       let polyMesh: THREE.Mesh | null = null;
       let pitchedMesh: THREE.Mesh | null = null;
       let steppedMesh: THREE.Mesh | null = null;
+      let flatShadowMesh: THREE.Mesh | null = null;
+      let polyShadowMesh: THREE.Mesh | null = null;
+      let pitchedShadowMesh: THREE.Mesh | null = null;
       let centerX = c.x;
       let centerY = hf.height(c.x, c.z);
       let centerZ = c.z;
 
       if (c.flat.length) {
         const full = yield* instancedSteps(flatShape, c.flat, false, !keepForPanorama);
-        flatMesh = add(full, flatMat, flatFadeMat, flatDepth);
+        flatMesh = addVisual(full, flatMat, flatFadeMat);
+        flatShadowMesh = addShadowProxy(instanceShape(flatShadowShape, full), flatShadowDepth, true);
         if (full.boundingSphere) {
           centerX = full.boundingSphere.center.x;
           centerY = full.boundingSphere.center.y;
@@ -3189,7 +3563,8 @@ export function* buildVoxelCitySteps(
 
       if (c.polys.length) {
         const polyGeo = yield* extrudedSteps(c.polys, keepForPanorama);
-        polyMesh = add(polyGeo, polyMat, polyFadeMat, polyDepth);
+        polyMesh = addVisual(polyGeo, polyMat, polyFadeMat);
+        polyShadowMesh = addShadowProxy(polyGeo, polyDepth, true);
         if (!flatMesh && polyGeo.boundingSphere) {
           centerX = polyGeo.boundingSphere.center.x;
           centerY = polyGeo.boundingSphere.center.y;
@@ -3198,16 +3573,17 @@ export function* buildVoxelCitySteps(
       }
 
       if (c.pitched.length) {
-        // Far pitched LOD = 3-step orthogonal kawara; Near/Mid pitched LOD = 7-step orthogonal kawara
+        // Far pitched LOD = 2-step orthogonal kawara; Near/Mid pitched LOD = 5-step orthogonal kawara
         const farStepGeo = yield* instancedSteps(farSteppedShape, c.pitched, true, !keepForPanorama);
         const nearStepGeo = instanceShape(nearSteppedShape, farStepGeo);
         const center = farStepGeo.boundingSphere!.center;
         centerX = center.x;
         centerY = center.y;
         centerZ = center.z;
-        pitchedMesh = add(farStepGeo, stepFarMat, stepFarFadeMat, stepFarDepth);
-        steppedMesh = add(nearStepGeo, stepNearMat, stepNearFadeMat, stepNearDepth);
+        pitchedMesh = addVisual(farStepGeo, stepFarMat, stepFarFadeMat);
+        steppedMesh = addVisual(nearStepGeo, stepNearMat, stepNearFadeMat);
         steppedMesh.visible = false;
+        pitchedShadowMesh = addShadowProxy(instanceShape(pitchedShadowShape, farStepGeo), pitchedShadowDepth, true);
         if (block && proxyStepMat) {
           block.originals.push(steppedMesh, pitchedMesh);
           block.proxy.add(new THREE.Mesh(yield* blockGeometrySteps(farSteppedShape, farStepGeo, c.pitched, true), proxyStepMat));
@@ -3232,16 +3608,20 @@ export function* buildVoxelCitySteps(
 
       let farBoxMesh: THREE.Mesh | null = null;
       let farPolyMesh: THREE.Mesh | null = null;
+      let farBoxShadowMesh: THREE.Mesh | null = null;
+      let farPolyShadowMesh: THREE.Mesh | null = null;
       if (farHouses.length) {
         const farBoxGeo = yield* instancedSteps(farBoxShape, farHouses, true, true);
-        farBoxMesh = add(farBoxGeo, farBoxMat, farBoxFadeMat, farBoxDepth);
+        farBoxMesh = addVisual(farBoxGeo, farBoxMat, farBoxFadeMat);
         farBoxMesh.visible = false;
+        farBoxShadowMesh = addShadowProxy(farBoxGeo, farBoxDepth, false);
         if (block) block.originals.push(farBoxMesh);
       }
       if (complexPolys.length) {
         const farPolyGeo = yield* extrudedSteps(complexPolys, false);
-        farPolyMesh = add(farPolyGeo, polyMat, polyFadeMat, polyDepth);
+        farPolyMesh = addVisual(farPolyGeo, polyMat, polyFadeMat);
         farPolyMesh.visible = false;
+        farPolyShadowMesh = addShadowProxy(farPolyGeo, polyDepth, false);
         if (block) block.originals.push(farPolyMesh);
       }
 
@@ -3256,11 +3636,19 @@ export function* buildVoxelCitySteps(
           steppedMesh,
           farBoxMesh,
           farPolyMesh,
+          flatShadowMesh,
+          polyShadowMesh,
+          pitchedShadowMesh,
+          farBoxShadowMesh,
+          farPolyShadowMesh,
           roofState: 'pitched',
           isFar: false,
           fadeT: 1,
           fadeOut: [],
           fadeIn: [],
+          reflSavedMask: 0,
+          reflSavedFarBoxMat: null,
+          reflSavedFarPolyMat: null,
         });
       }
       chunkDone++;
@@ -3286,7 +3674,14 @@ export function* buildVoxelCitySteps(
       blocks,
       tileList,
       modelDetails,
+      maxBuiltDetailTiles,
+      detailEvictDistance,
+      canRebuildDetailTiles: () => !disableDetailStore && canEvictDetailTiles,
       onDispose() {
+        for (const t of tiles.values()) {
+          t.flat.length = 0;
+          t.polys.length = 0;
+        }
         tiles.clear();
       },
     });
@@ -3305,8 +3700,9 @@ export function buildVoxelCity(
   keep: (b: BoxBuilding) => boolean = () => true,
   quality = 1,
   dressed: VoxelCityPredicate = () => false,
+  options?: VoxelCityBuildOptions,
 ) {
-  const steps = buildVoxelCitySteps(env, voxelLights, hf, data, keep, quality, dressed);
+  const steps = buildVoxelCitySteps(env, voxelLights, hf, data, keep, quality, dressed, undefined, undefined, true, undefined, options);
   for (;;) {
     const step = steps.next();
     if (step.done) return step.value;
@@ -3326,6 +3722,7 @@ export async function buildVoxelCityAsync(
   replaceable?: ReadonlySet<BoxBuilding | PolyBuilding>,
   emitBeacons = true,
   onProgress?: (fraction: number) => void,
+  options?: VoxelCityBuildOptions,
 ) {
   if (!current()) return null;
 
@@ -3375,6 +3772,7 @@ export async function buildVoxelCityAsync(
         panoramaEye,
         emitBeacons,
         (hydrateFraction) => reportProgress(0.88 + 0.12 * hydrateFraction),
+        options,
       );
     }
     // Worker construction or execution failed: fall through seamlessly to buildVoxelCitySteps
@@ -3393,6 +3791,7 @@ export async function buildVoxelCityAsync(
     replaceable,
     emitBeacons,
     reportProgress,
+    options,
   );
   try {
     while (current()) {
@@ -3410,7 +3809,7 @@ export async function buildVoxelCityAsync(
 }
 
 /**
- * Resident regional voxel skyline: uses 3-step orthogonal kawara roofs for pitched houses
+ * Resident regional voxel skyline: uses 2-step orthogonal kawara roofs for pitched houses
  * and orthogonal far boxes (zero sloped triangles even in distant resident districts).
  */
 export async function buildVoxelResidentCity(
@@ -3420,6 +3819,7 @@ export async function buildVoxelResidentCity(
   data: VoxelCityData,
   extent?: Box,
   step?: () => Promise<void>,
+  _options?: VoxelCityBuildOptions,
 ) {
   const mesh = new THREE.Group();
   mesh.name = 'voxel-resident-city';
@@ -3623,6 +4023,7 @@ export async function buildVoxelResidentCity(
   farBoxShape.dispose();
 
   let lodActive = false;
+  let reflectionMode = false;
   let lastResCellX = NaN, lastResCellY = NaN, lastResCellZ = NaN;
   let lastResTier = -1, lastResFocal = -1;
 
@@ -3649,7 +4050,7 @@ export async function buildVoxelResidentCity(
       for (const e of tl.far) e.mesh.visible = false;
       return;
     }
-    const useFar = lodActive && tl.isFar && tl.far.length > 0;
+    const useFar = (reflectionMode || (lodActive && tl.isFar)) && tl.far.length > 0;
     for (const e of tl.near) e.mesh.visible = !useFar && !e.insideBox;
     for (const e of tl.far) e.mesh.visible = useFar && !e.insideBox;
   };
@@ -3665,6 +4066,12 @@ export async function buildVoxelResidentCity(
     mesh,
     lodMesh,
     materials: allResidentMaterials,
+    setReflectionMode(active: boolean) {
+      if (active === reflectionMode) return;
+      reflectionMode = active;
+      if (!mesh.visible) return;
+      for (let i = 0; i < tileLods.length; i++) applyTileVisibility(tileLods[i]);
+    },
     setDetailBox(box: Box | null) {
       detailBox.value.fromArray(box ?? [0, 0, 0, 0]);
       const vis = !(box && extent && box[0] <= extent[0] && box[1] <= extent[1] && box[2] >= extent[2] && box[3] >= extent[3]);
