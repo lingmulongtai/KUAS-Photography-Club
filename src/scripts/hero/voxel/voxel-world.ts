@@ -15,13 +15,20 @@ import type { TerrainTextures } from './voxel-terrain.ts';
 import type { CreateVoxelForestOptions, ForestPhotoSource } from './voxel-trees.ts';
 import { VoxelLightRig } from './voxel-shader.ts';
 import { buildVoxelTerrain } from './voxel-terrain.ts';
-import { buildVoxelRoads, buildVoxelRoadsAsync, type RoadHeightFn } from './voxel-roads.ts';
+import {
+  buildVoxelRoads,
+  buildVoxelRoadsAsync,
+  type BuildVoxelRoadsAsyncOptions,
+  type BuildVoxelRoadsOptions,
+  type RoadHeightFn,
+} from './voxel-roads.ts';
 import { buildVoxelBridges, buildVoxelBiwaBridges, buildVoxelTransportSpans } from './voxel-bridges.ts';
 import {
   buildVoxelCityAsync,
   buildVoxelCitySteps,
   buildVoxelResidentCity,
   type PanoramaEye,
+  type VoxelCityBuildOptions,
   type VoxelCityData,
   type VoxelCityPredicate,
 } from './voxel-buildings.ts';
@@ -29,6 +36,7 @@ import {
   buildVoxelStreetProps,
   buildVoxelStreetPropsAsync,
   type VoxelStreetPropsBakeOptions,
+  type VoxelStreetPropsOptions,
 } from './voxel-street-props.ts';
 import { createVoxelForest, prewarmVoxelTreeTemplatesAsync } from './voxel-trees.ts';
 import {
@@ -104,8 +112,9 @@ export function createVoxelWorldRuntime() {
       tex: TerrainTextures,
       segments = 640,
       initialPositions?: Float32Array,
+      options?: { tier?: number },
     ) {
-      return buildVoxelTerrain(env, lights, hf, initialEye, tex, segments, initialPositions);
+      return buildVoxelTerrain(env, lights, hf, initialEye, tex, segments, initialPositions, options);
     },
 
     buildRoads(
@@ -113,8 +122,9 @@ export function createVoxelWorldRuntime() {
       hf: Heightfield,
       lines: LineFeature[],
       roadHeight?: RoadHeightFn,
+      options?: BuildVoxelRoadsOptions,
     ) {
-      return buildVoxelRoads(env, lights, hf, lines, roadHeight);
+      return buildVoxelRoads(env, lights, hf, lines, roadHeight, options);
     },
 
     buildRoadsAsync(
@@ -122,7 +132,7 @@ export function createVoxelWorldRuntime() {
       hf: Heightfield,
       lines: LineFeature[],
       roadHeight?: RoadHeightFn,
-      options?: { yieldSlice?: () => Promise<void> },
+      options?: BuildVoxelRoadsAsyncOptions,
     ) {
       return buildVoxelRoadsAsync(env, lights, hf, lines, roadHeight, options);
     },
@@ -133,8 +143,9 @@ export function createVoxelWorldRuntime() {
       lines: LineFeature[],
       buildings: { boxes: BoxBuilding[]; polys: PolyBuilding[] },
       roadHeight?: (x: number, z: number, dx: number, dz: number) => number,
+      options?: VoxelStreetPropsOptions,
     ) {
-      return buildVoxelStreetProps(env, lights, hf, lines, buildings, roadHeight);
+      return buildVoxelStreetProps(env, lights, hf, lines, buildings, roadHeight, options);
     },
 
     buildStreetPropsAsync(
@@ -177,6 +188,7 @@ export function createVoxelWorldRuntime() {
       replaceable?: ReadonlySet<BoxBuilding | PolyBuilding>,
       emitBeacons = true,
       onProgress?: (fraction: number) => void,
+      options?: VoxelCityBuildOptions,
     ) {
       return buildVoxelCityAsync(
         env,
@@ -191,6 +203,7 @@ export function createVoxelWorldRuntime() {
         replaceable,
         emitBeacons,
         onProgress,
+        options,
       );
     },
 
@@ -205,6 +218,7 @@ export function createVoxelWorldRuntime() {
       replaceable?: ReadonlySet<BoxBuilding | PolyBuilding>,
       emitBeacons = true,
       onProgress?: (fraction: number) => void,
+      options?: VoxelCityBuildOptions,
     ) {
       return buildVoxelCitySteps(
         env,
@@ -218,6 +232,7 @@ export function createVoxelWorldRuntime() {
         replaceable,
         emitBeacons,
         onProgress,
+        options,
       );
     },
 
@@ -227,8 +242,9 @@ export function createVoxelWorldRuntime() {
       data: VoxelCityData,
       detailBox?: Box,
       yieldStep?: () => Promise<void>,
+      options?: VoxelCityBuildOptions,
     ) {
-      return buildVoxelResidentCity(env, lights, hf, data, detailBox, yieldStep);
+      return buildVoxelResidentCity(env, lights, hf, data, detailBox, yieldStep, options);
     },
 
     prewarmTreeTemplatesAsync(yieldSlice?: () => Promise<void>) {

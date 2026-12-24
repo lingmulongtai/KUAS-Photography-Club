@@ -15,6 +15,7 @@ export interface SubsystemMemorySnapshot {
   pendingRequests: number;
   estimatedGpuGeometryMB: number;
   estimatedGpuTextureMB: number;
+  estimatedGpuRenderTargetMB?: number;
   estimatedGpuTotalMB: number;
   jsHeapUsedMB: number | null;
   processMemoryMB: number | null;
