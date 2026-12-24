@@ -1,0 +1,644 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { build } from 'esbuild';
+import {
+  AIRLINER_GEAR_HEIGHT,
+  createAirlinerChaseCamera,
+  createAirlinerCruiseState,
+  createItamiApproachState,
+  stepAirlinerChaseCamera,
+  stepAirlinerFlight,
+} from '../src/scripts/hero/airliner-flight.ts';
+import {
+  computeWingtipTrailIntensity,
+  createBirdChaseCamera,
+  createInitialBirdState,
+  stepBirdChaseCamera,
+  stepBirdFlight,
+} from '../src/scripts/hero/bird-flight.ts';
+import {
+  MAX_ONE_SHOT_VOICES,
+  computeAirlinerAudioParams,
+  computeEagleAudioParams,
+  createHeroAudio,
+} from '../src/scripts/hero/hero-audio.ts';
+import { projectCockpitHgs } from '../src/scripts/hero/flight-prefs.ts';
+import { createBuildingColliderWorld } from '../src/scripts/hero/building-collider.ts';
+import { SHADOW_LAYER } from '../src/scripts/hero/shadow.ts';
+
+const flatGround = () => 12;
+const kansaiBounds = [-65000, -30000, 35000, 75000];
+
+async function loadBundledModels() {
+  const bundled = await build({
+    stdin: {
+      contents: `
+        export { buildPlayerAirlinerRig } from './src/scripts/hero/airliner-model.ts';
+        export { buildBirdRig } from './src/scripts/hero/bird-model.ts';
+        export { createEnv } from './src/scripts/hero/env.ts';
+      `,
+      resolveDir: process.cwd(),
+      loader: 'ts',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'node',
+    write: false,
+  });
+  const mod = { exports: {} };
+  new Function('exports', 'require', 'module', bundled.outputFiles[0].text)(
+    mod.exports,
+    createRequire(import.meta.url),
+    mod,
+  );
+  return mod.exports;
+}
+
+function makeFakeAudioContext() {
+  const oscs = [];
+  const buffers = [];
+  const panners = [];
+  const gains = [];
+  const filters = [];
+  let nowSec = 10;
+
+  const makeParam = (initial = 0) => ({
+    value: initial,
+    events: [],
+    setValueAtTime(v, t) {
+      this.value = v;
+      this.events.push(['set', v, t]);
+      return this;
+    },
+    linearRampToValueAtTime(v, t) {
+      this.value = v;
+      this.events.push(['lin', v, t]);
+      return this;
+    },
+    exponentialRampToValueAtTime(v, t) {
+      this.value = v;
+      this.events.push(['exp', v, t]);
+      return this;
+    },
+    setTargetAtTime(v, t, tc) {
+      this.value = v;
+      this.events.push(['target', v, t, tc]);
+      return this;
+    },
+    cancelScheduledValues(t) {
+      this.events.push(['cancel', t]);
+      return this;
+    },
+  });
+
+  const makeNode = (kind) => ({
+    kind,
+    connectedTo: [],
+    connect(dest) {
+      this.connectedTo.push(dest);
+      return dest;
+    },
+    disconnect() {
+      this.connectedTo.length = 0;
+    },
+  });
+
+  const ctx = {
+    state: 'running',
+    sampleRate: 44100,
+    get currentTime() {
+      return nowSec;
+    },
+    advance(dt) {
+      nowSec += dt;
+    },
+    destination: makeNode('destination'),
+    resume: () => Promise.resolve(),
+    suspend: () => Promise.resolve(),
+    close: () => Promise.resolve(),
+    createGain() {
+      const node = { ...makeNode('gain'), gain: makeParam(1) };
+      gains.push(node);
+      return node;
+    },
+    createBiquadFilter() {
+      const node = {
+        ...makeNode('filter'),
+        type: 'lowpass',
+        frequency: makeParam(350),
+        Q: makeParam(1),
+        gain: makeParam(0),
+      };
+      filters.push(node);
+      return node;
+    },
+    createStereoPanner() {
+      const node = { ...makeNode('panner'), pan: makeParam(0) };
+      panners.push(node);
+      return node;
+    },
+    createDynamicsCompressor() {
+      return {
+        ...makeNode('compressor'),
+        threshold: makeParam(-24),
+        knee: makeParam(30),
+        ratio: makeParam(12),
+        attack: makeParam(0.003),
+        release: makeParam(0.25),
+      };
+    },
+    createOscillator() {
+      const node = {
+        ...makeNode('oscillator'),
+        type: 'sine',
+        frequency: makeParam(440),
+        detune: makeParam(0),
+        started: false,
+        stopped: false,
+        onended: null,
+        start() {
+          this.started = true;
+        },
+        stop() {
+          this.stopped = true;
+        },
+      };
+      oscs.push(node);
+      return node;
+    },
+    createBuffer(channels, length, sampleRate) {
+      const data = Array.from({ length: channels }, () => new Float32Array(length));
+      const buf = { numberOfChannels: channels, length, sampleRate, getChannelData: (c) => data[c] };
+      buffers.push(buf);
+      return buf;
+    },
+    createBufferSource() {
+      return {
+        ...makeNode('bufferSource'),
+        buffer: null,
+        loop: false,
+        playbackRate: makeParam(1),
+        started: false,
+        stopped: false,
+        onended: null,
+        start() {
+          this.started = true;
+        },
+        stop() {
+          this.stopped = true;
+        },
+      };
+    },
+  };
+
+  return { ctx, oscs, buffers, panners, gains, filters };
+}
+
+test('Pillar 4 (787 Model): smooth normals, PBR v2 + wing-flex depthMaterial, cockpit frame, and budget invariants', async () => {
+  const { buildPlayerAirlinerRig, createEnv } = await loadBundledModels();
+  const env = createEnv();
+  const rig = buildPlayerAirlinerRig(env);
+  rig.setVisible(true);
+
+  let totalTris = 0;
+  let drawCalls = 0;
+  rig.group.traverse((obj) => {
+    if (obj.isMesh && obj.geometry) {
+      drawCalls++;
+      const pos = obj.geometry.getAttribute('position');
+      if (pos) totalTris += pos.count / 3;
+    } else if (obj.isPoints) {
+      drawCalls++;
+    }
+  });
+  assert.ok(totalTris >= 2000 && totalTris <= 20000, `787 total tris=${totalTris} must stay in [2000, 20000]`);
+  assert.ok(drawCalls <= 22, `787 drawCalls=${drawCalls} must stay <= 22`);
+
+  const airframe = rig.group.getObjectByName('airliner-airframe');
+  assert.ok(airframe && airframe.isMesh, 'airliner-airframe mesh must exist');
+  assert.equal(airframe.material.customProgramCacheKey?.(), 'airliner-pbr-v2');
+  assert.ok(airframe.material.uniforms?.uWingFlex, 'airframe must expose uWingFlex uniform');
+  assert.ok(airframe.userData?.depthMaterial, 'airframe must provide flexing userData.depthMaterial');
+  assert.equal(airframe.userData.depthMaterial.customProgramCacheKey?.(), 'airliner-depth-v1');
+  assert.ok(airframe.layers.isEnabled(SHADOW_LAYER), 'airframe must cast sun shadow on SHADOW_LAYER');
+
+  // Verify analytical smooth normals (vast majority of non-indexed airframe triangles have non-identical vertex normals)
+  const norm = airframe.geometry.getAttribute('normal');
+  assert.ok(norm && norm.count >= 9000, 'airframe normal attribute must exist');
+  let smoothTris = 0;
+  const triCount = norm.count / 3;
+  for (let t = 0; t < triCount; t++) {
+    const i0 = t * 3;
+    const i1 = i0 + 1;
+    const i2 = i0 + 2;
+    const d01 = Math.hypot(
+      norm.getX(i0) - norm.getX(i1),
+      norm.getY(i0) - norm.getY(i1),
+      norm.getZ(i0) - norm.getZ(i1),
+    );
+    const d12 = Math.hypot(
+      norm.getX(i1) - norm.getX(i2),
+      norm.getY(i1) - norm.getY(i2),
+      norm.getZ(i1) - norm.getZ(i2),
+    );
+    if (d01 > 1e-4 || d12 > 1e-4) smoothTris++;
+  }
+  const smoothRatio = smoothTris / triCount;
+  assert.ok(smoothRatio > 0.72, `expected smooth normals ratio > 0.72 on 787 airframe, got ${smoothRatio.toFixed(3)}`);
+
+  // Cockpit glareshield/pillars hidden in chase, shown in cockpit; 40-puff tire/reverser smoke
+  const cockpitGroup = rig.group.getObjectByName('airliner-cockpit');
+  const gearDoors = rig.group.getObjectByName('airliner-gear-doors');
+  const smokePts = rig.group.getObjectByName('player-airliner-smoke');
+  assert.ok(cockpitGroup && gearDoors && smokePts, 'cockpit frame, gear doors, and smoke points must exist');
+  assert.equal(smokePts.geometry.getAttribute('position').count, 40, 'tire smoke ring buffer must have 40 particles');
+
+  // Verify inner main-gear doors open in transit (g=0.5) and close flush when locked down (g=1.0) or retracted (g=0.0)
+  const matUniforms = airframe.material.uniforms;
+  const state = createAirlinerCruiseState({ x: 0, y: 300, z: 0 }, 0, 0, flatGround, kansaiBounds, false);
+  state.gearDeploy = 0.0;
+  rig.update(state, 1 / 60, false);
+  assert.equal(matUniforms.uInnerGearDoor.value, 0, 'inner gear doors must stay closed when retracted');
+  state.gearDeploy = 0.5;
+  rig.update(state, 1 / 60, false);
+  assert.ok(matUniforms.uInnerGearDoor.value > 0.8, 'inner gear doors must open during gear transit');
+  state.gearDeploy = 1.0;
+  rig.update(state, 1 / 60, false);
+  assert.equal(matUniforms.uInnerGearDoor.value, 0, 'inner gear doors must close flush once gear locks down');
+
+  // Verify unloaded main & nose tire bottoms match deckY + AIRLINER_GEAR_HEIGHT + 0.14 = 4.34 m (zero float or sink)
+  const mainGearMesh = rig.group.getObjectByName('airliner-main-gear-l');
+  const noseGearMesh = rig.group.getObjectByName('airliner-nose-gear');
+  assert.ok(mainGearMesh && noseGearMesh, 'main and nose gear meshes must exist');
+  const minLocalY = (mesh) => {
+    const pos = mesh.geometry.getAttribute('position');
+    let lo = Infinity;
+    for (let i = 0; i < pos.count; i++) lo = Math.min(lo, pos.getY(i));
+    return lo + mesh.parent.position.y;
+  };
+  assert.ok(Math.abs(minLocalY(mainGearMesh) - -(AIRLINER_GEAR_HEIGHT + 0.14)) < 0.01, `main tire bottom=${minLocalY(mainGearMesh).toFixed(3)} m`);
+  assert.ok(Math.abs(minLocalY(noseGearMesh) - -(AIRLINER_GEAR_HEIGHT + 0.14)) < 0.01, `nose tire bottom=${minLocalY(noseGearMesh).toFixed(3)} m`);
+
+  state.cameraMode = 'chase';
+  rig.update(state, 1 / 60, false);
+  assert.equal(cockpitGroup.visible, false, 'cockpit frame must stay hidden in chase view');
+  state.cameraMode = 'cockpit';
+  state.bankDeg = 28;
+  rig.update(state, 1 / 60, true, 1, 1, 0);
+  assert.equal(cockpitGroup.visible, true, 'cockpit frame must appear in cockpit view');
+  assert.equal(cockpitGroup.rotation.z, 0, 'cockpit frame must stay level under reducedMotion');
+  rig.update(state, 1 / 60, false, 1, 1, 12);
+  assert.ok(Math.abs(cockpitGroup.rotation.z - (-12 * Math.PI) / 180) < 1e-4, 'cockpit frame roll must track actual camera roll');
+
+  // Reverse-thrust mist activates smoke even after main touchdown has passed
+  state.phase = 'rollout';
+  state.speed = 46;
+  state.reverser = 0.85;
+  state.justTouchedDown = false;
+  state.justNoseTouchedDown = true;
+  rig.update(state, 1 / 60, false);
+  assert.equal(smokePts.visible, true, 'nose touchdown + reverser mist must emit visible smoke');
+
+  rig.dispose();
+});
+
+test('Pillar 4 (787 Flight Dynamics): 2nd-order oleo squat, zero bounce, reverse N1 spool, nose derotation, GPWS & shake', () => {
+  const plane = createItamiApproachState(flatGround, 'itm-32L', 1800, true);
+  const cam = createAirlinerChaseCamera(
+    { x: plane.x, y: plane.y, z: plane.z },
+    { x: 0, y: 0, z: -1 },
+    { vx: plane.vx, vy: plane.vy, vz: plane.vz },
+    plane,
+    flatGround,
+    true,
+  );
+
+  const gpwsSeen = [];
+  let touchedDown = false;
+  let noseTouchdowns = 0;
+  let maxRolloutVy = 0;
+  let maxOleoPeak = 0;
+  let minWingFlex = Infinity;
+  let maxReverserN1 = 0;
+  let maxShake = 0;
+
+  for (let i = 0; i < 4800; i++) {
+    stepAirlinerFlight(
+      plane,
+      { steerX: 0, steerY: 0, throttleUp: false, throttleDown: false, brake: touchedDown, assist: true },
+      1 / 60,
+      flatGround,
+      flatGround,
+      kansaiBounds,
+    );
+    if (typeof plane.gpwsCalloutM === 'number') gpwsSeen.push(plane.gpwsCalloutM);
+    if (plane.justTouchedDown) touchedDown = true;
+    if (plane.justNoseTouchedDown) noseTouchdowns++;
+    if (plane.phase === 'rollout') {
+      maxRolloutVy = Math.max(maxRolloutVy, plane.vy);
+      maxOleoPeak = Math.max(maxOleoPeak, plane.gearSquat);
+      if (plane.reverser > 0.3) maxReverserN1 = Math.max(maxReverserN1, plane.engineN1);
+    }
+    if (typeof plane.wingFlex === 'number') minWingFlex = Math.min(minWingFlex, plane.wingFlex);
+    if (typeof plane.cameraShake === 'number') maxShake = Math.max(maxShake, plane.cameraShake);
+
+    stepAirlinerChaseCamera(cam, plane, 1 / 60, flatGround, false);
+    if (plane.phase === 'stopped') break;
+  }
+
+  assert.equal(touchedDown, true, 'assisted Itami 32L approach must touch down');
+  assert.deepEqual(gpwsSeen, [30, 15, 9, 6, 3], `GPWS callouts must fire in exact order, got ${JSON.stringify(gpwsSeen)}`);
+  assert.equal(noseTouchdowns, 1, 'nose gear derotation must fire exactly once');
+  assert.ok(maxRolloutVy <= 0.1, `gear-down rollout must never bounce upward (maxRolloutVy=${maxRolloutVy})`);
+  assert.ok(maxOleoPeak > 0.45, `oleo strut must visibly compress on touchdown (peak=${maxOleoPeak.toFixed(3)})`);
+  assert.ok(minWingFlex < -0.2, `wings must droop negative on ground touchdown (minWingFlex=${minWingFlex.toFixed(3)})`);
+  assert.ok(maxReverserN1 > 0.62, `reverse thrust must spool N1 up during rollout (maxReverserN1=${maxReverserN1.toFixed(3)})`);
+  assert.ok(plane.engineN1 < 0.30, `N1 must taper back to idle when stopped (engineN1=${plane.engineN1.toFixed(3)})`);
+  assert.ok(maxShake > 0.25, `touchdown/rollout must produce camera shake (maxShake=${maxShake.toFixed(3)})`);
+
+  // Cockpit eye distance stays inside (22, 27) m and reducedMotion produces zero shake deviation
+  const rmPlane = createAirlinerCruiseState({ x: 0, y: 400, z: 0 }, 45, 3, flatGround, kansaiBounds, false);
+  rmPlane.cameraMode = 'cockpit';
+  rmPlane.cameraShake = 1.0;
+  const rmCam = createAirlinerChaseCamera({ x: 0, y: 400, z: 0 }, { x: 0, y: 0, z: -1 }, { vx: 0, vy: 0, vz: 0 }, rmPlane, flatGround, true);
+  stepAirlinerChaseCamera(rmCam, rmPlane, 1 / 60, flatGround, true);
+  const eyeDist = Math.hypot(rmCam.x - rmPlane.x, rmCam.y - rmPlane.y, rmCam.z - rmPlane.z);
+  assert.ok(eyeDist > 22 && eyeDist < 27, `cockpit eye distance=${eyeDist.toFixed(3)} m must stay in (22, 27) m`);
+});
+
+test('Pillar 4 (Golden Eagle): G-load wing flex/vortex, first-person soaring, perch FX & reducedMotion hygiene', async () => {
+  const { buildBirdRig, createEnv } = await loadBundledModels();
+  const env = createEnv();
+  const rig = buildBirdRig(env);
+  rig.setVisible(true);
+
+  let eagleTris = 0;
+  let drawCalls = 0;
+  rig.group.traverse((obj) => {
+    if (obj.isMesh && obj.geometry) {
+      drawCalls++;
+      const pos = obj.geometry.getAttribute('position');
+      if (pos) eagleTris += pos.count / 3;
+    } else if (obj.isPoints) {
+      drawCalls++;
+    }
+  });
+  assert.ok(drawCalls <= 5, `eagle draw calls=${drawCalls} must stay <= 5`);
+  assert.ok(eagleTris <= 3500, `eagle unique mesh tris=${eagleTris} must stay <= 3500`);
+
+  const eagleMesh = rig.group.getObjectByName('player-eagle');
+  const perchFx = rig.group.getObjectByName('bird-perch-fx');
+  assert.ok(eagleMesh && perchFx, 'player-eagle mesh and bird-perch-fx points must exist');
+  assert.equal(eagleMesh.material.customProgramCacheKey?.(), 'bird-eagle-pbr-v2');
+  assert.equal(perchFx.material.customProgramCacheKey?.(), 'bird-perch-fx-v1');
+  assert.equal(perchFx.visible, false, 'bird-perch-fx must stay hidden when idle');
+
+  // Steep stoop dive -> abrupt pull-up produces real G-load > 2.5 G and boosts wingtip vortex
+  const bird = createInitialBirdState({ x: 0, y: 600, z: 0 }, 0, -52, flatGround, kansaiBounds, 1);
+  bird.speed = 54;
+  let peakG = 1;
+  let peakWingLoad = 0;
+  for (let i = 0; i < 45; i++) {
+    stepBirdFlight(bird, { steerX: 0, steerY: 1, boost: false, brake: false, takeoff: false, rollTrigger: 0, speedMult: 1 }, 1 / 60, flatGround, kansaiBounds);
+    peakG = Math.max(peakG, bird.gLoad ?? 1);
+    peakWingLoad = Math.max(peakWingLoad, bird.wingLoad);
+  }
+  assert.ok(peakG > 2.5, `pull-up from steep stoop must exceed 2.5G (peakG=${peakG.toFixed(2)})`);
+  assert.ok(peakWingLoad > 0.55, `high-G pull-up must visibly flex wings (peakWingLoad=${peakWingLoad.toFixed(2)})`);
+  const highGVortex = computeWingtipTrailIntensity({ speed: 46, bankDeg: 0, diveTuck: 0.1, spreadBrake: 0, gLoad: 3.4 });
+  const calmVortex = computeWingtipTrailIntensity({ speed: 22, bankDeg: 0, diveTuck: 0, spreadBrake: 0, gLoad: 1.0 });
+  assert.equal(calmVortex, 0, 'calm cruise must emit zero wingtip trails');
+  assert.ok(highGVortex > 0.5, `high-G pull-up must emit wingtip trails (${highGVortex.toFixed(2)})`);
+
+  // First-person soaring keeps eagle visible while sweeping over crown (> 1.35 m) and hides cleanly once near brow (< 1.25 m)
+  bird.cameraMode = 'first-person';
+  rig.update(bird, 1 / 60, flatGround, false, { x: bird.x, y: bird.y + 1.1, z: bird.z + 2.4 }, 1);
+  assert.equal(eagleMesh.visible, true, 'eagle mesh must stay visible while camera sweeps over crown during entry');
+  const cam = createBirdChaseCamera({ x: bird.x, y: bird.y, z: bird.z }, { x: 0, y: 0, z: -1 }, { vx: 0, vy: 0, vz: 0 }, bird, flatGround);
+  for (let i = 0; i < 90; i++) {
+    stepBirdChaseCamera(cam, bird, 1 / 60, flatGround, false);
+  }
+  const fpDist = Math.hypot(cam.x - bird.x, cam.y - bird.y, cam.z - bird.z);
+  assert.ok(fpDist < 1.25, `first-person eye offset=${fpDist.toFixed(3)} m must sit close to brow`);
+  rig.update(bird, 1 / 60, flatGround, false, { x: cam.x, y: cam.y, z: cam.z }, 1);
+  assert.equal(eagleMesh.visible, false, 'eagle mesh must hide cleanly in first-person soaring');
+
+  // Mid-transition camera (~4.8 m behind bird at fpBlend=0.62) must still resolve 3D building collisions
+  const wallWorld = createBuildingColliderWorld();
+  wallWorld.registerPrimitiveSource('test-wall', [
+    { kind: 'aabb', minX: bird.x - 6, maxX: bird.x + 6, minZ: bird.z + 2.3, maxZ: bird.z + 7.3, minY: 0, maxY: bird.y + 40 },
+  ]);
+  const midCam = createBirdChaseCamera(
+    { x: bird.x, y: bird.y + 2, z: bird.z + 11.5 },
+    { x: 0, y: 0, z: -1 },
+    { vx: 0, vy: 0, vz: 0 },
+    bird,
+    flatGround,
+  );
+  midCam.fpBlend = 0.62;
+  midCam.fpBlendVel = 0;
+  midCam.entryOx = midCam.entryOy = midCam.entryOz = 0;
+  stepBirdChaseCamera(midCam, bird, 1 / 60, flatGround, false, 0, flatGround, wallWorld);
+  const insideWall = Math.abs(midCam.z - (bird.z + 4.8)) < 2.3 && Math.abs(midCam.x - bird.x) < 5.5;
+  assert.equal(insideWall, false, `mid-transition camera must not clip inside wall (z=${midCam.z.toFixed(2)}, wallZ=${(bird.z + 4.8).toFixed(2)})`);
+
+  // Switch back to chase -> eagle reappears; justLanded activates bird-perch-fx and fades back to hidden
+  bird.cameraMode = 'chase';
+  for (let i = 0; i < 90; i++) {
+    stepBirdChaseCamera(cam, bird, 1 / 60, flatGround, false);
+  }
+  bird.justLanded = true;
+  rig.update(bird, 1 / 60, flatGround, false, { x: cam.x, y: cam.y, z: cam.z }, 1);
+  assert.equal(eagleMesh.visible, true, 'eagle mesh must be visible in chase view');
+  assert.equal(perchFx.visible, true, 'justLanded must trigger bird-perch-fx');
+  bird.justLanded = false;
+  for (let i = 0; i < 90; i++) {
+    rig.update(bird, 1 / 60, flatGround, false, { x: cam.x, y: cam.y, z: cam.z }, 1);
+  }
+  assert.equal(perchFx.visible, false, 'bird-perch-fx must fade out cleanly after burst');
+
+  // Reduced motion suppresses shake/roll/FOV completely
+  bird.cameraShake = 1;
+  bird.wingbeatImpulse = 1;
+  stepBirdChaseCamera(cam, bird, 1 / 60, flatGround, true);
+  assert.equal(cam.rollDeg, 0);
+  assert.equal(cam.fovOffset, 0);
+  assert.equal(cam.shakeAmount ?? 0, 0);
+
+  rig.dispose();
+});
+
+test('Pillar 4 (3D Flight Audio): 4-osc airliner invariant, broadband jet bed, dynamic reverser sweep, GPWS/nose & eagle foley', async (t) => {
+  // Pure parameter checks: broadband jet bed, dynamic reverser brake filter, gear cavity wind, eagle G-load shear
+  const cruise = computeAirlinerAudioParams({
+    active: true, phase: 'flying', speed: 120, engineN1: 0.72, bankDeg: 0,
+    spoilers: 0, reverser: 0, gearDeploy: 0, cameraMode: 'chase', cloudVeil: 0,
+  });
+  const gearDown = computeAirlinerAudioParams({
+    active: true, phase: 'flying', speed: 80, engineN1: 0.48, bankDeg: 0,
+    spoilers: 0, reverser: 0, gearDeploy: 1, cameraMode: 'chase', cloudVeil: 0,
+  });
+  const rolloutRev = computeAirlinerAudioParams({
+    active: true, phase: 'rollout', speed: 58, engineN1: 0.78, bankDeg: 0,
+    spoilers: 1, reverser: 1, gearDeploy: 1, cameraMode: 'chase', cloudVeil: 0,
+  });
+  assert.ok(cruise.jetGain > 0.05 && cruise.jetFreq > 200, '787 cruise must drive broadband jet-core noise bed');
+  assert.ok(rolloutRev.brakeFreq > 900 && rolloutRev.brakeFreq > gearDown.brakeFreq, 'reverser rollout must sweep brake filter upward');
+  assert.ok(gearDown.brakeGain > 0.01, 'in-flight extended gear must add subtle gear-cavity wind rumble');
+
+  const eagle1G = computeEagleAudioParams({
+    active: true, phase: 'flying', speed: 45, vy: -8, bankDeg: 10,
+    boostBlend: 0.4, diveTuck: 0.5, spreadBrake: 0, thermalLift: 0, cloudVeil: 0, gLoad: 1.0,
+  });
+  const eagleHighG = computeEagleAudioParams({
+    active: true, phase: 'flying', speed: 45, vy: -8, bankDeg: 10,
+    boostBlend: 0.4, diveTuck: 0.5, spreadBrake: 0, thermalLift: 0, cloudVeil: 0, gLoad: 3.6,
+  });
+  assert.ok(eagleHighG.windGain > eagle1G.windGain, 'high G-load must raise aerodynamic shear wind');
+  assert.ok(eagleHighG.diveQ < eagle1G.diveQ, 'high G-load must widen dive filter resonance (lower Q)');
+
+  // Runtime controller checks with fake AudioContext
+  const fake = makeFakeAudioContext();
+  const origWindow = globalThis.window;
+  globalThis.window = { AudioContext: function FakeAudioCtx() { return fake.ctx; } };
+  t.after(() => {
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+  });
+
+  const audio = createHeroAudio('on');
+  t.after(() => audio.dispose());
+  // Must be strict no-ops before unlock()
+  audio.playNoseTouchdown(55);
+  audio.playGpwsCallout(15);
+  assert.equal(fake.oscs.length, 0, 'playNoseTouchdown/playGpwsCallout must not unlock AudioContext implicitly');
+
+  audio.unlock();
+  // Wait for deferred click-frame hydration (AudioContext + pink/white noise buffers)
+  const deadline = Date.now() + 2000;
+  while (fake.buffers.length < 2 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.ok(fake.buffers.length >= 2, 'deferred audio hydration must synthesize base noise buffers');
+
+  // Activate airliner branch and verify EXACTLY 4 persistent oscillators
+  const oscsBeforeAirliner = fake.oscs.length;
+  audio.update({
+    dt: 0.05, aglM: 80, nightFactor: 0, rainIntensity: 0, snowIntensity: 0, stormFlash: 0,
+    urbanFactor: 0.4, forestFactor: 0, mountainFactor: 0, waterFactor: 0, roadProximity: 0,
+    sunAltDeg: 35, clockHour: 13, flying: true, vehicle: 'airliner',
+    airliner: {
+      phase: 'flying', speed: 72, engineN1: 0.52, bankDeg: 5, spoilers: 0, reverser: 0,
+      gearDeploy: 1, cameraMode: 'chase', stallWarning: false, gearWarning: false, cloudVeil: 0,
+    },
+  });
+  assert.equal(fake.oscs.length - oscsBeforeAirliner, 4, 'lazy airliner branch must keep exact 4 persistent oscillators');
+
+  // Fire nose touchdown & GPWS callouts and confirm strict concurrent voice cap (<= MAX_ONE_SHOT_VOICES)
+  const oscsBeforeSfx = fake.oscs.length;
+  audio.playNoseTouchdown(48);
+  audio.playGpwsCallout(15);
+  assert.ok(fake.oscs.length > oscsBeforeSfx, 'playNoseTouchdown + playGpwsCallout must synthesize voices when unlocked');
+  const oscsBeforeFlood = fake.oscs.length;
+  for (let i = 0; i < 30; i++) audio.playGpwsCallout(9);
+  const floodCreatedOscs = fake.oscs.length - oscsBeforeFlood;
+  assert.ok(
+    floodCreatedOscs <= MAX_ONE_SHOT_VOICES * 2,
+    `GPWS flood must stay strictly bounded by MAX_ONE_SHOT_VOICES (${MAX_ONE_SHOT_VOICES}), got ${floodCreatedOscs} oscs`,
+  );
+
+  // Eagle takeoff 175 ms secondary wingbeat timer cancels cleanly when switching to airliner within < 175 ms
+  audio.update({
+    dt: 0.05, aglM: 25, nightFactor: 0, rainIntensity: 0, snowIntensity: 0, stormFlash: 0,
+    urbanFactor: 0.2, forestFactor: 0.4, mountainFactor: 0.4, waterFactor: 0, roadProximity: 0,
+    sunAltDeg: 35, clockHour: 13, flying: true, vehicle: 'eagle',
+    eagle: {
+      phase: 'flying', speed: 24, vy: 1, bankDeg: 15, boostBlend: 0, flapPhase: 0.8,
+      flapAmp: 0.85, diveTuck: 0, spreadBrake: 0, thermalLift: 0, cloudVeil: 0, gLoad: 1.2,
+    },
+  });
+  audio.playEagleEvent('takeoff');
+  // Switch to airliner immediately -> pending eagle secondary wingbeat timer must be cancelled
+  audio.update({
+    dt: 0.05, aglM: 80, nightFactor: 0, rainIntensity: 0, snowIntensity: 0, stormFlash: 0,
+    urbanFactor: 0.4, forestFactor: 0, mountainFactor: 0, waterFactor: 0, roadProximity: 0,
+    sunAltDeg: 35, clockHour: 13, flying: true, vehicle: 'airliner',
+    airliner: {
+      phase: 'flying', speed: 80, engineN1: 0.55, bankDeg: 0, spoilers: 0, reverser: 0,
+      gearDeploy: 0, cameraMode: 'chase', stallWarning: false, gearWarning: false, cloudVeil: 0,
+    },
+  });
+  const oscsAfterSwitch = fake.oscs.length;
+  await new Promise((r) => setTimeout(r, 240));
+  assert.equal(fake.oscs.length, oscsAfterSwitch, 'cancelled eagle takeoff timer must not fire after switching to airliner');
+  audio.playEagleEvent('land');
+  audio.setMode('off');
+  audio.dispose();
+});
+
+test('Pillar 4 (Collimated HGS Math, GLSL Hygiene & Integration): exact camera projection, no reversed smoothstep, and guards', () => {
+  // 1. Exact collimated HGS projection at level flight and 30° right bank (camRoll=13.5°, camPitch=-2.6°, flightPath=-3°)
+  const levelProj = projectCockpitHgs({
+    camYawDeg: 315,
+    camPitchDeg: -2.6,
+    camRollDeg: 0,
+    camFovDeg: 40,
+    aircraftYawDeg: 315,
+    flightPathDeg: -3.0,
+    viewportHeightPx: 900,
+    svgHeightPx: 375,
+  });
+  assert.equal(levelProj.horizonRollDeg, 0);
+  assert.ok(levelProj.horizonShiftY < -35 && levelProj.horizonShiftY > -65, `horizonShiftY=${levelProj.horizonShiftY.toFixed(2)}`);
+  assert.ok(Math.abs(levelProj.fpvX) < 1e-4, 'wings-level straight flight must center FPV horizontally');
+  assert.ok(levelProj.fpvY > 4 && levelProj.fpvY < 12, `3° glide below -2.6° cam pitch puts FPV ~0.4° down (fpvY=${levelProj.fpvY.toFixed(2)})`);
+
+  const bankedProj = projectCockpitHgs({
+    camYawDeg: 315,
+    camPitchDeg: -2.6,
+    camRollDeg: 13.5,
+    camFovDeg: 40,
+    aircraftYawDeg: 315,
+    flightPathDeg: -3.0,
+    viewportHeightPx: 900,
+    svgHeightPx: 375,
+  });
+  assert.equal(bankedProj.horizonRollDeg, -13.5, 'horizon roll must match actual camera roll exactly');
+  assert.ok(bankedProj.fpvX > 1.0, `banked right descent must couple FPV laterally onto rotated glideslope (fpvX=${bankedProj.fpvX.toFixed(2)})`);
+
+  // 2. Zero reversed numeric smoothstep(hi, lo, ...) in Pillar 4 shaders (undefined in GLSL ES spec)
+  for (const rel of ['../src/scripts/hero/airliner-model.ts', '../src/scripts/hero/bird-model.ts']) {
+    const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
+    const re = /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g;
+    let m;
+    while ((m = re.exec(src)) !== null) {
+      const e0 = Number(m[1]);
+      const e1 = Number(m[2]);
+      assert.ok(e0 < e1, `reversed GLSL smoothstep(${e0}, ${e1}, ...) in ${rel}`);
+    }
+  }
+
+  // 3. UI & scene.ts contracts
+  const astroSrc = readFileSync(new URL('../src/components/KyotoHero.astro', import.meta.url), 'utf8');
+  const homeSrc = readFileSync(new URL('../src/scripts/hero/home.ts', import.meta.url), 'utf8');
+  const sceneSrc = readFileSync(new URL('../src/scripts/hero/scene.ts', import.meta.url), 'utf8');
+
+  assert.match(astroSrc, /data-flight-pfd/, 'KyotoHero.astro must define collimated HGS/PFD overlay');
+  assert.match(astroSrc, /data-pfd-rung="-3"/, 'KyotoHero.astro must define individually positioned pitch rungs');
+  assert.match(astroSrc, /flight-dot-track--vertical/, 'G/S gauge must use true vertical glideslope track');
+  assert.match(homeSrc, /projectCockpitHgs\(/, 'home.ts must project HGS horizon & FPV from real camera pose');
+  assert.match(homeSrc, /GEAR TR/, 'home.ts must distinguish in-transit gear from locked-down GEAR DN');
+  assert.match(homeSrc, /TDZ|接地位置/, 'landing scorecard must display touchdown zone distance');
+  assert.match(homeSrc, /toggleFlightCamera/, 'home.ts camera toggle button must invoke toggleFlightCamera');
+
+  assert.match(sceneSrc, /airlinerRigReady/, 'scene.ts ensureAirliner must guard concurrent calls until warmup completes');
+  assert.match(sceneSrc, /toggleFlightCamera\(\)/, 'scene.ts must expose unified toggleFlightCamera()');
+  assert.match(sceneSrc, /playNoseTouchdown\(/, 'scene.ts must fire playNoseTouchdown on nose gear derotation');
+  assert.match(sceneSrc, /playGpwsCallout\(/, 'scene.ts must fire playGpwsCallout on radio-altimeter descent');
+  assert.match(sceneSrc, /audioEagleArg\.gLoad\s*=/, 'scene.ts must pass eagle gLoad into heroAudio.update');
+  assert.match(sceneSrc, /audioAirlinerArg\.gearDeploy\s*=/, 'scene.ts must pass airliner gearDeploy into heroAudio.update');
+  assert.match(sceneSrc, /birdRig\?\.dispose\(\)/, 'scene.ts onPageHide must dispose birdRig');
+  assert.match(sceneSrc, /airlinerRig\?\.dispose\(\)/, 'scene.ts onPageHide must dispose airlinerRig');
+});
