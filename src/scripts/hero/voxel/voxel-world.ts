@@ -11,18 +11,14 @@ import type { Bridge } from '../bridges.ts';
 import type { RailwayRoute } from '../railway-path.ts';
 import type { SacredBuilding } from '../../kansai/sacred-models.ts';
 import type { GroundFn, LandmarkBuilder } from '../landmark-builder.ts';
-import type { TerrainTextures } from './voxel-terrain.ts';
-import type { CreateVoxelForestOptions, ForestPhotoSource } from './voxel-trees.ts';
+import type { BuildVoxelTerrainOptions, TerrainTextures } from './voxel-terrain.ts';
+import type { CreateVoxelForestOptions, ForestPhotoSource, PrewarmVoxelTreeTemplatesOptions } from './voxel-trees.ts';
+import type { BuildVoxelRoadsAsyncOptions, RoadHeightFn } from './voxel-roads.ts';
+import type { VoxelStreetPropsBakeOptions } from './voxel-street-props.ts';
+import type { BuildVoxelSacredLodOptions } from './voxel-sacred.ts';
+import type { LiveTrainFleet } from './voxel-vehicles.ts';
 import { VoxelLightRig } from './voxel-shader.ts';
 import { buildVoxelTerrain } from './voxel-terrain.ts';
-import {
-  buildVoxelRoads,
-  buildVoxelRoadsAsync,
-  type BuildVoxelRoadsAsyncOptions,
-  type BuildVoxelRoadsOptions,
-  type RoadHeightFn,
-} from './voxel-roads.ts';
-import { buildVoxelBridges, buildVoxelBiwaBridges, buildVoxelTransportSpans } from './voxel-bridges.ts';
 import {
   buildVoxelCityAsync,
   buildVoxelCitySteps,
@@ -32,32 +28,16 @@ import {
   type VoxelCityData,
   type VoxelCityPredicate,
 } from './voxel-buildings.ts';
-import {
-  buildVoxelStreetProps,
-  buildVoxelStreetPropsAsync,
-  type VoxelStreetPropsBakeOptions,
-  type VoxelStreetPropsOptions,
-} from './voxel-street-props.ts';
 import { createVoxelForest, prewarmVoxelTreeTemplatesAsync } from './voxel-trees.ts';
 import {
-  buildVoxelCampusSteps,
-  buildVoxelDeferredLandmarksAsync,
   buildVoxelOpeningLandmarksAsync,
-  buildVoxelOsakaLandmarksAsync,
-  loadVoxelStationFarAsync,
-  voxelizeThreeObject,
   type VoxelLandmarkBakeOptions,
-} from './voxel-landmarks.ts';
-import { buildVoxelSacredLodSteps, type BuildVoxelSacredLodOptions } from './voxel-sacred.ts';
+} from './voxel-landmarks-vxb.ts';
 import {
-  buildVoxelCarsSteps,
-  buildVoxelRailways,
-  buildVoxelRailwaysAsync,
   createTrafficAudioProbe,
   resetTrafficAudioProbe,
-  type LiveTrainFleet,
   type TrafficAudioProbe,
-} from './voxel-vehicles.ts';
+} from './voxel-traffic-probe.ts';
 
 export {
   createTrafficAudioProbe,
@@ -65,6 +45,95 @@ export {
   type LiveTrainFleet,
   type TrafficAudioProbe,
 };
+
+export interface VoxelizeObjectInPlaceOptions {
+  preserveNames?: RegExp;
+  name?: string;
+  maxDim?: number;
+  chunkSpan?: number;
+}
+
+type VoxelizeThreeObjectFn = typeof import('./voxel-landmarks.ts').voxelizeThreeObject;
+
+function voxelizeObjectInPlaceWith(
+  voxelizeFn: VoxelizeThreeObjectFn,
+  lights: VoxelLightRig,
+  root: THREE.Object3D,
+  env: Env,
+  voxelSize = 1.0,
+  opts?: VoxelizeObjectInPlaceOptions,
+): { object: THREE.Object3D; dispose: () => void } {
+  const toConvert = new THREE.Group();
+  root.updateMatrixWorld(true);
+
+  // Handle a standalone THREE.Mesh (e.g. buildKameokaCampus) cleanly by wrapping into a Group
+  if (root instanceof THREE.Mesh && root.children.length === 0) {
+    const voxelGroup = voxelizeFn(root, env, lights, voxelSize, {
+      maxDim: opts?.maxDim ?? 192,
+      chunkSpan: opts?.chunkSpan ?? 140,
+      name: opts?.name ?? `voxel-${root.name || 'mesh'}`,
+    });
+    root.geometry?.dispose();
+    if (Array.isArray(root.material)) {
+      for (const m of root.material) m.dispose();
+    } else {
+      root.material?.dispose();
+    }
+    const dispose = () => {
+      const mats = new Set<THREE.Material>();
+      voxelGroup.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry?.dispose();
+          if (Array.isArray(o.material)) o.material.forEach((m) => mats.add(m));
+          else if (o.material) mats.add(o.material);
+        }
+      });
+      mats.forEach((m) => m.dispose());
+    };
+    return { object: voxelGroup, dispose };
+  }
+
+  const children = root.children.slice();
+  for (const child of children) {
+    if (opts?.preserveNames && opts.preserveNames.test(child.name)) continue;
+    root.remove(child);
+    toConvert.add(child);
+  }
+
+  let voxelGroup: THREE.Group | null = null;
+  if (toConvert.children.length > 0) {
+    voxelGroup = voxelizeFn(toConvert, env, lights, voxelSize, {
+      maxDim: opts?.maxDim ?? 192,
+      chunkSpan: opts?.chunkSpan ?? 140,
+      name: opts?.name ?? `voxel-${root.name || 'object'}`,
+    });
+    toConvert.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry?.dispose();
+        if (Array.isArray(obj.material)) {
+          for (const m of obj.material) m.dispose();
+        } else {
+          obj.material?.dispose();
+        }
+      }
+    });
+    root.add(voxelGroup);
+  }
+
+  const dispose = () => {
+    if (!voxelGroup) return;
+    const mats = new Set<THREE.Material>();
+    voxelGroup.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.geometry?.dispose();
+        if (Array.isArray(o.material)) o.material.forEach((m) => mats.add(m));
+        else if (o.material) mats.add(o.material);
+      }
+    });
+    mats.forEach((m) => m.dispose());
+  };
+  return { object: root, dispose };
+}
 
 /**
  * Integrated MagicaVoxel-inspired 3D Kyoto/Kansai world builder (#1-#6: terrain, buildings,
@@ -112,43 +181,31 @@ export function createVoxelWorldRuntime() {
       tex: TerrainTextures,
       segments = 640,
       initialPositions?: Float32Array,
-      options?: { tier?: number },
+      options?: BuildVoxelTerrainOptions,
     ) {
       return buildVoxelTerrain(env, lights, hf, initialEye, tex, segments, initialPositions, options);
     },
 
-    buildRoads(
-      env: Env,
-      hf: Heightfield,
-      lines: LineFeature[],
-      roadHeight?: RoadHeightFn,
-      options?: BuildVoxelRoadsOptions,
-    ) {
-      return buildVoxelRoads(env, lights, hf, lines, roadHeight, options);
+    loadVoxelRoads() {
+      return import('./voxel-roads.ts');
     },
 
-    buildRoadsAsync(
+    async buildRoadsAsync(
       env: Env,
       hf: Heightfield,
       lines: LineFeature[],
       roadHeight?: RoadHeightFn,
       options?: BuildVoxelRoadsAsyncOptions,
     ) {
+      const { buildVoxelRoadsAsync } = await import('./voxel-roads.ts');
       return buildVoxelRoadsAsync(env, lights, hf, lines, roadHeight, options);
     },
 
-    buildStreetProps(
-      env: Env,
-      hf: Pick<Heightfield, 'height'>,
-      lines: LineFeature[],
-      buildings: { boxes: BoxBuilding[]; polys: PolyBuilding[] },
-      roadHeight?: (x: number, z: number, dx: number, dz: number) => number,
-      options?: VoxelStreetPropsOptions,
-    ) {
-      return buildVoxelStreetProps(env, lights, hf, lines, buildings, roadHeight, options);
+    loadVoxelStreetProps() {
+      return import('./voxel-street-props.ts');
     },
 
-    buildStreetPropsAsync(
+    async buildStreetPropsAsync(
       env: Env,
       hf: Pick<Heightfield, 'height'>,
       lines: LineFeature[],
@@ -156,23 +213,31 @@ export function createVoxelWorldRuntime() {
       roadHeight?: (x: number, z: number, dx: number, dz: number) => number,
       options?: VoxelStreetPropsBakeOptions,
     ) {
+      const { buildVoxelStreetPropsAsync } = await import('./voxel-street-props.ts');
       return buildVoxelStreetPropsAsync(env, lights, hf, lines, buildings, roadHeight, options);
     },
 
-    buildBridges(env: Env, hf: Heightfield, lines: LineFeature[], channel: KamoChannel) {
-      return buildVoxelBridges(env, lights, hf, lines, channel);
+    loadVoxelBridges() {
+      return import('./voxel-bridges.ts');
     },
 
-    buildBiwaBridges(env: Env) {
-      return buildVoxelBiwaBridges(env, lights);
+    async buildBridgesAsync(env: Env, hf: Heightfield, lines: LineFeature[], channel: KamoChannel) {
+      const { buildVoxelBridges: build } = await import('./voxel-bridges.ts');
+      return build(env, lights, hf, lines, channel);
     },
 
-    buildTransportSpans(
+    async buildBiwaBridgesAsync(env: Env) {
+      const { buildVoxelBiwaBridges: build } = await import('./voxel-bridges.ts');
+      return build(env, lights);
+    },
+
+    async buildTransportSpans(
       env: Env,
       source: TransportSpan[],
       ground: (x: number, z: number) => number,
       custom: Bridge[],
     ) {
+      const { buildVoxelTransportSpans } = await import('./voxel-bridges.ts');
       return buildVoxelTransportSpans(env, lights, source, ground, custom);
     },
 
@@ -247,8 +312,11 @@ export function createVoxelWorldRuntime() {
       return buildVoxelResidentCity(env, lights, hf, data, detailBox, yieldStep, options);
     },
 
-    prewarmTreeTemplatesAsync(yieldSlice?: () => Promise<void>) {
-      return prewarmVoxelTreeTemplatesAsync(yieldSlice);
+    prewarmTreeTemplatesAsync(
+      yieldOrOptions?: (() => Promise<void>) | PrewarmVoxelTreeTemplatesOptions,
+      maybeOptions?: { nearOnly?: boolean },
+    ) {
+      return prewarmVoxelTreeTemplatesAsync(yieldOrOptions, maybeOptions);
     },
 
     createForest(
@@ -280,72 +348,79 @@ export function createVoxelWorldRuntime() {
       );
     },
 
+    loadVoxelLandmarks() {
+      return import('./voxel-landmarks.ts');
+    },
+
     buildOpeningLandmarksAsync(env: Env, hf: Heightfield, options?: VoxelLandmarkBakeOptions) {
       return buildVoxelOpeningLandmarksAsync(env, lights, hf, options);
     },
 
-    buildDeferredLandmarksAsync(
+    async buildDeferredLandmarksAsync(
       env: Env,
       hf: Heightfield,
       extraParts: Part[] = [],
       fadeStart = -10,
       options?: VoxelLandmarkBakeOptions,
     ) {
+      const { buildVoxelDeferredLandmarksAsync } = await import('./voxel-landmarks.ts');
       return buildVoxelDeferredLandmarksAsync(env, lights, hf, extraParts, fadeStart, options);
     },
 
-    loadStationFarAsync(
+    async loadStationFarAsync(
       env: Env,
       hf: Pick<Heightfield, 'height'>,
       station: THREE.Vector3,
       loadBinary: (file: string, priority?: RequestPriority) => Promise<Uint8Array>,
     ) {
+      const { loadVoxelStationFarAsync } = await import('./voxel-landmarks.ts');
       return loadVoxelStationFarAsync(env, lights, hf, station, loadBinary);
     },
 
-    buildCampusSteps(env: Env, hf: Heightfield) {
-      return buildVoxelCampusSteps(env, lights, hf);
+    async buildCampusStepsAsync(env: Env, hf: Heightfield) {
+      const { buildVoxelCampusSteps: build } = await import('./voxel-landmarks.ts');
+      return build(env, lights, hf);
     },
 
-    buildOsakaLandmarksAsync(
+    async buildOsakaLandmarksAsync(
       env: Env,
       ground: GroundFn,
       extras: readonly ((b: LandmarkBuilder, ground: GroundFn) => void)[] = [],
     ) {
+      const { buildVoxelOsakaLandmarksAsync } = await import('./voxel-landmarks.ts');
       return buildVoxelOsakaLandmarksAsync(env, lights, ground, extras);
     },
 
-    buildSacredLodSteps(
+    loadVoxelSacred() {
+      return import('./voxel-sacred.ts');
+    },
+
+    async buildSacredLodStepsAsync(
       sites: readonly SacredBuilding[],
       ground: (x: number, z: number) => number,
       env: Env,
       options?: BuildVoxelSacredLodOptions,
     ) {
-      return buildVoxelSacredLodSteps(sites, ground, env, lights, options);
+      const { buildVoxelSacredLodSteps: build } = await import('./voxel-sacred.ts');
+      return build(sites, ground, env, lights, options);
     },
 
-    buildCarsSteps(
+    loadVoxelVehicles() {
+      return import('./voxel-vehicles.ts');
+    },
+
+    async buildCarsStepsAsync(
       env: Env,
       hf: Heightfield,
       lines: LineFeature[],
       quality: number,
       roadHeight?: (x: number, z: number, dx: number, dz: number) => number,
     ) {
-      return buildVoxelCarsSteps(env, lights, hf, lines, quality, roadHeight);
+      const { buildVoxelCarsSteps: build } = await import('./voxel-vehicles.ts');
+      return build(env, lights, hf, lines, quality, roadHeight);
     },
 
-    buildRailways(
-      env: Env,
-      ground: (x: number, z: number) => number,
-      routes: RailwayRoute[],
-      katsuraModeled = false,
-      network: LineFeature[] = [],
-      trackBox?: Box,
-    ) {
-      return buildVoxelRailways(env, lights, ground, routes, katsuraModeled, network, trackBox);
-    },
-
-    buildRailwaysAsync(
+    async buildRailwaysAsync(
       env: Env,
       ground: (x: number, z: number) => number,
       routes: RailwayRoute[],
@@ -354,6 +429,7 @@ export function createVoxelWorldRuntime() {
       trackBox?: Box,
       options?: { yieldSlice?: () => Promise<void> },
     ) {
+      const { buildVoxelRailwaysAsync } = await import('./voxel-vehicles.ts');
       return buildVoxelRailwaysAsync(env, lights, ground, routes, katsuraModeled, network, trackBox, options);
     },
 
@@ -362,82 +438,14 @@ export function createVoxelWorldRuntime() {
      * Kameoka campus, airport structures) into Greedy-Meshed voxel meshes while optionally preserving
      * named light/glow sub-objects. Also returns a clean `dispose()` callback for voxel GPU buffers.
      */
-    voxelizeObjectInPlace(
+    async voxelizeObjectInPlaceAsync(
       root: THREE.Object3D,
       env: Env,
       voxelSize = 1.0,
-      opts?: { preserveNames?: RegExp; name?: string; maxDim?: number; chunkSpan?: number },
-    ): { object: THREE.Object3D; dispose: () => void } {
-      const toConvert = new THREE.Group();
-      root.updateMatrixWorld(true);
-
-      // Handle a standalone THREE.Mesh (e.g. buildKameokaCampus) cleanly by wrapping into a Group
-      if (root instanceof THREE.Mesh && root.children.length === 0) {
-        const voxelGroup = voxelizeThreeObject(root, env, lights, voxelSize, {
-          maxDim: opts?.maxDim ?? 192,
-          chunkSpan: opts?.chunkSpan ?? 140,
-          name: opts?.name ?? `voxel-${root.name || 'mesh'}`,
-        });
-        root.geometry?.dispose();
-        if (Array.isArray(root.material)) {
-          for (const m of root.material) m.dispose();
-        } else {
-          root.material?.dispose();
-        }
-        const dispose = () => {
-          const mats = new Set<THREE.Material>();
-          voxelGroup.traverse((o) => {
-            if (o instanceof THREE.Mesh) {
-              o.geometry?.dispose();
-              if (Array.isArray(o.material)) o.material.forEach((m) => mats.add(m));
-              else if (o.material) mats.add(o.material);
-            }
-          });
-          mats.forEach((m) => m.dispose());
-        };
-        return { object: voxelGroup, dispose };
-      }
-
-      const children = root.children.slice();
-      for (const child of children) {
-        if (opts?.preserveNames && opts.preserveNames.test(child.name)) continue;
-        root.remove(child);
-        toConvert.add(child);
-      }
-
-      let voxelGroup: THREE.Group | null = null;
-      if (toConvert.children.length > 0) {
-        voxelGroup = voxelizeThreeObject(toConvert, env, lights, voxelSize, {
-          maxDim: opts?.maxDim ?? 192,
-          chunkSpan: opts?.chunkSpan ?? 140,
-          name: opts?.name ?? `voxel-${root.name || 'object'}`,
-        });
-        toConvert.traverse((obj) => {
-          if (obj instanceof THREE.Mesh) {
-            obj.geometry?.dispose();
-            if (Array.isArray(obj.material)) {
-              for (const m of obj.material) m.dispose();
-            } else {
-              obj.material?.dispose();
-            }
-          }
-        });
-        root.add(voxelGroup);
-      }
-
-      const dispose = () => {
-        if (!voxelGroup) return;
-        const mats = new Set<THREE.Material>();
-        voxelGroup.traverse((o) => {
-          if (o instanceof THREE.Mesh) {
-            o.geometry?.dispose();
-            if (Array.isArray(o.material)) o.material.forEach((m) => mats.add(m));
-            else if (o.material) mats.add(o.material);
-          }
-        });
-        mats.forEach((m) => m.dispose());
-      };
-      return { object: root, dispose };
+      opts?: VoxelizeObjectInPlaceOptions,
+    ): Promise<{ object: THREE.Object3D; dispose: () => void }> {
+      const { voxelizeThreeObject: voxelize } = await import('./voxel-landmarks.ts');
+      return voxelizeObjectInPlaceWith(voxelize, lights, root, env, voxelSize, opts);
     },
   };
 }

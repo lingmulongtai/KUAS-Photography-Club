@@ -58,17 +58,82 @@ export function occlusionFile(file: string, size: number) {
   return 'occlusion/' + file.replace(/\.bin$/, '-' + size + '.bin');
 }
 
+/** Resample a single-channel (or R-channel of RG) square occlusion grid to `targetSize x targetSize`. */
+function resampleOcclusionChannel(
+  src: ArrayLike<number>,
+  srcSize: number,
+  srcStride: number,
+  targetSize: number,
+): Uint8Array {
+  const out = new Uint8Array(targetSize * targetSize);
+  if (srcSize === targetSize) {
+    for (let i = 0; i < out.length; i++) out[i] = src[i * srcStride] ?? 0;
+    return out;
+  }
+  const scale = srcSize / targetSize;
+  if (srcSize > targetSize && Number.isInteger(scale)) {
+    const inv = 1 / (scale * scale);
+    for (let y = 0; y < targetSize; y++) {
+      const sy0 = y * scale;
+      for (let x = 0; x < targetSize; x++) {
+        const sx0 = x * scale;
+        let sum = 0;
+        for (let dy = 0; dy < scale; dy++) {
+          const row = (sy0 + dy) * srcSize;
+          for (let dx = 0; dx < scale; dx++) {
+            sum += src[(row + sx0 + dx) * srcStride] ?? 0;
+          }
+        }
+        out[y * targetSize + x] = Math.round(sum * inv);
+      }
+    }
+    return out;
+  }
+  // Bilinear sample for upsampling (e.g. 1024 -> 2048) or non-integer scale ratios.
+  for (let y = 0; y < targetSize; y++) {
+    const fy = ((y + 0.5) * srcSize) / targetSize - 0.5;
+    const y0 = Math.max(0, Math.min(srcSize - 1, Math.floor(fy)));
+    const y1 = Math.min(srcSize - 1, y0 + 1);
+    const wy = Math.max(0, Math.min(1, fy - y0));
+    const row0 = y0 * srcSize;
+    const row1 = y1 * srcSize;
+    for (let x = 0; x < targetSize; x++) {
+      const fx = ((x + 0.5) * srcSize) / targetSize - 0.5;
+      const x0 = Math.max(0, Math.min(srcSize - 1, Math.floor(fx)));
+      const x1 = Math.min(srcSize - 1, x0 + 1);
+      const wx = Math.max(0, Math.min(1, fx - x0));
+      const c00 = src[(row0 + x0) * srcStride] ?? 0;
+      const c10 = src[(row0 + x1) * srcStride] ?? 0;
+      const c01 = src[(row1 + x0) * srcStride] ?? 0;
+      const c11 = src[(row1 + x1) * srcStride] ?? 0;
+      const top = c00 + (c10 - c00) * wx;
+      const bot = c01 + (c11 - c01) * wx;
+      out[y * targetSize + x] = Math.round(top + (bot - top) * wy);
+    }
+  }
+  return out;
+}
+
 /** Regional green and city red share one mipmapped texture on the ground material. */
 export function occlusionTexture(coverage: Uint8Array<ArrayBuffer>, size: number, core?: THREE.DataTexture) {
   if (coverage.length !== size * size) throw new Error('Unexpected building coverage dimensions');
-  const corePixels = core?.image.data;
+  const corePixels = core?.image?.data as ArrayLike<number> | undefined;
   let pixels = coverage;
-  if (corePixels) {
-    if (corePixels.length !== coverage.length) throw new Error('Incompatible city coverage dimensions');
+  if (corePixels && corePixels.length > 0) {
+    const coreStride = core!.format === THREE.RGFormat ? 2 : 1;
+    const coreTexels = Math.floor(corePixels.length / coreStride);
+    const coreSize = Math.round(Math.sqrt(coreTexels));
+    if (coreSize * coreSize !== coreTexels || coreSize <= 0) {
+      throw new Error('Incompatible city coverage dimensions');
+    }
+    const alignedCore =
+      coreSize === size && coreStride === 1
+        ? corePixels
+        : resampleOcclusionChannel(corePixels, coreSize, coreStride, size);
     pixels = new Uint8Array(coverage.length * 2);
     for (let i = 0; i < coverage.length; i++) {
-      pixels[2*i] = corePixels[i];
-      pixels[2*i+1] = coverage[i];
+      pixels[2 * i] = alignedCore[i] ?? 0;
+      pixels[2 * i + 1] = coverage[i];
     }
   }
   // rows run from north (minZ) to south, which is v = 0 → 1 in the shader: no flip

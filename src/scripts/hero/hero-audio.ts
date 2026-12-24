@@ -1,9 +1,8 @@
 import type { AirlinerCameraMode, AirlinerPhase, FlapsSetting, TouchdownGrade } from './airliner-flight';
 import type { EagleFlightPhase } from './bird-flight';
+import { SOUND_STORAGE_KEY, parseSoundMode, type SoundMode } from './sound-prefs.ts';
 
-export type SoundMode = 'off' | 'soft' | 'on';
-
-export const SOUND_STORAGE_KEY = 'kuas-hero-sound-v1';
+export { SOUND_STORAGE_KEY, parseSoundMode, type SoundMode };
 
 /** Downstroke phase angle (rad) where an eagle wingbeat sound fires cleanly on each power stroke. */
 export const WINGBEAT_TRIGGER_RAD = 1.25;
@@ -18,11 +17,6 @@ const smooth01 = (x: number, edge0: number, edge1: number) => {
   const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
 };
-
-export function parseSoundMode(value: unknown): SoundMode {
-  if (value === 'off' || value === 'soft' || value === 'on') return value;
-  return 'on';
-}
 
 export function soundModeGain(mode: SoundMode): number {
   if (mode === 'off') return 0;

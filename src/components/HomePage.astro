@@ -54,14 +54,17 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
           store.set(base, { response, abort });
         }
       };
-      // Wave 1 (pre-DCL): prime ONLY tiny metadata + opening DEMs at 'low' priority so the browser
-      // never congests connections or starves CSS / <script type="module"> JS bundles!
+      // Wave 1 (pre-DCL): prime ONLY tiny metadata + near opening DEM at 'low' priority so the browser
+      // never congests connections or starves CSS / <script type="module"> JS bundles (terrain-far.bin is
+      // 870 KB and starts in Wave 2 right after HomePage.js parses).
+      const needsRegionAtOpen = isOuterOpening || Boolean(requestedView && requestedView !== 'shogunzuka');
       const headAssets = [
         ['/kyoto/terrain.json', 'low'],
-        ['/kyoto/regions.json', 'low'],
-        ['/kyoto/terrain-far.bin', 'low'],
         [isOuterOpening ? '/kyoto/terrain-outer.bin' : '/kyoto/terrain-near.bin', 'low'],
       ];
+      if (needsRegionAtOpen) {
+        headAssets.push(['/kyoto/regions.json', 'low']);
+      }
       queueAssets(headAssets);
       // Wave 2: fired by startup-assets.ts the instant JS bundles finish downloading (with a load fallback)
       // so JS modules download at 100% uncontested bandwidth and buildings.bin is never double-fetched!
@@ -71,6 +74,7 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
         wave2Queued = true;
         const bodyAssets = isKameoka
           ? [
+              ['/kyoto/terrain-far.bin', 'low'],
               ['/kyoto/terrain-near.bin', 'low'],
               ['/kyoto/terrain-kameoka-campus.bin', 'low'],
               ['/kyoto/aerial-wide' + texExt, 'low'],
@@ -78,7 +82,7 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
               ['/kyoto/buildings-kameoka.json', 'low'],
               ['/kyoto/buildings-kameoka.bin', 'low'],
               ['/kyoto/lines-kameoka.bin', 'low'],
-              ['/kyoto/occlusion/buildings-kameoka-2048.bin', 'low'],
+              ['/kyoto/occlusion/buildings-kameoka-1024.bin', 'low'],
               ['/kyoto/forest-masks/lines-kameoka.bin', 'low'],
               ['/kyoto/aerial-kameoka-campus-mobile' + texExt, 'low'],
               ['/kyoto/buildings-tamba-lod.json.gz', 'low'],
@@ -88,13 +92,20 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
               ['/kyoto/buildings.json', 'low'],
               ['/kyoto/buildings.bin', 'low'],
               ['/kyoto/lines.bin', 'low'],
+              ['/kyoto/tunnels.json.gz', 'low'],
+              ['/kyoto/water-arashiyama.json.gz', 'low'],
+              ['/kyoto/water-kamo.json.gz', 'low'],
               ['/kyoto/aerial-basin-mobile' + texExt, 'low'],
               ['/kyoto/voxel-landmarks-opening.vxb.gz', 'low'],
             ]
           : [
+              ['/kyoto/terrain-far.bin', 'low'],
               ['/kyoto/buildings.json', 'low'],
               ['/kyoto/buildings.bin', 'low'],
               ['/kyoto/lines.bin', 'low'],
+              ['/kyoto/tunnels.json.gz', 'low'],
+              ['/kyoto/water-arashiyama.json.gz', 'low'],
+              ['/kyoto/water-kamo.json.gz', 'low'],
               ['/kyoto/woodland-density-near.bin', 'low'],
               ['/kyoto/forest-biome-near.bin', 'low'],
               ['/kyoto/forest-masks/lines.bin', 'low'],
@@ -102,14 +113,16 @@ const reel = await reelPhotos(lang, { outingsOnly: true });
               ['/kyoto/voxel-landmarks-opening.vxb.gz', 'low'],
               ['/kyoto/aerial-basin-mobile' + texExt, 'low'],
               ['/kyoto/aerial-wide' + texExt, 'low'],
-              ['/kyoto/occlusion/buildings-2048.bin', 'low'],
+              ['/kyoto/occlusion/buildings-1024.bin', 'low'],
             ];
+        if (!needsRegionAtOpen) {
+          bodyAssets.push(['/kyoto/regions.json', 'low']);
+        }
         if (!requestedView || requestedView === 'shogunzuka') {
           bodyAssets.push(['/kyoto/aerial-higashiyama-mobile' + texExt, 'low']);
         }
         if (isOpeningDark) {
           bodyAssets.push(['/kyoto/southern-night-lights.bin', 'low']);
-          bodyAssets.push(['/kyoto/stars.bin', 'low']);
         }
         queueAssets(bodyAssets);
       };

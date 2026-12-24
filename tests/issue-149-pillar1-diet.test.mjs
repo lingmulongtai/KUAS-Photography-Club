@@ -411,7 +411,7 @@ test('Pillar 1 review regressions: steady cloudHistory completes, distantBasin p
   const sceneSrc = fs.readFileSync(new URL('../src/scripts/hero/scene.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(sceneSrc, /cloudHistory\.render[\s\S]{0,160}else\s*\{\s*cloudHistory\.releaseTargets\(\)/);
   assert.match(sceneSrc, /let railwaysDone = false;/);
-  assert.match(sceneSrc, /await buildGradeCrossingsAsync\(/);
+  assert.match(sceneSrc, /await (?:rc\.)?buildGradeCrossingsAsync\(/);
   assert.match(sceneSrc, /waterReflection\.unregisterWater\(regionWater\)/);
   assert.match(sceneSrc, /cloudBlur\.dispose\(\)/);
   assert.match(sceneSrc, /waterReflection\.getRenderTargetBytes\(\)/);

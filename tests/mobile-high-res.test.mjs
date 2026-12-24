@@ -360,7 +360,7 @@ test('Mobile OLED quality pipeline configures 0.85 quality, 2.0x DPR, 3072px tig
 
   const scene = read('src/scripts/hero/scene.ts');
   assert.match(scene, /opts\.quality\s*<\s*0\.75\s*\?\s*1\.5\s*:\s*coarse\s*\?\s*2\.0\s*:\s*2\.25/);
-  assert.match(scene, /createSunShadow\(renderer,\s*scene,\s*env,\s*adaptiveQuality\.effects\.shadowSize\)/);
+  assert.match(scene, /createSunShadow\(renderer,\s*scene,\s*env,\s*adaptiveQuality\.effects\.shadowSize(?:,\s*sharedShaderWarmup)?\)/);
   assert.match(scene, /opts\.quality\s*>=\s*0\.95\s*\?\s*640\s*:\s*opts\.quality\s*>\s*0\.75\s*\?\s*576\s*:\s*400/);
   assert.match(scene, /opts\.quality\s*>=\s*0\.95\s*&&\s*maxTextureSize\s*>=\s*4096\s*\?\s*atlas\s*:\s*opts\.quality\s*>\s*0\.75\s*&&\s*maxTextureSize\s*>=\s*4096\s*\?\s*atlas\.compact\s*:\s*atlas\.mobile/);
   assert.match(scene, /terrain\.setAerialCity\(full,\s*targetBasinVariant\.sheets\);/);

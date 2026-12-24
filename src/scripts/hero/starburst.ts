@@ -1206,12 +1206,17 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
     aspect: 1.6,
   };
 
-  const allWarmupMeshes = [
-    meshOf(probeQuad),
+  const sunProbeMesh = meshOf(probeQuad);
+  const dayWarmupMeshes: readonly THREE.Mesh[] = Object.freeze([sunProbeMesh]);
+  const nightWarmupMeshes: readonly THREE.Mesh[] = Object.freeze([
     meshOf(extractQuad),
     meshOf(persistQuad),
     meshOf(streakQuad),
     meshOf(accumQuad),
+  ]);
+  const allWarmupMeshes = [
+    sunProbeMesh,
+    ...nightWarmupMeshes,
     meshOf(compositeQuad),
   ];
   const fusedWarmupMeshes = allWarmupMeshes.slice(0, 5);
@@ -1222,6 +1227,8 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
     get warmupMeshes() {
       return fusedComposite ? fusedWarmupMeshes : allWarmupMeshes;
     },
+    dayWarmupMeshes,
+    nightWarmupMeshes,
     setSceneSources(
       sceneTex: THREE.Texture | null,
       overlayTex: THREE.Texture | null,

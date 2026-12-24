@@ -5,12 +5,24 @@ import {
   compileWithTimeout,
   createSlicedShaderWarmup,
   LIVE_COMPILE_SAFETY_MS,
+  type SlicedShaderWarmup,
   type SlicedWarmupTarget,
   type WarmupPriority,
+  type WarmupProgressListener,
 } from './shader-compile.ts';
 
 /** Layer for everything that casts a sun shadow. */
 export const SHADOW_LAYER = 1;
+
+export interface CreateSunShadowOptions {
+  /** Shared sliced shader warmup instance so post and shadow share one time-sliced queue on non-KHR devices. */
+  shaderWarmup?: SlicedShaderWarmup;
+}
+
+export interface SunShadowPrepareOptions {
+  priority?: WarmupPriority;
+  onProgress?: WarmupProgressListener;
+}
 
 /**
  * Sun shadows: a depth map rendered from the sun with an orthographic camera fitted around
@@ -20,7 +32,13 @@ export const SHADOW_LAYER = 1;
  * in userData.depthMaterial. Shaders read the map through SHADOW_GLSL (env.ts) as a depth
  * texture with hardware comparison, which gives bilinear-filtered shadow edges.
  */
-export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scene, env: Env, size: number) {
+export function createSunShadow(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  env: Env,
+  size: number,
+  sharedWarmupOrOptions?: SlicedShaderWarmup | CreateSunShadowOptions,
+) {
   let shadowSize = Math.max(1, Math.round(size));
   const createShadowTarget = (w: number, h: number) => {
     const nextDepth = new THREE.DepthTexture(w, h);
@@ -102,7 +120,12 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   renderer.domElement.addEventListener('webglcontextlost', onContextLost);
   renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
   let lastRender = 0;
-  const slicedWarmup = createSlicedShaderWarmup(renderer);
+  const providedWarmup =
+    sharedWarmupOrOptions && 'enqueue' in sharedWarmupOrOptions
+      ? sharedWarmupOrOptions
+      : sharedWarmupOrOptions?.shaderWarmup;
+  const ownsWarmup = !providedWarmup;
+  const slicedWarmup = providedWarmup ?? createSlicedShaderWarmup(renderer);
   let warmupTarget: THREE.WebGLRenderTarget | null = null;
   const getWarmupTarget = (): THREE.WebGLRenderTarget => {
     if (!warmupTarget) {
@@ -187,8 +210,24 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   }
 
   return {
+    /** Underlying sliced shader warmup scheduler (shared when provided to `createSunShadow`). */
+    shaderWarmup: slicedWarmup,
     /** Precompile shadow-pass depth shaders (custom depthMaterial or fallback) before first sunlit render. */
-    async prepare(object: THREE.Object3D, priority: WarmupPriority = 'normal') {
+    async prepare(
+      object: THREE.Object3D,
+      priorityOrOptions?: WarmupPriority | WarmupProgressListener | SunShadowPrepareOptions,
+      onProgressArg?: WarmupProgressListener,
+    ) {
+      let priority: WarmupPriority = 'normal';
+      let onProgress: WarmupProgressListener | undefined = onProgressArg;
+      if (typeof priorityOrOptions === 'string') {
+        priority = priorityOrOptions;
+      } else if (typeof priorityOrOptions === 'function') {
+        onProgress = priorityOrOptions;
+      } else if (priorityOrOptions) {
+        priority = priorityOrOptions.priority ?? 'normal';
+        onProgress = priorityOrOptions.onProgress ?? onProgressArg;
+      }
       // Compile only actual shadow casters inside a dedicated proxy group. Traversing `object`
       // directly with the SHADOW_LAYER-only camera would also compile every non-caster's colour
       // material against zero lights, producing unused duplicate programs and clogging D3D11.
@@ -226,15 +265,37 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
       };
       if (renderer.extensions?.has?.('KHR_parallel_shader_compile') && typeof renderer.compileAsync === 'function') {
         try {
-          const prevTarget = renderer.getRenderTarget();
-          let compiled: Promise<unknown>;
-          try {
-            renderer.setRenderTarget(target);
-            compiled = renderer.compileAsync(scratch, camera, scene);
-          } finally {
-            renderer.setRenderTarget(prevTarget);
+          const total = scratch.children.length;
+          if (onProgress && total > 1) {
+            let done = 0;
+            const prevTarget = renderer.getRenderTarget();
+            const compiledJobs: Promise<unknown>[] = [];
+            try {
+              renderer.setRenderTarget(target);
+              for (const child of scratch.children) {
+                const compiled = renderer.compileAsync(child, camera, scene);
+                compiledJobs.push(
+                  compileWithTimeout(() => compiled, renderer.getContext?.(), isLiveScene() ? LIVE_COMPILE_SAFETY_MS : 12000).then(() => {
+                    onProgress(++done, total);
+                  }),
+                );
+              }
+            } finally {
+              renderer.setRenderTarget(prevTarget);
+            }
+            await Promise.all(compiledJobs);
+          } else {
+            const prevTarget = renderer.getRenderTarget();
+            let compiled: Promise<unknown>;
+            try {
+              renderer.setRenderTarget(target);
+              compiled = renderer.compileAsync(scratch, camera, scene);
+            } finally {
+              renderer.setRenderTarget(prevTarget);
+            }
+            await compileWithTimeout(() => compiled, renderer.getContext?.(), isLiveScene() ? LIVE_COMPILE_SAFETY_MS : 12000);
+            onProgress?.(total, total);
           }
-          await compileWithTimeout(() => compiled, renderer.getContext?.(), isLiveScene() ? LIVE_COMPILE_SAFETY_MS : 12000);
         } finally {
           disposeProxies();
         }
@@ -250,6 +311,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
           targetScene: scene,
           target: depthWarmupDomain,
           priority,
+          onProgress,
         });
       } finally {
         disposeProxies();
@@ -365,7 +427,7 @@ export function createSunShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scen
       targetAllocated = false;
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
-      slicedWarmup.dispose();
+      if (ownsWarmup) slicedWarmup.dispose();
       warmupTarget?.depthTexture?.dispose();
       warmupTarget?.dispose();
       warmupTarget = null;

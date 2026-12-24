@@ -117,12 +117,25 @@ export interface CreateVoxelForestOptions {
   renderer?: THREE.WebGLRenderer;
   /** Defer impostor atlas GPU baking to cooperative `bakeAsync()` slices during `plantInitialAsync`. */
   deferImpostorBake?: boolean;
+  /**
+   * Opt-in post-ready impostor deferral: `plantInitialAsync` only plants foreground `l <= 1` 3D chunks
+   * and skips baking impostors until the caller invokes `bakeImpostorsAsync()` after `hero:ready`.
+   * Also keeps impostor meshes detached from `group` until baked so opening `prepare(scene)` skips their shaders.
+   */
+  deferImpostorBakeAfterReady?: boolean;
   /** Use compact 256×256×4 impostor atlas (4x VRAM savings) for mobile Tier 0–1. */
   lite?: boolean;
   /** Explicit square impostor atlas resolution in pixels (default `lite ? 256 : 512`). */
   atlasSize?: number;
   /** Optional serializable snapshots to offload chunk scanning & 24B packing to `voxel-forest.worker.ts`. */
   workerInputs?: VoxelForestWorkerInputs;
+}
+
+export interface PrewarmVoxelTreeTemplatesOptions {
+  /** Only prewarm the 9 L0–L1 near/mid templates needed when octahedral impostors render L2–L6. */
+  nearOnly?: boolean;
+  /** Optional cooperative slice yield callback. */
+  yieldSlice?: () => Promise<void>;
 }
 
 export type ForestPhotoSource =
@@ -1368,7 +1381,7 @@ function buildHorizonFar(): CachedVoxelTreeTemplateData {
   );
 }
 
-const VOXEL_TREE_TEMPLATE_BUILDERS: readonly (readonly [
+const NEAR_VOXEL_TREE_TEMPLATE_BUILDERS: readonly (readonly [
   VoxelTreeTemplateName,
   () => CachedVoxelTreeTemplateData,
 ])[] = [
@@ -1381,6 +1394,12 @@ const VOXEL_TREE_TEMPLATE_BUILDERS: readonly (readonly [
   ['broadleafMid', buildBroadleafMid],
   ['cedarMid', buildCedarMid],
   ['bambooMid', buildBambooMid],
+];
+
+const FAR_VOXEL_TREE_TEMPLATE_BUILDERS: readonly (readonly [
+  VoxelTreeTemplateName,
+  () => CachedVoxelTreeTemplateData,
+])[] = [
   ['sakuraStand', buildSakuraStand],
   ['broadleafStand', buildBroadleafStand],
   ['cedarStand', buildCedarStand],
@@ -1393,47 +1412,110 @@ const VOXEL_TREE_TEMPLATE_BUILDERS: readonly (readonly [
   ['horizonFar', buildHorizonFar],
 ];
 
+const VOXEL_TREE_TEMPLATE_BUILDERS: readonly (readonly [
+  VoxelTreeTemplateName,
+  () => CachedVoxelTreeTemplateData,
+])[] = [
+  ...NEAR_VOXEL_TREE_TEMPLATE_BUILDERS,
+  ...FAR_VOXEL_TREE_TEMPLATE_BUILDERS,
+];
+
 const DEFAULT_TEMPLATE_PREWARM_YIELD = (): Promise<void> => yieldFrameWork(3);
-let prewarmTemplatesInFlight: Promise<void> | null = null;
+let prewarmNearInFlight: Promise<void> | null = null;
+let prewarmAllInFlight: Promise<void> | null = null;
+
+async function runTemplatePrewarm(
+  builders: readonly (readonly [VoxelTreeTemplateName, () => CachedVoxelTreeTemplateData])[],
+  yieldSlice: () => Promise<void>,
+  explicitYield: boolean,
+): Promise<void> {
+  let sliceStart = performance.now();
+  let builtInSlice = 0;
+
+  for (let i = 0; i < builders.length; i++) {
+    const [name, build] = builders[i];
+    if (cachedTemplateData[name]) continue;
+
+    cachedTemplateData[name] = build();
+    builtInSlice++;
+
+    if (performance.now() - sliceStart >= 3 || (explicitYield && builtInSlice >= 2)) {
+      await yieldSlice();
+      sliceStart = performance.now();
+      builtInSlice = 0;
+    }
+  }
+}
 
 /**
- * Cooperatively build and cache all 19 procedural voxel tree templates into module-scope
+ * Cooperatively build and cache procedural voxel tree templates into module-scope
  * raw buffers so subsequent `buildVoxelTreeTemplates()` / `createVoxelForest()` calls do not
  * trigger a synchronous 450+ ms Long Task on slow mobile CPUs.
+ *
+ * Pass `{ nearOnly: true }` to only prewarm the 9 L0–L1 near/mid templates on the critical path
+ * (far L2–L6 templates are unused when octahedral impostors are active and lazy-build on demand otherwise).
  */
 export async function prewarmVoxelTreeTemplatesAsync(
-  yieldSlice: () => Promise<void> = DEFAULT_TEMPLATE_PREWARM_YIELD,
+  yieldOrOptions?: (() => Promise<void>) | PrewarmVoxelTreeTemplatesOptions,
+  maybeOptions?: { nearOnly?: boolean },
 ): Promise<void> {
-  if (prewarmTemplatesInFlight) return prewarmTemplatesInFlight;
+  let yieldSlice: () => Promise<void> = DEFAULT_TEMPLATE_PREWARM_YIELD;
+  let nearOnly = false;
+  if (typeof yieldOrOptions === 'function') {
+    yieldSlice = yieldOrOptions;
+    nearOnly = Boolean(maybeOptions?.nearOnly);
+  } else if (yieldOrOptions && typeof yieldOrOptions === 'object') {
+    if (typeof yieldOrOptions.yieldSlice === 'function') {
+      yieldSlice = yieldOrOptions.yieldSlice;
+    }
+    nearOnly = Boolean(yieldOrOptions.nearOnly);
+  }
 
   const explicitYield = yieldSlice !== DEFAULT_TEMPLATE_PREWARM_YIELD;
-  const run = (async () => {
-    let sliceStart = performance.now();
-    let builtInSlice = 0;
 
-    for (let i = 0; i < VOXEL_TREE_TEMPLATE_BUILDERS.length; i++) {
-      const [name, build] = VOXEL_TREE_TEMPLATE_BUILDERS[i];
-      if (cachedTemplateData[name]) continue;
-
-      cachedTemplateData[name] = build();
-      builtInSlice++;
-
-      if (performance.now() - sliceStart >= 3 || (explicitYield && builtInSlice >= 2)) {
-        await yieldSlice();
-        sliceStart = performance.now();
-        builtInSlice = 0;
+  if (nearOnly) {
+    if (prewarmNearInFlight) return prewarmNearInFlight;
+    if (prewarmAllInFlight) return prewarmAllInFlight;
+    const run = runTemplatePrewarm(NEAR_VOXEL_TREE_TEMPLATE_BUILDERS, yieldSlice, explicitYield);
+    prewarmNearInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (prewarmNearInFlight === run) {
+        prewarmNearInFlight = null;
       }
     }
+    return;
+  }
+
+  if (prewarmAllInFlight) return prewarmAllInFlight;
+  const run = (async () => {
+    if (prewarmNearInFlight) await prewarmNearInFlight;
+    await runTemplatePrewarm(VOXEL_TREE_TEMPLATE_BUILDERS, yieldSlice, explicitYield);
   })();
 
-  prewarmTemplatesInFlight = run;
+  prewarmAllInFlight = run;
   try {
     await run;
   } finally {
-    if (prewarmTemplatesInFlight === run) {
-      prewarmTemplatesInFlight = null;
+    if (prewarmAllInFlight === run) {
+      prewarmAllInFlight = null;
     }
   }
+}
+
+export { prewarmVoxelTreeTemplatesAsync as prewarmTreeTemplatesAsync };
+
+function buildNearVoxelTreeTemplates(): Partial<Record<VoxelTreeTemplateName, VoxelTreeTemplate>> {
+  const out: Partial<Record<VoxelTreeTemplateName, VoxelTreeTemplate>> = {};
+  for (let i = 0; i < NEAR_VOXEL_TREE_TEMPLATE_BUILDERS.length; i++) {
+    const [name, build] = NEAR_VOXEL_TREE_TEMPLATE_BUILDERS[i];
+    if (!cachedTemplateData[name]) {
+      cachedTemplateData[name] = build();
+    }
+    out[name] = materializeTemplate(cachedTemplateData[name]!);
+  }
+  return out;
 }
 
 /**
@@ -1718,6 +1800,7 @@ export function createVoxelForest(
   const templateMetrics = {} as Record<VoxelTreeTemplateName, WorkerTemplateMetric>;
   const templateGeos: Partial<Record<VoxelTreeTemplateName, THREE.BufferGeometry>> = {};
   const l1ShadowCrownGeos = new Map<number, THREE.BufferGeometry>();
+  const deferImpostorBakeAfterReady = Boolean(options?.deferImpostorBakeAfterReady);
   let impostorAtlas: VoxelTreeImpostorAtlas | null = null;
 
   const releaseUsedTemplateGeometries = () => {
@@ -1730,33 +1813,29 @@ export function createVoxelForest(
   };
 
   {
-    const rawTemplates = buildVoxelTreeTemplates();
     const useImpostors = Boolean(options?.renderer);
+    // When impostors render L2–L6, avoid building the 10 unused far 3D templates on the critical path.
+    const rawTemplates = useImpostors ? buildNearVoxelTreeTemplates() : buildVoxelTreeTemplates();
     for (const [rawName, tpl] of Object.entries(rawTemplates) as [VoxelTreeTemplateName, VoxelTreeTemplate][]) {
       templateMetrics[rawName] = {
         naturalRadius: tpl.naturalRadius,
         naturalHeight: tpl.naturalHeight,
         footingDepthLocal: Math.max(0, -tpl.raw.bounds.min[1]),
       };
-      if (useImpostors && tpl.lod >= 2) {
-        // L2–L6 render via 4–6 tri octahedral impostors; discard unused 3D far template wrappers immediately.
-        tpl.geometry.dispose();
-      } else {
-        templateGeos[rawName] = tpl.geometry;
-      }
+      templateGeos[rawName] = tpl.geometry;
     }
 
     if (options?.renderer) {
       impostorAtlas = createVoxelTreeImpostorAtlas(
         options.renderer,
         {
-          broadleaf: rawTemplates.broadleafNear,
-          cedar: rawTemplates.cedarNear,
-          sakura: rawTemplates.sakuraNear,
-          bamboo: rawTemplates.bambooNear,
+          broadleaf: rawTemplates.broadleafNear!,
+          cedar: rawTemplates.cedarNear!,
+          sakura: rawTemplates.sakuraNear!,
+          bamboo: rawTemplates.bambooNear!,
         },
         {
-          deferBake: options.deferImpostorBake,
+          deferBake: Boolean(options.deferImpostorBake || deferImpostorBakeAfterReady),
           lite: options.lite,
           atlasSize: options.atlasSize,
           onHullsReady: releaseUsedTemplateGeometries,
@@ -2681,7 +2760,9 @@ export function createVoxelForest(
     mesh.renderOrder = level < 0 && useImpostor ? 3 : level <= 0 ? 1 : level + 1;
     mesh.visible = false;
     freezeStaticObject(mesh);
-    group.add(mesh);
+    if (!useImpostor || !deferImpostorBakeAfterReady) {
+      group.add(mesh);
+    }
 
     return {
       level,
@@ -3686,12 +3767,22 @@ export function createVoxelForest(
     });
   };
 
-  const revealBakedImpostorBuckets = () => {
+  const revealBakedImpostorBuckets = (applyStreamFade = false) => {
     if (disposed || !impostorAtlas?.isBaked) return;
+    if (applyStreamFade && env.uTime) {
+      const now = env.uTime.value;
+      for (const rec of activeChunks.values()) {
+        if (rec.level >= 2 && rec.chunkSlot > 0) {
+          rec.fadeStart = now;
+          updateChunkSlot(rec.chunkSlot, rec.childMask, now);
+        }
+      }
+    }
     let shadowTouched = false;
     for (let i = 0; i < levelBuckets.length; i++) {
       const b = levelBuckets[i];
       if (!b.isImpostor) continue;
+      if (b.mesh.parent !== group) group.add(b.mesh);
       const shouldShow = b.count > 0 && bucketCanShow(b);
       if (b.mesh.visible !== shouldShow) {
         b.mesh.visible = shouldShow;
@@ -3701,6 +3792,7 @@ export function createVoxelForest(
     for (let i = 0; i < extraBuckets.length; i++) {
       const b = extraBuckets[i];
       if (!b.isImpostor) continue;
+      if (b.mesh.parent !== group) group.add(b.mesh);
       b.mesh.visible = b.count > 0 && bucketCanShow(b);
     }
     if (shadowTouched) {
@@ -3709,15 +3801,108 @@ export function createVoxelForest(
     }
   };
 
-  const ensureImpostorBaked = (): Promise<void> | null => {
-    if (!impostorAtlas || impostorAtlas.isBaked) return null;
-    return impostorAtlas.bakeAsync(() => yieldFrameWork(4)).then(() => {
-      if (impostorAtlas?.isBaked) {
-        releaseVoxelTreeTemplateCache();
-      }
-      revealBakedImpostorBuckets();
-    });
+  let impostorBakeWork: Promise<void> | null = null;
+  const ensureImpostorBaked = (
+    applyStreamFade = false,
+    yieldSlice?: () => Promise<void>,
+  ): Promise<void> | null => {
+    if (disposed || !impostorAtlas || impostorAtlas.isBaked) return null;
+    if (impostorBakeWork) return impostorBakeWork;
+    const run = impostorAtlas
+      .bakeAsync(yieldSlice ?? (() => yieldFrameWork(4)))
+      .then(() => {
+        if (impostorAtlas?.isBaked) {
+          releaseVoxelTreeTemplateCache();
+        }
+        revealBakedImpostorBuckets(applyStreamFade || streamFadeEnabled);
+      })
+      .finally(() => {
+        if (impostorBakeWork === run) impostorBakeWork = null;
+      });
+    impostorBakeWork = run;
+    return run;
   };
+
+  function bakeImpostorsAsync(yieldSlice?: () => Promise<void>): Promise<void> {
+    if (disposed || !impostorAtlas || impostorAtlas.isBaked) {
+      return Promise.resolve();
+    }
+    return ensureImpostorBaked(true, yieldSlice) ?? Promise.resolve();
+  }
+
+  /** Foreground 3D color/depth meshes needed for Frame 1 shader warmup (excludes all impostor & bake shaders). */
+  function getOpeningWarmupMeshes(): THREE.Object3D[] {
+    if (disposed) return [];
+    const out: THREE.Object3D[] = [];
+    const seenColor = new Set<string>();
+    const seenDepth = new Set<string>();
+    const visit = (buckets: readonly PooledBucket[]) => {
+      for (let i = 0; i < buckets.length; i++) {
+        const b = buckets[i];
+        if (b.isImpostor) continue;
+        const mat = b.mesh.material as THREE.ShaderMaterial;
+        const colorKey = mat.customProgramCacheKey?.() ?? mat.uuid;
+        const depthMat = b.mesh.userData.depthMaterial as THREE.ShaderMaterial | undefined;
+        const depthKey = depthMat ? (depthMat.customProgramCacheKey?.() ?? depthMat.uuid) : '';
+        if (b.isShadow) {
+          if (depthKey && !seenDepth.has(depthKey)) {
+            seenDepth.add(depthKey);
+            out.push(b.mesh);
+          }
+        } else if (!seenColor.has(colorKey)) {
+          seenColor.add(colorKey);
+          out.push(b.mesh);
+        }
+      }
+    };
+    visit(levelBuckets);
+    visit(extraBuckets);
+    return out;
+  }
+
+  /** Impostor color/depth meshes plus the two atlas bake meshes for deferred post-open shader precompilation. */
+  function getImpostorWarmupMeshes(): THREE.Object3D[] {
+    if (disposed || !impostorAtlas) return [];
+    const out: THREE.Object3D[] = [];
+    const seenColor = new Set<string>();
+    const seenDepth = new Set<string>();
+    const shadowCandidates: PooledBucket[] = [];
+    const visit = (buckets: readonly PooledBucket[]) => {
+      for (let i = 0; i < buckets.length; i++) {
+        const b = buckets[i];
+        if (!b.isImpostor) continue;
+        if (b.isShadow) {
+          shadowCandidates.push(b);
+          continue;
+        }
+        const mat = b.mesh.material as THREE.ShaderMaterial;
+        const colorKey = mat.customProgramCacheKey?.() ?? mat.uuid;
+        if (!seenColor.has(colorKey)) {
+          seenColor.add(colorKey);
+          out.push(b.mesh);
+        }
+      }
+    };
+    visit(levelBuckets);
+    visit(extraBuckets);
+    // Prefer L2 shadow buckets (whose `.material` is an impostor color shader and `.userData.depthMaterial`
+    // is the impostor depth shader) over L1 shadow buckets (whose `.material` is the depth shader itself).
+    shadowCandidates.sort((a, b) => b.level - a.level);
+    for (let i = 0; i < shadowCandidates.length; i++) {
+      const b = shadowCandidates[i];
+      const depthMat = (b.mesh.userData.depthMaterial ?? b.mesh.material) as THREE.ShaderMaterial | undefined;
+      const depthKey = depthMat ? (depthMat.customProgramCacheKey?.() ?? depthMat.uuid) : '';
+      if (depthKey && !seenDepth.has(depthKey)) {
+        seenDepth.add(depthKey);
+        out.push(b.mesh);
+      }
+    }
+    const bakeMeshes = impostorAtlas.getBakeWarmupMeshes?.() ?? [];
+    for (let i = 0; i < bakeMeshes.length; i++) {
+      out.push(bakeMeshes[i]);
+    }
+    return out;
+  }
 
   const removeActiveRecord = (rec: ChunkRecord) => {
     if (!rec.active) return;
@@ -4161,7 +4346,7 @@ export function createVoxelForest(
     planted = { eye: { x: eye.x, z: eye.z }, bearing };
     syncActive(eye, bearing);
     const pumpWork = ensurePump();
-    const bakeWork = ensureImpostorBaked();
+    const bakeWork = deferImpostorBakeAfterReady ? null : ensureImpostorBaked();
     if (!bakeWork) return pumpWork;
     return Promise.all([pumpWork, bakeWork]).then(() => {});
   }
@@ -4169,13 +4354,14 @@ export function createVoxelForest(
   function plantInitialAsync(eye: { x: number; z: number }, bearing: number, maxPriority = 4500): Promise<void> {
     planted = { eye: { x: eye.x, z: eye.z }, bearing };
     syncActive(eye, bearing);
-    const bakeWork = ensureImpostorBaked();
+    const effectiveMaxPriority = deferImpostorBakeAfterReady ? Math.min(maxPriority, 2000) : maxPriority;
+    const bakeWork = deferImpostorBakeAfterReady ? null : ensureImpostorBaked();
     let hasPendingNear =
-      (buildingChunk !== null && buildingChunk.priority < maxPriority) ||
-      buildQueue.some((w) => w.priority < maxPriority);
+      (buildingChunk !== null && buildingChunk.priority < effectiveMaxPriority) ||
+      buildQueue.some((w) => w.priority < effectiveMaxPriority);
     if (!hasPendingNear && inFlightChunks.size > 0) {
       for (const w of inFlightChunks.values()) {
-        if (w.priority < maxPriority) {
+        if (w.priority < effectiveMaxPriority) {
           hasPendingNear = true;
           break;
         }
@@ -4186,7 +4372,7 @@ export function createVoxelForest(
       return bakeWork ?? Promise.resolve();
     }
     const nearWork = new Promise<void>((resolve) => {
-      initialWaiters.push({ maxPriority, resolve });
+      initialWaiters.push({ maxPriority: effectiveMaxPriority, resolve });
       void work.then(() => checkInitialWaiters());
     });
     if (!bakeWork) return nearWork;
@@ -4316,7 +4502,7 @@ export function createVoxelForest(
   function follow(eye: { x: number; z: number }, bearing: number): Promise<void> | undefined {
     uForestEye.value.set(eye.x, eye.z);
     maybeRepackExtraForEye(eye.x, eye.z);
-    if (impostorAtlas && !impostorAtlas.isBaked) {
+    if (!deferImpostorBakeAfterReady && impostorAtlas && !impostorAtlas.isBaked) {
       void ensureImpostorBaked();
     }
     maybeShrinkUnderutilizedBuckets();
@@ -4616,6 +4802,9 @@ export function createVoxelForest(
     syncWorkerRoadsAndWater,
     restored,
     dispose,
+    getOpeningWarmupMeshes,
+    getImpostorWarmupMeshes,
+    bakeImpostorsAsync,
     get warmupMeshes(): readonly THREE.Mesh[] { return allWarmupMeshes; },
     get impostorsEnabled() { return impostorAtlas !== null; },
     get impostorsBaked() { return !impostorAtlas || impostorAtlas.isBaked; },

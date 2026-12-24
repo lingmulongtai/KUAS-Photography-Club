@@ -647,7 +647,7 @@ test('voxelizeThreeObject merges multi-mesh Kyoto Station by role (<=3 draw call
   assert.equal(merged.children.length, 3, `expected <=3 merged meshes (generic+facade+atrium), got ${merged.children.length}`);
   const facadeM = merged.children.find((m) => m.material.customProgramCacheKey() === 'voxel-station-facade');
   const atriumM = merged.children.find((m) => m.material.customProgramCacheKey() === 'voxel-station-atrium');
-  const genericM = merged.children.find((m) => m.material.customProgramCacheKey() === 'voxel-three-obj');
+  const genericM = merged.children.find((m) => m.material.name === 'voxel-three-obj' && m.material.customProgramCacheKey() === 'voxel-std-static-opaque');
   assert.ok(facadeM && atriumM && genericM, 'expected all 3 shader roles merged cleanly');
   assert.equal(facadeM.layers.isEnabled(1), true, 'merged facade casts shadows');
   assert.equal(genericM.layers.isEnabled(1), true, 'merged generic casts shadows');
@@ -683,7 +683,7 @@ test('voxelizeThreeObject merges multi-mesh Kyoto Station by role (<=3 draw call
   for (const child of deferred.mesh.children) {
     child.onBeforeRender(null, null, null, child.geometry, fadeMat, null);
     assert.doesNotMatch(child.material.fragmentShader, /\bdiscard\s*;/, 'steady deferred landmark must have ZERO discard');
-    assert.equal(child.material.customProgramCacheKey(), 'voxel-landmarks-opening', 'shares precompiled opening landmark program');
+    assert.equal(child.material.customProgramCacheKey(), 'voxel-std-static-opaque', 'shares unified static opaque voxel program');
     assert.equal(Object.prototype.hasOwnProperty.call(child, 'onBeforeRender'), false, 'steady deferred landmark clears onBeforeRender');
     child.geometry.dispose();
   }

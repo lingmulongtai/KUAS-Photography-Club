@@ -7,7 +7,7 @@ import type {buildTerrain} from './terrain';
 import {BANK, PADDY, RELIEF_CELL, groundSheet, readGroundSheet, type GroundFeature, type GroundIndex} from './ground-relief-data';
 import {addBank, addField, addPaddyBanks, GroundGeometry, type Elevation} from './ground-relief-geometry';
 import {createFieldInteriors} from './field-interiors';
-import {createRegionalFields} from './regional-fields';
+import {createRegionalFields, touchesRegionalFields} from './regional-fields';
 import type {Box} from './geo';
 import {hasFrameBudget,yieldFrameWork} from './task-yield';
 
@@ -138,9 +138,31 @@ export function createGroundRelief(env: Env, roads: RoadUniforms, ground: Elevat
     fieldsChanged(boxes);
   };
   const visible = new Map<string, THREE.Mesh|null>();
+  const RELIEF_RADIUS = 2450;
   let index: GroundIndex | undefined, desired = new Map<string,Cell>(), running=false;
-  let lastX=Infinity,lastZ=Infinity, retryAt=Infinity, manifestRetry=0;
-  let regionalReady=false;
+  let lastX=Infinity,lastZ=Infinity, latestX=Infinity, latestZ=Infinity, retryAt=Infinity, manifestRetry=0;
+  let regionalReady=false, regionalRetryAt=0;
+  let regionalLoading: Promise<void> | null = null;
+  const wantsRegional = (x: number, z: number) =>
+    hasRegionalGround() && touchesRegionalFields(x, z, RELIEF_RADIUS);
+  function requestRegionalIndex() {
+    if (regionalFields.ready() || regionalLoading || performance.now() < regionalRetryAt) return;
+    regionalLoading = regionalFields
+      .ensureIndex()
+      .then(() => {
+        regionalRetryAt = 0;
+        if (Number.isFinite(latestX) && Number.isFinite(latestZ)) {
+          update(latestX, latestZ);
+        }
+      })
+      .catch(error => {
+        regionalRetryAt = performance.now() + 5000;
+        console.warn('Regional field index unavailable', error);
+      })
+      .finally(() => {
+        regionalLoading = null;
+      });
+  }
 
   async function build(cell: Cell) {
     const sources: Iterable<GroundFeature>[] = [];
@@ -209,13 +231,7 @@ export function createGroundRelief(env: Env, roads: RoadUniforms, ground: Elevat
     const work = (async () => {
     try {
       if (!index) {
-        const [kyotoIndex] = await Promise.all([
-          loadJSON<GroundIndex>('ground-relief/index.json'),
-          regionalFields.ensureIndex().catch(error => { console.warn('Regional field index unavailable', error); }),
-        ]);
-        index = kyotoIndex;
-      } else if (!regionalFields.ready()) {
-        await regionalFields.ensureIndex().catch(() => {});
+        index = await loadJSON<GroundIndex>('ground-relief/index.json');
       }
       for (;;) {
         const now=performance.now();
@@ -244,6 +260,8 @@ export function createGroundRelief(env: Env, roads: RoadUniforms, ground: Elevat
   }
 
   function update(x: number, z: number) {
+    latestX=x; latestZ=z;
+    if (wantsRegional(x, z)) requestRegionalIndex();
     if (!index) { void pump(); return; }
     const nowRegional = hasRegionalGround() && regionalFields.ready();
     if (nowRegional !== regionalReady) { regionalReady = nowRegional; lastX = Infinity; }
@@ -253,7 +271,7 @@ export function createGroundRelief(env: Env, roads: RoadUniforms, ground: Elevat
     }
     lastX=x; lastZ=z;
     const cells: Cell[]=[];
-    const radius=2450;
+    const radius=RELIEF_RADIUS;
     for(let cx=Math.floor((x-radius)/RELIEF_CELL); cx<=Math.floor((x+radius)/RELIEF_CELL); cx++){
       for(let cz=Math.floor((z-radius)/RELIEF_CELL); cz<=Math.floor((z+radius)/RELIEF_CELL); cz++){
         const sheet=groundSheet(cx,cz);
@@ -282,7 +300,11 @@ export function createGroundRelief(env: Env, roads: RoadUniforms, ground: Elevat
   }
   /** Load the relief index and build the opening viewpoint's nearby cells before first reveal. */
   async function prepareInitial(x: number, z: number) {
+    latestX = x;
+    latestZ = z;
+    if (wantsRegional(x, z)) requestRegionalIndex();
     if (!index) await (pumpPromise ?? pump());
+    if (wantsRegional(x, z) && regionalLoading) await regionalLoading;
     if (!index) return;
     update(x, z);
     await (pumpPromise ?? Promise.resolve());

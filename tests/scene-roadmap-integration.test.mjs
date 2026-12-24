@@ -33,7 +33,7 @@ test('scene.ts integrates Tracks A-G and Bonuses #1-#3 cleanly', () => {
   assert.match(scene, /computeResumedAirlinerSpawn/, 'scene.ts must support resuming airliner flight after map jump');
   assert.match(scene, /sampleSafeElevation/, 'scene.ts must classify loaded vs unloaded DEM elevation');
   assert.match(scene, /resolveAirportLedgerElevation/, 'scene.ts must fall back to airport ledger elevation when DEM is unloaded');
-  assert.match(scene, /createNationwideAirports\(env,\s*\{\s*collider:\s*buildingCollider,\s*sampleGround:\s*sampleUnifiedGround/s, 'scene.ts must wire airport colliders and safe ground sampler');
+  assert.match(scene, /createNationwideAirports\(env,\s*\{\s*collider(?::\s*buildingCollider)?,\s*sampleGround:\s*sampleUnifiedGround/s, 'scene.ts must wire airport colliders and safe ground sampler');
   assert.match(scene, /\{\s*groundLoaded:\s*isGroundLoaded\s*\}/, 'scene.ts must pass groundLoaded check into eagle/airliner flight controllers');
 
   // Track F: May alpine snowline, fresh-green audio profile, nationwide living audio sync

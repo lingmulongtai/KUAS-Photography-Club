@@ -6,12 +6,36 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { HASH } from '../gl/shaders';
 import { isLiveScene } from './task-yield';
 import {
+  collectWarmupEntries,
   compileWithTimeout,
   createSlicedShaderWarmup,
   LIVE_COMPILE_SAFETY_MS,
+  type SlicedShaderWarmup,
   type SlicedWarmupTarget,
   type WarmupPriority,
+  type WarmupProgressListener,
 } from './shader-compile.ts';
+
+export interface CreatePostOptions {
+  /** Shared sliced shader warmup instance so post and shadow share one time-sliced queue on non-KHR devices. */
+  shaderWarmup?: SlicedShaderWarmup;
+}
+
+export interface PreparePassesOptions {
+  warmVolAtmoMist?: boolean;
+  warmVolAtmoAurora?: boolean;
+  /** Warm BirdOverlayPass composite shader upfront (default true; pass false to defer post-open / bird flight). */
+  includeBirdOverlay?: boolean;
+  /** Warm UnrealBloomPass shaders upfront (default true; pass false to defer when opening bloom is inactive). */
+  includeBloom?: boolean;
+  /** Progress callback invoked as each post pass / offscreen warmup mesh finishes compiling. */
+  onProgress?: WarmupProgressListener;
+}
+
+export interface PostPrepareOptions {
+  priority?: WarmupPriority;
+  onProgress?: WarmupProgressListener;
+}
 
 /** Structural interface for optional volumetric atmosphere (valley mist / Hokkaido aurora). */
 export interface VolumetricAtmoLike {
@@ -1048,6 +1072,7 @@ export function createPost(
   sunRays?: SunRaysPassLike | SunRaysPostLike,
   starburst?: StarburstPostLike,
   volAtmo?: VolumetricAtmoLike,
+  sharedWarmupOrOptions?: SlicedShaderWarmup | CreatePostOptions,
 ) {
   renderer.toneMapping = THREE.AgXToneMapping;
   const maxSamples = Math.max(0, renderer.capabilities?.maxSamples ?? 4);
@@ -1600,7 +1625,12 @@ export function createPost(
     }
   };
 
-  const slicedWarmup = createSlicedShaderWarmup(renderer);
+  const providedWarmup =
+    sharedWarmupOrOptions && 'enqueue' in sharedWarmupOrOptions
+      ? sharedWarmupOrOptions
+      : sharedWarmupOrOptions?.shaderWarmup;
+  const ownsWarmup = !providedWarmup;
+  const slicedWarmup = providedWarmup ?? createSlicedShaderWarmup(renderer);
   let sceneWarmupTarget: THREE.WebGLRenderTarget | null = null;
   let sceneWarmupSamples = -1;
   let postWarmupTarget: THREE.WebGLRenderTarget | null = null;
@@ -1674,6 +1704,7 @@ export function createPost(
     target: THREE.WebGLRenderTarget | null,
     orthoCam: THREE.Camera,
     emptyScene: THREE.Scene,
+    onItemProgress?: WarmupProgressListener,
   ): Promise<unknown> => {
     if (renderer.extensions.has('KHR_parallel_shader_compile')) {
       const previous = renderer.getRenderTarget();
@@ -1691,12 +1722,67 @@ export function createPost(
       targetScene: emptyScene,
       target: target === null ? screenWarmupDomain : postWarmupDomain,
       priority: 'high',
+      onProgress: onItemProgress,
     });
+  };
+
+  const compileScreenBatch = (
+    items: readonly { mesh: THREE.Object3D; target: THREE.WebGLRenderTarget | null }[],
+    onProgress?: WarmupProgressListener,
+  ): Promise<void> => {
+    if (!items.length) return Promise.resolve();
+    const emptyScene = new THREE.Scene();
+    const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const weights = onProgress
+      ? items.map(({ mesh }) => Math.max(1, collectWarmupEntries(mesh).length))
+      : null;
+    const total = weights ? weights.reduce((acc, w) => acc + w, 0) : 0;
+    let done = 0;
+
+    const jobs = items.map(({ mesh, target }, idx) => {
+      if (!onProgress || !weights) {
+        return compileScreenMesh(mesh, target, orthoCam, emptyScene);
+      }
+      const weight = weights[idx];
+      let itemDone = 0;
+      return compileScreenMesh(mesh, target, orthoCam, emptyScene, (jobDone) => {
+        const clamped = Math.min(weight, jobDone);
+        const delta = clamped - itemDone;
+        if (delta > 0) {
+          itemDone = clamped;
+          done = Math.min(total, done + delta);
+          onProgress(done, total);
+        }
+      }).then(() => {
+        const remaining = weight - itemDone;
+        if (remaining > 0) {
+          itemDone = weight;
+          done = Math.min(total, done + remaining);
+          onProgress(done, total);
+        }
+      });
+    });
+
+    return Promise.all(jobs).then(() => undefined);
+  };
+
+  const createBloomWarmupBatch = () => {
+    const fsQuadSample = new FullScreenQuad(bright);
+    const fsGeo = (fsQuadSample as unknown as { _mesh: THREE.Mesh })._mesh.geometry;
+    const bloomMats: THREE.Material[] = [
+      bloom.materialHighPassFilter,
+      ...(bloom.separableBlurMaterials.length ? [bloom.separableBlurMaterials[0]] : []),
+      bloom.compositeMaterial,
+    ];
+    const meshes = bloomMats.map((mat) => new THREE.Mesh(fsGeo, mat));
+    return { meshes, dispose: () => fsQuadSample.dispose() };
   };
 
   return {
     composer,
     bloom,
+    /** Underlying sliced shader warmup scheduler (shared when provided to `createPost`). */
+    shaderWarmup: slicedWarmup,
     get depthTexture() { return sceneTarget.depthTexture; },
     get width() { return sceneTarget.width; },
     get height() { return sceneTarget.height; },
@@ -1773,15 +1859,30 @@ export function createPost(
         }
       }
     },
+    getBirdOverlayWarmupMesh(): THREE.Mesh {
+      return birdOverlayPass.compositeMesh;
+    },
+    prepareBirdOverlay(onProgress?: WarmupProgressListener): Promise<void> {
+      return compileScreenBatch(
+        [{ mesh: birdOverlayPass.compositeMesh, target: composer.writeBuffer }],
+        onProgress,
+      );
+    },
+    prepareBloomPasses(onProgress?: WarmupProgressListener): Promise<void> {
+      const bloomBatch = createBloomWarmupBatch();
+      const hdrTarget = composer.writeBuffer;
+      return compileScreenBatch(
+        bloomBatch.meshes.map((mesh) => ({ mesh, target: hdrTarget })),
+        onProgress,
+      ).finally(() => bloomBatch.dispose());
+    },
     preparePasses(
       extraOffscreenMeshes: THREE.Object3D[] = [],
-      options?: { warmVolAtmoMist?: boolean; warmVolAtmoAurora?: boolean },
-    ) {
-      const emptyScene = new THREE.Scene();
-      const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-      const fsQuadSample = new FullScreenQuad(bright);
-      const fsGeo = (fsQuadSample as unknown as { _mesh: THREE.Mesh })._mesh.geometry;
-      const jobs: Promise<unknown>[] = [];
+      options?: PreparePassesOptions,
+    ): Promise<void> {
+      const includeBirdOverlay = options?.includeBirdOverlay ?? true;
+      const includeBloom = options?.includeBloom ?? true;
+      const bloomBatch = includeBloom ? createBloomWarmupBatch() : null;
       const hdrTarget = composer.writeBuffer;
       const offscreenMeshes: THREE.Object3D[] = [];
       const seen = new Set<THREE.Object3D>();
@@ -1792,14 +1893,9 @@ export function createPost(
         }
       };
 
-      pushOffscreen(birdOverlayPass.compositeMesh);
-      const bloomMats: THREE.Material[] = [
-        bloom.materialHighPassFilter,
-        ...(bloom.separableBlurMaterials.length ? [bloom.separableBlurMaterials[0]] : []),
-        bloom.compositeMaterial,
-      ];
-      for (const mat of bloomMats) {
-        pushOffscreen(new THREE.Mesh(fsGeo, mat));
+      if (includeBirdOverlay) pushOffscreen(birdOverlayPass.compositeMesh);
+      if (bloomBatch) {
+        for (const m of bloomBatch.meshes) pushOffscreen(m);
       }
       for (const extra of extraOffscreenMeshes) pushOffscreen(extra);
       if (volAtmo) {
@@ -1812,35 +1908,56 @@ export function createPost(
           for (const m of volAtmo.warmupMeshes) pushOffscreen(m);
         }
       }
-      for (const m of offscreenMeshes) {
-        jobs.push(compileScreenMesh(m, hdrTarget, orthoCam, emptyScene));
-      }
+      const batchItems: { mesh: THREE.Object3D; target: THREE.WebGLRenderTarget | null }[] = offscreenMeshes.map(
+        (mesh) => ({ mesh, target: hdrTarget }),
+      );
       // Warm up FusedFinalPass directly against null (default framebuffer) for zero lazy recompile.
-      jobs.push(compileScreenMesh(fusedFinalPass.mesh, null, orthoCam, emptyScene));
-      return Promise.all(jobs).finally(() => fsQuadSample.dispose());
+      batchItems.push({ mesh: fusedFinalPass.mesh, target: null });
+      return compileScreenBatch(batchItems, options?.onProgress).finally(() => bloomBatch?.dispose());
     },
-    prepareOffscreenMeshes(meshes: readonly THREE.Object3D[]) {
+    prepareOffscreenMeshes(meshes: readonly THREE.Object3D[], onProgress?: WarmupProgressListener): Promise<void> {
       if (!meshes.length) return Promise.resolve();
-      const emptyScene = new THREE.Scene();
-      const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
       const hdrTarget = composer.writeBuffer;
-      return Promise.all(meshes.map((m) => compileScreenMesh(m, hdrTarget, orthoCam, emptyScene)));
+      return compileScreenBatch(
+        meshes.map((mesh) => ({ mesh, target: hdrTarget })),
+        onProgress,
+      );
     },
-    async prepare(object: THREE.Object3D, priority: WarmupPriority = 'normal') {
+    async prepare(
+      object: THREE.Object3D,
+      priorityOrOptions?: WarmupPriority | WarmupProgressListener | PostPrepareOptions,
+      onProgressArg?: WarmupProgressListener,
+    ): Promise<void> {
+      let priority: WarmupPriority = 'normal';
+      let onProgress: WarmupProgressListener | undefined = onProgressArg;
+      if (typeof priorityOrOptions === 'string') {
+        priority = priorityOrOptions;
+      } else if (typeof priorityOrOptions === 'function') {
+        onProgress = priorityOrOptions;
+      } else if (priorityOrOptions) {
+        priority = priorityOrOptions.priority ?? 'normal';
+        onProgress = priorityOrOptions.onProgress ?? onProgressArg;
+      }
       if (renderer.extensions.has('KHR_parallel_shader_compile')) {
         // RenderPass uses a linear HDR target. Compiling against the canvas would cache a
         // different tone-mapping and output-colour variant from the one the hero draws.
+        const total = onProgress ? Math.max(1, collectWarmupEntries(object).length) : 0;
         const previous = renderer.getRenderTarget();
+        const wasHidden = !object.visible;
+        if (wasHidden) object.visible = true;
         let compiled: Promise<unknown>;
         try {
           renderer.setRenderTarget(sceneTarget);
           compiled = renderer.compileAsync(object, camera, scene);
         } finally {
+          if (wasHidden) object.visible = false;
           renderer.setRenderTarget(previous);
         }
         // Once live, wait until KHR_parallel_shader_compile finishes (bounded only by context loss)
         // so callers never add an object while its program is still linking on D3D11.
-        return compileWithTimeout(() => compiled, renderer.getContext(), isLiveScene() ? LIVE_COMPILE_SAFETY_MS : 12000);
+        await compileWithTimeout(() => compiled, renderer.getContext(), isLiveScene() ? LIVE_COMPILE_SAFETY_MS : 12000);
+        if (onProgress) onProgress(total, total);
+        return;
       }
       // Without KHR_parallel_shader_compile (almost all Android GPUs, Firefox, Safari),
       // force-link each unique program in time-sliced chunks via a matching 1x1 HDR target
@@ -1850,6 +1967,7 @@ export function createPost(
         targetScene: scene,
         target: sceneWarmupDomain,
         priority,
+        onProgress,
       });
     },
     /** how much of a bright pixel's light the bloom takes (see BrightPassShader) */
@@ -1902,7 +2020,7 @@ export function createPost(
     },
     dispose() {
       renderer.domElement?.removeEventListener?.('webglcontextlost', handleContextLost);
-      slicedWarmup.dispose();
+      if (ownsWarmup) slicedWarmup.dispose();
       sceneWarmupTarget?.dispose();
       sceneWarmupTarget = null;
       postWarmupTarget?.dispose();

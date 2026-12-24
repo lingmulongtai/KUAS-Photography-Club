@@ -30,13 +30,23 @@ import {
   type VoxelPointLight,
 } from './voxel-shader.ts';
 import type { LinearRGB, RawVoxelMesh, VoxelTriangleInput } from './voxel-types.ts';
-import { decodeVxb, decompressGzipBrowser, type VxbBundleMeta } from './vxm-codec.ts';
+import { decodeVxb, decompressGzipBrowser } from './vxm-codec.ts';
+import {
+  buildVoxelOpeningLandmarksAsync,
+  cloneVxbPointLights,
+  deserializeVxbPositions,
+  loadOpeningLandmarksFromVxb,
+  verifyBakedHeightCheck,
+  type VoxelLandmarkBakeOptions,
+  type VoxelOpeningLandmarksResult,
+} from './voxel-landmarks-vxb.ts';
 
-export interface VoxelLandmarkBakeOptions {
-  loadBinary?: (file: string, priority?: RequestPriority) => Promise<Uint8Array>;
-  /** Ignore a pre-baked `'voxel-landmarks-deferred-extra'` mesh in the bundle and voxelize `extraParts` live. */
-  skipBakedExtra?: boolean;
-}
+export {
+  buildVoxelOpeningLandmarksAsync,
+  loadOpeningLandmarksFromVxb,
+  type VoxelLandmarkBakeOptions,
+  type VoxelOpeningLandmarksResult,
+};
 
 // ---------------------------------------------------------------------------
 // Internal helpers for MagicaVoxel sculpting & world transforms
@@ -2365,39 +2375,6 @@ function disposeParts(parts: readonly Part[]): void {
   for (const p of parts) p.geo.dispose();
 }
 
-function verifyBakedHeightCheck(meta: VxbBundleMeta, hf: Pick<Heightfield, 'height'>): void {
-  if (!meta.heightCheck || meta.heightCheck.length === 0) {
-    throw new Error('Pre-baked landmark bundle missing heightCheck entries');
-  }
-  for (const c of meta.heightCheck) {
-    const actual = hf.height(c.x, c.z);
-    if (!Number.isFinite(actual) || Math.abs(actual - c.y) >= 0.25) {
-      throw new Error(
-        `Heightfield mismatch at (${c.x.toFixed(1)}, ${c.z.toFixed(1)}): expected ${c.y.toFixed(2)} m, got ${actual.toFixed(2)} m`,
-      );
-    }
-  }
-}
-
-function deserializePositions(raw: Record<string, [number, number, number]>): Record<string, THREE.Vector3> {
-  const out: Record<string, THREE.Vector3> = {};
-  for (const [name, coords] of Object.entries(raw)) {
-    out[name] = new THREE.Vector3(coords[0], coords[1], coords[2]);
-  }
-  return out;
-}
-
-function clonePointLights(lights: readonly VoxelPointLight[]): VoxelPointLight[] {
-  return lights.map((l) => ({
-    x: l.x,
-    y: l.y,
-    z: l.z,
-    radius: l.radius,
-    color: [l.color[0], l.color[1], l.color[2]],
-    r0: l.r0,
-  }));
-}
-
 function finalizeDeferredLandmarkGroup(
   env: Env,
   voxelLights: VoxelLightRig,
@@ -2445,42 +2422,15 @@ function finalizeDeferredLandmarkGroup(
 }
 
 /**
- * Build opening skyline Kyoto landmarks in MagicaVoxel quality (5 hero sculpted landmarks +
- * voxelized compound halls), registering nocturnal floodlight `VoxelPointLight[]` into `voxelLights`.
+ * Procedural fallback builder for opening skyline Kyoto landmarks (5 hero sculpted landmarks +
+ * voxelized compound halls), lazily invoked by `voxel-landmarks-vxb.ts` only when pre-baked
+ * `voxel-landmarks-opening.vxb.gz` is unavailable or fails heightCheck validation.
  */
-export async function buildVoxelOpeningLandmarksAsync(
+export async function buildOpeningLandmarksProcedural(
   env: Env,
   voxelLights: VoxelLightRig,
   hf: Heightfield,
-  options?: VoxelLandmarkBakeOptions,
-): Promise<{ mesh: THREE.Group; positions: Record<string, THREE.Vector3>; lights: VoxelPointLight[] }> {
-  if (options?.loadBinary) {
-    try {
-      const payload = await options.loadBinary('voxel-landmarks-opening.vxb.gz', 'high');
-      const rawBytes = await decompressGzipBrowser(payload);
-      const bundle = decodeVxb(rawBytes);
-      verifyBakedHeightCheck(bundle.meta, hf);
-
-      const positions = deserializePositions(bundle.meta.positions);
-      const lights = clonePointLights(bundle.meta.lights);
-      voxelLights.setSource('landmarks', lights);
-
-      const mat = createVoxelMaterial(env, voxelLights, { cacheKey: 'voxel-landmarks-opening' });
-      const mesh = new THREE.Group();
-      mesh.name = 'voxel-landmarks-opening';
-      for (const entry of bundle.meshes) {
-        if (entry.raw.quadCount === 0) continue;
-        const geo = voxelMeshToGeometry(entry.raw);
-        const child = new THREE.Mesh(geo, mat);
-        child.name = entry.name;
-        child.userData.voxelCount = entry.raw.voxelCount;
-        mesh.add(child);
-      }
-      return { mesh, positions, lights };
-    } catch (err) {
-      console.warn('Pre-baked opening voxel landmarks unavailable; falling back to procedural build:', err);
-    }
-  }
+): Promise<VoxelOpeningLandmarksResult> {
   const rawMeshes: RawVoxelMesh[] = [];
   const positions: Record<string, THREE.Vector3> = {};
   const lights: VoxelPointLight[] = [];
@@ -2667,8 +2617,8 @@ export async function buildVoxelDeferredLandmarksAsync(
       const bundle = decodeVxb(rawBytes);
       verifyBakedHeightCheck(bundle.meta, hf);
 
-      const positions = deserializePositions(bundle.meta.positions);
-      const deferredLights = clonePointLights(bundle.meta.lights);
+      const positions = deserializeVxbPositions(bundle.meta.positions);
+      const deferredLights = cloneVxbPointLights(bundle.meta.lights);
 
       // Re-seat Togetsukyo vertically if the 10 m Arashiyama DEM is attached (sole mesh in cluster -3,-1).
       const tp = positions.togetsukyo;

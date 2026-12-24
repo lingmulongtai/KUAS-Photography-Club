@@ -58,6 +58,8 @@ export interface VoxelTreeImpostorAtlas {
   readonly species: Readonly<Record<ImpostorSpecies, ImpostorSpeciesGeometry>>;
   /** True once all 4 species layers x 64 octahedral cells have been rendered into both array targets. */
   readonly isBaked: boolean;
+  /** Lightweight meshes exposing the two bake shaders (surface + normalMeta) for async precompilation before `bakeAsync()`. */
+  getBakeWarmupMeshes(): THREE.Object3D[];
   /** Cooperatively bake all 512 draws in short slices so startup never incurs a single Long Task. */
   bakeAsync(yieldSlice?: () => Promise<void>): Promise<void>;
   /** Re-render all 4 species layers (e.g. after WebGL context loss/restore). */
@@ -380,20 +382,25 @@ vec3 octDecodeNormal(vec2 f){
 }
 `;
 
-function createBakeSurfaceMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+function createBakeSurfaceMaterial(): THREE.RawShaderMaterial {
+  const mat = new THREE.RawShaderMaterial({
+    glslVersion: THREE.GLSL3,
     uniforms: {
       uSpecies: { value: 0 },
     },
     vertexShader: /* glsl */ `
-      attribute vec3 aColor;
-      attribute vec4 aVoxel;
-      attribute float aPart;
-      attribute float aLocalY;
-      varying vec3 vColor;
-      varying float vAo;
-      varying float vPart;
-      varying float vLocalY;
+      precision highp float;
+      uniform mat4 projectionMatrix;
+      uniform mat4 modelViewMatrix;
+      in vec3 position;
+      in vec3 aColor;
+      in vec4 aVoxel;
+      in float aPart;
+      in float aLocalY;
+      out vec3 vColor;
+      out float vAo;
+      out float vPart;
+      out float vLocalY;
       void main(){
         if (aPart > 1.5) {
           gl_Position = vec4(2., 2., 2., 1.);
@@ -407,11 +414,13 @@ function createBakeSurfaceMaterial(): THREE.ShaderMaterial {
       }
     `,
     fragmentShader: /* glsl */ `
+      precision highp float;
       uniform float uSpecies;
-      varying vec3 vColor;
-      varying float vAo;
-      varying float vPart;
-      varying float vLocalY;
+      in vec3 vColor;
+      in float vAo;
+      in float vPart;
+      in float vLocalY;
+      out vec4 outColor;
       void main(){
         float shadeLevel;
         if (uSpecies < .5) {
@@ -425,30 +434,39 @@ function createBakeSurfaceMaterial(): THREE.ShaderMaterial {
         }
         // Encode bark as < 0.04 in G; foliage maps cleanly into [0.06, 1.0] so linear edge filtering never triggers bark.
         float encLocalY = vPart > .5 ? .01 : mix(.06, 1., clamp(vLocalY, 0., 1.));
-        gl_FragColor = vec4(shadeLevel, encLocalY, clamp(vAo, 0., 1.), 1.0);
+        outColor = vec4(shadeLevel, encLocalY, clamp(vAo, 0., 1.), 1.0);
       }
     `,
     depthTest: true,
     depthWrite: true,
     transparent: false,
+    toneMapped: false,
   });
+  mat.customProgramCacheKey = () => 'voxel-trees-impostor-bake-surface';
+  return mat;
 }
 
-function createBakeNormalMetaMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+function createBakeNormalMetaMaterial(): THREE.RawShaderMaterial {
+  const mat = new THREE.RawShaderMaterial({
+    glslVersion: THREE.GLSL3,
     uniforms: {
       uCenter: { value: new THREE.Vector3() },
       uViewDir: { value: new THREE.Vector3(0, 1, 0) },
       uOrthoHalf: { value: 1 },
     },
     vertexShader: /* glsl */ `
-      attribute float aPart;
-      attribute vec3 aCell;
+      precision highp float;
+      uniform mat4 projectionMatrix;
+      uniform mat4 modelViewMatrix;
+      in vec3 position;
+      in vec3 normal;
+      in float aPart;
+      in vec3 aCell;
       uniform vec3 uCenter;
       uniform vec3 uViewDir;
-      varying vec3 vNormalL;
-      varying vec3 vCell;
-      varying float vDepth;
+      out vec3 vNormalL;
+      out vec3 vCell;
+      out float vDepth;
       void main(){
         if (aPart > 1.5) {
           gl_Position = vec4(2., 2., 2., 1.);
@@ -461,11 +479,13 @@ function createBakeNormalMetaMaterial(): THREE.ShaderMaterial {
       }
     `,
     fragmentShader: /* glsl */ `
+      precision highp float;
       ${IMPOSTOR_OCT_GLSL}
       uniform float uOrthoHalf;
-      varying vec3 vNormalL;
-      varying vec3 vCell;
-      varying float vDepth;
+      in vec3 vNormalL;
+      in vec3 vCell;
+      in float vDepth;
+      out vec4 outColor;
       float impHash13(vec3 p3){
         p3 = fract(p3 * .1031);
         p3 += dot(p3, p3.zyx + 31.32);
@@ -477,13 +497,16 @@ function createBakeNormalMetaMaterial(): THREE.ShaderMaterial {
         float encD = clamp(.5 + vDepth / (2.0 * max(uOrthoHalf, 1e-4)), 0., 1.);
         vec3 voxelCell = floor(vCell - nLoc * .02);
         float clusterHash = impHash13(floor(voxelCell * .35) + vec3(1.7, 3.3, 5.1));
-        gl_FragColor = vec4(encN, encD, clusterHash);
+        outColor = vec4(encN, encD, clusterHash);
       }
     `,
     depthTest: true,
     depthWrite: true,
     transparent: false,
+    toneMapped: false,
   });
+  mat.customProgramCacheKey = () => 'voxel-trees-impostor-bake-normal-meta';
+  return mat;
 }
 
 const MAX_BAKE_DRAWS_PER_SLICE = 16; // 8 cells x 2 passes equivalent per slice
@@ -560,6 +583,12 @@ export function createVoxelTreeImpostorAtlas(
 
   const surfaceMat = createBakeSurfaceMaterial();
   const normalMetaMat = createBakeNormalMetaMaterial();
+  const surfaceMesh = new THREE.Mesh(heroGeometries.broadleaf, surfaceMat);
+  surfaceMesh.name = 'voxel-tree-impostor-bake-surface';
+  surfaceMesh.frustumCulled = false;
+  const normalMetaMesh = new THREE.Mesh(heroGeometries.broadleaf, normalMetaMat);
+  normalMetaMesh.name = 'voxel-tree-impostor-bake-normal-meta';
+  normalMetaMesh.frustumCulled = false;
   const bakeScene = new THREE.Scene();
   const bakeMesh = new THREE.Mesh(heroGeometries.broadleaf, surfaceMat);
   bakeMesh.frustumCulled = false;
@@ -608,7 +637,7 @@ export function createVoxelTreeImpostorAtlas(
 
   const configureLayer = (
     target: THREE.WebGLArrayRenderTarget,
-    mat: THREE.ShaderMaterial,
+    mat: THREE.RawShaderMaterial,
     bgColor: THREE.Color,
     bgAlpha: number,
     isNormalMeta: boolean,
@@ -671,7 +700,7 @@ export function createVoxelTreeImpostorAtlas(
 
   const renderPass = (
     target: THREE.WebGLArrayRenderTarget,
-    mat: THREE.ShaderMaterial,
+    mat: THREE.RawShaderMaterial,
     bgColor: THREE.Color,
     bgAlpha: number,
     isNormalMeta: boolean,
@@ -819,6 +848,9 @@ export function createVoxelTreeImpostorAtlas(
     species: speciesGeos,
     get isBaked() {
       return baked;
+    },
+    getBakeWarmupMeshes(): THREE.Object3D[] {
+      return disposed ? [] : [surfaceMesh, normalMetaMesh];
     },
     bakeAsync,
     restored() {

@@ -8,7 +8,33 @@ import {FIELD,PADDY,RELIEF_CELL,type GroundFeature} from './ground-relief-data';
 type FieldsIndex = { tiles: [number, number][] };
 
 /** Exact outer terrain box already covered by public/kyoto/ground-relief/. */
-const KYOTO_RELIEF_BOX: Box = [-35000, -20000, 14000, 36000];
+export const KYOTO_RELIEF_BOX: Box = [-35000, -20000, 14000, 36000];
+
+/** True when relief cell `(cx, cz)` lies wholly inside Kyoto's pre-baked ground-relief extent. */
+export function isKyotoReliefCell(cx: number, cz: number): boolean {
+  const minX = cx * RELIEF_CELL, minZ = cz * RELIEF_CELL;
+  const maxX = minX + RELIEF_CELL, maxZ = minZ + RELIEF_CELL;
+  return (
+    minX >= KYOTO_RELIEF_BOX[0] &&
+    maxX <= KYOTO_RELIEF_BOX[2] &&
+    minZ >= KYOTO_RELIEF_BOX[1] &&
+    maxZ <= KYOTO_RELIEF_BOX[3]
+  );
+}
+
+/** True when any relief cell within `radius` metres of `(x, z)` extends outside `KYOTO_RELIEF_BOX`. */
+export function touchesRegionalFields(x: number, z: number, radius = 0): boolean {
+  const cx0 = Math.floor((x - radius) / RELIEF_CELL);
+  const cx1 = Math.floor((x + radius) / RELIEF_CELL);
+  const cz0 = Math.floor((z - radius) / RELIEF_CELL);
+  const cz1 = Math.floor((z + radius) / RELIEF_CELL);
+  return (
+    cx0 * RELIEF_CELL < KYOTO_RELIEF_BOX[0] ||
+    (cx1 + 1) * RELIEF_CELL > KYOTO_RELIEF_BOX[2] ||
+    cz0 * RELIEF_CELL < KYOTO_RELIEF_BOX[1] ||
+    (cz1 + 1) * RELIEF_CELL > KYOTO_RELIEF_BOX[3]
+  );
+}
 
 const cellKey = (cx: number, cz: number) => cx + ',' + cz;
 
@@ -121,10 +147,8 @@ export function createRegionalFields() {
     ensureIndex,
     hasCell(cx: number, cz: number) {
       if (!available) return false;
-      const minX = cx * RELIEF_CELL, minZ = cz * RELIEF_CELL;
-      const maxX = minX + RELIEF_CELL, maxZ = minZ + RELIEF_CELL;
       // Skip cells wholly inside Kyoto's pre-baked ground-relief extent.
-      if (minX >= KYOTO_RELIEF_BOX[0] && maxX <= KYOTO_RELIEF_BOX[2] && minZ >= KYOTO_RELIEF_BOX[1] && maxZ <= KYOTO_RELIEF_BOX[3]) {
+      if (isKyotoReliefCell(cx, cz)) {
         return false;
       }
       const { x0, y0, x1, y1 } = z12RangeForCell(cx, cz);
@@ -136,6 +160,7 @@ export function createRegionalFields() {
       return false;
     },
     async features(cx: number, cz: number): Promise<GroundFeature[]> {
+      if (isKyotoReliefCell(cx, cz)) return [];
       const tiles = await ensureIndex();
       const { x0, y0, x1, y1 } = z12RangeForCell(cx, cz);
       const wanted: [number, number][] = [];

@@ -4,6 +4,15 @@ import { NOISE_GLSL, WEATHER_SCALE, type Env } from './env.ts';
 
 const CLOUD_GRID = 1 / (96 * WEATHER_SCALE);
 
+function hasGuaranteedHalfFloatFbo(renderer: THREE.WebGLRenderer): boolean {
+  const caps = (renderer as { capabilities?: { isWebGL2?: boolean } }).capabilities;
+  const exts = (renderer as { extensions?: { has?: (name: string) => boolean } }).extensions;
+  return Boolean(
+    caps?.isWebGL2 &&
+    (exts?.has?.('EXT_color_buffer_float') || exts?.has?.('EXT_color_buffer_half_float')),
+  );
+}
+
 const SUN_RAYS_QUAD_VS = /* glsl */ `
   varying vec2 vUv;
   void main(){
@@ -583,7 +592,11 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
         }
         renderer.setRenderTarget(rayTarget);
         const grew = tw > verifiedW || th > verifiedH;
-        if ((!fboVerified || grew) && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        if (
+          !hasGuaranteedHalfFloatFbo(renderer) &&
+          (!fboVerified || grew) &&
+          gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE
+        ) {
           throw new Error('Sun rays framebuffer is incomplete');
         }
         fboVerified = true;

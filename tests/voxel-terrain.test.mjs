@@ -574,11 +574,11 @@ test('buildVoxelTerrain splits Early-Z opaque vs cutout tiles, sets leaf renderO
   const opaqueAfterBay = leafBaseTiles.filter((t) => t.material === terrain.opaqueTerrainMaterial);
   assert.ok(opaqueAfterBay.length >= 4, 'non-Kamo/non-Bay tiles remain Early-Z opaque');
 
-  // Warmup traversal discovers BOTH opaque & cutout terrain programs plus terrace shell program
+  // Warmup traversal discovers BOTH opaque & cutout terrain programs plus unified static voxel program
   const warmupKeys = new Set(collectWarmupEntries(terrain.mesh).map((e) => e.material.customProgramCacheKey?.()));
   assert.ok(warmupKeys.has(terrain.opaqueTerrainMaterial.customProgramCacheKey()));
   assert.ok(warmupKeys.has(terrain.cutoutTerrainMaterial.customProgramCacheKey()));
-  assert.ok(warmupKeys.has('voxel-terrace-shell'));
+  assert.ok(warmupKeys.has('voxel-std-static-opaque'));
 
   terrain.dispose();
 });
@@ -606,8 +606,8 @@ test('buildVoxelRoads warms shader upfront, paces 1 tile/frame nearest-first, hi
   // Warmup proxy exists inside roads.group BEFORE the first update() call so prepare(vRoads.group) links the shader
   const warmupEntries = collectWarmupEntries(roads.group);
   assert.ok(
-    warmupEntries.some((e) => e.material === roads.material && e.material.customProgramCacheKey?.() === 'voxel-roads-3d'),
-    'prepare(vRoads.group) must discover voxel-roads-3d shader before first update()',
+    warmupEntries.some((e) => e.material === roads.material && e.material.name === 'voxel-roads-3d' && e.material.customProgramCacheKey?.() === 'voxel-std-static-opaque'),
+    'prepare(vRoads.group) must discover voxel-roads-3d shader sharing voxel-std-static-opaque before first update()',
   );
   assert.equal(roads.warmupMesh.visible, false);
 

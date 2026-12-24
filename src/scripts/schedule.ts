@@ -165,6 +165,24 @@ for(const root of document.querySelectorAll<HTMLElement>('[data-calendar-root]')
       if (pending === request) status.textContent=en?'Calendar could not be refreshed. Check Google Calendar for the latest dates.':'カレンダーを更新できませんでした。最新の予定はGoogleカレンダーでご確認ください。';
     }finally{if (pending === request) pending = undefined;}
   }
+  let started = false;
+  let fallbackTimer: number | undefined;
+  let observer: IntersectionObserver | undefined;
+  const start = () => {
+    if (started) return;
+    started = true;
+    if (fallbackTimer !== undefined) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = undefined;
+    }
+    observer?.disconnect();
+    observer = undefined;
+    document.removeEventListener('hero:ready', start);
+    document.removeEventListener('hero:error', start);
+    document.removeEventListener('hero:intro-done', start);
+    void refresh();
+    window.setInterval(() => void refresh(), 60000);
+  };
   if (compact) {
     document.addEventListener('home:before-language', () => {
       pending = undefined;
@@ -175,10 +193,29 @@ for(const root of document.querySelectorAll<HTMLElement>('[data-calendar-root]')
       lang = root.dataset.lang === 'en' ? 'en' : 'ja';
       en = lang === 'en';
       formats.clear();
-      void refresh();
+      if (started) void refresh();
     });
   }
-  void refresh();
-  window.setInterval(()=>void refresh(),60000);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refresh();});
+  const heroStage = document.querySelector('.hero-stage');
+  const deferUntilHero = Boolean(heroStage)
+    && !heroStage!.closest('.hero')?.classList.contains('is-ready')
+    && !document.documentElement.classList.contains('screenshot-preview');
+  if (deferUntilHero) {
+    document.addEventListener('hero:ready', start, { once: true });
+    document.addEventListener('hero:error', start, { once: true });
+    document.addEventListener('hero:intro-done', start, { once: true });
+    fallbackTimer = window.setTimeout(start, 4000);
+    if (typeof IntersectionObserver === 'function') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) start();
+        },
+        { rootMargin: '300px 0px' },
+      );
+      observer.observe(root);
+    }
+  } else {
+    start();
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && started) void refresh(); });
 }
