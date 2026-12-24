@@ -86,6 +86,8 @@ export interface CompiledMvtRibbonMesh {
   colors: Float32Array;
   /** Per-vertex ribbon kind: `0` = road top deck, `1` = railway track, `2` = concrete viaduct fascia/pier. */
   kinds: Float32Array;
+  /** Per-vertex ribbon metric coordinates `[acrossM, alongM, halfW]` (3 floats/vert) for close-up markings & rails. */
+  uvs: Float32Array;
   indices: Uint16Array | Uint32Array;
   vertexCount: number;
   triangleCount: number;
@@ -452,6 +454,20 @@ const PALETTE_SHED_WALLS: readonly RGB3[] = [
 
 const PALETTE_FLAT_ROOF: RGB3 = [0.16, 0.165, 0.17];
 const PALETTE_PENTHOUSE: RGB3 = [0.30, 0.305, 0.30];
+const PALETTE_HVAC: RGB3 = [0.34, 0.36, 0.37];
+
+/**
+ * Pack flat-roof footprint `(dx, dz)` (0.5 m resolution up to 127.5 m) and optional helipad flag
+ * strictly inside the `-2.5 < aMeta.w < -1.5` flat-roof band while keeping `-2.0` reserved as fallback.
+ *  - No helipad: `-1.55 - code * 6e-6` in `[-1.94321, -1.55]`
+ *  - Helipad:    `-2.05 - code * 6e-6` in `[-2.44321, -2.05]`
+ */
+function encodeFlatRoofMeta(dx: number, dz: number, helipad = false): number {
+  const qW = clamp(Math.round(dx * 2), 1, 255);
+  const qD = clamp(Math.round(dz * 2), 1, 255);
+  const code = qW * 256 + qD;
+  return (helipad ? -2.05 : -1.55) - code * 6e-6;
+}
 
 const TOWER_STYLE_WALL: Record<SkylineTowerStyle, RGB3> = {
   glass: [0.22, 0.28, 0.36],
@@ -558,12 +574,23 @@ class VoxelBuildingMeshBuilder {
     // +Y top face (optional when covered by stepped roof)
     if (topRgb) {
       const [tr, tg, tb] = topRgb;
+      const isFlatRoof = topMetaW > -2.5 && topMetaW < -1.5;
+      const resolvedTopMeta =
+        isFlatRoof && Math.abs(topMetaW + 2.0) < 0.02
+          ? encodeFlatRoofMeta(dx, dz, false)
+          : topMetaW;
+      const uMin = isFlatRoof ? -dx * 0.5 : 0;
+      const uMax = isFlatRoof ? dx * 0.5 : dx;
+      const vMin = isFlatRoof ? -dz * 0.5 : 0;
+      const vMax = isFlatRoof ? dz * 0.5 : dz;
+      // Store exact height above building base (`v1 = y1 - baseY`) in aMeta.z so top faces
+      // track walls/roof steps/penthouses seamlessly during smooth uTileReveal rise-in.
       this.pushQuad(
-        x0, y1, z1, 0, dz,
-        x1, y1, z1, dx, dz,
-        x1, y1, z0, dx, 0,
-        x0, y1, z0, 0, 0,
-        0, 1, 0, tr, tg, tb, wallTopH, topMetaW,
+        x0, y1, z1, uMin, vMax,
+        x1, y1, z1, uMax, vMax,
+        x1, y1, z0, uMax, vMin,
+        x0, y1, z0, uMin, vMin,
+        0, 1, 0, tr, tg, tb, v1, resolvedTopMeta,
       );
     }
   }
@@ -637,12 +664,21 @@ class VoxelBuildingMeshBuilder {
     );
     if (topRgb) {
       const [tr, tg, tb] = topRgb;
+      const isFlatRoof = topMetaW > -2.5 && topMetaW < -1.5;
+      const resolvedTopMeta =
+        isFlatRoof && Math.abs(topMetaW + 2.0) < 0.02
+          ? encodeFlatRoofMeta(w, d, false)
+          : topMetaW;
+      const uMin = isFlatRoof ? -hw : 0;
+      const uMax = isFlatRoof ? hw : w;
+      const vMin = isFlatRoof ? -hd : 0;
+      const vMax = isFlatRoof ? hd : d;
       this.pushQuad(
-        p01x, y1, p01z, 0, d,
-        p11x, y1, p11z, w, d,
-        p10x, y1, p10z, w, 0,
-        p00x, y1, p00z, 0, 0,
-        0, 1, 0, tr, tg, tb, wallTopH, topMetaW,
+        p01x, y1, p01z, uMin, vMax,
+        p11x, y1, p11z, uMax, vMax,
+        p10x, y1, p10z, uMax, vMin,
+        p00x, y1, p00z, uMin, vMin,
+        0, 1, 0, tr, tg, tb, v1, resolvedTopMeta,
       );
     }
   }
@@ -667,6 +703,7 @@ class RibbonMeshBuilder {
   private nrm: number[] = [];
   private col: number[] = [];
   private knd: number[] = [];
+  private uv: number[] = [];
   private idx: number[] = [];
 
   private pushQuad(
@@ -677,12 +714,23 @@ class RibbonMeshBuilder {
     nx: number, ny: number, nz: number,
     r: number, g: number, b: number,
     kind: number,
+    u0 = 0, v0 = 0,
+    u1 = 0, v1 = 0,
+    u2 = 0, v2 = 0,
+    u3 = 0, v3 = 0,
+    halfW = 0,
   ): void {
     const base = this.pos.length / 3;
     this.pos.push(x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3);
     this.nrm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
     this.col.push(r, g, b, r, g, b, r, g, b, r, g, b);
     this.knd.push(kind, kind, kind, kind);
+    this.uv.push(
+      u0, v0, halfW,
+      u1, v1, halfW,
+      u2, v2, halfW,
+      u3, v3, halfW,
+    );
     this.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
 
@@ -694,11 +742,14 @@ class RibbonMeshBuilder {
     r: number, g: number, b: number,
     kind = 0,
     viaductDepth = 0,
+    along0 = 0,
+    along1?: number,
   ): void {
     const dx = bx - ax;
     const dz = bz - az;
     const len = Math.hypot(dx, dz);
     if (len < 0.25) return;
+    const endAlong = along1 ?? (along0 + len);
     // Perpendicular unit vector in XZ
     const ux = -dz / len;
     const uz = dx / len;
@@ -706,7 +757,7 @@ class RibbonMeshBuilder {
     const px = ux * halfW * lonScale;
     const pz = uz * halfW;
 
-    // Top deck CCW upward (+Y) quad
+    // Top deck CCW upward (+Y) quad with exact [acrossM, alongM, halfW] coordinates
     this.pushQuad(
       ax - px, ay, az - pz,
       ax + px, ay, az + pz,
@@ -715,6 +766,11 @@ class RibbonMeshBuilder {
       0, 1, 0,
       r, g, b,
       kind,
+      -halfW, along0,
+      halfW, along0,
+      halfW, endAlong,
+      -halfW, endAlong,
+      halfW,
     );
 
     if (viaductDepth > 0.1) {
@@ -730,6 +786,11 @@ class RibbonMeshBuilder {
         ux, 0, uz,
         fr, fg, fb,
         2,
+        -viaductDepth, along0,
+        -viaductDepth, endAlong,
+        0, endAlong,
+        0, along0,
+        halfW,
       );
       // -P outer side fascia (outward normal = -u)
       this.pushQuad(
@@ -740,6 +801,11 @@ class RibbonMeshBuilder {
         -ux, 0, -uz,
         fr, fg, fb,
         2,
+        -viaductDepth, endAlong,
+        -viaductDepth, along0,
+        0, along0,
+        0, endAlong,
+        halfW,
       );
       // Underside deck soffit (downward normal = -Y)
       const [sr, sg, sb] = VIADUCT_SOFFIT_RGB;
@@ -751,6 +817,11 @@ class RibbonMeshBuilder {
         0, -1, 0,
         sr, sg, sb,
         2,
+        0, along0,
+        0, endAlong,
+        0, endAlong,
+        0, along0,
+        halfW,
       );
     }
   }
@@ -765,14 +836,15 @@ class RibbonMeshBuilder {
     const z0 = cz - hz;
     const z1 = cz + hz;
     const [pr, pg, pb] = VIADUCT_PIER_RGB;
+    const pierH = yTop - yBottom;
     // +Z
-    this.pushQuad(x0, yBottom, z1, x1, yBottom, z1, x1, yTop, z1, x0, yTop, z1, 0, 0, 1, pr, pg, pb, 2);
+    this.pushQuad(x0, yBottom, z1, x1, yBottom, z1, x1, yTop, z1, x0, yTop, z1, 0, 0, 1, pr, pg, pb, 2, -pierH, 0, -pierH, 0, 0, 0, 0, 0, halfW);
     // -Z
-    this.pushQuad(x1, yBottom, z0, x0, yBottom, z0, x0, yTop, z0, x1, yTop, z0, 0, 0, -1, pr, pg, pb, 2);
+    this.pushQuad(x1, yBottom, z0, x0, yBottom, z0, x0, yTop, z0, x1, yTop, z0, 0, 0, -1, pr, pg, pb, 2, -pierH, 0, -pierH, 0, 0, 0, 0, 0, halfW);
     // +X
-    this.pushQuad(x1, yBottom, z1, x1, yBottom, z0, x1, yTop, z0, x1, yTop, z1, 1, 0, 0, pr, pg, pb, 2);
+    this.pushQuad(x1, yBottom, z1, x1, yBottom, z0, x1, yTop, z0, x1, yTop, z1, 1, 0, 0, pr, pg, pb, 2, -pierH, 0, -pierH, 0, 0, 0, 0, 0, halfW);
     // -X
-    this.pushQuad(x0, yBottom, z0, x0, yBottom, z1, x0, yTop, z1, x0, yTop, z0, -1, 0, 0, pr, pg, pb, 2);
+    this.pushQuad(x0, yBottom, z0, x0, yBottom, z1, x0, yTop, z1, x0, yTop, z0, -1, 0, 0, pr, pg, pb, 2, -pierH, 0, -pierH, 0, 0, 0, 0, 0, halfW);
   }
 
   finish(): CompiledMvtRibbonMesh {
@@ -783,6 +855,7 @@ class RibbonMeshBuilder {
       normals: new Float32Array(this.nrm),
       colors: new Float32Array(this.col),
       kinds: new Float32Array(this.knd),
+      uvs: new Float32Array(this.uv),
       indices,
       vertexCount,
       triangleCount: this.idx.length / 3,
@@ -1055,28 +1128,88 @@ function emitBuildingGeometry(
       // Stepped upper setback crown for realistic Japanese skyscraper profiles
       const lowerH = h * 0.78;
       const upperTop = baseY + h;
-      builder.emitAxisBox(x0, x1, skirtY, baseY + lowerH, z0, z1, baseY, lowerH, rgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0);
+      builder.emitAxisBox(x0, x1, skirtY, baseY + lowerH, z0, z1, baseY, lowerH, rgb, wallMetaW, PALETTE_FLAT_ROOF, encodeFlatRoofMeta(w, d, false));
       const ix = w * 0.09;
       const iz = d * 0.09;
+      const ux0 = x0 + ix;
+      const ux1 = x1 - ix;
+      const uz0 = z0 + iz;
+      const uz1 = z1 - iz;
+      const uw = ux1 - ux0;
+      const ud = uz1 - uz0;
+      const hasHelipad = h >= 50 && uw >= 12 && ud >= 12;
       const crownRgb: RGB3 = [rgb[0] * 1.06, rgb[1] * 1.06, rgb[2] * 1.08];
-      builder.emitAxisBox(x0 + ix, x1 - ix, baseY + lowerH, upperTop, z0 + iz, z1 - iz, baseY, h, crownRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0);
-      if (w - ix * 2 >= 8 && d - iz * 2 >= 8) {
-        const pw = clamp((w - ix * 2) * 0.34, 2.5, 9);
-        const pd = clamp((d - iz * 2) * 0.34, 2.5, 9);
+      builder.emitAxisBox(ux0, ux1, baseY + lowerH, upperTop, uz0, uz1, baseY, h, crownRgb, wallMetaW, PALETTE_FLAT_ROOF, encodeFlatRoofMeta(uw, ud, hasHelipad));
+      if (hasHelipad) {
+        // Place elevator bulkhead neatly in one corner so the central rescue helipad stays 100% unobstructed
+        const pw = clamp(uw * 0.21, 2.2, 7.0);
+        const pd = clamp(ud * 0.21, 2.2, 7.0);
+        const ph = 2.4 + s3 * 1.9;
+        const padX = Math.max(0.75, uw * 0.06);
+        const padZ = Math.max(0.75, ud * 0.06);
+        const flipX = s1 > 0.5;
+        const flipZ = s2 > 0.5;
+        const px0 = flipX ? ux1 - padX - pw : ux0 + padX;
+        const pz0 = flipZ ? uz1 - padZ - pd : uz0 + padZ;
+        builder.emitAxisBox(px0, px0 + pw, upperTop, upperTop + ph, pz0, pz0 + pd, baseY, h, PALETTE_PENTHOUSE, -3.0, PALETTE_PENTHOUSE, -3.0);
+        // Compact secondary HVAC cooling-tower unit in diagonally opposite corner on larger crown decks
+        if (uw * ud >= 200) {
+          const hw = clamp(uw * 0.16, 1.8, 4.6);
+          const hd = clamp(ud * 0.15, 1.6, 4.0);
+          const hh = 1.4 + s2 * 1.1;
+          const hx0 = flipX ? ux0 + padX : ux1 - padX - hw;
+          const hz0 = flipZ ? uz0 + padZ : uz1 - padZ - hd;
+          builder.emitAxisBox(hx0, hx0 + hw, upperTop, upperTop + hh, hz0, hz0 + hd, baseY, h, PALETTE_HVAC, -3.0, PALETTE_HVAC, -3.0);
+        }
+      } else if (uw >= 8 && ud >= 8) {
+        const pw = clamp(uw * 0.34, 2.5, 9);
+        const pd = clamp(ud * 0.34, 2.5, 9);
         const ph = 2.5 + s3 * 2.0;
-        const cx = (x0 + x1) * 0.5;
-        const cz = (z0 + z1) * 0.5;
+        const cx = (ux0 + ux1) * 0.5;
+        const cz = (uz0 + uz1) * 0.5;
         builder.emitAxisBox(cx - pw * 0.5, cx + pw * 0.5, upperTop, upperTop + ph, cz - pd * 0.5, cz + pd * 0.5, baseY, h, PALETTE_PENTHOUSE, -3.0, PALETTE_PENTHOUSE, -3.0);
       }
     } else {
-      builder.emitAxisBox(x0, x1, skirtY, baseY + h, z0, z1, baseY, h, rgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0);
-      if (Math.min(w, d) >= 8) {
-        const pw = clamp(w * 0.32, 2.2, 7.5);
-        const pd = clamp(d * 0.32, 2.2, 7.5);
+      const hasHelipad = h >= 50 && w >= 12 && d >= 12;
+      builder.emitAxisBox(x0, x1, skirtY, baseY + h, z0, z1, baseY, h, rgb, wallMetaW, PALETTE_FLAT_ROOF, encodeFlatRoofMeta(w, d, hasHelipad));
+      if (hasHelipad) {
+        const pw = clamp(w * 0.21, 2.2, 6.5);
+        const pd = clamp(d * 0.21, 2.2, 6.5);
+        const ph = 2.1 + s3 * 1.8;
+        const padX = Math.max(0.75, w * 0.06);
+        const padZ = Math.max(0.75, d * 0.06);
+        const flipX = s1 > 0.5;
+        const flipZ = s2 > 0.5;
+        const px0 = flipX ? x1 - padX - pw : x0 + padX;
+        const pz0 = flipZ ? z1 - padZ - pd : z0 + padZ;
+        builder.emitAxisBox(px0, px0 + pw, baseY + h, baseY + h + ph, pz0, pz0 + pd, baseY, h, PALETTE_PENTHOUSE, -3.0, PALETTE_PENTHOUSE, -3.0);
+        if (w * d >= 180) {
+          const hw = clamp(w * 0.16, 1.8, 4.4);
+          const hd = clamp(d * 0.15, 1.5, 3.8);
+          const hh = 1.3 + s2 * 1.0;
+          const hx0 = flipX ? x0 + padX : x1 - padX - hw;
+          const hz0 = flipZ ? z0 + padZ : z1 - padZ - hd;
+          builder.emitAxisBox(hx0, hx0 + hw, baseY + h, baseY + h + hh, hz0, hz0 + hd, baseY, h, PALETTE_HVAC, -3.0, PALETTE_HVAC, -3.0);
+        }
+      } else if (Math.min(w, d) >= 8) {
+        const pw = clamp(w * 0.30, 2.2, 7.2);
+        const pd = clamp(d * 0.30, 2.2, 7.2);
         const ph = 2.0 + s3 * 1.8;
-        const cx = (x0 + x1) * 0.5;
-        const cz = (z0 + z1) * 0.5;
-        builder.emitAxisBox(cx - pw * 0.5, cx + pw * 0.5, baseY + h, baseY + h + ph, cz - pd * 0.5, cz + pd * 0.5, baseY, h, PALETTE_PENTHOUSE, -3.0, PALETTE_PENTHOUSE, -3.0);
+        const dirX = s1 > 0.5 ? 1 : -1;
+        const dirZ = s2 > 0.5 ? 1 : -1;
+        const maxOffX = Math.max(0, (w - pw) * 0.5 - 0.9);
+        const maxOffZ = Math.max(0, (d - pd) * 0.5 - 0.9);
+        const pcx = (x0 + x1) * 0.5 + dirX * maxOffX * 0.45;
+        const pcz = (z0 + z1) * 0.5 + dirZ * maxOffZ * 0.45;
+        builder.emitAxisBox(pcx - pw * 0.5, pcx + pw * 0.5, baseY + h, baseY + h + ph, pcz - pd * 0.5, pcz + pd * 0.5, baseY, h, PALETTE_PENTHOUSE, -3.0, PALETTE_PENTHOUSE, -3.0);
+        if (w * d >= 130) {
+          const hw = clamp(w * 0.18, 1.5, 3.4);
+          const hd = clamp(d * 0.16, 1.3, 2.8);
+          const hh = 1.15 + s1 * 0.8;
+          const hcx = (x0 + x1) * 0.5 - dirX * Math.max(0, (w - hw) * 0.5 - 0.9) * 0.62;
+          const hcz = (z0 + z1) * 0.5 - dirZ * Math.max(0, (d - hd) * 0.5 - 0.9) * 0.62;
+          builder.emitAxisBox(hcx - hw * 0.5, hcx + hw * 0.5, baseY + h, baseY + h + hh, hcz - hd * 0.5, hcz + hd * 0.5, baseY, h, PALETTE_HVAC, -3.0, PALETTE_HVAC, -3.0);
+        }
       }
     }
     return;
@@ -1088,15 +1221,48 @@ function emitBuildingGeometry(
     const tone = 0.92 + 0.16 * s2;
     const rgb: RGB3 = [wall[0] * tone, wall[1] * tone, wall[2] * tone];
     const wallMetaW = 1 + clampedSeed;
-    builder.emitAxisBox(x0, x1, skirtY, baseY + h, z0, z1, baseY, h, rgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0);
-    // Rooftop penthouse block on larger mid-rises
-    if (h >= 15 && Math.min(w, d) >= 7.5 && s3 > 0.3) {
-      const pw = clamp(w * 0.3, 2.0, 6.5);
-      const pd = clamp(d * 0.3, 2.0, 6.5);
-      const ph = 1.6 + s2 * 1.4;
-      const cx = (x0 + x1) * 0.5 + (s1 - 0.5) * Math.max(0, w - pw - 2.0) * 0.4;
-      const cz = (z0 + z1) * 0.5 + (s3 - 0.5) * Math.max(0, d - pd - 2.0) * 0.4;
-      builder.emitAxisBox(cx - pw * 0.5, cx + pw * 0.5, baseY + h, baseY + h + ph, cz - pd * 0.5, cz + pd * 0.5, baseY, h, PALETTE_PENTHOUSE, -3.0, PALETTE_PENTHOUSE, -3.0);
+    builder.emitAxisBox(x0, x1, skirtY, baseY + h, z0, z1, baseY, h, rgb, wallMetaW, PALETTE_FLAT_ROOF, encodeFlatRoofMeta(w, d, false));
+    // Rooftop stair-head penthouse & compact HVAC/cooling-tower equipment on flat-roof mid-rises (lean: <= 2 boxes)
+    const areaM2 = w * d;
+    if (h >= 12 && areaM2 >= 110 && Math.min(w, d) >= 6.5) {
+      const dirX = s1 >= 0.5 ? 1 : -1;
+      const dirZ = s3 >= 0.5 ? 1 : -1;
+      if (h >= 15 && Math.min(w, d) >= 7.5 && s3 > 0.3) {
+        const pw = clamp(w * 0.28, 2.0, 6.2);
+        const pd = clamp(d * 0.28, 2.0, 6.2);
+        const ph = 1.6 + s2 * 1.4;
+        const maxOffX = Math.max(0, (w - pw) * 0.5 - 0.85);
+        const maxOffZ = Math.max(0, (d - pd) * 0.5 - 0.85);
+        const cx = (x0 + x1) * 0.5 + dirX * maxOffX * 0.52;
+        const cz = (z0 + z1) * 0.5 + dirZ * maxOffZ * 0.52;
+        builder.emitAxisBox(cx - pw * 0.5, cx + pw * 0.5, baseY + h, baseY + h + ph, cz - pd * 0.5, cz + pd * 0.5, baseY, h, PALETTE_PENTHOUSE, -3.0, PALETTE_PENTHOUSE, -3.0);
+        if (areaM2 >= 150) {
+          const hw = clamp(w * 0.18, 1.5, 3.4);
+          const hd = clamp(d * 0.16, 1.3, 2.6);
+          const hh = 1.0 + s1 * 0.7;
+          const hx = (x0 + x1) * 0.5 - dirX * Math.max(0, (w - hw) * 0.5 - 0.85) * 0.62;
+          const hz = (z0 + z1) * 0.5 - dirZ * Math.max(0, (d - hd) * 0.5 - 0.85) * 0.62;
+          builder.emitAxisBox(hx - hw * 0.5, hx + hw * 0.5, baseY + h, baseY + h + hh, hz - hd * 0.5, hz + hd * 0.5, baseY, h, PALETTE_HVAC, -3.0, PALETTE_HVAC, -3.0);
+        }
+      } else {
+        const pw = clamp(w * 0.22, 1.8, 4.0);
+        const pd = clamp(d * 0.20, 1.5, 3.4);
+        const ph = 1.2 + s2 * 1.1;
+        const maxOffX = Math.max(0, (w - pw) * 0.5 - 0.8);
+        const maxOffZ = Math.max(0, (d - pd) * 0.5 - 0.8);
+        const cx = (x0 + x1) * 0.5 + dirX * maxOffX * 0.48;
+        const cz = (z0 + z1) * 0.5 + dirZ * maxOffZ * 0.48;
+        const boxRgb = s2 > 0.5 ? PALETTE_PENTHOUSE : PALETTE_HVAC;
+        builder.emitAxisBox(cx - pw * 0.5, cx + pw * 0.5, baseY + h, baseY + h + ph, cz - pd * 0.5, cz + pd * 0.5, baseY, h, boxRgb, -3.0, boxRgb, -3.0);
+        if (areaM2 >= 240 && s1 > 0.45) {
+          const hw = clamp(w * 0.15, 1.5, 2.6);
+          const hd = clamp(d * 0.14, 1.2, 2.0);
+          const hh = 0.9 + s3 * 0.5;
+          const hx = (x0 + x1) * 0.5 - dirX * Math.max(0, (w - hw) * 0.5 - 0.8) * 0.62;
+          const hz = (z0 + z1) * 0.5 - dirZ * Math.max(0, (d - hd) * 0.5 - 0.8) * 0.62;
+          builder.emitAxisBox(hx - hw * 0.5, hx + hw * 0.5, baseY + h, baseY + h + hh, hz - hd * 0.5, hz + hd * 0.5, baseY, h, PALETTE_HVAC, -3.0, PALETTE_HVAC, -3.0);
+        }
+      }
     }
     return;
   }
@@ -1389,15 +1555,19 @@ export function compileMvtVoxelTile(
         );
         const h = inferBuildingHeight(ftCode, trueAreaM2, midLat, midLon, cbds, hash01);
 
-        // Sample ground across center + 4 corners so sloped terrain gets an exact flush skirt
+        // Sample ground across center + 4 corners with slope-adaptive foundation skirt
+        // (3.0 m on flat ground, smoothly extending up to 14.0 m on steep hillsides so corners never float)
         const gC = groundAtLocal(localCx, localCz);
         const g00 = groundAtLocal(minX, minZ);
         const g10 = groundAtLocal(maxX, minZ);
         const g01 = groundAtLocal(minX, maxZ);
         const g11 = groundAtLocal(maxX, maxZ);
-        const minGround = Math.min(gC, g00, g10, g01, g11);
+        const minCornerGround = Math.min(gC, g00, g10, g01, g11);
+        const maxCornerGround = Math.max(gC, g00, g10, g01, g11);
+        const slopeExtra = Math.min(11.0, Math.max(0, (maxCornerGround - minCornerGround) * 0.9));
+        const skirtDepth = SUBTERRANEAN_SKIRT_M + slopeExtra;
         const baseY = gC;
-        const skirtY = minGround - SUBTERRANEAN_SKIRT_M;
+        const skirtY = minCornerGround - skirtDepth;
 
         const aabbArea = localW * localD;
         const fillRatio = clamp(localArea / Math.max(1e-3, aabbArea), 0, 1);
@@ -1499,6 +1669,7 @@ export function compileMvtVoxelTile(
     const pierHalfW = clamp(halfW * 0.24, 0.55, 1.25);
     const twinPierOffset = halfW >= 5.5 ? halfW * 0.52 : 0;
     let pierDistAcc = VIADUCT_PIER_STEP_M * 0.45;
+    let alongAcc = 0;
 
     // Optional compact sampled polyline buffer for living traffic (only major roads)
     const shouldRecord =
@@ -1575,7 +1746,9 @@ export function compileMvtVoxelTile(
 
       const ux = -(bz - az) / segLen;
       const uz = (bx - ax) / segLen;
+      const metricSegLen = Math.hypot((bx - ax) * info.lonScale, bz - az);
       const subSteps = Math.max(1, Math.min(8, Math.ceil(segLen / 30)));
+      const subLen = metricSegLen / subSteps;
       for (let s = 0; s < subSteps; s++) {
         const t0 = s / subSteps;
         const t1 = (s + 1) / subSteps;
@@ -1594,10 +1767,12 @@ export function compileMvtVoxelTile(
           rgb[0], rgb[1], rgb[2],
           kind,
           viaductDepth,
+          alongAcc,
+          alongAcc + subLen,
         );
+        alongAcc += subLen;
 
         if (isViaduct) {
-          const subLen = segLen / subSteps;
           pierDistAcc += subLen;
           if (pierDistAcc >= VIADUCT_PIER_STEP_M) {
             pierDistAcc -= VIADUCT_PIER_STEP_M;
@@ -2069,6 +2244,7 @@ export function collectCompiledTileTransferables(tile: CompiledMvtVoxelTile): Ar
   add(tile.ribbons.normals.buffer);
   add(tile.ribbons.colors.buffer);
   add(tile.ribbons.kinds.buffer);
+  add(tile.ribbons.uvs.buffer);
   add(tile.ribbons.indices.buffer);
   add(tile.water.positions.buffer);
   add(tile.water.indices.buffer);
