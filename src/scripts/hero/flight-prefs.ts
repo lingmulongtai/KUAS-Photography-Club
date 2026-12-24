@@ -113,3 +113,101 @@ export const SCENIC_FLIGHT_PLANS: readonly ScenicFlightPlanPreset[] = [
     approxDistanceKm: 950,
   },
 ];
+
+export interface CockpitHgsInput {
+  camYawDeg: number;
+  camPitchDeg: number;
+  camRollDeg: number;
+  camFovDeg: number;
+  aircraftYawDeg: number;
+  flightPathDeg: number;
+  viewportHeightPx: number;
+  svgHeightPx: number;
+  svgViewBoxHeight?: number;
+}
+
+export interface CockpitHgsProjection {
+  /** World horizon rotation in SVG screen degrees (matches rendered 3D camera roll). */
+  horizonRollDeg: number;
+  /** World horizon vertical shift along rotated screen vertical axis in SVG units. */
+  horizonShiftY: number;
+  /** True angular scale in SVG units per degree for current camera FOV & SVG aspect. */
+  pxPerDeg: number;
+  /** Collimated Flight Path Vector X offset from SVG boresight center (230, 152). */
+  fpvX: number;
+  /** Collimated Flight Path Vector Y offset from SVG boresight center (230, 152). */
+  fpvY: number;
+}
+
+const HGS_RAD = Math.PI / 180;
+
+/**
+ * Project the real 3D world horizon and aircraft velocity vector through the active
+ * cockpit camera basis & perspective FOV into SVG combiner units (viewBox 460×320, center 230,152).
+ */
+export function projectCockpitHgs(input: CockpitHgsInput): CockpitHgsProjection {
+  const fovDeg = Number.isFinite(input.camFovDeg) ? Math.max(15, Math.min(100, input.camFovDeg)) : 40;
+  const vbH = input.svgViewBoxHeight && input.svgViewBoxHeight > 0 ? input.svgViewBoxHeight : 320;
+  const vpH = Number.isFinite(input.viewportHeightPx) && input.viewportHeightPx > 0 ? input.viewportHeightPx : 900;
+  const svgH = Number.isFinite(input.svgHeightPx) && input.svgHeightPx > 0 ? input.svgHeightPx : 375;
+
+  const tanHalfFov = Math.tan((fovDeg * HGS_RAD) * 0.5);
+  const focalSvg = ((vpH * 0.5) / Math.max(1e-4, tanHalfFov)) * (vbH / svgH);
+  const pxPerDeg = Math.max(3.5, Math.min(28, focalSvg * HGS_RAD));
+
+  const camYaw = (Number.isFinite(input.camYawDeg) ? input.camYawDeg : 0) * HGS_RAD;
+  const camPitchDeg = Number.isFinite(input.camPitchDeg) ? Math.max(-75, Math.min(75, input.camPitchDeg)) : 0;
+  const camPitch = camPitchDeg * HGS_RAD;
+  const camRollDeg = Number.isFinite(input.camRollDeg) ? Math.max(-75, Math.min(75, input.camRollDeg)) : 0;
+  const camRoll = camRollDeg * HGS_RAD;
+
+  // World horizon center shift along rotated screen vertical axis: +camPitch moves horizon down (+Y in SVG)
+  const horizonShiftY = Math.max(-420, Math.min(420, focalSvg * Math.tan(camPitch)));
+
+  // Exact Three.js camera basis (matches viewForward + cameraUpVector)
+  const sy = Math.sin(camYaw);
+  const cy = Math.cos(camYaw);
+  const sp = Math.sin(camPitch);
+  const cp = Math.cos(camPitch);
+  const cr = Math.cos(camRoll);
+  const sr = Math.sin(camRoll);
+
+  const fx = sy * cp;
+  const fy = sp;
+  const fz = -cy * cp;
+
+  const r0x = cy;
+  const r0z = sy;
+  const u0x = -sy * sp;
+  const u0y = cp;
+  const u0z = cy * sp;
+
+  // Rolled camera up and right vectors (F × U = R)
+  const ux = u0x * cr + r0x * sr;
+  const uy = u0y * cr;
+  const uz = u0z * cr + r0z * sr;
+
+  const rx = r0x * cr - u0x * sr;
+  const ry = -u0y * sr;
+  const rz = r0z * cr - u0z * sr;
+
+  // World velocity unit direction from aircraft yaw & aerodynamic flight path angle
+  const acYaw = (Number.isFinite(input.aircraftYawDeg) ? input.aircraftYawDeg : input.camYawDeg) * HGS_RAD;
+  const fpRad = (Number.isFinite(input.flightPathDeg) ? Math.max(-75, Math.min(75, input.flightPathDeg)) : 0) * HGS_RAD;
+  const cfp = Math.cos(fpRad);
+  const vx = Math.sin(acYaw) * cfp;
+  const vy = Math.sin(fpRad);
+  const vz = -Math.cos(acYaw) * cfp;
+
+  const zCam = Math.max(0.15, vx * fx + vy * fy + vz * fz);
+  const xCam = vx * rx + vy * ry + vz * rz;
+  const yCam = vx * ux + vy * uy + vz * uz;
+
+  return {
+    horizonRollDeg: camRollDeg === 0 ? 0 : -camRollDeg,
+    horizonShiftY,
+    pxPerDeg,
+    fpvX: Math.max(-84, Math.min(84, focalSvg * (xCam / zCam))),
+    fpvY: Math.max(-78, Math.min(78, -focalSvg * (yCam / zCam))),
+  };
+}
