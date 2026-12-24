@@ -13,6 +13,7 @@ import {
   isKansaiAirport,
   metricScaleAtLat,
   resolveAirportMeta,
+  resolveRunwayTaxiSide,
   type AirportId,
   type AirportMeta,
   type AirportTerminalSpec,
@@ -49,8 +50,13 @@ export {
 
 export type SceneEnv = Env;
 
-/** Collider source ID registered in `BuildingColliderWorld` when pilot Haneda (`HND`) is mounted. */
-export const HANEDA_COLLIDER_SOURCE_ID = 'nationwide-airport-HND';
+/** Return the `BuildingColliderWorld` source ID for any nationwide airport (e.g. `'nationwide-airport-HND'`). */
+export function airportColliderSourceId(iata: string): string {
+  return `nationwide-airport-${iata.trim().toUpperCase()}`;
+}
+
+/** Collider source ID registered in `BuildingColliderWorld` when Haneda (`HND`) is mounted. */
+export const HANEDA_COLLIDER_SOURCE_ID = airportColliderSourceId('HND');
 
 export interface RenderOriginLike {
   ox: number;
@@ -62,7 +68,7 @@ export interface RenderOriginLike {
 }
 
 export interface NationwideAirportsOptions {
-  /** Optional 3D building collider world for pilot Haneda (`HND`) tower & terminal rooftop colliders. */
+  /** Optional 3D building collider world for all 8 nationwide airports (towers, terminals, jetbridges, canopies, hangars, bridges). */
   collider?: BuildingColliderWorld | null;
   /** Optional ground elevation sampler reporting loaded vs unloaded DEM state for AIP ledger fallback. */
   sampleGround?: (wx: number, wz: number) => GroundElevationSample;
@@ -366,7 +372,7 @@ function pushRunway(
   length: number,
   width: number,
   y: number,
-  opts?: { approachLen?: number; overWater?: boolean; papiSides?: [1 | -1, 1 | -1] },
+  opts?: { approachLen?: number; overWater?: boolean; papiSides?: [1 | -1, 1 | -1]; ilsFurnitureSide?: 1 | -1 },
 ) {
   const asphalt: RGB = [0.092, 0.097, 0.105];
   const shoulder: RGB = [0.145, 0.150, 0.156];
@@ -492,6 +498,40 @@ function pushRunway(
       // Sequenced flashing cyan-white rabbit strobe sweeping cleanly toward threshold!
       addLight(b, toWorld(f, dir * (halfL + d), 0, y + 2.4), [0.80, 0.96, 1.0], 7.2, 3.0 + (approachLen - d) / approachLen);
     }
+
+    // Compact ILS localizer antenna array, equipment shack & red/white striped safety fence well beyond blast pads
+    if (opts?.ilsFurnitureSide !== undefined) {
+      const avRed: RGB = [0.84, 0.14, 0.12];
+      const avWhite: RGB = [0.90, 0.91, 0.92];
+      const shackWall: RGB = [0.80, 0.82, 0.85];
+      const shackRoof: RGB = [0.34, 0.37, 0.41];
+      const locAlong = dir * (halfL + 74);
+      // Low localizer dipole mounting beam + 7 red/white striped antenna segments past the 60 m blast pad
+      pushBox(b, f, locAlong, 0, y - 0.3, 0.9, 18.0, 0.85, [0.46, 0.48, 0.50], { skipBottom: true });
+      for (let k = -3; k <= 3; k++) {
+        const segCol = (k + 3) % 2 === 0 ? avRed : avWhite;
+        pushBox(b, f, locAlong, k * 2.5, y + 0.55, 0.55, 2.2, 1.65, segCol, { skipBottom: true });
+      }
+      addLight(b, toWorld(f, locAlong, -9.2, y + 2.5), [1.0, 0.12, 0.08], 3.1, 1.0);
+      addLight(b, toWorld(f, locAlong, 9.2, y + 2.5), [1.0, 0.12, 0.08], 3.1, 1.0);
+
+      // Compact ILS equipment shack offset clear of runway strip & ALSF-II lights
+      const shackAlong = dir * (halfL + 84);
+      const shackAcross = opts.ilsFurnitureSide * (halfW + 16);
+      pushBox(b, f, shackAlong, shackAcross, y - 0.8, 6.8, 4.4, 3.8, shackWall, {
+        topRgb: shackRoof,
+        surf: SURF.concrete,
+        skipBottom: true,
+      });
+      pushBox(b, f, shackAlong, shackAcross, y + 3.0, 7.2, 4.8, 0.35, shackRoof);
+      // Red/white striped perimeter safety fence flanking the equipment shack
+      const fenceAcross = shackAcross - opts.ilsFurnitureSide * 3.4;
+      for (let k = -2; k <= 2; k++) {
+        const railCol = (k + 2) % 2 === 0 ? avRed : avWhite;
+        pushBox(b, f, shackAlong + k * 2.1, fenceAcross, y - 0.4, 1.9, 0.28, 1.65, railCol, { skipBottom: true });
+      }
+      addLight(b, toWorld(f, shackAlong, shackAcross, y + 3.7), [1.0, 0.12, 0.08], 3.2, 1.0);
+    }
   }
 }
 
@@ -512,6 +552,10 @@ function pushTaxiway(
   if (drawPavement) {
     pushStripTop(b, f, 0, across, y + 0.09, length, 23, taxiAsphalt, 0, SURF.asphalt);
     pushStripTop(b, f, 0, across, y + 0.15, length - 10, 0.85, yellow);
+    // Crisp taxiway edge shoulder lines
+    for (const side of [-1, 1]) {
+      pushStripTop(b, f, 0, across + side * 10.6, y + 0.15, length - 10, 0.35, yellow);
+    }
   }
   const halfL = length * 0.5;
   // Dense cobalt/sapphire-blue taxiway edge ribbons (every 38 m)
@@ -527,10 +571,22 @@ function pushTaxiway(
   const midAcross = (across + runwayAcross) * 0.5;
   const spanAcross = Math.abs(across - runwayAcross);
   const signToTaxi = across >= runwayAcross ? 1 : -1;
+  const holdContrast: RGB = [0.075, 0.080, 0.088];
   for (const s of connectors) {
     if (drawPavement) {
       pushStripTop(b, f, s, midAcross, y + 0.08, 25, spanAcross, taxiAsphalt, 0, SURF.asphalt);
       pushStripTop(b, f, s, midAcross, y + 0.14, 0.8, spanAcross - 12, yellow);
+      // ICAO Pattern-A Runway Holding Position double solid + double dashed yellow bars
+      if (wigwags && Math.abs(runwayAcross) < 1) {
+        const holdAcross = runwayAcross + signToTaxi * 68;
+        pushStripTop(b, f, s, holdAcross, y + 0.12, 24, 4.6, holdContrast, 0, SURF.asphalt);
+        pushStripTop(b, f, s, holdAcross + signToTaxi * 1.15, y + 0.17, 22, 0.52, yellow);
+        pushStripTop(b, f, s, holdAcross + signToTaxi * 0.38, y + 0.17, 22, 0.52, yellow);
+        for (const dx of [-7.4, 0, 7.4]) {
+          pushStripTop(b, f, s + dx, holdAcross - signToTaxi * 0.42, y + 0.17, 5.2, 0.52, yellow);
+          pushStripTop(b, f, s + dx, holdAcross - signToTaxi * 1.18, y + 0.17, 5.2, 0.52, yellow);
+        }
+      }
     }
     const steps = Math.max(3, Math.round(spanAcross / 28));
     for (let k = 1; k < steps; k++) {
@@ -1197,6 +1253,8 @@ interface MountedNationwideAirport {
   geometries: THREE.BufferGeometry[];
   bakedProbeYs: number[];
   lastRedrapeSec: number;
+  lastGroundAt: GroundFn;
+  lastSampleGround?: (wx: number, wz: number) => GroundElevationSample;
 }
 
 interface SharedAirportMaterials {
@@ -1241,19 +1299,31 @@ function pushProceduralTerminalComplex(
   const L = spec.concourseLengthM;
   const D = spec.concourseDepthM;
   const H = spec.concourseHeightM;
+  const alongOffset = spec.alongOffsetM ?? 0;
   const termAcross = apronAcross + taxiSide * (D * 0.5 + 56);
 
   const concreteBase: RGB = [0.54, 0.56, 0.58];
   const roofSilver: RGB = [0.76, 0.78, 0.81];
   const trimSlate: RGB = [0.30, 0.34, 0.38];
+  const mullionCol: RGB = [0.42, 0.46, 0.51];
   const terminalGlass: RGB = [0.10, 0.17, 0.24];
   const bridgeGlass: RGB = [0.14, 0.22, 0.28];
+  const parapetGlass: RGB = [0.20, 0.30, 0.38];
+  const hvacBody: RGB = [0.58, 0.60, 0.64];
+  const hvacLouver: RGB = [0.24, 0.27, 0.31];
+  const bumperDark: RGB = [0.12, 0.13, 0.15];
   const hangarWall: RGB = [0.62, 0.65, 0.68];
   const hangarRoof: RGB = [0.50, 0.54, 0.58];
   const hangarDoor: RGB = [0.18, 0.20, 0.23];
+  const apronYellow: RGB = [0.84, 0.68, 0.15];
+  const apronWhite: RGB = [0.88, 0.89, 0.90];
+  const apronRed: RGB = [0.72, 0.18, 0.14];
+  const lineContrast: RGB = [0.16, 0.17, 0.19];
 
-  // Concrete terminal gate apron pad
-  pushStripTop(b, f, 0, apronAcross + taxiSide * 18, 0.07, L + 180, 118, [0.44, 0.46, 0.48], 0, SURF.concrete);
+  // Concrete terminal gate apron pad + continuous airside apron taxilane centerline
+  pushStripTop(b, f, alongOffset, apronAcross + taxiSide * 18, 0.07, L + 180, 118, [0.44, 0.46, 0.48], 0, SURF.concrete);
+  const taxilaneAcross = apronAcross - taxiSide * 30;
+  pushStripTop(b, f, alongOffset, taxilaneAcross, 0.13, L + 140, 0.75, apronYellow);
 
   // 1. Sculpted terminal concourse (curved multi-wing hub OR sleek linear concourse)
   if (spec.style === 'curved') {
@@ -1261,7 +1331,7 @@ function pushProceduralTerminalComplex(
     const segLen = L / segCount;
     for (let i = 0; i < segCount; i++) {
       const u = (i / (segCount - 1)) * 2 - 1; // -1 .. +1
-      const along = u * (L * 0.5 - segLen * 0.5);
+      const along = alongOffset + u * (L * 0.5 - segLen * 0.5);
       // Gentle landside sweep creating an iconic curved Japanese airport concourse silhouette
       const curveBack = u * u * 26;
       const centerFactor = 1 - Math.abs(u) * 0.65;
@@ -1284,14 +1354,61 @@ function pushProceduralTerminalComplex(
         surf: SURF.terminalGlass,
         skipBottom: true,
       });
+      // Vertical structural exterior steel mullions / facade columns along airside & landside glass walls
+      const mullionCols = Math.max(3, Math.round(segLen / 24));
+      for (let m = 0; m < mullionCols; m++) {
+        const mAlong = along + ((m + 0.5) / mullionCols - 0.5) * (segLen - 4);
+        for (const fSide of [-1, 1] as const) {
+          pushBox(
+            b,
+            f,
+            mAlong,
+            segAcross + fSide * (segD * 0.47 + 0.35),
+            4.0,
+            0.85,
+            0.95,
+            segH - 4.0,
+            mullionCol,
+            { skipBottom: true },
+          );
+        }
+      }
       // Cantilevered sculpted silver wing-roof overhang
       pushBox(b, f, along, segAcross - taxiSide * 3.5, segH, segLen + 4.0, segD + 11, 2.2, roofSilver, {
         topRgb: roofSilver,
         emit: 0.14,
       });
+      // Observation-deck glazed parapet rail along roof edges (strictly below skylight peak!)
+      const airsideParapetAcross = segAcross - taxiSide * (segD * 0.5 + 8.1);
+      pushBox(b, f, along, airsideParapetAcross, segH + 2.2, segLen + 2.0, 0.45, 1.30, parapetGlass, {
+        glass: 0.78,
+        emit: 0.14,
+        surf: SURF.terminalGlass,
+        skipBottom: true,
+      });
+      pushBox(b, f, along, airsideParapetAcross, segH + 3.50, segLen + 2.2, 0.60, 0.20, roofSilver);
+      if (i !== 3) {
+        const landParapetAcross = segAcross + taxiSide * (segD * 0.5 + 1.2);
+        pushBox(b, f, along, landParapetAcross, segH + 2.2, segLen + 1.0, 0.45, 1.25, parapetGlass, {
+          glass: 0.72,
+          emit: 0.10,
+          surf: SURF.terminalGlass,
+          skipBottom: true,
+        });
+      }
+      // Rooftop HVAC chiller / mechanical units on mid-wings (strictly below skylight peak!)
+      if (i === 1 || i === 2 || i === 4 || i === 5) {
+        pushBox(b, f, along, segAcross + taxiSide * 2.0, segH + 2.2, 13.5, 7.2, 1.85, hvacBody, {
+          topRgb: roofSilver,
+          skipBottom: true,
+        });
+        pushBox(b, f, along, segAcross + taxiSide * 2.0, segH + 4.05, 11.6, 5.4, 0.35, hvacLouver, {
+          skipBottom: true,
+        });
+      }
     }
     // Central grand skylight spine & observation terrace crown
-    pushBox(b, f, 0, termAcross, H + 2.4, L * 0.30, D * 0.42, 4.2, terminalGlass, {
+    pushBox(b, f, alongOffset, termAcross, H + 2.4, L * 0.30, D * 0.42, 4.2, terminalGlass, {
       topRgb: roofSilver,
       emit: 0.84,
       glass: 0.92,
@@ -1300,12 +1417,12 @@ function pushProceduralTerminalComplex(
     });
   } else {
     // Sleek linear glazed concourse (regional hubs like Sendai & Hiroshima)
-    pushBox(b, f, 0, termAcross, -1.2, L, D, 5.0, concreteBase, {
+    pushBox(b, f, alongOffset, termAcross, -1.2, L, D, 5.0, concreteBase, {
       topRgb: concreteBase,
       surf: SURF.concrete,
       skipBottom: true,
     });
-    pushBox(b, f, 0, termAcross, 3.8, L - 2, D * 0.92, H - 3.8, terminalGlass, {
+    pushBox(b, f, alongOffset, termAcross, 3.8, L - 2, D * 0.92, H - 3.8, terminalGlass, {
       topRgb: roofSilver,
       emit: 0.78,
       topEmit: 0.08,
@@ -1313,12 +1430,50 @@ function pushProceduralTerminalComplex(
       surf: SURF.terminalGlass,
       skipBottom: true,
     });
-    pushBox(b, f, 0, termAcross - taxiSide * 3.0, H, L + 12, D + 10, 2.0, roofSilver, {
+    // Vertical structural glass mullions along both airside & landside linear facades
+    const linCols = Math.max(8, Math.round(L / 24));
+    for (let m = 0; m < linCols; m++) {
+      const mAlong = alongOffset + ((m + 0.5) / linCols - 0.5) * (L - 8);
+      for (const fSide of [-1, 1] as const) {
+        pushBox(
+          b,
+          f,
+          mAlong,
+          termAcross + fSide * (D * 0.46 + 0.35),
+          3.8,
+          0.85,
+          0.95,
+          H - 3.8,
+          mullionCol,
+          { skipBottom: true },
+        );
+      }
+    }
+    pushBox(b, f, alongOffset, termAcross - taxiSide * 3.0, H, L + 12, D + 10, 2.0, roofSilver, {
       topRgb: roofSilver,
       emit: 0.14,
     });
+    // Observation-deck glazed parapet rail + flanking rooftop HVAC chiller units (below atrium peak)
+    const linAirParapet = termAcross - taxiSide * (D * 0.5 + 7.2);
+    pushBox(b, f, alongOffset, linAirParapet, H + 2.0, L + 8, 0.45, 1.30, parapetGlass, {
+      glass: 0.78,
+      emit: 0.14,
+      surf: SURF.terminalGlass,
+      skipBottom: true,
+    });
+    pushBox(b, f, alongOffset, linAirParapet, H + 3.30, L + 8, 0.60, 0.20, roofSilver);
+    for (const hSide of [-1, 1] as const) {
+      const uAlong = alongOffset + hSide * (L * 0.31);
+      pushBox(b, f, uAlong, termAcross + taxiSide * 1.5, H + 2.0, 12.5, 6.8, 1.75, hvacBody, {
+        topRgb: roofSilver,
+        skipBottom: true,
+      });
+      pushBox(b, f, uAlong, termAcross + taxiSide * 1.5, H + 3.75, 10.6, 5.0, 0.35, hvacLouver, {
+        skipBottom: true,
+      });
+    }
     // Central departure hall atrium rise
-    pushBox(b, f, 0, termAcross, H + 2.0, L * 0.32, D * 0.65, 3.8, terminalGlass, {
+    pushBox(b, f, alongOffset, termAcross, H + 2.0, L * 0.32, D * 0.65, 3.8, terminalGlass, {
       topRgb: roofSilver,
       emit: 0.82,
       glass: 0.90,
@@ -1327,19 +1482,37 @@ function pushProceduralTerminalComplex(
     });
   }
 
-  // Landside elevated departure drop-off canopy
-  pushBox(b, f, 0, termAcross + taxiSide * (D * 0.5 + 14), 5.6, L * 0.68, 13, 1.4, trimSlate, {
+  // Landside elevated departure drop-off canopy + curbside roadway deck + viaduct support columns
+  const canopyAcross = termAcross + taxiSide * (D * 0.5 + 14);
+  const canopyLen = L * 0.68;
+  pushBox(b, f, alongOffset, canopyAcross, 5.6, canopyLen, 13, 1.4, trimSlate, {
     topRgb: roofSilver,
     emit: 0.35,
   });
+  pushStripTop(b, f, alongOffset, canopyAcross + taxiSide * 1.5, 0.09, L * 0.74, 14, [0.15, 0.16, 0.17], 0, SURF.asphalt);
+  pushBox(b, f, alongOffset, canopyAcross - taxiSide * 4.5, -0.2, canopyLen, 3.4, 0.65, [0.66, 0.68, 0.70], {
+    surf: SURF.concrete,
+    skipBottom: true,
+  });
+  const colCount = Math.max(6, Math.round(canopyLen / 38));
+  for (let c = 0; c < colCount; c++) {
+    const frac = colCount === 1 ? 0.5 : c / (colCount - 1);
+    const cAlong = alongOffset + (frac - 0.5) * (canopyLen - 16);
+    pushBox(b, f, cAlong, canopyAcross + taxiSide * 5.2, -1.2, 1.55, 1.55, 6.8, [0.62, 0.64, 0.67], {
+      surf: SURF.concrete,
+      skipBottom: true,
+    });
+    const cY = baseYAt(f, cAlong, canopyAcross);
+    addLight(b, toWorldFixedY(f, cAlong, canopyAcross, cY + 5.35), [1.0, 0.90, 0.72], 3.4, 0);
+  }
 
-  // 2. Glazed jetbridge boarding fingers protruding airside toward stands
+  // 2. Glazed jetbridge boarding fingers protruding airside toward stands + painted apron stand markings
   const jbCount = Math.max(2, spec.jetbridgeCount);
   const jbSpan = L * 0.84;
   for (let i = 0; i < jbCount; i++) {
     const frac = jbCount === 1 ? 0.5 : i / (jbCount - 1);
     const u = frac * 2 - 1;
-    const along = u * jbSpan * 0.5;
+    const along = alongOffset + u * jbSpan * 0.5;
     const curveBack = spec.style === 'curved' ? u * u * 26 : 0;
     const facadeAcross = termAcross + taxiSide * (curveBack - D * 0.45);
     const bridgeLen = 34;
@@ -1361,28 +1534,60 @@ function pushProceduralTerminalComplex(
       glass: 0.82,
       surf: SURF.terminalGlass,
     });
-    // Support pier leg under jetbridge
+    // Articulated bellows steel tunnel ribs along boarding corridor
+    for (const rFrac of [-0.36, -0.12, 0.12, 0.36]) {
+      pushBox(b, f, along, bridgeMidAcross + rFrac * bridgeLen, 4.45, 4.75, 0.85, 3.62, mullionCol);
+    }
+    // Support pier leg + twin drive wheel bogie pods under jetbridge
     pushBox(b, f, along, dockAcross + taxiSide * 5.5, -0.8, 2.2, 2.2, 5.4, concreteBase, {
       skipBottom: true,
     });
-    // Aircraft docking cab head
+    pushBox(b, f, along, dockAcross + taxiSide * 5.5, -0.2, 3.4, 1.5, 1.05, bumperDark, {
+      skipBottom: true,
+    });
+    // Aircraft docking cab head + rubberized accordion docking bumper collar
     pushBox(b, f, along + 1.5, dockAcross, 4.4, 5.6, 4.8, 3.4, trimSlate, {
       topRgb: roofSilver,
       emit: 0.42,
     });
+    pushBox(b, f, along + 1.5, dockAcross - taxiSide * 2.6, 4.65, 3.2, 0.95, 2.85, bumperDark);
+
+    // Painted apron stand lead-in centerline, nosewheel stop bars & red ERA safety clearance box
+    const standAlong = along + 3.2;
+    const leadStartAcross = dockAcross - taxiSide * 4.5;
+    const leadLen = Math.max(24, Math.abs(leadStartAcross - taxilaneAcross));
+    const leadMidAcross = (leadStartAcross + taxilaneAcross) * 0.5;
+    pushStripTop(b, f, standAlong, leadMidAcross, 0.12, 1.05, leadLen, lineContrast);
+    pushStripTop(b, f, standAlong, leadMidAcross, 0.14, 0.55, leadLen, apronYellow);
+    for (let sb = 0; sb < 3; sb++) {
+      const stopAcross = dockAcross - taxiSide * (7.5 + sb * 3.5);
+      pushStripTop(b, f, standAlong, stopAcross, 0.15, 4.0, 0.45, sb === 1 ? apronWhite : apronYellow);
+    }
+    const eraDepth = Math.min(38, Math.max(24, leadLen - 4));
+    const eraMidAcross = leadStartAcross - taxiSide * (eraDepth * 0.5);
+    const eraHalfAlong = 18;
+    const eraHalfAcross = eraDepth * 0.5;
+    pushStripTop(b, f, standAlong - eraHalfAlong, eraMidAcross, 0.14, 0.38, eraDepth, apronRed);
+    pushStripTop(b, f, standAlong + eraHalfAlong, eraMidAcross, 0.14, 0.38, eraDepth, apronRed);
+    pushStripTop(b, f, standAlong, eraMidAcross + eraHalfAcross, 0.14, eraHalfAlong * 2, 0.38, apronRed);
+    pushStripTop(b, f, standAlong, eraMidAcross - eraHalfAcross, 0.14, eraHalfAlong * 2, 0.38, apronRed);
+
     // Warm stand guidance light right at the jetbridge nose
     const standAnchorY = baseYAt(f, along, dockAcross);
     addLight(b, toWorldFixedY(f, along, dockAcross - taxiSide * 2.5, standAnchorY + 8.6), [1.0, 0.88, 0.64], 4.2, 0);
   }
 
-  // 3. Flanking corrugated-steel maintenance hangars with warm interior bay glow strips
+  // 3. Flanking corrugated-steel maintenance hangars with structural truss ribs, recessed bay jambs & airline fascia stripe
   const hangarAcross = apronAcross + taxiSide * (D * 0.5 + 52);
   const hangarSides = spec.hangarCount >= 2 ? [-1, 1] : [1];
   for (const hSide of hangarSides) {
-    const hAlong = hSide * (L * 0.5 + 96);
+    const hAlong = alongOffset + hSide * (L * 0.5 + 96);
     const hLen = 86;
     const hWid = 62;
     const hHeight = 22;
+    const airFace = hangarAcross - taxiSide * (hWid * 0.5);
+    const airlineStripe: RGB = hSide < 0 ? [0.08, 0.24, 0.56] : [0.66, 0.12, 0.14];
+
     // Main corrugated steel hangar shell
     pushBox(b, f, hAlong, hangarAcross, -1.2, hLen, hWid, hHeight, hangarWall, {
       topRgb: hangarRoof,
@@ -1390,24 +1595,47 @@ function pushProceduralTerminalComplex(
       topSurf: SURF.hangarMetal,
       skipBottom: true,
     });
-    // Raised arched/trapezoidal roof crown ridge
+    // Raised arched/trapezoidal roof crown ridge + 6 structural steel truss ribs
     pushBox(b, f, hAlong, hangarAcross, hHeight - 0.5, hLen - 6, hWid * 0.62, 3.6, hangarRoof, {
       topRgb: hangarRoof,
       surf: SURF.hangarMetal,
       topSurf: SURF.hangarMetal,
       skipBottom: true,
     });
-    // Airside sliding bay door recess + warm interior maintenance flood strip
-    pushBox(b, f, hAlong, hangarAcross - taxiSide * (hWid * 0.5 + 0.4), 0, hLen * 0.78, 1.4, hHeight * 0.72, hangarDoor, {
+    for (let r = 0; r < 6; r++) {
+      const rAlong = hAlong + ((r + 0.5) / 6 - 0.5) * (hLen - 12);
+      pushBox(b, f, rAlong, hangarAcross, hHeight + 2.95, 1.4, hWid * 0.66, 0.85, [0.40, 0.44, 0.49], {
+        surf: SURF.hangarMetal,
+        skipBottom: true,
+      });
+    }
+    // Airside recessed sliding bay door + heavy dark steel door jamb pilasters, header lintel & leaf mullions
+    pushBox(b, f, hAlong, airFace - taxiSide * 0.4, 0, hLen * 0.78, 1.4, hHeight * 0.72, hangarDoor, {
       emit: 0.35,
       skipBottom: true,
     });
-    pushBox(b, f, hAlong, hangarAcross - taxiSide * (hWid * 0.5 + 0.7), hHeight * 0.74, hLen * 0.76, 1.2, 2.2, terminalGlass, {
+    for (const jSide of [-1, 1] as const) {
+      pushBox(b, f, hAlong + jSide * (hLen * 0.40), airFace - taxiSide * 0.8, -0.8, 2.2, 2.2, hHeight * 0.75 + 0.8, trimSlate, {
+        skipBottom: true,
+      });
+    }
+    pushBox(b, f, hAlong, airFace - taxiSide * 0.8, hHeight * 0.71, hLen * 0.83, 2.2, 1.4, trimSlate);
+    for (const mFrac of [-0.26, -0.09, 0.09, 0.26]) {
+      pushBox(b, f, hAlong + mFrac * hLen, airFace - taxiSide * 0.65, 0, 0.65, 1.7, hHeight * 0.71, [0.28, 0.31, 0.35], {
+        skipBottom: true,
+      });
+    }
+    // Warm interior clerestory flood strip + subtle blue/red airline fascia stripe along upper hangar lip
+    pushBox(b, f, hAlong, airFace - taxiSide * 0.7, hHeight * 0.74, hLen * 0.76, 1.2, 2.2, terminalGlass, {
       emit: 0.86,
       glass: 0.75,
       surf: SURF.terminalGlass,
       skipBottom: true,
     });
+    pushBox(b, f, hAlong, airFace - taxiSide * 0.45, hHeight - 2.2, hLen + 0.8, 0.9, 1.35, airlineStripe);
+    for (const sSide of [-1, 1] as const) {
+      pushBox(b, f, hAlong + sSide * (hLen * 0.5 + 0.35), hangarAcross, hHeight - 2.2, 0.7, hWid + 0.6, 1.35, airlineStripe);
+    }
     // Red aviation obstruction lights on hangar roof corners
     const hY = baseYAt(f, hAlong, hangarAcross);
     addLight(b, toWorldFixedY(f, hAlong - hLen * 0.44, hangarAcross, hY + hHeight + 3.8), [1.0, 0.12, 0.08], 3.8, 1.0);
@@ -1919,29 +2147,11 @@ function evalClosedCatmullRom(
   out[2] = Math.max(4.2, cr(p0[2], p1[2], p2[2], p3[2]));
 }
 
-function resolveTaxiwaySide(
-  rwy: RunwaySpec,
-  midX: number,
-  midZ: number,
-  rSx: number,
-  rSy: number,
-  rxM: number,
-  rzM: number,
-  tx: number,
-  tz: number,
-): 1 | -1 {
-  if (rwy.id === 'cts-01L') return -1;
-  if (rwy.id === 'cts-01R') return 1;
-  if (rwy.id === 'fuk-16') return 1;
-  if (rwy.id === 'oka-36L') return 1;
-  const acrossTower = (tx - midX) * rSx * rxM + (tz - midZ) * rSy * rzM;
-  return acrossTower >= 0 ? 1 : -1;
-}
-
 /**
  * Build accurate Kyoto-local world-space collision primitives (AABB/OBB boxes) matching the
  * rendered ATC control tower rooftops, curved/linear terminal concourse roofs, skylight crown,
- * and flanking maintenance hangars for a nationwide airport (pilot: Haneda `HND`).
+ * elevated jetbridge fingers, landside drop-off canopy, flanking maintenance hangars, and
+ * offshore access bridges for any nationwide airport (`HND`, `NRT`, `CTS`, `SDJ`, `NGO`, `HIJ`, `FUK`, `OKA`).
  */
 export function buildAirportColliderPrimitives(
   airport: AirportMeta | AirportId | string,
@@ -2000,7 +2210,7 @@ export function buildAirportColliderPrimitives(
     pushTowerBox(8.2, 8.2, shaftH + 9.6, shaftH + 14.4);
   }
 
-  // 2. Procedural Terminal Concourse, Skylight Crown & Flanking Hangars (matches `pushProceduralTerminalComplex`)
+  // 2. Procedural Terminal Concourse, Skylight Crown, Canopy, Jetbridges & Flanking Hangars
   const terminalSpec = getAirportTerminalSpec(meta.id);
   const defaultRwy = AIRPORT_RUNWAYS.find((r) => r.id === meta.defaultApproachRunwayId) ?? null;
   if (terminalSpec && defaultRwy) {
@@ -2017,7 +2227,7 @@ export function buildAirportColliderPrimitives(
     const uzM = dzM / lenM;
     const rxM = -uzM;
     const rzM = uxM;
-    const taxiSide = resolveTaxiwaySide(
+    const taxiSide = resolveRunwayTaxiSide(
       defaultRwy,
       midX,
       midZ,
@@ -2027,6 +2237,8 @@ export function buildAirportColliderPrimitives(
       rzM,
       towerPos.x,
       towerPos.z,
+      terminalSpec,
+      true,
     );
 
     const ax = uxM / rSx;
@@ -2062,7 +2274,9 @@ export function buildAirportColliderPrimitives(
       });
     };
 
-    const apronAcross = taxiSide * 290;
+    const alongOffset = terminalSpec.alongOffsetM ?? 0;
+    const acrossOffset = terminalSpec.acrossOffsetM ?? 0;
+    const apronAcross = taxiSide * (290 + acrossOffset);
     const L = terminalSpec.concourseLengthM;
     const D = terminalSpec.concourseDepthM;
     const H = terminalSpec.concourseHeightM;
@@ -2073,7 +2287,7 @@ export function buildAirportColliderPrimitives(
       const segLen = L / segCount;
       for (let i = 0; i < segCount; i++) {
         const u = (i / (segCount - 1)) * 2 - 1;
-        const along = u * (L * 0.5 - segLen * 0.5);
+        const along = alongOffset + u * (L * 0.5 - segLen * 0.5);
         const curveBack = u * u * 26;
         const centerFactor = 1 - Math.abs(u) * 0.65;
         const segH = H * (0.76 + 0.28 * centerFactor);
@@ -2086,20 +2300,193 @@ export function buildAirportColliderPrimitives(
         pushTerminalObb(along, segAcross - taxiSide * 3.5, segH, segLen + 4.0, segD + 11, 2.2, true);
       }
       // Central grand skylight spine & observation terrace crown
-      pushTerminalObb(0, termAcross, H + 2.4, L * 0.30, D * 0.42, 4.2);
+      pushTerminalObb(alongOffset, termAcross, H + 2.4, L * 0.30, D * 0.42, 4.2);
     } else {
-      pushTerminalObb(0, termAcross, -1.2, L, D, H + 1.2);
-      pushTerminalObb(0, termAcross - taxiSide * 3.0, H, L + 12, D + 10, 2.0, true);
-      pushTerminalObb(0, termAcross, H + 2.0, L * 0.32, D * 0.65, 3.8);
+      pushTerminalObb(alongOffset, termAcross, -1.2, L, D, H + 1.2);
+      pushTerminalObb(alongOffset, termAcross - taxiSide * 3.0, H, L + 12, D + 10, 2.0, true);
+      pushTerminalObb(alongOffset, termAcross, H + 2.0, L * 0.32, D * 0.65, 3.8);
+    }
+
+    // Landside elevated departure drop-off canopy (elevated: true leaves roadway clearance underneath)
+    pushTerminalObb(alongOffset, termAcross + taxiSide * (D * 0.5 + 14), 5.6, L * 0.68, 13, 1.4, true);
+
+    // Glazed jetbridge boarding fingers: grounded rotunda + elevated corridor & docking cab
+    const jbCount = Math.max(2, terminalSpec.jetbridgeCount);
+    const jbSpan = L * 0.84;
+    for (let i = 0; i < jbCount; i++) {
+      const frac = jbCount === 1 ? 0.5 : i / (jbCount - 1);
+      const u = frac * 2 - 1;
+      const along = alongOffset + u * jbSpan * 0.5;
+      const curveBack = terminalSpec.style === 'curved' ? u * u * 26 : 0;
+      const facadeAcross = termAcross + taxiSide * (curveBack - D * 0.45);
+      const bridgeLen = 34;
+      const bridgeMidAcross = facadeAcross - taxiSide * (bridgeLen * 0.5);
+      const dockAcross = facadeAcross - taxiSide * bridgeLen;
+
+      // Grounded gate rotunda node at terminal facade
+      pushTerminalObb(along, facadeAcross - taxiSide * 2.5, -0.8, 7.2, 7.2, 9.2);
+      // Elevated boarding corridor (apron clearance underneath)
+      pushTerminalObb(along, bridgeMidAcross, 4.6, 4.2, bridgeLen, 3.3, true);
+      // Elevated aircraft docking cab
+      pushTerminalObb(along + 1.5, dockAcross, 4.4, 5.6, 4.8, 3.4, true);
     }
 
     // Flanking corrugated-steel maintenance hangars
     const hangarAcross = apronAcross + taxiSide * (D * 0.5 + 52);
     const hangarSides = terminalSpec.hangarCount >= 2 ? [-1, 1] : [1];
     for (const hSide of hangarSides) {
-      const hAlong = hSide * (L * 0.5 + 96);
+      const hAlong = alongOffset + hSide * (L * 0.5 + 96);
       pushTerminalObb(hAlong, hangarAcross, -1.2, 86, 62, 23.2);
       pushTerminalObb(hAlong, hangarAcross, 21.5, 80, 62 * 0.62, 3.6);
+    }
+  }
+
+  // 3. Offshore access & taxiway connector bridges (elevated decks + grounded marine piers)
+  const bridges = getAirportOffshoreBridges(meta.id);
+  if (bridges.length > 0) {
+    const { sx: bSx, sy: bSy } = metricScaleAtLat(meta.lat);
+    for (const bridge of bridges) {
+      const a = toLocal(bridge.start[0], bridge.start[1]);
+      const c = toLocal(bridge.end[0], bridge.end[1]);
+      const m = bridge.mid
+        ? toLocal(bridge.mid[0], bridge.mid[1])
+        : { x: (a.x + c.x) * 0.5, z: (a.z + c.z) * 0.5 };
+      const evalXZ = (t: number) => {
+        const u = 1 - t;
+        return {
+          x: u * u * a.x + 2 * u * t * m.x + t * t * c.x,
+          z: u * u * a.z + 2 * u * t * m.z + t * t * c.z,
+        };
+      };
+      const approxLenM =
+        Math.hypot((m.x - a.x) * bSx, (m.z - a.z) * bSy) +
+        Math.hypot((c.x - m.x) * bSx, (c.z - m.z) * bSy);
+      const steps = Math.max(14, Math.round(approxLenM / 110));
+      const isTruss = bridge.kind === 'road-rail-truss';
+      const yAt = (t: number) => {
+        const endFade =
+          Math.sin(Math.min(1, t / 0.14) * Math.PI * 0.5) *
+          Math.sin(Math.min(1, (1 - t) / 0.14) * Math.PI * 0.5);
+        if (isTruss) {
+          const u = (t - 0.5) / 0.28;
+          return 3.5 + (10.5 - 3.5) * endFade + (bridge.peakHeightM - 10.5) * Math.exp(-u * u * 1.4);
+        }
+        return 4.2 + (bridge.peakHeightM - 4.2) * endFade;
+      };
+
+      for (let i = 0; i < steps; i++) {
+        const t0 = i / steps;
+        const t1 = (i + 1) / steps;
+        const tm = (t0 + t1) * 0.5;
+        const p0 = evalXZ(t0);
+        const p1 = evalXZ(t1);
+        const dxM = (p1.x - p0.x) * bSx;
+        const dzM = (p1.z - p0.z) * bSy;
+        const lenM = Math.hypot(dxM, dzM) || 1;
+        const uxM = dxM / lenM;
+        const uzM = dzM / lenM;
+        const rxM = -uzM;
+        const rzM = uxM;
+        const ax = uxM / bSx;
+        const az = uzM / bSy;
+        const bx = rxM / bSx;
+        const bz = rzM / bSy;
+        const aScale = Math.hypot(ax, az);
+        const bScale = Math.hypot(bx, bz);
+        const angle = Math.atan2(az, ax);
+        const ym = yAt(tm);
+        const segLen = lenM + 2.4;
+        const midSegX = (p0.x + p1.x) * 0.5;
+        const midSegZ = (p0.z + p1.z) * 0.5;
+
+        if (isTruss) {
+          // Full-width upper road/rail deck slab (clear beneath outer deck wings!)
+          primitives.push({
+            kind: 'obb',
+            x: midSegX,
+            z: midSegZ,
+            hx: segLen * 0.5 * aScale,
+            hz: bridge.widthM * 0.5 * bScale,
+            angle,
+            yBase: ym - 1.2,
+            yTop: ym + 0.1,
+            elevated: true,
+          });
+          // Narrower 72%-width lower steel truss box matching rendered truss geometry
+          primitives.push({
+            kind: 'obb',
+            x: midSegX,
+            z: midSegZ,
+            hx: segLen * 0.5 * aScale,
+            hz: bridge.widthM * 0.36 * bScale,
+            angle,
+            yBase: ym - 7.4,
+            yTop: ym - 1.2,
+            elevated: true,
+          });
+        } else {
+          primitives.push({
+            kind: 'obb',
+            x: midSegX,
+            z: midSegZ,
+            hx: segLen * 0.5 * aScale,
+            hz: bridge.widthM * 0.5 * bScale,
+            angle,
+            yBase: ym - 2.4,
+            yTop: ym + 0.1,
+            elevated: true,
+          });
+        }
+      }
+
+      for (let i = 1; i < bridge.piers; i++) {
+        const t = i / bridge.piers;
+        const p0 = evalXZ(Math.max(0, t - 0.01));
+        const p1 = evalXZ(Math.min(1, t + 0.01));
+        const pm = evalXZ(t);
+        const dxM = (p1.x - p0.x) * bSx;
+        const dzM = (p1.z - p0.z) * bSy;
+        const lenM = Math.hypot(dxM, dzM) || 1;
+        const uxM = dxM / lenM;
+        const uzM = dzM / lenM;
+        const rxM = -uzM;
+        const rzM = uxM;
+        const ax = uxM / bSx;
+        const az = uzM / bSy;
+        const bx = rxM / bSx;
+        const bz = rzM / bSy;
+        const aScale = Math.hypot(ax, az);
+        const bScale = Math.hypot(bx, bz);
+        const angle = Math.atan2(az, ax);
+        const ym = yAt(t);
+
+        if (isTruss) {
+          primitives.push({
+            kind: 'obb',
+            x: pm.x,
+            z: pm.z,
+            hx: 3.5 * aScale,
+            hz: bridge.widthM * 0.28 * bScale,
+            angle,
+            yBase: -4.0,
+            yTop: ym - 7.2,
+          });
+        } else {
+          for (const side of [-1, 1]) {
+            const offAcross = side * (bridge.widthM * 0.30);
+            primitives.push({
+              kind: 'obb',
+              x: pm.x + bx * offAcross,
+              z: pm.z + bz * offAcross,
+              hx: 2.4 * aScale,
+              hz: 2.7 * bScale,
+              angle,
+              yBase: -4.5,
+              yTop: ym - 2.3,
+            });
+          }
+        }
+      }
     }
   }
 
@@ -2219,9 +2606,11 @@ export function createNationwideAirports(
     const { sx, sy } = metricScaleAtLat(meta.lat);
     const tower = ATC_TOWERS.find((t) => t.id === meta.id) ?? null;
     const towerPos = tower ? toLocal(tower.lat, tower.lon) : center;
+    const terminal = getAirportTerminalSpec(meta.id);
     const runways = AIRPORT_RUNWAYS.filter((r) => r.airportId === meta.id);
     const probes: AirportElevationProbe[] = [
       { x: center.x, z: center.z, minGround: meta.offshore ? 0.5 : 0 },
+      { x: towerPos.x, z: towerPos.z, minGround: meta.offshore ? 0.5 : 0 },
     ];
     const trafficTracks: AirportRunwayTrafficTrack[] = [];
 
@@ -2246,7 +2635,19 @@ export function createNationwideAirports(
       const uzM = dzM / lenM;
       const rxM = -uzM;
       const rzM = uxM;
-      const taxiSide = resolveTaxiwaySide(rwy, midX, midZ, rSx, rSy, rxM, rzM, towerPos.x, towerPos.z);
+      const taxiSide = resolveRunwayTaxiSide(
+        rwy,
+        midX,
+        midZ,
+        rSx,
+        rSy,
+        rxM,
+        rzM,
+        towerPos.x,
+        towerPos.z,
+        terminal,
+        rwy.id === meta.defaultApproachRunwayId,
+      );
       trafficTracks.push({
         midX,
         midZ,
@@ -2273,7 +2674,7 @@ export function createNationwideAirports(
       sy,
       runways,
       tower,
-      terminal: getAirportTerminalSpec(meta.id),
+      terminal,
       bridges: getAirportOffshoreBridges(meta.id),
       probes,
       trafficTracks,
@@ -2318,23 +2719,21 @@ export function createNationwideAirports(
     return Math.max(minGround, desc.meta.elevationM);
   };
 
-  const registerPilotCollider = (
+  const registerAirportCollider = (
     desc: NationwideAirportDescriptor,
     groundAt: GroundFn,
     sampleGround?: (wx: number, wz: number) => GroundElevationSample,
   ) => {
-    if (!collider || desc.id !== 'haneda') return;
+    if (!collider) return;
     const minGround = desc.meta.offshore ? 0.5 : 0;
     const primitives = buildAirportColliderPrimitives(desc.meta, (wx, wz) =>
       resolveAirportGroundY(desc, wx, wz, minGround, groundAt, sampleGround),
     );
-    collider.registerPrimitiveSource(HANEDA_COLLIDER_SOURCE_ID, primitives);
+    collider.registerPrimitiveSource(airportColliderSourceId(desc.meta.iata), primitives);
   };
 
-  const unregisterPilotCollider = (id: AirportId) => {
-    if (id === 'haneda') {
-      collider?.unregisterSource(HANEDA_COLLIDER_SOURCE_ID);
-    }
+  const unregisterAirportCollider = (desc: NationwideAirportDescriptor) => {
+    collider?.unregisterSource(airportColliderSourceId(desc.meta.iata));
   };
 
   const syncOrigin = (
@@ -2445,7 +2844,20 @@ export function createNationwideAirports(
         drape: rwyDrape,
       };
 
-      const taxiSide = resolveTaxiwaySide(rwy, midX, midZ, rSx, rSy, rxM, rzM, desc.tx, desc.tz);
+      const isDefaultRunway = rwy.id === desc.meta.defaultApproachRunwayId;
+      const taxiSide = resolveRunwayTaxiSide(
+        rwy,
+        midX,
+        midZ,
+        rSx,
+        rSy,
+        rxM,
+        rzM,
+        desc.tx,
+        desc.tz,
+        desc.terminal,
+        isDefaultRunway,
+      );
 
       if (rwy.id === 'hnd-05') {
         pushOffshoreApronDeck(rb, frame, lenM + 220, 220, taxiSide * 55);
@@ -2457,25 +2869,31 @@ export function createNationwideAirports(
 
       const approachLen = lenM >= 2400 ? 540 : 280;
       const overWater = isOffshore || rwy.id === 'hnd-34R';
-      pushRunway(rb, frame, lenM, rwy.width, 0, { approachLen, overWater });
+      pushRunway(rb, frame, lenM, rwy.width, 0, { approachLen, overWater, ilsFurnitureSide: taxiSide });
 
       if (rwy.id !== 'sdj-12') {
         const taxiAcross = taxiSide * (rwy.width >= 55 ? 160 : 145);
         const connectors = [-0.42, -0.22, 0, 0.22, 0.42].map((f) => Math.round(lenM * f));
-        pushTaxiway(rb, frame, lenM + 100, taxiAcross, 0, connectors, 0, isOffshore, true);
+        pushTaxiway(rb, frame, lenM + 100, taxiAcross, 0, connectors, 0, true, true);
 
-        if (rwy.id === desc.meta.defaultApproachRunwayId || rwy.id === 'hnd-34R' || rwy.id === 'nrt-34R') {
-          const apronAcross = taxiSide * 290;
+        if (isDefaultRunway || rwy.id === 'hnd-34R' || rwy.id === 'nrt-34R') {
+          const alongShift = isDefaultRunway
+            ? (desc.terminal?.alongOffsetM ?? 0)
+            : rwy.id === 'hnd-34R'
+              ? -360
+              : 0;
+          const acrossShift = isDefaultRunway ? (desc.terminal?.acrossOffsetM ?? 0) : 0;
+          const apronAcross = taxiSide * (290 + acrossShift);
           const span = Math.min(lenM * 0.48, 1300);
           const mastStep = 220;
           for (let s = -span * 0.5; s <= span * 0.5; s += mastStep) {
             const col = Math.abs(s) < 250 ? coolLamp : warmLamp;
-            pushApronFloodlight(rb, frame, s, apronAcross, 23, col, 115);
+            pushApronFloodlight(rb, frame, alongShift + s, apronAcross, 23, col, 115);
           }
-          pushApronGlow(rb, frame, 0, apronAcross, span + 260, 260, [0.36, 0.31, 0.22], 0.62);
+          pushApronGlow(rb, frame, alongShift, apronAcross, span + 260, 260, [0.36, 0.31, 0.22], 0.62);
 
           // Merge sculpted terminal concourse, jetbridges & hangars along the primary runway apron
-          if (rwy.id === desc.meta.defaultApproachRunwayId && desc.terminal) {
+          if (isDefaultRunway && desc.terminal) {
             pushProceduralTerminalComplex(rb, frame, apronAcross, taxiSide, desc.terminal);
           }
         }
@@ -2522,12 +2940,14 @@ export function createNationwideAirports(
       geometries,
       bakedProbeYs,
       lastRedrapeSec,
+      lastGroundAt: groundAt,
+      lastSampleGround: sampleGround,
     };
     syncOrigin(entry, origin, groundAt, sampleGround);
     runwayGroup.add(runwayNode);
     towerGroup.add(towerNode);
     mounted.set(desc.id, entry);
-    registerPilotCollider(desc, groundAt, sampleGround);
+    registerAirportCollider(desc, groundAt, sampleGround);
     return entry;
   };
 
@@ -2539,7 +2959,7 @@ export function createNationwideAirports(
     for (const geo of entry.geometries) geo.dispose();
     entry.geometries.length = 0;
     mounted.delete(id);
-    unregisterPilotCollider(id);
+    unregisterAirportCollider(entry.desc);
   };
 
   const updateAmbientTraffic = (
@@ -2696,16 +3116,15 @@ export function createNationwideAirports(
     setCollider(nextCollider) {
       if (collider === nextCollider) return;
       if (collider) {
-        collider.unregisterSource(HANEDA_COLLIDER_SOURCE_ID);
+        for (const entry of mounted.values()) {
+          collider.unregisterSource(airportColliderSourceId(entry.desc.meta.iata));
+        }
       }
       collider = nextCollider;
-      const haneda = mounted.get('haneda');
-      if (collider && haneda) {
-        const bakedBase = haneda.bakedProbeYs[0] ?? haneda.desc.meta.elevationM;
-        collider.registerPrimitiveSource(
-          HANEDA_COLLIDER_SOURCE_ID,
-          buildAirportColliderPrimitives(haneda.desc.meta, bakedBase),
-        );
+      if (collider) {
+        for (const entry of mounted.values()) {
+          registerAirportCollider(entry.desc, entry.lastGroundAt, entry.lastSampleGround);
+        }
       }
     },
     update(camWx, camWz, origin, groundAt, tSec, playerPos = null, sampleGround) {
@@ -2756,6 +3175,8 @@ export function createNationwideAirports(
       }
 
       for (const entry of mounted.values()) {
+        entry.lastGroundAt = groundAt;
+        entry.lastSampleGround = sampleGround;
         syncOrigin(entry, origin, groundAt, sampleGround);
         if (entry.beaconNode) {
           entry.beaconNode.rotation.y = tSec * 1.8;
@@ -2778,6 +3199,8 @@ export function createNationwideAirports(
       if (!entry) {
         entry = mountAirport(desc, origin, groundAt, -Infinity, sampleGround);
       } else {
+        entry.lastGroundAt = groundAt;
+        entry.lastSampleGround = sampleGround;
         const liveProbes = sampleLiveProbeYs(desc, groundAt, sampleGround);
         if (maxProbeDelta(entry.bakedProbeYs, liveProbes) > NATIONWIDE_AIRPORT_REDRAPE_EPS_M) {
           unmountAirport(desc.id);
@@ -2793,7 +3216,11 @@ export function createNationwideAirports(
       for (const id of Array.from(mounted.keys())) {
         unmountAirport(id);
       }
-      collider?.unregisterSource(HANEDA_COLLIDER_SOURCE_ID);
+      if (collider) {
+        for (const desc of descriptors) {
+          collider.unregisterSource(airportColliderSourceId(desc.meta.iata));
+        }
+      }
       trafficGroup.visible = false;
       ambientJetGeo.dispose();
       ambientJetMesh.dispose();
