@@ -3,10 +3,30 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ENV_GLSL, type Env } from './env';
 import { M_PER_DEG_LAT, M_PER_DEG_LON, fromLocal } from './geo';
 import { KANSAI_BLEND_BAND_M, KANSAI_CORE_BOX, distOutsideBox, tileMetresPerDegree } from './render-origin';
+import { SHADOW_LAYER } from './shadow';
 import type { AirlinerFlightState } from './airliner-flight';
 
 const RAD = Math.PI / 180;
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const smooth01 = (x: number, edge0: number, edge1: number) => {
+  const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+// Shared aeroelastic wing-flex constants (matched verbatim in vertex & shadow depth shaders)
+const WING_FLEX_ROOT_X = 3.0;
+const WING_FLEX_SPAN_M = 27.1;
+const WING_FLEX_AMP_M = 1.85;
+
+function wingFlexDisp(absX: number, wingFlex: number): number {
+  const span = clamp((absX - WING_FLEX_ROOT_X) / WING_FLEX_SPAN_M, 0, 1);
+  return (wingFlex - 1.0) * WING_FLEX_AMP_M * span * span * (0.65 + 0.35 * span);
+}
+
+function wingFlexSlope(absX: number, wingFlex: number): number {
+  const span = clamp((absX - WING_FLEX_ROOT_X) / WING_FLEX_SPAN_M, 0, 1);
+  return (wingFlex - 1.0) * (WING_FLEX_AMP_M / WING_FLEX_SPAN_M) * (1.30 * span + 1.05 * span * span);
+}
 
 function resolveAirlinerRenderScale(
   wx: number,
@@ -30,22 +50,27 @@ function resolveAirlinerRenderScale(
 }
 
 type RGB = readonly [number, number, number];
+type AnimVec4 = readonly [number, number, number, number];
 
 // Crisp Japanese Dreamliner palette calibrated to ENV_GLSL linear HDR lighting (avoids sunlit bloom blowout)
-const FUSE_WHITE: RGB = [0.46, 0.49, 0.53];
+const FUSE_WHITE: RGB = [0.47, 0.50, 0.54];
 const FUSE_BELLY: RGB = [0.23, 0.26, 0.31];
 const WING_SILVER: RGB = [0.36, 0.39, 0.44];
-const LIVERY_NAVY: RGB = [0.025, 0.085, 0.30];
-const LIVERY_CYAN: RGB = [0.035, 0.28, 0.40];
-const COCKPIT_GLASS: RGB = [0.025, 0.04, 0.07];
-const WINDOW_BAND: RGB = [0.055, 0.075, 0.105];
-const RADOME_TIP: RGB = [0.40, 0.43, 0.47];
-const INTAKE_METAL: RGB = [0.35, 0.38, 0.43];
-const FAN_BLADE: RGB = [0.06, 0.07, 0.09];
-const EXHAUST_DARK: RGB = [0.10, 0.11, 0.14];
-const GEAR_STRUT: RGB = [0.25, 0.28, 0.32];
-const TIRE_RUBBER: RGB = [0.032, 0.035, 0.040];
+const LIVERY_NAVY: RGB = [0.024, 0.085, 0.31];
+const LIVERY_CYAN: RGB = [0.032, 0.29, 0.42];
+const COCKPIT_GLASS: RGB = [0.022, 0.038, 0.068];
+const WINDOW_BAND: RGB = [0.048, 0.068, 0.098];
+const RADOME_TIP: RGB = [0.41, 0.44, 0.48];
+const INTAKE_METAL: RGB = [0.38, 0.41, 0.46];
+const CHROME_OLEO: RGB = [0.60, 0.63, 0.68];
+const ALLOY_HUB: RGB = [0.42, 0.45, 0.50];
+const FAN_BLADE: RGB = [0.055, 0.065, 0.085];
+const CASCADE_DARK: RGB = [0.055, 0.062, 0.075];
+const EXHAUST_DARK: RGB = [0.11, 0.12, 0.15];
+const GEAR_STRUT: RGB = [0.27, 0.30, 0.34];
+const TIRE_RUBBER: RGB = [0.030, 0.033, 0.038];
 const SPOILER_DARK: RGB = [0.15, 0.17, 0.20];
+const COCKPIT_TRIM: RGB = [0.055, 0.062, 0.076];
 
 // Surface shader classes stored in aSurf
 const MAT_PAINT = 0;
@@ -53,278 +78,723 @@ const MAT_METAL = 1;
 const MAT_GLASS = 2;
 const MAT_CABIN = 3;
 const MAT_RUBBER = 4;
+const MAT_COCKPIT = 5;
 
-function tagGeo(raw: THREE.BufferGeometry, rgb: RGB, surf = MAT_PAINT): THREE.BufferGeometry {
+// Vertex shader animation modes stored in aAnim.x
+const ANIM_AIRFRAME: AnimVec4 = [0, 0, 0, 0];
+const ANIM_RIGID: AnimVec4 = [1, 0, 0, 0];
+
+/**
+ * Tag a BufferGeometry with uniform color, shader surface class, and animation payload.
+ * Preserves analytical smooth normals on curved indexed primitives (Sphere, Cylinder, Torus, Cone)
+ * and crisp crease normals on boxes by computing normals BEFORE toNonIndexed().
+ */
+function tagGeo(
+  raw: THREE.BufferGeometry,
+  rgb: RGB,
+  surf = MAT_PAINT,
+  anim: AnimVec4 = ANIM_RIGID,
+): THREE.BufferGeometry {
+  if (raw.index && !raw.getAttribute('normal')) {
+    raw.computeVertexNormals();
+  }
   const geo = raw.index ? raw.toNonIndexed() : raw;
   if (geo !== raw) raw.dispose();
   if (geo.getAttribute('uv')) geo.deleteAttribute('uv');
+  if (!geo.getAttribute('normal')) {
+    geo.computeVertexNormals();
+  }
   const count = geo.getAttribute('position').count;
   const col = new Float32Array(count * 3);
   const sf = new Float32Array(count);
+  const an = new Float32Array(count * 4);
   for (let i = 0; i < count; i++) {
     col[i * 3] = rgb[0];
     col[i * 3 + 1] = rgb[1];
     col[i * 3 + 2] = rgb[2];
     sf[i] = surf;
+    an[i * 4] = anim[0];
+    an[i * 4 + 1] = anim[1];
+    an[i * 4 + 2] = anim[2];
+    an[i * 4 + 3] = anim[3];
   }
   geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
   geo.setAttribute('aSurf', new THREE.BufferAttribute(sf, 1));
-  geo.computeVertexNormals();
+  geo.setAttribute('aAnim', new THREE.BufferAttribute(an, 4));
   return geo;
 }
 
+/** Add area-weighted triangle normal to 3 vertex normal accumulators. */
+function accumTriNormal(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+  c: readonly [number, number, number],
+  na: [number, number, number],
+  nb: [number, number, number],
+  nc: [number, number, number],
+) {
+  const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+  const acx = c[0] - a[0], acy = c[1] - a[1], acz = c[2] - a[2];
+  const nx = aby * acz - abz * acy;
+  const ny = abz * acx - abx * acz;
+  const nz = abx * acy - aby * acx;
+  na[0] += nx; na[1] += ny; na[2] += nz;
+  nb[0] += nx; nb[1] += ny; nb[2] += nz;
+  nc[0] += nx; nc[1] += ny; nc[2] += nz;
+}
+
+function normalizeVec3(v: [number, number, number]) {
+  const len = Math.hypot(v[0], v[1], v[2]);
+  if (len > 1e-8) {
+    v[0] /= len;
+    v[1] /= len;
+    v[2] /= len;
+  } else {
+    v[0] = 0; v[1] = 1; v[2] = 0;
+  }
+}
+
+function flatNormal(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+  c: readonly [number, number, number],
+): [number, number, number] {
+  const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+  const acx = c[0] - a[0], acy = c[1] - a[1], acz = c[2] - a[2];
+  const n: [number, number, number] = [
+    aby * acz - abz * acy,
+    abz * acx - abx * acz,
+    abx * acy - aby * acx,
+  ];
+  normalizeVec3(n);
+  return n;
+}
+
 /**
- * Loft a streamlined supercritical airfoil across spanwise stations.
+ * Loft a streamlined supercritical airfoil across spanwise stations with smooth shared normals
+ * across upper/lower camber & rounded leading edge, keeping a crisp crease at the trailing edge & tip cap.
  * Local space: -Z forward (nose), +Z aft (tail), +Y up, +X right.
- * Note: zLead < zTrail because -Z is forward!
  */
 function buildAirfoil(
   sections: { x: number; y: number; zLead: number; zTrail: number; thick: number }[],
   rgb: RGB,
   surf = MAT_PAINT,
+  anim: AnimVec4 = ANIM_AIRFRAME,
 ): THREE.BufferGeometry {
-  const profile: [number, number][] = [
-    [0.0, 0.0],
-    [0.12, 0.48],
-    [0.36, 0.58],
-    [0.70, 0.34],
+  // Split at trailing edge (index 0 = trailing upper, wraps around leading edge to index m-1 = trailing lower)
+  // so leading edge is smooth while razor trailing edge keeps a clean sharp crease.
+  const profile: readonly [number, number][] = [
     [1.0, 0.0],
-    [0.72, -0.22],
-    [0.34, -0.34],
-    [0.10, -0.24],
+    [0.78, 0.25],
+    [0.54, 0.46],
+    [0.32, 0.58],
+    [0.14, 0.49],
+    [0.03, 0.25],
+    [0.0, 0.0],
+    [0.04, -0.18],
+    [0.16, -0.29],
+    [0.36, -0.33],
+    [0.66, -0.22],
+    [1.0, 0.0],
   ];
   const m = profile.length;
-  const pos: number[] = [];
+  const nRings = sections.length;
   const rings = sections.map((s) => {
-    const chord = s.zTrail - s.zLead; // > 0 since zTrail > zLead (-Z forward)
-    return profile.map(([u, v]) => [s.x, s.y + v * s.thick, s.zLead + u * chord] as [number, number, number]);
+    const chord = s.zTrail - s.zLead;
+    return profile.map(
+      ([u, v]) => [s.x, s.y + v * s.thick, s.zLead + u * chord] as [number, number, number],
+    );
   });
-  const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
-    pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-  };
-  for (let i = 0; i < rings.length - 1; i++) {
+  const norms: [number, number, number][][] = Array.from({ length: nRings }, () =>
+    Array.from({ length: m }, () => [0, 0, 0] as [number, number, number]),
+  );
+
+  // Accumulate smooth normals along shared vertices
+  for (let i = 0; i < nRings - 1; i++) {
     const r0 = rings[i], r1 = rings[i + 1];
+    const n0 = norms[i], n1 = norms[i + 1];
     const flip = sections[i + 1].x < sections[i].x;
-    for (let k = 0; k < m; k++) {
-      const kn = (k + 1) % m;
+    for (let k = 0; k < m - 1; k++) {
+      const kn = k + 1;
       if (flip) {
-        pushTri(r0[k], r1[k], r1[kn]);
-        pushTri(r0[k], r1[kn], r0[kn]);
+        accumTriNormal(r0[k], r1[k], r1[kn], n0[k], n1[k], n1[kn]);
+        accumTriNormal(r0[k], r1[kn], r0[kn], n0[k], n1[kn], n0[kn]);
       } else {
-        pushTri(r0[k], r1[kn], r1[k]);
-        pushTri(r0[k], r0[kn], r1[kn]);
+        accumTriNormal(r0[k], r1[kn], r1[k], n0[k], n1[kn], n1[k]);
+        accumTriNormal(r0[k], r0[kn], r1[kn], n0[k], n0[kn], n1[kn]);
       }
     }
   }
-  const tip = rings[rings.length - 1];
-  const flipTip = sections[sections.length - 1].x < sections[0].x;
-  for (let k = 1; k < m - 1; k++) {
-    if (flipTip) pushTri(tip[0], tip[k], tip[k + 1]);
-    else pushTri(tip[0], tip[k + 1], tip[k]);
+  for (let i = 0; i < nRings; i++) {
+    for (let k = 0; k < m; k++) normalizeVec3(norms[i][k]);
   }
+
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const pushSmooth = (
+    p: readonly [number, number, number],
+    n: readonly [number, number, number],
+  ) => {
+    pos.push(p[0], p[1], p[2]);
+    nrm.push(n[0], n[1], n[2]);
+  };
+
+  for (let i = 0; i < nRings - 1; i++) {
+    const r0 = rings[i], r1 = rings[i + 1];
+    const n0 = norms[i], n1 = norms[i + 1];
+    const flip = sections[i + 1].x < sections[i].x;
+    for (let k = 0; k < m - 1; k++) {
+      const kn = k + 1;
+      if (flip) {
+        pushSmooth(r0[k], n0[k]); pushSmooth(r1[k], n1[k]); pushSmooth(r1[kn], n1[kn]);
+        pushSmooth(r0[k], n0[k]); pushSmooth(r1[kn], n1[kn]); pushSmooth(r0[kn], n0[kn]);
+      } else {
+        pushSmooth(r0[k], n0[k]); pushSmooth(r1[kn], n1[kn]); pushSmooth(r1[k], n1[k]);
+        pushSmooth(r0[k], n0[k]); pushSmooth(r0[kn], n0[kn]); pushSmooth(r1[kn], n1[kn]);
+      }
+    }
+  }
+
+  // Crisp tip cap
+  const tip = rings[nRings - 1];
+  const flipTip = sections[nRings - 1].x < sections[0].x;
+  for (let k = 1; k < m - 2; k++) {
+    const a = tip[0];
+    const b = flipTip ? tip[k] : tip[k + 1];
+    const c = flipTip ? tip[k + 1] : tip[k];
+    const fn = flatNormal(a, b, c);
+    pushSmooth(a, fn); pushSmooth(b, fn); pushSmooth(c, fn);
+  }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.computeVertexNormals();
-  return tagGeo(geo, rgb, surf);
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  return tagGeo(geo, rgb, surf, anim);
 }
 
-/** Build swept vertical stabilizer lofted along Y (-Z forward, +Z aft). */
+/** Build swept vertical stabilizer lofted along Y (-Z forward, +Z aft) with smooth airfoil normals. */
 function buildVerticalFin(
   sections: { y: number; zLead: number; zTrail: number; halfThick: number }[],
   rgb: RGB,
+  anim: AnimVec4 = ANIM_AIRFRAME,
 ): THREE.BufferGeometry {
-  const profile: [number, number][] = [
-    [0.0, 0.0],
-    [0.20, 0.95],
-    [0.52, 1.0],
-    [0.82, 0.55],
+  const profile: readonly [number, number][] = [
     [1.0, 0.0],
-    [0.82, -0.55],
-    [0.52, -1.0],
-    [0.20, -0.95],
+    [0.74, 0.62],
+    [0.46, 1.0],
+    [0.18, 0.88],
+    [0.0, 0.0],
+    [0.18, -0.88],
+    [0.46, -1.0],
+    [0.74, -0.62],
+    [1.0, 0.0],
   ];
   const m = profile.length;
-  const pos: number[] = [];
+  const nRings = sections.length;
   const rings = sections.map((s) => {
     const chord = s.zTrail - s.zLead;
-    return profile.map(([u, v]) => [v * s.halfThick, s.y, s.zLead + u * chord] as [number, number, number]);
+    return profile.map(
+      ([u, v]) => [v * s.halfThick, s.y, s.zLead + u * chord] as [number, number, number],
+    );
   });
-  const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
-    pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-  };
-  for (let i = 0; i < rings.length - 1; i++) {
+  const norms: [number, number, number][][] = Array.from({ length: nRings }, () =>
+    Array.from({ length: m }, () => [0, 0, 0] as [number, number, number]),
+  );
+
+  for (let i = 0; i < nRings - 1; i++) {
     const r0 = rings[i], r1 = rings[i + 1];
-    for (let k = 0; k < m; k++) {
-      const kn = (k + 1) % m;
-      pushTri(r0[k], r1[k], r1[kn]);
-      pushTri(r0[k], r1[kn], r0[kn]);
+    const n0 = norms[i], n1 = norms[i + 1];
+    for (let k = 0; k < m - 1; k++) {
+      const kn = k + 1;
+      accumTriNormal(r0[k], r1[kn], r1[k], n0[k], n1[kn], n1[k]);
+      accumTriNormal(r0[k], r0[kn], r1[kn], n0[k], n0[kn], n1[kn]);
     }
   }
-  const tip = rings[rings.length - 1];
-  for (let k = 1; k < m - 1; k++) pushTri(tip[0], tip[k + 1], tip[k]);
+  for (let i = 0; i < nRings; i++) {
+    for (let k = 0; k < m; k++) normalizeVec3(norms[i][k]);
+  }
+
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const pushSmooth = (p: readonly [number, number, number], n: readonly [number, number, number]) => {
+    pos.push(p[0], p[1], p[2]);
+    nrm.push(n[0], n[1], n[2]);
+  };
+  for (let i = 0; i < nRings - 1; i++) {
+    const r0 = rings[i], r1 = rings[i + 1];
+    const n0 = norms[i], n1 = norms[i + 1];
+    for (let k = 0; k < m - 1; k++) {
+      const kn = k + 1;
+      pushSmooth(r0[k], n0[k]); pushSmooth(r1[kn], n1[kn]); pushSmooth(r1[k], n1[k]);
+      pushSmooth(r0[k], n0[k]); pushSmooth(r0[kn], n0[kn]); pushSmooth(r1[kn], n1[kn]);
+    }
+  }
+  const tip = rings[nRings - 1];
+  for (let k = 1; k < m - 2; k++) {
+    const a = tip[0], b = tip[k], c = tip[k + 1];
+    const fn = flatNormal(a, b, c);
+    pushSmooth(a, fn); pushSmooth(b, fn); pushSmooth(c, fn);
+  }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.computeVertexNormals();
-  return tagGeo(geo, rgb, MAT_PAINT);
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  return tagGeo(geo, rgb, MAT_PAINT, anim);
+}
+
+/** Build a smoothly contoured lofted axisymmetric barrel (e.g. GEnx fan cowling) along Z. */
+function buildSmoothLoftTube(
+  stations: readonly [number, number][], // [z, radius]
+  segs: number,
+  rgb: RGB,
+  surf = MAT_PAINT,
+  anim: AnimVec4 = ANIM_AIRFRAME,
+): THREE.BufferGeometry {
+  const nRings = stations.length;
+  const rings: [number, number, number][][] = stations.map(([z, r]) => {
+    const pts: [number, number, number][] = [];
+    for (let k = 0; k < segs; k++) {
+      const a = (k / segs) * Math.PI * 2;
+      pts.push([Math.cos(a) * r, Math.sin(a) * r, z]);
+    }
+    return pts;
+  });
+  const norms: [number, number, number][][] = Array.from({ length: nRings }, () =>
+    Array.from({ length: segs }, () => [0, 0, 0] as [number, number, number]),
+  );
+
+  for (let i = 0; i < nRings - 1; i++) {
+    const r0 = rings[i], r1 = rings[i + 1];
+    const n0 = norms[i], n1 = norms[i + 1];
+    for (let k = 0; k < segs; k++) {
+      const kn = (k + 1) % segs;
+      accumTriNormal(r0[k], r0[kn], r1[kn], n0[k], n0[kn], n1[kn]);
+      accumTriNormal(r0[k], r1[kn], r1[k], n0[k], n1[kn], n1[k]);
+    }
+  }
+  for (let i = 0; i < nRings; i++) {
+    for (let k = 0; k < segs; k++) normalizeVec3(norms[i][k]);
+  }
+
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const pushSmooth = (p: readonly [number, number, number], n: readonly [number, number, number]) => {
+    pos.push(p[0], p[1], p[2]);
+    nrm.push(n[0], n[1], n[2]);
+  };
+  for (let i = 0; i < nRings - 1; i++) {
+    const r0 = rings[i], r1 = rings[i + 1];
+    const n0 = norms[i], n1 = norms[i + 1];
+    for (let k = 0; k < segs; k++) {
+      const kn = (k + 1) % segs;
+      pushSmooth(r0[k], n0[k]); pushSmooth(r0[kn], n0[kn]); pushSmooth(r1[kn], n1[kn]);
+      pushSmooth(r0[k], n0[k]); pushSmooth(r1[kn], n1[kn]); pushSmooth(r1[k], n1[k]);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  return tagGeo(geo, rgb, surf, anim);
+}
+
+/**
+ * Build iconic Boeing 787 GEnx serrated chevron nozzle (smooth barrel + triangular sawtooth aft rim).
+ * Extends from z = zFront to z = zRear with `numChevrons` scalloped teeth extending to `zRear + toothLen`.
+ */
+function buildChevronNozzle(
+  rFront: number,
+  rRear: number,
+  zFront: number,
+  zRear: number,
+  numChevrons: number,
+  toothLen: number,
+  rgb: RGB,
+  surf: number,
+  anim: AnimVec4,
+): THREE.BufferGeometry {
+  const segs = numChevrons * 2;
+  const rMid = (rFront + rRear) * 0.5 + (rFront - rRear) * 0.08;
+  const zMid = (zFront + zRear) * 0.5;
+  const barrel = buildSmoothLoftTube(
+    [
+      [zFront, rFront],
+      [zMid, rMid],
+      [zRear, rRear],
+    ],
+    segs,
+    rgb,
+    surf,
+    anim,
+  );
+
+  // Serrated chevron triangular teeth protruding aft along +Z with authentic slight inward acoustic pinch
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const rTip = rRear * 0.945;
+  const zTip = zRear + toothLen;
+  for (let i = 0; i < numChevrons; i++) {
+    const a0 = ((i * 2) / segs) * Math.PI * 2;
+    const aMid = ((i * 2 + 1) / segs) * Math.PI * 2;
+    const a1 = ((i * 2 + 2) / segs) * Math.PI * 2;
+    const p0: [number, number, number] = [Math.cos(a0) * rRear, Math.sin(a0) * rRear, zRear];
+    const p1: [number, number, number] = [Math.cos(a1) * rRear, Math.sin(a1) * rRear, zRear];
+    const pTip: [number, number, number] = [Math.cos(aMid) * rTip, Math.sin(aMid) * rTip, zTip];
+    const n0: [number, number, number] = [Math.cos(a0), Math.sin(a0), 0.14];
+    const n1: [number, number, number] = [Math.cos(a1), Math.sin(a1), 0.14];
+    const nTip: [number, number, number] = [Math.cos(aMid), Math.sin(aMid), 0.22];
+    normalizeVec3(n0);
+    normalizeVec3(n1);
+    normalizeVec3(nTip);
+    pos.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], pTip[0], pTip[1], pTip[2]);
+    nrm.push(n0[0], n0[1], n0[2], n1[0], n1[1], n1[2], nTip[0], nTip[1], nTip[2]);
+  }
+  const teeth = new THREE.BufferGeometry();
+  teeth.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  teeth.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  const taggedTeeth = tagGeo(teeth, rgb, surf, anim);
+
+  const merged = mergeGeometries([barrel, taggedTeeth]);
+  barrel.dispose();
+  taggedTeeth.dispose();
+  return merged;
+}
+
+/** Build dark exposed thrust-reverser cascade vane ring visible underneath translating aft cowling. */
+function buildCascadeVaneRing(
+  ex: number,
+  ey: number,
+  ez: number,
+  anim: AnimVec4 = ANIM_AIRFRAME,
+): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  // Dark core bypass duct barrel inside translating sleeve
+  const duct = new THREE.CylinderGeometry(1.30, 1.38, 1.65, 20, 1, true);
+  duct.rotateX(Math.PI / 2);
+  duct.translate(ex, ey, ez + 1.02);
+  parts.push(tagGeo(duct, CASCADE_DARK, MAT_METAL, anim));
+
+  // Front & rear cascade frame rings + 14 angled louvered cascade vane ribs around perimeter
+  for (const rz of [0.35, 1.60]) {
+    const ring = new THREE.TorusGeometry(1.40, 0.055, 6, 20);
+    ring.translate(ex, ey, ez + rz);
+    parts.push(tagGeo(ring, EXHAUST_DARK, MAT_METAL, anim));
+  }
+  const vaneCount = 14;
+  for (let i = 0; i < vaneCount; i++) {
+    const a = (i / vaneCount) * Math.PI * 2;
+    const rib = new THREE.BoxGeometry(0.055, 0.16, 1.18);
+    rib.translate(0, 1.38, 0);
+    rib.rotateZ(a);
+    rib.translate(ex, ey, ez + 0.98);
+    parts.push(tagGeo(rib, EXHAUST_DARK, MAT_METAL, anim));
+  }
+  const merged = mergeGeometries(parts);
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+/** Build a smooth bevel-profiled aircraft tire with recessed alloy wheel rim & lug detail so spin reads crisply. */
+function buildDetailedTire(
+  radius: number,
+  width: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  anim: AnimVec4,
+): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const segs = 16;
+  const hw = width * 0.5;
+  const bevelW = width * 0.34;
+  const rInner = radius * 0.50;
+  const rShoulder = radius * 0.93;
+
+  // Profiled tire casing (revolved along X axle)
+  const tireStations: [number, number][] = [
+    [-hw, rInner],
+    [-hw, rShoulder],
+    [-bevelW, radius],
+    [bevelW, radius],
+    [hw, rShoulder],
+    [hw, rInner],
+  ];
+  const tread = buildSmoothLoftTube(tireStations, segs, TIRE_RUBBER, MAT_RUBBER, anim);
+  tread.rotateY(Math.PI / 2);
+  tread.translate(cx, cy, cz);
+  parts.push(tread);
+
+  // Recessed metallic alloy wheel hub cylinder
+  const hub = new THREE.CylinderGeometry(rInner * 1.02, rInner * 1.02, width * 0.86, 12);
+  hub.rotateZ(Math.PI / 2);
+  hub.translate(cx, cy, cz);
+  parts.push(tagGeo(hub, ALLOY_HUB, MAT_METAL, anim));
+
+  // Crossed brake/hub spoke bar on outer rim faces so high-speed tire rotation is visually legible
+  const spokeA = new THREE.BoxGeometry(width * 0.92, rInner * 1.55, rInner * 0.28);
+  spokeA.translate(cx, cy, cz);
+  parts.push(tagGeo(spokeA, GEAR_STRUT, MAT_METAL, anim));
+
+  const spokeB = new THREE.BoxGeometry(width * 0.92, rInner * 0.28, rInner * 1.55);
+  spokeB.translate(cx, cy, cz);
+  parts.push(tagGeo(spokeB, GEAR_STRUT, MAT_METAL, anim));
+
+  const merged = mergeGeometries(parts);
+  for (const p of parts) p.dispose();
+  return merged;
 }
 
 /**
  * Hero-grade Boeing 787-8 Dreamliner static airframe (-Z nose .. +Z tail, 56.7 m × 60.1 m span).
- * Smooth 28-segment oval fuselage, 4-pane cockpit glazing, passenger window belt, belly fairing,
- * swept supercritical wings with raked wingtips, twin GEnx nacelles with chevron nozzles, and tailfin.
+ * Smooth 32-segment double-bubble fuselage with seamless shared normals, 4-pane cockpit glazing,
+ * oversized 787 passenger window belt, supercritical swept wings with raked wingtips, twin GEnx
+ * nacelles with exposed cascade vane rings & serrated chevron nozzles, and swept tailfin.
  */
 function buildStaticAirframe(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
 
-  // 1. High-resolution double-bubble Dreamliner fuselage (z = -28.4 nose .. +28.4 APU tailcone)
-  const stations: [number, number, number][] = [
-    [-28.35, 0.05, -0.62],
-    [-27.8, 0.68, -0.58],
-    [-26.5, 1.46, -0.45],
-    [-24.6, 2.12, -0.26],
-    [-22.2, 2.62, -0.08],
-    [-18.8, 2.88, 0.0],
-    [-12.0, 2.90, 0.0],
-    [0.0, 2.90, 0.0],
-    [9.5, 2.86, 0.02],
-    [15.0, 2.62, 0.22],
-    [20.8, 1.98, 0.60],
-    [25.4, 1.08, 1.00],
-    [28.4, 0.30, 1.28],
+  // 1. Sleek 32-segment double-bubble Boeing 787-8 fuselage (z = -28.38 nose .. +28.45 APU tailcone)
+  const stations: readonly [number, number, number][] = [
+    [-28.38, 0.04, -0.62],
+    [-28.08, 0.42, -0.60],
+    [-27.55, 0.88, -0.55],
+    [-26.65, 1.42, -0.45],
+    [-25.45, 1.92, -0.32],
+    [-23.95, 2.34, -0.18],
+    [-22.10, 2.66, -0.06],
+    [-19.60, 2.86, 0.0],
+    [-15.00, 2.90, 0.0],
+    [-6.00, 2.90, 0.0],
+    [3.50, 2.90, 0.0],
+    [9.80, 2.84, 0.03],
+    [14.60, 2.60, 0.20],
+    [18.80, 2.20, 0.46],
+    [22.40, 1.66, 0.74],
+    [25.60, 1.02, 1.02],
+    [27.60, 0.54, 1.20],
+    [28.45, 0.28, 1.28],
   ];
-  const radSegs = 26;
-  const fPos: number[] = [];
-  const fCol: number[] = [];
-  const fSurf: number[] = [];
-  const ringVerts = stations.map(([z, r, yc]) => {
+  const radSegs = 32;
+  const nRings = stations.length;
+  const ringVerts: [number, number, number, number, number][][] = stations.map(([z, r, yc]) => {
     const pts: [number, number, number, number, number][] = [];
     for (let k = 0; k < radSegs; k++) {
       const a = (k / radSegs) * Math.PI * 2;
       const ca = Math.cos(a);
       const sa = Math.sin(a);
-      pts.push([ca * r, yc + sa * r * 1.05, z, sa, ca]);
+      // Subtle 787 double-bubble cross-section (slightly fuller upper cabin cheeks)
+      const ovalY = sa > 0 ? 1.06 : 1.03;
+      pts.push([ca * r, yc + sa * r * ovalY, z, sa, ca]);
     }
     return pts;
   });
 
-  for (let i = 0; i < ringVerts.length - 1; i++) {
+  // Compute smooth seamless normals on the shared (i, k) fuselage grid BEFORE emitting per-quad livery colors
+  const ringNorms: [number, number, number][][] = Array.from({ length: nRings }, () =>
+    Array.from({ length: radSegs }, () => [0, 0, 0] as [number, number, number]),
+  );
+  for (let i = 0; i < nRings - 1; i++) {
+    const r0 = ringVerts[i], r1 = ringVerts[i + 1];
+    const n0 = ringNorms[i], n1 = ringNorms[i + 1];
+    for (let k = 0; k < radSegs; k++) {
+      const kn = (k + 1) % radSegs;
+      const a0: [number, number, number] = [r0[k][0], r0[k][1], r0[k][2]];
+      const a1: [number, number, number] = [r0[kn][0], r0[kn][1], r0[kn][2]];
+      const b0: [number, number, number] = [r1[k][0], r1[k][1], r1[k][2]];
+      const b1: [number, number, number] = [r1[kn][0], r1[kn][1], r1[kn][2]];
+      accumTriNormal(a0, a1, b1, n0[k], n0[kn], n1[kn]);
+      accumTriNormal(a0, b1, b0, n0[k], n1[kn], n1[k]);
+    }
+  }
+  for (let i = 0; i < nRings; i++) {
+    for (let k = 0; k < radSegs; k++) {
+      if (i === 0) {
+        ringNorms[i][k] = [0, 0, -1];
+      } else {
+        normalizeVec3(ringNorms[i][k]);
+      }
+    }
+  }
+
+  const fPos: number[] = [];
+  const fNrm: number[] = [];
+  const fCol: number[] = [];
+  const fSurf: number[] = [];
+  const fAnim: number[] = [];
+
+  for (let i = 0; i < nRings - 1; i++) {
     const zMid = 0.5 * (stations[i][0] + stations[i + 1][0]);
     const r0 = ringVerts[i], r1 = ringVerts[i + 1];
+    const n0 = ringNorms[i], n1 = ringNorms[i + 1];
     for (let k = 0; k < radSegs; k++) {
       const kn = (k + 1) % radSegs;
       const a0 = r0[k], a1 = r0[kn], b0 = r1[k], b1 = r1[kn];
+      const na0 = n0[k], na1 = n0[kn], nb0 = n1[k], nb1 = n1[kn];
       const sinAvg = 0.25 * (a0[3] + a1[3] + b0[3] + b1[3]);
       let rgb: RGB = FUSE_WHITE;
       let surf = MAT_PAINT;
-      if (zMid < -26.8) {
+      if (zMid < -26.9) {
         rgb = RADOME_TIP;
-      } else if (zMid > -25.4 && zMid < -21.8 && sinAvg > 0.16 && sinAvg < 0.68) {
+      } else if (zMid > -25.4 && zMid < -22.0 && sinAvg > 0.14 && sinAvg < 0.66) {
         rgb = COCKPIT_GLASS;
         surf = MAT_GLASS;
-      } else if (zMid > -20.5 && zMid < 15.8 && sinAvg > 0.09 && sinAvg < 0.32) {
+      } else if (zMid > -20.5 && zMid < 15.8 && sinAvg > 0.08 && sinAvg < 0.33) {
         rgb = WINDOW_BAND;
         surf = MAT_CABIN;
-      } else if (zMid > -21.2 && zMid < 17.5 && sinAvg > -0.06 && sinAvg <= 0.09) {
+      } else if (zMid > -21.5 && zMid < 17.8 && sinAvg > -0.06 && sinAvg <= 0.08) {
         rgb = LIVERY_NAVY;
-      } else if (zMid > -20.0 && zMid < 18.2 && sinAvg > -0.14 && sinAvg <= -0.06) {
+      } else if (zMid > -20.2 && zMid < 18.6 && sinAvg > -0.14 && sinAvg <= -0.06) {
         rgb = LIVERY_CYAN;
       } else if (sinAvg < -0.34) {
         rgb = FUSE_BELLY;
       }
-      for (const v of [a0, a1, b1, a0, b1, b0]) {
+      const verts: readonly [
+        readonly [number, number, number, number, number],
+        readonly [number, number, number],
+      ][] = [
+        [a0, na0], [a1, na1], [b1, nb1],
+        [a0, na0], [b1, nb1], [b0, nb0],
+      ];
+      for (const [v, vn] of verts) {
         fPos.push(v[0], v[1], v[2]);
+        fNrm.push(vn[0], vn[1], vn[2]);
         fCol.push(rgb[0], rgb[1], rgb[2]);
         fSurf.push(surf);
+        fAnim.push(0, 0, 0, 0);
       }
     }
   }
   const fuseGeo = new THREE.BufferGeometry();
   fuseGeo.setAttribute('position', new THREE.Float32BufferAttribute(fPos, 3));
+  fuseGeo.setAttribute('normal', new THREE.Float32BufferAttribute(fNrm, 3));
   fuseGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(fCol, 3));
   fuseGeo.setAttribute('aSurf', new THREE.Float32BufferAttribute(fSurf, 1));
-  fuseGeo.computeVertexNormals();
+  fuseGeo.setAttribute('aAnim', new THREE.Float32BufferAttribute(fAnim, 4));
   parts.push(fuseGeo);
 
+  // APU exhaust tailcone stub
+  const apuPipe = new THREE.CylinderGeometry(0.18, 0.24, 0.55, 12);
+  apuPipe.rotateX(Math.PI / 2);
+  apuPipe.translate(0, 1.28, 28.62);
+  parts.push(tagGeo(apuPipe, EXHAUST_DARK, MAT_METAL, ANIM_AIRFRAME));
+
   // Aerodynamic wing-to-body belly fairing
-  const fairing = new THREE.SphereGeometry(3.25, 16, 10);
-  fairing.scale(1.06, 0.56, 3.65);
-  fairing.translate(0, -1.85, -0.4);
-  parts.push(tagGeo(fairing, FUSE_BELLY));
+  const fairing = new THREE.SphereGeometry(3.26, 18, 12);
+  fairing.scale(1.06, 0.55, 3.68);
+  fairing.translate(0, -1.84, -0.4);
+  parts.push(tagGeo(fairing, FUSE_BELLY, MAT_PAINT, ANIM_AIRFRAME));
 
-  // Dorsal & ventral VHF / Satcom antennas
-  const satcom = new THREE.SphereGeometry(0.95, 10, 6);
-  satcom.scale(0.65, 0.42, 2.6);
-  satcom.translate(0, 3.05, 5.5);
-  parts.push(tagGeo(satcom, FUSE_WHITE));
+  // Dorsal Satcom radome & VHF blade antennas
+  const satcom = new THREE.SphereGeometry(0.95, 12, 8);
+  satcom.scale(0.64, 0.40, 2.65);
+  satcom.translate(0, 3.04, 5.5);
+  parts.push(tagGeo(satcom, FUSE_WHITE, MAT_PAINT, ANIM_AIRFRAME));
 
-  const ant1 = new THREE.BoxGeometry(0.10, 0.72, 0.9);
-  ant1.translate(0, 3.25, -10.5);
-  parts.push(tagGeo(ant1, FUSE_WHITE));
+  const ant1 = new THREE.BoxGeometry(0.09, 0.68, 0.85);
+  ant1.translate(0, 3.24, -10.5);
+  parts.push(tagGeo(ant1, FUSE_WHITE, MAT_PAINT, ANIM_AIRFRAME));
 
-  // 2. Signature Boeing 787-8 swept supercritical wings with curved upward flex & raked wingtips
+  const ant2 = new THREE.BoxGeometry(0.08, 0.52, 0.68);
+  ant2.translate(0, 3.16, 11.2);
+  parts.push(tagGeo(ant2, FUSE_WHITE, MAT_PAINT, ANIM_AIRFRAME));
+
+  // 2. Signature Boeing 787-8 swept supercritical wings with compound sweep & raked wingtips
   for (const side of [-1, 1] as const) {
     parts.push(
       buildAirfoil(
         [
           { x: side * 2.2, y: -1.45, zLead: -7.5, zTrail: 4.1, thick: 1.48 },
-          { x: side * 8.0, y: -0.92, zLead: -4.9, zTrail: 4.3, thick: 1.06 },
-          { x: side * 15.4, y: 0.02, zLead: -1.1, zTrail: 5.4, thick: 0.72 },
-          { x: side * 23.0, y: 1.32, zLead: 3.2, zTrail: 7.5, thick: 0.44 },
-          { x: side * 27.6, y: 2.42, zLead: 6.2, zTrail: 9.1, thick: 0.28 },
+          { x: side * 5.6, y: -1.16, zLead: -6.1, zTrail: 4.2, thick: 1.24 },
+          { x: side * 9.8, y: -0.72, zLead: -4.0, zTrail: 4.5, thick: 0.96 },
+          { x: side * 14.8, y: -0.08, zLead: -1.4, zTrail: 5.3, thick: 0.74 },
+          { x: side * 19.6, y: 0.68, zLead: 1.3, zTrail: 6.5, thick: 0.54 },
+          { x: side * 23.8, y: 1.48, zLead: 3.7, zTrail: 7.7, thick: 0.40 },
+          { x: side * 27.6, y: 2.42, zLead: 6.2, zTrail: 9.1, thick: 0.27 },
           { x: side * 30.1, y: 3.28, zLead: 9.3, zTrail: 10.4, thick: 0.14 },
         ],
         WING_SILVER,
         MAT_PAINT,
+        ANIM_AIRFRAME,
       ),
     );
 
-    // Flap track fairing canoes under each wing (signature jetliner detail!)
+    // Flap track fairing canoes under each wing (4 per wing — signature Dreamliner detail!)
     for (const [fx, fy, fz, flen] of [
-      [6.4, -1.48, 4.4, 3.9],
-      [12.2, -0.78, 5.1, 3.4],
-      [18.4, 0.25, 6.2, 2.8],
+      [6.2, -1.46, 4.35, 3.9],
+      [11.6, -0.82, 4.95, 3.4],
+      [16.8, -0.02, 5.85, 2.9],
+      [21.6, 0.88, 7.05, 2.3],
     ] as const) {
-      const canoe = new THREE.SphereGeometry(0.32, 8, 6);
-      canoe.scale(0.85, 0.9, flen / 0.64);
+      const canoe = new THREE.SphereGeometry(0.30, 10, 6);
+      canoe.scale(0.84, 0.88, flen / 0.60);
       canoe.translate(side * fx, fy, fz);
-      parts.push(tagGeo(canoe, WING_SILVER));
+      parts.push(tagGeo(canoe, WING_SILVER, MAT_PAINT, ANIM_AIRFRAME));
     }
 
-    // 3. Twin GEnx High-Bypass Turbofan Engines on sculpted pylons (-Z intake, +Z chevron exhaust)
-    const ex = side * 9.8, ey = -2.28, ez = -4.6;
-    const pylon = new THREE.BoxGeometry(0.68, 2.08, 5.4);
-    pylon.translate(ex, ey + 1.15, ez + 1.7);
-    parts.push(tagGeo(pylon, WING_SILVER));
+    // 3. Twin GEnx-1B High-Bypass Turbofan Engines on sculpted airfoil pylons (-Z intake, +Z chevron exhaust)
+    const ex = side * 9.8, ey = -2.10, ez = -4.6;
+    const pylon = buildVerticalFin(
+      [
+        { y: ey + 0.55, zLead: ez - 0.8, zTrail: ez + 4.4, halfThick: 0.34 },
+        { y: ey + 1.55, zLead: ez - 0.2, zTrail: ez + 4.9, halfThick: 0.32 },
+        { y: ey + 2.35, zLead: ez + 0.8, zTrail: ez + 5.2, halfThick: 0.28 },
+      ],
+      WING_SILVER,
+      ANIM_AIRFRAME,
+    );
+    pylon.translate(ex, 0, 0);
+    parts.push(pylon);
 
-    // Front streamlined fan cowling (open throat + glossy intake lip)
-    const cowl = new THREE.CylinderGeometry(1.56, 1.66, 3.2, 20, 1, true);
-    cowl.rotateX(Math.PI / 2);
-    cowl.translate(ex, ey, ez - 0.55);
-    parts.push(tagGeo(cowl, FUSE_WHITE));
+    // Contoured streamlined front fan cowling (smooth aerodynamic curve)
+    const cowl = buildSmoothLoftTube(
+      [
+        [ez - 2.18, 1.50],
+        [ez - 1.68, 1.66],
+        [ez - 0.60, 1.70],
+        [ez + 0.38, 1.62],
+      ],
+      24,
+      FUSE_WHITE,
+      MAT_PAINT,
+      ANIM_AIRFRAME,
+    );
+    cowl.translate(ex, ey, 0);
+    parts.push(cowl);
 
-    // Metallic silver intake lip ring
-    const lip = new THREE.TorusGeometry(1.54, 0.16, 8, 20);
-    lip.translate(ex, ey, ez - 2.15);
-    parts.push(tagGeo(lip, INTAKE_METAL, MAT_METAL));
+    // Polished metallic titanium intake lip ring
+    const lip = new THREE.TorusGeometry(1.52, 0.17, 10, 24);
+    lip.translate(ex, ey, ez - 2.16);
+    parts.push(tagGeo(lip, INTAKE_METAL, MAT_METAL, ANIM_AIRFRAME));
 
-    // Inner dark intake barrel backing
-    const throat = new THREE.CylinderGeometry(1.44, 1.44, 1.4, 16);
+    // Inner dark acoustic intake throat barrel
+    const throat = new THREE.CylinderGeometry(1.42, 1.44, 1.55, 20, 1, true);
     throat.rotateX(Math.PI / 2);
-    throat.translate(ex, ey, ez - 1.25);
-    parts.push(tagGeo(throat, EXHAUST_DARK, MAT_METAL));
+    throat.translate(ex, ey, ez - 1.28);
+    parts.push(tagGeo(throat, EXHAUST_DARK, MAT_METAL, ANIM_AIRFRAME));
 
-    // Dark core exhaust nozzle & center plug
-    const nozzle = new THREE.CylinderGeometry(0.72, 1.15, 2.4, 16);
-    nozzle.rotateX(Math.PI / 2);
-    nozzle.translate(ex, ey, ez + 3.05);
-    parts.push(tagGeo(nozzle, EXHAUST_DARK, MAT_METAL));
+    // Exposed dark thrust-reverser cascade vane ring (revealed when translating cowl slides aft!)
+    parts.push(buildCascadeVaneRing(ex, ey, ez, ANIM_AIRFRAME));
 
-    const plug = new THREE.ConeGeometry(0.46, 1.6, 12);
+    // 787 GEnx inner core exhaust serrated chevron nozzle & center plug cone
+    const coreNozzle = buildChevronNozzle(
+      1.16,
+      0.78,
+      ez + 1.75,
+      ez + 3.85,
+      10,
+      0.52,
+      EXHAUST_DARK,
+      MAT_METAL,
+      ANIM_AIRFRAME,
+    );
+    coreNozzle.translate(ex, ey, 0);
+    parts.push(coreNozzle);
+
+    const plug = new THREE.ConeGeometry(0.46, 1.65, 16);
     plug.rotateX(Math.PI / 2);
-    plug.translate(ex, ey, ez + 4.4);
-    parts.push(tagGeo(plug, INTAKE_METAL, MAT_METAL));
+    plug.translate(ex, ey, ez + 4.45);
+    parts.push(tagGeo(plug, INTAKE_METAL, MAT_METAL, ANIM_AIRFRAME));
 
-    // 4. Swept tapered horizontal stabilizers (20.2 m span)
+    // 4. Swept tapered horizontal stabilizers (20.2 m span, z >= 19.8 stays rigid under wing flex)
     parts.push(
       buildAirfoil(
         [
@@ -333,32 +803,35 @@ function buildStaticAirframe(): THREE.BufferGeometry {
           { x: side * 10.1, y: 2.12, zLead: 25.8, zTrail: 27.6, thick: 0.16 },
         ],
         WING_SILVER,
+        MAT_PAINT,
+        ANIM_AIRFRAME,
       ),
     );
   }
 
-  // 5. Sculpted swept vertical stabilizer (tailfin, 16.9 m height, deep navy + cyan livery accent!)
+  // 5. Sculpted swept vertical stabilizer (tailfin, deep navy + diagonal cyan livery accent)
   parts.push(
     buildVerticalFin(
       [
-        { y: 1.4, zLead: 16.8, zTrail: 24.8, halfThick: 0.54 },
+        { y: 1.35, zLead: 16.5, zTrail: 24.8, halfThick: 0.54 },
         { y: 3.4, zLead: 19.2, zTrail: 25.4, halfThick: 0.44 },
         { y: 7.8, zLead: 22.4, zTrail: 26.8, halfThick: 0.32 },
         { y: 12.6, zLead: 25.8, zTrail: 28.2, halfThick: 0.20 },
         { y: 14.0, zLead: 26.8, zTrail: 28.5, halfThick: 0.12 },
       ],
       LIVERY_NAVY,
+      ANIM_AIRFRAME,
     ),
   );
-  // Crisp cyan diagonal fin stripe
   parts.push(
     buildVerticalFin(
       [
-        { y: 2.2, zLead: 18.0, zTrail: 20.6, halfThick: 0.52 },
-        { y: 7.5, zLead: 22.0, zTrail: 24.4, halfThick: 0.36 },
-        { y: 12.2, zLead: 25.4, zTrail: 27.2, halfThick: 0.23 },
+        { y: 2.2, zLead: 18.0, zTrail: 20.6, halfThick: 0.54 },
+        { y: 7.5, zLead: 22.0, zTrail: 24.4, halfThick: 0.38 },
+        { y: 12.2, zLead: 25.4, zTrail: 27.2, halfThick: 0.24 },
       ],
       LIVERY_CYAN,
+      ANIM_AIRFRAME,
     ),
   );
 
@@ -367,122 +840,364 @@ function buildStaticAirframe(): THREE.BufferGeometry {
   return merged;
 }
 
-/** Build a spinning turbofan rotor disc (14 angled composite fan blades + spiral nose cone). */
+/** Build a spinning GEnx 18-blade composite turbofan rotor disc + spiral spinner nose cone. */
 function buildTurbofanRotor(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const cone = new THREE.ConeGeometry(0.42, 0.92, 12);
+  const cone = new THREE.ConeGeometry(0.42, 0.96, 16);
   cone.rotateX(-Math.PI / 2);
-  cone.translate(0, 0, -0.35);
-  parts.push(tagGeo(cone, FAN_BLADE, MAT_METAL));
+  cone.translate(0, 0, -0.36);
+  parts.push(tagGeo(cone, FAN_BLADE, MAT_METAL, ANIM_RIGID));
 
-  const tipCap = new THREE.ConeGeometry(0.16, 0.32, 8);
+  const tipCap = new THREE.ConeGeometry(0.16, 0.32, 12);
   tipCap.rotateX(-Math.PI / 2);
-  tipCap.translate(0, 0, -0.72);
-  parts.push(tagGeo(tipCap, FUSE_WHITE));
+  tipCap.translate(0, 0, -0.74);
+  parts.push(tagGeo(tipCap, FUSE_WHITE, MAT_PAINT, ANIM_RIGID));
 
-  const blades = 12;
+  const blades = 18;
   for (let i = 0; i < blades; i++) {
     const a = (i / blades) * Math.PI * 2;
-    const blade = new THREE.BoxGeometry(0.22, 1.08, 0.06);
-    blade.rotateY(0.38);
+    const blade = new THREE.BoxGeometry(0.20, 1.06, 0.055);
+    blade.rotateY(0.42);
     blade.translate(0, 0.78, 0);
     blade.rotateZ(a);
-    parts.push(tagGeo(blade, FAN_BLADE, MAT_METAL));
+    parts.push(tagGeo(blade, FAN_BLADE, MAT_METAL, ANIM_RIGID));
   }
   const merged = mergeGeometries(parts);
   for (const p of parts) p.dispose();
   return merged;
 }
 
-/** Build a translating thrust-reverser aft cowling sleeve with dark interior cascade ring. */
+/** Build a translating GEnx thrust-reverser aft cowling sleeve with signature 787 serrated chevrons! */
 function buildReverserSleeve(): THREE.BufferGeometry {
+  return buildChevronNozzle(1.62, 1.44, -0.82, 0.86, 12, 0.56, FUSE_WHITE, MAT_PAINT, ANIM_RIGID);
+}
+
+/** Build landing gear bay doors (2 nose doors + 2 main wing-root doors + 2 body doors) in 1 draw call. */
+function buildGearBayDoorsGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const sleeve = new THREE.CylinderGeometry(1.48, 1.56, 1.85, 18, 1, true);
-  sleeve.rotateX(Math.PI / 2);
-  parts.push(tagGeo(sleeve, FUSE_WHITE));
+  for (const side of [-1, 1] as const) {
+    // Nose gear bay doors flush with forward belly skin (y = -2.76), swinging outward & down
+    const noseDoor = new THREE.BoxGeometry(0.54, 0.08, 2.35);
+    noseDoor.translate(side * 0.28, -2.76, -21.15);
+    parts.push(tagGeo(noseDoor, FUSE_BELLY, MAT_PAINT, [6, side * 0.56, -2.76, side]));
+
+    // Main gear outer wing-root doors flush under inboard wing (y = -1.62)
+    const mainOuter = new THREE.BoxGeometry(1.18, 0.09, 2.65);
+    mainOuter.translate(side * 4.96, -1.62, 1.6);
+    parts.push(tagGeo(mainOuter, WING_SILVER, MAT_PAINT, [6, side * 5.55, -1.62, side]));
+
+    // Main gear inner belly-fairing wheel-well doors (mode 7: open during gear transit, close flush when locked down!)
+    const mainInner = new THREE.BoxGeometry(1.36, 0.09, 2.45);
+    mainInner.translate(side * 1.10, -3.42, 1.6);
+    parts.push(tagGeo(mainInner, FUSE_BELLY, MAT_PAINT, [7, side * 1.78, -3.42, side]));
+  }
   const merged = mergeGeometries(parts);
   for (const p of parts) p.dispose();
   return merged;
 }
 
-/** Build tricycle nose gear strut + twin tires. Pivot at belly gear-well hinge (0, -2.1, -21.2). */
+/**
+ * Build tricycle nose gear strut with telescoping chrome oleo piston & spinning twin tires.
+ * Pivot at belly gear-well hinge (0, -2.02, -21.2); unloaded tire bottom sits at local y = -2.32 (total -4.34 m),
+ * matching ground height `deckY + AIRLINER_GEAR_HEIGHT + 0.14 - gearSquat * 0.22` with zero float or sink.
+ */
 function buildNoseGearGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const strut = new THREE.CylinderGeometry(0.16, 0.14, 1.85, 8);
-  strut.translate(0, -0.92, 0);
-  parts.push(tagGeo(strut, GEAR_STRUT, MAT_METAL));
+  const noseOleoTravel = 0.22;
+  const animOleo: AnimVec4 = [2, noseOleoTravel, 0, 0];
+  const animTire: AnimVec4 = [5, -1.90, 0, noseOleoTravel];
 
-  const brace = new THREE.CylinderGeometry(0.08, 0.08, 1.45, 6);
-  brace.rotateX(0.45);
-  brace.translate(0, -0.65, -0.35);
-  parts.push(tagGeo(brace, GEAR_STRUT, MAT_METAL));
+  // Upper painted outer barrel & drag brace (anchored rigidly to hinge)
+  const upperStrut = new THREE.CylinderGeometry(0.18, 0.16, 1.32, 12);
+  upperStrut.translate(0, -0.66, 0);
+  parts.push(tagGeo(upperStrut, GEAR_STRUT, MAT_METAL, ANIM_RIGID));
 
-  const axle = new THREE.CylinderGeometry(0.09, 0.09, 0.95, 6);
+  const brace = new THREE.CylinderGeometry(0.08, 0.08, 1.42, 8);
+  brace.rotateX(0.46);
+  brace.translate(0, -0.60, -0.36);
+  parts.push(tagGeo(brace, GEAR_STRUT, MAT_METAL, ANIM_RIGID));
+
+  // LED dual nose landing/taxi light bar on strut collar
+  const lightBar = new THREE.BoxGeometry(0.36, 0.14, 0.14);
+  lightBar.translate(0, -1.00, -0.20);
+  parts.push(tagGeo(lightBar, ALLOY_HUB, MAT_METAL, ANIM_RIGID));
+
+  // Telescoping chrome oleo inner piston + torque scissor link + lower axle fork
+  const chromePiston = new THREE.CylinderGeometry(0.12, 0.12, 1.04, 12);
+  chromePiston.translate(0, -1.42, 0);
+  parts.push(tagGeo(chromePiston, CHROME_OLEO, MAT_METAL, animOleo));
+
+  const torqueLink = new THREE.BoxGeometry(0.12, 0.36, 0.28);
+  torqueLink.translate(0, -1.54, 0.18);
+  parts.push(tagGeo(torqueLink, GEAR_STRUT, MAT_METAL, animOleo));
+
+  const axle = new THREE.CylinderGeometry(0.09, 0.09, 0.98, 8);
   axle.rotateZ(Math.PI / 2);
-  axle.translate(0, -1.78, 0);
-  parts.push(tagGeo(axle, GEAR_STRUT, MAT_METAL));
+  axle.translate(0, -1.90, 0);
+  parts.push(tagGeo(axle, GEAR_STRUT, MAT_METAL, animOleo));
 
-  for (const side of [-1, 1]) {
-    const tire = new THREE.CylinderGeometry(0.42, 0.42, 0.26, 12);
-    tire.rotateZ(Math.PI / 2);
-    tire.translate(side * 0.38, -1.78, 0);
-    parts.push(tagGeo(tire, TIRE_RUBBER, MAT_RUBBER));
+  // Spinning profiled twin nose tires (radius 0.42 m -> unloaded bottom at -1.90 - 0.42 = -2.32 m; total -4.34 m)
+  for (const side of [-1, 1] as const) {
+    parts.push(buildDetailedTire(0.42, 0.28, side * 0.38, -1.90, 0, animTire));
   }
+
   const merged = mergeGeometries(parts);
   for (const p of parts) p.dispose();
   return merged;
 }
 
-/** Build main landing gear heavy oleo strut + 4-wheel bogie truck. Pivot at wing-root bay (±4.9, -1.75, 1.6). */
+/**
+ * Build main landing gear heavy oleo strut + telescoping chrome inner rod + tilting 4-wheel bogie truck + spinning tires.
+ * Pivot at wing-root bay (±4.85, -1.72, 1.6); unloaded tire bottom sits at local y = -2.62 (total -4.34 m),
+ * matching ground height `deckY + AIRLINER_GEAR_HEIGHT + 0.14 - gearSquat * 0.22` with zero float or sink.
+ */
 function buildMainGearGeometry(side: -1 | 1): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const strut = new THREE.CylinderGeometry(0.22, 0.19, 2.05, 8);
-  strut.translate(0, -1.02, 0);
-  parts.push(tagGeo(strut, GEAR_STRUT, MAT_METAL));
+  const mainOleoTravel = 0.22;
+  const bogieTrunnionY = -2.08;
+  const animOleo: AnimVec4 = [2, mainOleoTravel, 0, 0];
+  const animBogie: AnimVec4 = [3, bogieTrunnionY, mainOleoTravel, 0];
 
-  const brace = new THREE.CylinderGeometry(0.10, 0.10, 2.1, 6);
-  brace.rotateZ(side * -0.58);
-  brace.translate(side * -0.65, -0.82, 0);
-  parts.push(tagGeo(brace, GEAR_STRUT, MAT_METAL));
+  // Heavy upper outer cylinder + diagonal side-stay brace
+  const upperStrut = new THREE.CylinderGeometry(0.24, 0.22, 1.40, 12);
+  upperStrut.translate(0, -0.70, 0);
+  parts.push(tagGeo(upperStrut, GEAR_STRUT, MAT_METAL, ANIM_RIGID));
 
-  const beam = new THREE.BoxGeometry(0.28, 0.24, 1.95);
-  beam.translate(0, -1.96, 0);
-  parts.push(tagGeo(beam, GEAR_STRUT, MAT_METAL));
+  const brace = new THREE.CylinderGeometry(0.11, 0.11, 2.08, 8);
+  brace.rotateZ(side * -0.56);
+  brace.translate(side * -0.64, -0.80, 0);
+  parts.push(tagGeo(brace, GEAR_STRUT, MAT_METAL, ANIM_RIGID));
 
-  for (const axZ of [-0.72, 0.72]) {
-    const axle = new THREE.CylinderGeometry(0.11, 0.11, 1.35, 6);
+  // Telescoping chrome oleo inner piston & torque scissor links
+  const chromePiston = new THREE.CylinderGeometry(0.16, 0.16, 1.18, 12);
+  chromePiston.translate(0, -1.54, 0);
+  parts.push(tagGeo(chromePiston, CHROME_OLEO, MAT_METAL, animOleo));
+
+  const scissor = new THREE.BoxGeometry(0.16, 0.42, 0.34);
+  scissor.translate(0, -1.68, 0.24);
+  parts.push(tagGeo(scissor, GEAR_STRUT, MAT_METAL, animOleo));
+
+  // Tilting 4-wheel bogie truck beam (+11° nose-up in flight -> 0° flat on touchdown!)
+  const beam = new THREE.BoxGeometry(0.30, 0.24, 2.04);
+  beam.translate(0, bogieTrunnionY, 0);
+  parts.push(tagGeo(beam, GEAR_STRUT, MAT_METAL, animBogie));
+
+  for (const axZ of [-0.74, 0.74]) {
+    const axle = new THREE.CylinderGeometry(0.11, 0.11, 1.42, 8);
     axle.rotateZ(Math.PI / 2);
-    axle.translate(0, -1.96, axZ);
-    parts.push(tagGeo(axle, GEAR_STRUT, MAT_METAL));
-    for (const wSide of [-1, 1]) {
-      const tire = new THREE.CylinderGeometry(0.54, 0.54, 0.34, 12);
-      tire.rotateZ(Math.PI / 2);
-      tire.translate(wSide * 0.56, -1.96, axZ);
-      parts.push(tagGeo(tire, TIRE_RUBBER, MAT_RUBBER));
+    axle.translate(0, bogieTrunnionY, axZ);
+    parts.push(tagGeo(axle, GEAR_STRUT, MAT_METAL, animBogie));
+
+    const animTire: AnimVec4 = [4, bogieTrunnionY, axZ, mainOleoTravel];
+    for (const wSide of [-1, 1] as const) {
+      // Main tire radius 0.54 m -> unloaded bottom at -2.08 - 0.54 = -2.62 m (-1.72 - 2.62 = -4.34 m)
+      parts.push(buildDetailedTire(0.54, 0.36, wSide * 0.58, bogieTrunnionY, axZ, animTire));
     }
   }
+
   const merged = mergeGeometries(parts);
   for (const p of parts) p.dispose();
   return merged;
 }
 
-function createAirlinerMaterial(env: Env): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: env,
+/**
+ * Ultra-lightweight 3D Boeing 787 flight deck glareshield & subtle corner windshield pillars (~140 tris).
+ * Positioned around local z = -1.78..-2.28 relative to cockpit eye (0, 2.35, -24.2) so it sits cleanly
+ * beyond near=1.4 m and frames the horizon realistically without obstructing the runway or PAPI.
+ */
+function buildCockpitFrameGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+
+  // Sculpted 3-segment curved glareshield coaming deck + solid enclosed lower instrument panel bulkhead
+  // (extends cleanly past bottom & side viewport edges so no exterior geometry/buildings ever peek beneath)
+  const centerDash = new THREE.BoxGeometry(1.96, 0.11, 0.50);
+  centerDash.rotateX(0.07);
+  centerDash.translate(0, -0.70, -1.96);
+  parts.push(tagGeo(centerDash, COCKPIT_TRIM, MAT_COCKPIT, ANIM_RIGID));
+
+  // Solid matte charcoal lower instrument bulkhead tucked flush under glareshield lip (top -0.66 .. bottom -1.94)
+  const lowerBulkhead = new THREE.BoxGeometry(4.40, 1.28, 0.14);
+  lowerBulkhead.translate(0, -1.30, -1.78);
+  parts.push(tagGeo(lowerBulkhead, [0.048, 0.058, 0.074], MAT_COCKPIT, ANIM_RIGID));
+
+  // Sleek recessed Mode Control Panel (MCP) fascia lip beneath glareshield overhang
+  const mcpBar = new THREE.BoxGeometry(1.60, 0.075, 0.10);
+  mcpBar.translate(0, -0.78, -1.74);
+  parts.push(tagGeo(mcpBar, [0.075, 0.09, 0.112], MAT_COCKPIT, ANIM_RIGID));
+
+  for (const side of [-1, 1] as const) {
+    // Winged side coaming shoulders
+    const sideDash = new THREE.BoxGeometry(1.24, 0.11, 0.46);
+    sideDash.rotateY(side * -0.24);
+    sideDash.rotateX(0.07);
+    sideDash.translate(side * 1.38, -0.72, -1.86);
+    parts.push(tagGeo(sideDash, COCKPIT_TRIM, MAT_COCKPIT, ANIM_RIGID));
+
+    // Recessed wide 787 flight-deck display bezel hints on lower panel
+    const mfdBezel = new THREE.BoxGeometry(0.68, 0.36, 0.03);
+    mfdBezel.translate(side * 0.56, -1.04, -1.70);
+    parts.push(tagGeo(mfdBezel, [0.022, 0.036, 0.050], MAT_COCKPIT, ANIM_RIGID));
+
+    // Subtle slim angled outer A-pillars at peripheral left/right corners (keeps runway 100% clear)
+    const pillar = new THREE.BoxGeometry(0.085, 1.66, 0.11);
+    pillar.rotateZ(side * 0.14);
+    pillar.rotateY(side * -0.22);
+    pillar.translate(side * 1.56, 0.05, -1.86);
+    parts.push(tagGeo(pillar, COCKPIT_TRIM, MAT_COCKPIT, ANIM_RIGID));
+
+    // Upper side windshield brow arch (high above horizon, cleanly clear on portrait mobile too)
+    const sideBrow = new THREE.BoxGeometry(0.92, 0.10, 0.24);
+    sideBrow.rotateY(side * -0.22);
+    sideBrow.rotateZ(side * -0.08);
+    sideBrow.translate(side * 1.12, 0.88, -1.88);
+    parts.push(tagGeo(sideBrow, COCKPIT_TRIM, MAT_COCKPIT, ANIM_RIGID));
+  }
+
+  // Clean upper center windshield brow (stays above top sightline on both desktop & portrait mobile)
+  const centerBrow = new THREE.BoxGeometry(1.48, 0.10, 0.26);
+  centerBrow.translate(0, 0.92, -1.92);
+  parts.push(tagGeo(centerBrow, COCKPIT_TRIM, MAT_COCKPIT, ANIM_RIGID));
+
+  const merged = mergeGeometries(parts);
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+interface AirlinerShaderUniforms {
+  uWingFlex: { value: number };
+  uGearSquat: { value: number };
+  uBogieTilt: { value: number };
+  uTireSpin: { value: number };
+  uNoseTireSpin: { value: number };
+  uGearDoor: { value: number };
+  uInnerGearDoor: { value: number };
+  uLandingGlow: { value: number };
+}
+
+function createAirlinerMaterials(env: Env): {
+  mat: THREE.ShaderMaterial;
+  depthMat: THREE.ShaderMaterial;
+  uniforms: AirlinerShaderUniforms;
+} {
+  const uniforms: AirlinerShaderUniforms = {
+    uWingFlex: { value: 1.0 },
+    uGearSquat: { value: 0.0 },
+    uBogieTilt: { value: 0.0 },
+    uTireSpin: { value: 0.0 },
+    uNoseTireSpin: { value: 0.0 },
+    uGearDoor: { value: 0.0 },
+    uInnerGearDoor: { value: 0.0 },
+    uLandingGlow: { value: 0.0 },
+  };
+
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { ...env, ...uniforms },
     side: THREE.DoubleSide,
     vertexShader: /* glsl */ `
+      uniform float uWingFlex;
+      uniform float uGearSquat;
+      uniform float uBogieTilt;
+      uniform float uTireSpin;
+      uniform float uNoseTireSpin;
+      uniform float uGearDoor;
+      uniform float uInnerGearDoor;
+
       attribute vec3 aColor;
       attribute float aSurf;
+      attribute vec4 aAnim;
+
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vColor;
       varying float vSurf;
       varying vec3 vLocal;
+      varying float vAnimMode;
+
+      float wingFlexDisp(float absX, float flex) {
+        float span = clamp((absX - 3.0) / 27.1, 0.0, 1.0);
+        return (flex - 1.0) * 1.85 * span * span * (0.65 + 0.35 * span);
+      }
+      float wingFlexSlope(float absX, float flex) {
+        float span = clamp((absX - 3.0) / 27.1, 0.0, 1.0);
+        return (flex - 1.0) * (1.85 / 27.1) * (1.30 * span + 1.05 * span * span);
+      }
+
       void main() {
+        vec3 pos = position;
+        vec3 nrm = normal;
+        float mode = floor(aAnim.x + 0.5);
         vLocal = position;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vAnimMode = mode;
+
+        if (mode < 0.5) {
+          // Aeroelastic 787 wing lift flex (excludes horizontal tailplane at z >= 14.5)
+          if (abs(pos.x) > 3.0 && pos.z < 14.5) {
+            float absX = abs(pos.x);
+            pos.y += wingFlexDisp(absX, uWingFlex);
+            float sl = wingFlexSlope(absX, uWingFlex) * sign(pos.x);
+            nrm = normalize(vec3(nrm.x - sl * nrm.y, nrm.y + sl * nrm.x, nrm.z));
+          }
+        } else if (mode > 1.5 && mode < 2.5) {
+          // Mode 2: Telescoping chrome oleo inner strut
+          pos.y += uGearSquat * aAnim.y;
+        } else if (mode > 2.5 && mode < 3.5) {
+          // Mode 3: Main-gear 4-wheel bogie hang tilt (+11 deg in flight -> 0 deg flat on touchdown) + oleo squat
+          float ty = aAnim.y;
+          float c = cos(uBogieTilt);
+          float s = sin(uBogieTilt);
+          float dy = pos.y - ty;
+          float dz = pos.z;
+          pos.y = ty + dy * c - dz * s + uGearSquat * aAnim.z;
+          pos.z = dy * s + dz * c;
+          nrm = normalize(vec3(nrm.x, nrm.y * c - nrm.z * s, nrm.y * s + nrm.z * c));
+        } else if (mode > 3.5 && mode < 4.5) {
+          // Mode 4: Main-gear spinning tires -> bogie tilt -> oleo squat
+          float ay = aAnim.y;
+          float az = aAnim.z;
+          float cs = cos(uTireSpin);
+          float ss = sin(uTireSpin);
+          float dy = pos.y - ay;
+          float dz = pos.z - az;
+          pos.y = ay + dy * cs + dz * ss;
+          pos.z = az - dy * ss + dz * cs;
+          nrm = vec3(nrm.x, nrm.y * cs + nrm.z * ss, -nrm.y * ss + nrm.z * cs);
+
+          float cb = cos(uBogieTilt);
+          float sb = sin(uBogieTilt);
+          float by = pos.y - ay;
+          float bz = pos.z;
+          pos.y = ay + by * cb - bz * sb + uGearSquat * aAnim.w;
+          pos.z = by * sb + bz * cb;
+          nrm = normalize(vec3(nrm.x, nrm.y * cb - nrm.z * sb, nrm.y * sb + nrm.z * cb));
+        } else if (mode > 4.5 && mode < 5.5) {
+          // Mode 5: Nose-gear spinning twin tires + oleo squat
+          float ay = aAnim.y;
+          float az = aAnim.z;
+          float cs = cos(uNoseTireSpin);
+          float ss = sin(uNoseTireSpin);
+          float dy = pos.y - ay;
+          float dz = pos.z - az;
+          pos.y = ay + dy * cs + dz * ss + uGearSquat * aAnim.w;
+          pos.z = az - dy * ss + dz * cs;
+          nrm = normalize(vec3(nrm.x, nrm.y * cs + nrm.z * ss, -nrm.y * ss + nrm.z * cs));
+        } else if (mode > 5.5) {
+          // Mode 6: Outer/nose gear doors stay open when gear down; Mode 7: Inner main doors open in transit, close flush when locked down
+          float hx = aAnim.y;
+          float hy = aAnim.z;
+          float doorOpen = mode > 6.5 ? uInnerGearDoor : uGearDoor;
+          float ang = aAnim.w * doorOpen * 1.48;
+          float cd = cos(ang);
+          float sd = sin(ang);
+          float dx = pos.x - hx;
+          float dy = pos.y - hy;
+          pos.x = hx + dx * cd - dy * sd;
+          pos.y = hy + dx * sd + dy * cd;
+          nrm = normalize(vec3(nrm.x * cd - nrm.y * sd, nrm.x * sd + nrm.y * cd, nrm.z));
+        }
+
+        vec4 wp = modelMatrix * vec4(pos, 1.0);
         vWorld = wp.xyz;
-        vNormal = normalize(mat3(modelMatrix) * normal);
+        vNormal = normalize(mat3(modelMatrix) * nrm);
         vColor = aColor;
         vSurf = aSurf;
         gl_Position = projectionMatrix * viewMatrix * wp;
@@ -490,61 +1205,192 @@ function createAirlinerMaterial(env: Env): THREE.ShaderMaterial {
     `,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
+      uniform float uLandingGlow;
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vColor;
       varying float vSurf;
       varying vec3 vLocal;
+      varying float vAnimMode;
+
       void main() {
         vec3 n = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);
         vec3 col = vColor;
         float sf = floor(vSurf + 0.5);
         vec3 emit = vec3(0.0);
 
-        if (sf == 3.0) {
-          // Crisp Boeing 787 passenger cabin window oval array along fuselage sides (glows warmly at dusk/night!)
-          float win = smoothstep(0.24, 0.36, fract(vLocal.z * 0.92)) * (1.0 - smoothstep(0.68, 0.80, fract(vLocal.z * 0.92)));
-          col = mix(vec3(0.46, 0.49, 0.53), col, win);
-          emit = vec3(1.0, 0.86, 0.62) * win * (0.22 + 0.78 * uCity) * 0.38;
-        } else if (sf == 0.0) {
-          // Subtle aircraft skin panel seams & wing-rib tonal separation so 3D form reads cleanly in sunlit chase view
-          float panelZ = smoothstep(0.0, 0.06, fract(vLocal.z * 0.24));
-          float panelX = smoothstep(0.0, 0.06, fract(abs(vLocal.x) * 0.32));
-          float ao = 0.86 + 0.14 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-          col *= mix(0.95, 1.0, panelZ * panelX) * ao;
-        }
-
-        vec3 lit = shade(col, n, vWorld, 1.0);
         vec3 viewDir = normalize(cameraPosition - vWorld);
         vec3 halfV = normalize(uSunDir + viewDir);
         float ndh = max(dot(n, halfV), 0.0);
-        float fres = pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), 3.6);
+        float ndv = clamp(dot(n, viewDir), 0.0, 1.0);
+        float fres = pow(max(1.0 - ndv, 1e-4), 3.8);
+        vec3 refl = reflect(-viewDir, n);
+        vec3 skyRefl = skyColor(normalize(vec3(refl.x, max(refl.y, 0.04), refl.z)));
 
         if (sf == 2.0) {
-          // Glossy curved cockpit windshield glass reflection
-          vec3 refl = reflect(-viewDir, n);
-          lit += skyColor(normalize(vec3(refl.x, max(refl.y, 0.05), refl.z))) * (0.14 + 0.42 * fres);
-          lit += uSunLight * pow(ndh, 96.0) * 0.72;
-        } else if (sf == 1.0) {
-          // Brushed metallic intake lip & landing gear oleo
-          lit += uSunLight * pow(ndh, 48.0) * 0.34 + skyLight(n) * fres * 0.14;
-        } else if (sf == 0.0) {
-          // Sleek clearcoat aircraft paint sheen (restrained below HDR bloom threshold so fuselage stays crisp)
-          lit += uSunLight * pow(ndh, 72.0) * 0.14 + skyLight(n) * fres * 0.06;
-          lit = min(lit, vec3(0.96));
-          // Subtle tailfin logo floodlight at night
-          if (vLocal.y > 2.0 && vLocal.z > 16.0) {
-            emit += col * 0.42 * uCity;
-          }
+          // Iconic 4-pane Boeing 787 wrap-around cockpit windshield with crisp slope-tracked composite mullions
+          float az = atan(vLocal.x, max(0.25, -(vLocal.z + 21.6)));
+          float tNose = clamp((vLocal.z + 25.45) / 3.35, 0.0, 1.0);
+          float ycNose = mix(-0.32, -0.06, tNose);
+          float rNose = mix(1.92, 2.66, tNose) * 1.06;
+          float sinCockpit = (vLocal.y - ycNose) / max(rNose, 0.5);
+          float centerMullion = 1.0 - smoothstep(0.024, 0.044, abs(az));
+          float sideMullion = 1.0 - smoothstep(0.022, 0.042, abs(abs(az) - 0.58));
+          float rearFrame = smoothstep(1.22, 1.30, abs(az));
+          float topFrame = smoothstep(0.57, 0.63, sinCockpit);
+          float botFrame = 1.0 - smoothstep(0.17, 0.23, sinCockpit);
+          float frameMask = clamp(max(max(centerMullion, sideMullion), max(rearFrame, max(topFrame, botFrame))), 0.0, 1.0);
+
+          vec3 glassCol = mix(col, vec3(0.04, 0.08, 0.11), 0.35);
+          vec3 frameCol = vec3(0.38, 0.41, 0.45);
+          vec3 litGlass = shade(glassCol, n, vWorld, 1.0)
+            + skyRefl * (0.16 + 0.52 * fres)
+            + uSunLight * (pow(ndh, 130.0) * 0.92 + pow(ndh, 28.0) * 0.14);
+          vec3 litFrame = shade(frameCol, n, vWorld, 1.0)
+            + uSunLight * pow(ndh, 64.0) * 0.16 + skyRefl * (0.04 + 0.10 * fres);
+          vec3 lit = mix(litGlass, litFrame, frameMask);
+          // Subtle warm instrument-panel cockpit glow visible through panes at dusk/night
+          emit = vec3(0.95, 0.72, 0.44) * (1.0 - frameMask) * uCity * 0.12;
+          gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
+          return;
         }
 
+        if (sf == 3.0) {
+          // Oversized Boeing 787 electrochromic oval cabin windows with recessed depth & warm varied night glow
+          float cellZ = fract(vLocal.z * 0.88);
+          float winIdx = floor(vLocal.z * 0.88);
+          float winX = (cellZ - 0.5) * 2.0;
+          float winY = clamp((vLocal.y - 0.63) / 0.34, -1.5, 1.5);
+          float oval = length(vec2(winX * 1.18, winY * 0.85));
+          float winMask = 1.0 - smoothstep(0.58, 0.72, oval);
+          float rimMask = smoothstep(0.55, 0.68, oval) * (1.0 - smoothstep(0.70, 0.82, oval));
+          float randShade = hash12(vec2(winIdx, sign(vLocal.x) * 3.7 + 1.1));
+          float litChance = smoothstep(0.18, 0.85, randShade);
+
+          vec3 skinCol = vec3(0.47, 0.50, 0.54);
+          vec3 glassCol = mix(col, vec3(0.025, 0.042, 0.075), 0.45);
+          col = mix(skinCol, glassCol, winMask);
+          col = mix(col, vec3(0.28, 0.31, 0.36), rimMask * 0.55);
+
+          vec3 lit = shade(col, n, vWorld, 1.0);
+          lit += skyRefl * (0.06 + 0.24 * fres) * winMask + uSunLight * pow(ndh, 96.0) * (0.14 + 0.48 * winMask);
+          lit = min(lit, vec3(0.98));
+          // Warm amber cabin glow with occasional electrochromic dimmed blue-teal shades
+          vec3 cabinTone = mix(vec3(0.42, 0.66, 0.95) * 0.22, vec3(1.0, 0.84, 0.58), litChance);
+          emit = cabinTone * winMask * (0.18 + 0.82 * uCity) * 0.46;
+          gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
+          return;
+        }
+
+        if (sf == 0.0) {
+          // Dreamliner composite clearcoat: fine panel seams + wing-root & under-wing nacelle AO
+          float seamZ = smoothstep(0.0, 0.045, fract(vLocal.z * 0.22));
+          float seamX = smoothstep(0.0, 0.045, fract(abs(vLocal.x) * 0.28));
+          float ribLine = abs(vLocal.x) > 3.2 && vLocal.z < 14.0
+            ? smoothstep(0.0, 0.035, fract(abs(vLocal.x) * 0.55))
+            : 1.0;
+          // Wing-root fillet AO & under-wing pylon/nacelle ambient occlusion (strict edge0 < edge1 smoothstep)
+          float rootProx = (1.0 - smoothstep(2.5, 5.8, abs(vLocal.x)))
+            * smoothstep(-9.0, -5.5, vLocal.z) * (1.0 - smoothstep(4.2, 7.2, vLocal.z))
+            * (1.0 - smoothstep(-1.6, 1.2, vLocal.y));
+          float nacProx = (1.0 - smoothstep(1.1, 3.2, abs(abs(vLocal.x) - 9.8)))
+            * smoothstep(-7.5, -4.2, vLocal.z) * (1.0 - smoothstep(-0.2, 2.6, vLocal.z))
+            * (1.0 - smoothstep(-1.8, -0.2, vLocal.y));
+          float hemiAO = 0.86 + 0.14 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+          float jointAO = (1.0 - 0.18 * rootProx) * (1.0 - 0.16 * nacProx);
+          col *= mix(0.955, 1.0, seamZ * seamX * ribLine) * hemiAO * jointAO;
+
+          vec3 lit = shade(col, n, vWorld, 1.0);
+          // Dual-lobe composite clearcoat (broad satin + tight glossy specular) + Fresnel sky reflection
+          float specBroad = pow(ndh, 22.0) * 0.075;
+          float specCoat = pow(ndh, 112.0) * 0.22;
+          lit += uSunLight * (specBroad + specCoat) + skyRefl * (0.03 + 0.15 * fres);
+          lit = min(lit, vec3(0.98));
+
+          // Night tailfin logo floodlight cone (warms the navy/cyan stabilizer smoothly at night)
+          if (vLocal.y > 1.8 && vLocal.z > 16.0) {
+            float finSpot = smoothstep(1.8, 5.2, vLocal.y) * (1.0 - smoothstep(12.2, 14.3, vLocal.y));
+            emit += col * (0.28 + 0.42 * finSpot) * uCity;
+          }
+          // Nose & wing-root landing light spill glow onto forward fuselage belly & inboard wing leading edge
+          if (uLandingGlow > 0.01 && uCity > 0.04) {
+            float noseSpill = 1.0 - smoothstep(0.6, 4.5, length(vLocal - vec3(0.0, -2.0, -22.2)));
+            float wingRootSpill = 1.0 - smoothstep(0.5, 4.2, length(vec3(abs(vLocal.x) - 4.2, vLocal.y + 1.15, vLocal.z + 6.8)));
+            emit += vec3(1.0, 0.95, 0.82) * (noseSpill * 0.34 + wingRootSpill * 0.42) * uLandingGlow * uCity;
+          }
+          gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
+          return;
+        }
+
+        if (sf == 1.0) {
+          // Brushed aerospace titanium (GEnx intake lip) & mirror chrome oleo struts
+          float isChrome = vAnimMode > 1.5 && vAnimMode < 2.5 ? 1.0 : 0.0;
+          vec3 lit = shade(col, n, vWorld, 1.0);
+          vec3 metalTint = mix(col * 1.45 + 0.12, vec3(0.88, 0.92, 0.98), isChrome);
+          float specWide = pow(ndh, 36.0) * mix(0.28, 0.44, isChrome);
+          float specSharp = pow(ndh, 160.0) * mix(0.56, 0.85, isChrome);
+          lit += uSunLight * (specWide + specSharp) + skyRefl * metalTint * (0.14 + 0.56 * fres);
+          lit = min(lit, vec3(1.08));
+          gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
+          return;
+        }
+
+        if (sf == 4.0) {
+          // Matte grooved aircraft tire rubber with subtle tread ridges & sidewall grazing sheen
+          float treadGroove = 0.88 + 0.12 * sin(vLocal.x * 78.0);
+          col *= treadGroove;
+          vec3 lit = shade(col, n, vWorld, 1.0);
+          lit += uSunLight * pow(ndh, 16.0) * 0.045 + skyLight(n) * fres * 0.05;
+          gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
+          return;
+        }
+
+        // MAT_COCKPIT (5): sleek anti-glare matte charcoal 787 flight deck with subtle fine MCP hairline backlight
+        vec3 lit = shade(col, n, vWorld, 1.0);
+        lit += skyLight(n) * fres * 0.035 + uSunLight * pow(ndh, 28.0) * 0.035;
+        if (vLocal.y > -0.80 && vLocal.y < -0.76 && abs(vLocal.x) < 0.72 && vLocal.z > -1.76) {
+          float hair = (1.0 - smoothstep(0.005, 0.016, abs(vLocal.y + 0.78)));
+          float seg = smoothstep(0.06, 0.12, fract(vLocal.x * 5.0)) * (1.0 - smoothstep(0.84, 0.90, fract(vLocal.x * 5.0)));
+          vec3 glowCol = mix(vec3(0.24, 0.82, 0.76), vec3(0.92, 0.74, 0.42), step(0.22, abs(vLocal.x)));
+          emit += glowCol * hair * seg * (0.04 + 0.22 * uCity);
+        }
         gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
       }
     `,
   });
+  mat.customProgramCacheKey = () => 'airliner-pbr-v2';
+
+  // Matching shadow depth shader with exact uWingFlex vertex deformation (casts crisp flexing shadow onto runway!)
+  const depthMat = new THREE.ShaderMaterial({
+    uniforms: { uWingFlex: uniforms.uWingFlex },
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      uniform float uWingFlex;
+      attribute vec4 aAnim;
+      float wingFlexDisp(float absX, float flex) {
+        float span = clamp((absX - 3.0) / 27.1, 0.0, 1.0);
+        return (flex - 1.0) * 1.85 * span * span * (0.65 + 0.35 * span);
+      }
+      void main() {
+        vec3 pos = position;
+        if (aAnim.x < 0.5 && abs(pos.x) > 3.0 && pos.z < 14.5) {
+          pos.y += wingFlexDisp(abs(pos.x), uWingFlex);
+        }
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      void main() {
+        gl_FragColor = vec4(1.0);
+      }
+    `,
+  });
+  depthMat.customProgramCacheKey = () => 'airliner-depth-v1';
+
+  return { mat, depthMat, uniforms };
 }
 
-const SMOKE_COUNT = 16;
+const SMOKE_COUNT = 40;
 
 export interface PlayerAirlinerRig {
   group: THREE.Group;
@@ -555,14 +1401,18 @@ export interface PlayerAirlinerRig {
     reducedMotion: boolean,
     scaleX?: number,
     scaleZ?: number,
+    camRollDeg?: number,
   ): void;
   dispose(): void;
 }
 
 /**
- * Build the lazy-loaded player Boeing 787-8 Dreamliner rig (~7k tris, animated Fowler flaps,
- * spoilers, ailerons, elevators, rudder, spinning turbofans, thrust-reverser cowls, retractable
- * tricycle landing gear, exterior aviation lights, and touchdown tire smoke puffs).
+ * Build the lazy-loaded player Boeing 787-8 Dreamliner rig (~10k smooth-normal tris, <= 21 draw calls):
+ * aeroelastic flexing supercritical wings + matching depth-shadow shader, animated Fowler flaps,
+ * roll-mixed spoilers, ailerons, elevators, rudder, spinning 18-blade GEnx turbofans, translating
+ * serrated-chevron thrust reversers revealing dark cascade vanes, bay-door + telescoping chrome oleo +
+ * tilting 4-wheel bogie + spinning-tire landing gear, cockpit glareshield, exterior aviation lights,
+ * and multi-stage touchdown tire smoke / nose puff / reverse-thrust spray.
  */
 export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
   const root = new THREE.Group();
@@ -570,92 +1420,103 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
   root.visible = false;
 
   const geometries: THREE.BufferGeometry[] = [];
-  const mat = createAirlinerMaterial(env);
+  const { mat, depthMat, uniforms } = createAirlinerMaterials(env);
 
   const planeRoot = new THREE.Group();
   planeRoot.name = 'player-airliner';
   planeRoot.rotation.order = 'YXZ';
   root.add(planeRoot);
 
-  // Main fuselage + wings + tail + nacelles
+  // 1. Main fuselage + flexing wings + tail + GEnx nacelles + cascade vanes + chevron core nozzles (1 draw call + flexing shadow)
   const airframeGeo = buildStaticAirframe();
   geometries.push(airframeGeo);
   const airframeMesh = new THREE.Mesh(airframeGeo, mat);
   airframeMesh.name = 'airliner-airframe';
   airframeMesh.frustumCulled = false;
+  airframeMesh.userData.depthMaterial = depthMat;
+  airframeMesh.layers.enable(SHADOW_LAYER);
   planeRoot.add(airframeMesh);
 
-  // Spinning turbofan rotors & sliding thrust-reverser sleeves
+  // 2. Spinning 18-blade turbofan rotors & sliding chevron thrust-reverser sleeves (4 draw calls)
   const fanGeo = buildTurbofanRotor();
   const revGeo = buildReverserSleeve();
   geometries.push(fanGeo, revGeo);
-  const fans: THREE.Mesh[] = [];
-  const reversers: THREE.Mesh[] = [];
+  const fans: { mesh: THREE.Mesh; side: -1 | 1; baseX: number; baseY: number; baseZ: number }[] = [];
+  const reversers: { mesh: THREE.Mesh; side: -1 | 1; baseX: number; baseY: number; baseZ: number }[] = [];
   for (const side of [-1, 1] as const) {
-    const ex = side * 9.8, ey = -2.28, ez = -4.6;
+    const tag = side < 0 ? 'l' : 'r';
+    const ex = side * 9.8, ey = -2.10, ez = -4.6;
     const fan = new THREE.Mesh(fanGeo, mat);
-    fan.position.set(ex, ey, ez - 1.45);
+    fan.name = `airliner-fan-${tag}`;
+    fan.position.set(ex, ey, ez - 1.48);
     fan.frustumCulled = false;
     planeRoot.add(fan);
-    fans.push(fan);
+    fans.push({ mesh: fan, side, baseX: ex, baseY: ey, baseZ: ez - 1.48 });
 
     const rev = new THREE.Mesh(revGeo, mat);
+    rev.name = `airliner-reverser-${tag}`;
     rev.position.set(ex, ey, ez + 1.15);
     rev.frustumCulled = false;
     planeRoot.add(rev);
-    reversers.push(rev);
+    reversers.push({ mesh: rev, side, baseX: ex, baseY: ey, baseZ: ez + 1.15 });
   }
 
-  // Animated Fowler flaps, spoilers, and ailerons (left & right wings)
-  const flapPivots: { obj: THREE.Group; baseY: number; baseZ: number }[] = [];
-  const spoilerPivots: THREE.Group[] = [];
-  const aileronPivots: { obj: THREE.Group; side: -1 | 1 }[] = [];
+  // 3. Animated Fowler flaps, roll-mixed spoilers, and ailerons synced to aeroelastic wing flex (6 draw calls)
+  const flapPivots: { obj: THREE.Group; side: -1 | 1; baseX: number; baseY: number; baseZ: number }[] = [];
+  const spoilerPivots: { obj: THREE.Group; side: -1 | 1; baseX: number; baseY: number }[] = [];
+  const aileronPivots: { obj: THREE.Group; side: -1 | 1; baseX: number; baseY: number }[] = [];
 
   for (const side of [-1, 1] as const) {
+    const tag = side < 0 ? 'l' : 'r';
     // Inner + outer Fowler flap panel
-    const flapGeo = tagGeo(new THREE.BoxGeometry(11.4, 0.24, 1.95), WING_SILVER);
-    flapGeo.translate(0, 0, 0.95);
+    const flapGeo = tagGeo(new THREE.BoxGeometry(11.4, 0.22, 1.92), WING_SILVER, MAT_PAINT, ANIM_RIGID);
+    flapGeo.translate(0, 0, 0.94);
     geometries.push(flapGeo);
     const flapPivot = new THREE.Group();
-    const baseY = -0.68, baseZ = 4.55;
-    flapPivot.position.set(side * 10.6, baseY, baseZ);
+    const baseX = side * 10.6, baseY = -0.66, baseZ = 4.55;
+    flapPivot.position.set(baseX, baseY, baseZ);
     flapPivot.rotation.set(0, side * -0.18, side * 0.11);
     const flapMesh = new THREE.Mesh(flapGeo, mat);
+    flapMesh.name = `airliner-flap-${tag}`;
     flapMesh.frustumCulled = false;
     flapPivot.add(flapMesh);
     planeRoot.add(flapPivot);
-    flapPivots.push({ obj: flapPivot, baseY, baseZ });
+    flapPivots.push({ obj: flapPivot, side, baseX, baseY, baseZ });
 
-    // Wing spoilers / speedbrakes popping up on top of the wing during braking & rollout
-    const spGeo = tagGeo(new THREE.BoxGeometry(9.2, 0.12, 1.35), SPOILER_DARK);
-    spGeo.translate(0, 0.06, 0.68);
+    // Wing spoilers / speedbrakes popping upward on top of wing during braking, rollout & steep roll turns
+    const spGeo = tagGeo(new THREE.BoxGeometry(9.2, 0.11, 1.32), SPOILER_DARK, MAT_PAINT, ANIM_RIGID);
+    spGeo.translate(0, 0.055, 0.66);
     geometries.push(spGeo);
     const spPivot = new THREE.Group();
-    spPivot.position.set(side * 11.4, -0.05, 3.05);
+    const spX = side * 11.4, spY = -0.02;
+    spPivot.position.set(spX, spY, 3.05);
     spPivot.rotation.set(0, side * -0.22, side * 0.11);
     const spMesh = new THREE.Mesh(spGeo, mat);
+    spMesh.name = `airliner-spoiler-${tag}`;
     spMesh.frustumCulled = false;
     spPivot.add(spMesh);
     planeRoot.add(spPivot);
-    spoilerPivots.push(spPivot);
+    spoilerPivots.push({ obj: spPivot, side, baseX: spX, baseY: spY });
 
     // Outboard ailerons
-    const ailGeo = tagGeo(new THREE.BoxGeometry(6.8, 0.16, 1.15), WING_SILVER);
+    const ailGeo = tagGeo(new THREE.BoxGeometry(6.8, 0.15, 1.14), WING_SILVER, MAT_PAINT, ANIM_RIGID);
     ailGeo.translate(0, 0, 0.55);
     geometries.push(ailGeo);
     const ailPivot = new THREE.Group();
-    ailPivot.position.set(side * 22.8, 1.25, 7.15);
+    const ailX = side * 22.8, ailY = 1.25;
+    ailPivot.position.set(ailX, ailY, 7.15);
     ailPivot.rotation.set(0, side * -0.34, side * 0.14);
     const ailMesh = new THREE.Mesh(ailGeo, mat);
+    ailMesh.name = `airliner-aileron-${tag}`;
     ailMesh.frustumCulled = false;
     ailPivot.add(ailMesh);
     planeRoot.add(ailPivot);
-    aileronPivots.push({ obj: ailPivot, side });
+    aileronPivots.push({ obj: ailPivot, side, baseX: ailX, baseY: ailY });
   }
 
-  // Animated elevators & rudder
-  const elevGeo = tagGeo(new THREE.BoxGeometry(8.2, 0.18, 1.2), WING_SILVER);
-  elevGeo.translate(0, 0, 0.6);
+  // 4. Animated elevators & rudder (3 draw calls)
+  const elevGeo = tagGeo(new THREE.BoxGeometry(8.2, 0.16, 1.18), WING_SILVER, MAT_PAINT, ANIM_RIGID);
+  elevGeo.translate(0, 0, 0.58);
   geometries.push(elevGeo);
   const elevPivots: THREE.Group[] = [];
   for (const side of [-1, 1] as const) {
@@ -663,29 +1524,39 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
     ep.position.set(side * 5.2, 1.56, 25.8);
     ep.rotation.set(0, side * -0.28, side * 0.10);
     const em = new THREE.Mesh(elevGeo, mat);
+    em.name = side < 0 ? 'airliner-elevator-l' : 'airliner-elevator-r';
     em.frustumCulled = false;
     ep.add(em);
     planeRoot.add(ep);
     elevPivots.push(ep);
   }
 
-  const rudGeo = tagGeo(new THREE.BoxGeometry(0.24, 10.6, 1.6), LIVERY_NAVY);
-  rudGeo.translate(0, 5.3, 0.8);
+  const rudGeo = tagGeo(new THREE.BoxGeometry(0.22, 10.6, 1.56), LIVERY_NAVY, MAT_PAINT, ANIM_RIGID);
+  rudGeo.translate(0, 5.3, 0.78);
   geometries.push(rudGeo);
   const rudderPivot = new THREE.Group();
   rudderPivot.position.set(0, 2.6, 25.6);
   rudderPivot.rotation.x = 0.26;
   const rudMesh = new THREE.Mesh(rudGeo, mat);
+  rudMesh.name = 'airliner-rudder';
   rudMesh.frustumCulled = false;
   rudderPivot.add(rudMesh);
   planeRoot.add(rudderPivot);
 
-  // Retractable tricycle landing gear
+  // 5. Retractable tricycle landing gear + bay doors + telescoping chrome oleos + tilting bogies + spinning tires (4 draw calls)
+  const gearDoorsGeo = buildGearBayDoorsGeometry();
+  geometries.push(gearDoorsGeo);
+  const gearDoorsMesh = new THREE.Mesh(gearDoorsGeo, mat);
+  gearDoorsMesh.name = 'airliner-gear-doors';
+  gearDoorsMesh.frustumCulled = false;
+  planeRoot.add(gearDoorsMesh);
+
   const noseGearPivot = new THREE.Group();
   noseGearPivot.position.set(0, -2.02, -21.2);
   const noseGearGeo = buildNoseGearGeometry();
   geometries.push(noseGearGeo);
   const noseGearMesh = new THREE.Mesh(noseGearGeo, mat);
+  noseGearMesh.name = 'airliner-nose-gear';
   noseGearMesh.frustumCulled = false;
   noseGearPivot.add(noseGearMesh);
   planeRoot.add(noseGearPivot);
@@ -697,14 +1568,29 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
     const mgGeo = buildMainGearGeometry(side);
     geometries.push(mgGeo);
     const mgMesh = new THREE.Mesh(mgGeo, mat);
+    mgMesh.name = side < 0 ? 'airliner-main-gear-l' : 'airliner-main-gear-r';
     mgMesh.frustumCulled = false;
     mp.add(mgMesh);
     planeRoot.add(mp);
     mainGearPivots.push({ obj: mp, side });
   }
 
-  // Exterior aviation lights (port red, starboard green, 2 white strobes, top/belly red beacons, 2 nose/wing landing lights)
-  const LIGHT_COUNT = 8;
+  // 6. Ultra-lightweight 3D cockpit glareshield & subtle corner pillars (visible ONLY in cockpit mode, 1 draw call)
+  const cockpitGroup = new THREE.Group();
+  cockpitGroup.name = 'airliner-cockpit';
+  cockpitGroup.rotation.order = 'YXZ';
+  cockpitGroup.position.set(0, 2.35, -24.2);
+  cockpitGroup.visible = false;
+  const cockpitGeo = buildCockpitFrameGeometry();
+  geometries.push(cockpitGeo);
+  const cockpitMesh = new THREE.Mesh(cockpitGeo, mat);
+  cockpitMesh.name = 'airliner-cockpit-frame';
+  cockpitMesh.frustumCulled = false;
+  cockpitGroup.add(cockpitMesh);
+  root.add(cockpitGroup);
+
+  // 7. Exterior aviation lights (port red, starboard green, 2 strobes, 2 beacons, nose landing, 2 wing-root landing, tail strobe)
+  const LIGHT_COUNT = 10;
   const lPos = new Float32Array(LIGHT_COUNT * 3);
   const lCol = new Float32Array(LIGHT_COUNT * 3);
   const lSize = new Float32Array(LIGHT_COUNT);
@@ -718,8 +1604,10 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
   lCol.set([0.96, 0.98, 1.0], 3 * 3); // Starboard strobe
   lCol.set([1.0, 0.16, 0.12], 4 * 3); // Top red beacon
   lCol.set([1.0, 0.16, 0.12], 5 * 3); // Belly red beacon
-  lCol.set([1.0, 0.97, 0.88], 6 * 3); // Nose landing light
+  lCol.set([1.0, 0.97, 0.88], 6 * 3); // Nose gear landing light
   lCol.set([1.0, 0.96, 0.86], 7 * 3); // Tail white nav/strobe
+  lCol.set([1.0, 0.97, 0.86], 8 * 3); // Port wing-root landing light
+  lCol.set([1.0, 0.97, 0.86], 9 * 3); // Starboard wing-root landing light
 
   const lightGeo = new THREE.BufferGeometry();
   lightGeo.setAttribute('position', lPosAttr);
@@ -744,7 +1632,7 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         float dist = max(8.0, -mv.z);
         vColor = aColor;
         vAlpha = aAlpha;
-        gl_PointSize = clamp(aSize * 420.0 / dist, 2.5, 22.0);
+        gl_PointSize = clamp(aSize * 420.0 / dist, 2.5, 24.0);
         gl_Position = vAlpha > 0.01 ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0);
       }
     `,
@@ -765,18 +1653,22 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
   lightPoints.frustumCulled = false;
   root.add(lightPoints);
 
-  // Touchdown tire rubber smoke puffs (16 preallocated particles, 1 draw call, zero per-frame allocations)
+  // 8. Touchdown tire rubber smoke, nose-gear puff, brake wisps & reverse-thrust mist spray (40-particle ring buffer, 1 draw call)
   const sPos = new Float32Array(SMOKE_COUNT * 3);
   const sSize = new Float32Array(SMOKE_COUNT);
   const sAlpha = new Float32Array(SMOKE_COUNT);
+  const sKind = new Float32Array(SMOKE_COUNT);
   const sPosAttr = new THREE.BufferAttribute(sPos, 3).setUsage(THREE.DynamicDrawUsage);
   const sSizeAttr = new THREE.BufferAttribute(sSize, 1).setUsage(THREE.DynamicDrawUsage);
   const sAlphaAttr = new THREE.BufferAttribute(sAlpha, 1).setUsage(THREE.DynamicDrawUsage);
+  const sKindAttr = new THREE.BufferAttribute(sKind, 1).setUsage(THREE.DynamicDrawUsage);
   const smokeGeo = new THREE.BufferGeometry();
   smokeGeo.setAttribute('position', sPosAttr);
   smokeGeo.setAttribute('aSize', sSizeAttr);
   smokeGeo.setAttribute('aAlpha', sAlphaAttr);
+  smokeGeo.setAttribute('aKind', sKindAttr);
   geometries.push(smokeGeo);
+
   const smokeMat = new THREE.ShaderMaterial({
     uniforms: env,
     transparent: true,
@@ -784,25 +1676,31 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
     vertexShader: /* glsl */ `
       attribute float aSize;
       attribute float aAlpha;
+      attribute float aKind;
       varying float vAlpha;
+      varying float vKind;
       void main() {
         vec4 mv = viewMatrix * modelMatrix * vec4(position, 1.0);
         float dist = max(10.0, -mv.z);
         vAlpha = aAlpha;
-        gl_PointSize = clamp(aSize * 750.0 / dist, 2.0, 88.0);
+        vKind = aKind;
+        gl_PointSize = clamp(aSize * 750.0 / dist, 2.0, 96.0);
         gl_Position = vAlpha > 0.01 ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0);
       }
     `,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       varying float vAlpha;
+      varying float vKind;
       void main() {
         vec2 d = gl_PointCoord - 0.5;
         float r2 = dot(d, d);
         if (r2 > 0.25) discard;
-        float soft = exp(-r2 * 10.5) * (1.0 - smoothstep(0.14, 0.25, r2));
-        vec3 smokeCol = mix(uHorizon * 0.85, vec3(0.92, 0.93, 0.95), 0.68) * (0.45 + 0.55 * smoothstep(-0.08, 0.18, uSunDir.y));
-        gl_FragColor = vec4(smokeCol, soft * vAlpha * 0.55);
+        float soft = exp(-r2 * mix(9.5, 13.5, vKind)) * (1.0 - smoothstep(0.14, 0.25, r2));
+        vec3 tireSmoke = mix(uHorizon * 0.85, vec3(0.92, 0.93, 0.95), 0.68);
+        vec3 revMist = mix(uHorizon * 0.90, vec3(0.84, 0.89, 0.96), 0.58);
+        vec3 col = mix(tireSmoke, revMist, vKind) * (0.45 + 0.55 * smoothstep(-0.08, 0.18, uSunDir.y));
+        gl_FragColor = vec4(col, soft * vAlpha * mix(0.58, 0.34, vKind));
       }
     `,
   });
@@ -816,41 +1714,120 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
     x: number; y: number; z: number;
     vx: number; vy: number; vz: number;
     age: number; maxAge: number;
+    baseSize: number; growSize: number;
+    kind: number; // 0 = tire rubber smoke, 1 = reverse-thrust mist / brake wisp
   }
   const puffs: SmokePuff[] = Array.from({ length: SMOKE_COUNT }, () => ({
-    x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 99, maxAge: 1.6,
+    x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+    age: 99, maxAge: 1.6, baseSize: 2.4, growSize: 7.5, kind: 0,
   }));
   let nextPuff = 0;
 
   const localVec = new THREE.Vector3();
-  const lightLocalCoords: readonly [number, number, number][] = [
-    [-30.0, 3.25, 9.7],   // Port red wingtip
-    [30.0, 3.25, 9.7],    // Starboard green wingtip
-    [-30.1, 3.30, 10.2],  // Port strobe
-    [30.1, 3.30, 10.2],   // Starboard strobe
-    [0, 3.25, -2.0],      // Top red beacon
-    [0, -3.15, 2.5],      // Belly red beacon
-    [0, -2.6, -21.8],     // Nose gear landing light
-    [0, 1.35, 28.4],      // Tail white strobe/nav
+  const lightLocalCoords: readonly [number, number, number, boolean][] = [
+    [-30.0, 3.25, 9.7, true],   // 0: Port red wingtip (flex-synced)
+    [30.0, 3.25, 9.7, true],    // 1: Starboard green wingtip (flex-synced)
+    [-30.1, 3.30, 10.2, true],  // 2: Port strobe (flex-synced)
+    [30.1, 3.30, 10.2, true],   // 3: Starboard strobe (flex-synced)
+    [0, 3.25, -2.0, false],     // 4: Top red beacon
+    [0, -3.15, 2.5, false],     // 5: Belly red beacon
+    [0, -2.6, -21.8, false],    // 6: Nose gear landing light
+    [0, 1.35, 28.4, false],     // 7: Tail white strobe/nav
+    [-4.2, -1.15, -6.9, true],  // 8: Port wing-root landing light (flex-synced)
+    [4.2, -1.15, -6.9, true],   // 9: Starboard wing-root landing light (flex-synced)
   ];
-  let elapsed = 0;
 
-  const spawnTireSmoke = (state: AirlinerFlightState, sx: number, sy: number) => {
+  let elapsed = 0;
+  let bogieTiltRad = 11 * RAD;
+  let mainTireSpin = 0;
+  let noseTireSpin = 0;
+  let mainWheelAngVel = 0;
+  let noseWheelAngVel = 0;
+  let brakeWispAccum = 0;
+  let revSprayAccum = 0;
+  let wispSideToggle = 1;
+
+  const emitPuff = (
+    state: AirlinerFlightState,
+    sx: number,
+    sy: number,
+    lx: number,
+    ly: number,
+    lz: number,
+    dvxMps: number,
+    dvyMps: number,
+    dvzMps: number,
+    inheritVel: number,
+    maxAge: number,
+    baseSize: number,
+    growSize: number,
+    kind: number,
+  ) => {
+    localVec.set(lx, ly, lz).applyMatrix4(planeRoot.matrix);
+    const p = puffs[nextPuff++ % SMOKE_COUNT];
+    // Store puff in Float64 canonical Kyoto-local coordinates so floating-origin latitude
+    // scaling never stretches or drifts puffs along the runway at Okinawa (26N) or Sapporo (43N).
+    p.x = state.x + localVec.x / sx;
+    p.y = state.y + localVec.y;
+    p.z = state.z + localVec.z / sy;
+    p.vx = state.vx * inheritVel + dvxMps / sx;
+    p.vy = dvyMps;
+    p.vz = state.vz * inheritVel + dvzMps / sy;
+    p.age = 0;
+    p.maxAge = maxAge;
+    p.baseSize = baseSize;
+    p.growSize = growSize;
+    p.kind = kind;
+  };
+
+  const spawnMainTouchdownSmoke = (state: AirlinerFlightState, sx: number, sy: number) => {
     planeRoot.updateMatrix();
-    for (let burst = 0; burst < 6; burst++) {
+    const sinkMps = clamp(state.touchdown?.sinkMps ?? 1.5, 0.5, 6.0);
+    const intensity = smooth01(sinkMps, 0.6, 4.5);
+    const count = 8 + Math.round(intensity * 6);
+    for (let burst = 0; burst < count; burst++) {
       const side = burst % 2 === 0 ? -1 : 1;
-      localVec.set(side * 4.85, -3.9, 1.6 + (burst - 2.5) * 0.45).applyMatrix4(planeRoot.matrix);
-      const p = puffs[nextPuff++ % SMOKE_COUNT];
-      // Store smoke puff in Float64 canonical Kyoto-local coordinates so floating-origin latitude
-      // scaling never stretches or drifts puffs along the runway at Okinawa (26N) or Sapporo (43N).
-      p.x = state.x + localVec.x / sx;
-      p.y = state.y + localVec.y;
-      p.z = state.z + localVec.z / sy;
-      p.vx = state.vx * 0.18 + (side * (1.5 + burst * 0.35)) / sx;
-      p.vy = 1.8 + (burst % 3) * 0.65;
-      p.vz = state.vz * 0.18;
-      p.age = 0;
-      p.maxAge = 1.45 + (burst % 3) * 0.25;
+      const zOff = 1.6 + ((burst % 4) - 1.5) * 0.48;
+      const lateralV = side * (1.4 + (burst % 3) * 0.55 + intensity * 0.9);
+      emitPuff(
+        state,
+        sx,
+        sy,
+        side * 4.85,
+        -3.95,
+        zOff,
+        lateralV,
+        1.65 + (burst % 3) * 0.58 + intensity * 0.85,
+        0,
+        0.16,
+        1.45 + (burst % 3) * 0.30 + intensity * 0.35,
+        2.3 + intensity * 1.1,
+        7.4 + intensity * 3.6,
+        0,
+      );
+    }
+  };
+
+  const spawnNoseTouchdownSmoke = (state: AirlinerFlightState, sx: number, sy: number) => {
+    planeRoot.updateMatrix();
+    for (let i = 0; i < 4; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      emitPuff(
+        state,
+        sx,
+        sy,
+        side * 0.42,
+        -4.02,
+        -21.2 + (i - 1.5) * 0.25,
+        side * (1.2 + i * 0.3),
+        1.25 + (i % 2) * 0.45,
+        0,
+        0.18,
+        1.15 + (i % 2) * 0.22,
+        1.7,
+        5.2,
+        0,
+      );
     }
   };
 
@@ -863,7 +1840,7 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         smokePoints.visible = false;
       }
     },
-    update(state, dtSec, reducedMotion, scaleX, scaleZ) {
+    update(state, dtSec, reducedMotion, scaleX, scaleZ, camRollDeg) {
       const dt = clamp(dtSec, 0, 0.1);
       elapsed += dt;
       const { sx, sy } = resolveAirlinerRenderScale(state.x, state.z, scaleX, scaleZ);
@@ -874,61 +1851,143 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
       planeRoot.position.set(0, 0, 0);
       planeRoot.rotation.set(state.pitchDeg * RAD, -state.yawDeg * RAD, -state.bankDeg * RAD);
 
-      // Turbofan rotation & thrust-reverser aft cowl translation
-      for (let i = 0; i < fans.length; i++) {
-        fans[i].rotation.z = reducedMotion ? 0 : state.fanPhase;
-        reversers[i].position.z = -4.6 + 1.15 + state.reverser * 0.85;
-      }
+      // Dynamic aeroelastic wing flex uniform (1.0 in 1G cruise, up to ~2.2 in high-G pull-up, negative droop on ground)
+      const flex = Number.isFinite(state.wingFlex)
+        ? clamp(state.wingFlex as number, -0.85, 2.35)
+        : state.phase === 'flying'
+          ? 1.0
+          : -0.18;
+      uniforms.uWingFlex.value = flex;
 
-      // Fowler flaps slide aft & down and pitch down smoothly
-      const f = clamp(state.flapsDeploy, 0, 1);
-      for (const fp of flapPivots) {
-        fp.obj.position.y = fp.baseY - f * 0.55;
-        fp.obj.position.z = fp.baseZ + f * 1.15;
-        fp.obj.rotation.x = -f * 0.56;
-      }
-
-      // Spoilers hinge up atop the wing on touchdown / airbrake
-      const sp = clamp(state.spoilers, 0, 1);
-      for (const s of spoilerPivots) {
-        s.rotation.x = sp * 0.86;
-      }
-
-      // Ailerons, elevators, and rudder deflections
-      for (const a of aileronPivots) {
-        a.obj.rotation.x = a.side * state.aileron * 0.36;
-      }
-      for (const e of elevPivots) {
-        e.rotation.x = state.elevator * 0.34;
-      }
-      rudderPivot.rotation.y = -state.rudder * 0.38;
-
-      // Retractable landing gear + oleo compression squat on runway
+      // Landing gear oleo squat, bay doors (inner main doors open in transit and close flush when locked down), bogie tilt & tire spin
       const g = clamp(state.gearDeploy, 0, 1);
+      uniforms.uGearSquat.value = clamp(state.gearSquat, 0, 1);
+      uniforms.uGearDoor.value = smooth01(g, 0.02, 0.46);
+      uniforms.uInnerGearDoor.value = smooth01(g, 0.02, 0.24) * (1 - smooth01(g, 0.78, 0.98));
+
+      const onGround = state.phase === 'rollout' || state.phase === 'stopped' || state.phase === 'takeoff';
+      const targetBogieTilt = onGround ? 0 : 11 * RAD;
+      bogieTiltRad += (targetBogieTilt - bogieTiltRad) * (1 - Math.exp(-(onGround ? 18 : 4.5) * dt));
+      uniforms.uBogieTilt.value = bogieTiltRad;
+
+      if (!reducedMotion) {
+        const noseDown = typeof state.noseGearDown === 'boolean' ? state.noseGearDown : onGround && state.pitchDeg < 1.2;
+        if (onGround) {
+          mainWheelAngVel = state.speed / 0.54;
+          noseWheelAngVel = noseDown ? state.speed / 0.42 : noseWheelAngVel * Math.exp(-1.2 * dt);
+        } else {
+          // Wheels coast smoothly to a stop after liftoff before retracting into wheel wells
+          mainWheelAngVel *= Math.exp(-0.9 * dt);
+          noseWheelAngVel *= Math.exp(-1.4 * dt);
+        }
+        mainTireSpin = (mainTireSpin + mainWheelAngVel * dt) % (Math.PI * 2);
+        noseTireSpin = (noseTireSpin + noseWheelAngVel * dt) % (Math.PI * 2);
+      }
+      uniforms.uTireSpin.value = mainTireSpin;
+      uniforms.uNoseTireSpin.value = noseTireSpin;
+
+      const landingLightAmt = g > 0.35 || (state.phase === 'flying' && state.wheelAgl < 420)
+        ? state.phase === 'stopped'
+          ? 0.35
+          : 1.0
+        : 0.0;
+      uniforms.uLandingGlow.value = landingLightAmt;
+
+      // Sync turbofans & translating chevron thrust-reverser sleeves along flexing wings
+      const engFlexY = wingFlexDisp(9.8, flex);
+      const engFlexSlope = wingFlexSlope(9.8, flex);
+      for (let i = 0; i < fans.length; i++) {
+        const fItem = fans[i];
+        fItem.mesh.position.y = fItem.baseY + engFlexY;
+        fItem.mesh.rotation.z = reducedMotion ? 0 : state.fanPhase;
+
+        const rItem = reversers[i];
+        rItem.mesh.position.y = rItem.baseY + engFlexY;
+        rItem.mesh.position.z = rItem.baseZ + state.reverser * 0.92;
+        rItem.mesh.rotation.z = rItem.side * engFlexSlope;
+      }
+
+      // Sync Fowler flaps along flexing wings (trailing edge extends aft & pitches downward +X)
+      const f = clamp(state.flapsDeploy, 0, 1);
+      const flapFlexY = wingFlexDisp(10.6, flex);
+      const flapFlexSlope = wingFlexSlope(10.6, flex);
+      for (const fp of flapPivots) {
+        fp.obj.position.y = fp.baseY + flapFlexY - f * 0.52;
+        fp.obj.position.z = fp.baseZ + f * 1.15;
+        fp.obj.rotation.set(f * 0.56, fp.side * -0.18, fp.side * (0.11 + flapFlexSlope));
+      }
+
+      // Sync spoilers along flexing wings + subtle asymmetric roll-spoiler mixing during steep banking turns
+      const sp = clamp(state.spoilers, 0, 1);
+      const spFlexY = wingFlexDisp(11.4, flex);
+      const spFlexSlope = wingFlexSlope(11.4, flex);
+      for (const s of spoilerPivots) {
+        const rollSpoil =
+          state.phase === 'flying'
+            ? clamp((s.side * state.aileron - 0.14) * 0.42, 0, 0.34)
+            : 0;
+        const totalSpoil = clamp(sp + rollSpoil, 0, 1);
+        s.obj.position.y = s.baseY + spFlexY;
+        s.obj.rotation.set(-totalSpoil * 0.86, s.side * -0.22, s.side * (0.11 + spFlexSlope));
+      }
+
+      // Sync outboard ailerons along flexing wings
+      const ailFlexY = wingFlexDisp(22.8, flex);
+      const ailFlexSlope = wingFlexSlope(22.8, flex);
+      for (const a of aileronPivots) {
+        a.obj.position.y = a.baseY + ailFlexY;
+        a.obj.rotation.set(-a.side * state.aileron * 0.36, a.side * -0.34, a.side * (0.14 + ailFlexSlope));
+      }
+
+      // Elevators & rudder deflections
+      for (const e of elevPivots) {
+        e.rotation.x = -state.elevator * 0.34;
+      }
+      rudderPivot.rotation.y = state.rudder * 0.38;
+
+      // Retractable landing gear pivots (oleo squat & bogie tilt handled smoothly in vertex shader)
       const gearVis = g > 0.02;
       noseGearPivot.visible = gearVis;
       if (gearVis) {
         noseGearPivot.rotation.x = (1 - g) * -1.55;
         noseGearPivot.rotation.y = state.phase === 'rollout' || state.phase === 'takeoff' ? -state.rudder * 0.42 : 0;
-        noseGearPivot.position.y = -2.02 + state.gearSquat * 0.24;
       }
       for (const mp of mainGearPivots) {
         mp.obj.visible = gearVis;
         if (gearVis) {
           mp.obj.rotation.z = mp.side * (1 - g) * -1.48;
-          mp.obj.position.y = -1.72 + state.gearSquat * 0.28;
         }
       }
 
-      // Update root-local aviation lights (root.matrixWorld applies the floating-origin shift once in WebGL)
+      // 3D cockpit glareshield & subtle corner pillars (visible ONLY in cockpit mode, synced to actual camera roll & reducedMotion)
+      const isCockpit = state.cameraMode === 'cockpit';
+      cockpitGroup.visible = isCockpit;
+      if (isCockpit) {
+        const yawRad = state.yawDeg * RAD;
+        const pitchRad = state.pitchDeg * RAD;
+        const sinY = Math.sin(yawRad), cosY = Math.cos(yawRad);
+        const cosP = Math.cos(pitchRad), sinP = Math.sin(pitchRad);
+        const fx = sinY * cosP, fy = sinP, fz = -cosY * cosP;
+        const ux = -sinY * sinP, uy = cosP, uz = cosY * sinP;
+        const frameRollDeg = reducedMotion
+          ? 0
+          : typeof camRollDeg === 'number' && Number.isFinite(camRollDeg)
+            ? camRollDeg
+            : state.bankDeg * 0.45;
+        cockpitGroup.position.set(fx * 24.2 + ux * 2.35, fy * 24.2 + uy * 2.35, fz * 24.2 + uz * 2.35);
+        cockpitGroup.rotation.set(pitchRad, -yawRad, frameRollDeg === 0 ? 0 : -frameRollDeg * RAD);
+      }
+
+      // Update root-local aviation lights (wingtip & wing-root sprites ride the exact wing-flex curve!)
       planeRoot.updateMatrix();
       const nightBoost = 0.42 + 0.58 * clamp(env.uCity.value * 1.5, 0, 1);
       const strobeWave = (elapsed * 1.1) % 1;
-      const strobe = (strobeWave < 0.08 || (strobeWave > 0.16 && strobeWave < 0.24)) ? 1.0 : 0.08;
+      const strobe = strobeWave < 0.08 || (strobeWave > 0.16 && strobeWave < 0.24) ? 1.0 : 0.08;
       const beacon = Math.sin(elapsed * 3.8) > 0.62 ? 1.0 : 0.1;
-      const landingOn = g > 0.5 && state.phase !== 'stopped' ? 1.0 : 0.0;
+      const noseLandOn = g > 0.5 && state.phase !== 'stopped' ? 1.0 : 0.0;
+      const wingLandOn = landingLightAmt * (0.72 + 0.28 * nightBoost);
 
-      const sizes = [3.6, 3.6, 4.6, 4.6, 4.2, 4.2, 6.8, 3.6];
+      const sizes = [3.6, 3.6, 4.6, 4.6, 4.2, 4.2, 6.8, 3.6, 6.2, 6.2];
       const alphas = [
         nightBoost,
         nightBoost,
@@ -936,12 +1995,15 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         strobe * Math.max(0.55, nightBoost),
         beacon * Math.max(0.45, nightBoost),
         beacon * Math.max(0.45, nightBoost),
-        landingOn,
+        noseLandOn,
         strobe * 0.8 * nightBoost,
+        wingLandOn,
+        wingLandOn,
       ];
       for (let i = 0; i < LIGHT_COUNT; i++) {
         const c = lightLocalCoords[i];
-        localVec.set(c[0], c[1], c[2]).applyMatrix4(planeRoot.matrix);
+        const dyFlex = c[3] ? wingFlexDisp(Math.abs(c[0]), flex) : 0;
+        localVec.set(c[0], c[1] + dyFlex, c[2]).applyMatrix4(planeRoot.matrix);
         lPos[i * 3] = localVec.x;
         lPos[i * 3 + 1] = localVec.y;
         lPos[i * 3 + 2] = localVec.z;
@@ -952,10 +2014,75 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
       lSizeAttr.needsUpdate = true;
       lAlphaAttr.needsUpdate = true;
 
-      // Touchdown tire smoke puffs (project relative horizontal offsets by (sx, sy) around plane anchor)
-      if (state.justTouchedDown && !reducedMotion) {
-        spawnTireSmoke(state, sx, sy);
+      // Touchdown tire smoke bursts, nose-gear puff, rollout brake wisps & reverse-thrust mist spray
+      if (!reducedMotion) {
+        if (state.justTouchedDown) {
+          spawnMainTouchdownSmoke(state, sx, sy);
+        }
+        if (state.justNoseTouchedDown) {
+          spawnNoseTouchdownSmoke(state, sx, sy);
+        }
+        if (state.phase === 'rollout' && state.speed > 18 && state.spoilers > 0.4) {
+          brakeWispAccum += dt;
+          if (brakeWispAccum >= 0.11) {
+            brakeWispAccum = 0;
+            wispSideToggle = -wispSideToggle;
+            emitPuff(
+              state,
+              sx,
+              sy,
+              wispSideToggle * 4.85,
+              -4.02,
+              1.95,
+              wispSideToggle * 1.1,
+              0.95,
+              0,
+              0.12,
+              0.85,
+              1.5,
+              4.2,
+              0,
+            );
+          }
+        } else {
+          brakeWispAccum = 0;
+        }
+        if (state.phase === 'rollout' && state.reverser > 0.35 && state.speed > 26) {
+          revSprayAccum += dt;
+          if (revSprayAccum >= 0.055) {
+            revSprayAccum = 0;
+            const revStr = clamp((state.reverser - 0.35) / 0.65, 0, 1);
+            const yawRad = state.yawDeg * RAD;
+            const rightX = Math.cos(yawRad);
+            const rightZ = Math.sin(yawRad);
+            const fwdX = Math.sin(yawRad);
+            const fwdZ = -Math.cos(yawRad);
+            for (const side of [-1, 1] as const) {
+              const outSpd = side * (3.2 + revStr * 3.4);
+              const fwdSpd = 2.5 + revStr * 3.0;
+              emitPuff(
+                state,
+                sx,
+                sy,
+                side * 9.8,
+                -2.10 + engFlexY - 0.25,
+                -3.55,
+                rightX * outSpd + fwdX * fwdSpd,
+                -0.65,
+                rightZ * outSpd + fwdZ * fwdSpd,
+                0.28,
+                0.62 + revStr * 0.24,
+                2.0,
+                6.2,
+                1,
+              );
+            }
+          }
+        } else {
+          revSprayAccum = 0;
+        }
       }
+
       let anySmoke = false;
       for (let i = 0; i < SMOKE_COUNT; i++) {
         const p = puffs[i];
@@ -964,14 +2091,17 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
           p.x += p.vx * dt;
           p.y += p.vy * dt;
           p.z += p.vz * dt;
-          p.vx *= Math.exp(-1.5 * dt);
-          p.vz *= Math.exp(-1.5 * dt);
+          const dragRate = p.kind > 0.5 ? 2.4 : 1.5;
+          p.vx *= Math.exp(-dragRate * dt);
+          p.vz *= Math.exp(-dragRate * dt);
+          if (p.kind > 0.5) p.vy += 1.4 * dt; // reverse-thrust mist curls gently upward off runway
           const life = clamp(1 - p.age / p.maxAge, 0, 1);
           sPos[i * 3] = (p.x - state.x) * sx;
           sPos[i * 3 + 1] = p.y - state.y;
           sPos[i * 3 + 2] = (p.z - state.z) * sy;
-          sSize[i] = 2.4 + (1 - life) * 7.5;
+          sSize[i] = p.baseSize + (1 - life) * p.growSize;
           sAlpha[i] = life * life;
+          sKind[i] = p.kind;
           if (sAlpha[i] > 0.01) anySmoke = true;
         } else {
           sAlpha[i] = 0;
@@ -982,11 +2112,13 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         sPosAttr.needsUpdate = true;
         sSizeAttr.needsUpdate = true;
         sAlphaAttr.needsUpdate = true;
+        sKindAttr.needsUpdate = true;
       }
     },
     dispose() {
       for (const g of geometries) g.dispose();
       mat.dispose();
+      depthMat.dispose();
       lightMat.dispose();
       smokeMat.dispose();
     },
