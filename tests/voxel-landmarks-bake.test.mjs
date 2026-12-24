@@ -298,7 +298,7 @@ test('real baked Kyoto .vxb.gz assets load quickly (< 600 ms) with full position
     assertNoSlopedNormals(child.geometry.getAttribute('normal').array, child.name);
     child.onBeforeRender(null, null, null, child.geometry, fadeMat, null);
     assert.doesNotMatch(child.material.fragmentShader, /\bdiscard\s*;/);
-    assert.equal(child.material.customProgramCacheKey(), 'voxel-landmarks-opening');
+    assert.equal(child.material.customProgramCacheKey(), 'voxel-std-static-opaque');
     assert.equal(Object.prototype.hasOwnProperty.call(child, 'onBeforeRender'), false);
   }
 
