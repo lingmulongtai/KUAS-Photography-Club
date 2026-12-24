@@ -181,7 +181,7 @@ const readyPhrases = en
 >
   <div class="intro-head">
     <div class="intro-emblem" role="progressbar" aria-label={en ? 'Preparing the Kyoto scenery' : '京都の景色の準備状況'} aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-      <img src="/brand/mark-512.webp" alt="" width="512" height="512" decoding="async" />
+      <img src="/brand/mark-512.webp" alt="" width="512" height="512" fetchpriority="high" decoding="async" />
       <svg viewBox="0 0 100 100" aria-hidden="true">
         <!-- the logo's open circle: it starts below its gap and stops short of it -->
         <circle class="intro-track" cx="50" cy="50" r="47" pathLength="100" transform="rotate(-26 50 50)" />
