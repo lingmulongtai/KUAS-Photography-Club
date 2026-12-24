@@ -22,6 +22,15 @@ export const ROAD_TILE_VISIBLE_RADIUS = 520;
 /** Maximum cached hidden tile geometries kept in memory during long flights. */
 const MAX_CACHED_ROAD_TILES = 64;
 
+/** Map adaptive quality tier (0..4+) to the maximum resident 400 m road tile geometry cache size. */
+export function roadTileCacheCapForTier(tier: number): number {
+  const t = Number.isFinite(tier) ? Math.floor(tier) : 3;
+  if (t <= 0) return 0;
+  if (t === 1) return 20;
+  if (t === 2) return 36;
+  return MAX_CACHED_ROAD_TILES;
+}
+
 /** Minimum horizontal camera movement (metres) before re-evaluating visible road tiles when no builds are pending. */
 export const ROAD_TILE_UPDATE_THRESHOLD = 20;
 
@@ -902,6 +911,7 @@ interface RoadTileData {
   junctionPads: RoadIntersection[];
   mesh: THREE.Mesh | null;
   triangleCount: number;
+  lastUsedSeq: number;
 }
 
 interface BoxCollector {
@@ -1519,10 +1529,30 @@ export interface BuildVoxelRoadsOptions {
    * Defaults to `1` in browser runtimes (prevents multi-tile frame spikes) and `Infinity` in headless Node.
    */
   maxBuildsPerFrame?: number;
+  /**
+   * Maximum cached 400 m road tile geometries kept in memory (`0` disables 3D road tiles
+   * and skips indexing spatial road maps when initialized disabled). Defaults to `64`.
+   */
+  maxCachedTiles?: number;
+  /**
+   * Optional initial quality tier (`0` -> disabled/0, `1` -> 20, `2` -> 36, `3+` -> 64).
+   * Overridden by explicit `maxCachedTiles` when both are provided.
+   */
+  tier?: number;
 }
 
 export interface BuildVoxelRoadsAsyncOptions extends BuildVoxelRoadsOptions {
   yieldSlice?: () => Promise<void>;
+}
+
+function resolveInitialRoadTileCap(options?: BuildVoxelRoadsOptions): number {
+  if (options?.maxCachedTiles !== undefined) {
+    return Number.isFinite(options.maxCachedTiles)
+      ? Math.max(0, Math.floor(options.maxCachedTiles))
+      : MAX_CACHED_ROAD_TILES;
+  }
+  if (options?.tier !== undefined) return roadTileCacheCapForTier(options.tier);
+  return MAX_CACHED_ROAD_TILES;
 }
 
 export interface VoxelRoadsController {
@@ -1532,6 +1562,10 @@ export interface VoxelRoadsController {
   /** Invisible 1-triangle warmup proxy attached to `group` so `prepare(vRoads.group)` compiles `'voxel-roads-3d'` upfront. */
   readonly warmupMesh: THREE.Mesh;
   update(camPos: THREE.Vector3, maxBuildsOverride?: number): void;
+  /** Dynamically adjust the tile geometry cache cap (`0` hides group and evicts all tiles immediately). */
+  setMaxCachedTiles(cap: number): void;
+  /** Dynamically configure the tile cache cap from an adaptive quality tier (`0` -> 0/hidden, `1` -> 20, `2` -> 36, `3+` -> 64). */
+  setQualityTier(tier: number): void;
   dispose(): void;
   /** Detected major road intersections (`rank >= 2`) for inspection and testing. */
   readonly intersections: readonly RoadIntersection[];
@@ -1539,6 +1573,10 @@ export interface VoxelRoadsController {
   readonly tileCount: number;
   /** Currently visible tile count after `update(camPos)`. */
   readonly activeTileCount: number;
+  /** Currently resident built tile count in cache. */
+  readonly cachedTileCount: number;
+  /** Active tile geometry cache cap (`0` when disabled on Tier 0). */
+  readonly maxCachedTiles: number;
   /** Total triangles across currently visible road tiles. */
   readonly activeTriangleCount: number;
   /** True when additional in-range tiles are queued to build on subsequent frames. */
@@ -1593,6 +1631,24 @@ export function buildVoxelRoads(
       : typeof window !== 'undefined'
         ? 1
         : Infinity;
+
+  const initialMaxCachedTiles = resolveInitialRoadTileCap(options);
+  if (initialMaxCachedTiles === 0) {
+    group.visible = false;
+    return createVoxelRoadsController(
+      group,
+      material,
+      warmupMesh,
+      hf,
+      roadHeight,
+      defaultMaxBuildsPerFrame,
+      [],
+      new Map(),
+      () => false,
+      () => false,
+      0,
+    );
+  }
 
   const intersections = detectRoadIntersections(lines, hf, roadHeight);
 
@@ -1689,6 +1745,7 @@ export function buildVoxelRoads(
         junctionPads: [],
         mesh: null,
         triangleCount: 0,
+        lastUsedSeq: 0,
       };
       tiles.set(key, tile);
     }
@@ -1793,6 +1850,12 @@ export function buildVoxelRoads(
     tiles,
     isInsideJunction,
     isNearCrossStreet,
+    initialMaxCachedTiles,
+    () => {
+      junctionGrid.clear();
+      minorGrid.clear();
+      tiles.clear();
+    },
   );
 }
 
@@ -1807,6 +1870,8 @@ function createVoxelRoadsController(
   tiles: Map<number, RoadTileData>,
   isInsideJunction: (x: number, z: number, extraMargin?: number) => boolean,
   isNearCrossStreet: (x: number, z: number) => boolean,
+  initialMaxCachedTiles = MAX_CACHED_ROAD_TILES,
+  releaseIndexMaps?: () => void,
 ): VoxelRoadsController {
   let activeTiles: RoadTileData[] = [];
   let scratchNextActive: RoadTileData[] = [];
@@ -1815,11 +1880,69 @@ function createVoxelRoadsController(
   const builtCache: RoadTileData[] = [];
   const activeSet = new Set<RoadTileData>();
   const moveThreshSq = ROAD_TILE_UPDATE_THRESHOLD * ROAD_TILE_UPDATE_THRESHOLD;
+  let maxCachedTiles = Math.max(0, Math.floor(initialMaxCachedTiles));
+  let useSeq = 0;
   let lastCamX = NaN;
   let lastCamZ = NaN;
   let highAltitudeHidden = false;
   let pendingBuildsRemaining = false;
   let disposed = false;
+
+  if (maxCachedTiles <= 0) {
+    group.visible = false;
+  }
+
+  const disposeTileMesh = (tile: RoadTileData) => {
+    if (tile.mesh) {
+      group.remove(tile.mesh);
+      tile.mesh.geometry.dispose();
+      tile.mesh = null;
+      tile.triangleCount = 0;
+    }
+  };
+
+  const evictExcessTiles = (refX: number, refZ: number) => {
+    if (maxCachedTiles <= 0) {
+      for (let i = 0; i < builtCache.length; i++) {
+        disposeTileMesh(builtCache[i]);
+      }
+      builtCache.length = 0;
+      activeTiles.length = 0;
+      pendingBuildsRemaining = false;
+      return;
+    }
+    if (builtCache.length <= maxCachedTiles) return;
+
+    activeSet.clear();
+    for (let i = 0; i < activeTiles.length; i++) activeSet.add(activeTiles[i]);
+    const hasRef = Number.isFinite(refX) && Number.isFinite(refZ);
+    builtCache.sort((a, b) => {
+      const aVis = activeSet.has(a) ? 0 : 1;
+      const bVis = activeSet.has(b) ? 0 : 1;
+      if (aVis !== bVis) return aVis - bVis;
+      if (hasRef) {
+        const da = (a.minX + 200 - refX) ** 2 + (a.minZ + 200 - refZ) ** 2;
+        const db = (b.minX + 200 - refX) ** 2 + (b.minZ + 200 - refZ) ** 2;
+        if (da !== db) return da - db;
+      }
+      return b.lastUsedSeq - a.lastUsedSeq;
+    });
+
+    let activeEvicted = false;
+    while (builtCache.length > maxCachedTiles) {
+      const victim = builtCache.pop()!;
+      disposeTileMesh(victim);
+      if (activeSet.delete(victim)) activeEvicted = true;
+    }
+    if (activeEvicted) {
+      let w = 0;
+      for (let i = 0; i < activeTiles.length; i++) {
+        if (activeSet.has(activeTiles[i])) activeTiles[w++] = activeTiles[i];
+      }
+      activeTiles.length = w;
+    }
+    activeSet.clear();
+  };
 
   const buildSingleTile = (tile: RoadTileData) => {
     const raw = buildRoadTileGeometry(tile, hf, roadHeight, isInsideJunction, isNearCrossStreet);
@@ -1831,12 +1954,40 @@ function createVoxelRoadsController(
     mesh.visible = raw.quadCount > 0;
     tile.mesh = mesh;
     tile.triangleCount = raw.triangleCount;
+    tile.lastUsedSeq = ++useSeq;
     group.add(mesh);
     builtCache.push(tile);
   };
 
-  const update = (camPos: THREE.Vector3, maxBuildsOverride?: number) => {
+  const setMaxCachedTiles = (cap: number) => {
     if (disposed) return;
+    const next = Number.isFinite(cap) ? Math.max(0, Math.floor(cap)) : MAX_CACHED_ROAD_TILES;
+    const prev = maxCachedTiles;
+    maxCachedTiles = next;
+    if (next <= 0) {
+      group.visible = false;
+      evictExcessTiles(lastCamX, lastCamZ);
+      lastCamX = NaN;
+      lastCamZ = NaN;
+      highAltitudeHidden = false;
+      return;
+    }
+    if (prev <= 0) {
+      group.visible = true;
+      lastCamX = NaN;
+      lastCamZ = NaN;
+    }
+    if (builtCache.length > maxCachedTiles) {
+      evictExcessTiles(lastCamX, lastCamZ);
+    }
+  };
+
+  const setQualityTier = (tier: number) => {
+    setMaxCachedTiles(roadTileCacheCapForTier(tier));
+  };
+
+  const update = (camPos: THREE.Vector3, maxBuildsOverride?: number) => {
+    if (disposed || maxCachedTiles <= 0 || tiles.size === 0) return;
 
     // Hide/defer 5-15 cm road marks at high flight altitude (> 260 m AGL, hysteresis 235 m)
     const groundY = hf.height(camPos.x, camPos.z);
@@ -1896,6 +2047,7 @@ function createVoxelRoadsController(
           pendingDistSq.push(cx * cx + cz * cz);
         } else {
           tile.mesh.visible = tile.triangleCount > 0;
+          tile.lastUsedSeq = ++useSeq;
           scratchNextActive.push(tile);
         }
       }
@@ -1903,7 +2055,8 @@ function createVoxelRoadsController(
 
     const budget =
       maxBuildsOverride !== undefined ? Math.max(0, Math.floor(maxBuildsOverride)) : defaultMaxBuildsPerFrame;
-    const toBuild = Math.min(budget, pendingUnbuilt.length);
+    const maxNew = Math.max(0, maxCachedTiles - scratchNextActive.length);
+    const toBuild = Math.min(budget, pendingUnbuilt.length, maxNew);
     for (let b = 0; b < toBuild; b++) {
       // Select nearest unbuilt tile first via O(k) linear scan (k <= ~9 tiles, zero allocations)
       let bestIdx = b;
@@ -1926,7 +2079,7 @@ function createVoxelRoadsController(
       buildSingleTile(chosen);
       scratchNextActive.push(chosen);
     }
-    pendingBuildsRemaining = pendingUnbuilt.length > toBuild;
+    pendingBuildsRemaining = pendingUnbuilt.length > toBuild && scratchNextActive.length < maxCachedTiles;
     pendingUnbuilt.length = 0;
     pendingDistSq.length = 0;
 
@@ -1937,31 +2090,8 @@ function createVoxelRoadsController(
     scratchNextActive.length = 0;
 
     // Bound off-screen tile geometry cache during long cross-basin flights
-    if (builtCache.length > MAX_CACHED_ROAD_TILES) {
-      activeSet.clear();
-      for (let i = 0; i < activeTiles.length; i++) activeSet.add(activeTiles[i]);
-      builtCache.sort((a, b) => {
-        const aVis = activeSet.has(a) ? 0 : 1;
-        const bVis = activeSet.has(b) ? 0 : 1;
-        if (aVis !== bVis) return aVis - bVis;
-        const da = (a.minX + 200 - camPos.x) ** 2 + (a.minZ + 200 - camPos.z) ** 2;
-        const db = (b.minX + 200 - camPos.x) ** 2 + (b.minZ + 200 - camPos.z) ** 2;
-        return da - db;
-      });
-      while (builtCache.length > MAX_CACHED_ROAD_TILES) {
-        const victim = builtCache.pop()!;
-        if (activeSet.has(victim)) {
-          builtCache.unshift(victim);
-          break;
-        }
-        if (victim.mesh) {
-          group.remove(victim.mesh);
-          victim.mesh.geometry.dispose();
-          victim.mesh = null;
-          victim.triangleCount = 0;
-        }
-      }
-      activeSet.clear();
+    if (builtCache.length > maxCachedTiles) {
+      evictExcessTiles(camPos.x, camPos.z);
     }
   };
 
@@ -1969,13 +2099,7 @@ function createVoxelRoadsController(
     if (disposed) return;
     disposed = true;
     for (let i = 0; i < builtCache.length; i++) {
-      const t = builtCache[i];
-      if (t.mesh) {
-        group.remove(t.mesh);
-        t.mesh.geometry.dispose();
-        t.mesh = null;
-        t.triangleCount = 0;
-      }
+      disposeTileMesh(builtCache[i]);
     }
     group.remove(warmupMesh);
     warmupMesh.geometry.dispose();
@@ -1985,6 +2109,7 @@ function createVoxelRoadsController(
     pendingUnbuilt.length = 0;
     pendingDistSq.length = 0;
     pendingBuildsRemaining = false;
+    releaseIndexMaps?.();
     material.dispose();
   };
 
@@ -1993,6 +2118,8 @@ function createVoxelRoadsController(
     material,
     warmupMesh,
     update,
+    setMaxCachedTiles,
+    setQualityTier,
     dispose,
     intersections,
     get tileCount() {
@@ -2000,6 +2127,12 @@ function createVoxelRoadsController(
     },
     get activeTileCount() {
       return activeTiles.length;
+    },
+    get cachedTileCount() {
+      return builtCache.length;
+    },
+    get maxCachedTiles() {
+      return maxCachedTiles;
     },
     get activeTriangleCount() {
       let sum = 0;
@@ -2044,6 +2177,24 @@ export async function buildVoxelRoadsAsync(
       : typeof window !== 'undefined'
         ? 1
         : Infinity;
+
+  const initialMaxCachedTiles = resolveInitialRoadTileCap(options);
+  if (initialMaxCachedTiles === 0) {
+    group.visible = false;
+    return createVoxelRoadsController(
+      group,
+      material,
+      warmupMesh,
+      hf,
+      roadHeight,
+      defaultMaxBuildsPerFrame,
+      [],
+      new Map(),
+      () => false,
+      () => false,
+      0,
+    );
+  }
 
   const detected = await detectRoadIntersectionsAsync(lines, hf, roadHeight, yieldSlice);
   const intersections = detected.intersections;
@@ -2155,6 +2306,7 @@ export async function buildVoxelRoadsAsync(
         junctionPads: [],
         mesh: null,
         triangleCount: 0,
+        lastUsedSeq: 0,
       };
       tiles.set(key, tile);
     }
@@ -2274,5 +2426,11 @@ export async function buildVoxelRoadsAsync(
     tiles,
     isInsideJunction,
     isNearCrossStreet,
+    initialMaxCachedTiles,
+    () => {
+      junctionGrid.clear();
+      minorGrid.clear();
+      tiles.clear();
+    },
   );
 }

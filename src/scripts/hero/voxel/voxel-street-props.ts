@@ -5,7 +5,7 @@ import { CLASS, USAGE, type BoxBuilding, type PolyBuilding } from '../buildings-
 import { LINE, RAIL, type LineFeature } from '../lines-data.ts';
 import { toLocal } from '../geo.ts';
 import { hash1 } from '../util.ts';
-import { releaseAttributeOnUpload } from '../geometry-memory.ts';
+import { releaseAttributeOnUpload, releaseGeometryOnUpload } from '../geometry-memory.ts';
 import { hasFrameBudget, yieldFrameWork } from '../task-yield.ts';
 import { DenseVoxelGrid, VoxelPalette, meshVoxelGrid, voxelMeshToGeometry } from './voxel-mesher.ts';
 import { VOXEL_PALETTE } from './voxel-palette.ts';
@@ -29,6 +29,32 @@ const STREET_PROP_UPDATE_THRESHOLD = 16;
 /** Upper bound on placed street props across the entire basin for crisp frame times. */
 const MAX_TOTAL_PROPS = 14000;
 
+export interface StreetPropBudget {
+  /** Horizontal distance (m) beyond which 1000 m prop tiles are hidden. */
+  cullRadius: number;
+  /** Maximum active instanced street props across all tiles. */
+  maxProps: number;
+}
+
+/** Map adaptive quality tier (0..4+) to street-prop cull radius (m) and active prop cap. */
+export function streetPropBudgetForTier(tier: number): StreetPropBudget {
+  const t = Number.isFinite(tier) ? Math.floor(tier) : 4;
+  if (t <= 0) return { cullRadius: 160, maxProps: 3000 };
+  if (t === 1) return { cullRadius: 220, maxProps: 6000 };
+  if (t === 2) return { cullRadius: 280, maxProps: 10000 };
+  if (t === 3) return { cullRadius: 350, maxProps: 14000 };
+  return { cullRadius: STREET_PROP_CULL_DISTANCE, maxProps: MAX_TOTAL_PROPS };
+}
+
+export interface VoxelStreetPropsOptions {
+  /** Optional initial quality tier (`0..4+`) setting initial cullRadius and maxProps. */
+  tier?: number;
+  /** Optional explicit initial cull radius override (metres). */
+  cullRadius?: number;
+  /** Optional explicit initial active prop cap override. */
+  maxProps?: number;
+}
+
 export interface StreetPropTemplate {
   kind: StreetPropKind;
   voxelSize: number;
@@ -48,6 +74,14 @@ export interface VoxelStreetPropsResult {
   group: THREE.Group;
   lights: VoxelPointLight[];
   update(camPos: THREE.Vector3): void;
+  /** Dynamically adjust cull radius & active prop cap from an adaptive quality tier (0..4+). */
+  setQualityTier(tier: number): void;
+  /** Dynamically override cull radius (m) and/or maximum active street props. */
+  setBudget(budget: Partial<StreetPropBudget>): void;
+  /** Active horizontal cull radius in metres. */
+  readonly cullRadius: number;
+  /** Active maximum street prop count across all tiles. */
+  readonly maxProps: number;
   dispose(): void;
 }
 
@@ -71,7 +105,7 @@ export interface VoxelStreetPropsVsp {
   props: PlacedProp[];
 }
 
-export interface VoxelStreetPropsBakeOptions {
+export interface VoxelStreetPropsBakeOptions extends VoxelStreetPropsOptions {
   loadBinary?: (file: string, priority?: RequestPriority) => Promise<Uint8Array>;
   yieldSlice?: () => Promise<void>;
 }
@@ -338,11 +372,13 @@ function buildLanternTemplate(): StreetPropTemplate {
 
   const origin: [number, number, number] = [-6 * voxelSize, 0, -5 * voxelSize];
   const raw = meshVoxelGrid(grid, pal, { voxelSize, origin, emitBottomAtZero: false, greedy: true });
+  const geometry = voxelMeshToGeometry(raw);
+  releaseGeometryOnUpload(geometry);
   return {
     kind: 'lantern',
     voxelSize,
     raw,
-    geometry: voxelMeshToGeometry(raw),
+    geometry,
     lightOffset: [0, 19.5 * voxelSize, 3.5 * voxelSize],
     lightSpec: { radius: 6.0, color: [1.82, 0.50, 0.10], r0: 0.55 },
   };
@@ -403,11 +439,13 @@ function buildVendingTemplate(): StreetPropTemplate {
 
   const origin: [number, number, number] = [-6 * voxelSize, 0, -4 * voxelSize];
   const raw = meshVoxelGrid(grid, pal, { voxelSize, origin, emitBottomAtZero: false, greedy: true });
+  const geometry = voxelMeshToGeometry(raw);
+  releaseGeometryOnUpload(geometry);
   return {
     kind: 'vending',
     voxelSize,
     raw,
-    geometry: voxelMeshToGeometry(raw),
+    geometry,
     lightOffset: [0, 14 * voxelSize, 5.2 * voxelSize],
     lightSpec: { radius: 3.8, color: [0.82, 0.94, 1.15], r0: 0.45 },
   };
@@ -481,11 +519,13 @@ function buildStallTemplate(): StreetPropTemplate {
 
   const origin: [number, number, number] = [-11 * voxelSize, 0, -7 * voxelSize];
   const raw = meshVoxelGrid(grid, pal, { voxelSize, origin, emitBottomAtZero: false, greedy: true });
+  const geometry = voxelMeshToGeometry(raw);
+  releaseGeometryOnUpload(geometry);
   return {
     kind: 'stall',
     voxelSize,
     raw,
-    geometry: voxelMeshToGeometry(raw),
+    geometry,
     lightOffset: [0, 13.5 * voxelSize, 6.2 * voxelSize],
     lightSpec: { radius: 5.5, color: [1.62, 0.66, 0.18], r0: 0.65 },
   };
@@ -519,11 +559,13 @@ function buildBenchTemplate(): StreetPropTemplate {
 
   const origin: [number, number, number] = [-10 * voxelSize, 0, -4 * voxelSize];
   const raw = meshVoxelGrid(grid, pal, { voxelSize, origin, emitBottomAtZero: false, greedy: true });
+  const geometry = voxelMeshToGeometry(raw);
+  releaseGeometryOnUpload(geometry);
   return {
     kind: 'bench',
     voxelSize,
     raw,
-    geometry: voxelMeshToGeometry(raw),
+    geometry,
   };
 }
 
@@ -588,11 +630,13 @@ function buildBicycleTemplate(): StreetPropTemplate {
 
   const origin: [number, number, number] = [-11 * voxelSize, 0, -3.5 * voxelSize];
   const raw = meshVoxelGrid(grid, pal, { voxelSize, origin, emitBottomAtZero: false, greedy: true });
+  const geometry = voxelMeshToGeometry(raw);
+  releaseGeometryOnUpload(geometry);
   return {
     kind: 'bicycle',
     voxelSize,
     raw,
-    geometry: voxelMeshToGeometry(raw),
+    geometry,
   };
 }
 
@@ -630,11 +674,13 @@ function buildStreetlampTemplate(): StreetPropTemplate {
 
   const origin: [number, number, number] = [-4.5 * voxelSize, 0, -4.5 * voxelSize];
   const raw = meshVoxelGrid(grid, pal, { voxelSize, origin, emitBottomAtZero: false, greedy: true });
+  const geometry = voxelMeshToGeometry(raw);
+  releaseGeometryOnUpload(geometry);
   return {
     kind: 'streetlamp',
     voxelSize,
     raw,
-    geometry: voxelMeshToGeometry(raw),
+    geometry,
     lightOffset: [0, 38 * voxelSize, 0],
     lightSpec: { radius: 12.0, color: [1.92, 1.12, 0.42], r0: 1.20 },
   };
@@ -1200,6 +1246,13 @@ interface StreetPropTileBucket {
   maxX: number;
   maxZ: number;
   byKind: Map<StreetPropKind, PlacedProp[]>;
+  lightsByKind: Map<StreetPropKind, VoxelPointLight[]>;
+}
+
+interface StreetPropMeshEntry {
+  mesh: THREE.InstancedMesh;
+  fullCount: number;
+  lights: VoxelPointLight[] | null;
 }
 
 interface StreetPropCulledTile {
@@ -1208,6 +1261,23 @@ interface StreetPropCulledTile {
   maxX: number;
   maxZ: number;
   group: THREE.Group;
+  meshes: StreetPropMeshEntry[];
+}
+
+function resolveInitialStreetPropBudget(options?: VoxelStreetPropsOptions): StreetPropBudget {
+  const base =
+    options?.tier !== undefined
+      ? streetPropBudgetForTier(options.tier)
+      : { cullRadius: STREET_PROP_CULL_DISTANCE, maxProps: MAX_TOTAL_PROPS };
+  const cullRadius =
+    options?.cullRadius !== undefined && Number.isFinite(options.cullRadius)
+      ? Math.max(0, options.cullRadius)
+      : base.cullRadius;
+  const maxProps =
+    options?.maxProps !== undefined && Number.isFinite(options.maxProps)
+      ? Math.max(0, Math.floor(options.maxProps))
+      : base.maxProps;
+  return { cullRadius, maxProps };
 }
 
 function addPropToBucketAndLights(
@@ -1227,6 +1297,7 @@ function addPropToBucketAndLights(
       maxX: p.x + 2,
       maxZ: p.z + 2,
       byKind: new Map(),
+      lightsByKind: new Map(),
     };
     tileMap.set(key, tile);
   } else {
@@ -1248,39 +1319,178 @@ function addPropToBucketAndLights(
     const sy = Math.sin(p.yaw);
     const cy = Math.cos(p.yaw);
     // Matches Three.js makeRotationY(yaw): x' = cx + ox*cy + oz*sy, z' = cz - ox*sy + oz*cy
-    lights.push({
+    const light: VoxelPointLight = {
       x: p.x + (ox * cy + oz * sy) * p.scale,
       y: p.y + oy * p.scale,
       z: p.z + (-ox * sy + oz * cy) * p.scale,
       radius: tpl.lightSpec.radius,
       color: tpl.lightSpec.color,
       r0: tpl.lightSpec.r0,
-    });
+    };
+    lights.push(light);
+    let kindLights = tile.lightsByKind.get(p.kind);
+    if (!kindLights) {
+      kindLights = [];
+      tile.lightsByKind.set(p.kind, kindLights);
+    }
+    kindLights.push(light);
   }
 }
 
 function finalizeStreetPropsResult(
   voxelLights: VoxelLightRig,
   hf: Pick<Heightfield, 'height'>,
-  templates: Record<StreetPropKind, StreetPropTemplate>,
+  templateGeometries: THREE.BufferGeometry[],
   material: THREE.ShaderMaterial,
   group: THREE.Group,
   tiles: StreetPropCulledTile[],
   lights: VoxelPointLight[],
+  initialBudget: StreetPropBudget,
 ): VoxelStreetPropsResult {
-  voxelLights.setSource('street-props', lights);
+  const allEntries: StreetPropMeshEntry[] = [];
+  let totalBuiltProps = 0;
+  for (let i = 0; i < tiles.length; i++) {
+    const ms = tiles[i].meshes;
+    for (let j = 0; j < ms.length; j++) {
+      allEntries.push(ms[j]);
+      totalBuiltProps += ms[j].fullCount;
+    }
+  }
 
-  const maxCullDistSq = STREET_PROP_CULL_DISTANCE * STREET_PROP_CULL_DISTANCE;
+  let currentCullRadius = Math.max(0, initialBudget.cullRadius);
+  let maxCullDistSq = currentCullRadius * currentCullRadius;
+  let currentMaxProps = Math.max(0, Math.floor(initialBudget.maxProps));
+  let appliedMaxProps = totalBuiltProps;
   const moveThreshSq = STREET_PROP_UPDATE_THRESHOLD * STREET_PROP_UPDATE_THRESHOLD;
   let lastCamX = NaN;
   let lastCamY = NaN;
   let lastCamZ = NaN;
   let highAltitudeHidden = false;
+  let disposed = false;
+
+  const applyPropCap = () => {
+    if (disposed) return;
+    if (currentMaxProps >= totalBuiltProps && appliedMaxProps >= totalBuiltProps) {
+      return;
+    }
+    appliedMaxProps = currentMaxProps;
+    if (currentMaxProps <= 0 || totalBuiltProps === 0) {
+      for (let i = 0; i < allEntries.length; i++) {
+        allEntries[i].mesh.count = 0;
+        allEntries[i].mesh.visible = false;
+      }
+      lights.length = 0;
+      voxelLights.setSource('street-props', lights);
+      return;
+    }
+
+    if (currentMaxProps >= totalBuiltProps) {
+      lights.length = 0;
+      for (let i = 0; i < allEntries.length; i++) {
+        const entry = allEntries[i];
+        entry.mesh.count = entry.fullCount;
+        entry.mesh.visible = entry.fullCount > 0;
+        if (entry.lights) {
+          for (let k = 0; k < entry.lights.length; k++) lights.push(entry.lights[k]);
+        }
+      }
+      voxelLights.setSource('street-props', lights);
+      return;
+    }
+
+    // Scale every InstancedMesh proportionally so total active props stay <= currentMaxProps
+    // while keeping every Kyoto neighborhood uniformly dressed and zero GPU re-uploads.
+    const ratio = currentMaxProps / totalBuiltProps;
+    let assigned = 0;
+    const counts = new Int32Array(allEntries.length);
+    for (let i = 0; i < allEntries.length; i++) {
+      const c = Math.floor(allEntries[i].fullCount * ratio);
+      counts[i] = c;
+      assigned += c;
+    }
+    let rem = currentMaxProps - assigned;
+    for (let i = 0; i < allEntries.length && rem > 0; i++) {
+      if (counts[i] < allEntries[i].fullCount) {
+        counts[i]++;
+        rem--;
+      }
+    }
+
+    lights.length = 0;
+    for (let i = 0; i < allEntries.length; i++) {
+      const entry = allEntries[i];
+      const cnt = counts[i];
+      entry.mesh.count = cnt;
+      entry.mesh.visible = cnt > 0;
+      if (entry.lights && cnt > 0) {
+        const lim = Math.min(cnt, entry.lights.length);
+        for (let k = 0; k < lim; k++) lights.push(entry.lights[k]);
+      }
+    }
+    voxelLights.setSource('street-props', lights);
+  };
+
+  const applyTileVisibility = (cx: number, cz: number) => {
+    if (currentCullRadius <= 0 || currentMaxProps <= 0) {
+      for (let i = 0; i < tiles.length; i++) tiles[i].group.visible = false;
+      return;
+    }
+    for (let i = 0; i < tiles.length; i++) {
+      const t = tiles[i];
+      const dx = cx < t.minX ? t.minX - cx : cx > t.maxX ? cx - t.maxX : 0;
+      const dz = cz < t.minZ ? t.minZ - cz : cz > t.maxZ ? cz - t.maxZ : 0;
+      t.group.visible = dx * dx + dz * dz <= maxCullDistSq;
+    }
+  };
+
+  if (currentMaxProps < totalBuiltProps) {
+    applyPropCap();
+  } else {
+    voxelLights.setSource('street-props', lights);
+  }
+
+  const setBudget = (budget: Partial<StreetPropBudget>) => {
+    if (disposed) return;
+    let cullChanged = false;
+    let capChanged = false;
+    if (budget.cullRadius !== undefined && Number.isFinite(budget.cullRadius)) {
+      const nextR = Math.max(0, budget.cullRadius);
+      if (nextR !== currentCullRadius) {
+        currentCullRadius = nextR;
+        maxCullDistSq = nextR * nextR;
+        cullChanged = true;
+      }
+    }
+    if (budget.maxProps !== undefined && Number.isFinite(budget.maxProps)) {
+      const nextMax = Math.max(0, Math.floor(budget.maxProps));
+      if (nextMax !== currentMaxProps) {
+        currentMaxProps = nextMax;
+        capChanged = true;
+      }
+    }
+    if (capChanged) applyPropCap();
+    if ((cullChanged || capChanged) && Number.isFinite(lastCamX) && Number.isFinite(lastCamZ) && !highAltitudeHidden) {
+      applyTileVisibility(lastCamX, lastCamZ);
+    }
+  };
+
+  const setQualityTier = (tier: number) => {
+    setBudget(streetPropBudgetForTier(tier));
+  };
 
   return {
     group,
     lights,
+    get cullRadius() {
+      return currentCullRadius;
+    },
+    get maxProps() {
+      return currentMaxProps;
+    },
+    setBudget,
+    setQualityTier,
     update(camPos: THREE.Vector3) {
+      if (disposed) return;
       const cx = camPos.x;
       const cy = camPos.y;
       const cz = camPos.z;
@@ -1304,23 +1514,24 @@ function finalizeStreetPropsResult(
       }
       highAltitudeHidden = false;
 
-      for (let i = 0; i < tiles.length; i++) {
-        const t = tiles[i];
-        const dx = cx < t.minX ? t.minX - cx : cx > t.maxX ? cx - t.maxX : 0;
-        const dz = cz < t.minZ ? t.minZ - cz : cz > t.maxZ ? cz - t.maxZ : 0;
-        t.group.visible = dx * dx + dz * dz <= maxCullDistSq;
-      }
+      applyTileVisibility(cx, cz);
     },
     dispose() {
+      if (disposed) return;
+      disposed = true;
       voxelLights.removeSource('street-props');
       for (let i = 0; i < tiles.length; i++) {
         tiles[i].group.traverse(obj => {
           if (obj instanceof THREE.InstancedMesh) obj.dispose();
         });
+        tiles[i].meshes.length = 0;
       }
-      for (const kind of STREET_PROP_KINDS) {
-        templates[kind].geometry.dispose();
+      for (let i = 0; i < templateGeometries.length; i++) {
+        templateGeometries[i].dispose();
       }
+      templateGeometries.length = 0;
+      allEntries.length = 0;
+      lights.length = 0;
       material.dispose();
     },
   };
@@ -1337,6 +1548,7 @@ export function buildVoxelStreetProps(
   lines: LineFeature[],
   buildings: { boxes: BoxBuilding[]; polys: PolyBuilding[] },
   roadHeight?: (x: number, z: number, dx: number, dz: number) => number,
+  options?: VoxelStreetPropsOptions,
 ): VoxelStreetPropsResult {
   const templates = buildVoxelStreetPropTemplates();
   const material = createVoxelMaterial(env, voxelLights, {
@@ -1363,6 +1575,7 @@ export function buildVoxelStreetProps(
 
   for (const tile of tileMap.values()) {
     const tileGroup = new THREE.Group();
+    const meshes: StreetPropMeshEntry[] = [];
     for (const [kind, list] of tile.byKind.entries()) {
       const tpl = templates[kind];
       const inst = new THREE.InstancedMesh(tpl.geometry, material, list.length);
@@ -1380,6 +1593,11 @@ export function buildVoxelStreetProps(
       releaseAttributeOnUpload(inst.instanceMatrix);
       // Sub-texel street props (< 1m poles/lanterns/vending/stalls) do not cast sun shadows at 3.4-13.7 m/texel.
       tileGroup.add(inst);
+      meshes.push({
+        mesh: inst,
+        fullCount: list.length,
+        lights: tile.lightsByKind.get(kind) ?? null,
+      });
     }
     group.add(tileGroup);
     tiles.push({
@@ -1388,10 +1606,21 @@ export function buildVoxelStreetProps(
       maxX: tile.maxX,
       maxZ: tile.maxZ,
       group: tileGroup,
+      meshes,
     });
   }
 
-  return finalizeStreetPropsResult(voxelLights, hf, templates, material, group, tiles, lights);
+  const templateGeometries = STREET_PROP_KINDS.map((kind) => templates[kind].geometry);
+  return finalizeStreetPropsResult(
+    voxelLights,
+    hf,
+    templateGeometries,
+    material,
+    group,
+    tiles,
+    lights,
+    resolveInitialStreetPropBudget(options),
+  );
 }
 
 async function buildVoxelStreetPropTemplatesAsync(
@@ -1490,6 +1719,7 @@ export async function buildVoxelStreetPropsAsync(
 
   for (const tile of tileMap.values()) {
     const tileGroup = new THREE.Group();
+    const meshes: StreetPropMeshEntry[] = [];
     for (const [kind, list] of tile.byKind.entries()) {
       const tpl = templates[kind];
       const inst = new THREE.InstancedMesh(tpl.geometry, material, list.length);
@@ -1511,6 +1741,11 @@ export async function buildVoxelStreetPropsAsync(
       inst.computeBoundingSphere();
       releaseAttributeOnUpload(inst.instanceMatrix);
       tileGroup.add(inst);
+      meshes.push({
+        mesh: inst,
+        fullCount: list.length,
+        lights: tile.lightsByKind.get(kind) ?? null,
+      });
       if (shouldYieldSlice(sliceStart)) {
         await yieldSlice();
         yielded = true;
@@ -1524,6 +1759,7 @@ export async function buildVoxelStreetPropsAsync(
       maxX: tile.maxX,
       maxZ: tile.maxZ,
       group: tileGroup,
+      meshes,
     });
   }
 
@@ -1531,5 +1767,15 @@ export async function buildVoxelStreetPropsAsync(
     await yieldSlice();
   }
 
-  return finalizeStreetPropsResult(voxelLights, hf, templates, material, group, tiles, lights);
+  const templateGeometries = STREET_PROP_KINDS.map((kind) => templates[kind].geometry);
+  return finalizeStreetPropsResult(
+    voxelLights,
+    hf,
+    templateGeometries,
+    material,
+    group,
+    tiles,
+    lights,
+    resolveInitialStreetPropBudget(options),
+  );
 }

@@ -6,6 +6,8 @@ import {
   selectSacredFarLod,
 } from '../building-lod.ts';
 import type { Env } from '../env.ts';
+import { releaseGeometryOnUpload } from '../geometry-memory.ts';
+import { SHADOW_LAYER } from '../shadow.ts';
 import {
   SACRED,
   type SacredBuilding,
@@ -16,6 +18,8 @@ import {
   DenseVoxelGrid,
   VoxelPalette,
   meshVoxelGrid,
+  packVoxelColors,
+  packVoxelNormals,
 } from './voxel-mesher.ts';
 import { VOXEL_PALETTE } from './voxel-palette.ts';
 import { createVoxelMaterial, type VoxelLightRig } from './voxel-shader.ts';
@@ -685,7 +689,8 @@ interface CachedSacredTemplate {
   vertCount: number;
   positions: Float32Array;
   normals: Float32Array;
-  colors: Float32Array;
+  packedNormals: Int8Array;
+  packedColors: Uint8Array;
   voxels: Float32Array;
   indices: Uint32Array;
   minX: number;
@@ -990,6 +995,10 @@ function getSacredTemplateByKey(archetypeKey: string, detail: SacredDetail): Cac
   const canonical = ARCHETYPE_CANONICAL[archetypeKey] ?? ARCHETYPE_CANONICAL['temple:single:dark'];
   const built = buildVoxelSacredLocal(canonical, detail);
   const raw = detail === 'far' ? mergeCoplanarFarQuads(built) : built;
+  const packed = packVoxelColors(raw.colors);
+  const packedColors = packed instanceof Uint8Array
+    ? packed
+    : Uint8Array.from(packed, (c) => Math.max(0, Math.min(255, Math.round(c * 255))));
   cached = {
     refW: canonical.w,
     refD: canonical.d,
@@ -997,7 +1006,8 @@ function getSacredTemplateByKey(archetypeKey: string, detail: SacredDetail): Cac
     vertCount: raw.positions.length / 3,
     positions: raw.positions,
     normals: raw.normals,
-    colors: raw.colors,
+    packedNormals: packVoxelNormals(raw.normals),
+    packedColors,
     voxels: raw.voxels,
     indices: raw.indices,
     minX: raw.bounds.min[0],
@@ -1039,8 +1049,8 @@ function buildBlockFromTemplates(
   if (totalVerts === 0 || totalIndices === 0) return null;
 
   const positions = new Float32Array(totalVerts * 3);
-  const normals = new Float32Array(totalVerts * 3);
-  const colors = new Float32Array(totalVerts * 3);
+  const normals = new Int8Array(totalVerts * 3);
+  const colors = new Uint8Array(totalVerts * 3);
   const voxels = new Float32Array(totalVerts * 4);
   const indices = totalVerts <= 65535 ? new Uint16Array(totalIndices) : new Uint32Array(totalIndices);
 
@@ -1080,6 +1090,8 @@ function buildBlockFromTemplates(
       const mxz = -sn * sz;
       const mzx = sn * sx;
       const mzz = cs * sz;
+      const cs127 = cs * 127;
+      const sn127 = sn * 127;
       for (let j = 0, dst = pBase; j < n3; j += 3, dst += 3) {
         const ax = sp[j];
         const ay = sp[j + 1];
@@ -1089,10 +1101,14 @@ function buildBlockFromTemplates(
         positions[dst + 2] = oz + mzx * ax + mzz * az;
 
         const nx = snm[j];
+        const ny = snm[j + 1];
         const nz = snm[j + 2];
-        normals[dst] = cs * nx - sn * nz;
-        normals[dst + 1] = snm[j + 1];
-        normals[dst + 2] = sn * nx + cs * nz;
+        const rnx = Math.round(cs127 * nx - sn127 * nz);
+        const rny = Math.round(ny * 127);
+        const rnz = Math.round(sn127 * nx + cs127 * nz);
+        normals[dst] = rnx < -127 ? -127 : rnx > 127 ? 127 : rnx;
+        normals[dst + 1] = rny < -127 ? -127 : rny > 127 ? 127 : rny;
+        normals[dst + 2] = rnz < -127 ? -127 : rnz > 127 ? 127 : rnz;
       }
     } else {
       for (let j = 0, dst = pBase; j < n3; j += 3, dst += 3) {
@@ -1101,10 +1117,10 @@ function buildBlockFromTemplates(
         positions[dst + 1] = oy + (ay >= 0 ? ay * sy : ay);
         positions[dst + 2] = oz + sp[j + 2] * sz;
       }
-      normals.set(snm, pBase);
+      normals.set(tpl.packedNormals, pBase);
     }
 
-    colors.set(tpl.colors, pBase);
+    colors.set(tpl.packedColors, pBase);
     voxels.set(tpl.voxels, vOff * 4);
 
     const si = tpl.indices;
@@ -1143,8 +1159,8 @@ function buildBlockFromTemplates(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3, true));
+  geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3, true));
   geo.setAttribute('aVoxel', new THREE.BufferAttribute(voxels, 4));
   geo.setIndex(new THREE.BufferAttribute(indices, 1));
   geo.boundingBox = new THREE.Box3(
@@ -1158,14 +1174,15 @@ function buildBlockFromTemplates(
     new THREE.Vector3(bCx, bCy, bCz),
     Math.hypot(maxX - bCx, maxY - bCy, maxZ - bCz),
   );
+  releaseGeometryOnUpload(geo);
   return geo;
 }
 
-/** Spatial clustering span (m) for sacred architecture LOD blocks (matches ~2.5 km landmark clustering). */
-const SACRED_CLUSTER_M = 2200;
+/** Spatial clustering span (m) for sacred architecture LOD blocks (4x smaller area than 2.2 km to avoid giant near VBOs). */
+const SACRED_CLUSTER_M = 1100;
 
 /** Distance (m) beyond which lazily materialized near blocks are evicted back to null to cap VRAM/heap. */
-const LAZY_NEAR_EVICT_M = 6000;
+const LAZY_NEAR_EVICT_M = 3200;
 
 /** Target cooperative slice duration (ms) between generator yields while building blocks. */
 const BUILD_YIELD_SLICE_MS = 6;
@@ -1177,7 +1194,7 @@ export interface BuildVoxelSacredLodOptions {
 
 /**
  * Cooperative drop-in generator replacing `buildSacredLodSteps` for the MagicaVoxel world.
- * Builds spatially clustered 2.2 km sacred blocks with paired near-detail and far-silhouette
+ * Builds spatially clustered 1.1 km sacred blocks with paired near-detail and far-silhouette
  * orthogonal voxel meshes stamped from cached archetype templates sharing a single
  * `createVoxelMaterial(env, voxelLights)` shader.
  */
@@ -1222,12 +1239,28 @@ export function* buildVoxelSacredLodSteps(
   }
 
   const material = createVoxelMaterial(env, voxelLights, { cacheKey: 'voxel-sacred' });
+  const shadowDepthMat = new THREE.MeshDepthMaterial({
+    depthPacking: THREE.BasicDepthPacking,
+    side: THREE.FrontSide,
+  });
   const group = new THREE.Group();
   group.name = 'voxel-sacred-lod';
+
+  const createShadowProxy = (key: string, farGeo: THREE.BufferGeometry): THREE.Mesh => {
+    const proxy = new THREE.Mesh(farGeo, material);
+    proxy.name = `voxel-sacred-shadow-${key}`;
+    // Layer-1-only shadow proxy shares compact coplanar-merged far geometry (zero extra VBO memory)
+    // so shadows continue casting smoothly while high-poly near voxels render on Layer 0 only.
+    proxy.layers.set(SHADOW_LAYER);
+    proxy.userData.depthMaterial = shadowDepthMat;
+    proxy.visible = true;
+    return proxy;
+  };
 
   const pairs: {
     key: string;
     near: THREE.Mesh | null;
+    shadowProxy: THREE.Mesh | null;
     far: THREE.Mesh;
     records: SacredBuilding[] | null;
     x: number;
@@ -1242,10 +1275,12 @@ export function* buildVoxelSacredLodSteps(
       if (!farGeo) continue;
       const far = new THREE.Mesh(farGeo, material);
       far.name = `voxel-sacred-far-${key}`;
+      far.layers.enable(SHADOW_LAYER);
+      far.userData.depthMaterial = shadowDepthMat;
       far.visible = true;
       const c = farGeo.boundingSphere!.center;
       group.add(far);
-      pairs.push({ key, near: null, far, records: block, x: c.x, y: c.y, z: c.z, isFar: true });
+      pairs.push({ key, near: null, shadowProxy: null, far, records: block, x: c.x, y: c.y, z: c.z, isFar: true });
     } else {
       const nearGeo = buildBlockFromTemplates(block, ground, 'full');
       if (!nearGeo) continue;
@@ -1253,6 +1288,8 @@ export function* buildVoxelSacredLodSteps(
       if (!farGeo) {
         const only = new THREE.Mesh(nearGeo, material);
         only.name = `voxel-sacred-near-${key}`;
+        only.layers.enable(SHADOW_LAYER);
+        only.userData.depthMaterial = shadowDepthMat;
         group.add(only);
         continue;
       }
@@ -1260,11 +1297,17 @@ export function* buildVoxelSacredLodSteps(
       const far = new THREE.Mesh(farGeo, material);
       near.name = `voxel-sacred-near-${key}`;
       far.name = `voxel-sacred-far-${key}`;
+      // Keep fine high-poly near mesh OFF SHADOW_LAYER; cast sun shadows exclusively from coplanar-merged far geometry.
+      near.layers.set(0);
+      const shadowProxy = createShadowProxy(key, farGeo);
+      near.add(shadowProxy);
+      far.layers.enable(SHADOW_LAYER);
+      far.userData.depthMaterial = shadowDepthMat;
       near.visible = false;
       far.visible = true;
       const c = nearGeo.boundingSphere!.center;
       group.add(near, far);
-      pairs.push({ key, near, far, records: null, x: c.x, y: c.y, z: c.z, isFar: true });
+      pairs.push({ key, near, shadowProxy, far, records: null, x: c.x, y: c.y, z: c.z, isFar: true });
     }
 
     if (performance.now() - sliceStart >= BUILD_YIELD_SLICE_MS) {
@@ -1300,9 +1343,12 @@ export function* buildVoxelSacredLodSteps(
         const wantFar = selectSacredFarLod(p.isFar, dist3d, alt, focalPixels, budget);
 
         if (lazyNear && wantFar && p.near !== null && dist3d > LAZY_NEAR_EVICT_M) {
+          // Detach shadowProxy first so shared far.geometry is never touched on near eviction.
+          p.near.clear();
           p.near.geometry.dispose();
           group.remove(p.near);
           p.near = null;
+          p.shadowProxy = null;
           if (!p.isFar) {
             p.isFar = true;
             p.far.visible = true;
@@ -1319,13 +1365,22 @@ export function* buildVoxelSacredLodSteps(
             if (nearGeo) {
               const nearMesh = new THREE.Mesh(nearGeo, material);
               nearMesh.name = `voxel-sacred-near-${p.key}`;
+              nearMesh.layers.set(0);
+              const shadowProxy = createShadowProxy(p.key, p.far.geometry);
+              nearMesh.add(shadowProxy);
               nearMesh.visible = true;
               group.add(nearMesh);
               p.near = nearMesh;
+              p.shadowProxy = shadowProxy;
               onNearMeshCreated?.(nearMesh);
+              // Keep high-poly near off SHADOW_LAYER even if legacy caller hooks ran casts(nearMesh).
+              nearMesh.layers.set(0);
+              shadowProxy.layers.set(SHADOW_LAYER);
             }
           }
           if (p.near) {
+            p.near.layers.set(0);
+            if (p.shadowProxy) p.shadowProxy.layers.set(SHADOW_LAYER);
             p.isFar = false;
             p.near.visible = true;
             p.far.visible = false;
@@ -1341,18 +1396,37 @@ export function* buildVoxelSacredLodSteps(
       return changed;
     },
     dispose(): void {
+      const disposedGeos = new Set<THREE.BufferGeometry>();
       for (let i = 0; i < pairs.length; i++) {
-        pairs[i].records = null;
-        pairs[i].near = null;
+        const p = pairs[i];
+        if (p.near) {
+          p.near.clear();
+          if (!disposedGeos.has(p.near.geometry)) {
+            disposedGeos.add(p.near.geometry);
+            p.near.geometry.dispose();
+          }
+        }
+        if (!disposedGeos.has(p.far.geometry)) {
+          disposedGeos.add(p.far.geometry);
+          p.far.geometry.dispose();
+        }
+        p.records = null;
+        p.near = null;
+        p.shadowProxy = null;
       }
       for (const child of group.children) {
         if (child instanceof THREE.Mesh) {
-          child.geometry.dispose();
+          child.clear();
+          if (!disposedGeos.has(child.geometry)) {
+            disposedGeos.add(child.geometry);
+            child.geometry.dispose();
+          }
         }
       }
       group.clear();
       pairs.length = 0;
       material.dispose();
+      shadowDepthMat.dispose();
     },
   };
 }

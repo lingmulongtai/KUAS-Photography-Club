@@ -29,29 +29,32 @@ const KYOTO_DIR = resolve(REPO_ROOT, 'public/kyoto');
 
 function assertStrictCardinalNormals(normals, label) {
   assert.ok(normals.length >= 12 && normals.length % 3 === 0, `${label}: expected non-empty normals`);
+  const scale = normals instanceof Int8Array ? 1 / 127 : 1;
   for (let i = 0; i < normals.length; i += 3) {
-    const nx = normals[i];
-    const ny = normals[i + 1];
-    const nz = normals[i + 2];
+    const nx = normals[i] * scale;
+    const ny = normals[i + 1] * scale;
+    const nz = normals[i + 2] * scale;
     const ax = Math.abs(nx);
     const ay = Math.abs(ny);
     const az = Math.abs(nz);
     const isCardinal =
-      (ax === 1 && ay === 0 && az === 0) ||
-      (ax === 0 && ay === 1 && az === 0) ||
-      (ax === 0 && ay === 0 && az === 1);
+      (Math.abs(ax - 1) < 1e-5 && ay < 1e-5 && az < 1e-5) ||
+      (ax < 1e-5 && Math.abs(ay - 1) < 1e-5 && az < 1e-5) ||
+      (ax < 1e-5 && ay < 1e-5 && Math.abs(az - 1) < 1e-5);
     assert.ok(isCardinal, `${label}: non-cardinal normal (${nx}, ${ny}, ${nz}) at vertex ${i / 3}`);
   }
 }
 
 function assertNoSlopedNormals(normals, label) {
   assert.ok(normals.length >= 12 && normals.length % 3 === 0, `${label}: expected non-empty normals`);
+  const scale = normals instanceof Int8Array ? 1 / 127 : 1;
+  const lenTol = normals instanceof Int8Array ? 1e-2 : 1e-3;
   for (let i = 0; i < normals.length; i += 3) {
-    const nx = normals[i];
-    const ny = normals[i + 1];
-    const nz = normals[i + 2];
+    const nx = normals[i] * scale;
+    const ny = normals[i + 1] * scale;
+    const nz = normals[i + 2] * scale;
     const len = Math.hypot(nx, ny, nz);
-    assert.ok(Math.abs(len - 1) < 1e-3, `${label}: non-unit normal length ${len}`);
+    assert.ok(Math.abs(len - 1) < lenTol, `${label}: non-unit normal length ${len}`);
     const ay = Math.abs(ny);
     assert.ok(ay < 1e-4 || Math.abs(ay - 1) < 1e-4, `${label}: sloped normal ny=${ny} at vertex ${i / 3}`);
   }

@@ -507,8 +507,9 @@ export function waterMaterial(
 }
 
 export type BiwaSurface = THREE.Group & {
-  refit: (ground: (x: number, z: number) => number) => void;
-  refitAsync: (ground: (x: number, z: number) => number) => Promise<void>;
+  refit: (ground: (x: number, z: number) => number, releaseAfterUpload?: boolean) => void;
+  refitAsync: (ground: (x: number, z: number) => number, releaseAfterUpload?: boolean) => Promise<void>;
+  releaseStaticBuffers?: () => void;
 };
 
 // Recursively bisect river triangles whose longest edge exceeds maxEdge so refit(ground)
@@ -668,6 +669,8 @@ export async function biwaSurface(env:Env,roads:WaterRoads,initialGround?:(x:num
       geometry.setAttribute('aWater',new THREE.BufferAttribute(flow,3));
     }
     geometry.computeBoundingSphere();
+    // Release static flow/stability attributes on upload; keep position until regional refit completes.
+    releaseGeometryOnUpload(geometry,{keep:['position']});
     // Keep tight near-shore uWaterBias=0.35 while uClearance & refit(ground) prevent terrain from burying the channel.
     // Both Lake Biwa and Seta-Uji-Yodo apply polygonOffset and disable Kyoto road-mask discards so rivers stay continuous.
     const material=waterMaterial(env,roads,.35,true,{roadCut:false,horizonFade:true});
@@ -691,6 +694,7 @@ export async function biwaSurface(env:Env,roads:WaterRoads,initialGround?:(x:num
     const geometry=new THREE.BufferGeometry();
     geometry.setAttribute('position',new THREE.BufferAttribute(lakeYogoPositions(),3));
     geometry.computeBoundingSphere();
+    releaseGeometryOnUpload(geometry,{keep:['position']});
     const material=waterMaterial(env,roads,.35,true,{roadCut:false,horizonFade:true});
     material.polygonOffset=true;
     material.polygonOffsetFactor=-2;
@@ -731,20 +735,26 @@ export async function biwaSurface(env:Env,roads:WaterRoads,initialGround?:(x:num
       arr[i+1]=Math.min(cap,Math.max(base,g+lift));
     }
   };
-  const refit=(ground:(x:number,z:number)=>number)=>{
+  const releaseStaticBuffers=()=>{
+    for(const {geometry} of parts)releaseGeometryOnUpload(geometry);
+  };
+  const refit=(ground:(x:number,z:number)=>number,releaseAfterUpload=true)=>{
     for(const {geometry,kind} of parts){
       const attr=geometry.getAttribute('position') as THREE.BufferAttribute;
       const arr=attr.array as Float32Array;
+      if(arr.length===0)continue;
       for(let i=0;i<arr.length;i+=3)refitVertex(arr,i,kind,ground);
       attr.needsUpdate=true;
       geometry.computeBoundingSphere();
+      if(releaseAfterUpload)releaseGeometryOnUpload(geometry);
     }
   };
-  const refitAsync=async(ground:(x:number,z:number)=>number)=>{
+  const refitAsync=async(ground:(x:number,z:number)=>number,releaseAfterUpload=true)=>{
     let sliceStart=performance.now();
     for(const {geometry,kind} of parts){
       const attr=geometry.getAttribute('position') as THREE.BufferAttribute;
       const arr=attr.array as Float32Array;
+      if(arr.length===0)continue;
       for(let i=0;i<arr.length;i+=3){
         refitVertex(arr,i,kind,ground);
         if(((i/3)&255)===255 && !hasFrameBudget(performance.now()-sliceStart)){
@@ -754,11 +764,14 @@ export async function biwaSurface(env:Env,roads:WaterRoads,initialGround?:(x:num
       }
       attr.needsUpdate=true;
       geometry.computeBoundingSphere();
+      if(releaseAfterUpload)releaseGeometryOnUpload(geometry);
     }
   };
-  if(initialGround)await refitAsync(initialGround);
+  // Initial Kyoto-DEM fit keeps position alive so a later regional-DEM refitAsync() can still update heights.
+  if(initialGround)await refitAsync(initialGround,false);
   group.refit=refit;
   group.refitAsync=refitAsync;
+  group.releaseStaticBuffers=releaseStaticBuffers;
   return group;
 }
 
@@ -1014,20 +1027,26 @@ export async function osakaWaterSurface(env:Env,roads:WaterRoads,initialGround?:
       arr[i+1]=Math.max(0.35,g0+0.48);
     }
   };
-  const refit=(ground:(x:number,z:number)=>number)=>{
+  const releaseStaticBuffers=()=>{
+    for(const {geometry} of parts)releaseGeometryOnUpload(geometry);
+  };
+  const refit=(ground:(x:number,z:number)=>number,releaseAfterUpload=true)=>{
     for(const {geometry,isBay} of parts){
       const attr=geometry.getAttribute('position') as THREE.BufferAttribute;
       const arr=attr.array as Float32Array;
+      if(arr.length===0)continue;
       for(let i=0;i<arr.length;i+=3)refitVertex(arr,i,isBay,ground);
       attr.needsUpdate=true;
       geometry.computeBoundingSphere();
+      if(releaseAfterUpload)releaseGeometryOnUpload(geometry);
     }
   };
-  const refitAsync=async(ground:(x:number,z:number)=>number)=>{
+  const refitAsync=async(ground:(x:number,z:number)=>number,releaseAfterUpload=true)=>{
     let start=performance.now();
     for(const {geometry,isBay} of parts){
       const attr=geometry.getAttribute('position') as THREE.BufferAttribute;
       const arr=attr.array as Float32Array;
+      if(arr.length===0)continue;
       for(let i=0;i<arr.length;i+=3){
         refitVertex(arr,i,isBay,ground);
         if(((i/3)&255)===255 && !hasFrameBudget(performance.now()-start)){
@@ -1037,11 +1056,19 @@ export async function osakaWaterSurface(env:Env,roads:WaterRoads,initialGround?:
       }
       attr.needsUpdate=true;
       geometry.computeBoundingSphere();
+      if(releaseAfterUpload)releaseGeometryOnUpload(geometry);
     }
   };
-  if(initialGround)await refitAsync(initialGround);
+  if(initialGround){
+    // Constructed against final regional DEM: release position, aWater & aTidal immediately on first GPU upload.
+    await refitAsync(initialGround,true);
+  }else{
+    // No initial ground supplied yet: release static flow/tidal attributes on upload, keep position for later refit.
+    for(const {geometry} of parts)releaseGeometryOnUpload(geometry,{keep:['position']});
+  }
   group.refit=refit;
   group.refitAsync=refitAsync;
+  group.releaseStaticBuffers=releaseStaticBuffers;
   return group;
 }
 

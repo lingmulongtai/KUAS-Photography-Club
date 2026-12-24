@@ -14,12 +14,14 @@ import { decodeSacredTile } from '../src/scripts/kansai/sacred-sites.ts';
 
 function assertNoSlopedNormals(normals, label) {
   assert.ok(normals.length >= 12 && normals.length % 3 === 0, `${label}: expected non-empty normals`);
+  const scale = normals instanceof Int8Array ? 1 / 127 : 1;
+  const lenTol = normals instanceof Int8Array ? 1e-2 : 1e-3;
   for (let i = 0; i < normals.length; i += 3) {
-    const nx = normals[i];
-    const ny = normals[i + 1];
-    const nz = normals[i + 2];
+    const nx = normals[i] * scale;
+    const ny = normals[i + 1] * scale;
+    const nz = normals[i + 2] * scale;
     const len = Math.hypot(nx, ny, nz);
-    assert.ok(Math.abs(len - 1) < 1e-3, `${label}: non-unit normal length ${len}`);
+    assert.ok(Math.abs(len - 1) < lenTol, `${label}: non-unit normal length ${len}`);
     const ay = Math.abs(ny);
     assert.ok(ay < 1e-4 || Math.abs(ay - 1) < 1e-4, `${label}: sloped normal ny=${ny} at vertex ${i / 3}`);
   }
@@ -240,12 +242,12 @@ test('buildVoxelSacredLodSteps lazyNear mode creates near on demand, fires callb
   const farATris = farA.geometry.getIndex().count / 3;
   assert.ok(farATris < nearATris * 0.5, `lazy farTris (${farATris}) < 50% of nearTris (${nearATris})`);
 
-  // 4. Intermediate distance (~3800 m from Block A, < 6000 m): switches to far WITHOUT evicting nearA
-  const switchedMidFar = lod.updateLod({ x: 250, y: 70, z: 4000 }, { tier: 4, groundY: 42 });
+  // 4. Intermediate distance (~2400 m from Block A, < 3200 m): switches to far WITHOUT evicting nearA
+  const switchedMidFar = lod.updateLod({ x: 250, y: 70, z: 2600 }, { tier: 4, groundY: 42 });
   assert.equal(switchedMidFar, true);
   assert.equal(nearA.visible, false);
   assert.equal(farA.visible, true);
-  assert.equal(lod.group.children.length, 3, 'near mesh stays cached within 6000 m hysteresis band');
+  assert.equal(lod.group.children.length, 3, 'near mesh stays cached within 3200 m hysteresis band');
 
   // Returning close reuses cached nearA without rebuilding or re-firing onNearMeshCreated
   const returnedNear = lod.updateLod({ x: 250, y: 70, z: 200 }, { tier: 4, groundY: 42 });
@@ -254,15 +256,15 @@ test('buildVoxelSacredLodSteps lazyNear mode creates near on demand, fires callb
   assert.equal(nearA.visible, true);
   assert.equal(farA.visible, false);
 
-  // 5. Move beyond 6000 m from Block A (first to intermediate 3800 m, then 6800 m): evicts & disposes nearA
+  // 5. Move beyond 3200 m from Block A (first to intermediate 2400 m, then 3800 m): evicts & disposes nearA
   let nearADisposed = false;
   nearA.geometry.addEventListener('dispose', () => {
     nearADisposed = true;
   });
+  lod.updateLod({ x: 250, y: 70, z: 2600 }, { tier: 4, groundY: 42 });
+  assert.equal(nearADisposed, false, 'must not dispose before 3200 m');
   lod.updateLod({ x: 250, y: 70, z: 4000 }, { tier: 4, groundY: 42 });
-  assert.equal(nearADisposed, false, 'must not dispose before 6000 m');
-  lod.updateLod({ x: 250, y: 70, z: 7000 }, { tier: 4, groundY: 42 });
-  assert.equal(nearADisposed, true, 'must dispose near geometry beyond 6000 m');
+  assert.equal(nearADisposed, true, 'must dispose near geometry beyond 3200 m');
   assert.equal(lod.group.children.length, 2, 'evicted near mesh removed from group');
   assert.equal(farA.visible, true);
 

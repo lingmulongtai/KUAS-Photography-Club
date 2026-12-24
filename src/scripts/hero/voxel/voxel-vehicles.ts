@@ -3,6 +3,7 @@ import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
 import type { Heightfield } from '../heightfield.ts';
 import { LINE, RAIL, type LineFeature } from '../lines-data.ts';
 import { finishSteps, yieldFrameWork } from '../task-yield.ts';
+import { releaseAttributeOnUpload, releaseGeometryOnUpload } from '../geometry-memory.ts';
 import { rng } from '../util.ts';
 import { trafficSegments, trafficLaneFraction } from '../traffic-access.ts';
 import { trafficJunctions, chooseConnection } from '../traffic-junctions.ts';
@@ -29,6 +30,8 @@ import {
   DenseVoxelGrid,
   VoxelPalette,
   meshVoxelGrid,
+  packVoxelColors,
+  packVoxelNormals,
   voxelMeshToGeometry,
 } from './voxel-mesher.ts';
 import { VOXEL_PALETTE } from './voxel-palette.ts';
@@ -158,8 +161,13 @@ function vehicleRawToGeometry(raw: RawVoxelMesh): THREE.BufferGeometry {
       colors[i3 + 2] = 1.0;
     }
   }
-  geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+  const packedColors = packVoxelColors(colors);
+  geo.setAttribute(
+    'aColor',
+    new THREE.BufferAttribute(packedColors, 3, packedColors instanceof Uint8Array),
+  );
   geo.setAttribute('aPaint', new THREE.BufferAttribute(paint, 1));
+  releaseGeometryOnUpload(geo);
   return geo;
 }
 
@@ -627,11 +635,15 @@ function buildVoxelSignalHeads(
   }
   structures.count = count;
   structures.name = 'traffic-signal-posts-and-stop-lines';
+  structures.computeBoundingSphere();
+  releaseAttributeOnUpload(structures.instanceMatrix);
+  releaseAttributeOnUpload(structures.instanceColor);
 
   const inst = (values: number[], size: number) => new THREE.InstancedBufferAttribute(new Float32Array(values), size);
   const geo = lightSpriteGeometry(inst(positions, 3));
   geo.setAttribute('aFacing', inst(directions, 2));
   geo.setAttribute('aPhaseAspect', inst(phaseAspect, 2));
+  releaseGeometryOnUpload(geo, { skipBounds: true });
   const lensMat = new THREE.ShaderMaterial({
     uniforms,
     vertexShader: /* glsl */ `
@@ -831,6 +843,8 @@ export function* buildVoxelCarsSteps(
     instGeo.setAttribute('iDir', iDir);
     instGeo.setAttribute('iColor', iColor);
     instGeo.instanceCount = 0;
+    // Static vehicle mesh attributes release on upload; DynamicDrawUsage instance attributes stay intact.
+    releaseGeometryOnUpload(instGeo);
 
     // Tiny 1-slot InstancedMesh (instanceMatrix unused in VS & never uploaded after init; zero instanceColor)
     const mesh = new THREE.InstancedMesh(instGeo, steadyBodyMat, 1);
@@ -861,6 +875,8 @@ export function* buildVoxelCarsSteps(
   for (let i = 0; i < count; i++) head[i * 2] = 1;
   lgeo.setAttribute('aDir', ldir);
   lgeo.setAttribute('aHead', new THREE.InstancedBufferAttribute(head, 1));
+  // Releases static aHead on upload while preserving DynamicDrawUsage lpos/ldir.
+  releaseGeometryOnUpload(lgeo, { skipBounds: true });
   const lightMat = new THREE.ShaderMaterial({
     uniforms: { ...env, uScale: { value: 1 }, uDpr: { value: 1 }, uFadeStart: fadeStartUniform },
     vertexShader: /* glsl */ `
@@ -1543,7 +1559,9 @@ export function buildVoxelTrainCarGeometry(
 ): { raw: RawVoxelMesh; geometry: THREE.BufferGeometry; baseLength: number } {
   const raw = buildVoxelTrainCarRaw(livery, role);
   const baseLength = (livery === 'shinkansen' ? 96 : livery === 'randen' ? 56 : 72) * TRAIN_VOXEL_SIZE;
-  return { raw, geometry: voxelMeshToGeometry(raw), baseLength };
+  const geometry = voxelMeshToGeometry(raw);
+  releaseGeometryOnUpload(geometry);
+  return { raw, geometry, baseLength };
 }
 
 interface RailStructAcc {
@@ -1836,6 +1854,7 @@ function* buildVoxelRailwaysSteps(
   trackGeo.setAttribute('aTracks', new THREE.Float32BufferAttribute(trackCounts, 1));
   trackGeo.setAttribute('aGauge', new THREE.Float32BufferAttribute(gauges, 1));
   trackGeo.computeBoundingSphere();
+  releaseGeometryOnUpload(trackGeo);
 
   const trackMat = new THREE.ShaderMaterial({
     uniforms: env,
@@ -1901,8 +1920,12 @@ function* buildVoxelRailwaysSteps(
   // Viaduct & station voxel structure mesh
   const structGeo = new THREE.BufferGeometry();
   structGeo.setAttribute('position', new THREE.Float32BufferAttribute(structAcc.positions, 3));
-  structGeo.setAttribute('normal', new THREE.Float32BufferAttribute(structAcc.normals, 3));
-  structGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(structAcc.colors, 3));
+  structGeo.setAttribute('normal', new THREE.BufferAttribute(packVoxelNormals(structAcc.normals), 3, true));
+  const packedStructColors = packVoxelColors(structAcc.colors);
+  structGeo.setAttribute(
+    'aColor',
+    new THREE.BufferAttribute(packedStructColors, 3, packedStructColors instanceof Uint8Array),
+  );
   structGeo.setAttribute('aVoxel', new THREE.Float32BufferAttribute(structAcc.voxels, 4));
   const structVCount = structAcc.positions.length / 3;
   structGeo.setIndex(
@@ -1912,6 +1935,7 @@ function* buildVoxelRailwaysSteps(
   );
   structGeo.computeBoundingBox();
   structGeo.computeBoundingSphere();
+  releaseGeometryOnUpload(structGeo);
 
   const structMat = createVoxelMaterial(env, voxelLights, {
     toneAmp: 0.04,
