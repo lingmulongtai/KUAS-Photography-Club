@@ -18,7 +18,7 @@ import {M_PER_DEG_LAT, M_PER_DEG_LON, ORIGIN, toLocal, type Box} from './geo';
 import {regionalBudgetForTier,type RegionalQualityBudget} from './adaptive-quality';
 import {inOsakaLandmarkMask} from './osaka-landmarks';
 import {inAirportBuildingMask} from './airports-data';
-import {releaseGeometryOnUpload} from './geometry-memory.ts';
+import {releaseGeometryOnUpload,releaseObjectGeometriesOnUpload} from './geometry-memory.ts';
 import {freezeStaticObject,type StaticGroupCuller} from './static-scene';
 import type {BuildingColliderWorld,ColliderPrimitive} from './building-collider';
 import {extractSurveyedStreetColliders,sacredBuildingColliders} from './mesh-collider-extract';
@@ -133,6 +133,34 @@ export function createRegionalCityWarmupMesh(env:Env):{
   return { mesh: new THREE.Mesh(geo, material), material, disposeGeometry: () => geo.dispose() };
 }
 
+function createStreetMask(
+  geometry: THREE.BufferGeometry,
+  locations: readonly Point[],
+  ids: ArrayLike<number>,
+  buildings: number,
+  contains: (p: Point) => boolean,
+) {
+  let masked: string | undefined;
+  return () => {
+    const hidden = new Set(locations.flatMap((p, i) => contains(p) ? [i + 1] : []));
+    const signature = [...hidden].join(',');
+    if (masked === signature) return;
+    masked = signature;
+    let visible = buildings;
+    geometry.clearGroups();
+    if (!hidden.size) geometry.setIndex(null);
+    else {
+      const indices: number[] = [];
+      for (let i = 0; i < buildings; i++) if (!hidden.has(ids[i])) indices.push(i);
+      visible = indices.length;
+      for (let i = buildings; i < ids.length; i++) indices.push(i);
+      geometry.setIndex(indices);
+    }
+    if (visible) geometry.addGroup(0, visible, 0);
+    if (ids.length > buildings) geometry.addGroup(visible, ids.length - buildings, 1);
+  };
+}
+
 function streetMesh(tile:CompiledTile,materials:THREE.Material[],contains:(p:Point)=>boolean) {
   const g=tile.geometry;
   if(!g)return null;
@@ -155,25 +183,9 @@ function streetMesh(tile:CompiledTile,materials:THREE.Material[],contains:(p:Poi
   mesh.scale.set(M_PER_DEG_LON/mx,M_PER_DEG_LAT/my,1);
   mesh.position.set(p.x,0,p.z);
   mesh.name='regional-streets';
-  let masked:string|undefined;
-  function mask(){
-    const hidden=new Set(tile.locations.flatMap((p,i)=>contains(p)?[i+1]:[]));
-    const signature=[...hidden].join(',');
-    if(masked===signature)return;
-    masked=signature;
-    let visible=buildings;
-    geometry.clearGroups();
-    if(!hidden.size)geometry.setIndex(null);
-    else{
-      const indices=[];
-      for(let i=0;i<buildings;i++)if(!hidden.has(g!.ids[i]))indices.push(i);
-      visible=indices.length;
-      for(let i=buildings;i<g!.ids.length;i++)indices.push(i);
-      geometry.setIndex(indices);
-    }
-    if(visible)geometry.addGroup(0,visible,0);
-    if(g!.ids.length>buildings)geometry.addGroup(visible,g!.ids.length-buildings,1);
-  }
+  // Keep only `locations` and `ids` inside the mask closure so `tile.geometry` vertex arrays
+  // can be garbage collected once `releaseGeometryOnUpload` drops the BufferAttribute arrays.
+  const mask=createStreetMask(geometry,tile.locations,g.ids,buildings,contains);
   mask();
   return {mesh,mask};
 }
@@ -235,12 +247,14 @@ async function nearMesh(tile:CompiledTile,materials:THREE.Material[],sacredMat:T
   for(const [site,list] of sacredBySite){
     const geo=buildSacredGeometry(list,ground,'full');
     if(!geo)continue;
+    releaseGeometryOnUpload(geo, { skipBounds: true });
     const near=new THREE.Mesh(geo,sacredMat);
     near.name='regional-sacred-buildings';
     near.layers.enable(SHADOW_LAYER);
     const farGeo=buildSacredGeometry(list,ground,'far');
     let far:THREE.Mesh|null=null;
     if(farGeo){
+      releaseGeometryOnUpload(farGeo, { skipBounds: true });
       far=new THREE.Mesh(farGeo,sacredMat);
       far.name='regional-sacred-buildings-far';
       far.layers.enable(SHADOW_LAYER);
@@ -261,6 +275,7 @@ async function nearMesh(tile:CompiledTile,materials:THREE.Material[],sacredMat:T
     for(const [site,data] of sites){
       const city=await buildCityAsync(env,{height:ground},data,()=>true,lite ? .6 : 1,current,()=>false,undefined,undefined,false);
       if(!city){dispose();return null;}
+      releaseObjectGeometriesOnUpload(city.group);
       cities.push({site,city});
       for(const mat of city.materials)clipCityMaterial(mat,boundary);
       city.group.traverse(o=>{if(o.userData.depthMaterial)o.layers.enable(SHADOW_LAYER);});
@@ -316,7 +331,7 @@ function skylineMesh(g:Skyline,material:THREE.Material,beaconMat:THREE.ShaderMat
     new THREE.Vector3(bounds[3],bounds[4],bounds[5])).getBoundingSphere(new THREE.Sphere());
   releaseGeometryOnUpload(geometry, { keep: ['index'], skipBounds: true });
   const beacons=aviationBeaconPoints(g.beaconPos,g.beaconMeta,beaconMat);
-  if(beacons)mesh.add(beacons);
+  if(beacons){releaseGeometryOnUpload(beacons.geometry);mesh.add(beacons);}
   const children=[...new Set(ranges.map(r=>r.tile))];
   let signature='';
   const indices=new Uint32Array(g.positions.length/3);

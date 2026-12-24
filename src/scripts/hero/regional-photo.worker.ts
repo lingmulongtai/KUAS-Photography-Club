@@ -16,11 +16,23 @@ interface CancelRequest {
   id: number;
 }
 
-type WorkerRequest = ComposeRequest | CancelRequest;
+interface ConfigRequest {
+  type: 'config';
+  maxCacheEntries: number;
+}
+
+type WorkerRequest = ComposeRequest | CancelRequest | ConfigRequest;
 
 const activeJobs = new Map<number, AbortController>();
 const blobCache = new Map<string, Blob | null>();
-let maxCacheEntries = 360;
+let maxCacheEntries = 180;
+
+function applyCacheLimit(limit?: number) {
+  if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) {
+    maxCacheEntries = Math.max(32, Math.min(500, Math.round(limit)));
+    trimCache();
+  }
+}
 
 function normalizeTilePx(value?: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return TILE_PX;
@@ -98,10 +110,7 @@ async function drawTile(
 }
 
 async function runCompose(req: ComposeRequest) {
-  if (typeof req.cacheLimit === 'number' && Number.isFinite(req.cacheLimit) && req.cacheLimit > 0) {
-    maxCacheEntries = Math.max(32, Math.min(500, Math.round(req.cacheLimit)));
-    trimCache();
-  }
+  applyCacheLimit(req.cacheLimit);
   const controller = new AbortController();
   const { signal } = controller;
   activeJobs.set(req.id, controller);
@@ -159,6 +168,10 @@ async function runCompose(req: ComposeRequest) {
 }
 
 self.onmessage = ({ data }: MessageEvent<WorkerRequest>) => {
+  if (data.type === 'config') {
+    applyCacheLimit(data.maxCacheEntries);
+    return;
+  }
   if (data.type === 'cancel') {
     const ctrl = activeJobs.get(data.id);
     if (ctrl) {
