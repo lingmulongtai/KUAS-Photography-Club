@@ -3,6 +3,14 @@ import { M_PER_DEG_LAT, ORIGIN } from './geo.ts';
 import { metricScaleAtLat } from './airports-data.ts';
 import { viewForward } from './spacemouse-camera.ts';
 import type { BuildingColliderQuery } from './building-collider.ts';
+import {
+  BIRD_SPEED_DEFAULT,
+  BIRD_SPEED_MAX,
+  BIRD_SPEED_MIN,
+  clampBirdSpeed,
+} from './flight-prefs.ts';
+
+export { BIRD_SPEED_DEFAULT, BIRD_SPEED_MAX, BIRD_SPEED_MIN, clampBirdSpeed };
 
 const RAD = Math.PI / 180;
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -24,10 +32,6 @@ const wrapAngle180 = (deg: number) => ((((deg + 180) % 360) + 360) % 360) - 180;
 export const BIRD_BASE_SPEED = 22;
 /** Speed multiplier while boost (Shift / Space / touch Boost) is held. */
 export const BIRD_BOOST_MULT = 2.5;
-/** Allowed speed slider range and default value. */
-export const BIRD_SPEED_MIN = 0.5;
-export const BIRD_SPEED_MAX = 3.0;
-export const BIRD_SPEED_DEFAULT = 1.0;
 
 /** Pitch angle limits (degrees: + nose up / climb, - nose down / steep stoop dive). */
 export const BIRD_PITCH_MIN_DEG = -60;
@@ -215,12 +219,6 @@ export interface BirdChaseCameraState {
   smoothCamRoof: number;
   /** Spring-arm distance scale in (0, 1] pulling chase camera cleanly clear of intervening walls. */
   armScale?: number;
-}
-
-/** Clamp and sanitize the persisted speed slider value to [0.5, 3.0]. */
-export function clampBirdSpeed(value: number): number {
-  if (!Number.isFinite(value)) return BIRD_SPEED_DEFAULT;
-  return clamp(value, BIRD_SPEED_MIN, BIRD_SPEED_MAX);
 }
 
 /**

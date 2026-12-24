@@ -14,32 +14,36 @@ import { createSkyTime, wrapDay } from './sky-time';
 import { mountGlassRefraction } from './glisse-refraction';
 import { enhanceSelect } from './custom-select';
 import { refreshCustomScrollbars } from '../custom-scrollbar';
-import { BIRD_SPEED_DEFAULT, clampBirdSpeed } from './bird-flight';
-import { SCENIC_FLIGHT_PLANS } from './airliner-flight';
+import { BIRD_SPEED_DEFAULT, SCENIC_FLIGHT_PLANS, clampBirdSpeed } from './flight-prefs';
 import { parseWeatherChoice, WEATHER_STORAGE_KEY, type WeatherChoice } from './cloud-weather';
-import { parseSoundMode, SOUND_STORAGE_KEY, type SoundMode } from './hero-audio';
+import { parseSoundMode, SOUND_STORAGE_KEY, type SoundMode } from './sound-prefs';
 import type { TourRect } from './map-tour';
-import { isHeroTourStep } from '../site-tour';
-import { connectHeroTour, type HeroTourHandle } from '../site-tour-runtime';
+import type { HeroTourHandle } from '../site-tour-runtime';
 import { SPOTS, type SpotId } from '../../data/spots';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, NATIONWIDE_LANDMARKS, HERO_SPOT_GROUPS, PANORAMA_VIEWS, VIEWS, isNationwideView, spotDestination } from './views';
 import { AIRPORTS_CATALOG, getAirportApproachRunways } from './airports-data';
-import { encodeViewHash, type ViewShareState } from './view-share';
-import { buildSpotWorksHref, findNearestVerifiedSpotWorks, type NearbySpotWorksMatch } from './spot-works';
+import type { ViewShareState } from './view-share';
+import type { NearbySpotWorksMatch } from './spot-works';
 import type { CinemaCut } from './cinema-mode';
 import type { HeroTrip } from './labels';
 import type {Season} from './seasons';
 import type { LiveKyotoWeather } from '../../lib/jma-weather';
 import type { RideSeat, RideSnapshot } from './ride-mode';
 import type { SpaceMouseCap, SpaceMouseStatus } from './spacemouse-input';
-import { DEFAULT_SPACEMOUSE_SETTINGS, type SpaceMouseSettings } from './spacemouse-camera';
-import { canConnectDriverWithoutPrompt } from './spacemouse-navlib';
+import type { SpaceMouseSettings } from './spacemouse-camera';
 import { toLocal } from './geo';
-import { mountMinimap, type MinimapController, type MinimapHitResult, type MinimapZoomMode } from './minimap';
+import type { MinimapController, MinimapFlightPlan, MinimapHitResult, MinimapPose, MinimapZoomMode } from './minimap';
 import { createMinimalFullscreenSync } from './minimal-fullscreen';
 
 const RIDE_SPEEDS = [0.5, 1, 2, 4] as const;
 const RIDE_UI_ENABLED = false;
+const DEFAULT_SPACEMOUSE_FALLBACK: Readonly<SpaceMouseSettings> = {
+  mode: 'earth',
+  direction: 'camera',
+  speed: 1,
+  horizonLock: true,
+  dominant: false,
+};
 
 interface SceneDriver {
   mountStage: typeof import('../gl/stage').mountStage;
@@ -51,9 +55,29 @@ export async function startHome(driver?: SceneDriver) {
   const hero = stage?.closest<HTMLElement>('.hero');
   if (!stage || !hero) return;
   let en = hero.dataset.lang === 'en';
+  let viewShareMod: typeof import('./view-share') | null = null;
+  let viewSharePromise: Promise<typeof import('./view-share')> | null = null;
+  const loadViewShare = () => {
+    if (viewShareMod) return Promise.resolve(viewShareMod);
+    viewSharePromise ??= import('./view-share').then((m) => {
+      viewShareMod = m;
+      return m;
+    });
+    return viewSharePromise;
+  };
+  let spotWorksMod: typeof import('./spot-works') | null = null;
+  let spotWorksPromise: Promise<typeof import('./spot-works')> | null = null;
+  const loadSpotWorks = () => {
+    if (spotWorksMod) return Promise.resolve(spotWorksMod);
+    spotWorksPromise ??= import('./spot-works').then((m) => {
+      spotWorksMod = m;
+      return m;
+    });
+    return spotWorksPromise;
+  };
   const hasShareHash = location.hash.startsWith('#v=');
   const initialShare: ViewShareState | null = hasShareHash
-    ? (await import('./view-share')).decodeViewHash(location.hash)
+    ? (await loadViewShare()).decodeViewHash(location.hash)
     : null;
   if (hasShareHash && typeof history !== 'undefined') {
     history.replaceState(history.state, '', location.pathname + location.search);
@@ -253,6 +277,7 @@ export async function startHome(driver?: SceneDriver) {
   const mobileExplore=matchMedia('(max-width: 900px)');
   let exploreGuideOpen = false;
   let heroTour: HeroTourHandle | null = null;
+  let ensureHeroTour: () => Promise<HeroTourHandle | null> = async () => null;
   // Declared before the tour hookup: a tour resumed from session calls onOpenChange during connectHeroTour.
   let demo: ReturnType<SceneDriver['createHero']> | null = null;
   const updateExploreGuide = () => {
@@ -293,13 +318,23 @@ export async function startHome(driver?: SceneDriver) {
       updateExploreGuide();
       return;
     }
-    if (heroTour?.isOpen()) heroTour.close(false, { clearSession: true, markSeen: true });
-    else heroTour?.open(0, true);
+    if (heroTour?.isOpen()) {
+      heroTour.close(false, { clearSession: true, markSeen: true });
+      return;
+    }
+    void ensureHeroTour().then((t) => {
+      if (!t || hero.classList.contains('is-exploring') || hero.classList.contains('no-3d')) return;
+      if (t.isOpen()) t.close(false, { clearSession: true, markSeen: true });
+      else t.open(0, true);
+    });
   });
   exploreGuideTourBtn?.addEventListener('click', () => {
     exploreGuideOpen = false;
     updateExploreGuide();
-    heroTour?.open(0, true);
+    void ensureHeroTour().then((t) => {
+      if (!t || hero.classList.contains('no-3d')) return;
+      t.open(0, true);
+    });
   });
   mobileExplore.addEventListener('change', () => {
     updateExploreGuide();
@@ -1451,7 +1486,7 @@ export async function startHome(driver?: SceneDriver) {
   let pendingPostFlightWorksCheck = false;
 
   const buildCurrentViewHash = (): string | null => {
-    if (!demo) return null;
+    if (!demo || !viewShareMod) return null;
     const share = demo.getShareState();
     const { year, month, day } = activeYmd();
     const fullState: ViewShareState = {
@@ -1461,12 +1496,17 @@ export async function startHome(driver?: SceneDriver) {
         ? { d: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}` }
         : {}),
     };
-    return encodeViewHash(fullState);
+    return viewShareMod.encodeViewHash(fullState);
   };
 
   const withHeroReturnHref = (baseHref: string): string => {
+    if (!spotWorksMod || !viewShareMod) {
+      void loadViewShare();
+      void loadSpotWorks();
+      return baseHref;
+    }
     const hash = buildCurrentViewHash();
-    return buildSpotWorksHref(baseHref, hash, en ? 'en' : 'ja');
+    return spotWorksMod.buildSpotWorksHref(baseHref, hash, en ? 'en' : 'ja');
   };
 
   const hideSpotWorksCta = () => {
@@ -1501,10 +1541,18 @@ export async function startHome(driver?: SceneDriver) {
       hideSpotWorksCta();
       return;
     }
-    const match = findNearestVerifiedSpotWorks(wx, wz, stageTrips, 650);
+    if (!spotWorksMod || !viewShareMod) {
+      void Promise.all([loadSpotWorks(), loadViewShare()]).then(() => {
+        if (demo && !minimalActive && !cinemaActive && !rideActive) {
+          updateSpotWorksNear(wx, wz, force);
+        }
+      });
+      return;
+    }
+    const match = spotWorksMod.findNearestVerifiedSpotWorks(wx, wz, stageTrips, 650);
     if (!match) {
       if (dismissedSpotWorksId) {
-        const wider = findNearestVerifiedSpotWorks(wx, wz, stageTrips, 900);
+        const wider = spotWorksMod.findNearestVerifiedSpotWorks(wx, wz, stageTrips, 900);
         if (!wider || wider.spotId !== dismissedSpotWorksId) dismissedSpotWorksId = null;
       }
       hideSpotWorksCta();
@@ -1521,30 +1569,67 @@ export async function startHome(driver?: SceneDriver) {
     renderSpotWorksCta(match);
   };
 
+  const navigateWithHeroReturn = (e: MouseEvent, anchor: HTMLAnchorElement, baseHref: string) => {
+    if (spotWorksMod && viewShareMod) {
+      anchor.href = withHeroReturnHref(baseHref);
+      return;
+    }
+    if (
+      e.defaultPrevented ||
+      e.button !== 0 ||
+      e.metaKey ||
+      e.ctrlKey ||
+      e.shiftKey ||
+      e.altKey ||
+      anchor.target === '_blank'
+    ) {
+      void loadViewShare();
+      void loadSpotWorks();
+      return;
+    }
+    e.preventDefault();
+    void Promise.all([loadSpotWorks(), loadViewShare()]).then(
+      () => {
+        const href = withHeroReturnHref(baseHref);
+        anchor.href = href;
+        location.assign(href);
+      },
+      () => {
+        location.assign(baseHref);
+      },
+    );
+  };
+
   if (spotWorksLink) {
     const refreshSpotWorksLink = () => {
       if (activeSpotWorksMatch) spotWorksLink.href = withHeroReturnHref(activeSpotWorksMatch.primaryHref);
     };
     spotWorksLink.addEventListener('pointerenter', refreshSpotWorksLink);
     spotWorksLink.addEventListener('focus', refreshSpotWorksLink);
-    spotWorksLink.addEventListener('click', refreshSpotWorksLink);
+    spotWorksLink.addEventListener('click', (e) => {
+      if (activeSpotWorksMatch) navigateWithHeroReturn(e, spotWorksLink, activeSpotWorksMatch.primaryHref);
+    });
   }
   spotWorksCloseBtn?.addEventListener('click', () => {
     if (activeSpotWorksMatch) dismissedSpotWorksId = activeSpotWorksMatch.spotId;
     hideSpotWorksCta();
   });
-  const refreshTripLinkFromAttr = (target: EventTarget | null) => {
+  const refreshTripLinkFromAttr = (target: EventTarget | null, clickEvent?: MouseEvent) => {
     if (!(target instanceof Element)) return;
     const anchor = target.closest<HTMLAnchorElement>('a[data-base-trip-href], .campus-card a[href^="/trips/"]');
     if (!anchor) return;
     const baseHref = anchor.dataset.baseTripHref ?? anchor.getAttribute('href') ?? '';
     if (!baseHref.startsWith('/trips')) return;
     if (!anchor.dataset.baseTripHref) anchor.dataset.baseTripHref = baseHref.split('?')[0];
-    anchor.href = withHeroReturnHref(anchor.dataset.baseTripHref);
+    if (clickEvent) {
+      navigateWithHeroReturn(clickEvent, anchor, anchor.dataset.baseTripHref);
+    } else {
+      anchor.href = withHeroReturnHref(anchor.dataset.baseTripHref);
+    }
   };
   hero.addEventListener('pointerdown', (e) => refreshTripLinkFromAttr(e.target), true);
   hero.addEventListener('focusin', (e) => refreshTripLinkFromAttr(e.target), true);
-  hero.addEventListener('click', (e) => refreshTripLinkFromAttr(e.target), true);
+  hero.addEventListener('click', (e) => refreshTripLinkFromAttr(e.target, e), true);
 
   const stageTrips = JSON.parse(stage.dataset.trips ?? '[]') as HeroTrip[];
   let viewArrived = false;
@@ -1745,75 +1830,119 @@ export async function startHome(driver?: SceneDriver) {
     return { left: r.left, top: r.top, width: r.width, height: r.height };
   };
 
-  if (tourEl && tourCard1 && tourCard2) {
-    heroTour = connectHeroTour({
-      hero,
-      tourEl,
-      card1: tourCard1,
-      card2: tourCard2,
-      getLang: () => (en ? 'en' : 'ja'),
-      getStep1Layout: () => {
-        const vw = window.innerWidth;
-        const vh = window.innerHeight;
-        const controlsR = visibleRect(heroControls, true);
-        const viewsR = visibleRect(viewBar, true);
-        const spotR = visibleRect(hero.querySelector('.spot-nav'), true);
-        const skyToggleR = visibleRect(skyToggle, true);
-        const skyChipR = visibleRect(skyChip, true);
-        const headerR = visibleRect(siteHeader, true);
-        const heroTitleR = vw > 900 ? visibleRect(hero.querySelector('.copy h1'), true) : null;
-        const avoid = [headerR, controlsR, viewsR, spotR, skyToggleR, skyChipR, heroTitleR].filter((r): r is TourRect => !!r);
-        const topBandBottom = Math.max(
-          headerR ? headerR.top + headerR.height : 72,
-          controlsR ? controlsR.top + controlsR.height : 0,
-          viewsR ? viewsR.top + viewsR.height : 0,
-          spotR ? spotR.top + spotR.height : 0,
-        );
-        const skyBox = skyToggleR ?? skyChipR;
-        return {
-          avoid,
-          topBandBottom,
-          skyTop: skyBox ? skyBox.top : vh - 12,
-          skyBottom: skyBox ? skyBox.top + skyBox.height : vh - 12,
-          skyLeft: skyChipR?.left,
-        };
-      },
-      canAutoOpen: () =>
-        introGone &&
-        sceneReady &&
-        !hero.classList.contains('no-3d') &&
-        !document.documentElement.classList.contains('screenshot-preview') &&
-        !initialShare &&
-        !birdActive &&
-        !rideActive &&
-        !cinemaActive &&
-        !minimalActive &&
-        !demo?.exploring &&
-        !siteHeader?.classList.contains('open') &&
-        window.scrollY <= hero.offsetHeight / 3 &&
-        hero.getBoundingClientRect().bottom > 120,
-      onBeforeOpen: () => {
-        if (isAtlasOpen()) setAtlasOpen(false);
-        if (birdActive) demo?.setBirdFlight(false, false);
-      },
-      onEnterExplore: () => {
-        if (demo && !demo.exploring) demo.setExploring(true);
-      },
-      onOpenChange: () => {
-        updateExploreGuide();
-      },
-      onInvalidateLabels: () => {
-        demo?.invalidateLabels?.();
-      },
-      getRestoreFocusTarget: () => exploreHelp,
-    });
+  const canAutoOpenHeroTour = () =>
+    introGone &&
+    sceneReady &&
+    !hero.classList.contains('no-3d') &&
+    !document.documentElement.classList.contains('screenshot-preview') &&
+    !initialShare &&
+    !birdActive &&
+    !rideActive &&
+    !cinemaActive &&
+    !minimalActive &&
+    !demo?.exploring &&
+    !siteHeader?.classList.contains('open') &&
+    window.scrollY <= hero.offsetHeight / 3 &&
+    hero.getBoundingClientRect().bottom > 120;
+
+  const hasActiveTourSession = () => {
+    try {
+      return typeof sessionStorage !== 'undefined' && Boolean(sessionStorage.getItem('kuas-site-tour-v1'));
+    } catch {
+      return false;
+    }
+  };
+
+  const hasSeenMapTour = () => {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem('kuas-map-tour-v1') === '1';
+    } catch {
+      return false;
+    }
+  };
+
+  let heroTourPromise: Promise<HeroTourHandle | null> | null = null;
+  let tourCancelGen = 0;
+
+  ensureHeroTour = () => {
+    if (heroTour) return Promise.resolve(heroTour);
+    if (!tourEl || !tourCard1 || !tourCard2) return Promise.resolve(null);
+    heroTourPromise ??= import('../site-tour-runtime')
+      .then(({ connectHeroTour }) => {
+        if (heroTour) return heroTour;
+        heroTour = connectHeroTour({
+          hero,
+          tourEl,
+          card1: tourCard1,
+          card2: tourCard2,
+          getLang: () => (en ? 'en' : 'ja'),
+          getStep1Layout: () => {
+            const vw = window.innerWidth;
+            const vh = window.innerHeight;
+            const controlsR = visibleRect(heroControls, true);
+            const viewsR = visibleRect(viewBar, true);
+            const spotR = visibleRect(hero.querySelector('.spot-nav'), true);
+            const skyToggleR = visibleRect(skyToggle, true);
+            const skyChipR = visibleRect(skyChip, true);
+            const headerR = visibleRect(siteHeader, true);
+            const heroTitleR = vw > 900 ? visibleRect(hero.querySelector('.copy h1'), true) : null;
+            const avoid = [headerR, controlsR, viewsR, spotR, skyToggleR, skyChipR, heroTitleR].filter((r): r is TourRect => !!r);
+            const topBandBottom = Math.max(
+              headerR ? headerR.top + headerR.height : 72,
+              controlsR ? controlsR.top + controlsR.height : 0,
+              viewsR ? viewsR.top + viewsR.height : 0,
+              spotR ? spotR.top + spotR.height : 0,
+            );
+            const skyBox = skyToggleR ?? skyChipR;
+            return {
+              avoid,
+              topBandBottom,
+              skyTop: skyBox ? skyBox.top : vh - 12,
+              skyBottom: skyBox ? skyBox.top + skyBox.height : vh - 12,
+              skyLeft: skyChipR?.left,
+            };
+          },
+          canAutoOpen: canAutoOpenHeroTour,
+          onBeforeOpen: () => {
+            if (isAtlasOpen()) setAtlasOpen(false);
+            if (birdActive) demo?.setBirdFlight(false, false);
+          },
+          onEnterExplore: () => {
+            if (demo && !demo.exploring) demo.setExploring(true);
+          },
+          onOpenChange: () => {
+            updateExploreGuide();
+          },
+          onInvalidateLabels: () => {
+            demo?.invalidateLabels?.();
+          },
+          getRestoreFocusTarget: () => exploreHelp,
+        });
+        return heroTour;
+      })
+      .catch((err) => {
+        heroTourPromise = null;
+        console.warn('Site tour unavailable', err);
+        return null;
+      });
+    return heroTourPromise;
+  };
+
+  if (tourEl && tourCard1 && tourCard2 && hasActiveTourSession()) {
+    void ensureHeroTour();
   }
 
   const closeTour = (restoreFocus = false) => {
+    tourCancelGen++;
     heroTour?.close(restoreFocus, { clearSession: true, markSeen: false });
   };
   const offerFirstVisitTour = () => {
-    heroTour?.openFirstVisit();
+    if (!tourEl || !tourCard1 || !tourCard2) return;
+    if (!canAutoOpenHeroTour() || hasSeenMapTour() || hasActiveTourSession()) return;
+    const gen = tourCancelGen;
+    void ensureHeroTour().then((t) => {
+      if (gen === tourCancelGen) t?.openFirstVisit();
+    });
   };
 
   document.addEventListener('hero:intro-done', () => {
@@ -1837,7 +1966,9 @@ export async function startHome(driver?: SceneDriver) {
   const removeRefraction = () => { stopRefraction.forEach(stop => stop()); stopRefraction = []; };
   window.addEventListener('pagehide', event => { if (!event.persisted) removeRefraction(); });
   const fallback = () => {
-    if (heroTour && isHeroTourStep(heroTour.getStepIndex())) closeTour(false);
+    tourCancelGen++;
+    const activeTourStep = heroTour?.getStepIndex();
+    if (activeTourStep === 0 || activeTourStep === 1) closeTour(false);
     if (isAtlasOpen()) setAtlasOpen(false);
     hero.classList.remove('is-atlas-open');
     document.documentElement.classList.remove('hero-atlas-open');
@@ -1933,7 +2064,7 @@ export async function startHome(driver?: SceneDriver) {
           const smStatus = demo?.spaceMouse.getStatus();
           if (smStatus?.supported && smToggle) {
             smToggle.disabled = false;
-            syncSpaceMouseUI(smStatus, demo?.spaceMouse.getSettings() ?? { ...DEFAULT_SPACEMOUSE_SETTINGS });
+            syncSpaceMouseUI(smStatus, demo?.spaceMouse.getSettings() ?? { ...DEFAULT_SPACEMOUSE_FALLBACK });
           }
           rideRouteSelect.disabled = false;
           rideRouteCustom.sync();
@@ -1954,6 +2085,12 @@ export async function startHome(driver?: SceneDriver) {
           if (!stopRefraction.length) stopRefraction = [mountGlassRefraction(viewBar), mountGlassRefraction(hero.querySelector<HTMLElement>('.time-thumb')!)];
           document.dispatchEvent(new Event('hero:ready'));
           sceneReady=true; syncSpaceMouseVisibility(); updateExploreGuide(); offerFirstVisitTour();
+          const warmTripLinkHelpers = () => {
+            void loadViewShare();
+            void loadSpotWorks();
+          };
+          if (typeof requestIdleCallback === 'function') requestIdleCallback(warmTripLinkHelpers, { timeout: 2500 });
+          else window.setTimeout(warmTripLinkHelpers, 1500);
         },
         onError: fallback,
         onAreaLoading: loading=>{areaStatus.hidden=!loading;},
@@ -2142,9 +2279,11 @@ export async function startHome(driver?: SceneDriver) {
       smSettingsLoaded = true;
       syncSpaceMouseUI(h.spaceMouse.getStatus(), h.spaceMouse.getSettings());
       if (smDriverOptIn && h.spaceMouse.getStatus().driverSupported) {
-        void canConnectDriverWithoutPrompt().then((allowed) => {
-          if (allowed) void h.spaceMouse.connectDriver(2000);
-        });
+        void import('./spacemouse-navlib').then(({ canConnectDriverWithoutPrompt }) =>
+          canConnectDriverWithoutPrompt().then((allowed) => {
+            if (allowed) void h.spaceMouse.connectDriver(2000);
+          }),
+        );
       }
       return (demo = h);
     },
@@ -3371,13 +3510,109 @@ export async function startHome(driver?: SceneDriver) {
       flyToAtlasHit(hit);
     };
 
-    const minimap: MinimapController = mountMinimap(minimapEl, {
-      lang: en ? 'en' : 'ja',
-      reducedMotion: () => motion.matches,
-      clickMode: 'smart',
-      onHover: handleMinimapHover,
-      onSelect: handleMinimapSelect,
-    });
+    let minimapCtrl: MinimapController | null = null;
+    let minimapLoadPromise: Promise<MinimapController | null> | null = null;
+    let minimapDestroyed = false;
+    let pendingMinimapMode: MinimapZoomMode = 'local';
+    let pendingMinimapVisible = false;
+    let pendingMinimapExpanded: { expanded: boolean; opts?: { mode?: MinimapZoomMode } } | null = null;
+    let pendingMinimapPose: MinimapPose | null = null;
+    let pendingMinimapFlightPlan: MinimapFlightPlan | null = null;
+
+    const nextZoomModeLocal = (mode: MinimapZoomMode): MinimapZoomMode =>
+      mode === 'local' ? 'region' : mode === 'region' ? 'japan' : 'local';
+
+    const ensureMinimapMounted = (): Promise<MinimapController | null> => {
+      if (minimapDestroyed) return Promise.resolve(null);
+      if (minimapCtrl) return Promise.resolve(minimapCtrl);
+      minimapLoadPromise ??= import('./minimap')
+        .then(({ mountMinimap }) => {
+          if (minimapDestroyed) return null;
+          const ctrl = mountMinimap(minimapEl, {
+            lang: en ? 'en' : 'ja',
+            reducedMotion: () => motion.matches,
+            clickMode: 'smart',
+            initialMode: pendingMinimapMode,
+            expanded: pendingMinimapExpanded?.expanded ?? false,
+            flightPlan: pendingMinimapFlightPlan,
+            onHover: handleMinimapHover,
+            onSelect: handleMinimapSelect,
+          });
+          minimapCtrl = ctrl;
+          if (pendingMinimapExpanded) {
+            ctrl.setExpanded(pendingMinimapExpanded.expanded, { mode: pendingMinimapMode });
+          } else if (pendingMinimapMode !== 'local') {
+            ctrl.setMode(pendingMinimapMode);
+          }
+          ctrl.setFlightPlan(pendingMinimapFlightPlan);
+          if (pendingMinimapPose) ctrl.update(pendingMinimapPose);
+          ctrl.setVisible(pendingMinimapVisible);
+          syncMinimapControlsUi();
+          if (pendingMinimapVisible || atlasOpen) {
+            requestAnimationFrame(() => minimapCtrl?.resize());
+          }
+          return ctrl;
+        })
+        .catch((err) => {
+          minimapLoadPromise = null;
+          console.warn('Minimap unavailable', err);
+          return null;
+        });
+      return minimapLoadPromise;
+    };
+
+    const minimap = {
+      update(pose: MinimapPose) {
+        pendingMinimapPose = pose;
+        minimapCtrl?.update(pose);
+      },
+      setVisible(visible: boolean) {
+        pendingMinimapVisible = visible;
+        if (minimapCtrl) {
+          minimapCtrl.setVisible(visible);
+        } else if (visible) {
+          void ensureMinimapMounted();
+        }
+      },
+      setLanguage(lang: 'ja' | 'en') {
+        minimapCtrl?.setLanguage(lang);
+      },
+      toggleMode() {
+        if (minimapCtrl) {
+          minimapCtrl.toggleMode();
+        } else {
+          pendingMinimapMode = nextZoomModeLocal(pendingMinimapMode);
+          if (pendingMinimapExpanded) {
+            pendingMinimapExpanded = { ...pendingMinimapExpanded, opts: { mode: pendingMinimapMode } };
+          }
+          void ensureMinimapMounted();
+        }
+      },
+      getMode(): MinimapZoomMode {
+        return minimapCtrl ? minimapCtrl.getMode() : pendingMinimapMode;
+      },
+      setExpanded(expanded: boolean, opts?: { mode?: MinimapZoomMode }) {
+        pendingMinimapExpanded = { expanded, opts };
+        if (opts?.mode) pendingMinimapMode = opts.mode;
+        if (minimapCtrl) {
+          minimapCtrl.setExpanded(expanded, opts);
+        } else if (expanded) {
+          void ensureMinimapMounted();
+        }
+      },
+      setFlightPlan(plan: MinimapFlightPlan | null) {
+        pendingMinimapFlightPlan = plan;
+        minimapCtrl?.setFlightPlan(plan);
+      },
+      resize() {
+        minimapCtrl?.resize();
+      },
+      destroy() {
+        minimapDestroyed = true;
+        minimapCtrl?.destroy();
+        minimapCtrl = null;
+      },
+    };
     let minimapTimer = 0;
 
     const pushMinimapPose = () => {
