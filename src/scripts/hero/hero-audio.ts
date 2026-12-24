@@ -51,6 +51,8 @@ export interface EagleAudioInput {
   spreadBrake: number;
   thermalLift: number;
   cloudVeil: number;
+  /** Optional instantaneous load factor in Gs (1.0 = level flight; >1.5 = pull-up wind/feather strain). */
+  gLoad?: number;
 }
 
 export interface EagleAudioParams {
@@ -58,6 +60,7 @@ export interface EagleAudioParams {
   windFreq: number;
   diveGain: number;
   diveFreq: number;
+  diveQ: number;
   thermalGain: number;
   thermalFreq: number;
   pan: number;
@@ -70,12 +73,22 @@ export function computeEagleAudioParams(input: EagleAudioInput, out?: EagleAudio
       out.windFreq = 280;
       out.diveGain = 0;
       out.diveFreq = 800;
+      out.diveQ = 2.4;
       out.thermalGain = 0;
       out.thermalFreq = 0;
       out.pan = 0;
       return out;
     }
-    return { windGain: 0, windFreq: 280, diveGain: 0, diveFreq: 800, thermalGain: 0, thermalFreq: 0, pan: 0 };
+    return {
+      windGain: 0,
+      windFreq: 280,
+      diveGain: 0,
+      diveFreq: 800,
+      diveQ: 2.4,
+      thermalGain: 0,
+      thermalFreq: 0,
+      pan: 0,
+    };
   }
   const landed = input.phase === 'landed';
   const speedNorm = smooth01(input.speed, 6, 72);
@@ -84,16 +97,31 @@ export function computeEagleAudioParams(input: EagleAudioInput, out?: EagleAudio
   const climb = smooth01(input.vy, 2, 16);
   const brake = clamp(input.spreadBrake, 0, 1);
   const cloud = clamp(input.cloudVeil, 0, 1);
+  const gLoad = input.gLoad !== undefined ? clamp(input.gLoad, 0, 8) : 1;
+  // Aerodynamic wind/feather strain during hard stoop pull-ups (gLoad > 1.5 G)
+  const gStrain = landed || gLoad <= 1.5 ? 0 : smooth01(gLoad, 1.5, 4.2);
 
   const windGain = landed
     ? 0.012
-    : clamp(0.032 + speedNorm * 0.21 + boost * 0.085 + brake * 0.045 + cloud * 0.055, 0, 0.36);
+    : clamp(
+        0.032 + speedNorm * 0.21 + boost * 0.085 + brake * 0.045 + cloud * 0.055 + gStrain * (0.045 + speedNorm * 0.03),
+        0,
+        0.38,
+      );
   const windFreq = landed
     ? 220
-    : clamp(250 + speedNorm * 820 + boost * 310 + dive * 420 - climb * 85 + brake * 140, 180, 2100);
+    : clamp(
+        250 + speedNorm * 820 + boost * 310 + dive * 420 - climb * 85 + brake * 140 + gStrain * 210,
+        180,
+        2150,
+      );
 
-  const diveGain = landed ? 0 : clamp(dive * (0.04 + speedNorm * 0.14) + boost * 0.035, 0, 0.20);
-  const diveFreq = clamp(680 + speedNorm * 720 + dive * 560 + boost * 220, 520, 2200);
+  const diveGain = landed
+    ? 0
+    : clamp(dive * (0.04 + speedNorm * 0.14) + boost * 0.035 + gStrain * (0.03 + speedNorm * 0.045), 0, 0.22);
+  const diveFreq = clamp(680 + speedNorm * 720 + dive * 560 + boost * 220 + gStrain * 180, 520, 2250);
+  // Lower Q widens the dive bandpass filter during hard pull-ups for broad aerodynamic wing rush
+  const diveQ = landed ? 2.4 : clamp(lerp(2.4, 1.35, gStrain), 1.35, 2.4);
 
   // Airy high-mid rising updraft shimmer when the Golden Eagle catches mountain thermals
   const lift = clamp(input.thermalLift, 0, 3);
@@ -107,12 +135,13 @@ export function computeEagleAudioParams(input: EagleAudioInput, out?: EagleAudio
     out.windFreq = windFreq;
     out.diveGain = diveGain;
     out.diveFreq = diveFreq;
+    out.diveQ = diveQ;
     out.thermalGain = thermalGain;
     out.thermalFreq = thermalFreq;
     out.pan = pan;
     return out;
   }
-  return { windGain, windFreq, diveGain, diveFreq, thermalGain, thermalFreq, pan };
+  return { windGain, windFreq, diveGain, diveFreq, diveQ, thermalGain, thermalFreq, pan };
 }
 
 export interface AirlinerAudioInput {
@@ -125,6 +154,8 @@ export interface AirlinerAudioInput {
   reverser: number;
   cameraMode: AirlinerCameraMode;
   cloudVeil: number;
+  /** Optional landing-gear extension blend (0 = retracted, 1 = fully deployed). */
+  gearDeploy?: number;
 }
 
 export interface AirlinerAudioParams {
@@ -133,9 +164,13 @@ export interface AirlinerAudioParams {
   humCutoff: number;
   whineFreq: number;
   whineGain: number;
+  jetFreq: number;
+  jetGain: number;
   airGain: number;
   airFreq: number;
   brakeGain: number;
+  brakeFreq: number;
+  brakeQ: number;
   pan: number;
 }
 
@@ -147,9 +182,13 @@ export function computeAirlinerAudioParams(input: AirlinerAudioInput, out?: Airl
       out.humCutoff = 320;
       out.whineFreq = 420;
       out.whineGain = 0;
+      out.jetFreq = 180;
+      out.jetGain = 0;
       out.airGain = 0;
       out.airFreq = 340;
       out.brakeGain = 0;
+      out.brakeFreq = 380;
+      out.brakeQ = 1.2;
       out.pan = 0;
       return out;
     }
@@ -159,9 +198,13 @@ export function computeAirlinerAudioParams(input: AirlinerAudioInput, out?: Airl
       humCutoff: 320,
       whineFreq: 420,
       whineGain: 0,
+      jetFreq: 180,
+      jetGain: 0,
       airGain: 0,
       airFreq: 340,
       brakeGain: 0,
+      brakeFreq: 380,
+      brakeQ: 1.2,
       pan: 0,
     };
   }
@@ -172,23 +215,42 @@ export function computeAirlinerAudioParams(input: AirlinerAudioInput, out?: Airl
   const reverser = clamp(input.reverser, 0, 1);
   const spoilers = clamp(input.spoilers, 0, 1);
   const cloud = clamp(input.cloudVeil, 0, 1);
+  const gearDeploy = input.gearDeploy !== undefined ? clamp(input.gearDeploy, 0, 1) : 0;
 
-  // Warm, friendly arcade-aviation engine tone (soft dual-triangle + gentle turbofan shimmer)
+  // Aerodynamic wheel-well cavity wind rumble when landing gear is extended in flight
+  const gearCavity =
+    input.phase === 'flying' && gearDeploy > 0.3
+      ? smooth01(gearDeploy, 0.3, 1.0) * smooth01(input.speed, 28, 125)
+      : 0;
+
+  // Warm 787 GEnx tonal core balanced beneath the broadband turbofan rush (headroom-safe below -10 dB limiter)
   const humFreq = clamp(74 + n1 * 92 + speedNorm * 26 + reverser * 18, 64, 230);
-  const humBase = stopped ? 0.036 : 0.052 + n1 * 0.125 + reverser * 0.05;
-  const humGain = humBase * (cockpit ? 0.82 : 1.0);
+  const humBase = stopped ? 0.032 : 0.046 + n1 * 0.106 + reverser * 0.038;
+  const humGain = clamp(humBase * (cockpit ? 0.82 : 1.0), 0, 0.19);
   const humCutoff = (290 + n1 * 720 + speedNorm * 240 + reverser * 320) * (cockpit ? 0.72 : 1.0);
 
   const whineFreq = clamp(370 + n1 * 470 + speedNorm * 90, 320, 1080);
-  const whineGain = (stopped ? 0.008 : 0.011 + n1 * 0.032) * (cockpit ? 0.78 : 1.0);
+  const whineGain = clamp((stopped ? 0.008 : 0.01 + n1 * 0.03) * (cockpit ? 0.78 : 1.0), 0, 0.042);
+
+  // Filtered broadband jet-core / bypass roar noise bed sweeping 140..720 Hz with N1 & reverse thrust
+  const jetBase = stopped ? 0.012 + n1 * 0.016 : 0.016 + n1 * 0.104 + reverser * 0.044;
+  const jetGain = clamp(jetBase * (cockpit ? 0.76 : 1.0), 0, 0.148);
+  const jetFreq = clamp(140 + (n1 * 540 + reverser * 110) * (cockpit ? 0.78 : 1.0), 140, 720);
 
   const airGain = stopped
     ? 0
-    : clamp((0.02 + speedNorm * 0.14 + cloud * 0.045) * (cockpit ? 0.58 : 1.0), 0, 0.22);
-  const airFreq = clamp((280 + speedNorm * 880) * (cockpit ? 0.75 : 1.0), 220, 1450);
+    : clamp((0.02 + speedNorm * 0.135 + cloud * 0.045 + gearCavity * 0.024) * (cockpit ? 0.58 : 1.0), 0, 0.22);
+  const airFreq = clamp((280 + speedNorm * 880 - gearCavity * 95) * (cockpit ? 0.75 : 1.0), 220, 1450);
 
+  // Dynamic reverse-thrust bucket roar (380..1480 Hz) + speedbrake buffet + in-flight gear cavity rumble
   const brakeSpeed = smooth01(input.speed, 10, 85);
-  const brakeGain = stopped ? 0 : clamp((spoilers * 0.10 + reverser * 0.15) * brakeSpeed, 0, 0.24);
+  const revRoar = reverser > 0.2 ? smooth01(reverser, 0.2, 1.0) : 0;
+  const surfaceBrakeGain = (spoilers * 0.095 + reverser * 0.145) * brakeSpeed;
+  const gearCavityGain = gearCavity * 0.048 * (cockpit ? 0.74 : 1.0);
+  const brakeGain = stopped ? 0 : clamp(surfaceBrakeGain + gearCavityGain, 0, 0.24);
+  const brakeRawFreq = 380 + brakeSpeed * (spoilers * 180 + revRoar * 680) + revRoar * 240 + gearCavity * 55;
+  const brakeFreq = clamp(380 + (brakeRawFreq - 380) * (cockpit ? 0.78 : 1.0), 380, 1480);
+  const brakeQ = clamp(1.2 + revRoar * 0.45 + gearCavity * 0.25, 1.2, 1.8);
 
   const pan = stopped ? 0 : clamp(input.bankDeg / 35, -1, 1) * 0.22;
   if (out) {
@@ -197,13 +259,31 @@ export function computeAirlinerAudioParams(input: AirlinerAudioInput, out?: Airl
     out.humCutoff = humCutoff;
     out.whineFreq = whineFreq;
     out.whineGain = whineGain;
+    out.jetFreq = jetFreq;
+    out.jetGain = jetGain;
     out.airGain = airGain;
     out.airFreq = airFreq;
     out.brakeGain = brakeGain;
+    out.brakeFreq = brakeFreq;
+    out.brakeQ = brakeQ;
     out.pan = pan;
     return out;
   }
-  return { humFreq, humGain, humCutoff, whineFreq, whineGain, airGain, airFreq, brakeGain, pan };
+  return {
+    humFreq,
+    humGain,
+    humCutoff,
+    whineFreq,
+    whineGain,
+    jetFreq,
+    jetGain,
+    airGain,
+    airFreq,
+    brakeGain,
+    brakeFreq,
+    brakeQ,
+    pan,
+  };
 }
 
 export type TrainAudioKind = 'shinkansen' | 'commuter' | 'randen';
@@ -1157,12 +1237,14 @@ const _eagleInputScratch: EagleAudioInput = {
   spreadBrake: 0,
   thermalLift: 0,
   cloudVeil: 0,
+  gLoad: undefined,
 };
 const _eagleParamsScratch: EagleAudioParams = {
   windGain: 0,
   windFreq: 280,
   diveGain: 0,
   diveFreq: 800,
+  diveQ: 2.4,
   thermalGain: 0,
   thermalFreq: 0,
   pan: 0,
@@ -1177,6 +1259,7 @@ const _airlinerInputScratch: AirlinerAudioInput = {
   reverser: 0,
   cameraMode: 'chase',
   cloudVeil: 0,
+  gearDeploy: undefined,
 };
 const _airlinerParamsScratch: AirlinerAudioParams = {
   humFreq: 85,
@@ -1184,9 +1267,13 @@ const _airlinerParamsScratch: AirlinerAudioParams = {
   humCutoff: 320,
   whineFreq: 420,
   whineGain: 0,
+  jetFreq: 180,
+  jetGain: 0,
   airGain: 0,
   airFreq: 340,
   brakeGain: 0,
+  brakeFreq: 380,
+  brakeQ: 1.2,
   pan: 0,
 };
 
@@ -1229,6 +1316,7 @@ export interface HeroAudioFrame {
     spreadBrake: number;
     thermalLift: number;
     cloudVeil: number;
+    gLoad?: number;
   };
   airliner?: {
     phase: AirlinerPhase;
@@ -1241,6 +1329,7 @@ export interface HeroAudioFrame {
     stallWarning: boolean;
     gearWarning: boolean;
     cloudVeil: number;
+    gearDeploy?: number;
   };
 }
 
@@ -1256,6 +1345,8 @@ export interface HeroAudioController {
   playGearToggle(down: boolean): void;
   playCameraClick(): void;
   playTouchdown(grade: TouchdownGrade, sinkMps: number, gearWasDown: boolean): void;
+  playNoseTouchdown(speedMps?: number): void;
+  playGpwsCallout(altM: number): void;
   playEagleEvent(kind: 'land' | 'takeoff' | 'roll' | 'bump'): void;
   dispose(): void;
 }
@@ -1362,6 +1453,15 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
   // Global one-shot voice cap tracking (SFX reserve 4 of MAX_ONE_SHOT_VOICES)
   let activeOneShotVoices = 0;
   const voiceTimers = new Set<ReturnType<typeof setTimeout>>();
+  const scheduledEventTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  const clearScheduledEventTimers = () => {
+    for (const timer of scheduledEventTimers) {
+      clearTimeout(timer);
+      voiceTimers.delete(timer);
+    }
+    scheduledEventTimers.clear();
+  };
 
   // Persistent synthesis graph nodes (zero per-frame allocations)
   let masterGain: GainNode | null = null;
@@ -1425,6 +1525,8 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
   let planeHumGain: GainNode | null = null;
   let planeWhineOsc: OscillatorNode | null = null;
   let planeWhineGain: GainNode | null = null;
+  let planeJetFilter: BiquadFilterNode | null = null;
+  let planeJetGain: GainNode | null = null;
   let planeAirFilter: BiquadFilterNode | null = null;
   let planeAirGain: GainNode | null = null;
   let planeBrakeFilter: BiquadFilterNode | null = null;
@@ -1574,6 +1676,17 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     planeWhineGain.connect(planeOut);
     planeWhineOsc.start();
 
+    const planeJetSrc = makeLoopedNoise(ac, pinkBuffer);
+    planeJetFilter = ac.createBiquadFilter();
+    planeJetFilter.type = 'bandpass';
+    planeJetFilter.frequency.value = 260;
+    planeJetFilter.Q.value = 0.78;
+    planeJetGain = ac.createGain();
+    planeJetGain.gain.value = 0;
+    planeJetSrc.connect(planeJetFilter);
+    planeJetFilter.connect(planeJetGain);
+    planeJetGain.connect(planeOut);
+
     const paSrc = makeLoopedNoise(ac, pinkBuffer);
     planeAirFilter = ac.createBiquadFilter();
     planeAirFilter.type = 'bandpass';
@@ -1588,7 +1701,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     const pbSrc = makeLoopedNoise(ac, pinkBuffer);
     planeBrakeFilter = ac.createBiquadFilter();
     planeBrakeFilter.type = 'lowpass';
-    planeBrakeFilter.frequency.value = 620;
+    planeBrakeFilter.frequency.value = 380;
     planeBrakeFilter.Q.value = 1.2;
     planeBrakeGain = ac.createGain();
     planeBrakeGain.gain.value = 0;
@@ -2089,8 +2202,8 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       attack: 0.032,
       dest,
     });
-    // Soft low air-displacement thump beneath the feather whoosh
-    playTone(86 + boost * 16, 0, 0.11, 0.045 * s, 'sine', 44);
+    // Soft low air-displacement thump beneath the feather whoosh (panned with eaglePanner)
+    playTone(86 + boost * 16, 0, 0.11, 0.045 * s, 'sine', 44, { dest });
   };
 
   const triggerThunderRumble = () => {
@@ -2444,7 +2557,10 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     setMode(nextMode: SoundMode) {
       const parsed = parseSoundMode(nextMode);
       mode = parsed;
-      if (parsed !== 'off') {
+      if (parsed === 'off') {
+        pendingChime = null;
+        clearScheduledEventTimers();
+      } else {
         buildGraph();
       }
       syncMasterState();
@@ -2814,6 +2930,9 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
 
       // 2. Eagle Flight
       const eagleActive = frame.flying && frame.vehicle === 'eagle' && Boolean(frame.eagle);
+      if (!eagleActive && scheduledEventTimers.size > 0) {
+        clearScheduledEventTimers();
+      }
       if (eagleActive && frame.eagle) {
         _eagleInputScratch.active = true;
         _eagleInputScratch.phase = frame.eagle.phase;
@@ -2825,6 +2944,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
         _eagleInputScratch.spreadBrake = frame.eagle.spreadBrake;
         _eagleInputScratch.thermalLift = frame.eagle.thermalLift;
         _eagleInputScratch.cloudVeil = frame.eagle.cloudVeil;
+        _eagleInputScratch.gLoad = frame.eagle.gLoad;
       } else {
         _eagleInputScratch.active = false;
         _eagleInputScratch.phase = 'flying';
@@ -2836,12 +2956,14 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
         _eagleInputScratch.spreadBrake = 0;
         _eagleInputScratch.thermalLift = 0;
         _eagleInputScratch.cloudVeil = 0;
+        _eagleInputScratch.gLoad = undefined;
       }
       const ep = computeEagleAudioParams(_eagleInputScratch, _eagleParamsScratch);
       eagleWindGain?.gain.setTargetAtTime(ep.windGain, now, tau);
       eagleWindFilter?.frequency.setTargetAtTime(ep.windFreq, now, tau);
       eagleDiveGain?.gain.setTargetAtTime(ep.diveGain, now, tau);
       eagleDiveFilter?.frequency.setTargetAtTime(ep.diveFreq, now, tau);
+      eagleDiveFilter?.Q.setTargetAtTime(ep.diveQ, now, tau);
       if (ep.thermalGain > 0.001) ensureEagleThermalBranch();
       if (eagleThermalBranchReady) {
         const thermalShimmer = 0.88 + 0.12 * Math.sin(leafGustPhase * 1.9);
@@ -2879,6 +3001,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
           _airlinerInputScratch.reverser = frame.airliner.reverser;
           _airlinerInputScratch.cameraMode = frame.airliner.cameraMode;
           _airlinerInputScratch.cloudVeil = frame.airliner.cloudVeil;
+          _airlinerInputScratch.gearDeploy = frame.airliner.gearDeploy;
         } else {
           _airlinerInputScratch.active = false;
           _airlinerInputScratch.phase = 'flying';
@@ -2889,6 +3012,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
           _airlinerInputScratch.reverser = 0;
           _airlinerInputScratch.cameraMode = 'chase';
           _airlinerInputScratch.cloudVeil = 0;
+          _airlinerInputScratch.gearDeploy = undefined;
         }
         const ap = computeAirlinerAudioParams(_airlinerInputScratch, _airlinerParamsScratch);
         planeHumOscA?.frequency.setTargetAtTime(ap.humFreq, now, tau);
@@ -2898,8 +3022,12 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
         planeHumGain?.gain.setTargetAtTime(ap.humGain, now, tau);
         planeWhineOsc?.frequency.setTargetAtTime(ap.whineFreq, now, tau);
         planeWhineGain?.gain.setTargetAtTime(ap.whineGain, now, tau);
+        planeJetFilter?.frequency.setTargetAtTime(ap.jetFreq, now, tau);
+        planeJetGain?.gain.setTargetAtTime(ap.jetGain, now, tau);
         planeAirFilter?.frequency.setTargetAtTime(ap.airFreq, now, tau);
         planeAirGain?.gain.setTargetAtTime(ap.airGain, now, tau);
+        planeBrakeFilter?.frequency.setTargetAtTime(ap.brakeFreq, now, tau);
+        planeBrakeFilter?.Q.setTargetAtTime(ap.brakeQ, now, tau);
         planeBrakeGain?.gain.setTargetAtTime(ap.brakeGain, now, tau);
         planePanner?.pan.setTargetAtTime(ap.pan, now, 0.08);
       }
@@ -2963,64 +3091,232 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     },
     playTouchdown(grade, sinkMps, gearWasDown) {
       this.unlock();
-      if (!canScheduleOneShot()) return;
-      const impact = clamp(sinkMps / 4.5, 0.25, 1.15);
-      // 1. Crisp rubber tire chirp + cushioned gear thump
+      if (!canScheduleOneShot() || !masterGain) return;
+      const safeSink = clamp(Math.abs(Number.isFinite(sinkMps) ? sinkMps : 1.5), 0.2, 8.0);
+      const sinkNorm = smooth01(safeSink, 0.4, 4.8);
+      const dest: AudioNode = planePanner ?? masterGain;
+
+      // 1. Sink-scaled main-bogie dual-wheel tire chirp + hydraulic oleo strut thump
       if (gearWasDown) {
-        playNoiseBurst({
-          pink: false,
-          dur: 0.095,
-          gain: 0.12 + impact * 0.08,
-          filterType: 'bandpass',
-          startFreq: 1950,
-          endFreq: 860,
-          q: 2.8,
-          attack: 0.008,
-        });
-        playTone(108 + impact * 20, 0, 0.16, 0.13 * impact, 'sine', 38);
+        if (grade === 'butter') {
+          // Silky soft main-bogie tire whisper + gentle cushioned oleo thump
+          playNoiseBurst({
+            pink: false,
+            dur: 0.068 + sinkNorm * 0.025,
+            gain: 0.065 + sinkNorm * 0.035,
+            filterType: 'bandpass',
+            startFreq: 1720 + sinkNorm * 160,
+            endFreq: 960,
+            q: 2.2,
+            attack: 0.012,
+            dest,
+            priority: 'sfx',
+          });
+          playTone(96 + sinkNorm * 10, 0, 0.13 + sinkNorm * 0.03, 0.06 + sinkNorm * 0.035, 'sine', 44, {
+            dest,
+            priority: 'sfx',
+            attackSec: 0.008,
+          });
+        } else if (grade === 'good') {
+          // Crisp main bogie chirp + solid hydraulic oleo strut thump + staggered second bogie kiss
+          playNoiseBurst({
+            pink: false,
+            dur: 0.088 + sinkNorm * 0.028,
+            gain: 0.105 + sinkNorm * 0.055,
+            filterType: 'bandpass',
+            startFreq: 2150 + sinkNorm * 220,
+            endFreq: 900,
+            q: 3.0 + sinkNorm * 0.6,
+            attack: 0.007,
+            dest,
+            priority: 'sfx',
+          });
+          playTone(112 + sinkNorm * 16, 0, 0.165 + sinkNorm * 0.035, 0.105 + sinkNorm * 0.05, 'sine', 38, {
+            dest,
+            priority: 'sfx',
+            attackSec: 0.006,
+          });
+          playNoiseBurst({
+            pink: false,
+            delay: 0.042,
+            dur: 0.068 + sinkNorm * 0.02,
+            gain: 0.06 + sinkNorm * 0.03,
+            filterType: 'bandpass',
+            startFreq: 1920 + sinkNorm * 180,
+            endFreq: 840,
+            q: 2.6,
+            attack: 0.008,
+            dest,
+            priority: 'sfx',
+          });
+        } else {
+          // Hard / rough touchdown: twin sharp tire screeches + deep landing-gear impact + oleo compression
+          playNoiseBurst({
+            pink: false,
+            dur: 0.115 + sinkNorm * 0.045,
+            gain: 0.145 + sinkNorm * 0.065,
+            filterType: 'bandpass',
+            startFreq: 2450 + sinkNorm * 350,
+            endFreq: 980,
+            q: 4.2 + sinkNorm * 1.0,
+            attack: 0.004,
+            dest,
+            priority: 'sfx',
+          });
+          playTone(124 + sinkNorm * 24, 0, 0.22 + sinkNorm * 0.06, 0.155 + sinkNorm * 0.065, 'sine', 30, {
+            dest,
+            priority: 'sfx',
+            attackSec: 0.004,
+          });
+          playNoiseBurst({
+            pink: false,
+            delay: 0.052,
+            dur: 0.105 + sinkNorm * 0.04,
+            gain: 0.12 + sinkNorm * 0.055,
+            filterType: 'bandpass',
+            startFreq: 2250 + sinkNorm * 300,
+            endFreq: 860,
+            q: 3.8 + sinkNorm * 0.8,
+            attack: 0.005,
+            dest,
+            priority: 'sfx',
+          });
+          playNoiseBurst({
+            pink: true,
+            delay: 0.012,
+            dur: 0.16 + sinkNorm * 0.05,
+            gain: 0.11 + sinkNorm * 0.05,
+            filterType: 'lowpass',
+            startFreq: 320 + sinkNorm * 90,
+            endFreq: 95,
+            q: 1.3,
+            attack: 0.008,
+            dest,
+            priority: 'sfx',
+          });
+        }
       } else {
-        playTone(180, 0, 0.18, 0.12, 'triangle', 95);
+        // Gear-up belly contact scrape + hull thud
+        playNoiseBurst({
+          pink: true,
+          dur: 0.26,
+          gain: 0.15,
+          filterType: 'bandpass',
+          startFreq: 680,
+          endFreq: 260,
+          q: 1.4,
+          attack: 0.008,
+          dest,
+          priority: 'sfx',
+        });
+        playTone(165, 0, 0.20, 0.125, 'triangle', 72, { dest, priority: 'sfx' });
       }
 
-      // 2. Charming arcade touchdown jingle
+      // 2. Tasteful non-clipping touchdown grade cadence routed cleanly through master limiter
       if (!gearWasDown) {
-        playTone(659.25, 0.12, 0.11, 0.08, 'triangle');
-        playTone(523.25, 0.24, 0.11, 0.08, 'triangle');
-        playTone(659.25, 0.36, 0.16, 0.08, 'triangle');
+        playTone(659.25, 0.12, 0.11, 0.074, 'triangle');
+        playTone(523.25, 0.24, 0.11, 0.074, 'triangle');
+        playTone(659.25, 0.36, 0.16, 0.074, 'triangle');
       } else if (grade === 'butter') {
         const notes = [523.25, 659.25, 783.99, 987.77, 1174.66];
-        notes.forEach((n, idx) => playTone(n, 0.12 + idx * 0.068, 0.32, 0.09, 'triangle'));
+        notes.forEach((n, idx) => playTone(n, 0.12 + idx * 0.068, 0.30, 0.078, 'triangle'));
       } else if (grade === 'good') {
         const notes = [523.25, 659.25, 783.99];
-        notes.forEach((n, idx) => playTone(n, 0.12 + idx * 0.085, 0.28, 0.09, 'triangle'));
+        notes.forEach((n, idx) => playTone(n, 0.12 + idx * 0.085, 0.26, 0.078, 'triangle'));
       } else if (grade === 'hard') {
-        playTone(392.0, 0.13, 0.16, 0.085, 'triangle');
-        playTone(523.25, 0.25, 0.24, 0.085, 'triangle');
+        playTone(392.0, 0.13, 0.16, 0.078, 'triangle');
+        playTone(523.25, 0.25, 0.24, 0.078, 'triangle');
       } else {
-        playTone(329.63, 0.13, 0.13, 0.08, 'triangle');
-        playTone(293.66, 0.24, 0.13, 0.08, 'triangle');
-        playTone(261.63, 0.36, 0.22, 0.085, 'triangle');
+        playTone(329.63, 0.13, 0.13, 0.074, 'triangle');
+        playTone(293.66, 0.24, 0.13, 0.074, 'triangle');
+        playTone(261.63, 0.36, 0.22, 0.078, 'triangle');
+      }
+    },
+    playNoseTouchdown(speedMps?: number) {
+      if (!canPlay() || !ctx || !masterGain) return;
+      const speedNorm = smooth01(Number.isFinite(speedMps) ? Math.abs(speedMps!) : 45, 15, 80);
+      const dest: AudioNode = planePanner ?? masterGain;
+      // Subtle lower-pitch nose-tire chirp + soft hydraulic nose-strut derotation thud
+      playNoiseBurst({
+        pink: false,
+        dur: 0.058 + speedNorm * 0.022,
+        gain: 0.055 + speedNorm * 0.045,
+        filterType: 'bandpass',
+        startFreq: 1380 + speedNorm * 240,
+        endFreq: 680,
+        q: 2.5,
+        attack: 0.006,
+        dest,
+        priority: 'sfx',
+      });
+      playTone(94 + speedNorm * 12, 0.005, 0.115 + speedNorm * 0.025, 0.068 + speedNorm * 0.036, 'sine', 42, {
+        dest,
+        priority: 'sfx',
+        attackSec: 0.005,
+      });
+    },
+    playGpwsCallout(altM: number) {
+      if (!canPlay() || !ctx || !masterGain || !Number.isFinite(altM) || altM <= 0) return;
+      if (!canAcquireVoice('sfx', 2)) return;
+      // Crisp, warm synthetic avionics radio-altimeter flare cadence stepping cleanly across
+      // 30m / 15m / 9m / 6m / 3m (~100 / 50 / 30 / 20 / 10 ft) without harsh buzzing.
+      if (altM >= 22) {
+        // 30 m (~100 ft): calm glass-cockpit gate ping (A5 + soft octave shimmer)
+        playTone(880, 0, 0.13, 0.048, 'sine', undefined, { priority: 'sfx', attackSec: 0.006 });
+        playTone(1760, 0, 0.08, 0.014, 'sine', undefined, { priority: 'sfx', attackSec: 0.005 });
+      } else if (altM >= 12) {
+        // 15 m (~50 ft): threshold crossing cadence (B5 + subtle harmonic)
+        playTone(987.77, 0, 0.115, 0.052, 'sine', undefined, { priority: 'sfx', attackSec: 0.005 });
+        playTone(1975.53, 0, 0.068, 0.014, 'sine', undefined, { priority: 'sfx', attackSec: 0.005 });
+      } else if (altM >= 7.5) {
+        // 9 m (~30 ft): flare initiation step (C6 -> gentle G6 tick)
+        playTone(1046.5, 0, 0.10, 0.054, 'sine', undefined, { priority: 'sfx', attackSec: 0.005 });
+        playTone(1567.98, 0.048, 0.068, 0.024, 'sine', undefined, { priority: 'sfx', attackSec: 0.005 });
+      } else if (altM >= 4.5) {
+        // 6 m (~20 ft): hold flare / retard twin-pulse (D6 -> D6)
+        playTone(1174.66, 0, 0.08, 0.056, 'sine', undefined, { priority: 'sfx', attackSec: 0.005 });
+        playTone(1174.66, 0.085, 0.085, 0.048, 'sine', undefined, { priority: 'sfx', attackSec: 0.005 });
+      } else {
+        // 3 m (~10 ft): final kiss imminent double-step (E6 -> G6)
+        playTone(1318.51, 0, 0.072, 0.058, 'sine', undefined, { priority: 'sfx', attackSec: 0.004 });
+        playTone(1567.98, 0.072, 0.095, 0.052, 'sine', undefined, { priority: 'sfx', attackSec: 0.004 });
       }
     },
     playEagleEvent(kind) {
       this.unlock();
-      if (!canScheduleOneShot()) return;
+      if (!canScheduleOneShot() || !masterGain) return;
+      const dest: AudioNode = eaglePanner ?? masterGain;
       if (kind === 'land') {
-        // Quick light feather flutter + warm perched flute-chirp
+        // Panned physical raptor perch foley: talon-on-stone/wood contact thud + grit click + warm wing-fold brush
+        playTone(140, 0, 0.085, 0.11, 'sine', 52, { dest, priority: 'sfx', attackSec: 0.004 });
+        playNoiseBurst({
+          pink: false,
+          delay: 0.004,
+          dur: 0.028,
+          gain: 0.095,
+          filterType: 'bandpass',
+          startFreq: 2150,
+          endFreq: 920,
+          q: 2.2,
+          attack: 0.002,
+          dest,
+          priority: 'sfx',
+        });
         playNoiseBurst({
           pink: true,
-          dur: 0.13,
-          gain: 0.14,
+          delay: 0.055,
+          dur: 0.17,
+          gain: 0.125,
           filterType: 'bandpass',
-          startFreq: 340,
-          endFreq: 640,
-          q: 1.3,
+          startFreq: 320,
+          endFreq: 580,
+          q: 1.15,
+          attack: 0.028,
+          dest,
+          priority: 'sfx',
         });
-        playTone(987.77, 0.08, 0.13, 0.048, 'sine', 783.99);
-        playTone(783.99, 0.20, 0.16, 0.042, 'sine', 659.25);
       } else if (kind === 'roll') {
         // Crisp aerodynamic wing-whip air whoosh during an acrobatic 360° barrel roll
-        const dest = eaglePanner ?? masterGain!;
         playNoiseBurst({
           pink: true,
           dur: 0.34,
@@ -3046,7 +3342,6 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
         });
       } else if (kind === 'bump') {
         // Soft aerodynamic wing-deflect puff when glancing off a building wall (non-intrusive tactile cue)
-        const dest = eaglePanner ?? masterGain!;
         playNoiseBurst({
           pink: true,
           dur: 0.14,
@@ -3060,9 +3355,13 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
         });
       } else {
         triggerWingbeat(0.95, 0.8);
-        setTimeout(() => {
+        const takeoffTimer = setTimeout(() => {
+          voiceTimers.delete(takeoffTimer);
+          scheduledEventTimers.delete(takeoffTimer);
           if (canPlay()) triggerWingbeat(0.85, 0.65);
         }, 175);
+        voiceTimers.add(takeoffTimer);
+        scheduledEventTimers.add(takeoffTimer);
       }
     },
     dispose() {
@@ -3089,6 +3388,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       }
       unlockScheduled = false;
       pendingChime = null;
+      scheduledEventTimers.clear();
       for (const timer of voiceTimers) {
         clearTimeout(timer);
       }
