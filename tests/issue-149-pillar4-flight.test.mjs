@@ -5,12 +5,19 @@ import { createRequire } from 'node:module';
 import { build } from 'esbuild';
 import {
   AIRLINER_GEAR_HEIGHT,
+  airlinerBasisFromQuat,
   createAirlinerChaseCamera,
   createAirlinerCruiseState,
   createItamiApproachState,
   stepAirlinerChaseCamera,
   stepAirlinerFlight,
 } from '../src/scripts/hero/airliner-flight.ts';
+import {
+  isTextureAlreadyUploaded,
+  uploadObjectTextures,
+  uploadPhoto,
+} from '../src/scripts/hero/upload-photo.ts';
+import * as THREE from 'three';
 import {
   computeWingtipTrailIntensity,
   createBirdChaseCamera,
@@ -757,4 +764,135 @@ test('Pillar 4 (Collimated HGS Math, GLSL Hygiene & Integration): exact camera p
   assert.match(sceneSrc, /audioAirlinerArg\.gearDeploy\s*=/, 'scene.ts must pass airliner gearDeploy into heroAudio.update');
   assert.match(sceneSrc, /birdRig\?\.dispose\(\)/, 'scene.ts onPageHide must dispose birdRig');
   assert.match(sceneSrc, /airlinerRig\?\.dispose\(\)/, 'scene.ts onPageHide must dispose airlinerRig');
+  assert.match(sceneSrc, /airlinerChase\.upX/, 'scene.ts must apply gimbal-lock-free 3D up vector from airlinerChase');
+  assert.match(sceneSrc, /maxPatches:\s*4/, 'scene.ts Itami approach must preload surrounding regional ground patches');
+  const regGroundSrc = readFileSync(new URL('../src/scripts/hero/regional-ground.ts', import.meta.url), 'utf8');
+  assert.match(regGroundSrc, /regional-ground-v1/, 'regional-ground.ts must share compiled shader program across warmup & patches');
+  assert.match(regGroundSrc, /primaryTargets/, 'regional-ground.ts preloadArea must mount dist===0 covering patch first');
+});
+
+test('Pillar 4 (360° Vertical Pitch Loops & Gimbal-Lock-Free Camera when Assist OFF)', () => {
+  // Inside vertical loop (pulling up steerY=+1 with Assist OFF) must climb past +90°, fly inverted over the top, and complete 360° smoothly
+  const loopPlane = createAirlinerCruiseState({ x: 0, y: 1800, z: 0 }, 0, 0, flatGround, kansaiBounds, false);
+  loopPlane.speed = 155;
+  loopPlane.throttle = 0.88;
+  loopPlane.engineN1 = 0.88;
+  const loopCam = createAirlinerChaseCamera(
+    { x: loopPlane.x, y: loopPlane.y + 14, z: loopPlane.z + 68 },
+    { x: 0, y: 0, z: -1 },
+    { vx: 0, vy: 0, vz: -155 },
+    loopPlane,
+    flatGround,
+    true,
+  );
+
+  let reachedVerticalClimb = false;
+  let reachedInvertedTop = false;
+  let reachedVerticalDive = false;
+  let completedUprightReturn = false;
+  let prevUp = { x: 0, y: 1, z: 0 };
+  let maxUpStepDotDrop = 1;
+
+  for (let i = 0; i < 480; i++) {
+    stepAirlinerFlight(loopPlane, { steerX: 0, steerY: 1, assist: false }, 1 / 60, flatGround, flatGround, kansaiBounds);
+    stepAirlinerChaseCamera(loopCam, loopPlane, 1 / 60, flatGround, false);
+    assert.ok(Array.isArray(loopPlane.quat) && loopPlane.quat.length === 4, 'looping airliner must maintain unit quaternion');
+    assert.ok(loopPlane.quat.every((n) => Number.isFinite(n)), 'quaternion components must stay finite through ±90° pitch');
+    const basis = airlinerBasisFromQuat(loopPlane.quat);
+    if (basis.forward.y > 0.92) reachedVerticalClimb = true;
+    if (reachedVerticalClimb && basis.up.y < -0.82) reachedInvertedTop = true;
+    if (reachedInvertedTop && basis.forward.y < -0.92) reachedVerticalDive = true;
+    if (reachedVerticalDive && basis.up.y > 0.82 && Math.abs(basis.forward.y) < 0.35) {
+      completedUprightReturn = true;
+      break;
+    }
+    assert.ok(
+      Number.isFinite(loopCam.upX) && Number.isFinite(loopCam.upY) && Number.isFinite(loopCam.upZ),
+      'free-flight chase camera must publish finite 3D up vector',
+    );
+    const curUp = { x: loopCam.upX, y: loopCam.upY, z: loopCam.upZ };
+    const stepDot = prevUp.x * curUp.x + prevUp.y * curUp.y + prevUp.z * curUp.z;
+    if (i > 1) maxUpStepDotDrop = Math.min(maxUpStepDotDrop, stepDot);
+    prevUp = curUp;
+  }
+
+  assert.equal(reachedVerticalClimb, true, 'Assist OFF pull-up must climb smoothly through +90° vertical');
+  assert.equal(reachedInvertedTop, true, 'Assist OFF vertical loop must invert smoothly over the top (up.y < -0.82)');
+  assert.equal(reachedVerticalDive, true, 'Assist OFF vertical loop must pull cleanly down through -90° dive');
+  assert.equal(completedUprightReturn, true, 'Assist OFF vertical loop must complete a full 360° return to upright');
+  assert.ok(maxUpStepDotDrop > 0.92, `chase camera up vector must never flip during 360° loop (min step dot=${maxUpStepDotDrop.toFixed(3)})`);
+
+  // Outside vertical dive-loop (pushing nose down steerY=-1 with Assist OFF) must dive past -90° into inverted
+  const outsidePlane = createAirlinerCruiseState({ x: 0, y: 2600, z: 0 }, 0, 0, flatGround, kansaiBounds, false);
+  outsidePlane.speed = 155;
+  outsidePlane.throttle = 0.85;
+  outsidePlane.engineN1 = 0.85;
+  let reachedOutsideDive = false;
+  let reachedOutsideInverted = false;
+  for (let i = 0; i < 300; i++) {
+    stepAirlinerFlight(outsidePlane, { steerX: 0, steerY: -1, assist: false }, 1 / 60, flatGround, flatGround, kansaiBounds);
+    const basis = airlinerBasisFromQuat(outsidePlane.quat);
+    if (basis.forward.y < -0.92) reachedOutsideDive = true;
+    if (reachedOutsideDive && basis.up.y < -0.75) {
+      reachedOutsideInverted = true;
+      break;
+    }
+  }
+  assert.equal(reachedOutsideDive, true, 'Assist OFF nose-down push must dive smoothly through -90°');
+  assert.equal(reachedOutsideInverted, true, 'Assist OFF outside loop must invert smoothly past -90°');
+
+  // Re-enabling Assist while inverted at top of loop recovers upright smoothly within FBW limits
+  for (let i = 0; i < 240; i++) {
+    stepAirlinerFlight(outsidePlane, { steerX: 0, steerY: 0, assist: true }, 1 / 60, flatGround, flatGround, kansaiBounds);
+  }
+  const recoveredBasis = airlinerBasisFromQuat(outsidePlane.quat);
+  assert.ok(recoveredBasis.up.y > 0.92, `re-enabling Assist must recover upright (up.y=${recoveredBasis.up.y.toFixed(3)})`);
+  assert.ok(Math.abs(outsidePlane.bankDeg) <= 35.1 && outsidePlane.pitchDeg >= -18.5 && outsidePlane.pitchDeg <= 22.5);
+});
+
+test('Pillar 4 (Streaming GPU Upload Hygiene): uploadPhoto & uploadObjectTextures skip already-uploaded shared textures', async () => {
+  const initCalls = [];
+  const fakeRenderer = {
+    initTexture(tex) {
+      initCalls.push(tex);
+    },
+    copyTextureToTexture() {},
+    properties: { get: () => undefined },
+  };
+  const sharedEnvTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  const patchTex = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
+
+  await uploadPhoto(fakeRenderer, sharedEnvTex, () => true);
+  assert.equal(initCalls.length, 1);
+  assert.equal(isTextureAlreadyUploaded(fakeRenderer, sharedEnvTex), true);
+
+  // Calling uploadPhoto again at the same texture version must be an immediate 0-op
+  await uploadPhoto(fakeRenderer, sharedEnvTex, () => true);
+  assert.equal(initCalls.length, 1, 'already-uploaded texture at same version must not re-upload');
+
+  // Streaming a regional mesh referencing both sharedEnvTex (already uploaded) and patchTex (new) must only upload patchTex
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uEnvTex: { value: sharedEnvTex }, uPatchTex: { value: patchTex } },
+  });
+  const mesh = new THREE.Mesh(new THREE.BufferGeometry(), mat);
+  await uploadObjectTextures(fakeRenderer, mesh, () => true);
+  assert.equal(initCalls.length, 2, 'uploadObjectTextures must skip already-uploaded env texture and only upload new patchTex');
+  assert.equal(initCalls[1], patchTex);
+
+  // Re-running uploadObjectTextures on another tile sharing both textures must upload 0 textures immediately
+  await uploadObjectTextures(fakeRenderer, mesh, () => true);
+  assert.equal(initCalls.length, 2, 'second tile with already-uploaded textures must perform 0 uploads');
+
+  // Incrementing version (needsUpdate = true) invalidates cache and uploads cleanly once more
+  sharedEnvTex.needsUpdate = true;
+  assert.equal(isTextureAlreadyUploaded(fakeRenderer, sharedEnvTex), false);
+  await uploadPhoto(fakeRenderer, sharedEnvTex, () => true);
+  assert.equal(initCalls.length, 3, 'mutated texture with incremented version must re-upload once');
+
+  // Disposing texture clears cache entry cleanly
+  patchTex.dispose();
+  assert.equal(isTextureAlreadyUploaded(fakeRenderer, patchTex), false);
+  mat.dispose();
+  mesh.geometry.dispose();
+  sharedEnvTex.dispose();
 });
