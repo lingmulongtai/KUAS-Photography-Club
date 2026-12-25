@@ -252,8 +252,15 @@ test('Pillar 4 (787 Model): smooth normals, PBR v2 + wing-flex depthMaterial, co
   const cockpitGroup = rig.group.getObjectByName('airliner-cockpit');
   const gearDoors = rig.group.getObjectByName('airliner-gear-doors');
   const smokePts = rig.group.getObjectByName('player-airliner-smoke');
+  const flapsMesh = rig.group.getObjectByName('airliner-flaps');
+  const spoilersMesh = rig.group.getObjectByName('airliner-spoilers');
+  const aileronsMesh = rig.group.getObjectByName('airliner-ailerons');
+  const tailCtrlMesh = rig.group.getObjectByName('airliner-tail-controls');
   assert.ok(cockpitGroup && gearDoors && smokePts, 'cockpit frame, gear doors, and smoke points must exist');
+  assert.ok(flapsMesh && spoilersMesh && aileronsMesh && tailCtrlMesh, 'swept flexing flaps, 6-panel spoilers, ailerons, and tail controls must exist');
+  assert.ok(flapsMesh.layers.isEnabled(SHADOW_LAYER) && spoilersMesh.layers.isEnabled(SHADOW_LAYER), 'wing control surfaces must cast flexing shadows');
   assert.equal(smokePts.geometry.getAttribute('position').count, 40, 'tire smoke ring buffer must have 40 particles');
+  assert.ok(drawCalls <= 18, `merged swept control surfaces keep draw calls lean (${drawCalls} <= 18)`);
 
   // Verify inner main-gear doors open in transit (g=0.5) and close flush when locked down (g=1.0) or retracted (g=0.0)
   const matUniforms = airframe.material.uniforms;
@@ -267,6 +274,31 @@ test('Pillar 4 (787 Model): smooth normals, PBR v2 + wing-flex depthMaterial, co
   state.gearDeploy = 1.0;
   rig.update(state, 1 / 60, false);
   assert.equal(matUniforms.uInnerGearDoor.value, 0, 'inner gear doors must close flush once gear locks down');
+
+  // Verify asymmetric outboard roll-spoiler mixing in flight vs full 12-panel spoiler deployment on ground rollout
+  state.phase = 'flying';
+  state.spoilers = 0;
+  state.aileron = 0.85;
+  state.flapsDeploy = 1.0;
+  rig.update(state, 1 / 60, false);
+  assert.equal(matUniforms.uFlapDeploy.value, 1.0, 'uFlapDeploy uniform must follow flapsDeploy');
+  assert.equal(matUniforms.uSpoilers.value.z, 0, 'inboard right spoilers stay stowed during flight roll turn');
+  assert.ok(matUniforms.uSpoilers.value.w > 0.25, 'outboard right roll-spoilers must deploy on right banking turn');
+  assert.equal(matUniforms.uSpoilers.value.y, 0, 'left spoilers stay stowed during right banking turn');
+  state.phase = 'rollout';
+  state.spoilers = 1.0;
+  state.aileron = 0;
+  rig.update(state, 1 / 60, false);
+  assert.ok(
+    matUniforms.uSpoilers.value.x > 0.95 &&
+    matUniforms.uSpoilers.value.y > 0.95 &&
+    matUniforms.uSpoilers.value.z > 0.95 &&
+    matUniforms.uSpoilers.value.w > 0.95,
+    'ground rollout spoilers must pop all inboard & outboard panels upward',
+  );
+  state.phase = 'flying';
+  state.spoilers = 0;
+  state.flapsDeploy = 0;
 
   // Verify unloaded main & nose tire bottoms match deckY + AIRLINER_GEAR_HEIGHT + 0.14 = 4.34 m (zero float or sink)
   const mainGearMesh = rig.group.getObjectByName('airliner-main-gear-l');
@@ -357,6 +389,74 @@ test('Pillar 4 (787 Flight Dynamics): 2nd-order oleo squat, zero bounce, reverse
   assert.ok(maxReverserN1 > 0.62, `reverse thrust must spool N1 up during rollout (maxReverserN1=${maxReverserN1.toFixed(3)})`);
   assert.ok(plane.engineN1 < 0.30, `N1 must taper back to idle when stopped (engineN1=${plane.engineN1.toFixed(3)})`);
   assert.ok(maxShake > 0.25, `touchdown/rollout must produce camera shake (maxShake=${maxShake.toFixed(3)})`);
+
+  // Assist ON enforces ±35° bank envelope; Assist OFF unlocks continuous 360° manual rolls without camera snap
+  const assistPlane = createAirlinerCruiseState({ x: 0, y: 1200, z: 0 }, 0, 0, flatGround, kansaiBounds, true);
+  for (let i = 0; i < 240; i++) {
+    stepAirlinerFlight(
+      assistPlane,
+      { steerX: 1, steerY: 0, throttleUp: false, throttleDown: false, brake: false, assist: true },
+      1 / 60,
+      flatGround,
+      flatGround,
+      kansaiBounds,
+    );
+  }
+  assert.ok(assistPlane.bankDeg <= 35.05 && assistPlane.bankDeg > 30, `Assist ON must protect bank <= 35°, got ${assistPlane.bankDeg.toFixed(2)}`);
+
+  const manualPlane = createAirlinerCruiseState({ x: 0, y: 1200, z: 0 }, 0, 0, flatGround, kansaiBounds, false);
+  manualPlane.cameraMode = 'cockpit';
+  const manualCam = createAirlinerChaseCamera(
+    { x: manualPlane.x, y: manualPlane.y, z: manualPlane.z },
+    { x: 0, y: 0, z: -1 },
+    { vx: manualPlane.vx, vy: manualPlane.vy, vz: manualPlane.vz },
+    manualPlane,
+    flatGround,
+    true,
+  );
+  let sawInverted = false;
+  let wrapped360 = false;
+  let prevBank = manualPlane.bankDeg;
+  let prevCamRoll = manualCam.rollDeg;
+  let maxCamRollStep = 0;
+  let minManualG = Infinity;
+  for (let i = 0; i < 480; i++) {
+    stepAirlinerFlight(
+      manualPlane,
+      { steerX: 1, steerY: 0, throttleUp: false, throttleDown: false, brake: false, assist: false },
+      1 / 60,
+      flatGround,
+      flatGround,
+      kansaiBounds,
+    );
+    stepAirlinerChaseCamera(manualCam, manualPlane, 1 / 60, flatGround, false);
+    if (Math.abs(manualPlane.bankDeg) > 155) sawInverted = true;
+    if (prevBank > 120 && manualPlane.bankDeg < -120) wrapped360 = true;
+    const camRollDelta = Math.abs(((((manualCam.rollDeg - prevCamRoll) + 180) % 360) + 360) % 360 - 180);
+    maxCamRollStep = Math.max(maxCamRollStep, camRollDelta);
+    minManualG = Math.min(minManualG, manualPlane.gLoad ?? 1);
+    prevBank = manualPlane.bankDeg;
+    prevCamRoll = manualCam.rollDeg;
+    assert.ok(Number.isFinite(manualPlane.yawDeg) && Number.isFinite(manualPlane.bankDeg) && Number.isFinite(manualCam.rollDeg));
+  }
+  assert.equal(sawInverted, true, 'Assist OFF must roll cleanly past 155° inverted');
+  assert.equal(wrapped360, true, 'Assist OFF must complete continuous 360° roll across ±180°');
+  assert.ok(maxCamRollStep < 12, `cockpit camera must cross ±180° smoothly without spin snap (maxStep=${maxCamRollStep.toFixed(2)}°)`);
+  assert.ok(minManualG < 0, `inverted manual roll should unload G negative (minG=${minManualG.toFixed(2)})`);
+
+  // Re-enabling Assist while inverted smoothly rolls upright without snapping
+  manualPlane.bankDeg = 165;
+  for (let i = 0; i < 240; i++) {
+    stepAirlinerFlight(
+      manualPlane,
+      { steerX: 0, steerY: 0, throttleUp: false, throttleDown: false, brake: false, assist: true },
+      1 / 60,
+      flatGround,
+      flatGround,
+      kansaiBounds,
+    );
+  }
+  assert.ok(Math.abs(manualPlane.bankDeg) < 10, `re-enabling Assist from inverted must recover upright, got ${manualPlane.bankDeg.toFixed(2)}°`);
 
   // Cockpit eye distance stays inside (22, 27) m and reducedMotion produces zero shake deviation
   const rmPlane = createAirlinerCruiseState({ x: 0, y: 400, z: 0 }, 45, 3, flatGround, kansaiBounds, false);
@@ -608,6 +708,19 @@ test('Pillar 4 (Collimated HGS Math, GLSL Hygiene & Integration): exact camera p
   assert.equal(bankedProj.horizonRollDeg, -13.5, 'horizon roll must match actual camera roll exactly');
   assert.ok(bankedProj.fpvX > 1.0, `banked right descent must couple FPV laterally onto rotated glideslope (fpvX=${bankedProj.fpvX.toFixed(2)})`);
 
+  // Inverted 165° roll in manual cockpit mode rotates HGS horizon past ±75° without clamping
+  const invertedProj = projectCockpitHgs({
+    camYawDeg: 315,
+    camPitchDeg: -2.6,
+    camRollDeg: 165,
+    camFovDeg: 40,
+    aircraftYawDeg: 315,
+    flightPathDeg: -3.0,
+    viewportHeightPx: 900,
+    svgHeightPx: 375,
+  });
+  assert.equal(invertedProj.horizonRollDeg, -165, 'inverted cockpit roll must rotate collimated HGS horizon full 360°');
+
   // 2. Zero reversed numeric smoothstep(hi, lo, ...) in Pillar 4 shaders (undefined in GLSL ES spec)
   for (const rel of ['../src/scripts/hero/airliner-model.ts', '../src/scripts/hero/bird-model.ts']) {
     const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
@@ -628,6 +741,9 @@ test('Pillar 4 (Collimated HGS Math, GLSL Hygiene & Integration): exact camera p
   assert.match(astroSrc, /data-flight-pfd/, 'KyotoHero.astro must define collimated HGS/PFD overlay');
   assert.match(astroSrc, /data-pfd-rung="-3"/, 'KyotoHero.astro must define individually positioned pitch rungs');
   assert.match(astroSrc, /flight-dot-track--vertical/, 'G/S gauge must use true vertical glideslope track');
+  assert.match(astroSrc, /--flight-approach-top/, 'KyotoHero.astro must position flight-approach-hud via dynamic --flight-approach-top');
+  assert.match(astroSrc, /--flight-pfd-mobile-top/, 'KyotoHero.astro must position mobile PFD via --flight-pfd-mobile-top');
+  assert.match(homeSrc, /--flight-approach-top/, 'home.ts must dynamically update --flight-approach-top to avoid UI overlaps');
   assert.match(homeSrc, /projectCockpitHgs\(/, 'home.ts must project HGS horizon & FPV from real camera pose');
   assert.match(homeSrc, /GEAR TR/, 'home.ts must distinguish in-transit gear from locked-down GEAR DN');
   assert.match(homeSrc, /TDZ|接地位置/, 'landing scorecard must display touchdown zone distance');
