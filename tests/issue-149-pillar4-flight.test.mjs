@@ -13,10 +13,21 @@ import {
   stepAirlinerFlight,
 } from '../src/scripts/hero/airliner-flight.ts';
 import {
+  clearUploadedTextures,
   isTextureAlreadyUploaded,
   uploadObjectTextures,
   uploadPhoto,
 } from '../src/scripts/hero/upload-photo.ts';
+import {
+  CONTEXT_LOST_RELOAD_COOLDOWN_MS,
+  clampBudgetForMobile,
+  clampEffectsForMobile,
+  clampNationwideBudgetForMobile,
+  effectBudgetForTier,
+  nationwideBudgetForTier,
+  regionalBudgetForTier,
+  shouldReloadAfterContextLoss,
+} from '../src/scripts/hero/adaptive-quality.ts';
 import * as THREE from 'three';
 import {
   computeWingtipTrailIntensity,
@@ -892,7 +903,108 @@ test('Pillar 4 (Streaming GPU Upload Hygiene): uploadPhoto & uploadObjectTexture
   // Disposing texture clears cache entry cleanly
   patchTex.dispose();
   assert.equal(isTextureAlreadyUploaded(fakeRenderer, patchTex), false);
+  // clearUploadedTextures resets renderer cache cleanly on WebGL context loss
+  clearUploadedTextures(fakeRenderer);
+  assert.equal(isTextureAlreadyUploaded(fakeRenderer, sharedEnvTex), false);
   mat.dispose();
   mesh.geometry.dispose();
   sharedEnvTex.dispose();
+});
+
+test('Pillar 4 (Mobile GPU VRAM Ceilings & Context-Loss Recovery): clamps mobile budgets & breaks reload loops', () => {
+  const tier2Eff = effectBudgetForTier(2);
+  const tier2Reg = regionalBudgetForTier(2);
+  const tier2Nw = nationwideBudgetForTier(2);
+
+  // Desktop stays untouched
+  assert.equal(clampEffectsForMobile(tier2Eff, false, 'auto'), tier2Eff);
+  assert.equal(clampBudgetForMobile(tier2Reg, false, 'auto'), tier2Reg);
+  assert.equal(clampNationwideBudgetForMobile(tier2Nw, false, 'auto'), tier2Nw);
+
+  // Mobile (coarse) clamps MSAA, water reflection, shadow/roadField RTs, render pixels, and patch radii
+  const mobEff = clampEffectsForMobile(tier2Eff, true, 'auto');
+  assert.equal(mobEff.msaaSamples, 0);
+  assert.equal(mobEff.waterReflection, false);
+  assert.ok(mobEff.shadowSize <= 1024);
+  assert.ok(mobEff.roadFieldSize <= 1024);
+  assert.ok(mobEff.maxRenderPixels <= 1_350_000);
+  assert.ok(mobEff.cloudHistoryMaxPixels <= 380_000);
+
+  const mobReg = clampBudgetForMobile(tier2Reg, true, 'auto');
+  assert.ok(mobReg.groundUnload <= 54000, `mobile groundUnload must stay bounded (got ${mobReg.groundUnload})`);
+  assert.ok(mobReg.groundLoad < mobReg.groundUnload);
+  assert.ok(mobReg.photoRadius <= 2);
+
+  const mobNw = clampNationwideBudgetForMobile(tier2Nw, true, 'auto');
+  assert.ok(mobNw.maxTerrainTiles <= 44);
+  assert.ok(mobNw.maxCityTiles <= 16);
+  assert.equal(mobNw.maxUploadsPerFrame, 1);
+
+  // Explicit Ultra preset on mobile honors power-user opt-in
+  assert.equal(clampEffectsForMobile(effectBudgetForTier(4), true, 'ultra').msaaSamples, 4);
+
+  // Context-loss reload circuit breaker: allows first reload, blocks rapid loop, re-allows after cooldown
+  const map = new Map();
+  const storage = {
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => map.set(k, v),
+  };
+  const t0 = 1_700_000_000_000;
+  assert.equal(shouldReloadAfterContextLoss(storage, t0), true);
+  assert.equal(shouldReloadAfterContextLoss(storage, t0 + 10_000), false, 'rapid context-loss reload loop must be blocked');
+  assert.equal(
+    shouldReloadAfterContextLoss(storage, t0 + CONTEXT_LOST_RELOAD_COOLDOWN_MS + 1000),
+    true,
+    'reload allowed again after cooldown window elapses',
+  );
+
+  // Integration source guards in scene.ts
+  const sceneSrc = readFileSync(new URL('../src/scripts/hero/scene.ts', import.meta.url), 'utf8');
+  assert.match(sceneSrc, /shouldReloadAfterContextLoss/);
+  assert.match(sceneSrc, /clearUploadedTextures\(renderer\)/);
+  assert.match(sceneSrc, /setMobileSafeMode/);
+  const switchStart = sceneSrc.indexOf('async setFlightVehicle(nextVehicle)');
+  const switchEnd = sceneSrc.indexOf('async startAirportApproach(', switchStart);
+  assert.ok(switchStart > 0 && switchEnd > switchStart);
+  const switchBody = sceneSrc.slice(switchStart, switchEnd);
+  assert.doesNotMatch(switchBody, /ensureNationwide\(/, 'setFlightVehicle must not eagerly spawn nationwide bundle inside Kyoto');
+});
+
+test('Pillar 4 (Realistic GEnx-1B & Flight Audio Model): sub-bass exhaust dominance, G-load buffet, no arcade fifth/jingle', () => {
+  const levelCruise = computeAirlinerAudioParams({
+    active: true, phase: 'flying', speed: 155, engineN1: 0.78, bankDeg: 0,
+    spoilers: 0, reverser: 0, gearDeploy: 0, cameraMode: 'chase', cloudVeil: 0, gLoad: 1.0,
+  });
+  const highGPull = computeAirlinerAudioParams({
+    active: true, phase: 'flying', speed: 155, engineN1: 0.78, bankDeg: 35,
+    spoilers: 0, reverser: 0, gearDeploy: 0, cameraMode: 'chase', cloudVeil: 0, gLoad: 2.6,
+  });
+  const negGPush = computeAirlinerAudioParams({
+    active: true, phase: 'flying', speed: 175, engineN1: 1.0, bankDeg: 0,
+    spoilers: 0, reverser: 0, gearDeploy: 0, cameraMode: 'chase', cloudVeil: 0, gLoad: -1.7,
+  });
+  const slowApproach = computeAirlinerAudioParams({
+    active: true, phase: 'flying', speed: 70, engineN1: 0.42, bankDeg: 0,
+    spoilers: 0, reverser: 0, gearDeploy: 0, cameraMode: 'chase', cloudVeil: 0, gLoad: 1.0,
+  });
+
+  // Dominant broadband sub-bass turbofan exhaust wash outweighs tonal fan buzzsaw
+  assert.ok(levelCruise.subJetGain > levelCruise.humGain * 2.0, 'broadband sub-bass exhaust must dominate tonal buzzsaw');
+  assert.ok(levelCruise.subJetFreq >= 80 && levelCruise.subJetFreq <= 210);
+  // High-speed windshield hiss scales strongly with speed
+  assert.ok(levelCruise.hissGain > slowApproach.hissGain * 3.0);
+  // High-G pull-up and negative-G pushover drive authentic aerodynamic wing buffet & shudder
+  assert.ok(highGPull.airGain > levelCruise.airGain, 'positive high-G must increase aerodynamic buffet');
+  assert.ok(highGPull.brakeGain > levelCruise.brakeGain, 'positive high-G must add structural buffet shudder');
+  assert.ok(highGPull.airFreq < levelCruise.airFreq, 'high-G buffet must deepen airflow tone');
+  assert.ok(negGPush.airGain > levelCruise.airGain && negGPush.brakeGain > 0.02);
+  // Realistic high-bypass turbine whine sits in 1.2..2.6 kHz range at cruise/takeoff
+  assert.ok(levelCruise.whineFreq > 1500 && levelCruise.whineGain <= 0.020);
+
+  // Source guards: no musical fifth arcade chord or C-major-9th victory jingle on landing
+  const audioSrc = readFileSync(new URL('../src/scripts/hero/hero-audio.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(audioSrc, /humFreq \* 1\.5/, 'must not synthesize arcade musical-fifth chord on GEnx engines');
+  assert.doesNotMatch(audioSrc, /987\.77,\s*1174\.66/, 'must not play 5-note victory arpeggio on touchdown');
+  assert.match(audioSrc, /planeHumOscA\.type\s*=\s*'sawtooth'/);
+  assert.match(audioSrc, /planeSubJetFilterB/);
 });
