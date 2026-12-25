@@ -156,6 +156,8 @@ export interface AirlinerAudioInput {
   cloudVeil: number;
   /** Optional landing-gear extension blend (0 = retracted, 1 = fully deployed). */
   gearDeploy?: number;
+  /** Optional normal G-load (1.0 = level flight; high pull-up/inverted G drives wing-buffet roar). */
+  gLoad?: number;
 }
 
 export interface AirlinerAudioParams {
@@ -164,10 +166,14 @@ export interface AirlinerAudioParams {
   humCutoff: number;
   whineFreq: number;
   whineGain: number;
+  subJetFreq: number;
+  subJetGain: number;
   jetFreq: number;
   jetGain: number;
   airGain: number;
   airFreq: number;
+  hissGain: number;
+  hissFreq: number;
   brakeGain: number;
   brakeFreq: number;
   brakeQ: number;
@@ -177,34 +183,42 @@ export interface AirlinerAudioParams {
 export function computeAirlinerAudioParams(input: AirlinerAudioInput, out?: AirlinerAudioParams): AirlinerAudioParams {
   if (!input.active) {
     if (out) {
-      out.humFreq = 85;
+      out.humFreq = 52;
       out.humGain = 0;
-      out.humCutoff = 320;
-      out.whineFreq = 420;
+      out.humCutoff = 180;
+      out.whineFreq = 860;
       out.whineGain = 0;
-      out.jetFreq = 180;
+      out.subJetFreq = 80;
+      out.subJetGain = 0;
+      out.jetFreq = 195;
       out.jetGain = 0;
       out.airGain = 0;
-      out.airFreq = 340;
+      out.airFreq = 280;
+      out.hissGain = 0;
+      out.hissFreq = 1650;
       out.brakeGain = 0;
-      out.brakeFreq = 380;
-      out.brakeQ = 1.2;
+      out.brakeFreq = 360;
+      out.brakeQ = 1.3;
       out.pan = 0;
       return out;
     }
     return {
-      humFreq: 85,
+      humFreq: 52,
       humGain: 0,
-      humCutoff: 320,
-      whineFreq: 420,
+      humCutoff: 180,
+      whineFreq: 860,
       whineGain: 0,
-      jetFreq: 180,
+      subJetFreq: 80,
+      subJetGain: 0,
+      jetFreq: 195,
       jetGain: 0,
       airGain: 0,
-      airFreq: 340,
+      airFreq: 280,
+      hissGain: 0,
+      hissFreq: 1650,
       brakeGain: 0,
-      brakeFreq: 380,
-      brakeQ: 1.2,
+      brakeFreq: 360,
+      brakeQ: 1.3,
       pan: 0,
     };
   }
@@ -216,6 +230,12 @@ export function computeAirlinerAudioParams(input: AirlinerAudioInput, out?: Airl
   const spoilers = clamp(input.spoilers, 0, 1);
   const cloud = clamp(input.cloudVeil, 0, 1);
   const gearDeploy = input.gearDeploy !== undefined ? clamp(input.gearDeploy, 0, 1) : 0;
+  const gLoad = input.gLoad !== undefined && Number.isFinite(input.gLoad) ? input.gLoad : 1.0;
+  // Aerodynamic wing/airframe buffet during high-G pull-ups or negative-G pushovers in flight
+  const gBuffet =
+    input.phase === 'flying'
+      ? smooth01(Math.abs(gLoad - 1.0), 0.35, 2.2) * smooth01(input.speed, 45, 130)
+      : 0;
 
   // Aerodynamic wheel-well cavity wind rumble when landing gear is extended in flight
   const gearCavity =
@@ -223,34 +243,60 @@ export function computeAirlinerAudioParams(input: AirlinerAudioInput, out?: Airl
       ? smooth01(gearDeploy, 0.3, 1.0) * smooth01(input.speed, 28, 125)
       : 0;
 
-  // Warm 787 GEnx tonal core balanced beneath the broadband turbofan rush (headroom-safe below -10 dB limiter)
-  const humFreq = clamp(74 + n1 * 92 + speedNorm * 26 + reverser * 18, 64, 230);
-  const humBase = stopped ? 0.032 : 0.046 + n1 * 0.106 + reverser * 0.038;
-  const humGain = clamp(humBase * (cockpit ? 0.82 : 1.0), 0, 0.19);
-  const humCutoff = (290 + n1 * 720 + speedNorm * 240 + reverser * 320) * (cockpit ? 0.72 : 1.0);
+  // Realistic Boeing 787-8 GEnx-1B wide-chord fan blade-passage buzzsaw (non-linear swell above N1 > 0.50;
+  // dark/subtle turbine rumble at idle rather than an arcade organ chord)
+  const humFreq = clamp(48 + n1 * 72 + speedNorm * 14 + reverser * 14, 42, 160);
+  const buzzsawCurve = Math.pow(n1, 1.55);
+  const humBase = stopped ? 0.012 : 0.016 + buzzsawCurve * 0.072 + reverser * 0.022;
+  const humGain = clamp(humBase * (cockpit ? 0.72 : 1.0), 0, 0.115);
+  const humCutoff = (165 + Math.pow(n1, 1.35) * 440 + speedNorm * 120 + reverser * 240) * (cockpit ? 0.66 : 1.0);
 
-  const whineFreq = clamp(370 + n1 * 470 + speedNorm * 90, 320, 1080);
-  const whineGain = clamp((stopped ? 0.008 : 0.01 + n1 * 0.03) * (cockpit ? 0.78 : 1.0), 0, 0.042);
+  // Subtle narrow-band high-bypass intake / compressor spool whistle (860..2480 Hz, restrained gain)
+  const whineFreq = clamp(860 + n1 * 1380 + speedNorm * 140, 780, 2600);
+  const whineGain = clamp((stopped ? 0.004 : 0.0045 + n1 * 0.0135) * (cockpit ? 0.62 : 1.0), 0, 0.020);
 
-  // Filtered broadband jet-core / bypass roar noise bed sweeping 140..720 Hz with N1 & reverse thrust
-  const jetBase = stopped ? 0.012 + n1 * 0.016 : 0.016 + n1 * 0.104 + reverser * 0.044;
-  const jetGain = clamp(jetBase * (cockpit ? 0.76 : 1.0), 0, 0.148);
-  const jetFreq = clamp(140 + (n1 * 540 + reverser * 110) * (cockpit ? 0.78 : 1.0), 140, 720);
+  // Primary acoustic signature: deep chest-filling sub-bass turbofan exhaust wash (24 dB/oct LP 72..210 Hz)
+  const subJetBase = stopped ? 0.036 + n1 * 0.032 : 0.056 + n1 * 0.198 + reverser * 0.068;
+  const subJetGain = clamp(subJetBase * (cockpit ? 0.76 : 1.0), 0, 0.30);
+  const subJetFreq = clamp((72 + n1 * 96 + reverser * 34) * (cockpit ? 0.84 : 1.0), 65, 220);
 
+  // Mid-band high-bypass core / shear-layer jet roar (195..760 Hz)
+  const jetBase = stopped ? 0.014 + n1 * 0.018 : 0.022 + n1 * 0.118 + reverser * 0.055;
+  const jetGain = clamp(jetBase * (cockpit ? 0.68 : 1.0), 0, 0.185);
+  const jetFreq = clamp(195 + (n1 * 430 + reverser * 135) * (cockpit ? 0.72 : 1.0), 175, 760);
+
+  // Fuselage boundary-layer slipstream + cloud immersion + high-G wing buffet
   const airGain = stopped
     ? 0
-    : clamp((0.02 + speedNorm * 0.135 + cloud * 0.045 + gearCavity * 0.024) * (cockpit ? 0.58 : 1.0), 0, 0.22);
-  const airFreq = clamp((280 + speedNorm * 880 - gearCavity * 95) * (cockpit ? 0.75 : 1.0), 220, 1450);
+    : clamp(
+        (0.016 + Math.pow(speedNorm, 1.25) * 0.148 + cloud * 0.048 + gearCavity * 0.024 + gBuffet * 0.068) *
+          (cockpit ? 0.56 : 1.0),
+        0,
+        0.25,
+      );
+  const airFreq = clamp(
+    (260 + speedNorm * 820 - gearCavity * 80 - gBuffet * 95) * (cockpit ? 0.74 : 1.0),
+    180,
+    1380,
+  );
 
-  // Dynamic reverse-thrust bucket roar (380..1480 Hz) + speedbrake buffet + in-flight gear cavity rumble
+  // High-speed windshield & leading-edge aerodynamic hiss (noticeable in quiet composite cockpit at cruise)
+  const hissGain = stopped
+    ? 0
+    : clamp((Math.pow(speedNorm, 1.75) * (cockpit ? 0.044 : 0.028) + cloud * 0.014), 0, 0.062);
+  const hissFreq = clamp(1650 + speedNorm * 1650 * (cockpit ? 0.88 : 1.0), 1400, 3600);
+
+  // Turbulent reverse-thrust cascade roar (360..1360 Hz) + speedbrake buffet + gear cavity + high-G shudder
   const brakeSpeed = smooth01(input.speed, 10, 85);
   const revRoar = reverser > 0.2 ? smooth01(reverser, 0.2, 1.0) : 0;
-  const surfaceBrakeGain = (spoilers * 0.095 + reverser * 0.145) * brakeSpeed;
+  const surfaceBrakeGain = (spoilers * 0.095 + reverser * 0.155) * brakeSpeed;
   const gearCavityGain = gearCavity * 0.048 * (cockpit ? 0.74 : 1.0);
-  const brakeGain = stopped ? 0 : clamp(surfaceBrakeGain + gearCavityGain, 0, 0.24);
-  const brakeRawFreq = 380 + brakeSpeed * (spoilers * 180 + revRoar * 680) + revRoar * 240 + gearCavity * 55;
-  const brakeFreq = clamp(380 + (brakeRawFreq - 380) * (cockpit ? 0.78 : 1.0), 380, 1480);
-  const brakeQ = clamp(1.2 + revRoar * 0.45 + gearCavity * 0.25, 1.2, 1.8);
+  const gBuffetRumble = gBuffet * 0.055 * (cockpit ? 0.85 : 1.0);
+  const brakeGain = stopped ? 0 : clamp(surfaceBrakeGain + gearCavityGain + gBuffetRumble, 0, 0.25);
+  const brakeRawFreq =
+    360 + brakeSpeed * (spoilers * 185 + revRoar * 680) + revRoar * 255 + gearCavity * 55 - gBuffet * 70;
+  const brakeFreq = clamp(360 + (brakeRawFreq - 360) * (cockpit ? 0.78 : 1.0), 260, 1460);
+  const brakeQ = clamp(1.3 + revRoar * 0.55 + gearCavity * 0.25, 1.2, 2.0);
 
   const pan = stopped ? 0 : clamp(input.bankDeg / 35, -1, 1) * 0.22;
   if (out) {
@@ -259,10 +305,14 @@ export function computeAirlinerAudioParams(input: AirlinerAudioInput, out?: Airl
     out.humCutoff = humCutoff;
     out.whineFreq = whineFreq;
     out.whineGain = whineGain;
+    out.subJetFreq = subJetFreq;
+    out.subJetGain = subJetGain;
     out.jetFreq = jetFreq;
     out.jetGain = jetGain;
     out.airGain = airGain;
     out.airFreq = airFreq;
+    out.hissGain = hissGain;
+    out.hissFreq = hissFreq;
     out.brakeGain = brakeGain;
     out.brakeFreq = brakeFreq;
     out.brakeQ = brakeQ;
@@ -275,10 +325,14 @@ export function computeAirlinerAudioParams(input: AirlinerAudioInput, out?: Airl
     humCutoff,
     whineFreq,
     whineGain,
+    subJetFreq,
+    subJetGain,
     jetFreq,
     jetGain,
     airGain,
     airFreq,
+    hissGain,
+    hissFreq,
     brakeGain,
     brakeFreq,
     brakeQ,
@@ -1260,20 +1314,25 @@ const _airlinerInputScratch: AirlinerAudioInput = {
   cameraMode: 'chase',
   cloudVeil: 0,
   gearDeploy: undefined,
+  gLoad: undefined,
 };
 const _airlinerParamsScratch: AirlinerAudioParams = {
-  humFreq: 85,
+  humFreq: 52,
   humGain: 0,
-  humCutoff: 320,
-  whineFreq: 420,
+  humCutoff: 180,
+  whineFreq: 860,
   whineGain: 0,
-  jetFreq: 180,
+  subJetFreq: 80,
+  subJetGain: 0,
+  jetFreq: 195,
   jetGain: 0,
   airGain: 0,
-  airFreq: 340,
+  airFreq: 280,
+  hissGain: 0,
+  hissFreq: 1650,
   brakeGain: 0,
-  brakeFreq: 380,
-  brakeQ: 1.2,
+  brakeFreq: 360,
+  brakeQ: 1.3,
   pan: 0,
 };
 
@@ -1330,6 +1389,7 @@ export interface HeroAudioFrame {
     gearWarning: boolean;
     cloudVeil: number;
     gearDeploy?: number;
+    gLoad?: number;
   };
 }
 
@@ -1517,18 +1577,24 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
   let eagleThermalGain: GainNode | null = null;
   let eaglePanner: StereoPannerNode | null = null;
 
-  // Airliner nodes
+  // Airliner nodes (Boeing 787-8 GEnx-1B physical acoustic model: 4 oscillators + multi-band jet/aero noise)
   let planeHumOscA: OscillatorNode | null = null;
   let planeHumOscB: OscillatorNode | null = null;
   let planeHumOscC: OscillatorNode | null = null;
   let planeHumFilter: BiquadFilterNode | null = null;
   let planeHumGain: GainNode | null = null;
   let planeWhineOsc: OscillatorNode | null = null;
+  let planeWhineFilter: BiquadFilterNode | null = null;
   let planeWhineGain: GainNode | null = null;
+  let planeSubJetFilterA: BiquadFilterNode | null = null;
+  let planeSubJetFilterB: BiquadFilterNode | null = null;
+  let planeSubJetGain: GainNode | null = null;
   let planeJetFilter: BiquadFilterNode | null = null;
   let planeJetGain: GainNode | null = null;
   let planeAirFilter: BiquadFilterNode | null = null;
   let planeAirGain: GainNode | null = null;
+  let planeHissFilter: BiquadFilterNode | null = null;
+  let planeHissGain: GainNode | null = null;
   let planeBrakeFilter: BiquadFilterNode | null = null;
   let planeBrakeGain: GainNode | null = null;
   let planePanner: StereoPannerNode | null = null;
@@ -1630,7 +1696,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     rainGain.connect(masterGain);
   };
 
-  /** Lazily construct the airliner synthesis branch only when flying the Boeing 787. */
+  /** Lazily construct the airliner synthesis branch only when flying the Boeing 787-8 (exact 4 oscillators). */
   const ensureAirlinerBranch = () => {
     if (airlinerBranchReady || disposed || !ctx || !masterGain || !pinkBuffer) return;
     airlinerBranchReady = true;
@@ -1640,69 +1706,133 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     const planeOut: AudioNode = planePanner ?? master;
     if (planePanner) planePanner.connect(master);
 
+    // 1. Twin GEnx-1B wide-chord fan blade-passage buzzsaw (sawtooth pair with natural twin-engine
+    //    RPM beating + 0.5x sub-octave shaft body resonance — zero musical chords)
     planeHumOscA = ac.createOscillator();
-    planeHumOscA.type = 'triangle';
-    planeHumOscA.frequency.value = 110;
+    planeHumOscA.type = 'sawtooth';
+    planeHumOscA.frequency.value = 54;
     planeHumOscB = ac.createOscillator();
-    planeHumOscB.type = 'triangle';
-    planeHumOscB.frequency.value = 111.3;
+    planeHumOscB.type = 'sawtooth';
+    planeHumOscB.frequency.value = 55.03;
     planeHumOscC = ac.createOscillator();
     planeHumOscC.type = 'sine';
-    planeHumOscC.frequency.value = 165; // Warm musical fifth harmonic for playful arcade character
-    const fifthGain = ac.createGain();
-    fifthGain.gain.value = 0.28;
+    planeHumOscC.frequency.value = 27; // 0.5x turbine shaft / fuselage sub-harmonic
+    const fanMixA = ac.createGain();
+    fanMixA.gain.value = 0.34;
+    const fanMixB = ac.createGain();
+    fanMixB.gain.value = 0.34;
+    const subShaftGain = ac.createGain();
+    subShaftGain.gain.value = 0.44;
     planeHumFilter = ac.createBiquadFilter();
     planeHumFilter.type = 'lowpass';
-    planeHumFilter.frequency.value = 540;
-    planeHumFilter.Q.value = 1.1;
+    planeHumFilter.frequency.value = 210;
+    planeHumFilter.Q.value = 0.85;
     planeHumGain = ac.createGain();
     planeHumGain.gain.value = 0;
-    planeHumOscA.connect(planeHumFilter);
-    planeHumOscB.connect(planeHumFilter);
-    planeHumOscC.connect(fifthGain);
-    fifthGain.connect(planeHumFilter);
+
+    // Gentle tanh soft-clipper gives authentic transonic fan-tip shockwave warmth on real Web Audio
+    let humPreFilter: AudioNode = planeHumFilter;
+    if (typeof ac.createWaveShaper === 'function') {
+      const shaper = ac.createWaveShaper();
+      const curve = new Float32Array(256);
+      for (let i = 0; i < 256; i++) {
+        const x = (i / 255) * 2 - 1;
+        curve[i] = Math.tanh(x * 1.9);
+      }
+      shaper.curve = curve;
+      shaper.oversample = 'none';
+      shaper.connect(planeHumFilter);
+      humPreFilter = shaper;
+    }
+
+    planeHumOscA.connect(fanMixA);
+    fanMixA.connect(humPreFilter);
+    planeHumOscB.connect(fanMixB);
+    fanMixB.connect(humPreFilter);
+    planeHumOscC.connect(subShaftGain);
+    subShaftGain.connect(planeHumFilter);
     planeHumFilter.connect(planeHumGain);
     planeHumGain.connect(planeOut);
     planeHumOscA.start();
     planeHumOscB.start();
     planeHumOscC.start();
 
+    // 2. Narrow-band high-bypass compressor / intake whine (soft filtered turbine spool)
     planeWhineOsc = ac.createOscillator();
     planeWhineOsc.type = 'sine';
-    planeWhineOsc.frequency.value = 560;
+    planeWhineOsc.frequency.value = 1180;
+    planeWhineFilter = ac.createBiquadFilter();
+    planeWhineFilter.type = 'bandpass';
+    planeWhineFilter.frequency.value = 1180;
+    planeWhineFilter.Q.value = 2.8;
     planeWhineGain = ac.createGain();
     planeWhineGain.gain.value = 0;
-    planeWhineOsc.connect(planeWhineGain);
+    planeWhineOsc.connect(planeWhineFilter);
+    planeWhineFilter.connect(planeWhineGain);
     planeWhineGain.connect(planeOut);
     planeWhineOsc.start();
 
+    // 3. Dominant sub-bass turbofan exhaust wash (cascaded 24 dB/oct lowpass on pink noise -> deep chest rumble)
+    const planeSubSrc = makeLoopedNoise(ac, pinkBuffer);
+    planeSubJetFilterA = ac.createBiquadFilter();
+    planeSubJetFilterA.type = 'lowpass';
+    planeSubJetFilterA.frequency.value = 96;
+    planeSubJetFilterA.Q.value = 0.72;
+    planeSubJetFilterB = ac.createBiquadFilter();
+    planeSubJetFilterB.type = 'lowpass';
+    planeSubJetFilterB.frequency.value = 96;
+    planeSubJetFilterB.Q.value = 0.72;
+    planeSubJetGain = ac.createGain();
+    planeSubJetGain.gain.value = 0;
+    planeSubSrc.connect(planeSubJetFilterA);
+    planeSubJetFilterA.connect(planeSubJetFilterB);
+    planeSubJetFilterB.connect(planeSubJetGain);
+    planeSubJetGain.connect(planeOut);
+
+    // 4. Mid-band bypass jet shear-layer roar
     const planeJetSrc = makeLoopedNoise(ac, pinkBuffer);
     planeJetFilter = ac.createBiquadFilter();
     planeJetFilter.type = 'bandpass';
     planeJetFilter.frequency.value = 260;
-    planeJetFilter.Q.value = 0.78;
+    planeJetFilter.Q.value = 0.74;
     planeJetGain = ac.createGain();
     planeJetGain.gain.value = 0;
     planeJetSrc.connect(planeJetFilter);
     planeJetFilter.connect(planeJetGain);
     planeJetGain.connect(planeOut);
 
+    // 5. Fuselage aerodynamic slipstream & G-load wing buffet
     const paSrc = makeLoopedNoise(ac, pinkBuffer);
     planeAirFilter = ac.createBiquadFilter();
     planeAirFilter.type = 'bandpass';
-    planeAirFilter.frequency.value = 480;
-    planeAirFilter.Q.value = 0.75;
+    planeAirFilter.frequency.value = 460;
+    planeAirFilter.Q.value = 0.70;
     planeAirGain = ac.createGain();
     planeAirGain.gain.value = 0;
     paSrc.connect(planeAirFilter);
     planeAirFilter.connect(planeAirGain);
     planeAirGain.connect(planeOut);
 
+    // 6. High-speed nose-cone / windshield slipstream hiss (reuses whiteBuffer, zero extra AudioBuffers)
+    if (whiteBuffer) {
+      const phSrc = makeLoopedNoise(ac, whiteBuffer);
+      planeHissFilter = ac.createBiquadFilter();
+      planeHissFilter.type = 'bandpass';
+      planeHissFilter.frequency.value = 2200;
+      planeHissFilter.Q.value = 0.85;
+      planeHissGain = ac.createGain();
+      planeHissGain.gain.value = 0;
+      phSrc.connect(planeHissFilter);
+      planeHissFilter.connect(planeHissGain);
+      planeHissGain.connect(planeOut);
+    }
+
+    // 7. Reverse-thrust cascade bucket roar, spoiler drag buffet & landing-gear cavity turbulence
     const pbSrc = makeLoopedNoise(ac, pinkBuffer);
     planeBrakeFilter = ac.createBiquadFilter();
-    planeBrakeFilter.type = 'lowpass';
-    planeBrakeFilter.frequency.value = 380;
-    planeBrakeFilter.Q.value = 1.2;
+    planeBrakeFilter.type = 'bandpass';
+    planeBrakeFilter.frequency.value = 360;
+    planeBrakeFilter.Q.value = 1.3;
     planeBrakeGain = ac.createGain();
     planeBrakeGain.gain.value = 0;
     pbSrc.connect(planeBrakeFilter);
@@ -2186,24 +2316,38 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     src.stop(t0 + opts.dur + 0.04);
   };
 
-  /** Trigger a feathered eagle wingbeat downstroke whoosh synced to flapPhase. */
+  /** Trigger a realistic large-raptor wingbeat downstroke (deep air displacement + layered primary feather slap). */
   const triggerWingbeat = (strength: number, boost: number) => {
     if (!canPlay() || !ctx) return;
     const s = clamp(strength, 0.15, 1);
     const dest = eaglePanner ?? masterGain!;
+    // Core wing-surface air rush (low-mid swoosh)
     playNoiseBurst({
       pink: true,
-      dur: 0.18 + s * 0.07,
-      gain: 0.14 + s * 0.22 + boost * 0.08,
+      dur: 0.21 + s * 0.08,
+      gain: 0.15 + s * 0.22 + boost * 0.08,
       filterType: 'bandpass',
-      startFreq: 190 + boost * 70,
-      endFreq: 460 + s * 160 + boost * 140,
-      q: 1.25,
-      attack: 0.032,
+      startFreq: 165 + boost * 65,
+      endFreq: 420 + s * 150 + boost * 120,
+      q: 1.15,
+      attack: 0.036,
       dest,
     });
-    // Soft low air-displacement thump beneath the feather whoosh (panned with eaglePanner)
-    playTone(86 + boost * 16, 0, 0.11, 0.045 * s, 'sine', 44, { dest });
+    // Subtle primary-feather tip air shear (crisp organic rustle)
+    playNoiseBurst({
+      pink: false,
+      delay: 0.018,
+      dur: 0.12 + s * 0.04,
+      gain: 0.022 + s * 0.028 + boost * 0.015,
+      filterType: 'bandpass',
+      startFreq: 980 + boost * 220,
+      endFreq: 520,
+      q: 1.8,
+      attack: 0.018,
+      dest,
+    });
+    // Deep low-frequency air-displacement thump beneath the downstroke
+    playTone(76 + boost * 14, 0, 0.125, 0.055 * s, 'sine', 36, { dest, attackSec: 0.008 });
   };
 
   const triggerThunderRumble = () => {
@@ -2510,40 +2654,56 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
 
   const triggerWarningPip = (kind: 'stall' | 'gear') => {
     if (kind === 'stall') {
-      playTone(620, 0, 0.08, 0.065, 'triangle', 580);
-      playTone(620, 0.11, 0.08, 0.065, 'triangle', 560);
+      // Realistic Boeing tactile stick-shaker clatter + crisp flight-deck caution tick
+      for (let i = 0; i < 3; i++) {
+        playNoiseBurst({
+          pink: true,
+          delay: i * 0.068,
+          dur: 0.042,
+          gain: 0.12,
+          filterType: 'bandpass',
+          startFreq: 195,
+          endFreq: 85,
+          q: 2.2,
+          attack: 0.004,
+          priority: 'sfx',
+        });
+      }
+      playTone(880, 0, 0.06, 0.04, 'sine', undefined, { priority: 'sfx', attackSec: 0.004 });
     } else {
-      playTone(523.25, 0, 0.09, 0.06, 'triangle');
-      playTone(415.3, 0.12, 0.12, 0.055, 'triangle');
+      // Authentic Boeing 800 Hz landing-gear configuration warning horn
+      playTone(800, 0, 0.11, 0.052, 'sine', undefined, { priority: 'sfx', attackSec: 0.004 });
+      playTone(800, 0.15, 0.11, 0.052, 'sine', undefined, { priority: 'sfx', attackSec: 0.004 });
     }
   };
 
   const playChimeNow = (kind: 'flight-enter' | 'eagle' | 'airliner' | 'itami' | 'takeoff' | 'stopped') => {
     if (!canScheduleOneShot()) return;
     if (kind === 'itami' || kind === 'airliner') {
-      // Warm Japanese airline 2-tone cabin chime (E5 -> C5)
-      playTone(659.25, 0.0, 0.34, 0.11, 'triangle');
-      playTone(1318.5, 0.0, 0.24, 0.035, 'sine');
-      playTone(523.25, 0.19, 0.48, 0.12, 'triangle');
-      playTone(1046.5, 0.19, 0.32, 0.035, 'sine');
+      // Authentic Boeing 787 pure sine cabin hi-lo chime (D5 -> B4 with subtle harmonic bell shimmer)
+      playTone(587.33, 0.0, 0.42, 0.085, 'sine', undefined, { attackSec: 0.006 });
+      playTone(1174.66, 0.0, 0.22, 0.016, 'sine', undefined, { attackSec: 0.005 });
+      playTone(493.88, 0.22, 0.56, 0.092, 'sine', undefined, { attackSec: 0.006 });
+      playTone(987.77, 0.22, 0.28, 0.016, 'sine', undefined, { attackSec: 0.005 });
     } else if (kind === 'flight-enter' || kind === 'eagle') {
+      // Natural open-air wind rush + single subtle harmonic air cue (preserves 1-oscillator contract)
       playNoiseBurst({
         pink: true,
-        dur: 0.24,
-        gain: 0.16,
+        dur: 0.28,
+        gain: 0.17,
         filterType: 'bandpass',
-        startFreq: 260,
-        endFreq: 720,
-        q: 1.2,
-        attack: 0.04,
+        startFreq: 210,
+        endFreq: 640,
+        q: 1.05,
+        attack: 0.05,
       });
-      playTone(523.25, 0.02, 0.16, 0.06, 'sine', 659.25);
+      playTone(392.0, 0.02, 0.14, 0.028, 'sine', 440.0, { attackSec: 0.015 });
     } else if (kind === 'takeoff') {
-      playTone(523.25, 0, 0.16, 0.08, 'triangle');
-      playTone(783.99, 0.11, 0.28, 0.09, 'triangle');
+      // Clean single cabin seatbelt / takeoff chime (pure sine bell)
+      playTone(587.33, 0, 0.34, 0.068, 'sine', undefined, { attackSec: 0.006 });
     } else if (kind === 'stopped') {
-      playTone(587.33, 0, 0.22, 0.08, 'triangle');
-      playTone(783.99, 0.14, 0.36, 0.09, 'triangle');
+      // Clean cabin arrival seatbelt-off ding (pure sine bell)
+      playTone(523.25, 0, 0.38, 0.065, 'sine', undefined, { attackSec: 0.006 });
     }
   };
 
@@ -3002,6 +3162,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
           _airlinerInputScratch.cameraMode = frame.airliner.cameraMode;
           _airlinerInputScratch.cloudVeil = frame.airliner.cloudVeil;
           _airlinerInputScratch.gearDeploy = frame.airliner.gearDeploy;
+          _airlinerInputScratch.gLoad = frame.airliner.gLoad;
         } else {
           _airlinerInputScratch.active = false;
           _airlinerInputScratch.phase = 'flying';
@@ -3013,22 +3174,38 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
           _airlinerInputScratch.cameraMode = 'chase';
           _airlinerInputScratch.cloudVeil = 0;
           _airlinerInputScratch.gearDeploy = undefined;
+          _airlinerInputScratch.gLoad = undefined;
         }
         const ap = computeAirlinerAudioParams(_airlinerInputScratch, _airlinerParamsScratch);
+        // Subtle organic exhaust-plume & airflow turbulence modulation so continuous jet roar breathes naturally
+        const jetTurb =
+          1 +
+          0.055 * Math.sin(leafGustPhase * 2.13) +
+          0.035 * Math.sin(leafGustPhase * 5.47 + 1.4);
+        const aeroTurb =
+          1 +
+          0.045 * Math.sin(leafGustPhase * 3.21 + 0.6) +
+          0.025 * Math.sin(leafGustPhase * 7.89 + 2.3);
         planeHumOscA?.frequency.setTargetAtTime(ap.humFreq, now, tau);
-        planeHumOscB?.frequency.setTargetAtTime(ap.humFreq * 1.012, now, tau);
-        planeHumOscC?.frequency.setTargetAtTime(ap.humFreq * 1.5, now, tau);
+        planeHumOscB?.frequency.setTargetAtTime(ap.humFreq * 1.019, now, tau);
+        planeHumOscC?.frequency.setTargetAtTime(Math.max(20, ap.humFreq * 0.5), now, tau);
         planeHumFilter?.frequency.setTargetAtTime(ap.humCutoff, now, tau);
         planeHumGain?.gain.setTargetAtTime(ap.humGain, now, tau);
         planeWhineOsc?.frequency.setTargetAtTime(ap.whineFreq, now, tau);
+        planeWhineFilter?.frequency.setTargetAtTime(ap.whineFreq, now, tau);
         planeWhineGain?.gain.setTargetAtTime(ap.whineGain, now, tau);
+        planeSubJetFilterA?.frequency.setTargetAtTime(ap.subJetFreq, now, tau);
+        planeSubJetFilterB?.frequency.setTargetAtTime(ap.subJetFreq, now, tau);
+        planeSubJetGain?.gain.setTargetAtTime(clamp(ap.subJetGain * jetTurb, 0, 0.34), now, tau);
         planeJetFilter?.frequency.setTargetAtTime(ap.jetFreq, now, tau);
-        planeJetGain?.gain.setTargetAtTime(ap.jetGain, now, tau);
+        planeJetGain?.gain.setTargetAtTime(clamp(ap.jetGain * jetTurb, 0, 0.21), now, tau);
         planeAirFilter?.frequency.setTargetAtTime(ap.airFreq, now, tau);
-        planeAirGain?.gain.setTargetAtTime(ap.airGain, now, tau);
+        planeAirGain?.gain.setTargetAtTime(clamp(ap.airGain * aeroTurb, 0, 0.28), now, tau);
+        planeHissFilter?.frequency.setTargetAtTime(ap.hissFreq, now, tau);
+        planeHissGain?.gain.setTargetAtTime(clamp(ap.hissGain * aeroTurb, 0, 0.072), now, tau);
         planeBrakeFilter?.frequency.setTargetAtTime(ap.brakeFreq, now, tau);
         planeBrakeFilter?.Q.setTargetAtTime(ap.brakeQ, now, tau);
-        planeBrakeGain?.gain.setTargetAtTime(ap.brakeGain, now, tau);
+        planeBrakeGain?.gain.setTargetAtTime(clamp(ap.brakeGain * aeroTurb, 0, 0.28), now, tau);
         planePanner?.pan.setTargetAtTime(ap.pan, now, 0.08);
       }
 
@@ -3054,25 +3231,89 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     },
     playFlapChange(flaps) {
       this.unlock();
-      if (!canScheduleOneShot()) return;
-      const pitch = flaps === 30 ? 587.33 : flaps === 15 ? 493.88 : 392.0;
+      if (!canScheduleOneShot() || !masterGain) return;
+      const dest: AudioNode = planePanner ?? masterGain;
+      // 1. Crisp cockpit flap-lever mechanical detent click
+      playNoiseBurst({
+        pink: false,
+        dur: 0.022,
+        gain: 0.085,
+        filterType: 'bandpass',
+        startFreq: 2650,
+        endFreq: 1350,
+        q: 2.4,
+        attack: 0.002,
+        dest,
+        priority: 'sfx',
+      });
+      // 2. Electric/hydraulic jackscrew flap actuator whir (subtle motor + airflow drag shift, zero musical notes)
+      const extending = flaps > 0;
       playNoiseBurst({
         pink: true,
-        dur: 0.12,
-        gain: 0.08,
+        delay: 0.02,
+        dur: 0.26,
+        gain: 0.068,
         filterType: 'bandpass',
-        startFreq: 420,
-        endFreq: flaps > 0 ? 780 : 300,
-        q: 2.0,
-        attack: 0.02,
+        startFreq: extending ? 320 : 540,
+        endFreq: extending ? 580 + flaps * 6 : 290,
+        q: 2.2,
+        attack: 0.03,
+        dest,
+        priority: 'sfx',
       });
-      playTone(pitch * 0.9, 0, 0.09, 0.075, 'triangle', pitch);
+      playTone(extending ? 1040 : 1180, 0.025, 0.22, 0.014, 'sine', extending ? 1220 : 940, {
+        dest,
+        priority: 'sfx',
+        attackSec: 0.03,
+      });
     },
     playGearToggle(down) {
       this.unlock();
-      if (!canScheduleOneShot()) return;
-      playTone(down ? 330 : 210, 0, 0.22, 0.07, 'triangle', down ? 170 : 360);
-      playTone(down ? 659.25 : 523.25, 0.18, 0.11, 0.065, 'sine');
+      if (!canScheduleOneShot() || !masterGain) return;
+      const dest: AudioNode = planePanner ?? masterGain;
+      // 1. Heavy hydraulic gear-bay door release clunk + metallic unlatch
+      playTone(128, 0, 0.11, 0.088, 'sine', 42, { dest, priority: 'sfx', attackSec: 0.004 });
+      playNoiseBurst({
+        pink: false,
+        dur: 0.028,
+        gain: 0.075,
+        filterType: 'bandpass',
+        startFreq: 1850,
+        endFreq: 760,
+        q: 2.0,
+        attack: 0.003,
+        dest,
+        priority: 'sfx',
+      });
+      // 2. Hydraulic actuator pressure rush & open wheel-well turbulence
+      playNoiseBurst({
+        pink: true,
+        delay: 0.04,
+        dur: 0.42,
+        gain: 0.095,
+        filterType: 'bandpass',
+        startFreq: down ? 260 : 420,
+        endFreq: down ? 440 : 210,
+        q: 1.4,
+        attack: 0.06,
+        dest,
+        priority: 'sfx',
+      });
+      // 3. Heavy mechanical downlock / uplock structural thud into fuselage keel
+      playTone(down ? 92 : 108, 0.36, 0.14, 0.11, 'sine', 34, { dest, priority: 'sfx', attackSec: 0.005 });
+      playNoiseBurst({
+        pink: true,
+        delay: 0.36,
+        dur: 0.12,
+        gain: 0.085,
+        filterType: 'lowpass',
+        startFreq: 280,
+        endFreq: 90,
+        q: 1.2,
+        attack: 0.006,
+        dest,
+        priority: 'sfx',
+      });
     },
     playCameraClick() {
       this.unlock();
@@ -3212,24 +3453,46 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
         playTone(165, 0, 0.20, 0.125, 'triangle', 72, { dest, priority: 'sfx' });
       }
 
-      // 2. Tasteful non-clipping touchdown grade cadence routed cleanly through master limiter
+      // 2. Authentic concrete runway rollout rumble & oleo strut settling (replaces arcade victory jingles)
       if (!gearWasDown) {
-        playTone(659.25, 0.12, 0.11, 0.074, 'triangle');
-        playTone(523.25, 0.24, 0.11, 0.074, 'triangle');
-        playTone(659.25, 0.36, 0.16, 0.074, 'triangle');
-      } else if (grade === 'butter') {
-        const notes = [523.25, 659.25, 783.99, 987.77, 1174.66];
-        notes.forEach((n, idx) => playTone(n, 0.12 + idx * 0.068, 0.30, 0.078, 'triangle'));
-      } else if (grade === 'good') {
-        const notes = [523.25, 659.25, 783.99];
-        notes.forEach((n, idx) => playTone(n, 0.12 + idx * 0.085, 0.26, 0.078, 'triangle'));
-      } else if (grade === 'hard') {
-        playTone(392.0, 0.13, 0.16, 0.078, 'triangle');
-        playTone(523.25, 0.25, 0.24, 0.078, 'triangle');
+        // Metallic belly-scrape friction rumble + flight-deck caution horn
+        playNoiseBurst({
+          pink: true,
+          delay: 0.08,
+          dur: 0.45,
+          gain: 0.14,
+          filterType: 'bandpass',
+          startFreq: 520,
+          endFreq: 190,
+          q: 1.6,
+          attack: 0.02,
+          dest,
+          priority: 'sfx',
+        });
+        playTone(800, 0.14, 0.12, 0.05, 'sine', undefined, { priority: 'sfx', attackSec: 0.004 });
+        playTone(800, 0.30, 0.12, 0.05, 'sine', undefined, { priority: 'sfx', attackSec: 0.004 });
       } else {
-        playTone(329.63, 0.13, 0.13, 0.074, 'triangle');
-        playTone(293.66, 0.24, 0.13, 0.074, 'triangle');
-        playTone(261.63, 0.36, 0.22, 0.078, 'triangle');
+        // Heavy 8-wheel concrete rollout rumble + slight strut rebound settle
+        playNoiseBurst({
+          pink: true,
+          delay: 0.03,
+          dur: 0.56 + sinkNorm * 0.16,
+          gain: 0.095 + sinkNorm * 0.065,
+          filterType: 'lowpass',
+          startFreq: 210 + sinkNorm * 75,
+          endFreq: 105,
+          q: 1.15,
+          attack: 0.025,
+          dest,
+          priority: 'sfx',
+        });
+        if (grade === 'hard' || grade === 'rough') {
+          playTone(72 + sinkNorm * 14, 0.14, 0.18, 0.08 + sinkNorm * 0.04, 'sine', 32, {
+            dest,
+            priority: 'sfx',
+            attackSec: 0.008,
+          });
+        }
       }
     },
     playNoseTouchdown(speedMps?: number) {
