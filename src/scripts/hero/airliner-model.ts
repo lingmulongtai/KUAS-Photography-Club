@@ -69,8 +69,142 @@ const CASCADE_DARK: RGB = [0.055, 0.062, 0.075];
 const EXHAUST_DARK: RGB = [0.11, 0.12, 0.15];
 const GEAR_STRUT: RGB = [0.27, 0.30, 0.34];
 const TIRE_RUBBER: RGB = [0.030, 0.033, 0.038];
-const SPOILER_DARK: RGB = [0.15, 0.17, 0.20];
+const SPOILER_TOP: RGB = [0.33, 0.36, 0.41];
+const SPOILER_DARK: RGB = [0.11, 0.13, 0.16];
+const FLAP_SILVER: RGB = [0.34, 0.37, 0.42];
 const COCKPIT_TRIM: RGB = [0.055, 0.062, 0.076];
+
+interface WingSection {
+  x: number;
+  y: number;
+  zLead: number;
+  zTrail: number;
+  thick: number;
+}
+
+interface FinSection {
+  y: number;
+  zLead: number;
+  zTrail: number;
+  halfThick: number;
+}
+
+/** Shared Boeing 787-8 supercritical wing loft stations (positive X half-span; mirrored for -X). */
+const WING_STATIONS: readonly WingSection[] = [
+  { x: 2.2, y: -1.45, zLead: -7.5, zTrail: 4.1, thick: 1.48 },
+  { x: 5.6, y: -1.16, zLead: -6.1, zTrail: 4.2, thick: 1.24 },
+  { x: 9.8, y: -0.72, zLead: -4.0, zTrail: 4.5, thick: 0.96 },
+  { x: 14.8, y: -0.08, zLead: -1.4, zTrail: 5.3, thick: 0.74 },
+  { x: 19.6, y: 0.68, zLead: 1.3, zTrail: 6.5, thick: 0.54 },
+  { x: 23.8, y: 1.48, zLead: 3.7, zTrail: 7.7, thick: 0.40 },
+  { x: 27.6, y: 2.42, zLead: 6.2, zTrail: 9.1, thick: 0.27 },
+  { x: 30.1, y: 3.28, zLead: 9.3, zTrail: 10.4, thick: 0.14 },
+];
+
+const HSTAB_STATIONS: readonly WingSection[] = [
+  { x: 0.9, y: 1.08, zLead: 19.8, zTrail: 25.0, thick: 0.56 },
+  { x: 5.6, y: 1.58, zLead: 22.6, zTrail: 26.2, thick: 0.34 },
+  { x: 10.1, y: 2.12, zLead: 25.8, zTrail: 27.6, thick: 0.16 },
+];
+
+const VFIN_STATIONS: readonly FinSection[] = [
+  { y: 1.35, zLead: 16.5, zTrail: 24.8, halfThick: 0.54 },
+  { y: 3.4, zLead: 19.2, zTrail: 25.4, halfThick: 0.44 },
+  { y: 7.8, zLead: 22.4, zTrail: 26.8, halfThick: 0.32 },
+  { y: 12.6, zLead: 25.8, zTrail: 28.2, halfThick: 0.20 },
+  { y: 14.0, zLead: 26.8, zTrail: 28.5, halfThick: 0.12 },
+];
+
+/** Exact 6-panel spoiler layout per wing (3 inboard + 3 outboard separated by engine pylon & panel seams). */
+const SPOILER_SPANS: readonly { x0: number; x1: number; outboard: boolean }[] = [
+  { x0: 3.85, x1: 5.45, outboard: false },
+  { x0: 5.75, x1: 7.50, outboard: false },
+  { x0: 7.80, x1: 9.35, outboard: false },
+  { x0: 11.70, x1: 14.00, outboard: true },
+  { x0: 14.30, x1: 16.90, outboard: true },
+  { x0: 17.20, x1: 19.85, outboard: true },
+];
+
+const AIRFOIL_UPPER: readonly [number, number][] = [
+  [0.0, 0.0],
+  [0.03, 0.25],
+  [0.14, 0.49],
+  [0.32, 0.58],
+  [0.54, 0.46],
+  [0.78, 0.25],
+  [1.0, 0.0],
+];
+
+const AIRFOIL_LOWER: readonly [number, number][] = [
+  [0.0, 0.0],
+  [0.04, -0.18],
+  [0.16, -0.29],
+  [0.36, -0.33],
+  [0.66, -0.22],
+  [1.0, 0.0],
+];
+
+function interpProfile(table: readonly [number, number][], u: number): number {
+  const uc = clamp(u, 0, 1);
+  for (let i = 0; i < table.length - 1; i++) {
+    const [u0, v0] = table[i];
+    const [u1, v1] = table[i + 1];
+    if (uc <= u1 || i === table.length - 2) {
+      const t = (uc - u0) / Math.max(1e-6, u1 - u0);
+      return v0 + (v1 - v0) * t;
+    }
+  }
+  return 0;
+}
+
+function sampleWingSections(stations: readonly WingSection[], absX: number): WingSection {
+  if (absX <= stations[0].x) return stations[0];
+  const last = stations[stations.length - 1];
+  if (absX >= last.x) return last;
+  for (let i = 0; i < stations.length - 1; i++) {
+    const a = stations[i];
+    const b = stations[i + 1];
+    if (absX <= b.x) {
+      const t = (absX - a.x) / Math.max(1e-6, b.x - a.x);
+      return {
+        x: absX,
+        y: a.y + (b.y - a.y) * t,
+        zLead: a.zLead + (b.zLead - a.zLead) * t,
+        zTrail: a.zTrail + (b.zTrail - a.zTrail) * t,
+        thick: a.thick + (b.thick - a.thick) * t,
+      };
+    }
+  }
+  return last;
+}
+
+function sampleFinSections(stations: readonly FinSection[], yVal: number): FinSection {
+  if (yVal <= stations[0].y) return stations[0];
+  const last = stations[stations.length - 1];
+  if (yVal >= last.y) return last;
+  for (let i = 0; i < stations.length - 1; i++) {
+    const a = stations[i];
+    const b = stations[i + 1];
+    if (yVal <= b.y) {
+      const t = (yVal - a.y) / Math.max(1e-6, b.y - a.y);
+      return {
+        y: yVal,
+        zLead: a.zLead + (b.zLead - a.zLead) * t,
+        zTrail: a.zTrail + (b.zTrail - a.zTrail) * t,
+        halfThick: a.halfThick + (b.halfThick - a.halfThick) * t,
+      };
+    }
+  }
+  return last;
+}
+
+function wingSurfaceY(s: WingSection, u: number, upper: boolean): number {
+  return s.y + interpProfile(upper ? AIRFOIL_UPPER : AIRFOIL_LOWER, u) * s.thick;
+}
+
+function wingChordZ(s: WingSection, u: number): number {
+  return s.zLead + u * (s.zTrail - s.zLead);
+}
 
 // Surface shader classes stored in aSurf
 const MAT_PAINT = 0;
@@ -701,31 +835,56 @@ function buildStaticAirframe(): THREE.BufferGeometry {
   for (const side of [-1, 1] as const) {
     parts.push(
       buildAirfoil(
-        [
-          { x: side * 2.2, y: -1.45, zLead: -7.5, zTrail: 4.1, thick: 1.48 },
-          { x: side * 5.6, y: -1.16, zLead: -6.1, zTrail: 4.2, thick: 1.24 },
-          { x: side * 9.8, y: -0.72, zLead: -4.0, zTrail: 4.5, thick: 0.96 },
-          { x: side * 14.8, y: -0.08, zLead: -1.4, zTrail: 5.3, thick: 0.74 },
-          { x: side * 19.6, y: 0.68, zLead: 1.3, zTrail: 6.5, thick: 0.54 },
-          { x: side * 23.8, y: 1.48, zLead: 3.7, zTrail: 7.7, thick: 0.40 },
-          { x: side * 27.6, y: 2.42, zLead: 6.2, zTrail: 9.1, thick: 0.27 },
-          { x: side * 30.1, y: 3.28, zLead: 9.3, zTrail: 10.4, thick: 0.14 },
-        ],
+        WING_STATIONS.map((s) => ({ ...s, x: side * s.x })),
         WING_SILVER,
         MAT_PAINT,
         ANIM_AIRFRAME,
       ),
     );
 
-    // Flap track fairing canoes under each wing (4 per wing — signature Dreamliner detail!)
-    for (const [fx, fy, fz, flen] of [
-      [6.2, -1.46, 4.35, 3.9],
-      [11.6, -0.82, 4.95, 3.4],
-      [16.8, -0.02, 5.85, 2.9],
-      [21.6, 0.88, 7.05, 2.3],
-    ] as const) {
-      const canoe = new THREE.SphereGeometry(0.30, 10, 6);
-      canoe.scale(0.84, 0.88, flen / 0.60);
+    // Dark recessed hydraulic spoiler bays flush on upper wing skin (concealed when spoilers stowed, revealed when deployed)
+    {
+      const bayPos: number[] = [];
+      const bayNrm: number[] = [];
+      for (const sp of SPOILER_SPANS) {
+        const s0 = sampleWingSections(WING_STATIONS, sp.x0 + 0.06);
+        const s1 = sampleWingSections(WING_STATIONS, sp.x1 - 0.06);
+        const x0 = side * (sp.x0 + 0.06);
+        const x1 = side * (sp.x1 - 0.06);
+        const u0 = 0.575;
+        const u1 = 0.745;
+        const p00: [number, number, number] = [x0, wingSurfaceY(s0, u0, true) + 0.008, wingChordZ(s0, u0)];
+        const p10: [number, number, number] = [x1, wingSurfaceY(s1, u0, true) + 0.008, wingChordZ(s1, u0)];
+        const p11: [number, number, number] = [x1, wingSurfaceY(s1, u1, true) + 0.008, wingChordZ(s1, u1)];
+        const p01: [number, number, number] = [x0, wingSurfaceY(s0, u1, true) + 0.008, wingChordZ(s0, u1)];
+        const fn = side > 0 ? flatNormal(p00, p01, p11) : flatNormal(p00, p11, p01);
+        const tri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+          bayPos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+          bayNrm.push(fn[0], fn[1], fn[2], fn[0], fn[1], fn[2], fn[0], fn[1], fn[2]);
+        };
+        if (side > 0) {
+          tri(p00, p01, p11);
+          tri(p00, p11, p10);
+        } else {
+          tri(p00, p11, p01);
+          tri(p00, p10, p11);
+        }
+      }
+      const bayGeo = new THREE.BufferGeometry();
+      bayGeo.setAttribute('position', new THREE.Float32BufferAttribute(bayPos, 3));
+      bayGeo.setAttribute('normal', new THREE.Float32BufferAttribute(bayNrm, 3));
+      parts.push(tagGeo(bayGeo, CASCADE_DARK, MAT_METAL, ANIM_AIRFRAME));
+    }
+
+    // Flap track fairing canoes aligned directly beneath the inboard & outboard Fowler flap rails (4 per wing!)
+    for (const fx of [5.4, 8.9, 13.8, 19.6] as const) {
+      const s = sampleWingSections(WING_STATIONS, fx);
+      const chord = s.zTrail - s.zLead;
+      const fy = wingSurfaceY(s, 0.84, false) - 0.22;
+      const fz = wingChordZ(s, 0.89);
+      const flen = Math.max(2.1, chord * 0.36);
+      const canoe = new THREE.SphereGeometry(0.28, 10, 6);
+      canoe.scale(0.80, 0.84, flen / 0.56);
       canoe.translate(side * fx, fy, fz);
       parts.push(tagGeo(canoe, WING_SILVER, MAT_PAINT, ANIM_AIRFRAME));
     }
@@ -797,11 +956,7 @@ function buildStaticAirframe(): THREE.BufferGeometry {
     // 4. Swept tapered horizontal stabilizers (20.2 m span, z >= 19.8 stays rigid under wing flex)
     parts.push(
       buildAirfoil(
-        [
-          { x: side * 0.9, y: 1.08, zLead: 19.8, zTrail: 25.0, thick: 0.56 },
-          { x: side * 5.6, y: 1.58, zLead: 22.6, zTrail: 26.2, thick: 0.34 },
-          { x: side * 10.1, y: 2.12, zLead: 25.8, zTrail: 27.6, thick: 0.16 },
-        ],
+        HSTAB_STATIONS.map((s) => ({ ...s, x: side * s.x })),
         WING_SILVER,
         MAT_PAINT,
         ANIM_AIRFRAME,
@@ -812,13 +967,7 @@ function buildStaticAirframe(): THREE.BufferGeometry {
   // 5. Sculpted swept vertical stabilizer (tailfin, deep navy + diagonal cyan livery accent)
   parts.push(
     buildVerticalFin(
-      [
-        { y: 1.35, zLead: 16.5, zTrail: 24.8, halfThick: 0.54 },
-        { y: 3.4, zLead: 19.2, zTrail: 25.4, halfThick: 0.44 },
-        { y: 7.8, zLead: 22.4, zTrail: 26.8, halfThick: 0.32 },
-        { y: 12.6, zLead: 25.8, zTrail: 28.2, halfThick: 0.20 },
-        { y: 14.0, zLead: 26.8, zTrail: 28.5, halfThick: 0.12 },
-      ],
+      VFIN_STATIONS.map((s) => ({ ...s })),
       LIVERY_NAVY,
       ANIM_AIRFRAME,
     ),
@@ -870,6 +1019,349 @@ function buildTurbofanRotor(): THREE.BufferGeometry {
 /** Build a translating GEnx thrust-reverser aft cowling sleeve with signature 787 serrated chevrons! */
 function buildReverserSleeve(): THREE.BufferGeometry {
   return buildChevronNozzle(1.62, 1.44, -0.82, 0.86, 12, 0.56, FUSE_WHITE, MAT_PAINT, ANIM_RIGID);
+}
+
+/**
+ * Helper: build a swept, tapered airfoil-wedge control surface along span stations `xs`
+ * with per-vertex `aAnim` payload so every vertex hinges around its exact swept hinge line
+ * and flexes seamlessly with `uWingFlex`!
+ */
+function buildSweptTrailingWedge(
+  stations: readonly WingSection[],
+  xs: readonly number[],
+  side: -1 | 1,
+  uLead: number,
+  uTrail: number,
+  upperOffsetY: number,
+  lowerOffsetY: number,
+  rgb: RGB,
+  animForStation: (s: WingSection, side: -1 | 1) => AnimVec4,
+): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const col: number[] = [];
+  const surf: number[] = [];
+  const anim: number[] = [];
+
+  const pushTri = (
+    p0: readonly [number, number, number],
+    p1: readonly [number, number, number],
+    p2: readonly [number, number, number],
+    a0: AnimVec4,
+    a1: AnimVec4,
+    a2: AnimVec4,
+    cRgb: RGB,
+  ) => {
+    const fn = flatNormal(p0, p1, p2);
+    pos.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]);
+    nrm.push(fn[0], fn[1], fn[2], fn[0], fn[1], fn[2], fn[0], fn[1], fn[2]);
+    col.push(cRgb[0], cRgb[1], cRgb[2], cRgb[0], cRgb[1], cRgb[2], cRgb[0], cRgb[1], cRgb[2]);
+    surf.push(MAT_PAINT, MAT_PAINT, MAT_PAINT);
+    anim.push(a0[0], a0[1], a0[2], a0[3], a1[0], a1[1], a1[2], a1[3], a2[0], a2[1], a2[2], a2[3]);
+  };
+
+  // 4-point airfoil wedge per station: [leadUpper, trailEdge, leadLower, leadMid]
+  const uMid = uLead + (uTrail - uLead) * 0.42;
+  const rings = xs.map((ax) => {
+    const s = sampleWingSections(stations, ax);
+    const sx = side * ax;
+    const z0 = wingChordZ(s, uLead);
+    const zM = wingChordZ(s, uMid);
+    const z1 = wingChordZ(s, uTrail);
+    const yUp0 = wingSurfaceY(s, uLead, true) + upperOffsetY;
+    const yLo0 = wingSurfaceY(s, uLead, false) + lowerOffsetY;
+    const yUpM = wingSurfaceY(s, uMid, true) + upperOffsetY * 0.6;
+    const yLoM = wingSurfaceY(s, uMid, false) + lowerOffsetY * 0.6;
+    const yT = wingSurfaceY(s, clamp(uTrail, 0, 1), true) + (upperOffsetY + lowerOffsetY) * 0.25;
+    return {
+      a: animForStation(s, side),
+      pts: [
+        [sx, yUp0, z0] as [number, number, number],
+        [sx, yUpM, zM] as [number, number, number],
+        [sx, yT, z1] as [number, number, number],
+        [sx, yLoM, zM] as [number, number, number],
+        [sx, yLo0, z0] as [number, number, number],
+      ],
+    };
+  });
+
+  const m = 5;
+  for (let i = 0; i < rings.length - 1; i++) {
+    const r0 = rings[i];
+    const r1 = rings[i + 1];
+    for (let k = 0; k < m; k++) {
+      const kn = (k + 1) % m;
+      const faceCol = k === 4 ? SPOILER_DARK : rgb;
+      if (side > 0) {
+        pushTri(r0.pts[k], r0.pts[kn], r1.pts[kn], r0.a, r0.a, r1.a, faceCol);
+        pushTri(r0.pts[k], r1.pts[kn], r1.pts[k], r0.a, r1.a, r1.a, faceCol);
+      } else {
+        pushTri(r0.pts[k], r1.pts[kn], r0.pts[kn], r0.a, r1.a, r0.a, faceCol);
+        pushTri(r0.pts[k], r1.pts[k], r1.pts[kn], r0.a, r1.a, r1.a, faceCol);
+      }
+    }
+  }
+
+  // End caps
+  for (const endIdx of [0, rings.length - 1]) {
+    const r = rings[endIdx];
+    const invert = (endIdx === 0) !== (side > 0);
+    for (let k = 1; k < m - 1; k++) {
+      if (invert) pushTri(r.pts[0], r.pts[k + 1], r.pts[k], r.a, r.a, r.a, SPOILER_DARK);
+      else pushTri(r.pts[0], r.pts[k], r.pts[k + 1], r.a, r.a, r.a, SPOILER_DARK);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  geo.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
+  geo.setAttribute('aSurf', new THREE.Float32BufferAttribute(surf, 1));
+  geo.setAttribute('aAnim', new THREE.Float32BufferAttribute(anim, 4));
+  return geo;
+}
+
+/** Build swept, tapered, flexing 787 Fowler flaps (inboard flap + flaperon + outboard flap, both wings, 1 draw call). */
+function buildFlapsGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const segments: readonly { xs: readonly number[]; uLead: number; uTrail: number; trackScale: number }[] = [
+    { xs: [3.15, 5.6, 9.25], uLead: 0.77, uTrail: 0.996, trackScale: 1.0 }, // Inboard Fowler flap
+    { xs: [9.65, 11.25], uLead: 0.79, uTrail: 0.996, trackScale: 0.44 }, // High-speed flaperon behind GEnx
+    { xs: [11.6, 14.8, 19.6, 21.1], uLead: 0.77, uTrail: 0.996, trackScale: 1.0 }, // Outboard Fowler flap
+  ];
+  for (const side of [-1, 1] as const) {
+    for (const seg of segments) {
+      parts.push(
+        buildSweptTrailingWedge(
+          WING_STATIONS,
+          seg.xs,
+          side,
+          seg.uLead,
+          seg.uTrail,
+          -0.026,
+          0.008,
+          FLAP_SILVER,
+          (s) => {
+            const chord = s.zTrail - s.zLead;
+            const hy = wingSurfaceY(s, seg.uLead, false) * 0.65 + s.y * 0.35;
+            const hz = wingChordZ(s, seg.uLead);
+            const slide = clamp(chord * 0.145 * seg.trackScale, 0.35, 1.48);
+            return [8, hy, hz, slide];
+          },
+        ),
+      );
+    }
+  }
+  const merged = mergeGeometries(parts);
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+/** Build 6 segmented tapered swept spoiler panels per wing conforming flush to the upper wing skin (1 draw call). */
+function buildSpoilersGeometry(): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const col: number[] = [];
+  const surf: number[] = [];
+  const anim: number[] = [];
+
+  const pushQuad = (
+    p00: readonly [number, number, number],
+    p10: readonly [number, number, number],
+    p11: readonly [number, number, number],
+    p01: readonly [number, number, number],
+    a0: AnimVec4,
+    a1: AnimVec4,
+    cRgb: RGB,
+  ) => {
+    const fn = flatNormal(p00, p10, p11);
+    const emit = (p: readonly [number, number, number], a: AnimVec4) => {
+      pos.push(p[0], p[1], p[2]);
+      nrm.push(fn[0], fn[1], fn[2]);
+      col.push(cRgb[0], cRgb[1], cRgb[2]);
+      surf.push(MAT_PAINT);
+      anim.push(a[0], a[1], a[2], a[3]);
+    };
+    emit(p00, a0); emit(p10, a1); emit(p11, a1);
+    emit(p00, a0); emit(p11, a1); emit(p01, a0);
+  };
+
+  const uLead = 0.56;
+  const uTrail = 0.755;
+  const botOff = 0.020;
+  const topOff = 0.062;
+
+  for (const side of [-1, 1] as const) {
+    for (const sp of SPOILER_SPANS) {
+      const s0 = sampleWingSections(WING_STATIONS, sp.x0);
+      const s1 = sampleWingSections(WING_STATIONS, sp.x1);
+      const x0 = side * sp.x0;
+      const x1 = side * sp.x1;
+      const tag = side * (sp.outboard ? 2 : 1);
+
+      const hY0 = wingSurfaceY(s0, uLead, true) + botOff;
+      const hZ0 = wingChordZ(s0, uLead);
+      const hY1 = wingSurfaceY(s1, uLead, true) + botOff;
+      const hZ1 = wingChordZ(s1, uLead);
+      const a0: AnimVec4 = [9, hY0, hZ0, tag];
+      const a1: AnimVec4 = [9, hY1, hZ1, tag];
+
+      const zT0 = wingChordZ(s0, uTrail);
+      const zT1 = wingChordZ(s1, uTrail);
+      const yT0 = wingSurfaceY(s0, uTrail, true);
+      const yT1 = wingSurfaceY(s1, uTrail, true);
+
+      // 8 corners: Top (L0, L1, T1, T0) and Bottom (L0, L1, T1, T0)
+      const tL0: [number, number, number] = [x0, wingSurfaceY(s0, uLead, true) + topOff, hZ0];
+      const tL1: [number, number, number] = [x1, wingSurfaceY(s1, uLead, true) + topOff, hZ1];
+      const tT1: [number, number, number] = [x1, yT1 + topOff * 0.85, zT1];
+      const tT0: [number, number, number] = [x0, yT0 + topOff * 0.85, zT0];
+
+      const bL0: [number, number, number] = [x0, hY0, hZ0];
+      const bL1: [number, number, number] = [x1, hY1, hZ1];
+      const bT1: [number, number, number] = [x1, yT1 + botOff, zT1];
+      const bT0: [number, number, number] = [x0, yT0 + botOff, zT0];
+
+      if (side > 0) {
+        // Top skin (clean silver-composite panel)
+        pushQuad(tL0, tT0, tT1, tL1, a0, a1, SPOILER_TOP);
+        // Underside facing aft when raised (dark graphite actuator cavity)
+        pushQuad(bL0, bL1, bT1, bT0, a0, a1, SPOILER_DARK);
+        // Trailing edge rim
+        pushQuad(tT0, bT0, bT1, tT1, a0, a1, SPOILER_DARK);
+        // Leading edge rim
+        pushQuad(tL1, bL1, bL0, tL0, a1, a0, SPOILER_DARK);
+        // Side rims
+        pushQuad(tL0, bL0, bT0, tT0, a0, a0, SPOILER_DARK);
+        pushQuad(tT1, bT1, bL1, tL1, a1, a1, SPOILER_DARK);
+      } else {
+        pushQuad(tL0, tL1, tT1, tT0, a0, a1, SPOILER_TOP);
+        pushQuad(bL0, bT0, bT1, bL1, a0, a1, SPOILER_DARK);
+        pushQuad(tT0, tT1, bT1, bT0, a0, a1, SPOILER_DARK);
+        pushQuad(tL1, tL0, bL0, bL1, a1, a0, SPOILER_DARK);
+        pushQuad(tL0, tT0, bT0, bL0, a0, a0, SPOILER_DARK);
+        pushQuad(tT1, tL1, bL1, bT1, a1, a1, SPOILER_DARK);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  geo.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
+  geo.setAttribute('aSurf', new THREE.Float32BufferAttribute(surf, 1));
+  geo.setAttribute('aAnim', new THREE.Float32BufferAttribute(anim, 4));
+  return geo;
+}
+
+/** Build swept, tapered, flexing outboard ailerons along outer wing trailing edge (both wings, 1 draw call). */
+function buildAileronsGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  for (const side of [-1, 1] as const) {
+    parts.push(
+      buildSweptTrailingWedge(
+        WING_STATIONS,
+        [21.45, 23.8, 27.25],
+        side,
+        0.80,
+        1.035,
+        0.008,
+        -0.008,
+        FLAP_SILVER,
+        (s, sd) => [10, s.y, wingChordZ(s, 0.80), sd],
+      ),
+    );
+  }
+  const merged = mergeGeometries(parts);
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+/** Build swept tapered horizontal elevators + vertical rudder matching tailplane geometry (1 draw call). */
+function buildTailControlsGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  // Swept horizontal elevators (Mode 11)
+  for (const side of [-1, 1] as const) {
+    parts.push(
+      buildSweptTrailingWedge(
+        HSTAB_STATIONS,
+        [1.15, 5.6, 9.75],
+        side,
+        0.74,
+        1.04,
+        0.008,
+        -0.008,
+        FLAP_SILVER,
+        (s) => [11, s.y, wingChordZ(s, 0.74), 1],
+      ),
+    );
+  }
+
+  // Swept tapered vertical rudder (Mode 12) lofted along VFIN_STATIONS
+  const ys = [1.8, 3.4, 7.8, 12.6, 13.65];
+  const uLead = 0.73;
+  const uTrail = 1.045;
+  const rPos: number[] = [];
+  const rNrm: number[] = [];
+  const rCol: number[] = [];
+  const rSurf: number[] = [];
+  const rAnim: number[] = [];
+  const pushRTri = (
+    p0: readonly [number, number, number],
+    p1: readonly [number, number, number],
+    p2: readonly [number, number, number],
+    a0: AnimVec4,
+    a1: AnimVec4,
+    a2: AnimVec4,
+    cRgb: RGB,
+  ) => {
+    const fn = flatNormal(p0, p1, p2);
+    rPos.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]);
+    rNrm.push(fn[0], fn[1], fn[2], fn[0], fn[1], fn[2], fn[0], fn[1], fn[2]);
+    rCol.push(cRgb[0], cRgb[1], cRgb[2], cRgb[0], cRgb[1], cRgb[2], cRgb[0], cRgb[1], cRgb[2]);
+    rSurf.push(MAT_PAINT, MAT_PAINT, MAT_PAINT);
+    rAnim.push(a0[0], a0[1], a0[2], a0[3], a1[0], a1[1], a1[2], a1[3], a2[0], a2[1], a2[2], a2[3]);
+  };
+  const rRings = ys.map((y) => {
+    const s = sampleFinSections(VFIN_STATIONS, y);
+    const chord = s.zTrail - s.zLead;
+    const z0 = s.zLead + uLead * chord;
+    const z1 = s.zLead + uTrail * chord;
+    const hw = s.halfThick * 0.62;
+    return {
+      a: [12, 0, z0, 1] as AnimVec4,
+      pts: [
+        [hw, y, z0] as [number, number, number],
+        [0, y, z1] as [number, number, number],
+        [-hw, y, z0] as [number, number, number],
+      ],
+    };
+  });
+  for (let i = 0; i < rRings.length - 1; i++) {
+    const r0 = rRings[i];
+    const r1 = rRings[i + 1];
+    for (let k = 0; k < 3; k++) {
+      const kn = (k + 1) % 3;
+      const cRgb = k === 2 ? SPOILER_DARK : LIVERY_NAVY;
+      pushRTri(r0.pts[k], r0.pts[kn], r1.pts[kn], r0.a, r0.a, r1.a, cRgb);
+      pushRTri(r0.pts[k], r1.pts[kn], r1.pts[k], r0.a, r1.a, r1.a, cRgb);
+    }
+  }
+  pushRTri(rRings[0].pts[0], rRings[0].pts[2], rRings[0].pts[1], rRings[0].a, rRings[0].a, rRings[0].a, SPOILER_DARK);
+  const topR = rRings[rRings.length - 1];
+  pushRTri(topR.pts[0], topR.pts[1], topR.pts[2], topR.a, topR.a, topR.a, LIVERY_NAVY);
+
+  const rudGeo = new THREE.BufferGeometry();
+  rudGeo.setAttribute('position', new THREE.Float32BufferAttribute(rPos, 3));
+  rudGeo.setAttribute('normal', new THREE.Float32BufferAttribute(rNrm, 3));
+  rudGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(rCol, 3));
+  rudGeo.setAttribute('aSurf', new THREE.Float32BufferAttribute(rSurf, 1));
+  rudGeo.setAttribute('aAnim', new THREE.Float32BufferAttribute(rAnim, 4));
+  parts.push(rudGeo);
+
+  const merged = mergeGeometries(parts);
+  for (const p of parts) p.dispose();
+  return merged;
 }
 
 /** Build landing gear bay doors (2 nose doors + 2 main wing-root doors + 2 body doors) in 1 draw call. */
@@ -1065,6 +1557,11 @@ function buildCockpitFrameGeometry(): THREE.BufferGeometry {
 
 interface AirlinerShaderUniforms {
   uWingFlex: { value: number };
+  uFlapDeploy: { value: number };
+  uSpoilers: { value: THREE.Vector4 };
+  uAileron: { value: number };
+  uElevator: { value: number };
+  uRudder: { value: number };
   uGearSquat: { value: number };
   uBogieTilt: { value: number };
   uTireSpin: { value: number };
@@ -1081,6 +1578,11 @@ function createAirlinerMaterials(env: Env): {
 } {
   const uniforms: AirlinerShaderUniforms = {
     uWingFlex: { value: 1.0 },
+    uFlapDeploy: { value: 0.0 },
+    uSpoilers: { value: new THREE.Vector4(0, 0, 0, 0) },
+    uAileron: { value: 0.0 },
+    uElevator: { value: 0.0 },
+    uRudder: { value: 0.0 },
     uGearSquat: { value: 0.0 },
     uBogieTilt: { value: 0.0 },
     uTireSpin: { value: 0.0 },
@@ -1095,6 +1597,11 @@ function createAirlinerMaterials(env: Env): {
     side: THREE.DoubleSide,
     vertexShader: /* glsl */ `
       uniform float uWingFlex;
+      uniform float uFlapDeploy;
+      uniform vec4 uSpoilers;
+      uniform float uAileron;
+      uniform float uElevator;
+      uniform float uRudder;
       uniform float uGearSquat;
       uniform float uBogieTilt;
       uniform float uTireSpin;
@@ -1180,7 +1687,7 @@ function createAirlinerMaterials(env: Env): {
           pos.y = ay + dy * cs + dz * ss + uGearSquat * aAnim.w;
           pos.z = az - dy * ss + dz * cs;
           nrm = normalize(vec3(nrm.x, nrm.y * cs + nrm.z * ss, -nrm.y * ss + nrm.z * cs));
-        } else if (mode > 5.5) {
+        } else if (mode > 5.5 && mode < 7.5) {
           // Mode 6: Outer/nose gear doors stay open when gear down; Mode 7: Inner main doors open in transit, close flush when locked down
           float hx = aAnim.y;
           float hy = aAnim.z;
@@ -1193,6 +1700,87 @@ function createAirlinerMaterials(env: Env): {
           pos.x = hx + dx * cd - dy * sd;
           pos.y = hy + dx * sd + dy * cd;
           nrm = normalize(vec3(nrm.x * cd - nrm.y * sd, nrm.x * sd + nrm.y * cd, nrm.z));
+        } else if (mode > 7.5 && mode < 8.5) {
+          // Mode 8: Swept tapered Fowler flaps + flaperon sliding aft/down along flap tracks & flexing with wing
+          float hy = aAnim.y;
+          float hz = aAnim.z;
+          float slide = aAnim.w;
+          float ext = smoothstep(0.0, 0.75, uFlapDeploy) * 0.72 + smoothstep(0.35, 1.0, uFlapDeploy) * 0.28;
+          float ang = uFlapDeploy * (0.28 + 0.30 * uFlapDeploy) * clamp(slide / 0.85, 0.45, 1.12);
+          float dy = pos.y - hy;
+          float dz = pos.z - hz;
+          float cf = cos(ang);
+          float sf = sin(ang);
+          pos.y = hy + dy * cf - dz * sf - ext * slide * 0.22;
+          pos.z = hz + dy * sf + dz * cf + ext * slide;
+          nrm = vec3(nrm.x, nrm.y * cf - nrm.z * sf, nrm.y * sf + nrm.z * cf);
+          float absX = abs(pos.x);
+          if (absX > 3.0) {
+            pos.y += wingFlexDisp(absX, uWingFlex);
+            float sl = wingFlexSlope(absX, uWingFlex) * sign(pos.x);
+            nrm = normalize(vec3(nrm.x - sl * nrm.y, nrm.y + sl * nrm.x, nrm.z));
+          }
+        } else if (mode > 8.5 && mode < 9.5) {
+          // Mode 9: 6 segmented tapered swept spoiler panels per wing hinging upward on upper wing skin & flexing with wing
+          float hy = aAnim.y;
+          float hz = aAnim.z;
+          float tag = aAnim.w;
+          float spAmt = tag < -1.5 ? uSpoilers.y : tag < 0.0 ? uSpoilers.x : tag > 1.5 ? uSpoilers.w : uSpoilers.z;
+          float ang = spAmt * 0.90;
+          float dy = pos.y - hy;
+          float dz = pos.z - hz;
+          float cs = cos(ang);
+          float ss = sin(ang);
+          pos.y = hy + dy * cs + dz * ss;
+          pos.z = hz - dy * ss + dz * cs;
+          nrm = vec3(nrm.x, nrm.y * cs + nrm.z * ss, -nrm.y * ss + nrm.z * cs);
+          float absX = abs(pos.x);
+          if (absX > 3.0) {
+            pos.y += wingFlexDisp(absX, uWingFlex);
+            float sl = wingFlexSlope(absX, uWingFlex) * sign(pos.x);
+            nrm = normalize(vec3(nrm.x - sl * nrm.y, nrm.y + sl * nrm.x, nrm.z));
+          }
+        } else if (mode > 9.5 && mode < 10.5) {
+          // Mode 10: Swept tapered outboard ailerons hinging smoothly along outer trailing edge & flexing with wing
+          float hy = aAnim.y;
+          float hz = aAnim.z;
+          float ang = -aAnim.w * uAileron * 0.36;
+          float dy = pos.y - hy;
+          float dz = pos.z - hz;
+          float ca = cos(ang);
+          float sa = sin(ang);
+          pos.y = hy + dy * ca - dz * sa;
+          pos.z = hz + dy * sa + dz * ca;
+          nrm = vec3(nrm.x, nrm.y * ca - nrm.z * sa, nrm.y * sa + nrm.z * ca);
+          float absX = abs(pos.x);
+          if (absX > 3.0) {
+            pos.y += wingFlexDisp(absX, uWingFlex);
+            float sl = wingFlexSlope(absX, uWingFlex) * sign(pos.x);
+            nrm = normalize(vec3(nrm.x - sl * nrm.y, nrm.y + sl * nrm.x, nrm.z));
+          }
+        } else if (mode > 10.5 && mode < 11.5) {
+          // Mode 11: Swept tapered horizontal stabilizer elevators
+          float hy = aAnim.y;
+          float hz = aAnim.z;
+          float ang = -uElevator * 0.34;
+          float dy = pos.y - hy;
+          float dz = pos.z - hz;
+          float ce = cos(ang);
+          float se = sin(ang);
+          pos.y = hy + dy * ce - dz * se;
+          pos.z = hz + dy * se + dz * ce;
+          nrm = normalize(vec3(nrm.x, nrm.y * ce - nrm.z * se, nrm.y * se + nrm.z * ce));
+        } else if (mode > 11.5) {
+          // Mode 12: Swept tapered vertical stabilizer rudder
+          float hz = aAnim.z;
+          float ang = uRudder * 0.38;
+          float dx = pos.x;
+          float dz = pos.z - hz;
+          float cr = cos(ang);
+          float sr = sin(ang);
+          pos.x = dx * cr + dz * sr;
+          pos.z = hz - dx * sr + dz * cr;
+          nrm = normalize(vec3(nrm.x * cr + nrm.z * sr, nrm.y, -nrm.x * sr + nrm.z * cr));
         }
 
         vec4 wp = modelMatrix * vec4(pos, 1.0);
@@ -1360,12 +1948,20 @@ function createAirlinerMaterials(env: Env): {
   });
   mat.customProgramCacheKey = () => 'airliner-pbr-v2';
 
-  // Matching shadow depth shader with exact uWingFlex vertex deformation (casts crisp flexing shadow onto runway!)
+  // Matching shadow depth shader with exact uWingFlex + control surface deformation (casts crisp flexing shadow!)
   const depthMat = new THREE.ShaderMaterial({
-    uniforms: { uWingFlex: uniforms.uWingFlex },
+    uniforms: {
+      uWingFlex: uniforms.uWingFlex,
+      uFlapDeploy: uniforms.uFlapDeploy,
+      uSpoilers: uniforms.uSpoilers,
+      uAileron: uniforms.uAileron,
+    },
     side: THREE.DoubleSide,
     vertexShader: /* glsl */ `
       uniform float uWingFlex;
+      uniform float uFlapDeploy;
+      uniform vec4 uSpoilers;
+      uniform float uAileron;
       attribute vec4 aAnim;
       float wingFlexDisp(float absX, float flex) {
         float span = clamp((absX - 3.0) / 27.1, 0.0, 1.0);
@@ -1373,8 +1969,40 @@ function createAirlinerMaterials(env: Env): {
       }
       void main() {
         vec3 pos = position;
-        if (aAnim.x < 0.5 && abs(pos.x) > 3.0 && pos.z < 14.5) {
+        float mode = floor(aAnim.x + 0.5);
+        if (mode < 0.5 && abs(pos.x) > 3.0 && pos.z < 14.5) {
           pos.y += wingFlexDisp(abs(pos.x), uWingFlex);
+        } else if (mode > 7.5 && mode < 8.5) {
+          float hy = aAnim.y;
+          float hz = aAnim.z;
+          float slide = aAnim.w;
+          float ext = smoothstep(0.0, 0.75, uFlapDeploy) * 0.72 + smoothstep(0.35, 1.0, uFlapDeploy) * 0.28;
+          float ang = uFlapDeploy * (0.28 + 0.30 * uFlapDeploy) * clamp(slide / 0.85, 0.45, 1.12);
+          float dy = pos.y - hy;
+          float dz = pos.z - hz;
+          pos.y = hy + dy * cos(ang) - dz * sin(ang) - ext * slide * 0.22;
+          pos.z = hz + dy * sin(ang) + dz * cos(ang) + ext * slide;
+          if (abs(pos.x) > 3.0) pos.y += wingFlexDisp(abs(pos.x), uWingFlex);
+        } else if (mode > 8.5 && mode < 9.5) {
+          float hy = aAnim.y;
+          float hz = aAnim.z;
+          float tag = aAnim.w;
+          float spAmt = tag < -1.5 ? uSpoilers.y : tag < 0.0 ? uSpoilers.x : tag > 1.5 ? uSpoilers.w : uSpoilers.z;
+          float ang = spAmt * 0.90;
+          float dy = pos.y - hy;
+          float dz = pos.z - hz;
+          pos.y = hy + dy * cos(ang) + dz * sin(ang);
+          pos.z = hz - dy * sin(ang) + dz * cos(ang);
+          if (abs(pos.x) > 3.0) pos.y += wingFlexDisp(abs(pos.x), uWingFlex);
+        } else if (mode > 9.5 && mode < 10.5) {
+          float hy = aAnim.y;
+          float hz = aAnim.z;
+          float ang = -aAnim.w * uAileron * 0.36;
+          float dy = pos.y - hy;
+          float dz = pos.z - hz;
+          pos.y = hy + dy * cos(ang) - dz * sin(ang);
+          pos.z = hz + dy * sin(ang) + dz * cos(ang);
+          if (abs(pos.x) > 3.0) pos.y += wingFlexDisp(abs(pos.x), uWingFlex);
         }
         gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
       }
@@ -1461,87 +2089,38 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
     reversers.push({ mesh: rev, side, baseX: ex, baseY: ey, baseZ: ez + 1.15 });
   }
 
-  // 3. Animated Fowler flaps, roll-mixed spoilers, and ailerons synced to aeroelastic wing flex (6 draw calls)
-  const flapPivots: { obj: THREE.Group; side: -1 | 1; baseX: number; baseY: number; baseZ: number }[] = [];
-  const spoilerPivots: { obj: THREE.Group; side: -1 | 1; baseX: number; baseY: number }[] = [];
-  const aileronPivots: { obj: THREE.Group; side: -1 | 1; baseX: number; baseY: number }[] = [];
+  // 3. Swept tapered flexing Fowler flaps, 6-panel segmented spoilers, ailerons & tail controls (4 draw calls, shadow-synced)
+  const flapsGeo = buildFlapsGeometry();
+  const spoilersGeo = buildSpoilersGeometry();
+  const aileronsGeo = buildAileronsGeometry();
+  const tailCtrlGeo = buildTailControlsGeometry();
+  geometries.push(flapsGeo, spoilersGeo, aileronsGeo, tailCtrlGeo);
 
-  for (const side of [-1, 1] as const) {
-    const tag = side < 0 ? 'l' : 'r';
-    // Inner + outer Fowler flap panel
-    const flapGeo = tagGeo(new THREE.BoxGeometry(11.4, 0.22, 1.92), WING_SILVER, MAT_PAINT, ANIM_RIGID);
-    flapGeo.translate(0, 0, 0.94);
-    geometries.push(flapGeo);
-    const flapPivot = new THREE.Group();
-    const baseX = side * 10.6, baseY = -0.66, baseZ = 4.55;
-    flapPivot.position.set(baseX, baseY, baseZ);
-    flapPivot.rotation.set(0, side * -0.18, side * 0.11);
-    const flapMesh = new THREE.Mesh(flapGeo, mat);
-    flapMesh.name = `airliner-flap-${tag}`;
-    flapMesh.frustumCulled = false;
-    flapPivot.add(flapMesh);
-    planeRoot.add(flapPivot);
-    flapPivots.push({ obj: flapPivot, side, baseX, baseY, baseZ });
+  const flapsMesh = new THREE.Mesh(flapsGeo, mat);
+  flapsMesh.name = 'airliner-flaps';
+  flapsMesh.frustumCulled = false;
+  flapsMesh.userData.depthMaterial = depthMat;
+  flapsMesh.layers.enable(SHADOW_LAYER);
+  planeRoot.add(flapsMesh);
 
-    // Wing spoilers / speedbrakes popping upward on top of wing during braking, rollout & steep roll turns
-    const spGeo = tagGeo(new THREE.BoxGeometry(9.2, 0.11, 1.32), SPOILER_DARK, MAT_PAINT, ANIM_RIGID);
-    spGeo.translate(0, 0.055, 0.66);
-    geometries.push(spGeo);
-    const spPivot = new THREE.Group();
-    const spX = side * 11.4, spY = -0.02;
-    spPivot.position.set(spX, spY, 3.05);
-    spPivot.rotation.set(0, side * -0.22, side * 0.11);
-    const spMesh = new THREE.Mesh(spGeo, mat);
-    spMesh.name = `airliner-spoiler-${tag}`;
-    spMesh.frustumCulled = false;
-    spPivot.add(spMesh);
-    planeRoot.add(spPivot);
-    spoilerPivots.push({ obj: spPivot, side, baseX: spX, baseY: spY });
+  const spoilersMesh = new THREE.Mesh(spoilersGeo, mat);
+  spoilersMesh.name = 'airliner-spoilers';
+  spoilersMesh.frustumCulled = false;
+  spoilersMesh.userData.depthMaterial = depthMat;
+  spoilersMesh.layers.enable(SHADOW_LAYER);
+  planeRoot.add(spoilersMesh);
 
-    // Outboard ailerons
-    const ailGeo = tagGeo(new THREE.BoxGeometry(6.8, 0.15, 1.14), WING_SILVER, MAT_PAINT, ANIM_RIGID);
-    ailGeo.translate(0, 0, 0.55);
-    geometries.push(ailGeo);
-    const ailPivot = new THREE.Group();
-    const ailX = side * 22.8, ailY = 1.25;
-    ailPivot.position.set(ailX, ailY, 7.15);
-    ailPivot.rotation.set(0, side * -0.34, side * 0.14);
-    const ailMesh = new THREE.Mesh(ailGeo, mat);
-    ailMesh.name = `airliner-aileron-${tag}`;
-    ailMesh.frustumCulled = false;
-    ailPivot.add(ailMesh);
-    planeRoot.add(ailPivot);
-    aileronPivots.push({ obj: ailPivot, side, baseX: ailX, baseY: ailY });
-  }
+  const aileronsMesh = new THREE.Mesh(aileronsGeo, mat);
+  aileronsMesh.name = 'airliner-ailerons';
+  aileronsMesh.frustumCulled = false;
+  aileronsMesh.userData.depthMaterial = depthMat;
+  aileronsMesh.layers.enable(SHADOW_LAYER);
+  planeRoot.add(aileronsMesh);
 
-  // 4. Animated elevators & rudder (3 draw calls)
-  const elevGeo = tagGeo(new THREE.BoxGeometry(8.2, 0.16, 1.18), WING_SILVER, MAT_PAINT, ANIM_RIGID);
-  elevGeo.translate(0, 0, 0.58);
-  geometries.push(elevGeo);
-  const elevPivots: THREE.Group[] = [];
-  for (const side of [-1, 1] as const) {
-    const ep = new THREE.Group();
-    ep.position.set(side * 5.2, 1.56, 25.8);
-    ep.rotation.set(0, side * -0.28, side * 0.10);
-    const em = new THREE.Mesh(elevGeo, mat);
-    em.name = side < 0 ? 'airliner-elevator-l' : 'airliner-elevator-r';
-    em.frustumCulled = false;
-    ep.add(em);
-    planeRoot.add(ep);
-    elevPivots.push(ep);
-  }
-
-  const rudGeo = tagGeo(new THREE.BoxGeometry(0.22, 10.6, 1.56), LIVERY_NAVY, MAT_PAINT, ANIM_RIGID);
-  rudGeo.translate(0, 5.3, 0.78);
-  geometries.push(rudGeo);
-  const rudderPivot = new THREE.Group();
-  rudderPivot.position.set(0, 2.6, 25.6);
-  rudderPivot.rotation.x = 0.26;
-  const rudMesh = new THREE.Mesh(rudGeo, mat);
-  rudMesh.name = 'airliner-rudder';
-  rudMesh.frustumCulled = false;
-  rudderPivot.add(rudMesh);
-  planeRoot.add(rudderPivot);
+  const tailCtrlMesh = new THREE.Mesh(tailCtrlGeo, mat);
+  tailCtrlMesh.name = 'airliner-tail-controls';
+  tailCtrlMesh.frustumCulled = false;
+  planeRoot.add(tailCtrlMesh);
 
   // 5. Retractable tricycle landing gear + bay doors + telescoping chrome oleos + tilting bogies + spinning tires (4 draw calls)
   const gearDoorsGeo = buildGearBayDoorsGeometry();
@@ -1907,43 +2486,22 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         rItem.mesh.rotation.z = rItem.side * engFlexSlope;
       }
 
-      // Sync Fowler flaps along flexing wings (trailing edge extends aft & pitches downward +X)
-      const f = clamp(state.flapsDeploy, 0, 1);
-      const flapFlexY = wingFlexDisp(10.6, flex);
-      const flapFlexSlope = wingFlexSlope(10.6, flex);
-      for (const fp of flapPivots) {
-        fp.obj.position.y = fp.baseY + flapFlexY - f * 0.52;
-        fp.obj.position.z = fp.baseZ + f * 1.15;
-        fp.obj.rotation.set(f * 0.56, fp.side * -0.18, fp.side * (0.11 + flapFlexSlope));
-      }
-
-      // Sync spoilers along flexing wings + subtle asymmetric roll-spoiler mixing during steep banking turns
+      // Sync swept flexing Fowler flaps, 6-panel segmented spoilers (inboard ground + outboard roll-mixed), ailerons & tail
+      uniforms.uFlapDeploy.value = clamp(state.flapsDeploy, 0, 1);
       const sp = clamp(state.spoilers, 0, 1);
-      const spFlexY = wingFlexDisp(11.4, flex);
-      const spFlexSlope = wingFlexSlope(11.4, flex);
-      for (const s of spoilerPivots) {
-        const rollSpoil =
-          state.phase === 'flying'
-            ? clamp((s.side * state.aileron - 0.14) * 0.42, 0, 0.34)
-            : 0;
-        const totalSpoil = clamp(sp + rollSpoil, 0, 1);
-        s.obj.position.y = s.baseY + spFlexY;
-        s.obj.rotation.set(-totalSpoil * 0.86, s.side * -0.22, s.side * (0.11 + spFlexSlope));
-      }
-
-      // Sync outboard ailerons along flexing wings
-      const ailFlexY = wingFlexDisp(22.8, flex);
-      const ailFlexSlope = wingFlexSlope(22.8, flex);
-      for (const a of aileronPivots) {
-        a.obj.position.y = a.baseY + ailFlexY;
-        a.obj.rotation.set(-a.side * state.aileron * 0.36, a.side * -0.34, a.side * (0.14 + ailFlexSlope));
-      }
-
-      // Elevators & rudder deflections
-      for (const e of elevPivots) {
-        e.rotation.x = -state.elevator * 0.34;
-      }
-      rudderPivot.rotation.y = state.rudder * 0.38;
+      const spInBase = onGround ? sp : sp * 0.58;
+      const spOutBase = onGround ? sp : sp * 0.76;
+      const rollSpoilL = !onGround ? clamp((-state.aileron - 0.12) * 0.48, 0, 0.42) : 0;
+      const rollSpoilR = !onGround ? clamp((state.aileron - 0.12) * 0.48, 0, 0.42) : 0;
+      uniforms.uSpoilers.value.set(
+        clamp(spInBase, 0, 1),
+        clamp(spOutBase + rollSpoilL, 0, 1),
+        clamp(spInBase, 0, 1),
+        clamp(spOutBase + rollSpoilR, 0, 1),
+      );
+      uniforms.uAileron.value = clamp(state.aileron, -1, 1);
+      uniforms.uElevator.value = clamp(state.elevator, -1, 1);
+      uniforms.uRudder.value = clamp(state.rudder, -1, 1);
 
       // Retractable landing gear pivots (oleo squat & bogie tilt handled smoothly in vertex shader)
       const gearVis = g > 0.02;
