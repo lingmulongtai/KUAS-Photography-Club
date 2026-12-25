@@ -1302,7 +1302,8 @@ export async function startHome(driver?: SceneDriver) {
         pfdHorizon,
         `rotate(${proj.horizonRollDeg.toFixed(2)}deg) translateY(${proj.horizonShiftY.toFixed(2)}px)`,
       );
-      const ptrBank = Math.max(-35, Math.min(35, bankDeg));
+      const bankWrapped = ((((bankDeg + 180) % 360) + 360) % 360) - 180;
+      const ptrBank = Math.max(-35, Math.min(35, bankWrapped));
       setTransform(pfdBankPtr, `rotate(${(-ptrBank).toFixed(2)}deg)`);
       setTransform(pfdFpv, `translate(${proj.fpvX.toFixed(2)}px, ${proj.fpvY.toFixed(2)}px)`);
 
@@ -1462,6 +1463,12 @@ export async function startHome(driver?: SceneDriver) {
     if (airlinerWarpBtn) {
       airlinerWarpBtn.textContent = en ? 'Warp' : '高速巡航';
       airlinerWarpBtn.setAttribute('aria-pressed', String(Boolean(lastFlightSnap?.warpArmed ?? lastFlightSnap?.cruiseWarp)));
+    }
+    if (airlinerAssistBtn) {
+      airlinerAssistBtn.textContent = en ? 'Assist' : 'アシスト';
+      airlinerAssistBtn.title = en
+        ? 'Bank limit (±35°) & gentle landing assist (OFF for 360° free roll)'
+        : '傾き制限(±35°)＋着陸アシスト（OFFで360°自由ロール）';
     }
     if (airportApproachSelect) {
       airportApproachSelect.setAttribute('aria-label', en ? 'Choose landing airport & runway' : '着陸する空港・滑走路を選択');
@@ -4013,24 +4020,29 @@ export async function startHome(driver?: SceneDriver) {
         : null;
     zoomAttrObserver?.observe(minimapEl, { attributes: true, attributeFilter: ['data-zoom'] });
 
+    const viewsEl = hero.querySelector<HTMLElement>('.views');
     const spotNavEl = hero.querySelector<HTMLElement>('.spot-nav');
     const creditEl = hero.querySelector<HTMLElement>('.credit');
     let lastMinimapMobileTopPx = -1;
     let lastFlightHudH = -1;
     let lastCreditClearPx = -1;
+    let lastApproachTopPx = -1;
+    let lastPfdMobileTopPct = -1;
 
-    /** Batched READ-then-WRITE layout pass for flight HUD clearance & mobile minimap top (zero layout thrash). */
+    /** Batched READ-then-WRITE layout pass preventing overlap between flight HUD, top bars, minimap & PFD. */
     const syncMinimapLayout = (includeMobileTop: boolean) => {
       const isMobile = mobileExplore.matches;
+      const approachVisible = Boolean(flightApproachHud && !flightApproachHud.hidden);
       // --- READ PHASE ---
-      const heroRect = (includeMobileTop && isMobile) || (creditEl && !isMobile) ? hero.getBoundingClientRect() : null;
+      const needHeroRect = isMobile || Boolean(creditEl) || approachVisible;
+      const heroRect = needHeroRect ? hero.getBoundingClientRect() : null;
       const creditRect = creditEl && !isMobile ? creditEl.getBoundingClientRect() : null;
-      const birdHudH = birdHud && !birdHud.hidden ? Math.ceil(birdHud.getBoundingClientRect().height) : 0;
-      const controlsRect = includeMobileTop && isMobile ? heroControls?.getBoundingClientRect() : null;
-      const navRect = includeMobileTop && isMobile && !(controlsRect && controlsRect.height > 0) ? spotNavEl?.getBoundingClientRect() : null;
-      const approachRect = includeMobileTop && isMobile && flightApproachHud && !flightApproachHud.hidden
-        ? flightApproachHud.getBoundingClientRect()
-        : null;
+      const birdHudRect = birdHud && !birdHud.hidden ? birdHud.getBoundingClientRect() : null;
+      const birdHudH = birdHudRect ? Math.ceil(birdHudRect.height) : 0;
+      const viewsRect = !isMobile && approachVisible && viewsEl ? viewsEl.getBoundingClientRect() : null;
+      const spotNavRect = (isMobile || approachVisible) && spotNavEl ? spotNavEl.getBoundingClientRect() : null;
+      const controlsRect = isMobile ? heroControls?.getBoundingClientRect() : null;
+      const approachRect = approachVisible ? flightApproachHud!.getBoundingClientRect() : null;
 
       // --- WRITE PHASE ---
       if (creditRect && heroRect && creditRect.height > 0 && heroRect.height > 0) {
@@ -4056,6 +4068,65 @@ export async function startHome(driver?: SceneDriver) {
         hero.style.removeProperty('--flight-hud-h');
       }
 
+      // Compute collision-free top offset for the airliner speed/altitude/ILS instrument card (.flight-approach-hud)
+      let resolvedApproachBottom = 0;
+      if (approachVisible && approachRect && heroRect && heroRect.height > 0) {
+        let nextApproachTop = -1;
+        if (isMobile) {
+          const activeTopRect = controlsRect && controlsRect.height > 0 ? controlsRect : spotNavRect;
+          if (activeTopRect && activeTopRect.height > 0) {
+            nextApproachTop = Math.max(96, Math.round(activeTopRect.bottom - heroRect.top + 8));
+          }
+        } else {
+          const topBarRight = Math.max(
+            viewsRect && viewsRect.height > 0 ? viewsRect.right : 0,
+            spotNavRect && spotNavRect.height > 0 ? spotNavRect.right : 0,
+          );
+          const topBarBottom = Math.max(
+            viewsRect && viewsRect.height > 0 ? viewsRect.bottom : 0,
+            spotNavRect && spotNavRect.height > 0 ? spotNavRect.bottom : 0,
+          );
+          const row1Top =
+            viewsRect && viewsRect.height > 0
+              ? Math.round(viewsRect.top - heroRect.top)
+              : hero.classList.contains('is-minimal')
+                ? 14
+                : 78;
+          const collidesHorizontally = topBarRight > 0 && approachRect.left < topBarRight + 16;
+          if (collidesHorizontally && topBarBottom > 0) {
+            nextApproachTop = Math.round(topBarBottom - heroRect.top + 10);
+          } else {
+            nextApproachTop = Math.max(58, row1Top);
+          }
+        }
+        if (nextApproachTop >= 0) {
+          resolvedApproachBottom = heroRect.top + nextApproachTop + approachRect.height;
+          if (nextApproachTop !== lastApproachTopPx) {
+            lastApproachTopPx = nextApproachTop;
+            hero.style.setProperty('--flight-approach-top', `${nextApproachTop}px`);
+          }
+        }
+      } else if (lastApproachTopPx !== -1) {
+        lastApproachTopPx = -1;
+        hero.style.removeProperty('--flight-approach-top');
+      }
+
+      // Keep mobile cockpit PFD centered cleanly inside the clear sky gap between top HUD and bottom dock
+      if (isMobile && heroRect && heroRect.height > 0 && approachVisible && birdHudRect && birdHudRect.height > 0) {
+        const skyTop = Math.max(resolvedApproachBottom, approachRect?.bottom ?? 0) + 12;
+        const skyBottom = birdHudRect.top - 12;
+        if (skyBottom > skyTop + 120) {
+          const midPct = Math.max(48, Math.min(58, Math.round(((skyTop + skyBottom) * 0.5 - heroRect.top) / heroRect.height * 100)));
+          if (midPct !== lastPfdMobileTopPct) {
+            lastPfdMobileTopPct = midPct;
+            hero.style.setProperty('--flight-pfd-mobile-top', `${midPct}%`);
+          }
+        }
+      } else if (lastPfdMobileTopPct !== -1) {
+        lastPfdMobileTopPct = -1;
+        hero.style.removeProperty('--flight-pfd-mobile-top');
+      }
+
       if (includeMobileTop) {
         if (!isMobile) {
           if (lastMinimapMobileTopPx !== -1) {
@@ -4063,11 +4134,12 @@ export async function startHome(driver?: SceneDriver) {
             hero.style.removeProperty('--minimap-mobile-top');
           }
         } else if (heroRect) {
-          const activeRect = controlsRect && controlsRect.height > 0 ? controlsRect : navRect;
+          const activeRect = controlsRect && controlsRect.height > 0 ? controlsRect : spotNavRect;
           if (activeRect && activeRect.height > 0) {
             let bottomEdge = activeRect.bottom;
-            if (approachRect && approachRect.height > 0) bottomEdge = Math.max(bottomEdge, approachRect.bottom);
-            const topPx = Math.max(96, Math.round(bottomEdge - heroRect.top + 10));
+            if (resolvedApproachBottom > 0) bottomEdge = Math.max(bottomEdge, resolvedApproachBottom);
+            else if (approachRect && approachRect.height > 0) bottomEdge = Math.max(bottomEdge, approachRect.bottom);
+            const topPx = Math.max(96, Math.round(bottomEdge - heroRect.top + 8));
             if (topPx !== lastMinimapMobileTopPx) {
               lastMinimapMobileTopPx = topPx;
               hero.style.setProperty('--minimap-mobile-top', `${topPx}px`);
@@ -4115,11 +4187,15 @@ export async function startHome(driver?: SceneDriver) {
     window.addEventListener('resize', scheduleLayoutSync);
 
     const birdHudResizeObserver =
-      typeof ResizeObserver !== 'undefined' && (birdHud || creditEl)
+      typeof ResizeObserver !== 'undefined' && (birdHud || creditEl || flightApproachHud || viewsEl || spotNavEl)
         ? new ResizeObserver(scheduleLayoutSync)
         : null;
     if (birdHud) birdHudResizeObserver?.observe(birdHud);
     if (creditEl) birdHudResizeObserver?.observe(creditEl);
+    if (flightApproachHud) birdHudResizeObserver?.observe(flightApproachHud);
+    if (viewsEl) birdHudResizeObserver?.observe(viewsEl);
+    if (spotNavEl) birdHudResizeObserver?.observe(spotNavEl);
+    if (heroControls) birdHudResizeObserver?.observe(heroControls);
 
     const minimapClassObserver =
       typeof MutationObserver !== 'undefined'
@@ -4129,7 +4205,7 @@ export async function startHome(driver?: SceneDriver) {
     const approachHudObserver =
       typeof MutationObserver !== 'undefined' && flightApproachHud
         ? new MutationObserver(() => {
-            if (mobileExplore.matches && minimapEl.classList.contains('is-visible') && !atlasOpen) scheduleLayoutSync();
+            scheduleLayoutSync();
           })
         : null;
     if (flightApproachHud) {

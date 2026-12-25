@@ -578,7 +578,7 @@ const kuasGalleryHref =
         </label>
         <button type="button" class="flight-hud-btn num" data-airliner-flaps title={en ? 'Cycle flaps (F)' : 'フラップ切替 (F)'}>F0</button>
         <button type="button" class="flight-hud-btn" data-airliner-gear aria-pressed="false" title={en ? 'Toggle landing gear (G)' : '着陸脚 (G)'}>{en ? 'Gear' : '脚'}</button>
-        <button type="button" class="flight-hud-btn" data-airliner-assist aria-pressed="false" title={en ? 'Gentle approach & landing assist' : '着陸アシスト'}>{en ? 'Assist' : 'アシスト'}</button>
+        <button type="button" class="flight-hud-btn" data-airliner-assist aria-pressed="false" title={en ? 'Bank limit (±35°) & gentle landing assist (OFF for 360° free roll)' : '傾き制限(±35°)＋着陸アシスト（OFFで360°自由ロール）'}>{en ? 'Assist' : 'アシスト'}</button>
       </div>
     </div>
     <button type="button" class="flight-hud-btn flight-cam-btn" data-airliner-cam aria-pressed="false" title={en ? 'Toggle chase / first-person view (V)' : '追尾 / 一人称視点切替 (V)'}>{en ? 'Chase' : '追尾'}</button>
@@ -3915,7 +3915,7 @@ const kuasGalleryHref =
     z-index: 5;
     right: max(var(--gutter), calc((100% - var(--maxw)) / 2));
     left: auto;
-    top: calc(var(--header-h) + 14px);
+    top: var(--flight-approach-top, calc(var(--header-h) + 14px));
     transform: rotate(var(--sketch-tilt));
     display: flex;
     flex-direction: column;
@@ -3930,9 +3930,9 @@ const kuasGalleryHref =
     box-shadow: var(--sketch-shadow-sm);
     pointer-events: none;
   }
-  @media (max-width: 1180px) and (min-width: 901px) {
+  @media (max-width: 1320px) and (min-width: 901px) {
     .flight-approach-hud {
-      top: calc(var(--header-h) + 64px);
+      top: var(--flight-approach-top, calc(var(--header-h) + 114px));
     }
   }
   .flight-approach-hud[hidden] { display: none; }
@@ -4560,7 +4560,7 @@ const kuasGalleryHref =
     .hero.is-flying .flight-approach-hud {
       left: 50%;
       right: auto;
-      top: calc(env(safe-area-inset-top, 0px) + 102px);
+      top: var(--flight-approach-top, calc(env(safe-area-inset-top, 0px) + 104px));
       transform: translateX(-50%) rotate(var(--sketch-tilt));
       padding: 5px 9px;
       gap: 3px;
@@ -4572,7 +4572,7 @@ const kuasGalleryHref =
     .hero.is-flying .flight-dot-track { width: 48px; }
     .hero.is-flying .flight-dot-track--vertical { width: 12px; height: 34px; }
     .hero.is-flying .flight-pfd-hud {
-      top: 52%;
+      top: var(--flight-pfd-mobile-top, 52%);
       width: min(390px, calc(100vw - 24px), calc((100dvh - 280px) * 1.4375));
     }
     .hero.is-flying .bird-speed-range { width: 52px; }
@@ -4590,7 +4590,7 @@ const kuasGalleryHref =
   }
   @media (max-width: 640px) {
     .hero.is-flying .flight-pfd-hud {
-      top: 53%;
+      top: var(--flight-pfd-mobile-top, 53%);
       width: min(332px, calc(100vw - 18px), calc((100dvh - 265px) * 1.4375));
     }
     .hero.is-flying .flight-pfd-annunciators { gap: 4px; }
