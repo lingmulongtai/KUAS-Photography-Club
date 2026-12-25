@@ -3563,8 +3563,31 @@ export function createHero(
     opts.onBuilt?.();
     // Retain zero-network regional warmup materials so Three.js WebGLPrograms keeps usedTimes >= 1
     // and never evicts precompiled regional shaders before streamed districts/landmarks arrive.
-    // Run only during calm idle (Priority 4) so opening & immediate flight stay completely uncluttered.
+    // On KHR_parallel_shader_compile browsers (desktop/modern mobile), precompile regional-ground &
+    // regional-city off-thread early (Priority 1) so jumping to Itami/Osaka/Kobe never stalls 10 s on
+    // cold D3D11/ANGLE FXC compilation.
     const retainedWarmupMaterials: THREE.Material[] = [];
+    if (renderer.extensions.has('KHR_parallel_shader_compile')) {
+      schedulePostOpenUpgrade(async () => {
+        const [{ createRegionalGroundWarmupMesh }, { createRegionalCityWarmupMesh }] = await Promise.all([
+          import('./regional-ground'),
+          import('./regional-city'),
+        ]);
+        const regGround = createRegionalGroundWarmupMesh(env);
+        regGround.mesh.layers.enable(SHADOW_LAYER);
+        const regCity = createRegionalCityWarmupMesh(env);
+        retainedWarmupMaterials.push(regGround.material, regCity.material);
+        try {
+          await Promise.all([
+            prepareWithPriority(regGround.mesh, 'idle'),
+            prepareWithPriority(regCity.mesh, 'idle'),
+          ]);
+        } finally {
+          regGround.disposeGeometry();
+          regCity.disposeGeometry();
+        }
+      }, 1, true);
+    }
     schedulePostOpenUpgrade(async () => {
       if (!renderer.extensions.has('KHR_parallel_shader_compile')) {
         const [
@@ -4731,14 +4754,32 @@ export function createHero(
         : airlinerState.pitchDeg;
       let camYawDeg = airlinerHeadingDeg;
       let camPitchDeg = airlinerState.pitchDeg - 2.6;
+      let camRollDeg = airlinerChase?.rollDeg ?? 0;
       if (airlinerChase) {
         const ldx = (airlinerChase.lookX - airlinerChase.x) * renderOrigin.sx;
         const ldy = airlinerChase.lookY - airlinerChase.y;
         const ldz = (airlinerChase.lookZ - airlinerChase.z) * renderOrigin.sy;
         const lLen = Math.hypot(ldx, ldy, ldz);
         if (lLen > 1e-4) {
-          camYawDeg = (((Math.atan2(ldx / lLen, -ldz / lLen) / RAD) % 360) + 360) % 360;
-          camPitchDeg = Math.asin(THREE.MathUtils.clamp(ldy / lLen, -1, 1)) / RAD;
+          const fx = ldx / lLen;
+          const fy = ldy / lLen;
+          const fz = ldz / lLen;
+          camYawDeg = (((Math.atan2(fx, -fz) / RAD) % 360) + 360) % 360;
+          camPitchDeg = Math.asin(THREE.MathUtils.clamp(fy, -1, 1)) / RAD;
+          if (
+            typeof airlinerChase.upX === 'number' &&
+            typeof airlinerChase.upY === 'number' &&
+            typeof airlinerChase.upZ === 'number' &&
+            Number.isFinite(airlinerChase.upX) &&
+            Math.hypot(fx, fz) > 1e-3
+          ) {
+            const ux = airlinerChase.upX;
+            const uy = airlinerChase.upY;
+            const uz = airlinerChase.upZ;
+            // Camera right = forward × up; roll = atan2(-right.y, up.y)
+            const ry = fz * ux - fx * uz;
+            camRollDeg = ((((Math.atan2(-ry, uy) / RAD + 180) % 360) + 360) % 360) - 180;
+          }
         }
       }
       opts.onFlightHud({
@@ -4783,7 +4824,7 @@ export function createHero(
         flightPathDeg,
         camYawDeg,
         camPitchDeg,
-        camRollDeg: airlinerChase?.rollDeg ?? 0,
+        camRollDeg,
         camFovDeg: camera.fov,
         gLoad: airlinerState.gLoad ?? 1,
         machNumber: airlinerState.machNumber,
@@ -6684,14 +6725,25 @@ export function createHero(
       post.windStreaks.value = birdWindStreaks;
       post.cloudVeil.value = birdCloudVeil;
 
-      const lookDx = airlinerChase.lookX - airlinerChase.x;
-      const lookDy = airlinerChase.lookY - airlinerChase.y;
-      const lookDz = airlinerChase.lookZ - airlinerChase.z;
-      const lookLen = Math.hypot(lookDx, lookDy, lookDz) || 1;
-      const camYaw = Math.atan2(lookDx / lookLen, -lookDz / lookLen) / RAD;
-      const camPitch = Math.asin(THREE.MathUtils.clamp(lookDy / lookLen, -1, 1)) / RAD;
-      const up = cameraUpVector(camYaw, camPitch, airlinerChase.rollDeg);
-      camera.up.set(up.x, up.y, up.z);
+      if (
+        typeof airlinerChase.upX === 'number' &&
+        typeof airlinerChase.upY === 'number' &&
+        typeof airlinerChase.upZ === 'number' &&
+        Number.isFinite(airlinerChase.upX) &&
+        Number.isFinite(airlinerChase.upY) &&
+        Number.isFinite(airlinerChase.upZ)
+      ) {
+        camera.up.set(airlinerChase.upX, airlinerChase.upY, airlinerChase.upZ);
+      } else {
+        const lookDx = airlinerChase.lookX - airlinerChase.x;
+        const lookDy = airlinerChase.lookY - airlinerChase.y;
+        const lookDz = airlinerChase.lookZ - airlinerChase.z;
+        const lookLen = Math.hypot(lookDx, lookDy, lookDz) || 1;
+        const camYaw = Math.atan2(lookDx / lookLen, -lookDz / lookLen) / RAD;
+        const camPitch = Math.asin(THREE.MathUtils.clamp(lookDy / lookLen, -1, 1)) / RAD;
+        const up = cameraUpVector(camYaw, camPitch, airlinerChase.rollDeg);
+        camera.up.set(up.x, up.y, up.z);
+      }
       if (Math.abs(camera.fov - (zoom.fov(baseFov) + currentBirdFov())) > 0.005) {
         updateZoom();
       }
@@ -7927,9 +7979,13 @@ export function createHero(
         return;
       }
 
-      // Switch to Airliner: lazy-load & compile 787 rig only now!
+      // Switch to Airliner: lazy-load & compile 787 rig only now, and pre-warm Kansai airports in background!
       warmRegionalOnInteract?.();
-      if (!regional && ensureRegionalGround) void ensureRegionalGround();
+      if (ensureRegionalGround) {
+        void ensureRegionalGround().then(() => {
+          if (regional) void ensureAirports(regional.ground, 'normal');
+        });
+      }
       if (!nationwide && !nationwideLoad) void ensureNationwide();
       const { mod, rig } = await ensureAirliner();
       if (!birdFlying || gen !== flightSwitchGen) return;
@@ -7990,7 +8046,7 @@ export function createHero(
         const [loaded, initialNwBundle] = await Promise.all([
           ensureAirliner(),
           initialKansai
-            ? (!regional && ensureRegionalGround ? ensureRegionalGround().then(() => null) : Promise.resolve(null))
+            ? (ensureRegionalGround ? ensureRegionalGround().then(() => null) : Promise.resolve(null))
             : ensureNationwide(),
         ]);
         if (!stillNeeded()) return;
@@ -8041,8 +8097,9 @@ export function createHero(
               regional.preloadArea(spawnState.x, spawnState.z, spawnState.y, preloadBudget, {
                 focusX,
                 focusZ,
-                radiusM: 7500,
-                timeoutMs: 6500,
+                radiusM: 12000,
+                maxPatches: 4,
+                timeoutMs: 12000,
                 stillNeeded,
               }),
             );
@@ -8050,22 +8107,24 @@ export function createHero(
           const cityReadyPromise = regionalCity
             ? Promise.resolve(regionalCity)
             : (regionalCityPromise ?? Promise.resolve(undefined));
+          const approachMidX = (spawnState.x + focusX) * 0.5;
+          const approachMidZ = (spawnState.z + focusZ) * 0.5;
           preloadJobs.push(
             cityReadyPromise.then((city) => {
               if (!city || !stillNeeded()) return;
               return city.preloadArea(
-                focusX,
-                focusZ,
+                approachMidX,
+                approachMidZ,
                 rwy.ux,
                 rwy.uz,
                 activeRegionBox,
                 { x: spawnState.x, y: spawnState.y, z: spawnState.z },
                 preloadBudget,
                 {
-                  maxNearTiles: 6,
-                  maxSkylineTiles: 2,
-                  maxNeighborhoodTiles: 2,
-                  timeoutMs: 6500,
+                  maxNearTiles: 10,
+                  maxSkylineTiles: 4,
+                  maxNeighborhoodTiles: 6,
+                  timeoutMs: 12000,
                   stillNeeded,
                 },
               );
@@ -8143,6 +8202,10 @@ export function createHero(
             true,
             true,
           );
+          const nextBayHandoff = regional?.bayHandoffReady() ? 1 : 0;
+          bayHandoff.value = nextBayHandoff;
+          if (terrainBayHandoff) terrainBayHandoff.value = nextBayHandoff;
+          syncTerrainLiveSlots?.(camera.position.x, camera.position.z);
           regionalCity?.update(
             focusX,
             focusZ,

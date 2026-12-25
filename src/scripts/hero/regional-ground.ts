@@ -569,6 +569,11 @@ const fragmentShader = `
   }`;
 
 export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,aniso:number,legacy:Box[],onPhoto:(layers:RegionalPhotoLayers)=>void,prepare:(model:THREE.Object3D)=>Promise<unknown>,upload:(photo:THREE.Texture,needed:()=>boolean)=>Promise<void>,onShadowDirty?:()=>void,uploadMesh?:(model:THREE.Object3D,needed:()=>boolean)=>Promise<void>) {
+  const warmupProxy = createRegionalGroundWarmupMesh(env);
+  warmupProxy.mesh.layers.enable(SHADOW_LAYER);
+  const groundShaderReady = prepare(warmupProxy.mesh).finally(() => {
+    warmupProxy.disposeGeometry();
+  });
   const [{grid,patches},surveys]=await Promise.all([loadJSON<GroundSurvey>('kansai/ground.json'),loadJSON<District[]>('kansai/districts/index.json')]);
   let boundaryMask: KansaiBoundaryMask | null = null;
   const [heights,boundary,cover,fine]=await Promise.all([
@@ -786,9 +791,11 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       const geometry=await patchGeometry(state.patch.box,hf.bounds,ground,fine,keep);
       if(!geometry){photo.dispose();return;}
       const material=new THREE.ShaderMaterial({uniforms:{...env,...boundary,uPhoto:{value:photo},uFarPhoto,uFarPhotoBox,uFarPhotoMatch,uWidePhoto,uWidePhotoBox,uWidePhotoMatch,uMidPhoto,uMidPhotoBox,uMidPhotoMatch,uClose,uCloseBox,uCloseMatch,uGroundFar,uDistrict,uDistrictBox,uInset,uInsetBox,uKyotoBox,uCanopy,uCanopyBox,uCanopyOn},vertexShader,fragmentShader,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
+      material.customProgramCacheKey = () => 'regional-ground-v1';
       const mesh=new THREE.Mesh(geometry,material);
       const castsShadow=patchShouldCastShadow(state.distance,activeTier);
       if(castsShadow)mesh.layers.enable(SHADOW_LAYER);
+      await groundShaderReady;
       await prepare(mesh);
       if(!keep()){mesh.geometry.dispose();material.dispose();photo.dispose();return;}
       if(uploadMesh)await uploadMesh(mesh,keep);
@@ -892,13 +899,14 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     z:number,
     y:number,
     budget:RegionalQualityBudget=fallbackBudget,
-    opts?:{focusX?:number;focusZ?:number;radiusM?:number;timeoutMs?:number;stillNeeded?:()=>boolean},
+    opts?:{focusX?:number;focusZ?:number;radiusM?:number;maxPatches?:number;timeoutMs?:number;stillNeeded?:()=>boolean},
   ):Promise<void>{
     syncKyotoBox();
     applyQualityTier(budget.tier);
     const focusX = opts?.focusX ?? x;
     const focusZ = opts?.focusZ ?? z;
     const radiusM = opts?.radiusM ?? 18000;
+    const maxPatches = Math.max(2, Math.min(6, opts?.maxPatches ?? 3));
     const timeoutMs = opts?.timeoutMs ?? 8000;
     const stillNeeded = opts?.stillNeeded ?? (() => true);
     const now = performance.now() / 1000;
@@ -912,7 +920,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       }))
       .filter(entry => entry.dist <= radiusM)
       .sort((a, b) => a.dist - b.dist)
-      .slice(0, 2);
+      .slice(0, maxPatches);
 
     for (const { state, dist } of targets) {
       state.distance = Math.min(state.distance, dist);
@@ -941,15 +949,37 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
           prefetch: true,
         })
       : Promise.resolve();
-    const patchJobs = targets.map(({ state }) =>
+    // Build and mount the directly covering (dist === 0) patch first without frame-budget contention
+    // from distant surrounding patches, then finish adjacent backdrop patches within the budget.
+    const primaryTargets = targets.filter((t) => t.dist === 0);
+    const secondaryTargets = targets.filter((t) => t.dist > 0);
+    const deadlineAt = performance.now() + timeoutMs;
+    const primaryJobs = primaryTargets.map(({ state }) =>
       startPatchLoad(state, () => stillNeeded() || state.distance <= activeUnload, true),
     );
 
+    if (primaryJobs.length) {
+      let pTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled(primaryJobs),
+          new Promise<void>((resolve) => { pTimer = setTimeout(resolve, Math.max(timeoutMs, 14000)); }),
+        ]);
+      } finally {
+        if (pTimer !== undefined) clearTimeout(pTimer);
+      }
+    }
+    if (!stillNeeded()) return;
+
+    const secondaryJobs = secondaryTargets.map(({ state }) =>
+      startPatchLoad(state, () => stillNeeded() || state.distance <= activeUnload, true),
+    );
+    const remainingMs = Math.max(1200, deadlineAt - performance.now());
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        Promise.allSettled([...patchJobs, photoJob]),
-        new Promise<void>(resolve => { timer = setTimeout(resolve, timeoutMs); }),
+        Promise.allSettled([...secondaryJobs, photoJob]),
+        new Promise<void>(resolve => { timer = setTimeout(resolve, remainingMs); }),
       ]);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
@@ -998,5 +1028,6 @@ export function createRegionalGroundWarmupMesh(env:Env):{
     polygonOffsetFactor:-1,
     polygonOffsetUnits:-2,
   });
+  material.customProgramCacheKey = () => 'regional-ground-v1';
   return {mesh:new THREE.Mesh(geo,material),material,disposeGeometry:()=>geo.dispose()};
 }
