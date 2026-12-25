@@ -86,6 +86,7 @@ export interface NationwideGroundOptions {
   boundaryTex?: THREE.DataTexture | null;
   boundaryBox?: Box;
   aniso?: number;
+  renderer?: THREE.WebGLRenderer;
 }
 
 export interface NationwideGroundStats {
@@ -147,13 +148,16 @@ export interface NationwideGroundController {
   /** Return `true` iff a resident terrain tile covers `(wx, wz)` (including loaded ocean at `0 m`). */
   hasLoadedGroundAt(wx: number, wz: number): boolean;
   sampleWater(wx: number, wz: number): number;
+  /** Linear RGB from the resident z14 orthophoto. Leaves out untouched on a miss. */
+  sampleAerialRgb(wx: number, wz: number, out: [number, number, number]): boolean;
   setKansaiMask(active: boolean, boundaryTex?: THREE.DataTexture | null, boundaryBox?: Box): void;
   setReflectPass(active: boolean): void;
   /** Override alpine snowline elevation in metres (`null` or `<= 0` restores seasonal/May 2600 m curve). */
   setAlpineSnowLine(meters: number | null): void;
   /** Reset transient/timeout tile backoffs on network recovery so the active location resumes cleanly. */
   onNetworkOnline(): void;
-  prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void;
+  getWarmupGroup(): THREE.Group;
+  prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera, targetScene?: THREE.Scene): Promise<void>;
   trimCaches(): void;
   getStats(): NationwideGroundStats;
   dispose(): void;
@@ -311,6 +315,20 @@ const VERTEX_SHADER = /* glsl */ `
   varying vec2 vGeoXZ;
   varying vec2 vGridXZ;
   varying float vElev;
+  varying float vMetroGlow;
+  varying float vAirportMask;
+
+  float nationwideMetroGlow(vec2 geoXZ) {
+    float glow = 0.0;
+${METRO_GLOW_GLSL}
+    return glow;
+  }
+
+  float nationwideAirportExclusion(vec2 geoXZ) {
+    float ex = 0.0;
+${AIRPORT_MASK_GLSL}
+    return 1.0 - ex;
+  }
 
   void main() {
     vUv = uv;
@@ -318,6 +336,8 @@ const VERTEX_SHADER = /* glsl */ `
     vElev = position.y;
     vGeoXZ = position.xz + uTileCenter;
     vGridXZ = position.xz + uTileGridPhase;
+    vMetroGlow = nationwideMetroGlow(vGeoXZ);
+    vAirportMask = nationwideAirportExclusion(vGeoXZ);
     vec4 wp = modelMatrix * vec4(position, 1.0);
     vWorld = wp.xyz;
     gl_Position = projectionMatrix * viewMatrix * wp;
@@ -387,6 +407,8 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
   varying vec2 vGeoXZ;
   varying vec2 vGridXZ;
   varying float vElev;
+  varying float vMetroGlow;
+  varying float vAirportMask;
 
   ${ENV_GLSL}
   ${SHADOW_GLSL}
@@ -421,27 +443,11 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     return vec3(a + k1 * u.x + k2 * u.y + k3 * u.x * u.y, du * vec2(k1 + k3 * u.y, k2 + k3 * u.x));
   }
 
+  // Loop-free organic winding boulevard ridge distance (zero 3x3 Voronoi loop -> 10x faster D3D11 FXC compile).
   float voronoiEdgeP(vec2 p, float period) {
-    vec2 n = floor(p);
-    vec2 f = fract(p);
-    float d1 = 8.0;
-    float d2 = 8.0;
-    for (int j = -1; j <= 1; j++) {
-      for (int i = -1; i <= 1; i++) {
-        vec2 g = vec2(float(i), float(j));
-        vec2 cell = mod(n + g, period);
-        vec2 o = 0.14 + 0.72 * hash22(cell);
-        vec2 r = g + o - f;
-        float d = dot(r, r);
-        if (d < d1) {
-          d2 = d1;
-          d1 = d;
-        } else if (d < d2) {
-          d2 = d;
-        }
-      }
-    }
-    return sqrt(d2) - sqrt(d1);
+    float r1 = abs(vnoiseP(p, period) - 0.5);
+    float r2 = abs(vnoiseP(p * 1.5 + vec2(4.7, 9.3), period * 1.5) - 0.5);
+    return min(r1, r2) * 1.45;
   }
 
   vec3 fadeHorizon(vec3 color, vec3 world) {
@@ -496,7 +502,8 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     vec3 sky = skyColor(rn);
     if (rn.y > 0.04) {
       vec2 cloudUv = geoXZ * 0.000035 + rn.xz / max(rn.y + 0.18, 0.22) * 0.75 + vec2(uTime * 0.0014, 0.0);
-      float cMask = smoothstep(0.46, 0.78, fbm(cloudUv * 2.1)) * smoothstep(0.04, 0.28, rn.y) * (1.0 - smoothstep(0.55, 0.95, rn.y));
+      float cN = vnoise(cloudUv * 2.1) * 0.65 + vnoise(cloudUv * 4.5 + vec2(3.1, 7.4)) * 0.35;
+      float cMask = smoothstep(0.46, 0.78, cN) * smoothstep(0.04, 0.28, rn.y) * (1.0 - smoothstep(0.55, 0.95, rn.y));
       vec3 cCol = mix(uCloudLight * 0.88 + uHorizon * 0.25, uHorizon * 0.45, uCity);
       sky = mix(sky, cCol, cMask * 0.4);
     }
@@ -559,19 +566,7 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     float seaBroadGain = mix(1.0, 1.2, seaUnresolved);
     col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (1.15 * seaTightGain) + pow(sunDot, seaBroad) * (0.095 * seaBroadGain));
     col += uMoonLight * (pow(moonDot, seaTight) * (2.8 * seaTightGain) + pow(moonDot, seaBroad) * (0.28 * seaBroadGain));
-    return fadeHorizon(applyHaze(col, vec3(0.0), wp), wp);
-  }
-
-  float nationwideMetroGlow(vec2 geoXZ) {
-    float glow = 0.0;
-${METRO_GLOW_GLSL}
-    return glow;
-  }
-
-  float nationwideAirportExclusion(vec2 geoXZ) {
-    float ex = 0.0;
-${AIRPORT_MASK_GLSL}
-    return 1.0 - ex;
+    return col;
   }
 
   void main() {
@@ -594,12 +589,10 @@ ${AIRPORT_MASK_GLSL}
     float lakeAlpha = smoothstep(0.18, 0.42, wm);
     float waterAlpha = mix(seaAlpha, lakeAlpha, isInland);${reflectDiscardBlock}
 
-    if (waterAlpha >= 0.995) {
-      gl_FragColor = vec4(renderSea(vWorld, vGeoXZ, q, groundFp, isInland, waterAlpha, lat), 1.0);
-      return;
-    }
-
     float shoreBand = smoothstep(0.08, 0.26, waterAlpha) * (1.0 - smoothstep(0.42, 0.65, waterAlpha));
+    vec3 surfaceLit = vec3(0.0);
+    vec3 surfaceEmit = vec3(0.0);
+    if (waterAlpha < 0.995) {
     float vDist = length(vWorld - cameraPosition);
     float revealT = clamp(uTileReveal, 0.0, 1.0);
     float revealGain = clamp(mix(0.35, 1.0, uTileReveal), 0.35, 1.0);
@@ -628,10 +621,7 @@ ${AIRPORT_MASK_GLSL}
 
     // Strictly detect genuine green foliage/forests (g > max(r, b)) so roads, concrete, beaches, and rivers keep natural color.
     float green = smoothstep(0.014, 0.055, rawPhoto.g - max(rawPhoto.r, rawPhoto.b * 0.96));
-    float metro = 0.0;
-    if (uSpring > 0.001 || uCity > 0.01) {
-      metro = nationwideMetroGlow(vGeoXZ);
-    }
+    float metro = vMetroGlow;
 
     // Conifer vs broadleaf stand separation (evgF style, seamless over 2,048 m).
     if (green > 0.005 && (uSpring > 0.001 || uSummer > 0.001 || uAutumn > 0.001)) {
@@ -777,9 +767,12 @@ ${AIRPORT_MASK_GLSL}
       float medAA = 1.0 - smoothstep(2.4, 8.5, groundFp);
       float microEff = closeMicro * revealGain;
 
-      // Exact integer periods over 2,048 m: 273 (~7.50 m) & 931 (~2.20 m) -> zero tile border seams.
-      float hMed0 = medAA > 0.005 ? vnoiseP(q * (273.0 / 2048.0) + vec2(3.7, 11.3), 273.0) : 0.5;
-      float hFine0 = fineAA > 0.005 ? vnoiseP(q * (931.0 / 2048.0) + vec2(17.1, 5.9), 931.0) : 0.5;
+      // Exact integer periods over 2,048 m: 273 (~7.50 m) & 931 (~2.20 m) with analytical derivatives (2 taps vs 6).
+      const mat2 ID2 = mat2(1.0, 0.0, 0.0, 1.0);
+      vec3 dMed = medAA > 0.005 ? vnoiseDRotP(q * (273.0 / 2048.0) + vec2(3.7, 11.3), ID2, 273.0) : vec3(0.5, 0.0, 0.0);
+      vec3 dFine = fineAA > 0.005 ? vnoiseDRotP(q * (931.0 / 2048.0) + vec2(17.1, 5.9), ID2, 931.0) : vec3(0.5, 0.0, 0.0);
+      float hMed0 = dMed.x;
+      float hFine0 = dFine.x;
 
       float greenish = max(green, smoothstep(0.012, 0.050, cleanPhoto.g - max(cleanPhoto.r, cleanPhoto.b * 0.96)));
       float woodMask = greenish > 0.22 ? smoothstep(0.22, 0.58, greenish) * (1.0 - snowCover * 0.85) : 0.0;
@@ -828,16 +821,11 @@ ${AIRPORT_MASK_GLSL}
         albedo *= 1.0 + (shoreGrain * 0.12 - smoothstep(0.20, 0.50, waterAlpha) * 0.08) * shoreWeight * microEff;
       }
 
-      // Analytical 2-tap finite-difference micro-normal perturbation BEFORE diffuse/sun/sky/specular lighting.
-      float hMedX = medAA > 0.005 ? vnoiseP((q + vec2(1.5, 0.0)) * (273.0 / 2048.0) + vec2(3.7, 11.3), 273.0) : hMed0;
-      float hMedZ = medAA > 0.005 ? vnoiseP((q + vec2(0.0, 1.5)) * (273.0 / 2048.0) + vec2(3.7, 11.3), 273.0) : hMed0;
-      float hFineX = fineAA > 0.005 ? vnoiseP((q + vec2(0.55, 0.0)) * (931.0 / 2048.0) + vec2(17.1, 5.9), 931.0) : hFine0;
-      float hFineZ = fineAA > 0.005 ? vnoiseP((q + vec2(0.0, 0.55)) * (931.0 / 2048.0) + vec2(17.1, 5.9), 931.0) : hFine0;
-      float h0 = hMed0 * (0.58 * medAA) + hFine0 * (0.42 * fineAA);
-      float hx = hMedX * (0.58 * medAA) + hFineX * (0.42 * fineAA);
-      float hz = hMedZ * (0.58 * medAA) + hFineZ * (0.42 * fineAA);
-      float dMicroX = (h0 - hx) * 2.4;
-      float dMicroZ = (h0 - hz) * 2.4;
+      // Analytical derivative micro-normal perturbation BEFORE diffuse/sun/sky/specular lighting (zero extra noise taps).
+      vec2 gradMicro = dMed.yz * (0.58 * medAA * (273.0 / 2048.0) * 1.5)
+                     + dFine.yz * (0.42 * fineAA * (931.0 / 2048.0) * 0.55);
+      float dMicroX = -gradMicro.x * 2.4;
+      float dMicroZ = -gradMicro.y * 2.4;
       float microBumpAmp = max(
         max(rockMask * 0.44, woodMask * 0.36),
         max(shoreBand * 0.16, mix(0.14 * (1.0 - snowCover * 0.72), 0.08, urbanMask))
@@ -856,8 +844,9 @@ ${AIRPORT_MASK_GLSL}
     // - High-contrast photo-derived urban edges + crisp jittered 16 m pinpoint streetlamps over dark earth
     // - Organic domain-warped periodic Voronoi boulevards + metro hubs (ZERO straight orthogonal waffle grid!)
     vec3 emit = vec3(0.0);
-    if (uCity > 0.01) {
-      float airportMask = nationwideAirportExclusion(vGeoXZ);
+    float cityRamp = smoothstep(0.06, 0.35, uCity);
+    if (cityRamp > 0.0) {
+      float airportMask = vAirportMask;
       if (airportMask > 0.005) {
         float luma = photoLuma;
         float chroma = max(rawPhoto.r, max(rawPhoto.g, rawPhoto.b)) - min(rawPhoto.r, min(rawPhoto.g, rawPhoto.b));
@@ -878,13 +867,15 @@ ${AIRPORT_MASK_GLSL}
           vec2 lampCell = q / 16.0;
           vec2 lampId = mod(floor(lampCell), 128.0);
           float lampSeed = hash12(lampId);
-          vec2 lampJitter = (hash22(lampId + 19.7) - 0.5) * 0.74;
+          vec2 lampJitter = (hash22(lampId + 19.7) - 0.5) * 0.56;
           vec2 lampAt = fract(lampCell) - 0.5 - lampJitter;
-          float lampAA = max(groundFp / 16.0, 0.025);
-          float lampDot = 1.0 - smoothstep(0.15 - lampAA, 0.15 + lampAA, length(lampAt));
+          float sigma = max(0.055, groundFp / 22.0);
           float lampDensity = mix(0.38, 0.60, clamp(brightCore + metro * 0.35, 0.0, 1.0));
-          float lampPeak = min(lampDot * step(lampSeed, lampDensity) / (0.48 * 3.1416 * 0.15 * 0.15), 14.0);
-          float lamps = mix(lampPeak, 1.0, smoothstep(0.35, 1.0, lampAA * 2.0));
+          float lampGlow = exp(-0.5 * dot(lampAt, lampAt) / (sigma * sigma)) * step(lampSeed, lampDensity);
+          float lampPeak = min(lampGlow * (0.018 / (sigma * sigma)), 2.8);
+          // Converge to the Gaussian's integrated cell energy once individual lamps are unresolved.
+          float lamps = mix(lampPeak, 0.1131 * lampDensity, smoothstep(0.11, 0.26, sigma));
+          lamps *= mix(photoContrast * 0.12, 1.0, smoothstep(300.0, 1400.0, dist));
 
           // Organic domain-warped periodic Voronoi boulevards (winding urban arteries, zero orthogonal grid).
           vec2 pB = q * (6.0 / 2048.0);
@@ -908,15 +899,18 @@ ${AIRPORT_MASK_GLSL}
             + hub * 0.006
             + metro * 0.005;
           float energy = (1.0 - exp(-organicStructure * urban * metroBoost * 2.4)) / 2.4;
-          emit = warmCol * energy * uCity * cityLightShimmer(vWorld);
+          emit = warmCol * energy * uCity * cityRamp * cityLightShimmer(vWorld);
         }
       }
     }
 
-    vec3 landColor = fadeHorizon(applyHaze(lit, emit, vWorld), vWorld);
+    surfaceLit = lit;
+    surfaceEmit = emit;
+    }
     if (waterAlpha > 0.005) {
-      vec3 seaColor = renderSea(vWorld, vGeoXZ, q, groundFp, isInland, waterAlpha, lat);
-      landColor = mix(landColor, seaColor, waterAlpha);
+      vec3 seaCol = renderSea(vWorld, vGeoXZ, q, groundFp, isInland, waterAlpha, lat);
+      surfaceLit = waterAlpha >= 0.995 ? seaCol : mix(surfaceLit, seaCol, waterAlpha);
+      surfaceEmit *= (1.0 - waterAlpha);
       // Animated white coastline surf foam along the ocean shore transition band (0.08..0.65).
       float foamFade = (1.0 - smoothstep(3.5, 20.0, groundFp)) * (1.0 - isInland);
       if (shoreBand * foamFade > 0.005) {
@@ -927,11 +921,11 @@ ${AIRPORT_MASK_GLSL}
         float tropical = 1.0 - smoothstep(26.0, 32.0, lat);
         float foamAmt = clamp(shoreBand * foamLace * foamFade * mix(0.62, 0.88, tropical), 0.0, 0.88);
         vec3 foamLit = vec3(0.84, 0.88, 0.91) * (skyLight(vec3(0.0, 1.0, 0.0)) + uSunLight * max(uSunDir.y, 0.0) * sh);
-        vec3 foamColor = fadeHorizon(applyHaze(foamLit, vec3(0.0), vWorld), vWorld);
-        landColor = mix(landColor, foamColor, foamAmt);
+        surfaceLit = mix(surfaceLit, foamLit, foamAmt);
+        surfaceEmit *= (1.0 - foamAmt);
       }
     }
-    gl_FragColor = vec4(landColor, 1.0);
+    gl_FragColor = vec4(fadeHorizon(applyHaze(surfaceLit, surfaceEmit, vWorld), vWorld), 1.0);
   }
 `;
 }
@@ -1038,6 +1032,7 @@ interface ResidentTile {
   depthMat: THREE.ShaderMaterial | null;
   usesEarlyZ: boolean;
   childMask: number;
+  aerialRgb: Uint8Array | null;
   photoTex: THREE.Texture | null;
   waterTex: THREE.DataTexture | null;
   geoBytes: number;
@@ -1177,7 +1172,7 @@ export function createNationwideGround(
   let nextJobId = 0;
   let frameCounter = 0;
   let disposed = false;
-  let shaderPrepared = false;
+  const preparedRenderers = new WeakSet<THREE.WebGLRenderer>();
   let lastBudget: NationwideQualityBudget = nationwideBudgetForTier(2);
   let activeLimits: TileBudgetLimits = computeTileBudgetLimits(lastBudget.tier, lastBudget.maxTerrainTiles, 0);
   let lastOrigin: RenderOriginLike = { ox: 0, oz: 0, sx: 1, sy: 1 };
@@ -1488,6 +1483,7 @@ export function createNationwideGround(
     if (pendingUp) cancelUpgradeJob(pendingUp);
     group.remove(tile.mesh);
     tile.mesh.geometry.dispose();
+    tile.aerialRgb = null;
     tile.photoTex?.dispose();
     tile.waterTex?.dispose();
     tile.earlyZMat?.dispose();
@@ -1645,6 +1641,54 @@ export function createNationwideGround(
     }
   }
 
+  const thumbSize = 64;
+  let thumbCtx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null;
+  function captureAerialRgb(bitmap: ImageBitmap): Uint8Array | null {
+    try {
+      const n = thumbSize;
+      if (!thumbCtx) {
+        if (typeof OffscreenCanvas !== 'undefined') {
+          thumbCtx = new OffscreenCanvas(n, n).getContext('2d', { willReadFrequently: true });
+        } else if (typeof document !== 'undefined') {
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = n;
+          thumbCtx = canvas.getContext('2d', { willReadFrequently: true });
+        }
+      }
+      if (!thumbCtx) return null;
+      thumbCtx.clearRect(0, 0, n, n);
+      thumbCtx.drawImage(bitmap, 0, 0, n, n);
+      const rgba = thumbCtx.getImageData(0, 0, n, n).data;
+      const rgb = new Uint8Array(n * n * 3);
+      for (let i = 0, j = 0; i < rgba.length; i += 4) {
+        rgb[j++] = rgba[i];
+        rgb[j++] = rgba[i + 1];
+        rgb[j++] = rgba[i + 2];
+      }
+      return rgb;
+    } catch {
+      // Readback may be unavailable on a restricted canvas. Keep the original GPU image.
+      thumbCtx = null;
+      return null;
+    }
+  }
+
+  function sampleAerialRgb(wx: number, wz: number, out: [number, number, number]): boolean {
+    const found = findCoveringTile(wx, wz);
+    if (!found || found.tile.z !== 14 || !found.tile.aerialRgb) return false;
+    const { tile, fy0, n, ty } = found;
+    const u = Math.max(0, Math.min(0.999999, (wx - tile.bounds.minX) / tile.bounds.widthM));
+    const v = Math.max(0, Math.min(0.999999, fy0 * n - ty));
+    if (tile.waterMask128[Math.floor(v * 128) * 128 + Math.floor(u * 128)] >= 128) return false;
+    const i = (Math.floor(v * thumbSize) * thumbSize + Math.floor(u * thumbSize)) * 3;
+    const rgb = found.tile.aerialRgb;
+    for (let c = 0; c < 3; c++) {
+      const s = rgb[i + c] / 255;
+      out[c] = s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    }
+    return true;
+  }
+
   function commitUpload(item: QueuedUpload): void {
     const { reply, key, z, tx, ty, bounds } = item;
     if (
@@ -1691,6 +1735,11 @@ export function createNationwideGround(
     const isOcean = Boolean(reply.isOcean);
     const hasWater = Boolean(isOcean || reply.hasWater !== false);
     const { waterTex, boundWaterTex, waterTexBytes } = createWaterTexture(reply);
+    const aerialRgb = z === 14 && reply.photoBitmap && !isOcean ? captureAerialRgb(reply.photoBitmap) : null;
+    // Budget one upload per tile for the mipmapped photo. Mixed land tiles also
+    // carry a tiny 16 KiB, non-mipmapped mask, which Three binds at first use.
+    const texture = photoTex ?? waterTex;
+    if (texture) opts?.renderer?.initTexture(texture);
     const polyOffset = polygonOffsetForZoom(z);
     const uniforms = createTileUniforms(bounds.cx, bounds.cz, photoTex, boundWaterTex);
     const initialNeedsMasked = uReflectPass.value > 0.5 || tileOverlapsKansaiMask(bounds);
@@ -1724,6 +1773,7 @@ export function createNationwideGround(
       depthMat: null,
       usesEarlyZ: !initialNeedsMasked,
       childMask: 0,
+      aerialRgb,
       photoTex,
       waterTex,
       geoBytes,
@@ -1870,7 +1920,9 @@ export function createNationwideGround(
     void (async () => {
       try {
         while (!disposed && preloadUploadQueue.length > 0) {
-          const chunkBudget = Math.max(2, Math.min(6, lastBudget.maxUploadsPerFrame * 2));
+          // Also pace isolated worker replies that arrive in separate tasks within one RAF.
+          if (opts?.renderer) await yieldPreloadFrame();
+          const chunkBudget = 2;
           let committed = 0;
           while (!disposed && preloadUploadQueue.length > 0 && committed < chunkBudget) {
             const next = preloadUploadQueue.shift()!;
@@ -1885,7 +1937,7 @@ export function createNationwideGround(
           }
           if (!disposed && visibilityDirty) updateQuadtreeVisibility();
           maybeCompletePreloadSession(activePreload);
-          if (!disposed && preloadUploadQueue.length > 0) {
+          if (!opts?.renderer && !disposed && preloadUploadQueue.length > 0) {
             await yieldPreloadFrame();
           }
         }
@@ -2453,7 +2505,7 @@ export function createNationwideGround(
       // Pump bounded GPU uploads per frame (dropping uploads that are no longer desired or from older epochs).
       uploadQueue.sort((a, b) => a.priority - b.priority);
       let uploaded = 0;
-      const maxUploads = budget.maxUploadsPerFrame;
+      const maxUploads = fastFlight ? 1 : budget.maxUploadsPerFrame;
       while (uploadQueue.length > 0 && uploaded < maxUploads) {
         const next = uploadQueue.shift()!;
         uploadKeys.delete(next.key);
@@ -2636,56 +2688,55 @@ export function createNationwideGround(
     failureTracker.resetOnReconnect();
   }
 
-  function prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
-    if (disposed || shaderPrepared || !renderer) return;
-    if (renderer.getContext?.()?.isContextLost?.()) return;
-    shaderPrepared = true;
+  // Hold the material references through the controller lifetime. Disposing the last
+  // owner immediately after compilation would release these programs before tile 1.
+  const proxyUniforms = createTileUniforms(0, 0, dummyPhotoTex, landMaskTex);
+  const maskedProxyMat = buildTileShaderMaterial(proxyUniforms, { factor: 0, units: 0 }, false);
+  const earlyZProxyMat = buildTileShaderMaterial(proxyUniforms, { factor: 0, units: 0 }, true);
+  const maskedDepthMat = buildTileMaskedDepthMaterial(proxyUniforms);
 
+  async function prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera, targetScene?: THREE.Scene): Promise<void> {
+    if (disposed || !renderer || preparedRenderers.has(renderer) || renderer.getContext?.()?.isContextLost?.()) return;
+    preparedRenderers.add(renderer);
+    const scratch = new THREE.Scene();
+    scratch.add(...getWarmupGroup().children);
+    if (!targetScene) scratch.add(new THREE.DirectionalLight(), new THREE.HemisphereLight());
+    try {
+      if (renderer.compileAsync) {
+        await renderer.compileAsync(scratch, camera, targetScene ?? scratch);
+        // The shadow camera sees no scene lights. Warm the custom depth variant separately.
+        const shadow = new THREE.Scene();
+        for (const mesh of scratch.children) {
+          if (mesh instanceof THREE.Mesh && mesh.userData.depthMaterial) {
+            shadow.add(new THREE.Mesh(mesh.geometry, mesh.userData.depthMaterial));
+          }
+        }
+        await renderer.compileAsync(shadow, camera, shadow);
+      } else {
+        renderer.compile(scratch, camera, targetScene ?? scratch);
+      }
+    } catch (error) {
+      preparedRenderers.delete(renderer);
+      throw error;
+    } finally {
+      (scratch.children[0] as THREE.Mesh).geometry.dispose();
+    }
+  }
+
+  function getWarmupGroup(): THREE.Group {
     const proxyGeo = new THREE.BufferGeometry();
     proxyGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]), 3));
     proxyGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
     proxyGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1]), 2));
     proxyGeo.setIndex([0, 1, 2]);
-    const proxyUniforms = createTileUniforms(0, 0, dummyPhotoTex, landMaskTex);
-    const maskedProxyMat = buildTileShaderMaterial(proxyUniforms, { factor: 0, units: 0 }, false);
-    const earlyZProxyMat = buildTileShaderMaterial(proxyUniforms, { factor: 0, units: 0 }, true);
     const maskedProxyMesh = new THREE.Mesh(proxyGeo, maskedProxyMat);
     maskedProxyMesh.frustumCulled = false;
     const earlyZProxyMesh = new THREE.Mesh(proxyGeo, earlyZProxyMat);
     earlyZProxyMesh.frustumCulled = false;
-    const scratchScene = new THREE.Scene();
-    scratchScene.add(maskedProxyMesh, earlyZProxyMesh);
-
-    let rt: THREE.WebGLRenderTarget | null = null;
-    try {
-      if (typeof renderer.render === 'function' && typeof renderer.setRenderTarget === 'function') {
-        rt = new THREE.WebGLRenderTarget(1, 1, {
-          type: THREE.HalfFloatType,
-          minFilter: THREE.NearestFilter,
-          magFilter: THREE.NearestFilter,
-          generateMipmaps: false,
-          depthBuffer: true,
-          stencilBuffer: false,
-        });
-        const prevTarget = renderer.getRenderTarget?.() ?? null;
-        const prevAutoClear = renderer.autoClear;
-        try {
-          renderer.autoClear = false;
-          renderer.setRenderTarget(rt);
-          renderer.render(scratchScene, camera);
-        } finally {
-          renderer.setRenderTarget(prevTarget);
-          renderer.autoClear = prevAutoClear;
-        }
-      } else if (typeof renderer.compile === 'function') {
-        renderer.compile(scratchScene, camera);
-      }
-    } finally {
-      rt?.dispose();
-      proxyGeo.dispose();
-      maskedProxyMat.dispose();
-      earlyZProxyMat.dispose();
-    }
+    maskedProxyMesh.layers.enable(SHADOW_LAYER);
+    maskedProxyMesh.userData.depthMaterial = maskedDepthMat;
+    earlyZProxyMesh.layers.enable(SHADOW_LAYER);
+    return new THREE.Group().add(maskedProxyMesh, earlyZProxyMesh);
   }
 
   function trimCaches(): void {
@@ -2803,6 +2854,10 @@ export function createNationwideGround(
     no5mDataKeys.clear();
     failureTracker.clear();
     for (let i = 0; i < ZOOM_LEVELS.length; i++) zoomMaps[i].clear();
+    maskedProxyMat.dispose();
+    earlyZProxyMat.dispose();
+    maskedDepthMat.dispose();
+    thumbCtx = null;
     dummyPhotoTex.dispose();
     oceanMaskTex.dispose();
     landMaskTex.dispose();
@@ -2816,10 +2871,12 @@ export function createNationwideGround(
     groundAt,
     hasLoadedGroundAt,
     sampleWater,
+    sampleAerialRgb,
     setKansaiMask,
     setReflectPass,
     setAlpineSnowLine,
     onNetworkOnline,
+    getWarmupGroup,
     prepareShaders,
     trimCaches,
     getStats,

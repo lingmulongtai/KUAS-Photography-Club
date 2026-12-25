@@ -326,6 +326,7 @@ interface MinimapPalette {
   landFill: string;
   prefHoverFill: string;
   waterFill: string;
+  seaFill: string;
   waterEdge: string;
   prefStroke: string;
   muniStrokeZoomed: string;
@@ -447,6 +448,7 @@ function resolveMinimapPalette(container: HTMLElement): MinimapPalette {
     landFill: landRaw,
     prefHoverFill: toRgbCss(prefHoverRgb),
     waterFill: toRgbCss(waterFillRgb),
+    seaFill: toRgbCss(isDark ? mixRgb([9, 21, 39], waterFillRgb, 0.22) : mixRgb(waterFillRgb, [221, 238, 255], 0.52)),
     waterEdge: toRgba(waterEdgeRgb, isDark ? 0.56 : 0.62),
     prefStroke: strokeRaw,
     muniStrokeZoomed: toRgba(inkRgb, 0.25),
@@ -1117,10 +1119,10 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       height: h,
     };
 
-    // 0. Outside-region backdrop: slightly darker paper with faint diagonal hatch.
-    ctx.fillStyle = palette.outsideBg;
+    // Before nationwide coverage arrives, blank areas may still be land.
+    ctx.fillStyle = japanData ? palette.seaFill : palette.outsideBg;
     ctx.fillRect(0, 0, w, h);
-    if (hatchPattern) {
+    if (!japanData && hatchPattern) {
       ctx.fillStyle = hatchPattern;
       ctx.fillRect(0, 0, w, h);
     }
@@ -1136,6 +1138,13 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       ctx.beginPath();
       for (const pref of visiblePrefectures) {
         traceRings(ctx, pref.rings, vp);
+      }
+      // Fill over the inner half of the stroke so only the sea-facing rim survives.
+      if (japanData) {
+        ctx.strokeStyle = palette.waterEdge;
+        ctx.lineWidth = isJapanOverview ? 2.1 : 3;
+        ctx.lineJoin = 'round';
+        ctx.stroke();
       }
       ctx.fillStyle = palette.landFill;
       ctx.fill();
