@@ -2265,6 +2265,7 @@ export async function startHome(driver?: SceneDriver) {
     stage.style.setProperty('--fb', `linear-gradient(${look.zenith.getStyle()}, ${look.mid.getStyle()} 55%, ${look.horizon.getStyle()} 85%, #05070c)`);
     document.dispatchEvent(new Event('hero:error'));
   };
+  let onMinimapContextRestored: (() => void) | null = null;
   let mounted = null;
   try { mounted = driver?.mountStage(
     stage,
@@ -2307,7 +2308,10 @@ export async function startHome(driver?: SceneDriver) {
         onProgress: progress => document.dispatchEvent(new CustomEvent('hero:progress', {detail:progress})),
         onBuilt: invalidate,
         onContextLost: () => { if (contextNotice) contextNotice.hidden = false; },
-        onContextRestored: () => { if (contextNotice) contextNotice.hidden = true; },
+        onContextRestored: () => {
+          if (contextNotice) contextNotice.hidden = true;
+          onMinimapContextRestored?.();
+        },
         onQualityChange: (tier, _preset, degradedFromPreset) => {
           activeQualityTier = tier;
           qualityDegradedFromPreset = Boolean(degradedFromPreset);
@@ -3891,6 +3895,7 @@ export async function startHome(driver?: SceneDriver) {
         minimapCtrl = null;
       },
     };
+    onMinimapContextRestored = () => minimap.resize();
     let minimapTimer = 0;
 
     const pushMinimapPose = () => {

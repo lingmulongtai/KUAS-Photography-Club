@@ -1510,6 +1510,14 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     cycleMode(true);
   };
 
+  const onCanvasContextRestored = () => {
+    if (destroyed) return;
+    refreshTheme();
+    sizeDirty = true;
+    lastDrawn = null;
+    if (visible) scheduleDraw(true);
+  };
+
   const stopProp = (e: Event) => e.stopPropagation();
   toggleBtn.addEventListener('click', onToggleClick);
   toggleBtn.addEventListener('pointerdown', stopProp);
@@ -1517,6 +1525,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   if (typeof canvas.addEventListener === 'function') {
     canvas.addEventListener('pointermove', onCanvasPointerMove);
     canvas.addEventListener('pointerleave', onCanvasPointerLeave);
+    canvas.addEventListener('contextrestored', onCanvasContextRestored);
   }
 
   const resizeObserver =
@@ -1703,6 +1712,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       if (typeof canvas.removeEventListener === 'function') {
         canvas.removeEventListener('pointermove', onCanvasPointerMove);
         canvas.removeEventListener('pointerleave', onCanvasPointerLeave);
+        canvas.removeEventListener('contextrestored', onCanvasContextRestored);
       }
     },
   };

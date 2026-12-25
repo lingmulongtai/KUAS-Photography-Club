@@ -20,6 +20,12 @@ export interface UploadPhotoOptions {
 const rendererLastSliceAt = new WeakMap<object, number>();
 const uploadedTextureVersions = new WeakMap<object, WeakMap<THREE.Texture, number>>();
 
+/** Clear cached upload markers for `renderer` after a WebGL context loss so textures re-upload cleanly. */
+export function clearUploadedTextures(renderer: THREE.WebGLRenderer): void {
+  uploadedTextureVersions.delete(renderer);
+  rendererLastSliceAt.delete(renderer);
+}
+
 function getUploadedMap(renderer: THREE.WebGLRenderer): WeakMap<THREE.Texture, number> {
   let map = uploadedTextureVersions.get(renderer);
   if (!map) {

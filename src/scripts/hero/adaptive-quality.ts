@@ -12,6 +12,33 @@ export const QUALITY_PRESETS: readonly QualityPreset[] = [
 export const QUALITY_PRESET_KEY = 'kuas-hero-quality-v1';
 export const SUSTAINED_TIER0_KEY = 'kuas-hero-sustained-tier0-v1';
 export const SUSTAINED_TIER0_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const CONTEXT_LOST_RELOAD_KEY = 'kuas-hero-context-lost-reload-v1';
+export const CONTEXT_LOST_RELOAD_COOLDOWN_MS = 45_000;
+
+/**
+ * Circuit breaker preventing infinite page-reload loops when a mobile GPU repeatedly loses context.
+ * Allows at most one automatic recovery reload per `cooldownMs` window (stored in sessionStorage).
+ */
+export function shouldReloadAfterContextLoss(
+  storage: Pick<Storage, 'getItem' | 'setItem'> | null | undefined,
+  nowMs = Date.now(),
+  cooldownMs = CONTEXT_LOST_RELOAD_COOLDOWN_MS,
+): boolean {
+  if (!storage) return true;
+  try {
+    const raw = storage.getItem(CONTEXT_LOST_RELOAD_KEY);
+    if (raw) {
+      const prev = Number(raw);
+      if (Number.isFinite(prev) && nowMs >= prev && nowMs - prev < cooldownMs) {
+        return false;
+      }
+    }
+    storage.setItem(CONTEXT_LOST_RELOAD_KEY, String(Math.round(nowMs)));
+    return true;
+  } catch {
+    return true;
+  }
+}
 
 export function parseQualityPreset(value: unknown): QualityPreset {
   if (typeof value !== 'string') return 'auto';
@@ -531,6 +558,88 @@ export function effectBudgetForTier(tier: QualityTier): EffectBudget {
   return EFFECT_BUDGETS[Math.max(0, Math.min(4, tier)) as QualityTier];
 }
 
+/**
+ * Enforce mobile-safe GPU VRAM & render-pass ceilings on touch/coarse devices (unless user explicitly
+ * opted into `ultra`). Prevents Android/iOS GPU process OOM and Adreno/Mali MSAA TDR resets while
+ * leaving desktop budgets untouched.
+ */
+export function clampEffectsForMobile(
+  eff: EffectBudget,
+  coarse: boolean,
+  preset: QualityPreset = 'auto',
+): EffectBudget {
+  if (!coarse || parseQualityPreset(preset) === 'ultra') return eff;
+  return {
+    ...eff,
+    msaaSamples: 0,
+    waterReflection: false,
+    waterReflectionScale: 0,
+    waterReflectionMaxWidth: 0,
+    shadowSize: Math.min(eff.shadowSize, 1024),
+    roadFieldSize: Math.min(eff.roadFieldSize, 1024),
+    maxRenderPixels: Math.min(eff.maxRenderPixels, 1_350_000),
+    bloomMaxWidth: Math.min(eff.bloomMaxWidth, 640),
+    bloomMips: Math.min(eff.bloomMips, 3),
+    cloudMaxPixels: Math.min(eff.cloudMaxPixels, 300_000),
+    cloudHistoryMaxPixels: Math.min(eff.cloudHistoryMaxPixels, 380_000),
+    cloudColumnsWidth: Math.min(eff.cloudColumnsWidth, 512),
+    cloudColumnsHeight: Math.min(eff.cloudColumnsHeight, 256),
+    volAtmoMaxPixels: Math.min(eff.volAtmoMaxPixels, 160_000),
+    volAtmoBlurPasses: 1,
+    forestCacheBytes: Math.min(eff.forestCacheBytes, 8_000_000),
+    terrainCacheLimit: Math.min(eff.terrainCacheLimit, 1),
+    streetPropMaxCount: Math.min(eff.streetPropMaxCount, 4500),
+    voxelRoadTileCap: Math.min(eff.voxelRoadTileCap, 16),
+    forestImpostorAtlasSize: Math.min(eff.forestImpostorAtlasSize, 256),
+  };
+}
+
+/**
+ * Clamp regional terrain/patch/orthophoto streaming radii on touch/coarse devices so resident 2K
+ * ground patches stay bounded well below mobile GPU process memory limits.
+ */
+export function clampBudgetForMobile(
+  budget: RegionalQualityBudget,
+  coarse: boolean,
+  preset: QualityPreset = 'auto',
+): RegionalQualityBudget {
+  if (!coarse || parseQualityPreset(preset) === 'ultra') return budget;
+  return {
+    ...budget,
+    detailRadius: Math.min(budget.detailRadius, 3.6),
+    skylineRadius: Math.min(budget.skylineRadius, 3.4),
+    buildingConcurrency: Math.min(budget.buildingConcurrency, 2),
+    neighborhoodRadius: Math.min(budget.neighborhoodRadius, 3.6),
+    groundFar: Math.min(budget.groundFar, 36000),
+    groundLoad: Math.min(budget.groundLoad, 46000),
+    groundUnload: Math.min(budget.groundUnload, 54000),
+    groundConcurrency: Math.min(budget.groundConcurrency, 2),
+    photoRadius: Math.min(budget.photoRadius, 2) as 1 | 2 | 3,
+  };
+}
+
+/**
+ * Clamp nationwide terrain/city tile residency on touch/coarse devices to prevent VRAM exhaustion
+ * during fast airliner cruises across Japan.
+ */
+export function clampNationwideBudgetForMobile(
+  budget: NationwideQualityBudget,
+  coarse: boolean,
+  preset: QualityPreset = 'auto',
+): NationwideQualityBudget {
+  if (!coarse || parseQualityPreset(preset) === 'ultra') return budget;
+  return {
+    ...budget,
+    maxTerrainTiles: Math.min(budget.maxTerrainTiles, 44),
+    maxTexturePx: Math.min(budget.maxTexturePx, 256),
+    maxCityTiles: Math.min(budget.maxCityTiles, 16),
+    workerCacheLimit: Math.min(budget.workerCacheLimit, 120),
+    maxConcurrentIdle: Math.min(budget.maxConcurrentIdle, 3),
+    maxConcurrentFlight: Math.min(budget.maxConcurrentFlight, 2),
+    maxUploadsPerFrame: 1,
+  };
+}
+
 /** Compute effective traffic simulation rate (15..30 Hz) based on tier budget and camera context. */
 export function effectiveCarsHz(
   budgetHz: number,
@@ -791,8 +900,8 @@ export function createAdaptiveQuality(
       tier,
       preset,
       pixelRatio,
-      budget: regionalBudgetForTier(tier),
-      effects: effectBudgetForTier(tier),
+      budget: clampBudgetForMobile(regionalBudgetForTier(tier), spec.coarse, preset),
+      effects: clampEffectsForMobile(effectBudgetForTier(tier), spec.coarse, preset),
       tierChanged,
       dprChanged,
       sustainedTier0,
@@ -807,8 +916,8 @@ export function createAdaptiveQuality(
     get preset() { return preset; },
     get dprCap() { return range.dprCap; },
     get pixelRatio() { return pixelRatio; },
-    get budget() { return regionalBudgetForTier(tier); },
-    get effects() { return effectBudgetForTier(tier); },
+    get budget() { return clampBudgetForMobile(regionalBudgetForTier(tier), spec.coarse, preset); },
+    get effects() { return clampEffectsForMobile(effectBudgetForTier(tier), spec.coarse, preset); },
     get sustainedTier0() { return sustainedTier0; },
     get degradedFromPreset() { return isDegradedFromPreset(); },
     get settleHolding() { return settleRemainingSec > 0; },
