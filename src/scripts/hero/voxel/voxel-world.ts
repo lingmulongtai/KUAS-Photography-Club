@@ -69,7 +69,7 @@ function voxelizeObjectInPlaceWith(
   // Handle a standalone THREE.Mesh (e.g. buildKameokaCampus) cleanly by wrapping into a Group
   if (root instanceof THREE.Mesh && root.children.length === 0) {
     const voxelGroup = voxelizeFn(root, env, lights, voxelSize, {
-      maxDim: opts?.maxDim ?? 192,
+      maxDim: opts?.maxDim ?? 160,
       chunkSpan: opts?.chunkSpan ?? 140,
       name: opts?.name ?? `voxel-${root.name || 'mesh'}`,
     });
@@ -103,7 +103,7 @@ function voxelizeObjectInPlaceWith(
   let voxelGroup: THREE.Group | null = null;
   if (toConvert.children.length > 0) {
     voxelGroup = voxelizeFn(toConvert, env, lights, voxelSize, {
-      maxDim: opts?.maxDim ?? 192,
+      maxDim: opts?.maxDim ?? 160,
       chunkSpan: opts?.chunkSpan ?? 140,
       name: opts?.name ?? `voxel-${root.name || 'object'}`,
     });
@@ -236,9 +236,10 @@ export function createVoxelWorldRuntime() {
       source: TransportSpan[],
       ground: (x: number, z: number) => number,
       custom: Bridge[],
+      options?: import('./voxel-bridges.ts').BuildVoxelTransportSpansOptions,
     ) {
       const { buildVoxelTransportSpans } = await import('./voxel-bridges.ts');
-      return buildVoxelTransportSpans(env, lights, source, ground, custom);
+      return buildVoxelTransportSpans(env, lights, source, ground, custom, options);
     },
 
     buildCityAsync(
