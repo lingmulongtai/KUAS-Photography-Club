@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ENV_GLSL, type Env } from './env';
 import { M_PER_DEG_LAT, M_PER_DEG_LON, fromLocal } from './geo';
 import { KANSAI_BLEND_BAND_M, KANSAI_CORE_BOX, distOutsideBox, tileMetresPerDegree } from './render-origin';
-import { computeWingtipTrailIntensity, type BirdFlightState } from './bird-flight';
+import { EAGLE_PERCH_HEIGHT, computeWingtipTrailIntensity, type BirdFlightState } from './bird-flight';
 
 const RAD = Math.PI / 180;
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -75,6 +75,7 @@ const FEAT_TAIL = 2;
 const FEAT_NAPE = 3;
 const FEAT_BEAK = 4;
 const FEAT_WING = 5;
+const FEAT_TALON = 6;
 
 interface MeshAccum {
   pos: number[];
@@ -556,12 +557,55 @@ function buildEagleTail(): THREE.BufferGeometry {
   return finalizePart(acc);
 }
 
+function paintTalonPrimitive(
+  raw: THREE.BufferGeometry,
+  rgb: RGB,
+  side: -1 | 1,
+  ang: number,
+  hubX: number,
+  hubZ: number,
+  reachSpan: number,
+): THREE.BufferGeometry {
+  const geo = raw.index ? raw.toNonIndexed() : raw;
+  if (geo !== raw) raw.dispose();
+  if (geo.getAttribute('uv')) geo.deleteAttribute('uv');
+  const posAttr = geo.getAttribute('position');
+  const n = posAttr.count;
+  const col = new Float32Array(n * 3);
+  const bone = new Float32Array(n * 2);
+  const wgt = new Float32Array(n * 2);
+  const feat = new Float32Array(n * 4);
+  const dx = Math.sin(ang);
+  const dz = -Math.cos(ang);
+  const invSpan = 1 / Math.max(0.05, reachSpan);
+  for (let i = 0; i < n; i++) {
+    col[i * 3] = rgb[0];
+    col[i * 3 + 1] = rgb[1];
+    col[i * 3 + 2] = rgb[2];
+    bone[i * 2] = BONE_LEGS;
+    bone[i * 2 + 1] = BONE_LEGS;
+    wgt[i * 2] = 1;
+    wgt[i * 2 + 1] = 0;
+    const rad = (posAttr.getX(i) - hubX) * dx + (posAttr.getZ(i) - hubZ) * dz;
+    feat[i * 4] = clamp(rad * invSpan, 0, 1.25);
+    feat[i * 4 + 1] = ang;
+    feat[i * 4 + 2] = FEAT_TALON;
+    feat[i * 4 + 3] = side;
+  }
+  geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+  geo.setAttribute('aBone', new THREE.BufferAttribute(bone, 2));
+  geo.setAttribute('aWeight', new THREE.BufferAttribute(wgt, 2));
+  geo.setAttribute('aFeat', new THREE.BufferAttribute(feat, 4));
+  geo.computeVertexNormals();
+  return geo;
+}
+
 /** Build feathered golden-eagle tarsi ("booted eagle trousers"), scaly gold toes, and curved black talons. */
 function buildEagleLegs(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const py = PIVOT_LEGS.y, pz = PIVOT_LEGS.z;
 
-  for (const side of [-1, 1]) {
+  for (const side of [-1, 1] as const) {
     const lx = side * 0.105;
     // Feathered upper thigh ("trousers") extending down the tarsus (golden eagles are booted to the toes!)
     const thigh = new THREE.CylinderGeometry(0.042, 0.058, 0.26, 8);
@@ -585,17 +629,18 @@ function buildEagleLegs(): THREE.BufferGeometry {
     for (const [ang, toeLen, talonLen] of toes) {
       const dx = Math.sin(ang);
       const dz = -Math.cos(ang);
+      const reachSpan = toeLen + talonLen * 0.6;
       const toe = new THREE.CylinderGeometry(0.011, 0.015, toeLen, 5);
       toe.rotateX(Math.PI / 2);
       toe.rotateY(-ang);
       toe.translate(lx + dx * toeLen * 0.5, ankleY - 0.012, ankleZ + dz * toeLen * 0.5);
-      parts.push(paintPrimitive(toe, FOOT_GOLD, BONE_LEGS, FEAT_BEAK));
+      parts.push(paintTalonPrimitive(toe, FOOT_GOLD, side, ang, lx, ankleZ, reachSpan));
 
       const talon = new THREE.ConeGeometry(0.010, talonLen, 5);
       talon.rotateX(Math.PI + 0.35);
       talon.rotateY(-ang);
       talon.translate(lx + dx * (toeLen + 0.012), ankleY - 0.032, ankleZ + dz * (toeLen + 0.012));
-      parts.push(paintPrimitive(talon, TALON_DARK, BONE_LEGS, FEAT_BEAK));
+      parts.push(paintTalonPrimitive(talon, TALON_DARK, side, ang, lx, ankleZ, reachSpan));
     }
   }
 
@@ -720,15 +765,16 @@ const BIRD_SCENE_DEPTH_GLSL = /* glsl */ `
 `;
 
 /**
- * Single-draw-call GPU-skinned Golden Eagle material with procedural feather-barb & covert
- * detailing, dynamic primary splay/tip curl, and radial tail fanning, lit by ENV_GLSL.
+ * Single-draw-call GPU-skinned Golden Eagle material with procedural feather-barb & directional
+ * covert detailing, golden-bronze iridescent sheen, stoop aeroelastic trailing-edge flutter,
+ * dynamic primary splay/tip curl, radial tail fanning, and articulated talon splay/grip.
  */
 function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[], sceneDepth: BirdSceneDepthUniforms) {
   const uBones = { value: boneUniforms };
   // x = diveTuck, y = spreadBrake, z = wingLoad, w = tailFan
   const uPose = { value: new THREE.Vector4(0, 0, 0.2, 0.3) };
-  // x = perchBlend, y = tailPitch
-  const uPosture = { value: new THREE.Vector2(0, 0) };
+  // x = perchBlend, y = tailPitch, z = talonOpen (0 = tucked/gripped, 1 = wide open flare), w = motionScale (0 under reducedMotion)
+  const uPosture = { value: new THREE.Vector4(0, 0, 0, 1) };
 
   const mat = new THREE.ShaderMaterial({
     uniforms: {
@@ -742,7 +788,8 @@ function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[], sceneDepth
     vertexShader: /* glsl */ `
       uniform mat4 uBones[${BONE_COUNT}];
       uniform vec4 uPose;
-      uniform vec2 uPosture;
+      uniform vec4 uPosture;
+      uniform float uTime;
       attribute vec3 aColor;
       attribute vec2 aBone;
       attribute vec2 aWeight;
@@ -756,8 +803,11 @@ function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[], sceneDepth
         vec3 p = position;
         vec3 n = normal;
         float kind = floor(aFeat.z + 0.5);
+        float perch = uPosture.x;
+        float talonOpen = uPosture.z;
+        float motionScale = uPosture.w;
 
-        // 1. Primary finger feather splay, dive sweep, and aeroelastic upward tip curl!
+        // 1. Primary finger feather splay, dive sweep, aeroelastic tip curl, and high-speed stoop flutter!
         if (kind == 1.0) {
           float side = sign(aFeat.w);
           float idx = abs(aFeat.w) - 1.0; // 0 (leading) .. 5 (trailing)
@@ -765,26 +815,78 @@ function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[], sceneDepth
           float diveTuck = uPose.x;
           float spread = uPose.y;
           float load = uPose.z;
-          float perch = uPosture.x;
           // Separate individual primary fingers wider when soaring slowly or flaring, tighten in dive/perch
           float splayZ = (idx - 2.2) * (0.045 * spread - 0.032 * diveTuck) * t * (1.0 - perch);
           float sweepZ = (diveTuck * 0.20 - spread * 0.09) * t * (1.0 - perch);
           float tipCurlY = (load * 0.14 + spread * 0.07 - diveTuck * 0.08) * t * t * (1.0 - perch);
-          p.z += splayZ + sweepZ;
-          p.y += tipCurlY;
+          // High-speed aeroelastic trailing-edge primary feather flutter in steep stoops (0 under reducedMotion)
+          float stoopFlutter = smoothstep(0.35, 0.95, diveTuck) * (1.0 - perch) * motionScale;
+          float fWave = sin(uTime * 38.0 + idx * 1.45 + t * 5.0) * 0.65
+                      + sin(uTime * 61.0 - idx * 2.1 + side * 1.3) * 0.35;
+          p.z += splayZ + sweepZ + fWave * stoopFlutter * 0.008 * t;
+          p.y += tipCurlY + fWave * stoopFlutter * (0.018 + 0.010 * load) * t * t;
+        }
+
+        // 1b. Trailing-edge secondary feather aeroelastic flutter on wing loft during steep stoops
+        if (kind == 5.0) {
+          float trailEdge = smoothstep(0.58, 1.0, aFeat.y) * smoothstep(0.16, 0.92, aFeat.x);
+          float stoopFlutter = smoothstep(0.38, 0.95, uPose.x) * (1.0 - perch) * motionScale;
+          float secWave = sin(uTime * 34.0 + aFeat.x * 16.0 + aFeat.w * 2.1) * 0.70
+                        + sin(uTime * 57.0 + aFeat.x * 29.0) * 0.30;
+          p.y += secWave * stoopFlutter * trailEdge * (0.014 + 0.006 * uPose.z);
         }
 
         // 2. Radial tail feather fanning around tail pivot (0, 0.035, 0.44)
         if (kind == 2.0) {
           float slot = aFeat.w; // -3 .. +3
           float fan = uPose.w;
-          float perch = uPosture.x;
           float ang = slot * mix(0.035 + 0.145 * fan, 0.03, perch);
           vec3 rel = p - vec3(0.0, 0.035, 0.44);
           float c = cos(ang);
           float s = sin(ang);
           p = vec3(rel.x * c + rel.z * s, rel.y, -rel.x * s + rel.z * c) + vec3(0.0, 0.035, 0.44);
           n = vec3(n.x * c + n.z * s, n.y, -n.x * s + n.z * c);
+        }
+
+        // 3. Articulated talon splay & grip around ankle hub (side * 0.105, -0.575, 0.01)
+        if (kind == 6.0) {
+          float side = sign(aFeat.w);
+          float ang = aFeat.y;
+          float reach = clamp(aFeat.x, 0.0, 1.25);
+          vec3 hub = vec3(side * 0.105, -0.575, 0.01);
+          vec3 rel = p - hub;
+
+          // Spread outer front toes wide during flaring grab, narrow snugly when tucked in flight
+          float isOuterFront = step(0.10, abs(ang)) * step(abs(ang), 1.50);
+          float fanDelta = isOuterFront * sign(ang) * mix(mix(-0.20, 0.28, talonOpen), 0.04, perch);
+          float cf = cos(fanDelta);
+          float sf = sin(fanDelta);
+          rel.xz = vec2(rel.x * cf - rel.z * sf, rel.x * sf + rel.z * cf);
+          n.xz = vec2(n.x * cf - n.z * sf, n.x * sf + n.z * cf);
+
+          // Radial pitch open/curl along each toe's outward axis (including opposing rear hallux)
+          float effAng = ang + fanDelta;
+          vec2 dir = vec2(sin(effAng), -cos(effAng));
+          vec2 perp = vec2(-dir.y, dir.x);
+          float rad = dot(rel.xz, dir);
+          float lat = dot(rel.xz, perp);
+
+          float flyCurl = mix(-0.42, 0.32, talonOpen);
+          float gripCurl = -0.34 * smoothstep(0.25, 1.05, reach);
+          float pitchAng = mix(flyCurl, gripCurl, perch) * smoothstep(0.02, 0.45, reach);
+          float cp = cos(pitchAng);
+          float sp = sin(pitchAng);
+
+          float newRad = rad * cp - rel.y * sp;
+          float newY = rad * sp + rel.y * cp;
+          rel.xz = dir * newRad + perp * lat;
+          rel.y = newY;
+          p = hub + rel;
+
+          float nRad = dot(n.xz, dir);
+          float nLat = dot(n.xz, perp);
+          n.xz = dir * (nRad * cp - n.y * sp) + perp * nLat;
+          n.y = nRad * sp + n.y * cp;
         }
 
         int b0 = int(aBone.x + 0.5);
@@ -817,14 +919,17 @@ function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[], sceneDepth
         float u = vFeat.x;
         float v = vFeat.y;
 
-        // Analytic feather barbule & covert-overlap texture (zero texture fetches!)
+        // Analytic feather barbule & directional covert-overlap texture (zero texture fetches!)
         if (kind == 5.0) {
-          // Wing coverts & secondary flight feathers: overlapping scallop rows + fine barb stripes
-          float featherRows = smoothstep(0.0, 0.25, fract(v * 3.8 + 0.15 * sin(u * 24.0)));
-          float barbs = 0.90 + 0.14 * sin(u * 68.0 + v * 12.0);
-          float carpalBar = smoothstep(0.18, 0.52, u) * (1.0 - smoothstep(0.55, 0.78, u)) * smoothstep(0.10, 0.45, v) * (1.0 - smoothstep(0.55, 0.85, v));
-          col *= mix(0.84, 1.06, featherRows) * barbs;
-          col = mix(col, col * vec3(1.32, 1.18, 0.96), carpalBar * 0.45);
+          // Wing coverts & secondary flight feathers: directional overlapping scallop tiers + lip micro-shadow + fine barbules
+          float tierCoord = v * 4.2 + 0.14 * sin(u * 26.0);
+          float tierFrac = fract(tierCoord);
+          float covertEdge = smoothstep(0.0, 0.18, tierFrac) * (1.0 - 0.16 * smoothstep(0.82, 1.0, tierFrac));
+          float barbs = 0.90 + 0.14 * sin(u * 72.0 + v * 14.0);
+          float carpalBar = smoothstep(0.18, 0.52, u) * (1.0 - smoothstep(0.55, 0.78, u))
+                          * smoothstep(0.10, 0.45, v) * (1.0 - smoothstep(0.55, 0.85, v));
+          col *= mix(0.80, 1.08, covertEdge) * barbs;
+          col = mix(col, col * vec3(1.36, 1.18, 0.92), carpalBar * 0.48);
         } else if (kind == 1.0) {
           // Slotted primary feathers: crisp rachis shaft + subtle dark tip bar
           float rachis = 1.0 - smoothstep(0.0, 0.10, abs(v - 0.38));
@@ -835,35 +940,43 @@ function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[], sceneDepth
           float bar = 0.92 + 0.12 * sin(u * 30.0);
           col *= bar;
         } else if (kind == 3.0) {
-          // Golden nape hackles: warm sunlit plumage sheen
-          float hackle = 0.92 + 0.16 * sin(u * 42.0 + v * 28.0);
+          // Golden-bronze nape hackles: layered sunlit lanceolate plumage texture
+          float hackle = 0.90 + 0.16 * sin(u * 42.0 + v * 28.0) * (0.72 + 0.28 * sin(v * 74.0));
           col *= hackle;
         } else if (kind == 0.0) {
-          // Torso overlapping contour feathers
-          float contour = 0.93 + 0.12 * sin(v * 36.0 + sin(u * 28.0) * 1.6);
-          col *= contour;
+          // Torso & dorsal mantle overlapping directional contour feathers
+          float contour = 0.91 + 0.13 * sin(v * 38.0 + sin(u * 28.0) * 1.6);
+          float imbricate = smoothstep(0.0, 0.24, fract(v * 6.5 + 0.22 * sin(u * 18.0)));
+          col *= contour * mix(0.92, 1.05, imbricate);
         }
 
         vec3 lit = shade(col, n, vWorld, 1.0);
 
-        // Subtle specular glint on glossy beak/eyes & warm golden sheen on nape hackles
+        // Specular glint on glossy beak/eyes/talons & warm golden-bronze iridescent sheen on nape/mantle
         vec3 viewDir = normalize(cameraPosition - vWorld);
         vec3 halfV = normalize(uSunDir + viewDir);
         float ndh = max(dot(n, halfV), 0.0);
-        if (kind == 4.0) {
+        float fresnel = pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), 3.0);
+        if (kind == 4.0 || kind == 6.0) {
           lit += uSunLight * pow(ndh, 48.0) * 0.42;
         } else if (kind == 3.0) {
-          lit += uSunLight * vec3(1.05, 0.88, 0.52) * pow(ndh, 14.0) * 0.16;
+          vec3 bronzeSheen = mix(vec3(1.12, 0.82, 0.36), vec3(1.26, 0.96, 0.48), fresnel);
+          lit += uSunLight * bronzeSheen * (pow(ndh, 24.0) * 0.34 + pow(ndh, 8.0) * 0.08);
+          lit += (uSunLight * 0.16 + skyLight(n) * 0.18) * fresnel;
         } else {
-          // Soft rim light separating eagle silhouette cleanly against clouds & mountains
-          float rim = pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), 3.0);
-          lit += (uSunLight * 0.12 + skyLight(n) * 0.22) * rim;
+          // Directional dorsal mantle & covert bronze iridescence + rim light separating eagle silhouette
+          float dorsal = smoothstep(0.05, 0.55, n.y);
+          float sheenMask = (kind == 5.0 || kind == 0.0) ? dorsal : 0.35 * dorsal;
+          vec3 mantleBronze = mix(vec3(1.04, 0.76, 0.40), vec3(1.18, 0.88, 0.48), fresnel);
+          lit += uSunLight * mantleBronze * pow(ndh, 24.0) * 0.20 * sheenMask;
+          lit += (uSunLight * 0.12 + skyLight(n) * 0.22) * fresnel;
         }
 
         gl_FragColor = vec4(applyHaze(lit, vec3(0.0), vWorld), 1.0);
       }
     `,
   });
+  mat.customProgramCacheKey = () => 'bird-eagle-pbr-v2';
 
   return { mat, uPose, uPosture };
 }
@@ -957,6 +1070,86 @@ const AMBIENT_BIRD_COUNT = 5;
 const TRAIL_SAMPLES = 18;
 const TRAIL_MAX_AGE = 0.28;
 const THERMAL_MOTE_COUNT = 28;
+const PERCH_FX_COUNT = 24;
+const PERCH_FX_DUST_COUNT = 16;
+const PERCH_FX_LIFE = 0.9;
+
+function createPerchFxMaterial(env: Env, sceneDepth: BirdSceneDepthUniforms): THREE.ShaderMaterial {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      ...env,
+      ...sceneDepth,
+    },
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.OneFactor,
+    blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+    premultipliedAlpha: true,
+    vertexShader: /* glsl */ `
+      attribute float aSize;
+      attribute float aAlpha;
+      attribute float aPhase;
+      attribute float aKind;
+      varying float vAlpha;
+      varying float vPhase;
+      varying float vKind;
+      void main() {
+        vec4 mv = viewMatrix * modelMatrix * vec4(position, 1.0);
+        float dist = max(2.5, -mv.z);
+        vAlpha = aAlpha;
+        vPhase = aPhase;
+        vKind = aKind;
+        gl_PointSize = clamp(aSize * 260.0 / dist, 2.0, 26.0);
+        gl_Position = vAlpha > 0.006 ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      ${ENV_GLSL}
+      ${BIRD_SCENE_DEPTH_GLSL}
+      varying float vAlpha;
+      varying float vPhase;
+      varying float vKind;
+      void main() {
+        if (vAlpha < 0.006 || occludedBySceneDepth()) discard;
+        vec2 d = gl_PointCoord - 0.5;
+        float dayMix = smoothstep(-0.04, 0.16, uSunDir.y);
+        float sunAmt = length(uSunLight);
+        if (vKind > 0.5) {
+          // Rotating sunlit drifting eagle feather mote
+          float ang = vPhase * 6.28318 + uTime * 3.2;
+          float c = cos(ang);
+          float s = sin(ang);
+          vec2 r = vec2(d.x * c - d.y * s, d.x * s + d.y * c);
+          vec2 oval = vec2(r.x * 1.15, r.y * 3.1);
+          float r2 = dot(oval, oval);
+          if (r2 > 0.25) discard;
+          float shape = 1.0 - smoothstep(0.06, 0.25, r2);
+          vec3 featherDay = vec3(0.54, 0.38, 0.18) * (0.75 + 0.55 * sunAmt) + uSunLight * 0.22;
+          vec3 featherNight = skyLight(vec3(0.0, 1.0, 0.0)) * 0.9 + vec3(0.28, 0.22, 0.16);
+          vec3 col = clamp(mix(featherNight, featherDay, dayMix), 0.0, 2.2);
+          float outA = clamp(vAlpha * shape * 0.82, 0.0, 0.85);
+          gl_FragColor = vec4(col * outA, outA);
+        } else {
+          // Soft radial downwash dust puff
+          float r2 = dot(d, d);
+          if (r2 > 0.25) discard;
+          float puff = exp(-r2 * 13.0) * (1.0 - smoothstep(0.14, 0.25, r2));
+          vec3 dustDay = mix(uHorizon, vec3(0.86, 0.78, 0.64), 0.52) * (0.72 + 0.36 * sunAmt);
+          vec3 dustNight = skyLight(vec3(0.0, 1.0, 0.0)) * 1.1 + vec3(0.42, 0.38, 0.34) * (0.18 + 0.22 * uCity);
+          vec3 col = clamp(mix(dustNight, dustDay, dayMix), 0.0, 1.8);
+          float outA = clamp(vAlpha * puff * 0.48, 0.0, 0.52);
+          gl_FragColor = vec4(col * outA, outA);
+        }
+      }
+    `,
+  });
+  mat.customProgramCacheKey = () => 'bird-perch-fx-v1';
+  return mat;
+}
 
 function createThermalShimmerMaterial(env: Env, sceneDepth: BirdSceneDepthUniforms): THREE.ShaderMaterial {
   const mat = new THREE.ShaderMaterial({
@@ -1250,6 +1443,91 @@ export function buildBirdRig(env: Env): BirdRig {
   root.add(thermalPoints);
   let thermalVis = 0;
 
+  // Perch landing & takeoff radial downwash dust + sunlit drifting feather burst (24 particles, 1 draw call, zero allocs)
+  const perchFxPositions = new Float32Array(PERCH_FX_COUNT * 3);
+  const perchFxSizes = new Float32Array(PERCH_FX_COUNT);
+  const perchFxAlphas = new Float32Array(PERCH_FX_COUNT);
+  const perchFxPhases = new Float32Array(PERCH_FX_COUNT);
+  const perchFxKinds = new Float32Array(PERCH_FX_COUNT);
+  const perchWorldX = new Float64Array(PERCH_FX_COUNT);
+  const perchWorldY = new Float64Array(PERCH_FX_COUNT);
+  const perchWorldZ = new Float64Array(PERCH_FX_COUNT);
+  const perchVelX = new Float32Array(PERCH_FX_COUNT);
+  const perchVelY = new Float32Array(PERCH_FX_COUNT);
+  const perchVelZ = new Float32Array(PERCH_FX_COUNT);
+  const perchBaseSize = new Float32Array(PERCH_FX_COUNT);
+  for (let i = 0; i < PERCH_FX_COUNT; i++) {
+    const isFeather = i >= PERCH_FX_DUST_COUNT;
+    const h1 = ((Math.sin(i * 151.7 + 2.1) * 43758.5453) % 1 + 1) % 1;
+    perchFxKinds[i] = isFeather ? 1 : 0;
+    perchFxPhases[i] = h1;
+    perchBaseSize[i] = isFeather ? 0.24 + h1 * 0.16 : 0.42 + h1 * 0.34;
+    perchFxSizes[i] = perchBaseSize[i];
+  }
+  const perchPosAttr = new THREE.BufferAttribute(perchFxPositions, 3).setUsage(THREE.DynamicDrawUsage);
+  const perchSizeAttr = new THREE.BufferAttribute(perchFxSizes, 1).setUsage(THREE.DynamicDrawUsage);
+  const perchAlphaAttr = new THREE.BufferAttribute(perchFxAlphas, 1).setUsage(THREE.DynamicDrawUsage);
+  const perchFxGeo = new THREE.BufferGeometry();
+  perchFxGeo.setAttribute('position', perchPosAttr);
+  perchFxGeo.setAttribute('aSize', perchSizeAttr);
+  perchFxGeo.setAttribute('aAlpha', perchAlphaAttr);
+  perchFxGeo.setAttribute('aPhase', new THREE.BufferAttribute(perchFxPhases, 1));
+  perchFxGeo.setAttribute('aKind', new THREE.BufferAttribute(perchFxKinds, 1));
+  geometries.push(perchFxGeo);
+  const perchFxMat = createPerchFxMaterial(env, sceneDepth);
+  const perchFxPoints = new THREE.Points(perchFxGeo, perchFxMat);
+  perchFxPoints.name = 'bird-perch-fx';
+  perchFxPoints.frustumCulled = false;
+  perchFxPoints.renderOrder = 3;
+  perchFxPoints.visible = false;
+  root.add(perchFxPoints);
+  let perchFxActive = false;
+  let perchFxAge = 0;
+  let talonOpenState = 0;
+
+  const spawnPerchBurst = (
+    originX: number,
+    originY: number,
+    originZ: number,
+    sx: number,
+    sy: number,
+    isTakeoff: boolean,
+  ) => {
+    const groundY = originY - EAGLE_PERCH_HEIGHT + 0.08;
+    const dustSpeedBase = isTakeoff ? 3.2 : 2.3;
+    const dustSpeedSpan = isTakeoff ? 2.4 : 1.9;
+    for (let i = 0; i < PERCH_FX_COUNT; i++) {
+      const isFeather = i >= PERCH_FX_DUST_COUNT;
+      const h1 = ((Math.sin((i + 1) * 127.1 + (isTakeoff ? 7.3 : 1.9)) * 43758.5453) % 1 + 1) % 1;
+      const h2 = ((Math.sin((i + 1) * 269.5 + (isTakeoff ? 4.1 : 3.7)) * 43758.5453) % 1 + 1) % 1;
+      if (!isFeather) {
+        const ang = (i / PERCH_FX_DUST_COUNT) * Math.PI * 2 + (h1 - 0.5) * 0.35;
+        const r0 = 0.24 + h2 * 0.32;
+        const spd = dustSpeedBase + h1 * dustSpeedSpan;
+        perchWorldX[i] = originX + (Math.cos(ang) * r0) / sx;
+        perchWorldY[i] = groundY + h2 * 0.14;
+        perchWorldZ[i] = originZ + (Math.sin(ang) * r0) / sy;
+        perchVelX[i] = Math.cos(ang) * spd;
+        perchVelY[i] = (isTakeoff ? 0.9 : 0.45) + h2 * 0.85;
+        perchVelZ[i] = Math.sin(ang) * spd;
+      } else {
+        const fIdx = i - PERCH_FX_DUST_COUNT;
+        const ang = (fIdx / (PERCH_FX_COUNT - PERCH_FX_DUST_COUNT)) * Math.PI * 2 + h1 * 0.7;
+        const r0 = 0.38 + h2 * 0.65;
+        const spd = (isTakeoff ? 1.8 : 1.2) + h1 * 1.1;
+        perchWorldX[i] = originX + (Math.cos(ang) * r0) / sx;
+        perchWorldY[i] = originY - 0.1 + h2 * 0.38;
+        perchWorldZ[i] = originZ + (Math.sin(ang) * r0) / sy;
+        perchVelX[i] = Math.cos(ang) * spd;
+        perchVelY[i] = (isTakeoff ? 1.55 : 0.95) + h2 * 0.85;
+        perchVelZ[i] = Math.sin(ang) * spd;
+      }
+      perchFxSizes[i] = perchBaseSize[i];
+    }
+    perchFxActive = true;
+    perchFxAge = 0;
+  };
+
   const resetTrails = () => {
     ribbons[0].count = 0;
     ribbons[1].count = 0;
@@ -1260,6 +1538,11 @@ export function buildBirdRig(env: Env): BirdRig {
     thermalAlphas.fill(0);
     thermalAlphaAttr.needsUpdate = true;
     thermalPoints.visible = false;
+    perchFxActive = false;
+    perchFxAge = 0;
+    perchFxAlphas.fill(0);
+    perchAlphaAttr.needsUpdate = true;
+    perchFxPoints.visible = false;
   };
   const tipBindL = new THREE.Vector3(-1.46, 0.17, 0.06);
   const tipBindR = new THREE.Vector3(1.46, 0.17, 0.06);
@@ -1387,8 +1670,33 @@ export function buildBirdRig(env: Env): BirdRig {
       const tailPitch = clamp(state.tailPitch ?? 0, -1, 0.3);
       const wingLoad = clamp(state.wingLoad ?? 0.2, 0, 1);
 
+      const targetTalonOpen =
+        state.phase === 'flaring'
+          ? 1
+          : state.phase === 'takeoff'
+            ? 0.52
+            : state.phase === 'landed'
+              ? 0
+              : spreadBrake * 0.45;
+      talonOpenState =
+        dt <= 0
+          ? targetTalonOpen
+          : talonOpenState + (targetTalonOpen - talonOpenState) * (1 - Math.exp(-8.5 * dt));
+
       uPose.value.set(diveTuck, spreadBrake, wingLoad, tailFan);
-      uPosture.value.set(perch, tailPitch);
+      uPosture.value.set(perch, tailPitch, clamp(talonOpenState, 0, 1), reducedMotion ? 0 : 1);
+
+      // Hide eagle body cleanly once the camera approaches within the brow envelope (< 1.35 m)
+      // so both Chase -> Eagle Eye and Eagle Eye -> Chase glide smoothly over the eagle's crown!
+      const isFirstPerson = state.cameraMode === 'first-person' || state.cameraMode === 'cockpit';
+      if (cameraPos) {
+        const cdx = (cameraPos.x - state.x) * sx;
+        const cdy = cameraPos.y - state.y;
+        const cdz = (cameraPos.z - state.z) * sy;
+        eagleMesh.visible = cdx * cdx + cdy * cdy + cdz * cdz >= 1.35 * 1.35;
+      } else {
+        eagleMesh.visible = !isFirstPerson;
+      }
 
       // Orient player eagle around local (0, 0, 0) so all dynamic GPU buffers sit near zero with full Float32 precision;
       // root holds the world/render anchor (scene.ts overrides root.position with worldToRenderX/Z).
@@ -1483,6 +1791,7 @@ export function buildBirdRig(env: Env): BirdRig {
             boostBlend: state.boostBlend,
             speed: state.speed,
             rollActive,
+            gLoad: state.gLoad,
           }) * trailScale;
 
         tipWorld.copy(tipBindL).applyMatrix4(boneUniforms[BONE_L_OUTER]).applyMatrix4(birdRoot.matrix);
@@ -1533,6 +1842,71 @@ export function buildBirdRig(env: Env): BirdRig {
         }
         thermalPosAttr.needsUpdate = true;
         thermalAlphaAttr.needsUpdate = true;
+      }
+
+      // Perch landing / takeoff radial downwash dust + sunlit drifting feather burst (latitude-anchored in Float64)
+      if (reducedMotion || trailScale <= 0) {
+        if (perchFxActive || perchFxPoints.visible) {
+          perchFxActive = false;
+          perchFxAge = 0;
+          perchFxAlphas.fill(0);
+          perchAlphaAttr.needsUpdate = true;
+          perchFxPoints.visible = false;
+        }
+      } else {
+        if (state.justLanded || state.justTookOff) {
+          spawnPerchBurst(state.x, state.y, state.z, sx, sy, Boolean(state.justTookOff));
+        }
+        if (perchFxActive) {
+          perchFxAge += dt;
+          if (perchFxAge >= PERCH_FX_LIFE) {
+            perchFxActive = false;
+            perchFxAge = 0;
+            perchFxAlphas.fill(0);
+            perchAlphaAttr.needsUpdate = true;
+            perchFxPoints.visible = false;
+          } else {
+            const lifeFrac = clamp(perchFxAge / PERCH_FX_LIFE, 0, 1);
+            const fadeIn = clamp(0.35 + (perchFxAge / 0.06) * 0.65, 0.35, 1);
+            const fadeOut = (1 - lifeFrac) * (1 - lifeFrac);
+            const dustDrag = Math.exp(-3.4 * dt);
+            const featherDrag = Math.exp(-1.9 * dt);
+            const baseAlpha = fadeIn * fadeOut * trailScale;
+            for (let i = 0; i < PERCH_FX_COUNT; i++) {
+              const isFeather = i >= PERCH_FX_DUST_COUNT;
+              if (dt > 0) {
+                if (!isFeather) {
+                  perchVelX[i] *= dustDrag;
+                  perchVelZ[i] *= dustDrag;
+                  perchVelY[i] = perchVelY[i] * dustDrag - 0.55 * dt;
+                  perchWorldX[i] += (perchVelX[i] * dt) / sx;
+                  perchWorldY[i] += perchVelY[i] * dt;
+                  perchWorldZ[i] += (perchVelZ[i] * dt) / sy;
+                } else {
+                  const flutter = Math.sin(perchFxAge * 9.5 + perchFxPhases[i] * 6.28318) * 0.65;
+                  perchVelX[i] *= featherDrag;
+                  perchVelZ[i] *= featherDrag;
+                  perchVelY[i] = perchVelY[i] * featherDrag - 1.35 * dt;
+                  perchWorldX[i] += ((perchVelX[i] + flutter) * dt) / sx;
+                  perchWorldY[i] += perchVelY[i] * dt;
+                  perchWorldZ[i] += ((perchVelZ[i] - flutter * 0.7) * dt) / sy;
+                }
+              }
+              const p3 = i * 3;
+              perchFxPositions[p3] = (perchWorldX[i] - state.x) * sx;
+              perchFxPositions[p3 + 1] = perchWorldY[i] - state.y;
+              perchFxPositions[p3 + 2] = (perchWorldZ[i] - state.z) * sy;
+              perchFxSizes[i] = isFeather
+                ? perchBaseSize[i] * (1 - lifeFrac * 0.18)
+                : perchBaseSize[i] * (1 + lifeFrac * 0.95);
+              perchFxAlphas[i] = isFeather ? baseAlpha : baseAlpha * (1 - lifeFrac * 0.25);
+            }
+            perchFxPoints.visible = true;
+            perchPosAttr.needsUpdate = true;
+            perchSizeAttr.needsUpdate = true;
+            perchAlphaAttr.needsUpdate = true;
+          }
+        }
       }
 
       // Update lightweight instanced ambient companions soaring nearby (true-metre offsets around eagle)
@@ -1589,6 +1963,7 @@ export function buildBirdRig(env: Env): BirdRig {
       flockMat.dispose();
       trailMat.dispose();
       thermalMat.dispose();
+      perchFxMat.dispose();
     },
   };
 }

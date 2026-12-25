@@ -161,6 +161,16 @@ export interface BirdFlightState {
   collisionBump?: number;
   /** Active eagle camera mode preserved across mid-flight atlas jumps. */
   cameraMode?: BirdCameraMode;
+  /** True normal load factor in G: 1/cos(bank) + centripetal pull-up speed*pitchRateRad/9.81, clamped [0.25, 4.5]. */
+  gLoad?: number;
+  /** Single-frame trigger when transitioning into 'landed' perch state. */
+  justLanded?: boolean;
+  /** Single-frame trigger when launching into 'takeoff' state. */
+  justTookOff?: boolean;
+  /** Subtle airframe stoop buffet / landing impact / wall bump impulse in [0, 1]. */
+  cameraShake?: number;
+  /** Smooth wingbeat downstroke sympathetic impulse in [0, 1]. */
+  wingbeatImpulse?: number;
 }
 
 export interface BirdFlightInput {
@@ -219,6 +229,26 @@ export interface BirdChaseCameraState {
   smoothCamRoof: number;
   /** Spring-arm distance scale in (0, 1] pulling chase camera cleanly clear of intervening walls. */
   armScale?: number;
+  /** Critically damped blend in [0, 1] between chase (0) and over-brow first-person soaring (1). */
+  fpBlend?: number;
+  /** Velocity of fpBlend critically damped spring. */
+  fpBlendVel?: number;
+  /** Horizon-damped pitch angle (degrees) for first-person / over-brow soaring. */
+  fpPitchDeg?: number;
+  /** Velocity of first-person pitch spring. */
+  fpPitchVel?: number;
+  /** Internal clock for deterministic procedural stoop buffet micro-dynamics. */
+  shakeTime?: number;
+  /** Critically damped perch landing settle dip offset (metres, <= 0). */
+  landDip?: number;
+  /** Velocity of landing settle dip spring. */
+  landDipVel?: number;
+  /** Critically damped wall collision recoil offset along camera back axis (metres, >= 0). */
+  bumpRecoil?: number;
+  /** Velocity of wall collision recoil spring. */
+  bumpRecoilVel?: number;
+  /** Active camera shake amplitude in [0, 1] (strictly 0 under reducedMotion). */
+  shakeAmount?: number;
 }
 
 /**
@@ -388,6 +418,11 @@ export function createInitialBirdState(
     visualRollDeg: 0,
     collisionBump: 0,
     cameraMode: 'chase',
+    gLoad: 1,
+    justLanded: false,
+    justTookOff: false,
+    cameraShake: 0,
+    wingbeatImpulse: 0,
   };
 }
 
@@ -453,6 +488,11 @@ export function computeResumedEagleSpawn(
     visualRollDeg: 0,
     collisionBump: 0,
     cameraMode: prevState.cameraMode ?? 'chase',
+    gLoad: 1,
+    justLanded: false,
+    justTookOff: false,
+    cameraShake: 0,
+    wingbeatImpulse: 0,
   };
 }
 
@@ -645,8 +685,17 @@ export function stepBirdFlight(
   if (state.rollDir !== -1 && state.rollDir !== 1) state.rollDir = 0;
   if (!Number.isFinite(state.rollProgress)) state.rollProgress = 0;
   if (!Number.isFinite(state.visualRollDeg)) state.visualRollDeg = 0;
+  let gLoad = Number.isFinite(state.gLoad) ? (state.gLoad as number) : 1;
+  let cameraShake = Number.isFinite(state.cameraShake) ? (state.cameraShake as number) : 0;
+  let wingbeatImpulse = Number.isFinite(state.wingbeatImpulse) ? (state.wingbeatImpulse as number) : 0;
+  state.gLoad = gLoad;
+  state.cameraShake = cameraShake;
+  state.wingbeatImpulse = wingbeatImpulse;
   state.collisionBump = 0;
+  state.justLanded = false;
+  state.justTookOff = false;
 
+  const prevPitchDeg = Number.isFinite(state.pitchDeg) ? state.pitchDeg : 0;
   state.phaseTime += dt;
 
   const speedMult = clampBirdSpeed(input.speedMult);
@@ -704,6 +753,14 @@ export function stepBirdFlight(
     state.flapAmp *= Math.exp(-8 * dt);
     const dPhase = Math.atan2(Math.sin(state.flapPhase), Math.cos(state.flapPhase));
     state.flapPhase -= dPhase * (1 - Math.exp(-6 * dt));
+    gLoad += (1 - gLoad) * (1 - Math.exp(-10 * dt));
+    wingbeatImpulse *= Math.exp(-9 * dt);
+    if (wingbeatImpulse < 0.002) wingbeatImpulse = 0;
+    cameraShake *= Math.exp(-8.5 * dt);
+    if (cameraShake < 0.002) cameraShake = 0;
+    state.gLoad = gLoad;
+    state.wingbeatImpulse = wingbeatImpulse;
+    state.cameraShake = cameraShake;
 
     // Take off again with a vigorous flap launch!
     const wantsTakeoff =
@@ -715,6 +772,10 @@ export function stepBirdFlight(
       state.speed = Math.max(10, BIRD_BASE_SPEED * speedMult * 0.55);
       state.flapAmp = 1.0;
       state.flapPhase = 0.2;
+      state.justTookOff = true;
+      state.gLoad = 1.45;
+      state.wingbeatImpulse = 0.85;
+      state.cameraShake = Math.max(cameraShake, 0.24);
     }
     return state;
   }
@@ -773,6 +834,18 @@ export function stepBirdFlight(
     state.tailFan += (0.78 - state.tailFan) * (1 - Math.exp(-5 * dt));
     state.wingLoad += (0.72 - state.wingLoad) * (1 - Math.exp(-6 * dt));
     state.diveTuck *= Math.exp(-8 * dt);
+
+    const takeoffCosBank = Math.max(0.22, Math.cos(state.bankDeg * RAD));
+    const takeoffPitchRateRad = ((state.pitchDeg - prevPitchDeg) * RAD) / dt;
+    const rawTakeoffG = clamp(1 / takeoffCosBank + (state.speed * takeoffPitchRateRad) / 9.81, 0.25, 4.5);
+    gLoad += (rawTakeoffG - gLoad) * (1 - Math.exp(-9 * dt));
+    const takeoffBeat = Math.pow(Math.max(0, -Math.cos(state.flapPhase)), 1.35) * state.flapAmp;
+    wingbeatImpulse += (takeoffBeat - wingbeatImpulse) * (1 - Math.exp(-14 * dt));
+    cameraShake *= Math.exp(-7.5 * dt);
+    if (cameraShake < 0.002) cameraShake = 0;
+    state.gLoad = clamp(gLoad, 0.25, 4.5);
+    state.wingbeatImpulse = clamp(wingbeatImpulse, 0, 1);
+    state.cameraShake = clamp(cameraShake, 0, 1);
 
     const agl = state.y - nextFloor;
     if (agl >= BIRD_MIN_CLEARANCE + 4 && state.phaseTime >= 0.75) {
@@ -1164,6 +1237,10 @@ export function stepBirdFlight(
       state.rollDir = 0;
       state.rollProgress = 0;
       state.visualRollDeg = 0;
+      state.justLanded = true;
+      state.gLoad = 1.55;
+      state.wingbeatImpulse = 0;
+      state.cameraShake = 0.55;
       return state;
     }
     if (state.y < perchY) state.y = perchY;
@@ -1214,11 +1291,19 @@ export function stepBirdFlight(
     state.flapPhase -= dPhase * (1 - Math.exp(-6 * dt));
   }
 
+  // True normal load factor (G): 1/cos(bank) + centripetal pull-up (speed * pitchRateRad / 9.81), clamped [0.25, 4.5].
+  const cosBank = Math.max(0.22, Math.cos(state.bankDeg * RAD));
+  const pitchRateRad = ((state.pitchDeg - prevPitchDeg) * RAD) / dt;
+  const rawGLoad = clamp(1 / cosBank + (state.speed * pitchRateRad) / 9.81, 0.25, 4.5);
+  const gRate = rawGLoad > gLoad ? 12.0 : 7.5;
+  gLoad = clamp(gLoad + (rawGLoad - gLoad) * (1 - Math.exp(-gRate * dt)), 0.25, 4.5);
+  state.gLoad = gLoad;
+
   // Smooth aerodynamic posture telemetry for the eagle rig:
   // - diveTuck: high-speed stoop sweeps wings back and narrows tail
   // - spreadBrake: slowing/flaring spreads wings wide & splays slotted primaries
   // - tailFan & tailPitch: broad fanned tail in turns/thermals/flare, narrow in dives
-  // - wingLoad: upward wingtip flex in turns, thermals, and pull-ups
+  // - wingLoad: upward wingtip flex driven by real centripetal G-load, turns, thermals, and flare
   const targetDiveTuck = clamp(
     rawDiveTuck + rollActive * 0.42 + smooth01(state.speed, 44, 72) * 0.35 * (1 - (isFlaring ? 1 : 0)),
     0,
@@ -1235,18 +1320,57 @@ export function stepBirdFlight(
     1,
   );
   const targetTailPitch = clamp(-targetSpread * 0.85 + rawDiveTuck * 0.15, -1, 0.3);
+  const gLoadFlex = smooth01(gLoad, 1.12, 3.4) * 0.62;
+  const gLoadUnload = (1 - smooth01(gLoad, 0.35, 0.92)) * 0.12;
   const targetWingLoad = clamp(
-    0.18 + smooth01(bankAbs, 8, 42) * 0.5 + smooth01(state.thermalLift, 0.2, 2.2) * 0.35 + targetSpread * 0.3 - targetDiveTuck * 0.16,
+    0.18 +
+      smooth01(bankAbs, 8, 42) * 0.36 +
+      gLoadFlex -
+      gLoadUnload +
+      smooth01(state.thermalLift, 0.2, 2.2) * 0.35 +
+      targetSpread * 0.3 -
+      targetDiveTuck * 0.16,
     0,
     1,
   );
 
   const poseAlpha = 1 - Math.exp(-5.8 * dt);
+  const wingLoadAlpha = 1 - Math.exp(-(targetWingLoad > state.wingLoad ? 7.8 : 5.8) * dt);
   state.diveTuck += (targetDiveTuck - state.diveTuck) * poseAlpha;
   state.spreadBrake += (targetSpread - state.spreadBrake) * poseAlpha;
   state.tailFan += (targetTailFan - state.tailFan) * poseAlpha;
   state.tailPitch += (targetTailPitch - state.tailPitch) * poseAlpha;
-  state.wingLoad += (targetWingLoad - state.wingLoad) * poseAlpha;
+  state.wingLoad += (targetWingLoad - state.wingLoad) * wingLoadAlpha;
+
+  // Tactile flight telemetry: downstroke sympathetic impulse & high-speed stoop / bump shake.
+  const rawBeat =
+    state.flapAmp > 0.02
+      ? Math.pow(Math.max(0, -Math.cos(state.flapPhase)), 1.35) * state.flapAmp
+      : 0;
+  const beatRate = rawBeat > wingbeatImpulse ? 18 : 9;
+  wingbeatImpulse = clamp(
+    wingbeatImpulse + (rawBeat - wingbeatImpulse) * (1 - Math.exp(-beatRate * dt)),
+    0,
+    1,
+  );
+  if (wingbeatImpulse < 0.002 && rawBeat === 0) wingbeatImpulse = 0;
+  state.wingbeatImpulse = wingbeatImpulse;
+
+  const stoopBuffet =
+    state.diveTuck > 0.55 && state.speed > 38
+      ? smooth01(state.diveTuck, 0.55, 0.95) * smooth01(state.speed, 38, 72) * 0.52
+      : 0;
+  const highGBuffet =
+    gLoad > 2.6 && state.speed > 38
+      ? smooth01(gLoad, 2.6, 4.3) * smooth01(state.speed, 38, 65) * 0.36
+      : 0;
+  const bumpShake = (state.collisionBump ?? 0) * 0.95;
+  const decayedShake = cameraShake * Math.exp(-8.5 * dt);
+  cameraShake = clamp(Math.max(decayedShake, stoopBuffet, highGBuffet, bumpShake), 0, 1);
+  if (cameraShake < 0.002 && stoopBuffet === 0 && highGBuffet === 0 && bumpShake === 0) {
+    cameraShake = 0;
+  }
+  state.cameraShake = cameraShake;
 
   return state;
 }
@@ -1284,13 +1408,65 @@ export function chaseCamPitch(birdPitchDeg: number): number {
   return birdPitchDeg * (birdPitchDeg > 0 ? 0.3 : 0.7);
 }
 
-/** Compute desired chase-camera anchor behind and slightly above the eagle using angular coordinates. */
-export function computeBirdChaseTarget(
+/** Compute desired over-brow first-person soaring camera pose cleanly ahead/above the eagle's crest. */
+function computeBirdFirstPersonTarget(
+  bird: BirdFlightState,
+  fpPitchDeg: number,
+  sx: number,
+  sy: number,
+): {
+  posX: number;
+  posY: number;
+  posZ: number;
+  lookX: number;
+  lookY: number;
+  lookZ: number;
+  rollDeg: number;
+} {
+  const perch = clamp(bird.perchBlend ?? 0, 0, 1);
+  const yawRad = bird.yawDeg * RAD;
+  const pitchRad = bird.pitchDeg * RAD;
+  const sinY = Math.sin(yawRad);
+  const cosY = Math.cos(yawRad);
+  const cosP = Math.cos(pitchRad);
+  const sinP = Math.sin(pitchRad);
+
+  // Forward along eagle flight axis (-Z at yaw=0) and pitch-aligned local up above skull/brow.
+  const fx = sinY * cosP;
+  const fy = sinP;
+  const fz = -cosY * cosP;
+  const ux = -sinY * sinP;
+  const uy = cosP;
+  const uz = cosY * sinP;
+
+  const browFwd = 0.68 * (1 - 0.35 * perch);
+  const browUp = 0.34 + 0.24 * perch;
+  const posX = bird.x + (fx * browFwd + ux * browUp) / sx;
+  const posY = bird.y + fy * browFwd + uy * browUp;
+  const posZ = bird.z + (fz * browFwd + uz * browUp) / sy;
+
+  // Crisp horizon-damped gaze with gentle anticipatory look-into-turn yaw lead.
+  const lookYaw = wrapAngle360(bird.yawDeg + bird.bankDeg * 0.08 * (1 - perch));
+  const lookFwd = viewForward(lookYaw, clamp(fpPitchDeg, -56, 44));
+  const lookAhead = 180;
+  return {
+    posX,
+    posY,
+    posZ,
+    lookX: posX + (lookFwd.x * lookAhead) / sx,
+    lookY: posY + lookFwd.y * lookAhead,
+    lookZ: posZ + (lookFwd.z * lookAhead) / sy,
+    rollDeg: clamp(bird.bankDeg * 0.52, -38, 38) * (1 - perch),
+  };
+}
+
+/** Compute pure chase-camera anchor behind and slightly above the eagle using angular coordinates. */
+function computeBirdChaseSlotTarget(
   bird: BirdFlightState,
   surfaceHeight: (x: number, z: number) => number,
-  camYawDeg = bird.yawDeg,
-  camPitchDeg = chaseCamPitch(bird.pitchDeg),
-  chaseDist = BIRD_CHASE_DIST,
+  camYawDeg: number,
+  camPitchDeg: number,
+  chaseDist: number,
   terrainHeight?: (x: number, z: number) => number,
   smoothCamRoof?: number,
 ): {
@@ -1329,6 +1505,41 @@ export function computeBirdChaseTarget(
     // Keep horizon calm with a subtle 10% sympathetic bank lean.
     rollDeg: bird.bankDeg * 0.10 * (1 - perch),
   };
+}
+
+/** Compute desired chase-camera (or over-brow first-person) anchor for the eagle. */
+export function computeBirdChaseTarget(
+  bird: BirdFlightState,
+  surfaceHeight: (x: number, z: number) => number,
+  camYawDeg = bird.yawDeg,
+  camPitchDeg = chaseCamPitch(bird.pitchDeg),
+  chaseDist = BIRD_CHASE_DIST,
+  terrainHeight?: (x: number, z: number) => number,
+  smoothCamRoof?: number,
+): {
+  posX: number;
+  posY: number;
+  posZ: number;
+  lookX: number;
+  lookY: number;
+  lookZ: number;
+  rollDeg: number;
+} {
+  if (bird.cameraMode === 'first-person' || bird.cameraMode === 'cockpit') {
+    const { sx, sy } = metricScaleAtZ(bird.z);
+    const perch = clamp(bird.perchBlend ?? 0, 0, 1);
+    const fpPitch = perch > 0.5 ? -5 : clamp(bird.pitchDeg * 0.82 - 2.2, -55, 42);
+    return computeBirdFirstPersonTarget(bird, fpPitch, sx, sy);
+  }
+  return computeBirdChaseSlotTarget(
+    bird,
+    surfaceHeight,
+    camYawDeg,
+    camPitchDeg,
+    chaseDist,
+    terrainHeight,
+    smoothCamRoof,
+  );
 }
 
 /**
@@ -1395,6 +1606,16 @@ export function createBirdChaseCamera(
     rollVel: 0,
     smoothCamRoof: 0,
     armScale: 1,
+    fpBlend: bird?.cameraMode === 'first-person' || bird?.cameraMode === 'cockpit' ? 1 : 0,
+    fpBlendVel: 0,
+    fpPitchDeg: bird ? clamp(bird.pitchDeg * 0.82 - 2.2, -55, 42) : 0,
+    fpPitchVel: 0,
+    shakeTime: 0,
+    landDip: 0,
+    landDipVel: 0,
+    bumpRecoil: 0,
+    bumpRecoilVel: 0,
+    shakeAmount: 0,
   };
 }
 
@@ -1474,26 +1695,29 @@ export function computeWindStreakIntensity(params: {
   return clamp(speedPart * 0.72 + boostLift + lowAltLift + cloudLift, 0, 1);
 }
 
-/** Wingtip vapour ribbon opacity in [0, 1] during hard turns, boost, barrel rolls, or high-speed swoops. */
+/** Wingtip vapour ribbon opacity in [0, 1] during hard turns, boost, barrel rolls, high-G pull-ups, or high-speed swoops. */
 export function computeWingtipTrailIntensity(params: {
   bankDeg: number;
   boostBlend: number;
   speed: number;
   rollActive?: number;
+  gLoad?: number;
 }): number {
   const absBank = Math.abs(Number.isFinite(params.bankDeg) ? params.bankDeg : 0);
   const boost = clamp(Number.isFinite(params.boostBlend) ? params.boostBlend : 0, 0, 1);
   const speed = Number.isFinite(params.speed) ? Math.max(0, params.speed) : 0;
   const roll = clamp(Number.isFinite(params.rollActive) ? (params.rollActive ?? 0) : 0, 0, 1);
+  const gLoad = Number.isFinite(params.gLoad) ? Math.max(0, params.gLoad as number) : 1;
 
   const turnPart = smooth01(absBank, 18, 46) * smooth01(speed, 16, 36);
   const boostPart = smooth01(boost, 0.14, 0.85) * 0.85;
   const fastPart = smooth01(speed, 44, 88) * 0.62;
   const rollPart = roll * 0.95;
-  return clamp(Math.max(turnPart, boostPart, fastPart, rollPart), 0, 1);
+  const gLoadPart = smooth01(gLoad, 1.55, 3.2) * smooth01(speed, 22, 46) * 0.96;
+  return clamp(Math.max(turnPart, boostPart, fastPart, rollPart, gLoadPart), 0, 1);
 }
 
-/** Step the critically damped angular chase camera behind the eagle (including smooth flare/perch framing). */
+/** Step the critically damped angular chase / over-brow first-person camera behind or atop the eagle. */
 export function stepBirdChaseCamera(
   cam: BirdChaseCameraState,
   bird: BirdFlightState,
@@ -1508,12 +1732,48 @@ export function stepBirdChaseCamera(
   if (dt <= 0) return cam;
   if (!Number.isFinite(cam.smoothCamRoof)) cam.smoothCamRoof = 0;
   if (!Number.isFinite(cam.armScale)) cam.armScale = 1;
+  let fpBlend = Number.isFinite(cam.fpBlend)
+    ? (cam.fpBlend as number)
+    : bird.cameraMode === 'first-person' || bird.cameraMode === 'cockpit'
+      ? 1
+      : 0;
+  let fpBlendVel = Number.isFinite(cam.fpBlendVel) ? (cam.fpBlendVel as number) : 0;
+  let fpPitchDeg = Number.isFinite(cam.fpPitchDeg) ? (cam.fpPitchDeg as number) : clamp(bird.pitchDeg * 0.82 - 2.2, -55, 42);
+  let fpPitchVel = Number.isFinite(cam.fpPitchVel) ? (cam.fpPitchVel as number) : 0;
+  let shakeTime = Number.isFinite(cam.shakeTime) ? (cam.shakeTime as number) : 0;
+  let landDip = Number.isFinite(cam.landDip) ? (cam.landDip as number) : 0;
+  let landDipVel = Number.isFinite(cam.landDipVel) ? (cam.landDipVel as number) : 0;
+  let bumpRecoil = Number.isFinite(cam.bumpRecoil) ? (cam.bumpRecoil as number) : 0;
+  let bumpRecoilVel = Number.isFinite(cam.bumpRecoilVel) ? (cam.bumpRecoilVel as number) : 0;
 
   const prevX = cam.x;
   const prevY = cam.y;
   const prevZ = cam.z;
   const perch = clamp(bird.perchBlend ?? 0, 0, 1);
   const flaring = bird.phase === 'flaring' ? 1 : 0;
+  const isFirstPerson = bird.cameraMode === 'first-person' || bird.cameraMode === 'cockpit';
+
+  // Critically damped entry/exit transition between chase (0) and over-brow first-person soaring (1).
+  const targetFp = isFirstPerson ? 1 : 0;
+  if (fpBlend !== targetFp || fpBlendVel !== 0) {
+    const sfp = stepCriticallyDampedSpring(fpBlend, fpBlendVel, targetFp, 0, 6.4, dt);
+    fpBlend = clamp(sfp.value, 0, 1);
+    fpBlendVel = sfp.velocity;
+    if (Math.abs(fpBlend - targetFp) < 0.001 && Math.abs(fpBlendVel) < 0.005) {
+      fpBlend = targetFp;
+      fpBlendVel = 0;
+    }
+  }
+  cam.fpBlend = fpBlend;
+  cam.fpBlendVel = fpBlendVel;
+
+  // Horizon-damped first-person pitch spring (crisp canyon/rooftop sightline without pitch jitter).
+  const targetFpPitch = perch > 0.5 ? -5 : clamp(bird.pitchDeg * 0.82 - 2.2, -55, 42);
+  const sFpPitch = stepCriticallyDampedSpring(fpPitchDeg, fpPitchVel, targetFpPitch, 0, 9.2, dt);
+  fpPitchDeg = clamp(sFpPitch.value, -56, 44);
+  fpPitchVel = sFpPitch.velocity;
+  cam.fpPitchDeg = fpPitchDeg;
+  cam.fpPitchVel = fpPitchVel;
 
   // Angular critically damped springs keep the eagle framed smoothly across turns, flare, and perch.
   const turnBoost = flaring ? 1 : 1 + 0.14 * bird.boostBlend;
@@ -1573,7 +1833,10 @@ export function stepBirdChaseCamera(
     cam.smoothCamRoof = 0;
   }
 
-  const target = computeBirdChaseTarget(
+  // Always compute pure chase slot and pure over-brow first-person slot (side-effect-free),
+  // then blend smoothly with an upward over-crown arc!
+  const { sx, sy } = metricScaleAtZ(bird.z);
+  const chaseTarget = computeBirdChaseSlotTarget(
     bird,
     surfaceHeight,
     cam.camYawDeg,
@@ -1582,19 +1845,104 @@ export function stepBirdChaseCamera(
     terrainHeight,
     collider ? 0 : (flaring || perch > 0.2 ? undefined : cam.smoothCamRoof),
   );
-  let nextCamX = target.posX + cam.entryOx;
-  let nextCamZ = target.posZ + cam.entryOz;
-  const minCamFloor = 5 - 3.6 * perch;
+
+  const fpTarget = fpBlend > 0 ? computeBirdFirstPersonTarget(bird, fpPitchDeg, sx, sy) : chaseTarget;
+  // Gentle upward arc during mid-transition so the camera glides cleanly over the eagle's crown instead of through its skull.
+  const modeArcY = fpBlend > 0.001 && fpBlend < 0.999 ? Math.sin(Math.PI * fpBlend) * 1.15 : 0;
+
+  let nextCamX = chaseTarget.posX + (fpTarget.posX - chaseTarget.posX) * fpBlend + cam.entryOx;
+  let nextCamY = chaseTarget.posY + (fpTarget.posY - chaseTarget.posY) * fpBlend + modeArcY + cam.entryOy;
+  let nextCamZ = chaseTarget.posZ + (fpTarget.posZ - chaseTarget.posZ) * fpBlend + cam.entryOz;
+
+  let nextLookX = chaseTarget.lookX + (fpTarget.lookX - chaseTarget.lookX) * fpBlend + cam.entryLookOx;
+  let nextLookY = chaseTarget.lookY + (fpTarget.lookY - chaseTarget.lookY) * fpBlend + cam.entryLookOy;
+  let nextLookZ = chaseTarget.lookZ + (fpTarget.lookZ - chaseTarget.lookZ) * fpBlend + cam.entryLookOz;
+
+  // Tactile camera micro-dynamics (strictly 0 under reducedMotion, amplitude hard-bounded <= 0.08 m):
+  // downstroke wingbeat heave, high-speed stoop buffet, perch landing settle dip, and wall collision recoil.
+  if (reducedMotion) {
+    cam.landDip = 0;
+    cam.landDipVel = 0;
+    cam.bumpRecoil = 0;
+    cam.bumpRecoilVel = 0;
+    cam.shakeAmount = 0;
+  } else {
+    shakeTime += dt;
+    cam.shakeTime = shakeTime;
+    if (bird.justLanded) {
+      landDipVel -= 1.65;
+    }
+    const sDip = stepCriticallyDampedSpring(landDip, landDipVel, 0, 0, 11.5, dt);
+    landDip = clamp(sDip.value, -0.06, 0.02);
+    landDipVel = sDip.velocity;
+    cam.landDip = landDip;
+    cam.landDipVel = landDipVel;
+
+    const bump = clamp(bird.collisionBump ?? 0, 0, 1);
+    if (bump > 0.05) {
+      bumpRecoilVel += bump * 1.65;
+    }
+    const sRecoil = stepCriticallyDampedSpring(bumpRecoil, bumpRecoilVel, 0, 0, 12.5, dt);
+    bumpRecoil = clamp(sRecoil.value, -0.015, 0.055);
+    bumpRecoilVel = sRecoil.velocity;
+    cam.bumpRecoil = bumpRecoil;
+    cam.bumpRecoilVel = bumpRecoilVel;
+
+    const beat = clamp(bird.wingbeatImpulse ?? 0, 0, 1);
+    const beatHeaveY = -beat * (0.036 - 0.014 * fpBlend);
+
+    const stoopActive =
+      bird.diveTuck > 0.55 && bird.speed > 38
+        ? smooth01(bird.diveTuck, 0.55, 0.95) * smooth01(bird.speed, 38, 72)
+        : 0;
+    const rawShake = clamp(bird.cameraShake ?? 0, 0, 1);
+    const fpScale = 1 - 0.35 * fpBlend;
+    const buffetAmp = Math.max(stoopActive * 0.030, rawShake * 0.026) * fpScale;
+    const bufRight = (Math.sin(shakeTime * 37.3) * 0.62 + Math.sin(shakeTime * 61.7 + 1.1) * 0.38) * buffetAmp;
+    const bufUp = (Math.cos(shakeTime * 43.1 + 0.4) * 0.58 + Math.sin(shakeTime * 73.9 + 2.3) * 0.42) * buffetAmp;
+
+    let offRight = bufRight;
+    let offUp = beatHeaveY + bufUp + landDip * fpScale;
+    let offBack = bumpRecoil * fpScale;
+    const offMag = Math.hypot(offRight, offUp, offBack);
+    if (offMag > 0.08) {
+      const s = 0.08 / offMag;
+      offRight *= s;
+      offUp *= s;
+      offBack *= s;
+    }
+
+    if (offMag > 1e-6) {
+      const headingYaw = wrapAngle360(cam.camYawDeg + wrapAngle180(bird.yawDeg - cam.camYawDeg) * fpBlend) * RAD;
+      const sH = Math.sin(headingYaw);
+      const cH = Math.cos(headingYaw);
+      const microX = (cH * offRight - sH * offBack) / sx;
+      const microY = offUp;
+      const microZ = (sH * offRight + cH * offBack) / sy;
+      nextCamX += microX;
+      nextCamY += microY;
+      nextCamZ += microZ;
+      nextLookX += microX * 0.35;
+      nextLookY += microY * 0.35;
+      nextLookZ += microZ * 0.35;
+    }
+    cam.shakeAmount = clamp(Math.max(rawShake, stoopActive * 0.52), 0, 1);
+  }
+
+  const chaseMinFloor = 5 - 3.6 * perch;
+  const minCamFloor = chaseMinFloor + (0.55 - chaseMinFloor) * fpBlend;
   const camHardFloor =
     collider
       ? baseTerrainFn(nextCamX, nextCamZ)
       : flaring || perch > 0.2 || !hasSeparateTerrain
         ? surfaceHeight(nextCamX, nextCamZ)
         : baseTerrainFn(nextCamX, nextCamZ) + cam.smoothCamRoof * 0.4;
-  let nextCamY = Math.max(camHardFloor + minCamFloor, target.posY + cam.entryOy);
+  nextCamY = Math.max(camHardFloor + minCamFloor, nextCamY);
 
-  // Spring-arm 3D building collision: pull chase camera cleanly in front of walls without vertical jumping!
-  if (collider) {
+  // Spring-arm 3D building collision: keep camera protected from clipping walls until it actually
+  // enters the eagle's own collision envelope (<= EAGLE_COLLISION_RADIUS), even mid-transition to first-person!
+  const camRelDistM = Math.hypot((nextCamX - bird.x) * sx, nextCamY - bird.y, (nextCamZ - bird.z) * sy);
+  if (collider && camRelDistM > EAGLE_COLLISION_RADIUS) {
     const anchor = { x: bird.x, y: bird.y + 0.5, z: bird.z };
     const armHit = collider.raycastSpringArm(anchor, { x: nextCamX, y: nextCamY, z: nextCamZ }, 0.95);
     const desiredArm = armHit.hit ? clamp(armHit.t - 0.03, 0.24, 1) : 1;
@@ -1618,9 +1966,9 @@ export function stepBirdChaseCamera(
   cam.y = nextCamY;
   cam.z = nextCamZ;
 
-  cam.lookX = target.lookX + cam.entryLookOx;
-  cam.lookY = target.lookY + cam.entryLookOy;
-  cam.lookZ = target.lookZ + cam.entryLookOz;
+  cam.lookX = nextLookX;
+  cam.lookY = nextLookY;
+  cam.lookZ = nextLookZ;
 
   cam.vx = (cam.x - prevX) / dt;
   cam.vy = (cam.y - prevY) / dt;
@@ -1630,10 +1978,11 @@ export function stepBirdChaseCamera(
     0,
     bird.y - (hasSeparateTerrain ? baseTerrainFn(bird.x, bird.z) + (bird.smoothBuildingHeight ?? 0) : surfaceHeight(bird.x, bird.z)),
   );
-  const targetFovOffset =
+  const rawFovOffset =
     reducedMotion || bird.phase === 'landed'
       ? 0
       : computeBirdFovOffset({ speed: bird.speed, boostBlend: bird.boostBlend, agl, cloudRush });
+  const targetFovOffset = rawFovOffset * (1 - 0.15 * fpBlend);
   const sf = stepCriticallyDampedSpring(cam.fovOffset, cam.fovVel, targetFovOffset, 0, 5.8, dt);
   cam.fovOffset = reducedMotion ? 0 : sf.value;
   cam.fovVel = reducedMotion ? 0 : sf.velocity;
@@ -1642,16 +1991,33 @@ export function stepBirdChaseCamera(
     !reducedMotion && bird.rollDir !== 0
       ? bird.rollDir * Math.sin(Math.PI * bird.rollProgress) * 11
       : 0;
-  const sr = stepBirdBankRoll(
-    cam.rollDeg,
-    cam.rollVel,
-    birdYawRate * (1 - perch) + barrelRollKick * 4.5,
-    bird.speed,
-    dt,
-    reducedMotion,
-  );
-  cam.rollDeg = sr.rollDeg;
-  cam.rollVel = sr.rollVel;
+  if (reducedMotion) {
+    cam.rollDeg = 0;
+    cam.rollVel = 0;
+  } else if (fpBlend > 0.001) {
+    const chaseTargetRoll = computeBirdBankRollDeg(birdYawRate * (1 - perch) + barrelRollKick * 4.5, bird.speed);
+    const fpTargetRoll = clamp(
+      fpTarget.rollDeg + barrelRollKick * 1.9 * (1 - perch),
+      -42,
+      42,
+    );
+    const blendedTargetRoll = chaseTargetRoll + (fpTargetRoll - chaseTargetRoll) * fpBlend;
+    const rollOmega = 3.6 + (6.8 - 3.6) * fpBlend;
+    const sr = stepCriticallyDampedSpring(cam.rollDeg, cam.rollVel, blendedTargetRoll, 0, rollOmega, dt);
+    cam.rollDeg = sr.value;
+    cam.rollVel = sr.velocity;
+  } else {
+    const sr = stepBirdBankRoll(
+      cam.rollDeg,
+      cam.rollVel,
+      birdYawRate * (1 - perch) + barrelRollKick * 4.5,
+      bird.speed,
+      dt,
+      reducedMotion,
+    );
+    cam.rollDeg = sr.rollDeg;
+    cam.rollVel = sr.rollVel;
+  }
 
   return cam;
 }

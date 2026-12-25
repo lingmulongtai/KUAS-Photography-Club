@@ -380,7 +380,7 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
   const sacredMat=sacredMaterial(env,boundary);
   const warmStreetMaterials=[...streetMaterials,sacredMat];
   let shadowDirty=false,nextShadow=0;
-  let streetReady:Promise<unknown>|undefined,cityReady:Promise<unknown>|undefined;
+  let streetReady:Promise<unknown>|undefined=prepareCityMaterials(warmStreetMaterials,prepare),cityReady:Promise<unknown>|undefined;
 
   const loaded=new Map<string,Entry>(),loading=new Set<string>(),loadingJobs=new Map<string,Promise<void>>(),retry=new Map<string,number>();
   let wanted=new Map<string,Layer>(),last='',next=0;

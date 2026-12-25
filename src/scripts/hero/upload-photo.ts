@@ -18,6 +18,46 @@ export interface UploadPhotoOptions {
 }
 
 const rendererLastSliceAt = new WeakMap<object, number>();
+const uploadedTextureVersions = new WeakMap<object, WeakMap<THREE.Texture, number>>();
+
+/** Clear cached upload markers for `renderer` after a WebGL context loss so textures re-upload cleanly. */
+export function clearUploadedTextures(renderer: THREE.WebGLRenderer): void {
+  uploadedTextureVersions.delete(renderer);
+  rendererLastSliceAt.delete(renderer);
+}
+
+function getUploadedMap(renderer: THREE.WebGLRenderer): WeakMap<THREE.Texture, number> {
+  let map = uploadedTextureVersions.get(renderer);
+  if (!map) {
+    map = new WeakMap<THREE.Texture, number>();
+    uploadedTextureVersions.set(renderer, map);
+  }
+  return map;
+}
+
+/**
+ * Return true when `texture` is already uploaded to `renderer` at its current `version`.
+ * Prevents `uploadObjectTextures` from re-allocating and slice-reuploading shared `env` / `boundary` /
+ * already-uploaded orthophoto textures on every streamed regional ground patch or building tile.
+ */
+export function isTextureAlreadyUploaded(renderer: THREE.WebGLRenderer, texture: THREE.Texture): boolean {
+  if (texture.source?.dataReady === false) return false;
+  if (uploadedTextureVersions.get(renderer)?.get(texture) === texture.version) return true;
+  const props = (
+    renderer as unknown as {
+      properties?: { get?: (t: THREE.Texture) => { __webglTexture?: unknown; __version?: number } | undefined };
+    }
+  ).properties?.get?.(texture);
+  return Boolean(props?.__webglTexture && props.__version === texture.version);
+}
+
+function markTextureUploaded(renderer: THREE.WebGLRenderer, texture: THREE.Texture): void {
+  const map = getUploadedMap(renderer);
+  map.set(texture, texture.version);
+  texture.addEventListener('dispose', () => {
+    map.delete(texture);
+  });
+}
 
 function resolveNumber(value: DynamicNumber | undefined, fallback: number): number {
   const raw = typeof value === 'function' ? value() : value;
@@ -59,6 +99,7 @@ export async function uploadPhoto(
   options?:UploadPhotoOptions,
 ){
   if(!needed()||!hasValidSource(texture))return;
+  if(isTextureAlreadyUploaded(renderer,texture))return;
   let disposed=false;
   const onDispose=()=>{disposed=true;};
   texture.addEventListener('dispose',onDispose);
@@ -69,6 +110,7 @@ export async function uploadPhoto(
       // Compressed textures already carry precomputed GPU-ready mipmaps; initTexture uploads
       // via compressedTexSubImage2D with zero main-thread decode or runtime mip generation.
       renderer.initTexture(texture);
+      markTextureUploaded(renderer,texture);
       return;
     }
     const image=texture.image as { width?: number; height?: number };
@@ -76,6 +118,7 @@ export async function uploadPhoto(
     if(typeof ImageBitmap==='undefined'||!(image instanceof ImageBitmap)||texture.flipY||width*height<=CHUNK_THRESHOLD_PIXELS){
       if(!canUpload())return;
       renderer.initTexture(texture);
+      markTextureUploaded(renderer,texture);
       return;
     }
     // Allocate all levels but defer the pixels. A single 2048–4096 px photo can otherwise stall a 120 Hz frame.
@@ -112,6 +155,7 @@ export async function uploadPhoto(
         y+=sliceHeight;
       }
       if(canUpload()&&texture.source.dataReady){
+        markTextureUploaded(renderer,texture);
         texture.onUpdate?.(texture);
       }
     }catch{
@@ -120,6 +164,7 @@ export async function uploadPhoto(
       texture.generateMipmaps=generate;
       texture.needsUpdate=true;
       renderer.initTexture(texture);
+      markTextureUploaded(renderer,texture);
     }finally{texture.generateMipmaps=generate;source.dispose();}
   }finally{texture.removeEventListener('dispose',onDispose);}
 }
@@ -138,15 +183,16 @@ export async function uploadObjectTextures(
     for(const material of materials){
       if(!material)continue;
       for(const value of Object.values(material)){
-        if(value instanceof THREE.Texture&&hasValidSource(value))textures.add(value);
+        if(value instanceof THREE.Texture&&hasValidSource(value)&&!isTextureAlreadyUploaded(renderer,value))textures.add(value);
       }
       if(material instanceof THREE.ShaderMaterial){
         for(const uniform of Object.values(material.uniforms)){
-          if(uniform?.value instanceof THREE.Texture&&hasValidSource(uniform.value))textures.add(uniform.value);
+          if(uniform?.value instanceof THREE.Texture&&hasValidSource(uniform.value)&&!isTextureAlreadyUploaded(renderer,uniform.value))textures.add(uniform.value);
         }
       }
     }
   });
+  if(textures.size===0)return;
   const disposed=new Set<THREE.Texture>();
   const listeners=new Map<THREE.Texture,()=>void>();
   for(const texture of textures){
@@ -157,10 +203,10 @@ export async function uploadObjectTextures(
   try{
     for(const texture of textures){
       if(!needed())return;
-      if(disposed.has(texture)||!hasValidSource(texture))continue;
+      if(disposed.has(texture)||!hasValidSource(texture)||isTextureAlreadyUploaded(renderer,texture))continue;
       await nextAnimationFrame();
       if(!needed())return;
-      if(disposed.has(texture)||!hasValidSource(texture))continue;
+      if(disposed.has(texture)||!hasValidSource(texture)||isTextureAlreadyUploaded(renderer,texture))continue;
       await uploadPhoto(renderer,texture,()=>!disposed.has(texture)&&needed(),options);
     }
   }finally{

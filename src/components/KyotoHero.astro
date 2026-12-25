@@ -311,6 +311,10 @@ const kuasGalleryHref =
       <span class="flight-inst-item"><small data-inst-hdg-lbl>{en ? 'HDG' : '方位'}</small><strong class="num" data-inst-hdg>320°</strong></span>
       <span class="flight-inst-item"><small data-inst-alt-lbl>{en ? 'ALT' : '高度'}</small><strong class="num" data-inst-alt>185 m</strong></span>
       <span class="flight-inst-item"><small data-inst-vsi-lbl>{en ? 'V/S' : '昇降'}</small><strong class="num" data-inst-vsi>-700 fpm</strong></span>
+      <span class="flight-status-pill is-mach num" data-inst-mach hidden>M0.78</span>
+      <span class="flight-status-pill is-gload num" data-inst-gload hidden>1.0G</span>
+      <span class="flight-status-pill is-spoilers" data-inst-spoilers title={en ? 'Speedbrakes deployed' : 'スピードブレーキ展開中'} hidden>SPD BRK</span>
+      <span class="flight-status-pill is-reverser" data-inst-reverser title={en ? 'Thrust reversers deployed' : '逆噴射作動中'} hidden>REV</span>
       <span class="flight-warn-badge is-danger" data-inst-stall hidden>{en ? 'STALL' : '失速注意'}</span>
       <span class="flight-warn-badge is-amber" data-inst-gear-warn hidden>{en ? 'GEAR' : '脚未展開'}</span>
       <span class="flight-warn-badge is-info" data-inst-loading hidden>{en ? 'Loading airport & surroundings…' : '空港と周辺の街並みを読み込み中…'}</span>
@@ -324,9 +328,9 @@ const kuasGalleryHref =
           <b class="flight-needle" data-inst-loc></b>
         </span>
       </span>
-      <span class="flight-ils-gauge" title={en ? 'Glideslope (3.0°)' : '進入角 (3.0°)'}>
+      <span class="flight-ils-gauge flight-ils-gauge--gs" title={en ? 'Glideslope (3.0°)' : '進入角 (3.0°)'}>
         <small>G/S</small>
-        <span class="flight-dot-track" aria-hidden="true">
+        <span class="flight-dot-track flight-dot-track--vertical" aria-hidden="true">
           <i></i><i></i><i class="is-center"></i><i></i><i></i>
           <b class="flight-needle" data-inst-gs></b>
         </span>
@@ -346,6 +350,145 @@ const kuasGalleryHref =
       <span class="flight-nav-sep" aria-hidden="true">·</span>
       <span class="flight-nav-item num" data-nav-tod>TOD 65 km</span>
       <span class="flight-warn-badge is-amber" data-nav-tod-alert hidden>{en ? 'TOD' : '降下開始'}</span>
+    </div>
+  </aside>
+
+  <aside class="flight-pfd-hud" data-flight-pfd aria-hidden="true" hidden>
+    <svg class="flight-pfd-svg" viewBox="0 0 460 320" fill="none" role="presentation">
+      <defs>
+        <clipPath id="pfd-horizon-clip">
+          <rect x="116" y="58" width="228" height="186" rx="90" ry="82" />
+        </clipPath>
+      </defs>
+
+      <!-- Top Heading Box -->
+      <g class="pfd-heading">
+        <rect class="pfd-box" x="204" y="6" width="52" height="20" rx="3" />
+        <text class="pfd-val-sm" x="230" y="20" text-anchor="middle" data-pfd-hdg>320°</text>
+      </g>
+
+      <!-- Upper Bank Angle Arc (-30° .. +30°) & Live Sky-Pointer -->
+      <g class="pfd-bank-scale">
+        <path class="pfd-line-dim" d="M 175 56.74 A 110 110 0 0 1 285 56.74" />
+        <path class="pfd-line-strong" d="M 175 56.74 L 170.5 48.94 M 285 56.74 L 289.5 48.94" />
+        <path class="pfd-line" d="M 192.38 48.63 L 190.33 43.00 M 210.90 43.67 L 209.86 37.76 M 249.10 43.67 L 250.14 37.76 M 267.62 48.63 L 269.67 43.00" />
+        <path class="pfd-fill" d="M 230 42 L 225.5 34.5 L 234.5 34.5 Z" />
+      </g>
+      <g class="pfd-bank-pointer" data-pfd-bank-ptr>
+        <path class="pfd-line-strong" d="M 230 43.5 L 225.5 51 L 234.5 51 Z" />
+        <rect class="pfd-fill" x="225.5" y="52.8" width="9" height="2.2" rx="0.8" />
+      </g>
+
+      <!-- Clipped Artificial Horizon & Pitch Ladder (each rung repositioned to true camera pxPerDeg with zero text stretch) -->
+      <g clip-path="url(#pfd-horizon-clip)">
+        <g class="pfd-horizon-group" data-pfd-horizon>
+          <!-- 0° Artificial Horizon -->
+          <path class="pfd-horizon-line" d="M 72 152 H 208 M 252 152 H 388" />
+          <!-- +5° -->
+          <g data-pfd-rung="5"><path class="pfd-line-dim" d="M 206 152 H 218 M 242 152 H 254" /></g>
+          <!-- +10° -->
+          <g data-pfd-rung="10">
+            <path class="pfd-line" d="M 188 157 V 152 H 214 M 246 152 H 272 V 157" />
+            <text class="pfd-pitch-lbl" x="181" y="155" text-anchor="end">10</text>
+            <text class="pfd-pitch-lbl" x="279" y="155" text-anchor="start">10</text>
+          </g>
+          <!-- +20° -->
+          <g data-pfd-rung="20">
+            <path class="pfd-line" d="M 188 157 V 152 H 214 M 246 152 H 272 V 157" />
+            <text class="pfd-pitch-lbl" x="181" y="155" text-anchor="end">20</text>
+            <text class="pfd-pitch-lbl" x="279" y="155" text-anchor="start">20</text>
+          </g>
+          <!-- +30° -->
+          <g data-pfd-rung="30">
+            <path class="pfd-line" d="M 194 157 V 152 H 214 M 246 152 H 266 V 157" />
+            <text class="pfd-pitch-lbl" x="187" y="155" text-anchor="end">30</text>
+            <text class="pfd-pitch-lbl" x="273" y="155" text-anchor="start">30</text>
+          </g>
+          <!-- -3° Approach Glideslope Reference -->
+          <g data-pfd-rung="-3"><path class="pfd-gs-ref is-hidden" data-pfd-gs-ref d="M 180 152 H 202 M 258 152 H 280" /></g>
+          <!-- -5° -->
+          <g data-pfd-rung="-5"><path class="pfd-line-dim pfd-dashed" d="M 206 152 H 218 M 242 152 H 254" /></g>
+          <!-- -10° -->
+          <g data-pfd-rung="-10">
+            <path class="pfd-line pfd-dashed" d="M 188 147 V 152 H 214 M 246 152 H 272 V 147" />
+            <text class="pfd-pitch-lbl" x="181" y="155" text-anchor="end">-10</text>
+            <text class="pfd-pitch-lbl" x="279" y="155" text-anchor="start">-10</text>
+          </g>
+          <!-- -20° -->
+          <g data-pfd-rung="-20">
+            <path class="pfd-line pfd-dashed" d="M 188 147 V 152 H 214 M 246 152 H 272 V 147" />
+            <text class="pfd-pitch-lbl" x="181" y="155" text-anchor="end">-20</text>
+            <text class="pfd-pitch-lbl" x="279" y="155" text-anchor="start">-20</text>
+          </g>
+        </g>
+      </g>
+
+      <!-- Fixed Boresight Reference -->
+      <g class="pfd-boresight">
+        <path class="pfd-line-dim" d="M 206 152 H 217 V 156 M 243 156 V 152 H 254" />
+        <circle class="pfd-fill" cx="230" cy="152" r="1.4" />
+      </g>
+
+      <!-- Live Flight Path Vector (Velocity Bird) -->
+      <g class="pfd-fpv" data-pfd-fpv>
+        <circle class="pfd-fpv-stroke" cx="230" cy="152" r="5.5" />
+        <path class="pfd-fpv-stroke" d="M 212 152 H 224.5 M 235.5 152 H 248 M 230 146.5 V 139.5" />
+      </g>
+
+      <!-- Left Airspeed Readout Box & Scale Rail -->
+      <g class="pfd-speed">
+        <path class="pfd-line-dim" d="M 94 94 V 210 M 94 102 H 99 M 94 122 H 99 M 94 142 H 99 M 94 162 H 99 M 94 182 H 99 M 94 202 H 99" />
+        <text class="pfd-unit" x="45" y="131" text-anchor="middle">IAS KT</text>
+        <path class="pfd-box" d="M 8 136 H 80 L 89 152 L 80 168 H 8 Z" />
+        <text class="pfd-val-lg" x="45" y="157" text-anchor="middle" data-pfd-spd>140</text>
+        <text class="pfd-val-cyan is-hidden" x="45" y="185" text-anchor="middle" data-pfd-mach>M0.78</text>
+        <text class="pfd-val-sm is-hidden" x="45" y="201" text-anchor="middle" data-pfd-gload>1.0G</text>
+      </g>
+
+      <!-- Right Altitude & Vertical Speed Readout Box -->
+      <g class="pfd-alt">
+        <path class="pfd-line-dim" d="M 368 94 V 210 M 363 102 H 368 M 363 122 H 368 M 363 142 H 368 M 363 162 H 368 M 363 182 H 368 M 363 202 H 368" />
+        <text class="pfd-unit" x="415" y="131" text-anchor="middle" data-pfd-alt-unit>ALT FT</text>
+        <path class="pfd-box" d="M 452 136 H 380 L 371 152 L 380 168 H 452 Z" />
+        <text class="pfd-val-lg" x="415" y="157" text-anchor="middle" data-pfd-alt>620</text>
+        <text class="pfd-val-sub" x="415" y="183" text-anchor="middle" data-pfd-alt-m>185 m</text>
+        <text class="pfd-val-sm" x="415" y="200" text-anchor="middle" data-pfd-vsi>-700 FPM</text>
+      </g>
+
+      <!-- Large Radio Altimeter (< 160 m AGL) -->
+      <g class="pfd-ra-group is-hidden" data-pfd-ra-group>
+        <rect class="pfd-box pfd-box--ra" x="184" y="216" width="92" height="24" rx="4" />
+        <text class="pfd-val-ra" x="230" y="233" text-anchor="middle" data-pfd-ra>RA 120</text>
+      </g>
+
+      <!-- Collimated ILS Localizer (Bottom Horizontal) -->
+      <g class="pfd-ils-loc is-hidden" data-pfd-ils-loc>
+        <text class="pfd-unit" x="164" y="271" text-anchor="end">LOC</text>
+        <path class="pfd-line-strong" d="M 230 261 V 275" />
+        <circle class="pfd-ils-dot" cx="182" cy="268" r="2.5" />
+        <circle class="pfd-ils-dot" cx="206" cy="268" r="2.5" />
+        <circle class="pfd-ils-dot" cx="254" cy="268" r="2.5" />
+        <circle class="pfd-ils-dot" cx="278" cy="268" r="2.5" />
+        <polygon class="pfd-ils-diamond" data-pfd-loc-diamond points="230,262 236,268 230,274 224,268" />
+      </g>
+
+      <!-- Collimated ILS Glideslope (Right Vertical) -->
+      <g class="pfd-ils-gs is-hidden" data-pfd-ils-gs>
+        <text class="pfd-unit" x="354" y="98" text-anchor="middle">G/S</text>
+        <path class="pfd-line-strong" d="M 347 152 H 361" />
+        <circle class="pfd-ils-dot" cx="354" cy="112" r="2.4" />
+        <circle class="pfd-ils-dot" cx="354" cy="132" r="2.4" />
+        <circle class="pfd-ils-dot" cx="354" cy="172" r="2.4" />
+        <circle class="pfd-ils-dot" cx="354" cy="192" r="2.4" />
+        <polygon class="pfd-ils-diamond" data-pfd-gs-diamond points="354,146 360,152 354,158 348,152" />
+      </g>
+    </svg>
+    <div class="flight-pfd-annunciators">
+      <span class="pfd-ann is-green" data-pfd-flaps hidden>FLAP 15</span>
+      <span class="pfd-ann is-green" data-pfd-gear hidden>GEAR DN</span>
+      <span class="pfd-ann is-amber" data-pfd-spoilers hidden>SPD BRK</span>
+      <span class="pfd-ann is-green" data-pfd-reverser hidden>REV</span>
+      <span class="pfd-ann is-danger" data-pfd-stall hidden>STALL</span>
     </div>
   </aside>
 
@@ -435,10 +578,10 @@ const kuasGalleryHref =
         </label>
         <button type="button" class="flight-hud-btn num" data-airliner-flaps title={en ? 'Cycle flaps (F)' : 'フラップ切替 (F)'}>F0</button>
         <button type="button" class="flight-hud-btn" data-airliner-gear aria-pressed="false" title={en ? 'Toggle landing gear (G)' : '着陸脚 (G)'}>{en ? 'Gear' : '脚'}</button>
-        <button type="button" class="flight-hud-btn" data-airliner-cam aria-pressed="false" title={en ? 'Toggle chase / cockpit view (V)' : '視点切替 (V)'}>{en ? 'View' : '視点'}</button>
-        <button type="button" class="flight-hud-btn" data-airliner-assist aria-pressed="false" title={en ? 'Gentle approach & landing assist' : '着陸アシスト'}>{en ? 'Assist' : 'アシスト'}</button>
+        <button type="button" class="flight-hud-btn" data-airliner-assist aria-pressed="false" title={en ? 'Bank limit (±35°) & gentle landing assist (OFF for 360° rolls & vertical loops)' : '傾き制限(±35°)＋着陸アシスト（OFFで360°ロール・縦ループ自由）'}>{en ? 'Assist' : 'アシスト'}</button>
       </div>
     </div>
+    <button type="button" class="flight-hud-btn flight-cam-btn" data-airliner-cam aria-pressed="false" title={en ? 'Toggle chase / first-person view (V)' : '追尾 / 一人称視点切替 (V)'}>{en ? 'Chase' : '追尾'}</button>
     <button type="button" class="bird-exit" data-bird-exit>{en ? 'Exit' : '降りる'}</button>
   </aside>
   <button type="button" class="bird-boost-btn" data-bird-boost aria-label={en ? 'Hold to boost' : '押している間は加速'} hidden>{en ? 'Boost' : '加速'}</button>
@@ -3656,7 +3799,7 @@ const kuasGalleryHref =
   .bird-toggle:hover:not(:disabled) { background: var(--sketch-fill-hover); border-color: var(--sketch-accent); color: var(--sketch-accent); transform: translateY(-1px) rotate(-0.45deg); }
   .bird-toggle:disabled { opacity: 0.55; cursor: default; transform: none; }
   .bird-toggle:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
-  .no-3d .bird-toggle, .no-3d .bird-hud, .no-3d .bird-boost-btn, .no-3d .bird-brake-btn, .no-3d .flight-approach-hud, .no-3d .flight-eagle-badge, .no-3d .flight-touchdown-card { display: none; }
+  .no-3d .bird-toggle, .no-3d .bird-hud, .no-3d .bird-boost-btn, .no-3d .bird-brake-btn, .no-3d .flight-approach-hud, .no-3d .flight-pfd-hud, .no-3d .flight-eagle-badge, .no-3d .flight-touchdown-card { display: none; }
 
   .bird-hud {
     position: absolute;
@@ -3772,14 +3915,14 @@ const kuasGalleryHref =
     z-index: 5;
     right: max(var(--gutter), calc((100% - var(--maxw)) / 2));
     left: auto;
-    top: calc(var(--header-h) + 14px);
+    top: var(--flight-approach-top, calc(var(--header-h) + 14px));
     transform: rotate(var(--sketch-tilt));
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 5px;
     padding: 7px 13px;
-    max-width: calc(100vw - 24px);
+    max-width: min(358px, calc(100vw - 24px));
     border: 1.6px solid var(--sketch-stroke);
     border-radius: var(--sketch-radius-card);
     background: var(--sketch-fill);
@@ -3787,9 +3930,9 @@ const kuasGalleryHref =
     box-shadow: var(--sketch-shadow-sm);
     pointer-events: none;
   }
-  @media (max-width: 1180px) and (min-width: 901px) {
+  @media (max-width: 1320px) and (min-width: 901px) {
     .flight-approach-hud {
-      top: calc(var(--header-h) + 64px);
+      top: var(--flight-approach-top, calc(var(--header-h) + 114px));
     }
   }
   .flight-approach-hud[hidden] { display: none; }
@@ -3852,6 +3995,57 @@ const kuasGalleryHref =
   .flight-warn-badge.is-amber { background: #b45309; color: #fff; }
   .flight-warn-badge.is-info { background: var(--sketch-active-bg); color: var(--sketch-accent); border: 1px solid var(--sketch-accent); }
 
+  .flight-status-pill {
+    padding: 1.5px 6px;
+    border-radius: var(--sketch-radius-chip);
+    border: 1.3px solid var(--sketch-stroke);
+    background: var(--sketch-fill-hover);
+    color: var(--sketch-ink);
+    font: 700 10px/1.25 var(--body);
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+  .flight-status-pill[hidden] { display: none; }
+  .flight-status-pill.is-mach {
+    border-color: var(--sketch-accent);
+    background: var(--sketch-active-bg);
+    color: var(--sketch-accent);
+  }
+  .flight-status-pill.is-gload {
+    border-color: color-mix(in srgb, var(--sketch-stroke) 75%, transparent);
+    color: var(--sketch-ink);
+  }
+  .flight-status-pill.is-gload.is-caution,
+  .flight-status-pill.is-spoilers {
+    border-color: #d97706;
+    background: color-mix(in srgb, #f59e0b 16%, var(--sketch-fill));
+    color: #92400e;
+  }
+  .flight-status-pill.is-reverser {
+    border-color: #0f766e;
+    background: color-mix(in srgb, #14b8a6 16%, var(--sketch-fill));
+    color: #115e59;
+  }
+  .flight-status-pill.is-reverser.is-transit {
+    border-color: #d97706;
+    background: color-mix(in srgb, #f59e0b 16%, var(--sketch-fill));
+    color: #92400e;
+  }
+  :global(:root[data-theme='dark']) .flight-status-pill.is-gload.is-caution,
+  :global(:root[data-theme='black']) .flight-status-pill.is-gload.is-caution,
+  :global(:root[data-theme='dark']) .flight-status-pill.is-spoilers,
+  :global(:root[data-theme='black']) .flight-status-pill.is-spoilers,
+  :global(:root[data-theme='dark']) .flight-status-pill.is-reverser.is-transit,
+  :global(:root[data-theme='black']) .flight-status-pill.is-reverser.is-transit {
+    border-color: #fbbf24;
+    color: #fde68a;
+  }
+  :global(:root[data-theme='dark']) .flight-status-pill.is-reverser,
+  :global(:root[data-theme='black']) .flight-status-pill.is-reverser {
+    border-color: #2dd4bf;
+    color: #99f6e4;
+  }
+
   .flight-ils-gauge {
     display: inline-flex;
     align-items: center;
@@ -3866,6 +4060,12 @@ const kuasGalleryHref =
     height: 12px;
     padding: 0 3px;
   }
+  .flight-dot-track--vertical {
+    flex-direction: column;
+    width: 12px;
+    height: 44px;
+    padding: 3px 0;
+  }
   .flight-dot-track > i {
     width: 4px;
     height: 4px;
@@ -3877,6 +4077,10 @@ const kuasGalleryHref =
     height: 10px;
     border-radius: 1px;
     background: var(--sketch-stroke);
+  }
+  .flight-dot-track--vertical > i.is-center {
+    width: 10px;
+    height: 2px;
   }
   .flight-needle {
     position: absolute;
@@ -3890,24 +4094,169 @@ const kuasGalleryHref =
     transform: translate(-50%, -50%) rotate(45deg);
     transition: left 0.08s linear;
   }
+  .flight-dot-track--vertical .flight-needle {
+    transition: top 0.08s linear;
+  }
   .flight-papi {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    padding: 2px 6px;
+    gap: 5px;
+    padding: 3px 7px;
     border-radius: var(--sketch-radius-chip);
-    background: #141c24;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: #0f161e;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
   }
   .flight-papi > i {
-    width: 8px;
-    height: 8px;
+    width: 8.5px;
+    height: 8.5px;
     border-radius: 50%;
-    background: #ef4444;
-    box-shadow: 0 0 4px rgba(239, 68, 68, 0.75);
+    background: radial-gradient(circle at 38% 35%, #ff9b9b 0%, #ef4444 55%, #b91c1c 100%);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 0 6px rgba(239, 68, 68, 0.88);
   }
   .flight-papi > i.is-white {
-    background: #f8fafc;
-    box-shadow: 0 0 4px rgba(248, 250, 252, 0.85);
+    background: radial-gradient(circle at 38% 35%, #ffffff 0%, #fffbeb 58%, #fde68a 100%);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), 0 0 6px rgba(254, 243, 199, 0.94);
+  }
+
+  /* ── Boeing 787 HGS Collimated Cockpit HUD / PFD Overlay ─────────────── */
+  .flight-pfd-hud {
+    position: absolute;
+    z-index: 4;
+    left: 50%;
+    top: 50%;
+    /* 152 / 320 = 47.5% so SVG boresight (230, 152) aligns pixel-exact with viewport center (50%, 50%) */
+    transform: translate(-50%, -47.5%);
+    width: min(540px, 68vw, calc((100svh - 210px) * 1.4375));
+    display: block;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+    --pfd-ink: #4df7a8;
+    --pfd-cyan: #6cf4ff;
+    --pfd-amber: #fbbf24;
+    --pfd-danger: #ff4d5a;
+    --pfd-halo: rgba(4, 15, 12, 0.9);
+  }
+  .flight-pfd-hud[hidden],
+  .flight-pfd-hud [hidden],
+  .flight-pfd-svg .is-hidden { display: none; }
+  .flight-pfd-svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+    filter: drop-shadow(0 0 1.4px var(--pfd-halo)) drop-shadow(0 1px 2px rgba(4, 12, 10, 0.72));
+  }
+  .flight-pfd-svg .pfd-line,
+  .flight-pfd-svg .pfd-line-strong,
+  .flight-pfd-svg .pfd-line-dim,
+  .flight-pfd-svg .pfd-horizon-line,
+  .flight-pfd-svg .pfd-fpv-stroke,
+  .flight-pfd-svg .pfd-box,
+  .flight-pfd-svg .pfd-ils-dot,
+  .flight-pfd-svg .pfd-ils-diamond {
+    stroke: var(--pfd-ink);
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .flight-pfd-svg .pfd-line { stroke-width: 1.5; }
+  .flight-pfd-svg .pfd-line-strong { stroke-width: 1.9; }
+  .flight-pfd-svg .pfd-line-dim { stroke-width: 1.25; opacity: 0.78; }
+  .flight-pfd-svg .pfd-horizon-line { stroke-width: 1.85; }
+  .flight-pfd-svg .pfd-dashed { stroke-dasharray: 5 3.2; }
+  .flight-pfd-svg .pfd-gs-ref {
+    stroke: var(--pfd-cyan);
+    stroke-width: 1.2;
+    stroke-dasharray: 3.5 3;
+    opacity: 0.85;
+  }
+  .flight-pfd-svg .pfd-fill { fill: var(--pfd-ink); }
+  .flight-pfd-svg .pfd-fpv-stroke { stroke-width: 2.05; }
+  .flight-pfd-svg .pfd-box {
+    fill: rgba(5, 18, 15, 0.44);
+    stroke-width: 1.5;
+  }
+  .flight-pfd-svg .pfd-box--ra {
+    stroke: var(--pfd-cyan);
+    fill: rgba(5, 18, 18, 0.56);
+  }
+  .flight-pfd-svg .pfd-ra-group.is-caution .pfd-box--ra { stroke: var(--pfd-amber); }
+  .flight-pfd-svg .pfd-ra-group.is-caution .pfd-val-ra { fill: var(--pfd-amber); }
+  .flight-pfd-svg .pfd-ils-dot { stroke-width: 1.3; fill: rgba(5, 18, 15, 0.45); }
+  .flight-pfd-svg .pfd-ils-diamond {
+    stroke: var(--pfd-cyan);
+    stroke-width: 1.8;
+    fill: rgba(108, 244, 255, 0.24);
+    transition: transform 0.085s linear;
+  }
+  .flight-pfd-svg .pfd-ils-diamond.is-captured {
+    fill: rgba(108, 244, 255, 0.75);
+  }
+  .flight-pfd-svg .pfd-horizon-group,
+  .flight-pfd-svg .pfd-bank-pointer {
+    transform-box: view-box;
+    transform-origin: 230px 152px;
+  }
+  .flight-pfd-svg .pfd-bank-pointer {
+    transition: transform 0.06s linear;
+  }
+  .flight-pfd-svg text {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+    fill: var(--pfd-ink);
+    paint-order: stroke fill;
+    stroke: var(--pfd-halo);
+    stroke-width: 2.6px;
+    stroke-linejoin: round;
+  }
+  .flight-pfd-svg .pfd-val-lg { font-size: 16px; font-weight: 700; letter-spacing: 0.02em; }
+  .flight-pfd-svg .pfd-val-ra { font-size: 15.5px; font-weight: 700; fill: var(--pfd-cyan); letter-spacing: 0.04em; }
+  .flight-pfd-svg .pfd-val-sm { font-size: 11px; font-weight: 700; }
+  .flight-pfd-svg .pfd-val-sub { font-size: 10.5px; font-weight: 600; opacity: 0.9; }
+  .flight-pfd-svg .pfd-val-cyan { font-size: 11px; font-weight: 700; fill: var(--pfd-cyan); }
+  .flight-pfd-svg .pfd-val-sm.is-caution { fill: var(--pfd-amber); }
+  .flight-pfd-svg .pfd-unit { font-size: 9px; font-weight: 700; letter-spacing: 0.08em; opacity: 0.88; }
+  .flight-pfd-svg .pfd-pitch-lbl { font-size: 9.5px; font-weight: 700; opacity: 0.92; }
+
+  .flight-pfd-annunciators {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: min(460px, 90vw);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 20px;
+  }
+  .pfd-ann {
+    padding: 2px 7px;
+    border-radius: 4px;
+    border: 1.2px solid currentColor;
+    background: rgba(5, 16, 14, 0.72);
+    font: 700 10.5px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    letter-spacing: 0.06em;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.88);
+    white-space: nowrap;
+  }
+  .pfd-ann.is-green { color: var(--pfd-ink); }
+  .pfd-ann.is-cyan { color: var(--pfd-cyan); }
+  .pfd-ann.is-amber { color: var(--pfd-amber); background: rgba(34, 22, 4, 0.78); }
+  .pfd-ann.is-danger { color: #fff; border-color: var(--pfd-danger); background: rgba(185, 28, 28, 0.92); }
+
+  @media (prefers-reduced-motion: reduce) {
+    .flight-needle,
+    .flight-dot-track--vertical .flight-needle,
+    .flight-pfd-svg .pfd-horizon-group,
+    .flight-pfd-svg .pfd-bank-pointer,
+    .flight-pfd-svg .pfd-fpv,
+    .flight-pfd-svg .pfd-ils-diamond {
+      transition: none;
+    }
   }
 
   .flight-eagle-badge {
@@ -4132,7 +4481,7 @@ const kuasGalleryHref =
     }
     .hero.is-flying.is-airliner .bird-hud {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-columns: minmax(0, 1fr) auto auto;
       align-items: center;
       gap: 4px 6px;
       width: min(360px, calc(100vw - 88px));
@@ -4145,8 +4494,13 @@ const kuasGalleryHref =
       padding-right: 0;
       border-right: 0;
     }
-    .hero.is-flying.is-airliner .bird-exit {
+    .hero.is-flying.is-airliner .flight-cam-btn {
       grid-column: 2;
+      grid-row: 1;
+      justify-self: end;
+    }
+    .hero.is-flying.is-airliner .bird-exit {
+      grid-column: 3;
       grid-row: 1;
       justify-self: end;
     }
@@ -4206,7 +4560,7 @@ const kuasGalleryHref =
     .hero.is-flying .flight-approach-hud {
       left: 50%;
       right: auto;
-      top: calc(env(safe-area-inset-top, 0px) + 102px);
+      top: var(--flight-approach-top, calc(env(safe-area-inset-top, 0px) + 104px));
       transform: translateX(-50%) rotate(var(--sketch-tilt));
       padding: 5px 9px;
       gap: 3px;
@@ -4216,6 +4570,11 @@ const kuasGalleryHref =
     .hero.is-flying .flight-ils-row,
     .hero.is-flying .flight-nav-row { gap: 5px 7px; font-size: 10.5px; }
     .hero.is-flying .flight-dot-track { width: 48px; }
+    .hero.is-flying .flight-dot-track--vertical { width: 12px; height: 34px; }
+    .hero.is-flying .flight-pfd-hud {
+      top: var(--flight-pfd-mobile-top, 52%);
+      width: min(390px, calc(100vw - 24px), calc((100dvh - 280px) * 1.4375));
+    }
     .hero.is-flying .bird-speed-range { width: 52px; }
     .hero.is-flying .bird-exit { min-height: 27px; padding: 0 8px; font-size: 10.5px; }
     .hero.is-flying .flight-seg-btn,
@@ -4228,6 +4587,14 @@ const kuasGalleryHref =
     .hero.is-flying .flight-eagle-badge {
       bottom: calc(max(12px, env(safe-area-inset-bottom, 0px) + 8px) + var(--flight-hud-h, 52px) + 56px);
     }
+  }
+  @media (max-width: 640px) {
+    .hero.is-flying .flight-pfd-hud {
+      top: var(--flight-pfd-mobile-top, 53%);
+      width: min(332px, calc(100vw - 18px), calc((100dvh - 265px) * 1.4375));
+    }
+    .hero.is-flying .flight-pfd-annunciators { gap: 4px; }
+    .hero.is-flying .pfd-ann { padding: 1.5px 5px; font-size: 9.5px; }
   }
   @media (max-width: 440px) {
     .hero.is-flying .bird-speed-label { display: none; }

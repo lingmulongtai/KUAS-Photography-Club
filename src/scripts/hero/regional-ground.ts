@@ -569,6 +569,11 @@ const fragmentShader = `
   }`;
 
 export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,aniso:number,legacy:Box[],onPhoto:(layers:RegionalPhotoLayers)=>void,prepare:(model:THREE.Object3D)=>Promise<unknown>,upload:(photo:THREE.Texture,needed:()=>boolean)=>Promise<void>,onShadowDirty?:()=>void,uploadMesh?:(model:THREE.Object3D,needed:()=>boolean)=>Promise<void>) {
+  const warmupProxy = createRegionalGroundWarmupMesh(env);
+  warmupProxy.mesh.layers.enable(SHADOW_LAYER);
+  const groundShaderReady = prepare(warmupProxy.mesh).finally(() => {
+    warmupProxy.disposeGeometry();
+  });
   const [{grid,patches},surveys]=await Promise.all([loadJSON<GroundSurvey>('kansai/ground.json'),loadJSON<District[]>('kansai/districts/index.json')]);
   let boundaryMask: KansaiBoundaryMask | null = null;
   const [heights,boundary,cover,fine]=await Promise.all([
@@ -750,15 +755,44 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     },
   );
   const PATCH_SHADOW_DIST = 18000;
+  const MOBILE_MAX_RESIDENT_PATCHES = 5;
   const fallbackBudget=regionalBudgetForTier(2);
   let activeTier:number=fallbackBudget.tier;
   let activeUnload=fallbackBudget.groundUnload;
-  const patchShouldCastShadow=(distance:number,tier:number)=>tier>=2 && distance<=PATCH_SHADOW_DIST;
+  let mobileSafe=false;
+  let maxResidentPatches=Infinity;
+  const disposePatchState=(state:(typeof states)[number]):boolean=>{
+    if(!state.mesh)return false;
+    const hadShadow=state.mesh.layers.isEnabled(SHADOW_LAYER);
+    scene.remove(state.mesh);
+    state.mesh.geometry.dispose();
+    state.mesh.material.uniforms.uPhoto.value.dispose();
+    state.mesh.material.dispose();
+    state.mesh=null;
+    return hadShadow;
+  };
+  const enforcePatchCap=(limit:number=maxResidentPatches)=>{
+    if(!Number.isFinite(limit))return;
+    const mounted=states.filter(s=>s.mesh!==null);
+    if(mounted.length<=limit)return;
+    mounted.sort((a,b)=>b.distance-a.distance);
+    let shadowTouched=false;
+    let remaining=mounted.length;
+    for(const state of mounted){
+      if(remaining<=limit)break;
+      if(limit>0 && state.distance===0)continue;
+      if(disposePatchState(state))shadowTouched=true;
+      remaining--;
+    }
+    if(shadowTouched)onShadowDirty?.();
+  };
+  const photoCacheForState=()=>mobileSafe?48:(activeTier<=1?80:180);
+  const patchShouldCastShadow=(distance:number,tier:number)=>!mobileSafe && tier>=2 && distance<=PATCH_SHADOW_DIST;
   const applyQualityTier=(tier:number)=>{
     const normalized=Math.max(0,Math.min(4,Math.round(tier)));
     if(normalized===activeTier)return;
     activeTier=normalized;
-    photos.setCacheLimit(activeTier<=1?80:180);
+    photos.setCacheLimit(photoCacheForState());
     let shadowTouched=false;
     for(const state of states){
       if(!state.mesh)continue;
@@ -772,7 +806,27 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     }
     if(shadowTouched)onShadowDirty?.();
   };
-  photos.setCacheLimit(activeTier<=1?80:180);
+  const setMobileSafeMode=(enabled:boolean)=>{
+    mobileSafe=enabled;
+    maxResidentPatches=enabled?MOBILE_MAX_RESIDENT_PATCHES:Infinity;
+    photos.setCacheLimit(photoCacheForState());
+    if(enabled){
+      let shadowTouched=false;
+      for(const state of states){
+        if(state.mesh?.layers.isEnabled(SHADOW_LAYER)){
+          state.mesh.layers.disable(SHADOW_LAYER);
+          shadowTouched=true;
+        }
+      }
+      if(shadowTouched)onShadowDirty?.();
+      enforcePatchCap();
+    }
+  };
+  const trimDistant=()=>{
+    enforcePatchCap(mobileSafe?2:4);
+    photos.setCacheLimit(mobileSafe?24:photoCacheForState());
+  };
+  photos.setCacheLimit(photoCacheForState());
   let running=0,last= -Infinity;
   function startPatchLoad(state:(typeof states)[number], keepPredicate?:()=>boolean, urgent=false):Promise<void>{
     if(state.mesh)return Promise.resolve();
@@ -786,9 +840,11 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       const geometry=await patchGeometry(state.patch.box,hf.bounds,ground,fine,keep);
       if(!geometry){photo.dispose();return;}
       const material=new THREE.ShaderMaterial({uniforms:{...env,...boundary,uPhoto:{value:photo},uFarPhoto,uFarPhotoBox,uFarPhotoMatch,uWidePhoto,uWidePhotoBox,uWidePhotoMatch,uMidPhoto,uMidPhotoBox,uMidPhotoMatch,uClose,uCloseBox,uCloseMatch,uGroundFar,uDistrict,uDistrictBox,uInset,uInsetBox,uKyotoBox,uCanopy,uCanopyBox,uCanopyOn},vertexShader,fragmentShader,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
+      material.customProgramCacheKey = () => 'regional-ground-v1';
       const mesh=new THREE.Mesh(geometry,material);
       const castsShadow=patchShouldCastShadow(state.distance,activeTier);
       if(castsShadow)mesh.layers.enable(SHADOW_LAYER);
+      await groundShaderReady;
       await prepare(mesh);
       if(!keep()){mesh.geometry.dispose();material.dispose();photo.dispose();return;}
       if(uploadMesh)await uploadMesh(mesh,keep);
@@ -797,6 +853,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       state.mesh=mesh;
       scene.add(mesh);
       freezeStaticObject(mesh);
+      enforcePatchCap();
       if(castsShadow)onShadowDirty?.();
     }).catch(()=>{state.retry=Math.max(last, performance.now()/1000)+10;}).finally(()=>{state.pending=false;state.pendingPromise=null;running--;});
     state.pendingPromise = job;
@@ -815,10 +872,10 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     const altitude=Math.max(0,y-ground(x,z));
     const closeRadius:RegionalPhotoRadius=budget.photoRadius;
     const midRadius:RegionalPhotoRadius=closeRadius>=3?3:2;
-    const wideRadius:RegionalPhotoRadius=activeTier<=1?2:3;
-    const farRadius:RegionalPhotoRadius=closeRadius===1?2:3;
-    const farMinAlt=activeTier<=1?700:0;
-    const closeMaxAlt=activeTier<=1?700:0;
+    const wideRadius:RegionalPhotoRadius=(mobileSafe||activeTier<=1)?2:3;
+    const farRadius:RegionalPhotoRadius=(mobileSafe||closeRadius===1)?2:3;
+    const farMinAlt=(mobileSafe||activeTier<=1)?700:0;
+    const closeMaxAlt=(mobileSafe||activeTier<=1)?700:0;
     const targets=computePhotoLayerTargets({
       x,z,altitude,dirX,dirZ,dirY,destination,birdFlying,
       closeRadius,midRadius,wideRadius,farRadius,
@@ -834,8 +891,8 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       radius:closeRadius,
       wideRadius,
       farRadius,
-      wideTilePx:closeRadius===1?192:256,
-      farTilePx:closeRadius===1?224:256,
+      wideTilePx:(mobileSafe||closeRadius===1)?192:256,
+      farTilePx:(mobileSafe||closeRadius===1)?224:256,
       farMinAlt,
       closeMaxAlt,
       idleDisposeSec:10,
@@ -853,13 +910,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     for(const state of states){
       state.distance=boxDistance(x,z,state.patch.box);
       if(state.mesh && state.distance>activeUnload){
-        const hadShadow=state.mesh.layers.isEnabled(SHADOW_LAYER);
-        scene.remove(state.mesh);
-        state.mesh.geometry.dispose();
-        state.mesh.material.uniforms.uPhoto.value.dispose();
-        state.mesh.material.dispose();
-        state.mesh=null;
-        if(hadShadow)shadowTouched=true;
+        if(disposePatchState(state))shadowTouched=true;
       } else if(state.mesh){
         const wantShadow=patchShouldCastShadow(state.distance,activeTier);
         const hasShadow=state.mesh.layers.isEnabled(SHADOW_LAYER);
@@ -871,6 +922,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       }
     }
     if(shadowTouched)onShadowDirty?.();
+    enforcePatchCap();
     const maxGroundConcurrency = birdFlying && !approach ? 1 : budget.groundConcurrency;
     const maxGroundLoad = birdFlying && !approach ? Math.min(budget.groundLoad, budget.groundFar + 8000) : budget.groundLoad;
     const ordered = states.sort((a,b)=>a.distance-b.distance);
@@ -879,8 +931,11 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     if(underCam && underCam.distance===0 && !underCam.mesh && !underCam.pending && underCam.retry<=now){
       void startPatchLoad(underCam, undefined, true);
     }
+    let candidateIdx=0;
     for(const state of ordered){
+      if(candidateIdx>=maxResidentPatches)break;
       if(running>=maxGroundConcurrency || state.distance>maxGroundLoad)break;
+      candidateIdx++;
       if(state.mesh || state.pending || state.retry>now)continue;
       void startPatchLoad(state);
     }
@@ -892,13 +947,15 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     z:number,
     y:number,
     budget:RegionalQualityBudget=fallbackBudget,
-    opts?:{focusX?:number;focusZ?:number;radiusM?:number;timeoutMs?:number;stillNeeded?:()=>boolean},
+    opts?:{focusX?:number;focusZ?:number;radiusM?:number;maxPatches?:number;timeoutMs?:number;stillNeeded?:()=>boolean},
   ):Promise<void>{
     syncKyotoBox();
     applyQualityTier(budget.tier);
     const focusX = opts?.focusX ?? x;
     const focusZ = opts?.focusZ ?? z;
     const radiusM = opts?.radiusM ?? 18000;
+    const requestedMaxPatches = Math.max(2, Math.min(6, opts?.maxPatches ?? 3));
+    const maxPatches = mobileSafe ? Math.min(3, requestedMaxPatches) : requestedMaxPatches;
     const timeoutMs = opts?.timeoutMs ?? 8000;
     const stillNeeded = opts?.stillNeeded ?? (() => true);
     const now = performance.now() / 1000;
@@ -912,7 +969,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       }))
       .filter(entry => entry.dist <= radiusM)
       .sort((a, b) => a.dist - b.dist)
-      .slice(0, 2);
+      .slice(0, maxPatches);
 
     for (const { state, dist } of targets) {
       state.distance = Math.min(state.distance, dist);
@@ -922,16 +979,16 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     const insideLegacy = legacy.some(b => boxDistance(focusX, focusZ, b) === 0);
     // Kick off orthophotos alongside the immediately covering ground patches so z13..z16 imagery uploads promptly.
     const closeRadius: RegionalPhotoRadius = budget.photoRadius;
-    const wideRadius: RegionalPhotoRadius = activeTier <= 1 ? 2 : 3;
-    const farMinAlt = activeTier <= 1 ? 700 : 0;
-    const closeMaxAlt = activeTier <= 1 ? 700 : 0;
+    const wideRadius: RegionalPhotoRadius = (mobileSafe || activeTier <= 1) ? 2 : 3;
+    const farMinAlt = (mobileSafe || activeTier <= 1) ? 700 : 0;
+    const closeMaxAlt = (mobileSafe || activeTier <= 1) ? 700 : 0;
     const photoJob = !insideLegacy
       ? photos.preload(focusX, focusZ, Math.min(Math.max(40, y - ground(focusX, focusZ)), 180), now, {
           radius: closeRadius,
           wideRadius,
-          farRadius: closeRadius === 1 ? 2 : 3,
-          wideTilePx: closeRadius === 1 ? 192 : 256,
-          farTilePx: closeRadius === 1 ? 224 : 256,
+          farRadius: (mobileSafe || closeRadius === 1) ? 2 : 3,
+          wideTilePx: (mobileSafe || closeRadius === 1) ? 192 : 256,
+          farTilePx: (mobileSafe || closeRadius === 1) ? 224 : 256,
           farMinAlt,
           closeMaxAlt,
           idleDisposeSec: 10,
@@ -941,15 +998,37 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
           prefetch: true,
         })
       : Promise.resolve();
-    const patchJobs = targets.map(({ state }) =>
+    // Build and mount the directly covering (dist === 0) patch first without frame-budget contention
+    // from distant surrounding patches, then finish adjacent backdrop patches within the budget.
+    const primaryTargets = targets.filter((t) => t.dist === 0);
+    const secondaryTargets = targets.filter((t) => t.dist > 0);
+    const deadlineAt = performance.now() + timeoutMs;
+    const primaryJobs = primaryTargets.map(({ state }) =>
       startPatchLoad(state, () => stillNeeded() || state.distance <= activeUnload, true),
     );
 
+    if (primaryJobs.length) {
+      let pTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled(primaryJobs),
+          new Promise<void>((resolve) => { pTimer = setTimeout(resolve, Math.max(timeoutMs, 14000)); }),
+        ]);
+      } finally {
+        if (pTimer !== undefined) clearTimeout(pTimer);
+      }
+    }
+    if (!stillNeeded()) return;
+
+    const secondaryJobs = secondaryTargets.map(({ state }) =>
+      startPatchLoad(state, () => stillNeeded() || state.distance <= activeUnload, true),
+    );
+    const remainingMs = Math.max(1200, deadlineAt - performance.now());
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        Promise.allSettled([...patchJobs, photoJob]),
-        new Promise<void>(resolve => { timer = setTimeout(resolve, timeoutMs); }),
+        Promise.allSettled([...secondaryJobs, photoJob]),
+        new Promise<void>(resolve => { timer = setTimeout(resolve, remainingMs); }),
       ]);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
@@ -961,7 +1040,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     const handoff=states.filter(({patch:{box:b}})=>b[0]<BAY_HANDOFF.x && b[2]>k[0] && b[3]>BAY_HANDOFF.z && b[1]<k[3]);
     return handoff.length>0 && handoff.every(s=>s.mesh);
   };
-  return {bounds:grid.box,ground,canopy,update,preloadArea,bayHandoffReady,setQualityTier:applyQualityTier,setPhotoCacheLimit:photos.setCacheLimit,imagery:{uDistrict,uDistrictBox,uInset,uInsetBox},boundaryMask};
+  return {bounds:grid.box,ground,canopy,update,preloadArea,bayHandoffReady,setQualityTier:applyQualityTier,setMobileSafeMode,trimDistant,setPhotoCacheLimit:photos.setCacheLimit,imagery:{uDistrict,uDistrictBox,uInset,uInsetBox},boundaryMask};
 }
 
 /** Zero-network warmup proxy for the regional-ground terrain/sea shader on no-KHR devices. */
@@ -998,5 +1077,6 @@ export function createRegionalGroundWarmupMesh(env:Env):{
     polygonOffsetFactor:-1,
     polygonOffsetUnits:-2,
   });
+  material.customProgramCacheKey = () => 'regional-ground-v1';
   return {mesh:new THREE.Mesh(geo,material),material,disposeGeometry:()=>geo.dispose()};
 }

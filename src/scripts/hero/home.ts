@@ -14,7 +14,7 @@ import { createSkyTime, wrapDay } from './sky-time';
 import { mountGlassRefraction } from './glisse-refraction';
 import { enhanceSelect } from './custom-select';
 import { refreshCustomScrollbars } from '../custom-scrollbar';
-import { BIRD_SPEED_DEFAULT, SCENIC_FLIGHT_PLANS, clampBirdSpeed } from './flight-prefs';
+import { BIRD_SPEED_DEFAULT, SCENIC_FLIGHT_PLANS, clampBirdSpeed, projectCockpitHgs } from './flight-prefs';
 import { parseWeatherChoice, WEATHER_STORAGE_KEY, type WeatherChoice } from './cloud-weather';
 import { parseSoundMode, SOUND_STORAGE_KEY, type SoundMode } from './sound-prefs';
 import type { TourRect } from './map-tour';
@@ -859,10 +859,44 @@ export async function startHome(driver?: SceneDriver) {
   const instStall = hero.querySelector<HTMLElement>('[data-inst-stall]');
   const instGearWarn = hero.querySelector<HTMLElement>('[data-inst-gear-warn]');
   const instLoading = hero.querySelector<HTMLElement>('[data-inst-loading]');
+  const instMach = hero.querySelector<HTMLElement>('[data-inst-mach]');
+  const instGload = hero.querySelector<HTMLElement>('[data-inst-gload]');
+  const instSpoilers = hero.querySelector<HTMLElement>('[data-inst-spoilers]');
+  const instReverser = hero.querySelector<HTMLElement>('[data-inst-reverser]');
   const instRwy = hero.querySelector<HTMLElement>('[data-inst-rwy]');
   const instLocNeedle = hero.querySelector<HTMLElement>('[data-inst-loc]');
   const instGsNeedle = hero.querySelector<HTMLElement>('[data-inst-gs]');
   const papiDots = Array.from(hero.querySelectorAll<HTMLElement>('[data-papi-dot]'));
+  const flightPfdHud = hero.querySelector<HTMLElement>('[data-flight-pfd]');
+  const pfdHorizon = hero.querySelector<SVGGElement>('[data-pfd-horizon]');
+  const pfdGsRef = hero.querySelector<SVGElement>('[data-pfd-gs-ref]');
+  const pfdBankPtr = hero.querySelector<SVGGElement>('[data-pfd-bank-ptr]');
+  const pfdFpv = hero.querySelector<SVGGElement>('[data-pfd-fpv]');
+  const pfdHdg = hero.querySelector<SVGTextElement>('[data-pfd-hdg]');
+  const pfdSvg = hero.querySelector<SVGSVGElement>('.flight-pfd-svg');
+  const pfdRungs = Array.from(hero.querySelectorAll<SVGGElement>('[data-pfd-rung]')).map((el) => ({
+    el,
+    deg: Number(el.dataset.pfdRung) || 0,
+  }));
+  let lastPfdPxPerDeg = -1;
+  const pfdSpd = hero.querySelector<SVGTextElement>('[data-pfd-spd]');
+  const pfdMach = hero.querySelector<SVGTextElement>('[data-pfd-mach]');
+  const pfdGload = hero.querySelector<SVGTextElement>('[data-pfd-gload]');
+  const pfdAltUnit = hero.querySelector<SVGTextElement>('[data-pfd-alt-unit]');
+  const pfdAlt = hero.querySelector<SVGTextElement>('[data-pfd-alt]');
+  const pfdAltM = hero.querySelector<SVGTextElement>('[data-pfd-alt-m]');
+  const pfdVsi = hero.querySelector<SVGTextElement>('[data-pfd-vsi]');
+  const pfdRaGroup = hero.querySelector<SVGGElement>('[data-pfd-ra-group]');
+  const pfdRa = hero.querySelector<SVGTextElement>('[data-pfd-ra]');
+  const pfdIlsLoc = hero.querySelector<SVGGElement>('[data-pfd-ils-loc]');
+  const pfdLocDiamond = hero.querySelector<SVGPolygonElement>('[data-pfd-loc-diamond]');
+  const pfdIlsGs = hero.querySelector<SVGGElement>('[data-pfd-ils-gs]');
+  const pfdGsDiamond = hero.querySelector<SVGPolygonElement>('[data-pfd-gs-diamond]');
+  const pfdFlaps = hero.querySelector<HTMLElement>('[data-pfd-flaps]');
+  const pfdGear = hero.querySelector<HTMLElement>('[data-pfd-gear]');
+  const pfdSpoilers = hero.querySelector<HTMLElement>('[data-pfd-spoilers]');
+  const pfdReverser = hero.querySelector<HTMLElement>('[data-pfd-reverser]');
+  const pfdStall = hero.querySelector<HTMLElement>('[data-pfd-stall]');
   const navDest = hero.querySelector<HTMLElement>('[data-nav-dest]');
   const navDist = hero.querySelector<HTMLElement>('[data-nav-dist]');
   const navBrg = hero.querySelector<HTMLElement>('[data-nav-brg]');
@@ -927,16 +961,64 @@ export async function startHome(driver?: SceneDriver) {
   const setHidden = (el: HTMLElement | null | undefined, hide: boolean) => {
     if (el && el.hidden !== hide) el.hidden = hide;
   };
-  const setText = (el: HTMLElement | null | undefined, text: string) => {
+  const setSvgHidden = (el: SVGElement | null | undefined, hide: boolean) => {
+    if (el && el.classList.contains('is-hidden') !== hide) el.classList.toggle('is-hidden', hide);
+  };
+  const setText = (el: Element | null | undefined, text: string) => {
     if (el && el.textContent !== text) el.textContent = text;
   };
   const setAttr = (el: Element | null | undefined, name: string, value: string) => {
     if (el && el.getAttribute(name) !== value) el.setAttribute(name, value);
   };
+  const setClass = (el: Element | null | undefined, cls: string, on: boolean) => {
+    if (el && el.classList.contains(cls) !== on) el.classList.toggle(cls, on);
+  };
+  const setTransform = (el: HTMLElement | SVGElement | null | undefined, value: string) => {
+    if (el && el.style.transform !== value) el.style.transform = value;
+  };
+  type FlightCameraModeExt = FlightHudSnapshot['cameraMode'] | 'first-person';
+  type FlightHudSnapshotExt = Omit<FlightHudSnapshot, 'cameraMode'> & {
+    cameraMode?: FlightCameraModeExt;
+    gearDeploy?: number;
+    pitchDeg?: number;
+    bankDeg?: number;
+    flightPathDeg?: number;
+    camYawDeg?: number;
+    camPitchDeg?: number;
+    camRollDeg?: number;
+    camFovDeg?: number;
+    gLoad?: number;
+    machNumber?: number;
+    spoilers?: number;
+    reverser?: number;
+    touchdownZoneM?: number;
+  };
+  const computeIsaMach = (speedMps: number, altAslM: number): number => {
+    const tempK = Math.max(216.65, 288.15 - 0.0065 * Math.max(0, altAslM));
+    const soundMps = 340.294 * Math.sqrt(tempK / 288.15);
+    return soundMps > 1 ? speedMps / soundMps : 0;
+  };
+  const syncCameraViewButton = (isAirliner: boolean, camMode: FlightCameraModeExt) => {
+    if (!airlinerCamBtn) return;
+    const isFirstPerson = camMode === 'cockpit' || camMode === 'first-person';
+    setText(
+      airlinerCamBtn,
+      isAirliner
+        ? (en ? (isFirstPerson ? 'Cockpit' : 'Chase') : (isFirstPerson ? 'コクピット' : '追尾'))
+        : (en ? (isFirstPerson ? 'Eagle Eye' : 'Chase') : (isFirstPerson ? 'ワシ目線' : '追尾')),
+    );
+    setAttr(airlinerCamBtn, 'aria-pressed', String(isFirstPerson));
+    const tip = isAirliner
+      ? (en ? 'Toggle Chase / Cockpit view (V)' : '追尾 / コクピット視点切替 (V)')
+      : (en ? 'Toggle Chase / Eagle Eye view (V)' : '追尾 / ワシ目線切替 (V)');
+    if (airlinerCamBtn.title !== tip) airlinerCamBtn.title = tip;
+  };
   const renderFlightHud = (snap: FlightHudSnapshot | null) => {
     lastFlightSnap = snap;
+    const ext = snap as FlightHudSnapshotExt | null;
     const active = Boolean(snap && snap.flying);
     const isAirliner = active && snap!.vehicle === 'airliner';
+    const camMode: FlightCameraModeExt = ext?.cameraMode ?? 'chase';
     if (hero.classList.contains('is-airliner') !== isAirliner) {
       hero.classList.toggle('is-airliner', isAirliner);
     }
@@ -949,8 +1031,14 @@ export async function startHome(driver?: SceneDriver) {
     setHidden(eagleCtrls, isAirliner);
     setHidden(airlinerCtrls, !isAirliner);
     setHidden(flightApproachHud, !isAirliner);
+    syncCameraViewButton(isAirliner, active ? camMode : 'chase');
 
-    if (!active || !snap) {
+    if (!active || !snap || !ext) {
+      setHidden(flightPfdHud, true);
+      setHidden(instMach, true);
+      setHidden(instGload, true);
+      setHidden(instSpoilers, true);
+      setHidden(instReverser, true);
       setHidden(eagleBadge, true);
       eagleBadge?.classList.remove('is-thermal');
       setHidden(flightTouchdownCard, true);
@@ -969,6 +1057,11 @@ export async function startHome(driver?: SceneDriver) {
     }
 
     if (!isAirliner) {
+      setHidden(flightPfdHud, true);
+      setHidden(instMach, true);
+      setHidden(instGload, true);
+      setHidden(instSpoilers, true);
+      setHidden(instReverser, true);
       setHidden(flightTouchdownCard, true);
       setHidden(flightNavRow, true);
       syncMinimapFlightPlan(null);
@@ -1025,23 +1118,24 @@ export async function startHome(driver?: SceneDriver) {
       setText(airlinerFlapsBtn, `F${snap.flaps}`);
       setAttr(airlinerFlapsBtn, 'aria-pressed', String(snap.flaps > 0));
     }
+    const gearDeploy =
+      typeof ext.gearDeploy === 'number' && Number.isFinite(ext.gearDeploy)
+        ? ext.gearDeploy
+        : snap.gearDown
+          ? 1
+          : 0;
+    const gearInTransit = gearDeploy > 0.05 && gearDeploy < 0.95;
+    const gearLockedDown = gearDeploy >= 0.95;
     if (airlinerGearBtn) {
       setText(
         airlinerGearBtn,
-        en
-          ? (snap.gearDown ? 'Gear DN' : 'Gear UP')
-          : (snap.gearDown ? '脚 DOWN' : '脚 UP'),
+        gearInTransit
+          ? (en ? 'Gear TR' : '脚 移動中')
+          : en
+            ? (gearLockedDown ? 'Gear DN' : 'Gear UP')
+            : (gearLockedDown ? '脚 DOWN' : '脚 UP'),
       );
       setAttr(airlinerGearBtn, 'aria-pressed', String(snap.gearDown));
-    }
-    if (airlinerCamBtn) {
-      setText(
-        airlinerCamBtn,
-        en
-          ? (snap.cameraMode === 'cockpit' ? 'Cockpit' : 'Chase')
-          : (snap.cameraMode === 'cockpit' ? '機首視点' : '追尾視点'),
-      );
-      setAttr(airlinerCamBtn, 'aria-pressed', String(snap.cameraMode === 'cockpit'));
     }
     setAttr(airlinerAssistBtn, 'aria-pressed', String(snap.assistEnabled));
     const warpArmed = Boolean(snap.warpArmed ?? snap.cruiseWarp);
@@ -1074,10 +1168,12 @@ export async function startHome(driver?: SceneDriver) {
       setText(birdBrakeBtn, en ? 'Brake' : 'ブレーキ');
     }
 
-    setText(instSpd, `${Math.round(snap.speedKt)} kt`);
+    const speedKtInt = Math.round(snap.speedKt);
+    setText(instSpd, `${speedKtInt} kt`);
     const rawHdg = snap.headingDeg ?? demo?.getTelemetry().headingDeg ?? 0;
     const hdgDeg = Math.round(((rawHdg % 360) + 360) % 360) % 360;
-    setText(instHdg, `${String(hdgDeg).padStart(3, '0')}°`);
+    const hdgText = `${String(hdgDeg).padStart(3, '0')}°`;
+    setText(instHdg, hdgText);
     const fl = snap.flightLevel ?? snap.flightPlan?.flightLevel ?? null;
     setText(instAltLbl, en ? 'ALT' : '高度');
     if (fl != null) {
@@ -1085,10 +1181,43 @@ export async function startHome(driver?: SceneDriver) {
     } else {
       setText(instAlt, `${Math.round(snap.altitudeAslM)} m`);
     }
+    const fpmRounded = Math.round(snap.verticalSpeedFpm / 10) * 10;
+    const fpmSign = fpmRounded >= 0 ? '+' : '';
     if (instVsi) {
-      const fpm = Math.round(snap.verticalSpeedFpm / 10) * 10;
-      setText(instVsi, `${fpm >= 0 ? '+' : ''}${fpm} fpm`);
+      setText(instVsi, `${fpmSign}${fpmRounded} fpm`);
     }
+
+    // Optional aerodynamic & system telemetry (gracefully handles pre-wire & wired snapshots)
+    const spoilers = typeof ext.spoilers === 'number' && Number.isFinite(ext.spoilers) ? ext.spoilers : 0;
+    const reverser = typeof ext.reverser === 'number' && Number.isFinite(ext.reverser) ? ext.reverser : 0;
+    const gLoad = typeof ext.gLoad === 'number' && Number.isFinite(ext.gLoad) ? ext.gLoad : 1;
+    const aboveFl100 = snap.altitudeAslM >= 3000 || (fl != null && fl >= 100);
+    const machVal =
+      typeof ext.machNumber === 'number' && Number.isFinite(ext.machNumber)
+        ? ext.machNumber
+        : aboveFl100
+          ? computeIsaMach(snap.speedMps, snap.altitudeAslM)
+          : 0;
+    const showMach = aboveFl100 && machVal >= 0.25;
+    const machText = `M${machVal.toFixed(2)}`;
+    setHidden(instMach, !showMach);
+    if (showMach) setText(instMach, machText);
+
+    const showGload = Math.abs(gLoad - 1) > 0.25;
+    const gLoadText = `${gLoad.toFixed(1)}G`;
+    const gCaution = gLoad >= 2.2 || gLoad <= 0.3;
+    setHidden(instGload, !showGload);
+    if (showGload) {
+      setText(instGload, gLoadText);
+      setClass(instGload, 'is-caution', gCaution);
+    }
+
+    const showSpoilers = spoilers > 0.15;
+    setHidden(instSpoilers, !showSpoilers);
+    const showReverser = reverser > 0.15;
+    setHidden(instReverser, !showReverser);
+    if (showReverser) setClass(instReverser, 'is-transit', reverser < 0.5);
+
     setHidden(instStall, !snap.stallWarning);
     setHidden(instGearWarn, !snap.gearWarning);
     setHidden(instLoading, !snap.loadingItami);
@@ -1106,17 +1235,146 @@ export async function startHome(driver?: SceneDriver) {
         setText(instRwy, `${app.runwayLabel} · ${distTxt}`);
       }
       if (instLocNeedle) {
-        const nextLeft = `${(50 + Math.max(-2.5, Math.min(2.5, app.localizerDots)) * 18).toFixed(1)}%`;
+        const locClamped = Math.max(-2.5, Math.min(2.5, app.localizerDots));
+        const nextLeft = `${(50 - locClamped * 16.8).toFixed(1)}%`;
         if (instLocNeedle.style.left !== nextLeft) instLocNeedle.style.left = nextLeft;
       }
       if (instGsNeedle) {
-        const nextLeft = `${(50 + Math.max(-2.5, Math.min(2.5, app.glideSlopeDots)) * 18).toFixed(1)}%`;
-        if (instGsNeedle.style.left !== nextLeft) instGsNeedle.style.left = nextLeft;
+        const gsClamped = Math.max(-2.5, Math.min(2.5, app.glideSlopeDots));
+        const nextTop = `${(50 + gsClamped * 16.8).toFixed(1)}%`;
+        if (instGsNeedle.style.top !== nextTop) instGsNeedle.style.top = nextTop;
       }
       papiDots.forEach((dot, idx) => {
         const white = Boolean(app.papiWhiteLeftToRight[idx]);
         if (dot.classList.contains('is-white') !== white) dot.classList.toggle('is-white', white);
       });
+    }
+
+    // Collimated 787 HGS / PFD overlay (cockpit view only — mathematically projected from actual camera pose & FOV)
+    const showPfd = camMode === 'cockpit';
+    setHidden(flightPfdHud, !showPfd);
+    if (showPfd && flightPfdHud) {
+      const pitchDeg =
+        typeof ext.pitchDeg === 'number' && Number.isFinite(ext.pitchDeg)
+          ? ext.pitchDeg
+          : (demo?.getTelemetry().pitchDeg ?? 0);
+      const bankDeg =
+        typeof ext.bankDeg === 'number' && Number.isFinite(ext.bankDeg) ? ext.bankDeg : 0;
+      const flightPathDeg =
+        typeof ext.flightPathDeg === 'number' && Number.isFinite(ext.flightPathDeg)
+          ? ext.flightPathDeg
+          : snap.speedMps > 5
+            ? Math.asin(Math.max(-1, Math.min(1, snap.verticalSpeedMps / snap.speedMps))) * (180 / Math.PI)
+            : 0;
+      const camYawDeg =
+        typeof ext.camYawDeg === 'number' && Number.isFinite(ext.camYawDeg) ? ext.camYawDeg : rawHdg;
+      const camPitchDeg =
+        typeof ext.camPitchDeg === 'number' && Number.isFinite(ext.camPitchDeg)
+          ? ext.camPitchDeg
+          : pitchDeg - 2.6;
+      const camRollDeg =
+        typeof ext.camRollDeg === 'number' && Number.isFinite(ext.camRollDeg)
+          ? ext.camRollDeg
+          : bankDeg * 0.45;
+      const camFovDeg =
+        typeof ext.camFovDeg === 'number' && Number.isFinite(ext.camFovDeg) ? ext.camFovDeg : 40;
+      const svgRectH = pfdSvg ? pfdSvg.getBoundingClientRect().height : 0;
+      const proj = projectCockpitHgs({
+        camYawDeg,
+        camPitchDeg,
+        camRollDeg,
+        camFovDeg,
+        aircraftYawDeg: rawHdg,
+        flightPathDeg,
+        viewportHeightPx: hero.clientHeight || window.innerHeight || 900,
+        svgHeightPx: svgRectH > 20 ? svgRectH : 375,
+      });
+
+      // Reposition pitch-ladder rungs only when angular scale changes (resize/FOV) so text never stretches
+      if (Math.abs(proj.pxPerDeg - lastPfdPxPerDeg) > 0.04) {
+        lastPfdPxPerDeg = proj.pxPerDeg;
+        for (const r of pfdRungs) {
+          r.el.setAttribute('transform', `translate(0 ${(-r.deg * proj.pxPerDeg).toFixed(2)})`);
+        }
+      }
+
+      setTransform(
+        pfdHorizon,
+        `rotate(${proj.horizonRollDeg.toFixed(2)}deg) translateY(${proj.horizonShiftY.toFixed(2)}px)`,
+      );
+      const bankWrapped = ((((bankDeg + 180) % 360) + 360) % 360) - 180;
+      const ptrBank = Math.max(-35, Math.min(35, bankWrapped));
+      setTransform(pfdBankPtr, `rotate(${(-ptrBank).toFixed(2)}deg)`);
+      setTransform(pfdFpv, `translate(${proj.fpvX.toFixed(2)}px, ${proj.fpvY.toFixed(2)}px)`);
+
+      setText(pfdHdg, hdgText);
+      setText(pfdSpd, String(speedKtInt));
+      setSvgHidden(pfdMach, !showMach);
+      if (showMach) setText(pfdMach, machText);
+      setSvgHidden(pfdGload, !showGload);
+      if (showGload) {
+        setText(pfdGload, gLoadText);
+        setClass(pfdGload, 'is-caution', gCaution);
+      }
+
+      if (fl != null) {
+        setText(pfdAltUnit, 'STD FL');
+        setText(pfdAlt, `FL${String(Math.round(fl)).padStart(3, '0')}`);
+      } else {
+        const altFt = Math.max(0, Math.round((snap.altitudeAslM * 3.280839895) / 10) * 10);
+        setText(pfdAltUnit, 'ALT FT');
+        setText(pfdAlt, String(altFt));
+      }
+      setText(pfdAltM, `${Math.round(snap.altitudeAslM)} m`);
+      setText(pfdVsi, `${fpmSign}${fpmRounded} FPM`);
+
+      const showRa = snap.altitudeAglM < 160;
+      setSvgHidden(pfdRaGroup, !showRa);
+      if (showRa) {
+        const rawRaFt = Math.max(0, snap.altitudeAglM * 3.280839895);
+        const raFt =
+          rawRaFt >= 100
+            ? Math.round(rawRaFt / 10) * 10
+            : rawRaFt >= 20
+              ? Math.round(rawRaFt / 5) * 5
+              : Math.round(rawRaFt);
+        setText(pfdRa, `RA ${raFt}`);
+        setClass(pfdRaGroup, 'is-caution', snap.gearWarning || (rawRaFt < 150 && !snap.gearDown));
+      }
+
+      const showPfdIls = Boolean(app?.inApproachCone);
+      setSvgHidden(pfdIlsLoc, !showPfdIls);
+      setSvgHidden(pfdIlsGs, !showPfdIls);
+      setSvgHidden(pfdGsRef, !showPfdIls);
+      if (showPfdIls && app) {
+        const locDots = Math.max(-2.5, Math.min(2.5, app.localizerDots));
+        const gsDots = Math.max(-2.5, Math.min(2.5, app.glideSlopeDots));
+        setTransform(pfdLocDiamond, `translateX(${(-locDots * 24).toFixed(1)}px)`);
+        setClass(pfdLocDiamond, 'is-captured', Math.abs(locDots) < 0.25);
+        setTransform(pfdGsDiamond, `translateY(${(gsDots * 20).toFixed(1)}px)`);
+        setClass(pfdGsDiamond, 'is-captured', Math.abs(gsDots) < 0.25);
+      }
+
+      const showFlapsAnn = snap.flaps > 0;
+      setHidden(pfdFlaps, !showFlapsAnn);
+      if (showFlapsAnn) setText(pfdFlaps, `FLAP ${snap.flaps}`);
+
+      const showGearAnn = gearLockedDown || gearInTransit || snap.gearWarning;
+      setHidden(pfdGear, !showGearAnn);
+      if (showGearAnn) {
+        const gearAmber = snap.gearWarning || gearInTransit;
+        setText(pfdGear, snap.gearWarning ? 'GEAR' : gearInTransit ? 'GEAR TR' : 'GEAR DN');
+        setClass(pfdGear, 'is-amber', gearAmber);
+        setClass(pfdGear, 'is-green', !gearAmber);
+      }
+
+      setHidden(pfdSpoilers, !showSpoilers);
+      setHidden(pfdReverser, !showReverser);
+      if (showReverser) {
+        setClass(pfdReverser, 'is-amber', reverser < 0.5);
+        setClass(pfdReverser, 'is-green', reverser >= 0.5);
+      }
+      setHidden(pfdStall, !snap.stallWarning);
     }
 
     const fp = snap.flightPlan ?? null;
@@ -1156,12 +1414,22 @@ export async function startHome(driver?: SceneDriver) {
       if (tdMetaEl) {
         const sinkStr = `-${td.sinkMps.toFixed(1)} m/s (-${Math.round(td.sinkFpm)} fpm)`;
         const errStr = en ? `CL ±${td.centerlineErrM.toFixed(1)} m` : `中心誤差 ${td.centerlineErrM.toFixed(1)} m`;
+        const tdzM =
+          typeof ext.touchdownZoneM === 'number' && Number.isFinite(ext.touchdownZoneM)
+            ? ext.touchdownZoneM
+            : typeof td.alongM === 'number' && Number.isFinite(td.alongM)
+              ? td.alongM
+              : null;
+        const tdzStr =
+          tdzM !== null
+            ? (en ? ` · TDZ ${Math.round(tdzM)}m` : ` · 接地位置 ${Math.round(tdzM)}m`)
+            : '';
         const rollStr = snap.airlinerPhase === 'rollout'
           ? (en ? ` · Braking ${Math.round(snap.speedKt)} kt` : ` · 減速中 ${Math.round(snap.speedKt)} kt`)
           : snap.airlinerPhase === 'stopped'
             ? (en ? ' · Stopped' : ' · 停止完了')
             : '';
-        setText(tdMetaEl, `${td.runwayLabel} · ${sinkStr} · ${errStr}${rollStr}`);
+        setText(tdMetaEl, `${td.runwayLabel} · ${sinkStr} · ${errStr}${tdzStr}${rollStr}`);
       }
       if (itamiRetryBtn) {
         const retryMeta = findRunwayMeta(snap.lastTouchdownRunwayId ?? snap.approachRunwayId ?? (airportApproachSelect?.value || 'itm-32L'));
@@ -1195,6 +1463,12 @@ export async function startHome(driver?: SceneDriver) {
     if (airlinerWarpBtn) {
       airlinerWarpBtn.textContent = en ? 'Warp' : '高速巡航';
       airlinerWarpBtn.setAttribute('aria-pressed', String(Boolean(lastFlightSnap?.warpArmed ?? lastFlightSnap?.cruiseWarp)));
+    }
+    if (airlinerAssistBtn) {
+      airlinerAssistBtn.textContent = en ? 'Assist' : 'アシスト';
+      airlinerAssistBtn.title = en
+        ? 'Bank limit (±35°) & gentle landing assist (OFF for 360° free roll)'
+        : '傾き制限(±35°)＋着陸アシスト（OFFで360°自由ロール）';
     }
     if (airportApproachSelect) {
       airportApproachSelect.setAttribute('aria-label', en ? 'Choose landing airport & runway' : '着陸する空港・滑走路を選択');
@@ -1238,6 +1512,8 @@ export async function startHome(driver?: SceneDriver) {
     if (instVsiLbl) instVsiLbl.textContent = en ? 'V/S' : '昇降';
     if (instStall) instStall.textContent = en ? 'STALL' : '失速注意';
     if (instGearWarn) instGearWarn.textContent = en ? 'GEAR' : '脚未展開';
+    if (instSpoilers) instSpoilers.title = en ? 'Speedbrakes deployed' : 'スピードブレーキ展開中';
+    if (instReverser) instReverser.title = en ? 'Thrust reversers deployed' : '逆噴射作動中';
     const activeRunwayId = lastFlightSnap?.lastTouchdownRunwayId ?? lastFlightSnap?.approachRunwayId ?? (airportApproachSelect?.value || 'itm-32L');
     const activeMeta = findRunwayMeta(activeRunwayId);
     if (instLoading) {
@@ -1989,6 +2265,7 @@ export async function startHome(driver?: SceneDriver) {
     stage.style.setProperty('--fb', `linear-gradient(${look.zenith.getStyle()}, ${look.mid.getStyle()} 55%, ${look.horizon.getStyle()} 85%, #05070c)`);
     document.dispatchEvent(new Event('hero:error'));
   };
+  let onMinimapContextRestored: (() => void) | null = null;
   let mounted = null;
   try { mounted = driver?.mountStage(
     stage,
@@ -2031,7 +2308,10 @@ export async function startHome(driver?: SceneDriver) {
         onProgress: progress => document.dispatchEvent(new CustomEvent('hero:progress', {detail:progress})),
         onBuilt: invalidate,
         onContextLost: () => { if (contextNotice) contextNotice.hidden = false; },
-        onContextRestored: () => { if (contextNotice) contextNotice.hidden = true; },
+        onContextRestored: () => {
+          if (contextNotice) contextNotice.hidden = true;
+          onMinimapContextRestored?.();
+        },
         onQualityChange: (tier, _preset, degradedFromPreset) => {
           activeQualityTier = tier;
           qualityDegradedFromPreset = Boolean(degradedFromPreset);
@@ -3190,7 +3470,9 @@ export async function startHome(driver?: SceneDriver) {
     if (e.detail > 0) airlinerGearBtn.blur();
   });
   airlinerCamBtn?.addEventListener('click', (e) => {
-    demo?.toggleAirlinerCamera();
+    const demoAny = demo as (typeof demo & { toggleFlightCamera?: () => void }) | null;
+    if (demoAny?.toggleFlightCamera) demoAny.toggleFlightCamera();
+    else demo?.toggleAirlinerCamera();
     if (e.detail > 0) airlinerCamBtn.blur();
   });
   airlinerAssistBtn?.addEventListener('click', (e) => {
@@ -3613,6 +3895,7 @@ export async function startHome(driver?: SceneDriver) {
         minimapCtrl = null;
       },
     };
+    onMinimapContextRestored = () => minimap.resize();
     let minimapTimer = 0;
 
     const pushMinimapPose = () => {
@@ -3742,24 +4025,29 @@ export async function startHome(driver?: SceneDriver) {
         : null;
     zoomAttrObserver?.observe(minimapEl, { attributes: true, attributeFilter: ['data-zoom'] });
 
+    const viewsEl = hero.querySelector<HTMLElement>('.views');
     const spotNavEl = hero.querySelector<HTMLElement>('.spot-nav');
     const creditEl = hero.querySelector<HTMLElement>('.credit');
     let lastMinimapMobileTopPx = -1;
     let lastFlightHudH = -1;
     let lastCreditClearPx = -1;
+    let lastApproachTopPx = -1;
+    let lastPfdMobileTopPct = -1;
 
-    /** Batched READ-then-WRITE layout pass for flight HUD clearance & mobile minimap top (zero layout thrash). */
+    /** Batched READ-then-WRITE layout pass preventing overlap between flight HUD, top bars, minimap & PFD. */
     const syncMinimapLayout = (includeMobileTop: boolean) => {
       const isMobile = mobileExplore.matches;
+      const approachVisible = Boolean(flightApproachHud && !flightApproachHud.hidden);
       // --- READ PHASE ---
-      const heroRect = (includeMobileTop && isMobile) || (creditEl && !isMobile) ? hero.getBoundingClientRect() : null;
+      const needHeroRect = isMobile || Boolean(creditEl) || approachVisible;
+      const heroRect = needHeroRect ? hero.getBoundingClientRect() : null;
       const creditRect = creditEl && !isMobile ? creditEl.getBoundingClientRect() : null;
-      const birdHudH = birdHud && !birdHud.hidden ? Math.ceil(birdHud.getBoundingClientRect().height) : 0;
-      const controlsRect = includeMobileTop && isMobile ? heroControls?.getBoundingClientRect() : null;
-      const navRect = includeMobileTop && isMobile && !(controlsRect && controlsRect.height > 0) ? spotNavEl?.getBoundingClientRect() : null;
-      const approachRect = includeMobileTop && isMobile && flightApproachHud && !flightApproachHud.hidden
-        ? flightApproachHud.getBoundingClientRect()
-        : null;
+      const birdHudRect = birdHud && !birdHud.hidden ? birdHud.getBoundingClientRect() : null;
+      const birdHudH = birdHudRect ? Math.ceil(birdHudRect.height) : 0;
+      const viewsRect = !isMobile && approachVisible && viewsEl ? viewsEl.getBoundingClientRect() : null;
+      const spotNavRect = (isMobile || approachVisible) && spotNavEl ? spotNavEl.getBoundingClientRect() : null;
+      const controlsRect = isMobile ? heroControls?.getBoundingClientRect() : null;
+      const approachRect = approachVisible ? flightApproachHud!.getBoundingClientRect() : null;
 
       // --- WRITE PHASE ---
       if (creditRect && heroRect && creditRect.height > 0 && heroRect.height > 0) {
@@ -3785,6 +4073,65 @@ export async function startHome(driver?: SceneDriver) {
         hero.style.removeProperty('--flight-hud-h');
       }
 
+      // Compute collision-free top offset for the airliner speed/altitude/ILS instrument card (.flight-approach-hud)
+      let resolvedApproachBottom = 0;
+      if (approachVisible && approachRect && heroRect && heroRect.height > 0) {
+        let nextApproachTop = -1;
+        if (isMobile) {
+          const activeTopRect = controlsRect && controlsRect.height > 0 ? controlsRect : spotNavRect;
+          if (activeTopRect && activeTopRect.height > 0) {
+            nextApproachTop = Math.max(96, Math.round(activeTopRect.bottom - heroRect.top + 8));
+          }
+        } else {
+          const topBarRight = Math.max(
+            viewsRect && viewsRect.height > 0 ? viewsRect.right : 0,
+            spotNavRect && spotNavRect.height > 0 ? spotNavRect.right : 0,
+          );
+          const topBarBottom = Math.max(
+            viewsRect && viewsRect.height > 0 ? viewsRect.bottom : 0,
+            spotNavRect && spotNavRect.height > 0 ? spotNavRect.bottom : 0,
+          );
+          const row1Top =
+            viewsRect && viewsRect.height > 0
+              ? Math.round(viewsRect.top - heroRect.top)
+              : hero.classList.contains('is-minimal')
+                ? 14
+                : 78;
+          const collidesHorizontally = topBarRight > 0 && approachRect.left < topBarRight + 16;
+          if (collidesHorizontally && topBarBottom > 0) {
+            nextApproachTop = Math.round(topBarBottom - heroRect.top + 10);
+          } else {
+            nextApproachTop = Math.max(58, row1Top);
+          }
+        }
+        if (nextApproachTop >= 0) {
+          resolvedApproachBottom = heroRect.top + nextApproachTop + approachRect.height;
+          if (nextApproachTop !== lastApproachTopPx) {
+            lastApproachTopPx = nextApproachTop;
+            hero.style.setProperty('--flight-approach-top', `${nextApproachTop}px`);
+          }
+        }
+      } else if (lastApproachTopPx !== -1) {
+        lastApproachTopPx = -1;
+        hero.style.removeProperty('--flight-approach-top');
+      }
+
+      // Keep mobile cockpit PFD centered cleanly inside the clear sky gap between top HUD and bottom dock
+      if (isMobile && heroRect && heroRect.height > 0 && approachVisible && birdHudRect && birdHudRect.height > 0) {
+        const skyTop = Math.max(resolvedApproachBottom, approachRect?.bottom ?? 0) + 12;
+        const skyBottom = birdHudRect.top - 12;
+        if (skyBottom > skyTop + 120) {
+          const midPct = Math.max(48, Math.min(58, Math.round(((skyTop + skyBottom) * 0.5 - heroRect.top) / heroRect.height * 100)));
+          if (midPct !== lastPfdMobileTopPct) {
+            lastPfdMobileTopPct = midPct;
+            hero.style.setProperty('--flight-pfd-mobile-top', `${midPct}%`);
+          }
+        }
+      } else if (lastPfdMobileTopPct !== -1) {
+        lastPfdMobileTopPct = -1;
+        hero.style.removeProperty('--flight-pfd-mobile-top');
+      }
+
       if (includeMobileTop) {
         if (!isMobile) {
           if (lastMinimapMobileTopPx !== -1) {
@@ -3792,11 +4139,12 @@ export async function startHome(driver?: SceneDriver) {
             hero.style.removeProperty('--minimap-mobile-top');
           }
         } else if (heroRect) {
-          const activeRect = controlsRect && controlsRect.height > 0 ? controlsRect : navRect;
+          const activeRect = controlsRect && controlsRect.height > 0 ? controlsRect : spotNavRect;
           if (activeRect && activeRect.height > 0) {
             let bottomEdge = activeRect.bottom;
-            if (approachRect && approachRect.height > 0) bottomEdge = Math.max(bottomEdge, approachRect.bottom);
-            const topPx = Math.max(96, Math.round(bottomEdge - heroRect.top + 10));
+            if (resolvedApproachBottom > 0) bottomEdge = Math.max(bottomEdge, resolvedApproachBottom);
+            else if (approachRect && approachRect.height > 0) bottomEdge = Math.max(bottomEdge, approachRect.bottom);
+            const topPx = Math.max(96, Math.round(bottomEdge - heroRect.top + 8));
             if (topPx !== lastMinimapMobileTopPx) {
               lastMinimapMobileTopPx = topPx;
               hero.style.setProperty('--minimap-mobile-top', `${topPx}px`);
@@ -3844,11 +4192,15 @@ export async function startHome(driver?: SceneDriver) {
     window.addEventListener('resize', scheduleLayoutSync);
 
     const birdHudResizeObserver =
-      typeof ResizeObserver !== 'undefined' && (birdHud || creditEl)
+      typeof ResizeObserver !== 'undefined' && (birdHud || creditEl || flightApproachHud || viewsEl || spotNavEl)
         ? new ResizeObserver(scheduleLayoutSync)
         : null;
     if (birdHud) birdHudResizeObserver?.observe(birdHud);
     if (creditEl) birdHudResizeObserver?.observe(creditEl);
+    if (flightApproachHud) birdHudResizeObserver?.observe(flightApproachHud);
+    if (viewsEl) birdHudResizeObserver?.observe(viewsEl);
+    if (spotNavEl) birdHudResizeObserver?.observe(spotNavEl);
+    if (heroControls) birdHudResizeObserver?.observe(heroControls);
 
     const minimapClassObserver =
       typeof MutationObserver !== 'undefined'
@@ -3858,7 +4210,7 @@ export async function startHome(driver?: SceneDriver) {
     const approachHudObserver =
       typeof MutationObserver !== 'undefined' && flightApproachHud
         ? new MutationObserver(() => {
-            if (mobileExplore.matches && minimapEl.classList.contains('is-visible') && !atlasOpen) scheduleLayoutSync();
+            scheduleLayoutSync();
           })
         : null;
     if (flightApproachHud) {
