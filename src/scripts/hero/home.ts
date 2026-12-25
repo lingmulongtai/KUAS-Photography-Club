@@ -1220,6 +1220,15 @@ export async function startHome(driver?: SceneDriver) {
 
     setHidden(instStall, !snap.stallWarning);
     setHidden(instGearWarn, !snap.gearWarning);
+    if (instLoading && snap.loadingItami) {
+      const loadingMeta = findRunwayMeta(snap.approachRunwayId ?? (airportApproachSelect?.value || 'itm-32L'));
+      setText(
+        instLoading,
+        en
+          ? `Loading ${loadingMeta.airport.en} & surroundings…`
+          : `${loadingMeta.airport.ja}と周辺の地形・街並みを読み込み中…`,
+      );
+    }
     setHidden(instLoading, !snap.loadingItami);
 
     const app = snap.approach;
