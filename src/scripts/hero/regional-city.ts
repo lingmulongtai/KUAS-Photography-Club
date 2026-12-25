@@ -191,7 +191,7 @@ function streetMesh(tile:CompiledTile,materials:THREE.Material[],contains:(p:Poi
 }
 
 async function nearMesh(tile:CompiledTile,materials:THREE.Material[],sacredMat:THREE.Material,env:Env,boundary:Boundary,ground:Ground,
-  architecture:Architecture,lite:boolean,current:()=>boolean):Promise<Entry|null>{
+  architecture:Architecture,lite:boolean,disableDetailStore:boolean,current:()=>boolean):Promise<Entry|null>{
   const maskedPoint=(p:Point)=>{
     if(architecture.contains(p))return true;
     const lp=toLocal(p[1],p[0]);
@@ -272,8 +272,9 @@ async function nearMesh(tile:CompiledTile,materials:THREE.Material[],sacredMat:T
     for(const {city} of cities)city.dispose();
   };
   try{
+    const skipDetails=disableDetailStore ? ()=>true : ()=>false;
     for(const [site,data] of sites){
-      const city=await buildCityAsync(env,{height:ground},data,()=>true,lite ? .6 : 1,current,()=>false,undefined,undefined,false);
+      const city=await buildCityAsync(env,{height:ground},data,()=>true,lite ? .6 : 1,current,skipDetails,undefined,undefined,false);
       if(!city){dispose();return null;}
       releaseObjectGeometriesOnUpload(city.group);
       cities.push({site,city});
@@ -391,7 +392,25 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
     for(const [id,entry] of loaded)if(id.startsWith('12/'))entry.mask?.(near);
   }
   const defaultBudget=regionalBudgetForTier(lite?0:2);
+  let activeTier=defaultBudget.tier;
+  let neighborhoodsDormant=true;
+  const inLegacyUnion=(qx:number,qz:number)=>legacy.some(b=>qx>=b[0] && qx<=b[2] && qz>=b[1] && qz<=b[3]);
+  const insideLegacyUnion=(qx:number,qz:number,margin:number)=>{
+    if(!inLegacyUnion(qx,qz))return false;
+    const diag=margin*0.7071;
+    return inLegacyUnion(qx-margin,qz) && inLegacyUnion(qx+margin,qz)
+      && inLegacyUnion(qx,qz-margin) && inLegacyUnion(qx,qz+margin)
+      && inLegacyUnion(qx-diag,qz-diag) && inLegacyUnion(qx+diag,qz-diag)
+      && inLegacyUnion(qx-diag,qz+diag) && inLegacyUnion(qx+diag,qz+diag);
+  };
+  const tileCoveredByLegacy=(a:{x:number;z:number},b:{x:number;z:number})=>{
+    const mx=(a.x+b.x)*.5,mz=(a.z+b.z)*.5;
+    return inLegacyUnion(a.x,a.z) && inLegacyUnion(b.x,a.z) && inLegacyUnion(a.x,b.z) && inLegacyUnion(b.x,b.z)
+      && inLegacyUnion(mx,a.z) && inLegacyUnion(mx,b.z) && inLegacyUnion(a.x,mz) && inLegacyUnion(b.x,mz)
+      && inLegacyUnion(mx,mz);
+  };
   function plan(px:number,pz:number,dirX:number,dirZ:number,eye:Eye,budget:RegionalQualityBudget){
+    activeTier=budget.tier;
     const lo=ORIGIN.lon+px/M_PER_DEG_LON,la=ORIGIN.lat-pz/M_PER_DEG_LAT;
     const [tx16,ty16]=tileXY(lo,la,16);
     const [ex16,ey16]=tileXY(ORIGIN.lon+eye.x/M_PER_DEG_LON,ORIGIN.lat-eye.z/M_PER_DEG_LAT,16);
@@ -403,11 +422,12 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
     last=signature;
     const jobs:Layer[]=[];
     // Scale the legacy-box skip margin to match detailRadius so approaching Yamashina/Otsu or
-    // Uji/Joyo borders streams adjacent z16 regional buildings & streets before crossing the line.
+    // Uji/Joyo borders streams adjacent z16 regional buildings & streets before crossing the line,
+    // while viewpoints inside the Kyoto/Kameoka union (including seams like Mt. Atago at x=-9470) stay dormant.
     const detailMargin=Math.max(1400,budget.detailRadius*540);
-    const insideKyoto=legacy.some(b=>px>b[0]+detailMargin && px<b[2]-detailMargin && pz>b[1]+detailMargin && pz<b[3]-detailMargin);
+    const insideKyoto=insideLegacyUnion(px,pz,Math.min(detailMargin,1800));
     const forwardSkyExtra=highAlt?0.8:0;
-    for(const zoom of insideKyoto?[12]:[16,12]){
+    for(const zoom of insideKyoto?[]:[16,12]){
       const maxR=zoom===16?budget.detailRadius:budget.skylineRadius;
       const span=Math.ceil(maxR+(zoom===12?forwardSkyExtra:0));
       const [ftx,fty]=zoom===16?[tx16,ty16]:[tx16/16,ty16/16];
@@ -425,7 +445,7 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
         if(radial>limitR)continue;
         const [w,n]=lonLat(x,y,zoom),[e,s]=lonLat(x+1,y+1,zoom);
         const a=toLocal(n,w),b=toLocal(s,e);
-        if(legacy.some(box=>a.x>=box[0] && a.z>=box[1] && b.x<=box[2] && b.z<=box[3]))continue;
+        if(tileCoveredByLegacy(a,b))continue;
         // Load tiles straight ahead first while keeping the outer boundary smooth.
         jobs.push({x,y,zoom,distance:radial*(1-.35*Math.max(0,forward))+(zoom===12?2.2:0)});
       }
@@ -455,8 +475,9 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
     const existing=loadingJobs.get(id);
     if(existing)return existing;
     loading.add(id);
+    const disableDetailStore=lite || activeTier<=1;
     const job=t.zoom===16?queue.compile(t.x,t.y,sampleTile(t.x,t.y,ground))
-      .then(tile=>wanted.has(id)?nearMesh(tile,streetMaterials,sacredMat,env,boundary,ground,architecture,lite,()=>wanted.has(id)):null):
+      .then(tile=>wanted.has(id)?nearMesh(tile,streetMaterials,sacredMat,env,boundary,ground,architecture,lite,disableDetailStore,()=>wanted.has(id)):null):
       readSkyline({x:t.x,y:t.y,legacy},()=>wanted.has(id)).then(data=>data && wanted.has(id)?skylineMesh(data,material,beaconMat):null);
     const wrapped=job.then(async result=>{
       if(result?.mesh){
@@ -484,17 +505,26 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
     loadingJobs.set(id,wrapped);
     return wrapped;
   }
-  function update(x:number,z:number,dirX:number,dirZ:number,now:number,detail:Box|null,eye:Eye,budget:RegionalQualityBudget=defaultBudget,focalPixels=DEFAULT_FOCAL_PIXELS,dt=0){
+  function update(x:number,z:number,dirX:number,dirZ:number,now:number,detail:Box|null,eye:Eye,budget:RegionalQualityBudget=defaultBudget,focalPixels=DEFAULT_FOCAL_PIXELS,dt=0,suppressDetails=false){
+    activeTier=budget.tier;
     let pick: {distance:number;build?:()=>void}={distance:Infinity};
     const schedule:ScheduleDetail=(distance,build)=>{if(distance<pick.distance)pick={distance,build};};
     const lodOpts:CityLodOptions={tier:budget.tier,focalPixels,groundY:ground(eye.x,eye.z),dt};
     for(const entry of loaded.values())if(entry.lod?.(eye,schedule,lodOpts))shadowDirty=true;
-    pick.build?.();
+    if(!suppressDetails)pick.build?.();
     if(shadowDirty && now>=nextShadow){invalidateShadow();shadowDirty=false;nextShadow=now+.25;}
     if(now<next)return;
     next=now+.09;
     architecture.update(eye.x,eye.z,now);
-    neighborhoods.update(x,z,dirX,dirZ,now,detail,eye,budget);
+    const detailMargin=Math.max(1400,budget.detailRadius*540);
+    const insideKyoto=insideLegacyUnion(x,z,Math.min(detailMargin,1800));
+    if(!insideKyoto){
+      neighborhoodsDormant=false;
+      neighborhoods.update(x,z,dirX,dirZ,now,detail,eye,budget);
+    }else if(!neighborhoodsDormant){
+      neighborhoodsDormant=true;
+      neighborhoods.clear();
+    }
     if(landmarkRevision!==architecture.revision){
       landmarkRevision=architecture.revision;shadowDirty=true;
       for(const [id,entry] of loaded)if(id.startsWith('16/'))entry.mask?.(near);
@@ -523,8 +553,10 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
     const timeoutMs=opts?.timeoutMs??8000;
     const stillNeeded=opts?.stillNeeded??(()=>true);
     const now=performance.now()/1000;
+    activeTier=budget.tier;
     architecture.update(eye.x,eye.z,now);
     plan(x,z,dirX,dirZ,eye,budget);
+    const insideKyoto=insideLegacyUnion(x,z,Math.min(Math.max(1400,budget.detailRadius*540),1800));
 
     const nearTargets:[string,Layer][]=[];
     const skyTargets:[string,Layer][]=[];
@@ -543,7 +575,7 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
       }
     };
     const tileWork=Promise.all(Array.from({length:Math.min(concurrency,queueList.length)},()=>worker()));
-    const hoodWork=neighborhoods.preload(x,z,dirX,dirZ,detail,eye,budget,maxNeighborhoods);
+    const hoodWork=insideKyoto?Promise.resolve():neighborhoods.preload(x,z,dirX,dirZ,detail,eye,budget,maxNeighborhoods);
 
     let timer:ReturnType<typeof setTimeout>|undefined;
     try{

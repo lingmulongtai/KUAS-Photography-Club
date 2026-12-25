@@ -103,6 +103,7 @@ export function createSunShadow(
   const last = new THREE.Vector3(0, -1, 0);
   let dirty = true;
   let softDirty = false;
+  let fastFlight = false;
   let disposed = false;
   const onContextLost = () => {
     target.dispose();
@@ -368,6 +369,10 @@ export function createSunShadow(
       if (immediate) dirty = true;
       else softDirty = true;
     },
+    /** Throttle deferred shadow invalidations during high-speed flight to avoid 4096^2 mid-cruise spikes. */
+    setFastFlight(active: boolean) {
+      fastFlight = Boolean(active);
+    },
     /** The first directly lit frame needs the current shadow, including below the horizon at twilight. */
     update(sunDir: THREE.Vector3, directSun: number) {
       if (disposed) return;
@@ -379,12 +384,13 @@ export function createSunShadow(
       }
       const alignment = last.dot(sunDir);
       const now = performance.now();
-      const softDue = softDirty && now - lastRender >= 250;
+      const softInterval = fastFlight ? 900 : 250;
+      const softDue = softDirty && now - lastRender >= softInterval;
       if (!dirty && !softDue && alignment > Math.cos(0.0012)) return;
       // Small movements can reuse a recent map. A time-slider jump needs the
       // new direction immediately, especially for long shadows at low sun.
       const lowSun = sunDir.y < 0.14;
-      const minInterval = lowSun ? 50 : 200;
+      const minInterval = fastFlight ? 900 : (lowSun ? 50 : 200);
       const minJump = lowSun ? 0.45 * Math.PI / 180 : 2 * Math.PI / 180;
       if (!dirty && !softDue && now - lastRender < minInterval && alignment > Math.cos(minJump)) return;
       lastRender = now;

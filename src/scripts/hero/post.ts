@@ -230,6 +230,9 @@ class BirdOverlayPass extends Pass {
     super();
     this.needsSwap = false;
     this.birdScene = new THREE.Scene();
+    // Match main scene light counts so Three's program cache reuses the precompiled bird programs.
+    this.birdScene.add(new THREE.DirectionalLight(0xffffff, 1));
+    this.birdScene.add(new THREE.HemisphereLight(0xffffff, 0x000000, 1));
     this.camera = camera;
     this.getSamples = getSamples;
     this.getOverlayTarget = getOverlayTarget;
@@ -1634,6 +1637,7 @@ export function createPost(
   let sceneWarmupTarget: THREE.WebGLRenderTarget | null = null;
   let sceneWarmupSamples = -1;
   let postWarmupTarget: THREE.WebGLRenderTarget | null = null;
+  let birdOverlayPrepared: Promise<void> | null = null;
 
   const getSceneWarmupTarget = (): THREE.WebGLRenderTarget => {
     if (!sceneWarmupTarget || sceneWarmupSamples !== currentSamples) {
@@ -1677,6 +1681,7 @@ export function createPost(
     sceneWarmupSamples = -1;
     postWarmupTarget?.dispose();
     postWarmupTarget = null;
+    birdOverlayPrepared = null;
     birdOverlayPass.releaseTarget();
     releaseOverlayTarget();
     releaseAllBloomTargets();
@@ -1863,10 +1868,20 @@ export function createPost(
       return birdOverlayPass.compositeMesh;
     },
     prepareBirdOverlay(onProgress?: WarmupProgressListener): Promise<void> {
-      return compileScreenBatch(
+      if (birdOverlayPrepared && !onProgress) return birdOverlayPrepared;
+      const job = compileScreenBatch(
         [{ mesh: birdOverlayPass.compositeMesh, target: composer.writeBuffer }],
         onProgress,
       );
+      if (!birdOverlayPrepared) {
+        const tracked = job.catch((err) => {
+          if (birdOverlayPrepared === tracked) birdOverlayPrepared = null;
+          throw err;
+        });
+        birdOverlayPrepared = tracked;
+        return tracked;
+      }
+      return job;
     },
     prepareBloomPasses(onProgress?: WarmupProgressListener): Promise<void> {
       const bloomBatch = createBloomWarmupBatch();
@@ -1913,7 +1928,16 @@ export function createPost(
       );
       // Warm up FusedFinalPass directly against null (default framebuffer) for zero lazy recompile.
       batchItems.push({ mesh: fusedFinalPass.mesh, target: null });
-      return compileScreenBatch(batchItems, options?.onProgress).finally(() => bloomBatch?.dispose());
+      const batchPromise = compileScreenBatch(batchItems, options?.onProgress).finally(() => bloomBatch?.dispose());
+      if (includeBirdOverlay && !birdOverlayPrepared) {
+        const tracked = batchPromise.catch((err) => {
+          if (birdOverlayPrepared === tracked) birdOverlayPrepared = null;
+          throw err;
+        });
+        birdOverlayPrepared = tracked;
+        return tracked;
+      }
+      return batchPromise;
     },
     prepareOffscreenMeshes(meshes: readonly THREE.Object3D[], onProgress?: WarmupProgressListener): Promise<void> {
       if (!meshes.length) return Promise.resolve();
@@ -2007,6 +2031,7 @@ export function createPost(
     },
     restored() {
       resetFrameFlags();
+      birdOverlayPrepared = null;
       birdOverlayPass.releaseTarget();
       releaseOverlayTarget();
       releaseAllBloomTargets();

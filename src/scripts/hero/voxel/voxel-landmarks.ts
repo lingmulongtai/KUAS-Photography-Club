@@ -2931,7 +2931,7 @@ export async function buildVoxelOsakaLandmarksAsync(
     const child = topChildren[i];
     const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
     const sub = voxelizeThreeObject(child, env, voxelLights, 1.15, {
-      maxDim: 272,
+      maxDim: 168,
       chunkSpan: 140,
       name: child.name ? `voxel-${child.name}` : `voxel-osaka-${i}`,
       srgbVertexColors: true,

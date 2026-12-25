@@ -149,6 +149,12 @@ export function recenterThreshold(agl: number): number {
   return Math.max(600, Math.min(2400, agl * 1.2));
 }
 
+/** Speed-scaled terrain recentering threshold for high-speed airliner cruise. */
+export function airlinerRecenterThreshold(agl: number, speedMps: number): number {
+  const safeSpeed = Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0;
+  return Math.max(recenterThreshold(agl), Math.min(4000, safeSpeed * 12));
+}
+
 /**
  * Advance the 6DoF camera pose one frame using Google Earth Pro-style pivot navigation
  * (`mode === 'earth'`) or free-flight drone navigation (`mode === 'drone'`).

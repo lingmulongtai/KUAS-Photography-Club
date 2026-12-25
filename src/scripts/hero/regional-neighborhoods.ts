@@ -154,7 +154,7 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
     const [ex,ey]=tileXY(ORIGIN.lon+eye.x/M_PER_DEG_LON,ORIGIN.lat-eye.z/M_PER_DEG_LAT,12);
     const maxRadius=budget.neighborhoodRadius;
     const hideRadius=maxRadius+.9;
-    const heading=Math.atan2(dirX,-dirZ),signature=[Math.floor(tx*4),Math.floor(ty*4),Math.round(heading*5),Math.floor(ex*4),Math.floor(ey*4),budget.tier].join('/');
+    const heading=Math.atan2(dirX,-dirZ),signature=[Math.floor(tx*4),Math.floor(ty*4),Math.round(heading*5),Math.floor(ex*4),Math.floor(ey*4),budget.tier,maxRadius].join('/');
     if(signature!==previous){
       previous=signature;
       const jobs:{t:Tile;score:number}[]=[];
@@ -223,5 +223,17 @@ export async function regionalNeighborhoods(scene:THREE.Scene,env:Env,ground:(x:
     const targets=[...wanted.values()].slice(0,maxTiles);
     await Promise.allSettled(targets.map(t=>startTile(t)));
   }
-  return {update,setNear,preload};
+  function clear(){
+    previous='';
+    next=0;
+    wanted.clear();
+    for(const [key,b] of loaded){
+      collider?.unregisterSource('rn-'+key);
+      culler?.unregister(b.group);
+      scene.remove(b.group);
+      dispose(b);
+    }
+    loaded.clear();
+  }
+  return {update,setNear,preload,clear};
 }

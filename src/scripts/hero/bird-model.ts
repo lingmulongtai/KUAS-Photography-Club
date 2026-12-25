@@ -982,7 +982,7 @@ function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[], sceneDepth
 }
 
 function createAmbientFlockMaterial(env: Env, sceneDepth: BirdSceneDepthUniforms): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+  const mat = new THREE.ShaderMaterial({
     uniforms: {
       ...env,
       ...sceneDepth,
@@ -1034,6 +1034,8 @@ function createAmbientFlockMaterial(env: Env, sceneDepth: BirdSceneDepthUniforms
       }
     `,
   });
+  mat.customProgramCacheKey = () => 'bird-ambient-flock-v1';
+  return mat;
 }
 
 interface FlockMember {
@@ -1203,7 +1205,7 @@ function createThermalShimmerMaterial(env: Env, sceneDepth: BirdSceneDepthUnifor
 }
 
 function createWingtipTrailMaterial(env: Env, sceneDepth: BirdSceneDepthUniforms): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+  const mat = new THREE.ShaderMaterial({
     uniforms: {
       ...env,
       ...sceneDepth,
@@ -1252,6 +1254,8 @@ function createWingtipTrailMaterial(env: Env, sceneDepth: BirdSceneDepthUniforms
       }
     `,
   });
+  mat.customProgramCacheKey = () => 'bird-wingtip-trail-v1';
+  return mat;
 }
 
 /**
