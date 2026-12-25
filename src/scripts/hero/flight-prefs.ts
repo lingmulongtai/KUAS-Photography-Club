@@ -156,7 +156,7 @@ export function projectCockpitHgs(input: CockpitHgsInput): CockpitHgsProjection 
   const pxPerDeg = Math.max(3.5, Math.min(28, focalSvg * HGS_RAD));
 
   const camYaw = (Number.isFinite(input.camYawDeg) ? input.camYawDeg : 0) * HGS_RAD;
-  const camPitchDeg = Number.isFinite(input.camPitchDeg) ? Math.max(-75, Math.min(75, input.camPitchDeg)) : 0;
+  const camPitchDeg = Number.isFinite(input.camPitchDeg) ? Math.max(-89, Math.min(89, input.camPitchDeg)) : 0;
   const camPitch = camPitchDeg * HGS_RAD;
   const rawRoll = Number.isFinite(input.camRollDeg) ? input.camRollDeg : 0;
   const camRollDeg = ((((rawRoll + 180) % 360) + 360) % 360) - 180;
