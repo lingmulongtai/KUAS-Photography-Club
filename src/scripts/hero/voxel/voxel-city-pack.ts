@@ -142,9 +142,10 @@ export interface PackedInstancedBuffers {
 export interface PackedExtrudedBuffers {
   vertexCount: number;
   position: Float32Array;
-  normal: Float32Array;
+  normal: Int8Array;
   aWall: Float32Array;
-  aInfo: Float32Array;
+  aInfo: Uint16Array;
+  index: Uint16Array | Uint32Array;
   /** Axis-aligned bounding box [minX, minY, minZ, maxX, maxY, maxZ], or null when empty. */
   bounds: [number, number, number, number, number, number] | null;
 }
@@ -283,6 +284,7 @@ function pushExtrudedTransferables(
   pushTransferBuffer(seen, out, buf.normal);
   pushTransferBuffer(seen, out, buf.aWall);
   pushTransferBuffer(seen, out, buf.aInfo);
+  pushTransferBuffer(seen, out, buf.index);
 }
 
 export function collectPackedResultTransferables(result: PackedVoxelCityResult): Transferable[] {
@@ -484,45 +486,46 @@ function packInstanced(list: readonly PlacedHouse[], pitched: boolean): PackedIn
   };
 }
 
-function packExtruded(list: readonly { p: PolyBuilding; y: number; seed: number }[]): PackedExtrudedBuffers {
-  let capacity = 0;
-  for (let i = 0; i < list.length; i++) {
-    const m = list[i].p.ring.length / 2;
-    capacity += 6 * m + 3 * Math.max(0, m - 2);
+type Extrusion = { p: PolyBuilding; y: number; seed: number };
+
+function packExtruded(list: readonly Extrusion[]): PackedExtrudedBuffers {
+  const steps = packExtrudedSteps(list);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+/** Shared worker/main-thread packer. Keep world-space roof UVs and cumulative
+ * wall distances at full precision even for kilometre-scale outlines. */
+export function* packExtrudedSteps(list: readonly Extrusion[]): Generator<void, PackedExtrudedBuffers> {
+  let capacity = 0, indexCapacity = 0;
+  for (const { p } of list) {
+    const m = p.ring.length / 2;
+    capacity += 5 * m;
+    indexCapacity += 6 * m + 3 * Math.max(0, m - 2);
   }
   const pos = new Float32Array(3 * capacity);
-  const nrm = new Float32Array(3 * capacity);
+  const nrm = new Int8Array(3 * capacity);
   const wall = new Float32Array(2 * capacity);
-  const info = new Float32Array(4 * capacity);
-  let count = 0;
-
-  const tri = (
-    ax: number, ay: number, az: number, au: number, av: number,
-    bx: number, by: number, bz: number, bu: number, bv: number,
-    cx: number, cy: number, cz: number, cu: number, cv: number,
-    nx: number, ny: number, nz: number,
-    i0: number, i1: number, i2: number, i3: number,
-  ) => {
-    const abx = bx - ax, aby = by - ay, abz = bz - az;
-    const acx = cx - ax, acy = cy - ay, acz = cz - az;
-    const dot = (aby * acz - abz * acy) * nx + (abz * acx - abx * acz) * ny + (abx * acy - aby * acx) * nz;
-    const flip = dot < 0;
-    const p1x = flip ? cx : bx, p1y = flip ? cy : by, p1z = flip ? cz : bz, p1u = flip ? cu : bu, p1v = flip ? cv : bv;
-    const p2x = flip ? bx : cx, p2y = flip ? by : cy, p2z = flip ? bz : cz, p2u = flip ? bu : cu, p2v = flip ? bv : cv;
+  const info = new Uint16Array(4 * capacity);
+  // WebGL2 reserves 0xffff for primitive restart.
+  const index = capacity <= 65535 ? new Uint16Array(indexCapacity) : new Uint32Array(indexCapacity);
+  let count = 0, cursor = 0, pointsSinceYield = 0;
+  let code = 0, seedBits = 0, height64 = 0;
+  const vertex = (x: number, y: number, z: number, u: number, v: number, nx: number, ny: number, nz: number) => {
     const o3 = count * 3, o2 = count * 2, o4 = count * 4;
-    pos[o3] = ax; pos[o3 + 1] = ay; pos[o3 + 2] = az;
-    pos[o3 + 3] = p1x; pos[o3 + 4] = p1y; pos[o3 + 5] = p1z;
-    pos[o3 + 6] = p2x; pos[o3 + 7] = p2y; pos[o3 + 8] = p2z;
+    pos[o3] = x; pos[o3 + 1] = y; pos[o3 + 2] = z;
     nrm[o3] = nx; nrm[o3 + 1] = ny; nrm[o3 + 2] = nz;
-    nrm[o3 + 3] = nx; nrm[o3 + 4] = ny; nrm[o3 + 5] = nz;
-    nrm[o3 + 6] = nx; nrm[o3 + 7] = ny; nrm[o3 + 8] = nz;
-    wall[o2] = au; wall[o2 + 1] = av;
-    wall[o2 + 2] = p1u; wall[o2 + 3] = p1v;
-    wall[o2 + 4] = p2u; wall[o2 + 5] = p2v;
-    info[o4] = i0; info[o4 + 1] = i1; info[o4 + 2] = i2; info[o4 + 3] = i3;
-    info[o4 + 4] = i0; info[o4 + 5] = i1; info[o4 + 6] = i2; info[o4 + 7] = i3;
-    info[o4 + 8] = i0; info[o4 + 9] = i1; info[o4 + 10] = i2; info[o4 + 11] = i3;
-    count += 3;
+    wall[o2] = u; wall[o2 + 1] = v;
+    // hash1 is an exact multiple of 2^-32. Keep all bits for stable LOD window hashes.
+    info[o4] = code; info[o4 + 1] = seedBits >>> 16;
+    info[o4 + 2] = height64; info[o4 + 3] = seedBits & 65535;
+    count++;
+  };
+  const triangle = (a: number, b: number, c: number, flip: boolean) => {
+    index[cursor++] = a;
+    index[cursor++] = flip ? c : b;
+    index[cursor++] = flip ? b : c;
   };
 
   let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
@@ -530,6 +533,9 @@ function packExtruded(list: readonly { p: PolyBuilding; y: number; seed: number 
     const { p, y, seed } = list[li];
     const r = p.ring;
     const m = r.length / 2;
+    if (pointsSinceYield >= 96) { yield; pointsSinceYield = 0; }
+    pointsSinceYield += m;
+    if (m < 3) continue;
     const top = y + p.h + buildingSeparation(seed).lift;
     const bottom = y - VOXEL_FOOTING;
     let area = 0;
@@ -548,7 +554,9 @@ function packExtruded(list: readonly { p: PolyBuilding; y: number; seed: number 
     cx /= m;
     cz /= m;
     const campus = inCampus(cx, cz) ? 256 + (isDetailedCampus(p.kind, p.h, cx, cz) ? 512 : 0) : 0;
-    const i0 = p.kind + campus, i1 = seed, i2 = p.h;
+    code = p.kind + campus;
+    seedBits = Math.floor(seed * 4294967296);
+    height64 = Math.min(65535, Math.round(p.h * 64)); // source heights use 0.5 m increments
     if (bottom < minY) minY = bottom;
     if (top > maxY) maxY = top;
     for (let i = 0; i < m; i++) {
@@ -556,10 +564,15 @@ function packExtruded(list: readonly { p: PolyBuilding; y: number; seed: number 
       const ax = r[i * 2], az = r[i * 2 + 1], bx = r[j * 2], bz = r[j * 2 + 1];
       const len = Math.hypot(bx - ax, bz - az);
       if (len < 0.01) continue;
-      const nx = (out * (bz - az)) / len, nz = (-out * (bx - ax)) / len;
-      const u0 = along, u1 = along + len;
-      tri(ax, bottom, az, u0, -VOXEL_FOOTING, bx, bottom, bz, u1, -VOXEL_FOOTING, bx, top, bz, u1, p.h, nx, 0, nz, i0, i1, i2, 0);
-      tri(ax, bottom, az, u0, -VOXEL_FOOTING, bx, top, bz, u1, p.h, ax, top, az, u0, p.h, nx, 0, nz, i0, i1, i2, 0);
+      const nx = Math.round(127 * out * (bz - az) / len);
+      const nz = Math.round(-127 * out * (bx - ax) / len);
+      const u0 = along, u1 = along + len, a = count;
+      vertex(ax, bottom, az, u0, -VOXEL_FOOTING, nx, 0, nz);
+      vertex(bx, bottom, bz, u1, -VOXEL_FOOTING, nx, 0, nz);
+      vertex(bx, top, bz, u1, p.h, nx, 0, nz);
+      vertex(ax, top, az, u0, p.h, nx, 0, nz);
+      triangle(a, a + 1, a + 2, out > 0);
+      triangle(a, a + 2, a + 3, out > 0);
       along = u1;
       if (ax < minX) minX = ax;
       if (ax > maxX) maxX = ax;
@@ -572,23 +585,26 @@ function packExtruded(list: readonly { p: PolyBuilding; y: number; seed: number 
       mEff--;
     }
     const tris = earcut(mEff === m ? r : r.subarray(0, mEff * 2));
+    const roof = count;
+    for (let i = 0; i < mEff; i++) {
+      const x = r[2 * i], z = r[2 * i + 1];
+      vertex(x, top, z, x, z, 0, 127, 0);
+    }
     for (let ti = 0; ti < tris.length; ti += 3) {
-      const a2 = tris[ti] * 2;
-      const b2 = tris[ti + 1] * 2;
-      const c2 = tris[ti + 2] * 2;
-      const ax = r[a2], az = r[a2 + 1];
-      const bx = r[b2], bz = r[b2 + 1];
-      const cx2 = r[c2], cz2 = r[c2 + 1];
-      tri(ax, top, az, ax, az, bx, top, bz, bx, bz, cx2, top, cz2, cx2, cz2, 0, 1, 0, i0, i1, i2, 3);
+      const a = tris[ti], b = tris[ti + 1], c = tris[ti + 2];
+      const ax = r[a * 2], az = r[a * 2 + 1];
+      const crossY = (r[b * 2 + 1] - az) * (r[c * 2] - ax) - (r[b * 2] - ax) * (r[c * 2 + 1] - az);
+      triangle(roof + a, roof + b, roof + c, crossY < 0);
     }
   }
 
   return {
     vertexCount: count,
-    position: pos.slice(0, count * 3),
-    normal: nrm.slice(0, count * 3),
-    aWall: wall.slice(0, count * 2),
-    aInfo: info.slice(0, count * 4),
+    position: count === capacity ? pos : pos.slice(0, count * 3),
+    normal: count === capacity ? nrm : nrm.slice(0, count * 3),
+    aWall: count === capacity ? wall : wall.slice(0, count * 2),
+    aInfo: count === capacity ? info : info.slice(0, count * 4),
+    index: cursor === index.length ? index : index.slice(0, cursor),
     bounds: minX <= maxX ? [minX, minY, minZ, maxX, maxY, maxZ] : null,
   };
 }
@@ -1073,6 +1089,10 @@ export function packVoxelCityBuffers(
       for (let i = 0; i < mergedPitched.length; i++) farHouses.push(mergedPitched[i]);
     }
     for (let i = 0; i < compactBoxes.length; i++) farHouses.push(compactBoxes[i]);
+    if (farHouses.length > 1) {
+      // Order tallest / largest footprints first so mobile Tier 0/1 distance thinning keeps 100% of skyline towers.
+      farHouses.sort((a, b) => (b.b.h * Math.max(b.b.w, b.b.d)) - (a.b.h * Math.max(a.b.w, a.b.d)));
+    }
 
     const farBox = farHouses.length ? packInstanced(farHouses, true) : null;
     const farPoly = complexPolys.length ? packExtruded(complexPolys) : null;

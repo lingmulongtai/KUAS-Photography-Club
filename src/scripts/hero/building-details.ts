@@ -295,17 +295,54 @@ export function polyDetails(out: DetailLists, ring: Float32Array, kind: number, 
 export const WALL_GLSL = /* glsl */ `
   vec3 pick4(float r, vec3 a, vec3 b, vec3 c, vec3 d){ return r < .25 ? a : r < .5 ? b : r < .75 ? c : d; }
 
-  /** Kyoto's walls: dark wood and plaster on the old houses, muted tile and concrete elsewhere. */
-  vec3 wallColor(float kind, float seed, float H){
+  // Linear reflectances. Office use and height bias the draw toward curtain walls.
+  float curtainWall(float use, float seed, float H) {
+    float chance = (use == 4. ? .55 : use == 2. ? .04 : .14) + .42 * smoothstep(15., 52., H);
+    return step(9., H) * step(fract(seed * 23.71), chance);
+  }
+
+  vec3 wallColor(float kind, float seed, float H) {
     float cls = mod(kind, 4.);
     float use = floor(kind / 4. + .01);
-    float r1 = fract(seed * 13.17);
-    float r2 = fract(seed * 71.31);
-    vec3 wall;
-    if (cls < .5) wall = pick4(r1, vec3(.44, .41, .36), vec3(.105, .076, .054), vec3(.29, .255, .215), vec3(.22, .21, .20));
-    else if (use == 4. || H > 31.) wall = pick4(r1, vec3(.38, .395, .41), vec3(.26, .285, .315), vec3(.44, .42, .385), vec3(.18, .205, .245));
-    else wall = pick4(r1, vec3(.48, .45, .405), vec3(.36, .325, .28), vec3(.52, .51, .485), vec3(.28, .25, .225));
-    return wall * (.85 + .3 * r2);
+    float r = fract(seed * 13.17);
+    float tone = fract(seed * 71.31);
+    if (cls < .5) return pick4(r, vec3(.44, .41, .36), vec3(.105, .076, .054), vec3(.29, .255, .215), vec3(.22, .21, .20)) * (.85 + .3 * tone);
+    if (cls > 2.5 || (use == 1. && H <= 10.5))
+      return pick4(r, vec3(.48, .45, .405), vec3(.36, .325, .28), vec3(.52, .51, .485), vec3(.28, .25, .225)) * (.85 + .3 * tone);
+    // Blue, emerald, ice and champagne glazing.
+    if (curtainWall(use, seed, H) > .5)
+      return pick4(r, vec3(.14, .28, .45), vec3(.11, .31, .34), vec3(.34, .42, .50), vec3(.34, .25, .18)) * (.94 + .12 * tone);
+    // Fired terracotta brick, amber tile, sandstone, bright ivory ceramic, celadon, rose-ochre and slate granite.
+    vec3 tile = r < .13 ? vec3(.47, .21, .14) : r < .26 ? vec3(.52, .30, .18)
+              : r < .40 ? vec3(.52, .40, .23) : r < .62 ? vec3(.61, .58, .51)
+              : r < .77 ? vec3(.30, .43, .44) : r < .91 ? vec3(.50, .33, .29)
+              : vec3(.16, .18, .21);
+    return tile * (.92 + .16 * tone);
+  }
+
+  vec3 terraceColor(float seed, float H, float area) {
+    float r = fract(seed * 53.17);
+    float gravel = .22 + .10 * smoothstep(24., 65., H) + .08 * smoothstep(300., 1500., area);
+    return r < gravel ? vec3(.55, .56, .54) : r < .48 ? vec3(.21, .38, .35)
+         : r < .62 ? vec3(.39, .22, .16) : r < .88 ? vec3(.47, .45, .40)
+         : r < .94 ? vec3(.24, .34, .44) : vec3(.15, .16, .18);
+  }
+
+  // Analytic Gaussian convolution of 2F/4F spandrels and three-bay piers.
+  // Fall back to the material's mean coverage only once each frequency is unresolved.
+  vec2 macroFacade(vec2 g, vec2 fw, float curtain) {
+    vec3 freq = vec3(.5, .25, 1. / 3.);
+    vec3 footprint = fw.yyx * freq;
+    vec3 waves = cos(6.283185 * g.yyx * freq) * exp(-7.5 * footprint * footprint);
+    float ribbon2 = waves.x, ribbon4 = waves.y, colBay = waves.z;
+    float macroPane = clamp(.44 + .20 * curtain + .27 * ribbon2 + .17 * ribbon4
+                            - .16 * colBay * (1. - .5 * curtain), .08, .94);
+    return vec2(macroPane, 1. + .11 * colBay + .10 * ribbon4);
+  }
+
+  vec3 fasciaColor(float seed) {
+    return pick4(fract(seed * 31.91), vec3(.41, .075, .042), vec3(.055, .095, .21),
+                 vec3(.51, .29, .064), vec3(.04, .21, .15));
   }
 `;
 

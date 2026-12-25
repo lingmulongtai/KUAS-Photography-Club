@@ -7,7 +7,7 @@ import { hash1 } from '../util.ts';
 import { inCampus, type Box } from '../geo.ts';
 import { panoramaHouses, type PlacedHouse } from '../panorama-blocks.ts';
 import { BUILT_GLSL } from '../building-occlusion.ts';
-import { DetailList, PART, boxDetails, detailMesh, polyDetails } from '../building-details.ts';
+import { DetailList, WALL_GLSL, PART, boxDetails, detailMesh, polyDetails } from '../building-details.ts';
 import { releaseAttributeOnUpload, releaseGeometryOnUpload } from '../geometry-memory.ts';
 import type { QualityTier } from '../adaptive-quality.ts';
 import { SHADOW_LAYER } from '../shadow.ts';
@@ -37,6 +37,7 @@ import {
   buildingSeparation,
   collectPackedInputTransferables,
   isDetailedCampus,
+  packExtrudedSteps,
   quantizeBuildingAngle,
   voxelRoofFor,
   type HeightfieldSnapshot,
@@ -80,6 +81,9 @@ export const DEFAULT_MAX_BUILT_DETAIL_TILES = 16;
 export const DEFAULT_DETAIL_EVICT_DISTANCE = 1500;
 /** Duration (seconds) of the screen-door dithered cross-fade between chunk LOD levels. */
 const LOD_FADE_SECONDS = 0.28;
+// The flat shape starts with four walls and a deck. Cut the draw before
+// the mechanical blocks on Tier 0, preserving the shader parapet and UVs.
+const FLAT_SHELL_INDICES = 10 * 3;
 /** Size of the tiles facade details are modelled and shown in. */
 const DETAIL_TILE = VOXEL_DETAIL_TILE;
 /** Walls run this far below the ground so buildings on slopes never float. */
@@ -436,6 +440,9 @@ function voxelBuildingUniforms(
     uVoxelHueAmp: { value: 0.015 },
     uVoxelSeamStrength: { value: 0.76 },
     uVoxelSnowEnable: { value: 1 },
+    uAerialTintTex: { value: EMPTY_NEARBY_TEX },
+    uAerialTintBox: { value: new THREE.Vector4(0, 0, 0, 0) },
+    uHasAerialTint: { value: 0 },
     uRoofSteps: { value: overrides.roofSteps ?? 0 },
     uFlatShape: { value: overrides.flatShape ? 1 : 0 },
     uShadowPrism: { value: overrides.shadowPrism ? 1 : 0 },
@@ -451,11 +458,48 @@ function voxelBuildingUniforms(
   };
 }
 
+/** Borrow the terrain texture without fetching or taking ownership. Pass null to clear. */
+function aerialTintSetter(materials: (THREE.Material | null)[]) {
+  const targets = materials.flatMap(m => m instanceof THREE.ShaderMaterial && m.uniforms.uHasAerialTint ? [m.uniforms] : []);
+  return (texture: THREE.Texture | null, box?: THREE.Vector4 | Box) => {
+    for (const u of targets) {
+      const bounds: THREE.Vector4 = u.uAerialTintBox.value;
+      if (Array.isArray(box)) bounds.fromArray(box);
+      else if (box) bounds.copy(box);
+      else bounds.set(0, 0, 0, 0);
+      u.uAerialTintTex.value = texture ?? EMPTY_NEARBY_TEX;
+      u.uHasAerialTint.value = texture && bounds.z > bounds.x && bounds.w > bounds.y ? 1 : 0;
+    }
+  };
+}
+
+const AERIAL_TINT_VS = /* glsl */ `
+  uniform sampler2D uAerialTintTex;
+  uniform vec4 uAerialTintBox;
+  uniform float uHasAerialTint;
+  varying vec4 vAerialRgb;
+
+  vec4 sampleAerial(vec2 p) {
+    if (uHasAerialTint < .5) return vec4(0.);
+    vec2 uv = (p - uAerialTintBox.xy) / max(uAerialTintBox.zw - uAerialTintBox.xy, vec2(.001));
+    if (any(lessThan(uv, vec2(0.))) || any(greaterThan(uv, vec2(1.)))) return vec4(0.);
+    uv.y = 1. - uv.y;
+    vec3 rgb = textureLod(uAerialTintTex, uv, 1.5).rgb;
+    float luma = dot(rgb, vec3(.2126, .7152, .0722));
+    float greenExcess = rgb.g - max(rgb.r, rgb.b);
+    if (luma < .06 || luma > .78 || (greenExcess > .05 && rgb.b < rgb.g * .72)) return vec4(0.);
+    // Lift haze-washed orthophoto chroma gently so real roof & facade hues remain readable from afar.
+    vec3 lifted = max(vec3(0.), mix(vec3(luma), rgb, 1.42));
+    return vec4(lifted * (clamp(luma, .12, .58) / luma), 1.);
+  }
+`;
+
 /**
  * Instanced Option B local-orthogonal vertex shader.
  * Preserves strictly orthogonal local normals (`vNormalL = face`, rotated around Y only by `iRot`).
  */
 const VOXEL_INST_VS = /* glsl */ `
+  ${AERIAL_TINT_VS}
   attribute float iSlot;
   uniform sampler2D uNearby;
   uniform vec4 uDetail;
@@ -688,6 +732,7 @@ const VOXEL_INST_VS = /* glsl */ `
     vec2 wn = R * face.xz;
     vec3 world = vec3(iPos.x + wxz.x, iPos.y + y, iPos.z + wxz.y);
     vWorld = world;
+    vAerialRgb = archMode < .5 && !isShed && roof < .5 ? sampleAerial(iPos.xz) : vec4(0.);
     vNormalL = face;
     vNormalW = normalize(vec3(wn.x, face.y, wn.y));
 
@@ -697,10 +742,11 @@ const VOXEL_INST_VS = /* glsl */ `
     float isLongFace = roof > .5
       ? step(.5, abs(face.z))
       : (w >= d * .98 ? step(.5, abs(face.z)) : step(.5, abs(face.x)));
-    vAux = (uFlatShape > .5 && aRole > 2.5 && aRole < 3.5)
+    vAux = (role > 2.5 && role < 3.5)
       ? vec4(d * .5, aoHint, y, w * .5)
       : vec4(localU, aoHint, y, halfSpan);
-    vBuild = vec4(eave, aStep, archMode, isLongFace + 2. * roof);
+    float deck = role == 3. && archMode < .5 && !isShed ? 1. : aStep;
+    vBuild = vec4(eave, deck, archMode, isLongFace + 2. * roof);
     vInfo = vec4(iMeta.x, seed, h, role);
     gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.);
   }
@@ -708,9 +754,10 @@ const VOXEL_INST_VS = /* glsl */ `
 
 /** Extruded outlines: orthogonal vertical walls + flat roof in world metres. */
 const VOXEL_POLY_VS = /* glsl */ `
+  ${AERIAL_TINT_VS}
   uniform float uCampusDetail;
   attribute vec2 aWall;
-  attribute vec4 aInfo;   // kind, seed, height, role
+  attribute vec4 aInfo;   // unnormalized ushort: kind, seed high, height * 64, seed low
   varying vec3 vWorld;
   varying vec3 vNormalW;
   varying vec3 vNormalL;
@@ -719,13 +766,13 @@ const VOXEL_POLY_VS = /* glsl */ `
   flat varying vec4 vBuild;
   flat varying vec4 vInfo;
 
-  void main() {
+  void projectPoly(vec4 aInfo) {
     if (aInfo.x > 767.5 && uCampusDetail > .5) {
       gl_Position = vec4(2., 2., 2., 1.);
       return;
     }
     vWorld = position;
-    vNormalW = normal;
+    vNormalW = normalize(normal);
     // Map horizontal poly normals onto crisp local orthogonal face contrast
     vec3 nLoc = abs(normal.y) > .5 ? vec3(0., sign(normal.y), 0.) : (abs(normal.x) >= abs(normal.z) ? vec3(sign(normal.x), 0., 0.) : vec3(0., 0., sign(normal.z)));
     vNormalL = nLoc;
@@ -754,10 +801,16 @@ const VOXEL_POLY_VS = /* glsl */ `
     }
     float polyLong = abs(nLoc.z) > .5 ? 1. : 0.;
 
+    vAerialRgb = archMode < .5 && !isShed ? sampleAerial(floor(position.xz / 12.) * 12. + 6.) : vec4(0.);
     vAux = vec4(0., 1., aboveGround, 99.);
     vBuild = vec4(h, 0., archMode, polyLong);
     vInfo = aInfo;
     gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.);
+  }
+
+  void main() {
+    float seed = (aInfo.y + aInfo.w / 65536.) / 65536.;
+    projectPoly(vec4(aInfo.x, seed, aInfo.z / 64., normal.y > .5 ? 3. : 0.));
   }
 `;
 
@@ -788,9 +841,8 @@ ${allowDiscard ? `
   flat varying vec4 vBuild;
   flat varying vec4 vInfo;
 
-  vec3 vPick4(float r, vec3 a, vec3 b, vec3 c, vec3 d) {
-    return r < .25 ? a : r < .5 ? b : r < .75 ? c : d;
-  }
+  varying vec4 vAerialRgb;
+  ${WALL_GLSL}
 
   void main() {
     // 1. Uniform-control-flow derivatives and shadow sampling BEFORE any discard or branch.
@@ -872,6 +924,7 @@ ${allowDiscard ? `
     float ao = vAux.y;
     float signedEmit = 0.;
     float glassSpecMask = 0.;
+    float curtain = 0.;
     vec3 albedo = C_PLASTER;
 
     // Alley ambient occlusion based on actual height above ground (vAux.z, never roof local-Z)
@@ -879,9 +932,10 @@ ${allowDiscard ? `
     ao *= 1. - .34 * alleyOcc;
 
     // Archetype-calibrated wall palette (shared seamlessly between main walls, gable triangles & parapets)
+    bool urban = !isShed && !isMachiya && !isModernHouse;
     vec3 baseWall;
     if (isShed) {
-      baseWall = vPick4(r1, C_CONC_MID, C_SIDING_GREIGE * .78, mix(C_CONC_DARK, C_SLATE_ROOF, .5), C_WOOD_AGED * 1.15);
+      baseWall = pick4(r1, C_CONC_MID, C_SIDING_GREIGE * .78, mix(C_CONC_DARK, C_SLATE_ROOF, .5), C_WOOD_AGED * 1.15);
       baseWall *= .94 + .12 * r2;
     } else if (isMachiya) {
       vec3 machiyaTone = r1 < .30 ? C_PLASTER
@@ -896,8 +950,16 @@ ${allowDiscard ? `
                       : (r2 > .52 ? C_PLASTER : mix(C_SIDING_CHAR, C_SIDING_GREIGE, .28));
       baseWall = sidingTone * (.95 + .10 * r2);
     } else {
-      baseWall = vPick4(r1, C_CONC_LIGHT, C_PLASTER_AGED, C_CONC_MID, mix(C_CONC_DARK, C_CONC_MID, .55));
-      baseWall *= .92 + .16 * r2;
+      baseWall = wallColor(kind, seed, H);
+      // Reconstruct hue independently of the fraction of valid polygon corners.
+      if (role != 3. && vAerialRgb.a > .001) {
+        vec3 aerial = vAerialRgb.rgb / vAerialRgb.a;
+        float chroma = max(max(aerial.r, aerial.g), aerial.b) - min(min(aerial.r, aerial.g), aerial.b);
+        if (chroma > .018) {
+          vec3 hue = aerial * (dot(baseWall, vec3(.2126, .7152, .0722)) / max(.10, dot(aerial, vec3(.2126, .7152, .0722))));
+          baseWall = mix(baseWall, min(hue, vec3(.78)), (.26 + .12 * r2) * vAerialRgb.a);
+        }
+      }
     }
 
     // Subtle horizontal lap-siding flag for modern detached houses (shared with gable triangle)
@@ -911,8 +973,8 @@ ${allowDiscard ? `
     if (role > .5 && role < 1.5) {
       // Stepped kawara / modern Japanese slate roof tiles
       vec3 tileCol = isModernHouse
-        ? vPick4(r1, C_SLATE_ROOF, C_TILE_BASE, C_ROOF_UMBER, mix(C_SLATE_ROOF, C_TILE_HI, .32))
-        : vPick4(r1, C_TILE_BASE, C_TILE_BLUE, mix(C_TILE_BASE, C_TILE_HI, .48), mix(C_TILE_BASE, C_BARK_ROOF, .35));
+        ? pick4(r1, C_SLATE_ROOF, C_TILE_BASE, C_ROOF_UMBER, mix(C_SLATE_ROOF, C_TILE_HI, .32))
+        : pick4(r1, C_TILE_BASE, C_TILE_BLUE, mix(C_TILE_BASE, C_TILE_HI, .48), mix(C_TILE_BASE, C_BARK_ROOF, .35));
       tileCol *= .95 + .10 * r2;
       float courseFade = 1. - smoothstep(.45, 1.35, fw);
       float courseOdd = mod(floor(stepIdx + .5), 2.);
@@ -944,18 +1006,33 @@ ${allowDiscard ? `
       // Flat roof: wooden PolyBuildings receive authentic kawara shading; concrete buildings get terrace floor
       if (wooden) {
         vec3 tileCol = isModernHouse
-          ? vPick4(r1, C_SLATE_ROOF, C_TILE_BASE, C_ROOF_UMBER, mix(C_SLATE_ROOF, C_TILE_HI, .32))
-          : vPick4(r1, C_TILE_BASE, C_TILE_BLUE, mix(C_TILE_BASE, C_TILE_HI, .48), mix(C_TILE_BASE, C_BARK_ROOF, .35));
+          ? pick4(r1, C_SLATE_ROOF, C_TILE_BASE, C_ROOF_UMBER, mix(C_SLATE_ROOF, C_TILE_HI, .32))
+          : pick4(r1, C_TILE_BASE, C_TILE_BLUE, mix(C_TILE_BASE, C_TILE_HI, .48), mix(C_TILE_BASE, C_BARK_ROOF, .35));
         float rowFade = 1. - smoothstep(.30, 1.05, fw);
         float rowBand = mix(1., mod(vcell.y, 2.) > .5 ? 1.035 : 0.965, rowFade * .7);
         float ribBand = mix(1., mod(vcell.x, 2.) > .5 ? 1.025 : 0.975, rowFade * .55);
         albedo = tileCol * (.95 + .10 * r2) * rowBand * ribBand;
         ao *= .96;
       } else {
-        vec3 roofBase = vPick4(r1, C_CONC_MID, C_CONC_DARK, mix(C_CONC_MID, C_PLASTER_AGED, .35), mix(C_CONC_MID, C_TILE_BASE, .3));
+        vec3 roofBase = pick4(r1, C_CONC_MID, C_CONC_DARK, mix(C_CONC_MID, C_PLASTER_AGED, .35), mix(C_CONC_MID, C_TILE_BASE, .3));
+        if (urban) {
+          roofBase = terraceColor(seed, H, 4. * vAux.w * vAux.x);
+          // RGB is premultiplied by sample confidence at polygon edges.
+          float weight = .55 + .13 * r3;
+          roofBase = roofBase * (1. - weight * vAerialRgb.a) + weight * vAerialRgb.rgb;
+        }
         float tileGrid = mod(vcell.x + vcell.y, 2.) > .5 ? 1.03 : 0.97;
         albedo = roofBase * mix(1., tileGrid, 1. - smoothstep(.4, 1.2, fw));
         ao *= .84;
+        if (urban && H >= 9. && stepIdx > .5 && vAux.w >= 3. && vAux.x >= 2.5 && fract(seed * 17.3) >= .28) {
+          // Match the penthouse placement in the vertex shader, including the Tier 0 shell.
+          vec2 size = 2. * vAux.wx;
+          vec2 pad = clamp(floor(size * .56) * .5, vec2(1.5), vec2(5., 4.5));
+          vec2 center = (fract(seed * vec2(23.1, 59.3)) - .5) * max(vec2(0.), size - pad - 2.2);
+          vec2 delta = abs(vWall - center) - pad * .5;
+          float shadow = 1. - smoothstep(-.10, .42 + max(fwWall.x, fwWall.y), max(delta.x, delta.y));
+          ao *= 1. - .22 * shadow * (1. - smoothstep(.8, 3.0, max(fwWall.x, fwWall.y)));
+        }
         if (stepIdx > .5) {
           // Crisp anti-aliased 0.50 m concrete parapet coping border + inner recessed terrace shadow
           float hasPar = step(4.8, H) * step(1.75, min(vAux.w, vAux.x));
@@ -965,12 +1042,13 @@ ${allowDiscard ? `
           float edgeZ = vAux.x - abs(vWall.y);
           float rimX = 1. - smoothstep(insetX - fwWall.x, insetX + fwWall.x, edgeX);
           float rimZ = 1. - smoothstep(insetZ - fwWall.y, insetZ + fwWall.y, edgeZ);
-          float rim = clamp(max(rimX, rimZ), 0., 1.) * hasPar;
+          float resolved = urban ? 1. - smoothstep(.55, 2.8, max(fwWall.x, fwWall.y)) : 1.;
+          float rim = clamp(max(rimX, rimZ), 0., 1.) * hasPar * resolved;
           float innerSh = clamp(
             (1. - smoothstep(insetX + .35 - fwWall.x, insetX + .55 + fwWall.x, edgeX))
             + (1. - smoothstep(insetZ + .35 - fwWall.y, insetZ + .55 + fwWall.y, edgeZ)),
             0., 1.
-          ) * hasPar;
+          ) * hasPar * resolved;
           vec3 parCol = (isModernHouse ? mix(baseWall, C_SIDING_GREIGE, .20) : mix(baseWall, C_CONC_LIGHT, .35)) * 1.06;
           albedo = mix(albedo, parCol, rim);
           ao = mix(ao * (1. - .16 * innerSh), 1., rim);
@@ -1299,14 +1377,23 @@ ${allowDiscard ? `
         }
       } else {
         // Urban concrete / apartment / shop / office / hotel facades (with directional fw anti-aliasing)
-        albedo = baseWall * mix(.86, 1.05, hNorm);
+        curtain = curtainWall(use, seed, H);
+        float ribbon = (1. - curtain) * step(.46, fract(seed * 41.9));
+        float podiumH = min(H * .46, 4.2 + 2. * r3);
+        float crownH = min(H * .20, 1.6 + 1.4 * r4);
+        float aa = clamp(.5 * fwWall.y, .04, 1.5);
+        float podium = 1. - smoothstep(podiumH - aa, podiumH + aa, vy);
+        float crown = smoothstep(H - crownH - aa, H - crownH + aa, vy);
+        float recess = smoothstep(H - crownH - .65 - aa, H - crownH - .45 + aa, vy) * (1. - crown);
+        albedo = baseWall * mix(.88, 1.09, hNorm) * (1. - .27 * podium - .32 * recess);
+        albedo = mix(albedo, mix(baseWall, C_CONC_LIGHT, .38) * 1.12, crown);
 
         float bayW = abs(use - 2.) < .5 ? 3.0 : 2.5;
         float floorH = (abs(use - 4.) < .5 || H > 26.) ? 3.5 : 3.0;
         vec2 g = vec2(vWall.x / bayW, max(0., vy) / floorH);
         vec2 bayId = floor(g);
         vec2 f = fract(g);
-        vec2 fwB = fwWall / vec2(bayW, floorH);
+        vec2 fwB = max(vec2(.0001), fwWall / vec2(bayW, floorH));
         float tinyX = smoothstep(.18, .48, fwB.x);
         float tinyY = smoothstep(.18, .48, fwB.y);
 
@@ -1329,7 +1416,7 @@ ${allowDiscard ? `
           float shopGlass = mix(shopX, .74, tinyX) * mix(shopY, .62, tinyY);
 
           vec3 shopFrame = mix(C_CONC_DARK, C_WOOD_AGED, .15);
-          albedo = mix(shopFrame, r3 > .5 ? C_WOOD_CEDAR : C_CONC_DARK, awningMask);
+          albedo = mix(shopFrame, fasciaColor(seed), awningMask);
           ao *= mix(.92, .74, awningMask);
           if (shopGlass > .001) {
             float shopOn = step(.22, fract(seed * 17.7 + bayId.x * .13));
@@ -1343,14 +1430,27 @@ ${allowDiscard ? `
             ao *= mix(1., f.y > .64 ? .48 : .60, shopGlass);
           }
         } else {
-          float wx = smoothstep(.18 - fwB.x, .18 + fwB.x, f.x) * (1. - smoothstep(.82 - fwB.x, .82 + fwB.x, f.x));
-          float wy = smoothstep(.30 - fwB.y, .30 + fwB.y, f.y) * (1. - smoothstep(.84 - fwB.y, .84 + fwB.y, f.y));
-          float valid = mix(step(0., bayId.y) * step((bayId.y + 1.) * floorH, H - .35), step(1.0, vy) * step(vy, H - .55), tinyY) * step(.45, vy);
-          float winMask = mix(wx, .62, tinyX) * mix(wy, .52, tinyY) * valid;
+          // Three shaft types: glazed grid, continuous ribbon and punched masonry.
+          float inset = .18 - .145 * curtain - .105 * ribbon;
+          float sill = .30 - .15 * curtain - .04 * ribbon;
+          float head = .84 + .11 * curtain;
+          float wx = smoothstep(inset - fwB.x, inset + fwB.x, f.x) * (1. - smoothstep(1. - inset - fwB.x, 1. - inset + fwB.x, f.x));
+          float wy = smoothstep(sill - fwB.y, sill + fwB.y, f.y) * (1. - smoothstep(head - fwB.y, head + fwB.y, f.y));
+          float valid = step(.45, vy) * (1. - crown) * (1. - recess);
+          float winMask = mix(wx, 1. - 2. * inset, tinyX) * mix(wy, head - sill, tinyY);
+          float mullion = (1. - smoothstep(.009, .023 + fwB.x, abs(f.x - .5))) * (1. - tinyX) * curtain;
+          winMask *= 1. - .84 * mullion;
+          float midMask = smoothstep(.30, .95, max(tinyX, tinyY));
+          if (midMask > 0.) {
+            vec2 macro = macroFacade(g, fwB, curtain);
+            winMask = mix(winMask, macro.x, midMask * .82);
+            albedo *= mix(1., macro.y, midMask * valid);
+          }
+          winMask *= valid;
 
           if (winMask > .001) {
-            float paneJitter = .88 + .24 * hash12(bayId + seed * 19.3);
-            vec3 dayGlass = C_WIN_DAY * paneJitter + mix(uHorizon, uMid, .45) * (.045 * skyHint);
+            float paneJitter = 1. + (.24 * hash12(bayId + seed * 19.3) - .12) * (1. - midMask);
+            vec3 dayGlass = mix(C_WIN_DAY, baseWall * .56, curtain) * paneJitter + mix(uHorizon, uMid, .45) * (.045 * skyHint);
 
             float awake = step(.16, fract(seed * 5.31));
             float urbanTall = smoothstep(14., 38., H);
@@ -1362,13 +1462,13 @@ ${allowDiscard ? `
             float coolOffice = ((abs(use - 4.) < .5 || urbanTall > .5) && hash12(bayId + seed * 4.7) > .52) ? 1. : 0.;
             vec3 glowCol = mix(C_WIN_WARM, vec3(.95, .86, .74), coolOffice * .68);
             vec3 glassCol = dayGlass;
-            glassSpecMask = winMask * mix(.92, 1.28, urbanTall);
+            glassSpecMask = winMask * mix(.92, 1.28, urbanTall) * (1. + .45 * curtain);
             if (uCity > .02 && litRoom > .5 && (winMask > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
               glassCol = mix(dayGlass, glowCol, smoothstep(.05, .40, uCity));
               signedEmit = litRoom * winMask * 1.05 * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
             }
             albedo = mix(albedo, glassCol, winMask);
-            ao *= mix(1., f.y > .68 ? .46 : .58, winMask);
+            ao *= mix(1., mix(mix(f.y > .68 ? .46 : .58, .55, tinyY), .86, curtain), winMask);
           }
         }
       }
@@ -1399,12 +1499,13 @@ ${allowDiscard ? `
       float ndotv = clamp(dot(-viewW, n), 0., 1.);
       float omv = 1. - ndotv;
       float omv2 = omv * omv;
-      float fres = .08 + .62 * (omv2 * omv2 * omv);
+      float fres = .08 + .62 * (omv2 * omv2 * omv) + .12 * curtain;
       vec3 reflDir = reflect(viewW, n);
       reflDir.y = clamp(reflDir.y + .06, .01, 1.);
       vec3 rNorm = normalize(reflDir);
       vec3 skyRefl = skyColor(rNorm);
-      float sunGlint = pow(max(dot(rNorm, uSunDir), 0.), 64.) * .55 * sh;
+      float sunGlint = pow(clamp(dot(rNorm, uSunDir), 0., 1.), mix(64., 46., curtain))
+                     * (.55 + .38 * curtain) * sh;
       float tr = hazeTransmittance(vWorld);
       col += (skyRefl * fres * .46 + uSunLight * sunGlint) * glassSpecMask * (1. - uCity) * tr;
     }
@@ -1467,6 +1568,7 @@ const VOXEL_DETAIL_FS = /* glsl */ `
   varying vec3 vWorld;
   varying vec3 vNormalW;
   varying vec3 vNormalL;
+  ${WALL_GLSL}
   varying vec2 vFace;
   varying float vAbove;
   flat varying vec4 vInfo;
@@ -1481,8 +1583,7 @@ const VOXEL_DETAIL_FS = /* glsl */ `
 
     float seed = vInfo.y;
     float part = floor(vInfo.z + .5);
-    float r1 = fract(seed * 13.17);
-    vec3 wall = r1 < .33 ? ${glVec3(VOXEL_PALETTE.concreteLight)} : r1 < .66 ? ${glVec3(VOXEL_PALETTE.plasterAged)} : ${glVec3(VOXEL_PALETTE.concreteMid)};
+    vec3 wall = wallColor(mod(floor(vInfo.x + .5), 256.), seed, vInfo.w);
 
     vec3 albedo = wall;
     float signedEmit = 0.;
@@ -1866,99 +1967,7 @@ function* extrudedSteps(
   list: { p: PolyBuilding; y: number; seed: number }[],
   keepForPanorama = false,
 ) {
-  const capacity = list.reduce((n, { p }) => n + (6 * p.ring.length) / 2 + 3 * Math.max(0, p.ring.length / 2 - 2), 0);
-  const pos = new Float32Array(3 * capacity);
-  const nrm = new Float32Array(3 * capacity);
-  const wall = new Float32Array(2 * capacity);
-  const info = new Float32Array(4 * capacity);
-  let count = 0;
-  let pointsSinceYield = 0;
-
-  const tri = (
-    ax: number, ay: number, az: number, au: number, av: number,
-    bx: number, by: number, bz: number, bu: number, bv: number,
-    cx: number, cy: number, cz: number, cu: number, cv: number,
-    nx: number, ny: number, nz: number,
-    i0: number, i1: number, i2: number, i3: number,
-  ) => {
-    const abx = bx - ax, aby = by - ay, abz = bz - az;
-    const acx = cx - ax, acy = cy - ay, acz = cz - az;
-    const dot = (aby * acz - abz * acy) * nx + (abz * acx - abx * acz) * ny + (abx * acy - aby * acx) * nz;
-    const flip = dot < 0;
-    const p1x = flip ? cx : bx, p1y = flip ? cy : by, p1z = flip ? cz : bz, p1u = flip ? cu : bu, p1v = flip ? cv : bv;
-    const p2x = flip ? bx : cx, p2y = flip ? by : cy, p2z = flip ? bz : cz, p2u = flip ? bu : cu, p2v = flip ? bv : cv;
-    const o3 = count * 3, o2 = count * 2, o4 = count * 4;
-    pos[o3] = ax; pos[o3 + 1] = ay; pos[o3 + 2] = az;
-    pos[o3 + 3] = p1x; pos[o3 + 4] = p1y; pos[o3 + 5] = p1z;
-    pos[o3 + 6] = p2x; pos[o3 + 7] = p2y; pos[o3 + 8] = p2z;
-    nrm[o3] = nx; nrm[o3 + 1] = ny; nrm[o3 + 2] = nz;
-    nrm[o3 + 3] = nx; nrm[o3 + 4] = ny; nrm[o3 + 5] = nz;
-    nrm[o3 + 6] = nx; nrm[o3 + 7] = ny; nrm[o3 + 8] = nz;
-    wall[o2] = au; wall[o2 + 1] = av;
-    wall[o2 + 2] = p1u; wall[o2 + 3] = p1v;
-    wall[o2 + 4] = p2u; wall[o2 + 5] = p2v;
-    info[o4] = i0; info[o4 + 1] = i1; info[o4 + 2] = i2; info[o4 + 3] = i3;
-    info[o4 + 4] = i0; info[o4 + 5] = i1; info[o4 + 6] = i2; info[o4 + 7] = i3;
-    info[o4 + 8] = i0; info[o4 + 9] = i1; info[o4 + 10] = i2; info[o4 + 11] = i3;
-    count += 3;
-  };
-
-  let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (const { p, y, seed } of list) {
-    const r = p.ring;
-    const m = r.length / 2;
-    if (pointsSinceYield >= 96) { yield; pointsSinceYield = 0; }
-    pointsSinceYield += m;
-    const top = y + p.h + separation(seed).lift;
-    const bottom = y - FOOTING;
-    let area = 0;
-    for (let i = 0; i < m; i++) {
-      const j = (i + 1) % m;
-      area += r[i * 2] * r[j * 2 + 1] - r[j * 2] * r[i * 2 + 1];
-    }
-    const out = area >= 0 ? 1 : -1;
-    let along = 0;
-    let cx = 0;
-    let cz = 0;
-    for (let i = 0; i < m; i++) { cx += r[i * 2]; cz += r[i * 2 + 1]; }
-    cx /= m; cz /= m;
-    const campus = inCampus(cx, cz) ? 256 + (isDetailedCampus(p.kind, p.h, cx, cz) ? 512 : 0) : 0;
-    const i0 = p.kind + campus, i1 = seed, i2 = p.h;
-    if (bottom < minY) minY = bottom;
-    if (top > maxY) maxY = top;
-    for (let i = 0; i < m; i++) {
-      const j = (i + 1) % m;
-      const ax = r[i * 2], az = r[i * 2 + 1], bx = r[j * 2], bz = r[j * 2 + 1];
-      const len = Math.hypot(bx - ax, bz - az);
-      if (len < 0.01) continue;
-      const nx = (out * (bz - az)) / len, nz = (-out * (bx - ax)) / len;
-      const u0 = along, u1 = along + len;
-      tri(ax, bottom, az, u0, -FOOTING, bx, bottom, bz, u1, -FOOTING, bx, top, bz, u1, p.h, nx, 0, nz, i0, i1, i2, 0);
-      tri(ax, bottom, az, u0, -FOOTING, bx, top, bz, u1, p.h, ax, top, az, u0, p.h, nx, 0, nz, i0, i1, i2, 0);
-      along = u1;
-      if (ax < minX) minX = ax; if (ax > maxX) maxX = ax;
-      if (az < minZ) minZ = az; if (az > maxZ) maxZ = az;
-    }
-    const contour: THREE.Vector2[] = new Array(m);
-    for (let i = 0; i < m; i++) contour[i] = new THREE.Vector2(r[i * 2], r[i * 2 + 1]);
-    for (const t of THREE.ShapeUtils.triangulateShape(contour, [])) {
-      const a = contour[t[0]], b = contour[t[1]], c = contour[t[2]];
-      tri(a.x, top, a.y, a.x, a.y, b.x, top, b.y, b.x, b.y, c.x, top, c.y, c.x, c.y, 0, 1, 0, i0, i1, i2, 3);
-    }
-  }
-
-  const box = minX <= maxX
-    ? new THREE.Box3(new THREE.Vector3(minX, minY, minZ), new THREE.Vector3(maxX, maxY, maxZ))
-    : new THREE.Box3();
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos.slice(0, count * 3), 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(nrm.slice(0, count * 3), 3));
-  geo.setAttribute('aWall', new THREE.BufferAttribute(wall.slice(0, count * 2), 2));
-  geo.setAttribute('aInfo', new THREE.BufferAttribute(info.slice(0, count * 4), 4));
-  geo.boundingBox = box;
-  geo.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
-  releaseGeometryOnUpload(geo, keepForPanorama ? { keep: ['position', 'aInfo'], skipBounds: true } : { skipBounds: true });
-  return geo;
+  return extrudedFromPacked(yield* packExtrudedSteps(list), keepForPanorama);
 }
 
 /* ---------- shared city materials, controller & worker hydration ---------- */
@@ -1972,6 +1981,7 @@ interface ChunkLod {
   pitchedMesh: THREE.Mesh | null;        // 2-step orthogonal far pitched LOD (Layer 0)
   steppedMesh: THREE.Mesh | null;        // 5-step orthogonal near/mid pitched LOD (Layer 0)
   farBoxMesh: THREE.Mesh | null;         // 6-tri orthogonal far box (Layer 0)
+  farBoxCount: number;                   // full instanceCount of farBoxMesh (sorted tallest-first)
   farPolyMesh: THREE.Mesh | null;        // simplified far complex polys (Layer 0)
   flatShadowMesh: THREE.Mesh | null;     // 10-tri shadow proxy (Layer 1 only)
   polyShadowMesh: THREE.Mesh | null;     // extruded poly shadow proxy (Layer 1 only)
@@ -2338,13 +2348,13 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
     return out;
   };
 
-  const syncShadowVisibility = (l: ChunkLod) => {
+  const syncShadowVisibility = (l: ChunkLod, drawPoly: boolean) => {
     const nearVis = !l.isFar;
     if (l.flatShadowMesh) l.flatShadowMesh.visible = nearVis;
-    if (l.polyShadowMesh) l.polyShadowMesh.visible = nearVis;
+    if (l.polyShadowMesh) l.polyShadowMesh.visible = nearVis && drawPoly;
     if (l.pitchedShadowMesh) l.pitchedShadowMesh.visible = nearVis;
     if (l.farBoxShadowMesh) l.farBoxShadowMesh.visible = l.isFar;
-    if (l.farPolyShadowMesh) l.farPolyShadowMesh.visible = l.isFar;
+    if (l.farPolyShadowMesh) l.farPolyShadowMesh.visible = l.isFar && drawPoly;
   };
 
   const finishFade = (l: ChunkLod) => {
@@ -2449,6 +2459,7 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
     overview,
     fallback,
     materials: resources.publicMaterials,
+    setAerialTint: aerialTintSetter([...resources.publicMaterials, resources.proxyFlatMat, resources.proxyStepMat]),
     steadyMaterials: resources.steadyMaterials,
     deferredMaterials: resources.deferredMaterials,
     enableFadeMaterials() {
@@ -2511,7 +2522,9 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
 
         if (activeFades > 0) {
           activeFades = 0;
-          const step = dt > 0 ? dt / LOD_FADE_SECONDS : 1;
+          // Finish a pending high-tier fade immediately on downgrade so the
+          // 152-triangle roof cannot linger alongside the compact representation.
+          const step = tier !== 0 && dt > 0 ? dt / LOD_FADE_SECONDS : 1;
           for (let i = 0; i < chunkLods.length; i++) {
             const l = chunkLods[i];
             if (l.fadeT >= 1) continue;
@@ -2552,9 +2565,29 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
             const dz = l.z - eye.z;
             const horizDist = Math.hypot(dx, dz);
             const dist3d = Math.hypot(horizDist, dy);
+            l.flatMesh?.geometry.setDrawRange(0, tier === 0 ? FLAT_SHELL_INDICES : Infinity);
+            if (l.farBoxMesh && l.farBoxCount > 0) {
+              const farGeo = l.farBoxMesh.geometry as THREE.InstancedBufferGeometry;
+              if (tier === 0) {
+                // Keep 100% of tallest towers & nearby buildings; smoothly thin tiny sub-pixel sheds beyond 1.4 km.
+                const t = Math.max(0, Math.min(1, (dist3d - 1400) / 3100));
+                farGeo.instanceCount = Math.max(1, Math.round(l.farBoxCount * (1 - 0.70 * t)));
+              } else if (tier === 1) {
+                const t = Math.max(0, Math.min(1, (dist3d - 2600) / 3900));
+                farGeo.instanceCount = Math.max(1, Math.round(l.farBoxCount * (1 - 0.45 * t)));
+              } else if (farGeo.instanceCount !== l.farBoxCount) {
+                farGeo.instanceCount = l.farBoxCount;
+              }
+            }
+            const drawPolyShadow = tier !== 0 || dist3d <= 800;
+            const polyShadow = l.isFar ? l.farPolyShadowMesh : l.polyShadowMesh;
+            if (polyShadow && polyShadow.visible !== drawPolyShadow) {
+              polyShadow.visible = drawPolyShadow;
+              changed = true;
+            }
             const canFar = allowFar && Boolean(l.farBoxMesh || l.farPolyMesh);
             const nextRoof = l.pitchedMesh
-              ? selectRoofLod(l.roofState, horizDist, dist3d, altitudeAgl, focalPixels, budget, canFar)
+              ? selectRoofLod(l.roofState, horizDist, dist3d, altitudeAgl, focalPixels, budget, canFar, 'voxel')
               : 'pitched';
             const nextFar = l.pitchedMesh
               ? nextRoof === 'far'
@@ -2570,7 +2603,7 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
             const outMeshes = prevActive.filter(m => !nextActive.includes(m));
             const inMeshes = nextActive.filter(m => !prevActive.includes(m));
 
-            if (fadeMaterialsEnabled && dt > 0 && outMeshes.length && inMeshes.length) {
+            if (tier !== 0 && fadeMaterialsEnabled && dt > 0 && outMeshes.length && inMeshes.length) {
               const startT = Math.min(0.95, Math.max(0.06, dt / LOD_FADE_SECONDS));
               l.fadeOut = outMeshes;
               l.fadeIn = inMeshes;
@@ -2596,7 +2629,7 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
             }
             // Dedicated Layer-1 shadow proxies only swap between individual near/mid proxies and merged far boxes.
             if (nextFar !== prevFar) {
-              syncShadowVisibility(l);
+              syncShadowVisibility(l, drawPolyShadow);
               changed = true;
             }
           }
@@ -2720,7 +2753,8 @@ function extrudedFromPacked(
 ): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(packed.position, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(packed.normal, 3));
+  geo.setIndex(new THREE.BufferAttribute(packed.index, 1));
+  geo.setAttribute('normal', new THREE.BufferAttribute(packed.normal, 3, true));
   geo.setAttribute('aWall', new THREE.BufferAttribute(packed.aWall, 2));
   geo.setAttribute('aInfo', new THREE.BufferAttribute(packed.aInfo, 4));
   const box = packed.bounds
@@ -2881,11 +2915,13 @@ export async function buildVoxelCityFromPackedAsync(
       }
 
       let farBoxMesh: THREE.Mesh | null = null;
+      let farBoxCount = 0;
       let farPolyMesh: THREE.Mesh | null = null;
       let farBoxShadowMesh: THREE.Mesh | null = null;
       let farPolyShadowMesh: THREE.Mesh | null = null;
       if (ch.farBox) {
         const farBoxGeo = instancedFromPacked(farBoxShape, ch.farBox, true);
+        farBoxCount = farBoxGeo.instanceCount;
         farBoxMesh = addVisual(farBoxGeo, farBoxMat, farBoxFadeMat);
         farBoxMesh.visible = false;
         farBoxShadowMesh = addShadowProxy(farBoxGeo, farBoxDepth, false);
@@ -2909,6 +2945,7 @@ export async function buildVoxelCityFromPackedAsync(
           pitchedMesh,
           steppedMesh,
           farBoxMesh,
+          farBoxCount,
           farPolyMesh,
           flatShadowMesh,
           polyShadowMesh,
@@ -3632,13 +3669,18 @@ export function* buildVoxelCitySteps(
         for (const h of mergedPitched) farHouses.push(h);
       }
       for (const h of compactBoxes) farHouses.push(h);
+      if (farHouses.length > 1) {
+        farHouses.sort((a, b) => (b.b.h * Math.max(b.b.w, b.b.d)) - (a.b.h * Math.max(a.b.w, a.b.d)));
+      }
 
       let farBoxMesh: THREE.Mesh | null = null;
+      let farBoxCount = 0;
       let farPolyMesh: THREE.Mesh | null = null;
       let farBoxShadowMesh: THREE.Mesh | null = null;
       let farPolyShadowMesh: THREE.Mesh | null = null;
       if (farHouses.length) {
         const farBoxGeo = yield* instancedSteps(farBoxShape, farHouses, true, true);
+        farBoxCount = farBoxGeo.instanceCount;
         farBoxMesh = addVisual(farBoxGeo, farBoxMat, farBoxFadeMat);
         farBoxMesh.visible = false;
         farBoxShadowMesh = addShadowProxy(farBoxGeo, farBoxDepth, false);
@@ -3662,6 +3704,7 @@ export function* buildVoxelCitySteps(
           pitchedMesh,
           steppedMesh,
           farBoxMesh,
+          farBoxCount,
           farPolyMesh,
           flatShadowMesh,
           polyShadowMesh,
@@ -4099,6 +4142,7 @@ export async function buildVoxelResidentCity(
     mesh,
     lodMesh,
     materials: allResidentMaterials,
+    setAerialTint: aerialTintSetter(allResidentMaterials),
     steadyMaterials: steadyResidentMaterials,
     deferredMaterials: deferredResidentMaterials,
     setReflectionMode(active: boolean) {
@@ -4147,6 +4191,8 @@ export async function buildVoxelResidentCity(
       const alt = Math.max(0, eye.y - groundY);
       for (let i = 0; i < tileLods.length; i++) {
         const tl = tileLods[i];
+        const flat = tl.near[0];
+        if (flat?.steady === flatMat) flat.mesh.geometry.setDrawRange(0, tier === 0 ? FLAT_SHELL_INDICES : Infinity);
         if (tl.clipped) continue;
         const dist3d = Math.hypot(tl.x - eye.x, tl.y - eye.y, tl.z - eye.z);
         tl.isFar = selectChunkFarLod(tl.isFar, dist3d, alt, focalPixels, budget, tl.far.length > 0);

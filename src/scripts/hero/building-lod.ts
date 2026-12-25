@@ -45,9 +45,9 @@ export const LOD_ALT_HYSTERESIS_M = 16;
 const BUILDING_LOD_BUDGETS: readonly BuildingLodBudget[] = [
   {
     tier: 0,
-    steppedNear: 240,
+    steppedNear: 0,
     steppedMaxAlt: 95,
-    farDistance: 1000,
+    farDistance: 360,
     farAltScale: 0.75,
     sacredNear: 450,
     sacredMaxAlt: 160,
@@ -59,9 +59,9 @@ const BUILDING_LOD_BUDGETS: readonly BuildingLodBudget[] = [
   },
   {
     tier: 1,
-    steppedNear: 380,
+    steppedNear: 180,
     steppedMaxAlt: 135,
-    farDistance: 1450,
+    farDistance: 720,
     farAltScale: 0.7,
     sacredNear: 650,
     sacredMaxAlt: 240,
@@ -155,11 +155,15 @@ export function effectiveFarDistance(
 ): number {
   const alt = Math.max(0, altitudeAgl);
   const base = Math.max(
-    900,
+    budget.tier >= 3 ? 900 : budget.tier === 0 ? 280 : 450,
     budget.farDistance * focalMultiplier(focalPixels) - Math.min(alt, 700) * budget.farAltScale,
   );
   return currentlyFar ? base * (1 - LOD_HYSTERESIS_RATIO) : base;
 }
+
+// The classic renderer's lightweight stepped roofs retain the walk-mode
+// silhouette range. The voxel renderer's five-step mesh is much more expensive.
+const CLASSIC_WALK_BUDGET = { ...BUILDING_LOD_BUDGETS[0], steppedNear: 240, farDistance: 1000 };
 
 /** Select roof LOD ('stepped' | 'pitched' | 'far') for a chunk with hysteresis. */
 export function selectRoofLod(
@@ -170,12 +174,22 @@ export function selectRoofLod(
   focalPixels: number,
   budget: BuildingLodBudget,
   allowFar = true,
+  style: 'classic' | 'voxel' = 'classic',
 ): RoofLod {
+  const classicWalk = style === 'classic' && budget.tier === 0;
   if (allowFar) {
-    const farThreshold = effectiveFarDistance(altitudeAgl, focalPixels, budget, current === 'far');
+    let farThreshold = effectiveFarDistance(altitudeAgl, focalPixels, budget, current === 'far');
+    if (classicWalk) {
+      // Taper the extra walking range out continuously before bird altitude.
+      const walk = Math.max(0, 1 - Math.max(0, altitudeAgl) / budget.steppedMaxAlt);
+      const walkFar = effectiveFarDistance(altitudeAgl, focalPixels, CLASSIC_WALK_BUDGET, current === 'far');
+      farThreshold += walk * (walkFar - farThreshold);
+    }
     if (dist3d > farThreshold) return 'far';
   }
-  const steppedRadius = effectiveSteppedRadius(altitudeAgl, focalPixels, budget, current === 'stepped');
+  const steppedRadius = effectiveSteppedRadius(
+    altitudeAgl, focalPixels, classicWalk ? CLASSIC_WALK_BUDGET : budget, current === 'stepped',
+  );
   if (steppedRadius > 0 && horizDist < steppedRadius) return 'stepped';
   return 'pitched';
 }

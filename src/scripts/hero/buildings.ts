@@ -234,6 +234,7 @@ const INSTANCE_VS = /* glsl */ `
   varying vec3 vNormal;
   varying vec2 vWall;
   flat varying vec4 vInfo;
+  flat varying vec2 vHalfRoof;
 
   void main(){
     if (uDistrictHouses > .5) {
@@ -307,6 +308,7 @@ const INSTANCE_VS = /* glsl */ `
     float role = aRole;
     if (uStepped > .5 && aRole == 2. && hip > .5) role = 1.;
     if (uFarBox > .5 && aRole > 2.5 && roof > .5) role = 1.;
+    vHalfRoof = vec2(w, d) * .5;
     vInfo = vec4(iMeta.x, iMeta.y, h, role);
     gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.);
   }
@@ -338,6 +340,9 @@ export const BUILDING_FS = /* glsl */ `
   varying vec2 vWall;
   flat varying vec4 vInfo;
   ${WALL_GLSL}
+  #ifdef BOX_FOOTPRINT
+    flat varying vec2 vHalfRoof;
+  #endif
   uniform float uRegionalOverview;
   uniform vec4 uDetailBox;
   uniform float uLodCut;
@@ -381,6 +386,7 @@ export const BUILDING_FS = /* glsl */ `
     float r1 = fract(seed * 13.17);
     float r2 = fract(seed * 71.31);
     bool wooden = cls < .5;
+    bool urban = !wooden && cls < 2.5 && !(use == 1. && H <= 10.5);
     bool roof = role > 2.5 || (role > .5 && role < 1.5) || (role > .5 && n.y > .2);
 
     // Close up, every surface is built of blocks, like a voxel game: each block has its own
@@ -410,7 +416,12 @@ export const BUILDING_FS = /* glsl */ `
         albedo *= .9 + .25 * mix(.5, vnoise(vWall * vec2(.6, 3.)), rows);
       } else {
         // flat concrete roofs: waterproof membrane tone + mid/far penthouse & rooftop equipment texture
-        albedo = pick4(r1, vec3(.15, .162, .178), vec3(.215, .205, .185), vec3(.125, .148, .168), vec3(.265, .252, .228));
+        float area = 0.;
+        #ifdef BOX_FOOTPRINT
+          area = 4. * vHalfRoof.x * vHalfRoof.y;
+        #endif
+        albedo = urban ? terraceColor(seed, H, area)
+                       : pick4(r1, vec3(.15, .162, .178), vec3(.215, .205, .185), vec3(.125, .148, .168), vec3(.265, .252, .228));
         float rFoot = max(fwWall.x, fwWall.y);
         float fineR = 1. - smoothstep(.2, .55, rFoot * .15);
         float medR = 1. - smoothstep(.25, .85, rFoot * .055);
@@ -421,33 +432,32 @@ export const BUILDING_FS = /* glsl */ `
         float patchVar = mix(.5, vnoise(vWorld.xz * .045 + seed * 11.), medR);
         float fineVar = mix(.5, vnoise(vWorld.xz * .16 + seed), fineR);
         albedo *= .78 + .26 * patchVar + .18 * fineVar;
-        albedo = mix(albedo, albedo * (.68 + .55 * r2) + vec3(.03), equip * medR * .65);
+        albedo *= 1. - .20 * equip * medR;
+        #ifdef BOX_FOOTPRINT
+          if (urban && H >= 4.8) {
+            vec2 edge = vHalfRoof - abs(vWall);
+            float dist = min(edge.x, edge.y);
+            float rim = 1. - smoothstep(.40 - rFoot, .50 + rFoot, dist);
+            float inner = 1. - smoothstep(.70 - rFoot, .95 + rFoot, dist);
+            float resolved = 1. - smoothstep(.55, 2.8, rFoot);
+            albedo *= 1. - .18 * inner * resolved;
+            albedo = mix(albedo, mix(wallColor(kind, seed, H), vec3(.58), .4), rim * resolved);
+          }
+        #endif
       }
     } else {
       vec3 wall = wallColor(kind, seed, H);
-      // Enrich concrete/urban architectural material palette (limestone, sandstone, tile, charcoal, cool steel)
-      // so mid & far skylines read as distinct buildings instead of uniform grey blocks.
-      if (!wooden) {
-        float archStyle = fract(seed * 23.71);
-        vec3 archTint = archStyle < .18 ? vec3(.90, .96, 1.08)   // cool blue-steel / slate office
-                      : archStyle < .36 ? vec3(1.08, 1.02, .92)  // warm limestone / cream tile
-                      : archStyle < .52 ? vec3(1.08, .92, .81)   // sandstone / terracotta masonry
-                      : archStyle < .66 ? vec3(.94, 1.01, .98)   // pale celadon / glazed ceramic tile
-                      : archStyle < .78 ? vec3(.82, .86, .92)    // sleek charcoal / dark granite
-                      : archStyle < .90 ? vec3(1.06, 1.01, .95)  // champagne anodized / travertine
-                      : vec3(1.06, 1.05, 1.03);                  // crisp architectural white concrete
-        wall *= archTint;
-      }
       // Vertical architectural massing: darker lobby/plinth base, brighter upper exposure, crisp roof crown/parapet.
       float hNorm = clamp(vWall.y / max(H, 4.), 0., 1.);
-      float podiumH = min(5.2, max(2.2, H * .16));
+      float podiumH = urban ? min(.46 * H, 4.2 + 2. * fract(seed * 29.53)) : min(5.2, max(2.2, H * .16));
       wall *= mix(.64, 1., smoothstep(0., podiumH, vWall.y));
       wall *= mix(.86, 1.08, hNorm);
-      float crownH = clamp(H * .065, 1.2, 3.8);
+      float crownH = urban ? min(.20 * H, 1.6 + 1.4 * fract(seed * 43.17)) : clamp(H * .065, 1.2, 3.8);
       float inCrown = smoothstep(H - crownH, H - crownH * .35, vWall.y);
       float corniceLine = smoothstep(H - crownH - 1.4, H - crownH - .2, vWall.y) * (1. - inCrown);
       wall *= 1. - .28 * corniceLine;
-      wall = mix(wall, wall * (.78 + .32 * r2), inCrown * (wooden ? .35 : .85));
+      vec3 coping = urban ? mix(wall, vec3(.56, .55, .52), .38) * 1.1 : wall * (.78 + .32 * r2);
+      wall = mix(wall, coping, inCrown * (wooden ? .35 : .85));
       // in densely built blocks the lower floors look onto narrow alleys and get little sky
       float block = smoothstep(.15, .65, builtAt(vWorld.xz, 30.));
       wall *= 1. - .38 * block * (1. - smoothstep(1., 11., vWall.y));
@@ -490,11 +500,12 @@ export const BUILDING_FS = /* glsl */ `
         pane = mix(pane, pane * seen, deep);
       }
 
-      // Modern commercial, office, hotel & high-rise towers get reflective glass curtain-wall facades.
-      // Regional skyline buildings arrive with use==0, so also infer modern glass facades from height + seed.
-      float inferredModern = wooden ? 0. : smoothstep(14., 36., H) * (.35 + .65 * step(.42, fract(seed * 19.37)));
-      modernGlass = wooden ? 0. : clamp(max((use == 4. ? .86 : use == 2. ? .52 : 0.) + smoothstep(16., 42., H) * .55, inferredModern), 0., 1.);
-      float curtain = modernGlass * smoothstep(.18, .82, modernGlass);
+      float curtain = urban ? curtainWall(use, seed, H) : 0.;
+      modernGlass = urban ? mix(.15, 1., curtain) : 0.;
+      if (urban && curtain < .5 && fract(seed * 41.9) > .46) {
+        float strip = mix(smoothstep(.06 - fw.x, .06 + fw.x, f.x) * (1. - smoothstep(.94 - fw.x, .94 + fw.x, f.x)), .88, tinyX);
+        pane = strip * paneY * valid;
+      }
       if (curtain > .01) {
         // Curtain-wall glass spans wider across each floor with sleek aluminum mullions & dark spandrel bands.
         float cwX = mix(smoothstep(.04 - fw.x, .04 + fw.x, f.x) * (1. - smoothstep(.96 - fw.x, .96 + fw.x, f.x)), .82, tinyX);
@@ -502,32 +513,30 @@ export const BUILDING_FS = /* glsl */ `
         pane = mix(pane, cwX * cwY * valid, curtain * .85);
       }
 
-      // Multi-scale architectural macro-facade texture for mid & far distances (500 m – 8 km):
-      // Gaussian pre-filtered 2-floor & 4-floor spandrel bands + structural vertical bay columns
-      // prevent buildings from collapsing into flat monotone grey boxes while staying 100% shimmer-free.
-      if (!wooden) {
-        float d2y = fw.y * .5, d4y = fw.y * .25, d3x = fw.x * .333;
-        float ribbon2 = cos(6.283185 * (vWall.y - .5) / (floorH * 2.)) * exp(-d2y * d2y * 7.5);
-        float ribbon4 = cos(6.283185 * (vWall.y - .5) / (floorH * 4.)) * exp(-d4y * d4y * 7.5);
-        float colBay = cos(6.283185 * vWall.x / (cellW * 3.)) * exp(-d3x * d3x * 7.5);
-        float midMask = smoothstep(.14, .44, max(fw.x, fw.y)) * valid;
-        // Blend crisp architectural floor striations and structural vertical bay shadows into pane & wall tone.
-        float macroPane = clamp(.52 + .24 * ribbon2 + .14 * ribbon4 - .13 * colBay * (1. - curtain * .5), .15, .92);
-        pane = mix(pane, macroPane * valid, midMask * .62);
-        // Subtle structural pier shading on concrete walls between bays & floors.
-        wall *= 1. + midMask * (.08 * colBay + .07 * ribbon4);
+      float midMask = smoothstep(.30, .95, max(tinyX, tinyY));
+      if (urban && midMask > 0.) {
+        vec2 macro = macroFacade(g, fw, curtain);
+        pane = mix(pane, macro.x * valid, midMask * .82);
+        wall *= mix(1., macro.y, midMask * valid);
       }
 
       // Per-pane & per-floor glass tint variation (distinct blue-teal, slate-grey, bronze-tinted towers).
       float paneVar = mix(.85 + .30 * hash12(id + seed * 19.3), .92 + .16 * hash12(floor(id * vec2(.25, .5)) + seed * 13.7), tiny);
-      vec3 towerGlass = pick4(fract(seed * 37.9), vec3(.018, .036, .056), vec3(.024, .034, .042), vec3(.036, .032, .028), vec3(.016, .044, .052));
-      vec3 glassTint = mix(vec3(.022, .028, .036), towerGlass, modernGlass);
+      vec3 glassTint = mix(vec3(.022, .028, .036), wall * .46, curtain);
       vec3 glass = glassTint * paneVar;
       glass *= 1. - .52 * head * (1. - curtain * .65);
       glass = mix(glass, wall * .52, mullion * (1. - curtain * .55));
       float paneCoverage = pane * mix(.68 - .16 * tiny, .88 - .10 * tiny, modernGlass);
       albedo = mix(wall, glass, paneCoverage);
       albedo = mix(albedo, wall * (.42 + .2 * max(n.y, 0.)), reveal * (1. - curtain * .7));
+
+      bool commercialFront = urban && (use == 3. || use == 5. || (use == 0. && H >= 12. && fract(seed * 11.37) > .42));
+      if (commercialFront) {
+        float fascia = smoothstep(2.65 - fwWall.y, 2.78 + fwWall.y, vWall.y)
+                     * (1. - smoothstep(3.27 - fwWall.y, 3.39 + fwWall.y, vWall.y)) * (1. - tinyY);
+        albedo = mix(albedo, fasciaColor(seed), fascia);
+        paneCoverage *= 1. - fascia;
+      }
 
       // Glass reflection: mirror sky, clouds, horizon glow & solar/lunar specular glints on modern towers.
       if (paneCoverage > .001) {
@@ -578,7 +587,6 @@ export const BUILDING_FS = /* glsl */ `
         emit += cityWindowRadiance(coolMix, wooden) * lit * litPane * (1. - mullion) * farBoost * .58;
         // Street-level commercial shopfronts & hotel/office lobbies glow warmly along urban blocks.
         float groundFloor = 1. - smoothstep(floorH * 1.1 - fwWall.y, floorH * 1.1 + fwWall.y, vWall.y - .4);
-        bool commercialFront = (use == 3. || use == 5.) || (!wooden && H >= 7. && fract(seed * 11.37) > .42);
         if (commercialFront) {
           float shopFade = mix(.42, .09, smoothstep(.2, 1.6, cells));
           emit += WARM_WINDOW * groundFloor * mix(smoothstep(.1, .5, f.y), .75, tinyY) * step(0., vWall.y) * shopFade * uCity;
@@ -609,6 +617,9 @@ export const BUILDING_FS = /* glsl */ `
     gl_FragColor = vec4(applyHaze(col, emit, vWorld), 1.);
   }
 `;
+
+// Surveyed regional meshes also consume BUILDING_FS and have no box extents.
+const BOX_FS = '#define BOX_FOOTPRINT\n' + BUILDING_FS;
 
 const DEPTH_FS = /* glsl */ `
   #include <packing>
@@ -818,7 +829,7 @@ export async function residentHouseBatch(env:Env,houses:PlacedHouse[],pitched:bo
   geometry.setAttribute('iSlot', slotAttr);
   const material=new THREE.ShaderMaterial({
     uniforms:buildingUniforms(env,{blockOverview:true,districtHouses:true,nearby,detail}),
-    vertexShader:INSTANCE_VS,fragmentShader:BUILDING_FS});
+    vertexShader:INSTANCE_VS,fragmentShader:BOX_FS});
   material.customProgramCacheKey=()=>'building-inst-color';
   const mesh=new THREE.Mesh(geometry,material);
   if (pitched) {
@@ -830,7 +841,7 @@ export async function residentHouseBatch(env:Env,houses:PlacedHouse[],pitched:bo
     const farMat = new THREE.ShaderMaterial({
       uniforms: buildingUniforms(env, { blockOverview: true, districtHouses: true, farBox: true, nearby, detail }),
       vertexShader: INSTANCE_VS,
-      fragmentShader: BUILDING_FS,
+      fragmentShader: BOX_FS,
     });
     farMat.customProgramCacheKey = () => 'building-inst-color';
     mesh.userData.farLod = {
@@ -982,13 +993,13 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
   const instMat = new THREE.ShaderMaterial({
     uniforms: buildingUniforms(env, { blockOverview: true }),
     vertexShader: INSTANCE_VS,
-    fragmentShader: BUILDING_FS,
+    fragmentShader: BOX_FS,
   });
   instMat.customProgramCacheKey = () => 'building-inst-color';
   const farBoxMat = new THREE.ShaderMaterial({
     uniforms: buildingUniforms(env, { blockOverview: true, farBox: true }),
     vertexShader: INSTANCE_VS,
-    fragmentShader: BUILDING_FS,
+    fragmentShader: BOX_FS,
   });
   farBoxMat.customProgramCacheKey = () => 'building-inst-color';
   const polyMat = new THREE.ShaderMaterial({
@@ -1018,7 +1029,7 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
   const stepMat = new THREE.ShaderMaterial({
     uniforms: buildingUniforms(env, { stepped: true }),
     vertexShader: INSTANCE_VS,
-    fragmentShader: BUILDING_FS,
+    fragmentShader: BOX_FS,
   });
   stepMat.customProgramCacheKey = () => 'building-inst-color';
   const stepDepth = new THREE.ShaderMaterial({
@@ -1036,7 +1047,7 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
   const stepped = steppedShape();
   const overview = panoramaEye ? new THREE.Group() : null;
   const proxyShapes = overview ? { flat, pitched } : null;
-  const proxyMaterial = overview ? new THREE.ShaderMaterial({ uniforms: buildingUniforms(env, { blockOverview: true }), vertexShader: INSTANCE_VS, fragmentShader: BUILDING_FS }) : null;
+  const proxyMaterial = overview ? new THREE.ShaderMaterial({ uniforms: buildingUniforms(env, { blockOverview: true }), vertexShader: INSTANCE_VS, fragmentShader: BOX_FS }) : null;
   if (proxyMaterial) proxyMaterial.customProgramCacheKey = () => 'building-inst-color';
   const blocks: { proxy: THREE.Group; originals: THREE.Mesh[]; distance: number }[] = [];
   let complete = false;
@@ -1510,12 +1521,12 @@ export async function buildResidentCity(env:Env,hf:Pick<Heightfield,'height'>,da
   const regionalOverview=Boolean(extent);
   const houses=new THREE.ShaderMaterial({
     uniforms:buildingUniforms(env,{regionalOverview,blockOverview:true,detailBox}),
-    vertexShader:INSTANCE_VS,fragmentShader:BUILDING_FS,
+    vertexShader:INSTANCE_VS,fragmentShader:BOX_FS,
   });
   houses.customProgramCacheKey=()=>'building-inst-color';
   const farHousesMat=new THREE.ShaderMaterial({
     uniforms:buildingUniforms(env,{regionalOverview,blockOverview:true,farBox:true,detailBox}),
-    vertexShader:INSTANCE_VS,fragmentShader:BUILDING_FS,
+    vertexShader:INSTANCE_VS,fragmentShader:BOX_FS,
   });
   farHousesMat.customProgramCacheKey=()=>'building-inst-color';
   const polygons=new THREE.ShaderMaterial({
