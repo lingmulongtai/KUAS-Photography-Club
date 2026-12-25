@@ -68,10 +68,13 @@ export const AIRLINER_STALL_CLEAN = 66; // ~128 kt
 export const AIRLINER_STALL_FLAPS15 = 57; // ~111 kt
 export const AIRLINER_STALL_FLAPS30 = 50; // ~97 kt
 
-/** Attitude limits (degrees). */
+/** Attitude limits (degrees): commercial FBW envelope (Assist ON) vs unrestricted manual roll (Assist OFF). */
 export const AIRLINER_BANK_MAX_DEG = 35;
 export const AIRLINER_PITCH_MIN_DEG = -18;
 export const AIRLINER_PITCH_MAX_DEG = 22;
+export const AIRLINER_MANUAL_PITCH_MIN_DEG = -45;
+export const AIRLINER_MANUAL_PITCH_MAX_DEG = 45;
+export const AIRLINER_MANUAL_ROLL_RATE_DEG = 64;
 
 /** Standard 3.0 deg glideslope & ICAO PAPI aiming offset matching airports.ts (340 m past threshold). */
 export const AIRLINER_GLIDESLOPE_DEG = 3.0;
@@ -1715,31 +1718,61 @@ export function stepAirlinerFlight(
     }
   }
 
-  // Weighty bank & coordinated turn physics
-  if (Math.abs(effectiveSteerX) > 0.01) {
-    const targetBank = clamp(effectiveSteerX, -1, 1) * AIRLINER_BANK_MAX_DEG;
-    state.bankDeg += (targetBank - state.bankDeg) * (1 - Math.exp(-3.1 * dt));
-  } else {
-    state.bankDeg *= Math.exp(-1.7 * dt);
+  // Weighty bank & coordinated turn physics:
+  // - Assist ON: commercial FBW envelope protection (±35° max bank + gentle auto-leveling)
+  // - Assist OFF: unrestricted 360° continuous manual roll (bank-angle hold past ±22°, smooth wrap across ±180°)
+  if (assist) {
+    if (Math.abs(effectiveSteerX) > 0.01) {
+      const targetBank = clamp(effectiveSteerX, -1, 1) * AIRLINER_BANK_MAX_DEG;
+      const bankErr = wrapAngle180(targetBank - state.bankDeg);
+      state.bankDeg = wrapAngle180(state.bankDeg + bankErr * (1 - Math.exp(-3.1 * dt)));
+    } else {
+      const bankErr = wrapAngle180(-state.bankDeg);
+      state.bankDeg = wrapAngle180(state.bankDeg + bankErr * (1 - Math.exp(-1.7 * dt)));
+      if (Math.abs(state.bankDeg) < 0.03) state.bankDeg = 0;
+    }
+    if (Math.abs(state.bankDeg) <= AIRLINER_BANK_MAX_DEG + 1) {
+      state.bankDeg = clamp(state.bankDeg, -AIRLINER_BANK_MAX_DEG, AIRLINER_BANK_MAX_DEG);
+    }
+  } else if (turnBack.weight > 0.05) {
+    // Near world boundary: smoothly roll upright toward turn-back bank via shortest angular path
+    const targetBank = clamp(effectiveSteerX, -1, 1) * 42;
+    const bankErr = wrapAngle180(targetBank - state.bankDeg);
+    state.bankDeg = wrapAngle180(state.bankDeg + bankErr * (1 - Math.exp(-3.4 * dt)));
+  } else if (Math.abs(effectiveSteerX) > 0.01) {
+    // Full 360° heavy-jet roll rate scaled smoothly with dynamic pressure (airspeed)
+    const authority = 0.72 + 0.42 * clamp((state.speed - 52) / 100, 0, 1);
+    const rollRateDeg = clamp(effectiveSteerX, -1, 1) * AIRLINER_MANUAL_ROLL_RATE_DEG * authority;
+    state.bankDeg = wrapAngle180(state.bankDeg + rollRateDeg * dt);
+  } else if (Math.abs(state.bankDeg) < 22) {
+    // Gentle dihedral wing-leveling only when already near wings-level; steeper/inverted attitudes hold cleanly
+    state.bankDeg *= Math.exp(-0.9 * dt);
     if (Math.abs(state.bankDeg) < 0.03) state.bankDeg = 0;
   }
-  state.bankDeg = clamp(state.bankDeg, -AIRLINER_BANK_MAX_DEG, AIRLINER_BANK_MAX_DEG);
 
-  // Coordinated turn rate: omega = g * tan(bank) / v (scaled gently for pleasant map maneuverability)
+  // Coordinated turn rate: exact tan(bank) inside commercial Assist envelope; smooth singularity-free all-attitude curve when Assist OFF
   const bankRad = state.bankDeg * RAD;
-  const yawRateDeg = clamp(((9.81 * Math.tan(bankRad)) / Math.max(48, state.speed)) / RAD * 1.45, -24, 24);
+  const sinBank = Math.sin(bankRad);
+  const cosBank = Math.cos(bankRad);
+  const rawTurnFactor = assist && Math.abs(state.bankDeg) <= AIRLINER_BANK_MAX_DEG + 1
+    ? Math.tan(bankRad)
+    : sinBank * (1 + 0.58 * Math.abs(sinBank));
+  const maxYawRate = assist ? 24 : 34;
+  const yawRateDeg = clamp(((9.81 * rawTurnFactor) / Math.max(48, state.speed)) / RAD * 1.45, -maxYawRate, maxYawRate);
   state.yawDeg = wrapAngle360(state.yawDeg + yawRateDeg * dt);
 
-  // Pitch with trim & subtle steep-bank nose drop
+  // Pitch with trim & smooth bank nose-drop (wider ±45° pitch envelope when Assist OFF)
+  const pitchMin = assist ? AIRLINER_PITCH_MIN_DEG : AIRLINER_MANUAL_PITCH_MIN_DEG;
+  const pitchMax = assist ? AIRLINER_PITCH_MAX_DEG : AIRLINER_MANUAL_PITCH_MAX_DEG;
   const speedRatio = clamp((state.speed - 52) / 90, 0, 1);
   // Realistic approach pitch trim (~+1.5° nose up when slow with flaps, ~0° at cruise)
   const levelTrimPitch = (1 - speedRatio) * (1.2 + state.flapsDeploy * 1.6);
-  const bankNoseDrop = -Math.max(0, Math.abs(state.bankDeg) - 18) * 0.09;
+  const bankNoseDrop = -clamp(Math.max(0, Math.abs(state.bankDeg) - 18) * 0.09, 0, 4.5);
   if (Math.abs(effectiveSteerY) > 0.01) {
-    const targetPitch = clamp(effectiveSteerY, -1, 1) * (effectiveSteerY > 0 ? AIRLINER_PITCH_MAX_DEG : -AIRLINER_PITCH_MIN_DEG);
-    state.pitchDeg += (targetPitch - state.pitchDeg) * (1 - Math.exp(-2.6 * dt));
+    const targetPitch = clamp(effectiveSteerY, -1, 1) * (effectiveSteerY > 0 ? pitchMax : -pitchMin);
+    state.pitchDeg += (targetPitch - state.pitchDeg) * (1 - Math.exp(-(assist ? 2.6 : 3.2) * dt));
   } else {
-    const trimTarget = levelTrimPitch + bankNoseDrop;
+    const trimTarget = levelTrimPitch * Math.max(0, cosBank) + bankNoseDrop;
     state.pitchDeg += (trimTarget - state.pitchDeg) * (1 - Math.exp(-1.25 * dt));
   }
 
@@ -1755,9 +1788,9 @@ export function stepAirlinerFlight(
   // Ceiling pitch cap
   const ceilingHeadroom = AIRLINER_CEILING - state.y;
   if (ceilingHeadroom < 220 && state.pitchDeg > 0) {
-    state.pitchDeg = Math.min(state.pitchDeg, AIRLINER_PITCH_MAX_DEG * smooth01(ceilingHeadroom, 0, 220));
+    state.pitchDeg = Math.min(state.pitchDeg, pitchMax * smooth01(ceilingHeadroom, 0, 220));
   }
-  state.pitchDeg = clamp(state.pitchDeg, AIRLINER_PITCH_MIN_DEG, AIRLINER_PITCH_MAX_DEG);
+  state.pitchDeg = clamp(state.pitchDeg, pitchMin, pitchMax);
 
   // Smooth control surface animations
   state.aileron += (effectiveSteerX - state.aileron) * (1 - Math.exp(-8 * dt));
@@ -1766,19 +1799,19 @@ export function stepAirlinerFlight(
 
   // Aerodynamic flight-path pitch (AoA offset means +1.5° nose attitude at approach speed descends ~-3° cleanly)
   const aoaTrimDeg = 2.0 + (1 - speedRatio) * (2.6 + state.flapsDeploy * 0.7);
-  const bankSinkDeg = (1 - Math.cos(bankRad)) * 6.5;
-  const flightPathDeg = clamp(state.pitchDeg - aoaTrimDeg - bankSinkDeg, -24, 20);
+  const bankSinkDeg = (1 - Math.max(-0.35, cosBank)) * (assist ? 6.5 : 4.2);
+  const flightPathDeg = clamp(state.pitchDeg - aoaTrimDeg * Math.max(0, cosBank) - bankSinkDeg, assist ? -24 : -46, assist ? 20 : 42);
 
-  // Normal G-load, angle of attack, Mach number, and 2nd-order aeroelastic wing flex
-  const bankCos = Math.max(0.5, Math.cos(bankRad));
+  // Normal G-load (supports negative G when inverted in manual free-roll!), AoA, and 2nd-order wing flex
+  const baseG = cosBank >= 0.45 ? 1 / cosBank : cosBank * 1.15;
   const pitchRateRad = ((state.pitchDeg - prevPitchDeg) * RAD) / Math.max(1e-3, dt);
   const centripetalG = (state.speed * pitchRateRad) / 9.81;
-  const targetG = clamp(1 / bankCos + centripetalG * 0.78, -0.4, 3.0);
+  const targetG = clamp(baseG + centripetalG * 0.78, -1.4, 3.2);
   state.gLoad = (state.gLoad as number) + (targetG - (state.gLoad as number)) * (1 - Math.exp(-9.5 * dt));
-  state.aoaDeg = clamp(state.pitchDeg - flightPathDeg, -8, 22);
+  state.aoaDeg = clamp(state.pitchDeg - flightPathDeg, -14, 24);
   const targetFlexAir = clamp(
     (state.gLoad as number) * (0.94 + 0.08 * speedRatio) + state.flapsDeploy * 0.06 - state.spoilers * 0.14,
-    -0.25,
+    -0.55,
     2.35,
   );
   const wfAir = stepDampedSpring(state.wingFlex as number, state.wingFlexVel as number, targetFlexAir, 7.6, 0.36, dt);
@@ -2046,7 +2079,7 @@ export function computeAirlinerCameraTarget(
       lookX: posX + (lookFwd.x * 350) / sx,
       lookY: posY + lookFwd.y * 350,
       lookZ: posZ + (lookFwd.z * 350) / sy,
-      rollDeg: plane.bankDeg * 0.45,
+      rollDeg: plane.assistEnabled ? plane.bankDeg * 0.45 : plane.bankDeg,
     };
   }
 
@@ -2071,7 +2104,8 @@ export function computeAirlinerCameraTarget(
     lookX: plane.x + (lookFwd.x * AIRLINER_CHASE_LOOK_AHEAD) / sx,
     lookY: plane.y + lookFwd.y * AIRLINER_CHASE_LOOK_AHEAD + 1.5,
     lookZ: plane.z + (lookFwd.z * AIRLINER_CHASE_LOOK_AHEAD) / sy,
-    rollDeg: plane.bankDeg * 0.08,
+    // Smooth sin(bank) horizon tilt in chase view: zero discontinuity when airliner rolls 360° past ±180°!
+    rollDeg: Math.sin(plane.bankDeg * RAD) * (plane.assistEnabled ? 5.5 : 15),
   };
 }
 
@@ -2334,10 +2368,17 @@ export function stepAirlinerChaseCamera(
   cam.fovOffset = reducedMotion ? 0 : sf.value;
   cam.fovVel = reducedMotion ? 0 : sf.velocity;
 
-  const targetRoll = reducedMotion ? 0 : target.rollDeg + shakeRollDeg;
-  const sr = stepCriticallyDampedSpring(cam.rollDeg, cam.rollVel, targetRoll, 0, 3.8, dt);
-  cam.rollDeg = reducedMotion ? 0 : sr.value;
-  cam.rollVel = reducedMotion ? 0 : sr.velocity;
+  if (reducedMotion) {
+    cam.rollDeg = 0;
+    cam.rollVel = 0;
+  } else {
+    const targetRoll = wrapAngle180(target.rollDeg + shakeRollDeg);
+    const rollUnwrappedTarget = cam.rollDeg + wrapAngle180(targetRoll - cam.rollDeg);
+    const rollOmega = plane.cameraMode === 'cockpit' && !plane.assistEnabled ? 7.5 : 3.8;
+    const sr = stepCriticallyDampedSpring(cam.rollDeg, cam.rollVel, rollUnwrappedTarget, 0, rollOmega, dt);
+    cam.rollDeg = wrapAngle180(sr.value);
+    cam.rollVel = sr.velocity;
+  }
 
   return cam;
 }

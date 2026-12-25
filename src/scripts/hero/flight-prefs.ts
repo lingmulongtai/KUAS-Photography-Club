@@ -158,7 +158,8 @@ export function projectCockpitHgs(input: CockpitHgsInput): CockpitHgsProjection 
   const camYaw = (Number.isFinite(input.camYawDeg) ? input.camYawDeg : 0) * HGS_RAD;
   const camPitchDeg = Number.isFinite(input.camPitchDeg) ? Math.max(-75, Math.min(75, input.camPitchDeg)) : 0;
   const camPitch = camPitchDeg * HGS_RAD;
-  const camRollDeg = Number.isFinite(input.camRollDeg) ? Math.max(-75, Math.min(75, input.camRollDeg)) : 0;
+  const rawRoll = Number.isFinite(input.camRollDeg) ? input.camRollDeg : 0;
+  const camRollDeg = ((((rawRoll + 180) % 360) + 360) % 360) - 180;
   const camRoll = camRollDeg * HGS_RAD;
 
   // World horizon center shift along rotated screen vertical axis: +camPitch moves horizon down (+Y in SVG)
