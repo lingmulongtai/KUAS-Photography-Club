@@ -184,6 +184,8 @@ export function createCatChaseCamera(
   state: CatWalkState,
   groundAt: (x: number, z: number) => number,
   collider?: BuildingColliderQuery,
+  scaleX = 1,
+  scaleZ = 1,
 ): CatChaseCamera {
   const chase: CatChaseCamera = {
     x: state.x,
@@ -197,7 +199,7 @@ export function createCatChaseCamera(
     vz: 0,
     fovOffset: 8,
   };
-  stepCatChaseCamera(chase, state, 10, groundAt, true, collider);
+  stepCatChaseCamera(chase, state, 0.016, groundAt, true, collider, scaleX, scaleZ, true);
   return chase;
 }
 
@@ -208,9 +210,15 @@ export function stepCatWalk(
   groundAt: (x: number, z: number) => number,
   bounds: Box = [-34000, -19000, 13000, 20000],
   collider?: BuildingColliderQuery,
+  scaleX = 1,
+  scaleZ = 1,
 ): void {
   const dt = clamp(Number.isFinite(dtRaw) ? dtRaw : 0, 0, 0.08);
   if (dt <= 0) return;
+  const sx = Math.max(0.25, scaleX);
+  const sz = Math.max(0.25, scaleZ);
+  const invSx = 1 / sx;
+  const invSz = 1 / sz;
 
   const mult = clamp(input.speedMult ?? 1.0, 0.5, 3.0);
   const turnRateDeg = 128;
@@ -229,8 +237,8 @@ export function stepCatWalk(
   state.speed += (targetSpeed - state.speed) * (1 - Math.exp(-accelRate * dt));
   if (Math.abs(state.speed) < 0.02 && Math.abs(targetSpeed) < 0.01) state.speed = 0;
 
-  let nextX = clamp(state.x + fwdX * state.speed * dt, bounds[0] + 100, bounds[2] - 100);
-  let nextZ = clamp(state.z + fwdZ * state.speed * dt, bounds[1] + 100, bounds[3] - 100);
+  let nextX = clamp(state.x + fwdX * state.speed * dt * invSx, bounds[0] + 100, bounds[2] - 100);
+  let nextZ = clamp(state.z + fwdZ * state.speed * dt * invSz, bounds[1] + 100, bounds[3] - 100);
 
   if (input.jump && state.grounded) {
     state.jumpVel = CAT_JUMP_SPEED;
@@ -279,7 +287,7 @@ export function stepCatWalk(
     ? state.y + (targetY - state.y) * (1 - Math.exp(-24 * dt))
     : targetY;
 
-  const horizSpeed = Math.hypot(state.vx, state.vz);
+  const horizSpeed = Math.hypot(state.vx * sx, state.vz * sz);
   if (horizSpeed > 0.08 && state.grounded) {
     state.gaitPhase = (state.gaitPhase + horizSpeed * 3.1 * dt) % (Math.PI * 2);
   }
@@ -295,8 +303,15 @@ export function stepCatChaseCamera(
   groundAt: (x: number, z: number) => number,
   reducedMotion: boolean,
   collider?: BuildingColliderQuery,
+  scaleX = 1,
+  scaleZ = 1,
+  snap = false,
 ): void {
   const dt = clamp(Number.isFinite(dtRaw) ? dtRaw : 0.016, 0, 0.1);
+  const sx = Math.max(0.25, scaleX);
+  const sz = Math.max(0.25, scaleZ);
+  const invSx = 1 / sx;
+  const invSz = 1 / sz;
   const yawRad = state.yawDeg * RAD;
   const pitchRad = state.pitchDeg * RAD;
   const fwdX = Math.sin(yawRad);
@@ -312,20 +327,20 @@ export function stepCatChaseCamera(
 
   if (state.cameraMode === 'first-person') {
     const eyeY = state.y + CAT_EYE_FIRST_PERSON_Y;
-    desiredX = state.x + fwdX * 0.28;
+    desiredX = state.x + fwdX * 0.28 * invSx;
     desiredY = eyeY;
-    desiredZ = state.z + fwdZ * 0.28;
+    desiredZ = state.z + fwdZ * 0.28 * invSz;
     const lookDist = 10;
-    desiredLookX = desiredX + fwdX * Math.cos(pitchRad) * lookDist;
+    desiredLookX = desiredX + fwdX * Math.cos(pitchRad) * lookDist * invSx;
     desiredLookY = desiredY + Math.sin(pitchRad) * lookDist;
-    desiredLookZ = desiredZ + fwdZ * Math.cos(pitchRad) * lookDist;
+    desiredLookZ = desiredZ + fwdZ * Math.cos(pitchRad) * lookDist * invSz;
     desiredFovOffset = 14; // Wide 24mm street cat-eye perspective!
   } else {
     const anchorX = state.x;
     const anchorY = state.y + 0.38;
     const anchorZ = state.z;
-    let camX = anchorX - fwdX * CAT_CHASE_BACK_DIST;
-    let camZ = anchorZ - fwdZ * CAT_CHASE_BACK_DIST;
+    let camX = anchorX - fwdX * CAT_CHASE_BACK_DIST * invSx;
+    let camZ = anchorZ - fwdZ * CAT_CHASE_BACK_DIST * invSz;
     const camGround = safeGround(groundAt, camX, camZ);
     // Low street-level camera: keep the calico cat comfortably framed in the lower third even while gazing upward!
     const chasePitchDeg = clamp(state.pitchDeg, -14, 24);
@@ -342,8 +357,9 @@ export function stepCatChaseCamera(
       if (hit.hit && hit.t < 0.99) {
         const pull = Math.max(0.26, hit.t - 0.08);
         camX = anchorX + (camX - anchorX) * pull;
-        camY = Math.max(camGround + 0.30, anchorY + (camY - anchorY) * pull);
         camZ = anchorZ + (camZ - anchorZ) * pull;
+        const pulledGround = safeGround(groundAt, camX, camZ);
+        camY = Math.max(pulledGround + 0.30, anchorY + (camY - anchorY) * pull);
       }
     }
 
@@ -352,13 +368,13 @@ export function stepCatChaseCamera(
     desiredZ = camZ;
 
     const lookDist = 8.5;
-    desiredLookX = state.x + fwdX * Math.cos(chasePitchRad) * lookDist;
+    desiredLookX = state.x + fwdX * Math.cos(chasePitchRad) * lookDist * invSx;
     desiredLookY = state.y + 0.56 + Math.sin(chasePitchRad) * lookDist;
-    desiredLookZ = state.z + fwdZ * Math.cos(chasePitchRad) * lookDist;
-    desiredFovOffset = 9 + clamp(Math.hypot(state.vx, state.vz) / 9.5, 0, 1) * 4;
+    desiredLookZ = state.z + fwdZ * Math.cos(chasePitchRad) * lookDist * invSz;
+    desiredFovOffset = 9 + clamp(Math.hypot(state.vx * sx, state.vz * sz) / 9.5, 0, 1) * 4;
   }
 
-  const k = reducedMotion || dt >= 1 ? 1 : 1 - Math.exp(-11 * dt);
+  const k = snap || reducedMotion ? 1 : 1 - Math.exp(-11 * dt);
   const prevX = chase.x;
   const prevY = chase.y;
   const prevZ = chase.z;
@@ -368,7 +384,7 @@ export function stepCatChaseCamera(
   chase.lookX += (desiredLookX - chase.lookX) * k;
   chase.lookY += (desiredLookY - chase.lookY) * k;
   chase.lookZ += (desiredLookZ - chase.lookZ) * k;
-  chase.fovOffset += (desiredFovOffset - chase.fovOffset) * (reducedMotion ? 1 : 1 - Math.exp(-7 * dt));
+  chase.fovOffset += (desiredFovOffset - chase.fovOffset) * (snap || reducedMotion ? 1 : 1 - Math.exp(-7 * dt));
   if (dt > 1e-4) {
     chase.vx = (chase.x - prevX) / dt;
     chase.vy = (chase.y - prevY) / dt;
@@ -492,6 +508,7 @@ export function createCatRig(env: Env): CatRig {
     mesh.name = name;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
+    mesh.layers.enable(1); // SHADOW_LAYER so our calico cat casts crisp directional sun shadows
     return mesh;
   };
 
@@ -617,10 +634,11 @@ export function createCatRig(env: Env): CatRig {
     update(state: CatWalkState, _dt: number, reducedMotion: boolean, scaleX = 1, scaleZ = 1) {
       root.visible = state.cameraMode !== 'first-person';
       if (!root.visible) return;
-      actor.scale.set(1.18 * scaleX, 1.18, 1.18 * scaleZ);
+      // root sits in true-metric render-origin space, so keep uniform 1:1 cat proportions across all latitudes!
+      actor.scale.setScalar(1.18);
       actor.rotation.y = -state.yawDeg * RAD;
 
-      const horizSpeed = Math.hypot(state.vx, state.vz);
+      const horizSpeed = Math.hypot(state.vx * Math.max(0.25, scaleX), state.vz * Math.max(0.25, scaleZ));
       const strideAmp = reducedMotion ? 0 : clamp(horizSpeed / 5.0, 0, 1) * 0.62;
       const airPose = state.grounded ? 0 : clamp(state.jumpVel * 0.08, -0.45, 0.55);
 
@@ -648,11 +666,12 @@ export function createCatRig(env: Env): CatRig {
       tailBase.rotation.x = 0.14 + clamp(horizSpeed * 0.03, 0, 0.18);
       tailTip.rotation.y = swish * 0.85;
 
-      // Ground contact shadow stays anchored at pavement beneath jump height
-      shadowDisc.position.y = 0.03 - state.jumpOffset;
-      const shScale = clamp(1 - state.jumpOffset * 0.32, 0.35, 1) * 1.18;
-      shadowDisc.scale.set(shScale * scaleX, 1, shScale * scaleZ);
-      shadowMat.opacity = 0.18 * clamp(1 - state.jumpOffset * 0.45, 0.15, 1);
+      // Ground contact shadow stays flush on roofs when perched (grounded=true), and drops to pavement during jumps
+      const airHeight = state.grounded ? 0 : Math.max(0, state.jumpOffset);
+      shadowDisc.position.y = 0.03 - airHeight;
+      const shScale = clamp(1 - airHeight * 0.32, 0.35, 1) * 1.18;
+      shadowDisc.scale.set(shScale, 1, shScale);
+      shadowMat.opacity = 0.18 * clamp(1 - airHeight * 0.45, 0.15, 1);
     },
     dispose() {
       for (let i = 0; i < geometries.length; i++) geometries[i].dispose();

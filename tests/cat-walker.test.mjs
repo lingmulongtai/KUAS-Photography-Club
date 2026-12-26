@@ -91,5 +91,27 @@ test('createCatRig builds articulated calico voxel cat within lean triangle budg
   rig.update(state, 1 / 60, false, 1, 1);
   assert.equal(rig.group.visible, false, 'Cat mesh hides in 1st-person cat-eye view');
 
+  // True-metric proportions at Sapporo (sx = 0.892, sy = 1.0): actor stays uniform 1.18 (no E-W squish)
+  // and grounded roof perch keeps contact shadow flush on the roof instead of sinking to ground.
+  state.cameraMode = 'chase';
+  state.grounded = true;
+  state.jumpOffset = 1.2;
+  rig.update(state, 1 / 60, false, 0.892, 1.0);
+  const actor = rig.group.children[0];
+  const shadowDisc = rig.group.getObjectByName('cat-ground-shadow');
+  assert.ok(Math.abs(actor.scale.x - 1.18) < 1e-6 && Math.abs(actor.scale.z - 1.18) < 1e-6, 'Cat actor preserves 1:1 proportions at 43N Sapporo');
+  assert.ok(shadowDisc && Math.abs(shadowDisc.position.y - 0.03) < 1e-6, 'Roof-grounded cat shadow stays flush at y=0.03');
+
+  // Sapporo E-W vs N-S true-metric travel distance parity
+  const eastCat = createInitialCatState({ x: 0, z: 0 }, 90, () => 0);
+  const northCat = createInitialCatState({ x: 0, z: 0 }, 0, () => 0);
+  for (let i = 0; i < 60; i++) {
+    stepCatWalk(eastCat, { forward: 1, turn: 0, lookPitch: 0, sprint: false, jump: false }, 1 / 60, () => 0, undefined, undefined, 0.892, 1.0);
+    stepCatWalk(northCat, { forward: 1, turn: 0, lookPitch: 0, sprint: false, jump: false }, 1 / 60, () => 0, undefined, undefined, 0.892, 1.0);
+  }
+  const eastMetres = Math.abs(eastCat.x) * 0.892;
+  const northMetres = Math.abs(northCat.z) * 1.0;
+  assert.ok(Math.abs(eastMetres - northMetres) < 0.05, `Expected symmetric E-W (${eastMetres.toFixed(2)}m) vs N-S (${northMetres.toFixed(2)}m) speed at 43N`);
+
   rig.dispose();
 });

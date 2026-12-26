@@ -4865,6 +4865,7 @@ export function createHero(
   let lastFlightHudMs = 0;
   let birdPointerSteer: {
     id: number;
+    pointerType: string;
     originX: number;
     originY: number;
     steerX: number;
@@ -5919,7 +5920,7 @@ export function createHero(
     const target = e.target as Element | null;
     if (target?.closest('.bird-hud, .bird-boost-btn, .bird-brake-btn, .flight-approach-hud, .flight-touchdown-card, .camera-dock, .views, .spot-nav, .sky-chip, .sky-toggle, a, input, select, textarea')) return;
     if (target?.closest('button') && !target.closest('.pin-trigger')) return;
-    birdPointerSteer = { id: e.pointerId, originX: e.clientX, originY: e.clientY, steerX: 0, steerY: 0 };
+    birdPointerSteer = { id: e.pointerId, pointerType: e.pointerType, originX: e.clientX, originY: e.clientY, steerX: 0, steerY: 0 };
     el.classList.add('is-dragging');
   });
   window.addEventListener('pointermove', (e) => {
@@ -7166,18 +7167,20 @@ export function createHero(
       nwEyeReseating = false;
       env.uPapiActive.value = 0;
       const pressed = (...codes: string[]) => (codes.some((code) => keys.has(code)) ? 1 : 0);
-      const forward = THREE.MathUtils.clamp(
-        pressed('KeyW', 'ArrowUp') - pressed('KeyS', 'ArrowDown'),
-        -1,
-        1,
-      );
+      const isTouchDrag = birdPointerSteer?.pointerType === 'touch' || birdPointerSteer?.pointerType === 'pen';
+      const kbForward = pressed('KeyW', 'ArrowUp') - pressed('KeyS', 'ArrowDown');
+      // On touchscreens, dragging up/down walks forward/backward AND holding Dash advances at sprint speed.
+      const touchForward = isTouchDrag
+        ? (birdPointerSteer?.steerY ?? 0)
+        : (birdTouchBoost && kbForward === 0 ? 1 : 0);
+      const forward = THREE.MathUtils.clamp(kbForward + touchForward, -1, 1);
       const turn = THREE.MathUtils.clamp(
         pressed('KeyD', 'ArrowRight') - pressed('KeyA', 'ArrowLeft') + (birdPointerSteer?.steerX ?? 0),
         -1,
         1,
       );
       const lookPitch = THREE.MathUtils.clamp(
-        pressed('KeyE') - pressed('KeyQ') + (birdPointerSteer?.steerY ?? 0),
+        pressed('KeyE') - pressed('KeyQ') + (!isTouchDrag ? (birdPointerSteer?.steerY ?? 0) : 0),
         -1,
         1,
       );
@@ -7193,6 +7196,8 @@ export function createHero(
         unifiedGroundAt,
         travelBounds,
         buildingCollider ?? undefined,
+        renderOrigin.sx,
+        renderOrigin.sy,
       );
       catMod.stepCatChaseCamera(
         catChase,
@@ -7201,9 +7206,11 @@ export function createHero(
         unifiedGroundAt,
         reduced,
         buildingCollider ?? undefined,
+        renderOrigin.sx,
+        renderOrigin.sy,
       );
 
-      setNearPlane(0.22);
+      setNearPlane(0.28);
       camera.position.set(catChase.x, catChase.y, catChase.z);
       lastTarget.set(catChase.lookX, catChase.lookY, catChase.lookZ);
       camera.up.set(0, 1, 0);
@@ -7221,21 +7228,21 @@ export function createHero(
 
       birdPosVec.set(catState.x, catState.y, catState.z);
       if (renderOrigin.inKansai) {
-        followForest?.(birdPosVec, catState.yawDeg, { speed: Math.hypot(catState.vx, catState.vz), agl: 1, fastFlight: false });
+        followForest?.(birdPosVec, catState.yawDeg, { speed: Math.hypot(catState.vx * renderOrigin.sx, catState.vz * renderOrigin.sy), agl: 1, fastFlight: false });
         if (now >= nextAreaCheck) {
           ensureCityRegion?.(birdPosVec, catState.yawDeg);
           ensureNearbyRegionalPhotos?.(birdPosVec);
           nextAreaCheck = now + 500;
         }
-        const moved = freeCenter.distanceTo(birdPosVec);
-        if (moved > 45 && now - lastRecenterAt > 1200) {
-          freeCenter.copy(birdPosVec);
-          lastRecenterAt = now;
-          recenterPending = false;
-          terrainRecenter?.(birdPosVec, true);
-          if (needsFlightShadowShift(birdPosVec)) {
-            shadow.setRegion(shadowRegion(VIEW, birdPosVec, true));
-          }
+      }
+      const moved = freeCenter.distanceTo(birdPosVec);
+      if (moved > 45 && now - lastRecenterAt > 1200) {
+        freeCenter.copy(birdPosVec);
+        lastRecenterAt = now;
+        recenterPending = false;
+        if (renderOrigin.inKansai) terrainRecenter?.(birdPosVec, true);
+        if (needsFlightShadowShift(birdPosVec)) {
+          shadow.setRegion(shadowRegion(VIEW, birdPosVec, true));
         }
       }
       emitFlightHud(false);
@@ -8682,7 +8689,7 @@ export function createHero(
           buildingCollider ?? undefined,
           'chase',
         );
-        catChase = mod.createCatChaseCamera(catState, unifiedGroundAt, buildingCollider ?? undefined);
+        catChase = mod.createCatChaseCamera(catState, unifiedGroundAt, buildingCollider ?? undefined, renderOrigin.sx, renderOrigin.sy);
         rig.setVisible(true);
         rig.update(catState, 0, Boolean(opts.reducedMotion), renderOrigin.sx, renderOrigin.sy);
         rig.group.position.set(
@@ -8694,7 +8701,7 @@ export function createHero(
         camera.position.set(catChase.x, catChase.y, catChase.z);
         lastTarget.set(catChase.lookX, catChase.lookY, catChase.lookZ);
         camera.up.set(0, 1, 0);
-        setNearPlane(0.22);
+        setNearPlane(0.28);
         updateZoom();
         heroAudio.playModeChime('eagle');
         emitFlightHud(true);
@@ -9189,7 +9196,7 @@ export function createHero(
               buildingCollider ?? undefined,
               prevCatSnap.cameraMode,
             );
-            catChase = mod.createCatChaseCamera(catState, unifiedGroundAt, buildingCollider ?? undefined);
+            catChase = mod.createCatChaseCamera(catState, unifiedGroundAt, buildingCollider ?? undefined, renderOrigin.sx, renderOrigin.sy);
             rig.setVisible(true);
             rig.update(catState, 0, Boolean(opts.reducedMotion), renderOrigin.sx, renderOrigin.sy);
             rig.group.position.set(
@@ -9203,7 +9210,7 @@ export function createHero(
             camWorldPos.copy(camera.position);
             camWorldTarget.copy(lastTarget);
             freeCenter.set(catState.x, catState.y, catState.z);
-            setNearPlane(0.22);
+            setNearPlane(0.28);
             updateZoom();
           } else if (prevAirlinerSnap) {
             const { mod, rig } = await ensureAirliner();
@@ -10063,7 +10070,11 @@ export function createHero(
       nationwideMetricGroup.visible = nwWarmupComplete && (nwZoneActive || nwHasResident);
       trueMetricGroup.visible = nwWarmupComplete && (nwZoneActive || nwHasResident);
       const camAglNow = Math.max(0, camWorldPos.y - camGroundYNow);
-      const targetFar = Math.max(150000, effectiveHorizonFar(adaptiveQuality.tier, camAglNow) + 45000);
+      // Keep far/near <= 100,000:1 during low-angle Cat Walk (near = 0.28 m -> far = 28 km)
+      // so 24-bit depth never saturates >= 0.99999 across mid-distant skylines or mountains.
+      const targetFar = birdFlying && flightVehicle === 'cat'
+        ? 28000
+        : Math.max(150000, effectiveHorizonFar(adaptiveQuality.tier, camAglNow) + 45000);
       if (Math.abs(camera.far - targetFar) > 4000) {
         camera.far = targetFar;
         camera.updateProjectionMatrix();
