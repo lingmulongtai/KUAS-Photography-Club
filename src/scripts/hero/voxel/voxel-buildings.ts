@@ -444,6 +444,10 @@ function voxelBuildingUniforms(
     uAerialTintTex: { value: EMPTY_NEARBY_TEX },
     uAerialTintBox: { value: new THREE.Vector4(0, 0, 0, 0) },
     uHasAerialTint: { value: 0 },
+    uAerialCityTex: { value: EMPTY_NEARBY_TEX },
+    uAerialCityBox: { value: new THREE.Vector4(0, 0, 0, 0) },
+    uAerialCityUv: { value: new THREE.Vector4(0, 0, 1, 1) },
+    uHasAerialCity: { value: 0 },
     uRoofSteps: { value: overrides.roofSteps ?? 0 },
     uFlatShape: { value: overrides.flatShape ? 1 : 0 },
     uShadowPrism: { value: overrides.shadowPrism ? 1 : 0 },
@@ -474,25 +478,68 @@ function aerialTintSetter(materials: (THREE.Material | null)[]) {
   };
 }
 
-const AERIAL_TINT_VS = /* glsl */ `
+/** Borrow the high-res city orthophoto sheet (or regional photo) without taking ownership. Pass null to clear. */
+function aerialCityTintSetter(materials: (THREE.Material | null)[]) {
+  const targets = materials.flatMap(m => m instanceof THREE.ShaderMaterial && m.uniforms.uHasAerialCity ? [m.uniforms] : []);
+  return (texture: THREE.Texture | null, box?: THREE.Vector4 | Box, uv?: THREE.Vector4 | Box) => {
+    for (const u of targets) {
+      const bounds: THREE.Vector4 = u.uAerialCityBox.value;
+      if (Array.isArray(box)) bounds.fromArray(box);
+      else if (box) bounds.copy(box);
+      else bounds.set(0, 0, 0, 0);
+      const uvRect: THREE.Vector4 = u.uAerialCityUv.value;
+      if (Array.isArray(uv)) uvRect.fromArray(uv);
+      else if (uv) uvRect.copy(uv);
+      else uvRect.set(0, 0, 1, 1);
+      u.uAerialCityTex.value = texture ?? EMPTY_NEARBY_TEX;
+      u.uHasAerialCity.value = texture && bounds.z > bounds.x && bounds.w > bounds.y ? 1 : 0;
+    }
+  };
+}
+
+const AERIAL_SAMPLE_GLSL = /* glsl */ `
   uniform sampler2D uAerialTintTex;
   uniform vec4 uAerialTintBox;
   uniform float uHasAerialTint;
-  varying vec4 vAerialRgb;
+  uniform sampler2D uAerialCityTex;
+  uniform vec4 uAerialCityBox;
+  uniform vec4 uAerialCityUv;
+  uniform float uHasAerialCity;
 
   vec4 sampleAerial(vec2 p) {
-    if (uHasAerialTint < .5) return vec4(0.);
-    vec2 uv = (p - uAerialTintBox.xy) / max(uAerialTintBox.zw - uAerialTintBox.xy, vec2(.001));
-    if (any(lessThan(uv, vec2(0.))) || any(greaterThan(uv, vec2(1.)))) return vec4(0.);
-    uv.y = 1. - uv.y;
-    vec3 rgb = textureLod(uAerialTintTex, uv, 1.5).rgb;
+    vec3 rgb = vec3(0.);
+    bool sampled = false;
+    if (uHasAerialCity > .5) {
+      vec2 cu = (p - uAerialCityBox.xy) / max(uAerialCityBox.zw - uAerialCityBox.xy, vec2(.001));
+      if (all(greaterThanEqual(cu, vec2(0.))) && all(lessThanEqual(cu, vec2(1.)))) {
+        vec2 uv = mix(uAerialCityUv.xy, uAerialCityUv.zw, vec2(cu.x, 1. - cu.y));
+        rgb = textureLod(uAerialCityTex, uv, 0.).rgb;
+        sampled = true;
+      }
+    }
+    if (!sampled && uHasAerialTint > .5) {
+      vec2 uv = (p - uAerialTintBox.xy) / max(uAerialTintBox.zw - uAerialTintBox.xy, vec2(.001));
+      if (all(greaterThanEqual(uv, vec2(0.))) && all(lessThanEqual(uv, vec2(1.)))) {
+        uv.y = 1. - uv.y;
+        rgb = textureLod(uAerialTintTex, uv, 0.).rgb;
+        sampled = true;
+      }
+    }
+    if (!sampled) return vec4(0.);
     float luma = dot(rgb, vec3(.2126, .7152, .0722));
     float greenExcess = rgb.g - max(rgb.r, rgb.b);
-    if (luma < .06 || luma > .78 || (greenExcess > .05 && rgb.b < rgb.g * .72)) return vec4(0.);
-    // Lift haze-washed orthophoto chroma gently so real roof & facade hues remain readable from afar.
-    vec3 lifted = max(vec3(0.), mix(vec3(luma), rgb, 1.42));
-    return vec4(lifted * (clamp(luma, .12, .58) / luma), 1.);
+    // Reject deep cast shadows, blown highlights, and dark olive tree canopy while keeping
+    // real cyan-green / sage Japanese waterproofed roofs and painted metal roofs intact.
+    if (luma < .055 || luma > .86 || (greenExcess > .045 && rgb.b < rgb.g * .62 && luma < .21)) return vec4(0.);
+    // Restore subtle orthophoto haze compression so real roof & district hues stay vivid and authentic.
+    vec3 lifted = max(vec3(0.), mix(vec3(luma), rgb, 1.48));
+    return vec4(lifted * (clamp(luma, .075, .68) / max(luma, .001)), 1.);
   }
+`;
+
+const AERIAL_TINT_VS = /* glsl */ `
+  ${AERIAL_SAMPLE_GLSL}
+  varying vec4 vAerialRgb;
 `;
 
 /**
@@ -735,7 +782,11 @@ const VOXEL_INST_VS = /* glsl */ `
     vec3 world = vec3(iPos.x + wxz.x, iPos.y + y, iPos.z + wxz.y);
     vec4 wp = modelMatrix * vec4(world, 1.);
     vWorld = wp.xyz;
-    vAerialRgb = archMode < .5 && !isShed && roof < .5 ? sampleAerial(iPos.xz) : vec4(0.);
+    vec4 aerialSample = sampleAerial(iPos.xz);
+    if (aerialSample.a < .5 && max(w, d) > 10.) {
+      aerialSample = sampleAerial(iPos.xz + R * vec2(w * .22, d * .22));
+    }
+    vAerialRgb = aerialSample;
     vNormalL = face;
     vNormalW = normalize(vec3(wn.x, face.y, wn.y));
     if (role > .5 && role < 1.5 && uRoofSteps > .5) {
@@ -817,7 +868,9 @@ const VOXEL_POLY_VS = /* glsl */ `
     }
     float polyLong = abs(nLoc.z) > .5 ? 1. : 0.;
 
-    vAerialRgb = archMode < .5 && !isShed ? sampleAerial(floor(position.xz / 12.) * 12. + 6.) : vec4(0.);
+    // Step slightly inward from perimeter walls so polygon walls sample their own roof footprint instead of adjacent roads.
+    vec2 polyAerialPt = abs(normal.y) > .5 ? position.xz : position.xz - normal.xz * 1.8;
+    vAerialRgb = sampleAerial(polyAerialPt);
     vAux = vec4(0., 1., aboveGround, 99.);
     vBuild = vec4(h, 0., archMode, polyLong);
     vInfo = aInfo;
@@ -858,6 +911,7 @@ ${allowDiscard ? `
   flat varying vec4 vBuild;
   flat varying vec4 vInfo;
 
+  ${AERIAL_SAMPLE_GLSL}
   varying vec4 vAerialRgb;
   ${WALL_GLSL}
 
@@ -948,12 +1002,28 @@ ${allowDiscard ? `
     float alleyOcc = smoothstep(.15, .65, builtAt(vWorld.xz, 30.)) * (1. - smoothstep(1., 11., vAux.z));
     ao *= 1. - .34 * alleyOcc;
 
-    // Archetype-calibrated wall palette (shared seamlessly between main walls, gable triangles & parapets)
+    // Archetype-calibrated wall palette harmonized with real GSI orthophoto building tones
     bool urban = !isShed && !isMachiya && !isModernHouse;
+    vec3 aerialCol = vAerialRgb.a > .001 ? (vAerialRgb.rgb / vAerialRgb.a) : vec3(0.);
+    float aerialConf = vAerialRgb.a;
+    // For irregular extruded polygon roofs (vAux.w > 90), sample high-res orthophoto per fragment
+    // so multi-wing schools, hospitals, and malls preserve exact real rooftop color zones.
+    if (role > 2.5 && role < 3.5 && vAux.w > 90.) {
+      vec4 fragAerial = sampleAerial(vWorld.xz);
+      if (fragAerial.a > .5) {
+        aerialCol = fragAerial.rgb;
+        aerialConf = 1.;
+      }
+    }
+    float aerialLuma = dot(aerialCol, vec3(.2126, .7152, .0722));
+    float aerialChroma = max(max(aerialCol.r, aerialCol.g), aerialCol.b) - min(min(aerialCol.r, aerialCol.g), aerialCol.b);
     vec3 baseWall;
     if (isShed) {
       baseWall = pick4(r1, C_CONC_MID, C_SIDING_GREIGE * .78, mix(C_CONC_DARK, C_SLATE_ROOF, .5), C_WOOD_AGED * 1.15);
       baseWall *= .94 + .12 * r2;
+      if (aerialConf > .001) {
+        baseWall = mix(baseWall, clamp(aerialCol, vec3(.08), vec3(.72)), .46 * aerialConf);
+      }
     } else if (isMachiya) {
       vec3 machiyaTone = r1 < .30 ? C_PLASTER
                        : r1 < .58 ? C_PLASTER_AGED
@@ -966,16 +1036,19 @@ ${allowDiscard ? `
                       : r1 < .84 ? C_SIDING_GREIGE
                       : (r2 > .52 ? C_PLASTER : mix(C_SIDING_CHAR, C_SIDING_GREIGE, .28));
       baseWall = sidingTone * (.95 + .10 * r2);
+      if (aerialConf > .001 && role < .5) {
+        vec3 targetTone = mix(vec3(clamp(aerialLuma * 1.25, .18, .66)), clamp(aerialCol * 1.15, vec3(.14), vec3(.74)), .55);
+        baseWall = mix(baseWall, targetTone, .22 * aerialConf);
+      }
     } else {
       baseWall = wallColor(kind, seed, H);
-      // Reconstruct hue independently of the fraction of valid polygon corners.
-      if (role != 3. && vAerialRgb.a > .001) {
-        vec3 aerial = vAerialRgb.rgb / vAerialRgb.a;
-        float chroma = max(max(aerial.r, aerial.g), aerial.b) - min(min(aerial.r, aerial.g), aerial.b);
-        if (chroma > .018) {
-          vec3 hue = aerial * (dot(baseWall, vec3(.2126, .7152, .0722)) / max(.10, dot(aerial, vec3(.2126, .7152, .0722))));
-          baseWall = mix(baseWall, min(hue, vec3(.78)), (.26 + .12 * r2) * vAerialRgb.a);
-        }
+      if (role != 3. && aerialConf > .001) {
+        float baseLuma = dot(baseWall, vec3(.2126, .7152, .0722));
+        float targetLuma = mix(baseLuma, clamp(aerialLuma * 1.12, .14, .64), .48);
+        vec3 tinted = aerialChroma > .012
+          ? aerialCol * (targetLuma / max(.09, aerialLuma))
+          : baseWall * (targetLuma / max(.09, baseLuma));
+        baseWall = mix(baseWall, clamp(tinted, vec3(.11), vec3(.76)), (.30 + .12 * r2) * aerialConf);
       }
     }
 
@@ -998,6 +1071,12 @@ ${allowDiscard ? `
         ? pick4(r1, C_SLATE_ROOF, C_TILE_BASE, C_ROOF_UMBER, mix(C_SLATE_ROOF, C_TILE_HI, .32))
         : pick4(r1, C_TILE_BASE, C_TILE_BLUE, mix(C_TILE_BASE, C_TILE_HI, .48), mix(C_TILE_BASE, C_BARK_ROOF, .35));
       tileCol *= .95 + .10 * r2;
+      if (aerialConf > .001) {
+        // Real satellite roof colors: terracotta, blue/slate, sage-green, silver-white, and charcoal kawara
+        float roofWeight = isModernHouse ? .68 : .46;
+        vec3 aerialRoof = clamp(aerialCol * (isModernHouse ? .96 : .82), vec3(.04), vec3(.66));
+        tileCol = mix(tileCol, aerialRoof, roofWeight * aerialConf);
+      }
       float courseFade = 1. - smoothstep(.10, .26, fw);
       float courseOdd = mod(floor(stepIdx + .5), 2.);
       float courseAmp = isModernHouse ? .026 : .036;
@@ -1038,19 +1117,25 @@ ${allowDiscard ? `
         vec3 tileCol = isModernHouse
           ? pick4(r1, C_SLATE_ROOF, C_TILE_BASE, C_ROOF_UMBER, mix(C_SLATE_ROOF, C_TILE_HI, .32))
           : pick4(r1, C_TILE_BASE, C_TILE_BLUE, mix(C_TILE_BASE, C_TILE_HI, .48), mix(C_TILE_BASE, C_BARK_ROOF, .35));
+        tileCol *= .95 + .10 * r2;
+        if (aerialConf > .001) {
+          float roofWeight = isModernHouse ? .68 : .50;
+          tileCol = mix(tileCol, clamp(aerialCol * .92, vec3(.04), vec3(.66)), roofWeight * aerialConf);
+        }
         float rowFade = 1. - smoothstep(.08, .22, fwv.y);
         float ribFade = 1. - smoothstep(.08, .22, fwv.x);
         float rowBand = mix(1., mod(vcell.y, 2.) > .5 ? 1.032 : 0.968, rowFade * .7);
         float ribBand = mix(1., mod(vcell.x, 2.) > .5 ? 1.022 : 0.978, ribFade * .55);
-        albedo = tileCol * (.95 + .10 * r2) * rowBand * ribBand;
+        albedo = tileCol * rowBand * ribBand;
         ao *= .96;
       } else {
         vec3 roofBase = pick4(r1, C_CONC_MID, C_CONC_DARK, mix(C_CONC_MID, C_PLASTER_AGED, .35), mix(C_CONC_MID, C_TILE_BASE, .3));
         if (urban) {
           roofBase = terraceColor(seed, H, 4. * vAux.w * vAux.x);
-          // RGB is premultiplied by sample confidence at polygon edges.
-          float weight = .55 + .13 * r3;
-          roofBase = roofBase * (1. - weight * vAerialRgb.a) + weight * vAerialRgb.rgb;
+        }
+        if (aerialConf > .001) {
+          float weight = urban ? (.74 + .08 * r3) : .64;
+          roofBase = mix(roofBase, clamp(aerialCol, vec3(.06), vec3(.72)), weight * aerialConf);
         }
         float tileGrid = mod(vcell.x + vcell.y, 2.) > .5 ? 1.028 : 0.972;
         albedo = roofBase * mix(1., tileGrid, 1. - smoothstep(.08, .24, fw));
@@ -2525,6 +2610,7 @@ function createVoxelCityController<T extends DetailTileBase>(params: {
     fallback,
     materials: resources.publicMaterials,
     setAerialTint: aerialTintSetter([...resources.publicMaterials, resources.proxyFlatMat, resources.proxyStepMat]),
+    setAerialCityTint: aerialCityTintSetter([...resources.publicMaterials, resources.proxyFlatMat, resources.proxyStepMat]),
     steadyMaterials: resources.steadyMaterials,
     deferredMaterials: resources.deferredMaterials,
     enableFadeMaterials() {
@@ -4208,6 +4294,7 @@ export async function buildVoxelResidentCity(
     lodMesh,
     materials: allResidentMaterials,
     setAerialTint: aerialTintSetter(allResidentMaterials),
+    setAerialCityTint: aerialCityTintSetter(allResidentMaterials),
     steadyMaterials: steadyResidentMaterials,
     deferredMaterials: deferredResidentMaterials,
     setReflectionMode(active: boolean) {

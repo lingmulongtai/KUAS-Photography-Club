@@ -184,6 +184,51 @@ const EMPTY_NEARBY_TEX = (() => {
 })();
 const EMPTY_DETAIL_BOX = new THREE.Vector4();
 
+export interface BuildingAerialUniforms {
+  uAerialCityTex: { value: THREE.Texture };
+  uAerialCityBox: { value: THREE.Vector4 };
+  uHasAerialCity: { value: number };
+  uAerialWideTex: { value: THREE.Texture };
+  uAerialWideBox: { value: THREE.Vector4 };
+  uHasAerialWide: { value: number };
+}
+
+export function createBuildingAerialUniforms(): BuildingAerialUniforms {
+  return {
+    uAerialCityTex: { value: EMPTY_NEARBY_TEX },
+    uAerialCityBox: { value: new THREE.Vector4(0, 0, 0, 0) },
+    uHasAerialCity: { value: 0 },
+    uAerialWideTex: { value: EMPTY_NEARBY_TEX },
+    uAerialWideBox: { value: new THREE.Vector4(0, 0, 0, 0) },
+    uHasAerialWide: { value: 0 },
+  };
+}
+
+export function updateBuildingAerialUniforms(
+  u: BuildingAerialUniforms,
+  primary: { photo: THREE.Texture; box: Box } | null,
+  broad: { photo: THREE.Texture; box: Box } | null,
+): void {
+  if (primary && primary.box[2] > primary.box[0] && primary.box[3] > primary.box[1]) {
+    u.uAerialCityTex.value = primary.photo;
+    u.uAerialCityBox.value.fromArray(primary.box);
+    u.uHasAerialCity.value = 1;
+  } else {
+    u.uAerialCityTex.value = EMPTY_NEARBY_TEX;
+    u.uAerialCityBox.value.set(0, 0, 0, 0);
+    u.uHasAerialCity.value = 0;
+  }
+  if (broad && broad.box[2] > broad.box[0] && broad.box[3] > broad.box[1]) {
+    u.uAerialWideTex.value = broad.photo;
+    u.uAerialWideBox.value.fromArray(broad.box);
+    u.uHasAerialWide.value = 1;
+  } else {
+    u.uAerialWideTex.value = EMPTY_NEARBY_TEX;
+    u.uAerialWideBox.value.set(0, 0, 0, 0);
+    u.uHasAerialWide.value = 0;
+  }
+}
+
 function buildingUniforms(
   env: Env,
   overrides: {
@@ -196,10 +241,13 @@ function buildingUniforms(
     nearby?: THREE.DataTexture;
     detail?: { value: THREE.Vector4 };
     detailBox?: { value: THREE.Vector4 };
+    aerial?: BuildingAerialUniforms;
   } = {},
 ) {
+  const aerial = overrides.aerial ?? createBuildingAerialUniforms();
   return {
     ...env,
+    ...aerial,
     uStepped: { value: overrides.stepped ? 1 : 0 },
     uBlockOverview: { value: overrides.blockOverview ? 1 : 0 },
     uBlockOverviewShadow: { value: overrides.blockOverviewShadow ? 1 : 0 },
@@ -346,6 +394,38 @@ export const BUILDING_FS = /* glsl */ `
   uniform float uRegionalOverview;
   uniform vec4 uDetailBox;
   uniform float uLodCut;
+  uniform sampler2D uAerialCityTex;
+  uniform vec4 uAerialCityBox;
+  uniform float uHasAerialCity;
+  uniform sampler2D uAerialWideTex;
+  uniform vec4 uAerialWideBox;
+  uniform float uHasAerialWide;
+
+  vec4 sampleBuildingAerial(vec2 p) {
+    vec4 raw = vec4(0.);
+    bool sampled = false;
+    if (uHasAerialCity > .5) {
+      vec2 uv = (p - uAerialCityBox.xy) / max(uAerialCityBox.zw - uAerialCityBox.xy, vec2(.001));
+      if (all(greaterThanEqual(uv, vec2(0.))) && all(lessThanEqual(uv, vec2(1.)))) {
+        raw = textureLod(uAerialCityTex, vec2(uv.x, 1. - uv.y), 0.);
+        if (raw.a > .5) sampled = true;
+      }
+    }
+    if (!sampled && uHasAerialWide > .5) {
+      vec2 uv = (p - uAerialWideBox.xy) / max(uAerialWideBox.zw - uAerialWideBox.xy, vec2(.001));
+      if (all(greaterThanEqual(uv, vec2(0.))) && all(lessThanEqual(uv, vec2(1.)))) {
+        raw = textureLod(uAerialWideTex, vec2(uv.x, 1. - uv.y), 0.);
+        if (raw.a > .5) sampled = true;
+      }
+    }
+    if (!sampled) return vec4(0.);
+    vec3 rgb = raw.a < .99 ? clamp(raw.rgb / max(raw.a, .01), 0., 1.) : raw.rgb;
+    float luma = dot(rgb, vec3(.2126, .7152, .0722));
+    float greenExcess = rgb.g - max(rgb.r, rgb.b);
+    if (luma < .055 || luma > .86 || (greenExcess > .045 && rgb.b < rgb.g * .62 && luma < .21)) return vec4(0.);
+    vec3 lifted = max(vec3(0.), mix(vec3(luma), rgb, 1.44));
+    return vec4(lifted * (clamp(luma, .075, .68) / max(luma, .001)), 1.);
+  }
 
   void main(){
     vec3 n = normalize(vNormal);
@@ -356,6 +436,7 @@ export const BUILDING_FS = /* glsl */ `
     vec3 across = normalize(vec3(-n.z, 0., n.x) + 1e-5);
     vec2 dWall = vec2(dFdx(vWall.x), dFdy(vWall.x));
     float alongSign = dot(dFdx(vWorld), across) * dWall.x + dot(dFdy(vWorld), across) * dWall.y < 0. ? -1. : 1.;
+    vec4 bldgAerial = sampleBuildingAerial(vWorld.xz - (n.y > .5 ? vec2(0.) : n.xz * 1.6));
     if (uRegionalOverview > .5 && all(greaterThanEqual(vWorld.xz, uDetailBox.xy)) && all(lessThan(vWorld.xz, uDetailBox.zw))) discard;
     // the detailed campus model (campus.ts) stands in for these blocks up close
     if (vInfo.x > 767.5 && uCampusDetail > .5) discard;
@@ -409,19 +490,25 @@ export const BUILDING_FS = /* glsl */ `
     float modernGlass = 0.;
     if (roof){
       if (wooden || role < 2.5){
-        // kawara: crisp silver-blue ibushi tiles, a few newer brown or slate roofs
+        // kawara: crisp silver-blue ibushi tiles, a few newer brown or slate roofs, grounded in live orthophoto
         albedo = pick4(r1, vec3(.064, .072, .088), vec3(.092, .102, .118), vec3(.052, .060, .078), vec3(.096, .074, .058));
-        // rows of tiles, faded to their average once a row is thinner than a couple of pixels
-        float rows = 1. - smoothstep(.15, .4, max(fwWall.x * .6, fwWall.y * 3.));
+        if (bldgAerial.a > .5) {
+          albedo = mix(albedo, clamp(bldgAerial.rgb * .90, vec3(.04), vec3(.64)), .58);
+        }
+        // rows of tiles, faded to their average strictly below Nyquist to prevent orbit moire
+        float rows = 1. - smoothstep(.10, .26, max(fwWall.x * .6, fwWall.y * 3.));
         albedo *= .9 + .25 * mix(.5, vnoise(vWall * vec2(.6, 3.)), rows);
       } else {
-        // flat concrete roofs: waterproof membrane tone + mid/far penthouse & rooftop equipment texture
+        // flat concrete roofs: waterproof membrane tone + real orthophoto roof color + mid/far equipment texture
         float area = 0.;
         #ifdef BOX_FOOTPRINT
           area = 4. * vHalfRoof.x * vHalfRoof.y;
         #endif
         albedo = urban ? terraceColor(seed, H, area)
                        : pick4(r1, vec3(.15, .162, .178), vec3(.215, .205, .185), vec3(.125, .148, .168), vec3(.265, .252, .228));
+        if (bldgAerial.a > .5) {
+          albedo = mix(albedo, clamp(bldgAerial.rgb, vec3(.06), vec3(.72)), .74);
+        }
         float rFoot = max(fwWall.x, fwWall.y);
         float fineR = 1. - smoothstep(.2, .55, rFoot * .15);
         float medR = 1. - smoothstep(.25, .85, rFoot * .055);
@@ -447,6 +534,13 @@ export const BUILDING_FS = /* glsl */ `
       }
     } else {
       vec3 wall = wallColor(kind, seed, H);
+      if (bldgAerial.a > .5) {
+        float aLuma = dot(bldgAerial.rgb, vec3(.2126, .7152, .0722));
+        float wLuma = dot(wall, vec3(.2126, .7152, .0722));
+        float targetLuma = mix(wLuma, clamp(aLuma * 1.12, .14, .64), .45);
+        vec3 tinted = bldgAerial.rgb * (targetLuma / max(.09, aLuma));
+        wall = mix(wall, clamp(tinted, vec3(.11), vec3(.76)), wooden ? .18 : .30);
+      }
       // Vertical architectural massing: darker lobby/plinth base, brighter upper exposure, crisp roof crown/parapet.
       float hNorm = clamp(vWall.y / max(H, 4.), 0., 1.);
       float podiumH = urban ? min(.46 * H, 4.2 + 2. * fract(seed * 29.53)) : min(5.2, max(2.2, H * .16));
@@ -985,25 +1079,25 @@ function instanceShape(shape: THREE.InstancedBufferGeometry, source: THREE.Insta
   return geometry;
 }
 
-export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: CityData, keep: (b: BoxBuilding) => boolean, quality: number, dressed: CityPredicate=()=>false, panoramaEye?: PanoramaEye, replaceable?: ReadonlySet<BoxBuilding | PolyBuilding>, emitBeacons = true) {
+export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: CityData, keep: (b: BoxBuilding) => boolean, quality: number, dressed: CityPredicate=()=>false, panoramaEye?: PanoramaEye, replaceable?: ReadonlySet<BoxBuilding | PolyBuilding>, emitBeacons = true, aerial?: BuildingAerialUniforms) {
   const group = new THREE.Group();
   const fallback = new THREE.Group();
   if (replaceable) group.add(fallback);
   const detailMat = detailMaterial(env, VOXEL);
   const instMat = new THREE.ShaderMaterial({
-    uniforms: buildingUniforms(env, { blockOverview: true }),
+    uniforms: buildingUniforms(env, { blockOverview: true, aerial }),
     vertexShader: INSTANCE_VS,
     fragmentShader: BOX_FS,
   });
   instMat.customProgramCacheKey = () => 'building-inst-color';
   const farBoxMat = new THREE.ShaderMaterial({
-    uniforms: buildingUniforms(env, { blockOverview: true, farBox: true }),
+    uniforms: buildingUniforms(env, { blockOverview: true, farBox: true, aerial }),
     vertexShader: INSTANCE_VS,
     fragmentShader: BOX_FS,
   });
   farBoxMat.customProgramCacheKey = () => 'building-inst-color';
   const polyMat = new THREE.ShaderMaterial({
-    uniforms: buildingUniforms(env),
+    uniforms: buildingUniforms(env, { aerial }),
     vertexShader: POLY_VS,
     fragmentShader: BUILDING_FS,
   });
@@ -1027,7 +1121,7 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
   });
   polyDepth.customProgramCacheKey = () => 'building-poly-depth';
   const stepMat = new THREE.ShaderMaterial({
-    uniforms: buildingUniforms(env, { stepped: true }),
+    uniforms: buildingUniforms(env, { stepped: true, aerial }),
     vertexShader: INSTANCE_VS,
     fragmentShader: BOX_FS,
   });
@@ -1047,7 +1141,7 @@ export function* buildCitySteps(env: Env, hf: Pick<Heightfield,'height'>, data: 
   const stepped = steppedShape();
   const overview = panoramaEye ? new THREE.Group() : null;
   const proxyShapes = overview ? { flat, pitched } : null;
-  const proxyMaterial = overview ? new THREE.ShaderMaterial({ uniforms: buildingUniforms(env, { blockOverview: true }), vertexShader: INSTANCE_VS, fragmentShader: BOX_FS }) : null;
+  const proxyMaterial = overview ? new THREE.ShaderMaterial({ uniforms: buildingUniforms(env, { blockOverview: true, aerial }), vertexShader: INSTANCE_VS, fragmentShader: BOX_FS }) : null;
   if (proxyMaterial) proxyMaterial.customProgramCacheKey = () => 'building-inst-color';
   const blocks: { proxy: THREE.Group; originals: THREE.Mesh[]; distance: number }[] = [];
   let complete = false;
@@ -1500,8 +1594,8 @@ export function buildCity(env:Env,hf:Pick<Heightfield,'height'>,data:CityData,ke
 }
 
 /** Keep the renderer responsive while a neighbouring region builds its city. */
-export async function buildCityAsync(env:Env,hf:Pick<Heightfield,'height'>,data:CityData,keep:(b:BoxBuilding)=>boolean,quality:number,current:()=>boolean,dressed:CityPredicate=()=>false,panoramaEye?:PanoramaEye,replaceable?:ReadonlySet<BoxBuilding | PolyBuilding>,emitBeacons=true) {
-  const steps=buildCitySteps(env,hf,data,keep,quality,dressed,panoramaEye,replaceable,emitBeacons);
+export async function buildCityAsync(env:Env,hf:Pick<Heightfield,'height'>,data:CityData,keep:(b:BoxBuilding)=>boolean,quality:number,current:()=>boolean,dressed:CityPredicate=()=>false,panoramaEye?:PanoramaEye,replaceable?:ReadonlySet<BoxBuilding | PolyBuilding>,emitBeacons=true,aerial?:BuildingAerialUniforms) {
+  const steps=buildCitySteps(env,hf,data,keep,quality,dressed,panoramaEye,replaceable,emitBeacons,aerial);
   try {
     while(current()){
       const start=performance.now();

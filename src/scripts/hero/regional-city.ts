@@ -1,4 +1,4 @@
-import {BUILDING_FS,aviationBeaconMaterial,aviationBeaconPoints,buildCityAsync,prepareCityMaterials,type CityLodOptions} from './buildings';
+import {BUILDING_FS,aviationBeaconMaterial,aviationBeaconPoints,buildCityAsync,createBuildingAerialUniforms,prepareCityMaterials,updateBuildingAerialUniforms,type BuildingAerialUniforms,type CityLodOptions} from './buildings';
 import type {BoxBuilding,PolyBuilding} from './buildings-data';
 import {regionalNeighborhoods} from './regional-neighborhoods';
 import * as THREE from 'three';
@@ -90,8 +90,8 @@ function streetMaterial(env:Env,boundary:Boundary){
 
 /** Surveyed setbacks, courtyards and irregular ridges retain their triangles. Feed them
  * the same wall coordinates, class, roof roles and window shader as a Kyoto polygon. */
-function surveyedMaterial(env:Env,boundary:Boundary){
-  const mat = clipCityMaterial(new THREE.ShaderMaterial({uniforms:env,fragmentShader:BUILDING_FS,vertexShader:`
+function surveyedMaterial(env:Env,boundary:Boundary,aerial:BuildingAerialUniforms=createBuildingAerialUniforms()){
+  const mat = clipCityMaterial(new THREE.ShaderMaterial({uniforms:{...env,...aerial},fragmentShader:BUILDING_FS,vertexShader:`
     attribute vec4 surface;
     attribute vec3 identity;
     varying vec3 vWorld,vNormal;
@@ -191,7 +191,7 @@ function streetMesh(tile:CompiledTile,materials:THREE.Material[],contains:(p:Poi
 }
 
 async function nearMesh(tile:CompiledTile,materials:THREE.Material[],sacredMat:THREE.Material,env:Env,boundary:Boundary,ground:Ground,
-  architecture:Architecture,lite:boolean,disableDetailStore:boolean,current:()=>boolean):Promise<Entry|null>{
+  architecture:Architecture,lite:boolean,disableDetailStore:boolean,current:()=>boolean,aerial:BuildingAerialUniforms):Promise<Entry|null>{
   const maskedPoint=(p:Point)=>{
     if(architecture.contains(p))return true;
     const lp=toLocal(p[1],p[0]);
@@ -274,7 +274,7 @@ async function nearMesh(tile:CompiledTile,materials:THREE.Material[],sacredMat:T
   try{
     const skipDetails=disableDetailStore ? ()=>true : ()=>false;
     for(const [site,data] of sites){
-      const city=await buildCityAsync(env,{height:ground},data,()=>true,lite ? .6 : 1,current,skipDetails,undefined,undefined,false);
+      const city=await buildCityAsync(env,{height:ground},data,()=>true,lite ? .6 : 1,current,skipDetails,undefined,undefined,false,aerial);
       if(!city){dispose();return null;}
       releaseObjectGeometriesOnUpload(city.group);
       cities.push({site,city});
@@ -375,7 +375,8 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
   ]);
   const skyline=new Set(tiles),packs=new Set(Object.values(prefectures).flat());
   const readSkyline=skylineReader(ground);
-  const queue=tileQueue(false,'orthometric'),material=surveyedMaterial(env,boundary);
+  const aerialUniforms=createBuildingAerialUniforms();
+  const queue=tileQueue(false,'orthometric'),material=surveyedMaterial(env,boundary,aerialUniforms);
   const beaconMat=aviationBeaconMaterial(env);
   const streetMaterials=[material,streetMaterial(env,boundary)];
   const sacredMat=sacredMaterial(env,boundary);
@@ -477,7 +478,7 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
     loading.add(id);
     const disableDetailStore=lite || activeTier<=1;
     const job=t.zoom===16?queue.compile(t.x,t.y,sampleTile(t.x,t.y,ground))
-      .then(tile=>wanted.has(id)?nearMesh(tile,streetMaterials,sacredMat,env,boundary,ground,architecture,lite,disableDetailStore,()=>wanted.has(id)):null):
+      .then(tile=>wanted.has(id)?nearMesh(tile,streetMaterials,sacredMat,env,boundary,ground,architecture,lite,disableDetailStore,()=>wanted.has(id),aerialUniforms):null):
       readSkyline({x:t.x,y:t.y,legacy},()=>wanted.has(id)).then(data=>data && wanted.has(id)?skylineMesh(data,material,beaconMat):null);
     const wrapped=job.then(async result=>{
       if(result?.mesh){
@@ -588,5 +589,8 @@ export async function regionalCity(scene:THREE.Scene,env:Env,lights:{sun:THREE.D
     }
     if(shadowDirty){invalidateShadow();shadowDirty=false;}
   }
-  return {update,preloadArea,excludesTree:architecture.excludesTree,clearingBoxes:architecture.excludesTree.boxes};
+  const setAerialPhoto=(primary:{photo:THREE.Texture;box:Box}|null,broad:{photo:THREE.Texture;box:Box}|null)=>{
+    updateBuildingAerialUniforms(aerialUniforms,primary,broad);
+  };
+  return {update,preloadArea,setAerialPhoto,excludesTree:architecture.excludesTree,clearingBoxes:architecture.excludesTree.boxes};
 }

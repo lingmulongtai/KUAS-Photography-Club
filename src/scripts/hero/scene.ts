@@ -706,6 +706,11 @@ export function createHero(
   let setRegionalTier: ((tier: number) => void) | null = null;
   let setRegionalMobileSafe: ((enabled: boolean) => void) | null = null;
   let setCoreCityAerialTint: ((tex: THREE.Texture | null, box: Box) => void) | null = null;
+  let setCoreCityAerialCityTint: ((tex: THREE.Texture | null, box: Box, uv?: Box) => void) | null = null;
+  let currentCoreAerialWide: { tex: THREE.Texture; box: Box } | null = null;
+  let currentCoreAerialCity: { tex: THREE.Texture; box: Box; uv: Box } | null = null;
+  let latestRegionalAerialDetail: { photo: THREE.Texture; box: Box } | null = null;
+  let latestRegionalAerialBroad: { photo: THREE.Texture; box: Box } | null = null;
   let resizeCoreRoads: (() => void) | null = null;
   let resizeRegionRoads: (() => void) | null = null;
   const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points, precipitationHost], 2);
@@ -1397,7 +1402,12 @@ export function createHero(
   /** Cities whose roofs and far proxies update dynamically with distance, altitude, and quality tier. */
   type ActiveCityController = NonNullable<Awaited<ReturnType<VoxelWorldRuntime['buildCityAsync']>>>;
   const cityLods = new Set<ActiveCityController>();
-  const residentLods = new Set<{ updateLod(eye: { x: number; y: number; z: number }, options?: CityLodOptions): void; setReflectionMode?(active: boolean): void; setAerialTint?(tex: THREE.Texture | null, box: Box): void }>();
+  const residentLods = new Set<{ updateLod(eye: { x: number; y: number; z: number }, options?: CityLodOptions): void; setReflectionMode?(active: boolean): void; setAerialTint?(tex: THREE.Texture | null, box: Box): void; setAerialCityTint?(tex: THREE.Texture | null, box: Box, uv?: Box): void }>();
+  const registerResidentLod = (r: { updateLod(eye: { x: number; y: number; z: number }, options?: CityLodOptions): void; setReflectionMode?(active: boolean): void; setAerialTint?(tex: THREE.Texture | null, box: Box): void; setAerialCityTint?(tex: THREE.Texture | null, box: Box, uv?: Box): void }) => {
+    residentLods.add(r);
+    if (currentCoreAerialWide) r.setAerialTint?.(currentCoreAerialWide.tex, currentCoreAerialWide.box);
+    if (currentCoreAerialCity) r.setAerialCityTint?.(currentCoreAerialCity.tex, currentCoreAerialCity.box, currentCoreAerialCity.uv);
+  };
   const sacredLods = new Set<SacredLodController>();
   const eyeOf = (v: ViewDef) => new THREE.Vector3(v.eye.x, (groundAt ? groundAt(v.ref.x, v.ref.z) : 40) + v.above, v.eye.z);
   const currentView = (id: HeroView) => {
@@ -2020,6 +2030,11 @@ export function createHero(
         const full = await loadTexture(targetBasinVariant.file, aniso, 'low');
         await uploadLiveTexture(full, () => true);
         terrain.setAerialCity(full, targetBasinVariant.sheets);
+        const cityEntry = targetBasinVariant.sheets[0];
+        if (cityEntry) {
+          currentCoreAerialCity = { tex: full, box: cityEntry.box, uv: cityEntry.uv };
+          setCoreCityAerialCityTint?.(full, cityEntry.box, cityEntry.uv);
+        }
       }, 1);
     }
     if (fullWideFile !== initialWideFile) {
@@ -2027,6 +2042,7 @@ export function createHero(
         const full = await loadTexture(fullWideFile, aniso, 'low');
         await uploadLiveTexture(full, () => true);
         terrain.setAerialWide(full);
+        currentCoreAerialWide = { tex: full, box: meta.aerialWide.box };
         setCoreCityAerialTint?.(full, meta.aerialWide.box);
       }, 2);
     }
@@ -2780,10 +2796,21 @@ export function createHero(
     // Join off-thread voxel city worker now that building mask and foreground forest finished.
     const city = await cityPromise;
     if (!city) throw new Error('Initial city preparation cancelled');
-    city.setAerialTint(terrain.uniforms.uAerialWide.value as THREE.Texture, meta.aerialWide.box);
+    const wideTexNow = terrain.uniforms.uAerialWide.value as THREE.Texture;
+    currentCoreAerialWide = { tex: wideTexNow, box: meta.aerialWide.box };
+    city.setAerialTint(wideTexNow, meta.aerialWide.box);
+    const cityTexNow = terrain.uniforms.uAerialCity.value as THREE.Texture;
+    const cityUvNow = basin.sheets[0]?.uv ?? ([0, 0, 1, 1] as Box);
+    const cityBoxNow = basin.sheets[0]?.box ?? meta.aerialCity.box;
+    currentCoreAerialCity = { tex: cityTexNow, box: cityBoxNow, uv: cityUvNow };
+    city.setAerialCityTint(cityTexNow, cityBoxNow, cityUvNow);
     setCoreCityAerialTint = (tex, box) => {
       city.setAerialTint(tex, box);
       for (const r of residentLods) r.setAerialTint?.(tex, box);
+    };
+    setCoreCityAerialCityTint = (tex, box, uv) => {
+      city.setAerialCityTint(tex, box, uv);
+      for (const r of residentLods) r.setAerialCityTint?.(tex, box, uv);
     };
     if (cityProgressAwarded < 14) {
       loading.step(14 - cityProgressAwarded);
@@ -3634,7 +3661,7 @@ export function createHero(
         residentSouthDone = true;
         residentSouthJob = undefined;
         skyline.updateLod(camera.position,initialLodOpts());
-        residentLods.add(skyline);
+        registerResidentLod(skyline);
         installOverview(skyline,basinLod.detail);
         clearSouthSample();
         return true;
@@ -3660,7 +3687,7 @@ export function createHero(
         residentEastJob = undefined;
         update(detailRegion);overviews.push(update);
         skyline.updateLod(camera.position,initialLodOpts());
-        residentLods.add(skyline);
+        registerResidentLod(skyline);
         addFrozen(basinLod.detail, skyline.mesh, skyline.lodMesh);
       }).catch(error=>{residentEastJob=undefined;console.warn('Yamashina survey unavailable',error);});
     };
@@ -3681,7 +3708,7 @@ export function createHero(
         residentEastFillDone = true;
         residentEastFillJob = undefined;
         skyline.updateLod(camera.position,initialLodOpts());
-        residentLods.add(skyline);
+        registerResidentLod(skyline);
         addFrozen(basinLod.detail, skyline.mesh, skyline.lodMesh);
       }).catch(error=>{residentEastFillJob=undefined;console.warn('Yamashina basin outlines unavailable',error);});
     };
@@ -3709,7 +3736,7 @@ export function createHero(
         residentWestDone[name] = sampledRoofMask;
         delete residentWestJobs[name];
         skyline.updateLod(camera.position,initialLodOpts());
-        residentLods.add(skyline);
+        registerResidentLod(skyline);
         addFrozen(basinLod.detail, skyline.mesh, skyline.lodMesh);
         if(sampledRoofMask)await refineSouthOuter(sampledRoofMask);
         return sampledRoofMask;
@@ -4390,6 +4417,9 @@ export function createHero(
           // Only route close/inset imagery into sharedSlot so distant districts like yodo never evict tennozan-detail.
           regionalPhoto=layers.inset??layers.close;
           sharedSlot?.setOverride(regionalPhoto??localPhoto);
+          latestRegionalAerialDetail = layers.inset ?? layers.close ?? layers.mid ?? layers.district ?? null;
+          latestRegionalAerialBroad = layers.wide ?? layers.far ?? layers.district ?? null;
+          regionalCity?.setAerialPhoto(latestRegionalAerialDetail, latestRegionalAerialBroad);
         },prepare,(photo,needed)=>uploadPhoto(renderer,photo,needed,flightUploadOptions),()=>shadow.invalidate(false),uploadModel,(mountedBox)=>{
           refreshForest([mountedBox]);
           mustPaint = true;
@@ -4482,6 +4512,7 @@ export function createHero(
         ).then(city=>{
           regionalCity=city;
           regionalCityReady=true;
+          city.setAerialPhoto(latestRegionalAerialDetail, latestRegionalAerialBroad);
           while(osakaOverviewRemovers.length)osakaOverviewRemovers.pop()?.();
           if(city.clearingBoxes.length)refreshForest(city.clearingBoxes);
           return city;
