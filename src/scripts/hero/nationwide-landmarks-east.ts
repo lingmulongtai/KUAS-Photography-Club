@@ -346,15 +346,15 @@ export function buildShibuyaScrambleUpgradedRaw(): RawVoxelMesh {
   const qVideoWhite = pal.add({ rgb: COL_EAST.neonWhite, emit: 2.2 });
   const qVideoLime = pal.add({ rgb: COL_EAST.videoLime, emit: 2.2 });
 
-  const red109 = pal.add({ rgb: COL_EAST.shibuya109Red, emit: 2.1 });
+  const red109 = pal.add({ rgb: COL_EAST.shibuya109Red, emit: 2.0 });
   const neonCyan = pal.add({ rgb: COL_EAST.neonCyan, emit: 1.92 });
   const neonMagenta = pal.add({ rgb: COL_EAST.neonMagenta, emit: 1.92 });
   const neonGold = pal.add({ rgb: COL_EAST.neonGold, emit: 1.88 });
   const neonEmerald = pal.add({ rgb: COL_EAST.neonEmerald, emit: 1.88 });
   const neonWhite = pal.add({ rgb: COL_EAST.neonWhite, emit: 2.0 });
   const winWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.48 });
-  const lampLed = pal.add({ rgb: VOXEL_PALETTE.lampLed, emit: 2.15 });
-  const headlight = pal.add({ rgb: VOXEL_PALETTE.headlight, emit: 2.1 });
+  const lampLed = pal.add({ rgb: VOXEL_PALETTE.lampLed, emit: 2.0 });
+  const headlight = pal.add({ rgb: VOXEL_PALETTE.headlight, emit: 2.0 });
   const taillight = pal.add({ rgb: VOXEL_PALETTE.taillight, emit: 1.65 });
   const beaconRed = pal.add({ rgb: VOXEL_PALETTE.navRed, emit: 3.4, alwaysLit: true });
 

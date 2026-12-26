@@ -8,8 +8,10 @@ import { voxelMeshToGeometry } from './voxel/voxel-mesher.ts';
 import { VOXEL_SHADE_GLSL, VoxelLightRig, type VoxelPointLight } from './voxel/voxel-shader.ts';
 import type { LinearRGB, RawVoxelMesh } from './voxel/voxel-types.ts';
 import {
+  buildNationwideLandmarkPayload,
   buildNationwideLandmarkRaw,
   type NationwideLandmarkId,
+  type NationwideLandmarkPayload,
   type NationwideLandmarkWorkerRequest,
   type NationwideLandmarkWorkerResponse,
 } from './nationwide-landmarks.worker.ts';
@@ -34,6 +36,8 @@ export interface NationwideLandmarkSpec {
   wz: number;
   heightM: number;
   exclusionRadiusM: number;
+  /** Optional tighter MVT road/traffic exclusion radius (metres); defaults to `exclusionRadiusM`. */
+  roadExclusionRadiusM?: number;
   /** Optional secondary exclusion circles covering elongated spans (e.g. Rainbow Bridge 798 m, Fuji TV, Itsukushima Shrine). */
   exclusionPoints?: readonly NationwideExclusionPoint[];
   waterLevel?: boolean;
@@ -169,6 +173,7 @@ function makeSpec(
   exclusionRadiusM: number,
   opts?: {
     waterLevel?: boolean;
+    roadExclusionRadiusM?: number;
     exclusionPoints?: readonly NationwideExclusionPoint[];
   },
 ): NationwideLandmarkSpec {
@@ -185,6 +190,9 @@ function makeSpec(
     heightM,
     exclusionRadiusM,
   };
+  if (typeof opts?.roadExclusionRadiusM === 'number' && Number.isFinite(opts.roadExclusionRadiusM)) {
+    spec.roadExclusionRadiusM = opts.roadExclusionRadiusM;
+  }
   if (opts?.exclusionPoints && opts.exclusionPoints.length > 0) {
     spec.exclusionPoints = opts.exclusionPoints;
   }
@@ -235,28 +243,30 @@ const ITSUKUSHIMA_SHRINE_EXCLUSION_POINTS = makeLocalExclusionPoints(
 
 export const NATIONWIDE_LANDMARK_SPECS: readonly NationwideLandmarkSpec[] = Object.freeze([
   // Original 10 surveyed nationwide landmarks (100% backwards-compatible IDs & ordering)
-  makeSpec('tokyo-skytree', 'Kanto', '東京スカイツリー', 'Tokyo Skytree', 35.710063, 139.8107, 634, 130),
-  makeSpec('tokyo-tower', 'Kanto', '東京タワー', 'Tokyo Tower', 35.658581, 139.745433, 333, 75),
+  makeSpec('tokyo-skytree', 'Kanto', '東京スカイツリー', 'Tokyo Skytree', 35.710063, 139.8107, 634, 130, { roadExclusionRadiusM: 38 }),
+  makeSpec('tokyo-tower', 'Kanto', '東京タワー', 'Tokyo Tower', 35.658581, 139.745433, 333, 75, { roadExclusionRadiusM: 32 }),
   makeSpec('rainbow-bridge', 'Kanto', 'レインボーブリッジ', 'Rainbow Bridge', 35.636564, 139.763144, 126, 90, {
     waterLevel: true,
+    roadExclusionRadiusM: 42,
     exclusionPoints: RAINBOW_BRIDGE_EXCLUSION_POINTS,
   }),
-  makeSpec('yokohama-landmark', 'Kanto', '横浜ランドマークタワー', 'Yokohama Landmark Tower', 35.454954, 139.631386, 296, 70),
+  makeSpec('yokohama-landmark', 'Kanto', '横浜ランドマークタワー', 'Yokohama Landmark Tower', 35.454954, 139.631386, 296, 70, { roadExclusionRadiusM: 42 }),
   makeSpec('nagoya-castle', 'Chubu', '名古屋城', 'Nagoya Castle', 35.185588, 136.899064, 48, 82),
-  makeSpec('sapporo-tv-tower', 'Hokkaido', 'さっぽろテレビ塔', 'Sapporo TV Tower', 43.061096, 141.356432, 147, 40),
-  makeSpec('sendai-trust-tower', 'Tohoku', '仙台トラストタワー', 'Sendai Trust Tower', 38.256556, 140.876417, 180, 55),
+  makeSpec('sapporo-tv-tower', 'Hokkaido', 'さっぽろテレビ塔', 'Sapporo TV Tower', 43.061096, 141.356432, 147, 40, { roadExclusionRadiusM: 22 }),
+  makeSpec('sendai-trust-tower', 'Tohoku', '仙台トラストタワー', 'Sendai Trust Tower', 38.256556, 140.876417, 180, 55, { roadExclusionRadiusM: 34 }),
   makeSpec('itsukushima-torii', 'Chugoku', '厳島神社 大鳥居', 'Itsukushima Floating Torii', 34.297789, 132.318075, 16.6, 35, {
     waterLevel: true,
   }),
-  makeSpec('fukuoka-tower', 'Kyushu', '福岡タワー', 'Fukuoka Tower', 33.593282, 130.35151, 234, 50),
+  makeSpec('fukuoka-tower', 'Kyushu', '福岡タワー', 'Fukuoka Tower', 33.593282, 130.35151, 234, 50, { roadExclusionRadiusM: 24 }),
   makeSpec('shuri-castle', 'Okinawa', '首里城 正殿', 'Shuri Castle Seiden', 26.217014, 127.719517, 16, 75),
   // 6 new iconic Option-B orthogonal voxel landmarks
-  makeSpec('shibuya-scramble', 'Kanto', '渋谷スクランブル交差点', 'Shibuya Scramble Crossing', 35.6595, 139.7004, 48, 82),
-  makeSpec('cosmo-clock-21', 'Kanto', 'コスモクロック21', 'Cosmo Clock 21 Ferris Wheel', 35.4553, 139.6368, 112.5, 65),
+  makeSpec('shibuya-scramble', 'Kanto', '渋谷スクランブル交差点', 'Shibuya Scramble Crossing', 35.6595, 139.7004, 48, 82, { roadExclusionRadiusM: 46 }),
+  makeSpec('cosmo-clock-21', 'Kanto', 'コスモクロック21', 'Cosmo Clock 21 Ferris Wheel', 35.4553, 139.6368, 112.5, 65, { roadExclusionRadiusM: 34 }),
   makeSpec('fuji-tv-odaiba', 'Kanto', 'フジテレビ本社ビル', 'Fuji TV Odaiba HQ', 35.627, 139.7745, 123, 90, {
+    roadExclusionRadiusM: 58,
     exclusionPoints: FUJI_TV_EXCLUSION_POINTS,
   }),
-  makeSpec('goryokaku-tower', 'Hokkaido', '五稜郭タワー', 'Goryokaku Tower', 41.7946, 140.7539, 107, 45),
+  makeSpec('goryokaku-tower', 'Hokkaido', '五稜郭タワー', 'Goryokaku Tower', 41.7946, 140.7539, 107, 45, { roadExclusionRadiusM: 24 }),
   makeSpec('itsukushima-shrine', 'Chugoku', '厳島神社 本社・回廊', 'Itsukushima Shrine Pavilion & Corridors', 34.296, 132.3198, 11, 55, {
     waterLevel: true,
     exclusionPoints: ITSUKUSHIMA_SHRINE_EXCLUSION_POINTS,
@@ -287,7 +297,7 @@ export const NATIONWIDE_LANDMARK_SPECS: readonly NationwideLandmarkSpec[] = Obje
   }),
   // 14 new nationwide flagship landmarks across East, North, Central, West & South Japan
   makeSpec('yokohama-akarenga', 'Kanto', '横浜赤レンガ倉庫', 'Yokohama Red Brick Warehouse', 35.4526, 139.6429, 16, 68),
-  makeSpec('yokohama-intercontinental', 'Kanto', 'ヨコハマ グランド インターコンチネンタル', 'Yokohama Grand InterContinental', 35.4573, 139.6378, 140, 58),
+  makeSpec('yokohama-intercontinental', 'Kanto', 'ヨコハマ グランド インターコンチネンタル', 'Yokohama Grand InterContinental', 35.4573, 139.6378, 140, 58, { roadExclusionRadiusM: 36 }),
   makeSpec('asakusa-sensoji', 'Kanto', '浅草寺・雷門・五重塔', 'Asakusa Senso-ji & Kaminarimon', 35.713, 139.7966, 53, 66, {
     exclusionPoints: makeLocalExclusionPoints(35.713, 139.7966, 0.05, [
       [0, -34, 42], [0, 0, 42], [0, 38, 38],
@@ -303,7 +313,7 @@ export const NATIONWIDE_LANDMARK_SPECS: readonly NationwideLandmarkSpec[] = Obje
   makeSpec('hiroshima-genbaku-dome', 'Chugoku', '広島・原爆ドーム', 'Hiroshima Atomic Bomb Dome', 34.3955, 132.4536, 25, 56),
   makeSpec('miyajima-pagoda', 'Chugoku', '宮島・五重塔・千畳閣', 'Miyajima Five-Story Pagoda & Senjokaku', 34.2966, 132.3219, 28, 40),
   makeSpec('matsuyama-dogo', 'Chugoku', '道後温泉本館・松山', 'Dogo Onsen Honkan · Matsuyama', 33.852, 132.7864, 24, 54),
-  makeSpec('fukuoka-momochi', 'Kyushu', 'みずほPayPayドーム福岡', 'Mizuho PayPay Dome Fukuoka', 33.5954, 130.3621, 68, 118),
+  makeSpec('fukuoka-momochi', 'Kyushu', 'みずほPayPayドーム福岡', 'Mizuho PayPay Dome Fukuoka', 33.5954, 130.3621, 68, 118, { roadExclusionRadiusM: 88 }),
 ]);
 
 const SPEC_BY_ID = new Map<NationwideLandmarkId, NationwideLandmarkSpec>(
@@ -1033,10 +1043,12 @@ function landmarkFxMode(id: NationwideLandmarkId): number {
     case 'shibuya-scramble':
       return 4;
     case 'chureito-pagoda':
+    case 'yokohama-akarenga':
     case 'asakusa-sensoji':
     case 'aoba-castle-masamune':
     case 'sapporo-odori-ensemble':
     case 'goryokaku-star-fort':
+    case 'hakodate-summit':
     case 'shirakawago-village':
     case 'matsumoto-castle':
     case 'kanazawa-kenrokuen':
@@ -1069,20 +1081,6 @@ const NATIONWIDE_LANDMARK_VERTEX_SHADER = /* glsl */ `
   void main() {
     vLocal = position;
     vNormalL = normal;
-    // Cosmo Clock 21: smooth physical Ferris wheel rotation around hub (0, 62, 0),
-    // keeping A-frame legs (|z| >= 5.05), pier (y <= 11.5), central clock hub (r <= 9.2),
-    // and crown aviation beacon (y >= 111.5) strictly stationary.
-    if (uLandmarkFx.x == 3. && abs(position.z) < 5.05 && position.y > 11.5 && position.y < 111.5) {
-      vec2 rel = vec2(position.x, position.y - 62.0);
-      if (dot(rel, rel) > 86.0) {
-        float ang = -uTime * 0.085;
-        float ca = cos(ang);
-        float sa = sin(ang);
-        vLocal.x = rel.x * ca - rel.y * sa;
-        vLocal.y = 62.0 + rel.x * sa + rel.y * ca;
-        vNormalL.xy = vec2(normal.x * ca - normal.y * sa, normal.x * sa + normal.y * ca);
-      }
-    }
     // Inner lane cars occupy the otherwise empty space above the road surface
     // (y=.5) and below the traffic signals. Both use the reduced-motion clock.
     if (uLandmarkFx.x == 6. && abs(position.x) < 3.5 && position.y > .51 && position.y < 2.6) {
@@ -1171,7 +1169,7 @@ const NATIONWIDE_LANDMARK_FRAGMENT_SHADER = /* glsl */ `
       } else if (fxMode < 3.5) {
         // 3. Yokohama Cosmo Clock 21: continuous animated neon rim sweep around 100 m Ferris wheel
         if (effEmit > .5 && effEmit < 2.15 && effColor.b > .45) {
-          float wheelAng = atan(vLocal.y - 61.5, vLocal.x);
+          float wheelAng = atan(vLocal.y - uLandmarkFx.z, vLocal.x);
           float sweep = wheelAng * 2.0 - uTime * 1.35;
           vec3 rainbow = .55 + .45 * cos(sweep + vec3(0., 2.094, 4.188));
           float sparkle = .86 + .16 * sin(wheelAng * 12.0 + uTime * 2.4);
@@ -1179,8 +1177,8 @@ const NATIONWIDE_LANDMARK_FRAGMENT_SHADER = /* glsl */ `
           effEmit *= sparkle;
         }
       } else {
-        // 4. Shibuya Scramble: animated QFRONT giant video billboards & vibrant neon signs
-        if (effEmit > 2.05) {
+        // 4. Shibuya Scramble: animated QFRONT giant video billboards (emit ~2.2 only; excludes 109/lamps/headlights <= 2.0 and beacons >= 3.4)
+        if (effEmit > 2.16 && effEmit < 2.6) {
           float slide = vLocal.x * .16 - uTime * 1.45;
           float band = sin(vLocal.y * .42 + uTime * 1.1) * .5 + .5;
           float wave = sin(slide + band * 2.2);
@@ -1191,7 +1189,7 @@ const NATIONWIDE_LANDMARK_FRAGMENT_SHADER = /* glsl */ `
           float scan = .90 + .10 * sin(vLocal.y * 2.4 - uTime * 4.5);
           effColor = mix(effColor, mediaCol, .68);
           effEmit *= scan;
-        } else if (effEmit > 1.75) {
+        } else if (effEmit > 1.75 && effEmit < 2.05) {
           float tilePhase = floor(vLocal.x * .25) * 1.3 + floor(vLocal.y * .25) * 1.9 + uTime * .9;
           float pulse = .88 + .12 * sin(tilePhase);
           effEmit *= pulse;
@@ -1287,7 +1285,7 @@ function rawToLandmarkGeometry(raw: RawVoxelMesh): THREE.BufferGeometry {
 }
 
 /**
- * Build a pure Three.js `BufferGeometry` for any of the 20 nationwide Japan voxel landmarks.
+ * Build a pure Three.js `BufferGeometry` for any nationwide Japan voxel landmark.
  * Uses strictly orthogonal faces from `voxel-mesher.ts` with per-vertex AO (`aVoxel`) and
  * linear RGB colors aliased on both `aColor` (for `createVoxelMaterial`) and `color`.
  */
@@ -1302,6 +1300,8 @@ export function buildNationwideLandmarkGeometry(id: NationwideLandmarkId): THREE
 interface MountedLandmark {
   spec: NationwideLandmarkSpec;
   mesh: THREE.Mesh;
+  rotorMesh: THREE.Mesh | null;
+  rotorMaterial: THREE.ShaderMaterial | null;
   mountedGroundY: number;
   material: THREE.ShaderMaterial;
   ownsMaterial: boolean;
@@ -1310,7 +1310,7 @@ interface MountedLandmark {
 }
 
 /**
- * Creates a lazy-mounting controller for all 20 nationwide procedural voxel landmarks.
+ * Creates a lazy-mounting controller for all nationwide procedural voxel landmarks.
  * - Meshes voxel landmarks off-thread in `nationwide-landmarks.worker.ts` (with clean pure-function
  *   fallback when `Worker` is unavailable).
  * - Mounts at most 1 landmark per frame from the completed-worker queue (nearest first) and calls
@@ -1334,7 +1334,7 @@ export function createNationwideLandmarks(
   let collider: BuildingColliderWorld | null = options.collider ?? null;
   const mounted = new Map<NationwideLandmarkId, MountedLandmark>();
   const pendingReqById = new Map<NationwideLandmarkId, number>();
-  const readyQueue = new Map<NationwideLandmarkId, RawVoxelMesh>();
+  const readyQueue = new Map<NationwideLandmarkId, NationwideLandmarkPayload>();
   let disposed = false;
 
   // Lazy Web Worker state (never spawned until a nationwide landmark enters mount range)
@@ -1376,7 +1376,10 @@ export function createNationwideLandmarks(
         pendingReqById.delete(data.id);
         if (data.type === 'result' && data.mesh) {
           if (!mounted.has(data.id)) {
-            readyQueue.set(data.id, data.mesh);
+            readyQueue.set(data.id, {
+              mesh: data.mesh,
+              ...(data.rotorMesh ? { rotorMesh: data.rotorMesh, rotorPivotY: data.rotorPivotY } : {}),
+            });
           }
         }
       };
@@ -1445,6 +1448,12 @@ export function createNationwideLandmarks(
     if (existing.ownsMaterial) {
       existing.material.dispose();
     }
+    if (existing.rotorMesh) {
+      existing.rotorMesh.geometry.dispose();
+    }
+    if (existing.rotorMaterial) {
+      existing.rotorMaterial.dispose();
+    }
     mounted.delete(id);
     unregisterLandmarkCollider(id);
     voxelLights.removeSource(id);
@@ -1452,21 +1461,26 @@ export function createNationwideLandmarks(
 
   function mountLandmarkFromRaw(
     spec: NationwideLandmarkSpec,
-    raw: RawVoxelMesh,
+    payload: NationwideLandmarkPayload,
     origin: RenderOriginLike,
     groundAt: (x: number, z: number) => number,
   ): void {
     const sx = origin.sx || 1;
     const sy = origin.sy || 1;
-    const geo = rawToLandmarkGeometry(raw);
+    const geo = rawToLandmarkGeometry(payload.mesh);
     releaseGeometryOnUpload(geo);
 
     const fxMode = landmarkFxMode(spec.id);
+    const hasSplitRotor = Boolean(payload.rotorMesh);
     let mat = baseMaterial;
     let ownsMaterial = false;
     let fxUniform: { value: THREE.Vector4 } | null = null;
-    if (fxMode > 0) {
-      fxUniform = { value: new THREE.Vector4(fxMode, fxMode === 1 ? computeSkytreeMiyabiMix(env) : 0, 0, 0) };
+    // When Cosmo Clock 21 mounts with a separate rotating wheel child mesh, the static pier/A-frame/hub
+    // shares `baseMaterial` and only the rotating wheel receives fxMode=3 neon sweep (centered at local y=0).
+    if (fxMode > 0 && !hasSplitRotor) {
+      fxUniform = {
+        value: new THREE.Vector4(fxMode, fxMode === 1 ? computeSkytreeMiyabiMix(env) : 0, fxMode === 3 ? 63.0 : 0, 0),
+      };
       mat = createNationwideLandmarkMaterial(env, voxelLights, fxUniform);
       ownsMaterial = true;
     }
@@ -1484,11 +1498,30 @@ export function createNationwideLandmarks(
     if (yaw !== undefined) mesh.rotation.y = yaw;
     mesh.layers.enable(SHADOW_LAYER);
     mesh.frustumCulled = true;
+
+    let rotorMesh: THREE.Mesh | null = null;
+    let rotorMaterial: THREE.ShaderMaterial | null = null;
+    if (payload.rotorMesh) {
+      const rotorGeo = rawToLandmarkGeometry(payload.rotorMesh);
+      releaseGeometryOnUpload(rotorGeo);
+      const rotorFxUniform = { value: new THREE.Vector4(fxMode, 0, 0, 0) };
+      rotorMaterial = createNationwideLandmarkMaterial(env, voxelLights, rotorFxUniform);
+      rotorMesh = new THREE.Mesh(rotorGeo, rotorMaterial);
+      rotorMesh.name = `nationwide-landmark-${spec.id}-rotor`;
+      rotorMesh.position.set(0, payload.rotorPivotY ?? 63.0, 0);
+      rotorMesh.rotation.z = -env.uTime.value * 0.085;
+      rotorMesh.layers.enable(SHADOW_LAYER);
+      rotorMesh.frustumCulled = true;
+      mesh.add(rotorMesh);
+    }
+
     group.add(mesh);
 
     const entry: MountedLandmark = {
       spec,
       mesh,
+      rotorMesh,
+      rotorMaterial,
       mountedGroundY: baseY,
       material: mat,
       ownsMaterial,
@@ -1614,6 +1647,9 @@ export function createNationwideLandmarks(
         if (existing.fxUniform && spec.id === 'tokyo-skytree') {
           existing.fxUniform.value.y = skytreeMiyabi;
         }
+        if (existing.rotorMesh) {
+          existing.rotorMesh.rotation.z = -env.uTime.value * 0.085;
+        }
 
         if (originChanged || reseated || (dynamicLightsDirty && isNight && isDynamicLightLandmark(spec.id))) {
           syncLandmarkLights(existing, origin);
@@ -1648,7 +1684,7 @@ export function createNationwideLandmarks(
       } else if (readyQueue.size === 0) {
         // Pure-function synchronous fallback (Node tests / CSP): build at most 1 nearest landmark per frame!
         const nearest = needed[0].spec;
-        readyQueue.set(nearest.id, buildNationwideLandmarkRaw(nearest.id));
+        readyQueue.set(nearest.id, buildNationwideLandmarkPayload(nearest.id));
       }
     }
 

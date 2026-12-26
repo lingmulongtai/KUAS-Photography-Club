@@ -51,6 +51,8 @@ export interface ShinkansenCorridorSpec {
   readonly carsPerTrain: number;
   /** Optional fixed deck elevation (m ASL) overriding groundAt (e.g. Yurikamome on Rainbow Bridge lower deck). */
   readonly fixedDeckY?: number;
+  /** Optional parabolic midspan deck camber (m) added on top of `fixedDeckY` along the corridor. */
+  readonly fixedDeckCamberM?: number;
   readonly waypoints: readonly (readonly [number, number])[];
 }
 
@@ -246,11 +248,13 @@ export const SHINKANSEN_CORRIDORS: readonly ShinkansenCorridorSpec[] = Object.fr
     livery: 'yurikamome',
     speedMps: 18,
     carsPerTrain: 6,
-    fixedDeckY: 50,
+    // Rides strictly inside Rainbow Bridge's lower-deck transit corridor (54..57 m) between both anchorages (±370 m along yaw -0.46 rad)
+    fixedDeckY: 54.4,
+    fixedDeckCamberM: 3.0,
     waypoints: [
-      [35.6395, 139.7565],
-      [35.6366, 139.7631],
-      [35.6312, 139.7720],
+      [35.638045, 139.759477],
+      [35.636564, 139.763144],
+      [35.635083, 139.766811],
     ],
   },
   {
@@ -924,6 +928,7 @@ interface CompiledCorridor {
   readonly carPitchM: number;
   readonly bodyScale: number;
   readonly fixedDeckY: number; // NaN when groundAt / viaduct height should be sampled
+  readonly fixedDeckCamberM: number;
   readonly viaductDistance: number;
 }
 
@@ -1070,6 +1075,7 @@ const COMPILED_CORRIDORS: readonly CompiledCorridor[] = SHINKANSEN_CORRIDORS.map
   const carPitchM = spec.livery === 'yurikamome' ? 11.2 : spec.livery === 'yamanote' ? 19.0 : 25.0;
   const bodyScale = spec.livery === 'yurikamome' ? 0.82 : 1.0;
   const fixedDeckY = typeof spec.fixedDeckY === 'number' && Number.isFinite(spec.fixedDeckY) ? spec.fixedDeckY : NaN;
+  const fixedDeckCamberM = typeof spec.fixedDeckCamberM === 'number' && Number.isFinite(spec.fixedDeckCamberM) ? spec.fixedDeckCamberM : 0;
   return {
     spec,
     ...poly,
@@ -1079,6 +1085,7 @@ const COMPILED_CORRIDORS: readonly CompiledCorridor[] = SHINKANSEN_CORRIDORS.map
     carPitchM,
     bodyScale,
     fixedDeckY,
+    fixedDeckCamberM,
     viaductDistance: poly.cumLen[poly.ptsX.indexOf(FUJI_VIADUCT.x)] ?? -1,
   };
 });
@@ -1457,35 +1464,38 @@ const SHIBUYA_PEDESTRIANS: ShibuyaPedestrianTable = (() => {
   const colG = new Float32Array(count);
   const colB = new Float32Array(count);
 
-  // Avoid the 4 corner streetlamps positioned at (±13.5, ±13.5)
-  const avoidLamp = (x: number, z: number, sx: number, sz: number): [number, number] => {
-    const lx = sx * 13.5;
-    const lz = sz * 13.5;
-    const dx = x - lx;
-    const dz = z - lz;
-    const d = Math.hypot(dx, dz);
-    if (d < 0.85) {
-      return [sx * 14.35, sz * 13.25];
+  // Avoid both corner streetlamps (±15.0, ±15.0) and pedestrian walk-signal poles (±12.5, ±12.5)
+  // in the 1.25 m voxel Shibuya Scramble diorama.
+  const avoidPoles = (x: number, z: number, sx: number, sz: number): [number, number] => {
+    const lx = sx * 15.0;
+    const lz = sz * 15.0;
+    if (Math.hypot(x - lx, z - lz) < 1.15) {
+      return [sx * 13.75, sz * 15.05];
+    }
+    const px = sx * 12.5;
+    const pz = sz * 12.5;
+    if (Math.hypot(x - px, z - pz) < 1.05) {
+      return [sx * 13.65, sz * 13.65];
     }
     return [x, z];
   };
 
-  // Sample an open corner sidewalk waiting slot (0=NW, 1=NE, 2=SW, 3=SE)
+  // Sample an open corner sidewalk waiting slot (0=NW, 1=NE, 2=SW, 3=SE) on the 1.25 m voxel apron ([13.125..15.625])
   const sampleCornerWait = (corner: number, u1: number, u2: number): [number, number] => {
     const sx = corner === 1 || corner === 3 ? 1 : -1;
     const sz = corner === 2 || corner === 3 ? 1 : -1;
     if (corner === 3) {
-      // SE (Hachiko Square): greenery occupies [14.25..20.25, 14.25..20.25], so group along L-shaped curb apron
+      // SE (Hachiko Square): greenery occupies [15.625..24.375, 15.625..24.375], so group along L-shaped curb apron
       const onWestStrip = u1 < 0.5;
       const t = onWestStrip ? u1 * 2 : (u1 - 0.5) * 2;
-      const rx = onWestStrip ? 13.15 + u2 * 0.90 : 13.15 + t * 4.4;
-      const rz = onWestStrip ? 13.15 + t * 4.4 : 13.15 + u2 * 0.90;
-      return avoidLamp(rx, rz, 1, 1);
+      const rx = onWestStrip ? 13.35 + u2 * 1.45 : 13.35 + t * 4.6;
+      const rz = onWestStrip ? 13.35 + t * 4.6 : 13.35 + u2 * 1.45;
+      return avoidPoles(rx, rz, 1, 1);
     }
-    // NW (109), NE (QFRONT), SW (Center-Gai): open sidewalk apron [13.15..15.1] along both edges
-    const rx = sx * (13.15 + u1 * 1.90);
-    const rz = sz * (13.15 + u2 * 1.90);
-    return avoidLamp(rx, rz, sx, sz);
+    // NW (109), NE (QFRONT), SW (Center-Gai): open sidewalk apron [13.35..15.25] along both edges
+    const rx = sx * (13.35 + u1 * 1.90);
+    const rz = sz * (13.35 + u2 * 1.90);
+    return avoidPoles(rx, rz, sx, sz);
   };
 
   // 6 crossing streams covering all 5 crosswalks:
@@ -2921,7 +2931,11 @@ export function createNationwideLiving(
           // Left-hand double-track offset (±2.2 m)
           const wx = _sampleOut.x + dz * 2.2;
           const wz = _sampleOut.z - dx * 2.2;
-          const wy = railHeight(wx, wz, fuji, deckY, cor.fixedDeckY);
+          const spanU = cor.totalLen > 1 ? Math.abs(carDist / cor.totalLen - 0.5) * 2.0 : 0;
+          const fixedY = Number.isFinite(cor.fixedDeckY)
+            ? cor.fixedDeckY + cor.fixedDeckCamberM * Math.max(0, 1 - spanU * spanU)
+            : NaN;
+          const wy = railHeight(wx, wz, fuji, deckY, fixedY);
 
           const off = outCar * 3;
           shinkPosArr[off] = wx - anchorWx;
@@ -3123,14 +3137,15 @@ export function createNationwideLiving(
         lz -= dirX * weave;
       }
 
-      // Smoothly step from elevated corner sidewalk (+3.0 m) down onto zebra asphalt (+1.5 m)
+      // Smoothly step from elevated corner sidewalk (+2.50 m) down onto zebra asphalt (+1.25 m)
+      // matching the upgraded 1.25 m voxel Shibuya Scramble diorama to the centimetre.
       const minAbs = Math.min(Math.abs(lx), Math.abs(lz));
-      const curbT = clamp((minAbs - 12.2) / 0.8, 0, 1);
-      const curbLift = smoothstep01(curbT) * 1.5;
+      const curbT = clamp((minAbs - 12.6) / 0.6, 0, 1);
+      const curbLift = smoothstep01(curbT) * 1.25;
 
       const pOff = i * 3;
       crowdPosArr[pOff] = baseRelX + lx * invSx;
-      crowdPosArr[pOff + 1] = shibuyaBaseY + 1.5 + curbLift + bobY;
+      crowdPosArr[pOff + 1] = shibuyaBaseY + 1.25 + curbLift + bobY;
       crowdPosArr[pOff + 2] = baseRelZ + lz * invSy;
 
       const mOff = i * 4;

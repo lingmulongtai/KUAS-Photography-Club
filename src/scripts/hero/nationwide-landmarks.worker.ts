@@ -1,5 +1,5 @@
 /**
- * Dedicated Web Worker & pure voxel sculpt engine for Nationwide Japan Landmarks (20 iconic monuments).
+ * Dedicated Web Worker & pure voxel sculpt engine for Nationwide Japan Landmarks (34 iconic monuments).
  *
  * - Runs heavy DenseVoxelGrid sculpting + `hollow()` + Greedy Meshing off the main thread
  *   and transfers flat Float32Array / Uint32Array buffers zero-copy back to `nationwide-landmarks.ts`.
@@ -85,6 +85,8 @@ export type NationwideLandmarkWorkerResponse =
       reqId: number;
       id: NationwideLandmarkId;
       mesh: RawVoxelMesh;
+      rotorMesh?: RawVoxelMesh;
+      rotorPivotY?: number;
     }
   | {
       type: 'error';
@@ -92,6 +94,12 @@ export type NationwideLandmarkWorkerResponse =
       id: NationwideLandmarkId;
       error: string;
     };
+
+export interface NationwideLandmarkPayload {
+  mesh: RawVoxelMesh;
+  rotorMesh?: RawVoxelMesh;
+  rotorPivotY?: number;
+}
 
 // ---------------------------------------------------------------------------
 // Shared Voxel Sculpting Helpers (strictly orthogonal Option-B faces)
@@ -1627,7 +1635,20 @@ function buildFukuokaTowerRaw(): RawVoxelMesh {
 // 12. Yokohama Cosmo Clock 21 Giant Ferris Wheel (112.5 m, voxelSize = 2.0 m)
 // ---------------------------------------------------------------------------
 
-function buildCosmoClock21Raw(): RawVoxelMesh {
+/**
+ * Build Cosmo Clock 21 as two strictly independent orthogonal voxel meshes:
+ *  - `staticMesh`: waterfront pier, boarding pavilion, splayed A-frame legs,
+ *    giant central digital clock hub, and twin crown aviation beacons.
+ *  - `rotorMesh`: 100 m dual neon wheel rims, inner white rings, 16 radial spokes,
+ *    and 20 colorful illuminated passenger gondolas centered at `(0, 0, 0)` so
+ *    Three.js rotates the child mesh rigidly around `(0, rotorPivotY, 0)` with
+ *    zero geometry tearing and accurate rotating sun shadows.
+ */
+export function buildCosmoClock21Parts(): {
+  staticMesh: RawVoxelMesh;
+  rotorMesh: RawVoxelMesh;
+  rotorPivotY: number;
+} {
   const s = 2.0;
   const skirtV = 2; // -4.0 m pier foundation skirt
   const nx = 59; // 118 m wide (fits 100 m wheel + gondolas cleanly)
@@ -1639,7 +1660,8 @@ function buildCosmoClock21Raw(): RawVoxelMesh {
   const cx = icx + 0.5;
   const cz = icz + 0.5;
 
-  const grid = new DenseVoxelGrid(nx, ny, nz);
+  const staticGrid = new DenseVoxelGrid(nx, ny, nz);
+  const rotorGrid = new DenseVoxelGrid(nx, ny, nz);
   const pal = new VoxelPalette();
   const concreteDark = pal.add({ rgb: VOXEL_PALETTE.concreteDark });
   const concrete = pal.add({ rgb: VOXEL_PALETTE.concreteMid });
@@ -1664,31 +1686,31 @@ function buildCosmoClock21Raw(): RawVoxelMesh {
 
   const toY = (m: number) => skirtV + Math.round(m / s);
 
-  // 1. Waterfront Concrete Pier & Boarding Pavilion (-4.0..10.0 m)
+  // 1. Waterfront Concrete Pier & Boarding Pavilion (-4.0..10.0 m, static)
   const pierHalfX = 18;
   const pierHalfZ = 6;
-  grid.fillBox(icx - pierHalfX, 0, icz - pierHalfZ, icx + pierHalfX, skirtV - 1, icz + pierHalfZ, concreteDark);
-  grid.fillBox(icx - pierHalfX, skirtV, icz - pierHalfZ, icx + pierHalfX, skirtV + 1, icz + pierHalfZ, concrete);
+  staticGrid.fillBox(icx - pierHalfX, 0, icz - pierHalfZ, icx + pierHalfX, skirtV - 1, icz + pierHalfZ, concreteDark);
+  staticGrid.fillBox(icx - pierHalfX, skirtV, icz - pierHalfZ, icx + pierHalfX, skirtV + 1, icz + pierHalfZ, concrete);
   const boardTop = toY(10.0);
-  grid.fillBox(icx - 8, skirtV + 2, icz - 3, icx + 8, boardTop, icz + 3, white);
-  grid.fillBox(icx - 6, skirtV + 3, icz - 3, icx + 6, boardTop - 1, icz - 3, gondolaWarm);
-  grid.fillBox(icx - 6, skirtV + 3, icz + 3, icx + 6, boardTop - 1, icz + 3, gondolaWarm);
+  staticGrid.fillBox(icx - 8, skirtV + 2, icz - 3, icx + 8, boardTop, icz + 3, white);
+  staticGrid.fillBox(icx - 6, skirtV + 3, icz - 3, icx + 6, boardTop - 1, icz - 3, gondolaWarm);
+  staticGrid.fillBox(icx - 6, skirtV + 3, icz + 3, icx + 6, boardTop - 1, icz + 3, gondolaWarm);
 
-  // 2. Sculpted White Steel A-Frame Support Legs (splayed base converging to hub at y = 62 m)
-  const hubY = toY(62.0);
-  const wheelR = 23.5; // 94 m rim diameter + gondolas = ~100 m outer wheel hitting topV cleanly!
+  // 2. Sculpted White Steel A-Frame Support Legs (splayed base converging to hub at exact 63.0 m center, static)
+  const hubY = toY(62.0); // voxel 33 -> metric center (33 + 0.5 - 2) * 2.0 = 63.0 m
+  const rotorPivotY = (hubY + 0.5 - skirtV) * s;
+  const wheelR = 23.5; // 94 m rim diameter + gondolas = ~100 m outer wheel reaching topV (112.0 m) cleanly!
   const rimZ = 2; // Dual parallel wheel rims at z = icz +- 2 (8 m rim spacing)
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
-      drawStrut(grid, icx + sx * 15, skirtV + 1, icz + sz * 5, icx, hubY, icz + sz * (rimZ + 1), 0, white);
-      drawStrut(grid, icx + sx * 14, skirtV + 1, icz + sz * 5, icx, hubY, icz + sz * (rimZ + 1), 0, white);
-      // Keep leg bracing strictly outside the rotating Ferris wheel plane (|z - icz| >= rimZ + 1).
-      drawStrut(grid, icx + sx * 9, toY(30), icz + sz * 4, icx + sx * 6, toY(42), icz + sz * (rimZ + 1), 0, steel);
+      drawStrut(staticGrid, icx + sx * 15, skirtV + 1, icz + sz * 5, icx, hubY, icz + sz * (rimZ + 1), 0, white);
+      drawStrut(staticGrid, icx + sx * 14, skirtV + 1, icz + sz * 5, icx, hubY, icz + sz * (rimZ + 1), 0, white);
+      drawStrut(staticGrid, icx + sx * 9, toY(30), icz + sz * 4, icx + sx * 6, toY(42), icz + sz * (rimZ + 1), 0, steel);
     }
   }
-  grid.fillBox(icx - 2, hubY - 2, icz - rimZ - 1, icx + 2, hubY + 2, icz + rimZ + 1, white);
+  staticGrid.fillBox(icx - 2, hubY - 2, icz - rimZ - 1, icx + 2, hubY + 2, icz + rimZ + 1, white);
 
-  // 3. Giant 100 m Ferris Wheel Dual Rims (continuous neon outer ring + crisp white inner ring)
+  // 3. Giant 100 m Ferris Wheel Dual Rims (rotor grid: continuous neon outer ring + crisp white inner ring)
   const rimSteps = 180;
   for (let i = 0; i < rimSteps; i++) {
     const ang = (i / rimSteps) * TWO_PI;
@@ -1699,17 +1721,16 @@ function buildCosmoClock21Raw(): RawVoxelMesh {
     const rxInner = Math.round(icx + ca * (wheelR - 1.8));
     const ryInner = Math.round(hubY + sa * (wheelR - 1.8));
 
-    // Continuous outer neon rims + structural inner white rings (greedy-merges cleanly & sweeps smoothly!)
-    grid.set(rxOuter, ryOuter, icz - rimZ, rimNeon);
-    grid.set(rxOuter, ryOuter, icz + rimZ, rimNeon);
-    grid.set(rxInner, ryInner, icz - rimZ + 1, white);
-    grid.set(rxInner, ryInner, icz + rimZ - 1, white);
+    rotorGrid.set(rxOuter, ryOuter, icz - rimZ, rimNeon);
+    rotorGrid.set(rxOuter, ryOuter, icz + rimZ, rimNeon);
+    rotorGrid.set(rxInner, ryInner, icz - rimZ + 1, white);
+    rotorGrid.set(rxInner, ryInner, icz + rimZ - 1, white);
     if (i % 9 === 0) {
-      grid.fillBox(rxOuter, ryOuter, icz - rimZ + 1, rxOuter, ryOuter, icz + rimZ - 1, white);
+      rotorGrid.fillBox(rxOuter, ryOuter, icz - rimZ + 1, rxOuter, ryOuter, icz + rimZ - 1, white);
     }
   }
 
-  // 4. 16 Crisp Radial Spokes + 20 Colorful Illuminated Passenger Gondolas
+  // 4. 16 Crisp Radial Spokes (anchored inside the static r=4 hub so rotation leaves zero gap) + 20 Gondolas (rotor grid)
   const spokeCount = 16;
   for (let k = 0; k < spokeCount; k++) {
     const ang = (k / spokeCount) * TWO_PI;
@@ -1718,7 +1739,7 @@ function buildCosmoClock21Raw(): RawVoxelMesh {
     const ex = icx + ca * (wheelR - 1.5);
     const ey = hubY + sa * (wheelR - 1.5);
     const sMat = k % 2 === 0 ? spokeNeon : white;
-    drawStrut(grid, icx + ca * 4.5, hubY + sa * 4.5, icz, ex, ey, icz, 0, sMat);
+    drawStrut(rotorGrid, icx + ca * 3.0, hubY + sa * 3.0, icz, ex, ey, icz, 0, sMat);
   }
 
   const gondolaCount = 20;
@@ -1727,14 +1748,14 @@ function buildCosmoClock21Raw(): RawVoxelMesh {
     const ca = Math.cos(ang);
     const sa = Math.sin(ang);
     const gx = Math.round(icx + ca * wheelR);
-    const gy = Math.min(topV - 1, Math.round(hubY + sa * wheelR));
+    const gy = Math.min(topV, Math.round(hubY + sa * wheelR));
     const podMat = gondolaColors[k % gondolaColors.length];
-    grid.fillBox(gx, gy - 1, icz - 1, gx + (ca >= 0 ? 1 : -1), gy, icz + 1, podMat);
-    grid.set(gx, gy, icz - 1, gondolaWarm);
-    grid.set(gx, gy, icz + 1, gondolaWarm);
+    rotorGrid.fillBox(gx, gy - 1, icz - 1, gx + (ca >= 0 ? 1 : -1), gy, icz + 1, podMat);
+    rotorGrid.set(gx, gy, icz - 1, gondolaWarm);
+    rotorGrid.set(gx, gy, icz + 1, gondolaWarm);
   }
 
-  // 5. Iconic Giant Central Digital Clock Hub on BOTH Front & Back Faces (~16 m diameter)
+  // 5. Iconic Giant Central Digital Clock Hub on BOTH Front & Back Faces (~16 m diameter, static)
   const hubR = 4;
   for (let dy = -hubR; dy <= hubR; dy++) {
     for (let dx = -hubR; dx <= hubR; dx++) {
@@ -1746,23 +1767,48 @@ function buildCosmoClock21Raw(): RawVoxelMesh {
         Math.abs(dy) <= 1 &&
         (Math.abs(dx) === 2 || (dx === 0 && dy === 0));
       const faceMat = isBezel ? darkHub : isDigit ? clockWhite : clockGreen;
-      grid.fillBox(icx + dx, hubY + dy, icz - rimZ - 1, icx + dx, hubY + dy, icz + rimZ + 1, darkHub);
-      grid.set(icx + dx, hubY + dy, icz - rimZ - 1, faceMat);
-      grid.set(icx + dx, hubY + dy, icz + rimZ + 1, faceMat);
+      staticGrid.fillBox(icx + dx, hubY + dy, icz - rimZ - 1, icx + dx, hubY + dy, icz + rimZ + 1, darkHub);
+      staticGrid.set(icx + dx, hubY + dy, icz - rimZ - 1, faceMat);
+      staticGrid.set(icx + dx, hubY + dy, icz + rimZ + 1, faceMat);
     }
   }
 
-  // 6. Always-lit red aviation obstacle beacons at the 112.0 m wheel crown
-  grid.set(icx, topV, icz - 1, beaconRed);
-  grid.set(icx, topV, icz + 1, beaconRed);
+  // 6. Always-lit red aviation obstacle beacons mounted cleanly on the stationary hub crown bezel
+  staticGrid.set(icx, hubY + hubR + 1, icz - rimZ - 1, beaconRed);
+  staticGrid.set(icx, hubY + hubR + 1, icz + rimZ + 1, beaconRed);
 
-  grid.hollow();
-  return meshVoxelGrid(grid, pal, {
+  staticGrid.hollow();
+  rotorGrid.hollow();
+
+  const staticMesh = meshVoxelGrid(staticGrid, pal, {
     voxelSize: s,
     origin: [-cx * s, -skirtV * s, -cz * s],
     emitBottomAtZero: false,
     greedy: true,
   });
+  const rotorMesh = meshVoxelGrid(rotorGrid, pal, {
+    voxelSize: s,
+    origin: [-cx * s, -(hubY + 0.5) * s, -cz * s],
+    emitBottomAtZero: false,
+    greedy: true,
+  });
+  return { staticMesh, rotorMesh, rotorPivotY };
+}
+
+function buildCosmoClock21Raw(): RawVoxelMesh {
+  const { staticMesh, rotorMesh, rotorPivotY } = buildCosmoClock21Parts();
+  // Shift rotor copy back into monument-local Y for combined single-geometry callers & unit tests.
+  const shiftedPositions = new Float32Array(rotorMesh.positions);
+  for (let i = 1; i < shiftedPositions.length; i += 3) {
+    shiftedPositions[i] += rotorPivotY;
+  }
+  return mergeRawVoxelMeshes([
+    staticMesh,
+    {
+      ...rotorMesh,
+      positions: shiftedPositions,
+    },
+  ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -2819,7 +2865,15 @@ export function buildNationwideLandmarkRaw(id: NationwideLandmarkId): RawVoxelMe
   }
 }
 
-export function collectRawVoxelMeshTransferables(mesh: RawVoxelMesh): Transferable[] {
+export function buildNationwideLandmarkPayload(id: NationwideLandmarkId): NationwideLandmarkPayload {
+  if (id === 'cosmo-clock-21') {
+    const { staticMesh, rotorMesh, rotorPivotY } = buildCosmoClock21Parts();
+    return { mesh: staticMesh, rotorMesh, rotorPivotY };
+  }
+  return { mesh: buildNationwideLandmarkRaw(id) };
+}
+
+export function collectRawVoxelMeshTransferables(mesh: RawVoxelMesh, extra?: RawVoxelMesh): Transferable[] {
   const seen = new Set<ArrayBufferLike>();
   const out: Transferable[] = [];
   const add = (buf: ArrayBufferLike) => {
@@ -2828,11 +2882,15 @@ export function collectRawVoxelMeshTransferables(mesh: RawVoxelMesh): Transferab
       out.push(buf as ArrayBuffer);
     }
   };
-  add(mesh.positions.buffer);
-  add(mesh.normals.buffer);
-  add(mesh.colors.buffer);
-  add(mesh.voxels.buffer);
-  add(mesh.indices.buffer);
+  const addMesh = (m: RawVoxelMesh) => {
+    add(m.positions.buffer);
+    add(m.normals.buffer);
+    add(m.colors.buffer);
+    add(m.voxels.buffer);
+    add(m.indices.buffer);
+  };
+  addMesh(mesh);
+  if (extra) addMesh(extra);
   return out;
 }
 
@@ -2855,9 +2913,18 @@ if (isDedicatedWorker) {
   scope.onmessage = ({ data }: MessageEvent<NationwideLandmarkWorkerRequest>) => {
     if (!data || data.type !== 'build') return;
     try {
-      const mesh = buildNationwideLandmarkRaw(data.id);
-      const transfer = collectRawVoxelMeshTransferables(mesh);
-      scope.postMessage({ type: 'result', reqId: data.reqId, id: data.id, mesh }, transfer);
+      const payload = buildNationwideLandmarkPayload(data.id);
+      const transfer = collectRawVoxelMeshTransferables(payload.mesh, payload.rotorMesh);
+      scope.postMessage(
+        {
+          type: 'result',
+          reqId: data.reqId,
+          id: data.id,
+          mesh: payload.mesh,
+          ...(payload.rotorMesh ? { rotorMesh: payload.rotorMesh, rotorPivotY: payload.rotorPivotY } : {}),
+        },
+        transfer,
+      );
     } catch (err) {
       scope.postMessage({
         type: 'error',
