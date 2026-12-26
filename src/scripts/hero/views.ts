@@ -55,6 +55,7 @@ const USJ=toLocal(34.66580,135.43230); // ユニバーサル・スタジオ・�
 const TOKYO_SKYTREE=toLocal(35.710063,139.810700); // 東京スカイツリー (634 m)
 const TOKYO_TOWER=toLocal(35.658581,139.745433); // 東京タワー (333 m)
 const TOKYO_STATION=toLocal(35.681236,139.767125); // 東京駅 丸の内駅舎
+const SHINJUKU_TOCHO=toLocal(35.689500,139.691700); // 新宿・東京都庁第一本庁舎 (243 m)
 const SHIBUYA=toLocal(35.659482,139.700559); // 渋谷・スクランブル交差点
 const ASAKUSA=toLocal(35.713000,139.796600); // 浅草・浅草寺 雷門・五重塔
 const RAINBOW_BRIDGE=toLocal(35.636564,139.763150); // お台場・レインボーブリッジ
@@ -145,6 +146,7 @@ export const NATIONWIDE_LANDMARKS = [
   { id: 'tokyoSkytree', ja: '東京スカイツリー', en: 'Tokyo Skytree', lat: 35.710063, lon: 139.810700, region: 'kanto', pref: '13', nationwide: true },
   { id: 'tokyoTower', ja: '東京タワー', en: 'Tokyo Tower', lat: 35.658581, lon: 139.745433, region: 'kanto', pref: '13', nationwide: true },
   { id: 'tokyoStation', ja: '東京駅 丸の内駅舎', en: 'Tokyo Station · Marunouchi', lat: 35.681236, lon: 139.767125, region: 'kanto', pref: '13', nationwide: true },
+  { id: 'shinjukuTocho', ja: '新宿・東京都庁', en: 'Shinjuku · Tokyo Metro Gov', lat: 35.689500, lon: 139.691700, region: 'kanto', pref: '13', nationwide: true },
   { id: 'shibuya', ja: '渋谷・スクランブル', en: 'Shibuya Scramble', lat: 35.659482, lon: 139.700559, region: 'kanto', pref: '13', nationwide: true },
   { id: 'asakusa', ja: '浅草・浅草寺 雷門', en: 'Asakusa · Senso-ji & Kaminarimon', lat: 35.713000, lon: 139.796600, region: 'kanto', pref: '13', nationwide: true },
   { id: 'rainbowBridge', ja: 'お台場・レインボーブリッジ', en: 'Odaiba · Rainbow Bridge', lat: 35.636564, lon: 139.763150, region: 'kanto', pref: '13', nationwide: true },
@@ -287,6 +289,8 @@ export const VIEWS = {
   tokyoTower:{ja:'東京タワー',en:'Tokyo Tower',eye:ahead(TOKYO_TOWER,210,720),ref:TOKYO_TOWER,above:230,bearing:30,pitch:-10,orbit:{center:TOKYO_TOWER,targetHeight:150}},
   /** Iconic frontal-oblique Gyoko-dori approach framing Marunouchi's red-brick facade and twin octagonal domes. */
   tokyoStation:{ja:'東京駅 丸の内駅舎',en:'Tokyo Station · Marunouchi',eye:ahead(TOKYO_STATION,284,84),ref:TOKYO_STATION,above:25,bearing:104,pitch:-9,orbit:{center:TOKYO_STATION,targetHeight:18}},
+  /** Open Shinjuku Central Park vantage looking ENE across Kenzo Tange's 243 m twin towers into the Nishi-Shinjuku skyscraper canyon. */
+  shinjukuTocho:{ja:'新宿・東京都庁',en:'Shinjuku · Tokyo Metro Gov',eye:ahead(SHINJUKU_TOCHO,244,295),ref:SHINJUKU_TOCHO,above:96,bearing:64,pitch:-4,orbit:{center:SHINJUKU_TOCHO,targetHeight:112}},
   /** Close ESE perch directly over the crossing framing all 5 crosswalks, animated pedestrians, QFRONT video screen & SHIBUYA 109. */
   shibuya:{ja:'渋谷・スクランブル',en:'Shibuya Scramble',eye:ahead(SHIBUYA,94,132),ref:SHIBUYA,above:56,bearing:274,pitch:-22,orbit:{center:SHIBUYA,targetHeight:16}},
   /** Clear temple approach framing Kaminarimon, Five-Story Pagoda & Hondo with the full 634 m Tokyo Skytree spire on the right. */
@@ -384,6 +388,7 @@ export const VIEW_SUGGESTED_TIME_MIN: Partial<Record<HeroView, number>> = {
   shibuya: 20 * 60,
   tokyoTower: 19 * 60 + 30,
   tokyoStation: 18 * 60 + 30,
+  shinjukuTocho: 15 * 60 + 30,
   yokohama: 19 * 60,
   rainbowBridge: 19 * 60 + 15,
   asakusa: 17 * 60 + 30,
@@ -512,7 +517,7 @@ const makeNationwideGroup = (
 
 /** Grouped nationwide viewpoints outside Kansai for structured spot-picker `<optgroup>` & Japan Atlas rendering. */
 export const NATIONWIDE_VIEW_GROUPS: readonly NationwideSpotGroup[] = [
-  makeNationwideGroup('kanto', ['tokyoSkytree', 'tokyoTower', 'tokyoStation', 'shibuya', 'asakusa', 'rainbowBridge', 'haneda', 'narita', 'yokohama', 'kamakuraDaibutsu', 'enoshima', 'nikkoToshogu']),
+  makeNationwideGroup('kanto', ['tokyoSkytree', 'tokyoTower', 'tokyoStation', 'shinjukuTocho', 'shibuya', 'asakusa', 'rainbowBridge', 'haneda', 'narita', 'yokohama', 'kamakuraDaibutsu', 'enoshima', 'nikkoToshogu']),
   makeNationwideGroup('chubu', [
     'mtFuji', 'kawaguchikoLawson', 'fujiHoncho', 'hakoneTorii', 'fujiBenifuji', 'fujiShinkansen', 'fujiUnkai',
     'shirakawago', 'kamikochi', 'takayama', 'matsumotoCastle', 'kanazawa', 'nagoyaCastle', 'iseJingu', 'nachiFalls', 'centrair',
@@ -586,6 +591,7 @@ const SPOT_SEARCH_ALIASES: Partial<Record<string, string>> = {
   fujiUnkai: '雲海 朝焼け 御坂 甘利山 富士山 Unkai dawn sunrise Misaka Amari Fuji',
   shibuya: '109 Scramble Hachiko ハチ公 渋谷 Tokyo 東京',
   tokyoStation: '東京駅 丸の内 赤レンガ 行幸通り Marunouchi Red Brick Tokyo Station',
+  shinjukuTocho: '新宿 東京都庁 都庁 西新宿 超高層ビル 丹下健三 Shinjuku Tokyo Metropolitan Government Tocho Skyscrapers',
   asakusa: '浅草 浅草寺 雷門 仲見世 五重塔 Sensoji Kaminarimon Nakamise Tokyo 東京',
   yokohama: 'Cosmo Clock 21 赤レンガ インターコンチ みなとみらい Kanagawa 神奈川',
   kamakuraDaibutsu: '鎌倉 大仏 高徳院 湘南 神奈川 Kamakura Great Buddha Kotokuin Kanagawa',

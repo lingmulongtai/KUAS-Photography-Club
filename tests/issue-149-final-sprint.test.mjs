@@ -159,7 +159,7 @@ test('createFujiSeaOfClouds tracks altitude/distance visibility, isolates warmup
 
 test('Interactive Japan Atlas exports 79 spot markers, 8 presets, and cursor-anchored zoom/pan math', () => {
   assert.equal(DEFAULT_MINIMAP_MARKERS.length, 24, 'compact minimap preserves 24 markers');
-  assert.equal(ATLAS_SPOT_MARKERS.length, 79, 'expanded Japan Atlas exposes 79 spot markers (55 nationwide + 21 Kansai + 3 Kansai airports)');
+  assert.equal(ATLAS_SPOT_MARKERS.length, 80, 'expanded Japan Atlas exposes 80 spot markers (56 nationwide + 21 Kansai + 3 Kansai airports)');
   const uniqueIds = new Set(ATLAS_SPOT_MARKERS.map((m) => m.id));
   assert.equal(uniqueIds.size, ATLAS_SPOT_MARKERS.length, 'Atlas marker IDs are unique');
 

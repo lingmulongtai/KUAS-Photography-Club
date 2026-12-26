@@ -163,6 +163,7 @@ const LANDMARK_YAW_RAD: Partial<Record<NationwideLandmarkId, number>> = {
   'seto-ohashi': -1.22,
   'takachiho-gorge': -0.611,
   'cape-manzamo': 1.309,
+  'tokyo-metropolitan-gov': -0.05,
 };
 
 /** Generate geographic `exclusionPoints` along a rotated local metric offset list `([localX, localZ, radiusM, roadRadiusM?])`. */
@@ -412,6 +413,9 @@ export const NATIONWIDE_LANDMARK_SPECS: readonly NationwideLandmarkSpec[] = Obje
   }),
   makeSpec('cape-manzamo', 'Okinawa', '沖縄・万座毛', 'Cape Manzamo · Okinawa', 26.5050, 127.8490, 22, 50, {
     waterLevel: true,
+  }),
+  makeSpec('tokyo-metropolitan-gov', 'Kanto', '東京都庁第一本庁舎', 'Tokyo Metropolitan Government Building', 35.6895, 139.6917, 243, 68, {
+    roadExclusionRadiusM: 52,
   }),
 ]);
 
@@ -893,6 +897,15 @@ export function buildNationwideLandmarkColliders(
         obb(12.3, 0, 6.2, 5.5, 15.3, 20.5, true),
         obb(21.7, 0, 3.5, 4.5, 0, 20.0),
       ];
+    case 'tokyo-metropolitan-gov':
+      return [
+        // Podium & unified shaft (0..150 m)
+        obb(-2, 0, 22, 52, 0, 32),
+        obb(-2, 0, 18, 48, 32, 150),
+        // Twin North & South Gothic towers (150..244 m, open sky canyon between z = -10..+10)
+        obb(-2, -28, 16, 17, 150, 244),
+        obb(-2, 26, 16, 17, 150, 244),
+      ];
     default: {
       const exhaustive: never = id;
       throw new Error(`Unknown nationwide landmark id: ${String(exhaustive)}`);
@@ -1336,6 +1349,13 @@ function getLocalLandmarkLights(id: NationwideLandmarkId, env: SceneEnv): LocalL
     case 'cape-manzamo':
       return [
         { lx: 4, ly: 14, lz: 12, radius: 40, r0: 12, color: [0.92, 0.68, 0.36] },
+      ];
+    case 'tokyo-metropolitan-gov':
+      return [
+        { lx: 22, ly: 24, lz: 0, radius: 88, r0: 26, color: [0.88, 0.72, 0.44] },
+        { lx: -24, ly: 110, lz: 0, radius: 120, r0: 34, color: [0.64, 0.74, 0.88] },
+        { lx: 18, ly: 220, lz: -26, radius: 96, r0: 28, color: [0.94, 0.78, 0.48] },
+        { lx: 18, ly: 220, lz: 26, radius: 96, r0: 28, color: [0.94, 0.78, 0.48] },
       ];
     default: {
       const exhaustive: never = id;
