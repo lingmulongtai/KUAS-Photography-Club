@@ -1656,7 +1656,8 @@ const kuasGalleryHref =
   .no-3d .views, .no-3d .spot-nav { display: none; }
   .no-3d .time-control, .no-3d .season-picker, .no-3d .season-pills { display: none; }
   .no-3d .sky-weather { display: none; }
-  .no-3d .sky-quality, .no-3d .sky-sound { display: none; }
+  .no-3d .sky-quality, .no-3d .sky-sound, .no-3d .sky-film { display: none; }
+  .no-3d .camera-toggle, .no-3d .camera-viewfinder { display: none; }
   .no-3d .sky-date-picker, .no-3d .sky-mode-row { display: none; }
   .no-3d .live-weather-meta { display: none; }
   .no-3d .cinema-toggle { display: none; }
@@ -5348,7 +5349,7 @@ const kuasGalleryHref =
   .sky-film-pills button {
     padding: 3px 8px;
     border-radius: 999px;
-    border: 1px solid var(--sketch-border);
+    border: 1px solid var(--sketch-stroke);
     background: transparent;
     color: var(--sketch-ink);
     font: 600 11px/1.2 var(--body);
@@ -5361,14 +5362,13 @@ const kuasGalleryHref =
     color: #fff;
   }
 
-  .hero.is-camera .hero-controls,
   :global(body:has(.hero.is-camera) .site-header.overlay:not(.open)) {
     display: none;
   }
-  .hero.is-camera .hero-copy,
+  .hero.is-camera .copy,
+  .hero.is-camera .scrim,
   .hero.is-camera .views,
   .hero.is-camera .spot-nav,
-  .hero.is-camera .hero-controls,
   .hero.is-camera .spot-card,
   .hero.is-camera .campus-card,
   .hero.is-camera .sky-toggle,
@@ -5376,23 +5376,24 @@ const kuasGalleryHref =
   .hero.is-camera .hero-minimap,
   .hero.is-camera .minimal-dock,
   .hero.is-camera .spot-works-cta,
-  .hero.is-camera .scroll-hint,
   .hero.is-camera .scroll-cue,
   .hero.is-camera .credit,
   .hero.is-camera .hint,
   .hero.is-camera .hint-note,
   .hero.is-camera .tour-pop,
   .hero.is-camera .area-status,
+  .hero.is-camera .telemetry-rail,
+  .hero.is-camera :global(.hero-labels),
   .hero.is-camera .bird-hud,
   .hero.is-camera .bird-boost-btn,
   .hero.is-camera .bird-brake-btn,
   .hero.is-camera .flight-approach-hud,
   .hero.is-camera .flight-pfd-hud,
   .hero.is-camera .flight-eagle-badge,
-  .hero.is-camera .flight-touchdown-card,
-  .hero.is-camera .attribution {
+  .hero.is-camera .flight-touchdown-card {
     opacity: 0 !important;
     pointer-events: none !important;
+    visibility: hidden !important;
   }
 
   .camera-flash {

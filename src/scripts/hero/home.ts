@@ -1101,7 +1101,7 @@ export async function startHome(driver?: SceneDriver) {
         setText(birdBoostBtn, en ? 'Dash' : 'ダッシュ');
         if (birdBrakeBtn) setHidden(birdBrakeBtn, true);
         if (eagleBadge) {
-          setText(eagleBadge, en ? 'CAT VIEW · 35cm' : '猫目線 · 地上35cm');
+          setText(eagleBadge, en ? 'CAT VIEW · 34cm' : '猫目線 · 地上34cm');
           eagleBadge.classList.remove('is-thermal');
           setHidden(eagleBadge, false);
         }
@@ -2346,7 +2346,11 @@ export async function startHome(driver?: SceneDriver) {
     hero.classList.remove('is-finishing-3d');
     removeRefraction();
     setSkyOpen(false);
-    hero.classList.remove('is-exploring', 'is-flying', 'is-airliner');
+    hero.classList.remove('is-exploring', 'is-flying', 'is-airliner', 'is-camera');
+    cameraActive = false;
+    if (cameraViewfinder) cameraViewfinder.hidden = true;
+    cameraToggle?.setAttribute('aria-pressed', 'false');
+    dockCameraBtn?.setAttribute('aria-pressed', 'false');
     birdActive = false;
     if (birdHud) birdHud.hidden = true;
     if (birdBoostBtn) birdBoostBtn.hidden = true;
@@ -2650,6 +2654,7 @@ export async function startHome(driver?: SceneDriver) {
       });
       h.spaceMouse.setSettings(savedSpaceMouseSettings);
       h.setBirdSpeed(birdSpeed);
+      if (activeFilmLook !== 'natural') h.setFilmLook(activeFilmLook);
       if (weatherChoice !== 'auto' && weatherChoice !== 'live') {
         h.setWeatherPreset(weatherChoice, null, true);
       }
@@ -2953,6 +2958,7 @@ export async function startHome(driver?: SceneDriver) {
   const startRideUI = async (routeId?: string) => {
     if (!RIDE_UI_ENABLED || !demo || !sceneReady || rideStarting) return;
     closeTour(false);
+    if (cameraActive) setCameraMode(false);
     if (isAtlasOpen()) setAtlasOpen(false);
     if (birdActive) demo.setBirdFlight(false, false);
     if (cinemaActive) stopCinema(false);
@@ -2986,6 +2992,7 @@ export async function startHome(driver?: SceneDriver) {
   const startCinema = async () => {
     if (!demo || !sceneReady || cinemaActive || cinemaStarting) return;
     closeTour(false);
+    if (cameraActive) setCameraMode(false);
     if (isAtlasOpen()) setAtlasOpen(false);
     if (birdActive) demo.setBirdFlight(false, false);
     if (rideActive) stopRideUI(false);
@@ -3055,6 +3062,7 @@ export async function startHome(driver?: SceneDriver) {
     syncLiveWeatherUi();
     syncQualityUi();
     syncSoundUi();
+    syncCameraUiLabels();
     if (activeSpotWorksMatch) renderSpotWorksCta(activeSpotWorksMatch);
     demo?.invalidateLabels?.();
   });
@@ -3326,6 +3334,12 @@ export async function startHome(driver?: SceneDriver) {
   document.addEventListener('keydown', (e) => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
     const t = e.target;
+    if (e.key === 'Escape' && cameraActive) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setCameraMode(false, true);
+      return;
+    }
     if (e.key === 'Escape' && isAtlasOpen()) {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -3465,6 +3479,7 @@ export async function startHome(driver?: SceneDriver) {
   /* --- bird flight UI events --- */
   birdToggle?.addEventListener('click', () => {
     if (!demo || !sceneReady) return;
+    if (cameraActive) setCameraMode(false);
     if (birdActive) {
       demo.setBirdFlight(false, true);
       return;
@@ -3660,6 +3675,28 @@ export async function startHome(driver?: SceneDriver) {
     const meta = getFilmLookMeta(activeFilmLook);
     if (cameraReadout) cameraReadout.textContent = `${activeFocalMm}mm · f/2.8 · ${meta.badge}`;
   };
+  const syncCameraUiLabels = () => {
+    const filmLbl = hero.querySelector<HTMLElement>('.sky-film-label');
+    if (filmLbl) filmLbl.textContent = en ? 'Film' : 'フィルム';
+    filmLookBtns.forEach((b) => {
+      const m = getFilmLookMeta(parseFilmLook(b.dataset.filmLook));
+      b.textContent = en ? m.en : m.ja;
+    });
+    const toggleLbl = en ? 'Camera viewfinder & PNG capture' : 'カメラ撮影モード（ファインダー・PNG保存）';
+    cameraToggle?.setAttribute('aria-label', toggleLbl);
+    if (cameraToggle) cameraToggle.title = toggleLbl;
+    dockCameraBtn?.setAttribute('aria-label', toggleLbl);
+    if (dockCameraBtn) dockCameraBtn.title = toggleLbl;
+    if (cameraShutterBtn) {
+      cameraShutterBtn.setAttribute('aria-label', en ? 'Take photo and save PNG' : 'シャッターを切ってPNG保存');
+      cameraShutterBtn.title = en ? 'Take photo (PNG)' : '撮影してPNG保存';
+    }
+    if (cameraCloseBtn) {
+      cameraCloseBtn.setAttribute('aria-label', en ? 'Exit camera viewfinder' : '撮影モードを閉じる');
+      cameraCloseBtn.title = en ? 'Exit camera viewfinder' : '撮影モードを閉じる';
+    }
+    syncCameraReadout();
+  };
   const applyFilmLook = (next: FilmLookId) => {
     activeFilmLook = next;
     filmLookBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filmLook === next)));
@@ -3674,12 +3711,23 @@ export async function startHome(driver?: SceneDriver) {
     syncCameraReadout();
     invalidateStage?.();
   };
+  let shutterAudioCtx: AudioContext | null = null;
+  window.addEventListener('pagehide', () => {
+    if (shutterAudioCtx && shutterAudioCtx.state !== 'closed') {
+      void shutterAudioCtx.close().catch(() => {});
+    }
+    shutterAudioCtx = null;
+  });
   const playShutterClick = () => {
     if (soundMode === 'off' || typeof window === 'undefined') return;
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     try {
-      const ctx = new AudioCtx();
+      if (!shutterAudioCtx || shutterAudioCtx.state === 'closed') {
+        shutterAudioCtx = new AudioCtx();
+      }
+      const ctx = shutterAudioCtx;
+      if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
       const now = ctx.currentTime;
       const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.045), ctx.sampleRate);
       const ch = buf.getChannelData(0);
@@ -3698,7 +3746,6 @@ export async function startHome(driver?: SceneDriver) {
       src.connect(bp);
       bp.connect(ctx.destination);
       src.start(now);
-      src.onended = () => { void ctx.close().catch(() => {}); };
     } catch { /* Shutter audio is best-effort. */ }
   };
   const showCameraToast = (msg: string) => {
@@ -3807,9 +3854,8 @@ export async function startHome(driver?: SceneDriver) {
     invalidateStage?.();
   });
   hero.addEventListener('keydown', (e) => {
-    if (cinemaActive) return;
-    if (e.key === 'Escape' && cameraActive) setCameraMode(false, true);
-    else if (e.key === 'Escape' && dockSheet) {
+    if (cinemaActive || cameraActive) return;
+    if (e.key === 'Escape' && dockSheet) {
       const prevSheet = dockSheet;
       setDockSheet(null);
       (prevSheet === 'spot' ? dockSpotBtn : dockSkyBtn)?.focus({ preventScroll: true });

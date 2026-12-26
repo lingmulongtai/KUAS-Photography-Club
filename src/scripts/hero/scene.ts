@@ -5220,7 +5220,9 @@ export function createHero(
     for (let i = 0; i < list.length; i++) list[i](blob);
   };
   const desiredCameraFov = () =>
-    (cameraFocalMm !== null ? focalLengthToVerticalFovDeg(cameraFocalMm) : zoom.fov(baseFov)) + currentBirdFov();
+    cameraFocalMm !== null
+      ? focalLengthToVerticalFovDeg(cameraFocalMm)
+      : zoom.fov(baseFov) + currentBirdFov();
   const updateZoom = () => { camera.fov = desiredCameraFov(); camera.updateProjectionMatrix(); updatePointScale(); };
   const lookDrag = rotation.state;
   // Lift applied to an orbiting eye this frame, eased so terrain and tree crowns crossing the
@@ -5915,7 +5917,7 @@ export function createHero(
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (birdPointerSteer && e.pointerId !== birdPointerSteer.id) return;
     const target = e.target as Element | null;
-    if (target?.closest('.bird-hud, .bird-boost-btn, .bird-brake-btn, .flight-approach-hud, .flight-touchdown-card, .views, .spot-nav, .sky-chip, .sky-toggle, a, input, select, textarea')) return;
+    if (target?.closest('.bird-hud, .bird-boost-btn, .bird-brake-btn, .flight-approach-hud, .flight-touchdown-card, .camera-dock, .views, .spot-nav, .sky-chip, .sky-toggle, a, input, select, textarea')) return;
     if (target?.closest('button') && !target.closest('.pin-trigger')) return;
     birdPointerSteer = { id: e.pointerId, originX: e.clientX, originY: e.clientY, steerX: 0, steerY: 0 };
     el.classList.add('is-dragging');
@@ -5939,7 +5941,8 @@ export function createHero(
     if(!exploring)return;
     if(e.ctrlKey||e.metaKey) {
       e.preventDefault();
-      zoom.pinch(wheelZoomRatio(e.deltaY,e.deltaMode,height));updateZoom();return;
+      if (cameraFocalMm === null) { zoom.pinch(wheelZoomRatio(e.deltaY,e.deltaMode,height)); updateZoom(); }
+      return;
     }
     if((e.target as Element).closest('button,a,input,select,textarea'))return;
     e.preventDefault();
@@ -5982,7 +5985,7 @@ export function createHero(
     },
     () => !flight && !birdFlying,
     () => !exploring && !birdFlying && !rideCtrl?.active && (mode === 'campus' || !!VIEW.orbit),
-    (ratio) => { zoom.pinch(ratio); updateZoom(); },
+    (ratio) => { if (cameraFocalMm === null) { zoom.pinch(ratio); updateZoom(); } },
     () => true,
     (deltaDeg) => {
       rotation.state.yaw -= deltaDeg;
@@ -8503,7 +8506,7 @@ export function createHero(
     },
     capturePhoto() {
       return new Promise<Blob | null>((resolve) => {
-        if (heroAudioDisposed || renderer.getContext?.()?.isContextLost?.()) {
+        if (heroAudioDisposed || contextLost || pageHidden || !loading.canDraw || renderer.getContext?.()?.isContextLost?.()) {
           resolve(null);
           return;
         }
@@ -9760,6 +9763,7 @@ export function createHero(
     },
     onContextLost() {
       contextLost = true;
+      flushPendingCaptures(null);
       clearUploadedTextures(renderer);
       waterReflection.invalidate();
       cloudHistory.invalidate();
