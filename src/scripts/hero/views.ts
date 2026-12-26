@@ -289,8 +289,8 @@ export const VIEWS = {
   tokyoTower:{ja:'東京タワー',en:'Tokyo Tower',eye:ahead(TOKYO_TOWER,210,720),ref:TOKYO_TOWER,above:230,bearing:30,pitch:-10,orbit:{center:TOKYO_TOWER,targetHeight:150}},
   /** Iconic frontal-oblique Gyoko-dori approach framing Marunouchi's red-brick facade and twin octagonal domes. */
   tokyoStation:{ja:'東京駅 丸の内駅舎',en:'Tokyo Station · Marunouchi',eye:ahead(TOKYO_STATION,284,84),ref:TOKYO_STATION,above:25,bearing:104,pitch:-9,orbit:{center:TOKYO_STATION,targetHeight:18}},
-  /** Open Shinjuku Central Park vantage looking ENE across Kenzo Tange's 243 m twin towers into the Nishi-Shinjuku skyscraper canyon. */
-  shinjukuTocho:{ja:'新宿・東京都庁',en:'Shinjuku · Tokyo Metro Gov',eye:ahead(SHINJUKU_TOCHO,244,295),ref:SHINJUKU_TOCHO,above:96,bearing:64,pitch:-4,orbit:{center:SHINJUKU_TOCHO,targetHeight:112}},
+  /** Open Shinjuku Central Park vantage looking ENE across Kenzo Tange's full 243 m twin towers into the Nishi-Shinjuku skyscraper canyon. */
+  shinjukuTocho:{ja:'新宿・東京都庁',en:'Shinjuku · Tokyo Metro Gov',eye:ahead(SHINJUKU_TOCHO,244,465),ref:SHINJUKU_TOCHO,above:118,bearing:64,pitch:1,orbit:{center:SHINJUKU_TOCHO,targetHeight:130}},
   /** Close ESE perch directly over the crossing framing all 5 crosswalks, animated pedestrians, QFRONT video screen & SHIBUYA 109. */
   shibuya:{ja:'渋谷・スクランブル',en:'Shibuya Scramble',eye:ahead(SHIBUYA,94,132),ref:SHIBUYA,above:56,bearing:274,pitch:-22,orbit:{center:SHIBUYA,targetHeight:16}},
   /** Clear temple approach framing Kaminarimon, Five-Story Pagoda & Hondo with the full 634 m Tokyo Skytree spire on the right. */

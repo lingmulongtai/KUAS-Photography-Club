@@ -4411,6 +4411,11 @@ const kuasGalleryHref =
     background: var(--sketch-active-bg);
     color: var(--sketch-accent);
   }
+  .hero:has(.bird-hud[data-vehicle='cat']) .flight-eagle-badge {
+    left: auto;
+    right: max(var(--gutter), calc((100% - var(--maxw)) / 2));
+    transform: rotate(var(--sketch-tilt));
+  }
 
   .flight-touchdown-card {
     position: absolute;
@@ -5357,7 +5362,13 @@ const kuasGalleryHref =
   }
 
   .hero.is-camera .hero-controls,
+  :global(body:has(.hero.is-camera) .site-header.overlay:not(.open)) {
+    display: none;
+  }
   .hero.is-camera .hero-copy,
+  .hero.is-camera .views,
+  .hero.is-camera .spot-nav,
+  .hero.is-camera .hero-controls,
   .hero.is-camera .spot-card,
   .hero.is-camera .campus-card,
   .hero.is-camera .sky-toggle,
@@ -5366,6 +5377,19 @@ const kuasGalleryHref =
   .hero.is-camera .minimal-dock,
   .hero.is-camera .spot-works-cta,
   .hero.is-camera .scroll-hint,
+  .hero.is-camera .scroll-cue,
+  .hero.is-camera .credit,
+  .hero.is-camera .hint,
+  .hero.is-camera .hint-note,
+  .hero.is-camera .tour-pop,
+  .hero.is-camera .area-status,
+  .hero.is-camera .bird-hud,
+  .hero.is-camera .bird-boost-btn,
+  .hero.is-camera .bird-brake-btn,
+  .hero.is-camera .flight-approach-hud,
+  .hero.is-camera .flight-pfd-hud,
+  .hero.is-camera .flight-eagle-badge,
+  .hero.is-camera .flight-touchdown-card,
   .hero.is-camera .attribution {
     opacity: 0 !important;
     pointer-events: none !important;

@@ -65,8 +65,8 @@ export interface CatRig {
 
 const CAT_COLLIDER_RADIUS = 0.42;
 const CAT_EYE_FIRST_PERSON_Y = 0.34;
-const CAT_CHASE_BACK_DIST = 2.05;
-const CAT_CHASE_HEIGHT = 0.56;
+const CAT_CHASE_BACK_DIST = 2.35;
+const CAT_CHASE_HEIGHT = 0.72;
 const CAT_GRAVITY = 17.5;
 const CAT_JUMP_SPEED = 6.2;
 
@@ -75,36 +75,78 @@ function safeGround(groundAt: (x: number, z: number) => number, x: number, z: nu
   return Number.isFinite(g) ? g : 0;
 }
 
+/** Measure open sightline along `yawDeg` (up to `probeDistM`) so the cat spawns facing down an open street. */
+function measureOpenSightline(
+  x: number,
+  y: number,
+  z: number,
+  yawDeg: number,
+  collider: BuildingColliderQuery,
+  probeDistM = 14,
+): number {
+  const rad = yawDeg * RAD;
+  const hit = collider.raycastSpringArm(
+    { x, y: y + 0.55, z },
+    { x: x + Math.sin(rad) * probeDistM, y: y + 0.55, z: z - Math.cos(rad) * probeDistM },
+    0.35,
+  );
+  return hit.hit ? hit.t * probeDistM : probeDistM;
+}
+
 /**
- * Place the cat safely on open street ground. If the initial XZ sits inside a building footprint,
- * expand radially to find a clear nearby street position outside BuildingColliderQuery.
+ * Place the cat safely on an open street or plaza outside building footprints, preferring a clear
+ * forward sightline so the user never spawns inside a wall or staring straight into masonry.
  */
 function findClearStreetSpot(
   x: number,
   z: number,
+  yawDeg: number,
   groundAt: (x: number, z: number) => number,
   collider?: BuildingColliderQuery,
-): { x: number; y: number; z: number } {
+): { x: number; y: number; z: number; yawDeg: number } {
+  const normYaw = ((yawDeg % 360) + 360) % 360;
   const y0 = safeGround(groundAt, x, z);
-  if (!collider) return { x, y: y0, z };
-  const probe = { x, y: y0 + 0.45, z };
-  if (!collider.resolveSphere(probe, CAT_COLLIDER_RADIUS).hit) {
-    return { x, y: y0, z };
-  }
-  const radii = [3, 6, 10, 16, 24];
+  if (!collider) return { x, y: y0, z, yawDeg: normYaw };
+
+  const radii = [0, 4, 8, 13, 19, 27, 36, 48];
+  let best: { x: number; y: number; z: number; yawDeg: number; score: number } | null = null;
+
   for (let rIdx = 0; rIdx < radii.length; rIdx++) {
     const r = radii[rIdx];
-    for (let k = 0; k < 8; k++) {
-      const ang = (k * Math.PI) / 4;
+    const dirs = r === 0 ? 1 : 12;
+    for (let k = 0; k < dirs; k++) {
+      const ang = (k * Math.PI * 2) / dirs;
       const cx = x + Math.sin(ang) * r;
       const cz = z - Math.cos(ang) * r;
       const cy = safeGround(groundAt, cx, cz);
-      if (!collider.resolveSphere({ x: cx, y: cy + 0.45, z: cz }, CAT_COLLIDER_RADIUS).hit) {
-        return { x: cx, y: cy, z: cz };
+      // Require generous clearance around the cat so we never clip a building corner or overhang
+      if (collider.resolveSphere({ x: cx, y: cy + 0.55, z: cz }, 0.65).hit) continue;
+      if (collider.resolveSphere({ x: cx, y: cy + 1.8, z: cz }, 0.55).hit) continue;
+
+      let sight = measureOpenSightline(cx, cy, cz, normYaw, collider, 16);
+      let chosenYaw = normYaw;
+      if (sight < 8) {
+        for (let d = 0; d < 8; d++) {
+          const testYaw = (normYaw + d * 45) % 360;
+          const testSight = measureOpenSightline(cx, cy, cz, testYaw, collider, 16);
+          if (testSight > sight + 0.5) {
+            sight = testSight;
+            chosenYaw = testYaw;
+          }
+        }
+      }
+      const backSight = measureOpenSightline(cx, cy, cz, (chosenYaw + 180) % 360, collider, 3.2);
+      const score = sight + backSight * 1.5 - r * 0.14;
+      if (!best || score > best.score) {
+        best = { x: cx, y: cy, z: cz, yawDeg: chosenYaw, score };
+      }
+      if (sight >= 14 && backSight >= 2.8 && r <= 13) {
+        return { x: cx, y: cy, z: cz, yawDeg: chosenYaw };
       }
     }
   }
-  return { x, y: y0, z };
+  if (best) return { x: best.x, y: best.y, z: best.z, yawDeg: best.yawDeg };
+  return { x, y: y0, z, yawDeg: normYaw };
 }
 
 export function createInitialCatState(
@@ -117,13 +159,13 @@ export function createInitialCatState(
 ): CatWalkState {
   const bx = clamp(pos.x, bounds[0] + 100, bounds[2] - 100);
   const bz = clamp(pos.z, bounds[1] + 100, bounds[3] - 100);
-  const spot = findClearStreetSpot(bx, bz, groundAt, collider);
+  const spot = findClearStreetSpot(bx, bz, yawDeg, groundAt, collider);
   return {
     x: spot.x,
     y: spot.y,
     z: spot.z,
-    yawDeg: ((yawDeg % 360) + 360) % 360,
-    // Look slightly upward (+9 deg) by default so streets, lanterns & skyscrapers tower dramatically overhead.
+    yawDeg: spot.yawDeg,
+    // Look gently upward (+9 deg) by default so streets, lanterns & skyscrapers tower overhead while the cat stays framed.
     pitchDeg: 9,
     speed: 0,
     vx: 0,
@@ -285,9 +327,11 @@ export function stepCatChaseCamera(
     let camX = anchorX - fwdX * CAT_CHASE_BACK_DIST;
     let camZ = anchorZ - fwdZ * CAT_CHASE_BACK_DIST;
     const camGround = safeGround(groundAt, camX, camZ);
-    // Low street-level camera: slightly lower when tilting up so tall facades soar overhead!
-    const pitchDip = clamp(state.pitchDeg / 58, 0, 1) * 0.14;
-    let camY = Math.max(camGround + 0.26, state.y + CAT_CHASE_HEIGHT - pitchDip);
+    // Low street-level camera: keep the calico cat comfortably framed in the lower third even while gazing upward!
+    const chasePitchDeg = clamp(state.pitchDeg, -14, 24);
+    const chasePitchRad = chasePitchDeg * RAD;
+    const pitchDip = clamp(chasePitchDeg / 24, 0, 1) * 0.14;
+    let camY = Math.max(camGround + 0.34, state.y + CAT_CHASE_HEIGHT - pitchDip);
 
     if (collider) {
       const hit = collider.raycastSpringArm(
@@ -296,9 +340,9 @@ export function stepCatChaseCamera(
         0.24,
       );
       if (hit.hit && hit.t < 0.99) {
-        const pull = Math.max(0.32, hit.t - 0.08);
+        const pull = Math.max(0.26, hit.t - 0.08);
         camX = anchorX + (camX - anchorX) * pull;
-        camY = Math.max(camGround + 0.24, anchorY + (camY - anchorY) * pull);
+        camY = Math.max(camGround + 0.30, anchorY + (camY - anchorY) * pull);
         camZ = anchorZ + (camZ - anchorZ) * pull;
       }
     }
@@ -308,9 +352,9 @@ export function stepCatChaseCamera(
     desiredZ = camZ;
 
     const lookDist = 8.5;
-    desiredLookX = state.x + fwdX * Math.cos(pitchRad) * lookDist;
-    desiredLookY = state.y + 0.52 + Math.sin(pitchRad) * lookDist;
-    desiredLookZ = state.z + fwdZ * Math.cos(pitchRad) * lookDist;
+    desiredLookX = state.x + fwdX * Math.cos(chasePitchRad) * lookDist;
+    desiredLookY = state.y + 0.56 + Math.sin(chasePitchRad) * lookDist;
+    desiredLookZ = state.z + fwdZ * Math.cos(chasePitchRad) * lookDist;
     desiredFovOffset = 9 + clamp(Math.hypot(state.vx, state.vz) / 9.5, 0, 1) * 4;
   }
 
@@ -525,38 +569,38 @@ export function createCatRig(env: Env): CatRig {
   const legBL = makeLeg(-0.074, 0.14, COL_CREAM, 'cat-leg-bl');
   const legBR = makeLeg(0.074, 0.14, COL_INK, 'cat-leg-br');
 
-  // 4. Articulated 2-segment upright curved calico tail
+  // 4. Articulated 2-segment gracefully curved calico tail (sweeps backward & gently up, keeping the head unobstructed!)
   const tailBase = new THREE.Group();
-  tailBase.position.set(0, 0.07, 0.21);
+  tailBase.position.set(0, 0.06, 0.21);
   bodyPivot.add(tailBase);
   tailBase.add(
     makeMesh(
-      [{ x: 0, y: 0.09, z: 0.04, sx: 0.055, sy: 0.19, sz: 0.055, rgb: COL_INK }],
+      [{ x: 0, y: 0.05, z: 0.09, sx: 0.048, sy: 0.055, sz: 0.18, rgb: COL_INK }],
       'cat-tail-base',
     ),
   );
   const tailTip = new THREE.Group();
-  tailTip.position.set(0, 0.18, 0.06);
+  tailTip.position.set(0, 0.07, 0.17);
   tailBase.add(tailTip);
   tailTip.add(
     makeMesh(
       [
-        { x: 0, y: 0.06, z: 0.02, sx: 0.050, sy: 0.13, sz: 0.050, rgb: COL_GINGER },
-        { x: 0, y: 0.12, z: -0.01, sx: 0.046, sy: 0.055, sz: 0.055, rgb: COL_WHITE },
+        { x: 0, y: 0.06, z: 0.04, sx: 0.044, sy: 0.12, sz: 0.048, rgb: COL_GINGER },
+        { x: 0, y: 0.125, z: 0.02, sx: 0.040, sy: 0.050, sz: 0.050, rgb: COL_WHITE },
       ],
       'cat-tail-tip',
     ),
   );
 
-  // 5. Soft contact shadow disc right beneath paws
-  const shadowGeo = new THREE.CircleGeometry(0.28, 16);
+  // 5. Subtle soft contact shadow right beneath paws
+  const shadowGeo = new THREE.CircleGeometry(0.21, 16);
   shadowGeo.rotateX(-Math.PI / 2);
   geometries.push(shadowGeo);
   triangleCount += 16;
   const shadowMat = new THREE.MeshBasicMaterial({
     color: 0x05070b,
     transparent: true,
-    opacity: 0.34,
+    opacity: 0.18,
     depthWrite: false,
   });
   const shadowDisc = new THREE.Mesh(shadowGeo, shadowMat);
@@ -599,16 +643,16 @@ export function createCatRig(env: Env): CatRig {
 
       headPivot.rotation.y = state.headYawRad;
       headPivot.rotation.x = clamp(state.pitchDeg * RAD * 0.45, -0.25, 0.42);
-      const swish = reducedMotion ? 0 : Math.sin(state.tailPhase) * 0.28;
-      tailBase.rotation.z = swish;
-      tailBase.rotation.x = 0.16 + clamp(horizSpeed * 0.03, 0, 0.22);
-      tailTip.rotation.z = swish * 1.15;
+      const swish = reducedMotion ? 0 : Math.sin(state.tailPhase) * 0.26;
+      tailBase.rotation.y = swish;
+      tailBase.rotation.x = 0.14 + clamp(horizSpeed * 0.03, 0, 0.18);
+      tailTip.rotation.y = swish * 0.85;
 
       // Ground contact shadow stays anchored at pavement beneath jump height
       shadowDisc.position.y = 0.03 - state.jumpOffset;
       const shScale = clamp(1 - state.jumpOffset * 0.32, 0.35, 1) * 1.18;
       shadowDisc.scale.set(shScale * scaleX, 1, shScale * scaleZ);
-      shadowMat.opacity = 0.34 * clamp(1 - state.jumpOffset * 0.45, 0.15, 1);
+      shadowMat.opacity = 0.18 * clamp(1 - state.jumpOffset * 0.45, 0.15, 1);
     },
     dispose() {
       for (let i = 0; i < geometries.length; i++) geometries[i].dispose();

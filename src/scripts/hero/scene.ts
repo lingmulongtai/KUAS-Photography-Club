@@ -4964,6 +4964,7 @@ export function createHero(
   let catRig: CatRig | null = null;
   let catRigPromise: Promise<{ mod: typeof import('./cat-walker'); rig: CatRig }> | null = null;
   let catRigReady = false;
+  let lastNonFlightAnchor: { x: number; z: number; yawDeg: number } | null = null;
   const ensureCatWalker = () => {
     if (catMod && catRig && catRigReady) {
       return Promise.resolve({ mod: catMod, rig: catRig });
@@ -7998,6 +7999,12 @@ export function createHero(
       else prevDir.normalize();
       const prevYaw = Math.atan2(prevDir.x, -prevDir.z) / RAD;
       const prevPitch = Math.asin(THREE.MathUtils.clamp(prevDir.y, -1, 1)) / RAD;
+      const prevGroundHere = unifiedGroundAt(prevPos.x, prevPos.z);
+      const orbitDistXZ = Math.hypot(lastTarget.x - prevPos.x, lastTarget.z - prevPos.z);
+      lastNonFlightAnchor =
+        prevPos.y - prevGroundHere > 25 && orbitDistXZ > 15 && orbitDistXZ < 800
+          ? { x: lastTarget.x, z: lastTarget.z, yawDeg: prevYaw }
+          : { x: prevPos.x, z: prevPos.z, yawDeg: prevYaw };
       const prevVel = exploring ? { vx: panVel.vx, vy: 0, vz: panVel.vz } : { vx: 0, vy: 0, vz: 0 };
 
       if (exploring) {
@@ -8636,7 +8643,12 @@ export function createHero(
       }
 
       if (nextVehicle === 'cat') {
-        const { mod, rig } = await ensureCatWalker();
+        const [{ mod, rig }] = await Promise.all([
+          ensureCatWalker(),
+          renderOrigin.inKansai && ensureCoreCollidersAsync
+            ? ensureCoreCollidersAsync().catch(() => {})
+            : Promise.resolve(),
+        ]);
         if (!birdFlying || gen !== flightSwitchGen) return;
         flightVehicle = 'cat';
         birdRig?.setVisible(false);
@@ -8649,13 +8661,19 @@ export function createHero(
         env.uPapiActive.value = 0;
         const prevGround = unifiedGroundAt(prevPos.x, prevPos.z);
         const lookDistXZ = Math.hypot(lastTarget.x - prevPos.x, lastTarget.z - prevPos.z);
-        const spawnAnchor =
-          prevPos.y - prevGround > 40 && lookDistXZ > 20 && lookDistXZ < 800
+        const recentSpotAnchor =
+          lastNonFlightAnchor && performance.now() - birdEnteredAt < 6500
+            ? lastNonFlightAnchor
+            : null;
+        const spawnAnchor = recentSpotAnchor
+          ? { x: recentSpotAnchor.x, z: recentSpotAnchor.z }
+          : prevPos.y - prevGround > 25 && lookDistXZ > 15 && lookDistXZ < 800
             ? { x: lastTarget.x, z: lastTarget.z }
             : { x: prevPos.x, z: prevPos.z };
+        const spawnYaw = recentSpotAnchor ? recentSpotAnchor.yawDeg : prevYaw;
         catState = mod.createInitialCatState(
           spawnAnchor,
-          prevYaw,
+          spawnYaw,
           unifiedGroundAt,
           travelBounds,
           buildingCollider ?? undefined,
