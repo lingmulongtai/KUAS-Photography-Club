@@ -1778,6 +1778,17 @@ export function compileMvtVoxelTile(
         const sz0 = az + (bz - az) * t0;
         const sx1 = ax + (bx - ax) * t1;
         const sz1 = az + (bz - az) * t1;
+        // Skip only the <= 30 m elevated viaduct sub-steps overlapping custom landmark dioramas.
+        if (
+          isViaduct &&
+          options.isExcluded &&
+          (options.isExcluded(info.centerWx + (sx0 + sx1) * 0.5, info.centerWz + (sz0 + sz1) * 0.5) ||
+            options.isExcluded(info.centerWx + sx0, info.centerWz + sz0) ||
+            options.isExcluded(info.centerWx + sx1, info.centerWz + sz1))
+        ) {
+          alongAcc += subLen;
+          continue;
+        }
         const g0 = groundAtLocal(sx0, sz0);
         const g1 = groundAtLocal(sx1, sz1);
         const sy0 = g0 + liftM;

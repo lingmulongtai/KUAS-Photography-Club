@@ -7,6 +7,8 @@ import { YOGO_BOUNDS } from './yogo-shoreline.ts';
 export type KansaiReflectionSiteId = 'yogo' | 'biwaSouth' | 'biwaNorth' | 'osakaBay' | 'kamo';
 export type NationwideReflectionSiteId =
   | 'kawaguchiko'
+  | 'motosuko'
+  | 'ashinoko'
   | 'tokyoBay'
   | 'yokohamaPort'
   | 'miyajima'
@@ -44,7 +46,7 @@ export interface WaterReflectionCreateOptions {
   idleDisposeMs?: number;
   /** Disabled duration (ms) after fade-out completes before disposing the reflection RT. Defaults to 1500 ms. */
   disabledDisposeMs?: number;
-  /** Minimum interval (ms) between continuous-motion reflection redraws (~20 Hz). Defaults to 50 ms. */
+  /** Minimum interval (ms) between continuous-motion reflection redraws (default 80 ms). */
   minMotionIntervalMs?: number;
   /** Optional clock override for deterministic tests. */
   now?: () => number;
@@ -114,10 +116,13 @@ export const REFLECTION_SITES: readonly ReflectionSite[] = [
   { id: 'biwaSouth', kansai: true, x: 15500, z: -3200, y: 85.0, radius: 10500, maxAlt: 900, heightTol: 3.5, maxMix: 0.85, bounds: BIWA_BOUNDS },
   { id: 'biwaNorth', kansai: true, x: 38000, z: -31000, y: 85.0, radius: 22000, maxAlt: 900, heightTol: 3.5, maxMix: 0.85, bounds: BIWA_BOUNDS },
   { id: 'osakaBay', kansai: true, x: -24500, z: 37500, y: 0.4, radius: 20000, maxAlt: 900, heightTol: 4.0, maxMix: 0.78, bounds: OSAKA_BAY_BOUNDS },
-  { id: 'kamo', kansai: true, x: 900, z: 0, y: 42.0, radius: 1400, maxAlt: 260, heightTol: 4.5, maxMix: 0.65, bounds: KAMO_SITE_BOUNDS },
+  { id: 'kamo', kansai: true, x: 900, z: 0, y: 42.0, radius: 900, maxAlt: 150, heightTol: 4.5, maxMix: 0.65, bounds: KAMO_SITE_BOUNDS },
   // Iconic nationwide Japanese waters (kansai: false)
   // Lake Kawaguchi (~4.5 km x 2.5 km) for Sakasa-Fuji (逆さ富士) from the north shore
   makeNationwideSite('kawaguchiko', 35.515, 138.755, 830.5, 2250, 1250, 6500, 900, 5.0, 0.92),
+  // Mt. Fuji mirrored in Lake Motosu and the lakeside torii at Hakone Shrine.
+  makeNationwideSite('motosuko', 35.468, 138.584, 900.0, 2400, 2000, 7500, 900, 5.0, 0.94),
+  makeNationwideSite('ashinoko', 35.203, 139.022, 724.5, 1800, 3200, 6500, 750, 5.0, 0.94),
   // Tokyo Bay / Odaiba / Rainbow Bridge / Shibaura waterfront (~8 km x 6 km)
   makeNationwideSite('tokyoBay', 35.632, 139.766, 0.0, 4000, 3000, 14000, 900, 4.0, 0.82),
   // Yokohama Port / Minato Mirai (~5 km x 5 km)
@@ -316,7 +321,7 @@ export function computeObliqueClipProjection(
 
 const DEFAULT_IDLE_DISPOSE_MS = 6000;
 const DEFAULT_DISABLED_DISPOSE_MS = 1500;
-const DEFAULT_MIN_MOTION_INTERVAL_MS = 50;
+const DEFAULT_MIN_MOTION_INTERVAL_MS = 80;
 const REFL_CAM_MOVE_DIST = 6;
 const REFL_CAM_MOVE_ANGLE = 0.006;
 
@@ -731,6 +736,12 @@ export function createWaterReflection(
       } else {
         env.uPlanarMix.value = targetMix;
       }
+    },
+    /** Request a fresh reflection pass on the next frame without disposing/reallocating the render target. */
+    markDirty() {
+      planarStale = true;
+      lastReflCamX = NaN;
+      lastRenderMs = -Infinity;
     },
     invalidate() {
       releaseTarget(false);

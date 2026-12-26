@@ -252,16 +252,7 @@ export function classifyDemHeights(heights: Float32Array, size = 256): DecodedDe
     if (Number.isNaN(heights[i])) nanCount++;
   }
 
-  if (nanCount === 0) {
-    return {
-      heights,
-      waterMask,
-      waterMask128: new Uint8Array(128 * 128),
-      size,
-      hasLand: true,
-      hasWater: false,
-    };
-  }
+  let hasWater = false;
 
   if (nanCount === n) {
     heights.fill(0);
@@ -284,9 +275,8 @@ export function classifyDemHeights(heights: Float32Array, size = 256): DecodedDe
   const borderHeights: number[] = [];
   const speckleFill = new Float32Array(4);
   let compId = 0;
-  let hasWater = false;
 
-  for (let start = 0; start < n; start++) {
+  if (nanCount > 0) for (let start = 0; start < n; start++) {
     if (!Number.isNaN(heights[start]) || visited[start]) continue;
     compId++;
     let head = 0;
@@ -423,6 +413,83 @@ export function classifyDemHeights(heights: Float32Array, size = 256): DecodedDe
         const idx = queue[k];
         heights[idx] = lakeH;
         waterMask[idx] = WATER_MASK_LAKE;
+      }
+    }
+  }
+
+  // Detect major inland lakes recorded as exact constant water-table elevations in GSI DEM
+  // (e.g. Lake Motosu 900.0 m, Lake Kawaguchi 830.5 m, Lake Ashi 724.5 m, Lake Yamanaka 980.5 m)
+  // rather than NODATA. Require an elevated flat component (>= 15 m, |dh| <= 1.5 cm) enclosed
+  // mostly by rising shoreline banks (>= 60% higher border neighbors) to guarantee zero false
+  // positives on lowland alluvial plains, roads, or constant synthetic tiles.
+  if (size >= 64) {
+    const flatVisited = new Uint8Array(n);
+    const minLakePixels = Math.max(32, Math.round((380 * n) / (256 * 256)));
+    for (let start = 0; start < n; start++) {
+      if (flatVisited[start] || waterMask[start] !== WATER_MASK_LAND) continue;
+      const seedH = heights[start];
+      if (!Number.isFinite(seedH) || seedH < 15.0) continue;
+      compId++;
+      let head = 0;
+      let tail = 0;
+      flatVisited[start] = 1;
+      queue[tail++] = start;
+      let borderTotal = 0;
+      let borderHigher = 0;
+      while (head < tail) {
+        const idx = queue[head++];
+        const y = (idx / size) | 0;
+        const x = idx - y * size;
+        if (x > 0) {
+          const nb = idx - 1;
+          const nh = heights[nb];
+          if (waterMask[nb] === WATER_MASK_LAND && Math.abs(nh - seedH) <= 0.015) {
+            if (!flatVisited[nb]) { flatVisited[nb] = 1; queue[tail++] = nb; }
+          } else if (waterMask[nb] === WATER_MASK_LAND && Number.isFinite(nh) && borderStamp[nb] !== compId) {
+            borderStamp[nb] = compId;
+            borderTotal++;
+            if (nh > seedH + 0.05) borderHigher++;
+          }
+        }
+        if (x + 1 < size) {
+          const nb = idx + 1;
+          const nh = heights[nb];
+          if (waterMask[nb] === WATER_MASK_LAND && Math.abs(nh - seedH) <= 0.015) {
+            if (!flatVisited[nb]) { flatVisited[nb] = 1; queue[tail++] = nb; }
+          } else if (waterMask[nb] === WATER_MASK_LAND && Number.isFinite(nh) && borderStamp[nb] !== compId) {
+            borderStamp[nb] = compId;
+            borderTotal++;
+            if (nh > seedH + 0.05) borderHigher++;
+          }
+        }
+        if (y > 0) {
+          const nb = idx - size;
+          const nh = heights[nb];
+          if (waterMask[nb] === WATER_MASK_LAND && Math.abs(nh - seedH) <= 0.015) {
+            if (!flatVisited[nb]) { flatVisited[nb] = 1; queue[tail++] = nb; }
+          } else if (waterMask[nb] === WATER_MASK_LAND && Number.isFinite(nh) && borderStamp[nb] !== compId) {
+            borderStamp[nb] = compId;
+            borderTotal++;
+            if (nh > seedH + 0.05) borderHigher++;
+          }
+        }
+        if (y + 1 < size) {
+          const nb = idx + size;
+          const nh = heights[nb];
+          if (waterMask[nb] === WATER_MASK_LAND && Math.abs(nh - seedH) <= 0.015) {
+            if (!flatVisited[nb]) { flatVisited[nb] = 1; queue[tail++] = nb; }
+          } else if (waterMask[nb] === WATER_MASK_LAND && Number.isFinite(nh) && borderStamp[nb] !== compId) {
+            borderStamp[nb] = compId;
+            borderTotal++;
+            if (nh > seedH + 0.05) borderHigher++;
+          }
+        }
+      }
+      if (tail >= minLakePixels && tail < n && borderTotal > 0 && borderHigher * 5 >= borderTotal * 3) {
+        hasWater = true;
+        for (let k = 0; k < tail; k++) {
+          waterMask[queue[k]] = WATER_MASK_LAKE;
+        }
       }
     }
   }

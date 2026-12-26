@@ -61,13 +61,15 @@ function makeMockRenderer(onRender) {
   return { renderer, getCurrentTarget: () => currentTarget };
 }
 
-test('REFLECTION_SITES tags 5 Kansai sites and 6 nationwide sites cleanly with real elevations and bounds', () => {
+test('REFLECTION_SITES tags 5 Kansai sites and 8 nationwide sites cleanly with real elevations and bounds', () => {
   const kansaiIds = REFLECTION_SITES.filter((s) => s.kansai).map((s) => s.id);
   const nationwideIds = REFLECTION_SITES.filter((s) => !s.kansai).map((s) => s.id);
 
   assert.deepEqual(kansaiIds, ['yogo', 'biwaSouth', 'biwaNorth', 'osakaBay', 'kamo']);
   assert.deepEqual(nationwideIds, [
     'kawaguchiko',
+    'motosuko',
+    'ashinoko',
     'tokyoBay',
     'yokohamaPort',
     'miyajima',

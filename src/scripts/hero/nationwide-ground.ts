@@ -166,7 +166,7 @@ export interface NationwideGroundController {
 export type NationwideGroundHandle = NationwideGroundController;
 
 // Precompute Mt. Fuji and 8 major nationwide metropolitan night-light hubs in Kyoto-local metres.
-const FUJI_LOCAL = toLocal(35.3606, 138.7274);
+const FUJI_LOCAL = toLocal(35.360626, 138.727363);
 const METRO_CENTERS = [
   { pos: toLocal(35.6812, 139.7671), r: 26000, w: 1.35 }, // Tokyo
   { pos: toLocal(35.4437, 139.6380), r: 15000, w: 1.05 }, // Yokohama
@@ -553,7 +553,8 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     vec3 oceanBase = mix(northOcean, tropOcean, tropical);
     vec3 lakeBase = vec3(0.008, 0.036, 0.058);
     vec3 waterBase = mix(oceanBase, lakeBase, isInland);
-    float seaFres = fres * mix(1.0, 0.87, seaUnresolved) * mix(1.0, 0.74, tropical * shallowMix);
+    float calmLakeFres = mix(fres, 0.24 + 0.72 * pow(1.0 - facing, 3.0), isInland * planarBlend);
+    float seaFres = calmLakeFres * mix(1.0, 0.87, seaUnresolved * (1.0 - isInland * planarBlend * 0.65)) * mix(1.0, 0.74, tropical * shallowMix);
     vec3 col = mix(waterBase * ambient, envRefl, seaFres);
     if (uAurora > 0.001) {
       col += auroraReflectionGlow(rn, uTime) * fres * (1.0 - planarBlend) * (1.0 - sill * 0.55);
@@ -731,20 +732,29 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     float latSnowLineShift = -620.0 * smoothstep(36.0, 44.0, lat) + 520.0 * (1.0 - smoothstep(28.0, 34.0, lat));
     float alpinePreMask = smoothstep(950.0, 1300.0, vElev);
     if (alpinePreMask > 0.001) {
-      vec2 fujiUnit = fujiDelta / max(length(fujiDelta), 1.0);
-      float fujiRadial = vnoise(fujiUnit * 5.2 + vec2(vElev * 0.0018, 2.3)) * 0.65
-                       + vnoise(fujiUnit * 11.5 - vec2(1.7, vElev * 0.0028)) * 0.35;
       float alpineRidge = vnoiseP(q * (12.0 / 2048.0) + 3.1, 12.0) * 0.60
                         + vnoiseP(q * (32.0 / 2048.0) + 8.4, 32.0) * 0.40;
-      float gullyField = mix(alpineRidge, fujiRadial, fujiProx);
-      float gully = (gullyField - 0.5) * 320.0;
+      float gullyField = alpineRidge;
+      float cone = smoothstep(.70, .94, fujiProx);
+      float ribs = 0.0;
+      if (cone > .001) {
+        // Sample direction rather than azimuth to avoid a seam on the west slope.
+        vec2 radial = fujiDelta / max(length(fujiDelta), 1.0);
+        float flutes = .63 * vnoise(radial * 14. + vElev * .0009)
+                     + .37 * vnoise(radial * 47. - vElev * .0017);
+        gullyField = mix(alpineRidge, flutes, cone);
+        ribs = cone * smoothstep(.54, .76, flutes) * (1. - smoothstep(3100., 3730., vElev));
+      }
+      float gully = (gullyField - 0.5) * (320.0 + 540.0 * cone);
       float aspectShift = clamp(n.z, -1.0, 1.0) * 120.0;
-      float alpineSnowLine = baseSnowLine + latSnowLineShift + gully + aspectShift;
-      float alpineCap = smoothstep(alpineSnowLine - 220.0, alpineSnowLine + 260.0, vElev)
+      float mantle = cone * (1. - uSummer) * clamp(baseSnowLine - 2150., 0., 220.);
+      float alpineSnowLine = baseSnowLine + latSnowLineShift + gully + aspectShift - mantle;
+      float alpineCap = smoothstep(alpineSnowLine - 220.0 + cone * 130., alpineSnowLine + 260.0 - cone * 130., vElev)
                       * smoothstep(0.28, 0.76, n.y) * alpinePreMask;
       float capStrength = mix(mix(0.80, 0.96, fujiProx), mix(0.22, 0.36, fujiProx), uSummer);
       float summerPatch = mix(1.0, smoothstep(0.32, 0.72, gullyField), uSummer * 0.85);
-      snowCover = max(snowCover, alpineCap * capStrength * summerPatch);
+      snowCover = max(snowCover, alpineCap * capStrength * summerPatch) * (1. - .79 * ribs);
+      albedo *= 1. - .26 * ribs;
     }
 
     if (snowCover > 0.005) {
@@ -837,6 +847,14 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     lit *= 1.0 - 0.062 * voxelGridLine;
     if (snowCover > 0.005) {
       lit = applySnowShading(lit, n, vWorld, sh, snowCover);
+      if (fujiProx > .70 && vElev > 1500. && uSunDir.y > -.02 && uSunDir.y < .26) {
+        // Benifuji: exposed snow catches the first light while shadowed gullies stay blue.
+        float rose = smoothstep(-.02, .025, uSunDir.y) * (1. - smoothstep(.09, .26, uSunDir.y));
+        float exposure = smoothstep(-.09, .32, dot(n, uSunDir)) * mix(.52, 1., sh);
+        vec3 peach = mix(vec3(1.,.42,.38), vec3(1.,.72,.50), smoothstep(.01,.21,uSunDir.y));
+        vec3 glow = mix(vec3(.064,.118,.26), peach, exposure);
+        lit = mix(lit, glow, rose * snowCover * smoothstep(.70,.94,fujiProx) * smoothstep(1500.,2200.,vElev) * .87);
+      }
     }
 
     // Nationwide organic urban & metropolitan night lights:
