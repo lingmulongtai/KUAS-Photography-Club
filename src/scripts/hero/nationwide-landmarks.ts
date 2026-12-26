@@ -119,6 +119,19 @@ const LANDMARK_YAW_RAD: Partial<Record<NationwideLandmarkId, number>> = {
   'kawaguchiko-lawson': fujiBackdropYaw(35.4988, 138.7689), // NNE facade, SSW view
   'hakone-heiwa-torii': fujiBackdropYaw(35.2028, 139.0222),
   'fuji-honcho-street': HONCHO_YAW,
+  // Yokohama waterfront buildings aligned along Shinko Pier & Minato Mirai promenade
+  'yokohama-akarenga': -0.55,
+  'yokohama-intercontinental': 0.58,
+  // Asakusa Senso-ji N-S approach axis (Kaminarimon +Z -> Hondo -Z, Pagoda -X, Skytree ENE)
+  'asakusa-sensoji': 0.05,
+  // Sendai Aoba Castle overlook: Date Masamune (+X) faces ENE directly across Hirose River toward Trust Tower
+  'aoba-castle-masamune': 0.18,
+  // Hiroshima Atomic Bomb Dome angled along Motoyasu River bend
+  'hiroshima-genbaku-dome': -0.35,
+  // Miyajima Five-Story Pagoda & Senjokaku aligned with Itsukushima Shrine terrace
+  'miyajima-pagoda': 0.61,
+  // Matsuyama Dogo Onsen Honkan front porch facing SW plaza
+  'matsuyama-dogo': -0.22,
 };
 
 /** Generate geographic `exclusionPoints` along a rotated local metric offset list `([localX, localZ, radiusM])`. */
@@ -229,14 +242,14 @@ export const NATIONWIDE_LANDMARK_SPECS: readonly NationwideLandmarkSpec[] = Obje
     exclusionPoints: RAINBOW_BRIDGE_EXCLUSION_POINTS,
   }),
   makeSpec('yokohama-landmark', 'Kanto', '横浜ランドマークタワー', 'Yokohama Landmark Tower', 35.454954, 139.631386, 296, 70),
-  makeSpec('nagoya-castle', 'Chubu', '名古屋城', 'Nagoya Castle', 35.185588, 136.899064, 48, 65),
+  makeSpec('nagoya-castle', 'Chubu', '名古屋城', 'Nagoya Castle', 35.185588, 136.899064, 48, 82),
   makeSpec('sapporo-tv-tower', 'Hokkaido', 'さっぽろテレビ塔', 'Sapporo TV Tower', 43.061096, 141.356432, 147, 40),
   makeSpec('sendai-trust-tower', 'Tohoku', '仙台トラストタワー', 'Sendai Trust Tower', 38.256556, 140.876417, 180, 55),
   makeSpec('itsukushima-torii', 'Chugoku', '厳島神社 大鳥居', 'Itsukushima Floating Torii', 34.297789, 132.318075, 16.6, 35, {
     waterLevel: true,
   }),
   makeSpec('fukuoka-tower', 'Kyushu', '福岡タワー', 'Fukuoka Tower', 33.593282, 130.35151, 234, 50),
-  makeSpec('shuri-castle', 'Okinawa', '首里城 正殿', 'Shuri Castle Seiden', 26.217014, 127.719517, 16, 60),
+  makeSpec('shuri-castle', 'Okinawa', '首里城 正殿', 'Shuri Castle Seiden', 26.217014, 127.719517, 16, 75),
   // 6 new iconic Option-B orthogonal voxel landmarks
   makeSpec('shibuya-scramble', 'Kanto', '渋谷スクランブル交差点', 'Shibuya Scramble Crossing', 35.6595, 139.7004, 48, 82),
   makeSpec('cosmo-clock-21', 'Kanto', 'コスモクロック21', 'Cosmo Clock 21 Ferris Wheel', 35.4553, 139.6368, 112.5, 65),
@@ -272,6 +285,25 @@ export const NATIONWIDE_LANDMARK_SPECS: readonly NationwideLandmarkSpec[] = Obje
       [-60, -145, 68], [0, -145, 78], [60, -145, 68],
     ]),
   }),
+  // 14 new nationwide flagship landmarks across East, North, Central, West & South Japan
+  makeSpec('yokohama-akarenga', 'Kanto', '横浜赤レンガ倉庫', 'Yokohama Red Brick Warehouse', 35.4526, 139.6429, 16, 68),
+  makeSpec('yokohama-intercontinental', 'Kanto', 'ヨコハマ グランド インターコンチネンタル', 'Yokohama Grand InterContinental', 35.4573, 139.6378, 140, 58),
+  makeSpec('asakusa-sensoji', 'Kanto', '浅草寺・雷門・五重塔', 'Asakusa Senso-ji & Kaminarimon', 35.713, 139.7966, 53, 66, {
+    exclusionPoints: makeLocalExclusionPoints(35.713, 139.7966, 0.05, [
+      [0, -34, 42], [0, 0, 42], [0, 38, 38],
+    ]),
+  }),
+  makeSpec('aoba-castle-masamune', 'Tohoku', '仙台城跡・伊達政宗騎馬像', 'Aoba Castle & Date Masamune Statue', 38.2528, 140.8562, 20, 44),
+  makeSpec('sapporo-odori-ensemble', 'Hokkaido', '北海道庁旧本庁舎（赤れんが庁舎）', 'Former Hokkaido Red Brick Office', 43.064, 141.3479, 33, 58),
+  makeSpec('goryokaku-star-fort', 'Hokkaido', '五稜郭・函館奉行所', 'Goryokaku Star Fort & Bugyosho', 41.7968, 140.7568, 16, 125),
+  makeSpec('hakodate-summit', 'Hokkaido', '函館山山頂展望台', 'Mt. Hakodate Summit Observatory', 41.7592, 140.7037, 18, 34),
+  makeSpec('shirakawago-village', 'Chubu', '白川郷・合掌造り集落', 'Shirakawa-go Gassho Village', 36.2578, 136.9062, 14, 72),
+  makeSpec('matsumoto-castle', 'Chubu', '松本城', 'Matsumoto Castle', 36.2387, 137.9689, 30, 66),
+  makeSpec('kanazawa-kenrokuen', 'Chubu', '金沢・兼六園・石川門', 'Kanazawa Kenrokuen & Ishikawa-mon', 36.5621, 136.6626, 16, 60),
+  makeSpec('hiroshima-genbaku-dome', 'Chugoku', '広島・原爆ドーム', 'Hiroshima Atomic Bomb Dome', 34.3955, 132.4536, 25, 56),
+  makeSpec('miyajima-pagoda', 'Chugoku', '宮島・五重塔・千畳閣', 'Miyajima Five-Story Pagoda & Senjokaku', 34.2966, 132.3219, 28, 40),
+  makeSpec('matsuyama-dogo', 'Chugoku', '道後温泉本館・松山', 'Dogo Onsen Honkan · Matsuyama', 33.852, 132.7864, 24, 54),
+  makeSpec('fukuoka-momochi', 'Kyushu', 'みずほPayPayドーム福岡', 'Mizuho PayPay Dome Fukuoka', 33.5954, 130.3621, 68, 118),
 ]);
 
 const SPEC_BY_ID = new Map<NationwideLandmarkId, NationwideLandmarkSpec>(
@@ -560,6 +592,87 @@ export function buildNationwideLandmarkColliders(
       }
       return bridge;
     }
+    case 'yokohama-akarenga':
+      return [
+        obb(-20, 0, 12, 34, 0, 16.2),
+        obb(20, 0, 12, 34, 0, 16.2),
+      ];
+    case 'yokohama-intercontinental':
+      return [
+        obb(0, 0, 32, 24, 0, 18),
+        obb(0, 0, 26, 14, 18, 105),
+        obb(0, 0, 18, 9, 105, 140),
+      ];
+    case 'asakusa-sensoji':
+      return [
+        // Hondo main hall (north)
+        obb(6, -28, 22, 18, 0, 30),
+        // Five-Story Pagoda (west)
+        obb(-20, -12, 8, 8, 0, 46),
+        cyl(-20, -12, 2.5, 46, 53.2),
+        // Kaminarimon gate (south)
+        obb(6, 40, 11, 5.5, 0, 15),
+      ];
+    case 'aoba-castle-masamune':
+      return [
+        obb(0, 0, 20, 16, 0, 8.6),
+        obb(4, 0, 4.5, 3.5, 8.6, 20),
+        obb(-12, -8, 6.5, 6.5, 8.6, 18.5),
+      ];
+    case 'sapporo-odori-ensemble':
+      return [
+        obb(0, -8, 30, 14, 0, 18),
+        cyl(0, -8, 6.5, 18, 33.2),
+      ];
+    case 'goryokaku-star-fort':
+      return [
+        obb(0, 0, 90, 90, 0, 5),
+        obb(0, 0, 16, 12, 5, 16),
+      ];
+    case 'hakodate-summit':
+      return [
+        obb(0, 0, 18, 14, 0, 14),
+        cyl(0, 0, 2.0, 14, 18),
+      ];
+    case 'shirakawago-village':
+      return [
+        obb(0, 0, 12, 16, 0, 14),
+        obb(-22, 12, 9, 12, 0, 11),
+        obb(22, -10, 9, 12, 0, 11),
+      ];
+    case 'matsumoto-castle':
+      return [
+        obb(0, 0, 18, 16, 0, 8),
+        obb(0, 0, 12, 11, 8, 30),
+        obb(0, -14, 7, 6, 6, 20),
+      ];
+    case 'kanazawa-kenrokuen':
+      return [
+        obb(0, -24, 18, 8, 0, 16),
+        obb(-14, 4, 8, 7, 0, 6.5),
+      ];
+    case 'hiroshima-genbaku-dome':
+      return [
+        obb(0, 0, 21, 14, 0, 14),
+        cyl(0, 0, 8.5, 14, 25),
+      ];
+    case 'miyajima-pagoda':
+      return [
+        obb(-10, 0, 6.5, 6.5, 0, 23),
+        cyl(-10, 0, 1.5, 23, 28),
+        obb(12, 0, 12, 10, 0, 15.5),
+      ];
+    case 'matsuyama-dogo':
+      return [
+        obb(0, 0, 22, 15, 0, 15),
+        obb(0, 0, 6, 6, 15, 24.2),
+      ];
+    case 'fukuoka-momochi':
+      return [
+        cyl(0, 0, 106, 0, 26),
+        cyl(0, 0, 86, 26, 56),
+        cyl(0, 0, 44, 56, 68),
+      ];
     default: {
       const exhaustive: never = id;
       throw new Error(`Unknown nationwide landmark id: ${String(exhaustive)}`);
@@ -824,6 +937,80 @@ function getLocalLandmarkLights(id: NationwideLandmarkId, env: SceneEnv): LocalL
       return [-60, -36, -12, 12, 36, 60].map(lx => ({
         lx, ly: 10.25, lz: 5.5, radius: 17, r0: 5, color: [0.46, 0.63, 0.82],
       }));
+    case 'yokohama-akarenga':
+      return [
+        { lx: -20, ly: 10, lz: 18, radius: 42, r0: 12, color: [0.88, 0.48, 0.22] },
+        { lx: 20, ly: 10, lz: 18, radius: 42, r0: 12, color: [0.88, 0.48, 0.22] },
+        { lx: 0, ly: 8, lz: 0, radius: 38, r0: 11, color: [0.92, 0.62, 0.30] },
+      ];
+    case 'yokohama-intercontinental':
+      return [
+        { lx: 0, ly: 76, lz: 28, radius: 92, r0: 26, color: [0.64, 0.74, 0.90] },
+        { lx: 0, ly: 128, lz: 16, radius: 66, r0: 19, color: [0.36, 0.78, 0.96] },
+        { lx: 0, ly: 22, lz: 30, radius: 68, r0: 20, color: [0.84, 0.62, 0.34] },
+      ];
+    case 'asakusa-sensoji':
+      return [
+        { lx: 6, ly: 10, lz: 44, radius: 34, r0: 11, color: [0.92, 0.32, 0.16] },
+        { lx: -20, ly: 28, lz: -12, radius: 48, r0: 15, color: [0.88, 0.48, 0.20] },
+        { lx: 6, ly: 18, lz: -20, radius: 48, r0: 14, color: [0.86, 0.52, 0.24] },
+      ];
+    case 'aoba-castle-masamune':
+      return [
+        { lx: 8, ly: 14, lz: 4, radius: 32, r0: 10, color: [0.88, 0.64, 0.30] },
+        { lx: -12, ly: 14, lz: -6, radius: 30, r0: 10, color: [0.78, 0.68, 0.48] },
+      ];
+    case 'sapporo-odori-ensemble':
+      return [
+        { lx: 0, ly: 16, lz: 12, radius: 46, r0: 14, color: [0.88, 0.52, 0.24] },
+        { lx: 0, ly: 26, lz: -8, radius: 40, r0: 12, color: [0.44, 0.78, 0.92] },
+      ];
+    case 'goryokaku-star-fort':
+      return [
+        { lx: 0, ly: 14, lz: 0, radius: 72, r0: 22, color: [0.86, 0.58, 0.32] },
+        { lx: 46, ly: 8, lz: 32, radius: 52, r0: 16, color: [0.84, 0.48, 0.54] },
+        { lx: -46, ly: 8, lz: -32, radius: 52, r0: 16, color: [0.84, 0.48, 0.54] },
+      ];
+    case 'hakodate-summit':
+      return [
+        { lx: 0, ly: 10, lz: 14, radius: 36, r0: 11, color: [0.86, 0.68, 0.42] },
+      ];
+    case 'shirakawago-village':
+      return [
+        { lx: 0, ly: 8, lz: 10, radius: 38, r0: 12, color: [0.94, 0.62, 0.24] },
+        { lx: -20, ly: 7, lz: 14, radius: 32, r0: 10, color: [0.92, 0.58, 0.22] },
+        { lx: 20, ly: 7, lz: -12, radius: 32, r0: 10, color: [0.92, 0.58, 0.22] },
+      ];
+    case 'matsumoto-castle':
+      return [
+        { lx: 0, ly: 18, lz: 16, radius: 48, r0: 14, color: [0.86, 0.72, 0.46] },
+        { lx: 0, ly: 16, lz: -16, radius: 44, r0: 13, color: [0.82, 0.68, 0.44] },
+      ];
+    case 'kanazawa-kenrokuen':
+      return [
+        { lx: 0, ly: 7, lz: 12, radius: 34, r0: 10, color: [0.92, 0.64, 0.28] },
+        { lx: 0, ly: 12, lz: -20, radius: 38, r0: 12, color: [0.80, 0.74, 0.60] },
+      ];
+    case 'hiroshima-genbaku-dome':
+      return [
+        { lx: 0, ly: 14, lz: 16, radius: 42, r0: 13, color: [0.82, 0.66, 0.42] },
+        { lx: 0, ly: 20, lz: -14, radius: 40, r0: 12, color: [0.78, 0.62, 0.40] },
+      ];
+    case 'miyajima-pagoda':
+      return [
+        { lx: -10, ly: 16, lz: 10, radius: 38, r0: 12, color: [0.88, 0.44, 0.18] },
+        { lx: 12, ly: 10, lz: 10, radius: 34, r0: 10, color: [0.84, 0.48, 0.20] },
+      ];
+    case 'matsuyama-dogo':
+      return [
+        { lx: 0, ly: 10, lz: 18, radius: 38, r0: 12, color: [0.94, 0.56, 0.22] },
+        { lx: 0, ly: 21, lz: 0, radius: 30, r0: 9, color: [0.92, 0.22, 0.18] },
+      ];
+    case 'fukuoka-momochi':
+      return [
+        { lx: 0, ly: 48, lz: 88, radius: 112, r0: 32, color: [0.34, 0.72, 0.94] },
+        { lx: 0, ly: 48, lz: -88, radius: 112, r0: 32, color: [0.76, 0.72, 0.58] },
+      ];
     default: {
       const exhaustive: never = id;
       throw new Error(`Unknown nationwide landmark id: ${String(exhaustive)}`);
@@ -846,6 +1033,15 @@ function landmarkFxMode(id: NationwideLandmarkId): number {
     case 'shibuya-scramble':
       return 4;
     case 'chureito-pagoda':
+    case 'asakusa-sensoji':
+    case 'aoba-castle-masamune':
+    case 'sapporo-odori-ensemble':
+    case 'goryokaku-star-fort':
+    case 'shirakawago-village':
+    case 'matsumoto-castle':
+    case 'kanazawa-kenrokuen':
+    case 'hiroshima-genbaku-dome':
+    case 'miyajima-pagoda':
       return 5;
     case 'fuji-honcho-street':
       return 6;
@@ -872,6 +1068,21 @@ const NATIONWIDE_LANDMARK_VERTEX_SHADER = /* glsl */ `
 
   void main() {
     vLocal = position;
+    vNormalL = normal;
+    // Cosmo Clock 21: smooth physical Ferris wheel rotation around hub (0, 62, 0),
+    // keeping A-frame legs (|z| >= 5.05), pier (y <= 11.5), central clock hub (r <= 9.2),
+    // and crown aviation beacon (y >= 111.5) strictly stationary.
+    if (uLandmarkFx.x == 3. && abs(position.z) < 5.05 && position.y > 11.5 && position.y < 111.5) {
+      vec2 rel = vec2(position.x, position.y - 62.0);
+      if (dot(rel, rel) > 86.0) {
+        float ang = -uTime * 0.085;
+        float ca = cos(ang);
+        float sa = sin(ang);
+        vLocal.x = rel.x * ca - rel.y * sa;
+        vLocal.y = 62.0 + rel.x * sa + rel.y * ca;
+        vNormalL.xy = vec2(normal.x * ca - normal.y * sa, normal.x * sa + normal.y * ca);
+      }
+    }
     // Inner lane cars occupy the otherwise empty space above the road surface
     // (y=.5) and below the traffic signals. Both use the reduced-motion clock.
     if (uLandmarkFx.x == 6. && abs(position.x) < 3.5 && position.y > .51 && position.y < 2.6) {
@@ -879,11 +1090,10 @@ const NATIONWIDE_LANDMARK_VERTEX_SHADER = /* glsl */ `
       float phase = uTime * 7.5 + (lane > 0. ? 46. : 89.);
       vLocal.z += lane * (mod(phase, 105.) - 52.5);
     }
-    vNormalL = normal;
     vVoxel = aVoxel;
     vColor = aColor;
     vec4 worldPos = modelMatrix * vec4(vLocal, 1.);
-    vNormalW = normalize(mat3(modelMatrix) * normal);
+    vNormalW = normalize(mat3(modelMatrix) * vNormalL);
     vWorld = worldPos.xyz;
     gl_Position = projectionMatrix * viewMatrix * worldPos;
   }
@@ -969,8 +1179,19 @@ const NATIONWIDE_LANDMARK_FRAGMENT_SHADER = /* glsl */ `
           effEmit *= sparkle;
         }
       } else {
-        // 4. Shibuya Scramble: vibrant cycling neon & QFRONT giant LED vision screens
-        if (effEmit > 1.75) {
+        // 4. Shibuya Scramble: animated QFRONT giant video billboards & vibrant neon signs
+        if (effEmit > 2.05) {
+          float slide = vLocal.x * .16 - uTime * 1.45;
+          float band = sin(vLocal.y * .42 + uTime * 1.1) * .5 + .5;
+          float wave = sin(slide + band * 2.2);
+          vec3 mediaA = vec3(.10, .82, 1.0);
+          vec3 mediaB = vec3(1.0, .20, .58);
+          vec3 mediaC = vec3(1.0, .78, .18);
+          vec3 mediaCol = mix(mix(mediaA, mediaB, smoothstep(-.6, .6, wave)), mediaC, smoothstep(.55, .95, sin(slide * .6 - vLocal.y * .18)));
+          float scan = .90 + .10 * sin(vLocal.y * 2.4 - uTime * 4.5);
+          effColor = mix(effColor, mediaCol, .68);
+          effEmit *= scan;
+        } else if (effEmit > 1.75) {
           float tilePhase = floor(vLocal.x * .25) * 1.3 + floor(vLocal.y * .25) * 1.9 + uTime * .9;
           float pulse = .88 + .12 * sin(tilePhase);
           effEmit *= pulse;

@@ -15,6 +15,27 @@ import {
 } from './voxel/voxel-mesher.ts';
 import { VOXEL_PALETTE } from './voxel/voxel-palette.ts';
 import type { LinearRGB, RawVoxelMesh } from './voxel/voxel-types.ts';
+import {
+  buildShibuyaScrambleUpgradedRaw,
+  buildYokohamaAkarengaRaw,
+  buildYokohamaIntercontinentalRaw,
+  buildAsakusaSensojiRaw,
+  buildAobaCastleMasamuneRaw,
+  buildSapporoOdoriEnsembleRaw,
+  buildGoryokakuStarFortRaw,
+  buildHakodateSummitRaw,
+} from './nationwide-landmarks-east.ts';
+import {
+  buildShirakawagoVillageRaw,
+  buildMatsumotoCastleRaw,
+  buildKanazawaKenrokuenRaw,
+  buildHiroshimaGenbakuDomeRaw,
+  buildMiyajimaPagodaRaw,
+  buildMatsuyamaDogoRaw,
+  buildFukuokaMomochiRaw,
+  buildShuriCastleUpgradedRaw,
+  buildNagoyaCastleUpgradedRaw,
+} from './nationwide-landmarks-west.ts';
 
 export type NationwideLandmarkId =
   | 'tokyo-skytree'
@@ -36,7 +57,21 @@ export type NationwideLandmarkId =
   | 'kawaguchiko-lawson'
   | 'hakone-heiwa-torii'
   | 'fuji-honcho-street'
-  | 'fuji-shinkansen-viaduct';
+  | 'fuji-shinkansen-viaduct'
+  | 'yokohama-akarenga'
+  | 'yokohama-intercontinental'
+  | 'asakusa-sensoji'
+  | 'aoba-castle-masamune'
+  | 'sapporo-odori-ensemble'
+  | 'goryokaku-star-fort'
+  | 'hakodate-summit'
+  | 'shirakawago-village'
+  | 'matsumoto-castle'
+  | 'kanazawa-kenrokuen'
+  | 'hiroshima-genbaku-dome'
+  | 'miyajima-pagoda'
+  | 'matsuyama-dogo'
+  | 'fukuoka-momochi';
 
 export type NationwideLandmarkWorkerRequest = {
   type: 'build';
@@ -1051,173 +1086,6 @@ function buildYokohamaLandmarkRaw(): RawVoxelMesh {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Nagoya Castle (48 m, voxelSize = 0.8 m)
-// ---------------------------------------------------------------------------
-
-function buildNagoyaCastleRaw(): RawVoxelMesh {
-  const s = 0.8;
-  const skirtV = 5; // -4.0 m foundation skirt
-  const nx = 55; // 44.0 m
-  const nz = 51; // 40.8 m
-  const topV = skirtV + Math.round(48 / s) - 1; // 60 * 0.8 = 48.0 m exact
-  const ny = topV + 2;
-  const icx = Math.floor(nx / 2);
-  const icz = Math.floor(nz / 2);
-  const cx = icx + 0.5;
-  const cz = icz + 0.5;
-
-  const grid = new DenseVoxelGrid(nx, ny, nz);
-  const pal = new VoxelPalette();
-  const stoneLight = pal.add({ rgb: COL.ishigakiLight });
-  const stoneDark = pal.add({ rgb: COL.ishigakiDark });
-  const plaster = pal.add({ rgb: VOXEL_PALETTE.plaster });
-  const woodDark = pal.add({ rgb: VOXEL_PALETTE.woodCharred });
-  const copper = pal.add({ rgb: COL.verdigrisCopper });
-  const copperRidge = pal.add({ rgb: COL.verdigrisLight });
-  const gold = pal.add({ rgb: COL.shachihokoGold });
-  const goldGlow = pal.add({ rgb: COL.shachihokoGlow, emit: 1.55 });
-  const winWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.55 });
-  const lanternWarm = pal.add({ rgb: VOXEL_PALETTE.lanternCore, emit: 1.85 });
-
-  const toY = (m: number) => skirtV + Math.round(m / s);
-
-  // 1. Battered grey-granite Ishigaki fortress stone base (-4..12 m)
-  const ishiTop = toY(12.0);
-  for (let y = 0; y <= ishiTop; y++) {
-    const t = y < skirtV ? 0 : (y - skirtV) / Math.max(1, ishiTop - skirtV);
-    const curve = Math.pow(t, 1.35);
-    const hx = Math.round((20.0 - 4.0 * curve) / s);
-    const hz = Math.round((18.0 - 3.6 * curve) / s);
-    for (let z = icz - hz; z <= icz + hz; z++) {
-      for (let x = icx - hx; x <= icx + hx; x++) {
-        const onEdge = x === icx - hx || x === icx + hx || z === icz - hz || z === icz + hz;
-        if (!onEdge) {
-          grid.set(x, y, z, stoneDark);
-          continue;
-        }
-        const nearCorner =
-          Math.min(x - (icx - hx), icx + hx - x) <= 2 && Math.min(z - (icz - hz), icz + hz - z) <= 2;
-        const course = (y + (nearCorner ? 1 : 0)) % 3 === 0;
-        grid.set(x, y, z, nearCorner ? (y % 2 === 0 ? stoneLight : stoneDark) : course ? stoneDark : stoneLight);
-      }
-    }
-  }
-  // Warm fortress parapet lanterns at the 4 corners of the Ishigaki terrace
-  const rimHx = Math.round(16.0 / s);
-  const rimHz = Math.round(14.4 / s);
-  for (const sx of [-1, 1]) {
-    for (const sz of [-1, 1]) {
-      grid.set(icx + sx * (rimHx - 1), ishiTop + 1, icz + sz * (rimHz - 1), lanternWarm);
-    }
-  }
-
-  // 2. Five Stepped White-Plaster Tenshu Keep Tiers with Verdigris Green Copper Roofs (12..40.8 m)
-  const tiers = [
-    { y0: 12.0, y1: 18.0, hw: 14.5, hd: 12.8, eaveW: 17.6, eaveD: 15.8, roofLayers: 3, dormer: false },
-    { y0: 18.0, y1: 24.0, hw: 12.2, hd: 10.6, eaveW: 15.4, eaveD: 13.6, roofLayers: 3, dormer: true },
-    { y0: 24.0, y1: 29.6, hw: 10.0, hd: 8.6, eaveW: 13.2, eaveD: 11.4, roofLayers: 3, dormer: true },
-    { y0: 29.6, y1: 35.2, hw: 8.2, hd: 7.0, eaveW: 11.2, eaveD: 9.8, roofLayers: 2, dormer: false },
-    { y0: 35.2, y1: 40.4, hw: 6.8, hd: 5.6, eaveW: 10.0, eaveD: 8.4, roofLayers: 0, dormer: false },
-  ] as const;
-
-  for (let ti = 0; ti < tiers.length; ti++) {
-    const tr = tiers[ti];
-    const vy0 = toY(tr.y0);
-    const vy1 = toY(tr.y1);
-    const hx = Math.round(tr.hw / s);
-    const hz = Math.round(tr.hd / s);
-
-    grid.fillBox(icx - hx, vy0, icz - hz, icx + hx, vy1, icz + hz, plaster);
-    grid.fillBox(icx - hx, vy0, icz - hz, icx + hx, vy0, icz + hz, woodDark);
-    const winY = Math.round((vy0 + vy1) * 0.5);
-    const isTopObs = ti === tiers.length - 1;
-    const litTier = ti >= 3;
-    for (let x = icx - hx + 2; x <= icx + hx - 2; x += 3) {
-      grid.set(x, winY, icz - hz, litTier ? winWarm : woodDark);
-      grid.set(x, winY, icz + hz, litTier ? winWarm : woodDark);
-      if (isTopObs) {
-        grid.set(x + 1, winY, icz - hz, winWarm);
-        grid.set(x + 1, winY, icz + hz, winWarm);
-      }
-    }
-    for (let z = icz - hz + 2; z <= icz + hz - 2; z += 3) {
-      grid.set(icx - hx, winY, z, litTier ? winWarm : woodDark);
-      grid.set(icx + hx, winY, z, litTier ? winWarm : woodDark);
-    }
-
-    if (tr.roofLayers > 0) {
-      fillSteppedJapaneseRoof(
-        grid,
-        cx,
-        cz,
-        vy1 - 1,
-        tr.eaveW / s,
-        tr.eaveD / s,
-        tr.roofLayers,
-        copper,
-        copperRidge,
-        { skipRidge: true, cornerFlare: 1, shrinkEnd: 0.28 },
-      );
-    }
-
-    if (tr.dormer) {
-      const gw = Math.max(3, Math.round(hx * 0.42));
-      for (const side of [-1, 1]) {
-        const gz = icz + side * (hz + 2);
-        for (let row = 0; row <= 3; row++) {
-          const span = Math.max(0, gw - row);
-          const gy = vy1 + row;
-          grid.fillBox(icx - span, gy, gz - (side > 0 ? 1 : 0), icx + span, gy, gz + (side < 0 ? 1 : 0), plaster);
-          grid.set(icx - span, gy, gz, copperRidge);
-          grid.set(icx + span, gy, gz, copperRidge);
-          if (row === 3) grid.fillBox(icx - 1, gy + 1, gz, icx + 1, gy + 1, gz, copperRidge);
-        }
-        grid.set(icx, vy1 + 1, gz, goldGlow);
-      }
-    }
-  }
-
-  // 3. Grand Irimoya Green Copper Top Roof (40.0..45.6 m)
-  const topRoofBaseY = toY(40.0);
-  const topRoofLayers = 6;
-  fillSteppedJapaneseRoof(
-    grid,
-    cx,
-    cz,
-    topRoofBaseY,
-    10.4 / s,
-    8.6 / s,
-    topRoofLayers,
-    copper,
-    copperRidge,
-    { ridgeLenRatio: 0.48, cornerFlare: 1, shrinkEnd: 0.90 },
-  );
-
-  const ridgeY = topRoofBaseY + topRoofLayers;
-  const ridgeHalfX = Math.max(4, Math.round((10.4 / s) * 0.48));
-  grid.fillBox(icx - ridgeHalfX, ridgeY, icz, icx + ridgeHalfX, ridgeY, icz, plaster);
-
-  // 4. Twin Gleaming Floodlit Golden Shachihoko Finials at both ridge ends (reaching exact 48.0 m = topV)
-  for (const side of [-1, 1]) {
-    const sx = icx + side * ridgeHalfX;
-    grid.fillBox(sx - side, ridgeY + 1, icz, sx, ridgeY + 1, icz, gold);
-    grid.set(sx, ridgeY + 2, icz, goldGlow);
-    if (ridgeY + 3 <= topV) grid.set(sx + side, ridgeY + 3, icz, goldGlow);
-    for (let y = ridgeY + 2; y <= topV; y++) {
-      grid.set(sx, y, icz, y >= topV - 1 ? goldGlow : gold);
-    }
-  }
-
-  grid.hollow();
-  return meshVoxelGrid(grid, pal, {
-    voxelSize: s,
-    origin: [-cx * s, -skirtV * s, -cz * s],
-    emitBottomAtZero: false,
-    greedy: true,
-  });
-}
-
-// ---------------------------------------------------------------------------
 // 6. Sapporo TV Tower (147 m, voxelSize = 1.5 m)
 // ---------------------------------------------------------------------------
 
@@ -1756,343 +1624,6 @@ function buildFukuokaTowerRaw(): RawVoxelMesh {
 }
 
 // ---------------------------------------------------------------------------
-// 10. Shuri Castle Seiden (16 m, voxelSize = 0.5 m)
-// ---------------------------------------------------------------------------
-
-function buildShuriCastleRaw(): RawVoxelMesh {
-  const s = 0.5;
-  const skirtV = 8; // -4.0 m hilltop gusuku stone skirt
-  const nx = 81; // 40.5 m
-  const nz = 59; // 29.5 m
-  const topV = skirtV + Math.round(16 / s) - 1; // 32 * 0.5 = 16.0 m exact
-  const ny = topV + 2;
-  const icx = Math.floor(nx / 2);
-  const icz = Math.floor(nz / 2);
-  const cx = icx + 0.5;
-  const cz = icz + 0.5;
-
-  const grid = new DenseVoxelGrid(nx, ny, nz);
-  const pal = new VoxelPalette();
-  const limestone = pal.add({ rgb: COL.ryukyuLimestone });
-  const limestoneShade = pal.add({ rgb: COL.ryukyuLimestoneShade });
-  const vermilion = pal.add({ rgb: COL.ryukyuVermilion });
-  const crimson = pal.add({ rgb: COL.ryukyuCrimson });
-  const terracotta = pal.add({ rgb: COL.ryukyuTile });
-  const mortar = pal.add({ rgb: COL.ryukyuMortar });
-  const gold = pal.add({ rgb: VOXEL_PALETTE.goldLeaf });
-  const goldGlow = pal.add({ rgb: COL.shachihokoGlow, emit: 1.4 });
-  const palaceGlow = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.65 });
-  const lanternGlow = pal.add({ rgb: VOXEL_PALETTE.lanternCore, emit: 1.9 });
-
-  const toY = (m: number) => skirtV + Math.round(m / s);
-
-  // 1. Ryukyu Limestone Gusuku Stone Terrace Walls & Grand Staircase (-4.0..3.5 m)
-  const terrTopY = toY(3.5);
-  const terrHx = Math.round(18.5 / s);
-  const terrHz = Math.round(13.0 / s);
-  for (let y = 0; y <= terrTopY; y++) {
-    const t = y < skirtV ? 0 : (y - skirtV) / Math.max(1, terrTopY - skirtV);
-    const hx = terrHx - Math.round(t * 1.5);
-    const hz = terrHz - Math.round(t * 1.2);
-    const courseMat = y % 2 === 0 ? limestone : limestoneShade;
-    grid.fillBox(icx - hx, y, icz - hz, icx + hx, y, icz + hz, courseMat);
-  }
-  // Low pale-limestone gusuku courtyard wing parapet walls framing the front Una plaza
-  for (const sx of [-1, 1]) {
-    const wx0 = sx < 0 ? icx - terrHx + 1 : icx + terrHx - 3;
-    const wx1 = sx < 0 ? icx - terrHx + 3 : icx + terrHx - 1;
-    grid.fillBox(wx0, terrTopY + 1, icz - terrHz + 2, wx1, terrTopY + 3, icz + terrHz - 1, limestone);
-    // Warm Una plaza courtyard lanterns
-    grid.set(sx < 0 ? wx1 : wx0, terrTopY + 4, icz + terrHz - 2, lanternGlow);
-  }
-  // Grand central ceremonial staircase (kidan) + twin stone dragon-pillar pedestals (ryuchu) on +Z front
-  const stairHalf = 6;
-  for (let step = 0; step < 6; step++) {
-    const sy = skirtV + step;
-    const sz = icz + terrHz - 1 + (5 - step);
-    grid.fillBox(icx - stairHalf, skirtV, sz, icx + stairHalf, sy, sz, limestone);
-  }
-  for (const sx of [-stairHalf - 1, stairHalf + 1]) {
-    grid.fillBox(icx + sx, skirtV, icz + terrHz - 1, icx + sx, terrTopY + 3, icz + terrHz + 4, limestone);
-    grid.set(icx + sx, terrTopY + 4, icz + terrHz + 3, goldGlow);
-  }
-
-  // 2. Vermilion Pillared 3-Story Seiden Palace (3.5..11.0 m)
-  const palHx = Math.round(14.0 / s);
-  const palHz = Math.round(8.5 / s);
-  const lowerTopY = toY(7.0);
-  const upperTopY = toY(11.0);
-
-  grid.fillBox(icx - palHx, terrTopY + 1, icz - palHz, icx + palHx, lowerTopY, icz + palHz, vermilion);
-  for (let dx = -palHx + 2; dx <= palHx - 2; dx += 4) {
-    const isGoldenPillar = Math.abs(dx) <= 6;
-    const pMat = isGoldenPillar ? gold : crimson;
-    grid.fillBox(icx + dx, terrTopY + 1, icz + palHz, icx + dx, lowerTopY, icz + palHz, pMat);
-    grid.fillBox(icx + dx, terrTopY + 1, icz - palHz, icx + dx, lowerTopY, icz - palHz, crimson);
-  }
-  for (let dx = -5; dx <= 5; dx += 2) {
-    if (Math.abs(dx) === 2 || Math.abs(dx) === 6) continue;
-    grid.fillBox(icx + dx, terrTopY + 2, icz + palHz, icx + dx, terrTopY + 5, icz + palHz, palaceGlow);
-  }
-
-  fillSteppedJapaneseRoof(
-    grid,
-    cx,
-    cz,
-    lowerTopY,
-    16.5 / s,
-    11.0 / s,
-    3,
-    terracotta,
-    mortar,
-    { skipRidge: true, cornerFlare: 1, shrinkEnd: 0.24 },
-  );
-
-  // Projecting front Karahafu royal entrance gable canopy with illuminated golden dragon crest on +Z front
-  const porchZ0 = icz + palHz + 1;
-  const porchZ1 = icz + palHz + 5;
-  grid.fillBox(icx - 7, lowerTopY + 1, porchZ0, icx + 7, lowerTopY + 1, porchZ1, terracotta);
-  grid.fillBox(icx - 5, lowerTopY + 2, porchZ0, icx + 5, lowerTopY + 2, porchZ1 - 1, vermilion);
-  grid.fillBox(icx - 3, lowerTopY + 3, porchZ0, icx + 3, lowerTopY + 3, porchZ1 - 1, goldGlow);
-  grid.fillBox(icx - 4, lowerTopY + 4, porchZ0, icx + 4, lowerTopY + 4, porchZ1 - 1, mortar);
-
-  // Upper 3rd story palace chamber (8.5..11.0 m)
-  const upHx = Math.round(11.8 / s);
-  const upHz = Math.round(6.8 / s);
-  grid.fillBox(icx - upHx, lowerTopY + 2, icz - upHz, icx + upHx, upperTopY, icz + upHz, vermilion);
-  grid.fillBox(icx - upHx, upperTopY, icz - upHz, icx + upHx, upperTopY, icz + upHz, gold);
-  for (let dx = -upHx + 3; dx <= upHx - 3; dx += 4) {
-    grid.fillBox(icx + dx, lowerTopY + 3, icz + upHz, icx + dx + 1, upperTopY - 1, icz + upHz, palaceGlow);
-    grid.fillBox(icx + dx, lowerTopY + 3, icz - upHz, icx + dx + 1, upperTopY - 1, icz - upHz, palaceGlow);
-  }
-
-  // 3. Sweeping Red-Terracotta Ryukyu-Kawara Gabled Top Roof (11.0..15.0 m) with White Mortar Ribs
-  const topRoofBaseY = upperTopY;
-  const topRoofLayers = topV - topRoofBaseY - 2;
-  fillSteppedJapaneseRoof(
-    grid,
-    cx,
-    cz,
-    topRoofBaseY,
-    14.5 / s,
-    9.4 / s,
-    topRoofLayers,
-    terracotta,
-    mortar,
-    { ridgeLenRatio: 0.56, cornerFlare: 1, shrinkEnd: 0.88 },
-  );
-
-  const ridgeY = topRoofBaseY + topRoofLayers;
-  const ridgeHalfX = Math.max(6, Math.round((14.5 / s) * 0.56));
-  grid.fillBox(icx - ridgeHalfX, ridgeY, icz, icx + ridgeHalfX, ridgeY, icz, mortar);
-  // Central golden flame ornament (kaen-hoju) + glowing twin dragon-head finials (ryuto)
-  grid.fillBox(icx - 1, ridgeY + 1, icz, icx + 1, ridgeY + 1, icz, goldGlow);
-  grid.set(icx, topV, icz, goldGlow);
-  for (const side of [-1, 1]) {
-    const rx = icx + side * ridgeHalfX;
-    grid.fillBox(rx - side, ridgeY + 1, icz, rx, ridgeY + 1, icz, gold);
-    grid.set(rx, topV, icz, goldGlow);
-  }
-
-  grid.hollow();
-  return meshVoxelGrid(grid, pal, {
-    voxelSize: s,
-    origin: [-cx * s, -skirtV * s, -cz * s],
-    emitBottomAtZero: false,
-    greedy: true,
-  });
-}
-
-// ---------------------------------------------------------------------------
-// 11. Shibuya Scramble Crossing + SHIBUYA 109 & QFRONT LED Vision (48 m, voxelSize = 1.5 m)
-// ---------------------------------------------------------------------------
-
-function buildShibuyaScrambleRaw(): RawVoxelMesh {
-  const s = 1.5;
-  const skirtV = 3; // -4.5 m foundation skirt
-  const nx = 61; // 91.5 m
-  const nz = 61; // 91.5 m
-  const topV = skirtV + Math.round(48 / s) - 1; // 32 * 1.5 = 48.0 m exact
-  const ny = topV + 2;
-  const icx = Math.floor(nx / 2);
-  const icz = Math.floor(nz / 2);
-  const cx = icx + 0.5;
-  const cz = icz + 0.5;
-
-  const grid = new DenseVoxelGrid(nx, ny, nz);
-  const pal = new VoxelPalette();
-  const concreteDark = pal.add({ rgb: VOXEL_PALETTE.concreteDark });
-  const asphalt = pal.add({ rgb: VOXEL_PALETTE.asphaltWet });
-  const crosswalk = pal.add({ rgb: VOXEL_PALETTE.crosswalk });
-  const sidewalk = pal.add({ rgb: VOXEL_PALETTE.sidewalkTile });
-  const silver = pal.add({ rgb: COL.shibuyaSilver });
-  const charcoal = pal.add({ rgb: COL.shibuyaCharcoal });
-  const glass = pal.add({ rgb: COL.curtainGlass });
-  const concreteMid = pal.add({ rgb: VOXEL_PALETTE.concreteMid });
-  const greenery = pal.add({ rgb: VOXEL_PALETTE.broadleaf[1] });
-  const red109 = pal.add({ rgb: COL.shibuya109Red, emit: 2.1 });
-  const neonCyan = pal.add({ rgb: COL.neonCyan, emit: 1.95 });
-  const neonMagenta = pal.add({ rgb: COL.neonMagenta, emit: 1.95 });
-  const neonGold = pal.add({ rgb: COL.neonGold, emit: 1.85 });
-  const neonEmerald = pal.add({ rgb: COL.neonEmerald, emit: 1.85 });
-  const neonWhite = pal.add({ rgb: COL.neonWhite, emit: 2.0 });
-  const winWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.45 });
-  const lampLed = pal.add({ rgb: VOXEL_PALETTE.lampLed, emit: 2.2 });
-  const beaconRed = pal.add({ rgb: VOXEL_PALETTE.navRed, emit: 3.4, alwaysLit: true });
-
-  const toY = (m: number) => skirtV + Math.round(m / s);
-  const roadY = skirtV;
-
-  // 1. Subterranean foundation skirt + full scramble crossing asphalt plaza
-  grid.fillBox(1, 0, 1, nx - 2, skirtV - 1, nz - 2, concreteDark);
-  grid.fillBox(1, roadY, 1, nx - 2, roadY, nz - 2, asphalt);
-
-  // Corner sidewalks leaving wide open crossing avenues (width ~27 m)
-  const plazaHalf = 9;
-  const corners: readonly [number, number, number, number][] = [
-    [1, 1, icx - plazaHalf, icz - plazaHalf], // NW (SHIBUYA 109)
-    [icx + plazaHalf, 1, nx - 2, icz - plazaHalf], // NE (QFRONT)
-    [1, icz + plazaHalf, icx - plazaHalf, nz - 2], // SW (Center-Gai / Mark City)
-    [icx + plazaHalf, icz + plazaHalf, nx - 2, nz - 2], // SE (Hachiko Square)
-  ];
-  for (const [x0, z0, x1, z1] of corners) {
-    grid.fillBox(x0, roadY, z0, x1, roadY + 1, z1, sidewalk);
-  }
-
-  // 2. Iconic 5-Way Shibuya Scramble Crosswalk (4 perimeter zebra stripes + bold diagonal X scramble!)
-  // North & South zebra crosswalks
-  for (let dx = -plazaHalf + 2; dx <= plazaHalf - 2; dx += 2) {
-    grid.fillBox(icx + dx, roadY, icz - plazaHalf - 1, icx + dx, roadY, icz - plazaHalf + 2, crosswalk);
-    grid.fillBox(icx + dx, roadY, icz + plazaHalf - 2, icx + dx, roadY, icz + plazaHalf + 1, crosswalk);
-  }
-  // West & East zebra crosswalks
-  for (let dz = -plazaHalf + 2; dz <= plazaHalf - 2; dz += 2) {
-    grid.fillBox(icx - plazaHalf - 1, roadY, icz + dz, icx - plazaHalf + 2, roadY, icz + dz, crosswalk);
-    grid.fillBox(icx + plazaHalf - 2, roadY, icz + dz, icx + plazaHalf + 1, roadY, icz + dz, crosswalk);
-  }
-  // Famous diagonal X scramble crosswalks cutting straight across the heart of the intersection
-  for (let d = -plazaHalf + 1; d <= plazaHalf - 1; d++) {
-    if (Math.abs(d) % 2 === 0) {
-      grid.fillBox(icx + d - 1, roadY, icz + d, icx + d + 1, roadY, icz + d, crosswalk);
-      grid.fillBox(icx + d - 1, roadY, icz - d, icx + d + 1, roadY, icz - d, crosswalk);
-    }
-  }
-  // Streetlamps & Hachiko Square corner greenery island
-  for (const [lx, lz] of [
-    [icx - plazaHalf, icz - plazaHalf],
-    [icx + plazaHalf, icz - plazaHalf],
-    [icx - plazaHalf, icz + plazaHalf],
-    [icx + plazaHalf, icz + plazaHalf],
-  ] as const) {
-    grid.fillBox(lx, roadY + 2, lz, lx, roadY + 5, lz, charcoal);
-    grid.set(lx, roadY + 6, lz, lampLed);
-  }
-  grid.fillBox(icx + plazaHalf + 1, roadY + 2, icz + plazaHalf + 1, icx + plazaHalf + 4, roadY + 3, icz + plazaHalf + 4, greenery);
-
-  // 3. SHIBUYA 109 Iconic Cylindrical Tower (NW corner, height = 48.0 m = topV)
-  const c109x = icx - 17;
-  const c109z = icz - 16;
-  const r109 = 8.2;
-  const y109Top = topV - 2;
-  for (let y = roadY + 2; y <= y109Top; y++) {
-    const hM = (y - skirtV) * s;
-    const isMarquee = hM >= 36 && hM <= 42;
-    const isLobby = hM <= 9;
-    const isBand = y % 4 === 0;
-    const ax = Math.max(2, Math.floor(c109x - r109 - 1));
-    const bx = Math.min(nx - 3, Math.ceil(c109x + r109 + 1));
-    const az = Math.max(2, Math.floor(c109z - r109 - 1));
-    const bz = Math.min(nz - 3, Math.ceil(c109z + r109 + 1));
-    for (let z = az; z <= bz; z++) {
-      const dz = z - c109z;
-      for (let x = ax; x <= bx; x++) {
-        const dx = x - c109x;
-        const d = Math.hypot(dx, dz);
-        if (d > r109) continue;
-        if (d < r109 - 1.35) {
-          grid.set(x, y, z, concreteMid);
-          continue;
-        }
-        const facingCrossing = dx > -1 && dz > -1;
-        if (isMarquee && facingCrossing) {
-          const stripe = (Math.floor(dx + dz) + y) % 3 === 0;
-          grid.set(x, y, z, stripe ? neonWhite : red109);
-        } else if (isLobby) {
-          grid.set(x, y, z, Math.abs(dx + dz) % 2 === 0 ? winWarm : glass);
-        } else if (isBand) {
-          grid.set(x, y, z, silver);
-        } else {
-          // Iconic vertical silver ribs + glowing accent slits
-          const angSeg = Math.floor(((Math.atan2(dz, dx) + Math.PI) / TWO_PI) * 16);
-          grid.set(x, y, z, angSeg % 4 === 0 ? silver : angSeg % 4 === 2 && facingCrossing ? neonMagenta : glass);
-        }
-      }
-    }
-  }
-  // SHIBUYA 109 glowing rooftop drum crown & red beacon at exact 48.0 m
-  grid.fillCylinderY(c109x + 0.5, y109Top + 1, topV - 1, c109z + 0.5, 5.2, 5.2, red109);
-  grid.fillCylinderY(c109x + 0.5, topV - 1, topV - 1, c109z + 0.5, 3.5, 3.5, silver);
-  grid.set(c109x, topV, c109z, beaconRed);
-
-  // 4. QFRONT Giant LED Vision Building (NE corner, height = 45 m)
-  const qx0 = icx + 11;
-  const qx1 = nx - 4;
-  const qz0 = 4;
-  const qz1 = icz - 11;
-  const qTop = toY(45);
-  grid.fillBox(qx0, roadY + 2, qz0, qx1, qTop, qz1, charcoal);
-  // 2F Starbucks wrap-around glowing window overlooking the crossing
-  grid.fillBox(qx0, roadY + 3, qz1, qx1 - 2, roadY + 5, qz1, winWarm);
-  grid.fillBox(qx0, roadY + 3, qz0 + 2, qx0, roadY + 5, qz1, winWarm);
-  // Massive 3-band Giant QFRONT LED Vision facing SW across the scramble crossing!
-  const screenPalette = [neonCyan, neonMagenta, neonGold, neonWhite, neonEmerald] as const;
-  for (let y = roadY + 7; y <= qTop - 3; y++) {
-    for (let x = qx0 + 1; x <= qx1 - 2; x++) {
-      const tile = (Math.floor((x - qx0) / 3) + Math.floor((y - roadY) / 3)) % screenPalette.length;
-      grid.set(x, y, qz1, screenPalette[tile]);
-    }
-    for (let z = qz0 + 2; z <= qz1 - 1; z++) {
-      const tile = (Math.floor((z - qz0) / 3) + Math.floor((y - roadY) / 3) + 2) % screenPalette.length;
-      grid.set(qx0, y, z, screenPalette[tile]);
-    }
-  }
-  grid.fillBox(qx0 + 2, qTop + 1, qz0 + 2, qx1 - 2, qTop + 1, qz1 - 2, silver);
-
-  // 5. Framing Commercial Neon Towers (SW & SE corners, heights 36..39 m) with vertical Japanese neon blades
-  const fillNeonBlock = (x0: number, z0: number, x1: number, z1: number, topH: number, faceX: number, faceZ: number, seed: number) => {
-    const ty = toY(topH);
-    grid.fillBox(x0, roadY + 2, z0, x1, ty, z1, seed === 0 ? concreteMid : charcoal);
-    for (let y = roadY + 4; y <= ty - 2; y += 3) {
-      grid.fillBox(x0 + 1, y, faceZ, x1 - 1, y + 1, faceZ, (y + seed) % 2 === 0 ? winWarm : glass);
-      grid.fillBox(faceX, y, z0 + 1, faceX, y + 1, z1 - 1, (y + seed) % 2 === 1 ? winWarm : glass);
-    }
-    // Colorful vertical Shibuya neon signage strips facing the crossing
-    const signMats = [neonCyan, neonGold, neonMagenta, neonEmerald] as const;
-    grid.fillBox(faceX, roadY + 6, faceZ, faceX, ty - 2, faceZ, signMats[seed % signMats.length]);
-    grid.fillBox(
-      faceX === x1 ? x1 - 3 : x0 + 3,
-      roadY + 8,
-      faceZ,
-      faceX === x1 ? x1 - 3 : x0 + 3,
-      ty - 3,
-      faceZ,
-      signMats[(seed + 2) % signMats.length],
-    );
-  };
-
-  fillNeonBlock(4, icz + 11, icx - 11, nz - 5, 36, icx - 11, icz + 11, 0);
-  fillNeonBlock(icx + 12, icz + 12, nx - 5, nz - 5, 39, icx + 12, icz + 12, 1);
-
-  grid.hollow();
-  return meshVoxelGrid(grid, pal, {
-    voxelSize: s,
-    origin: [-cx * s, -skirtV * s, -cz * s],
-    emitBottomAtZero: false,
-    greedy: true,
-  });
-}
-
-// ---------------------------------------------------------------------------
 // 12. Yokohama Cosmo Clock 21 Giant Ferris Wheel (112.5 m, voxelSize = 2.0 m)
 // ---------------------------------------------------------------------------
 
@@ -2151,8 +1682,9 @@ function buildCosmoClock21Raw(): RawVoxelMesh {
     for (const sz of [-1, 1]) {
       drawStrut(grid, icx + sx * 15, skirtV + 1, icz + sz * 5, icx, hubY, icz + sz * (rimZ + 1), 0, white);
       drawStrut(grid, icx + sx * 14, skirtV + 1, icz + sz * 5, icx, hubY, icz + sz * (rimZ + 1), 0, white);
+      // Keep leg bracing strictly outside the rotating Ferris wheel plane (|z - icz| >= rimZ + 1).
+      drawStrut(grid, icx + sx * 9, toY(30), icz + sz * 4, icx + sx * 6, toY(42), icz + sz * (rimZ + 1), 0, steel);
     }
-    drawStrut(grid, icx + sx * 8, toY(32), icz - 4, icx + sx * 8, toY(32), icz + 4, 0, steel);
   }
   grid.fillBox(icx - 2, hubY - 2, icz - rimZ - 1, icx + 2, hubY + 2, icz + rimZ + 1, white);
 
@@ -3221,7 +2753,7 @@ export function buildNationwideLandmarkRaw(id: NationwideLandmarkId): RawVoxelMe
     case 'yokohama-landmark':
       return buildYokohamaLandmarkRaw();
     case 'nagoya-castle':
-      return buildNagoyaCastleRaw();
+      return buildNagoyaCastleUpgradedRaw();
     case 'sapporo-tv-tower':
       return buildSapporoTvTowerRaw();
     case 'sendai-trust-tower':
@@ -3231,9 +2763,9 @@ export function buildNationwideLandmarkRaw(id: NationwideLandmarkId): RawVoxelMe
     case 'fukuoka-tower':
       return buildFukuokaTowerRaw();
     case 'shuri-castle':
-      return buildShuriCastleRaw();
+      return buildShuriCastleUpgradedRaw();
     case 'shibuya-scramble':
-      return buildShibuyaScrambleRaw();
+      return buildShibuyaScrambleUpgradedRaw();
     case 'cosmo-clock-21':
       return buildCosmoClock21Raw();
     case 'fuji-tv-odaiba':
@@ -3252,6 +2784,34 @@ export function buildNationwideLandmarkRaw(id: NationwideLandmarkId): RawVoxelMe
       return buildFujiHonchoStreetRaw();
     case 'fuji-shinkansen-viaduct':
       return buildFujiShinkansenViaductRaw();
+    case 'yokohama-akarenga':
+      return buildYokohamaAkarengaRaw();
+    case 'yokohama-intercontinental':
+      return buildYokohamaIntercontinentalRaw();
+    case 'asakusa-sensoji':
+      return buildAsakusaSensojiRaw();
+    case 'aoba-castle-masamune':
+      return buildAobaCastleMasamuneRaw();
+    case 'sapporo-odori-ensemble':
+      return buildSapporoOdoriEnsembleRaw();
+    case 'goryokaku-star-fort':
+      return buildGoryokakuStarFortRaw();
+    case 'hakodate-summit':
+      return buildHakodateSummitRaw();
+    case 'shirakawago-village':
+      return buildShirakawagoVillageRaw();
+    case 'matsumoto-castle':
+      return buildMatsumotoCastleRaw();
+    case 'kanazawa-kenrokuen':
+      return buildKanazawaKenrokuenRaw();
+    case 'hiroshima-genbaku-dome':
+      return buildHiroshimaGenbakuDomeRaw();
+    case 'miyajima-pagoda':
+      return buildMiyajimaPagodaRaw();
+    case 'matsuyama-dogo':
+      return buildMatsuyamaDogoRaw();
+    case 'fukuoka-momochi':
+      return buildFukuokaMomochiRaw();
     default: {
       const exhaustive: never = id;
       throw new Error(`Unknown nationwide landmark id: ${String(exhaustive)}`);

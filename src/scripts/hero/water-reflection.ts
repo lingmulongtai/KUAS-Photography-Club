@@ -13,7 +13,9 @@ export type NationwideReflectionSiteId =
   | 'yokohamaPort'
   | 'miyajima'
   | 'hakataBay'
-  | 'hakodateBay';
+  | 'hakodateBay'
+  | 'hiroshimaRiver'
+  | 'kagoshimaBay';
 export type ReflectionSiteId = KansaiReflectionSiteId | NationwideReflectionSiteId;
 
 export interface ReflectionSite {
@@ -133,6 +135,10 @@ export const REFLECTION_SITES: readonly ReflectionSite[] = [
   makeNationwideSite('hakataBay', 33.600, 130.352, 0.0, 3000, 2500, 11000, 900, 4.0, 0.82),
   // Hakodate Bay (~6 km true E-W x 6 km N-S at 41.77 deg N)
   makeNationwideSite('hakodateBay', 41.770, 140.715, 0.0, 3300, 3000, 11000, 900, 4.0, 0.82),
+  // Hiroshima Motoyasu River & Peace Memorial Park (~2 km x 2 km tidal river at sea level)
+  makeNationwideSite('hiroshimaRiver', 34.3955, 132.4530, 0.0, 1200, 1400, 5000, 500, 4.0, 0.86),
+  // Kagoshima Kinko Bay looking toward Sakurajima Volcano (~7 km x 6 km)
+  makeNationwideSite('kagoshimaBay', 31.5880, 130.6000, 0.0, 3800, 3500, 14000, 1000, 4.0, 0.84),
 ];
 
 const _invProj = new THREE.Matrix4();
