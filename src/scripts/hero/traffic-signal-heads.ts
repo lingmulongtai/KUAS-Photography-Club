@@ -61,13 +61,14 @@ export function buildSignalHeads(approaches: readonly Approach[], width: readonl
       void main(){
         float t = mod(uTime + aPhaseAspect.x, ${(2 * HALF_CYCLE).toFixed(1)});
         float aspect = t < ${GREEN_SECONDS.toFixed(1)} ? 0. : (t < ${(GREEN_SECONDS + AMBER_SECONDS).toFixed(1)} ? 1. : 2.);
-        vec4 mv = viewMatrix * vec4(aLightPosition,1.);
+        vec3 wp = (modelMatrix * vec4(aLightPosition, 1.)).xyz;
+        vec4 mv = viewMatrix * vec4(wp, 1.);
         float size = .37 * uScale / (uDpr * max(-mv.z,.01));
         float pixels = clamp(size * 2., 2., 24.);
-        float facing = smoothstep(.03,.45,dot(vec3(aFacing.x,0.,aFacing.y), normalize(cameraPosition - aLightPosition)));
+        float facing = smoothstep(.03,.45,dot(vec3(aFacing.x,0.,aFacing.y), normalize(cameraPosition - wp)));
         vec3 lamp = aspect < .5 ? vec3(.025,1.,.48) : (aspect < 1.5 ? vec3(1.,.53,.008) : vec3(1.,.027,.009));
         float lit = abs(aspect - aPhaseAspect.y) < .5 ? 1. : 0.;
-        vColor = lamp * (2.6 + 2.2*uCity) * facing * lit * clamp(size*size,.006,1.) * hazeTransmittance(aLightPosition);
+        vColor = lamp * (2.6 + 2.2*uCity) * facing * lit * clamp(size*size,.006,1.) * hazeTransmittance(wp);
         gl_Position = lightSprite(mv,pixels);
       }`,
     fragmentShader: LIGHT_SPRITE_FRAGMENT, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,

@@ -9542,9 +9542,11 @@ export function createHero(
           }
         }
       }
+      if (kyotoLamps) {
+        kyotoLamps.visible = renderOrigin.inKansai && env.uCity.value > 0.01 && camera.position.lengthSq() < 65000 * 65000;
+      }
       if (renderOrigin.inKansai) {
         updateBasinLod?.();
-        if(kyotoLamps)kyotoLamps.visible=env.uCity.value>0.01 && camera.position.lengthSq()<65000*65000;
         if (!coarseOverviewsLoaded && camera.position.x * camera.position.x + camera.position.z * camera.position.z > 14000 * 14000) {
           loadCoarseOverviews?.();
         }
