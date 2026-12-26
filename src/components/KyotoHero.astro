@@ -103,17 +103,14 @@ const kuasGalleryHref =
       </button>
     </nav>
     <div class="spot-nav">
-      <label class="visually-hidden" for="hero-spot">{en ? 'Explore a place in 3D' : '3Dで近づくスポット'}</label>
-      <select id="hero-spot" class="spot-select" disabled>
-        <option value="" selected disabled>{en ? 'Explore a place' : 'スポットへ移動'}</option>
-        {HERO_SPOT_GROUPS.map(g => (
-          <optgroup label={g[lang]} data-group-id={g.id}>
-            {g.options.map(opt => (
-              <option value={opt.value} data-search={opt.search}>{opt[lang]}</option>
-            ))}
-          </optgroup>
-        ))}
-      </select>
+      <button type="button" class="atlas-toggle" data-atlas-open aria-expanded="false" aria-controls="hero-minimap" aria-label={en ? 'Open Japan Atlas & spot search' : '全国マップ・スポット検索を開く'} title={en ? 'Open 47-prefecture Japan Atlas & spot search' : '47都道府県の全国マップ・スポット検索を開く'} disabled>
+        <svg class="hero-btn-icon atlas-icon" viewBox="0 0 22 22" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.5 5.8 8 3.5l6 2.5 5.5-2.3v12.5L14 18.5 8 16l-5.5 2.3V5.8Z" />
+          <path d="M8 3.5V16M14 6v12.5" />
+        </svg>
+        <span class="atlas-label-full" data-atlas-label-full>{en ? 'Japan Atlas' : '全国マップ'}</span>
+        <span class="atlas-label-short" data-atlas-label-short>{en ? 'Atlas' : '全国マップ'}</span>
+      </button>
       <button type="button" class="spot-return" hidden>{en ? 'Back to view' : '展望へ戻る'}</button>
       <a class="spot-records" hidden>{en ? 'Outing records' : '活動記録'}</a>
       <span class="visually-hidden" role="status" data-place-status></span>
@@ -130,14 +127,6 @@ const kuasGalleryHref =
         />
         <span class="explore-label-full" data-explore-label-full>{en ? 'Explore freely ↗' : '自由散策を始める ↗'}</span>
         <span class="explore-label-short" data-explore-label-short>{en ? 'Explore' : '散策'}</span>
-      </button>
-      <button type="button" class="atlas-toggle" data-atlas-open aria-expanded="false" aria-controls="hero-minimap" aria-label={en ? 'Open Japan Atlas map' : '日本全国マップを開く'} title={en ? 'Open interactive 47-prefecture Japan Atlas' : '47都道府県の全国マップを開く'} disabled>
-        <svg class="hero-btn-icon atlas-icon" viewBox="0 0 22 22" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M2.5 5.8 8 3.5l6 2.5 5.5-2.3v12.5L14 18.5 8 16l-5.5 2.3V5.8Z" />
-          <path d="M8 3.5V16M14 6v12.5" />
-        </svg>
-        <span class="atlas-label-full" data-atlas-label-full>{en ? 'Japan Atlas' : '全国マップ'}</span>
-        <span class="atlas-label-short" data-atlas-label-short>{en ? 'Atlas' : '地図'}</span>
       </button>
       <!-- bird flight toggle -->
       <button type="button" class="bird-toggle" data-bird-toggle aria-pressed="false" disabled>
@@ -299,7 +288,7 @@ const kuasGalleryHref =
   <div class="telemetry-rail telemetry-rail--left" data-telemetry-left aria-hidden="true"></div>
   <div class="telemetry-rail telemetry-rail--right" data-telemetry-right aria-hidden="true"></div>
   <nav class="minimal-dock" data-minimal-dock aria-label={en ? 'Minimal viewer controls' : '鑑賞モードの操作'} hidden>
-    <button type="button" class="dock-btn" data-dock-sheet="spot" aria-expanded="false" aria-label={en ? 'Jump to spot' : 'スポットへ移動'} title={en ? 'Jump to spot' : 'スポットへ移動'}>
+    <button type="button" class="dock-btn" data-dock-sheet="spot" aria-expanded="false" aria-controls="hero-minimap" aria-label={en ? 'Japan Atlas & spots' : '全国マップ・スポット検索'} title={en ? 'Japan Atlas & spots' : '全国マップ・スポット検索'}>
       <img class="dock-icon" src="/icons/hero/hero-icon-spot-48.webp" srcset="/icons/hero/hero-icon-spot-48.webp 1x, /icons/hero/hero-icon-spot-96.webp 2x" width="22" height="22" alt="" aria-hidden="true" decoding="async" />
     </button>
     <button type="button" class="dock-btn" data-dock-sheet="sky" aria-expanded="false" aria-label={en ? 'Time and season' : '時間・季節'} title={en ? 'Time and season' : '時間・季節'}>
@@ -1023,6 +1012,19 @@ const kuasGalleryHref =
       <button type="button" class="minimap-atlas-close" data-minimap-close aria-label={en ? 'Close Japan Atlas' : '全国アトラスを閉じる'}>×</button>
     </div>
     <div class="minimap-atlas-toolbar" data-minimap-atlas-toolbar hidden>
+      <div class="atlas-spot-row">
+        <label class="visually-hidden" for="hero-spot">{en ? 'Search or jump to a spot in 3D' : '3Dで移動するスポットを検索'}</label>
+        <select id="hero-spot" class="spot-select" disabled>
+          <option value="" selected disabled>{en ? 'Search or pick a spot…' : 'スポットを検索して移動…'}</option>
+          {HERO_SPOT_GROUPS.map(g => (
+            <optgroup label={g[lang]} data-group-id={g.id}>
+              {g.options.map(opt => (
+                <option value={opt.value} data-search={opt.search}>{opt[lang]}</option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+      </div>
       <div class="atlas-pill-row" role="group" aria-label={en ? 'Spot categories' : 'スポット種別'}>
         <button type="button" class="atlas-pill is-active" data-atlas-category="all" aria-pressed="true">{en ? 'All' : 'すべて'}</button>
         <button type="button" class="atlas-pill atlas-pill--fuji" data-atlas-category="fuji" aria-pressed="false">{en ? 'Mt. Fuji' : '富士山'}</button>
@@ -3637,27 +3639,18 @@ const kuasGalleryHref =
       display: none;
     }
 
-    /* Row 1: view select (shorter) + spot select + compact explore button */
+    /* Row 1: view select + unified Japan Atlas + compact explore button */
     .hero:not(.is-minimal) :global(.cs-wrap.cs-view) {
       display: block;
-      flex: 0.94 1 28%;
+      flex: 1.05 1 32%;
       min-width: 0;
     }
 
-    .hero:not(.is-minimal) :global(.cs-wrap.cs-spot),
-    .hero:not(.is-minimal) .spot-select {
-      display: block;
-      flex: 1.28 1 36%;
+    .hero:not(.is-minimal) .atlas-toggle {
+      flex: 1.15 1 34%;
       min-width: 0;
-      max-width: 100%;
-    }
-
-    .hero:not(.is-minimal) :global(.cs-spot .cs-menu) {
-      left: 50%;
-      transform: translateX(-50%);
-      width: max-content;
-      min-width: 100%;
-      max-width: min(260px, calc(100vw - var(--gutter) * 2));
+      border-radius: var(--sketch-radius-chip);
+      gap: 4px;
     }
 
     .hero:not(.is-minimal) .explore-toggle {
@@ -3716,26 +3709,19 @@ const kuasGalleryHref =
       text-overflow: ellipsis;
     }
 
-    /* Row 2: atlas + bird flight + cinema + guide */
-    .hero:not(.is-minimal) .atlas-toggle {
-      flex: 0.85 1 18%;
-      min-width: 0;
-      border-radius: var(--sketch-radius-chip);
-      gap: 4px;
-    }
-
+    /* Row 2: bird flight + cinema + guide */
     .hero:not(.is-minimal) .bird-toggle {
-      flex: 1.25 1 28%;
+      flex: 1.35 1 38%;
       min-width: 0;
     }
 
     .hero:not(.is-minimal) .cinema-toggle {
-      flex: 0.9 1 20%;
+      flex: 1 1 26%;
       min-width: 0;
     }
 
     .hero:not(.is-minimal) .explore-help {
-      flex: 0.9 1 20%;
+      flex: 0.9 1 22%;
       min-width: 0;
     }
 
@@ -4824,6 +4810,35 @@ const kuasGalleryHref =
     flex: none;
   }
   .minimap-atlas-toolbar[hidden] { display: none; }
+
+  .atlas-spot-row {
+    display: flex;
+    width: 100%;
+  }
+  .atlas-spot-row :global(.cs-wrap.cs-spot),
+  .atlas-spot-row .spot-select {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+  }
+  .atlas-spot-row :global(.cs-spot .cs-trigger) {
+    width: 100%;
+    min-height: 36px;
+    padding: 5px 12px;
+    font-size: 12.5px;
+    background: var(--sketch-fill-hover);
+    box-shadow: none;
+  }
+  .atlas-spot-row :global(.cs-spot .cs-menu) {
+    z-index: 32;
+    left: 0;
+    right: 0;
+    transform: none;
+    width: 100%;
+    min-width: 100%;
+    max-width: 100%;
+    max-height: min(300px, 44dvh);
+  }
 
   .atlas-pill-row {
     display: flex;

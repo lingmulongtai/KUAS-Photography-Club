@@ -390,7 +390,7 @@ export async function startHome(driver?: SceneDriver) {
     }
     for (const opt of Array.from(spotSelect.options)) {
       if (opt.value === '') {
-        opt.textContent = en ? 'Explore a place' : 'スポットへ移動';
+        opt.textContent = en ? 'Search or pick a spot…' : 'スポットを検索して移動…';
         continue;
       }
       const entry = optByVal.get(opt.value);
@@ -415,7 +415,7 @@ export async function startHome(driver?: SceneDriver) {
   const syncAtlasToggleLabels = () => {
     if (!atlasToggle) return;
     const full = en ? 'Japan Atlas' : '全国マップ';
-    const short = en ? 'Atlas' : '地図';
+    const short = en ? 'Atlas' : '全国マップ';
     if (atlasLabelFull) atlasLabelFull.textContent = full;
     if (atlasLabelShort) atlasLabelShort.textContent = short;
     atlasToggle.setAttribute('aria-label', en ? 'Open Japan Atlas map' : '日本全国マップを開く');
@@ -2160,7 +2160,10 @@ export async function startHome(driver?: SceneDriver) {
     const focusedInCard = card.contains(document.activeElement) || spotCard.contains(document.activeElement);
     if (mode === 'campus' && arrived && !exploring && !cinemaActive && !minimalActive && !focusedInCard) back.focus({ preventScroll: true });
     if (opening || cinemaActive || minimalActive || exploring) return;
-    if (arrived && !atPanorama && mode === 'city' && !focusedInCard) spotCustom.trigger.focus({ preventScroll: true });
+    if (arrived && !atPanorama && mode === 'city' && !focusedInCard) {
+      if (isAtlasOpen()) spotCustom.trigger.focus({ preventScroll: true });
+      else atlasToggle?.focus({ preventScroll: true });
+    }
     if (arrived && atPanorama && !hero.querySelector('.time-control')?.contains(document.activeElement)) {
       const targetControl = viewOptions.offsetParent
         ? viewButtons.find((b) => b.dataset.view === panorama)
@@ -3341,6 +3344,7 @@ export async function startHome(driver?: SceneDriver) {
       return;
     }
     if (e.key === 'Escape' && isAtlasOpen()) {
+      if (hero.querySelector('.cs-wrap.is-open')) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       setAtlasOpen(false, true);
@@ -3443,22 +3447,27 @@ export async function startHome(driver?: SceneDriver) {
   });
   spotSelect.addEventListener('change',()=>{
     if (minimalActive && dockSheet === 'spot') setDockSheet(null);
+    const wasAtlas = isAtlasOpen();
+    if (wasAtlas) setAtlasOpen(false);
     if (
       REGIONAL_PLACES.some(p=>'region-'+p.id===spotSelect.value) ||
       EXTRA_LANDMARKS.some(m=>m.id===spotSelect.value) ||
       isNationwideView(spotSelect.value)
     ) {
-      enteredViaAtlas = false;
+      enteredViaAtlas = wasAtlas;
       clearAtlasWorldJump();
       demo?.flyTo(spotSelect.value as HeroView);
     } else if (SPOTS.some(spot=>spot.id===spotSelect.value)) {
-      enteredViaAtlas = false;
+      enteredViaAtlas = wasAtlas;
       clearAtlasWorldJump();
       demo?.flyTo(spotDestination(spotSelect.value as SpotId));
     }
   });
   minimalToggle?.addEventListener('click', () => setMinimal(!minimalActive, minimalActive, !minimalActive));
-  dockSpotBtn?.addEventListener('click', () => setDockSheet('spot'));
+  dockSpotBtn?.addEventListener('click', () => {
+    setDockSheet(null);
+    setAtlasOpen(!isAtlasOpen(), false);
+  });
   dockSkyBtn?.addEventListener('click', () => setDockSheet('sky'));
   dockExploreBtn?.addEventListener('click', () => {
     setDockSheet(null);
@@ -4380,6 +4389,7 @@ export async function startHome(driver?: SceneDriver) {
         });
       } else {
         if (minimapTooltip) minimapTooltip.hidden = true;
+        spotCustom.close();
         minimapEl.classList.remove('is-atlas-open');
         if (atlasBackdrop) atlasBackdrop.hidden = true;
         if (minimapAtlasHead) minimapAtlasHead.hidden = true;
@@ -4395,6 +4405,7 @@ export async function startHome(driver?: SceneDriver) {
         }
         atlasTriggerEl = null;
       }
+      dockSpotBtn?.setAttribute('aria-expanded', String(open));
       demo?.invalidateLabels?.();
     };
 
