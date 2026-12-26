@@ -285,6 +285,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         float regional = inside(uRegionalBox,p,120.)*uRegionalOn;
         vec3 nr = unpackLocalNormal(texture(uLocalNormals, vec3(boxUv(uRegionalBox, p), 1.)).rg);
         n=normalize(mix(n,nr,regional));
+        vec3 geomN = n;
 
         // aerial photo: the sharper city sheet where we have it
         // Composite front to back. An opaque local sheet completely covers the coarser samples.
@@ -411,6 +412,23 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
           float cover = clamp(green*.86*floorSlope*forestFloor+garden*(.32+.34*green),0.,.96)*groundNear;
           albedo = mix(albedo,floorColor,cover);
           n = normalize(n+vec3((grain-.5)*.035,0.,(mossPatch-.5)*.045)*cover);
+        }
+
+        // Triplanar stratified cliff rock relief on steep Kansai gorge & mountain walls (Arashiyama Hozukyo,
+        // Mt. Atago, Mt. Hiei, Rokko) so steep slopes show natural sedimentary crags instead of stretched photo UVs.
+        float kyotoCliff = smoothstep(.82, .48, geomN.y) * (1. - urban) * (1. - smoothstep(10000., 22000., dist));
+        if (kyotoCliff > .005) {
+          vec3 absKN = abs(geomN);
+          float cliffU = absKN.x >= absKN.z ? p.y : p.x;
+          float kStrata = vnoise(vec2(cliffU * .028, vWorld.y * .045));
+          float kFine = vnoise(vec2(cliffU * .095 + 7.3, vWorld.y * .14 + kStrata * 1.4));
+          float kCrack = vnoise(vec2((p.x + p.y) * .055 + 2.1, vWorld.y * .022));
+          vec3 kyotoRock = mix(vec3(.135, .132, .122), vec3(.215, .206, .190), kStrata * .6 + kFine * .4);
+          kyotoRock *= (.74 + .46 * kFine) * mix(.76, 1.06, smoothstep(.20, .55, kCrack));
+          float rockAmt = kyotoCliff * (1. - green * smoothstep(.54, .76, geomN.y) * .68) * .78;
+          albedo = mix(albedo, kyotoRock, rockAmt);
+          vec3 kTan = absKN.x >= absKN.z ? vec3(0., .60, .80) : vec3(.80, .60, 0.);
+          n = normalize(n + kTan * (((kFine - .5) * .45 + (kCrack - .5) * .32) * rockAmt * .36));
         }
 
         // the 大 on Daimonji-yama: mown strips of dry grass along the fire beds, readable by day
