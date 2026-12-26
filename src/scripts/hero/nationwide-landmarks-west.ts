@@ -351,8 +351,8 @@ const COL = {
   norenCream: [0.64, 0.60, 0.50] as LinearRGB,
   sugidamaGreen: [0.068, 0.142, 0.095] as LinearRGB,       // g/b = 1.49 <= 1.50 (evergreen cedar ball)
   sugidamaBrown: [0.22, 0.135, 0.062] as LinearRGB,
-  waterfallFoam: [0.64, 0.84, 0.96] as LinearRGB,          // fxMode=6 live waterfall: b>0.56, b>=r*1.06, g>=r*1.02
-  waterfallCore: [0.46, 0.72, 0.88] as LinearRGB,          // fxMode=6 live waterfall translucent core
+  waterfallFoam: [0.64, 0.84, 0.96] as LinearRGB,          // fxMode=7 live waterfall: b>0.56, b>=r*1.06, g>=r*1.02
+  waterfallCore: [0.46, 0.72, 0.88] as LinearRGB,          // fxMode=7 live waterfall translucent core
   splashWhite: [0.76, 0.78, 0.80] as LinearRGB,            // horizontal aerated plunge foam (b < r*1.06)
   shideWhite: [0.76, 0.75, 0.72] as LinearRGB,             // sacred white paper streamers (b < r)
   kumanoCliffDark: [0.068, 0.070, 0.074] as LinearRGB,
@@ -4331,7 +4331,7 @@ export function buildNachiFallsPagodaRaw(): RawVoxelMesh {
   const fallTopY = topV - 2; // 130.2 m spillway lip
   // Recessed dark wet basalt chute immediately behind the falling water
   grid.fillBox(fallX - 4, poolY, cliffFaceZ - 2, fallX + 4, fallTopY, cliffFaceZ - 1, cliffDark);
-  // Wide translucent cool-cyan waterfall sheet (`waterfallCore`, matches fxMode=6 predicate!)
+  // Wide translucent cool-cyan waterfall sheet (`waterfallCore`, matches fxMode=7 predicate!)
   grid.fillBox(fallX - 3, poolY + 1, cliffFaceZ, fallX + 3, fallTopY, cliffFaceZ, waterfallCore);
   // Sparkling bright white-cyan aerated core ribbon (`waterfallFoam`, exact [0.64, 0.84, 0.96]!)
   grid.fillBox(fallX - 2, poolY + 1, cliffFaceZ + 1, fallX + 2, fallTopY, cliffFaceZ + 1, waterfallFoam);
@@ -4501,7 +4501,7 @@ export function buildNachiFallsPagodaRaw(): RawVoxelMesh {
     plantKumanoCedar(tx, by, tz, h, r);
   }
 
-  // Seasonal Sakura / Autumn Maple Trees (COL.seasonLeafDark/Mid/Light -> fxMode = 6!) framing Seiganto-ji Pagoda
+  // Seasonal Sakura / Autumn Maple Trees (COL.seasonLeafDark/Mid/Light -> fxMode = 7!) framing Seiganto-ji Pagoda
   plantSeasonalTree(grid, px - 12, terrTop + 1, pz + 3, 4, 3.6, 3.0, bark, leafDark, leafMid, leafLight);
   plantSeasonalTree(grid, px + 11, terrTop + 1, pz + 7, 3, 3.2, 2.6, bark, leafDark, leafMid, leafLight);
   plantSeasonalTree(grid, px - 9, terrTop + 1, pz - 11, 4, 3.4, 2.8, bark, leafDark, leafMid, leafLight);
@@ -4723,11 +4723,11 @@ export function buildSetoOhashiRaw(): RawVoxelMesh {
 
 export function buildTakachihoGorgeRaw(): RawVoxelMesh {
   const s = 0.7;
-  const skirtV = 6; // -4.20 m deep volcanic gorge riverbed skirt
+  const skirtV = 8; // -5.60 m deep volcanic gorge riverbed skirt (anchors cleanly below +4.5 m valley DEM lift)
   const nx = 75; // 52.50 m E-W narrow V-shaped columnar-basalt canyon
   const nz = 113; // 79.10 m N-S winding emerald Gokase River canyon
   const topV = skirtV + Math.round(34 / s) - 1; // 49 * 0.7 = 34.30 m (+0.88%)
-  const ny = topV + 2; // 56
+  const ny = topV + 2; // 58
   const icx = Math.floor(nx / 2); // 37
   const icz = Math.floor(nz / 2); // 56
   const cx = icx + 0.5;
@@ -4815,7 +4815,7 @@ export function buildTakachihoGorgeRaw(): RawVoxelMesh {
   // Upper feeder stream emerging through the mossy ledge notch at 17.5 m
   grid.fillBox(fallsWallX - 4, fallsLedgeY, fallsZCenter - 2, fallsWallX + 1, fallsLedgeY, fallsZCenter + 2, waterfallCore);
   grid.fillBox(fallsWallX - 2, fallsLedgeY + 1, fallsZCenter - 1, fallsWallX + 2, fallsLedgeY + 1, fallsZCenter + 1, waterfallFoam);
-  // Plunging curved vertical cascade sheet (`waterfallFoam` [0.64,0.84,0.96] + `waterfallCore` for fxMode=6!)
+  // Plunging curved vertical cascade sheet (`waterfallFoam` [0.64,0.84,0.96] + `waterfallCore` for fxMode=7!)
   for (let y = skirtV + 1; y <= fallsLedgeY; y++) {
     const t = (fallsLedgeY - y) / Math.max(1, fallsLedgeY - skirtV);
     const arcX = Math.round(fallsWallX + 1 + 2.2 * Math.pow(t, 0.55));
@@ -4898,7 +4898,7 @@ export function buildTakachihoGorgeRaw(): RawVoxelMesh {
   grid.set(eastFallsX, skirtV + 2, fallsZCenter + 3, uplightWarm);
   grid.set(eastFallsX, skirtV + 2, fallsZCenter + 14, lanternWarm);
 
-  // 6. Lush Overhanging Canyon Maples & Ferns (COL.seasonLeafDark/Mid/Light -> fxMode = 6) along BOTH rims!
+  // 6. Lush Overhanging Canyon Maples & Ferns (COL.seasonLeafDark/Mid/Light -> fxMode = 7) along BOTH rims!
   const plantRimMaple = (tx: number, baseY: number, tz: number, leanDirX: 1 | -1, crownR: number, crownH: number) => {
     const trunkTop = Math.min(topV - 4, baseY + 3);
     drawStrut(grid, tx, baseY, tz, tx + leanDirX * 2, trunkTop, tz, 0, bark);

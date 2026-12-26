@@ -499,12 +499,13 @@ test('Review hardening: Cosmo Clock 21 rigid rotor split, Shibuya fx/grounding, 
   assert.match(homeSrc, /if \(birdActive\) \{\s*\/\/ Warping while flying[\s\S]*clearAtlasWorldJump\(\);/, 'Atlas warp during Flight Mode clears stale atlasWorldJumpActive');
 
   // 7. Wave 4 guards: live waterfall (fxMode=7), Enoshima lighthouse (fxMode=8), winter deciduous frost, Hirosaki hana-ikada & Seto Ohashi rail/exclusions
-  assert.match(nwLandmarksSrc, /fxMode == 7\. && effColor\.b > \.56/, 'Wave 4 live cascading waterfall animation wired in shared landmark shader');
-  assert.match(nwLandmarksSrc, /fxMode == 8\. && nightBlend > \.01/, 'Wave 4 Enoshima Sea Candle lighthouse sweep wired in shared landmark shader');
+  assert.match(nwLandmarksSrc, /else if \(fxMode == 7\. && vColor\.b > \.56/, 'Wave 4 live cascading waterfall gated on original vColor in else-if branch so winter trees never trigger waterfall shader');
+  assert.match(nwLandmarksSrc, /fxMode != 7\./, 'Wave 4 waterfall always-lit emission skips clock-face double attenuation');
+  assert.match(nwLandmarksSrc, /fxMode == 8\. && nightBlend > \.01 && vLocal\.y > 46\./, 'Wave 4 Enoshima Sea Candle lighthouse sweep runs post-calibration with beacon modulation');
   assert.match(nwLandmarksSrc, /uSnow \* \.88/, 'Wave 4 winter deciduous frost transition suppresses bright summer green in winter snow');
   assert.match(nwLandmarksSrc, /uLandmarkFx\.y > \.5 && uSpring > \.05/, 'Wave 4 Hirosaki Castle spring hana-ikada cherry-petal moat shader wired');
   const setoSpec = getNationwideLandmarkSpec('seto-ohashi');
   assert.ok(setoSpec.exclusionPoints?.every((p) => (p.roadRadiusM ?? 0) >= 55), 'Seto Ohashi exclusionPoints cover full 95 m spacing without MVT road holes');
   const marineLiner = SHINKANSEN_CORRIDORS.find((c) => c.id === 'seto-ohashi-marine-liner');
-  assert.ok(marineLiner && marineLiner.fixedDeckY >= 57 && marineLiner.fixedDeckY <= 58.5, 'JR Marine Liner rides cleanly on Seto Ohashi lower rail deck');
+  assert.ok(marineLiner && marineLiner.fixedDeckY >= 59.2 && marineLiner.fixedDeckY <= 60.0, 'JR Marine Liner rides cleanly atop Seto Ohashi lower rail deck surface (59.4 m)');
 });

@@ -4620,7 +4620,7 @@ export function buildEnoshimaSeaCandleRaw(): RawVoxelMesh {
   const lawn = pal.add({ rgb: COL_EAST.parkLawn });
   const winWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.65 });
   const gardenGlow = pal.add({ rgb: COL_EAST.gasAmber, emit: 1.85 });
-  // Vivid cyan/violet-blue Shonan-no-Hoseki vertical LED light strands (emit: 1.85 for fxMode = 7!)
+  // Vivid cyan/violet-blue Shonan-no-Hoseki vertical LED light strands (emit: 1.85 for fxMode = 8!)
   const ledStrand = pal.add({ rgb: COL_EAST.seaCandleLed, emit: 1.85 });
   // Bright cool-white/gold rotating lighthouse beacon lens (emit: 2.3) + always-lit red aviation tip (-3.4)
   const beaconCore = pal.add({ rgb: COL_EAST.seaCandleBeacon, emit: 2.30 });
@@ -4787,7 +4787,7 @@ export function buildEnoshimaSeaCandleRaw(): RawVoxelMesh {
     }
   }
 
-  // 4. Continuous Glowing Vertical Shonan-no-Hoseki LED Light Strands descending the Inverted Cone (emit: 1.85, fxMode = 7!)
+  // 4. Continuous Glowing Vertical Shonan-no-Hoseki LED Light Strands descending the Inverted Cone (emit: 1.85, fxMode = 8!)
   for (let st = 0; st < 8; st++) {
     const ang = ((st + 0.5) * TWO_PI) / 8;
     const xTop = Math.round(icx + Math.cos(ang) * 8.6);

@@ -844,7 +844,7 @@ export function buildNationwideLandmarkColliders(
     case 'hirosaki-castle':
       return [
         obb(10, -8, 12, 12, 0, 22.0),
-        obb(0, 16, 10, 4, 0, 4.5),
+        obb(2.8, 13.3, 3.0, 7.5, 0, 5.2),
       ];
     case 'biei-blue-pond':
       return [
@@ -860,7 +860,8 @@ export function buildNationwideLandmarkColliders(
     case 'kamikochi-kappa-bridge':
       return [
         obb(0, 0, 5, 19, 0, 8.5),
-        obb(-18, 14, 9, 8, 0, 12),
+        obb(-16.3, -23.1, 6.0, 4.0, 0, 12),
+        obb(15.3, 23.1, 6.0, 4.0, 0, 12),
       ];
     case 'takayama-sanmachi':
       return [
@@ -869,14 +870,15 @@ export function buildNationwideLandmarkColliders(
       ];
     case 'nachi-falls-pagoda':
       return [
-        obb(8, -22, 32, 16, 0, 133.0),
-        obb(-22, 20, 12, 12, 42, 79.0),
+        obb(0, -35, 60, 14, 0, 133.0),
+        obb(-33.6, 22.4, 18, 17, 0, 49.0),
+        obb(-33.6, 22.4, 11, 11, 49.0, 79.0),
       ];
     case 'seto-ohashi':
       return [
         obb(-209, 0, 11, 20, 0, 194.0),
         obb(209, 0, 11, 20, 0, 194.0),
-        obb(0, 0, 380, 13, 56, 70, true),
+        obb(0, 0, 380, 13, 56, 74, true),
         obb(-376, 0, 14, 20, 0, 64),
         obb(376, 0, 14, 20, 0, 64),
       ];
@@ -887,9 +889,9 @@ export function buildNationwideLandmarkColliders(
       ];
     case 'cape-manzamo':
       return [
-        obb(-14, 0, 14, 18, 0, 21.5),
-        obb(8, 0, 10, 8, 13, 21.5),
-        obb(18, 0, 6, 8, 0, 21.5),
+        obb(-18.2, 0, 24.6, 18.7, 0, 22.1),
+        obb(12.3, 0, 6.2, 5.5, 15.3, 20.5, true),
+        obb(21.7, 0, 3.5, 4.5, 0, 20.0),
       ];
     default: {
       const exhaustive: never = id;
@@ -1460,48 +1462,39 @@ const NATIONWIDE_LANDMARK_FRAGMENT_SHADER = /* glsl */ `
 
     if (fxMode == 5. || fxMode == 7. || fxMode == 8.) {
       // Only deciduous leaf paints are green-dominant; evergreen pines/cedars stay untouched.
-      if (effColor.g > max(effColor.r, effColor.b) * 1.6) {
-        float crown = smoothstep(.13, .42, effColor.g);
+      if (vColor.g > max(vColor.r, vColor.b) * 1.6) {
+        float crown = smoothstep(.13, .42, vColor.g);
         effColor = mix(effColor, mix(vec3(.59,.17,.26), vec3(1.,.74,.8), crown), uSpring);
         effColor = mix(effColor, mix(vec3(.42,.035,.008), vec3(.98,.37,.045), crown), uAutumn);
         // Bare frost-rimmed winter deciduous canopies so winter snow views never show bright summer green.
         effColor = mix(effColor, mix(vec3(.11,.095,.085), vec3(.58,.62,.68), crown), uSnow * .88);
-      }
-      // Hirosaki Castle spring hana-ikada: drifting cherry-blossom petal rafts on the dark horizontal moat.
-      if (fxMode == 5. && uLandmarkFx.y > .5 && uSpring > .05 && n.y > .7 && effEmit < .01
-          && effColor.b > effColor.r * 2.05 && effColor.r < .055 && effColor.b < .25) {
+      } else if (fxMode == 5. && uLandmarkFx.y > .5 && uSpring > .05 && n.y > .7 && effEmit < .01
+          && vColor.b > vColor.r * 2.05 && vColor.r < .055 && vColor.b < .25) {
+        // Hirosaki Castle spring hana-ikada: drifting cherry-blossom petal rafts on the dark horizontal moat.
         float drift = sin(vLocal.x * .42 + uTime * .35 + sin(vLocal.z * .31) * 1.8)
                     * cos(vLocal.z * .38 - uTime * .28 + vLocal.x * .19);
         float raft = smoothstep(.18, .66, drift) * uSpring;
         effColor = mix(effColor, vec3(.88, .54, .64), raft * .78);
-      }
-      // 7. Live cascading waterfall ribbons (Nachi 133 m Falls & Takachiho Manai Falls).
-      if (fxMode == 7. && effColor.b > .56 && effColor.b >= effColor.r * 1.06 && effColor.g >= effColor.r * 1.02) {
+      } else if (fxMode == 7. && vColor.b > .56 && vColor.b >= vColor.r * 1.06 && vColor.g >= vColor.r * 1.02) {
+        // 7. Live cascading waterfall ribbons (Nachi 133 m Falls & Takachiho Manai Falls), gated on original vColor
+        // so frosted winter tree crowns never cross-trigger waterfall shading.
         float fallFlow = sin(vLocal.y * .92 + uTime * 9.5 + sin(vLocal.x * 1.35 + vLocal.z * 1.35) * 1.7) * .5 + .5;
         float veil = sin(vLocal.y * .34 + uTime * 4.8 - vLocal.x * .7) * .5 + .5;
         float ribbon = smoothstep(.15, .84, mix(fallFlow, veil, .42));
         float splash = step(.70, n.y);
         effColor = mix(vec3(.68, .88, .98), vec3(.98, .99, 1.0), mix(ribbon, .62 + .38 * fallFlow, splash));
-        // Negative (always-lit) emissive keeps sunlit aerated spray luminous inside canyon shadows without over-blooming close-ups.
-        effEmit = -mix(.26 + .28 * ribbon, .16 + .14 * ribbon, nightBlend);
-      }
-      // 8. Enoshima Sea Candle: Shonan-no-Hoseki cascading jewel light curtain + 360 deg rotating lighthouse crown.
-      if (fxMode == 8. && nightBlend > .01) {
-        if (effEmit > 1.55 && effEmit < 2.15 && effColor.b > .60) {
-          float curtain = sin(vLocal.y * .22 + uTime * 2.1 + atan(vLocal.z, vLocal.x) * 2.0) * .5 + .5;
+        // Negative (always-lit) emissive calibrated directly for daylight/night cascade spray luminosity.
+        effEmit = -mix(.16 + .20 * ribbon, .08 + .08 * ribbon, nightBlend);
+      } else if (fxMode == 8. && nightBlend > .01) {
+        // 8. Enoshima Sea Candle: Shonan-no-Hoseki cascading jewel light curtain (rotating lighthouse crown runs post-calibration).
+        if (effEmit > 1.55 && effEmit < 2.15 && vColor.b > .60) {
+          float azCurtain = length(vLocal.xz) > 1e-4 ? atan(vLocal.z, vLocal.x) : 0.;
+          float curtain = sin(vLocal.y * .22 + uTime * 2.1 + azCurtain * 2.0) * .5 + .5;
           vec3 jewelA = vec3(.14, .76, 1.0);
           vec3 jewelB = vec3(.62, .34, 1.0);
           vec3 jewelC = vec3(1.0, .78, .32);
           effColor = mix(mix(jewelA, jewelB, curtain), jewelC, smoothstep(.78, .98, sin(vLocal.y * .55 - uTime * 3.0) * .5 + .5));
           effEmit *= .88 + .16 * curtain;
-        }
-        if (vLocal.y > 46. && vLocal.y < 59.5 && effEmit >= 0.) {
-          float az = atan(vLocal.z, vLocal.x);
-          float sweep = pow(max(0., cos(az - uTime * 1.25)), 18.);
-          if (sweep > .04) {
-            effColor = mix(effColor, vec3(1.0, .94, .74), sweep * .85);
-            effEmit = max(effEmit, sweep * .72 * nightBlend);
-          }
         }
       }
     } else if (fxMode > .5 && fxMode < 4.5 && uCity > .01) {
@@ -1582,21 +1575,33 @@ const NATIONWIDE_LANDMARK_FRAGMENT_SHADER = /* glsl */ `
       if (effEmit <= -2.8) {
         // Tasteful ruby-red aviation beacons (no giant white/red starburst wash over spires)
         effEmit = -mix(1.85, 1.20, nightBlend);
-      } else {
-        // Always-lit giant digital clock faces (Sapporo TV Tower, Cosmo Clock 21)
+      } else if (fxMode != 7.) {
+        // Always-lit giant digital clock faces (Sapporo TV Tower, Cosmo Clock 21); skip fxMode 7 already-calibrated waterfall emit
         effEmit *= mix(.55, .28, nightBlend);
       }
     }
 
     // Tokyo Skytree: narrow, tasteful rotating searchlight highlight around upper crown (455..530 m)
     if (fxMode > .5 && fxMode < 1.5 && nightBlend > .01 && vLocal.y > 455. && vLocal.y < 535. && effEmit >= 0.) {
-      float az = atan(vLocal.z, vLocal.x);
+      float az = length(vLocal.xz) > 1e-4 ? atan(vLocal.z, vLocal.x) : 0.;
       float beamA = pow(max(0., cos(az - uTime * .85)), 22.);
       float beamB = pow(max(0., cos(az - uTime * .85 + 3.14159)), 22.);
       float beam = max(beamA, beamB) * smoothstep(455., 472., vLocal.y) * (1. - smoothstep(510., 535., vLocal.y));
       if (beam > .05) {
         effColor = mix(effColor, vec3(.82, .92, 1.0), beam * .72);
         effEmit = max(effEmit, beam * .52 * nightBlend);
+      }
+    }
+
+    // Enoshima Sea Candle: post-calibration 360 deg rotating Fresnel lighthouse sweep (46..59.5 m)
+    if (fxMode == 8. && nightBlend > .01 && vLocal.y > 46. && vLocal.y < 59.5 && effEmit >= 0.) {
+      float az = length(vLocal.xz) > 1e-4 ? atan(vLocal.z, vLocal.x) : 0.;
+      float sweep = pow(max(0., cos(az - uTime * 1.25)), 18.);
+      if (effEmit > .25) {
+        effEmit = mix(effEmit * .45, max(effEmit, .92), sweep);
+      } else if (sweep > .04) {
+        effColor = mix(effColor, vec3(1.0, .94, .74), sweep * .85);
+        effEmit = max(effEmit, sweep * .72 * nightBlend);
       }
     }
 

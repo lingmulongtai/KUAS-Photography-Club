@@ -269,14 +269,14 @@ export const SHINKANSEN_CORRIDORS: readonly ShinkansenCorridorSpec[] = Object.fr
       [35.6660, 139.7018],
     ],
   },
-  // JR Seto-Ohashi Line Marine Liner gliding cleanly across Seto Ohashi's lower truss rail deck (57.6..62.0 m)
+  // JR Seto-Ohashi Line Marine Liner gliding cleanly atop Seto Ohashi's lower rail deck top surface (59.4..63.8 m)
   {
     id: 'seto-ohashi-marine-liner',
     name: 'JR Marine Liner (Seto Ohashi Lower Deck)',
     livery: 'yurikamome',
     speedMps: 24,
     carsPerTrain: 6,
-    fixedDeckY: 57.6,
+    fixedDeckY: 59.5,
     fixedDeckCamberM: 4.4,
     waypoints: [
       [34.394048, 133.815153],
