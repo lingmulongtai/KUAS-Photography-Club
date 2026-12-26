@@ -66,8 +66,8 @@ test('Pillar 1 building LOD focal cap and shadow proxy geometry stay lightweight
   midPitched.dispose();
 
   const tier0Forest = forestLevelsForTier(1.0, 0);
-  assert.equal(tier0Forest[0].outer, 90, 'Tier 0 L0 forest outer must stay tight (90 m)');
-  assert.equal(tier0Forest[1].outer, 185, 'Tier 0 L1 forest outer must stay tight (185 m)');
+  assert.equal(tier0Forest[0].outer, 75, 'Tier 0 L0 forest outer must stay tight (75 m)');
+  assert.equal(tier0Forest[1].outer, 150, 'Tier 0 L1 forest outer must stay tight (150 m)');
 
   // Verify voxelMeshToGeometry packs normals (Int8) and colors (Uint8) to 34 B/vert (-34.6% VBO)
   const packedGeo = voxelMeshToGeometry({

@@ -148,7 +148,7 @@ test('mobile Tier 0 forest, BirdOverlayPass 2-light warmup, and scene zero-crash
 
   const sceneSrc = readSrc('src/scripts/hero/scene.ts');
   assert.match(sceneSrc, /adaptiveQuality\.tier\s*===\s*0\s*\?\s*256/, 'Tier 0 must use 256-segment terrain grid');
-  assert.match(sceneSrc, /skipOpeningSurveyPrefetch/, 'Tier 0 / mobile must skip eager opening survey prefetches');
+  assert.match(sceneSrc, /Do NOT prefetch multi-megabyte surrounding resident surveys before Frame 1/, 'boot must never eagerly prefetch surrounding resident surveys before Frame 1');
   assert.match(sceneSrc, /nearLocalTravelEdge/, 'regional ground must unlock when approaching any edge of local travelBounds (including 9 km east border)');
   assert.match(sceneSrc, /nwWarmupComplete\s*&&\s*\(nwZoneActive\s*\|\|\s*nwHasResident\)/, 'per-frame visibility must respect nwWarmupComplete while shaders compile');
   assert.match(sceneSrc, /boxFilter:\s*\(b:[^)]+\)\s*=>\s*cityKeep\(b\)/, 'core Kyoto building colliders must match rendered cityKeep filter');

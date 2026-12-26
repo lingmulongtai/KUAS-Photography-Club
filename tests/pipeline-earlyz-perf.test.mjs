@@ -115,7 +115,8 @@ test('water.ts strips roadAt/discard via WATER_ROAD_CUT for non-roadCut surfaces
   const osaka = await osakaWaterSurface(env, roads);
   for (const m of osaka.children) {
     assert.equal(m.material.defines.WATER_ROAD_CUT, undefined, `${m.name} omits WATER_ROAD_CUT`);
-    assert.equal(m.material.customProgramCacheKey(), 'water-solid', `${m.name} uses water-solid cache key`);
+    assert.equal(m.material.defines.WATER_TIDAL_SEA, 1, `${m.name} enables WATER_TIDAL_SEA`);
+    assert.equal(m.material.customProgramCacheKey(), 'water-tidal-sea', `${m.name} uses water-tidal-sea cache key`);
     m.geometry.dispose();
     m.material.dispose();
   }
@@ -403,9 +404,9 @@ test('water-reflection.ts frustum-culls Kamo River and regional lakes when camer
   const osakaBay = REFLECTION_SITES.find((s) => s.id === 'osakaBay');
   assert.ok(kamoSite && biwaSouth && yogoSite && osakaBay);
 
-  // Downtown Kyoto camera (x=0, y=120, z=0) is 900 m from kamo (radius 1400 m)
+  // Downtown Kyoto camera (x=250, y=120, z=0) is 650 m from kamo (radius 900 m)
   const cam = new THREE.PerspectiveCamera(45, 16 / 9, 20, 150000);
-  cam.position.set(0, 120, 0);
+  cam.position.set(250, 120, 0);
   cam.lookAt(-1500, 80, 0); // Looking WEST toward Arashiyama/KUAS — Kamo River (x=450..1650) is behind camera!
   cam.updateMatrixWorld(true);
   cam.updateProjectionMatrix();

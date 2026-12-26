@@ -326,15 +326,15 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     tier: 1,
     starburst: true,
     sunRays: true,
-    sunRaysScale: 0.34,
-    cloudSteps: 26,
-    cloudScale: 0.48,
-    cloudMaxPixels: 360_000,
-    cloudHistoryMaxPixels: 480_000,
+    sunRaysScale: 0.30,
+    cloudSteps: 24,
+    cloudScale: 0.44,
+    cloudMaxPixels: 320_000,
+    cloudHistoryMaxPixels: 440_000,
     waterReflection: true,
     waterReflectionScale: 0.32,
     waterReflectionMaxWidth: 512,
-    shadowSize: 1536,
+    shadowSize: 1280,
     msaaSamples: 0,
     bloomMaxWidth: 768,
     bloomMips: 3,
@@ -360,17 +360,17 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     tier: 2,
     starburst: true,
     sunRays: true,
-    sunRaysScale: 0.44,
-    cloudSteps: 36,
-    cloudScale: 0.58,
-    cloudMaxPixels: 760_000,
-    cloudHistoryMaxPixels: 1_050_000,
+    sunRaysScale: 0.36,
+    cloudSteps: 30,
+    cloudScale: 0.50,
+    cloudMaxPixels: 520_000,
+    cloudHistoryMaxPixels: 780_000,
     waterReflection: true,
-    waterReflectionScale: 0.42,
+    waterReflectionScale: 0.40,
     waterReflectionMaxWidth: 768,
-    shadowSize: 2048,
-    msaaSamples: 2,
-    bloomMaxWidth: 1024,
+    shadowSize: 1536,
+    msaaSamples: 0,
+    bloomMaxWidth: 896,
     bloomMips: 3,
     volAtmoScale: 0.40,
     volAtmoMaxPixels: 280_000,
@@ -394,17 +394,17 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     tier: 3,
     starburst: true,
     sunRays: true,
-    sunRaysScale: 0.52,
-    cloudSteps: 44,
-    cloudScale: 0.72,
-    cloudMaxPixels: 1_200_000,
-    cloudHistoryMaxPixels: 1_800_000,
+    sunRaysScale: 0.42,
+    cloudSteps: 38,
+    cloudScale: 0.58,
+    cloudMaxPixels: 820_000,
+    cloudHistoryMaxPixels: 1_250_000,
     waterReflection: true,
-    waterReflectionScale: 0.52,
+    waterReflectionScale: 0.48,
     waterReflectionMaxWidth: 960,
-    shadowSize: 2560,
-    msaaSamples: 4,
-    bloomMaxWidth: 1280,
+    shadowSize: 2048,
+    msaaSamples: 0,
+    bloomMaxWidth: 1024,
     bloomMips: 4,
     volAtmoScale: 0.42,
     volAtmoMaxPixels: 360_000,
@@ -419,9 +419,9 @@ const EFFECT_BUDGETS: readonly EffectBudget[] = [
     roadFieldSize: 2048,
     cloudColumnsWidth: 1024,
     cloudColumnsHeight: 512,
-    streetPropRadius: 350,
-    streetPropMaxCount: 14000,
-    voxelRoadTileCap: 64,
+    streetPropRadius: 300,
+    streetPropMaxCount: 11000,
+    voxelRoadTileCap: 48,
     forestImpostorAtlasSize: 512,
   },
   {
@@ -569,27 +569,28 @@ export function clampEffectsForMobile(
   preset: QualityPreset = 'auto',
 ): EffectBudget {
   if (!coarse || parseQualityPreset(preset) === 'ultra') return eff;
+  const auto = parseQualityPreset(preset) === 'auto';
   return {
     ...eff,
     msaaSamples: 0,
     waterReflection: false,
     waterReflectionScale: 0,
     waterReflectionMaxWidth: 0,
-    shadowSize: Math.min(eff.shadowSize, 1024),
-    roadFieldSize: Math.min(eff.roadFieldSize, 1024),
-    maxRenderPixels: Math.min(eff.maxRenderPixels, 1_350_000),
-    bloomMaxWidth: Math.min(eff.bloomMaxWidth, 640),
+    shadowSize: Math.min(eff.shadowSize, auto ? 768 : 1024),
+    roadFieldSize: Math.min(eff.roadFieldSize, auto ? 768 : 1024),
+    maxRenderPixels: Math.min(eff.maxRenderPixels, auto ? 850_000 : 1_350_000),
+    bloomMaxWidth: Math.min(eff.bloomMaxWidth, auto ? 512 : 640),
     bloomMips: Math.min(eff.bloomMips, 3),
-    cloudMaxPixels: Math.min(eff.cloudMaxPixels, 300_000),
-    cloudHistoryMaxPixels: Math.min(eff.cloudHistoryMaxPixels, 380_000),
+    cloudMaxPixels: Math.min(eff.cloudMaxPixels, auto ? 210_000 : 300_000),
+    cloudHistoryMaxPixels: Math.min(eff.cloudHistoryMaxPixels, auto ? 260_000 : 380_000),
     cloudColumnsWidth: Math.min(eff.cloudColumnsWidth, 512),
     cloudColumnsHeight: Math.min(eff.cloudColumnsHeight, 256),
     volAtmoMaxPixels: Math.min(eff.volAtmoMaxPixels, 160_000),
     volAtmoBlurPasses: 1,
-    forestCacheBytes: Math.min(eff.forestCacheBytes, 8_000_000),
-    terrainCacheLimit: Math.min(eff.terrainCacheLimit, 1),
-    streetPropMaxCount: Math.min(eff.streetPropMaxCount, 4500),
-    voxelRoadTileCap: Math.min(eff.voxelRoadTileCap, 16),
+    forestCacheBytes: Math.min(eff.forestCacheBytes, auto ? 4_000_000 : 8_000_000),
+    terrainCacheLimit: auto ? 0 : Math.min(eff.terrainCacheLimit, 1),
+    streetPropMaxCount: Math.min(eff.streetPropMaxCount, auto ? 2400 : 4500),
+    voxelRoadTileCap: Math.min(eff.voxelRoadTileCap, auto ? 0 : 16),
     forestImpostorAtlasSize: Math.min(eff.forestImpostorAtlasSize, 256),
   };
 }
@@ -604,17 +605,18 @@ export function clampBudgetForMobile(
   preset: QualityPreset = 'auto',
 ): RegionalQualityBudget {
   if (!coarse || parseQualityPreset(preset) === 'ultra') return budget;
+  const auto = parseQualityPreset(preset) === 'auto';
   return {
     ...budget,
-    detailRadius: Math.min(budget.detailRadius, 3.6),
-    skylineRadius: Math.min(budget.skylineRadius, 3.4),
+    detailRadius: Math.min(budget.detailRadius, auto ? 2.6 : 3.6),
+    skylineRadius: Math.min(budget.skylineRadius, auto ? 2.6 : 3.4),
     buildingConcurrency: Math.min(budget.buildingConcurrency, 2),
-    neighborhoodRadius: Math.min(budget.neighborhoodRadius, 3.6),
-    groundFar: Math.min(budget.groundFar, 36000),
-    groundLoad: Math.min(budget.groundLoad, 46000),
-    groundUnload: Math.min(budget.groundUnload, 54000),
+    neighborhoodRadius: Math.min(budget.neighborhoodRadius, auto ? 2.8 : 3.6),
+    groundFar: Math.min(budget.groundFar, auto ? 26_000 : 36000),
+    groundLoad: Math.min(budget.groundLoad, auto ? 34_000 : 46000),
+    groundUnload: Math.min(budget.groundUnload, auto ? 40_000 : 54000),
     groundConcurrency: Math.min(budget.groundConcurrency, 2),
-    photoRadius: Math.min(budget.photoRadius, 2) as 1 | 2 | 3,
+    photoRadius: Math.min(budget.photoRadius, auto ? 1 : 2) as 1 | 2 | 3,
   };
 }
 
@@ -683,8 +685,8 @@ export interface HeroQualityInput {
 
 /**
  * Pick initial Hero rendering quality scale (lite data path when < 0.75).
- * Lower-end phones (RAM <= 4 GB, cores <= 6, weak mobile GPU, or prior sustained tier-0 drop)
- * take the lite data path, while high-end phones (8 GB, 8+ cores) keep 0.85 full mobile quality.
+ * Auto touch devices use the mobile atlas even with a fast GPU. Full-resolution
+ * orthophotos remain resident after a frame-time downgrade, so choose at boot.
  * Explicit user presets (`lowest` / `low` / `medium` / `high` / `ultra`) override automatic classification.
  */
 export function detectHeroQuality({
@@ -721,7 +723,7 @@ export function detectHeroQuality({
     if (lowOrMidRam || modestCores || isWeakMobileGpu(renderer)) {
       return 0.68;
     }
-    return 0.85;
+    return 0.72;
   }
   if (width < 900 || (memoryGb !== undefined && memoryGb <= 4) || cores <= 4) {
     return 0.85;
@@ -737,15 +739,9 @@ export function detectQualityRange(spec: HardwareSpec): { initial: QualityTier; 
   }
   const lowRam = spec.memoryGb !== undefined && spec.memoryGb <= 2;
   const midRam = spec.memoryGb !== undefined && spec.memoryGb <= 4;
-  if (spec.coarse) {
-    const lowerPhone =
-      spec.quality < 0.75 ||
-      lowRam ||
-      midRam ||
-      spec.cores <= 6 ||
-      isWeakMobileGpu(renderer);
-    return lowerPhone ? { initial: 0, max: 1 } : { initial: 1, max: 2 };
-  }
+  // Start with the 256-segment terrain grid and thin core. Promote to
+  // tier 1 after sustained headroom without rebuilding those assets.
+  if (spec.coarse) return { initial: 0, max: 1 };
   if (lowRam || spec.cores <= 2) {
     return { initial: 0, max: 1 };
   }
@@ -829,13 +825,19 @@ export function createAdaptiveQuality(
   const renderer = spec.renderer ?? '';
   const strongGpu = STRONG_GPU.test(renderer);
   let preset: QualityPreset = parseQualityPreset(initialPreset);
-  let range = resolvePresetRange(baseRange, preset, renderer);
+  const presetRange = (next: QualityPreset): PresetRange => {
+    const resolved = resolvePresetRange(baseRange, next, renderer);
+    return spec.coarse && next === 'auto' ? { ...resolved, dprCap: 1.5 } : resolved;
+  };
+  let range = presetRange(preset);
   let tier: QualityTier = range.initial;
-  const minDpr = !SOFTWARE_RENDERER.test(renderer) && initialMaxDpr >= 1.75 && spec.quality >= 0.8 ? 1.25 : 0.75;
+  const mobileRetina = spec.coarse && spec.quality >= 0.72 && initialMaxDpr >= 1.5;
+  const minDpr = !SOFTWARE_RENDERER.test(renderer) && (mobileRetina || (initialMaxDpr >= 1.75 && spec.quality >= 0.8)) ? 1.25 : 0.75;
+  const dprFloor = (cap: number) => (cap >= (mobileRetina ? 1.5 : 1.75) ? minDpr : 0.75);
   let baseMaxDpr = Math.max(minDpr, initialMaxDpr);
   const computeMaxDpr = (rawMax: number, cap: number | null) => {
     const capped = cap !== null ? Math.min(rawMax, cap) : rawMax;
-    const floor = capped >= 1.75 ? minDpr : 0.75;
+    const floor = dprFloor(capped);
     return Math.max(floor, capped);
   };
   let maxDpr = computeMaxDpr(baseMaxDpr, range.dprCap);
@@ -883,7 +885,7 @@ export function createAdaptiveQuality(
 
   // Coarse 0.25x DPR rungs keep canvas/FBO reallocations rare (at most 3 steps from 2.0x -> 1.25x).
   const dprStep = 0.25;
-  const activeMinDpr = () => (maxDpr >= 1.75 ? minDpr : 0.75);
+  const activeMinDpr = () => dprFloor(maxDpr);
   const snapDownDpr = (current: number, floor: number) => {
     const stepped = Math.floor((current - 1e-4) / dprStep) * dprStep;
     const next = Math.min(current - dprStep, stepped);
@@ -944,7 +946,7 @@ export function createAdaptiveQuality(
       const prevDpr = pixelRatio;
       const prevRange = range;
       preset = normalized;
-      range = resolvePresetRange(baseRange, preset, renderer);
+      range = presetRange(preset);
       slowSeconds = 0;
       fastSeconds = 0;
       dprSlowSeconds = 0;
@@ -995,7 +997,7 @@ export function createAdaptiveQuality(
     setMaxDpr(nextMax: number) {
       baseMaxDpr = Math.max(0.75, nextMax);
       const clamped = computeMaxDpr(baseMaxDpr, range.dprCap);
-      const floor = clamped >= 1.75 ? minDpr : 0.75;
+      const floor = dprFloor(clamped);
       const prevMax = maxDpr;
       maxDpr = clamped;
       if (pixelRatio > clamped) {

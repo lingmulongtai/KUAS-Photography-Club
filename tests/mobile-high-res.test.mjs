@@ -339,18 +339,18 @@ test('createLabels eliminates periodic avoid() reflows and short-circuits steady
   );
 });
 
-test('Mobile OLED quality pipeline configures 0.85 quality, 2.0x DPR, 3072px tight orbit shadows, and full steady clouds', () => {
+test('Mobile auto quality pipeline uses 0.72 mobile-atlas auto, 1.5x DPR, tight tier 0/1 bounds, and full steady clouds', () => {
   const mobileQuality = detectHeroQuality({ coarse: true, cores: 8, memoryGb: 8, width: 390 });
-  assert.equal(mobileQuality, 0.85);
+  assert.equal(mobileQuality, 0.72);
   const range = detectQualityRange({ cores: 8, memoryGb: 8, coarse: true, width: 390, quality: mobileQuality });
-  assert.deepEqual(range, { initial: 1, max: 2 });
-  assert.equal(regionalBudgetForTier(range.initial).photoMaxZoom, 17);
+  assert.deepEqual(range, { initial: 0, max: 1 });
+  assert.equal(regionalBudgetForTier(range.initial).photoMaxZoom, 16);
 
   const aq = createAdaptiveQuality(
     { cores: 8, memoryGb: 8, coarse: true, width: 390, quality: mobileQuality },
-    2.0,
+    1.5,
   );
-  assert.equal(aq.pixelRatio, 2.0);
+  assert.equal(aq.pixelRatio, 1.5);
 
   const home = read('src/scripts/hero/home.ts');
   assert.match(home, /detectHeroQuality\(\{\s*coarse,\s*cores,/);
@@ -361,7 +361,7 @@ test('Mobile OLED quality pipeline configures 0.85 quality, 2.0x DPR, 3072px tig
   const scene = read('src/scripts/hero/scene.ts');
   assert.match(scene, /opts\.quality\s*<\s*0\.75\s*\?\s*1\.5\s*:\s*coarse\s*\?\s*2\.0\s*:\s*2\.25/);
   assert.match(scene, /createSunShadow\(renderer,\s*scene,\s*env,\s*adaptiveQuality\.effects\.shadowSize(?:,\s*sharedShaderWarmup)?\)/);
-  assert.match(scene, /opts\.quality\s*>=\s*0\.95\s*\?\s*640\s*:\s*opts\.quality\s*>\s*0\.75\s*\?\s*576\s*:\s*400/);
+  assert.match(scene, /opts\.quality\s*>=\s*0\.95\s*\?\s*512\s*:\s*opts\.quality\s*>\s*0\.75\s*\?\s*448\s*:\s*384/);
   assert.match(scene, /opts\.quality\s*>=\s*0\.95\s*&&\s*maxTextureSize\s*>=\s*4096\s*\?\s*atlas\s*:\s*opts\.quality\s*>\s*0\.75\s*&&\s*maxTextureSize\s*>=\s*4096\s*\?\s*atlas\.compact\s*:\s*atlas\.mobile/);
   assert.match(scene, /terrain\.setAerialCity\(full,\s*targetBasinVariant\.sheets\);/);
   assert.doesNotMatch(scene, /basin\.texture\.dispose\(\)/);

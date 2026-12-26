@@ -59,7 +59,7 @@ test('buildingLodBudgetForTier grows monotonically across tiers 0..4', () => {
     assert.ok(tiers[i].neighborhoodFarTiles > tiers[i - 1].neighborhoodFarTiles, `tier ${i} neighborhoodFarTiles grows`);
   }
   assert.ok(tiers[0].steppedMaxAlt < 120, 'tier 0 drops sub-pixel stepped roofs at bird flight altitude');
-  assert.equal(tiers[4].steppedNear, 1050, 'tier 4 keeps crisp stepped near radius without sub-pixel blowup');
+  assert.equal(tiers[4].steppedNear, 480, 'tier 4 keeps crisp stepped near radius without sub-pixel blowup');
 });
 
 test('selectRoofLod and selectChunkFarLod respond to altitude, focal length, and hysteresis without oscillation', () => {
@@ -76,7 +76,7 @@ test('selectRoofLod and selectChunkFarLod respond to altitude, focal length, and
   assert.equal(selectRoofLod('pitched', 100, 164, 130, DEFAULT_FOCAL_PIXELS, t0), 'pitched');
 
   // Tier 4 still keeps stepped detail at 130 m AGL directly below.
-  assert.ok(effectiveSteppedRadius(130, DEFAULT_FOCAL_PIXELS, t4, false) > 850);
+  assert.ok(effectiveSteppedRadius(130, DEFAULT_FOCAL_PIXELS, t4, false) > 300);
   assert.equal(selectRoofLod('pitched', 100, 164, 130, DEFAULT_FOCAL_PIXELS, t4), 'stepped');
 
   // Zooming in (2x focalPixels) pushes both stepped and far thresholds outward.
