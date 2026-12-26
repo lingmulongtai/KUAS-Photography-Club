@@ -456,6 +456,32 @@ export const HARBOR_LANES: readonly HarborLaneSpec[] = Object.freeze([
       [26.2310, 127.6480],
     ],
   },
+  // Otaru Harbor: historic bay sightseeing cruise outside the canal breakwater
+  {
+    id: 'otaru-harbor-cruise',
+    harbor: 'Otaru Harbor',
+    speedMps: 6.2,
+    shipScale: 0.95,
+    hullType: 0,
+    waypoints: [
+      [43.2035, 141.0095],
+      [43.2062, 141.0165],
+      [43.2015, 141.0210],
+    ],
+  },
+  // Tsunoshima Strait: emerald-sea sightseeing boat passing cleanly beneath the central arch
+  {
+    id: 'tsunoshima-strait-boat',
+    harbor: 'Tsunoshima Strait',
+    speedMps: 5.8,
+    shipScale: 0.85,
+    hullType: 0,
+    waypoints: [
+      [34.3590, 130.8965],
+      [34.3548, 130.8926],
+      [34.3502, 130.8886],
+    ],
+  },
 ]);
 
 export const GUARANTEED_TRAFFIC_ROADS: readonly GuaranteedRoadSpec[] = Object.freeze([
@@ -739,6 +765,13 @@ export const NATIONWIDE_PARK_ZONES: readonly NationwideParkSpec[] = Object.freez
   { id: 'okinawa-shuri-hills', name: 'Shuri Castle Hills & Sueyoshi', lat: 26.2215, lon: 127.7165, radiusM: 440, biome: 'okinawa-palm', treeCount: 260, cherryShare: 0.0, mapleBoost: 0.0 },
   { id: 'okinawa-yogi-shikinaen', name: 'Naha Yogi Park & Shikinaen Garden', lat: 26.2055, lon: 127.7095, radiusM: 420, biome: 'okinawa-palm', treeCount: 230, cherryShare: 0.0, mapleBoost: 0.0 },
   { id: 'hakone-ashi', name: 'Lake Ashi Shrine Pines', lat: 35.2051, lon: 139.0262, radiusM: 185, biome: 'honshu-cedar', treeCount: 126, cherryShare: 0.09, mapleBoost: 0.38 },
+  // Wave 3 iconic photography groves
+  { id: 'kamakura-kotokuin-hills', name: 'Kamakura Kotoku-in Cedar & Sakura Hills', lat: 35.3182, lon: 139.5355, radiusM: 380, biome: 'honshu-cedar', treeCount: 240, cherryShare: 0.34, mapleBoost: 0.55 },
+  { id: 'nikko-toshogu-cedars', name: 'Nikko Toshogu Ancient Cedar Sanctuary', lat: 36.7595, lon: 139.5988, radiusM: 520, biome: 'honshu-cedar', treeCount: 340, cherryShare: 0.14, mapleBoost: 0.72 },
+  { id: 'ise-naiku-forest', name: 'Ise Jingu Naiku Sacred Cedar Forest', lat: 34.4562, lon: 136.7305, radiusM: 560, biome: 'honshu-cedar', treeCount: 360, cherryShare: 0.12, mapleBoost: 0.42 },
+  { id: 'izumo-taisha-pines', name: 'Izumo Taisha Pine Sanctuary', lat: 35.4038, lon: 132.6855, radiusM: 440, biome: 'honshu-cedar', treeCount: 260, cherryShare: 0.18, mapleBoost: 0.35 },
+  { id: 'kumamoto-castle-sakura', name: 'Kumamoto Castle Sakura Park', lat: 32.8062, lon: 130.7058, radiusM: 420, biome: 'broadleaf', treeCount: 280, cherryShare: 0.72, mapleBoost: 0.30 },
+  { id: 'ginzan-canyon-forest', name: 'Ginzan Onsen Valley Slopes', lat: 38.5712, lon: 140.5318, radiusM: 480, biome: 'honshu-cedar', treeCount: 300, cherryShare: 0.16, mapleBoost: 0.78 },
 ]);
 
 /* ---------- Constants & Precomputed Polyline Structures ---------- */

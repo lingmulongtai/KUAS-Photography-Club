@@ -1,5 +1,5 @@
 /**
- * Dedicated Web Worker & pure voxel sculpt engine for Nationwide Japan Landmarks (34 iconic monuments).
+ * Dedicated Web Worker & pure voxel sculpt engine for Nationwide Japan Landmarks (44 iconic monuments).
  *
  * - Runs heavy DenseVoxelGrid sculpting + `hollow()` + Greedy Meshing off the main thread
  *   and transfers flat Float32Array / Uint32Array buffers zero-copy back to `nationwide-landmarks.ts`.
@@ -24,6 +24,11 @@ import {
   buildSapporoOdoriEnsembleRaw,
   buildGoryokakuStarFortRaw,
   buildHakodateSummitRaw,
+  buildTokyoStationRaw,
+  buildKamakuraDaibutsuRaw,
+  buildNikkoToshoguRaw,
+  buildOtaruCanalRaw,
+  buildGinzanOnsenRaw,
 } from './nationwide-landmarks-east.ts';
 import {
   buildShirakawagoVillageRaw,
@@ -35,6 +40,11 @@ import {
   buildFukuokaMomochiRaw,
   buildShuriCastleUpgradedRaw,
   buildNagoyaCastleUpgradedRaw,
+  buildIseJinguUjibashiRaw,
+  buildKurashikiBikanRaw,
+  buildIzumoTaishaRaw,
+  buildKumamotoCastleRaw,
+  buildTsunoshimaBridgeRaw,
 } from './nationwide-landmarks-west.ts';
 
 export type NationwideLandmarkId =
@@ -71,7 +81,17 @@ export type NationwideLandmarkId =
   | 'hiroshima-genbaku-dome'
   | 'miyajima-pagoda'
   | 'matsuyama-dogo'
-  | 'fukuoka-momochi';
+  | 'fukuoka-momochi'
+  | 'tokyo-station'
+  | 'kamakura-daibutsu'
+  | 'nikko-toshogu'
+  | 'otaru-canal'
+  | 'ginzan-onsen'
+  | 'ise-jingu-ujibashi'
+  | 'kurashiki-bikan'
+  | 'izumo-taisha'
+  | 'kumamoto-castle'
+  | 'tsunoshima-bridge';
 
 export type NationwideLandmarkWorkerRequest = {
   type: 'build';
@@ -2858,6 +2878,26 @@ export function buildNationwideLandmarkRaw(id: NationwideLandmarkId): RawVoxelMe
       return buildMatsuyamaDogoRaw();
     case 'fukuoka-momochi':
       return buildFukuokaMomochiRaw();
+    case 'tokyo-station':
+      return buildTokyoStationRaw();
+    case 'kamakura-daibutsu':
+      return buildKamakuraDaibutsuRaw();
+    case 'nikko-toshogu':
+      return buildNikkoToshoguRaw();
+    case 'otaru-canal':
+      return buildOtaruCanalRaw();
+    case 'ginzan-onsen':
+      return buildGinzanOnsenRaw();
+    case 'ise-jingu-ujibashi':
+      return buildIseJinguUjibashiRaw();
+    case 'kurashiki-bikan':
+      return buildKurashikiBikanRaw();
+    case 'izumo-taisha':
+      return buildIzumoTaishaRaw();
+    case 'kumamoto-castle':
+      return buildKumamotoCastleRaw();
+    case 'tsunoshima-bridge':
+      return buildTsunoshimaBridgeRaw();
     default: {
       const exhaustive: never = id;
       throw new Error(`Unknown nationwide landmark id: ${String(exhaustive)}`);

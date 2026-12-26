@@ -15,7 +15,9 @@ export type NationwideReflectionSiteId =
   | 'hakataBay'
   | 'hakodateBay'
   | 'hiroshimaRiver'
-  | 'kagoshimaBay';
+  | 'kagoshimaBay'
+  | 'tsunoshimaSea'
+  | 'otaruHarbor';
 export type ReflectionSiteId = KansaiReflectionSiteId | NationwideReflectionSiteId;
 
 export interface ReflectionSite {
@@ -139,6 +141,10 @@ export const REFLECTION_SITES: readonly ReflectionSite[] = [
   makeNationwideSite('hiroshimaRiver', 34.3955, 132.4530, 0.0, 1200, 1400, 5000, 500, 4.0, 0.86),
   // Kagoshima Kinko Bay looking toward Sakurajima Volcano (~7 km x 6 km)
   makeNationwideSite('kagoshimaBay', 31.5880, 130.6000, 0.0, 3800, 3500, 14000, 1000, 4.0, 0.84),
+  // Tsunoshima Bridge turquoise coastal strait (~4 km x 4 km)
+  makeNationwideSite('tsunoshimaSea', 34.3547, 130.8925, 0.0, 2200, 2200, 8500, 750, 4.0, 0.88),
+  // Otaru Harbor & Canal waterfront (~3 km x 3 km)
+  makeNationwideSite('otaruHarbor', 43.2005, 141.0065, 0.0, 1800, 1800, 6500, 600, 4.0, 0.84),
 ];
 
 const _invProj = new THREE.Matrix4();

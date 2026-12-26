@@ -1,5 +1,5 @@
 /**
- * Central, West & South Japan Bespoke Orthogonal Voxel Landmarks (9 Pure Builders).
+ * Central, West & South Japan Bespoke Orthogonal Voxel Landmarks (14 Pure Builders).
  *
  * Pure TypeScript (no DOM / WebGL side effects) intended for import by
  * `nationwide-landmarks.worker.ts` and direct Node.js verification tests.
@@ -301,6 +301,49 @@ const COL = {
   shachihokoGold: [0.78, 0.56, 0.10] as LinearRGB,
   shachihokoGlow: [1.0, 0.76, 0.18] as LinearRGB,
   sorinBronze: [0.56, 0.42, 0.14] as LinearRGB,
+
+  // Ise Jingu Ujibashi (Hinoki Cypress, Clear Isuzu River & Ancient Ise Sugi Cedars)
+  hinokiPale: [0.64, 0.50, 0.31] as LinearRGB,
+  hinokiMid: [0.50, 0.37, 0.21] as LinearRGB,
+  hinokiShade: [0.34, 0.24, 0.13] as LinearRGB,
+  isuzuRiverClear: [0.022, 0.125, 0.155] as LinearRGB,   // g/b = 0.81 < 1.6
+  isuzuRiverShallow: [0.048, 0.185, 0.175] as LinearRGB, // g/b = 1.06 < 1.6
+  iseSugiDark: [0.020, 0.052, 0.036] as LinearRGB,       // g/b = 1.44 <= 1.50 (evergreen)
+  iseSugiMid: [0.032, 0.082, 0.056] as LinearRGB,        // g/b = 1.46 <= 1.50
+  iseSugiLight: [0.048, 0.118, 0.080] as LinearRGB,      // g/b = 1.48 <= 1.50
+
+  // Kurashiki Bikan Quarter (Lime Plaster, Granite, Canal & Classic Emerald Willows)
+  plasterWhite: [0.70, 0.69, 0.66] as LinearRGB,
+  graniteLight: [0.46, 0.46, 0.45] as LinearRGB,
+  graniteDark: [0.22, 0.225, 0.23] as LinearRGB,
+  kurashikiCanal: [0.018, 0.056, 0.062] as LinearRGB,    // g/b = 0.90 < 1.6
+  willowDark: [0.052, 0.078, 0.032] as LinearRGB,        // g/r = 1.50 <= 1.50 (year-round willow green)
+  willowMid: [0.092, 0.136, 0.044] as LinearRGB,         // g/r = 1.48 <= 1.50
+  willowLight: [0.145, 0.214, 0.058] as LinearRGB,       // g/r = 1.48 <= 1.50
+
+  // Izumo Taisha Kaguraden (Hiwadabuki Bark Roof, Patinated Bronze & Great Shimenawa)
+  hiwadabukiDark: [0.068, 0.046, 0.032] as LinearRGB,
+  hiwadabukiMid: [0.118, 0.080, 0.052] as LinearRGB,
+  hiwadabukiEdge: [0.36, 0.28, 0.19] as LinearRGB,
+  bronzeDark: [0.055, 0.068, 0.058] as LinearRGB,        // g/b = 1.17 < 1.6
+  bronzePatina: [0.085, 0.135, 0.105] as LinearRGB,      // g/b = 1.29 < 1.6
+  shimenawaGold: [0.64, 0.46, 0.15] as LinearRGB,
+  shimenawaOchre: [0.45, 0.31, 0.10] as LinearRGB,
+  shimenawaShadow: [0.28, 0.19, 0.065] as LinearRGB,
+  sacredGravel: [0.49, 0.47, 0.42] as LinearRGB,
+
+  // Kumamoto Castle (Curved Basalt Musha-gaeshi Ramparts)
+  basaltDark: [0.072, 0.074, 0.078] as LinearRGB,
+  basaltMid: [0.135, 0.138, 0.145] as LinearRGB,
+  basaltQuoin: [0.23, 0.235, 0.242] as LinearRGB,
+
+  // Tsunoshima Ohashi (Crisp Coastal Concrete & Vivid Emerald-Turquoise Sandbar)
+  bridgeWhite: [0.68, 0.695, 0.705] as LinearRGB,
+  bridgeGirder: [0.50, 0.52, 0.54] as LinearRGB,
+  seaTurquoiseShallow: [0.028, 0.285, 0.245] as LinearRGB, // g/b = 1.16 < 1.6
+  seaEmeraldMid: [0.018, 0.195, 0.215] as LinearRGB,       // g/b = 0.91 < 1.6
+  seaDeepTeal: [0.014, 0.095, 0.155] as LinearRGB,         // g/b = 0.61 < 1.6
+  sandPale: [0.58, 0.54, 0.42] as LinearRGB,
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -2589,6 +2632,1316 @@ export function buildNagoyaCastleUpgradedRaw(): RawVoxelMesh {
   grid.set(wallX1 - 1, courtTop + 5, wallZ1 - 1, lanternWarm);
   grid.set(wallX0 + 1, courtTop + 5, wallZ1 - 1, lanternWarm);
   grid.set(wallX1 - 1, courtTop + 5, wallZ0 + 1, lanternWarm);
+
+  return meshVoxelGrid(grid, pal, {
+    voxelSize: s,
+    origin: [-cx * s, -skirtV * s, -cz * s],
+    emitBottomAtZero: false,
+    greedy: true,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 10. Ise Jingu Naiku — Uji Bridge & Grand Hinoki Shinmei Torii (16 m, voxelSize = 0.75 m)
+// ---------------------------------------------------------------------------
+
+export function buildIseJinguUjibashiRaw(): RawVoxelMesh {
+  const s = 0.75;
+  const skirtV = 5; // -3.75 m riverbed & stone bank skirt
+  const nx = 69; // 51.75 m E-W river channel width
+  const nz = 149; // 111.75 m N-S bridge + twin torii sanctuaries
+  const topV = skirtV + Math.round(16 / s) - 1; // 21 * 0.75 = 15.75 m (-1.6%)
+  const ny = topV + 2;
+  const icx = Math.floor(nx / 2); // 34
+  const icz = Math.floor(nz / 2); // 74
+  const cx = icx + 0.5;
+  const cz = icz + 0.5;
+
+  const grid = new DenseVoxelGrid(nx, ny, nz);
+  const pal = new VoxelPalette();
+  const riverClear = pal.add({ rgb: COL.isuzuRiverClear });
+  const riverShallow = pal.add({ rgb: COL.isuzuRiverShallow });
+  const stoneLight = pal.add({ rgb: COL.ishigakiLight });
+  const stoneDark = pal.add({ rgb: COL.ishigakiDark });
+  const gravel = pal.add({ rgb: COL.sacredGravel });
+  const pebble = pal.add({ rgb: VOXEL_PALETTE.riverStoneLight });
+  const earth = pal.add({ rgb: COL.earthDark });
+  const moss = pal.add({ rgb: COL.grassMuted });
+  const hinokiPale = pal.add({ rgb: COL.hinokiPale });
+  const hinokiMid = pal.add({ rgb: COL.hinokiMid });
+  const hinokiShade = pal.add({ rgb: COL.hinokiShade });
+  const woodAged = pal.add({ rgb: VOXEL_PALETTE.woodAged });
+  const giboshiBronze = pal.add({ rgb: COL.sorinBronze });
+  const giboshiGold = pal.add({ rgb: COL.shachihokoGold });
+  const lanternWarm = pal.add({ rgb: VOXEL_PALETTE.lanternCore, emit: 1.65 });
+  const bark = pal.add({ rgb: VOXEL_PALETTE.sakuraBark });
+  const sugiDark = pal.add({ rgb: COL.iseSugiDark });
+  const sugiMid = pal.add({ rgb: COL.iseSugiMid });
+  const sugiLight = pal.add({ rgb: COL.iseSugiLight });
+  const leafDark = pal.add({ rgb: COL.seasonLeafDark });
+  const leafMid = pal.add({ rgb: COL.seasonLeafMid });
+  const leafLight = pal.add({ rgb: COL.seasonLeafLight });
+
+  const bankY = skirtV + 3; // +2.25 m above Isuzu River waterline
+
+  // 1. Clear Blue-Teal Isuzu River Channel, Pebble Riverbars & Stone Revetment Banks
+  grid.fillBox(0, 0, 0, nx - 1, skirtV - 1, nz - 1, stoneDark);
+  grid.fillBox(0, skirtV, 0, nx - 1, skirtV, nz - 1, riverClear);
+
+  // Sunlit shallow crystal-teal water shelves & natural pebble bars along upstream/downstream edges
+  grid.fillBox(0, skirtV, 24, 15, skirtV, 44, riverShallow);
+  grid.fillBox(0, skirtV, 26, 10, skirtV, 36, pebble);
+  grid.fillBox(nx - 18, skirtV, 84, nx - 1, skirtV, 118, riverShallow);
+  grid.fillBox(nx - 12, skirtV, 94, nx - 1, skirtV, 112, pebble);
+  grid.fillBox(4, skirtV, 104, 19, skirtV, 122, riverShallow);
+  grid.fillBox(nx - 16, skirtV, 26, nx - 1, skirtV, 42, riverShallow);
+
+  // Inner Sacred Naiku Forest Bank (-Z: z = 0..22)
+  grid.fillBox(0, skirtV, 0, nx - 1, bankY - 1, 20, earth);
+  grid.fillBox(0, bankY, 0, nx - 1, bankY, 20, moss);
+  // Gently terraced sanctuary forest floor rising at the far -Z edge
+  grid.fillBox(0, bankY + 1, 0, icx - 10, bankY + 1, 9, moss);
+  grid.fillBox(icx + 10, bankY + 1, 0, nx - 1, bankY + 1, 9, moss);
+  // Natural battered stone revetment facing the Isuzu River (z = 20..23)
+  grid.fillBox(0, skirtV, 21, nx - 1, bankY - 1, 22, stoneDark);
+  grid.fillBox(0, bankY - 1, 20, nx - 1, bankY, 21, stoneLight);
+  grid.fillBox(0, skirtV, 23, nx - 1, skirtV + 1, 23, stoneDark);
+  // Pale sacred raked gravel approach path (-Z sanctuary side)
+  grid.fillBox(icx - 7, bankY, 0, icx + 7, bankY, 21, gravel);
+  grid.fillBox(icx - 8, bankY, 0, icx - 8, bankY, 21, stoneLight);
+  grid.fillBox(icx + 8, bankY, 0, icx + 8, bankY, 21, stoneLight);
+
+  // Outer Public Oharaimachi Plaza Bank (+Z: z = 126..148)
+  grid.fillBox(0, skirtV, 128, nx - 1, bankY - 1, nz - 1, earth);
+  grid.fillBox(0, bankY, 128, nx - 1, bankY, nz - 1, gravel);
+  // Subtle green moss planters along outer plaza edges
+  grid.fillBox(0, bankY, 130, 14, bankY, nz - 1, moss);
+  grid.fillBox(nx - 15, bankY, 130, nx - 1, bankY, nz - 1, moss);
+  // Natural stone revetment facing the river (z = 125..128)
+  grid.fillBox(0, skirtV, 126, nx - 1, bankY - 1, 127, stoneDark);
+  grid.fillBox(0, bankY - 1, 127, nx - 1, bankY, 128, stoneLight);
+  grid.fillBox(0, skirtV, 125, nx - 1, skirtV + 1, 125, stoneDark);
+
+  // Stone bridge abutments projecting cleanly into the river edges
+  grid.fillBox(icx - 6, skirtV, 18, icx + 6, bankY, 22, stoneLight);
+  grid.fillBox(icx - 6, skirtV, 126, icx + 6, bankY, 130, stoneLight);
+
+  // 2. Gracefully Arched 100 m Unpainted Pale Hinoki Cypress Uji Bridge (z = 18..130)
+  const bridgeZ0 = 18;
+  const bridgeZ1 = 130;
+  const halfSpan = (bridgeZ1 - bridgeZ0) * 0.5; // 56 voxels
+  const bridgeDeckY = (z: number): number => {
+    const u = (z - icz) / halfSpan;
+    const arch = Math.max(0, 1 - u * u);
+    return bankY + Math.round(4 * arch);
+  };
+
+  // Timber trestle river piers & iconic upstream triangular Kiyoke flood-breakers (-X upstream side)
+  const pierZs = [34, 50, 66, 82, 98, 114] as const;
+  for (const pz of pierZs) {
+    const dy = bridgeDeckY(pz);
+    // 3 heavy cypress timber pier legs descending into riverbed beneath bridge
+    for (const px of [icx - 4, icx, icx + 4]) {
+      grid.fillBox(px, 0, pz, px, dy - 1, pz + 1, woodAged);
+    }
+    // Cross-beam pier cap & mid-water sway brace
+    grid.fillBox(icx - 5, dy - 1, pz, icx + 5, dy - 1, pz + 1, hinokiShade);
+    grid.fillBox(icx - 4, skirtV + 2, pz, icx + 4, skirtV + 2, pz, woodAged);
+
+    // Traditional upstream triangular wooden `kiyoke` (flood-breaker pilings protecting each pier!)
+    const kxApex = icx - 14;
+    const kxRear = icx - 10;
+    const kTop = skirtV + 4;
+    grid.fillBox(kxApex, 0, pz, kxApex, kTop, pz, woodAged);
+    grid.fillBox(kxRear, 0, pz - 2, kxRear, kTop, pz - 2, woodAged);
+    grid.fillBox(kxRear, 0, pz + 2, kxRear, kTop, pz + 2, woodAged);
+    // Horizontal & angled timber flood-deflector beams binding the kiyoke triangle
+    drawStrut(grid, kxApex, kTop - 1, pz, kxRear, kTop, pz - 2, 0, hinokiShade);
+    drawStrut(grid, kxApex, kTop - 1, pz, kxRear, kTop, pz + 2, 0, hinokiShade);
+    drawStrut(grid, kxApex, skirtV + 1, pz, kxRear, skirtV + 2, pz - 2, 0, woodAged);
+    drawStrut(grid, kxApex, skirtV + 1, pz, kxRear, skirtV + 2, pz + 2, 0, woodAged);
+  }
+
+  // Arched pale blond hinoki deck, timber stringers, open balustrades & golden-bronze Giboshi finials
+  for (let z = bridgeZ0; z <= bridgeZ1; z++) {
+    const dy = bridgeDeckY(z);
+    // Under-deck timber stringer beam
+    grid.fillBox(icx - 5, dy - 1, z, icx + 5, dy - 1, z, hinokiShade);
+    // Pale unpainted hinoki cypress plank deck (11 voxels = 8.25 m wide)
+    grid.fillBox(icx - 4, dy, z, icx + 4, dy, z, hinokiPale);
+    grid.set(icx - 5, dy, z, hinokiMid);
+    grid.set(icx + 5, dy, z, hinokiMid);
+    // Open traditional hinoki balustrade (`rankan`) — continuous upper rail + crisp posts every 8 voxels
+    for (const side of [-5, 5]) {
+      grid.set(icx + side, dy + 2, z, hinokiPale); // top handrail
+      if ((z - bridgeZ0) % 8 === 0) {
+        grid.set(icx + side, dy + 1, z, hinokiMid); // vertical balustrade stanchion
+      }
+    }
+  }
+
+  // Rhythmic main balustrade posts crowned with gleaming golden-bronze Giboshi finials (8 per side = 16 total)
+  const giboshiZs = [18, 34, 50, 66, 82, 98, 114, 130] as const;
+  for (const gz of giboshiZs) {
+    const dy = bridgeDeckY(gz);
+    for (const side of [-5, 5]) {
+      grid.fillBox(icx + side, dy, gz, icx + side, dy + 2, gz, hinokiMid);
+      grid.set(icx + side, dy + 3, gz, giboshiBronze);
+      if (gz === 18 || gz === 130 || gz === 66 || gz === 82) {
+        grid.set(icx + side, dy + 4, gz, giboshiGold);
+      }
+    }
+  }
+
+  // 3. Twin Monumental Shinmei-zukuri Grand Hinoki Torii Gates (+Z outer & -Z inner sanctuary!)
+  const buildShinmeiTorii = (tz: number) => {
+    const ty0 = bankY + 1;
+    const postH = 10; // ~7.5 m tall above plaza
+    // Dark weathered granite column bases
+    grid.fillBox(icx - 6, ty0, tz, icx - 5, ty0, tz + 1, stoneDark);
+    grid.fillBox(icx + 5, ty0, tz, icx + 6, ty0, tz + 1, stoneDark);
+    // Straight square unpainted pale hinoki pillars (2x2 voxels)
+    grid.fillBox(icx - 6, ty0 + 1, tz, icx - 5, ty0 + postH - 1, tz + 1, hinokiPale);
+    grid.fillBox(icx + 5, ty0 + 1, tz, icx + 6, ty0 + postH - 1, tz + 1, hinokiPale);
+    // Straight `nuki` tie-beam passing cleanly through both posts
+    grid.fillBox(icx - 9, ty0 + postH - 3, tz, icx + 9, ty0 + postH - 3, tz + 1, hinokiMid);
+    // Central `gakuzuka` timber strut between nuki and kasagi
+    grid.fillBox(icx, ty0 + postH - 2, tz, icx, ty0 + postH - 1, tz + 1, hinokiMid);
+    // Straight overhanging Shinmei-zukuri `kasagi` top lintel (strictly straight, zero curve!)
+    grid.fillBox(icx - 10, ty0 + postH - 1, tz, icx + 10, ty0 + postH - 1, tz + 1, hinokiMid);
+    grid.fillBox(icx - 11, ty0 + postH, tz, icx + 11, ty0 + postH, tz + 1, hinokiPale);
+  };
+  buildShinmeiTorii(135); // Outer +Z Grand Torii Gate (photographer looks -Z right through this!)
+  buildShinmeiTorii(12);  // Inner -Z Naiku Sacred Sanctuary Torii Gate
+
+  // 4. Warm Stone Approach Lanterns (`Toro`, emit: 1.65) along the Gravel Plaza & Inner Approach
+  const placeStoneLantern = (lx: number, lz: number) => {
+    grid.fillBox(lx, bankY + 1, lz, lx, bankY + 2, lz, stoneDark);
+    grid.set(lx, bankY + 3, lz, lanternWarm);
+    grid.fillBox(lx - 1, bankY + 4, lz - 1, lx + 1, bankY + 4, lz + 1, stoneLight);
+  };
+  for (const [lx, lz] of [
+    [icx - 9, 139],
+    [icx + 9, 139],
+    [icx - 9, 145],
+    [icx + 9, 145],
+    [icx - 9, 17],
+    [icx + 9, 17],
+  ] as const) {
+    placeStoneLantern(lx, lz);
+  }
+
+  // 5. Towering Ancient Dark-Green Ise Sugi Cedars (up to topV = 15.75 m, evergreen-safe) + Seasonal Accents
+  const plantIseSugi = (tx: number, baseY: number, tz: number, totalH: number, baseR: number) => {
+    const crownTop = Math.min(topV, baseY + totalH);
+    const trunkTop = Math.min(crownTop - 3, baseY + Math.max(4, Math.round(totalH * 0.42)));
+    // Sturdy ancient cedar trunk
+    grid.fillBox(tx, baseY, tz, tx + 1, trunkTop, tz + 1, bark);
+    // Multi-tiered towering cedar canopy (clean layered blocks keep greedy triangles lean!)
+    const layers = Math.max(4, Math.floor((crownTop - trunkTop + 2) / 2));
+    for (let li = 0; li < layers; li++) {
+      const y0 = trunkTop - 1 + li * 2;
+      const y1 = Math.min(crownTop, y0 + 1);
+      if (y0 > crownTop) break;
+      const t = li / Math.max(1, layers - 1);
+      const r = Math.max(1, Math.round(baseR * (1 - t * 0.78)));
+      const mat = t > 0.65 ? sugiLight : t < 0.25 ? sugiDark : sugiMid;
+      grid.fillBox(tx - r + 1, y0, tz - r + 1, tx + r, y1, tz + r, mat);
+    }
+    grid.set(tx, crownTop, tz, sugiLight);
+  };
+
+  // Dense ancient sacred cedar backdrop framing the -Z Naiku sanctuary bank (leaving center view open)
+  const backCedars: readonly [number, number, number, number][] = [
+    [6, 5, 16, 5],
+    [15, 4, 17, 5],
+    [22, 7, 15, 4],
+    [45, 7, 15, 4],
+    [53, 4, 17, 5],
+    [62, 5, 16, 5],
+    [8, 15, 13, 4],
+    [18, 16, 12, 4],
+    [49, 16, 12, 4],
+    [60, 15, 13, 4],
+    [30, 3, 17, 4],
+    [38, 3, 17, 4],
+  ];
+  for (const [tx, tz, h, r] of backCedars) {
+    plantIseSugi(tx, bankY + 1, tz, h, r);
+  }
+  // Framing cedars on the outer edges of the +Z Oharaimachi plaza (clear of the Torii sightline)
+  plantIseSugi(6, bankY + 1, 134, 12, 4);
+  plantIseSugi(62, bankY + 1, 135, 13, 4);
+  plantIseSugi(7, bankY + 1, 144, 11, 4);
+  plantIseSugi(61, bankY + 1, 144, 11, 4);
+
+  // Subtle seasonal broadleaf / maple foliage accents (g > max(r, b) * 1.65 for fxMode = 5)
+  plantSeasonalTree(grid, 14, bankY + 1, 137, 4, 3.0, 2.4, bark, leafDark, leafMid, leafLight);
+  plantSeasonalTree(grid, 55, bankY + 1, 138, 4, 3.0, 2.4, bark, leafDark, leafMid, leafLight);
+  plantSeasonalTree(grid, 13, bankY + 1, 11, 5, 3.2, 2.6, bark, leafDark, leafMid, leafLight);
+  plantSeasonalTree(grid, 56, bankY + 1, 11, 5, 3.2, 2.6, bark, leafDark, leafMid, leafLight);
+
+  return meshVoxelGrid(grid, pal, {
+    voxelSize: s,
+    origin: [-cx * s, -skirtV * s, -cz * s],
+    emitBottomAtZero: false,
+    greedy: true,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 11. Kurashiki Bikan Historical Canal Quarter (14 m, voxelSize = 0.7 m)
+// ---------------------------------------------------------------------------
+
+export function buildKurashikiBikanRaw(): RawVoxelMesh {
+  const s = 0.7;
+  const skirtV = 5; // -3.50 m canal bed & quay wall skirt
+  const nx = 77; // 53.90 m E-W
+  const nz = 129; // 90.30 m N-S canal corridor
+  const topV = skirtV + Math.round(14 / s) - 1; // 20 * 0.7 = 14.00 m (exact)
+  const ny = topV + 2;
+  const icx = Math.floor(nx / 2); // 38
+  const icz = Math.floor(nz / 2); // 64
+  const cx = icx + 0.5;
+  const cz = icz + 0.5;
+
+  const grid = new DenseVoxelGrid(nx, ny, nz);
+  const pal = new VoxelPalette();
+  const canalWater = pal.add({ rgb: COL.kurashikiCanal });
+  const graniteLight = pal.add({ rgb: COL.graniteLight });
+  const graniteDark = pal.add({ rgb: COL.graniteDark });
+  const cobble = pal.add({ rgb: VOXEL_PALETTE.cobble[1] });
+  const plasterWhite = pal.add({ rgb: COL.plasterWhite });
+  const namakoBlack = pal.add({ rgb: COL.crowBlack });
+  const woodCharred = pal.add({ rgb: VOXEL_PALETTE.woodCharred });
+  const woodAged = pal.add({ rgb: VOXEL_PALETTE.woodAged });
+  const woodPale = pal.add({ rgb: COL.hinokiPale });
+  const tileBase = pal.add({ rgb: VOXEL_PALETTE.tileBase });
+  const tileHigh = pal.add({ rgb: VOXEL_PALETTE.tileHighlight });
+  const norenIndigo = pal.add({ rgb: VOXEL_PALETTE.norenIndigo });
+  const norenRed = pal.add({ rgb: VOXEL_PALETTE.norenRed });
+  const winWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.55 });
+  const lanternWarm = pal.add({ rgb: VOXEL_PALETTE.lanternCore, emit: 1.9 });
+  const bark = pal.add({ rgb: VOXEL_PALETTE.sakuraBark });
+  const willowDark = pal.add({ rgb: COL.willowDark });
+  const willowMid = pal.add({ rgb: COL.willowMid });
+  const willowLight = pal.add({ rgb: COL.willowLight });
+  const leafDark = pal.add({ rgb: COL.seasonLeafDark });
+  const leafMid = pal.add({ rgb: COL.seasonLeafMid });
+  const leafLight = pal.add({ rgb: COL.seasonLeafLight });
+
+  const bankY = skirtV + 3; // +2.10 m above canal waterline
+  const canalHalfW = 8; // 17 voxels = 11.9 m wide canal (icx - 8..icx + 8)
+
+  // 1. Cut-Granite Kurashiki Canal Channel, Quay Walls, Promenade & Landing Steps
+  grid.fillBox(0, 0, 0, nx - 1, skirtV - 1, nz - 1, graniteDark);
+  grid.fillBox(0, skirtV, 0, nx - 1, bankY - 1, nz - 1, graniteDark);
+  grid.fillBox(0, bankY, 0, nx - 1, bankY, nz - 1, cobble);
+
+  // Carve central canal channel along local Z
+  grid.fillBox(icx - canalHalfW, skirtV + 1, 0, icx + canalHalfW, bankY, nz - 1, 0);
+  grid.fillBox(icx - canalHalfW, skirtV, 0, icx + canalHalfW, skirtV, nz - 1, canalWater);
+
+  // Crisp cut-granite canal embankments & riverside flagstone promenades on BOTH banks
+  grid.fillBox(icx - canalHalfW - 2, skirtV, 0, icx - canalHalfW - 1, bankY, nz - 1, graniteDark);
+  grid.fillBox(icx + canalHalfW + 1, skirtV, 0, icx + canalHalfW + 2, bankY, nz - 1, graniteDark);
+  grid.fillBox(icx - canalHalfW - 1, bankY, 0, icx - canalHalfW - 1, bankY, nz - 1, graniteLight);
+  grid.fillBox(icx + canalHalfW + 1, bankY, 0, icx + canalHalfW + 1, bankY, nz - 1, graniteLight);
+  // Wide stone flagstone promenades flanking the canal
+  grid.fillBox(icx - canalHalfW - 8, bankY, 0, icx - canalHalfW - 2, bankY, nz - 1, graniteLight);
+  grid.fillBox(icx + canalHalfW + 2, bankY, 0, icx + canalHalfW + 8, bankY, nz - 1, graniteLight);
+
+  // Traditional granite landing steps (`ganki`) descending cleanly to the water on both banks
+  for (let step = 0; step < 3; step++) {
+    // West bank landing steps (+Z of bridge)
+    grid.fillBox(icx - canalHalfW - 3 + step, bankY - step, icz + 18, icx - canalHalfW - 1, bankY, icz + 25, 0);
+    grid.fillBox(icx - canalHalfW - 3 + step, bankY - step - 1, icz + 18, icx - canalHalfW - 1, bankY - step - 1, icz + 25, graniteLight);
+    // East bank landing steps (-Z of bridge)
+    grid.fillBox(icx + canalHalfW + 1, bankY - step, icz - 24, icx + canalHalfW + 3 - step, bankY, icz - 17, 0);
+    grid.fillBox(icx + canalHalfW + 1, bankY - step - 1, icz - 24, icx + canalHalfW + 3 - step, bankY - step - 1, icz - 17, graniteLight);
+  }
+
+  // 2. Two Traditional Wooden Kawabune Sightseeing Punting Boats on the Canal
+  const placeKawabune = (bx: number, bz: number, dirZ: 1 | -1) => {
+    // Dark aged timber hull gliding at waterline (3 wide x 11 long)
+    grid.fillBox(bx - 1, skirtV, bz - 4, bx + 1, skirtV, bz + 4, woodAged);
+    grid.set(bx, skirtV + 1, bz - 5, woodAged); // raised prow
+    grid.set(bx, skirtV + 1, bz + 5, woodAged); // raised stern
+    // Pale tatami seating floor & low woven-reed passenger bench
+    grid.fillBox(bx, skirtV + 1, bz - 2, bx, skirtV + 1, bz + 2, woodPale);
+    // Warm paper bow lantern & slim punting pole at stern
+    grid.set(bx, skirtV + 2, bz + dirZ * 4, lanternWarm);
+    grid.fillBox(bx + 1, skirtV + 1, bz - dirZ * 3, bx + 1, skirtV + 4, bz - dirZ * 3, woodPale);
+  };
+  placeKawabune(icx - 3, icz + 30, -1);
+  placeKawabune(icx + 3, icz - 26, 1);
+
+  // 3. Iconic Curved Granite-Arch Naka-bashi Bridge spanning the middle of the canal
+  const bridgeZ = icz + 4; // foreground-midground when looking -Z from +Z
+  const bHalfZ = 3; // 7 voxels = 4.9 m wide stone arch bridge
+  for (let x = icx - canalHalfW - 4; x <= icx + canalHalfW + 4; x++) {
+    const u = (x - icx) / (canalHalfW + 4);
+    const archH = Math.round(3 * Math.max(0, 1 - u * u));
+    const deckY = bankY + archH;
+    // Solid granite bridge arch masonry with clear curved canal tunnel beneath!
+    const archUnderY = Math.abs(x - icx) <= canalHalfW - 1 ? deckY - 1 : skirtV + 1;
+    grid.fillBox(x, archUnderY, bridgeZ - bHalfZ, x, deckY - 1, bridgeZ + bHalfZ, graniteDark);
+    grid.fillBox(x, deckY, bridgeZ - bHalfZ, x, deckY, bridgeZ + bHalfZ, graniteLight);
+    // Carved granite bridge balustrades along both sides
+    for (const side of [-bHalfZ, bHalfZ]) {
+      grid.set(x, deckY + 1, bridgeZ + side, graniteLight);
+      if (Math.abs(x - icx) % 4 === 0) {
+        grid.set(x, deckY + 2, bridgeZ + side, graniteDark);
+      }
+    }
+  }
+  // 4 Warm Dusk Bridge Lanterns crowning the Naka-bashi entrance pillars
+  for (const lx of [icx - canalHalfW - 3, icx + canalHalfW + 3]) {
+    for (const lz of [bridgeZ - bHalfZ, bridgeZ + bHalfZ]) {
+      grid.set(lx, bankY + 2, lz, graniteDark);
+      grid.set(lx, bankY + 3, lz, lanternWarm);
+      grid.set(lx, bankY + 4, lz, graniteLight);
+    }
+  }
+
+  // 4. Eight Authentic Edo-Period Kurashiki Kura Storehouses & Machiya Townhouses (4 West, 4 East)
+  const buildKurashikiBuilding = (opts: {
+    x0: number;
+    x1: number;
+    z0: number;
+    z1: number;
+    wallH: number;
+    roofL: number;
+    canalFaceX: number;
+    ridgeAxis: 'x' | 'z';
+    isKura: boolean;
+    norenMat?: number;
+  }) => {
+    const { x0, x1, z0, z1, wallH, roofL, canalFaceX, ridgeAxis, isKura, norenMat } = opts;
+    const wy0 = bankY + 1;
+    const wy1 = Math.min(topV - roofL, wy0 + wallH - 1);
+    const midY = wy0 + Math.max(3, Math.floor((wy1 - wy0 + 1) * 0.48));
+    const faceDir = canalFaceX === x1 ? 1 : -1;
+
+    // Main gleaming white lime-plaster storehouse/townhouse mass
+    grid.fillBox(x0, wy0, z0, x1, wy1, z1, plasterWhite);
+
+    if (isKura) {
+      // Unmistakable Kurashiki Namako-kabe lower wainscoting (crisp black tile + raised white lime mortar grid!)
+      grid.fillBox(x0, wy0, z0, x1, midY, z1, namakoBlack);
+      for (let y = wy0; y <= midY; y += 2) {
+        grid.fillBox(x0, y, z0, x1, y, z1, plasterWhite);
+      }
+      for (let z = z0 + 1; z <= z1 - 1; z += 3) {
+        grid.fillBox(canalFaceX, wy0, z, canalFaceX, midY, z, plasterWhite);
+      }
+      for (let x = x0 + 1; x <= x1 - 1; x += 3) {
+        grid.fillBox(x, wy0, z0, x, midY, z0, plasterWhite);
+        grid.fillBox(x, wy0, z1, x, midY, z1, plasterWhite);
+      }
+      // Small barred Edo kura upper lattice windows glowing softly at dusk
+      for (let z = z0 + 4; z <= z1 - 4; z += 6) {
+        grid.fillBox(canalFaceX, midY + 2, z, canalFaceX, midY + 3, z + 1, woodCharred);
+        grid.set(canalFaceX, midY + 2, z, winWarm);
+      }
+    } else {
+      // Edo Machiya townhouse with dark timber lattice (`koushi`) storefront & warm glowing shoji!
+      grid.fillBox(x0, wy0, z0, x1, midY, z1, woodCharred);
+      for (let z = z0 + 2; z <= z1 - 2; z += 3) {
+        grid.fillBox(canalFaceX, wy0 + 1, z, canalFaceX, midY - 1, z + 1, winWarm);
+      }
+      // Upper lattice frieze & warm amber shoji bay
+      for (let z = z0 + 3; z <= z1 - 3; z += 5) {
+        grid.fillBox(canalFaceX, midY + 2, z, canalFaceX, wy1 - 1, z + 2, woodAged);
+        grid.fillBox(canalFaceX, midY + 2, z + 1, canalFaceX, midY + 3, z + 1, winWarm);
+      }
+      // Hanging traditional shop noren curtain beside entrance
+      if (norenMat !== undefined) {
+        const mz = Math.round((z0 + z1) * 0.5);
+        grid.fillBox(canalFaceX + faceDir, wy0 + 2, mz - 2, canalFaceX + faceDir, wy0 + 3, mz + 1, norenMat);
+      }
+    }
+
+    // Projecting dark kawara `hisashi` ground-floor eave overhang + warm glowing paper `chochin` lanterns!
+    const eaveX = canalFaceX + faceDir;
+    grid.fillBox(eaveX, midY + 1, z0, eaveX, midY + 1, z1, tileBase);
+    grid.fillBox(eaveX + faceDir, midY, z0, eaveX + faceDir, midY, z1, tileHigh);
+    grid.set(eaveX + faceDir, midY - 1, z0 + 4, lanternWarm);
+    grid.set(eaveX + faceDir, midY - 1, z1 - 4, lanternWarm);
+
+    // Deep charcoal Kawara tiled gabled roof with crisp white lime-plaster ridge beam (`shikkui`)
+    const rcx = (x0 + x1) * 0.5;
+    const rcz = (z0 + z1) * 0.5;
+    const halfW = (x1 - x0) * 0.5 + 1.4;
+    const halfD = (z1 - z0) * 0.5 + 1.4;
+    fillSteppedJapaneseRoof(grid, rcx + 0.5, rcz + 0.5, wy1, halfW, halfD, roofL, tileBase, plasterWhite, {
+      ridgeAxis,
+      ridgeLenRatio: 0.72,
+      cornerFlare: 0,
+      shrinkEnd: 0.9,
+    });
+    // Crisp white plaster gable end accents when gable faces the canal (`ridgeAxis === 'x'`)
+    if (ridgeAxis === 'x') {
+      const gz0 = Math.round(rcz - halfD * 0.45);
+      const gz1 = Math.round(rcz + halfD * 0.45);
+      grid.fillBox(canalFaceX, wy1 + 1, gz0, canalFaceX, wy1 + Math.max(1, roofL - 2), gz1, plasterWhite);
+    }
+  };
+
+  // West Bank 4 Storehouses & Townhouses (x = 2..20, canal facade at x = 20)
+  buildKurashikiBuilding({ x0: 2, x1: 20, z0: 6, z1: 30, wallH: 11, roofL: 5, canalFaceX: 20, ridgeAxis: 'z', isKura: true }); // Flagship 14.0 m Kura!
+  buildKurashikiBuilding({ x0: 4, x1: 20, z0: 34, z1: 57, wallH: 7, roofL: 4, canalFaceX: 20, ridgeAxis: 'z', isKura: false, norenMat: norenIndigo });
+  buildKurashikiBuilding({ x0: 2, x1: 20, z0: 61, z1: 87, wallH: 9, roofL: 5, canalFaceX: 20, ridgeAxis: 'x', isKura: true });
+  buildKurashikiBuilding({ x0: 3, x1: 20, z0: 92, z1: 120, wallH: 8, roofL: 4, canalFaceX: 20, ridgeAxis: 'z', isKura: true });
+
+  // East Bank 4 Storehouses & Townhouses (x = 56..74, canal facade at x = 56)
+  buildKurashikiBuilding({ x0: 56, x1: 74, z0: 8, z1: 32, wallH: 8, roofL: 4, canalFaceX: 56, ridgeAxis: 'x', isKura: true });
+  buildKurashikiBuilding({ x0: 56, x1: 72, z0: 36, z1: 60, wallH: 7, roofL: 4, canalFaceX: 56, ridgeAxis: 'z', isKura: false, norenMat: norenRed });
+  buildKurashikiBuilding({ x0: 56, x1: 74, z0: 64, z1: 91, wallH: 11, roofL: 5, canalFaceX: 56, ridgeAxis: 'z', isKura: true }); // Flagship 14.0 m Hon-Kura!
+  buildKurashikiBuilding({ x0: 56, x1: 73, z0: 96, z1: 122, wallH: 8, roofL: 4, canalFaceX: 56, ridgeAxis: 'z', isKura: false, norenMat: norenIndigo });
+
+  // 5. Graceful Rows of Weeping Willows (`Yanagi`) Leaning Over BOTH Granite Embankments
+  const plantCanalWillow = (wx: number, wz: number, leanDirX: 1 | -1) => {
+    const by = bankY + 1;
+    // Trunk leaning gently over the Kurashiki Canal water
+    drawStrut(grid, wx, by, wz, wx + leanDirX * 2, by + 5, wz, 0, bark);
+    const cxW = wx + leanDirX * 2;
+    const cyW = by + 7;
+    grid.fillEllipsoid(cxW + 0.5, cyW, wz + 0.5, 3.6, 2.4, 3.8, (_x, y, _z, d2) =>
+      y > cyW + 0.6 ? willowLight : d2 > 0.72 && y < cyW - 0.5 ? willowDark : willowMid,
+    );
+    // Slender weeping willow curtains draping gracefully toward the water
+    for (const [dx, dz, len] of [
+      [leanDirX * 2, -2, 5],
+      [leanDirX * 3, 0, 6],
+      [leanDirX * 2, 2, 5],
+      [0, -3, 4],
+      [0, 3, 4],
+    ] as const) {
+      grid.fillBox(cxW + dx, cyW - len, wz + dz, cxW + dx, cyW - 1, wz + dz, willowMid);
+    }
+  };
+  for (const wz of [16, 44, 88, 114]) {
+    plantCanalWillow(icx - canalHalfW - 2, wz, 1);
+    plantCanalWillow(icx + canalHalfW + 2, wz, -1);
+  }
+
+  // Subtle seasonal courtyard deciduous accents tucked in side alleys (fxMode = 5)
+  plantSeasonalTree(grid, 17, bankY + 1, 32, 3, 2.6, 2.2, bark, leafDark, leafMid, leafLight);
+  plantSeasonalTree(grid, 59, bankY + 1, 93, 3, 2.6, 2.2, bark, leafDark, leafMid, leafLight);
+
+  return meshVoxelGrid(grid, pal, {
+    voxelSize: s,
+    origin: [-cx * s, -skirtV * s, -cz * s],
+    emitBottomAtZero: false,
+    greedy: true,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 12. Izumo Taisha Kaguraden Hall & Great Sacred Shimenawa (24 m, voxelSize = 0.65 m)
+// ---------------------------------------------------------------------------
+
+export function buildIzumoTaishaRaw(): RawVoxelMesh {
+  const s = 0.65;
+  const skirtV = 5; // -3.25 m sacred precinct stone skirt
+  const nx = 83; // 53.95 m E-W
+  const nz = 97; // 63.05 m N-S
+  const topV = skirtV + Math.round(24 / s) - 1; // 37 * 0.65 = 24.05 m (+0.2%)
+  const ny = topV + 2;
+  const icx = Math.floor(nx / 2); // 41
+  const icz = Math.floor(nz / 2); // 48
+  const cx = icx + 0.5;
+  const cz = icz + 0.5;
+
+  const grid = new DenseVoxelGrid(nx, ny, nz);
+  const pal = new VoxelPalette();
+  const gravel = pal.add({ rgb: COL.sacredGravel });
+  const stoneLight = pal.add({ rgb: COL.graniteLight });
+  const stoneDark = pal.add({ rgb: COL.graniteDark });
+  const waterClear = pal.add({ rgb: COL.isuzuRiverClear });
+  const hinokiPale = pal.add({ rgb: COL.hinokiPale });
+  const hinokiMid = pal.add({ rgb: COL.hinokiMid });
+  const hinokiShade = pal.add({ rgb: COL.hinokiShade });
+  const woodCedar = pal.add({ rgb: VOXEL_PALETTE.woodCedar });
+  const plasterWhite = pal.add({ rgb: COL.plasterWhite });
+  const barkDark = pal.add({ rgb: COL.hiwadabukiDark });
+  const barkMid = pal.add({ rgb: COL.hiwadabukiMid });
+  const barkEdge = pal.add({ rgb: COL.hiwadabukiEdge });
+  const bronzeDark = pal.add({ rgb: COL.bronzeDark });
+  const bronzePatina = pal.add({ rgb: COL.bronzePatina });
+  const bronzeGold = pal.add({ rgb: COL.sorinBronze });
+  const ropeGold = pal.add({ rgb: COL.shimenawaGold });
+  const ropeOchre = pal.add({ rgb: COL.shimenawaOchre });
+  const ropeShadow = pal.add({ rgb: COL.shimenawaShadow });
+  const shojiWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.5 });
+  const lanternWarm = pal.add({ rgb: VOXEL_PALETTE.lanternCore, emit: 1.65 });
+  const treeBark = pal.add({ rgb: VOXEL_PALETTE.sakuraBark });
+  const pineDark = pal.add({ rgb: COL.pineDark });
+  const pineMid = pal.add({ rgb: COL.pineMid });
+  const pineLight = pal.add({ rgb: COL.pineLight });
+  const leafDark = pal.add({ rgb: COL.seasonLeafDark });
+  const leafMid = pal.add({ rgb: COL.seasonLeafMid });
+  const leafLight = pal.add({ rgb: COL.seasonLeafLight });
+
+  const toY = (m: number) => skirtV + Math.round(m / s);
+
+  // 1. Pale Raked Gravel Sacred Courtyard, Flagstone Sando, Akagane Torii & Chozuya
+  grid.fillBox(0, 0, 0, nx - 1, skirtV - 1, nz - 1, stoneDark);
+  grid.fillBox(0, skirtV, 0, nx - 1, skirtV, nz - 1, gravel);
+
+  // Granite flagstone central approach path (`sando`) leading north to the Kaguraden steps
+  grid.fillBox(icx - 5, skirtV, 52, icx + 5, skirtV, nz - 1, stoneLight);
+  grid.fillBox(icx - 6, skirtV, 52, icx - 6, skirtV, nz - 1, stoneDark);
+  grid.fillBox(icx + 6, skirtV, 52, icx + 6, skirtV, nz - 1, stoneDark);
+
+  // Low timber & white-plaster sacred courtyard enclosure (`tamagaki`) on outer flanks
+  for (const fx of [13, nx - 14]) {
+    grid.fillBox(fx, skirtV + 1, 56, fx, skirtV + 3, 88, plasterWhite);
+    grid.fillBox(fx, skirtV + 4, 56, fx, skirtV + 4, 88, barkDark);
+  }
+
+  // Weathered Dark-Bronze `Akagane Torii` standing proudly across the south approach (z = 87)
+  const toriiZ = 87;
+  const toriiTop = skirtV + 13; // ~8.5 m tall
+  grid.fillBox(icx - 7, skirtV + 1, toriiZ, icx - 6, skirtV + 2, toriiZ + 1, stoneDark);
+  grid.fillBox(icx + 6, skirtV + 1, toriiZ, icx + 7, skirtV + 2, toriiZ + 1, stoneDark);
+  grid.fillBox(icx - 7, skirtV + 3, toriiZ, icx - 6, toriiTop - 1, toriiZ + 1, bronzeDark);
+  grid.fillBox(icx + 6, skirtV + 3, toriiZ, icx + 7, toriiTop - 1, toriiZ + 1, bronzeDark);
+  grid.fillBox(icx - 10, toriiTop - 3, toriiZ, icx + 10, toriiTop - 3, toriiZ + 1, bronzePatina);
+  grid.fillBox(icx - 1, toriiTop - 2, toriiZ, icx + 1, toriiTop - 1, toriiZ + 1, bronzeGold); // central plaque
+  grid.fillBox(icx - 11, toriiTop - 1, toriiZ, icx + 11, toriiTop, toriiZ + 1, bronzeDark);
+  // Subtle upturned Myojin bronze tips
+  grid.fillBox(icx - 12, toriiTop, toriiZ, icx - 11, toriiTop + 1, toriiZ + 1, bronzePatina);
+  grid.fillBox(icx + 11, toriiTop, toriiZ, icx + 12, toriiTop + 1, toriiZ + 1, bronzePatina);
+
+  // Traditional Wooden Purification Basin Pavilion (`Chozuya`) on East Courtyard Flank
+  const chx = icx + 20;
+  const chz = 74;
+  grid.fillBox(chx - 4, skirtV + 1, chz - 3, chx + 4, skirtV + 1, chz + 3, stoneLight);
+  for (const dx of [-3, 3]) {
+    for (const dz of [-2, 2]) {
+      grid.fillBox(chx + dx, skirtV + 2, chz + dz, chx + dx, skirtV + 6, chz + dz, hinokiMid);
+    }
+  }
+  // Carved granite water trough filled with clear spring water
+  grid.fillBox(chx - 2, skirtV + 2, chz - 1, chx + 2, skirtV + 3, chz + 1, stoneDark);
+  grid.fillBox(chx - 1, skirtV + 3, chz, chx + 1, skirtV + 3, chz, waterClear);
+  fillSteppedJapaneseRoof(grid, chx + 0.5, chz + 0.5, skirtV + 6, 5.2, 4.2, 3, barkDark, barkEdge, {
+    ridgeLenRatio: 0.45,
+    cornerFlare: 1,
+  });
+
+  // Warm Stone Approach Lanterns (`Toro`, emit: 1.65)
+  for (const [lx, lz] of [
+    [icx - 8, 63],
+    [icx + 8, 63],
+    [icx - 8, 74],
+    [icx + 8, 74],
+    [icx - 8, 83],
+    [icx + 8, 83],
+  ] as const) {
+    grid.fillBox(lx, skirtV + 1, lz, lx, skirtV + 3, lz, stoneDark);
+    grid.set(lx, skirtV + 4, lz, lanternWarm);
+    grid.fillBox(lx - 1, skirtV + 5, lz - 1, lx + 1, skirtV + 5, lz + 1, stoneLight);
+  }
+
+  // 2. Monumental Kaguraden Hall (Taisha-zukuri Sanctuary, z = 14..54, up to 24.05 m!)
+  const hallZ = 33; // center Z of main sanctuary roof
+  const podTop = skirtV + 3; // +1.95 m granite podium
+  const floorY = podTop + 1; // +2.60 m elevated hinoki veranda
+  const eaveY = toY(10.8); // ~10.8 m deep portico & main eave line
+
+  // Elevated carved granite stone podium & broad central south staircase
+  grid.fillBox(icx - 24, skirtV + 1, 16, icx + 24, podTop, 52, stoneLight);
+  grid.fillBox(icx - 24, skirtV + 1, 16, icx + 24, skirtV + 1, 52, stoneDark);
+  for (let step = 0; step < 4; step++) {
+    grid.fillBox(icx - 9, skirtV + 1, 53 + step, icx + 9, podTop - step, 53 + step, stoneLight);
+  }
+  grid.fillBox(icx - 10, skirtV + 1, 53, icx - 10, podTop + 1, 56, hinokiMid);
+  grid.fillBox(icx + 10, skirtV + 1, 53, icx + 10, podTop + 1, 56, hinokiMid);
+
+  // Wrap-around elevated hinoki wooden veranda (`engawa`) & traditional railings (`koran`)
+  grid.fillBox(icx - 23, floorY, 17, icx + 23, floorY, 51, hinokiMid);
+  for (let x = icx - 23; x <= icx + 23; x++) {
+    if (Math.abs(x - icx) > 10) {
+      grid.fillBox(x, floorY + 1, 51, x, floorY + 2, 51, hinokiPale);
+    }
+    grid.fillBox(x, floorY + 1, 17, x, floorY + 2, 17, hinokiPale);
+  }
+  for (let z = 17; z <= 51; z++) {
+    grid.fillBox(icx - 23, floorY + 1, z, icx - 23, floorY + 2, z, hinokiPale);
+    grid.fillBox(icx + 23, floorY + 1, z, icx + 23, floorY + 2, z, hinokiPale);
+  }
+
+  // Massive unpainted natural Hinoki Cypress portico & colonnade columns (2x2 monumental posts!)
+  for (const px of [icx - 22, icx - 12, icx + 11, icx + 21]) {
+    grid.fillBox(px, floorY, 49, px + 1, eaveY, 50, hinokiPale);
+    grid.fillBox(px, floorY, 18, px + 1, eaveY, 19, hinokiPale);
+  }
+  for (const pz of [28, 39]) {
+    grid.fillBox(icx - 22, floorY, pz, icx - 21, eaveY, pz + 1, hinokiPale);
+    grid.fillBox(icx + 21, floorY, pz, icx + 22, eaveY, pz + 1, hinokiPale);
+  }
+  // Heavy horizontal portico lintel beam carrying the Great Shimenawa
+  grid.fillBox(icx - 22, eaveY - 2, 49, icx + 22, eaveY, 50, hinokiMid);
+
+  // Recessed sanctuary core walls with warm softly illuminated Shoji inner sanctum screens (emit: 1.5)
+  grid.fillBox(icx - 19, floorY + 1, 20, icx + 19, eaveY, 45, woodCedar);
+  grid.fillBox(icx - 19, eaveY - 2, 20, icx + 19, eaveY, 45, plasterWhite);
+  // Warm softly illuminated inner sanctum shoji bays across the grand front portico
+  for (let x = icx - 16; x <= icx + 14; x += 5) {
+    grid.fillBox(x, floorY + 2, 45, x + 3, eaveY - 4, 45, shojiWarm);
+  }
+  for (let z = 24; z <= 40; z += 5) {
+    grid.fillBox(icx - 19, floorY + 2, z, icx - 19, eaveY - 5, z + 2, shojiWarm);
+    grid.fillBox(icx + 19, floorY + 2, z, icx + 19, eaveY - 5, z + 2, shojiWarm);
+  }
+
+  // 3. Sweeping Steeply Curved Hiwadabuki (Cypress-Bark) Main Roof with Pale-Edged Eaves
+  const roofBaseY = eaveY;
+  const ridgeBaseY = toY(20.6); // ridge beam starts ~20.6 m
+  const roofLayers = ridgeBaseY - roofBaseY;
+  for (let l = 0; l < roofLayers; l++) {
+    const t = l / Math.max(1, roofLayers - 1);
+    // Concave Taisha-zukuri steepening curve: wide sweeping eaves flaring gracefully outward
+    const curve = Math.pow(1 - t, 1.38);
+    const rx = Math.round(17 + 12 * curve);
+    const rz = Math.max(2, Math.round(2 + 20 * curve));
+    const y = roofBaseY + l;
+    const mat = l % 3 === 0 ? barkMid : barkDark;
+    grid.fillBox(icx - rx, y, hallZ - rz, icx + rx, y, hallZ + rz, mat);
+    // Crisp thick pale-edged stacked cypress-bark eave trim (signature Izumo Taisha detail!)
+    if (l <= 1) {
+      grid.fillBox(icx - rx, y, hallZ + rz, icx + rx, y, hallZ + rz, barkEdge);
+      grid.fillBox(icx - rx, y, hallZ - rz, icx + rx, y, hallZ - rz, barkEdge);
+      grid.fillBox(icx - rx, y, hallZ - rz, icx - rx, y, hallZ + rz, barkEdge);
+      grid.fillBox(icx + rx, y, hallZ - rz, icx + rx, y, hallZ + rz, barkEdge);
+    }
+    // Gable rake white/pale bark edge on ±X gable ends
+    grid.set(icx - rx, y, hallZ - rz, barkEdge);
+    grid.set(icx - rx, y, hallZ + rz, barkEdge);
+    grid.set(icx + rx, y, hallZ - rz, barkEdge);
+    grid.set(icx + rx, y, hallZ + rz, barkEdge);
+  }
+
+  // Monumental Projecting Front Entrance Gable (`Chidori-hafu` / Grand Portico Gable facing +Z!)
+  const gableBaseY = eaveY;
+  const gableLayers = Math.max(8, Math.round(roofLayers * 0.78));
+  for (let l = 0; l < gableLayers; l++) {
+    const t = l / Math.max(1, gableLayers - 1);
+    const halfSpan = Math.max(1, Math.round(16 * (1 - t * 0.92)));
+    const y = gableBaseY + l;
+    // Projecting front gable roof mass (z = 44..55)
+    grid.fillBox(icx - halfSpan, y, 44, icx + halfSpan, y, 55, l % 2 === 0 ? barkDark : barkMid);
+    // Recessed warm hinoki & white-plaster gable tympanum inside the front triangle
+    if (halfSpan >= 3 && l >= 1 && l <= gableLayers - 3) {
+      grid.fillBox(icx - halfSpan + 2, y, 53, icx + halfSpan - 2, y, 54, l % 2 === 0 ? hinokiMid : plasterWhite);
+    }
+    // Crisp thick pale-edged stacked bark rake boards framing the iconic front triangle!
+    grid.fillBox(icx - halfSpan, y, 54, icx - halfSpan + 1, y, 55, barkEdge);
+    grid.fillBox(icx + halfSpan - 1, y, 54, icx + halfSpan, y, 55, barkEdge);
+  }
+  // Front portico ridge beam extending back into the main roof
+  grid.fillBox(icx - 1, gableBaseY + gableLayers, 38, icx + 1, gableBaseY + gableLayers + 1, 56, bronzeDark);
+  grid.set(icx, gableBaseY + gableLayers + 1, 56, bronzeGold);
+
+  // Heavy Main Ridge Box (`Mune`) with Bronze Cap
+  grid.fillBox(icx - 17, ridgeBaseY, hallZ - 1, icx + 17, ridgeBaseY + 1, hallZ + 1, hinokiShade);
+  grid.fillBox(icx - 18, ridgeBaseY + 2, hallZ - 1, icx + 18, ridgeBaseY + 2, hallZ + 1, bronzeDark);
+
+  // 4. Towering Iconic Crossed `Chigi` (X-shaped Roof Finials soaring to 24.05 m!) & 3 Cylindrical `Katsuogi`
+  for (const chigiX of [icx - 15, icx + 15]) {
+    // Dramatic crossed X-shaped hinoki Chigi timber blades rising cleanly to topV (24.05 m exact!)
+    drawStrut(grid, chigiX, ridgeBaseY - 4, hallZ - 5, chigiX, topV, hallZ + 4, 0, hinokiPale);
+    drawStrut(grid, chigiX, ridgeBaseY - 4, hallZ + 5, chigiX, topV, hallZ - 4, 0, hinokiPale);
+    // Thicken inner face & bronze decorative collar caps at the soaring tips
+    drawStrut(grid, chigiX + (chigiX < icx ? 1 : -1), ridgeBaseY - 3, hallZ - 4, chigiX + (chigiX < icx ? 1 : -1), topV - 1, hallZ + 3, 0, hinokiMid);
+    drawStrut(grid, chigiX + (chigiX < icx ? 1 : -1), ridgeBaseY - 3, hallZ + 4, chigiX + (chigiX < icx ? 1 : -1), topV - 1, hallZ - 3, 0, hinokiMid);
+    grid.set(chigiX, topV, hallZ + 4, bronzeGold);
+    grid.set(chigiX, topV, hallZ - 4, bronzeGold);
+  }
+
+  // Three thick horizontal cylindrical `Katsuogi` roof logs aligned transversely along the ridge
+  for (const kx of [icx - 7, icx, icx + 7]) {
+    grid.fillBox(kx - 1, ridgeBaseY + 3, hallZ - 3, kx + 1, ridgeBaseY + 4, hallZ + 3, hinokiPale);
+    // Dark bronze end-caps & center collar band
+    grid.fillBox(kx - 1, ridgeBaseY + 3, hallZ - 3, kx + 1, ridgeBaseY + 4, hallZ - 3, bronzeDark);
+    grid.fillBox(kx - 1, ridgeBaseY + 3, hallZ + 3, kx + 1, ridgeBaseY + 4, hallZ + 3, bronzeDark);
+    grid.fillBox(kx - 1, ridgeBaseY + 4, hallZ, kx + 1, ridgeBaseY + 4, hallZ, bronzeGold);
+  }
+
+  // 5. The Legendary Great Shimenawa (~14 m Wide Braided Golden-Straw Sacred Rope across Front Portico!)
+  const shimHalfW = 11; // 23 voxels = 14.95 m wide across the central portico bay!
+  const shimBaseY = eaveY - 4; // suspended cleanly beneath the grand portico gable
+  const shimZ = 51;
+  for (let dx = -shimHalfW; dx <= shimHalfW; dx++) {
+    const u = dx / shimHalfW; // -1..+1
+    const thickness = Math.max(0, Math.round(1.6 * (1 - 0.55 * u * u))); // thickest at center (3-4 voxels!)
+    const sag = Math.round(1.4 * (1 - u * u));
+    const cyR = shimBaseY - sag;
+    const x = icx + dx;
+    for (let dy = -thickness; dy <= thickness; dy++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        if (Math.abs(dy) === thickness && Math.abs(dz) === 1 && thickness >= 1) continue;
+        // Diagonal golden-straw braid twist texture
+        const twist = ((dx + dy * 2 + dz + 64) % 4);
+        const mat = dy < 0 ? ropeShadow : twist === 0 ? ropeOchre : ropeGold;
+        grid.set(x, cyR + dy, shimZ + dz, mat);
+      }
+    }
+  }
+  // 3 Dramatic Hanging Twisted Rope Tassels (`shime-no-ko`) beneath the Great Shimenawa
+  for (const tdx of [-6, 0, 6]) {
+    const tx = icx + tdx;
+    const tyTop = shimBaseY - (tdx === 0 ? 3 : 2);
+    grid.fillBox(tx - 1, tyTop - 1, shimZ, tx + 1, tyTop, shimZ + 1, ropeOchre);
+    grid.fillBox(tx, tyTop - 3, shimZ, tx, tyTop - 1, shimZ + 1, ropeGold);
+    grid.set(tx, tyTop - 4, shimZ + 1, ropeShadow);
+  }
+  // 4 Crisp White Zigzag Paper `Shide` Pendants hanging boldly in front of the golden rope
+  for (const sdx of [-9, -3, 3, 9]) {
+    const sx = icx + sdx;
+    const syTop = shimBaseY - (Math.abs(sdx) <= 3 ? 2 : 1);
+    grid.set(sx, syTop, shimZ + 2, plasterWhite);
+    grid.set(sx + 1, syTop - 1, shimZ + 2, plasterWhite);
+    grid.set(sx, syTop - 2, shimZ + 2, plasterWhite);
+    grid.set(sx + 1, syTop - 3, shimZ + 2, plasterWhite);
+  }
+
+  // 6. Lush Ancient Coastal Black Pines (layered evergreen kuromatsu pads) & Seasonal Accents (fxMode = 5)
+  const plantCoastalPine = (px: number, pz: number, trunkH: number, crownR: number) => {
+    const by = skirtV + 1;
+    grid.fillBox(px, by, pz, px + 1, by + trunkH, pz + 1, treeBark);
+    const r0 = Math.max(3, Math.round(crownR));
+    const r1 = Math.max(2, r0 - 1);
+    const r2 = Math.max(1, r0 - 2);
+    const cy = by + trunkH;
+    // Layered flat-topped Japanese coastal black pine (`kuromatsu`) bough tiers (greedy-friendly & iconic!)
+    grid.fillBox(px - r0 + 1, cy - 1, pz - r0 + 1, px + r0, cy, pz + r0, pineDark);
+    grid.fillBox(px - r0 + 2, cy + 1, pz - r0 + 2, px + r0 - 1, cy + 2, pz + r0 - 1, pineMid);
+    grid.fillBox(px - r1 + 1, cy + 3, pz - r1 + 1, px + r1, cy + 4, pz + r1, pineMid);
+    grid.fillBox(px - r2 + 1, cy + 5, pz - r2 + 1, px + r2, cy + 6, pz + r2, pineLight);
+  };
+  for (const [px, pz, h, r] of [
+    [8, 6, 13, 5],
+    [22, 5, 14, 5],
+    [40, 4, 15, 5],
+    [58, 5, 14, 5],
+    [73, 6, 13, 5],
+    [6, 28, 12, 4],
+    [75, 28, 12, 4],
+    [6, 48, 11, 4],
+    [75, 48, 11, 4],
+  ] as const) {
+    plantCoastalPine(px, pz, h, r);
+  }
+
+  // Seasonal Sakura / Maple Trees flanking the front gravel sanctuary plaza (fxMode = 5)
+  for (const [sx, sz] of [
+    [9, 64],
+    [73, 64],
+    [10, 82],
+    [72, 82],
+  ] as const) {
+    plantSeasonalTree(grid, sx, skirtV + 1, sz, 5, 3.6, 2.8, treeBark, leafDark, leafMid, leafLight);
+  }
+
+  return meshVoxelGrid(grid, pal, {
+    voxelSize: s,
+    origin: [-cx * s, -skirtV * s, -cz * s],
+    emitBottomAtZero: false,
+    greedy: true,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 13. Kumamoto Castle Main Keep, Small Keep & Musha-gaeshi Ramparts (46 m, voxelSize = 0.85 m)
+// ---------------------------------------------------------------------------
+
+export function buildKumamotoCastleRaw(): RawVoxelMesh {
+  const s = 0.85;
+  const skirtV = 4; // -3.40 m deep basalt rampart foundation skirt
+  const nx = 93; // 79.05 m E-W
+  const nz = 87; // 73.95 m N-S
+  const topV = skirtV + Math.round(46 / s) - 1; // 54 * 0.85 = 45.90 m (-0.2%)
+  const ny = topV + 2;
+  const icx = Math.floor(nx / 2); // 46
+  const icz = Math.floor(nz / 2); // 43
+  const cx = icx + 0.5;
+  const cz = icz + 0.5;
+
+  const grid = new DenseVoxelGrid(nx, ny, nz);
+  const pal = new VoxelPalette();
+  const basaltDark = pal.add({ rgb: COL.basaltDark });
+  const basaltMid = pal.add({ rgb: COL.basaltMid });
+  const basaltQuoin = pal.add({ rgb: COL.basaltQuoin });
+  const gravel = pal.add({ rgb: COL.sacredGravel });
+  const cobble = pal.add({ rgb: VOXEL_PALETTE.cobble[1] });
+  const woodCharred = pal.add({ rgb: VOXEL_PALETTE.woodCharred });
+  const crowBlack = pal.add({ rgb: COL.crowBlack });
+  const plasterWhite = pal.add({ rgb: COL.plasterWhite });
+  const tileBase = pal.add({ rgb: VOXEL_PALETTE.tileBase });
+  const tileHigh = pal.add({ rgb: VOXEL_PALETTE.tileHighlight });
+  const gold = pal.add({ rgb: COL.shachihokoGold });
+  const goldGlow = pal.add({ rgb: COL.shachihokoGlow, emit: 1.75 });
+  const winWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.55 });
+  const uplightWarm = pal.add({ rgb: VOXEL_PALETTE.lanternCore, emit: 1.65 });
+  const bark = pal.add({ rgb: VOXEL_PALETTE.sakuraBark });
+  const pineDark = pal.add({ rgb: COL.pineDark });
+  const pineMid = pal.add({ rgb: COL.pineMid });
+  const pineLight = pal.add({ rgb: COL.pineLight });
+  const leafDark = pal.add({ rgb: COL.seasonLeafDark });
+  const leafMid = pal.add({ rgb: COL.seasonLeafMid });
+  const leafLight = pal.add({ rgb: COL.seasonLeafLight });
+
+  const toY = (m: number) => skirtV + Math.round(m / s);
+
+  // 1. South Plaza Foundation & Curved Dark-Basalt `Musha-gaeshi` ("Warrior-Repelling") Stone Ramparts
+  grid.fillBox(0, 0, 0, nx - 1, skirtV - 1, nz - 1, basaltDark);
+  grid.fillBox(0, skirtV, 0, nx - 1, skirtV, nz - 1, gravel);
+
+  /**
+   * Authentic concave fan-curve `musha-gaeshi` (ogi-no-kobai) dark basalt stone bastion
+   * flaring gracefully outward near the base and steepening nearly vertical toward the parapet,
+   * framed with crisp interlocking pale-charcoal corner quoins (`sangi-zumi`).
+   */
+  const fillMushaGaeshi = (
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    yStart: number,
+    yEnd: number,
+    maxFlare: number,
+  ) => {
+    for (let y = yStart; y <= yEnd; y++) {
+      const t = (y - yStart) / Math.max(1, yEnd - yStart);
+      const inset = Math.round(maxFlare * (1 - Math.pow(1 - t, 2.25)));
+      const ax = x0 + inset;
+      const bx = x1 - inset;
+      const az = z0 + inset;
+      const bz = z1 - inset;
+      if (ax >= bx || az >= bz) continue;
+      const courseMat = y % 3 === 0 ? basaltDark : basaltMid;
+      grid.fillBox(ax, y, az, bx, y, bz, courseMat);
+
+      // Interlocking `sangi-zumi` corner quoins alternating long/short arms at all 4 bastion corners
+      const longX = y % 2 === 0 ? 2 : 1;
+      const longZ = y % 2 === 0 ? 1 : 2;
+      for (const [cxQ, sx] of [
+        [ax, 1],
+        [bx, -1],
+      ] as const) {
+        for (const [czQ, sz] of [
+          [az, 1],
+          [bz, -1],
+        ] as const) {
+          grid.fillBox(cxQ, y, czQ, cxQ + sx * longX, y, czQ, basaltQuoin);
+          grid.fillBox(cxQ, y, czQ, cxQ, y, czQ + sz * longZ, basaltQuoin);
+        }
+      }
+    }
+  };
+
+  // Outer Bailey Lower Musha-gaeshi Terrace (~6.8 m high) framing the south approach courtyard
+  const baileyTop = toY(6.8);
+  fillMushaGaeshi(5, 6, nx - 6, icz + 22, skirtV, baileyTop, 4);
+  grid.fillBox(10, baileyTop, 11, nx - 11, baileyTop, icz + 17, cobble);
+
+  // Grand stone approach ramp & fortified stair cutting up the front south bailey wall (+Z)
+  for (let step = 0; step <= baileyTop - skirtV; step++) {
+    const zStep = icz + 26 - step;
+    grid.fillBox(icx - 5, skirtV, zStep, icx + 5, skirtV + step, zStep + 1, cobble);
+    grid.fillBox(icx - 6, skirtV, zStep, icx - 6, skirtV + step + 1, zStep + 1, basaltQuoin);
+    grid.fillBox(icx + 6, skirtV, zStep, icx + 6, skirtV + step + 1, zStep + 1, basaltQuoin);
+  }
+
+  // Monumental Main Keep Musha-gaeshi Bastion (~15.3 m tall, slightly right +X!)
+  const kx = icx + 11; // 57
+  const kz = icz - 5;  // 38
+  const mainBaseTop = toY(15.3);
+  fillMushaGaeshi(kx - 21, kz - 19, kx + 21, kz + 19, skirtV, mainBaseTop, 7);
+
+  // Small Keep (`Sho-tenshu`) Musha-gaeshi Bastion (~14.4 m tall, slightly left -X!)
+  const skx = icx - 16; // 30
+  const skz = icz - 8;  // 35
+  const smallBaseTop = toY(14.4);
+  fillMushaGaeshi(skx - 15, skz - 14, skx + 15, skz + 14, skirtV, smallBaseTop, 6);
+
+  // Warm architectural uplight fixtures tucked neatly along the monumental curved basalt ramparts
+  for (const [ux, uy, uz] of [
+    [kx - 15, baileyTop + 1, kz + 18],
+    [kx, baileyTop + 1, kz + 18],
+    [kx + 15, baileyTop + 1, kz + 18],
+    [skx - 9, baileyTop + 1, skz + 13],
+    [skx + 6, baileyTop + 1, skz + 13],
+    [16, skirtV + 1, icz + 22],
+    [nx - 17, skirtV + 1, icz + 22],
+  ] as const) {
+    grid.set(ux, uy, uz, uplightWarm);
+  }
+
+  // Helper to sculpt one Kumamoto black-armored tier (charred cedar clapboard + crisp white eaves/window trim)
+  const fillKumamotoTier = (
+    cxT: number,
+    czT: number,
+    y0: number,
+    y1: number,
+    hx: number,
+    hz: number,
+    allWhiteWatchtower: boolean,
+    litWindows: boolean,
+  ) => {
+    if (allWhiteWatchtower) {
+      // Gleaming white lime-plaster upper watchtower tier (`tenboshitsu`)
+      grid.fillBox(cxT - hx, y0, czT - hz, cxT + hx, y1, czT + hz, plasterWhite);
+      grid.fillBox(cxT - hx, y0, czT - hz, cxT + hx, y0, czT + hz, woodCharred);
+      const wy = Math.min(y1 - 1, y0 + 2);
+      for (let dx = -hx + 2; dx <= hx - 2; dx += 2) {
+        grid.fillBox(cxT + dx, wy, czT + hz, cxT + dx, wy + 1, czT + hz, litWindows ? winWarm : crowBlack);
+        grid.fillBox(cxT + dx, wy, czT - hz, cxT + dx, wy + 1, czT - hz, litWindows ? winWarm : crowBlack);
+      }
+      for (let dz = -hz + 2; dz <= hz - 2; dz += 2) {
+        grid.fillBox(cxT - hx, wy, czT + dz, cxT - hx, wy + 1, czT + dz, litWindows ? winWarm : crowBlack);
+        grid.fillBox(cxT + hx, wy, czT + dz, cxT + hx, wy + 1, czT + dz, litWindows ? winWarm : crowBlack);
+      }
+      return;
+    }
+
+    // Bold black charred-cedar clapboard lower story + crisp white lime-plaster top frieze
+    grid.fillBox(cxT - hx, y0, czT - hz, cxT + hx, y1, czT + hz, crowBlack);
+    grid.fillBox(cxT - hx, y1, czT - hz, cxT + hx, y1, czT + hz, plasterWhite);
+    const winY = Math.max(y0 + 1, y1 - 2);
+    for (let dx = -hx + 2; dx <= hx - 2; dx += 3) {
+      grid.set(cxT + dx, winY, czT + hz, litWindows ? winWarm : plasterWhite);
+      grid.set(cxT + dx, winY, czT - hz, litWindows ? winWarm : plasterWhite);
+    }
+    for (let dz = -hz + 2; dz <= hz - 2; dz += 3) {
+      grid.set(cxT - hx, winY, czT + dz, litWindows ? winWarm : plasterWhite);
+      grid.set(cxT + hx, winY, czT + dz, litWindows ? winWarm : plasterWhite);
+    }
+  };
+
+  // 2. Iconic Black-Armored Main Keep (`Dai-tenshu`, rising from 15.3 m to 45.90 m!)
+  // Signature overhanging `ishi-otoshi` black timber collar around the top of the basalt rampart
+  grid.fillBox(kx - 15, mainBaseTop + 1, kz - 13, kx + 15, mainBaseTop + 2, kz + 13, woodCharred);
+
+  const mainTiers = [
+    { y0: 15.3, y1: 20.6, hx: 14, hz: 12, eaveX: 17.6, eaveZ: 15.6, roofL: 3, white: false, lit: false, karahafu: true, chidori: false },
+    { y0: 20.6, y1: 25.4, hx: 12, hz: 10, eaveX: 15.4, eaveZ: 13.4, roofL: 3, white: false, lit: false, karahafu: false, chidori: true },
+    { y0: 25.4, y1: 29.8, hx: 10, hz: 8, eaveX: 13.2, eaveZ: 11.2, roofL: 3, white: false, lit: true, karahafu: false, chidori: true },
+    { y0: 29.8, y1: 33.8, hx: 8, hz: 7, eaveX: 11.0, eaveZ: 9.8, roofL: 2, white: false, lit: true, karahafu: false, chidori: false },
+    { y0: 33.8, y1: 39.0, hx: 7, hz: 6, eaveX: 9.8, eaveZ: 8.6, roofL: 0, white: true, lit: true, karahafu: false, chidori: false },
+  ] as const;
+
+  for (const tr of mainTiers) {
+    const vy0 = toY(tr.y0);
+    const vy1 = toY(tr.y1);
+    fillKumamotoTier(kx, kz, vy0, vy1, tr.hx, tr.hz, tr.white, tr.lit);
+    if (tr.roofL > 0) {
+      fillSteppedJapaneseRoof(grid, kx + 0.5, kz + 0.5, vy1 - 1, tr.eaveX, tr.eaveZ, tr.roofL, tileBase, plasterWhite, {
+        skipRidge: true,
+        cornerFlare: 1,
+        shrinkEnd: 0.28,
+      });
+    }
+    // Projecting curved cusped `Karahafu` gable over the main south entrance facade
+    if (tr.karahafu) {
+      const ky = vy1;
+      grid.fillBox(kx - 5, ky, kz + tr.hz + 1, kx + 5, ky + 1, kz + tr.hz + 3, plasterWhite);
+      grid.fillBox(kx - 6, ky + 1, kz + tr.hz + 2, kx + 6, ky + 1, kz + tr.hz + 4, tileBase);
+      grid.fillBox(kx - 4, ky + 2, kz + tr.hz + 1, kx + 4, ky + 2, kz + tr.hz + 4, tileHigh);
+      grid.fillBox(kx - 2, ky + 3, kz + tr.hz + 1, kx + 2, ky + 3, kz + tr.hz + 4, plasterWhite);
+      grid.set(kx, ky + 1, kz + tr.hz + 3, gold);
+    }
+    // Bold projecting triangular `Chidori-hafu` dormer gables on south, north & east faces
+    if (tr.chidori) {
+      const span = Math.max(3, Math.round(tr.hx * 0.44));
+      fillDormerGable(grid, kx, kz + tr.hz + 2, vy1, span, 2, 'z', 1, plasterWhite, tileHigh, gold);
+      fillDormerGable(grid, kx, kz - tr.hz - 2, vy1, span, 2, 'z', -1, plasterWhite, tileHigh);
+      fillDormerGable(grid, kx + tr.hx + 2, kz, vy1, Math.max(3, span - 1), 2, 'x', 1, plasterWhite, tileHigh);
+    }
+  }
+
+  // Grand top sweeping dark kawara hip-and-gable roof + crisp white ridge + golden Shachihoko reaching topV (45.90 m!)
+  const topRoofY = toY(38.8);
+  const topRoofL = 5;
+  fillSteppedJapaneseRoof(grid, kx + 0.5, kz + 0.5, topRoofY, 10.2, 8.6, topRoofL, tileBase, plasterWhite, {
+    ridgeLenRatio: 0.5,
+    cornerFlare: 1,
+    shrinkEnd: 0.88,
+  });
+  const ridgeY = topRoofY + topRoofL;
+  const ridgeHalf = Math.max(4, Math.round(10.2 * 0.5));
+  grid.fillBox(kx - ridgeHalf, ridgeY, kz, kx + ridgeHalf, ridgeY, kz, plasterWhite);
+  for (const side of [-1, 1]) {
+    const sx = kx + side * ridgeHalf;
+    for (let y = ridgeY + 1; y <= topV; y++) {
+      grid.set(sx, y, kz, y >= topV - 1 ? goldGlow : gold);
+    }
+    if (ridgeY + 2 <= topV) grid.set(sx + side, ridgeY + 2, kz, goldGlow);
+  }
+
+  // 3. Connected Small Keep (`Sho-tenshu`, ~34.0 m total) + Fortified Connecting Corridor
+  // White-and-black fortified bridge-corridor (`watari-yagura`) linking Small Keep & Main Keep
+  grid.fillBox(skx + 8, smallBaseTop - 2, kz - 4, kx - 13, smallBaseTop, kz + 2, basaltMid);
+  grid.fillBox(skx + 8, smallBaseTop + 1, kz - 3, kx - 13, smallBaseTop + 4, kz + 1, crowBlack);
+  grid.fillBox(skx + 8, smallBaseTop + 4, kz - 3, kx - 13, smallBaseTop + 4, kz + 1, plasterWhite);
+  grid.fillBox(skx + 8, smallBaseTop + 5, kz - 4, kx - 13, smallBaseTop + 5, kz + 2, tileBase);
+  grid.fillBox(skx + 8, smallBaseTop + 6, kz - 1, kx - 13, smallBaseTop + 6, kz - 1, plasterWhite);
+
+  const smallTiers = [
+    { y0: 14.4, y1: 19.6, hx: 9, hz: 8, eaveX: 11.8, eaveZ: 10.8, roofL: 3, white: false, lit: false },
+    { y0: 19.6, y1: 24.4, hx: 7, hz: 6, eaveX: 9.8, eaveZ: 8.8, roofL: 2, white: false, lit: true },
+    { y0: 24.4, y1: 29.2, hx: 6, hz: 5, eaveX: 8.4, eaveZ: 7.4, roofL: 0, white: true, lit: true },
+  ] as const;
+  for (let i = 0; i < smallTiers.length; i++) {
+    const tr = smallTiers[i];
+    const vy0 = toY(tr.y0);
+    const vy1 = toY(tr.y1);
+    fillKumamotoTier(skx, skz, vy0, vy1, tr.hx, tr.hz, tr.white, tr.lit);
+    if (tr.roofL > 0) {
+      fillSteppedJapaneseRoof(grid, skx + 0.5, skz + 0.5, vy1 - 1, tr.eaveX, tr.eaveZ, tr.roofL, tileBase, plasterWhite, {
+        skipRidge: true,
+        cornerFlare: 1,
+        shrinkEnd: 0.28,
+      });
+    }
+    if (i === 0) {
+      fillDormerGable(grid, skx, skz + tr.hz + 2, vy1, 3, 2, 'z', 1, plasterWhite, tileHigh);
+    }
+  }
+  const skTopRoofY = toY(29.0);
+  fillSteppedJapaneseRoof(grid, skx + 0.5, skz + 0.5, skTopRoofY, 8.6, 7.4, 4, tileBase, plasterWhite, {
+    ridgeLenRatio: 0.48,
+    cornerFlare: 1,
+  });
+  grid.set(skx - 4, skTopRoofY + 5, skz, gold);
+  grid.set(skx + 4, skTopRoofY + 5, skz, gold);
+
+  // 4. Flanking Fortified Bailey Wall (`Dobei`) & Front-West Multi-Tier `Uto-style Yagura` Turret (~22 m)
+  const wallZ = icz + 17;
+  // Fortified black-and-white castle wall along the south rampart edge (broken cleanly for the central stair)
+  for (const [wx0, wx1] of [
+    [11, icx - 7],
+    [icx + 7, nx - 12],
+  ] as const) {
+    grid.fillBox(wx0, baileyTop + 1, wallZ, wx1, baileyTop + 2, wallZ, crowBlack);
+    grid.fillBox(wx0, baileyTop + 3, wallZ, wx1, baileyTop + 3, wallZ, plasterWhite);
+    grid.fillBox(wx0, baileyTop + 4, wallZ - 1, wx1, baileyTop + 4, wallZ + 1, tileBase);
+  }
+  // Iconic 2-tier Corner Yagura Turret anchoring the front-west bailey corner
+  const yx = 17;
+  const yz = icz + 13;
+  const y1Top = baileyTop + 6;
+  const y2Top = baileyTop + 11;
+  fillKumamotoTier(yx, yz, baileyTop + 1, y1Top, 6, 5, false, false);
+  fillSteppedJapaneseRoof(grid, yx + 0.5, yz + 0.5, y1Top - 1, 8.2, 7.2, 2, tileBase, plasterWhite, {
+    skipRidge: true,
+    cornerFlare: 1,
+    shrinkEnd: 0.25,
+  });
+  fillKumamotoTier(yx, yz, y1Top + 1, y2Top, 4, 4, true, true);
+  fillSteppedJapaneseRoof(grid, yx + 0.5, yz + 0.5, y2Top, 6.2, 5.8, 3, tileBase, plasterWhite, {
+    ridgeLenRatio: 0.45,
+    cornerFlare: 1,
+  });
+
+  // 5. Lush Seasonal Sakura / Autumn Trees (fxMode = 5) & Castle Pines framing the South Plaza
+  for (const [tx, tz] of [
+    [12, icz + 31],
+    [26, icz + 33],
+    [icx + 14, icz + 31],
+    [nx - 14, icz + 29],
+    [nx - 11, icz + 8],
+    [10, icz - 12],
+  ] as const) {
+    plantSeasonalTree(grid, tx, skirtV + 1, tz, 4, 3.8, 3.0, bark, leafDark, leafMid, leafLight);
+  }
+  // Two dark evergreen castle pines flanking the inner south courtyard
+  for (const [px, pz] of [
+    [nx - 16, icz + 11],
+    [32, icz + 11],
+  ] as const) {
+    grid.fillBox(px, baileyTop + 1, pz, px, baileyTop + 5, pz, bark);
+    grid.fillEllipsoid(px + 0.5, baileyTop + 7, pz + 0.5, 3.4, 2.2, 3.4, (_x, y, _z, d2) =>
+      y > baileyTop + 7.5 ? pineLight : d2 > 0.7 ? pineDark : pineMid,
+    );
+  }
+
+  return meshVoxelGrid(grid, pal, {
+    voxelSize: s,
+    origin: [-cx * s, -skirtV * s, -cz * s],
+    emitBottomAtZero: false,
+    greedy: true,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 14. Tsunoshima Ohashi Scenic Emerald Sea Bridge & Hatoshima Islet (28 m, voxelSize = 2.0 m)
+// ---------------------------------------------------------------------------
+
+export function buildTsunoshimaBridgeRaw(): RawVoxelMesh {
+  const s = 2.0;
+  const skirtV = 4; // -8.00 m marine pier seabed plunge
+  const nx = 341; // 682 m long hero emerald-sea bridge!
+  const nz = 45;  // 90 m wide coastal corridor
+  const topV = skirtV + Math.round(28 / s) - 1; // 14 * 2.0 = 28.00 m exact!
+  const ny = topV + 2; // 19
+  const icx = Math.floor(nx / 2); // 170
+  const icz = Math.floor(nz / 2); // 22
+  const cx = icx + 0.5;
+  const cz = icz + 0.5;
+  const bridgeZ = 17; // shifted slightly north (-Z) to showcase Hatoshima Islet on +Z!
+
+  const grid = new DenseVoxelGrid(nx, ny, nz);
+  const pal = new VoxelPalette();
+  const bridgeWhite = pal.add({ rgb: COL.bridgeWhite });
+  const bridgeGirder = pal.add({ rgb: COL.bridgeGirder });
+  const concreteMid = pal.add({ rgb: VOXEL_PALETTE.concreteMid });
+  const asphalt = pal.add({ rgb: VOXEL_PALETTE.asphalt });
+  const laneMark = pal.add({ rgb: VOXEL_PALETTE.laneMark });
+  const graniteLight = pal.add({ rgb: COL.graniteLight });
+  const basaltDark = pal.add({ rgb: COL.basaltDark });
+  const basaltMid = pal.add({ rgb: COL.basaltMid });
+  const sandPale = pal.add({ rgb: COL.sandPale });
+  const seaShallow = pal.add({ rgb: COL.seaTurquoiseShallow });
+  const seaEmerald = pal.add({ rgb: COL.seaEmeraldMid });
+  const seaDeep = pal.add({ rgb: COL.seaDeepTeal });
+  const lampGlow = pal.add({ rgb: VOXEL_PALETTE.lampLed, emit: 1.85 });
+  const boatCabin = pal.add({ rgb: VOXEL_PALETTE.carBlue });
+  const boatWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.5 });
+  const bark = pal.add({ rgb: VOXEL_PALETTE.sakuraBark });
+  const pineDark = pal.add({ rgb: COL.pineDark });
+  const pineMid = pal.add({ rgb: COL.pineMid });
+  const pineLight = pal.add({ rgb: COL.pineLight });
+
+  // Smooth central shipping-channel arch profile: 8 m ends -> 22 m central arch (28 m top of light masts!)
+  const deckYAtX = (x: number): number => {
+    const u = (x - icx) / 88;
+    if (Math.abs(u) >= 1) return skirtV + 3; // y = 7 -> +8.0 m deck top
+    const arch = Math.pow(0.5 * (1 + Math.cos(Math.PI * u)), 1.35);
+    return skirtV + 3 + Math.round(7 * arch); // peaks at y = 14 -> +22.0 m deck top!
+  };
+
+  // 1. Translucent-Looking Bright Turquoise-Emerald Shallow Sandbar Reef & Rocky Hatoshima Islet (+Z side)
+  const hatoX = icx + 62; // 232
+  const hatoZ = bridgeZ + 14; // 31
+  for (let z = 0; z < nz; z++) {
+    for (let x = 0; x < nx; x++) {
+      // Elliptical turquoise reef halo around Hatoshima Islet (extending beneath nearby piers!)
+      const dxH = (x - hatoX) / 36;
+      const dzH = (z - (hatoZ - 2)) / 14;
+      const d2H = dxH * dxH + dzH * dzH;
+      // Mainland headland shallow turquoise shoal collar (+X end)
+      const dxM = (x - (nx - 6)) / 24;
+      const dzM = (z - (bridgeZ + 4)) / 18;
+      const d2M = dxM * dxM + dzM * dzM;
+      // Western island approach reef collar (-X end)
+      const dxW = (x - 4) / 14;
+      const dzW = (z - bridgeZ) / 11;
+      const d2W = dxW * dxW + dzW * dzW;
+
+      const d2 = Math.min(d2H, d2M, d2W);
+      if (d2 <= 1.0) {
+        const waterMat = d2 <= 0.42 ? seaShallow : d2 <= 0.72 ? seaEmerald : seaDeep;
+        grid.fillBox(x, 0, z, x, skirtV - 1, z, basaltDark);
+        grid.set(x, skirtV, z, waterMat);
+      }
+    }
+  }
+
+  // Sculpted Rocky Hatoshima Islet rising out of the glowing turquoise sandbar (+Z beside bridge)
+  // Pale coral-sand beach pocket facing the bridge channel
+  grid.fillEllipsoid(hatoX - 4, skirtV + 0.4, hatoZ - 3, 13, 0.8, 5.5, sandPale);
+  // Sculpted coastal dark basalt crags rising up to +8 m
+  grid.fillEllipsoid(hatoX + 1, skirtV + 1.5, hatoZ + 1, 12.5, 3.2, 6.2, (_x, y) =>
+    y <= skirtV + 1 ? basaltDark : basaltMid,
+  );
+  grid.fillEllipsoid(hatoX - 5, skirtV + 1.0, hatoZ + 2, 6.5, 2.2, 4.2, basaltMid);
+  // Small basalt sea-stack rock emerging in the turquoise shoal west of Hatoshima
+  grid.fillEllipsoid(hatoX - 24, skirtV + 0.6, hatoZ + 2, 3.2, 1.5, 2.4, basaltDark);
+
+  // Windswept coastal green pines crowning Hatoshima Islet (up to 16 m tall, evergreen-safe!)
+  const plantSeaPine = (px: number, by: number, pz: number, h: number, r: number) => {
+    grid.fillBox(px, by, pz, px, by + h - 2, pz, bark);
+    const cy = by + h - 1;
+    grid.fillEllipsoid(px + 0.5, cy, pz + 0.5, r, 1.7, r * 0.9, (_x, y, _z, d2) =>
+      y > cy + 0.5 ? pineLight : d2 > 0.68 ? pineDark : pineMid,
+    );
+  };
+  plantSeaPine(hatoX - 5, skirtV + 3, hatoZ + 1, 4, 3.2);
+  plantSeaPine(hatoX + 1, skirtV + 4, hatoZ + 1, 4, 3.8); // reaches y = skirtV + 7 -> +16 m!
+  plantSeaPine(hatoX + 7, skirtV + 3, hatoZ + 1, 3, 3.0);
+
+  // 2. Mainland Abutment Headland & Scenic Coastal Overlook Plaza (+X end: x = 324..340)
+  const endDeckY = skirtV + 3; // y = 7 (+8.0 m)
+  grid.fillBox(325, 0, bridgeZ - 6, nx - 1, endDeckY - 1, bridgeZ + 14, basaltDark);
+  grid.fillBox(327, 0, bridgeZ - 5, nx - 1, endDeckY, bridgeZ + 13, basaltMid);
+  // Scenic Overlook Plaza projecting on the +Z side of the mainland bridgehead
+  grid.fillBox(327, endDeckY, bridgeZ + 3, nx - 1, endDeckY, bridgeZ + 13, graniteLight);
+  // Crisp white coastal scenic overlook guardrail
+  grid.fillBox(327, endDeckY + 1, bridgeZ + 13, nx - 1, endDeckY + 1, bridgeZ + 13, bridgeWhite);
+  grid.fillBox(327, endDeckY + 1, bridgeZ + 3, 327, endDeckY + 1, bridgeZ + 13, bridgeWhite);
+  // Warm coastal overlook lamps + windswept coastal pines on headland flank
+  grid.fillBox(331, endDeckY + 1, bridgeZ + 12, 331, endDeckY + 2, bridgeZ + 12, bridgeGirder);
+  grid.set(331, endDeckY + 3, bridgeZ + 12, lampGlow);
+  grid.fillBox(338, endDeckY + 1, bridgeZ + 12, 338, endDeckY + 2, bridgeZ + 12, bridgeGirder);
+  grid.set(338, endDeckY + 3, bridgeZ + 12, lampGlow);
+  plantSeaPine(334, endDeckY + 1, bridgeZ - 4, 3, 2.6);
+  plantSeaPine(338, endDeckY + 1, bridgeZ + 7, 3, 2.4);
+
+  // West Tsunoshima Island Abutment Headland (-X end: x = 0..10)
+  grid.fillBox(0, 0, bridgeZ - 5, 9, endDeckY - 1, bridgeZ + 5, basaltDark);
+  grid.fillBox(0, endDeckY, bridgeZ - 4, 8, endDeckY, bridgeZ + 4, basaltMid);
+  plantSeaPine(4, endDeckY + 1, bridgeZ + 3, 3, 2.4);
+
+  // 3. Fourteen Slender Tapered White Concrete Marine Piers plunging -8 m deep into the seabed
+  const pierXs = [16, 38, 60, 82, 104, 126, 148, 192, 214, 236, 258, 280, 302, 322] as const;
+  for (const px of pierXs) {
+    const dy = deckYAtX(px);
+    // Submerged seabed pile-cap & waterline cutwater footing (-8 m..0 m)
+    grid.fillBox(px - 1, 0, bridgeZ - 2, px + 1, skirtV, bridgeZ + 2, concreteMid);
+    // Slender tapered white concrete pier shaft rising cleanly out of the emerald sea
+    grid.fillBox(px, skirtV + 1, bridgeZ - 1, px + 1, dy - 2, bridgeZ + 1, bridgeWhite);
+    // Flared prestressed concrete pier hammerhead cap supporting the box girder
+    grid.fillBox(px - 1, dy - 2, bridgeZ - 2, px + 1, dy - 2, bridgeZ + 2, bridgeGirder);
+  }
+
+  // 4. Gleaming White Concrete Coastal Bridge Deck, Roadway, Guardrails & Streetlights (682 m span)
+  for (let x = 0; x < nx; x++) {
+    const dy = deckYAtX(x);
+    // White-grey prestressed concrete box-girder soffit (haunched slightly deeper near the central channel piers)
+    const haunch = (x >= 144 && x <= 152) || (x >= 188 && x <= 196) ? 2 : 1;
+    grid.fillBox(x, dy - haunch, bridgeZ - 2, x, dy - 1, bridgeZ + 2, bridgeGirder);
+    // Clean white concrete deck curbs & dark asphalt 2-lane coastal highway with crisp dashed centerline
+    grid.set(x, dy, bridgeZ - 2, bridgeWhite);
+    grid.set(x, dy, bridgeZ + 2, bridgeWhite);
+    grid.fillBox(x, dy, bridgeZ - 1, x, dy, bridgeZ + 1, asphalt);
+    if (Math.floor(x / 4) % 2 === 0) {
+      grid.set(x, dy, bridgeZ, laneMark);
+    }
+    // Crisp white concrete coastal guardrails along both roadway edges
+    grid.set(x, dy + 1, bridgeZ - 2, bridgeWhite);
+    grid.set(x, dy + 1, bridgeZ + 2, bridgeWhite);
+  }
+
+  // Coastal streetlight poles spaced cleanly across the entire bridge (arch apex reaches exact topV = 28.0 m!)
+  for (let lx = 16; lx <= 324; lx += 22) {
+    const dy = deckYAtX(lx);
+    const topLampY = Math.min(topV, dy + 3);
+    grid.fillBox(lx, dy + 1, bridgeZ + 2, lx, topLampY - 1, bridgeZ + 2, bridgeGirder);
+    grid.set(lx, topLampY, bridgeZ + 2, lampGlow);
+    grid.set(lx, topLampY, bridgeZ + 1, lampGlow);
+  }
+
+  // Small white coastal sightseeing cruiser gliding cleanly through the 88 m central shipping channel!
+  grid.fillBox(icx - 1, skirtV, bridgeZ - 2, icx + 1, skirtV, bridgeZ + 3, bridgeWhite);
+  grid.set(icx, skirtV, bridgeZ - 3, bridgeWhite);
+  grid.fillBox(icx, skirtV + 1, bridgeZ - 1, icx, skirtV + 1, bridgeZ + 1, boatCabin);
+  grid.set(icx, skirtV + 1, bridgeZ + 2, boatWarm);
+  grid.fillBox(icx, skirtV, bridgeZ + 4, icx, skirtV, bridgeZ + 7, seaShallow); // bright turquoise wake
 
   return meshVoxelGrid(grid, pal, {
     voxelSize: s,

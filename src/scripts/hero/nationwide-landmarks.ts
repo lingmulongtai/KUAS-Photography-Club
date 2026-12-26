@@ -136,6 +136,21 @@ const LANDMARK_YAW_RAD: Partial<Record<NationwideLandmarkId, number>> = {
   'miyajima-pagoda': 0.61,
   // Matsuyama Dogo Onsen Honkan front porch facing SW plaza
   'matsuyama-dogo': -0.22,
+  // Wave 3 iconic Japan spots
+  // Tokyo Station Marunouchi facade angled -14 deg matching true Gyoko-dori axis (local -X -> WNW 284 deg)
+  'tokyo-station': -0.24,
+  // Otaru Canal runs SE->NW (+Z at Asakusabashi Bridge 148 deg looking NNW 328 deg)
+  'otaru-canal': 0.56,
+  // Ginzan Onsen canyon stream angled along valley axis (+Z 154 deg -> -Z 334 deg)
+  'ginzan-onsen': 0.45,
+  // Ise Jingu Uji Bridge spans WSW (248 deg, +Z outer plaza) -> ENE (68 deg, -Z Naiku sanctuary)
+  'ise-jingu-ujibashi': -1.19,
+  // Kurashiki Bikan canal runs SSE (+Z 166 deg) -> NNW (-Z 346 deg)
+  'kurashiki-bikan': 0.25,
+  // Kumamoto Castle subtle natural bastion skew
+  'kumamoto-castle': 0.12,
+  // Tsunoshima Bridge spans ESE (+X mainland headland) -> WNW (-X Tsunoshima Island, 299 deg)
+  'tsunoshima-bridge': -0.51,
 };
 
 /** Generate geographic `exclusionPoints` along a rotated local metric offset list `([localX, localZ, radiusM])`. */
@@ -314,6 +329,44 @@ export const NATIONWIDE_LANDMARK_SPECS: readonly NationwideLandmarkSpec[] = Obje
   makeSpec('miyajima-pagoda', 'Chugoku', '宮島・五重塔・千畳閣', 'Miyajima Five-Story Pagoda & Senjokaku', 34.2966, 132.3219, 28, 40),
   makeSpec('matsuyama-dogo', 'Chugoku', '道後温泉本館・松山', 'Dogo Onsen Honkan · Matsuyama', 33.852, 132.7864, 24, 54),
   makeSpec('fukuoka-momochi', 'Kyushu', 'みずほPayPayドーム福岡', 'Mizuho PayPay Dome Fukuoka', 33.5954, 130.3621, 68, 118, { roadExclusionRadiusM: 88 }),
+  // Wave 3: 10 signature Japanese photography destinations (East, North, Central, West & South Japan)
+  makeSpec('tokyo-station', 'Kanto', '東京駅 丸の内駅舎', 'Tokyo Station Marunouchi', 35.681236, 139.767125, 46, 68, {
+    roadExclusionRadiusM: 48,
+    exclusionPoints: makeLocalExclusionPoints(35.681236, 139.767125, -0.24, [
+      [0, -40, 42], [0, 0, 46], [0, 40, 42], [-42, 0, 36],
+    ]),
+  }),
+  makeSpec('kamakura-daibutsu', 'Kanto', '鎌倉大仏・高徳院', 'Great Buddha of Kamakura', 35.3167, 139.53573, 13.4, 34),
+  makeSpec('nikko-toshogu', 'Kanto', '日光東照宮・陽明門', 'Nikko Toshogu Yomeimon Gate', 36.75806, 139.59889, 36, 52),
+  makeSpec('otaru-canal', 'Hokkaido', '小樽運河', 'Otaru Canal', 43.1994, 141.0017, 14, 58, {
+    exclusionPoints: makeLocalExclusionPoints(43.1994, 141.0017, 0.56, [
+      [0, -34, 38], [0, 0, 40], [0, 34, 38],
+    ]),
+  }),
+  makeSpec('ginzan-onsen', 'Tohoku', '銀山温泉', 'Ginzan Onsen', 38.5701, 140.5305, 18, 52, {
+    exclusionPoints: makeLocalExclusionPoints(38.5701, 140.5305, 0.45, [
+      [0, -28, 32], [0, 0, 34], [0, 28, 32],
+    ]),
+  }),
+  makeSpec('ise-jingu-ujibashi', 'Chubu', '伊勢神宮・宇治橋大鳥居', 'Ise Jingu Uji Bridge & Torii', 34.455, 136.7258, 16, 64, {
+    exclusionPoints: makeLocalExclusionPoints(34.455, 136.7258, -1.19, [
+      [0, -40, 36], [0, 0, 38], [0, 40, 36],
+    ]),
+  }),
+  makeSpec('kurashiki-bikan', 'Chugoku', '倉敷美観地区', 'Kurashiki Bikan Historical Quarter', 34.5963, 133.7717, 14, 54, {
+    exclusionPoints: makeLocalExclusionPoints(34.5963, 133.7717, 0.25, [
+      [0, -30, 34], [0, 0, 36], [0, 30, 34],
+    ]),
+  }),
+  makeSpec('izumo-taisha', 'Chugoku', '出雲大社・神楽殿', 'Izumo Taisha Kaguraden', 35.4019, 132.6855, 24, 48),
+  makeSpec('kumamoto-castle', 'Kyushu', '熊本城 天守閣', 'Kumamoto Castle', 32.80619, 130.70583, 46, 58),
+  makeSpec('tsunoshima-bridge', 'Chugoku', '角島大橋', 'Tsunoshima Bridge', 34.3547, 130.8925, 28, 80, {
+    waterLevel: true,
+    roadExclusionRadiusM: 42,
+    exclusionPoints: makeLocalExclusionPoints(34.3547, 130.8925, -0.51, [
+      [-300, 0, 68], [-200, 0, 68], [-100, 0, 68], [0, 0, 80], [100, 0, 68], [200, 0, 68], [300, 0, 68],
+    ]),
+  }),
 ]);
 
 const SPEC_BY_ID = new Map<NationwideLandmarkId, NationwideLandmarkSpec>(
@@ -683,6 +736,60 @@ export function buildNationwideLandmarkColliders(
         cyl(0, 0, 86, 26, 56),
         cyl(0, 0, 44, 56, 68),
       ];
+    case 'tokyo-station':
+      return [
+        obb(4, 0, 16, 54, 0, 22),
+        cyl(4, -37, 12, 22, 46),
+        cyl(4, 37, 12, 22, 46),
+      ];
+    case 'kamakura-daibutsu':
+      return [
+        obb(0, -2, 7.5, 6.5, 0, 3.6),
+        obb(0, -2, 5.2, 4.5, 3.6, 13.6),
+      ];
+    case 'nikko-toshogu':
+      return [
+        obb(0, 0, 24, 12, 0, 15),
+        obb(-18, -16, 7, 7, 0, 30),
+        cyl(-18, -16, 2.2, 30, 36),
+      ];
+    case 'otaru-canal':
+      return [
+        obb(-18, 0, 10, 48, 0, 14.2),
+        obb(20, 0, 8, 44, 0, 11),
+      ];
+    case 'ginzan-onsen':
+      return [
+        obb(-13, 0, 9, 38, 0, 18.2),
+        obb(13, 0, 9, 38, 0, 15.5),
+      ];
+    case 'ise-jingu-ujibashi':
+      return [
+        obb(0, 0, 5, 52, 0, 5.5),
+        obb(0, 42, 6, 2, 0, 8.2),
+        obb(0, -42, 6, 2, 0, 8.2),
+      ];
+    case 'kurashiki-bikan':
+      return [
+        obb(-16, 0, 10, 42, 0, 14),
+        obb(16, 0, 10, 42, 0, 14),
+      ];
+    case 'izumo-taisha':
+      return [
+        obb(0, -6, 17, 15, 0, 11),
+        obb(0, -6, 19, 16, 11, 24.1),
+      ];
+    case 'kumamoto-castle':
+      return [
+        obb(0, 0, 32, 28, 0, 15),
+        obb(6, 0, 14, 13, 15, 46),
+        obb(-14, 2, 10, 9, 15, 34),
+      ];
+    case 'tsunoshima-bridge':
+      return [
+        obb(0, 0, 340, 7, 8, 22, true),
+        obb(80, 28, 24, 18, 0, 16),
+      ];
     default: {
       const exhaustive: never = id;
       throw new Error(`Unknown nationwide landmark id: ${String(exhaustive)}`);
@@ -1021,6 +1128,61 @@ function getLocalLandmarkLights(id: NationwideLandmarkId, env: SceneEnv): LocalL
         { lx: 0, ly: 48, lz: 88, radius: 112, r0: 32, color: [0.34, 0.72, 0.94] },
         { lx: 0, ly: 48, lz: -88, radius: 112, r0: 32, color: [0.76, 0.72, 0.58] },
       ];
+    case 'tokyo-station':
+      return [
+        { lx: -22, ly: 18, lz: 0, radius: 56, r0: 16, color: [0.94, 0.62, 0.28] },
+        { lx: -18, ly: 32, lz: -38, radius: 48, r0: 14, color: [0.92, 0.64, 0.30] },
+        { lx: -18, ly: 32, lz: 38, radius: 48, r0: 14, color: [0.92, 0.64, 0.30] },
+      ];
+    case 'kamakura-daibutsu':
+      return [
+        { lx: 0, ly: 8, lz: 12, radius: 32, r0: 10, color: [0.88, 0.68, 0.36] },
+        { lx: 0, ly: 10, lz: -10, radius: 28, r0: 9, color: [0.70, 0.62, 0.42] },
+      ];
+    case 'nikko-toshogu':
+      return [
+        { lx: 0, ly: 10, lz: 14, radius: 42, r0: 13, color: [0.94, 0.76, 0.38] },
+        { lx: -18, ly: 20, lz: -16, radius: 44, r0: 13, color: [0.90, 0.46, 0.18] },
+      ];
+    case 'otaru-canal':
+      return [
+        { lx: 8, ly: 7, lz: 26, radius: 44, r0: 13, color: [0.96, 0.62, 0.22] },
+        { lx: 8, ly: 7, lz: -22, radius: 44, r0: 13, color: [0.96, 0.62, 0.22] },
+        { lx: -14, ly: 8, lz: 0, radius: 40, r0: 12, color: [0.90, 0.56, 0.24] },
+      ];
+    case 'ginzan-onsen':
+      return [
+        { lx: 0, ly: 9, lz: 22, radius: 40, r0: 12, color: [0.96, 0.58, 0.20] },
+        { lx: 0, ly: 10, lz: -18, radius: 40, r0: 12, color: [0.96, 0.58, 0.20] },
+        { lx: -10, ly: 15, lz: -8, radius: 34, r0: 10, color: [0.92, 0.34, 0.16] },
+      ];
+    case 'ise-jingu-ujibashi':
+      return [
+        { lx: 0, ly: 8, lz: 40, radius: 38, r0: 11, color: [0.92, 0.68, 0.34] },
+        { lx: 0, ly: 8, lz: -40, radius: 38, r0: 11, color: [0.88, 0.64, 0.32] },
+      ];
+    case 'kurashiki-bikan':
+      return [
+        { lx: 0, ly: 7, lz: 24, radius: 40, r0: 12, color: [0.94, 0.64, 0.28] },
+        { lx: 0, ly: 7, lz: -22, radius: 40, r0: 12, color: [0.94, 0.64, 0.28] },
+      ];
+    case 'izumo-taisha':
+      return [
+        { lx: 0, ly: 10, lz: 16, radius: 44, r0: 13, color: [0.94, 0.68, 0.32] },
+        { lx: 0, ly: 16, lz: -10, radius: 42, r0: 12, color: [0.82, 0.62, 0.34] },
+      ];
+    case 'kumamoto-castle':
+      return [
+        { lx: 6, ly: 28, lz: 22, radius: 64, r0: 18, color: [0.90, 0.76, 0.52] },
+        { lx: -16, ly: 22, lz: 20, radius: 54, r0: 16, color: [0.88, 0.72, 0.46] },
+        { lx: 0, ly: 14, lz: -24, radius: 52, r0: 15, color: [0.80, 0.66, 0.44] },
+      ];
+    case 'tsunoshima-bridge':
+      return [
+        { lx: -160, ly: 18, lz: 0, radius: 96, r0: 26, color: [0.76, 0.84, 0.92] },
+        { lx: 0, ly: 24, lz: 0, radius: 110, r0: 30, color: [0.82, 0.88, 0.94] },
+        { lx: 160, ly: 18, lz: 0, radius: 96, r0: 26, color: [0.76, 0.84, 0.92] },
+      ];
     default: {
       const exhaustive: never = id;
       throw new Error(`Unknown nationwide landmark id: ${String(exhaustive)}`);
@@ -1054,6 +1216,14 @@ function landmarkFxMode(id: NationwideLandmarkId): number {
     case 'kanazawa-kenrokuen':
     case 'hiroshima-genbaku-dome':
     case 'miyajima-pagoda':
+    case 'tokyo-station':
+    case 'kamakura-daibutsu':
+    case 'nikko-toshogu':
+    case 'ginzan-onsen':
+    case 'ise-jingu-ujibashi':
+    case 'kurashiki-bikan':
+    case 'izumo-taisha':
+    case 'kumamoto-castle':
       return 5;
     case 'fuji-honcho-street':
       return 6;
