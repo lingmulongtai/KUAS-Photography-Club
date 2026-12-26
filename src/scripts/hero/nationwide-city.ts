@@ -1720,6 +1720,10 @@ interface ResidentTileEntry {
   bakedGroundY: number;
   yOffset: number;
   group: THREE.Group;
+  waterMesh: THREE.Mesh | null;
+  waterSampleWx: number;
+  waterSampleWz: number;
+  waterBakedG: number;
   geometries: THREE.BufferGeometry[];
   geoBytes: number;
   colliderSourceId: string | null;
@@ -2049,17 +2053,38 @@ export function createNationwideCity(
     activeTileColliderIds.add(colliderSourceId);
   }
 
+  function syncWaterMeshElevation(
+    waterMesh: THREE.Mesh | null,
+    sampleWx: number,
+    sampleWz: number,
+    waterBakedG: number,
+    tileYOffset: number,
+    groundAt: (wx: number, wz: number) => number,
+  ): void {
+    if (!waterMesh) return;
+    const liveWaterG = Math.max(0, sampleGround(groundAt, sampleWx, sampleWz));
+    waterMesh.position.y = (liveWaterG - waterBakedG) - tileYOffset;
+  }
+
   function reseatResidentTile(
     entry: ResidentTileEntry,
     groundAt: (wx: number, wz: number) => number,
   ): boolean {
     const newG = sampleGround(groundAt, entry.centerWx, entry.centerWz);
     const deltaY = newG - entry.bakedGroundY;
-    if (Math.abs(deltaY) <= GROUND_RESEAT_EPS_M) return false;
+    if (Math.abs(deltaY) <= GROUND_RESEAT_EPS_M) {
+      if (entry.waterMesh) {
+        syncWaterMeshElevation(entry.waterMesh, entry.waterSampleWx, entry.waterSampleWz, entry.waterBakedG, entry.yOffset, groundAt);
+      }
+      return false;
+    }
     hasRealGroundAt = true;
     entry.yOffset += deltaY;
     entry.bakedGroundY = newG;
     entry.group.position.y = entry.yOffset;
+    if (entry.waterMesh) {
+      syncWaterMeshElevation(entry.waterMesh, entry.waterSampleWx, entry.waterSampleWz, entry.waterBakedG, entry.yOffset, groundAt);
+    }
     if (entry.roadPathEntry) entry.roadPathEntry.yOffset = entry.yOffset;
     if (entry.colliderSourceId && entry.rawColliders) {
       registerTileColliders(entry.colliderSourceId, entry.rawColliders, entry.yOffset);
@@ -2529,9 +2554,30 @@ export function createNationwideCity(
     }
 
     const waterGeo = tile.water ? waterMeshToBufferGeometry(tile.water) : null;
-    if (waterGeo) {
+    let waterMesh: THREE.Mesh | null = null;
+    let waterSampleWx = tile.centerWx;
+    let waterSampleWz = tile.centerWz;
+    let waterBakedG = 0;
+    if (waterGeo && tile.water) {
+      const wPos = tile.water.positions;
+      let minWy = Infinity;
+      let minLx = 0;
+      let minLz = 0;
+      for (let i = 0; i + 2 < wPos.length; i += 3) {
+        const wy = wPos[i + 1];
+        if (wy < minWy) {
+          minWy = wy;
+          minLx = wPos[i];
+          minLz = wPos[i + 2];
+        }
+      }
+      if (Number.isFinite(minWy)) {
+        waterSampleWx = tile.centerWx + minLx;
+        waterSampleWz = tile.centerWz + minLz;
+        waterBakedG = Math.max(0, minWy - 0.16);
+      }
       geoBytes += estimateGeometryByteSize([tile.water.positions, tile.water.indices]);
-      const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+      waterMesh = new THREE.Mesh(waterGeo, waterMat);
       waterMesh.name = 'nationwide-tile-water';
       tileGroup.add(waterMesh);
       geometries.push(waterGeo);
@@ -2551,6 +2597,9 @@ export function createNationwideCity(
         hasRealGroundAt = true;
         yOffset = deltaY;
         bakedGroundY = liveG;
+      }
+      if (waterMesh) {
+        syncWaterMeshElevation(waterMesh, waterSampleWx, waterSampleWz, waterBakedG, yOffset, lastGroundAt);
       }
     }
 
@@ -2591,6 +2640,10 @@ export function createNationwideCity(
       bakedGroundY,
       yOffset,
       group: tileGroup,
+      waterMesh,
+      waterSampleWx,
+      waterSampleWz,
+      waterBakedG,
       geometries,
       geoBytes,
       colliderSourceId,

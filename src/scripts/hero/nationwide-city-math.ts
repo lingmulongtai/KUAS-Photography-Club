@@ -1962,6 +1962,7 @@ export function compileMvtVoxelTile(
     bx: number, bz: number,
     cx: number, cz: number,
     depth: number,
+    seaLevelPoly: boolean,
   ): void => {
     if (depth > 0) {
       const ab = Math.hypot(bx - ax, bz - az);
@@ -1972,27 +1973,40 @@ export function compileMvtVoxelTile(
         if (ab >= bc && ab >= ca) {
           const mx = (ax + bx) * 0.5;
           const mz = (az + bz) * 0.5;
-          emitWaterTri(ax, az, mx, mz, cx, cz, depth - 1);
-          emitWaterTri(mx, mz, bx, bz, cx, cz, depth - 1);
+          emitWaterTri(ax, az, mx, mz, cx, cz, depth - 1, seaLevelPoly);
+          emitWaterTri(mx, mz, bx, bz, cx, cz, depth - 1, seaLevelPoly);
           return;
         }
         if (bc >= ca) {
           const mx = (bx + cx) * 0.5;
           const mz = (bz + cz) * 0.5;
-          emitWaterTri(ax, az, bx, bz, mx, mz, depth - 1);
-          emitWaterTri(ax, az, mx, mz, cx, cz, depth - 1);
+          emitWaterTri(ax, az, bx, bz, mx, mz, depth - 1, seaLevelPoly);
+          emitWaterTri(ax, az, mx, mz, cx, cz, depth - 1, seaLevelPoly);
           return;
         }
         const mx = (cx + ax) * 0.5;
         const mz = (cz + az) * 0.5;
-        emitWaterTri(ax, az, bx, bz, mx, mz, depth - 1);
-        emitWaterTri(mx, mz, bx, bz, cx, cz, depth - 1);
+        emitWaterTri(ax, az, bx, bz, mx, mz, depth - 1, seaLevelPoly);
+        emitWaterTri(mx, mz, bx, bz, cx, cz, depth - 1, seaLevelPoly);
         return;
       }
     }
-    const ay = groundAtLocal(ax, az) + WATER_LIFT_M;
-    const by = groundAtLocal(bx, bz) + WATER_LIFT_M;
-    const cy = groundAtLocal(cx, cz) + WATER_LIFT_M;
+    const ga = groundAtLocal(ax, az);
+    const gb = groundAtLocal(bx, bz);
+    const gc = groundAtLocal(cx, cz);
+    const minG = Math.min(ga, gb, gc);
+    // Keep sea-level bays/estuaries dead-flat at sea level even where a coarse 16x16 DEM cell
+    // overlaps an adjacent coastal hillside (e.g., Miyajima Mt. Misen or Seto Ohashi Yoshima),
+    // and clamp stray steep-bank outliers on inland rivers so water never climbs cliffs.
+    if (seaLevelPoly || minG <= 1.2) {
+      const flatY = Math.max(0, seaLevelPoly ? 0 : minG) + WATER_LIFT_M;
+      waterBuilder.addTriangle(ax, flatY, az, bx, flatY, bz, cx, flatY, cz);
+      return;
+    }
+    const capY = minG + 1.5;
+    const ay = Math.min(ga, capY) + WATER_LIFT_M;
+    const by = Math.min(gb, capY) + WATER_LIFT_M;
+    const cy = Math.min(gc, capY) + WATER_LIFT_M;
     waterBuilder.addTriangle(ax, ay, az, bx, by, bz, cx, cy, cz);
   };
 
@@ -2022,12 +2036,15 @@ export function compileMvtVoxelTile(
 
         const flatCoords: number[] = [];
         const holeIndices: number[] = [];
+        let polyMinG = Infinity;
         const pushNormRing = (ring: readonly Point[]) => {
           for (let k = 0; k < ring.length; k++) {
             const [lon, lat] = lonLat(x + ring[k][0], y + ring[k][1], zoom);
             const lx = (lon - info.centerLon) * M_PER_DEG_LON;
             const lz = -(lat - info.centerLat) * M_PER_DEG_LAT;
             flatCoords.push(lx, lz);
+            const gh = groundAtLocal(lx, lz);
+            if (gh < polyMinG) polyMinG = gh;
           }
         };
         pushNormRing(outerNorm);
@@ -2043,6 +2060,7 @@ export function compileMvtVoxelTile(
           pushNormRing(holeNorm);
         }
 
+        const seaLevelPoly = polyMinG <= 1.2;
         const tris = earcut(flatCoords, holeIndices.length > 0 ? holeIndices : undefined, 2);
         for (let t = 0; t + 2 < tris.length; t += 3) {
           const i0 = tris[t] * 2;
@@ -2053,6 +2071,7 @@ export function compileMvtVoxelTile(
             flatCoords[i1], flatCoords[i1 + 1],
             flatCoords[i2], flatCoords[i2 + 1],
             2,
+            seaLevelPoly,
           );
         }
       }
