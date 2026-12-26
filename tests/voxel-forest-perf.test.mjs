@@ -786,3 +786,51 @@ test('Layer-0 color vs Layer-1 shadow-only bucket separation and updateView() ho
 
   forest.dispose();
 });
+
+test('impostor billboards stay strictly orthogonal to view ray without anisotropic tilt/shear and keep natural L0–L6 proportions', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { forestLevels } = await import('../src/scripts/hero/forest-layout.ts');
+  const { LEVEL_HEIGHT_SCALE } = await import('../src/scripts/hero/voxel/voxel-forest-worker.ts');
+
+  const impSrc = readFileSync(new URL('../src/scripts/hero/voxel/voxel-tree-impostor.ts', import.meta.url), 'utf8');
+  // Never divide camera/sun view direction by anisotropic instScale (prevents forced top-down cell lookup and ground-slicing tilt)
+  assert.doesNotMatch(impSrc, /toCamW\.y,\s*unrotXZ\.y\)\s*\/\s*max\(instScale/);
+  assert.doesNotMatch(impSrc, /sunDirSafe\.y,\s*unrotXZ\.y\)\s*\/\s*max\(instScale/);
+  // Scalar ellipsoid projections onto orthonormal camera/sun basis (rScale, uScale, dScale) + uGroundFar horizon fade
+  assert.match(impSrc, /float rScale = length\(rTpl \* instScale\);/);
+  assert.match(impSrc, /float uScale = length\(uTpl \* instScale\);/);
+  assert.match(impSrc, /float dScale = length\(viewDirW \* instScale\);/);
+  assert.match(impSrc, /uniform float uGroundFar;/);
+  assert.match(impSrc, /smoothstep\(uGroundFar \* \.84, uGroundFar, radialDist\)/);
+
+  // Numerical orthogonality check across steep, oblique (28° overlook), and horizon rays under strong anisotropy
+  const instScale = [2.8, 1.15, 2.5];
+  for (const [dx, dy, dz] of [
+    [0.88, 0.47, 0.0],
+    [0.6, 0.48, -0.64],
+    [0.0, 0.9999, 0.01],
+    [-0.95, 0.05, 0.31],
+  ]) {
+    const len = Math.hypot(dx, dy, dz);
+    const vx = dx / len, vy = dy / len, vz = dz / len;
+    const { right: r, up: u } = impostorBasis(vx, vy, vz);
+    const rScale = Math.hypot(r[0] * instScale[0], r[1] * instScale[1], r[2] * instScale[2]);
+    const uScale = Math.hypot(u[0] * instScale[0], u[1] * instScale[1], u[2] * instScale[2]);
+    const rVec = [r[0] * rScale, r[1] * rScale, r[2] * rScale];
+    const uVec = [u[0] * uScale, u[1] * uScale, u[2] * uScale];
+    const dotRU = rVec[0] * uVec[0] + rVec[1] * uVec[1] + rVec[2] * uVec[2];
+    const dotRV = rVec[0] * vx + rVec[1] * vy + rVec[2] * vz;
+    const dotUV = uVec[0] * vx + uVec[1] * vy + uVec[2] * vz;
+    assert.ok(Math.abs(dotRU) < 1e-5, `billboard axes must stay orthogonal (dotRU=${dotRU})`);
+    assert.ok(Math.abs(dotRV) < 1e-5 && Math.abs(dotUV) < 1e-5, 'billboard plane must stay strictly perpendicular to view ray');
+  }
+
+  // Every L0–L6 broadleaf stand keeps realistic width/height aspect ratio (<= 1.85, never flat pancakes)
+  const levels = forestLevels(1.0);
+  for (let lv = 0; lv < levels.length; lv++) {
+    const widthM = 2 * 4.2 * levels[lv].spread;
+    const heightM = 10.5 * LEVEL_HEIGHT_SCALE[lv];
+    const ratio = widthM / heightM;
+    assert.ok(ratio <= 1.85, `L${lv} broadleaf W/H ratio ${ratio.toFixed(2)} too flat (W=${widthM.toFixed(1)}m, H=${heightM.toFixed(1)}m)`);
+  }
+});

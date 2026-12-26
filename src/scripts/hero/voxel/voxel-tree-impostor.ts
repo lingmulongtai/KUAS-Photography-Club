@@ -979,7 +979,7 @@ export function createImpostorColorMaterial(
     }
     vec2 aspectScaleXZ(float z){
       float q = floor(z * 6. + .5) / 6.;
-      return vec2(mix(.84, 1.18, q), mix(1.18, .84, q));
+      return vec2(mix(.92, 1.08, q), mix(1.08, .92, q));
     }
     vec2 projectCellAtlasUv(vec3 localOffsetNorm, vec2 cellIdx){
       vec3 cellDir = hemiOctDecode(cellIdx / ${gridMax});
@@ -1018,26 +1018,35 @@ export function createImpostorColorMaterial(
 
       vec2 sc = iSize * vec2(${opts.scaleXZMax.toFixed(1)}, ${opts.scaleYMax.toFixed(1)});
       vec2 xzAspect = aspectScaleXZ(iShape.z);
-      vec3 instScale = vec3(sc.x * xzAspect.x * mix(.35, 1., grow), sc.y * grow, sc.x * xzAspect.y * mix(.35, 1., grow));
+      float growXZ = mix(.35, 1., grow);
+      vec3 instScale = vec3(sc.x * xzAspect.x * growXZ, sc.y * grow, sc.x * xzAspect.y * growXZ);
       vec3 centerW = iPos + vec3(0., uCenterY * instScale.y, 0.);
       vec3 centerR = (modelMatrix * vec4(centerW, 1.)).xyz;
 
       vec3 toCamW = cameraPosition - centerR;
       float distCam = max(length(toCamW), 1.);
-      vec2 unrotXZ = invRot90XZ(toCamW.xz, iShape.x);
-      vec3 viewDirTpl = normalize(vec3(unrotXZ.x, toCamW.y, unrotXZ.y) / max(instScale, vec3(1e-4)));
+      // Use true upper-hemisphere world view direction (NEVER divided by anisotropic horizontal spread)
+      // so oblique overlooks sample side-elevation cells instead of top-down roof cells, and build the
+      // billboard strictly perpendicular to the view ray with analytical ellipsoid projected axes so
+      // trees stand upright with zero diagonal shear or ground-slicing at any angle.
+      vec3 toCamSafe = normalize(vec3(toCamW.x, max(toCamW.y, 0.), toCamW.z));
+      vec2 unrotXZ = invRot90XZ(toCamSafe.xz, iShape.x);
+      vec3 viewDirW = normalize(vec3(unrotXZ.x, toCamSafe.y, unrotXZ.y));
 
       vec3 rTpl, uTpl;
-      impBasis(viewDirTpl, rTpl, uTpl);
+      impBasis(viewDirW, rTpl, uTpl);
       vec3 localOffsetNorm = rTpl * position.x + uTpl * position.y;
-      vec3 offsetWorld = localOffsetNorm * uOrthoHalf * instScale;
+      float rScale = length(rTpl * instScale);
+      float uScale = length(uTpl * instScale);
+      float dScale = length(viewDirW * instScale);
+      vec3 offsetWorld = rTpl * (position.x * rScale * uOrthoHalf) + uTpl * (position.y * uScale * uOrthoHalf);
       offsetWorld.xz = rot90XZ(offsetWorld.xz, iShape.x);
       vec3 wp = centerW + offsetWorld;
 
-      vec3 depthWorld = viewDirTpl * uOrthoHalf * instScale;
+      vec3 depthWorld = viewDirW * (dScale * uOrthoHalf);
       depthWorld.xz = rot90XZ(depthWorld.xz, iShape.x);
 
-      vec2 oct = hemiOctEncode(viewDirTpl);
+      vec2 oct = hemiOctEncode(viewDirW);
       vec2 gridCoord = oct * ${gridMax};
       ${highDetail ? `
       vec2 baseCell = clamp(floor(gridCoord), vec2(0.), vec2(${(IMPOSTOR_GRID - 2).toFixed(1)}));
@@ -1171,8 +1180,8 @@ export function createImpostorColorMaterial(
               fol = mix(fol, sakCol, blossomTurn);
             }
             ` : ''}
-            // On L3-L6 hillside groves, exposed lower bark blends into dark under-canopy foliage so distant mounds never look like stilts.
-            vec3 barkCol = ${level >= 3 ? 'fol * .55' : 'vec3(.105, .062, .036)'};
+            // On L2-L6 stands, blend lower bark toward under-canopy shade so distant groves never look like dark stilts.
+            vec3 barkCol = ${level >= 3 ? 'fol * .55' : 'mix(vec3(.095, .058, .034), fol * .48, .45)'};
             vec3 alb = isBark ? barkCol : fol;
           `;
 
@@ -1185,6 +1194,7 @@ export function createImpostorColorMaterial(
     uniform float uSpeciesLayer;
     uniform float uTreeFarness;
     uniform float uMaxMip;
+    uniform float uGroundFar;
 
     varying vec3 vWorld;
     varying vec3 vDepthVec;
@@ -1311,6 +1321,11 @@ export function createImpostorColorMaterial(
         col += uSunLight * alb * sssTint * back * crownThin * sssVis * .52 * hazeTransmittance(surfPos);
       }
 
+      vec3 toSurf = surfPos - cameraPosition;
+      float radialDist = length(toSurf);
+      float hFade = smoothstep(uGroundFar * .84, uGroundFar, radialDist);
+      if (hFade > 0.) col = mix(col, skyBackground(toSurf / max(radialDist, 1e-4)), hFade);
+
       gl_FragColor = vec4(col, 1.);
     }
   `;
@@ -1426,7 +1441,7 @@ export function createImpostorDepthMaterial(
     }
     vec2 aspectScaleXZ(float z){
       float q = floor(z * 6. + .5) / 6.;
-      return vec2(mix(.84, 1.18, q), mix(1.18, .84, q));
+      return vec2(mix(.92, 1.08, q), mix(1.08, .92, q));
     }
     varying vec2 vUv;
 
@@ -1443,20 +1458,23 @@ export function createImpostorDepthMaterial(
       }
       vec2 sc = iSize * vec2(${opts.scaleXZMax.toFixed(1)}, ${opts.scaleYMax.toFixed(1)}) * uScaleRatio;
       vec2 xzAspect = aspectScaleXZ(iShape.z);
-      vec3 instScale = vec3(sc.x * xzAspect.x * mix(.35, 1., grow), sc.y * grow, sc.x * xzAspect.y * mix(.35, 1., grow));
+      float growXZ = mix(.35, 1., grow);
+      vec3 instScale = vec3(sc.x * xzAspect.x * growXZ, sc.y * grow, sc.x * xzAspect.y * growXZ);
       vec3 centerW = iPos + vec3(0., uCenterY * instScale.y, 0.);
       vec3 sunDirSafe = normalize(vec3(uSunDir.x, max(uSunDir.y, .018), uSunDir.z));
       vec2 unrotXZ = invRot90XZ(sunDirSafe.xz, iShape.x);
-      vec3 viewDirTpl = normalize(vec3(unrotXZ.x, sunDirSafe.y, unrotXZ.y) / max(instScale, vec3(1e-4)));
+      vec3 viewDirW = normalize(vec3(unrotXZ.x, sunDirSafe.y, unrotXZ.y));
 
       vec3 rTpl, uTpl;
-      impBasis(viewDirTpl, rTpl, uTpl);
+      impBasis(viewDirW, rTpl, uTpl);
       vec3 localOffsetNorm = rTpl * position.x + uTpl * position.y;
-      vec3 offsetWorld = localOffsetNorm * uOrthoHalf * instScale;
+      float rScale = length(rTpl * instScale);
+      float uScale = length(uTpl * instScale);
+      vec3 offsetWorld = rTpl * (position.x * rScale * uOrthoHalf) + uTpl * (position.y * uScale * uOrthoHalf);
       offsetWorld.xz = rot90XZ(offsetWorld.xz, iShape.x);
       vec3 wp = centerW + offsetWorld;
 
-      vec2 cell = clamp(floor(hemiOctEncode(viewDirTpl) * ${gridMax} + .5), vec2(0.), vec2(${gridMax}));
+      vec2 cell = clamp(floor(hemiOctEncode(viewDirW) * ${gridMax} + .5), vec2(0.), vec2(${gridMax}));
       vec3 cellDir = hemiOctDecode(cell / ${gridMax});
       vec3 cR, cU;
       impBasis(cellDir, cR, cU);

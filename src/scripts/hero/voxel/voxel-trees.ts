@@ -2001,7 +2001,7 @@ export function createVoxelForest(
     }
     vec2 aspectScaleXZ(float z){
       float q = floor(z * 6. + .5) / 6.;
-      return vec2(mix(.84, 1.18, q), mix(1.18, .84, q));
+      return vec2(mix(.92, 1.08, q), mix(1.08, .92, q));
     }
   `;
 
