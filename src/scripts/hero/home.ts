@@ -3854,7 +3854,8 @@ export async function startHome(driver?: SceneDriver) {
     invalidateStage?.();
   });
   hero.addEventListener('keydown', (e) => {
-    if (cinemaActive || cameraActive) return;
+    if (cinemaActive) return;
+    if (cameraActive) return;
     if (e.key === 'Escape' && dockSheet) {
       const prevSheet = dockSheet;
       setDockSheet(null);

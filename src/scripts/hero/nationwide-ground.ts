@@ -670,7 +670,7 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     float cliffSlope = smoothstep(0.84, 0.48, geomN.y) * (1.0 - waterAlpha);
     float alpineTreeLine = mix(2280.0, 1620.0, smoothstep(35.0, 44.0, lat))
       + (vnoiseP(q * (12.0 / 2048.0) + 5.7, 12.0) - 0.5) * 260.0;
-    float alpineRock = smoothstep(alpineTreeLine - 220.0, alpineTreeLine + 240.0, vElev) * (1.0 - waterAlpha);
+    float alpineRock = smoothstep(alpineTreeLine - 220.0, alpineTreeLine + 245.0, vElev) * (1.0 - waterAlpha);
     float cliffDistFade = 1.0 - smoothstep(16000.0, 36000.0, vDist);
     float rockZone = clamp(max(cliffSlope, alpineRock), 0.0, 1.0);
     if (rockZone > 0.005) {
