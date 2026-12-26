@@ -260,3 +260,93 @@ test('Sprint perf, warmup, MVT viaduct exclusion, and nationwide planar reflecti
   assert.equal(effectBudgetForTier(3).msaaSamples, 0);
   assert.equal(effectBudgetForTier(4).msaaSamples, 4);
 });
+
+test('Atlas spot return reopens saved map frame instead of snapping back to Kyoto, and worldJumpView anchors local exit', async () => {
+  const { mountMinimap } = await import('../src/scripts/hero/minimap.ts');
+  const attrs = new Map();
+  const classes = new Set();
+  const noop = () => {};
+  const ctx = {
+    setTransform: noop, clearRect: noop, fillRect: noop, strokeRect: noop,
+    beginPath: noop, closePath: noop, moveTo: noop, lineTo: noop, arc: noop,
+    quadraticCurveTo: noop, fill: noop, stroke: noop, save: noop, restore: noop,
+    translate: noop, rotate: noop, scale: noop, clip: noop, setLineDash: noop,
+    measureText: (t) => ({ width: String(t).length * 7 }),
+    fillText: noop, strokeText: noop, createPattern: () => null,
+    createRadialGradient: () => ({ addColorStop: noop }),
+  };
+  const canvas = {
+    width: 600, height: 420, style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 600, height: 420 }),
+    addEventListener: noop, removeEventListener: noop,
+  };
+  const toggleBtn = {
+    tagName: 'DIV',
+    getAttribute: (k) => (k === 'role' ? 'application' : attrs.get(k) ?? null),
+    setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: (k) => attrs.delete(k),
+    addEventListener: noop, removeEventListener: noop,
+    querySelector: (sel) => (sel === 'canvas' ? canvas : null),
+    title: '',
+  };
+  const textEl = () => ({ textContent: '', hidden: false, dataset: {} });
+  const container = {
+    dataset: {},
+    inert: false,
+    classList: {
+      toggle: (c, force) => (force ? classes.add(c) : classes.delete(c)),
+      contains: (c) => classes.has(c),
+    },
+    setAttribute: (k, v) => attrs.set(k, v),
+    querySelector: (sel) => {
+      if (sel === 'canvas') return canvas;
+      if (sel === '[data-minimap-toggle]') return toggleBtn;
+      if (sel === '[data-minimap-primary]' || sel === '[data-minimap-secondary]' || sel === '.minimap-place') return textEl();
+      return null;
+    },
+  };
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  const ctrl = mountMinimap(container, { expanded: true, initialMode: 'japan', reducedMotion: () => true });
+  try {
+    ctrl.setVisible(true);
+    ctrl.focusPreset('fuji');
+    const fujiVp = ctrl.getViewport();
+    assert.ok(fujiVp.spanM < 120_000, 'Fuji preset zooms in before collapse');
+
+    // Collapse Atlas, then reopen with preserveFrame: true -> restores saved Fuji viewport
+    ctrl.setExpanded(false, { mode: 'local' });
+    ctrl.setExpanded(true, { mode: 'japan', preserveFrame: true });
+    const restoredVp = ctrl.getViewport();
+    assert.ok(Math.abs(restoredVp.centerX - fujiVp.centerX) < 1, 'restored centerX matches saved Atlas frame');
+    assert.ok(Math.abs(restoredVp.centerZ - fujiVp.centerZ) < 1, 'restored centerZ matches saved Atlas frame');
+    assert.ok(Math.abs(restoredVp.spanM - fujiVp.spanM) < 1, 'restored spanM matches saved Atlas frame');
+
+    // Reopen WITHOUT preserveFrame -> resets cleanly to full Japan view
+    ctrl.setExpanded(false, { mode: 'local' });
+    ctrl.setExpanded(true, { mode: 'japan' });
+    const resetVp = ctrl.getViewport();
+    assert.ok(resetVp.spanM > 1_000_000, 'opening without preserveFrame resets to full Japan extent');
+  } finally {
+    ctrl.destroy();
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = prevRaf;
+    if (prevCancelRaf === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
+
+  const homeSrc = readHero('home.ts');
+  assert.match(homeSrc, /let enteredViaAtlas = false;/);
+  assert.match(homeSrc, /const handleSpotReturn = \(\) => \{[\s\S]*enteredViaAtlas[\s\S]*setAtlasOpen\(true, false, \{ preserveFrame: true \}\)/);
+  assert.match(homeSrc, /地図に戻る/);
+  assert.match(homeSrc, /Back to map/);
+
+  const sceneSrc = readHero('scene.ts');
+  assert.match(sceneSrc, /let worldJumpView: ViewDef \| null = null;/);
+  assert.match(sceneSrc, /const returnToCurrentVantage = \(preferLocalIfFar: boolean\)/);
+  assert.match(sceneSrc, /if \(worldJumpView\) \{\s*settleWorldJumpView\(worldJumpView\);/);
+  assert.match(sceneSrc, /if \(!exploring\) \{\s*settleWorldJumpView\(jumpView\);/);
+});

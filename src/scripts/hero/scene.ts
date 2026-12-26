@@ -786,6 +786,7 @@ export function createHero(
   let lastT = 0;
   const campus = new THREE.Vector3(CAMPUS_CENTER.x, 40, CAMPUS_CENTER.z);
   let view: HeroView = 'shogunzuka';
+  let worldJumpView: ViewDef | null = null;
   let mode: HeroMode = 'city';
   let VIEW: ViewDef = VIEWS.shogunzuka;
   const eye = new THREE.Vector3(VIEW.eye.x, 260, VIEW.eye.z);
@@ -4629,7 +4630,7 @@ export function createHero(
         : 0;
     if (currentStormFlash > 0.002) cloudHistory.invalidate();
 
-    const adjustedView=previousBase!==clouds.weather.base ? currentView(view) : VIEW;
+    const adjustedView=previousBase!==clouds.weather.base && !worldJumpView ? currentView(view) : VIEW;
     if(adjustedView.above!==VIEW.above){
       VIEW=adjustedView;
       eye.copy(eyeOf(VIEW));
@@ -5314,7 +5315,7 @@ export function createHero(
         mustPaint = true;
         opts.onSpaceMouse?.(combineSpaceMouseStatus(spaceMouse.getStatus()), { ...spaceMouseSettings });
       } else if (buttonIndex === 1) {
-        flyTo(mode === 'campus' ? 'campus' : view);
+        returnToCurrentVantage(false);
       }
     },
     onStatus: (status) => {
@@ -5534,7 +5535,7 @@ export function createHero(
             return true;
           case 'commands.activeCommand':
             if (value === 'reset_view') {
-              flyTo(mode === 'campus' ? 'campus' : view);
+              returnToCurrentVantage(false);
             } else if (value === 'toggle_horizon') {
               spaceMouseSettings = { ...spaceMouseSettings, horizonLock: !spaceMouseSettings.horizonLock };
               if (spaceMouseSettings.horizonLock) {
@@ -6102,7 +6103,7 @@ export function createHero(
     env.uHighlight.value = mode === 'campus' ? 1 : 0;
     opts.onRideState?.(null);
     if (flyBack) {
-      flyTo(mode === 'campus' ? 'campus' : view);
+      returnToCurrentVantage(false);
       return;
     }
     if (recenterReturn) {
@@ -6306,6 +6307,8 @@ export function createHero(
     freeEase = null;
     autoOrbitActive = false;
     clearExploreMotion();
+    const hadWorldJump = worldJumpView !== null;
+    worldJumpView = null;
     const isNwTarget = target !== 'campus' && isNationwideView(target);
     if (!isNwTarget) warmRegionalOnInteract?.();
     idleCamera.pause();
@@ -6476,7 +6479,7 @@ export function createHero(
     if(target==='campus')ensureCampusModel?.();
     else prefetchCityRegion?.(destCenter,nextView);
     if(opts.reducedMotion || !farJump)ensureCityRegion?.(destCenter);
-    if (!fromExplorer && !flight && mode === to && (to === 'campus' || nextView === view)) {
+    if (!fromExplorer && !flight && !hadWorldJump && mode === to && (to === 'campus' || nextView === view)) {
       if (keepingShare && pendingShareLook) {
         rotation.state.yaw = pendingShareLook.y;
         rotation.state.pitch = pendingShareLook.p;
@@ -6507,7 +6510,7 @@ export function createHero(
       resetLook();
     }
     const seconds = opts.flightSeconds ?? 5;
-    const viewChanged = nextView !== view;
+    const viewChanged = nextView !== view || hadWorldJump;
     const locationChanged = viewChanged || mode !== to || !!flight || !!fromExplorer;
     if (viewChanged) {
       view = nextView;
@@ -6697,6 +6700,8 @@ export function createHero(
     updateZoom();
     cancelTerrainRecenter?.();
     cancelTreePlanting?.();
+    const hadWorldJump = worldJumpView !== null;
+    worldJumpView = null;
     const to: HeroMode = target === 'campus' ? 'campus' : 'city';
     const nextView = target === 'campus' ? view : target;
     const destination = currentView(nextView);
@@ -6708,7 +6713,7 @@ export function createHero(
       regionReady = ensureCityRegion?.(destCenter) ?? Promise.resolve();
     }
     let regionalPhotoReady: Promise<unknown> = Promise.resolve();
-    if (nextView !== view) {
+    if (nextView !== view || hadWorldJump) {
       view = nextView;
       VIEW = destination;
       eye.copy(eyeOf(VIEW));
@@ -7964,6 +7969,118 @@ export function createHero(
     return birdFlying;
   };
 
+  const settleWorldJumpView = (targetView: ViewDef) => {
+    worldJumpView = targetView;
+    freeRoll = 0;
+    camera.up.set(0, 1, 0);
+    spaceMouse.zero();
+    resetNavlibMotion();
+    recenterPending = false;
+    if (exploring) {
+      exploring = false;
+      clearKeys();
+      el.removeAttribute('tabindex');
+      opts.onExplore?.(false);
+    }
+    resetLook();
+    zoom.reset();
+    updateZoom();
+    cancelTerrainRecenter?.();
+    cancelTreePlanting?.();
+    VIEW = targetView;
+    eye.copy(eyeOf(VIEW));
+    flight = null;
+    orbitLift = null;
+    nwEyeReseating = false;
+    mode = 'city';
+    env.uHighlight.value = 0;
+    const destPt = landscapeCenter(VIEW);
+    updateRenderOrigin(renderOrigin, destPt.x, destPt.z);
+    syncRenderOriginGroups();
+    setNearPlane(cityNearForView(VIEW, renderOrigin.inKansai));
+    labels?.filter(null);
+    waterReflection.markDirty();
+    adaptiveQuality.holdSettle(2.0);
+    const nw = nationwide;
+    if (nw && !renderOrigin.inKansai) {
+      const nwBudget = getNationwideBudget();
+      const fwdX = Math.sin(VIEW.bearing * RAD);
+      const fwdZ = -Math.cos(VIEW.bearing * RAD);
+      nw.ground.update(eye.x, eye.y, eye.z, fwdX, fwdZ, renderOrigin, nwBudget, false);
+      nw.city.update(eye.x, eye.y, eye.z, fwdX, fwdZ, renderOrigin, nwBudget, unifiedGroundAt, false, destPt.x, destPt.z);
+      nw.landmarks.update(destPt.x, destPt.z, renderOrigin, unifiedGroundAt, eye.y);
+      nw.airports.update(destPt.x, destPt.z, renderOrigin, unifiedGroundAt, clock, null, sampleUnifiedGround);
+    } else if (renderOrigin.inKansai) {
+      if (nw && !nearNationwideEdge(destPt.x, destPt.z)) nw.city.drainForKansai();
+      terrainRecenter?.(eye, true);
+      followForest?.(eye, VIEW.bearing);
+      ensureCityRegion?.(eye, VIEW.bearing);
+      ensureNearbyRegionalPhotos?.(eye);
+    }
+    shadow.setRegion(shadowRegion(VIEW, eye));
+    shadow.invalidate(true);
+    cloudHistory.invalidate();
+    cloudBlur.invalidate();
+    mustPaint = true;
+    opts.onMode?.('city', true);
+    labels?.invalidateLayout();
+  };
+
+  const buildLocalWorldJumpView = (
+    cx: number,
+    cy: number,
+    cz: number,
+    bearingDeg: number,
+    pitchDeg: number,
+    label?: string,
+  ): ViewDef => {
+    const camFloor = unifiedGroundAt(cx, cz);
+    const agl = Math.max(80, cy - camFloor);
+    const lookDist = Math.max(360, Math.min(2400, agl / Math.tan(Math.max(14, Math.min(55, Math.abs(pitchDeg) || 24)) * RAD)));
+    const { sx, sy } = metricScaleAtLat(fromLocal(cx, cz).lat);
+    const fwdX = Math.sin(bearingDeg * RAD);
+    const fwdZ = -Math.cos(bearingDeg * RAD);
+    const rx = THREE.MathUtils.clamp(cx + (fwdX * lookDist) / sx, JAPAN_BOUNDS[0] + 1000, JAPAN_BOUNDS[2] - 1000);
+    const rz = THREE.MathUtils.clamp(cz + (fwdZ * lookDist) / sy, JAPAN_BOUNDS[1] + 1000, JAPAN_BOUNDS[3] - 1000);
+    const refGround = unifiedGroundAt(rx, rz);
+    return {
+      ja: label || '現在地周辺',
+      en: label || 'Nearby View',
+      eye: { x: cx, z: cz },
+      ref: { x: rx, z: rz },
+      above: Math.max(80, cy - refGround),
+      bearing: ((bearingDeg % 360) + 360) % 360,
+      pitch: THREE.MathUtils.clamp(pitchDeg, -80, 15),
+      orbit: { center: { x: rx, z: rz }, targetHeight: 18 },
+    };
+  };
+
+  const returnToCurrentVantage = (preferLocalIfFar: boolean) => {
+    if (mode === 'campus') {
+      flyTo('campus');
+      return;
+    }
+    if (worldJumpView) {
+      settleWorldJumpView(worldJumpView);
+      return;
+    }
+    if (preferLocalIfFar) {
+      const anchor = landscapeCenter(VIEWS[view]);
+      if (Math.hypot(camera.position.x - anchor.x, camera.position.z - anchor.z) > 12000) {
+        const localView = buildLocalWorldJumpView(
+          camera.position.x,
+          camera.position.y,
+          camera.position.z,
+          freeBearing,
+          freePitch,
+        );
+        settleWorldJumpView(localView);
+        return;
+      }
+    }
+    flyTo(view);
+  };
+
   const setExploringInternal = (enabled: boolean, preserveShare = false, focusStage = true) => {
     pendingBirdStartGen++;
     if (!preserveShare) {
@@ -8007,7 +8124,7 @@ export function createHero(
       if (focusStage) el.focus({ preventScroll: true });
       opts.onExplore?.(true);
       labels?.invalidateLayout();
-    } else { flyTo(mode === 'campus' ? 'campus' : view); labels?.invalidateLayout(); }
+    } else { returnToCurrentVantage(true); labels?.invalidateLayout(); }
   };
 
   function getTelemetry(): HeroTelemetry {
@@ -8806,6 +8923,24 @@ export function createHero(
         const actualBearing = ((Math.atan2(dxM, -dzM) / RAD) % 360 + 360) % 360;
         const actualPitch = THREE.MathUtils.clamp(Math.atan2(dy, Math.hypot(dxM, dzM)) / RAD, -80, 15);
 
+        const jumpView: ViewDef = {
+          ja: pointOpts?.label || '選択地点',
+          en: pointOpts?.label || 'Selected Location',
+          eye: { x: camX, z: camZ },
+          ref: { x: wx, z: wz },
+          above: Math.max(80, camY - groundY),
+          bearing: actualBearing,
+          pitch: actualPitch,
+          orbit: { center: { x: wx, z: wz }, targetHeight: 18 },
+        };
+        worldJumpView = jumpView;
+
+        if (!exploring) {
+          settleWorldJumpView(jumpView);
+          notifyDestinationVisible(pointOpts?.label ?? 'world-point');
+          return;
+        }
+
         freeRoll = 0;
         camera.up.set(0, 1, 0);
         spaceMouse.zero();
@@ -8816,6 +8951,8 @@ export function createHero(
         cancelTerrainRecenter?.();
         cancelTreePlanting?.();
         mode = 'city';
+        VIEW = jumpView;
+        eye.copy(eyeOf(VIEW));
         orbitLift = null;
         env.uHighlight.value = 1;
 
@@ -8830,18 +8967,15 @@ export function createHero(
         lastRecenterAt = performance.now();
         recenterPending = false;
 
-        const wasExploring = exploring;
-        exploring = true;
         el.tabIndex = 0;
         el.focus({ preventScroll: true });
-        if (!wasExploring) opts.onExplore?.(true);
 
         updateRenderOrigin(renderOrigin, camX, camZ);
         syncRenderOriginGroups();
         setNearPlane(DEFAULT_NEAR);
         adaptiveQuality.holdSettle(3.0);
         labels?.filter(null);
-        waterReflection.invalidate();
+        waterReflection.markDirty();
 
         if (nw && !renderOrigin.inKansai) {
           const nwBudget = getNationwideBudget();
@@ -9500,7 +9634,7 @@ export function createHero(
           const camAglNw = Math.max(0, camWorldPos.y - camGroundYNow);
           nationwide.living.update(dt, camWorldPos.x, camWorldPos.z, adaptiveQuality.tier, renderOrigin.inKansai, renderOrigin, Boolean(opts.reducedMotion), fastFlight, camAglNw);
           nationwide.landmarks.update(camWorldPos.x, camWorldPos.z, renderOrigin, unifiedGroundAt, camera.position.y);
-          nationwide.fujiClouds.setForcedIntensity(view === 'fujiUnkai' && !birdFlying && !exploring && mode === 'city' ? 0.95 : null);
+          nationwide.fujiClouds.setForcedIntensity(!worldJumpView && view === 'fujiUnkai' && !birdFlying && !exploring && mode === 'city' ? 0.95 : null);
           nationwide.fujiClouds.update(camWorldPos.x, camWorldPos.z, camWorldPos.y, renderOrigin);
           const playerPosForAirports = birdFlying
             ? (flightVehicle === 'airliner' ? airlinerState : birdState)
@@ -9743,7 +9877,7 @@ export function createHero(
         const cloudW = Math.max(1, Math.floor(rawCloudW * cloudFit));
         const cloudH = Math.max(1, Math.floor(rawCloudH * cloudFit));
         const suppressLowCumulusForUnkai = Boolean(
-          nationwide?.fujiClouds.group.visible && view === 'fujiUnkai' && mode === 'city' && !birdFlying && !exploring,
+          nationwide?.fujiClouds.group.visible && !worldJumpView && view === 'fujiUnkai' && mode === 'city' && !birdFlying && !exploring,
         );
         clouds.withLowLayerSuppressed(suppressLowCumulusForUnkai, () => {
           if (!steadySky) cloudHistory.invalidate();

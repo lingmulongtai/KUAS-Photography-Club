@@ -160,7 +160,7 @@ export interface MinimapController {
   toggleMode(): void;
   setMode(mode: MinimapZoomMode): void;
   getMode(): MinimapZoomMode;
-  setExpanded(expanded: boolean, opts?: { mode?: MinimapZoomMode }): void;
+  setExpanded(expanded: boolean, opts?: { mode?: MinimapZoomMode; preserveFrame?: boolean }): void;
   isExpanded(): boolean;
   /** Multiplies the visible span, so 0.5 zooms in twofold. */
   zoomBy(factor: number, anchorPx?: number, anchorPy?: number): void;
@@ -1258,6 +1258,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   let expanded = Boolean(opts.expanded);
   let mode: MinimapZoomMode = opts.initialMode ?? (expanded ? 'japan' : 'local');
   let atlasFrame: AtlasFrame | null = null;
+  let savedAtlasFrame: AtlasFrame | null = null;
   let atlasLabels: AtlasLabel[] = [];
   let labelHover = false;
   let categoryFilter: CategoryFilter = 'all';
@@ -2036,19 +2037,26 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       return mode;
     },
 
-    setExpanded(nextExpanded: boolean, expOpts?: { mode?: MinimapZoomMode }) {
+    setExpanded(nextExpanded: boolean, expOpts?: { mode?: MinimapZoomMode; preserveFrame?: boolean }) {
       if (destroyed) return;
       const modeChanged = expOpts?.mode !== undefined && expOpts.mode !== mode;
       if (nextExpanded === expanded && !modeChanged) return;
+      if (!nextExpanded && expanded) {
+        savedAtlasFrame = atlasFrame ? { ...atlasFrame } : null;
+      }
       expanded = nextExpanded;
       container.classList.toggle('is-expanded', expanded);
       container.dataset.expanded = expanded ? 'true' : 'false';
-      atlasFrame = null;
       clearInteraction();
       mode = expOpts?.mode ?? (expanded ? 'japan' : mode);
       container.dataset.zoom = mode;
       syncAria();
-      if (expanded && categoryFilter === 'fuji') focusPreset('fuji');
+      if (expanded && expOpts?.preserveFrame && savedAtlasFrame) {
+        atlasFrame = clampAtlasViewport({ ...savedAtlasFrame, width: cssWidth || 400, height: cssHeight || 300 }, atlasBounds());
+      } else {
+        atlasFrame = null;
+        if (expanded && categoryFilter === 'fuji') focusPreset('fuji');
+      }
       if (expanded) {
         ensureData();
         ensureJapanData();

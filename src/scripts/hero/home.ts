@@ -401,7 +401,7 @@ export async function startHome(driver?: SceneDriver) {
   const atlasLabelFull=atlasToggle?.querySelector<HTMLElement>('[data-atlas-label-full]');
   const atlasLabelShort=atlasToggle?.querySelector<HTMLElement>('[data-atlas-label-short]');
   let isAtlasOpen = () => false;
-  let setAtlasOpen = (_open: boolean, _restoreFocus = false) => {};
+  let setAtlasOpen = (_open: boolean, _restoreFocus = false, _opts?: { preserveFrame?: boolean }) => {};
   let syncMinimapFlightPlan = (_snap: FlightHudSnapshot | null) => {};
   const syncAtlasToggleLabels = () => {
     if (!atlasToggle) return;
@@ -1918,24 +1918,43 @@ export async function startHome(driver?: SceneDriver) {
 
   const stageTrips = JSON.parse(stage.dataset.trips ?? '[]') as HeroTrip[];
   let viewArrived = false;
+  let enteredViaAtlas = false;
   let atlasWorldJumpActive = false;
   let atlasWorldLabel: { ja: string; en: string } = { ja: '', en: '' };
   const clearAtlasWorldJump = () => {
     atlasWorldJumpActive = false;
     atlasWorldLabel = { ja: '', en: '' };
   };
+  const syncSpotBackLabels = () => {
+    spotReturn.textContent = enteredViaAtlas
+      ? (en ? 'Back to map' : '地図に戻る')
+      : (en ? 'Back to view' : '展望へ戻る');
+    spotBack.textContent = enteredViaAtlas
+      ? (en ? '← Back to map' : '← 地図に戻る')
+      : (en ? '← Back to view' : '← 街の眺めに戻る');
+  };
   const describeView = (mode: HeroMode, arrived: boolean) => {
     if (atlasWorldJumpActive && mode === 'city') {
-      currentAtSpot = false;
+      currentAtSpot = true;
       const label = en ? atlasWorldLabel.en : atlasWorldLabel.ja;
+      const placeName = label || (en ? 'Selected location' : '選んだ地点');
       placeStatus.textContent = arrived
-        ? label
-          ? (en ? `Now viewing ${label}.` : `${label}を表示しています。`)
-          : (en ? 'Now viewing the selected location.' : '選んだ地点を表示しています。')
-        : label
-          ? (en ? `Moving to ${label}.` : `${label}へ移動しています。`)
-          : (en ? 'Moving to the selected location.' : '選んだ地点へ移動しています。');
-      return { selected: undefined, hasRecords: false, atPanorama: false, atSpot: false };
+        ? (en ? `Now viewing ${placeName}.` : `${placeName}を表示しています。`)
+        : (en ? `Moving to ${placeName}.` : `${placeName}へ移動しています。`);
+      spotEdge.textContent = 'JAPAN ATLAS';
+      spotTitle.textContent = placeName;
+      spotMeta.textContent = en
+        ? 'Drag to look around, or open Explore freely to fly nearby.'
+        : 'ドラッグで見回したり、「自由散策」で周辺を飛び回れます。';
+      spotThumbs.replaceChildren();
+      spotThumbs.hidden = true;
+      if (spotThumbsBar) spotThumbsBar.hidden = true;
+      const galleryHref = en ? '/en/gallery/' : '/gallery/';
+      spotMore.href = galleryHref;
+      spotMore.dataset.baseTripHref = galleryHref;
+      spotMoreLabel.textContent = en ? 'Photo gallery' : 'ギャラリーへ';
+      syncSpotBackLabels();
+      return { selected: undefined, hasRecords: false, atPanorama: false, atSpot: true };
     }
     const viewId = mode === 'campus' ? 'campus' : demo?.view;
     const atPanorama = mode === 'city' && PANORAMA_VIEWS.some((id) => id === demo?.view);
@@ -2012,7 +2031,7 @@ export async function startHome(driver?: SceneDriver) {
       spotMore.href = withHeroReturnHref(galleryHref);
       spotMore.dataset.baseTripHref = galleryHref;
       spotMoreLabel.textContent = realTrips.length > 0 ? (en ? 'View gallery' : '詳しく見る') : en ? 'Photo gallery' : 'ギャラリーへ';
-      spotBack.textContent = en ? '← Back to view' : '← 街の眺めに戻る';
+      syncSpotBackLabels();
     }
     return { selected, hasRecords: Boolean(selected || realTrips.length), atPanorama, atSpot };
   };
@@ -2038,6 +2057,8 @@ export async function startHome(driver?: SceneDriver) {
   const setView = (mode: HeroMode, arrived: boolean, opening = false) => {
     if (!arrived || mode === 'campus') clearAtlasWorldJump();
     const { selected, hasRecords, atPanorama, atSpot } = describeView(mode, arrived);
+    if (mode === 'campus' || atPanorama) enteredViaAtlas = false;
+    syncSpotBackLabels();
     hero.dataset.view = mode === 'campus' ? 'campus' : atSpot ? 'spot' : 'city';
     if (atPanorama && demo) panorama = demo.view;
     viewArrived = arrived;
@@ -2954,6 +2975,7 @@ export async function startHome(driver?: SceneDriver) {
     syncCinemaLabels();
     syncMinimalToggleLabel();
     syncSpotSelectLabels();
+    syncSpotBackLabels();
     syncAtlasToggleLabels();
     viewCustom.sync();
     seasonCustom.sync();
@@ -2982,8 +3004,16 @@ export async function startHome(driver?: SceneDriver) {
   }, { passive: true });
 
   const returnToPanorama = () => {
+    enteredViaAtlas = false;
     clearAtlasWorldJump();
     demo?.flyTo(panorama);
+  };
+  const handleSpotReturn = () => {
+    if (enteredViaAtlas && demo?.mode !== 'campus') {
+      setAtlasOpen(true, false, { preserveFrame: true });
+      return;
+    }
+    returnToPanorama();
   };
   const seasonSelect=hero.querySelector<HTMLSelectElement>('[data-season]')!;
   const seasonCustom = enhanceSelect(seasonSelect, { className: 'cs-season', align: 'right' });
@@ -3307,8 +3337,8 @@ export async function startHome(driver?: SceneDriver) {
     }
   }, { capture: true });
   back.addEventListener('click', returnToPanorama);
-  spotBack.addEventListener('click', returnToPanorama);
-  spotReturn.addEventListener('click', returnToPanorama);
+  spotBack.addEventListener('click', handleSpotReturn);
+  spotReturn.addEventListener('click', handleSpotReturn);
   spotSelect.addEventListener('change',()=>{
     if (minimalActive && dockSheet === 'spot') setDockSheet(null);
     if (
@@ -3316,9 +3346,11 @@ export async function startHome(driver?: SceneDriver) {
       EXTRA_LANDMARKS.some(m=>m.id===spotSelect.value) ||
       isNationwideView(spotSelect.value)
     ) {
+      enteredViaAtlas = false;
       clearAtlasWorldJump();
       demo?.flyTo(spotSelect.value as HeroView);
     } else if (SPOTS.some(spot=>spot.id===spotSelect.value)) {
+      enteredViaAtlas = false;
       clearAtlasWorldJump();
       demo?.flyTo(spotDestination(spotSelect.value as SpotId));
     }
@@ -3582,12 +3614,14 @@ export async function startHome(driver?: SceneDriver) {
     else if (e.key === 'Escape' && rideActive) stopRideUI(false, true);
     else if(e.key==='Escape'&&demo?.exploring){demo.setExploring(false);(minimalActive ? dockExploreBtn : exploreToggle)?.focus({preventScroll:true});}
     else if (e.key === 'Escape' && minimalActive) setMinimal(false, true);
-    else if (e.key === 'Escape' && (demo?.mode === 'campus'||demo?.orbiting)) returnToPanorama();
+    else if (e.key === 'Escape' && demo?.mode === 'campus') returnToPanorama();
+    else if (e.key === 'Escape' && demo?.orbiting) handleSpotReturn();
   });
 
   viewButtons.forEach((b) =>
     b.addEventListener('click', () => {
       if (!demo) return;
+      enteredViaAtlas = false;
       clearAtlasWorldJump();
       demo.flyTo(b.dataset.view as HeroView);
     }),
@@ -3829,6 +3863,7 @@ export async function startHome(driver?: SceneDriver) {
       atlasWorldLabel = { ja: ja || activeLabel, en: enLabel || activeLabel };
       spotSelect.value = '';
       spotCustom.sync();
+      syncSpotBackLabels();
       spotReturn.hidden = false;
       spotRecords.hidden = true;
       placeStatus.textContent = activeLabel
@@ -3845,6 +3880,7 @@ export async function startHome(driver?: SceneDriver) {
         const m = hit.marker;
         if (m.kind === 'airport' && birdActive && lastFlightSnap?.vehicle === 'airliner' && m.runwayId) {
           if (wasAtlas) setAtlasOpen(false);
+          enteredViaAtlas = false;
           clearAtlasWorldJump();
           syncAirportApproachSelection(m.runwayId);
           clearMismatchedFlightPlan(m.runwayId, true);
@@ -3856,18 +3892,23 @@ export async function startHome(driver?: SceneDriver) {
         if (m.viewKey) {
           if (wasAtlas) setAtlasOpen(false);
           if (birdActive) {
+            enteredViaAtlas = wasAtlas;
             flyToAtlasHit(hit);
             return;
           }
+          enteredViaAtlas = wasAtlas && !PANORAMA_VIEWS.some((id) => id === m.viewKey);
           clearAtlasWorldJump();
+          syncSpotBackLabels();
           void demo.flyTo(m.viewKey);
           return;
         }
         if (wasAtlas) setAtlasOpen(false);
+        enteredViaAtlas = wasAtlas;
         flyToAtlasHit(hit);
         return;
       }
       if (wasAtlas) setAtlasOpen(false);
+      enteredViaAtlas = wasAtlas;
       flyToAtlasHit(hit);
     };
 
@@ -3876,7 +3917,7 @@ export async function startHome(driver?: SceneDriver) {
     let minimapDestroyed = false;
     let pendingMinimapMode: MinimapZoomMode = 'local';
     let pendingMinimapVisible = false;
-    let pendingMinimapExpanded: { expanded: boolean; opts?: { mode?: MinimapZoomMode } } | null = null;
+    let pendingMinimapExpanded: { expanded: boolean; opts?: { mode?: MinimapZoomMode; preserveFrame?: boolean } } | null = null;
     let pendingMinimapPose: MinimapPose | null = null;
     let pendingMinimapFlightPlan: MinimapFlightPlan | null = null;
 
@@ -3901,7 +3942,10 @@ export async function startHome(driver?: SceneDriver) {
           });
           minimapCtrl = ctrl;
           if (pendingMinimapExpanded) {
-            ctrl.setExpanded(pendingMinimapExpanded.expanded, { mode: pendingMinimapMode });
+            ctrl.setExpanded(pendingMinimapExpanded.expanded, {
+              mode: pendingMinimapMode,
+              preserveFrame: pendingMinimapExpanded.opts?.preserveFrame,
+            });
           } else if (pendingMinimapMode !== 'local') {
             ctrl.setMode(pendingMinimapMode);
           }
@@ -3953,7 +3997,7 @@ export async function startHome(driver?: SceneDriver) {
       getMode(): MinimapZoomMode {
         return minimapCtrl ? minimapCtrl.getMode() : pendingMinimapMode;
       },
-      setExpanded(expanded: boolean, opts?: { mode?: MinimapZoomMode }) {
+      setExpanded(expanded: boolean, opts?: { mode?: MinimapZoomMode; preserveFrame?: boolean }) {
         pendingMinimapExpanded = { expanded, opts };
         if (opts?.mode) pendingMinimapMode = opts.mode;
         if (minimapCtrl) {
@@ -4048,7 +4092,7 @@ export async function startHome(driver?: SceneDriver) {
       );
 
     isAtlasOpen = () => atlasOpen;
-    setAtlasOpen = (open: boolean, restoreFocus = false) => {
+    setAtlasOpen = (open: boolean, restoreFocus = false, openOpts?: { preserveFrame?: boolean }) => {
       if (open && (!demo || !sceneReady || hero.classList.contains('no-3d'))) return;
       if (atlasOpen === open) return;
       atlasOpen = open;
@@ -4065,7 +4109,7 @@ export async function startHome(driver?: SceneDriver) {
         if (minimapAtlasHead) minimapAtlasHead.hidden = false;
         if (minimapAtlasToolbar) minimapAtlasToolbar.hidden = false;
         if (atlasZoomStack) atlasZoomStack.hidden = false;
-        minimap.setExpanded(true, { mode: 'japan' });
+        minimap.setExpanded(true, { mode: 'japan', preserveFrame: openOpts?.preserveFrame });
         minimap.setVisible(true);
         pushMinimapPose();
         if (!minimapTimer) minimapTimer = window.setInterval(pushMinimapPose, 100);
