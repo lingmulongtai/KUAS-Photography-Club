@@ -2218,6 +2218,14 @@ function createNationwideTreesMaterial(
             vec3 autumnCol = vSeason < -0.05 ? vec3(0.68, 0.13, 0.06) : vec3(0.76, 0.44, 0.10);
             alb = mix(alb, autumnCol, uAutumn * latAutumn * mapleAmt * 0.85);
           }
+
+          // Winter dormant/frosted broadleaf crowns so side faces in winter snow never stay bright summer green
+          if (uSnow > 0.001 && isDeciduous) {
+            float latWinter = smoothstep(29.5, 35.5, lat);
+            float crownT = clamp((vPart - 1.0) * 0.5, 0.0, 1.0);
+            vec3 winterBare = mix(vec3(0.14, 0.125, 0.115), vec3(0.54, 0.58, 0.64), crownT);
+            alb = mix(alb, winterBare, uSnow * latWinter * 0.86);
+          }
         }
 
         // Latitude-aware snow cover on upper canopy faces (Okinawa stays snow-free!)
