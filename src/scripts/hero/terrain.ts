@@ -487,13 +487,14 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         // where the road bends sharply (bus terminals, junctions) s sweeps round faster than the
         // ground under the pixel: leave dashes and lamp pools out there
         straight *= 1. - smoothstep(1.6, 3., fwidth(s) / max(fp, .05));
-        float dash = smoothstep(.45, .5, fract(s / 10.)) * (1. - smoothstep(.95, 1., fract(s / 10.)));
+        float dashAA = max(.04, fp * .08);
+        float dash = smoothstep(.45 - dashAA, .5 + dashAA, fract(s / 10.)) * (1. - smoothstep(.95 - dashAA, 1., fract(s / 10.)));
         float lane = abs(fract(rd.centre / 3.4 + .5) - .5) * 3.4;
         float mark = 0.;
         mark += 1. - smoothstep(.12 - aa, .12 + aa, rd.centre);
         mark += (1. - smoothstep(.08 - aa, .08 + aa, lane)) * dash * straight * step(2.5, rd.centre) * step(rd.centre, halfW - 2.);
         mark += 1. - smoothstep(.08 - aa, .08 + aa, abs(rd.avenue + .7));
-        mark = clamp(mark, 0., 1.) * onAve * fine * min(1., .25 / aa);
+        mark = clamp(mark, 0., 1.) * onAve * fine * min(1., .25 / aa) * (1. - smoothstep(.45, 1.5, fp));
         vec3 street = mix(asphalt, vec3(.5, .5, .48), mark);
         vec3 paving = mix(vec3(.27,.26,.24),vec3(.16,.145,.12),garden);
         albedo = mix(albedo, paving * (.9 + .2 * patchy), walk * .85);

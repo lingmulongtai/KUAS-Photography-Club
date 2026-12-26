@@ -1232,7 +1232,7 @@ function buildRoadTileGeometry(
         barBaseY,
         barBaseY + CROSSWALK_BAR_HEIGHT,
         VOXEL_PALETTE.crosswalk,
-        VOXEL_PALETTE.laneMark,
+        VOXEL_PALETTE.asphalt,
         0.45,
         0.76,
         0.18,
@@ -1618,8 +1618,10 @@ export function buildVoxelRoads(
   group.name = 'voxel-roads-3d';
 
   const material = createVoxelMaterial(env, voxelLights, {
-    toneAmp: 0.06,
-    hueAmp: 0.015,
+    toneAmp: 0.04,
+    hueAmp: 0.012,
+    seamStrength: 0.22,
+    stripeFade: true,
     cacheKey: 'voxel-roads-3d',
   });
   const warmupMesh = createRoadWarmupMesh(material);
@@ -2164,8 +2166,10 @@ export async function buildVoxelRoadsAsync(
   group.name = 'voxel-roads-3d';
 
   const material = createVoxelMaterial(env, voxelLights, {
-    toneAmp: 0.06,
-    hueAmp: 0.015,
+    toneAmp: 0.04,
+    hueAmp: 0.012,
+    seamStrength: 0.22,
+    stripeFade: true,
     cacheKey: 'voxel-roads-3d',
   });
   const warmupMesh = createRoadWarmupMesh(material);

@@ -440,6 +440,7 @@ function voxelBuildingUniforms(
     uVoxelHueAmp: { value: 0.015 },
     uVoxelSeamStrength: { value: 0.76 },
     uVoxelSnowEnable: { value: 1 },
+    uVoxelStripeFade: { value: 0 },
     uAerialTintTex: { value: EMPTY_NEARBY_TEX },
     uAerialTintBox: { value: new THREE.Vector4(0, 0, 0, 0) },
     uHasAerialTint: { value: 0 },
@@ -523,6 +524,7 @@ const VOXEL_INST_VS = /* glsl */ `
   varying vec3 vWorld;
   varying vec3 vNormalW;
   varying vec3 vNormalL;
+  varying vec3 vMacroN;
   varying vec2 vWall;
   varying vec4 vAux;      // x: centered localU (xz.y on gable/X, xz.x on Z), y: aoHint, z: heightAboveGround, w: halfSpan
   flat varying vec4 vBuild; // x: eave height, y: roof course step, z: archMode (0 urban/shed, 1 machiya, 2 modern house), w: isLongFace + 2*roof
@@ -736,6 +738,16 @@ const VOXEL_INST_VS = /* glsl */ `
     vAerialRgb = archMode < .5 && !isShed && roof < .5 ? sampleAerial(iPos.xz) : vec4(0.);
     vNormalL = face;
     vNormalW = normalize(vec3(wn.x, face.y, wn.y));
+    if (role > .5 && role < 1.5 && uRoofSteps > .5) {
+      // Exact macroscopic 5-sun pitched roof slope normal (26.6 deg) shared by every tread & riser
+      // on the same roof slope so oblique views converge cleanly with zero tread-vs-riser moire beating.
+      bool isHipEnd = hip > .5 && (abs(face.x) > .5 || (aRole > 1.5 && aRole < 2.5) || (face.y > .5 && abs(p.x) > .24 && abs(p.z) < aLevel - .01));
+      vec2 slopeDirL = isHipEnd ? vec2(sign(p.x), 0.) : vec2(0., p.z >= 0. ? 1. : -1.);
+      vec2 slopeDirW = R * slopeDirL;
+      vMacroN = normalize(vec3(slopeDirW.x * .4472, .8944, slopeDirW.y * .4472));
+    } else {
+      vMacroN = vNormalW;
+    }
 
     float along = abs(face.x) > .5 ? xz.y + 31. * sign(face.x) : xz.x + 17. * sign(face.z);
     vWall = abs(face.y) > .5 ? xz : vec2(along, y);
@@ -762,6 +774,7 @@ const VOXEL_POLY_VS = /* glsl */ `
   varying vec3 vWorld;
   varying vec3 vNormalW;
   varying vec3 vNormalL;
+  varying vec3 vMacroN;
   varying vec2 vWall;
   varying vec4 vAux;
   flat varying vec4 vBuild;
@@ -775,6 +788,7 @@ const VOXEL_POLY_VS = /* glsl */ `
     vec4 wp = modelMatrix * vec4(position, 1.);
     vWorld = wp.xyz;
     vNormalW = normalize(normal);
+    vMacroN = vNormalW;
     // Map horizontal poly normals onto crisp local orthogonal face contrast
     vec3 nLoc = abs(normal.y) > .5 ? vec3(0., sign(normal.y), 0.) : (abs(normal.x) >= abs(normal.z) ? vec3(sign(normal.x), 0., 0.) : vec3(0., 0., sign(normal.z)));
     vNormalL = nLoc;
@@ -838,6 +852,7 @@ ${allowDiscard ? `
   varying vec3 vWorld;
   varying vec3 vNormalW;
   varying vec3 vNormalL;
+  varying vec3 vMacroN;
   varying vec2 vWall;
   varying vec4 vAux;
   flat varying vec4 vBuild;
@@ -966,27 +981,40 @@ ${allowDiscard ? `
 
     // Subtle horizontal lap-siding flag for modern detached houses (shared with gable triangle)
     bool hasLapSiding = isModernHouse && fract(seed * 61.73) < .65;
-    float lapFade = 1. - smoothstep(.22, .60, fwWall.y / .32);
+    float lapFade = 1. - smoothstep(.12, .28, fwWall.y / .32);
     float lapWave = hasLapSiding ? sin(vAux.z * 19.635) * .022 * lapFade : 0.;
 
     float skyHint = smoothstep(-.1, .5, uSunDir.y) * (1. - uCity);
     float nightOn = smoothstep(.04, .28, uCity);
 
+    vec3 shadeNormalW = n;
+    vec3 shadeNormalL = nLoc;
+
     if (role > .5 && role < 1.5) {
-      // Stepped kawara / modern Japanese slate roof tiles
+      // Stepped kawara / modern Japanese slate roof tiles:
+      // Pre-filter course bands, tile ribs, and 90-degree tread-vs-riser normal jumps below Nyquist
+      // so oblique roofs never form synchronized moire waves while orbiting.
       vec3 tileCol = isModernHouse
         ? pick4(r1, C_SLATE_ROOF, C_TILE_BASE, C_ROOF_UMBER, mix(C_SLATE_ROOF, C_TILE_HI, .32))
         : pick4(r1, C_TILE_BASE, C_TILE_BLUE, mix(C_TILE_BASE, C_TILE_HI, .48), mix(C_TILE_BASE, C_BARK_ROOF, .35));
       tileCol *= .95 + .10 * r2;
-      float courseFade = 1. - smoothstep(.45, 1.35, fw);
+      float courseFade = 1. - smoothstep(.10, .26, fw);
       float courseOdd = mod(floor(stepIdx + .5), 2.);
-      float courseAmp = isModernHouse ? .028 : .040;
+      float courseAmp = isModernHouse ? .026 : .036;
       float courseShift = mix(1., courseOdd > .5 ? (1. + courseAmp) : (1. - courseAmp), courseFade);
-      float ribFade = 1. - smoothstep(.30, 1.0, fw);
-      float ribAmp = isModernHouse ? .015 : .034;
+      float ribFade = 1. - smoothstep(.08, .22, fwv.x);
+      float ribAmp = isModernHouse ? .014 : .030;
       float rib = mix(1., mod(vcell.x, 2.) > .5 ? (1. + ribAmp) : (1. - ribAmp), ribFade * .65);
       albedo = tileCol * courseShift * rib;
-      ao *= nLoc.y > .5 ? 1.0 : .80;
+      // Converge tread/riser normals & AO smoothly toward the exact macroscopic 5-sun roof slope normal
+      // as individual steps approach sub-pixel width, keeping sun-vs-shade roof faces crisp with zero beating.
+      float stepFilter = smoothstep(.12, .36, fw);
+      float baseRoofAo = nLoc.y > .5 ? 1.0 : .84;
+      ao *= mix(baseRoofAo, .94, stepFilter);
+      vec3 macroSlopeW = normalize(vMacroN);
+      shadeNormalW = normalize(mix(n, macroSlopeW, stepFilter));
+      shadeNormalL = normalize(mix(nLoc, vec3(0., 1., 0.), stepFilter));
+      shadeFw = max(fw, .24 * stepFilter);
     } else if (role > 3.5 && role < 4.5) {
       // Dark kawara / slate ridge cap block (棟瓦)
       albedo = isModernHouse ? mix(C_TILE_RIDGE, C_SLATE_ROOF, .35) : C_TILE_RIDGE;
@@ -1010,9 +1038,10 @@ ${allowDiscard ? `
         vec3 tileCol = isModernHouse
           ? pick4(r1, C_SLATE_ROOF, C_TILE_BASE, C_ROOF_UMBER, mix(C_SLATE_ROOF, C_TILE_HI, .32))
           : pick4(r1, C_TILE_BASE, C_TILE_BLUE, mix(C_TILE_BASE, C_TILE_HI, .48), mix(C_TILE_BASE, C_BARK_ROOF, .35));
-        float rowFade = 1. - smoothstep(.30, 1.05, fw);
-        float rowBand = mix(1., mod(vcell.y, 2.) > .5 ? 1.035 : 0.965, rowFade * .7);
-        float ribBand = mix(1., mod(vcell.x, 2.) > .5 ? 1.025 : 0.975, rowFade * .55);
+        float rowFade = 1. - smoothstep(.08, .22, fwv.y);
+        float ribFade = 1. - smoothstep(.08, .22, fwv.x);
+        float rowBand = mix(1., mod(vcell.y, 2.) > .5 ? 1.032 : 0.968, rowFade * .7);
+        float ribBand = mix(1., mod(vcell.x, 2.) > .5 ? 1.022 : 0.978, ribFade * .55);
         albedo = tileCol * (.95 + .10 * r2) * rowBand * ribBand;
         ao *= .96;
       } else {
@@ -1023,8 +1052,8 @@ ${allowDiscard ? `
           float weight = .55 + .13 * r3;
           roofBase = roofBase * (1. - weight * vAerialRgb.a) + weight * vAerialRgb.rgb;
         }
-        float tileGrid = mod(vcell.x + vcell.y, 2.) > .5 ? 1.03 : 0.97;
-        albedo = roofBase * mix(1., tileGrid, 1. - smoothstep(.4, 1.2, fw));
+        float tileGrid = mod(vcell.x + vcell.y, 2.) > .5 ? 1.028 : 0.972;
+        albedo = roofBase * mix(1., tileGrid, 1. - smoothstep(.08, .24, fw));
         ao *= .84;
         if (urban && H >= 9. && stepIdx > .5 && vAux.w >= 3. && vAux.x >= 2.5 && fract(seed * 17.3) >= .28) {
           // Match the penthouse placement in the vertex shader, including the Tier 0 shell.
@@ -1097,7 +1126,7 @@ ${allowDiscard ? `
         // Clean low-key corrugated metal / utility wood shed — no commercial office windows
         albedo = baseWall * mix(.90, 1.03, hNorm);
         float ribFw = fwWall.x / .25;
-        float ribFade = 1. - smoothstep(.20, .55, ribFw);
+        float ribFade = 1. - smoothstep(.12, .28, ribFw);
         albedo *= 1. + sin(vWall.x * 25.1327) * .042 * ribFade;
         float curb = 1. - smoothstep(.22 - fwWall.y, .28 + fwWall.y, vy);
         albedo = mix(albedo, C_FOUNDATION, curb * .85);
@@ -1142,7 +1171,7 @@ ${allowDiscard ? `
 
             // Fine 0.16 m vertical wooden lattice slats (delicate 千本格子, never 50 cm barcode stripes!)
             float slatFw = fwWall.x / .16;
-            float slatTiny = smoothstep(.18, .55, slatFw);
+            float slatTiny = smoothstep(.12, .28, slatFw);
             float sf = fract(vWall.x / .16);
             float bar = smoothstep(.22 - slatFw, .22 + slatFw, sf) * (1. - smoothstep(.78 - slatFw, .78 + slatFw, sf));
             bar = mix(bar, .56, slatTiny);
@@ -1213,7 +1242,7 @@ ${allowDiscard ? `
               if (isMushiko) {
                 // Traditional horizontal mushiko-mado vertical plaster/wood bars
                 float mFw = fwWall.x / .18;
-                float mTiny = smoothstep(.18, .55, mFw);
+                float mTiny = smoothstep(.12, .28, mFw);
                 float mf = fract(vWall.x / .18);
                 float mBar = smoothstep(.28 - mFw, .28 + mFw, mf) * (1. - smoothstep(.72 - mFw, .72 + mFw, mf));
                 mBar = mix(mBar, .45, mTiny);
@@ -1495,7 +1524,7 @@ ${allowDiscard ? `
       signedEmit *= mix(1.0, mix(.56, 1.05, inTamba), smoothstep(420., 2600., camDist)) * (1. + .40 * inTamba);
     }
 
-    vec3 col = shadeVoxelSurface(albedo, vWorld, n, nLoc, shadeUv, ao, signedEmit, sh, shadeFw, shadeFwv);
+    vec3 col = shadeVoxelSurface(albedo, vWorld, shadeNormalW, shadeNormalL, shadeUv, ao, signedEmit, sh, shadeFw, shadeFwv);
     if (glassSpecMask > .001 && uCity < .99) {
       vec3 viewW = normalize(vWorld - cameraPosition);
       float ndotv = clamp(dot(-viewW, n), 0., 1.);
@@ -1643,8 +1672,9 @@ function createVoxelDetailMaterial(env: Env, voxelLights: VoxelLightRig): THREE.
       ...voxelLights.uniforms,
       uVoxelToneAmp: { value: 0.04 },
       uVoxelHueAmp: { value: 0.015 },
-      uVoxelSeamStrength: { value: 0.85 },
+      uVoxelSeamStrength: { value: 0.72 },
       uVoxelSnowEnable: { value: 1 },
+      uVoxelStripeFade: { value: 0 },
     },
     vertexShader: VOXEL_DETAIL_VS,
     fragmentShader: VOXEL_DETAIL_FS,
