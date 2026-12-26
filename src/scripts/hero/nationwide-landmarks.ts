@@ -152,6 +152,17 @@ const LANDMARK_YAW_RAD: Partial<Record<NationwideLandmarkId, number>> = {
   'kumamoto-castle': 0.12,
   // Tsunoshima Bridge spans ESE (+X mainland headland) -> WNW (-X Tsunoshima Island, 299 deg)
   'tsunoshima-bridge': -0.51,
+  // Wave 4 iconic photography destinations (aligned with true coastlines, peaks, valleys & spans)
+  'matsushima-godaido': 0.873,
+  'hirosaki-castle': 0.25,
+  'biei-blue-pond': -2.409,
+  'enoshima-sea-candle': -0.35,
+  'kamikochi-kappa-bridge': -0.21,
+  'takayama-sanmachi': -0.14,
+  'nachi-falls-pagoda': -0.436,
+  'seto-ohashi': -1.22,
+  'takachiho-gorge': 0.87,
+  'cape-manzamo': 1.309,
 };
 
 /** Generate geographic `exclusionPoints` along a rotated local metric offset list `([localX, localZ, radiusM, roadRadiusM?])`. */
@@ -309,6 +320,7 @@ export const NATIONWIDE_LANDMARK_SPECS: readonly NationwideLandmarkSpec[] = Obje
       [-55, 55, 58], [0, 62, 68], [55, 55, 58], [0, 105, 55],
       [-90, -70, 58], [0, -70, 68], [90, -70, 58],
       [-60, -145, 68], [0, -145, 78], [60, -145, 68],
+      [0, -210, 75],
     ]),
   }),
   // 14 new nationwide flagship landmarks across East, North, Central, West & South Japan
@@ -367,6 +379,34 @@ export const NATIONWIDE_LANDMARK_SPECS: readonly NationwideLandmarkSpec[] = Obje
     exclusionPoints: makeLocalExclusionPoints(34.3547, 130.8925, -0.51, [
       [-300, -10, 68, 60], [-200, -10, 68, 60], [-100, -10, 68, 60], [0, -10, 80, 60], [100, -10, 68, 60], [200, -10, 68, 60], [300, -10, 68, 60],
     ]),
+  }),
+  // Wave 4: 10 signature Japanese photography landmarks completing Nihon Sankei (Matsushima) & all regions
+  makeSpec('matsushima-godaido', 'Tohoku', '松島・五大堂', 'Matsushima Godaido', 38.3688, 141.0641, 14, 42, {
+    waterLevel: true,
+  }),
+  makeSpec('hirosaki-castle', 'Tohoku', '弘前城・桜の堀', 'Hirosaki Castle & Sakura Moat', 40.6075, 140.4640, 22, 54),
+  makeSpec('biei-blue-pond', 'Hokkaido', '美瑛・白金青い池', 'Shirogane Blue Pond · Biei', 43.4934, 142.6140, 15, 62),
+  makeSpec('enoshima-sea-candle', 'Kanto', '江の島シーキャンドル', 'Enoshima Sea Candle', 35.2997, 139.4785, 60, 48, {
+    roadExclusionRadiusM: 30,
+  }),
+  makeSpec('kamikochi-kappa-bridge', 'Chubu', '上高地・河童橋', 'Kamikochi Kappa Bridge', 36.2485, 137.6378, 18, 56),
+  makeSpec('takayama-sanmachi', 'Chubu', '飛騨高山・中橋と古い町並み', 'Hida Takayama Sanmachi & Nakabashi', 36.1422, 137.2597, 14, 52, {
+    exclusionPoints: makeLocalExclusionPoints(36.1422, 137.2597, -0.14, [
+      [0, -28, 34], [0, 0, 36], [0, 28, 34],
+    ]),
+  }),
+  makeSpec('nachi-falls-pagoda', 'Chubu', '那智の滝・青岸渡寺三重塔', 'Nachi Falls & Seiganto-ji Pagoda', 33.6753, 135.8876, 133, 72),
+  makeSpec('seto-ohashi', 'Chugoku', '瀬戸大橋', 'Seto Ohashi Great Bridge', 34.3910, 133.8165, 194, 92, {
+    waterLevel: true,
+    roadExclusionRadiusM: 58,
+    exclusionPoints: makeLocalExclusionPoints(34.3910, 133.8165, -1.22, [
+      [-370, 0, 82, 58], [-280, 0, 76, 58], [-190, 0, 76, 58], [-95, 0, 68, 58],
+      [0, 0, 92, 58], [95, 0, 68, 58], [190, 0, 76, 58], [280, 0, 76, 58], [370, 0, 82, 58],
+    ]),
+  }),
+  makeSpec('takachiho-gorge', 'Kyushu', '高千穂峡・真名井の滝', 'Takachiho Gorge & Manai Falls', 32.7011, 131.3005, 34, 54),
+  makeSpec('cape-manzamo', 'Okinawa', '沖縄・万座毛', 'Cape Manzamo · Okinawa', 26.5048, 127.8502, 22, 50, {
+    waterLevel: true,
   }),
 ]);
 
@@ -791,6 +831,61 @@ export function buildNationwideLandmarkColliders(
         obb(0, -10, 340, 6, 8, 22, true),
         obb(124, 18, 26, 14, 0, 16),
       ];
+    case 'matsushima-godaido':
+      return [
+        obb(0, 14, 10, 10, 0, 14.0),
+        obb(0, -8, 4, 14, 0, 4.5),
+      ];
+    case 'hirosaki-castle':
+      return [
+        obb(10, -8, 12, 12, 0, 22.0),
+        obb(0, 16, 10, 4, 0, 4.5),
+      ];
+    case 'biei-blue-pond':
+      return [
+        obb(-20, 0, 6, 26, 0, 15.0),
+        obb(20, 0, 6, 26, 0, 15.0),
+      ];
+    case 'enoshima-sea-candle':
+      return [
+        cyl(0, 0, 10, 0, 12),
+        cyl(0, 0, 8, 12, 47),
+        cyl(0, 0, 4, 47, 60),
+      ];
+    case 'kamikochi-kappa-bridge':
+      return [
+        obb(0, 0, 5, 19, 0, 8.5),
+        obb(-18, 14, 9, 8, 0, 12),
+      ];
+    case 'takayama-sanmachi':
+      return [
+        obb(-16, 0, 9, 26, 0, 14.0),
+        obb(16, 0, 9, 26, 0, 14.0),
+      ];
+    case 'nachi-falls-pagoda':
+      return [
+        obb(8, -22, 32, 16, 0, 133.0),
+        obb(-22, 20, 12, 12, 42, 79.0),
+      ];
+    case 'seto-ohashi':
+      return [
+        obb(-209, 0, 11, 20, 0, 194.0),
+        obb(209, 0, 11, 20, 0, 194.0),
+        obb(0, 0, 380, 13, 56, 70, true),
+        obb(-376, 0, 14, 20, 0, 64),
+        obb(376, 0, 14, 20, 0, 64),
+      ];
+    case 'takachiho-gorge':
+      return [
+        obb(-15, 0, 8, 30, 0, 34.3),
+        obb(15, 0, 8, 30, 0, 34.3),
+      ];
+    case 'cape-manzamo':
+      return [
+        obb(-14, 0, 14, 18, 0, 21.5),
+        obb(8, 0, 10, 8, 13, 21.5),
+        obb(18, 0, 6, 8, 0, 21.5),
+      ];
     default: {
       const exhaustive: never = id;
       throw new Error(`Unknown nationwide landmark id: ${String(exhaustive)}`);
@@ -1095,9 +1190,9 @@ function getLocalLandmarkLights(id: NationwideLandmarkId, env: SceneEnv): LocalL
       ];
     case 'shirakawago-village':
       return [
-        { lx: 0, ly: 8, lz: 10, radius: 38, r0: 12, color: [0.94, 0.62, 0.24] },
-        { lx: -20, ly: 7, lz: 14, radius: 32, r0: 10, color: [0.92, 0.58, 0.22] },
-        { lx: 20, ly: 7, lz: -12, radius: 32, r0: 10, color: [0.92, 0.58, 0.22] },
+        { lx: 0, ly: 8, lz: 10, radius: 30, r0: 9, color: [0.68, 0.44, 0.16] },
+        { lx: -18, ly: 7, lz: 12, radius: 24, r0: 8, color: [0.64, 0.40, 0.14] },
+        { lx: 18, ly: 7, lz: -10, radius: 24, r0: 8, color: [0.64, 0.40, 0.14] },
       ];
     case 'matsumoto-castle':
       return [
@@ -1184,6 +1279,57 @@ function getLocalLandmarkLights(id: NationwideLandmarkId, env: SceneEnv): LocalL
         { lx: 0, ly: 24, lz: 0, radius: 110, r0: 30, color: [0.82, 0.88, 0.94] },
         { lx: 160, ly: 18, lz: 0, radius: 96, r0: 26, color: [0.76, 0.84, 0.92] },
       ];
+    case 'matsushima-godaido':
+      return [
+        { lx: 0, ly: 9, lz: 12, radius: 34, r0: 10, color: [0.90, 0.58, 0.24] },
+        { lx: 0, ly: 5, lz: -8, radius: 28, r0: 9, color: [0.86, 0.44, 0.18] },
+      ];
+    case 'hirosaki-castle':
+      return [
+        { lx: 8, ly: 14, lz: -4, radius: 46, r0: 14, color: [0.92, 0.72, 0.44] },
+        { lx: 0, ly: 7, lz: 16, radius: 42, r0: 12, color: [0.92, 0.52, 0.56] },
+      ];
+    case 'biei-blue-pond':
+      return [
+        { lx: 0, ly: 6, lz: 12, radius: 48, r0: 14, color: [0.18, 0.62, 0.96] },
+        { lx: 0, ly: 8, lz: -14, radius: 44, r0: 13, color: [0.22, 0.72, 0.98] },
+      ];
+    case 'enoshima-sea-candle':
+      return [
+        { lx: 0, ly: 28, lz: 14, radius: 56, r0: 16, color: [0.24, 0.68, 0.98] },
+        { lx: 0, ly: 48, lz: 0, radius: 64, r0: 18, color: [0.78, 0.62, 0.98] },
+        { lx: 0, ly: 6, lz: 16, radius: 36, r0: 11, color: [0.90, 0.62, 0.28] },
+      ];
+    case 'kamikochi-kappa-bridge':
+      return [
+        { lx: 0, ly: 7, lz: 8, radius: 36, r0: 11, color: [0.88, 0.64, 0.30] },
+        { lx: -16, ly: 8, lz: 12, radius: 30, r0: 9, color: [0.84, 0.58, 0.26] },
+      ];
+    case 'takayama-sanmachi':
+      return [
+        { lx: 0, ly: 6, lz: 8, radius: 36, r0: 11, color: [0.94, 0.54, 0.20] },
+        { lx: 0, ly: 7, lz: -18, radius: 36, r0: 11, color: [0.92, 0.60, 0.24] },
+      ];
+    case 'nachi-falls-pagoda':
+      return [
+        { lx: -20, ly: 60, lz: 22, radius: 54, r0: 16, color: [0.92, 0.50, 0.22] },
+        { lx: 8, ly: 44, lz: -6, radius: 74, r0: 22, color: [0.64, 0.80, 0.94] },
+      ];
+    case 'seto-ohashi':
+      return [
+        { lx: -209, ly: 110, lz: 0, radius: 130, r0: 36, color: [0.46, 0.72, 0.96] },
+        { lx: 209, ly: 110, lz: 0, radius: 130, r0: 36, color: [0.46, 0.72, 0.96] },
+        { lx: 0, ly: 70, lz: 0, radius: 145, r0: 40, color: [0.86, 0.78, 0.58] },
+      ];
+    case 'takachiho-gorge':
+      return [
+        { lx: -6, ly: 12, lz: 2, radius: 36, r0: 11, color: [0.42, 0.82, 0.76] },
+        { lx: 0, ly: 18, lz: -20, radius: 34, r0: 10, color: [0.86, 0.64, 0.34] },
+      ];
+    case 'cape-manzamo':
+      return [
+        { lx: 4, ly: 14, lz: 12, radius: 40, r0: 12, color: [0.92, 0.68, 0.36] },
+      ];
     default: {
       const exhaustive: never = id;
       throw new Error(`Unknown nationwide landmark id: ${String(exhaustive)}`);
@@ -1225,9 +1371,18 @@ function landmarkFxMode(id: NationwideLandmarkId): number {
     case 'kurashiki-bikan':
     case 'izumo-taisha':
     case 'kumamoto-castle':
+    case 'hirosaki-castle':
+    case 'biei-blue-pond':
+    case 'kamikochi-kappa-bridge':
+    case 'takayama-sanmachi':
       return 5;
     case 'fuji-honcho-street':
       return 6;
+    case 'nachi-falls-pagoda':
+    case 'takachiho-gorge':
+      return 7;
+    case 'enoshima-sea-candle':
+      return 8;
     default:
       return 0;
   }
@@ -1274,8 +1429,9 @@ const NATIONWIDE_LANDMARK_FRAGMENT_SHADER = /* glsl */ `
   ${VOXEL_SHADE_GLSL}
 
   // x = fxMode (0: standard, 1: Skytree Iki/Miyabi + searchlight, 2: Fukuoka seasonal LEDs,
-  //             3: Cosmo Clock 21 neon rim sweep, 4: Shibuya giant LED screens, 5: Chureito trees, 6: Honcho cars)
-  // y = live phase parameter (Skytree Iki->Miyabi blend in [0..1])
+  //             3: Cosmo Clock 21 neon rim sweep, 4: Shibuya giant LED screens, 5: seasonal trees + winter frost (+ Hirosaki hana-ikada when y>0.5),
+  //             6: Honcho cars, 7: live cascading waterfall + seasonal trees, 8: Enoshima Sea Candle lighthouse + Shonan jewel illumination)
+  // y = live phase parameter (Skytree Iki->Miyabi blend in [0..1]; Hirosaki spring petal-moat enable when fxMode==5)
   uniform vec4 uLandmarkFx;
 
   varying vec3 vWorld;
@@ -1297,12 +1453,50 @@ const NATIONWIDE_LANDMARK_FRAGMENT_SHADER = /* glsl */ `
     float fxMode = uLandmarkFx.x;
     float nightBlend = smoothstep(.05, .35, uCity);
 
-    if (fxMode == 5.) {
-      // Only leaf paints are green-dominant. The shared voxel pass adds snow on top.
+    if (fxMode == 5. || fxMode == 7. || fxMode == 8.) {
+      // Only deciduous leaf paints are green-dominant; evergreen pines/cedars stay untouched.
       if (effColor.g > max(effColor.r, effColor.b) * 1.6) {
         float crown = smoothstep(.13, .42, effColor.g);
         effColor = mix(effColor, mix(vec3(.59,.17,.26), vec3(1.,.74,.8), crown), uSpring);
         effColor = mix(effColor, mix(vec3(.42,.035,.008), vec3(.98,.37,.045), crown), uAutumn);
+        // Bare frost-rimmed winter deciduous canopies so winter snow views never show bright summer green.
+        effColor = mix(effColor, mix(vec3(.11,.095,.085), vec3(.58,.62,.68), crown), uSnow * .88);
+      }
+      // Hirosaki Castle spring hana-ikada: drifting cherry-blossom petal rafts on the dark horizontal moat.
+      if (fxMode == 5. && uLandmarkFx.y > .5 && uSpring > .05 && n.y > .7 && effEmit < .01
+          && effColor.b > effColor.r * 2.05 && effColor.r < .055 && effColor.b < .25) {
+        float drift = sin(vLocal.x * .42 + uTime * .35 + sin(vLocal.z * .31) * 1.8)
+                    * cos(vLocal.z * .38 - uTime * .28 + vLocal.x * .19);
+        float raft = smoothstep(.18, .66, drift) * uSpring;
+        effColor = mix(effColor, vec3(.88, .54, .64), raft * .78);
+      }
+      // 7. Live cascading waterfall ribbons (Nachi 133 m Falls & Takachiho Manai Falls).
+      if (fxMode == 7. && effColor.b > .56 && effColor.b >= effColor.r * 1.06 && effColor.g >= effColor.r * 1.02) {
+        float fallFlow = sin(vLocal.y * .92 + uTime * 9.5 + sin(vLocal.x * 1.35 + vLocal.z * 1.35) * 1.7) * .5 + .5;
+        float veil = sin(vLocal.y * .34 + uTime * 4.8 - vLocal.x * .7) * .5 + .5;
+        float ribbon = smoothstep(.20, .86, mix(fallFlow, veil, .42));
+        float splash = step(.70, n.y);
+        effColor = mix(vec3(.44, .70, .86), vec3(.92, .97, 1.0), mix(ribbon, .55 + .45 * fallFlow, splash));
+        effEmit = max(effEmit, (.06 + .16 * ribbon) * mix(1.0, .65, nightBlend));
+      }
+      // 8. Enoshima Sea Candle: Shonan-no-Hoseki cascading jewel light curtain + 360 deg rotating lighthouse crown.
+      if (fxMode == 8. && nightBlend > .01) {
+        if (effEmit > 1.55 && effEmit < 2.15 && effColor.b > .60) {
+          float curtain = sin(vLocal.y * .22 + uTime * 2.1 + atan(vLocal.z, vLocal.x) * 2.0) * .5 + .5;
+          vec3 jewelA = vec3(.14, .76, 1.0);
+          vec3 jewelB = vec3(.62, .34, 1.0);
+          vec3 jewelC = vec3(1.0, .78, .32);
+          effColor = mix(mix(jewelA, jewelB, curtain), jewelC, smoothstep(.78, .98, sin(vLocal.y * .55 - uTime * 3.0) * .5 + .5));
+          effEmit *= .88 + .16 * curtain;
+        }
+        if (vLocal.y > 46. && vLocal.y < 59.5 && effEmit >= 0.) {
+          float az = atan(vLocal.z, vLocal.x);
+          float sweep = pow(max(0., cos(az - uTime * 1.25)), 18.);
+          if (sweep > .04) {
+            effColor = mix(effColor, vec3(1.0, .94, .74), sweep * .85);
+            effEmit = max(effEmit, sweep * .72 * nightBlend);
+          }
+        }
       }
     } else if (fxMode > .5 && fxMode < 4.5 && uCity > .01) {
       if (fxMode < 1.5) {
@@ -1649,8 +1843,14 @@ export function createNationwideLandmarks(
     // When Cosmo Clock 21 mounts with a separate rotating wheel child mesh, the static pier/A-frame/hub
     // shares `baseMaterial` and only the rotating wheel receives fxMode=3 neon sweep (centered at local y=0).
     if (fxMode > 0 && !hasSplitRotor) {
+      const fxPhase =
+        fxMode === 1
+          ? computeSkytreeMiyabiMix(env)
+          : spec.id === 'hirosaki-castle'
+            ? 1
+            : 0;
       fxUniform = {
-        value: new THREE.Vector4(fxMode, fxMode === 1 ? computeSkytreeMiyabiMix(env) : 0, fxMode === 3 ? 63.0 : 0, 0),
+        value: new THREE.Vector4(fxMode, fxPhase, fxMode === 3 ? 63.0 : 0, 0),
       };
       mat = createNationwideLandmarkMaterial(env, voxelLights, fxUniform);
       ownsMaterial = true;

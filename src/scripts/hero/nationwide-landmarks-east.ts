@@ -323,6 +323,27 @@ const COL_EAST = {
   gasAmber: [1.0, 0.64, 0.22] as LinearRGB,
   shojiWarm: [1.0, 0.56, 0.20] as LinearRGB,
   lanternRed: [0.98, 0.24, 0.08] as LinearRGB,
+
+  // Wave 4: Matsushima, Hirosaki, Biei Blue Pond, Enoshima Sea Candle & Kamikochi
+  // Coastal red/black pines (strictly g <= max(r,b)*1.45 so they stay evergreen in fxMode = 5)
+  pineDark: [0.024, 0.060, 0.042] as LinearRGB,
+  pineMid: [0.040, 0.095, 0.066] as LinearRGB,
+  pineLight: [0.062, 0.138, 0.096] as LinearRGB,
+  matsushimaTuffLight: [0.46, 0.445, 0.405] as LinearRGB,
+  matsushimaTuffMid: [0.33, 0.320, 0.295] as LinearRGB,
+  matsushimaTuffDark: [0.185, 0.182, 0.172] as LinearRGB,
+  // Biei Shirogane Blue Pond mineral turquoise (strictly isWaterSurface: r<=0.055, b<=0.25, g/b in [0.82..0.93])
+  bieiWaterCenter: [0.022, 0.195, 0.238] as LinearRGB,
+  bieiWaterEdge: [0.032, 0.228, 0.246] as LinearRGB,
+  bieiSpotCool: [0.30, 0.76, 1.0] as LinearRGB,
+  // Enoshima Sea Candle Shonan-no-Hoseki LED strands & rotating beacon lens
+  seaCandleLed: [0.18, 0.72, 1.0] as LinearRGB,
+  seaCandleBeacon: [1.0, 0.94, 0.76] as LinearRGB,
+  // Kamikochi glacial Azusa River (strictly isWaterSurface: r<=0.055, b<=0.25, g/b in [0.75..1.15])
+  azusaRiverCenter: [0.024, 0.182, 0.192] as LinearRGB,
+  azusaRiverEdge: [0.036, 0.218, 0.212] as LinearRGB,
+  alpineGraniteLight: [0.49, 0.485, 0.470] as LinearRGB,
+  alpineGraniteMid: [0.34, 0.335, 0.325] as LinearRGB,
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -3728,6 +3749,1387 @@ export function buildGinzanOnsenRaw(): RawVoxelMesh {
   ] as const) {
     plantCanyonSeasonal(sxT, syB, szT);
   }
+
+  return meshVoxelGrid(grid, pal, {
+    voxelSize: s,
+    origin: [-cx * s, -skirtV * s, -cz * s],
+    emitBottomAtZero: false,
+    greedy: true,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 14. Matsushima Godaido Hall & Vermilion Sukashi-bashi Bridges (14 m, voxelSize = 0.60 m, waterLevel)
+// ---------------------------------------------------------------------------
+
+export function buildMatsushimaGodaidoRaw(): RawVoxelMesh {
+  const s = 0.60;
+  const skirtV = 6; // -3.60 m submerged Matsushima tuff bedrock footing (NO flat water slab at Y = 0!)
+  const nx = 65;    // 39.0 m E-W coastal bay span
+  const nz = 97;    // 58.2 m N-S (-Z mainland landing -> mid stepping rock -> +Z Godaido islet)
+  const topV = skirtV + Math.round(14 / s) - 1; // 23 * 0.60 = 13.80 m (-1.43%)
+  const ny = topV + 2; // 30
+  const icx = Math.floor(nx / 2); // 32
+  const icz = Math.floor(nz / 2); // 48
+  const cx = icx + 0.5;
+  const cz = icz + 0.5;
+
+  const grid = new DenseVoxelGrid(nx, ny, nz);
+  const pal = new VoxelPalette();
+  const tuffDark = pal.add({ rgb: COL_EAST.matsushimaTuffDark });
+  const tuffMid = pal.add({ rgb: COL_EAST.matsushimaTuffMid });
+  const tuffLight = pal.add({ rgb: COL_EAST.matsushimaTuffLight });
+  const stoneWall = pal.add({ rgb: COL_EAST.ishigakiMid });
+  const gravel = pal.add({ rgb: COL_EAST.gravelPath });
+  const woodCharred = pal.add({ rgb: VOXEL_PALETTE.woodCharred });
+  const woodAged = pal.add({ rgb: VOXEL_PALETTE.woodAged });
+  const woodCedar = pal.add({ rgb: VOXEL_PALETTE.woodCedar });
+  const woodPale = pal.add({ rgb: VOXEL_PALETTE.woodPale });
+  const roofTile = pal.add({ rgb: VOXEL_PALETTE.tileBase });
+  const roofRidge = pal.add({ rgb: VOXEL_PALETTE.tileHighlight });
+  const vermilion = pal.add({ rgb: VOXEL_PALETTE.vermilion });
+  const bronze = pal.add({ rgb: COL_EAST.sorinBronze });
+  const gold = pal.add({ rgb: VOXEL_PALETTE.goldLeaf });
+  const hallGlow = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.65 });
+  const lanternGlow = pal.add({ rgb: COL_EAST.gasAmber, emit: 1.95 });
+  const bark = pal.add({ rgb: VOXEL_PALETTE.sakuraBark });
+  // Strictly evergreen-safe coastal Matsushima red/black pines (g <= max(r,b)*1.45)
+  const pineDark = pal.add({ rgb: COL_EAST.pineDark });
+  const pineMid = pal.add({ rgb: COL_EAST.pineMid });
+  const pineLight = pal.add({ rgb: COL_EAST.pineLight });
+
+  /** Build a stratified pale-grey Matsushima tuff-rock islet plunging cleanly down to y = 0 (-3.6 m). */
+  const buildTuffIslet = (
+    ix: number,
+    iz: number,
+    rxBase: number,
+    rzBase: number,
+    topY: number,
+    flatTop: boolean,
+  ) => {
+    // Wider submerged bedrock shelf ends safely at y = skirtV - 2 (-0.6 m) so ZERO faces sit coplanar with Y = 0!
+    grid.fillCylinderY(ix + 0.5, 0, skirtV - 2, iz + 0.5, Math.max(1.6, rxBase * 1.06), Math.max(1.6, rzBase * 1.06), tuffDark);
+    // Vertical tide-line cliff collar spans smoothly through Y = 0 (y = skirtV - 1..skirtV) with matching radius -> zero Y=0 shelf!
+    grid.fillCylinderY(ix + 0.5, skirtV - 1, skirtV, iz + 0.5, Math.max(1.4, rxBase * 0.96), Math.max(1.4, rzBase * 0.96), tuffDark);
+    // Crisp 2-voxel horizontal coastal sedimentary tuff strata rising cleanly above sea level
+    for (let y = skirtV + 1; y <= topY; y++) {
+      const stepLayer = Math.floor((y - (skirtV + 1)) / 2);
+      const totalSteps = Math.max(1, Math.floor((topY - (skirtV + 1)) / 2));
+      const t = stepLayer / totalSteps;
+      const scale = flatTop ? 0.96 - t * 0.20 : 0.96 - Math.pow(t, 1.25) * 0.48;
+      const mat = y >= topY - 1 ? tuffLight : tuffMid;
+      grid.fillCylinderY(ix + 0.5, y, y, iz + 0.5, Math.max(1.4, rxBase * scale), Math.max(1.4, rzBase * scale), mat);
+    }
+  };
+
+  /** Sculpt a windswept coastal Matsushima red/black pine using clean tiered evergreen pads. */
+  const plantMatsushimaPine = (
+    px: number,
+    baseY: number,
+    pz: number,
+    trunkH: number,
+    leanX: number,
+    leanZ: number,
+    padR: number,
+  ) => {
+    const topX = px + leanX;
+    const topZ = pz + leanZ;
+    drawStrut(grid, px, baseY, pz, topX, baseY + trunkH, topZ, 0, bark);
+    const cy = baseY + trunkH + 1;
+    // Lower cantilevered windswept bough pad + upper pine crown pad
+    grid.fillEllipsoid(
+      topX + 0.5 + leanX * 0.4,
+      cy - 0.5,
+      topZ + 0.5 + leanZ * 0.4,
+      padR,
+      1.35,
+      padR * 0.88,
+      (_x, y, _z, d2) => (y >= cy ? pineMid : d2 > 0.65 ? pineDark : pineMid),
+    );
+    grid.fillEllipsoid(
+      topX + 0.5,
+      cy + 1.1,
+      topZ + 0.5,
+      Math.max(1.8, padR * 0.72),
+      1.2,
+      Math.max(1.8, padR * 0.68),
+      (_x, y) => (y >= cy + 1 ? pineLight : pineMid),
+    );
+  };
+
+  // 1. Mainland Coastal Landing Quay (-Z, z = 4..18) plunging to -3.6 m
+  const landTop = skirtV + 4; // y = 10 (+2.4 m above sea level)
+  buildTuffIslet(icx, 10, 12.5, 8.0, landTop, true);
+  grid.fillBox(icx - 9, skirtV, 3, icx + 9, landTop, 14, tuffMid);
+  grid.fillBox(icx - 9, 0, 3, icx + 9, skirtV - 1, 14, tuffDark);
+  grid.fillBox(icx - 8, landTop, 4, icx + 8, landTop, 15, gravel);
+  // Cut-stone quay parapet & twin warm stone lanterns guarding Sukashi-bashi entrance
+  grid.fillBox(icx - 8, landTop + 1, 15, icx - 4, landTop + 1, 15, stoneWall);
+  grid.fillBox(icx + 4, landTop + 1, 15, icx + 8, landTop + 1, 15, stoneWall);
+  for (const lx of [icx - 4, icx + 4]) {
+    grid.fillBox(lx, landTop + 1, 15, lx, landTop + 2, 15, stoneWall);
+    grid.set(lx, landTop + 3, 15, lanternGlow);
+    grid.set(lx, landTop + 4, 15, tuffLight);
+  }
+  plantMatsushimaPine(icx - 7, landTop + 1, 8, 4, -1, 1, 3.0);
+  plantMatsushimaPine(icx + 7, landTop + 1, 9, 3, 1, 0, 2.7);
+
+  // 2. Mid Stepping Rock Islet (center-north, z = 34..44) plunging to -3.6 m
+  const midZ = 39;
+  const midTop = skirtV + 4; // y = 10 (+2.4 m)
+  buildTuffIslet(icx, midZ, 8.5, 5.8, midTop, true);
+  grid.fillBox(icx - 3, midTop, midZ - 4, icx + 3, midTop, midZ + 4, gravel);
+  // Small coastal bonsai pine & warm stone lantern on mid stepping rock
+  plantMatsushimaPine(icx - 5, midTop + 1, midZ, 3, -1, 0, 2.5);
+  grid.fillBox(icx + 4, midTop + 1, midZ, icx + 4, midTop + 2, midZ, stoneWall);
+  grid.set(icx + 4, midTop + 3, midZ, lanternGlow);
+
+  // 3. Main Godaido Rock Islet (+Z, z = 54..86) rising to +3.6 m (y = 12)
+  const gz = 69;
+  const isleTop = skirtV + 6; // y = 12 (+3.6 m sculpted tuff summit terrace)
+  buildTuffIslet(icx, gz, 16.5, 14.5, isleTop, true);
+  // Secondary sculptural coastal rock shoulder on +X/+Z flank for organic Matsushima silhouette
+  buildTuffIslet(icx + 11, gz + 7, 7.5, 6.2, isleTop - 2, false);
+  buildTuffIslet(icx - 11, gz + 5, 7.0, 5.8, isleTop - 2, false);
+  // Flat temple courtyard gravel paving atop Godaido islet
+  grid.fillCylinderY(cx, isleTop, isleTop, gz + 0.5, 11.2, 10.2, gravel);
+  // Stone stair steps rising from Bridge 2 landing (z = 56) up onto temple courtyard (z = 60)
+  grid.fillBox(icx - 3, midTop, 56, icx + 3, midTop, 58, tuffLight);
+  grid.fillBox(icx - 3, midTop + 1, 58, icx + 3, midTop + 1, 59, tuffLight);
+  grid.fillBox(icx - 3, isleTop, 60, icx + 3, isleTop, 61, gravel);
+
+  // 4. Two Iconic Vermilion Arched Sukashi-bashi Footbridges along Z!
+  const buildSukashiBridge = (z0: number, z1: number, yStart: number, yEnd: number, archLift: number) => {
+    const span = Math.max(1, z1 - z0);
+    for (let z = z0; z <= z1; z++) {
+      const u = (z - z0) / span;
+      const baseDeck = yStart + (yEnd - yStart) * u;
+      const dy = Math.round(baseDeck + Math.sin(u * Math.PI) * archLift);
+      // Submerged dark-cedar timber pier bents at quarter points plunging down to y = 0 (-3.6 m)
+      if (z === z0 + Math.round(span * 0.30) || z === z0 + Math.round(span * 0.70)) {
+        grid.fillBox(icx - 2, 0, z, icx - 2, dy - 1, z, woodCharred);
+        grid.fillBox(icx + 2, 0, z, icx + 2, dy - 1, z, woodCharred);
+        grid.fillBox(icx - 2, dy - 1, z, icx + 2, dy - 1, z, woodAged);
+      }
+      // Warm wooden slatted bridge deck (`sukashi` alternating timber rhythm)
+      const deckMat = (z - z0) % 2 === 0 ? woodCedar : woodPale;
+      grid.fillBox(icx - 2, dy, z, icx + 2, dy, z, deckMat);
+      // Iconic vermilion arched side stringers & crimson handrails
+      grid.set(icx - 2, dy, z, vermilion);
+      grid.set(icx + 2, dy, z, vermilion);
+      grid.set(icx - 2, dy + 1, z, vermilion);
+      grid.set(icx + 2, dy + 1, z, vermilion);
+      // Bridge posts crowned with gleaming golden-bronze giboshi caps
+      if (z === z0 || z === z1 || z === z0 + Math.round(span * 0.5)) {
+        grid.fillBox(icx - 2, dy + 1, z, icx - 2, dy + 2, z, vermilion);
+        grid.fillBox(icx + 2, dy + 1, z, icx + 2, dy + 2, z, vermilion);
+        grid.set(icx - 2, dy + 2, z, gold);
+        grid.set(icx + 2, dy + 2, z, gold);
+      }
+    }
+  };
+  // Bridge 1: Mainland (-Z) -> Mid stepping rock
+  buildSukashiBridge(16, 34, landTop, midTop, 2.2);
+  // Bridge 2: Mid stepping rock -> Godaido islet (+Z)
+  buildSukashiBridge(44, 57, midTop, midTop + 1, 2.0);
+
+  // 5. Historic Dark-Cedar Godaido Hall atop the Islet (y = 13..28 -> exact 13.80 m!)
+  const hx = icx;
+  const hz = gz + 1; // 70
+  const podY = isleTop + 1; // 13
+  // Stone podium (`kidan`) & elevated wooden veranda (`engawa`) with wrap-around railing
+  grid.fillBox(hx - 7, podY, hz - 7, hx + 7, podY, hz + 7, stoneWall);
+  const deckY = podY + 1; // 14
+  grid.fillBox(hx - 8, deckY, hz - 8, hx + 8, deckY, hz + 8, woodAged);
+  // Veranda perimeter railing (`kōran`) with open entrance doorway facing -Z (toward the bridges)
+  grid.fillBox(hx - 8, deckY + 1, hz - 8, hx + 8, deckY + 1, hz - 8, woodCedar);
+  grid.fillBox(hx - 8, deckY + 1, hz + 8, hx + 8, deckY + 1, hz + 8, woodCedar);
+  grid.fillBox(hx - 8, deckY + 1, hz - 8, hx - 8, deckY + 1, hz + 8, woodCedar);
+  grid.fillBox(hx + 8, deckY + 1, hz - 8, hx + 8, deckY + 1, hz + 8, woodCedar);
+  grid.fillBox(hx - 2, deckY + 1, hz - 8, hx + 2, deckY + 1, hz - 8, 0); // open front entry steps
+  grid.fillBox(hx - 2, podY, hz - 9, hx + 2, podY, hz - 8, woodCedar);
+  // Veranda corner posts
+  for (const sx of [-8, 8]) {
+    for (const sz of [-8, 8]) {
+      grid.fillBox(hx + sx, deckY, hz + sz, hx + sx, deckY + 2, hz + sz, woodCharred);
+    }
+  }
+
+  // Dark weathered-cedar square sanctuary hall (`y = 15..19`, half-width = 6)
+  const wallY0 = deckY + 1; // 15
+  const wallTop = deckY + 5; // 19
+  grid.fillBox(hx - 6, wallY0, hz - 6, hx + 6, wallTop, hz + 6, woodAged);
+  // Deep dark-cedar structural corner & bay pillars
+  for (const dx of [-6, -2, 2, 6]) {
+    grid.fillBox(hx + dx, wallY0, hz - 6, hx + dx, wallTop, hz - 6, woodCharred);
+    grid.fillBox(hx + dx, wallY0, hz + 6, hx + dx, wallTop, hz + 6, woodCharred);
+  }
+  for (const dz of [-2, 2]) {
+    grid.fillBox(hx - 6, wallY0, hz + dz, hx - 6, wallTop, hz + dz, woodCharred);
+    grid.fillBox(hx + 6, wallY0, hz + dz, hx + 6, wallTop, hz + dz, woodCharred);
+  }
+  // Carved transom accent band (famous 12-zodiac `kaerumata` frieze under eaves!)
+  for (let dx = -5; dx <= 5; dx += 2) {
+    grid.set(hx + dx, wallTop, hz - 6, woodPale);
+    grid.set(hx + dx, wallTop, hz + 6, woodPale);
+  }
+  for (let dz = -5; dz <= 5; dz += 2) {
+    grid.set(hx - 6, wallTop, hz + dz, woodPale);
+    grid.set(hx + 6, wallTop, hz + dz, woodPale);
+  }
+  grid.set(hx, wallTop, hz - 6, gold); // front shrine plaque accent
+  // Recessed glowing sanctuary doorway facing -Z (emit: 1.65 warm lantern glow!)
+  grid.fillBox(hx - 1, wallY0, hz - 6, hx + 1, wallTop - 1, hz - 6, 0);
+  grid.fillBox(hx - 1, wallY0, hz - 5, hx + 1, wallTop - 1, hz - 5, hallGlow);
+  // Warm side lattice peek windows
+  grid.fillBox(hx - 6, wallY0 + 1, hz - 1, hx - 6, wallY0 + 2, hz + 1, hallGlow);
+  grid.fillBox(hx + 6, wallY0 + 1, hz - 1, hx + 6, wallY0 + 2, hz + 1, hallGlow);
+  grid.set(hx - 3, wallTop - 1, hz - 7, lanternGlow);
+  grid.set(hx + 3, wallTop - 1, hz - 7, lanternGlow);
+
+  // Sweeping Upturned Dark-Tile Pyramidal `Hogyo-zukuri` Roof (`y = 20..25`)
+  const roofY0 = wallTop + 1; // 20
+  const roofLayers = 6;       // y = 20..25
+  for (let l = 0; l < roofLayers; l++) {
+    const t = l / (roofLayers - 1);
+    const halfSpan = Math.max(1, Math.round(9.8 * Math.pow(1 - t, 0.92)));
+    const y = roofY0 + l;
+    grid.fillBox(hx - halfSpan, y, hz - halfSpan, hx + halfSpan, y, hz + halfSpan, roofTile);
+    // Crisp dark hip ridges radiating along all 4 corners
+    grid.set(hx - halfSpan, y, hz - halfSpan, roofRidge);
+    grid.set(hx + halfSpan, y, hz - halfSpan, roofRidge);
+    grid.set(hx - halfSpan, y, hz + halfSpan, roofRidge);
+    grid.set(hx + halfSpan, y, hz + halfSpan, roofRidge);
+    // Iconic upturned sweeping corner eaves on bottom roof course!
+    if (l === 0) {
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          grid.set(hx + sx * (halfSpan + 1), y, hz + sz * halfSpan, roofTile);
+          grid.set(hx + sx * halfSpan, y, hz + sz * (halfSpan + 1), roofTile);
+          grid.set(hx + sx * (halfSpan + 1), y + 1, hz + sz * (halfSpan + 1), roofRidge);
+        }
+      }
+    }
+  }
+  // Golden-Bronze `Hoju` Jewel Crown Finial reaching exact `topV = 28` (13.80 m!)
+  grid.fillBox(hx - 1, roofY0 + roofLayers, hz - 1, hx + 1, roofY0 + roofLayers, hz + 1, bronze); // y = 26 roban
+  grid.set(hx, roofY0 + roofLayers + 1, hz, bronze); // y = 27 lotus base
+  grid.set(hx, topV, hz, gold);                      // y = 28 golden hoju finial (13.80 m!)
+
+  // 6. Windswept Coastal Pines framing Godaido Islet + Two Flanking Bay Rock Outcrops with Bonsai Pines!
+  plantMatsushimaPine(hx - 12, isleTop + 1, hz + 4, 5, -2, 1, 3.6);
+  plantMatsushimaPine(hx + 12, isleTop + 1, hz + 5, 6, 2, 1, 3.8);
+  plantMatsushimaPine(hx + 10, isleTop + 1, hz - 9, 4, 2, -1, 3.0);
+  plantMatsushimaPine(hx - 10, isleTop + 1, hz - 9, 4, -2, -1, 2.8);
+
+  // Flanking Matsushima Bay tuff sea-stack outcrops with miniature bonsai pines (plunging to -3.6 m!)
+  buildTuffIslet(10, 52, 5.2, 4.4, skirtV + 3, false);
+  plantMatsushimaPine(10, skirtV + 4, 52, 3, -1, 0, 2.4);
+  buildTuffIslet(55, 42, 5.8, 4.6, skirtV + 4, false);
+  plantMatsushimaPine(55, skirtV + 5, 42, 3, 1, 1, 2.6);
+
+  return meshVoxelGrid(grid, pal, {
+    voxelSize: s,
+    origin: [-cx * s, -skirtV * s, -cz * s],
+    emitBottomAtZero: false,
+    greedy: true,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 15. Hirosaki Castle — Curved Basalt Ishigaki, 3-Tier Tenshukaku, Gejo-bashi & Sakura Moat (22 m, s = 0.70 m)
+// ---------------------------------------------------------------------------
+
+export function buildHirosakiCastleRaw(): RawVoxelMesh {
+  const s = 0.70;
+  const skirtV = 5; // -3.50 m moat & bastion bedrock skirt
+  const nx = 79;    // 55.3 m E-W
+  const nz = 85;    // 59.5 m N-S
+  const topV = skirtV + Math.round(22 / s) - 1; // 31 * 0.70 = 21.70 m (-1.36%)
+  const ny = topV + 2; // 37
+  const icx = Math.floor(nx / 2); // 39
+  const icz = Math.floor(nz / 2); // 42
+  const cx = icx + 0.5;
+  const cz = icz + 0.5;
+
+  const grid = new DenseVoxelGrid(nx, ny, nz);
+  const pal = new VoxelPalette();
+  const basaltDark = pal.add({ rgb: COL_EAST.basaltDark });
+  const basaltMid = pal.add({ rgb: COL_EAST.basaltMid });
+  const ishiLight = pal.add({ rgb: COL_EAST.ishigakiLight });
+  const ishiMid = pal.add({ rgb: COL_EAST.ishigakiMid });
+  const ishiDark = pal.add({ rgb: COL_EAST.ishigakiDark });
+  // Outer moat strictly meets isWaterSurface (r<=0.055, b in [0.04,0.25], g/b in [0.45,1.30])
+  const moatDeep = pal.add({ rgb: COL_EAST.moatDeep });
+  const moatEdge = pal.add({ rgb: COL_EAST.moatEdge });
+  const gravel = pal.add({ rgb: COL_EAST.gravelPath });
+  const lawn = pal.add({ rgb: COL_EAST.parkLawn });
+  const plaster = pal.add({ rgb: VOXEL_PALETTE.plaster });
+  const woodCharred = pal.add({ rgb: VOXEL_PALETTE.woodCharred });
+  const woodAged = pal.add({ rgb: VOXEL_PALETTE.woodAged });
+  const woodCedar = pal.add({ rgb: VOXEL_PALETTE.woodCedar });
+  const copperRoof = pal.add({ rgb: COL_EAST.copperBlack });
+  const copperPatina = pal.add({ rgb: COL_EAST.verdigrisDark });
+  const roofRidge = pal.add({ rgb: VOXEL_PALETTE.tileHighlight });
+  const vermilion = pal.add({ rgb: VOXEL_PALETTE.vermilion });
+  const gold = pal.add({ rgb: VOXEL_PALETTE.goldLeaf });
+  const goldGlow = pal.add({ rgb: COL_EAST.goldGlow, emit: 1.65 });
+  const winWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.60 });
+  const lanternWarm = pal.add({ rgb: COL_EAST.gasAmber, emit: 1.95 });
+  const bark = pal.add({ rgb: VOXEL_PALETTE.sakuraBark });
+  // Green-dominant Somei-Yoshino cherry foliage (g > max(r,b)*1.6 for fxMode = 5 sakura pink / autumn!)
+  const leafDark = pal.add({ rgb: COL_EAST.foliageDark });
+  const leafMid = pal.add({ rgb: COL_EAST.foliageMid });
+  const leafLight = pal.add({ rgb: COL_EAST.foliageLight });
+
+  const waterY = skirtV; // 5 (mirror outer moat surface at 0.0..+0.7 m)
+  const bankY = skirtV + 2; // 7 (+1.4 m outer cherry park promenade)
+  const ishiTop = skirtV + 9; // 14 (+6.3 m dramatic curved basalt ishigaki crest!)
+
+  // 1. Subterranean Foundation Skirt & Wide Reflective Outer Moat
+  grid.fillBox(1, 0, 1, nx - 2, skirtV - 1, nz - 2, basaltDark);
+  grid.fillBox(1, waterY, 1, nx - 2, waterY, nz - 2, moatDeep);
+
+  // Outer South (+Z) & West (-X) Cherry-Blossom Park Embankments framing the outer moat
+  grid.fillBox(1, waterY, 71, nx - 2, bankY, nz - 2, ishiDark);
+  grid.fillBox(1, bankY, 72, nx - 2, bankY, nz - 2, lawn);
+  grid.fillBox(4, bankY, 72, nx - 5, bankY, 76, gravel);
+  grid.fillBox(1, waterY, 1, 13, bankY, nz - 2, ishiDark);
+  grid.fillBox(1, bankY, 2, 12, bankY, nz - 2, lawn);
+  grid.fillBox(9, bankY, 4, 12, bankY, 75, gravel);
+  // Subtle shallow moat edge ribbon hugging outer stone quay walls
+  grid.fillBox(14, waterY, 70, nx - 2, waterY, 70, moatEdge);
+  grid.fillBox(14, waterY, 2, 14, waterY, 70, moatEdge);
+
+  // 2. Dramatic Parabolic-Battered Basalt `Ishigaki` Bastion (+X / -Z quadrant, x = 31..77, z = 2..50)
+  const bX0 = 31;
+  const bX1 = nx - 2; // 77
+  const bZ0 = 2;
+  const bZ1 = 50;
+  for (let y = waterY; y <= ishiTop; y++) {
+    const t = (y - waterY) / Math.max(1, ishiTop - waterY);
+    // Iconic Japanese `ogi-no-kobai` fan-slope curve: flares gracefully into the moat at base!
+    const inset = Math.round(Math.pow(t, 0.72) * 3.8);
+    const x0 = bX0 + inset;
+    const z1 = bZ1 - inset;
+    const courseMat = y <= waterY + 1 ? basaltDark : y % 3 === 0 ? basaltMid : ishiMid;
+    grid.fillBox(x0, y, bZ0, bX1, y, z1, courseMat);
+    // Crisp corner stone quoins (`sangi-zumi`) along the dramatic SW bastion prow (x0, z1)
+    const quoinMat = y % 2 === 0 ? ishiLight : basaltDark;
+    grid.fillBox(x0, y, z1 - 2, x0 + 2, y, z1, quoinMat);
+  }
+  // Moat water edge shimmer hugging the curved bastion foot
+  grid.fillBox(bX0 - 1, waterY, bZ0, bX0 - 1, waterY, bZ1 + 1, moatEdge);
+  grid.fillBox(bX0 - 1, waterY, bZ1 + 1, bX1, waterY, bZ1 + 1, moatEdge);
+
+  // Honmaru castle terrace surface + white-plaster tiled fortress wall (`dobei`) along moat rim
+  const topX0 = bX0 + 4; // 35
+  const topZ1 = bZ1 - 4; // 46
+  grid.fillBox(topX0 + 1, ishiTop, bZ0 + 1, bX1 - 1, ishiTop, topZ1 - 1, gravel);
+  grid.fillBox(topX0 + 1, ishiTop, bZ0 + 1, topX0 + 10, ishiTop, topZ1 - 22, lawn);
+  // White plaster parapet wall (`dobei`) with dark copper-tile coping along west & south rim (leaving Gejo-bashi gate open!)
+  grid.fillBox(topX0, ishiTop + 1, bZ0 + 2, topX0, ishiTop + 2, topZ1, plaster);
+  grid.fillBox(topX0, ishiTop + 3, bZ0 + 2, topX0, ishiTop + 3, topZ1, copperRoof);
+  grid.fillBox(topX0, ishiTop + 1, topZ1, bX1 - 2, ishiTop + 2, topZ1, plaster);
+  grid.fillBox(topX0, ishiTop + 3, topZ1, bX1 - 2, ishiTop + 3, topZ1, copperRoof);
+  // Carve bastion ramp entrance opening for Gejo-bashi at x = 40..46
+  const brX = 43;
+  grid.fillBox(brX - 3, ishiTop + 1, topZ1, brX + 3, ishiTop + 3, topZ1, 0);
+  // Stone ramp staircase ascending from Gejo-bashi landing (z = 51, bankY) up into the Honmaru gate
+  for (let step = 0; step < 6; step++) {
+    const sy = bankY + 1 + step;
+    const sz = 51 - step;
+    grid.fillBox(brX - 3, waterY + 1, sz, brX + 3, sy, sz, ishiMid);
+    grid.fillBox(brX - 3, sy, sz, brX + 3, sy, sz, ishiLight);
+  }
+
+  /** Crisp triangular `chidori-hafu` or bowed `kara-hafu` castle dormer gable. */
+  const addCastleGable = (
+    gx: number,
+    gz: number,
+    yBase: number,
+    halfSpan: number,
+    height: number,
+    axis: 'x' | 'z',
+    dir: -1 | 1,
+    curved: boolean,
+  ) => {
+    for (let dy = 0; dy < height; dy++) {
+      const t = dy / Math.max(1, height - 1);
+      const span = curved
+        ? Math.max(1, Math.round(halfSpan * Math.cos(t * Math.PI * 0.44)))
+        : Math.max(0, Math.round(halfSpan * (1 - t)));
+      const y = yBase + dy;
+      if (axis === 'z') {
+        const zFace = gz + dir;
+        if (span > 1) grid.fillBox(gx - (span - 1), y, gz, gx + (span - 1), y, zFace, plaster);
+        grid.fillBox(gx - span, y, gz, gx - span, y, zFace, roofRidge);
+        grid.fillBox(gx + span, y, gz, gx + span, y, zFace, roofRidge);
+        if (dy === height - 1) grid.fillBox(gx - span, y + 1, gz, gx + span, y + 1, zFace, copperPatina);
+      } else {
+        const xFace = gx + dir;
+        if (span > 1) grid.fillBox(gx, y, gz - (span - 1), xFace, y, gz + (span - 1), plaster);
+        grid.fillBox(gx, y, gz - span, xFace, y, gz - span, roofRidge);
+        grid.fillBox(gx, y, gz + span, xFace, y, gz + span, roofRidge);
+        if (dy === height - 1) grid.fillBox(gx, y + 1, gz - span, xFace, y + 1, gz + span, copperPatina);
+      }
+    }
+  };
+
+  // 3. Authentic Edo-Original 3-Tier White Plaster Tenshukaku Keep (rising to exact 21.70 m = topV = 35!)
+  const kx = 54;
+  const kz = 33;
+  // Raised dark-basalt Tenshu stone plinth directly atop the Honmaru bastion
+  const keepBaseY = ishiTop + 1; // 15
+  grid.fillBox(kx - 9, keepBaseY, kz - 8, kx + 9, keepBaseY, kz + 8, basaltMid);
+
+  // Helper to sculpt one crisp white-plaster Hirosaki keep story with dark lattice windows & copper-charcoal roof
+  const buildHirosakiTier = (
+    y0: number,
+    y1: number,
+    hx: number,
+    hz: number,
+    eaveX: number,
+    eaveZ: number,
+    roofL: number,
+    skipRidge: boolean,
+    lit: boolean,
+  ) => {
+    grid.fillBox(kx - hx, y0, kz - hz, kx + hx, y1, kz + hz, plaster);
+    // Crisp dark-timber structural sill & top frieze under the eaves
+    grid.fillBox(kx - hx, y0, kz - hz, kx + hx, y0, kz + hz, woodCharred);
+    // Dark lattice windows (`renji-mado`) with warm interior lantern glow at night
+    const wy0 = y0 + 1;
+    const wy1 = Math.max(wy0, y1 - 1);
+    for (let dx = -hx + 2; dx <= hx - 2; dx += 3) {
+      grid.fillBox(kx + dx, wy0, kz + hz, kx + dx, wy1, kz + hz, lit ? winWarm : woodCharred);
+      grid.fillBox(kx + dx, wy0, kz - hz, kx + dx, wy1, kz - hz, lit ? winWarm : woodCharred);
+      if (dx + 1 <= hx - 2) {
+        grid.fillBox(kx + dx + 1, wy0, kz + hz, kx + dx + 1, wy1, kz + hz, woodAged);
+      }
+    }
+    for (let dz = -hz + 2; dz <= hz - 2; dz += 3) {
+      grid.fillBox(kx - hx, wy0, kz + dz, kx - hx, wy1, kz + dz, lit ? winWarm : woodCharred);
+      grid.fillBox(kx + hx, wy0, kz + dz, kx + hx, wy1, kz + dz, lit ? winWarm : woodCharred);
+    }
+    fillSteppedJapaneseRoof(grid, kx + 0.5, kz + 0.5, y1, eaveX, eaveZ, roofL, copperRoof, copperPatina, {
+      skipRidge,
+      ridgeLenRatio: 0.48,
+      cornerFlare: 1,
+      shrinkEnd: skipRidge ? 0.30 : 0.86,
+    });
+  };
+
+  // Tier 1 (y = 16..19): bold white plaster lower keep + sweeping copper-patina eaves + curved kara-hafu gables!
+  buildHirosakiTier(16, 19, 8, 7, 11.4, 10.4, 3, true, true);
+  addCastleGable(kx, kz + 9, 20, 4, 3, 'z', 1, true);   // curved kara-hafu facing Gejo-bashi (+Z)
+  addCastleGable(kx - 10, kz, 20, 3, 3, 'x', -1, true); // curved kara-hafu overlooking west moat (-X)
+
+  // Tier 2 (y = 22..25): middle keep + crisp triangular chidori-hafu dormers!
+  buildHirosakiTier(22, 25, 6, 5, 9.4, 8.2, 3, true, true);
+  addCastleGable(kx, kz + 7, 26, 3, 3, 'z', 1, false);   // triangular chidori-hafu (+Z)
+  addCastleGable(kx - 8, kz, 26, 3, 3, 'x', -1, false);  // triangular chidori-hafu (-X)
+
+  // Tier 3 (y = 28..30): top watch story + grand sweeping irimoya roof + golden shachihoko finials at 21.70 m!
+  buildHirosakiTier(28, 30, 5, 4, 8.0, 6.8, 4, false, true);
+  const ridgeY = 34; // y = 30 + 4 = 34
+  const ridgeHalf = 4;
+  grid.fillBox(kx - ridgeHalf, ridgeY, kz, kx + ridgeHalf, ridgeY, kz, plaster);
+  grid.fillBox(kx - ridgeHalf, ridgeY, kz, kx - ridgeHalf, ridgeY, kz, roofRidge);
+  grid.fillBox(kx + ridgeHalf, ridgeY, kz, kx + ridgeHalf, ridgeY, kz, roofRidge);
+  // Gleaming golden Shachihoko finials crowning both ridge ends at exact `topV = 35` (21.70 m!)
+  for (const side of [-1, 1]) {
+    const sx = kx + side * ridgeHalf;
+    grid.set(sx, topV, kz, goldGlow);
+    grid.set(sx - side, ridgeY, kz, gold);
+  }
+
+  // Secondary northeast castle turret (`Tatsumi-yagura` accent) on the far bastion corner for authentic silhouette depth
+  const yx = 69;
+  const yz = 16;
+  grid.fillBox(yx - 4, ishiTop + 1, yz - 4, yx + 4, ishiTop + 4, yz + 4, plaster);
+  grid.fillBox(yx - 2, ishiTop + 2, yz + 4, yx + 2, ishiTop + 3, yz + 4, winWarm);
+  fillSteppedJapaneseRoof(grid, yx + 0.5, yz + 0.5, ishiTop + 4, 6.0, 6.0, 3, copperRoof, copperPatina, {
+    ridgeLenRatio: 0.42,
+    cornerFlare: 1,
+  });
+
+  // 4. Iconic Vermilion Arched `Gejo-bashi` Bridge spanning across the South Moat (+Z side, z = 51..72)
+  const brZ0 = 51;
+  const brZ1 = 72;
+  const brSpan = brZ1 - brZ0;
+  // Stone abutments on both banks
+  grid.fillBox(brX - 4, waterY, brZ1 - 1, brX + 4, bankY, brZ1 + 2, ishiMid);
+  grid.fillBox(brX - 4, waterY, brZ0 - 1, brX + 4, bankY, brZ0 + 1, ishiMid);
+  for (let z = brZ0; z <= brZ1; z++) {
+    const u = (z - brZ0) / brSpan;
+    const archH = Math.round(Math.sin(u * Math.PI) * 2.4);
+    const dy = bankY + archH;
+    // Submerged timber bridge piers at quarter points
+    if (z === brZ0 + 6 || z === brZ1 - 6) {
+      grid.fillBox(brX - 3, waterY, z, brX - 3, dy - 1, z, woodCharred);
+      grid.fillBox(brX + 3, waterY, z, brX + 3, dy - 1, z, woodCharred);
+      grid.fillBox(brX - 3, dy - 1, z, brX + 3, dy - 1, z, woodAged);
+    }
+    // Warm aged cedar bridge plank deck
+    grid.fillBox(brX - 2, dy, z, brX + 2, dy, z, woodCedar);
+    // Vivid vermilion side beams & lacquered railings
+    grid.fillBox(brX - 3, dy, z, brX - 3, dy + 1, z, vermilion);
+    grid.fillBox(brX + 3, dy, z, brX + 3, dy + 1, z, vermilion);
+    // Brass/gold `giboshi` railing post finials along the arch
+    if (z === brZ0 || z === brZ1 || z === brZ0 + 7 || z === brZ1 - 7) {
+      grid.set(brX - 3, dy + 2, z, gold);
+      grid.set(brX + 3, dy + 2, z, gold);
+    }
+  }
+  // Warm stone castle lanterns (`ishidoro`) flanking both ends of Gejo-bashi & bastion rim
+  for (const [lx, ly, lz] of [
+    [brX - 5, bankY + 1, brZ1 + 1],
+    [brX + 5, bankY + 1, brZ1 + 1],
+    [brX - 5, ishiTop + 1, topZ1 - 1],
+    [brX + 5, ishiTop + 1, topZ1 - 1],
+    [topX0 + 2, ishiTop + 1, topZ1 - 2],
+  ] as const) {
+    grid.fillBox(lx, ly, lz, lx, ly + 1, lz, ishiDark);
+    grid.set(lx, ly + 2, lz, lanternWarm);
+    grid.set(lx, ly + 3, lz, ishiLight);
+  }
+
+  // 5. Lush Arching Somei-Yoshino Cherry Trees lining BOTH banks of the moat (fxMode = 5 sakura pink!)
+  const plantHirosakiSakura = (
+    tx: number,
+    baseY: number,
+    tz: number,
+    trunkH: number,
+    leanX: number,
+    leanZ: number,
+    rHoriz: number,
+    rVert: number,
+  ) => {
+    const cxT = tx + leanX;
+    const czT = tz + leanZ;
+    drawStrut(grid, tx, baseY, tz, cxT, baseY + trunkH, czT, 0, bark);
+    const cy = baseY + trunkH + Math.max(1, Math.round(rVert * 0.45));
+    grid.fillEllipsoid(cxT + 0.5, cy + 0.5, czT + 0.5, rHoriz, rVert, rHoriz * 0.94, (_x, y, _z, d2) => {
+      if (y >= cy + rVert * 0.25) return leafLight;
+      return d2 > 0.62 && y < cy ? leafDark : leafMid;
+    });
+  };
+  // Outer South (+Z) moat bank cherry promenade arching gracefully over the moat water!
+  plantHirosakiSakura(20, bankY + 1, 74, 4, 1, -2, 4.4, 2.8);
+  plantHirosakiSakura(32, bankY + 1, 74, 4, 0, -2, 4.2, 2.7);
+  plantHirosakiSakura(56, bankY + 1, 74, 4, 0, -2, 4.6, 2.9);
+  plantHirosakiSakura(69, bankY + 1, 74, 4, -1, -2, 4.4, 2.8);
+  // Outer West (-X) moat bank sakura avenue overhanging the west moat
+  plantHirosakiSakura(8, bankY + 1, 58, 4, 2, 0, 4.4, 2.8);
+  plantHirosakiSakura(8, bankY + 1, 40, 5, 2, 0, 4.6, 3.0);
+  plantHirosakiSakura(8, bankY + 1, 22, 4, 2, 0, 4.2, 2.7);
+  // Castle Bastion top sakura cascading dramatically over the basalt ishigaki walls!
+  plantHirosakiSakura(topX0 + 3, ishiTop + 1, 14, 4, -2, 0, 4.4, 2.8);
+  plantHirosakiSakura(topX0 + 3, ishiTop + 1, 41, 4, -2, 1, 4.0, 2.6);
+  plantHirosakiSakura(69, ishiTop + 1, 42, 4, 0, 2, 4.5, 2.8);
+
+  return meshVoxelGrid(grid, pal, {
+    voxelSize: s,
+    origin: [-cx * s, -skirtV * s, -cz * s],
+    emitBottomAtZero: false,
+    greedy: true,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 16. Biei Shirogane Blue Pond — Mineral Turquoise Water, White Snags & Hokkaido Forest (15 m, s = 0.75 m)
+// ---------------------------------------------------------------------------
+
+export function buildBieiBluePondRaw(): RawVoxelMesh {
+  const s = 0.75;
+  const skirtV = 5; // -3.75 m subterranean volcanic pond bed skirt
+  const nx = 73;    // 54.75 m E-W
+  const nz = 85;    // 63.75 m N-S
+  const topV = skirtV + Math.round(15 / s) - 1; // 20 * 0.75 = 15.00 m exact!
+  const ny = topV + 2; // 26
+  const icx = Math.floor(nx / 2); // 36
+  const icz = Math.floor(nz / 2); // 42
+  const cx = icx + 0.5;
+  const cz = icz + 0.5;
+
+  const grid = new DenseVoxelGrid(nx, ny, nz);
+  const pal = new VoxelPalette();
+  const basaltDark = pal.add({ rgb: COL_EAST.basaltDark });
+  const ishiDark = pal.add({ rgb: COL_EAST.ishigakiDark });
+  const ishiMid = pal.add({ rgb: COL_EAST.ishigakiMid });
+  const gravel = pal.add({ rgb: COL_EAST.gravelPath });
+  const earth = pal.add({ rgb: COL_EAST.earthRampart });
+  const lawn = pal.add({ rgb: COL_EAST.parkLawn });
+  // Luminous cobalt-turquoise mineral water (strictly isWaterSurface: r<=0.055, b<=0.25, g/b in [0.82..0.93])
+  const waterCenter = pal.add({ rgb: COL_EAST.bieiWaterCenter });
+  const waterEdge = pal.add({ rgb: COL_EAST.bieiWaterEdge });
+  // Weathered bleached silver-birch / larch snags rising out of the pond
+  const snagBase = pal.add({ rgb: COL_EAST.tuffCream });
+  const snagWhite = pal.add({ rgb: VOXEL_PALETTE.plaster });
+  const woodAged = pal.add({ rgb: VOXEL_PALETTE.woodAged });
+  const woodCedar = pal.add({ rgb: VOXEL_PALETTE.woodCedar });
+  const woodDark = pal.add({ rgb: VOXEL_PALETTE.woodCharred });
+  const iron = pal.add({ rgb: COL_EAST.ironDark });
+  // Subtle cool-blue & warm winter night spotlights aimed across the pond (emit: 1.5)
+  const spotCool = pal.add({ rgb: COL_EAST.bieiSpotCool, emit: 1.50 });
+  const spotWarm = pal.add({ rgb: COL_EAST.gasAmber, emit: 1.50 });
+  // Hokkaido birch/larch seasonal trees (fxMode = 5 golden autumn!) & evergreen Hokkaido spruces
+  const bark = pal.add({ rgb: VOXEL_PALETTE.sakuraBark });
+  const leafDark = pal.add({ rgb: COL_EAST.foliageDark });
+  const leafMid = pal.add({ rgb: COL_EAST.foliageMid });
+  const leafLight = pal.add({ rgb: COL_EAST.foliageLight });
+  const sugiDark = pal.add({ rgb: COL_EAST.sugiDark });
+  const sugiMid = pal.add({ rgb: COL_EAST.sugiMid });
+  const sugiLight = pal.add({ rgb: COL_EAST.sugiLight });
+
+  const waterY = skirtV; // 5 (0.0..+0.75 m mirror mineral water surface)
+  const shoreY = skirtV + 2; // 7 (+1.5 m rocky embankment & viewing boardwalk)
+
+  // 1. Subterranean Foundation Skirt & Serene Shirogane Blue Pond Basin
+  grid.fillBox(1, 0, 1, nx - 2, skirtV - 1, nz - 2, basaltDark);
+
+  /** Normalized pond basin radial distance (`< 1.0` inside turquoise water, smooth organic shoreline). */
+  const pondDist = (x: number, z: number): number => {
+    const warpX = Math.sin(z * 0.085) * 3.0;
+    const warpZ = Math.cos(x * 0.095) * 2.2;
+    const dx = (x - (icx + warpX)) / 24.5;
+    const dz = (z - (39 + warpZ)) / 29.5;
+    return Math.hypot(dx, dz);
+  };
+
+  for (let z = 1; z <= nz - 2; z++) {
+    for (let x = 1; x <= nx - 2; x++) {
+      const d = pondDist(x, z);
+      if (d < 0.90) {
+        grid.set(x, waterY, z, waterCenter);
+      } else if (d < 1.0) {
+        grid.set(x, waterY, z, waterEdge);
+      } else if (d < 1.07) {
+        // Low rocky water-edge riprap stones hugging the mineral shoreline
+        grid.fillBox(x, waterY, z, x, waterY + 1, z, (x + z) % 3 === 0 ? ishiDark : ishiMid);
+      } else {
+        // Rocky volcanic embankment + forest floor (kept low at far -Z center to frame Mt. Tokachi!)
+        const rearOpen = z < 16 && x > 22 && x < 50;
+        const bankH = rearOpen ? waterY + 1 : shoreY;
+        grid.fillBox(x, waterY, z, x, bankH - 1, z, ishiDark);
+        const topMat = z >= 68 ? gravel : d < 1.20 ? earth : lawn;
+        grid.set(x, bankH, z, topMat);
+      }
+    }
+  }
+
+  // Sculpted pale-grey river boulders resting naturally along the shoreline coves
+  for (const [rx, rz] of [
+    [16, 60],
+    [22, 65],
+    [52, 63],
+    [58, 54],
+    [14, 34],
+    [58, 28],
+    [24, 12],
+    [48, 12],
+  ] as const) {
+    grid.fillBox(rx - 1, waterY + 1, rz - 1, rx + 1, waterY + 2, rz + 1, ishiMid);
+    grid.set(rx, waterY + 2, rz, snagBase);
+  }
+
+  // 2. Twenty-Two Sculptural Pale-White Weathered Birch/Larch Snags rising right out of the turquoise water!
+  const snags: readonly (readonly [number, number, number, number, number])[] = [
+    // [x, z, heightVox (8..17 = 6..12.75 m), branchDirX, branchDirZ]
+    [19, 55, 13, 1, -1],
+    [24, 59, 10, -1, 0],
+    [29, 52, 14, 1, 1],
+    [21, 46, 15, 0, -1],
+    [16, 41, 11, 1, 0],
+    [26, 42, 16, -1, 1],
+    [32, 47, 9, 1, -1],
+    [39, 56, 12, -1, -1],
+    [45, 51, 15, 1, 0],
+    [51, 56, 13, -1, 1],
+    [54, 46, 14, -1, -1],
+    [48, 40, 17, 1, 1],
+    [41, 43, 11, -1, 0],
+    [35, 36, 12, 1, -1],
+    [22, 32, 14, 1, 1],
+    [28, 28, 16, -1, -1],
+    [18, 25, 10, 1, 0],
+    [46, 30, 15, -1, 1],
+    [53, 34, 13, -1, -1],
+    [42, 23, 11, 1, 0],
+    [31, 20, 9, 0, 1],
+    [49, 21, 12, -1, 0],
+  ];
+
+  for (let i = 0; i < snags.length; i++) {
+    const [sx, sz, hVox, bdx, bdz] = snags[i];
+    // Shallow pale turquoise mineral ring around submerged snag roots
+    grid.set(sx - 1, waterY, sz, waterEdge);
+    grid.set(sx + 1, waterY, sz, waterEdge);
+    grid.set(sx, waterY, sz - 1, waterEdge);
+    grid.set(sx, waterY, sz + 1, waterEdge);
+    // Splayed weathered roots right at the waterline
+    grid.set(sx, waterY + 1, sz, snagBase);
+    if (bdx !== 0) grid.set(sx + bdx, waterY + 1, sz, snagBase);
+    if (bdz !== 0) grid.set(sx, waterY + 1, sz + bdz, snagBase);
+    if (i % 2 === 0) grid.set(sx - (bdx || 1), waterY + 1, sz, snagBase);
+    // Slender vertical bleached pale-white trunk rising out of the pond
+    const trunkTop = Math.min(topV - 2, waterY + hVox);
+    grid.fillBox(sx, waterY + 2, sz, sx, waterY + 3, sz, snagBase);
+    grid.fillBox(sx, waterY + 4, sz, sx, trunkTop, sz, snagWhite);
+    // Sculptural forked bare deadwood limbs angled outward
+    const fork1Y = waterY + Math.round(hVox * 0.56);
+    const fx1 = bdx !== 0 ? bdx : 1;
+    const fz1 = bdz;
+    grid.set(sx + fx1, fork1Y, sz + fz1, snagWhite);
+    grid.set(sx + fx1 * 2, fork1Y + 1, sz + fz1, snagWhite);
+    if (hVox >= 12) {
+      const fork2Y = waterY + Math.round(hVox * 0.78);
+      const fx2 = -fx1;
+      const fz2 = fz1 !== 0 ? -fz1 : 1;
+      grid.set(sx + fx2, fork2Y, sz, snagWhite);
+      grid.set(sx + fx2, fork2Y + 1, sz + fz2, snagWhite);
+    }
+  }
+
+  // 3. Rustic Timber Lakeside Viewing Boardwalk, Railing & Night Spotlights along +Z Foreground Shoreline
+  const deckY = shoreY + 1; // 8 (+2.25 m)
+  // Main lakeside boardwalk trail (z = 72..76, x = 11..61)
+  grid.fillBox(11, shoreY, 72, 61, shoreY, 76, woodDark);
+  grid.fillBox(11, deckY, 72, 61, deckY, 76, woodCedar);
+  // Cantilevered wooden photography viewing platform jutting gently over the southern shore (z = 67..72, x = 27..45)
+  for (const px of [27, 33, 39, 45]) {
+    grid.fillBox(px, waterY, 67, px, deckY - 1, 67, woodDark);
+  }
+  grid.fillBox(27, deckY, 67, 45, deckY, 72, woodAged);
+  // Rustic timber railing posts & top handrail along the pondside boardwalk edge
+  for (let rx = 11; rx <= 61; rx += 5) {
+    const rz = rx >= 27 && rx <= 45 ? 67 : 72;
+    grid.fillBox(rx, deckY + 1, rz, rx, deckY + 2, rz, woodDark);
+  }
+  grid.fillBox(11, deckY + 2, 72, 27, deckY + 2, 72, woodCedar);
+  grid.fillBox(45, deckY + 2, 72, 61, deckY + 2, 72, woodCedar);
+  grid.fillBox(27, deckY + 2, 67, 45, deckY + 2, 67, woodCedar);
+  grid.fillBox(27, deckY + 2, 67, 27, deckY + 2, 72, woodCedar);
+  grid.fillBox(45, deckY + 2, 67, 45, deckY + 2, 72, woodCedar);
+  // Small timber trail signboard on the right side of the viewing deck
+  grid.fillBox(50, deckY + 1, 75, 50, deckY + 3, 75, woodDark);
+  grid.fillBox(53, deckY + 1, 75, 53, deckY + 3, 75, woodDark);
+  grid.fillBox(50, deckY + 2, 75, 53, deckY + 3, 75, snagBase);
+
+  // Subtle cool-blue & warm winter night spotlights mounted along the +Z viewing shore aimed across the pond!
+  for (const [lx, lz, isCool] of [
+    [16, 70, true],
+    [25, 68, false],
+    [31, 66, true],
+    [36, 66, true],
+    [41, 66, true],
+    [47, 68, false],
+    [56, 70, true],
+    [36, 76, false],
+  ] as const) {
+    grid.fillBox(lx, shoreY + 1, lz, lx, shoreY + 2, lz, iron);
+    grid.set(lx, shoreY + 2, lz - 1, isCool ? spotCool : spotWarm);
+  }
+
+  // 4. Lush Hokkaido Silver Birches, Karamatsu Larches (fxMode = 5) & Evergreen Spruces framing Left/Right/Rear Banks
+  // (Center -Z corridor x = 22..50 kept completely open toward Mt. Tokachi!)
+  const plantSilverBirch = (tx: number, tz: number, totalH: number, r: number) => {
+    const trunkH = Math.max(4, totalH - 4);
+    const baseY = shoreY + 1;
+    for (let dy = 0; dy <= trunkH; dy++) {
+      grid.set(tx, baseY + dy, tz, dy % 3 === 1 ? bark : snagWhite);
+    }
+    const cy = Math.min(topV - 2, baseY + trunkH);
+    grid.fillEllipsoid(tx + 0.5, cy + 0.5, tz + 0.5, r, 3.0, r, (_x, y, _z, d2) => {
+      if (y > topV) return 0;
+      if (y >= cy + 1) return leafLight;
+      return d2 > 0.60 && y < cy ? leafDark : leafMid;
+    });
+  };
+
+  const plantHokkaidoSpruce = (tx: number, tz: number, totalH: number) => {
+    const baseY = shoreY + 1;
+    const peakY = Math.min(topV, baseY + totalH);
+    grid.fillBox(tx, baseY, tz, tx, peakY - 2, tz, bark);
+    for (let y = baseY + 3; y <= peakY; y++) {
+      const t = (y - (baseY + 3)) / Math.max(1, peakY - (baseY + 3));
+      const half = Math.max(0, Math.round((1 - t) * 2.6));
+      const mat = y >= peakY - 2 ? sugiLight : y <= baseY + 5 ? sugiDark : sugiMid;
+      grid.fillBox(tx - half, y, tz - half, tx + half, y, tz + half, mat);
+    }
+  };
+
+  // West bank (-X) mixed silver birch / golden karamatsu larch + evergreen spruce forest
+  plantSilverBirch(6, 62, 14, 3.5);
+  plantHokkaidoSpruce(5, 50, 16); // hits exact topV = 24 (15.00 m!)
+  plantSilverBirch(7, 38, 15, 3.8);
+  plantHokkaidoSpruce(6, 26, 15);
+  plantSilverBirch(9, 14, 14, 3.6);
+  plantHokkaidoSpruce(15, 7, 15);
+
+  // East bank (+X) mixed silver birch / golden karamatsu larch + evergreen spruce forest
+  plantSilverBirch(66, 62, 14, 3.6);
+  plantHokkaidoSpruce(67, 50, 16); // hits exact topV = 24 (15.00 m!)
+  plantSilverBirch(65, 37, 15, 3.8);
+  plantHokkaidoSpruce(66, 24, 15);
+  plantSilverBirch(63, 13, 14, 3.5);
+  plantHokkaidoSpruce(56, 7, 15);
+
+  // Foreground outer corner accent birches (outside boardwalk viewing cone)
+  plantSilverBirch(6, 77, 12, 3.2);
+  plantSilverBirch(66, 77, 12, 3.2);
+
+  return meshVoxelGrid(grid, pal, {
+    voxelSize: s,
+    origin: [-cx * s, -skirtV * s, -cz * s],
+    emitBottomAtZero: false,
+    greedy: true,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 17. Enoshima Sea Candle Lighthouse & Samuel Cocking Garden Terrace (60 m, voxelSize = 1.0 m)
+// ---------------------------------------------------------------------------
+
+export function buildEnoshimaSeaCandleRaw(): RawVoxelMesh {
+  const s = 1.0;
+  const skirtV = 4; // -4.00 m cliff plinth foundation skirt
+  const nx = 49;    // 49 m E-W Samuel Cocking Garden octagonal cliff terrace
+  const nz = 49;    // 49 m N-S
+  const topV = skirtV + Math.round(60 / s) - 1; // 60 * 1.0 = 60.00 m exact!
+  const ny = topV + 2; // 65
+  const icx = Math.floor(nx / 2); // 24
+  const icz = Math.floor(nz / 2); // 24
+  const cx = icx + 0.5;
+  const cz = icz + 0.5;
+
+  const grid = new DenseVoxelGrid(nx, ny, nz);
+  const pal = new VoxelPalette();
+  const basaltDark = pal.add({ rgb: COL_EAST.basaltDark });
+  const ishiMid = pal.add({ rgb: COL_EAST.ishigakiMid });
+  const graniteCream = pal.add({ rgb: COL_EAST.graniteCream });
+  const white = pal.add({ rgb: COL_EAST.sailWhite });
+  const silver = pal.add({ rgb: COL_EAST.sailSilver });
+  const steel = pal.add({ rgb: COL_EAST.bridgeSteel });
+  const iron = pal.add({ rgb: COL_EAST.ironDark });
+  const glass = pal.add({ rgb: COL_EAST.hotelGlass });
+  const woodCedar = pal.add({ rgb: VOXEL_PALETTE.woodCedar });
+  const woodAged = pal.add({ rgb: VOXEL_PALETTE.woodAged });
+  const vermilion = pal.add({ rgb: VOXEL_PALETTE.vermilion });
+  const lawn = pal.add({ rgb: COL_EAST.parkLawn });
+  const winWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.65 });
+  const gardenGlow = pal.add({ rgb: COL_EAST.gasAmber, emit: 1.85 });
+  // Vivid cyan/violet-blue Shonan-no-Hoseki vertical LED light strands (emit: 1.85 for fxMode = 7!)
+  const ledStrand = pal.add({ rgb: COL_EAST.seaCandleLed, emit: 1.85 });
+  // Bright cool-white/gold rotating lighthouse beacon lens (emit: 2.3) + always-lit red aviation tip (-3.4)
+  const beaconCore = pal.add({ rgb: COL_EAST.seaCandleBeacon, emit: 2.30 });
+  const beaconRed = pal.add({ rgb: VOXEL_PALETTE.navRed, emit: 3.4, alwaysLit: true });
+  const bark = pal.add({ rgb: VOXEL_PALETTE.sakuraBark });
+  const leafDark = pal.add({ rgb: COL_EAST.foliageDark });
+  const leafMid = pal.add({ rgb: COL_EAST.foliageMid });
+  const leafLight = pal.add({ rgb: COL_EAST.foliageLight });
+  const pineDark = pal.add({ rgb: COL_EAST.pineDark });
+  const pineMid = pal.add({ rgb: COL_EAST.pineMid });
+  const pineLight = pal.add({ rgb: COL_EAST.pineLight });
+
+  // Helper mapping world elevation m (top surface) to integer voxel index y: voxel y spans [y-4, y-3] m
+  const toY = (m: number) => skirtV + Math.round(m) - 1;
+
+  // 1. Octagonal Samuel Cocking Garden Stone & Timber Cliff Terrace (-4 m..+2 m -> y = 0..5)
+  fillOctagonY(grid, cx, 0, skirtV - 1, cz, 22.0, basaltDark);       // -4..0 m subterranean cliff rock
+  fillOctagonY(grid, cx, skirtV, skirtV, cz, 21.0, ishiMid);         // 0..+1 m cut-stone retaining wall
+  fillOctagonY(grid, cx, skirtV + 1, skirtV + 1, cz, 20.5, graniteCream); // +1..+2 m terrace coping rim
+  fillOctagonY(grid, cx, skirtV + 1, skirtV + 1, cz, 19.2, woodCedar);    // warm timber boardwalk terrace!
+  // Raised inner octagonal lighthouse plaza podium (+2..+3 m -> y = 6) + garden planting beds
+  fillOctagonY(grid, cx, toY(3), toY(3), cz, 11.2, graniteCream);
+  grid.fillBox(7, toY(2), 7, 14, toY(2), 14, lawn);
+  grid.fillBox(nx - 15, toY(2), 7, nx - 8, toY(2), 14, lawn);
+  grid.fillBox(7, toY(2), nz - 15, 14, toY(2), nz - 8, lawn);
+
+  // Samuel Cocking Garden Timber Pergola on the -X/+Z terrace flank
+  const pgY0 = toY(3); // y = 6
+  for (const px of [9, 13, 17]) {
+    grid.fillBox(px, pgY0, 35, px, pgY0 + 3, 35, woodAged);
+    grid.fillBox(px, pgY0, 40, px, pgY0 + 3, 40, woodAged);
+    grid.fillBox(px, pgY0 + 3, 35, px, pgY0 + 3, 40, woodCedar);
+  }
+  grid.fillBox(9, pgY0 + 3, 35, 17, pgY0 + 3, 35, woodCedar);
+  grid.fillBox(9, pgY0 + 3, 40, 17, pgY0 + 3, 40, woodCedar);
+  grid.set(13, pgY0 + 2, 37, gardenGlow);
+
+  // Iconic Vermilion Enoshima Shrine Torii Entrance on +X/+Z approach side
+  const tx = 36;
+  const tz = 37;
+  grid.fillBox(tx - 3, pgY0, tz, tx - 3, pgY0 + 5, tz, vermilion);
+  grid.fillBox(tx + 3, pgY0, tz, tx + 3, pgY0 + 5, tz, vermilion);
+  grid.fillBox(tx - 4, pgY0 + 4, tz, tx + 4, pgY0 + 4, tz, vermilion); // nuki tie beam
+  grid.fillBox(tx - 5, pgY0 + 6, tz, tx + 5, pgY0 + 6, tz, vermilion); // kasagi lintel
+  grid.fillBox(tx - 5, pgY0 + 7, tz, tx + 5, pgY0 + 7, tz, iron);      // dark cap
+  grid.set(tx - 5, pgY0 + 7, tz, vermilion);
+  grid.set(tx + 5, pgY0 + 7, tz, vermilion);
+  grid.set(tx, pgY0 + 5, tz, gardenGlow);
+  // Warm garden lamps flanking the torii approach
+  grid.fillBox(tx - 4, pgY0, tz + 2, tx - 4, pgY0 + 1, tz + 2, ishiMid);
+  grid.set(tx - 4, pgY0 + 2, tz + 2, gardenGlow);
+  grid.fillBox(tx + 4, pgY0, tz + 2, tx + 4, pgY0 + 1, tz + 2, ishiMid);
+  grid.set(tx + 4, pgY0 + 2, tz + 2, gardenGlow);
+
+  // Coastal garden trees (seasonal + evergreen coastal pines) framing the outer cliff terrace
+  plantSeasonalTree(grid, 10, pgY0, 10, 3, 2.8, 2.2, 2.8, bark, leafDark, leafMid, leafLight);
+  plantSeasonalTree(grid, 38, pgY0, 10, 3, 3.0, 2.3, 3.0, bark, leafDark, leafMid, leafLight);
+  // Crisp tiered evergreen coastal pines on the outer terrace corners
+  for (const [px, pz] of [
+    [9, 24],
+    [40, 23],
+    [22, 9],
+  ] as const) {
+    grid.fillBox(px, pgY0, pz, px, pgY0 + 3, pz, bark);
+    grid.fillBox(px - 2, pgY0 + 3, pz - 2, px + 2, pgY0 + 4, pz + 2, pineDark);
+    grid.fillBox(px - 2, pgY0 + 5, pz - 2, px + 2, pgY0 + 5, pz + 2, pineMid);
+    grid.fillBox(px - 1, pgY0 + 6, pz - 1, px + 1, pgY0 + 6, pz + 1, pineLight);
+  }
+
+  // Ground-level Glazed Entrance Lobby Pavilion (y = 7..10 -> +3..+7 m)
+  grid.fillCylinderY(cx, toY(4), toY(7), cz, 6.2, 6.2, glass);
+  grid.fillCylinderY(cx, toY(7), toY(7), cz, 6.8, 6.8, white);
+  for (let i = 0; i < 8; i++) {
+    const ang = (i * TWO_PI) / 8;
+    const lx = Math.round(icx + Math.cos(ang) * 5.8);
+    const lz = Math.round(icz + Math.sin(ang) * 5.8);
+    grid.fillBox(lx, toY(4), lz, lx, toY(6), lz, i % 2 === 0 ? winWarm : steel);
+  }
+
+  // 2. Central Cylindrical Glass-Clad Elevator Shaft rising cleanly through the open lattice (y = 7..43)
+  const deckY0 = toY(40); // y = 43 (bottom of flared observation deck at 40 m!)
+  for (let y = toY(4); y < deckY0; y++) {
+    const isRing = y % 6 === 0;
+    grid.fillCylinderY(cx, y, y, cz, 2.3, 2.3, isRing ? steel : glass);
+    // Warm vertical elevator core accent strips on cardinal faces
+    if (y % 4 !== 0) {
+      grid.set(icx, y, icz + 2, winWarm);
+      grid.set(icx, y, icz - 2, winWarm);
+    }
+  }
+
+  // 3. Sleek Inverted-Cone Open Steel-Lattice Outer Truss (r = 8 m at base -> 4.5 m at y=26 m -> 9 m at y=40 m!)
+  const trussRadiusAtM = (m: number): number => {
+    if (m <= 26) {
+      const t = clamp01((m - 2) / 24);
+      // Graceful inward concave taper from 8.0 m to 4.5 m waist
+      return 8.0 - 3.5 * Math.sin(t * Math.PI * 0.5);
+    }
+    const t = clamp01((m - 26) / 14);
+    // Dramatic signature Enoshima Sea Candle inverted-cone outward flare from 4.5 m to 9.0 m!
+    return 4.5 + 4.5 * Math.pow(t, 1.35);
+  };
+
+  // Horizontal octagonal steel compression rings framing the open lattice cone
+  const drawOctRing = (ry: number, rad: number, matId: number) => {
+    for (let k = 0; k < 8; k++) {
+      const a0 = (k * TWO_PI) / 8;
+      const a1 = ((k + 1) * TWO_PI) / 8;
+      drawStrut(
+        grid,
+        Math.round(icx + Math.cos(a0) * rad),
+        ry,
+        Math.round(icz + Math.sin(a0) * rad),
+        Math.round(icx + Math.cos(a1) * rad),
+        ry,
+        Math.round(icz + Math.sin(a1) * rad),
+        0,
+        matId,
+      );
+    }
+  };
+  for (const rm of [14, 26, 34] as const) {
+    drawOctRing(toY(rm), trussRadiusAtM(rm), silver);
+  }
+
+  // 8 sleek curved steel-lattice ribs + 3-bay alternating diagonal X-chords (authentic open inverted-cone diagrid!)
+  const segMs = [2, 14, 26, 40] as const;
+  for (let rib = 0; rib < 8; rib++) {
+    const baseAng = (rib * TWO_PI) / 8;
+    for (let si = 0; si < segMs.length - 1; si++) {
+      const m0 = segMs[si];
+      const m1 = segMs[si + 1];
+      const r0 = trussRadiusAtM(m0);
+      const r1 = trussRadiusAtM(m1);
+      const y0 = toY(m0);
+      const y1 = toY(m1);
+      // Curved meridian steel chord
+      drawStrut(
+        grid,
+        Math.round(icx + Math.cos(baseAng) * r0),
+        y0,
+        Math.round(icz + Math.sin(baseAng) * r0),
+        Math.round(icx + Math.cos(baseAng) * r1),
+        y1,
+        Math.round(icz + Math.sin(baseAng) * r1),
+        0,
+        white,
+      );
+      // Alternating diagonal truss braces spanning cleanly between adjacent ribs
+      if (rib % 2 === si % 2) {
+        const nextAng = baseAng + TWO_PI / 8;
+        drawStrut(
+          grid,
+          Math.round(icx + Math.cos(baseAng) * r0),
+          y0,
+          Math.round(icz + Math.sin(baseAng) * r0),
+          Math.round(icx + Math.cos(nextAng) * r1),
+          y1,
+          Math.round(icz + Math.sin(nextAng) * r1),
+          0,
+          steel,
+        );
+      }
+    }
+  }
+
+  // 4. Continuous Glowing Vertical Shonan-no-Hoseki LED Light Strands descending the Inverted Cone (emit: 1.85, fxMode = 7!)
+  for (let st = 0; st < 8; st++) {
+    const ang = ((st + 0.5) * TWO_PI) / 8;
+    const xTop = Math.round(icx + Math.cos(ang) * 8.6);
+    const zTop = Math.round(icz + Math.sin(ang) * 8.6);
+    const xBot = Math.round(icx + Math.cos(ang) * 10.6);
+    const zBot = Math.round(icz + Math.sin(ang) * 10.6);
+    // Crisp continuous sloped Shonan Jewel illumination strands from flared observation rim down to terrace
+    drawStrut(grid, xTop, deckY0, zTop, xBot, toY(3) + 1, zBot, 0, ledStrand);
+  }
+
+  // 5. Circular Panoramic Glass Observation Deck (y = 40..46 m -> yIdx = 43..49, r = 9.0 m) + Sky Deck Guardrail (47 m)
+  const deckY1 = toY(46); // y = 49
+  // Flared structural underside belly & glowing Shonan LED accent cornice
+  grid.fillCylinderY(cx, deckY0, deckY0, cz, 8.2, 8.2, silver);
+  grid.fillCylinderY(cx, deckY0 + 1, deckY0 + 1, cz, 9.2, 9.2, white);
+  drawOctRing(deckY0 + 1, 9.1, ledStrand);
+  // Panoramic 360-degree glass observation hall (y = 45..48 -> 42..45 m) with crisp warm interior band
+  grid.fillCylinderY(cx, deckY0 + 2, deckY1 - 1, cz, 8.8, 8.8, glass);
+  grid.fillCylinderY(cx, deckY0 + 3, deckY0 + 4, cz, 8.8, 8.8, winWarm);
+  // Eight vertical dark-steel structural panoramic mullions evenly around the glass cylinder
+  for (let k = 0; k < 8; k++) {
+    const a = (k * TWO_PI) / 8;
+    const rx = Math.round(icx + Math.cos(a) * 8.6);
+    const rz = Math.round(icz + Math.sin(a) * 8.6);
+    grid.fillBox(rx, deckY0 + 2, rz, rx, deckY1 - 1, rz, iron);
+  }
+  // Crisp white overhanging circular roof slab of the observation deck (46 m -> y = 49)
+  grid.fillCylinderY(cx, deckY1, deckY1, cz, 9.4, 9.4, white);
+  grid.fillCylinderY(cx, deckY1, deckY1, cz, 8.2, 8.2, woodCedar); // warm timber open-air Sky Deck floor!
+
+  // Rooftop Open-Air Sky Deck Perimeter Guardrail (47 m -> y = 50)
+  const railY = toY(47); // y = 50
+  drawOctRing(railY, 9.0, silver);
+  for (let k = 0; k < 8; k++) {
+    const a = (k * TWO_PI) / 8;
+    grid.set(Math.round(icx + Math.cos(a) * 9.0), railY, Math.round(icz + Math.sin(a) * 9.0), ledStrand);
+  }
+
+  // 6. Crisp White Lighthouse Lantern Room, Rotating Beacon Crown (48..59 m) & Red Aviation Tip (60.00 m!)
+  // Cylindrical crisp-white lighthouse pedestal drum (48..52 m -> y = 51..55)
+  grid.fillCylinderY(cx, toY(48), toY(52), cz, 3.8, 3.8, white);
+  // Lighthouse exterior maintenance catwalk gallery ring at 53 m (y = 56)
+  grid.fillCylinderY(cx, toY(53), toY(53), cz, 4.6, 4.6, silver);
+  grid.fillCylinderY(cx, toY(53), toY(53), cz, 3.6, 3.6, white);
+  // Brilliant Rotating Fresnel Beacon Lantern Room (54..57 m -> y = 57..60, emit: 2.3!)
+  grid.fillCylinderY(cx, toY(54), toY(57), cz, 2.6, 2.6, beaconCore);
+  // Crisp dark steel lantern-room vertical cage mullions framing the blazing beacon lens
+  for (const [mx, mz] of [
+    [-3, 0],
+    [3, 0],
+    [0, -3],
+    [0, 3],
+  ] as const) {
+    grid.fillBox(icx + mx, toY(54), icz + mz, icx + mx, toY(57), icz + mz, iron);
+  }
+  // White domed lighthouse cupola cap (58..59 m -> y = 61..62)
+  grid.fillCylinderY(cx, toY(58), toY(58), cz, 3.2, 3.2, white);
+  grid.fillCylinderY(cx, toY(59), toY(59), cz, 1.8, 1.8, white);
+  // Always-lit red aviation warning beacon crowning exact 60.00 m (topV = 63, signedEmit = -3.4!)
+  grid.set(icx, topV, icz, beaconRed);
+
+  return meshVoxelGrid(grid, pal, {
+    voxelSize: s,
+    origin: [-cx * s, -skirtV * s, -cz * s],
+    emitBottomAtZero: false,
+    greedy: true,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 18. Kamikochi Kappa-bashi Suspension Bridge, Azusa River & Karamatsu Groves (18 m, voxelSize = 0.65 m)
+// ---------------------------------------------------------------------------
+
+export function buildKamikochiKappaBridgeRaw(): RawVoxelMesh {
+  const s = 0.65;
+  const skirtV = 5; // -3.25 m glacial riverbed skirt
+  const nx = 93;    // 60.45 m E-W along the glacial Azusa River
+  const nz = 97;    // 63.05 m N-S across river & wooded banks (36 m Kappa-bashi span!)
+  const topV = skirtV + Math.round(18 / s) - 1; // 28 * 0.65 = 18.20 m (+1.11%)
+  const ny = topV + 2; // 34
+  const icx = Math.floor(nx / 2); // 46
+  const icz = Math.floor(nz / 2); // 48
+  const cx = icx + 0.5;
+  const cz = icz + 0.5;
+
+  const grid = new DenseVoxelGrid(nx, ny, nz);
+  const pal = new VoxelPalette();
+  const basaltDark = pal.add({ rgb: COL_EAST.basaltDark });
+  const ishiDark = pal.add({ rgb: COL_EAST.ishigakiDark });
+  const ishiMid = pal.add({ rgb: COL_EAST.ishigakiMid });
+  const graniteLight = pal.add({ rgb: COL_EAST.alpineGraniteLight });
+  const graniteMid = pal.add({ rgb: COL_EAST.alpineGraniteMid });
+  const gravel = pal.add({ rgb: COL_EAST.gravelPath });
+  const earth = pal.add({ rgb: COL_EAST.earthRampart });
+  const lawn = pal.add({ rgb: COL_EAST.parkLawn });
+  // Crystal emerald-turquoise glacial Azusa River (strictly isWaterSurface: r<=0.055, b<=0.25, g/b in [0.75..1.15])
+  const riverCenter = pal.add({ rgb: COL_EAST.azusaRiverCenter });
+  const riverEdge = pal.add({ rgb: COL_EAST.azusaRiverEdge });
+  // Pale larch suspension bridge & warm alpine Kamikochi lodges
+  const woodPale = pal.add({ rgb: VOXEL_PALETTE.woodPale });
+  const woodCedar = pal.add({ rgb: VOXEL_PALETTE.woodCedar });
+  const woodAged = pal.add({ rgb: VOXEL_PALETTE.woodAged });
+  const woodDark = pal.add({ rgb: VOXEL_PALETTE.woodCharred });
+  const plaster = pal.add({ rgb: VOXEL_PALETTE.plaster });
+  const roofSlate = pal.add({ rgb: VOXEL_PALETTE.slateRoof });
+  const roofRidge = pal.add({ rgb: VOXEL_PALETTE.tileHighlight });
+  const steel = pal.add({ rgb: COL_EAST.bridgeSteel });
+  const iron = pal.add({ rgb: COL_EAST.ironDark });
+  const shojiWarm = pal.add({ rgb: COL_EAST.shojiWarm, emit: 1.65 });
+  const lodgeLamp = pal.add({ rgb: COL_EAST.gasAmber, emit: 1.90 });
+  const bark = pal.add({ rgb: VOXEL_PALETTE.sakuraBark });
+  // Golden Karamatsu larches (fxMode = 5 seasonal!) & evergreen subalpine spruces
+  const leafDark = pal.add({ rgb: COL_EAST.foliageDark });
+  const leafMid = pal.add({ rgb: COL_EAST.foliageMid });
+  const leafLight = pal.add({ rgb: COL_EAST.foliageLight });
+  const sugiDark = pal.add({ rgb: COL_EAST.sugiDark });
+  const sugiMid = pal.add({ rgb: COL_EAST.sugiMid });
+  const sugiLight = pal.add({ rgb: COL_EAST.sugiLight });
+
+  const waterY = skirtV; // 5 (0.0..+0.65 m glacial Azusa River surface)
+  const bankY = skirtV + 2; // 7 (+1.30 m alpine riverbank trails & lodge terraces)
+
+  // 1. Subterranean Foundation Skirt, Curved Emerald-Turquoise Azusa River & Pale Alpine Granite Gravel Bars
+  grid.fillBox(1, 0, 1, nx - 2, skirtV - 1, nz - 2, basaltDark);
+
+  const riverCenterZ = (x: number): number => icz + Math.sin((x - icx) * 0.055) * 4.2;
+  const riverHalfW = (x: number): number => 17.5 + Math.cos((x - icx) * 0.07) * 2.2;
+
+  for (let x = 1; x <= nx - 2; x++) {
+    const rcz = riverCenterZ(x);
+    const rhw = riverHalfW(x);
+    for (let z = 1; z <= nz - 2; z++) {
+      const dist = Math.abs(z - rcz);
+      // Exposed pale alpine granite gravel braid bar upstream on -X side!
+      const onGravelBar = Math.hypot((x - 22) / 11.5, (z - (rcz - 8)) / 3.8) < 1.0;
+      if (dist < rhw - 3.0 && !onGravelBar) {
+        grid.set(x, waterY, z, riverCenter);
+      } else if (dist < rhw && !onGravelBar) {
+        grid.set(x, waterY, z, riverEdge);
+      } else if (onGravelBar || dist < rhw + 3.2) {
+        // Pale alpine granite gravel beach & smooth riverbed cobbles
+        const mat = (x + z) % 4 === 0 ? graniteMid : graniteLight;
+        grid.set(x, waterY, z, mat);
+        if (!onGravelBar && dist >= rhw + 1.5) {
+          grid.set(x, waterY + 1, z, gravel);
+        }
+      } else {
+        // Elevated wooded riverbank terrace (central -Z Hotaka sightline stays low & clear!)
+        grid.fillBox(x, waterY, z, x, bankY - 1, z, ishiDark);
+        const onTrail = dist < rhw + 8.5 || Math.abs(x - icx) <= 4;
+        grid.set(x, bankY, z, onTrail ? gravel : dist < rhw + 11.5 ? earth : lawn);
+      }
+    }
+  }
+
+  // Scattered pale alpine granite river stones along both shores & upstream gravel bar
+  for (const [rx, rz] of [
+    [16, 39],
+    [25, 42],
+    [33, 33],
+    [37, 65],
+    [57, 32],
+    [64, 61],
+    [76, 37],
+    [78, 60],
+    [20, 62],
+  ] as const) {
+    grid.fillBox(rx - 1, waterY + 1, rz - 1, rx + 1, waterY + 1, rz + 1, graniteLight);
+    grid.set(rx, waterY + 2, rz, graniteMid);
+  }
+
+  // 2. Iconic 36.6 m Pale-Larch Wooden Suspension Bridge (`Kappa-bashi`) spanning along Z!
+  const brZ0 = 21; // North pylon/abutment bank
+  const brZ1 = 75; // South pylon/abutment bank (55 voxels * 0.65 m = 35.75 m ~ 36.6 m!)
+  const pylonZN = 23;
+  const pylonZS = 73;
+  const deckBaseY = bankY + 1; // 8 (+1.95 m above river)
+  const pylonTopY = bankY + 12; // 19 (+9.10 m portal top!)
+
+  // Cut-stone riverbank bridge abutments & cable anchor blocks
+  grid.fillBox(icx - 4, waterY, brZ0 - 1, icx + 4, deckBaseY, brZ0 + 2, ishiMid);
+  grid.fillBox(icx - 4, waterY, brZ1 - 2, icx + 4, deckBaseY, brZ1 + 1, ishiMid);
+  // Concrete/stone backstay cable anchor blocks embedded in both banks
+  for (const az of [pylonZN - 7, pylonZS + 7]) {
+    grid.fillBox(icx - 4, bankY, az - 1, icx - 2, bankY + 2, az + 1, ishiMid);
+    grid.fillBox(icx + 2, bankY, az - 1, icx + 4, bankY + 2, az + 1, ishiMid);
+  }
+
+  // Twin Pale-Larch H-Frame Portal Pylons on North & South Riverbanks!
+  for (const pz of [pylonZN, pylonZS]) {
+    // Main twin pale-timber portal columns (`x = icx - 3` and `icx + 3`)
+    grid.fillBox(icx - 3, bankY, pz, icx - 3, pylonTopY, pz, woodPale);
+    grid.fillBox(icx + 3, bankY, pz, icx + 3, pylonTopY, pz, woodPale);
+    // Double horizontal pale-larch portal cross-beams + dark steel cable saddles
+    grid.fillBox(icx - 3, pylonTopY - 3, pz, icx + 3, pylonTopY - 3, pz, woodPale);
+    grid.fillBox(icx - 3, pylonTopY - 1, pz, icx + 3, pylonTopY - 1, pz, woodPale);
+    grid.set(icx - 3, pylonTopY, pz, steel);
+    grid.set(icx + 3, pylonTopY, pz, steel);
+    // Subtle dark timber diagonal portal knee braces
+    grid.set(icx - 2, pylonTopY - 4, pz, woodCedar);
+    grid.set(icx + 2, pylonTopY - 4, pz, woodCedar);
+    // Warm wooden bridgehead approach lanterns
+    grid.fillBox(icx - 5, bankY + 1, pz, icx - 5, bankY + 3, pz, woodDark);
+    grid.set(icx - 5, bankY + 4, pz, lodgeLamp);
+    grid.fillBox(icx + 5, bankY + 1, pz, icx + 5, bankY + 3, pz, woodDark);
+    grid.set(icx + 5, bankY + 4, pz, lodgeLamp);
+  }
+
+  // Cambered Pale-Larch Suspension Deck, Timber Railings, Catenary Steel Cables & Vertical Hanger Rods!
+  const mainSpan = pylonZS - pylonZN; // 50 voxels
+  for (let z = brZ0; z <= brZ1; z++) {
+    const uDeck = clamp01((z - brZ0) / (brZ1 - brZ0));
+    const camber = Math.round(Math.sin(uDeck * Math.PI) * 1.2);
+    const dy = deckBaseY + camber;
+    // Pale-larch wooden pedestrian plank deck
+    grid.fillBox(icx - 2, dy, z, icx + 2, dy, z, woodPale);
+    // Side timber curb stringers + wooden safety railings
+    grid.set(icx - 3, dy, z, woodCedar);
+    grid.set(icx + 3, dy, z, woodCedar);
+    grid.set(icx - 3, dy + 1, z, woodPale);
+    grid.set(icx + 3, dy + 1, z, woodPale);
+
+    // Gracefully dipping catenary steel suspension cables between the twin portal pylons!
+    if (z >= pylonZN && z <= pylonZS) {
+      const u = (z - pylonZN) / mainSpan; // 0..1
+      const c = 2 * u - 1;                // -1..+1
+      // Authentic parabolic catenary dipping from pylonTopY (19) down to mid-span y = 12!
+      const cableY = Math.round(12 + (pylonTopY - 12) * c * c);
+      grid.set(icx - 3, cableY, z, iron);
+      grid.set(icx + 3, cableY, z, iron);
+      // Crisp vertical steel hanger rods connecting catenary cables cleanly to the deck every 5 voxels
+      if ((z - pylonZN) % 5 === 0 && z > pylonZN && z < pylonZS) {
+        for (let hy = dy + 2; hy < cableY; hy++) {
+          grid.set(icx - 3, hy, z, steel);
+          grid.set(icx + 3, hy, z, steel);
+        }
+      }
+    }
+  }
+  // Angled steel backstay tension cables running from pylon saddles down into the riverbank anchor blocks
+  for (const sx of [-3, 3]) {
+    drawStrut(grid, icx + sx, pylonTopY, pylonZN, icx + sx, bankY + 2, pylonZN - 7, 0, iron);
+    drawStrut(grid, icx + sx, pylonTopY, pylonZS, icx + sx, bankY + 2, pylonZS + 7, 0, iron);
+  }
+
+  // 3. Warm Alpine Wooden Kamikochi Lodges & Riverside Viewing Decks (strictly on FLANKS, clear of -Z peak sightline!)
+  const buildAlpineLodge = (x0: number, x1: number, z0: number, z1: number, deckSide: -1 | 1) => {
+    const wallY0 = bankY + 1; // 8
+    const wallTop = wallY0 + 6; // 14 (cozy 2-story alpine lodge)
+    const midZ = Math.round((z0 + z1) * 0.5);
+    const halfD = Math.floor((z1 - z0) * 0.5);
+    // Stone foundation + warm cedar-and-plaster mountain chalet walls
+    grid.fillBox(x0, wallY0, z0, x1, wallY0, z1, ishiMid);
+    grid.fillBox(x0, wallY0 + 1, z0, x1, wallY0 + 3, z1, woodCedar);
+    grid.fillBox(x0, wallY0 + 4, z0, x1, wallTop, z1, plaster);
+    // Horizontal dark-timber alpine beams & corner posts
+    grid.fillBox(x0, wallY0 + 3, z0, x1, wallY0 + 3, z1, woodDark);
+    grid.fillBox(x0, wallTop, z0, x1, wallTop, z1, woodDark);
+    // Warm glowing lodge windows facing the river & bridge!
+    const riverFaceZ = deckSide > 0 ? z1 : z0;
+    for (let wx = x0 + 3; wx <= x1 - 3; wx += 4) {
+      grid.fillBox(wx, wallY0 + 1, riverFaceZ, wx + 1, wallY0 + 2, riverFaceZ, shojiWarm);
+      grid.fillBox(wx, wallY0 + 4, riverFaceZ, wx + 1, wallY0 + 5, riverFaceZ, shojiWarm);
+    }
+    // Warm cantilevered wooden riverside cafe viewing deck & warm lamps
+    const dZ0 = deckSide > 0 ? z1 + 1 : z0 - 4;
+    const dZ1 = deckSide > 0 ? z1 + 4 : z0 - 1;
+    grid.fillBox(x0 - 1, bankY, dZ0, x1 + 1, bankY, dZ1, woodAged);
+    const railZ = deckSide > 0 ? dZ1 : dZ0;
+    grid.fillBox(x0 - 1, bankY + 1, railZ, x1 + 1, bankY + 1, railZ, woodPale);
+    grid.set(x0, bankY + 2, railZ, lodgeLamp);
+    grid.set(x1, bankY + 2, railZ, lodgeLamp);
+    // Steeply pitched dark-shingle alpine gabled roof (ridge running along X)
+    const roofBase = wallTop + 1;
+    const roofH = 5;
+    for (let l = 0; l < roofH; l++) {
+      const rz = Math.max(1, halfD + 1 - Math.round((l / (roofH - 1)) * halfD));
+      const y = roofBase + l;
+      grid.fillBox(x0 - 1, y, midZ - rz, x1 + 1, y, midZ + rz, l === roofH - 1 ? roofRidge : roofSlate);
+      if (rz > 1) {
+        grid.fillBox(x0, y, midZ - rz + 1, x0, y, midZ + rz - 1, plaster);
+        grid.fillBox(x1, y, midZ - rz + 1, x1, y, midZ + rz - 1, plaster);
+      }
+    }
+    grid.fillBox(x0 - 1, roofBase + roofH, midZ, x1 + 1, roofBase + roofH, midZ, roofRidge);
+    // Stone alpine hearth chimney
+    grid.fillBox(x0 + 3, roofBase + 2, midZ - 1, x0 + 4, roofBase + roofH + 2, midZ, ishiMid);
+  };
+
+  // North-West Bank Alpine Lodge (facing +Z river, well west of central -Z Hotaka sightline!)
+  buildAlpineLodge(13, 30, 8, 18, 1);
+  // South-East Bank Alpine Lodge (facing -Z river & Hotaka peaks)
+  buildAlpineLodge(61, 79, 79, 89, -1);
+
+  // Rustic wooden riverside photographer's viewing deck on the South-West bank (facing Kappa-bashi & Hotaka!)
+  grid.fillBox(18, bankY, 75, 34, bankY, 80, woodAged);
+  grid.fillBox(18, bankY + 1, 75, 34, bankY + 1, 75, woodPale);
+  grid.set(19, bankY + 2, 75, lodgeLamp);
+  grid.set(33, bankY + 2, 75, lodgeLamp);
+
+  // 4. Tall Golden Karamatsu Larch Groves (fxMode = 5) & Dark Subalpine Spruces framing the FLANKS!
+  // (Central -Z corridor x = 33..59, z < 23 kept 100% OPEN so real-DEM Hotaka Peaks soar unobstructed!)
+  const plantKaramatsuLarch = (tx: number, tz: number, peakY: number) => {
+    const baseY = bankY + 1;
+    const topL = Math.min(topV, peakY);
+    grid.fillBox(tx, baseY, tz, tx, topL - 2, tz, bark);
+    for (let y = baseY + 5; y <= topL; y++) {
+      const t = (y - (baseY + 5)) / Math.max(1, topL - (baseY + 5));
+      const half = Math.max(0, Math.round((1 - Math.pow(t, 0.85)) * 3.2));
+      const mat = y >= topL - 3 ? leafLight : y <= baseY + 8 ? leafDark : leafMid;
+      grid.fillBox(tx - half, y, tz - half, tx + half, y, tz + half, mat);
+    }
+  };
+
+  const plantAlpineSpruce = (tx: number, tz: number, peakY: number) => {
+    const baseY = bankY + 1;
+    const topS = Math.min(topV, peakY);
+    grid.fillBox(tx, baseY, tz, tx, topS - 2, tz, bark);
+    for (let y = baseY + 4; y <= topS; y++) {
+      const t = (y - (baseY + 4)) / Math.max(1, topS - (baseY + 4));
+      const half = Math.max(0, Math.round((1 - t) * 2.8));
+      const mat = y >= topS - 3 ? sugiLight : y <= baseY + 7 ? sugiDark : sugiMid;
+      grid.fillBox(tx - half, y, tz - half, tx + half, y, tz + half, mat);
+    }
+  };
+
+  // West bank (-X) tall golden Karamatsu larches & subalpine spruces (up to exact topV = 32 -> 18.20 m!)
+  plantKaramatsuLarch(7, 14, topV);     // 18.20 m golden larch sentinel!
+  plantAlpineSpruce(7, 26, topV - 2);
+  plantKaramatsuLarch(26, 25, topV - 4);
+  plantAlpineSpruce(8, 72, topV - 1);
+  plantKaramatsuLarch(12, 86, topV - 2);
+  plantKaramatsuLarch(28, 88, topV - 3);
+
+  // East bank (+X) tall golden Karamatsu larches & subalpine spruces
+  plantKaramatsuLarch(65, 11, topV);    // 18.20 m golden larch sentinel!
+  plantAlpineSpruce(76, 13, topV - 2);
+  plantKaramatsuLarch(84, 21, topV - 1);
+  plantAlpineSpruce(68, 22, topV - 4);
+  plantKaramatsuLarch(85, 72, topV - 2);
+  plantAlpineSpruce(86, 86, topV - 1);
+  plantKaramatsuLarch(55, 84, topV - 4);
 
   return meshVoxelGrid(grid, pal, {
     voxelSize: s,

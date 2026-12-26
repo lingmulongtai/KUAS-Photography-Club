@@ -1,5 +1,5 @@
 /**
- * Dedicated Web Worker & pure voxel sculpt engine for Nationwide Japan Landmarks (44 iconic monuments).
+ * Dedicated Web Worker & pure voxel sculpt engine for Nationwide Japan Landmarks (54 iconic monuments).
  *
  * - Runs heavy DenseVoxelGrid sculpting + `hollow()` + Greedy Meshing off the main thread
  *   and transfers flat Float32Array / Uint32Array buffers zero-copy back to `nationwide-landmarks.ts`.
@@ -29,6 +29,11 @@ import {
   buildNikkoToshoguRaw,
   buildOtaruCanalRaw,
   buildGinzanOnsenRaw,
+  buildMatsushimaGodaidoRaw,
+  buildHirosakiCastleRaw,
+  buildBieiBluePondRaw,
+  buildEnoshimaSeaCandleRaw,
+  buildKamikochiKappaBridgeRaw,
 } from './nationwide-landmarks-east.ts';
 import {
   buildShirakawagoVillageRaw,
@@ -45,6 +50,11 @@ import {
   buildIzumoTaishaRaw,
   buildKumamotoCastleRaw,
   buildTsunoshimaBridgeRaw,
+  buildTakayamaSanmachiRaw,
+  buildNachiFallsPagodaRaw,
+  buildSetoOhashiRaw,
+  buildTakachihoGorgeRaw,
+  buildCapeManzamoRaw,
 } from './nationwide-landmarks-west.ts';
 
 export type NationwideLandmarkId =
@@ -91,7 +101,17 @@ export type NationwideLandmarkId =
   | 'kurashiki-bikan'
   | 'izumo-taisha'
   | 'kumamoto-castle'
-  | 'tsunoshima-bridge';
+  | 'tsunoshima-bridge'
+  | 'matsushima-godaido'
+  | 'hirosaki-castle'
+  | 'biei-blue-pond'
+  | 'enoshima-sea-candle'
+  | 'kamikochi-kappa-bridge'
+  | 'takayama-sanmachi'
+  | 'nachi-falls-pagoda'
+  | 'seto-ohashi'
+  | 'takachiho-gorge'
+  | 'cape-manzamo';
 
 export type NationwideLandmarkWorkerRequest = {
   type: 'build';
@@ -2898,6 +2918,26 @@ export function buildNationwideLandmarkRaw(id: NationwideLandmarkId): RawVoxelMe
       return buildKumamotoCastleRaw();
     case 'tsunoshima-bridge':
       return buildTsunoshimaBridgeRaw();
+    case 'matsushima-godaido':
+      return buildMatsushimaGodaidoRaw();
+    case 'hirosaki-castle':
+      return buildHirosakiCastleRaw();
+    case 'biei-blue-pond':
+      return buildBieiBluePondRaw();
+    case 'enoshima-sea-candle':
+      return buildEnoshimaSeaCandleRaw();
+    case 'kamikochi-kappa-bridge':
+      return buildKamikochiKappaBridgeRaw();
+    case 'takayama-sanmachi':
+      return buildTakayamaSanmachiRaw();
+    case 'nachi-falls-pagoda':
+      return buildNachiFallsPagodaRaw();
+    case 'seto-ohashi':
+      return buildSetoOhashiRaw();
+    case 'takachiho-gorge':
+      return buildTakachihoGorgeRaw();
+    case 'cape-manzamo':
+      return buildCapeManzamoRaw();
     default: {
       const exhaustive: never = id;
       throw new Error(`Unknown nationwide landmark id: ${String(exhaustive)}`);
