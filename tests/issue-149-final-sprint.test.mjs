@@ -157,13 +157,13 @@ test('createFujiSeaOfClouds tracks altitude/distance visibility, isolates warmup
   assert.equal(clouds.group.children.length, 0);
 });
 
-test('Interactive Japan Atlas exports 46 spot markers, 6 presets, and cursor-anchored zoom/pan math', () => {
+test('Interactive Japan Atlas exports 59 spot markers, 8 presets, and cursor-anchored zoom/pan math', () => {
   assert.equal(DEFAULT_MINIMAP_MARKERS.length, 24, 'compact minimap preserves 24 markers');
-  assert.equal(ATLAS_SPOT_MARKERS.length, 46, 'expanded Japan Atlas exposes 46 spot markers');
+  assert.equal(ATLAS_SPOT_MARKERS.length, 59, 'expanded Japan Atlas exposes 59 spot markers (35 nationwide + 21 Kansai + 3 Kansai airports)');
   const uniqueIds = new Set(ATLAS_SPOT_MARKERS.map((m) => m.id));
   assert.equal(uniqueIds.size, ATLAS_SPOT_MARKERS.length, 'Atlas marker IDs are unique');
 
-  const fujiViews = [
+  const spotlightViews = [
     'mtFuji',
     'kawaguchikoLawson',
     'fujiHoncho',
@@ -171,8 +171,16 @@ test('Interactive Japan Atlas exports 46 spot markers, 6 presets, and cursor-anc
     'fujiBenifuji',
     'fujiShinkansen',
     'fujiUnkai',
+    'asakusa',
+    'shirakawago',
+    'matsumotoCastle',
+    'kanazawa',
+    'goryokaku',
+    'hiroshimaDome',
+    'matsuyama',
+    'sakurajima',
   ];
-  for (const key of fujiViews) {
+  for (const key of spotlightViews) {
     assert.ok(VIEWS[key], `VIEWS includes ${key}`);
     assert.ok(NATIONWIDE_VIEW_MARKERS.some((m) => m.key === key), `NATIONWIDE_VIEW_MARKERS includes ${key}`);
     assert.ok(ATLAS_SPOT_MARKERS.some((m) => m.viewKey === key), `ATLAS_SPOT_MARKERS includes ${key}`);
@@ -182,7 +190,7 @@ test('Interactive Japan Atlas exports 46 spot markers, 6 presets, and cursor-anc
     );
   }
 
-  for (const preset of ['japan', 'fuji', 'kanto', 'kansai', 'hokkaido', 'kyushu']) {
+  for (const preset of ['japan', 'fuji', 'kanto', 'kansai', 'hokkaido', 'tohoku', 'chugoku', 'kyushu']) {
     assert.ok(ATLAS_REGION_PRESETS[preset], `ATLAS_REGION_PRESETS includes ${preset}`);
   }
 

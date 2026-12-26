@@ -763,6 +763,7 @@ const kuasGalleryHref =
     <h2 id="spot-card-title" data-spot-title></h2>
     <div class="card-pane card-info-pane" data-card-pane="info">
       <p class="small spot-card-meta" data-spot-meta></p>
+      <button type="button" class="spot-suggested-time" data-spot-suggested-time hidden></button>
       <div class="spot-thumbs" data-spot-thumbs data-custom-scroll="x" data-custom-scroll-always="true" hidden></div>
       <div class="spot-thumbs-bar" data-custom-scroll-bar="x" hidden></div>
     </div>
@@ -967,6 +968,8 @@ const kuasGalleryHref =
         <button type="button" class="atlas-region-btn" data-atlas-preset="kanto">{en ? 'Kanto' : '関東'}</button>
         <button type="button" class="atlas-region-btn" data-atlas-preset="kansai">{en ? 'Kansai' : '関西'}</button>
         <button type="button" class="atlas-region-btn" data-atlas-preset="hokkaido">{en ? 'Hokkaido' : '北海道'}</button>
+        <button type="button" class="atlas-region-btn" data-atlas-preset="tohoku">{en ? 'Tohoku' : '東北'}</button>
+        <button type="button" class="atlas-region-btn" data-atlas-preset="chugoku">{en ? 'Chugoku & Shikoku' : '中国・四国'}</button>
         <button type="button" class="atlas-region-btn" data-atlas-preset="kyushu">{en ? 'Kyushu' : '九州'}</button>
       </div>
     </div>
@@ -2734,6 +2737,27 @@ const kuasGalleryHref =
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
+  .spot-suggested-time {
+    align-self: flex-start;
+    margin-top: 2px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 222, 168, 0.34);
+    background: rgba(255, 198, 112, 0.14);
+    color: inherit;
+    font: inherit;
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    transition: background 160ms ease, border-color 160ms ease, transform 140ms ease;
+  }
+  .spot-suggested-time:hover {
+    background: rgba(255, 198, 112, 0.24);
+    border-color: rgba(255, 222, 168, 0.56);
+    transform: translateY(-1px);
+  }
+  .spot-suggested-time[hidden] { display: none; }
   .spot-thumbs {
     display: flex;
     gap: 8px;

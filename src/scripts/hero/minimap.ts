@@ -219,6 +219,8 @@ export const ATLAS_REGION_PRESETS = {
   kanto: regionPreset('関東', 'Kanto', 35.65, 139.94, 130_000),
   kansai: regionPreset('関西', 'Kansai', 34.98, 135.77, 155_000),
   hokkaido: regionPreset('北海道', 'Hokkaido', 43.15, 142.75, 596_000),
+  tohoku: regionPreset('東北', 'Tohoku', 38.65, 140.85, 420_000),
+  chugoku: regionPreset('中国・四国', 'Chugoku & Shikoku', 34.22, 133.10, 360_000),
   kyushu: regionPreset('九州', 'Kyushu', 32.55, 130.82, 470_000),
 } as const;
 export type AtlasRegionPresetId = keyof typeof ATLAS_REGION_PRESETS;
@@ -322,7 +324,7 @@ const FUJI_CAPTIONS = {
 } satisfies Partial<Record<HeroView, Record<MinimapLang, string>>>;
 
 const OVERVIEW_KEYS = new Set<HeroView>([
-  'mtFuji', 'tokyoSkytree', 'nagoyaCastle', 'sapporo', 'sendai', 'miyajima', 'fukuoka', 'naha',
+  'mtFuji', 'tokyoSkytree', 'nagoyaCastle', 'kanazawa', 'sapporo', 'sendai', 'miyajima', 'matsuyama', 'fukuoka', 'sakurajima', 'naha',
   'shogunzuka', 'abenoHarukas',
 ]);
 
@@ -343,9 +345,16 @@ const nationwideMarkers = NATIONWIDE_VIEW_MARKERS.map((m): MinimapMarker & { vie
   regionEn: m.regionEn,
 }));
 
-/** Compact map keeps its original nationwide selection at all three zoom tiers. */
+const COMPACT_NATIONWIDE_KEYS = new Set<HeroView>([
+  'tokyoSkytree', 'tokyoTower', 'shibuya', 'rainbowBridge', 'haneda', 'narita', 'yokohama',
+  'mtFuji', 'nagoyaCastle', 'centrair', 'sapporo', 'newChitose', 'hakodate',
+  'sendai', 'sendaiAirport', 'miyajima', 'hiroshimaAirport',
+  'fukuoka', 'fukuokaAirport', 'naha', 'nahaAirport',
+]);
+
+/** Compact map keeps its uncluttered 21 baseline nationwide selection at all three zoom tiers. */
 export const MINIMAP_VIEWPOINT_MARKERS: readonly MinimapMarker[] = nationwideMarkers.filter(
-  (m) => m.category !== 'fuji' || m.viewKey === 'mtFuji',
+  (m) => COMPACT_NATIONWIDE_KEYS.has(m.viewKey),
 );
 
 const AIRPORT_VIEW_KEY_SET = new Set<HeroView>(Object.values(AIRPORT_VIEW_KEY));
@@ -362,7 +371,8 @@ export const DEFAULT_MINIMAP_MARKERS: readonly MinimapMarker[] = [
 
 const KANSAI_ATLAS_KEYS = [
   'shogunzuka', 'kiyomizu', 'kinkaku', 'tower', 'arashiyama', 'inari', 'atago', 'kameokaTerrace',
-  'byodoin', 'hikone', 'yogo', 'todaiji', 'heijoPalace', 'osakaStation', 'abenoHarukas', 'usj',
+  'byodoin', 'hikone', 'yogo', 'todaiji', 'heijoPalace', 'osakaStation', 'abenoHarukas', 'umedaSky', 'tsutenkaku', 'usj',
+  'region-osaka-castle', 'region-meriken', 'region-expo-2025',
 ] as const satisfies readonly HeroView[];
 
 const shortCaptions: Partial<Record<HeroView, Record<MinimapLang, string>>> = {
@@ -373,14 +383,28 @@ const shortCaptions: Partial<Record<HeroView, Record<MinimapLang, string>>> = {
   byodoin: { ja: '平等院', en: 'Byodoin' },
   inari: { ja: '伏見稲荷', en: 'Fushimi Inari' },
   osakaStation: { ja: '大阪駅', en: 'Osaka Station' },
+  umedaSky: { ja: '梅田スカイ', en: 'Umeda Sky' },
+  tsutenkaku: { ja: '通天閣', en: 'Tsutenkaku' },
   usj: { ja: 'USJ', en: 'USJ' },
+  'region-osaka-castle': { ja: '大阪城', en: 'Osaka Castle' },
+  'region-meriken': { ja: '神戸ポートタワー', en: 'Kobe Port' },
+  'region-expo-2025': { ja: '万博・大屋根リング', en: 'Expo Ring' },
   shibuya: { ja: '渋谷', en: 'Shibuya' },
+  asakusa: { ja: '浅草寺', en: 'Asakusa' },
   rainbowBridge: { ja: 'レインボーブリッジ', en: 'Rainbow Bridge' },
   yokohama: { ja: '横浜', en: 'Yokohama' },
+  shirakawago: { ja: '白川郷', en: 'Shirakawa-go' },
+  matsumotoCastle: { ja: '松本城', en: 'Matsumoto' },
+  kanazawa: { ja: '金沢・兼六園', en: 'Kanazawa' },
   sapporo: { ja: '札幌', en: 'Sapporo' },
+  goryokaku: { ja: '五稜郭', en: 'Goryokaku' },
+  sendai: { ja: '仙台・青葉城', en: 'Sendai' },
   miyajima: { ja: '宮島', en: 'Miyajima' },
+  hiroshimaDome: { ja: '原爆ドーム', en: 'Hiroshima Dome' },
+  matsuyama: { ja: '道後温泉', en: 'Dogo Onsen' },
   fukuoka: { ja: '福岡', en: 'Fukuoka' },
-  naha: { ja: '那覇', en: 'Naha' },
+  sakurajima: { ja: '桜島', en: 'Sakurajima' },
+  naha: { ja: '那覇・首里城', en: 'Shuri Castle' },
 };
 
 export const ATLAS_SPOT_MARKERS: readonly MinimapMarker[] = [

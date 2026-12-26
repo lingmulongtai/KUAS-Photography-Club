@@ -20,7 +20,7 @@ import { parseSoundMode, SOUND_STORAGE_KEY, type SoundMode } from './sound-prefs
 import type { TourRect } from './map-tour';
 import type { HeroTourHandle } from '../site-tour-runtime';
 import { SPOTS, type SpotId } from '../../data/spots';
-import { REGIONAL_PLACES, EXTRA_LANDMARKS, NATIONWIDE_LANDMARKS, HERO_SPOT_GROUPS, PANORAMA_VIEWS, VIEWS, isNationwideView, spotDestination } from './views';
+import { REGIONAL_PLACES, EXTRA_LANDMARKS, NATIONWIDE_LANDMARKS, HERO_SPOT_GROUPS, PANORAMA_VIEWS, VIEWS, VIEW_SUGGESTED_TIME_MIN, isNationwideView, spotDestination } from './views';
 import { AIRPORTS_CATALOG, getAirportApproachRunways } from './airports-data';
 import type { ViewShareState } from './view-share';
 import type { NearbySpotWorksMatch } from './spot-works';
@@ -151,6 +151,8 @@ export async function startHome(driver?: SceneDriver) {
   const back = card.querySelector<HTMLButtonElement>('.back')!;
   const spotCard = hero.querySelector<HTMLElement>('[data-spot-card]')!;
   const spotBack = spotCard.querySelector<HTMLButtonElement>('[data-spot-back]')!;
+  const spotSuggestedTime = spotCard.querySelector<HTMLButtonElement>('[data-spot-suggested-time]');
+  let activeSuggestedMinute: number | null = null;
   const spotMore = spotCard.querySelector<HTMLAnchorElement>('[data-spot-more]')!;
   const spotMoreLabel = spotCard.querySelector<HTMLElement>('[data-spot-more-label]')!;
   const spotEdge = spotCard.querySelector<HTMLElement>('[data-spot-edge]')!;
@@ -1953,6 +1955,8 @@ export async function startHome(driver?: SceneDriver) {
       spotMore.href = galleryHref;
       spotMore.dataset.baseTripHref = galleryHref;
       spotMoreLabel.textContent = en ? 'Photo gallery' : 'ギャラリーへ';
+      activeSuggestedMinute = null;
+      if (spotSuggestedTime) spotSuggestedTime.hidden = true;
       syncSpotBackLabels();
       return { selected: undefined, hasRecords: false, atPanorama: false, atSpot: true };
     }
@@ -2031,6 +2035,17 @@ export async function startHome(driver?: SceneDriver) {
       spotMore.href = withHeroReturnHref(galleryHref);
       spotMore.dataset.baseTripHref = galleryHref;
       spotMoreLabel.textContent = realTrips.length > 0 ? (en ? 'View gallery' : '詳しく見る') : en ? 'Photo gallery' : 'ギャラリーへ';
+      const suggested = viewId && viewId !== 'campus' ? VIEW_SUGGESTED_TIME_MIN[viewId as HeroView] : undefined;
+      activeSuggestedMinute = typeof suggested === 'number' ? suggested : null;
+      if (spotSuggestedTime) {
+        if (activeSuggestedMinute !== null) {
+          const timeLabel = hhmm(activeSuggestedMinute);
+          spotSuggestedTime.textContent = en ? `Best light · ${timeLabel}` : `おすすめ時刻で見る · ${timeLabel}`;
+          spotSuggestedTime.hidden = false;
+        } else {
+          spotSuggestedTime.hidden = true;
+        }
+      }
       syncSpotBackLabels();
     }
     return { selected, hasRecords: Boolean(selected || realTrips.length), atPanorama, atSpot };
@@ -3339,6 +3354,27 @@ export async function startHome(driver?: SceneDriver) {
   back.addEventListener('click', returnToPanorama);
   spotBack.addEventListener('click', handleSpotReturn);
   spotReturn.addEventListener('click', handleSpotReturn);
+  spotSuggestedTime?.addEventListener('click', () => {
+    if (activeSuggestedMinute === null) return;
+    stopTimelapse();
+    cancelAnimationFrame(timeAnimation);
+    const targetMin = activeSuggestedMinute;
+    const real = jstMinutes(new Date());
+    sky.select(targetMin, false, real, performance.now(), motion.matches);
+    syncNowButtons(false);
+    let lastMinute = -1;
+    const animateSuggested = () => {
+      const minutes = sky.shown(jstMinutes(new Date()), performance.now());
+      const minute = Math.floor(wrapDay(minutes));
+      if (minute !== lastMinute) {
+        showTimeStatus(minutes);
+        lastMinute = minute;
+      }
+      updateSlider(minutes);
+      timeAnimation = sky.transitioning ? requestAnimationFrame(animateSuggested) : 0;
+    };
+    animateSuggested();
+  });
   spotSelect.addEventListener('change',()=>{
     if (minimalActive && dockSheet === 'spot') setDockSheet(null);
     if (
@@ -3759,6 +3795,8 @@ export async function startHome(driver?: SceneDriver) {
       kanto: { ja: '関東', en: 'Kanto' },
       kansai: { ja: '関西', en: 'Kansai' },
       hokkaido: { ja: '北海道', en: 'Hokkaido' },
+      tohoku: { ja: '東北', en: 'Tohoku' },
+      chugoku: { ja: '中国・四国', en: 'Chugoku & Shikoku' },
       kyushu: { ja: '九州', en: 'Kyushu' },
     };
 
