@@ -266,7 +266,7 @@ export const VIEWS = {
   tokyoSkytree:{ja:'東京スカイツリー',en:'Tokyo Skytree',eye:ahead(TOKYO_SKYTREE,222,1620),ref:TOKYO_SKYTREE,above:435,bearing:42,pitch:-9,orbit:{center:TOKYO_SKYTREE,targetHeight:300}},
   tokyoTower:{ja:'東京タワー',en:'Tokyo Tower',eye:ahead(TOKYO_TOWER,210,720),ref:TOKYO_TOWER,above:230,bearing:30,pitch:-10,orbit:{center:TOKYO_TOWER,targetHeight:150}},
   /** Iconic frontal-oblique Gyoko-dori approach framing Marunouchi's red-brick facade and twin octagonal domes. */
-  tokyoStation:{ja:'東京駅 丸の内駅舎',en:'Tokyo Station · Marunouchi',eye:ahead(TOKYO_STATION,284,104),ref:TOKYO_STATION,above:30,bearing:104,pitch:-10,orbit:{center:TOKYO_STATION,targetHeight:18}},
+  tokyoStation:{ja:'東京駅 丸の内駅舎',en:'Tokyo Station · Marunouchi',eye:ahead(TOKYO_STATION,284,84),ref:TOKYO_STATION,above:25,bearing:104,pitch:-9,orbit:{center:TOKYO_STATION,targetHeight:18}},
   /** Close ESE perch directly over the crossing framing all 5 crosswalks, animated pedestrians, QFRONT video screen & SHIBUYA 109. */
   shibuya:{ja:'渋谷・スクランブル',en:'Shibuya Scramble',eye:ahead(SHIBUYA,94,132),ref:SHIBUYA,above:56,bearing:274,pitch:-22,orbit:{center:SHIBUYA,targetHeight:16}},
   /** Clear temple approach framing Kaminarimon, Five-Story Pagoda & Hondo with the full 634 m Tokyo Skytree spire on the right. */
@@ -278,7 +278,7 @@ export const VIEWS = {
   /** Harbor approach framing Yokohama Landmark Tower, rotating Cosmo Clock 21, InterContinental sail & Red Brick Warehouses. */
   yokohama:{ja:'横浜みなとみらい',en:'Yokohama Minato Mirai',eye:ahead(YOKOHAMA,106,1280),ref:YOKOHAMA,above:265,bearing:286,pitch:-9,orbit:{center:YOKOHAMA,targetHeight:95}},
   /** Intimate Kotoku-in courtyard vantage looking up at the verdigris-bronze Great Buddha framed by pines & sakura. */
-  kamakuraDaibutsu:{ja:'鎌倉大仏・高徳院',en:'Kamakura · Great Buddha',eye:ahead(KAMAKURA_DAIBUTSU,196,42),ref:KAMAKURA_DAIBUTSU,above:14,bearing:16,pitch:-11,orbit:{center:KAMAKURA_DAIBUTSU,targetHeight:7}},
+  kamakuraDaibutsu:{ja:'鎌倉大仏・高徳院',en:'Kamakura · Great Buddha',eye:ahead(KAMAKURA_DAIBUTSU,196,40),ref:KAMAKURA_DAIBUTSU,above:14.5,bearing:16,pitch:-11,orbit:{center:KAMAKURA_DAIBUTSU,targetHeight:7}},
   /** Pilgrimage stairway approach framing Yomeimon Gate, vermilion Kairo cloisters & Five-Story Pagoda amidst ancient cedars. */
   nikkoToshogu:{ja:'日光東照宮・陽明門',en:'Nikko Toshogu · Yomeimon Gate',eye:ahead(NIKKO_TOSHOGU,168,72),ref:NIKKO_TOSHOGU,above:24,bearing:348,pitch:-12,orbit:{center:NIKKO_TOSHOGU,targetHeight:11}},
   // Split the opening frame between the summit on the left and the pagoda on the right.
@@ -311,18 +311,18 @@ export const VIEWS = {
   goryokaku:{ja:'函館・五稜郭',en:'Hakodate · Goryokaku Star Fort',eye:ahead(GORYOKAKU,222,330),ref:GORYOKAKU,above:148,bearing:42,pitch:-23,orbit:{center:GORYOKAKU,targetHeight:10}},
   /** Heroic 3/4 side profile of Date Masamune & Aoba Castle ramparts overlooking Hirose River & Sendai's skyline. */
   sendai:{ja:'仙台・青葉城跡（伊達政宗）',en:'Sendai · Aoba Castle & Date Masamune',eye:ahead(SENDAI,218,56),ref:SENDAI,above:22,bearing:38,pitch:-8,orbit:{center:SENDAI,targetHeight:11}},
-  /** Iconic twilight bridge composition looking straight down Ginzan Onsen's glowing Taisho wooden ryokan canyon. */
-  ginzanOnsen:{ja:'銀山温泉',en:'Ginzan Onsen · Yamagata',eye:ahead(GINZAN_ONSEN,154,58),ref:GINZAN_ONSEN,above:16,bearing:334,pitch:-12,orbit:{center:GINZAN_ONSEN,targetHeight:7}},
+  /** Iconic twilight bridge composition looking upstream ESE straight down Ginzan Onsen's glowing Taisho wooden ryokan canyon. */
+  ginzanOnsen:{ja:'銀山温泉',en:'Ginzan Onsen · Yamagata',eye:ahead(GINZAN_ONSEN,288,52),ref:GINZAN_ONSEN,above:15,bearing:108,pitch:-11,orbit:{center:GINZAN_ONSEN,targetHeight:7}},
   sendaiAirport:{ja:'仙台空港',en:'Sendai Airport',eye:ahead(SENDAI_AIRPORT,155,1900),ref:SENDAI_AIRPORT,above:420,bearing:335,pitch:-12,orbit:{center:SENDAI_AIRPORT,targetHeight:20}},
   /** Close sea approach through Itsukushima's floating Grand Torii straight into the vermilion shrine corridors & hilltop pagoda. */
   miyajima:{ja:'宮島・厳島神社',en:'Miyajima · Itsukushima Shrine',eye:ahead(MIYAJIMA,324,380),ref:MIYAJIMA,above:72,bearing:144,pitch:-9,orbit:{center:MIYAJIMA,targetHeight:12}},
   hiroshimaDome:{ja:'広島・原爆ドーム',en:'Hiroshima Peace Memorial Dome',eye:ahead(HIROSHIMA_DOME,222,118),ref:HIROSHIMA_DOME,above:28,bearing:42,pitch:-10,orbit:{center:HIROSHIMA_DOME,targetHeight:11}},
   /** Riverside composition framing Naka-bashi stone arch bridge, white namako-kabe storehouses & weeping willows. */
-  kurashiki:{ja:'倉敷美観地区',en:'Kurashiki Bikan Quarter',eye:ahead(KURASHIKI,166,62),ref:KURASHIKI,above:17,bearing:346,pitch:-12,orbit:{center:KURASHIKI,targetHeight:5}},
+  kurashiki:{ja:'倉敷美観地区',en:'Kurashiki Bikan Quarter',eye:ahead(KURASHIKI,166,50),ref:KURASHIKI,above:13.5,bearing:346,pitch:-11,orbit:{center:KURASHIKI,targetHeight:5}},
   /** Grand approach showcasing Izumo Taisha Kaguraden's sweeping cypress-bark roof, crossed chigi & Great Shimenawa. */
   izumoTaisha:{ja:'出雲大社・神楽殿',en:'Izumo Taisha · Kaguraden',eye:ahead(IZUMO_TAISHA,196,64),ref:IZUMO_TAISHA,above:18,bearing:16,pitch:-10,orbit:{center:IZUMO_TAISHA,targetHeight:11}},
   /** Iconic Amagase headland overlook looking WNW straight down Tsunoshima Bridge across turquoise waters & Hatoshima Islet. */
-  tsunoshima:{ja:'角島大橋',en:'Tsunoshima Bridge · Yamaguchi',eye:ahead(TSUNOSHIMA,122,460),ref:TSUNOSHIMA,above:62,bearing:302,pitch:-7.5,orbit:{center:TSUNOSHIMA,targetHeight:10}},
+  tsunoshima:{ja:'角島大橋',en:'Tsunoshima Bridge · Yamaguchi',eye:ahead(TSUNOSHIMA,122,385),ref:TSUNOSHIMA,above:50,bearing:302,pitch:-7,orbit:{center:TSUNOSHIMA,targetHeight:10}},
   matsuyama:{ja:'道後温泉本館・松山',en:'Dogo Onsen · Matsuyama',eye:ahead(MATSUYAMA,212,82),ref:MATSUYAMA,above:26,bearing:32,pitch:-12,orbit:{center:MATSUYAMA,targetHeight:11}},
   hiroshimaAirport:{ja:'広島空港',en:'Hiroshima Airport',eye:ahead(HIROSHIMA_AIRPORT,165,1950),ref:HIROSHIMA_AIRPORT,above:420,bearing:345,pitch:-12,orbit:{center:HIROSHIMA_AIRPORT,targetHeight:20}},
   fukuoka:{ja:'福岡タワー・博多湾',en:'Fukuoka Tower · Hakata Bay',eye:ahead(FUKUOKA,310,920),ref:FUKUOKA,above:235,bearing:130,pitch:-11,orbit:{center:FUKUOKA,targetHeight:95}},
@@ -357,7 +357,7 @@ export const VIEW_SUGGESTED_TIME_MIN: Partial<Record<HeroView, number>> = {
   ginzanOnsen: 18 * 60 + 15,
   miyajima: 17 * 60 + 30,
   hiroshimaDome: 17 * 60 + 40,
-  kurashiki: 17 * 60 + 40,
+  kurashiki: 18 * 60 + 15,
   izumoTaisha: 16 * 60 + 30,
   tsunoshima: 13 * 60 + 30,
   matsuyama: 19 * 60,

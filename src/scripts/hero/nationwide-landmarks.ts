@@ -141,8 +141,8 @@ const LANDMARK_YAW_RAD: Partial<Record<NationwideLandmarkId, number>> = {
   'tokyo-station': -0.24,
   // Otaru Canal runs SE->NW (+Z at Asakusabashi Bridge 148 deg looking NNW 328 deg)
   'otaru-canal': 0.56,
-  // Ginzan Onsen canyon stream angled along valley axis (+Z 154 deg -> -Z 334 deg)
-  'ginzan-onsen': 0.45,
+  // Ginzan Onsen canyon stream aligned along true valley floor (+Z downstream WNW 288 deg -> -Z upstream ESE 108 deg)
+  'ginzan-onsen': -1.885,
   // Ise Jingu Uji Bridge spans WSW (248 deg, +Z outer plaza) -> ENE (68 deg, -Z Naiku sanctuary)
   'ise-jingu-ujibashi': -1.19,
   // Kurashiki Bikan canal runs SSE (+Z 166 deg) -> NNW (-Z 346 deg)
@@ -338,14 +338,14 @@ export const NATIONWIDE_LANDMARK_SPECS: readonly NationwideLandmarkSpec[] = Obje
   }),
   makeSpec('kamakura-daibutsu', 'Kanto', '鎌倉大仏・高徳院', 'Great Buddha of Kamakura', 35.3167, 139.53573, 13.4, 34),
   makeSpec('nikko-toshogu', 'Kanto', '日光東照宮・陽明門', 'Nikko Toshogu Yomeimon Gate', 36.75806, 139.59889, 36, 52),
-  makeSpec('otaru-canal', 'Hokkaido', '小樽運河', 'Otaru Canal', 43.1994, 141.0017, 14, 58, {
+  makeSpec('otaru-canal', 'Hokkaido', '小樽運河', 'Otaru Canal', 43.1994, 141.0017, 14, 62, {
     exclusionPoints: makeLocalExclusionPoints(43.1994, 141.0017, 0.56, [
-      [0, -34, 38], [0, 0, 40], [0, 34, 38],
+      [0, -34, 46], [0, 0, 48], [0, 34, 46],
     ]),
   }),
   makeSpec('ginzan-onsen', 'Tohoku', '銀山温泉', 'Ginzan Onsen', 38.5701, 140.5305, 18, 52, {
-    exclusionPoints: makeLocalExclusionPoints(38.5701, 140.5305, 0.45, [
-      [0, -28, 32], [0, 0, 34], [0, 28, 32],
+    exclusionPoints: makeLocalExclusionPoints(38.5701, 140.5305, -1.885, [
+      [0, -28, 34], [0, 0, 36], [0, 28, 34],
     ]),
   }),
   makeSpec('ise-jingu-ujibashi', 'Chubu', '伊勢神宮・宇治橋大鳥居', 'Ise Jingu Uji Bridge & Torii', 34.455, 136.7258, 16, 64, {

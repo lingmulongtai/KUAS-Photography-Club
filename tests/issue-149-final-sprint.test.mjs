@@ -451,4 +451,13 @@ test('Review hardening: Cosmo Clock 21 rigid rotor split, Shibuya fx/grounding, 
   assert.match(homeSrc, /e\.key === 'Escape' && currentAtSpot\) handleSpotReturn\(\)/, 'Escape returns from both orbit and sweep spots');
   assert.match(homeSrc, /onAction:\s*\(target\)\s*=>\s*\{[\s\S]*enteredViaAtlas = false;/, '3D pin click resets enteredViaAtlas');
   assert.match(homeSrc, /demo\?\.worldJumpLabel/, 'home.ts syncs HUD/spotCard with scene local worldJumpLabel');
+
+  // 5. Floating-origin modelMatrix guard on Kansai light sprites & winter canal water preservation
+  for (const fname of ['lights.ts', 'cars.ts', 'traffic-signal-heads.ts', 'daimonji.ts']) {
+    const src = readHero(fname);
+    assert.match(src, /modelMatrix \* vec4\(/, `${fname} transforms sprites through modelMatrix for floating-origin safety`);
+  }
+  const voxelShaderSrc = readHero('voxel/voxel-shader.ts');
+  assert.match(voxelShaderSrc, /float isWaterSurface =/, 'voxel-shader preserves unfrozen dark water in winter snow');
+  assert.doesNotMatch(voxelShaderSrc, /\buHoriz\b/, 'voxel-shader uses defined uHorizon uniform (never uHoriz typo)');
 });

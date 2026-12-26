@@ -217,7 +217,7 @@ export const SHINKANSEN_CORRIDORS: readonly ShinkansenCorridorSpec[] = Object.fr
     speedMps: 62,
     carsPerTrain: 8,
     waypoints: [
-      [35.6812, 139.7671],
+      [35.6812, 139.7685],
       [35.7138, 139.7773],
       [35.7380, 139.7608],
       [35.7780, 139.7209],
