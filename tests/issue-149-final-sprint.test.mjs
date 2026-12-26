@@ -157,9 +157,9 @@ test('createFujiSeaOfClouds tracks altitude/distance visibility, isolates warmup
   assert.equal(clouds.group.children.length, 0);
 });
 
-test('Interactive Japan Atlas exports 69 spot markers, 8 presets, and cursor-anchored zoom/pan math', () => {
+test('Interactive Japan Atlas exports 79 spot markers, 8 presets, and cursor-anchored zoom/pan math', () => {
   assert.equal(DEFAULT_MINIMAP_MARKERS.length, 24, 'compact minimap preserves 24 markers');
-  assert.equal(ATLAS_SPOT_MARKERS.length, 69, 'expanded Japan Atlas exposes 69 spot markers (45 nationwide + 21 Kansai + 3 Kansai airports)');
+  assert.equal(ATLAS_SPOT_MARKERS.length, 79, 'expanded Japan Atlas exposes 79 spot markers (55 nationwide + 21 Kansai + 3 Kansai airports)');
   const uniqueIds = new Set(ATLAS_SPOT_MARKERS.map((m) => m.id));
   assert.equal(uniqueIds.size, ATLAS_SPOT_MARKERS.length, 'Atlas marker IDs are unique');
 
@@ -189,6 +189,16 @@ test('Interactive Japan Atlas exports 69 spot markers, 8 presets, and cursor-anc
     'izumoTaisha',
     'kumamotoCastle',
     'tsunoshima',
+    'matsushima',
+    'hirosakiCastle',
+    'bieiBluePond',
+    'enoshima',
+    'kamikochi',
+    'takayama',
+    'nachiFalls',
+    'setoOhashi',
+    'takachihoGorge',
+    'capeManzamo',
   ];
   for (const key of spotlightViews) {
     assert.ok(VIEWS[key], `VIEWS includes ${key}`);
@@ -487,4 +497,15 @@ test('Review hardening: Cosmo Clock 21 rigid rotor split, Shibuya fx/grounding, 
   const tokaido = SHINKANSEN_CORRIDORS.find((c) => c.id === 'tokaido-tokyo-yokohama');
   assert.ok(tokaido && tokaido.waypoints[0][1] >= 139.7683, 'Tokaido Shinkansen starts on Yaesu tracks east of Tokyo Station Marunouchi facade');
   assert.match(homeSrc, /if \(birdActive\) \{\s*\/\/ Warping while flying[\s\S]*clearAtlasWorldJump\(\);/, 'Atlas warp during Flight Mode clears stale atlasWorldJumpActive');
+
+  // 7. Wave 4 guards: live waterfall (fxMode=7), Enoshima lighthouse (fxMode=8), winter deciduous frost, Hirosaki hana-ikada & Seto Ohashi rail/exclusions
+  assert.match(nwLandmarksSrc, /else if \(fxMode == 7\. && vColor\.b > \.56/, 'Wave 4 live cascading waterfall gated on original vColor in else-if branch so winter trees never trigger waterfall shader');
+  assert.match(nwLandmarksSrc, /fxMode != 7\./, 'Wave 4 waterfall always-lit emission skips clock-face double attenuation');
+  assert.match(nwLandmarksSrc, /fxMode == 8\. && nightBlend > \.01 && vLocal\.y > 46\./, 'Wave 4 Enoshima Sea Candle lighthouse sweep runs post-calibration with beacon modulation');
+  assert.match(nwLandmarksSrc, /uSnow \* \.88/, 'Wave 4 winter deciduous frost transition suppresses bright summer green in winter snow');
+  assert.match(nwLandmarksSrc, /uLandmarkFx\.y > \.5 && uSpring > \.05/, 'Wave 4 Hirosaki Castle spring hana-ikada cherry-petal moat shader wired');
+  const setoSpec = getNationwideLandmarkSpec('seto-ohashi');
+  assert.ok(setoSpec.exclusionPoints?.every((p) => (p.roadRadiusM ?? 0) >= 55), 'Seto Ohashi exclusionPoints cover full 95 m spacing without MVT road holes');
+  const marineLiner = SHINKANSEN_CORRIDORS.find((c) => c.id === 'seto-ohashi-marine-liner');
+  assert.ok(marineLiner && marineLiner.fixedDeckY >= 59.2 && marineLiner.fixedDeckY <= 60.0, 'JR Marine Liner rides cleanly atop Seto Ohashi lower rail deck surface (59.4 m)');
 });

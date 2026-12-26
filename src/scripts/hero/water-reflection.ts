@@ -17,7 +17,11 @@ export type NationwideReflectionSiteId =
   | 'hiroshimaRiver'
   | 'kagoshimaBay'
   | 'tsunoshimaSea'
-  | 'otaruHarbor';
+  | 'otaruHarbor'
+  | 'matsushimaBay'
+  | 'enoshimaSagamiBay'
+  | 'setoInlandSea'
+  | 'manzamoReef';
 export type ReflectionSiteId = KansaiReflectionSiteId | NationwideReflectionSiteId;
 
 export interface ReflectionSite {
@@ -145,6 +149,14 @@ export const REFLECTION_SITES: readonly ReflectionSite[] = [
   makeNationwideSite('tsunoshimaSea', 34.3547, 130.8925, 0.0, 2200, 2200, 8500, 750, 4.0, 0.88),
   // Otaru Harbor & Canal waterfront (~3 km x 3 km)
   makeNationwideSite('otaruHarbor', 43.2005, 141.0065, 0.0, 1800, 1800, 6500, 600, 4.0, 0.84),
+  // Matsushima Bay pine-clad islands & Godaido (~6 km x 5 km)
+  makeNationwideSite('matsushimaBay', 38.3680, 141.0720, 0.0, 3200, 2600, 10000, 750, 4.0, 0.88),
+  // Enoshima & Sagami Bay looking toward Mt. Fuji (~6 km x 6 km)
+  makeNationwideSite('enoshimaSagamiBay', 35.2990, 139.4780, 0.0, 3500, 3500, 12000, 850, 4.0, 0.86),
+  // Seto Inland Sea / Seto Ohashi suspension span (~7 km x 7 km)
+  makeNationwideSite('setoInlandSea', 34.3910, 133.8165, 0.0, 3800, 3800, 14000, 950, 4.0, 0.86),
+  // Okinawa Cape Manzamo East China Sea coral reef (~5 km x 5 km)
+  makeNationwideSite('manzamoReef', 26.5050, 127.8480, 0.0, 2600, 2600, 10000, 750, 4.0, 0.88),
 ];
 
 const _invProj = new THREE.Matrix4();

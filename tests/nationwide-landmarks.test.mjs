@@ -30,8 +30,8 @@ function pumpUpdates(ctrl, frames, camWx, camWz, origin, groundAt, camY) {
   }
 }
 
-test('all 44 nationwide voxel landmarks build cleanly with zero degenerate triangles, strict orthogonal normals, exact heights, and < 14k tris', () => {
-  assert.equal(NATIONWIDE_LANDMARK_SPECS.length, 44, 'expected 44 nationwide landmarks (10 original + 6 Option-B + 4 Mt. Fuji scenic + 14 Wave 2 + 10 Wave 3)');
+test('all 54 nationwide voxel landmarks build cleanly with zero degenerate triangles, strict orthogonal normals, exact heights, and < 14k tris', () => {
+  assert.equal(NATIONWIDE_LANDMARK_SPECS.length, 54, 'expected 54 nationwide landmarks (10 original + 6 Option-B + 4 Mt. Fuji scenic + 14 Wave 2 + 10 Wave 3 + 10 Wave 4)');
 
   const expectedIds = [
     'tokyo-skytree',
@@ -78,6 +78,16 @@ test('all 44 nationwide voxel landmarks build cleanly with zero degenerate trian
     'izumo-taisha',
     'kumamoto-castle',
     'tsunoshima-bridge',
+    'matsushima-godaido',
+    'hirosaki-castle',
+    'biei-blue-pond',
+    'enoshima-sea-candle',
+    'kamikochi-kappa-bridge',
+    'takayama-sanmachi',
+    'nachi-falls-pagoda',
+    'seto-ohashi',
+    'takachiho-gorge',
+    'cape-manzamo',
   ];
   assert.deepEqual(
     NATIONWIDE_LANDMARK_SPECS.map((s) => s.id),
@@ -207,8 +217,12 @@ test('new landmark coordinates match surveyed positions relative to views.ts vie
   assert.ok(distGoryo > 4000 && distGoryo < 8000, `Goryokaku Tower visible from Mt. Hakodate (~5.7 km), got ${distGoryo.toFixed(0)} m`);
 
   const shrine = getSpec('itsukushima-shrine');
-  const miyajimaView = VIEWS.miyajima.orbit.center;
-  assert.ok(Math.hypot(shrine.wx - miyajimaView.x, shrine.wz - miyajimaView.z) < 25, 'Itsukushima Shrine aligned with views.miyajima');
+  const torii = getSpec('itsukushima-torii');
+  const miyajimaEye = VIEWS.miyajima.eye;
+  const distShrine = Math.hypot(shrine.wx - miyajimaEye.x, shrine.wz - miyajimaEye.z);
+  const distTorii = Math.hypot(torii.wx - miyajimaEye.x, torii.wz - miyajimaEye.z);
+  assert.ok(distShrine > 280 && distShrine < 420, `Itsukushima Shrine ~345 m SE of sea-level Miyajima eye, got ${distShrine.toFixed(0)} m`);
+  assert.ok(distTorii > 60 && distTorii < distShrine, `Itsukushima Torii sits in front of Shrine along Miyajima sightline (${distTorii.toFixed(0)} m < ${distShrine.toFixed(0)} m)`);
   assert.equal(shrine.waterLevel, true, 'Itsukushima Shrine sits at waterLevel');
 
   const chureito = getSpec('chureito-pagoda');
@@ -291,8 +305,8 @@ test('createNationwideLandmarks mounts at most 1 landmark per frame (nearest-fir
   const posAttr = towerMesh.geometry.getAttribute('position');
   assert.equal(typeof posAttr.onUploadCallback, 'function', 'releaseGeometryOnUpload attached to mounted mesh');
 
-  // Drain remaining 11 Kanto landmarks within 48 km (incl. Tokyo Station & Kamakura Daibutsu)
-  pumpUpdates(ctrl, 11, tower.wx, tower.wz, tokyoOrigin, groundAt);
+  // Drain remaining 12 Kanto landmarks within 48 km (incl. Tokyo Station, Kamakura Daibutsu & Enoshima Sea Candle)
+  pumpUpdates(ctrl, 12, tower.wx, tower.wz, tokyoOrigin, groundAt);
   const mountedInTokyo = new Set(ctrl.getMountedIds());
   for (const id of [
     'tokyo-tower',
@@ -307,6 +321,7 @@ test('createNationwideLandmarks mounts at most 1 landmark per frame (nearest-fir
     'yokohama-akarenga',
     'yokohama-intercontinental',
     'kamakura-daibutsu',
+    'enoshima-sea-candle',
   ]) {
     assert.ok(mountedInTokyo.has(id), `${id} mounted within 48 km of Tokyo`);
   }

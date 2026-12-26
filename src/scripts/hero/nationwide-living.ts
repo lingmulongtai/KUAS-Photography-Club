@@ -269,6 +269,21 @@ export const SHINKANSEN_CORRIDORS: readonly ShinkansenCorridorSpec[] = Object.fr
       [35.6660, 139.7018],
     ],
   },
+  // JR Seto-Ohashi Line Marine Liner gliding cleanly atop Seto Ohashi's lower rail deck top surface (59.4..63.8 m)
+  {
+    id: 'seto-ohashi-marine-liner',
+    name: 'JR Marine Liner (Seto Ohashi Lower Deck)',
+    livery: 'yurikamome',
+    speedMps: 24,
+    carsPerTrain: 6,
+    fixedDeckY: 59.5,
+    fixedDeckCamberM: 4.4,
+    waypoints: [
+      [34.394048, 133.815153],
+      [34.391000, 133.816500],
+      [34.387952, 133.817847],
+    ],
+  },
 ]);
 
 export const HARBOR_LANES: readonly HarborLaneSpec[] = Object.freeze([
@@ -480,6 +495,58 @@ export const HARBOR_LANES: readonly HarborLaneSpec[] = Object.freeze([
       [34.3590, 130.8965],
       [34.3548, 130.8926],
       [34.3502, 130.8886],
+    ],
+  },
+  // Matsushima Bay sightseeing cruise weaving among pine-clad islands off Godaido
+  {
+    id: 'matsushima-bay-cruise',
+    harbor: 'Matsushima Bay',
+    speedMps: 6.4,
+    shipScale: 0.95,
+    hullType: 0,
+    waypoints: [
+      [38.3665, 141.0695],
+      [38.3622, 141.0770],
+      [38.3568, 141.0845],
+    ],
+  },
+  // Enoshima & Sagami Bay coastal pleasure cruisers
+  {
+    id: 'enoshima-yacht-harbor',
+    harbor: 'Sagami Bay',
+    speedMps: 7.2,
+    shipScale: 0.90,
+    hullType: 0,
+    waypoints: [
+      [35.2952, 139.4865],
+      [35.2915, 139.4760],
+      [35.2948, 139.4640],
+    ],
+  },
+  // Seto Inland Sea ferry sailing beneath Seto Ohashi main shipping channel
+  {
+    id: 'seto-inland-ferry',
+    harbor: 'Seto Inland Sea',
+    speedMps: 6.8,
+    shipScale: 1.45,
+    hullType: 1,
+    waypoints: [
+      [34.3885, 133.8060],
+      [34.3910, 133.8165],
+      [34.3936, 133.8275],
+    ],
+  },
+  // Okinawa Onna Village coral reef excursion boat off Cape Manzamo
+  {
+    id: 'onna-coral-boat',
+    harbor: 'East China Sea',
+    speedMps: 6.5,
+    shipScale: 0.85,
+    hullType: 0,
+    waypoints: [
+      [26.5095, 127.8440],
+      [26.5048, 127.8415],
+      [26.4992, 127.8455],
     ],
   },
 ]);
@@ -772,6 +839,13 @@ export const NATIONWIDE_PARK_ZONES: readonly NationwideParkSpec[] = Object.freez
   { id: 'izumo-taisha-pines', name: 'Izumo Taisha Pine Sanctuary', lat: 35.4038, lon: 132.6855, radiusM: 440, biome: 'honshu-cedar', treeCount: 260, cherryShare: 0.18, mapleBoost: 0.35 },
   { id: 'kumamoto-castle-sakura', name: 'Kumamoto Castle Sakura Park', lat: 32.8062, lon: 130.7058, radiusM: 420, biome: 'broadleaf', treeCount: 280, cherryShare: 0.72, mapleBoost: 0.30 },
   { id: 'ginzan-canyon-forest', name: 'Ginzan Onsen Valley Slopes', lat: 38.5712, lon: 140.5318, radiusM: 480, biome: 'honshu-cedar', treeCount: 300, cherryShare: 0.16, mapleBoost: 0.78 },
+  // Wave 4 iconic photography groves
+  { id: 'matsushima-coastal-pines', name: 'Matsushima Bay Coastal Pines', lat: 38.3712, lon: 141.0622, radiusM: 460, biome: 'honshu-cedar', treeCount: 280, cherryShare: 0.18, mapleBoost: 0.42 },
+  { id: 'hirosaki-sakura-park', name: 'Hirosaki Castle Park Sakura Grove', lat: 40.6075, lon: 140.4640, radiusM: 420, biome: 'broadleaf', treeCount: 340, cherryShare: 0.92, mapleBoost: 0.36 },
+  { id: 'biei-shirogane-birches', name: 'Biei Shirogane Birch & Spruce Forest', lat: 43.4940, lon: 142.6155, radiusM: 540, biome: 'hokkaido-conifer', treeCount: 340, cherryShare: 0.04, mapleBoost: 0.58 },
+  { id: 'kamikochi-azusa-larches', name: 'Kamikochi Azusa River Larch Valley', lat: 36.2505, lon: 137.6388, radiusM: 580, biome: 'honshu-cedar', treeCount: 360, cherryShare: 0.05, mapleBoost: 0.82 },
+  { id: 'nachi-kumano-cedars', name: 'Nachi Kumano Ancient Cedar Gorge', lat: 33.6762, lon: 135.8882, radiusM: 580, biome: 'honshu-cedar', treeCount: 380, cherryShare: 0.10, mapleBoost: 0.38 },
+  { id: 'takachiho-gorge-woods', name: 'Takachiho Basalt Gorge Maple & Cedar Forest', lat: 32.7018, lon: 131.3008, radiusM: 460, biome: 'broadleaf', treeCount: 280, cherryShare: 0.14, mapleBoost: 0.76 },
 ]);
 
 /* ---------- Constants & Precomputed Polyline Structures ---------- */
@@ -2143,6 +2217,14 @@ function createNationwideTreesMaterial(
             float mapleAmt = vSeason < -0.05 ? clamp(-vSeason, 0.0, 1.0) : 0.42;
             vec3 autumnCol = vSeason < -0.05 ? vec3(0.68, 0.13, 0.06) : vec3(0.76, 0.44, 0.10);
             alb = mix(alb, autumnCol, uAutumn * latAutumn * mapleAmt * 0.85);
+          }
+
+          // Winter dormant/frosted broadleaf crowns so side faces in winter snow never stay bright summer green
+          if (uSnow > 0.001 && isDeciduous) {
+            float latWinter = smoothstep(29.5, 35.5, lat);
+            float crownT = clamp((vPart - 1.0) * 0.5, 0.0, 1.0);
+            vec3 winterBare = mix(vec3(0.14, 0.125, 0.115), vec3(0.54, 0.58, 0.64), crownT);
+            alb = mix(alb, winterBare, uSnow * latWinter * 0.86);
           }
         }
 

@@ -1437,3 +1437,84 @@ test('createNationwideLiving renders traffic, Shinkansen, ships, and park trees 
     living.dispose();
   }
 });
+
+test('coastal MVT waterarea clamps flat at sea level across steep island hills and stays pinned during hillside tile reseating', async () => {
+  const { cbds } = JSON.parse(fs.readFileSync(SKYLINE_JSON_PATH, 'utf8'));
+  const lpMiyajima = toLocal(34.2978, 132.3181);
+  const { x: tx, y: ty } = worldToTileXY(lpMiyajima.x, lpMiyajima.z, 16);
+
+  // Synthetic coastal waterarea whose FIRST corner starts uphill on the steep shoreline (u=3600, +24 m)
+  // while extending out into sea (u=0, 0 m), ensuring min-vertex sampling never floats sea meshes onto hills.
+  const waterPbf = encodeSyntheticMvt([
+    {
+      name: 'waterarea',
+      extent: 4096,
+      features: [
+        {
+          type: 3,
+          properties: { ftCode: 5000 },
+          geometry: [[[3600, 400], [3600, 3600], [0, 3600], [0, 400], [3600, 400]]],
+        },
+      ],
+    },
+  ]);
+
+  const steepCoastElev = makeSlopedElevations(8, 0, 24, 0);
+  const compiled = compileMvtVoxelTile(waterPbf, tx, ty, 16, steepCoastElev, cbds);
+  assert.ok(compiled.water.triangleCount >= 2, 'Coastal waterarea must compile triangles');
+  const pos = compiled.water.positions;
+  for (let i = 1; i < pos.length; i += 3) {
+    assert.ok(
+      Math.abs(pos[i] - 0.16) < 0.02,
+      `Coastal sea-level waterarea vertex must clamp flat at 0.16 m instead of climbing hills (got ${pos[i]})`,
+    );
+  }
+
+  // Verify reseatResidentTile keeps sea-level waterMesh pinned at ~0.16 m even when:
+  // (a) vertex 0 of the polygon is uphill (+24 m) and (b) tile compiles pre-DEM (0 m) before hillside sharpens
+  const skylineRaw = fs.readFileSync(SKYLINE_JSON_PATH, 'utf8');
+  let hillCenterY = 0;
+  const info = tileBoundsInfo(tx, ty, 16);
+  const mockGroundAt = (wx, _wz) => (wx > info.centerWx - 40 ? hillCenterY : 0);
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.includes('skyline-cores.json')) {
+      return new Response(skylineRaw, { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (s.endsWith(`/16/${tx}/${ty}.pbf`)) {
+      return new Response(waterPbf, { status: 200 });
+    }
+    return new Response(null, { status: 404 });
+  };
+
+  const city = createNationwideCity(createEnv(), {});
+  try {
+    const origin = { ox: info.centerWx, oz: info.centerWz, sx: 1, sy: 1 };
+    await city.preloadArea(info.centerWx, info.centerWz, 1200, mockGroundAt);
+    city.update(info.centerWx, 80, info.centerWz, 0, -1, origin, { maxCityTiles: 12 }, mockGroundAt, false);
+
+    // Steep island hillside (including vertex 0 at u=3600) jumps +24 m while bay stays at 0 m
+    hillCenterY = 24;
+    city.update(info.centerWx, 80, info.centerWz, 0, -1, origin, { maxCityTiles: 12 }, mockGroundAt, false);
+
+    let foundWater = null;
+    city.group.traverse((obj) => {
+      if (obj.name === 'nationwide-tile-water') foundWater = obj;
+    });
+    assert.ok(foundWater, 'Must mount nationwide-tile-water mesh');
+    const tileGroupY = foundWater.parent.position.y;
+    const waterWorldOffsetY = tileGroupY + foundWater.position.y;
+    assert.ok(
+      Math.abs(tileGroupY - 24) < 0.05,
+      `Tile group itself should reseat to hillside center +24 m (got ${tileGroupY})`,
+    );
+    assert.ok(
+      Math.abs(waterWorldOffsetY) < 0.05,
+      `Sea-level waterMesh world Y offset must stay pinned at 0 m despite uphill vertex 0 + hillside jump (got ${waterWorldOffsetY})`,
+    );
+  } finally {
+    city.dispose();
+    globalThis.fetch = origFetch;
+  }
+});
