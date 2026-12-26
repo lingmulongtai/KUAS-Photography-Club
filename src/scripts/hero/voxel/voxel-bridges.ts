@@ -882,10 +882,222 @@ function createRoadIndex() {
   };
 }
 
+interface CompactVoxelAcc {
+  pos: Float32Array;
+  norm: Int8Array;
+  col: Uint8Array;
+  vox: Float32Array;
+  idx: Uint32Array;
+  vCount: number;
+  iCount: number;
+}
+
+function createCompactVoxelAcc(initialVerts = 4096): CompactVoxelAcc {
+  return {
+    pos: new Float32Array(initialVerts * 3),
+    norm: new Int8Array(initialVerts * 3),
+    col: new Uint8Array(initialVerts * 3),
+    vox: new Float32Array(initialVerts * 4),
+    idx: new Uint32Array(Math.ceil(initialVerts * 1.5)),
+    vCount: 0,
+    iCount: 0,
+  };
+}
+
+function growCompactVerts(acc: CompactVoxelAcc, addVerts: number): void {
+  const need = acc.vCount + addVerts;
+  let cap = acc.pos.length / 3;
+  if (need <= cap) return;
+  while (cap < need) cap = Math.max(4096, cap * 2);
+  const nextPos = new Float32Array(cap * 3);
+  nextPos.set(acc.pos.subarray(0, acc.vCount * 3));
+  acc.pos = nextPos;
+  const nextNorm = new Int8Array(cap * 3);
+  nextNorm.set(acc.norm.subarray(0, acc.vCount * 3));
+  acc.norm = nextNorm;
+  const nextCol = new Uint8Array(cap * 3);
+  nextCol.set(acc.col.subarray(0, acc.vCount * 3));
+  acc.col = nextCol;
+  const nextVox = new Float32Array(cap * 4);
+  nextVox.set(acc.vox.subarray(0, acc.vCount * 4));
+  acc.vox = nextVox;
+}
+
+function growCompactIndices(acc: CompactVoxelAcc, addIndices: number): void {
+  const need = acc.iCount + addIndices;
+  let cap = acc.idx.length;
+  if (need <= cap) return;
+  while (cap < need) cap = Math.max(6144, cap * 2);
+  const nextIdx = new Uint32Array(cap);
+  nextIdx.set(acc.idx.subarray(0, acc.iCount));
+  acc.idx = nextIdx;
+}
+
+function pushCompactOrientedVoxelBox(
+  acc: CompactVoxelAcc,
+  ox: number,
+  oy: number,
+  oz: number,
+  cosA: number,
+  sinA: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  sx: number,
+  sy: number,
+  sz: number,
+  color: LinearRGB,
+  voxelScale = BRIDGE_VOXEL_SIZE,
+  aoTop = 1.0,
+  aoSideTop = 0.94,
+  aoSideBot = 0.72,
+  aoBottom = 0.56,
+  signedEmit = 0,
+  skipBottom = false,
+): void {
+  const faces = skipBottom ? 5 : 6;
+  growCompactVerts(acc, faces * 4);
+  growCompactIndices(acc, faces * 6);
+
+  const hx = sx * 0.5;
+  const hy = sy * 0.5;
+  const hz = sz * 0.5;
+  const x0 = cx - hx;
+  const x1 = cx + hx;
+  const z0 = cz - hz;
+  const z1 = cz + hz;
+  const y0 = oy + cy - hy;
+  const y1 = oy + cy + hy;
+
+  const x00 = ox + x0 * cosA - z0 * sinA;
+  const z00 = oz + x0 * sinA + z0 * cosA;
+  const x10 = ox + x1 * cosA - z0 * sinA;
+  const z10 = oz + x1 * sinA + z0 * cosA;
+  const x11 = ox + x1 * cosA - z1 * sinA;
+  const z11 = oz + x1 * sinA + z1 * cosA;
+  const x01 = ox + x0 * cosA - z1 * sinA;
+  const z01 = oz + x0 * sinA + z1 * cosA;
+
+  const invV = 1 / voxelScale;
+  const uLen = sx * invV;
+  const vLen = sy * invV;
+  const wLen = sz * invV;
+
+  const cr = Math.max(0, Math.min(255, Math.round(color[0] * 255)));
+  const cg = Math.max(0, Math.min(255, Math.round(color[1] * 255)));
+  const cb = Math.max(0, Math.min(255, Math.round(color[2] * 255)));
+  const clampAo = (v: number) => (v < 0.38 ? 0.38 : v > 1.0 ? 1.0 : v);
+  const cTop = clampAo(aoTop);
+  const cST = clampAo(aoSideTop);
+  const cSB = clampAo(aoSideBot);
+  const cBot = clampAo(aoBottom);
+
+  const pos = acc.pos;
+  const norm = acc.norm;
+  const col = acc.col;
+  const vox = acc.vox;
+  const idx = acc.idx;
+
+  const emitQuad = (
+    p0x: number, p0y: number, p0z: number,
+    p1x: number, p1y: number, p1z: number,
+    p2x: number, p2y: number, p2z: number,
+    p3x: number, p3y: number, p3z: number,
+    nx: number, ny: number, nz: number,
+    u0: number, v0: number,
+    u1: number, v1: number,
+    u2: number, v2: number,
+    u3: number, v3: number,
+    a0: number, a1: number, a2: number, a3: number,
+  ) => {
+    const base = acc.vCount;
+    const nxI = Math.max(-127, Math.min(127, Math.round(nx * 127)));
+    const nyI = Math.max(-127, Math.min(127, Math.round(ny * 127)));
+    const nzI = Math.max(-127, Math.min(127, Math.round(nz * 127)));
+    let p3 = base * 3;
+    let v4 = base * 4;
+
+    pos[p3] = p0x; pos[p3 + 1] = p0y; pos[p3 + 2] = p0z;
+    norm[p3] = nxI; norm[p3 + 1] = nyI; norm[p3 + 2] = nzI;
+    col[p3] = cr; col[p3 + 1] = cg; col[p3 + 2] = cb;
+    vox[v4] = u0; vox[v4 + 1] = v0; vox[v4 + 2] = a0; vox[v4 + 3] = signedEmit;
+    p3 += 3; v4 += 4;
+
+    pos[p3] = p1x; pos[p3 + 1] = p1y; pos[p3 + 2] = p1z;
+    norm[p3] = nxI; norm[p3 + 1] = nyI; norm[p3 + 2] = nzI;
+    col[p3] = cr; col[p3 + 1] = cg; col[p3 + 2] = cb;
+    vox[v4] = u1; vox[v4 + 1] = v1; vox[v4 + 2] = a1; vox[v4 + 3] = signedEmit;
+    p3 += 3; v4 += 4;
+
+    pos[p3] = p2x; pos[p3 + 1] = p2y; pos[p3 + 2] = p2z;
+    norm[p3] = nxI; norm[p3 + 1] = nyI; norm[p3 + 2] = nzI;
+    col[p3] = cr; col[p3 + 1] = cg; col[p3 + 2] = cb;
+    vox[v4] = u2; vox[v4 + 1] = v2; vox[v4 + 2] = a2; vox[v4 + 3] = signedEmit;
+    p3 += 3; v4 += 4;
+
+    pos[p3] = p3x; pos[p3 + 1] = p3y; pos[p3 + 2] = p3z;
+    norm[p3] = nxI; norm[p3 + 1] = nyI; norm[p3 + 2] = nzI;
+    col[p3] = cr; col[p3 + 1] = cg; col[p3 + 2] = cb;
+    vox[v4] = u3; vox[v4 + 1] = v3; vox[v4 + 2] = a3; vox[v4 + 3] = signedEmit;
+
+    const ii = acc.iCount;
+    idx[ii] = base;
+    idx[ii + 1] = base + 1;
+    idx[ii + 2] = base + 2;
+    idx[ii + 3] = base;
+    idx[ii + 4] = base + 2;
+    idx[ii + 5] = base + 3;
+    acc.vCount = base + 4;
+    acc.iCount = ii + 6;
+  };
+
+  // +Y (top)
+  emitQuad(x00, y1, z00, x01, y1, z01, x11, y1, z11, x10, y1, z10, 0, 1, 0, 0, 0, 0, wLen, uLen, wLen, uLen, 0, cTop, cTop, cTop, cTop);
+  // -Y (bottom)
+  if (!skipBottom) {
+    emitQuad(x00, y0, z00, x10, y0, z10, x11, y0, z11, x01, y0, z01, 0, -1, 0, 0, 0, uLen, 0, uLen, wLen, 0, wLen, cBot, cBot, cBot, cBot);
+  }
+  // +X (east end)
+  emitQuad(x10, y0, z10, x10, y1, z10, x11, y1, z11, x11, y0, z11, cosA, 0, sinA, 0, 0, 0, vLen, wLen, vLen, wLen, 0, cSB, cST, cST, cSB);
+  // -X (west end)
+  emitQuad(x01, y0, z01, x01, y1, z01, x00, y1, z00, x00, y0, z00, -cosA, 0, -sinA, 0, 0, 0, vLen, wLen, vLen, wLen, 0, cSB, cST, cST, cSB);
+  // +Z (south side)
+  emitQuad(x11, y0, z11, x11, y1, z11, x01, y1, z01, x01, y0, z01, -sinA, 0, cosA, 0, 0, 0, vLen, uLen, vLen, uLen, 0, cSB, cST, cST, cSB);
+  // -Z (north side)
+  emitQuad(x00, y0, z00, x00, y1, z00, x10, y1, z10, x10, y0, z10, sinA, 0, -cosA, 0, 0, 0, vLen, uLen, vLen, uLen, 0, cSB, cST, cST, cSB);
+}
+
+function compactAccToBufferGeometry(acc: CompactVoxelAcc): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  const vc = acc.vCount;
+  const ic = acc.iCount;
+  geo.setAttribute('position', new THREE.BufferAttribute(acc.pos.slice(0, vc * 3), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(acc.norm.slice(0, vc * 3), 3, true));
+  geo.setAttribute('aColor', new THREE.BufferAttribute(acc.col.slice(0, vc * 3), 3, true));
+  geo.setAttribute('aVoxel', new THREE.BufferAttribute(acc.vox.slice(0, vc * 4), 4));
+  if (vc <= 65535) {
+    const u16 = new Uint16Array(ic);
+    for (let i = 0; i < ic; i++) u16[i] = acc.idx[i];
+    geo.setIndex(new THREE.BufferAttribute(u16, 1));
+  } else {
+    geo.setIndex(new THREE.BufferAttribute(acc.idx.slice(0, ic), 1));
+  }
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+export interface BuildVoxelTransportSpansOptions {
+  /** Target longitudinal deck step size in metres (default 40; ramps subdivide down to 20 m). */
+  stepMetres?: number;
+  /** Spacing between viaduct support piers in metres (default 45). */
+  pierInterval?: number;
+}
+
 /**
  * Drop-in voxel replacement for `buildTransportSpans(env, source, ground, custom)`.
- * Blocky orthogonal horizontal voxel concrete decks, parapet walls, rail ballast + steel rails,
- * and stepped piers shaded with `createVoxelMaterial`.
+ * Uses compact growable TypedArrays (avoiding 1.4+ GB JS Heap spikes across 537 km of Kansai viaducts)
+ * and renders orthogonal horizontal voxel concrete decks, parapets, rail ballast, and stepped piers.
  */
 export async function buildVoxelTransportSpans(
   env: Env,
@@ -893,18 +1105,19 @@ export async function buildVoxelTransportSpans(
   source: TransportSpan[],
   ground: (x: number, z: number) => number,
   custom: Bridge[],
+  options?: BuildVoxelTransportSpansOptions,
 ) {
   const group = new THREE.Group();
   group.name = 'mapped-bridges-and-viaducts';
   const roads = createRoadIndex();
-  const batches = new Map<number, VoxelBufferAcc>();
+  const batches = new Map<number, CompactVoxelAcc>();
+  const baseStepM = Math.max(20, options?.stepMetres ?? 40);
+  const pierInterval = Math.max(30, options?.pierInterval ?? 45);
 
   const asphalt = VOXEL_PALETTE.asphalt;
   const concrete = VOXEL_PALETTE.concreteMid;
   const concreteLight = VOXEL_PALETTE.concreteLight;
-  const concreteDark = VOXEL_PALETTE.concreteDark;
   const ballast: LinearRGB = [RAIL_BALLAST[0], RAIL_BALLAST[1], RAIL_BALLAST[2]];
-  const railTop: LinearRGB = [0.36, 0.36, 0.34];
 
   const replacements = [...custom, { x: -7461, z: -1029, angle: 84.2, length: 158, width: 13 }];
   let sliceStart = performance.now();
@@ -939,8 +1152,11 @@ export async function buildVoxelTransportSpans(
       if (len < 0.01) continue;
       const ux = (bx - ax) / len;
       const uz = (bz - az) / len;
-      // Shorter steps yield crisp stepped viaduct silhouettes with zero sloped faces
-      const steps = Math.max(1, Math.ceil(len / 20));
+      // Use coarser steps on flat viaduct spans and refine to 20 m where elevation ramps steeply.
+      const hSegStart = deck(ax, az, cum[i - 1]);
+      const hSegEnd = deck(bx, bz, cum[i]);
+      const slopeStep = Math.abs(hSegEnd - hSegStart) > 1.2 ? 20 : baseStepM;
+      const steps = Math.max(1, Math.ceil(len / slopeStep));
       for (let j = 0; j < steps; j++) {
         const off = (len * j) / steps;
         const length = len / steps;
@@ -958,7 +1174,7 @@ export async function buildVoxelTransportSpans(
         const key = spanCell(Math.floor(cx / 5500), Math.floor(cz / 5500));
         let acc = batches.get(key);
         if (!acc) {
-          acc = createBufferAcc();
+          acc = createCompactVoxelAcc();
           batches.set(key, acc);
         }
 
@@ -968,35 +1184,23 @@ export async function buildVoxelTransportSpans(
         if (!rail) roads.add({ x, z, ux, uz, length, width, y: yStep, rise: 0 });
 
         // Main concrete box deck (strictly horizontal!)
-        pushOrientedVoxelBox(
+        pushCompactOrientedVoxelBox(
           acc, cx, yStep, cz, ux, uz,
           0, -0.46, 0, length + 0.08, 0.92, width,
           rail ? ballast : asphalt, 0.5, 0.96, 0.88, 0.64, 0.48,
         );
-        // Parapet walls + lighter concrete cap strips
+        // Combined parapet walls (1 clean box per side, skip buried bottom face)
         for (const side of [-1, 1]) {
-          const pz = side * (width * 0.5 - 0.18);
-          pushOrientedVoxelBox(
+          const pz = side * (width * 0.5 - 0.20);
+          pushCompactOrientedVoxelBox(
             acc, cx, yStep, cz, ux, uz,
-            0, 0.15, pz, length + 0.08, 1.15, 0.36,
-            concrete, 0.5, 0.98, 0.90, 0.68, 0.52,
+            0, 0.22, pz, length + 0.08, 1.32, 0.40,
+            concrete, 0.5, 1.0, 0.91, 0.68, 0.52, 0, true,
           );
-          pushOrientedVoxelBox(
-            acc, cx, yStep, cz, ux, uz,
-            0, 0.78, pz, length + 0.08, 0.18, 0.46,
-            concreteLight, 0.5, 1.0, 0.92, 0.76, 0.58,
-          );
-          if (rail) {
-            pushOrientedVoxelBox(
-              acc, cx, yStep, cz, ux, uz,
-              0, 0.08, side * 0.71, length + 0.08, 0.12, 0.18,
-              railTop, 0.35, 1.0, 0.92, 0.80, 0.64, 0, true,
-            );
-          }
         }
 
-        // Stepped orthogonal piers every 30 m
-        const pier = Math.ceil((d - total / 2) / 30) * 30 + total / 2;
+        // Stepped orthogonal piers (column + cap beam) spaced along viaduct
+        const pier = Math.ceil((d - total / 2) / pierInterval) * pierInterval + total / 2;
         if (pier >= d && pier < d + length && Math.min(pier, total - pier) > 6) {
           const px = x + ux * (pier - d);
           const pz = z + uz * (pier - d);
@@ -1004,23 +1208,15 @@ export async function buildVoxelTransportSpans(
           const base = ground(px, pz) - 0.45;
           const ph = top - base;
           if (ph > 0.45) {
-            // Pier column
-            pushOrientedVoxelBox(
+            pushCompactOrientedVoxelBox(
               acc, px, base, pz, ux, uz,
-              0, ph * 0.5, 0, 1.5, ph, width * 0.52,
+              0, ph * 0.5, 0, 1.6, ph, width * 0.54,
               concrete, 0.5, 0.82, 0.86, 0.56, 0.42, 0, true,
             );
-            // Wider cap beam directly under deck
-            pushOrientedVoxelBox(
+            pushCompactOrientedVoxelBox(
               acc, px, top, pz, ux, uz,
               0, -0.32, 0, 2.2, 0.64, width * 0.84,
               concreteLight, 0.5, 0.84, 0.88, 0.64, 0.48,
-            );
-            // Stepped footing collar
-            pushOrientedVoxelBox(
-              acc, px, base, pz, ux, uz,
-              0, 0.35, 0, 2.2, 0.70, width * 0.68,
-              concreteDark, 0.5, 0.80, 0.80, 0.54, 0.40, 0, true,
             );
           }
         }
@@ -1037,10 +1233,11 @@ export async function buildVoxelTransportSpans(
   });
 
   for (const acc of batches.values()) {
-    if (acc.indices.length === 0) continue;
-    const mesh = new THREE.Mesh(accToBufferGeometry(acc), material);
+    if (acc.iCount === 0) continue;
+    const mesh = new THREE.Mesh(compactAccToBufferGeometry(acc), material);
     group.add(mesh);
   }
+  batches.clear();
 
   releaseObjectGeometriesOnUpload(group);
   return { group, heightAt: roads.heightAt };

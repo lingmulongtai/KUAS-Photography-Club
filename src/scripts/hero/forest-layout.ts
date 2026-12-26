@@ -29,15 +29,23 @@ const MID_OUTERS = [165, 390, 1380, 3050, 6050, 11600, 60000] as const;
 const LOW_OUTERS = [145, 340, 1340, 2950, 6000, 11400, 60000] as const;
 
 const TIER_OUTERS: readonly (readonly [number, number, number, number, number, number, number])[] = [
-  [90, 185, 960, 2200, 4800, 9600, 24000],   // Tier 0 (Lowest): 90m L0, 185m L1, 24km max far
+  [90, 185, 700, 1800, 4000, 8000, 18000],    // Tier 0 (Lowest): 90m L0, 185m L1, tight 18km far
   [130, 280, 1200, 2750, 5600, 11000, 36000], // Tier 1 (Low): 130m L0, 280m L1, 36km max far
   [185, 410, 1380, 3050, 6050, 11600, 50000], // Tier 2 (Medium): 185m L0, 410m L1, 50km max far
   [215, 450, 1480, 3250, 6300, 12200, 60000], // Tier 3 (High): 215m L0, 450m L1, 60km max far
   [215, 450, 1480, 3250, 6300, 12200, 60000], // Tier 4 (Ultra): 215m L0, 450m L1, 60km max far
 ];
 
-export function forestFineStep(quality: number): number {
-  return quality > 0.75 ? 8 : 12;
+const MOBILE_TIER_OUTERS: readonly (readonly [number, number, number, number, number, number, number])[] = [
+  [38, 80, 620, 1650, 3800, 7600, 16000],     // Mobile Tier 0 (Lowest): 38m L0, 80m L1 -> fast handoff to 2-tri impostors
+  [70, 155, 860, 2100, 4500, 9000, 24000],    // Mobile Tier 1 (Low): 70m L0, 155m L1, 24km far
+  [105, 225, 1080, 2500, 5100, 10000, 34000], // Mobile Tier 2 (Medium): 105m L0, 225m L1, 34km far
+  [150, 320, 1280, 2850, 5750, 11100, 46000], // Mobile Tier 3 (High)
+  [185, 410, 1380, 3050, 6050, 11600, 50000], // Mobile Tier 4 (Ultra)
+];
+
+export function forestFineStep(quality: number, coarse = false): number {
+  return !coarse && quality > 0.75 ? 8 : 12;
 }
 
 function buildLevels(fine: number, outers: readonly number[]): readonly ForestLevel[] {
@@ -56,17 +64,20 @@ function buildLevels(fine: number, outers: readonly number[]): readonly ForestLe
 }
 
 /** Quadtree of eye-independent forest levels: each chunk covers exactly 2x2 chunks of level - 1. */
-export function forestLevels(quality: number): readonly ForestLevel[] {
-  const fine = forestFineStep(quality);
-  const outers = quality >= 0.95 ? DESKTOP_OUTERS : quality > 0.75 ? MID_OUTERS : LOW_OUTERS;
+export function forestLevels(quality: number, coarse = false): readonly ForestLevel[] {
+  const fine = forestFineStep(quality, coarse);
+  const outers = coarse
+    ? MOBILE_TIER_OUTERS[quality > 0.75 ? 1 : 0]
+    : quality >= 0.95 ? DESKTOP_OUTERS : quality > 0.75 ? MID_OUTERS : LOW_OUTERS;
   return buildLevels(fine, outers);
 }
 
 /** Dynamic ring-radius override for adaptive quality tier 0..4 (keeps chunk sizes & steps invariant so cached chunks stay valid). */
-export function forestLevelsForTier(quality: number, tier: number): readonly ForestLevel[] {
-  const fine = forestFineStep(quality);
-  const clamped = Math.max(0, Math.min(TIER_OUTERS.length - 1, Math.round(tier)));
-  return buildLevels(fine, TIER_OUTERS[clamped]);
+export function forestLevelsForTier(quality: number, tier: number, coarse = false): readonly ForestLevel[] {
+  const fine = forestFineStep(quality, coarse);
+  const table = coarse ? MOBILE_TIER_OUTERS : TIER_OUTERS;
+  const clamped = Math.max(0, Math.min(table.length - 1, Math.round(tier)));
+  return buildLevels(fine, table[clamped]);
 }
 
 /** Stable stagger in [0.9, 1.1], matching GLSL hash12(iPos.xz) across adjacent levels. */
@@ -119,9 +130,9 @@ export function forEachChunkCell(
 }
 
 /** Each coarser cell retains one of its four children at the child's exact world position. */
-export function* forestCells(eye: { x: number; z: number }, quality: number, bounds: Box) {
-  const fine = forestFineStep(quality);
-  const levels = forestLevels(quality);
+export function* forestCells(eye: { x: number; z: number }, quality: number, bounds: Box, coarse = false) {
+  const fine = forestFineStep(quality, coarse);
+  const levels = forestLevels(quality, coarse);
   for (const lv of levels) {
     const step = lv.step;
     const reach = lv.outer * 1.1;

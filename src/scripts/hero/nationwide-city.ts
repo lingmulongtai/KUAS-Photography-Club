@@ -87,6 +87,9 @@ export interface NationwideCityOptions {
   kansaiBox?: Box;
   skylineUrl?: string;
   bvmapBaseUrl?: string;
+  /** Linear RGB from resident aerial imagery, without new tile requests. */
+  sampleAerialRgb?: (wx: number, wz: number, out: [number, number, number]) => boolean;
+  sampleWater?: (wx: number, wz: number) => number;
 }
 
 export interface NationwideCityStats {
@@ -149,7 +152,8 @@ export interface NationwideCityController {
   /** Read-only snapshot of loaded MVT major road polylines (zero per-frame allocation). */
   getLoadedRoadPaths(): readonly LoadedRoadPathTile[];
   /** Precompile city building, ribbon, urban river, and aviation beacon shaders offscreen. */
-  prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void;
+  getWarmupGroup(): THREE.Group;
+  prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera, targetScene?: THREE.Scene): Promise<void>;
   /** Abort in-flight requests, evict all resident city tiles & skyline, unregister all colliders, and trim caches. */
   drainForKansai(): void;
   /** Reset transient/timeout tile backoffs on network recovery so the active location resumes cleanly. */
@@ -614,7 +618,8 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
               ao *= .90 * (1. - .30 * slatGap);
             }
           }
-        } else {
+        } else if (closeFade > 0. || uCity > .02 || packed < 1. || packed >= 3.) {
+          // Skip the detailed daytime window path when fully replaced by the filtered facade.
           // Facade walls: archKind = floor(packed) in {0: house, 1: mid, 2: high-rise, 3: shed}
           float archKind = floor(packed + 1e-4);
           float seed = fract(packed);
@@ -769,7 +774,7 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
             // --- Upper Facades by Architectural Kind ---
             if (isHigh) {
               // High-rise (archKind == 2): split between sleek Glass Curtain-Wall & Ribbed Precast Concrete towers
-              bool isCurtainWall = rStyle < .58;
+              bool isCurtainWall = seed < .58;
               float bayW = isCurtainWall ? 1.85 : 2.60;
               float floorH = isCurtainWall ? 3.60 : 3.45;
               float yStart = hasStorefront ? shopH : .45;
@@ -782,7 +787,7 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
 
               if (isCurtainWall) {
                 // Glass Curtain-Wall Tower: slim vertical aluminum mullions + tinted blue-silver/bronze glass spandrels
-                bool isBronze = rTone > .62;
+                bool isBronze = vColor.r > vColor.b * 1.12;
                 vec3 spandrelTint = isBronze ? vec3(.095, .076, .062) : vec3(.052, .082, .125);
                 vec3 visionBase = isBronze ? vec3(.048, .044, .042) : vec3(.028, .048, .078);
                 vec3 mullionCol = isBronze ? vec3(.14, .125, .115) : vec3(.30, .33, .37);
@@ -1154,6 +1159,33 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
               }
             }
           }
+        }
+
+        // Gaussian pixel filter for sinusoidal 2F/4F ribbons and wider structural bays.
+        // With sigma = pixel footprint / sqrt(12), each harmonic fades to its area mean.
+        if (packed >= 1.0 && packed < 3.0 && closeFade < 1.0) {
+          bool curtain = packed >= 2.0 && fract(packed) < .58;
+          float floorM = packed >= 2.0 ? (curtain ? 3.60 : 3.45) : (fract(fract(packed) * 31.41) < .54 ? 2.95 : 3.20);
+          float pierM = curtain ? 11.1 : 10.4;
+          vec3 cycles = vec3(vMeta.yy / (floorM * vec2(2., 4.)), vMeta.x / pierM);
+          vec3 footprint = vec3(fwSafe.yy / (floorM * vec2(2., 4.)), fwSafe.x / pierM);
+          vec3 waves = cos(6.2831853 * cycles) * exp(-1.644934 * footprint * footprint);
+          float macroPane = .52 - .27 * waves.x - .19 * waves.y;
+          float colBay = .5 + .5 * waves.z;
+          float halfPixel = max(.12, fwSafe.y * .5);
+          float podiumH = min(vMeta.z * .28, packed >= 2.0 ? 7.2 : 3.8);
+          float podium = 1. - smoothstep(podiumH - halfPixel, podiumH + halfPixel, vMeta.y);
+          float corniceH = clamp(.027 * vMeta.z, .7, 3.2);
+          float cornice = (1. - smoothstep(corniceH - halfPixel, corniceH + halfPixel, vMeta.z - vMeta.y))
+                        * min(1., corniceH / halfPixel);
+          float glazing = macroPane * (1. - .38 * colBay) * (1. - cornice);
+          vec3 facade = vColor * mix(.88, 1.12, clamp(vMeta.y / max(vMeta.z, 1.), 0., 1.));
+          facade *= 1. + .14 * colBay - (curtain ? .53 : .35) * glazing;
+          facade *= 1. - .32 * podium + .38 * cornice;
+          albedo = mix(facade, albedo, closeFade);
+          ao = mix(1. - .17 * podium, ao, closeFade);
+          // Feed the same skyColor/Fresnel response as the close-up glass.
+          glassSpecMask = mix(glassSpecMask, glazing * (curtain ? 1.12 : .25), 1. - closeFade);
         }
 
         // Seasonal snow cover on upward-facing roofs
@@ -1822,6 +1854,38 @@ export function createNationwideCity(
   let lastCamFy = 0;
   let lastEyeFx = 0;
   let lastEyeFy = 0;
+  let foregroundFx = 0;
+  let foregroundFy = 0;
+
+  function streamDistance(x: number, y: number): number {
+    // Include the exact underfoot tile at high latitudes where z16 cells narrow.
+    if (x === Math.floor(lastCamFx) && y === Math.floor(lastCamFy)) return 0;
+    return Math.min(
+      Math.hypot(x + .5 - foregroundFx, y + .5 - foregroundFy),
+      Math.hypot(x + .5 - lastEyeFx, y + .5 - lastEyeFy),
+    );
+  }
+
+  const candidates: { x: number; y: number; score: number; loaded: boolean }[] = [];
+  function tilePriority(x: number, y: number): number {
+    const front = Math.hypot(x + .5 - foregroundFx, y + .5 - foregroundFy);
+    const focus = Math.hypot(x + .5 - lastEyeFx, y + .5 - lastEyeFy);
+    const camera = Math.hypot(x + .5 - lastCamFx, y + .5 - lastCamFy);
+    // Prefer the first forward tile, then protect the camera and the focus tile even on tier 0.
+    if (x === Math.floor(foregroundFx) && y === Math.floor(foregroundFy)) return -3;
+    if (x === Math.floor(lastCamFx) && y === Math.floor(lastCamFy)) return -2;
+    if (x === Math.floor(lastEyeFx) && y === Math.floor(lastEyeFy)) return -1;
+    return Math.min(front, camera + .45, focus + .7);
+  }
+
+  function entirelyWater(info: ReturnType<typeof tileBoundsInfo>): boolean {
+    const water = opts.sampleWater;
+    if (!water || water(info.centerWx, info.centerWz) < 1) return false;
+    const dx = (info.east - info.west) * M_PER_DEG_LON * .44;
+    const dz = (info.north - info.south) * M_PER_DEG_LAT * .44;
+    return water(info.centerWx - dx, info.centerWz - dz) >= 1 && water(info.centerWx + dx, info.centerWz - dz) >= 1 &&
+      water(info.centerWx - dx, info.centerWz + dz) >= 1 && water(info.centerWx + dx, info.centerWz + dz) >= 1;
+  }
   let lastEvictRadiusTiles = 4;
 
   function rebuildCbdDensityTable(): void {
@@ -2265,13 +2329,45 @@ export function createNationwideCity(
     }
     if (resident.size <= cap) return;
     const entries = Array.from(resident.values()).sort((a, b) => {
-      const da = Math.hypot(a.x + 0.5 - lastEyeFx, a.y + 0.5 - lastEyeFy);
-      const db = Math.hypot(b.x + 0.5 - lastEyeFx, b.y + 0.5 - lastEyeFy);
+      const da = tilePriority(a.x, a.y);
+      const db = tilePriority(b.x, b.y);
       return db - da || a.lastUsedFrame - b.lastUsedFrame;
     });
     const toDrop = resident.size - cap;
     for (let i = 0; i < toDrop && i < entries.length; i++) {
       evictTile(entries[i].key, true);
+    }
+  }
+
+  const aerialRgb: [number, number, number] = [0, 0, 0];
+  function tintCommercialBuildings(tile: CompiledMvtVoxelTile): void {
+    const { buildingEnds, colliders, buildings: { colors, meta } } = tile;
+    if (!opts.sampleAerialRgb || !buildingEnds) return;
+    for (let i = 0; i < buildingEnds.length; i++) {
+      const start = i ? buildingEnds[i - 1] : 0;
+      const end = buildingEnds[i];
+      const kind = Math.floor(meta[start * 4 + 3]);
+      if ((kind !== 1 && kind !== 2) || start >= end) continue;
+      if (!opts.sampleAerialRgb(colliders[i * 6], colliders[i * 6 + 1], aerialRgb)) continue;
+      const [rawR, rawG, rawB] = aerialRgb;
+      const luma = 0.2126 * rawR + 0.7152 * rawG + 0.0722 * rawB;
+      if (!(luma > 0.065 && luma < 0.84 && Math.min(rawR, rawG, rawB) >= 0 && Math.max(rawR, rawG, rawB) <= 1)) continue;
+      if (rawG > rawR * 1.13 && rawG > rawB * 1.18) continue;
+      const liftedR = clamp(luma + (rawR - luma) * 1.38, 0, 1);
+      const liftedG = clamp(luma + (rawG - luma) * 1.38, 0, 1);
+      const liftedB = clamp(luma + (rawB - luma) * 1.38, 0, 1);
+      aerialRgb[0] = liftedR;
+      aerialRgb[1] = liftedG;
+      aerialRgb[2] = liftedB;
+      for (let v = start; v < end; v++) {
+        const role = meta[v * 4 + 3];
+        const mix = role > -2.5 && role < -1.5 ? 0.64 : role >= 1 && role < 3 ? 0.28 : 0;
+        if (!mix) continue;
+        for (let c = 0; c < 3; c++) {
+          const k = v * 3 + c;
+          colors[k] += (aerialRgb[c] - colors[k]) * mix;
+        }
+      }
     }
   }
 
@@ -2287,7 +2383,7 @@ export function createNationwideCity(
       return false;
     }
 
-    const distToEyeTiles = Math.hypot(rawTile.x + 0.5 - lastEyeFx, rawTile.y + 0.5 - lastEyeFy);
+    const distToEyeTiles = streamDistance(rawTile.x, rawTile.y);
     const distToCamTiles = Math.hypot(rawTile.x + 0.5 - lastCamFx, rawTile.y + 0.5 - lastCamFy);
 
     // Drop stale non-preloaded tile if detail eye already moved past eviction radius
@@ -2298,6 +2394,7 @@ export function createNationwideCity(
 
     // Bonus #2: Low-quality distant small-building simplification (never touches near/underfoot/preloaded landing zone!)
     const minProtectedDist = skipRangeCheck ? 0 : Math.min(distToEyeTiles, distToCamTiles);
+    tintCommercialBuildings(rawTile);
     const simplifiedRes = simplifyLowTierDistantCityTile(rawTile, currentTier, minProtectedDist);
     const tile = simplifiedRes.tile;
     if (simplifiedRes.culledCount > 0) {
@@ -2510,8 +2607,8 @@ export function createNationwideCity(
     if (pendingUploads.length === 0 || maxUploads <= 0) return 0;
     if (pendingUploads.length > 1) {
       pendingUploads.sort((a, b) => {
-        const da = (a.x + 0.5 - lastEyeFx) ** 2 + (a.y + 0.5 - lastEyeFy) ** 2;
-        const db = (b.x + 0.5 - lastEyeFx) ** 2 + (b.y + 0.5 - lastEyeFy) ** 2;
+        const da = tilePriority(a.x, a.y);
+        const db = tilePriority(b.x, b.y);
         return da - db;
       });
     }
@@ -2715,17 +2812,17 @@ export function createNationwideCity(
     return job;
   }
 
-  function evictOutOfRange(eyeFx: number, eyeFy: number, evictRadiusTiles: number, hardMaxResident: number): void {
+  function evictOutOfRange(evictRadiusTiles: number, hardMaxResident: number): void {
     for (const entry of Array.from(resident.values())) {
-      if (entry.fromPreload && requestEpoch.isCurrent(entry.epoch)) continue;
-      const d = Math.hypot(entry.x + 0.5 - eyeFx, entry.y + 0.5 - eyeFy);
+      if (activePreload && entry.fromPreload && requestEpoch.isCurrent(entry.epoch)) continue;
+      const d = streamDistance(entry.x, entry.y);
       if (d > evictRadiusTiles) {
         evictTile(entry.key, true);
       }
     }
     for (const job of Array.from(pendingByKey.values())) {
       if (job.preloaded && requestEpoch.isCurrent(job.epoch)) continue;
-      const d = Math.hypot(job.x + 0.5 - eyeFx, job.y + 0.5 - eyeFy);
+      const d = streamDistance(job.x, job.y);
       if (d > evictRadiusTiles || !requestEpoch.isCurrent(job.epoch)) {
         cancelPending(job);
       }
@@ -2733,7 +2830,7 @@ export function createNationwideCity(
     // Drop queued uploads that fell outside eviction radius or belong to older epochs
     for (let i = pendingUploads.length - 1; i >= 0; i--) {
       const q = pendingUploads[i];
-      const d = Math.hypot(q.x + 0.5 - eyeFx, q.y + 0.5 - eyeFy);
+      const d = streamDistance(q.x, q.y);
       if (d > evictRadiusTiles || !requestEpoch.isCurrent(q.epoch)) {
         pendingUploadKeys.delete(q.key);
         pendingUploads.splice(i, 1);
@@ -2799,10 +2896,25 @@ export function createNationwideCity(
     return clamp(hi + lo * 0.14, 0, 1);
   }
 
-  function prepareShadersImpl(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
-    if (disposed || !renderer || typeof renderer.compile !== 'function') return;
+  async function prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera, targetScene?: THREE.Scene): Promise<void> {
+    if (disposed || !renderer || renderer.getContext?.()?.isContextLost?.()) return;
     const scratch = new THREE.Scene();
+    scratch.add(...getWarmupGroup().children);
+    if (!targetScene) scratch.add(new THREE.DirectionalLight(), new THREE.HemisphereLight());
+    try {
+      if (renderer.compileAsync) {
+        await renderer.compileAsync(scratch, camera, targetScene ?? scratch);
+      } else {
+        renderer.compile(scratch, camera, targetScene ?? scratch);
+      }
+    } finally {
+      for (const proxy of scratch.children) {
+        if (proxy instanceof THREE.Mesh || proxy instanceof THREE.Points) proxy.geometry.dispose();
+      }
+    }
+  }
 
+  function getWarmupGroup(): THREE.Group {
     // 1. Building material proxy
     const bGeo = new THREE.BufferGeometry();
     bGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
@@ -2835,15 +2947,8 @@ export function createNationwideCity(
     const pMesh = new THREE.Points(pGeo, beaconMat);
     pMesh.frustumCulled = false;
 
-    scratch.add(bMesh, rMesh, wMesh, pMesh);
-    try {
-      renderer.compile(scratch, camera);
-    } finally {
-      bGeo.dispose();
-      rGeo.dispose();
-      wGeo.dispose();
-      pGeo.dispose();
-    }
+    bMesh.layers.enable(SHADOW_LAYER);
+    return new THREE.Group().add(bMesh, rMesh, wMesh, pMesh);
   }
 
   function trimCachesImpl(clearFailures = true): void {
@@ -2936,8 +3041,16 @@ export function createNationwideCity(
       groundAtSupplied = true;
       syncOriginPositions(origin);
 
-      const eyeWx = typeof detailWorldX === 'number' && Number.isFinite(detailWorldX) ? detailWorldX : camWx;
-      const eyeWz = typeof detailWorldZ === 'number' && Number.isFinite(detailWorldZ) ? detailWorldZ : camWz;
+      const dx = typeof detailWorldX === 'number' && Number.isFinite(detailWorldX) ? detailWorldX - camWx : 0;
+      const dz = typeof detailWorldZ === 'number' && Number.isFinite(detailWorldZ) ? detailWorldZ - camWz : 0;
+      const focusScale = 1400 / Math.max(1400, Math.hypot(dx * origin.sx, dz * origin.sy));
+      const eyeWx = camWx + dx * focusScale;
+      const eyeWz = camWz + dz * focusScale;
+      const fwdLen = Math.hypot(fwdX * origin.sx, fwdZ * origin.sy);
+      const forward = fwdLen > 1e-4 ? 600 / fwdLen : 0;
+      const foreground = worldToTileXY(camWx + fwdX * forward, camWz + fwdZ * forward, CITY_ZOOM);
+      foregroundFx = foreground.fx;
+      foregroundFy = foreground.fy;
 
       const nextTier = typeof budget?.tier === 'number' && Number.isFinite(budget.tier) ? budget.tier : currentTier;
       const nextCacheLimit = resolveBlobCacheLimit(nextTier, budget?.workerCacheLimit);
@@ -3015,8 +3128,8 @@ export function createNationwideCity(
         abortOlderEpochWork();
       }
 
-      // Evict far tiles relative to detailEye even when flying back into Kansai
-      evictOutOfRange(eyeFx, eyeFy, evictRadiusTiles, hardMaxResident);
+      // Keep both the foreground and focus through the eviction hysteresis ring.
+      evictOutOfRange(evictRadiusTiles, hardMaxResident);
 
       // Re-seat 1 resident z16 tile per frame (round-robin, O(1)) if real DEM elevation shifted
       let tileDemChanged = false;
@@ -3091,7 +3204,7 @@ export function createNationwideCity(
       // Touch resident tiles inside active detailEye radius so LRU reflects active usage;
       // seamlessly upgrade any previously low-tier-simplified tile if it enters underfoot landing range.
       for (const entry of resident.values()) {
-        const dEye = Math.hypot(entry.x + 0.5 - eyeFx, entry.y + 0.5 - eyeFy);
+        const dEye = streamDistance(entry.x, entry.y);
         if (dEye <= radiusTiles) {
           entry.lastUsedFrame = frameCounter;
         }
@@ -3111,48 +3224,40 @@ export function createNationwideCity(
       if (pendingByKey.size >= maxConcurrency) return;
 
       const span = Math.ceil(radiusTiles);
-      const fwdLen = Math.hypot(fwdX, fwdZ);
-      const nfX = fwdLen > 1e-4 ? fwdX / fwdLen : 0;
-      const nfZ = fwdLen > 1e-4 ? fwdZ / fwdLen : 0;
       const now = Date.now();
       const maxTileCoord = (1 << CITY_ZOOM) - 1;
-
-      const candidates: { x: number; y: number; score: number }[] = [];
-      for (let dy = -span; dy <= span; dy++) {
-        const ty = eyeTy + dy;
-        if (ty < 0 || ty > maxTileCoord) continue;
-        for (let dx = -span; dx <= span; dx++) {
-          const tx = eyeTx + dx;
-          if (tx < 0 || tx > maxTileCoord) continue;
-          const distTiles = Math.hypot(tx + 0.5 - eyeFx, ty + 0.5 - eyeFy);
-          if (distTiles > radiusTiles) continue;
-
+      let candidateCount = 0;
+      // Scan the bounding box once. Intersecting disks must never dispatch duplicate jobs.
+      const minX = Math.max(0, Math.min(eyeTx, foreground.x) - span);
+      const maxX = Math.min(maxTileCoord, Math.max(eyeTx, foreground.x) + span);
+      const minY = Math.max(0, Math.min(eyeTy, foreground.y) - span);
+      const maxY = Math.min(maxTileCoord, Math.max(eyeTy, foreground.y) + span);
+      for (let ty = minY; ty <= maxY; ty++) {
+        for (let tx = minX; tx <= maxX; tx++) {
+          if (streamDistance(tx, ty) > radiusTiles) continue;
           const key = `${CITY_ZOOM}/${tx}/${ty}`;
-          if (resident.has(key) || pendingByKey.has(key) || pendingUploadKeys.has(key)) continue;
-          if (!failureTracker.canAttempt(key, now)) continue;
-
-          const info = tileBoundsInfo(tx, ty, CITY_ZOOM);
-          if (pointInBox(info.centerWx, info.centerWz, kansaiBox)) continue;
-
-          // Forward-weighted priority around detailEye: orbit focus / look-ahead tiles load first
-          let score = distTiles;
-          if (fwdLen > 1e-4 && distTiles > 0.25) {
-            const toX = info.centerWx - eyeWx;
-            const toZ = info.centerWz - eyeWz;
-            const toLen = Math.hypot(toX, toZ) || 1;
-            const dot = (toX * nfX + toZ * nfZ) / toLen;
-            score *= dot > 0 ? 1 - 0.28 * dot : 1 + 0.15 * -dot;
+          const loaded = resident.has(key) || pendingByKey.has(key) || pendingUploadKeys.has(key);
+          if (!loaded) {
+            if (!failureTracker.canAttempt(key, now)) continue;
+            const info = tileBoundsInfo(tx, ty, CITY_ZOOM);
+            if (pointInBox(info.centerWx, info.centerWz, kansaiBox) || entirelyWater(info)) continue;
           }
-          candidates.push({ x: tx, y: ty, score });
+          const candidate = candidates[candidateCount] ??= { x: 0, y: 0, score: 0, loaded: false };
+          candidate.x = tx;
+          candidate.y = ty;
+          candidate.score = tilePriority(tx, ty);
+          candidate.loaded = loaded;
+          candidateCount++;
         }
       }
 
-      if (candidates.length === 0) return;
+      // Include resident tiles in the ranking to prevent two overlapping disks cycling at the cap.
+      candidates.length = candidateCount;
       candidates.sort((a, b) => a.score - b.score);
-
-      const slots = Math.min(candidates.length, maxConcurrency - pendingByKey.size);
-      for (let i = 0; i < slots; i++) {
-        dispatchTile(candidates[i].x, candidates[i].y, groundAt, false, requestEpoch.current);
+      const limit = Math.min(candidates.length, activeLimits.targetMaxTiles);
+      for (let i = 0; i < limit && pendingByKey.size < maxConcurrency; i++) {
+        const tile = candidates[i];
+        if (!tile.loaded) dispatchTile(tile.x, tile.y, groundAt, false, requestEpoch.current);
       }
     },
 
@@ -3203,8 +3308,8 @@ export function createNationwideCity(
       lastRegionWz = wz;
 
       const { x: cx, y: cy, fx, fy } = worldToTileXY(wx, wz, CITY_ZOOM);
-      lastEyeFx = fx;
-      lastEyeFy = fy;
+      lastEyeFx = foregroundFx = fx;
+      lastEyeFy = foregroundFy = fy;
       lastCamFx = fx;
       lastCamFy = fy;
 
@@ -3235,27 +3340,30 @@ export function createNationwideCity(
       const nowMs = Date.now();
       const targets: Array<{ x: number; y: number; key: string; distSq: number }> = [];
 
-      for (let dy = -1; dy <= 1; dy++) {
+      const radiusTiles = 2;
+      for (let dy = -radiusTiles; dy <= radiusTiles; dy++) {
         const ty = cy + dy;
         if (ty < 0 || ty > maxTileCoord) continue;
-        for (let dx = -1; dx <= 1; dx++) {
+        for (let dx = -radiusTiles; dx <= radiusTiles; dx++) {
           const tx = cx + dx;
           if (tx < 0 || tx > maxTileCoord) continue;
           const key = `${CITY_ZOOM}/${tx}/${ty}`;
           if (resident.has(key) || !failureTracker.canAttempt(key, nowMs)) continue;
           const info = tileBoundsInfo(tx, ty, CITY_ZOOM);
-          if (pointInBox(info.centerWx, info.centerWz, kansaiBox)) continue;
-          targets.push({ x: tx, y: ty, key, distSq: dx * dx + dy * dy });
+          if (pointInBox(info.centerWx, info.centerWz, kansaiBox) || entirelyWater(info)) continue;
+          targets.push({ x: tx, y: ty, key, distSq: (tx + .5 - fx) ** 2 + (ty + .5 - fy) ** 2 });
         }
       }
 
       if (targets.length === 0) return;
-      // Load center tile first, then cardinals, then diagonals.
       targets.sort((a, b) => a.distSq - b.distSq);
+      // Leave three slots free for the first in-flight updates on the 12-tile mobile tier.
+      targets.length = Math.min(targets.length, 18, Math.max(1, activeLimits.hardMaxTiles - 3));
 
       const maxPreloadConc = Math.max(1, Math.min(lastMaxConcurrency, activeLimits.maxPreloadConcurrent));
       const maxTotalConc = Math.max(maxPreloadConc, Math.min(lastMaxConcurrency, activeLimits.maxConcurrentTotal));
-      const remaining = Math.max(20, deadline - Date.now());
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return;
 
       await new Promise<void>((resolve) => {
         const session: CityPreloadSession = {
@@ -3292,7 +3400,8 @@ export function createNationwideCity(
       return loadedRoadPaths;
     },
 
-    prepareShaders: prepareShadersImpl,
+    getWarmupGroup,
+    prepareShaders,
 
     drainForKansai: drainForKansaiImpl,
 

@@ -102,13 +102,16 @@ export interface NationwideLivingController {
     inKansai: boolean,
     origin?: RenderOriginLike,
     reducedMotion?: boolean,
+    fastFlight?: boolean,
+    agl?: number,
   ): void;
   /**
    * Zero-GC spatial audio snapshot synchronized to the exact live rendered Shinkansen consists
    * and nationwide road vehicles. Returns `null` immediately with 0 iterations when `!enabled`.
    */
   sampleAudioSources(camWx: number, camWz: number, enabled: boolean): NationwideAudioSnapshot | null;
-  prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void;
+  getWarmupGroup(): THREE.Group;
+  prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera, targetScene?: THREE.Scene): Promise<void>;
   getStats(): NationwideLivingStats;
   dispose(): void;
 }
@@ -1940,6 +1943,9 @@ export function createNationwideLiving(
   let activeTreeCount = 0;
   let treeReseatCursor = 0;
   let lastTreeTier = -1;
+  let treeDelayFrames = 0;
+  let previousCamX = NaN;
+  let previousCamZ = NaN;
   let lastTreeRoadSig = -1;
   let lastTreeRoadTileCount = 0;
   let lastTreeRebuildTime = -10;
@@ -3095,6 +3101,82 @@ export function createNationwideLiving(
     }
   }
 
+  async function prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera, targetScene?: THREE.Scene): Promise<void> {
+    if (disposed || !renderer || renderer.getContext?.()?.isContextLost?.()) return;
+    const scratch = new THREE.Scene();
+    scratch.add(...getWarmupGroup().children);
+    if (!targetScene) scratch.add(new THREE.DirectionalLight(), new THREE.HemisphereLight());
+    try {
+      if (renderer.compileAsync) {
+        await renderer.compileAsync(scratch, camera, targetScene ?? scratch);
+        // The shadow camera sees no scene lights. Warm the custom depth variant separately.
+        const shadow = new THREE.Scene();
+        for (const mesh of scratch.children) {
+          if (mesh instanceof THREE.Mesh && mesh.userData.depthMaterial) {
+            shadow.add(new THREE.Mesh(mesh.geometry, mesh.userData.depthMaterial));
+          }
+        }
+        await renderer.compileAsync(shadow, camera, shadow);
+      } else {
+        renderer.compile(scratch, camera, targetScene ?? scratch);
+      }
+    } finally {
+      for (const proxy of scratch.children) {
+        if (proxy instanceof THREE.Mesh || proxy instanceof THREE.Points) proxy.geometry.dispose();
+      }
+    }
+  }
+
+  function getWarmupGroup(): THREE.Group {
+    // 1. Traffic point-sprite proxy
+    const tGeo = new THREE.BufferGeometry();
+    tGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 10, 0]), 3));
+    tGeo.setAttribute('aLightDir', new THREE.BufferAttribute(new Float32Array([0, 1, 1]), 3));
+    const tPts = new THREE.Points(tGeo, trafficMat);
+    tPts.frustumCulled = false;
+
+    // 2. Shinkansen instanced proxy (owned dummy 3-vertex attributes so dispose() never deletes live GPU buffers)
+    const sGeo = new THREE.InstancedBufferGeometry();
+    sGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
+    sGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
+    sGeo.setAttribute('iPos', new THREE.InstancedBufferAttribute(new Float32Array([0, 10, 0]), 3));
+    sGeo.setAttribute('iDir', new THREE.InstancedBufferAttribute(new Float32Array([0, 1, 24]), 3));
+    sGeo.setAttribute('iMeta', new THREE.InstancedBufferAttribute(new Float32Array([0, 1, 0]), 3));
+    sGeo.instanceCount = 1;
+    const sMesh = new THREE.Mesh(sGeo, shinkansenMat);
+    sMesh.frustumCulled = false;
+
+    // 3. Harbor ship instanced proxy
+    const hGeo = new THREE.InstancedBufferGeometry();
+    hGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
+    hGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
+    hGeo.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array([0, 0, 0]), 1));
+    hGeo.setAttribute('iPos', new THREE.InstancedBufferAttribute(new Float32Array([0, 0, 0]), 3));
+    hGeo.setAttribute('iDir', new THREE.InstancedBufferAttribute(new Float32Array([0, 1, 1]), 3));
+    hGeo.setAttribute('iStyle', new THREE.InstancedBufferAttribute(new Float32Array([0, 0, 1]), 3));
+    hGeo.instanceCount = 1;
+    const hMesh = new THREE.Mesh(hGeo, shipMat);
+    hMesh.frustumCulled = false;
+
+    // 4. Nationwide tree instanced proxy
+    const trGeo = new THREE.InstancedBufferGeometry();
+    trGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
+    trGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
+    trGeo.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array([0, 0, 0]), 1));
+    trGeo.setAttribute('iPos', new THREE.InstancedBufferAttribute(new Float32Array([0, 0, 0]), 3));
+    trGeo.setAttribute('iScale', new THREE.InstancedBufferAttribute(new Float32Array([4, 10, 0, -10]), 4));
+    trGeo.setAttribute('iTint', new THREE.InstancedBufferAttribute(new Float32Array([0.1, 0.2, 0.08, 0]), 4));
+    trGeo.instanceCount = 1;
+    const trMesh = new THREE.Mesh(trGeo, treeMat);
+    trMesh.frustumCulled = false;
+
+    sMesh.layers.enable(SHADOW_LAYER);
+    hMesh.layers.enable(SHADOW_LAYER);
+    trMesh.layers.enable(SHADOW_LAYER);
+    trMesh.userData.depthMaterial = treeDepthMat;
+    return new THREE.Group().add(tPts, sMesh, hMesh, trMesh);
+  }
+
   function deactivateInKansai(): void {
     if (!group.visible && activeTreeCount === 0 && lastTrafficLightCount === 0 && lastShinkansenCarCount === 0 && lastShipCount === 0) {
       return;
@@ -3121,6 +3203,8 @@ export function createNationwideLiving(
     lastShipCount = 0;
     lastRoadTileSig = -1;
     lastTreeTier = -1;
+    treeDelayFrames = 0;
+    previousCamX = previousCamZ = NaN;
     lastTreeRoadSig = -1;
     lastTreeRoadTileCount = 0;
     lastClusterAnchorWx = NaN;
@@ -3142,6 +3226,8 @@ export function createNationwideLiving(
       inKansai: boolean,
       origin?: RenderOriginLike,
       reducedMotion = false,
+      fastFlight?: boolean,
+      agl = 0,
     ): void {
       if (disposed) return;
 
@@ -3182,7 +3268,20 @@ export function createNationwideLiving(
       updateTraffic(camWorldX, camWorldZ, clampedTier, roadTiles, roadSig);
       updateShinkansen(camWorldX, camWorldZ, clampedTier);
       updateShips(camWorldX, camWorldZ, clampedTier);
-      updateTrees(camWorldX, camWorldZ, clampedTier, anchorRebased, roadTiles, roadSig, Boolean(reducedMotion) || safeDt === 0);
+      // Flight jumps must not spend their first two frames scattering thousands of trees.
+      // Legacy stationary callers without flight context still get an immediate first paint.
+      const jumped = !Number.isFinite(previousCamX) || Math.hypot(camWorldX - previousCamX, camWorldZ - previousCamZ) > ANCHOR_REBASE_M;
+      previousCamX = camWorldX;
+      previousCamZ = camWorldZ;
+      if (jumped && (fastFlight !== undefined || agl > 0)) treeDelayFrames = 2;
+      if (treeDelayFrames > 0 || (fastFlight && agl > 500)) {
+        if (treeDelayFrames > 0) treeDelayFrames--;
+        treeMesh.visible = false;
+        treeGeo.instanceCount = activeTreeCount = 0;
+        lastTreeTier = -1;
+      } else {
+        updateTrees(camWorldX, camWorldZ, clampedTier, anchorRebased, roadTiles, roadSig, Boolean(reducedMotion) || safeDt === 0);
+      }
 
       group.visible =
         trafficMesh.visible ||
@@ -3231,62 +3330,8 @@ export function createNationwideLiving(
       return audioSnapshot;
     },
 
-    prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
-      if (disposed || !renderer || typeof renderer.compile !== 'function') return;
-      const scratch = new THREE.Scene();
-
-      // 1. Traffic point-sprite proxy
-      const tGeo = new THREE.BufferGeometry();
-      tGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 10, 0]), 3));
-      tGeo.setAttribute('aLightDir', new THREE.BufferAttribute(new Float32Array([0, 1, 1]), 3));
-      const tPts = new THREE.Points(tGeo, trafficMat);
-      tPts.frustumCulled = false;
-
-      // 2. Shinkansen instanced proxy (owned dummy 3-vertex attributes so dispose() never deletes live GPU buffers)
-      const sGeo = new THREE.InstancedBufferGeometry();
-      sGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
-      sGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
-      sGeo.setAttribute('iPos', new THREE.InstancedBufferAttribute(new Float32Array([0, 10, 0]), 3));
-      sGeo.setAttribute('iDir', new THREE.InstancedBufferAttribute(new Float32Array([0, 1, 24]), 3));
-      sGeo.setAttribute('iMeta', new THREE.InstancedBufferAttribute(new Float32Array([0, 1, 0]), 3));
-      sGeo.instanceCount = 1;
-      const sMesh = new THREE.Mesh(sGeo, shinkansenMat);
-      sMesh.frustumCulled = false;
-
-      // 3. Harbor ship instanced proxy
-      const hGeo = new THREE.InstancedBufferGeometry();
-      hGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
-      hGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
-      hGeo.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array([0, 0, 0]), 1));
-      hGeo.setAttribute('iPos', new THREE.InstancedBufferAttribute(new Float32Array([0, 0, 0]), 3));
-      hGeo.setAttribute('iDir', new THREE.InstancedBufferAttribute(new Float32Array([0, 1, 1]), 3));
-      hGeo.setAttribute('iStyle', new THREE.InstancedBufferAttribute(new Float32Array([0, 0, 1]), 3));
-      hGeo.instanceCount = 1;
-      const hMesh = new THREE.Mesh(hGeo, shipMat);
-      hMesh.frustumCulled = false;
-
-      // 4. Nationwide tree instanced proxy
-      const trGeo = new THREE.InstancedBufferGeometry();
-      trGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
-      trGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
-      trGeo.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array([0, 0, 0]), 1));
-      trGeo.setAttribute('iPos', new THREE.InstancedBufferAttribute(new Float32Array([0, 0, 0]), 3));
-      trGeo.setAttribute('iScale', new THREE.InstancedBufferAttribute(new Float32Array([4, 10, 0, -10]), 4));
-      trGeo.setAttribute('iTint', new THREE.InstancedBufferAttribute(new Float32Array([0.1, 0.2, 0.08, 0]), 4));
-      trGeo.instanceCount = 1;
-      const trMesh = new THREE.Mesh(trGeo, treeMat);
-      trMesh.frustumCulled = false;
-
-      scratch.add(tPts, sMesh, hMesh, trMesh);
-      try {
-        renderer.compile(scratch, camera);
-      } finally {
-        tGeo.dispose();
-        sGeo.dispose();
-        hGeo.dispose();
-        trGeo.dispose();
-      }
-    },
+    getWarmupGroup,
+    prepareShaders,
 
     getStats(): NationwideLivingStats {
       const activeDrawCalls =

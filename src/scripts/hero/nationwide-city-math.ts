@@ -117,6 +117,8 @@ export interface CompiledMvtVoxelTile {
   centerWz: number;
   buildingCount: number;
   buildings: CompiledMvtVoxelMesh;
+  /** Exclusive vertex ends in collider order, used only before LOD simplification. */
+  buildingEnds?: Uint32Array;
   ribbons: CompiledMvtRibbonMesh;
   water: CompiledMvtWaterMesh;
   roadPaths: CompiledMvtRoadPaths;
@@ -430,20 +432,27 @@ const VIADUCT_FASCIA_RGB: RGB3 = [0.29, 0.30, 0.31];
 const VIADUCT_SOFFIT_RGB: RGB3 = [0.20, 0.21, 0.22];
 const VIADUCT_PIER_RGB: RGB3 = [0.25, 0.26, 0.27];
 
+// Linear albedos. Keep the warm ceramic and stone finishes distinct under atmospheric haze.
 const PALETTE_MID_WALLS: readonly RGB3[] = [
-  [0.36, 0.36, 0.34],   // concreteLight
-  [0.39, 0.355, 0.305], // warm concrete
-  [0.25, 0.255, 0.25],  // concreteMid
-  [0.32, 0.315, 0.30],  // greige
-  [0.19, 0.20, 0.215],  // slate facade
+  [0.50, 0.46, 0.38], // ivory limestone
+  [0.38, 0.29, 0.19], // ochre tile
+  [0.33, 0.15, 0.095], // terracotta
+  [0.28, 0.36, 0.33], // celadon ceramic
+  [0.22, 0.30, 0.36], // blue-grey cladding
+  [0.43, 0.39, 0.34], // warm concrete
+  [0.16, 0.18, 0.20], // charcoal granite
+  [0.34, 0.35, 0.36], // silver aluminium
+];
+
+const GLASS_WALLS: readonly RGB3[] = [
+  [0.13, 0.25, 0.39], [0.105, 0.27, 0.29], // blue and teal
+  [0.32, 0.39, 0.44], [0.28, 0.20, 0.14], // silver and bronze
 ];
 
 const PALETTE_HIGH_WALLS: readonly RGB3[] = [
-  [0.22, 0.27, 0.34],   // cool curtain-wall glass
-  [0.30, 0.34, 0.39],   // silver glass
-  [0.38, 0.37, 0.34],   // granite stone
-  [0.14, 0.16, 0.19],   // charcoal bronze steel
-  [0.44, 0.42, 0.38],   // warm residential tower
+  ...GLASS_WALLS,
+  [0.45, 0.43, 0.38], [0.34, 0.25, 0.18],
+  [0.14, 0.16, 0.19], [0.27, 0.34, 0.32],
 ];
 
 const PALETTE_SHED_WALLS: readonly RGB3[] = [
@@ -452,7 +461,14 @@ const PALETTE_SHED_WALLS: readonly RGB3[] = [
   [0.26, 0.24, 0.21],
 ];
 
-const PALETTE_FLAT_ROOF: RGB3 = [0.16, 0.165, 0.17];
+const PALETTE_FLAT_ROOF: readonly RGB3[] = [
+  [0.40, 0.405, 0.39], // gravel concrete
+  [0.21, 0.35, 0.32],  // mint urethane
+  [0.31, 0.135, 0.095], // red oxide waterproofing
+  [0.31, 0.285, 0.25], // warm concrete
+  [0.20, 0.235, 0.27], // slate
+  [0.10, 0.108, 0.12], // asphalt
+];
 const PALETTE_PENTHOUSE: RGB3 = [0.30, 0.305, 0.30];
 const PALETTE_HVAC: RGB3 = [0.34, 0.36, 0.37];
 
@@ -469,11 +485,11 @@ function encodeFlatRoofMeta(dx: number, dz: number, helipad = false): number {
   return (helipad ? -2.05 : -1.55) - code * 6e-6;
 }
 
-const TOWER_STYLE_WALL: Record<SkylineTowerStyle, RGB3> = {
-  glass: [0.22, 0.28, 0.36],
-  stone: [0.40, 0.38, 0.34],
-  dark: [0.13, 0.145, 0.175],
-  residential: [0.46, 0.435, 0.39],
+const TOWER_STYLE_WALL: Record<SkylineTowerStyle, readonly RGB3[]> = {
+  glass: GLASS_WALLS,
+  stone: [[0.49, 0.45, 0.38], [0.41, 0.32, 0.22], [0.32, 0.155, 0.105], [0.31, 0.39, 0.36]],
+  dark: [[0.10, 0.12, 0.15], [0.18, 0.135, 0.11], [0.11, 0.19, 0.20]],
+  residential: [[0.48, 0.44, 0.38], [0.39, 0.31, 0.25], [0.36, 0.39, 0.38], [0.31, 0.17, 0.125]],
 };
 
 const TOWER_STYLE_CROWN: Record<SkylineTowerStyle, RGB3> = {
@@ -682,6 +698,8 @@ class VoxelBuildingMeshBuilder {
       );
     }
   }
+
+  get vertexCount(): number { return this.pos.length / 3; }
 
   finish(): CompiledMvtVoxelMesh {
     const vertexCount = this.pos.length / 3;
@@ -1107,19 +1125,22 @@ function emitBuildingGeometry(
   const s2 = deterministicHash01(Math.round(seed * 1e6), 53, ftCode);
   const s3 = deterministicHash01(Math.round(seed * 1e6), 97, ftCode);
   const clampedSeed = clamp(seed, 0.01, 0.99);
+  const roofRgb = PALETTE_FLAT_ROOF[Math.floor(s3 * PALETTE_FLAT_ROOF.length) % PALETTE_FLAT_ROOF.length];
 
   if (ftCode === 3111) {
     // Light / shed utility structure (archKind = 3, no windows)
     const wall = PALETTE_SHED_WALLS[Math.floor(s1 * PALETTE_SHED_WALLS.length) % PALETTE_SHED_WALLS.length];
     const tone = 0.92 + 0.16 * s2;
     const rgb: RGB3 = [wall[0] * tone, wall[1] * tone, wall[2] * tone];
-    builder.emitAxisBox(x0, x1, skirtY, baseY + h, z0, z1, baseY, h, rgb, 3 + clampedSeed, PALETTE_FLAT_ROOF, -2.0);
+    builder.emitAxisBox(x0, x1, skirtY, baseY + h, z0, z1, baseY, h, rgb, 3 + clampedSeed, roofRgb, -2.0);
     return;
   }
 
   if (ftCode === 3103 || ftCode === 3113) {
     // High-rise tower (archKind = 2)
-    const wall = PALETTE_HIGH_WALLS[Math.floor(s1 * PALETTE_HIGH_WALLS.length) % PALETTE_HIGH_WALLS.length];
+    // High-rise seeds below .58 denote curtain walls in both facade LODs.
+    const finish = Math.floor(s1 * GLASS_WALLS.length);
+    const wall = PALETTE_HIGH_WALLS[finish + (clampedSeed < .58 ? 0 : GLASS_WALLS.length)];
     const tone = 0.92 + 0.16 * s2;
     const rgb: RGB3 = [wall[0] * tone, wall[1] * tone, wall[2] * tone];
     const wallMetaW = 2 + clampedSeed;
@@ -1128,7 +1149,7 @@ function emitBuildingGeometry(
       // Stepped upper setback crown for realistic Japanese skyscraper profiles
       const lowerH = h * 0.78;
       const upperTop = baseY + h;
-      builder.emitAxisBox(x0, x1, skirtY, baseY + lowerH, z0, z1, baseY, lowerH, rgb, wallMetaW, PALETTE_FLAT_ROOF, encodeFlatRoofMeta(w, d, false));
+      builder.emitAxisBox(x0, x1, skirtY, baseY + lowerH, z0, z1, baseY, lowerH, rgb, wallMetaW, roofRgb, encodeFlatRoofMeta(w, d, false));
       const ix = w * 0.09;
       const iz = d * 0.09;
       const ux0 = x0 + ix;
@@ -1139,7 +1160,7 @@ function emitBuildingGeometry(
       const ud = uz1 - uz0;
       const hasHelipad = h >= 50 && uw >= 12 && ud >= 12;
       const crownRgb: RGB3 = [rgb[0] * 1.06, rgb[1] * 1.06, rgb[2] * 1.08];
-      builder.emitAxisBox(ux0, ux1, baseY + lowerH, upperTop, uz0, uz1, baseY, h, crownRgb, wallMetaW, PALETTE_FLAT_ROOF, encodeFlatRoofMeta(uw, ud, hasHelipad));
+      builder.emitAxisBox(ux0, ux1, baseY + lowerH, upperTop, uz0, uz1, baseY, h, crownRgb, wallMetaW, roofRgb, encodeFlatRoofMeta(uw, ud, hasHelipad));
       if (hasHelipad) {
         // Place elevator bulkhead neatly in one corner so the central rescue helipad stays 100% unobstructed
         const pw = clamp(uw * 0.21, 2.2, 7.0);
@@ -1171,7 +1192,7 @@ function emitBuildingGeometry(
       }
     } else {
       const hasHelipad = h >= 50 && w >= 12 && d >= 12;
-      builder.emitAxisBox(x0, x1, skirtY, baseY + h, z0, z1, baseY, h, rgb, wallMetaW, PALETTE_FLAT_ROOF, encodeFlatRoofMeta(w, d, hasHelipad));
+      builder.emitAxisBox(x0, x1, skirtY, baseY + h, z0, z1, baseY, h, rgb, wallMetaW, roofRgb, encodeFlatRoofMeta(w, d, hasHelipad));
       if (hasHelipad) {
         const pw = clamp(w * 0.21, 2.2, 6.5);
         const pd = clamp(d * 0.21, 2.2, 6.5);
@@ -1221,7 +1242,7 @@ function emitBuildingGeometry(
     const tone = 0.92 + 0.16 * s2;
     const rgb: RGB3 = [wall[0] * tone, wall[1] * tone, wall[2] * tone];
     const wallMetaW = 1 + clampedSeed;
-    builder.emitAxisBox(x0, x1, skirtY, baseY + h, z0, z1, baseY, h, rgb, wallMetaW, PALETTE_FLAT_ROOF, encodeFlatRoofMeta(w, d, false));
+    builder.emitAxisBox(x0, x1, skirtY, baseY + h, z0, z1, baseY, h, rgb, wallMetaW, roofRgb, encodeFlatRoofMeta(w, d, false));
     // Rooftop stair-head penthouse & compact HVAC/cooling-tower equipment on flat-roof mid-rises (lean: <= 2 boxes)
     const areaM2 = w * d;
     if (h >= 12 && areaM2 >= 110 && Math.min(w, d) >= 6.5) {
@@ -1394,6 +1415,7 @@ export function compileMvtVoxelTile(
   let roadPathCount = 0;
   const colliderList: number[] = [];
   let buildingCount = 0;
+  const buildingEnds: number[] = [];
 
   const emptyResult = (): CompiledMvtVoxelTile => ({
     x,
@@ -1631,7 +1653,6 @@ export function compileMvtVoxelTile(
               baseY + h,
             );
           }
-          buildingCount++;
         } else {
           // Compact rectangular / house footprint: area-matched orthogonal voxel box
           const shrink = Math.sqrt(clamp(fillRatio, 0.74, 1.0));
@@ -1644,8 +1665,9 @@ export function compileMvtVoxelTile(
             baseY, skirtY, h, ftCode, hash01, midLat,
           );
           colliderList.push(globalWx, globalWz, hw, hd, skirtY, baseY + h);
-          buildingCount++;
         }
+        buildingCount++;
+        buildingEnds.push(buildingBuilder.vertexCount);
       }
     }
   }
@@ -1967,6 +1989,7 @@ export function compileMvtVoxelTile(
     centerWx: info.centerWx,
     centerWz: info.centerWz,
     buildingCount,
+    buildingEnds: new Uint32Array(buildingEnds),
     buildings: buildingBuilder.finish(),
     ribbons: ribbonBuilder.finish(),
     water: waterBuilder.finish(),
@@ -2018,9 +2041,13 @@ export function buildSkylineBatchMesh(
       0.01,
       0.99,
     );
-    const wallRgb = TOWER_STYLE_WALL[t.style] ?? TOWER_STYLE_WALL.glass;
+    const finishes = TOWER_STYLE_WALL[t.style] ?? TOWER_STYLE_WALL.glass;
+    const wallRgb = finishes[Math.floor(seed * finishes.length)];
+    const roofRgb = PALETTE_FLAT_ROOF[Math.floor(((seed * 7.31) % 1) * PALETTE_FLAT_ROOF.length)];
     const crownRgb = TOWER_STYLE_CROWN[t.style] ?? TOWER_STYLE_CROWN.glass;
-    const wallMetaW = (t.style === 'residential' ? 1 : 2) + seed;
+    // Match the curated tower material in both the detailed and filtered facade shaders.
+    const wallMetaW = t.style === 'residential' ? 1 + seed
+      : t.style === 'glass' ? 2.01 + seed * .56 : 2.59 + seed * .40;
     const arch: SkylineTowerArch = t.arch ?? (t.h >= 150 ? 'setback' : 'box');
     const offsetWorld = (ox: number, oz: number): [number, number] => [
       lx + cosY * ox - sinY * oz,
@@ -2041,7 +2068,7 @@ export function buildSkylineBatchMesh(
       const shaftTop = baseY + t.h * 0.93;
       builder.emitRotatedBox(
         lx, lz, hw, hd, skirtY, baseY + splitH, cosY, sinY, baseY, splitH,
-        wallRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+        wallRgb, wallMetaW, roofRgb, -2.0,
       );
       const splitAlongX = hw >= hd;
       const gapOffset = splitAlongX ? hw * 0.56 : hd * 0.56;
@@ -2052,12 +2079,12 @@ export function buildSkylineBatchMesh(
         const [sx, sz] = offsetWorld(splitAlongX ? side * gapOffset : 0, splitAlongX ? 0 : side * gapOffset);
         builder.emitRotatedBox(
           sx, sz, subHw, subHd, baseY + splitH, shaftTop, cosY, sinY, baseY, t.h,
-          wallRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+          wallRgb, wallMetaW, roofRgb, -2.0,
         );
         // Gothic stepped twin crown cap
         builder.emitRotatedBox(
           sx, sz, subHw * 0.84, subHd * 0.84, shaftTop, towerTop, cosY, sinY, baseY, t.h,
-          crownRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+          crownRgb, wallMetaW, roofRgb, -2.0,
         );
         builder.emitRotatedBox(
           sx, sz, subHw * 0.45, subHd * 0.45, towerTop, towerTop + coreH, cosY, sinY, baseY, t.h,
@@ -2076,15 +2103,15 @@ export function buildSkylineBatchMesh(
       const spireH = t.h * 1.07;
       builder.emitRotatedBox(
         lx, lz, hw, hd, skirtY, baseY + h1, cosY, sinY, baseY, h1,
-        wallRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+        wallRgb, wallMetaW, roofRgb, -2.0,
       );
       builder.emitRotatedBox(
         lx, lz, hw * 0.78, hd * 0.78, baseY + h1, baseY + h2, cosY, sinY, baseY, h2,
-        wallRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+        wallRgb, wallMetaW, roofRgb, -2.0,
       );
       builder.emitRotatedBox(
         lx, lz, hw * 0.52, hd * 0.52, baseY + h2, baseY + h3, cosY, sinY, baseY, h3,
-        crownRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+        crownRgb, wallMetaW, roofRgb, -2.0,
       );
       const stHw = Math.max(1.8, hw * 0.22);
       const stHd = Math.max(1.8, hd * 0.22);
@@ -2125,7 +2152,7 @@ export function buildSkylineBatchMesh(
         const rgb = sIdx >= 3 ? crownRgb : wallRgb;
         builder.emitRotatedBox(
           sx, sz, sHw, sHd, y0, y1, cosY, sinY, baseY, t.h,
-          rgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+          rgb, wallMetaW, roofRgb, -2.0,
         );
       }
       const crestOff = majorHalf * 0.21;
@@ -2147,15 +2174,15 @@ export function buildSkylineBatchMesh(
       ];
       builder.emitRotatedBox(
         lx, lz, hw, hd, skirtY, baseY + shaftH, cosY, sinY, baseY, shaftH,
-        wallRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+        wallRgb, wallMetaW, roofRgb, -2.0,
       );
       builder.emitRotatedBox(
         lx, lz, hw * 0.88, hd * 0.88, baseY + shaftH, waistTop, cosY, sinY, baseY, t.h,
-        waistRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+        waistRgb, wallMetaW, roofRgb, -2.0,
       );
       builder.emitRotatedBox(
         lx, lz, hw * 0.97, hd * 0.97, waistTop, crownTop, cosY, sinY, baseY, t.h,
-        brightCrownRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+        brightCrownRgb, wallMetaW, roofRgb, -2.0,
       );
       const coreH = Math.min(7.5, t.h * 0.032);
       builder.emitRotatedBox(
@@ -2173,15 +2200,15 @@ export function buildSkylineBatchMesh(
       const crownTop = baseY + t.h;
       builder.emitRotatedBox(
         lx, lz, hw, hd, skirtY, baseY + h1, cosY, sinY, baseY, h1,
-        wallRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+        wallRgb, wallMetaW, roofRgb, -2.0,
       );
       builder.emitRotatedBox(
         lx, lz, hw * 0.85, hd * 0.85, baseY + h1, baseY + h2, cosY, sinY, baseY, h2,
-        wallRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+        wallRgb, wallMetaW, roofRgb, -2.0,
       );
       builder.emitRotatedBox(
         lx, lz, hw * 0.68, hd * 0.68, baseY + h2, crownTop, cosY, sinY, baseY, t.h,
-        crownRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+        crownRgb, wallMetaW, roofRgb, -2.0,
       );
       const coreH = Math.min(8, t.h * 0.032);
       builder.emitRotatedBox(
@@ -2196,7 +2223,7 @@ export function buildSkylineBatchMesh(
       // Clean modern rectangular prism ('box')
       builder.emitRotatedBox(
         lx, lz, hw, hd, skirtY, baseY + t.h, cosY, sinY, baseY, t.h,
-        wallRgb, wallMetaW, PALETTE_FLAT_ROOF, -2.0,
+        wallRgb, wallMetaW, roofRgb, -2.0,
       );
       const coreH = Math.min(5, t.h * 0.035);
       builder.emitRotatedBox(
@@ -2235,6 +2262,7 @@ export function collectCompiledTileTransferables(tile: CompiledMvtVoxelTile): Ar
   const add = (buf: ArrayBufferLike) => {
     if (buf instanceof ArrayBuffer && buf.byteLength > 0) seen.add(buf);
   };
+  if (tile.buildingEnds) add(tile.buildingEnds.buffer);
   add(tile.buildings.positions.buffer);
   add(tile.buildings.normals.buffer);
   add(tile.buildings.colors.buffer);

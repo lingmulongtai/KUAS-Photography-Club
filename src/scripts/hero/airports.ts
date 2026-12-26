@@ -22,7 +22,7 @@ import {
   type RunwaySpec,
 } from './airports-data';
 import { releaseGeometryOnUpload } from './geometry-memory';
-import { yieldFrameWork } from './task-yield';
+import { finishSteps, yieldFrameWork } from './task-yield';
 export {
   AIRPORT_OFFSHORE_BRIDGES,
   AIRPORT_RUNWAYS,
@@ -80,7 +80,8 @@ export interface NationwideAirportsController {
   /** Lightweight local ambient airliner group (mount inside `trueMetricGroup`; 2 draw calls total). */
   readonly trafficGroup: THREE.Group;
   /** Precompile shared airport, tower, lighting, and ambient-traffic ShaderMaterials ahead of first draw. */
-  prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera, targetScene?: THREE.Scene): void;
+  getWarmupGroup(): THREE.Group;
+  prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera, targetScene?: THREE.Scene): Promise<void>;
   setCollider?(collider: BuildingColliderWorld | null): void;
   update(
     camWx: number,
@@ -97,6 +98,13 @@ export interface NationwideAirportsController {
     groundAt: (x: number, z: number) => number,
     sampleGround?: (wx: number, wz: number) => GroundElevationSample,
   ): void;
+  ensureAirportAsync(
+    airportId: AirportId,
+    origin: RenderOriginLike,
+    groundAt: GroundFn,
+    sampleGround?: (wx: number, wz: number) => GroundElevationSample,
+    signal?: AbortSignal,
+  ): Promise<void>;
   getMountedIds(): AirportId[];
   dispose(): void;
 }
@@ -1202,7 +1210,8 @@ export async function buildKansaiAirportsAsync(env: Env, ground: GroundFn): Prom
 
 const NATIONWIDE_AIRPORT_MOUNT_M = 48_000;
 const NATIONWIDE_AIRPORT_UNMOUNT_M = 66_000;
-const NATIONWIDE_AIRPORT_REDRAPE_EPS_M = 0.75;
+const NATIONWIDE_AIRPORT_REDRAPE_EPS_M = 2.5;
+const APPROACH_REDRAPE_EPS_M = 6;
 const NATIONWIDE_AIRPORT_REDRAPE_MIN_INTERVAL_S = 0.5;
 const AMBIENT_JET_COUNT = 3;
 const AMBIENT_LIGHTS_PER_JET = 4;
@@ -1252,6 +1261,7 @@ interface MountedNationwideAirport {
   beaconNode: THREE.Group | null;
   geometries: THREE.BufferGeometry[];
   bakedProbeYs: number[];
+  provisionalElevation: boolean;
   lastRedrapeSec: number;
   lastGroundAt: GroundFn;
   lastSampleGround?: (wx: number, wz: number) => GroundElevationSample;
@@ -2688,6 +2698,8 @@ export function createNationwideAirports(
 
   const mounted = new Map<AirportId, MountedNationwideAirport>();
   const preparedRenderers = new WeakSet<object>();
+  const preparing = new Map<AirportId, Promise<void>>();
+  let disposed = false;
 
   /**
    * Resolve ground elevation at an airport coordinate:
@@ -2759,6 +2771,12 @@ export function createNationwideAirports(
     );
   };
 
+  function usesLedger(desc: NationwideAirportDescriptor, sampleGround = defaultSampleGround): boolean {
+    if (!sampleGround) return false;
+    const center = sampleGround(desc.cx, desc.cz);
+    return !center.loaded || center.source === 'airport-ledger';
+  }
+
   const sampleLiveProbeYs = (
     desc: NationwideAirportDescriptor,
     groundAt: GroundFn,
@@ -2785,16 +2803,13 @@ export function createNationwideAirports(
     return maxD;
   };
 
-  const mountAirport = (
+  function* mountAirportSteps(
     desc: NationwideAirportDescriptor,
     origin: RenderOriginLike,
     groundAt: GroundFn,
     lastRedrapeSec = -Infinity,
     sampleGround?: (wx: number, wz: number) => GroundElevationSample,
-  ): MountedNationwideAirport => {
-    const existing = mounted.get(desc.id);
-    if (existing) return existing;
-
+  ): Generator<void, MountedNationwideAirport, void> {
     const liveProbes = sampleLiveProbeYs(desc, groundAt, sampleGround);
     const bakedProbeYs = liveProbes.map((y, i) =>
       Number.isFinite(y) ? y : Math.max(desc.probes[i].minGround, desc.meta.elevationM),
@@ -2870,6 +2885,7 @@ export function createNationwideAirports(
       const approachLen = lenM >= 2400 ? 540 : 280;
       const overWater = isOffshore || rwy.id === 'hnd-34R';
       pushRunway(rb, frame, lenM, rwy.width, 0, { approachLen, overWater, ilsFurnitureSide: taxiSide });
+      yield;
 
       if (rwy.id !== 'sdj-12') {
         const taxiAcross = taxiSide * (rwy.width >= 55 ? 160 : 145);
@@ -2894,15 +2910,18 @@ export function createNationwideAirports(
 
           // Merge sculpted terminal concourse, jetbridges & hangars along the primary runway apron
           if (isDefaultRunway && desc.terminal) {
+            yield;
             pushProceduralTerminalComplex(rb, frame, apronAcross, taxiSide, desc.terminal);
           }
         }
       }
+      yield;
     }
 
     // Merge iconic offshore access bridges (Centrair Ohashi & Haneda D-Runway trestle) into same batch
     for (const bridge of desc.bridges) {
       pushNationwideOffshoreBridge(rb, desc, bridge);
+      yield;
     }
 
     buildAirportGeometriesFromBuilder(
@@ -2939,17 +2958,24 @@ export function createNationwideAirports(
       beaconNode,
       geometries,
       bakedProbeYs,
+      provisionalElevation: usesLedger(desc, sampleGround),
       lastRedrapeSec,
       lastGroundAt: groundAt,
       lastSampleGround: sampleGround,
     };
     syncOrigin(entry, origin, groundAt, sampleGround);
+    // Keep existing render nodes and colliders valid until the replacement is complete.
+    if (mounted.has(desc.id)) unmountAirport(desc.id);
     runwayGroup.add(runwayNode);
     towerGroup.add(towerNode);
     mounted.set(desc.id, entry);
     registerAirportCollider(desc, groundAt, sampleGround);
     return entry;
-  };
+  }
+
+  function mountAirport(...args: Parameters<typeof mountAirportSteps>): MountedNationwideAirport {
+    return finishSteps(mountAirportSteps(...args));
+  }
 
   const unmountAirport = (id: AirportId) => {
     const entry = mounted.get(id);
@@ -3052,67 +3078,81 @@ export function createNationwideAirports(
     jetLightPosAttr.needsUpdate = true;
   };
 
+  async function prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera, targetScene?: THREE.Scene): Promise<void> {
+    if (disposed || !renderer || preparedRenderers.has(renderer) || renderer.getContext?.()?.isContextLost?.()) return;
+    preparedRenderers.add(renderer);
+    const scratch = new THREE.Scene();
+    scratch.add(...getWarmupGroup().children);
+    if (!targetScene) scratch.add(new THREE.DirectionalLight(), new THREE.HemisphereLight());
+    try {
+      if (renderer.compileAsync) {
+        await renderer.compileAsync(scratch, camera, targetScene ?? scratch);
+      } else {
+        renderer.compile(scratch, camera, targetScene ?? scratch);
+      }
+    } catch (error) {
+      preparedRenderers.delete(renderer);
+      throw error;
+    } finally {
+      const geometries = new Set<THREE.BufferGeometry>();
+      for (const proxy of scratch.children) {
+        if (proxy instanceof THREE.InstancedMesh) proxy.dispose();
+        if (proxy instanceof THREE.Mesh || proxy instanceof THREE.Points) geometries.add(proxy.geometry);
+      }
+      for (const geo of geometries) geo.dispose();
+    }
+  }
+
+  function getWarmupGroup(): THREE.Group {
+    const scratch = new THREE.Group();
+    // 1. Airport solid/surface/glass material
+    const sGeo = new THREE.BufferGeometry();
+    sGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+    sGeo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
+    sGeo.setAttribute('aColor', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
+    sGeo.setAttribute('aEmit', new THREE.Float32BufferAttribute([0, 0, 0], 1));
+    sGeo.setAttribute('aGlass', new THREE.Float32BufferAttribute([0, 0, 0], 1));
+    sGeo.setAttribute('aSurf', new THREE.Float32BufferAttribute([0, 0, 0], 1));
+    scratch.add(new THREE.Mesh(sGeo, sharedMats.solid));
+
+    // 2. Airport apron glow material
+    const gGeo = new THREE.BufferGeometry();
+    gGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 0, 1], 3));
+    gGeo.setAttribute('aUv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+    gGeo.setAttribute('aColor', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
+    scratch.add(new THREE.Mesh(gGeo, sharedMats.glow));
+
+    // 3. Airfield lights Points material
+    const lGeo = new THREE.BufferGeometry();
+    lGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3));
+    lGeo.setAttribute('aColor', new THREE.Float32BufferAttribute([1, 1, 1], 3));
+    lGeo.setAttribute('aSize', new THREE.Float32BufferAttribute([3], 1));
+    lGeo.setAttribute('aPhase', new THREE.Float32BufferAttribute([0], 1));
+    scratch.add(new THREE.Points(lGeo, sharedMats.lights));
+
+    // 4. Beacon basic material
+    for (const mat of [sharedMats.beaconHousing, sharedMats.beaconGreen, sharedMats.beaconWhite]) {
+      scratch.add(new THREE.Mesh(sGeo, mat));
+    }
+
+    // 5. Ambient airliner instanced body + lights materials
+    const jGeo = sGeo.clone();
+    jGeo.setAttribute('aLivery', new THREE.Float32BufferAttribute([0, 0, 0], 1));
+    const jInst = new THREE.InstancedMesh(jGeo, ambientJetBodyMat, 1);
+    jInst.setColorAt(0, liveryColors[0]);
+    scratch.add(jInst);
+    scratch.add(new THREE.Points(lGeo, ambientJetLightsMat));
+
+    for (const proxy of scratch.children) proxy.frustumCulled = false;
+    return scratch;
+  }
+
   return {
     runwayGroup,
     towerGroup,
     trafficGroup,
-    prepareShaders(renderer, camera, targetScene) {
-      if (!renderer || typeof renderer.compile !== 'function' || preparedRenderers.has(renderer)) return;
-      preparedRenderers.add(renderer);
-      const scratch = new THREE.Scene();
-      const tempGeos: THREE.BufferGeometry[] = [];
-      const tempInst: THREE.InstancedMesh[] = [];
-      try {
-        // 1. Airport solid/surface/glass material
-        const sGeo = new THREE.BufferGeometry();
-        sGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
-        sGeo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
-        sGeo.setAttribute('aColor', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
-        sGeo.setAttribute('aEmit', new THREE.Float32BufferAttribute([0, 0, 0], 1));
-        sGeo.setAttribute('aGlass', new THREE.Float32BufferAttribute([0, 0, 0], 1));
-        sGeo.setAttribute('aSurf', new THREE.Float32BufferAttribute([0, 0, 0], 1));
-        tempGeos.push(sGeo);
-        scratch.add(new THREE.Mesh(sGeo, sharedMats.solid));
-
-        // 2. Airport apron glow material
-        const gGeo = new THREE.BufferGeometry();
-        gGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 0, 1], 3));
-        gGeo.setAttribute('aUv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
-        gGeo.setAttribute('aColor', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
-        tempGeos.push(gGeo);
-        scratch.add(new THREE.Mesh(gGeo, sharedMats.glow));
-
-        // 3. Airfield lights Points material
-        const lGeo = new THREE.BufferGeometry();
-        lGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3));
-        lGeo.setAttribute('aColor', new THREE.Float32BufferAttribute([1, 1, 1], 3));
-        lGeo.setAttribute('aSize', new THREE.Float32BufferAttribute([3], 1));
-        lGeo.setAttribute('aPhase', new THREE.Float32BufferAttribute([0], 1));
-        tempGeos.push(lGeo);
-        scratch.add(new THREE.Points(lGeo, sharedMats.lights));
-
-        // 4. Beacon basic material
-        const bGeo = new THREE.BoxGeometry(1, 1, 1);
-        tempGeos.push(bGeo);
-        scratch.add(new THREE.Mesh(bGeo, sharedMats.beaconHousing));
-
-        // 5. Ambient airliner instanced body + lights materials
-        const jInst = new THREE.InstancedMesh(ambientJetGeo, ambientJetBodyMat, 1);
-        jInst.setColorAt(0, liveryColors[0]);
-        tempInst.push(jInst);
-        scratch.add(jInst);
-        scratch.add(new THREE.Points(lGeo, ambientJetLightsMat));
-
-        if (targetScene) {
-          renderer.compile(scratch, camera, targetScene);
-        } else {
-          renderer.compile(scratch, camera);
-        }
-      } finally {
-        for (const inst of tempInst) inst.dispose();
-        for (const geo of tempGeos) geo.dispose();
-      }
-    },
+    getWarmupGroup,
+    prepareShaders,
     setCollider(nextCollider) {
       if (collider === nextCollider) return;
       if (collider) {
@@ -3143,6 +3183,7 @@ export function createNationwideAirports(
         const dist = Math.hypot(dx, dz);
         const existing = mounted.get(desc.id);
 
+        if (preparing.has(desc.id)) continue;
         if (!existing && dist <= NATIONWIDE_AIRPORT_MOUNT_M) {
           if (!pendingRebuild || dist < pendingRebuild.dist) {
             pendingRebuild = { kind: 'mount', desc, dist };
@@ -3156,7 +3197,11 @@ export function createNationwideAirports(
             !Number.isFinite(existing.lastRedrapeSec) ||
             tSec - existing.lastRedrapeSec >= NATIONWIDE_AIRPORT_REDRAPE_MIN_INTERVAL_S ||
             tSec < existing.lastRedrapeSec;
-          if (delta > NATIONWIDE_AIRPORT_REDRAPE_EPS_M && canRedrape) {
+          const onApproach = playerPos != null && dist < 12_000;
+          // Reconcile the surveyed fallback once real terrain arrives, even while on approach.
+          const firstDem = existing.provisionalElevation && !usesLedger(desc, sampleGround);
+          const tolerance = firstDem ? 0.75 : onApproach ? APPROACH_REDRAPE_EPS_M : NATIONWIDE_AIRPORT_REDRAPE_EPS_M;
+          if (delta > tolerance && canRedrape) {
             if (!pendingRebuild || dist < pendingRebuild.dist) {
               pendingRebuild = { kind: 'redrape', desc, dist };
             }
@@ -3167,7 +3212,6 @@ export function createNationwideAirports(
       // Non-blocking frame budget: perform at most 1 airport mount or redrape per update() call
       if (pendingRebuild) {
         if (pendingRebuild.kind === 'redrape') {
-          unmountAirport(pendingRebuild.desc.id);
           mountAirport(pendingRebuild.desc, origin, groundAt, tSec, sampleGround);
         } else {
           mountAirport(pendingRebuild.desc, origin, groundAt, -Infinity, sampleGround);
@@ -3193,6 +3237,8 @@ export function createNationwideAirports(
       updateAmbientTraffic(closestTrafficDesc, origin, groundAt, tSec, playerPos, sampleGround);
     },
     ensureAirport(airportId, origin, groundAt, sampleGround) {
+      if (disposed) return;
+      preparing.delete(airportId);
       const desc = descriptorById.get(airportId);
       if (!desc) return;
       let entry = mounted.get(airportId);
@@ -3203,16 +3249,49 @@ export function createNationwideAirports(
         entry.lastSampleGround = sampleGround;
         const liveProbes = sampleLiveProbeYs(desc, groundAt, sampleGround);
         if (maxProbeDelta(entry.bakedProbeYs, liveProbes) > NATIONWIDE_AIRPORT_REDRAPE_EPS_M) {
-          unmountAirport(desc.id);
           entry = mountAirport(desc, origin, groundAt, -Infinity, sampleGround);
         }
       }
       syncOrigin(entry, origin, groundAt, sampleGround);
     },
+    async ensureAirportAsync(airportId, origin, groundAt, sampleGround, signal) {
+      const desc = descriptorById.get(airportId);
+      if (!desc || disposed || signal?.aborted) return;
+      const pending = preparing.get(airportId);
+      if (pending) {
+        await pending;
+        if (disposed || signal?.aborted) return;
+      }
+      const existing = mounted.get(airportId);
+      if (existing && maxProbeDelta(existing.bakedProbeYs, sampleLiveProbeYs(desc, groundAt, sampleGround)) <= NATIONWIDE_AIRPORT_REDRAPE_EPS_M) {
+        existing.lastGroundAt = groundAt;
+        existing.lastSampleGround = sampleGround;
+        syncOrigin(existing, origin, groundAt, sampleGround);
+        return;
+      }
+      const steps = mountAirportSteps(desc, origin, groundAt, -Infinity, sampleGround);
+      const run = async () => {
+        await yieldFrameWork();
+        while (!disposed && !signal?.aborted && preparing.get(airportId) === work) {
+          const start = performance.now();
+          if (steps.next().done) return;
+          await yieldFrameWork(performance.now() - start);
+        }
+      };
+      const work = run();
+      preparing.set(airportId, work);
+      try {
+        await work;
+      } finally {
+        if (preparing.get(airportId) === work) preparing.delete(airportId);
+      }
+    },
     getMountedIds() {
       return Array.from(mounted.keys());
     },
     dispose() {
+      disposed = true;
+      preparing.clear();
       for (const id of Array.from(mounted.keys())) {
         unmountAirport(id);
       }

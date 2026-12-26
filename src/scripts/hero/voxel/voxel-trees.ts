@@ -19,7 +19,7 @@ import {
 import { fillTreeProfile, standDensity, type TreeProfile } from '../tree-profile.ts';
 import { SHADOW_LAYER } from '../shadow.ts';
 import { cherryPick, cherryShare } from '../cherry-groves.ts';
-import { hasFrameBudget, yieldFrameWork } from '../task-yield.ts';
+import { hasFrameBudget, isLiveScene, yieldFrameWork } from '../task-yield.ts';
 import {
   DEFAULT_VOXEL_AO_CURVE,
   DenseVoxelGrid,
@@ -92,6 +92,17 @@ const BUCKET_SHRINK_SWEEP_MS = 2_000;
 const EXTRA_NEAR_OUTER_DESKTOP = 320;
 const EXTRA_NEAR_OUTER_MOBILE = 150;
 const EXTRA_REPACK_MOVE_DIST = 32;
+const FAST_FLIGHT_SPEED_MPS = 95;
+const FAST_FLIGHT_AGL_M = 240;
+const HIGH_AGL_SKIP_NEAR_ENTER_M = 350;
+const HIGH_AGL_SKIP_NEAR_EXIT_M = 320;
+const FAST_FLIGHT_STEP_DIST = 200;
+const FAST_FLIGHT_VIEW_CONE_MOVE_DIST = 250;
+const FAST_FLIGHT_VIEW_CONE_FAR_MOVE_DIST = 600;
+const FAST_FLIGHT_EXTRA_REPACK_MOVE_DIST = 180;
+const FLUSH_BUDGET_MS = 2.5;
+const FLUSH_MAX_BUCKETS = 2;
+const SAME_FRAME_WINDOW_MS = 8;
 // Aligned with adaptive-quality.ts `forestCacheBytes` so initial setup and dynamic tier changes match.
 const TIER_CACHE_BYTES = [
   6_000_000,  // Tier 0 (Lowest)
@@ -112,6 +123,15 @@ const STATIC_GEO_ATTRS = [
   'aLocalY',
 ] as const;
 
+export interface ForestFlightHint {
+  /** Current ground/air speed in m/s (fast flight activates above 95 m/s). */
+  speed?: number;
+  /** Current height above ground in metres (fast flight activates above 240 m; L0–L1 3D skip above 350 m). */
+  agl?: number;
+  /** Explicit fast-flight override. */
+  fastFlight?: boolean;
+}
+
 export interface CreateVoxelForestOptions {
   /** Optional WebGLRenderer to bake 8x8 upper-hemisphere octahedral impostors for L2–L6 (and L1 shadows). */
   renderer?: THREE.WebGLRenderer;
@@ -125,6 +145,8 @@ export interface CreateVoxelForestOptions {
   deferImpostorBakeAfterReady?: boolean;
   /** Use compact 256×256×4 impostor atlas (4x VRAM savings) for mobile Tier 0–1. */
   lite?: boolean;
+  /** Mobile-safe coarse mode: uses 12 m fine step, tighter mobile ring radii, and disables 3D tree shadows. */
+  coarse?: boolean;
   /** Explicit square impostor atlas resolution in pixels (default `lite ? 256 : 512`). */
   atlasSize?: number;
   /** Optional serializable snapshots to offload chunk scanning & 24B packing to `voxel-forest.worker.ts`. */
@@ -1745,17 +1767,38 @@ export function createVoxelForest(
   onCommit?: (shadowTouched: boolean) => void,
   options?: CreateVoxelForestOptions,
 ) {
-  let levels: readonly ForestLevel[] = forestLevels(quality);
-  const fine = forestFineStep(quality);
+  let mobileSafe = Boolean(options?.coarse);
+  let levels: readonly ForestLevel[] = forestLevels(quality, mobileSafe);
+  let fine = forestFineStep(quality, mobileSafe);
   let maxCacheBytes = quality >= 0.95 ? 24 * 1024 * 1024 : quality > 0.75 ? 12 * 1024 * 1024 : 8 * 1024 * 1024;
   let currentQualityTier: number | null = null;
-  let maxShadowLevel = 2; // Default: L0 + L1 + L2 (+ extra -1); Tier 1 -> L0 only (0), Tier 0 -> disabled (-2)
+  let maxShadowLevel = mobileSafe ? -2 : 2; // Default: L0 + L1 + L2 (+ extra -1); Tier 1 -> L0 only (0), Tier 0 or mobileSafe -> disabled (-2)
   let reflectionModeActive = false;
-  let extraNearOuter = EXTRA_NEAR_OUTER_DESKTOP;
+  let activeFastFlight = false;
+  let highAglSkipNear = false;
+  let followFastFlight = false;
+  let followHighAgl = false;
+  let extraNearOuter = mobileSafe ? EXTRA_NEAR_OUTER_MOBILE : EXTRA_NEAR_OUTER_DESKTOP;
   let extraPackEyeX = 0;
   let extraPackEyeZ = 0;
   let extraEyeInitialized = false;
   const shadowLevelAllowed = (level: number): boolean => level <= maxShadowLevel;
+
+  const resolveFlightHint = (
+    flight?: ForestFlightHint | boolean,
+    prevHighAgl = false,
+  ): { fastFlight: boolean; highAgl: boolean } => {
+    if (!flight) return { fastFlight: false, highAgl: false };
+    if (typeof flight === 'boolean') return { fastFlight: flight, highAgl: false };
+    const speed = typeof flight.speed === 'number' && Number.isFinite(flight.speed) ? flight.speed : 0;
+    const hasAgl = typeof flight.agl === 'number' && Number.isFinite(flight.agl);
+    const agl = hasAgl ? (flight.agl as number) : 0;
+    const fastFlight = Boolean(flight.fastFlight) || speed > FAST_FLIGHT_SPEED_MPS || agl > FAST_FLIGHT_AGL_M;
+    const highAgl = hasAgl
+      ? (prevHighAgl ? agl > HIGH_AGL_SKIP_NEAR_EXIT_M : agl > HIGH_AGL_SKIP_NEAR_ENTER_M)
+      : false;
+    return { fastFlight, highAgl };
+  };
 
   let coverageFn = coverage;
   let evergreenFn = evergreenAt;
@@ -2347,6 +2390,7 @@ export function createVoxelForest(
     if (bucket.isImpostor && !impostorAtlas?.isBaked) return false;
     if (bucket.isShadow && !shadowLevelAllowed(bucket.level)) return false;
     if (reflectionModeActive && !bucket.isShadow && !bucket.isImpostor && bucket.level <= 1) return false;
+    if (highAglSkipNear && !bucket.isImpostor && bucket.level <= 1) return false;
     return true;
   };
 
@@ -3095,11 +3139,12 @@ export function createVoxelForest(
     }
   };
 
-  const maybeRepackExtraForEye = (x: number, z: number) => {
+  const maybeRepackExtraForEye = (x: number, z: number, moveDist = EXTRA_REPACK_MOVE_DIST) => {
     if (!impostorAtlas || extraBuckets.length === 0) return;
+    if (highAglSkipNear) return;
     if (
       extraEyeInitialized &&
-      Math.hypot(x - extraPackEyeX, z - extraPackEyeZ) <= EXTRA_REPACK_MOVE_DIST
+      Math.hypot(x - extraPackEyeX, z - extraPackEyeZ) <= moveDist
     ) {
       return;
     }
@@ -3408,6 +3453,8 @@ export function createVoxelForest(
   // Optional dedicated forest Web Worker (offloads chunk cell scanning + packing when available in browser).
   let workerWoodlandBox: Box | null = options?.workerInputs?.woodlandGrid?.box ?? null;
   let workerClient: VoxelForestWorkerClient | null = null;
+  const workerQuality = mobileSafe ? Math.min(quality, 0.7) : quality;
+  const workerFine = forestFineStep(workerQuality);
   if (options?.workerInputs) {
     const wi = options.workerInputs;
     const templateMetrics: WorkerTemplateMetric[] = [];
@@ -3425,7 +3472,7 @@ export function createVoxelForest(
           box: [s.x0, s.z0, s.x0 + 1 / s.invW, s.z0 + 1 / s.invH] as Box,
         }));
     workerClient = createVoxelForestWorker({
-      quality,
+      quality: workerQuality,
       photoFallback: photoFallbackFlag,
       templateMetrics,
       heightfieldSnapshot: wi.heightfieldSnapshot,
@@ -3442,7 +3489,7 @@ export function createVoxelForest(
   }
 
   const workerCanBuild = (box: Box): boolean => {
-    if (!workerClient?.available) return false;
+    if (!workerClient?.available || workerFine !== fine) return false;
     if (photoFallbackFlag) return true;
     return workerWoodlandBox !== null && boxContainedIn(box, workerWoodlandBox);
   };
@@ -3587,6 +3634,10 @@ export function createVoxelForest(
 
   const repackBucket = (bucket: PooledBucket) => {
     bucket.dirty = false;
+    if (highAglSkipNear && !bucket.isImpostor && bucket.level <= 1) {
+      bucket.mesh.visible = false;
+      return;
+    }
     const nowMs = performance.now();
     const level = bucket.level;
     const lane = bucket.lane;
@@ -3750,20 +3801,87 @@ export function createVoxelForest(
   };
 
   let dirtyFlushScheduled = false;
+  let dirtyFlushRaf = 0;
+  let flushCursor = 0;
+  let lastFrameFlushAt = -Infinity;
+  let frameFlushedCount = 0;
+  let frameFlushMs = 0;
 
-  const flushDirtyBuckets = () => {
-    dirtyFlushScheduled = false;
+  const hasDirtyBuckets = (): boolean => {
     for (let i = 0; i < levelBuckets.length; i++) {
-      if (levelBuckets[i].dirty) repackBucket(levelBuckets[i]);
+      if (levelBuckets[i].dirty) return true;
+    }
+    return false;
+  };
+
+  const armLiveDirtyRaf = () => {
+    if (dirtyFlushRaf !== 0 || disposed || typeof requestAnimationFrame !== 'function') return;
+    dirtyFlushRaf = requestAnimationFrame(() => {
+      dirtyFlushRaf = 0;
+      if (disposed || !dirtyFlushScheduled) return;
+      flushDirtyBuckets(true);
+    });
+  };
+
+  const flushDirtyBuckets = (budgeted = false) => {
+    dirtyFlushScheduled = false;
+    const len = levelBuckets.length;
+    if (len === 0) return;
+    if (!budgeted) {
+      for (let i = 0; i < len; i++) {
+        if (levelBuckets[i].dirty) repackBucket(levelBuckets[i]);
+      }
+      return;
+    }
+    const startMs = performance.now();
+    if (startMs - lastFrameFlushAt >= SAME_FRAME_WINDOW_MS) {
+      frameFlushedCount = 0;
+      frameFlushMs = 0;
+    }
+    if (frameFlushedCount >= FLUSH_MAX_BUCKETS || frameFlushMs >= FLUSH_BUDGET_MS) {
+      if (hasDirtyBuckets()) {
+        dirtyFlushScheduled = true;
+        armLiveDirtyRaf();
+      }
+      return;
+    }
+    let spent = frameFlushMs;
+    for (let step = 0; step < len; step++) {
+      const idx = (flushCursor + step) % len;
+      const b = levelBuckets[idx];
+      if (!b.dirty) continue;
+      if (highAglSkipNear && !b.isImpostor && b.level <= 1) {
+        b.dirty = false;
+        b.mesh.visible = false;
+        continue;
+      }
+      const bStart = performance.now();
+      repackBucket(b);
+      spent += performance.now() - bStart;
+      frameFlushedCount++;
+      flushCursor = (idx + 1) % len;
+      if (frameFlushedCount >= FLUSH_MAX_BUCKETS || spent >= FLUSH_BUDGET_MS) {
+        break;
+      }
+    }
+    frameFlushMs = spent;
+    lastFrameFlushAt = performance.now();
+    if (hasDirtyBuckets()) {
+      dirtyFlushScheduled = true;
+      armLiveDirtyRaf();
     }
   };
 
   const scheduleDirtyFlush = () => {
     if (dirtyFlushScheduled || disposed) return;
     dirtyFlushScheduled = true;
+    if (isLiveScene() || activeFastFlight) {
+      armLiveDirtyRaf();
+      return;
+    }
     queueMicrotask(() => {
       if (!dirtyFlushScheduled || disposed) return;
-      flushDirtyBuckets();
+      flushDirtyBuckets(false);
     });
   };
 
@@ -3934,9 +4052,14 @@ export function createVoxelForest(
     bearing: number,
     deferFlush = false,
     skipHysteresis = false,
+    budgetedFlush = false,
   ) => {
     uForestEye.value.set(eye.x, eye.z);
-    maybeRepackExtraForEye(eye.x, eye.z);
+    maybeRepackExtraForEye(
+      eye.x,
+      eye.z,
+      activeFastFlight ? FAST_FLIGHT_EXTRA_REPACK_MOVE_DIST : EXTRA_REPACK_MOVE_DIST,
+    );
     syncEye = { x: eye.x, z: eye.z };
     syncBearing = bearing;
     const bounds = hf.bounds;
@@ -3945,10 +4068,11 @@ export function createVoxelForest(
     const nextWanted = new Map<string, WantedChunk>();
 
     for (let l = 0; l < levels.length; l++) {
+      if (highAglSkipNear && l <= 1) continue;
       const lv = levels[l];
       const S = lv.chunkSize;
       const rOutMax = lv.outer * 1.1;
-      const rInMin = lv.inner * 0.9;
+      const rInMin = (highAglSkipNear && l === 2) ? 0 : lv.inner * 0.9;
       const minX = Math.max(eye.x - rOutMax, bounds[0]);
       const maxX = Math.min(eye.x + rOutMax, bounds[2]);
       const minZ = Math.max(eye.z - rOutMax, bounds[1]);
@@ -4016,12 +4140,14 @@ export function createVoxelForest(
     if (!skipHysteresis && freeChunkSlots.length >= 64) {
       for (const rec of activeChunks.values()) {
         if (nextActive.has(rec.key) || rec.dirty || !cache.has(rec.key)) continue;
+        if (highAglSkipNear && rec.level <= 1) continue;
         const lv = levels[rec.level];
         const keepPad = Math.min(lv.chunkSize * 0.5, HYSTERESIS_RETENTION_PAD_M);
         const dNear = boxDistNear(eye.x, eye.z, rec.box);
         if (dNear >= lv.outer * 1.1 + keepPad) continue;
+        const effInner = highAglSkipNear && rec.level === 2 ? 0 : lv.inner;
         const dFar = boxDistFar(eye.x, eye.z, rec.box);
-        if (dFar < Math.max(0, lv.inner * 0.9 - keepPad)) continue;
+        if (dFar < Math.max(0, effInner * 0.9 - keepPad)) continue;
         nextActive.set(rec.key, rec);
       }
     }
@@ -4034,7 +4160,7 @@ export function createVoxelForest(
       setRecordChildMask(rec, computeChildMask(rec));
       if (addActiveRecord(rec)) shadowTouched = true;
     }
-    if (!deferFlush) flushDirtyBuckets();
+    if (!deferFlush) flushDirtyBuckets(budgetedFlush);
     evictLru();
 
     missing.sort((a, b) => a.priority - b.priority);
@@ -4315,16 +4441,62 @@ export function createVoxelForest(
         finished = true;
         buildingChunk = null;
         buildingInvalidated = false;
-        if (!disposed) flushDirtyBuckets();
+        if (!disposed) flushDirtyBuckets(isLiveScene() || activeFastFlight);
         resolveAllInitialWaiters();
         if (pumpPromise === work) pumpPromise = null;
+        if (!disposed && !pumpPromise && (buildQueue.length > 0 || inFlightChunks.size > 0)) {
+          void ensurePump();
+        }
       }
     })();
     if (!finished) pumpPromise = work;
     return work;
   };
 
+  const applyHighAglSkip = (next: boolean, resync = true) => {
+    if (next === highAglSkipNear) return;
+    highAglSkipNear = next;
+    const l2Mats = levelMaterials[2];
+    if (l2Mats && levels[2]) {
+      const l2InnerSq = highAglSkipNear ? 0 : levels[2].inner * levels[2].inner;
+      for (let i = 0; i < l2Mats.length; i++) {
+        const u = l2Mats[i].uniforms;
+        if (u.uInnerSq) u.uInnerSq.value = l2InnerSq;
+      }
+    }
+    const extraImpInnerSq = reflectionModeActive || highAglSkipNear ? 0 : extraNearOuter * extraNearOuter;
+    for (let i = 0; i < extraImpostorMaterials.length; i++) {
+      extraImpostorMaterials[i].uniforms.uInnerSq.value = extraImpInnerSq;
+    }
+    for (let i = 0; i < levelBuckets.length; i++) {
+      const b = levelBuckets[i];
+      if (b.isImpostor || b.level > 1) continue;
+      if (highAglSkipNear) {
+        b.mesh.visible = false;
+        b.dirty = false;
+      } else {
+        b.mesh.visible = b.count > 0 && bucketCanShow(b);
+      }
+    }
+    for (let i = 0; i < extraBuckets.length; i++) {
+      const b = extraBuckets[i];
+      if (b.isImpostor) {
+        b.mesh.visible = b.count > 0 && bucketCanShow(b);
+      } else {
+        b.mesh.visible = highAglSkipNear ? false : (b.count > 0 && bucketCanShow(b));
+      }
+    }
+    if (resync && planted) {
+      syncActive(planted.eye, planted.bearing, false, false, isLiveScene() || activeFastFlight);
+      if (buildQueue.length > 0 || inFlightChunks.size > 0) void ensurePump();
+    }
+  };
+
   function plant(eye: { x: number; z: number }, bearing: number) {
+    activeFastFlight = false;
+    followFastFlight = false;
+    followHighAgl = false;
+    applyHighAglSkip(false, false);
     pumpRunId++;
     inFlightChunks.clear();
     invalidatedInFlight.clear();
@@ -4339,10 +4511,14 @@ export function createVoxelForest(
       const rec = buildChunkSync(levels[item.level], item.cx, item.cz, item.box, bounds);
       commitChunk(rec, true);
     }
-    flushDirtyBuckets();
+    flushDirtyBuckets(false);
   }
 
   function plantAsync(eye: { x: number; z: number }, bearing: number): Promise<void> {
+    activeFastFlight = false;
+    followFastFlight = false;
+    followHighAgl = false;
+    applyHighAglSkip(false, false);
     planted = { eye: { x: eye.x, z: eye.z }, bearing };
     syncActive(eye, bearing);
     const pumpWork = ensurePump();
@@ -4352,6 +4528,10 @@ export function createVoxelForest(
   }
 
   function plantInitialAsync(eye: { x: number; z: number }, bearing: number, maxPriority = 4500): Promise<void> {
+    activeFastFlight = false;
+    followFastFlight = false;
+    followHighAgl = false;
+    applyHighAglSkip(false, false);
     planted = { eye: { x: eye.x, z: eye.z }, bearing };
     syncActive(eye, bearing);
     const effectiveMaxPriority = deferImpostorBakeAfterReady ? Math.min(maxPriority, 2000) : maxPriority;
@@ -4499,22 +4679,37 @@ export function createVoxelForest(
     return ensurePump();
   };
 
-  function follow(eye: { x: number; z: number }, bearing: number): Promise<void> | undefined {
+  function follow(
+    eye: { x: number; z: number },
+    bearing: number,
+    flight?: ForestFlightHint | boolean,
+  ): Promise<void> | undefined {
+    const hint = resolveFlightHint(flight, followHighAgl);
+    followFastFlight = hint.fastFlight;
+    followHighAgl = hint.highAgl;
+    activeFastFlight = hint.fastFlight;
+    const prevHighAgl = highAglSkipNear;
+    applyHighAglSkip(hint.highAgl, false);
+
     uForestEye.value.set(eye.x, eye.z);
-    maybeRepackExtraForEye(eye.x, eye.z);
+    maybeRepackExtraForEye(
+      eye.x,
+      eye.z,
+      activeFastFlight ? FAST_FLIGHT_EXTRA_REPACK_MOVE_DIST : EXTRA_REPACK_MOVE_DIST,
+    );
     if (!deferImpostorBakeAfterReady && impostorAtlas && !impostorAtlas.isBaked) {
       void ensureImpostorBaked();
     }
     maybeShrinkUnderutilizedBuckets();
-    const stepDist = quality > 0.75 ? 24 : 32;
+    const stepDist = activeFastFlight ? FAST_FLIGHT_STEP_DIST : (quality > 0.75 ? 24 : 32);
     const moved = !syncEye || Math.hypot(eye.x - syncEye.x, eye.z - syncEye.z) >= stepDist;
     const deltaBearing = Math.abs((((bearing - syncBearing) % 360) + 540) % 360 - 180);
     const turned = buildQueue.length > 0 && deltaBearing >= 25;
-    if (!moved && !turned) {
+    if (!moved && !turned && prevHighAgl === highAglSkipNear) {
       return undefined;
     }
     planted = { eye: { x: eye.x, z: eye.z }, bearing };
-    syncActive(eye, bearing);
+    syncActive(eye, bearing, false, false, isLiveScene() || activeFastFlight);
     return buildQueue.length > 0 || inFlightChunks.size > 0 ? ensurePump() : undefined;
   }
 
@@ -4549,19 +4744,14 @@ export function createVoxelForest(
     return ensurePump();
   }
 
-  /**
-   * Dynamically adapt LOD ring radii, tree shadow casting tier, and chunk cache memory limit
-   * to the active adaptive quality tier (0..4) without rebuilding cached chunks.
-   */
-  function setQualityTier(tier: number, cacheBytes?: number) {
-    const clamped = Math.max(0, Math.min(4, Math.round(tier)));
-    if (clamped === currentQualityTier) return;
-    currentQualityTier = clamped;
-
-    levels = forestLevelsForTier(quality, clamped);
+  const applyTierAndMobileConfig = (clamped: number, cacheBytes?: number) => {
+    const nextFine = forestFineStep(quality, mobileSafe);
+    const fineChanged = nextFine !== fine;
+    fine = nextFine;
+    levels = forestLevelsForTier(quality, clamped, mobileSafe);
     for (let l = 0; l < levels.length; l++) {
       const lv = levels[l];
-      const innerSq = lv.inner * lv.inner;
+      const innerSq = (highAglSkipNear && l === 2) ? 0 : lv.inner * lv.inner;
       const outerSq = lv.outer * lv.outer;
       const fallbackInnerSq = lv.fallbackInner * lv.fallbackInner;
       const mats = levelMaterials[l];
@@ -4573,7 +4763,7 @@ export function createVoxelForest(
       }
     }
 
-    const nextExtraNearOuter = clamped <= 1 ? EXTRA_NEAR_OUTER_MOBILE : EXTRA_NEAR_OUTER_DESKTOP;
+    const nextExtraNearOuter = (mobileSafe || clamped <= 1) ? EXTRA_NEAR_OUTER_MOBILE : EXTRA_NEAR_OUTER_DESKTOP;
     const extraCutoffChanged = nextExtraNearOuter !== extraNearOuter;
     extraNearOuter = nextExtraNearOuter;
     if (impostorAtlas) {
@@ -4585,13 +4775,13 @@ export function createVoxelForest(
       }
       for (let i = 0; i < extraImpostorMaterials.length; i++) {
         const u = extraImpostorMaterials[i].uniforms;
-        u.uInnerSq.value = reflectionModeActive ? 0 : extraNearOuterSq;
+        u.uInnerSq.value = (reflectionModeActive || highAglSkipNear) ? 0 : extraNearOuterSq;
         u.uOuterSq.value = farOuterSq;
       }
     }
 
-    // Tier 0: zero tree shadows; Tier 1: L0 (+ extra close trees) only; Tier 2+: L0 + L1-impostor + L2-impostor.
-    const nextMaxShadowLevel = clamped === 0 ? -2 : clamped === 1 ? 0 : 2;
+    // Mobile-safe & Tier 0: zero tree shadows; Tier 1: L0 (+ extra close trees) only; Tier 2+: L0 + L1-impostor + L2-impostor.
+    const nextMaxShadowLevel = mobileSafe ? -2 : (clamped === 0 ? -2 : clamped === 1 ? 0 : 2);
     const shadowTierChanged = nextMaxShadowLevel !== maxShadowLevel;
     maxShadowLevel = nextMaxShadowLevel;
 
@@ -4599,6 +4789,16 @@ export function createVoxelForest(
       typeof cacheBytes === 'number' && Number.isFinite(cacheBytes)
         ? Math.max(2 * 1024 * 1024, Math.round(cacheBytes))
         : TIER_CACHE_BYTES[clamped];
+
+    if (fineChanged) {
+      pumpRunId++;
+      inFlightChunks.clear();
+      invalidatedInFlight.clear();
+      notifyPump();
+      for (const rec of [...activeChunks.values()]) removeActiveRecord(rec);
+      cache.clear();
+      cachedBytes = 0;
+    }
 
     const extraShadowChanged = Boolean(impostorAtlas && extraCutoffChanged && shadowLevelAllowed(-1));
     if (shadowTierChanged) {
@@ -4614,12 +4814,12 @@ export function createVoxelForest(
     }
 
     if (planted) {
-      syncActive(planted.eye, planted.bearing, false, true);
+      syncActive(planted.eye, planted.bearing, false, true, isLiveScene() || activeFastFlight);
       if (buildQueue.length > 0 || inFlightChunks.size > 0) {
         void ensurePump();
       }
     } else {
-      flushDirtyBuckets();
+      flushDirtyBuckets(false);
       evictLru();
     }
 
@@ -4627,6 +4827,29 @@ export function createVoxelForest(
       flushShadowCommit(true);
     }
     maybeShrinkUnderutilizedBuckets();
+  };
+
+  /**
+   * Dynamically adapt LOD ring radii, tree shadow casting tier, and chunk cache memory limit
+   * to the active adaptive quality tier (0..4) without rebuilding cached chunks.
+   */
+  function setQualityTier(tier: number, cacheBytes?: number) {
+    const clamped = Math.max(0, Math.min(4, Math.round(tier)));
+    if (clamped === currentQualityTier) return;
+    currentQualityTier = clamped;
+    applyTierAndMobileConfig(clamped, cacheBytes);
+  }
+
+  /**
+   * Toggle mobile-safe forest mode: keeps 3D tree shadows disabled (`maxShadowLevel = -2`),
+   * uses mobile-tight ring radii (`MOBILE_TIER_OUTERS`), and switches to a 12 m fine grid.
+   */
+  function setMobileSafeMode(coarse: boolean) {
+    const next = Boolean(coarse);
+    if (next === mobileSafe) return;
+    mobileSafe = next;
+    const effectiveTier = currentQualityTier ?? (quality >= 0.95 ? 3 : quality > 0.75 ? 2 : 1);
+    applyTierAndMobileConfig(effectiveTier);
   }
 
   /**
@@ -4641,7 +4864,7 @@ export function createVoxelForest(
       if (b.isShadow || b.level > 1) continue;
       b.mesh.visible = active ? false : b.count > 0 && bucketCanShow(b);
     }
-    const extraImpInnerSq = active ? 0 : extraNearOuter * extraNearOuter;
+    const extraImpInnerSq = (active || highAglSkipNear) ? 0 : extraNearOuter * extraNearOuter;
     for (let i = 0; i < extraImpostorMaterials.length; i++) {
       extraImpostorMaterials[i].uniforms.uInnerSq.value = extraImpInnerSq;
     }
@@ -4671,11 +4894,23 @@ export function createVoxelForest(
    * changes FOV, or tilts steep, skipping unchanged buckets and appending newly-entered chunks without full re-uploads.
    * Layer-1 shadow buckets are never cone-culled so off-screen trees continue casting sun shadows into view.
    */
-  function updateView(camera: THREE.PerspectiveCamera) {
+  function updateView(camera: THREE.PerspectiveCamera, flight?: ForestFlightHint | boolean) {
+    const hint =
+      flight !== undefined
+        ? resolveFlightHint(flight, highAglSkipNear)
+        : { fastFlight: followFastFlight, highAgl: followHighAgl };
+    activeFastFlight = hint.fastFlight;
+    applyHighAglSkip(hint.highAgl, true);
+    const budgeted = isLiveScene() || hint.fastFlight;
+
     if (dirtyFlushScheduled) {
-      flushDirtyBuckets();
+      flushDirtyBuckets(budgeted);
     }
-    maybeRepackExtraForEye(uForestEye.value.x, uForestEye.value.y);
+    maybeRepackExtraForEye(
+      uForestEye.value.x,
+      uForestEye.value.y,
+      hint.fastFlight ? FAST_FLIGHT_EXTRA_REPACK_MOVE_DIST : EXTRA_REPACK_MOVE_DIST,
+    );
     maybeShrinkUnderutilizedBuckets();
     camera.getWorldDirection(viewTmpDir);
     const steep = Math.abs(viewTmpDir.y) > 0.78;
@@ -4689,8 +4924,10 @@ export function createVoxelForest(
     const nextCos = Math.cos(alpha);
     const nextX = camera.position.x;
     const nextZ = camera.position.z;
-    const movedNear = !viewConeActive || Math.hypot(nextX - viewEyeX, nextZ - viewEyeZ) >= VIEW_CONE_MOVE_DIST;
-    const movedFar = !viewConeActive || Math.hypot(nextX - viewFarEyeX, nextZ - viewFarEyeZ) >= VIEW_CONE_FAR_MOVE_DIST;
+    const nearMoveDist = hint.fastFlight ? FAST_FLIGHT_VIEW_CONE_MOVE_DIST : VIEW_CONE_MOVE_DIST;
+    const farMoveDist = hint.fastFlight ? FAST_FLIGHT_VIEW_CONE_FAR_MOVE_DIST : VIEW_CONE_FAR_MOVE_DIST;
+    const movedNear = !viewConeActive || Math.hypot(nextX - viewEyeX, nextZ - viewEyeZ) >= nearMoveDist;
+    const movedFar = !viewConeActive || Math.hypot(nextX - viewFarEyeX, nextZ - viewFarEyeZ) >= farMoveDist;
     const turned = !viewConeActive || fx * viewFwdX + fz * viewFwdZ < VIEW_CONE_TURN_COS;
     const fovChanged = !viewConeActive || Math.abs(nextCos - viewCosA) > 0.05;
     const steepChanged = !viewConeActive || steep !== viewSteep;
@@ -4710,9 +4947,10 @@ export function createVoxelForest(
     }
     for (let i = 0; i < levelBuckets.length; i++) {
       const b = levelBuckets[i];
+      if (highAglSkipNear && !b.isImpostor && b.level <= 1) continue;
       if (!b.isShadow && (updateFar || b.level <= 2)) b.dirty = true;
     }
-    flushDirtyBuckets();
+    flushDirtyBuckets(budgeted);
   }
 
   function restored() {
@@ -4723,6 +4961,10 @@ export function createVoxelForest(
   function dispose() {
     disposed = true;
     dirtyFlushScheduled = false;
+    if (dirtyFlushRaf !== 0 && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(dirtyFlushRaf);
+      dirtyFlushRaf = 0;
+    }
     cancelPlant();
     workerClient?.dispose();
     workerClient = null;
@@ -4786,6 +5028,7 @@ export function createVoxelForest(
     contains,
     refreshExclusions,
     setQualityTier,
+    setMobileSafeMode,
     setReflectionMode,
     setShadowRegion,
     updateView,

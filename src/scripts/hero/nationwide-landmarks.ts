@@ -62,7 +62,8 @@ export interface NationwideLandmarksController {
     camY?: number,
   ): void;
   setCollider(collider: BuildingColliderWorld | null): void;
-  prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void;
+  getWarmupGroup(): THREE.Group;
+  prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera, targetScene?: THREE.Scene): Promise<void>;
   getMountedIds(): NationwideLandmarkId[];
   getPendingCount(): number;
   getLightRig(): VoxelLightRig;
@@ -1168,22 +1169,35 @@ export function createNationwideLandmarks(
     }
   }
 
-  function prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
-    if (disposed) return;
+  async function prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera, targetScene?: THREE.Scene): Promise<void> {
+    if (disposed || !renderer || renderer.getContext?.()?.isContextLost?.()) return;
+    const scratch = new THREE.Scene();
+    scratch.add(...getWarmupGroup().children);
+    if (!targetScene) scratch.add(new THREE.DirectionalLight(), new THREE.HemisphereLight());
+    try {
+      if (renderer.compileAsync) {
+        await renderer.compileAsync(scratch, camera, targetScene ?? scratch);
+      } else {
+        renderer.compile(scratch, camera, targetScene ?? scratch);
+      }
+    } finally {
+      for (const proxy of scratch.children) {
+        if (proxy instanceof THREE.Mesh || proxy instanceof THREE.Points) proxy.geometry.dispose();
+      }
+    }
+  }
+
+  function getWarmupGroup(): THREE.Group {
     const dummyGeo = new THREE.BufferGeometry();
     dummyGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
     dummyGeo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
     dummyGeo.setAttribute('aColor', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
     dummyGeo.setAttribute('aVoxel', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1, 0], 4));
+    dummyGeo.setAttribute('color', dummyGeo.getAttribute('aColor'));
     const dummyMesh = new THREE.Mesh(dummyGeo, baseMaterial);
-    const scratchScene = new THREE.Scene();
-    scratchScene.add(dummyMesh);
-    try {
-      renderer.compile(scratchScene, camera);
-    } finally {
-      scratchScene.remove(dummyMesh);
-      dummyGeo.dispose();
-    }
+    dummyMesh.frustumCulled = false;
+    dummyMesh.layers.enable(SHADOW_LAYER);
+    return new THREE.Group().add(dummyMesh);
   }
 
   function update(
@@ -1378,6 +1392,7 @@ export function createNationwideLandmarks(
     group,
     update,
     setCollider,
+    getWarmupGroup,
     prepareShaders,
     getMountedIds,
     getPendingCount,

@@ -958,6 +958,11 @@ export interface BuildVoxelTerrainOptions {
   /** Initial quality tier (0..4). Tier 0-1 enables lite 2-ring terrace profile, stride=2 coarse base tiles, and 1-entry cache cap. */
   tier?: number;
   /**
+   * Mobile-safe coarse mode: keeps base terrain at stride=2 and terrace shell on the compact 2-ring lite profile
+   * even when adaptive quality promotes to Tier 2+ on mobile devices.
+   */
+  coarse?: boolean;
+  /**
    * When true, defer spawning `voxel-terrace.worker` and building the 3D terraced near shell
    * until `startTerraceWorker()` is called so Frame 1 stays free of worker boot overhead.
    * Defaults to `false`.
@@ -1011,8 +1016,9 @@ export function buildVoxelTerrain(
     options?.tier !== undefined && Number.isFinite(options.tier)
       ? Math.max(0, Math.min(4, Math.round(options.tier)))
       : null;
-  let liteMode = qualityTier !== null && qualityTier <= 1;
-  let tierCoarse = qualityTier !== null && qualityTier <= 1;
+  let mobileSafe = Boolean(options?.coarse);
+  let liteMode = mobileSafe || (qualityTier !== null && qualityTier <= 1);
+  let tierCoarse = mobileSafe || (qualityTier !== null && qualityTier <= 1);
   let reflectionActive = false;
 
   const sheets = tex.sheets ?? [{ id: 'city', box: tex.aerialCityBox, uv: [0, 0, 1, 1] as Box }];
@@ -1059,7 +1065,7 @@ export function buildVoxelTerrain(
     /** `(anchorX, anchorZ, activeFlag)` so the smooth base mesh yields cleanly underneath the 3D terraced shell. */
     uTerraceAnchor: { value: new THREE.Vector3(initialAnchor.x, initialAnchor.z, 0) },
     /** `(yieldInner, yieldOuter)` radial blend bounds matching either desktop 3-ring or mobile lite 2-ring terrace shell. */
-    uTerraceRadii: { value: new THREE.Vector2(1340, 1515) },
+    uTerraceRadii: { value: liteMode ? new THREE.Vector2(730, 875) : new THREE.Vector2(1340, 1515) },
   };
 
   const photos = (tex.photos ?? []).map((box) => ({
@@ -1230,6 +1236,7 @@ export function buildVoxelTerrain(
 
   const syncTerraceVisibility = () => {
     const active =
+      qualityTier !== 0 &&
       !reflectionActive &&
       !distantActive &&
       !highAltitudeHidden &&
@@ -1640,26 +1647,29 @@ export function buildVoxelTerrain(
   // Base terrain viewpoint caching & streaming hooks (100% compatible with `buildTerrain`)
   const cache = new Map<string, Float32Array>([[`${center.x},${center.z}`, pos]]);
   const effectiveCacheCap = () =>
-    qualityTier !== null ? (qualityTier <= 1 ? 1 : 2) : (segments <= 420 ? 1 : 2);
+    mobileSafe || (qualityTier !== null && qualityTier <= 1)
+      ? 1
+      : qualityTier !== null
+        ? 2
+        : (segments <= 420 ? 1 : 2);
   let requestedCacheLimit = effectiveCacheCap();
   let cacheLimit = requestedCacheLimit;
   const trimCache = () => {
     while (cache.size > cacheLimit) cache.delete(cache.keys().next().value!);
   };
 
-  /** Apply quality tier (0..4): switches Tier 0-1 to lite 2-ring terrace profile, stride=2 base tiles, and 1-entry cache cap. */
-  const setQualityTier = (tier: number) => {
-    const clamped = Math.max(0, Math.min(4, Math.round(Number.isFinite(tier) ? tier : 2)));
+  const applyTerrainQualityMode = () => {
     const prevLite = liteMode;
-    qualityTier = clamped;
-    liteMode = clamped <= 1;
-    tierCoarse = clamped <= 1;
+    const lowTier = qualityTier !== null && qualityTier <= 1;
+    liteMode = lowTier || mobileSafe;
+    tierCoarse = lowTier || mobileSafe;
     cacheLimit = Math.min(requestedCacheLimit, effectiveCacheCap());
     trimCache();
     tilesApi.setCoarseMode(reflectionActive || tierCoarse);
+    syncTerraceVisibility();
     if (liteMode !== prevLite && !disposed) {
       shellDirty = true;
-      if (terraceStarted && !highAltitudeHidden && !distantActive) {
+      if (qualityTier !== 0 && terraceStarted && !highAltitudeHidden && !distantActive) {
         if (worker) {
           scheduleDebouncedWorkerBuild(latestEyeX, latestEyeZ, true, 16);
         } else {
@@ -1667,6 +1677,22 @@ export function buildVoxelTerrain(
         }
       }
     }
+  };
+
+  /** Apply quality tier (0..4): switches Tier 0-1 (or mobile-safe mode) to lite 2-ring terrace profile, stride=2 base tiles, and 1-entry cache cap. */
+  const setQualityTier = (tier: number, coarse?: boolean) => {
+    const clamped = Math.max(0, Math.min(4, Math.round(Number.isFinite(tier) ? tier : 2)));
+    qualityTier = clamped;
+    if (typeof coarse === 'boolean') mobileSafe = coarse;
+    applyTerrainQualityMode();
+  };
+
+  /** Toggle mobile-safe coarse terrain mode (keeps stride=2 base tiles & compact 2-ring terrace across adaptive tier promotions). */
+  const setMobileSafeMode = (coarse: boolean) => {
+    const next = Boolean(coarse);
+    if (next === mobileSafe) return;
+    mobileSafe = next;
+    applyTerrainQualityMode();
   };
   let generation = 0;
   const prepare = (c: { x: number; z: number }, anchored = false) => {
@@ -1938,6 +1964,7 @@ export function buildVoxelTerrain(
     position,
     setDistant,
     setQualityTier,
+    setMobileSafeMode,
     setReflectionMode,
     setCoarseMode: tilesApi.setCoarseMode,
     setInnerOccludeRadius: tilesApi.setInnerOccludeRadius,
