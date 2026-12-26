@@ -1721,8 +1721,7 @@ interface ResidentTileEntry {
   yOffset: number;
   group: THREE.Group;
   waterMesh: THREE.Mesh | null;
-  waterSampleWx: number;
-  waterSampleWz: number;
+  waterSamplePoints: number[];
   waterBakedG: number;
   geometries: THREE.BufferGeometry[];
   geoBytes: number;
@@ -2055,14 +2054,18 @@ export function createNationwideCity(
 
   function syncWaterMeshElevation(
     waterMesh: THREE.Mesh | null,
-    sampleWx: number,
-    sampleWz: number,
+    samplePoints: readonly number[],
     waterBakedG: number,
     tileYOffset: number,
     groundAt: (wx: number, wz: number) => number,
   ): void {
-    if (!waterMesh) return;
-    const liveWaterG = Math.max(0, sampleGround(groundAt, sampleWx, sampleWz));
+    if (!waterMesh || samplePoints.length < 2) return;
+    let minLiveG = Infinity;
+    for (let i = 0; i + 1 < samplePoints.length; i += 2) {
+      const g = sampleGround(groundAt, samplePoints[i], samplePoints[i + 1]);
+      if (g < minLiveG) minLiveG = g;
+    }
+    const liveWaterG = Number.isFinite(minLiveG) ? Math.max(0, minLiveG) : 0;
     waterMesh.position.y = (liveWaterG - waterBakedG) - tileYOffset;
   }
 
@@ -2074,7 +2077,7 @@ export function createNationwideCity(
     const deltaY = newG - entry.bakedGroundY;
     if (Math.abs(deltaY) <= GROUND_RESEAT_EPS_M) {
       if (entry.waterMesh) {
-        syncWaterMeshElevation(entry.waterMesh, entry.waterSampleWx, entry.waterSampleWz, entry.waterBakedG, entry.yOffset, groundAt);
+        syncWaterMeshElevation(entry.waterMesh, entry.waterSamplePoints, entry.waterBakedG, entry.yOffset, groundAt);
       }
       return false;
     }
@@ -2083,7 +2086,7 @@ export function createNationwideCity(
     entry.bakedGroundY = newG;
     entry.group.position.y = entry.yOffset;
     if (entry.waterMesh) {
-      syncWaterMeshElevation(entry.waterMesh, entry.waterSampleWx, entry.waterSampleWz, entry.waterBakedG, entry.yOffset, groundAt);
+      syncWaterMeshElevation(entry.waterMesh, entry.waterSamplePoints, entry.waterBakedG, entry.yOffset, groundAt);
     }
     if (entry.roadPathEntry) entry.roadPathEntry.yOffset = entry.yOffset;
     if (entry.colliderSourceId && entry.rawColliders) {
@@ -2555,26 +2558,33 @@ export function createNationwideCity(
 
     const waterGeo = tile.water ? waterMeshToBufferGeometry(tile.water) : null;
     let waterMesh: THREE.Mesh | null = null;
-    let waterSampleWx = tile.centerWx;
-    let waterSampleWz = tile.centerWz;
+    const waterSamplePoints: number[] = [];
     let waterBakedG = 0;
     if (waterGeo && tile.water) {
       const wPos = tile.water.positions;
       let minWy = Infinity;
-      let minLx = 0;
-      let minLz = 0;
-      for (let i = 0; i + 2 < wPos.length; i += 3) {
-        const wy = wPos[i + 1];
-        if (wy < minWy) {
-          minWy = wy;
-          minLx = wPos[i];
-          minLz = wPos[i + 2];
-        }
+      for (let i = 1; i < wPos.length; i += 3) {
+        if (wPos[i] < minWy) minWy = wPos[i];
       }
       if (Number.isFinite(minWy)) {
-        waterSampleWx = tile.centerWx + minLx;
-        waterSampleWz = tile.centerWz + minLz;
         waterBakedG = Math.max(0, minWy - 0.16);
+        const lowIndices: number[] = [];
+        const tolY = minWy + 0.25;
+        for (let i = 0; i + 2 < wPos.length; i += 3) {
+          if (wPos[i + 1] <= tolY) lowIndices.push(i);
+        }
+        const maxSamples = 8;
+        if (lowIndices.length <= maxSamples) {
+          for (let k = 0; k < lowIndices.length; k++) {
+            const idx = lowIndices[k];
+            waterSamplePoints.push(tile.centerWx + wPos[idx], tile.centerWz + wPos[idx + 2]);
+          }
+        } else {
+          for (let k = 0; k < maxSamples; k++) {
+            const idx = lowIndices[Math.floor((k * lowIndices.length) / maxSamples)];
+            waterSamplePoints.push(tile.centerWx + wPos[idx], tile.centerWz + wPos[idx + 2]);
+          }
+        }
       }
       geoBytes += estimateGeometryByteSize([tile.water.positions, tile.water.indices]);
       waterMesh = new THREE.Mesh(waterGeo, waterMat);
@@ -2599,7 +2609,7 @@ export function createNationwideCity(
         bakedGroundY = liveG;
       }
       if (waterMesh) {
-        syncWaterMeshElevation(waterMesh, waterSampleWx, waterSampleWz, waterBakedG, yOffset, lastGroundAt);
+        syncWaterMeshElevation(waterMesh, waterSamplePoints, waterBakedG, yOffset, lastGroundAt);
       }
     }
 
@@ -2641,8 +2651,7 @@ export function createNationwideCity(
       yOffset,
       group: tileGroup,
       waterMesh,
-      waterSampleWx,
-      waterSampleWz,
+      waterSamplePoints,
       waterBakedG,
       geometries,
       geoBytes,
