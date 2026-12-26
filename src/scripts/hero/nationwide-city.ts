@@ -1067,6 +1067,33 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
                   ao *= mix(1.0, mix(winNormY > .70 ? .50 : .64, .88, frameCov), winMask);
                   glassSpecMask = paneCov * 1.02;
                 }
+
+                // Vertical Japanese commercial street signboards (sode-kanban) on lower 2F-5F pilasters
+                if (hasStorefront && vy > shopH + .25 && vy < min(topH - 1.1, 18.5) && closeFade > .02) {
+                  float colSeed = hash12(vec2(bayId.x, seed * 37.1));
+                  if (colSeed > .64) {
+                    float sbX = (1. - smoothstep(.11 - min(fwB.x, .03), .12 + fwB.x, f.x))
+                              * smoothstep(.015, .03 + fwB.x, f.x);
+                    float sbY = smoothstep(.16 - min(fwB.y, .04), .19 + fwB.y, f.y)
+                              * (1. - smoothstep(.84 - min(fwB.y, .04), .87 + fwB.y, f.y));
+                    float sbMask = sbX * sbY * closeFade * (1. - max(tinyX, tinyY));
+                    if (sbMask > .01) {
+                      float palS = fract(colSeed * 19.7 + bayId.y * .37);
+                      vec3 sbCol =
+                        palS < .22 ? vec3(.64, .11, .10) :
+                        palS < .44 ? vec3(.09, .24, .56) :
+                        palS < .66 ? vec3(.78, .74, .66) :
+                        palS < .84 ? vec3(.76, .48, .08) :
+                                     vec3(.09, .42, .24);
+                      albedo = mix(albedo, sbCol, sbMask * .92);
+                      ao = mix(ao, .96, sbMask * .75);
+                      if (uCity > .05) {
+                        float sbDistFade = mix(1.0, .26, smoothstep(220., 950., camDist));
+                        emit += sbCol * (sbMask * .55 * mix(1.0, .28, shopLateDim) * sbDistFade * nightOn);
+                      }
+                    }
+                  }
+                }
               }
             } else {
               // Residential Houses (archKind == 0): two-tone 1F/2F split, horizontal siding/stucco grain,
@@ -1235,19 +1262,28 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
           lit *= compressed / litPeak;
         }
 
-        // View-dependent Fresnel sky reflection + crisp solar glint on architectural glass windows
-        if (glassSpecMask > .001 && uCity < .99) {
+        // View-dependent Fresnel sky & sunlit cloud reflections + crisp solar/lunar glints on glass towers
+        if (glassSpecMask > .001) {
           vec3 viewW = normalize(vWorld - cameraPosition);
           float ndotv = clamp(dot(-viewW, n), 0., 1.);
           float omv = 1. - ndotv;
           float omv2 = omv * omv;
-          float fres = .08 + .62 * (omv2 * omv2 * omv);
+          float fres = .12 + .70 * (omv2 * omv2 * omv);
           vec3 reflDir = reflect(viewW, n);
+          float reflElev = reflDir.y;
           reflDir.y = clamp(reflDir.y + .06, .01, 1.);
           vec3 rNorm = normalize(reflDir);
           vec3 skyRefl = skyColor(rNorm);
-          float sunGlint = pow(max(dot(rNorm, uSunDir), 0.), 64.) * .55 * sh;
-          lit += (skyRefl * fres * .46 + uSunLight * sunGlint) * glassSpecMask * (1. - uCity);
+          // Crisp reflected cloud bands & urban horizon bounce on modern daytime glass facades
+          vec2 cUv = rNorm.xz / max(rNorm.y + .18, .18) * 2.15 + vec2(uTime * .0025, 0.);
+          float cBand = smoothstep(.42, .78, vnoise(cUv) * .62 + vnoise(cUv * 2.4 + 5.7) * .38)
+                      * smoothstep(.03, .30, rNorm.y);
+          skyRefl = mix(skyRefl, mix(uCloudLight * .96 + uHorizon * .24, uHorizon * .42, uCity), cBand * .44);
+          skyRefl = mix(skyRefl, uHorizon * .46 + vec3(.032, .038, .046), (1. - smoothstep(-.06, .06, reflElev)) * .58);
+          float dayBoost = 1. - uCity;
+          float sunGlint = pow(max(dot(rNorm, uSunDir), 0.), 52.) * .68 * sh * dayBoost;
+          float moonGlint = pow(max(dot(rNorm, uMoonDir), 0.), 64.) * 1.25 * uCity;
+          lit += (skyRefl * fres * mix(.22, .62, dayBoost) + uSunLight * sunGlint + uMoonLight * moonGlint) * glassSpecMask;
         }
 
         gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.);
@@ -1383,6 +1419,30 @@ function createNationwideRibbonMaterial(
               // Standard 2-lane street: crisp dashed white centerline
               float centerDash = (1. - smoothstep(.065 - min(aaX, .04), .065 + aaX, absAcross)) * dashMask * lineFade;
               baseCol = mix(baseCol, paintWhite, centerDash * .82);
+            }
+
+            // Procedural Japanese zebra crosswalks (oudan-hodou) & stop lines on urban avenues
+            if (halfW >= 4.4 && halfW < 12.5) {
+              float xwFade = (1. - smoothstep(260., 760., camDist)) * (1. - smoothstep(.16, .55, fwX));
+              if (xwFade > .005) {
+                float blockAlong = fract(along / 48.0) * 48.0;
+                float xwY = smoothstep(2.0 - aaY, 2.0 + aaY, blockAlong)
+                          * (1. - smoothstep(5.8 - aaY, 5.8 + aaY, blockAlong));
+                float xwSpan = 1. - smoothstep(edgeLinePos - .24 - aaX, edgeLinePos - .14 + aaX, absAcross);
+                float stripeF = fract((across + .45) / .90);
+                float stripeBar = smoothstep(.24 - min(fwX, .12), .26 + fwX, stripeF)
+                                * (1. - smoothstep(.74 - min(fwX, .12), .76 + fwX, stripeF));
+                float xwMask = xwY * xwSpan * stripeBar * xwFade;
+                // Left-hand-traffic stop bars (teishi-sen) cleanly flanking each crosswalk
+                float stopFwd = smoothstep(.25 - aaY, .35 + aaY, blockAlong)
+                              * (1. - smoothstep(.65 - aaY, .75 + aaY, blockAlong))
+                              * smoothstep(.20, .35 + aaX, across) * xwSpan;
+                float stopRev = smoothstep(7.05 - aaY, 7.15 + aaY, blockAlong)
+                              * (1. - smoothstep(7.45 - aaY, 7.55 + aaY, blockAlong))
+                              * smoothstep(.20, .35 + aaX, -across) * xwSpan;
+                float markMask = clamp(max(xwMask, max(stopFwd, stopRev) * xwFade), 0., 1.);
+                baseCol = mix(baseCol, paintWhite * 1.06, markMask * .86);
+              }
             }
           }
         } else if (vKind >= .5 && vKind < 1.5 && n.y > .5 && halfW > .2) {
