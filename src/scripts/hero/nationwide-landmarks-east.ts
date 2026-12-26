@@ -870,12 +870,12 @@ export function buildYokohamaIntercontinentalRaw(): RawVoxelMesh {
   const sailSilver = pal.add({ rgb: COL_EAST.sailSilver });
   const sailShadow = pal.add({ rgb: COL_EAST.sailShadow });
   const hotelGlass = pal.add({ rgb: COL_EAST.hotelGlass });
-  const winWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.55 });
-  const winAmber = pal.add({ rgb: COL_EAST.winAmber, emit: 1.35 });
-  const crownGlow = pal.add({ rgb: COL_EAST.crownGlow, emit: 1.95 });
-  const crownCyan = pal.add({ rgb: COL_EAST.crownCyan, emit: 1.80 });
-  const lampLed = pal.add({ rgb: VOXEL_PALETTE.lampLed, emit: 2.15 });
-  const goldStatue = pal.add({ rgb: COL_EAST.goldGlow, emit: 1.45 });
+  const winWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 0.85 });
+  const winAmber = pal.add({ rgb: COL_EAST.winAmber, emit: 0.72 });
+  const crownGlow = pal.add({ rgb: COL_EAST.crownGlow, emit: 1.15 });
+  const crownCyan = pal.add({ rgb: COL_EAST.crownCyan, emit: 1.10 });
+  const lampLed = pal.add({ rgb: VOXEL_PALETTE.lampLed, emit: 1.15 });
+  const goldStatue = pal.add({ rgb: COL_EAST.goldGlow, emit: 1.10 });
   const beaconRed = pal.add({ rgb: VOXEL_PALETTE.navRed, emit: 3.4, alwaysLit: true });
 
   const toY = (m: number) => skirtV + Math.round(m / s);

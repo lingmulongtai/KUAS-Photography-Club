@@ -243,7 +243,7 @@ test('Sprint perf, warmup, MVT viaduct exclusion, and nationwide planar reflecti
   assert.match(nwWaterSrc, /textureLod\(uPlanarTex, pUv, 0\.0\)/, 'nationwide-city MVT water samples uPlanarTex planar reflection');
 
   const nwCityMathSrc = readHero('nationwide-city-math.ts');
-  assert.match(nwCityMathSrc, /isViaduct &&\s*options\.isExcluded/, 'nationwide-city-math excludes MVT viaduct sub-steps inside landmark dioramas');
+  assert.match(nwCityMathSrc, /options\.isExcluded &&\s*\(options\.isExcluded\(info\.centerWx \+ \(sx0 \+ sx1\) \* 0\.5/, 'nationwide-city-math excludes MVT road/viaduct sub-steps inside landmark dioramas');
 
   const sceneSrc = readHero('scene.ts');
   assert.match(sceneSrc, /function needsFlightShadowShift/, 'scene.ts guards mid-flight shadow region shifts');

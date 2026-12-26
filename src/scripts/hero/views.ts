@@ -245,10 +245,10 @@ export const VIEWS = {
   // Nationwide Japan viewpoints (Kanto, Chubu, Hokkaido, Tohoku, Chugoku & Shikoku, Kyushu & Okinawa)
   tokyoSkytree:{ja:'東京スカイツリー',en:'Tokyo Skytree',eye:ahead(TOKYO_SKYTREE,222,1620),ref:TOKYO_SKYTREE,above:435,bearing:42,pitch:-9,orbit:{center:TOKYO_SKYTREE,targetHeight:300}},
   tokyoTower:{ja:'東京タワー',en:'Tokyo Tower',eye:ahead(TOKYO_TOWER,210,720),ref:TOKYO_TOWER,above:230,bearing:30,pitch:-10,orbit:{center:TOKYO_TOWER,targetHeight:150}},
-  /** Elevated ESE view across Shibuya Scramble Crossing, animated pedestrians, QFRONT video screen & SHIBUYA 109 dead ahead. */
-  shibuya:{ja:'渋谷・スクランブル',en:'Shibuya Scramble',eye:ahead(SHIBUYA,96,235),ref:SHIBUYA,above:86,bearing:276,pitch:-19,orbit:{center:SHIBUYA,targetHeight:22}},
-  /** WSW temple approach across Senso-ji Kaminarimon, Five-Story Pagoda & Hondo with Tokyo Skytree rising beyond Sumida River. */
-  asakusa:{ja:'浅草・浅草寺 雷門',en:'Asakusa · Senso-ji & Kaminarimon',eye:ahead(ASAKUSA,252,175),ref:ASAKUSA,above:48,bearing:72,pitch:-9,orbit:{center:ASAKUSA,targetHeight:16}},
+  /** Close ESE perch directly over the crossing framing all 5 crosswalks, animated pedestrians, QFRONT video screen & SHIBUYA 109. */
+  shibuya:{ja:'渋谷・スクランブル',en:'Shibuya Scramble',eye:ahead(SHIBUYA,94,132),ref:SHIBUYA,above:56,bearing:274,pitch:-22,orbit:{center:SHIBUYA,targetHeight:16}},
+  /** Clear temple approach framing Kaminarimon, Five-Story Pagoda & Hondo with the full 634 m Tokyo Skytree spire on the right. */
+  asakusa:{ja:'浅草・浅草寺 雷門',en:'Asakusa · Senso-ji & Kaminarimon',eye:ahead(ASAKUSA,264,148),ref:ASAKUSA,above:44,bearing:84,pitch:-7,orbit:{center:ASAKUSA,targetHeight:16}},
   /** Oblique Tokyo Bay approach across Rainbow Bridge framing Odaiba's Fuji TV Sphere behind the span. */
   rainbowBridge:{ja:'お台場・レインボーブリッジ',en:'Odaiba · Rainbow Bridge',eye:ahead(RAINBOW_BRIDGE,332,1420),ref:RAINBOW_BRIDGE,above:260,bearing:152,pitch:-8,orbit:{center:RAINBOW_BRIDGE,targetHeight:65}},
   haneda:{ja:'羽田空港',en:'Haneda Airport',eye:ahead(HANEDA,140,2200),ref:HANEDA,above:480,bearing:320,pitch:-12,orbit:{center:HANEDA,targetHeight:24}},
@@ -267,29 +267,30 @@ export const VIEWS = {
   fujiBenifuji: { ja: '本栖湖・紅富士（逆さ富士）', en: 'Lake Motosu · Red Mt. Fuji', ...fujiView(35.4755, 138.5735, 0, 14, 2.0, 18) },
   fujiShinkansen: { ja: '富士山 × 東海道新幹線', en: 'Mt. Fuji · Tokaido Shinkansen', ...fujiView(35.1456, 138.7274, 42, 3.8, 3.0, 15), bearing: 0 },
   fujiUnkai: { ja: '富士山・朝焼け雲海', en: 'Mt. Fuji · Sea of Clouds', ...fujiView(35.3450, 138.9550, 0, 1360, 0.4, 20) },
-  shirakawago:{ja:'白川郷・合掌造り集落',en:'Shirakawa-go Gassho Village',eye:ahead(SHIRAKAWAGO,198,132),ref:SHIRAKAWAGO,above:38,bearing:18,pitch:-14,orbit:{center:SHIRAKAWAGO,targetHeight:7}},
-  matsumotoCastle:{ja:'松本城',en:'Matsumoto Castle',eye:ahead(MATSUMOTO_CASTLE,198,132),ref:MATSUMOTO_CASTLE,above:38,bearing:18,pitch:-13,orbit:{center:MATSUMOTO_CASTLE,targetHeight:14}},
-  kanazawa:{ja:'金沢・兼六園',en:'Kanazawa · Kenrokuen',eye:ahead(KANAZAWA,174,94),ref:KANAZAWA,above:26,bearing:354,pitch:-13,orbit:{center:KANAZAWA,targetHeight:7}},
-  nagoyaCastle:{ja:'名古屋城',en:'Nagoya Castle',eye:ahead(NAGOYA_CASTLE,208,265),ref:NAGOYA_CASTLE,above:92,bearing:28,pitch:-15,orbit:{center:NAGOYA_CASTLE,targetHeight:26}},
+  shirakawago:{ja:'白川郷・合掌造り集落',en:'Shirakawa-go Gassho Village',eye:ahead(SHIRAKAWAGO,198,86),ref:SHIRAKAWAGO,above:26,bearing:18,pitch:-14,orbit:{center:SHIRAKAWAGO,targetHeight:6}},
+  matsumotoCastle:{ja:'松本城',en:'Matsumoto Castle',eye:ahead(MATSUMOTO_CASTLE,198,112),ref:MATSUMOTO_CASTLE,above:32,bearing:18,pitch:-13,orbit:{center:MATSUMOTO_CASTLE,targetHeight:14}},
+  kanazawa:{ja:'金沢・兼六園',en:'Kanazawa · Kenrokuen',eye:ahead(KANAZAWA,174,68),ref:KANAZAWA,above:20,bearing:354,pitch:-13,orbit:{center:KANAZAWA,targetHeight:6}},
+  nagoyaCastle:{ja:'名古屋城',en:'Nagoya Castle',eye:ahead(NAGOYA_CASTLE,208,225),ref:NAGOYA_CASTLE,above:78,bearing:28,pitch:-15,orbit:{center:NAGOYA_CASTLE,targetHeight:24}},
   centrair:{ja:'中部国際空港セントレア',en:'Chubu Centrair Intl Airport',eye:ahead(CENTRAIR,145,2100),ref:CENTRAIR,above:450,bearing:325,pitch:-12,orbit:{center:CENTRAIR,targetHeight:22}},
-  sapporo:{ja:'札幌・大通公園',en:'Sapporo · Odori Park',eye:ahead(SAPPORO,265,860),ref:SAPPORO,above:225,bearing:85,pitch:-12,orbit:{center:SAPPORO,targetHeight:68}},
+  /** Straight down Sapporo's wide open Odori Park centerline (tilted 14.5° ENE) directly toward Sapporo TV Tower. */
+  sapporo:{ja:'札幌・大通公園',en:'Sapporo · Odori Park',eye:ahead(SAPPORO,255.5,420),ref:SAPPORO,above:96,bearing:75.5,pitch:-8,orbit:{center:SAPPORO,targetHeight:56}},
   newChitose:{ja:'新千歳空港',en:'New Chitose Airport',eye:ahead(NEW_CHITOSE,145,2200),ref:NEW_CHITOSE,above:460,bearing:325,pitch:-12,orbit:{center:NEW_CHITOSE,targetHeight:22}},
   /** Observatory panorama from Mt. Hakodate looking across Hakodate's hourglass isthmus toward Goryokaku Tower. */
   hakodate:{ja:'函館山',en:'Mt. Hakodate',eye:HAKODATE,ref:HAKODATE,above:85,bearing:47,sweep:[-18,18],pitch:-8},
   /** Tower-side elevated vantage showcasing Goryokaku's 5-pointed cherry-lined star fort, moat & Bugyosho hall. */
   goryokaku:{ja:'函館・五稜郭',en:'Hakodate · Goryokaku Star Fort',eye:ahead(GORYOKAKU,222,330),ref:GORYOKAKU,above:148,bearing:42,pitch:-23,orbit:{center:GORYOKAKU,targetHeight:10}},
-  /** Aoba Castle cliffside terrace framing Date Masamune overlooking Hirose River & Sendai's skyline. */
-  sendai:{ja:'仙台・青葉城跡（伊達政宗）',en:'Sendai · Aoba Castle & Date Masamune',eye:ahead(SENDAI,252,72),ref:SENDAI,above:24,bearing:72,pitch:-8,orbit:{center:SENDAI,targetHeight:11}},
+  /** Heroic 3/4 side profile of Date Masamune & Aoba Castle ramparts overlooking Hirose River & Sendai's skyline. */
+  sendai:{ja:'仙台・青葉城跡（伊達政宗）',en:'Sendai · Aoba Castle & Date Masamune',eye:ahead(SENDAI,218,56),ref:SENDAI,above:22,bearing:38,pitch:-8,orbit:{center:SENDAI,targetHeight:11}},
   sendaiAirport:{ja:'仙台空港',en:'Sendai Airport',eye:ahead(SENDAI_AIRPORT,155,1900),ref:SENDAI_AIRPORT,above:420,bearing:335,pitch:-12,orbit:{center:SENDAI_AIRPORT,targetHeight:20}},
   /** Close sea approach through Itsukushima's floating Grand Torii straight into the vermilion shrine corridors & hilltop pagoda. */
-  miyajima:{ja:'宮島・厳島神社',en:'Miyajima · Itsukushima Shrine',eye:ahead(MIYAJIMA,324,540),ref:MIYAJIMA,above:115,bearing:144,pitch:-11,orbit:{center:MIYAJIMA,targetHeight:14}},
+  miyajima:{ja:'宮島・厳島神社',en:'Miyajima · Itsukushima Shrine',eye:ahead(MIYAJIMA,324,380),ref:MIYAJIMA,above:72,bearing:144,pitch:-9,orbit:{center:MIYAJIMA,targetHeight:12}},
   hiroshimaDome:{ja:'広島・原爆ドーム',en:'Hiroshima Peace Memorial Dome',eye:ahead(HIROSHIMA_DOME,222,118),ref:HIROSHIMA_DOME,above:28,bearing:42,pitch:-10,orbit:{center:HIROSHIMA_DOME,targetHeight:11}},
-  matsuyama:{ja:'道後温泉本館・松山',en:'Dogo Onsen · Matsuyama',eye:ahead(MATSUYAMA,196,102),ref:MATSUYAMA,above:28,bearing:16,pitch:-11,orbit:{center:MATSUYAMA,targetHeight:11}},
+  matsuyama:{ja:'道後温泉本館・松山',en:'Dogo Onsen · Matsuyama',eye:ahead(MATSUYAMA,212,82),ref:MATSUYAMA,above:26,bearing:32,pitch:-12,orbit:{center:MATSUYAMA,targetHeight:11}},
   hiroshimaAirport:{ja:'広島空港',en:'Hiroshima Airport',eye:ahead(HIROSHIMA_AIRPORT,165,1950),ref:HIROSHIMA_AIRPORT,above:420,bearing:345,pitch:-12,orbit:{center:HIROSHIMA_AIRPORT,targetHeight:20}},
-  fukuoka:{ja:'福岡タワー・博多湾',en:'Fukuoka Tower · Hakata Bay',eye:ahead(FUKUOKA,330,880),ref:FUKUOKA,above:245,bearing:150,pitch:-11,orbit:{center:FUKUOKA,targetHeight:110}},
+  fukuoka:{ja:'福岡タワー・博多湾',en:'Fukuoka Tower · Hakata Bay',eye:ahead(FUKUOKA,310,920),ref:FUKUOKA,above:235,bearing:130,pitch:-11,orbit:{center:FUKUOKA,targetHeight:95}},
   fukuokaAirport:{ja:'福岡空港',en:'Fukuoka Airport',eye:ahead(FUKUOKA_AIRPORT,175,1950),ref:FUKUOKA_AIRPORT,above:430,bearing:355,pitch:-12,orbit:{center:FUKUOKA_AIRPORT,targetHeight:22}},
   sakurajima:{ja:'鹿児島・桜島',en:'Kagoshima · Sakurajima',eye:SAKURAJIMA_VIEW,ref:SAKURAJIMA_VIEW,above:52,bearing:bearingTo(SAKURAJIMA_VIEW,SAKURAJIMA_SUMMIT),sweep:[-22,22],pitch:-1.2},
-  naha:{ja:'那覇・首里城',en:'Naha · Shuri Castle',eye:ahead(NAHA,252,168),ref:NAHA,above:54,bearing:72,pitch:-14,orbit:{center:NAHA,targetHeight:11}},
+  naha:{ja:'那覇・首里城',en:'Naha · Shuri Castle',eye:ahead(NAHA,248,118),ref:NAHA,above:40,bearing:68,pitch:-14,orbit:{center:NAHA,targetHeight:10}},
   nahaAirport:{ja:'那覇空港',en:'Naha Airport',eye:ahead(NAHA_AIRPORT,240,2100),ref:NAHA_AIRPORT,above:440,bearing:60,pitch:-12,orbit:{center:NAHA_AIRPORT,targetHeight:22}},
 } satisfies Record<string, ViewDef>;
 
