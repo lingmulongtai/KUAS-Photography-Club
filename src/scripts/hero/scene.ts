@@ -2995,7 +2995,8 @@ export function createHero(
         const railways = await voxel.buildRailwaysAsync(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
           transportLines.length?meta.basinTransport?.trackBox:undefined);
         await prepare(railways.group);
-        addFrozen(basinLod.detail, railways.group);
+        basinLod.detail.add(railways.group);
+        freezeStaticObject(railways.group);
         railDrive=railways.update;
         railFleet=railways.fleet;
         shadow.invalidate();

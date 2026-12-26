@@ -138,8 +138,8 @@ export const SHINKANSEN_CORRIDORS: readonly ShinkansenCorridorSpec[] = Object.fr
     speedMps: 62,
     carsPerTrain: 8,
     waypoints: [
-      [35.6812, 139.7671],
-      [35.6750, 139.7634],
+      [35.6812, 139.7685],
+      [35.6750, 139.7652],
       [35.6555, 139.7570],
       [35.6285, 139.7387],
       [35.6015, 139.7218],
@@ -1518,11 +1518,11 @@ const SHIBUYA_PEDESTRIANS: ShibuyaPedestrianTable = (() => {
     const sx = corner === 1 || corner === 3 ? 1 : -1;
     const sz = corner === 2 || corner === 3 ? 1 : -1;
     if (corner === 3) {
-      // SE (Hachiko Square): greenery occupies [15.625..24.375, 15.625..24.375], so group along L-shaped curb apron
+      // SE (Hachiko Square): granite planter starts at 14.375 m; keep waiting apron strictly inside [13.35..14.20]
       const onWestStrip = u1 < 0.5;
       const t = onWestStrip ? u1 * 2 : (u1 - 0.5) * 2;
-      const rx = onWestStrip ? 13.35 + u2 * 1.45 : 13.35 + t * 4.6;
-      const rz = onWestStrip ? 13.35 + t * 4.6 : 13.35 + u2 * 1.45;
+      const rx = onWestStrip ? 13.35 + u2 * 0.85 : 13.35 + t * 4.6;
+      const rz = onWestStrip ? 13.35 + t * 4.6 : 13.35 + u2 * 0.85;
       return avoidPoles(rx, rz, 1, 1);
     }
     // NW (109), NE (QFRONT), SW (Center-Gai): open sidewalk apron [13.35..15.25] along both edges

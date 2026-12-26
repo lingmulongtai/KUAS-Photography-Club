@@ -1779,12 +1779,28 @@ export function compileMvtVoxelTile(
       const segLen = Math.hypot(bx - ax, bz - az);
       if (segLen < 0.35) continue;
 
+      const subSteps = Math.max(1, Math.min(8, Math.ceil(segLen / 30)));
+
       if (curPathPts) {
-        const trafficExcluded =
-          activeRoadExcluded &&
-          (activeRoadExcluded(info.centerWx + (ax + bx) * 0.5, info.centerWz + (az + bz) * 0.5) ||
-            activeRoadExcluded(info.centerWx + ax, info.centerWz + az) ||
-            activeRoadExcluded(info.centerWx + bx, info.centerWz + bz));
+        let trafficExcluded = false;
+        if (activeRoadExcluded) {
+          for (let s = 0; s < subSteps; s++) {
+            const t0 = s / subSteps;
+            const t1 = (s + 1) / subSteps;
+            const sx0 = ax + (bx - ax) * t0;
+            const sz0 = az + (bz - az) * t0;
+            const sx1 = ax + (bx - ax) * t1;
+            const sz1 = az + (bz - az) * t1;
+            if (
+              activeRoadExcluded(info.centerWx + (sx0 + sx1) * 0.5, info.centerWz + (sz0 + sz1) * 0.5) ||
+              activeRoadExcluded(info.centerWx + sx0, info.centerWz + sz0) ||
+              activeRoadExcluded(info.centerWx + sx1, info.centerWz + sz1)
+            ) {
+              trafficExcluded = true;
+              break;
+            }
+          }
+        }
         if (trafficExcluded) {
           flushTrafficRun();
         } else {
@@ -1820,7 +1836,6 @@ export function compileMvtVoxelTile(
       const ux = -(bz - az) / segLen;
       const uz = (bx - ax) / segLen;
       const metricSegLen = Math.hypot((bx - ax) * info.lonScale, bz - az);
-      const subSteps = Math.max(1, Math.min(8, Math.ceil(segLen / 30)));
       const subLen = metricSegLen / subSteps;
       for (let s = 0; s < subSteps; s++) {
         const t0 = s / subSteps;

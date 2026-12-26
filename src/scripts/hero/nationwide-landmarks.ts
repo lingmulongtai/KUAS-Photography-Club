@@ -23,6 +23,7 @@ export interface NationwideExclusionPoint {
   readonly lat: number;
   readonly lon: number;
   readonly radiusM: number;
+  readonly roadRadiusM?: number;
 }
 
 export interface NationwideLandmarkSpec {
@@ -153,26 +154,26 @@ const LANDMARK_YAW_RAD: Partial<Record<NationwideLandmarkId, number>> = {
   'tsunoshima-bridge': -0.51,
 };
 
-/** Generate geographic `exclusionPoints` along a rotated local metric offset list `([localX, localZ, radiusM])`. */
+/** Generate geographic `exclusionPoints` along a rotated local metric offset list `([localX, localZ, radiusM, roadRadiusM?])`. */
 function makeLocalExclusionPoints(
   lat: number,
   lon: number,
   yawRad: number,
-  offsets: readonly (readonly [number, number, number])[],
+  offsets: readonly (readonly [number, number, number] | readonly [number, number, number, number])[],
 ): readonly NationwideExclusionPoint[] {
   const [mLon, mLat] = tileMetresPerDegree(lat);
   const c = Math.cos(yawRad);
   const s = Math.sin(yawRad);
   return Object.freeze(
-    offsets.map(([lx, lz, radiusM]) => {
+    offsets.map(([lx, lz, radiusM, roadRadiusM]) => {
       // Matches Three.js rotation.y = yawRad: dxM = lx*cos + lz*sin, dzM = -lx*sin + lz*cos (+Z is south)
       const dxM = lx * c + lz * s;
       const dzM = -lx * s + lz * c;
-      return Object.freeze({
-        lat: lat - dzM / mLat,
-        lon: lon + dxM / mLon,
-        radiusM,
-      });
+      const pt: NationwideExclusionPoint =
+        typeof roadRadiusM === 'number'
+          ? { lat: lat - dzM / mLat, lon: lon + dxM / mLon, radiusM, roadRadiusM }
+          : { lat: lat - dzM / mLat, lon: lon + dxM / mLon, radiusM };
+      return Object.freeze(pt);
     }),
   );
 }
@@ -222,15 +223,15 @@ const RAINBOW_BRIDGE_EXCLUSION_POINTS = makeLocalExclusionPoints(
   139.763144,
   LANDMARK_YAW_RAD['rainbow-bridge'] ?? 0,
   [
-    [-380, 0, 85],
-    [-285, 0, 85],
-    [-190, 0, 65],
-    [-95, 0, 65],
-    [0, 0, 90],
-    [95, 0, 65],
-    [190, 0, 65],
-    [285, 0, 85],
-    [380, 0, 85],
+    [-380, 0, 85, 58],
+    [-285, 0, 85, 58],
+    [-190, 0, 65, 58],
+    [-95, 0, 65, 58],
+    [0, 0, 90, 58],
+    [95, 0, 65, 58],
+    [190, 0, 65, 58],
+    [285, 0, 85, 58],
+    [380, 0, 85, 58],
   ],
 );
 
@@ -362,9 +363,9 @@ export const NATIONWIDE_LANDMARK_SPECS: readonly NationwideLandmarkSpec[] = Obje
   makeSpec('kumamoto-castle', 'Kyushu', '熊本城 天守閣', 'Kumamoto Castle', 32.80619, 130.70583, 46, 58),
   makeSpec('tsunoshima-bridge', 'Chugoku', '角島大橋', 'Tsunoshima Bridge', 34.3547, 130.8925, 28, 80, {
     waterLevel: true,
-    roadExclusionRadiusM: 42,
+    roadExclusionRadiusM: 60,
     exclusionPoints: makeLocalExclusionPoints(34.3547, 130.8925, -0.51, [
-      [-300, 0, 68], [-200, 0, 68], [-100, 0, 68], [0, 0, 80], [100, 0, 68], [200, 0, 68], [300, 0, 68],
+      [-300, -10, 68, 60], [-200, -10, 68, 60], [-100, -10, 68, 60], [0, -10, 80, 60], [100, -10, 68, 60], [200, -10, 68, 60], [300, -10, 68, 60],
     ]),
   }),
 ]);
@@ -787,8 +788,8 @@ export function buildNationwideLandmarkColliders(
       ];
     case 'tsunoshima-bridge':
       return [
-        obb(0, 0, 340, 7, 8, 22, true),
-        obb(80, 28, 24, 18, 0, 16),
+        obb(0, -10, 340, 6, 8, 22, true),
+        obb(124, 18, 26, 14, 0, 16),
       ];
     default: {
       const exhaustive: never = id;
@@ -1676,6 +1677,7 @@ export function createNationwideLandmarks(
       releaseGeometryOnUpload(rotorGeo);
       const rotorFxUniform = { value: new THREE.Vector4(fxMode, 0, 0, 0) };
       rotorMaterial = createNationwideLandmarkMaterial(env, voxelLights, rotorFxUniform);
+      rotorMaterial.uniforms.uVoxelSnowEnable.value = 0;
       rotorMesh = new THREE.Mesh(rotorGeo, rotorMaterial);
       rotorMesh.name = `nationwide-landmark-${spec.id}-rotor`;
       rotorMesh.position.set(0, payload.rotorPivotY ?? 63.0, 0);

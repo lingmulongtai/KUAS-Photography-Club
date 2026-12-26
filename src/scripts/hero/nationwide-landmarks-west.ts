@@ -3810,8 +3810,6 @@ export function buildTsunoshimaBridgeRaw(): RawVoxelMesh {
   const seaEmerald = pal.add({ rgb: COL.seaEmeraldMid });
   const seaDeep = pal.add({ rgb: COL.seaDeepTeal });
   const lampGlow = pal.add({ rgb: VOXEL_PALETTE.lampLed, emit: 1.85 });
-  const boatCabin = pal.add({ rgb: VOXEL_PALETTE.carBlue });
-  const boatWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.5 });
   const bark = pal.add({ rgb: VOXEL_PALETTE.sakuraBark });
   const pineDark = pal.add({ rgb: COL.pineDark });
   const pineMid = pal.add({ rgb: COL.pineMid });
@@ -3846,8 +3844,9 @@ export function buildTsunoshimaBridgeRaw(): RawVoxelMesh {
       const d2 = Math.min(d2H, d2M, d2W);
       if (d2 <= 1.0) {
         const waterMat = d2 <= 0.42 ? seaShallow : d2 <= 0.72 ? seaEmerald : seaDeep;
-        grid.fillBox(x, 0, z, x, skirtV - 1, z, basaltDark);
-        grid.set(x, skirtV, z, waterMat);
+        // Keep shallow turquoise reef slab flush with Y = 0.0 m (y = skirtV - 1) so planar sea reflections are unobstructed.
+        grid.fillBox(x, 0, z, x, skirtV - 2, z, basaltDark);
+        grid.set(x, skirtV - 1, z, waterMat);
       }
     }
   }
@@ -3935,13 +3934,6 @@ export function buildTsunoshimaBridgeRaw(): RawVoxelMesh {
     grid.set(lx, topLampY, bridgeZ + 2, lampGlow);
     grid.set(lx, topLampY, bridgeZ + 1, lampGlow);
   }
-
-  // Small white coastal sightseeing cruiser gliding cleanly through the 88 m central shipping channel!
-  grid.fillBox(icx - 1, skirtV, bridgeZ - 2, icx + 1, skirtV, bridgeZ + 3, bridgeWhite);
-  grid.set(icx, skirtV, bridgeZ - 3, bridgeWhite);
-  grid.fillBox(icx, skirtV + 1, bridgeZ - 1, icx, skirtV + 1, bridgeZ + 1, boatCabin);
-  grid.set(icx, skirtV + 1, bridgeZ + 2, boatWarm);
-  grid.fillBox(icx, skirtV, bridgeZ + 4, icx, skirtV, bridgeZ + 7, seaShallow); // bright turquoise wake
 
   return meshVoxelGrid(grid, pal, {
     voxelSize: s,

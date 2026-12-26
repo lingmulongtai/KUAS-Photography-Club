@@ -3907,8 +3907,14 @@ export async function startHome(driver?: SceneDriver) {
           ? (hit.marker.en || hit.label || '').trim()
           : (hit.municipality?.en || hit.prefecture?.en || hit.label || '').trim();
       const activeLabel = (en ? enLabel : ja) || hit.label.trim();
-      atlasWorldJumpActive = true;
-      atlasWorldLabel = { ja: ja || activeLabel, en: enLabel || activeLabel };
+      if (birdActive) {
+        // Warping while flying preserves flight mode; never arm stale Atlas spot labels for later local exit.
+        enteredViaAtlas = false;
+        clearAtlasWorldJump();
+      } else {
+        atlasWorldJumpActive = true;
+        atlasWorldLabel = { ja: ja || activeLabel, en: enLabel || activeLabel };
+      }
       spotSelect.value = '';
       spotCustom.sync();
       syncSpotBackLabels();

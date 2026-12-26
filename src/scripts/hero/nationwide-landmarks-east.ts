@@ -3508,12 +3508,13 @@ export function buildGinzanOnsenRaw(): RawVoxelMesh {
   for (let z = 1; z <= nz - 2; z++) {
     const wy = z < 42 ? skirtV + 2 : z < 82 ? skirtV + 1 : skirtV;
     grid.fillBox(streamX0, skirtV, z, streamX1, wy, z, streamTeal);
-    if (z === 42 || z === 82 || z === 18) {
-      // Stone weir lip + bright white rushing waterfall foam bar across the stream
-      grid.fillBox(streamX0, wy, z - 1, streamX1, wy, z - 1, ishigakiDark);
-      grid.fillBox(streamX0, wy, z, streamX1, wy, z, foamWhite);
-      grid.fillBox(streamX0 + 1, wy, z + 1, streamX1 - 1, wy, z + 1, foamWhite);
-    }
+  }
+  // Apply stone weir lips and 2-row white rushing foam bars in a second pass so z+1 foam is never overwritten.
+  for (const wz of [18, 42, 82]) {
+    const wy = wz < 42 ? skirtV + 2 : wz < 82 ? skirtV + 1 : skirtV;
+    grid.fillBox(streamX0, wy, wz - 1, streamX1, wy, wz - 1, ishigakiDark);
+    grid.fillBox(streamX0, wy, wz, streamX1, wy, wz, foamWhite);
+    grid.fillBox(streamX0 + 1, wy, wz + 1, streamX1 - 1, wy, wz + 1, foamWhite);
   }
 
   // Steep Mountain Hillside Embankments framing West (-X), East (+X), and far North (-Z) canyon top

@@ -372,6 +372,7 @@ interface OptionalExclusionPoint {
   lat?: number;
   lon?: number;
   radiusM?: number;
+  roadRadiusM?: number;
   exclusionRadiusM?: number;
   r?: number;
 }
@@ -411,7 +412,10 @@ function buildSerializableExclusionCircles(forRoads = false): ExclusionCircle[] 
           }
         }
         const rRaw = pt.radiusM ?? pt.exclusionRadiusM ?? pt.r ?? s.exclusionRadiusM;
-        const r = (typeof rRaw === 'number' && Number.isFinite(rRaw) && rRaw > 0 ? rRaw : s.exclusionRadiusM) * roadScale;
+        const r =
+          forRoads && typeof pt.roadRadiusM === 'number' && Number.isFinite(pt.roadRadiusM) && pt.roadRadiusM > 0
+            ? pt.roadRadiusM
+            : (typeof rRaw === 'number' && Number.isFinite(rRaw) && rRaw > 0 ? rRaw : s.exclusionRadiusM) * roadScale;
         circles.push({ wx, wz, rSq: r * r });
       }
     }

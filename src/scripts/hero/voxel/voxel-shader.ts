@@ -279,10 +279,15 @@ vec3 shadeVoxelSurface(
 
   // Preserve open dark-blue/teal canal, river, moat & shallow-sea voxel water in winter snow
   // (never paint snowy checkerboard patches onto unfrozen water; add subtle sky Fresnel sheen).
-  float isWaterSurface = step(baseAlbedo.r * 2.2, baseAlbedo.b)
+  // Bounds r<=0.055, b in [0.04,0.25], g/b in [0.45,1.30] reject copper domes, painted trains,
+  // Lawson/awning signs, Cosmo Clock gondolas, and aircraft livery while catching all voxel water.
+  float isWaterSurface = step(baseAlbedo.r * 2.05, baseAlbedo.b)
     * step(baseAlbedo.r * 1.4, baseAlbedo.g)
-    * step(baseAlbedo.r, .12)
+    * step(baseAlbedo.r, .055)
     * step(.04, baseAlbedo.b)
+    * step(baseAlbedo.b, .25)
+    * step(baseAlbedo.b * .45, baseAlbedo.g)
+    * step(baseAlbedo.g, baseAlbedo.b * 1.30)
     * step(.70, n.y)
     * nonEmit;
 

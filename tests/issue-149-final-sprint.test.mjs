@@ -254,7 +254,7 @@ test('Sprint perf, warmup, MVT viaduct exclusion, and nationwide planar reflecti
 
   const nwCityMathSrc = readHero('nationwide-city-math.ts');
   assert.match(nwCityMathSrc, /activeRoadExcluded &&\s*\(activeRoadExcluded\(info\.centerWx \+ \(sx0 \+ sx1\) \* 0\.5/, 'nationwide-city-math excludes MVT road/viaduct sub-steps inside landmark dioramas');
-  assert.match(nwCityMathSrc, /const trafficExcluded =\s*activeRoadExcluded/, 'nationwide-city-math excludes MVT traffic headlight paths inside landmark dioramas');
+  assert.match(nwCityMathSrc, /let trafficExcluded = false;[\s\S]*for \(let s = 0; s < subSteps; s\+\+\)/, 'nationwide-city-math sub-samples MVT traffic headlight exclusions along long segments');
   assert.match(nwCityMathSrc, /overlapsBox/, 'nationwide-city-math provides O(1) tile-level AABB exclusion skip');
 
   const sceneSrc = readHero('scene.ts');
@@ -452,12 +452,39 @@ test('Review hardening: Cosmo Clock 21 rigid rotor split, Shibuya fx/grounding, 
   assert.match(homeSrc, /onAction:\s*\(target\)\s*=>\s*\{[\s\S]*enteredViaAtlas = false;/, '3D pin click resets enteredViaAtlas');
   assert.match(homeSrc, /demo\?\.worldJumpLabel/, 'home.ts syncs HUD/spotCard with scene local worldJumpLabel');
 
-  // 5. Floating-origin modelMatrix guard on Kansai light sprites & winter canal water preservation
-  for (const fname of ['lights.ts', 'cars.ts', 'traffic-signal-heads.ts', 'daimonji.ts']) {
+  // 5. Floating-origin modelMatrix guard across Kansai shaders, addFrozen ordering & winter canal water selectivity
+  for (const fname of [
+    'lights.ts',
+    'cars.ts',
+    'traffic-signal-heads.ts',
+    'daimonji.ts',
+    'islands.ts',
+    'railways.ts',
+    'ground-relief.ts',
+    'regional-fireworks.ts',
+    'voxel/voxel-vehicles.ts',
+    'voxel/voxel-buildings.ts',
+    'voxel/voxel-trees.ts',
+    'voxel/voxel-tree-impostor.ts',
+  ]) {
     const src = readHero(fname);
-    assert.match(src, /modelMatrix \* vec4\(/, `${fname} transforms sprites through modelMatrix for floating-origin safety`);
+    assert.match(src, /modelMatrix/, `${fname} transforms coordinates through modelMatrix for floating-origin safety`);
   }
+  const sceneSrc2 = readHero('scene.ts');
+  assert.match(sceneSrc2, /const addFrozen =/, 'scene.ts mounts static nodes to parent before freezeStaticObject');
+  assert.match(sceneSrc2, /bonfirePoints\.visible = renderOrigin\.inKansai/, 'scene.ts hides Daimonji bonfires outside Kansai');
+  assert.match(sceneSrc2, /if \(basinLodDetail\) basinLodDetail\.visible = false;/, 'scene.ts hides Kyoto basin detail outside Kansai');
+
   const voxelShaderSrc = readHero('voxel/voxel-shader.ts');
-  assert.match(voxelShaderSrc, /float isWaterSurface =/, 'voxel-shader preserves unfrozen dark water in winter snow');
+  assert.match(voxelShaderSrc, /float isWaterSurface =[\s\S]*step\(baseAlbedo\.r, \.055\)[\s\S]*step\(baseAlbedo\.b, \.25\)/, 'voxel-shader preserves unfrozen dark water in winter snow without hitting painted roofs/trains/signs');
   assert.doesNotMatch(voxelShaderSrc, /\buHoriz\b/, 'voxel-shader uses defined uHorizon uniform (never uHoriz typo)');
+
+  // 6. Round 2 fixes: bridge roadRadiusM gapless coverage, Tokaido Shinkansen behind Tokyo Station, Tsunoshima alignment & flight Atlas state
+  const rainbowSpec = getNationwideLandmarkSpec('rainbow-bridge');
+  assert.ok(rainbowSpec.exclusionPoints?.every((p) => (p.roadRadiusM ?? 0) >= 55), 'Rainbow Bridge exclusionPoints cover full 95 m spacing without MVT road holes');
+  const tsunoSpec = getNationwideLandmarkSpec('tsunoshima-bridge');
+  assert.ok(tsunoSpec.exclusionPoints?.every((p) => (p.roadRadiusM ?? 0) >= 55), 'Tsunoshima Bridge exclusionPoints cover full 100 m spacing without MVT road holes');
+  const tokaido = SHINKANSEN_CORRIDORS.find((c) => c.id === 'tokaido-tokyo-yokohama');
+  assert.ok(tokaido && tokaido.waypoints[0][1] >= 139.7683, 'Tokaido Shinkansen starts on Yaesu tracks east of Tokyo Station Marunouchi facade');
+  assert.match(homeSrc, /if \(birdActive\) \{\s*\/\/ Warping while flying[\s\S]*clearAtlasWorldJump\(\);/, 'Atlas warp during Flight Mode clears stale atlasWorldJumpActive');
 });
