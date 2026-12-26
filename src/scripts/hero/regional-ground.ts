@@ -158,7 +158,12 @@ export function buildKansaiBoundaryMask(coarseTex: THREE.Texture): KansaiBoundar
   }
   if (!ctx) return null;
 
-  ctx.drawImage(img as CanvasImageSource, 0, 0, w, h);
+  try {
+    ctx.drawImage(img as CanvasImageSource, 0, 0, w, h);
+  } catch {
+    // Cached boundary textures release their ImageBitmap on GPU upload; fall back to loadKansaiBoundaryMask().
+    return null;
+  }
   const rgba = ctx.getImageData(0, 0, w, h).data;
   const bytes = new Uint8Array(w * h);
   // `prefectures.webp` stores South at file row 0 and North at file row h-1.
