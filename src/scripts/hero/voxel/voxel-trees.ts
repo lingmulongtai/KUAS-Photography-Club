@@ -78,7 +78,7 @@ const EMPTY_CHUNK_BYTES = 64;
 const SHADOW_MARGIN = 180;
 const CHUNK_META_SLOTS = 512; // Persistent RGBA32F DataTexture: .x = childMask, .y = fadeStart, .z/.w = reserved
 const MAX_WORKER_IN_FLIGHT = 3;
-const VIEW_CONE_MOVE_DIST = 48;
+const VIEW_CONE_MOVE_DIST = 64;
 const VIEW_CONE_FAR_MOVE_DIST = 192;
 const VIEW_CONE_TURN_COS = Math.cos(18 * RAD);
 const VIEW_CONE_PAD_RAD = 22 * RAD;
@@ -89,8 +89,8 @@ const BUCKET_SHRINK_MIN_CAP = 512;
 const BUCKET_SHRINK_RATIO = 0.30;
 const BUCKET_SHRINK_HOLD_MS = 10_000;
 const BUCKET_SHRINK_SWEEP_MS = 2_000;
-const EXTRA_NEAR_OUTER_DESKTOP = 320;
-const EXTRA_NEAR_OUTER_MOBILE = 150;
+const EXTRA_NEAR_OUTER_DESKTOP = 180;
+const EXTRA_NEAR_OUTER_MOBILE = 90;
 const EXTRA_REPACK_MOVE_DIST = 32;
 const FAST_FLIGHT_SPEED_MPS = 95;
 const FAST_FLIGHT_AGL_M = 240;
@@ -247,6 +247,7 @@ function meshTreeVoxelGrid(
   voxelSize: number,
   origin: readonly [number, number, number],
   splitDeepCrevice: boolean,
+  bridgeCrownTops: boolean,
 ): RawVoxelMesh {
   const entries = palette.entries;
   const dims = [grid.nx, grid.ny, grid.nz] as const;
@@ -301,7 +302,12 @@ function meshTreeVoxelGrid(
             q[d] = ns;
             q[u] = i;
             q[v] = j;
-            if (grid.get(q[0], q[1], q[2]) !== 0) continue;
+            const adjacent = grid.get(q[0], q[1], q[2]);
+            // A mid crown narrows at each palette change. Span the inset with one
+            // top quad instead of four strips. Its covered centre stays inside
+            // the next tier. Keep the trunk joint and all hero faces unchanged.
+            if (adjacent !== 0 && !(bridgeCrownTops && d === 1 && dir === 1 &&
+              adjacent !== matId && matId !== 1)) continue;
 
             let creviceBit = 0;
             if (splitDeepCrevice) {
@@ -508,7 +514,7 @@ function finalizeTemplate(
   barkColors: readonly LinearRGB[],
   petalColors: readonly LinearRGB[],
 ): CachedVoxelTreeTemplateData {
-  const raw = meshTreeVoxelGrid(grid, palette, voxelSize, origin, false);
+  const raw = meshTreeVoxelGrid(grid, palette, voxelSize, origin, false, lod === 1);
 
   // Add per-vertex part tag (0 = foliage, 1 = bark, 2 = fallen sakura petal),
   // continuous local voxel cell coordinates, and normalized above-ground canopy height [0..1].
@@ -933,7 +939,7 @@ function buildBambooNear(): CachedVoxelTreeTemplateData {
   );
 }
 
-/** Multi-tier orthogonal voxel Mid LOD (Level 1: 215..680m) for Sakura: centered 4-side-tapered multi-lobe dome + 2 crown tufts. */
+/** L1 cherry: low, wide blossom tiers with a slightly offset crown. */
 function buildSakuraMid(): CachedVoxelTreeTemplateData {
   const voxelSize = 0.66;
   const nx = 10;
@@ -946,14 +952,10 @@ function buildSakuraMid(): CachedVoxelTreeTemplateData {
   const s2 = palette.add({ rgb: VOXEL_PALETTE.sakura[2] });
   const s4 = palette.add({ rgb: VOXEL_PALETTE.sakura[4] });
 
-  // Slim centered dark cherry trunk
   grid.fillBox(4, 0, 4, 5, 4, 5, bark);
-  // 4-side-tapered multi-lobe dome canopy across 3 stepped tiers + 2 asymmetric offset upper crown tufts
-  grid.fillBox(0, 5, 0, 9, 6, 9, s1);
-  grid.fillBox(1, 7, 1, 8, 8, 8, s2);
-  grid.fillBox(2, 9, 2, 7, 10, 7, s4);
-  grid.fillBox(2, 11, 2, 4, 11, 5, s4);
-  grid.fillBox(5, 11, 4, 7, 12, 7, s4);
+  grid.fillBox(0, 5, 0, 9, 7, 9, s1);
+  grid.fillBox(1, 8, 1, 8, 10, 8, s2);
+  grid.fillBox(2, 11, 3, 6, 12, 7, s4);
 
   return finalizeTemplate(
     'sakuraMid',
@@ -968,7 +970,7 @@ function buildSakuraMid(): CachedVoxelTreeTemplateData {
   );
 }
 
-/** Multi-tier orthogonal voxel Mid LOD (Level 1: 215..680m) for Broadleaf / Maple: centered 4-side-tapered dome + 2 overlapping crown lobes. */
+/** L1 broadleaf: rounded three-step canopy. */
 function buildBroadleafMid(): CachedVoxelTreeTemplateData {
   const voxelSize = 0.72;
   const nx = 9;
@@ -983,11 +985,9 @@ function buildBroadleafMid(): CachedVoxelTreeTemplateData {
 
   // Slim centered trunk
   grid.fillBox(4, 0, 4, 4, 4, 4, bark);
-  // Stepped organic multi-lobe dome tapered inward on all 4 sides + 2 asymmetric offset upper crown lobes (minAo = 0.38)
-  grid.fillBox(0, 5, 0, 8, 6, 8, g0);
-  grid.fillBox(1, 7, 1, 7, 8, 7, g1);
-  grid.fillBox(2, 9, 2, 5, 10, 4, g2);
-  grid.fillBox(3, 9, 4, 6, 11, 6, g2);
+  grid.fillBox(0, 5, 0, 8, 7, 8, g0);
+  grid.fillBox(1, 8, 1, 7, 9, 7, g1);
+  grid.fillBox(3, 10, 2, 6, 11, 5, g2);
 
   return finalizeTemplate(
     'broadleafMid',
@@ -1002,7 +1002,7 @@ function buildBroadleafMid(): CachedVoxelTreeTemplateData {
   );
 }
 
-/** Symmetrically tapered Kitayama Cedar Mid LOD (Level 1: 215..680m): 4 concentric square tiers + staggered lower bough. */
+/** L1 Kitayama cedar: long tapered tiers and a narrow spire. */
 function buildCedarMid(): CachedVoxelTreeTemplateData {
   const voxelSize = 0.84;
   const nx = 7;
@@ -1017,13 +1017,9 @@ function buildCedarMid(): CachedVoxelTreeTemplateData {
 
   // Centered Kitayama Sugi trunk
   grid.fillBox(3, 0, 3, 3, 2, 3, bark);
-  // Staggered lower branch cluster breaking sterile bowling-pin symmetry
-  grid.fillBox(0, 2, 0, 2, 2, 2, c0);
-  // 4 symmetrically tapered concentric square tiers centered in BOTH X and Z (7x7 -> 5x5 -> 3x3 -> 1x1 spire)
-  grid.fillBox(0, 3, 0, 6, 5, 6, c0);
-  grid.fillBox(1, 6, 1, 5, 9, 5, c1);
-  grid.fillBox(2, 10, 2, 4, 13, 4, c1);
-  grid.fillBox(3, 14, 3, 3, 16, 3, c2);
+  grid.fillBox(0, 3, 0, 6, 7, 6, c0);
+  grid.fillBox(1, 8, 1, 5, 12, 5, c1);
+  grid.fillBox(2, 13, 2, 4, 16, 4, c2);
 
   return finalizeTemplate(
     'cedarMid',
@@ -1038,7 +1034,7 @@ function buildCedarMid(): CachedVoxelTreeTemplateData {
   );
 }
 
-/** Staggered 3-culm Bamboo Mid LOD (Level 1: 215..680m): slender stalks + asymmetric multi-tier tapered canopy tufts. */
+/** L1 bamboo: staggered culms and an airy two-step tuft. */
 function buildBambooMid(): CachedVoxelTreeTemplateData {
   const voxelSize = 0.72;
   const nx = 7;
@@ -1050,14 +1046,10 @@ function buildBambooMid(): CachedVoxelTreeTemplateData {
   const b1 = palette.add({ rgb: VOXEL_PALETTE.bamboo[1] });
   const b2 = palette.add({ rgb: VOXEL_PALETTE.bamboo[2] });
 
-  // 3 staggered slender bamboo culms with airy gaps between stalks from every cardinal view
   grid.fillBox(1, 0, 2, 1, 9, 2, b0);
-  grid.fillBox(5, 0, 2, 5, 9, 2, b0);
-  grid.fillBox(3, 0, 5, 3, 9, 5, b0);
-  // Asymmetric 3-tier canopy tufts tapered inward in BOTH X and Z
-  grid.fillBox(0, 10, 1, 6, 12, 5, b1);
-  grid.fillBox(1, 13, 1, 5, 14, 4, b1);
-  grid.fillBox(2, 15, 2, 4, 16, 3, b2);
+  grid.fillBox(5, 0, 4, 5, 9, 4, b0);
+  grid.fillBox(0, 10, 1, 6, 13, 5, b1);
+  grid.fillBox(1, 14, 2, 4, 16, 4, b2);
 
   return finalizeTemplate(
     'bambooMid',
@@ -2013,8 +2005,9 @@ export function createVoxelForest(
     }
   `;
 
-  const makeColorVertexShader = (mode: ShaderMode): string => /* glsl */ `
+  const colorVertexShader = /* glsl */ `
     ${vertexPreamble}
+    uniform float uTreeSway;
     varying vec3 vWorld;
     varying vec3 vNormalW;
     varying vec3 vNormalL;
@@ -2032,13 +2025,11 @@ export function createVoxelForest(
         gl_Position = vec4(2., 2., 2., 1.);
         return;
       }
-      ${mode === 'sakura' ? `
       // Fallen sakura petal voxels at trunk base only appear in spring (uSpring > 0.1).
       if (aPart > 1.5 && uSpring <= .1) {
         gl_Position = vec4(2., 2., 2., 1.);
         return;
       }
-      ` : ''}
       float grow = streamScale(chunkMeta.y, iShape.y);
       if (grow <= .001) {
         gl_Position = vec4(2., 2., 2., 1.);
@@ -2053,8 +2044,7 @@ export function createVoxelForest(
 
       // Gentle canopy breath of wind (zero on grounded base, footing skirt, and fallen petals).
       float swayMask = smoothstep(.6, 8., p.y) * step(aPart, 1.5);
-      float swayAmp = ${mode === 'bamboo' ? '.11' : '.06'};
-      p.x += sin(uTime * 1.35 + iPos.x * .07 + iShape.y * 6.283) * swayAmp * swayMask;
+      p.x += sin(uTime * 1.35 + iPos.x * .07 + iShape.y * 6.283) * uTreeSway * swayMask;
 
       vec3 wp = iPos + p;
       // Strict cardinal axis-aligned normals are preserved under positive axis-aligned scaling + exact 90-deg rotation.
@@ -2066,7 +2056,8 @@ export function createVoxelForest(
                       + sin(iPos.z * .0053 - iPos.x * .0027) * .25 + .5;
       float treeHue = clamp(mix(groveBand, iShape.y, .55), 0., 1.);
 
-      vWorld = wp;
+      vec4 wpR = modelMatrix * vec4(wp, 1.);
+      vWorld = wpR.xyz;
       vNormalW = wn;
       vNormalL = normal;
       vColor = aColor;
@@ -2076,7 +2067,7 @@ export function createVoxelForest(
       vTint = iTint.rgb;
       vBlossom = iTint.a;
       vTreeMeta = vec4(iShape.y, iShape.w, aLocalY, treeHue);
-      gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.);
+      gl_Position = projectionMatrix * viewMatrix * wpR;
     }
   `;
 
@@ -2117,30 +2108,19 @@ export function createVoxelForest(
             alb = mix(offSeason, alb, springBloom);
           }
         `
-        : mode === 'cedar'
+        : mode === 'cedar' || mode === 'bamboo'
           ? /* glsl */ `
             if (vPart < .5) {
-              float shadeLevel = clamp((alb.g - .050) / .098, 0., 1.);
+              float shadeLevel = clamp((alb.g - uLeafTint.x) / uLeafTint.y, 0., 1.);
               vec3 linTint = pow(max(vTint, vec3(.01)), vec3(2.2));
-              float tierScale = mix(.66, 1.38, shadeLevel);
-              alb = mix(alb, linTint * tierScale * 1.12, mix(.42, .60, uTreeFarness));
-              alb = mix(alb, alb * vec3(.92, 1.08, .90), uSummer * .40);
+              float tierScale = mix(uLeafTint.z, uLeafTint.w, shadeLevel);
+              float tintWeight = mix(.42, uLeafSummer.w, uTreeFarness);
+              alb = mix(alb, linTint * tierScale * uLeafGain.x, tintWeight * uLeafGain.y);
+              alb = mix(alb, alb * uLeafSummer.rgb, uSummer * uLeafGain.z);
               alb = mix(alb, alb * vec3(1.04, .98, .92), uAutumn * .18);
-              alb = mix(alb, alb * vec3(.80, .93, .90), uSnow * .42);
+              alb = mix(alb, alb * uLeafSnow.rgb, uSnow * uLeafSnow.w);
             }
           `
-          : mode === 'bamboo'
-            ? /* glsl */ `
-              if (vPart < .5) {
-                float shadeLevel = clamp((alb.g - .145) / .140, 0., 1.);
-                vec3 linTint = pow(max(vTint, vec3(.01)), vec3(2.2));
-                float tierScale = mix(.72, 1.28, shadeLevel);
-                alb = mix(alb, mix(alb, linTint * tierScale * 1.35, .45), mix(.42, .56, uTreeFarness));
-                alb = mix(alb, alb * vec3(.92, 1.09, .90), uSummer * .42);
-                alb = mix(alb, alb * vec3(1.04, .98, .92), uAutumn * .18);
-                alb = mix(alb, alb * vec3(.82, .94, .90), uSnow * .38);
-              }
-            `
             : /* glsl */ `
               if (vPart < .5) {
                 float shadeLevel = clamp((alb.g - .078) / .117, 0., 1.);
@@ -2191,6 +2171,12 @@ export function createVoxelForest(
       ${SHADOW_GLSL}
       ${VOXEL_SHADE_GLSL}
       uniform float uTreeFarness;
+      ${mode === 'cedar' || mode === 'bamboo' ? `
+      uniform vec4 uLeafTint;
+      uniform vec4 uLeafSummer;
+      uniform vec4 uLeafSnow;
+      uniform vec3 uLeafGain;
+      ` : ''}
       varying vec3 vWorld;
       varying vec3 vNormalW;
       varying vec3 vNormalL;
@@ -2275,7 +2261,7 @@ export function createVoxelForest(
     `;
   };
 
-  const makeDepthVertexShader = (sakura: boolean): string => /* glsl */ `
+  const depthVertexShader = /* glsl */ `
     ${vertexPreamble}
     void main(){
       vec4 chunkMeta = texelFetch(uChunkMeta, ivec2(int(iChunkSlot + .5), 0), 0);
@@ -2283,12 +2269,10 @@ export function createVoxelForest(
         gl_Position = vec4(2., 2., 2., 1.);
         return;
       }
-      ${sakura ? `
       if (aPart > 1.5 && uSpring <= .1) {
         gl_Position = vec4(2., 2., 2., 1.);
         return;
       }
-      ` : ''}
       float grow = streamScale(chunkMeta.y, iShape.y);
       if (grow <= .001) {
         gl_Position = vec4(2., 2., 2., 1.);
@@ -2303,7 +2287,7 @@ export function createVoxelForest(
       float swayMask = smoothstep(.6, 8., p.y) * step(aPart, 1.5);
       p.x += sin(uTime * 1.35 + iPos.x * .07 + iShape.y * 6.283) * .06 * swayMask;
       vec3 wp = iPos + p;
-      gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.);
+      gl_Position = projectionMatrix * viewMatrix * (modelMatrix * vec4(wp, 1.));
     }
   `;
 
@@ -2312,24 +2296,18 @@ export function createVoxelForest(
     void main(){ gl_FragColor = packDepthToRGBA(gl_FragCoord.z); }
   `;
 
-  const colorVertSources: Record<ShaderMode, string> = {
-    near: makeColorVertexShader('near'),
-    far: makeColorVertexShader('far'),
-    sakura: makeColorVertexShader('sakura'),
-    cedar: makeColorVertexShader('cedar'),
-    bamboo: makeColorVertexShader('bamboo'),
-  };
+  // Cedar and bamboo use one program with per-material palette and sway.
+  // aPart > 1.5 identifies fallen petals on sakura only, including in depth.
+  const evergreenFragment = makeColorFragmentShader('cedar');
   const colorFragSources: Record<ShaderMode, string> = {
     near: makeColorFragmentShader('near'),
     far: makeColorFragmentShader('far'),
     sakura: makeColorFragmentShader('sakura'),
-    cedar: makeColorFragmentShader('cedar'),
-    bamboo: makeColorFragmentShader('bamboo'),
+    cedar: evergreenFragment,
+    bamboo: evergreenFragment,
   };
-  const depthVertStd = makeDepthVertexShader(false);
-  const depthVertSakura = makeDepthVertexShader(true);
-
-  const cacheKeyFor = (mode: ShaderMode): string => `voxel-trees-${mode}`;
+  const cacheKeyFor = (mode: ShaderMode): string =>
+    mode === 'cedar' || mode === 'bamboo' ? 'voxel-trees-evergreen' : `voxel-trees-${mode}`;
 
   const uForestEye = { value: new THREE.Vector2(0, 0) };
 
@@ -2410,7 +2388,7 @@ export function createVoxelForest(
 
   // 1 steady ShaderMaterial per (level, mode) — zero 4-bit childMask explosion & zero fade cloning!
   const colorMaterials = new Map<string, THREE.ShaderMaterial>();
-  const depthMaterials = new Map<string, THREE.ShaderMaterial>();
+  const depthMaterials = new Map<number, THREE.ShaderMaterial>();
   const impostorColorMaterials = new Map<string, THREE.ShaderMaterial>();
   const impostorDepthMaterials = new Map<string, THREE.ShaderMaterial>();
   const levelMaterials: THREE.ShaderMaterial[][] = Array.from({ length: levels.length }, () => []);
@@ -2462,8 +2440,17 @@ export function createVoxelForest(
     let m = colorMaterials.get(k);
     if (!m) {
       m = new THREE.ShaderMaterial({
-        uniforms: makeLevelUniforms(level, mode),
-        vertexShader: colorVertSources[mode],
+        uniforms: {
+          ...makeLevelUniforms(level, mode),
+          uTreeSway: { value: mode === 'bamboo' ? 0.11 : 0.06 },
+          ...(mode === 'bamboo' || mode === 'cedar' ? {
+            uLeafTint: { value: mode === 'bamboo' ? [0.145, 0.140, 0.72, 1.28] : [0.050, 0.098, 0.66, 1.38] },
+            uLeafSummer: { value: mode === 'bamboo' ? [0.92, 1.09, 0.90, 0.56] : [0.92, 1.08, 0.90, 0.60] },
+            uLeafSnow: { value: mode === 'bamboo' ? [0.82, 0.94, 0.90, 0.38] : [0.80, 0.93, 0.90, 0.42] },
+            uLeafGain: { value: mode === 'bamboo' ? [1.35, 0.45, 0.42] : [1.12, 1, 0.40] },
+          } : {}),
+        },
+        vertexShader: colorVertexShader,
         fragmentShader: colorFragSources[mode],
       });
       const programKey = cacheKeyFor(mode);
@@ -2475,18 +2462,16 @@ export function createVoxelForest(
     return m;
   };
 
-  const getDepthMaterial = (level: number, sakura: boolean): THREE.ShaderMaterial => {
-    const k = `${sakura ? 'sakura' : 'std'}:${level < 0 ? -1 : level}`;
-    let m = depthMaterials.get(k);
+  const getDepthMaterial = (level: number): THREE.ShaderMaterial => {
+    let m = depthMaterials.get(level);
     if (!m) {
       m = new THREE.ShaderMaterial({
-        uniforms: makeLevelUniforms(level, sakura ? 'sakura' : 'near'),
-        vertexShader: sakura ? depthVertSakura : depthVertStd,
+        uniforms: makeLevelUniforms(level, 'near'),
+        vertexShader: depthVertexShader,
         fragmentShader: depthFragmentShader,
       });
-      const programKey = sakura ? 'voxel-trees-sakura-depth' : 'voxel-trees-depth';
-      m.customProgramCacheKey = () => programKey;
-      depthMaterials.set(k, m);
+      m.customProgramCacheKey = () => 'voxel-trees-depth';
+      depthMaterials.set(level, m);
       registerLevelMaterial(level, m);
       if (level < 0) extra3dMaterials.push(m);
     }
@@ -2785,12 +2770,12 @@ export function createVoxelForest(
       const { name, mode } = pickTemplateSpec(1, lane);
       shapeGeo = l1ShadowCrownGeos.get(lane === 3 ? 2 : lane) ?? templateGeos[name]!;
       colorMat = getColorMaterial(1, mode);
-      depthMat = getDepthMaterial(1, mode === 'sakura');
+      depthMat = getDepthMaterial(1);
     } else {
       const { name, mode } = pickTemplateSpec(level, lane);
       shapeGeo = templateGeos[name]!;
       colorMat = getColorMaterial(level, mode);
-      depthMat = getDepthMaterial(level, mode === 'sakura');
+      depthMat = getDepthMaterial(level);
     }
 
     const alloc = allocateBucketGeometry(shapeGeo, 1);
@@ -2866,10 +2851,13 @@ export function createVoxelForest(
   };
 
   // Scratch buffers for building one chunk at a time across 5 species lanes without per-tree allocations.
-  const MAX_CHUNK_CELLS = 36 * 36;
-  const scratchPos = Array.from({ length: LANE_COUNT }, () => new Float32Array(MAX_CHUNK_CELLS * 3));
-  const scratchSize = Array.from({ length: LANE_COUNT }, () => new Uint16Array(MAX_CHUNK_CELLS * 2));
-  const scratchMeta = Array.from({ length: LANE_COUNT }, () => new Uint8Array(MAX_CHUNK_CELLS * 8));
+  // Worker-only runs never need the main-thread packing arrays.
+  const scratchPos: Float32Array[] = [];
+  const scratchSize: Uint16Array[] = [];
+  const scratchMeta: Uint8Array[] = [];
+  const releaseScratch = () => {
+    scratchPos.length = scratchSize.length = scratchMeta.length = 0;
+  };
   const scratchBounds = Array.from({ length: LANE_COUNT }, () => new THREE.Box3());
   const scratchCount = new Int32Array(LANE_COUNT);
   const scratchProfile: TreeProfile = {
@@ -2910,6 +2898,13 @@ export function createVoxelForest(
     deciduous: number,
   ) => {
     const idx = scratchCount[lane]++;
+    if (!scratchPos[lane]) {
+      // Largest populated chunk is 288 m across at the finest sample spacing.
+      const capacity = (288 / fine) ** 2;
+      scratchPos[lane] = new Float32Array(capacity * 3);
+      scratchSize[lane] = new Uint16Array(capacity * 2);
+      scratchMeta[lane] = new Uint8Array(capacity * 8);
+    }
     const p = scratchPos[lane];
     const p3 = idx * 3;
     p[p3] = x;
@@ -3595,7 +3590,7 @@ export function createVoxelForest(
     const dx = cx - viewEyeX;
     const dz = cz - viewEyeZ;
     const d = Math.hypot(dx, dz);
-    if (d <= R + 48) return true;
+    if (d <= R + VIEW_CONE_MOVE_DIST) return true;
     const proj = dx * viewFwdX + dz * viewFwdZ;
     const perp = Math.abs(-dx * viewFwdZ + dz * viewFwdX);
     if (proj * viewCosA + perp * viewSinA >= 0) {
@@ -3616,14 +3611,48 @@ export function createVoxelForest(
     return undefined;
   };
 
+  // The vertex shader clips exact LOD boundaries, but a submitted 288 m
+  // chunk still pays for every vertex. Compact just the costly 3D rings,
+  // leaving a full movement step plus slack for the budgeted upload queue.
+  let nearPackX = Infinity;
+  let nearPackZ = Infinity;
+  const updateNearPacking = (x: number, z: number, force = false) => {
+    if (!force && Math.hypot(x - nearPackX, z - nearPackZ) < VIEW_CONE_MOVE_DIST) return;
+    nearPackX = x;
+    nearPackZ = z;
+    for (const b of levelBuckets) {
+      if (b.level > 1 || b.isImpostor) continue;
+      b.packedChunks.length = 0;
+      b.dirty = true;
+    }
+  };
+
   const copyChunkIntoBucket = (
     bucket: PooledBucket,
     rec: ChunkRecord,
     ld: ChunkLaneData,
     write: number,
   ): number => {
-    // Pure bulk TypedArray.set() copy across all levels L0–L6: the vertex shader enforces exact
-    // per-tree inner/outer distance culling and childMask via uChunkMeta, eliminating CPU repacks on walk steps.
+    if (rec.level <= 1 && !bucket.isImpostor) {
+      const limit = levels[rec.level].outer * 1.1 + VIEW_CONE_MOVE_DIST + 16;
+      if (boxDistNear(nearPackX, nearPackZ, rec.box) > limit) return 0;
+      if (boxDistFar(nearPackX, nearPackZ, rec.box) > limit) {
+        const start = write;
+        for (let i = 0; i < ld.count; i++) {
+          const dx = ld.pos[i * 3] - nearPackX;
+          const dz = ld.pos[i * 3 + 2] - nearPackZ;
+          if (dx * dx + dz * dz > limit * limit) continue;
+          for (let j = 0; j < 3; j++) bucket.pos[write * 3 + j] = ld.pos[i * 3 + j];
+          bucket.size[write * 2] = ld.size[i * 2];
+          bucket.size[write * 2 + 1] = ld.size[i * 2 + 1];
+          for (let j = 0; j < 8; j++) bucket.meta[write * 8 + j] = ld.meta[i * 8 + j];
+          bucket.slot[write++] = rec.chunkSlot;
+        }
+        if (write > start) bucket.bounds.union(ld.bounds);
+        return write - start;
+      }
+    }
+    // Whole chunks, including every L2-L6 impostor, keep the bulk copy path.
     bucket.pos.set(ld.pos, write * 3);
     bucket.size.set(ld.size, write * 2);
     bucket.meta.set(ld.meta, write * 8);
@@ -3957,7 +3986,7 @@ export function createVoxelForest(
     const visit = (buckets: readonly PooledBucket[]) => {
       for (let i = 0; i < buckets.length; i++) {
         const b = buckets[i];
-        if (b.isImpostor) continue;
+        if (b.isImpostor || (b.isShadow && !shadowLevelAllowed(b.level))) continue;
         const mat = b.mesh.material as THREE.ShaderMaterial;
         const colorKey = mat.customProgramCacheKey?.() ?? mat.uuid;
         const depthMat = b.mesh.userData.depthMaterial as THREE.ShaderMaterial | undefined;
@@ -3990,7 +4019,7 @@ export function createVoxelForest(
         const b = buckets[i];
         if (!b.isImpostor) continue;
         if (b.isShadow) {
-          shadowCandidates.push(b);
+          if (shadowLevelAllowed(b.level)) shadowCandidates.push(b);
           continue;
         }
         const mat = b.mesh.material as THREE.ShaderMaterial;
@@ -4060,6 +4089,7 @@ export function createVoxelForest(
       eye.z,
       activeFastFlight ? FAST_FLIGHT_EXTRA_REPACK_MOVE_DIST : EXTRA_REPACK_MOVE_DIST,
     );
+    updateNearPacking(eye.x, eye.z);
     syncEye = { x: eye.x, z: eye.z };
     syncBearing = bearing;
     const bounds = hf.bounds;
@@ -4438,6 +4468,7 @@ export function createVoxelForest(
         }
         flushShadowCommit(true);
       } finally {
+        if (runId === pumpRunId && (mobileSafe || currentQualityTier === 0)) releaseScratch();
         finished = true;
         buildingChunk = null;
         buildingInvalidated = false;
@@ -4511,6 +4542,7 @@ export function createVoxelForest(
       const rec = buildChunkSync(levels[item.level], item.cx, item.cz, item.box, bounds);
       commitChunk(rec, true);
     }
+    if (mobileSafe || currentQualityTier === 0) releaseScratch();
     flushDirtyBuckets(false);
   }
 
@@ -4706,6 +4738,10 @@ export function createVoxelForest(
     const deltaBearing = Math.abs((((bearing - syncBearing) % 360) + 540) % 360 - 180);
     const turned = buildQueue.length > 0 && deltaBearing >= 25;
     if (!moved && !turned && prevHighAgl === highAglSkipNear) {
+      if (!highAglSkipNear && Math.hypot(eye.x - nearPackX, eye.z - nearPackZ) >= VIEW_CONE_MOVE_DIST) {
+        updateNearPacking(eye.x, eye.z);
+        flushDirtyBuckets(isLiveScene() || activeFastFlight);
+      }
       return undefined;
     }
     planted = { eye: { x: eye.x, z: eye.z }, bearing };
@@ -4749,6 +4785,7 @@ export function createVoxelForest(
     const fineChanged = nextFine !== fine;
     fine = nextFine;
     levels = forestLevelsForTier(quality, clamped, mobileSafe);
+    updateNearPacking(uForestEye.value.x, uForestEye.value.y, true);
     for (let l = 0; l < levels.length; l++) {
       const lv = levels[l];
       const innerSq = (highAglSkipNear && l === 2) ? 0 : lv.inner * lv.inner;
@@ -4791,6 +4828,7 @@ export function createVoxelForest(
         : TIER_CACHE_BYTES[clamped];
 
     if (fineChanged) {
+      releaseScratch();
       pumpRunId++;
       inFlightChunks.clear();
       invalidatedInFlight.clear();
@@ -4966,6 +5004,7 @@ export function createVoxelForest(
       dirtyFlushRaf = 0;
     }
     cancelPlant();
+    releaseScratch();
     workerClient?.dispose();
     workerClient = null;
     for (const rec of cache.values()) {

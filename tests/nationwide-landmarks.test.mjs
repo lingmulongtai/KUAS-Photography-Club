@@ -30,8 +30,8 @@ function pumpUpdates(ctrl, frames, camWx, camWz, origin, groundAt, camY) {
   }
 }
 
-test('all 16 nationwide voxel landmarks build cleanly with zero degenerate triangles, strict orthogonal normals, exact heights, and < 14k tris', () => {
-  assert.equal(NATIONWIDE_LANDMARK_SPECS.length, 16, 'expected 16 nationwide landmarks (10 existing + 6 new)');
+test('all 44 nationwide voxel landmarks build cleanly with zero degenerate triangles, strict orthogonal normals, exact heights, and < 14k tris', () => {
+  assert.equal(NATIONWIDE_LANDMARK_SPECS.length, 44, 'expected 44 nationwide landmarks (10 original + 6 Option-B + 4 Mt. Fuji scenic + 14 Wave 2 + 10 Wave 3)');
 
   const expectedIds = [
     'tokyo-skytree',
@@ -50,6 +50,34 @@ test('all 16 nationwide voxel landmarks build cleanly with zero degenerate trian
     'goryokaku-tower',
     'itsukushima-shrine',
     'chureito-pagoda',
+    'kawaguchiko-lawson',
+    'hakone-heiwa-torii',
+    'fuji-honcho-street',
+    'fuji-shinkansen-viaduct',
+    'yokohama-akarenga',
+    'yokohama-intercontinental',
+    'asakusa-sensoji',
+    'aoba-castle-masamune',
+    'sapporo-odori-ensemble',
+    'goryokaku-star-fort',
+    'hakodate-summit',
+    'shirakawago-village',
+    'matsumoto-castle',
+    'kanazawa-kenrokuen',
+    'hiroshima-genbaku-dome',
+    'miyajima-pagoda',
+    'matsuyama-dogo',
+    'fukuoka-momochi',
+    'tokyo-station',
+    'kamakura-daibutsu',
+    'nikko-toshogu',
+    'otaru-canal',
+    'ginzan-onsen',
+    'ise-jingu-ujibashi',
+    'kurashiki-bikan',
+    'izumo-taisha',
+    'kumamoto-castle',
+    'tsunoshima-bridge',
   ];
   assert.deepEqual(
     NATIONWIDE_LANDMARK_SPECS.map((s) => s.id),
@@ -263,17 +291,22 @@ test('createNationwideLandmarks mounts at most 1 landmark per frame (nearest-fir
   const posAttr = towerMesh.geometry.getAttribute('position');
   assert.equal(typeof posAttr.onUploadCallback, 'function', 'releaseGeometryOnUpload attached to mounted mesh');
 
-  // Drain remaining 6 Kanto landmarks (Skytree, Rainbow Bridge, Fuji TV, Shibuya, Yokohama Landmark, Cosmo Clock 21)
-  pumpUpdates(ctrl, 6, tower.wx, tower.wz, tokyoOrigin, groundAt);
+  // Drain remaining 11 Kanto landmarks within 48 km (incl. Tokyo Station & Kamakura Daibutsu)
+  pumpUpdates(ctrl, 11, tower.wx, tower.wz, tokyoOrigin, groundAt);
   const mountedInTokyo = new Set(ctrl.getMountedIds());
   for (const id of [
     'tokyo-tower',
+    'tokyo-station',
     'shibuya-scramble',
+    'asakusa-sensoji',
     'rainbow-bridge',
     'fuji-tv-odaiba',
     'tokyo-skytree',
     'yokohama-landmark',
     'cosmo-clock-21',
+    'yokohama-akarenga',
+    'yokohama-intercontinental',
+    'kamakura-daibutsu',
   ]) {
     assert.ok(mountedInTokyo.has(id), `${id} mounted within 48 km of Tokyo`);
   }
@@ -362,25 +395,30 @@ test('off-thread Worker path dispatches builds, mounts at most 1 per frame from 
     const miyajima = getSpec('itsukushima-shrine');
     const origin = { ox: miyajima.wx, oz: miyajima.wz, sx: 1, sy: 1 };
 
-    // Frame 1 dispatches both Miyajima landmarks (itsukushima-shrine + itsukushima-torii) to the worker without stalling
+    // Frame 1 dispatches all 4 nearby Miyajima/Hiroshima landmarks (shrine, pagoda, torii, genbaku-dome) to the worker without stalling
     ctrl.update(miyajima.wx, miyajima.wz, origin, () => 0);
     assert.equal(spawned.length, 1, 'lazily spawns 1 dedicated worker on demand');
-    assert.equal(spawned[0].posted.length, 2, 'dispatches both nearby Miyajima landmarks');
+    assert.equal(spawned[0].posted.length, 4, 'dispatches all 4 nearby Miyajima/Hiroshima landmarks');
     assert.equal(ctrl.getMountedIds().length, 0, 'nothing mounted synchronously before worker replies');
-    assert.equal(ctrl.getPendingCount(), 2);
+    assert.equal(ctrl.getPendingCount(), 4);
 
-    // Worker returns BOTH completed meshes simultaneously
+    // Worker returns ALL 4 completed meshes simultaneously
     spawned[0].deliverAll();
-    assert.equal(ctrl.getPendingCount(), 2, '2 completed meshes waiting in ready queue');
+    assert.equal(ctrl.getPendingCount(), 4, '4 completed meshes waiting in ready queue');
 
     // Frame 2 mounts AT MOST 1 landmark (nearest = itsukushima-shrine)
     ctrl.update(miyajima.wx, miyajima.wz, origin, () => 0);
     assert.deepEqual(ctrl.getMountedIds(), ['itsukushima-shrine']);
-    assert.equal(ctrl.getPendingCount(), 1);
+    assert.equal(ctrl.getPendingCount(), 3);
 
-    // Frame 3 mounts the 2nd landmark (itsukushima-torii)
+    // Frames 3..5 mount remaining 3 landmarks one per frame
     ctrl.update(miyajima.wx, miyajima.wz, origin, () => 0);
-    assert.deepEqual(new Set(ctrl.getMountedIds()), new Set(['itsukushima-shrine', 'itsukushima-torii']));
+    ctrl.update(miyajima.wx, miyajima.wz, origin, () => 0);
+    ctrl.update(miyajima.wx, miyajima.wz, origin, () => 0);
+    assert.deepEqual(
+      new Set(ctrl.getMountedIds()),
+      new Set(['itsukushima-shrine', 'miyajima-pagoda', 'itsukushima-torii', 'hiroshima-genbaku-dome']),
+    );
     assert.equal(ctrl.getPendingCount(), 0);
 
     ctrl.dispose();
@@ -435,10 +473,11 @@ test('BuildingColliderWorld registration blocks eagle/airliner through towers & 
   assert.equal(hitToriiLintel.hit, true, 'Itsukushima Torii overhead beam collides');
 
   // 5. setCollider(null) & dispose() cleanly remove all landmark collider sources
+  const expectedMountedCount = ctrl.getMountedIds().length;
   ctrl.setCollider(null);
   assert.equal(collider.sourceCount, 0, 'setCollider(null) unregisters all mounted landmark colliders');
   ctrl.setCollider(collider);
-  assert.equal(collider.sourceCount, 2, 're-attaching collider re-registers mounted landmarks');
+  assert.equal(collider.sourceCount, expectedMountedCount, 're-attaching collider re-registers mounted landmarks');
   ctrl.dispose();
   assert.equal(collider.sourceCount, 0, 'dispose() unregisters all colliders cleanly');
 });

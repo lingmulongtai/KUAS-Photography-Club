@@ -18,6 +18,7 @@ import {
   type CompileMvtOptions,
   type CompiledMvtVoxelTile,
   type ExclusionCircle,
+  type ExclusionMatcher,
   type ExclusionObb,
   type SkylineCbd,
   type SkylineTower,
@@ -31,6 +32,7 @@ export type NationwideCityWorkerRequest =
       cbds: SkylineCbd[];
       towers?: SkylineTower[];
       exclusionCircles?: ExclusionCircle[];
+      roadExclusionCircles?: ExclusionCircle[];
       exclusionObbs?: ExclusionObb[];
       maxBlobCacheEntries?: number;
     }
@@ -85,7 +87,8 @@ const scope: WorkerScopeLike | null =
 
 let cachedCbds: SkylineCbd[] = [];
 let cachedTowers: SkylineTower[] = [];
-let cachedIsExcluded: ((wx: number, wz: number) => boolean) | null = null;
+let cachedIsExcluded: ExclusionMatcher | null = null;
+let cachedIsRoadExcluded: ExclusionMatcher | null = null;
 let maxBlobCacheEntries = DEFAULT_MAX_BLOB_CACHE_ENTRIES;
 /** LRU cache: key `z/x/y` -> raw PBF bytes, or `null` for cached HTTP 404/204 ocean/empty tile. */
 const blobCache = new Map<string, Uint8Array | null>();
@@ -166,6 +169,7 @@ async function handleCompile(req: Extract<NationwideCityWorkerRequest, { type: '
     const compileOpts: CompileMvtOptions = {};
     if (cachedTowers.length > 0) compileOpts.skylineTowers = cachedTowers;
     if (cachedIsExcluded) compileOpts.isExcluded = cachedIsExcluded;
+    if (cachedIsRoadExcluded) compileOpts.isRoadExcluded = cachedIsRoadExcluded;
 
     const compiled = compileMvtVoxelTile(
       raw,
@@ -222,12 +226,21 @@ if (scope) {
         maxBlobCacheEntries = Math.max(16, Math.min(512, Math.round(data.maxBlobCacheEntries)));
         trimBlobCache(maxBlobCacheEntries);
       }
-      if (data.exclusionCircles !== undefined || data.exclusionObbs !== undefined) {
+      if (
+        data.exclusionCircles !== undefined ||
+        data.roadExclusionCircles !== undefined ||
+        data.exclusionObbs !== undefined
+      ) {
         const circles = Array.isArray(data.exclusionCircles) ? data.exclusionCircles : [];
+        const roadCircles = Array.isArray(data.roadExclusionCircles) ? data.roadExclusionCircles : circles;
         const obbs = Array.isArray(data.exclusionObbs) ? data.exclusionObbs : [];
         cachedIsExcluded =
           circles.length > 0 || obbs.length > 0
             ? createExclusionMatcher(circles, obbs)
+            : null;
+        cachedIsRoadExcluded =
+          roadCircles.length > 0 || obbs.length > 0
+            ? createExclusionMatcher(roadCircles, obbs)
             : null;
       }
       return;

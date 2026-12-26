@@ -1020,8 +1020,9 @@ export function createImpostorColorMaterial(
       vec2 xzAspect = aspectScaleXZ(iShape.z);
       vec3 instScale = vec3(sc.x * xzAspect.x * mix(.35, 1., grow), sc.y * grow, sc.x * xzAspect.y * mix(.35, 1., grow));
       vec3 centerW = iPos + vec3(0., uCenterY * instScale.y, 0.);
+      vec3 centerR = (modelMatrix * vec4(centerW, 1.)).xyz;
 
-      vec3 toCamW = cameraPosition - centerW;
+      vec3 toCamW = cameraPosition - centerR;
       float distCam = max(length(toCamW), 1.);
       vec2 unrotXZ = invRot90XZ(toCamW.xz, iShape.x);
       vec3 viewDirTpl = normalize(vec3(unrotXZ.x, toCamW.y, unrotXZ.y) / max(instScale, vec3(1e-4)));
@@ -1065,13 +1066,14 @@ export function createImpostorColorMaterial(
                       + sin(iPos.z * .0053 - iPos.x * .0027) * .25 + .5;
       float treeHue = clamp(mix(groveBand, iShape.y, .55), 0., 1.);
 
-      vWorld = wp;
+      vec4 wpR = modelMatrix * vec4(wp, 1.);
+      vWorld = wpR.xyz;
       vDepthVec = depthWorld;
       vTint = iTint.rgb;
       vBlossom = iTint.a;
       vTreeMeta = vec4(iShape.y, iShape.w, 0., treeHue);
       vRot = iShape.x;
-      gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.);
+      gl_Position = projectionMatrix * viewMatrix * wpR;
     }
   `;
 
@@ -1460,7 +1462,7 @@ export function createImpostorDepthMaterial(
       impBasis(cellDir, cR, cU);
       vec2 cellUv = clamp(vec2(dot(localOffsetNorm, cR), dot(localOffsetNorm, cU)) * .5 + .5, vec2(uCellPad), vec2(uCellMax));
       vUv = (cell + cellUv) * ${invGrid};
-      gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.);
+      gl_Position = projectionMatrix * viewMatrix * (modelMatrix * vec4(wp, 1.));
     }
   `;
 

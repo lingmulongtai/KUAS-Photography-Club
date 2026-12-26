@@ -68,23 +68,47 @@ const mergedData = mergeMinimapData(kansaiData, japanData);
 const EXPECTED_NATIONWIDE_IDS = [
   'tokyoSkytree',
   'tokyoTower',
+  'tokyoStation',
   'shibuya',
+  'asakusa',
   'rainbowBridge',
   'haneda',
   'narita',
   'yokohama',
+  'kamakuraDaibutsu',
+  'nikkoToshogu',
   'mtFuji',
+  'kawaguchikoLawson',
+  'fujiHoncho',
+  'hakoneTorii',
+  'fujiBenifuji',
+  'fujiShinkansen',
+  'fujiUnkai',
+  'shirakawago',
+  'matsumotoCastle',
+  'kanazawa',
   'nagoyaCastle',
+  'iseJingu',
   'centrair',
   'sapporo',
+  'otaruCanal',
   'newChitose',
   'hakodate',
+  'goryokaku',
   'sendai',
+  'ginzanOnsen',
   'sendaiAirport',
   'miyajima',
+  'hiroshimaDome',
+  'kurashiki',
+  'izumoTaisha',
+  'tsunoshima',
+  'matsuyama',
   'hiroshimaAirport',
   'fukuoka',
   'fukuokaAirport',
+  'kumamotoCastle',
+  'sakurajima',
   'naha',
   'nahaAirport',
 ];
@@ -210,11 +234,11 @@ test('resolvePlaceName resolves nationwide landmarks, all 47 prefectures, and pr
     kind: 'spot',
   });
 
-  // Mt. Fuji summit + Lake Kawaguchi framing point
+  // Mt. Fuji summit + Chureito Pagoda framing point
   const fujiSummit = toLocal(35.360626, 138.727363);
   const fujiJa = resolvePlaceName(fujiSummit.x, fujiSummit.z, mergedData, 'ja');
   assert.equal(fujiJa.kind, 'spot');
-  assert.equal(fujiJa.primary, '富士山・河口湖');
+  assert.equal(fujiJa.primary, '富士山・忠霊塔（新倉山）');
   assert.ok(fujiJa.secondary === '静岡県' || fujiJa.secondary === '山梨県');
 
   const kawaguchiko = VIEWS.mtFuji.eye;
@@ -429,9 +453,9 @@ test('VIEWS, NATIONWIDE_LANDMARKS, NATIONWIDE_VIEW_GROUPS, and isNationwideView 
     assert.equal(isNationwideView(id), true, `isNationwideView('${id}') must be true`);
   }
 
-  // Mt. Fuji frames across Lake Kawaguchi looking upward toward the peak.
-  assert.ok(VIEWS.mtFuji.pitch > 0, 'mtFuji frames upward across Lake Kawaguchi toward the 3,776 m peak');
-  assert.ok(VIEWS.mtFuji.bearing > 170 && VIEWS.mtFuji.bearing < 200, 'mtFuji looks south across Lake Kawaguchi');
+  // Mt. Fuji (Chureito Pagoda) frames the pagoda terrace and Mt. Fuji summit to the SSW.
+  assert.ok(VIEWS.mtFuji.pitch > -10 && VIEWS.mtFuji.pitch < 10, 'mtFuji frames Chureito Pagoda and the 3,776 m peak cleanly');
+  assert.ok(VIEWS.mtFuji.bearing > 170 && VIEWS.mtFuji.bearing < 220, 'mtFuji looks SSW toward Mt. Fuji');
 
   // Existing Kansai views remain non-nationwide.
   for (const kansaiId of ['shogunzuka', 'tower', 'kinkaku', 'kix', 'abenoHarukas', 'region-osaka-castle', 'nonexistent']) {
@@ -808,13 +832,13 @@ test('NATIONWIDE_VIEW_MARKERS, NATIONWIDE_VIEW_GROUPS, HERO_SPOT_GROUPS, and DEF
     }
   }
 
-  // Interactive Atlas markers cover all 21 nationwide views + all 11 major airports with zero overlapping duplicates.
+  // Compact minimap keeps 21 baseline viewpoints + 11 airports = 24 unique markers; expanded Atlas exposes all 27 nationwide + Kyoto spots.
   assert.equal(MINIMAP_VIEWPOINT_MARKERS.length, 21);
   assert.equal(MINIMAP_AIRPORT_MARKERS.length, 11);
   assert.equal(DEFAULT_MINIMAP_MARKERS.length, 24);
   const coveredViewKeys = new Set(DEFAULT_MINIMAP_MARKERS.map((m) => m.viewKey));
-  for (const id of EXPECTED_NATIONWIDE_IDS) {
-    assert.ok(coveredViewKeys.has(id), `DEFAULT_MINIMAP_MARKERS must expose viewKey ${id}`);
+  for (const m of MINIMAP_VIEWPOINT_MARKERS) {
+    assert.ok(coveredViewKeys.has(m.viewKey), `DEFAULT_MINIMAP_MARKERS must expose baseline viewKey ${m.viewKey}`);
   }
 });
 

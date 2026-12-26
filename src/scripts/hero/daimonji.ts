@@ -33,13 +33,14 @@ export function buildDaimonji(env:Env,hf:Heightfield) {
       uniform float uDpr;
       varying float vLight;
       void main() {
-        vec4 eye = viewMatrix * vec4(position, 1.);
+        vec3 wp = (modelMatrix * vec4(position, 1.)).xyz;
+        vec4 eye = viewMatrix * vec4(wp, 1.);
         gl_Position = projectionMatrix * eye;
         float diameter = 4.5 * uScale / max(1., -eye.z);
         gl_PointSize = max(1., clamp(diameter, 1.5 * uDpr, 15. * uDpr));
         // A distant fire covers only a fraction of the rasterized point.
         float coverage = min(1., diameter / gl_PointSize);
-        vLight = coverage * coverage * hazeTransmittance(position) * uCity;
+        vLight = coverage * coverage * hazeTransmittance(wp) * uCity;
       }`,
     fragmentShader: `
       varying float vLight;

@@ -24,25 +24,25 @@ const CHUNK_SIZES = [144, 288, 576, 1152, 2304, 4608, 9216] as const;
 const LEVEL_LODS = [0, 1, 1, 2, 3, 4, 5] as const;
 const LEVEL_SPREADS = [1.0, 1.25, 1.75, 2.85, 4.3, 6.2, 11.0] as const;
 const SPLIT_SPECIES = [true, true, true, true, true, false, false] as const;
-const DESKTOP_OUTERS = [215, 440, 1480, 3250, 6300, 12200, 60000] as const;
-const MID_OUTERS = [165, 390, 1380, 3050, 6050, 11600, 60000] as const;
-const LOW_OUTERS = [145, 340, 1340, 2950, 6000, 11400, 60000] as const;
+// Limit dense 3D crowns independently of the distant impostor canopy.
+const TIER_OUTERS = [
+  [75, 150, 700, 1800, 4000, 8000, 18000],
+  [95, 195, 1200, 2750, 5600, 11000, 36000],
+  [115, 230, 1380, 3050, 6050, 11600, 50000],
+  [135, 275, 1480, 3250, 6300, 12200, 60000],
+  [160, 325, 1480, 3250, 6300, 12200, 60000],
+] as const;
+const DESKTOP_OUTERS = TIER_OUTERS[3];
+const MID_OUTERS = [115, 230, 1380, 3050, 6050, 11600, 60000] as const;
+const LOW_OUTERS = [95, 195, 1340, 2950, 6000, 11400, 60000] as const;
 
-const TIER_OUTERS: readonly (readonly [number, number, number, number, number, number, number])[] = [
-  [90, 185, 700, 1800, 4000, 8000, 18000],    // Tier 0 (Lowest): 90m L0, 185m L1, tight 18km far
-  [130, 280, 1200, 2750, 5600, 11000, 36000], // Tier 1 (Low): 130m L0, 280m L1, 36km max far
-  [185, 410, 1380, 3050, 6050, 11600, 50000], // Tier 2 (Medium): 185m L0, 410m L1, 50km max far
-  [215, 450, 1480, 3250, 6300, 12200, 60000], // Tier 3 (High): 215m L0, 450m L1, 60km max far
-  [215, 450, 1480, 3250, 6300, 12200, 60000], // Tier 4 (Ultra): 215m L0, 450m L1, 60km max far
-];
-
-const MOBILE_TIER_OUTERS: readonly (readonly [number, number, number, number, number, number, number])[] = [
-  [38, 80, 620, 1650, 3800, 7600, 16000],     // Mobile Tier 0 (Lowest): 38m L0, 80m L1 -> fast handoff to 2-tri impostors
-  [70, 155, 860, 2100, 4500, 9000, 24000],    // Mobile Tier 1 (Low): 70m L0, 155m L1, 24km far
-  [105, 225, 1080, 2500, 5100, 10000, 34000], // Mobile Tier 2 (Medium): 105m L0, 225m L1, 34km far
-  [150, 320, 1280, 2850, 5750, 11100, 46000], // Mobile Tier 3 (High)
-  [185, 410, 1380, 3050, 6050, 11600, 50000], // Mobile Tier 4 (Ultra)
-];
+const MOBILE_TIER_OUTERS = [
+  [38, 80, 620, 1650, 3800, 7600, 16000],
+  [55, 115, 860, 2100, 4500, 9000, 24000],
+  [80, 170, 1080, 2500, 5100, 10000, 34000],
+  [110, 230, 1280, 2850, 5750, 11100, 46000],
+  [160, 325, 1380, 3050, 6050, 11600, 50000],
+] as const;
 
 export function forestFineStep(quality: number, coarse = false): number {
   return !coarse && quality > 0.75 ? 8 : 12;

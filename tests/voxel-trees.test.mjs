@@ -342,9 +342,9 @@ test('createVoxelForest exposes full createForest API, uses strict 90-deg rotati
     const key = mat.customProgramCacheKey();
     cacheKeys.add(key);
 
-    if (key === 'voxel-trees-bamboo') sawBambooMesh = true;
+    if (key === 'voxel-trees-evergreen' && mat.uniforms.uTreeSway?.value >= 0.1) sawBambooMesh = true;
     if (key === 'voxel-trees-sakura') sawSakuraMesh = true;
-    if (key === 'voxel-trees-cedar') sawCedarMesh = true;
+    if (key === 'voxel-trees-evergreen' && mat.uniforms.uTreeSway?.value < 0.1) sawCedarMesh = true;
     if (key === 'voxel-trees-near' || key === 'voxel-trees-far') sawBroadleafMesh = true;
 
     // Shared VoxelLightRig & Env uniform object identity
@@ -384,9 +384,9 @@ test('createVoxelForest exposes full createForest API, uses strict 90-deg rotati
 
     // Distance-calibrated seam strength: 0.95 near, 0.30 mid, 0.0 for level >= 2 stands/far/horizon
     const outerR = Math.round(Math.sqrt(mat.uniforms.uOuterSq.value));
-    if (outerR === 215 || outerR > 1e6) {
+    if (outerR === 135 || outerR > 1e6) {
       assert.equal(mat.uniforms.uVoxelSeamStrength.value, 0.95);
-    } else if (outerR === 440) {
+    } else if (outerR === 275) {
       assert.equal(mat.uniforms.uVoxelSeamStrength.value, 0.3);
     } else if (outerR >= 1480) {
       assert.equal(mat.uniforms.uVoxelSeamStrength.value, 0);

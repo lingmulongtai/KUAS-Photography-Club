@@ -602,6 +602,20 @@ export function buildClouds(
       }
     },
     get weather() { return weather; },
+    /** Run a render callback with the low volumetric cumulus layer temporarily suppressed (preserving high cirrus). */
+    withLowLayerSuppressed<T>(suppressed: boolean, fn: () => T): T {
+      if (!suppressed) return fn();
+      const prevCover = uniforms.uCover.value;
+      const prevReady = columns.uniforms.uColumnsReady.value;
+      uniforms.uCover.value = 0;
+      columns.uniforms.uColumnsReady.value = false;
+      try {
+        return fn();
+      } finally {
+        uniforms.uCover.value = prevCover;
+        columns.uniforms.uColumnsReady.value = prevReady;
+      }
+    },
     /** Override sky with opt-in live or manual Kyoto weather, or pass null to restore seasonal procedural sky. */
     setLiveWeather(next: CloudWeather | null, immediate = false) {
       liveOverride = next;

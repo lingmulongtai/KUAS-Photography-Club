@@ -277,9 +277,23 @@ vec3 shadeVoxelSurface(
   float seam = max(s2.x, s2.y) * detail * uVoxelSeamStrength;
   float edgeBevel = (1. - smoothstep(vec2(.08) - fwv, vec2(.08) + fwv, e2)).y * detail * step(abs(nLoc.y), .5);
 
+  // Preserve open dark-blue/teal canal, river, moat & shallow-sea voxel water in winter snow
+  // (never paint snowy checkerboard patches onto unfrozen water; add subtle sky Fresnel sheen).
+  // Bounds r<=0.055, b in [0.04,0.25], g/b in [0.45,1.30] reject copper domes, painted trains,
+  // Lawson/awning signs, Cosmo Clock gondolas, and aircraft livery while catching all voxel water.
+  float isWaterSurface = step(baseAlbedo.r * 2.05, baseAlbedo.b)
+    * step(baseAlbedo.r * 1.4, baseAlbedo.g)
+    * step(baseAlbedo.r, .055)
+    * step(.04, baseAlbedo.b)
+    * step(baseAlbedo.b, .25)
+    * step(baseAlbedo.b * .45, baseAlbedo.g)
+    * step(baseAlbedo.g, baseAlbedo.b * 1.30)
+    * step(.70, n.y)
+    * nonEmit;
+
   // Crisp voxel snow on upward-facing tops (n.y > 0.7) and upper rim of side faces.
   float snowCov = 0.;
-  if (uVoxelSnowEnable > .5 && uSnow > .001) {
+  if (uVoxelSnowEnable > .5 && uSnow > .001 && isWaterSurface < .5) {
     float rawSnow = snowCoverFrom(n, worldPos, 0., hash13(faceCell * 1.37 + 3.1));
     snowCov = smoothstep(.42, .58, rawSnow) * step(.70, n.y) * nonEmit;
     if (snowCov > .01) albedo = snowMixAlbedo(albedo, worldPos, snowCov);
@@ -288,6 +302,11 @@ vec3 shadeVoxelSurface(
   // Slight outward tilt on upper bevels catches crisp sunlit edge glints without altering shadows.
   vec3 nLit = normalize(n + vec3(0., .28 * edgeBevel, 0.));
   vec3 lit = shade(albedo, nLit, worldPos, sh);
+  if (isWaterSurface > .5) {
+    vec3 viewDirW = normalize(cameraPosition - worldPos);
+    float fresW = pow(1. - max(dot(n, viewDirW), 0.), 3.2);
+    lit += mix(uZenith, uHorizon, .55) * fresW * mix(.34, .22, uCity);
+  }
 
   // Local-axis face contrast (preserves MagicaVoxel readability even on rotated Option B buildings).
   float sunT = max(dot(n, uSunDir), 0.) * sh;

@@ -1408,13 +1408,21 @@ test('createNationwideLiving renders traffic, Shinkansen, ships, and park trees 
     assert.equal(okiStats.shinkansenCars, 0, 'Okinawa has no Shinkansen corridors');
     assert.ok(okiStats.trees > 0, 'Shuri Castle hills must mount Okinawa palm trees');
 
-    // 6. Sapporo: Hokkaido conifer trees active, zero Tokyo ships/trains!
+    // 6. Sapporo: Hokkaido conifer trees & nearby Otaru Harbor cruise (32 km NW) active, zero Shinkansen!
     const lpSapporo = toLocal(43.061, 141.354);
     living.update(0.016, lpSapporo.x, lpSapporo.z, 2, false, { ox: lpSapporo.x, oz: lpSapporo.z, sx: 1, sy: 1 });
     const sapStats = living.getStats();
     assert.equal(sapStats.shinkansenCars, 0, 'Sapporo is outside Tohoku/Tokaido 35 km radius');
-    assert.equal(sapStats.ships, 0, 'Sapporo is outside Hakodate 35 km radius');
+    assert.ok(sapStats.ships > 0, 'Sapporo activates nearby Otaru Harbor cruise within 35 km');
     assert.ok(sapStats.trees > 0, 'Odori & Maruyama Hokkaido conifer trees must activate in Sapporo');
+
+    // 6b. Inland Matsumoto: zero coastal ships & zero Tokaido/Tohoku Shinkansen within 35 km
+    const lpMatsumoto = toLocal(36.2387, 137.9689);
+    living.update(0.016, lpMatsumoto.x, lpMatsumoto.z, 2, false, { ox: lpMatsumoto.x, oz: lpMatsumoto.z, sx: 1, sy: 1 });
+    const matsuStats = living.getStats();
+    assert.equal(matsuStats.shinkansenCars, 0, 'Matsumoto is outside Shinkansen 35 km radius');
+    assert.equal(matsuStats.ships, 0, 'Landlocked Matsumoto is outside all coastal harbor 35 km radii');
+    assert.ok(matsuStats.trees > 0, 'Matsumoto Alps foothills grove must activate');
 
     // 7. Return to Kansai: cleanly disables all draw calls
     living.update(0.016, 0, 0, 2, true);

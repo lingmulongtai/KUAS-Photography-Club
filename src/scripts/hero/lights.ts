@@ -69,13 +69,14 @@ export function* buildLampsSteps(env: Env, hf: Heightfield, lines: LineFeature[]
       varying vec3 vColor;
       varying vec3 vCoreColor;
       void main(){
-        vec4 mv = viewMatrix * vec4(aLightPosition, 1.);
+        vec3 wp = (modelMatrix * vec4(aLightPosition, 1.)).xyz;
+        vec4 mv = viewMatrix * vec4(wp, 1.);
         float dist = max(-mv.z,.01);
         // a lamp is ~0.4 m across but blooms: keep at least a pixel, fade through the haze
         float s = uScale / uDpr * 2.4 / dist;
         float core = clamp(s, 1.2, 4.);
         float px = max(4.5,core*2.)+smoothstep(1500.,6500.,dist)*1.5;
-        float tr = hazeTransmittance(aLightPosition);
+        float tr = hazeTransmittance(wp);
         // lamps right below the viewpoint would flood the bloom: fade them by size
         float near = 1. - smoothstep(2.5, 4., s) * .6;
         // a far lamp is drawn larger than it is, so it dims with its true area: a distant town
@@ -89,7 +90,7 @@ export function* buildLampsSteps(env: Env, hf: Heightfield, lines: LineFeature[]
         // Rural basins west of Arashiyama (Kameoka, Chiyokawa, Yagi, Sonobe) have sparser road grids:
         // boost arterial streetlamps there so Route 9, campus roads & town centers glow clearly through dawn mist.
         float ruralBoost = 1. + 1.05 * (1. - smoothstep(-13500., -10500., aLightPosition.x));
-        vColor = aTint * uCity * mix(tr, 1., .4) * cityLightShimmer(aLightPosition) * (2.55 * ruralBoost) * near * far * (core*core/(px*px));
+        vColor = aTint * uCity * mix(tr, 1., .4) * cityLightShimmer(wp) * (2.55 * ruralBoost) * near * far * (core*core/(px*px));
         float lampHash = fract(sin(dot(floor(aLightPosition.xz * 0.25), vec2(127.1, 311.7))) * 43758.5453);
         float corePick = step(0.84, lampHash);
         float coreDist = smoothstep(24., 70., dist) * mix(1. - smoothstep(1400., 3400., dist), 1. - smoothstep(2400., 7000., dist), smoothstep(1.05, 1.9, ruralBoost));
@@ -163,17 +164,18 @@ export function lampsFromBuffers(env: Env, buffers: LampsBuffers, fadeStart = -1
       varying vec3 vCoreColor;
       void main(){
         float fadeIn = uFadeStart < -1. ? 1. : smoothstep(0., .45, uTime - uFadeStart);
-        vec4 mv = viewMatrix * vec4(aLightPosition, 1.);
+        vec3 wp = (modelMatrix * vec4(aLightPosition, 1.)).xyz;
+        vec4 mv = viewMatrix * vec4(wp, 1.);
         float dist = max(-mv.z,.01);
         float s = uScale / uDpr * 2.4 / dist;
         float core = clamp(s, 1.2, 4.);
         float px = max(4.5,core*2.)+smoothstep(1500.,6500.,dist)*1.5;
-        float tr = hazeTransmittance(aLightPosition);
+        float tr = hazeTransmittance(wp);
         float near = 1. - smoothstep(2.5, 4., s) * .6;
         float fade = clamp(s / 1.2, .05, 1.);
         float far = min(1., pow(fade, 1.5) * 7. * smoothstep(.04, .25, s) + s * s);
         float ruralBoost = 1. + 1.05 * (1. - smoothstep(-13500., -10500., aLightPosition.x));
-        vColor = aTint * uCity * fadeIn * mix(tr, 1., .4) * cityLightShimmer(aLightPosition) * (2.55 * ruralBoost) * near * far * (core*core/(px*px));
+        vColor = aTint * uCity * fadeIn * mix(tr, 1., .4) * cityLightShimmer(wp) * (2.55 * ruralBoost) * near * far * (core*core/(px*px));
         float lampHash = fract(sin(dot(floor(aLightPosition.xz * 0.25), vec2(127.1, 311.7))) * 43758.5453);
         float corePick = step(0.84, lampHash);
         float coreDist = smoothstep(24., 70., dist) * mix(1. - smoothstep(1400., 3400., dist), 1. - smoothstep(2400., 7000., dist), smoothstep(1.05, 1.9, ruralBoost));

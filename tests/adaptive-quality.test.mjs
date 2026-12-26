@@ -42,13 +42,13 @@ test('detectQualityRange classifies software, mobile, desktop and high-spec GPUs
     detectQualityRange({ cores: 8, memoryGb: 8, coarse: true, width: 390, quality: 0.68, renderer: 'Adreno (TM) 610' }),
     { initial: 0, max: 1 },
   );
-  // High-end phones (8 GB, 8 cores, flagship GPU) start at tier 1 (photoMaxZoom 17) up to tier 2.
-  const flagshipPhone = detectQualityRange({ cores: 8, memoryGb: 8, coarse: true, width: 390, quality: 0.85, renderer: 'Adreno (TM) 830' });
-  assert.deepEqual(flagshipPhone, { initial: 1, max: 2 });
-  assert.equal(regionalBudgetForTier(flagshipPhone.initial).photoMaxZoom, 17);
+  // High-end phones (8 GB, 8 cores, flagship GPU) boot safely on tier 0 (max 1, mobile atlas 0.72).
+  const flagshipPhone = detectQualityRange({ cores: 8, memoryGb: 8, coarse: true, width: 390, quality: 0.72, renderer: 'Adreno (TM) 830' });
+  assert.deepEqual(flagshipPhone, { initial: 0, max: 1 });
+  assert.equal(regionalBudgetForTier(flagshipPhone.initial).photoMaxZoom, 16);
 });
 
-test('detectHeroQuality routes lower-end phones to lite (<0.75), keeps flagship phones full (0.85), and honors presets', () => {
+test('detectHeroQuality routes phones safely to mobile-atlas auto (0.68/0.72) and honors explicit presets', () => {
   // Constrained hardware anywhere -> 0.58 lite.
   assert.equal(detectHeroQuality({ coarse: true, cores: 2, memoryGb: 4, width: 390 }), 0.58);
   assert.equal(detectHeroQuality({ coarse: false, cores: 8, memoryGb: 2, width: 1440 }), 0.58);
@@ -62,10 +62,10 @@ test('detectHeroQuality routes lower-end phones to lite (<0.75), keeps flagship 
   assert.equal(detectHeroQuality({ coarse: true, cores: 8, memoryGb: 8, width: 390, renderer: 'Mali-G57 MC2' }), 0.68);
   assert.equal(detectHeroQuality({ coarse: true, cores: 8, memoryGb: 8, width: 390, sustainedTier0: true }), 0.68);
 
-  // High-end phones (8 GB, 8 cores, flagship GPU) keep full 0.85 mobile quality.
-  assert.equal(detectHeroQuality({ coarse: true, cores: 8, memoryGb: 8, width: 390, renderer: 'Adreno (TM) 830' }), 0.85);
-  assert.equal(detectHeroQuality({ coarse: true, cores: 8, memoryGb: 8, width: 390, renderer: 'Mali-G720-Immortalis MC12' }), 0.85);
-  assert.equal(detectHeroQuality({ coarse: true, cores: 8, memoryGb: 8, width: 390 }), 0.85);
+  // High-end phones (8 GB, 8 cores, flagship GPU) stay on lite mobile-atlas auto (0.72) to cap GPU <= 250 MB.
+  assert.equal(detectHeroQuality({ coarse: true, cores: 8, memoryGb: 8, width: 390, renderer: 'Adreno (TM) 830' }), 0.72);
+  assert.equal(detectHeroQuality({ coarse: true, cores: 8, memoryGb: 8, width: 390, renderer: 'Mali-G720-Immortalis MC12' }), 0.72);
+  assert.equal(detectHeroQuality({ coarse: true, cores: 8, memoryGb: 8, width: 390 }), 0.72);
 
   // Desktop tiers stay unchanged.
   assert.equal(detectHeroQuality({ coarse: false, cores: 8, memoryGb: 8, width: 800 }), 0.85);
@@ -184,7 +184,7 @@ test('brief loading stutter never permanently lowers quality', () => {
 
 test('Retina devices use coarse 0.25 DPR steps with hysteresis, never drop below 1.25x, and avoid resize churn', () => {
   const aq = createAdaptiveQuality(
-    { cores: 8, memoryGb: 8, coarse: true, width: 390, quality: 0.85, renderer: 'Adreno (TM) 830' },
+    { cores: 8, memoryGb: 8, coarse: false, width: 800, quality: 0.85, renderer: 'Intel Iris Xe' },
     2.0,
   );
   assert.equal(aq.tier, 1);
@@ -248,10 +248,10 @@ test('effectiveCarsHz stays in 15..30 Hz and drops to 15 Hz during bird flight',
 
 test('sustained tier-0 runtime fallback flags high-end phones after >= 10 s under load and persists with TTL', () => {
   const aq = createAdaptiveQuality(
-    { cores: 8, memoryGb: 8, coarse: true, width: 390, quality: 0.85, renderer: 'Adreno (TM) 830' },
-    2.0,
+    { cores: 8, memoryGb: 8, coarse: true, width: 390, quality: 0.72, renderer: 'Adreno (TM) 830' },
+    1.5,
   );
-  assert.equal(aq.tier, 1);
+  assert.equal(aq.tier, 0);
   assert.equal(aq.sustainedTier0, false);
 
   let now = 0;
@@ -270,7 +270,7 @@ test('sustained tier-0 runtime fallback flags high-end phones after >= 10 s unde
   }
   assert.equal(aq.tier, 0);
   assert.equal(aq.sustainedTier0, true, 'sustained slow frames at tier 0 trigger sustainedTier0');
-  assert.ok(flaggedAt >= 15, `expected sustained window before flagging (flaggedAt=${flaggedAt})`);
+  assert.ok(flaggedAt >= 13.5, `expected sustained window before flagging (flaggedAt=${flaggedAt})`);
 
   // Persistence helpers honor TTL and clear cleanly.
   const store = new Map();

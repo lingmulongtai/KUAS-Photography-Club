@@ -763,6 +763,7 @@ const kuasGalleryHref =
     <h2 id="spot-card-title" data-spot-title></h2>
     <div class="card-pane card-info-pane" data-card-pane="info">
       <p class="small spot-card-meta" data-spot-meta></p>
+      <button type="button" class="spot-suggested-time" data-spot-suggested-time hidden></button>
       <div class="spot-thumbs" data-spot-thumbs data-custom-scroll="x" data-custom-scroll-always="true" hidden></div>
       <div class="spot-thumbs-bar" data-custom-scroll-bar="x" hidden></div>
     </div>
@@ -948,10 +949,29 @@ const kuasGalleryHref =
   <div id="hero-minimap" class="hero-minimap" data-minimap role="region" aria-label={en ? 'Current location minimap' : '現在地ミニマップ'} aria-hidden="true">
     <div class="minimap-atlas-head" data-minimap-atlas-head hidden>
       <div class="minimap-atlas-title-wrap">
-        <strong class="minimap-atlas-title" data-minimap-atlas-title>{en ? 'Japan Atlas · 47 Prefectures' : '日本全国アトラス · Japan Atlas'}</strong>
-        <span class="minimap-atlas-hint" data-minimap-atlas-hint>{en ? 'Click map to fly anywhere in Japan' : '地図をクリックして移動'}</span>
+        <strong class="minimap-atlas-title" data-minimap-atlas-title>{en ? 'Japan Atlas · 47 Prefectures' : '日本全国マップ · Japan Atlas'}</strong>
+        <span class="minimap-atlas-hint" data-minimap-atlas-hint>{en ? 'Drag to pan · Scroll/pinch to zoom · Click any pin or place to fly' : 'ドラッグで移動・ホイールで拡大・ピンや地点をクリックしてワープ'}</span>
       </div>
       <button type="button" class="minimap-atlas-close" data-minimap-close aria-label={en ? 'Close Japan Atlas' : '全国アトラスを閉じる'}>×</button>
+    </div>
+    <div class="minimap-atlas-toolbar" data-minimap-atlas-toolbar hidden>
+      <div class="atlas-pill-row" role="group" aria-label={en ? 'Spot categories' : 'スポット種別'}>
+        <button type="button" class="atlas-pill is-active" data-atlas-category="all" aria-pressed="true">{en ? 'All' : 'すべて'}</button>
+        <button type="button" class="atlas-pill atlas-pill--fuji" data-atlas-category="fuji" aria-pressed="false">{en ? 'Mt. Fuji' : '富士山'}</button>
+        <button type="button" class="atlas-pill" data-atlas-category="kansai" aria-pressed="false">{en ? 'Kyoto / Kansai' : '京都・関西'}</button>
+        <button type="button" class="atlas-pill" data-atlas-category="landmark" aria-pressed="false">{en ? 'Landmarks' : '全国名所'}</button>
+        <button type="button" class="atlas-pill atlas-pill--airport" data-atlas-category="airport" aria-pressed="false">{en ? 'Airports' : '空港'}</button>
+      </div>
+      <div class="atlas-pill-row atlas-pill-row--regions" role="group" aria-label={en ? 'Quick jump region' : 'エリア切替'}>
+        <button type="button" class="atlas-region-btn" data-atlas-preset="japan">{en ? 'Japan' : '全国'}</button>
+        <button type="button" class="atlas-region-btn" data-atlas-preset="fuji">{en ? 'Mt. Fuji' : '富士山'}</button>
+        <button type="button" class="atlas-region-btn" data-atlas-preset="kanto">{en ? 'Kanto' : '関東'}</button>
+        <button type="button" class="atlas-region-btn" data-atlas-preset="kansai">{en ? 'Kansai' : '関西'}</button>
+        <button type="button" class="atlas-region-btn" data-atlas-preset="hokkaido">{en ? 'Hokkaido' : '北海道'}</button>
+        <button type="button" class="atlas-region-btn" data-atlas-preset="tohoku">{en ? 'Tohoku' : '東北'}</button>
+        <button type="button" class="atlas-region-btn" data-atlas-preset="chugoku">{en ? 'Chugoku & Shikoku' : '中国・四国'}</button>
+        <button type="button" class="atlas-region-btn" data-atlas-preset="kyushu">{en ? 'Kyushu' : '九州'}</button>
+      </div>
     </div>
     <div class="minimap-place" aria-live="polite" aria-atomic="true">
       <p class="minimap-primary" data-minimap-primary></p>
@@ -968,6 +988,12 @@ const kuasGalleryHref =
       >
         <canvas class="minimap-canvas"></canvas>
         <div class="minimap-tooltip" data-minimap-tooltip hidden></div>
+        <div class="atlas-zoom-stack" data-atlas-zoom-stack hidden>
+          <button type="button" class="atlas-zoom-btn" data-atlas-zoom-in aria-label={en ? 'Zoom in' : '拡大'} title={en ? 'Zoom in' : '拡大'}>+</button>
+          <button type="button" class="atlas-zoom-btn" data-atlas-zoom-out aria-label={en ? 'Zoom out' : '縮小'} title={en ? 'Zoom out' : '縮小'}>−</button>
+          <button type="button" class="atlas-zoom-btn" data-atlas-focus-pose aria-label={en ? 'Center on current position' : '現在地へ移動'} title={en ? 'Current position' : '現在地へ'}>◎</button>
+          <button type="button" class="atlas-zoom-btn" data-atlas-reset aria-label={en ? 'Reset to full Japan view' : '日本全体を表示'} title={en ? 'Full Japan' : '全国表示'}>↺</button>
+        </div>
       </div>
       <div class="minimap-controls">
         <button
@@ -2711,6 +2737,42 @@ const kuasGalleryHref =
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
+  .spot-suggested-time {
+    align-self: flex-start;
+    margin-top: 2px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 222, 168, 0.34);
+    background: rgba(255, 198, 112, 0.14);
+    color: inherit;
+    font: inherit;
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    transition: background 160ms ease, border-color 160ms ease, transform 140ms ease;
+  }
+  .spot-suggested-time:hover {
+    background: rgba(255, 198, 112, 0.24);
+    border-color: rgba(255, 222, 168, 0.56);
+    transform: translateY(-1px);
+  }
+  .spot-suggested-time:focus-visible {
+    outline: 2px solid rgba(255, 214, 140, 0.92);
+    outline-offset: 2px;
+  }
+  :global(:root[data-theme='light']) .spot-suggested-time {
+    background: rgba(186, 116, 24, 0.14);
+    border-color: rgba(164, 98, 16, 0.42);
+  }
+  :global(:root[data-theme='light']) .spot-suggested-time:hover {
+    background: rgba(186, 116, 24, 0.22);
+    border-color: rgba(164, 98, 16, 0.65);
+  }
+  :global(:root[data-theme='light']) .spot-suggested-time:focus-visible {
+    outline-color: rgba(164, 98, 16, 0.9);
+  }
+  .spot-suggested-time[hidden] { display: none; }
   .spot-thumbs {
     display: flex;
     gap: 8px;
@@ -4665,12 +4727,12 @@ const kuasGalleryHref =
     bottom: auto;
     transform: translate(-50%, -50%);
     align-items: stretch;
-    gap: 10px;
-    width: min(464px, calc(100vw - 24px));
-    max-height: calc(100dvh - 24px);
+    gap: 8px;
+    width: min(560px, calc(100vw - 24px));
+    max-height: calc(100dvh - 20px);
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 14px 16px 16px;
+    padding: 14px 16px 14px;
     border: 1.8px solid var(--sketch-stroke);
     border-radius: var(--sketch-radius-panel);
     background: var(--sketch-fill);
@@ -4679,6 +4741,106 @@ const kuasGalleryHref =
     opacity: 1;
     visibility: visible;
     pointer-events: auto;
+  }
+
+  .minimap-atlas-toolbar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: none;
+  }
+  .minimap-atlas-toolbar[hidden] { display: none; }
+
+  .atlas-pill-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .atlas-pill,
+  .atlas-region-btn {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 9px;
+    border: 1.3px solid color-mix(in srgb, var(--sketch-stroke) 58%, transparent);
+    border-radius: var(--sketch-radius-chip);
+    background: var(--sketch-fill-hover);
+    color: var(--sketch-ink);
+    font: 700 11px/1.25 var(--body);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color 0.14s, border-color 0.14s, color 0.14s;
+  }
+  .atlas-region-btn {
+    padding: 2px 8px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: transparent;
+    color: var(--sketch-muted);
+  }
+  .atlas-pill:hover,
+  .atlas-region-btn:hover {
+    background: var(--sketch-active-bg);
+    border-color: var(--sketch-accent);
+    color: var(--sketch-accent);
+  }
+  .atlas-pill.is-active {
+    background: var(--sketch-active-bg);
+    border-color: var(--sketch-accent);
+    color: var(--sketch-accent);
+    box-shadow: var(--sketch-shadow-sm);
+  }
+  .atlas-pill--fuji.is-active {
+    border-color: #d94c62;
+    color: #c73750;
+  }
+  :global(html[data-theme='dark']) .atlas-pill--fuji.is-active,
+  :global(html[data-theme='black']) .atlas-pill--fuji.is-active {
+    border-color: #f47285;
+    color: #ff9aa8;
+  }
+  .atlas-pill:focus-visible,
+  .atlas-region-btn:focus-visible,
+  .atlas-zoom-btn:focus-visible {
+    outline: 2px solid var(--sketch-accent);
+    outline-offset: 2px;
+  }
+
+  .atlas-zoom-stack {
+    position: absolute;
+    z-index: 4;
+    right: 12px;
+    bottom: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .atlas-zoom-stack[hidden] { display: none; }
+
+  .atlas-zoom-btn {
+    appearance: none;
+    display: inline-grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 1.5px solid var(--sketch-stroke);
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--sketch-fill) 92%, transparent);
+    color: var(--sketch-ink);
+    font: 700 15px/1 var(--body);
+    box-shadow: var(--sketch-shadow-sm);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color 0.14s, border-color 0.14s, color 0.14s;
+  }
+  .atlas-zoom-btn:hover {
+    background: var(--sketch-active-bg);
+    border-color: var(--sketch-accent);
+    color: var(--sketch-accent);
   }
 
   .minimap-atlas-head {
@@ -4725,7 +4887,8 @@ const kuasGalleryHref =
   }
   .minimap-atlas-close:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
 
-  .hero-minimap.is-atlas-open .minimap-place {
+  .hero-minimap.is-atlas-open .minimap-place,
+  .hero-minimap.is-atlas-open .minimap-controls {
     display: none !important;
   }
 
@@ -4800,12 +4963,13 @@ const kuasGalleryHref =
   }
 
   .hero-minimap.is-atlas-open .minimap-pad {
-    width: min(420px, calc(100vw - 56px), calc(100dvh - 150px));
-    height: min(420px, calc(100vw - 56px), calc(100dvh - 150px));
+    width: min(520px, calc(100vw - 56px), calc(100dvh - 248px));
+    height: min(470px, calc(100vw - 56px), calc(100dvh - 248px));
     max-width: 100%;
     margin: 0 auto;
     padding: 6px;
-    cursor: crosshair;
+    cursor: grab;
+    touch-action: none;
     transform: none;
     box-shadow: var(--sketch-shadow-sm);
   }
@@ -4944,8 +5108,8 @@ const kuasGalleryHref =
     }
 
     .hero-minimap.is-atlas-open .minimap-pad {
-      width: min(calc(92vw - 32px), 380px, calc(100dvh - 140px));
-      height: min(calc(92vw - 32px), 380px, calc(100dvh - 140px));
+      width: min(calc(92vw - 32px), 380px, calc(100dvh - 230px));
+      height: min(calc(92vw - 32px), 360px, calc(100dvh - 230px));
       border-radius: 12px;
     }
 

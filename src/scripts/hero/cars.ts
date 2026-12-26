@@ -173,13 +173,14 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
         vec2 f = iDir;
         vec2 side = vec2(-f.y, f.x);
         vec3 w = iPos + vec3(f.x * position.x + side.x * position.z, position.y, f.y * position.x + side.y * position.z);
-        vWorld = w;
+        vec4 wp = modelMatrix * vec4(w, 1.);
+        vWorld = wp.xyz;
         vNormal = vec3(f.x * normal.x + side.x * normal.z, normal.y, f.y * normal.x + side.y * normal.z);
         vLocal = position;
         vLocalN = normal;
         vColor = iColor;
         vPart = aPart;
-        gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.);
+        gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
@@ -248,12 +249,13 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
       attribute float aHead;
       varying vec3 vColor;
       void main(){
-        vec3 toCam = normalize(cameraPosition - aLightPosition);
+        vec3 wp = (modelMatrix * vec4(aLightPosition, 1.)).xyz;
+        vec3 toCam = normalize(cameraPosition - wp);
         float facing = dot(vec3(aDir.x, 0., aDir.y), toCam);
         // headlights are seen from in front, tail lights from behind
         float seen = aHead > .5 ? smoothstep(-.1, .3, facing) : 1. - smoothstep(-.3, .1, facing);
         vec3 c = aHead > .5 ? vec3(1., .9, .72) * 2.4 : vec3(1., .07, .03) * 1.7;
-        vec4 mv = viewMatrix * vec4(aLightPosition, 1.);
+        vec4 mv = viewMatrix * vec4(wp, 1.);
         float dist = max(-mv.z,.01);
         float s = uScale / uDpr * 1.5 / dist;
         float core = clamp(s, 1., 3.5);
@@ -265,7 +267,7 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
         float fade = clamp(s, .05, 1.);
         float far = min(1., pow(fade, 1.5) * 7.);
         float enterFade = uFadeStart < 0. ? 1. : clamp((uTime - uFadeStart) / .45, 0., 1.);
-        vColor = c * seen * uCity * near * far * enterFade * mix(hazeTransmittance(aLightPosition), 1., .4) * (core*core/(px*px));
+        vColor = c * seen * uCity * near * far * enterFade * mix(hazeTransmittance(wp), 1., .4) * (core*core/(px*px));
         gl_Position = lightSprite(mv,px);
       }
     `,

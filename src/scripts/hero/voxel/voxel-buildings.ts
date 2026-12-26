@@ -731,7 +731,8 @@ const VOXEL_INST_VS = /* glsl */ `
     vec2 wxz = R * xz;
     vec2 wn = R * face.xz;
     vec3 world = vec3(iPos.x + wxz.x, iPos.y + y, iPos.z + wxz.y);
-    vWorld = world;
+    vec4 wp = modelMatrix * vec4(world, 1.);
+    vWorld = wp.xyz;
     vAerialRgb = archMode < .5 && !isShed && roof < .5 ? sampleAerial(iPos.xz) : vec4(0.);
     vNormalL = face;
     vNormalW = normalize(vec3(wn.x, face.y, wn.y));
@@ -748,7 +749,7 @@ const VOXEL_INST_VS = /* glsl */ `
     float deck = role == 3. && archMode < .5 && !isShed ? 1. : aStep;
     vBuild = vec4(eave, deck, archMode, isLongFace + 2. * roof);
     vInfo = vec4(iMeta.x, seed, h, role);
-    gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.);
+    gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 
@@ -771,7 +772,8 @@ const VOXEL_POLY_VS = /* glsl */ `
       gl_Position = vec4(2., 2., 2., 1.);
       return;
     }
-    vWorld = position;
+    vec4 wp = modelMatrix * vec4(position, 1.);
+    vWorld = wp.xyz;
     vNormalW = normalize(normal);
     // Map horizontal poly normals onto crisp local orthogonal face contrast
     vec3 nLoc = abs(normal.y) > .5 ? vec3(0., sign(normal.y), 0.) : (abs(normal.x) >= abs(normal.z) ? vec3(sign(normal.x), 0., 0.) : vec3(0., 0., sign(normal.z)));
@@ -805,7 +807,7 @@ const VOXEL_POLY_VS = /* glsl */ `
     vAux = vec4(0., 1., aboveGround, 99.);
     vBuild = vec4(h, 0., archMode, polyLong);
     vInfo = aInfo;
-    gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.);
+    gl_Position = projectionMatrix * viewMatrix * wp;
   }
 
   void main() {
@@ -1549,13 +1551,14 @@ const VOXEL_DETAIL_VS = /* glsl */ `
     vec2 wxz = R * lp.xz;
     vec2 wn = R * normal.xz;
     vec3 world = iCenter + vec3(wxz.x, lp.y, wxz.y);
-    vWorld = world;
+    vec4 wp = modelMatrix * vec4(world, 1.);
+    vWorld = wp.xyz;
     vNormalL = normal;
     vNormalW = normalize(vec3(wn.x, normal.y, wn.y));
     vFace = abs(normal.y) > .5 ? lp.xz : abs(normal.x) > .5 ? vec2(lp.z, world.y) : vec2(lp.x, world.y);
     vAbove = world.y - iBase;
     vInfo = iMeta;
-    gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.);
+    gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 

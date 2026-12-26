@@ -453,13 +453,10 @@ function buildMosaicFragmentShader(
     varying float vElevRaw;
 
     vec2 boxUv(vec4 b, vec2 p){ return (p - b.xy) / (b.zw - b.xy); }
-    vec4 blockPhotoSample(sampler2D image, vec4 box, vec2 p, vec2 dx, vec2 dy){
-      vec2 scale = vec2(1., -1.) / (box.zw - box.xy);
-      vec2 photoUv = boxUv(box, p) * vec2(1., -1.) + vec2(0., 1.);
-      return textureGrad(image, photoUv, dx * scale, dy * scale);
-    }
     vec3 blockPhoto(sampler2D image, vec4 box, vec2 p, vec2 dx, vec2 dy){
-      return blockPhotoSample(image, box, p, dx, dy).rgb;
+      vec2 scale = vec2(1., -1.) / (box.zw - box.xy);
+      vec2 uv = boxUv(box, p) * vec2(1., -1.) + vec2(0., 1.);
+      return textureGrad(image, uv, dx * scale, dy * scale).rgb;
     }
     float segment(vec2 p, vec4 s){
       vec2 ab = s.zw - s.xy;
@@ -471,6 +468,26 @@ function buildMosaicFragmentShader(
     }
     float inside(vec4 b, vec2 p, float m){
       return smoothstep(0., m, boxInset(b, p));
+    }
+    void overlayPhoto(inout vec3 photo, sampler2D image, vec4 box, vec2 qp,
+                      vec2 dx, vec2 dy, float raw, float localWeight, vec3 baseLow){
+      vec2 uv = boxUv(box, qp);
+      vec2 edge = min(uv, 1. - uv);
+      if (min(edge.x, edge.y) <= 0.) return;
+      float k = raw > .5 ? smoothstep(0., .10, min(edge.x, edge.y))
+                         : inside(box, qp, 120.) * localWeight;
+      if (k <= 0.) return;
+      vec2 scale = vec2(1., -1.) / (box.zw - box.xy);
+      uv.y = 1. - uv.y;
+      vec4 samplePhoto = textureGrad(image, uv, dx * scale, dy * scale);
+      if (samplePhoto.a <= .02) return;
+      vec3 rgb = samplePhoto.a < .99 ? clamp(samplePhoto.rgb / samplePhoto.a, 0., 1.) : samplePhoto.rgb;
+      if (raw > .5) {
+        vec4 low = textureGrad(image, uv, vec2(.026, 0.), vec2(0., .026));
+        vec3 gain = clamp((baseLow + .05) / (low.rgb + .05), vec3(.62), vec3(1.56));
+        rgb = clamp(rgb * mix(vec3(1.), gain, smoothstep(.82, .99, low.a)), 0., 1.);
+      }
+      photo = mix(photo, rgb, k * samplePhoto.a);
     }
     float forestEvergreenMask(vec2 p, float elev, float nz){
       float grove = smoothstep(.30, .70, vnoise(p * .004545) * .72 + vnoise(p * .01333) * .28);
@@ -485,7 +502,7 @@ function buildMosaicFragmentShader(
 
     // Sample aerial ground & woodland at quantized voxel-mosaic cell center qp while preserving
     // continuous screen-space gradients (dx, dy) so mip selection never spikes or shimmers at cell edges.
-    vec3 sampleMosaicAerial(vec2 qp, vec2 dx, vec2 dy, out float mappedForestOut, out vec3 surveyOut){
+    vec4 sampleMosaicAerial(vec2 qp, vec2 dx, vec2 dy){
       vec3 photo = vec3(0.);
       float remaining = 1., coverage = 0.;
       for (int i = ${sheetsLen - 1}; i >= 0; i--) {
@@ -510,37 +527,19 @@ function buildMosaicFragmentShader(
         }
       }
       vec2 forestUV = (qp - uWoodlandBox.xy) / (uWoodlandBox.zw - uWoodlandBox.xy);
-      mappedForestOut = textureLod(uWoodland, clamp(forestUV, 0., 1.), 0.).r * uWoodlandOn * inside(uWoodlandBox, qp, 5.);
+      float forest = textureLod(uWoodland, clamp(forestUV, 0., 1.), 0.).r * uWoodlandOn * inside(uWoodlandBox, qp, 5.);
 
-      vec3 baseLowPhoto = uOuterOn > .5 && inside(uAerialWideBox, qp, 300.) < .5
-        ? textureGrad(uOuterPhoto, clamp(boxUv(uOuterBox, qp) * vec2(1., -1.) + vec2(0., 1.), 0., 1.), vec2(.012, 0.), vec2(0., .012)).rgb
-        : textureGrad(uAerialWide, clamp(boxUv(uAerialWideBox, qp) * vec2(1., -1.) + vec2(0., 1.), 0., 1.), vec2(.018, 0.), vec2(0., .018)).rgb;
-      ${photoOrder.map((i) => `
-      if (uPhotoOn${i} > 0.) {
-        vec2 pUv${i} = boxUv(uPhotoBox${i}, qp);
-        bool inBox${i} = all(greaterThan(pUv${i}, vec2(0.))) && all(lessThan(pUv${i}, vec2(1.)));
-        if (inBox${i}) {
-          float k = uPhotoRaw${i} > .5
-            ? smoothstep(0., .10, min(min(pUv${i}.x, 1. - pUv${i}.x), min(pUv${i}.y, 1. - pUv${i}.y)))
-            : inside(uPhotoBox${i}, qp, 120.) ${i === 0 ? '* (1. - coverage * (1. - uRegionClose))' : ''};
-          if (k > 0.) {
-            vec4 samplePhoto = blockPhotoSample(uPhoto${i}, uPhotoBox${i}, qp, dx, dy);
-            if (samplePhoto.a > .02) {
-              vec3 sampleRgb = samplePhoto.a < .99 ? clamp(samplePhoto.rgb / samplePhoto.a, 0., 1.) : samplePhoto.rgb;
-              if (uPhotoRaw${i} > .5) {
-                vec2 texUv${i} = vec2(pUv${i}.x, 1. - pUv${i}.y);
-                vec4 mapLow${i} = textureGrad(uPhoto${i}, texUv${i}, vec2(.026, 0.), vec2(0., .026));
-                float valid${i} = smoothstep(.82, .99, mapLow${i}.a);
-                vec3 gain${i} = mix(vec3(1.), clamp((baseLowPhoto + .05) / (mapLow${i}.rgb + .05), vec3(.62), vec3(1.56)), valid${i});
-                sampleRgb = clamp(sampleRgb * gain${i}, 0., 1.);
-              }
-              photo = mix(photo, sampleRgb, k * samplePhoto.a);
-            }
-          }
-        }
-      }`).join('')}
-      surveyOut = photo;
-      return photo;
+      ${photoCount > 0 ? `
+      vec3 baseLow = vec3(0.);
+      if (${photoOrder.map(i => `(uPhotoOn${i} > 0. && uPhotoRaw${i} > .5)`).join(' || ')}) {
+        baseLow = uOuterOn > .5 && inside(uAerialWideBox, qp, 300.) < .5
+          ? textureGrad(uOuterPhoto, clamp(boxUv(uOuterBox, qp) * vec2(1., -1.) + vec2(0., 1.), 0., 1.), vec2(.012, 0.), vec2(0., .012)).rgb
+          : textureGrad(uAerialWide, clamp(boxUv(uAerialWideBox, qp) * vec2(1., -1.) + vec2(0., 1.), 0., 1.), vec2(.018, 0.), vec2(0., .018)).rgb;
+      }
+      ${photoOrder.map(i => `
+      if (uPhotoOn${i} > 0.) overlayPhoto(photo, uPhoto${i}, uPhotoBox${i}, qp, dx, dy,
+        uPhotoRaw${i}, ${i === 0 ? '1. - coverage * (1. - uRegionClose)' : '1.'}, baseLow);`).join('')}` : ''}
+      return vec4(photo, forest);
     }
 
     void main(){
@@ -589,18 +588,19 @@ function buildMosaicFragmentShader(
       vec3 nr = unpackLocalNormal(textureLod(uLocalNormals, vec3(boxUv(uRegionalBox, pMosaic), 1.), 0.).rg);
       n = normalize(mix(n, nr, regional));
 
-      // Two-octave zero-shimmer voxel-mosaic aerial + woodland sampling (collapses to single continuous sample at high alt)
-      float mf0 = 0., mf1 = 0.;
-      vec3 sv0 = vec3(0.), sv1 = vec3(0.);
-      vec3 photo0 = sampleMosaicAerial(p0, dx, dy, mf0, sv0);
-      vec3 photo1 = (octMix > .001 && mosaicWeight > .001) ? sampleMosaicAerial(p1, dx, dy, mf1, sv1) : photo0;
-
-      // Subtle world-locked per-voxel block tone variation, crossfaded cleanly across octaves
-      float tone0 = 1. + (hash12(cell0 + 19.7) * 2. - 1.) * .048 * mosaicWeight;
-      float tone1 = 1. + (hash12(cell1 + 19.7) * 2. - 1.) * .048 * mosaicWeight;
-      vec3 photo = mix(photo0 * tone0, photo1 * tone1, octMix * mosaicWeight);
-      vec3 surveyPhoto = mix(sv0 * tone0, sv1 * tone1, octMix * mosaicWeight);
-      float mappedForest = mix(mf0, mf1, octMix * mosaicWeight);
+      // One call site keeps ANGLE/FXC from inlining the entire atlas and
+      // regional photo stack twice. Only the octave transition needs two taps.
+      int taps = octMix > .001 && mosaicWeight > .001 ? 2 : 1;
+      vec4 mosaic = vec4(0.);
+      for (int tap = 0; tap < taps; ++tap) {
+        vec4 sampleValue = sampleMosaicAerial(tap == 0 ? p0 : p1, dx, dy);
+        vec2 cell = tap == 0 ? cell0 : cell1;
+        sampleValue.rgb *= 1. + (hash12(cell + 19.7) * 2. - 1.) * .048 * mosaicWeight;
+        mosaic = tap == 0 ? sampleValue : mix(mosaic, sampleValue, octMix * mosaicWeight);
+      }
+      vec3 surveyPhoto = mosaic.rgb;
+      vec3 photo = surveyPhoto;
+      float mappedForest = mosaic.a;
 
       float photoLuma = dot(photo, vec3(.2126, .7152, .0722));
       photo = max(photo - vec3(.006, .007, .009) * smoothstep(.02, .18, photoLuma), vec3(0.));
@@ -668,7 +668,8 @@ function buildMosaicFragmentShader(
       float straight = smoothstep(.75, .95, length(grad) / 3.);
       float s = dot(p, along);
       straight *= 1. - smoothstep(1.6, 3., fwidth(s) / max(fwWorld, .05));
-      float dash = smoothstep(.45, .5, fract(s / 10.)) * (1. - smoothstep(.95, 1., fract(s / 10.)));
+      float phase = fract(s / 10.);
+      float dash = smoothstep(.45, .5, phase) * (1. - smoothstep(.95, 1., phase));
       float lane = abs(fract(rd.centre / 3.4 + .5) - .5) * 3.4;
       float mark = 0.;
       mark += 1. - smoothstep(.12 - aa, .12 + aa, rd.centre);
@@ -685,8 +686,12 @@ function buildMosaicFragmentShader(
       albedo *= 1. - .42 * smoothstep(.06, .62, contact) - .12 * urban;
 
       // Seasonal MagicaVoxel hillside foliage palette
-      float evgCached = -1.;
-      if (uAutumn > .001 || uSummer > .001) {
+      float farForest = smoothstep(.18, .55, mappedForest)
+        * (1. - max(max(onRoad, onRail), max(bank, fireBed)))
+        * (1. - urban)
+        * smoothstep(850., 3400., dist);
+      float evgCached = 0.;
+      if (uAutumn > .001 || uSummer > .001 || uSnow > .001 || farForest > .001) {
         evgCached = forestEvergreenMask(pMosaic, vElevRaw, n.z);
         if (uAutumn > .001) {
           float decGreen = green * (1. - evgCached * .74);
@@ -698,14 +703,9 @@ function buildMosaicFragmentShader(
         }
       }
 
-      float farForest = smoothstep(.18, .55, mappedForest)
-        * (1. - max(max(onRoad, onRail), max(bank, fireBed)))
-        * (1. - urban)
-        * smoothstep(850., 3400., dist);
       vec3 farCanopyAlb = vec3(0.);
       float farCanopyWeight = 0.;
       if (farForest > .001) {
-        if (evgCached < 0.) evgCached = forestEvergreenMask(pMosaic, vElevRaw, n.z);
         float patchTone = mix(hash12(floor(p0 / 32.) + 3.1), hash12(floor(p1 / 64.) + 3.1), octMix);
         vec3 conAlb = vec3(.026, .072, .030);
         vec3 decAlb = vec3(.052, .118, .034);
@@ -756,32 +756,53 @@ function buildMosaicFragmentShader(
       float snowCover = 0.;
       float snowSheenCover = 0.;
       if (uSnow > .001) {
-        float evgW = evgCached >= 0. ? evgCached : forestEvergreenMask(pMosaic, vElevRaw, n.z);
-        albedo = mix(albedo, albedo * vec3(.86, .74, .68) + vec3(.018, .014, .012), green * (1. - evgW) * uSnow * .52);
+        albedo = mix(albedo, albedo * vec3(.86, .74, .68) + vec3(.018, .014, .012), green * (1. - evgCached) * uSnow * .52);
         float cellMottle = mix(hash12(cell0 + 41.3), hash12(cell1 + 41.3), octMix);
         snowCover = snowCoverFrom(n, vec3(p.x, vElevRaw, p.y), 0., cellMottle)
-                  * (1. - green * evgW * .26 * (1. - smoothstep(.78, .96, n.y)));
-        snowCover *= mix(1., mix(.28, .11, evgW), farForest);
+                  * (1. - green * evgCached * .26 * (1. - smoothstep(.78, .96, n.y)));
+        snowCover *= mix(1., mix(.28, .11, evgCached), farForest);
         snowSheenCover = snowCover * (1. - farForest * .78);
-        albedo = snowMixAlbedo(albedo, vWorld, snowCover);
       }
 
       // Uniform-flow sun shadow evaluation
       float sh = sunShadow(vWorld, n);
       float litLift = 1. + .13 * smoothstep(.64, .96, sh) * uSunbreak;
-      albedo *= litLift;
-      vec3 col = shade(albedo, n, vWorld, sh);
-      col *= 1.0 - 0.068 * voxelGridLine;
-      if (uSnow > .001) col = applySnowShading(col, n, vWorld, sh, snowSheenCover);
+      float outerBlend = uSurveyOn * uOuterOn > .5 ? 1. - inside(uAerialWideBox, p, 1200.) : 0.;
+      // Only the survey seam needs two lighting evaluations. A dynamic loop
+      // shares the nonlinear Fresnel, snow and sunbreak code without blending
+      // the albedos prematurely or lighting the covered layer.
+      vec3 col = vec3(0.);
+      int lastLayer = outerBlend > 0. ? 1 : 0;
+      for (int layer = outerBlend >= 1. ? 1 : 0; layer <= lastLayer; ++layer) {
+        vec3 surface = albedo;
+        if (layer == 1) {
+          surface = surveyedGroundAlbedo(surveyPhoto);
+          if (uCity > .01) {
+            float albLuma = dot(surface, vec3(.2126, .7152, .0722));
+            float albChroma = max(surface.r, max(surface.g, surface.b)) - min(surface.r, min(surface.g, surface.b));
+            float paleGround = (1. - smoothstep(.03, .14, albChroma)) * smoothstep(.11, .34, albLuma);
+            surface *= 1. - .38 * paleGround * uCity;
+          }
+          if (farCanopyWeight > .001) surface = mix(surface, farCanopyAlb, farCanopyWeight);
+          surface *= 1.0 - 0.06 * terraceBand;
+        }
+        if (uSnow > .001) surface = snowMixAlbedo(surface, vWorld, snowCover);
+        surface *= litLift;
+        vec3 lit = shade(surface, n, vWorld, sh) * (1.0 - 0.068 * voxelGridLine);
+        if (uSnow > .001) lit = applySnowShading(lit, n, vWorld, sh, snowSheenCover);
+        if (uCity > .01) {
+          vec3 night = layer == 0 ? vec3(.020, .026, .040) : vec3(.018, .024, .036);
+          lit += surface * night * uCity;
+        }
+        if (layer == 0) albedo = surface;
+        col = layer == 0 ? lit : mix(col, lit, outerBlend);
+      }
 
-      // Cool cyan-teal nocturnal shadow floor (#151A1C) + warm pseudo-GI bounce from voxelLights
-      if (uCity > .01) {
-        col += albedo * vec3(.020, .026, .040) * uCity;
+      if (uCity > .01 && outerBlend < 1.) {
         vec3 vlDelta = vWorld - uVLBounds.xyz;
         if (uVLN > 0 && dot(vlDelta, vlDelta) < uVLBounds.w) {
           vec3 bounce = vec3(0.);
-          for (int i = 0; i < ${MAX_VOXEL_LIGHTS}; i++) {
-            if (i >= uVLN) break;
+          for (int i = 0; i < min(uVLN, ${MAX_VOXEL_LIGHTS}); i++) {
             vec3 L = uVLPos[i].xyz - vWorld;
             float d2 = dot(L, L);
             float R = uVLPos[i].w;
@@ -791,11 +812,12 @@ function buildMosaicFragmentShader(
             float r0 = uVLCol[i].w;
             bounce += uVLCol[i].rgb * wrap / (1. + d2 / (r0 * r0)) * (win * win);
           }
-          col += albedo * bounce * uCity;
+          col += albedo * bounce * uCity * (1. - outerBlend);
         }
       }
 
       vec3 emit = vec3(0.);
+      float shimmer = uCity > .01 ? uCity * cityLightShimmer(vWorld) : 0.;
       float distantLight = 0.;
       float closeDetail = 0.;
       if (uCity > .01) {
@@ -843,7 +865,7 @@ function buildMosaicFragmentShader(
         overview = (1. - exp(-overview * (1.6 + 1.4 * inTamba))) / 1.6 * (.54 + .52 * inTamba);
         vec3 overviewCol = mix(vec3(.78, .50, .24), vec3(.96, .78, .54), smoothstep(.42, .85, farSeed) * .45 + photoBuilt * .25);
         emit = max(emit, overviewCol * overview * lamps);
-        emit *= uCity * cityLightShimmer(vWorld);
+        emit *= shimmer;
       }
 
       if (uHighlight > 0. && uCampusDetail < .5) {
@@ -857,69 +879,51 @@ function buildMosaicFragmentShader(
 
       ${allowCutout ? `if (river.r > .5 || bayDiscard) discard;` : ''}
 
-      if (uSurveyOn * uOuterOn > .5) {
-        float outerBlend = 1. - inside(uAerialWideBox, p, 1200.);
-        if (outerBlend > 0.) {
-          vec3 baseOuter = surveyedGroundAlbedo(surveyPhoto);
-          if (uCity > .01) {
-            float albLuma = dot(baseOuter, vec3(.2126, .7152, .0722));
-            float albChroma = max(baseOuter.r, max(baseOuter.g, baseOuter.b)) - min(baseOuter.r, min(baseOuter.g, baseOuter.b));
-            float paleGround = (1. - smoothstep(.03, .14, albChroma)) * smoothstep(.11, .34, albLuma);
-            baseOuter *= 1. - .38 * paleGround * uCity;
-          }
-          if (farCanopyWeight > .001) baseOuter = mix(baseOuter, farCanopyAlb, farCanopyWeight);
-          baseOuter *= 1.0 - 0.06 * terraceBand;
-          vec3 albedoOuter = (uSnow > .001 ? snowMixAlbedo(baseOuter, vWorld, snowCover) : baseOuter) * litLift;
-          vec3 outerCol = shade(albedoOuter, n, vWorld, sh) * (1.0 - 0.068 * voxelGridLine);
-          if (uSnow > .001) outerCol = applySnowShading(outerCol, n, vWorld, sh, snowSheenCover);
-          if (uCity > .01) outerCol += albedoOuter * vec3(.018, .024, .036) * uCity;
-          col = mix(col, outerCol, outerBlend);
-
-          // Seamless orthophoto-driven organic night-light fallback where southern-night-lights.bin
-          // has zero coverage (western Otsu x in [9000..14000] & Joyo/northern Nara), matching regional-ground.ts.
-          if (uCity > .01 && distantLight < .06) {
-            float fallbackGate = outerBlend * (1. - smoothstep(.015, .06, distantLight)) * (1. - closeDetail);
-            if (fallbackGate > .005) {
-              vec2 itmD = p - vec2(-29138., 24612.);
-              float itmAlong = dot(itmD, vec2(-.706, -.708));
-              float itmAcross = dot(itmD, vec2(.708, -.706));
-              float airfieldMask = (itmAlong > -1720. && itmAlong < 2120. && itmAcross > -180. && itmAcross < 680.) ? 0. : 1.;
-              float oGreen = smoothstep(.005, .036, surveyPhoto.g - max(surveyPhoto.r, surveyPhoto.b * .92));
-              float oLuma = dot(surveyPhoto, vec3(.2126, .7152, .0722));
-              float oChroma = max(surveyPhoto.r, max(surveyPhoto.g, surveyPhoto.b)) - min(surveyPhoto.r, min(surveyPhoto.g, surveyPhoto.b));
-              float oNeutral = 1. - smoothstep(.03, .14, oChroma);
-              float oWater = smoothstep(.012, .048, surveyPhoto.b - max(surveyPhoto.r, surveyPhoto.g * .96));
-              float oInTamba = 1. - smoothstep(-14000., -10500., p.x);
-              float oElevLo = mix(135., 265., oInTamba);
-              float oElevHi = mix(320., 460., oInTamba);
-              float oFlat = smoothstep(.86, .97, n.y) * (1. - smoothstep(oElevLo, oElevHi, vElevRaw));
-              float oForest = 1. - smoothstep(.18, .55, mappedForest);
-              float oUrban = (1. - oGreen) * (1. - oWater) * smoothstep(.07, .24, oLuma) * (.32 + .68 * oNeutral) * oFlat * oForest * airfieldMask;
-              if (oUrban > .01) {
-                vec2 oCell = p / 20.;
-                float oSeed = hash12(floor(oCell));
-                vec2 oAt = fract(oCell) - .5 - (vec2(oSeed, fract(oSeed * 7.13)) - .5) * .54;
-                float oAA = max(fwWorld / 20., .025);
-                float oDot = 1. - smoothstep(.19 - oAA, .19 + oAA, length(oAt));
-                float oLamps = mix(oDot * step(oSeed, .62) / (.62 * 3.1416 * .19 * .19), .85, smoothstep(.35, 1., oAA * 2.));
-                vec2 oBlk = mat2(.819, -.574, .574, .819) * (p / 58.);
-                float oBlkSeed = hash12(floor(oBlk));
-                vec2 oBlkAt = fract(oBlk) - .5 - (vec2(oBlkSeed, fract(oBlkSeed * 5.71)) - .5) * .48;
-                float oBlkAA = max(fwWorld / 58., .04);
-                float oBlkSpark = (1. - smoothstep(.24 - oBlkAA, .24 + oBlkAA, length(oBlkAt))) * smoothstep(.25, .82, oBlkSeed);
-                vec2 oWarp = vec2(vnoise(p * .0016 + 3.1), vnoise(p * .0016 + 17.4)) * 220.;
-                float oFil = exp(-pow(abs(vnoise((p + oWarp) * .0024) - .5) * 16., 2.)) * smoothstep(.28, .72, vnoise(p * .0009 + 5.2));
-                // Boost Yagi & Sonobe town basins in Tamba (higher elevation valley floor) so distant towns shine warmly
-                float yagiHub = exp(-dot(p - vec2(-21383., -7378.), p - vec2(-21383., -7378.)) / (2800. * 2800.));
-                float sonobeHub = exp(-dot(p - vec2(-25400., -11100.), p - vec2(-25400., -11100.)) / (4000. * 4000.));
-                float tambaTown = 1. + 2.6 * max(yagiHub, sonobeHub) + 1.15 * oInTamba;
-                vec3 oCol = mix(vec3(.98, .58, .20), vec3(1., .84, .56), step(.66, oSeed) * .48 + oFil * .32);
-                float oGain = mix(.045, .105, smoothstep(500., 4000., dist)) * tambaTown;
-                float oStrength = .085 * oLamps * oGain + oBlkSpark * (.062 * tambaTown) + oFil * (.048 * tambaTown);
-                float oEnergy = (1. - exp(-oStrength * oUrban * 2.2)) / 1.8;
-                vec3 fallbackEmit = oCol * oEnergy * uCity * cityLightShimmer(vWorld);
-                emit = mix(emit, max(emit, fallbackEmit), fallbackGate);
-              }
+      if (outerBlend > 0.) {
+        // Seamless orthophoto-driven organic night-light fallback where southern-night-lights.bin
+        // has zero coverage (western Otsu x in [9000..14000] & Joyo/northern Nara), matching regional-ground.ts.
+        if (uCity > .01 && distantLight < .06) {
+          float fallbackGate = outerBlend * (1. - smoothstep(.015, .06, distantLight)) * (1. - closeDetail);
+          if (fallbackGate > .005) {
+            vec2 itmD = p - vec2(-29138., 24612.);
+            float itmAlong = dot(itmD, vec2(-.706, -.708));
+            float itmAcross = dot(itmD, vec2(.708, -.706));
+            float airfieldMask = (itmAlong > -1720. && itmAlong < 2120. && itmAcross > -180. && itmAcross < 680.) ? 0. : 1.;
+            float oGreen = smoothstep(.005, .036, surveyPhoto.g - max(surveyPhoto.r, surveyPhoto.b * .92));
+            float oLuma = dot(surveyPhoto, vec3(.2126, .7152, .0722));
+            float oChroma = max(surveyPhoto.r, max(surveyPhoto.g, surveyPhoto.b)) - min(surveyPhoto.r, min(surveyPhoto.g, surveyPhoto.b));
+            float oNeutral = 1. - smoothstep(.03, .14, oChroma);
+            float oWater = smoothstep(.012, .048, surveyPhoto.b - max(surveyPhoto.r, surveyPhoto.g * .96));
+            float oInTamba = 1. - smoothstep(-14000., -10500., p.x);
+            float oElevLo = mix(135., 265., oInTamba);
+            float oElevHi = mix(320., 460., oInTamba);
+            float oFlat = smoothstep(.86, .97, n.y) * (1. - smoothstep(oElevLo, oElevHi, vElevRaw));
+            float oForest = 1. - smoothstep(.18, .55, mappedForest);
+            float oUrban = (1. - oGreen) * (1. - oWater) * smoothstep(.07, .24, oLuma) * (.32 + .68 * oNeutral) * oFlat * oForest * airfieldMask;
+            if (oUrban > .01) {
+              vec2 oCell = p / 20.;
+              float oSeed = hash12(floor(oCell));
+              vec2 oAt = fract(oCell) - .5 - (vec2(oSeed, fract(oSeed * 7.13)) - .5) * .54;
+              float oAA = max(fwWorld / 20., .025);
+              float oDot = 1. - smoothstep(.19 - oAA, .19 + oAA, length(oAt));
+              float oLamps = mix(oDot * step(oSeed, .62) / (.62 * 3.1416 * .19 * .19), .85, smoothstep(.35, 1., oAA * 2.));
+              vec2 oBlk = mat2(.819, -.574, .574, .819) * (p / 58.);
+              float oBlkSeed = hash12(floor(oBlk));
+              vec2 oBlkAt = fract(oBlk) - .5 - (vec2(oBlkSeed, fract(oBlkSeed * 5.71)) - .5) * .48;
+              float oBlkAA = max(fwWorld / 58., .04);
+              float oBlkSpark = (1. - smoothstep(.24 - oBlkAA, .24 + oBlkAA, length(oBlkAt))) * smoothstep(.25, .82, oBlkSeed);
+              vec2 oWarp = vec2(vnoise(p * .0016 + 3.1), vnoise(p * .0016 + 17.4)) * 220.;
+              float oFil = exp(-pow(abs(vnoise((p + oWarp) * .0024) - .5) * 16., 2.)) * smoothstep(.28, .72, vnoise(p * .0009 + 5.2));
+              // Boost Yagi & Sonobe town basins in Tamba (higher elevation valley floor) so distant towns shine warmly
+              float yagiHub = exp(-dot(p - vec2(-21383., -7378.), p - vec2(-21383., -7378.)) / (2800. * 2800.));
+              float sonobeHub = exp(-dot(p - vec2(-25400., -11100.), p - vec2(-25400., -11100.)) / (4000. * 4000.));
+              float tambaTown = 1. + 2.6 * max(yagiHub, sonobeHub) + 1.15 * oInTamba;
+              vec3 oCol = mix(vec3(.98, .58, .20), vec3(1., .84, .56), step(.66, oSeed) * .48 + oFil * .32);
+              float oGain = mix(.045, .105, smoothstep(500., 4000., dist)) * tambaTown;
+              float oStrength = .085 * oLamps * oGain + oBlkSpark * (.062 * tambaTown) + oFil * (.048 * tambaTown);
+              float oEnergy = (1. - exp(-oStrength * oUrban * 2.2)) / 1.8;
+              vec3 fallbackEmit = oCol * oEnergy * shimmer;
+              emit = mix(emit, max(emit, fallbackEmit), fallbackGate);
             }
           }
         }
@@ -1745,7 +1749,7 @@ export function buildVoxelTerrain(
   const prefetchAsync = async (c: { x: number; z: number }, anchored = false) => {
     const target = { x: c.x, z: c.z };
     const key = `${anchored ? 'travel:' : ''}${target.x},${target.z}`;
-    if (cache.has(key)) return;
+    if (cacheLimit === 0 || cache.has(key)) return;
     const request = ++prefetchGen;
     const startChannel = channel;
     const prepared = await terrainPositionsAsync(
@@ -1763,7 +1767,8 @@ export function buildVoxelTerrain(
     trimCache();
   };
   const setCacheLimit = (limit: number) => {
-    requestedCacheLimit = Math.max(1, Math.round(limit));
+    requestedCacheLimit = Math.max(0, Math.round(limit));
+    if (requestedCacheLimit === 0) prefetchGen++;
     cacheLimit = Math.min(requestedCacheLimit, effectiveCacheCap());
     trimCache();
   };
@@ -1910,7 +1915,7 @@ export function buildVoxelTerrain(
     cache.clear();
     patchBox(next.box, (x, z, currentY) => next.bed(x, z, hadChannel ? hf.height(x, z) : currentY));
     const key = `${activeAnchored ? 'travel:' : ''}${activeCenter.x},${activeCenter.z}`;
-    cache.set(key, position.array as Float32Array);
+    if (cacheLimit > 0) cache.set(key, position.array as Float32Array);
     syncBaseTileMaterials();
     enforceShadowLayers();
     if (worker) {

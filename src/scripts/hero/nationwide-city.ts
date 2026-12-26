@@ -372,22 +372,31 @@ interface OptionalExclusionPoint {
   lat?: number;
   lon?: number;
   radiusM?: number;
+  roadRadiusM?: number;
   exclusionRadiusM?: number;
   r?: number;
 }
 
-function buildSerializableExclusionCircles(): ExclusionCircle[] {
+function buildSerializableExclusionCircles(forRoads = false): ExclusionCircle[] {
   const circles: ExclusionCircle[] = [];
   for (let i = 0; i < NATIONWIDE_LANDMARK_SPECS.length; i++) {
     const s = NATIONWIDE_LANDMARK_SPECS[i];
-    circles.push({
-      wx: s.wx,
-      wz: s.wz,
-      rSq: s.exclusionRadiusM * s.exclusionRadiusM,
-    });
+    const baseR =
+      forRoads && typeof s.roadExclusionRadiusM === 'number' && Number.isFinite(s.roadExclusionRadiusM)
+        ? s.roadExclusionRadiusM
+        : s.exclusionRadiusM;
+    if (baseR > 0) {
+      circles.push({
+        wx: s.wx,
+        wz: s.wz,
+        rSq: baseR * baseR,
+      });
+    }
     // Defensively support multi-point exclusion circles (e.g. Rainbow Bridge twin towers/anchors) when present.
     const extraPts = (s as { exclusionPoints?: readonly OptionalExclusionPoint[] }).exclusionPoints;
     if (Array.isArray(extraPts)) {
+      const roadScale =
+        forRoads && s.exclusionRadiusM > 0 && baseR < s.exclusionRadiusM ? baseR / s.exclusionRadiusM : 1;
       for (let j = 0; j < extraPts.length; j++) {
         const pt = extraPts[j];
         if (!pt || typeof pt !== 'object') continue;
@@ -403,7 +412,10 @@ function buildSerializableExclusionCircles(): ExclusionCircle[] {
           }
         }
         const rRaw = pt.radiusM ?? pt.exclusionRadiusM ?? pt.r ?? s.exclusionRadiusM;
-        const r = typeof rRaw === 'number' && Number.isFinite(rRaw) && rRaw > 0 ? rRaw : s.exclusionRadiusM;
+        const r =
+          forRoads && typeof pt.roadRadiusM === 'number' && Number.isFinite(pt.roadRadiusM) && pt.roadRadiusM > 0
+            ? pt.roadRadiusM
+            : (typeof rRaw === 'number' && Number.isFinite(rRaw) && rRaw > 0 ? rRaw : s.exclusionRadiusM) * roadScale;
         circles.push({ wx, wz, rSq: r * r });
       }
     }
@@ -1448,17 +1460,24 @@ function createNationwideWaterMaterial(
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -3,
     vertexShader: /* glsl */ `
+      uniform float uReflectPass;
       varying vec3 vWorld;
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.);
         vWorld = wp.xyz;
-        gl_Position = projectionMatrix * viewMatrix * wp;
+        // Cull MVT waterarea polygons in vertex stage during planar reflection passes (zero fragment discard -> Early-Z intact).
+        gl_Position = uReflectPass > 0.5 ? vec4(2.0, 2.0, 2.0, 1.0) : projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
       uniform vec2 uOriginMod;
+      uniform sampler2D uPlanarTex;
+      uniform float uPlanarMix;
+      uniform float uPlanarPlaneY;
+      uniform float uPlanarTol;
+      uniform mat4 uPlanarVP;
       varying vec3 vWorld;
 
       vec2 riverWaveGrad(vec2 p, vec2 drift, float med, float broad) {
@@ -1484,14 +1503,16 @@ function createNationwideWaterMaterial(
         float med = 1.0 - smoothstep(0.4, 4.5, fp);
         vec2 drift = vec2(uTime * 0.34, uTime * 0.24);
         float gust = 0.58 + 0.62 * vnoise(q * 0.0015 + vec2(uTime * 0.014, -uTime * 0.01));
-        vec2 slope = riverWaveGrad(q, drift, med, broad) * 0.10 * gust;
+        float nearPlanar = uPlanarMix > 0.001
+          ? (1.0 - smoothstep(uPlanarTol * 0.3, uPlanarTol, abs(vWorld.y - uPlanarPlaneY)))
+          : 0.0;
+        vec2 slope = riverWaveGrad(q, drift, med, broad) * mix(0.10, 0.032, nearPlanar) * gust;
         vec3 n = normalize(vec3(slope.x, 1.0, slope.y));
         vec3 view = normalize(vWorld - cameraPosition);
         vec3 r = reflect(view, n);
         r.y = clamp(abs(r.y) + 0.02, 0.015, 1.0);
         vec3 rn = normalize(r);
         float facing = clamp(dot(-view, n), 0.0, 1.0);
-        float fres = 0.055 + 0.84 * pow(1.0 - facing, 4.2);
 
         vec3 sky = skyColor(rn);
         if (rn.y > 0.04) {
@@ -1513,10 +1534,34 @@ function createNationwideWaterMaterial(
         }
         vec3 envRefl = mix(sky, shoreCol, sill * 0.55);
 
+        float planarBlend = 0.0;
+        if (uPlanarMix > 0.001 && nearPlanar > 0.001) {
+          vec4 reflClip = uPlanarVP * vec4(vWorld.x, uPlanarPlaneY, vWorld.z, 1.0);
+          if (reflClip.w > 0.01) {
+            vec2 baseUv = (reflClip.xy / max(reflClip.w, 0.0001)) * 0.5 + 0.5;
+            vec2 pUv = clamp(baseUv + vec2(slope.x * 0.18, slope.y * 0.34), vec2(0.004), vec2(0.996));
+            vec3 refl = textureLod(uPlanarTex, pUv, 0.0).rgb;
+            bool ok = refl.r < 1e20 && refl.g < 1e20 && refl.b < 1e20 && refl.r > -1e20 && refl.g > -1e20 && refl.b > -1e20;
+            if (ok && !any(isnan(refl))) {
+              refl = clamp(refl, 0.0, 2000.0);
+              vec2 edge = min(baseUv, 1.0 - baseUv);
+              float edgeFade = smoothstep(0.0, 0.05, min(edge.x, edge.y));
+              float distFade = 1.0 - smoothstep(6000.0, 18000.0, length(vWorld - cameraPosition));
+              planarBlend = clamp(uPlanarMix * edgeFade * nearPlanar * distFade, 0.0, 0.96);
+              envRefl = mix(envRefl, refl, planarBlend);
+            }
+          }
+        }
+
+        float fres = mix(
+          0.055 + 0.84 * pow(1.0 - facing, 4.2),
+          0.32 + 0.64 * pow(1.0 - facing, 2.8),
+          planarBlend
+        );
         vec3 ambient = skyLight(vec3(0.0, 1.0, 0.0)) + uSunLight * max(uSunDir.y, 0.0) * csh;
         float unresolved = clamp((1.0 - med) * 0.48 + (1.0 - broad) * 0.52, 0.0, 1.0);
         vec3 deepCol = vec3(0.012, 0.036, 0.048) * ambient;
-        vec3 col = mix(deepCol, envRefl, fres * mix(1.0, 0.88, unresolved));
+        vec3 col = mix(deepCol, envRefl, fres * mix(1.0, 0.88, unresolved * (1.0 - planarBlend * 0.65)));
 
         float sunDot = max(dot(rn, uSunDir), 0.0);
         float moonDot = max(dot(rn, uMoonDir), 0.0);
@@ -1754,12 +1799,17 @@ export function createNationwideCity(
   const bvmapBaseUrl = opts.bvmapBaseUrl ?? GSI_BVMAP_BASE_URL;
   const collider = opts.collider;
   const userIsExcluded = opts.isExcluded;
-  const exclusionCircles = buildSerializableExclusionCircles();
+  const exclusionCircles = buildSerializableExclusionCircles(false);
+  const roadExclusionCircles = buildSerializableExclusionCircles(true);
   const exclusionObbs = buildSerializableExclusionObbs();
   const builtInExcluded = createExclusionMatcher(exclusionCircles, exclusionObbs);
+  const builtInRoadExcluded = createExclusionMatcher(roadExclusionCircles, exclusionObbs);
   const isBuildingExcluded = userIsExcluded
     ? (wx: number, wz: number) => builtInExcluded(wx, wz) || userIsExcluded(wx, wz)
     : builtInExcluded;
+  const isRoadExcluded = userIsExcluded
+    ? (wx: number, wz: number) => builtInRoadExcluded(wx, wz) || userIsExcluded(wx, wz)
+    : builtInRoadExcluded;
 
   const group = new THREE.Group();
   group.name = 'nationwide-city';
@@ -1920,6 +1970,7 @@ export function createNationwideCity(
       cbds: skylineData?.cbds ?? [],
       towers: skylineData?.towers ?? [],
       exclusionCircles,
+      roadExclusionCircles,
       exclusionObbs,
       maxBlobCacheEntries: currentBlobCacheLimit,
     };
@@ -2732,6 +2783,7 @@ export function createNationwideCity(
           {
             skylineTowers: skylineData?.towers,
             isExcluded: isBuildingExcluded,
+            isRoadExcluded,
           },
         );
         const empty =

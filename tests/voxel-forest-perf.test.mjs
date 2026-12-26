@@ -171,8 +171,8 @@ test('zero steady-state fragment discard, no Bayer4/uChildReady material explosi
     assert.equal(dMat.vertexShader.includes('uChildReady'), false);
   }
 
-  // Exactly 1 steady ShaderMaterial per (level, mode): 4+4+4+2+2+1+1 = 18 materials (eliminates 288-material level*16+mask explosion)
-  assert.equal(programKeys.size, 5, `expected all 5 steady shader modes, got ${[...programKeys]}`);
+  // Unified steady ShaderMaterial programs: broadleaf near, shared evergreen (cedar+bamboo via uTreeSway), sakura, far = 4 unique programs!
+  assert.equal(programKeys.size, 4, `expected all 4 steady shader modes, got ${[...programKeys]}`);
   assert.equal(uniqueColorMats.size, 18, `expected exactly 18 steady (level, mode) color materials, got ${uniqueColorMats.size}`);
   assert.ok(uniqueDepthMats.size <= 10, `expected <= 10 steady depth materials, got ${uniqueDepthMats.size}`);
 
@@ -215,8 +215,8 @@ test('pooled draw-call compaction, front-to-back renderOrder, L1 no duplicate sa
 
   // Verify front-to-back renderOrder by level (L0=1 .. L6=7), L1 sakura has ONLY 1 bucket per shadow flag (no lane 3 dup)
   const expectedOrderByOuter = new Map([
-    [215, 1],
-    [440, 2],
+    [135, 1],
+    [275, 2],
     [1480, 3],
     [3250, 4],
     [6300, 5],
@@ -234,8 +234,8 @@ test('pooled draw-call compaction, front-to-back renderOrder, L1 no duplicate sa
     assert.ok(mesh.renderOrder < 50, 'forest renderOrder must remain well below sky renderOrder');
 
     const key = mesh.material.customProgramCacheKey();
-    if (outerR === 440 && key === 'voxel-trees-sakura') l1SakuraBuckets++;
-    if (outerR === 215 && key === 'voxel-trees-sakura') l0SakuraBuckets++;
+    if (outerR === 275 && key === 'voxel-trees-sakura') l1SakuraBuckets++;
+    if (outerR === 135 && key === 'voxel-trees-sakura') l0SakuraBuckets++;
     if (outerR >= 3250 && mesh.layers.isEnabled(SHADOW_LAYER)) l3PlusShadowEnabled++;
 
     // DynamicDrawUsage + iChunkSlot attribute present on every pooled bucket
@@ -672,11 +672,11 @@ test('upper-hemisphere octahedral impostor bijection, tight 6-8 sided convex hul
   for (const mesh of impForest.group.children) {
     const key = mesh.material.customProgramCacheKey();
     const outerR = Math.round(Math.sqrt(mesh.material.uniforms.uOuterSq.value));
-    if (outerR <= 440) {
+    if (outerR <= 275) {
       if (mesh.layers.isEnabled(0)) {
         assert.ok(!key.includes('impostor'), `L0/L1 color must stay 3D voxel geometry, got ${key}`);
         l013dCount++;
-      } else if (outerR === 440 && mesh.layers.isEnabled(SHADOW_LAYER)) {
+      } else if (outerR === 275 && mesh.layers.isEnabled(SHADOW_LAYER)) {
         assert.equal(key, 'voxel-trees-impostor-depth', `L1 shadow proxy must use impostor depth, got ${key}`);
         const tris = mesh.geometry.index.count / 3;
         assert.ok(tris >= 4 && tris <= 6, `L1 shadow impostor must use 4-6 tri hull, got ${tris}`);

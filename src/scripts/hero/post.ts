@@ -1967,14 +1967,21 @@ export function createPost(
         // different tone-mapping and output-colour variant from the one the hero draws.
         const total = onProgress ? Math.max(1, collectWarmupEntries(object).length) : 0;
         const previous = renderer.getRenderTarget();
-        const wasHidden = !object.visible;
-        if (wasHidden) object.visible = true;
+        // Temporarily reveal hidden descendants too (e.g. warmup proxies, deferred street-prop tiles,
+        // and terrace rings) so Three.js compileAsync() never skips their shaders and stalls mid-flight.
+        const hiddenNodes: THREE.Object3D[] = [];
+        object.traverse((node) => {
+          if (!node.visible) {
+            hiddenNodes.push(node);
+            node.visible = true;
+          }
+        });
         let compiled: Promise<unknown>;
         try {
           renderer.setRenderTarget(sceneTarget);
           compiled = renderer.compileAsync(object, camera, scene);
         } finally {
-          if (wasHidden) object.visible = false;
+          for (let i = 0; i < hiddenNodes.length; i++) hiddenNodes[i].visible = false;
           renderer.setRenderTarget(previous);
         }
         // Once live, wait until KHR_parallel_shader_compile finishes (bounded only by context loss)

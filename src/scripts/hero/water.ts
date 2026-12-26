@@ -195,11 +195,15 @@ export function waterMaterial(
   roads:WaterRoads,
   bias:number,
   surfaceClearance=false,
-  options?:{roadCut?:boolean;horizonFade?:boolean},
+  options?:{roadCut?:boolean;horizonFade?:boolean;tidalSea?:boolean},
 ){
   const roadCut = options?.roadCut !== false;
+  const tidalSea = options?.tidalSea === true;
+  const defines: Record<string, number> = {};
+  if (roadCut) defines.WATER_ROAD_CUT = 1;
+  if (tidalSea) defines.WATER_TIDAL_SEA = 1;
   const material = new THREE.ShaderMaterial({
-    defines: roadCut ? { WATER_ROAD_CUT: 1 } : {},
+    defines,
     uniforms: {
       ...env,
       ...roads,
@@ -348,6 +352,7 @@ export function waterMaterial(
         return mix(sky, landCol, sill * reflStrength);
       }
 
+      #ifdef WATER_TIDAL_SEA
       // Open-sea surface. Matches regional-ground.ts renderSea() bit-for-bit so Osaka Bay harbours,
       // the open sea and the tidal river reaches join with no visible seam.
       vec3 seaSurface(vec2 q, float footprint, float planeY){
@@ -412,6 +417,7 @@ export function waterMaterial(
         col += uMoonLight * (pow(moonDot, seaTight) * (2.8 * seaTightGain) + pow(moonDot, seaBroad) * (.28 * seaBroadGain));
         return col;
       }
+      #endif
 
       void main(){
         vec2 q = vWorld.xz;
@@ -420,10 +426,15 @@ export function waterMaterial(
         Road road = roadAt(vGeo);
         if (uRoadCut > .5 && road.edge <= 0. && vStable < .001) discard;
         #endif
+        #ifdef WATER_TIDAL_SEA
         bool baySea = vWater.x > 2.5;
+        float planeY = baySea ? 0. : mix(vWorld.y, 0., vTidal);
+        #else
+        const bool baySea = false;
+        float planeY = vWorld.y;
+        #endif
         bool lake = vWater.x > 1.5 && !baySea;
         bool river = vWater.x > .5 && !lake && !baySea;
-        float planeY = baySea ? 0. : mix(vWorld.y, 0., vTidal);
         vec3 col = vec3(0.);
         if (!baySea) {
           vec2 axis=normalize(vWater.yz),crosswind=vec2(-axis.y,axis.x);
@@ -490,18 +501,20 @@ export function waterMaterial(
           col += uSunLight * sunSpark * (pow(sunDot, tight) * (1.15 * tightGain) + pow(sunDot, broadGloss) * (.095 * broadGain));
           col += uMoonLight * (pow(moonDot, tight) * (2.8 * tightGain) + pow(moonDot, broadGloss) * (.28 * broadGain));
         }
+        #ifdef WATER_TIDAL_SEA
         // Single seaSurface call site prevents FXC from inlining two full copies of the sea shader.
         if (baySea || vTidal > .001) {
           vec3 sea = seaSurface(q, footprint, planeY);
           col = baySea ? sea : mix(col, sea, vTidal);
         }
+        #endif
         vec3 shaded = applyHaze(col, vec3(0.), vWorld);
         if (uHorizonFade > .5) shaded = fadeHorizon(shaded, vWorld);
         gl_FragColor = vec4(shaded, 1.);
       }
     `,
   });
-  material.customProgramCacheKey = () => (roadCut ? 'water-road-cut' : 'water-solid');
+  material.customProgramCacheKey = () => (roadCut ? 'water-road-cut' : tidalSea ? 'water-tidal-sea' : 'water-solid');
   Object.assign(material.defaultAttributeValues, { aTidal: [0] });
   return material;
 }
@@ -959,7 +972,7 @@ export async function osakaWaterSurface(env:Env,roads:WaterRoads,initialGround?:
         geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
         geometry.computeBoundingSphere();
         // Flat coastal harbor water uses tight depth offset without tall camera-pull so it never pokes through seawalls or airports.
-        const material=waterMaterial(env,roads,1.1,false,{roadCut:false,horizonFade:true});
+        const material=waterMaterial(env,roads,1.1,false,{roadCut:false,horizonFade:true,tidalSea:true});
         material.polygonOffset=true;
         material.polygonOffsetFactor=-1;
         material.polygonOffsetUnits=-4;
@@ -1001,7 +1014,7 @@ export async function osakaWaterSurface(env:Env,roads:WaterRoads,initialGround?:
     geometry.setAttribute('aWater',new THREE.BufferAttribute(profiles,3));
     geometry.setAttribute('aTidal',new THREE.BufferAttribute(tidal,1));
     geometry.computeBoundingSphere();
-    const material=waterMaterial(env,roads,1.2,false,{roadCut:false,horizonFade:true});
+    const material=waterMaterial(env,roads,1.2,false,{roadCut:false,horizonFade:true,tidalSea:true});
     material.polygonOffset=true;
     material.polygonOffsetFactor=-2;
     material.polygonOffsetUnits=-5;

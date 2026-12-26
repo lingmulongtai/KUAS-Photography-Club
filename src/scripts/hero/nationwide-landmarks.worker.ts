@@ -1,5 +1,5 @@
 /**
- * Dedicated Web Worker & pure voxel sculpt engine for Nationwide Japan Landmarks (16 iconic monuments).
+ * Dedicated Web Worker & pure voxel sculpt engine for Nationwide Japan Landmarks (44 iconic monuments).
  *
  * - Runs heavy DenseVoxelGrid sculpting + `hollow()` + Greedy Meshing off the main thread
  *   and transfers flat Float32Array / Uint32Array buffers zero-copy back to `nationwide-landmarks.ts`.
@@ -11,9 +11,41 @@ import {
   DenseVoxelGrid,
   VoxelPalette,
   meshVoxelGrid,
+  mergeRawVoxelMeshes,
 } from './voxel/voxel-mesher.ts';
 import { VOXEL_PALETTE } from './voxel/voxel-palette.ts';
 import type { LinearRGB, RawVoxelMesh } from './voxel/voxel-types.ts';
+import {
+  buildShibuyaScrambleUpgradedRaw,
+  buildYokohamaAkarengaRaw,
+  buildYokohamaIntercontinentalRaw,
+  buildAsakusaSensojiRaw,
+  buildAobaCastleMasamuneRaw,
+  buildSapporoOdoriEnsembleRaw,
+  buildGoryokakuStarFortRaw,
+  buildHakodateSummitRaw,
+  buildTokyoStationRaw,
+  buildKamakuraDaibutsuRaw,
+  buildNikkoToshoguRaw,
+  buildOtaruCanalRaw,
+  buildGinzanOnsenRaw,
+} from './nationwide-landmarks-east.ts';
+import {
+  buildShirakawagoVillageRaw,
+  buildMatsumotoCastleRaw,
+  buildKanazawaKenrokuenRaw,
+  buildHiroshimaGenbakuDomeRaw,
+  buildMiyajimaPagodaRaw,
+  buildMatsuyamaDogoRaw,
+  buildFukuokaMomochiRaw,
+  buildShuriCastleUpgradedRaw,
+  buildNagoyaCastleUpgradedRaw,
+  buildIseJinguUjibashiRaw,
+  buildKurashikiBikanRaw,
+  buildIzumoTaishaRaw,
+  buildKumamotoCastleRaw,
+  buildTsunoshimaBridgeRaw,
+} from './nationwide-landmarks-west.ts';
 
 export type NationwideLandmarkId =
   | 'tokyo-skytree'
@@ -31,7 +63,35 @@ export type NationwideLandmarkId =
   | 'fuji-tv-odaiba'
   | 'goryokaku-tower'
   | 'itsukushima-shrine'
-  | 'chureito-pagoda';
+  | 'chureito-pagoda'
+  | 'kawaguchiko-lawson'
+  | 'hakone-heiwa-torii'
+  | 'fuji-honcho-street'
+  | 'fuji-shinkansen-viaduct'
+  | 'yokohama-akarenga'
+  | 'yokohama-intercontinental'
+  | 'asakusa-sensoji'
+  | 'aoba-castle-masamune'
+  | 'sapporo-odori-ensemble'
+  | 'goryokaku-star-fort'
+  | 'hakodate-summit'
+  | 'shirakawago-village'
+  | 'matsumoto-castle'
+  | 'kanazawa-kenrokuen'
+  | 'hiroshima-genbaku-dome'
+  | 'miyajima-pagoda'
+  | 'matsuyama-dogo'
+  | 'fukuoka-momochi'
+  | 'tokyo-station'
+  | 'kamakura-daibutsu'
+  | 'nikko-toshogu'
+  | 'otaru-canal'
+  | 'ginzan-onsen'
+  | 'ise-jingu-ujibashi'
+  | 'kurashiki-bikan'
+  | 'izumo-taisha'
+  | 'kumamoto-castle'
+  | 'tsunoshima-bridge';
 
 export type NationwideLandmarkWorkerRequest = {
   type: 'build';
@@ -45,6 +105,8 @@ export type NationwideLandmarkWorkerResponse =
       reqId: number;
       id: NationwideLandmarkId;
       mesh: RawVoxelMesh;
+      rotorMesh?: RawVoxelMesh;
+      rotorPivotY?: number;
     }
   | {
       type: 'error';
@@ -52,6 +114,12 @@ export type NationwideLandmarkWorkerResponse =
       id: NationwideLandmarkId;
       error: string;
     };
+
+export interface NationwideLandmarkPayload {
+  mesh: RawVoxelMesh;
+  rotorMesh?: RawVoxelMesh;
+  rotorPivotY?: number;
+}
 
 // ---------------------------------------------------------------------------
 // Shared Voxel Sculpting Helpers (strictly orthogonal Option-B faces)
@@ -1046,173 +1114,6 @@ function buildYokohamaLandmarkRaw(): RawVoxelMesh {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Nagoya Castle (48 m, voxelSize = 0.8 m)
-// ---------------------------------------------------------------------------
-
-function buildNagoyaCastleRaw(): RawVoxelMesh {
-  const s = 0.8;
-  const skirtV = 5; // -4.0 m foundation skirt
-  const nx = 55; // 44.0 m
-  const nz = 51; // 40.8 m
-  const topV = skirtV + Math.round(48 / s) - 1; // 60 * 0.8 = 48.0 m exact
-  const ny = topV + 2;
-  const icx = Math.floor(nx / 2);
-  const icz = Math.floor(nz / 2);
-  const cx = icx + 0.5;
-  const cz = icz + 0.5;
-
-  const grid = new DenseVoxelGrid(nx, ny, nz);
-  const pal = new VoxelPalette();
-  const stoneLight = pal.add({ rgb: COL.ishigakiLight });
-  const stoneDark = pal.add({ rgb: COL.ishigakiDark });
-  const plaster = pal.add({ rgb: VOXEL_PALETTE.plaster });
-  const woodDark = pal.add({ rgb: VOXEL_PALETTE.woodCharred });
-  const copper = pal.add({ rgb: COL.verdigrisCopper });
-  const copperRidge = pal.add({ rgb: COL.verdigrisLight });
-  const gold = pal.add({ rgb: COL.shachihokoGold });
-  const goldGlow = pal.add({ rgb: COL.shachihokoGlow, emit: 1.55 });
-  const winWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.55 });
-  const lanternWarm = pal.add({ rgb: VOXEL_PALETTE.lanternCore, emit: 1.85 });
-
-  const toY = (m: number) => skirtV + Math.round(m / s);
-
-  // 1. Battered grey-granite Ishigaki fortress stone base (-4..12 m)
-  const ishiTop = toY(12.0);
-  for (let y = 0; y <= ishiTop; y++) {
-    const t = y < skirtV ? 0 : (y - skirtV) / Math.max(1, ishiTop - skirtV);
-    const curve = Math.pow(t, 1.35);
-    const hx = Math.round((20.0 - 4.0 * curve) / s);
-    const hz = Math.round((18.0 - 3.6 * curve) / s);
-    for (let z = icz - hz; z <= icz + hz; z++) {
-      for (let x = icx - hx; x <= icx + hx; x++) {
-        const onEdge = x === icx - hx || x === icx + hx || z === icz - hz || z === icz + hz;
-        if (!onEdge) {
-          grid.set(x, y, z, stoneDark);
-          continue;
-        }
-        const nearCorner =
-          Math.min(x - (icx - hx), icx + hx - x) <= 2 && Math.min(z - (icz - hz), icz + hz - z) <= 2;
-        const course = (y + (nearCorner ? 1 : 0)) % 3 === 0;
-        grid.set(x, y, z, nearCorner ? (y % 2 === 0 ? stoneLight : stoneDark) : course ? stoneDark : stoneLight);
-      }
-    }
-  }
-  // Warm fortress parapet lanterns at the 4 corners of the Ishigaki terrace
-  const rimHx = Math.round(16.0 / s);
-  const rimHz = Math.round(14.4 / s);
-  for (const sx of [-1, 1]) {
-    for (const sz of [-1, 1]) {
-      grid.set(icx + sx * (rimHx - 1), ishiTop + 1, icz + sz * (rimHz - 1), lanternWarm);
-    }
-  }
-
-  // 2. Five Stepped White-Plaster Tenshu Keep Tiers with Verdigris Green Copper Roofs (12..40.8 m)
-  const tiers = [
-    { y0: 12.0, y1: 18.0, hw: 14.5, hd: 12.8, eaveW: 17.6, eaveD: 15.8, roofLayers: 3, dormer: false },
-    { y0: 18.0, y1: 24.0, hw: 12.2, hd: 10.6, eaveW: 15.4, eaveD: 13.6, roofLayers: 3, dormer: true },
-    { y0: 24.0, y1: 29.6, hw: 10.0, hd: 8.6, eaveW: 13.2, eaveD: 11.4, roofLayers: 3, dormer: true },
-    { y0: 29.6, y1: 35.2, hw: 8.2, hd: 7.0, eaveW: 11.2, eaveD: 9.8, roofLayers: 2, dormer: false },
-    { y0: 35.2, y1: 40.4, hw: 6.8, hd: 5.6, eaveW: 10.0, eaveD: 8.4, roofLayers: 0, dormer: false },
-  ] as const;
-
-  for (let ti = 0; ti < tiers.length; ti++) {
-    const tr = tiers[ti];
-    const vy0 = toY(tr.y0);
-    const vy1 = toY(tr.y1);
-    const hx = Math.round(tr.hw / s);
-    const hz = Math.round(tr.hd / s);
-
-    grid.fillBox(icx - hx, vy0, icz - hz, icx + hx, vy1, icz + hz, plaster);
-    grid.fillBox(icx - hx, vy0, icz - hz, icx + hx, vy0, icz + hz, woodDark);
-    const winY = Math.round((vy0 + vy1) * 0.5);
-    const isTopObs = ti === tiers.length - 1;
-    const litTier = ti >= 3;
-    for (let x = icx - hx + 2; x <= icx + hx - 2; x += 3) {
-      grid.set(x, winY, icz - hz, litTier ? winWarm : woodDark);
-      grid.set(x, winY, icz + hz, litTier ? winWarm : woodDark);
-      if (isTopObs) {
-        grid.set(x + 1, winY, icz - hz, winWarm);
-        grid.set(x + 1, winY, icz + hz, winWarm);
-      }
-    }
-    for (let z = icz - hz + 2; z <= icz + hz - 2; z += 3) {
-      grid.set(icx - hx, winY, z, litTier ? winWarm : woodDark);
-      grid.set(icx + hx, winY, z, litTier ? winWarm : woodDark);
-    }
-
-    if (tr.roofLayers > 0) {
-      fillSteppedJapaneseRoof(
-        grid,
-        cx,
-        cz,
-        vy1 - 1,
-        tr.eaveW / s,
-        tr.eaveD / s,
-        tr.roofLayers,
-        copper,
-        copperRidge,
-        { skipRidge: true, cornerFlare: 1, shrinkEnd: 0.28 },
-      );
-    }
-
-    if (tr.dormer) {
-      const gw = Math.max(3, Math.round(hx * 0.42));
-      for (const side of [-1, 1]) {
-        const gz = icz + side * (hz + 2);
-        for (let row = 0; row <= 3; row++) {
-          const span = Math.max(0, gw - row);
-          const gy = vy1 + row;
-          grid.fillBox(icx - span, gy, gz - (side > 0 ? 1 : 0), icx + span, gy, gz + (side < 0 ? 1 : 0), plaster);
-          grid.set(icx - span, gy, gz, copperRidge);
-          grid.set(icx + span, gy, gz, copperRidge);
-          if (row === 3) grid.fillBox(icx - 1, gy + 1, gz, icx + 1, gy + 1, gz, copperRidge);
-        }
-        grid.set(icx, vy1 + 1, gz, goldGlow);
-      }
-    }
-  }
-
-  // 3. Grand Irimoya Green Copper Top Roof (40.0..45.6 m)
-  const topRoofBaseY = toY(40.0);
-  const topRoofLayers = 6;
-  fillSteppedJapaneseRoof(
-    grid,
-    cx,
-    cz,
-    topRoofBaseY,
-    10.4 / s,
-    8.6 / s,
-    topRoofLayers,
-    copper,
-    copperRidge,
-    { ridgeLenRatio: 0.48, cornerFlare: 1, shrinkEnd: 0.90 },
-  );
-
-  const ridgeY = topRoofBaseY + topRoofLayers;
-  const ridgeHalfX = Math.max(4, Math.round((10.4 / s) * 0.48));
-  grid.fillBox(icx - ridgeHalfX, ridgeY, icz, icx + ridgeHalfX, ridgeY, icz, plaster);
-
-  // 4. Twin Gleaming Floodlit Golden Shachihoko Finials at both ridge ends (reaching exact 48.0 m = topV)
-  for (const side of [-1, 1]) {
-    const sx = icx + side * ridgeHalfX;
-    grid.fillBox(sx - side, ridgeY + 1, icz, sx, ridgeY + 1, icz, gold);
-    grid.set(sx, ridgeY + 2, icz, goldGlow);
-    if (ridgeY + 3 <= topV) grid.set(sx + side, ridgeY + 3, icz, goldGlow);
-    for (let y = ridgeY + 2; y <= topV; y++) {
-      grid.set(sx, y, icz, y >= topV - 1 ? goldGlow : gold);
-    }
-  }
-
-  grid.hollow();
-  return meshVoxelGrid(grid, pal, {
-    voxelSize: s,
-    origin: [-cx * s, -skirtV * s, -cz * s],
-    emitBottomAtZero: false,
-    greedy: true,
-  });
-}
-
-// ---------------------------------------------------------------------------
 // 6. Sapporo TV Tower (147 m, voxelSize = 1.5 m)
 // ---------------------------------------------------------------------------
 
@@ -1751,347 +1652,23 @@ function buildFukuokaTowerRaw(): RawVoxelMesh {
 }
 
 // ---------------------------------------------------------------------------
-// 10. Shuri Castle Seiden (16 m, voxelSize = 0.5 m)
-// ---------------------------------------------------------------------------
-
-function buildShuriCastleRaw(): RawVoxelMesh {
-  const s = 0.5;
-  const skirtV = 8; // -4.0 m hilltop gusuku stone skirt
-  const nx = 81; // 40.5 m
-  const nz = 59; // 29.5 m
-  const topV = skirtV + Math.round(16 / s) - 1; // 32 * 0.5 = 16.0 m exact
-  const ny = topV + 2;
-  const icx = Math.floor(nx / 2);
-  const icz = Math.floor(nz / 2);
-  const cx = icx + 0.5;
-  const cz = icz + 0.5;
-
-  const grid = new DenseVoxelGrid(nx, ny, nz);
-  const pal = new VoxelPalette();
-  const limestone = pal.add({ rgb: COL.ryukyuLimestone });
-  const limestoneShade = pal.add({ rgb: COL.ryukyuLimestoneShade });
-  const vermilion = pal.add({ rgb: COL.ryukyuVermilion });
-  const crimson = pal.add({ rgb: COL.ryukyuCrimson });
-  const terracotta = pal.add({ rgb: COL.ryukyuTile });
-  const mortar = pal.add({ rgb: COL.ryukyuMortar });
-  const gold = pal.add({ rgb: VOXEL_PALETTE.goldLeaf });
-  const goldGlow = pal.add({ rgb: COL.shachihokoGlow, emit: 1.4 });
-  const palaceGlow = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.65 });
-  const lanternGlow = pal.add({ rgb: VOXEL_PALETTE.lanternCore, emit: 1.9 });
-
-  const toY = (m: number) => skirtV + Math.round(m / s);
-
-  // 1. Ryukyu Limestone Gusuku Stone Terrace Walls & Grand Staircase (-4.0..3.5 m)
-  const terrTopY = toY(3.5);
-  const terrHx = Math.round(18.5 / s);
-  const terrHz = Math.round(13.0 / s);
-  for (let y = 0; y <= terrTopY; y++) {
-    const t = y < skirtV ? 0 : (y - skirtV) / Math.max(1, terrTopY - skirtV);
-    const hx = terrHx - Math.round(t * 1.5);
-    const hz = terrHz - Math.round(t * 1.2);
-    const courseMat = y % 2 === 0 ? limestone : limestoneShade;
-    grid.fillBox(icx - hx, y, icz - hz, icx + hx, y, icz + hz, courseMat);
-  }
-  // Low pale-limestone gusuku courtyard wing parapet walls framing the front Una plaza
-  for (const sx of [-1, 1]) {
-    const wx0 = sx < 0 ? icx - terrHx + 1 : icx + terrHx - 3;
-    const wx1 = sx < 0 ? icx - terrHx + 3 : icx + terrHx - 1;
-    grid.fillBox(wx0, terrTopY + 1, icz - terrHz + 2, wx1, terrTopY + 3, icz + terrHz - 1, limestone);
-    // Warm Una plaza courtyard lanterns
-    grid.set(sx < 0 ? wx1 : wx0, terrTopY + 4, icz + terrHz - 2, lanternGlow);
-  }
-  // Grand central ceremonial staircase (kidan) + twin stone dragon-pillar pedestals (ryuchu) on +Z front
-  const stairHalf = 6;
-  for (let step = 0; step < 6; step++) {
-    const sy = skirtV + step;
-    const sz = icz + terrHz - 1 + (5 - step);
-    grid.fillBox(icx - stairHalf, skirtV, sz, icx + stairHalf, sy, sz, limestone);
-  }
-  for (const sx of [-stairHalf - 1, stairHalf + 1]) {
-    grid.fillBox(icx + sx, skirtV, icz + terrHz - 1, icx + sx, terrTopY + 3, icz + terrHz + 4, limestone);
-    grid.set(icx + sx, terrTopY + 4, icz + terrHz + 3, goldGlow);
-  }
-
-  // 2. Vermilion Pillared 3-Story Seiden Palace (3.5..11.0 m)
-  const palHx = Math.round(14.0 / s);
-  const palHz = Math.round(8.5 / s);
-  const lowerTopY = toY(7.0);
-  const upperTopY = toY(11.0);
-
-  grid.fillBox(icx - palHx, terrTopY + 1, icz - palHz, icx + palHx, lowerTopY, icz + palHz, vermilion);
-  for (let dx = -palHx + 2; dx <= palHx - 2; dx += 4) {
-    const isGoldenPillar = Math.abs(dx) <= 6;
-    const pMat = isGoldenPillar ? gold : crimson;
-    grid.fillBox(icx + dx, terrTopY + 1, icz + palHz, icx + dx, lowerTopY, icz + palHz, pMat);
-    grid.fillBox(icx + dx, terrTopY + 1, icz - palHz, icx + dx, lowerTopY, icz - palHz, crimson);
-  }
-  for (let dx = -5; dx <= 5; dx += 2) {
-    if (Math.abs(dx) === 2 || Math.abs(dx) === 6) continue;
-    grid.fillBox(icx + dx, terrTopY + 2, icz + palHz, icx + dx, terrTopY + 5, icz + palHz, palaceGlow);
-  }
-
-  fillSteppedJapaneseRoof(
-    grid,
-    cx,
-    cz,
-    lowerTopY,
-    16.5 / s,
-    11.0 / s,
-    3,
-    terracotta,
-    mortar,
-    { skipRidge: true, cornerFlare: 1, shrinkEnd: 0.24 },
-  );
-
-  // Projecting front Karahafu royal entrance gable canopy with illuminated golden dragon crest on +Z front
-  const porchZ0 = icz + palHz + 1;
-  const porchZ1 = icz + palHz + 5;
-  grid.fillBox(icx - 7, lowerTopY + 1, porchZ0, icx + 7, lowerTopY + 1, porchZ1, terracotta);
-  grid.fillBox(icx - 5, lowerTopY + 2, porchZ0, icx + 5, lowerTopY + 2, porchZ1 - 1, vermilion);
-  grid.fillBox(icx - 3, lowerTopY + 3, porchZ0, icx + 3, lowerTopY + 3, porchZ1 - 1, goldGlow);
-  grid.fillBox(icx - 4, lowerTopY + 4, porchZ0, icx + 4, lowerTopY + 4, porchZ1 - 1, mortar);
-
-  // Upper 3rd story palace chamber (8.5..11.0 m)
-  const upHx = Math.round(11.8 / s);
-  const upHz = Math.round(6.8 / s);
-  grid.fillBox(icx - upHx, lowerTopY + 2, icz - upHz, icx + upHx, upperTopY, icz + upHz, vermilion);
-  grid.fillBox(icx - upHx, upperTopY, icz - upHz, icx + upHx, upperTopY, icz + upHz, gold);
-  for (let dx = -upHx + 3; dx <= upHx - 3; dx += 4) {
-    grid.fillBox(icx + dx, lowerTopY + 3, icz + upHz, icx + dx + 1, upperTopY - 1, icz + upHz, palaceGlow);
-    grid.fillBox(icx + dx, lowerTopY + 3, icz - upHz, icx + dx + 1, upperTopY - 1, icz - upHz, palaceGlow);
-  }
-
-  // 3. Sweeping Red-Terracotta Ryukyu-Kawara Gabled Top Roof (11.0..15.0 m) with White Mortar Ribs
-  const topRoofBaseY = upperTopY;
-  const topRoofLayers = topV - topRoofBaseY - 2;
-  fillSteppedJapaneseRoof(
-    grid,
-    cx,
-    cz,
-    topRoofBaseY,
-    14.5 / s,
-    9.4 / s,
-    topRoofLayers,
-    terracotta,
-    mortar,
-    { ridgeLenRatio: 0.56, cornerFlare: 1, shrinkEnd: 0.88 },
-  );
-
-  const ridgeY = topRoofBaseY + topRoofLayers;
-  const ridgeHalfX = Math.max(6, Math.round((14.5 / s) * 0.56));
-  grid.fillBox(icx - ridgeHalfX, ridgeY, icz, icx + ridgeHalfX, ridgeY, icz, mortar);
-  // Central golden flame ornament (kaen-hoju) + glowing twin dragon-head finials (ryuto)
-  grid.fillBox(icx - 1, ridgeY + 1, icz, icx + 1, ridgeY + 1, icz, goldGlow);
-  grid.set(icx, topV, icz, goldGlow);
-  for (const side of [-1, 1]) {
-    const rx = icx + side * ridgeHalfX;
-    grid.fillBox(rx - side, ridgeY + 1, icz, rx, ridgeY + 1, icz, gold);
-    grid.set(rx, topV, icz, goldGlow);
-  }
-
-  grid.hollow();
-  return meshVoxelGrid(grid, pal, {
-    voxelSize: s,
-    origin: [-cx * s, -skirtV * s, -cz * s],
-    emitBottomAtZero: false,
-    greedy: true,
-  });
-}
-
-// ---------------------------------------------------------------------------
-// 11. Shibuya Scramble Crossing + SHIBUYA 109 & QFRONT LED Vision (48 m, voxelSize = 1.5 m)
-// ---------------------------------------------------------------------------
-
-function buildShibuyaScrambleRaw(): RawVoxelMesh {
-  const s = 1.5;
-  const skirtV = 3; // -4.5 m foundation skirt
-  const nx = 61; // 91.5 m
-  const nz = 61; // 91.5 m
-  const topV = skirtV + Math.round(48 / s) - 1; // 32 * 1.5 = 48.0 m exact
-  const ny = topV + 2;
-  const icx = Math.floor(nx / 2);
-  const icz = Math.floor(nz / 2);
-  const cx = icx + 0.5;
-  const cz = icz + 0.5;
-
-  const grid = new DenseVoxelGrid(nx, ny, nz);
-  const pal = new VoxelPalette();
-  const concreteDark = pal.add({ rgb: VOXEL_PALETTE.concreteDark });
-  const asphalt = pal.add({ rgb: VOXEL_PALETTE.asphaltWet });
-  const crosswalk = pal.add({ rgb: VOXEL_PALETTE.crosswalk });
-  const sidewalk = pal.add({ rgb: VOXEL_PALETTE.sidewalkTile });
-  const silver = pal.add({ rgb: COL.shibuyaSilver });
-  const charcoal = pal.add({ rgb: COL.shibuyaCharcoal });
-  const glass = pal.add({ rgb: COL.curtainGlass });
-  const concreteMid = pal.add({ rgb: VOXEL_PALETTE.concreteMid });
-  const greenery = pal.add({ rgb: VOXEL_PALETTE.broadleaf[1] });
-  const red109 = pal.add({ rgb: COL.shibuya109Red, emit: 2.1 });
-  const neonCyan = pal.add({ rgb: COL.neonCyan, emit: 1.95 });
-  const neonMagenta = pal.add({ rgb: COL.neonMagenta, emit: 1.95 });
-  const neonGold = pal.add({ rgb: COL.neonGold, emit: 1.85 });
-  const neonEmerald = pal.add({ rgb: COL.neonEmerald, emit: 1.85 });
-  const neonWhite = pal.add({ rgb: COL.neonWhite, emit: 2.0 });
-  const winWarm = pal.add({ rgb: VOXEL_PALETTE.windowWarm, emit: 1.45 });
-  const lampLed = pal.add({ rgb: VOXEL_PALETTE.lampLed, emit: 2.2 });
-  const beaconRed = pal.add({ rgb: VOXEL_PALETTE.navRed, emit: 3.4, alwaysLit: true });
-
-  const toY = (m: number) => skirtV + Math.round(m / s);
-  const roadY = skirtV;
-
-  // 1. Subterranean foundation skirt + full scramble crossing asphalt plaza
-  grid.fillBox(1, 0, 1, nx - 2, skirtV - 1, nz - 2, concreteDark);
-  grid.fillBox(1, roadY, 1, nx - 2, roadY, nz - 2, asphalt);
-
-  // Corner sidewalks leaving wide open crossing avenues (width ~27 m)
-  const plazaHalf = 9;
-  const corners: readonly [number, number, number, number][] = [
-    [1, 1, icx - plazaHalf, icz - plazaHalf], // NW (SHIBUYA 109)
-    [icx + plazaHalf, 1, nx - 2, icz - plazaHalf], // NE (QFRONT)
-    [1, icz + plazaHalf, icx - plazaHalf, nz - 2], // SW (Center-Gai / Mark City)
-    [icx + plazaHalf, icz + plazaHalf, nx - 2, nz - 2], // SE (Hachiko Square)
-  ];
-  for (const [x0, z0, x1, z1] of corners) {
-    grid.fillBox(x0, roadY, z0, x1, roadY + 1, z1, sidewalk);
-  }
-
-  // 2. Iconic 5-Way Shibuya Scramble Crosswalk (4 perimeter zebra stripes + bold diagonal X scramble!)
-  // North & South zebra crosswalks
-  for (let dx = -plazaHalf + 2; dx <= plazaHalf - 2; dx += 2) {
-    grid.fillBox(icx + dx, roadY, icz - plazaHalf - 1, icx + dx, roadY, icz - plazaHalf + 2, crosswalk);
-    grid.fillBox(icx + dx, roadY, icz + plazaHalf - 2, icx + dx, roadY, icz + plazaHalf + 1, crosswalk);
-  }
-  // West & East zebra crosswalks
-  for (let dz = -plazaHalf + 2; dz <= plazaHalf - 2; dz += 2) {
-    grid.fillBox(icx - plazaHalf - 1, roadY, icz + dz, icx - plazaHalf + 2, roadY, icz + dz, crosswalk);
-    grid.fillBox(icx + plazaHalf - 2, roadY, icz + dz, icx + plazaHalf + 1, roadY, icz + dz, crosswalk);
-  }
-  // Famous diagonal X scramble crosswalks cutting straight across the heart of the intersection
-  for (let d = -plazaHalf + 1; d <= plazaHalf - 1; d++) {
-    if (Math.abs(d) % 2 === 0) {
-      grid.fillBox(icx + d - 1, roadY, icz + d, icx + d + 1, roadY, icz + d, crosswalk);
-      grid.fillBox(icx + d - 1, roadY, icz - d, icx + d + 1, roadY, icz - d, crosswalk);
-    }
-  }
-  // Streetlamps & Hachiko Square corner greenery island
-  for (const [lx, lz] of [
-    [icx - plazaHalf, icz - plazaHalf],
-    [icx + plazaHalf, icz - plazaHalf],
-    [icx - plazaHalf, icz + plazaHalf],
-    [icx + plazaHalf, icz + plazaHalf],
-  ] as const) {
-    grid.fillBox(lx, roadY + 2, lz, lx, roadY + 5, lz, charcoal);
-    grid.set(lx, roadY + 6, lz, lampLed);
-  }
-  grid.fillBox(icx + plazaHalf + 1, roadY + 2, icz + plazaHalf + 1, icx + plazaHalf + 4, roadY + 3, icz + plazaHalf + 4, greenery);
-
-  // 3. SHIBUYA 109 Iconic Cylindrical Tower (NW corner, height = 48.0 m = topV)
-  const c109x = icx - 17;
-  const c109z = icz - 16;
-  const r109 = 8.2;
-  const y109Top = topV - 2;
-  for (let y = roadY + 2; y <= y109Top; y++) {
-    const hM = (y - skirtV) * s;
-    const isMarquee = hM >= 36 && hM <= 42;
-    const isLobby = hM <= 9;
-    const isBand = y % 4 === 0;
-    const ax = Math.max(2, Math.floor(c109x - r109 - 1));
-    const bx = Math.min(nx - 3, Math.ceil(c109x + r109 + 1));
-    const az = Math.max(2, Math.floor(c109z - r109 - 1));
-    const bz = Math.min(nz - 3, Math.ceil(c109z + r109 + 1));
-    for (let z = az; z <= bz; z++) {
-      const dz = z - c109z;
-      for (let x = ax; x <= bx; x++) {
-        const dx = x - c109x;
-        const d = Math.hypot(dx, dz);
-        if (d > r109) continue;
-        if (d < r109 - 1.35) {
-          grid.set(x, y, z, concreteMid);
-          continue;
-        }
-        const facingCrossing = dx > -1 && dz > -1;
-        if (isMarquee && facingCrossing) {
-          const stripe = (Math.floor(dx + dz) + y) % 3 === 0;
-          grid.set(x, y, z, stripe ? neonWhite : red109);
-        } else if (isLobby) {
-          grid.set(x, y, z, Math.abs(dx + dz) % 2 === 0 ? winWarm : glass);
-        } else if (isBand) {
-          grid.set(x, y, z, silver);
-        } else {
-          // Iconic vertical silver ribs + glowing accent slits
-          const angSeg = Math.floor(((Math.atan2(dz, dx) + Math.PI) / TWO_PI) * 16);
-          grid.set(x, y, z, angSeg % 4 === 0 ? silver : angSeg % 4 === 2 && facingCrossing ? neonMagenta : glass);
-        }
-      }
-    }
-  }
-  // SHIBUYA 109 glowing rooftop drum crown & red beacon at exact 48.0 m
-  grid.fillCylinderY(c109x + 0.5, y109Top + 1, topV - 1, c109z + 0.5, 5.2, 5.2, red109);
-  grid.fillCylinderY(c109x + 0.5, topV - 1, topV - 1, c109z + 0.5, 3.5, 3.5, silver);
-  grid.set(c109x, topV, c109z, beaconRed);
-
-  // 4. QFRONT Giant LED Vision Building (NE corner, height = 45 m)
-  const qx0 = icx + 11;
-  const qx1 = nx - 4;
-  const qz0 = 4;
-  const qz1 = icz - 11;
-  const qTop = toY(45);
-  grid.fillBox(qx0, roadY + 2, qz0, qx1, qTop, qz1, charcoal);
-  // 2F Starbucks wrap-around glowing window overlooking the crossing
-  grid.fillBox(qx0, roadY + 3, qz1, qx1 - 2, roadY + 5, qz1, winWarm);
-  grid.fillBox(qx0, roadY + 3, qz0 + 2, qx0, roadY + 5, qz1, winWarm);
-  // Massive 3-band Giant QFRONT LED Vision facing SW across the scramble crossing!
-  const screenPalette = [neonCyan, neonMagenta, neonGold, neonWhite, neonEmerald] as const;
-  for (let y = roadY + 7; y <= qTop - 3; y++) {
-    for (let x = qx0 + 1; x <= qx1 - 2; x++) {
-      const tile = (Math.floor((x - qx0) / 3) + Math.floor((y - roadY) / 3)) % screenPalette.length;
-      grid.set(x, y, qz1, screenPalette[tile]);
-    }
-    for (let z = qz0 + 2; z <= qz1 - 1; z++) {
-      const tile = (Math.floor((z - qz0) / 3) + Math.floor((y - roadY) / 3) + 2) % screenPalette.length;
-      grid.set(qx0, y, z, screenPalette[tile]);
-    }
-  }
-  grid.fillBox(qx0 + 2, qTop + 1, qz0 + 2, qx1 - 2, qTop + 1, qz1 - 2, silver);
-
-  // 5. Framing Commercial Neon Towers (SW & SE corners, heights 36..39 m) with vertical Japanese neon blades
-  const fillNeonBlock = (x0: number, z0: number, x1: number, z1: number, topH: number, faceX: number, faceZ: number, seed: number) => {
-    const ty = toY(topH);
-    grid.fillBox(x0, roadY + 2, z0, x1, ty, z1, seed === 0 ? concreteMid : charcoal);
-    for (let y = roadY + 4; y <= ty - 2; y += 3) {
-      grid.fillBox(x0 + 1, y, faceZ, x1 - 1, y + 1, faceZ, (y + seed) % 2 === 0 ? winWarm : glass);
-      grid.fillBox(faceX, y, z0 + 1, faceX, y + 1, z1 - 1, (y + seed) % 2 === 1 ? winWarm : glass);
-    }
-    // Colorful vertical Shibuya neon signage strips facing the crossing
-    const signMats = [neonCyan, neonGold, neonMagenta, neonEmerald] as const;
-    grid.fillBox(faceX, roadY + 6, faceZ, faceX, ty - 2, faceZ, signMats[seed % signMats.length]);
-    grid.fillBox(
-      faceX === x1 ? x1 - 3 : x0 + 3,
-      roadY + 8,
-      faceZ,
-      faceX === x1 ? x1 - 3 : x0 + 3,
-      ty - 3,
-      faceZ,
-      signMats[(seed + 2) % signMats.length],
-    );
-  };
-
-  fillNeonBlock(4, icz + 11, icx - 11, nz - 5, 36, icx - 11, icz + 11, 0);
-  fillNeonBlock(icx + 12, icz + 12, nx - 5, nz - 5, 39, icx + 12, icz + 12, 1);
-
-  grid.hollow();
-  return meshVoxelGrid(grid, pal, {
-    voxelSize: s,
-    origin: [-cx * s, -skirtV * s, -cz * s],
-    emitBottomAtZero: false,
-    greedy: true,
-  });
-}
-
-// ---------------------------------------------------------------------------
 // 12. Yokohama Cosmo Clock 21 Giant Ferris Wheel (112.5 m, voxelSize = 2.0 m)
 // ---------------------------------------------------------------------------
 
-function buildCosmoClock21Raw(): RawVoxelMesh {
+/**
+ * Build Cosmo Clock 21 as two strictly independent orthogonal voxel meshes:
+ *  - `staticMesh`: waterfront pier, boarding pavilion, splayed A-frame legs,
+ *    giant central digital clock hub, and twin crown aviation beacons.
+ *  - `rotorMesh`: 100 m dual neon wheel rims, inner white rings, 16 radial spokes,
+ *    and 20 colorful illuminated passenger gondolas centered at `(0, 0, 0)` so
+ *    Three.js rotates the child mesh rigidly around `(0, rotorPivotY, 0)` with
+ *    zero geometry tearing and accurate rotating sun shadows.
+ */
+export function buildCosmoClock21Parts(): {
+  staticMesh: RawVoxelMesh;
+  rotorMesh: RawVoxelMesh;
+  rotorPivotY: number;
+} {
   const s = 2.0;
   const skirtV = 2; // -4.0 m pier foundation skirt
   const nx = 59; // 118 m wide (fits 100 m wheel + gondolas cleanly)
@@ -2103,7 +1680,8 @@ function buildCosmoClock21Raw(): RawVoxelMesh {
   const cx = icx + 0.5;
   const cz = icz + 0.5;
 
-  const grid = new DenseVoxelGrid(nx, ny, nz);
+  const staticGrid = new DenseVoxelGrid(nx, ny, nz);
+  const rotorGrid = new DenseVoxelGrid(nx, ny, nz);
   const pal = new VoxelPalette();
   const concreteDark = pal.add({ rgb: VOXEL_PALETTE.concreteDark });
   const concrete = pal.add({ rgb: VOXEL_PALETTE.concreteMid });
@@ -2128,30 +1706,31 @@ function buildCosmoClock21Raw(): RawVoxelMesh {
 
   const toY = (m: number) => skirtV + Math.round(m / s);
 
-  // 1. Waterfront Concrete Pier & Boarding Pavilion (-4.0..10.0 m)
+  // 1. Waterfront Concrete Pier & Boarding Pavilion (-4.0..10.0 m, static)
   const pierHalfX = 18;
   const pierHalfZ = 6;
-  grid.fillBox(icx - pierHalfX, 0, icz - pierHalfZ, icx + pierHalfX, skirtV - 1, icz + pierHalfZ, concreteDark);
-  grid.fillBox(icx - pierHalfX, skirtV, icz - pierHalfZ, icx + pierHalfX, skirtV + 1, icz + pierHalfZ, concrete);
+  staticGrid.fillBox(icx - pierHalfX, 0, icz - pierHalfZ, icx + pierHalfX, skirtV - 1, icz + pierHalfZ, concreteDark);
+  staticGrid.fillBox(icx - pierHalfX, skirtV, icz - pierHalfZ, icx + pierHalfX, skirtV + 1, icz + pierHalfZ, concrete);
   const boardTop = toY(10.0);
-  grid.fillBox(icx - 8, skirtV + 2, icz - 3, icx + 8, boardTop, icz + 3, white);
-  grid.fillBox(icx - 6, skirtV + 3, icz - 3, icx + 6, boardTop - 1, icz - 3, gondolaWarm);
-  grid.fillBox(icx - 6, skirtV + 3, icz + 3, icx + 6, boardTop - 1, icz + 3, gondolaWarm);
+  staticGrid.fillBox(icx - 8, skirtV + 2, icz - 3, icx + 8, boardTop, icz + 3, white);
+  staticGrid.fillBox(icx - 6, skirtV + 3, icz - 3, icx + 6, boardTop - 1, icz - 3, gondolaWarm);
+  staticGrid.fillBox(icx - 6, skirtV + 3, icz + 3, icx + 6, boardTop - 1, icz + 3, gondolaWarm);
 
-  // 2. Sculpted White Steel A-Frame Support Legs (splayed base converging to hub at y = 62 m)
-  const hubY = toY(62.0);
-  const wheelR = 23.5; // 94 m rim diameter + gondolas = ~100 m outer wheel hitting topV cleanly!
+  // 2. Sculpted White Steel A-Frame Support Legs (splayed base converging to hub at exact 63.0 m center, static)
+  const hubY = toY(62.0); // voxel 33 -> metric center (33 + 0.5 - 2) * 2.0 = 63.0 m
+  const rotorPivotY = (hubY + 0.5 - skirtV) * s;
+  const wheelR = 23.5; // 94 m rim diameter + gondolas = ~100 m outer wheel reaching topV (112.0 m) cleanly!
   const rimZ = 2; // Dual parallel wheel rims at z = icz +- 2 (8 m rim spacing)
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
-      drawStrut(grid, icx + sx * 15, skirtV + 1, icz + sz * 5, icx, hubY, icz + sz * (rimZ + 1), 0, white);
-      drawStrut(grid, icx + sx * 14, skirtV + 1, icz + sz * 5, icx, hubY, icz + sz * (rimZ + 1), 0, white);
+      drawStrut(staticGrid, icx + sx * 15, skirtV + 1, icz + sz * 5, icx, hubY, icz + sz * (rimZ + 1), 0, white);
+      drawStrut(staticGrid, icx + sx * 14, skirtV + 1, icz + sz * 5, icx, hubY, icz + sz * (rimZ + 1), 0, white);
+      drawStrut(staticGrid, icx + sx * 9, toY(30), icz + sz * 4, icx + sx * 6, toY(42), icz + sz * (rimZ + 1), 0, steel);
     }
-    drawStrut(grid, icx + sx * 8, toY(32), icz - 4, icx + sx * 8, toY(32), icz + 4, 0, steel);
   }
-  grid.fillBox(icx - 2, hubY - 2, icz - rimZ - 1, icx + 2, hubY + 2, icz + rimZ + 1, white);
+  staticGrid.fillBox(icx - 2, hubY - 2, icz - rimZ - 1, icx + 2, hubY + 2, icz + rimZ + 1, white);
 
-  // 3. Giant 100 m Ferris Wheel Dual Rims (continuous neon outer ring + crisp white inner ring)
+  // 3. Giant 100 m Ferris Wheel Dual Rims (rotor grid: continuous neon outer ring + crisp white inner ring)
   const rimSteps = 180;
   for (let i = 0; i < rimSteps; i++) {
     const ang = (i / rimSteps) * TWO_PI;
@@ -2162,17 +1741,16 @@ function buildCosmoClock21Raw(): RawVoxelMesh {
     const rxInner = Math.round(icx + ca * (wheelR - 1.8));
     const ryInner = Math.round(hubY + sa * (wheelR - 1.8));
 
-    // Continuous outer neon rims + structural inner white rings (greedy-merges cleanly & sweeps smoothly!)
-    grid.set(rxOuter, ryOuter, icz - rimZ, rimNeon);
-    grid.set(rxOuter, ryOuter, icz + rimZ, rimNeon);
-    grid.set(rxInner, ryInner, icz - rimZ + 1, white);
-    grid.set(rxInner, ryInner, icz + rimZ - 1, white);
+    rotorGrid.set(rxOuter, ryOuter, icz - rimZ, rimNeon);
+    rotorGrid.set(rxOuter, ryOuter, icz + rimZ, rimNeon);
+    rotorGrid.set(rxInner, ryInner, icz - rimZ + 1, white);
+    rotorGrid.set(rxInner, ryInner, icz + rimZ - 1, white);
     if (i % 9 === 0) {
-      grid.fillBox(rxOuter, ryOuter, icz - rimZ + 1, rxOuter, ryOuter, icz + rimZ - 1, white);
+      rotorGrid.fillBox(rxOuter, ryOuter, icz - rimZ + 1, rxOuter, ryOuter, icz + rimZ - 1, white);
     }
   }
 
-  // 4. 16 Crisp Radial Spokes + 20 Colorful Illuminated Passenger Gondolas
+  // 4. 16 Crisp Radial Spokes (anchored inside the static r=4 hub so rotation leaves zero gap) + 20 Gondolas (rotor grid)
   const spokeCount = 16;
   for (let k = 0; k < spokeCount; k++) {
     const ang = (k / spokeCount) * TWO_PI;
@@ -2181,7 +1759,7 @@ function buildCosmoClock21Raw(): RawVoxelMesh {
     const ex = icx + ca * (wheelR - 1.5);
     const ey = hubY + sa * (wheelR - 1.5);
     const sMat = k % 2 === 0 ? spokeNeon : white;
-    drawStrut(grid, icx + ca * 4.5, hubY + sa * 4.5, icz, ex, ey, icz, 0, sMat);
+    drawStrut(rotorGrid, icx + ca * 3.0, hubY + sa * 3.0, icz, ex, ey, icz, 0, sMat);
   }
 
   const gondolaCount = 20;
@@ -2190,14 +1768,14 @@ function buildCosmoClock21Raw(): RawVoxelMesh {
     const ca = Math.cos(ang);
     const sa = Math.sin(ang);
     const gx = Math.round(icx + ca * wheelR);
-    const gy = Math.min(topV - 1, Math.round(hubY + sa * wheelR));
+    const gy = Math.min(topV, Math.round(hubY + sa * wheelR));
     const podMat = gondolaColors[k % gondolaColors.length];
-    grid.fillBox(gx, gy - 1, icz - 1, gx + (ca >= 0 ? 1 : -1), gy, icz + 1, podMat);
-    grid.set(gx, gy, icz - 1, gondolaWarm);
-    grid.set(gx, gy, icz + 1, gondolaWarm);
+    rotorGrid.fillBox(gx, gy - 1, icz - 1, gx + (ca >= 0 ? 1 : -1), gy, icz + 1, podMat);
+    rotorGrid.set(gx, gy, icz - 1, gondolaWarm);
+    rotorGrid.set(gx, gy, icz + 1, gondolaWarm);
   }
 
-  // 5. Iconic Giant Central Digital Clock Hub on BOTH Front & Back Faces (~16 m diameter)
+  // 5. Iconic Giant Central Digital Clock Hub on BOTH Front & Back Faces (~16 m diameter, static)
   const hubR = 4;
   for (let dy = -hubR; dy <= hubR; dy++) {
     for (let dx = -hubR; dx <= hubR; dx++) {
@@ -2209,23 +1787,48 @@ function buildCosmoClock21Raw(): RawVoxelMesh {
         Math.abs(dy) <= 1 &&
         (Math.abs(dx) === 2 || (dx === 0 && dy === 0));
       const faceMat = isBezel ? darkHub : isDigit ? clockWhite : clockGreen;
-      grid.fillBox(icx + dx, hubY + dy, icz - rimZ - 1, icx + dx, hubY + dy, icz + rimZ + 1, darkHub);
-      grid.set(icx + dx, hubY + dy, icz - rimZ - 1, faceMat);
-      grid.set(icx + dx, hubY + dy, icz + rimZ + 1, faceMat);
+      staticGrid.fillBox(icx + dx, hubY + dy, icz - rimZ - 1, icx + dx, hubY + dy, icz + rimZ + 1, darkHub);
+      staticGrid.set(icx + dx, hubY + dy, icz - rimZ - 1, faceMat);
+      staticGrid.set(icx + dx, hubY + dy, icz + rimZ + 1, faceMat);
     }
   }
 
-  // 6. Always-lit red aviation obstacle beacons at the 112.0 m wheel crown
-  grid.set(icx, topV, icz - 1, beaconRed);
-  grid.set(icx, topV, icz + 1, beaconRed);
+  // 6. Always-lit red aviation obstacle beacons mounted cleanly on the stationary hub crown bezel
+  staticGrid.set(icx, hubY + hubR + 1, icz - rimZ - 1, beaconRed);
+  staticGrid.set(icx, hubY + hubR + 1, icz + rimZ + 1, beaconRed);
 
-  grid.hollow();
-  return meshVoxelGrid(grid, pal, {
+  staticGrid.hollow();
+  rotorGrid.hollow();
+
+  const staticMesh = meshVoxelGrid(staticGrid, pal, {
     voxelSize: s,
     origin: [-cx * s, -skirtV * s, -cz * s],
     emitBottomAtZero: false,
     greedy: true,
   });
+  const rotorMesh = meshVoxelGrid(rotorGrid, pal, {
+    voxelSize: s,
+    origin: [-cx * s, -(hubY + 0.5) * s, -cz * s],
+    emitBottomAtZero: false,
+    greedy: true,
+  });
+  return { staticMesh, rotorMesh, rotorPivotY };
+}
+
+function buildCosmoClock21Raw(): RawVoxelMesh {
+  const { staticMesh, rotorMesh, rotorPivotY } = buildCosmoClock21Parts();
+  // Shift rotor copy back into monument-local Y for combined single-geometry callers & unit tests.
+  const shiftedPositions = new Float32Array(rotorMesh.positions);
+  for (let i = 1; i < shiftedPositions.length; i += 3) {
+    shiftedPositions[i] += rotorPivotY;
+  }
+  return mergeRawVoxelMeshes([
+    staticMesh,
+    {
+      ...rotorMesh,
+      positions: shiftedPositions,
+    },
+  ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -2681,7 +2284,7 @@ function buildChureitoPagodaRaw(): RawVoxelMesh {
   const skirtV = 15; // -6.0 m deep hillside retaining wall skirt for Arakurayama ridge
   const nx = 45; // 18.0 m
   const nz = 45; // 18.0 m
-  const topV = skirtV + Math.round(19.5 / s) - 1; // 49 * 0.4 = 19.6 m (+0.5%)
+  const topV = skirtV + Math.round(19.5 / s) - 1;
   const ny = topV + 2;
   const icx = Math.floor(nx / 2);
   const icz = Math.floor(nz / 2);
@@ -2701,9 +2304,9 @@ function buildChureitoPagodaRaw(): RawVoxelMesh {
   const goldGlow = pal.add({ rgb: COL.shachihokoGlow, emit: 1.45 });
   const lanternWarm = pal.add({ rgb: VOXEL_PALETTE.lanternCore, emit: 2.0 });
   const bark = pal.add({ rgb: VOXEL_PALETTE.sakuraBark });
-  const sakuraDark = pal.add({ rgb: VOXEL_PALETTE.sakura[1] });
-  const sakuraMid = pal.add({ rgb: VOXEL_PALETTE.sakura[2] });
-  const sakuraLight = pal.add({ rgb: VOXEL_PALETTE.sakura[4] });
+  const sakuraDark = pal.add({ rgb: [0.055, 0.17, 0.038] });
+  const sakuraMid = pal.add({ rgb: [0.105, 0.29, 0.06] });
+  const sakuraLight = pal.add({ rgb: [0.19, 0.4, 0.095] });
 
   const toY = (m: number) => skirtV + Math.round(m / s);
 
@@ -2728,12 +2331,19 @@ function buildChureitoPagodaRaw(): RawVoxelMesh {
     grid.fillBox(lx - 1, terrTop + 5, lz - 1, lx + 1, terrTop + 5, lz + 1, stoneLight);
   }
 
+  // Observation deck and open timber guard rail on the downhill edge.
+  grid.fillBox(icx - 16, terrTop, icz - 17, icx + 16, terrTop, icz - 12, woodDark);
+  for (let x = -16; x <= 16; x += 4) {
+    grid.fillBox(icx + x, terrTop + 1, icz - 16, icx + x, terrTop + 2, icz - 16, woodDark);
+  }
+  grid.fillBox(icx - 16, terrTop + 3, icz - 16, icx + 16, terrTop + 3, icz - 16, bark);
+
   // 2. Iconic Vermilion Five-Story Pagoda (2.0..15.8 m)
   const stories = [
-    { y0: 2.0, y1: 4.8, wallH: 6, eaveH: 10.6, roofLayers: 3 },
-    { y0: 5.2, y1: 7.4, wallH: 5, eaveH: 9.6, roofLayers: 3 },
-    { y0: 7.8, y1: 9.8, wallH: 5, eaveH: 8.6, roofLayers: 3 },
-    { y0: 10.2, y1: 12.0, wallH: 4, eaveH: 7.6, roofLayers: 3 },
+    { y0: 2.4, y1: 4.4, wallH: 6, eaveH: 10.6, roofLayers: 2 },
+    { y0: 5.2, y1: 6.8, wallH: 5, eaveH: 9.6, roofLayers: 2 },
+    { y0: 7.6, y1: 9.2, wallH: 5, eaveH: 8.6, roofLayers: 2 },
+    { y0: 10.0, y1: 11.6, wallH: 4, eaveH: 7.6, roofLayers: 2 },
     { y0: 12.4, y1: 14.0, wallH: 4, eaveH: 6.8, roofLayers: 4 },
   ] as const;
 
@@ -2745,7 +2355,7 @@ function buildChureitoPagodaRaw(): RawVoxelMesh {
 
     // Vermilion structural walls + crisp white plaster upper band + dark timber lintel
     grid.fillBox(icx - h, vy0, icz - h, icx + h, vy1, icz + h, vermilion);
-    grid.fillBox(icx - h, vy1 - 1, icz - h, icx + h, vy1 - 1, icz + h, plaster);
+    grid.fillBox(icx - h, vy0 + 1, icz - h, icx + h, vy1 - 1, icz + h, plaster);
     // Corner red columns framing the white upper panels
     for (const sx of [-h, h]) {
       for (const sz of [-h, h]) {
@@ -2758,12 +2368,13 @@ function buildChureitoPagodaRaw(): RawVoxelMesh {
     grid.fillBox(icx - 1, vy0 + 1, icz + h, icx + 1, doorTop, icz + h, si === 0 || si === 4 ? lanternWarm : woodDark);
     grid.fillBox(icx - h, vy0 + 1, icz - 1, icx - h, doorTop, icz + 1, si === 0 ? lanternWarm : woodDark);
     grid.fillBox(icx + h, vy0 + 1, icz - 1, icx + h, doorTop, icz + 1, si === 0 ? lanternWarm : woodDark);
-    // Vermilion wrap-around balcony railing on stories 2..5
+    // Projecting vermilion galleries with short balusters at each corner.
     if (si > 0) {
-      grid.fillBox(icx - h - 1, vy0, icz - h - 1, icx + h + 1, vy0, icz - h - 1, vermilion);
-      grid.fillBox(icx - h - 1, vy0, icz + h + 1, icx + h + 1, vy0, icz + h + 1, vermilion);
-      grid.fillBox(icx - h - 1, vy0, icz - h - 1, icx - h - 1, vy0, icz + h + 1, vermilion);
-      grid.fillBox(icx + h + 1, vy0, icz - h - 1, icx + h + 1, vy0, icz + h + 1, vermilion);
+      const b = h + 2;
+      grid.fillBox(icx - b, vy0, icz - b, icx + b, vy0, icz + b, vermilion);
+      for (const dx of [-b, b]) for (const dz of [-b, b]) {
+        grid.set(icx + dx, vy0 + 1, icz + dz, vermilion);
+      }
     }
 
     // Sweeping dark-slate kawara tiled roof with upturned corner eaves
@@ -2780,21 +2391,36 @@ function buildChureitoPagodaRaw(): RawVoxelMesh {
       roofRidge,
       { skipRidge: !isTopRoof, ridgeLenRatio: 0.16, cornerFlare: 1, shrinkEnd: isTopRoof ? 0.85 : 0.34 },
     );
-  }
 
-  // 3. Gilded-Bronze Sorin Spire Finial rising from the 5th roof to exact 19.6 m = topV
-  const sorinBaseY = toY(15.6);
-  grid.fillBox(icx - 1, sorinBaseY, icz - 1, icx + 1, sorinBaseY + 1, icz + 1, bronze);
-  for (let y = sorinBaseY + 2; y <= topV; y++) {
-    const isRing = (y - sorinBaseY) % 2 === 0 && y < topV - 1;
-    grid.set(icx, y, icz, y >= topV - 1 ? goldGlow : bronze);
-    if (isRing) {
-      grid.set(icx - 1, y, icz, bronze);
-      grid.set(icx + 1, y, icz, bronze);
-      grid.set(icx, y, icz - 1, bronze);
-      grid.set(icx, y, icz + 1, bronze);
+    // Projecting tokyō brackets, exposed rafter tails and corner fūtaku.
+    const edge = Math.round(st.eaveH);
+    for (const side of [-1, 1]) {
+      for (let d = -edge + 2; d <= edge - 2; d += 3) {
+        grid.set(icx + d, vy1 - 1, icz + side * (edge - 1), vermilion);
+        grid.set(icx + side * (edge - 1), vy1 - 1, icz + d, vermilion);
+      }
+      for (const cross of [-1, 1]) {
+        const x = icx + side * edge;
+        const z = icz + cross * edge;
+        grid.fillBox(x - side, vy1 + 1, z, x, vy1 + 1, z, roofRidge);
+        grid.set(x, vy1 - 1, z, bronze);
+        grid.set(x, vy1 - 2, z, goldGlow);
+        grid.fillBox(icx + side * h, vy1 - 1, icz + cross * h,
+          icx + side * (h + 1), vy1 - 1, icz + cross * (h + 1), vermilion);
+      }
     }
   }
+
+  // Half-pitch finial keeps nine distinct bronze rings in the last four metres.
+  const spire = new DenseVoxelGrid(5, 20, 5);
+  spire.fillBox(0, 0, 0, 4, 0, 4, bronze);
+  spire.fillBox(2, 1, 2, 2, 19, 2, bronze);
+  for (let i = 0; i < 9; i++) {
+    const y = 1 + 2 * i;
+    const r = i < 3 ? 2 : 1;
+    spire.fillBox(2 - r, y, 2 - r, 2 + r, y, 2 + r, i % 3 === 2 ? goldGlow : bronze);
+  }
+  spire.set(2, 19, 2, goldGlow);
 
   // 4. Subtle Sculpted Spring Sakura Cherry Tree Accents flanking the stone terrace
   const plantSakura = (tx: number, tz: number, crownH: number) => {
@@ -2809,13 +2435,373 @@ function buildChureitoPagodaRaw(): RawVoxelMesh {
   plantSakura(icx - 13, icz + 11, 5);
   plantSakura(icx + 13, icz + 10, 6);
 
-  grid.hollow();
-  return meshVoxelGrid(grid, pal, {
-    voxelSize: s,
-    origin: [-cx * s, -skirtV * s, -cz * s],
-    emitBottomAtZero: false,
-    greedy: true,
+  return mergeRawVoxelMeshes([
+    meshVoxelGrid(grid, pal, { voxelSize: s, origin: [-cx * s, -skirtV * s, -cz * s] }),
+    meshVoxelGrid(spire, pal, { voxelSize: s / 2, origin: [-0.5, 15.6, -0.5] }),
+  ]);
+}
+
+// Metric dioramas use signed, inclusive cell coordinates around the surveyed
+// centre. Keep solids filled so the greedy mesher never emits internal walls.
+function diorama(step: number, halfX: number, minZ: number, maxZ: number, depth: number, height: number) {
+  const grid = new DenseVoxelGrid(2 * halfX + 1, depth + height, maxZ - minZ + 1);
+  const palette = new VoxelPalette();
+  const paint = (rgb: LinearRGB, emit = 0, alwaysLit = false) => palette.add({ rgb, emit, alwaysLit });
+  const box = (x: number, y: number, z: number, X: number, Y: number, Z: number, m: number) =>
+    grid.fillBox(x + halfX, y + depth, z - minZ, X + halfX, Y + depth, Z - minZ, m);
+  const dot = (x: number, y: number, z: number, m: number) => grid.set(x + halfX, y + depth, z - minZ, m);
+  const finish = () => meshVoxelGrid(grid, palette, {
+    voxelSize: step, origin: [-(halfX + 0.5) * step, -depth * step, (minZ - 0.5) * step], greedy: true,
   });
+  return { box, dot, paint, finish };
+}
+
+// Front (+Z) is the street side. Recess the shop displays behind the mullions
+// so the shelves and luminous ceiling are visible through the open window bays.
+function buildKawaguchikoLawsonRaw(): RawVoxelMesh {
+  const { box, dot, paint, finish } = diorama(0.25, 58, -25, 90, 16, 19);
+  const white = paint([0.86, 0.89, 0.93]);
+  // Backlit convenience-store fascia & interior ceiling stay crisp even on the north-facing shaded facade.
+  const blue = paint([0.02, 0.25, 0.88], 0.38, true);
+  const logoBlue = paint([0.008, 0.14, 0.70], 0.16, true);
+  const pink = paint([0.95, 0.18, 0.40], 0.32, true);
+  const light = paint([1, 0.90, 0.68], 2.1);
+  const sign = paint([0.96, 0.98, 1.0], 0.58, true);
+  const steel = paint([0.48, 0.55, 0.62]);
+  const glass = paint([0.09, 0.21, 0.29], 0.45);
+  const asphalt = paint([0.083, 0.091, 0.105]);
+  const products = [pink, blue, paint([0.96, 0.53, 0.08], 0.65, true), paint([0.07, 0.5, 0.29], 0.55, true), light];
+  box(-58, -16, -25, 58, 0, 90, asphalt);
+  box(-44, 1, -24, 44, 13, 21, white);
+  box(-45, 1, 22, 45, 1, 31, steel);
+  box(-36, 2, 15, 36, 12, 21, 0);
+  box(-36, 2, 14, 36, 12, 14, glass);
+  for (const y of [3, 6, 9]) {
+    box(-36, y, 15, 36, y, 16, white);
+    for (let x = -36; x < 36; x += 2) {
+      box(x, y + 1, 15, x + 1, y + 1, 15, products[Math.floor(hash2i(x, y) * products.length)]);
+    }
+  }
+  for (const z of [16, 20]) box(-36, 12, z, 36, 12, z, light);
+  for (let x = -36; x <= 36; x += 9) box(x, 2, 21, x, 12, 21, steel);
+  box(-36, 10, 21, 36, 10, 21, glass);
+  for (const x of [-33, -15, 12, 30]) {
+    box(x, 4, 21, x + 3, 8, 21, sign);
+    box(x, 6, 21, x + 3, 7, 21, x < 0 ? pink : blue);
+  }
+  box(-45, 13, -25, 45, 18, 24, blue);
+  for (const [y, m] of [[13, pink], [14, sign], [18, white]]) box(-45, y, -25, 45, y, 24, m);
+  box(-14, 12, 25, 14, 18, 25, sign);
+  // LAWSON block lettering and milk churn, drawn in the voxel grid itself.
+  const letters = [
+    [3, 4, 4, 4, 4, 7], [3, 2, 5, 7, 5, 5], [5, 17, 17, 21, 21, 10],
+    [3, 7, 4, 7, 1, 7], [3, 7, 5, 5, 5, 7], [4, 9, 13, 15, 11, 9],
+  ];
+  let left = -12;
+  for (const [width, ...rows] of letters) {
+    for (let j = 0; j < 5; j++) for (let i = 0; i < width; i++) {
+      if (rows[j] & (1 << (width - 1 - i))) dot(left + i, 17 - j, 25, logoBlue);
+    }
+    left += width + 1;
+  }
+  box(-44, 4, 22, -37, 11, 22, blue);
+  box(-42, 5, 22, -39, 8, 22, sign);
+  box(-41, 9, 22, -40, 9, 22, sign);
+  box(-42, 10, 22, -39, 10, 22, sign);
+  for (const x of [-37, -20, 12, 29]) {
+    box(x, 2, 30, x, 5, 30, steel);
+    box(x + 8, 2, 30, x + 8, 5, 30, steel);
+    box(x, 5, 30, x + 8, 5, 30, steel);
+  }
+  for (let x = -54; x <= 54; x += 12) {
+    box(x, 0, 33, x, 0, 53, white);
+    if (x < 54) box(x + 3, 1, 36, x + 9, 1, 36, steel);
+  }
+  box(-58, 0, 64, 58, 0, 64, white);
+  for (let x = -23; x <= 23; x += 4) box(x, 0, 68, x + 1, 0, 86, white);
+  return finish();
+}
+
+function buildHakoneHeiwaToriiRaw(): RawVoxelMesh {
+  const { box, dot, paint, finish } = diorama(0.25, 36, -14, 14, 24, 49);
+  const red = paint(VOXEL_PALETTE.vermilion);
+  const lacquer = paint([0.36, 0.023, 0.011]);
+  const ink = paint([0.018, 0.024, 0.028]);
+  const tile = paint([0.064, 0.087, 0.105]);
+  const stone = paint(COL.ishigakiDark);
+  const rim = paint(COL.ishigakiLight);
+  const gold = paint(COL.shachihokoGlow, 0.75);
+  const lantern = paint(VOXEL_PALETTE.lanternCore, 2.2);
+  for (const x of [-19, 19]) {
+    for (const z of [-10, 0, 10]) {
+      const r = z === 0 ? 4 : 3;
+      box(x - r, -24, z - r, x + r, 0, z + r, stone);
+      box(x - r, 1, z - r, x + r, 1, z + r, rim);
+      const p = z === 0 ? 2 : 1;
+      box(x - p, 2, z - p, x + p, 4, z + p, ink);
+      box(x - p, 5, z - p, x + p, z === 0 ? 42 : 18, z + p, red);
+      if (z !== 0) {
+        box(x - 2, 19, z - 2, x + 2, 19, z + 2, ink);
+        box(x - 1, 20, z - 1, x + 1, 21, z + 1, lantern);
+        box(x - 2, 22, z - 2, x + 2, 22, z + 2, tile);
+        dot(x, 23, z, gold);
+      }
+    }
+    for (const y of [8, 16]) box(x - 1, y, -13, x + 1, y + 1, 13, red);
+    box(x - 3, 39, -3, x + 3, 40, 3, lacquer);
+  }
+  box(-29, 31, -1, 29, 33, 1, red);
+  box(-3, 34, -1, 3, 41, 1, gold);
+  box(-2, 34, 2, 2, 41, 2, ink);
+  for (const y of [35, 37, 39]) box(-1, y, 2, 1, y, 2, gold);
+  for (let x = -35; x <= 35; x++) {
+    const lift = Math.round(4 * Math.pow(Math.abs(x) / 35, 3));
+    if (Math.abs(x) <= 33) box(x, 41 + lift, -2, x, 42 + lift, 2, red);
+    box(x, 43 + lift, -3, x, 44 + lift, 3, ink);
+    box(x, 44 + lift, -1, x, 44 + lift, 1, tile);
+  }
+  return finish();
+}
+
+// A thin one-cell strip keeps the utility wires from becoming 50 cm beams.
+// The strips merge with the street or viaduct into the same draw call.
+function overheadWire(x: number, y: number, z: number, length: number, eastWest: boolean): RawVoxelMesh {
+  const cells = Math.round(length / 0.1);
+  const nx = eastWest ? cells : 1;
+  const nz = eastWest ? 1 : cells;
+  const grid = new DenseVoxelGrid(nx, 1, nz);
+  const pal = new VoxelPalette();
+  grid.fillBox(0, 0, 0, nx - 1, 0, nz - 1, pal.add({ rgb: [0.06, 0.07, 0.085] }));
+  return meshVoxelGrid(grid, pal, {
+    origin: [x - nx * 0.05, y, z - nz * 0.05], voxelSize: 0.1, emitBottomAtZero: true,
+  });
+}
+
+// The directional board uses a finer cell pitch than the street so the
+// 市役所 glyphs stay legible without subdividing a whole city block.
+function buildHonchoSign(): RawVoxelMesh {
+  const grid = new DenseVoxelGrid(39, 15, 1);
+  const palette = new VoxelPalette();
+  const blue = palette.add({ rgb: [0.008, 0.08, 0.42] });
+  const white = palette.add({ rgb: [0.92, 0.95, 1], emit: 0.75 });
+  grid.fillBox(0, 0, 0, 38, 14, 0, white);
+  grid.fillBox(1, 1, 0, 37, 13, 0, blue);
+  const glyphs = [
+    [8, 127, 8, 62, 42, 46, 8],
+    [36, 74, 53, 94, 42, 36, 42],
+    [57, 38, 63, 42, 58, 34, 66],
+  ];
+  glyphs.forEach((rows, i) => rows.forEach((bits, j) => {
+    for (let x = 0; x < 7; x++) if (bits & (64 >> x)) grid.set(4 + i * 8 + x, 11 - j, 0, white);
+  }));
+  for (let x = 4; x <= 25; x += 3) grid.fillBox(x, 3, 0, x + 1, 3, 0, white);
+  grid.fillBox(31, 3, 0, 32, 11, 0, white);
+  for (let i = 1; i <= 3; i++) {
+    grid.set(31 - i, 11 - i, 0, white);
+    grid.set(32 + i, 11 - i, 0, white);
+  }
+  return meshVoxelGrid(grid, palette, { voxelSize: 0.15, origin: [-7.75, 6.0, 13.75] });
+}
+
+function buildFujiHonchoStreetRaw(): RawVoxelMesh {
+  const { box, dot, paint, finish } = diorama(0.5, 36, -109, 109, 10, 56);
+  const asphalt = paint([0.075, 0.083, 0.094]);
+  const white = paint([0.82, 0.84, 0.83]);
+  const orange = paint([0.98, 0.32, 0.018]);
+  const steel = paint([0.32, 0.345, 0.37]);
+  const concrete = paint([0.51, 0.48, 0.43]);
+  const wire = paint([0.033, 0.034, 0.041]);
+  const glass = paint([0.053, 0.103, 0.15]);
+  const warm = paint([0.96, 0.64, 0.34], 1.6);
+  const lamp = paint([1, 0.92, 0.73], 2.3);
+  const red = paint([0.74, 0.045, 0.032]);
+  const blue = paint([0.03, 0.16, 0.35]);
+  const green = paint([0.015, 0.92, 0.42], 2, true);
+  const stop = paint([1, 0.02, 0.01], 2, true);
+  const walls = [white, paint([0.67, 0.54, 0.42]), concrete, paint([0.46, 0.34, 0.26])];
+  const awnings = [red, blue, paint([0.065, 0.33, 0.24]), orange];
+  box(-36, -10, -109, 36, 0, 109, asphalt);
+  box(0, 0, -109, 0, 0, 109, orange);
+  for (const side of [-1, 1]) {
+    box(side * 12, 0, -109, side * 12, 0, 109, white);
+    box(side * 13, 1, -109, side * 36, 1, 109, concrete);
+    for (let z = -108; z < 107; z += 13) box(side * 8, 0, z, side * 8, 0, z + 4, white);
+    for (let i = 0; i < 9; i++) {
+      const z = -108 + i * 24;
+      const apt = side > 0 && (i === 4 || i === 5);
+      const floors = apt ? 8 : 2 + (i % 2);
+      const h = floors * 6 + 3;
+      const x = side * 19;
+      const style = (i + side + 1) % 4;
+      box(x, 2, z, side * 36, h, z + 22, walls[style]);
+      box(x - side, h, z, side * 36, h, z + 22, white);
+      box(side * 26, h + 1, z + 5, side * 32, h + (apt ? 4 : 2), z + 11, steel);
+      for (let f = 0; f < floors; f++) {
+        const y = f * 6 + 3;
+        for (let j = 0; j < 3; j++) {
+          const k = z + 2 + j * 7;
+          const lit = f === 0 || hash2i(i * 10 + f, j) > 0.69;
+          box(x, y, k, x, y + 2, k + 4, lit ? warm : glass);
+          if (!apt) box(x, y, k + 2, x, y + 2, k + 2, steel);
+        }
+        if (apt) {
+          box(16, y - 1, z, 19, y - 1, z + 22, white);
+          box(16, y, z, 16, y + 1, z + 22, concrete);
+          box(16, y, z + 22, 18, y + 1, z + 22, concrete);
+        }
+      }
+      if (!apt) {
+        box(side * 16, 6, z, x, 6, z + 22, awnings[style]);
+        box(x, 6, z + 20, side * 17, 13, z + 21, awnings[style]);
+        for (let y = 7; y <= 12; y += 2) box(side * 17, y, z + 21, x, y, z + 21, lamp);
+      }
+    }
+    const p = side * 14;
+    for (let z = -99; z <= 101; z += 40) {
+      box(p, 2, z, p, 24, z, steel);
+      box(p - 3, 22, z, p + 3, 22, z, wire);
+      box(p, 17, z - 1, p + side, 20, z + 1, steel);
+      box(p, 12, z, side * 11, 12, z, steel);
+      box(side * 10, 12, z, side * 11, 12, z, lamp);
+    }
+  }
+  for (let x = -11; x <= 11; x += 2) box(x, 0, -36, x, 0, -30, white);
+  box(-11, 0, -25, 0, 0, -25, white);
+  // Longitudinally stretch the speed limit numerals for a driver's perspective.
+  [0b1110111, 0b1000101, 0b1110101, 0b0010101, 0b1110111].forEach((bits, j) => {
+    for (let i = 0; i < 7; i++) if (bits & (64 >> i)) box(i - 8, 0, 40 + 3 * j, i - 8, 0, 42 + 3 * j, orange);
+  });
+  box(-15, 2, 27, -15, 15, 27, steel);
+  box(-15, 14, 27, -4, 14, 27, steel);
+  for (const side of [-1, 1]) {
+    box(13 * side, 2, -40, 13 * side, 13, -40, steel);
+    box(13 * side, 13, -40, 6 * side, 13, -40, steel);
+    box(4 * side, 12, -40, 8 * side, 12, -40, wire);
+    dot(side < 0 ? -7 : 7, 12, -40, side < 0 ? green : stop);
+  }
+  for (const [x, z, body, truck] of [[10, 39, white, 1], [-10, 7, blue, 0], [10, 84, steel, 0]]) {
+    const d = truck ? 6 : 3;
+    const w = truck ? 2 : 1;
+    box(x - w, 1, z - d, x + w, 2, z + d, body);
+    box(x - w, 3, z - d + 1, x + w, 3, z + d - 1, glass);
+    box(x - w, 4, z - d + 1, x + w, 4, z + d - 1, body);
+    if (truck) box(x - w, 2, z - d, x + w, 6, z + 1, white);
+    for (const dx of [-w, w]) {
+      for (const dz of [-d + 1, d - 1]) dot(x + dx, 1, z + dz, wire);
+      dot(x + dx, 2, z + d, x > 0 ? lamp : stop);
+    }
+  }
+  // Mesh the two driving lanes separately to leave intact asphalt below the
+  // moving cars. The vertex shader translates these inner-lane cells as units.
+  const cars = new DenseVoxelGrid(13, 4, 7);
+  const carPalette = new VoxelPalette();
+  const tyres = carPalette.add({ rgb: [0.02, 0.024, 0.027] });
+  const window = carPalette.add({ rgb: [0.048, 0.095, 0.14] });
+  const headlight = carPalette.add({ rgb: [1, 0.92, 0.73], emit: 2.3 });
+  const tail = carPalette.add({ rgb: [0.88, 0.015, 0.012], emit: 1.8 });
+  for (const x of [1, 11]) {
+    const body = carPalette.add({ rgb: x === 1 ? [0.84, 0.86, 0.89] : [0.72, 0.028, 0.023] });
+    cars.fillBox(x - 1, 0, 0, x + 1, 1, 6, body);
+    cars.fillBox(x - 1, 2, 1, x + 1, 2, 5, window);
+    cars.fillBox(x - 1, 3, 1, x + 1, 3, 5, body);
+    for (const side of [-1, 1]) {
+      for (const z of [1, 5]) cars.set(x + side, 0, z, tyres);
+      cars.set(x + side, 1, 6, x === 1 ? tail : headlight);
+      cars.set(x + side, 1, 0, x === 1 ? headlight : tail);
+    }
+  }
+  return mergeRawVoxelMeshes([
+    meshVoxelGrid(cars, carPalette, { voxelSize: 0.5, origin: [-3.25, 0.52, -1.75] }),
+    finish(), buildHonchoSign(), ...[-8, -6, 6, 8].map(x => overheadWire(x, 11.5, 0, 109.5, false)),
+  ]);
+}
+
+function buildFujiShinkansenViaductRaw(): RawVoxelMesh {
+  // Low Tokaido Shinkansen embankment (railhead 3.5 m) + silver safety fence + dense cosmos meadow
+  // extending 50 m south so passing N700S trains frame cleanly below Mt. Fuji's snow cone.
+  const { box, dot, paint, finish } = diorama(0.5, 160, -13, 102, 10, 19);
+  const stone = paint([0.42, 0.43, 0.415]);
+  const cap = paint([0.64, 0.65, 0.63]);
+  const ballast = paint([0.30, 0.31, 0.30]);
+  const rail = paint([0.16, 0.18, 0.21]);
+  const silver = paint([0.52, 0.57, 0.62]);
+  const lamp = paint([0.74, 0.88, 1], 1.9);
+  const leaves = [paint([0.085, 0.22, 0.045]), paint([0.14, 0.34, 0.055]), paint([0.21, 0.42, 0.075])];
+  const petals = [
+    paint([0.96, 0.19, 0.48]),
+    paint([0.82, 0.06, 0.32]),
+    paint([1.0, 0.46, 0.68]),
+    paint([0.99, 0.93, 0.88]),
+    paint([0.94, 0.30, 0.58]),
+  ];
+  // Embankment deck & concrete trackbed (y = 0..6 -> 0..3.5 m railhead)
+  box(-160, -10, -11, 160, 4, 11, stone);
+  box(-160, 5, -11, 160, 5, 11, cap);
+  box(-160, 6, -9, 160, 6, 9, ballast);
+  for (let x = -120; x <= 120; x += 48) {
+    for (const z of [-10, 10]) {
+      box(x, 6, z, x, 16, z, silver);
+      dot(x, 14, z + Math.sign(z), lamp);
+    }
+    box(x, 16, -10, x, 16, 10, silver);
+  }
+  for (const side of [-1, 1]) {
+    // Twin rail pairs centred at +/-2.25 m. Railheads are 3.5 m above datum (cell y = 6 -> top 3.5 m).
+    for (const z of [3, 6]) box(-160, 6, side * z, 160, 6, side * z, rail);
+    box(-160, 6, side * 11, 160, side > 0 ? 6 : 8, side * 11, cap);
+  }
+  // Low concrete retaining lip + green grass verge + silver mesh fence (z = 12..17)
+  box(-160, -10, 12, 160, 2, 16, leaves[1]);
+  box(-160, -10, 17, 160, 1, 18, stone);
+  for (let x = -160; x <= 160; x += 6) box(x, 2, 17, x, 4, 17, silver);
+  box(-160, 4, 17, 160, 4, 17, silver);
+  box(-160, 3, 17, 160, 3, 17, silver);
+  // Lush autumn pink/magenta/white cosmos meadow across the full foreground (z = 19..102 -> 9.5..51 m south).
+  // Keep the base grass plane unbroken at y = 0 so greedy meshing stays well below the 14k-triangle budget,
+  // and scatter rich 2x1 / 2x2 multi-tone cosmos clusters (with raised y = 2 petal crests) inside the view cone.
+  box(-150, -10, 19, 150, 0, 102, leaves[0]);
+  box(-150, 0, 32, 150, 0, 56, leaves[1]);
+  box(-150, 0, 70, 150, 0, 92, leaves[1]);
+  for (let z = 21; z <= 97; z += 5) {
+    const rowShift = ((z * 3) & 3);
+    const nearCamera = z >= 58;
+    const xStep = nearCamera ? 6 : 7;
+    for (let x = -46 + rowShift; x <= 44; x += xStep) {
+      const h = hash2i(x, z);
+      if (h <= 0.28) continue;
+      const ox = Math.floor(hash2i(x + 17, z) * 3);
+      const oz = Math.floor(hash2i(x, z + 29) * 2);
+      const bx = x + ox;
+      const bz = z + oz;
+      const colA = petals[Math.floor(hash2i(z * 3 + 7, x * 5 + 11) * petals.length)];
+      const colB = petals[Math.floor(hash2i(x * 7 + 3, z * 11 + 5) * petals.length)];
+      if (nearCamera) {
+        // Finer 0.5 m single-voxel cosmos blossoms in the near foreground so blooms look delicate, not blocky.
+        dot(bx, 1, bz, colA);
+        if (h > 0.62) dot(bx + 2, 1, bz + 1, colB);
+      } else {
+        const wide = h > 0.58 ? 1 : 0;
+        box(bx, 1, bz, bx + 1, 1, bz + wide, colA);
+        if (h > 0.74) dot(bx + (h > 0.86 ? 1 : 0), 2, bz, colB);
+      }
+    }
+  }
+  for (let z = 25; z <= 93; z += 12) {
+    for (const side of [-1, 1]) {
+      for (let ax = 56; ax < 140; ax += 22) {
+        const x = side * ax;
+        const h = hash2i(x, z);
+        if (h > 0.40) {
+          const x0 = Math.min(x, x + side * 5);
+          const x1 = Math.max(x, x + side * 5);
+          box(x0, 1, z, x1, 1, z + 2, petals[Math.floor(hash2i(z, x) * petals.length)]);
+        }
+      }
+    }
+  }
+  return mergeRawVoxelMeshes([
+    finish(), ...[-2.25, 2.25].map(z => overheadWire(0, 7.9, z, 160.5, true)),
+  ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -2833,7 +2819,7 @@ export function buildNationwideLandmarkRaw(id: NationwideLandmarkId): RawVoxelMe
     case 'yokohama-landmark':
       return buildYokohamaLandmarkRaw();
     case 'nagoya-castle':
-      return buildNagoyaCastleRaw();
+      return buildNagoyaCastleUpgradedRaw();
     case 'sapporo-tv-tower':
       return buildSapporoTvTowerRaw();
     case 'sendai-trust-tower':
@@ -2843,9 +2829,9 @@ export function buildNationwideLandmarkRaw(id: NationwideLandmarkId): RawVoxelMe
     case 'fukuoka-tower':
       return buildFukuokaTowerRaw();
     case 'shuri-castle':
-      return buildShuriCastleRaw();
+      return buildShuriCastleUpgradedRaw();
     case 'shibuya-scramble':
-      return buildShibuyaScrambleRaw();
+      return buildShibuyaScrambleUpgradedRaw();
     case 'cosmo-clock-21':
       return buildCosmoClock21Raw();
     case 'fuji-tv-odaiba':
@@ -2856,6 +2842,62 @@ export function buildNationwideLandmarkRaw(id: NationwideLandmarkId): RawVoxelMe
       return buildItsukushimaShrineRaw();
     case 'chureito-pagoda':
       return buildChureitoPagodaRaw();
+    case 'kawaguchiko-lawson':
+      return buildKawaguchikoLawsonRaw();
+    case 'hakone-heiwa-torii':
+      return buildHakoneHeiwaToriiRaw();
+    case 'fuji-honcho-street':
+      return buildFujiHonchoStreetRaw();
+    case 'fuji-shinkansen-viaduct':
+      return buildFujiShinkansenViaductRaw();
+    case 'yokohama-akarenga':
+      return buildYokohamaAkarengaRaw();
+    case 'yokohama-intercontinental':
+      return buildYokohamaIntercontinentalRaw();
+    case 'asakusa-sensoji':
+      return buildAsakusaSensojiRaw();
+    case 'aoba-castle-masamune':
+      return buildAobaCastleMasamuneRaw();
+    case 'sapporo-odori-ensemble':
+      return buildSapporoOdoriEnsembleRaw();
+    case 'goryokaku-star-fort':
+      return buildGoryokakuStarFortRaw();
+    case 'hakodate-summit':
+      return buildHakodateSummitRaw();
+    case 'shirakawago-village':
+      return buildShirakawagoVillageRaw();
+    case 'matsumoto-castle':
+      return buildMatsumotoCastleRaw();
+    case 'kanazawa-kenrokuen':
+      return buildKanazawaKenrokuenRaw();
+    case 'hiroshima-genbaku-dome':
+      return buildHiroshimaGenbakuDomeRaw();
+    case 'miyajima-pagoda':
+      return buildMiyajimaPagodaRaw();
+    case 'matsuyama-dogo':
+      return buildMatsuyamaDogoRaw();
+    case 'fukuoka-momochi':
+      return buildFukuokaMomochiRaw();
+    case 'tokyo-station':
+      return buildTokyoStationRaw();
+    case 'kamakura-daibutsu':
+      return buildKamakuraDaibutsuRaw();
+    case 'nikko-toshogu':
+      return buildNikkoToshoguRaw();
+    case 'otaru-canal':
+      return buildOtaruCanalRaw();
+    case 'ginzan-onsen':
+      return buildGinzanOnsenRaw();
+    case 'ise-jingu-ujibashi':
+      return buildIseJinguUjibashiRaw();
+    case 'kurashiki-bikan':
+      return buildKurashikiBikanRaw();
+    case 'izumo-taisha':
+      return buildIzumoTaishaRaw();
+    case 'kumamoto-castle':
+      return buildKumamotoCastleRaw();
+    case 'tsunoshima-bridge':
+      return buildTsunoshimaBridgeRaw();
     default: {
       const exhaustive: never = id;
       throw new Error(`Unknown nationwide landmark id: ${String(exhaustive)}`);
@@ -2863,7 +2905,15 @@ export function buildNationwideLandmarkRaw(id: NationwideLandmarkId): RawVoxelMe
   }
 }
 
-export function collectRawVoxelMeshTransferables(mesh: RawVoxelMesh): Transferable[] {
+export function buildNationwideLandmarkPayload(id: NationwideLandmarkId): NationwideLandmarkPayload {
+  if (id === 'cosmo-clock-21') {
+    const { staticMesh, rotorMesh, rotorPivotY } = buildCosmoClock21Parts();
+    return { mesh: staticMesh, rotorMesh, rotorPivotY };
+  }
+  return { mesh: buildNationwideLandmarkRaw(id) };
+}
+
+export function collectRawVoxelMeshTransferables(mesh: RawVoxelMesh, extra?: RawVoxelMesh): Transferable[] {
   const seen = new Set<ArrayBufferLike>();
   const out: Transferable[] = [];
   const add = (buf: ArrayBufferLike) => {
@@ -2872,11 +2922,15 @@ export function collectRawVoxelMeshTransferables(mesh: RawVoxelMesh): Transferab
       out.push(buf as ArrayBuffer);
     }
   };
-  add(mesh.positions.buffer);
-  add(mesh.normals.buffer);
-  add(mesh.colors.buffer);
-  add(mesh.voxels.buffer);
-  add(mesh.indices.buffer);
+  const addMesh = (m: RawVoxelMesh) => {
+    add(m.positions.buffer);
+    add(m.normals.buffer);
+    add(m.colors.buffer);
+    add(m.voxels.buffer);
+    add(m.indices.buffer);
+  };
+  addMesh(mesh);
+  if (extra) addMesh(extra);
   return out;
 }
 
@@ -2899,9 +2953,18 @@ if (isDedicatedWorker) {
   scope.onmessage = ({ data }: MessageEvent<NationwideLandmarkWorkerRequest>) => {
     if (!data || data.type !== 'build') return;
     try {
-      const mesh = buildNationwideLandmarkRaw(data.id);
-      const transfer = collectRawVoxelMeshTransferables(mesh);
-      scope.postMessage({ type: 'result', reqId: data.reqId, id: data.id, mesh }, transfer);
+      const payload = buildNationwideLandmarkPayload(data.id);
+      const transfer = collectRawVoxelMeshTransferables(payload.mesh, payload.rotorMesh);
+      scope.postMessage(
+        {
+          type: 'result',
+          reqId: data.reqId,
+          id: data.id,
+          mesh: payload.mesh,
+          ...(payload.rotorMesh ? { rotorMesh: payload.rotorMesh, rotorPivotY: payload.rotorPivotY } : {}),
+        },
+        transfer,
+      );
     } catch (err) {
       scope.postMessage({
         type: 'error',

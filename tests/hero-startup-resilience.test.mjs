@@ -131,8 +131,8 @@ test('scene startup yields quickly when KHR_parallel_shader_compile is absent an
   assert.match(scene, /sacredForBox\(r\.box\)\.catch/);
   // Regression guards: post-open dynamic additions must compile via prepare() before attaching to the scene.
   assert.match(scene, /await prepare\(railways\.group\);\s*basinLod\.detail\.add\(railways\.group\)/);
-  assert.match(scene, /void prepare\(item\.mesh\)\.then\(\(\)=>\{if\(!removed\)parent\.add\(item\.mesh\);\}\)/);
-  assert.match(scene, /void prepare\(skyline\.mesh\)\.then\(\(\)=>\{if\(!removed\)(?:scene|kansaiRoot)\.add\(skyline\.mesh\);\}\)/);
+  assert.match(scene, /void prepare\(item\.mesh\)\.then\(\(\)=>\{if\(!removed\)(?:parent\.add\(item\.mesh\)|addFrozen\(parent, item\.mesh\));\}\)/);
+  assert.match(scene, /void prepare\(skyline\.mesh\)\.then\(\(\)=>\{if\(!removed\)(?:(?:scene|kansaiRoot)\.add\(skyline\.mesh\)|addFrozen\(kansaiRoot, skyline\.mesh\));\}\)/);
   assert.match(scene, /birdRigReady\s*=\s*(?:Promise\.all\(\[\s*)?(?:post\.)?prepare(?:WithPriority)?\(rig\.group(?:\s*,\s*priority)?\)(?:,\s*post\.prepareBirdOverlay\(\),?\s*\]\))?\.then/);
   assert.match(expo, /void prepare\(ringTimber\)\.then\(\(\)=>\{if\(!disposed\)scene\.add\(ringTimber\);\}\)/);
 });

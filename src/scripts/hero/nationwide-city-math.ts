@@ -182,6 +182,11 @@ export interface ExclusionObb {
   sy?: number;
 }
 
+/** Fast worker-safe spatial exclusion predicate with optional tile-level AABB overlap fast-skip. */
+export type ExclusionMatcher = ((wx: number, wz: number) => boolean) & {
+  overlapsBox?: (centerWx: number, centerWz: number, halfSpanX: number, halfSpanZ: number) => boolean;
+};
+
 /**
  * Build a fast, worker-safe spatial exclusion predicate from serializable landmark circles
  * and airport runway OBBs in global Kyoto-local `(wx, wz)` coordinates.
@@ -189,7 +194,7 @@ export interface ExclusionObb {
 export function createExclusionMatcher(
   circles: readonly ExclusionCircle[],
   obbs: readonly ExclusionObb[],
-): (wx: number, wz: number) => boolean {
+): ExclusionMatcher {
   const circleEntries = circles.map((c) => {
     const rSq = Math.max(0, Number.isFinite(c.rSq) ? c.rSq : 0);
     return { wx: c.wx, wz: c.wz, r: Math.sqrt(rSq), rSq };
@@ -209,10 +214,12 @@ export function createExclusionMatcher(
   }));
 
   if (circleEntries.length === 0 && obbEntries.length === 0) {
-    return () => false;
+    const empty: ExclusionMatcher = () => false;
+    empty.overlapsBox = () => false;
+    return empty;
   }
 
-  return (wx: number, wz: number): boolean => {
+  const matcher: ExclusionMatcher = (wx: number, wz: number): boolean => {
     for (let i = 0; i < circleEntries.length; i++) {
       const c = circleEntries[i];
       const dx = wx - c.wx;
@@ -236,6 +243,24 @@ export function createExclusionMatcher(
     }
     return false;
   };
+
+  matcher.overlapsBox = (centerWx: number, centerWz: number, halfSpanX: number, halfSpanZ: number): boolean => {
+    for (let i = 0; i < circleEntries.length; i++) {
+      const c = circleEntries[i];
+      if (Math.abs(centerWx - c.wx) <= halfSpanX + c.r && Math.abs(centerWz - c.wz) <= halfSpanZ + c.r) {
+        return true;
+      }
+    }
+    for (let i = 0; i < obbEntries.length; i++) {
+      const o = obbEntries[i];
+      if (Math.abs(centerWx - o.cx) <= halfSpanX + o.aabbR && Math.abs(centerWz - o.cz) <= halfSpanZ + o.aabbR) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  return matcher;
 }
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
@@ -1387,8 +1412,10 @@ function emitBuildingGeometry(
 export interface CompileMvtOptions {
   /** Optional list of nearby surveyed skyline towers to avoid Z-fighting generic MVT boxes inside them. */
   skylineTowers?: readonly SkylineTower[];
-  /** Optional exclusion callback in global metric coordinates `(wx, wz)`. */
-  isExcluded?: (wx: number, wz: number) => boolean;
+  /** Optional building exclusion callback in global metric coordinates `(wx, wz)`. */
+  isExcluded?: ExclusionMatcher;
+  /** Optional tighter road/traffic exclusion callback (defaults to `isExcluded` when omitted). */
+  isRoadExcluded?: ExclusionMatcher;
 }
 
 /**
@@ -1443,6 +1470,21 @@ export function compileMvtVoxelTile(
   }
   const lonSpan = info.east - info.west;
   const latSpan = info.north - info.south;
+  const tileHalfX = lonSpan * M_PER_DEG_LON * 0.5 + 32;
+  const tileHalfZ = latSpan * M_PER_DEG_LAT * 0.5 + 32;
+  const activeBuildingExcluded =
+    options.isExcluded &&
+    (!options.isExcluded.overlapsBox ||
+      options.isExcluded.overlapsBox(info.centerWx, info.centerWz, tileHalfX, tileHalfZ))
+      ? options.isExcluded
+      : null;
+  const rawRoadExcluded = options.isRoadExcluded ?? options.isExcluded;
+  const activeRoadExcluded =
+    rawRoadExcluded &&
+    (!rawRoadExcluded.overlapsBox ||
+      rawRoadExcluded.overlapsBox(info.centerWx, info.centerWz, tileHalfX, tileHalfZ))
+      ? rawRoadExcluded
+      : null;
 
   // Pre-filter nearby skyline towers to this tile + 120 m margin so checks are O(1)
   const nearTowers: { wx: number; wz: number; rSq: number }[] = [];
@@ -1555,7 +1597,7 @@ export function compileMvtVoxelTile(
         const globalWx = info.centerWx + localCx;
         const globalWz = info.centerWz + localCz;
 
-        if (options.isExcluded && options.isExcluded(globalWx, globalWz)) continue;
+        if (activeBuildingExcluded && activeBuildingExcluded(globalWx, globalWz)) continue;
 
         // Avoid Z-fighting generic MVT boxes inside surveyed skyline skyscrapers
         let overlapsSkyline = false;
@@ -1737,31 +1779,56 @@ export function compileMvtVoxelTile(
       const segLen = Math.hypot(bx - ax, bz - az);
       if (segLen < 0.35) continue;
 
+      const subSteps = Math.max(1, Math.min(8, Math.ceil(segLen / 30)));
+
       if (curPathPts) {
-        const yA = groundAtLocal(ax, az) + liftM;
-        const yB = groundAtLocal(bx, bz) + liftM;
-        const nPts = curPathPts.length;
-        if (nPts === 0) {
-          curPathPts.push(ax, yA, az, bx, yB, bz);
-          curPathLen += segLen;
+        let trafficExcluded = false;
+        if (activeRoadExcluded) {
+          for (let s = 0; s < subSteps; s++) {
+            const t0 = s / subSteps;
+            const t1 = (s + 1) / subSteps;
+            const sx0 = ax + (bx - ax) * t0;
+            const sz0 = az + (bz - az) * t0;
+            const sx1 = ax + (bx - ax) * t1;
+            const sz1 = az + (bz - az) * t1;
+            if (
+              activeRoadExcluded(info.centerWx + (sx0 + sx1) * 0.5, info.centerWz + (sz0 + sz1) * 0.5) ||
+              activeRoadExcluded(info.centerWx + sx0, info.centerWz + sz0) ||
+              activeRoadExcluded(info.centerWx + sx1, info.centerWz + sz1)
+            ) {
+              trafficExcluded = true;
+              break;
+            }
+          }
+        }
+        if (trafficExcluded) {
+          flushTrafficRun();
         } else {
-          const prevX = curPathPts[nPts - 3];
-          const prevZ = curPathPts[nPts - 1];
-          const gap = Math.hypot(ax - prevX, az - prevZ);
-          if (gap > 3.0) {
-            flushTrafficRun();
-            curPathPts!.push(ax, yA, az, bx, yB, bz);
+          const yA = groundAtLocal(ax, az) + liftM;
+          const yB = groundAtLocal(bx, bz) + liftM;
+          const nPts = curPathPts.length;
+          if (nPts === 0) {
+            curPathPts.push(ax, yA, az, bx, yB, bz);
             curPathLen += segLen;
           } else {
-            const distFromPrev = Math.hypot(bx - prevX, bz - prevZ);
-            if (distFromPrev >= 12.0 || k === line.length - 1) {
-              curPathPts.push(bx, yB, bz);
+            const prevX = curPathPts[nPts - 3];
+            const prevZ = curPathPts[nPts - 1];
+            const gap = Math.hypot(ax - prevX, az - prevZ);
+            if (gap > 3.0) {
+              flushTrafficRun();
+              curPathPts!.push(ax, yA, az, bx, yB, bz);
+              curPathLen += segLen;
             } else {
-              curPathPts[nPts - 3] = bx;
-              curPathPts[nPts - 2] = yB;
-              curPathPts[nPts - 1] = bz;
+              const distFromPrev = Math.hypot(bx - prevX, bz - prevZ);
+              if (distFromPrev >= 12.0 || k === line.length - 1) {
+                curPathPts.push(bx, yB, bz);
+              } else {
+                curPathPts[nPts - 3] = bx;
+                curPathPts[nPts - 2] = yB;
+                curPathPts[nPts - 1] = bz;
+              }
+              curPathLen += segLen;
             }
-            curPathLen += segLen;
           }
         }
       }
@@ -1769,7 +1836,6 @@ export function compileMvtVoxelTile(
       const ux = -(bz - az) / segLen;
       const uz = (bx - ax) / segLen;
       const metricSegLen = Math.hypot((bx - ax) * info.lonScale, bz - az);
-      const subSteps = Math.max(1, Math.min(8, Math.ceil(segLen / 30)));
       const subLen = metricSegLen / subSteps;
       for (let s = 0; s < subSteps; s++) {
         const t0 = s / subSteps;
@@ -1778,6 +1844,17 @@ export function compileMvtVoxelTile(
         const sz0 = az + (bz - az) * t0;
         const sx1 = ax + (bx - ax) * t1;
         const sz1 = az + (bz - az) * t1;
+        // Skip <= 30 m road/rail/viaduct sub-steps overlapping bespoke landmark dioramas or runways
+        // so generic MVT paths never slice through gardens, villages, castles, or custom crossings.
+        if (
+          activeRoadExcluded &&
+          (activeRoadExcluded(info.centerWx + (sx0 + sx1) * 0.5, info.centerWz + (sz0 + sz1) * 0.5) ||
+            activeRoadExcluded(info.centerWx + sx0, info.centerWz + sz0) ||
+            activeRoadExcluded(info.centerWx + sx1, info.centerWz + sz1))
+        ) {
+          alongAcc += subLen;
+          continue;
+        }
         const g0 = groundAtLocal(sx0, sz0);
         const g1 = groundAtLocal(sx1, sz1);
         const sy0 = g0 + liftM;

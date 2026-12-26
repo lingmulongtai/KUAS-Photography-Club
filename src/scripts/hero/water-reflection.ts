@@ -7,11 +7,17 @@ import { YOGO_BOUNDS } from './yogo-shoreline.ts';
 export type KansaiReflectionSiteId = 'yogo' | 'biwaSouth' | 'biwaNorth' | 'osakaBay' | 'kamo';
 export type NationwideReflectionSiteId =
   | 'kawaguchiko'
+  | 'motosuko'
+  | 'ashinoko'
   | 'tokyoBay'
   | 'yokohamaPort'
   | 'miyajima'
   | 'hakataBay'
-  | 'hakodateBay';
+  | 'hakodateBay'
+  | 'hiroshimaRiver'
+  | 'kagoshimaBay'
+  | 'tsunoshimaSea'
+  | 'otaruHarbor';
 export type ReflectionSiteId = KansaiReflectionSiteId | NationwideReflectionSiteId;
 
 export interface ReflectionSite {
@@ -44,7 +50,7 @@ export interface WaterReflectionCreateOptions {
   idleDisposeMs?: number;
   /** Disabled duration (ms) after fade-out completes before disposing the reflection RT. Defaults to 1500 ms. */
   disabledDisposeMs?: number;
-  /** Minimum interval (ms) between continuous-motion reflection redraws (~20 Hz). Defaults to 50 ms. */
+  /** Minimum interval (ms) between continuous-motion reflection redraws (default 80 ms). */
   minMotionIntervalMs?: number;
   /** Optional clock override for deterministic tests. */
   now?: () => number;
@@ -114,10 +120,13 @@ export const REFLECTION_SITES: readonly ReflectionSite[] = [
   { id: 'biwaSouth', kansai: true, x: 15500, z: -3200, y: 85.0, radius: 10500, maxAlt: 900, heightTol: 3.5, maxMix: 0.85, bounds: BIWA_BOUNDS },
   { id: 'biwaNorth', kansai: true, x: 38000, z: -31000, y: 85.0, radius: 22000, maxAlt: 900, heightTol: 3.5, maxMix: 0.85, bounds: BIWA_BOUNDS },
   { id: 'osakaBay', kansai: true, x: -24500, z: 37500, y: 0.4, radius: 20000, maxAlt: 900, heightTol: 4.0, maxMix: 0.78, bounds: OSAKA_BAY_BOUNDS },
-  { id: 'kamo', kansai: true, x: 900, z: 0, y: 42.0, radius: 1400, maxAlt: 260, heightTol: 4.5, maxMix: 0.65, bounds: KAMO_SITE_BOUNDS },
+  { id: 'kamo', kansai: true, x: 900, z: 0, y: 42.0, radius: 900, maxAlt: 150, heightTol: 4.5, maxMix: 0.65, bounds: KAMO_SITE_BOUNDS },
   // Iconic nationwide Japanese waters (kansai: false)
   // Lake Kawaguchi (~4.5 km x 2.5 km) for Sakasa-Fuji (逆さ富士) from the north shore
   makeNationwideSite('kawaguchiko', 35.515, 138.755, 830.5, 2250, 1250, 6500, 900, 5.0, 0.92),
+  // Mt. Fuji mirrored in Lake Motosu and the lakeside torii at Hakone Shrine.
+  makeNationwideSite('motosuko', 35.468, 138.584, 900.0, 2400, 2000, 7500, 900, 5.0, 0.94),
+  makeNationwideSite('ashinoko', 35.203, 139.022, 724.5, 1800, 3200, 6500, 750, 5.0, 0.94),
   // Tokyo Bay / Odaiba / Rainbow Bridge / Shibaura waterfront (~8 km x 6 km)
   makeNationwideSite('tokyoBay', 35.632, 139.766, 0.0, 4000, 3000, 14000, 900, 4.0, 0.82),
   // Yokohama Port / Minato Mirai (~5 km x 5 km)
@@ -128,6 +137,14 @@ export const REFLECTION_SITES: readonly ReflectionSite[] = [
   makeNationwideSite('hakataBay', 33.600, 130.352, 0.0, 3000, 2500, 11000, 900, 4.0, 0.82),
   // Hakodate Bay (~6 km true E-W x 6 km N-S at 41.77 deg N)
   makeNationwideSite('hakodateBay', 41.770, 140.715, 0.0, 3300, 3000, 11000, 900, 4.0, 0.82),
+  // Hiroshima Motoyasu River & Peace Memorial Park (~2 km x 2 km tidal river at sea level)
+  makeNationwideSite('hiroshimaRiver', 34.3955, 132.4530, 0.0, 1200, 1400, 5000, 500, 4.0, 0.86),
+  // Kagoshima Kinko Bay looking toward Sakurajima Volcano (~7 km x 6 km)
+  makeNationwideSite('kagoshimaBay', 31.5880, 130.6000, 0.0, 3800, 3500, 14000, 1000, 4.0, 0.84),
+  // Tsunoshima Bridge turquoise coastal strait (~4 km x 4 km)
+  makeNationwideSite('tsunoshimaSea', 34.3547, 130.8925, 0.0, 2200, 2200, 8500, 750, 4.0, 0.88),
+  // Otaru Harbor & Canal waterfront (~3 km x 3 km)
+  makeNationwideSite('otaruHarbor', 43.2005, 141.0065, 0.0, 1800, 1800, 6500, 600, 4.0, 0.84),
 ];
 
 const _invProj = new THREE.Matrix4();
@@ -316,7 +333,7 @@ export function computeObliqueClipProjection(
 
 const DEFAULT_IDLE_DISPOSE_MS = 6000;
 const DEFAULT_DISABLED_DISPOSE_MS = 1500;
-const DEFAULT_MIN_MOTION_INTERVAL_MS = 50;
+const DEFAULT_MIN_MOTION_INTERVAL_MS = 80;
 const REFL_CAM_MOVE_DIST = 6;
 const REFL_CAM_MOVE_ANGLE = 0.006;
 
@@ -731,6 +748,12 @@ export function createWaterReflection(
       } else {
         env.uPlanarMix.value = targetMix;
       }
+    },
+    /** Request a fresh reflection pass on the next frame without disposing/reallocating the render target. */
+    markDirty() {
+      planarStale = true;
+      lastReflCamX = NaN;
+      lastRenderMs = -Infinity;
     },
     invalidate() {
       releaseTarget(false);

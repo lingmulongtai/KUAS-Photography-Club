@@ -8,9 +8,9 @@ import {
   type MinimapLodGeometry,
   type MinimapRawData,
 } from './place-name.ts';
-import { toLocal } from './geo.ts';
+import { fromLocal, toLocal } from './geo.ts';
 import { AIRPORTS_CATALOG, type AirportId } from './airports-data.ts';
-import { NATIONWIDE_VIEW_MARKERS, type HeroView } from './views.ts';
+import { FUJI_SUMMIT, NATIONWIDE_VIEW_MARKERS, VIEWS, type HeroView } from './views.ts';
 
 export interface MinimapPose {
   x: number;
@@ -40,7 +40,14 @@ export interface MinimapViewport {
 
 export type MinimapMarkerKind = 'viewpoint' | 'airport';
 
+export type MinimapMarkerCategory = 'fuji' | 'kansai' | 'landmark' | 'airport';
+type CategoryFilter = MinimapMarkerCategory | 'all';
+
 export interface MinimapMarker {
+  category?: MinimapMarkerCategory;
+  priority?: 1 | 2 | 3;
+  /** Abbreviated map text. Hover and selection retain the full place name. */
+  caption?: Record<MinimapLang, string>;
   id: string;
   kind: MinimapMarkerKind;
   x: number;
@@ -131,7 +138,7 @@ export interface MountMinimapOptions {
   initialMode?: MinimapZoomMode;
   /** Mount already expanded as a Japan Atlas panel (triggers lazy nationwide fetch when visible). */
   expanded?: boolean;
-  /** Custom marker list (defaults to `DEFAULT_MINIMAP_MARKERS`). */
+  /** Custom marker list overriding both the compact map and the expanded atlas. */
   markers?: readonly MinimapMarker[];
   /** Optional active Airliner flight plan to draw as a dashed arc to the destination airport. */
   flightPlan?: MinimapFlightPlan | null;
@@ -153,8 +160,16 @@ export interface MinimapController {
   toggleMode(): void;
   setMode(mode: MinimapZoomMode): void;
   getMode(): MinimapZoomMode;
-  setExpanded(expanded: boolean, opts?: { mode?: MinimapZoomMode }): void;
+  setExpanded(expanded: boolean, opts?: { mode?: MinimapZoomMode; preserveFrame?: boolean }): void;
   isExpanded(): boolean;
+  /** Multiplies the visible span, so 0.5 zooms in twofold. */
+  zoomBy(factor: number, anchorPx?: number, anchorPy?: number): void;
+  resetAtlasView(): void;
+  focusPreset(presetId: AtlasRegionPresetId): void;
+  focusOnPose(): void;
+  setCategoryFilter(category: CategoryFilter): void;
+  getCategoryFilter(): CategoryFilter;
+  getAtlasZoomLevel(): number;
   setFlightPlan(plan: MinimapFlightPlan | null): void;
   setMarkers(markers: readonly MinimapMarker[]): void;
   getViewport(): MinimapViewport;
@@ -186,6 +201,66 @@ export const DEFAULT_JAPAN_BOUNDS: readonly [number, number, number, number] = [
   1198600,
   1215400,
 ];
+
+export const ATLAS_MIN_SPAN_M = 6_000;
+export const ATLAS_MAX_SPAN_M = 2_800_000;
+type AtlasBounds = readonly [number, number, number, number];
+type AtlasFrame = Pick<MinimapViewport, 'centerX' | 'centerZ' | 'spanM'>;
+
+function regionPreset(ja: string, en: string, lat: number, lon: number, spanM: number) {
+  const { x: centerX, z: centerZ } = toLocal(lat, lon);
+  return { centerX, centerZ, spanM, ja, en };
+}
+
+const japanFit = fitBoundsViewport(DEFAULT_JAPAN_BOUNDS, 1, 1, 1.04);
+export const ATLAS_REGION_PRESETS = {
+  japan: { centerX: japanFit.centerX, centerZ: japanFit.centerZ, spanM: japanFit.spanM, ja: '全国', en: 'Japan' },
+  fuji: regionPreset('富士山', 'Mt. Fuji', 35.34, 138.793, 68_000),
+  kanto: regionPreset('関東', 'Kanto', 35.65, 139.94, 130_000),
+  kansai: regionPreset('関西', 'Kansai', 34.98, 135.77, 155_000),
+  hokkaido: regionPreset('北海道', 'Hokkaido', 43.15, 142.75, 596_000),
+  tohoku: regionPreset('東北', 'Tohoku', 38.65, 140.85, 420_000),
+  chugoku: regionPreset('中国・四国', 'Chugoku & Shikoku', 34.22, 133.10, 360_000),
+  kyushu: regionPreset('九州', 'Kyushu', 32.55, 130.82, 470_000),
+} as const;
+export type AtlasRegionPresetId = keyof typeof ATLAS_REGION_PRESETS;
+
+function clampSpan(span: number) {
+  return Math.max(ATLAS_MIN_SPAN_M, Math.min(ATLAS_MAX_SPAN_M, span));
+}
+
+/** Constrain the centre, leaving room to inspect islands along the edges. */
+export function clampAtlasViewport(vp: MinimapViewport, bounds: AtlasBounds = DEFAULT_JAPAN_BOUNDS): MinimapViewport {
+  return {
+    ...vp,
+    centerX: Math.max(bounds[0], Math.min(bounds[2], vp.centerX)),
+    centerZ: Math.max(bounds[1], Math.min(bounds[3], vp.centerZ)),
+    spanM: clampSpan(vp.spanM),
+  };
+}
+
+export function zoomAtlasViewportAt(
+  vp: MinimapViewport, px: number, py: number, zoomFactor: number, bounds: AtlasBounds = DEFAULT_JAPAN_BOUNDS,
+): MinimapViewport {
+  if (!Number.isFinite(zoomFactor) || zoomFactor <= 0) return clampAtlasViewport(vp, bounds);
+  const anchor = minimapToWorld(px, py, vp);
+  const spanM = clampSpan(vp.spanM * zoomFactor);
+  const ratio = spanM / vp.spanM;
+  return clampAtlasViewport({
+    ...vp, spanM,
+    centerX: anchor.x + (vp.centerX - anchor.x) * ratio,
+    centerZ: anchor.z + (vp.centerZ - anchor.z) * ratio,
+  }, bounds);
+}
+
+export function panAtlasViewportBy(
+  vp: MinimapViewport, deltaPx: number, deltaPy: number, bounds: AtlasBounds = DEFAULT_JAPAN_BOUNDS,
+): MinimapViewport {
+  const mPerPx = vp.spanM / Math.max(1, Math.min(vp.width, vp.height));
+  return clampAtlasViewport({
+    ...vp, centerX: vp.centerX - deltaPx * mPerPx, centerZ: vp.centerZ - deltaPy * mPerPx,
+  }, bounds);
+}
 
 const AIRPORT_VIEW_KEY: Record<AirportId, HeroView> = {
   kix: 'kix',
@@ -219,6 +294,8 @@ export const MINIMAP_AIRPORT_MARKERS: readonly MinimapMarker[] = AIRPORTS_CATALO
   return {
     id: `airport:${ap.id}`,
     kind: 'airport',
+    category: 'airport',
+    priority: 2,
     x: loc.x,
     z: loc.z,
     lat: ap.lat,
@@ -236,8 +313,24 @@ export const MINIMAP_AIRPORT_MARKERS: readonly MinimapMarker[] = AIRPORTS_CATALO
   };
 });
 
-/** All 21 curated nationwide viewpoints as minimap markers. */
-export const MINIMAP_VIEWPOINT_MARKERS: readonly MinimapMarker[] = NATIONWIDE_VIEW_MARKERS.map((m) => ({
+const FUJI_CAPTIONS = {
+  mtFuji: { ja: '忠霊塔', en: 'Chureito Pagoda' },
+  kawaguchikoLawson: { ja: '河口湖ローソン', en: 'Kawaguchiko Lawson' },
+  fujiHoncho: { ja: '富士本町通り', en: 'Fuji Honcho' },
+  hakoneTorii: { ja: '平和の鳥居', en: 'Heiwa-no-Torii' },
+  fujiBenifuji: { ja: '本栖湖・紅富士', en: 'Lake Motosu' },
+  fujiShinkansen: { ja: '富士山×新幹線', en: 'Shinkansen' },
+  fujiUnkai: { ja: '富士山・雲海', en: 'Sea of Clouds' },
+} satisfies Partial<Record<HeroView, Record<MinimapLang, string>>>;
+
+const OVERVIEW_KEYS = new Set<HeroView>([
+  'mtFuji', 'tokyoSkytree', 'nagoyaCastle', 'kanazawa', 'sapporo', 'sendai', 'miyajima', 'matsuyama', 'fukuoka', 'sakurajima', 'naha',
+  'shogunzuka', 'abenoHarukas',
+]);
+
+const nationwideMarkers = NATIONWIDE_VIEW_MARKERS.map((m): MinimapMarker & { viewKey: HeroView } => ({
+  category: m.key in FUJI_CAPTIONS ? 'fuji' : 'landmark',
+  priority: OVERVIEW_KEYS.has(m.key) ? 1 : 2,
   id: `view:${m.key}`,
   kind: 'viewpoint',
   x: m.x,
@@ -252,15 +345,92 @@ export const MINIMAP_VIEWPOINT_MARKERS: readonly MinimapMarker[] = NATIONWIDE_VI
   regionEn: m.regionEn,
 }));
 
+const COMPACT_NATIONWIDE_KEYS = new Set<HeroView>([
+  'tokyoSkytree', 'tokyoTower', 'shibuya', 'rainbowBridge', 'haneda', 'narita', 'yokohama',
+  'mtFuji', 'nagoyaCastle', 'centrair', 'sapporo', 'newChitose', 'hakodate',
+  'sendai', 'sendaiAirport', 'miyajima', 'hiroshimaAirport',
+  'fukuoka', 'fukuokaAirport', 'naha', 'nahaAirport',
+]);
+
+/** Compact map keeps its uncluttered 21 baseline nationwide selection at all three zoom tiers. */
+export const MINIMAP_VIEWPOINT_MARKERS: readonly MinimapMarker[] = nationwideMarkers.filter(
+  (m) => COMPACT_NATIONWIDE_KEYS.has(m.viewKey),
+);
+
 const AIRPORT_VIEW_KEY_SET = new Set<HeroView>(Object.values(AIRPORT_VIEW_KEY));
 
 /**
- * Default non-overlapping interactive Atlas markers:
+ * Default non-overlapping compact minimap markers:
  * 13 scenic nationwide viewpoints (warm amber dots) + 11 major airports (cyan/teal diamonds,
  * including the 8 nationwide airports with their `viewKey` intact) = 24 unique locations.
  */
 export const DEFAULT_MINIMAP_MARKERS: readonly MinimapMarker[] = [
   ...MINIMAP_VIEWPOINT_MARKERS.filter((m) => !m.viewKey || !AIRPORT_VIEW_KEY_SET.has(m.viewKey)),
+  ...MINIMAP_AIRPORT_MARKERS,
+];
+
+const KANSAI_ATLAS_KEYS = [
+  'shogunzuka', 'kiyomizu', 'kinkaku', 'tower', 'arashiyama', 'inari', 'atago', 'kameokaTerrace',
+  'byodoin', 'hikone', 'yogo', 'todaiji', 'heijoPalace', 'osakaStation', 'abenoHarukas', 'umedaSky', 'tsutenkaku', 'usj',
+  'region-osaka-castle', 'region-meriken', 'region-expo-2025',
+] as const satisfies readonly HeroView[];
+
+const shortCaptions: Partial<Record<HeroView, Record<MinimapLang, string>>> = {
+  ...FUJI_CAPTIONS,
+  kiyomizu: { ja: '清水寺', en: 'Kiyomizu-dera' },
+  arashiyama: { ja: '嵐山', en: 'Arashiyama' },
+  kameokaTerrace: { ja: '霧のテラス', en: 'Kiri Terrace' },
+  byodoin: { ja: '平等院', en: 'Byodoin' },
+  inari: { ja: '伏見稲荷', en: 'Fushimi Inari' },
+  osakaStation: { ja: '大阪駅', en: 'Osaka Station' },
+  umedaSky: { ja: '梅田スカイ', en: 'Umeda Sky' },
+  tsutenkaku: { ja: '通天閣', en: 'Tsutenkaku' },
+  usj: { ja: 'USJ', en: 'USJ' },
+  'region-osaka-castle': { ja: '大阪城', en: 'Osaka Castle' },
+  'region-meriken': { ja: '神戸ポートタワー', en: 'Kobe Port' },
+  'region-expo-2025': { ja: '万博・大屋根リング', en: 'Expo Ring' },
+  shibuya: { ja: '渋谷', en: 'Shibuya' },
+  tokyoStation: { ja: '東京駅', en: 'Tokyo Station' },
+  asakusa: { ja: '浅草寺', en: 'Asakusa' },
+  rainbowBridge: { ja: 'レインボーブリッジ', en: 'Rainbow Bridge' },
+  yokohama: { ja: '横浜', en: 'Yokohama' },
+  kamakuraDaibutsu: { ja: '鎌倉大仏', en: 'Kamakura' },
+  nikkoToshogu: { ja: '日光東照宮', en: 'Nikko' },
+  shirakawago: { ja: '白川郷', en: 'Shirakawa-go' },
+  matsumotoCastle: { ja: '松本城', en: 'Matsumoto' },
+  kanazawa: { ja: '金沢・兼六園', en: 'Kanazawa' },
+  iseJingu: { ja: '伊勢神宮', en: 'Ise Jingu' },
+  sapporo: { ja: '札幌', en: 'Sapporo' },
+  otaruCanal: { ja: '小樽運河', en: 'Otaru Canal' },
+  goryokaku: { ja: '五稜郭', en: 'Goryokaku' },
+  sendai: { ja: '仙台・青葉城', en: 'Sendai' },
+  ginzanOnsen: { ja: '銀山温泉', en: 'Ginzan Onsen' },
+  miyajima: { ja: '宮島', en: 'Miyajima' },
+  hiroshimaDome: { ja: '原爆ドーム', en: 'Hiroshima Dome' },
+  kurashiki: { ja: '倉敷美観地区', en: 'Kurashiki' },
+  izumoTaisha: { ja: '出雲大社', en: 'Izumo Taisha' },
+  tsunoshima: { ja: '角島大橋', en: 'Tsunoshima' },
+  matsuyama: { ja: '道後温泉', en: 'Dogo Onsen' },
+  fukuoka: { ja: '福岡', en: 'Fukuoka' },
+  kumamotoCastle: { ja: '熊本城', en: 'Kumamoto' },
+  sakurajima: { ja: '桜島', en: 'Sakurajima' },
+  naha: { ja: '那覇・首里城', en: 'Shuri Castle' },
+};
+
+export const ATLAS_SPOT_MARKERS: readonly MinimapMarker[] = [
+  ...nationwideMarkers.filter((m) => !AIRPORT_VIEW_KEY_SET.has(m.viewKey)).map((m) => {
+    const key = m.viewKey;
+    const eye = VIEWS[key].eye;
+    return { ...m, caption: shortCaptions[key], ...(key === 'mtFuji' ? { ...eye, ...fromLocal(eye.x, eye.z) } : {}) };
+  }),
+  ...KANSAI_ATLAS_KEYS.map((key): MinimapMarker => {
+    const { ref, ja, en } = VIEWS[key];
+    return {
+      id: `view:${key}`, kind: 'viewpoint', category: 'kansai', priority: OVERVIEW_KEYS.has(key) ? 1 : 3,
+      ...ref, ...fromLocal(ref.x, ref.z), ja, en, caption: shortCaptions[key], viewKey: key,
+      regionKey: 'kansai', regionJa: '関西', regionEn: 'Kansai',
+    };
+  }),
   ...MINIMAP_AIRPORT_MARKERS,
 ];
 
@@ -337,6 +507,8 @@ interface MinimapPalette {
   arrowStroke: string;
   arrowShadow: string;
   viewpointFill: string;
+  fujiFill: string;
+  landmarkFill: string;
   viewpointCore: string;
   viewpointStroke: string;
   airportFill: string;
@@ -459,6 +631,8 @@ function resolveMinimapPalette(container: HTMLElement): MinimapPalette {
     arrowStroke: inkRaw,
     arrowShadow: isDark ? 'rgba(0, 0, 0, 0.48)' : 'rgba(18, 42, 48, 0.28)',
     viewpointFill: toRgbCss(amberRgb),
+    fujiFill: isDark ? '#ff7b74' : '#cd4043',
+    landmarkFill: isDark ? '#e8a252' : '#a85b15',
     viewpointCore: isDark ? '#fff7e0' : '#fdfaf2',
     viewpointStroke: isDark ? 'rgba(11, 20, 32, 0.88)' : 'rgba(27, 54, 61, 0.82)',
     airportFill: toRgbCss(tealRgb),
@@ -764,6 +938,7 @@ function drawViewpointMarker(
   radius: number,
   hovered: boolean,
   palette: MinimapPalette,
+  category?: MinimapMarkerCategory,
 ) {
   if (hovered) {
     ctx.beginPath();
@@ -779,13 +954,23 @@ function drawViewpointMarker(
 
   ctx.beginPath();
   ctx.arc(mx, my, radius, 0, Math.PI * 2);
-  ctx.fillStyle = palette.viewpointFill;
+  ctx.fillStyle = category === 'fuji' ? palette.fujiFill
+    : category === 'landmark' ? palette.landmarkFill : palette.viewpointFill;
   ctx.fill();
-  ctx.strokeStyle = palette.viewpointStroke;
-  ctx.lineWidth = hovered ? 1.3 : 0.95;
+  ctx.strokeStyle = category ? palette.landFill : palette.viewpointStroke;
+  ctx.lineWidth = category ? 1.6 : hovered ? 1.3 : 0.95;
   ctx.stroke();
 
-  if (radius >= 3.4) {
+  if (category === 'fuji') {
+    ctx.beginPath();
+    ctx.moveTo(mx - radius * 0.62, my + radius * 0.35);
+    ctx.lineTo(mx - radius * 0.1, my - radius * 0.45);
+    ctx.lineTo(mx + radius * 0.1, my - radius * 0.45);
+    ctx.lineTo(mx + radius * 0.62, my + radius * 0.35);
+    ctx.closePath();
+    ctx.fillStyle = palette.viewpointCore;
+    ctx.fill();
+  } else if (radius >= 3.4) {
     ctx.beginPath();
     ctx.arc(mx, my, radius * 0.34, 0, Math.PI * 2);
     ctx.fillStyle = palette.viewpointCore;
@@ -837,6 +1022,134 @@ function drawAirportMarker(
     ctx.lineCap = 'round';
     ctx.stroke();
   }
+}
+
+const ATLAS_OVERVIEW_SPAN_M = 600_000;
+const ATLAS_DETAIL_SPAN_M = 160_000;
+
+function atlasMarkersAt(markers: readonly MinimapMarker[], spanM: number, filter: CategoryFilter) {
+  return markers.filter((m) => {
+    if (filter !== 'all') return (m.category ?? (m.kind === 'airport' ? 'airport' : 'landmark')) === filter;
+    if (m.kind === 'airport' || !m.priority || m.priority === 1) return true;
+    return spanM <= (m.priority === 2 ? ATLAS_OVERVIEW_SPAN_M : ATLAS_DETAIL_SPAN_M);
+  });
+}
+
+type LabelBox = [left: number, top: number, right: number, bottom: number];
+type AtlasLabel = { marker: MinimapMarker; box: LabelBox; text: string };
+
+function placeAtlasLabel(x: number, y: number, width: number, vp: MinimapViewport, occupied: LabelBox[]) {
+  // Try nearby sides first, then progressively more distant rows for dense city centres.
+  for (const dy of [0, -19, 19, -38, 38, -57, 57, -76, 76]) {
+    const top = y + dy - 9;
+    if (top < 4 || top + 18 > vp.height - 4) continue;
+    for (const candidate of [x + 10, x - width - 10, x - width / 2]) {
+      const left = Math.max(4, Math.min(vp.width - 4 - width, candidate));
+      const right = left + width;
+      if (left < 4 || right > vp.width - 4) continue;
+      if (occupied.some(([l, t, r, b]) => left < r && right > l && top < b && top + 18 > t)) continue;
+      const box: LabelBox = [left, top, right, top + 18];
+      occupied.push(box);
+      return box;
+    }
+  }
+  return null;
+}
+
+function drawAtlasSpots(
+  ctx: CanvasRenderingContext2D, vp: MinimapViewport, markers: readonly MinimapMarker[],
+  hoveredId: string | null, lang: MinimapLang, filter: CategoryFilter,
+  palette: MinimapPalette, pose: MinimapPose | null, plan: MinimapFlightPlan | null, labelHover: boolean,
+) {
+  const overview = vp.spanM > ATLAS_OVERVIEW_SPAN_M && filter === 'all';
+  // Hovering a label must not move it out from under the pointer.
+  const rank = (m: MinimapMarker) => !labelHover && m.id === hoveredId ? 0 : m.priority === 1 ? 1
+    : m.category === 'fuji' || m.kind === 'airport' ? 2 : m.priority === 2 ? 3 : 4;
+  const pins = markers.map((m) => ({ m, ...worldToMinimap(m.x, m.z, vp) }))
+    .filter(({ px, py }) => px >= -8 && px <= vp.width + 8 && py >= -8 && py <= vp.height + 8)
+    .sort((a, b) => rank(a.m) - rank(b.m));
+  const occupied: LabelBox[] = [[vp.width - 25, 0, vp.width, 24]];
+  for (const { px, py } of pins) occupied.push([px - 8, py - 8, px + 8, py + 8]);
+  if (pose) {
+    const { px, py } = worldToMinimap(pose.x, pose.z, vp);
+    occupied.push([px - 10, py - 10, px + 10, py + 10]);
+  }
+  if (plan) {
+    const { px, py } = worldToMinimap(plan.toX, plan.toZ, vp);
+    occupied.push([px - 40, py - 11, px + 40, py + 11]);
+  }
+
+  ctx.save();
+  ctx.lineJoin = 'round';
+  if (vp.spanM <= ATLAS_DETAIL_SPAN_M) {
+    const { px, py } = worldToMinimap(FUJI_SUMMIT.x, FUJI_SUMMIT.z, vp);
+    occupied.push([px - 12, py - 9, px + 12, py + 9]);
+    ctx.beginPath();
+    ctx.moveTo(px - 9, py + 5);
+    ctx.lineTo(px - 2, py - 6);
+    ctx.lineTo(px + 2, py - 6);
+    ctx.lineTo(px + 9, py + 5);
+    ctx.closePath();
+    ctx.moveTo(px - 5, py - 1);
+    ctx.lineTo(px, py + 1);
+    ctx.lineTo(px + 5, py - 1);
+    ctx.strokeStyle = palette.labelHalo;
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.strokeStyle = palette.fujiFill;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  const fontSize = overview || vp.width < 340 ? 11 : 12;
+  ctx.font = `700 ${fontSize}px ${palette.bodyFont}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  const labels: AtlasLabel[] = [];
+  for (const { m, px, py } of pins) {
+    if (overview && m.priority !== 1 && m.id !== hoveredId) continue;
+    if (m.iata && m.iata === plan?.destCode) continue;
+    const text = overview && m.viewKey === 'mtFuji' ? (lang === 'ja' ? '富士山' : 'Mt. Fuji')
+      : m.iata ?? m.caption?.[lang] ?? m[lang];
+    const width = Math.ceil(ctx.measureText(text)?.width ?? text.length * fontSize) + 8;
+    const box = placeAtlasLabel(px, py, width, vp, occupied);
+    if (!box) continue;
+    const [left, top, right] = box;
+    const cy = top + 9;
+    if (Math.abs(cy - py) > 10) {
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(Math.min(right, Math.max(left, px)), cy);
+      ctx.lineWidth = 0.8;
+      ctx.strokeStyle = palette.northColor;
+      ctx.stroke();
+    }
+    labels.push({ text, box, marker: m });
+  }
+  for (const { text, box, marker } of labels) {
+    const x = box[0] + 4;
+    const y = box[1] + 9;
+    const hovered = marker.id === hoveredId;
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = palette.labelHalo;
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = hovered ? palette.hoverRing : palette.labelInk;
+    ctx.fillText(text, x, y);
+  }
+
+  // Paint in reverse priority so the hovered badge is always on top.
+  for (let i = pins.length - 1; i >= 0; i--) {
+    const { m, px, py } = pins[i];
+    const hovered = m.id === hoveredId;
+    if (m.kind === 'airport') {
+      drawAirportMarker(ctx, px, py, hovered ? 7 : overview ? 3 : 5.8, hovered, palette);
+    } else {
+      const r = m.category === 'fuji' ? 7.5 : 5.4;
+      drawViewpointMarker(ctx, px, py, hovered ? r + 1 : overview ? r * 0.8 : r, hovered, palette, m.category);
+    }
+  }
+  ctx.restore();
+  return labels;
 }
 
 function drawFlightPlanOverlay(
@@ -976,9 +1289,17 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   let japanFetchStarted = false;
 
   let visible = false;
-  let mode: MinimapZoomMode = opts.initialMode ?? 'local';
   let expanded = Boolean(opts.expanded);
-  let markers: readonly MinimapMarker[] = opts.markers ?? DEFAULT_MINIMAP_MARKERS;
+  let mode: MinimapZoomMode = opts.initialMode ?? (expanded ? 'japan' : 'local');
+  let atlasFrame: AtlasFrame | null = null;
+  let savedAtlasFrame: AtlasFrame | null = null;
+  let atlasLabels: AtlasLabel[] = [];
+  let labelHover = false;
+  let categoryFilter: CategoryFilter = 'all';
+  let customMarkers = opts.markers;
+  const activeMarkers = (vp: MinimapViewport) => expanded
+    ? atlasMarkersAt(customMarkers ?? ATLAS_SPOT_MARKERS, vp.spanM, categoryFilter)
+    : customMarkers ?? DEFAULT_MINIMAP_MARKERS;
   let flightPlan: MinimapFlightPlan | null = opts.flightPlan ?? null;
   let hoveredMarkerId: string | null = null;
   let hoveredPrefCode: string | null = null;
@@ -1009,6 +1330,18 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   };
 
   const syncAria = () => {
+    const role = typeof toggleBtn.getAttribute === 'function' ? toggleBtn.getAttribute('role') : null;
+    const isButton = toggleBtn.tagName === 'BUTTON' || role === 'button' || (!toggleBtn.tagName && !role);
+    if (expanded) {
+      const hint = lang === 'en'
+        ? 'Japan map. Drag to pan, scroll or pinch to zoom, select a pin to visit.'
+        : '全国マップ。ドラッグで移動、スクロールやピンチで拡大縮小、ピンを選んで移動。';
+      toggleBtn.setAttribute('aria-label', hint);
+      if (isButton) toggleBtn.setAttribute('aria-pressed', 'true');
+      else toggleBtn.removeAttribute?.('aria-pressed');
+      toggleBtn.title = '';
+      return;
+    }
     const label =
       mode === 'local'
         ? lang === 'en'
@@ -1022,7 +1355,8 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
             ? 'Minimap (Japan nationwide view). Click to switch to Local view.'
             : 'ミニマップ（日本全国表示）。クリックで周辺表示に切り替え。';
     toggleBtn.setAttribute('aria-label', label);
-    toggleBtn.setAttribute('aria-pressed', String(mode !== 'local'));
+    if (isButton) toggleBtn.setAttribute('aria-pressed', String(mode !== 'local'));
+    else toggleBtn.removeAttribute?.('aria-pressed');
     toggleBtn.title =
       mode === 'local'
         ? lang === 'en'
@@ -1078,19 +1412,24 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     syncPlaceVisibility(!resolved.primary && !resolved.secondary);
   };
 
+  // Ignore a regional fallback payload if nationwide data is temporarily unavailable.
+  const atlasBounds = () => japanData && japanData.bounds[2] - japanData.bounds[0] > 800_000
+    ? japanData.bounds : DEFAULT_JAPAN_BOUNDS;
+
   const targetViewport = (): MinimapViewport => {
     const regionBounds = kansaiData?.bounds ?? DEFAULT_REGION_BOUNDS;
-    const japanBounds = japanData?.bounds ?? DEFAULT_JAPAN_BOUNDS;
+    const japanBounds = atlasBounds();
     const fallbackDim = expanded ? 420 : 160;
     const w = cssWidth || fallbackDim;
     const h = cssHeight || w;
+    if (expanded && atlasFrame) return { ...atlasFrame, width: w, height: h };
     const ux = pose?.x ?? 0;
     const uz = pose?.z ?? 0;
     return computeMinimapViewport(mode, ux, uz, regionBounds, w, h, japanBounds);
   };
 
   const activeViewport = (): MinimapViewport => {
-    if (!smoothInitialized) return targetViewport();
+    if (expanded || !smoothInitialized) return targetViewport();
     const fallbackDim = expanded ? 420 : 160;
     return {
       centerX: smoothX,
@@ -1222,78 +1561,22 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       ctx.stroke();
     }
 
-    // 4b. Interactive markers: nationwide viewpoints (warm amber) & major airports (cyan/teal diamonds).
-    if (markers.length > 0) {
-      const vpRadius = expanded ? 4.2 : w < 130 ? 2.3 : 2.8;
-      const apRadius = expanded ? 5.0 : w < 130 ? 2.8 : 3.4;
-      const margin = 10;
-      const placedLabels: [number, number, number, number][] = [];
-      const showAtlasIata = expanded && w >= 240;
-
-      // Viewpoint dots first, airports second, hovered marker last on top.
-      let hoveredEntry: { marker: MinimapMarker; mx: number; my: number } | null = null;
-      const visibleAirports: { marker: MinimapMarker; mx: number; my: number }[] = [];
-
-      for (let i = 0; i < markers.length; i++) {
-        const marker = markers[i];
-        const { px: mx, py: my } = worldToMinimap(marker.x, marker.z, vp);
-        if (mx < -margin || mx > w + margin || my < -margin || my > h + margin) continue;
-        if (marker.id === hoveredMarkerId) {
-          hoveredEntry = { marker, mx, my };
-          continue;
-        }
+    const markers = activeMarkers(vp);
+    if (expanded) {
+      if (flightPlan) drawFlightPlanOverlay(ctx, flightPlan, vp, true, palette);
+      atlasLabels = drawAtlasSpots(ctx, vp, markers, hoveredMarkerId, lang, categoryFilter, palette, pose, flightPlan, labelHover);
+    } else {
+      for (const marker of markers) {
+        const { px, py } = worldToMinimap(marker.x, marker.z, vp);
+        if (px < -10 || px > w + 10 || py < -10 || py > h + 10) continue;
+        const hovered = marker.id === hoveredMarkerId;
         if (marker.kind === 'airport') {
-          visibleAirports.push({ marker, mx, my });
+          drawAirportMarker(ctx, px, py, (w < 130 ? 2.8 : 3.4) + Number(hovered), hovered, palette);
         } else {
-          drawViewpointMarker(ctx, mx, my, vpRadius, false, palette);
+          drawViewpointMarker(ctx, px, py, (w < 130 ? 2.3 : 2.8) + Number(hovered), hovered, palette);
         }
       }
-
-      for (let i = 0; i < visibleAirports.length; i++) {
-        const { marker, mx, my } = visibleAirports[i];
-        drawAirportMarker(ctx, mx, my, apRadius, false, palette);
-        if (showAtlasIata && marker.iata) {
-          const code = marker.iata;
-          const bw = code.length * 6.2 + 4;
-          const bh = 11;
-          const lx = mx + apRadius + 3;
-          const ly = my;
-          const box: [number, number, number, number] = [lx, ly - bh * 0.5, lx + bw, ly + bh * 0.5];
-          const collides =
-            box[2] > w - 16 ||
-            box[1] < 8 ||
-            box[3] > h - 8 ||
-            placedLabels.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1]);
-          if (!collides) {
-            placedLabels.push(box);
-            ctx.save();
-            ctx.font = `700 8.5px ${palette.bodyFont}`;
-            ctx.textAlign = 'left';
-            ctx.textBaseline = 'middle';
-            ctx.strokeStyle = palette.labelHalo;
-            ctx.lineWidth = 2.6;
-            ctx.lineJoin = 'round';
-            ctx.strokeText?.(code, lx, ly);
-            ctx.fillStyle = palette.labelInk;
-            ctx.fillText(code, lx, ly);
-            ctx.restore();
-          }
-        }
-      }
-
-      if (hoveredEntry) {
-        const { marker, mx, my } = hoveredEntry;
-        if (marker.kind === 'airport') {
-          drawAirportMarker(ctx, mx, my, apRadius + 1.1, true, palette);
-        } else {
-          drawViewpointMarker(ctx, mx, my, vpRadius + 1.0, true, palette);
-        }
-      }
-    }
-
-    // 4c. Optional active Airliner flight-plan route arc & destination target ring.
-    if (flightPlan) {
-      drawFlightPlanOverlay(ctx, flightPlan, vp, expanded, palette);
+      if (flightPlan) drawFlightPlanOverlay(ctx, flightPlan, vp, false, palette);
     }
 
     // 5. Minimal north indicator in the top-right corner using the site's body font.
@@ -1350,7 +1633,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     if (!visible || destroyed || (typeof document !== 'undefined' && document.hidden)) return;
     const sizeChanged = syncCanvasSize();
     const target = targetViewport();
-    if (!smoothInitialized || isReducedMotion()) {
+    if (expanded || !smoothInitialized || isReducedMotion()) {
       smoothX = target.centerX;
       smoothZ = target.centerZ;
       smoothSpan = target.spanM;
@@ -1458,6 +1741,8 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   };
 
   const applyMode = (nextMode: MinimapZoomMode, forceDirty: boolean) => {
+    atlasFrame = null;
+    if (expanded) clearInteraction();
     mode = nextMode;
     container.dataset.zoom = mode;
     syncAria();
@@ -1477,46 +1762,188 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     return { px: e.clientX - rect.left, py: e.clientY - rect.top };
   };
 
-  const runHitTest = (px: number, py: number, hitOpts?: MinimapHitOptions): MinimapHitResult =>
-    hitTestMinimap(px, py, activeViewport(), markers, data, { lang, ...hitOpts });
+  // In dense clusters the text is a second, much larger click target for the same pin.
+  const labelAt = (px: number, py: number) => atlasLabels.find(
+    ({ box: [l, t, r, b] }) => px >= l && px <= r && py >= t && py <= b,
+  );
+
+  const runHitTest = (px: number, py: number, hitOpts?: MinimapHitOptions): MinimapHitResult => {
+    const vp = activeViewport();
+    const label = expanded && hitOpts?.hitRadiusPx === undefined ? labelAt(px, py) : null;
+    if (label) return hitTestMinimap(px, py, vp, [label.marker], data, { lang, hitRadiusPx: Infinity, ...hitOpts });
+    return hitTestMinimap(px, py, vp, activeMarkers(vp), data, { lang, ...hitOpts });
+  };
+
+  type Point = { px: number; py: number };
+  const pointers = new Map<number, Point>();
+  const initialCursor = canvas.style?.cursor ?? '';
+  const initialTouchAction = canvas.style?.touchAction ?? '';
+  let dragging = false;
+  let suppressClick = false;
+  let touch = false;
+  let pendingClick: ReturnType<typeof setTimeout> | null = null;
+
+  const cancelPendingClick = () => {
+    if (pendingClick !== null) clearTimeout(pendingClick);
+    pendingClick = null;
+  };
+
+  const syncGestureStyle = () => {
+    if (!canvas.style) return;
+    canvas.style.touchAction = expanded ? 'none' : initialTouchAction;
+    canvas.style.cursor = !expanded ? initialCursor : dragging ? 'grabbing' : hoveredMarkerId ? 'pointer' : 'grab';
+  };
+
+  const clearHover = (e?: PointerEvent) => {
+    const changed = hoveredMarkerId !== null || hoveredPrefCode !== null;
+    labelHover = false;
+    hoveredMarkerId = null;
+    hoveredPrefCode = null;
+    syncGestureStyle();
+    if (changed) scheduleDraw(true);
+    if (changed || e) opts.onHover?.(null, e);
+  };
+
+  const clearInteraction = () => {
+    atlasLabels = [];
+    cancelPendingClick();
+    for (const id of pointers.keys()) {
+      if (canvas.hasPointerCapture?.(id)) canvas.releasePointerCapture(id);
+    }
+    pointers.clear();
+    dragging = suppressClick = touch = false;
+    clearHover();
+  };
+
+  const setAtlasFrame = (frame: AtlasFrame) => {
+    if (!expanded || destroyed) return;
+    const { centerX, centerZ, spanM } = clampAtlasViewport({ ...activeViewport(), ...frame }, atlasBounds());
+    atlasFrame = { centerX, centerZ, spanM };
+    atlasLabels = [];
+    cancelPendingClick();
+    clearHover();
+    scheduleDraw(true);
+  };
+
+  const zoomBy = (factor: number, anchorPx?: number, anchorPy?: number) => {
+    const vp = activeViewport();
+    setAtlasFrame(zoomAtlasViewportAt(vp, anchorPx ?? vp.width / 2, anchorPy ?? vp.height / 2, factor, atlasBounds()));
+  };
+
+  const focusPreset = (id: AtlasRegionPresetId) => {
+    if (!expanded || destroyed) return;
+    if (id === 'japan') applyMode('japan', true);
+    else setAtlasFrame(ATLAS_REGION_PRESETS[id]);
+  };
+
+  const onCanvasPointerDown = (e: PointerEvent) => {
+    if (!visible || destroyed || !expanded || e.button > 0 || pointers.size >= 2) return;
+    const pt = eventToCanvasPx(e);
+    if (!pt) return;
+    if (!pointers.size) {
+      suppressClick = false;
+      touch = e.pointerType === 'touch';
+    }
+    pointers.set(e.pointerId, pt);
+    canvas.setPointerCapture?.(e.pointerId);
+    if (pointers.size === 2) {
+      dragging = suppressClick = true;
+      cancelPendingClick();
+      clearHover(e);
+    }
+  };
 
   const onCanvasPointerMove = (e: PointerEvent) => {
     if (!visible || destroyed) return;
     const pt = eventToCanvasPx(e);
     if (!pt) return;
+    if (expanded && pointers.size) {
+      const prev = pointers.get(e.pointerId);
+      if (!prev) return;
+      const dx = pt.px - prev.px;
+      const dy = pt.py - prev.py;
+      if (!dragging && Math.hypot(dx, dy) <= 5) return;
+      dragging = suppressClick = true;
+      let vp = activeViewport();
+      const bounds = atlasBounds();
+      if (pointers.size === 2) {
+        // The untouched finger is stationary for this event. Zoom at the old midpoint,
+        // then move that midpoint by half the moving finger's displacement.
+        const other = [...pointers.values()].find((p) => p !== prev)!;
+        const before = Math.max(1, Math.hypot(prev.px - other.px, prev.py - other.py));
+        const after = Math.max(1, Math.hypot(pt.px - other.px, pt.py - other.py));
+        vp = zoomAtlasViewportAt(vp, (prev.px + other.px) / 2, (prev.py + other.py) / 2, before / after, bounds);
+      }
+      pointers.set(e.pointerId, pt);
+      setAtlasFrame(panAtlasViewportBy(vp, dx / pointers.size, dy / pointers.size, bounds));
+      return;
+    }
+    labelHover = expanded && !!labelAt(pt.px, pt.py);
     const hit = runHitTest(pt.px, pt.py, { touch: e.pointerType === 'touch' });
     const nextMarkerId = hit.kind === 'marker' ? hit.marker.id : null;
     const nextPrefCode = hit.kind === 'location' ? (hit.prefecture?.code ?? null) : null;
     if (nextMarkerId !== hoveredMarkerId || nextPrefCode !== hoveredPrefCode) {
       hoveredMarkerId = nextMarkerId;
       hoveredPrefCode = nextPrefCode;
+      syncGestureStyle();
       scheduleDraw(true);
     }
     opts.onHover?.(hit, e);
   };
 
-  const onCanvasPointerLeave = (e: PointerEvent) => {
-    if (hoveredMarkerId !== null || hoveredPrefCode !== null) {
-      hoveredMarkerId = null;
-      hoveredPrefCode = null;
-      scheduleDraw(true);
-    }
-    opts.onHover?.(null, e);
+  const onCanvasPointerEnd = (e: PointerEvent) => {
+    if (!pointers.delete(e.pointerId)) return;
+    if (e.type !== 'pointerup') suppressClick = true;
+    if (!pointers.size) dragging = false;
+    syncGestureStyle();
+  };
+
+  const onCanvasWheel = (e: WheelEvent) => {
+    if (!visible || destroyed || !expanded) return;
+    e.preventDefault();
+    const pt = eventToCanvasPx(e);
+    if (!pt) return;
+    const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? cssHeight : 1);
+    zoomBy(Math.exp(Math.max(-0.7, Math.min(0.7, delta * 0.0018))), pt.px, pt.py);
+  };
+
+  const onCanvasDoubleClick = (e: MouseEvent) => {
+    if (!visible || destroyed || !expanded || suppressClick) return;
+    cancelPendingClick();
+    const pt = eventToCanvasPx(e);
+    if (!pt || runHitTest(pt.px, pt.py, { touch }).kind === 'marker') return;
+    e.preventDefault();
+    zoomBy(0.5, pt.px, pt.py);
   };
 
   const onToggleClick = (e: MouseEvent) => {
     e.stopPropagation();
-    if (opts.onSelect && clickMode !== 'cycle') {
-      const pt = eventToCanvasPx(e);
-      if (pt) {
-        const hit = runHitTest(pt.px, pt.py);
-        if (clickMode === 'select' || expanded || hit.kind === 'marker') {
-          opts.onSelect(hit, e);
-          return;
-        }
-      }
+    if (expanded && (dragging || (suppressClick && e.detail !== 0))) {
+      suppressClick = false;
+      e.preventDefault?.();
+      return;
     }
-    cycleMode(true);
+    suppressClick = false;
+    const pt = eventToCanvasPx(e);
+    const hit = pt && runHitTest(pt.px, pt.py, { touch: expanded && touch });
+    const select = () => {
+      if (hit && opts.onSelect && clickMode !== 'cycle' && (clickMode === 'select' || expanded || hit.kind === 'marker')) {
+        opts.onSelect(hit, e);
+      } else {
+        cycleMode(true);
+      }
+    };
+    cancelPendingClick();
+    // Only bare-map taps must wait for a possible double-click. Pins fly immediately.
+    if (expanded && hit?.kind === 'location' && e.detail !== 0) {
+      if (e.detail >= 2) return;
+      pendingClick = setTimeout(() => {
+        pendingClick = null;
+        if (visible && expanded && !destroyed) select();
+      }, 330);
+    } else {
+      select();
+    }
   };
 
   const onCanvasContextRestored = () => {
@@ -1533,7 +1960,13 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   toggleBtn.addEventListener('wheel', stopProp, { passive: true });
   if (typeof canvas.addEventListener === 'function') {
     canvas.addEventListener('pointermove', onCanvasPointerMove);
-    canvas.addEventListener('pointerleave', onCanvasPointerLeave);
+    canvas.addEventListener('pointerleave', clearHover);
+    canvas.addEventListener('pointerdown', onCanvasPointerDown);
+    canvas.addEventListener('pointerup', onCanvasPointerEnd);
+    canvas.addEventListener('pointercancel', onCanvasPointerEnd);
+    canvas.addEventListener('lostpointercapture', onCanvasPointerEnd);
+    canvas.addEventListener('wheel', onCanvasWheel, { passive: false });
+    canvas.addEventListener('dblclick', onCanvasDoubleClick);
     canvas.addEventListener('contextrestored', onCanvasContextRestored);
   }
 
@@ -1566,6 +1999,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
   container.classList.toggle('is-expanded', expanded);
   container.setAttribute('aria-hidden', 'true');
   container.inert = true;
+  syncGestureStyle();
   syncAria();
 
   return {
@@ -1609,6 +2043,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
         if (pose) updateLabels();
         scheduleDraw(true);
       } else {
+        clearInteraction();
         stopAnim();
       }
     },
@@ -1616,6 +2051,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     setLanguage(nextLang: MinimapLang) {
       if (destroyed || nextLang === lang) return;
       lang = nextLang;
+      atlasLabels = [];
       syncAria();
       updateLabels();
       if (visible && expanded) scheduleDraw(true);
@@ -1627,7 +2063,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     },
 
     setMode(nextMode: MinimapZoomMode) {
-      if (destroyed || nextMode === mode) return;
+      if (destroyed || (nextMode === mode && !atlasFrame)) return;
       applyMode(nextMode, true);
     },
 
@@ -1635,21 +2071,25 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       return mode;
     },
 
-    setExpanded(nextExpanded: boolean, expOpts?: { mode?: MinimapZoomMode }) {
+    setExpanded(nextExpanded: boolean, expOpts?: { mode?: MinimapZoomMode; preserveFrame?: boolean }) {
       if (destroyed) return;
       const modeChanged = expOpts?.mode !== undefined && expOpts.mode !== mode;
       if (nextExpanded === expanded && !modeChanged) return;
+      if (!nextExpanded && expanded) {
+        savedAtlasFrame = atlasFrame ? { ...atlasFrame } : null;
+      }
       expanded = nextExpanded;
       container.classList.toggle('is-expanded', expanded);
       container.dataset.expanded = expanded ? 'true' : 'false';
-      if (expOpts?.mode !== undefined) {
-        mode = expOpts.mode;
-        container.dataset.zoom = mode;
-        syncAria();
-      }
-      if (!expanded) {
-        hoveredMarkerId = null;
-        hoveredPrefCode = null;
+      clearInteraction();
+      mode = expOpts?.mode ?? (expanded ? 'japan' : mode);
+      container.dataset.zoom = mode;
+      syncAria();
+      if (expanded && expOpts?.preserveFrame && savedAtlasFrame) {
+        atlasFrame = clampAtlasViewport({ ...savedAtlasFrame, width: cssWidth || 400, height: cssHeight || 300 }, atlasBounds());
+      } else {
+        atlasFrame = null;
+        if (expanded && categoryFilter === 'fuji') focusPreset('fuji');
       }
       if (expanded) {
         ensureData();
@@ -1662,6 +2102,29 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
 
     isExpanded() {
       return expanded;
+    },
+
+    zoomBy,
+    focusPreset,
+    resetAtlasView() {
+      if (destroyed || !expanded) return;
+      categoryFilter = 'all';
+      focusPreset('japan');
+    },
+    focusOnPose() {
+      if (pose) setAtlasFrame({ centerX: pose.x, centerZ: pose.z, spanM: LOCAL_SPAN_M });
+    },
+    setCategoryFilter(category) {
+      if (destroyed) return;
+      categoryFilter = category;
+      clearInteraction();
+      if (category === 'fuji') focusPreset('fuji');
+      if (expanded) scheduleDraw(true);
+    },
+    getCategoryFilter: () => categoryFilter,
+    getAtlasZoomLevel() {
+      const vp = activeViewport();
+      return fitBoundsViewport(atlasBounds(), vp.width, vp.height, 1.04).spanM / vp.spanM;
     },
 
     setFlightPlan(nextPlan: MinimapFlightPlan | null) {
@@ -1683,8 +2146,9 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
 
     setMarkers(nextMarkers: readonly MinimapMarker[]) {
       if (destroyed) return;
-      markers = nextMarkers;
-      if (hoveredMarkerId && !markers.some((m) => m.id === hoveredMarkerId)) {
+      atlasLabels = [];
+      customMarkers = nextMarkers;
+      if (hoveredMarkerId && !customMarkers.some((m) => m.id === hoveredMarkerId)) {
         hoveredMarkerId = null;
       }
       if (visible) scheduleDraw(true);
@@ -1708,6 +2172,8 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       if (destroyed) return;
       destroyed = true;
       visible = false;
+      expanded = false;
+      clearInteraction();
       stopAnim();
       fetchAbort?.abort();
       fetchAbort = null;
@@ -1720,7 +2186,13 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       toggleBtn.removeEventListener('wheel', stopProp);
       if (typeof canvas.removeEventListener === 'function') {
         canvas.removeEventListener('pointermove', onCanvasPointerMove);
-        canvas.removeEventListener('pointerleave', onCanvasPointerLeave);
+        canvas.removeEventListener('pointerleave', clearHover);
+        canvas.removeEventListener('pointerdown', onCanvasPointerDown);
+        canvas.removeEventListener('pointerup', onCanvasPointerEnd);
+        canvas.removeEventListener('pointercancel', onCanvasPointerEnd);
+        canvas.removeEventListener('lostpointercapture', onCanvasPointerEnd);
+        canvas.removeEventListener('wheel', onCanvasWheel);
+        canvas.removeEventListener('dblclick', onCanvasDoubleClick);
         canvas.removeEventListener('contextrestored', onCanvasContextRestored);
       }
     },

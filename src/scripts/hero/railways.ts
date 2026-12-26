@@ -104,7 +104,7 @@ export function buildRailways(env:Env,ground:(x:number,z:number)=>number,routes:
   geometry.setAttribute('aGauge',new THREE.Float32BufferAttribute(gauges,1));
   const trackMaterial=new THREE.ShaderMaterial({uniforms:env,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1,
     vertexShader:`attribute float aSide;attribute float aAlong;attribute float aTracks;attribute float aGauge;varying float vSide;varying float vAlong;flat varying float vTracks;flat varying float vGauge;varying vec3 vWorld;
-      void main(){vSide=aSide;vAlong=aAlong;vTracks=aTracks;vGauge=aGauge;vWorld=position;gl_Position=projectionMatrix*viewMatrix*vec4(position,1.);}`,
+      void main(){vSide=aSide;vAlong=aAlong;vTracks=aTracks;vGauge=aGauge;vec4 wp=modelMatrix*vec4(position,1.);vWorld=wp.xyz;gl_Position=projectionMatrix*viewMatrix*wp;}`,
     fragmentShader:`${ENV_GLSL}${SHADOW_GLSL}
       varying float vSide;varying float vAlong;flat varying float vTracks;flat varying float vGauge;varying vec3 vWorld;
       float stripe(float offset,float halfWidth,float pixel){
@@ -134,8 +134,8 @@ export function buildRailways(env:Env,ground:(x:number,z:number)=>number,routes:
   const vehicleMaterial=new THREE.ShaderMaterial({uniforms:env,
     vertexShader:`attribute vec3 iPos;attribute vec3 iDirection;attribute vec3 iColor;attribute float iStyle;attribute float iNose;varying vec3 vWorld;varying vec3 vNormal;varying vec3 vLocal;flat varying vec3 vColor;flat varying float vVisible;flat varying float vStyle;
       void main(){vec3 p=position*vec3(2.7,3.1,iDirection.z);if(iNose*position.z>.4){p.x*=.45;p.y-=.35;}vLocal=p;vColor=iColor;vStyle=iStyle;vVisible=step(.01,iDirection.z);vec2 d=iDirection.xy;
-        vWorld=iPos+vec3(d.y*p.x+d.x*p.z,p.y,-d.x*p.x+d.y*p.z);vNormal=vec3(d.y*normal.x+d.x*normal.z,normal.y,-d.x*normal.x+d.y*normal.z);
-        gl_Position=projectionMatrix*viewMatrix*vec4(vWorld,1.);}`,
+        vec3 w=iPos+vec3(d.y*p.x+d.x*p.z,p.y,-d.x*p.x+d.y*p.z);vec4 wp=modelMatrix*vec4(w,1.);vWorld=wp.xyz;vNormal=vec3(d.y*normal.x+d.x*normal.z,normal.y,-d.x*normal.x+d.y*normal.z);
+        gl_Position=projectionMatrix*viewMatrix*wp;}`,
     fragmentShader:`${ENV_GLSL}${SHADOW_GLSL}
       varying vec3 vWorld;varying vec3 vNormal;varying vec3 vLocal;flat varying vec3 vColor;flat varying float vVisible;flat varying float vStyle;
       void main(){vec3 n=normalize(vNormal);float sh=sunShadow(vWorld,n);if(vVisible<.5)discard;float side=step(1.3,abs(vLocal.x));float band=step(-.3,vLocal.y)*step(vLocal.y,1.05)*side;
