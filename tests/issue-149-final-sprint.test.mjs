@@ -157,9 +157,9 @@ test('createFujiSeaOfClouds tracks altitude/distance visibility, isolates warmup
   assert.equal(clouds.group.children.length, 0);
 });
 
-test('Interactive Japan Atlas exports 59 spot markers, 8 presets, and cursor-anchored zoom/pan math', () => {
+test('Interactive Japan Atlas exports 69 spot markers, 8 presets, and cursor-anchored zoom/pan math', () => {
   assert.equal(DEFAULT_MINIMAP_MARKERS.length, 24, 'compact minimap preserves 24 markers');
-  assert.equal(ATLAS_SPOT_MARKERS.length, 59, 'expanded Japan Atlas exposes 59 spot markers (35 nationwide + 21 Kansai + 3 Kansai airports)');
+  assert.equal(ATLAS_SPOT_MARKERS.length, 69, 'expanded Japan Atlas exposes 69 spot markers (45 nationwide + 21 Kansai + 3 Kansai airports)');
   const uniqueIds = new Set(ATLAS_SPOT_MARKERS.map((m) => m.id));
   assert.equal(uniqueIds.size, ATLAS_SPOT_MARKERS.length, 'Atlas marker IDs are unique');
 
@@ -179,6 +179,16 @@ test('Interactive Japan Atlas exports 59 spot markers, 8 presets, and cursor-anc
     'hiroshimaDome',
     'matsuyama',
     'sakurajima',
+    'tokyoStation',
+    'kamakuraDaibutsu',
+    'nikkoToshogu',
+    'otaruCanal',
+    'ginzanOnsen',
+    'iseJingu',
+    'kurashiki',
+    'izumoTaisha',
+    'kumamotoCastle',
+    'tsunoshima',
   ];
   for (const key of spotlightViews) {
     assert.ok(VIEWS[key], `VIEWS includes ${key}`);

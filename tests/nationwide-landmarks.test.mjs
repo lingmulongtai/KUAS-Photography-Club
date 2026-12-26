@@ -30,8 +30,8 @@ function pumpUpdates(ctrl, frames, camWx, camWz, origin, groundAt, camY) {
   }
 }
 
-test('all 34 nationwide voxel landmarks build cleanly with zero degenerate triangles, strict orthogonal normals, exact heights, and < 14k tris', () => {
-  assert.equal(NATIONWIDE_LANDMARK_SPECS.length, 34, 'expected 34 nationwide landmarks (10 original + 6 Option-B + 4 Mt. Fuji scenic + 14 Japan flagship)');
+test('all 44 nationwide voxel landmarks build cleanly with zero degenerate triangles, strict orthogonal normals, exact heights, and < 14k tris', () => {
+  assert.equal(NATIONWIDE_LANDMARK_SPECS.length, 44, 'expected 44 nationwide landmarks (10 original + 6 Option-B + 4 Mt. Fuji scenic + 14 Wave 2 + 10 Wave 3)');
 
   const expectedIds = [
     'tokyo-skytree',
@@ -68,6 +68,16 @@ test('all 34 nationwide voxel landmarks build cleanly with zero degenerate trian
     'miyajima-pagoda',
     'matsuyama-dogo',
     'fukuoka-momochi',
+    'tokyo-station',
+    'kamakura-daibutsu',
+    'nikko-toshogu',
+    'otaru-canal',
+    'ginzan-onsen',
+    'ise-jingu-ujibashi',
+    'kurashiki-bikan',
+    'izumo-taisha',
+    'kumamoto-castle',
+    'tsunoshima-bridge',
   ];
   assert.deepEqual(
     NATIONWIDE_LANDMARK_SPECS.map((s) => s.id),
@@ -281,11 +291,12 @@ test('createNationwideLandmarks mounts at most 1 landmark per frame (nearest-fir
   const posAttr = towerMesh.geometry.getAttribute('position');
   assert.equal(typeof posAttr.onUploadCallback, 'function', 'releaseGeometryOnUpload attached to mounted mesh');
 
-  // Drain remaining 9 Kanto landmarks (Skytree, Asakusa, Rainbow Bridge, Fuji TV, Shibuya, Yokohama Landmark, Cosmo Clock 21, Akarenga, InterContinental)
-  pumpUpdates(ctrl, 9, tower.wx, tower.wz, tokyoOrigin, groundAt);
+  // Drain remaining 11 Kanto landmarks within 48 km (incl. Tokyo Station & Kamakura Daibutsu)
+  pumpUpdates(ctrl, 11, tower.wx, tower.wz, tokyoOrigin, groundAt);
   const mountedInTokyo = new Set(ctrl.getMountedIds());
   for (const id of [
     'tokyo-tower',
+    'tokyo-station',
     'shibuya-scramble',
     'asakusa-sensoji',
     'rainbow-bridge',
@@ -295,6 +306,7 @@ test('createNationwideLandmarks mounts at most 1 landmark per frame (nearest-fir
     'cosmo-clock-21',
     'yokohama-akarenga',
     'yokohama-intercontinental',
+    'kamakura-daibutsu',
   ]) {
     assert.ok(mountedInTokyo.has(id), `${id} mounted within 48 km of Tokyo`);
   }
