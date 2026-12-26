@@ -3806,9 +3806,6 @@ export function buildTsunoshimaBridgeRaw(): RawVoxelMesh {
   const basaltDark = pal.add({ rgb: COL.basaltDark });
   const basaltMid = pal.add({ rgb: COL.basaltMid });
   const sandPale = pal.add({ rgb: COL.sandPale });
-  const seaShallow = pal.add({ rgb: COL.seaTurquoiseShallow });
-  const seaEmerald = pal.add({ rgb: COL.seaEmeraldMid });
-  const seaDeep = pal.add({ rgb: COL.seaDeepTeal });
   const lampGlow = pal.add({ rgb: VOXEL_PALETTE.lampLed, emit: 1.85 });
   const bark = pal.add({ rgb: VOXEL_PALETTE.sakuraBark });
   const pineDark = pal.add({ rgb: COL.pineDark });
@@ -3823,35 +3820,14 @@ export function buildTsunoshimaBridgeRaw(): RawVoxelMesh {
     return skirtV + 3 + Math.round(7 * arch); // peaks at y = 14 -> +22.0 m deck top!
   };
 
-  // 1. Translucent-Looking Bright Turquoise-Emerald Shallow Sandbar Reef & Rocky Hatoshima Islet (+Z side)
+  // 1. Rocky Hatoshima Islet (+Z side) rising directly out of the animated planar-reflective sea
+  // (avoid placing a coplanar voxel water slab at Y = 0.0 m which Z-fights with the ocean & reflection plane).
   const hatoX = icx + 62; // 232
   const hatoZ = bridgeZ + 14; // 31
-  for (let z = 0; z < nz; z++) {
-    for (let x = 0; x < nx; x++) {
-      // Elliptical turquoise reef halo around Hatoshima Islet (extending beneath nearby piers!)
-      const dxH = (x - hatoX) / 36;
-      const dzH = (z - (hatoZ - 2)) / 14;
-      const d2H = dxH * dxH + dzH * dzH;
-      // Mainland headland shallow turquoise shoal collar (+X end)
-      const dxM = (x - (nx - 6)) / 24;
-      const dzM = (z - (bridgeZ + 4)) / 18;
-      const d2M = dxM * dxM + dzM * dzM;
-      // Western island approach reef collar (-X end)
-      const dxW = (x - 4) / 14;
-      const dzW = (z - bridgeZ) / 11;
-      const d2W = dxW * dxW + dzW * dzW;
+  // Submerged basalt shelf beneath Hatoshima Islet (-8 m..-2 m) so the island anchors solidly into the seabed
+  grid.fillEllipsoid(hatoX, skirtV - 2.2, hatoZ, 15.5, 2.0, 8.2, basaltDark);
 
-      const d2 = Math.min(d2H, d2M, d2W);
-      if (d2 <= 1.0) {
-        const waterMat = d2 <= 0.42 ? seaShallow : d2 <= 0.72 ? seaEmerald : seaDeep;
-        // Keep shallow turquoise reef slab flush with Y = 0.0 m (y = skirtV - 1) so planar sea reflections are unobstructed.
-        grid.fillBox(x, 0, z, x, skirtV - 2, z, basaltDark);
-        grid.set(x, skirtV - 1, z, waterMat);
-      }
-    }
-  }
-
-  // Sculpted Rocky Hatoshima Islet rising out of the glowing turquoise sandbar (+Z beside bridge)
+  // Sculpted Rocky Hatoshima Islet rising out of the emerald strait (+Z beside bridge)
   // Pale coral-sand beach pocket facing the bridge channel
   grid.fillEllipsoid(hatoX - 4, skirtV + 0.4, hatoZ - 3, 13, 0.8, 5.5, sandPale);
   // Sculpted coastal dark basalt crags rising up to +8 m
