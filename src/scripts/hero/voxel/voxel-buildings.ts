@@ -690,14 +690,14 @@ const VOXEL_INST_VS = /* glsl */ `
         xz = vec2(ox + p.x * pw, oz + p.z * pd);
         y = h + parapetH + p.y * ph;
       } else {
-        // Single voxel AC unit block on the terrace (non-house/non-shed >= 9 m only)
+        // Built-in rooftop chiller / HVAC unit block on the terrace (non-house/non-shed >= 9 m; visible even beyond detailMid)
         float idx = aPart > 3.5 ? 1. : 0.;
-        float showAC = allowRoofEquip * step(5.0, w) * step(4.0, d) * step(.22, fract(seed * 31.7 + idx * .41));
-        float aw = 1.0 * showAC;
-        float ad = 0.5 * showAC;
-        float ah = 0.5 * showAC;
-        float ox = (fract(seed * 67.1 + idx * .37) - .5) * max(0., w - insetW * 2. - 2.0);
-        float oz = (fract(seed * 83.9 + idx * .53) - .5) * max(0., d - insetD * 2. - 1.5);
+        float showAC = allowRoofEquip * step(5.0, w) * step(4.0, d) * step(.20, fract(seed * 31.7 + idx * .41));
+        float aw = 1.6 * showAC;
+        float ad = 0.85 * showAC;
+        float ah = 0.95 * showAC;
+        float ox = (fract(seed * 67.1 + idx * .37) - .5) * max(0., w - insetW * 2. - 2.4);
+        float oz = (fract(seed * 83.9 + idx * .53) - .5) * max(0., d - insetD * 2. - 1.8);
         xz = vec2(ox + p.x * aw, oz + p.z * ad);
         y = h + parapetH + p.y * ah;
       }
@@ -1597,13 +1597,23 @@ const VOXEL_DETAIL_FS = /* glsl */ `
       albedo = ${glVec3(VOXEL_PALETTE.navRed)};
       signedEmit = (.35 + 2.2 * step(.55, fract(uTime * .5 + seed * 3.)));
     } else if (part > 1.5 && part < 2.5) {
-      // AC unit
-      albedo = ${glVec3(VOXEL_PALETTE.plaster)};
+      // Outdoor AC unit (室外機): crisp off-white casing with subtle dark louver/fan face up close
+      albedo = mix(${glVec3(VOXEL_PALETTE.carWhite)}, ${glVec3(VOXEL_PALETTE.concreteLight)}, .28);
+      float louverFade = 1. - smoothstep(.18, .42, fw);
+      if (abs(nLoc.z) > .5 && louverFade > .01) {
+        vec2 lf = fract(voxelUv);
+        float fanHole = smoothstep(.16, .26, lf.x) * (1. - smoothstep(.74, .84, lf.x))
+                      * smoothstep(.20, .30, lf.y) * (1. - smoothstep(.72, .82, lf.y));
+        albedo = mix(albedo, ${glVec3(VOXEL_PALETTE.concreteDark)}, fanHole * .58 * louverFade);
+      }
     } else if (part > 2.5 && part < 3.5) {
-      // Water tank
+      // Elevated FRP rooftop water tank (高架水槽)
       albedo = ${glVec3(VOXEL_PALETTE.vendingWhite)};
+    } else if (part > 7.5) {
+      // Galvanized steel refrigerant piping duct (配管ダクト)
+      albedo = ${glVec3(VOXEL_PALETTE.concreteLight)};
     } else if (part > 6.5) {
-      // Steel cabinet / duct
+      // Electrical substation cubicle cabinet (キュービクル)
       albedo = ${glVec3(VOXEL_PALETTE.concreteMid)};
     } else if (part > .5 && part < 1.5) {
       // Balcony parapet
@@ -2024,20 +2034,42 @@ function appendNonRedundantFlatDetails(src: DetailList, dst: DetailList): void {
   for (let i = 0; i < src.count; i++) {
     const o3 = i * 3;
     const o4 = i * 4;
+    const kind = src.meta[o4];
+    const seed = src.meta[o4 + 1];
     const part = src.meta[o4 + 2];
+    const h = src.meta[o4 + 3];
+    const base = src.base[i];
     const sx = src.size[o3];
     const sy = src.size[o3 + 1];
     const sz = src.size[o3 + 2];
-    // Skip parts already built into createVoxelFlatShape (perimeter parapets, penthouses, low AC units & ducts)
-    if (part === PART.housing || part === PART.duct) continue;
+    // Skip thin perimeter parapet strips already rendered in createVoxelFlatShape's roof deck shader,
+    // and skip duplicate PART.housing where createVoxelFlatShape already places a built-in penthouse (h >= 9 m).
     if (part === PART.structure && Math.min(sx, sz) < 0.35) continue;
-    if (part === PART.unit && sy < 1.2) continue;
+    if (part === PART.housing && h >= 9.0 && ((seed * 17.3) % 1) >= 0.28) continue;
+
+    // Lift rooftop equipment cleanly onto the watertight parapet deck (y = base + h + parapetH)
+    // so outdoor AC unit rows, refrigerant ducts, water tanks, and cabinets sit proud on the roof instead of buried.
+    let cy = src.center[o3 + 1];
+    const isRooftopPart =
+      part === PART.unit ||
+      part === PART.duct ||
+      part === PART.tank ||
+      part === PART.cabinet ||
+      part === PART.housing ||
+      part === PART.beacon ||
+      (part === PART.structure && cy >= base + h - 0.1);
+    if (isRooftopPart && h >= 4.8) {
+      const use = kind >> 2;
+      const parapetH = use === USAGE.house ? 0.35 : 0.5;
+      cy += parapetH;
+    }
+
     dst.push(
-      src.center[o3], src.center[o3 + 1], src.center[o3 + 2],
+      src.center[o3], cy, src.center[o3 + 2],
       sx, sy, sz,
       src.rot[i],
-      src.meta[o4], src.meta[o4 + 1], part, src.meta[o4 + 3],
-      src.base[i],
+      kind, seed, part, h,
+      base,
     );
   }
 }
