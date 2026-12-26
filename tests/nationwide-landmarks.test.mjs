@@ -217,8 +217,12 @@ test('new landmark coordinates match surveyed positions relative to views.ts vie
   assert.ok(distGoryo > 4000 && distGoryo < 8000, `Goryokaku Tower visible from Mt. Hakodate (~5.7 km), got ${distGoryo.toFixed(0)} m`);
 
   const shrine = getSpec('itsukushima-shrine');
-  const miyajimaView = VIEWS.miyajima.orbit.center;
-  assert.ok(Math.hypot(shrine.wx - miyajimaView.x, shrine.wz - miyajimaView.z) < 25, 'Itsukushima Shrine aligned with views.miyajima');
+  const torii = getSpec('itsukushima-torii');
+  const miyajimaEye = VIEWS.miyajima.eye;
+  const distShrine = Math.hypot(shrine.wx - miyajimaEye.x, shrine.wz - miyajimaEye.z);
+  const distTorii = Math.hypot(torii.wx - miyajimaEye.x, torii.wz - miyajimaEye.z);
+  assert.ok(distShrine > 280 && distShrine < 420, `Itsukushima Shrine ~345 m SE of sea-level Miyajima eye, got ${distShrine.toFixed(0)} m`);
+  assert.ok(distTorii > 60 && distTorii < distShrine, `Itsukushima Torii sits in front of Shrine along Miyajima sightline (${distTorii.toFixed(0)} m < ${distShrine.toFixed(0)} m)`);
   assert.equal(shrine.waterLevel, true, 'Itsukushima Shrine sits at waterLevel');
 
   const chureito = getSpec('chureito-pagoda');

@@ -161,7 +161,7 @@ const LANDMARK_YAW_RAD: Partial<Record<NationwideLandmarkId, number>> = {
   'takayama-sanmachi': -0.14,
   'nachi-falls-pagoda': -0.436,
   'seto-ohashi': -1.22,
-  'takachiho-gorge': 0.87,
+  'takachiho-gorge': -0.611,
   'cape-manzamo': 1.309,
 };
 
@@ -404,8 +404,13 @@ export const NATIONWIDE_LANDMARK_SPECS: readonly NationwideLandmarkSpec[] = Obje
       [0, 0, 92, 58], [95, 0, 68, 58], [190, 0, 76, 58], [280, 0, 76, 58], [370, 0, 82, 58],
     ]),
   }),
-  makeSpec('takachiho-gorge', 'Kyushu', '高千穂峡・真名井の滝', 'Takachiho Gorge & Manai Falls', 32.7011, 131.3005, 34, 54),
-  makeSpec('cape-manzamo', 'Okinawa', '沖縄・万座毛', 'Cape Manzamo · Okinawa', 26.5048, 127.8502, 22, 50, {
+  makeSpec('takachiho-gorge', 'Kyushu', '高千穂峡・真名井の滝', 'Takachiho Gorge & Manai Falls', 32.7011, 131.3005, 34, 54, {
+    roadExclusionRadiusM: 40,
+    exclusionPoints: makeLocalExclusionPoints(32.7011, 131.3005, -0.611, [
+      [0, -52, 46, 40], [0, -92, 54, 44],
+    ]),
+  }),
+  makeSpec('cape-manzamo', 'Okinawa', '沖縄・万座毛', 'Cape Manzamo · Okinawa', 26.5050, 127.8490, 22, 50, {
     waterLevel: true,
   }),
 ]);
@@ -1474,10 +1479,11 @@ const NATIONWIDE_LANDMARK_FRAGMENT_SHADER = /* glsl */ `
       if (fxMode == 7. && effColor.b > .56 && effColor.b >= effColor.r * 1.06 && effColor.g >= effColor.r * 1.02) {
         float fallFlow = sin(vLocal.y * .92 + uTime * 9.5 + sin(vLocal.x * 1.35 + vLocal.z * 1.35) * 1.7) * .5 + .5;
         float veil = sin(vLocal.y * .34 + uTime * 4.8 - vLocal.x * .7) * .5 + .5;
-        float ribbon = smoothstep(.20, .86, mix(fallFlow, veil, .42));
+        float ribbon = smoothstep(.15, .84, mix(fallFlow, veil, .42));
         float splash = step(.70, n.y);
-        effColor = mix(vec3(.44, .70, .86), vec3(.92, .97, 1.0), mix(ribbon, .55 + .45 * fallFlow, splash));
-        effEmit = max(effEmit, (.06 + .16 * ribbon) * mix(1.0, .65, nightBlend));
+        effColor = mix(vec3(.68, .88, .98), vec3(.98, .99, 1.0), mix(ribbon, .62 + .38 * fallFlow, splash));
+        // Negative (always-lit) emissive keeps sunlit aerated spray luminous inside canyon shadows without over-blooming close-ups.
+        effEmit = -mix(.26 + .28 * ribbon, .16 + .14 * ribbon, nightBlend);
       }
       // 8. Enoshima Sea Candle: Shonan-no-Hoseki cascading jewel light curtain + 360 deg rotating lighthouse crown.
       if (fxMode == 8. && nightBlend > .01) {
@@ -1723,6 +1729,12 @@ export function createNationwideLandmarks(
     if (spec.waterLevel) return 0;
     // Lake Ashi GSI DEM water surface is 724.5 m; pin the lakeside torii cleanly at water level.
     if (spec.id === 'hakone-heiwa-torii') return 724.5;
+    // Takachiho Gorge sits in a steep V-valley where coarse DEM triangles cut across the gorge walls;
+    // lift slightly above center DEM while deep -4.2 m cliff skirts anchor cleanly into the gorge banks.
+    if (spec.id === 'takachiho-gorge') {
+      const h = groundAt(spec.wx, spec.wz);
+      return Number.isFinite(h) ? h + 4.5 : fallback;
+    }
     const raw = groundAt(spec.wx, spec.wz);
     return Number.isFinite(raw) ? Math.max(0, raw) : fallback;
   };

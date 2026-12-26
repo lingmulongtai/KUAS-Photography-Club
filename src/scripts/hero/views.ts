@@ -114,7 +114,7 @@ const TAKACHIHO_GORGE=toLocal(32.701100,131.300500); // 高千穂峡・真名井
 const SAKURAJIMA_VIEW=toLocal(31.591500,130.562500); // 鹿児島ウォーターフロント（桜島展望）
 const SAKURAJIMA_SUMMIT=toLocal(31.585000,130.657000); // 桜島 御岳
 const NAHA=toLocal(26.217014,127.719517); // 那覇・首里城
-const CAPE_MANZAMO=toLocal(26.504800,127.850200); // 沖縄・万座毛
+const CAPE_MANZAMO=toLocal(26.505000,127.849000); // 沖縄・万座毛
 const NAHA_AIRPORT=toLocal(26.195814,127.645869); // 那覇空港 (OKA)
 
 /** Kansai 5-prefecture bounding box in hero local metres: [minX, minZ, maxX, maxZ]. */
@@ -201,7 +201,7 @@ export const NATIONWIDE_LANDMARKS = [
   { id: 'takachihoGorge', ja: '高千穂峡・真名井の滝', en: 'Takachiho Gorge · Manai Falls', lat: 32.701100, lon: 131.300500, region: 'kyushu', pref: '45', nationwide: true },
   { id: 'sakurajima', ja: '鹿児島・桜島', en: 'Kagoshima · Sakurajima', lat: 31.585000, lon: 130.657000, region: 'kyushu', pref: '46', nationwide: true },
   { id: 'naha', ja: '那覇・首里城', en: 'Naha · Shuri Castle', lat: 26.217014, lon: 127.719517, region: 'kyushu', pref: '47', nationwide: true },
-  { id: 'capeManzamo', ja: '沖縄・万座毛', en: 'Cape Manzamo · Okinawa', lat: 26.504800, lon: 127.850200, region: 'kyushu', pref: '47', nationwide: true },
+  { id: 'capeManzamo', ja: '沖縄・万座毛', en: 'Cape Manzamo · Okinawa', lat: 26.505000, lon: 127.849000, region: 'kyushu', pref: '47', nationwide: true },
   { id: 'nahaAirport', ja: '那覇空港', en: 'Naha Airport', lat: 26.195814, lon: 127.645869, region: 'kyushu', pref: '47', nationwide: true },
 ] as const;
 
@@ -317,23 +317,23 @@ export const VIEWS = {
   fujiUnkai: { ja: '富士山・朝焼け雲海', en: 'Mt. Fuji · Sea of Clouds', ...fujiView(35.3450, 138.9550, 0, 1360, 0.4, 20) },
   shirakawago:{ja:'白川郷・合掌造り集落',en:'Shirakawa-go Gassho Village',eye:ahead(SHIRAKAWAGO,198,86),ref:SHIRAKAWAGO,above:26,bearing:18,pitch:-14,orbit:{center:SHIRAKAWAGO,targetHeight:6}},
   /** Iconic riverside alpine framing across emerald Azusa River & Kappa Bridge up toward the 3,190 m Hotaka Peaks. */
-  kamikochi:{ja:'上高地・河童橋',en:'Kamikochi · Kappa Bridge',eye:ahead(KAMIKOCHI,192,46),ref:KAMIKOCHI,above:11,bearing:12,pitch:-2,orbit:{center:KAMIKOCHI,targetHeight:8}},
+  kamikochi:{ja:'上高地・河童橋',en:'Kamikochi · Kappa Bridge',eye:ahead(KAMIKOCHI,192,32),ref:KAMIKOCHI,above:9,bearing:12,pitch:7,orbit:{center:KAMIKOCHI,targetHeight:16}},
   /** River-level Miyagawa vantage framing vermilion Nakabashi Bridge & dark-cedar Edo Sanmachi merchant rows. */
-  takayama:{ja:'飛騨高山・中橋と古い町並み',en:'Hida Takayama · Sanmachi & Nakabashi',eye:ahead(TAKAYAMA,188,44),ref:TAKAYAMA,above:11.5,bearing:8,pitch:-10,orbit:{center:TAKAYAMA,targetHeight:5}},
+  takayama:{ja:'飛騨高山・中橋と古い町並み',en:'Hida Takayama · Sanmachi & Nakabashi',eye:ahead(TAKAYAMA,188,41),ref:TAKAYAMA,above:11.5,bearing:8,pitch:-9,orbit:{center:TAKAYAMA,targetHeight:5}},
   matsumotoCastle:{ja:'松本城',en:'Matsumoto Castle',eye:ahead(MATSUMOTO_CASTLE,198,92),ref:MATSUMOTO_CASTLE,above:24,bearing:18,pitch:-9,orbit:{center:MATSUMOTO_CASTLE,targetHeight:14}},
   kanazawa:{ja:'金沢・兼六園',en:'Kanazawa · Kenrokuen',eye:ahead(KANAZAWA,174,68),ref:KANAZAWA,above:20,bearing:354,pitch:-13,orbit:{center:KANAZAWA,targetHeight:6}},
   nagoyaCastle:{ja:'名古屋城',en:'Nagoya Castle',eye:ahead(NAGOYA_CASTLE,208,225),ref:NAGOYA_CASTLE,above:78,bearing:28,pitch:-15,orbit:{center:NAGOYA_CASTLE,targetHeight:24}},
   /** Sunrise approach framing Uji Bridge's pale hinoki Grand Torii and arched timber span into Naiku's cedar hills. */
   iseJingu:{ja:'伊勢神宮・宇治橋',en:'Ise Jingu · Uji Bridge',eye:ahead(ISE_JINGU,248,76),ref:ISE_JINGU,above:18,bearing:68,pitch:-10,orbit:{center:ISE_JINGU,targetHeight:6}},
   /** Iconic postcard framing with vermilion Seiganto-ji 3-Story Pagoda on the left and plunging 133 m Nachi Falls on the right. */
-  nachiFalls:{ja:'那智の滝・青岸渡寺三重塔',en:'Nachi Falls & Seiganto-ji Pagoda',eye:ahead(NACHI_FALLS,205,148),ref:NACHI_FALLS,above:72,bearing:25,pitch:-4,orbit:{center:NACHI_FALLS,targetHeight:56}},
+  nachiFalls:{ja:'那智の滝・青岸渡寺三重塔',en:'Nachi Falls & Seiganto-ji Pagoda',eye:ahead(NACHI_FALLS,205,168),ref:NACHI_FALLS,above:68,bearing:25,pitch:2.5,orbit:{center:NACHI_FALLS,targetHeight:66}},
   centrair:{ja:'中部国際空港セントレア',en:'Chubu Centrair Intl Airport',eye:ahead(CENTRAIR,145,2100),ref:CENTRAIR,above:450,bearing:325,pitch:-12,orbit:{center:CENTRAIR,targetHeight:22}},
   /** Straight down Sapporo's wide open Odori Park centerline (tilted 14.5° ENE) directly toward Sapporo TV Tower. */
   sapporo:{ja:'札幌・大通公園',en:'Sapporo · Odori Park',eye:ahead(SAPPORO,255.5,420),ref:SAPPORO,above:96,bearing:75.5,pitch:-8,orbit:{center:SAPPORO,targetHeight:56}},
   /** Classic Asakusabashi Bridge twilight view looking NNW down Otaru Canal's stone warehouses and Victorian gas lamps. */
   otaruCanal:{ja:'小樽運河',en:'Otaru Canal',eye:ahead(OTARU_CANAL,148,66),ref:OTARU_CANAL,above:18,bearing:328,pitch:-12,orbit:{center:OTARU_CANAL,targetHeight:5}},
   /** Lakeside boardwalk composition looking SE across Shirogane Blue Pond's turquoise water & pale birch snags toward Mt. Tokachi. */
-  bieiBluePond:{ja:'美瑛・白金青い池',en:'Shirogane Blue Pond · Biei',eye:ahead(BIEI_BLUE_POND,318,42),ref:BIEI_BLUE_POND,above:9.5,bearing:138,pitch:-6,orbit:{center:BIEI_BLUE_POND,targetHeight:5}},
+  bieiBluePond:{ja:'美瑛・白金青い池',en:'Shirogane Blue Pond · Biei',eye:ahead(BIEI_BLUE_POND,318,46),ref:BIEI_BLUE_POND,above:11.5,bearing:138,pitch:-8,orbit:{center:BIEI_BLUE_POND,targetHeight:5}},
   newChitose:{ja:'新千歳空港',en:'New Chitose Airport',eye:ahead(NEW_CHITOSE,145,2200),ref:NEW_CHITOSE,above:460,bearing:325,pitch:-12,orbit:{center:NEW_CHITOSE,targetHeight:22}},
   /** Observatory panorama from Mt. Hakodate looking across Hakodate's hourglass isthmus toward Goryokaku Tower. */
   hakodate:{ja:'函館山',en:'Mt. Hakodate',eye:HAKODATE,ref:HAKODATE,above:85,bearing:47,sweep:[-18,18],pitch:-8},
@@ -348,8 +348,8 @@ export const VIEWS = {
   /** Iconic twilight bridge composition looking upstream ESE straight down Ginzan Onsen's glowing Taisho wooden ryokan canyon. */
   ginzanOnsen:{ja:'銀山温泉',en:'Ginzan Onsen · Yamagata',eye:ahead(GINZAN_ONSEN,288,52),ref:GINZAN_ONSEN,above:15,bearing:108,pitch:-11,orbit:{center:GINZAN_ONSEN,targetHeight:7}},
   sendaiAirport:{ja:'仙台空港',en:'Sendai Airport',eye:ahead(SENDAI_AIRPORT,155,1900),ref:SENDAI_AIRPORT,above:420,bearing:335,pitch:-12,orbit:{center:SENDAI_AIRPORT,targetHeight:20}},
-  /** Low sea-level vantage framing Itsukushima's 16.6 m Floating Torii dead-center in front of the Shrine & Mt. Misen. */
-  miyajima:{ja:'宮島・厳島神社',en:'Miyajima · Itsukushima Shrine',eye:ahead(MIYAJIMA,321,350),ref:MIYAJIMA,above:16,bearing:141,pitch:-2,orbit:{center:MIYAJIMA,targetHeight:10}},
+  /** True sea-level vantage framing Itsukushima's 16.6 m Floating Torii dead-center over mirror water before the Shrine & Mt. Misen. */
+  miyajima:{ja:'宮島・厳島神社',en:'Miyajima · Itsukushima Shrine',eye:ahead(MIYAJIMA,321,345),ref:ahead(MIYAJIMA,321,345),above:8.5,bearing:141,pitch:1.0,sweep:[-14,14]},
   hiroshimaDome:{ja:'広島・原爆ドーム',en:'Hiroshima Peace Memorial Dome',eye:ahead(HIROSHIMA_DOME,222,118),ref:HIROSHIMA_DOME,above:28,bearing:42,pitch:-10,orbit:{center:HIROSHIMA_DOME,targetHeight:11}},
   /** Riverside composition framing Naka-bashi stone arch bridge, white namako-kabe storehouses & weeping willows. */
   kurashiki:{ja:'倉敷美観地区',en:'Kurashiki Bikan Quarter',eye:ahead(KURASHIKI,166,50),ref:KURASHIKI,above:13.5,bearing:346,pitch:-11,orbit:{center:KURASHIKI,targetHeight:5}},
@@ -365,12 +365,12 @@ export const VIEWS = {
   fukuokaAirport:{ja:'福岡空港',en:'Fukuoka Airport',eye:ahead(FUKUOKA_AIRPORT,175,1950),ref:FUKUOKA_AIRPORT,above:430,bearing:355,pitch:-12,orbit:{center:FUKUOKA_AIRPORT,targetHeight:22}},
   /** Dramatic 3/4 fortress angle showcasing Kumamoto Castle's curved basalt musha-gaeshi ramparts & twin black-and-white keeps. */
   kumamotoCastle:{ja:'熊本城 天守閣',en:'Kumamoto Castle',eye:ahead(KUMAMOTO_CASTLE,206,128),ref:KUMAMOTO_CASTLE,above:46,bearing:26,pitch:-13,orbit:{center:KUMAMOTO_CASTLE,targetHeight:22}},
-  /** Elevated gorge-bridge perspective looking down Takachiho's columnar-basalt canyon onto animated Manai Falls & rowboats. */
-  takachihoGorge:{ja:'高千穂峡・真名井の滝',en:'Takachiho Gorge · Manai Falls',eye:ahead(TAKACHIHO_GORGE,130,38),ref:TAKACHIHO_GORGE,above:19,bearing:310,pitch:-15,orbit:{center:TAKACHIHO_GORGE,targetHeight:8}},
+  /** Gorge-floor perspective inside the columnar-basalt canyon looking NE across rowboats to animated 17 m Manai Falls & arched bridge. */
+  takachihoGorge:{ja:'高千穂峡・真名井の滝',en:'Takachiho Gorge · Manai Falls',eye:ahead(TAKACHIHO_GORGE,207,24),ref:TAKACHIHO_GORGE,above:11.0,bearing:31,pitch:-4.5,sweep:[-10,10]},
   sakurajima:{ja:'鹿児島・桜島',en:'Kagoshima · Sakurajima',eye:SAKURAJIMA_VIEW,ref:SAKURAJIMA_VIEW,above:52,bearing:bearingTo(SAKURAJIMA_VIEW,SAKURAJIMA_SUMMIT),sweep:[-22,22],pitch:-1.2},
   naha:{ja:'那覇・首里城',en:'Naha · Shuri Castle',eye:ahead(NAHA,248,118),ref:NAHA,above:40,bearing:68,pitch:-14,orbit:{center:NAHA,targetHeight:10}},
-  /** Cliffside promenade sunset silhouette through Cape Manzamo's elephant-trunk coral arch over the East China Sea. */
-  capeManzamo:{ja:'沖縄・万座毛',en:'Cape Manzamo · Okinawa',eye:ahead(CAPE_MANZAMO,105,56),ref:CAPE_MANZAMO,above:14,bearing:285,pitch:-5,orbit:{center:CAPE_MANZAMO,targetHeight:9}},
+  /** Sea-level sunset promenade silhouette looking WNW through Cape Manzamo's elephant-trunk coral arch over the East China Sea. */
+  capeManzamo:{ja:'沖縄・万座毛',en:'Cape Manzamo · Okinawa',eye:ahead(CAPE_MANZAMO,105,64),ref:CAPE_MANZAMO,above:14,bearing:285,pitch:-4,orbit:{center:CAPE_MANZAMO,targetHeight:10}},
   nahaAirport:{ja:'那覇空港',en:'Naha Airport',eye:ahead(NAHA_AIRPORT,240,2100),ref:NAHA_AIRPORT,above:440,bearing:60,pitch:-12,orbit:{center:NAHA_AIRPORT,targetHeight:22}},
 } satisfies Record<string, ViewDef>;
 
