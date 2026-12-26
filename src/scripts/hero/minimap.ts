@@ -391,6 +391,7 @@ const shortCaptions: Partial<Record<HeroView, Record<MinimapLang, string>>> = {
   'region-expo-2025': { ja: '万博・大屋根リング', en: 'Expo Ring' },
   shibuya: { ja: '渋谷', en: 'Shibuya' },
   tokyoStation: { ja: '東京駅', en: 'Tokyo Station' },
+  shinjukuTocho: { ja: '東京都庁', en: 'Tokyo Metro Gov' },
   asakusa: { ja: '浅草寺', en: 'Asakusa' },
   rainbowBridge: { ja: 'レインボーブリッジ', en: 'Rainbow Bridge' },
   yokohama: { ja: '横浜', en: 'Yokohama' },

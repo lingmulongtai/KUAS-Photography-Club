@@ -34,6 +34,7 @@ import {
   buildBieiBluePondRaw,
   buildEnoshimaSeaCandleRaw,
   buildKamikochiKappaBridgeRaw,
+  buildTokyoMetroGovRaw,
 } from './nationwide-landmarks-east.ts';
 import {
   buildShirakawagoVillageRaw,
@@ -111,7 +112,8 @@ export type NationwideLandmarkId =
   | 'nachi-falls-pagoda'
   | 'seto-ohashi'
   | 'takachiho-gorge'
-  | 'cape-manzamo';
+  | 'cape-manzamo'
+  | 'tokyo-metropolitan-gov';
 
 export type NationwideLandmarkWorkerRequest = {
   type: 'build';
@@ -2938,6 +2940,8 @@ export function buildNationwideLandmarkRaw(id: NationwideLandmarkId): RawVoxelMe
       return buildTakachihoGorgeRaw();
     case 'cape-manzamo':
       return buildCapeManzamoRaw();
+    case 'tokyo-metropolitan-gov':
+      return buildTokyoMetroGovRaw();
     default: {
       const exhaustive: never = id;
       throw new Error(`Unknown nationwide landmark id: ${String(exhaustive)}`);

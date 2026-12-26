@@ -662,15 +662,64 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
       }
     }
 
-    // High-altitude volcanic basalt & Japanese Alps / Daisetsuzan granite rock exposure.
+    // Triplanar mountain rock-cliff strata, volcanic basalt, Japanese Alps granite & alpine treeline.
+    // Replaces vertically stretched aerial orthophotos on steep slopes (> ~33 deg) and high-altitude
+    // ridges (Hotaka Peaks at Kamikochi, Mt. Fuji gullies, Daisetsuzan, Nachi/Misen/Takachiho crags).
     vec2 fujiDelta = vGeoXZ - vec2(${FUJI_LOCAL.x.toFixed(1)}, ${FUJI_LOCAL.z.toFixed(1)});
     float fujiProx = exp(-dot(fujiDelta, fujiDelta) / (18000.0 * 18000.0));
-    float alpineRock = smoothstep(2350.0, 2780.0, vElev);
-    if (alpineRock > 0.001) {
-      float scoriaVar = 0.84 + 0.32 * vnoiseP(q * (16.0 / 2048.0) + 7.1, 16.0);
-      vec3 basaltCol = vec3(0.082, 0.070, 0.066) * scoriaVar;
-      vec3 alpsRock = vec3(0.16, 0.155, 0.15) * scoriaVar;
-      albedo = mix(albedo, mix(alpsRock, basaltCol, fujiProx), alpineRock * mix(0.45, 0.85, fujiProx));
+    float cliffSlope = smoothstep(0.84, 0.48, geomN.y) * (1.0 - waterAlpha);
+    float alpineTreeLine = mix(2280.0, 1620.0, smoothstep(35.0, 44.0, lat))
+      + (vnoiseP(q * (12.0 / 2048.0) + 5.7, 12.0) - 0.5) * 260.0;
+    float alpineRock = smoothstep(alpineTreeLine - 220.0, alpineTreeLine + 245.0, vElev) * (1.0 - waterAlpha);
+    float cliffDistFade = 1.0 - smoothstep(16000.0, 36000.0, vDist);
+    float rockZone = clamp(max(cliffSlope, alpineRock), 0.0, 1.0);
+    if (rockZone > 0.005) {
+      // Smooth triplanar X/Z blend avoids 45-deg diagonal seams down conical peaks & 2048 m wrap seams.
+      vec3 absGN = abs(geomN);
+      float triW = smoothstep(0.35, 0.65, absGN.x / max(absGN.x + absGN.z, 1e-4));
+      float strataBroadZ = vnoiseP(vec2(q.x * (48.0 / 2048.0), vElev * 0.038), 48.0);
+      float strataBroadX = vnoiseP(vec2(q.y * (48.0 / 2048.0), vElev * 0.038), 48.0);
+      float strataBroad = mix(strataBroadZ, strataBroadX, triW);
+      float fineFade = (1.0 - smoothstep(10.0, 42.0, groundFp)) * cliffDistFade;
+      float strataFine = mix(
+        0.5,
+        mix(
+          vnoiseP(vec2(q.x * (160.0 / 2048.0) + 11.3, vElev * 0.135 + strataBroad * 1.5), 160.0),
+          vnoiseP(vec2(q.y * (160.0 / 2048.0) + 11.3, vElev * 0.135 + strataBroad * 1.5), 160.0),
+          triW
+        ),
+        fineFade
+      );
+      // Integer period multiple of 2048 m (96.0) ensures zero wrap seam across tile grid boundaries.
+      float crackVert = mix(
+        0.5,
+        vnoiseP(vec2((q.x + q.y) * (96.0 / 2048.0) + 3.4, vElev * 0.016), 96.0),
+        fineFade
+      );
+      float crag = strataBroad * 0.52 + strataFine * 0.30 + crackVert * 0.18;
+      float ledge = smoothstep(0.36, 0.72, strataFine) * (1.0 - smoothstep(0.72, 0.94, strataFine));
+      float crevice = smoothstep(0.18, 0.54, crackVert);
+
+      // Regional geology: pale alpine granite in Japanese Alps, dark basalt on Fuji/Kyushu, warm slate lower.
+      float graniteT = smoothstep(1050.0, 2100.0, vElev) * (1.0 - fujiProx * 0.85) * smoothstep(33.5, 36.0, lat);
+      float volcanicT = max(fujiProx, 1.0 - smoothstep(30.5, 33.5, lat));
+      vec3 slateRock = vec3(0.145, 0.142, 0.132);
+      vec3 graniteRock = vec3(0.295, 0.292, 0.280);
+      vec3 basaltRock = vec3(0.088, 0.078, 0.074);
+      vec3 rockCol = mix(mix(slateRock, graniteRock, graniteT), basaltRock, volcanicT * 0.78);
+      rockCol *= (0.68 + 0.56 * crag) * mix(0.72, 1.08, crevice) * (1.0 + 0.18 * ledge);
+
+      // Keep lush subalpine forest intact on moderate vegetated slopes; expose bare rock on cliffs & above treeline.
+      float vegKeep = green * smoothstep(0.54, 0.78, geomN.y) * (1.0 - alpineRock);
+      float cliffWeight = cliffSlope * 0.86 * cliffDistFade * (1.0 - vegKeep * 0.74);
+      float alpineWeight = alpineRock * mix(0.62, 0.88, fujiProx) * mix(0.45, 1.0, cliffDistFade);
+      float rockMix = clamp(max(cliffWeight, alpineWeight), 0.0, 0.92);
+      albedo = mix(albedo, rockCol, rockMix);
+
+      // Carve crisp 3D cliff ridges & bedding ledges into the lighting normal before snow & sun shading.
+      float rBump = (strataFine - 0.5) * 0.52 + (crackVert - 0.5) * 0.38;
+      vec3 cliffTangent = normalize(mix(vec3(0.78, 0.62, 0.0), vec3(0.0, 0.62, 0.78), triW));
+      n = normalize(n + cliffTangent * (rBump * rockMix * fineFade * 0.42));
     }
 
     // Crisp 2 m elevation terrace contour shading (-6% step bands), anti-aliased by fwidth(vElev).
