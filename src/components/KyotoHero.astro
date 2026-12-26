@@ -575,9 +575,10 @@ const kuasGalleryHref =
   </aside>
 
   <aside class="bird-hud" data-bird-hud data-vehicle="eagle" aria-label={en ? 'Flight controls' : 'フライト操作'} hidden>
-    <div class="flight-vehicle-seg" role="group" data-vehicle-group aria-label={en ? 'Choose vehicle' : '機体を選択'}>
+    <div class="flight-vehicle-seg" role="group" data-vehicle-group aria-label={en ? 'Choose vehicle or cat view' : '視点・機体を選択'}>
       <button type="button" class="flight-seg-btn" data-flight-vehicle="eagle" aria-pressed="true">{en ? 'Eagle' : 'ワシ'}</button>
       <button type="button" class="flight-seg-btn" data-flight-vehicle="airliner" aria-pressed="false">{en ? 'Airliner' : '旅客機'}</button>
+      <button type="button" class="flight-seg-btn" data-flight-vehicle="cat" aria-pressed="false">{en ? 'Cat' : 'ネコ'}</button>
     </div>
     <div class="flight-eagle-ctrls" data-eagle-ctrls>
       <label class="bird-speed">

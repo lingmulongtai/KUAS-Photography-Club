@@ -1021,19 +1021,23 @@ export async function startHome(driver?: SceneDriver) {
     const soundMps = 340.294 * Math.sqrt(tempK / 288.15);
     return soundMps > 1 ? speedMps / soundMps : 0;
   };
-  const syncCameraViewButton = (isAirliner: boolean, camMode: FlightCameraModeExt) => {
+  const syncCameraViewButton = (vehicle: FlightVehicle, camMode: FlightCameraModeExt) => {
     if (!airlinerCamBtn) return;
     const isFirstPerson = camMode === 'cockpit' || camMode === 'first-person';
     setText(
       airlinerCamBtn,
-      isAirliner
+      vehicle === 'airliner'
         ? (en ? (isFirstPerson ? 'Cockpit' : 'Chase') : (isFirstPerson ? 'コクピット' : '追尾'))
-        : (en ? (isFirstPerson ? 'Eagle Eye' : 'Chase') : (isFirstPerson ? 'ワシ目線' : '追尾')),
+        : vehicle === 'cat'
+          ? (en ? (isFirstPerson ? 'Cat Eye' : 'Chase') : (isFirstPerson ? '猫目線' : '追尾'))
+          : (en ? (isFirstPerson ? 'Eagle Eye' : 'Chase') : (isFirstPerson ? 'ワシ目線' : '追尾')),
     );
     setAttr(airlinerCamBtn, 'aria-pressed', String(isFirstPerson));
-    const tip = isAirliner
+    const tip = vehicle === 'airliner'
       ? (en ? 'Toggle Chase / Cockpit view (V)' : '追尾 / コクピット視点切替 (V)')
-      : (en ? 'Toggle Chase / Eagle Eye view (V)' : '追尾 / ワシ目線切替 (V)');
+      : vehicle === 'cat'
+        ? (en ? 'Toggle Chase / Cat Eye (34 cm) view (V)' : '追尾 / 猫目線(34cm)切替 (V)')
+        : (en ? 'Toggle Chase / Eagle Eye view (V)' : '追尾 / ワシ目線切替 (V)');
     if (airlinerCamBtn.title !== tip) airlinerCamBtn.title = tip;
   };
   const renderFlightHud = (snap: FlightHudSnapshot | null) => {
@@ -1041,11 +1045,12 @@ export async function startHome(driver?: SceneDriver) {
     const ext = snap as FlightHudSnapshotExt | null;
     const active = Boolean(snap && snap.flying);
     const isAirliner = active && snap!.vehicle === 'airliner';
+    const isCat = active && snap!.vehicle === 'cat';
     const camMode: FlightCameraModeExt = ext?.cameraMode ?? 'chase';
     if (hero.classList.contains('is-airliner') !== isAirliner) {
       hero.classList.toggle('is-airliner', isAirliner);
     }
-    const nextVehicle = isAirliner ? 'airliner' : 'eagle';
+    const nextVehicle: FlightVehicle = isAirliner ? 'airliner' : isCat ? 'cat' : 'eagle';
     if (birdHud && birdHud.dataset.vehicle !== nextVehicle) birdHud.dataset.vehicle = nextVehicle;
     vehicleBtns.forEach((btn) => {
       const v = btn.dataset.flightVehicle as FlightVehicle | undefined;
@@ -1054,7 +1059,7 @@ export async function startHome(driver?: SceneDriver) {
     setHidden(eagleCtrls, isAirliner);
     setHidden(airlinerCtrls, !isAirliner);
     setHidden(flightApproachHud, !isAirliner);
-    syncCameraViewButton(isAirliner, active ? camMode : 'chase');
+    syncCameraViewButton(nextVehicle, active ? camMode : 'chase');
 
     if (!active || !snap || !ext) {
       setHidden(flightPfdHud, true);
@@ -1088,6 +1093,20 @@ export async function startHome(driver?: SceneDriver) {
       setHidden(flightTouchdownCard, true);
       setHidden(flightNavRow, true);
       syncMinimapFlightPlan(null);
+      if (isCat) {
+        if (eagleLandBtn) {
+          setText(eagleLandBtn, en ? 'Jump' : 'ジャンプ');
+          setAttr(eagleLandBtn, 'aria-pressed', String(snap.eaglePhase !== 'landed'));
+        }
+        setText(birdBoostBtn, en ? 'Dash' : 'ダッシュ');
+        if (birdBrakeBtn) setHidden(birdBrakeBtn, true);
+        if (eagleBadge) {
+          setText(eagleBadge, en ? 'CAT VIEW · 35cm' : '猫目線 · 地上35cm');
+          eagleBadge.classList.remove('is-thermal');
+          setHidden(eagleBadge, false);
+        }
+        return;
+      }
       const perched = snap.eaglePhase === 'landed';
       const flaring = snap.eaglePhase === 'flaring';
       if (eagleLandBtn) {
@@ -1491,6 +1510,7 @@ export async function startHome(driver?: SceneDriver) {
       const v = btn.dataset.flightVehicle;
       if (v === 'eagle') btn.textContent = en ? 'Eagle' : 'ワシ';
       else if (v === 'airliner') btn.textContent = en ? 'Airliner' : '旅客機';
+      else if (v === 'cat') btn.textContent = en ? 'Cat' : 'ネコ';
     });
     if (airlinerWarpBtn) {
       airlinerWarpBtn.textContent = en ? 'Warp' : '高速巡航';
@@ -3486,7 +3506,7 @@ export async function startHome(driver?: SceneDriver) {
     };
     eagleLandBtn.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
-      if (lastFlightSnap?.vehicle === 'eagle' && lastFlightSnap.eaglePhase === 'landed') {
+      if (lastFlightSnap?.vehicle === 'cat' || (lastFlightSnap?.vehicle === 'eagle' && lastFlightSnap.eaglePhase === 'landed')) {
         demo?.triggerFlightTakeoff();
         return;
       }
@@ -3499,7 +3519,7 @@ export async function startHome(driver?: SceneDriver) {
       eagleLandBtn.addEventListener(ev, releaseEagleBrake);
     }
     eagleLandBtn.addEventListener('click', (e) => {
-      if (lastFlightSnap?.vehicle === 'eagle' && lastFlightSnap.eaglePhase === 'landed') {
+      if (e.detail === 0 && (lastFlightSnap?.vehicle === 'cat' || (lastFlightSnap?.vehicle === 'eagle' && lastFlightSnap.eaglePhase === 'landed'))) {
         demo?.triggerFlightTakeoff();
       }
       if (e.detail > 0) eagleLandBtn.blur();
