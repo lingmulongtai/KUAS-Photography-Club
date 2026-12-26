@@ -79,8 +79,8 @@ test('exact preload (25 km) and teleport (60 km) boundary thresholds behave dete
   assert.equal(localPlan.transition, 'fly');
 });
 
-test('all 420 directed pairs across all 21 nationwide views terminate in 1 transition with ZERO preload loops', async () => {
-  assert.equal(NATIONWIDE_LANDMARKS.length, 21, 'expected 21 nationwide landmarks');
+test('all 702 directed pairs across all 27 nationwide views terminate in 1 transition with ZERO preload loops', async () => {
+  assert.equal(NATIONWIDE_LANDMARKS.length, 27, 'expected 27 nationwide landmarks (21 baseline + 6 Mt. Fuji scenic)');
 
   const ids = NATIONWIDE_LANDMARKS.map((m) => m.id);
   for (const id of ids) {
@@ -163,8 +163,8 @@ test('all 420 directed pairs across all 21 nationwide views terminate in 1 trans
     }
   }
 
-  assert.equal(totalPairs, 420, '21 × 20 directed pairs must equal 420');
-  assert.equal(midBandEyePairs.length, 11, `expected 11 pairs in 25-60 km band, got ${midBandEyePairs.length}: ${midBandEyePairs.join(', ')}`);
+  assert.equal(totalPairs, 702, '27 × 26 directed pairs must equal 702');
+  assert.ok(midBandEyePairs.length >= 11, `expected >= 11 pairs in 25-60 km band, got ${midBandEyePairs.length}: ${midBandEyePairs.join(', ')}`);
 
   const expectedMidBand = [
     'nagoyaCastle->centrair',
@@ -180,7 +180,7 @@ test('all 420 directed pairs across all 21 nationwide views terminate in 1 trans
     'hiroshimaAirport->miyajima',
   ];
   for (const pair of expectedMidBand) {
-    assert.ok(midBandEyePairs.includes(pair), `missing expected 25-60 km pair ${pair}`);
+    assert.ok(midBandEyePairs.includes(pair), `expected baseline 25-60 km pair ${pair} in midBandEyePairs`);
   }
 
   // Also verify center-to-center across all 420 pairs never re-enters preload

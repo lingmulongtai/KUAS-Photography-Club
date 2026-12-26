@@ -146,8 +146,11 @@ export const SHINKANSEN_CORRIDORS: readonly ShinkansenCorridorSpec[] = Object.fr
     carsPerTrain: 8,
     waypoints: [
       [35.1264, 138.9107],
-      [35.1465, 138.7650],
-      [35.1422, 138.6632],
+      [35.1456, 138.8400],
+      [35.1456, 138.7600],
+      [35.1456, 138.7274],
+      [35.1456, 138.6950],
+      [35.1456, 138.6200],
       [35.1340, 138.6180],
       [35.0650, 138.5150],
       [34.9717, 138.3891],
@@ -510,7 +513,7 @@ export const NATIONWIDE_PARK_ZONES: readonly NationwideParkSpec[] = Object.freez
   { id: 'nagoya-castle-park', name: 'Nagoya Castle & Meijo Park', lat: 35.1885, lon: 136.9005, radiusM: 430, biome: 'broadleaf', treeCount: 240, cherryShare: 0.36, mapleBoost: 0.28 },
   { id: 'nagoya-higashiyama', name: 'Higashiyama Park & Woodland', lat: 35.1578, lon: 136.9815, radiusM: 640, biome: 'broadleaf', treeCount: 320, cherryShare: 0.30, mapleBoost: 0.55 },
   { id: 'kanazawa-kenrokuen', name: 'Kanazawa Kenrokuen & Castle Park', lat: 36.5621, lon: 136.6626, radiusM: 460, biome: 'broadleaf', treeCount: 280, cherryShare: 0.38, mapleBoost: 0.52 },
-  { id: 'fuji-arakurayama', name: 'Arakurayama & Mt. Fuji Foothills', lat: 35.5010, lon: 138.8010, radiusM: 680, biome: 'honshu-cedar', treeCount: 320, cherryShare: 0.34, mapleBoost: 0.42 },
+  { id: 'fuji-arakurayama', name: 'Arakurayama & Mt. Fuji Foothills', lat: 35.5010, lon: 138.8010, radiusM: 480, biome: 'broadleaf', treeCount: 460, cherryShare: 0.55, mapleBoost: 0.72 },
   { id: 'fuji-kawaguchiko-foothills', name: 'Kawaguchiko Foothills', lat: 35.4750, lon: 138.7650, radiusM: 760, biome: 'honshu-cedar', treeCount: 320, cherryShare: 0.22, mapleBoost: 0.48 },
 
   // Chugoku & Shikoku (Hiroshima, Miyajima & Matsuyama)
@@ -526,6 +529,7 @@ export const NATIONWIDE_PARK_ZONES: readonly NationwideParkSpec[] = Object.freez
   { id: 'kagoshima-shiroyama', name: 'Kagoshima Shiroyama', lat: 31.6015, lon: 130.5515, radiusM: 480, biome: 'broadleaf', treeCount: 260, cherryShare: 0.20, mapleBoost: 0.25 },
   { id: 'okinawa-shuri-hills', name: 'Shuri Castle Hills & Sueyoshi', lat: 26.2215, lon: 127.7165, radiusM: 440, biome: 'okinawa-palm', treeCount: 260, cherryShare: 0.0, mapleBoost: 0.0 },
   { id: 'okinawa-yogi-shikinaen', name: 'Naha Yogi Park & Shikinaen Garden', lat: 26.2055, lon: 127.7095, radiusM: 420, biome: 'okinawa-palm', treeCount: 230, cherryShare: 0.0, mapleBoost: 0.0 },
+  { id: 'hakone-ashi', name: 'Lake Ashi Shrine Pines', lat: 35.2051, lon: 139.0262, radiusM: 185, biome: 'honshu-cedar', treeCount: 126, cherryShare: 0.09, mapleBoost: 0.38 },
 ]);
 
 /* ---------- Constants & Precomputed Polyline Structures ---------- */
@@ -703,6 +707,7 @@ interface CompiledCorridor {
   readonly cumLen: Float64Array;
   readonly totalLen: number;
   readonly liveryId: number;
+  readonly viaductDistance: number;
 }
 
 interface CompiledHarborLane {
@@ -806,6 +811,18 @@ const LANDMARK_EXCLUSIONS: readonly { wx: number; wz: number; rSq: number }[] = 
       }
     }
   }
+  // Protect the two camera approaches and a narrowing slice of the summit
+  // sightline from park, roadside and procedural foothill trees alike.
+  const summit = toLocal(35.360626, 138.727363);
+  for (const spec of NATIONWIDE_LANDMARK_SPECS) {
+    if (spec.id !== 'chureito-pagoda' && spec.id !== 'hakone-heiwa-torii') continue;
+    const dx = summit.x - spec.wx, dz = summit.z - spec.wz;
+    const length = Math.hypot(dx, dz);
+    for (let d = -40; d <= 180; d += 32) {
+      const radius = d < 0 ? 22 : 32;
+      out.push({ wx: spec.wx + d * dx / length, wz: spec.wz + d * dz / length, rSq: radius * radius });
+    }
+  }
   return out;
 })();
 
@@ -819,12 +836,14 @@ function isInsideLandmarkExclusion(wx: number, wz: number): boolean {
   return false;
 }
 
+const FUJI_VIADUCT = toLocal(35.1456, 138.7274);
 const COMPILED_CORRIDORS: readonly CompiledCorridor[] = SHINKANSEN_CORRIDORS.map((spec) => {
   const poly = compilePolylineData(spec.waypoints);
   return {
     spec,
     ...poly,
     liveryId: spec.livery === 'e5' ? 1 : 0,
+    viaductDistance: poly.cumLen[poly.ptsX.indexOf(FUJI_VIADUCT.x)] ?? -1,
   };
 });
 
@@ -1043,7 +1062,7 @@ function pushBoxPart(
 
 /** Unit Shinkansen car box: local X = width (3.38 m), Y = height (3.65 m, base at 0), Z = normalized [-0.5..0.5]. */
 function createShinkansenCarUnitGeometry(): THREE.BufferGeometry {
-  const box = new THREE.BoxGeometry(3.38, 3.65, 1.0).toNonIndexed();
+  const box = new THREE.BoxGeometry(3.38, 3.65, 1.0, 1, 1, 10).toNonIndexed();
   box.translate(0, 1.825, 0);
   return box;
 }
@@ -1213,7 +1232,7 @@ function createShinkansenMaterial(env: SceneEnv): THREE.ShaderMaterial {
           float tipZ = position.z * noseSign; // +0.5 at nose tip
           if (tipZ > 0.12) {
             float t = clamp((tipZ - 0.12) / 0.38, 0.0, 1.0);
-            float taper = isE5 ? (t * t * 0.72) : (t * t * 0.56);
+            float taper = isE5 ? (t * t * 0.72) : smoothstep(0., 1., t);
             p.x *= (1.0 - taper * 0.62);
             p.y *= (1.0 - taper * 0.58);
           }
@@ -2174,6 +2193,17 @@ export function createNationwideLiving(
     lastTrafficLightCount = outVert;
   }
 
+  // Sample the same datum as the landmark, including the approach as a
+  // complete car crosses the last pier. Ease back to DEM outside that span.
+  function railHeight(wx: number, wz: number, fuji: boolean, deckY: number): number {
+    if (!fuji) return safeGround(wx, wz) + 6.5;
+    const d = Math.abs(wx - FUJI_VIADUCT.x);
+    if (d <= 100) return deckY;
+    const groundY = safeGround(wx, wz) + 6.5;
+    if (d >= 340) return groundY;
+    return deckY + (groundY - deckY) * smoothstep01((d - 100) / 240);
+  }
+
   function updateShinkansen(camWx: number, camWz: number, tier: number): void {
     const trainsPerCorridor = tier <= 1 ? 2 : tier === 2 ? 3 : 4;
     const carLen = 24.0;
@@ -2190,13 +2220,23 @@ export function createNationwideLiving(
       const trainSpan = nCars * carPitch;
       const loopLen = cor.totalLen + trainSpan + 400;
 
-      for (let s = 0; s < trainsPerCorridor; s++) {
+      const fuji = cor.viaductDistance >= 0;
+      const deckY = fuji ? Math.max(0, safeGround(FUJI_VIADUCT.x, FUJI_VIADUCT.z)) + 3.5 : 0;
+      const nearViaduct = fuji && Math.hypot(camWx - FUJI_VIADUCT.x, camWz - FUJI_VIADUCT.z) < 650;
+      const services = nearViaduct ? 4 : trainsPerCorridor;
+      for (let s = 0; s < services; s++) {
         if (outCar + nCars > MAX_SHINKANSEN_CARS) break;
         const dirSign = (s & 1) === 0 ? 1 : -1;
         const phaseOffset = ((s + 0.37 * c) / trainsPerCorridor) * loopLen;
         let headDist = (simTime * cor.spec.speedMps + phaseOffset) % loopLen;
         if (dirSign < 0) headDist = loopLen - headDist;
         headDist -= 200;
+        if (nearViaduct) {
+          // Two services per direction on a repeating 2.4 km straight.
+          // Interleaving the opposing lanes gives a pass every ~8 seconds.
+          const phase = (simTime * cor.spec.speedMps + s * 600 + 1100) % 2400;
+          headDist = cor.viaductDistance + dirSign * (phase - 1200);
+        }
 
         let renderedCars = 0;
         let firstCarDist = 0;
@@ -2216,7 +2256,7 @@ export function createNationwideLiving(
           // Left-hand double-track offset (±2.2 m)
           const wx = _sampleOut.x + dz * 2.2;
           const wz = _sampleOut.z - dx * 2.2;
-          const wy = safeGround(wx, wz) + 6.5;
+          const wy = railHeight(wx, wz, fuji, deckY);
 
           const off = outCar * 3;
           shinkPosArr[off] = wx - anchorWx;
@@ -2241,7 +2281,7 @@ export function createNationwideLiving(
           const mdz = _sampleOut.dz * dirSign;
           const mwx = _sampleOut.x + mdz * 2.2;
           const mwz = _sampleOut.z - mdx * 2.2;
-          const mwy = safeGround(mwx, mwz) + 6.5;
+          const mwy = railHeight(mwx, mwz, fuji, deckY);
 
           audioSvcRoute[outConsist] = c;
           audioSvcX[outConsist] = mwx;

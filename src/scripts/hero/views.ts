@@ -59,7 +59,21 @@ const RAINBOW_BRIDGE=toLocal(35.636564,139.763150); // お台場・レインボ�
 const HANEDA=toLocal(35.549393,139.779839); // 羽田空港 (HND)
 const NARITA=toLocal(35.771987,140.392850); // 成田国際空港 (NRT)
 const YOKOHAMA=toLocal(35.454954,139.631386); // 横浜みなとみらい（ランドマークタワー）
-const CHUREITO_FUJI_VIEW=toLocal(35.5045,138.8025); // 新倉山（忠霊塔）から望む富士山 (3,776 m)
+export const FUJI_SUMMIT = toLocal(35.360626, 138.727363);
+const CHUREITO = toLocal(35.5013, 138.8014);
+const CHUREITO_FUJI_VIEW = ahead(CHUREITO, 34, 28);
+
+function bearingTo(from: ViewDef['eye'], to: ViewDef['eye']) {
+  return (Math.atan2(to.x - from.x, from.z - to.z) / RAD + 360) % 360;
+}
+
+// Back away from the subject along the summit sightline so the two stay aligned.
+function fujiView(lat: number, lon: number, distance: number, above: number, pitch: number, sweep: number) {
+  const subject = toLocal(lat, lon);
+  const eye = ahead(subject, bearingTo(subject, FUJI_SUMMIT) + 180, distance);
+  return { eye, ref: eye, above, pitch, bearing: bearingTo(eye, FUJI_SUMMIT), sweep: [-sweep, sweep] as const };
+}
+
 const NAGOYA_CASTLE=toLocal(35.185587,136.899092); // 名古屋城 天守
 const CENTRAIR=toLocal(34.858414,136.805408); // 中部国際空港セントレア (NGO)
 const SAPPORO=toLocal(43.061108,141.356380); // 札幌・大通公園（さっぽろテレビ塔）
@@ -107,7 +121,14 @@ export const NATIONWIDE_LANDMARKS = [
   { id: 'narita', ja: '成田国際空港', en: 'Narita International Airport', lat: 35.771987, lon: 140.392850, region: 'kanto', pref: '12', nationwide: true },
   { id: 'yokohama', ja: '横浜みなとみらい', en: 'Yokohama Minato Mirai', lat: 35.454954, lon: 139.631386, region: 'kanto', pref: '14', nationwide: true },
   // Chubu
-  { id: 'mtFuji', ja: '富士山・河口湖', en: 'Mt. Fuji · Lake Kawaguchi', lat: 35.360626, lon: 138.727363, region: 'chubu', pref: '19', nationwide: true },
+  // The 3D mountain label stays on the summit. The atlas uses the observation deck.
+  { id: 'mtFuji', ja: '富士山・忠霊塔（新倉山）', en: 'Mt. Fuji · Chureito Pagoda', lat: 35.360626, lon: 138.727363, region: 'chubu', pref: '19', nationwide: true },
+  { id: 'kawaguchikoLawson', ja: '河口湖駅前ローソン・富士山', en: 'Kawaguchiko Lawson · Mt. Fuji', lat: 35.4988, lon: 138.7689, region: 'chubu', pref: '19', nationwide: true },
+  { id: 'fujiHoncho', ja: '富士本町通り・富士山ストリート', en: 'Fuji Honcho Street · Mt. Fuji', lat: 35.1615, lon: 138.6762, region: 'chubu', pref: '22', nationwide: true },
+  { id: 'hakoneTorii', ja: '箱根神社・平和の鳥居（芦ノ湖）', en: 'Hakone Heiwa-no-Torii · Lake Ashi', lat: 35.2028, lon: 139.0222, region: 'chubu', pref: '14', nationwide: true },
+  { id: 'fujiBenifuji', ja: '本栖湖・紅富士（逆さ富士）', en: 'Lake Motosu · Red Mt. Fuji', lat: 35.4755, lon: 138.5735, region: 'chubu', pref: '19', nationwide: true },
+  { id: 'fujiShinkansen', ja: '富士山 × 東海道新幹線', en: 'Mt. Fuji · Tokaido Shinkansen', lat: 35.1456, lon: 138.7274, region: 'chubu', pref: '22', nationwide: true },
+  { id: 'fujiUnkai', ja: '富士山・朝焼け雲海', en: 'Mt. Fuji · Sea of Clouds', lat: 35.3450, lon: 138.9550, region: 'chubu', pref: '22', nationwide: true },
   { id: 'nagoyaCastle', ja: '名古屋城', en: 'Nagoya Castle', lat: 35.185587, lon: 136.899092, region: 'chubu', pref: '23', nationwide: true },
   { id: 'centrair', ja: '中部国際空港セントレア', en: 'Chubu Centrair Intl Airport', lat: 34.858414, lon: 136.805408, region: 'chubu', pref: '23', nationwide: true },
   // Hokkaido
@@ -215,8 +236,18 @@ export const VIEWS = {
   narita:{ja:'成田国際空港',en:'Narita International Airport',eye:ahead(NARITA,150,2200),ref:NARITA,above:480,bearing:330,pitch:-12,orbit:{center:NARITA,targetHeight:24}},
   /** Harbor approach framing Yokohama Landmark Tower alongside Cosmo Clock 21 on the right. */
   yokohama:{ja:'横浜みなとみらい',en:'Yokohama Minato Mirai',eye:ahead(YOKOHAMA,106,1350),ref:YOKOHAMA,above:310,bearing:286,pitch:-9,orbit:{center:YOKOHAMA,targetHeight:110}},
-  /** Elevated framing above Arakurayama's ridge & canopy: Chureito Pagoda below-left, Fujiyoshida valley, and Mt. Fuji rising center-right. */
-  mtFuji:{ja:'富士山・河口湖',en:'Mt. Fuji · Lake Kawaguchi',eye:CHUREITO_FUJI_VIEW,ref:CHUREITO_FUJI_VIEW,above:80,bearing:198.5,sweep:[-16,16],pitch:0.4},
+  // Split the opening frame between the summit on the left and the pagoda on the right.
+  mtFuji: {
+    ja: '富士山・忠霊塔（新倉山）', en: 'Mt. Fuji · Chureito Pagoda',
+    eye: CHUREITO_FUJI_VIEW, ref: CHUREITO_FUJI_VIEW, above: 7.5, pitch: 0.5, sweep: [-16, 16],
+    bearing: bearingTo(CHUREITO_FUJI_VIEW, FUJI_SUMMIT) * 0.62 + bearingTo(CHUREITO_FUJI_VIEW, CHUREITO) * 0.38,
+  },
+  kawaguchikoLawson: { ja: '河口湖駅前ローソン・富士山', en: 'Kawaguchiko Lawson · Mt. Fuji', ...fujiView(35.4988, 138.7689, 36, 2.9, 5.5, 14) },
+  fujiHoncho: { ja: '富士本町通り・富士山ストリート', en: 'Fuji Honcho Street · Mt. Fuji', ...fujiView(35.1615, 138.6762, 44, 4.2, 4.5, 10) },
+  hakoneTorii: { ja: '箱根神社・平和の鳥居（芦ノ湖）', en: 'Hakone Heiwa-no-Torii · Lake Ashi', ...fujiView(35.2028, 139.0222, 40, 2.8, 0.2, 15) },
+  fujiBenifuji: { ja: '本栖湖・紅富士（逆さ富士）', en: 'Lake Motosu · Red Mt. Fuji', ...fujiView(35.4755, 138.5735, 0, 14, 2.0, 18) },
+  fujiShinkansen: { ja: '富士山 × 東海道新幹線', en: 'Mt. Fuji · Tokaido Shinkansen', ...fujiView(35.1456, 138.7274, 42, 3.8, 3.0, 15), bearing: 0 },
+  fujiUnkai: { ja: '富士山・朝焼け雲海', en: 'Mt. Fuji · Sea of Clouds', ...fujiView(35.3450, 138.9550, 0, 1360, 0.4, 20) },
   nagoyaCastle:{ja:'名古屋城',en:'Nagoya Castle',eye:ahead(NAGOYA_CASTLE,210,560),ref:NAGOYA_CASTLE,above:180,bearing:30,pitch:-15,orbit:{center:NAGOYA_CASTLE,targetHeight:36}},
   centrair:{ja:'中部国際空港セントレア',en:'Chubu Centrair Intl Airport',eye:ahead(CENTRAIR,145,2100),ref:CENTRAIR,above:450,bearing:325,pitch:-12,orbit:{center:CENTRAIR,targetHeight:22}},
   sapporo:{ja:'札幌・大通公園',en:'Sapporo · Odori Park',eye:ahead(SAPPORO,265,920),ref:SAPPORO,above:240,bearing:85,pitch:-12,orbit:{center:SAPPORO,targetHeight:75}},
@@ -235,6 +266,14 @@ export const VIEWS = {
 } satisfies Record<string, ViewDef>;
 
 export type HeroView = keyof typeof VIEWS;
+
+/** Optional local minutes after midnight for the light in each composition. */
+export const VIEW_SUGGESTED_TIME_MIN: Partial<Record<HeroView, number>> = {
+  fujiUnkai: 5 * 60 + 25,
+  fujiBenifuji: 5 * 60 + 15,
+  hakoneTorii: 7 * 60 + 30,
+};
+
 export type HeroDestination = 'campus' | HeroView;
 
 export interface NationwideRegionMeta {
@@ -280,7 +319,7 @@ export interface NationwideViewMarker {
   isAirport: boolean;
 }
 
-/** All 21 nationwide viewpoints with WGS84 + hero-local coordinates and localized region labels. */
+/** Nationwide viewpoints with WGS84 + hero-local coordinates and localized region labels. */
 export const NATIONWIDE_VIEW_MARKERS: readonly NationwideViewMarker[] = NATIONWIDE_LANDMARKS.map((m) => {
   const key = m.id as HeroView;
   const local = toLocal(m.lat, m.lon);
@@ -332,7 +371,10 @@ const makeNationwideGroup = (
 /** Grouped nationwide viewpoints outside Kansai for structured spot-picker `<optgroup>` & Japan Atlas rendering. */
 export const NATIONWIDE_VIEW_GROUPS: readonly NationwideSpotGroup[] = [
   makeNationwideGroup('kanto', ['tokyoSkytree', 'tokyoTower', 'shibuya', 'rainbowBridge', 'haneda', 'narita', 'yokohama']),
-  makeNationwideGroup('chubu', ['mtFuji', 'nagoyaCastle', 'centrair']),
+  makeNationwideGroup('chubu', [
+    'mtFuji', 'kawaguchikoLawson', 'fujiHoncho', 'hakoneTorii', 'fujiBenifuji', 'fujiShinkansen', 'fujiUnkai',
+    'nagoyaCastle', 'centrair',
+  ]),
   makeNationwideGroup('hokkaido', ['sapporo', 'newChitose', 'hakodate']),
   makeNationwideGroup('tohoku', ['sendai', 'sendaiAirport']),
   makeNationwideGroup('chugoku', ['miyajima', 'hiroshimaAirport']),
@@ -393,7 +435,13 @@ const SPOT_SEARCH_ALIASES: Partial<Record<string, string>> = {
   hiroshimaAirport: 'HIJ 広島 Hiroshima',
   fukuokaAirport: 'FUK 福岡 Fukuoka',
   nahaAirport: 'OKA 那覇 沖縄 Naha Okinawa',
-  mtFuji: 'Fuji 富士 忠霊塔 Chureito Yamanashi 山梨',
+  mtFuji: 'Fuji 富士 忠霊塔 新倉山浅間公園 五重塔 富士吉田 Chureito Arakurayama Fujiyoshida Yamanashi 山梨',
+  kawaguchikoLawson: 'Lawson ローソン コンビニ 河口湖駅 Kawaguchiko Fuji 富士 山梨',
+  fujiHoncho: '本町通り 富士市 富士駅 静岡 Honcho Street Fuji City Shizuoka',
+  hakoneTorii: '富士山 鳥居 箱根 芦ノ湖 神奈川 Hakone Shrine Torii Ashinoko Fuji',
+  fujiBenifuji: '本栖湖 紅富士 逆さ富士 千円札 1000円 Motosuko Benifuji reflection Fuji',
+  fujiShinkansen: '新幹線 N700S 東海道 コスモス 静岡 Shinkansen bullet train cosmos Fuji',
+  fujiUnkai: '雲海 朝焼け 御坂 甘利山 富士山 Unkai dawn sunrise Misaka Amari Fuji',
   shibuya: '109 Scramble 渋谷 Tokyo 東京',
   yokohama: 'Cosmo Clock 21 みなとみらい Kanagawa 神奈川',
   rainbowBridge: 'Odaiba Fuji TV お台場 Tokyo 東京',

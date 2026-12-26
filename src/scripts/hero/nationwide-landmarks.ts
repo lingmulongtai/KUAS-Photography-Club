@@ -89,6 +89,17 @@ function clamp01(t: number): number {
   return t < 0 ? 0 : t > 1 ? 1 : t;
 }
 
+// Local -Z looks at the summit, hence the front (+Z) points back at the
+// photographer. Convert Kyoto-plane deltas to the render scale at the site.
+function fujiBackdropYaw(lat: number, lon: number): number {
+  const summit = toLocal(35.360626, 138.727363);
+  const site = toLocal(lat, lon);
+  const [mx, mz] = tileMetresPerDegree(lat);
+  return Math.atan2((site.x - summit.x) * mx / M_PER_DEG_LON, (site.z - summit.z) * mz / M_PER_DEG_LAT);
+}
+
+const HONCHO_YAW = fujiBackdropYaw(35.1615, 138.6762);
+
 /** Geographic yaw orientation (radians, right-handed Y-up) applied at mesh mount so geometry keeps strict cardinal normals. */
 const LANDMARK_YAW_RAD: Partial<Record<NationwideLandmarkId, number>> = {
   // Shibaura (NW) -> Daiba (SE) crossing across Tokyo Bay (~26.5 deg SE)
@@ -105,6 +116,9 @@ const LANDMARK_YAW_RAD: Partial<Record<NationwideLandmarkId, number>> = {
   'itsukushima-shrine': 0.61,
   // Chureito Pagoda angled naturally on Arakurayama ridge overlooking Mt. Fuji
   'chureito-pagoda': 0.42,
+  'kawaguchiko-lawson': fujiBackdropYaw(35.4988, 138.7689), // NNE facade, SSW view
+  'hakone-heiwa-torii': fujiBackdropYaw(35.2028, 139.0222),
+  'fuji-honcho-street': HONCHO_YAW,
 };
 
 /** Generate geographic `exclusionPoints` along a rotated local metric offset list `([localX, localZ, radiusM])`. */
@@ -235,6 +249,29 @@ export const NATIONWIDE_LANDMARK_SPECS: readonly NationwideLandmarkSpec[] = Obje
     exclusionPoints: ITSUKUSHIMA_SHRINE_EXCLUSION_POINTS,
   }),
   makeSpec('chureito-pagoda', 'Chubu', '忠霊塔（新倉山浅間公園）', 'Chureito Pagoda', 35.5013, 138.8014, 19.5, 35),
+  makeSpec('kawaguchiko-lawson', 'Chubu', '河口湖駅前ローソン', 'Kawaguchiko Station Lawson', 35.4988, 138.7689, 4.8, 38, {
+    exclusionPoints: makeLocalExclusionPoints(35.4988, 138.7689, fujiBackdropYaw(35.4988, 138.7689), [
+      [0, -42, 34], [0, 28, 28],
+    ]),
+  }),
+  makeSpec('hakone-heiwa-torii', 'Kanto', '箱根神社 平和の鳥居', 'Hakone Shrine Heiwa-no-Torii', 35.2028, 139.0222, 12.2, 34, {
+    exclusionPoints: makeLocalExclusionPoints(35.2028, 139.0222, fujiBackdropYaw(35.2028, 139.0222), [
+      [48, -10, 42], [90, -20, 48],
+    ]),
+  }),
+  makeSpec('fuji-honcho-street', 'Chubu', '富士本町通り', 'Fuji Honcho Street', 35.1615, 138.6762, 28, 68, {
+    exclusionPoints: makeLocalExclusionPoints(35.1615, 138.6762, HONCHO_YAW, [
+      [0, -82, 34], [0, -55, 28], [0, -27, 26], [0, 0, 26], [0, 27, 26], [0, 55, 28],
+    ]),
+  }),
+  makeSpec('fuji-shinkansen-viaduct', 'Chubu', '富士山と東海道新幹線', 'Fuji Shinkansen Viaduct', 35.1456, 138.7274, 8.5, 65, {
+    exclusionPoints: makeLocalExclusionPoints(35.1456, 138.7274, 0, [
+      [-70, 0, 32], [-35, 0, 32], [0, 0, 36], [35, 0, 32], [70, 0, 32],
+      [-55, 55, 58], [0, 62, 68], [55, 55, 58], [0, 105, 55],
+      [-90, -70, 58], [0, -70, 68], [90, -70, 58],
+      [-60, -145, 68], [0, -145, 78], [60, -145, 68],
+    ]),
+  }),
 ]);
 
 const SPEC_BY_ID = new Map<NationwideLandmarkId, NationwideLandmarkSpec>(
@@ -478,6 +515,51 @@ export function buildNationwideLandmarkColliders(
         obb(0, 0, 4.4, 4.4, 2.2, 15.8),
         cyl(0, 0, 1.0, 15.8, 19.6),
       ];
+    case 'kawaguchiko-lawson':
+      return [
+        obb(0, 8.125, 14.625, 14.5, -4, 0.25),
+        obb(0, -0.375, 11.125, 5.75, 0.25, 3.25),
+        obb(0, 0, 11.375, 6.375, 3.25, 4.75, true),
+      ];
+    case 'hakone-heiwa-torii': {
+      const gate = [
+        obb(0, 0, 7.375, 0.375, 7.75, 8.5, true),
+        obb(0, 0, 0.875, 0.625, 8.5, 10.25, true),
+        obb(0, 0, 8.875, 0.875, 10.25, 12.25, true),
+      ];
+      for (const x of [-4.75, 4.75]) {
+        gate.push(obb(x, 0, 0.625, 0.625, -6, 10.75));
+        for (const z of [-2.5, 2.5]) gate.push(obb(x, z, 0.5, 0.5, -6, 6));
+        for (const y of [2, 4]) gate.push(obb(x, 0, 0.375, 3.375, y, y + 0.5, true));
+      }
+      return gate;
+    }
+    case 'fuji-honcho-street': {
+      const street = [obb(0, 0, 18.25, 54.75, -5, 0.5), obb(-4.825, 13.825, 2.925, 0.1, 6, 8.25, true)];
+      for (const side of [-1, 1]) {
+        for (let i = 0; i < 9; i++) {
+          const apt = side > 0 && (i === 4 || i === 5);
+          const z = -48.5 + i * 12;
+          street.push(obb(side * 13, z, 5.25, 5.75, 0.5, apt ? 26 : 8 + (i % 2) * 3));
+          if (apt) street.push(obb(14.5, z - 1.5, 1.75, 1.75, 26, 28));
+        }
+        for (let z = -49.5; z < 51; z += 20) street.push(cyl(side * 7, z, 0.32, 0.5, 12.5));
+      }
+      street.push(obb(5, 19.5, 1.25, 3.25, 0.5, 3.5));
+      return street;
+    }
+    case 'fuji-shinkansen-viaduct': {
+      const bridge = [
+        obb(0, 0, 80.25, 5.75, -5, 3.5),
+        obb(0, 8.5, 80.25, 0.75, -5, 2.5),
+        obb(0, 30, 75.25, 21.0, -5, 1.0),
+      ];
+      for (let x = -60; x <= 60; x += 24) {
+        bridge.push(obb(x, 0, 0.25, 5.25, 8.0, 8.5, true));
+        for (const z of [-5, 5]) bridge.push(cyl(x, z, 0.3, 3.0, 8.5, true));
+      }
+      return bridge;
+    }
     default: {
       const exhaustive: never = id;
       throw new Error(`Unknown nationwide landmark id: ${String(exhaustive)}`);
@@ -721,6 +803,27 @@ function getLocalLandmarkLights(id: NationwideLandmarkId, env: SceneEnv): LocalL
         { lx: -8, ly: 8, lz: -8, radius: 28, r0: 10, color: sakuraBlush },
       ];
     }
+    case 'kawaguchiko-lawson':
+      return [
+        { lx: -5, ly: 2.5, lz: 6, radius: 11, r0: 4, color: [0.94, 0.63, 0.35] },
+        { lx: 5, ly: 2.5, lz: 6, radius: 11, r0: 4, color: [0.94, 0.63, 0.35] },
+        { lx: 0, ly: 4, lz: 7, radius: 10, r0: 3, color: [0.37, 0.59, 0.98] },
+      ];
+    case 'hakone-heiwa-torii':
+      return [-4.75, 4.75].map(lx => ({ lx, ly: 5.25, lz: 2.75, radius: 9, r0: 3, color: [0.68, 0.31, 0.09] }));
+    case 'fuji-honcho-street':
+      return [
+        { lx: 5, ly: 1.25, lz: 23.5, radius: 9, r0: 3, color: [1, 0.89, 0.65] },
+        { lx: -8, ly: 2.5, lz: 18, radius: 14, r0: 5, color: [0.91, 0.45, 0.19] },
+        { lx: 8, ly: 3, lz: -14, radius: 14, r0: 5, color: [0.8, 0.37, 0.15] },
+        ...[-29.5, -9.5, 10.5, 30.5, 50.5].map((lz, i): LocalLightDef => ({
+          lx: i % 2 ? 5 : -5, ly: 6, lz, radius: 17, r0: 6, color: [0.84, 0.64, 0.4],
+        })),
+      ];
+    case 'fuji-shinkansen-viaduct':
+      return [-60, -36, -12, 12, 36, 60].map(lx => ({
+        lx, ly: 10.25, lz: 5.5, radius: 17, r0: 5, color: [0.46, 0.63, 0.82],
+      }));
     default: {
       const exhaustive: never = id;
       throw new Error(`Unknown nationwide landmark id: ${String(exhaustive)}`);
@@ -742,16 +845,22 @@ function landmarkFxMode(id: NationwideLandmarkId): number {
       return 3;
     case 'shibuya-scramble':
       return 4;
+    case 'chureito-pagoda':
+      return 5;
+    case 'fuji-honcho-street':
+      return 6;
     default:
       return 0;
   }
 }
 
 // ---------------------------------------------------------------------------
-// Unified Nationwide Landmark Shader (1 Shared WebGLProgram for All 16 Landmarks)
+// Unified Nationwide Landmark Shader (1 Shared WebGLProgram for All Landmarks)
 // ---------------------------------------------------------------------------
 
 const NATIONWIDE_LANDMARK_VERTEX_SHADER = /* glsl */ `
+  uniform float uTime;
+  uniform vec4 uLandmarkFx;
   attribute vec3 aColor;
   attribute vec4 aVoxel;
   varying vec3 vWorld;
@@ -763,10 +872,17 @@ const NATIONWIDE_LANDMARK_VERTEX_SHADER = /* glsl */ `
 
   void main() {
     vLocal = position;
+    // Inner lane cars occupy the otherwise empty space above the road surface
+    // (y=.5) and below the traffic signals. Both use the reduced-motion clock.
+    if (uLandmarkFx.x == 6. && abs(position.x) < 3.5 && position.y > .51 && position.y < 2.6) {
+      float lane = sign(position.x);
+      float phase = uTime * 7.5 + (lane > 0. ? 46. : 89.);
+      vLocal.z += lane * (mod(phase, 105.) - 52.5);
+    }
     vNormalL = normal;
     vVoxel = aVoxel;
     vColor = aColor;
-    vec4 worldPos = modelMatrix * vec4(position, 1.);
+    vec4 worldPos = modelMatrix * vec4(vLocal, 1.);
     vNormalW = normalize(mat3(modelMatrix) * normal);
     vWorld = worldPos.xyz;
     gl_Position = projectionMatrix * viewMatrix * worldPos;
@@ -779,7 +895,7 @@ const NATIONWIDE_LANDMARK_FRAGMENT_SHADER = /* glsl */ `
   ${VOXEL_SHADE_GLSL}
 
   // x = fxMode (0: standard, 1: Skytree Iki/Miyabi + searchlight, 2: Fukuoka seasonal LEDs,
-  //             3: Cosmo Clock 21 neon rim sweep, 4: Shibuya giant LED screens)
+  //             3: Cosmo Clock 21 neon rim sweep, 4: Shibuya giant LED screens, 5: Chureito trees, 6: Honcho cars)
   // y = live phase parameter (Skytree Iki->Miyabi blend in [0..1])
   uniform vec4 uLandmarkFx;
 
@@ -802,7 +918,14 @@ const NATIONWIDE_LANDMARK_FRAGMENT_SHADER = /* glsl */ `
     float fxMode = uLandmarkFx.x;
     float nightBlend = smoothstep(.05, .35, uCity);
 
-    if (fxMode > .5 && uCity > .01) {
+    if (fxMode == 5.) {
+      // Only leaf paints are green-dominant. The shared voxel pass adds snow on top.
+      if (effColor.g > max(effColor.r, effColor.b) * 1.6) {
+        float crown = smoothstep(.13, .42, effColor.g);
+        effColor = mix(effColor, mix(vec3(.59,.17,.26), vec3(1.,.74,.8), crown), uSpring);
+        effColor = mix(effColor, mix(vec3(.42,.035,.008), vec3(.98,.37,.045), crown), uAutumn);
+      }
+    } else if (fxMode > .5 && fxMode < 4.5 && uCity > .01) {
       if (fxMode < 1.5) {
         // 1. Tokyo Skytree: richly saturated Iki (pale cyan) <-> Miyabi (Edo purple) alternation
         float miyabiMix = clamp(uLandmarkFx.y, 0., 1.);
@@ -923,7 +1046,7 @@ function createNationwideLandmarkMaterial(
     side: THREE.FrontSide,
     transparent: false,
   });
-  // Every landmark shares the exact same WebGLProgram so `prepareShaders` warms all 16 at once.
+  // Every landmark shares the exact same WebGLProgram so `prepareShaders` warms all landmarks at once.
   mat.customProgramCacheKey = () => 'nationwide-voxel-landmarks-v2';
   return mat;
 }
@@ -943,7 +1066,7 @@ function rawToLandmarkGeometry(raw: RawVoxelMesh): THREE.BufferGeometry {
 }
 
 /**
- * Build a pure Three.js `BufferGeometry` for any of the 16 nationwide Japan voxel landmarks.
+ * Build a pure Three.js `BufferGeometry` for any of the 20 nationwide Japan voxel landmarks.
  * Uses strictly orthogonal faces from `voxel-mesher.ts` with per-vertex AO (`aVoxel`) and
  * linear RGB colors aliased on both `aColor` (for `createVoxelMaterial`) and `color`.
  */
@@ -966,7 +1089,7 @@ interface MountedLandmark {
 }
 
 /**
- * Creates a lazy-mounting controller for all 16 nationwide procedural voxel landmarks.
+ * Creates a lazy-mounting controller for all 20 nationwide procedural voxel landmarks.
  * - Meshes voxel landmarks off-thread in `nationwide-landmarks.worker.ts` (with clean pure-function
  *   fallback when `Worker` is unavailable).
  * - Mounts at most 1 landmark per frame from the completed-worker queue (nearest first) and calls
@@ -1012,6 +1135,8 @@ export function createNationwideLandmarks(
     fallback: number,
   ): number => {
     if (spec.waterLevel) return 0;
+    // Lake Ashi GSI DEM water surface is 724.5 m; pin the lakeside torii cleanly at water level.
+    if (spec.id === 'hakone-heiwa-torii') return 724.5;
     const raw = groundAt(spec.wx, spec.wz);
     return Number.isFinite(raw) ? Math.max(0, raw) : fallback;
   };
@@ -1255,7 +1380,9 @@ export function createNationwideLandmarks(
         let reseated = false;
         if (!spec.waterLevel) {
           const nextGroundY = resolveGroundY(spec, groundAt, existing.mountedGroundY);
-          if (Math.abs(nextGroundY - existing.mountedGroundY) > GROUND_RESEAT_EPS_M) {
+          // The live train samples this same DEM centre every frame.
+          const epsilon = spec.id === 'fuji-shinkansen-viaduct' ? 0 : GROUND_RESEAT_EPS_M;
+          if (Math.abs(nextGroundY - existing.mountedGroundY) > epsilon) {
             existing.mountedGroundY = nextGroundY;
             existing.mesh.position.y = nextGroundY;
             registerLandmarkCollider(spec, nextGroundY);

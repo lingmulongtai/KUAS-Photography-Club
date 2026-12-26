@@ -30,8 +30,8 @@ function pumpUpdates(ctrl, frames, camWx, camWz, origin, groundAt, camY) {
   }
 }
 
-test('all 16 nationwide voxel landmarks build cleanly with zero degenerate triangles, strict orthogonal normals, exact heights, and < 14k tris', () => {
-  assert.equal(NATIONWIDE_LANDMARK_SPECS.length, 16, 'expected 16 nationwide landmarks (10 existing + 6 new)');
+test('all 20 nationwide voxel landmarks build cleanly with zero degenerate triangles, strict orthogonal normals, exact heights, and < 14k tris', () => {
+  assert.equal(NATIONWIDE_LANDMARK_SPECS.length, 20, 'expected 20 nationwide landmarks (10 original + 6 Option-B + 4 Mt. Fuji scenic)');
 
   const expectedIds = [
     'tokyo-skytree',
@@ -50,6 +50,10 @@ test('all 16 nationwide voxel landmarks build cleanly with zero degenerate trian
     'goryokaku-tower',
     'itsukushima-shrine',
     'chureito-pagoda',
+    'kawaguchiko-lawson',
+    'hakone-heiwa-torii',
+    'fuji-honcho-street',
+    'fuji-shinkansen-viaduct',
   ];
   assert.deepEqual(
     NATIONWIDE_LANDMARK_SPECS.map((s) => s.id),
