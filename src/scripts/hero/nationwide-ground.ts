@@ -674,12 +674,28 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     float cliffDistFade = 1.0 - smoothstep(16000.0, 36000.0, vDist);
     float rockZone = clamp(max(cliffSlope, alpineRock), 0.0, 1.0);
     if (rockZone > 0.005) {
-      // Triplanar projection along dominant cliff axis + elevation avoids vertical UV stretching.
+      // Smooth triplanar X/Z blend avoids 45-deg diagonal seams down conical peaks & 2048 m wrap seams.
       vec3 absGN = abs(geomN);
-      float cliffU = absGN.x >= absGN.z ? q.y : q.x;
-      float strataBroad = vnoiseP(vec2(cliffU * (48.0 / 2048.0), vElev * 0.038), 48.0);
-      float strataFine = vnoiseP(vec2(cliffU * (160.0 / 2048.0) + 11.3, vElev * 0.135 + strataBroad * 1.5), 160.0);
-      float crackVert = vnoiseP(vec2((q.x * 0.707 + q.y * 0.707) * (128.0 / 2048.0) + 3.4, vElev * 0.016), 128.0);
+      float triW = smoothstep(0.35, 0.65, absGN.x / max(absGN.x + absGN.z, 1e-4));
+      float strataBroadZ = vnoiseP(vec2(q.x * (48.0 / 2048.0), vElev * 0.038), 48.0);
+      float strataBroadX = vnoiseP(vec2(q.y * (48.0 / 2048.0), vElev * 0.038), 48.0);
+      float strataBroad = mix(strataBroadZ, strataBroadX, triW);
+      float fineFade = (1.0 - smoothstep(10.0, 42.0, groundFp)) * cliffDistFade;
+      float strataFine = mix(
+        0.5,
+        mix(
+          vnoiseP(vec2(q.x * (160.0 / 2048.0) + 11.3, vElev * 0.135 + strataBroad * 1.5), 160.0),
+          vnoiseP(vec2(q.y * (160.0 / 2048.0) + 11.3, vElev * 0.135 + strataBroad * 1.5), 160.0),
+          triW,
+        ),
+        fineFade,
+      );
+      // Integer period multiple of 2048 m (96.0) ensures zero wrap seam across tile grid boundaries.
+      float crackVert = mix(
+        0.5,
+        vnoiseP(vec2((q.x + q.y) * (96.0 / 2048.0) + 3.4, vElev * 0.016), 96.0),
+        fineFade,
+      );
       float crag = strataBroad * 0.52 + strataFine * 0.30 + crackVert * 0.18;
       float ledge = smoothstep(0.36, 0.72, strataFine) * (1.0 - smoothstep(0.72, 0.94, strataFine));
       float crevice = smoothstep(0.18, 0.54, crackVert);
@@ -696,14 +712,14 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
       // Keep lush subalpine forest intact on moderate vegetated slopes; expose bare rock on cliffs & above treeline.
       float vegKeep = green * smoothstep(0.54, 0.78, geomN.y) * (1.0 - alpineRock);
       float cliffWeight = cliffSlope * 0.86 * cliffDistFade * (1.0 - vegKeep * 0.74);
-      float alpineWeight = alpineRock * mix(0.62, 0.88, fujiProx);
+      float alpineWeight = alpineRock * mix(0.62, 0.88, fujiProx) * mix(0.45, 1.0, cliffDistFade);
       float rockMix = clamp(max(cliffWeight, alpineWeight), 0.0, 0.92);
       albedo = mix(albedo, rockCol, rockMix);
 
       // Carve crisp 3D cliff ridges & bedding ledges into the lighting normal before snow & sun shading.
       float rBump = (strataFine - 0.5) * 0.52 + (crackVert - 0.5) * 0.38;
-      vec3 cliffTangent = absGN.x >= absGN.z ? vec3(0.0, 0.62, 0.78) : vec3(0.78, 0.62, 0.0);
-      n = normalize(n + cliffTangent * (rBump * rockMix * cliffDistFade * 0.42));
+      vec3 cliffTangent = normalize(mix(vec3(0.78, 0.62, 0.0), vec3(0.0, 0.62, 0.78), triW));
+      n = normalize(n + cliffTangent * (rBump * rockMix * fineFade * 0.42));
     }
 
     // Crisp 2 m elevation terrace contour shading (-6% step bands), anti-aliased by fwidth(vElev).

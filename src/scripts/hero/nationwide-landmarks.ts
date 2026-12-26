@@ -414,8 +414,12 @@ export const NATIONWIDE_LANDMARK_SPECS: readonly NationwideLandmarkSpec[] = Obje
   makeSpec('cape-manzamo', 'Okinawa', '沖縄・万座毛', 'Cape Manzamo · Okinawa', 26.5050, 127.8490, 22, 50, {
     waterLevel: true,
   }),
-  makeSpec('tokyo-metropolitan-gov', 'Kanto', '東京都庁第一本庁舎', 'Tokyo Metropolitan Government Building', 35.6895, 139.6917, 243, 68, {
-    roadExclusionRadiusM: 52,
+  makeSpec('tokyo-metropolitan-gov', 'Kanto', '東京都庁第一本庁舎', 'Tokyo Metropolitan Government Building', 35.6895, 139.6917, 243, 72, {
+    roadExclusionRadiusM: 62,
+    exclusionPoints: makeLocalExclusionPoints(35.6895, 139.6917, -0.05, [
+      [18, -32, 42, 38],
+      [18, 32, 42, 38],
+    ]),
   }),
 ]);
 
@@ -899,12 +903,13 @@ export function buildNationwideLandmarkColliders(
       ];
     case 'tokyo-metropolitan-gov':
       return [
-        // Podium & unified shaft (0..150 m)
+        // Podium, Eastern Citizens' Plaza colonnade & unified shaft (0..150 m)
         obb(-2, 0, 22, 52, 0, 32),
+        obb(32, 0, 12, 44, 0, 12),
         obb(-2, 0, 18, 48, 32, 150),
-        // Twin North & South Gothic towers (150..244 m, open sky canyon between z = -10..+10)
-        obb(-2, -28, 16, 17, 150, 244),
-        obb(-2, 26, 16, 17, 150, 244),
+        // Twin North & South Gothic towers centered at lz = -27 / +27 (150..244 m, open sky canyon between)
+        obb(-2, -27, 16, 17, 150, 244),
+        obb(-2, 27, 16, 17, 150, 244),
       ];
     default: {
       const exhaustive: never = id;

@@ -5160,7 +5160,7 @@ export function buildTokyoMetroGovRaw(): RawVoxelMesh {
   const groundY = skirtV; // y = 4 -> 0 m local ground
   const cx = 20;
   const cz = 30;
-  const topV = groundY + 122; // 126 -> 244.0 m (real: 243.4 m)
+  const topV = groundY + 121; // 125 -> top face at 244.0 m (surveyed: 243.4 m)
 
   const grid = new DenseVoxelGrid(nx, ny, nz);
   const pal = new VoxelPalette();

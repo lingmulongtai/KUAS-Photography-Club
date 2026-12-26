@@ -414,21 +414,34 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
           n = normalize(n+vec3((grain-.5)*.035,0.,(mossPatch-.5)*.045)*cover);
         }
 
-        // Triplanar stratified cliff rock relief on steep Kansai gorge & mountain walls (Arashiyama Hozukyo,
-        // Mt. Atago, Mt. Hiei, Rokko) so steep slopes show natural sedimentary crags instead of stretched photo UVs.
+        // Smooth triplanar stratified cliff rock relief on steep Kyoto gorge & mountain walls (Arashiyama Hozukyo,
+        // Mt. Atago, Mt. Hiei) so steep slopes show natural sedimentary crags without stretched photo UVs or 45-deg seams.
         float kyotoCliff = smoothstep(.82, .48, geomN.y) * (1. - urban) * (1. - smoothstep(10000., 22000., dist));
         if (kyotoCliff > .005) {
           vec3 absKN = abs(geomN);
-          float cliffU = absKN.x >= absKN.z ? p.y : p.x;
-          float kStrata = vnoise(vec2(cliffU * .028, vWorld.y * .045));
-          float kFine = vnoise(vec2(cliffU * .095 + 7.3, vWorld.y * .14 + kStrata * 1.4));
-          float kCrack = vnoise(vec2((p.x + p.y) * .055 + 2.1, vWorld.y * .022));
+          float triW = smoothstep(.35, .65, absKN.x / max(absKN.x + absKN.z, 1e-4));
+          float kStrata = mix(
+            vnoise(vec2(p.x * .028, vWorld.y * .045)),
+            vnoise(vec2(p.y * .028, vWorld.y * .045)),
+            triW,
+          );
+          float kFineFade = 1. - smoothstep(6., 28., fp);
+          float kFine = mix(
+            .5,
+            mix(
+              vnoise(vec2(p.x * .095 + 7.3, vWorld.y * .14 + kStrata * 1.4)),
+              vnoise(vec2(p.y * .095 + 7.3, vWorld.y * .14 + kStrata * 1.4)),
+              triW,
+            ),
+            kFineFade,
+          );
+          float kCrack = mix(.5, vnoise(vec2((p.x + p.y) * .055 + 2.1, vWorld.y * .022)), kFineFade);
           vec3 kyotoRock = mix(vec3(.135, .132, .122), vec3(.215, .206, .190), kStrata * .6 + kFine * .4);
           kyotoRock *= (.74 + .46 * kFine) * mix(.76, 1.06, smoothstep(.20, .55, kCrack));
           float rockAmt = kyotoCliff * (1. - green * smoothstep(.54, .76, geomN.y) * .68) * .78;
           albedo = mix(albedo, kyotoRock, rockAmt);
-          vec3 kTan = absKN.x >= absKN.z ? vec3(0., .60, .80) : vec3(.80, .60, 0.);
-          n = normalize(n + kTan * (((kFine - .5) * .45 + (kCrack - .5) * .32) * rockAmt * .36));
+          vec3 kTan = normalize(mix(vec3(.80, .60, 0.), vec3(0., .60, .80), triW));
+          n = normalize(n + kTan * (((kFine - .5) * .45 + (kCrack - .5) * .32) * rockAmt * kFineFade * .36));
         }
 
         // the 大 on Daimonji-yama: mown strips of dry grass along the fire beds, readable by day

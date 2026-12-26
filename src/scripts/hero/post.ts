@@ -889,20 +889,23 @@ const FinishShader = {
           filmGrainScale = 2.4;
         } else if (uFilmLook < 2.5) {
           // 2. 35mm Color Film (matte shadow lift + cool jade shadows + warm cream highlights)
-          float fl = dot(c, vec3(0.2126, 0.7152, 0.0722));
+          float fl = clamp(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
           c = mix(c, vec3(fl), -0.06);
           c = c * 0.955 + vec3(0.024, 0.022, 0.018);
           c += vec3(-0.014, 0.011, 0.019) * (1.0 - fl) * (1.0 - fl);
           c += vec3(0.024, 0.014, -0.012) * fl * fl;
+          c = clamp(c, 0.0, 1.0);
           c = clamp(mix(c, c * c * (3.0 - 2.0 * c), 0.16), 0.0, 1.0);
           c *= mix(0.88, 1.0, v);
           filmGrainScale = 1.8;
         } else {
           // 3. Cinema (deep teal shadow separation + rich amber-gold highlights + theatrical contrast)
-          float cl = dot(c, vec3(0.2126, 0.7152, 0.0722));
+          c = clamp(c, 0.0, 1.0);
           c = mix(c, c * c * (3.0 - 2.0 * c), 0.30);
-          c += vec3(-0.020, 0.009, 0.026) * (1.0 - cl) * (1.0 - cl);
-          c += vec3(0.028, 0.010, -0.018) * cl * cl;
+          float cl0 = clamp(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+          c += vec3(-0.020, 0.009, 0.026) * (1.0 - cl0) * (1.0 - cl0);
+          c += vec3(0.028, 0.010, -0.018) * cl0 * cl0;
+          float cl = clamp(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
           c = clamp(mix(vec3(cl), c, 1.08), 0.0, 1.0);
           c *= mix(0.84, 1.0, v);
           filmGrainScale = 1.45;

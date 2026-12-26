@@ -1274,11 +1274,12 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
           reflDir.y = clamp(reflDir.y + .06, .01, 1.);
           vec3 rNorm = normalize(reflDir);
           vec3 skyRefl = skyColor(rNorm);
-          // Crisp reflected cloud bands & urban horizon bounce on modern daytime glass facades
+          // Crisp reflected cloud bands (weather-aware) & urban horizon bounce on modern daytime glass facades
           vec2 cUv = rNorm.xz / max(rNorm.y + .18, .18) * 2.15 + vec2(uTime * .0025, 0.);
           float cBand = smoothstep(.42, .78, vnoise(cUv) * .62 + vnoise(cUv * 2.4 + 5.7) * .38)
                       * smoothstep(.03, .30, rNorm.y);
-          skyRefl = mix(skyRefl, mix(uCloudLight * .96 + uHorizon * .24, uHorizon * .42, uCity), cBand * .44);
+          float cloudReflAmt = mix(.16, .48, clamp(uCloudShadowCover, 0., 1.));
+          skyRefl = mix(skyRefl, mix(uCloudLight * .96 + uHorizon * .24, uHorizon * .42, uCity), cBand * cloudReflAmt);
           skyRefl = mix(skyRefl, uHorizon * .46 + vec3(.032, .038, .046), (1. - smoothstep(-.06, .06, reflElev)) * .58);
           float dayBoost = 1. - uCity;
           float sunGlint = pow(max(dot(rNorm, uSunDir), 0.), 52.) * .68 * sh * dayBoost;
@@ -1421,8 +1422,9 @@ function createNationwideRibbonMaterial(
               baseCol = mix(baseCol, paintWhite, centerDash * .82);
             }
 
-            // Procedural Japanese zebra crosswalks (oudan-hodou) & stop lines on urban avenues
-            if (halfW >= 4.4 && halfW < 12.5) {
+            // Procedural Japanese zebra crosswalks (oudan-hodou) & left-hand-traffic stop bars on surface urban avenues
+            // Excludes motorways / elevated viaduct bridges (halfW >= 7.2 m) while covering 2-lane & 4-lane city streets.
+            if (halfW >= 4.1 && halfW < 7.2) {
               float xwFade = (1. - smoothstep(260., 760., camDist)) * (1. - smoothstep(.16, .55, fwX));
               if (xwFade > .005) {
                 float blockAlong = fract(along / 48.0) * 48.0;
@@ -1433,13 +1435,13 @@ function createNationwideRibbonMaterial(
                 float stripeBar = smoothstep(.24 - min(fwX, .12), .26 + fwX, stripeF)
                                 * (1. - smoothstep(.74 - min(fwX, .12), .76 + fwX, stripeF));
                 float xwMask = xwY * xwSpan * stripeBar * xwFade;
-                // Left-hand-traffic stop bars (teishi-sen) cleanly flanking each crosswalk
+                // +across is right of +along; Japan left-hand traffic places stop bars on -across for +along and +across for -along.
                 float stopFwd = smoothstep(.25 - aaY, .35 + aaY, blockAlong)
                               * (1. - smoothstep(.65 - aaY, .75 + aaY, blockAlong))
-                              * smoothstep(.20, .35 + aaX, across) * xwSpan;
+                              * smoothstep(.20, .35 + aaX, -across) * xwSpan;
                 float stopRev = smoothstep(7.05 - aaY, 7.15 + aaY, blockAlong)
                               * (1. - smoothstep(7.45 - aaY, 7.55 + aaY, blockAlong))
-                              * smoothstep(.20, .35 + aaX, -across) * xwSpan;
+                              * smoothstep(.20, .35 + aaX, across) * xwSpan;
                 float markMask = clamp(max(xwMask, max(stopFwd, stopRev) * xwFade), 0., 1.);
                 baseCol = mix(baseCol, paintWhite * 1.06, markMask * .86);
               }
