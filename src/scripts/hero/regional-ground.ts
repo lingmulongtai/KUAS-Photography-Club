@@ -232,54 +232,11 @@ const fragmentShader = `
   ${SHADOW_GLSL}
   ${HOME_BOUNDARY}
   ${districtSampling}
-  vec2 orthophotoRoadContrast(vec2 p,float fp,float baseLuma,float photoLuma){
-    float fineM=clamp(fp*1.15,10.,48.);
-    float coarseM=clamp(fp*4.5,65.,240.);
-    vec2 uv;
-    float fLuma=-1.,cLuma=-1.;
-    // Sample sharpest active orthophoto with explicit textureGrad (safe in non-uniform control flow)
-    // so real curving highways, bridges, stations, and dense town blocks light up organically at night.
-    if(uMidPhotoBox.z>uMidPhotoBox.x){
-      uv=(p-uMidPhotoBox.xy)/(uMidPhotoBox.zw-uMidPhotoBox.xy);
-      if(all(greaterThan(uv,vec2(.03))) && all(lessThan(uv,vec2(.97)))){
-        vec2 sz=uMidPhotoBox.zw-uMidPhotoBox.xy,tuv=vec2(uv.x,1.-uv.y);
-        vec4 fS=textureGrad(uMidPhoto,tuv,vec2(fineM/sz.x,0.),vec2(0.,fineM/sz.y));
-        vec4 cS=textureGrad(uMidPhoto,tuv,vec2(coarseM/sz.x,0.),vec2(0.,coarseM/sz.y));
-        if(fS.a>.8 && cS.a>.8){fLuma=dot(fS.rgb,vec3(.2126,.7152,.0722));cLuma=dot(cS.rgb,vec3(.2126,.7152,.0722));}
-      }
-    }
-    if(cLuma<0. && uDistrictBox.z>uDistrictBox.x){
-      uv=(p-uDistrictBox.xy)/(uDistrictBox.zw-uDistrictBox.xy);
-      if(all(greaterThan(uv,vec2(.03))) && all(lessThan(uv,vec2(.97)))){
-        vec2 sz=uDistrictBox.zw-uDistrictBox.xy,tuv=vec2(uv.x,1.-uv.y);
-        vec4 fS=textureGrad(uDistrict,tuv,vec2(fineM/sz.x,0.),vec2(0.,fineM/sz.y));
-        vec4 cS=textureGrad(uDistrict,tuv,vec2(coarseM/sz.x,0.),vec2(0.,coarseM/sz.y));
-        if(fS.a>.8 && cS.a>.8){fLuma=dot(fS.rgb,vec3(.2126,.7152,.0722));cLuma=dot(cS.rgb,vec3(.2126,.7152,.0722));}
-      }
-    }
-    if(cLuma<0. && uWidePhotoBox.z>uWidePhotoBox.x){
-      uv=(p-uWidePhotoBox.xy)/(uWidePhotoBox.zw-uWidePhotoBox.xy);
-      if(all(greaterThan(uv,vec2(.03))) && all(lessThan(uv,vec2(.97)))){
-        vec2 sz=uWidePhotoBox.zw-uWidePhotoBox.xy,tuv=vec2(uv.x,1.-uv.y);
-        vec4 fS=textureGrad(uWidePhoto,tuv,vec2(fineM/sz.x,0.),vec2(0.,fineM/sz.y));
-        vec4 cS=textureGrad(uWidePhoto,tuv,vec2(coarseM/sz.x,0.),vec2(0.,coarseM/sz.y));
-        if(fS.a>.8 && cS.a>.8){fLuma=dot(fS.rgb,vec3(.2126,.7152,.0722));cLuma=dot(cS.rgb,vec3(.2126,.7152,.0722));}
-      }
-    }
-    if(cLuma<0. && uFarPhotoBox.z>uFarPhotoBox.x){
-      uv=(p-uFarPhotoBox.xy)/(uFarPhotoBox.zw-uFarPhotoBox.xy);
-      if(all(greaterThan(uv,vec2(.03))) && all(lessThan(uv,vec2(.97)))){
-        vec2 sz=uFarPhotoBox.zw-uFarPhotoBox.xy,tuv=vec2(uv.x,1.-uv.y);
-        vec4 fS=textureGrad(uFarPhoto,tuv,vec2(fineM/sz.x,0.),vec2(0.,fineM/sz.y));
-        vec4 cS=textureGrad(uFarPhoto,tuv,vec2(coarseM/sz.x,0.),vec2(0.,coarseM/sz.y));
-        if(fS.a>.8 && cS.a>.8){fLuma=dot(fS.rgb,vec3(.2126,.7152,.0722));cLuma=dot(cS.rgb,vec3(.2126,.7152,.0722));}
-      }
-    }
-    if(cLuma<0.){fLuma=photoLuma;cLuma=baseLuma;}
-    float denom=max(cLuma+.045,.045);
-    float localDetail=clamp(abs(fLuma-cLuma)/denom,0.,1.);
-    float brightCorridor=smoothstep(.04,.34,(fLuma-cLuma)/denom);
-    float darkStreet=smoothstep(.07,.36,(cLuma-fLuma)/denom)*smoothstep(.09,.20,cLuma);
+  vec2 orthophotoRoadContrast(float baseLuma,float photoLuma,float photoContrast){
+    float denom=max(baseLuma+.045,.045);
+    float localDetail=clamp(max(abs(photoLuma-baseLuma)/denom,photoContrast*1.8),0.,1.);
+    float brightCorridor=smoothstep(.04,.34,(photoLuma-baseLuma)/denom);
+    float darkStreet=smoothstep(.07,.36,(baseLuma-photoLuma)/denom)*smoothstep(.09,.20,baseLuma);
     return vec2(localDetail,clamp(brightCorridor+darkStreet*.65,0.,1.));
   }
   vec3 fadeHorizon(vec3 color,vec3 world){
@@ -303,7 +260,7 @@ const fragmentShader = `
     }
     return g;
   }
-  vec3 renderSea(vec3 wp,float fp){
+  vec3 renderSea(vec3 wp,float fp,float csh){
     vec2 q=wp.xz;
     float broad=1.-smoothstep(2.,16.,fp);
     float med=1.-smoothstep(.4,4.5,fp);
@@ -320,11 +277,11 @@ const fragmentShader = `
     vec3 sky=skyColor(rn);
     if(rn.y>.04){
       vec2 cloudUv=q*.000035+rn.xz/max(rn.y+.18,.22)*.75+vec2(uTime*.0014,0.);
-      float cMask=smoothstep(.46,.78,fbm(cloudUv*2.1))*smoothstep(.04,.28,rn.y)*(1.-smoothstep(.55,.95,rn.y));
+      float cN=vnoise(cloudUv*2.1)*.67+vnoise(cloudUv*4.3+11.7)*.33;
+      float cMask=smoothstep(.46,.78,cN)*smoothstep(.04,.28,rn.y)*(1.-smoothstep(.55,.95,rn.y));
       vec3 cCol=mix(uCloudLight*.88+uHorizon*.25,uHorizon*.45,uCity);
       sky=mix(sky,cCol,cMask*.4);
     }
-    float csh=cloudShadow(wp);
     float localOcc=1.-smoothstep(4500.,14000.,length(q-uWaterSunOrigin));
     float sunVis=mix(1.,clamp(uWaterSunVis,0.,1.),localOcc);
     float directVis=csh*sunVis;
@@ -365,7 +322,7 @@ const fragmentShader = `
     float seaTightGain=mix(1.,.42,seaUnresolved),seaBroadGain=mix(1.,1.2,seaUnresolved);
     col+=uSunLight*sunSpark*(pow(sunDot,seaTight)*(1.15*seaTightGain)+pow(sunDot,seaBroad)*(.095*seaBroadGain));
     col+=uMoonLight*(pow(moonDot,seaTight)*(2.8*seaTightGain)+pow(moonDot,seaBroad)*(.28*seaBroadGain));
-    return fadeHorizon(applyHaze(col,vec3(0.),wp),wp);
+    return col;
   }
   void main(){
     // Evaluate screen-space derivatives and sun shadow in uniform control flow before any discard/return.
@@ -374,6 +331,8 @@ const fragmentShader = `
     float groundFp=max(length(dFdx(vWorld.xz)),length(dFdy(vWorld.xz)));
     vec2 geoDx=dFdx(vGeo),geoDy=dFdy(vGeo);
     vec4 photo=texture2D(uPhoto,vUv);
+    float photoBaseLuma=dot(photo.rgb,vec3(.2126,.7152,.0722));
+    float photoContrast=length(vec2(dFdx(photoBaseLuma),dFdy(photoBaseLuma)));
     int prefectureCode=owner(vGeo);
     // South-west of the bay handoff this ground replaces Kyoto's terrain outright, land and sea alike.
     bool handoff=vGeo.x<${BAY_HANDOFF.x}. && vGeo.y>${BAY_HANDOFF.z}.;
@@ -384,12 +343,15 @@ const fragmentShader = `
     // water interpolates across each triangle, so it drew the triangles as a saw-tooth of sea and photo.
     bool inOsakaBay=vGeo.x>-72000. && vGeo.x<-19500. && vGeo.y>28500. && vGeo.y<76000.;
     bool sea=prefectureCode==0 && (inOsakaBay || (photo.a>=.18 && (photo.a<.62 || insideKyoto)));
-    if(sea){
-      gl_FragColor=vec4(renderSea(vWorld,groundFp),1.);
-      return;
+    if(!sea){
+      if(photo.a<.18 && !inOsakaBay)discard;
+      if(prefectureCode==0 || insideKyoto)discard;
     }
-    if(photo.a<.18 && !inOsakaBay)discard;
-    if(prefectureCode==0 || insideKyoto)discard;
+    vec3 lit=vec3(0.);
+    vec3 emit=vec3(0.);
+    if(sea){
+      lit=renderSea(vWorld,groundFp,sh);
+    } else {
     vec3 baseLow=textureGrad(uPhoto,vUv,vec2(.010,0.),vec2(0.,.010)).rgb;
     photo.rgb=overlayMatched(photo.rgb,uFarPhoto,uFarPhotoBox,vGeo,.12,baseLow,uFarPhotoMatch,geoDx,geoDy);
     photo.rgb=overlayMatched(photo.rgb,uWidePhoto,uWidePhotoBox,vGeo,.12,baseLow,uWidePhotoMatch,geoDx,geoDy);
@@ -461,9 +423,8 @@ const fragmentShader = `
       snowSheenCover=snowCover*(1.-farForest*.78);
       albedo=snowMixAlbedo(albedo,geoPos,snowCover);
     }
-    vec3 lit=shade(albedo,n,vWorld,sh);
+    lit=shade(albedo,n,vWorld,sh);
     if(uSnow>.001)lit=applySnowShading(lit,n,vWorld,sh,snowSheenCover);
-    vec3 emit=vec3(0.);
     if(uCity>.01){
       // Photorealistic orthophoto-driven urban night lights across Kansai (Uji, Otsu, Seta, Kusatsu,
       // Moriyama, Hirakata, Nara, Osaka, Kobe), suppressing forested slopes, farmland, rivers, and
@@ -491,7 +452,7 @@ const fragmentShader = `
         float fp=groundFp;
         float dist=length(vWorld-cameraPosition);
         // Real street & urban rooftop structure extracted directly from the active orthophoto.
-        vec2 orthoSig=orthophotoRoadContrast(p,fp,baseLuma,luma);
+        vec2 orthoSig=orthophotoRoadContrast(baseLuma,luma,photoContrast);
         float photoTexture=smoothstep(.04,.30,orthoSig.x);
         float photoCorridor=orthoSig.y;
         float urban=builtMask*(.38+.62*max(photoTexture,photoCorridor));
@@ -565,15 +526,16 @@ const fragmentShader = `
         emit=col*energy*uCity*cityLightShimmer(vWorld);
       }
     }
+    }
     gl_FragColor=vec4(fadeHorizon(applyHaze(lit,emit,vWorld),vWorld),1.);
   }`;
 
-export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,aniso:number,legacy:Box[],onPhoto:(layers:RegionalPhotoLayers)=>void,prepare:(model:THREE.Object3D)=>Promise<unknown>,upload:(photo:THREE.Texture,needed:()=>boolean)=>Promise<void>,onShadowDirty?:()=>void,uploadMesh?:(model:THREE.Object3D,needed:()=>boolean)=>Promise<void>) {
+export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,aniso:number,legacy:Box[],onPhoto:(layers:RegionalPhotoLayers)=>void,prepare:(model:THREE.Object3D)=>Promise<unknown>,upload:(photo:THREE.Texture,needed:()=>boolean)=>Promise<void>,onShadowDirty?:()=>void,uploadMesh?:(model:THREE.Object3D,needed:()=>boolean)=>Promise<void>,onPatchMounted?:(box:Box)=>void) {
   const warmupProxy = createRegionalGroundWarmupMesh(env);
   warmupProxy.mesh.layers.enable(SHADOW_LAYER);
-  const groundShaderReady = prepare(warmupProxy.mesh).finally(() => {
-    warmupProxy.disposeGeometry();
-  });
+  const groundShaderReady = prepare(warmupProxy.mesh)
+    .catch((err) => { console.warn('Regional ground shader warmup failed', err); })
+    .finally(() => { warmupProxy.disposeGeometry(); });
   const [{grid,patches},surveys]=await Promise.all([loadJSON<GroundSurvey>('kansai/ground.json'),loadJSON<District[]>('kansai/districts/index.json')]);
   let boundaryMask: KansaiBoundaryMask | null = null;
   const [heights,boundary,cover,fine]=await Promise.all([
@@ -593,6 +555,11 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
   if (!boundaryMask) boundaryMask = await loadKansaiBoundaryMask();
   const coverBox = cover.box, coverW = cover.width, coverH = cover.height;
   const step=(coverBox[2]-coverBox[0])/coverW;
+  const invCoverStep = 1 / step;
+  // Pack native 40 m ESA WorldCover presence bitmask (1 = forested cell 1..15; 0 = open cropland/water 16 or bare/urban 0)
+  // (~3.35 MB across 201x213 km) so regional forests stay crisp along narrow Shiga rice-field valleys & Lake Biwa shores
+  // instead of bleeding 160 m across downsampled bilinear halos.
+  const canopyPresentBits = new Uint8Array((coverW * coverH + 7) >>> 3);
   const canStride=Math.max(1,Math.ceil(Math.max(coverW,coverH)/1280));
   const canW=Math.ceil(coverW/canStride),canH=Math.ceil(coverH/canStride);
   const canBytes=new Uint8Array(canW*canH);
@@ -603,7 +570,9 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       for(let j=z*canStride;j<Math.min((z+1)*canStride,coverH);j++){
         const rowOff=j*coverW;
         for(let i=x*canStride;i<Math.min((x+1)*canStride,coverW);i++){
-          const v=cover.cells[rowOff+i];
+          const idx=rowOff+i;
+          const v=cover.cells[idx];
+          if(v>0 && v<16)canopyPresentBits[idx>>>3]|=1<<(idx&7);
           sum+=v===16?0:v*17;
           nCells++;
         }
@@ -616,13 +585,18 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       sliceStart = performance.now();
     }
   }
-  // Drop the 26.8 MB full-res canopy grid immediately; serve coarse regional audio/forest queries
-  // directly from `canBytes` (~1 MB, bilinearly interpolated) instead of retaining a 13.4 MB nibble array.
+  // Drop the 26.8 MB full-res canopy grid immediately; serve crisp regional forest queries from
+  // the 40 m 1-bit presence mask (~3.35 MB) + coarse density grid (~1.6 MB).
   // Central Kyoto uses `woodland.bin` (`activeWoodlandRaster`), never `regional.canopy`.
   (cover as { cells: Uint8Array }).cells = new Uint8Array(0);
   const canInvStep = 1 / (step * canStride);
   function canopy(x:number,z:number){
     if(x<coverBox[0] || x>=coverBox[2] || z<coverBox[1] || z>=coverBox[3])return 0;
+    const cx=Math.floor((x-coverBox[0])*invCoverStep);
+    const cz=Math.floor((z-coverBox[1])*invCoverStep);
+    if(cx<0 || cx>=coverW || cz<0 || cz>=coverH)return 0;
+    const bitIdx=cz*coverW+cx;
+    if((canopyPresentBits[bitIdx>>>3] & (1<<(bitIdx&7)))===0)return 0;
     const fx=THREE.MathUtils.clamp((x-coverBox[0])*canInvStep-0.5,0,canW-1);
     const fz=THREE.MathUtils.clamp((z-coverBox[1])*canInvStep-0.5,0,canH-1);
     const x0=Math.floor(fx),z0=Math.floor(fz);
@@ -631,7 +605,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     const row0=z0*canW,row1=z1*canW;
     const top=canBytes[row0+x0]*(1-tx)+canBytes[row0+x1]*tx;
     const bot=canBytes[row1+x0]*(1-tx)+canBytes[row1+x1]*tx;
-    return (top*(1-tz)+bot*tz)/255;
+    return Math.max(0.22, (top*(1-tz)+bot*tz)/255);
   }
   const canopyTex=new THREE.DataTexture(canBytes,canW,canH,THREE.RedFormat);
   canopyTex.generateMipmaps=true;
@@ -761,6 +735,20 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
   let activeUnload=fallbackBudget.groundUnload;
   let mobileSafe=false;
   let maxResidentPatches=Infinity;
+  const mountedBoxes: Box[] = [];
+  const syncMountedBoxes = () => {
+    mountedBoxes.length = 0;
+    for (let i = 0; i < states.length; i++) {
+      if (states[i].mesh) mountedBoxes.push(states[i].patch.box);
+    }
+  };
+  const isPatchMounted = (x: number, z: number): boolean => {
+    for (let i = 0; i < mountedBoxes.length; i++) {
+      const b = mountedBoxes[i];
+      if (x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3]) return true;
+    }
+    return false;
+  };
   const disposePatchState=(state:(typeof states)[number]):boolean=>{
     if(!state.mesh)return false;
     const hadShadow=state.mesh.layers.isEnabled(SHADOW_LAYER);
@@ -769,6 +757,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     state.mesh.material.uniforms.uPhoto.value.dispose();
     state.mesh.material.dispose();
     state.mesh=null;
+    syncMountedBoxes();
     return hadShadow;
   };
   const enforcePatchCap=(limit:number=maxResidentPatches)=>{
@@ -853,9 +842,11 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
       state.mesh=mesh;
       scene.add(mesh);
       freezeStaticObject(mesh);
+      syncMountedBoxes();
       enforcePatchCap();
       if(castsShadow)onShadowDirty?.();
-    }).catch(()=>{state.retry=Math.max(last, performance.now()/1000)+10;}).finally(()=>{state.pending=false;state.pendingPromise=null;running--;});
+      onPatchMounted?.(state.patch.box);
+    }).catch((err)=>{console.warn('Regional ground patch failed',state.patch.file,err);state.retry=Math.max(last, performance.now()/1000)+10;}).finally(()=>{state.pending=false;state.pendingPromise=null;running--;});
     state.pendingPromise = job;
     return job;
   }
@@ -925,7 +916,16 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     enforcePatchCap();
     const maxGroundConcurrency = birdFlying && !approach ? 1 : budget.groundConcurrency;
     const maxGroundLoad = birdFlying && !approach ? Math.min(budget.groundLoad, budget.groundFar + 8000) : budget.groundLoad;
-    const ordered = states.sort((a,b)=>a.distance-b.distance);
+    const hasDir = Math.hypot(dirX, dirZ) > 0.1;
+    const aheadX = destination ? destination.x : (hasDir ? x + dirX * 14000 : x);
+    const aheadZ = destination ? destination.z : (hasDir ? z + dirZ * 14000 : z);
+    const patchPriority = (s: (typeof states)[number]) => {
+      if (s.distance === 0) return -1e9;
+      if (!hasDir && !destination) return s.distance;
+      const aheadDist = boxDistance(aheadX, aheadZ, s.patch.box);
+      return Math.min(s.distance, aheadDist * 0.72 + s.distance * 0.28);
+    };
+    const ordered = states.sort((a,b)=>patchPriority(a)-patchPriority(b));
     // Never let an under-camera patch wait behind distant background patches after a fast jump.
     const underCam = ordered[0];
     if(underCam && underCam.distance===0 && !underCam.mesh && !underCam.pending && underCam.retry<=now){
@@ -1040,7 +1040,7 @@ export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,an
     const handoff=states.filter(({patch:{box:b}})=>b[0]<BAY_HANDOFF.x && b[2]>k[0] && b[3]>BAY_HANDOFF.z && b[1]<k[3]);
     return handoff.length>0 && handoff.every(s=>s.mesh);
   };
-  return {bounds:grid.box,ground,canopy,update,preloadArea,bayHandoffReady,setQualityTier:applyQualityTier,setMobileSafeMode,trimDistant,setPhotoCacheLimit:photos.setCacheLimit,imagery:{uDistrict,uDistrictBox,uInset,uInsetBox},boundaryMask};
+  return {bounds:grid.box,ground,canopy,isPatchMounted,update,preloadArea,bayHandoffReady,setQualityTier:applyQualityTier,setMobileSafeMode,trimDistant,setPhotoCacheLimit:photos.setCacheLimit,imagery:{uDistrict,uDistrictBox,uInset,uInsetBox},boundaryMask};
 }
 
 /** Zero-network warmup proxy for the regional-ground terrain/sea shader on no-KHR devices. */

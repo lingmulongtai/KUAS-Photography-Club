@@ -880,6 +880,45 @@ export function createHero(
   let kyotoLamps:THREE.Object3D|undefined;
   let bonfirePoints: THREE.Points | undefined;
   let ensureRegionalGround:(()=>Promise<void>)|undefined;
+  let isPointInKyotoTerrain = (_x: number, _z: number) => false;
+  const preloadRegionalDestination = async (
+    x: number,
+    z: number,
+    altY: number,
+    focusX: number,
+    focusZ: number,
+    dirX: number,
+    dirZ: number,
+    stillNeeded: () => boolean,
+  ) => {
+    if (!regional || !stillNeeded()) return;
+    if (isPointInKyotoTerrain(x, z) && isPointInKyotoTerrain(focusX, focusZ)) return;
+    const preloadBudget = getRegionalBudget();
+    const groundJob = regional.preloadArea(x, z, altY, preloadBudget, {
+      focusX,
+      focusZ,
+      maxPatches: 4,
+      timeoutMs: 8500,
+      stillNeeded,
+    });
+    const cityJob = (regionalCity
+      ? Promise.resolve(regionalCity)
+      : (regionalCityPromise ?? Promise.resolve(undefined))
+    ).then((city) => {
+      if (!city || !stillNeeded()) return;
+      return city.preloadArea(
+        focusX,
+        focusZ,
+        dirX,
+        dirZ,
+        null,
+        { x, y: altY, z },
+        preloadBudget,
+        { maxNearTiles: 8, maxSkylineTiles: 4, maxNeighborhoodTiles: 4, timeoutMs: 4500, stillNeeded },
+      );
+    }).catch(() => {});
+    await Promise.all([groundJob, cityJob]);
+  };
   let colliderExtractMod: Promise<typeof import('./mesh-collider-extract')> | undefined;
   const getColliderExtract = () => (colliderExtractMod ??= import('./mesh-collider-extract'));
   type BuildingColliderWorld = ReturnType<typeof import('./building-collider').createBuildingColliderWorld>;
@@ -1999,6 +2038,7 @@ export function createHero(
       }, 3);
     }
     const inKyoto=(p:{x:number;z:number})=>p.x>=hf.bounds[0] && p.z>=hf.bounds[1] && p.x<=hf.bounds[2] && p.z<=hf.bounds[3];
+    isPointInKyotoTerrain = (x, z) => x >= hf.bounds[0] && z >= hf.bounds[1] && x <= hf.bounds[2] && z <= hf.bounds[3];
     terrainRecenter = (center,anchored=false)=>{
       if(inKyoto(center)){
         lastTerrainCenterX = center.x;
@@ -2588,7 +2628,7 @@ export function createHero(
       });
     }
     let landmarkTreeExclusionFn: ((x: number, z: number) => boolean) | null = null;
-    const sampleWoodlandCoverage = (x: number, z: number) => {
+    const sampleWoodlandCoverageRaw = (x: number, z: number) => {
       const b = activeWoodlandRaster!.box;
       if (x >= b[0] && x < b[2] && z >= b[1] && z < b[3]) {
         const w = activeWoodlandRaster!.sample(x, z);
@@ -2597,7 +2637,20 @@ export function createHero(
       }
       return regional?.canopy(x, z) ?? 0;
     };
-    audioWoodlandSampler = sampleWoodlandCoverage;
+    const sampleWoodlandCoverage = (x: number, z: number) => {
+      const b = activeWoodlandRaster!.box;
+      if (x >= b[0] && x < b[2] && z >= b[1] && z < b[3]) {
+        const w = activeWoodlandRaster!.sample(x, z);
+        if (w > 0) return w;
+        return (x >= BUILDINGS_BOX[0] && x <= BUILDINGS_BOX[2] && z >= BUILDINGS_BOX[1] && z <= BUILDINGS_BOX[3] && island(x, z)) ? 1 : 0;
+      }
+      if (!regional) return 0;
+      // Never plant distant regional forest trees over terrain patches that have not mounted yet
+      // (prevents floating L5/L6 trees in empty sky beyond Kyoto's loaded DEM rim).
+      if (!isPointInKyotoTerrain(x, z) && !regional.isPatchMounted(x, z)) return 0;
+      return regional.canopy(x, z);
+    };
+    audioWoodlandSampler = sampleWoodlandCoverageRaw;
     audioWaterTester = (x, z) => waterArea(x, z) || channel.contains(x, z);
     const forestExcluded = (x: number, z: number) => (roadsAndWater(x,z) && !island(x,z)) || buildingsMask(x,z) || outerExcluded(x,z) || !!cultivated?.(x,z) ||
       fireClearing(x,z) || rockGarden(x,z) || inariClearing(x,z) || replacesByodoin(x,z) || todaijiClearing(x,z) ||
@@ -3769,10 +3822,9 @@ export function createHero(
         const regCity = createRegionalCityWarmupMesh(env);
         retainedWarmupMaterials.push(regGround.material, regCity.material);
         try {
-          await Promise.all([
-            prepareWithPriority(regGround.mesh, 'idle'),
-            prepareWithPriority(regCity.mesh, 'idle'),
-          ]);
+          // Warm regional-ground first so ANGLE/FXC finishes the terrain shader without competing with regional-city variants.
+          await prepareWithPriority(regGround.mesh, 'idle');
+          await prepareWithPriority(regCity.mesh, 'idle');
         } finally {
           regGround.disposeGeometry();
           regCity.disposeGeometry();
@@ -4338,7 +4390,10 @@ export function createHero(
           // Only route close/inset imagery into sharedSlot so distant districts like yodo never evict tennozan-detail.
           regionalPhoto=layers.inset??layers.close;
           sharedSlot?.setOverride(regionalPhoto??localPhoto);
-        },prepare,(photo,needed)=>uploadPhoto(renderer,photo,needed,flightUploadOptions),()=>shadow.invalidate(false),uploadModel);
+        },prepare,(photo,needed)=>uploadPhoto(renderer,photo,needed,flightUploadOptions),()=>shadow.invalidate(false),uploadModel,(mountedBox)=>{
+          refreshForest([mountedBox]);
+          mustPaint = true;
+        });
       })
       .then(async result=>{
         regional=result;
@@ -6556,26 +6611,50 @@ export function createHero(
       }
     }
     const needsRegional = needsRegionalGround(target);
-    if (needsRegional && !regional && ensureRegionalGround) {
-      waitingForGround = true;
-      opts.onAreaLoading?.(true);
-      void (async () => {
-        try {
-          await ensureRegionalGround();
-          if (request !== flightRequest || (preserveShare && shareCancelled)) return;
-          waitingForGround = false;
-          opts.onAreaLoading?.(false);
-          if (regional) flyTo(target, preserveShare, true, request);
-        } catch (error) {
-          console.warn('Regional ground preload failed', error);
-        } finally {
-          if (request === flightRequest && waitingForGround) {
+    if (needsRegional && !alreadyPreloaded && ensureRegionalGround) {
+      const destV: ViewDef = VIEWS[target as HeroView];
+      const destPt = destV.orbit?.center ?? destV.ref;
+      const destEye = destV.eye;
+      const needsPatchPreload =
+        !regional ||
+        (!isPointInKyotoTerrain(destPt.x, destPt.z) && !regional.isPatchMounted(destPt.x, destPt.z)) ||
+        (!isPointInKyotoTerrain(destEye.x, destEye.z) && !regional.isPatchMounted(destEye.x, destEye.z));
+      if (needsPatchPreload) {
+        waitingForGround = true;
+        opts.onAreaLoading?.(true);
+        void (async () => {
+          try {
+            if (!regional) await ensureRegionalGround();
+            if (request !== flightRequest || (preserveShare && shareCancelled)) return;
+            const rawFwdX = destV.orbit ? destV.orbit.center.x - destV.eye.x : Math.sin(destV.bearing * RAD);
+            const rawFwdZ = destV.orbit ? destV.orbit.center.z - destV.eye.z : -Math.cos(destV.bearing * RAD);
+            const rawFwdLen = Math.hypot(rawFwdX, rawFwdZ) || 1;
+            const estY = (regional?.ground(destEye.x, destEye.z) ?? 80) + (destV.above ?? 180);
+            await preloadRegionalDestination(
+              destEye.x,
+              destEye.z,
+              estY,
+              destPt.x,
+              destPt.z,
+              rawFwdX / rawFwdLen,
+              rawFwdZ / rawFwdLen,
+              () => request === flightRequest && !(preserveShare && shareCancelled),
+            );
+            if (request !== flightRequest || (preserveShare && shareCancelled)) return;
             waitingForGround = false;
             opts.onAreaLoading?.(false);
+            if (regional) flyTo(target, preserveShare, true, request);
+          } catch (error) {
+            console.warn('Regional ground preload failed', error);
+          } finally {
+            if (request === flightRequest && waitingForGround) {
+              waitingForGround = false;
+              opts.onAreaLoading?.(false);
+            }
           }
-        }
-      })();
-      return;
+        })();
+        return;
+      }
     }
     freeRoll = 0;
     camera.up.set(0, 1, 0);
@@ -6791,20 +6870,44 @@ export function createHero(
         }
       }
     }
-    if (needsRegionalGround(target) && !regional && ensureRegionalGround) {
-      waitingForGround = true;
-      opts.onAreaLoading?.(true);
-      try {
-        await ensureRegionalGround();
-      } catch {
-        return false;
-      } finally {
-        if (request === flightRequest) {
-          waitingForGround = false;
-          opts.onAreaLoading?.(false);
+    if (needsRegionalGround(target) && ensureRegionalGround) {
+      const destV: ViewDef = VIEWS[target as HeroView];
+      const destPt = destV.orbit?.center ?? destV.ref;
+      const destEye = destV.eye;
+      const needsPatchPreload =
+        !regional ||
+        (!isPointInKyotoTerrain(destPt.x, destPt.z) && !regional.isPatchMounted(destPt.x, destPt.z)) ||
+        (!isPointInKyotoTerrain(destEye.x, destEye.z) && !regional.isPatchMounted(destEye.x, destEye.z));
+      if (needsPatchPreload) {
+        waitingForGround = true;
+        opts.onAreaLoading?.(true);
+        try {
+          if (!regional) await ensureRegionalGround();
+          if (request !== flightRequest || !regional) return false;
+          const rawFwdX = destV.orbit ? destV.orbit.center.x - destV.eye.x : Math.sin(destV.bearing * RAD);
+          const rawFwdZ = destV.orbit ? destV.orbit.center.z - destV.eye.z : -Math.cos(destV.bearing * RAD);
+          const rawFwdLen = Math.hypot(rawFwdX, rawFwdZ) || 1;
+          const estY = regional.ground(destEye.x, destEye.z) + (destV.above ?? 180);
+          await preloadRegionalDestination(
+            destEye.x,
+            destEye.z,
+            estY,
+            destPt.x,
+            destPt.z,
+            rawFwdX / rawFwdLen,
+            rawFwdZ / rawFwdLen,
+            () => request === flightRequest,
+          );
+        } catch {
+          return false;
+        } finally {
+          if (request === flightRequest) {
+            waitingForGround = false;
+            opts.onAreaLoading?.(false);
+          }
         }
+        if (request !== flightRequest || !regional) return false;
       }
-      if (request !== flightRequest || !regional) return false;
     }
     freeRoll = 0;
     camera.up.set(0, 1, 0);
@@ -9111,6 +9214,21 @@ export function createHero(
         const nwPromise = nearOrOutsideKansai ? ensureNationwide() : Promise.resolve(nationwide);
         const [, nw] = await Promise.all([regPromise, nwPromise]);
         if (request !== flightRequest || navSignal.aborted) return;
+
+        if (inKansaiPt && regional && !isPointInKyotoTerrain(wx, wz)) {
+          const estY = regional.ground(wx, wz) + (typeof pointOpts?.altM === 'number' && pointOpts.altM > 0 ? pointOpts.altM : 480);
+          await preloadRegionalDestination(
+            wx,
+            wz,
+            estY,
+            wx,
+            wz,
+            fwdX,
+            fwdZ,
+            () => request === flightRequest && !navSignal.aborted,
+          );
+          if (request !== flightRequest || navSignal.aborted) return;
+        }
 
         if (nearOrOutsideKansai && nw) {
           const nwBudget = getNationwideBudget();
