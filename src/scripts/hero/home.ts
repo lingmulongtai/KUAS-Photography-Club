@@ -32,7 +32,7 @@ import type { RideSeat, RideSnapshot } from './ride-mode';
 import type { SpaceMouseCap, SpaceMouseStatus } from './spacemouse-input';
 import type { SpaceMouseSettings } from './spacemouse-camera';
 import { toLocal } from './geo';
-import type { MinimapController, MinimapFlightPlan, MinimapHitResult, MinimapPose, MinimapZoomMode } from './minimap';
+import type { AtlasRegionPresetId, MinimapController, MinimapFlightPlan, MinimapHitResult, MinimapMarkerCategory, MinimapPose, MinimapZoomMode } from './minimap';
 import { createMinimalFullscreenSync } from './minimal-fullscreen';
 
 const RIDE_SPEEDS = [0.5, 1, 2, 4] as const;
@@ -3680,18 +3680,52 @@ export async function startHome(driver?: SceneDriver) {
     const minimapExpandBtn = minimapEl.querySelector<HTMLButtonElement>('[data-minimap-expand]');
     const minimapTooltip = minimapEl.querySelector<HTMLElement>('[data-minimap-tooltip]');
     const minimapAtlasHead = minimapEl.querySelector<HTMLElement>('[data-minimap-atlas-head]');
+    const minimapAtlasToolbar = minimapEl.querySelector<HTMLElement>('[data-minimap-atlas-toolbar]');
     const minimapAtlasTitle = minimapEl.querySelector<HTMLElement>('[data-minimap-atlas-title]');
     const minimapAtlasHint = minimapEl.querySelector<HTMLElement>('[data-minimap-atlas-hint]');
     const minimapCloseBtn = minimapEl.querySelector<HTMLButtonElement>('[data-minimap-close]');
+    const atlasZoomStack = minimapEl.querySelector<HTMLElement>('[data-atlas-zoom-stack]');
+    const atlasZoomInBtn = minimapEl.querySelector<HTMLButtonElement>('[data-atlas-zoom-in]');
+    const atlasZoomOutBtn = minimapEl.querySelector<HTMLButtonElement>('[data-atlas-zoom-out]');
+    const atlasFocusPoseBtn = minimapEl.querySelector<HTMLButtonElement>('[data-atlas-focus-pose]');
+    const atlasResetBtn = minimapEl.querySelector<HTMLButtonElement>('[data-atlas-reset]');
+    const atlasCategoryBtns = Array.from(minimapEl.querySelectorAll<HTMLButtonElement>('[data-atlas-category]'));
+    const atlasPresetBtns = Array.from(minimapEl.querySelectorAll<HTMLButtonElement>('[data-atlas-preset]'));
     const atlasBackdrop = hero.querySelector<HTMLElement>('[data-atlas-backdrop]');
 
     let atlasOpen = false;
     let preAtlasZoomMode: MinimapZoomMode = 'local';
     let atlasTriggerEl: HTMLElement | null = null;
+    let activeAtlasCategory: MinimapMarkerCategory | 'all' = 'all';
+
+    const syncAtlasCategoryUi = () => {
+      for (const btn of atlasCategoryBtns) {
+        const cat = btn.dataset.atlasCategory ?? 'all';
+        const active = cat === activeAtlasCategory;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      }
+    };
 
     const zoomModeLabel = (mode: MinimapZoomMode) => {
       if (en) return mode === 'local' ? 'Local' : mode === 'region' ? 'Region' : 'Japan';
       return mode === 'local' ? '周辺' : mode === 'region' ? '関西' : '日本';
+    };
+
+    const ATLAS_CATEGORY_LABELS: Record<MinimapMarkerCategory | 'all', { ja: string; en: string }> = {
+      all: { ja: 'すべて', en: 'All' },
+      fuji: { ja: '富士山', en: 'Mt. Fuji' },
+      kansai: { ja: '京都・関西', en: 'Kyoto / Kansai' },
+      landmark: { ja: '全国名所', en: 'Landmarks' },
+      airport: { ja: '空港', en: 'Airports' },
+    };
+    const ATLAS_PRESET_LABELS: Record<AtlasRegionPresetId, { ja: string; en: string }> = {
+      japan: { ja: '全国', en: 'Japan' },
+      fuji: { ja: '富士山', en: 'Mt. Fuji' },
+      kanto: { ja: '関東', en: 'Kanto' },
+      kansai: { ja: '関西', en: 'Kansai' },
+      hokkaido: { ja: '北海道', en: 'Hokkaido' },
+      kyushu: { ja: '九州', en: 'Kyushu' },
     };
 
     const syncMinimapControlsUi = () => {
@@ -3713,14 +3747,50 @@ export async function startHome(driver?: SceneDriver) {
         minimapExpandBtn.title = expLabel;
       }
       if (minimapAtlasTitle) {
-        minimapAtlasTitle.textContent = en ? 'Japan Atlas · 47 Prefectures' : '日本全国アトラス · Japan Atlas';
+        minimapAtlasTitle.textContent = en ? 'Japan Atlas · 47 Prefectures' : '日本全国マップ · Japan Atlas';
       }
       if (minimapAtlasHint) {
-        minimapAtlasHint.textContent = en ? 'Click map to fly anywhere in Japan' : '地図をクリックして移動';
+        minimapAtlasHint.textContent = en
+          ? 'Drag to pan · Scroll/pinch to zoom · Click any pin or place to fly'
+          : 'ドラッグで移動・ホイールで拡大・ピンや地点をクリックしてワープ';
       }
       if (minimapCloseBtn) {
         minimapCloseBtn.setAttribute('aria-label', en ? 'Close Japan Atlas' : '全国アトラスを閉じる');
       }
+      if (minimapAtlasToolbar) {
+        const groups = minimapAtlasToolbar.querySelectorAll<HTMLElement>('.atlas-pill-row');
+        if (groups[0]) groups[0].setAttribute('aria-label', en ? 'Spot categories' : 'スポット種別');
+        if (groups[1]) groups[1].setAttribute('aria-label', en ? 'Quick jump region' : 'エリア切替');
+      }
+      for (const btn of atlasCategoryBtns) {
+        const cat = (btn.dataset.atlasCategory ?? 'all') as MinimapMarkerCategory | 'all';
+        const copy = ATLAS_CATEGORY_LABELS[cat];
+        if (copy) btn.textContent = en ? copy.en : copy.ja;
+      }
+      for (const btn of atlasPresetBtns) {
+        const preset = btn.dataset.atlasPreset as AtlasRegionPresetId | undefined;
+        const copy = preset ? ATLAS_PRESET_LABELS[preset] : undefined;
+        if (copy) btn.textContent = en ? copy.en : copy.ja;
+      }
+      if (atlasZoomInBtn) {
+        const lbl = en ? 'Zoom in' : '拡大';
+        atlasZoomInBtn.setAttribute('aria-label', lbl);
+        atlasZoomInBtn.title = lbl;
+      }
+      if (atlasZoomOutBtn) {
+        const lbl = en ? 'Zoom out' : '縮小';
+        atlasZoomOutBtn.setAttribute('aria-label', lbl);
+        atlasZoomOutBtn.title = lbl;
+      }
+      if (atlasFocusPoseBtn) {
+        atlasFocusPoseBtn.setAttribute('aria-label', en ? 'Center on current position' : '現在地へ移動');
+        atlasFocusPoseBtn.title = en ? 'Current position' : '現在地へ';
+      }
+      if (atlasResetBtn) {
+        atlasResetBtn.setAttribute('aria-label', en ? 'Reset to full Japan view' : '日本全体を表示');
+        atlasResetBtn.title = en ? 'Full Japan' : '全国表示';
+      }
+      syncAtlasCategoryUi();
       atlasToggle?.setAttribute('aria-expanded', String(atlasOpen));
     };
 
@@ -3835,6 +3905,7 @@ export async function startHome(driver?: SceneDriver) {
           } else if (pendingMinimapMode !== 'local') {
             ctrl.setMode(pendingMinimapMode);
           }
+          if (activeAtlasCategory !== 'all') ctrl.setCategoryFilter(activeAtlasCategory);
           ctrl.setFlightPlan(pendingMinimapFlightPlan);
           if (pendingMinimapPose) ctrl.update(pendingMinimapPose);
           ctrl.setVisible(pendingMinimapVisible);
@@ -3889,6 +3960,31 @@ export async function startHome(driver?: SceneDriver) {
           minimapCtrl.setExpanded(expanded, opts);
         } else if (expanded) {
           void ensureMinimapMounted();
+        }
+      },
+      zoomBy(factor: number) {
+        minimapCtrl?.zoomBy(factor);
+      },
+      resetAtlasView() {
+        minimapCtrl?.resetAtlasView();
+      },
+      focusPreset(presetId: AtlasRegionPresetId) {
+        if (minimapCtrl) {
+          minimapCtrl.focusPreset(presetId);
+        } else {
+          void ensureMinimapMounted().then((ctrl) => ctrl?.focusPreset(presetId));
+        }
+      },
+      focusOnPose() {
+        minimapCtrl?.focusOnPose();
+      },
+      setCategoryFilter(cat: MinimapMarkerCategory | 'all') {
+        activeAtlasCategory = cat;
+        syncAtlasCategoryUi();
+        if (minimapCtrl) {
+          minimapCtrl.setCategoryFilter(cat);
+        } else {
+          void ensureMinimapMounted().then((ctrl) => ctrl?.setCategoryFilter(cat));
         }
       },
       setFlightPlan(plan: MinimapFlightPlan | null) {
@@ -3967,6 +4063,8 @@ export async function startHome(driver?: SceneDriver) {
         minimapEl.classList.add('is-atlas-open');
         if (atlasBackdrop) atlasBackdrop.hidden = false;
         if (minimapAtlasHead) minimapAtlasHead.hidden = false;
+        if (minimapAtlasToolbar) minimapAtlasToolbar.hidden = false;
+        if (atlasZoomStack) atlasZoomStack.hidden = false;
         minimap.setExpanded(true, { mode: 'japan' });
         minimap.setVisible(true);
         pushMinimapPose();
@@ -3981,6 +4079,8 @@ export async function startHome(driver?: SceneDriver) {
         minimapEl.classList.remove('is-atlas-open');
         if (atlasBackdrop) atlasBackdrop.hidden = true;
         if (minimapAtlasHead) minimapAtlasHead.hidden = true;
+        if (minimapAtlasToolbar) minimapAtlasToolbar.hidden = true;
+        if (atlasZoomStack) atlasZoomStack.hidden = true;
         minimap.setExpanded(false, { mode: preAtlasZoomMode });
         syncMinimapControlsUi();
         syncMinimapVisibility();
@@ -4013,6 +4113,47 @@ export async function startHome(driver?: SceneDriver) {
       e.stopPropagation();
       setAtlasOpen(false, true);
     });
+    const stopAtlasControl = (e: Event) => e.stopPropagation();
+    atlasZoomStack?.addEventListener('pointerdown', stopAtlasControl);
+    atlasZoomStack?.addEventListener('click', stopAtlasControl);
+    atlasZoomInBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      minimap.zoomBy(0.55);
+    });
+    atlasZoomOutBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      minimap.zoomBy(1.8);
+    });
+    atlasFocusPoseBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      pushMinimapPose();
+      minimap.focusOnPose();
+    });
+    atlasResetBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      activeAtlasCategory = 'all';
+      minimap.setCategoryFilter('all');
+      minimap.resetAtlasView();
+      syncAtlasCategoryUi();
+    });
+    for (const btn of atlasCategoryBtns) {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const cat = (btn.dataset.atlasCategory ?? 'all') as MinimapMarkerCategory | 'all';
+        activeAtlasCategory = cat;
+        minimap.setCategoryFilter(cat);
+        if (cat === 'kansai') minimap.focusPreset('kansai');
+        else if (cat === 'all' || cat === 'landmark' || cat === 'airport') minimap.focusPreset('japan');
+        syncAtlasCategoryUi();
+      });
+    }
+    for (const btn of atlasPresetBtns) {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const preset = btn.dataset.atlasPreset as AtlasRegionPresetId | undefined;
+        if (preset) minimap.focusPreset(preset);
+      });
+    }
     atlasBackdrop?.addEventListener('click', () => setAtlasOpen(false, true));
     minimapEl.addEventListener('pointerdown', (e) => {
       if (atlasOpen) e.stopPropagation();
@@ -4021,6 +4162,7 @@ export async function startHome(driver?: SceneDriver) {
       if (atlasOpen) e.stopPropagation();
     }, { passive: true });
     minimapStage?.addEventListener('keydown', (e) => {
+      if (atlasOpen) return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         minimap.toggleMode();
@@ -4276,6 +4418,9 @@ export async function startHome(driver?: SceneDriver) {
       document.documentElement.classList.remove('hero-atlas-open');
       if (atlasBackdrop) atlasBackdrop.hidden = true;
       if (minimapAtlasHead) minimapAtlasHead.hidden = true;
+      if (minimapAtlasToolbar) minimapAtlasToolbar.hidden = true;
+      if (atlasZoomStack) atlasZoomStack.hidden = true;
+      window.removeEventListener('resize', scheduleLayoutSync);
       if (minimapTimer) {
         window.clearInterval(minimapTimer);
         minimapTimer = 0;
