@@ -1,27 +1,31 @@
 /**
- * "Living Japan" — Ultra-light Nationwide Ambient Life Controller (4 Draw Calls Total!).
+ * "Living Japan" — Ultra-light Nationwide Ambient Life Controller (4 Draw Calls Nationwide, +1 at Shibuya).
  *
  * Mounted inside `nationwideMetricGroup` so every subsystem automatically shares floating
  * origin `(origin.ox, origin.oz)` and latitude metric scaling `(sx, 1, sy)` with zero precision
  * loss from Okinawa (26°N) to Hokkaido (45°N), and stays completely dormant (0 draw calls,
  * 0 CPU work) inside Kansai.
  *
- * Four batched/instanced draw calls:
+ * Batched/instanced draw calls:
  *  1. Flowing expressway & arterial headlights/taillights along loaded MVT road polylines
- *     within 3 km of the camera (+ guaranteed iconic deck paths like Rainbow Bridge & Shibuya).
- *  2. Iconic Shinkansen corridors — N700S (Tokaido/Sanyo/Kyushu) & E5 Hayabusa (Tohoku),
+ *     within 3 km of the camera (+ guaranteed iconic arterials across major Japanese cities).
+ *  2. Iconic Japanese rail corridors — N700S (Tokaido/Sanyo/Kyushu), E5 Hayabusa (Tohoku),
+ *     JR Yamanote Line (Shibuya overpass), and Yurikamome automated transit (Rainbow Bridge),
  *     mounted only within 35 km of a corridor.
- *  3. Harbor ferries & bay ships with V-shaped bow wakes and red/green/white night navigation
- *     lights in Tokyo Bay, Yokohama Port, Miyajima Channel, Hakata Bay, and Hakodate Harbor
- *     (mounted only within 35 km).
+ *  3. Harbor ferries, bay ships & inland scenic vessels (Lake Ashi pirate ship at 724.5 m ASL,
+ *     Sakurajima Kinko Bay ferries, Naha Tomari reef boats, Tokyo Bay, Yokohama, Miyajima,
+ *     Hakata, and Hakodate) with V-shaped bow wakes and night navigation lights (within 35 km).
  *  4. Lightweight instanced nationwide 3D vegetation (1 draw call total, up to 4,200 trees):
- *     - 34 iconic Japanese parks, castle hills, groves & waterfronts (Tokyo, Yokohama, Sapporo,
- *       Hakodate, Sendai, Nagoya, Kanazawa, Mt. Fuji, Hiroshima, Miyajima, Matsuyama, Fukuoka,
- *       Kagoshima, Okinawa)
+ *     - 40 iconic Japanese parks, castle moats, valleys, groves & waterfronts nationwide
  *     - Procedural urban street & boulevard avenue trees extracted from already-loaded MVT roads
  *     - Procedural foothill, riverbank & rural woodland clusters around the viewer Japan-wide
  *     - Pop-free vertex distance taper + smooth birth scale-in, pure Early-Z opaque fragment shader,
  *       airport/sea/alpine-treeline exclusion, incremental DEM re-seating, and seasonal response.
+ *  5. Shibuya Scramble animated pedestrian crowd (1 lightweight InstancedBufferGeometry draw call,
+ *     strictly active ONLY within 1.2 km of Shibuya 35.6595, 139.7004; 0 draw calls elsewhere):
+ *     - ~220 stylized voxel pedestrians (36 tris/person) crossing all 5 crosswalks (N/S/E/W +
+ *       diagonal X) on a 24 s traffic-light cycle (13 s scramble GREEN / 11 s corner sidewalk wait)
+ *       with rain-reactive Tokyo vinyl & colorful umbrellas.
  */
 
 import * as THREE from 'three';
@@ -36,7 +40,7 @@ import type { TrafficAudioProbe, TrainFleetSnapshot } from './hero-audio-context
 
 export type SceneEnv = Env;
 
-export type ShinkansenLivery = 'n700s' | 'e5';
+export type ShinkansenLivery = 'n700s' | 'e5' | 'yamanote' | 'yurikamome';
 export type ParkBiome = 'broadleaf' | 'hokkaido-conifer' | 'honshu-cedar' | 'okinawa-palm';
 
 export interface ShinkansenCorridorSpec {
@@ -45,6 +49,8 @@ export interface ShinkansenCorridorSpec {
   readonly livery: ShinkansenLivery;
   readonly speedMps: number;
   readonly carsPerTrain: number;
+  /** Optional fixed deck elevation (m ASL) overriding groundAt (e.g. Yurikamome on Rainbow Bridge lower deck). */
+  readonly fixedDeckY?: number;
   readonly waypoints: readonly (readonly [number, number])[];
 }
 
@@ -53,7 +59,9 @@ export interface HarborLaneSpec {
   readonly harbor: string;
   readonly speedMps: number;
   readonly shipScale: number;
-  readonly hullType: number; // 0 = white/navy ferry, 1 = red/white ferry, 2 = bay freighter/cruise
+  readonly hullType: number; // 0 = white/navy ferry, 1 = red/white ferry/pirate ship, 2 = bay freighter/cruise
+  /** Optional water surface elevation in m ASL (defaults to 0 for sea ports; e.g. 724.5 for Lake Ashi). */
+  readonly waterY?: number;
   readonly waypoints: readonly (readonly [number, number])[];
 }
 
@@ -231,6 +239,32 @@ export const SHINKANSEN_CORRIDORS: readonly ShinkansenCorridorSpec[] = Object.fr
       [38.4450, 140.9450],
     ],
   },
+  // Iconic urban transit & commuter rail corridors (shared instanced rail draw call)
+  {
+    id: 'yurikamome-rainbow-bridge',
+    name: 'Yurikamome (Shibaura–Rainbow Bridge–Odaiba)',
+    livery: 'yurikamome',
+    speedMps: 18,
+    carsPerTrain: 6,
+    fixedDeckY: 50,
+    waypoints: [
+      [35.6395, 139.7565],
+      [35.6366, 139.7631],
+      [35.6312, 139.7720],
+    ],
+  },
+  {
+    id: 'jr-yamanote-shibuya',
+    name: 'JR Yamanote Line (Ebisu–Shibuya–Harajuku)',
+    livery: 'yamanote',
+    speedMps: 20,
+    carsPerTrain: 8,
+    waypoints: [
+      [35.6540, 139.7024],
+      [35.6595, 139.7016],
+      [35.6660, 139.7018],
+    ],
+  },
 ]);
 
 export const HARBOR_LANES: readonly HarborLaneSpec[] = Object.freeze([
@@ -366,6 +400,58 @@ export const HARBOR_LANES: readonly HarborLaneSpec[] = Object.freeze([
       [41.7855, 140.7090],
     ],
   },
+  // Lake Ashi (Hakone): iconic crimson Hakone Sightseeing Pirate Ship at 724.5 m caldera elevation
+  {
+    id: 'ashinoko-pirate-1',
+    harbor: 'Lake Ashi',
+    speedMps: 4.8,
+    shipScale: 0.85,
+    hullType: 1,
+    waterY: 724.5,
+    waypoints: [
+      [35.2035, 139.0110],
+      [35.2072, 139.0158],
+      [35.2110, 139.0205],
+    ],
+  },
+  // Kagoshima Kinko Bay: Sakurajima Ferry (Kagoshima Port <-> Sakurajima)
+  {
+    id: 'sakurajima-ferry-outbound',
+    harbor: 'Kinko Bay',
+    speedMps: 6.5,
+    shipScale: 1.05,
+    hullType: 0,
+    waypoints: [
+      [31.5930, 130.5680],
+      [31.5905, 130.5850],
+      [31.5880, 130.6020],
+    ],
+  },
+  {
+    id: 'sakurajima-ferry-inbound',
+    harbor: 'Kinko Bay',
+    speedMps: 6.3,
+    shipScale: 1.0,
+    hullType: 1,
+    waypoints: [
+      [31.5892, 130.6015],
+      [31.5918, 130.5845],
+      [31.5940, 130.5688],
+    ],
+  },
+  // Naha Tomari Port: Kerama & Okinawa tropical reef excursion boats
+  {
+    id: 'naha-tomari-reef',
+    harbor: 'Naha Tomari Port',
+    speedMps: 8.2,
+    shipScale: 0.9,
+    hullType: 0,
+    waypoints: [
+      [26.2245, 127.6740],
+      [26.2278, 127.6610],
+      [26.2310, 127.6480],
+    ],
+  },
 ]);
 
 export const GUARANTEED_TRAFFIC_ROADS: readonly GuaranteedRoadSpec[] = Object.freeze([
@@ -481,6 +567,120 @@ export const GUARANTEED_TRAFFIC_ROADS: readonly GuaranteedRoadSpec[] = Object.fr
       [33.5900, 130.4210],
     ],
   },
+  // Sendai Jozenji-dori & Aoba-dori (zelkova & station boulevards)
+  {
+    id: 'sendai-jozenji-dori',
+    widthM: 22,
+    speedMps: 13,
+    waypoints: [
+      [38.2636, 140.8618],
+      [38.2660, 140.8712],
+      [38.2678, 140.8796],
+    ],
+  },
+  {
+    id: 'sendai-aoba-dori',
+    widthM: 24,
+    speedMps: 13.5,
+    waypoints: [
+      [38.2584, 140.8648],
+      [38.2602, 140.8732],
+      [38.2602, 140.8818],
+    ],
+  },
+  // Hakodate Bayfront / Motomachi – Station – Goryokaku approach
+  {
+    id: 'hakodate-bayfront-motomachi',
+    widthM: 16,
+    speedMps: 12.5,
+    waypoints: [
+      [41.7662, 140.7172],
+      [41.7634, 140.7198],
+      [41.7738, 140.7265],
+      [41.7865, 140.7420],
+    ],
+  },
+  // Naha Kokusai-dori & Shuri approach
+  {
+    id: 'naha-kokusai-dori',
+    widthM: 16,
+    speedMps: 11.5,
+    waypoints: [
+      [26.2126, 127.6792],
+      [26.2156, 127.6884],
+      [26.2172, 127.6946],
+    ],
+  },
+  {
+    id: 'naha-shuri-approach',
+    widthM: 15,
+    speedMps: 12,
+    waypoints: [
+      [26.2176, 127.6962],
+      [26.2202, 127.7095],
+      [26.2178, 127.7168],
+    ],
+  },
+  // Hiroshima Heiwa-odori (100-Metre Peace Boulevard along Peace Memorial Park)
+  {
+    id: 'hiroshima-heiwa-odori',
+    widthM: 24,
+    speedMps: 14,
+    waypoints: [
+      [34.3892, 132.4390],
+      [34.3898, 132.4525],
+      [34.3886, 132.4655],
+      [34.3865, 132.4730],
+    ],
+  },
+  // Asakusa Kaminarimon-dori & Edo-dori riverside arterial
+  {
+    id: 'asakusa-kaminarimon-edo-dori',
+    widthM: 18,
+    speedMps: 12.5,
+    waypoints: [
+      [35.7110, 139.7905],
+      [35.7107, 139.7964],
+      [35.7106, 139.7986],
+      [35.7148, 139.8002],
+    ],
+  },
+  // Kanazawa Hyakumangoku-dori skirting Kanazawa Castle & Kenrokuen
+  {
+    id: 'kanazawa-hyakumangoku-dori',
+    widthM: 18,
+    speedMps: 13,
+    waypoints: [
+      [36.5716, 136.6555],
+      [36.5635, 136.6538],
+      [36.5612, 136.6602],
+      [36.5648, 136.6645],
+    ],
+  },
+  // Matsuyama Okaido / Katsuyama-dori to Dogo Onsen
+  {
+    id: 'matsuyama-okaido-dogo',
+    widthM: 17,
+    speedMps: 12.5,
+    waypoints: [
+      [33.8394, 132.7640],
+      [33.8408, 132.7706],
+      [33.8414, 132.7768],
+      [33.8492, 132.7852],
+    ],
+  },
+  // Kagoshima Waterfront Boulevard facing Sakurajima across Kinko Bay
+  {
+    id: 'kagoshima-waterfront-blvd',
+    widthM: 20,
+    speedMps: 14.5,
+    waypoints: [
+      [31.6085, 130.5685],
+      [31.5950, 130.5638],
+      [31.5882, 130.5618],
+      [31.5788, 130.5608],
+    ],
+  },
 ]);
 
 export const NATIONWIDE_PARK_ZONES: readonly NationwideParkSpec[] = Object.freeze([
@@ -495,6 +695,7 @@ export const NATIONWIDE_PARK_ZONES: readonly NationwideParkSpec[] = Object.freez
   { id: 'tokyo-inokashira', name: 'Inokashira Park', lat: 35.6998, lon: 139.5742, radiusM: 380, biome: 'broadleaf', treeCount: 240, cherryShare: 0.45, mapleBoost: 0.35 },
   { id: 'tokyo-meiji-aoyama', name: 'Meiji Jingu Gaien & Aoyama Corridor', lat: 35.6765, lon: 139.7212, radiusM: 360, biome: 'broadleaf', treeCount: 210, cherryShare: 0.30, mapleBoost: 0.45 },
   { id: 'tokyo-sumida-park', name: 'Sumida Park Riverbank', lat: 35.7145, lon: 139.8058, radiusM: 260, biome: 'broadleaf', treeCount: 160, cherryShare: 0.62, mapleBoost: 0.20 },
+  { id: 'asakusa-sumida', name: 'Asakusa Sumida Park Sakura', lat: 35.7138, lon: 139.7995, radiusM: 240, biome: 'broadleaf', treeCount: 170, cherryShare: 0.85, mapleBoost: 0.22 },
   { id: 'yokohama-yamashita', name: 'Yamashita & Harbor View', lat: 35.4425, lon: 139.6515, radiusM: 280, biome: 'broadleaf', treeCount: 140, cherryShare: 0.22, mapleBoost: 0.20 },
 
   // Hokkaido (Sapporo & Hakodate)
@@ -502,17 +703,19 @@ export const NATIONWIDE_PARK_ZONES: readonly NationwideParkSpec[] = Object.freez
   { id: 'sapporo-maruyama', name: 'Maruyama Foothills', lat: 43.0545, lon: 141.3160, radiusM: 520, biome: 'hokkaido-conifer', treeCount: 280, cherryShare: 0.08, mapleBoost: 0.22 },
   { id: 'sapporo-nakajima-park', name: 'Nakajima Park', lat: 43.0458, lon: 141.3545, radiusM: 310, biome: 'hokkaido-conifer', treeCount: 180, cherryShare: 0.22, mapleBoost: 0.40 },
   { id: 'sapporo-hokudai-grove', name: 'Hokkaido University Campus Grove', lat: 43.0748, lon: 141.3418, radiusM: 440, biome: 'broadleaf', treeCount: 240, cherryShare: 0.14, mapleBoost: 0.48 },
-  { id: 'hakodate-goryokaku', name: 'Hakodate Goryokaku Park', lat: 41.7969, lon: 140.7569, radiusM: 340, biome: 'broadleaf', treeCount: 210, cherryShare: 0.65, mapleBoost: 0.22 },
+  { id: 'hakodate-goryokaku', name: 'Hakodate Goryokaku Park', lat: 41.7969, lon: 140.7569, radiusM: 340, biome: 'broadleaf', treeCount: 210, cherryShare: 0.90, mapleBoost: 0.22 },
   { id: 'hakodate-mt-slopes', name: 'Mt. Hakodate Slopes', lat: 41.7590, lon: 140.7040, radiusM: 620, biome: 'hokkaido-conifer', treeCount: 300, cherryShare: 0.10, mapleBoost: 0.35 },
 
   // Tohoku (Sendai)
   { id: 'sendai-aoba-hirose', name: 'Aoba Castle & Hirose Gorge', lat: 38.2525, lon: 140.8555, radiusM: 520, biome: 'honshu-cedar', treeCount: 260, cherryShare: 0.20, mapleBoost: 0.45 },
   { id: 'sendai-jozenji-nishikoen', name: 'Jozenji-dori & Nishi Park', lat: 38.2645, lon: 140.8665, radiusM: 340, biome: 'broadleaf', treeCount: 200, cherryShare: 0.35, mapleBoost: 0.42 },
 
-  // Chubu & Hokuriku (Nagoya, Kanazawa & Mt. Fuji)
+  // Chubu & Hokuriku (Nagoya, Kanazawa, Shirakawa-go, Matsumoto & Mt. Fuji)
   { id: 'nagoya-castle-park', name: 'Nagoya Castle & Meijo Park', lat: 35.1885, lon: 136.9005, radiusM: 430, biome: 'broadleaf', treeCount: 240, cherryShare: 0.36, mapleBoost: 0.28 },
   { id: 'nagoya-higashiyama', name: 'Higashiyama Park & Woodland', lat: 35.1578, lon: 136.9815, radiusM: 640, biome: 'broadleaf', treeCount: 320, cherryShare: 0.30, mapleBoost: 0.55 },
   { id: 'kanazawa-kenrokuen', name: 'Kanazawa Kenrokuen & Castle Park', lat: 36.5621, lon: 136.6626, radiusM: 460, biome: 'broadleaf', treeCount: 280, cherryShare: 0.38, mapleBoost: 0.52 },
+  { id: 'shirakawago-valley', name: 'Shirakawa-go Valley Cedar & Maple Slopes', lat: 36.2568, lon: 136.9066, radiusM: 560, biome: 'honshu-cedar', treeCount: 300, cherryShare: 0.16, mapleBoost: 0.70 },
+  { id: 'matsumoto-castle-moat', name: 'Matsumoto Castle Sakura Moat', lat: 36.2387, lon: 137.9689, radiusM: 320, biome: 'broadleaf', treeCount: 210, cherryShare: 0.75, mapleBoost: 0.35 },
   { id: 'fuji-arakurayama', name: 'Arakurayama & Mt. Fuji Foothills', lat: 35.5010, lon: 138.8010, radiusM: 480, biome: 'broadleaf', treeCount: 460, cherryShare: 0.55, mapleBoost: 0.72 },
   { id: 'fuji-kawaguchiko-foothills', name: 'Kawaguchiko Foothills', lat: 35.4750, lon: 138.7650, radiusM: 760, biome: 'honshu-cedar', treeCount: 320, cherryShare: 0.22, mapleBoost: 0.48 },
 
@@ -521,12 +724,14 @@ export const NATIONWIDE_PARK_ZONES: readonly NationwideParkSpec[] = Object.freez
   { id: 'hiroshima-hijiyama', name: 'Hiroshima Hijiyama Park', lat: 34.3852, lon: 132.4730, radiusM: 380, biome: 'broadleaf', treeCount: 220, cherryShare: 0.50, mapleBoost: 0.30 },
   { id: 'miyajima-misen', name: 'Miyajima Mt. Misen & Momijidani', lat: 34.2940, lon: 132.3235, radiusM: 580, biome: 'broadleaf', treeCount: 290, cherryShare: 0.15, mapleBoost: 0.85 },
   { id: 'matsuyama-shiroyama', name: 'Matsuyama Castle Hill', lat: 33.8455, lon: 132.7656, radiusM: 440, biome: 'broadleaf', treeCount: 250, cherryShare: 0.42, mapleBoost: 0.32 },
+  { id: 'dogo-park', name: 'Matsuyama Dogo Park Sakura', lat: 33.8482, lon: 132.7854, radiusM: 280, biome: 'broadleaf', treeCount: 190, cherryShare: 0.80, mapleBoost: 0.30 },
 
   // Kyushu & Okinawa (Fukuoka, Kagoshima & Naha)
   { id: 'fukuoka-ohori-maizuru', name: 'Ohori & Maizuru Park', lat: 33.5860, lon: 130.3790, radiusM: 360, biome: 'broadleaf', treeCount: 210, cherryShare: 0.38, mapleBoost: 0.26 },
   { id: 'fukuoka-nishi-maizuru', name: 'Nishi Park & Maizuru Ridge', lat: 33.5998, lon: 130.3752, radiusM: 300, biome: 'broadleaf', treeCount: 170, cherryShare: 0.52, mapleBoost: 0.28 },
   { id: 'fukuoka-nokonoshima', name: 'Nokonoshima Island Hills', lat: 33.6195, lon: 130.3020, radiusM: 580, biome: 'broadleaf', treeCount: 260, cherryShare: 0.32, mapleBoost: 0.30 },
   { id: 'kagoshima-shiroyama', name: 'Kagoshima Shiroyama', lat: 31.6015, lon: 130.5515, radiusM: 480, biome: 'broadleaf', treeCount: 260, cherryShare: 0.20, mapleBoost: 0.25 },
+  { id: 'sakurajima-shore', name: 'Sakurajima Shore & Volcano Foothills', lat: 31.5912, lon: 130.6068, radiusM: 520, biome: 'broadleaf', treeCount: 260, cherryShare: 0.18, mapleBoost: 0.28 },
   { id: 'okinawa-shuri-hills', name: 'Shuri Castle Hills & Sueyoshi', lat: 26.2215, lon: 127.7165, radiusM: 440, biome: 'okinawa-palm', treeCount: 260, cherryShare: 0.0, mapleBoost: 0.0 },
   { id: 'okinawa-yogi-shikinaen', name: 'Naha Yogi Park & Shikinaen Garden', lat: 26.2055, lon: 127.7095, radiusM: 420, biome: 'okinawa-palm', treeCount: 230, cherryShare: 0.0, mapleBoost: 0.0 },
   { id: 'hakone-ashi', name: 'Lake Ashi Shrine Pines', lat: 35.2051, lon: 139.0262, radiusM: 185, biome: 'honshu-cedar', treeCount: 126, cherryShare: 0.09, mapleBoost: 0.38 },
@@ -559,9 +764,16 @@ const TREE_REBUILD_THROTTLE_S = 0.20;
 const MAX_TRAFFIC_SEGMENTS = 512;
 const MAX_TRAFFIC_VEHICLES = 540;
 const MAX_TRAFFIC_LIGHTS = MAX_TRAFFIC_VEHICLES * 2;
-const MAX_SHINKANSEN_CARS = 192;
-const MAX_SHIPS = 40;
+const MAX_SHINKANSEN_CARS = 256;
+const MAX_SHIPS = 48;
 const MAX_TREES = 4_200;
+const SHIBUYA_SCRAMBLE_CENTER = toLocal(35.6595, 139.7004);
+const SHIBUYA_CROWD_RADIUS_M = 1_200;
+const SHIBUYA_CROWD_RADIUS_SQ = SHIBUYA_CROWD_RADIUS_M * SHIBUYA_CROWD_RADIUS_M;
+const MAX_SHIBUYA_PEDESTRIANS = 220;
+const SHIBUYA_CYCLE_S = 24.0;
+const SHIBUYA_PED_GREEN_S = 13.0;
+const SHIBUYA_PHASE_OFFSET_S = 5.5; // Opens mid-scramble surge on first teleport to Shibuya
 const TREE_RESEAT_PER_FRAME = 64;
 const GROUND_RESEAT_EPS_M = 0.65;
 const MAX_STREET_SEGS = 1_536;
@@ -707,6 +919,11 @@ interface CompiledCorridor {
   readonly cumLen: Float64Array;
   readonly totalLen: number;
   readonly liveryId: number;
+  readonly isShinkansen: boolean;
+  readonly carLenM: number;
+  readonly carPitchM: number;
+  readonly bodyScale: number;
+  readonly fixedDeckY: number; // NaN when groundAt / viaduct height should be sampled
   readonly viaductDistance: number;
 }
 
@@ -836,13 +1053,32 @@ function isInsideLandmarkExclusion(wx: number, wz: number): boolean {
   return false;
 }
 
+function railLiveryToId(livery: ShinkansenLivery): number {
+  switch (livery) {
+    case 'n700s': return 0;
+    case 'e5': return 1;
+    case 'yamanote': return 2;
+    case 'yurikamome': return 3;
+  }
+}
+
 const FUJI_VIADUCT = toLocal(35.1456, 138.7274);
 const COMPILED_CORRIDORS: readonly CompiledCorridor[] = SHINKANSEN_CORRIDORS.map((spec) => {
   const poly = compilePolylineData(spec.waypoints);
+  const isShinkansen = spec.livery === 'n700s' || spec.livery === 'e5';
+  const carLenM = spec.livery === 'yurikamome' ? 10.5 : spec.livery === 'yamanote' ? 18.0 : 24.0;
+  const carPitchM = spec.livery === 'yurikamome' ? 11.2 : spec.livery === 'yamanote' ? 19.0 : 25.0;
+  const bodyScale = spec.livery === 'yurikamome' ? 0.82 : 1.0;
+  const fixedDeckY = typeof spec.fixedDeckY === 'number' && Number.isFinite(spec.fixedDeckY) ? spec.fixedDeckY : NaN;
   return {
     spec,
     ...poly,
-    liveryId: spec.livery === 'e5' ? 1 : 0,
+    liveryId: railLiveryToId(spec.livery),
+    isShinkansen,
+    carLenM,
+    carPitchM,
+    bodyScale,
+    fixedDeckY,
     viaductDistance: poly.cumLen[poly.ptsX.indexOf(FUJI_VIADUCT.x)] ?? -1,
   };
 });
@@ -1134,6 +1370,245 @@ function createShipUnitGeometry(): { positions: Float32Array; normals: Float32Ar
 }
 
 /**
+ * Stylized low-poly voxel pedestrian unit geometry (3 boxes = 36 tris/person exact):
+ *  - Part 0: Coat/body + legs (12 tris, feet at y = 0)
+ *  - Part 1: Head (12 tris)
+ *  - Part 2: Rain-reactive Tokyo umbrella canopy (12 tris, collapsed to 0 scale when dry)
+ */
+function createShibuyaPedestrianUnitGeometry(): {
+  positions: Float32Array;
+  normals: Float32Array;
+  parts: Float32Array;
+} {
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const part: number[] = [];
+
+  // Part 0: Stylized coat/torso + legs (0.56 × 1.24 × 0.36 m, base at y = 0)
+  pushBoxPart(pos, nrm, part, 0.56, 1.24, 0.36, 0, 0.62, 0, 0);
+  // Part 1: Head (0.34 m cube centered at y = 1.44 m)
+  pushBoxPart(pos, nrm, part, 0.34, 0.34, 0.34, 0, 1.44, 0, 1);
+  // Part 2: Tokyo umbrella canopy (1.18 × 0.14 × 1.18 m, hovering slightly forward above head)
+  pushBoxPart(pos, nrm, part, 1.18, 0.14, 1.18, 0, 1.88, 0.06, 2);
+
+  return {
+    positions: new Float32Array(pos),
+    normals: new Float32Array(nrm),
+    parts: new Float32Array(part),
+  };
+}
+
+interface ShibuyaPedestrianTable {
+  readonly count: number;
+  readonly ax: Float32Array;
+  readonly az: Float32Array;
+  readonly bx: Float32Array;
+  readonly bz: Float32Array;
+  readonly bowX: Float32Array;
+  readonly bowZ: Float32Array;
+  readonly delay: Float32Array;
+  readonly walkDur: Float32Array;
+  readonly strideFreq: Float32Array;
+  readonly phase: Float32Array;
+  readonly scale: Float32Array;
+  readonly seed: Float32Array;
+  readonly colR: Float32Array;
+  readonly colG: Float32Array;
+  readonly colB: Float32Array;
+}
+
+const TOKYO_COAT_PALETTE: readonly (readonly [number, number, number])[] = Object.freeze([
+  [0.08, 0.09, 0.11], // Tokyo charcoal wool coat
+  [0.13, 0.14, 0.17], // Dark slate jacket
+  [0.09, 0.15, 0.27], // Deep navy trench / suit
+  [0.56, 0.45, 0.31], // Classic camel beige trench
+  [0.68, 0.59, 0.45], // Sand khaki coat
+  [0.74, 0.72, 0.68], // Cream / ivory knit & coat
+  [0.24, 0.28, 0.35], // Cool steel blazer
+  [0.62, 0.13, 0.16], // Shibuya crimson statement coat
+  [0.16, 0.34, 0.56], // Indigo denim jacket
+  [0.22, 0.31, 0.20], // Olive military parka
+  [0.70, 0.49, 0.16], // Ochre / mustard sweater
+  [0.68, 0.38, 0.47], // Dusty rose / sakura jacket
+  [0.34, 0.13, 0.20], // Burgundy coat
+  [0.12, 0.38, 0.38], // Deep teal windbreaker
+]);
+
+/**
+ * Deterministic precomputed table for all 220 Shibuya Scramble pedestrians across all 5 crosswalks
+ * (North, South, East, West + both arms of the iconic Diagonal X). Wait positions lie strictly on
+ * the 4 open corner sidewalks clear of SHIBUYA 109, QFRONT, SW/SE towers, Hachiko greenery & lamps.
+ */
+const SHIBUYA_PEDESTRIANS: ShibuyaPedestrianTable = (() => {
+  const count = MAX_SHIBUYA_PEDESTRIANS;
+  const ax = new Float32Array(count);
+  const az = new Float32Array(count);
+  const bx = new Float32Array(count);
+  const bz = new Float32Array(count);
+  const bowX = new Float32Array(count);
+  const bowZ = new Float32Array(count);
+  const delay = new Float32Array(count);
+  const walkDur = new Float32Array(count);
+  const strideFreq = new Float32Array(count);
+  const phase = new Float32Array(count);
+  const scale = new Float32Array(count);
+  const seed = new Float32Array(count);
+  const colR = new Float32Array(count);
+  const colG = new Float32Array(count);
+  const colB = new Float32Array(count);
+
+  // Avoid the 4 corner streetlamps positioned at (±13.5, ±13.5)
+  const avoidLamp = (x: number, z: number, sx: number, sz: number): [number, number] => {
+    const lx = sx * 13.5;
+    const lz = sz * 13.5;
+    const dx = x - lx;
+    const dz = z - lz;
+    const d = Math.hypot(dx, dz);
+    if (d < 0.85) {
+      return [sx * 14.35, sz * 13.25];
+    }
+    return [x, z];
+  };
+
+  // Sample an open corner sidewalk waiting slot (0=NW, 1=NE, 2=SW, 3=SE)
+  const sampleCornerWait = (corner: number, u1: number, u2: number): [number, number] => {
+    const sx = corner === 1 || corner === 3 ? 1 : -1;
+    const sz = corner === 2 || corner === 3 ? 1 : -1;
+    if (corner === 3) {
+      // SE (Hachiko Square): greenery occupies [14.25..20.25, 14.25..20.25], so group along L-shaped curb apron
+      const onWestStrip = u1 < 0.5;
+      const t = onWestStrip ? u1 * 2 : (u1 - 0.5) * 2;
+      const rx = onWestStrip ? 13.15 + u2 * 0.90 : 13.15 + t * 4.4;
+      const rz = onWestStrip ? 13.15 + t * 4.4 : 13.15 + u2 * 0.90;
+      return avoidLamp(rx, rz, 1, 1);
+    }
+    // NW (109), NE (QFRONT), SW (Center-Gai): open sidewalk apron [13.15..15.1] along both edges
+    const rx = sx * (13.15 + u1 * 1.90);
+    const rz = sz * (13.15 + u2 * 1.90);
+    return avoidLamp(rx, rz, sx, sz);
+  };
+
+  // 6 crossing streams covering all 5 crosswalks:
+  // 0: Diagonal X-1 (NW <-> SE, 48)
+  // 1: Diagonal X-2 (NE <-> SW, 48)
+  // 2: North zebra  (NW <-> NE, 31)
+  // 3: South zebra  (SW <-> SE, 31)
+  // 4: West zebra   (NW <-> SW, 31)
+  // 5: East zebra   (NE <-> SE, 31)
+  for (let i = 0; i < count; i++) {
+    const u0 = deterministicHash01(i + 17, 101, 3);
+    const u1 = deterministicHash01(i + 31, 211, 7);
+    const u2 = deterministicHash01(i + 53, 307, 11);
+    const u3 = deterministicHash01(i + 79, 409, 17);
+    const u4 = deterministicHash01(i + 113, 521, 23);
+    const u5 = deterministicHash01(i + 149, 641, 29);
+
+    let stream: number;
+    if (i < 48) stream = 0;
+    else if (i < 96) stream = 1;
+    else if (i < 127) stream = 2;
+    else if (i < 158) stream = 3;
+    else if (i < 189) stream = 4;
+    else stream = 5;
+
+    let cA = 0;
+    let cB = 3;
+    let midShiftX = 0;
+    let midShiftZ = 0;
+    const laneOffset = (u2 - 0.5) * 2.0; // [-1, +1]
+
+    if (stream === 0) {
+      // Diagonal X-1: NW <-> SE straight across center (0, 0)
+      cA = 0;
+      cB = 3;
+      const spread = laneOffset * 2.7;
+      midShiftX = spread * Math.SQRT1_2;
+      midShiftZ = -spread * Math.SQRT1_2;
+    } else if (stream === 1) {
+      // Diagonal X-2: NE <-> SW straight across center (0, 0)
+      cA = 1;
+      cB = 2;
+      const spread = laneOffset * 2.7;
+      midShiftX = spread * Math.SQRT1_2;
+      midShiftZ = spread * Math.SQRT1_2;
+    } else if (stream === 2) {
+      // North crosswalk (NW <-> NE, zebra stripes at lz ≈ -11.4 ± 1.3)
+      cA = 0;
+      cB = 1;
+      midShiftZ = -11.4 + laneOffset * 1.35;
+    } else if (stream === 3) {
+      // South crosswalk (SW <-> SE, zebra stripes at lz ≈ +11.4 ± 1.3)
+      cA = 2;
+      cB = 3;
+      midShiftZ = 11.4 + laneOffset * 1.35;
+    } else if (stream === 4) {
+      // West crosswalk (NW <-> SW, zebra stripes at lx ≈ -11.4 ± 1.3)
+      cA = 0;
+      cB = 2;
+      midShiftX = -11.4 + laneOffset * 1.35;
+    } else {
+      // East crosswalk (NE <-> SE, zebra stripes at lx ≈ +11.4 ± 1.3)
+      cA = 1;
+      cB = 3;
+      midShiftX = 11.4 + laneOffset * 1.35;
+    }
+
+    // Half the crowd on each stream walks in opposite direction on every cycle
+    if ((i & 1) === 1) {
+      const tmp = cA;
+      cA = cB;
+      cB = tmp;
+    }
+
+    const [pxA, pzA] = sampleCornerWait(cA, u0, u1);
+    const [pxB, pzB] = sampleCornerWait(cB, u3, u4);
+    ax[i] = pxA;
+    az[i] = pzA;
+    bx[i] = pxB;
+    bz[i] = pzB;
+
+    if (stream === 0 || stream === 1) {
+      bowX[i] = midShiftX;
+      bowZ[i] = midShiftZ;
+    } else if (stream === 2 || stream === 3) {
+      bowX[i] = 0;
+      bowZ[i] = midShiftZ - (pzA + pzB) * 0.5;
+    } else {
+      bowX[i] = midShiftX - (pxA + pxB) * 0.5;
+      bowZ[i] = 0;
+    }
+
+    // Staggered realistic surge off the curbs: everyone clears the intersection before 12.5 s < 13.0 s!
+    delay[i] = 0.22 + u5 * 2.45;
+    walkDur[i] = 7.4 + u0 * 2.2;
+    strideFreq[i] = 7.2 + u1 * 2.4;
+    phase[i] = u2;
+    scale[i] = 0.96 + u3 * 0.22;
+    seed[i] = u4;
+
+    // Weight authentic dark Tokyo coats/trench (~68%) with Shibuya fashion accents (~32%)
+    const palIdx =
+      u5 < 0.68
+        ? Math.floor(u1 * 7)
+        : 7 + Math.floor(u2 * (TOKYO_COAT_PALETTE.length - 7));
+    const col = TOKYO_COAT_PALETTE[Math.min(TOKYO_COAT_PALETTE.length - 1, palIdx)];
+    const jitter = 0.90 + u4 * 0.20;
+    colR[i] = col[0] * jitter;
+    colG[i] = col[1] * jitter;
+    colB[i] = col[2] * jitter;
+  }
+
+  return {
+    count,
+    ax, az, bx, bz,
+    bowX, bowZ,
+    delay, walkDur, strideFreq, phase,
+    scale, seed,
+    colR, colG, colB,
+  };
+})();
+
+/**
  * Lightweight 4-box stepped Option-B voxel tree unit geometry (trunk + 3 foliage tiers)
  * that vertex-morphs cleanly into Honshu broadleaf, Hokkaido conifer, Honshu cedar, or Okinawa palm!
  */
@@ -1215,7 +1690,7 @@ function createShinkansenMaterial(env: SceneEnv): THREE.ShaderMaterial {
     vertexShader: /* glsl */ `
       attribute vec3 iPos;  // anchor-relative car center
       attribute vec3 iDir;  // xy: normalized travel dir XZ, z: car length (m)
-      attribute vec3 iMeta; // x: livery (0=N700S, 1=E5), y: nose (-1 tail, 0 mid, +1 lead), z: unused
+      attribute vec3 iMeta; // x: livery (0=N700S, 1=E5, 2=Yamanote, 3=Yurikamome), y: nose (-1 tail, 0 mid, +1 lead), z: cross-section scale
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vLocal;
@@ -1224,17 +1699,27 @@ function createShinkansenMaterial(env: SceneEnv): THREE.ShaderMaterial {
       flat varying float vNose;
       void main() {
         vec3 p = position;
+        float bodyScale = iMeta.z > 0.1 ? iMeta.z : 1.0;
+        p.x *= bodyScale;
+        p.y *= bodyScale;
         p.z *= iDir.z;
         float noseSign = iMeta.y;
-        bool isE5 = iMeta.x > 0.5;
-        // Sleek aerodynamic nose taper on lead (+1) and tail (-1) cars
+        bool isBullet = iMeta.x < 1.5;
+        bool isE5 = iMeta.x > 0.5 && iMeta.x < 1.5;
+        // Sleek aerodynamic nose taper on Shinkansen lead/tail cars; gentle commuter cab chamfer on urban rail
         if (abs(noseSign) > 0.5) {
           float tipZ = position.z * noseSign; // +0.5 at nose tip
-          if (tipZ > 0.12) {
-            float t = clamp((tipZ - 0.12) / 0.38, 0.0, 1.0);
-            float taper = isE5 ? (t * t * 0.72) : smoothstep(0., 1., t);
-            p.x *= (1.0 - taper * 0.62);
-            p.y *= (1.0 - taper * 0.58);
+          if (isBullet) {
+            if (tipZ > 0.12) {
+              float t = clamp((tipZ - 0.12) / 0.38, 0.0, 1.0);
+              float taper = isE5 ? (t * t * 0.72) : smoothstep(0., 1., t);
+              p.x *= (1.0 - taper * 0.62);
+              p.y *= (1.0 - taper * 0.58);
+            }
+          } else if (tipZ > 0.36) {
+            float t = clamp((tipZ - 0.36) / 0.14, 0.0, 1.0);
+            p.x *= (1.0 - t * 0.08);
+            p.y *= (1.0 - t * 0.10);
           }
         }
         vec2 fwd = iDir.xy;
@@ -1252,7 +1737,7 @@ function createShinkansenMaterial(env: SceneEnv): THREE.ShaderMaterial {
         vec4 wp = modelMatrix * vec4(iPos + localOff, 1.0);
         vWorld = wp.xyz;
         vNormal = normalize(mat3(modelMatrix) * nRot);
-        vLocal = vec3(position.x, p.y, p.z);
+        vLocal = vec3(position.x, p.y / bodyScale, p.z);
         vLocalN = normal;
         vLivery = iMeta.x;
         vNose = noseSign;
@@ -1278,7 +1763,27 @@ function createShinkansenMaterial(env: SceneEnv): THREE.ShaderMaterial {
         float y = vLocal.y;
 
         vec3 alb;
-        if (vLivery > 0.5) {
+        if (vLivery > 2.5) {
+          // Yurikamome 7300/7500: pearlescent silver-white + Tokyo Bay sky-cyan & marine blue wave bands
+          alb = vec3(0.80, 0.84, 0.87);
+          if (isSide && y > 1.38 && y < 1.88) {
+            alb = y > 1.64 ? vec3(0.10, 0.66, 0.84) : vec3(0.05, 0.26, 0.58);
+          }
+          if (isRoof) alb = vec3(0.70, 0.74, 0.78);
+          if (isEnd && abs(vNose) > 0.5 && vLocalN.z * vNose > 0.5 && y > 1.65 && y < 3.05) {
+            alb = vec3(0.04, 0.08, 0.12); // panoramic front observatory glass
+          }
+        } else if (vLivery > 1.5) {
+          // JR Yamanote Line E235: brushed stainless silver + iconic vibrant emerald-lime green door/roof bands
+          alb = vec3(0.74, 0.77, 0.79);
+          if (isSide && ((y > 1.28 && y < 1.72) || y > 3.12)) {
+            alb = vec3(0.42, 0.78, 0.16);
+          }
+          if (isRoof) alb = vec3(0.58, 0.62, 0.65);
+          if (isEnd && abs(vNose) > 0.5 && vLocalN.z * vNose > 0.5) {
+            alb = (y > 1.15 && y < 1.52) ? vec3(0.42, 0.78, 0.16) : vec3(0.06, 0.08, 0.09);
+          }
+        } else if (vLivery > 0.5) {
           // E5 Hayabusa: Tokiwa emerald green upper + Hayate magenta pinstripe + Hiun silver-white lower
           alb = y > 1.75 ? vec3(0.04, 0.44, 0.34) : vec3(0.76, 0.79, 0.82);
           if (isSide && y > 1.48 && y < 1.84) {
@@ -1300,8 +1805,9 @@ function createShinkansenMaterial(env: SceneEnv): THREE.ShaderMaterial {
         // Passenger window ribbon along side walls
         vec3 emit = vec3(0.0);
         if (isSide && y > 2.02 && y < 2.86) {
-          float winCell = fract((vLocal.z + 40.0) / 1.45);
-          float pane = step(0.18, winCell) * step(winCell, 0.84);
+          float winPitch = vLivery > 1.5 ? 1.85 : 1.45;
+          float winCell = fract((vLocal.z + 40.0) / winPitch);
+          float pane = step(0.16, winCell) * step(winCell, 0.84);
           alb = mix(alb, vec3(0.025, 0.045, 0.065), pane);
           emit += vec3(1.0, 0.86, 0.62) * pane * uCity * 1.15;
         }
@@ -1325,7 +1831,7 @@ function createShinkansenMaterial(env: SceneEnv): THREE.ShaderMaterial {
     side: THREE.FrontSide,
     transparent: false,
   });
-  mat.customProgramCacheKey = () => 'nationwide-living-shinkansen-v1';
+  mat.customProgramCacheKey = () => 'nationwide-living-shinkansen-v2';
   return mat;
 }
 
@@ -1621,6 +2127,123 @@ function createNationwideTreesMaterial(
   return mat;
 }
 
+function createShibuyaCrowdMaterial(
+  env: SceneEnv,
+  uRainMix: { value: number },
+): THREE.ShaderMaterial {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      ...env,
+      uRainMix,
+    },
+    vertexShader: /* glsl */ `
+      ${ENV_GLSL}
+      uniform float uRainMix;
+      attribute float aPart;  // 0 body/coat, 1 head, 2 rain umbrella canopy
+      attribute vec3 iPos;    // anchor-relative pedestrian feet position
+      attribute vec3 iColor;  // authentic Tokyo coat/jacket linear RGB
+      attribute vec4 iMeta;   // xy: unit heading XZ, z: height scale, w: per-person seed [0..1]
+      varying vec3 vWorld;
+      varying vec3 vNormal;
+      varying vec3 vLocal;
+      varying vec3 vColor;
+      flat varying float vPart;
+      flat varying float vSeed;
+
+      void main() {
+        vec3 p = position * iMeta.z;
+        if (aPart > 1.5) {
+          // Collapse umbrella canopy to zero area when dry (zero fragment cost!)
+          float openAmt = smoothstep(0.05, 0.45, uRainMix) * step(0.10, iMeta.w);
+          vec3 pivot = vec3(0.0, 1.84 * iMeta.z, 0.04 * iMeta.z);
+          p = pivot + (p - pivot) * openAmt;
+        }
+        vec2 fwd = iMeta.xy;
+        vec2 side = vec2(fwd.y, -fwd.x);
+        vec3 localOff = vec3(
+          side.x * p.x + fwd.x * p.z,
+          p.y,
+          side.y * p.x + fwd.y * p.z
+        );
+        vec3 nRot = normalize(vec3(
+          side.x * normal.x + fwd.x * normal.z,
+          normal.y,
+          side.y * normal.x + fwd.y * normal.z
+        ));
+        vec4 wp = modelMatrix * vec4(iPos + localOff, 1.0);
+        vWorld = wp.xyz;
+        vNormal = normalize(mat3(modelMatrix) * nRot);
+        vLocal = position;
+        vColor = iColor;
+        vPart = aPart;
+        vSeed = iMeta.w;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      ${ENV_GLSL}
+      ${SHADOW_GLSL}
+      uniform float uRainMix;
+      varying vec3 vWorld;
+      varying vec3 vNormal;
+      varying vec3 vLocal;
+      varying vec3 vColor;
+      flat varying float vPart;
+      flat varying float vSeed;
+
+      void main() {
+        vec3 n = normalize(vNormal);
+        float sh = sunShadow(vWorld, n);
+        vec3 alb = vColor;
+        vec3 emit = vec3(0.0);
+
+        if (vPart < 0.5) {
+          // Lower trousers/boots darker than coat; subtle side shoulder-bag highlight
+          if (vLocal.y < 0.48) {
+            alb = mix(vec3(0.05, 0.055, 0.07), alb * 0.45, 0.35);
+          } else if (vLocal.x > 0.18 && vLocal.y > 0.55 && vLocal.y < 0.98 && vSeed > 0.42) {
+            alb = mix(vec3(0.28, 0.17, 0.10), vec3(0.08, 0.09, 0.11), step(0.72, vSeed));
+          }
+        } else if (vPart < 1.5) {
+          // Head: natural dark hair cap on top/back, warm skin tone on lower face
+          alb = (n.y > 0.45 || vLocal.y > 1.48)
+            ? vec3(0.06, 0.05, 0.045)
+            : vec3(0.62, 0.46, 0.36);
+        } else {
+          // Iconic Shibuya rain umbrellas: ~55% bright translucent konbini vinyl + ~45% colorful umbrellas
+          if (vSeed < 0.55) {
+            alb = vec3(0.84, 0.89, 0.94);
+            emit += vec3(0.18, 0.22, 0.28) * (0.25 + 0.65 * uCity) * uRainMix;
+          } else {
+            float cIdx = fract((vSeed - 0.55) * 6.0);
+            vec3 uCol = cIdx < 0.20 ? vec3(0.86, 0.16, 0.20)
+              : cIdx < 0.40 ? vec3(0.14, 0.48, 0.88)
+              : cIdx < 0.60 ? vec3(0.94, 0.74, 0.14)
+              : cIdx < 0.80 ? vec3(0.90, 0.42, 0.62)
+              : vec3(0.16, 0.72, 0.52);
+            alb = uCol;
+            emit += uCol * 0.22 * uCity * uRainMix;
+          }
+        }
+
+        // Subtle Shibuya neon plaza bounce so pedestrians stay crisp & lively at night
+        vec3 neonBounce = mix(vec3(0.05, 0.11, 0.16), vec3(0.16, 0.06, 0.11), vSeed);
+        emit += neonBounce * alb * uCity * 0.55;
+
+        vec3 lit = shade(alb, n, vWorld, sh);
+        vec3 an = abs(n);
+        float faceK = n.y > 0.5 ? 1.0 : (an.x >= an.z ? 0.88 : 0.78);
+        lit *= mix(1.0, faceK, 0.42);
+        gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
+      }
+    `,
+    side: THREE.FrontSide,
+    transparent: false,
+  });
+  mat.customProgramCacheKey = () => 'nationwide-living-shibuya-crowd-v1';
+  return mat;
+}
+
 function createNationwideTreesDepthMaterial(
   treeMat: THREE.ShaderMaterial,
 ): THREE.ShaderMaterial {
@@ -1723,11 +2346,13 @@ export function createNationwideLiving(
   const uCamLocalXZ = { value: new THREE.Vector2(0, 0) };
   const uMetricScaleXZ = { value: new THREE.Vector2(1, 1) };
   const uTreeTime = { value: 0 };
+  const uShibuyaRain = { value: 0 };
   const trafficMat = createTrafficLightsMaterial(env);
   const shinkansenMat = createShinkansenMaterial(env);
   const shipMat = createHarborShipsMaterial(env);
   const treeMat = createNationwideTreesMaterial(env, uOriginZ, uCamLocalXZ, uMetricScaleXZ, uTreeTime);
   const treeDepthMat = createNationwideTreesDepthMaterial(treeMat);
+  const crowdMat = createShibuyaCrowdMaterial(env, uShibuyaRain);
 
   // --- Draw Call 1: Traffic Headlights & Taillights (THREE.Points) ---
   const trafficPosArr = new Float32Array(MAX_TRAFFIC_LIGHTS * 3);
@@ -1923,6 +2548,42 @@ export function createNationwideLiving(
   treeMesh.userData.depthMaterial = treeDepthMat;
   treeMesh.visible = false;
   group.add(treeMesh);
+
+  // --- Draw Call 5 (Shibuya-only, <= 1.2 km): Shibuya Scramble Animated Pedestrian Crowd ---
+  const pedUnit = createShibuyaPedestrianUnitGeometry();
+  const crowdPosArr = new Float32Array(MAX_SHIBUYA_PEDESTRIANS * 3);
+  const crowdColArr = new Float32Array(MAX_SHIBUYA_PEDESTRIANS * 3);
+  const crowdMetaArr = new Float32Array(MAX_SHIBUYA_PEDESTRIANS * 4);
+  for (let i = 0; i < MAX_SHIBUYA_PEDESTRIANS; i++) {
+    const cOff = i * 3;
+    crowdColArr[cOff] = SHIBUYA_PEDESTRIANS.colR[i];
+    crowdColArr[cOff + 1] = SHIBUYA_PEDESTRIANS.colG[i];
+    crowdColArr[cOff + 2] = SHIBUYA_PEDESTRIANS.colB[i];
+    const mOff = i * 4;
+    crowdMetaArr[mOff] = 0;
+    crowdMetaArr[mOff + 1] = 1;
+    crowdMetaArr[mOff + 2] = SHIBUYA_PEDESTRIANS.scale[i];
+    crowdMetaArr[mOff + 3] = SHIBUYA_PEDESTRIANS.seed[i];
+  }
+  const crowdPosAttr = new THREE.InstancedBufferAttribute(crowdPosArr, 3);
+  const crowdColAttr = new THREE.InstancedBufferAttribute(crowdColArr, 3);
+  const crowdMetaAttr = new THREE.InstancedBufferAttribute(crowdMetaArr, 4);
+  crowdPosAttr.setUsage(THREE.DynamicDrawUsage);
+  crowdMetaAttr.setUsage(THREE.DynamicDrawUsage);
+
+  const crowdGeo = new THREE.InstancedBufferGeometry();
+  crowdGeo.setAttribute('position', new THREE.BufferAttribute(pedUnit.positions, 3));
+  crowdGeo.setAttribute('normal', new THREE.BufferAttribute(pedUnit.normals, 3));
+  crowdGeo.setAttribute('aPart', new THREE.BufferAttribute(pedUnit.parts, 1));
+  crowdGeo.setAttribute('iPos', crowdPosAttr);
+  crowdGeo.setAttribute('iColor', crowdColAttr);
+  crowdGeo.setAttribute('iMeta', crowdMetaAttr);
+  crowdGeo.instanceCount = 0;
+  const crowdMesh = new THREE.Mesh(crowdGeo, crowdMat);
+  crowdMesh.name = 'nationwide-living-shibuya-crowd';
+  crowdMesh.frustumCulled = false;
+  crowdMesh.visible = false;
+  group.add(crowdMesh);
 
   // Preallocated active tree world positions & zero-GC spatial hash grids for streets & foothills
   const activeTreeWx = new Float64Array(MAX_TREES);
@@ -2195,7 +2856,8 @@ export function createNationwideLiving(
 
   // Sample the same datum as the landmark, including the approach as a
   // complete car crosses the last pier. Ease back to DEM outside that span.
-  function railHeight(wx: number, wz: number, fuji: boolean, deckY: number): number {
+  function railHeight(wx: number, wz: number, fuji: boolean, deckY: number, fixedDeckY: number): number {
+    if (Number.isFinite(fixedDeckY)) return fixedDeckY;
     if (!fuji) return safeGround(wx, wz) + 6.5;
     const d = Math.abs(wx - FUJI_VIADUCT.x);
     if (d <= 100) return deckY;
@@ -2206,8 +2868,6 @@ export function createNationwideLiving(
 
   function updateShinkansen(camWx: number, camWz: number, tier: number): void {
     const trainsPerCorridor = tier <= 1 ? 2 : tier === 2 ? 3 : 4;
-    const carLen = 24.0;
-    const carPitch = 25.0;
     let outCar = 0;
     let outConsist = 0;
 
@@ -2217,20 +2877,25 @@ export function createNationwideLiving(
       if (dist > CORRIDOR_ACTIVE_RADIUS_M + cor.boundR) continue;
 
       const nCars = cor.spec.carsPerTrain;
+      const carLen = cor.carLenM;
+      const carPitch = cor.carPitchM;
       const trainSpan = nCars * carPitch;
-      const loopLen = cor.totalLen + trainSpan + 400;
+      const pad = cor.isShinkansen ? 400 : 120;
+      const loopLen = cor.totalLen + trainSpan + pad;
 
       const fuji = cor.viaductDistance >= 0;
       const deckY = fuji ? Math.max(0, safeGround(FUJI_VIADUCT.x, FUJI_VIADUCT.z)) + 3.5 : 0;
       const nearViaduct = fuji && Math.hypot(camWx - FUJI_VIADUCT.x, camWz - FUJI_VIADUCT.z) < 650;
-      const services = nearViaduct ? 4 : trainsPerCorridor;
+      const services = cor.isShinkansen
+        ? (nearViaduct ? 4 : trainsPerCorridor)
+        : (tier <= 0 ? 1 : 2);
       for (let s = 0; s < services; s++) {
         if (outCar + nCars > MAX_SHINKANSEN_CARS) break;
         const dirSign = (s & 1) === 0 ? 1 : -1;
-        const phaseOffset = ((s + 0.37 * c) / trainsPerCorridor) * loopLen;
+        const phaseOffset = ((s + 0.37 * c) / services) * loopLen;
         let headDist = (simTime * cor.spec.speedMps + phaseOffset) % loopLen;
         if (dirSign < 0) headDist = loopLen - headDist;
-        headDist -= 200;
+        headDist -= pad * 0.5;
         if (nearViaduct) {
           // Two services per direction on a repeating 2.4 km straight.
           // Interleaving the opposing lanes gives a pass every ~8 seconds.
@@ -2256,7 +2921,7 @@ export function createNationwideLiving(
           // Left-hand double-track offset (±2.2 m)
           const wx = _sampleOut.x + dz * 2.2;
           const wz = _sampleOut.z - dx * 2.2;
-          const wy = railHeight(wx, wz, fuji, deckY);
+          const wy = railHeight(wx, wz, fuji, deckY, cor.fixedDeckY);
 
           const off = outCar * 3;
           shinkPosArr[off] = wx - anchorWx;
@@ -2269,19 +2934,19 @@ export function createNationwideLiving(
 
           shinkMetaArr[off] = cor.liveryId;
           shinkMetaArr[off + 1] = k === 0 ? 1.0 : k === nCars - 1 ? -1.0 : 0.0;
-          shinkMetaArr[off + 2] = 0;
+          shinkMetaArr[off + 2] = cor.bodyScale;
           outCar++;
         }
 
         // Record exact live rendered Shinkansen consist midpoint, heading, half-span & speed (zero GC)
-        if (renderedCars > 0 && outConsist < MAX_SHINKANSEN_CONSISTS) {
+        if (cor.isShinkansen && renderedCars > 0 && outConsist < MAX_SHINKANSEN_CONSISTS) {
           const midDist = clamp((firstCarDist + lastCarDist) * 0.5, 0, cor.totalLen);
           samplePolylineInto(cor.ptsX, cor.ptsZ, cor.cumLen, cor.totalLen, midDist);
           const mdx = _sampleOut.dx * dirSign;
           const mdz = _sampleOut.dz * dirSign;
           const mwx = _sampleOut.x + mdz * 2.2;
           const mwz = _sampleOut.z - mdx * 2.2;
-          const mwy = railHeight(mwx, mwz, fuji, deckY);
+          const mwy = railHeight(mwx, mwz, fuji, deckY, cor.fixedDeckY);
 
           audioSvcRoute[outConsist] = c;
           audioSvcX[outConsist] = mwx;
@@ -2321,6 +2986,7 @@ export function createNationwideLiving(
 
       const total = lane.totalLen;
       const cycle = total * 2;
+      const waterSurfaceY = Number.isFinite(lane.spec.waterY) ? (lane.spec.waterY as number) : 0;
       for (let s = 0; s < shipsPerLane; s++) {
         if (outShip >= MAX_SHIPS) break;
         const phase = deterministicHash01(l * 31 + s, 17, 9);
@@ -2338,7 +3004,7 @@ export function createNationwideLiving(
 
         const off = outShip * 3;
         shipPosArr[off] = wx - anchorWx;
-        shipPosArr[off + 1] = 0.15;
+        shipPosArr[off + 1] = waterSurfaceY + 0.15;
         shipPosArr[off + 2] = wz - anchorWz;
 
         shipDirArr[off] = dx;
@@ -2360,6 +3026,122 @@ export function createNationwideLiving(
       shipStyleAttr.needsUpdate = true;
     }
     lastShipCount = outShip;
+  }
+
+  function updateShibuyaCrowd(
+    camWx: number,
+    camWz: number,
+    tier: number,
+    sx: number,
+    sy: number,
+    reducedMotion: boolean,
+  ): void {
+    const dxCam = camWx - SHIBUYA_SCRAMBLE_CENTER.x;
+    const dzCam = camWz - SHIBUYA_SCRAMBLE_CENTER.z;
+    if (dxCam * dxCam + dzCam * dzCam > SHIBUYA_CROWD_RADIUS_SQ) {
+      if (crowdMesh.visible) {
+        crowdMesh.visible = false;
+        crowdGeo.instanceCount = 0;
+      }
+      return;
+    }
+
+    // Rain reactivity: direct env.uRain when present (> 0.15), otherwise inferred from rain/snow/storm haze density
+    const rawRain = (env as SceneEnv & { uRain?: { value: number } }).uRain?.value;
+    if (typeof rawRain === 'number' && Number.isFinite(rawRain)) {
+      uShibuyaRain.value = rawRain > 0.15 ? clamp((rawRain - 0.15) / 0.25, 0.35, 1.0) : 0;
+    } else {
+      const fogD = Number.isFinite(env.uFogDensity?.value) ? env.uFogDensity.value : 4.5e-5;
+      uShibuyaRain.value = clamp((fogD - 6.4e-5) / 0.8e-5, 0, 1);
+    }
+
+    const activeCount =
+      tier <= 0 ? 110 : tier === 1 ? 150 : tier === 2 ? 190 : MAX_SHIBUYA_PEDESTRIANS;
+    const baseRelX = SHIBUYA_SCRAMBLE_CENTER.x - anchorWx;
+    const baseRelZ = SHIBUYA_SCRAMBLE_CENTER.z - anchorWz;
+    const shibuyaBaseY = Math.max(0, safeGround(SHIBUYA_SCRAMBLE_CENTER.x, SHIBUYA_SCRAMBLE_CENTER.z));
+    const invSx = 1 / sx;
+    const invSy = 1 / sy;
+
+    // 24 s Shibuya traffic-light cycle: Phase A (0..13 s) Scramble GREEN, Phase B (13..24 s) Vehicles GREEN
+    const tPhase = simTime + SHIBUYA_PHASE_OFFSET_S;
+    const cycleIdx = Math.floor(tPhase / SHIBUYA_CYCLE_S);
+    const cycleT = tPhase - cycleIdx * SHIBUYA_CYCLE_S;
+    const reverse = (cycleIdx & 1) === 1;
+    const isPedGreen = cycleT < SHIBUYA_PED_GREEN_S;
+    const P = SHIBUYA_PEDESTRIANS;
+
+    for (let i = 0; i < activeCount; i++) {
+      let rawU: number;
+      if (isPedGreen) {
+        rawU = clamp((cycleT - P.delay[i]) / P.walkDur[i], 0, 1);
+      } else {
+        rawU = 1.0;
+      }
+
+      const walking = isPedGreen && rawU > 0 && rawU < 1;
+      const eased =
+        rawU <= 0
+          ? 0
+          : rawU >= 1
+            ? 1
+            : rawU * 0.75 + smoothstep01(rawU) * 0.25;
+      const prog = reverse ? 1 - eased : eased;
+      const sinP = Math.sin(prog * Math.PI);
+      const cosP = Math.cos(prog * Math.PI);
+
+      const abx = P.bx[i] - P.ax[i];
+      const abz = P.bz[i] - P.az[i];
+      const bxBow = P.bowX[i];
+      const bzBow = P.bowZ[i];
+
+      let lx = P.ax[i] + abx * prog + bxBow * sinP;
+      let lz = P.az[i] + abz * prog + bzBow * sinP;
+
+      // Analytical path tangent for natural facing direction
+      let tx = abx + bxBow * Math.PI * cosP;
+      let tz = abz + bzBow * Math.PI * cosP;
+      if (reverse) {
+        tx = -tx;
+        tz = -tz;
+      }
+      // During Phase B wait, pedestrians face back across the intersection toward the next green signal
+      if (!isPedGreen) {
+        tx = -tx;
+        tz = -tz;
+      }
+      const tLen = Math.hypot(tx, tz);
+      const dirX = tLen > 1e-4 ? tx / tLen : 0;
+      const dirZ = tLen > 1e-4 ? tz / tLen : 1;
+
+      let bobY = 0;
+      if (walking && !reducedMotion) {
+        const stride = Math.sin(simTime * P.strideFreq[i] + P.phase[i] * 6.28318);
+        bobY = Math.abs(stride) * 0.14;
+        const weave = sinP * Math.sin(simTime * 1.4 + P.phase[i] * 12.0) * 0.24;
+        lx += dirZ * weave;
+        lz -= dirX * weave;
+      }
+
+      // Smoothly step from elevated corner sidewalk (+3.0 m) down onto zebra asphalt (+1.5 m)
+      const minAbs = Math.min(Math.abs(lx), Math.abs(lz));
+      const curbT = clamp((minAbs - 12.2) / 0.8, 0, 1);
+      const curbLift = smoothstep01(curbT) * 1.5;
+
+      const pOff = i * 3;
+      crowdPosArr[pOff] = baseRelX + lx * invSx;
+      crowdPosArr[pOff + 1] = shibuyaBaseY + 1.5 + curbLift + bobY;
+      crowdPosArr[pOff + 2] = baseRelZ + lz * invSy;
+
+      const mOff = i * 4;
+      crowdMetaArr[mOff] = dirX;
+      crowdMetaArr[mOff + 1] = dirZ;
+    }
+
+    crowdGeo.instanceCount = activeCount;
+    crowdPosAttr.needsUpdate = true;
+    crowdMetaAttr.needsUpdate = true;
+    crowdMesh.visible = true;
   }
 
   function appendRoadExclusionSegment(
@@ -3181,7 +3963,7 @@ export function createNationwideLiving(
     sGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
     sGeo.setAttribute('iPos', new THREE.InstancedBufferAttribute(new Float32Array([0, 10, 0]), 3));
     sGeo.setAttribute('iDir', new THREE.InstancedBufferAttribute(new Float32Array([0, 1, 24]), 3));
-    sGeo.setAttribute('iMeta', new THREE.InstancedBufferAttribute(new Float32Array([0, 1, 0]), 3));
+    sGeo.setAttribute('iMeta', new THREE.InstancedBufferAttribute(new Float32Array([0, 1, 1]), 3));
     sGeo.instanceCount = 1;
     const sMesh = new THREE.Mesh(sGeo, shinkansenMat);
     sMesh.frustumCulled = false;
@@ -3210,15 +3992,34 @@ export function createNationwideLiving(
     const trMesh = new THREE.Mesh(trGeo, treeMat);
     trMesh.frustumCulled = false;
 
+    // 5. Shibuya Scramble pedestrian crowd instanced proxy
+    const cGeo = new THREE.InstancedBufferGeometry();
+    cGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
+    cGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
+    cGeo.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array([0, 0, 0]), 1));
+    cGeo.setAttribute('iPos', new THREE.InstancedBufferAttribute(new Float32Array([0, 0, 0]), 3));
+    cGeo.setAttribute('iColor', new THREE.InstancedBufferAttribute(new Float32Array([0.1, 0.12, 0.15]), 3));
+    cGeo.setAttribute('iMeta', new THREE.InstancedBufferAttribute(new Float32Array([0, 1, 1, 0.5]), 4));
+    cGeo.instanceCount = 1;
+    const cMesh = new THREE.Mesh(cGeo, crowdMat);
+    cMesh.frustumCulled = false;
+
     sMesh.layers.enable(SHADOW_LAYER);
     hMesh.layers.enable(SHADOW_LAYER);
     trMesh.layers.enable(SHADOW_LAYER);
     trMesh.userData.depthMaterial = treeDepthMat;
-    return new THREE.Group().add(tPts, sMesh, hMesh, trMesh);
+    return new THREE.Group().add(tPts, sMesh, hMesh, trMesh, cMesh);
   }
 
   function deactivateInKansai(): void {
-    if (!group.visible && activeTreeCount === 0 && lastTrafficLightCount === 0 && lastShinkansenCarCount === 0 && lastShipCount === 0) {
+    if (
+      !group.visible &&
+      activeTreeCount === 0 &&
+      lastTrafficLightCount === 0 &&
+      lastShinkansenCarCount === 0 &&
+      lastShipCount === 0 &&
+      !crowdMesh.visible
+    ) {
       return;
     }
     group.visible = false;
@@ -3230,6 +4031,8 @@ export function createNationwideLiving(
     shipMesh.visible = false;
     treeGeo.instanceCount = 0;
     treeMesh.visible = false;
+    crowdGeo.instanceCount = 0;
+    crowdMesh.visible = false;
     activeSegCount = 0;
     totalSegLen = 0;
     streetSegCount = 0;
@@ -3308,6 +4111,7 @@ export function createNationwideLiving(
       updateTraffic(camWorldX, camWorldZ, clampedTier, roadTiles, roadSig);
       updateShinkansen(camWorldX, camWorldZ, clampedTier);
       updateShips(camWorldX, camWorldZ, clampedTier);
+      updateShibuyaCrowd(camWorldX, camWorldZ, clampedTier, sx, sy, Boolean(reducedMotion) || safeDt === 0);
       // Flight jumps must not spend their first two frames scattering thousands of trees.
       // Legacy stationary callers without flight context still get an immediate first paint.
       const jumped = !Number.isFinite(previousCamX) || Math.hypot(camWorldX - previousCamX, camWorldZ - previousCamZ) > ANCHOR_REBASE_M;
@@ -3327,7 +4131,8 @@ export function createNationwideLiving(
         trafficMesh.visible ||
         shinkMesh.visible ||
         shipMesh.visible ||
-        treeMesh.visible;
+        treeMesh.visible ||
+        crowdMesh.visible;
     },
 
     sampleAudioSources(camWx: number, camWz: number, enabled: boolean): NationwideAudioSnapshot | null {
@@ -3378,7 +4183,8 @@ export function createNationwideLiving(
         (trafficMesh.visible ? 1 : 0) +
         (shinkMesh.visible ? 1 : 0) +
         (shipMesh.visible ? 1 : 0) +
-        (treeMesh.visible ? 1 : 0);
+        (treeMesh.visible ? 1 : 0) +
+        (crowdMesh.visible ? 1 : 0);
       return {
         trafficLights: lastTrafficLightCount,
         shinkansenCars: lastShinkansenCarCount,
@@ -3395,11 +4201,13 @@ export function createNationwideLiving(
       shinkGeo.dispose();
       shipGeo.dispose();
       treeGeo.dispose();
+      crowdGeo.dispose();
       trafficMat.dispose();
       shinkansenMat.dispose();
       shipMat.dispose();
       treeMat.dispose();
       treeDepthMat.dispose();
+      crowdMat.dispose();
       group.clear();
     },
   };
