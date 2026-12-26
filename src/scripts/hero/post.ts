@@ -443,6 +443,8 @@ const FinishShader = {
     uWindStreaks: { value: 0 },
     /** 0..1 soft white veil when flying through volumetric clouds */
     uCloudVeil: { value: 0 },
+    /** Photography Club film look preset: 0 = Natural, 1 = Silver Monochrome, 2 = 35mm Warm Film, 3 = Cinema */
+    uFilmLook: { value: 0 },
 
     uHasOverlay: { value: 0 },
     uHasVolAtmo: { value: 0 },
@@ -488,6 +490,7 @@ const FinishShader = {
     uniform float uSharp;
     uniform float uWindStreaks;
     uniform float uCloudVeil;
+    uniform float uFilmLook;
 
     uniform float uHasOverlay;
     uniform float uHasVolAtmo;
@@ -871,6 +874,41 @@ const FinishShader = {
 
       float v = 1. - smoothstep(.4, 1.25, length((vUv - .5) * vec2(1.1, 1.)));
       c *= mix(.78, 1., v);
+
+      // 9b. Photography Club Film Looks (+0 extra passes; zero cost when uFilmLook < 0.5)
+      float filmGrainScale = 1.0;
+      if (uFilmLook > 0.5) {
+        if (uFilmLook < 1.5) {
+          // 1. Silver Monochrome (Ilford HP5 / Tri-X inspired orange-yellow filter luma + silver S-curve + selenium tone)
+          float mono = clamp(dot(c, vec3(0.36, 0.52, 0.12)), 0.0, 1.0);
+          mono = mix(mono, mono * mono * (3.0 - 2.0 * mono), 0.42);
+          mono = clamp((mono - 0.025) * 1.06, 0.0, 1.0);
+          vec3 selenium = mix(vec3(0.95, 0.96, 0.99), vec3(1.02, 0.995, 0.955), mono);
+          c = clamp(vec3(mono) * selenium, 0.0, 1.0);
+          c *= mix(0.86, 1.0, v);
+          filmGrainScale = 2.4;
+        } else if (uFilmLook < 2.5) {
+          // 2. 35mm Color Film (matte shadow lift + cool jade shadows + warm cream highlights)
+          float fl = dot(c, vec3(0.2126, 0.7152, 0.0722));
+          c = mix(c, vec3(fl), -0.06);
+          c = c * 0.955 + vec3(0.024, 0.022, 0.018);
+          c += vec3(-0.014, 0.011, 0.019) * (1.0 - fl) * (1.0 - fl);
+          c += vec3(0.024, 0.014, -0.012) * fl * fl;
+          c = clamp(mix(c, c * c * (3.0 - 2.0 * c), 0.16), 0.0, 1.0);
+          c *= mix(0.88, 1.0, v);
+          filmGrainScale = 1.8;
+        } else {
+          // 3. Cinema (deep teal shadow separation + rich amber-gold highlights + theatrical contrast)
+          float cl = dot(c, vec3(0.2126, 0.7152, 0.0722));
+          c = mix(c, c * c * (3.0 - 2.0 * c), 0.30);
+          c += vec3(-0.020, 0.009, 0.026) * (1.0 - cl) * (1.0 - cl);
+          c += vec3(0.028, 0.010, -0.018) * cl * cl;
+          c = clamp(mix(vec3(cl), c, 1.08), 0.0, 1.0);
+          c *= mix(0.84, 1.0, v);
+          filmGrainScale = 1.45;
+        }
+        l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      }
       if (uCloudVeil > .002) {
         vec2 pVeil = (vUv - .5) * vec2(uRes.x / max(uRes.y, 1.), 1.);
         float edgeVeil = smoothstep(.18, .92, length(pVeil));
@@ -900,7 +938,7 @@ const FinishShader = {
       }
       // Static fine grain: temporal screen noise must not look like unstable city lights.
       float g = hash12(vUv * uRes) - .5;
-      c += g * uGrain * (1. - l * .7);
+      c += g * (uGrain * filmGrainScale) * (1. - l * .7);
       gl_FragColor = vec4(c, 1.);
     }
   `,
@@ -2006,6 +2044,7 @@ export function createPost(
     grade: fusedFinalPass.uniforms.uGrade,
     windStreaks: fusedFinalPass.uniforms.uWindStreaks,
     cloudVeil: fusedFinalPass.uniforms.uCloudVeil,
+    filmLook: fusedFinalPass.uniforms.uFilmLook,
     setSize(w: number, h: number, dpr: number) {
       const targetW = Math.max(1, Math.floor(w * dpr));
       const targetH = Math.max(1, Math.floor(h * dpr));

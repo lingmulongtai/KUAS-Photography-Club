@@ -67,6 +67,11 @@ import { inAirportClearing, AIRPORT_RUNWAYS, AIRPORTS_CATALOG, isKansaiAirport, 
 import { clampBudgetForMobile, clampEffectsForMobile, clampNationwideBudgetForMobile, createAdaptiveQuality, effectiveCarsHz, effectiveHorizonFar, nationwideBudgetForTier, shouldReloadAfterContextLoss, writeSustainedTier0, type QualityPreset, type QualityTier } from './adaptive-quality';
 import { createRenderOrigin, JAPAN_BOUNDS, renderToWorldX, renderToWorldZ, updateRenderOrigin, worldToRenderX, worldToRenderZ, type RenderOriginState } from './render-origin';
 import { EXPLORE_CEILING } from './free-explore';
+import {
+  FILM_LOOK_INDEX,
+  focalLengthToVerticalFovDeg,
+  type FilmLookId,
+} from './film-look';
 import { createStaticGroupCuller, freezeStaticObject, updateDynamicSceneMatrices } from './static-scene';
 import { createLabels, type HeroTrip } from './labels';
 import { buildMeteors } from './meteors';
@@ -347,6 +352,9 @@ export function createHero(
   setSeason(season: Season): void;
   setQualityPreset(preset: QualityPreset): void;
   setSoundMode(mode: SoundMode, preview?: boolean): void;
+  setFilmLook(look: FilmLookId): void;
+  setCameraFocalLength(mm: number | null): void;
+  capturePhoto(): Promise<Blob | null>;
   setLiveWeather(weather: LiveKyotoWeather | null): void;
   setWeatherPreset(choice: WeatherChoice, liveData?: LiveKyotoWeather | null, immediate?: boolean): void;
   setLanguage(lang: 'ja' | 'en'): void;
@@ -5124,7 +5132,17 @@ export function createHero(
     if (birdChase) return birdChase.fovOffset;
     return 0;
   };
-  const updateZoom = () => { camera.fov = zoom.fov(baseFov) + currentBirdFov(); camera.updateProjectionMatrix(); updatePointScale(); };
+  let cameraFocalMm: number | null = null;
+  let pendingCaptures: Array<(blob: Blob | null) => void> = [];
+  const flushPendingCaptures = (blob: Blob | null) => {
+    if (!pendingCaptures.length) return;
+    const list = pendingCaptures;
+    pendingCaptures = [];
+    for (let i = 0; i < list.length; i++) list[i](blob);
+  };
+  const desiredCameraFov = () =>
+    (cameraFocalMm !== null ? focalLengthToVerticalFovDeg(cameraFocalMm) : zoom.fov(baseFov)) + currentBirdFov();
+  const updateZoom = () => { camera.fov = desiredCameraFov(); camera.updateProjectionMatrix(); updatePointScale(); };
   const lookDrag = rotation.state;
   // Lift applied to an orbiting eye this frame, eased so terrain and tree crowns crossing the
   // sightline raise the camera smoothly instead of in steps as it turns.
@@ -5718,6 +5736,7 @@ export function createHero(
     airlinerRigReady = false;
     sharedShaderWarmup.dispose();
     heroAudio.dispose();
+    flushPendingCaptures(null);
     navlib.destroy();
     spaceMouse.destroy();
   };
@@ -7007,7 +7026,7 @@ export function createHero(
         const up = cameraUpVector(camYaw, camPitch, airlinerChase.rollDeg);
         camera.up.set(up.x, up.y, up.z);
       }
-      if (Math.abs(camera.fov - (zoom.fov(baseFov) + currentBirdFov())) > 0.005) {
+      if (Math.abs(camera.fov - desiredCameraFov()) > 0.005) {
         updateZoom();
       }
 
@@ -7149,7 +7168,7 @@ export function createHero(
       const camPitch = Math.asin(THREE.MathUtils.clamp(lookDy / lookLen, -1, 1)) / RAD;
       const up = cameraUpVector(camYaw, camPitch, birdChase.rollDeg);
       camera.up.set(up.x, up.y, up.z);
-      if (Math.abs(camera.fov - (zoom.fov(baseFov) + currentBirdFov())) > 0.005) {
+      if (Math.abs(camera.fov - desiredCameraFov()) > 0.005) {
         updateZoom();
       }
 
@@ -8286,6 +8305,25 @@ export function createHero(
         heroAudio.unlock();
         if (preview) heroAudio.playModeChime('stopped');
       }
+    },
+    setFilmLook(look) {
+      post.filmLook.value = FILM_LOOK_INDEX[look] ?? 0;
+      mustPaint = true;
+    },
+    setCameraFocalLength(mm) {
+      cameraFocalMm = mm !== null && Number.isFinite(mm) && mm > 0 ? mm : null;
+      updateZoom();
+      mustPaint = true;
+    },
+    capturePhoto() {
+      return new Promise<Blob | null>((resolve) => {
+        if (heroAudioDisposed || renderer.getContext?.()?.isContextLost?.()) {
+          resolve(null);
+          return;
+        }
+        pendingCaptures.push(resolve);
+        mustPaint = true;
+      });
     },
     setLiveWeather(next){
       applyWeatherChoice(next ? 'live' : 'auto', next);
@@ -9958,6 +9996,22 @@ export function createHero(
         lastFrameTriangles = renderer.info.render.triangles;
         renderer.info.autoReset = prevInfoAutoReset;
         gpuTimer.end();
+      }
+      if (pendingCaptures.length) {
+        const list = pendingCaptures;
+        pendingCaptures = [];
+        try {
+          const dom = renderer.domElement;
+          if (dom && typeof dom.toBlob === 'function') {
+            dom.toBlob((blob) => {
+              for (let i = 0; i < list.length; i++) list[i](blob);
+            }, 'image/png');
+          } else {
+            for (let i = 0; i < list.length; i++) list[i](null);
+          }
+        } catch {
+          for (let i = 0; i < list.length; i++) list[i](null);
+        }
       }
       frameQueue.submitted();
       const submittedNowMs = performance.now();

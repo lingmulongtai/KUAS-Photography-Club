@@ -34,6 +34,13 @@ import type { SpaceMouseSettings } from './spacemouse-camera';
 import { toLocal } from './geo';
 import type { AtlasRegionPresetId, MinimapController, MinimapFlightPlan, MinimapHitResult, MinimapMarkerCategory, MinimapPose, MinimapZoomMode } from './minimap';
 import { createMinimalFullscreenSync } from './minimal-fullscreen';
+import {
+  buildCaptureFilename,
+  getFilmLookMeta,
+  parseFilmLook,
+  type FilmLookId,
+  type FocalLengthMm,
+} from './film-look';
 
 const RIDE_SPEEDS = [0.5, 1, 2, 4] as const;
 const RIDE_UI_ENABLED = false;
@@ -488,6 +495,20 @@ export async function startHome(driver?: SceneDriver) {
   const cinemaNext = hero.querySelector<HTMLButtonElement>('[data-cinema-next]');
   const cinemaExit = hero.querySelector<HTMLButtonElement>('[data-cinema-exit]');
   const minimalToggle = hero.querySelector<HTMLButtonElement>('[data-minimal-toggle]');
+  const cameraToggle = hero.querySelector<HTMLButtonElement>('[data-camera-toggle]');
+  const dockCameraBtn = hero.querySelector<HTMLButtonElement>('[data-dock-camera]');
+  const cameraViewfinder = hero.querySelector<HTMLElement>('[data-camera-viewfinder]');
+  const cameraFlash = hero.querySelector<HTMLElement>('[data-camera-flash]');
+  const cameraReadout = hero.querySelector<HTMLElement>('[data-camera-readout]');
+  const cameraToast = hero.querySelector<HTMLElement>('[data-camera-toast]');
+  const cameraShutterBtn = hero.querySelector<HTMLButtonElement>('[data-camera-shutter]');
+  const cameraCloseBtn = hero.querySelector<HTMLButtonElement>('[data-camera-close]');
+  const cameraFocalBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-camera-focal]'));
+  const filmLookBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-film-look]'));
+  let cameraActive = false;
+  let activeFilmLook: FilmLookId = 'natural';
+  let activeFocalMm: FocalLengthMm = 35;
+  let cameraToastTimer: number | null = null;
   const smToggle = hero.querySelector<HTMLButtonElement>('[data-sm-toggle]');
   const smPanel = hero.querySelector<HTMLElement>('[data-sm-panel]');
   const smToggleLabel = smToggle?.querySelector<HTMLElement>('[data-sm-toggle-label]');
@@ -2393,6 +2414,7 @@ export async function startHome(driver?: SceneDriver) {
           if (weatherChoice === 'live' && liveWeatherState === 'off') void fetchAndApplyLiveWeather();
           if (cinemaToggle) cinemaToggle.disabled = false;
           if (minimalToggle) minimalToggle.disabled = false;
+          if (cameraToggle) cameraToggle.disabled = false;
           if (birdToggle) birdToggle.disabled = false;
           if (RIDE_UI_ENABLED && rideToggle) rideToggle.disabled = false;
           const smStatus = demo?.spaceMouse.getStatus();
@@ -3614,6 +3636,122 @@ export async function startHome(driver?: SceneDriver) {
   }
   /* --- end bird flight UI events --- */
 
+  const syncCameraReadout = () => {
+    const meta = getFilmLookMeta(activeFilmLook);
+    if (cameraReadout) cameraReadout.textContent = `${activeFocalMm}mm · f/2.8 · ${meta.badge}`;
+  };
+  const applyFilmLook = (next: FilmLookId) => {
+    activeFilmLook = next;
+    filmLookBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filmLook === next)));
+    demo?.setFilmLook(next);
+    syncCameraReadout();
+    invalidateStage?.();
+  };
+  const applyFocalLength = (mm: FocalLengthMm) => {
+    activeFocalMm = mm;
+    cameraFocalBtns.forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.cameraFocal) === mm)));
+    if (cameraActive) demo?.setCameraFocalLength(mm);
+    syncCameraReadout();
+    invalidateStage?.();
+  };
+  const playShutterClick = () => {
+    if (soundMode === 'off' || typeof window === 'undefined') return;
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    try {
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.045), ctx.sampleRate);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < ch.length; i++) {
+        const t = i / ctx.sampleRate;
+        const click1 = Math.exp(-t * 160);
+        const click2 = t > 0.018 ? Math.exp(-(t - 0.018) * 190) * 0.7 : 0;
+        ch[i] = (Math.random() * 2 - 1) * (click1 + click2) * 0.22;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 2400;
+      bp.Q.value = 1.2;
+      src.connect(bp);
+      bp.connect(ctx.destination);
+      src.start(now);
+      src.onended = () => { void ctx.close().catch(() => {}); };
+    } catch { /* Shutter audio is best-effort. */ }
+  };
+  const showCameraToast = (msg: string) => {
+    if (!cameraToast) return;
+    cameraToast.textContent = msg;
+    cameraToast.hidden = false;
+    if (cameraToastTimer !== null) window.clearTimeout(cameraToastTimer);
+    cameraToastTimer = window.setTimeout(() => {
+      cameraToast.hidden = true;
+      cameraToastTimer = null;
+    }, 1800);
+  };
+  const setCameraMode = (enabled: boolean, restoreFocus = false) => {
+    if (!demo || !sceneReady || cameraActive === enabled) return;
+    cameraActive = enabled;
+    hero.classList.toggle('is-camera', enabled);
+    cameraToggle?.setAttribute('aria-pressed', String(enabled));
+    dockCameraBtn?.setAttribute('aria-pressed', String(enabled));
+    if (cameraViewfinder) cameraViewfinder.hidden = !enabled;
+    if (enabled) {
+      closeTour(false);
+      if (isAtlasOpen()) setAtlasOpen(false);
+      if (skyOpen) setSkyOpen(false);
+      setSpaceMousePanelOpen(false);
+      demo.setCameraFocalLength(activeFocalMm);
+      syncCameraReadout();
+    } else {
+      demo.setCameraFocalLength(null);
+    }
+    demo.invalidateLabels();
+    invalidateStage?.();
+    if (restoreFocus) (minimalActive ? dockCameraBtn : cameraToggle)?.focus({ preventScroll: true });
+    else if (enabled) cameraShutterBtn?.focus({ preventScroll: true });
+  };
+
+  cameraToggle?.addEventListener('click', () => setCameraMode(!cameraActive, cameraActive));
+  dockCameraBtn?.addEventListener('click', () => setCameraMode(!cameraActive, cameraActive));
+  cameraCloseBtn?.addEventListener('click', () => setCameraMode(false, true));
+  filmLookBtns.forEach((btn) =>
+    btn.addEventListener('click', () => applyFilmLook(parseFilmLook(btn.dataset.filmLook))),
+  );
+  cameraFocalBtns.forEach((btn) =>
+    btn.addEventListener('click', () => {
+      const mm = Number(btn.dataset.cameraFocal);
+      if (mm === 24 || mm === 35 || mm === 50 || mm === 85) applyFocalLength(mm);
+    }),
+  );
+  cameraShutterBtn?.addEventListener('click', async () => {
+    if (!demo || !cameraActive) return;
+    playShutterClick();
+    if (cameraFlash) {
+      cameraFlash.classList.add('is-flashing');
+      window.setTimeout(() => cameraFlash.classList.remove('is-flashing'), 90);
+    }
+    const capturePromise = demo.capturePhoto();
+    invalidateStage?.();
+    const blob = await capturePromise;
+    if (!blob) {
+      showCameraToast(en ? 'Could not save photo' : '保存できませんでした');
+      return;
+    }
+    const filename = buildCaptureFilename(demo.mode === 'campus' ? 'campus' : demo.view, activeFocalMm, activeFilmLook);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    showCameraToast(en ? `Saved ${activeFocalMm}mm PNG` : `${activeFocalMm}mm PNGを保存しました`);
+  });
+
   dockExitBtn?.addEventListener('click', () => setMinimal(false, true));
   rideExitBtn?.addEventListener('click', () => stopRideUI(false, true));
   rideRouteSelect.addEventListener('change', () => {
@@ -3650,7 +3788,8 @@ export async function startHome(driver?: SceneDriver) {
   });
   hero.addEventListener('keydown', (e) => {
     if (cinemaActive) return;
-    if (e.key === 'Escape' && dockSheet) {
+    if (e.key === 'Escape' && cameraActive) setCameraMode(false, true);
+    else if (e.key === 'Escape' && dockSheet) {
       const prevSheet = dockSheet;
       setDockSheet(null);
       (prevSheet === 'spot' ? dockSpotBtn : dockSkyBtn)?.focus({ preventScroll: true });
