@@ -1936,14 +1936,18 @@ export async function startHome(driver?: SceneDriver) {
       : (en ? '← Back to view' : '← 街の眺めに戻る');
   };
   const describeView = (mode: HeroMode, arrived: boolean) => {
-    if (atlasWorldJumpActive && mode === 'city') {
+    const sceneWorldJump = mode === 'city' ? demo?.worldJumpLabel ?? null : null;
+    const isWorldJump = mode === 'city' && (atlasWorldJumpActive || Boolean(sceneWorldJump));
+    if (isWorldJump) {
       currentAtSpot = true;
-      const label = en ? atlasWorldLabel.en : atlasWorldLabel.ja;
+      const label = atlasWorldJumpActive
+        ? (en ? atlasWorldLabel.en : atlasWorldLabel.ja)
+        : (en ? sceneWorldJump?.en : sceneWorldJump?.ja);
       const placeName = label || (en ? 'Selected location' : '選んだ地点');
       placeStatus.textContent = arrived
         ? (en ? `Now viewing ${placeName}.` : `${placeName}を表示しています。`)
         : (en ? `Moving to ${placeName}.` : `${placeName}へ移動しています。`);
-      spotEdge.textContent = 'JAPAN ATLAS';
+      spotEdge.textContent = atlasWorldJumpActive ? 'JAPAN ATLAS' : (en ? 'LOCAL VIEW' : '現在地周辺');
       spotTitle.textContent = placeName;
       spotMeta.textContent = en
         ? 'Drag to look around, or open Explore freely to fly nearby.'
@@ -1952,13 +1956,13 @@ export async function startHome(driver?: SceneDriver) {
       spotThumbs.hidden = true;
       if (spotThumbsBar) spotThumbsBar.hidden = true;
       const galleryHref = en ? '/en/gallery/' : '/gallery/';
-      spotMore.href = galleryHref;
+      spotMore.href = withHeroReturnHref(galleryHref);
       spotMore.dataset.baseTripHref = galleryHref;
       spotMoreLabel.textContent = en ? 'Photo gallery' : 'ギャラリーへ';
       activeSuggestedMinute = null;
       if (spotSuggestedTime) spotSuggestedTime.hidden = true;
       syncSpotBackLabels();
-      return { selected: undefined, hasRecords: false, atPanorama: false, atSpot: true };
+      return { selected: undefined, hasRecords: false, atPanorama: false, atSpot: true, worldJumpKey: placeName };
     }
     const viewId = mode === 'campus' ? 'campus' : demo?.view;
     const atPanorama = mode === 'city' && PANORAMA_VIEWS.some((id) => id === demo?.view);
@@ -2041,6 +2045,10 @@ export async function startHome(driver?: SceneDriver) {
         if (activeSuggestedMinute !== null) {
           const timeLabel = hhmm(activeSuggestedMinute);
           spotSuggestedTime.textContent = en ? `Best light · ${timeLabel}` : `おすすめ時刻で見る · ${timeLabel}`;
+          spotSuggestedTime.setAttribute(
+            'aria-label',
+            en ? `Set sky time to best light ${timeLabel}` : `空をおすすめ時刻 ${timeLabel} に設定`,
+          );
           spotSuggestedTime.hidden = false;
         } else {
           spotSuggestedTime.hidden = true;
@@ -2048,7 +2056,7 @@ export async function startHome(driver?: SceneDriver) {
       }
       syncSpotBackLabels();
     }
-    return { selected, hasRecords: Boolean(selected || realTrips.length), atPanorama, atSpot };
+    return { selected, hasRecords: Boolean(selected || realTrips.length), atPanorama, atSpot, worldJumpKey: null as string | null };
   };
   const cardTabButtons = Array.from(hero.querySelectorAll<HTMLButtonElement>('button[data-card-tab]'));
   const cardPanes = Array.from(hero.querySelectorAll<HTMLElement>('[data-card-pane]'));
@@ -2071,25 +2079,26 @@ export async function startHome(driver?: SceneDriver) {
   }
   const setView = (mode: HeroMode, arrived: boolean, opening = false) => {
     if (!arrived || mode === 'campus') clearAtlasWorldJump();
-    const { selected, hasRecords, atPanorama, atSpot } = describeView(mode, arrived);
+    const { selected, hasRecords, atPanorama, atSpot, worldJumpKey } = describeView(mode, arrived);
+    const isWorldJump = Boolean(worldJumpKey);
     if (mode === 'campus' || atPanorama) enteredViaAtlas = false;
     syncSpotBackLabels();
     hero.dataset.view = mode === 'campus' ? 'campus' : atSpot ? 'spot' : 'city';
     if (atPanorama && demo) panorama = demo.view;
     viewArrived = arrived;
-    const targetKey = mode === 'campus' ? 'campus' : atSpot ? (demo?.view ?? 'spot') : null;
+    const targetKey = mode === 'campus' ? 'campus' : isWorldJump ? `world:${worldJumpKey}` : atSpot ? (demo?.view ?? 'spot') : null;
     if (targetKey !== lastCardTarget) {
       lastCardTarget = targetKey;
       if (cardTab !== 'info') setCardTab('info');
     }
     spotSelect.value =
-      atlasWorldJumpActive || atPanorama
+      isWorldJump || atPanorama
         ? ''
         : selected?.id ?? (demo?.view.startsWith('region-') || EXTRA_LANDMARKS.some((m) => m.id === demo?.view) || isNationwideView(demo?.view ?? '') ? demo?.view ?? '' : '');
     spotReturn.hidden = mode === 'campus' || atPanorama;
     spotRecords.hidden = spotReturn.hidden || !hasRecords;
     viewButtons.forEach((b) =>
-      b.setAttribute('aria-pressed', String(!atlasWorldJumpActive && mode === 'city' && b.dataset.view === demo?.view)),
+      b.setAttribute('aria-pressed', String(!isWorldJump && mode === 'city' && b.dataset.view === demo?.view)),
     );
     const activeView = viewButtons.find((b) => b.getAttribute('aria-pressed') === 'true');
     viewSelect.value = activeView?.dataset.view ?? '';
@@ -2515,6 +2524,7 @@ export async function startHome(driver?: SceneDriver) {
         },
         onAction: (target) => {
           hideSpotWorksCta();
+          enteredViaAtlas = false;
           clearAtlasWorldJump();
           demo?.flyTo(target);
         },
@@ -3651,7 +3661,7 @@ export async function startHome(driver?: SceneDriver) {
     else if(e.key==='Escape'&&demo?.exploring){demo.setExploring(false);(minimalActive ? dockExploreBtn : exploreToggle)?.focus({preventScroll:true});}
     else if (e.key === 'Escape' && minimalActive) setMinimal(false, true);
     else if (e.key === 'Escape' && demo?.mode === 'campus') returnToPanorama();
-    else if (e.key === 'Escape' && demo?.orbiting) handleSpotReturn();
+    else if (e.key === 'Escape' && currentAtSpot) handleSpotReturn();
   });
 
   viewButtons.forEach((b) =>
@@ -3902,7 +3912,7 @@ export async function startHome(driver?: SceneDriver) {
       spotSelect.value = '';
       spotCustom.sync();
       syncSpotBackLabels();
-      spotReturn.hidden = false;
+      spotReturn.hidden = birdActive;
       spotRecords.hidden = true;
       placeStatus.textContent = activeLabel
         ? (en ? `Moving to ${activeLabel}.` : `${activeLabel}へ移動しています。`)

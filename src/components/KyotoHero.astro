@@ -2757,6 +2757,21 @@ const kuasGalleryHref =
     border-color: rgba(255, 222, 168, 0.56);
     transform: translateY(-1px);
   }
+  .spot-suggested-time:focus-visible {
+    outline: 2px solid rgba(255, 214, 140, 0.92);
+    outline-offset: 2px;
+  }
+  :global(:root[data-theme='light']) .spot-suggested-time {
+    background: rgba(186, 116, 24, 0.14);
+    border-color: rgba(164, 98, 16, 0.42);
+  }
+  :global(:root[data-theme='light']) .spot-suggested-time:hover {
+    background: rgba(186, 116, 24, 0.22);
+    border-color: rgba(164, 98, 16, 0.65);
+  }
+  :global(:root[data-theme='light']) .spot-suggested-time:focus-visible {
+    outline-color: rgba(164, 98, 16, 0.9);
+  }
   .spot-suggested-time[hidden] { display: none; }
   .spot-thumbs {
     display: flex;

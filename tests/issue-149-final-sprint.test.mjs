@@ -243,7 +243,9 @@ test('Sprint perf, warmup, MVT viaduct exclusion, and nationwide planar reflecti
   assert.match(nwWaterSrc, /textureLod\(uPlanarTex, pUv, 0\.0\)/, 'nationwide-city MVT water samples uPlanarTex planar reflection');
 
   const nwCityMathSrc = readHero('nationwide-city-math.ts');
-  assert.match(nwCityMathSrc, /options\.isExcluded &&\s*\(options\.isExcluded\(info\.centerWx \+ \(sx0 \+ sx1\) \* 0\.5/, 'nationwide-city-math excludes MVT road/viaduct sub-steps inside landmark dioramas');
+  assert.match(nwCityMathSrc, /activeRoadExcluded &&\s*\(activeRoadExcluded\(info\.centerWx \+ \(sx0 \+ sx1\) \* 0\.5/, 'nationwide-city-math excludes MVT road/viaduct sub-steps inside landmark dioramas');
+  assert.match(nwCityMathSrc, /const trafficExcluded =\s*activeRoadExcluded/, 'nationwide-city-math excludes MVT traffic headlight paths inside landmark dioramas');
+  assert.match(nwCityMathSrc, /overlapsBox/, 'nationwide-city-math provides O(1) tile-level AABB exclusion skip');
 
   const sceneSrc = readHero('scene.ts');
   assert.match(sceneSrc, /function needsFlightShadowShift/, 'scene.ts guards mid-flight shadow region shifts');
@@ -357,4 +359,86 @@ test('Atlas spot return reopens saved map frame instead of snapping back to Kyot
   assert.match(sceneSrc, /const returnToCurrentVantage = \(preferLocalIfFar: boolean\)/);
   assert.match(sceneSrc, /if \(worldJumpView\) \{\s*settleWorldJumpView\(worldJumpView\);/);
   assert.match(sceneSrc, /if \(!exploring\) \{\s*settleWorldJumpView\(jumpView\);/);
+  assert.match(sceneSrc, /get worldJumpLabel\(\)/);
+});
+
+test('Review hardening: Cosmo Clock 21 rigid rotor split, Shibuya fx/grounding, Yurikamome deck, road exclusions & HUD sync', async () => {
+  const { buildCosmoClock21Parts } = await import('../src/scripts/hero/nationwide-landmarks.worker.ts');
+  const { createNationwideLandmarks, getNationwideLandmarkSpec } = await import('../src/scripts/hero/nationwide-landmarks.ts');
+  const { createExclusionMatcher } = await import('../src/scripts/hero/nationwide-city-math.ts');
+  const { SHINKANSEN_CORRIDORS } = await import('../src/scripts/hero/nationwide-living.ts');
+  const { toLocal } = await import('../src/scripts/hero/geo.ts');
+
+  // 1. Cosmo Clock 21 split static + rigid rotor centered cleanly at 63.0 m
+  const { staticMesh, rotorMesh, rotorPivotY } = buildCosmoClock21Parts();
+  assert.equal(rotorPivotY, 63.0, 'Cosmo Clock 21 rotor pivot matches exact hub center 63.0 m');
+  assert.ok(staticMesh.indices.length > 0 && rotorMesh.indices.length > 0, 'both static and rotor meshes have geometry');
+  let rotorMinY = Infinity;
+  let rotorMaxY = -Infinity;
+  for (let i = 1; i < rotorMesh.positions.length; i += 3) {
+    if (rotorMesh.positions[i] < rotorMinY) rotorMinY = rotorMesh.positions[i];
+    if (rotorMesh.positions[i] > rotorMaxY) rotorMaxY = rotorMesh.positions[i];
+  }
+  assert.ok(rotorMaxY + rotorPivotY >= 110 && rotorMaxY + rotorPivotY <= 113, `rotor top reaches ~112 m (got ${rotorMaxY + rotorPivotY})`);
+  assert.ok(Math.abs(rotorMinY + rotorMaxY) <= 4.0, `rotor is symmetric around pivot y=0 (min=${rotorMinY}, max=${rotorMaxY})`);
+
+  // Mounted Cosmo Clock 21 attaches a rotating child rotor mesh with shadow layer enabled
+  const env = {
+    uTime: { value: 2.0 },
+    uCity: { value: 1.0 },
+    uLit: { value: 1.0 },
+    uClock: { value: 0.8 },
+    uSpring: { value: 0 },
+    uSummer: { value: 1 },
+    uAutumn: { value: 0 },
+    uSnow: { value: 0 },
+  };
+  const nwLandmarks = createNationwideLandmarks(env, { disableWorker: true });
+  try {
+    const spec = getNationwideLandmarkSpec('cosmo-clock-21');
+    const origin = { ox: spec.wx, oz: spec.wz, sx: 1, sy: 1 };
+    // Run enough frames to mount nearby Yokohama landmarks including cosmo-clock-21
+    for (let f = 0; f < 10; f++) {
+      nwLandmarks.update(spec.wx, spec.wz, origin, () => 0, 120);
+    }
+    const cosmoObj = nwLandmarks.group.children.find((c) => c.name === 'nationwide-landmark-cosmo-clock-21');
+    assert.ok(cosmoObj, 'cosmo-clock-21 mounts cleanly');
+    const rotorObj = cosmoObj.children.find((c) => c.name === 'nationwide-landmark-cosmo-clock-21-rotor');
+    assert.ok(rotorObj, 'cosmo-clock-21 mounts independent rotating rotor child mesh');
+    assert.equal(rotorObj.position.y, 63.0);
+    assert.equal(rotorObj.layers.isEnabled(1), true, 'rotor participates in sun shadow pass');
+    const r0 = rotorObj.rotation.z;
+    env.uTime.value = 12.0;
+    nwLandmarks.update(spec.wx, spec.wz, origin, () => 0, 120);
+    assert.ok(Math.abs(rotorObj.rotation.z - r0) > 0.5, 'rotor rotates smoothly as uTime advances');
+  } finally {
+    nwLandmarks.dispose();
+  }
+
+  // 2. Yurikamome runs strictly inside Rainbow Bridge 798 m span on lower deck with parabolic camber
+  const yurikamome = SHINKANSEN_CORRIDORS.find((c) => c.id === 'yurikamome-rainbow-bridge');
+  assert.ok(yurikamome, 'yurikamome corridor exists');
+  assert.ok(yurikamome.fixedDeckY >= 54 && yurikamome.fixedDeckY <= 55.5, 'Yurikamome base deck aligns with lower truss floor');
+  assert.ok((yurikamome.fixedDeckCamberM ?? 0) >= 2.5, 'Yurikamome follows Rainbow Bridge midspan camber');
+  const yStart = toLocal(yurikamome.waypoints[0][0], yurikamome.waypoints[0][1]);
+  const yEnd = toLocal(yurikamome.waypoints[yurikamome.waypoints.length - 1][0], yurikamome.waypoints[yurikamome.waypoints.length - 1][1]);
+  const ySpanM = Math.hypot(yEnd.x - yStart.x, yEnd.z - yStart.z);
+  assert.ok(ySpanM >= 650 && ySpanM <= 795, `Yurikamome stays inside 798 m bridge span (got ${ySpanM.toFixed(1)} m)`);
+
+  // 3. Exclusion matcher tile-level AABB overlapsBox fast-skip
+  const matcher = createExclusionMatcher([{ wx: 1000, wz: -2000, rSq: 50 * 50 }], []);
+  assert.equal(typeof matcher.overlapsBox, 'function');
+  assert.equal(matcher.overlapsBox(1000, -2000, 150, 150), true);
+  assert.equal(matcher.overlapsBox(1180, -2000, 150, 150), true);
+  assert.equal(matcher.overlapsBox(5000, -2000, 150, 150), false);
+
+  // 4. Shibuya QFRONT fx selectivity, 1.25 m pedestrian grounding, Escape on sweep spots & onAction reset
+  const nwLandmarksSrc = readHero('nationwide-landmarks.ts');
+  assert.match(nwLandmarksSrc, /effEmit > 2\.16 && effEmit < 2\.6/, 'QFRONT billboard fx excludes 109/lamps/headlights and beacons');
+  const nwLivingSrc = readHero('nationwide-living.ts');
+  assert.match(nwLivingSrc, /shibuyaBaseY \+ 1\.25 \+ curbLift \+ bobY/, 'Shibuya pedestrians ground cleanly on 1.25 m voxel asphalt');
+  const homeSrc = readHero('home.ts');
+  assert.match(homeSrc, /e\.key === 'Escape' && currentAtSpot\) handleSpotReturn\(\)/, 'Escape returns from both orbit and sweep spots');
+  assert.match(homeSrc, /onAction:\s*\(target\)\s*=>\s*\{[\s\S]*enteredViaAtlas = false;/, '3D pin click resets enteredViaAtlas');
+  assert.match(homeSrc, /demo\?\.worldJumpLabel/, 'home.ts syncs HUD/spotCard with scene local worldJumpLabel');
 });

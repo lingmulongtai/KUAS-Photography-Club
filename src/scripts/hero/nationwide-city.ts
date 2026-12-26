@@ -376,18 +376,26 @@ interface OptionalExclusionPoint {
   r?: number;
 }
 
-function buildSerializableExclusionCircles(): ExclusionCircle[] {
+function buildSerializableExclusionCircles(forRoads = false): ExclusionCircle[] {
   const circles: ExclusionCircle[] = [];
   for (let i = 0; i < NATIONWIDE_LANDMARK_SPECS.length; i++) {
     const s = NATIONWIDE_LANDMARK_SPECS[i];
-    circles.push({
-      wx: s.wx,
-      wz: s.wz,
-      rSq: s.exclusionRadiusM * s.exclusionRadiusM,
-    });
+    const baseR =
+      forRoads && typeof s.roadExclusionRadiusM === 'number' && Number.isFinite(s.roadExclusionRadiusM)
+        ? s.roadExclusionRadiusM
+        : s.exclusionRadiusM;
+    if (baseR > 0) {
+      circles.push({
+        wx: s.wx,
+        wz: s.wz,
+        rSq: baseR * baseR,
+      });
+    }
     // Defensively support multi-point exclusion circles (e.g. Rainbow Bridge twin towers/anchors) when present.
     const extraPts = (s as { exclusionPoints?: readonly OptionalExclusionPoint[] }).exclusionPoints;
     if (Array.isArray(extraPts)) {
+      const roadScale =
+        forRoads && s.exclusionRadiusM > 0 && baseR < s.exclusionRadiusM ? baseR / s.exclusionRadiusM : 1;
       for (let j = 0; j < extraPts.length; j++) {
         const pt = extraPts[j];
         if (!pt || typeof pt !== 'object') continue;
@@ -403,7 +411,7 @@ function buildSerializableExclusionCircles(): ExclusionCircle[] {
           }
         }
         const rRaw = pt.radiusM ?? pt.exclusionRadiusM ?? pt.r ?? s.exclusionRadiusM;
-        const r = typeof rRaw === 'number' && Number.isFinite(rRaw) && rRaw > 0 ? rRaw : s.exclusionRadiusM;
+        const r = (typeof rRaw === 'number' && Number.isFinite(rRaw) && rRaw > 0 ? rRaw : s.exclusionRadiusM) * roadScale;
         circles.push({ wx, wz, rSq: r * r });
       }
     }
@@ -1787,12 +1795,17 @@ export function createNationwideCity(
   const bvmapBaseUrl = opts.bvmapBaseUrl ?? GSI_BVMAP_BASE_URL;
   const collider = opts.collider;
   const userIsExcluded = opts.isExcluded;
-  const exclusionCircles = buildSerializableExclusionCircles();
+  const exclusionCircles = buildSerializableExclusionCircles(false);
+  const roadExclusionCircles = buildSerializableExclusionCircles(true);
   const exclusionObbs = buildSerializableExclusionObbs();
   const builtInExcluded = createExclusionMatcher(exclusionCircles, exclusionObbs);
+  const builtInRoadExcluded = createExclusionMatcher(roadExclusionCircles, exclusionObbs);
   const isBuildingExcluded = userIsExcluded
     ? (wx: number, wz: number) => builtInExcluded(wx, wz) || userIsExcluded(wx, wz)
     : builtInExcluded;
+  const isRoadExcluded = userIsExcluded
+    ? (wx: number, wz: number) => builtInRoadExcluded(wx, wz) || userIsExcluded(wx, wz)
+    : builtInRoadExcluded;
 
   const group = new THREE.Group();
   group.name = 'nationwide-city';
@@ -1953,6 +1966,7 @@ export function createNationwideCity(
       cbds: skylineData?.cbds ?? [],
       towers: skylineData?.towers ?? [],
       exclusionCircles,
+      roadExclusionCircles,
       exclusionObbs,
       maxBlobCacheEntries: currentBlobCacheLimit,
     };
@@ -2765,6 +2779,7 @@ export function createNationwideCity(
           {
             skylineTowers: skylineData?.towers,
             isExcluded: isBuildingExcluded,
+            isRoadExcluded,
           },
         );
         const empty =

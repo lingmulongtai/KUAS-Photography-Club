@@ -103,7 +103,7 @@ import { buildDaimonji, fireClearing } from './daimonji';
 import { landmarkOrbit } from './landmark-orbit';
 import { createIdleCamera } from './idle-camera';
 import { createSharedPhotoSlot } from './shared-photo';
-import { PANORAMA_VIEWS, VIEWS, KANSAI_BOUNDS, isNationwideView, flightLift, openingPanorama, viewBelowClouds, type ViewDef, type HeroView, type HeroDestination } from './views';
+import { EXTRA_LANDMARKS, NATIONWIDE_LANDMARKS, PANORAMA_VIEWS, VIEWS, KANSAI_BOUNDS, isNationwideView, flightLift, openingPanorama, viewBelowClouds, type ViewDef, type HeroView, type HeroDestination } from './views';
 import type { ViewShareState } from './view-share';
 import { NEAR_FOREST_BOX, openingPriorities, openingStartupPlan, type DemSlot } from './opening-priority';
 export type { HeroView, HeroDestination } from './views';
@@ -383,6 +383,7 @@ export function createHero(
   readonly exploring: boolean;
   readonly mode: HeroMode;
   readonly view: HeroView;
+  readonly worldJumpLabel: { ja: string; en: string } | null;
   readonly orbiting: boolean;
   startRide(routeId?: string): Promise<boolean>;
   stopRide(flyBack?: boolean): void;
@@ -8043,9 +8044,33 @@ export function createHero(
     const rx = THREE.MathUtils.clamp(cx + (fwdX * lookDist) / sx, JAPAN_BOUNDS[0] + 1000, JAPAN_BOUNDS[2] - 1000);
     const rz = THREE.MathUtils.clamp(cz + (fwdZ * lookDist) / sy, JAPAN_BOUNDS[1] + 1000, JAPAN_BOUNDS[3] - 1000);
     const refGround = unifiedGroundAt(rx, rz);
+    let ja = label || '現在地周辺';
+    let en = label || 'Nearby View';
+    if (!label) {
+      // Name nearby local vantages cleanly when settling far from the original viewpoint after Explore/Flight.
+      let bestDist = 18_000;
+      for (const m of NATIONWIDE_LANDMARKS) {
+        const lp = toLocal(m.lat, m.lon);
+        const d = Math.hypot(rx - lp.x, rz - lp.z);
+        if (d < bestDist) {
+          bestDist = d;
+          ja = `${m.ja} 周辺`;
+          en = `Near ${m.en}`;
+        }
+      }
+      for (const m of EXTRA_LANDMARKS) {
+        const lp = toLocal(m.lat, m.lon);
+        const d = Math.hypot(rx - lp.x, rz - lp.z);
+        if (d < bestDist) {
+          bestDist = d;
+          ja = `${m.ja} 周辺`;
+          en = `Near ${m.en}`;
+        }
+      }
+    }
     return {
-      ja: label || '現在地周辺',
-      en: label || 'Nearby View',
+      ja,
+      en,
       eye: { x: cx, z: cz },
       ref: { x: rx, z: rz },
       above: Math.max(80, cy - refGround),
@@ -9251,6 +9276,9 @@ export function createHero(
     },
     get view() {
       return view;
+    },
+    get worldJumpLabel() {
+      return worldJumpView ? { ja: worldJumpView.ja, en: worldJumpView.en } : null;
     },
     get orbiting() { return !!VIEW.orbit; },
     startRide,
