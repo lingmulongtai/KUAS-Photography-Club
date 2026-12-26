@@ -1501,10 +1501,14 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
 
       // 1b. Subtle warm hover tint on the hovered prefecture in interactive / Atlas mode.
       if (hoveredPrefCode) {
-        const hoveredPref = visiblePrefectures.find((p) => p.code === hoveredPrefCode);
-        if (hoveredPref) {
-          ctx.beginPath();
-          traceRings(ctx, hoveredPref.rings, vp);
+        let traced = false;
+        ctx.beginPath();
+        for (const pref of visiblePrefectures) {
+          if (pref.code !== hoveredPrefCode) continue;
+          traceRings(ctx, pref.rings, vp);
+          traced = true;
+        }
+        if (traced) {
           ctx.fillStyle = palette.prefHoverFill;
           ctx.fill();
         }
@@ -1778,6 +1782,15 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     ({ box: [l, t, r, b] }) => px >= l && px <= r && py >= t && py <= b,
   );
 
+  const resolvePrefCodeAt = (wx: number, wz: number): string | null => {
+    if (!data) return null;
+    const muniList = data.municipalities.length > 0 ? (data.fine?.municipalities ?? data.municipalities) : [];
+    const muni = muniList.length > 0 ? findRegionAt(wx, wz, muniList) : null;
+    if (muni) return muni.pref;
+    const prefList = data.prefectures.length > 0 ? (data.fine?.prefectures ?? data.prefectures) : [];
+    return prefList.length > 0 ? (findRegionAt(wx, wz, prefList)?.code ?? null) : null;
+  };
+
   const runHitTest = (px: number, py: number, hitOpts?: MinimapHitOptions): MinimapHitResult => {
     const vp = activeViewport();
     const label = expanded && hitOpts?.hitRadiusPx === undefined ? labelAt(px, py) : null;
@@ -1787,6 +1800,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
 
   type Point = { px: number; py: number };
   const pointers = new Map<number, Point>();
+  let lastHoverPointer: { px: number; py: number; touch: boolean } | null = null;
   const initialCursor = canvas.style?.cursor ?? '';
   const initialTouchAction = canvas.style?.touchAction ?? '';
   let dragging = false;
@@ -1805,8 +1819,31 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     canvas.style.cursor = !expanded ? initialCursor : dragging ? 'grabbing' : hoveredMarkerId ? 'pointer' : 'grab';
   };
 
+  const updateHoverAt = (px: number, py: number, isTouch: boolean, e?: PointerEvent, notifyAlways = true) => {
+    labelHover = expanded && !!labelAt(px, py);
+    const hit = runHitTest(px, py, { touch: isTouch });
+    const nextMarkerId = hit.kind === 'marker' ? hit.marker.id : null;
+    // Keep the underlying prefecture smoothly highlighted even if a pin/label passes under the cursor while zooming.
+    const nextPrefCode =
+      hit.kind === 'location'
+        ? (hit.prefecture?.code ?? null)
+        : (() => {
+            const { x: wx, z: wz } = minimapToWorld(px, py, activeViewport());
+            return resolvePrefCodeAt(wx, wz);
+          })();
+    const changed = nextMarkerId !== hoveredMarkerId || nextPrefCode !== hoveredPrefCode;
+    if (changed) {
+      hoveredMarkerId = nextMarkerId;
+      hoveredPrefCode = nextPrefCode;
+      syncGestureStyle();
+      scheduleDraw(true);
+    }
+    if (notifyAlways || changed) opts.onHover?.(hit, e);
+  };
+
   const clearHover = (e?: PointerEvent) => {
     const changed = hoveredMarkerId !== null || hoveredPrefCode !== null;
+    lastHoverPointer = null;
     labelHover = false;
     hoveredMarkerId = null;
     hoveredPrefCode = null;
@@ -1826,19 +1863,36 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     clearHover();
   };
 
-  const setAtlasFrame = (frame: AtlasFrame) => {
+  const setAtlasFrame = (
+    frame: AtlasFrame,
+    frameOpts?: { preserveHoverAt?: { px: number; py: number; touch: boolean } | null },
+  ) => {
     if (!expanded || destroyed) return;
     const { centerX, centerZ, spanM } = clampAtlasViewport({ ...activeViewport(), ...frame }, atlasBounds());
     atlasFrame = { centerX, centerZ, spanM };
     atlasLabels = [];
     cancelPendingClick();
-    clearHover();
+    const hoverPt = frameOpts?.preserveHoverAt;
+    if (hoverPt && !hoverPt.touch && !dragging) {
+      updateHoverAt(hoverPt.px, hoverPt.py, false, undefined, false);
+    } else {
+      clearHover();
+    }
     scheduleDraw(true);
   };
 
   const zoomBy = (factor: number, anchorPx?: number, anchorPy?: number) => {
     const vp = activeViewport();
-    setAtlasFrame(zoomAtlasViewportAt(vp, anchorPx ?? vp.width / 2, anchorPy ?? vp.height / 2, factor, atlasBounds()));
+    const hoverPt =
+      anchorPx !== undefined && anchorPy !== undefined
+        ? { px: anchorPx, py: anchorPy, touch: false }
+        : lastHoverPointer && !lastHoverPointer.touch
+          ? lastHoverPointer
+          : null;
+    setAtlasFrame(
+      zoomAtlasViewportAt(vp, anchorPx ?? vp.width / 2, anchorPy ?? vp.height / 2, factor, atlasBounds()),
+      { preserveHoverAt: hoverPt },
+    );
   };
 
   const focusPreset = (id: AtlasRegionPresetId) => {
@@ -1889,17 +1943,8 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       setAtlasFrame(panAtlasViewportBy(vp, dx / pointers.size, dy / pointers.size, bounds));
       return;
     }
-    labelHover = expanded && !!labelAt(pt.px, pt.py);
-    const hit = runHitTest(pt.px, pt.py, { touch: e.pointerType === 'touch' });
-    const nextMarkerId = hit.kind === 'marker' ? hit.marker.id : null;
-    const nextPrefCode = hit.kind === 'location' ? (hit.prefecture?.code ?? null) : null;
-    if (nextMarkerId !== hoveredMarkerId || nextPrefCode !== hoveredPrefCode) {
-      hoveredMarkerId = nextMarkerId;
-      hoveredPrefCode = nextPrefCode;
-      syncGestureStyle();
-      scheduleDraw(true);
-    }
-    opts.onHover?.(hit, e);
+    lastHoverPointer = { px: pt.px, py: pt.py, touch: e.pointerType === 'touch' };
+    updateHoverAt(pt.px, pt.py, e.pointerType === 'touch', e, true);
   };
 
   const onCanvasPointerEnd = (e: PointerEvent) => {
@@ -1914,6 +1959,7 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     e.preventDefault();
     const pt = eventToCanvasPx(e);
     if (!pt) return;
+    lastHoverPointer = { px: pt.px, py: pt.py, touch: false };
     const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? cssHeight : 1);
     zoomBy(Math.exp(Math.max(-0.7, Math.min(0.7, delta * 0.0018))), pt.px, pt.py);
   };
