@@ -480,16 +480,16 @@ function createCatVoxelMaterial(env: Env): THREE.ShaderMaterial {
   return mat;
 }
 
-// Linear RGB Kyoto Calico (三毛猫) palette
-const COL_CREAM: readonly [number, number, number] = [0.76, 0.72, 0.65];
-const COL_WHITE: readonly [number, number, number] = [0.88, 0.87, 0.84];
-const COL_GINGER: readonly [number, number, number] = [0.64, 0.24, 0.05];
-const COL_INK: readonly [number, number, number] = [0.045, 0.042, 0.040];
-const COL_PINK: readonly [number, number, number] = [0.72, 0.34, 0.38];
-const COL_COLLAR: readonly [number, number, number] = [0.62, 0.045, 0.045];
-const COL_BELL: readonly [number, number, number] = [0.82, 0.56, 0.08];
+// HDR-calibrated linear RGB Kyoto Calico (三毛猫) palette (tuned for AgX/bloom under direct midday sun)
+const COL_CREAM: readonly [number, number, number] = [0.44, 0.41, 0.36];
+const COL_WHITE: readonly [number, number, number] = [0.56, 0.54, 0.51];
+const COL_GINGER: readonly [number, number, number] = [0.48, 0.17, 0.035];
+const COL_INK: readonly [number, number, number] = [0.042, 0.040, 0.038];
+const COL_PINK: readonly [number, number, number] = [0.54, 0.25, 0.29];
+const COL_COLLAR: readonly [number, number, number] = [0.50, 0.038, 0.038];
+const COL_BELL: readonly [number, number, number] = [0.64, 0.42, 0.06];
 const COL_EYE: readonly [number, number, number] = [0.02, 0.03, 0.02];
-const COL_EYE_AMBER: readonly [number, number, number] = [0.68, 0.42, 0.05];
+const COL_EYE_AMBER: readonly [number, number, number] = [0.52, 0.32, 0.04];
 
 export function createCatRig(env: Env): CatRig {
   const root = new THREE.Group();

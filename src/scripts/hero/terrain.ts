@@ -423,7 +423,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
           float kStrata = mix(
             vnoise(vec2(p.x * .028, vWorld.y * .045)),
             vnoise(vec2(p.y * .028, vWorld.y * .045)),
-            triW,
+            triW
           );
           float kFineFade = 1. - smoothstep(6., 28., fp);
           float kFine = mix(
@@ -431,9 +431,9 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
             mix(
               vnoise(vec2(p.x * .095 + 7.3, vWorld.y * .14 + kStrata * 1.4)),
               vnoise(vec2(p.y * .095 + 7.3, vWorld.y * .14 + kStrata * 1.4)),
-              triW,
+              triW
             ),
-            kFineFade,
+            kFineFade
           );
           float kCrack = mix(.5, vnoise(vec2((p.x + p.y) * .055 + 2.1, vWorld.y * .022)), kFineFade);
           vec3 kyotoRock = mix(vec3(.135, .132, .122), vec3(.215, .206, .190), kStrata * .6 + kFine * .4);

@@ -686,15 +686,15 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
         mix(
           vnoiseP(vec2(q.x * (160.0 / 2048.0) + 11.3, vElev * 0.135 + strataBroad * 1.5), 160.0),
           vnoiseP(vec2(q.y * (160.0 / 2048.0) + 11.3, vElev * 0.135 + strataBroad * 1.5), 160.0),
-          triW,
+          triW
         ),
-        fineFade,
+        fineFade
       );
       // Integer period multiple of 2048 m (96.0) ensures zero wrap seam across tile grid boundaries.
       float crackVert = mix(
         0.5,
         vnoiseP(vec2((q.x + q.y) * (96.0 / 2048.0) + 3.4, vElev * 0.016), 96.0),
-        fineFade,
+        fineFade
       );
       float crag = strataBroad * 0.52 + strataFine * 0.30 + crackVert * 0.18;
       float ledge = smoothstep(0.36, 0.72, strataFine) * (1.0 - smoothstep(0.72, 0.94, strataFine));
