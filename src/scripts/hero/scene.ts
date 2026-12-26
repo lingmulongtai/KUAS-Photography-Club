@@ -897,8 +897,8 @@ export function createHero(
     const groundJob = regional.preloadArea(x, z, altY, preloadBudget, {
       focusX,
       focusZ,
-      maxPatches: 4,
-      timeoutMs: 8500,
+      maxPatches: 2,
+      timeoutMs: 5500,
       stillNeeded,
     });
     const cityJob = (regionalCity
@@ -914,7 +914,7 @@ export function createHero(
         null,
         { x, y: altY, z },
         preloadBudget,
-        { maxNearTiles: 8, maxSkylineTiles: 4, maxNeighborhoodTiles: 4, timeoutMs: 4500, stillNeeded },
+        { maxNearTiles: 6, maxSkylineTiles: 3, maxNeighborhoodTiles: 3, timeoutMs: 3500, stillNeeded },
       );
     }).catch(() => {});
     await Promise.all([groundJob, cityJob]);

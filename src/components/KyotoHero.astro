@@ -641,7 +641,6 @@ const kuasGalleryHref =
       <a class="next-chip" href={local('/schedule/')} data-next-meeting="chip" data-lang={lang} data-room={club.meetings.room}>
         <span class="next-dot" aria-hidden="true"></span><span data-usual-meeting>{en ? `Meetings: ${club.meetings.dayEn} ${club.meetings.times[0].replace('〜', '')} · ${club.meetings.room}` : `ミーティング ${club.meetings.day} ${club.meetings.times[0]} · ${club.meetings.room}`}</span><span data-next-text hidden></span>
       </a>
-      <p class="edge eyebrow">KYOTO ▸ <span data-status>{en ? 'Current sky' : 'いまの空'}</span></p>
       <h1 id="hero-title">{en ? <>Photography,<br class="title-br" />under Kyoto’s sky.</> : <>京都先端科学大学<br class="title-br" /><span class="club-sub">写真部</span></>}</h1>
       <!-- A wide screen has room for the club's whole profile; a phone gets one sentence and the traits as chips. -->
       <p class="lead lead-full">
@@ -2307,11 +2306,6 @@ const kuasGalleryHref =
     min-width: 0;
   }
 
-  .eyebrow {
-    color: var(--brand);
-    text-shadow: 0 1px 10px rgba(0, 0, 0, 0.5);
-  }
-
   h1 {
     font-size: clamp(30px, 4.1vw, 56px);
     letter-spacing: 0.06em;
@@ -3395,10 +3389,6 @@ const kuasGalleryHref =
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-    }
-    .copy .eyebrow {
-      order: -3;
-      font-size: 11px;
     }
     .copy h1 {
       order: -2;

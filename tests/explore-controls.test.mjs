@@ -69,6 +69,9 @@ test('KyotoHero.astro and home.ts integrate Minimal HUD, streamlined explore/fli
   const atlasToolbarMatch = heroSrc.match(/data-minimap-atlas-toolbar[\s\S]*?<div class="minimap-place"/);
   assert.ok(atlasToolbarMatch, 'expected atlas toolbar block');
   assert.match(atlasToolbarMatch[0], /id="hero-spot"/, '#hero-spot search picker must live inside Japan Atlas toolbar');
+  // No duplicate sky/time eyebrow line above hero h1 (bottom-right sky-toggle already shows time).
+  assert.doesNotMatch(heroSrc, /class="edge eyebrow"/);
+  assert.doesNotMatch(heroSrc, /data-status/);
 });
 
 test('views bar hosts the fullscreen minimal-toggle icon and removes the legacy camera-motion pause button', () => {

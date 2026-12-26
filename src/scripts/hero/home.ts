@@ -120,7 +120,6 @@ export async function startHome(driver?: SceneDriver) {
   });
   if (new URLSearchParams(location.search).get('fps') === '1') void toggleFramePanel();
   const out = {
-    status: hero.querySelector('[data-status]'),
     clock: hero.querySelector<HTMLElement>('[data-clock]'),
     clockMini: hero.querySelector('[data-clock-mini]'),
     phase: hero.querySelector('[data-phase]'),
@@ -1784,7 +1783,6 @@ export async function startHome(driver?: SceneDriver) {
     }
     if (out.moon) out.moon.textContent = `${en ? 'Moon age' : '月齢'} ${s.moonAge.toFixed(1)} ${moonPhaseName(s.moonAge, en)}`;
     if (out.moonTimes) out.moonTimes.textContent = moonTimesText();
-    if (out.status) out.status.textContent = `${sky.live && !selectedYmd ? (en ? 'Now' : 'いま') : (en ? 'Viewing' : '表示中')} ${hhmm(s.minutes)} · ${phase}`;
   };
   // The canvas pauses when it is offscreen, but its controls can still be visible on a phone.
   const showTimeStatus = (minutes: number) => {
@@ -2580,7 +2578,6 @@ export async function startHome(driver?: SceneDriver) {
         onMode: setView,
         avoid: (() => {
           const copyNextChip = hero.querySelector('.copy .next-chip');
-          const copyEyebrow = hero.querySelector('.copy .eyebrow');
           const copyH1 = hero.querySelector('.copy h1');
           const copyLeadFull = hero.querySelector('.copy .lead-full');
           const copyLeadShort = hero.querySelector('.copy .lead-short');
@@ -2618,7 +2615,6 @@ export async function startHome(driver?: SceneDriver) {
               ...(copyVisible
                 ? [
                     rectOf(copyNextChip),
-                    rectOf(copyEyebrow, true),
                     rectOf(copyH1, true),
                     rectOf(copyLeadFull, true),
                     rectOf(copyLeadShort, true),
