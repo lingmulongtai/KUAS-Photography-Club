@@ -79,8 +79,8 @@ test('exact preload (25 km) and teleport (60 km) boundary thresholds behave dete
   assert.equal(localPlan.transition, 'fly');
 });
 
-test('all 1980 directed pairs across all 45 nationwide views terminate in 1 transition with ZERO preload loops', async () => {
-  assert.equal(NATIONWIDE_LANDMARKS.length, 45, 'expected 45 nationwide landmarks (21 baseline + 6 Mt. Fuji scenic + 8 Wave 2 + 10 Wave 3)');
+test('all 2970 directed pairs across all 55 nationwide views terminate in 1 transition with ZERO preload loops', async () => {
+  assert.equal(NATIONWIDE_LANDMARKS.length, 55, 'expected 55 nationwide landmarks (21 baseline + 6 Mt. Fuji scenic + 8 Wave 2 + 10 Wave 3 + 10 Wave 4)');
 
   const ids = NATIONWIDE_LANDMARKS.map((m) => m.id);
   for (const id of ids) {
@@ -163,7 +163,7 @@ test('all 1980 directed pairs across all 45 nationwide views terminate in 1 tran
     }
   }
 
-  assert.equal(totalPairs, 1980, '45 × 44 directed pairs must equal 1980');
+  assert.equal(totalPairs, 2970, '55 × 54 directed pairs must equal 2970');
   assert.ok(midBandEyePairs.length >= 11, `expected >= 11 pairs in 25-60 km band, got ${midBandEyePairs.length}: ${midBandEyePairs.join(', ')}`);
 
   const expectedMidBand = [

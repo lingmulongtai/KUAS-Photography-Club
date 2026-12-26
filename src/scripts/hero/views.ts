@@ -62,6 +62,7 @@ const HANEDA=toLocal(35.549393,139.779839); // 羽田空港 (HND)
 const NARITA=toLocal(35.771987,140.392850); // 成田国際空港 (NRT)
 const YOKOHAMA=toLocal(35.454954,139.631386); // 横浜みなとみらい（ランドマークタワー）
 const KAMAKURA_DAIBUTSU=toLocal(35.316700,139.535730); // 鎌倉大仏・高徳院
+const ENOSHIMA=toLocal(35.299700,139.478500); // 江の島シーキャンドル（湘南・富士山望）
 const NIKKO_TOSHOGU=toLocal(36.758060,139.598890); // 日光東照宮・陽明門
 export const FUJI_SUMMIT = toLocal(35.360626, 138.727363);
 const CHUREITO = toLocal(35.5013, 138.8014);
@@ -79,22 +80,29 @@ function fujiView(lat: number, lon: number, distance: number, above: number, pit
 }
 
 const SHIRAKAWAGO=toLocal(36.257800,136.906200); // 白川郷・合掌造り集落
+const KAMIKOCHI=toLocal(36.248500,137.637800); // 上高地・河童橋（穂高連峰望）
+const TAKAYAMA=toLocal(36.142200,137.259700); // 飛騨高山・中橋と古い町並み
 const MATSUMOTO_CASTLE=toLocal(36.238700,137.968900); // 松本城（烏城）
 const KANAZAWA=toLocal(36.562100,136.662600); // 金沢・兼六園・石川門
 const NAGOYA_CASTLE=toLocal(35.185587,136.899092); // 名古屋城 天守
 const ISE_JINGU=toLocal(34.455000,136.725800); // 伊勢神宮・宇治橋大鳥居
+const NACHI_FALLS=toLocal(33.675300,135.887600); // 那智の滝・青岸渡寺三重塔
 const CENTRAIR=toLocal(34.858414,136.805408); // 中部国際空港セントレア (NGO)
 const SAPPORO=toLocal(43.061108,141.356380); // 札幌・大通公園（さっぽろテレビ塔）
 const OTARU_CANAL=toLocal(43.199400,141.001700); // 小樽運河
+const BIEI_BLUE_POND=toLocal(43.493400,142.614000); // 美瑛・白金青い池
 const NEW_CHITOSE=toLocal(42.775200,141.692283); // 新千歳空港 (CTS)
 const HAKODATE=toLocal(41.759624,140.703687); // 函館山 展望台
 const GORYOKAKU=toLocal(41.796800,140.756800); // 函館・五稜郭（星形要塞）
 const SENDAI=toLocal(38.252800,140.856200); // 仙台城跡（青葉城・伊達政宗騎馬像）
+const MATSUSHIMA=toLocal(38.368800,141.064100); // 松島・五大堂（日本三景）
+const HIROSAKI_CASTLE=toLocal(40.607500,140.464000); // 弘前城・桜の堀（青森）
 const GINZAN_ONSEN=toLocal(38.570100,140.530500); // 銀山温泉（山形）
 const SENDAI_AIRPORT=toLocal(38.139722,140.916944); // 仙台空港 (SDJ)
 const MIYAJIMA=toLocal(34.295972,132.319822); // 宮島・厳島神社
 const HIROSHIMA_DOME=toLocal(34.395500,132.453600); // 広島・原爆ドーム
 const KURASHIKI=toLocal(34.596300,133.771700); // 倉敷美観地区
+const SETO_OHASHI=toLocal(34.391000,133.816500); // 瀬戸大橋（瀬戸内海）
 const IZUMO_TAISHA=toLocal(35.401900,132.685500); // 出雲大社・神楽殿
 const TSUNOSHIMA=toLocal(34.354700,130.892500); // 角島大橋（山口）
 const MATSUYAMA=toLocal(33.852000,132.786400); // 道後温泉本館・松山（四国）
@@ -102,9 +110,11 @@ const HIROSHIMA_AIRPORT=toLocal(34.436111,132.919444); // 広島空港 (HIJ)
 const FUKUOKA=toLocal(33.593282,130.351513); // 福岡タワー・博多湾 (234 m)
 const FUKUOKA_AIRPORT=toLocal(33.585942,130.450686); // 福岡空港 (FUK)
 const KUMAMOTO_CASTLE=toLocal(32.806190,130.705830); // 熊本城 天守閣
+const TAKACHIHO_GORGE=toLocal(32.701100,131.300500); // 高千穂峡・真名井の滝（宮崎）
 const SAKURAJIMA_VIEW=toLocal(31.591500,130.562500); // 鹿児島ウォーターフロント（桜島展望）
 const SAKURAJIMA_SUMMIT=toLocal(31.585000,130.657000); // 桜島 御岳
 const NAHA=toLocal(26.217014,127.719517); // 那覇・首里城
+const CAPE_MANZAMO=toLocal(26.504800,127.850200); // 沖縄・万座毛
 const NAHA_AIRPORT=toLocal(26.195814,127.645869); // 那覇空港 (OKA)
 
 /** Kansai 5-prefecture bounding box in hero local metres: [minX, minZ, maxX, maxZ]. */
@@ -142,6 +152,7 @@ export const NATIONWIDE_LANDMARKS = [
   { id: 'narita', ja: '成田国際空港', en: 'Narita International Airport', lat: 35.771987, lon: 140.392850, region: 'kanto', pref: '12', nationwide: true },
   { id: 'yokohama', ja: '横浜みなとみらい', en: 'Yokohama Minato Mirai', lat: 35.454954, lon: 139.631386, region: 'kanto', pref: '14', nationwide: true },
   { id: 'kamakuraDaibutsu', ja: '鎌倉大仏・高徳院', en: 'Kamakura · Great Buddha', lat: 35.316700, lon: 139.535730, region: 'kanto', pref: '14', nationwide: true },
+  { id: 'enoshima', ja: '江の島シーキャンドル', en: 'Enoshima Sea Candle · Mt. Fuji', lat: 35.299700, lon: 139.478500, region: 'kanto', pref: '14', nationwide: true },
   { id: 'nikkoToshogu', ja: '日光東照宮・陽明門', en: 'Nikko Toshogu · Yomeimon Gate', lat: 36.758060, lon: 139.598890, region: 'kanto', pref: '09', nationwide: true },
   // Chubu
   // The 3D mountain label stays on the summit. The atlas uses the observation deck.
@@ -153,25 +164,32 @@ export const NATIONWIDE_LANDMARKS = [
   { id: 'fujiShinkansen', ja: '富士山 × 東海道新幹線', en: 'Mt. Fuji · Tokaido Shinkansen', lat: 35.1456, lon: 138.7274, region: 'chubu', pref: '22', nationwide: true },
   { id: 'fujiUnkai', ja: '富士山・朝焼け雲海', en: 'Mt. Fuji · Sea of Clouds', lat: 35.3450, lon: 138.9550, region: 'chubu', pref: '22', nationwide: true },
   { id: 'shirakawago', ja: '白川郷・合掌造り集落', en: 'Shirakawa-go Gassho Village', lat: 36.257800, lon: 136.906200, region: 'chubu', pref: '21', nationwide: true },
+  { id: 'kamikochi', ja: '上高地・河童橋', en: 'Kamikochi · Kappa Bridge', lat: 36.248500, lon: 137.637800, region: 'chubu', pref: '20', nationwide: true },
+  { id: 'takayama', ja: '飛騨高山・中橋と古い町並み', en: 'Hida Takayama · Sanmachi & Nakabashi', lat: 36.142200, lon: 137.259700, region: 'chubu', pref: '21', nationwide: true },
   { id: 'matsumotoCastle', ja: '松本城', en: 'Matsumoto Castle', lat: 36.238700, lon: 137.968900, region: 'chubu', pref: '20', nationwide: true },
   { id: 'kanazawa', ja: '金沢・兼六園', en: 'Kanazawa · Kenrokuen', lat: 36.562100, lon: 136.662600, region: 'chubu', pref: '17', nationwide: true },
   { id: 'nagoyaCastle', ja: '名古屋城', en: 'Nagoya Castle', lat: 35.185587, lon: 136.899092, region: 'chubu', pref: '23', nationwide: true },
   { id: 'iseJingu', ja: '伊勢神宮・宇治橋', en: 'Ise Jingu · Uji Bridge', lat: 34.455000, lon: 136.725800, region: 'chubu', pref: '24', nationwide: true },
+  { id: 'nachiFalls', ja: '那智の滝・青岸渡寺三重塔', en: 'Nachi Falls & Seiganto-ji Pagoda', lat: 33.675300, lon: 135.887600, region: 'chubu', pref: '30', nationwide: true },
   { id: 'centrair', ja: '中部国際空港セントレア', en: 'Chubu Centrair Intl Airport', lat: 34.858414, lon: 136.805408, region: 'chubu', pref: '23', nationwide: true },
   // Hokkaido
   { id: 'sapporo', ja: '札幌・大通公園', en: 'Sapporo · Odori Park', lat: 43.061108, lon: 141.356380, region: 'hokkaido', pref: '01', nationwide: true },
   { id: 'otaruCanal', ja: '小樽運河', en: 'Otaru Canal', lat: 43.199400, lon: 141.001700, region: 'hokkaido', pref: '01', nationwide: true },
+  { id: 'bieiBluePond', ja: '美瑛・白金青い池', en: 'Shirogane Blue Pond · Biei', lat: 43.493400, lon: 142.614000, region: 'hokkaido', pref: '01', nationwide: true },
   { id: 'newChitose', ja: '新千歳空港', en: 'New Chitose Airport', lat: 42.775200, lon: 141.692283, region: 'hokkaido', pref: '01', nationwide: true },
   { id: 'hakodate', ja: '函館山', en: 'Mt. Hakodate', lat: 41.759624, lon: 140.703687, region: 'hokkaido', pref: '01', nationwide: true },
   { id: 'goryokaku', ja: '函館・五稜郭', en: 'Hakodate · Goryokaku Star Fort', lat: 41.796800, lon: 140.756800, region: 'hokkaido', pref: '01', nationwide: true },
   // Tohoku
   { id: 'sendai', ja: '仙台・青葉城跡（伊達政宗）', en: 'Sendai · Aoba Castle & Date Masamune', lat: 38.252800, lon: 140.856200, region: 'tohoku', pref: '04', nationwide: true },
+  { id: 'matsushima', ja: '松島・五大堂', en: 'Matsushima · Godaido', lat: 38.368800, lon: 141.064100, region: 'tohoku', pref: '04', nationwide: true },
+  { id: 'hirosakiCastle', ja: '弘前城・桜の堀', en: 'Hirosaki Castle · Sakura Moat', lat: 40.607500, lon: 140.464000, region: 'tohoku', pref: '02', nationwide: true },
   { id: 'ginzanOnsen', ja: '銀山温泉', en: 'Ginzan Onsen · Yamagata', lat: 38.570100, lon: 140.530500, region: 'tohoku', pref: '06', nationwide: true },
   { id: 'sendaiAirport', ja: '仙台空港', en: 'Sendai Airport', lat: 38.139722, lon: 140.916944, region: 'tohoku', pref: '04', nationwide: true },
   // Chugoku & Shikoku
   { id: 'miyajima', ja: '宮島・厳島神社', en: 'Miyajima · Itsukushima Shrine', lat: 34.295972, lon: 132.319822, region: 'chugoku', pref: '34', nationwide: true },
   { id: 'hiroshimaDome', ja: '広島・原爆ドーム', en: 'Hiroshima Peace Memorial Dome', lat: 34.395500, lon: 132.453600, region: 'chugoku', pref: '34', nationwide: true },
   { id: 'kurashiki', ja: '倉敷美観地区', en: 'Kurashiki Bikan Quarter', lat: 34.596300, lon: 133.771700, region: 'chugoku', pref: '33', nationwide: true },
+  { id: 'setoOhashi', ja: '瀬戸大橋', en: 'Seto Ohashi Great Bridge', lat: 34.391000, lon: 133.816500, region: 'chugoku', pref: '33', nationwide: true },
   { id: 'izumoTaisha', ja: '出雲大社・神楽殿', en: 'Izumo Taisha · Kaguraden', lat: 35.401900, lon: 132.685500, region: 'chugoku', pref: '32', nationwide: true },
   { id: 'tsunoshima', ja: '角島大橋', en: 'Tsunoshima Bridge · Yamaguchi', lat: 34.354700, lon: 130.892500, region: 'chugoku', pref: '35', nationwide: true },
   { id: 'matsuyama', ja: '道後温泉本館・松山', en: 'Dogo Onsen · Matsuyama', lat: 33.852000, lon: 132.786400, region: 'chugoku', pref: '38', nationwide: true },
@@ -180,8 +198,10 @@ export const NATIONWIDE_LANDMARKS = [
   { id: 'fukuoka', ja: '福岡タワー・博多湾', en: 'Fukuoka Tower · Hakata Bay', lat: 33.593282, lon: 130.351513, region: 'kyushu', pref: '40', nationwide: true },
   { id: 'fukuokaAirport', ja: '福岡空港', en: 'Fukuoka Airport', lat: 33.585942, lon: 130.450686, region: 'kyushu', pref: '40', nationwide: true },
   { id: 'kumamotoCastle', ja: '熊本城 天守閣', en: 'Kumamoto Castle', lat: 32.806190, lon: 130.705830, region: 'kyushu', pref: '43', nationwide: true },
+  { id: 'takachihoGorge', ja: '高千穂峡・真名井の滝', en: 'Takachiho Gorge · Manai Falls', lat: 32.701100, lon: 131.300500, region: 'kyushu', pref: '45', nationwide: true },
   { id: 'sakurajima', ja: '鹿児島・桜島', en: 'Kagoshima · Sakurajima', lat: 31.585000, lon: 130.657000, region: 'kyushu', pref: '46', nationwide: true },
   { id: 'naha', ja: '那覇・首里城', en: 'Naha · Shuri Castle', lat: 26.217014, lon: 127.719517, region: 'kyushu', pref: '47', nationwide: true },
+  { id: 'capeManzamo', ja: '沖縄・万座毛', en: 'Cape Manzamo · Okinawa', lat: 26.504800, lon: 127.850200, region: 'kyushu', pref: '47', nationwide: true },
   { id: 'nahaAirport', ja: '那覇空港', en: 'Naha Airport', lat: 26.195814, lon: 127.645869, region: 'kyushu', pref: '47', nationwide: true },
 ] as const;
 
@@ -279,6 +299,8 @@ export const VIEWS = {
   yokohama:{ja:'横浜みなとみらい',en:'Yokohama Minato Mirai',eye:ahead(YOKOHAMA,106,1280),ref:YOKOHAMA,above:265,bearing:286,pitch:-9,orbit:{center:YOKOHAMA,targetHeight:95}},
   /** Intimate Kotoku-in courtyard vantage looking up at the verdigris-bronze Great Buddha framed by pines & sakura. */
   kamakuraDaibutsu:{ja:'鎌倉大仏・高徳院',en:'Kamakura · Great Buddha',eye:ahead(KAMAKURA_DAIBUTSU,196,40),ref:KAMAKURA_DAIBUTSU,above:14.5,bearing:16,pitch:-11,orbit:{center:KAMAKURA_DAIBUTSU,targetHeight:7}},
+  /** Sunset Shonan approach framing Enoshima Sea Candle lighthouse in the foreground with Mt. Fuji rising across Sagami Bay. */
+  enoshima:{ja:'江の島シーキャンドル',en:'Enoshima Sea Candle · Mt. Fuji',eye:ahead(ENOSHIMA,95.7,168),ref:ENOSHIMA,above:56,bearing:275.7,pitch:-6,orbit:{center:ENOSHIMA,targetHeight:28}},
   /** Pilgrimage stairway approach framing Yomeimon Gate, vermilion Kairo cloisters & Five-Story Pagoda amidst ancient cedars. */
   nikkoToshogu:{ja:'日光東照宮・陽明門',en:'Nikko Toshogu · Yomeimon Gate',eye:ahead(NIKKO_TOSHOGU,168,72),ref:NIKKO_TOSHOGU,above:24,bearing:348,pitch:-12,orbit:{center:NIKKO_TOSHOGU,targetHeight:11}},
   // Split the opening frame between the summit on the left and the pagoda on the right.
@@ -294,16 +316,24 @@ export const VIEWS = {
   fujiShinkansen: { ja: '富士山 × 東海道新幹線', en: 'Mt. Fuji · Tokaido Shinkansen', ...fujiView(35.1456, 138.7274, 42, 3.8, 3.0, 15), bearing: 0 },
   fujiUnkai: { ja: '富士山・朝焼け雲海', en: 'Mt. Fuji · Sea of Clouds', ...fujiView(35.3450, 138.9550, 0, 1360, 0.4, 20) },
   shirakawago:{ja:'白川郷・合掌造り集落',en:'Shirakawa-go Gassho Village',eye:ahead(SHIRAKAWAGO,198,86),ref:SHIRAKAWAGO,above:26,bearing:18,pitch:-14,orbit:{center:SHIRAKAWAGO,targetHeight:6}},
-  matsumotoCastle:{ja:'松本城',en:'Matsumoto Castle',eye:ahead(MATSUMOTO_CASTLE,198,112),ref:MATSUMOTO_CASTLE,above:32,bearing:18,pitch:-13,orbit:{center:MATSUMOTO_CASTLE,targetHeight:14}},
+  /** Iconic riverside alpine framing across emerald Azusa River & Kappa Bridge up toward the 3,190 m Hotaka Peaks. */
+  kamikochi:{ja:'上高地・河童橋',en:'Kamikochi · Kappa Bridge',eye:ahead(KAMIKOCHI,192,46),ref:KAMIKOCHI,above:11,bearing:12,pitch:-2,orbit:{center:KAMIKOCHI,targetHeight:8}},
+  /** River-level Miyagawa vantage framing vermilion Nakabashi Bridge & dark-cedar Edo Sanmachi merchant rows. */
+  takayama:{ja:'飛騨高山・中橋と古い町並み',en:'Hida Takayama · Sanmachi & Nakabashi',eye:ahead(TAKAYAMA,188,44),ref:TAKAYAMA,above:11.5,bearing:8,pitch:-10,orbit:{center:TAKAYAMA,targetHeight:5}},
+  matsumotoCastle:{ja:'松本城',en:'Matsumoto Castle',eye:ahead(MATSUMOTO_CASTLE,198,92),ref:MATSUMOTO_CASTLE,above:24,bearing:18,pitch:-9,orbit:{center:MATSUMOTO_CASTLE,targetHeight:14}},
   kanazawa:{ja:'金沢・兼六園',en:'Kanazawa · Kenrokuen',eye:ahead(KANAZAWA,174,68),ref:KANAZAWA,above:20,bearing:354,pitch:-13,orbit:{center:KANAZAWA,targetHeight:6}},
   nagoyaCastle:{ja:'名古屋城',en:'Nagoya Castle',eye:ahead(NAGOYA_CASTLE,208,225),ref:NAGOYA_CASTLE,above:78,bearing:28,pitch:-15,orbit:{center:NAGOYA_CASTLE,targetHeight:24}},
   /** Sunrise approach framing Uji Bridge's pale hinoki Grand Torii and arched timber span into Naiku's cedar hills. */
   iseJingu:{ja:'伊勢神宮・宇治橋',en:'Ise Jingu · Uji Bridge',eye:ahead(ISE_JINGU,248,76),ref:ISE_JINGU,above:18,bearing:68,pitch:-10,orbit:{center:ISE_JINGU,targetHeight:6}},
+  /** Iconic postcard framing with vermilion Seiganto-ji 3-Story Pagoda on the left and plunging 133 m Nachi Falls on the right. */
+  nachiFalls:{ja:'那智の滝・青岸渡寺三重塔',en:'Nachi Falls & Seiganto-ji Pagoda',eye:ahead(NACHI_FALLS,205,148),ref:NACHI_FALLS,above:72,bearing:25,pitch:-4,orbit:{center:NACHI_FALLS,targetHeight:56}},
   centrair:{ja:'中部国際空港セントレア',en:'Chubu Centrair Intl Airport',eye:ahead(CENTRAIR,145,2100),ref:CENTRAIR,above:450,bearing:325,pitch:-12,orbit:{center:CENTRAIR,targetHeight:22}},
   /** Straight down Sapporo's wide open Odori Park centerline (tilted 14.5° ENE) directly toward Sapporo TV Tower. */
   sapporo:{ja:'札幌・大通公園',en:'Sapporo · Odori Park',eye:ahead(SAPPORO,255.5,420),ref:SAPPORO,above:96,bearing:75.5,pitch:-8,orbit:{center:SAPPORO,targetHeight:56}},
   /** Classic Asakusabashi Bridge twilight view looking NNW down Otaru Canal's stone warehouses and Victorian gas lamps. */
   otaruCanal:{ja:'小樽運河',en:'Otaru Canal',eye:ahead(OTARU_CANAL,148,66),ref:OTARU_CANAL,above:18,bearing:328,pitch:-12,orbit:{center:OTARU_CANAL,targetHeight:5}},
+  /** Lakeside boardwalk composition looking SE across Shirogane Blue Pond's turquoise water & pale birch snags toward Mt. Tokachi. */
+  bieiBluePond:{ja:'美瑛・白金青い池',en:'Shirogane Blue Pond · Biei',eye:ahead(BIEI_BLUE_POND,318,42),ref:BIEI_BLUE_POND,above:9.5,bearing:138,pitch:-6,orbit:{center:BIEI_BLUE_POND,targetHeight:5}},
   newChitose:{ja:'新千歳空港',en:'New Chitose Airport',eye:ahead(NEW_CHITOSE,145,2200),ref:NEW_CHITOSE,above:460,bearing:325,pitch:-12,orbit:{center:NEW_CHITOSE,targetHeight:22}},
   /** Observatory panorama from Mt. Hakodate looking across Hakodate's hourglass isthmus toward Goryokaku Tower. */
   hakodate:{ja:'函館山',en:'Mt. Hakodate',eye:HAKODATE,ref:HAKODATE,above:85,bearing:47,sweep:[-18,18],pitch:-8},
@@ -311,14 +341,20 @@ export const VIEWS = {
   goryokaku:{ja:'函館・五稜郭',en:'Hakodate · Goryokaku Star Fort',eye:ahead(GORYOKAKU,222,330),ref:GORYOKAKU,above:148,bearing:42,pitch:-23,orbit:{center:GORYOKAKU,targetHeight:10}},
   /** Heroic 3/4 side profile of Date Masamune & Aoba Castle ramparts overlooking Hirose River & Sendai's skyline. */
   sendai:{ja:'仙台・青葉城跡（伊達政宗）',en:'Sendai · Aoba Castle & Date Masamune',eye:ahead(SENDAI,218,56),ref:SENDAI,above:22,bearing:38,pitch:-8,orbit:{center:SENDAI,targetHeight:11}},
+  /** Coastal promenade vantage looking SE across twin vermilion Sukashi-bashi bridges to Godaido Hall & Matsushima Bay. */
+  matsushima:{ja:'松島・五大堂',en:'Matsushima · Godaido',eye:ahead(MATSUSHIMA,310,48),ref:MATSUSHIMA,above:14,bearing:130,pitch:-10,orbit:{center:MATSUSHIMA,targetHeight:6}},
+  /** Classic cherry-blossom framing across vermilion Gejo-bashi bridge & sakura moat up to Hirosaki's 3-tier white keep. */
+  hirosakiCastle:{ja:'弘前城・桜の堀',en:'Hirosaki Castle · Sakura Moat',eye:ahead(HIROSAKI_CASTLE,166,54),ref:HIROSAKI_CASTLE,above:15,bearing:346,pitch:-8,orbit:{center:HIROSAKI_CASTLE,targetHeight:10}},
   /** Iconic twilight bridge composition looking upstream ESE straight down Ginzan Onsen's glowing Taisho wooden ryokan canyon. */
   ginzanOnsen:{ja:'銀山温泉',en:'Ginzan Onsen · Yamagata',eye:ahead(GINZAN_ONSEN,288,52),ref:GINZAN_ONSEN,above:15,bearing:108,pitch:-11,orbit:{center:GINZAN_ONSEN,targetHeight:7}},
   sendaiAirport:{ja:'仙台空港',en:'Sendai Airport',eye:ahead(SENDAI_AIRPORT,155,1900),ref:SENDAI_AIRPORT,above:420,bearing:335,pitch:-12,orbit:{center:SENDAI_AIRPORT,targetHeight:20}},
-  /** Close sea approach through Itsukushima's floating Grand Torii straight into the vermilion shrine corridors & hilltop pagoda. */
-  miyajima:{ja:'宮島・厳島神社',en:'Miyajima · Itsukushima Shrine',eye:ahead(MIYAJIMA,324,380),ref:MIYAJIMA,above:72,bearing:144,pitch:-9,orbit:{center:MIYAJIMA,targetHeight:12}},
+  /** Low sea-level vantage framing Itsukushima's 16.6 m Floating Torii dead-center in front of the Shrine & Mt. Misen. */
+  miyajima:{ja:'宮島・厳島神社',en:'Miyajima · Itsukushima Shrine',eye:ahead(MIYAJIMA,321,350),ref:MIYAJIMA,above:16,bearing:141,pitch:-2,orbit:{center:MIYAJIMA,targetHeight:10}},
   hiroshimaDome:{ja:'広島・原爆ドーム',en:'Hiroshima Peace Memorial Dome',eye:ahead(HIROSHIMA_DOME,222,118),ref:HIROSHIMA_DOME,above:28,bearing:42,pitch:-10,orbit:{center:HIROSHIMA_DOME,targetHeight:11}},
   /** Riverside composition framing Naka-bashi stone arch bridge, white namako-kabe storehouses & weeping willows. */
   kurashiki:{ja:'倉敷美観地区',en:'Kurashiki Bikan Quarter',eye:ahead(KURASHIKI,166,50),ref:KURASHIKI,above:13.5,bearing:346,pitch:-11,orbit:{center:KURASHIKI,targetHeight:5}},
+  /** Dramatic Washuzan overlook framing Seto Ohashi's twin 194 m suspension towers, double-deck truss & Seto Inland Sea sunset. */
+  setoOhashi:{ja:'瀬戸大橋',en:'Seto Ohashi Great Bridge',eye:ahead(SETO_OHASHI,285,680),ref:SETO_OHASHI,above:165,bearing:105,pitch:-8,orbit:{center:SETO_OHASHI,targetHeight:82}},
   /** Grand approach showcasing Izumo Taisha Kaguraden's sweeping cypress-bark roof, crossed chigi & Great Shimenawa. */
   izumoTaisha:{ja:'出雲大社・神楽殿',en:'Izumo Taisha · Kaguraden',eye:ahead(IZUMO_TAISHA,196,64),ref:IZUMO_TAISHA,above:18,bearing:16,pitch:-10,orbit:{center:IZUMO_TAISHA,targetHeight:11}},
   /** Iconic Amagase headland overlook looking WNW straight down Tsunoshima Bridge across turquoise waters & Hatoshima Islet. */
@@ -329,8 +365,12 @@ export const VIEWS = {
   fukuokaAirport:{ja:'福岡空港',en:'Fukuoka Airport',eye:ahead(FUKUOKA_AIRPORT,175,1950),ref:FUKUOKA_AIRPORT,above:430,bearing:355,pitch:-12,orbit:{center:FUKUOKA_AIRPORT,targetHeight:22}},
   /** Dramatic 3/4 fortress angle showcasing Kumamoto Castle's curved basalt musha-gaeshi ramparts & twin black-and-white keeps. */
   kumamotoCastle:{ja:'熊本城 天守閣',en:'Kumamoto Castle',eye:ahead(KUMAMOTO_CASTLE,206,128),ref:KUMAMOTO_CASTLE,above:46,bearing:26,pitch:-13,orbit:{center:KUMAMOTO_CASTLE,targetHeight:22}},
+  /** Elevated gorge-bridge perspective looking down Takachiho's columnar-basalt canyon onto animated Manai Falls & rowboats. */
+  takachihoGorge:{ja:'高千穂峡・真名井の滝',en:'Takachiho Gorge · Manai Falls',eye:ahead(TAKACHIHO_GORGE,130,38),ref:TAKACHIHO_GORGE,above:19,bearing:310,pitch:-15,orbit:{center:TAKACHIHO_GORGE,targetHeight:8}},
   sakurajima:{ja:'鹿児島・桜島',en:'Kagoshima · Sakurajima',eye:SAKURAJIMA_VIEW,ref:SAKURAJIMA_VIEW,above:52,bearing:bearingTo(SAKURAJIMA_VIEW,SAKURAJIMA_SUMMIT),sweep:[-22,22],pitch:-1.2},
   naha:{ja:'那覇・首里城',en:'Naha · Shuri Castle',eye:ahead(NAHA,248,118),ref:NAHA,above:40,bearing:68,pitch:-14,orbit:{center:NAHA,targetHeight:10}},
+  /** Cliffside promenade sunset silhouette through Cape Manzamo's elephant-trunk coral arch over the East China Sea. */
+  capeManzamo:{ja:'沖縄・万座毛',en:'Cape Manzamo · Okinawa',eye:ahead(CAPE_MANZAMO,105,56),ref:CAPE_MANZAMO,above:14,bearing:285,pitch:-5,orbit:{center:CAPE_MANZAMO,targetHeight:9}},
   nahaAirport:{ja:'那覇空港',en:'Naha Airport',eye:ahead(NAHA_AIRPORT,240,2100),ref:NAHA_AIRPORT,above:440,bearing:60,pitch:-12,orbit:{center:NAHA_AIRPORT,targetHeight:22}},
 } satisfies Record<string, ViewDef>;
 
@@ -348,21 +388,31 @@ export const VIEW_SUGGESTED_TIME_MIN: Partial<Record<HeroView, number>> = {
   rainbowBridge: 19 * 60 + 15,
   asakusa: 17 * 60 + 30,
   kamakuraDaibutsu: 16 * 60,
+  enoshima: 17 * 60 + 45,
   nikkoToshogu: 15 * 60 + 30,
   shirakawago: 17 * 60 + 45,
+  kamikochi: 8 * 60 + 30,
+  takayama: 16 * 60 + 45,
   iseJingu: 6 * 60 + 45,
+  nachiFalls: 8 * 60 + 30,
   hakodate: 20 * 60 + 30,
   sapporo: 19 * 60 + 30,
   otaruCanal: 17 * 60 + 45,
+  bieiBluePond: 15 * 60 + 30,
+  matsushima: 5 * 60 + 45,
+  hirosakiCastle: 18 * 60 + 30,
   ginzanOnsen: 18 * 60 + 15,
   miyajima: 17 * 60 + 30,
   hiroshimaDome: 17 * 60 + 40,
   kurashiki: 18 * 60 + 15,
+  setoOhashi: 17 * 60 + 50,
   izumoTaisha: 16 * 60 + 30,
   tsunoshima: 13 * 60 + 30,
   matsuyama: 19 * 60,
   kumamotoCastle: 19 * 60,
+  takachihoGorge: 10 * 60 + 30,
   sakurajima: 17 * 60 + 15,
+  capeManzamo: 18 * 60 + 10,
   'region-maya': 20 * 60,
 };
 
@@ -462,15 +512,15 @@ const makeNationwideGroup = (
 
 /** Grouped nationwide viewpoints outside Kansai for structured spot-picker `<optgroup>` & Japan Atlas rendering. */
 export const NATIONWIDE_VIEW_GROUPS: readonly NationwideSpotGroup[] = [
-  makeNationwideGroup('kanto', ['tokyoSkytree', 'tokyoTower', 'tokyoStation', 'shibuya', 'asakusa', 'rainbowBridge', 'haneda', 'narita', 'yokohama', 'kamakuraDaibutsu', 'nikkoToshogu']),
+  makeNationwideGroup('kanto', ['tokyoSkytree', 'tokyoTower', 'tokyoStation', 'shibuya', 'asakusa', 'rainbowBridge', 'haneda', 'narita', 'yokohama', 'kamakuraDaibutsu', 'enoshima', 'nikkoToshogu']),
   makeNationwideGroup('chubu', [
     'mtFuji', 'kawaguchikoLawson', 'fujiHoncho', 'hakoneTorii', 'fujiBenifuji', 'fujiShinkansen', 'fujiUnkai',
-    'shirakawago', 'matsumotoCastle', 'kanazawa', 'nagoyaCastle', 'iseJingu', 'centrair',
+    'shirakawago', 'kamikochi', 'takayama', 'matsumotoCastle', 'kanazawa', 'nagoyaCastle', 'iseJingu', 'nachiFalls', 'centrair',
   ]),
-  makeNationwideGroup('hokkaido', ['sapporo', 'otaruCanal', 'newChitose', 'hakodate', 'goryokaku']),
-  makeNationwideGroup('tohoku', ['sendai', 'ginzanOnsen', 'sendaiAirport']),
-  makeNationwideGroup('chugoku', ['miyajima', 'hiroshimaDome', 'kurashiki', 'izumoTaisha', 'tsunoshima', 'matsuyama', 'hiroshimaAirport']),
-  makeNationwideGroup('kyushu', ['fukuoka', 'fukuokaAirport', 'kumamotoCastle', 'sakurajima', 'naha', 'nahaAirport']),
+  makeNationwideGroup('hokkaido', ['sapporo', 'otaruCanal', 'bieiBluePond', 'newChitose', 'hakodate', 'goryokaku']),
+  makeNationwideGroup('tohoku', ['sendai', 'matsushima', 'hirosakiCastle', 'ginzanOnsen', 'sendaiAirport']),
+  makeNationwideGroup('chugoku', ['miyajima', 'hiroshimaDome', 'kurashiki', 'setoOhashi', 'izumoTaisha', 'tsunoshima', 'matsuyama', 'hiroshimaAirport']),
+  makeNationwideGroup('kyushu', ['fukuoka', 'fukuokaAirport', 'kumamotoCastle', 'takachihoGorge', 'sakurajima', 'naha', 'capeManzamo', 'nahaAirport']),
 ] as const;
 
 export interface SpotPickerOption {
@@ -539,26 +589,36 @@ const SPOT_SEARCH_ALIASES: Partial<Record<string, string>> = {
   asakusa: '浅草 浅草寺 雷門 仲見世 五重塔 Sensoji Kaminarimon Nakamise Tokyo 東京',
   yokohama: 'Cosmo Clock 21 赤レンガ インターコンチ みなとみらい Kanagawa 神奈川',
   kamakuraDaibutsu: '鎌倉 大仏 高徳院 湘南 神奈川 Kamakura Great Buddha Kotokuin Kanagawa',
+  enoshima: '江の島 シーキャンドル 湘南 湘南の宝石 富士山 相模湾 藤沢 神奈川 Enoshima Sea Candle Shonan Fuji Kanagawa',
   nikkoToshogu: '日光 東照宮 陽明門 五重塔 栃木 世界遺産 Nikko Toshogu Yomeimon Tochigi UNESCO',
   rainbowBridge: 'Odaiba Fuji TV お台場 Tokyo 東京',
   shirakawago: '白川郷 合掌造り 荻町 岐阜 世界遺産 Shirakawa-go Gassho Gifu UNESCO',
+  kamikochi: '上高地 河童橋 梓川 穂高連峰 北アルプス 長野 信州 Kamikochi Kappa Bridge Hotaka Alps Nagano',
+  takayama: '飛騨高山 高山 古い町並み さんまち 中橋 宮川 岐阜 Hida Takayama Sanmachi Nakabashi Gifu',
   matsumotoCastle: '松本城 烏城 長野 信州 国宝 Matsumoto Crow Castle Nagano',
   kanazawa: '金沢 兼六園 琴柱灯籠 石川門 雪吊り 石川 Kenrokuen Kanazawa Ishikawa',
   iseJingu: '伊勢神宮 内宮 宇治橋 五十鈴川 鳥居 三重 Ise Jingu Naiku Uji Bridge Mie',
+  nachiFalls: '那智の滝 熊野 那智大社 青岸渡寺 三重塔 和歌山 紀伊 世界遺産 Nachi Falls Kumano Seiganto-ji Wakayama UNESCO',
   otaruCanal: '小樽 運河 倉庫 ガス灯 北海道 Otaru Canal Warehouse Gas Lamp Hokkaido',
+  bieiBluePond: '美瑛 青い池 白金青い池 北海道 旭川 Biei Shirogane Blue Pond Hokkaido',
   hakodate: 'Goryokaku 五稜郭 函館山 夜景 Hokkaido',
   goryokaku: '五稜郭 五稜郭タワー 函館 奉行所 桜 星形 Goryokaku Star Fort Hakodate Hokkaido',
   sendai: '仙台 青葉城 仙台城 伊達政宗 騎馬像 宮城 Aoba Castle Date Masamune Sendai Miyagi',
+  matsushima: '松島 五大堂 透かし橋 日本三景 宮城 東北 Matsushima Godaido Nihon Sankei Miyagi Tohoku',
+  hirosakiCastle: '弘前城 弘前公園 桜 花筏 下乗橋 青森 東北 Hirosaki Castle Sakura Moat Aomori Tohoku',
   ginzanOnsen: '銀山温泉 尾花沢 山形 大正ロマン 旅館 ガス灯 Ginzan Onsen Yamagata Tohoku',
-  miyajima: 'Itsukushima 厳島 宮島 五重塔 Hiroshima 広島',
+  miyajima: 'Itsukushima 厳島 宮島 五重塔 日本三景 Hiroshima 広島',
   hiroshimaDome: '広島 原爆ドーム 平和記念公園 元安川 世界遺産 Hiroshima Atomic Bomb Dome Peace Park',
   kurashiki: '倉敷 美観地区 倉敷川 なまこ壁 白壁 岡山 Kurashiki Bikan Canal Okayama',
+  setoOhashi: '瀬戸大橋 鷲羽山 児島 坂出 瀬戸内海 マリンライナー 岡山 香川 四国 Seto Ohashi Bridge Okayama Kagawa Shikoku',
   izumoTaisha: '出雲大社 神楽殿 しめ縄 大しめ縄 島根 縁結び Izumo Taisha Kaguraden Shimenawa Shimane',
   tsunoshima: '角島大橋 角島 下関 山口 エメラルド 海 絶景 Tsunoshima Bridge Yamaguchi',
   matsuyama: '松山 松山城 道後温泉 道後温泉本館 振鷺閣 愛媛 四国 Dogo Onsen Matsuyama Ehime Shikoku',
   kumamotoCastle: '熊本城 天守閣 武者返し 熊本 九州 Kumamoto Castle Kyushu',
+  takachihoGorge: '高千穂峡 真名井の滝 柱状節理 宮崎 九州 絶景 Takachiho Gorge Manai Falls Miyazaki Kyushu',
   sakurajima: '鹿児島 桜島 錦江湾 火山 フェリー Kagoshima Sakurajima Volcano Kyushu',
   naha: 'Okinawa Shuri グスク 守礼門 沖縄 首里城',
+  capeManzamo: '万座毛 象の鼻 恩納村 沖縄 珊瑚礁 夕日 Cape Manzamo Onna Okinawa Sunset',
 };
 
 /** Complete Kansai + Nationwide `<optgroup>` hierarchy ready for `#hero-spot` grouped & searchable dropdowns. */

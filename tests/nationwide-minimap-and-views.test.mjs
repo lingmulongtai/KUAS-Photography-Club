@@ -76,6 +76,7 @@ const EXPECTED_NATIONWIDE_IDS = [
   'narita',
   'yokohama',
   'kamakuraDaibutsu',
+  'enoshima',
   'nikkoToshogu',
   'mtFuji',
   'kawaguchikoLawson',
@@ -85,22 +86,29 @@ const EXPECTED_NATIONWIDE_IDS = [
   'fujiShinkansen',
   'fujiUnkai',
   'shirakawago',
+  'kamikochi',
+  'takayama',
   'matsumotoCastle',
   'kanazawa',
   'nagoyaCastle',
   'iseJingu',
+  'nachiFalls',
   'centrair',
   'sapporo',
   'otaruCanal',
+  'bieiBluePond',
   'newChitose',
   'hakodate',
   'goryokaku',
   'sendai',
+  'matsushima',
+  'hirosakiCastle',
   'ginzanOnsen',
   'sendaiAirport',
   'miyajima',
   'hiroshimaDome',
   'kurashiki',
+  'setoOhashi',
   'izumoTaisha',
   'tsunoshima',
   'matsuyama',
@@ -108,8 +116,10 @@ const EXPECTED_NATIONWIDE_IDS = [
   'fukuoka',
   'fukuokaAirport',
   'kumamotoCastle',
+  'takachihoGorge',
   'sakurajima',
   'naha',
+  'capeManzamo',
   'nahaAirport',
 ];
 
@@ -686,7 +696,10 @@ test('labels invert sx/sz for Sapporo & Naha occlusion, track blend-band scale, 
         labels.update(camera, 1280, 720);
         const pinNode = labels.layer.children.find((n) => n.dataset.spot === site.id);
         assert.ok(pinNode?.classList.contains('is-shown'), `${site.id} pin must show (renderToWorld=${passRenderToWorld})`);
-        const segSamples = samples.filter((s) => Math.hypot(s.wx - midWorld.x, s.wz - midWorld.z) < 2500);
+        // Filter samples along this site's canonical N-S corridor (excludes other Okinawa pins like Cape Manzamo also in frustum)
+        const segSamples = samples.filter(
+          (s) => Math.hypot(s.wx - midWorld.x, s.wz - midWorld.z) < 2500 && Math.abs(s.wx - pinWorld.x) < 120,
+        );
         assert.ok(segSamples.length >= 10, `expected canonical raymarch samples near ${site.id}, got ${segSamples.length}`);
         for (const s of segSamples) {
           assert.ok(

@@ -30,8 +30,8 @@ function pumpUpdates(ctrl, frames, camWx, camWz, origin, groundAt, camY) {
   }
 }
 
-test('all 44 nationwide voxel landmarks build cleanly with zero degenerate triangles, strict orthogonal normals, exact heights, and < 14k tris', () => {
-  assert.equal(NATIONWIDE_LANDMARK_SPECS.length, 44, 'expected 44 nationwide landmarks (10 original + 6 Option-B + 4 Mt. Fuji scenic + 14 Wave 2 + 10 Wave 3)');
+test('all 54 nationwide voxel landmarks build cleanly with zero degenerate triangles, strict orthogonal normals, exact heights, and < 14k tris', () => {
+  assert.equal(NATIONWIDE_LANDMARK_SPECS.length, 54, 'expected 54 nationwide landmarks (10 original + 6 Option-B + 4 Mt. Fuji scenic + 14 Wave 2 + 10 Wave 3 + 10 Wave 4)');
 
   const expectedIds = [
     'tokyo-skytree',
@@ -78,6 +78,16 @@ test('all 44 nationwide voxel landmarks build cleanly with zero degenerate trian
     'izumo-taisha',
     'kumamoto-castle',
     'tsunoshima-bridge',
+    'matsushima-godaido',
+    'hirosaki-castle',
+    'biei-blue-pond',
+    'enoshima-sea-candle',
+    'kamikochi-kappa-bridge',
+    'takayama-sanmachi',
+    'nachi-falls-pagoda',
+    'seto-ohashi',
+    'takachiho-gorge',
+    'cape-manzamo',
   ];
   assert.deepEqual(
     NATIONWIDE_LANDMARK_SPECS.map((s) => s.id),
@@ -291,8 +301,8 @@ test('createNationwideLandmarks mounts at most 1 landmark per frame (nearest-fir
   const posAttr = towerMesh.geometry.getAttribute('position');
   assert.equal(typeof posAttr.onUploadCallback, 'function', 'releaseGeometryOnUpload attached to mounted mesh');
 
-  // Drain remaining 11 Kanto landmarks within 48 km (incl. Tokyo Station & Kamakura Daibutsu)
-  pumpUpdates(ctrl, 11, tower.wx, tower.wz, tokyoOrigin, groundAt);
+  // Drain remaining 12 Kanto landmarks within 48 km (incl. Tokyo Station, Kamakura Daibutsu & Enoshima Sea Candle)
+  pumpUpdates(ctrl, 12, tower.wx, tower.wz, tokyoOrigin, groundAt);
   const mountedInTokyo = new Set(ctrl.getMountedIds());
   for (const id of [
     'tokyo-tower',
@@ -307,6 +317,7 @@ test('createNationwideLandmarks mounts at most 1 landmark per frame (nearest-fir
     'yokohama-akarenga',
     'yokohama-intercontinental',
     'kamakura-daibutsu',
+    'enoshima-sea-candle',
   ]) {
     assert.ok(mountedInTokyo.has(id), `${id} mounted within 48 km of Tokyo`);
   }

@@ -61,7 +61,7 @@ function makeMockRenderer(onRender) {
   return { renderer, getCurrentTarget: () => currentTarget };
 }
 
-test('REFLECTION_SITES tags 5 Kansai sites and 12 nationwide sites cleanly with real elevations and bounds', () => {
+test('REFLECTION_SITES tags 5 Kansai sites and 16 nationwide sites cleanly with real elevations and bounds', () => {
   const kansaiIds = REFLECTION_SITES.filter((s) => s.kansai).map((s) => s.id);
   const nationwideIds = REFLECTION_SITES.filter((s) => !s.kansai).map((s) => s.id);
 
@@ -79,6 +79,10 @@ test('REFLECTION_SITES tags 5 Kansai sites and 12 nationwide sites cleanly with 
     'kagoshimaBay',
     'tsunoshimaSea',
     'otaruHarbor',
+    'matsushimaBay',
+    'enoshimaSagamiBay',
+    'setoInlandSea',
+    'manzamoReef',
   ]);
 
   const kawaguchi = REFLECTION_SITES.find((s) => s.id === 'kawaguchiko');
