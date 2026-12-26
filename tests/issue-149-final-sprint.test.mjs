@@ -1,0 +1,262 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+import {
+  classifyDemHeights,
+  WATER_MASK_LAND,
+  WATER_MASK_LAKE,
+} from '../src/scripts/hero/nationwide-dem-math.ts';
+import {
+  buildNationwideLandmarkRaw,
+} from '../src/scripts/hero/nationwide-landmarks.worker.ts';
+import {
+  buildNationwideLandmarkColliders,
+  getNationwideLandmarkSpec,
+  isNearNationwideLandmark,
+} from '../src/scripts/hero/nationwide-landmarks.ts';
+import { createFujiSeaOfClouds } from '../src/scripts/hero/fuji-sea-of-clouds.ts';
+import {
+  ATLAS_MAX_SPAN_M,
+  ATLAS_MIN_SPAN_M,
+  ATLAS_REGION_PRESETS,
+  ATLAS_SPOT_MARKERS,
+  DEFAULT_MINIMAP_MARKERS,
+  panAtlasViewportBy,
+  worldToMinimap,
+  minimapToWorld,
+  zoomAtlasViewportAt,
+} from '../src/scripts/hero/minimap.ts';
+import {
+  HERO_SPOT_GROUPS,
+  NATIONWIDE_VIEW_MARKERS,
+  VIEWS,
+} from '../src/scripts/hero/views.ts';
+import { toLocal } from '../src/scripts/hero/geo.ts';
+import { createEnv } from '../src/scripts/hero/env.ts';
+import { effectBudgetForTier } from '../src/scripts/hero/adaptive-quality.ts';
+
+function readHero(relPath) {
+  return readFileSync(new URL(`../src/scripts/hero/${relPath}`, import.meta.url), 'utf8');
+}
+
+test('classifyDemHeights detects basin-bordered constant-elevation inland lakes without false positives', () => {
+  const size = 128;
+
+  // 1. Elevated inland lake basin (e.g. Lake Motosu 900.0 m surrounded by rising crater slopes)
+  const lakeGrid = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = x - 64;
+      const dy = y - 64;
+      const r = Math.hypot(dx, dy);
+      lakeGrid[y * size + x] = r <= 24 ? 900.0 : 900.0 + (r - 24) * 3.5;
+    }
+  }
+  const lakeRes = classifyDemHeights(lakeGrid, size);
+  assert.equal(lakeRes.hasWater, true, 'Basin-bordered elevated lake sets hasWater');
+  assert.equal(lakeRes.waterMask[64 * size + 64], WATER_MASK_LAKE, 'Lake center marked WATER_MASK_LAKE');
+  assert.equal(lakeRes.waterMask[4 * size + 4], WATER_MASK_LAND, 'Surrounding slope remains WATER_MASK_LAND');
+
+  // 2. Lowland flat alluvial plain (< 15 m) stays land
+  const lowland = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const r = Math.hypot(x - 64, y - 64);
+      lowland[y * size + x] = r <= 24 ? 8.0 : 8.0 + (r - 24) * 1.5;
+    }
+  }
+  const lowRes = classifyDemHeights(lowland, size);
+  assert.equal(lowRes.waterMask[64 * size + 64], WATER_MASK_LAND, 'Lowland flat plain stays WATER_MASK_LAND');
+
+  // 3. Entire constant-elevation synthetic grid (no shoreline border) stays land
+  const constantTile = new Float32Array(size * size).fill(724.5);
+  const constRes = classifyDemHeights(constantTile, size);
+  assert.equal(constRes.waterMask[64 * size + 64], WATER_MASK_LAND, 'Uniform synthetic grid stays WATER_MASK_LAND');
+
+  // 4. Elevated flat mesa surrounded by dropping terrain (borderHigher < 60%) stays land
+  const mesa = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const r = Math.hypot(x - 64, y - 64);
+      mesa[y * size + x] = r <= 24 ? 500.0 : Math.max(50, 500.0 - (r - 24) * 4.0);
+    }
+  }
+  const mesaRes = classifyDemHeights(mesa, size);
+  assert.equal(mesaRes.waterMask[64 * size + 64], WATER_MASK_LAND, 'Elevated mesa stays WATER_MASK_LAND');
+});
+
+test('all 4 new Mt. Fuji landmarks build within triangle budget, provide colliders, and exclude meadow/camera zones', () => {
+  const fujiIds = [
+    'kawaguchiko-lawson',
+    'hakone-heiwa-torii',
+    'fuji-honcho-street',
+    'fuji-shinkansen-viaduct',
+  ];
+  for (const id of fujiIds) {
+    const spec = getNationwideLandmarkSpec(id);
+    assert.ok(spec, `spec exists for ${id}`);
+    const raw = buildNationwideLandmarkRaw(id);
+    const tris = raw.indices.length / 3;
+    assert.ok(tris > 100 && tris < 14000, `${id} triangle count ${tris} within (100, 14000)`);
+    const colliders = buildNationwideLandmarkColliders(id, 500);
+    assert.ok(colliders.length >= 1, `${id} emits colliders`);
+    assert.equal(isNearNationwideLandmark(spec.wx, spec.wz), true, `${id} center excluded from MVT`);
+  }
+
+  // Verify fuji-shinkansen-viaduct south-side cosmos meadow & camera zone (42 m south) is excluded
+  const shinkSpec = getNationwideLandmarkSpec('fuji-shinkansen-viaduct');
+  assert.equal(
+    isNearNationwideLandmark(shinkSpec.wx, shinkSpec.wz + 42),
+    true,
+    'Shinkansen cosmos meadow & camera spot 42 m south must be excluded from MVT buildings/viaducts',
+  );
+  assert.equal(
+    isNearNationwideLandmark(shinkSpec.wx, shinkSpec.wz + 75),
+    true,
+    'Shinkansen south camera buffer (75 m south) must be excluded',
+  );
+});
+
+test('createFujiSeaOfClouds tracks altitude/distance visibility, isolates warmup geometry, and disposes cleanly', () => {
+  const env = createEnv();
+  env.uSunDir.value.set(0.85, 0.08, 0.52).normalize();
+  const clouds = createFujiSeaOfClouds(env);
+  assert.equal(clouds.group.visible, false, 'starts hidden before update');
+
+  const origin = { ox: 0, oz: 0, sx: 1, sy: 1 };
+  const gotembaHigh = toLocal(35.345, 138.955);
+
+  // Low altitude near Fuji -> hidden
+  clouds.update(gotembaHigh.x, gotembaHigh.z, 900, origin);
+  assert.equal(clouds.group.visible, false, 'hidden below 1420 m');
+
+  // High altitude near Fuji -> visible
+  clouds.update(gotembaHigh.x, gotembaHigh.z, 1780, origin);
+  assert.equal(clouds.group.visible, true, 'visible above 1660 m near Mt. Fuji');
+
+  // Forced intensity override
+  clouds.setForcedIntensity(0.95);
+  clouds.update(gotembaHigh.x, gotembaHigh.z, 1780, origin);
+  assert.equal(clouds.group.visible, true);
+  clouds.setForcedIntensity(0);
+  clouds.update(gotembaHigh.x, gotembaHigh.z, 1780, origin);
+  assert.equal(clouds.group.visible, false);
+  clouds.setForcedIntensity(null);
+
+  // Warmup group uses its own disposable plane geometry without harming live ring geometry
+  const warmup = clouds.getWarmupGroup();
+  const liveMesh = clouds.group.children[0];
+  const warmMesh = warmup.children[0];
+  assert.notEqual(warmMesh.geometry, liveMesh.geometry, 'warmup geometry must not alias live ring geometry');
+  warmMesh.geometry.dispose();
+  assert.ok(liveMesh.geometry.attributes.position.count > 100, 'live ring geometry survives warmup dispose');
+
+  clouds.dispose();
+  assert.equal(clouds.group.visible, false);
+  assert.equal(clouds.group.children.length, 0);
+});
+
+test('Interactive Japan Atlas exports 46 spot markers, 6 presets, and cursor-anchored zoom/pan math', () => {
+  assert.equal(DEFAULT_MINIMAP_MARKERS.length, 24, 'compact minimap preserves 24 markers');
+  assert.equal(ATLAS_SPOT_MARKERS.length, 46, 'expanded Japan Atlas exposes 46 spot markers');
+  const uniqueIds = new Set(ATLAS_SPOT_MARKERS.map((m) => m.id));
+  assert.equal(uniqueIds.size, ATLAS_SPOT_MARKERS.length, 'Atlas marker IDs are unique');
+
+  const fujiViews = [
+    'mtFuji',
+    'kawaguchikoLawson',
+    'fujiHoncho',
+    'hakoneTorii',
+    'fujiBenifuji',
+    'fujiShinkansen',
+    'fujiUnkai',
+  ];
+  for (const key of fujiViews) {
+    assert.ok(VIEWS[key], `VIEWS includes ${key}`);
+    assert.ok(NATIONWIDE_VIEW_MARKERS.some((m) => m.key === key), `NATIONWIDE_VIEW_MARKERS includes ${key}`);
+    assert.ok(ATLAS_SPOT_MARKERS.some((m) => m.viewKey === key), `ATLAS_SPOT_MARKERS includes ${key}`);
+    assert.ok(
+      HERO_SPOT_GROUPS.some((g) => g.options.some((o) => o.value === key)),
+      `HERO_SPOT_GROUPS includes ${key}`,
+    );
+  }
+
+  for (const preset of ['japan', 'fuji', 'kanto', 'kansai', 'hokkaido', 'kyushu']) {
+    assert.ok(ATLAS_REGION_PRESETS[preset], `ATLAS_REGION_PRESETS includes ${preset}`);
+  }
+
+  // Cursor-anchored zoom must keep the world point under (px, py) stationary
+  const vp = {
+    centerX: ATLAS_REGION_PRESETS.fuji.centerX,
+    centerZ: ATLAS_REGION_PRESETS.fuji.centerZ,
+    spanM: 120_000,
+    width: 800,
+    height: 600,
+  };
+  const anchorPx = 560;
+  const anchorPy = 210;
+  const worldBefore = minimapToWorld(anchorPx, anchorPy, vp);
+  const zoomed = zoomAtlasViewportAt(vp, anchorPx, anchorPy, 0.5);
+  assert.equal(zoomed.spanM, 60_000);
+  const projectedAfter = worldToMinimap(worldBefore.x, worldBefore.z, zoomed);
+  assert.ok(Math.abs(projectedAfter.px - anchorPx) < 1e-3, 'cursor X stays anchored after zoom');
+  assert.ok(Math.abs(projectedAfter.py - anchorPy) < 1e-3, 'cursor Y stays anchored after zoom');
+
+  // Span clamps strictly to [ATLAS_MIN_SPAN_M, ATLAS_MAX_SPAN_M]
+  const minClamped = zoomAtlasViewportAt(vp, 400, 300, 1e-4);
+  assert.equal(minClamped.spanM, ATLAS_MIN_SPAN_M);
+  const maxClamped = zoomAtlasViewportAt(vp, 400, 300, 1e4);
+  assert.equal(maxClamped.spanM, ATLAS_MAX_SPAN_M);
+
+  // Pan shifts center opposite to drag vector
+  const panned = panAtlasViewportBy(vp, 60, -30);
+  assert.ok(panned.centerX < vp.centerX, 'dragging right shifts centerX west');
+  assert.ok(panned.centerZ > vp.centerZ, 'dragging up shifts centerZ south');
+});
+
+test('Sprint perf, warmup, MVT viaduct exclusion, and nationwide planar reflection invariants hold in source', () => {
+  const postSrc = readHero('post.ts');
+  assert.match(postSrc, /hiddenNodes/, 'post.prepare reveals hidden descendants before compileAsync');
+
+  const cityMatSrc = readHero('city-materials.ts');
+  assert.match(cityMatSrc, /new THREE\.InstancedMesh/, 'city-materials wraps instanced fade materials in InstancedMesh for warmup');
+
+  const waterSrc = readHero('water.ts');
+  assert.match(waterSrc, /#ifdef WATER_TIDAL_SEA/, 'water.ts gates seaSurface behind WATER_TIDAL_SEA');
+
+  const nwCitySrc = readHero('nationwide-city.ts');
+  const waterMatIdx = nwCitySrc.indexOf('function createNationwideWaterMaterial');
+  const beaconMatIdx = nwCitySrc.indexOf('function createSkylineBeaconMaterial');
+  assert.ok(waterMatIdx > 0 && beaconMatIdx > waterMatIdx);
+  const nwWaterSrc = nwCitySrc.slice(waterMatIdx, beaconMatIdx);
+  assert.match(nwWaterSrc, /uReflectPass > 0\.5 \? vec4\(2\.0, 2\.0, 2\.0, 1\.0\)/, 'nationwide-city MVT water culls in vertex shader during reflection pass (Early-Z pure)');
+  assert.doesNotMatch(nwWaterSrc, /\bdiscard\s*;/, 'nationwide-city MVT water preserves zero fragment discard');
+  assert.match(nwWaterSrc, /textureLod\(uPlanarTex, pUv, 0\.0\)/, 'nationwide-city MVT water samples uPlanarTex planar reflection');
+
+  const nwCityMathSrc = readHero('nationwide-city-math.ts');
+  assert.match(nwCityMathSrc, /isViaduct &&\s*options\.isExcluded/, 'nationwide-city-math excludes MVT viaduct sub-steps inside landmark dioramas');
+
+  const sceneSrc = readHero('scene.ts');
+  assert.match(sceneSrc, /function needsFlightShadowShift/, 'scene.ts guards mid-flight shadow region shifts');
+  assert.match(sceneSrc, /lastNwLandmarksKey/, 'scene.ts tracks mounted nationwide landmark IDs for reflection refresh');
+  assert.match(sceneSrc, /waterReflection\.markDirty\(\)/, 'scene.ts refreshes reflection via lightweight markDirty() without FBO disposal churn');
+  assert.match(sceneSrc, /suppressLowCumulusForUnkai/, 'scene.ts suppresses stray eye-level cumulus during fujiUnkai');
+  assert.match(sceneSrc, /clouds\.withLowLayerSuppressed\(suppressLowCumulusForUnkai/, 'scene.ts suppresses low cumulus via clouds.withLowLayerSuppressed');
+  const cloudsSrc = readHero('clouds.ts');
+  assert.match(cloudsSrc, /columns\.uniforms\.uColumnsReady\.value = false/, 'clouds.withLowLayerSuppressed disables baked cloud columns on WebGL2 path');
+  assert.match(sceneSrc, /awaitNationwideWarmup\(nwBundle\)/, 'scene.ts awaits nationwide shader warmup in startScenicFlightPlan');
+
+  const homeSrc = readHero('home.ts');
+  assert.match(homeSrc, /ATLAS_CATEGORY_LABELS/, 'home.ts translates Atlas category pills on dynamic language switch');
+  assert.match(homeSrc, /ATLAS_PRESET_LABELS/, 'home.ts translates Atlas preset buttons on dynamic language switch');
+
+  const labelsSrc = readHero('labels.ts');
+  for (const key of ['kawaguchikoLawson', 'fujiHoncho', 'hakoneTorii', 'fujiBenifuji', 'fujiShinkansen', 'fujiUnkai']) {
+    assert.ok(labelsSrc.includes(`${key}:`), `labels.ts NATIONWIDE_PIN_STYLE includes ${key}`);
+  }
+
+  // Tier 3 runs crisp native DPR without 2x MSAA resolve overhead while Ultra preserves 4x MSAA
+  assert.equal(effectBudgetForTier(3).msaaSamples, 0);
+  assert.equal(effectBudgetForTier(4).msaaSamples, 4);
+});
