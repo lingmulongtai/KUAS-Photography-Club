@@ -23,7 +23,7 @@ function createRegionalFireworksMaterial(env:Env,anchor:THREE.Vector3,wide:boole
         vec3 offset;float size,alpha;
         simulate(offset,size,alpha);
         vec3 local=position+offset;
-        vec4 eye=viewMatrix*vec4(uAnchor+vec3(local.x,local.z,-local.y),1.);
+        vec4 eye=viewMatrix*modelMatrix*vec4(uAnchor+vec3(local.x,local.z,-local.y),1.);
         gl_Position=alpha>.012?projectionMatrix*eye:vec4(2.,2.,2.,1.);
         gl_PointSize=clamp(size*uPixels/max(280.,-eye.z),1.,15.);
       }`,

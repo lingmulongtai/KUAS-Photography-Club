@@ -2056,7 +2056,8 @@ export function createVoxelForest(
                       + sin(iPos.z * .0053 - iPos.x * .0027) * .25 + .5;
       float treeHue = clamp(mix(groveBand, iShape.y, .55), 0., 1.);
 
-      vWorld = wp;
+      vec4 wpR = modelMatrix * vec4(wp, 1.);
+      vWorld = wpR.xyz;
       vNormalW = wn;
       vNormalL = normal;
       vColor = aColor;
@@ -2066,7 +2067,7 @@ export function createVoxelForest(
       vTint = iTint.rgb;
       vBlossom = iTint.a;
       vTreeMeta = vec4(iShape.y, iShape.w, aLocalY, treeHue);
-      gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.);
+      gl_Position = projectionMatrix * viewMatrix * wpR;
     }
   `;
 
@@ -2286,7 +2287,7 @@ export function createVoxelForest(
       float swayMask = smoothstep(.6, 8., p.y) * step(aPart, 1.5);
       p.x += sin(uTime * 1.35 + iPos.x * .07 + iShape.y * 6.283) * .06 * swayMask;
       vec3 wp = iPos + p;
-      gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.);
+      gl_Position = projectionMatrix * viewMatrix * (modelMatrix * vec4(wp, 1.));
     }
   `;
 

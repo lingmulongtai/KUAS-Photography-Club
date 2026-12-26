@@ -173,13 +173,14 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
         vec2 f = iDir;
         vec2 side = vec2(-f.y, f.x);
         vec3 w = iPos + vec3(f.x * position.x + side.x * position.z, position.y, f.y * position.x + side.y * position.z);
-        vWorld = w;
+        vec4 wp = modelMatrix * vec4(w, 1.);
+        vWorld = wp.xyz;
         vNormal = vec3(f.x * normal.x + side.x * normal.z, normal.y, f.y * normal.x + side.y * normal.z);
         vLocal = position;
         vLocalN = normal;
         vColor = iColor;
         vPart = aPart;
-        gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.);
+        gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `

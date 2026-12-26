@@ -663,6 +663,13 @@ export function createHero(
       }
     }
   };
+  // Always attach to parent BEFORE freezeStaticObject so world matrices inherit kansaiRoot's floating origin.
+  const addFrozen = <T extends THREE.Object3D>(parent: THREE.Object3D, ...objs: T[]) => {
+    for (const o of objs) {
+      parent.add(o);
+      freezeStaticObject(o);
+    }
+  };
   const casts = (o: THREE.Object3D) => o.traverse((c) => (c as THREE.Mesh).isMesh && !c.userData?.noShadowCast && c.layers.enable(SHADOW_LAYER));
   const look = createLook();
 
@@ -857,6 +864,8 @@ export function createHero(
   let preparingExpo=false,retryExpoAt=0;
   let updateFireworks:ReturnType<typeof import('./regional-fireworks').regionalFireworks>|undefined;
   let updateBasinLod:(()=>void)|undefined;
+  let basinLodDetail:THREE.Group|undefined;
+  let activeRegionGroup:THREE.Group|undefined;
   let kyotoDetailVisible=true;
   let kyotoCity: NonNullable<Awaited<ReturnType<VoxelWorldRuntime['buildCityAsync']>>> | undefined;
   let kyotoLamps:THREE.Object3D|undefined;
@@ -949,9 +958,8 @@ export function createHero(
       collider.registerPrimitiveSource('airport-atc-towers', atcTowerColliders(groundFn, { kansaiOnly: true }));
       releaseObjectGeometriesOnUpload(airports);
       await prepareWithPriority(airports, priority);
-      freezeStaticObject(airports);
+      addFrozen(kansaiRoot, airports);
       staticCuller.register(airports);
-      kansaiRoot.add(airports);
     })().catch((error) => {
       console.warn('Kansai airports unavailable', error);
     }));
@@ -2001,8 +2009,7 @@ export function createHero(
     cancelTerrainRecenter = terrain.cancelRecenter;
     setTerrainCacheLimit = terrain.setCacheLimit;
     terrain.setCacheLimit(getEffectBudget().terrainCacheLimit);
-    freezeStaticObject(terrain.mesh);
-    kansaiRoot.add(terrain.mesh);
+    addFrozen(kansaiRoot, terrain.mesh);
     // Dedicated coarse terrain shadow mesh casts sun shadows on SHADOW_LAYER; keep high-res base & terraced shell off SHADOW_LAYER.
     casts(terrain.shadowMesh);
     shadow.invalidate();
@@ -2014,11 +2021,9 @@ export function createHero(
       biwaMesh=lake;
       const biwaBridges = await voxel.buildBiwaBridgesAsync(env);
       await Promise.all([prepare(lake),prepare(biwaBridges)]);
-      freezeStaticObject(lake);
-      freezeStaticObject(biwaBridges);
+      addFrozen(kansaiRoot, lake, biwaBridges);
       staticCuller.register(lake);
       staticCuller.register(biwaBridges);
-      kansaiRoot.add(lake,biwaBridges);
       waterReflection.registerWater(lake);
       return true;
     }).catch(error=>{lakeReady=undefined;console.warn('Lake survey unavailable',error);return false;});
@@ -2042,6 +2047,7 @@ export function createHero(
     let southOverviewMod: Promise<typeof import('./south-overview')> | undefined;
     const getSouthOverview = () => (southOverviewMod ??= import('./south-overview'));
     const basinLod=distantBasin(env,kansaiScene,(x,z)=>hf.height(x,z),prepare,{hasHorizonArchive:true});
+    basinLodDetail = basinLod.detail;
     freezeStaticObject(basinLod.detail);
     basinLod.register(buildings);
     await yieldFrameWork(0);
@@ -2063,7 +2069,7 @@ export function createHero(
       const built = await voxel.buildBridgesAsync(env, hf, lines, channel);
       bridgesHandle = built;
       releaseObjectGeometriesOnUpload(built.mesh);
-      basinLod.detail.add(freezeStaticObject(built.mesh));
+      addFrozen(basinLod.detail, built.mesh);
       casts(built.mesh);
       shadow.invalidate();
       if (loading.canDraw) await prepare(built.mesh);
@@ -2108,7 +2114,7 @@ export function createHero(
       kiyomizuBeamMounted = true;
       const { buildKiyomizuBeam } = await import('./kiyomizu-beam');
       const kiyomizuBeam = buildKiyomizuBeam(env,(x,z)=>hf.height(x,z));
-      kansaiRoot.add(freezeStaticObject(kiyomizuBeam));
+      addFrozen(kansaiRoot, kiyomizuBeam);
       if (loading.canDraw) await prepare(kiyomizuBeam);
       else warmProgram(kiyomizuBeam);
     };
@@ -2351,7 +2357,7 @@ export function createHero(
       if (sacredBlocks.children.length) {
         sacredBlocks.name = 'kyoto-sacred-buildings';
         releaseObjectGeometriesOnUpload(sacredBlocks);
-        basinLod.detail.add(freezeStaticObject(sacredBlocks));
+        addFrozen(basinLod.detail, sacredBlocks);
         await prepare(sacredBlocks);
         sacredLod.updateLod(camera.position, { tier: adaptiveQuality.tier, focalPixels: pxPerM, groundY: hf.height(camera.position.x, camera.position.z) });
         sacredLods.add(sacredLod);
@@ -2518,7 +2524,8 @@ export function createHero(
       const bonfires = buildDaimonji(env,hf);
       pointLayers.push(bonfires.uniforms);
       bonfirePoints = bonfires.points;
-      kansaiRoot.add(freezeStaticObject(bonfirePoints));
+      bonfirePoints.visible = renderOrigin.inKansai && env.uCity.value > 0.01;
+      addFrozen(kansaiRoot, bonfirePoints);
       if (loading.canDraw) {
         updatePointScale();
         await prepare(bonfirePoints);
@@ -2701,8 +2708,7 @@ export function createHero(
           releaseObjectGeometriesOnUpload(mesh);
           casts(mesh);
           await prepare(mesh);
-          freezeStaticObject(mesh);
-          kansaiRoot.add(mesh);
+          addFrozen(kansaiRoot, mesh);
           campusModel = mesh;
         } catch (error) {
           console.warn('Campus detail unavailable', error);
@@ -2734,10 +2740,10 @@ export function createHero(
     if(view==='shogunzuka'){
       city.updateLod(eyeOf(VIEW),0,undefined,{tier:adaptiveQuality.tier,focalPixels:pxPerM,groundY:hf.height(VIEW.eye.x,VIEW.eye.z),dt:0});
     }
-    basinLod.detail.add(freezeStaticObject(city.group));
+    addFrozen(basinLod.detail, city.group);
+    kansaiRoot.add(landmarks.mesh);
     freezeStaticObject(landmarks.mesh);
     staticCuller.register(landmarks.mesh);
-    kansaiRoot.add(landmarks.mesh);
     const station = new THREE.Vector3(STATION_CENTER.x, hf.height(STATION_CENTER.x, STATION_CENTER.z), STATION_CENTER.z);
     let stationDetail: Awaited<ReturnType<typeof import('./station-detail').loadStationDetail>> | undefined;
     let stationFar: typeof stationDetail;
@@ -2774,7 +2780,7 @@ export function createHero(
           stationFar = baked;
           baked.group.visible = city.fallback.visible;
           city.fallback.visible = false;
-          basinLod.detail.add(freezeStaticObject(baked.group));
+          addFrozen(basinLod.detail, baked.group);
           shadow.invalidate();
           return;
         }
@@ -2809,7 +2815,7 @@ export function createHero(
         stationFar = model;
         model.group.visible = city.fallback.visible;
         city.fallback.visible = false;
-        basinLod.detail.add(freezeStaticObject(model.group));
+        addFrozen(basinLod.detail, model.group);
         shadow.invalidate();
       } catch (error) {
         console.warn('Distant Kyoto Station failed to load', error);
@@ -2858,9 +2864,9 @@ export function createHero(
           await uploadModel(detail.group, () => true);
           stationDetail = detail;
           detail.group.visible = false;
+          kansaiRoot.add(detail.group);
           freezeStaticObject(detail.group);
           staticCuller.register(detail.group);
-          kansaiRoot.add(detail.group);
           updateStation?.();
         }).catch(error => {
           retryStationAt = performance.now() + 30000;
@@ -2868,7 +2874,7 @@ export function createHero(
         }).finally(() => { stationLoading = false; });
       }
     };
-    if (city.overview) basinLod.detail.add(freezeStaticObject(city.overview));
+    if (city.overview) addFrozen(basinLod.detail, city.overview);
     // voxel-buildings owns Layer-0 visual meshes vs Layer-1 shadow-proxy meshes directly.
     kyotoCity = city;
     cityLods.add(city);
@@ -2877,7 +2883,7 @@ export function createHero(
     const tops = [landmarks.positions.kyotoTower.clone().setY(landmarks.positions.kyotoTower.y + 131.5)];
     const mountBeacons = async () => {
       const beacons = buildBeacons(env, tops);
-      kansaiRoot.add(freezeStaticObject(beacons));
+      addFrozen(kansaiRoot, beacons);
       if (loading.canDraw) await prepare(beacons);
       else warmProgram(beacons);
     };
@@ -2933,10 +2939,10 @@ export function createHero(
     const water = waterJob
       ? await waterJob
       : await buildWaterAsync(env, hf, lines, terrain.uniforms, waterEdge, channel, false, () => true);
-    if (water) { basinLod.detail.add(freezeStaticObject(water)); warmProgram(water); waterReflection.registerWater(water); }
+    if (water) { addFrozen(basinLod.detail, water); warmProgram(water); waterReflection.registerWater(water); }
     const islands = buildIslands(env, hf, lines);
     releaseObjectGeometriesOnUpload(islands);
-    basinLod.detail.add(freezeStaticObject(islands));
+    addFrozen(basinLod.detail, islands);
     warmProgram(islands);
     let openingLampsMounted = false;
     if (openingLampsJob) {
@@ -2947,7 +2953,7 @@ export function createHero(
           pointLayers.push(built.uniforms);
           kyotoLamps = built.points;
           releaseObjectGeometriesOnUpload(built.points, { keep: ['position', 'uv', 'index'], skipBounds: true });
-          kansaiRoot.add(freezeStaticObject(built.points));
+          addFrozen(kansaiRoot, built.points);
           warmProgram(built.points);
           openingLampsMounted = true;
         }
@@ -2988,9 +2994,8 @@ export function createHero(
         opts.onRailwaysReady?.(routes.map(r => r.id));
         const railways = await voxel.buildRailwaysAsync(env,(x,z)=>hf.height(x,z),routes,katsura.complete,transportLines,
           transportLines.length?meta.basinTransport?.trackBox:undefined);
-        freezeStaticObject(railways.group);
         await prepare(railways.group);
-        basinLod.detail.add(railways.group);
+        addFrozen(basinLod.detail, railways.group);
         railDrive=railways.update;
         railFleet=railways.fleet;
         shadow.invalidate();
@@ -3071,9 +3076,8 @@ export function createHero(
       }
       // Compile first: drawing a never-linked program blocks the frame on its link (1-2 s on D3D11 the first time a user explores).
       let removed=false;
-      freezeStaticObject(item.mesh);
-      void prepare(item.mesh).then(()=>{if(!removed)parent.add(item.mesh);});
-      if(item.lodMesh){const lod=item.lodMesh;freezeStaticObject(lod);void prepare(lod).then(()=>{if(!removed)parent.add(lod);});}
+      void prepare(item.mesh).then(()=>{if(!removed)addFrozen(parent, item.mesh);});
+      if(item.lodMesh){const lod=item.lodMesh;void prepare(lod).then(()=>{if(!removed)addFrozen(parent, lod);});}
       return ()=>{
         removed=true;
         const i=overviews.indexOf(update);
@@ -3343,6 +3347,7 @@ export function createHero(
         if(regionSacredLod)sacredLods.delete(regionSacredLod);
         regionalDrive=null;
         if(regionWater){waterReflection.unregisterWater(regionWater);regionWater=null;}
+        if (activeRegionGroup === group) activeRegionGroup = undefined;
         kansaiRoot.remove(group);disposeGroup(group);
         for(const layer of [lamps.uniforms,traffic.uniforms]){const i=pointLayers.indexOf(layer);if(i>=0)pointLayers.splice(i,1);}
         terrain.uniforms.uRegionRoadsOn.value=0;
@@ -3401,7 +3406,9 @@ export function createHero(
       refreshForest(r.box);
       regionalDrive=traffic.update;
       pointLayers.push(lamps.uniforms,traffic.uniforms);updatePointScale();
-      kansaiRoot.add(freezeStaticObject(group));cityLods.add(city);if(regionSacredLod)sacredLods.add(regionSacredLod);shadow.invalidate();
+      activeRegionGroup = group;
+      group.visible = renderOrigin.inKansai;
+      addFrozen(kansaiRoot, group);cityLods.add(city);if(regionSacredLod)sacredLods.add(regionSacredLod);shadow.invalidate();
       setOverviewDetail(r);
       // Index regional building colliders asynchronously after visual meshes mount so first-frame
       // and viewpoint-switch building visibility never waits on collider grid generation.
@@ -3591,7 +3598,7 @@ export function createHero(
         update(detailRegion);overviews.push(update);
         skyline.updateLod(camera.position,initialLodOpts());
         residentLods.add(skyline);
-        basinLod.detail.add(freezeStaticObject(skyline.mesh),freezeStaticObject(skyline.lodMesh));
+        addFrozen(basinLod.detail, skyline.mesh, skyline.lodMesh);
       }).catch(error=>{residentEastJob=undefined;console.warn('Yamashina survey unavailable',error);});
     };
     let residentEastFillDone = false;
@@ -3612,7 +3619,7 @@ export function createHero(
         residentEastFillJob = undefined;
         skyline.updateLod(camera.position,initialLodOpts());
         residentLods.add(skyline);
-        basinLod.detail.add(freezeStaticObject(skyline.mesh),freezeStaticObject(skyline.lodMesh));
+        addFrozen(basinLod.detail, skyline.mesh, skyline.lodMesh);
       }).catch(error=>{residentEastFillJob=undefined;console.warn('Yamashina basin outlines unavailable',error);});
     };
     const residentWestDone: Partial<Record<'otokuni' | 'otokuni-tennozan', ((x: number, z: number) => boolean) | null>> = {};
@@ -3640,7 +3647,7 @@ export function createHero(
         delete residentWestJobs[name];
         skyline.updateLod(camera.position,initialLodOpts());
         residentLods.add(skyline);
-        basinLod.detail.add(freezeStaticObject(skyline.mesh),freezeStaticObject(skyline.lodMesh));
+        addFrozen(basinLod.detail, skyline.mesh, skyline.lodMesh);
         if(sampledRoofMask)await refineSouthOuter(sampledRoofMask);
         return sampledRoofMask;
       }).catch(error=>{
@@ -3981,7 +3988,7 @@ export function createHero(
           await prepare(extra.mesh);
           extra.setFadeStart(env.uTime.value);
           deferredLandmarksMesh = extra.mesh;
-          kansaiRoot.add(freezeStaticObject(extra.mesh));
+          addFrozen(kansaiRoot, extra.mesh);
           shadow.invalidate(false);
           mustPaint = true;
         }
@@ -4065,7 +4072,7 @@ export function createHero(
           await nextAnimationFrame();
           await prepare(built.group);
           spans = built;
-          basinLod.detail.add(freezeStaticObject(built.group));
+          addFrozen(basinLod.detail, built.group);
           mustPaint = true;
         }
       } catch (error) {
@@ -4083,7 +4090,7 @@ export function createHero(
           kyotoLamps = built.points;
           releaseObjectGeometriesOnUpload(built.points, { keep: ['position', 'uv', 'index'], skipBounds: true });
           await prepare(built.points);
-          kansaiRoot.add(freezeStaticObject(built.points));
+          addFrozen(kansaiRoot, built.points);
           updatePointScale();
           mustPaint = true;
         } catch (error) {
@@ -4108,7 +4115,7 @@ export function createHero(
         pointLayers.push(built.uniforms);
         await prepare(built.group);
         cars = built;
-        basinLod.detail.add(freezeStaticObject(built.group));
+        addFrozen(basinLod.detail, built.group);
         updatePointScale();
         mustPaint = true;
       } catch (error) {
@@ -4290,7 +4297,7 @@ export function createHero(
         const { buildAircraft } = await import('./aircraft');
         const next = buildAircraft(env, aircraftGround);
         await prepare(next.mesh);
-        kansaiRoot.add(freezeStaticObject(next.mesh));
+        addFrozen(kansaiRoot, next.mesh);
         aircraft = next;
         mustPaint = true;
       } catch (error) {
@@ -4365,9 +4372,8 @@ export function createHero(
           if(biwaMesh)await biwaMesh.refitAsync(result.ground);
           const osakaWater=await osakaWaterSurface(env,terrain.uniforms,result.ground);
           await prepare(osakaWater);
-          freezeStaticObject(osakaWater);
+          addFrozen(kansaiRoot, osakaWater);
           staticCuller.register(osakaWater);
-          kansaiRoot.add(osakaWater);
           waterReflection.registerWater(osakaWater);
           // Defer heavy Osaka/Nara landmark voxelization until approaching southern Kansai (> 14 km south)
           // so interacting/flying inside Kyoto or Atago never spikes memory on distant Osaka landmarks.
@@ -4397,9 +4403,8 @@ export function createHero(
           releaseObjectGeometriesOnUpload(osakaIcons);
           casts(osakaIcons);
           await prepare(osakaIcons);
-          freezeStaticObject(osakaIcons);
-          staticCuller.register(osakaIcons);
-          kansaiRoot.add(osakaIcons);shadow.invalidate(false);
+          addFrozen(kansaiRoot, osakaIcons);
+          staticCuller.register(osakaIcons);shadow.invalidate(false);
           refreshForest([[-32360, 34980, -27360, 39980], [-100, 31800, 6900, 37800]]);
         })().catch(error=>{
           console.warn('Regional ensembles unavailable',error);
@@ -4470,8 +4475,7 @@ export function createHero(
           let removed=false;
           const removeTowers=()=>{removed=true;kansaiRoot.remove(skyline.mesh);disposeGroup(skyline.mesh);};
           if(area==='osaka')osakaOverviewRemovers.push(removeTowers);
-          freezeStaticObject(skyline.mesh);
-          void prepare(skyline.mesh).then(()=>{if(!removed)kansaiRoot.add(skyline.mesh);});
+          void prepare(skyline.mesh).then(()=>{if(!removed)addFrozen(kansaiRoot, skyline.mesh);});
         }
         if(area==='osaka' && regionalCityReady){
           while(osakaOverviewRemovers.length)osakaOverviewRemovers.pop()?.();
@@ -4727,7 +4731,7 @@ export function createHero(
       });
     }
     env.uCity.value = look.city;
-    if (bonfirePoints) bonfirePoints.visible = look.city > 0;
+    if (bonfirePoints) bonfirePoints.visible = renderOrigin.inKansai && look.city > 0;
     env.uLit.value = windowsLit(minutes);
     env.uClock.value = minutes / 60;
     env.uVenus.value = THREE.MathUtils.smoothstep(alt, -8, -2) * (1 - THREE.MathUtils.smoothstep(alt, 1, 5)) * currentAtmo.sunDim;
@@ -9545,12 +9549,21 @@ export function createHero(
       if (kyotoLamps) {
         kyotoLamps.visible = renderOrigin.inKansai && env.uCity.value > 0.01 && camera.position.lengthSq() < 65000 * 65000;
       }
+      if (bonfirePoints) {
+        bonfirePoints.visible = renderOrigin.inKansai && env.uCity.value > 0.01;
+      }
+      if (activeRegionGroup) {
+        activeRegionGroup.visible = renderOrigin.inKansai;
+      }
       if (renderOrigin.inKansai) {
         updateBasinLod?.();
         if (!coarseOverviewsLoaded && camera.position.x * camera.position.x + camera.position.z * camera.position.z > 14000 * 14000) {
           loadCoarseOverviews?.();
         }
         updateFireworks?.(camera,dt,pxPerM);
+      } else {
+        if (basinLodDetail) basinLodDetail.visible = false;
+        kyotoDetailVisible = false;
       }
       const regionalTime=performance.now()/1000;
       camera.getWorldDirection(regionalDirection);

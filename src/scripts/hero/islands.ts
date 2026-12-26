@@ -35,11 +35,12 @@ export function buildIslands(env: Env, hf: Heightfield, lines: LineFeature[], ma
     vertexShader: /* glsl */ `
       varying vec3 vWorld;
       void main(){
-        vWorld = position;
+        vec3 wp = (modelMatrix * vec4(position, 1.)).xyz;
+        vWorld = wp;
         // drawn over the terrain the way the water is, a little toward the camera
-        vec3 toCam = cameraPosition - position;
-        float dist = length(toCam);
-        gl_Position = projectionMatrix * viewMatrix * vec4(position + toCam / dist * min(dist * .004, 30.), 1.);
+        vec3 toCam = cameraPosition - wp;
+        float dist = max(length(toCam), .001);
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp + toCam / dist * min(dist * .004, 30.), 1.);
       }
     `,
     fragmentShader: /* glsl */ `

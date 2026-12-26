@@ -541,10 +541,11 @@ function buildVoxelSignalHeads(
     vertexShader: /* glsl */ `
       varying vec3 vWorld, vNormal, vColor;
       void main(){
-        vWorld = (instanceMatrix * vec4(position, 1.)).xyz;
+        vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.);
+        vWorld = wp.xyz;
         vNormal = normalize(mat3(instanceMatrix) * normal);
         vColor = instanceColor;
-        gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.);
+        gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
@@ -621,13 +622,14 @@ function buildVoxelSignalHeads(
       void main(){
         float t = mod(uTime + aPhaseAspect.x, ${(2 * HALF_CYCLE).toFixed(1)});
         float aspect = t < ${GREEN_SECONDS.toFixed(1)} ? 0. : (t < ${(GREEN_SECONDS + AMBER_SECONDS).toFixed(1)} ? 1. : 2.);
-        vec4 mv = viewMatrix * vec4(aLightPosition, 1.);
+        vec3 wp = (modelMatrix * vec4(aLightPosition, 1.)).xyz;
+        vec4 mv = viewMatrix * vec4(wp, 1.);
         float size = .37 * uScale / (uDpr * max(-mv.z, .01));
         float pixels = clamp(size * 2., 2., 24.);
-        float facing = smoothstep(.03, .45, dot(vec3(aFacing.x, 0., aFacing.y), normalize(cameraPosition - aLightPosition)));
+        float facing = smoothstep(.03, .45, dot(vec3(aFacing.x, 0., aFacing.y), normalize(cameraPosition - wp)));
         vec3 lamp = aspect < .5 ? vec3(.025, 1., .48) : (aspect < 1.5 ? vec3(1., .53, .008) : vec3(1., .027, .009));
         float lit = abs(aspect - aPhaseAspect.y) < .5 ? 1. : 0.;
-        vColor = lamp * (2.6 + 2.2 * uCity) * facing * lit * clamp(size * size, .006, 1.) * hazeTransmittance(aLightPosition);
+        vColor = lamp * (2.6 + 2.2 * uCity) * facing * lit * clamp(size * size, .006, 1.) * hazeTransmittance(wp);
         gl_Position = lightSprite(mv, pixels);
       }
     `,
@@ -854,11 +856,12 @@ export function* buildVoxelCarsSteps(
       attribute float aHead;
       varying vec3 vColor;
       void main(){
-        vec3 toCam = normalize(cameraPosition - aLightPosition);
+        vec3 wp = (modelMatrix * vec4(aLightPosition, 1.)).xyz;
+        vec3 toCam = normalize(cameraPosition - wp);
         float facing = dot(vec3(aDir.x, 0., aDir.y), toCam);
         float seen = aHead > .5 ? smoothstep(-.1, .3, facing) : 1. - smoothstep(-.3, .1, facing);
         vec3 c = aHead > .5 ? vec3(1., .9, .72) * 2.4 : vec3(1., .07, .03) * 1.7;
-        vec4 mv = viewMatrix * vec4(aLightPosition, 1.);
+        vec4 mv = viewMatrix * vec4(wp, 1.);
         float dist = max(-mv.z, .01);
         float s = uScale / uDpr * 1.5 / dist;
         float core = clamp(s, 1., 3.5);
@@ -867,7 +870,7 @@ export function* buildVoxelCarsSteps(
         float fade = clamp(s, .05, 1.);
         float far = min(1., pow(fade, 1.5) * 7.);
         float enterFade = uFadeStart < 0. ? 1. : clamp((uTime - uFadeStart) / .45, 0., 1.);
-        vColor = c * seen * uCity * near * far * enterFade * mix(hazeTransmittance(aLightPosition), 1., .4) * (core * core / (px * px));
+        vColor = c * seen * uCity * near * far * enterFade * mix(hazeTransmittance(wp), 1., .4) * (core * core / (px * px));
         gl_Position = lightSprite(mv, px);
       }
     `,
@@ -1843,8 +1846,9 @@ function* buildVoxelRailwaysSteps(
         vAlong = aAlong;
         vTracks = aTracks;
         vGauge = aGauge;
-        vWorld = position;
-        gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.);
+        vec4 wp = modelMatrix * vec4(position, 1.);
+        vWorld = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `

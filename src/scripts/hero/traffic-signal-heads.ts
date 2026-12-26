@@ -11,10 +11,11 @@ export function buildSignalHeads(approaches: readonly Approach[], width: readonl
     uniforms,
     vertexShader: `varying vec3 vWorld, vNormal, vColor;
       void main(){
-        vWorld = (instanceMatrix * vec4(position, 1.)).xyz;
+        vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.);
+        vWorld = wp.xyz;
         vNormal = normalize(mat3(instanceMatrix) * normal);
         vColor = instanceColor;
-        gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.);
+        gl_Position = projectionMatrix * viewMatrix * wp;
       }`,
     fragmentShader: `${ENV_GLSL}
       varying vec3 vWorld, vNormal, vColor;

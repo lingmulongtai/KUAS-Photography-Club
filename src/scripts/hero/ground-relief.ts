@@ -27,10 +27,12 @@ function groundMaterial(env: Env, roads: RoadUniforms) {
       varying vec4 vSurface;
       varying vec3 vWorld;
       void main(){
-        vWorld = position;
+        vec3 w = position;
         vSurface = aSurface;
-        if(aSurface.x>6.5)vWorld.y-=.28*max(uSpring,uSnow);
-        gl_Position = projectionMatrix * viewMatrix * vec4(vWorld,1.);
+        if(aSurface.x>6.5)w.y-=.28*max(uSpring,uSnow);
+        vec4 wp = modelMatrix * vec4(w, 1.);
+        vWorld = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
       }`,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
