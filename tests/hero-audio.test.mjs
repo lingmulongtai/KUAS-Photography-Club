@@ -993,3 +993,110 @@ test('lazy nationwide branches (coastal surf, lake, alpine wind, airport, eagle 
   assert.equal(env.createdSources.length, sourcesBeforeThermal + 1, 'eagle thermal shimmer adds 1 filtered noise bed');
   assert.equal(env.createdOscs.length, oscsBeforeThermal, 'eagle thermal shimmer uses zero oscillators');
 });
+
+test('looped pink and white noise beds use long incommensurate seamless buffers with staggered start offsets', async (t) => {
+  const buffers = [];
+  const startCalls = [];
+  const makeParam = (v = 0) => ({
+    value: v,
+    setValueAtTime() {},
+    linearRampToValueAtTime() {},
+    exponentialRampToValueAtTime() {},
+    setTargetAtTime() {},
+  });
+  class SeamlessCheckAudioContext {
+    sampleRate = 48000;
+    currentTime = 1;
+    state = 'running';
+    destination = {};
+    resume() { return Promise.resolve(); }
+    suspend() { return Promise.resolve(); }
+    close() { return Promise.resolve(); }
+    createGain() { return { gain: makeParam(0), connect() {}, disconnect() {} }; }
+    createBiquadFilter() { return { type: 'lowpass', frequency: makeParam(440), Q: makeParam(1), connect() {}, disconnect() {} }; }
+    createDynamicsCompressor() {
+      return {
+        threshold: makeParam(-6), knee: makeParam(16), ratio: makeParam(4),
+        attack: makeParam(0.008), release: makeParam(0.16), connect() {},
+      };
+    }
+    createStereoPanner() { return { pan: makeParam(0), connect() {}, disconnect() {} }; }
+    createBuffer(_ch, len, sr = this.sampleRate) {
+      const arr = new Float32Array(len);
+      const buf = { length: len, duration: len / sr, getChannelData: () => arr };
+      buffers.push(buf);
+      return buf;
+    }
+    createBufferSource() {
+      const node = {
+        buffer: null,
+        loop: false,
+        playbackRate: makeParam(1),
+        connect() {},
+        start(...args) { startCalls.push(args); },
+        stop() {},
+        disconnect() {},
+      };
+      return node;
+    }
+    createOscillator() { return { type: 'sine', frequency: makeParam(440), connect() {}, start() {}, stop() {}, disconnect() {} }; }
+  }
+
+  const origWindow = globalThis.window;
+  globalThis.window = { AudioContext: SeamlessCheckAudioContext };
+  t.after(() => {
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+  });
+
+  const audio = createHeroAudio('on');
+  t.after(() => audio.dispose());
+  audio.unlock();
+
+  const deadline = Date.now() + 1000;
+  while (startCalls.length < 4 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(buffers.length, 2, 'must synthesize exactly pink and white base buffers');
+  const [pink, white] = buffers;
+  assert.ok(pink.duration >= 4.5, `pink buffer must be >= 4.5 s to avoid audible periodicity, got ${pink.duration}`);
+  assert.ok(white.duration >= 3.0, `white buffer must be >= 3.0 s to avoid audible periodicity, got ${white.duration}`);
+
+  // Verify true overlap-add seamlessness: boundary jump must be within normal interior step stats & zero -3 dB dip
+  for (const [name, buf] of [['pink', pink], ['white', white]]) {
+    const d = buf.getChannelData(0);
+    let stepSum = 0;
+    let sqSum = 0;
+    for (let i = 1; i < d.length; i++) {
+      stepSum += Math.abs(d[i] - d[i - 1]);
+      sqSum += d[i] * d[i];
+    }
+    const meanStep = stepSum / (d.length - 1);
+    const rmsAll = Math.sqrt(sqSum / d.length);
+    const seamJump = Math.abs(d[d.length - 1] - d[0]);
+    assert.ok(
+      seamJump <= meanStep * 4.0,
+      `${name} wrap discontinuity (${seamJump.toFixed(4)}) must stay within normal sample steps (mean ${meanStep.toFixed(4)})`,
+    );
+
+    // 100 ms window right at loop wrap [0..100ms) must stay within +-22% of overall RMS (no -3 dB dip)
+    const win = Math.floor(0.1 * 48000);
+    let win0Sq = 0;
+    let winEndSq = 0;
+    for (let k = 0; k < win; k++) {
+      win0Sq += d[k] * d[k];
+      winEndSq += d[d.length - win + k] * d[d.length - win + k];
+    }
+    const rms0 = Math.sqrt(win0Sq / win);
+    const rmsEnd = Math.sqrt(winEndSq / win);
+    assert.ok(
+      Math.abs(rms0 / rmsAll - 1) < 0.22 && Math.abs(rmsEnd / rmsAll - 1) < 0.22,
+      `${name} loop ends must maintain flat RMS without seam dip (rms0=${rms0.toFixed(4)}, rmsEnd=${rmsEnd.toFixed(4)}, all=${rmsAll.toFixed(4)})`,
+    );
+  }
+
+  // Base beds must start at distinct staggered offsets (never phase-locked at 0)
+  const offsets = startCalls.slice(0, 4).map((args) => args[1] ?? 0);
+  const uniqueOffsets = new Set(offsets.map((o) => o.toFixed(3)));
+  assert.equal(uniqueOffsets.size, 4, `all 4 base noise beds must use staggered offsets, got ${offsets}`);
+});

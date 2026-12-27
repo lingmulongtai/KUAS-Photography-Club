@@ -228,28 +228,43 @@ test('voxel building shaders keep gable walls clean, fix alley-AO & wooden poly 
   city.updateLod({ x: 25, y: 55, z: 12 }, 0, undefined, { tier: 4, dt: 0 });
   const detailMat = city.materials[5];
   let detailInstances = 0;
+  let rooftopAcUnits = 0;
+  let rooftopDucts = 0;
   city.group.traverse(obj => {
     if (!(obj instanceof THREE.Mesh) || obj.material !== detailMat) return;
     const iMeta = obj.geometry.getAttribute('iMeta');
     const iSize = obj.geometry.getAttribute('iSize');
+    const iCenter = obj.geometry.getAttribute('iCenter');
+    const iBase = obj.geometry.getAttribute('iBase');
     const count = obj.geometry.instanceCount;
     for (let i = 0; i < count; i++) {
       detailInstances++;
       const kind = Math.round(iMeta.getX(i));
       const part = Math.round(iMeta.getZ(i));
+      const h = iMeta.getW(i);
       const sx = iSize.getX(i);
       const sy = iSize.getY(i);
       const sz = iSize.getZ(i);
+      const cy = iCenter.getY(i);
+      const base = iBase.getX(i);
       // Low-rise USAGE.house must produce zero boxDetails instances
       assert.notEqual(kind >> 2, USAGE.house, 'low-rise USAGE.house should not receive boxDetails');
-      // Redundant flat-shape parts must be filtered out
-      assert.notEqual(part, PART.housing, 'duplicate PART.housing should be stripped from flat box details');
-      assert.notEqual(part, PART.duct, 'duplicate PART.duct should be stripped from flat box details');
+      // Thin perimeter parapet strips stay deduplicated against createVoxelFlatShape's shader parapet
       assert.ok(!(part === PART.structure && Math.min(sx, sz) < 0.35), 'duplicate thin parapet PART.structure should be stripped');
-      assert.ok(!(part === PART.unit && sy < 1.2), 'duplicate low AC PART.unit should be stripped');
+      // Outdoor AC unit rows & refrigerant piping ducts are restored and lifted cleanly onto the +0.50 m parapet deck
+      if (part === PART.unit && sy < 1.2) {
+        rooftopAcUnits++;
+        assert.ok(cy - sy * 0.5 >= base + h + 0.49, 'rooftop AC unit sits cleanly on top of +0.50 m parapet deck');
+      }
+      if (part === PART.duct) {
+        rooftopDucts++;
+        assert.ok(cy - sy * 0.5 >= base + h + 0.49, 'rooftop duct sits cleanly on top of +0.50 m parapet deck');
+      }
     }
   });
   assert.ok(detailInstances > 0, 'expected non-redundant facade/rooftop details on tall office building');
+  assert.ok(rooftopAcUnits > 0, 'expected restored outdoor AC unit rows on tall office building');
+  assert.ok(rooftopDucts > 0, 'expected restored rooftop refrigerant ducts on tall office building');
   city.dispose();
 });
 

@@ -69,6 +69,7 @@ const EXPECTED_NATIONWIDE_IDS = [
   'tokyoSkytree',
   'tokyoTower',
   'tokyoStation',
+  'shinjukuTocho',
   'shibuya',
   'asakusa',
   'rainbowBridge',

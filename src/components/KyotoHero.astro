@@ -73,6 +73,20 @@ const kuasGalleryHref =
       </select>
       <button
         type="button"
+        class="minimal-toggle camera-toggle"
+        data-camera-toggle
+        aria-pressed="false"
+        aria-label={en ? 'Camera viewfinder (focal length & film look)' : 'カメラ撮影モード（画角・フィルム）'}
+        title={en ? 'Camera viewfinder (focal length & film look)' : 'カメラ撮影モード（画角・フィルム）'}
+        disabled
+      >
+        <svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.5 6.2a1.5 1.5 0 0 1 1.5-1.5h1.5l1-1.7h5l1 1.7H14a1.5 1.5 0 0 1 1.5 1.5v7.3A1.5 1.5 0 0 1 14 15H4a1.5 1.5 0 0 1-1.5-1.5Z" />
+          <circle cx="9" cy="9.8" r="2.6" />
+        </svg>
+      </button>
+      <button
+        type="button"
         class="minimal-toggle"
         data-minimal-toggle
         aria-pressed="false"
@@ -89,17 +103,14 @@ const kuasGalleryHref =
       </button>
     </nav>
     <div class="spot-nav">
-      <label class="visually-hidden" for="hero-spot">{en ? 'Explore a place in 3D' : '3Dで近づくスポット'}</label>
-      <select id="hero-spot" class="spot-select" disabled>
-        <option value="" selected disabled>{en ? 'Explore a place' : 'スポットへ移動'}</option>
-        {HERO_SPOT_GROUPS.map(g => (
-          <optgroup label={g[lang]} data-group-id={g.id}>
-            {g.options.map(opt => (
-              <option value={opt.value} data-search={opt.search}>{opt[lang]}</option>
-            ))}
-          </optgroup>
-        ))}
-      </select>
+      <button type="button" class="atlas-toggle" data-atlas-open aria-expanded="false" aria-controls="hero-minimap" aria-label={en ? 'Open Japan Atlas & spot search' : '全国マップ・スポット検索を開く'} title={en ? 'Open 47-prefecture Japan Atlas & spot search' : '47都道府県の全国マップ・スポット検索を開く'} disabled>
+        <svg class="hero-btn-icon atlas-icon" viewBox="0 0 22 22" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.5 5.8 8 3.5l6 2.5 5.5-2.3v12.5L14 18.5 8 16l-5.5 2.3V5.8Z" />
+          <path d="M8 3.5V16M14 6v12.5" />
+        </svg>
+        <span class="atlas-label-full" data-atlas-label-full>{en ? 'Japan Atlas' : '全国マップ'}</span>
+        <span class="atlas-label-short" data-atlas-label-short>{en ? 'Atlas' : '全国マップ'}</span>
+      </button>
       <button type="button" class="spot-return" hidden>{en ? 'Back to view' : '展望へ戻る'}</button>
       <a class="spot-records" hidden>{en ? 'Outing records' : '活動記録'}</a>
       <span class="visually-hidden" role="status" data-place-status></span>
@@ -116,14 +127,6 @@ const kuasGalleryHref =
         />
         <span class="explore-label-full" data-explore-label-full>{en ? 'Explore freely ↗' : '自由散策を始める ↗'}</span>
         <span class="explore-label-short" data-explore-label-short>{en ? 'Explore' : '散策'}</span>
-      </button>
-      <button type="button" class="atlas-toggle" data-atlas-open aria-expanded="false" aria-controls="hero-minimap" aria-label={en ? 'Open Japan Atlas map' : '日本全国マップを開く'} title={en ? 'Open interactive 47-prefecture Japan Atlas' : '47都道府県の全国マップを開く'} disabled>
-        <svg class="hero-btn-icon atlas-icon" viewBox="0 0 22 22" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M2.5 5.8 8 3.5l6 2.5 5.5-2.3v12.5L14 18.5 8 16l-5.5 2.3V5.8Z" />
-          <path d="M8 3.5V16M14 6v12.5" />
-        </svg>
-        <span class="atlas-label-full" data-atlas-label-full>{en ? 'Japan Atlas' : '全国マップ'}</span>
-        <span class="atlas-label-short" data-atlas-label-short>{en ? 'Atlas' : '地図'}</span>
       </button>
       <!-- bird flight toggle -->
       <button type="button" class="bird-toggle" data-bird-toggle aria-pressed="false" disabled>
@@ -285,7 +288,7 @@ const kuasGalleryHref =
   <div class="telemetry-rail telemetry-rail--left" data-telemetry-left aria-hidden="true"></div>
   <div class="telemetry-rail telemetry-rail--right" data-telemetry-right aria-hidden="true"></div>
   <nav class="minimal-dock" data-minimal-dock aria-label={en ? 'Minimal viewer controls' : '鑑賞モードの操作'} hidden>
-    <button type="button" class="dock-btn" data-dock-sheet="spot" aria-expanded="false" aria-label={en ? 'Jump to spot' : 'スポットへ移動'} title={en ? 'Jump to spot' : 'スポットへ移動'}>
+    <button type="button" class="dock-btn" data-dock-sheet="spot" aria-expanded="false" aria-controls="hero-minimap" aria-label={en ? 'Japan Atlas & spots' : '全国マップ・スポット検索'} title={en ? 'Japan Atlas & spots' : '全国マップ・スポット検索'}>
       <img class="dock-icon" src="/icons/hero/hero-icon-spot-48.webp" srcset="/icons/hero/hero-icon-spot-48.webp 1x, /icons/hero/hero-icon-spot-96.webp 2x" width="22" height="22" alt="" aria-hidden="true" decoding="async" />
     </button>
     <button type="button" class="dock-btn" data-dock-sheet="sky" aria-expanded="false" aria-label={en ? 'Time and season' : '時間・季節'} title={en ? 'Time and season' : '時間・季節'}>
@@ -297,12 +300,56 @@ const kuasGalleryHref =
     <button type="button" class="dock-btn" data-dock-cinema aria-label={en ? 'Cinema tour' : 'おまかせ鑑賞'} title={en ? 'Cinema tour' : 'おまかせ鑑賞'}>
       <img class="dock-icon" src="/icons/hero/hero-icon-cinema-48.webp" srcset="/icons/hero/hero-icon-cinema-48.webp 1x, /icons/hero/hero-icon-cinema-96.webp 2x" width="22" height="22" alt="" aria-hidden="true" decoding="async" />
     </button>
+    <button type="button" class="dock-btn" data-dock-camera aria-pressed="false" aria-label={en ? 'Camera viewfinder' : 'カメラ撮影'} title={en ? 'Camera viewfinder' : 'カメラ撮影'}>
+      <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 6.8A1.8 1.8 0 0 1 4.8 5h1.6l1.1-1.8h5L13.6 5h1.6A1.8 1.8 0 0 1 17 6.8v8.4A1.8 1.8 0 0 1 15.2 17H4.8A1.8 1.8 0 0 1 3 15.2Z" />
+        <circle cx="10" cy="10.8" r="3" />
+      </svg>
+    </button>
     <!-- Ride mode is hidden for now (buggy); its code is kept for later. -->
     <button type="button" class="dock-btn dock-exit" data-dock-exit aria-label={en ? 'Exit minimal view' : '鑑賞モードを終了'} title={en ? 'Exit minimal view' : '鑑賞モードを終了'}>
       <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg>
     </button>
   </nav>
   <div class="scrim" aria-hidden="true"></div>
+
+  <!-- Photography Club Optical Viewfinder & Shutter HUD -->
+  <div class="camera-flash" data-camera-flash aria-hidden="true"></div>
+  <div class="camera-viewfinder" data-camera-viewfinder hidden>
+    <div class="camera-grid" aria-hidden="true">
+      <span class="camera-corner camera-corner--tl"></span>
+      <span class="camera-corner camera-corner--tr"></span>
+      <span class="camera-corner camera-corner--bl"></span>
+      <span class="camera-corner camera-corner--br"></span>
+      <span class="camera-rule camera-rule--v1"></span>
+      <span class="camera-rule camera-rule--v2"></span>
+      <span class="camera-rule camera-rule--h1"></span>
+      <span class="camera-rule camera-rule--h2"></span>
+      <span class="camera-reticle"></span>
+    </div>
+    <div class="camera-readout num" data-camera-readout>35mm · f/2.8 · STD</div>
+    <p class="camera-toast" data-camera-toast role="status" aria-live="polite" hidden></p>
+    <aside class="camera-dock" aria-label={en ? 'Camera viewfinder controls' : 'カメラ撮影コントロール'}>
+      <div class="camera-group" role="group" aria-label={en ? 'Focal length' : '焦点距離'}>
+        <button type="button" class="camera-pill num" data-camera-focal="24" aria-pressed="false">24mm</button>
+        <button type="button" class="camera-pill num" data-camera-focal="35" aria-pressed="true">35mm</button>
+        <button type="button" class="camera-pill num" data-camera-focal="50" aria-pressed="false">50mm</button>
+        <button type="button" class="camera-pill num" data-camera-focal="85" aria-pressed="false">85mm</button>
+      </div>
+      <div class="camera-group" role="group" aria-label={en ? 'Film look' : 'フィルム表現'}>
+        <button type="button" class="camera-pill" data-film-look="natural" aria-pressed="true">{en ? 'Std' : '標準'}</button>
+        <button type="button" class="camera-pill" data-film-look="mono" aria-pressed="false">{en ? 'Mono' : '白黒'}</button>
+        <button type="button" class="camera-pill" data-film-look="film" aria-pressed="false">{en ? 'Film' : 'フィルム'}</button>
+        <button type="button" class="camera-pill" data-film-look="cinema" aria-pressed="false">{en ? 'Cinema' : 'シネマ'}</button>
+      </div>
+      <div class="camera-actions">
+        <button type="button" class="camera-shutter" data-camera-shutter aria-label={en ? 'Take photo and save PNG' : 'シャッターを切ってPNG保存'} title={en ? 'Take photo (PNG)' : '撮影してPNG保存'}>
+          <span class="camera-shutter-core" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="camera-close" data-camera-close aria-label={en ? 'Exit camera viewfinder' : '撮影モードを閉じる'} title={en ? 'Exit camera viewfinder' : '撮影モードを閉じる'}>✕</button>
+      </div>
+    </aside>
+  </div>
 
   <!-- bird flight controls -->
   <aside class="flight-approach-hud" data-flight-approach aria-label={en ? 'Airliner instruments and approach guidance' : '旅客機計器・着陸誘導'} hidden>
@@ -517,9 +564,10 @@ const kuasGalleryHref =
   </aside>
 
   <aside class="bird-hud" data-bird-hud data-vehicle="eagle" aria-label={en ? 'Flight controls' : 'フライト操作'} hidden>
-    <div class="flight-vehicle-seg" role="group" data-vehicle-group aria-label={en ? 'Choose vehicle' : '機体を選択'}>
+    <div class="flight-vehicle-seg" role="group" data-vehicle-group aria-label={en ? 'Choose vehicle or cat view' : '視点・機体を選択'}>
       <button type="button" class="flight-seg-btn" data-flight-vehicle="eagle" aria-pressed="true">{en ? 'Eagle' : 'ワシ'}</button>
       <button type="button" class="flight-seg-btn" data-flight-vehicle="airliner" aria-pressed="false">{en ? 'Airliner' : '旅客機'}</button>
+      <button type="button" class="flight-seg-btn" data-flight-vehicle="cat" aria-pressed="false">{en ? 'Cat' : 'ネコ'}</button>
     </div>
     <div class="flight-eagle-ctrls" data-eagle-ctrls>
       <label class="bird-speed">
@@ -593,7 +641,6 @@ const kuasGalleryHref =
       <a class="next-chip" href={local('/schedule/')} data-next-meeting="chip" data-lang={lang} data-room={club.meetings.room}>
         <span class="next-dot" aria-hidden="true"></span><span data-usual-meeting>{en ? `Meetings: ${club.meetings.dayEn} ${club.meetings.times[0].replace('〜', '')} · ${club.meetings.room}` : `ミーティング ${club.meetings.day} ${club.meetings.times[0]} · ${club.meetings.room}`}</span><span data-next-text hidden></span>
       </a>
-      <p class="edge eyebrow">KYOTO ▸ <span data-status>{en ? 'Current sky' : 'いまの空'}</span></p>
       <h1 id="hero-title">{en ? <>Photography,<br class="title-br" />under Kyoto’s sky.</> : <>京都先端科学大学<br class="title-br" /><span class="club-sub">写真部</span></>}</h1>
       <!-- A wide screen has room for the club's whole profile; a phone gets one sentence and the traits as chips. -->
       <p class="lead lead-full">
@@ -680,6 +727,15 @@ const kuasGalleryHref =
         </div>
       </div>
       <p class="live-weather-meta" data-live-weather-meta hidden></p>
+      <div class="sky-film" data-film-control>
+        <span class="sky-film-label">{en ? 'Film' : 'フィルム'}</span>
+        <div class="sky-film-pills" role="group" aria-label={en ? 'Film look' : 'フィルム表現'}>
+          <button type="button" data-film-look="natural" aria-pressed="true">{en ? 'Std' : '標準'}</button>
+          <button type="button" data-film-look="mono" aria-pressed="false">{en ? 'Mono' : '白黒'}</button>
+          <button type="button" data-film-look="film" aria-pressed="false">{en ? 'Film' : 'フィルム'}</button>
+          <button type="button" data-film-look="cinema" aria-pressed="false">{en ? 'Cinema' : 'シネマ'}</button>
+        </div>
+      </div>
       <div class="sky-quality" data-quality-control>
         <label class="sky-quality-label" for="hero-quality" data-quality-label>{en ? 'Quality' : '画質'}</label>
         <select
@@ -955,6 +1011,19 @@ const kuasGalleryHref =
       <button type="button" class="minimap-atlas-close" data-minimap-close aria-label={en ? 'Close Japan Atlas' : '全国アトラスを閉じる'}>×</button>
     </div>
     <div class="minimap-atlas-toolbar" data-minimap-atlas-toolbar hidden>
+      <div class="atlas-spot-row">
+        <label class="visually-hidden" for="hero-spot">{en ? 'Search or jump to a spot in 3D' : '3Dで移動するスポットを検索'}</label>
+        <select id="hero-spot" class="spot-select" disabled>
+          <option value="" selected disabled>{en ? 'Search or pick a spot…' : 'スポットを検索して移動…'}</option>
+          {HERO_SPOT_GROUPS.map(g => (
+            <optgroup label={g[lang]} data-group-id={g.id}>
+              {g.options.map(opt => (
+                <option value={opt.value} data-search={opt.search}>{opt[lang]}</option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+      </div>
       <div class="atlas-pill-row" role="group" aria-label={en ? 'Spot categories' : 'スポット種別'}>
         <button type="button" class="atlas-pill is-active" data-atlas-category="all" aria-pressed="true">{en ? 'All' : 'すべて'}</button>
         <button type="button" class="atlas-pill atlas-pill--fuji" data-atlas-category="fuji" aria-pressed="false">{en ? 'Mt. Fuji' : '富士山'}</button>
@@ -1588,7 +1657,8 @@ const kuasGalleryHref =
   .no-3d .views, .no-3d .spot-nav { display: none; }
   .no-3d .time-control, .no-3d .season-picker, .no-3d .season-pills { display: none; }
   .no-3d .sky-weather { display: none; }
-  .no-3d .sky-quality, .no-3d .sky-sound { display: none; }
+  .no-3d .sky-quality, .no-3d .sky-sound, .no-3d .sky-film { display: none; }
+  .no-3d .camera-toggle, .no-3d .camera-viewfinder { display: none; }
   .no-3d .sky-date-picker, .no-3d .sky-mode-row { display: none; }
   .no-3d .live-weather-meta { display: none; }
   .no-3d .cinema-toggle { display: none; }
@@ -2236,11 +2306,6 @@ const kuasGalleryHref =
     min-width: 0;
   }
 
-  .eyebrow {
-    color: var(--brand);
-    text-shadow: 0 1px 10px rgba(0, 0, 0, 0.5);
-  }
-
   h1 {
     font-size: clamp(30px, 4.1vw, 56px);
     letter-spacing: 0.06em;
@@ -2334,7 +2399,7 @@ const kuasGalleryHref =
     width: 286px;
     max-width: 360px;
   }
-  .hero.is-sky-open .hero-inner { z-index: 6; }
+  .hero.is-sky-open .hero-inner { z-index: 30; }
   .hero.is-sky-open .sky-chip {
     display: grid;
     position: absolute;
@@ -2857,15 +2922,15 @@ const kuasGalleryHref =
     color: var(--sketch-accent);
   }
 
-  .hero[data-view='campus']:not(.is-exploring) .hero-inner,
-  .hero[data-view='spot']:not(.is-exploring) .hero-inner {
+  .hero[data-view='campus']:not(.is-exploring):not(.is-flying):not(.is-riding) .hero-inner,
+  .hero[data-view='spot']:not(.is-exploring):not(.is-flying):not(.is-riding) .hero-inner {
     opacity: 0;
     transform: translateY(12px);
     pointer-events: none;
   }
 
-  .hero[data-view='campus']:not(.is-exploring) .hero-inner *,
-  .hero[data-view='spot']:not(.is-exploring) .hero-inner * {
+  .hero[data-view='campus']:not(.is-exploring):not(.is-flying):not(.is-riding) .hero-inner *,
+  .hero[data-view='spot']:not(.is-exploring):not(.is-flying):not(.is-riding) .hero-inner * {
     pointer-events: none;
   }
 
@@ -3325,10 +3390,6 @@ const kuasGalleryHref =
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .copy .eyebrow {
-      order: -3;
-      font-size: 11px;
-    }
     .copy h1 {
       order: -2;
       font-size: clamp(20px, 5.8vw, 28px);
@@ -3483,8 +3544,8 @@ const kuasGalleryHref =
       height: 112px;
     }
 
-    .hero[data-view='campus']:not(.is-exploring) .hero-inner,
-    .hero[data-view='spot']:not(.is-exploring) .hero-inner {
+    .hero[data-view='campus']:not(.is-exploring):not(.is-flying):not(.is-riding) .hero-inner,
+    .hero[data-view='spot']:not(.is-exploring):not(.is-flying):not(.is-riding) .hero-inner {
       opacity: 0.15;
     }
 
@@ -3568,27 +3629,18 @@ const kuasGalleryHref =
       display: none;
     }
 
-    /* Row 1: view select (shorter) + spot select + compact explore button */
+    /* Row 1: view select + unified Japan Atlas + compact explore button */
     .hero:not(.is-minimal) :global(.cs-wrap.cs-view) {
       display: block;
-      flex: 0.94 1 28%;
+      flex: 1.05 1 32%;
       min-width: 0;
     }
 
-    .hero:not(.is-minimal) :global(.cs-wrap.cs-spot),
-    .hero:not(.is-minimal) .spot-select {
-      display: block;
-      flex: 1.28 1 36%;
+    .hero:not(.is-minimal) .atlas-toggle {
+      flex: 1.15 1 34%;
       min-width: 0;
-      max-width: 100%;
-    }
-
-    .hero:not(.is-minimal) :global(.cs-spot .cs-menu) {
-      left: 50%;
-      transform: translateX(-50%);
-      width: max-content;
-      min-width: 100%;
-      max-width: min(260px, calc(100vw - var(--gutter) * 2));
+      border-radius: var(--sketch-radius-chip);
+      gap: 4px;
     }
 
     .hero:not(.is-minimal) .explore-toggle {
@@ -3647,26 +3699,19 @@ const kuasGalleryHref =
       text-overflow: ellipsis;
     }
 
-    /* Row 2: atlas + bird flight + cinema + guide */
-    .hero:not(.is-minimal) .atlas-toggle {
-      flex: 0.85 1 18%;
-      min-width: 0;
-      border-radius: var(--sketch-radius-chip);
-      gap: 4px;
-    }
-
+    /* Row 2: bird flight + cinema + guide */
     .hero:not(.is-minimal) .bird-toggle {
-      flex: 1.25 1 28%;
+      flex: 1.35 1 38%;
       min-width: 0;
     }
 
     .hero:not(.is-minimal) .cinema-toggle {
-      flex: 0.9 1 20%;
+      flex: 1 1 26%;
       min-width: 0;
     }
 
     .hero:not(.is-minimal) .explore-help {
-      flex: 0.9 1 20%;
+      flex: 0.9 1 22%;
       min-width: 0;
     }
 
@@ -4343,6 +4388,11 @@ const kuasGalleryHref =
     background: var(--sketch-active-bg);
     color: var(--sketch-accent);
   }
+  .hero:has(.bird-hud[data-vehicle='cat']) .flight-eagle-badge {
+    left: auto;
+    right: max(var(--gutter), calc((100% - var(--maxw)) / 2));
+    transform: rotate(var(--sketch-tilt));
+  }
 
   .flight-touchdown-card {
     position: absolute;
@@ -4463,23 +4513,26 @@ const kuasGalleryHref =
     display: none;
   }
   .hero.is-flying .hero-inner {
-    z-index: 6;
+    z-index: 8;
   }
   .hero.is-flying .sky-toggle {
     bottom: calc(var(--flight-hud-bottom, max(44px, env(safe-area-inset-bottom, 0px) + 40px)) + var(--flight-hud-h, 48px) + 10px);
-    z-index: 6;
+    z-index: 8;
+    pointer-events: auto;
   }
   .hero.is-flying.is-sky-open .sky-chip {
     bottom: calc(var(--flight-hud-bottom, max(44px, env(safe-area-inset-bottom, 0px) + 40px)) + var(--flight-hud-h, 48px) + 56px);
+    z-index: 30;
     max-height: calc(100svh - 190px);
     overflow-y: auto;
+    pointer-events: auto;
   }
   .hero.is-flying .telemetry-rail:not(:empty) { display: block; }
 
   @media (pointer: coarse), (max-width: 900px) {
     .bird-boost-btn:not([hidden]),
     .bird-brake-btn:not([hidden]) { display: inline-flex; }
-    .hero.is-flying [data-eagle-land-btn] { display: none; }
+    .hero.is-flying .bird-hud:not([data-vehicle='cat']) [data-eagle-land-btn] { display: none; }
   }
   @media (max-width: 900px) and (min-width: 761px) {
     .bird-toggle {
@@ -4514,7 +4567,7 @@ const kuasGalleryHref =
     .hero.is-flying .bird-brake-btn {
       bottom: calc(max(12px, env(safe-area-inset-bottom, 0px) + 8px) + 52px);
     }
-    .hero.is-flying .sky-toggle {
+    .hero.is-flying:not(.is-minimal) .sky-toggle {
       display: inline-flex;
       position: absolute;
       right: max(10px, env(safe-area-inset-right, 0px));
@@ -4522,15 +4575,18 @@ const kuasGalleryHref =
       min-height: 40px;
       padding: 6px 10px;
       margin: 0;
-      z-index: 6;
+      z-index: 8;
+      pointer-events: auto;
     }
     .hero.is-flying.is-sky-open .sky-toggle { display: none; }
     .hero.is-flying.is-sky-open .sky-chip {
       bottom: calc(max(12px, env(safe-area-inset-bottom, 0px) + 8px) + var(--flight-hud-h, 52px) + 8px);
+      z-index: 30;
       padding: 11px 13px;
       gap: 3px;
-      max-height: calc(100dvh - 196px);
+      max-height: calc(100dvh - max(12px, env(safe-area-inset-bottom, 0px) + 8px) - var(--flight-hud-h, 52px) - 24px);
       overflow-y: auto;
+      pointer-events: auto;
     }
     .hero.is-flying .bird-hud {
       right: max(10px, env(safe-area-inset-right, 0px));
@@ -4750,6 +4806,35 @@ const kuasGalleryHref =
     flex: none;
   }
   .minimap-atlas-toolbar[hidden] { display: none; }
+
+  .atlas-spot-row {
+    display: flex;
+    width: 100%;
+  }
+  .atlas-spot-row :global(.cs-wrap.cs-spot),
+  .atlas-spot-row .spot-select {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+  }
+  .atlas-spot-row :global(.cs-spot .cs-trigger) {
+    width: 100%;
+    min-height: 36px;
+    padding: 5px 12px;
+    font-size: 12.5px;
+    background: var(--sketch-fill-hover);
+    box-shadow: none;
+  }
+  .atlas-spot-row :global(.cs-spot .cs-menu) {
+    z-index: 32;
+    left: 0;
+    right: 0;
+    transform: none;
+    width: 100%;
+    min-width: 100%;
+    max-width: 100%;
+    max-height: min(300px, 44dvh);
+  }
 
   .atlas-pill-row {
     display: flex;
@@ -5226,10 +5311,46 @@ const kuasGalleryHref =
     .spot-works-link { font-size: 11px; gap: 4px; }
   }
 
-  @media (max-height: 460px) {
+  @media (max-height: 500px) {
+    :global(body:has(.hero.is-flying.explore-stage-visible:not(.is-tour-step-2)) .site-header.overlay:not(.open)) {
+      display: none;
+    }
+    .hero.is-flying {
+      height: 100svh;
+      height: 100dvh;
+      min-height: 300px;
+    }
+    .hero.is-flying .views { top: calc(env(safe-area-inset-top, 0px) + 8px); }
+    .hero.is-flying .spot-nav { top: calc(env(safe-area-inset-top, 0px) + 55px); }
+    .hero.is-flying .bird-hud {
+      bottom: max(10px, env(safe-area-inset-bottom, 0px) + 6px);
+    }
+    .hero.is-flying:not(.is-minimal) .sky-toggle {
+      bottom: calc(max(10px, env(safe-area-inset-bottom, 0px) + 6px) + var(--flight-hud-h, 48px) + 8px);
+      z-index: 8;
+      pointer-events: auto;
+    }
+    .hero.is-flying.is-sky-open .sky-toggle { display: none; }
     .hero.is-sky-open .sky-chip {
-      max-height: calc(100dvh - 76px);
+      max-height: calc(100dvh - 24px);
       overflow-y: auto;
+    }
+    .hero.is-flying.is-sky-open .sky-chip {
+      position: fixed;
+      left: max(12px, env(safe-area-inset-left, 0px));
+      right: max(12px, env(safe-area-inset-right, 0px));
+      bottom: max(8px, env(safe-area-inset-bottom, 0px) + 6px);
+      z-index: 30;
+      width: auto;
+      max-width: 480px;
+      margin: 0 auto;
+      padding: 10px 14px;
+      gap: 3px;
+      max-height: calc(100dvh - 16px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      transform: none;
+      pointer-events: auto;
     }
     :global(.cs-quality .cs-menu) {
       max-height: min(220px, calc(100dvh - 110px));
@@ -5248,6 +5369,258 @@ const kuasGalleryHref =
     .hero-minimap:not(.is-atlas-open),
     .hero-minimap:not(.is-atlas-open) .minimap-pad {
       transform: none;
+    }
+  }
+
+  /* --- Photography Club Film Look & Optical Viewfinder --- */
+  .sky-film {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .sky-film-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--sketch-muted);
+    white-space: nowrap;
+  }
+  .sky-film-pills {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .sky-film-pills button {
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--sketch-stroke);
+    background: transparent;
+    color: var(--sketch-ink);
+    font: 600 11px/1.2 var(--body);
+    cursor: pointer;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+  .sky-film-pills button[aria-pressed='true'] {
+    background: var(--sketch-accent);
+    border-color: var(--sketch-accent);
+    color: #fff;
+  }
+
+  :global(body:has(.hero.is-camera) .site-header.overlay:not(.open)),
+  :global(body:has(.hero.is-camera) .ksb-rail--root) {
+    display: none;
+  }
+  .hero.is-camera .copy,
+  .hero.is-camera .scrim,
+  .hero.is-camera .views,
+  .hero.is-camera .spot-nav,
+  .hero.is-camera .spot-card,
+  .hero.is-camera .campus-card,
+  .hero.is-camera .sky-toggle,
+  .hero.is-camera .sky-chip,
+  .hero.is-camera .hero-minimap,
+  .hero.is-camera .minimal-dock,
+  .hero.is-camera .spot-works-cta,
+  .hero.is-camera .scroll-cue,
+  .hero.is-camera .credit,
+  .hero.is-camera .hint,
+  .hero.is-camera .hint-note,
+  .hero.is-camera .tour-pop,
+  .hero.is-camera .area-status,
+  .hero.is-camera .telemetry-rail,
+  .hero.is-camera :global(.hero-labels),
+  .hero.is-camera .bird-hud,
+  .hero.is-camera .bird-boost-btn,
+  .hero.is-camera .bird-brake-btn,
+  .hero.is-camera .flight-approach-hud,
+  .hero.is-camera .flight-pfd-hud,
+  .hero.is-camera .flight-eagle-badge,
+  .hero.is-camera .flight-touchdown-card {
+    opacity: 0 !important;
+    pointer-events: none !important;
+    visibility: hidden !important;
+  }
+
+  .camera-flash {
+    position: absolute;
+    inset: 0;
+    z-index: 42;
+    background: #fff;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 140ms ease-out;
+  }
+  .camera-flash.is-flashing {
+    opacity: 0.78;
+    transition: none;
+  }
+
+  .camera-viewfinder {
+    position: absolute;
+    inset: 0;
+    z-index: 36;
+    pointer-events: none;
+  }
+  .camera-grid {
+    position: absolute;
+    inset: clamp(18px, 3.2vw, 34px);
+    pointer-events: none;
+  }
+  .camera-corner {
+    position: absolute;
+    width: 18px;
+    height: 18px;
+    border-color: rgba(255, 255, 255, 0.76);
+    border-style: solid;
+    border-width: 0;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55));
+  }
+  .camera-corner--tl { top: 0; left: 0; border-top-width: 2px; border-left-width: 2px; }
+  .camera-corner--tr { top: 0; right: 0; border-top-width: 2px; border-right-width: 2px; }
+  .camera-corner--bl { bottom: 0; left: 0; border-bottom-width: 2px; border-left-width: 2px; }
+  .camera-corner--br { bottom: 0; right: 0; border-bottom-width: 2px; border-right-width: 2px; }
+  .camera-rule {
+    position: absolute;
+    background: rgba(255, 255, 255, 0.22);
+    box-shadow: 0 0 1px rgba(0, 0, 0, 0.35);
+  }
+  .camera-rule--v1 { top: 0; bottom: 0; left: 33.333%; width: 1px; }
+  .camera-rule--v2 { top: 0; bottom: 0; left: 66.666%; width: 1px; }
+  .camera-rule--h1 { left: 0; right: 0; top: 33.333%; height: 1px; }
+  .camera-rule--h2 { left: 0; right: 0; top: 66.666%; height: 1px; }
+  .camera-reticle {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 22px;
+    height: 22px;
+    transform: translate(-50%, -50%);
+    border: 1px solid rgba(255, 255, 255, 0.45);
+    border-radius: 50%;
+  }
+  .camera-readout {
+    position: absolute;
+    top: clamp(22px, 3.6vw, 40px);
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: rgba(14, 18, 24, 0.62);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: rgba(248, 250, 252, 0.94);
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .camera-toast {
+    position: absolute;
+    bottom: calc(max(22px, env(safe-area-inset-bottom, 0px) + 14px) + 64px);
+    left: 50%;
+    transform: translateX(-50%);
+    margin: 0;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: rgba(14, 18, 24, 0.84);
+    color: #fff;
+    font: 600 12px/1.2 var(--body);
+    white-space: nowrap;
+  }
+  .camera-dock {
+    position: absolute;
+    bottom: max(18px, env(safe-area-inset-bottom, 0px) + 12px);
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: calc(100vw - 20px);
+    padding: 7px 10px;
+    border-radius: 999px;
+    background: rgba(14, 18, 24, 0.78);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+    pointer-events: auto;
+  }
+  .camera-group {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .camera-pill {
+    padding: 5px 9px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: rgba(241, 245, 249, 0.82);
+    font: 600 11.5px/1 var(--body);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 140ms ease, color 140ms ease;
+  }
+  .camera-pill:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+  .camera-pill[aria-pressed='true'] {
+    background: rgba(255, 255, 255, 0.94);
+    color: #111827;
+  }
+  .camera-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-left: 6px;
+    border-left: 1px solid rgba(255, 255, 255, 0.16);
+  }
+  .camera-shutter {
+    width: 36px;
+    height: 36px;
+    padding: 3px;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.92);
+    background: transparent;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: transform 100ms ease;
+  }
+  .camera-shutter:active { transform: scale(0.92); }
+  .camera-shutter-core {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    background: #fff;
+  }
+  .camera-close {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.08);
+    color: #fff;
+    font: 700 13px/1 var(--body);
+    cursor: pointer;
+  }
+  .camera-close:hover { background: rgba(255, 255, 255, 0.2); }
+
+  @media (max-width: 680px) {
+    .camera-dock {
+      flex-wrap: wrap;
+      justify-content: center;
+      border-radius: 20px;
+      padding: 8px 10px;
+      gap: 6px;
+    }
+    .camera-actions {
+      border-left: 0;
+      padding-left: 0;
+    }
+    .camera-toast {
+      bottom: calc(max(18px, env(safe-area-inset-bottom, 0px) + 12px) + 104px);
     }
   }
 </style>

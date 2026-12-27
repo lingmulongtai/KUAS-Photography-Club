@@ -113,18 +113,40 @@ export class CampusBuilder {
       this.rail(at(0,side,a[1]),at(1,side,c[1]));
     }
   }
-  /** Four pitched sheets around a recessed, flat service court; no random rooftop boxes. */
+  /** Four pitched sheets around a recessed, flat service court; deck sits cleanly above the top ceiling slab
+   * so voxelization at 0.65 m never mixes concrete floor slabs into the roof court.
+   */
   hip(u0:number,u1:number,v0:number,v1:number,eave:number,ridge:number,inset:number) {
     const a:P=[u0,eave,v0],b:P=[u1,eave,v0],c:P=[u1,eave,v1],d:P=[u0,eave,v1];
     const ia:P=[u0+inset,ridge,v0+inset],ib:P=[u1-inset,ridge,v0+inset],ic:P=[u1-inset,ridge,v1-inset],id:P=[u0+inset,ridge,v1-inset];
+    const courtBot=eave+.35,courtTop=eave+.85;
     this.quad(a,ia,ib,b,CM.roof);this.quad(b,ib,ic,c,CM.roof);
     this.quad(c,ic,id,d,CM.roof);this.quad(d,id,ia,a,CM.roof);
-    this.box(u0+inset,u1-inset,v0+inset,v1-inset,eave-.15,eave+.05,CM.roof);
-    this.quad(ia,[ia[0],eave,ia[2]],[ib[0],eave,ib[2]],ib,CM.roof);
-    this.quad(ib,[ib[0],eave,ib[2]],[ic[0],eave,ic[2]],ic,CM.roof);
-    this.quad(ic,[ic[0],eave,ic[2]],[id[0],eave,id[2]],id,CM.roof);
-    this.quad(id,[id[0],eave,id[2]],[ia[0],eave,ia[2]],ia,CM.roof);
+    this.box(u0+inset,u1-inset,v0+inset,v1-inset,courtBot,courtTop,CM.weatheredConcrete);
+    this.quad(ia,[ia[0],courtBot,ia[2]],[ib[0],courtBot,ib[2]],ib,CM.roof);
+    this.quad(ib,[ib[0],courtBot,ib[2]],[ic[0],courtBot,ic[2]],ic,CM.roof);
+    this.quad(ic,[ic[0],courtBot,ic[2]],[id[0],courtBot,id[2]],id,CM.roof);
+    this.quad(id,[id[0],courtBot,id[2]],[ia[0],courtBot,ia[2]],ia,CM.roof);
     for(const [p,q] of [[a,b],[b,c],[c,d],[d,a]] as [P,P][])this.beam(p,q,.16,.18,CM.metal);
+  }
+  /** Neat row of rooftop outdoor HVAC / VRF chiller units with top exhaust louvers and header duct. */
+  hvacRow(u0:number,v0:number,count:number,alongU:boolean,deckY:number,unitW=1.55,unitD=1.05,unitH=1.15,gap=0.55) {
+    const step=(alongU?unitW:unitD)+gap;
+    for(let i=0;i<count;i++) {
+      const cu=alongU?u0+i*step:u0;
+      const cv=alongU?v0:v0+i*step;
+      const hw=unitW*.5,hd=unitD*.5;
+      this.box(cu-hw,cu+hw,cv-hd,cv+hd,deckY,deckY+unitH,CM.white);
+      // Dark top fan grille recessed cleanly into the top of each outdoor unit
+      this.box(cu-hw*.68,cu+hw*.68,cv-hd*.68,cv+hd*.68,deckY+unitH,deckY+unitH+.14,CM.steel);
+    }
+    // Galvanized refrigerant pipe header / service duct running beside the unit bank
+    const span=(count-1)*step+(alongU?unitW:unitD);
+    if(alongU) {
+      this.box(u0-unitW*.5,u0-unitW*.5+span,v0+unitD*.5+.15,v0+unitD*.5+.65,deckY,deckY+.55,CM.plant);
+    } else {
+      this.box(u0+unitW*.5+.15,u0+unitW*.5+.65,v0-unitD*.5,v0-unitD*.5+span,deckY,deckY+.55,CM.plant);
+    }
   }
   /** Facade with real openings, recessed glazing, deep reveals and individual metal frames. */
   facade(a:[number,number],b:[number,number],y0:number,y1:number,windows:readonly [number,number,number,number][],m:Material=CM.brick,doors:readonly [number,number,number,number][]=[] ) {
@@ -202,7 +224,8 @@ export function addNorthEast(b:CampusBuilder) {
       const door: [number,number,number,number]=lo<0?[23.5,26.5,8,11.2]:[24.3,27.7,8,11.2];
       b.facade([hi,-56],[lo,-56],0,16,[[0,width,0,2.8],[1,width-1,4.1,6.8],[1,width-1,8.1,10.8],[1,width-1,12.1,14.8]],CM.brick,[door]);
       b.box(lo,hi,-80,-56,-.3,0,CM.concrete);
-      for(const y of [4,8,12,16])b.box(lo,hi,-80,-56,y-.24,y,CM.concrete);
+      for(const y of [4,8,12])b.box(lo,hi,-80,-56,y-.24,y,CM.concrete);
+      b.box(lo,hi,-80,-56,15.55,15.80,CM.concrete);
     }
     for(const [u,reverse] of [[-52,1],[68,-1]]) {
       b.facade([u,reverse===1?-56:-80],[u,reverse===1?-80:-56],0,16,[[1,14,.1,15.6],[16,23,.1,2.8]]);
@@ -218,6 +241,18 @@ export function addNorthEast(b:CampusBuilder) {
     b.hip(-53.5,4,-81.5,-54.5,16,20,8);
     b.hip(12,69.5,-81.5,-54.5,16,20,8);
     b.box(4,12,-60,-54.5,15.7,16,CM.roof);
+    // North wing recessed rooftop mechanical plants & VRF outdoor unit rows (matches GSI z17 aerial)
+    const northDeck=16.85;
+    b.box(-30,-21,-71.5,-64.5,northDeck,19.1,CM.concrete);
+    b.box(-30.2,-20.8,-71.7,-64.3,19.1,19.3,CM.metal);
+    b.hvacRow(-42,-70,5,true,northDeck,1.65,1.15,1.25,.6);
+    b.hvacRow(-42,-66,5,true,northDeck,1.65,1.15,1.25,.6);
+    b.hvacRow(-17,-69.5,5,true,northDeck,1.65,1.15,1.25,.6);
+    b.box(34,43,-71.5,-64.5,northDeck,19.1,CM.concrete);
+    b.box(33.8,43.2,-71.7,-64.3,19.1,19.3,CM.metal);
+    b.hvacRow(23,-70,4,true,northDeck,1.65,1.15,1.25,.6);
+    b.hvacRow(23,-66,4,true,northDeck,1.65,1.15,1.25,.6);
+    b.hvacRow(47,-69.5,5,true,northDeck,1.65,1.15,1.25,.6);
   });
   b.part('east-envelope',()=>{
     // Structural north edge is 17.5 m beyond the North building's south face.
@@ -229,8 +264,17 @@ export function addNorthEast(b:CampusBuilder) {
       if(len===45)wins.push([4,12,4,11.7]);
       b.facade(a,c,0,16,wins,CM.brick,a[1]===v0&&c[1]===v0?[[5.3,8.7,8,11.2]]:[]);
     }
-    for(const y of [0,4,8,12,16])b.box(u0,u1,v0,v1,y-.25,y,CM.concrete);
+    for(const y of [0,4,8,12])b.box(u0,u1,v0,v1,y-.25,y,CM.concrete);
+    b.box(u0,u1,v0,v1,15.55,15.80,CM.concrete);
     b.hip(u0-1.5,u1+1.5,v0-1.5,v1+1.5,16,19.6,7);
+    // East wing recessed service court chillers, penthouse & outdoor AC banks
+    const eastDeck=16.85;
+    b.box(46.5,55.5,-20,-12,eastDeck,19.0,CM.concrete);
+    b.box(46.3,55.7,-20.2,-11.8,19.0,19.2,CM.metal);
+    b.hvacRow(44.5,-30.5,5,true,eastDeck,1.55,1.15,1.2,.65);
+    b.hvacRow(44.5,-26,5,true,eastDeck,1.55,1.15,1.2,.65);
+    b.hvacRow(44.5,-7.5,5,true,eastDeck,1.55,1.15,1.2,.65);
+    b.hvacRow(44.5,-3,5,true,eastDeck,1.55,1.15,1.2,.65);
     // Courtyard balconies, with a continuous thin fascia and individual guardrail posts.
     for(const y of [4,8,12]){
       b.box(32.8,35,-37,5,y-.22,y,CM.concrete);
@@ -272,7 +316,8 @@ export function addBridges(b:CampusBuilder) {
  */
 export function addWest(b:CampusBuilder) {
   b.part('west-terraced-envelope',()=>{
-    for(const y of [0,4.5,9,13.5,18])b.box(-59,-24,-40,9,y-.25,y,CM.concrete);
+    for(const y of [0,4.5,9,13.5])b.box(-59,-24,-40,9,y-.25,y,CM.concrete);
+    b.box(-59,-24,-40,9,17.55,17.80,CM.concrete);
     for(const [a,c,len] of [ [[-59,9],[-59,-40],49],[[-59,-40],[-24,-40],35],[[-24,9],[-59,9],35] ] as [[number,number],[number,number],number][]) {
       const wins:[number,number,number,number][]=[[1,len-1,.3,3.7]];
       for(const y of [4.5,9,13.5])wins.push([1,len-1,y+.8,y+2.9]);
@@ -284,7 +329,7 @@ export function addWest(b:CampusBuilder) {
       const len=v1-v0;
       b.facade([u,v0],[u,v1],y0,y1,[[.5,len-.5,y0+.25,y1-.35]]);
       b.box(-24,u,v0,v1,y0-.24,y0,CM.concrete);
-      b.box(-24,u,v0,v1,y1-.24,y1,CM.concrete);
+      b.box(-24,u,v0,v1,y1===18?17.55:y1-.24,y1===18?17.80:y1,CM.concrete);
     }
     for(const [v,reverse] of [[-29,1],[-15,-1]])
       b.facade([reverse>0?-23:-13,v],[reverse>0?-13:-23,v],9,13.5,[[.5,9.5,9.4,13.1]]);
@@ -296,6 +341,16 @@ export function addWest(b:CampusBuilder) {
     // Glazed lecture-room bay and the slim columns below the long upper cantilever.
     for(let v=-38;v<9;v+=8)b.box(-13.45,-13.05,v-.22,v+.22,0,13.5,CM.concrete);
     b.hip(-60.5,-11.5,-41.5,10.5,18,21.7,7);
+    // West wing recessed service court chillers, AHU room & VRF banks (matches GSI z17 aerial)
+    const westDeck=18.85;
+    b.box(-50.5,-41.5,-24,-12,westDeck,21.1,CM.concrete);
+    b.box(-50.7,-41.3,-24.2,-11.8,21.1,21.3,CM.metal);
+    b.box(-50.5,-42,-7,1,westDeck,20.5,CM.plant);
+    b.hvacRow(-36.5,-30.5,6,true,westDeck,1.65,1.2,1.25,.65);
+    b.hvacRow(-36.5,-25.5,6,true,westDeck,1.65,1.2,1.25,.65);
+    b.hvacRow(-36.5,-15,6,true,westDeck,1.65,1.2,1.25,.65);
+    b.hvacRow(-36.5,-9.5,6,true,westDeck,1.65,1.2,1.25,.65);
+    b.hvacRow(-36.5,-3,5,true,westDeck,1.65,1.2,1.25,.65);
   });
   b.part('west-courtyard-stairs-and-deck',()=>{
     // A continuous series of three external flights along the courtyard elevation.
@@ -342,15 +397,39 @@ export function addSouth(b:CampusBuilder) {
         b.facade([u1,front],[u1,back],y,y+4.4,[[1,back-front-1,y+.7,y+3.4]]);
         b.facade([u0,back],[u0,front],y,y+4.4,[[1,back-front-1,y+.7,y+3.4]]);
         b.box(u0,u1,front,back,y-.25,y,CM.concrete);
-        b.box(u0,u1,front,back,y+4.15,y+4.4,CM.concrete);
+        // Keep the top-floor ceiling slab strictly below the eave (21.75) so it never collides with the hip roof court
+        b.box(u0,u1,front,back,f===4?y+3.90:y+4.15,f===4?y+4.15:y+4.4,CM.concrete);
       }
       for(const [y,front] of [[4.4,22],[8.8,25]]) {
         b.box(u0,u1,front,30,y-.25,y,CM.concrete);
         b.rail([u0,y,front],[u1,y,front]);
         b.rail([u0,y,30],[u0,y,front]);b.rail([u1,y,front],[u1,y,30]);
       }
-      b.hip(u0-1,u1+1,29,back+1,22,24.8,6);
+      // Trim the west academic wing hip cleanly at v=61 so it never intrudes into the 8-storey residence (v=61..75)
+      b.hip(u0-1,u1+1,29,u0<0?back:back+1,22,24.8,6);
     }
+    // South Building recessed rooftop equipment (matches GSI z18 aerial kuas_z18_nw):
+    // East academic wing court (u: 12..65, v: 35..68, deckY = 22.85, ridge = 24.8)
+    const southDeck=22.85;
+    // Recessed dark louvered lightwell / exhaust pit in the west-center of East Wing roof
+    b.box(19.5,37.5,47.5,55.5,southDeck,southDeck+.65,CM.steel);
+    b.box(20.4,36.6,48.4,54.6,southDeck+.50,southDeck+.72,CM.roof);
+    // Mechanical penthouse & cooling plant beside the pit
+    b.box(40.5,47.5,44.5,54.5,southDeck,24.55,CM.concrete);
+    b.box(40.3,47.7,44.3,54.7,24.55,24.72,CM.metal);
+    b.box(38.5,46,38,43,southDeck,24.2,CM.plant);
+    // North, south & dense east-side banks of white outdoor VRF / chiller units
+    b.hvacRow(16,39.5,7,true,southDeck,1.65,1.15,1.2,.65);
+    b.hvacRow(16,60.5,8,true,southDeck,1.65,1.15,1.2,.65);
+    b.hvacRow(51,43,6,false,southDeck,1.3,1.55,1.2,.6);
+    b.hvacRow(55.5,43,6,false,southDeck,1.3,1.55,1.2,.6);
+    b.hvacRow(60,43,6,false,southDeck,1.3,1.55,1.2,.6);
+    // West academic wing court (u: -37..-14, v: 35..55, deckY = 22.85, ridge = 24.8)
+    b.box(-23,-16.5,40.5,48.5,southDeck,24.55,CM.concrete);
+    b.box(-23.2,-16.3,40.3,48.7,24.55,24.72,CM.metal);
+    b.hvacRow(-34.5,39.5,4,true,southDeck,1.6,1.15,1.2,.65);
+    b.hvacRow(-34.5,45.5,4,true,southDeck,1.6,1.15,1.2,.65);
+    b.hvacRow(-34.5,51.0,4,true,southDeck,1.6,1.15,1.2,.65);
     // Glazed winter gardens occupy the outer ends of the third-floor terrace.
     for(const [u0,u1] of [[-42,-30],[54,70]]) {
       b.facade([u0,22],[u1,22],8.8,13.2,[[.2,u1-u0-.2,9,13]]);
@@ -403,6 +482,12 @@ export function addSouth(b:CampusBuilder) {
       for(const u of [u0,u1])b.box(u-.1,u+.1,v0,v1,y,y+3.2,CM.brick);
     }
     b.hip(-43,-8,60,77,25.6,28.5,5);
+    // Dormitory rooftop elevator penthouse, water tank & heat-pump outdoor units
+    const resDeck=26.45;
+    b.box(-35.5,-29.5,66.2,71.0,resDeck,28.25,CM.concrete);
+    b.box(-35.7,-29.3,66.0,71.2,28.25,28.42,CM.metal);
+    b.box(-27,-24.2,66.8,69.8,resDeck,27.95,CM.white);
+    b.hvacRow(-21.5,68.2,4,true,resDeck,1.45,1.1,1.1,.55);
     // Exposed glazed stair tower on the west end, as in the official dormitory photograph.
     b.facade([-42.2,74],[-42.2,62],0,25.6,[[.3,11.7,.3,25.3]]);
   });

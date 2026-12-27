@@ -92,3 +92,24 @@ test('connecting passages have actual door openings and the West exterior stair 
     assert.ok(hit&&Math.abs(hit.point.y-32.5-1.5)<.001,'stair foot and timber deck form a continuous landing');
   }
 });
+test('South and academic recessed roof courts clear the top floor slabs and include HVAC plant below ridge height',()=>{
+  // Top structural slab stays strictly below eave (22 m), recessed roof deck sits at 22.85 m (zero voxel z-fighting)
+  const southDeckHit=ray([25,25.5,43],[25,20,43])[0];
+  assert.ok(southDeckHit,'South East Wing service court roof exists');
+  assert.ok(southDeckHit.point.y-32.5>=22.84&&southDeckHit.point.y-32.5<24.8,'South court deck clears top slab cleanly below ridge');
+  // Penthouse & HVAC rows exist inside South, North, East, West & Residence roof courts
+  for(const [label,u,v,minY,maxY] of [
+    ['South East penthouse',44,49,24.4,24.8],
+    ['South East HVAC row',51,43,23.8,24.6],
+    ['South West HVAC row',-34.5,39.5,23.8,24.6],
+    ['North West penthouse',-25,-68,18.9,19.8],
+    ['East penthouse',51,-16,18.8,19.5],
+    ['West penthouse',-46,-18,20.9,21.6],
+    ['Residence penthouse',-32.5,68.5,28.1,28.5],
+  ]){
+    const hit=ray([u,maxY+1,v],[u,minY-3,v])[0];
+    assert.ok(hit,`${label} hit expected`);
+    const y=hit.point.y-32.5;
+    assert.ok(y>=minY&&y<=maxY,`${label} expected in [${minY}, ${maxY}], got ${y.toFixed(2)}`);
+  }
+});

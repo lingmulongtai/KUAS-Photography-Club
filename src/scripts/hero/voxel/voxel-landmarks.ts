@@ -2889,7 +2889,12 @@ export function* buildVoxelCampusSteps(
   yield;
 
   const geo = voxelMeshToGeometry(raw);
-  const mat = createVoxelMaterial(env, voxelLights, { cacheKey: 'voxel-campus' });
+  const mat = createVoxelMaterial(env, voxelLights, {
+    toneAmp: 0.035,
+    hueAmp: 0.01,
+    seamStrength: 0.45,
+    cacheKey: 'voxel-campus',
+  });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'voxel-kuas-campus';
   mesh.visible = false;

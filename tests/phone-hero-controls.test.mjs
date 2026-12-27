@@ -201,3 +201,21 @@ test('enhanceSelect prepends decorative icon when opts.icon is provided', (t) =>
   assert.equal(labelEl.textContent, 'スポットへ移動');
   ctrl.destroy();
 });
+
+test('KyotoHero keeps sky-toggle and sky-chip interactive during bird flight from spot/campus views and on landscape phones', () => {
+  // Entering bird flight from a spot or campus view must never lock .hero-inner / .sky-toggle / .sky-chip to pointer-events: none
+  assert.match(
+    heroSrc,
+    /\.hero\[data-view='campus'\]:not\(\.is-exploring\):not\(\.is-flying\):not\(\.is-riding\) \.hero-inner \*,\s*\.hero\[data-view='spot'\]:not\(\.is-exploring\):not\(\.is-flying\):not\(\.is-riding\) \.hero-inner \*\s*\{\s*pointer-events:\s*none;\s*\}/,
+  );
+  assert.doesNotMatch(
+    heroSrc,
+    /\.hero\[data-view='spot'\]:not\(\.is-exploring\)\s+\.hero-inner/,
+    'spot/campus .hero-inner pointer-events/opacity lock must exclude .is-flying',
+  );
+  // Short-height landscape phones (including >900px wide Android/iPhone Pro Max) fit .hero.is-flying and keep .sky-chip fully reachable
+  assert.match(heroSrc, /@media \(max-height: 500px\)[\s\S]*\.hero\.is-flying\s*\{[\s\S]*height:\s*100dvh;/);
+  assert.match(heroSrc, /@media \(max-height: 500px\)[\s\S]*\.hero\.is-flying\.is-sky-open \.sky-chip\s*\{[\s\S]*z-index:\s*30;[\s\S]*max-height:\s*calc\(100dvh - 16px\);/);
+  // .sky-toggle sits above .bird-hud (z=5) and .spot-works-cta (z=7) during flight
+  assert.match(heroSrc, /\.hero\.is-flying \.sky-toggle\s*\{[\s\S]*z-index:\s*8;[\s\S]*pointer-events:\s*auto;/);
+});

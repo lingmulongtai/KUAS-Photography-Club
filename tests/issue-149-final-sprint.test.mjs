@@ -159,7 +159,7 @@ test('createFujiSeaOfClouds tracks altitude/distance visibility, isolates warmup
 
 test('Interactive Japan Atlas exports 79 spot markers, 8 presets, and cursor-anchored zoom/pan math', () => {
   assert.equal(DEFAULT_MINIMAP_MARKERS.length, 24, 'compact minimap preserves 24 markers');
-  assert.equal(ATLAS_SPOT_MARKERS.length, 79, 'expanded Japan Atlas exposes 79 spot markers (55 nationwide + 21 Kansai + 3 Kansai airports)');
+  assert.equal(ATLAS_SPOT_MARKERS.length, 80, 'expanded Japan Atlas exposes 80 spot markers (56 nationwide + 21 Kansai + 3 Kansai airports)');
   const uniqueIds = new Set(ATLAS_SPOT_MARKERS.map((m) => m.id));
   assert.equal(uniqueIds.size, ATLAS_SPOT_MARKERS.length, 'Atlas marker IDs are unique');
 
@@ -508,4 +508,162 @@ test('Review hardening: Cosmo Clock 21 rigid rotor split, Shibuya fx/grounding, 
   assert.ok(setoSpec.exclusionPoints?.every((p) => (p.roadRadiusM ?? 0) >= 55), 'Seto Ohashi exclusionPoints cover full 95 m spacing without MVT road holes');
   const marineLiner = SHINKANSEN_CORRIDORS.find((c) => c.id === 'seto-ohashi-marine-liner');
   assert.ok(marineLiner && marineLiner.fixedDeckY >= 59.2 && marineLiner.fixedDeckY <= 60.0, 'JR Marine Liner rides cleanly atop Seto Ohashi lower rail deck surface (59.4 m)');
+});
+
+test('Japan Atlas preserves orange prefecture hover highlight continuously across wheel zoom without flicker', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { mountMinimap, worldToMinimap } = await import('../src/scripts/hero/minimap.ts');
+  const kansaiJson = JSON.parse(readFileSync(new URL('../public/kansai/minimap.json', import.meta.url), 'utf8'));
+  const japanJson = JSON.parse(readFileSync(new URL('../public/japan/minimap-japan.json', import.meta.url), 'utf8'));
+
+  const listeners = new Map();
+  const hoverEvents = [];
+  const fillCallsPerFrame = [];
+  let frameFills = [];
+  let pendingRaf = null;
+  let fillStyle = '';
+  const ctx = {
+    setTransform() {},
+    clearRect() { frameFills = []; },
+    fillRect() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    closePath() {},
+    arc() {},
+    quadraticCurveTo() {},
+    stroke() {},
+    fill() { frameFills.push(fillStyle); },
+    fillText() {},
+    strokeText() {},
+    measureText: (t) => ({ width: String(t).length * 6 }),
+    save() {},
+    restore() {},
+    translate() {},
+    rotate() {},
+    setLineDash() {},
+    get fillStyle() { return fillStyle; },
+    set fillStyle(v) { fillStyle = String(v); },
+  };
+  const canvas = {
+    width: 480,
+    height: 360,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 480, height: 360 }),
+    addEventListener: (type, fn) => {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    removeEventListener: () => {},
+  };
+  const attrs = new Map();
+  const classes = new Set();
+  const toggleBtn = {
+    tagName: 'DIV',
+    getAttribute: (k) => (k === 'role' ? 'application' : attrs.get(k) ?? null),
+    setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: (k) => attrs.delete(k),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    querySelector: (sel) => (sel === 'canvas' ? canvas : null),
+    title: '',
+  };
+  const textEl = () => ({ textContent: '', hidden: false, dataset: {} });
+  const container = {
+    dataset: {},
+    inert: false,
+    classList: {
+      toggle: (c, force) => (force ? classes.add(c) : classes.delete(c)),
+      contains: (c) => classes.has(c),
+    },
+    setAttribute: (k, v) => attrs.set(k, v),
+    querySelector: (sel) => {
+      if (sel === 'canvas') return canvas;
+      if (sel === '[data-minimap-toggle]') return toggleBtn;
+      if (sel === '[data-minimap-primary]' || sel === '[data-minimap-secondary]' || sel === '.minimap-place') return textEl();
+      return null;
+    },
+  };
+
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  const prevFetch = globalThis.fetch;
+  const prevWindow = globalThis.window;
+  globalThis.window = { devicePixelRatio: 1 };
+  globalThis.requestAnimationFrame = (cb) => {
+    pendingRaf = cb;
+    return 1;
+  };
+  globalThis.cancelAnimationFrame = () => { pendingRaf = null; };
+  globalThis.fetch = async (url) => ({
+    ok: true,
+    status: 200,
+    json: async () => (String(url).includes('japan') ? japanJson : kansaiJson),
+  });
+
+  const flushRaf = (t) => {
+    if (!pendingRaf) return;
+    const cb = pendingRaf;
+    pendingRaf = null;
+    cb(t);
+    fillCallsPerFrame.push([...frameFills]);
+  };
+  const dispatch = (type, ev) => {
+    for (const fn of listeners.get(type) ?? []) fn(ev);
+  };
+
+  const ctrl = mountMinimap(container, {
+    expanded: true,
+    initialMode: 'japan',
+    reducedMotion: () => true,
+    onHover: (hit) => hoverEvents.push(hit),
+  });
+  try {
+    ctrl.setVisible(true);
+    await new Promise((r) => setTimeout(r, 10));
+    flushRaf(16);
+
+    // Focus Kansai & hover an open point inside Kyoto Prefecture (away from markers)
+    ctrl.focusPreset('kansai');
+    flushRaf(32);
+    const vp0 = ctrl.getViewport();
+    const { px, py } = worldToMinimap(-12_000, -18_000, vp0);
+    dispatch('pointermove', { clientX: px, clientY: py, pointerType: 'mouse' });
+    flushRaf(48);
+
+    // Orange prefecture hover tint (light theme: mix(#fdfaf2, rgb(227,154,45), 0.16) = rgb(249, 235, 210))
+    const hasPrefHoverFill = (fills) => fills.some((f) => f === 'rgb(249, 235, 210)');
+    assert.ok(hasPrefHoverFill(fillCallsPerFrame.at(-1)), 'initial hover draws orange prefecture highlight');
+
+    // Scroll 6 consecutive zoom-in ticks while hovering Kyoto (crossing FINE_LOD_MAX_SPAN_M!)
+    const hoverBeforeWheel = hoverEvents.length;
+    for (let i = 0; i < 6; i++) {
+      dispatch('wheel', {
+        clientX: px,
+        clientY: py,
+        deltaY: -180,
+        deltaMode: 0,
+        preventDefault() {},
+      });
+      flushRaf(64 + i * 16);
+      assert.ok(
+        hasPrefHoverFill(fillCallsPerFrame.at(-1)),
+        `wheel zoom frame ${i} must keep orange prefecture highlight continuously without flashing off`,
+      );
+    }
+    const nullHoverDuringZoom = hoverEvents.slice(hoverBeforeWheel).filter((h) => h === null);
+    assert.equal(nullHoverDuringZoom.length, 0, 'wheel zoom must not emit spurious onHover(null) flashes');
+  } finally {
+    ctrl.destroy();
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = prevRaf;
+    if (prevCancelRaf === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = prevCancelRaf;
+    if (prevFetch === undefined) delete globalThis.fetch;
+    else globalThis.fetch = prevFetch;
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+  }
 });

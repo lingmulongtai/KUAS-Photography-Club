@@ -71,4 +71,12 @@ test('regional ground uses orthophoto-driven organic night lights, tone-matched 
   // Regional city scales border margin with detailRadius and extends high-altitude forward skyline reach.
   assert.match(citySrc,/budget\.detailRadius\*540/);
   assert.match(citySrc,/forwardSkyExtra/);
+
+  // FXC compile-time guardrails: single shared fadeHorizon(applyHaze(...)) exit (never duplicated in renderSea),
+  // zero extra cloudShadow(wp) call inside renderSea, native 40 m canopy bitmask, and mounted-patch tracking.
+  const hazeExits = groundSrc.match(/fadeHorizon\(applyHaze\(/g) ?? [];
+  assert.equal(hazeExits.length, 1, `expected single shared fadeHorizon(applyHaze(...)) exit, got ${hazeExits.length}`);
+  assert.doesNotMatch(groundSrc, /float csh=cloudShadow\(wp\);/);
+  assert.match(groundSrc, /canopyPresentBits/);
+  assert.match(groundSrc, /isPatchMounted/);
 });

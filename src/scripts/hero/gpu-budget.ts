@@ -79,7 +79,7 @@ export interface ObjectGpuBytesSummary {
 export interface HeroTelemetryState {
   actualMode?: string | null;
   view?: string | null;
-  flightVehicle?: 'eagle' | 'airliner' | null;
+  flightVehicle?: 'eagle' | 'airliner' | 'cat' | null;
   selectedQuality?: string | null;
   effectiveQualityTier?: number | null;
   areaLoading?: boolean;

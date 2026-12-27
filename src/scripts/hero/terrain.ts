@@ -285,6 +285,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         float regional = inside(uRegionalBox,p,120.)*uRegionalOn;
         vec3 nr = unpackLocalNormal(texture(uLocalNormals, vec3(boxUv(uRegionalBox, p), 1.)).rg);
         n=normalize(mix(n,nr,regional));
+        vec3 geomN = n;
 
         // aerial photo: the sharper city sheet where we have it
         // Composite front to back. An opaque local sheet completely covers the coarser samples.
@@ -413,6 +414,36 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
           n = normalize(n+vec3((grain-.5)*.035,0.,(mossPatch-.5)*.045)*cover);
         }
 
+        // Smooth triplanar stratified cliff rock relief on steep Kyoto gorge & mountain walls (Arashiyama Hozukyo,
+        // Mt. Atago, Mt. Hiei) so steep slopes show natural sedimentary crags without stretched photo UVs or 45-deg seams.
+        float kyotoCliff = smoothstep(.82, .48, geomN.y) * (1. - urban) * (1. - smoothstep(10000., 22000., dist));
+        if (kyotoCliff > .005) {
+          vec3 absKN = abs(geomN);
+          float triW = smoothstep(.35, .65, absKN.x / max(absKN.x + absKN.z, 1e-4));
+          float kStrata = mix(
+            vnoise(vec2(p.x * .028, vWorld.y * .045)),
+            vnoise(vec2(p.y * .028, vWorld.y * .045)),
+            triW
+          );
+          float kFineFade = 1. - smoothstep(6., 28., fp);
+          float kFine = mix(
+            .5,
+            mix(
+              vnoise(vec2(p.x * .095 + 7.3, vWorld.y * .14 + kStrata * 1.4)),
+              vnoise(vec2(p.y * .095 + 7.3, vWorld.y * .14 + kStrata * 1.4)),
+              triW
+            ),
+            kFineFade
+          );
+          float kCrack = mix(.5, vnoise(vec2((p.x + p.y) * .055 + 2.1, vWorld.y * .022)), kFineFade);
+          vec3 kyotoRock = mix(vec3(.135, .132, .122), vec3(.215, .206, .190), kStrata * .6 + kFine * .4);
+          kyotoRock *= (.74 + .46 * kFine) * mix(.76, 1.06, smoothstep(.20, .55, kCrack));
+          float rockAmt = kyotoCliff * (1. - green * smoothstep(.54, .76, geomN.y) * .68) * .78;
+          albedo = mix(albedo, kyotoRock, rockAmt);
+          vec3 kTan = normalize(mix(vec3(.80, .60, 0.), vec3(0., .60, .80), triW));
+          n = normalize(n + kTan * (((kFine - .5) * .45 + (kCrack - .5) * .32) * rockAmt * kFineFade * .36));
+        }
+
         // the 大 on Daimonji-yama: mown strips of dry grass along the fire beds, readable by day
         float fireBed = 0.;
         if (length(p - uStrokes[0].xy) < 260.) {
@@ -456,13 +487,14 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         // where the road bends sharply (bus terminals, junctions) s sweeps round faster than the
         // ground under the pixel: leave dashes and lamp pools out there
         straight *= 1. - smoothstep(1.6, 3., fwidth(s) / max(fp, .05));
-        float dash = smoothstep(.45, .5, fract(s / 10.)) * (1. - smoothstep(.95, 1., fract(s / 10.)));
+        float dashAA = max(.04, fp * .08);
+        float dash = smoothstep(.45 - dashAA, .5 + dashAA, fract(s / 10.)) * (1. - smoothstep(.95 - dashAA, 1., fract(s / 10.)));
         float lane = abs(fract(rd.centre / 3.4 + .5) - .5) * 3.4;
         float mark = 0.;
         mark += 1. - smoothstep(.12 - aa, .12 + aa, rd.centre);
         mark += (1. - smoothstep(.08 - aa, .08 + aa, lane)) * dash * straight * step(2.5, rd.centre) * step(rd.centre, halfW - 2.);
         mark += 1. - smoothstep(.08 - aa, .08 + aa, abs(rd.avenue + .7));
-        mark = clamp(mark, 0., 1.) * onAve * fine * min(1., .25 / aa);
+        mark = clamp(mark, 0., 1.) * onAve * fine * min(1., .25 / aa) * (1. - smoothstep(.45, 1.5, fp));
         vec3 street = mix(asphalt, vec3(.5, .5, .48), mark);
         vec3 paving = mix(vec3(.27,.26,.24),vec3(.16,.145,.12),garden);
         albedo = mix(albedo, paving * (.9 + .2 * patchy), walk * .85);

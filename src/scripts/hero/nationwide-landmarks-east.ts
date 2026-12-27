@@ -5138,3 +5138,199 @@ export function buildKamikochiKappaBridgeRaw(): RawVoxelMesh {
     greedy: true,
   });
 }
+
+// ---------------------------------------------------------------------------
+// 19. Tokyo Metropolitan Government Building No. 1 (東京都庁第一本庁舎, 243.4 m)
+// ---------------------------------------------------------------------------
+
+/**
+ * Kenzo Tange's 1991 Postmodern Gothic-inspired twin towers in Nishi-Shinjuku:
+ * - Stepped 7-story granite podium & Eastern Citizens' Plaza (`都民広場`) colonnade
+ * - Microchip tartan pale-granite & charcoal-granite structural grid over reflective blue glass
+ * - Dramatic 33F split into North & South cathedral towers framing a 20 m open sky canyon
+ * - Illuminated 45F Panorama Observatory wrap-around galleries, stepped crowns & twin ruby beacons
+ * Exact 244.0 m height (surveyed 243.4 m), strictly orthogonal greedy-meshed faces.
+ */
+export function buildTokyoMetroGovRaw(): RawVoxelMesh {
+  const s = 2.0;
+  const nx = 44;
+  const ny = 128;
+  const nz = 60;
+  const skirtV = 4;
+  const groundY = skirtV; // y = 4 -> 0 m local ground
+  const cx = 20;
+  const cz = 30;
+  const topV = groundY + 121; // 125 -> top face at 244.0 m (surveyed: 243.4 m)
+
+  const grid = new DenseVoxelGrid(nx, ny, nz);
+  const pal = new VoxelPalette();
+
+  const granitePale = pal.add({ rgb: [0.46, 0.455, 0.435] });
+  const graniteLight = pal.add({ rgb: [0.56, 0.55, 0.52] });
+  const graniteDark = pal.add({ rgb: [0.145, 0.15, 0.165] });
+  const granitePlaza = pal.add({ rgb: [0.34, 0.335, 0.32] });
+  const plazaDark = pal.add({ rgb: [0.19, 0.195, 0.205] });
+  const glassBlue = pal.add({ rgb: [0.042, 0.072, 0.118] });
+  const winWarm = pal.add({ rgb: [1.0, 0.72, 0.34], emit: 1.55 });
+  const winCool = pal.add({ rgb: [0.84, 0.90, 1.0], emit: 1.35 });
+  const obsGlow = pal.add({ rgb: [1.0, 0.84, 0.54], emit: 1.85 });
+  const crownUplight = pal.add({ rgb: [0.96, 0.82, 0.58], emit: 1.55 });
+  const plazaLamp = pal.add({ rgb: [1.0, 0.78, 0.42], emit: 1.65 });
+  const steelDark = pal.add({ rgb: [0.08, 0.088, 0.10] });
+  const rubyBeacon = pal.add({ rgb: [1.0, 0.10, 0.08], emit: 3.4, alwaysLit: true });
+  const bark = pal.add({ rgb: [0.15, 0.10, 0.06] });
+  const leafMid = pal.add({ rgb: [0.10, 0.24, 0.07] });
+  const leafLight = pal.add({ rgb: [0.16, 0.33, 0.10] });
+
+  // 1. Buried granite skirt (-8 m) + Shinjuku Citizens' Plaza (`都民広場`, +X side)
+  grid.fillBox(7, 0, 4, 31, groundY - 1, 55, graniteDark);
+  grid.fillBox(5, groundY, 4, 41, groundY, 55, granitePlaza);
+  // Subtle curved/stepped granite paving rings & eastern semi-circular plaza colonnade (+X)
+  for (let z = 8; z <= 51; z++) {
+    const dz = (z - cz) / 22;
+    const arcX = Math.round(32 + Math.sqrt(Math.max(0, 1 - dz * dz)) * 9);
+    grid.fillBox(31, groundY, z, arcX, groundY, z, plazaDark);
+    if (z % 4 === 0 && arcX >= 36) {
+      grid.fillBox(arcX, groundY + 1, z, arcX, groundY + 4, z, granitePale);
+      if (z % 8 === 0) grid.set(arcX - 1, groundY + 2, z, plazaLamp);
+    }
+    if (arcX >= 35) {
+      grid.set(arcX, groundY + 5, z, graniteLight);
+    }
+  }
+  // Zelkova street trees bordering Shinjuku Central Park along the West avenue (-X)
+  for (const tz of [8, 18, 28, 38, 48]) {
+    grid.fillBox(5, groundY + 1, tz, 5, groundY + 2, tz, bark);
+    grid.fillBox(4, groundY + 3, tz - 1, 6, groundY + 4, tz + 1, leafMid);
+    grid.set(5, groundY + 5, tz, leafLight);
+  }
+  // Warm plaza entrance lamps
+  for (const lz of [12, 23, 36, 47]) {
+    grid.fillBox(30, groundY + 1, lz, 30, groundY + 2, lz, steelDark);
+    grid.set(30, groundY + 3, lz, plazaLamp);
+  }
+
+  // Helper: carve Kenzo Tange's signature microchip tartan granite & glass facade onto a vertical box
+  // Uses grouped 3-voxel vertical window bands and 4-voxel granite piers so greedy meshing stays lean (< 10k tris).
+  const dressTangeFacade = (
+    x0: number,
+    x1: number,
+    z0: number,
+    z1: number,
+    y0: number,
+    y1: number,
+    obsY0 = -1,
+    obsY1 = -1,
+  ) => {
+    grid.fillBox(x0, y0, z0, x1, y1, z1, granitePale);
+    for (let y = y0; y <= y1; y++) {
+      const relY = y - y0;
+      const isBand = relY % 6 === 0;
+      const bandRow = Math.floor(relY / 6);
+      const isObs = y >= obsY0 && y <= obsY1;
+      for (let z = z0; z <= z1; z++) {
+        for (let x = x0; x <= x1; x++) {
+          const onX = x === x0 || x === x1;
+          const onZ = z === z0 || z === z1;
+          if (!onX && !onZ) continue;
+          // Bold vertical granite corner piers
+          const cornerX = x <= x0 + 1 || x >= x1 - 1;
+          const cornerZ = z <= z0 + 1 || z >= z1 - 1;
+          if (cornerX && cornerZ) {
+            grid.set(x, y, z, isBand ? graniteLight : granitePale);
+            continue;
+          }
+          if (isObs) {
+            const rib = (onX && (z - z0) % 4 === 0) || (onZ && (x - x0) % 4 === 0);
+            grid.set(x, y, z, rib ? graniteDark : obsGlow);
+            continue;
+          }
+          if (isBand) {
+            grid.set(x, y, z, graniteDark);
+            continue;
+          }
+          // Vertical microchip granite piers every 4 voxels (3-voxel wide continuous curtain glass bays!)
+          const along = onX ? z - z0 : x - x0;
+          const vRib = along % 4 === 0;
+          if (vRib) {
+            grid.set(x, y, z, graniteLight);
+          } else {
+            const bayIdx = Math.floor(along / 4);
+            const h = hash2i(bayIdx * 11 + (onX ? x : z) * 5, bandRow);
+            const mat =
+              h > 0.78 ? winWarm :
+              h > 0.62 ? winCool :
+              glassBlue;
+            grid.set(x, y, z, mat);
+          }
+        }
+      }
+    }
+  };
+
+  // 2. Monumental 7-Story Podium (y = 5..19, 0..30 m) with grand central glowing portal atrium
+  dressTangeFacade(8, 29, 4, 55, groundY + 1, groundY + 15);
+  // Central East-West ceremonial breezeway portal beneath the twin shaft
+  grid.fillBox(8, groundY + 1, 26, 29, groundY + 8, 33, glassBlue);
+  grid.fillBox(8, groundY + 1, 27, 29, groundY + 7, 32, obsGlow);
+  grid.fillBox(8, groundY + 9, 25, 29, groundY + 10, 34, graniteLight);
+  // Podium roof terrace cornice
+  grid.fillBox(8, groundY + 16, 4, 29, groundY + 16, 55, graniteDark);
+
+  // 3. Unified Core Shaft (y = 21..78, 32..148 m, 8F..32F) with classic Tange stepped setbacks
+  dressTangeFacade(10, 27, 5, 54, groundY + 17, groundY + 42);
+  grid.fillBox(10, groundY + 43, 5, 27, groundY + 43, 54, graniteDark);
+  // Mid-shaft setback (20F..26F)
+  dressTangeFacade(10, 27, 7, 52, groundY + 44, groundY + 62);
+  grid.fillBox(10, groundY + 63, 7, 27, groundY + 63, 52, graniteDark);
+  // Upper-unified bridge section (27F..32F) before twin split
+  dressTangeFacade(11, 26, 8, 51, groundY + 64, groundY + 74);
+  grid.fillBox(11, groundY + 75, 8, 26, groundY + 75, 51, graniteDark);
+
+  // Signature central East/West vertical spine bay relief on the unified shaft (continuous greedy piers)
+  grid.fillBox(9, groundY + 17, 27, 9, groundY + 74, 32, graniteLight);
+  grid.fillBox(28, groundY + 17, 27, 28, groundY + 74, 32, graniteLight);
+  for (let y = groundY + 17; y <= groundY + 74; y += 6) {
+    grid.fillBox(9, y, 27, 9, y, 32, graniteDark);
+    grid.fillBox(28, y, 27, 28, y, 32, graniteDark);
+  }
+
+  // 4. Twin Gothic-Inspired Cathedral Towers (y = 80..118, 150..228 m, 33F..48F)
+  // Separated by an iconic open 20 m central sky canyon (z = 25..34)
+  const buildTwinTower = (tz0: number, tz1: number) => {
+    const tMidZ = Math.round((tz0 + tz1) * 0.5);
+    const tMidX = 18;
+    // Lower & mid twin shaft (33F..48F) with 45F Panorama Observatory ribbon at y = 104..107
+    dressTangeFacade(11, 26, tz0, tz1, groundY + 76, groundY + 110, groundY + 100, groundY + 103);
+    // Bold vertical Gothic granite corner buttresses flanking each twin tower
+    for (const bx of [11, 26]) {
+      for (const bz of [tz0, tz1]) {
+        grid.fillBox(bx, groundY + 76, bz, bx, groundY + 112, bz, graniteLight);
+      }
+    }
+    // Stepped Gothic crown turrets (y = 115..123, 222..238 m) + warm crown uplighting
+    grid.fillBox(12, groundY + 111, tz0 + 1, 25, groundY + 114, tz1 - 1, granitePale);
+    // Glowing architectural crown frieze just below stepped gable
+    grid.fillBox(12, groundY + 112, tz0 + 1, 25, groundY + 112, tz1 - 1, crownUplight);
+    grid.fillBox(13, groundY + 112, tz0 + 2, 24, groundY + 112, tz1 - 2, graniteDark);
+    // Upper stepped cathedral crown tiers
+    grid.fillBox(13, groundY + 115, tz0 + 2, 24, groundY + 117, tz1 - 2, graniteLight);
+    grid.fillBox(14, groundY + 118, tz0 + 4, 23, groundY + 119, tz1 - 4, granitePale);
+    grid.fillBox(16, groundY + 120, tMidZ - 2, 21, groundY + 120, tMidZ + 2, graniteDark);
+    // Twin spire mast + ruby aviation beacon at exact 244.0 m (topV = 126)
+    grid.fillBox(tMidX, groundY + 121, tMidZ, tMidX + 1, topV - 1, tMidZ, steelDark);
+    grid.set(tMidX, topV, tMidZ, rubyBeacon);
+    grid.set(tMidX + 1, topV, tMidZ, rubyBeacon);
+  };
+
+  buildTwinTower(8, 24);  // North Tower (北展望室)
+  buildTwinTower(35, 51); // South Tower (南展望室)
+
+  grid.hollow();
+  return meshVoxelGrid(grid, pal, {
+    voxelSize: s,
+    origin: [-cx * s, -skirtV * s, -cz * s],
+    emitBottomAtZero: false,
+    greedy: true,
+  });
+}

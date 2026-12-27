@@ -34,6 +34,13 @@ import type { SpaceMouseSettings } from './spacemouse-camera';
 import { toLocal } from './geo';
 import type { AtlasRegionPresetId, MinimapController, MinimapFlightPlan, MinimapHitResult, MinimapMarkerCategory, MinimapPose, MinimapZoomMode } from './minimap';
 import { createMinimalFullscreenSync } from './minimal-fullscreen';
+import {
+  buildCaptureFilename,
+  getFilmLookMeta,
+  parseFilmLook,
+  type FilmLookId,
+  type FocalLengthMm,
+} from './film-look';
 
 const RIDE_SPEEDS = [0.5, 1, 2, 4] as const;
 const RIDE_UI_ENABLED = false;
@@ -113,7 +120,6 @@ export async function startHome(driver?: SceneDriver) {
   });
   if (new URLSearchParams(location.search).get('fps') === '1') void toggleFramePanel();
   const out = {
-    status: hero.querySelector('[data-status]'),
     clock: hero.querySelector<HTMLElement>('[data-clock]'),
     clockMini: hero.querySelector('[data-clock-mini]'),
     phase: hero.querySelector('[data-phase]'),
@@ -304,7 +310,7 @@ export async function startHome(driver?: SceneDriver) {
     skyOpen = open;
     hero.classList.toggle('is-sky-open', skyOpen);
     skyToggle.setAttribute('aria-expanded', String(skyOpen));
-    if (skyOpen && mobileExplore.matches && !hero.classList.contains('is-exploring') && window.scrollY > 40) {
+    if (skyOpen && mobileExplore.matches && !hero.classList.contains('is-exploring') && !hero.classList.contains('is-flying') && window.scrollY > 40) {
       window.scrollTo({ top: 0, behavior: motion.matches ? 'instant' : 'smooth' });
     }
     if (skyOpen) {
@@ -383,7 +389,7 @@ export async function startHome(driver?: SceneDriver) {
     }
     for (const opt of Array.from(spotSelect.options)) {
       if (opt.value === '') {
-        opt.textContent = en ? 'Explore a place' : 'スポットへ移動';
+        opt.textContent = en ? 'Search or pick a spot…' : 'スポットを検索して移動…';
         continue;
       }
       const entry = optByVal.get(opt.value);
@@ -408,7 +414,7 @@ export async function startHome(driver?: SceneDriver) {
   const syncAtlasToggleLabels = () => {
     if (!atlasToggle) return;
     const full = en ? 'Japan Atlas' : '全国マップ';
-    const short = en ? 'Atlas' : '地図';
+    const short = en ? 'Atlas' : '全国マップ';
     if (atlasLabelFull) atlasLabelFull.textContent = full;
     if (atlasLabelShort) atlasLabelShort.textContent = short;
     atlasToggle.setAttribute('aria-label', en ? 'Open Japan Atlas map' : '日本全国マップを開く');
@@ -488,6 +494,20 @@ export async function startHome(driver?: SceneDriver) {
   const cinemaNext = hero.querySelector<HTMLButtonElement>('[data-cinema-next]');
   const cinemaExit = hero.querySelector<HTMLButtonElement>('[data-cinema-exit]');
   const minimalToggle = hero.querySelector<HTMLButtonElement>('[data-minimal-toggle]');
+  const cameraToggle = hero.querySelector<HTMLButtonElement>('[data-camera-toggle]');
+  const dockCameraBtn = hero.querySelector<HTMLButtonElement>('[data-dock-camera]');
+  const cameraViewfinder = hero.querySelector<HTMLElement>('[data-camera-viewfinder]');
+  const cameraFlash = hero.querySelector<HTMLElement>('[data-camera-flash]');
+  const cameraReadout = hero.querySelector<HTMLElement>('[data-camera-readout]');
+  const cameraToast = hero.querySelector<HTMLElement>('[data-camera-toast]');
+  const cameraShutterBtn = hero.querySelector<HTMLButtonElement>('[data-camera-shutter]');
+  const cameraCloseBtn = hero.querySelector<HTMLButtonElement>('[data-camera-close]');
+  const cameraFocalBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-camera-focal]'));
+  const filmLookBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-film-look]'));
+  let cameraActive = false;
+  let activeFilmLook: FilmLookId = 'natural';
+  let activeFocalMm: FocalLengthMm = 35;
+  let cameraToastTimer: number | null = null;
   const smToggle = hero.querySelector<HTMLButtonElement>('[data-sm-toggle]');
   const smPanel = hero.querySelector<HTMLElement>('[data-sm-panel]');
   const smToggleLabel = smToggle?.querySelector<HTMLElement>('[data-sm-toggle-label]');
@@ -1000,19 +1020,23 @@ export async function startHome(driver?: SceneDriver) {
     const soundMps = 340.294 * Math.sqrt(tempK / 288.15);
     return soundMps > 1 ? speedMps / soundMps : 0;
   };
-  const syncCameraViewButton = (isAirliner: boolean, camMode: FlightCameraModeExt) => {
+  const syncCameraViewButton = (vehicle: FlightVehicle, camMode: FlightCameraModeExt) => {
     if (!airlinerCamBtn) return;
     const isFirstPerson = camMode === 'cockpit' || camMode === 'first-person';
     setText(
       airlinerCamBtn,
-      isAirliner
+      vehicle === 'airliner'
         ? (en ? (isFirstPerson ? 'Cockpit' : 'Chase') : (isFirstPerson ? 'コクピット' : '追尾'))
-        : (en ? (isFirstPerson ? 'Eagle Eye' : 'Chase') : (isFirstPerson ? 'ワシ目線' : '追尾')),
+        : vehicle === 'cat'
+          ? (en ? (isFirstPerson ? 'Cat Eye' : 'Chase') : (isFirstPerson ? '猫目線' : '追尾'))
+          : (en ? (isFirstPerson ? 'Eagle Eye' : 'Chase') : (isFirstPerson ? 'ワシ目線' : '追尾')),
     );
     setAttr(airlinerCamBtn, 'aria-pressed', String(isFirstPerson));
-    const tip = isAirliner
+    const tip = vehicle === 'airliner'
       ? (en ? 'Toggle Chase / Cockpit view (V)' : '追尾 / コクピット視点切替 (V)')
-      : (en ? 'Toggle Chase / Eagle Eye view (V)' : '追尾 / ワシ目線切替 (V)');
+      : vehicle === 'cat'
+        ? (en ? 'Toggle Chase / Cat Eye (34 cm) view (V)' : '追尾 / 猫目線(34cm)切替 (V)')
+        : (en ? 'Toggle Chase / Eagle Eye view (V)' : '追尾 / ワシ目線切替 (V)');
     if (airlinerCamBtn.title !== tip) airlinerCamBtn.title = tip;
   };
   const renderFlightHud = (snap: FlightHudSnapshot | null) => {
@@ -1020,11 +1044,12 @@ export async function startHome(driver?: SceneDriver) {
     const ext = snap as FlightHudSnapshotExt | null;
     const active = Boolean(snap && snap.flying);
     const isAirliner = active && snap!.vehicle === 'airliner';
+    const isCat = active && snap!.vehicle === 'cat';
     const camMode: FlightCameraModeExt = ext?.cameraMode ?? 'chase';
     if (hero.classList.contains('is-airliner') !== isAirliner) {
       hero.classList.toggle('is-airliner', isAirliner);
     }
-    const nextVehicle = isAirliner ? 'airliner' : 'eagle';
+    const nextVehicle: FlightVehicle = isAirliner ? 'airliner' : isCat ? 'cat' : 'eagle';
     if (birdHud && birdHud.dataset.vehicle !== nextVehicle) birdHud.dataset.vehicle = nextVehicle;
     vehicleBtns.forEach((btn) => {
       const v = btn.dataset.flightVehicle as FlightVehicle | undefined;
@@ -1033,7 +1058,7 @@ export async function startHome(driver?: SceneDriver) {
     setHidden(eagleCtrls, isAirliner);
     setHidden(airlinerCtrls, !isAirliner);
     setHidden(flightApproachHud, !isAirliner);
-    syncCameraViewButton(isAirliner, active ? camMode : 'chase');
+    syncCameraViewButton(nextVehicle, active ? camMode : 'chase');
 
     if (!active || !snap || !ext) {
       setHidden(flightPfdHud, true);
@@ -1067,6 +1092,20 @@ export async function startHome(driver?: SceneDriver) {
       setHidden(flightTouchdownCard, true);
       setHidden(flightNavRow, true);
       syncMinimapFlightPlan(null);
+      if (isCat) {
+        if (eagleLandBtn) {
+          setText(eagleLandBtn, en ? 'Jump' : 'ジャンプ');
+          setAttr(eagleLandBtn, 'aria-pressed', String(snap.eaglePhase !== 'landed'));
+        }
+        setText(birdBoostBtn, en ? 'Dash' : 'ダッシュ');
+        if (birdBrakeBtn) setHidden(birdBrakeBtn, true);
+        if (eagleBadge) {
+          setText(eagleBadge, en ? 'CAT VIEW · 34cm' : '猫目線 · 地上34cm');
+          eagleBadge.classList.remove('is-thermal');
+          setHidden(eagleBadge, false);
+        }
+        return;
+      }
       const perched = snap.eaglePhase === 'landed';
       const flaring = snap.eaglePhase === 'flaring';
       if (eagleLandBtn) {
@@ -1470,6 +1509,7 @@ export async function startHome(driver?: SceneDriver) {
       const v = btn.dataset.flightVehicle;
       if (v === 'eagle') btn.textContent = en ? 'Eagle' : 'ワシ';
       else if (v === 'airliner') btn.textContent = en ? 'Airliner' : '旅客機';
+      else if (v === 'cat') btn.textContent = en ? 'Cat' : 'ネコ';
     });
     if (airlinerWarpBtn) {
       airlinerWarpBtn.textContent = en ? 'Warp' : '高速巡航';
@@ -1743,7 +1783,6 @@ export async function startHome(driver?: SceneDriver) {
     }
     if (out.moon) out.moon.textContent = `${en ? 'Moon age' : '月齢'} ${s.moonAge.toFixed(1)} ${moonPhaseName(s.moonAge, en)}`;
     if (out.moonTimes) out.moonTimes.textContent = moonTimesText();
-    if (out.status) out.status.textContent = `${sky.live && !selectedYmd ? (en ? 'Now' : 'いま') : (en ? 'Viewing' : '表示中')} ${hhmm(s.minutes)} · ${phase}`;
   };
   // The canvas pauses when it is offscreen, but its controls can still be visible on a phone.
   const showTimeStatus = (minutes: number) => {
@@ -2119,7 +2158,10 @@ export async function startHome(driver?: SceneDriver) {
     const focusedInCard = card.contains(document.activeElement) || spotCard.contains(document.activeElement);
     if (mode === 'campus' && arrived && !exploring && !cinemaActive && !minimalActive && !focusedInCard) back.focus({ preventScroll: true });
     if (opening || cinemaActive || minimalActive || exploring) return;
-    if (arrived && !atPanorama && mode === 'city' && !focusedInCard) spotCustom.trigger.focus({ preventScroll: true });
+    if (arrived && !atPanorama && mode === 'city' && !focusedInCard) {
+      if (isAtlasOpen()) spotCustom.trigger.focus({ preventScroll: true });
+      else atlasToggle?.focus({ preventScroll: true });
+    }
     if (arrived && atPanorama && !hero.querySelector('.time-control')?.contains(document.activeElement)) {
       const targetControl = viewOptions.offsetParent
         ? viewButtons.find((b) => b.dataset.view === panorama)
@@ -2305,7 +2347,11 @@ export async function startHome(driver?: SceneDriver) {
     hero.classList.remove('is-finishing-3d');
     removeRefraction();
     setSkyOpen(false);
-    hero.classList.remove('is-exploring', 'is-flying', 'is-airliner');
+    hero.classList.remove('is-exploring', 'is-flying', 'is-airliner', 'is-camera');
+    cameraActive = false;
+    if (cameraViewfinder) cameraViewfinder.hidden = true;
+    cameraToggle?.setAttribute('aria-pressed', 'false');
+    dockCameraBtn?.setAttribute('aria-pressed', 'false');
     birdActive = false;
     if (birdHud) birdHud.hidden = true;
     if (birdBoostBtn) birdBoostBtn.hidden = true;
@@ -2393,6 +2439,7 @@ export async function startHome(driver?: SceneDriver) {
           if (weatherChoice === 'live' && liveWeatherState === 'off') void fetchAndApplyLiveWeather();
           if (cinemaToggle) cinemaToggle.disabled = false;
           if (minimalToggle) minimalToggle.disabled = false;
+          if (cameraToggle) cameraToggle.disabled = false;
           if (birdToggle) birdToggle.disabled = false;
           if (RIDE_UI_ENABLED && rideToggle) rideToggle.disabled = false;
           const smStatus = demo?.spaceMouse.getStatus();
@@ -2489,7 +2536,7 @@ export async function startHome(driver?: SceneDriver) {
             updateExploreGuide();
             card.hidden = true;
             spotCard.hidden = true;
-            if (mobileExplore.matches && window.scrollY > 4) hero.scrollIntoView({ block: 'start', behavior: 'instant' });
+            if ((mobileExplore.matches || window.innerHeight <= 500) && window.scrollY > 4) hero.scrollIntoView({ block: 'start', behavior: 'instant' });
             const t = demo?.getTelemetry();
             if (t) renderTelemetry(t);
           } else {
@@ -2531,7 +2578,6 @@ export async function startHome(driver?: SceneDriver) {
         onMode: setView,
         avoid: (() => {
           const copyNextChip = hero.querySelector('.copy .next-chip');
-          const copyEyebrow = hero.querySelector('.copy .eyebrow');
           const copyH1 = hero.querySelector('.copy h1');
           const copyLeadFull = hero.querySelector('.copy .lead-full');
           const copyLeadShort = hero.querySelector('.copy .lead-short');
@@ -2569,7 +2615,6 @@ export async function startHome(driver?: SceneDriver) {
               ...(copyVisible
                 ? [
                     rectOf(copyNextChip),
-                    rectOf(copyEyebrow, true),
                     rectOf(copyH1, true),
                     rectOf(copyLeadFull, true),
                     rectOf(copyLeadShort, true),
@@ -2608,6 +2653,7 @@ export async function startHome(driver?: SceneDriver) {
       });
       h.spaceMouse.setSettings(savedSpaceMouseSettings);
       h.setBirdSpeed(birdSpeed);
+      if (activeFilmLook !== 'natural') h.setFilmLook(activeFilmLook);
       if (weatherChoice !== 'auto' && weatherChoice !== 'live') {
         h.setWeatherPreset(weatherChoice, null, true);
       }
@@ -2911,6 +2957,7 @@ export async function startHome(driver?: SceneDriver) {
   const startRideUI = async (routeId?: string) => {
     if (!RIDE_UI_ENABLED || !demo || !sceneReady || rideStarting) return;
     closeTour(false);
+    if (cameraActive) setCameraMode(false);
     if (isAtlasOpen()) setAtlasOpen(false);
     if (birdActive) demo.setBirdFlight(false, false);
     if (cinemaActive) stopCinema(false);
@@ -2944,6 +2991,7 @@ export async function startHome(driver?: SceneDriver) {
   const startCinema = async () => {
     if (!demo || !sceneReady || cinemaActive || cinemaStarting) return;
     closeTour(false);
+    if (cameraActive) setCameraMode(false);
     if (isAtlasOpen()) setAtlasOpen(false);
     if (birdActive) demo.setBirdFlight(false, false);
     if (rideActive) stopRideUI(false);
@@ -3013,6 +3061,7 @@ export async function startHome(driver?: SceneDriver) {
     syncLiveWeatherUi();
     syncQualityUi();
     syncSoundUi();
+    syncCameraUiLabels();
     if (activeSpotWorksMatch) renderSpotWorksCta(activeSpotWorksMatch);
     demo?.invalidateLabels?.();
   });
@@ -3284,7 +3333,14 @@ export async function startHome(driver?: SceneDriver) {
   document.addEventListener('keydown', (e) => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
     const t = e.target;
+    if (e.key === 'Escape' && cameraActive) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setCameraMode(false, true);
+      return;
+    }
     if (e.key === 'Escape' && isAtlasOpen()) {
+      if (hero.querySelector('.cs-wrap.is-open')) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       setAtlasOpen(false, true);
@@ -3387,22 +3443,27 @@ export async function startHome(driver?: SceneDriver) {
   });
   spotSelect.addEventListener('change',()=>{
     if (minimalActive && dockSheet === 'spot') setDockSheet(null);
+    const wasAtlas = isAtlasOpen();
+    if (wasAtlas) setAtlasOpen(false);
     if (
       REGIONAL_PLACES.some(p=>'region-'+p.id===spotSelect.value) ||
       EXTRA_LANDMARKS.some(m=>m.id===spotSelect.value) ||
       isNationwideView(spotSelect.value)
     ) {
-      enteredViaAtlas = false;
+      enteredViaAtlas = wasAtlas;
       clearAtlasWorldJump();
       demo?.flyTo(spotSelect.value as HeroView);
     } else if (SPOTS.some(spot=>spot.id===spotSelect.value)) {
-      enteredViaAtlas = false;
+      enteredViaAtlas = wasAtlas;
       clearAtlasWorldJump();
       demo?.flyTo(spotDestination(spotSelect.value as SpotId));
     }
   });
   minimalToggle?.addEventListener('click', () => setMinimal(!minimalActive, minimalActive, !minimalActive));
-  dockSpotBtn?.addEventListener('click', () => setDockSheet('spot'));
+  dockSpotBtn?.addEventListener('click', () => {
+    setDockSheet(null);
+    setAtlasOpen(!isAtlasOpen(), false);
+  });
   dockSkyBtn?.addEventListener('click', () => setDockSheet('sky'));
   dockExploreBtn?.addEventListener('click', () => {
     setDockSheet(null);
@@ -3423,6 +3484,7 @@ export async function startHome(driver?: SceneDriver) {
   /* --- bird flight UI events --- */
   birdToggle?.addEventListener('click', () => {
     if (!demo || !sceneReady) return;
+    if (cameraActive) setCameraMode(false);
     if (birdActive) {
       demo.setBirdFlight(false, true);
       return;
@@ -3464,7 +3526,7 @@ export async function startHome(driver?: SceneDriver) {
     };
     eagleLandBtn.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
-      if (lastFlightSnap?.vehicle === 'eagle' && lastFlightSnap.eaglePhase === 'landed') {
+      if (lastFlightSnap?.vehicle === 'cat' || (lastFlightSnap?.vehicle === 'eagle' && lastFlightSnap.eaglePhase === 'landed')) {
         demo?.triggerFlightTakeoff();
         return;
       }
@@ -3477,7 +3539,7 @@ export async function startHome(driver?: SceneDriver) {
       eagleLandBtn.addEventListener(ev, releaseEagleBrake);
     }
     eagleLandBtn.addEventListener('click', (e) => {
-      if (lastFlightSnap?.vehicle === 'eagle' && lastFlightSnap.eaglePhase === 'landed') {
+      if (e.detail === 0 && (lastFlightSnap?.vehicle === 'cat' || (lastFlightSnap?.vehicle === 'eagle' && lastFlightSnap.eaglePhase === 'landed'))) {
         demo?.triggerFlightTakeoff();
       }
       if (e.detail > 0) eagleLandBtn.blur();
@@ -3614,6 +3676,154 @@ export async function startHome(driver?: SceneDriver) {
   }
   /* --- end bird flight UI events --- */
 
+  const syncCameraReadout = () => {
+    const meta = getFilmLookMeta(activeFilmLook);
+    if (cameraReadout) cameraReadout.textContent = `${activeFocalMm}mm · f/2.8 · ${meta.badge}`;
+  };
+  const syncCameraUiLabels = () => {
+    const filmLbl = hero.querySelector<HTMLElement>('.sky-film-label');
+    if (filmLbl) filmLbl.textContent = en ? 'Film' : 'フィルム';
+    filmLookBtns.forEach((b) => {
+      const m = getFilmLookMeta(parseFilmLook(b.dataset.filmLook));
+      b.textContent = en ? m.en : m.ja;
+    });
+    const toggleLbl = en ? 'Camera viewfinder & PNG capture' : 'カメラ撮影モード（ファインダー・PNG保存）';
+    cameraToggle?.setAttribute('aria-label', toggleLbl);
+    if (cameraToggle) cameraToggle.title = toggleLbl;
+    dockCameraBtn?.setAttribute('aria-label', toggleLbl);
+    if (dockCameraBtn) dockCameraBtn.title = toggleLbl;
+    if (cameraShutterBtn) {
+      cameraShutterBtn.setAttribute('aria-label', en ? 'Take photo and save PNG' : 'シャッターを切ってPNG保存');
+      cameraShutterBtn.title = en ? 'Take photo (PNG)' : '撮影してPNG保存';
+    }
+    if (cameraCloseBtn) {
+      cameraCloseBtn.setAttribute('aria-label', en ? 'Exit camera viewfinder' : '撮影モードを閉じる');
+      cameraCloseBtn.title = en ? 'Exit camera viewfinder' : '撮影モードを閉じる';
+    }
+    syncCameraReadout();
+  };
+  const applyFilmLook = (next: FilmLookId) => {
+    activeFilmLook = next;
+    filmLookBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filmLook === next)));
+    demo?.setFilmLook(next);
+    syncCameraReadout();
+    invalidateStage?.();
+  };
+  const applyFocalLength = (mm: FocalLengthMm) => {
+    activeFocalMm = mm;
+    cameraFocalBtns.forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.cameraFocal) === mm)));
+    if (cameraActive) demo?.setCameraFocalLength(mm);
+    syncCameraReadout();
+    invalidateStage?.();
+  };
+  let shutterAudioCtx: AudioContext | null = null;
+  window.addEventListener('pagehide', () => {
+    if (shutterAudioCtx && shutterAudioCtx.state !== 'closed') {
+      void shutterAudioCtx.close().catch(() => {});
+    }
+    shutterAudioCtx = null;
+  });
+  const playShutterClick = () => {
+    if (soundMode === 'off' || typeof window === 'undefined') return;
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    try {
+      if (!shutterAudioCtx || shutterAudioCtx.state === 'closed') {
+        shutterAudioCtx = new AudioCtx();
+      }
+      const ctx = shutterAudioCtx;
+      if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+      const now = ctx.currentTime;
+      const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.045), ctx.sampleRate);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < ch.length; i++) {
+        const t = i / ctx.sampleRate;
+        const click1 = Math.exp(-t * 160);
+        const click2 = t > 0.018 ? Math.exp(-(t - 0.018) * 190) * 0.7 : 0;
+        ch[i] = (Math.random() * 2 - 1) * (click1 + click2) * 0.22;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 2400;
+      bp.Q.value = 1.2;
+      src.connect(bp);
+      bp.connect(ctx.destination);
+      src.start(now);
+    } catch { /* Shutter audio is best-effort. */ }
+  };
+  const showCameraToast = (msg: string) => {
+    if (!cameraToast) return;
+    cameraToast.textContent = msg;
+    cameraToast.hidden = false;
+    if (cameraToastTimer !== null) window.clearTimeout(cameraToastTimer);
+    cameraToastTimer = window.setTimeout(() => {
+      cameraToast.hidden = true;
+      cameraToastTimer = null;
+    }, 1800);
+  };
+  const setCameraMode = (enabled: boolean, restoreFocus = false) => {
+    if (!demo || !sceneReady || cameraActive === enabled) return;
+    cameraActive = enabled;
+    hero.classList.toggle('is-camera', enabled);
+    cameraToggle?.setAttribute('aria-pressed', String(enabled));
+    dockCameraBtn?.setAttribute('aria-pressed', String(enabled));
+    if (cameraViewfinder) cameraViewfinder.hidden = !enabled;
+    if (enabled) {
+      closeTour(false);
+      if (isAtlasOpen()) setAtlasOpen(false);
+      if (skyOpen) setSkyOpen(false);
+      setSpaceMousePanelOpen(false);
+      demo.setCameraFocalLength(activeFocalMm);
+      syncCameraReadout();
+    } else {
+      demo.setCameraFocalLength(null);
+    }
+    demo.invalidateLabels();
+    invalidateStage?.();
+    if (restoreFocus) (minimalActive ? dockCameraBtn : cameraToggle)?.focus({ preventScroll: true });
+    else if (enabled) cameraShutterBtn?.focus({ preventScroll: true });
+  };
+
+  cameraToggle?.addEventListener('click', () => setCameraMode(!cameraActive, cameraActive));
+  dockCameraBtn?.addEventListener('click', () => setCameraMode(!cameraActive, cameraActive));
+  cameraCloseBtn?.addEventListener('click', () => setCameraMode(false, true));
+  filmLookBtns.forEach((btn) =>
+    btn.addEventListener('click', () => applyFilmLook(parseFilmLook(btn.dataset.filmLook))),
+  );
+  cameraFocalBtns.forEach((btn) =>
+    btn.addEventListener('click', () => {
+      const mm = Number(btn.dataset.cameraFocal);
+      if (mm === 24 || mm === 35 || mm === 50 || mm === 85) applyFocalLength(mm);
+    }),
+  );
+  cameraShutterBtn?.addEventListener('click', async () => {
+    if (!demo || !cameraActive) return;
+    playShutterClick();
+    if (cameraFlash) {
+      cameraFlash.classList.add('is-flashing');
+      window.setTimeout(() => cameraFlash.classList.remove('is-flashing'), 90);
+    }
+    const capturePromise = demo.capturePhoto();
+    invalidateStage?.();
+    const blob = await capturePromise;
+    if (!blob) {
+      showCameraToast(en ? 'Could not save photo' : '保存できませんでした');
+      return;
+    }
+    const filename = buildCaptureFilename(demo.mode === 'campus' ? 'campus' : demo.view, activeFocalMm, activeFilmLook);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    showCameraToast(en ? `Saved ${activeFocalMm}mm PNG` : `${activeFocalMm}mm PNGを保存しました`);
+  });
+
   dockExitBtn?.addEventListener('click', () => setMinimal(false, true));
   rideExitBtn?.addEventListener('click', () => stopRideUI(false, true));
   rideRouteSelect.addEventListener('change', () => {
@@ -3650,6 +3860,7 @@ export async function startHome(driver?: SceneDriver) {
   });
   hero.addEventListener('keydown', (e) => {
     if (cinemaActive) return;
+    if (cameraActive) return;
     if (e.key === 'Escape' && dockSheet) {
       const prevSheet = dockSheet;
       setDockSheet(null);
@@ -4174,6 +4385,7 @@ export async function startHome(driver?: SceneDriver) {
         });
       } else {
         if (minimapTooltip) minimapTooltip.hidden = true;
+        spotCustom.close();
         minimapEl.classList.remove('is-atlas-open');
         if (atlasBackdrop) atlasBackdrop.hidden = true;
         if (minimapAtlasHead) minimapAtlasHead.hidden = true;
@@ -4189,6 +4401,7 @@ export async function startHome(driver?: SceneDriver) {
         }
         atlasTriggerEl = null;
       }
+      dockSpotBtn?.setAttribute('aria-expanded', String(open));
       demo?.invalidateLabels?.();
     };
 

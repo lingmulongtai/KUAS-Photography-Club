@@ -238,6 +238,7 @@ uniform float uVoxelToneAmp;
 uniform float uVoxelHueAmp;
 uniform float uVoxelSeamStrength;
 uniform float uVoxelSnowEnable;
+uniform float uVoxelStripeFade;
 
 vec3 shadeVoxelSurface(
   vec3 baseAlbedo,
@@ -253,13 +254,16 @@ vec3 shadeVoxelSurface(
 ){
   vec3 n = normalize(worldNormal);
   vec3 nLoc = normalize(localNormal);
-  float detail = 1. - smoothstep(.22, .50, fw);
+  // Pre-filter voxel seams and per-voxel hash jitter strictly below Nyquist (fw <= 0.22..0.34)
+  // so grazing roofs, campus hip steps, and roads never produce crawling moire during orbit.
+  vec2 axisDetail = 1. - smoothstep(vec2(.08), vec2(.22), fwv);
+  float detail = min(axisDetail.x, axisDetail.y);
 
-  // Subtle per-voxel micro-variation (even across greedy-merged quads), faded before sub-pixel shimmer.
+  // Subtle per-voxel micro-variation (even across greedy-merged quads), faded well before sub-pixel shimmer.
   vec3 faceCell = vec3(floor(voxelUv), dot(nLoc, vec3(13.7, 29.3, 47.1)));
   float h1 = hash13(faceCell * 1.13 + .37);
   float h2 = hash13(faceCell * 1.71 + 7.13);
-  float varFade = 1. - smoothstep(.50, 1.50, fw);
+  float varFade = 1. - smoothstep(.14, .34, fw);
   float nonEmit = step(abs(signedEmit), .01);
   // Night-only emissive cells (windows/lanterns, signedEmit > 0) read as dark architectural glass
   // or muted washi paper in daylight instead of glowing neon-orange; blend to baseAlbedo at night.
@@ -270,11 +274,20 @@ vec3 shadeVoxelSurface(
   albedo *= 1. + (h1 * 2. - 1.) * uVoxelToneAmp * varFade * nonEmit;
   albedo *= 1. + vec3(.5, 0., -.5) * (h2 * 2. - 1.) * uVoxelHueAmp * varFade * nonEmit;
 
+  // Bandwidth-limited anti-aliasing for high-contrast road paint (crosswalk zebra bars / lane dashes)
+  // when bar width approaches sub-pixel grazing angles: converge smoothly toward road-paint area average.
+  if (uVoxelStripeFade > .5 && nonEmit > .5) {
+    float paintLuma = dot(albedo, vec3(.2126, .7152, .0722));
+    float isBrightPaint = smoothstep(.28, .45, paintLuma);
+    float stripeAtten = smoothstep(.24, .72, fw) * isBrightPaint;
+    albedo = mix(albedo, vec3(.145, .148, .156), stripeAtten * .78);
+  }
+
   // Crisp anti-aliased voxel block seam lines + subtle top-edge sheen on convex voxel rims.
   vec2 cellF = fract(voxelUv);
   vec2 e2 = min(cellF, 1. - cellF);
-  vec2 s2 = 1. - smoothstep(vec2(.032) - fwv, vec2(.032) + fwv, e2);
-  float seam = max(s2.x, s2.y) * detail * uVoxelSeamStrength;
+  vec2 s2 = (1. - smoothstep(vec2(.032) - fwv, vec2(.032) + fwv, e2)) * axisDetail;
+  float seam = max(s2.x, s2.y) * uVoxelSeamStrength;
   float edgeBevel = (1. - smoothstep(vec2(.08) - fwv, vec2(.08) + fwv, e2)).y * detail * step(abs(nLoc.y), .5);
 
   // Preserve open dark-blue/teal canal, river, moat & shallow-sea voxel water in winter snow
@@ -308,11 +321,12 @@ vec3 shadeVoxelSurface(
     lit += mix(uZenith, uHorizon, .55) * fresW * mix(.34, .22, uCity);
   }
 
-  // Local-axis face contrast (preserves MagicaVoxel readability even on rotated Option B buildings).
+  // Local-axis face contrast (preserves MagicaVoxel readability close up, softens gently at grazing sub-pixel step angles).
   float sunT = max(dot(n, uSunDir), 0.) * sh;
   vec3 an = abs(nLoc);
   float faceK = nLoc.y > .5 ? 1.0 : (nLoc.y < -.5 ? .52 : (an.x > .5 ? .86 : .74));
-  lit *= mix(1., faceK, .48 * (1. - .60 * sunT));
+  float faceStrength = mix(.48, .26, smoothstep(.20, .55, fw));
+  lit *= mix(1., faceK, faceStrength * (1. - .60 * sunT));
 
   // Baked 4-neighbor vertex AO: cool sky-tinted chromatic AO in daylight, neutral pockets at night.
   float aoFactor = clamp(ao, .34, 1.);
@@ -376,6 +390,8 @@ export interface CreateVoxelMaterialOptions {
   seamStrength?: number;
   /** Enable winter snow caps on upward voxel faces (default true). */
   snow?: boolean;
+  /** Enable grazing Nyquist attenuation for high-contrast road stripes / crosswalks (default false). */
+  stripeFade?: boolean;
   /** Enable Three.js InstancedMesh support (`instanceMatrix` + optional `instanceColor`). */
   instanced?: boolean;
   /** Render both sides (default false; voxel meshes are closed CCW outward). */
@@ -405,6 +421,7 @@ export function createVoxelMaterial(
     uVoxelHueAmp: { value: opts.hueAmp ?? 0.02 },
     uVoxelSeamStrength: { value: opts.seamStrength ?? 1.0 },
     uVoxelSnowEnable: { value: opts.snow === false ? 0 : 1 },
+    uVoxelStripeFade: { value: opts.stripeFade ? 1 : 0 },
     ...(fadeIn ? { uFadeStart: { value: -999 } } : {}),
   };
 

@@ -22,7 +22,7 @@ export interface ForestLevel {
 const TREE_DEPTHS = [0, 0, 1, 2, 3, 4, 6] as const;
 const CHUNK_SIZES = [144, 288, 576, 1152, 2304, 4608, 9216] as const;
 const LEVEL_LODS = [0, 1, 1, 2, 3, 4, 5] as const;
-const LEVEL_SPREADS = [1.0, 1.25, 1.75, 2.85, 4.3, 6.2, 11.0] as const;
+const LEVEL_SPREADS = [1.0, 1.15, 1.38, 1.85, 2.55, 3.6, 5.8] as const;
 const SPLIT_SPECIES = [true, true, true, true, true, false, false] as const;
 // Limit dense 3D crowns independently of the distant impostor canopy.
 const TIER_OUTERS = [

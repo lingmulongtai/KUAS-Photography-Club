@@ -515,10 +515,10 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
         float homeLateDim = smoothstep(4.5, 7.0, nightHr) * (1.0 - smoothstep(10.5, 12.2, nightHr));
         float shopLateDim = smoothstep(4.2, 6.4, nightHr) * (1.0 - smoothstep(11.0, 13.0, nightHr));
 
-        // Subtle anti-aliased 0.50 m voxel seam texture (faded before aliasing)
+        // Subtle anti-aliased 0.50 m voxel seam texture (faded strictly below Nyquist to prevent orbit moire)
         vec2 vUv = vMeta.xy * 2.0;
         vec2 fwv = fwSafe * 2.0;
-        float seamDetail = 1. - smoothstep(.24, .55, max(fwv.x, fwv.y));
+        float seamDetail = 1. - smoothstep(.08, .22, max(fwv.x, fwv.y));
         vec2 cellF = fract(vUv);
         vec2 e2 = min(cellF, 1. - cellF);
         vec2 s2 = 1. - smoothstep(vec2(.032) - min(fwv, vec2(.03)), vec2(.032) + fwv, e2);
@@ -528,14 +528,14 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
           // Roofs & mechanical penthouses
           if (packed > -1.5) {
             // Stepped kawara / Hokkaido metal / Okinawa akagawara roof courses
-            float ribFade = 1. - smoothstep(.35, 1.15, fw * 2.0);
-            float rib = mix(1., mod(floor(vUv.x), 2.) > .5 ? 1.038 : .962, ribFade * .70);
-            float courseLine = (1. - smoothstep(.04, .09 + fwSafe.y, fract(vMeta.y * 1.6))) * closeFade * step(.5, n.y);
+            float ribFade = 1. - smoothstep(.08, .24, fwv.x);
+            float rib = mix(1., mod(floor(vUv.x), 2.) > .5 ? 1.036 : .964, ribFade * .70);
+            float courseLine = (1. - smoothstep(.04, .09 + fwSafe.y, fract(vMeta.y * 1.6))) * (1. - smoothstep(.10, .28, fwv.y)) * closeFade * step(.5, n.y);
             albedo *= rib * (1. - .07 * courseLine);
-            ao *= n.y > .5 ? 1.0 : .82;
+            ao *= mix(n.y > .5 ? 1.0 : .84, .94, smoothstep(.14, .40, max(fwv.x, fwv.y)));
           } else if (packed > -2.5) {
             // Flat roof waterproof membrane, gravel micro-grain, parapet coping rim & tall-tower helipad
-            float gridFade = 1. - smoothstep(.40, 1.35, fw);
+            float gridFade = 1. - smoothstep(.08, .26, fw);
             float memSeamX = 1. - smoothstep(.02, .05 + fwSafe.x * .42, abs(fract(vMeta.x * .42) - .5));
             float memSeamY = 1. - smoothstep(.02, .05 + fwSafe.y * .42, abs(fract(vMeta.y * .42) - .5));
             float memSeam = max(memSeamX, memSeamY) * closeFade * .55;
@@ -1067,6 +1067,33 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
                   ao *= mix(1.0, mix(winNormY > .70 ? .50 : .64, .88, frameCov), winMask);
                   glassSpecMask = paneCov * 1.02;
                 }
+
+                // Vertical Japanese commercial street signboards (sode-kanban) on lower 2F-5F pilasters
+                if (hasStorefront && vy > shopH + .25 && vy < min(topH - 1.1, 18.5) && closeFade > .02) {
+                  float colSeed = hash12(vec2(bayId.x, seed * 37.1));
+                  if (colSeed > .64) {
+                    float sbX = (1. - smoothstep(.11 - min(fwB.x, .03), .12 + fwB.x, f.x))
+                              * smoothstep(.015, .03 + fwB.x, f.x);
+                    float sbY = smoothstep(.16 - min(fwB.y, .04), .19 + fwB.y, f.y)
+                              * (1. - smoothstep(.84 - min(fwB.y, .04), .87 + fwB.y, f.y));
+                    float sbMask = sbX * sbY * closeFade * (1. - max(tinyX, tinyY));
+                    if (sbMask > .01) {
+                      float palS = fract(colSeed * 19.7 + bayId.y * .37);
+                      vec3 sbCol =
+                        palS < .22 ? vec3(.64, .11, .10) :
+                        palS < .44 ? vec3(.09, .24, .56) :
+                        palS < .66 ? vec3(.78, .74, .66) :
+                        palS < .84 ? vec3(.76, .48, .08) :
+                                     vec3(.09, .42, .24);
+                      albedo = mix(albedo, sbCol, sbMask * .92);
+                      ao = mix(ao, .96, sbMask * .75);
+                      if (uCity > .05) {
+                        float sbDistFade = mix(1.0, .26, smoothstep(220., 950., camDist));
+                        emit += sbCol * (sbMask * .55 * mix(1.0, .28, shopLateDim) * sbDistFade * nightOn);
+                      }
+                    }
+                  }
+                }
               }
             } else {
               // Residential Houses (archKind == 0): two-tone 1F/2F split, horizontal siding/stucco grain,
@@ -1235,19 +1262,29 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
           lit *= compressed / litPeak;
         }
 
-        // View-dependent Fresnel sky reflection + crisp solar glint on architectural glass windows
-        if (glassSpecMask > .001 && uCity < .99) {
+        // View-dependent Fresnel sky & sunlit cloud reflections + crisp solar/lunar glints on glass towers
+        if (glassSpecMask > .001) {
           vec3 viewW = normalize(vWorld - cameraPosition);
           float ndotv = clamp(dot(-viewW, n), 0., 1.);
           float omv = 1. - ndotv;
           float omv2 = omv * omv;
-          float fres = .08 + .62 * (omv2 * omv2 * omv);
+          float fres = .12 + .70 * (omv2 * omv2 * omv);
           vec3 reflDir = reflect(viewW, n);
+          float reflElev = reflDir.y;
           reflDir.y = clamp(reflDir.y + .06, .01, 1.);
           vec3 rNorm = normalize(reflDir);
           vec3 skyRefl = skyColor(rNorm);
-          float sunGlint = pow(max(dot(rNorm, uSunDir), 0.), 64.) * .55 * sh;
-          lit += (skyRefl * fres * .46 + uSunLight * sunGlint) * glassSpecMask * (1. - uCity);
+          // Crisp reflected cloud bands (weather-aware) & urban horizon bounce on modern daytime glass facades
+          vec2 cUv = rNorm.xz / max(rNorm.y + .18, .18) * 2.15 + vec2(uTime * .0025, 0.);
+          float cBand = smoothstep(.42, .78, vnoise(cUv) * .62 + vnoise(cUv * 2.4 + 5.7) * .38)
+                      * smoothstep(.03, .30, rNorm.y);
+          float cloudReflAmt = mix(.16, .48, clamp(uCloudShadowCover, 0., 1.));
+          skyRefl = mix(skyRefl, mix(uCloudLight * .96 + uHorizon * .24, uHorizon * .42, uCity), cBand * cloudReflAmt);
+          skyRefl = mix(skyRefl, uHorizon * .46 + vec3(.032, .038, .046), (1. - smoothstep(-.06, .06, reflElev)) * .58);
+          float dayBoost = 1. - uCity;
+          float sunGlint = pow(max(dot(rNorm, uSunDir), 0.), 52.) * .68 * sh * dayBoost;
+          float moonGlint = pow(max(dot(rNorm, uMoonDir), 0.), 64.) * 1.25 * uCity;
+          lit += (skyRefl * fres * mix(.22, .62, dayBoost) + uSunLight * sunGlint + uMoonLight * moonGlint) * glassSpecMask;
         }
 
         gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.);
@@ -1383,6 +1420,31 @@ function createNationwideRibbonMaterial(
               // Standard 2-lane street: crisp dashed white centerline
               float centerDash = (1. - smoothstep(.065 - min(aaX, .04), .065 + aaX, absAcross)) * dashMask * lineFade;
               baseCol = mix(baseCol, paintWhite, centerDash * .82);
+            }
+
+            // Procedural Japanese zebra crosswalks (oudan-hodou) & left-hand-traffic stop bars on surface urban avenues
+            // Excludes motorways / elevated viaduct bridges (halfW >= 7.2 m) while covering 2-lane & 4-lane city streets.
+            if (halfW >= 4.1 && halfW < 7.2) {
+              float xwFade = (1. - smoothstep(260., 760., camDist)) * (1. - smoothstep(.16, .55, fwX));
+              if (xwFade > .005) {
+                float blockAlong = fract(along / 48.0) * 48.0;
+                float xwY = smoothstep(2.0 - aaY, 2.0 + aaY, blockAlong)
+                          * (1. - smoothstep(5.8 - aaY, 5.8 + aaY, blockAlong));
+                float xwSpan = 1. - smoothstep(edgeLinePos - .24 - aaX, edgeLinePos - .14 + aaX, absAcross);
+                float stripeF = fract((across + .45) / .90);
+                float stripeBar = smoothstep(.24 - min(fwX, .12), .26 + fwX, stripeF)
+                                * (1. - smoothstep(.74 - min(fwX, .12), .76 + fwX, stripeF));
+                float xwMask = xwY * xwSpan * stripeBar * xwFade;
+                // +across is right of +along; Japan left-hand traffic places stop bars on -across for +along and +across for -along.
+                float stopFwd = smoothstep(.25 - aaY, .35 + aaY, blockAlong)
+                              * (1. - smoothstep(.65 - aaY, .75 + aaY, blockAlong))
+                              * smoothstep(.20, .35 + aaX, -across) * xwSpan;
+                float stopRev = smoothstep(7.05 - aaY, 7.15 + aaY, blockAlong)
+                              * (1. - smoothstep(7.45 - aaY, 7.55 + aaY, blockAlong))
+                              * smoothstep(.20, .35 + aaX, across) * xwSpan;
+                float markMask = clamp(max(xwMask, max(stopFwd, stopRev) * xwFade), 0., 1.);
+                baseCol = mix(baseCol, paintWhite * 1.06, markMask * .86);
+              }
             }
           }
         } else if (vKind >= .5 && vKind < 1.5 && n.y > .5 && halfW > .2) {
@@ -2419,28 +2481,38 @@ export function createNationwideCity(
   }
 
   const aerialRgb: [number, number, number] = [0, 0, 0];
-  function tintCommercialBuildings(tile: CompiledMvtVoxelTile): void {
+  function tintBuildingsFromAerial(tile: CompiledMvtVoxelTile): void {
     const { buildingEnds, colliders, buildings: { colors, meta } } = tile;
     if (!opts.sampleAerialRgb || !buildingEnds) return;
     for (let i = 0; i < buildingEnds.length; i++) {
       const start = i ? buildingEnds[i - 1] : 0;
       const end = buildingEnds[i];
-      const kind = Math.floor(meta[start * 4 + 3]);
-      if ((kind !== 1 && kind !== 2) || start >= end) continue;
+      if (start >= end) continue;
       if (!opts.sampleAerialRgb(colliders[i * 6], colliders[i * 6 + 1], aerialRgb)) continue;
       const [rawR, rawG, rawB] = aerialRgb;
       const luma = 0.2126 * rawR + 0.7152 * rawG + 0.0722 * rawB;
-      if (!(luma > 0.065 && luma < 0.84 && Math.min(rawR, rawG, rawB) >= 0 && Math.max(rawR, rawG, rawB) <= 1)) continue;
-      if (rawG > rawR * 1.13 && rawG > rawB * 1.18) continue;
-      const liftedR = clamp(luma + (rawR - luma) * 1.38, 0, 1);
-      const liftedG = clamp(luma + (rawG - luma) * 1.38, 0, 1);
-      const liftedB = clamp(luma + (rawB - luma) * 1.38, 0, 1);
+      if (!(luma > 0.055 && luma < 0.86 && Math.min(rawR, rawG, rawB) >= 0 && Math.max(rawR, rawG, rawB) <= 1)) continue;
+      // Reject dark olive tree foliage while preserving genuine green/teal waterproofed & metal roofs
+      if (rawG > rawR * 1.16 && rawG > rawB * 1.48 && luma < 0.22) continue;
+      const liftedR = clamp(luma + (rawR - luma) * 1.44, 0, 1);
+      const liftedG = clamp(luma + (rawG - luma) * 1.44, 0, 1);
+      const liftedB = clamp(luma + (rawB - luma) * 1.44, 0, 1);
       aerialRgb[0] = liftedR;
       aerialRgb[1] = liftedG;
       aerialRgb[2] = liftedB;
       for (let v = start; v < end; v++) {
         const role = meta[v * 4 + 3];
-        const mix = role > -2.5 && role < -1.5 ? 0.64 : role >= 1 && role < 3 ? 0.28 : 0;
+        // Flat roofs (-2.5..-1.5): 72%, pitched roofs (-1.5..-0.5): 56%, commercial/tall walls (1..3): 34%, residential walls (0..1): 22%
+        const mix =
+          role > -2.5 && role < -1.5
+            ? 0.72
+            : role > -1.5 && role < -0.5
+              ? 0.56
+              : role >= 1 && role < 3
+                ? 0.34
+                : role >= 0 && role < 1
+                  ? 0.22
+                  : 0;
         if (!mix) continue;
         for (let c = 0; c < 3; c++) {
           const k = v * 3 + c;
@@ -2473,7 +2545,7 @@ export function createNationwideCity(
 
     // Bonus #2: Low-quality distant small-building simplification (never touches near/underfoot/preloaded landing zone!)
     const minProtectedDist = skipRangeCheck ? 0 : Math.min(distToEyeTiles, distToCamTiles);
-    tintCommercialBuildings(rawTile);
+    tintBuildingsFromAerial(rawTile);
     const simplifiedRes = simplifyLowTierDistantCityTile(rawTile, currentTier, minProtectedDist);
     const tile = simplifiedRes.tile;
     if (simplifiedRes.culledCount > 0) {

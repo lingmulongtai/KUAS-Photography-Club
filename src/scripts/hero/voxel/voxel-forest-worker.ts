@@ -23,8 +23,8 @@ export const INV_SCALE_Y = 1 / SCALE_Y_MAX;
 
 // Stand-level conifer radius widens toward broadleaf footprint because each far
 // instance represents an entire grove rather than a single narrow cedar trunk.
-export const CEDAR_BASE_RADIUS = [2.6, 2.6, 3.2, 3.8, 4.0, 4.1, 4.2] as const;
-export const LEVEL_HEIGHT_SCALE = [1, 1, 1.06, 1.16, 1.28, 1.42, 1.55] as const;
+export const CEDAR_BASE_RADIUS = [2.6, 2.6, 3.0, 3.4, 3.6, 3.7, 3.8] as const;
+export const LEVEL_HEIGHT_SCALE = [1.0, 1.02, 1.12, 1.32, 1.62, 2.05, 2.65] as const;
 
 // Bamboo grove zones in Kyoto (Arashiyama/Sagano, Muko/Rakusai, Fushimi, Kodai-ji).
 const BAMBOO_GROVES: readonly [lat: number, lon: number, radius: number, share: number][] = [

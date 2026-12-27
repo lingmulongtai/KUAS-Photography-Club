@@ -388,8 +388,8 @@ export function createSunShadow(
       const softDue = softDirty && now - lastRender >= softInterval;
       if (!dirty && !softDue && alignment > Math.cos(0.0012)) return;
       // During active flight, pace region-shift shadow redraws to at most once every 1.4 s
-      // unless the sun itself jumped significantly (> 2 deg) or no shadow map exists yet.
-      if (fastFlight && lastRender > 0 && now - lastRender < 1400 && alignment > Math.cos(2 * Math.PI / 180)) {
+      // unless the sun itself jumped significantly (> 2 deg), no shadow map exists yet, or tier resized the target.
+      if (fastFlight && lastRender > 0 && target.width === shadowSize && now - lastRender < 1400 && alignment > Math.cos(2 * Math.PI / 180)) {
         return;
       }
       // Small movements can reuse a recent map. A time-slider jump needs the

@@ -2001,7 +2001,7 @@ export function createVoxelForest(
     }
     vec2 aspectScaleXZ(float z){
       float q = floor(z * 6. + .5) / 6.;
-      return vec2(mix(.84, 1.18, q), mix(1.18, .84, q));
+      return vec2(mix(.92, 1.08, q), mix(1.08, .92, q));
     }
   `;
 
@@ -2955,11 +2955,11 @@ export function createVoxelForest(
     indices: number[] | null;
   };
 
-  const repackExtraBuckets = () => {
+  const repackExtraBuckets = (moveDist = EXTRA_REPACK_MOVE_DIST) => {
     const nowMs = performance.now();
     const useNearDistanceCull = impostorAtlas !== null;
-    // Include max 1.1x transition stagger + repack move hysteresis + safety pad so trees enter 3D before crossing handoff.
-    const nearCullDist = extraNearOuter * 1.1 + EXTRA_REPACK_MOVE_DIST + 16;
+    // Include max 1.1x transition stagger + active repack move hysteresis + safety pad so trees enter 3D before crossing handoff.
+    const nearCullDist = extraNearOuter * 1.1 + Math.max(EXTRA_REPACK_MOVE_DIST, moveDist) + 16;
     const nearCullDistSq = nearCullDist * nearCullDist;
 
     for (let bi = 0; bi < extraBuckets.length; bi++) {
@@ -3146,7 +3146,7 @@ export function createVoxelForest(
     extraPackEyeX = x;
     extraPackEyeZ = z;
     extraEyeInitialized = true;
-    repackExtraBuckets();
+    repackExtraBuckets(moveDist);
   };
 
   if (extra.length > 0) {
