@@ -310,7 +310,7 @@ export async function startHome(driver?: SceneDriver) {
     skyOpen = open;
     hero.classList.toggle('is-sky-open', skyOpen);
     skyToggle.setAttribute('aria-expanded', String(skyOpen));
-    if (skyOpen && mobileExplore.matches && !hero.classList.contains('is-exploring') && window.scrollY > 40) {
+    if (skyOpen && mobileExplore.matches && !hero.classList.contains('is-exploring') && !hero.classList.contains('is-flying') && window.scrollY > 40) {
       window.scrollTo({ top: 0, behavior: motion.matches ? 'instant' : 'smooth' });
     }
     if (skyOpen) {
@@ -2536,7 +2536,7 @@ export async function startHome(driver?: SceneDriver) {
             updateExploreGuide();
             card.hidden = true;
             spotCard.hidden = true;
-            if (mobileExplore.matches && window.scrollY > 4) hero.scrollIntoView({ block: 'start', behavior: 'instant' });
+            if ((mobileExplore.matches || window.innerHeight <= 500) && window.scrollY > 4) hero.scrollIntoView({ block: 'start', behavior: 'instant' });
             const t = demo?.getTelemetry();
             if (t) renderTelemetry(t);
           } else {

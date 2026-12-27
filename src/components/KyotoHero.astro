@@ -2399,7 +2399,7 @@ const kuasGalleryHref =
     width: 286px;
     max-width: 360px;
   }
-  .hero.is-sky-open .hero-inner { z-index: 6; }
+  .hero.is-sky-open .hero-inner { z-index: 30; }
   .hero.is-sky-open .sky-chip {
     display: grid;
     position: absolute;
@@ -2922,15 +2922,15 @@ const kuasGalleryHref =
     color: var(--sketch-accent);
   }
 
-  .hero[data-view='campus']:not(.is-exploring) .hero-inner,
-  .hero[data-view='spot']:not(.is-exploring) .hero-inner {
+  .hero[data-view='campus']:not(.is-exploring):not(.is-flying):not(.is-riding) .hero-inner,
+  .hero[data-view='spot']:not(.is-exploring):not(.is-flying):not(.is-riding) .hero-inner {
     opacity: 0;
     transform: translateY(12px);
     pointer-events: none;
   }
 
-  .hero[data-view='campus']:not(.is-exploring) .hero-inner *,
-  .hero[data-view='spot']:not(.is-exploring) .hero-inner * {
+  .hero[data-view='campus']:not(.is-exploring):not(.is-flying):not(.is-riding) .hero-inner *,
+  .hero[data-view='spot']:not(.is-exploring):not(.is-flying):not(.is-riding) .hero-inner * {
     pointer-events: none;
   }
 
@@ -3544,8 +3544,8 @@ const kuasGalleryHref =
       height: 112px;
     }
 
-    .hero[data-view='campus']:not(.is-exploring) .hero-inner,
-    .hero[data-view='spot']:not(.is-exploring) .hero-inner {
+    .hero[data-view='campus']:not(.is-exploring):not(.is-flying):not(.is-riding) .hero-inner,
+    .hero[data-view='spot']:not(.is-exploring):not(.is-flying):not(.is-riding) .hero-inner {
       opacity: 0.15;
     }
 
@@ -4513,16 +4513,19 @@ const kuasGalleryHref =
     display: none;
   }
   .hero.is-flying .hero-inner {
-    z-index: 6;
+    z-index: 8;
   }
   .hero.is-flying .sky-toggle {
     bottom: calc(var(--flight-hud-bottom, max(44px, env(safe-area-inset-bottom, 0px) + 40px)) + var(--flight-hud-h, 48px) + 10px);
-    z-index: 6;
+    z-index: 8;
+    pointer-events: auto;
   }
   .hero.is-flying.is-sky-open .sky-chip {
     bottom: calc(var(--flight-hud-bottom, max(44px, env(safe-area-inset-bottom, 0px) + 40px)) + var(--flight-hud-h, 48px) + 56px);
+    z-index: 30;
     max-height: calc(100svh - 190px);
     overflow-y: auto;
+    pointer-events: auto;
   }
   .hero.is-flying .telemetry-rail:not(:empty) { display: block; }
 
@@ -4564,7 +4567,7 @@ const kuasGalleryHref =
     .hero.is-flying .bird-brake-btn {
       bottom: calc(max(12px, env(safe-area-inset-bottom, 0px) + 8px) + 52px);
     }
-    .hero.is-flying .sky-toggle {
+    .hero.is-flying:not(.is-minimal) .sky-toggle {
       display: inline-flex;
       position: absolute;
       right: max(10px, env(safe-area-inset-right, 0px));
@@ -4572,15 +4575,18 @@ const kuasGalleryHref =
       min-height: 40px;
       padding: 6px 10px;
       margin: 0;
-      z-index: 6;
+      z-index: 8;
+      pointer-events: auto;
     }
     .hero.is-flying.is-sky-open .sky-toggle { display: none; }
     .hero.is-flying.is-sky-open .sky-chip {
       bottom: calc(max(12px, env(safe-area-inset-bottom, 0px) + 8px) + var(--flight-hud-h, 52px) + 8px);
+      z-index: 30;
       padding: 11px 13px;
       gap: 3px;
-      max-height: calc(100dvh - 196px);
+      max-height: calc(100dvh - max(12px, env(safe-area-inset-bottom, 0px) + 8px) - var(--flight-hud-h, 52px) - 24px);
       overflow-y: auto;
+      pointer-events: auto;
     }
     .hero.is-flying .bird-hud {
       right: max(10px, env(safe-area-inset-right, 0px));
@@ -5305,10 +5311,41 @@ const kuasGalleryHref =
     .spot-works-link { font-size: 11px; gap: 4px; }
   }
 
-  @media (max-height: 460px) {
+  @media (max-height: 500px) {
+    .hero.is-flying {
+      height: 100svh;
+      height: 100dvh;
+      min-height: 300px;
+    }
+    .hero.is-flying .bird-hud {
+      bottom: max(10px, env(safe-area-inset-bottom, 0px) + 6px);
+    }
+    .hero.is-flying:not(.is-minimal) .sky-toggle {
+      bottom: calc(max(10px, env(safe-area-inset-bottom, 0px) + 6px) + var(--flight-hud-h, 48px) + 8px);
+      z-index: 8;
+      pointer-events: auto;
+    }
+    .hero.is-flying.is-sky-open .sky-toggle { display: none; }
     .hero.is-sky-open .sky-chip {
-      max-height: calc(100dvh - 76px);
+      max-height: calc(100dvh - 24px);
       overflow-y: auto;
+    }
+    .hero.is-flying.is-sky-open .sky-chip {
+      position: fixed;
+      left: max(12px, env(safe-area-inset-left, 0px));
+      right: max(12px, env(safe-area-inset-right, 0px));
+      bottom: max(8px, env(safe-area-inset-bottom, 0px) + 6px);
+      z-index: 30;
+      width: auto;
+      max-width: 480px;
+      margin: 0 auto;
+      padding: 10px 14px;
+      gap: 3px;
+      max-height: calc(100dvh - 16px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      transform: none;
+      pointer-events: auto;
     }
     :global(.cs-quality .cs-menu) {
       max-height: min(220px, calc(100dvh - 110px));
