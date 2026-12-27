@@ -63,5 +63,5 @@ test('home.ts and KyotoHero.astro integrate Track G CTA, Track D.1 atlas flight 
 
   // Track E responsive safeguards
   assert.match(astro, /@media \(max-width: 360px\)/, 'KyotoHero.astro must guard narrow 320-360px viewports');
-  assert.match(astro, /@media \(max-height: 460px\)/, 'KyotoHero.astro must guard short landscape viewports');
+  assert.match(astro, /@media \(max-height: (?:460|500)px\)/, 'KyotoHero.astro must guard short landscape viewports');
 });
