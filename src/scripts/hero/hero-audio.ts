@@ -1422,6 +1422,10 @@ function getAudioContextCtor(): AudioContextCtor | null {
 /**
  * Cooperatively generate a seamless loopable pink- or white-noise AudioBuffer in small time slices
  * so unlocking audio on a user click never stalls the main thread on slow mobile CPUs.
+ *
+ * Uses filter warm-up (pink), sub-20 Hz wander removal, and a true overlap-add equal-power
+ * crossfade (synthesizing `fade` continuation samples past `length - 1` and folding them into
+ * `[0, fade)` via sin/cos) so the loop boundary has zero step discontinuity and zero -3 dB dip.
  */
 function buildNoiseBufferAsync(
   ctx: AudioContext,
@@ -1430,46 +1434,62 @@ function buildNoiseBufferAsync(
   isCancelled: () => boolean,
   onReady: (buf: AudioBuffer) => void,
 ): void {
-  const length = Math.max(1, Math.floor(ctx.sampleRate * seconds));
-  const buf = ctx.createBuffer(1, length, ctx.sampleRate);
+  const sr = Math.max(8000, Number.isFinite(ctx.sampleRate) ? ctx.sampleRate : 48000);
+  const length = Math.max(1, Math.floor(sr * seconds));
+  const buf = ctx.createBuffer(1, length, sr);
   const data = buf.getChannelData(0);
   let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+  let hpPrevIn = 0;
+  let hpPrevOut = 0;
+  const hpAlpha = Math.exp((-2 * Math.PI * 22) / sr);
   let seed = pink ? 0x51a7c3 : 0x9b2d17;
+  const nextSample = (): number => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const white = (seed / 0xffffffff) * 2 - 1;
+    if (!pink) return white * 0.55;
+    b0 = 0.99886 * b0 + white * 0.0555179;
+    b1 = 0.99332 * b1 + white * 0.0750759;
+    b2 = 0.96900 * b2 + white * 0.1538520;
+    b3 = 0.86650 * b3 + white * 0.3104856;
+    b4 = 0.55000 * b4 + white * 0.5329522;
+    b5 = -0.7616 * b5 - white * 0.0168980;
+    const raw = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.082;
+    b6 = white * 0.115926;
+    // Remove sub-22 Hz random-walk wander so long pink loops have uniform broadband energy without periodic lumps.
+    const hp = hpAlpha * (hpPrevOut + raw - hpPrevIn);
+    hpPrevIn = raw;
+    hpPrevOut = hp;
+    return hp;
+  };
+  // Pre-warm pink filter state so sample 0 begins at steady-state energy rather than ramping up from zero.
+  if (pink) {
+    for (let w = 0; w < 2048; w++) nextSample();
+  }
   let i = 0;
-  const CHUNK = 8192;
+  const CHUNK = 96000;
 
   const step = () => {
     if (isCancelled()) return;
     const end = Math.min(length, i + CHUNK);
-    if (!pink) {
-      for (; i < end; i++) {
-        seed = (seed * 1664525 + 1013904223) >>> 0;
-        data[i] = ((seed / 0xffffffff) * 2 - 1) * 0.55;
-      }
-    } else {
-      for (; i < end; i++) {
-        seed = (seed * 1664525 + 1013904223) >>> 0;
-        const white = (seed / 0xffffffff) * 2 - 1;
-        b0 = 0.99886 * b0 + white * 0.0555179;
-        b1 = 0.99332 * b1 + white * 0.0750759;
-        b2 = 0.96900 * b2 + white * 0.1538520;
-        b3 = 0.86650 * b3 + white * 0.3104856;
-        b4 = 0.55000 * b4 + white * 0.5329522;
-        b5 = -0.7616 * b5 - white * 0.0168980;
-        data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.075;
-        b6 = white * 0.115926;
-      }
+    for (; i < end; i++) {
+      data[i] = nextSample();
     }
     if (i < length) {
       setTimeout(step, 0);
       return;
     }
-    // Crossfade loop ends (last ~8% blended into first ~8%) so loops never click.
-    const fade = Math.min(Math.floor(length * 0.08), Math.floor(ctx.sampleRate * 0.12));
-    for (let k = 0; k < fade; k++) {
-      const t = k / fade;
-      const tail = length - fade + k;
-      data[k] = data[k] * t + data[tail] * (1 - t);
+    // True overlap-add equal-power wrap: continue generating `fade` tail samples right past
+    // `length - 1` and fold them into `[0, fade)` with sin/cos weights so:
+    // - `data[0] === tail[0]` (exact sample-continuous continuation of `data[length - 1]`)
+    // - `sin²(θ) + cos²(θ) === 1` (constant RMS loudness, zero -3 dB dip across the seam).
+    const fade = Math.min(Math.floor(length * 0.08), Math.floor(sr * 0.25));
+    if (fade > 1) {
+      const halfPi = Math.PI * 0.5;
+      for (let k = 0; k < fade; k++) {
+        const tailSample = nextSample();
+        const angle = (k / fade) * halfPi;
+        data[k] = data[k] * Math.sin(angle) + tailSample * Math.cos(angle);
+      }
     }
     if (!isCancelled()) onReady(buf);
   };
@@ -1617,11 +1637,22 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
   const canPlay = () => !disposed && !hidden && mode !== 'off' && ctx !== null && ctx.state === 'running';
   const canScheduleOneShot = () => !disposed && !hidden && mode !== 'off' && ctx !== null && masterGain !== null;
 
-  const makeLoopedNoise = (ac: AudioContext, buf: AudioBuffer) => {
+  let noiseBedIndex = 0;
+  const makeLoopedNoise = (ac: AudioContext, buf: AudioBuffer, playbackRate = 1) => {
     const src = ac.createBufferSource();
     src.buffer = buf;
     src.loop = true;
-    src.start();
+    if (src.playbackRate && playbackRate !== 1) {
+      src.playbackRate.value = playbackRate;
+    }
+    const idx = noiseBedIndex++;
+    const dur = Number.isFinite(buf.duration) ? buf.duration : 0;
+    if (dur > 0.25) {
+      const offset = ((idx * 0.6180339887) % 1) * dur;
+      src.start(0, offset);
+    } else {
+      src.start();
+    }
     return src;
   };
 
@@ -1629,8 +1660,8 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     if (baseGraphReady || disposed || ctx !== ac || !pinkBuffer || !whiteBuffer) return;
     baseGraphReady = true;
 
-    // 1. City & Sky Ambience
-    const citySrc = makeLoopedNoise(ac, pinkBuffer);
+    // 1. City & Sky Ambience (mutually detuned rates + golden-ratio offsets prevent phase-locked loops)
+    const citySrc = makeLoopedNoise(ac, pinkBuffer, 0.967);
     cityFilter = ac.createBiquadFilter();
     cityFilter.type = 'lowpass';
     cityFilter.frequency.value = 260;
@@ -1641,7 +1672,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     cityFilter.connect(cityGain);
     cityGain.connect(master);
 
-    const breezeSrc = makeLoopedNoise(ac, pinkBuffer);
+    const breezeSrc = makeLoopedNoise(ac, pinkBuffer, 1.031);
     breezeFilter = ac.createBiquadFilter();
     breezeFilter.type = 'bandpass';
     breezeFilter.frequency.value = 420;
@@ -1657,7 +1688,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     const eagleOut: AudioNode = eaglePanner ?? master;
     if (eaglePanner) eaglePanner.connect(master);
 
-    const ewSrc = makeLoopedNoise(ac, pinkBuffer);
+    const ewSrc = makeLoopedNoise(ac, pinkBuffer, 1.0);
     eagleWindFilter = ac.createBiquadFilter();
     eagleWindFilter.type = 'bandpass';
     eagleWindFilter.frequency.value = 340;
@@ -1668,7 +1699,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     eagleWindFilter.connect(eagleWindGain);
     eagleWindGain.connect(eagleOut);
 
-    const edSrc = makeLoopedNoise(ac, whiteBuffer);
+    const edSrc = makeLoopedNoise(ac, whiteBuffer, 0.983);
     eagleDiveFilter = ac.createBiquadFilter();
     eagleDiveFilter.type = 'bandpass';
     eagleDiveFilter.frequency.value = 950;
@@ -2075,9 +2106,9 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     const startBuffers = () => {
       hydrateTimer = null;
       if (isCancelled()) return;
-      buildNoiseBufferAsync(ac, 1.2, true, isCancelled, (pink) => {
+      buildNoiseBufferAsync(ac, 5.3, true, isCancelled, (pink) => {
         pinkBuffer = pink;
-        buildNoiseBufferAsync(ac, 0.9, false, isCancelled, (white) => {
+        buildNoiseBufferAsync(ac, 3.7, false, isCancelled, (white) => {
           whiteBuffer = white;
           wireBaseGraph(ac, master);
         });
@@ -2110,11 +2141,11 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       masterTone.frequency.value = 11200;
       masterTone.Q.value = 0.5;
       const limiter = ac.createDynamicsCompressor();
-      limiter.threshold.value = -10;
-      limiter.knee.value = 14;
-      limiter.ratio.value = 6;
-      limiter.attack.value = 0.005;
-      limiter.release.value = 0.14;
+      limiter.threshold.value = -6;
+      limiter.knee.value = 16;
+      limiter.ratio.value = 4;
+      limiter.attack.value = 0.008;
+      limiter.release.value = 0.16;
       master.connect(masterTone);
       masterTone.connect(limiter);
       limiter.connect(ac.destination);
@@ -2316,38 +2347,39 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     src.stop(t0 + opts.dur + 0.04);
   };
 
-  /** Trigger a realistic large-raptor wingbeat downstroke (deep air displacement + layered primary feather slap). */
+  /** Trigger a realistic large-raptor wingbeat downstroke (smooth air displacement + primary feather rush without limiter pumping). */
   const triggerWingbeat = (strength: number, boost: number) => {
     if (!canPlay() || !ctx) return;
     const s = clamp(strength, 0.15, 1);
     const dest = eaglePanner ?? masterGain!;
-    // Core wing-surface air rush (low-mid swoosh)
+    const jitter = 0.94 + Math.random() * 0.12;
+    // Core wing-surface air rush (low-mid swoosh, balanced so sustained high-speed wind never ducks)
     playNoiseBurst({
       pink: true,
-      dur: 0.21 + s * 0.08,
-      gain: 0.15 + s * 0.22 + boost * 0.08,
+      dur: 0.22 + s * 0.07,
+      gain: 0.11 + s * 0.14 + boost * 0.04,
       filterType: 'bandpass',
-      startFreq: 165 + boost * 65,
-      endFreq: 420 + s * 150 + boost * 120,
-      q: 1.15,
-      attack: 0.036,
+      startFreq: (170 + boost * 60) * jitter,
+      endFreq: (410 + s * 140 + boost * 105) * jitter,
+      q: 1.05,
+      attack: 0.042,
       dest,
     });
     // Subtle primary-feather tip air shear (crisp organic rustle)
     playNoiseBurst({
       pink: false,
       delay: 0.018,
-      dur: 0.12 + s * 0.04,
-      gain: 0.022 + s * 0.028 + boost * 0.015,
+      dur: 0.11 + s * 0.04,
+      gain: 0.018 + s * 0.022 + boost * 0.012,
       filterType: 'bandpass',
-      startFreq: 980 + boost * 220,
-      endFreq: 520,
-      q: 1.8,
-      attack: 0.018,
+      startFreq: (960 + boost * 200) * jitter,
+      endFreq: 520 * jitter,
+      q: 1.7,
+      attack: 0.02,
       dest,
     });
-    // Deep low-frequency air-displacement thump beneath the downstroke
-    playTone(76 + boost * 14, 0, 0.125, 0.055 * s, 'sine', 36, { dest, attackSec: 0.008 });
+    // Soft low-frequency air-displacement puff beneath the downstroke (gentle attack prevents hard percussive thump)
+    playTone((74 + boost * 12) * jitter, 0, 0.12, 0.030 * s, 'sine', 38, { dest, attackSec: 0.016 });
   };
 
   const triggerThunderRumble = () => {
@@ -3119,10 +3151,14 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
         _eagleInputScratch.gLoad = undefined;
       }
       const ep = computeEagleAudioParams(_eagleInputScratch, _eagleParamsScratch);
-      eagleWindGain?.gain.setTargetAtTime(ep.windGain, now, tau);
-      eagleWindFilter?.frequency.setTargetAtTime(ep.windFreq, now, tau);
-      eagleDiveGain?.gain.setTargetAtTime(ep.diveGain, now, tau);
-      eagleDiveFilter?.frequency.setTargetAtTime(ep.diveFreq, now, tau);
+      // Ultra-gentle incommensurate airflow modulation keeps continuous high-speed rushing wind organic without drops
+      const eagleAirMod =
+        1 + 0.032 * Math.sin(leafGustPhase * 0.67) + 0.020 * Math.sin(leafGustPhase * 1.73 + 1.1);
+      const eagleFreqMod = 1 + 0.024 * Math.sin(leafGustPhase * 0.51 + 0.4);
+      eagleWindGain?.gain.setTargetAtTime(clamp(ep.windGain * eagleAirMod, 0, 0.39), now, tau);
+      eagleWindFilter?.frequency.setTargetAtTime(clamp(ep.windFreq * eagleFreqMod, 180, 2200), now, tau);
+      eagleDiveGain?.gain.setTargetAtTime(clamp(ep.diveGain * eagleAirMod, 0, 0.23), now, tau);
+      eagleDiveFilter?.frequency.setTargetAtTime(clamp(ep.diveFreq * eagleFreqMod, 500, 2300), now, tau);
       eagleDiveFilter?.Q.setTargetAtTime(ep.diveQ, now, tau);
       if (ep.thermalGain > 0.001) ensureEagleThermalBranch();
       if (eagleThermalBranchReady) {
