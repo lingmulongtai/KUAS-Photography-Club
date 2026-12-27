@@ -5312,11 +5312,16 @@ const kuasGalleryHref =
   }
 
   @media (max-height: 500px) {
+    :global(body:has(.hero.is-flying.explore-stage-visible:not(.is-tour-step-2)) .site-header.overlay:not(.open)) {
+      display: none;
+    }
     .hero.is-flying {
       height: 100svh;
       height: 100dvh;
       min-height: 300px;
     }
+    .hero.is-flying .views { top: calc(env(safe-area-inset-top, 0px) + 8px); }
+    .hero.is-flying .spot-nav { top: calc(env(safe-area-inset-top, 0px) + 55px); }
     .hero.is-flying .bird-hud {
       bottom: max(10px, env(safe-area-inset-bottom, 0px) + 6px);
     }
