@@ -72,6 +72,7 @@ export function buildClouds(
     uSubpixelScale: { value: new THREE.Vector2(1, 1) },
     uSubpixelOffset: { value: new THREE.Vector2(0, 0) },
     uTemporalJitter: { value: 0 },
+    uDepthJitterUv: { value: new THREE.Vector2(0, 0) },
   } : null;
   const uniforms = v2Uniforms ? { ...baseUniforms, ...v2Uniforms } : baseUniforms;
   const columns = createCloudColumns(uniforms, columnOptions);
@@ -541,6 +542,9 @@ export function buildClouds(
       v2Uniforms.uV2SunSteps.value = tier >= 3 ? 5 : 4;
       const path = noiseV2.noteTier(tier);
       syncNoiseBindings(path, false);
+    },
+    setDepthJitterUv(offset: THREE.Vector2) {
+      if (v2Uniforms) v2Uniforms.uDepthJitterUv.value = offset;
     },
     setColumnSize(width: number, height: number) {
       columns.setSize(width, height);

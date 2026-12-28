@@ -15,6 +15,7 @@ import {
   type WarmupPriority,
   type WarmupProgressListener,
 } from './shader-compile.ts';
+import { createTaaPass, type TaaQualityConfig } from './taa.ts';
 
 export interface CreatePostOptions {
   /** Shared sliced shader warmup instance so post and shadow share one time-sliced queue on non-KHR devices. */
@@ -72,6 +73,7 @@ export interface StarburstFusedLike {
 export interface StarburstPostLike {
   readonly extractPass: Pass;
   readonly compositePass: Pass;
+  setDepthTexture?(depth: THREE.DepthTexture | null): void;
   setSceneSources?(
     sceneTex: THREE.Texture | null,
     overlayTex: THREE.Texture | null,
@@ -91,12 +93,14 @@ export interface SunRaysFusedLike {
 }
 
 export interface SunRaysPassLike extends Pass {
+  setDepthTexture?(texture: THREE.Texture | null): void;
   setFusedComposite?(enabled: boolean): void;
   getFusedOutput?(): SunRaysFusedLike;
 }
 
 export interface SunRaysPostLike {
   readonly pass: SunRaysPassLike;
+  setDepthTexture?(texture: THREE.Texture | null): void;
   setFusedComposite?(enabled: boolean): void;
   getFusedOutput?(): SunRaysFusedLike;
 }
@@ -462,6 +466,7 @@ const FinishShader = {
 
     uHasSunRays: { value: 0 },
     uRayRes: { value: new THREE.Vector2(1, 1) },
+    uDepthJitterUv: { value: new THREE.Vector2(0, 0) },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -508,6 +513,7 @@ const FinishShader = {
 
     uniform float uHasSunRays;
     uniform vec2 uRayRes;
+    uniform vec2 uDepthJitterUv;
     varying vec2 vUv;
 
     vec3 sanitizeHDR(vec3 v) {
@@ -553,10 +559,10 @@ const FinishShader = {
       vec2 uv01 = (vec2(p01) + 0.5) / safeRes;
       vec2 uv11 = (vec2(p11) + 0.5) / safeRes;
 
-      float r00 = textureLod(uSceneDepth, uv00, 0.0).r;
-      float r10 = textureLod(uSceneDepth, uv10, 0.0).r;
-      float r01 = textureLod(uSceneDepth, uv01, 0.0).r;
-      float r11 = textureLod(uSceneDepth, uv11, 0.0).r;
+      float r00 = textureLod(uSceneDepth, clamp(uv00 + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
+      float r10 = textureLod(uSceneDepth, clamp(uv10 + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
+      float r01 = textureLod(uSceneDepth, clamp(uv01 + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
+      float r11 = textureLod(uSceneDepth, clamp(uv11 + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
 
       float minR = min(rawCenter, min(min(r00, r10), min(r01, r11)));
       float maxR = max(rawCenter, max(max(r00, r10), max(r01, r11)));
@@ -607,10 +613,10 @@ const FinishShader = {
       vec2 uv10 = (vec2(p10) + 0.5) / safeRes;
       vec2 uv01 = (vec2(p01) + 0.5) / safeRes;
       vec2 uv11 = (vec2(p11) + 0.5) / safeRes;
-      float r00 = textureLod(uSceneDepth, uv00, 0.0).r;
-      float r10 = textureLod(uSceneDepth, uv10, 0.0).r;
-      float r01 = textureLod(uSceneDepth, uv01, 0.0).r;
-      float r11 = textureLod(uSceneDepth, uv11, 0.0).r;
+      float r00 = textureLod(uSceneDepth, clamp(uv00 + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
+      float r10 = textureLod(uSceneDepth, clamp(uv10 + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
+      float r01 = textureLod(uSceneDepth, clamp(uv01 + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
+      float r11 = textureLod(uSceneDepth, clamp(uv11 + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
       float minR = min(min(r00, r10), min(r01, r11));
       if (minR >= 0.99999) {
         return sanitizeHDR(textureLod(tVolAtmo, uv, 0.0).rgb);
@@ -735,7 +741,7 @@ const FinishShader = {
       float pMax = max(pC, max(max(pN, pS), max(pE, pW)));
       float emissiveAtten = 1.0 - smoothstep(1.2, 4.5, lC * uExposure);
       float sharpAmt = uSharp * 4.0 * emissiveAtten * (1.0 - ov.a);
-      float pSharp = clamp(pC + (pC - pAvg) * sharpAmt, max(0.0, pMin - 0.02), min(0.999, pMax + 0.02));
+      float pSharp = clamp(pC + (pC - pAvg) * sharpAmt, pMin, pMax);
       float casGain = pC > 1e-4
         ? clamp((pSharp / pC) * ((1.0 - pC) / max(1.0 - pSharp, 1e-4)), 0.55, 1.75)
         : 1.0;
@@ -746,7 +752,7 @@ const FinishShader = {
       float centerDist = 1e9;
       float centerRayDepth = 1.0;
       if (uHasSunRays > 0.5 || uHasVolAtmo > 0.5) {
-        rawDepth = textureLod(uSceneDepth, vUv, 0.0).r;
+        rawDepth = textureLod(uSceneDepth, clamp(vUv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
         if (rawDepth < 0.99999) {
           centerDist = linearDistFromRaw(vUv, rawDepth);
           centerRayDepth = clamp(centerDist / 40000.0, 0.0, 1.0);
@@ -1017,6 +1023,7 @@ const BrightPassShader = {
     uHasOverlay: { value: 0 },
     uHasVolAtmo: { value: 0 },
     uVolAtmoMode: { value: 0 },
+    uDepthJitterUv: { value: new THREE.Vector2(0, 0) },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -1035,6 +1042,7 @@ const BrightPassShader = {
     uniform float uHasOverlay;
     uniform float uHasVolAtmo;
     uniform float uVolAtmoMode;
+    uniform vec2 uDepthJitterUv;
     varying vec2 vUv;
     vec3 bright(vec2 uv){
       vec3 c = textureLod(tScene, uv, 0.).rgb;
@@ -1051,7 +1059,7 @@ const BrightPassShader = {
         if (vaOk) {
           vec3 vaRgb = clamp(va.rgb, 0., 2000.);
           if (uVolAtmoMode > .5) {
-            depth = textureLod(uDepth, uv, 0.).r;
+            depth = textureLod(uDepth, clamp(uv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.).r;
             if (depth >= .99999) c = clamp(c + vaRgb, 0., 2000.);
           } else {
             float vaA = clamp(va.a, 0., 1.);
@@ -1087,7 +1095,7 @@ const BrightPassShader = {
       float whole = smoothstep(max(0., t - .18), t + .32, l);
       float halo = mix(part, whole, uWhole);
       if (uWhole < 1. && halo > 0.) {
-        if (depth < 0.) depth = textureLod(uDepth, uv, 0.).r;
+        if (depth < 0.) depth = textureLod(uDepth, clamp(uv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.).r;
         vec4 view = uViewFromClip * vec4(uv*2.-1., depth*2.-1., 1.);
         float distanceM = length(view.xyz) / max(abs(view.w), 1e-6);
         float nightGain = mix(.22, 1., smoothstep(150., 1050., distanceM));
@@ -1138,6 +1146,39 @@ export function createPost(
   let overlayIdleSinceMs = 0;
   const dummyZeroTex = createDummyTexture(0, 0, 0, 0);
   const dummyDepthTex = createDummyTexture(255, 255, 255, 255);
+  const taa = createTaaPass(dummyZeroTex, dummyDepthTex);
+  let displayW = 1;
+  let displayH = 1;
+
+  const effectiveSceneSamples = () => (taa.enabled ? 0 : currentSamples);
+  const activeSceneTexture = () => (taa.enabled && taa.outputTexture ? taa.outputTexture : sceneTarget.texture);
+
+  const rebuildSceneTargetIfNeeded = (
+    onDepthTextureChange?: (depth: THREE.DepthTexture | null) => void,
+  ) => {
+    const wantW = Math.max(1, Math.round(displayW * (taa.enabled ? taa.renderScale : 1)));
+    const wantH = Math.max(1, Math.round(displayH * (taa.enabled ? taa.renderScale : 1)));
+    const wantSamples = effectiveSceneSamples();
+    if (sceneTarget.samples !== wantSamples) {
+      const prev = sceneTarget;
+      const next = new THREE.WebGLRenderTarget(wantW, wantH, {
+        type: THREE.HalfFloatType,
+        samples: wantSamples,
+        resolveDepthBuffer: true,
+        storeMultisampledDepthBuffer: false,
+        depthTexture: new THREE.DepthTexture(wantW, wantH),
+        generateMipmaps: false,
+      });
+      next.texture.generateMipmaps = false;
+      sceneTarget = next;
+      rebindSceneTextures();
+      onDepthTextureChange?.(next.depthTexture);
+      prev.depthTexture?.dispose();
+      prev.dispose();
+    } else if (sceneTarget.width !== wantW || sceneTarget.height !== wantH) {
+      sceneTarget.setSize(wantW, wantH);
+    }
+  };
 
   const sunRaysPass: SunRaysPassLike | undefined =
     sunRays && 'pass' in sunRays ? sunRays.pass : sunRays;
@@ -1173,8 +1214,8 @@ export function createPost(
   let activeBloomMips = 5;
 
   const ensureOverlayTarget = () => {
-    const w = Math.max(1, sceneTarget.width);
-    const h = Math.max(1, sceneTarget.height);
+    const w = Math.max(1, displayW);
+    const h = Math.max(1, displayH);
     if (!overlayTarget) {
       overlayTarget = new THREE.WebGLRenderTarget(w, h, {
         type: THREE.HalfFloatType,
@@ -1200,7 +1241,7 @@ export function createPost(
 
   const syncPreExtractSources = () => {
     starburst?.setSceneSources?.(
-      sceneTarget.texture,
+      activeSceneTexture(),
       hasOverlay && overlayTarget ? overlayTarget.texture : null,
       volAtmoActive && volAtmo?.outputTexture ? volAtmo.outputTexture : null,
       volAtmo?.mode ?? 0,
@@ -1266,6 +1307,7 @@ export function createPost(
   bright.uniforms.tOverlay.value = dummyZeroTex;
   bright.uniforms.tVolAtmo.value = dummyZeroTex;
   bright.uniforms.uDepth.value = sceneTarget.depthTexture ?? dummyDepthTex;
+  bright.uniforms.uDepthJitterUv.value = taa.depthJitterUv;
   bright.uniforms.uViewFromClip.value = camera.projectionMatrixInverse;
   bloom.materialHighPassFilter.dispose();
   bloom.materialHighPassFilter = bright;
@@ -1488,7 +1530,7 @@ export function createPost(
     }
     const mips = Math.max(3, Math.min(bloom.nMips, activeBloomMips));
     if (!bloomBrightAllocated || !bloomMipAllocated[mips - 1]) {
-      syncBloomTargets(sceneTarget.width, sceneTarget.height);
+      syncBloomTargets(displayW, displayH);
     }
     bloomActive = true;
     r.getClearColor(bloomInternals._oldClearColor);
@@ -1498,9 +1540,10 @@ export function createPost(
     r.setClearColor(bloom.clearColor, 0);
     if (maskActive) r.state.buffers.stencil.setTest(false);
     try {
-      // 1. Extract bright areas directly from sceneTarget (+ overlayTarget + volAtmo)
-      bright.uniforms.tScene.value = sceneTarget.texture;
-      bright.uniforms.tDiffuse.value = sceneTarget.texture;
+      // 1. Extract bright areas directly from activeSceneTexture (TAA-resolved HDR when enabled) + overlay + volAtmo
+      const resolvedTex = activeSceneTexture();
+      bright.uniforms.tScene.value = resolvedTex;
+      bright.uniforms.tDiffuse.value = resolvedTex;
       bright.uniforms.tOverlay.value = hasOverlay && overlayTarget ? overlayTarget.texture : dummyZeroTex;
       bright.uniforms.uHasOverlay.value = hasOverlay && overlayTarget ? 1.0 : 0.0;
       bright.uniforms.tVolAtmo.value = volAtmoActive && volAtmo?.outputTexture ? volAtmo.outputTexture : dummyZeroTex;
@@ -1572,7 +1615,7 @@ export function createPost(
 
   // 7. Single fused final pass: CAS + volAtmo + overlay + bloom + starburst + sunRays + AgX + sRGB + finish
   const fusedFinalPass = new FusedFinalPass((r, u) => {
-    u.tScene.value = sceneTarget.texture;
+    u.tScene.value = activeSceneTexture();
     u.uSceneDepth.value = sceneTarget.depthTexture ?? dummyDepthTex;
     (u.uViewFromClip.value as THREE.Matrix4).copy(camera.projectionMatrixInverse);
     u.uExposure.value = Number.isFinite(r.toneMappingExposure) ? r.toneMappingExposure : 1.0;
@@ -1629,11 +1672,13 @@ export function createPost(
   fusedFinalPass.uniforms.tSunVis.value = dummyZeroTex;
   fusedFinalPass.uniforms.tSunRays.value = dummyZeroTex;
   fusedFinalPass.uniforms.uSceneDepth.value = sceneTarget.depthTexture ?? dummyDepthTex;
+  fusedFinalPass.uniforms.uDepthJitterUv.value = taa.depthJitterUv;
   composer.addPass(fusedFinalPass);
 
-  const renderScene = () => {
-    // Always resolve depth when depth-aware clouds, birds, volumetric atmosphere, starburst sun probe, sun rays, or nocturnal bright-pass read sceneTarget.depthTexture.
+  const renderScene = (motionBoost = 0) => {
+    // Always resolve depth when TAA, depth-aware clouds, birds, volumetric atmosphere, starburst sun probe, sun rays, or nocturnal bright-pass read sceneTarget.depthTexture.
     const needsDepth =
+      taa.enabled ||
       Boolean(cloudOverlay) ||
       Boolean(sunRaysPass) ||
       Boolean(starburst) ||
@@ -1643,8 +1688,16 @@ export function createPost(
     sceneTarget.resolveDepthBuffer = needsDepth;
     sceneTarget.storeMultisampledDepthBuffer = false;
     const previous = renderer.getRenderTarget();
-    try { scenePass.render(renderer, sceneTarget, sceneTarget, 0, false); }
-    finally { renderer.setRenderTarget(previous); }
+    const savedJitter = taa.beginSceneJitter(camera, sceneTarget.width, sceneTarget.height);
+    try {
+      scenePass.render(renderer, sceneTarget, sceneTarget, 0, false);
+    } finally {
+      taa.endSceneJitter(camera, savedJitter);
+      renderer.setRenderTarget(previous);
+    }
+    if (taa.enabled) {
+      taa.resolve(renderer, sceneTarget, motionBoost);
+    }
   };
 
   const releaseOverlayTarget = () => {
@@ -1684,12 +1737,13 @@ export function createPost(
   let birdOverlayPrepared: Promise<void> | null = null;
 
   const getSceneWarmupTarget = (): THREE.WebGLRenderTarget => {
-    if (!sceneWarmupTarget || sceneWarmupSamples !== currentSamples) {
+    const samplesNow = effectiveSceneSamples();
+    if (!sceneWarmupTarget || sceneWarmupSamples !== samplesNow) {
       sceneWarmupTarget?.dispose();
-      sceneWarmupSamples = currentSamples;
+      sceneWarmupSamples = samplesNow;
       sceneWarmupTarget = new THREE.WebGLRenderTarget(1, 1, {
         type: THREE.HalfFloatType,
-        samples: currentSamples,
+        samples: samplesNow,
         depthBuffer: true,
         stencilBuffer: false,
       });
@@ -1707,7 +1761,9 @@ export function createPost(
     return postWarmupTarget;
   };
   const sceneWarmupDomain: SlicedWarmupTarget = {
-    tag: 'hdr-scene',
+    get tag() {
+      return `hdr-scene-s${effectiveSceneSamples()}`;
+    },
     getRenderTarget: getSceneWarmupTarget,
   };
   const postWarmupDomain: SlicedWarmupTarget = {
@@ -1727,6 +1783,7 @@ export function createPost(
     postWarmupTarget = null;
     birdOverlayPrepared = null;
     birdOverlayPass.releaseTarget();
+    taa.releaseTargets();
     releaseOverlayTarget();
     releaseAllBloomTargets();
     resetFrameFlags();
@@ -1734,14 +1791,21 @@ export function createPost(
   renderer.domElement?.addEventListener?.('webglcontextlost', handleContextLost);
 
   const rebindSceneTextures = () => {
-    bright.uniforms.tScene.value = sceneTarget.texture;
-    bright.uniforms.tDiffuse.value = sceneTarget.texture;
+    const resolvedTex = activeSceneTexture();
+    bright.uniforms.tScene.value = resolvedTex;
+    bright.uniforms.tDiffuse.value = resolvedTex;
     bright.uniforms.uDepth.value = sceneTarget.depthTexture ?? dummyDepthTex;
-    fusedFinalPass.uniforms.tScene.value = sceneTarget.texture;
+    fusedFinalPass.uniforms.tScene.value = resolvedTex;
     fusedFinalPass.uniforms.uSceneDepth.value = sceneTarget.depthTexture ?? dummyDepthTex;
     volAtmo?.setSceneDepth(sceneTarget.depthTexture);
+    if (sunRays && 'setDepthTexture' in sunRays) {
+      sunRays.setDepthTexture?.(sceneTarget.depthTexture);
+    } else {
+      sunRaysPass?.setDepthTexture?.(sceneTarget.depthTexture);
+    }
+    starburst?.setDepthTexture?.(sceneTarget.depthTexture);
     starburst?.setSceneSources?.(
-      sceneTarget.texture,
+      resolvedTex,
       hasOverlay && overlayTarget ? overlayTarget.texture : null,
       volAtmoActive && volAtmo?.outputTexture ? volAtmo.outputTexture : null,
       volAtmo?.mode ?? 0,
@@ -1833,13 +1897,19 @@ export function createPost(
     /** Underlying sliced shader warmup scheduler (shared when provided to `createPost`). */
     shaderWarmup: slicedWarmup,
     get depthTexture() { return sceneTarget.depthTexture; },
-    get width() { return sceneTarget.width; },
-    get height() { return sceneTarget.height; },
-    get samples() { return currentSamples; },
+    get width() { return displayW; },
+    get height() { return displayH; },
+    get sceneWidth() { return sceneTarget.width; },
+    get sceneHeight() { return sceneTarget.height; },
+    get samples() { return effectiveSceneSamples(); },
+    get taaEnabled() { return taa.enabled; },
+    get taaScale() { return taa.renderScale; },
+    get depthJitterUv() { return taa.depthJitterUv; },
     get bloomMips() { return activeBloomMips; },
     get bloomActive() { return bloomActive; },
     getRenderTargetBytes(): number {
       let bytes = estimateRenderTargetBytes(sceneTarget);
+      bytes += taa.getRenderTargetBytes();
       bytes += estimateRenderTargetBytes(overlayTarget);
       bytes += birdOverlayPass.getRenderTargetBytes();
       if (bloomBrightAllocated) bytes += estimateRenderTargetBytes(bloom.renderTargetBright);
@@ -1856,43 +1926,58 @@ export function createPost(
       return bytes;
     },
     getRenderTargetTextures(): THREE.Texture[] {
-      const out: THREE.Texture[] = [sceneTarget.texture];
+      const out: THREE.Texture[] = [sceneTarget.texture, ...taa.getRenderTargetTextures()];
       if (sceneTarget.depthTexture) out.push(sceneTarget.depthTexture);
       if (overlayTarget) out.push(overlayTarget.texture);
       return out;
+    },
+    setTaa(
+      config: TaaQualityConfig,
+      onDepthTextureChange?: (depth: THREE.DepthTexture | null) => void,
+    ) {
+      taa.setConfig(config);
+      fusedFinalPass.uniforms.uSharp.value = taa.sharpness;
+      if (displayW > 1 && displayH > 1) {
+        taa.setSize(displayW, displayH);
+      }
+      rebuildSceneTargetIfNeeded(onDepthTextureChange);
+      rebindSceneTextures();
+    },
+    invalidateTaa() {
+      taa.invalidate();
     },
     setQuality(options: {
       samples?: number;
       bloomMaxWidth?: number;
       bloomMips?: number;
+      taa?: TaaQualityConfig;
       onDepthTextureChange?: (depth: THREE.DepthTexture | null) => void;
     }) {
+      let needSceneRebuild = false;
       if (typeof options.samples === 'number' && Number.isFinite(options.samples)) {
         const nextSamples = Math.max(0, Math.min(maxSamples, Math.round(options.samples)));
         if (nextSamples !== currentSamples) {
           currentSamples = nextSamples;
-          const prev = sceneTarget;
-          const next = new THREE.WebGLRenderTarget(prev.width, prev.height, {
-            type: THREE.HalfFloatType,
-            samples: currentSamples,
-            resolveDepthBuffer: true,
-            storeMultisampledDepthBuffer: false,
-            depthTexture: new THREE.DepthTexture(prev.width, prev.height),
-            generateMipmaps: false,
-          });
-          next.texture.generateMipmaps = false;
-          sceneTarget = next;
-          rebindSceneTextures();
-          options.onDepthTextureChange?.(next.depthTexture);
-          prev.depthTexture?.dispose();
-          prev.dispose();
+          needSceneRebuild = true;
         }
+      }
+      if (options.taa) {
+        taa.setConfig(options.taa);
+        fusedFinalPass.uniforms.uSharp.value = taa.sharpness;
+        if (displayW > 1 && displayH > 1) {
+          taa.setSize(displayW, displayH);
+        }
+        needSceneRebuild = true;
+      }
+      if (needSceneRebuild) {
+        rebuildSceneTargetIfNeeded(options.onDepthTextureChange);
+        rebindSceneTextures();
       }
       if (typeof options.bloomMaxWidth === 'number' && Number.isFinite(options.bloomMaxWidth)) {
         const nextBloom = Math.max(320, Math.min(1600, Math.round(options.bloomMaxWidth)));
         if (nextBloom !== bloomMaxWidth) {
           bloomMaxWidth = nextBloom;
-          if (cssWidth > 1 && cssHeight > 1) bloom.setSize(sceneTarget.width, sceneTarget.height);
+          if (cssWidth > 1 && cssHeight > 1) bloom.setSize(displayW, displayH);
         }
       }
       if (typeof options.bloomMips === 'number' && Number.isFinite(options.bloomMips)) {
@@ -1901,7 +1986,7 @@ export function createPost(
           activeBloomMips = nextMips;
           bloom.compositeMaterial.uniforms.uActiveMips.value = activeBloomMips;
           if (cssWidth > 1 && cssHeight > 1) {
-            syncBloomTargets(sceneTarget.width, sceneTarget.height);
+            syncBloomTargets(displayW, displayH);
           } else {
             disposeUnusedBloomMips(activeBloomMips);
           }
@@ -1952,6 +2037,7 @@ export function createPost(
         }
       };
 
+      pushOffscreen(taa.mesh);
       if (includeBirdOverlay) pushOffscreen(birdOverlayPass.compositeMesh);
       if (bloomBatch) {
         for (const m of bloomBatch.meshes) pushOffscreen(m);
@@ -2054,14 +2140,26 @@ export function createPost(
     setSize(w: number, h: number, dpr: number) {
       const targetW = Math.max(1, Math.floor(w * dpr));
       const targetH = Math.max(1, Math.floor(h * dpr));
+      const sceneW = Math.max(1, Math.round(targetW * (taa.enabled ? taa.renderScale : 1)));
+      const sceneH = Math.max(1, Math.round(targetH * (taa.enabled ? taa.renderScale : 1)));
       const sameCss = cssWidth === w && cssHeight === h;
       const sameDpr = Math.abs(lastDpr - dpr) < 1e-4;
-      if (sameCss && sameDpr && sceneTarget.width === targetW && sceneTarget.height === targetH) return;
+      if (
+        sameCss &&
+        sameDpr &&
+        displayW === targetW &&
+        displayH === targetH &&
+        sceneTarget.width === sceneW &&
+        sceneTarget.height === sceneH
+      ) return;
       cssWidth = w;
       cssHeight = h;
-      if (sceneTarget.width !== targetW || sceneTarget.height !== targetH) {
-        sceneTarget.setSize(targetW, targetH);
+      displayW = targetW;
+      displayH = targetH;
+      if (sceneTarget.width !== sceneW || sceneTarget.height !== sceneH) {
+        sceneTarget.setSize(sceneW, sceneH);
       }
+      taa.setSize(targetW, targetH);
       if (overlayTarget) {
         if (Boolean(cloudOverlay?.visible) || birdOverlayPass.hasVisibleGroup()) {
           if (overlayTarget.width !== targetW || overlayTarget.height !== targetH) {
@@ -2085,6 +2183,7 @@ export function createPost(
       resetFrameFlags();
       birdOverlayPrepared = null;
       birdOverlayPass.releaseTarget();
+      taa.releaseTargets();
       releaseOverlayTarget();
       releaseAllBloomTargets();
       rebindSceneTextures();
@@ -2104,6 +2203,7 @@ export function createPost(
       postWarmupTarget = null;
       sceneTarget.depthTexture?.dispose();
       sceneTarget.dispose();
+      taa.dispose();
       releaseOverlayTarget();
       birdOverlayPass.dispose();
       releaseAllBloomTargets();
@@ -2115,8 +2215,8 @@ export function createPost(
     },
     renderScene,
     compose,
-    render(time: number) {
-      renderScene();
+    render(time: number, motionBoost = 0) {
+      renderScene(motionBoost);
       compose(time);
     },
   };

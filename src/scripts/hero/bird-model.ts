@@ -744,6 +744,7 @@ function buildAmbientEagleGeometry(): THREE.BufferGeometry {
 interface BirdSceneDepthUniforms {
   uSceneDepth: { value: THREE.Texture };
   uDepthRes: { value: THREE.Vector2 };
+  uDepthJitterUv: { value: THREE.Vector2 };
   uUseSceneDepth: { value: boolean };
 }
 
@@ -756,10 +757,11 @@ const FALLBACK_BIRD_DEPTH = (() => {
 const BIRD_SCENE_DEPTH_GLSL = /* glsl */ `
   uniform sampler2D uSceneDepth;
   uniform vec2 uDepthRes;
+  uniform vec2 uDepthJitterUv;
   uniform bool uUseSceneDepth;
   bool occludedBySceneDepth() {
     if (!uUseSceneDepth) return false;
-    vec2 dUv = clamp(gl_FragCoord.xy / max(uDepthRes, vec2(1.0)), vec2(0.0005), vec2(0.9995));
+    vec2 dUv = clamp(gl_FragCoord.xy / max(uDepthRes, vec2(1.0)) + uDepthJitterUv, vec2(0.0005), vec2(0.9995));
     return gl_FragCoord.z > textureLod(uSceneDepth, dUv, 0.0).r + 1e-6;
   }
 `;
@@ -1055,6 +1057,7 @@ export interface BirdRig {
   group: THREE.Group;
   setVisible(visible: boolean): void;
   setSceneDepth?(depth: THREE.DepthTexture | null, width: number, height: number): void;
+  setDepthJitterUv?(offset: THREE.Vector2): void;
   update(
     state: BirdFlightState,
     dtSec: number,
@@ -1279,6 +1282,7 @@ export function buildBirdRig(env: Env): BirdRig {
   const sceneDepth: BirdSceneDepthUniforms = {
     uSceneDepth: { value: FALLBACK_BIRD_DEPTH },
     uDepthRes: { value: new THREE.Vector2(1, 1) },
+    uDepthJitterUv: { value: new THREE.Vector2(0, 0) },
     uUseSceneDepth: { value: false },
   };
   const boneUniforms = Array.from({ length: BONE_COUNT }, () => new THREE.Matrix4());
@@ -1668,6 +1672,9 @@ export function buildBirdRig(env: Env): BirdRig {
       sceneDepth.uSceneDepth.value = depth ?? FALLBACK_BIRD_DEPTH;
       sceneDepth.uDepthRes.value.set(Math.max(1, width), Math.max(1, height));
       sceneDepth.uUseSceneDepth.value = Boolean(depth);
+    },
+    setDepthJitterUv(offset: THREE.Vector2) {
+      sceneDepth.uDepthJitterUv.value = offset;
     },
     update(state, dtSec, surfaceHeight, reducedMotion, cameraPos, trailScale = 1, scaleX, scaleZ) {
       const dt = Math.max(0, Math.min(0.1, dtSec));

@@ -187,6 +187,7 @@ export interface VolumetricAtmoPass {
   setBudget(budget: VolumetricAtmoBudget): void;
   setSize(w: number, h: number): void;
   setSceneDepth(depthTex: THREE.DepthTexture | null): void;
+  setDepthJitterUv?(offset: THREE.Vector2): void;
   updateContext(ctx: VolumetricAtmoContext): void;
   render(renderer: THREE.WebGLRenderer): void;
   releaseTargets(): void;
@@ -381,6 +382,7 @@ const QUAD_VS = /* glsl */ `
 const MIST_FS = /* glsl */ `
   ${NOISE_GLSL}
   uniform sampler2D uSceneDepth;
+  uniform vec2 uDepthJitterUv;
   uniform float uUseDepth;
   uniform mat4 uInvProj;
   uniform mat4 uInvView;
@@ -570,7 +572,7 @@ const MIST_FS = /* glsl */ `
     }
 
     vec2 cuv = clamp(vUv, vec2(0.0001), vec2(0.9999));
-    float rawDepth = uUseDepth > 0.5 ? textureLod(uSceneDepth, cuv, 0.0).r : 1.0;
+    float rawDepth = uUseDepth > 0.5 ? textureLod(uSceneDepth, clamp(cuv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r : 1.0;
     float sceneDist = 1e9;
     if (uUseDepth > 0.5 && rawDepth < 0.99999) {
       vec4 vp = uInvProj * vec4(cuv * 2.0 - 1.0, rawDepth * 2.0 - 1.0, 1.0);
@@ -721,6 +723,7 @@ const MIST_FS = /* glsl */ `
 const AURORA_FS = /* glsl */ `
   ${NOISE_GLSL}
   uniform sampler2D uSceneDepth;
+  uniform vec2 uDepthJitterUv;
   uniform float uUseDepth;
   uniform mat4 uInvProj;
   uniform mat4 uInvView;
@@ -746,7 +749,7 @@ const AURORA_FS = /* glsl */ `
 
   void main() {
     vec2 cuv = clamp(vUv, vec2(0.0001), vec2(0.9999));
-    float rawDepth = uUseDepth > 0.5 ? textureLod(uSceneDepth, cuv, 0.0).r : 1.0;
+    float rawDepth = uUseDepth > 0.5 ? textureLod(uSceneDepth, clamp(cuv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r : 1.0;
     if (rawDepth < 0.99999) {
       gl_FragColor = vec4(0.0);
       return;
@@ -857,6 +860,7 @@ const AURORA_FS = /* glsl */ `
 const BLUR_FS = /* glsl */ `
   uniform sampler2D uSrc;
   uniform sampler2D uSceneDepth;
+  uniform vec2 uDepthJitterUv;
   uniform float uUseDepth;
   uniform mat4 uInvProj;
   uniform vec2 uTexel;
@@ -874,7 +878,7 @@ const BLUR_FS = /* glsl */ `
 
   float tapDepthWeight(vec2 suv, float d0) {
     if (uUseDepth <= 0.5) return 1.0;
-    float rawS = textureLod(uSceneDepth, suv, 0.0).r;
+    float rawS = textureLod(uSceneDepth, clamp(suv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
     if (uMode == 1) {
       return rawS >= 0.99999 ? 1.0 : 0.0;
     }
@@ -884,7 +888,7 @@ const BLUR_FS = /* glsl */ `
 
   void main() {
     vec2 cuv = clamp(vUv, vec2(0.0001), vec2(0.9999));
-    float raw0 = uUseDepth > 0.5 ? textureLod(uSceneDepth, cuv, 0.0).r : 1.0;
+    float raw0 = uUseDepth > 0.5 ? textureLod(uSceneDepth, clamp(cuv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r : 1.0;
     if (uMode == 1 && raw0 < 0.99999) {
       gl_FragColor = vec4(0.0);
       return;
@@ -1021,8 +1025,11 @@ export function createVolumetricAtmosphere(
   const fallbackColor = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
   fallbackColor.needsUpdate = true;
 
+  const defaultDepthJitterUv = new THREE.Vector2(0, 0);
+
   const mistUniforms = {
     uSceneDepth: { value: fallbackDepth as THREE.Texture },
+    uDepthJitterUv: { value: defaultDepthJitterUv },
     uUseDepth: { value: 0 },
     uInvProj: { value: new THREE.Matrix4().copy(invProj) },
     uInvView: { value: new THREE.Matrix4().copy(invView) },
@@ -1058,6 +1065,7 @@ export function createVolumetricAtmosphere(
 
   const auroraUniforms = {
     uSceneDepth: { value: fallbackDepth as THREE.Texture },
+    uDepthJitterUv: { value: defaultDepthJitterUv },
     uUseDepth: { value: 0 },
     uInvProj: { value: new THREE.Matrix4().copy(invProj) },
     uInvView: { value: new THREE.Matrix4().copy(invView) },
@@ -1079,6 +1087,7 @@ export function createVolumetricAtmosphere(
   const blurUniforms = {
     uSrc: { value: fallbackColor as THREE.Texture },
     uSceneDepth: { value: fallbackDepth as THREE.Texture },
+    uDepthJitterUv: { value: defaultDepthJitterUv },
     uUseDepth: { value: 0 },
     uInvProj: { value: new THREE.Matrix4().copy(invProj) },
     uTexel: { value: new THREE.Vector2(1, 1) },
@@ -1227,6 +1236,12 @@ export function createVolumetricAtmosphere(
       auroraUniforms.uUseDepth.value = use;
       blurUniforms.uSceneDepth.value = bound;
       blurUniforms.uUseDepth.value = use;
+    },
+
+    setDepthJitterUv(offset: THREE.Vector2) {
+      mistUniforms.uDepthJitterUv.value = offset;
+      auroraUniforms.uDepthJitterUv.value = offset;
+      blurUniforms.uDepthJitterUv.value = offset;
     },
 
     updateContext(ctx: VolumetricAtmoContext) {

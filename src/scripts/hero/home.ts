@@ -9,6 +9,7 @@ import {
   type QualityTier,
 } from './adaptive-quality';
 import { createLook, kelvin, lookAt, phaseName } from './palette';
+import { parseTaaMode } from './taa.ts';
 import { compassPoint, jstDateFromYMD, jstMinutes, jstParts, moonPhaseName, moonPosition, moonTimes, sunPosition } from './astro';
 import { createSkyTime, wrapDay } from './sky-time';
 import { mountGlassRefraction } from './glisse-refraction';
@@ -170,6 +171,7 @@ export async function startHome(driver?: SceneDriver) {
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   // One-time cleanup so visitors who previously paused auto camera are never left frozen.
   try { localStorage.removeItem('kuas-camera-paused'); } catch { /* Storage is optional. */ }
+  const taaMode = parseTaaMode(new URLSearchParams(location.search).get('taa'));
   const urlQualityParam = new URLSearchParams(location.search).get('quality');
   let qualityPreset: QualityPreset = 'auto';
   if (urlQualityParam !== null) {
@@ -2397,6 +2399,7 @@ export async function startHome(driver?: SceneDriver) {
         cloudTravelMinutes: () => sky.clouds(performance.now()),
         quality: resolvedQuality,
         qualityPreset,
+        taaMode,
         soundMode,
         lang: en?'en':'ja',
         trips: JSON.parse(stage.dataset.trips ?? '[]'),
