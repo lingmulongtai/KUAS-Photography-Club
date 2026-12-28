@@ -4937,24 +4937,16 @@ export function createHero(
   let birdCloudVeil = 0;
   let birdWindStreaks = 0;
   const waterWake = createWaterWakeTracker(env);
-  let prevWakeOriginOx = 0;
-  let prevWakeOriginOz = 0;
-  const stepWaterWake = (rx: number, rz: number, y: number, speedMps: number, dtSec: number, enabled: boolean) => {
-    const shiftX = (renderOrigin.ox - prevWakeOriginOx) * renderOrigin.sx;
-    const shiftZ = (renderOrigin.oz - prevWakeOriginOz) * renderOrigin.sy;
-    prevWakeOriginOx = renderOrigin.ox;
-    prevWakeOriginOz = renderOrigin.oz;
+  const stepWaterWake = (wx: number, wz: number, y: number, speedMps: number, dtSec: number, enabled: boolean) => {
     if (!enabled) {
-      waterWake.update(rx, rz, y + 100, 0, 0, false, dtSec, shiftX, shiftZ);
+      waterWake.update(wx, wz, y + 100, 0, 0, false, dtSec);
       return;
     }
-    const wx = renderToWorldX(renderOrigin, rx);
-    const wz = renderToWorldZ(renderOrigin, rz);
     const overWater = renderOrigin.inKansai
       ? Boolean(audioWaterTester?.(wx, wz))
       : (nationwide?.ground.sampleWater(wx, wz) ?? 0) > 0.30;
-    const surfY = birdSurfaceAt(rx, rz);
-    waterWake.update(rx, rz, y, surfY, speedMps, overWater, dtSec, shiftX, shiftZ);
+    const surfY = birdSurfaceAt(wx, wz);
+    waterWake.update(wx, wz, y, surfY, speedMps, overWater, dtSec);
   };
   let airlinerMod: typeof import('./airliner-flight') | null = null;
   let airlinerState: AirlinerFlightState | null = null;
@@ -7332,6 +7324,7 @@ export function createHero(
       orbitLift = null;
       nwEyeReseating = false;
       env.uPapiActive.value = 0;
+      if (env.uWaterWakeActive.value > 0) waterWake.reset();
       const pressed = (...codes: string[]) => (codes.some((code) => keys.has(code)) ? 1 : 0);
       const isTouchDrag = birdPointerSteer?.pointerType === 'touch' || birdPointerSteer?.pointerType === 'pen';
       const kbForward = pressed('KeyW', 'ArrowUp') - pressed('KeyS', 'ArrowDown');
@@ -8299,6 +8292,7 @@ export function createHero(
     airlinerRig?.setVisible(false);
     catRig?.setVisible(false);
     env.uPapiActive.value = 0;
+    waterWake.reset();
     setNearPlane(handoverToExplore ? DEFAULT_NEAR : cityNearForView(VIEW, renderOrigin.inKansai));
     camera.up.set(0, 1, 0);
     freeRoll = 0;
@@ -9326,6 +9320,7 @@ export function createHero(
           mode = 'city';
           orbitLift = null;
           env.uHighlight.value = 1;
+          waterWake.reset();
           updateRenderOrigin(renderOrigin, wx, wz);
           syncRenderOriginGroups();
           adaptiveQuality.holdSettle(3.0);
@@ -10134,6 +10129,7 @@ export function createHero(
           cachedGroundStats.residentTiles > 0 ||
           cachedCityStats.residentCityTiles > 0 ||
           cachedCityStats.skylineTowers > 0 ||
+          (cachedCityStats.horizonInstances ?? 0) > 0 ||
           nationwide!.landmarks.getMountedIds().length > 0 ||
           nationwide!.airports.getMountedIds().length > 0 ||
           nationwide!.living.getStats().activeDrawCalls > 0;
@@ -10207,7 +10203,7 @@ export function createHero(
             nwFlightSpeedMps,
           );
           if (!nwZoneActive && renderOrigin.inKansai) {
-            if (cachedCityStats.residentCityTiles > 0 || cachedCityStats.skylineTowers > 0 || cachedCityStats.activeColliderSources > 0 || cachedCityStats.pendingRequests > 0) {
+            if (cachedCityStats.residentCityTiles > 0 || cachedCityStats.skylineTowers > 0 || (cachedCityStats.horizonInstances ?? 0) > 0 || cachedCityStats.activeColliderSources > 0 || cachedCityStats.pendingRequests > 0) {
               nationwide.city.drainForKansai();
             }
           } else {
@@ -10371,6 +10367,8 @@ export function createHero(
         catRig.group.position.set(0, 0, 0);
         catRig.group.updateMatrixWorld(true);
       }
+      // Project active water-skimming wake knots into final floating-origin GPU render space AFTER updateRenderOrigin()
+      waterWake.syncRenderOrigin(renderOrigin);
       try {
       clouds.prepareField(renderer,camera.position,!heroOpened);
       if (clouds.noiseRevision !== lastCloudNoiseRevision) {

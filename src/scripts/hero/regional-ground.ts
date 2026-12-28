@@ -5,6 +5,7 @@ import {ENV_GLSL,SHADOW_GLSL,type Env} from './env';
 import {BAY_HANDOFF,toLocal,type Box} from './geo';
 import {boundaryUniforms,HOME_BOUNDARY} from './regional-boundary';
 import {STREET_LAMPS_GLSL} from './street-lamps-glsl.ts';
+import {WATER_WAKE_GLSL} from './water-wake.ts';
 import {computePhotoLayerTargets,regionalPhoto,type RegionalPhoto,type RegionalPhotoRadius} from './regional-photo';
 import {Grid,type Heightfield} from './heightfield';
 import {districtImagery,districtSampling,type District} from './regional-districts';
@@ -238,6 +239,7 @@ const fragmentShader = `
   ${SHADOW_GLSL}
   ${HOME_BOUNDARY}
   ${STREET_LAMPS_GLSL}
+  ${WATER_WAKE_GLSL}
   ${districtSampling}
   vec2 orthophotoRoadContrast(float baseLuma,float photoLuma,float photoContrast){
     float denom=max(baseLuma+.045,.045);
@@ -274,6 +276,8 @@ const fragmentShader = `
     vec2 drift=vec2(uTime*.38,uTime*.26);
     float gust=.58+.68*vnoise(q*.0012+vec2(uTime*.014,-uTime*.01));
     vec2 slope=seaWaveGrad(q,drift,med,broad)*.11*gust;
+    vec3 wake=evalWaterWake(q,uTime);
+    slope+=wake.yz;
     vec3 n=normalize(vec3(slope.x,1.,slope.y));
     vec3 view=normalize(wp-cameraPosition);
     vec3 r=reflect(view,n);
@@ -327,8 +331,14 @@ const fragmentShader = `
     float moonDot=max(dot(rn,uMoonDir),0.);
     float seaTight=mix(170.,56.,seaUnresolved),seaBroad=mix(24.,16.,seaUnresolved);
     float seaTightGain=mix(1.,.42,seaUnresolved),seaBroadGain=mix(1.,1.2,seaUnresolved);
-    col+=uSunLight*sunSpark*(pow(sunDot,seaTight)*(1.15*seaTightGain)+pow(sunDot,seaBroad)*(.095*seaBroadGain));
+    float lowSun=(1.-smoothstep(.03,.34,uSunDir.y))*smoothstep(-.03,.015,uSunDir.y);
+    float glitterPath=pow(sunDot,mix(250.,88.,seaUnresolved))*(1.35*lowSun*seaTightGain);
+    col+=uSunLight*sunSpark*(pow(sunDot,seaTight)*(1.15*seaTightGain)+pow(sunDot,seaBroad)*(.095*seaBroadGain)+glitterPath);
     col+=uMoonLight*(pow(moonDot,seaTight)*(2.8*seaTightGain)+pow(moonDot,seaBroad)*(.28*seaBroadGain));
+    if(wake.x>.005){
+      vec3 wakeLit=vec3(.86,.91,.95)*(ambient+uMoonLight*.65);
+      col=mix(col,wakeLit,wake.x*.86);
+    }
     return col;
   }
   void main(){

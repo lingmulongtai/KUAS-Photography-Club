@@ -572,7 +572,7 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     float seaTightGain = mix(1.0, 0.42, seaUnresolved);
     float seaBroadGain = mix(1.0, 1.2, seaUnresolved);
     // Low-sun sunrise/sunset & moonlit glitter column across ocean/bay swells
-    float lowSun = smoothstep(0.36, 0.03, uSunDir.y) * smoothstep(-0.04, 0.015, uSunDir.y);
+    float lowSun = (1.0 - smoothstep(0.03, 0.36, uSunDir.y)) * smoothstep(-0.04, 0.015, uSunDir.y);
     float glitterCol = pow(sunDot, mix(260.0, 86.0, seaUnresolved)) * (1.45 * lowSun * seaTightGain);
     col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (1.15 * seaTightGain) + pow(sunDot, seaBroad) * (0.095 * seaBroadGain) + glitterCol);
     col += uMoonLight * (pow(moonDot, seaTight) * (2.8 * seaTightGain) + pow(moonDot, seaBroad) * (0.28 * seaBroadGain));

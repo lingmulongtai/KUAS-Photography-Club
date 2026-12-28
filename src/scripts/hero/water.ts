@@ -375,6 +375,8 @@ export function waterMaterial(
         }
         float gust = .58 + .68 * vnoise(q * .0012 + vec2(uTime * .014, -uTime * .01));
         vec2 slope = g * .11 * gust;
+        vec3 wake = evalWaterWake(q, uTime);
+        slope += wake.yz;
         vec3 n = normalize(vec3(slope.x, 1., slope.y));
         vec3 view = normalize(vWorld - cameraPosition);
         vec3 r = reflect(view, n);
@@ -415,8 +417,14 @@ export function waterMaterial(
         float seaBroad = mix(24., 16., seaUnresolved);
         float seaTightGain = mix(1., .42, seaUnresolved);
         float seaBroadGain = mix(1., 1.2, seaUnresolved);
-        col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (1.15 * seaTightGain) + pow(sunDot, seaBroad) * (.095 * seaBroadGain));
+        float lowSun = (1. - smoothstep(.03, .34, uSunDir.y)) * smoothstep(-.03, .015, uSunDir.y);
+        float glitterPath = pow(sunDot, mix(250., 88., seaUnresolved)) * (1.35 * lowSun * seaTightGain);
+        col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (1.15 * seaTightGain) + pow(sunDot, seaBroad) * (.095 * seaBroadGain) + glitterPath);
         col += uMoonLight * (pow(moonDot, seaTight) * (2.8 * seaTightGain) + pow(moonDot, seaBroad) * (.28 * seaBroadGain));
+        if (wake.x > .005) {
+          vec3 wakeLit = vec3(.86, .91, .95) * (ambient + uMoonLight * .65);
+          col = mix(col, wakeLit, wake.x * .86);
+        }
         return col;
       }
       #endif
@@ -502,7 +510,7 @@ export function waterMaterial(
           float broadGloss = mix(baseBroad, baseBroad * .65, unresolved);
           float tightGain = mix(1., .38, unresolved);
           float broadGain = mix(1., 1.25, unresolved);
-          float lowSun = smoothstep(.34, .03, uSunDir.y) * smoothstep(-.03, .015, uSunDir.y);
+          float lowSun = (1. - smoothstep(.03, .34, uSunDir.y)) * smoothstep(-.03, .015, uSunDir.y);
           float glitterPath = pow(sunDot, mix(250., 88., unresolved)) * (1.35 * lowSun * tightGain);
           col += uSunLight * sunSpark * (pow(sunDot, tight) * (1.15 * tightGain) + pow(sunDot, broadGloss) * (.095 * broadGain) + glitterPath);
           col += uMoonLight * (pow(moonDot, tight) * (2.8 * tightGain) + pow(moonDot, broadGloss) * (.28 * broadGain));
