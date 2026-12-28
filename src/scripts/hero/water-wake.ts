@@ -10,10 +10,10 @@ import * as THREE from 'three';
  * - Floating-origin shift compensation so wake trails stay pinned to real water during rebases.
  */
 
-export const WATER_WAKE_POINTS = 10;
+export const WATER_WAKE_POINTS = 6;
 export const WATER_SKIM_MAX_AGL_M = 28;
 export const WATER_WAKE_LIFETIME_SEC = 3.6;
-export const WATER_WAKE_STEP_DIST_M = 5.5;
+export const WATER_WAKE_STEP_DIST_M = 7.0;
 
 export interface WaterWakeUniforms {
   uWaterWakeActive: { value: number };
@@ -66,7 +66,7 @@ export const WATER_WAKE_GLSL = /* glsl */ `
       slopeAdd += (toCraft / dc) * (sin(dc * 2.4 - timeSec * 11.0) * 0.16 * core);
     }
 
-    // Trailing 10-knot expanding V-wake foam & concentric surface ripples
+    // Trailing expanding V-wake foam & concentric surface ripples (rational bell avoids heavy FXC exp() unrolling)
     for (int i = 0; i < ${WATER_WAKE_POINTS}; i++) {
       vec4 k = uWaterWake[i];
       if (k.w <= 0.01 || k.z >= ${WATER_WAKE_LIFETIME_SEC.toFixed(1)}) continue;
@@ -77,10 +77,11 @@ export const WATER_WAKE_GLSL = /* glsl */ `
       float maxR = outerR + 6.5;
       if (d2 > maxR * maxR) continue;
       float dist = sqrt(max(d2, 1e-4));
-      // Expanding turbulent V-wake ring + fading central foam churn (explicit square avoids negative-base NaN in GLSL ES 3.00)
       float crestD = (dist - outerR) / (1.55 + k.z * 0.65);
-      float crest = exp(-(crestD * crestD));
-      float churn = exp(-d2 / max(6.0, outerR * outerR * 0.34)) * 0.62;
+      float crestX2 = crestD * crestD;
+      float crest = 1.0 / (1.0 + crestX2 * (1.0 + 0.5 * crestX2));
+      float churnX2 = d2 / max(6.0, outerR * outerR * 0.34);
+      float churn = (1.0 / (1.0 + churnX2 * (1.0 + 0.5 * churnX2))) * 0.62;
       float ripple = sin((dist - outerR) * 2.6 - timeSec * 4.2);
       float w = k.w * life * life;
       foam = max(foam, (crest * 0.72 + churn) * w * (0.78 + 0.22 * ripple));

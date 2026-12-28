@@ -357,7 +357,7 @@ export function waterMaterial(
       #ifdef WATER_TIDAL_SEA
       // Open-sea surface. Matches regional-ground.ts renderSea() bit-for-bit so Osaka Bay harbours,
       // the open sea and the tidal river reaches join with no visible seam.
-      vec3 seaSurface(vec2 q, float footprint, float planeY){
+      vec3 seaSurface(vec2 q, float footprint, float planeY, vec3 wake){
         const mat2 R1 = mat2(.80, -.60, .60, .80);
         const mat2 R2 = mat2(.54, .84, -.84, .54);
         float broad = 1. - smoothstep(2., 16., footprint);
@@ -374,9 +374,7 @@ export function waterMaterial(
           g += (vnoiseD(R1 * (q0 * .19) + drift * .78 + 24.1).yz * R1) * (.19 * .38 * med);
         }
         float gust = .58 + .68 * vnoise(q * .0012 + vec2(uTime * .014, -uTime * .01));
-        vec2 slope = g * .11 * gust;
-        vec3 wake = evalWaterWake(q, uTime);
-        slope += wake.yz;
+        vec2 slope = g * .11 * gust + wake.yz;
         vec3 n = normalize(vec3(slope.x, 1., slope.y));
         vec3 view = normalize(vWorld - cameraPosition);
         vec3 r = reflect(view, n);
@@ -445,6 +443,8 @@ export function waterMaterial(
         #endif
         bool lake = vWater.x > 1.5 && !baySea;
         bool river = vWater.x > .5 && !lake && !baySea;
+        // Single evalWaterWake call site avoids FXC duplicating the wake loop across river/lake and sea branches.
+        vec3 wake = evalWaterWake(q, uTime);
         vec3 col = vec3(0.);
         if (!baySea) {
           vec2 axis=normalize(vWater.yz),crosswind=vec2(-axis.y,axis.x);
@@ -477,7 +477,6 @@ export function waterMaterial(
           vec2 slope = river
             ? (axis * (localGrad.x * .58) + crosswind * (localGrad.y * 1.45)) * ripple
             : localGrad * ripple;
-          vec3 wake = evalWaterWake(q, uTime);
           slope += wake.yz;
           vec3 n = normalize(vec3(slope.x, 1., slope.y));
 
@@ -522,7 +521,7 @@ export function waterMaterial(
         #ifdef WATER_TIDAL_SEA
         // Single seaSurface call site prevents FXC from inlining two full copies of the sea shader.
         if (baySea || vTidal > .001) {
-          vec3 sea = seaSurface(q, footprint, planeY);
+          vec3 sea = seaSurface(q, footprint, planeY, wake);
           col = baySea ? sea : mix(col, sea, vTidal);
         }
         #endif

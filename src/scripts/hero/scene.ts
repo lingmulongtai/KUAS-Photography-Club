@@ -3841,6 +3841,8 @@ export function createHero(
     const retainedWarmupMaterials: THREE.Material[] = [];
     if (!coarse && renderer.extensions.has('KHR_parallel_shader_compile')) {
       schedulePostOpenUpgrade(async () => {
+        // Avoid competing for ANGLE/FXC shader compiler threads while navigating directly to a nationwide destination.
+        if (waitingForGround || !renderOrigin.inKansai || Boolean(nationwideLoad)) return;
         const [{ createRegionalGroundWarmupMesh }, { createRegionalCityWarmupMesh }] = await Promise.all([
           import('./regional-ground'),
           import('./regional-city'),
