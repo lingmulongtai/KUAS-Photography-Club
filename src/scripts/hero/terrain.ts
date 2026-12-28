@@ -3,6 +3,7 @@ import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
 import { ROAD_GLSL } from './roads';
 import { RAIL_BALLAST } from './rail-ballast';
 import { BUILT_GLSL } from './building-occlusion';
+import { STREET_LAMPS_GLSL } from './street-lamps-glsl.ts';
 import { STROKES } from './daimonji';
 import type { Box } from './geo';
 import { BAY_HANDOFF, toLocal } from './geo';
@@ -223,6 +224,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
       ${photos.map((_, i) => `uniform vec4 uPhotoBox${i}; uniform sampler2D uPhoto${i}; uniform float uPhotoOn${i}; uniform float uPhotoRaw${i};`).join('\n')}
       ${ROAD_GLSL}
       ${BUILT_GLSL}
+      ${STREET_LAMPS_GLSL}
       uniform vec4 uStrokes[4];
       varying vec3 vWorld;
 
@@ -608,18 +610,15 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
           // Keep light on the horizon. A single enlarged overview texel must not
           // light an entire block below the camera while its real streets are loading.
           float overviewGain = mix(.08,1.,smoothstep(1200.,4000.,dist));
-          // The overview averages street light over whole blocks, which reads as a milky
-          // wash beside resolved streets. Gather it into lamp-sized points with the same
-          // mean, and roll off dense centres instead of clipping them to white.
-          vec2 lampCell = p / 18.;
-          float lampSeed = hash12(floor(lampCell));
-          vec2 lampAt = fract(lampCell) - .5 - (vec2(lampSeed, fract(lampSeed * 7.13)) - .5) * .5;
-          float lampAA = max(fp / 18., .02);
-          float lampDot = 1. - smoothstep(.22 - lampAA, .22 + lampAA, length(lampAt));
-          float lamps = mix(lampDot * step(lampSeed, .7) / (.7 * 3.1416 * .22 * .22), 1., smoothstep(.35, 1., lampAA * 2.));
+          // Single-pass Jacobian-filtered sodium & warm/cool LED streetlamp pinpoints + soft 7.5 m ground pools:
+          // replaces uniform block wash with razor-crisp pinpoint lamps across both resolved avenues and the distant basin!
           float overview = distantLight * overviewGain * (1. - max(core * resolved, closeDetail));
-          overview = (1. - exp(-overview * 1.6)) / 1.6 * .62;
-          emit = max(emit, vec3(.65,.47,.29) * overview * lamps);
+          overview = (1. - exp(-overview * 1.45)) / 1.45 * .54;
+          float streetMask = clamp(max(onRoad * .78 + onAve * .45 + walk * .42, overview * 1.35), 0., 1.);
+          float avenueBias = clamp(onAve * .85 + walk * .35 + overview * .28, 0., 1.);
+          vec3 jacLamps = evalStreetLamps(p, dx, dy, streetMask, avenueBias);
+          emit += jacLamps * mix(.055, .135, clamp(onAve + overview * .75, 0., 1.));
+          emit = max(emit, vec3(.58, .40, .24) * overview * .46 + jacLamps * overview * .34);
           emit *= uCity * cityLightShimmer(vWorld);
         }
         // a teal ring that pulses around the campus when it is in focus

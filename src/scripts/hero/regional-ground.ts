@@ -4,6 +4,7 @@ import {decodedTexture,loadBinary,loadGrid, loadJSON, loadTexture, type GridMeta
 import {ENV_GLSL,SHADOW_GLSL,type Env} from './env';
 import {BAY_HANDOFF,toLocal,type Box} from './geo';
 import {boundaryUniforms,HOME_BOUNDARY} from './regional-boundary';
+import {STREET_LAMPS_GLSL} from './street-lamps-glsl.ts';
 import {computePhotoLayerTargets,regionalPhoto,type RegionalPhoto,type RegionalPhotoRadius} from './regional-photo';
 import {Grid,type Heightfield} from './heightfield';
 import {districtImagery,districtSampling,type District} from './regional-districts';
@@ -236,6 +237,7 @@ const fragmentShader = `
   ${ENV_GLSL}
   ${SHADOW_GLSL}
   ${HOME_BOUNDARY}
+  ${STREET_LAMPS_GLSL}
   ${districtSampling}
   vec2 orthophotoRoadContrast(float baseLuma,float photoLuma,float photoContrast){
     float denom=max(baseLuma+.045,.045);
@@ -462,25 +464,11 @@ const fragmentShader = `
         float photoCorridor=orthoSig.y;
         float urban=builtMask*(.38+.62*max(photoTexture,photoCorridor));
 
-        // 1. Fine streetlamp points (20 m jittered cells, matching Kyoto's terrain night-light grain).
-        vec2 lampCell=p/20.;
-        float lampSeed=hash12(floor(lampCell));
-        vec2 lampAt=fract(lampCell)-.5-(vec2(lampSeed,fract(lampSeed*7.13))-.5)*.56;
-        float lampAA=max(fp/20.,.025);
-        float lampDot=1.-smoothstep(.20-lampAA,.20+lampAA,length(lampAt));
-        float lamps=mix(lampDot*step(lampSeed,.66)/(.66*3.1416*.20*.20),1.,smoothstep(.35,1.,lampAA*2.));
+        // 1. Single-pass Jacobian-filtered 2-octave pinpoint streetlamps + soft 7.5 m ground light pools
+        //    (stays razor-crisp from 60 m rooftop flight up to 12 km regional overlooks with zero shimmer).
+        vec3 jacLamps=evalStreetLamps(p,geoDx,geoDy,urban,clamp(photoCorridor*.85+photoTexture*.35,0.,1.));
 
-        // 2. High-altitude town-block & intersection sparkle (58 m rotated jittered cells so
-        //    ALT 3-12 km overviews keep crisp jewelled detail instead of flattening out).
-        const mat2 R_BLK=mat2(.866,-.500,.500,.866);
-        vec2 blkP=(R_BLK*p)/58.;
-        float blkSeed=hash12(floor(blkP));
-        vec2 blkAt=fract(blkP)-.5-(vec2(blkSeed,fract(blkSeed*11.37))-.5)*.58;
-        float blkAA=max(fp/58.,.04);
-        float blkDot=1.-smoothstep(.24-blkAA,.24+blkAA,length(blkAt));
-        float blkSparkle=mix(blkDot*step(blkSeed,.58)/(.58*3.1416*.24*.24),1.,smoothstep(.45,1.2,blkAA*2.));
-
-        // 3. Domain-warped organic arterial filaments (non-orthogonal, smoothly curved — zero waffle grid).
+        // 2. Domain-warped organic arterial filaments (non-orthogonal, smoothly curved — zero waffle grid).
         const mat2 R_A=mat2(.883,-.469,.469,.883);
         const mat2 R_B=mat2(.616,.788,-.788,.616);
         vec2 roadWarp=vec2(vnoise(p*.0015+3.1),vnoise(p*.0015-5.7+11.3))-.5;
@@ -513,22 +501,18 @@ const fragmentShader = `
 
         // Warm-sodium, warm-white streetlamp & subtle cool-LED station/commercial palette
         // calibrated to Kyoto's terrain.ts warm amber night radiance.
-        float ledTone=step(.78,blkSeed)*photoCorridor*.55+step(.72,lampSeed)*.25;
         vec3 sodiumCol=vec3(1.,.65,.30);
         vec3 warmWhite=vec3(1.,.83,.58);
-        vec3 coolLed=vec3(.88,.93,1.);
-        vec3 col=mix(sodiumCol,warmWhite,clamp(photoCorridor*.45+organicRoad*.30+step(.66,lampSeed)*.35,0.,1.));
-        col=mix(col,coolLed,clamp(ledTone*.38,0.,.38));
+        vec3 col=mix(sodiumCol,warmWhite,clamp(photoCorridor*.50+organicRoad*.35,0.,1.));
 
         float townCluster=smoothstep(.26,.76,vnoise(p*.00062+2.1));
         float distGain=mix(.52,1.,smoothstep(600.,4200.,dist));
-        float lightStrength=(.020+.024*townCluster)
-                           +.022*lamps*mix(.45,1.,distGain)
-                           +.026*blkSparkle*smoothstep(6.,24.,fp)
-                           +.058*photoCorridor
-                           +.034*organicRoad*(.45+.55*photoTexture);
-        float energy=(1.-exp(-lightStrength*urban*metro*2.6))/2.6;
-        emit=col*energy*uCity*cityLightShimmer(vWorld);
+        float baseStrength=(.018+.022*townCluster)
+                          +.052*photoCorridor
+                          +.032*organicRoad*(.45+.55*photoTexture);
+        float energy=(1.-exp(-baseStrength*urban*metro*2.4))/2.4;
+        vec3 lampEmit=jacLamps*(.115*mix(.65,1.,distGain)*min(metro,1.6));
+        emit=(col*energy+lampEmit)*uCity*cityLightShimmer(vWorld);
       }
     }
     }

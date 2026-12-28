@@ -53,6 +53,7 @@ import {
   type TileFailureCounts,
 } from './nationwide-tile-budget.ts';
 import { createFacadeSignageTexture } from './facade-signage.ts';
+import { STREET_LAMPS_GLSL } from './street-lamps-glsl.ts';
 import {
   HORIZON_CITY_COV_HALF_SPAN_M,
   buildHorizonCityInstances,
@@ -1395,6 +1396,7 @@ function createNationwideRibbonMaterial(
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${STREET_LAMPS_GLSL}
       uniform vec2 uOriginMod;
       varying vec3 vWorld;
       varying vec3 vNormal;
@@ -1405,7 +1407,8 @@ function createNationwideRibbonMaterial(
         // Uniform control flow: all screen-space derivatives & shadow lookups run before branches.
         vec3 n = normalize(vNormal);
         float sh = sunShadow(vWorld, n);
-        float fp = max(length(dFdx(vWorld.xz)), length(dFdy(vWorld.xz)));
+        vec2 dpx = dFdx(vWorld.xz), dpy = dFdy(vWorld.xz);
+        float fp = max(length(dpx), length(dpy));
         vec2 fwRib = max(fwidth(vRibbon.xy), vec2(.004));
         float camDist = length(vWorld - cameraPosition);
         float laneFade = 1. - smoothstep(420., 1200., camDist);
@@ -1558,16 +1561,14 @@ function createNationwideRibbonMaterial(
         }
 
         vec3 emit = vec3(0.);
-        // ONLY road top decks (vKind < 0.5 && upward normal) receive warm streetlight pools;
+        // ONLY road top decks (vKind < 0.5 && upward normal) receive Jacobian-filtered pinpoint streetlamps & ground pools;
         // railway tracks (vKind ~ 1.0) and viaduct concrete sides/piers (vKind ~ 2.0) stay clean!
         if (uCity > .01 && vKind < .5 && n.y > .5) {
-          vec2 cell = (vWorld.xz + uOriginMod) / 26.;
-          float s = hash12(floor(cell));
-          vec2 d = fract(cell) - .5;
-          float pool = exp(-dot(d, d) * 18.) * step(.42, s);
-          float soft = mix(pool, .26, smoothstep(4., 15., fp));
-          vec3 lamp = mix(vec3(1., .68, .36), vec3(1., .86, .64), step(.66, s));
-          emit = lamp * (.004 + .018 * soft) * uCity * cityLightShimmer(vWorld);
+          float arterialBias = smoothstep(3.0, 7.5, halfW);
+          vec3 jacLamps = evalStreetLamps(q, dpx, dpy, 0.92, arterialBias);
+          float wash = mix(0.004, 0.012, arterialBias);
+          vec3 washCol = mix(vec3(1., .68, .36), vec3(1., .86, .64), arterialBias * 0.65);
+          emit = (washCol * wash + jacLamps * mix(0.048, 0.095, arterialBias)) * uCity * cityLightShimmer(vWorld);
         }
         gl_FragColor = vec4(applyHaze(col, emit, vWorld), 1.);
       }
