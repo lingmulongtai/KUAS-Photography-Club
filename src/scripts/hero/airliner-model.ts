@@ -5,6 +5,7 @@ import { M_PER_DEG_LAT, M_PER_DEG_LON, fromLocal } from './geo';
 import { KANSAI_BLEND_BAND_M, KANSAI_CORE_BOX, distOutsideBox, tileMetresPerDegree } from './render-origin';
 import { SHADOW_LAYER } from './shadow';
 import type { AirlinerFlightState } from './airliner-flight';
+import { computeAirlinerContrailStrength, createAirlinerContrailRig } from './airliner-contrail';
 
 const RAD = Math.PI / 180;
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -1579,6 +1580,10 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
   smokePoints.visible = false;
   root.add(smokePoints);
 
+  // Twin-engine high-altitude volumetric contrails (1 combined draw call; visible=false when grounded/low-altitude)
+  const contrails = createAirlinerContrailRig(env);
+  root.add(contrails.mesh);
+
   interface SmokePuff {
     x: number; y: number; z: number;
     vx: number; vy: number; vz: number;
@@ -1707,6 +1712,7 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
       if (!visible) {
         for (const p of puffs) p.age = 99;
         smokePoints.visible = false;
+        contrails.reset();
       }
     },
     update(state, dtSec, reducedMotion, scaleX, scaleZ, camRollDeg) {
@@ -1969,6 +1975,28 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         sAlphaAttr.needsUpdate = true;
         sKindAttr.needsUpdate = true;
       }
+
+      // Twin-engine GEnx contrails at cruise altitude / cruise warp (1 draw call; hidden at low alt / on ground)
+      const contrailStr = computeAirlinerContrailStrength(
+        state.y,
+        state.speed,
+        state.phase,
+        Boolean(state.cruiseWarp),
+        reducedMotion,
+      );
+      contrails.update(
+        state.x,
+        state.y,
+        state.z,
+        planeRoot.matrix,
+        ENGINE_X,
+        ENGINE_Y + engFlexY,
+        ENGINE_Z,
+        contrailStr,
+        dt,
+        sx,
+        sy,
+      );
     },
     dispose() {
       for (const g of geometries) g.dispose();
@@ -1976,6 +2004,7 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
       depthMat.dispose();
       lightMat.dispose();
       smokeMat.dispose();
+      contrails.dispose();
     },
   };
 }
