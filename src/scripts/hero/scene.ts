@@ -5191,8 +5191,38 @@ export function createHero(
     airlinerReplaySpeed = 1;
     airlinerReplayTime = 0;
     airlinerReplayBackup = null;
-    airlinerOrbitDrag = null;
+    if (airlinerOrbitDrag) {
+      airlinerOrbitDrag = null;
+      el.classList.remove('is-dragging');
+    }
     if (clearBuffer) airlinerReplayRecorder?.clear();
+  };
+
+  const applyAirlinerCameraSwitch = (nextMode: AirlinerCameraMode) => {
+    if (!airlinerState) return;
+    const prevMode = airlinerState.cameraMode;
+    airlinerState.cameraMode = nextMode;
+    if (airlinerChase) {
+      if (prevMode === nextMode) {
+        airlinerChase.fixedCamMode = undefined;
+      }
+      airlinerChase.orbitYawDeg = 0;
+      airlinerChase.orbitPitchDeg = 0;
+      airlinerChase.orbitDistScale = 1;
+      airlinerChase.orbitReturning = false;
+      airlinerChase.spotterFovOffset = 0;
+      airlinerChase.vx = 0;
+      airlinerChase.vy = 0;
+      airlinerChase.vz = 0;
+    }
+    if (airlinerOrbitDrag) {
+      airlinerOrbitDrag = null;
+      el.classList.remove('is-dragging');
+    }
+    post.invalidateTaa();
+    heroAudio.playCameraClick();
+    emitFlightHud(true);
+    mustPaint = true;
   };
 
   const buildAirlinerReplayHud = (): AirlinerReplayHudState | null => {
@@ -6259,21 +6289,11 @@ export function createHero(
           : e.code === 'Digit5' ? 4
           : -1;
         if (camDigitIdx >= 0) {
-          airlinerState.cameraMode = airlinerMod.AIRLINER_CAMERA_MODES[camDigitIdx];
-          if (airlinerChase) airlinerChase.fixedCamMode = undefined;
-          post.invalidateTaa();
-          heroAudio.playCameraClick();
-          emitFlightHud(true);
-          mustPaint = true;
+          applyAirlinerCameraSwitch(airlinerMod.AIRLINER_CAMERA_MODES[camDigitIdx]);
           return;
         }
         if (e.code === 'KeyV' || e.code === 'KeyC') {
-          airlinerState.cameraMode = airlinerMod.nextAirlinerCameraMode(airlinerState.cameraMode);
-          if (airlinerChase) airlinerChase.fixedCamMode = undefined;
-          post.invalidateTaa();
-          heroAudio.playCameraClick();
-          emitFlightHud(true);
-          mustPaint = true;
+          applyAirlinerCameraSwitch(airlinerMod.nextAirlinerCameraMode(airlinerState.cameraMode));
           return;
         }
         if (!airlinerReplayActive) {
@@ -9634,21 +9654,11 @@ export function createHero(
     },
     toggleAirlinerCamera() {
       if (!airlinerState || !airlinerMod) return;
-      airlinerState.cameraMode = airlinerMod.nextAirlinerCameraMode(airlinerState.cameraMode);
-      if (airlinerChase) airlinerChase.fixedCamMode = undefined;
-      post.invalidateTaa();
-      heroAudio.playCameraClick();
-      emitFlightHud(true);
-      mustPaint = true;
+      applyAirlinerCameraSwitch(airlinerMod.nextAirlinerCameraMode(airlinerState.cameraMode));
     },
     toggleFlightCamera() {
       if (flightVehicle === 'airliner' && airlinerState && airlinerMod) {
-        airlinerState.cameraMode = airlinerMod.nextAirlinerCameraMode(airlinerState.cameraMode);
-        if (airlinerChase) airlinerChase.fixedCamMode = undefined;
-        post.invalidateTaa();
-        heroAudio.playCameraClick();
-        emitFlightHud(true);
-        mustPaint = true;
+        applyAirlinerCameraSwitch(airlinerMod.nextAirlinerCameraMode(airlinerState.cameraMode));
       } else if (flightVehicle === 'cat' && catState) {
         catState.cameraMode = catState.cameraMode === 'first-person' ? 'chase' : 'first-person';
         post.invalidateTaa();
@@ -9665,12 +9675,7 @@ export function createHero(
     },
     setAirlinerCameraMode(nextMode) {
       if (!airlinerState || !airlinerMod || !airlinerMod.isAirlinerCameraMode(nextMode)) return;
-      airlinerState.cameraMode = nextMode;
-      if (airlinerChase) airlinerChase.fixedCamMode = undefined;
-      post.invalidateTaa();
-      heroAudio.playCameraClick();
-      emitFlightHud(true);
-      mustPaint = true;
+      applyAirlinerCameraSwitch(nextMode);
     },
     resetAirlinerCameraOrbit() {
       if (!airlinerChase || !airlinerMod) return;
