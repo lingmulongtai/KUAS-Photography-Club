@@ -6,7 +6,7 @@ import {
   type FlapsSetting,
   type TouchdownReport,
   quatFromYawPitchBank,
-} from './airliner-flight';
+} from './airliner-flight.ts';
 
 export const AIRLINER_REPLAY_MAX_SEC = 30;
 export const AIRLINER_REPLAY_HZ = 30;

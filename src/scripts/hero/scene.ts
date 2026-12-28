@@ -8365,6 +8365,18 @@ export function createHero(
       audioAirlinerArg.gearWarning = airlinerState.gearWarning;
       audioAirlinerArg.cloudVeil = birdCloudVeil;
       audioAirlinerArg.gLoad = airlinerState.gLoad ?? 1;
+      audioAirlinerArg.rolloutRumble = airlinerState.rolloutRumble ?? 0;
+      audioAirlinerArg.replaySpeed = airlinerReplayActive ? (airlinerReplayPaused ? 0 : airlinerReplaySpeed) : 1;
+      if (airlinerMod && airlinerChase) {
+        const obs = airlinerMod.computeAirlinerAudioObserver(airlinerState, airlinerChase);
+        audioAirlinerArg.observerDistM = obs.observerDistM;
+        audioAirlinerArg.radialVelMps = obs.radialVelMps;
+        audioAirlinerArg.exhaustCone = obs.exhaustCone;
+      } else {
+        audioAirlinerArg.observerDistM = undefined;
+        audioAirlinerArg.radialVelMps = undefined;
+        audioAirlinerArg.exhaustCone = undefined;
+      }
       audioFrameArg.airliner = audioAirlinerArg;
     } else {
       audioFrameArg.airliner = undefined;
