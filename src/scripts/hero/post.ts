@@ -462,6 +462,7 @@ const FinishShader = {
     uSunUv: { value: new THREE.Vector2(-2, -2) },
     uSunRot: { value: 0.28 },
     uSunDirY: { value: 0 },
+    uSunIntensity: { value: 1.0 },
     uStarburstAspect: { value: 1.6 },
 
     uHasSunRays: { value: 0 },
@@ -509,6 +510,7 @@ const FinishShader = {
     uniform vec2 uSunUv;
     uniform float uSunRot;
     uniform float uSunDirY;
+    uniform float uSunIntensity;
     uniform float uStarburstAspect;
 
     uniform float uHasSunRays;
@@ -778,8 +780,16 @@ const FinishShader = {
       }
 
       // 5. Add half-res bloom directly (replaces full-res blendMaterial pass)
+      //    + zero-extra-tap Analog 35mm / Cinema red-orange film halation around bright highlights
       if (uHasBloom > 0.5) {
-        hdr += sanitizeHDR(textureLod(tBloom, vUv, 0.0).rgb);
+        vec3 bloomRgb = sanitizeHDR(textureLod(tBloom, vUv, 0.0).rgb);
+        hdr += bloomRgb;
+        if (uFilmLook > 1.5) {
+          float bLuma = hdrLuma(bloomRgb);
+          float halMask = smoothstep(0.08, 0.55, bLuma);
+          float halGain = uFilmLook < 2.5 ? 0.34 : 0.24;
+          hdr += vec3(1.0, 0.24, 0.05) * (bLuma * halMask * halGain);
+        }
       }
 
       // 6. Add fused Starburst (Kawase city streaks + full-res analytical f/16 Sunstar)
@@ -831,7 +841,7 @@ const FinishShader = {
                 vec3(1.0, 0.80, 0.52),
                 golden * 0.45
               );
-              float intensity = vis * mix(1.08, 1.42, golden);
+              float intensity = vis * mix(1.08, 1.42, golden) * uSunIntensity;
               vec3 sunStar = baseHue * (rayEnergy * prismTint + core) * intensity;
               sbRgb += clamp(sunStar, 0.0, 14.0);
             }
@@ -1643,6 +1653,7 @@ export function createPost(
       (u.uSunUv.value as THREE.Vector2).copy(sbOut.sunUv);
       u.uSunRot.value = sbOut.sunRot ?? 0.28;
       u.uSunDirY.value = sbOut.sunDirY ?? 0;
+      u.uSunIntensity.value = sbOut.sunIntensity ?? 1.0;
       u.uStarburstAspect.value = sbOut.aspect;
     } else {
       u.uHasStarburst.value = 0.0;

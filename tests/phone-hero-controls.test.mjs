@@ -82,8 +82,9 @@ test('KyotoHero structures compact phone controls, one-row lower bar, and icons 
   assert.match(heroSrc, /hero-icon-guide-48\.webp/);
   assert.match(heroSrc, /hero-icon-season-48\.webp/);
   assert.match(heroSrc, /hero-icon-spot-48\.webp/);
-  // Phone breakpoint hides minimal-toggle, shows short explore label, and sets >=40px tap targets
-  assert.match(heroSrc, /@media \(max-width: 760px\)[\s\S]*\.views \.minimal-toggle\s*\{\s*display:\s*none;/);
+  // Phone breakpoint hides non-camera minimal-toggle, keeps camera-toggle reachable (>=40px), and shows short explore label
+  assert.match(heroSrc, /@media \(max-width: 760px\)[\s\S]*\.views \.minimal-toggle:not\(\.camera-toggle\)\s*\{\s*display:\s*none;/);
+  assert.match(heroSrc, /@media \(max-width: 760px\)[\s\S]*\.hero:not\(\.is-minimal\) \.camera-toggle[\s\S]*min-height:\s*40px;/);
   assert.match(heroSrc, /@media \(max-width: 760px\)[\s\S]*\.explore-label-short\s*\{\s*display:\s*inline;/);
   assert.match(heroSrc, /@media \(max-width: 760px\)[\s\S]*\.copy \.next-chip[\s\S]*min-height:\s*40px;/);
   assert.match(heroSrc, /@media \(max-width: 760px\)[\s\S]*\.sky-toggle[\s\S]*min-height:\s*40px;/);

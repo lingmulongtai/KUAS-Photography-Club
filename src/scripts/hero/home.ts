@@ -36,9 +36,19 @@ import { toLocal } from './geo';
 import type { AtlasRegionPresetId, MinimapController, MinimapFlightPlan, MinimapHitResult, MinimapMarkerCategory, MinimapPose, MinimapZoomMode } from './minimap';
 import { createMinimalFullscreenSync } from './minimal-fullscreen';
 import {
+  APERTURE_STOPS,
+  EV_COMP_MAX,
+  EV_COMP_MIN,
+  EV_COMP_STEP,
   buildCaptureFilename,
+  clampEvComp,
+  composeGalleryPrintBlob,
+  formatApertureStop,
+  formatEvComp,
   getFilmLookMeta,
   parseFilmLook,
+  parseFocalLengthMm,
+  type ApertureStop,
   type FilmLookId,
   type FocalLengthMm,
 } from './film-look';
@@ -505,10 +515,18 @@ export async function startHome(driver?: SceneDriver) {
   const cameraShutterBtn = hero.querySelector<HTMLButtonElement>('[data-camera-shutter]');
   const cameraCloseBtn = hero.querySelector<HTMLButtonElement>('[data-camera-close]');
   const cameraFocalBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-camera-focal]'));
+  const cameraApertureBtn = hero.querySelector<HTMLButtonElement>('[data-camera-aperture]');
+  const cameraEvDownBtn = hero.querySelector<HTMLButtonElement>('[data-camera-ev-down]');
+  const cameraEvResetBtn = hero.querySelector<HTMLButtonElement>('[data-camera-ev-reset]');
+  const cameraEvUpBtn = hero.querySelector<HTMLButtonElement>('[data-camera-ev-up]');
+  const cameraFrameBtn = hero.querySelector<HTMLButtonElement>('[data-camera-frame]');
   const filmLookBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-film-look]'));
   let cameraActive = false;
   let activeFilmLook: FilmLookId = 'natural';
   let activeFocalMm: FocalLengthMm = 35;
+  let activeAperture: ApertureStop = 8;
+  let activeEvComp = 0;
+  let exifFrameEnabled = false;
   let cameraToastTimer: number | null = null;
   const smToggle = hero.querySelector<HTMLButtonElement>('[data-sm-toggle]');
   const smPanel = hero.querySelector<HTMLElement>('[data-sm-panel]');
@@ -2149,7 +2167,7 @@ export async function startHome(driver?: SceneDriver) {
     const exploring = hero.classList.contains('is-exploring');
     if ((mode === 'campus' || atSpot) && !exploring && skyOpen) setSkyOpen(false);
     card.hidden = mode !== 'campus' || exploring || cinemaActive || minimalActive || birdActive;
-    spotCard.hidden = !atSpot || exploring || cinemaActive || minimalActive || birdActive;
+    spotCard.hidden = !atSpot || exploring || cinemaActive || minimalActive || birdActive || cameraActive;
     if (!card.hidden || !spotCard.hidden) hideSpotWorksCta();
     if (!spotCard.hidden) {
       refreshCustomScrollbars(spotThumbs);
@@ -2158,8 +2176,8 @@ export async function startHome(driver?: SceneDriver) {
     spotCustom.sync();
     demo?.invalidateLabels?.();
     const focusedInCard = card.contains(document.activeElement) || spotCard.contains(document.activeElement);
-    if (mode === 'campus' && arrived && !exploring && !cinemaActive && !minimalActive && !focusedInCard) back.focus({ preventScroll: true });
-    if (opening || cinemaActive || minimalActive || exploring) return;
+    if (mode === 'campus' && arrived && !exploring && !cinemaActive && !minimalActive && !cameraActive && !focusedInCard) back.focus({ preventScroll: true });
+    if (opening || cinemaActive || minimalActive || exploring || cameraActive) return;
     if (arrived && !atPanorama && mode === 'city' && !focusedInCard) {
       if (isAtlasOpen()) spotCustom.trigger.focus({ preventScroll: true });
       else atlasToggle?.focus({ preventScroll: true });
@@ -2214,6 +2232,7 @@ export async function startHome(driver?: SceneDriver) {
     !rideActive &&
     !cinemaActive &&
     !minimalActive &&
+    !cameraActive &&
     !demo?.exploring &&
     !siteHeader?.classList.contains('open') &&
     window.scrollY <= hero.offsetHeight / 3 &&
@@ -3682,7 +3701,18 @@ export async function startHome(driver?: SceneDriver) {
 
   const syncCameraReadout = () => {
     const meta = getFilmLookMeta(activeFilmLook);
-    if (cameraReadout) cameraReadout.textContent = `${activeFocalMm}mm · f/2.8 · ${meta.badge}`;
+    const fLabel = formatApertureStop(activeAperture);
+    const evLabel = formatEvComp(activeEvComp);
+    if (cameraReadout) {
+      cameraReadout.textContent = `${activeFocalMm}mm · ${fLabel} · ${evLabel} · ${meta.badge}${exifFrameEnabled ? ' · EXIF' : ''}`;
+    }
+    if (cameraApertureBtn) cameraApertureBtn.textContent = fLabel;
+    if (cameraEvResetBtn) {
+      cameraEvResetBtn.textContent = activeEvComp === 0 ? '±0.0' : `${activeEvComp > 0 ? '+' : ''}${activeEvComp.toFixed(1)}`;
+    }
+    if (cameraEvDownBtn) cameraEvDownBtn.disabled = activeEvComp <= EV_COMP_MIN;
+    if (cameraEvUpBtn) cameraEvUpBtn.disabled = activeEvComp >= EV_COMP_MAX;
+    cameraFrameBtn?.setAttribute('aria-pressed', String(exifFrameEnabled));
   };
   const syncCameraUiLabels = () => {
     const filmLbl = hero.querySelector<HTMLElement>('.sky-film-label');
@@ -3696,6 +3726,19 @@ export async function startHome(driver?: SceneDriver) {
     if (cameraToggle) cameraToggle.title = toggleLbl;
     dockCameraBtn?.setAttribute('aria-label', toggleLbl);
     if (dockCameraBtn) dockCameraBtn.title = toggleLbl;
+    if (cameraApertureBtn) {
+      const lbl = en ? 'Aperture (adjusts optical starbursts)' : '絞り（光芒の強さを切替）';
+      cameraApertureBtn.title = lbl;
+      cameraApertureBtn.setAttribute('aria-label', lbl);
+    }
+    if (cameraEvDownBtn) cameraEvDownBtn.setAttribute('aria-label', en ? 'Decrease exposure' : '露出を下げる');
+    if (cameraEvUpBtn) cameraEvUpBtn.setAttribute('aria-label', en ? 'Increase exposure' : '露出を上げる');
+    if (cameraEvResetBtn) cameraEvResetBtn.title = en ? 'Reset exposure compensation to 0' : '露出補正を0に戻す';
+    if (cameraFrameBtn) {
+      const lbl = en ? 'Add EXIF gallery print border' : 'EXIFギャラリー枠付きで保存';
+      cameraFrameBtn.title = lbl;
+      cameraFrameBtn.setAttribute('aria-label', lbl);
+    }
     if (cameraShutterBtn) {
       cameraShutterBtn.setAttribute('aria-label', en ? 'Take photo and save PNG' : 'シャッターを切ってPNG保存');
       cameraShutterBtn.title = en ? 'Take photo (PNG)' : '撮影してPNG保存';
@@ -3719,6 +3762,38 @@ export async function startHome(driver?: SceneDriver) {
     if (cameraActive) demo?.setCameraFocalLength(mm);
     syncCameraReadout();
     invalidateStage?.();
+  };
+  const applyAperture = (fStop: ApertureStop) => {
+    activeAperture = fStop;
+    if (cameraActive) demo?.setCameraAperture(fStop);
+    syncCameraReadout();
+    invalidateStage?.();
+  };
+  const applyEvComp = (ev: number) => {
+    activeEvComp = clampEvComp(ev);
+    if (cameraActive) demo?.setCameraEvComp(activeEvComp);
+    syncCameraReadout();
+    invalidateStage?.();
+  };
+  const currentCaptureDate = (): Date => {
+    if (sky.live && !sky.transitioning && !sky.playing && !selectedYmd) return new Date();
+    const { year, month, day } = activeYmd();
+    return jstDateFromYMD(year, month, day, wrapDay(shown()));
+  };
+  const currentCaptureSpotLabel = (): string => {
+    if (!demo) return en ? 'Kyoto' : '京都';
+    if (demo.mode === 'campus') return en ? 'KUAS Uzumasa Campus' : '京都先端科学大学 太秦キャンパス';
+    if (atlasWorldJumpActive && (atlasWorldLabel.en || atlasWorldLabel.ja)) {
+      return en ? (atlasWorldLabel.en || atlasWorldLabel.ja) : (atlasWorldLabel.ja || atlasWorldLabel.en);
+    }
+    if (demo.worldJumpLabel) {
+      return en ? demo.worldJumpLabel.en : demo.worldJumpLabel.ja;
+    }
+    const title = spotTitle.textContent?.trim();
+    if (currentAtSpot && title) return title;
+    const viewEntry = VIEWS[demo.view];
+    if (viewEntry) return en ? viewEntry.en : viewEntry.ja;
+    return en ? 'Kyoto Panorama' : '京都 展望';
   };
   let shutterAudioCtx: AudioContext | null = null;
   window.addEventListener('pagehide', () => {
@@ -3780,9 +3855,13 @@ export async function startHome(driver?: SceneDriver) {
       if (skyOpen) setSkyOpen(false);
       setSpaceMousePanelOpen(false);
       demo.setCameraFocalLength(activeFocalMm);
+      demo.setCameraAperture(activeAperture);
+      demo.setCameraEvComp(activeEvComp);
       syncCameraReadout();
     } else {
       demo.setCameraFocalLength(null);
+      demo.setCameraAperture(null);
+      demo.setCameraEvComp(0);
     }
     demo.invalidateLabels();
     invalidateStage?.();
@@ -3798,34 +3877,67 @@ export async function startHome(driver?: SceneDriver) {
   );
   cameraFocalBtns.forEach((btn) =>
     btn.addEventListener('click', () => {
-      const mm = Number(btn.dataset.cameraFocal);
-      if (mm === 24 || mm === 35 || mm === 50 || mm === 85) applyFocalLength(mm);
+      const mm = parseFocalLengthMm(btn.dataset.cameraFocal);
+      if (mm !== null) applyFocalLength(mm);
     }),
   );
+  cameraApertureBtn?.addEventListener('click', () => {
+    const idx = APERTURE_STOPS.indexOf(activeAperture);
+    const next = APERTURE_STOPS[(idx + 1) % APERTURE_STOPS.length];
+    applyAperture(next);
+  });
+  cameraEvDownBtn?.addEventListener('click', () => applyEvComp(activeEvComp - EV_COMP_STEP));
+  cameraEvUpBtn?.addEventListener('click', () => applyEvComp(activeEvComp + EV_COMP_STEP));
+  cameraEvResetBtn?.addEventListener('click', () => applyEvComp(0));
+  cameraFrameBtn?.addEventListener('click', () => {
+    exifFrameEnabled = !exifFrameEnabled;
+    syncCameraReadout();
+  });
+  let shutterBusy = false;
   cameraShutterBtn?.addEventListener('click', async () => {
-    if (!demo || !cameraActive) return;
-    playShutterClick();
-    if (cameraFlash) {
-      cameraFlash.classList.add('is-flashing');
-      window.setTimeout(() => cameraFlash.classList.remove('is-flashing'), 90);
+    if (!demo || !cameraActive || shutterBusy) return;
+    shutterBusy = true;
+    try {
+      playShutterClick();
+      if (cameraFlash) {
+        cameraFlash.classList.add('is-flashing');
+        window.setTimeout(() => cameraFlash.classList.remove('is-flashing'), 90);
+      }
+      const capturePromise = demo.capturePhoto();
+      invalidateStage?.();
+      const rawBlob = await capturePromise;
+      if (!rawBlob) {
+        showCameraToast(en ? 'Could not save photo' : '保存できませんでした');
+        return;
+      }
+      const capturedAt = currentCaptureDate();
+      const finalBlob = exifFrameEnabled
+        ? await composeGalleryPrintBlob(rawBlob, {
+            spotLabel: currentCaptureSpotLabel(),
+            focalMm: activeFocalMm,
+            aperture: activeAperture,
+            evComp: activeEvComp,
+            look: activeFilmLook,
+            capturedAt,
+          })
+        : rawBlob;
+      const filename = buildCaptureFilename(demo.mode === 'campus' ? 'campus' : demo.view, activeFocalMm, activeFilmLook, capturedAt);
+      const url = URL.createObjectURL(finalBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      showCameraToast(
+        en
+          ? `Saved ${activeFocalMm}mm ${formatApertureStop(activeAperture)}${exifFrameEnabled ? ' EXIF' : ''} PNG`
+          : `${activeFocalMm}mm ${formatApertureStop(activeAperture)}${exifFrameEnabled ? ' EXIF枠付' : ''} PNGを保存しました`,
+      );
+    } finally {
+      shutterBusy = false;
     }
-    const capturePromise = demo.capturePhoto();
-    invalidateStage?.();
-    const blob = await capturePromise;
-    if (!blob) {
-      showCameraToast(en ? 'Could not save photo' : '保存できませんでした');
-      return;
-    }
-    const filename = buildCaptureFilename(demo.mode === 'campus' ? 'campus' : demo.view, activeFocalMm, activeFilmLook);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-    showCameraToast(en ? `Saved ${activeFocalMm}mm PNG` : `${activeFocalMm}mm PNGを保存しました`);
   });
 
   dockExitBtn?.addEventListener('click', () => setMinimal(false, true));
@@ -4364,6 +4476,7 @@ export async function startHome(driver?: SceneDriver) {
         !hero.classList.contains('no-3d') &&
         !hero.classList.contains('is-cinema') &&
         !hero.classList.contains('is-minimal') &&
+        !hero.classList.contains('is-camera') &&
         (hero.classList.contains('is-exploring') || hero.classList.contains('is-flying')),
       );
 

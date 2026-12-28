@@ -3,6 +3,7 @@ import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { capDprForPixels, type Demo } from '../gl/stage';
 export { MAX_RENDER_PIXELS, capDprForPixels } from '../gl/stage';
 import { computeSnowLatitudeParams, createEnv } from './env';
+import { createWetnessState, stepWetnessAndRainbow } from './wet-road-glsl';
 import { KYOTO, directionFrom, jstMinutes, jstParts, localSiderealAngle, moonPosition, sunPosition } from './astro';
 import { createLook, kelvin, lookAt, phaseName, windowsLit } from './palette';
 import { fromLocal, toLocal, type Box } from './geo';
@@ -71,7 +72,11 @@ import { createWaterWakeTracker } from './water-wake.ts';
 import { EXPLORE_CEILING } from './free-explore';
 import {
   FILM_LOOK_INDEX,
+  apertureToStarburstScale,
+  clampEvComp,
+  evCompToExposureScale,
   focalLengthToVerticalFovDeg,
+  type ApertureStop,
   type FilmLookId,
 } from './film-look';
 import { createStaticGroupCuller, freezeStaticObject, updateDynamicSceneMatrices } from './static-scene';
@@ -358,6 +363,8 @@ export function createHero(
   setSoundMode(mode: SoundMode, preview?: boolean): void;
   setFilmLook(look: FilmLookId): void;
   setCameraFocalLength(mm: number | null): void;
+  setCameraAperture(fStop: ApertureStop | null): void;
+  setCameraEvComp(ev: number): void;
   capturePhoto(): Promise<Blob | null>;
   setLiveWeather(weather: LiveKyotoWeather | null): void;
   setWeatherPreset(choice: WeatherChoice, liveData?: LiveKyotoWeather | null, immediate?: boolean): void;
@@ -4625,6 +4632,8 @@ export function createHero(
   };
   let stepStormFlashFn: typeof StepStormFlashFn | null = null;
   let currentStormFlash = 0;
+  const wetnessState = createWetnessState();
+  let wetnessSnapPending = true;
   const OVERCAST_GREY = new THREE.Color();
   const SUMMER_ZENITH=new THREE.Color('#0a44b8');
   const SUMMER_MID=new THREE.Color('#3288e0');
@@ -4689,7 +4698,10 @@ export function createHero(
     fromAtmo = { ...currentAtmo };
     targetAtmo = atmosphereForWeather(nextCat, nextChoice === 'live' ? liveData?.snowIntensity : undefined);
     atmoElapsed = snap ? ATMO_TRANSITION_SEC : 0;
-    if (snap) currentAtmo = { ...targetAtmo };
+    if (snap) {
+      currentAtmo = { ...targetAtmo };
+      wetnessSnapPending = true;
+    }
     if (targetAtmo.rainIntensity > 0.001 || targetAtmo.snowIntensity > 0.001) {
       ensurePrecipitation();
     }
@@ -4726,6 +4738,8 @@ export function createHero(
 
   const WARM_GROUND_BOUNCE = new THREE.Color(0.55, 0.45, 0.32);
   let lastDirectSun = 0;
+  let lastBaseExposure = 1.0;
+  let cameraEvComp = 0;
   function applyTime(date: Date, t: number, dt = 0) {
     const astroGeo = renderOrigin.inKansai ? KYOTO : fromLocal(camWorldPos.x, camWorldPos.z);
     const astroLat = astroGeo.lat;
@@ -4796,6 +4810,23 @@ export function createHero(
     const summerDay=weights.summer*THREE.MathUtils.smoothstep(alt,4,20);
     const summerDusk=weights.summer*THREE.MathUtils.smoothstep(alt,-4,3)*(1-THREE.MathUtils.smoothstep(alt,6,18));
     env.uSunDir.value.set(...directionFrom(sun));
+    const snapWet = wetnessSnapPending || Boolean(opts.reducedMotion);
+    wetnessSnapPending = false;
+    stepWetnessAndRainbow(
+      wetnessState,
+      currentAtmo.rainIntensity,
+      currentAtmo.fogDensity,
+      env.uSunDir.value.y,
+      clouds.weather.cover,
+      currentAtmo.stormIntensity,
+      dt,
+      snapWet,
+      currentAtmo.sunDim,
+    );
+    env.uWetness.value = wetnessState.wetness;
+    env.uRainIntensity.value = wetnessState.rainIntensity;
+    env.uRainbow.value = wetnessState.rainbow;
+    env.uCirrus.value = clouds.weather.cirrus;
     env.uZenith.value.copy(look.zenith);
     env.uMid.value.copy(look.mid);
     env.uHorizon.value.copy(look.horizon);
@@ -4893,7 +4924,8 @@ export function createHero(
     celestial.setLatitude(astroLat);
     celestial.setSidereal(localSiderealAngle(date, astroLon));
 
-    renderer.toneMappingExposure = look.exposure * (1 + .05 * summerDay + .18 * starlightNight);
+    lastBaseExposure = look.exposure * (1 + .05 * summerDay + .18 * starlightNight);
+    renderer.toneMappingExposure = lastBaseExposure * evCompToExposureScale(cameraEvComp);
     // after dusk the threshold drops below the lamps and windows, so every light (the far towns
     // included) glows by its own brightness; by day and at sunset only the brightest highlights pass
     const night = THREE.MathUtils.smoothstep(look.city, .55, 1);
@@ -5889,6 +5921,7 @@ export function createHero(
   registerTelemetryHook();
   const onPageHide = () => {
     pageHidden = true;
+    flushPendingCaptures(null);
     pendingBirdStartGen++;
     cancelPostOpenUpgrades();
     abortActiveNav();
@@ -8718,6 +8751,15 @@ export function createHero(
       updateZoom();
       mustPaint = true;
     },
+    setCameraAperture(fStop) {
+      starburst.setApertureScale(fStop !== null ? apertureToStarburstScale(fStop) : 1.0);
+      mustPaint = true;
+    },
+    setCameraEvComp(ev) {
+      cameraEvComp = clampEvComp(ev);
+      renderer.toneMappingExposure = lastBaseExposure * evCompToExposureScale(cameraEvComp);
+      mustPaint = true;
+    },
     capturePhoto() {
       return new Promise<Blob | null>((resolve) => {
         if (heroAudioDisposed || contextLost || pageHidden || !loading.canDraw || renderer.getContext?.()?.isContextLost?.()) {
@@ -10069,7 +10111,7 @@ export function createHero(
         heldPointers.size || keys.size || touchMove.forward || touchMove.side || touchMove.up ||
         flight || birdFlying || rideCtrl?.active || cinemaActive || autoOrbitActive || freeEase ||
         clouds.transitioning || atmoElapsed < ATMO_TRANSITION_SEC ||
-        precipActive || currentStormFlash > 0.002 ||
+        precipActive || currentStormFlash > 0.002 || wetnessState.transitioning ||
         Math.abs(travel) > 1e-4 || Math.abs(lookDrag.vx) > 0.05 || Math.abs(lookDrag.vy) > 0.05 ||
         Math.abs(panVel.vx) > 0.05 || Math.abs(panVel.vz) > 0.05 || pendingPixelRatio !== null
       );
