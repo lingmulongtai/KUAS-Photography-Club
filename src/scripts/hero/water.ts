@@ -409,6 +409,9 @@ export function waterMaterial(
         float seaUnresolved = clamp((1. - med) * .48 + (1. - broad) * .52, 0., 1.);
         float seaFres = fres * mix(1., .88, seaUnresolved);
         vec3 col = mix(vec3(.008, .035, .056) * ambient, envRefl, seaFres);
+        // Subtle wave-crest emerald/turquoise forward sun translucency when looking toward the sun
+        float seaSss = pow(max(dot(view, uSunDir), 0.), 4.) * (1. - facing) * smoothstep(.02, .35, uSunDir.y) * directVis * (1. - seaUnresolved * .55);
+        col += vec3(.018, .105, .102) * uSunLight * seaSss * .42;
         float sunDot = max(dot(rn, uSunDir), 0.);
         float moonDot = max(dot(rn, uMoonDir), 0.);
         float seaTight = mix(170., 56., seaUnresolved);
@@ -416,9 +419,23 @@ export function waterMaterial(
         float seaTightGain = mix(1., .42, seaUnresolved);
         float seaBroadGain = mix(1., 1.2, seaUnresolved);
         float lowSun = (1. - smoothstep(.03, .34, uSunDir.y)) * smoothstep(-.03, .015, uSunDir.y);
-        float glitterPath = pow(sunDot, mix(250., 88., seaUnresolved)) * (1.35 * lowSun * seaTightGain);
-        col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (1.15 * seaTightGain) + pow(sunDot, seaBroad) * (.095 * seaBroadGain) + glitterPath);
-        col += uMoonLight * (pow(moonDot, seaTight) * (2.8 * seaTightGain) + pow(moonDot, seaBroad) * (.28 * seaBroadGain));
+        // Bruneton-inspired subpixel slope-variance anisotropic solar & lunar glitter path
+        vec3 hSunRaw = uSunDir - view;
+        float hSunLen = length(hSunRaw);
+        vec3 hSun = hSunLen > 1e-4 ? (hSunRaw / hSunLen) : vec3(0.);
+        vec2 dSlopeS = hSun.xz / max(hSun.y, .06) - slope;
+        float sigma2S = mix(.0018, .0115, seaUnresolved) * (.62 + .56 * gust);
+        float sunGlitMask = smoothstep(-.02, .03, uSunDir.y) * smoothstep(.04, .14, hSun.y);
+        float brunetonSun = sunGlitMask * exp(-.5 * dot(dSlopeS, dSlopeS) / max(sigma2S, 1e-4)) * min(1.55, .0024 / max(sigma2S, 1e-4));
+        float glitterPath = brunetonSun * (.92 + 1.18 * lowSun);
+        col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (.34 * seaTightGain) + pow(sunDot, seaBroad) * (.095 * seaBroadGain) + glitterPath);
+        vec3 hMoonRaw = uMoonDir - view;
+        float hMoonLen = length(hMoonRaw);
+        vec3 hMoon = hMoonLen > 1e-4 ? (hMoonRaw / hMoonLen) : vec3(0.);
+        vec2 dSlopeM = hMoon.xz / max(hMoon.y, .06) - slope;
+        float moonGlitMask = smoothstep(-.02, .03, uMoonDir.y) * smoothstep(.04, .14, hMoon.y);
+        float brunetonMoon = moonGlitMask * exp(-.5 * dot(dSlopeM, dSlopeM) / max(sigma2S, 1e-4)) * min(1.55, .0024 / max(sigma2S, 1e-4));
+        col += uMoonLight * (pow(moonDot, seaTight) * (.95 * seaTightGain) + pow(moonDot, seaBroad) * (.28 * seaBroadGain) + brunetonMoon * 2.15);
         if (wake.x > .005) {
           vec3 wakeLit = vec3(.86, .91, .95) * (ambient + uMoonLight * .65);
           col = mix(col, wakeLit, wake.x * .86);
@@ -499,8 +516,11 @@ export function waterMaterial(
           vec3 envRefl = reflectScenery(rn, vWorld, lake, river, directVis);
           envRefl = blendPlanarReflection(envRefl, slope, distToCam, !lake && !river, planeY);
           col = mix(deep * ambient, envRefl, fres);
+          // Subtle wave-crest emerald/turquoise forward sun translucency on open lakes & rivers
+          float waterSss = pow(max(dot(view, uSunDir), 0.), 4.) * (1. - facing) * smoothstep(.02, .35, uSunDir.y) * directVis * (1. - unresolved * .55) * (lake ? 1. : river ? .55 : .25);
+          col += vec3(.018, .105, .096) * uSunLight * waterSss * .38;
 
-          // Dual-lobe solar & lunar specular sparkle + golden sunrise/sunset water glitter path
+          // Bruneton-inspired subpixel slope-variance solar & lunar glitter path + broad grazing sheen
           float sunDot = max(dot(rn, uSunDir), 0.);
           float moonDot = max(dot(rn, uMoonDir), 0.);
           float baseTight = lake ? 180. : river ? 120. : 240.;
@@ -510,9 +530,23 @@ export function waterMaterial(
           float tightGain = mix(1., .38, unresolved);
           float broadGain = mix(1., 1.25, unresolved);
           float lowSun = (1. - smoothstep(.03, .34, uSunDir.y)) * smoothstep(-.03, .015, uSunDir.y);
-          float glitterPath = pow(sunDot, mix(250., 88., unresolved)) * (1.35 * lowSun * tightGain);
-          col += uSunLight * sunSpark * (pow(sunDot, tight) * (1.15 * tightGain) + pow(sunDot, broadGloss) * (.095 * broadGain) + glitterPath);
-          col += uMoonLight * (pow(moonDot, tight) * (2.8 * tightGain) + pow(moonDot, broadGloss) * (.28 * broadGain));
+          vec3 hSunRaw = uSunDir - view;
+          float hSunLen = length(hSunRaw);
+          vec3 hSun = hSunLen > 1e-4 ? (hSunRaw / hSunLen) : vec3(0.);
+          vec2 dSlopeS = hSun.xz / max(hSun.y, .06) - slope;
+          float baseSigma = lake ? .0016 : river ? .0022 : .0010;
+          float sigma2S = mix(baseSigma, baseSigma * 5.8, unresolved) * (.64 + .52 * gust);
+          float sunGlitMask = smoothstep(-.02, .03, uSunDir.y) * smoothstep(.04, .14, hSun.y);
+          float brunetonSun = sunGlitMask * exp(-.5 * dot(dSlopeS, dSlopeS) / max(sigma2S, 1e-4)) * min(1.55, .0023 / max(sigma2S, 1e-4));
+          float glitterPath = brunetonSun * (.92 + 1.18 * lowSun);
+          col += uSunLight * sunSpark * (pow(sunDot, tight) * (.34 * tightGain) + pow(sunDot, broadGloss) * (.095 * broadGain) + glitterPath);
+          vec3 hMoonRaw = uMoonDir - view;
+          float hMoonLen = length(hMoonRaw);
+          vec3 hMoon = hMoonLen > 1e-4 ? (hMoonRaw / hMoonLen) : vec3(0.);
+          vec2 dSlopeM = hMoon.xz / max(hMoon.y, .06) - slope;
+          float moonGlitMask = smoothstep(-.02, .03, uMoonDir.y) * smoothstep(.04, .14, hMoon.y);
+          float brunetonMoon = moonGlitMask * exp(-.5 * dot(dSlopeM, dSlopeM) / max(sigma2S, 1e-4)) * min(1.55, .0023 / max(sigma2S, 1e-4));
+          col += uMoonLight * (pow(moonDot, tight) * (.95 * tightGain) + pow(moonDot, broadGloss) * (.28 * broadGain) + brunetonMoon * 2.15);
           if (wake.x > .005) {
             vec3 wakeLit = vec3(.86, .91, .95) * (skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * directVis + uMoonLight * .65);
             col = mix(col, wakeLit, wake.x * .86);
