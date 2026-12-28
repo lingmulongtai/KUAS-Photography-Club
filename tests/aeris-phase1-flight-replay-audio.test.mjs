@@ -233,3 +233,39 @@ test('Phase 1-C: spatial Doppler shift, rear exhaust crackle, wing cabin buzzsaw
   assert.match(sceneSrc, /import\(['"]\.\/airliner-replay['"]\)/);
   assert.match(sceneSrc, /computeAirlinerAudioObserver/);
 });
+
+test('B787 photoreal overhaul: camera-mode switch resets chase orbit, zero-gap Fowler shroud & livery atlas hygiene', () => {
+  const plane = createItamiApproachState(flatGround, 'itm-32L', 1800, true, 'chase');
+  const cam = createAirlinerChaseCamera(
+    { x: plane.x, y: plane.y, z: plane.z },
+    { x: 0, y: 0, z: -1 },
+    { vx: plane.vx, vy: plane.vy, vz: plane.vz },
+    plane,
+    flatGround,
+    false,
+  );
+  stepAirlinerChaseCamera(cam, plane, 1 / 60, flatGround, false);
+  orbitAirlinerChaseCamera(cam, -120, 22, 'chase');
+  zoomAirlinerChaseCamera(cam, 0.65);
+  stepAirlinerChaseCamera(cam, plane, 1 / 60, flatGround, false);
+  assert.ok(Math.abs(cam.orbitYawDeg) > 100 && Math.abs(cam.orbitPitchDeg) > 15, 'chase orbit must apply before switch');
+
+  // Switching from orbited chase to wing window must reset orbit angles/zoom so wing stays framed
+  plane.cameraMode = 'wing';
+  stepAirlinerChaseCamera(cam, plane, 1 / 60, flatGround, false);
+  assert.equal(cam.orbitYawDeg, 0, 'switching chase -> wing must reset orbitYawDeg');
+  assert.equal(cam.orbitPitchDeg, 0, 'switching chase -> wing must reset orbitPitchDeg');
+  assert.equal(cam.orbitDistScale, 1, 'switching chase -> wing must reset orbitDistScale');
+
+  // Static & runtime checks on photoreal B787-8 upgrades (watertight Fowler shroud, uniform derivatives, lazy fallback texture)
+  const modelSrc = readFileSync(new URL('../src/scripts/hero/airliner-model.ts', import.meta.url), 'utf8');
+  assert.match(modelSrc, /buildAirlinerLiveryTexture/);
+  assert.match(modelSrc, /MAT_NACELLE\s*=\s*10/);
+  assert.match(modelSrc, /liveryTex\.dispose\(\)/);
+  assert.match(modelSrc, /SHROUD_END\s*=\s*0\.785/);
+  assert.match(modelSrc, /float locGrad\s*=\s*max\(length\(dFdx\(vLocal\)\)/);
+  assert.match(modelSrc, /winX - winShift\.x/);
+  const sceneSrc2 = readFileSync(new URL('../src/scripts/hero/scene.ts', import.meta.url), 'utf8');
+  assert.match(sceneSrc2, /applyAirlinerCameraSwitch/);
+  assert.match(sceneSrc2, /el\.classList\.remove\('is-dragging'\)/);
+});
