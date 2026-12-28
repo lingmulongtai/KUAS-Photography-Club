@@ -1274,7 +1274,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
     setApertureScale(scale: number) {
       apertureScale = Number.isFinite(scale) ? THREE.MathUtils.clamp(scale, 0.35, 2.2) : 1.0;
       compositeMat.uniforms.uSunIntensity.value = apertureScale;
-      if (enabled) {
+      if (enabled && !lastDayOnly) {
         const nightFactor = THREE.MathUtils.smoothstep(env.uCity.value, 0.06, 0.55);
         compositeMat.uniforms.uCityGain.value = THREE.MathUtils.lerp(0.22, 1.25, nightFactor) * apertureScale;
       }

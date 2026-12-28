@@ -2167,7 +2167,7 @@ export async function startHome(driver?: SceneDriver) {
     const exploring = hero.classList.contains('is-exploring');
     if ((mode === 'campus' || atSpot) && !exploring && skyOpen) setSkyOpen(false);
     card.hidden = mode !== 'campus' || exploring || cinemaActive || minimalActive || birdActive;
-    spotCard.hidden = !atSpot || exploring || cinemaActive || minimalActive || birdActive;
+    spotCard.hidden = !atSpot || exploring || cinemaActive || minimalActive || birdActive || cameraActive;
     if (!card.hidden || !spotCard.hidden) hideSpotWorksCta();
     if (!spotCard.hidden) {
       refreshCustomScrollbars(spotThumbs);
@@ -2176,8 +2176,8 @@ export async function startHome(driver?: SceneDriver) {
     spotCustom.sync();
     demo?.invalidateLabels?.();
     const focusedInCard = card.contains(document.activeElement) || spotCard.contains(document.activeElement);
-    if (mode === 'campus' && arrived && !exploring && !cinemaActive && !minimalActive && !focusedInCard) back.focus({ preventScroll: true });
-    if (opening || cinemaActive || minimalActive || exploring) return;
+    if (mode === 'campus' && arrived && !exploring && !cinemaActive && !minimalActive && !cameraActive && !focusedInCard) back.focus({ preventScroll: true });
+    if (opening || cinemaActive || minimalActive || exploring || cameraActive) return;
     if (arrived && !atPanorama && mode === 'city' && !focusedInCard) {
       if (isAtlasOpen()) spotCustom.trigger.focus({ preventScroll: true });
       else atlasToggle?.focus({ preventScroll: true });
@@ -2232,6 +2232,7 @@ export async function startHome(driver?: SceneDriver) {
     !rideActive &&
     !cinemaActive &&
     !minimalActive &&
+    !cameraActive &&
     !demo?.exploring &&
     !siteHeader?.classList.contains('open') &&
     window.scrollY <= hero.offsetHeight / 3 &&
@@ -3790,6 +3791,8 @@ export async function startHome(driver?: SceneDriver) {
     }
     const title = spotTitle.textContent?.trim();
     if (currentAtSpot && title) return title;
+    const viewEntry = VIEWS[demo.view];
+    if (viewEntry) return en ? viewEntry.en : viewEntry.ja;
     return en ? 'Kyoto Panorama' : '京都 展望';
   };
   let shutterAudioCtx: AudioContext | null = null;
@@ -3890,45 +3893,51 @@ export async function startHome(driver?: SceneDriver) {
     exifFrameEnabled = !exifFrameEnabled;
     syncCameraReadout();
   });
+  let shutterBusy = false;
   cameraShutterBtn?.addEventListener('click', async () => {
-    if (!demo || !cameraActive) return;
-    playShutterClick();
-    if (cameraFlash) {
-      cameraFlash.classList.add('is-flashing');
-      window.setTimeout(() => cameraFlash.classList.remove('is-flashing'), 90);
+    if (!demo || !cameraActive || shutterBusy) return;
+    shutterBusy = true;
+    try {
+      playShutterClick();
+      if (cameraFlash) {
+        cameraFlash.classList.add('is-flashing');
+        window.setTimeout(() => cameraFlash.classList.remove('is-flashing'), 90);
+      }
+      const capturePromise = demo.capturePhoto();
+      invalidateStage?.();
+      const rawBlob = await capturePromise;
+      if (!rawBlob) {
+        showCameraToast(en ? 'Could not save photo' : '保存できませんでした');
+        return;
+      }
+      const capturedAt = currentCaptureDate();
+      const finalBlob = exifFrameEnabled
+        ? await composeGalleryPrintBlob(rawBlob, {
+            spotLabel: currentCaptureSpotLabel(),
+            focalMm: activeFocalMm,
+            aperture: activeAperture,
+            evComp: activeEvComp,
+            look: activeFilmLook,
+            capturedAt,
+          })
+        : rawBlob;
+      const filename = buildCaptureFilename(demo.mode === 'campus' ? 'campus' : demo.view, activeFocalMm, activeFilmLook, capturedAt);
+      const url = URL.createObjectURL(finalBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      showCameraToast(
+        en
+          ? `Saved ${activeFocalMm}mm ${formatApertureStop(activeAperture)}${exifFrameEnabled ? ' EXIF' : ''} PNG`
+          : `${activeFocalMm}mm ${formatApertureStop(activeAperture)}${exifFrameEnabled ? ' EXIF枠付' : ''} PNGを保存しました`,
+      );
+    } finally {
+      shutterBusy = false;
     }
-    const capturePromise = demo.capturePhoto();
-    invalidateStage?.();
-    const rawBlob = await capturePromise;
-    if (!rawBlob) {
-      showCameraToast(en ? 'Could not save photo' : '保存できませんでした');
-      return;
-    }
-    const capturedAt = currentCaptureDate();
-    const finalBlob = exifFrameEnabled
-      ? await composeGalleryPrintBlob(rawBlob, {
-          spotLabel: currentCaptureSpotLabel(),
-          focalMm: activeFocalMm,
-          aperture: activeAperture,
-          evComp: activeEvComp,
-          look: activeFilmLook,
-          capturedAt,
-        })
-      : rawBlob;
-    const filename = buildCaptureFilename(demo.mode === 'campus' ? 'campus' : demo.view, activeFocalMm, activeFilmLook, capturedAt);
-    const url = URL.createObjectURL(finalBlob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-    showCameraToast(
-      en
-        ? `Saved ${activeFocalMm}mm ${formatApertureStop(activeAperture)}${exifFrameEnabled ? ' EXIF' : ''} PNG`
-        : `${activeFocalMm}mm ${formatApertureStop(activeAperture)}${exifFrameEnabled ? ' EXIF枠付' : ''} PNGを保存しました`,
-    );
   });
 
   dockExitBtn?.addEventListener('click', () => setMinimal(false, true));
@@ -4467,6 +4476,7 @@ export async function startHome(driver?: SceneDriver) {
         !hero.classList.contains('no-3d') &&
         !hero.classList.contains('is-cinema') &&
         !hero.classList.contains('is-minimal') &&
+        !hero.classList.contains('is-camera') &&
         (hero.classList.contains('is-exploring') || hero.classList.contains('is-flying')),
       );
 

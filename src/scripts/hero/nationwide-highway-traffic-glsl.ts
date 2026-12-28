@@ -40,41 +40,47 @@ vec3 evalHighwayTrafficLane(
   vec3 col = vec3(0.0);
 
   if (blurY < 0.995) {
-    float cellId = floor(uTravel / spacing);
-    float h0 = hash12(vec2(cellId + laneSeed * 131.0, laneSeed * 17.3));
-    float h1 = hash12(vec2(cellId * 1.73 + 5.1, laneSeed * 29.7));
-    float present = step(1.0 - density, h0);
-    if (present > 0.5) {
-      // Organic longitudinal spacing jitter so vehicles form natural traffic platoons
-      float jitter = (h1 - 0.5) * spacing * 0.44;
-      float dFwd = (fract(uTravel / spacing) - 0.5) * spacing - jitter;
+    float baseCell = floor(uTravel / spacing);
+    float localPos = (fract(uTravel / spacing) - 0.5) * spacing;
+    // Dual-lamp lateral pair (+/-0.62 m) merges smoothly into a single point as pixel footprint grows
+    float pairSep = mix(0.62, 0.0, smoothstep(0.28, 1.15, fwRib.x));
+    float dLampL = dLat - pairSep;
+    float dLampR = dLat + pairSep;
+    float rX = max(0.20, fwRib.x * 0.75);
+    float rY = max(0.42, fwRib.y * 0.82);
+    float pointGain = clamp((0.20 * 0.42) / (rX * rY), 0.03, 1.0);
+    float latPair = (exp(-(dLampL * dLampL) / (rX * rX * 1.6)) + exp(-(dLampR * dLampR) / (rX * rX * 1.6))) * 0.5;
+    latPair = mix(latPair, exp(-(dLat * dLat) / (rX * rX * 1.6)), smoothstep(0.35, 1.2, fwRib.x));
+    float latConeF = exp(-(dLat * dLat) / (1.35 * 1.35));
+    float latConeR = exp(-(dLat * dLat) / (1.15 * 1.15));
 
-      // Dual-lamp lateral pair (+/-0.62 m) merges smoothly into a single point as pixel footprint grows
-      float pairSep = mix(0.62, 0.0, smoothstep(0.28, 1.15, fwRib.x));
-      float dLampL = dLat - pairSep;
-      float dLampR = dLat + pairSep;
-      float rX = max(0.20, fwRib.x * 0.75);
-      float rY = max(0.42, fwRib.y * 0.82);
-      float pointGain = clamp((0.20 * 0.42) / (rX * rY), 0.03, 1.0);
-      float latPair = (exp(-(dLampL * dLampL) / (rX * rX * 1.6)) + exp(-(dLampR * dLampR) / (rX * rX * 1.6))) * 0.5;
-      latPair = mix(latPair, exp(-(dLat * dLat) / (rX * rX * 1.6)), smoothstep(0.35, 1.2, fwRib.x));
+    // Evaluate 3-cell neighborhood (ci = -1, 0, +1) so forward headlight beams and wet taillight
+    // trails cross cell boundaries seamlessly with zero hard-chopping.
+    for (int ci = -1; ci <= 1; ci++) {
+      float cellId = baseCell + float(ci);
+      float h0 = hash12(vec2(cellId + laneSeed * 131.0, laneSeed * 17.3));
+      if (h0 < 1.0 - density) continue;
+      float h1 = hash12(vec2(cellId * 1.73 + 5.1, laneSeed * 29.7));
+      // Organic longitudinal spacing jitter so vehicles form natural traffic platoons
+      float jitter = (h1 - 0.5) * spacing * 0.40;
+      float dFwd = localPos - float(ci) * spacing - jitter;
+      if (dFwd < -12.0 || dFwd > 18.0) continue;
 
       // Headlights at front (+1.8 m) + warm asphalt forward beam cone (+1.8 m .. +10.5 m)
       float dHead = dFwd - 1.8;
       float headCore = exp(-(dHead * dHead) / (rY * rY * 1.8)) * latPair * pointGain;
-      float fwdCone = step(0.0, dHead) * exp(-dHead / (4.8 * wetBoost)) * exp(-(dLat * dLat) / (1.35 * 1.35));
+      float fwdCone = step(0.0, dHead) * exp(-dHead / (4.8 * wetBoost)) * latConeF;
 
       // Taillights at rear (-1.8 m) + ruby-red asphalt trail (-1.8 m .. -6.5 m)
       float dTail = dFwd + 1.8;
       float tailCore = exp(-(dTail * dTail) / (rY * rY * 1.8)) * latPair * pointGain;
-      float revCone = step(0.0, -dTail) * exp(dTail / (3.1 * wetBoost)) * exp(-(dLat * dLat) / (1.15 * 1.15));
+      float revCone = step(0.0, -dTail) * exp(dTail / (3.1 * wetBoost)) * latConeR;
 
       vec3 headHue = mix(vec3(1.0, 0.88, 0.68), vec3(0.95, 0.98, 1.0), smoothstep(0.35, 0.85, h1));
       vec3 tailHue = vec3(1.0, 0.09, 0.045);
 
-      vec3 carRgb = headHue * (headCore * 0.72 + fwdCone * 0.095 * wetBoost)
-                  + tailHue * (tailCore * 0.62 + revCone * 0.078 * wetBoost);
-      col += carRgb * (1.0 - blurY);
+      col += (headHue * (headCore * 0.72 + fwdCone * 0.095 * wetBoost)
+            + tailHue * (tailCore * 0.62 + revCone * 0.078 * wetBoost)) * (1.0 - blurY);
     }
   }
 

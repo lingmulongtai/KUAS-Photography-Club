@@ -156,6 +156,51 @@ export interface GalleryPrintMeta {
   capturedAt?: Date;
 }
 
+export interface GalleryPrintLayout {
+  outW: number;
+  outH: number;
+  padX: number;
+  padTop: number;
+  padBottom: number;
+  stacked: boolean;
+  titleSize: number;
+  subSize: number;
+  leftMaxW: number;
+  rightMaxW: number;
+}
+
+/**
+ * Pure geometry solver for the museum-mat EXIF gallery print border.
+ * Guarantees non-overlapping columns on landscape (`leftMaxW + rightMaxW <= 0.90 * imgW`)
+ * and switches to a clean 2-row stacked footer on portrait captures (`imgH > imgW`).
+ */
+export function computeGalleryPrintLayout(imgW: number, imgH: number): GalleryPrintLayout {
+  const safeW = Math.max(64, Math.round(imgW));
+  const safeH = Math.max(64, Math.round(imgH));
+  const stacked = safeH > safeW;
+  const padX = Math.max(22, Math.round(safeW * 0.042));
+  const padTop = padX;
+  const padBottom = stacked
+    ? Math.max(96, Math.round(Math.min(safeH * 0.125, safeW * 0.20)))
+    : Math.max(74, Math.round(Math.max(safeH * 0.115, safeW * 0.072)));
+  const titleSize = stacked
+    ? Math.max(13, Math.min(Math.round(padBottom * 0.19), Math.round(safeW * 0.036)))
+    : Math.max(13, Math.min(Math.round(padBottom * 0.24), Math.round(safeW * 0.022)));
+  const subSize = Math.max(10, Math.round(titleSize * 0.62));
+  return {
+    outW: safeW + padX * 2,
+    outH: safeH + padTop + padBottom,
+    padX,
+    padTop,
+    padBottom,
+    stacked,
+    titleSize,
+    subSize,
+    leftMaxW: stacked ? safeW : Math.round(safeW * 0.45),
+    rightMaxW: stacked ? safeW : Math.round(safeW * 0.45),
+  };
+}
+
 /**
  * Wrap a captured PNG photograph inside a crisp museum-white EXIF gallery print border
  * (spot name, focal length, aperture, EV compensation, film look badge, JST time & club mark).
@@ -165,19 +210,17 @@ export async function composeGalleryPrintBlob(rawBlob: Blob, meta: GalleryPrintM
     return rawBlob;
   }
   let bmp: ImageBitmap | null = null;
+  let canvas: HTMLCanvasElement | null = null;
   try {
     bmp = await createImageBitmap(rawBlob);
     const imgW = bmp.width;
     const imgH = bmp.height;
     if (imgW < 64 || imgH < 64) return rawBlob;
 
-    const padX = Math.max(24, Math.round(imgW * 0.042));
-    const padTop = padX;
-    const padBottom = Math.max(76, Math.round(Math.max(imgH * 0.115, imgW * 0.072)));
-    const outW = imgW + padX * 2;
-    const outH = imgH + padTop + padBottom;
+    const layout = computeGalleryPrintLayout(imgW, imgH);
+    const { outW, outH, padX, padTop, padBottom, stacked, titleSize, subSize, leftMaxW, rightMaxW } = layout;
 
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     canvas.width = outW;
     canvas.height = outH;
     const ctx = canvas.getContext('2d');
@@ -194,41 +237,64 @@ export async function composeGalleryPrintBlob(rawBlob: Blob, meta: GalleryPrintM
     ctx.strokeRect(padX + 0.5, padTop + 0.5, imgW - 1, imgH - 1);
 
     const footerTop = padTop + imgH;
-    const footerMid = footerTop + padBottom * 0.5;
-    const titleSize = Math.max(14, Math.round(padBottom * 0.24));
-    const subSize = Math.max(10, Math.round(padBottom * 0.145));
-    const gap = Math.max(4, Math.round(padBottom * 0.09));
     const cleanSpot = (meta.spotLabel || 'Kyoto').trim().slice(0, 48);
     const lookBadge = getFilmLookMeta(meta.look).badge;
-    const exifLine = `${Math.round(meta.focalMm)}mm  ·  ${formatApertureStop(meta.aperture)}  ·  ${formatEvComp(meta.evComp)}  ·  ${lookBadge}`;
+    const exifLine = `${Math.round(meta.focalMm)}mm · ${formatApertureStop(meta.aperture)} · ${formatEvComp(meta.evComp)} · ${lookBadge}`;
     const timeLine = formatJstTimestamp(meta.capturedAt ?? new Date());
 
-    // Left block: spot title + KUAS PHOTOGRAPHY CLUB mark
     ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#181a1f';
-    ctx.font = `600 ${titleSize}px "Noto Sans JP", "Hiragino Sans", system-ui, -apple-system, sans-serif`;
-    ctx.fillText(cleanSpot, padX, footerMid - gap * 0.9, imgW * 0.54);
+    if (stacked) {
+      // Portrait 2-row stacked footer: prevents horizontal squishing & column collision on mobile
+      const row1Y = footerTop + padBottom * 0.30;
+      const row2Y = footerTop + padBottom * 0.62;
+      const row3Y = footerTop + padBottom * 0.84;
 
-    ctx.fillStyle = '#64748b';
-    ctx.font = `600 ${subSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
-    ctx.fillText('KUAS PHOTOGRAPHY CLUB', padX, footerMid + titleSize * 0.62, imgW * 0.54);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#181a1f';
+      ctx.font = `600 ${titleSize}px "Noto Sans JP", "Hiragino Sans", system-ui, -apple-system, sans-serif`;
+      ctx.fillText(cleanSpot, padX, row1Y, imgW);
 
-    // Right block: lens / aperture / EV / film look + JST time
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#1f2937';
-    ctx.font = `600 ${Math.round(titleSize * 0.84)}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
-    ctx.fillText(exifLine, padX + imgW, footerMid - gap * 0.85, imgW * 0.48);
+      ctx.fillStyle = '#1f2937';
+      ctx.font = `600 ${Math.round(titleSize * 0.80)}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+      ctx.fillText(exifLine, padX, row2Y, imgW);
 
-    ctx.fillStyle = '#64748b';
-    ctx.font = `500 ${subSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
-    ctx.fillText(timeLine, padX + imgW, footerMid + titleSize * 0.62, imgW * 0.48);
+      ctx.fillStyle = '#64748b';
+      ctx.font = `500 ${subSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+      ctx.fillText(`KUAS PHOTOGRAPHY CLUB  ·  ${timeLine}`, padX, row3Y, imgW);
+    } else {
+      const footerMid = footerTop + padBottom * 0.5;
+      const gap = Math.max(4, Math.round(padBottom * 0.09));
 
-    const outBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+      // Left block: spot title + KUAS PHOTOGRAPHY CLUB mark (strict <= 45% width)
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#181a1f';
+      ctx.font = `600 ${titleSize}px "Noto Sans JP", "Hiragino Sans", system-ui, -apple-system, sans-serif`;
+      ctx.fillText(cleanSpot, padX, footerMid - gap * 0.9, leftMaxW);
+
+      ctx.fillStyle = '#64748b';
+      ctx.font = `600 ${subSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+      ctx.fillText('KUAS PHOTOGRAPHY CLUB', padX, footerMid + titleSize * 0.62, leftMaxW);
+
+      // Right block: lens / aperture / EV / film look + JST time (strict <= 45% width -> >=10% center gutter)
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#1f2937';
+      ctx.font = `600 ${Math.round(titleSize * 0.84)}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+      ctx.fillText(exifLine, padX + imgW, footerMid - gap * 0.85, rightMaxW);
+
+      ctx.fillStyle = '#64748b';
+      ctx.font = `500 ${subSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+      ctx.fillText(timeLine, padX + imgW, footerMid + titleSize * 0.62, rightMaxW);
+    }
+
+    const outBlob = await new Promise<Blob | null>((resolve) => canvas!.toBlob(resolve, 'image/png'));
     return outBlob ?? rawBlob;
   } catch {
     return rawBlob;
   } finally {
     bmp?.close();
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   }
 }

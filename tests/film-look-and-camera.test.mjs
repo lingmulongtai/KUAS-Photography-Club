@@ -13,6 +13,7 @@ import {
   apertureToStarburstScale,
   buildCaptureFilename,
   clampEvComp,
+  computeGalleryPrintLayout,
   evCompToExposureScale,
   focalLengthToVerticalFovDeg,
   formatApertureStop,
@@ -84,6 +85,14 @@ test('aperture starburst scale, EV compensation, and JST EXIF formatting stay mo
   // UTC -> JST (+9h) formatting is independent of host machine timezone
   const utc = new Date(Date.UTC(2026, 11, 28, 15, 30)); // 2026-12-29 00:30 JST
   assert.equal(formatJstTimestamp(utc), '2026.12.29 00:30 JST');
+
+  // Gallery print border layout keeps >=10% center gutter on landscape and stacks cleanly on portrait mobile
+  const land = computeGalleryPrintLayout(1280, 720);
+  assert.equal(land.stacked, false);
+  assert.ok(land.leftMaxW + land.rightMaxW <= 1280 * 0.92, 'landscape left/right EXIF columns must never overlap');
+  const port = computeGalleryPrintLayout(780, 1688);
+  assert.equal(port.stacked, true);
+  assert.ok(port.titleSize <= 28, `portrait mobile title size must stay balanced (<=28px), got ${port.titleSize}`);
 });
 
 test('film look registry, parser, and capture filenames stay consistent and sanitized', () => {

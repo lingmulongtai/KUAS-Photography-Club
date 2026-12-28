@@ -4634,7 +4634,6 @@ export function createHero(
   let currentStormFlash = 0;
   const wetnessState = createWetnessState();
   let wetnessSnapPending = true;
-  let wetnessTransitioning = false;
   const OVERCAST_GREY = new THREE.Color();
   const SUMMER_ZENITH=new THREE.Color('#0a44b8');
   const SUMMER_MID=new THREE.Color('#3288e0');
@@ -4811,9 +4810,6 @@ export function createHero(
     const summerDay=weights.summer*THREE.MathUtils.smoothstep(alt,4,20);
     const summerDusk=weights.summer*THREE.MathUtils.smoothstep(alt,-4,3)*(1-THREE.MathUtils.smoothstep(alt,6,18));
     env.uSunDir.value.set(...directionFrom(sun));
-    const prevWet = wetnessState.wetness;
-    const prevRain = wetnessState.rainIntensity;
-    const prevBow = wetnessState.rainbow;
     const snapWet = wetnessSnapPending || Boolean(opts.reducedMotion);
     wetnessSnapPending = false;
     stepWetnessAndRainbow(
@@ -4825,15 +4821,12 @@ export function createHero(
       currentAtmo.stormIntensity,
       dt,
       snapWet,
+      currentAtmo.sunDim,
     );
     env.uWetness.value = wetnessState.wetness;
     env.uRainIntensity.value = wetnessState.rainIntensity;
     env.uRainbow.value = wetnessState.rainbow;
-    wetnessTransitioning =
-      !snapWet &&
-      (Math.abs(wetnessState.wetness - prevWet) > 1e-4 ||
-        Math.abs(wetnessState.rainIntensity - prevRain) > 1e-4 ||
-        Math.abs(wetnessState.rainbow - prevBow) > 1e-4);
+    env.uCirrus.value = clouds.weather.cirrus;
     env.uZenith.value.copy(look.zenith);
     env.uMid.value.copy(look.mid);
     env.uHorizon.value.copy(look.horizon);
@@ -5928,6 +5921,7 @@ export function createHero(
   registerTelemetryHook();
   const onPageHide = () => {
     pageHidden = true;
+    flushPendingCaptures(null);
     pendingBirdStartGen++;
     cancelPostOpenUpgrades();
     abortActiveNav();
@@ -10117,7 +10111,7 @@ export function createHero(
         heldPointers.size || keys.size || touchMove.forward || touchMove.side || touchMove.up ||
         flight || birdFlying || rideCtrl?.active || cinemaActive || autoOrbitActive || freeEase ||
         clouds.transitioning || atmoElapsed < ATMO_TRANSITION_SEC ||
-        precipActive || currentStormFlash > 0.002 || wetnessTransitioning ||
+        precipActive || currentStormFlash > 0.002 || wetnessState.transitioning ||
         Math.abs(travel) > 1e-4 || Math.abs(lookDrag.vx) > 0.05 || Math.abs(lookDrag.vy) > 0.05 ||
         Math.abs(panVel.vx) > 0.05 || Math.abs(panVel.vz) > 0.05 || pendingPixelRatio !== null
       );

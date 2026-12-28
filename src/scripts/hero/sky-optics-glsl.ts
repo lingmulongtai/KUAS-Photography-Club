@@ -5,12 +5,14 @@
  * 3. Distant slanted Virga / Rain Shaft Curtains (雨柱)
  *
  * Kept strictly separate from `ENV_GLSL` & `HIGH_CLOUD_GLSL` so legacy `clouds.ts` (`v2 = false`)
- * stays 100% SHA-256 byte-identical. Zero `dFdx`/`dFdy`, zero `discard`, zero `pow(negative)`.
+ * stays 100% SHA-256 byte-identical. Zero `dFdx`/`dFdy`, zero `discard`, zero `pow(negative)`,
+ * and zero `atan()` azimuth branch-cut seams anywhere on the sky dome.
  */
 
 export const SKY_OPTICS_GLSL = /* glsl */ `
 uniform float uRainbow;
 uniform float uRainIntensity;
+uniform float uCirrus;
 
 /** Smooth atmospheric spectrum from red (t=0) through gold/green/cyan to violet (t=1). */
 vec3 opticsSpectrum(float t) {
@@ -42,21 +44,23 @@ vec3 addSkyAtmosphericOptics(
   vec3 col = baseSky;
 
   // 1. Distant Virga / Rain Shaft Curtains near the horizon during active rain/storms
+  // Uses seamless unit-circle horizontal direction (dir.xz) with zero due-North atan() branch cut.
   float rainAmt = clamp(uRainIntensity, 0.0, 1.0);
   if (rainAmt > 0.08 && dir.y > -0.02 && dir.y < 0.38) {
     float elevEnv = smoothstep(-0.01, 0.035, dir.y) * (1.0 - smoothstep(0.14, 0.36, dir.y));
-    float az = atan(dir.x, dir.z);
-    // Subtle wind-slanted rain curtains drifting slowly across distant mountain valleys
-    float uShaft = az * 7.5 + dir.y * 3.4 - uTime * 0.015;
-    float s0 = vnoise(vec2(uShaft, dir.y * 5.0 + 1.3));
-    float s1 = vnoise(vec2(uShaft * 2.3 + 4.7, dir.y * 9.0 - 2.1));
+    float hLen2 = dot(dir.xz, dir.xz);
+    vec2 hDir = hLen2 > 1e-6 ? dir.xz * inversesqrt(hLen2) : vec2(1.0, 0.0);
+    // Wind-slanted rain curtains drifting slowly across distant mountain valleys
+    vec2 slant = vec2(dir.y * 2.6 - uTime * 0.014, -dir.y * 1.4 + uTime * 0.008);
+    float s0 = vnoise(hDir * 5.2 + slant + vec2(1.3, 4.1));
+    float s1 = vnoise(hDir * 11.4 + slant * 2.1 + vec2(7.7, -2.3));
     float curtain = smoothstep(0.36, 0.78, s0 * 0.65 + s1 * 0.35) * elevEnv * smoothstep(0.08, 0.55, rainAmt);
     float dayScale = 0.24 + 0.76 * smoothstep(-0.04, 0.20, uSunDir.y);
     vec3 shaftCol = mix(uHorizon * 0.76, vec3(0.18, 0.22, 0.28) * dayScale, 0.45);
     col = mix(col, shaftCol, curtain * 0.36);
   }
 
-  // Early-out below horizon or at night for solar optical phenomena (zero daytime/night overhead)
+  // Early-out below horizon or at night for solar optical phenomena (zero overhead)
   if (uSunDir.y <= 0.015 || dir.y <= -0.01) return col;
 
   float coverC = clamp(cloudCover, 0.0, 1.0);
@@ -64,9 +68,12 @@ vec3 addSkyAtmosphericOptics(
   float aboveHorizon = smoothstep(0.0, 0.032, dir.y);
 
   // 2. 22-degree Cirrus Ice Halo (日暈) & Parhelia / Sundogs (幻日)
-  // Appears subtly through high thin cirrus / crisp winter ice air; fades out in thick storm overcast.
-  float cirrusAir = smoothstep(0.06, 0.36, clearC) * (1.0 - smoothstep(0.58, 0.84, coverC));
-  float winterIce = clamp(uSnow, 0.0, 1.0) * 0.42 * (1.0 - smoothstep(0.55, 0.84, coverC));
+  // Gated strictly on ACTUAL high-altitude cirrus (uCirrus) or crisp winter snow air (uSnow * uSnowLatScale),
+  // so cloudless summer clear days (uCirrus == 0) skip this branch completely.
+  float cirrusAir = smoothstep(0.16, 0.55, clamp(uCirrus, 0.0, 1.0))
+                  * smoothstep(0.08, 0.35, clearC)
+                  * (1.0 - smoothstep(0.48, 0.62, coverC));
+  float winterIce = clamp(uSnow * uSnowLatScale, 0.0, 1.0) * 0.44 * (1.0 - smoothstep(0.46, 0.60, coverC));
   float haloGate = max(cirrusAir, winterIce) * smoothstep(0.02, 0.12, uSunDir.y) * (1.0 - smoothstep(0.15, 0.60, rainAmt));
   if (haloGate > 0.008) {
     float cosSun = clamp(dot(dir, uSunDir), -1.0, 1.0);
@@ -101,18 +108,20 @@ vec3 addSkyAtmosphericOptics(
   float bowAmt = clamp(uRainbow, 0.0, 1.0);
   if (bowAmt > 0.004) {
     float cosAnti = clamp(dot(dir, -uSunDir), -1.0, 1.0);
-    // Fast cosine bounding check (~34 deg .. ~56 deg from anti-solar point) skips >85% of sky
+    // Fast cosine bounding check (~33.4 deg .. ~56.3 deg from anti-solar point) skips >85% of sky
     if (cosAnti > 0.555 && cosAnti < 0.835) {
       float phi = acos(cosAnti);
-      float moistureMod = 0.80 + 0.20 * vnoise(vec2(atan(dir.x, dir.z) * 5.0 + 1.4, dir.y * 10.0));
+      // Seamless 3D direction moisture modulation (zero due-North atan() branch-cut seam through Japan rainbows)
+      float moistureMod = 0.80 + 0.20 * vnoise(dir.xz * 6.5 + vec2(dir.y * 4.0, 1.7));
       float bowEnv = bowAmt * aboveHorizon * moistureMod;
 
       // Alexander's Dark Band between 42.8 deg (0.747 rad) and 49.4 deg (0.862 rad)
       float darkBand = smoothstep(0.735, 0.768, phi) * (1.0 - smoothstep(0.845, 0.878, phi));
       col *= 1.0 - 0.075 * darkBand * bowEnv;
 
-      // Subtle brighter supernumerary interior inside the primary bow (< 40.5 deg)
-      float innerLift = (1.0 - smoothstep(0.665, 0.722, phi)) * 0.028 * bowEnv;
+      // Subtle brighter supernumerary interior inside the primary bow (< 40.5 deg), feathered smoothly
+      // to 0 before the 33.4 deg (0.5826 rad) bounding cutoff so no circular disc edge ever appears.
+      float innerLift = smoothstep(0.588, 0.658, phi) * (1.0 - smoothstep(0.668, 0.722, phi)) * 0.028 * bowEnv;
       col += max(uSunLight, vec3(0.7)) * innerLift;
 
       // Primary rainbow: 42.5 deg (0.7418 rad, red outside) -> 40.4 deg (0.7051 rad, violet inside)

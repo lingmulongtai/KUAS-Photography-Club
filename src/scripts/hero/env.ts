@@ -108,6 +108,8 @@ export function createEnv() {
     uRainIntensity: { value: 0 },
     /** Anti-solar post-rain / sunshower double-rainbow optical intensity (0..1). */
     uRainbow: { value: 0 },
+    /** Active high-altitude cirrus coverage (0..1, synced from clouds.weather.cirrus) for 22-deg ice halo & sundogs. */
+    uCirrus: { value: 0 },
     /** 1 during planar water reflection pass, 0 otherwise. */
     uReflectPass: { value: 0 },
     uWaterSunVis: { value: 1 },

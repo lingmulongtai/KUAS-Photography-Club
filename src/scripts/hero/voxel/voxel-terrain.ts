@@ -870,6 +870,7 @@ function buildMosaicFragmentShader(
         emit *= shimmer;
       }
 
+      vec3 roadLampEmit = emit;
       if (uHighlight > 0. && uCampusDetail < .5) {
         float d = length(p - uCampus);
         float wave = mod(uTime * 40., 160.);
@@ -933,7 +934,7 @@ function buildMosaicFragmentShader(
 
       if (uWetness > .004 && (onRoad > .01 || walk > .01)) {
         float wetCurb = clamp(1. - smoothstep(0., 2.2, abs(rd.avenue)), 0., 1.) * onRoad;
-        col = applyWetRoadShading(col, albedo, n, vWorld, p, sh, fwWorld, clamp(onRoad + walk * .68, 0., 1.), wetCurb, emit);
+        col = applyWetRoadShading(col, n, vWorld, p, sh, fwWorld, clamp(onRoad + walk * .68, 0., 1.), wetCurb, roadLampEmit);
       }
 
       vec3 ground = applyHaze(col, emit, vWorld);

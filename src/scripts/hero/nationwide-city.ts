@@ -1619,14 +1619,17 @@ function createNationwideRibbonMaterial(
           float wash = mix(0.004, 0.011, arterialBias);
           vec3 washCol = mix(vec3(1., .68, .36), vec3(1., .86, .64), arterialBias * 0.65);
           float jacWeight = mix(1.0, 0.42, curbLampFade * step(2.6, halfW));
-          emit = (washCol * wash + jacLamps * mix(0.048, 0.095, arterialBias) * jacWeight + curbLamps + trafficLamps)
-               * uCity * cityLightShimmer(vWorld);
+          // Static streetlamps get atmospheric city shimmer; moving vehicle headlights/taillights stay crisp & steady!
+          vec3 staticLamps = (washCol * wash + jacLamps * mix(0.048, 0.095, arterialBias) * jacWeight + curbLamps)
+                           * uCity * cityLightShimmer(vWorld);
+          emit = staticLamps + trafficLamps * uCity;
         }
         if (uWetness > .004 && vKind < .5 && n.y > .5 && halfW > .2) {
           float wetSw = halfW >= 6.5 ? 1.50 : (halfW >= 3.8 ? 1.00 : (halfW >= 2.0 ? .45 : 0.));
           float edgeD = max(0., halfW - abs(across));
           float wetCurb = clamp(1. - smoothstep(0., 1.8, abs(edgeD - wetSw)), 0., 1.);
-          col = applyWetRoadShading(col, baseCol, n, vWorld, q, sh, fp, 1.0, wetCurb, emit);
+          // Use canonical unscaled periodic lampQ (mod 2048 m) so puddles & ripples never stretch or jump on origin rebases
+          col = applyWetRoadShading(col, n, vWorld, lampQ, sh, fp, 1.0, wetCurb, emit);
         }
         gl_FragColor = vec4(applyHaze(col, emit, vWorld), 1.);
       }
