@@ -28,12 +28,14 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
       uniform vec2 uSubpixelScale;
       uniform vec2 uSubpixelOffset;
       uniform float uTemporalJitter;
+      uniform vec2 uDepthJitterUv;
       varying vec3 vWorld;
 
       float cloudSceneDistAt(vec2 fragCoord){
         if (!uUseDepth) return 1e9;
         vec2 uv = clamp(fragCoord / max(uDepthRes, vec2(1.)), vec2(.0001), vec2(.9999));
-        float raw = textureLod(uSceneDepth, uv, 0.).r;
+        vec2 dUv = clamp(uv + uDepthJitterUv, vec2(.0001), vec2(.9999));
+        float raw = textureLod(uSceneDepth, dUv, 0.).r;
         if (raw >= .99999) return 1e9;
         vec4 vp = uViewFromClip * vec4(uv * 2. - 1., raw * 2. - 1., 1.);
         return length(vp.xyz) / max(abs(vp.w), 1e-6);

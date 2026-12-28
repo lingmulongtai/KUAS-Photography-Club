@@ -114,6 +114,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
 
   const rayUniforms = {
     uSceneDepth: { value: null as THREE.Texture | null },
+    uDepthJitterUv: { value: new THREE.Vector2(0, 0) },
     uCameraPos: { value: new THREE.Vector3() },
     uViewFromClip: { value: new THREE.Matrix4() },
     uWorldFromView: { value: new THREE.Matrix4() },
@@ -155,6 +156,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
     fragmentShader: /* glsl */ `
       ${NOISE_GLSL}
       uniform sampler2D uSceneDepth;
+      uniform vec2 uDepthJitterUv;
       uniform sampler2D uCloudShadowColumns;
       uniform highp sampler2DShadow uShadowMap;
       uniform vec3 uCameraPos;
@@ -239,7 +241,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
           return;
         }
 
-        float rawDepth = textureLod(uSceneDepth, vUv, 0.).r;
+        float rawDepth = textureLod(uSceneDepth, clamp(vUv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.).r;
         vec4 vp = uViewFromClip * vec4(vUv * 2. - 1., rawDepth * 2. - 1., 1.);
         float sceneDist = rawDepth >= .99999 ? 1e9 : length(vp.xyz) / max(abs(vp.w), 1e-6);
 
@@ -385,6 +387,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
   const compositeUniforms = {
     uRays: { value: rayTarget.texture as THREE.Texture },
     uSceneDepth: { value: null as THREE.Texture | null },
+    uDepthJitterUv: { value: new THREE.Vector2(0, 0) },
     uViewFromClip: { value: new THREE.Matrix4() },
     uRayRes: { value: new THREE.Vector2(1, 1) },
   };
@@ -405,12 +408,13 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
     fragmentShader: /* glsl */ `
       uniform sampler2D uRays;
       uniform sampler2D uSceneDepth;
+      uniform vec2 uDepthJitterUv;
       uniform mat4 uViewFromClip;
       uniform vec2 uRayRes;
       varying vec2 vUv;
 
       float linearDepthAt(vec2 uv){
-        float raw = textureLod(uSceneDepth, uv, 0.).r;
+        float raw = textureLod(uSceneDepth, clamp(uv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.).r;
         if (raw >= .99999) return 1.;
         vec4 vp = uViewFromClip * vec4(uv * 2. - 1., raw * 2. - 1., 1.);
         float dist = length(vp.xyz) / max(abs(vp.w), 1e-6);
@@ -506,6 +510,12 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
     constructor() {
       super();
       this.needsSwap = false;
+    }
+
+    setDepthTexture(texture: THREE.Texture | null) {
+      depthTexture = texture;
+      rayUniforms.uSceneDepth.value = texture;
+      compositeUniforms.uSceneDepth.value = texture;
     }
 
     setFusedComposite(value: boolean) {
@@ -660,6 +670,10 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
       depthTexture = texture;
       rayUniforms.uSceneDepth.value = texture;
       compositeUniforms.uSceneDepth.value = texture;
+    },
+    setDepthJitterUv(offset: THREE.Vector2) {
+      rayUniforms.uDepthJitterUv.value = offset;
+      compositeUniforms.uDepthJitterUv.value = offset;
     },
     setBudget(enabled: boolean, nextScale?: number, immediate = false) {
       budgetEnabled = enabled;

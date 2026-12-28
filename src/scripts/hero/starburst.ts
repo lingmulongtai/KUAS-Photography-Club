@@ -159,6 +159,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
   const DAYTIME_RELEASE_SEC = 5.0;
 
   const sunUv = new THREE.Vector2(-2, -2);
+  let depthJitterUv = new THREE.Vector2(0, 0);
 
   // 1×1 sun visibility & true-color probe reading pre-bloom HDR + scene depth
   const sunProbeMat = new THREE.ShaderMaterial({
@@ -170,6 +171,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       uHasVolAtmo: { value: 0 },
       uVolAtmoMode: { value: 0 },
       uSceneDepth: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
+      uDepthJitterUv: { value: depthJitterUv },
       uUseDepth: { value: false },
       uSunUv: { value: sunUv },
       uSunLight: env.uSunLight,
@@ -186,6 +188,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       uniform float uHasVolAtmo;
       uniform float uVolAtmoMode;
       uniform sampler2D uSceneDepth;
+      uniform vec2 uDepthJitterUv;
       uniform bool uUseDepth;
       uniform vec2 uSunUv;
       uniform vec3 uSunLight;
@@ -265,7 +268,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
           if (suv.x < 0.001 || suv.x > 0.999 || suv.y < 0.001 || suv.y > 0.999) continue;
           float depthOk = 1.0;
           if (uUseDepth) {
-            float d = textureLod(uSceneDepth, suv, 0.0).r;
+            float d = textureLod(uSceneDepth, clamp(suv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
             // Match sun-rays.ts / clouds-v2-shader.ts: only true sky (depthWrite=false -> 1.0) passes;
             // distant mountain ridges at 50-80 km sit around 0.99995..0.99997 and must occlude the sun.
             depthOk = step(0.99999, d);
@@ -313,6 +316,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       uHasVolAtmo: { value: 0 },
       uVolAtmoMode: { value: 0 },
       uSceneDepth: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
+      uDepthJitterUv: { value: depthJitterUv },
       uUseDepth: { value: false },
       uViewFromClip: { value: new THREE.Matrix4() },
       uMoonDirView: { value: moonDirView },
@@ -333,6 +337,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       uniform float uHasVolAtmo;
       uniform float uVolAtmoMode;
       uniform sampler2D uSceneDepth;
+      uniform vec2 uDepthJitterUv;
       uniform bool uUseDepth;
       uniform mat4 uViewFromClip;
       uniform vec3 uMoonDirView;
@@ -399,7 +404,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
           }
         }
 
-        float depth = uUseDepth ? textureLod(uSceneDepth, vUv, 0.0).r : 0.5;
+        float depth = uUseDepth ? textureLod(uSceneDepth, clamp(vUv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r : 0.5;
         bool isSky = uUseDepth && depth >= 0.99999;
 
         // Exact angular Moon-disc rejection on sky pixels (~1.5 deg cone > Moon 0.66 deg radius)
@@ -505,6 +510,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       tCur: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
       tPrevHist: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
       uSceneDepth: { value: FALLBACK_DEPTH_TEX as THREE.Texture },
+      uDepthJitterUv: { value: depthJitterUv },
       uUseDepth: { value: false },
       uHistoryValid: { value: false },
       uPrevViewProj: { value: new THREE.Matrix4() },
@@ -517,6 +523,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       uniform sampler2D tCur;
       uniform sampler2D tPrevHist;
       uniform sampler2D uSceneDepth;
+      uniform vec2 uDepthJitterUv;
       uniform bool uUseDepth;
       uniform bool uHistoryValid;
       uniform mat4 uPrevViewProj;
@@ -546,7 +553,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       void main() {
         vec3 curRgb = safeCur(vUv);
         float curLuma = luma(curRgb);
-        float depth = uUseDepth ? textureLod(uSceneDepth, vUv, 0.0).r : 0.9999;
+        float depth = uUseDepth ? textureLod(uSceneDepth, clamp(vUv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r : 0.9999;
         bool isSky = uUseDepth && depth >= 0.99999;
 
         vec3 prevRgb = vec3(0.0);
@@ -1262,6 +1269,12 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
     },
     setDepthTexture(depth: THREE.DepthTexture | null) {
       depthTexture = depth;
+    },
+    setDepthJitterUv(offset: THREE.Vector2) {
+      depthJitterUv = offset;
+      sunProbeMat.uniforms.uDepthJitterUv.value = offset;
+      extractMat.uniforms.uDepthJitterUv.value = offset;
+      persistMat.uniforms.uDepthJitterUv.value = offset;
     },
     setQualityTier(tier: number) {
       config = starburstTierConfig(tier);

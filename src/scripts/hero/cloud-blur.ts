@@ -71,6 +71,7 @@ export function createCloudBlur(
     uMarchTex: { value: fallbackColor as THREE.Texture },
     uHistoryTex: { value: fallbackColor as THREE.Texture },
     uSceneDepth: { value: ((original.uniforms.uSceneDepth?.value as THREE.Texture | null) ?? fallbackDepth) as THREE.Texture | null },
+    uDepthJitterUv: { value: (original.uniforms.uDepthJitterUv?.value as THREE.Vector2 | undefined) ?? new THREE.Vector2(0, 0) },
     uUseDepth: { value: false },
     uViewFromClip: { value: new THREE.Matrix4() },
     uViewToWorld: { value: new THREE.Matrix3() },
@@ -97,6 +98,7 @@ export function createCloudBlur(
       uniform sampler2D uMarchTex;
       uniform sampler2D uHistoryTex;
       uniform sampler2D uSceneDepth;
+      uniform vec2 uDepthJitterUv;
       uniform bool uUseDepth;
       uniform mat4 uViewFromClip;
       uniform mat3 uViewToWorld;
@@ -195,7 +197,7 @@ export function createCloudBlur(
         vec4 viewRay = uViewFromClip * vec4(uv * 2. - 1., -1., 1.);
         vec3 rd = normalize(uViewToWorld * (viewRay.xyz / max(abs(viewRay.w), 1e-6)));
 
-        float rawRecon = uUseDepth ? textureLod(uSceneDepth, cuv, 0.).r : 1.;
+        float rawRecon = uUseDepth ? textureLod(uSceneDepth, clamp(cuv + uDepthJitterUv, vec2(.0001), vec2(.9999)), 0.).r : 1.;
         float dRecon = uUseDepth ? linearDistFromRaw(cuv, rawRecon) : 1e9;
         float t0 = slabEntryDist(uCameraPos, rd, uBase, uTop);
         // Opaque buildings/terrain completely in front of the cloud slab (or downward rays missing the slab)
@@ -235,7 +237,7 @@ export function createCloudBlur(
             float wd = 1.;
             if (uUseDepth) {
               vec2 mUv = clamp(mReconPos / safeReconRes, vec2(.0001), vec2(.9999));
-              float rawM = textureLod(uSceneDepth, mUv, 0.).r;
+              float rawM = textureLod(uSceneDepth, clamp(mUv + uDepthJitterUv, vec2(.0001), vec2(.9999)), 0.).r;
               if (!(reconIsSky && rawM >= .99999)) {
                 float zMarch = min(linearDistFromRaw(mUv, rawM), CLOUD_FAR);
                 float relDiff = abs(zRecon - zMarch) / max(max(zRecon, zMarch), 60.);
@@ -357,6 +359,7 @@ export function createCloudBlur(
     uSceneDepth: { value: null as THREE.Texture | null },
     uViewFromClip: { value: new THREE.Matrix4() },
     uDepthRes: { value: new THREE.Vector2(1, 1) },
+    uDepthJitterUv: { value: new THREE.Vector2(0, 0) },
     uUseDepth: { value: false },
     uBase: { value: 850 },
     uTop: { value: 2600 },
@@ -377,6 +380,7 @@ export function createCloudBlur(
       uniform vec2 uStep;
       uniform float uBase;
       uniform float uTop;
+      uniform vec2 uDepthJitterUv;
       ${ENV_GLSL}
       ${CLOUD_DEPTH_GLSL}
       const float K = ${WEATHER_SCALE};
@@ -407,10 +411,10 @@ export function createCloudBlur(
         vec2 uv01 = (vec2(p01) + .5) / safeCloudRes;
         vec2 uv11 = (vec2(p11) + .5) / safeCloudRes;
 
-        float r00 = textureLod(uSceneDepth, uv00, 0.).r;
-        float r10 = textureLod(uSceneDepth, uv10, 0.).r;
-        float r01 = textureLod(uSceneDepth, uv01, 0.).r;
-        float r11 = textureLod(uSceneDepth, uv11, 0.).r;
+        float r00 = textureLod(uSceneDepth, clamp(uv00 + uDepthJitterUv, vec2(.0001), vec2(.9999)), 0.).r;
+        float r10 = textureLod(uSceneDepth, clamp(uv10 + uDepthJitterUv, vec2(.0001), vec2(.9999)), 0.).r;
+        float r01 = textureLod(uSceneDepth, clamp(uv01 + uDepthJitterUv, vec2(.0001), vec2(.9999)), 0.).r;
+        float r11 = textureLod(uSceneDepth, clamp(uv11 + uDepthJitterUv, vec2(.0001), vec2(.9999)), 0.).r;
 
         float minR = min(rawCenter, min(min(r00, r10), min(r01, r11)));
         float maxR = max(rawCenter, max(max(r00, r10), max(r01, r11)));
@@ -456,7 +460,7 @@ export function createCloudBlur(
         vec2 uv = gl_FragCoord.xy / uResolution;
         vec3 rd = normalize(vWorld - cameraPosition);
         vec2 depthUv = clamp(gl_FragCoord.xy / max(uDepthRes, vec2(1.)), vec2(.0001), vec2(.9999));
-        float rawDepth = uUseDepth ? textureLod(uSceneDepth, depthUv, 0.).r : 1.;
+        float rawDepth = uUseDepth ? textureLod(uSceneDepth, clamp(depthUv + uDepthJitterUv, vec2(.0001), vec2(.9999)), 0.).r : 1.;
         float sceneDist = uUseDepth ? linearDepthFromRaw(depthUv, rawDepth) : 1e9;
         float t0 = cloudSlabEntry(cameraPosition, rd, uBase, uTop);
         float slabVis = uUseDepth ? smoothstep(t0, t0 + 40., sceneDist) : 1.;
@@ -569,6 +573,10 @@ export function createCloudBlur(
     },
     setAllowSubsample(allow: boolean) {
       allowSubsample = Boolean(allow);
+    },
+    setDepthJitterUv(offset: THREE.Vector2) {
+      reconUniforms.uDepthJitterUv.value = offset;
+      uniforms.uDepthJitterUv.value = offset;
     },
     invalidate,
     releaseTargets,

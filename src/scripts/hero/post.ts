@@ -73,6 +73,7 @@ export interface StarburstFusedLike {
 export interface StarburstPostLike {
   readonly extractPass: Pass;
   readonly compositePass: Pass;
+  setDepthTexture?(depth: THREE.DepthTexture | null): void;
   setSceneSources?(
     sceneTex: THREE.Texture | null,
     overlayTex: THREE.Texture | null,
@@ -92,12 +93,14 @@ export interface SunRaysFusedLike {
 }
 
 export interface SunRaysPassLike extends Pass {
+  setDepthTexture?(texture: THREE.Texture | null): void;
   setFusedComposite?(enabled: boolean): void;
   getFusedOutput?(): SunRaysFusedLike;
 }
 
 export interface SunRaysPostLike {
   readonly pass: SunRaysPassLike;
+  setDepthTexture?(texture: THREE.Texture | null): void;
   setFusedComposite?(enabled: boolean): void;
   getFusedOutput?(): SunRaysFusedLike;
 }
@@ -463,6 +466,7 @@ const FinishShader = {
 
     uHasSunRays: { value: 0 },
     uRayRes: { value: new THREE.Vector2(1, 1) },
+    uDepthJitterUv: { value: new THREE.Vector2(0, 0) },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -509,6 +513,7 @@ const FinishShader = {
 
     uniform float uHasSunRays;
     uniform vec2 uRayRes;
+    uniform vec2 uDepthJitterUv;
     varying vec2 vUv;
 
     vec3 sanitizeHDR(vec3 v) {
@@ -554,10 +559,10 @@ const FinishShader = {
       vec2 uv01 = (vec2(p01) + 0.5) / safeRes;
       vec2 uv11 = (vec2(p11) + 0.5) / safeRes;
 
-      float r00 = textureLod(uSceneDepth, uv00, 0.0).r;
-      float r10 = textureLod(uSceneDepth, uv10, 0.0).r;
-      float r01 = textureLod(uSceneDepth, uv01, 0.0).r;
-      float r11 = textureLod(uSceneDepth, uv11, 0.0).r;
+      float r00 = textureLod(uSceneDepth, clamp(uv00 + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
+      float r10 = textureLod(uSceneDepth, clamp(uv10 + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
+      float r01 = textureLod(uSceneDepth, clamp(uv01 + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
+      float r11 = textureLod(uSceneDepth, clamp(uv11 + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
 
       float minR = min(rawCenter, min(min(r00, r10), min(r01, r11)));
       float maxR = max(rawCenter, max(max(r00, r10), max(r01, r11)));
@@ -608,10 +613,10 @@ const FinishShader = {
       vec2 uv10 = (vec2(p10) + 0.5) / safeRes;
       vec2 uv01 = (vec2(p01) + 0.5) / safeRes;
       vec2 uv11 = (vec2(p11) + 0.5) / safeRes;
-      float r00 = textureLod(uSceneDepth, uv00, 0.0).r;
-      float r10 = textureLod(uSceneDepth, uv10, 0.0).r;
-      float r01 = textureLod(uSceneDepth, uv01, 0.0).r;
-      float r11 = textureLod(uSceneDepth, uv11, 0.0).r;
+      float r00 = textureLod(uSceneDepth, clamp(uv00 + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
+      float r10 = textureLod(uSceneDepth, clamp(uv10 + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
+      float r01 = textureLod(uSceneDepth, clamp(uv01 + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
+      float r11 = textureLod(uSceneDepth, clamp(uv11 + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
       float minR = min(min(r00, r10), min(r01, r11));
       if (minR >= 0.99999) {
         return sanitizeHDR(textureLod(tVolAtmo, uv, 0.0).rgb);
@@ -736,7 +741,7 @@ const FinishShader = {
       float pMax = max(pC, max(max(pN, pS), max(pE, pW)));
       float emissiveAtten = 1.0 - smoothstep(1.2, 4.5, lC * uExposure);
       float sharpAmt = uSharp * 4.0 * emissiveAtten * (1.0 - ov.a);
-      float pSharp = clamp(pC + (pC - pAvg) * sharpAmt, max(0.0, pMin - 0.02), min(0.999, pMax + 0.02));
+      float pSharp = clamp(pC + (pC - pAvg) * sharpAmt, pMin, pMax);
       float casGain = pC > 1e-4
         ? clamp((pSharp / pC) * ((1.0 - pC) / max(1.0 - pSharp, 1e-4)), 0.55, 1.75)
         : 1.0;
@@ -747,7 +752,7 @@ const FinishShader = {
       float centerDist = 1e9;
       float centerRayDepth = 1.0;
       if (uHasSunRays > 0.5 || uHasVolAtmo > 0.5) {
-        rawDepth = textureLod(uSceneDepth, vUv, 0.0).r;
+        rawDepth = textureLod(uSceneDepth, clamp(vUv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
         if (rawDepth < 0.99999) {
           centerDist = linearDistFromRaw(vUv, rawDepth);
           centerRayDepth = clamp(centerDist / 40000.0, 0.0, 1.0);
@@ -1018,6 +1023,7 @@ const BrightPassShader = {
     uHasOverlay: { value: 0 },
     uHasVolAtmo: { value: 0 },
     uVolAtmoMode: { value: 0 },
+    uDepthJitterUv: { value: new THREE.Vector2(0, 0) },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -1036,6 +1042,7 @@ const BrightPassShader = {
     uniform float uHasOverlay;
     uniform float uHasVolAtmo;
     uniform float uVolAtmoMode;
+    uniform vec2 uDepthJitterUv;
     varying vec2 vUv;
     vec3 bright(vec2 uv){
       vec3 c = textureLod(tScene, uv, 0.).rgb;
@@ -1052,7 +1059,7 @@ const BrightPassShader = {
         if (vaOk) {
           vec3 vaRgb = clamp(va.rgb, 0., 2000.);
           if (uVolAtmoMode > .5) {
-            depth = textureLod(uDepth, uv, 0.).r;
+            depth = textureLod(uDepth, clamp(uv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.).r;
             if (depth >= .99999) c = clamp(c + vaRgb, 0., 2000.);
           } else {
             float vaA = clamp(va.a, 0., 1.);
@@ -1088,7 +1095,7 @@ const BrightPassShader = {
       float whole = smoothstep(max(0., t - .18), t + .32, l);
       float halo = mix(part, whole, uWhole);
       if (uWhole < 1. && halo > 0.) {
-        if (depth < 0.) depth = textureLod(uDepth, uv, 0.).r;
+        if (depth < 0.) depth = textureLod(uDepth, clamp(uv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.).r;
         vec4 view = uViewFromClip * vec4(uv*2.-1., depth*2.-1., 1.);
         float distanceM = length(view.xyz) / max(abs(view.w), 1e-6);
         float nightGain = mix(.22, 1., smoothstep(150., 1050., distanceM));
@@ -1300,6 +1307,7 @@ export function createPost(
   bright.uniforms.tOverlay.value = dummyZeroTex;
   bright.uniforms.tVolAtmo.value = dummyZeroTex;
   bright.uniforms.uDepth.value = sceneTarget.depthTexture ?? dummyDepthTex;
+  bright.uniforms.uDepthJitterUv.value = taa.depthJitterUv;
   bright.uniforms.uViewFromClip.value = camera.projectionMatrixInverse;
   bloom.materialHighPassFilter.dispose();
   bloom.materialHighPassFilter = bright;
@@ -1664,6 +1672,7 @@ export function createPost(
   fusedFinalPass.uniforms.tSunVis.value = dummyZeroTex;
   fusedFinalPass.uniforms.tSunRays.value = dummyZeroTex;
   fusedFinalPass.uniforms.uSceneDepth.value = sceneTarget.depthTexture ?? dummyDepthTex;
+  fusedFinalPass.uniforms.uDepthJitterUv.value = taa.depthJitterUv;
   composer.addPass(fusedFinalPass);
 
   const renderScene = (motionBoost = 0) => {
@@ -1752,7 +1761,9 @@ export function createPost(
     return postWarmupTarget;
   };
   const sceneWarmupDomain: SlicedWarmupTarget = {
-    tag: 'hdr-scene',
+    get tag() {
+      return `hdr-scene-s${effectiveSceneSamples()}`;
+    },
     getRenderTarget: getSceneWarmupTarget,
   };
   const postWarmupDomain: SlicedWarmupTarget = {
@@ -1787,6 +1798,12 @@ export function createPost(
     fusedFinalPass.uniforms.tScene.value = resolvedTex;
     fusedFinalPass.uniforms.uSceneDepth.value = sceneTarget.depthTexture ?? dummyDepthTex;
     volAtmo?.setSceneDepth(sceneTarget.depthTexture);
+    if (sunRays && 'setDepthTexture' in sunRays) {
+      sunRays.setDepthTexture?.(sceneTarget.depthTexture);
+    } else {
+      sunRaysPass?.setDepthTexture?.(sceneTarget.depthTexture);
+    }
+    starburst?.setDepthTexture?.(sceneTarget.depthTexture);
     starburst?.setSceneSources?.(
       resolvedTex,
       hasOverlay && overlayTarget ? overlayTarget.texture : null,
@@ -1887,6 +1904,7 @@ export function createPost(
     get samples() { return effectiveSceneSamples(); },
     get taaEnabled() { return taa.enabled; },
     get taaScale() { return taa.renderScale; },
+    get depthJitterUv() { return taa.depthJitterUv; },
     get bloomMips() { return activeBloomMips; },
     get bloomActive() { return bloomActive; },
     getRenderTargetBytes(): number {
@@ -1932,14 +1950,28 @@ export function createPost(
       samples?: number;
       bloomMaxWidth?: number;
       bloomMips?: number;
+      taa?: TaaQualityConfig;
       onDepthTextureChange?: (depth: THREE.DepthTexture | null) => void;
     }) {
+      let needSceneRebuild = false;
       if (typeof options.samples === 'number' && Number.isFinite(options.samples)) {
         const nextSamples = Math.max(0, Math.min(maxSamples, Math.round(options.samples)));
         if (nextSamples !== currentSamples) {
           currentSamples = nextSamples;
-          rebuildSceneTargetIfNeeded(options.onDepthTextureChange);
+          needSceneRebuild = true;
         }
+      }
+      if (options.taa) {
+        taa.setConfig(options.taa);
+        fusedFinalPass.uniforms.uSharp.value = taa.sharpness;
+        if (displayW > 1 && displayH > 1) {
+          taa.setSize(displayW, displayH);
+        }
+        needSceneRebuild = true;
+      }
+      if (needSceneRebuild) {
+        rebuildSceneTargetIfNeeded(options.onDepthTextureChange);
+        rebindSceneTextures();
       }
       if (typeof options.bloomMaxWidth === 'number' && Number.isFinite(options.bloomMaxWidth)) {
         const nextBloom = Math.max(320, Math.min(1600, Math.round(options.bloomMaxWidth)));

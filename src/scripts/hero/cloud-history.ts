@@ -35,6 +35,7 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
     uSceneDepth: { value: null as THREE.Texture | null },
     uViewFromClip: { value: new THREE.Matrix4() },
     uDepthRes: { value: new THREE.Vector2(1, 1) },
+    uDepthJitterUv: { value: new THREE.Vector2(0, 0) },
     uUseDepth: { value: false },
     uBase: { value: 850 },
     uTop: { value: 2600 },
@@ -65,11 +66,21 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
       varying vec3 vRay;
       ${ENV_GLSL}
       ${CLOUD_DEPTH_GLSL}
+      uniform vec2 uDepthJitterUv;
+      float cloudSceneDistJittered(){
+        if (!uUseDepth) return 1e9;
+        vec2 uv = clamp(gl_FragCoord.xy / max(uDepthRes, vec2(1.)), vec2(.0001), vec2(.9999));
+        vec2 dUv = clamp(uv + uDepthJitterUv, vec2(.0001), vec2(.9999));
+        float raw = textureLod(uSceneDepth, dUv, 0.).r;
+        if (raw >= .99999) return 1e9;
+        vec4 vp = uViewFromClip * vec4(uv * 2. - 1., raw * 2. - 1., 1.);
+        return length(vp.xyz) / max(abs(vp.w), 1e-6);
+      }
       const float K = ${WEATHER_SCALE};
       ${HIGH_CLOUD_GLSL}
       void main(){
         vec3 rd = normalize(vRay);
-        float sceneDist = cloudSceneDist();
+        float sceneDist = cloudSceneDistJittered();
         float t0 = cloudSlabEntry(cameraPosition, rd, uBase, uTop);
         float slabVis = uUseDepth ? smoothstep(t0, t0 + 40., sceneDist) : 1.;
         bool pastOk = vPast.z > 1e-4;
@@ -195,6 +206,9 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
 
   return {
     compositeMesh:new THREE.Mesh(mesh.geometry,composite),
+    setDepthJitterUv(offset: THREE.Vector2) {
+      uniforms.uDepthJitterUv.value = offset;
+    },
     invalidate,
     releaseTargets,
     getRenderTargetBytes(): number {
