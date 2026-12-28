@@ -1,7 +1,11 @@
 /**
- * Zero-draw-call atmospheric sky optical phenomena for `sky.ts`:
- * 1. 22-degree Cirrus Ice Halo (日暈) & Parhelia / Sundogs (幻日)
- * 2. Post-Rain / Sunshower Double Rainbow (42° primary + 51° reversed secondary + Alexander's dark band)
+ * Zero-draw-call atmospheric sky optical phenomena for `sky.ts` & foreground depth-aware
+ * rainbow rain-curtains for `post.ts`:
+ * 1. Physical Airy / Descartes Double Rainbow (42° primary with wavelength-exact RGB caustics,
+ *    subtle supernumerary interference fringes, full luminous interior scatter, Alexander's
+ *    dark band, 51° reversed secondary bow, true solar airmass tint, vertical rain-curtain
+ *    streaks, and seamless descent in front of distant rain-veiled mountains).
+ * 2. 22-degree Cirrus Ice Halo (日暈) & Parhelia / Sundogs (幻日)
  * 3. Distant slanted Virga / Rain Shaft Curtains (雨柱)
  *
  * Kept strictly separate from `ENV_GLSL` & `HIGH_CLOUD_GLSL` so legacy `clouds.ts` (`v2 = false`)
@@ -9,26 +13,157 @@
  * and zero `atan()` azimuth branch-cut seams anywhere on the sky dome.
  */
 
+/**
+ * Self-contained physical Airy / Descartes rainbow evaluator shared by `sky.ts` (sky dome &
+ * planar water reflections) and `post.ts` (distant mountain-front rain-curtain leg descent).
+ * Requires `hash12(vec2)` (already provided by both `ENV_GLSL` and `HASH` in `post.ts`).
+ */
+export const RAINBOW_OPTICS_GLSL = /* glsl */ `
+float rainbowNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash12(i), hash12(i + vec2(1.0, 0.0)), u.x),
+    mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+/**
+ * Asymmetric Airy-caustic spectral lobe for a single wavelength peak:
+ * - Outside the Descartes angle (x < 0): sharp Gaussian shadow edge (width sharpOut).
+ * - Inside the Descartes angle (x >= 0): broad physical bright tail (decay tailIn) that
+ *   naturally merges all RGB wavelengths into luminous white-sky interior scattering.
+ */
+float rainbowAiryLobe(float x, float sharpOut, float tailIn) {
+  if (x < 0.0) {
+    float q = x / sharpOut;
+    return exp(-(q * q));
+  }
+  float q = x / tailIn;
+  return exp(-q) * (1.0 / (1.0 + 0.35 * q));
+}
+
+/**
+ * Apply physically grounded double rainbow with Airy dispersion, supernumerary interference
+ * ripples, full zero-order interior brightening, Alexander's dark band, solar airmass reddening,
+ * and vertically streaked rain-curtain density modulation.
+ * - depthMask: 0..1 optical column thickness (1.0 for sky dome; distance-ramped 0..1 for distant mountains).
+ * - skyMode: > 0.5 on clear sky dome (applies full Alexander's dark band & full interior contrast);
+ *            <= 0.5 on foreground mountains/clouds (translucent rain-curtain spectral veil without dark shadow tint).
+ */
+vec3 applyPhysicalRainbow(
+  vec3 baseCol,
+  vec3 dir,
+  vec3 sunDir,
+  vec3 sunLight,
+  float bowAmt,
+  float tSec,
+  float depthMask,
+  float skyMode
+) {
+  float strength = clamp(bowAmt, 0.0, 1.0) * clamp(depthMask, 0.0, 1.0);
+  if (strength <= 0.004 || sunDir.y <= 0.015) return baseCol;
+
+  // Horizon grounding: sky bow fades gently at the horizon; mountain-front legs can descend slightly below eye level
+  float horizMask = skyMode > 0.5
+    ? smoothstep(-0.005, 0.040, dir.y)
+    : smoothstep(-0.11, 0.025, dir.y);
+  if (horizMask <= 0.004) return baseCol;
+
+  float cosAnti = clamp(dot(dir, -sunDir), -1.0, 1.0);
+  // Outer bounding check (~57.6 deg from anti-solar point) skips >75% of pixels; NO inner cutoff so
+  // the full zero-order interior scattering fills smoothly all the way to the anti-solar axis!
+  if (cosAnti <= 0.535) return baseCol;
+
+  float phi = acos(cosAnti);
+  vec3 col = baseCol;
+
+  // Seamless 3D unit-circle horizontal coordinates (zero due-North branch-cut seam)
+  float hLen2 = dot(dir.xz, dir.xz);
+  vec2 hDir = hLen2 > 1e-6 ? dir.xz * inversesqrt(hLen2) : vec2(1.0, 0.0);
+
+  // Vertically elongated falling rain-curtain streaks + drifting shower density patches
+  float shaft0 = rainbowNoise(hDir * 9.5 + vec2(dir.y * 1.35 - tSec * 0.006, 2.3));
+  float shaft1 = rainbowNoise(hDir * 21.0 + vec2(dir.y * 2.8 - tSec * 0.011, -4.1));
+  float patchM = rainbowNoise(hDir * 3.4 + vec2(dir.y * 2.2, 6.7));
+  float rainCurtain = mix(0.40, 1.22, smoothstep(0.16, 0.84, shaft0 * 0.52 + shaft1 * 0.24 + patchM * 0.24));
+
+  // Raindrop column path length is thickest near the misty lower legs and gossamer-thin at the high arch crown
+  float legWeight = mix(1.16, 0.56, smoothstep(0.05, 0.44, max(dir.y, 0.0)));
+  float env = strength * horizMask * rainCurtain * legWeight;
+
+  // True solar spectrum chromaticity (golden hour naturally warms reds/golds and softens blue/violet!)
+  float sunL = max(dot(sunLight, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
+  vec3 sunChrom = clamp(sunLight / sunL, vec3(0.32), vec3(1.85));
+  vec3 bowIlluminant = mix(vec3(1.0, 0.98, 0.95), sunChrom, 0.72) * clamp(0.48 + 0.52 * sunL, 0.36, 1.22);
+
+  // 1. Primary Rainbow (~42.2 deg red outer -> ~40.1 deg violet inner) via real Descartes angles
+  float pR = rainbowAiryLobe(0.7374 - phi, 0.0072, 0.0205); // 42.25 deg
+  float pG = rainbowAiryLobe(0.7234 - phi, 0.0078, 0.0215); // 41.45 deg
+  float pB = rainbowAiryLobe(0.7082 - phi, 0.0085, 0.0225); // 40.58 deg
+  // Delicate 415 nm violet inner fringe (soft indigo-lavender, never harsh neon magenta)
+  float dV = (phi - 0.7005) / 0.0075;
+  float pV = exp(-(dV * dV)) * 0.42;
+  vec3 primaryRaw = vec3(pR + pV * 0.36, pG, pB + pV * 0.68);
+  // Subtle atmospheric white-scatter dilution keeps spectral colors genuinely photographic under AgX
+  float pLuma = dot(primaryRaw, vec3(0.2126, 0.7152, 0.0722));
+  vec3 primaryCol = mix(vec3(pLuma), primaryRaw, 0.68);
+
+  // 2. Supernumerary Interference Fringes (過剰虹): 1-2 faint pastel green/rose ripples just inside violet edge
+  vec3 superCol = vec3(0.0);
+  if (phi > 0.650 && phi < 0.708) {
+    float uSup = max(0.0, 0.7045 - phi);
+    float supEnv = smoothstep(0.0, 0.0055, uSup) * exp(-uSup / 0.0175);
+    float fringeR = 0.5 + 0.5 * cos(uSup * 320.0 - 0.5);
+    float fringeG = 0.5 + 0.5 * cos(uSup * 358.0 + 0.6);
+    float fringeB = 0.5 + 0.5 * cos(uSup * 395.0 + 1.5);
+    vec3 supRaw = vec3(fringeR * 0.85, fringeG * 0.95, fringeB * 0.78);
+    float supL = dot(supRaw, vec3(0.2126, 0.7152, 0.0722));
+    superCol = mix(vec3(supL), supRaw, 0.56) * supEnv * 0.036;
+  }
+
+  // 3. Secondary Rainbow (~50.3 deg red inner -> ~53.1 deg violet outer — reversed & wider!)
+  vec3 secondaryCol = vec3(0.0);
+  if (phi > 0.845 && phi < 0.965) {
+    float sR = rainbowAiryLobe(phi - 0.8775, 0.0115, 0.0320); // 50.28 deg
+    float sG = rainbowAiryLobe(phi - 0.8975, 0.0125, 0.0340); // 51.42 deg
+    float sB = rainbowAiryLobe(phi - 0.9195, 0.0135, 0.0360); // 52.68 deg
+    float dSV = (phi - 0.9285) / 0.012;
+    float sV = exp(-(dSV * dSV)) * 0.34;
+    vec3 secRaw = vec3(sR + sV * 0.32, sG, sB + sV * 0.62);
+    float sLuma = dot(secRaw, vec3(0.2126, 0.7152, 0.0722));
+    secondaryCol = mix(vec3(sLuma), secRaw, 0.62) * 0.34;
+  }
+
+  // 4. Full Zero-Order Interior Brightening (< 40.8 deg) vs Alexander's Dark Band (42.5..50.0 deg)
+  if (skyMode > 0.5) {
+    float darkBand = smoothstep(0.739, 0.768, phi) * (1.0 - smoothstep(0.856, 0.890, phi));
+    col *= 1.0 - 0.125 * darkBand * strength * horizMask * mix(0.65, 1.0, rainCurtain);
+
+    // Smooth zero-order scattered sunlight filling the entire arch interior (zero cutoff!)
+    float interior = 1.0 - smoothstep(0.692, 0.736, phi);
+    col += bowIlluminant * (0.056 * interior * strength * horizMask * mix(0.72, 1.0, rainCurtain));
+  } else {
+    // Gentle misty sunlit glow inside the mountain-front leg without darkening mountain foliage
+    float interior = 1.0 - smoothstep(0.692, 0.736, phi);
+    col += bowIlluminant * (0.018 * interior * env);
+  }
+
+  float bowGain = skyMode > 0.5 ? 0.185 : 0.148;
+  vec3 bowSpectral = (primaryCol * bowGain + superCol + secondaryCol * bowGain) * bowIlluminant * env;
+  col += bowSpectral;
+  return col;
+}
+`;
+
 export const SKY_OPTICS_GLSL = /* glsl */ `
 uniform float uRainbow;
 uniform float uRainIntensity;
 uniform float uCirrus;
 
-/** Smooth atmospheric spectrum from red (t=0) through gold/green/cyan to violet (t=1). */
-vec3 opticsSpectrum(float t) {
-  float x = clamp(t, 0.0, 1.0);
-  float dr = (x - 0.10) / 0.24;
-  float dv = (x - 0.96) / 0.14;
-  float dg = (x - 0.46) / 0.27;
-  float db = (x - 0.80) / 0.24;
-  float r = exp(-(dr * dr)) + 0.34 * exp(-(dv * dv));
-  float g = exp(-(dg * dg));
-  float b = exp(-(db * db));
-  vec3 spec = vec3(r, g, b);
-  // Real atmospheric spectra carry substantial white-sky dilution rather than neon primaries
-  float luma = dot(spec, vec3(0.2126, 0.7152, 0.0722));
-  return mix(vec3(luma), spec, 0.78);
-}
+${RAINBOW_OPTICS_GLSL}
 
 /**
  * Overlay physically grounded 22-deg ice halo + sundogs, post-rain double rainbow,
@@ -44,7 +179,7 @@ vec3 addSkyAtmosphericOptics(
   vec3 col = baseSky;
 
   // 1. Distant Virga / Rain Shaft Curtains near the horizon during active rain/storms
-  // Uses seamless unit-circle horizontal direction (dir.xz) with zero due-North atan() branch cut.
+  // Uses seamless unit-circle horizontal direction (dir.xz) with zero due-North branch-cut seam.
   float rainAmt = clamp(uRainIntensity, 0.0, 1.0);
   if (rainAmt > 0.08 && dir.y > -0.02 && dir.y < 0.38) {
     float elevEnv = smoothstep(-0.01, 0.035, dir.y) * (1.0 - smoothstep(0.14, 0.36, dir.y));
@@ -104,39 +239,9 @@ vec3 addSkyAtmosphericOptics(
     }
   }
 
-  // 3. Post-Rain / Sunshower Double Rainbow (42° Primary + 51° Reversed Secondary + Alexander's Dark Band)
-  float bowAmt = clamp(uRainbow, 0.0, 1.0);
-  if (bowAmt > 0.004) {
-    float cosAnti = clamp(dot(dir, -uSunDir), -1.0, 1.0);
-    // Fast cosine bounding check (~33.4 deg .. ~56.3 deg from anti-solar point) skips >85% of sky
-    if (cosAnti > 0.555 && cosAnti < 0.835) {
-      float phi = acos(cosAnti);
-      // Seamless 3D direction moisture modulation (zero due-North atan() branch-cut seam through Japan rainbows)
-      float moistureMod = 0.80 + 0.20 * vnoise(dir.xz * 6.5 + vec2(dir.y * 4.0, 1.7));
-      float bowEnv = bowAmt * aboveHorizon * moistureMod;
-
-      // Alexander's Dark Band between 42.8 deg (0.747 rad) and 49.4 deg (0.862 rad)
-      float darkBand = smoothstep(0.735, 0.768, phi) * (1.0 - smoothstep(0.845, 0.878, phi));
-      col *= 1.0 - 0.075 * darkBand * bowEnv;
-
-      // Subtle brighter supernumerary interior inside the primary bow (< 40.5 deg), feathered smoothly
-      // to 0 before the 33.4 deg (0.5826 rad) bounding cutoff so no circular disc edge ever appears.
-      float innerLift = smoothstep(0.588, 0.658, phi) * (1.0 - smoothstep(0.668, 0.722, phi)) * 0.028 * bowEnv;
-      col += max(uSunLight, vec3(0.7)) * innerLift;
-
-      // Primary rainbow: 42.5 deg (0.7418 rad, red outside) -> 40.4 deg (0.7051 rad, violet inside)
-      float t1 = (0.743 - phi) / 0.038;
-      float pMask = smoothstep(-0.18, 0.12, t1) * (1.0 - smoothstep(0.88, 1.22, t1));
-      vec3 primaryCol = opticsSpectrum(t1) * pMask * 0.34;
-
-      // Secondary rainbow: 49.6 deg (0.8657 rad, red inside) -> 52.9 deg (0.9233 rad, violet outside — reversed!)
-      float t2 = (phi - 0.864) / 0.058;
-      float sMask = smoothstep(-0.18, 0.12, t2) * (1.0 - smoothstep(0.88, 1.22, t2));
-      vec3 secondaryCol = opticsSpectrum(t2) * sMask * 0.13;
-
-      vec3 sunCol = mix(vec3(1.0, 0.94, 0.86), max(uSunLight, vec3(0.65)), 0.55);
-      col += (primaryCol + secondaryCol) * sunCol * bowEnv;
-    }
+  // 3. Post-Rain / Sunshower Double Rainbow on Sky Dome (also reflected naturally in planar water)
+  if (uRainbow > 0.004) {
+    col = applyPhysicalRainbow(col, dir, uSunDir, uSunLight, uRainbow, uTime, 1.0, 1.0);
   }
 
   return col;
