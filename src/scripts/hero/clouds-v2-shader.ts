@@ -298,6 +298,11 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           vec3 sunRight = normalize(cross(sunRef, uSunDir));
           vec3 sunUp = cross(uSunDir, sunRight);
           float viewBack = clamp(-mu * .5 + .5, 0., 1.);
+          // Above-cloud-sea detection: camera flying over the deck looking down onto sunlit cloud tops
+          float aboveSea = smoothstep(uBase + .45 * layerDepth, uTop + 80., ro.y) * smoothstep(.06, -.10, rd.y);
+          // Tighten near marching step slightly while passing directly through the cloud slab for smooth immersion
+          float inSlab = smoothstep(uBase - 45., uBase + 25., ro.y) * (1. - smoothstep(uTop - 25., uTop + 45., ro.y));
+          nearStep *= mix(1.0, .82, inSlab);
 
           float emptyStride = useCeilings ? 2.6 : 3.2;
           #if DETAIL > 1
@@ -440,6 +445,17 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
             vec3 stormTint = vec3(.09, .12, .18) * mix(.45, 1.0, smoothstep(0., .75, hn));
             vec3 sky = skyTint * skyVis * (1.08 - .54 * uCity) * (isStyle(5.) ? .74 : 1.0);
             sky = mix(sky, min(sky * .40, stormTint + sky * .14), storm);
+            // Above-the-cloud-sea sculptural relief: warm luminous sunlit cloud crests, deep cool cerulean
+            // hollows, and crisp backlit silver cloud rims when flying above the cloud deck.
+            if (aboveSea > .005) {
+              float sunlitCrest = exp(-od * .52) * smoothstep(.26, .88, hn);
+              float hollowCool = (1. - sunlitCrest) * smoothstep(.76, .06, hn);
+              float silverRim = exp(-od * .85) * (1. - exp(-d * 3.8)) * pow(clamp(mu * .5 + .5, 0., 1.), 3.0);
+              sun *= mix(1.0, 1.0 + .56 * sunlitCrest * (1. - storm * .75), aboveSea);
+              sun += uCloudLight * (silverRim * .48 * aboveSea * (1. - storm * .72));
+              vec3 troughCol = mix(uZenith * .80 + vec3(.05, .10, .20), vec3(.12, .15, .24), uCity);
+              sky = mix(sky, troughCol * mix(.44, .92, hn), hollowCool * aboveSea * .56 * (1. - storm * .5));
+            }
             vec3 below = vec3(0.);
             if (hasNightLight) {
               below = cityGlow * (1. - h) * (1. - h) * 1.65 + moon * exp(-od * .55);
