@@ -52,6 +52,15 @@ import {
   type TileBudgetLimits,
   type TileFailureCounts,
 } from './nationwide-tile-budget.ts';
+import { createFacadeSignageTexture } from './facade-signage.ts';
+import {
+  HORIZON_CITY_COV_HALF_SPAN_M,
+  buildHorizonCityInstances,
+  buildHorizonCityMesh,
+  createHorizonCityMaterial,
+  createHorizonCoverageTexture,
+  updateHorizonCoverageTexture,
+} from './nationwide-horizon-city.ts';
 
 export type SceneEnv = Env;
 
@@ -94,6 +103,7 @@ export interface NationwideCityOptions {
 
 export interface NationwideCityStats {
   skylineTowers: number;
+  horizonInstances?: number;
   residentCityTiles: number;
   pendingCityTiles: number;
   residentTiles: number;
@@ -450,9 +460,12 @@ function buildSerializableExclusionObbs(): ExclusionObb[] {
 
 /* ---------- Shaders (Option-B MagicaVoxel City + Night Windows + Aviation Beacons) ---------- */
 
-function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
+function createNationwideBuildingMaterial(
+  env: SceneEnv,
+  signTex: THREE.Texture,
+): THREE.ShaderMaterial {
   const mat = new THREE.ShaderMaterial({
-    uniforms: { ...env, uTileReveal: { value: 1.0 } },
+    uniforms: { ...env, uTileReveal: { value: 1.0 }, uSignTex: { value: signTex } },
     vertexShader: /* glsl */ `
       uniform float uTileReveal;
       attribute vec3 aColor;
@@ -481,6 +494,7 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      uniform sampler2D uSignTex;
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vColor;
@@ -498,6 +512,9 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
         float camDist = length(vWorld - cameraPosition);
         float closeFade = 1. - smoothstep(240., 820., camDist);
         float midFade = 1. - smoothstep(650., 1800., camDist);
+        float signFade = 1. - smoothstep(130., 265., camDist);
+        float signMip = clamp(log2(max(fwS * 16.0, 1.0)), 0.0, 3.0);
+        float viewSlopeY = clamp((vWorld.y - cameraPosition.y) / max(length(vWorld.xz - cameraPosition.xz), 8.0), -.55, .55);
 
         vec3 albedo = vColor;
         float ao = 1.0;
@@ -722,7 +739,7 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
               ao *= mix(1.0, .92, awnMask);
             }
 
-            // Subtle illuminated overhead signboard band (kanban) above awning
+            // Subtle illuminated overhead signboard band (kanban) above awning with procedural Japanese kanji lettering up close
             float signMask = smoothstep(awningY1, awningY1 + .04 + fwSafe.y, vy)
                            * (1. - smoothstep(shopH - .04, shopH + .02 + fwSafe.y, vy))
                            * smoothstep(.06, .12 + fwx, fx) * (1. - smoothstep(.88 - fwx, .94, fx))
@@ -730,10 +747,21 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
             if (signMask > .01) {
               float signOn = step(.35, fract(seed * 19.1 + bxId * .31));
               vec3 signTint = fract(bayRand * 9.3) < .5 ? vec3(.92, .76, .46) : vec3(.78, .88, .96);
-              albedo = mix(albedo, mix(vec3(.22, .22, .23), signTint * .55, signOn), signMask);
+              vec3 signAlb = mix(vec3(.22, .22, .23), signTint * .55, signOn);
+              if (signFade > .02) {
+                float tileIdx = floor(fract(seed * 23.7 + bxId * .37) * 8.0);
+                float colIdx = mod(tileIdx, 4.0);
+                float rowIdx = floor(tileIdx / 4.0);
+                vec2 locUv = vec2(clamp((fx - .08) / .84, .03, .97), clamp((vy - awningY1) / max(shopH - awningY1, .08), .05, .95));
+                vec2 atlasUv = vec2((colIdx + locUv.x) * .25, 1.0 - (rowIdx + (1.0 - locUv.y)) * .25);
+                vec3 texSign = textureLod(uSignTex, atlasUv, signMip).rgb;
+                signAlb = mix(signAlb, texSign, signFade * .92);
+              }
+              albedo = mix(albedo, signAlb, signMask);
               if (uCity > .05 && signOn > .5) {
                 float distFadeS = mix(1.0, .25, smoothstep(260., 1200., camDist));
-                emit += signTint * (signMask * .34 * mix(1.0, .25, shopLateDim) * distFadeS * nightOn);
+                vec3 signGlowCol = mix(signTint, max(signAlb * 1.35, signTint * .55), signFade);
+                emit += signGlowCol * (signMask * .38 * mix(1.0, .25, shopLateDim) * distFadeS * nightOn);
               }
             }
 
@@ -814,28 +842,45 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
                               * (1. - smoothstep((1. - mullW) - min(fwB.x, .04), (1. - mullW) + fwB.x, f.x));
                 float winMask = mix(visionX, .86, tinyX) * mix(visionY, .68, tinyY);
 
-                float paneVar = .86 + .28 * hash12(bayId + seed * 23.1);
-                vec3 spandrelCol = mix(albedo * .45, spandrelTint, .72) + mix(uHorizon, uMid, .45) * (.075 * skyHint);
-                vec3 dayGlass = visionBase * paneVar * mix(.84, 1.12, f.y) + mix(uHorizon, uMid, .45) * (.115 * skyHint);
+                float roomHash = hash12(bayId + seed * 23.1);
+                float paneVar = .84 + .32 * roomHash;
+                float winNormY = clamp((f.y - .28) / .68, 0., 1.);
+                float roomDetail = closeFade * (1. - max(tinyX, tinyY));
+                // Analytic interior room parallax: recessed acoustic ceiling light panel + pulled venetian blinds + floor slab depth
+                float roomY = clamp(winNormY + viewSlopeY * .22, 0., 1.);
+                float blindDrop = step(.44, fract(roomHash * 7.13)) * mix(.20, .68, fract(roomHash * 13.9));
+                float inBlind = smoothstep(1. - blindDrop - .04, 1. - blindDrop + .02, winNormY) * roomDetail;
+                float ceilBand = smoothstep(.74, .95, roomY) * roomDetail;
+                float floorShade = (1. - smoothstep(.05, .26, roomY)) * roomDetail;
+
+                vec3 spandrelCol = mix(albedo * .45, spandrelTint, .72) + mix(uHorizon, uMid, .45) * (.082 * skyHint);
+                vec3 dayGlass = visionBase * paneVar * mix(.82, 1.14, f.y) + mix(uHorizon, uMid, .45) * (.13 * skyHint);
+                vec3 blindCol = mix(vec3(.20, .22, .24), vec3(.32, .30, .27), fract(roomHash * 11.7));
+                dayGlass = mix(dayGlass, blindCol, inBlind * .34);
+                dayGlass *= 1. - .20 * floorShade + .10 * ceilBand;
 
                 float awake = step(.14, fract(seed * 7.31));
                 float scheduleGain = mix(1.0, .14, officeLateDim);
-                float rate = mix(.30, .64, clamp(uLit, 0., 1.)) * scheduleGain * .56 * awake;
+                float rate = mix(.32, .66, clamp(uLit, 0., 1.)) * scheduleGain * .58 * awake;
                 float lod = clamp(log2(max(fw * .45, 1.)), 0., 3.);
                 vec2 k0 = vec2(exp2(floor(lod)), 1.);
                 vec2 roomCell = floor(bayId / k0);
                 float shift = floor((uClock + 2.0 * hash12(roomCell + seed * 17.3)) / 2.0);
                 float litRoom = step(hash12(roomCell * vec2(1.7, 3.1) + seed * 31.3 + shift * 7.13), rate);
-                float coolMix = step(.40, hash12(bayId + seed * 5.9));
-                vec3 glowCol = mix(vec3(1.0, .58, .24), vec3(.90, .89, .84), coolMix * .68);
+                float tempPick = hash12(bayId + seed * 5.9);
+                vec3 glowCol = tempPick < .36
+                  ? vec3(1.0, .62, .28)
+                  : (tempPick < .76 ? vec3(.95, .93, .87) : vec3(.82, .91, 1.0));
+                // Realistic interior luminance depth: glowing overhead office ceiling troffers + warm furnishings + shaded blinds
+                float roomLum = mix(1.0, (.76 + .48 * ceilBand - .18 * floorShade) * (1. - .38 * inBlind), roomDetail);
 
                 vec3 glassCol = dayGlass;
                 if (uCity > .02 && litRoom > .5 && (winMask > .26 || (max(tinyX, tinyY) > .30 && uCity > .22))) {
-                  glassCol = mix(dayGlass, glowCol, smoothstep(.05, .40, uCity));
+                  glassCol = mix(dayGlass, glowCol * roomLum, smoothstep(.05, .40, uCity));
                   float distFade = mix(1.0, .38, smoothstep(420., 2600., camDist));
                   float farWallDamp = mix(1.0, .68, max(tinyX, tinyY));
                   float shimmer = mix(1.0, cityLightShimmer(vWorld), smoothstep(900., 3000., camDist));
-                  float emitGain = .48 * mix(1.0, .72, officeLateDim) * distFade * farWallDamp * shimmer;
+                  float emitGain = .50 * roomLum * mix(1.0, .72, officeLateDim) * distFade * farWallDamp * shimmer;
                   emit += glowCol * (litRoom * winMask * emitGain * (max(tinyX, tinyY) > .30 ? smoothstep(.22, .50, uCity) : nightOn));
                 }
 
@@ -843,7 +888,7 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
                 float metalMask = clamp(max(isMullion, isTransom), 0., 1.);
                 albedo = mix(facadeCol, mullionCol, metalMask);
                 ao *= mix(.84, .66, winMask) * (1. - .10 * isTransom);
-                glassSpecMask = (winMask * 1.45 + spandrelBand * .78) * (1. - metalMask);
+                glassSpecMask = (winMask * 1.52 * (1. - .34 * inBlind) + spandrelBand * .82) * (1. - metalMask);
               } else {
                 // Ribbed Precast Concrete / Granite Office Tower: vertical structural ribs + deeply recessed punched bays
                 float ribEdge = (1. - smoothstep(.04, .09 + fwB.x, abs(f.x - .19)))
@@ -872,34 +917,47 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
                 albedo = mix(albedo, albedo * 1.24 + vec3(.04), sill * .8);
 
                 if (winMask > .005) {
-                  float paneVar = .86 + .26 * hash12(bayId + seed * 23.1);
-                  vec3 dayGlass = vec3(.028, .042, .066) * paneVar + mix(uHorizon, uMid, .45) * (.082 * skyHint);
+                  float roomHash = hash12(bayId + seed * 23.1);
+                  float paneVar = .84 + .30 * roomHash;
+                  float winNormY = clamp((f.y - yLo) / (yHi - yLo), 0., 1.);
+                  float roomDetail = closeFade * (1. - max(tinyX, tinyY));
+                  float roomY = clamp(winNormY + viewSlopeY * .20, 0., 1.);
+                  float blindDrop = step(.46, fract(roomHash * 7.13)) * mix(.22, .66, fract(roomHash * 13.9));
+                  float inBlind = smoothstep(1. - blindDrop - .04, 1. - blindDrop + .02, winNormY) * roomDetail;
+                  float ceilBand = smoothstep(.74, .95, roomY) * roomDetail;
+                  float floorShade = (1. - smoothstep(.05, .26, roomY)) * roomDetail;
+
+                  vec3 dayGlass = vec3(.028, .042, .066) * paneVar + mix(uHorizon, uMid, .45) * (.092 * skyHint);
+                  vec3 blindCol = mix(vec3(.22, .23, .25), vec3(.34, .32, .29), fract(roomHash * 11.7));
+                  dayGlass = mix(dayGlass, blindCol, inBlind * .38);
+                  dayGlass *= 1. - .18 * floorShade + .08 * ceilBand;
 
                   float awake = step(.16, fract(seed * 7.31));
                   float scheduleGain = mix(1.0, .14, officeLateDim);
-                  float rate = mix(.28, .62, clamp(uLit, 0., 1.)) * scheduleGain * .52 * awake;
+                  float rate = mix(.30, .64, clamp(uLit, 0., 1.)) * scheduleGain * .54 * awake;
                   float lod = clamp(log2(max(fw * .45, 1.)), 0., 3.);
                   vec2 k0 = vec2(exp2(floor(lod)), 1.);
                   vec2 roomCell = floor(bayId / k0);
                   float shift = floor((uClock + 2.0 * hash12(roomCell + seed * 17.3)) / 2.0);
                   float litRoom = step(hash12(roomCell * vec2(1.7, 3.1) + seed * 31.3 + shift * 7.13), rate);
                   float coolMix = step(.46, hash12(bayId + seed * 5.9));
-                  vec3 glowCol = mix(vec3(1.0, .55, .20), vec3(.90, .88, .82), coolMix * .64);
+                  vec3 glowCol = mix(vec3(1.0, .57, .22), vec3(.93, .91, .85), coolMix * .68);
+                  float roomLum = mix(1.0, (.78 + .44 * ceilBand - .18 * floorShade) * (1. - .36 * inBlind), roomDetail);
 
                   vec3 glassCol = dayGlass;
                   if (uCity > .02 && litRoom > .5 && (winMask > .26 || (max(tinyX, tinyY) > .30 && uCity > .22))) {
-                    glassCol = mix(dayGlass, glowCol, smoothstep(.05, .40, uCity));
+                    glassCol = mix(dayGlass, glowCol * roomLum, smoothstep(.05, .40, uCity));
                     float distFade = mix(1.0, .38, smoothstep(420., 2600., camDist));
                     float farWallDamp = mix(1.0, .68, max(tinyX, tinyY));
                     float shimmer = mix(1.0, cityLightShimmer(vWorld), smoothstep(900., 3000., camDist));
-                    float emitGain = .45 * mix(1.0, .72, officeLateDim) * distFade * farWallDamp * shimmer;
+                    float emitGain = .47 * roomLum * mix(1.0, .72, officeLateDim) * distFade * farWallDamp * shimmer;
                     emit += glowCol * (litRoom * winMask * emitGain * (max(tinyX, tinyY) > .30 ? smoothstep(.22, .50, uCity) : nightOn));
                   }
 
                   albedo = mix(albedo, glassCol, winMask);
                   // Deep top lintel shadow inside recessed precast window bay
                   ao *= mix(1.0, f.y > .66 ? .46 : .62, winMask);
-                  glassSpecMask = winMask * 1.12;
+                  glassSpecMask = winMask * 1.18 * (1. - .32 * inBlind);
                 }
               }
 
@@ -1068,7 +1126,7 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
                   glassSpecMask = paneCov * 1.02;
                 }
 
-                // Vertical Japanese commercial street signboards (sode-kanban) on lower 2F-5F pilasters
+                // Vertical Japanese commercial street signboards (sode-kanban) on lower 2F-5F pilasters with procedural kanji lettering up close
                 if (hasStorefront && vy > shopH + .25 && vy < min(topH - 1.1, 18.5) && closeFade > .02) {
                   float colSeed = hash12(vec2(bayId.x, seed * 37.1));
                   if (colSeed > .64) {
@@ -1085,11 +1143,20 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
                         palS < .66 ? vec3(.78, .74, .66) :
                         palS < .84 ? vec3(.76, .48, .08) :
                                      vec3(.09, .42, .24);
+                      if (signFade > .02) {
+                        float vIdx = 8.0 + floor(palS * 8.0);
+                        float colIdx = mod(vIdx, 4.0);
+                        float rowIdx = floor(vIdx / 4.0);
+                        vec2 locUv = vec2(clamp((f.x - .02) / .095, .04, .96), clamp((f.y - .17) / .68, .04, .96));
+                        vec2 atlasUv = vec2((colIdx + locUv.x) * .25, 1.0 - (rowIdx + (1.0 - locUv.y)) * .25);
+                        vec3 texSb = textureLod(uSignTex, atlasUv, signMip).rgb;
+                        sbCol = mix(sbCol, texSb, signFade * .92);
+                      }
                       albedo = mix(albedo, sbCol, sbMask * .92);
                       ao = mix(ao, .96, sbMask * .75);
                       if (uCity > .05) {
                         float sbDistFade = mix(1.0, .26, smoothstep(220., 950., camDist));
-                        emit += sbCol * (sbMask * .55 * mix(1.0, .28, shopLateDim) * sbDistFade * nightOn);
+                        emit += sbCol * (sbMask * .58 * mix(1.0, .28, shopLateDim) * sbDistFade * nightOn);
                       }
                     }
                   }
@@ -1282,9 +1349,9 @@ function createNationwideBuildingMaterial(env: SceneEnv): THREE.ShaderMaterial {
           skyRefl = mix(skyRefl, mix(uCloudLight * .96 + uHorizon * .24, uHorizon * .42, uCity), cBand * cloudReflAmt);
           skyRefl = mix(skyRefl, uHorizon * .46 + vec3(.032, .038, .046), (1. - smoothstep(-.06, .06, reflElev)) * .58);
           float dayBoost = 1. - uCity;
-          float sunGlint = pow(max(dot(rNorm, uSunDir), 0.), 52.) * .68 * sh * dayBoost;
-          float moonGlint = pow(max(dot(rNorm, uMoonDir), 0.), 64.) * 1.25 * uCity;
-          lit += (skyRefl * fres * mix(.22, .62, dayBoost) + uSunLight * sunGlint + uMoonLight * moonGlint) * glassSpecMask;
+          float sunGlint = pow(max(dot(rNorm, uSunDir), 0.), 46.) * .76 * sh * dayBoost;
+          float moonGlint = pow(max(dot(rNorm, uMoonDir), 0.), 60.) * 1.35 * uCity;
+          lit += (skyRefl * fres * mix(.28, .72, dayBoost) + uSunLight * sunGlint + uMoonLight * moonGlint) * glassSpecMask;
         }
 
         gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.);
@@ -1888,10 +1955,24 @@ export function createNationwideCity(
   group.add(cityTilesGroup);
 
   const uOriginMod = { value: new THREE.Vector2(0, 0) };
-  const buildingMat = createNationwideBuildingMaterial(env);
+  const signTex = createFacadeSignageTexture();
+  const buildingMat = createNationwideBuildingMaterial(env, signTex);
   const ribbonMat = createNationwideRibbonMaterial(env, uOriginMod);
   const waterMat = createNationwideWaterMaterial(env, uOriginMod);
   const beaconMat = createSkylineBeaconMaterial(env);
+  const horizonCovTex = createHorizonCoverageTexture();
+  const horizonCovBounds = {
+    value: new THREE.Vector4(
+      -HORIZON_CITY_COV_HALF_SPAN_M,
+      -HORIZON_CITY_COV_HALF_SPAN_M,
+      1 / (HORIZON_CITY_COV_HALF_SPAN_M * 2),
+      1 / (HORIZON_CITY_COV_HALF_SPAN_M * 2),
+    ),
+  };
+  const horizonMat = createHorizonCityMaterial(env, {
+    uCovTex: { value: horizonCovTex },
+    uCovBounds: horizonCovBounds,
+  });
 
   let disposed = false;
   let frameCounter = 0;
@@ -1946,6 +2027,9 @@ export function createNationwideCity(
   let lastSkylineGroundCheckFrame = 0;
   let skylineMesh: THREE.Mesh | null = null;
   let skylineBeacons: THREE.Points | null = null;
+  let horizonMesh: THREE.Mesh | null = null;
+  let horizonInstanceCount = 0;
+  let horizonCovDirty = false;
   let skylineTowerCount = 0;
   let skylineNeedsRebuild = false;
   let skylineDeferredFrames = 0;
@@ -2191,6 +2275,13 @@ export function createNationwideCity(
       skylineBeacons.geometry.dispose();
       skylineBeacons = null;
     }
+    if (horizonMesh) {
+      skylineGroup.remove(horizonMesh);
+      horizonMesh.geometry.dispose();
+      horizonMesh = null;
+    }
+    horizonInstanceCount = 0;
+    horizonCovDirty = false;
     skylineTowerCount = 0;
     skylineGeoBytes = 0;
     skylineBakedGroundY = NaN;
@@ -2233,69 +2324,95 @@ export function createNationwideCity(
       if (dx * dx + dz * dz <= rSq) nearby.push(t);
     }
 
-    if (nearby.length === 0) {
+    let batchGeoBytes = 0;
+    if (nearby.length > 0) {
+      const probeCount = Math.min(4, nearby.length);
+      const probes: SkylineGroundProbe[] = [];
+      for (let p = 0; p < probeCount; p++) {
+        const idx = Math.floor((p * nearby.length) / probeCount);
+        const t = nearby[idx];
+        const lp = toLocal(t.lat, t.lon);
+        const bakedY = sampleGround(groundAt, lp.x, lp.z);
+        if (Math.abs(bakedY) > GROUND_RESEAT_EPS_M) hasRealGroundAt = true;
+        probes.push({ wx: lp.x, wz: lp.z, bakedY });
+      }
+      skylineGroundProbes = probes;
+
+      const compiled = buildSkylineBatchMesh(nearby, anchorWx, anchorWz, groundAt);
+      const geo = voxelMeshToBufferGeometry(compiled.mesh);
+      if (geo) {
+        batchGeoBytes += estimateGeometryByteSize([
+          compiled.mesh.positions,
+          compiled.mesh.normals,
+          compiled.mesh.colors,
+          compiled.mesh.meta,
+          compiled.mesh.indices,
+        ]);
+        skylineMesh = new THREE.Mesh(geo, buildingMat);
+        skylineMesh.name = 'nationwide-skyline-towers';
+        skylineMesh.layers.enable(SHADOW_LAYER);
+        skylineGroup.add(skylineMesh);
+      }
+
+      if (compiled.beaconPositions.length > 0) {
+        batchGeoBytes += estimateGeometryByteSize([compiled.beaconPositions, compiled.beaconMeta]);
+        const bGeo = new THREE.BufferGeometry();
+        bGeo.setAttribute('position', new THREE.BufferAttribute(compiled.beaconPositions, 3));
+        bGeo.setAttribute('aBeacon', new THREE.BufferAttribute(compiled.beaconMeta, 2));
+        bGeo.computeBoundingSphere();
+        releaseGeometryOnUpload(bGeo);
+        skylineBeacons = new THREE.Points(bGeo, beaconMat);
+        skylineBeacons.name = 'nationwide-skyline-beacons';
+        skylineGroup.add(skylineBeacons);
+      }
+
+      if (collider && compiled.colliders.length > 0) {
+        const prims: ColliderPrimitive[] = compiled.colliders.map((c) => ({
+          kind: 'obb',
+          x: c.wx,
+          z: c.wz,
+          hx: c.hx,
+          hz: c.hz,
+          angle: c.yawRad,
+          yBase: c.baseY,
+          yTop: c.topY,
+        }));
+        collider.registerPrimitiveSource(SKYLINE_COLLIDER_SOURCE_ID, prims);
+        skylineColliderActive = true;
+      }
+
+      skylineTowerCount = compiled.towerCount;
+    }
+
+    // Distant Horizon City Ring (1.0–10.8 km, 1 draw call, smooth sink-out under resident z16 tiles)
+    const horizonData = buildHorizonCityInstances(skylineData.cbds, anchorWx, anchorWz, groundAt, {
+      tier: currentTier,
+      kansaiBox,
+      sampleWater: opts.sampleWater,
+      isExcluded: isBuildingExcluded,
+    });
+    if (horizonData.count > 0) {
+      const hMesh = buildHorizonCityMesh(horizonData, horizonMat);
+      if (hMesh) {
+        batchGeoBytes += estimateGeometryByteSize([
+          horizonData.pos,
+          horizonData.size,
+          horizonData.meta,
+          horizonData.color,
+        ]);
+        horizonMesh = hMesh;
+        horizonInstanceCount = horizonData.count;
+        skylineGroup.add(hMesh);
+        updateHorizonCoverageTexture(horizonCovTex, anchorWx, anchorWz, resident.values());
+        horizonCovDirty = false;
+      }
+    }
+
+    skylineGeoBytes = batchGeoBytes;
+    if (!skylineMesh && !horizonMesh) {
       skylineGroup.visible = false;
       return;
     }
-
-    const probeCount = Math.min(4, nearby.length);
-    const probes: SkylineGroundProbe[] = [];
-    for (let p = 0; p < probeCount; p++) {
-      const idx = Math.floor((p * nearby.length) / probeCount);
-      const t = nearby[idx];
-      const lp = toLocal(t.lat, t.lon);
-      const bakedY = sampleGround(groundAt, lp.x, lp.z);
-      if (Math.abs(bakedY) > GROUND_RESEAT_EPS_M) hasRealGroundAt = true;
-      probes.push({ wx: lp.x, wz: lp.z, bakedY });
-    }
-    skylineGroundProbes = probes;
-
-    const compiled = buildSkylineBatchMesh(nearby, anchorWx, anchorWz, groundAt);
-    let batchGeoBytes = 0;
-    const geo = voxelMeshToBufferGeometry(compiled.mesh);
-    if (geo) {
-      batchGeoBytes += estimateGeometryByteSize([
-        compiled.mesh.positions,
-        compiled.mesh.normals,
-        compiled.mesh.colors,
-        compiled.mesh.meta,
-        compiled.mesh.indices,
-      ]);
-      skylineMesh = new THREE.Mesh(geo, buildingMat);
-      skylineMesh.name = 'nationwide-skyline-towers';
-      skylineMesh.layers.enable(SHADOW_LAYER);
-      skylineGroup.add(skylineMesh);
-    }
-
-    if (compiled.beaconPositions.length > 0) {
-      batchGeoBytes += estimateGeometryByteSize([compiled.beaconPositions, compiled.beaconMeta]);
-      const bGeo = new THREE.BufferGeometry();
-      bGeo.setAttribute('position', new THREE.BufferAttribute(compiled.beaconPositions, 3));
-      bGeo.setAttribute('aBeacon', new THREE.BufferAttribute(compiled.beaconMeta, 2));
-      bGeo.computeBoundingSphere();
-      releaseGeometryOnUpload(bGeo);
-      skylineBeacons = new THREE.Points(bGeo, beaconMat);
-      skylineBeacons.name = 'nationwide-skyline-beacons';
-      skylineGroup.add(skylineBeacons);
-    }
-    skylineGeoBytes = batchGeoBytes;
-
-    if (collider && compiled.colliders.length > 0) {
-      const prims: ColliderPrimitive[] = compiled.colliders.map((c) => ({
-        kind: 'obb',
-        x: c.wx,
-        z: c.wz,
-        hx: c.hx,
-        hz: c.hz,
-        angle: c.yawRad,
-        yBase: c.baseY,
-        yTop: c.topY,
-      }));
-      collider.registerPrimitiveSource(SKYLINE_COLLIDER_SOURCE_ID, prims);
-      skylineColliderActive = true;
-    }
-
-    skylineTowerCount = compiled.towerCount;
     skylineGroup.position.set(anchorWx - currentOrigin.ox, 0, anchorWz - currentOrigin.oz);
     skylineGroup.visible = true;
   }
@@ -2323,6 +2440,7 @@ export function createNationwideCity(
       if (collider) collider.unregisterSource(entry.colliderSourceId);
       activeTileColliderIds.delete(entry.colliderSourceId);
     }
+    if (horizonMesh) horizonCovDirty = true;
     if (countAsEviction) evictedTiles++;
   }
 
@@ -2738,6 +2856,7 @@ export function createNationwideCity(
     };
     resident.set(key, entry);
     residentByNumKey.set(numKey, entry);
+    if (horizonMesh) horizonCovDirty = true;
     failureTracker.clearKey(key);
 
     if (resident.size > activeLimits.hardMaxTiles) {
@@ -3133,8 +3252,23 @@ export function createNationwideCity(
     const pMesh = new THREE.Points(pGeo, beaconMat);
     pMesh.frustumCulled = false;
 
+    // 5. Distant horizon city instanced proxy
+    const hMesh = buildHorizonCityMesh(
+      {
+        count: 1,
+        pos: new Float32Array([0, 0, 0]),
+        size: new Float32Array([20, 30, 20]),
+        meta: new Float32Array([0, 0, 0.5, 0.8]),
+        color: new Float32Array([0.4, 0.4, 0.45]),
+      },
+      horizonMat,
+    );
+    if (hMesh) hMesh.frustumCulled = false;
+
     bMesh.layers.enable(SHADOW_LAYER);
-    return new THREE.Group().add(bMesh, rMesh, wMesh, pMesh);
+    const warmup = new THREE.Group().add(bMesh, rMesh, wMesh, pMesh);
+    if (hMesh) warmup.add(hMesh);
+    return warmup;
   }
 
   function trimCachesImpl(clearFailures = true): void {
@@ -3241,6 +3375,9 @@ export function createNationwideCity(
       const nextTier = typeof budget?.tier === 'number' && Number.isFinite(budget.tier) ? budget.tier : currentTier;
       const nextCacheLimit = resolveBlobCacheLimit(nextTier, budget?.workerCacheLimit);
       if (nextTier !== currentTier || nextCacheLimit !== currentBlobCacheLimit) {
+        if (nextTier !== currentTier && skylineData && Number.isFinite(skylineAnchorWx)) {
+          skylineNeedsRebuild = true;
+        }
         currentTier = nextTier;
         currentBlobCacheLimit = nextCacheLimit;
         if (workersInitialized) sendInitToWorkers();
@@ -3375,6 +3512,12 @@ export function createNationwideCity(
       // Drain frame-capped MVT upload queue (skipped on skyline-rebuild frames to prevent double spikes)
       if (!skylineRebuiltThisFrame && pendingUploads.length > 0) {
         drainUploadQueue(maxUploadsPerFrame);
+      }
+
+      // Refresh the 1 KB horizon sink-out coverage mask only when resident z16 tiles actually changed
+      if (horizonMesh && horizonCovDirty && Number.isFinite(skylineAnchorWx) && Number.isFinite(skylineAnchorWz)) {
+        updateHorizonCoverageTexture(horizonCovTex, skylineAnchorWx, skylineAnchorWz, resident.values());
+        horizonCovDirty = false;
       }
 
       // High-altitude fast-flight pause: skip z16 streaming so jet cruise stays silky smooth
@@ -3612,6 +3755,7 @@ export function createNationwideCity(
 
       return {
         skylineTowers: skylineTowerCount,
+        horizonInstances: horizonInstanceCount,
         residentCityTiles: resident.size,
         pendingCityTiles: pendingRequests + queuedUploads + queuedPreload,
         residentTiles: resident.size,
@@ -3669,6 +3813,9 @@ export function createNationwideCity(
       ribbonMat.dispose();
       waterMat.dispose();
       beaconMat.dispose();
+      horizonMat.dispose();
+      horizonCovTex.dispose();
+      signTex.dispose();
       group.clear();
     },
   };
