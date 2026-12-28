@@ -8,6 +8,7 @@ import {
   AIRPORTS_CATALOG,
   ATC_TOWERS,
   HELIPADS,
+  computeTouchdownRubberLayout,
   getAirportOffshoreBridges,
   getAirportTerminalSpec,
   isKansaiAirport,
@@ -20,6 +21,7 @@ import {
   type AtcTowerSpec,
   type OffshoreBridgeSpec,
   type RunwaySpec,
+  type TouchdownRubberLayout,
 } from './airports-data';
 import { releaseGeometryOnUpload } from './geometry-memory';
 import { finishSteps, yieldFrameWork } from './task-yield';
@@ -121,6 +123,7 @@ const SURF = {
   seawall: 4,
   terminalGlass: 5,
   hangarMetal: 6,
+  runwayRubber: 7,
 } as const;
 
 interface MeshBuilder {
@@ -259,6 +262,133 @@ function pushBox(
   }
 }
 
+/** Push a flat upward-facing quad guaranteed CCW for normal (0, 1, 0) regardless of vertex orientation. */
+function pushTopQuad(
+  b: MeshBuilder,
+  p0: [number, number, number],
+  p1: [number, number, number],
+  p2: [number, number, number],
+  p3: [number, number, number],
+  rgb: RGB,
+  em = 0,
+  gl = 0,
+  sf = 0,
+) {
+  const e1x = p1[0] - p0[0], e1z = p1[2] - p0[2];
+  const e2x = p2[0] - p0[0], e2z = p2[2] - p0[2];
+  // Right-handed cross product Y component: e1z * e2x - e1x * e2z
+  if (e1z * e2x - e1x * e2z >= 0) {
+    pushQuad(b, p0, p1, p2, p3, [0, 1, 0], rgb, em, gl, sf);
+  } else {
+    pushQuad(b, p0, p3, p2, p1, [0, 1, 0], rgb, em, gl, sf);
+  }
+}
+
+/** Push a vertex-colored upward-facing quad guaranteed CCW for normal (0, 1, 0). */
+function pushColoredTopQuad(
+  b: MeshBuilder,
+  p0: [number, number, number],
+  p1: [number, number, number],
+  p2: [number, number, number],
+  p3: [number, number, number],
+  c0: RGB,
+  c1: RGB,
+  c2: RGB,
+  c3: RGB,
+  sf = 0,
+) {
+  const e1x = p1[0] - p0[0], e1z = p1[2] - p0[2];
+  const e2x = p2[0] - p0[0], e2z = p2[2] - p0[2];
+  const verts: Array<[[number, number, number], RGB]> =
+    e1z * e2x - e1x * e2z >= 0
+      ? [[p0, c0], [p1, c1], [p2, c2], [p0, c0], [p2, c2], [p3, c3]]
+      : [[p0, c0], [p3, c3], [p2, c2], [p0, c0], [p2, c2], [p1, c1]];
+  for (const [v, rgb] of verts) {
+    b.pos.push(v[0], v[1], v[2]);
+    b.nrm.push(0, 1, 0);
+    b.col.push(rgb[0], rgb[1], rgb[2]);
+    b.emit.push(0);
+    b.glass.push(0);
+    b.surf.push(sf);
+  }
+}
+
+/**
+ * Build a single-height (y + 0.16) non-overlapping multi-lane feathered twin main-gear touchdown
+ * rubber mesh. Avoids stacked-layer Z-fighting and terrain-drape chord penetration.
+ */
+function pushTouchdownRubberZone(
+  b: MeshBuilder,
+  f: LocalFrame,
+  dir: -1 | 1,
+  layout: TouchdownRubberLayout,
+  y: number,
+  asphalt: RGB,
+  rubberCore: RGB,
+) {
+  if (layout.lengthM < 20) return;
+  const longT = [0, 0.20, 0.48, 0.78, 1.0];
+  const longW = [0.0, 0.74, 1.0, 0.62, 0.0];
+  const latU = [-1.0, -0.72, -0.50, -0.26, 0.0, 0.26, 0.50, 0.72, 1.0];
+  const latW = [0.0, 0.42, 1.0, 0.52, 0.34, 0.52, 1.0, 0.42, 0.0];
+  const lerpRgb = (t: number): RGB => [
+    asphalt[0] + (rubberCore[0] - asphalt[0]) * t,
+    asphalt[1] + (rubberCore[1] - asphalt[1]) * t,
+    asphalt[2] + (rubberCore[2] - asphalt[2]) * t,
+  ];
+  const gridP: [number, number, number][][] = [];
+  const gridC: RGB[][] = [];
+  for (let i = 0; i < longT.length; i++) {
+    const along = dir * (layout.startFromCenter + layout.lengthM * longT[i]);
+    const rowP: [number, number, number][] = [];
+    const rowC: RGB[] = [];
+    for (let j = 0; j < latU.length; j++) {
+      rowP.push(toWorld(f, along, latU[j] * layout.halfWidthM, y));
+      rowC.push(lerpRgb(longW[i] * latW[j]));
+    }
+    gridP.push(rowP);
+    gridC.push(rowC);
+  }
+  for (let i = 0; i < longT.length - 1; i++) {
+    for (let j = 0; j < latU.length - 1; j++) {
+      pushColoredTopQuad(
+        b,
+        gridP[i][j],
+        gridP[i][j + 1],
+        gridP[i + 1][j + 1],
+        gridP[i + 1][j],
+        gridC[i][j],
+        gridC[i][j + 1],
+        gridC[i + 1][j + 1],
+        gridC[i + 1][j],
+        SURF.runwayRubber,
+      );
+    }
+  }
+}
+
+/** Build an ICAO/JCAB V-shaped yellow blast-pad chevron pointing toward the runway threshold. */
+function pushBlastChevron(
+  b: MeshBuilder,
+  f: LocalFrame,
+  apexAlong: number,
+  dir: -1 | 1,
+  halfSpan: number,
+  armRun: number,
+  barWidth: number,
+  y: number,
+  col: RGB,
+) {
+  const tipAlong = apexAlong + dir * armRun;
+  for (const side of [-1, 1] as const) {
+    const p0 = toWorld(f, apexAlong, 0, y);
+    const p1 = toWorld(f, tipAlong, side * halfSpan, y);
+    const p2 = toWorld(f, tipAlong + dir * barWidth, side * halfSpan, y);
+    const p3 = toWorld(f, apexAlong + dir * barWidth, 0, y);
+    pushTopQuad(b, p0, p1, p2, p3, col);
+  }
+}
+
 /** Push a flat or terrain-draped surface strip, subdivided along length when `f.drape` is active. */
 function pushStripTop(
   b: MeshBuilder,
@@ -385,7 +515,6 @@ function pushRunway(
   const asphalt: RGB = [0.092, 0.097, 0.105];
   const shoulder: RGB = [0.145, 0.150, 0.156];
   const blastPad: RGB = [0.112, 0.118, 0.124];
-  const rubberSkid: RGB = [0.052, 0.055, 0.060];
   const paint: RGB = [0.84, 0.85, 0.84];
   const yellow: RGB = [0.80, 0.66, 0.16];
   const halfL = length * 0.5;
@@ -397,14 +526,18 @@ function pushRunway(
   // Stopway / blast pads at both ends
   pushStripTop(b, f, -halfL - 32, 0, y + 0.11, 56, width, blastPad, 0, SURF.asphalt);
   pushStripTop(b, f, halfL + 32, 0, y + 0.11, 56, width, blastPad, 0, SURF.asphalt);
-  // Subtle dark touchdown rubber streaks at both ends
-  for (const dir of [-1, 1]) {
-    pushStripTop(b, f, dir * (halfL - 360), 0, y + 0.16, 460, width * 0.44, rubberSkid, 0, SURF.asphalt);
+  // Single-height (y + 0.16) feathered twin main-gear touchdown rubber mesh at both ends (zero Z-fighting, zero extra draw calls)
+  const tdzLayout = computeTouchdownRubberLayout(length, width);
+  const rubberCore: RGB = [0.028, 0.030, 0.035];
+  for (const dir of [-1, 1] as const) {
+    pushTouchdownRubberZone(b, f, dir, tdzLayout, y + 0.16, asphalt, rubberCore);
   }
-  // Yellow blast-pad chevron bars
-  for (const dir of [-1, 1]) {
-    for (const off of [18, 42]) {
-      pushStripTop(b, f, dir * (halfL + off), 0, y + 0.19, 2.8, width * 0.56, yellow);
+  // Swept ICAO V-shaped yellow blast-pad chevrons pointing toward threshold
+  const chevHalfSpan = Math.min(width * 0.42, 18.5);
+  const chevRun = Math.min(chevHalfSpan * 0.72, 13.5);
+  for (const dir of [-1, 1] as const) {
+    for (const off of [8, 24, 40]) {
+      pushBlastChevron(b, f, dir * (halfL + off), dir, chevHalfSpan, chevRun, 2.5, y + 0.19, yellow);
     }
   }
 
@@ -1027,10 +1160,25 @@ function createAirportSolidMaterial(env: Env): THREE.ShaderMaterial {
           // Corrugated steel hangar cladding & roof ribs in calibrated linear reflectance
           float rib = .5 + .5 * sin((p.x + p.y) * 1.4) * (1. - smoothstep(.4, 2.5, fp));
           baseCol = pow(baseCol, vec3(1.9)) * (.86 + .18 * rib);
+        } else if (sf == 7.) {
+          // Touchdown zone vulcanized tire-skid rubber: layered organic streak grain over grooved asphalt
+          float streak = mix(.5, vnoise(p * .16 + 4.3), 1. - smoothstep(2.2, 12., fp));
+          float micro = mix(.5, vnoise(p * .92 + 11.1), 1. - smoothstep(.25, 1.1, fp));
+          baseCol *= .76 + .30 * streak + .16 * micro;
         }
 
         float sh = cloudShadow(vWorld);
         vec3 lit = shade(seasonalSurface(baseCol, n, vWorld), n, vWorld, sh);
+        if (sf == 1. || sf == 7.) {
+          // Subtle grazing sky reflection & low-sun runway sheen along grooved asphalt and tire-polished rubber
+          vec3 vA = normalize(vWorld - cameraPosition);
+          vec3 rA = reflect(vA, n);
+          vec3 rAn = normalize(vec3(rA.x, max(rA.y, .02), rA.z));
+          float fresA = (.018 + .17 * pow(1. - clamp(dot(-vA, n), 0., 1.), 4.2)) * (1. - uSnow * uSnowLatScale * .75);
+          float sheenPow = sf == 7. ? 42. : 24.;
+          float sunSheen = pow(max(dot(rAn, uSunDir), 0.), sheenPow) * smoothstep(.01, .28, uSunDir.y) * (sf == 7. ? .26 : .16);
+          lit += (skyColor(rAn) * .20 + uSunLight * sh * sunSheen) * fresA;
+        }
         if (vGlass > .05) {
           vec3 v = normalize(vWorld - cameraPosition);
           vec3 r = reflect(v, n);

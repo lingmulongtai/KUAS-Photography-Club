@@ -726,3 +726,31 @@ export const AIRPORT_OFFSHORE_BRIDGES: readonly OffshoreBridgeSpec[] = [
 export function getAirportOffshoreBridges(airportId: AirportId): readonly OffshoreBridgeSpec[] {
   return AIRPORT_OFFSHORE_BRIDGES.filter((b) => b.airportId === airportId);
 }
+
+export interface TouchdownRubberLayout {
+  centerOff: number;
+  startFromCenter: number;
+  endFromCenter: number;
+  lengthM: number;
+  halfWidthM: number;
+}
+
+/**
+ * Compute non-overlapping touchdown rubber bounds for a runway end, scaling smoothly for short
+ * runways (e.g. 900-1200 m) so opposite-end rubber zones always keep >= 70 m midpoint clearance.
+ */
+export function computeTouchdownRubberLayout(length: number, width: number): TouchdownRubberLayout {
+  const halfL = length * 0.5;
+  const tdzScale = Math.min(1, length / 1800);
+  const centerOff = Math.min(365 * tdzScale, Math.max(40, halfL * 0.48));
+  const maxHalfSpan = Math.max(0, Math.min(centerOff - 35, halfL - centerOff - 35));
+  const lengthM = Math.min(540 * tdzScale, maxHalfSpan * 2);
+  const midFromCenter = halfL - centerOff;
+  return {
+    centerOff,
+    startFromCenter: midFromCenter - lengthM * 0.5,
+    endFromCenter: midFromCenter + lengthM * 0.5,
+    lengthM,
+    halfWidthM: width * 0.24,
+  };
+}
