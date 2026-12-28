@@ -515,7 +515,7 @@ function createNationwideBuildingMaterial(
         float closeFade = 1. - smoothstep(240., 820., camDist);
         float midFade = 1. - smoothstep(650., 1800., camDist);
         float signFade = 1. - smoothstep(130., 265., camDist);
-        float signMip = clamp(log2(max(fwS * 16.0, 1.0)), 0.0, 3.0);
+        float signMip = clamp(log2(max(fwS * 16.0, 1.0)), 0.0, 2.0);
         float viewSlopeY = clamp((vWorld.y - cameraPosition.y) / max(length(vWorld.xz - cameraPosition.xz), 8.0), -.55, .55);
 
         vec3 albedo = vColor;
@@ -851,7 +851,7 @@ function createNationwideBuildingMaterial(
                 // Analytic interior room parallax: recessed acoustic ceiling light panel + pulled venetian blinds + floor slab depth
                 float roomY = clamp(winNormY + viewSlopeY * .22, 0., 1.);
                 float blindDrop = step(.44, fract(roomHash * 7.13)) * mix(.20, .68, fract(roomHash * 13.9));
-                float inBlind = smoothstep(1. - blindDrop - .04, 1. - blindDrop + .02, winNormY) * roomDetail;
+                float inBlind = smoothstep(1. - blindDrop - .04, 1. - blindDrop + .02, winNormY) * step(.01, blindDrop) * roomDetail;
                 float ceilBand = smoothstep(.74, .95, roomY) * roomDetail;
                 float floorShade = (1. - smoothstep(.05, .26, roomY)) * roomDetail;
 
@@ -925,7 +925,7 @@ function createNationwideBuildingMaterial(
                   float roomDetail = closeFade * (1. - max(tinyX, tinyY));
                   float roomY = clamp(winNormY + viewSlopeY * .20, 0., 1.);
                   float blindDrop = step(.46, fract(roomHash * 7.13)) * mix(.22, .66, fract(roomHash * 13.9));
-                  float inBlind = smoothstep(1. - blindDrop - .04, 1. - blindDrop + .02, winNormY) * roomDetail;
+                  float inBlind = smoothstep(1. - blindDrop - .04, 1. - blindDrop + .02, winNormY) * step(.01, blindDrop) * roomDetail;
                   float ceilBand = smoothstep(.74, .95, roomY) * roomDetail;
                   float floorShade = (1. - smoothstep(.05, .26, roomY)) * roomDetail;
 
@@ -1343,16 +1343,18 @@ function createNationwideBuildingMaterial(
           reflDir.y = clamp(reflDir.y + .06, .01, 1.);
           vec3 rNorm = normalize(reflDir);
           vec3 skyRefl = skyColor(rNorm);
-          // Crisp reflected cloud bands (weather-aware) & urban horizon bounce on modern daytime glass facades
-          vec2 cUv = rNorm.xz / max(rNorm.y + .18, .18) * 2.15 + vec2(uTime * .0025, 0.);
-          float cBand = smoothstep(.42, .78, vnoise(cUv) * .62 + vnoise(cUv * 2.4 + 5.7) * .38)
-                      * smoothstep(.03, .30, rNorm.y);
-          float cloudReflAmt = mix(.16, .48, clamp(uCloudShadowCover, 0., 1.));
-          skyRefl = mix(skyRefl, mix(uCloudLight * .96 + uHorizon * .24, uHorizon * .42, uCity), cBand * cloudReflAmt);
-          skyRefl = mix(skyRefl, uHorizon * .46 + vec3(.032, .038, .046), (1. - smoothstep(-.06, .06, reflElev)) * .58);
           float dayBoost = 1. - uCity;
-          float sunGlint = pow(max(dot(rNorm, uSunDir), 0.), 46.) * .76 * sh * dayBoost;
-          float moonGlint = pow(max(dot(rNorm, uMoonDir), 0.), 60.) * 1.35 * uCity;
+          // Crisp reflected cloud bands (skipped at deep night to save mobile ALU) & urban horizon bounce
+          if (dayBoost > .05 && uCloudShadowCover > .01) {
+            vec2 cUv = rNorm.xz / max(rNorm.y + .18, .18) * 2.15 + vec2(uTime * .0025, 0.);
+            float cBand = smoothstep(.42, .78, vnoise(cUv) * .62 + vnoise(cUv * 2.4 + 5.7) * .38)
+                        * smoothstep(.03, .30, rNorm.y);
+            float cloudReflAmt = mix(.16, .48, clamp(uCloudShadowCover, 0., 1.));
+            skyRefl = mix(skyRefl, mix(uCloudLight * .96 + uHorizon * .24, uHorizon * .42, uCity), cBand * cloudReflAmt);
+          }
+          skyRefl = mix(skyRefl, uHorizon * .46 + vec3(.032, .038, .046), (1. - smoothstep(-.06, .06, reflElev)) * .58);
+          float sunGlint = dayBoost > .01 ? pow(max(dot(rNorm, uSunDir), 0.), 46.) * .76 * sh * dayBoost : 0.;
+          float moonGlint = uCity > .01 ? pow(max(dot(rNorm, uMoonDir), 0.), 60.) * 1.35 * uCity : 0.;
           lit += (skyRefl * fres * mix(.28, .72, dayBoost) + uSunLight * sunGlint + uMoonLight * moonGlint) * glassSpecMask;
         }
 
@@ -1369,17 +1371,20 @@ function createNationwideBuildingMaterial(
 function createNationwideRibbonMaterial(
   env: SceneEnv,
   uOriginMod: { value: THREE.Vector2 },
+  uGridOriginMod: { value: THREE.Vector4 },
 ): THREE.ShaderMaterial {
   const mat = new THREE.ShaderMaterial({
-    uniforms: { ...env, uOriginMod },
+    uniforms: { ...env, uOriginMod, uGridOriginMod },
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -2,
     vertexShader: /* glsl */ `
+      uniform vec4 uGridOriginMod; // xy = mod(ox,2048), mod(oz,2048); zw = invSx, invSy
       attribute vec3 aColor;
       attribute float aKind; // 0 = road deck, 1 = rail track, 2 = concrete viaduct fascia/pier
       attribute vec3 aRibbonUv; // x = acrossM (-halfW..+halfW), y = alongM, z = halfW
       varying vec3 vWorld;
+      varying vec2 vGridXZ;
       varying vec3 vNormal;
       varying vec3 vColor;
       varying float vKind;
@@ -1387,6 +1392,7 @@ function createNationwideRibbonMaterial(
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.);
         vWorld = wp.xyz;
+        vGridXZ = wp.xz * uGridOriginMod.zw + uGridOriginMod.xy;
         vNormal = normalize(mat3(modelMatrix) * normal);
         vColor = aColor;
         vKind = aKind;
@@ -1400,6 +1406,7 @@ function createNationwideRibbonMaterial(
       ${STREET_LAMPS_GLSL}
       uniform vec2 uOriginMod;
       varying vec3 vWorld;
+      varying vec2 vGridXZ;
       varying vec3 vNormal;
       varying vec3 vColor;
       varying float vKind;
@@ -1408,14 +1415,15 @@ function createNationwideRibbonMaterial(
         // Uniform control flow: all screen-space derivatives & shadow lookups run before branches.
         vec3 n = normalize(vNormal);
         float sh = sunShadow(vWorld, n);
-        vec2 dpx = dFdx(vWorld.xz), dpy = dFdy(vWorld.xz);
-        float fp = max(length(dpx), length(dpy));
+        vec2 gridDx = dFdx(vGridXZ), gridDy = dFdy(vGridXZ);
+        float fp = max(length(gridDx), length(gridDy));
         vec2 fwRib = max(fwidth(vRibbon.xy), vec2(.004));
         float camDist = length(vWorld - cameraPosition);
         float laneFade = 1. - smoothstep(420., 1200., camDist);
         float microFade = 1. - smoothstep(120., 520., camDist);
 
         vec2 q = vWorld.xz + uOriginMod;
+        vec2 lampQ = mod(vGridXZ, 2048.0);
         vec3 baseCol = vColor;
         float railMetalMask = 0.;
         float halfW = vRibbon.z;
@@ -1562,11 +1570,11 @@ function createNationwideRibbonMaterial(
         }
 
         vec3 emit = vec3(0.);
-        // ONLY road top decks (vKind < 0.5 && upward normal) receive Jacobian-filtered pinpoint streetlamps & ground pools;
+        // ONLY road top decks (vKind < 0.5 && upward normal) receive rebase-invariant periodic Jacobian streetlamps;
         // railway tracks (vKind ~ 1.0) and viaduct concrete sides/piers (vKind ~ 2.0) stay clean!
         if (uCity > .01 && vKind < .5 && n.y > .5) {
           float arterialBias = smoothstep(3.0, 7.5, halfW);
-          vec3 jacLamps = evalStreetLamps(q, dpx, dpy, 0.92, arterialBias);
+          vec3 jacLamps = evalStreetLampsPeriodic(lampQ, gridDx, gridDy, 2048.0, 0.92, arterialBias);
           float wash = mix(0.004, 0.012, arterialBias);
           vec3 washCol = mix(vec3(1., .68, .36), vec3(1., .86, .64), arterialBias * 0.65);
           emit = (washCol * wash + jacLamps * mix(0.048, 0.095, arterialBias)) * uCity * cityLightShimmer(vWorld);
@@ -1964,9 +1972,10 @@ export function createNationwideCity(
   group.add(cityTilesGroup);
 
   const uOriginMod = { value: new THREE.Vector2(0, 0) };
+  const uGridOriginMod = { value: new THREE.Vector4(0, 0, 1, 1) };
   const signTex = createFacadeSignageTexture();
   const buildingMat = createNationwideBuildingMaterial(env, signTex);
-  const ribbonMat = createNationwideRibbonMaterial(env, uOriginMod);
+  const ribbonMat = createNationwideRibbonMaterial(env, uOriginMod, uGridOriginMod);
   const waterMat = createNationwideWaterMaterial(env, uOriginMod);
   const beaconMat = createSkylineBeaconMaterial(env);
   const horizonCovTex = createHorizonCoverageTexture();
@@ -2166,10 +2175,13 @@ export function createNationwideCity(
 
   function syncOriginPositions(origin: RenderOriginLike): void {
     currentOrigin = { ox: origin.ox, oz: origin.oz, sx: origin.sx, sy: origin.sy };
+    const modPos = (v: number, m: number) => ((v % m) + m) % m;
+    const invSx = origin.sx > 1e-4 ? 1 / origin.sx : 1;
+    const invSy = origin.sy > 1e-4 ? 1 / origin.sy : 1;
+    uGridOriginMod.value.set(modPos(origin.ox, 2048), modPos(origin.oz, 2048), invSx, invSy);
     if (syncedOx === origin.ox && syncedOz === origin.oz) return;
     syncedOx = origin.ox;
     syncedOz = origin.oz;
-    const modPos = (v: number, m: number) => ((v % m) + m) % m;
     uOriginMod.value.set(modPos(origin.ox, 2600), modPos(origin.oz, 2600));
     if (Number.isFinite(skylineAnchorWx) && Number.isFinite(skylineAnchorWz)) {
       skylineGroup.position.set(skylineAnchorWx - origin.ox, 0, skylineAnchorWz - origin.oz);
@@ -2416,11 +2428,12 @@ export function createNationwideCity(
         skylineGroup.add(hMesh);
         updateHorizonCoverageTexture(horizonCovTex, anchorWx, anchorWz, resident.values());
         horizonCovDirty = false;
-        // Schedule one deferred refresh ~90 frames after initial regional arrival so far coastal DEM/water masks settle cleanly
-        if (!horizonRefreshedForAnchor && horizonRefreshCountdown < 0) {
-          horizonRefreshCountdown = 90;
-        }
       }
+    }
+    // Always schedule one deferred refresh ~90 frames after initial regional arrival (even if count was 0
+    // while distant DEM tiles were still warming up on fallback 0 m elevation) so horizon rings populate cleanly.
+    if (currentTier > 0 && !horizonRefreshedForAnchor && horizonRefreshCountdown < 0) {
+      horizonRefreshCountdown = 90;
     }
 
     skylineGeoBytes = batchGeoBytes;
@@ -3458,7 +3471,8 @@ export function createNationwideCity(
         resident.size === 0 &&
         pendingByKey.size === 0 &&
         pendingUploads.length === 0 &&
-        skylineTowerCount === 0
+        skylineTowerCount === 0 &&
+        horizonInstanceCount === 0
       ) {
         return;
       }

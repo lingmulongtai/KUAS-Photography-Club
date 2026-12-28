@@ -1580,7 +1580,7 @@ ${allowDiscard ? `
             float viewSlopeY = clamp((vWorld.y - cameraPosition.y) / max(length(vWorld.xz - cameraPosition.xz), 8.0), -.55, .55);
             float roomY = clamp(winNormY + viewSlopeY * .20, 0., 1.);
             float blindDrop = step(.48, fract(roomHash * 7.13)) * mix(.22, .68, fract(roomHash * 13.9));
-            float inBlind = smoothstep(1. - blindDrop - .04, 1. - blindDrop + .02, winNormY) * roomDetail;
+            float inBlind = smoothstep(1. - blindDrop - .04, 1. - blindDrop + .02, winNormY) * step(.01, blindDrop) * roomDetail;
             float ceilBand = smoothstep(.76, .95, roomY) * roomDetail;
             float floorShade = (1. - smoothstep(.05, .26, roomY)) * roomDetail;
 
@@ -1645,15 +1645,20 @@ ${allowDiscard ? `
       reflDir.y = clamp(reflDir.y + .06, .01, 1.);
       vec3 rNorm = normalize(reflDir);
       vec3 skyRefl = skyColor(rNorm);
-      // Fast 1-octave reflected cloud band & lower horizon city-bounce tone on glass towers
-      float cMask = smoothstep(.46, .78, vnoise(rNorm.xz / max(rNorm.y + .22, .22) * 1.9 + vec2(uTime * .002, 0.)))
-                  * smoothstep(.04, .30, rNorm.y);
-      skyRefl = mix(skyRefl, mix(uCloudLight * .92 + uHorizon * .24, uHorizon * .42, uCity), cMask * mix(.18, .42, clamp(uCloudShadowCover, 0., 1.)));
-      skyRefl = mix(skyRefl, uHorizon * .44 + vec3(.028, .034, .044), (1. - smoothstep(-.06, .05, reflElev)) * .52);
       float dayKeep = 1. - uCity;
-      float sunGlint = pow(clamp(dot(rNorm, uSunDir), 0., 1.), mix(60., 40., curtain))
-                     * (.58 + .44 * curtain) * sh * dayKeep;
-      float moonGlint = pow(clamp(dot(rNorm, uMoonDir), 0., 1.), 56.) * (.90 + .70 * curtain) * uCity;
+      // Fast 1-octave reflected cloud band (skipped at full night to keep mobile ALU lean) & lower horizon bounce
+      if (dayKeep > .05 && uCloudShadowCover > .01) {
+        float cMask = smoothstep(.46, .78, vnoise(rNorm.xz / max(rNorm.y + .22, .22) * 1.9 + vec2(uTime * .002, 0.)))
+                    * smoothstep(.04, .30, rNorm.y);
+        skyRefl = mix(skyRefl, mix(uCloudLight * .92 + uHorizon * .24, uHorizon * .42, uCity), cMask * mix(.18, .42, clamp(uCloudShadowCover, 0., 1.)));
+      }
+      skyRefl = mix(skyRefl, uHorizon * .44 + vec3(.028, .034, .044), (1. - smoothstep(-.06, .05, reflElev)) * .52);
+      float sunGlint = dayKeep > .01
+                     ? pow(clamp(dot(rNorm, uSunDir), 0., 1.), mix(60., 40., curtain)) * (.58 + .44 * curtain) * sh * dayKeep
+                     : 0.;
+      float moonGlint = uCity > .01
+                      ? pow(clamp(dot(rNorm, uMoonDir), 0., 1.), 56.) * (.90 + .70 * curtain) * uCity
+                      : 0.;
       float tr = hazeTransmittance(vWorld);
       col += (skyRefl * fres * mix(.22, .56, dayKeep) + uSunLight * sunGlint + uMoonLight * moonGlint) * glassSpecMask * tr;
     }

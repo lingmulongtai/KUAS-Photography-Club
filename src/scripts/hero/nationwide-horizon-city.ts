@@ -14,7 +14,7 @@ import { releaseAttributeOnUpload } from './geometry-memory.ts';
  * - Strictly excludes water bodies (5-point water check), Kansai box, airports, and landmarks.
  * - Sinks smoothly underground wherever detailed z16 MVT tiles are resident (via a 1 KB 32×32
  *   linear-filtered coverage DataTexture) so there is ZERO z-fighting and ZERO pop-in.
- * - Applies true Earth-curvature drop (`d² / 12,742,000`) and atmospheric horizon fade.
+ * - Seated cleanly on the flat nationwide DEM plane with smooth atmospheric horizon fade.
  * - Pure opaque Early-Z shader (ZERO fragment `discard;`, ZERO shadow-pass overhead, 1 draw call).
  */
 
@@ -22,7 +22,6 @@ export const HORIZON_CITY_CELL_M = 210;
 export const HORIZON_CITY_MAX_RADIUS_M = 10_800;
 export const HORIZON_CITY_COV_SIZE = 32;
 export const HORIZON_CITY_COV_HALF_SPAN_M = 11_200;
-export const HORIZON_CITY_EARTH_DIAMETER_M = 12_742_000;
 
 export function horizonCityMaxInstancesForTier(tier: number): number {
   if (tier <= 0) return 0;
@@ -373,7 +372,7 @@ export function updateHorizonCoverageTexture(
   tex.needsUpdate = true;
 }
 
-/** Build a fresh 5-face unit box (4 walls + top; bottom omitted) so each rebuild disposes cleanly. */
+/** Build a fresh unit box with base at y=0 so each rebuild disposes cleanly. */
 function createHorizonUnitBox(): THREE.BufferGeometry {
   const g = new THREE.BoxGeometry(1, 1, 1);
   // Shift y from [-0.5, 0.5] to [0, 1] so base sits directly on ground
@@ -426,29 +425,20 @@ export function createHorizonCityMaterial(
         mat2 R = mat2(c, s, -s, c);
 
         // Anchor subterranean skirt (-4 m) so blocks sit cleanly on sloped distant DEM
-        float yLocal = position.y < 0.01 ? -4.0 : (position.y * iSize.y);
-        // Gentle roof-ridge slope breakup on lower suburban horizon blocks
-        if (position.y > 0.5 && iMeta.y > 0.05) {
-          yLocal += iMeta.y * (1.0 - abs(position.x) * 2.0);
-        }
-        // Smooth underground sink-out as detailed z16 MVT tiles load in
-        yLocal -= (iSize.y + 6.0) * sink;
+        float yPreSink = position.y < 0.01 ? -4.0 : (position.y * iSize.y);
+        // Smooth underground sink-out as detailed z16 MVT tiles load in (keep vMeta.y pre-sink so floor bands don't slide)
+        float yLocal = yPreSink - (iSize.y + 6.0) * sink;
 
         vec2 xz = R * (position.xz * iSize.xz);
         vec3 localPos = vec3(iPos.x + xz.x, iPos.y + yLocal, iPos.z + xz.y);
         vec4 wp = modelMatrix * vec4(localPos, 1.0);
-
-        // True Earth-curvature drop over multi-kilometre horizon distances
-        vec2 camD = wp.xz - cameraPosition.xz;
-        float distSq = dot(camD, camD);
-        wp.y -= distSq / ${HORIZON_CITY_EARTH_DIAMETER_M.toFixed(1)};
 
         vec2 wn = R * normal.xz;
         vWorld = wp.xyz;
         vNormal = normalize(vec3(wn.x, normal.y, wn.y));
         vColor = iColor;
         float along = abs(normal.x) > 0.5 ? position.z * iSize.z : position.x * iSize.x;
-        vMeta = vec4(along, max(0.0, yLocal), iSize.y, iMeta.z);
+        vMeta = vec4(along, max(0.0, yPreSink), iSize.y, iMeta.z);
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,

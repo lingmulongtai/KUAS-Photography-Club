@@ -917,9 +917,9 @@ const FinishShader = {
         float edgeVeil = smoothstep(.16, .92, length(pVeil));
         float veilAmt = clamp(uCloudVeil * (.66 + .34 * edgeVeil), 0., .54);
         // Subtle sunlit warm cream core fading to soft misty sky-blue periphery during cloud breakthrough
-        float coreSun = (1. - edgeVeil) * smoothstep(.25, .85, uCloudVeil);
+        float coreSun = (1. - edgeVeil) * smoothstep(.25, .85, uCloudVeil) * smoothstep(-.04, .14, uSunDirY);
         vec3 veilCol = mix(vec3(.86, .91, .97), vec3(.98, .98, 1.0), edgeVeil * .42 + .35);
-        veilCol += vec3(.08, .05, .01) * coreSun;
+        veilCol = min(veilCol + vec3(.08, .05, .01) * coreSun, vec3(1.0));
         c = mix(c, veilCol, veilAmt);
       }
       if (uWindStreaks > .002) {

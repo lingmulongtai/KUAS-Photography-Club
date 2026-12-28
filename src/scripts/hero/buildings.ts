@@ -620,7 +620,7 @@ export const BUILDING_FS = /* glsl */ `
       float roomDetail = (1. - midMask) * (1. - max(tinyX, tinyY));
       float blindDrop = step(.48, fract(roomHash * 7.13)) * mix(.22, .68, fract(roomHash * 13.9));
       float winNormY = clamp((f.y - .20) / .72, 0., 1.);
-      float inBlind = smoothstep(1. - blindDrop - .04, 1. - blindDrop + .02, winNormY) * roomDetail * (wooden ? 0. : 1.);
+      float inBlind = smoothstep(1. - blindDrop - .04, 1. - blindDrop + .02, winNormY) * step(.01, blindDrop) * roomDetail * (wooden ? 0. : 1.);
       float roomY = clamp(winNormY + clamp(v.y, -.45, .45) * .20, 0., 1.);
       float ceilBand = smoothstep(.76, .95, roomY) * roomDetail;
       float floorShade = (1. - smoothstep(.05, .26, roomY)) * roomDetail;
@@ -663,8 +663,8 @@ export const BUILDING_FS = /* glsl */ `
         // Direct specular reflection added after diffuse shading so curtain-wall & mid-rise windows genuinely mirror the sky & sun.
         float skyscraperBoost = 1. + .38 * smoothstep(46., 110., H) * modernGlass;
         float reflAmt = mix(.06 + .24 * fresnel, .20 + .66 * fresnel, modernGlass) * paneCoverage * (1. - mullion * .7) * (1. - .32 * inBlind) * skyscraperBoost;
-        float sunGlint = pow(max(dot(rNorm, uSunDir), 0.), mix(86., 38., modernGlass)) * (.18 + .60 * modernGlass) * skyscraperBoost;
-        float moonGlint = pow(max(dot(rNorm, uMoonDir), 0.), 60.) * (1.1 + 1.8 * modernGlass);
+        float sunGlint = uCity < .99 ? pow(max(dot(rNorm, uSunDir), 0.), mix(86., 38., modernGlass)) * (.18 + .60 * modernGlass) * skyscraperBoost * (1. - uCity) : 0.;
+        float moonGlint = uCity > .01 ? pow(max(dot(rNorm, uMoonDir), 0.), 60.) * (1.1 + 1.8 * modernGlass) * uCity : 0.;
         specRefl = skyRefl * reflAmt * paneVar * mix(1., .86, tiny)
                  + (uSunLight * sunGlint + uMoonLight * moonGlint) * paneCoverage * (1. - mullion * .7) * sh;
       }

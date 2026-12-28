@@ -19,7 +19,6 @@ import {
 import {
   HORIZON_CITY_COV_HALF_SPAN_M,
   HORIZON_CITY_COV_SIZE,
-  HORIZON_CITY_EARTH_DIAMETER_M,
   buildHorizonCityInstances,
   buildHorizonCityMesh,
   createHorizonCityMaterial,
@@ -77,7 +76,14 @@ test('nationwide building shader binds procedural signage atlas, interior depth,
   assert.equal(horMesh.name, 'nationwide-horizon-city');
   assert.doesNotMatch(horMat.fragmentShader, /\bdiscard\s*;/, 'horizon city shader must remain Early-Z pure');
   assert.match(horMat.vertexShader, /textureLod\(uCovTex,/);
-  assert.match(horMat.vertexShader, new RegExp(String(HORIZON_CITY_EARTH_DIAMETER_M)));
+  assert.match(horMat.vertexShader, /max\(0\.0, yPreSink\)/, 'vMeta.y must use pre-sink height so floor bands stay steady');
+
+  // Verify horizon refresh schedules even on initial 0-count arrival and Kansai drain tracks horizon instances
+  const nwCitySrc = fs.readFileSync(path.resolve('src/scripts/hero/nationwide-city.ts'), 'utf8');
+  assert.match(nwCitySrc, /horizonInstanceCount === 0/);
+  assert.match(nwCitySrc, /signMip = clamp\(log2\(max\(fwS \* 16\.0, 1\.0\)\), 0\.0, 2\.0\)/);
+  const sceneSrc = fs.readFileSync(path.resolve('src/scripts/hero/scene.ts'), 'utf8');
+  assert.match(sceneSrc, /cachedCityStats\.horizonInstances/);
 
   warmup.traverse((o) => {
     if (o instanceof THREE.Mesh || o instanceof THREE.Points) o.geometry.dispose();

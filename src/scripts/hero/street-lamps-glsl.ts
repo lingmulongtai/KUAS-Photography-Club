@@ -19,17 +19,21 @@ export const STREET_LAMPS_GLSL = /* glsl */ `
     float s0 = hash12(cellId + vec2(octaveId * 17.31, octaveId * 9.73));
     if (s0 > density) return vec3(0.0);
     float s1 = fract(s0 * 19.37 + hash12(cellId * 1.37 + vec2(4.1, 13.7)));
-    vec2 jitter = (vec2(fract(s0 * 31.7), s1) - 0.5) * 0.52;
+    // Keep jitter within ±0.16 and smoothly taper light pools before cell edges so no hard square grid seams appear
+    vec2 jitter = (vec2(fract(s0 * 31.7), s1) - 0.5) * 0.32;
+    vec2 cellF = fract(p / spacing);
+    float cellEdgeD = max(abs(cellF.x - 0.5), abs(cellF.y - 0.5));
     vec2 site = (cellRaw + 0.5 + jitter) * spacing;
     vec2 off = p - site;
 
     // Isotropic screen-space pinpoint (~1.1 px core at any grazing horizon angle)
     vec2 pxOff = invJ * off;
-    float pinpoint = exp(-1.15 * dot(pxOff, pxOff));
+    float pinpoint = exp(-1.15 * dot(pxOff, pxOff)) * (1.0 - smoothstep(0.42, 0.50, cellEdgeD));
 
-    // Soft world-space asphalt light pool (~7.5 m radius at street level, scaling smoothly with octave)
-    float poolR2 = max(56.0, spacing * spacing * 0.085);
-    float pool = exp(-dot(off, off) / poolR2) * 0.24;
+    // Soft world-space asphalt light pool (~5.5 m radius at street level, scaling smoothly with octave)
+    float poolR2 = max(28.0, spacing * spacing * 0.036);
+    float edgeFade = 1.0 - smoothstep(0.24, 0.50, cellEdgeD);
+    float pool = exp(-dot(off, off) / poolR2) * edgeFade * 0.26;
 
     // Authentic Japanese night lighting mix: warm high-pressure sodium -> warm-white -> cool commercial LED
     float tone = fract(s1 * 11.13);

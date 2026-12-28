@@ -16,6 +16,7 @@ test('STREET_LAMPS_GLSL implements analytical 2x2 Jacobian inverse, 2-octave 16.
   assert.match(STREET_LAMPS_GLSL, /float det = dpx\.x \* dpy\.y - dpx\.y \* dpy\.x;/);
   assert.match(STREET_LAMPS_GLSL, /abs\(det\) > 1e-6/);
   assert.match(STREET_LAMPS_GLSL, /exp\(-1\.15 \* dot\(pxOff, pxOff\)\)/);
+  assert.match(STREET_LAMPS_GLSL, /float edgeFade = 1\.0 - smoothstep\(0\.24, 0\.50, cellEdgeD\);/);
   assert.match(STREET_LAMPS_GLSL, /16\.0 \* exp2\(lo\)/);
   // All 5 octaves (16, 32, 64, 128, 256) divide 2048 exactly for seam-free wrapping
   for (let oct = 0; oct <= 4; oct++) {
@@ -38,7 +39,7 @@ test('Kyoto, Kansai, nationwide ground, and nationwide road ribbons all integrat
   assert.match(regionalSrc, /evalStreetLamps\(p,geoDx,geoDy,/);
 
   assert.match(nwCitySrc, /STREET_LAMPS_GLSL/);
-  assert.match(nwCitySrc, /evalStreetLamps\(q, dpx, dpy,/);
+  assert.match(nwCitySrc, /evalStreetLampsPeriodic\(lampQ, gridDx, gridDy, 2048\.0,/);
 
   // Nationwide ground keeps Early-Z pure while evaluating periodic 2048 m Jacobian street lamps
   assert.doesNotMatch(NATIONWIDE_GROUND_EARLYZ_FRAGMENT_SHADER, /\bdiscard\b/);

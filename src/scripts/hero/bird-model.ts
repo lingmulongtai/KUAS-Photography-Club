@@ -1244,7 +1244,8 @@ function createWingtipTrailMaterial(env: Env, sceneDepth: BirdSceneDepthUniforms
         if (vAlpha < 0.005 || occludedBySceneDepth()) discard;
         float across = sin(clamp(vAcross, 0.0, 1.0) * 3.14159265);
         // Luminous ice-white aerodynamic vortex core framed by soft sky-cyan vapour edges
-        float core = exp(-pow((vAcross - 0.5) * 4.4, 2.0));
+        float acrossD = (vAcross - 0.5) * 4.4;
+        float core = exp(-(acrossD * acrossD));
         float soft = across * across;
         float a = (soft * 0.24 + core * 0.22) * vAlpha;
         if (a < 0.005) discard;
