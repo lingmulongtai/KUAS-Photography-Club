@@ -401,6 +401,7 @@ export function createWaterReflection(
   let lastReflSunX = NaN;
   let lastReflSunY = NaN;
   let lastReflSunZ = NaN;
+  let lastReflRainbow = NaN;
   let lastReflCamX = NaN;
   let lastReflCamY = NaN;
   let lastReflCamZ = NaN;
@@ -457,6 +458,7 @@ export function createWaterReflection(
     if (markFadeIn) fadeIn = true;
     lastReflCamX = NaN;
     lastReflOriginOx = NaN;
+    lastReflRainbow = NaN;
     lastSiteId = null;
     lastRenderMs = -Infinity;
   };
@@ -633,6 +635,11 @@ export function createWaterReflection(
       const reflSunMoved =
         !Number.isFinite(lastReflSunX) ||
         Math.hypot(sun.x - lastReflSunX, sun.y - lastReflSunY, sun.z - lastReflSunZ) > 0.004;
+      const curRainbow = env.uRainbow?.value ?? 0;
+      const reflRainbowChanged =
+        !Number.isFinite(lastReflRainbow) ||
+        Math.abs(curRainbow - lastReflRainbow) > 0.025 ||
+        ((curRainbow <= 0.004) !== (lastReflRainbow <= 0.004));
       const reflOriginChanged =
         !Number.isFinite(lastReflOriginOx) ||
         o.ox !== lastReflOriginOx ||
@@ -653,7 +660,7 @@ export function createWaterReflection(
         reflOriginChanged ||
         siteId !== lastSiteId;
       const motionDue = !Number.isFinite(lastRenderMs) || nowMs - lastRenderMs >= minMotionIntervalMs;
-      const needRender = forceRender || ((reflCamMoved || reflSunMoved) && motionDue);
+      const needRender = forceRender || ((reflCamMoved || reflSunMoved || reflRainbowChanged) && motionDue);
       const rt = needRender ? ensureTarget(rtW, rtH) : target!;
       const planeY = picked!.site.y;
 
@@ -732,6 +739,7 @@ export function createWaterReflection(
         lastReflSunX = sun.x;
         lastReflSunY = sun.y;
         lastReflSunZ = sun.z;
+        lastReflRainbow = curRainbow;
         lastReflCamX = camera.position.x;
         lastReflCamY = camera.position.y;
         lastReflCamZ = camera.position.z;
