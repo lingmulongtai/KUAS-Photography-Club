@@ -53,19 +53,19 @@ function resolveAirlinerRenderScale(
 type RGB = readonly [number, number, number];
 type AnimVec4 = readonly [number, number, number, number];
 
-// Crisp Japanese Dreamliner palette calibrated to ENV_GLSL linear HDR lighting (avoids sunlit bloom blowout)
-const FUSE_WHITE: RGB = [0.47, 0.50, 0.54];
-const WING_SILVER: RGB = [0.36, 0.39, 0.44];
-const LIVERY_NAVY: RGB = [0.015, 0.047, 0.123];
-const INTAKE_METAL: RGB = [0.38, 0.41, 0.46];
-const CHROME_OLEO: RGB = [0.60, 0.63, 0.68];
-const ALLOY_HUB: RGB = [0.42, 0.45, 0.50];
-const FAN_BLADE: RGB = [0.055, 0.065, 0.085];
-const CASCADE_DARK: RGB = [0.055, 0.062, 0.075];
-const EXHAUST_DARK: RGB = [0.11, 0.12, 0.15];
-const GEAR_STRUT: RGB = [0.27, 0.30, 0.34];
-const TIRE_RUBBER: RGB = [0.030, 0.033, 0.038];
-const SPOILER_DARK: RGB = [0.11, 0.13, 0.16];
+// KPC / Boeing 787-8 "Concept 02: Triton Teal" palette (calibrated to ENV_GLSL linear HDR)
+const FUSE_WHITE: RGB = [0.64, 0.67, 0.71];
+const WING_SILVER: RGB = [0.54, 0.58, 0.63];
+const LIVERY_NAVY: RGB = [0.011, 0.037, 0.047]; // #1B363D Deep Teal-Navy (linear)
+const INTAKE_METAL: RGB = [0.64, 0.68, 0.74];
+const CHROME_OLEO: RGB = [0.76, 0.80, 0.86];
+const ALLOY_HUB: RGB = [0.56, 0.60, 0.65];
+const FAN_BLADE: RGB = [0.085, 0.098, 0.125];
+const CASCADE_DARK: RGB = [0.075, 0.084, 0.100];
+const EXHAUST_DARK: RGB = [0.24, 0.27, 0.32];
+const GEAR_STRUT: RGB = [0.50, 0.54, 0.58];
+const TIRE_RUBBER: RGB = [0.032, 0.036, 0.042];
+const SPOILER_DARK: RGB = [0.12, 0.14, 0.17];
 const COCKPIT_TRIM: RGB = [0.055, 0.062, 0.076];
 
 interface WingSection {
@@ -153,6 +153,7 @@ const MAT_WING = 6;
 const MAT_FIN = 7;
 const MAT_BAY = 8;
 const MAT_SPINNER = 9;
+const MAT_NACELLE = 10;
 
 // Vertex shader animation modes stored in aAnim.x
 const ANIM_AIRFRAME: AnimVec4 = [0, 0, 0, 0];
@@ -394,35 +395,66 @@ function buildLiftingSurfaces() {
       }
     }
 
-    // Recess the spar behind the skin lips. The rounded flap nose fits inside
-    // the recess, touching only the two perimeter lines when retracted.
+    // Recess the spar deeply behind the skin lips. On flap spans, extend the fixed upper
+    // trailing-edge shroud to u=0.785 and start the flap upper skin at u=0.785 with its
+    // rounded nose tucked beneath the shroud -> zero Z-fighting at f=0 AND zero intersection at f=0..1!
+    const SHROUD_END = 0.785;
     const nose = (s: WingSection, inset: number): Point =>
       orient(s.x, s.y + s.thick * profile(CUT, 0, wing), wingChordZ(s, CUT) - s.thick * inset);
+    const sparColor: RGB = wing ? [0.13, 0.15, 0.19] : [0.23, 0.27, 0.32];
     fixed.push(patch(sections.map(({ s }) => [
-      { p: point(s, CUT, 1) }, { p: nose(s, 0.19) }, { p: point(s, CUT, -1) },
-    ]), [0.23, 0.27, 0.32], MAT_PAINT, hand < 0));
+      { p: point(s, CUT, 1) }, { p: nose(s, wing ? 0.50 : 0.19) }, { p: point(s, CUT, -1) },
+    ]), sparColor, MAT_PAINT, hand < 0));
+
+    if (wing) {
+      for (const [sLo, sHi] of [[3.595, 9.4], [11.505, 21.14]] as const) {
+        const shroudRows = sections
+          .filter(({ s }) => s.x >= sLo && s.x <= sHi)
+          .map(({ vertex }) => [vertex(CUT, 1), vertex(SHROUD_END, 1)]);
+        fixed.push(patch(shroudRows, color, material, hand < 0));
+      }
+    }
 
     const run = (start: number, end: number, mode: number, target: THREE.BufferGeometry[], flaperon = false) => {
+      const isMainFlap = wing && mode === 8 && !flaperon;
+      const noseInset = mode === 8 ? (flaperon ? 0.22 : 0.36) : 0.095;
+      const topUs = isMainFlap ? [SHROUD_END, 0.84, 0.91, 0.97, 1] : aft;
+      const flapUpperShoulder = (s: WingSection): Point => orient(
+        s.x,
+        s.y + s.thick * (profile(CUT, 1, true) - 0.22),
+        wingChordZ(s, CUT) - s.thick * (noseInset * 0.42),
+      );
       const rows = sections.filter(({ s }) => s.x >= start && s.x <= end).map(({ s, vertex }) => {
         const chord = s.zTrail - s.zLead;
         const a: AnimVec4 = mode === 0 ? ANIM_AIRFRAME : [
           mode, s.y + s.thick * profile(CUT, 0, wing), wingChordZ(s, CUT),
-          mode === 8 ? chord * (flaperon ? -0.054 : 0.092) : side * s.thick,
+          mode === 8 ? chord * (flaperon ? -0.014 : 0.056) : side * s.thick,
         ];
-        return { s, a, top: aft.map(u => vertex(u, 1, a)), bottom: aft.map(u => vertex(u, -1, a)) };
+        return { s, a, top: topUs.map(u => vertex(u, 1, a)), bottom: aft.map(u => vertex(u, -1, a)) };
       });
       target.push(patch(rows.map(r => r.top), color, material, hand < 0));
       target.push(patch(rows.map(r => r.bottom), color, material, hand > 0));
-      target.push(patch(rows.map(({ s, a }) => [
-        { p: point(s, CUT, 1), a }, { p: nose(s, 0.095), a }, { p: point(s, CUT, -1), a },
-      ]), WING_SILVER, MAT_PAINT, hand > 0));
+      target.push(patch(rows.map(({ s, a }) => {
+        const pTop = isMainFlap ? point(s, SHROUD_END, 1) : point(s, CUT, 1);
+        const pBot = point(s, CUT, -1);
+        const pFore = nose(s, noseInset);
+        if (isMainFlap) {
+          return [{ p: pTop, a }, { p: flapUpperShoulder(s), a }, { p: pFore, a }, { p: pBot, a }];
+        }
+        return [{ p: pTop, a }, { p: pFore, a }, { p: pBot, a }];
+      }), WING_SILVER, MAT_PAINT, hand > 0));
       for (const k of [0, rows.length - 1]) {
         const { s, a, top, bottom } = rows[k];
         const endPoint = top[top.length - 1].p;
-        const fore = nose(s, 0.095);
-        const rib = [top, bottom].map(row => [{ p: fore, a }, ...row.map(v => ({ p: v.p, a }))]);
-        rib[1][aft.length].p = endPoint;
-        target.push(patch(rib, WING_SILVER, MAT_PAINT, (k === 0) !== (hand > 0)));
+        const fore = nose(s, noseInset);
+        const ribTop = isMainFlap
+          ? [{ p: fore, a }, { p: flapUpperShoulder(s), a }, ...top.map(v => ({ p: v.p, a }))]
+          : [{ p: fore, a }, ...top.map(v => ({ p: v.p, a }))];
+        const ribBot = isMainFlap
+          ? [{ p: fore, a }, { p: bottom[0].p, a }, ...bottom.slice(1).map(v => ({ p: v.p, a })), { p: endPoint, a }]
+          : [{ p: fore, a }, ...bottom.map(v => ({ p: v.p, a }))];
+        if (!isMainFlap) ribBot[aft.length].p = endPoint;
+        target.push(patch([ribTop, ribBot], WING_SILVER, MAT_PAINT, (k === 0) !== (hand > 0)));
       }
     };
     if (wing) {
@@ -519,7 +551,7 @@ function buildDetailedTire(
   anim: AnimVec4,
 ): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const segs = 20;
+  const segs = 16;
   const hw = width * 0.5;
   const bevelW = width * 0.34;
   const rInner = radius * 0.50;
@@ -554,36 +586,68 @@ function buildDetailedTire(
   return merged;
 }
 
-// Build the Kármán fairing as part of the fuselage cross section. This keeps
-// continuous normals through the lower cheeks instead of intersecting two shells.
+// Build the authentic Boeing 787-8 asymmetric sleek ogive nose, double-bubble pressure barrel,
+// Kármán wing-to-body belly fairing, and horizontally-chiseled APU tailcone in one continuous loft.
 function buildBody(doors: THREE.BufferGeometry[]) {
-  const stations: Point[] = [
-    [-28.35, 0, -0.72], [-28.31, 0.28, -0.71], [-28.19, 0.54, -0.69],
-    [-27.96, 0.81, -0.66], [-27.60, 1.09, -0.60], [-27.10, 1.39, -0.54],
-    [-26.5, 1.68, -0.48], [-25.92, 1.9, -0.40], [-25.4, 2.07, -0.28],
-    [-24.8, 2.24, -0.16], [-24.1, 2.42, -0.08], [-23.2, 2.61, -0.025],
-    [-22.32, 2.74, 0], [-19.98, 2.88, 0], [-18.1, 2.90, 0], [-12, 2.90, 0],
-    [-10, 2.90, 0], [-8.4, 2.90, 0], [-6.5, 2.90, 0], [-4.8, 2.90, 0],
-    [-2.1, 2.90, 0], [0.3, 2.90, 0], [2.9, 2.90, 0], [4, 2.90, 0], [5.7, 2.90, 0],
-    [7.5, 2.90, 0], [9.7, 2.89, 0.01], [12.6, 2.83, 0.065],
-    [15.4, 2.7, 0.18], [18.1, 2.46, 0.39], [20.9, 2.08, 0.67],
-    [23.4, 1.60, 0.91], [25.45, 1.13, 1.10], [27, 0.72, 1.24],
-    [27.8, 0.47, 1.3], [28.15, 0.31, 1.31],
+  // [z, halfWidthX, crownY, chinY] — exact 787-8 proportions (56.8 m length, low-tip streamlined nose)
+  const stations: readonly [number, number, number, number][] = [
+    [-28.65, 0.00, -0.96, -0.96], // Sleek low-slung Boeing 787-8 radome tip
+    [-28.56, 0.36, -0.56, -1.26],
+    [-28.34, 0.72, -0.15, -1.56],
+    [-27.96, 1.09,  0.25, -1.86],
+    [-27.42, 1.44,  0.60, -2.14],
+    [-26.75, 1.76,  0.90, -2.38], // Radome weather-radar bulkhead seam
+    [-26.05, 2.02,  1.18, -2.54], // Windshield sill base (continuous swept curve, zero forehead bump)
+    [-25.25, 2.26,  1.68, -2.68], // Mid 4-pane panoramic windshield
+    [-24.35, 2.49,  2.16, -2.79], // Upper windshield brow blending smoothly into crown
+    [-23.35, 2.68,  2.54, -2.87], // Cockpit side window aft shoulder
+    [-22.32, 2.80,  2.79, -2.92], // Nose wheel-well forward bulkhead
+    [-20.10, 2.88,  2.96, -2.95], // Nose wheel-well aft bulkhead
+    [-18.10, 2.89,  3.00, -2.95], // Full 787-8 double-bubble cross-section (5.78m x 5.95m)
+    [-12.00, 2.89,  3.00, -2.95],
+    [-10.00, 2.89,  3.00, -2.95],
+    [-8.40,  2.89,  3.00, -2.95],
+    [-6.50,  2.89,  3.00, -2.95],
+    [-4.80,  2.89,  3.00, -2.95],
+    [-2.10,  2.89,  3.00, -2.95],
+    [0.30,   2.89,  3.00, -2.95],
+    [2.90,   2.89,  3.00, -2.95],
+    [4.00,   2.89,  3.00, -2.95],
+    [5.70,   2.89,  3.00, -2.95],
+    [7.50,   2.89,  3.00, -2.95],
+    [9.70,   2.88,  2.99, -2.94],
+    [12.60,  2.82,  2.96, -2.80],
+    [15.40,  2.68,  2.90, -2.54],
+    [18.10,  2.44,  2.80, -2.06],
+    [20.90,  2.04,  2.66, -1.36],
+    [23.40,  1.54,  2.44, -0.60],
+    [25.45,  1.04,  2.14,  0.10],
+    [27.00,  0.62,  1.82,  0.62],
+    [27.80,  0.38,  1.62,  0.96],
+    [28.15,  0.26,  1.50,  1.12], // Sleek chiseled 787 APU tailcone exit
   ];
-  const tip: Point = [0, -0.72, -28.35];
-  const rings = stations.map(([z, r, y]) => Array.from({ length: 40 }, (_, k): SkinVertex => {
-    if (r === 0) return { p: tip, n: [0, 0, -1] };
+  const tip: Point = [0, -0.96, -28.65];
+  const rings = stations.map(([z, rx, yTop, yBot]) => Array.from({ length: 40 }, (_, k): SkinVertex => {
+    if (rx === 0) return { p: tip, n: [0, 0, -1] };
     const a = k * Math.PI / 20, c = Math.cos(a), h = Math.sin(a);
+    const yMid = (yTop + yBot) * 0.5;
+    const ry = (yTop - yBot) * 0.5;
     const belly = smooth01(z, -10, -4.8) * (1 - smooth01(z, 4, 10));
     const cheek = Math.exp(-((h + 0.49) ** 2) / 0.062);
-    const x = c * (r * (1 + 0.023 * h) + belly * (1.12 * cheek + 0.48 * smooth01(-h, 0.4, 0.9)));
-    return { p: [x, y + h * (r * (1.04 + 0.015 * h) + 0.34 * belly * smooth01(-h, 0.5, 1)), z] };
+    // Subtle authentic double-bubble broadening in the passenger cabin & smooth cockpit cheek taper
+    const bubble = smooth01(z, -24.0, -19.0) * (1 - smooth01(z, 16.0, 24.0));
+    // Subtle slight windshield cheek flattening on forward cockpit panes (characteristic of curved 787 glazing)
+    const cockZone = smooth01(z, -26.3, -25.4) * (1 - smooth01(z, -23.8, -22.5)) * smooth01(h, 0.05, 0.72);
+    const xScale = rx * (1 + 0.022 * h * bubble - 0.028 * cockZone * (1 - c * c))
+      + belly * (1.04 * cheek + 0.42 * smooth01(-h, 0.4, 0.9));
+    const yOff = h * (ry + 0.20 * belly * smooth01(-h, 0.5, 1)) - 0.045 * cockZone * (1 - absSin(a));
+    return { p: [c * xScale, yMid + yOff, z] };
   }));
-  // Cut the actual belly panels out of the loft. Their outer hinge and skin
-  // normals are sampled at both ends, including the taper beneath the cockpit.
+  function absSin(a: number) { return Math.abs(Math.sin(a)); }
+  // Cut the actual belly gear bay panels out of the loft (scale-accurate slim nose doors & wide main bay doors)
   const wells = [
-    { i: stations.findIndex(([z]) => z === -22.32), count: 2, mode: 6 },
-    { i: stations.findIndex(([z]) => z === 0.3), count: 3, mode: 7 },
+    { i: stations.findIndex(([z]) => z === -22.32), count: 1, mode: 6 },
+    { i: stations.findIndex(([z]) => z === 0.30), count: 3, mode: 7 },
   ];
   const shell = patch(rings, FUSE_WHITE, MAT_CABIN, false, true, (i, k) =>
     wells.some(w => w.i === i && k >= 30 - w.count && k < 30 + w.count));
@@ -602,15 +666,22 @@ function buildBody(doors: THREE.BufferGeometry[]) {
   return join(parts);
 }
 
-// The teeth share the last barrel ring. The alternating axial offset and
-// radial pinch form a continuous scalloped lip without separate floating fins.
-function chevron(stations: [number, number][], teeth: number, length: number, rgb: RGB, a: AnimVec4) {
+// Smoothly scalloped GEnx acoustic chevrons (cosine-bell profile instead of harsh jagged triangles).
+function chevron(
+  stations: [number, number][],
+  teeth: number,
+  length: number,
+  rgb: RGB,
+  a: AnimVec4,
+  surf = MAT_METAL,
+) {
   return patch(stations.map(([z, r], i) => Array.from({ length: teeth * 4 }, (_, k): SkinVertex => {
     const angle = k * Math.PI / (2 * teeth);
-    const t = i === stations.length - 1 ? 1 - Math.abs((k % 4) - 2) * 0.5 : 0;
-    const radius = r * (1 - 0.057 * t);
+    const wave = 0.5 - 0.5 * Math.cos((k % 4) * Math.PI * 0.5);
+    const t = i === stations.length - 1 ? wave : i === stations.length - 2 ? wave * 0.14 : 0;
+    const radius = r * (1 - 0.025 * t);
     return { p: [radius * Math.cos(angle), radius * Math.sin(angle), z + t * length], a };
-  })), rgb, rgb === FUSE_WHITE ? MAT_PAINT : MAT_METAL, false, true);
+  })), rgb, surf, false, true);
 }
 
 function buildEngine(side: Hand) {
@@ -620,27 +691,32 @@ function buildEngine(side: Hand) {
   const barrel = (stations: [number, number][], color: RGB, surf = MAT_METAL, count = 32) => {
     parts.push(buildSmoothLoftTube(stations, count, color, surf, mount));
   };
-  barrel([[-1.86, 1.607], [-1.43, 1.672], [-0.83, 1.706], [-0.16, 1.696], [0.33, 1.65]], FUSE_WHITE, MAT_PAINT, 40);
-  barrel([[-1.94, 1.41], [-2.095, 1.428], [-2.16, 1.48], [-2.136, 1.535],
-    [-2.056, 1.57], [-1.86, 1.607]], INTAKE_METAL, MAT_METAL, 40);
-  barrel([[-0.89, 1.355], [-1.53, 1.39], [-1.94, 1.41]], EXHAUST_DARK, MAT_METAL, 40);
-  barrel([[0.24, 1.49], [1.45, 1.41], [1.78, 1.2]], CASCADE_DARK);
-  // Louvres under the sleeve are exposed only during reverse thrust.
+  // KPC Triton Teal GEnx-1B fan cowling (#1B363D Deep Teal-Navy with diagonal #64BEC6 slash in MAT_NACELLE)
+  barrel([[-1.82, 1.612], [-1.43, 1.674], [-0.83, 1.708], [-0.16, 1.698], [0.33, 1.652]], LIVERY_NAVY, MAT_NACELLE, 40);
+  // Gleaming polished-chrome rounded intake lip
+  barrel([[-1.94, 1.41], [-2.10, 1.43], [-2.165, 1.482], [-2.14, 1.54],
+    [-2.055, 1.576], [-1.82, 1.612]], INTAKE_METAL, MAT_METAL, 40);
+  // Dark acoustic liner throat leading into spinning 18-blade fan
+  barrel([[-0.92, 1.355], [-1.53, 1.39], [-1.94, 1.41]], [0.09, 0.10, 0.13], MAT_METAL, 36);
+  // Satin gunmetal-titanium inner bypass exhaust duct extending past chevron root (eliminates dark sawtooth voids)
+  barrel([[0.24, 1.49], [1.45, 1.40], [2.12, 1.24]], [0.28, 0.31, 0.36], MAT_METAL, 32);
+  // Cascade thrust-reverser louvres revealed when reverser sleeve translates aft
   for (const z of [0.42, 0.64, 0.86, 1.08]) {
-    barrel([[z, 1.466], [z + 0.085, 1.51]], EXHAUST_DARK, MAT_METAL, 24);
+    barrel([[z, 1.466], [z + 0.085, 1.51]], CASCADE_DARK, MAT_METAL, 20);
   }
-  for (let k = 0; k < 16; k++) {
+  for (let k = 0; k < 14; k++) {
     const vane = new THREE.PlaneGeometry(0.056, 0.99);
-    vane.rotateX(Math.PI / 2).translate(0, 1.508, 0.79).rotateZ(k * Math.PI / 8);
+    vane.rotateX(Math.PI / 2).translate(0, 1.508, 0.79).rotateZ((k * Math.PI * 2) / 14);
     parts.push(tagGeo(vane, GEAR_STRUT, MAT_METAL, mount));
   }
-  parts.push(chevron([[1.55, 1.18], [2.55, 1.045], [3.24, 0.84], [3.69, 0.76]], 10, 0.36, EXHAUST_DARK, mount));
-  barrel([[3.36, 0.5], [3.96, 0.45], [4.49, 0.315], [4.94, 0.1], [4.99, 0.025]], INTAKE_METAL, MAT_METAL, 20);
-  for (const [z, radius] of [[-0.83, 1.36], [1.78, 1.2], [3.45, 0.84]]) {
-    const baffle = new THREE.CircleGeometry(radius, 24);
+  // Sleek titanium primary exhaust core nozzle with shallow 10-petal acoustic chevrons + metallic exhaust plug
+  parts.push(chevron([[1.62, 1.20], [2.58, 1.045], [3.26, 0.84], [3.70, 0.76]], 10, 0.18, EXHAUST_DARK, mount, MAT_METAL));
+  barrel([[3.36, 0.50], [3.96, 0.45], [4.49, 0.315], [4.94, 0.10], [4.99, 0.025]], [0.44, 0.48, 0.54], MAT_METAL, 20);
+  for (const [z, radius] of [[-0.86, 1.36], [2.05, 1.23], [3.45, 0.78]]) {
+    const baffle = new THREE.CircleGeometry(radius, 20);
     if (z < 0) baffle.rotateY(Math.PI);
     baffle.translate(0, 0, z);
-    parts.push(tagGeo(baffle, [0.014, 0.019, 0.03], MAT_RUBBER, mount));
+    parts.push(tagGeo(baffle, [0.018, 0.022, 0.032], MAT_RUBBER, mount));
   }
   const engine = join(parts).translate(ex, ey, ez);
   // Sweep the pylon aft into the lower skin. Keep the intake ahead of the wing.
@@ -658,18 +734,30 @@ function buildEngine(side: Hand) {
 
 function buildStaticAirframe(fixed: THREE.BufferGeometry, doors: THREE.BufferGeometry[]): THREE.BufferGeometry {
   const parts = [fixed, buildBody(doors)];
-  const apu = buildSmoothLoftTube([[28.15, 0.31], [28.30, 0.258], [28.35, 0.205],
-    [28.32, 0.167], [28.08, 0.16]], 20, EXHAUST_DARK, MAT_METAL);
+  const apu = buildSmoothLoftTube([[28.15, 0.255], [28.32, 0.215], [28.38, 0.175],
+    [28.34, 0.145], [28.08, 0.14]], 18, EXHAUST_DARK, MAT_METAL);
   parts.push(apu.translate(0, 1.31, 0));
-  const exhaust = new THREE.CircleGeometry(0.17, 16);
+  const exhaust = new THREE.CircleGeometry(0.145, 14);
   parts.push(tagGeo(exhaust.translate(0, 1.31, 28.09), CASCADE_DARK, MAT_RUBBER));
+  // Dorsal Ka-band SATCOM radome & VHF blade antennas
   const dome = new THREE.SphereGeometry(1, 14, 6);
-  dome.scale(0.59, 0.32, 1.94).translate(0, 3.00, 5.5);
+  dome.scale(0.58, 0.30, 1.94).translate(0, 3.04, 5.5);
   parts.push(tagGeo(dome, FUSE_WHITE));
   for (const z of [-10.5, 11.2]) {
     const blade = new THREE.CylinderGeometry(0.055, 0.19, 0.49, 8);
-    blade.scale(0.32, 1, 1.65).rotateX(0.38).translate(0, 3.23, z);
+    blade.scale(0.32, 1, 1.65).rotateX(0.38).translate(0, 3.26, z);
     parts.push(tagGeo(blade, FUSE_WHITE));
+  }
+  // Subtle red dorsal & ventral anti-collision beacon domes (mounted outside fuselage & belly fairing skins) + nose pitot probes
+  for (const [by, bz] of [[3.08, -2.0], [-3.19, 2.5]] as const) {
+    const beacon = new THREE.SphereGeometry(0.14, 8, 5);
+    beacon.scale(0.85, 0.65, 1.45).translate(0, by, bz);
+    parts.push(tagGeo(beacon, [0.68, 0.06, 0.05], MAT_PAINT));
+  }
+  for (const side of [-1, 1] as const) {
+    const pitot = new THREE.BoxGeometry(0.18, 0.035, 0.28);
+    pitot.translate(side * 2.26, -0.58, -25.1);
+    parts.push(tagGeo(pitot, INTAKE_METAL, MAT_METAL));
   }
   for (const side of [-1, 1] as const) {
     parts.push(buildEngine(side));
@@ -678,26 +766,36 @@ function buildStaticAirframe(fixed: THREE.BufferGeometry, doors: THREE.BufferGeo
       const chord = s.zTrail - s.zLead;
       const hy = s.y + profile(CUT, 0, true) * s.thick;
       const hz = wingChordZ(s, CUT);
-      const a: AnimVec4 = [8, hy, hz, chord * 0.092];
-      // Forward end is fixed to the spar, aft end travels with the carriage.
-      const rail = [false, true].map(moving => Array.from({ length: 8 }, (_, k): SkinVertex => {
-        const angle = k * Math.PI / 4;
-        const r = moving ? 0.055 : 0.08;
+      const a: AnimVec4 = [8, hy, hz, chord * 0.056];
+      const size = 0.082 + s.thick * 0.095;
+      const yLower = s.y + profile(CUT, -1, true) * s.thick;
+      // Forward fixed canoe stops cleanly at the rear spar (u <= 0.01) so it NEVER pierces deployed flaps.
+      const fixedCanoe = patch([[-0.22, 0.04], [-0.14, 0.66], [-0.06, 0.98], [0.005, 0.92], [0.015, 0.36]]
+        .map(([u, r]) => Array.from({ length: 8 }, (_, k): SkinVertex => {
+          const angle = k * Math.PI / 4;
+          return { p: [side * x + r * size * Math.cos(angle),
+            yLower - size * 0.72 + size * r * Math.sin(angle),
+            hz + u * chord], a: ANIM_AIRFRAME };
+        })), WING_SILVER, MAT_PAINT, false, true);
+      parts.push(fixedCanoe);
+      // Mechanical flap-track rail bridging the fixed spar housing cleanly to the moving flap carriage
+      const rail = [false, true].map(moving => Array.from({ length: 6 }, (_, k): SkinVertex => {
+        const angle = k * Math.PI / 3;
+        const r = moving ? 0.048 : 0.068;
         return { p: [side * x + r * Math.cos(angle),
-          hy - (moving ? 0.31 : 0.27) * s.thick + r * Math.sin(angle),
-          hz + (moving ? 0.058 : -0.068) * chord], a: moving ? a : ANIM_AIRFRAME };
+          yLower - size * 0.68 + r * Math.sin(angle),
+          hz + (moving ? 0.05 : -0.05) * chord], a: moving ? a : ANIM_AIRFRAME };
       }));
       parts.push(patch(rail, GEAR_STRUT, MAT_METAL, false, true));
-      // The aft canoe rides on the same carriage as the flap, including droop.
-      const canoe = patch([[0, 0.12], [0.042, 0.78], [0.11, 1], [0.21, 0.81], [0.30, 0.39], [0.357, 0.025]]
-        .map(([u, r]) => Array.from({ length: 10 }, (_, k): SkinVertex => {
-          const angle = k * Math.PI / 5;
-          const size = 0.085 + s.thick * 0.10;
+      // Aft hinged canoe rides smoothly beneath the flap underside (zero clipping at f=0, 0.5, 1.0)
+      const aftCanoe = patch([[0.01, 0.34], [0.07, 0.84], [0.16, 0.70], [0.26, 0.34], [0.33, 0.025]]
+        .map(([u, r]) => Array.from({ length: 8 }, (_, k): SkinVertex => {
+          const angle = k * Math.PI / 4;
           return { p: [side * x + r * size * Math.cos(angle),
-            hy - 0.215 * s.thick - size * 0.87 + size * r * Math.sin(angle) + u * 0.33 * s.thick,
+            yLower - size * 0.72 + size * r * Math.sin(angle) + u * 0.32 * s.thick,
             hz + u * chord], a };
         })), WING_SILVER, MAT_PAINT, false, true);
-      parts.push(canoe);
+      parts.push(aftCanoe);
     }
   }
   return join(parts);
@@ -722,7 +820,8 @@ function buildTurbofanRotor(): THREE.BufferGeometry {
 }
 
 function buildReverserSleeve(): THREE.BufferGeometry {
-  return chevron([[-0.82, 1.65], [-0.27, 1.61], [0.4, 1.529], [0.89, 1.408]], 10, 0.54, FUSE_WHITE, ANIM_RIGID);
+  // Sleek 14-petal scalloped GEnx-1B bypass chevrons (0.22 m length, #1B363D Deep Teal-Navy)
+  return chevron([[-0.82, 1.652], [-0.27, 1.618], [0.40, 1.538], [0.92, 1.42]], 14, 0.22, LIVERY_NAVY, ANIM_RIGID, MAT_NACELLE);
 }
 
 /**
@@ -912,11 +1011,294 @@ interface AirlinerShaderUniforms {
   uLandingGlow: { value: number };
 }
 
+/**
+ * Lazily generate the 2048x1024 KPC / Boeing 787-8 "Concept 02: Triton Teal" livery & aerospace skin atlas
+ * (#1B363D Deep Teal-Navy, #64BEC6 Triton Teal, #FFFFFF Base White, JA802K, KPC + camera aperture tail emblem).
+ * Port & Starboard fuselage and vertical fin bands are drawn separately so all typography reads L->R on both sides.
+ * Returns a 1x1 transparent DataTexture fallback in headless Node test environments.
+ */
+function buildAirlinerLiveryTexture(): THREE.Texture {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    const fallback = new THREE.DataTexture(new Uint8Array([255, 255, 255, 0]), 1, 1);
+    fallback.needsUpdate = true;
+    return fallback;
+  }
+  const W = 2048;
+  const H = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = new THREE.DataTexture(new Uint8Array([255, 255, 255, 0]), 1, 1);
+    fallback.needsUpdate = true;
+    return fallback;
+  }
+
+  // Fill opaque base across entire canvas so mipmap filtering never bleeds transparent black from gutters
+  ctx.fillStyle = '#d4dce3';
+  ctx.fillRect(0, 0, W, H);
+
+  const DEEP_TEAL = '#1B363D';
+  const TRITON_TEAL = '#64BEC6';
+
+  const paintFuselageBand = (yTop: number, bandH: number, isStarboard: boolean) => {
+    const xPad = 16;
+    const xSpan = W - xPad * 2;
+    const px = (z: number) => xPad + ((isStarboard ? (28.5 - z) : (z + 28.5)) / 57.0) * xSpan;
+    const py = (y: number) => yTop + (1 - clamp((y + 3.2) / 6.4, 0, 1)) * bandH;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, yTop, W, bandH);
+    ctx.clip();
+
+    // 1. Clean crisp white upper fuselage & soft cool-silver underside shading
+    ctx.fillStyle = '#d8e0e6';
+    ctx.fillRect(0, yTop, W, bandH);
+
+    const bellyGrad = ctx.createLinearGradient(0, py(2.8), 0, py(-3.0));
+    bellyGrad.addColorStop(0.0, 'rgba(252, 254, 255, 0.34)');
+    bellyGrad.addColorStop(0.56, 'rgba(226, 233, 239, 0.0)');
+    bellyGrad.addColorStop(0.74, 'rgba(170, 182, 194, 0.38)');
+    bellyGrad.addColorStop(1.0, 'rgba(144, 156, 170, 0.62)');
+    ctx.fillStyle = bellyGrad;
+    ctx.fillRect(0, yTop, W, bandH);
+
+    // Subtle light-silver belly fairing contour
+    ctx.beginPath();
+    ctx.moveTo(px(-28.5), py(-1.42));
+    ctx.lineTo(px(11.0), py(-1.42));
+    ctx.quadraticCurveTo(px(19.0), py(-1.18), px(28.5), py(0.52));
+    ctx.lineTo(px(28.5), yTop + bandH);
+    ctx.lineTo(px(-28.5), yTop + bandH);
+    ctx.closePath();
+    ctx.fillStyle = '#c4cdd6';
+    ctx.fill();
+
+    // 2. Concept 02 "Triton Teal" Sweeping Mid-to-Tail Wave (#1B363D upper wave + #64BEC6 lower ribbon)
+    // Lower Triton Teal flowing ribbon from mid-wing root curving up cleanly into tailcone/fin trailing edge
+    ctx.beginPath();
+    ctx.moveTo(px(-2.0), py(-0.28));
+    ctx.bezierCurveTo(px(6.5), py(-0.18), px(14.5), py(0.18), px(22.5), py(1.38));
+    ctx.lineTo(px(28.5), py(2.45));
+    ctx.lineTo(px(28.5), py(1.62));
+    ctx.bezierCurveTo(px(21.5), py(0.65), px(13.5), py(-0.42), px(2.5), py(-0.78));
+    ctx.lineTo(px(-2.0), py(-0.46));
+    ctx.closePath();
+    ctx.fillStyle = TRITON_TEAL;
+    ctx.fill();
+
+    // Upper Deep Teal-Navy (#1B363D) bold sweeping band rising seamlessly into the vertical stabilizer root
+    ctx.beginPath();
+    ctx.moveTo(px(-2.2), py(-0.16));
+    ctx.bezierCurveTo(px(7.0), py(0.06), px(14.2), py(0.45), px(19.2), py(1.62));
+    ctx.quadraticCurveTo(px(21.4), py(2.38), px(22.6), py(3.25));
+    ctx.lineTo(px(28.5), py(3.25));
+    ctx.lineTo(px(28.5), py(2.05));
+    ctx.bezierCurveTo(px(21.2), py(1.00), px(13.6), py(-0.08), px(2.2), py(-0.48));
+    ctx.lineTo(px(-2.2), py(-0.28));
+    ctx.closePath();
+    ctx.fillStyle = DEEP_TEAL;
+    ctx.fill();
+
+    // 3. Forward "KPC" Bold Italic Emblem & Triton Teal Twin Underline Bar (between Door L1 & L2)
+    const kpcX = px(-14.6);
+    ctx.save();
+    ctx.translate(kpcX, py(1.76));
+    ctx.transform(1, 0, -0.18, 1, 0, 0); // crisp aviation forward slant matching blueprint
+    ctx.fillStyle = DEEP_TEAL;
+    ctx.font = '900 44px "Segoe UI", "Inter", "Helvetica Neue", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('KPC', 0, 0);
+    ctx.restore();
+
+    // Twin #1B363D + #64BEC6 underline bar cleanly beneath the forward window row (z = -18.0 .. -11.3)
+    const barX0 = Math.min(px(-18.0), px(-11.3));
+    const barW = Math.abs(px(-11.3) - px(-18.0));
+    ctx.fillStyle = DEEP_TEAL;
+    ctx.fillRect(barX0, py(0.24), barW, 5.2);
+    ctx.fillStyle = TRITON_TEAL;
+    ctx.fillRect(barX0 + 6, py(0.24) + 5.2, barW - 12, 3.6);
+
+    // 4. Mid-Forward Tagline behind Door L2: "Inspiration of KYOTO" / "KUAS Photography Club"
+    const tagX = px(-4.6);
+    ctx.fillStyle = DEEP_TEAL;
+    ctx.font = '600 13px "Segoe UI", "Inter", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('Inspiration of KYOTO', tagX, py(2.04));
+    ctx.font = '800 17px "Segoe UI", "Inter", Arial, sans-serif';
+    ctx.fillText('KUAS Photography Club', tagX, py(1.62));
+
+    // 5. Rear Civil Registration "JA802K" cleanly below the Triton Teal sweep
+    ctx.fillStyle = DEEP_TEAL;
+    ctx.font = '800 17px "Consolas", "Segoe UI", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('JA802K', px(14.0), py(-0.62));
+
+    // 6. Nose radome dielectric ring & silver lightning diverter strips
+    ctx.strokeStyle = 'rgba(66, 78, 96, 0.58)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(px(-26.75), yTop);
+    ctx.lineTo(px(-26.75), yTop + bandH);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(118, 132, 150, 0.68)';
+    ctx.lineWidth = 1.4;
+    for (const dy of [-0.75, -0.35, 0.08, 0.48]) {
+      ctx.beginPath();
+      ctx.moveTo(px(-28.45), py(-0.94 + dy * 0.35));
+      ctx.lineTo(px(-26.85), py(-0.76 + dy * 1.05));
+      ctx.stroke();
+    }
+
+    // 7. Subtle circumferential Boeing 787 barrel section joins & lower-deck cargo doors
+    const sectionZs = [-22.3, -16.8, -11.2, -5.4, 0.6, 6.4, 12.2, 18.4, 24.0];
+    ctx.strokeStyle = 'rgba(60, 74, 92, 0.20)';
+    ctx.lineWidth = 1.2;
+    for (const sz of sectionZs) {
+      ctx.beginPath();
+      ctx.moveTo(px(sz), yTop);
+      ctx.lineTo(px(sz), yTop + bandH);
+      ctx.stroke();
+    }
+
+    const drawCargoDoor = (cz: number, cw: number, ch: number) => {
+      const x0 = Math.min(px(cz - cw * 0.5), px(cz + cw * 0.5));
+      const w0 = Math.abs(px(cz + cw * 0.5) - px(cz - cw * 0.5));
+      const y0 = py(-0.88);
+      const h0 = py(-0.88 - ch) - y0;
+      ctx.strokeStyle = 'rgba(54, 66, 84, 0.62)';
+      ctx.lineWidth = 1.7;
+      ctx.strokeRect(x0, y0, w0, h0);
+      ctx.fillStyle = 'rgba(85, 98, 118, 0.26)';
+      ctx.fillRect(x0 + 3, y0 + 2, w0 - 6, 3);
+      ctx.fillStyle = 'rgba(195, 52, 40, 0.68)';
+      ctx.fillRect(x0 + w0 * 0.38, y0 + h0 * 0.72, w0 * 0.24, 2.5);
+    };
+    if (isStarboard) {
+      drawCargoDoor(-13.6, 2.55, 1.15);
+      drawCargoDoor(11.6, 2.35, 1.08);
+    } else {
+      drawCargoDoor(-22.2, 0.95, 0.65);
+      drawCargoDoor(15.2, 1.15, 0.72);
+    }
+
+    for (const dz of [-20.32, -8.92, 7.52, 17.76]) {
+      const x0 = Math.min(px(dz - 0.52), px(dz + 0.52));
+      const w0 = Math.abs(px(dz + 0.52) - px(dz - 0.52));
+      const y0 = py(1.48);
+      const h0 = py(-0.42) - y0;
+      ctx.strokeStyle = 'rgba(176, 48, 40, 0.38)';
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(x0, y0, w0, h0);
+    }
+    const sx = px(-23.5);
+    ctx.strokeStyle = 'rgba(190, 46, 38, 0.72)';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(sx - 6, py(-0.42) - 4, 12, 8);
+
+    ctx.restore();
+  };
+
+  const paintFinSide = (xLeft: number, sideW: number, yTop: number, bandH: number, isStarboard: boolean) => {
+    const px = (z: number) => xLeft + ((isStarboard ? (28.8 - z) : (z - 14.0)) / 14.8) * sideW;
+    const py = (y: number) => yTop + (1 - clamp((y - 1.2) / 12.8, 0, 1)) * bandH;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(xLeft, yTop, sideW, bandH);
+    ctx.clip();
+
+    // 1. Base Deep Teal-Navy (#1B363D) across main vertical stabilizer
+    const bg = ctx.createLinearGradient(xLeft, yTop + bandH, xLeft + sideW, yTop);
+    bg.addColorStop(0.0, '#162d33');
+    bg.addColorStop(0.55, DEEP_TEAL);
+    bg.addColorStop(1.0, '#142a30');
+    ctx.fillStyle = bg;
+    ctx.fillRect(xLeft, yTop, sideW, bandH);
+
+    // 2. Iconic Triton Teal (#64BEC6) sweeping trailing-edge wedge (exact blueprint silhouette along VFIN_STATIONS)
+    ctx.beginPath();
+    ctx.moveTo(px(23.85), py(1.2));
+    ctx.lineTo(px(28.8), py(1.2));
+    ctx.lineTo(px(28.8), py(14.0));
+    ctx.lineTo(px(27.55), py(14.0));
+    ctx.quadraticCurveTo(px(25.95), py(7.6), px(23.85), py(1.2));
+    ctx.closePath();
+    ctx.fillStyle = TRITON_TEAL;
+    ctx.fill();
+
+    // 3. Bold Diagonal White "KPC" Wordmark centered along the VFIN_STATIONS spine (reads L->R both sides, zero edge clip)
+    ctx.save();
+    ctx.translate(px(24.35), py(8.35));
+    ctx.rotate(isStarboard ? 0.66 : -0.66);
+    ctx.fillStyle = '#f4f8fa';
+    ctx.font = '900 66px "Segoe UI", "Inter", "Helvetica Neue", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('KPC', 0, 0);
+    ctx.restore();
+
+    // 4. Crisp White 6-Blade Camera Aperture Iris Icon nestled cleanly below KPC
+    ctx.save();
+    ctx.translate(px(24.55), py(4.95));
+    const R = 19;
+    ctx.strokeStyle = '#f2f7f9';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#f2f7f9';
+    for (let i = 0; i < 6; i++) {
+      const a0 = (i * Math.PI) / 3;
+      const a1 = a0 + 0.78;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a0) * 8, Math.sin(a0) * 8);
+      ctx.lineTo(Math.cos(a0 + 0.16) * (R - 2), Math.sin(a0 + 0.16) * (R - 2));
+      ctx.lineTo(Math.cos(a1) * (R - 2), Math.sin(a1) * (R - 2));
+      ctx.lineTo(Math.cos(a1 - 0.18) * 8, Math.sin(a1 - 0.18) * 8);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 5. Rudder hinge seam aligned to exact VFIN_STATIONS CUT=0.745 (y=1.35: z=22.20 -> y=13.8: z=27.91)
+    ctx.strokeStyle = 'rgba(8, 18, 22, 0.45)';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.moveTo(px(22.20), py(1.35));
+    ctx.lineTo(px(27.91), py(13.8));
+    ctx.stroke();
+
+    ctx.restore();
+  };
+
+  paintFuselageBand(12, 316, false);
+  paintFuselageBand(354, 316, true);
+  paintFinSide(16, 992, 696, 316, false);
+  paintFinSide(1040, 992, 696, 316, true);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function createAirlinerMaterials(env: Env): {
   mat: THREE.ShaderMaterial;
   depthMat: THREE.ShaderMaterial;
   uniforms: AirlinerShaderUniforms;
+  liveryTex: THREE.Texture;
 } {
+  const liveryTex = buildAirlinerLiveryTexture();
   const uniforms: AirlinerShaderUniforms = {
     uWingFlex: { value: 1.0 },
     uFlapDeploy: { value: 0.0 },
@@ -958,6 +1340,7 @@ function createAirlinerMaterials(env: Env): {
       varying float vSurf;
       varying vec3 vLocal;
       varying float vAnimMode;
+      varying vec3 vViewLocal;
 
       float wingFlexDisp(float absX, float flex) {
         float span = clamp((absX - 3.0) / 27.1, 0.0, 1.0);
@@ -1043,14 +1426,15 @@ function createAirlinerMaterials(env: Env): {
           pos.y = hy + dx * sd + dy * cd;
           nrm = normalize(vec3(nrm.x * cd - nrm.y * sd, nrm.x * sd + nrm.y * cd, nrm.z));
         } else if (mode == 8.0) {
-          // Track travel starts immediately, before the flap nose rotates down.
-          // Negative travel payload marks the shorter high-speed flaperon track.
+          // Real B787 single-slotted Fowler kinematics: flap nose stays tucked cleanly under
+          // the overhanging upper trailing-edge shroud with zero open daylight gap through the wing.
+          // Negative travel payload marks the hinged high-speed flaperon between inboard/outboard flaps.
           float f = uFlapDeploy;
           bool flaperon = aAnim.w < 0.0;
           float roll = flaperon ? -sign(pos.x) * uAileron * 0.20 : 0.0;
-          float angle = f * (flaperon ? 0.33 : 0.52359878) + roll;
-          float travel = abs(aAnim.w) * (f * (1.4 - 0.4 * f) + 0.54 * abs(roll));
-          vec2 shift = vec2(-travel * (0.28 + 0.24 * f), travel);
+          float angle = f * (flaperon ? 0.28 : 0.4363323) + roll;
+          float travel = abs(aAnim.w) * (f * (0.76 + 0.16 * f) + 0.25 * abs(roll));
+          vec2 shift = vec2(-travel * (0.18 + 0.15 * f), travel * 0.84);
           rotateSection(pos.yz, nrm.yz, aAnim.yz, angle);
           pos.yz += shift;
         } else if (mode == 9.0 || mode == 13.0 || mode == 14.0) {
@@ -1083,7 +1467,11 @@ function createAirlinerMaterials(env: Env): {
         }
         vec4 wp = modelMatrix * vec4(pos, 1.0);
         vWorld = wp.xyz;
-        vNormal = normalize(mat3(modelMatrix) * nrm);
+        mat3 rotM = mat3(modelMatrix);
+        vNormal = normalize(rotM * nrm);
+        vec3 toCam = cameraPosition - wp.xyz;
+        // Pure-rotation inverse transform (GLSL 1.00 safe: transpose(rotM) * toCam) for 3D cockpit & window parallax
+        vViewLocal = vec3(dot(rotM[0], toCam), dot(rotM[1], toCam), dot(rotM[2], toCam));
         vColor = aColor;
         vSurf = aSurf;
         gl_Position = projectionMatrix * viewMatrix * wp;
@@ -1091,21 +1479,26 @@ function createAirlinerMaterials(env: Env): {
     `;
 
   const mat = new THREE.ShaderMaterial({
-    uniforms: { ...env, ...uniforms },
+    uniforms: { ...env, ...uniforms, uLiveryTex: { value: liveryTex } },
     side: THREE.DoubleSide,
     vertexShader,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       uniform float uLandingGlow;
+      uniform sampler2D uLiveryTex;
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vColor;
       varying float vSurf;
       varying vec3 vLocal;
       varying float vAnimMode;
+      varying vec3 vViewLocal;
 
       float coverage(float d, float aa) {
         return 1.0 - smoothstep(-aa, aa, d);
+      }
+      vec3 softClip(vec3 c, float knee) {
+        return c / (1.0 + max(c - knee, vec3(0.0)) * 0.45);
       }
       void main() {
         vec3 n = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);
@@ -1113,150 +1506,296 @@ function createAirlinerMaterials(env: Env): {
         float sf = floor(vSurf + 0.5);
         vec3 emit = vec3(0.0);
 
+        // Compute screen-space derivatives & continuous atlas UVs in UNIFORM control flow (eliminates
+        // non-uniform branch derivative UB and vLocal.x==0 mipmap seam jumps across the fuselage spine/belly).
+        float locGrad = max(length(dFdx(vLocal)), length(dFdy(vLocal)));
+        float uPortF = mix(16.0 / 2048.0, 2032.0 / 2048.0, clamp((vLocal.z + 28.5) / 57.0, 0.0, 1.0));
+        float uStbdF = mix(16.0 / 2048.0, 2032.0 / 2048.0, clamp((28.5 - vLocal.z) / 57.0, 0.0, 1.0));
+        float yNormF = clamp((vLocal.y + 3.2) / 6.4, 0.0, 1.0);
+        vec4 livPort = texture2D(uLiveryTex, vec2(uPortF, mix(696.0 / 1024.0, 1012.0 / 1024.0, yNormF)));
+        vec4 livStbd = texture2D(uLiveryTex, vec2(uStbdF, mix(354.0 / 1024.0, 670.0 / 1024.0, yNormF)));
+        float uFinP = mix(16.0 / 2048.0, 1008.0 / 2048.0, clamp((vLocal.z - 14.0) / 14.8, 0.0, 1.0));
+        float uFinS = mix(1040.0 / 2048.0, 2032.0 / 2048.0, clamp((28.8 - vLocal.z) / 14.8, 0.0, 1.0));
+        float vFinT = mix(12.0 / 1024.0, 328.0 / 1024.0, clamp((vLocal.y - 1.2) / 12.8, 0.0, 1.0));
+        vec4 finPort = texture2D(uLiveryTex, vec2(uFinP, vFinT));
+        vec4 finStbd = texture2D(uLiveryTex, vec2(uFinS, vFinT));
+
         vec3 viewDir = normalize(cameraPosition - vWorld);
-        vec3 halfV = normalize(uSunDir + viewDir);
+        vec3 halfRaw = uSunDir + viewDir;
+        vec3 halfV = halfRaw / max(length(halfRaw), 1e-4);
         float ndh = max(dot(n, halfV), 0.0);
         float ndv = clamp(dot(n, viewDir), 0.0, 1.0);
-        float fres = pow(max(1.0 - ndv, 1e-4), 3.8);
+        float fres = pow(max(1.0 - ndv, 1e-4), 3.6);
         vec3 refl = reflect(-viewDir, n);
         vec3 skyRefl = skyColor(normalize(vec3(refl.x, max(refl.y, 0.04), refl.z)));
 
         if (sf == 3.0) {
-          // Work directly on the curved pressure shell, in metres. Rounded
-          // distance fields keep the glazing and seals stable at chase distance.
+          // Work directly on the curved Boeing 787-8 pressure shell in metres:
+          // paintjob-ready neutral composite skin + exact 4-pane 787 panoramic cockpit glazing with 3D parallax interior.
           float z = vLocal.z, y = vLocal.y, x = abs(vLocal.x);
-          float aa = clamp(0.55 * length(fwidth(vLocal)), 0.004, 0.19);
-          float sweep = smoothstep(13.5, 23.0, z);
-          float line = y + 0.04 - 1.83 * sweep * sweep;
-          float stripe = smoothstep(-23.1, -18.5, z) * (1.0 - smoothstep(18.0, 23.0, z));
-          col = mix(col, vec3(0.255, 0.297, 0.353), 1.0 - smoothstep(-1.16, -1.05, y - 1.48 * sweep));
-          col = mix(col, vec3(0.392, 0.425, 0.467), 1.0 - smoothstep(-26.99, -26.93, z));
-          col = mix(col, vec3(0.018, 0.055, 0.136), stripe * coverage(abs(line) - 0.073, aa));
-          col = mix(col, vec3(0.028, 0.316, 0.386), stripe * coverage(abs(line + 0.13) - 0.027, aa));
+          float aa = clamp(0.55 * locGrad, 0.0035, 0.16);
+          vec3 vLoc = vViewLocal / max(length(vViewLocal), 1e-5);
+
+          vec4 livSample = vLocal.x >= 0.0 ? livStbd : livPort;
+          vec3 livLin = pow(max(livSample.rgb, vec3(1e-5)), vec3(2.2));
+
+          // Clean neutral analytical fallback for headless Node tests
+          float sweep = smoothstep(11.5, 22.8, z);
+          vec3 fallbackCol = mix(col, vec3(0.46, 0.50, 0.56), 1.0 - smoothstep(-1.26, -1.12, y - 1.48 * sweep));
+          fallbackCol = mix(fallbackCol, vec3(0.56, 0.60, 0.65), 1.0 - smoothstep(-26.82, -26.70, z));
+          col = mix(fallbackCol, livLin, livSample.a);
+
           float glass = 0.0;
-          if (z < -21.5 && y > 0.2) {
-            float s = x + 0.56 * max(0.0, z + 25.7);
-            float top = 1.74 - 0.048 * s - 0.16 * max(0.0, s - 2.45);
-            float sill = 0.88 - 0.08 * s + 0.21 * max(0.0, s - 2.4);
-            float pane = max(max(y - top, sill - y), max(s - 3.63 + 0.50 * (y - 1.1), z + 22.64));
-            float post = min(x - 0.047, abs(s - 1.68 + 0.26 * (y - 1.1)) - 0.048);
-            float frame = max(pane, -post);
+          float glassTint = 0.0;
+          if (z < -21.8 && y > 0.65) {
+            // Iconic Boeing 787-8 4-pane panoramic cockpit windows (2 huge curved front panes + 2 swept-up side panes),
+            // separated by crisp fuselage-white structural center post & angled A-pillars (NOT an Airbus black mask).
+            // Azimuthal wrap around cockpit vertical axis z=-22.50 keeps center pillar & panes zero-skew across rake!
+            float theta = atan(x, max(0.02, -22.50 - z));
+            float sLat = theta * 2.48;
+
+            // Pane 1 (Front panoramic windshield): tall rounded quad with gentle smiling downward center sill
+            float dLeft1 = 0.056 - sLat;
+            float dRight1 = sLat - (1.36 + 0.14 * (y - 1.48));
+            float dBot1 = (1.06 + 0.048 * sLat) - y;
+            float dTop1 = y - (1.92 + 0.048 * sLat);
+            vec2 q1 = vec2(max(dLeft1, dRight1), max(dBot1, dTop1));
+            float dPane1 = length(max(q1 + 0.11, 0.0)) + min(max(q1.x + 0.11, q1.y + 0.11), 0.0) - 0.11;
+
+            // Pane 2 (Iconic Boeing 787 large side window): crisp white 16 cm A-pillar gap, aligned sill & sharply swept-up aft edge
+            float dLeft2 = (1.52 + 0.14 * (y - 1.48)) - sLat;
+            float dRight2 = sLat - (3.60 - 0.16 * max(0.0, 1.72 - y));
+            float sill2 = 1.125 + 0.015 * (sLat - 1.52) + 0.54 * max(0.0, sLat - 2.54);
+            float top2 = 1.98 - 0.050 * max(0.0, sLat - 1.58) - 0.068 * max(0.0, sLat - 2.75);
+            float dBot2 = sill2 - y;
+            float dTop2 = y - top2;
+            vec2 q2 = vec2(max(dLeft2, dRight2), max(dBot2, dTop2));
+            float dPane2 = length(max(q2 + 0.10, 0.0)) + min(max(q2.x + 0.10, q2.y + 0.10), 0.0) - 0.10;
+
+            // Only draw cockpit glazing forward of z=-22.38
+            float frame = max(min(dPane1, dPane2), z + 22.38);
             glass = coverage(frame, aa);
-            col = mix(col, vec3(0.23, 0.28, 0.34), coverage(frame - 0.036, aa));
-            col = mix(col, vec3(0.014, 0.032, 0.058), glass);
-            emit = vec3(0.95, 0.72, 0.44) * glass * uCity * 0.085;
-          } else if (z > -21.5 && z < 18.9 && x > 1.5) {
+            glassTint = glass;
+
+            // Crisp individual anodized aluminum trim bezel (0.018..0.038m) + black elastomeric rubber seal (0..0.018m)
+            float metalBezel = coverage(frame - 0.038, aa) * (1.0 - coverage(frame - 0.018, aa));
+            float rubberSeal = coverage(frame - 0.018, aa) * (1.0 - glass);
+            col = mix(col, vec3(0.32, 0.36, 0.42), metalBezel);
+            col = mix(col, vec3(0.018, 0.022, 0.028), rubberSeal);
+
+            if (glass > 0.005) {
+              // 3D parallax interior ray-step into the Boeing 787 flight deck (glareshield, pilot seats, MFD screens, overhead)
+              vec3 pNear = vLocal - vLoc * 0.58;
+              vec3 pDeep = vLocal - vLoc * 1.25;
+              vec3 interior = mix(vec3(0.006, 0.012, 0.020), vec3(0.014, 0.024, 0.036), smoothstep(1.06, 1.88, pNear.y));
+              float glare = 1.0 - smoothstep(1.14, 1.26, pNear.y);
+              interior = mix(interior, vec3(0.026, 0.031, 0.040), glare * 0.85);
+              float overhead = smoothstep(1.76, 1.90, pNear.y);
+              interior = mix(interior, vec3(0.010, 0.014, 0.020), overhead * 0.78);
+              float seatX = abs(abs(pDeep.x) - 0.56);
+              float seatY = pDeep.y - 1.38;
+              float seatMask = (1.0 - smoothstep(0.14, 0.24, seatX)) * (1.0 - smoothstep(0.18, 0.30, abs(seatY)));
+              interior = mix(interior, vec3(0.046, 0.054, 0.068), seatMask * 0.82);
+              float mfdBand = (1.0 - smoothstep(0.04, 0.14, abs(pNear.y - 1.04))) * (1.0 - smoothstep(0.55, 0.92, abs(pNear.x)));
+              vec3 mfdCol = mix(vec3(0.14, 0.64, 0.94), vec3(0.90, 0.70, 0.34), step(0.32, abs(pNear.x)));
+              emit += mfdCol * mfdBand * glass * (0.065 + 0.28 * uCity);
+
+              // Deep optical emerald/gold ITO heated-glass anti-reflective coating tint (crystal clear, never milky)
+              vec3 itoTint = mix(vec3(0.005, 0.018, 0.028), vec3(0.024, 0.044, 0.040), fres);
+              vec3 glassCol = mix(interior + itoTint * 0.45, itoTint, 0.22);
+
+              // Twin parked black windshield wipers resting cleanly along lower-inner sill of front panes
+              float wiperY = 1.13 + 0.075 * sLat;
+              float wiper = step(dPane1, 0.005)
+                * step(0.10, sLat) * step(sLat, 0.80)
+                * coverage(abs(y - wiperY) - 0.020, aa);
+              glassCol = mix(glassCol, vec3(0.012, 0.014, 0.018), wiper);
+              col = mix(col, glassCol, glass);
+              glass *= (1.0 - wiper * 0.90);
+              glassTint *= (1.0 - wiper * 0.90);
+            }
+          } else if (z > -21.5 && z < 19.0 && x > 1.45) {
+            // Passenger doors L1/L2/L3/L4 with metallic flush frame, handle recess & door window
             float doorZ = min(min(abs(z + 20.32), abs(z + 8.92)), min(abs(z - 7.52), abs(z - 17.76)));
-            float doorY = y - 0.55;
-            vec2 q = abs(vec2(doorZ, doorY)) - vec2(0.32, 0.82);
+            float doorY = y - 0.54;
+            vec2 q = abs(vec2(doorZ, doorY)) - vec2(0.32, 0.84);
             float door = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.155;
-            col = mix(col, vec3(0.13, 0.17, 0.22), coverage(abs(door) - 0.018, aa));
-            float handle = max(abs(doorZ - 0.21) - 0.095, abs(doorY + 0.18) - 0.026);
-            col = mix(col, vec3(0.17, 0.22, 0.28), coverage(handle, aa));
-            float cell = (z + 19.32) / 0.65;
-            float winX = (fract(cell + 0.5) - 0.5) * 0.65;
-            float winY = y - 0.705;
-            float oval = length(vec2(winX, max(0.0, abs(winY) - 0.083))) - 0.154;
-            // Suppress entire cells beside an exit instead of clipping half a window.
+            col = mix(col, vec3(0.16, 0.20, 0.26), coverage(abs(door) - 0.020, aa));
+            col = mix(col, vec3(0.54, 0.58, 0.64), coverage(abs(door - 0.024) - 0.012, aa) * 0.65);
+            float handle = max(abs(doorZ - 0.21) - 0.095, abs(doorY + 0.18) - 0.028);
+            col = mix(col, vec3(0.28, 0.33, 0.40), coverage(handle, aa));
+
+            // Iconic 30%-larger Boeing 787 tall oval electrochromic cabin windows with inward 3D wall reveal parallax (-vLoc)
+            float cell = (z + 19.32) / 0.63;
+            float winIdx = floor(cell + 0.5);
+            float winX = (fract(cell + 0.5) - 0.5) * 0.63;
+            float winY = y - 0.72;
+            float oval = length(vec2(winX * 1.04, max(0.0, abs(winY) - 0.128))) - 0.158;
+            vec2 winShift = vec2(vLoc.z, vLoc.y) * 0.045;
+            float ovalInner = length(vec2((winX - winShift.x) * 1.04, max(0.0, abs(winY - winShift.y) - 0.128))) - 0.158;
             float center = z - winX;
             float clearance = min(min(abs(center + 20.32), abs(center + 8.92)),
               min(abs(center - 7.52), abs(center - 17.76)));
-            float d = clearance > 0.75 && center >= -19.33 && center < 17.02 ? oval : 1.0;
-            d = min(d, length(vec2(doorZ, doorY - 0.32)) - 0.108);
+            float d = clearance > 0.76 && center >= -19.35 && center < 17.05 ? oval : 1.0;
+            float dIn = clearance > 0.76 && center >= -19.35 && center < 17.05 ? ovalInner : 1.0;
+            d = min(d, length(vec2(doorZ, doorY - 0.34)) - 0.112);
+            dIn = min(dIn, length(vec2(doorZ, doorY - 0.34)) - 0.112);
             glass = coverage(d, aa);
-            col = mix(col, vec3(0.26, 0.31, 0.36), coverage(d - 0.03, aa));
-            col = mix(col, vec3(0.026, 0.048, 0.078), glass);
-            float litChance = hash12(vec2(floor(cell + 0.5), sign(vLocal.x)));
-            emit = mix(vec3(0.04, 0.09, 0.16), vec3(1.0, 0.81, 0.52), litChance)
-              * uCity * glass * 0.52;
+            float reveal = glass * (1.0 - coverage(dIn, aa));
+            col = mix(col, vec3(0.58, 0.62, 0.68), coverage(d - 0.034, aa) * (1.0 - coverage(d - 0.012, aa)));
+            col = mix(col, vec3(0.14, 0.18, 0.23), coverage(d - 0.012, aa));
+            float winRand = hash12(vec2(winIdx, sign(vLocal.x) * 3.1));
+            float electroDim = smoothstep(0.15, 0.85, winRand);
+            vec3 winGlass = mix(vec3(0.012, 0.028, 0.050), vec3(0.038, 0.064, 0.096), electroDim * smoothstep(-0.26, 0.26, winY));
+            col = mix(col, winGlass, glass);
+            col = mix(col, vec3(0.46, 0.50, 0.56), reveal * 0.72);
+            float litOn = smoothstep(0.20, 0.34, winRand);
+            vec3 cabGlow = mix(vec3(0.06, 0.14, 0.26), mix(vec3(1.0, 0.84, 0.56), vec3(0.95, 0.92, 0.84), step(0.76, winRand)), litOn);
+            emit = cabGlow * uCity * glass * (1.0 - reveal * 0.7) * (0.14 + 0.54 * litOn);
           }
-          vec3 lit = shade(col, n, vWorld, 1.0);
-          lit += skyRefl * (0.03 + 0.12 * fres + glass * (0.07 + 0.35 * fres));
-          lit += uSunLight * (pow(ndh, 28.0) * 0.052 + pow(ndh, 118.0) * (0.16 + 0.56 * glass));
-          float spill = 1.0 - smoothstep(0.5, 4.5, length(vLocal - vec3(0.0, -2.0, -22.2)));
-          emit += vec3(1.0, 0.95, 0.82) * spill * uLandingGlow * uCity * 0.34;
-          gl_FragColor = vec4(applyHaze(min(lit, vec3(1.04)), emit, vWorld), 1.0);
+
+          // Luminous clearcoat PBR shading + subtle warm earth bounce under belly
+          float hemiAO = 0.88 + 0.12 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+          vec3 lit = shade(col * hemiAO, n, vWorld, 1.0);
+          float bellyBounce = max(-n.y, 0.0) * smoothstep(-0.04, 0.20, uSunDir.y);
+          lit += col * mix(uHorizon, vec3(0.88, 0.74, 0.58), 0.38) * (0.12 * bellyBounce);
+          lit += skyRefl * (0.045 + 0.18 * fres + glass * (0.055 + 0.58 * fres) + glassTint * (0.04 + 0.12 * fres));
+          lit += uSunLight * (pow(ndh, 24.0) * 0.075 + pow(ndh, 150.0) * (0.24 + 0.92 * glass));
+          float spill = 1.0 - smoothstep(0.5, 4.8, length(vLocal - vec3(0.0, -2.0, -22.2)));
+          emit += vec3(1.0, 0.95, 0.82) * spill * uLandingGlow * uCity * 0.38;
+          gl_FragColor = vec4(applyHaze(softClip(lit, 0.98), emit, vWorld), 1.0);
           return;
         }
 
         if (sf == 8.0 || (abs(vAnimMode - 9.0) < 0.5 && !gl_FrontFacing)) {
-          vec3 lit = shade(col * (sf == 8.0 ? 0.92 : 0.46), n, vWorld, 1.0);
+          vec3 lit = shade(col * (sf == 8.0 ? 0.92 : 0.48), n, vWorld, 1.0);
           gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
           return;
         }
         if (sf == 9.0) {
           float spiral = atan(vLocal.y, vLocal.x) + length(vLocal.xy) * 19.0;
-          float ink = coverage(0.94 - cos(spiral), max(fwidth(spiral) * 0.15, 0.012));
-          col = mix(col, vec3(0.71, 0.73, 0.75), ink);
+          float ink = coverage(0.92 - cos(spiral), clamp(locGrad * 2.8, 0.012, 0.25));
+          col = mix(col, vec3(0.84, 0.86, 0.89), ink);
           sf = 1.0;
         }
         if (sf == 7.0) {
-          float y = vLocal.y;
-          float ribbon = vLocal.z - 21.9 - y * 0.325 - 0.017 * y * y;
-          float aa = max(fwidth(ribbon) * 0.55, 0.008);
-          col = mix(col, vec3(0.03, 0.31, 0.39), coverage(abs(ribbon) - 0.19, aa));
-          col = mix(col, vec3(0.37, 0.49, 0.54), coverage(abs(ribbon + 0.34) - 0.055, aa));
+          // KPC Triton Teal vertical stabilizer (non-mirrored L->R port/starboard sampled in uniform control flow above)
+          vec4 finTex = vLocal.x >= 0.0 ? finStbd : finPort;
+          vec3 finLin = pow(max(finTex.rgb, vec3(1e-5)), vec3(2.2));
+          col = mix(col, finLin, finTex.a);
+          sf = 0.0;
+        }
+        bool isNacelle = false;
+        if (sf == 10.0) {
+          // KPC Triton Teal GEnx-1B engine cowling & reverser sleeve (#1B363D base + diagonal #64BEC6 slash!)
+          isNacelle = true;
+          float nz = vLocal.z + 6.05;
+          float isRev = abs(vAnimMode - 1.0) < 0.5 ? 1.0 : 0.0;
+          float ezLocal = mix(nz, vLocal.z + 1.15, isRev);
+          float ny = mix(vLocal.y + 2.23, vLocal.y, isRev);
+          float aa = clamp(locGrad * 0.65, 0.004, 0.14);
+          // Exact Concept 02 Triton Teal diagonal slash sweeping forward-bottom -> upper-mid across #1B363D cowling
+          float slash = (ezLocal + 0.55) * 0.76 - ny * 0.65;
+          float inTeal = coverage(abs(slash) - 0.34, aa);
+          float inEdge = coverage(abs(slash + 0.39) - 0.032, aa);
+          col = mix(vec3(0.011, 0.037, 0.047), vec3(0.128, 0.515, 0.565), inTeal);
+          col = mix(col, vec3(0.56, 0.72, 0.75), inEdge * 0.72);
+          col *= 1.0 - 0.28 * coverage(abs(ezLocal - 0.33) - 0.012, aa);
+          col *= 1.0 - 0.14 * coverage(abs(ezLocal + 1.48) - 0.010, aa);
+          if (isRev < 0.5 && ezLocal > -1.65 && ezLocal < -0.95 && abs(ny) < 0.30) {
+            float tri = max(abs(ny) - (ezLocal + 1.55) * 0.42, ezLocal + 1.08);
+            col = mix(col, vec3(0.72, 0.07, 0.06), coverage(tri, aa) * step(-1.55, ezLocal));
+          }
           sf = 0.0;
         }
         if (sf == 6.0) {
+          // Composite supercritical wing: linear station chord fit, brushed aluminum slats, & Concept 02 Triton Teal raked wingtips
           float x = abs(vLocal.x);
-          float rib = abs(fract(x / 2.05) - 0.5) * 2.05;
-          float edge = vLocal.z + 6.98 - x * 0.483;
-          float walk = max(abs(edge) - 0.018, x - 10.1);
-          float aa = clamp(length(fwidth(vLocal)) * 0.55, 0.005, 0.3);
-          col *= 1.0 - 0.08 * coverage(rib - 0.009, aa) - 0.26 * coverage(walk, aa);
-          sf = 0.0;
+          float tMain = clamp((x - 2.2) / 24.6, 0.0, 1.0);
+          float tTip = clamp((x - 26.8) / 3.25, 0.0, 1.0);
+          float zLeadApprox = -7.5 + tMain * 13.18 + tTip * 4.13;
+          float zTrailApprox = 4.1 + clamp((x - 5.6) / 21.2, 0.0, 1.0) * 4.47 + tTip * 1.72;
+          float chordM = max(zTrailApprox - zLeadApprox, 0.4);
+          float uChord = clamp((vLocal.z - zLeadApprox) / chordM, 0.0, 1.0);
+          float aa = clamp(locGrad * 0.65, 0.005, 0.28);
+
+          // Brushed aluminum/titanium leading-edge thermal anti-ice slats (front 8.5% chord)
+          float leMetal = (1.0 - smoothstep(0.068, 0.095, uChord)) * smoothstep(2.8, 3.6, x) * (1.0 - smoothstep(25.2, 26.4, x));
+          if (leMetal > 0.02) {
+            float slatSeam = abs(fract(x / 2.65) - 0.5) * 2.65;
+            vec3 metalLE = vec3(0.60, 0.64, 0.70) * (1.0 - 0.14 * coverage(slatSeam - 0.012, aa));
+            col = mix(col, metalLE, leMetal);
+          }
+
+          // Concept 02 Triton Teal & Deep Teal-Navy raked wingtip accent (matching blueprint top view!)
+          float tipLine = (x - 25.4) * 0.45 + (uChord - 0.45) * 1.65;
+          if (x > 24.4) {
+            float tipNavy = coverage(0.55 - tipLine, aa * 0.6);
+            float tipTeal = coverage(0.18 - tipLine, aa * 0.6) * (1.0 - tipNavy);
+            col = mix(col, vec3(0.128, 0.515, 0.565), tipTeal);
+            col = mix(col, vec3(0.011, 0.037, 0.047), tipNavy);
+          }
+
+          // Subtle composite wing ribs, accurate spoiler hinge seam & metre-consistent Wing-Walk border
+          float rib = abs(fract(x / 2.10) - 0.5) * 2.10;
+          float dzWalk = abs(vLocal.z - (zLeadApprox + 0.36 * chordM));
+          float walkOuter = max(dzWalk - 0.16 * chordM, x - 11.2);
+          float walkInner = max(dzWalk - 0.145 * chordM, x - 11.0);
+          float walkBorder = step(3.1, x) * step(0.0, n.y) * coverage(walkOuter, aa) * (1.0 - coverage(walkInner, aa));
+          float hingeDistM = abs(vLocal.z - (zLeadApprox + 0.555 * chordM));
+          float hingeLine = coverage(hingeDistM - 0.022, aa) * step(3.5, x) * step(x, 21.2);
+          col *= 1.0 - 0.07 * coverage(rib - 0.010, aa) - 0.22 * hingeLine;
+          col = mix(col, vec3(0.18, 0.21, 0.26), walkBorder * 0.85);
+          sf = leMetal > 0.5 ? 1.0 : 0.0;
         }
         if (sf == 0.0) {
-          // Wing-root fillet AO & under-wing pylon/nacelle ambient occlusion (strict edge0 < edge1 smoothstep)
-          float rootProx = (1.0 - smoothstep(2.5, 5.8, abs(vLocal.x)))
+          // Wing-root fillet AO & under-wing pylon/nacelle AO (skip on nacelle/reverser sleeve to avoid seam step)
+          float rootProx = isNacelle ? 0.0 : (1.0 - smoothstep(2.5, 5.8, abs(vLocal.x)))
             * smoothstep(-9.0, -5.5, vLocal.z) * (1.0 - smoothstep(4.2, 7.2, vLocal.z))
             * (1.0 - smoothstep(-1.6, 1.2, vLocal.y));
-          float nacProx = (1.0 - smoothstep(1.1, 3.2, abs(abs(vLocal.x) - 9.8)))
+          float nacProx = isNacelle ? 0.0 : (1.0 - smoothstep(1.1, 3.2, abs(abs(vLocal.x) - 9.8)))
             * smoothstep(-7.5, -4.2, vLocal.z) * (1.0 - smoothstep(-0.2, 2.6, vLocal.z))
             * (1.0 - smoothstep(-1.8, -0.2, vLocal.y));
-          float hemiAO = 0.86 + 0.14 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-          float jointAO = (1.0 - 0.18 * rootProx) * (1.0 - 0.16 * nacProx);
+          float hemiAO = 0.88 + 0.12 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+          float jointAO = (1.0 - 0.16 * rootProx) * (1.0 - 0.14 * nacProx);
           col *= hemiAO * jointAO;
 
           vec3 lit = shade(col, n, vWorld, 1.0);
-          // Dual-lobe composite clearcoat (broad satin + tight glossy specular) + Fresnel sky reflection
-          float specBroad = pow(ndh, 22.0) * 0.075;
-          float specCoat = pow(ndh, 112.0) * 0.22;
-          lit += uSunLight * (specBroad + specCoat) + skyRefl * (0.03 + 0.15 * fres);
-          lit = min(lit, vec3(0.98));
+          float specBroad = pow(ndh, 22.0) * 0.085;
+          float specCoat = pow(ndh, 120.0) * 0.26;
+          lit += uSunLight * (specBroad + specCoat) + skyRefl * (0.04 + 0.18 * fres);
+          lit = softClip(lit, 0.98);
 
-          // Night tailfin logo floodlight cone (warms the navy/cyan stabilizer smoothly at night)
-          if (vLocal.y > 1.8 && vLocal.z > 16.0) {
-            float finSpot = smoothstep(1.8, 5.2, vLocal.y) * (1.0 - smoothstep(12.2, 14.3, vLocal.y));
-            emit += col * (0.28 + 0.42 * finSpot) * uCity;
+          // Night tailfin logo floodlight cone (warms the vertical stabilizer smoothly at night)
+          if (!isNacelle && vLocal.y > 1.8 && vLocal.z > 16.0) {
+            float finSpot = smoothstep(1.8, 5.4, vLocal.y) * (1.0 - smoothstep(12.2, 14.3, vLocal.y));
+            emit += col * (0.34 + 0.52 * finSpot) * uCity;
           }
-          // Nose & wing-root landing light spill glow onto forward fuselage belly & inboard wing leading edge
-          if (uLandingGlow > 0.01 && uCity > 0.04) {
+          if (!isNacelle && uLandingGlow > 0.01 && uCity > 0.04) {
             float noseSpill = 1.0 - smoothstep(0.6, 4.5, length(vLocal - vec3(0.0, -2.0, -22.2)));
             float wingRootSpill = 1.0 - smoothstep(0.5, 4.2, length(vec3(abs(vLocal.x) - 4.2, vLocal.y + 1.15, vLocal.z + 6.8)));
-            emit += vec3(1.0, 0.95, 0.82) * (noseSpill * 0.34 + wingRootSpill * 0.42) * uLandingGlow * uCity;
+            emit += vec3(1.0, 0.95, 0.82) * (noseSpill * 0.34 + wingRootSpill * 0.44) * uLandingGlow * uCity;
           }
           gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
           return;
         }
 
         if (sf == 1.0) {
-          // Brushed aerospace titanium (GEnx intake lip) & mirror chrome oleo struts
+          // Brushed aerospace titanium (GEnx intake lip, slats, exhaust) & mirror chrome oleo struts
           if (abs(vAnimMode - 4.5) < 1.0 && abs(vLocal.x) < 1.0) {
             vec2 hub = vLocal.yz / (vAnimMode < 4.5 ? 0.27 : 0.21);
             float r = length(hub);
             float arc = atan(hub.y, hub.x + 0.00001) * 8.0;
             float recess = length(vec2(r - 0.694, sin(0.5 * arc) * 0.45));
-            col *= 1.0 - 0.72 * coverage(recess - 0.128, clamp(fwidth(r), 0.01, 0.3));
+            col *= 1.0 - 0.72 * coverage(recess - 0.128, clamp(locGrad * 3.5, 0.01, 0.3));
           }
           float isChrome = vAnimMode > 1.5 && vAnimMode < 2.5 ? 1.0 : 0.0;
           vec3 lit = shade(col, n, vWorld, 1.0);
-          vec3 metalTint = mix(col * 1.45 + 0.12, vec3(0.88, 0.92, 0.98), isChrome);
-          float specWide = pow(ndh, 36.0) * mix(0.28, 0.44, isChrome);
-          float specSharp = pow(ndh, 160.0) * mix(0.56, 0.85, isChrome);
-          lit += uSunLight * (specWide + specSharp) + skyRefl * metalTint * (0.14 + 0.56 * fres);
-          lit = min(lit, vec3(1.08));
+          vec3 metalTint = mix(col * 1.48 + 0.14, vec3(0.90, 0.94, 1.0), isChrome);
+          float specWide = pow(ndh, 34.0) * mix(0.32, 0.48, isChrome);
+          float specSharp = pow(ndh, 168.0) * mix(0.64, 0.92, isChrome);
+          lit += uSunLight * (specWide + specSharp) + skyRefl * metalTint * (0.18 + 0.62 * fres);
+          lit = softClip(lit, 1.06);
           gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
           return;
         }
@@ -1298,7 +1837,7 @@ function createAirlinerMaterials(env: Env): {
   });
   depthMat.customProgramCacheKey = () => 'airliner-depth-v1';
 
-  return { mat, depthMat, uniforms };
+  return { mat, depthMat, uniforms, liveryTex };
 }
 
 const SMOKE_COUNT = 40;
@@ -1331,7 +1870,7 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
   root.visible = false;
 
   const geometries: THREE.BufferGeometry[] = [];
-  const { mat, depthMat, uniforms } = createAirlinerMaterials(env);
+  const { mat, depthMat, uniforms, liveryTex } = createAirlinerMaterials(env);
 
   const planeRoot = new THREE.Group();
   planeRoot.name = 'player-airliner';
@@ -2005,6 +2544,7 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
     },
     dispose() {
       for (const g of geometries) g.dispose();
+      liveryTex.dispose();
       mat.dispose();
       depthMat.dispose();
       lightMat.dispose();

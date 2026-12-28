@@ -3002,6 +3002,13 @@ export function stepAirlinerChaseCamera(
   cam.entryLookOy = ely.value; cam.entryLookVy = ely.velocity;
   cam.entryLookOz = elz.value; cam.entryLookVz = elz.velocity;
 
+  const cameraModeChanged = cam.fixedCamMode !== undefined && cam.fixedCamMode !== plane.cameraMode;
+  if (cameraModeChanged) {
+    cam.orbitYawDeg = 0;
+    cam.orbitPitchDeg = 0;
+    cam.orbitDistScale = 1;
+    cam.orbitReturning = false;
+  }
   const floorFn = collider && terrainHeight ? terrainHeight : surfaceHeight;
   const planeQ = isValidQuat(plane.quat)
     ? quatNormalize(plane.quat)
@@ -3022,7 +3029,6 @@ export function stepAirlinerChaseCamera(
   };
   let externalTeleFov = 0;
   const isExternalFixedCam = plane.cameraMode === 'flyby' || plane.cameraMode === 'spotter';
-  const cameraModeChanged = cam.fixedCamMode !== undefined && cam.fixedCamMode !== plane.cameraMode;
   const safeExternalFloor = (fx: number, fz: number) => Math.max(floorFn(fx, fz), surfaceHeight(fx, fz));
   const resolveExternalAnchor = (fx: number, fy: number, fz: number) => {
     const p = { x: fx, y: Math.max(safeExternalFloor(fx, fz) + 5.5, fy), z: fz };
@@ -3096,7 +3102,7 @@ export function stepAirlinerChaseCamera(
           const sideM = 62 * side;
           const fx = plane.x + (fwdX * aheadM + rightX * sideM) / sx;
           const fz = plane.z + (fwdZ * aheadM + rightZ * sideM) / sy;
-          const anchored = resolveExternalAnchor(fx, Math.max(safeExternalFloor(fx, fz) + 18, plane.y + 14), fz);
+          const anchored = resolveExternalAnchor(fx, Math.max(safeExternalFloor(fx, fz) + 18, plane.y - 6), fz);
           cam.fixedCamX = anchored.x;
           cam.fixedCamY = anchored.y;
           cam.fixedCamZ = anchored.z;
