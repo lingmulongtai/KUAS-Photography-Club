@@ -1976,27 +1976,32 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         sKindAttr.needsUpdate = true;
       }
 
-      // Twin-engine GEnx contrails at cruise altitude / cruise warp (1 draw call; hidden at low alt / on ground)
-      const contrailStr = computeAirlinerContrailStrength(
-        state.y,
-        state.speed,
-        state.phase,
-        Boolean(state.cruiseWarp),
-        reducedMotion,
-      );
-      contrails.update(
-        state.x,
-        state.y,
-        state.z,
-        planeRoot.matrix,
-        ENGINE_X,
-        ENGINE_Y + engFlexY,
-        ENGINE_Z,
-        contrailStr,
-        dt,
-        sx,
-        sy,
-      );
+      // Twin-engine GEnx contrails at cruise AGL / cruise warp (1 draw call; hidden at low AGL / on ground / reducedMotion)
+      if (reducedMotion) {
+        contrails.reset();
+      } else {
+        const aglM = Number.isFinite(state.wheelAgl) ? Math.min(state.y, state.wheelAgl) : state.y;
+        const contrailStr = computeAirlinerContrailStrength(
+          aglM,
+          state.speed,
+          state.phase,
+          Boolean(state.cruiseWarp),
+          false,
+        );
+        contrails.update(
+          state.x,
+          state.y,
+          state.z,
+          planeRoot.matrix,
+          ENGINE_X,
+          ENGINE_Y + engFlexY,
+          ENGINE_Z,
+          contrailStr,
+          dt,
+          sx,
+          sy,
+        );
+      }
     },
     dispose() {
       for (const g of geometries) g.dispose();

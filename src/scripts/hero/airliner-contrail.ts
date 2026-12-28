@@ -163,19 +163,22 @@ export function createAirlinerContrailRig(env: Env): AirlinerContrailRig {
         float alpha = clamp(core * billow * headFade * tailFade * str * 0.64, 0.0, 0.72);
         if (alpha < 0.005) discard;
 
-        // Physical high-altitude ice-crystal lighting: pure bright white by day, luminous gold/rose at sunset
-        vec3 viewDir = normalize(vWorld - cameraPosition);
+        // Physical high-altitude ice-crystal lighting: pure bright white by day, luminous gold/rose at sunset,
+        // modulated by actual scene uCloudLight so storm/overcast skies never produce glowing white plumes.
+        vec3 viewOff = vWorld - cameraPosition;
+        vec3 viewDir = viewOff * inversesqrt(max(dot(viewOff, viewOff), 1e-6));
         float mu = clamp(dot(viewDir, uSunDir), -1.0, 1.0);
-        float mie = exp(-max(0.0, 1.0 - mu) * 10.0) * 0.45;
+        float mie = exp(-max(0.0, 1.0 - mu) * 10.0) * 0.42;
 
         float sunY = uSunDir.y;
-        float highSun = smoothstep(-0.065, 0.025, sunY);
-        float golden = smoothstep(-0.04, 0.03, sunY) * (1.0 - smoothstep(0.10, 0.28, sunY));
-        float rose = smoothstep(-0.065, -0.01, sunY) * (1.0 - smoothstep(0.01, 0.08, sunY));
+        float highSun = smoothstep(-0.088, 0.025, sunY);
+        float golden = smoothstep(-0.055, 0.03, sunY) * (1.0 - smoothstep(0.10, 0.28, sunY));
+        float rose = smoothstep(-0.088, -0.015, sunY) * (1.0 - smoothstep(0.01, 0.085, sunY));
+        float cloudSunLum = clamp(dot(uCloudLight, vec3(0.28, 0.52, 0.20)), 0.12, 1.25);
 
-        vec3 dayCol = vec3(0.95, 0.98, 1.02);
-        vec3 warmCol = mix(dayCol, vec3(1.14, 0.76, 0.46), golden * 0.75);
-        warmCol = mix(warmCol, vec3(1.02, 0.48, 0.52), rose * 0.78);
+        vec3 dayCol = vec3(0.95, 0.98, 1.02) * cloudSunLum;
+        vec3 warmCol = mix(dayCol, vec3(1.12, 0.74, 0.44) * max(cloudSunLum, 0.42), golden * 0.78);
+        warmCol = mix(warmCol, vec3(1.06, 0.48, 0.50) * max(cloudSunLum, 0.36), rose * 0.82);
 
         // Subtle shaded underside vs bright sunlit core
         float shadeGrad = 0.82 + 0.24 * core;
@@ -215,6 +218,7 @@ export function createAirlinerContrailRig(env: Env): AirlinerContrailRig {
   );
   const counts = [0, 0];
   const totalDistM = [0, 0];
+  const wasEmitting = [false, false];
   let lastCraftWx = NaN;
   let lastCraftWz = NaN;
   let lastCraftY = NaN;
@@ -231,6 +235,7 @@ export function createAirlinerContrailRig(env: Env): AirlinerContrailRig {
     for (let e = 0; e < ENGINES; e++) {
       counts[e] = 0;
       totalDistM[e] = 0;
+      wasEmitting[e] = false;
       const ring = rings[e];
       for (let i = 0; i < AIRLINER_CONTRAIL_KNOTS; i++) {
         ring[i].age = AIRLINER_CONTRAIL_LIFETIME_SEC + 1;
@@ -258,10 +263,10 @@ export function createAirlinerContrailRig(env: Env): AirlinerContrailRig {
   ): void {
     const dt = Number.isFinite(dtSec) && dtSec > 0 ? Math.min(dtSec, 0.1) : 0;
 
-    // Auto-reset cleanly if the airliner teleported across Japan (> 1.5 km in a single frame)
+    // Auto-reset cleanly if the airliner teleported (> 400 m in a single frame; max warp step is ~76 m)
     if (
       Number.isFinite(lastCraftWx) &&
-      Math.hypot(craftWx - lastCraftWx, craftWz - lastCraftWz, craftY - lastCraftY) > 1500
+      Math.hypot(craftWx - lastCraftWx, craftWz - lastCraftWz, craftY - lastCraftY) > 400
     ) {
       reset();
     }
@@ -305,7 +310,15 @@ export function createAirlinerContrailRig(env: Env): AirlinerContrailRig {
       const emitWz = craftWz + vLocal.z * invSy;
 
       if (strength > 0.01) {
-        if (counts[e] === 0) {
+        // If emission paused earlier (or counts dropped below 2, or aircraft jumped > 180 m from ring[1]),
+        // start a clean new plume instead of bridging a stretched polygon across the gap.
+        let needFresh = counts[e] < 2 || !wasEmitting[e];
+        if (!needFresh) {
+          const prev = ring[1];
+          const gapMoved = Math.hypot((emitWx - prev.wx) * safeSx, emitWy - prev.wy, (emitWz - prev.wz) * safeSy);
+          if (gapMoved > 180) needFresh = true;
+        }
+        if (needFresh) {
           // Seed initial 2 knots cleanly so the ribbon starts without a jump
           for (let s = 0; s < 2; s++) {
             const k = ring[s];
@@ -327,7 +340,7 @@ export function createAirlinerContrailRig(env: Env): AirlinerContrailRig {
           const prev = ring[1];
           const moved = Math.hypot((emitWx - prev.wx) * safeSx, emitWy - prev.wy, (emitWz - prev.wz) * safeSy);
           if (moved >= AIRLINER_CONTRAIL_STEP_M) {
-            totalDistM[e] += moved;
+            totalDistM[e] = prev.distM + moved;
             // Shift knots backward cleanly (reuse existing knot objects -> zero GC)
             const nextCount = Math.min(counts[e] + 1, AIRLINER_CONTRAIL_KNOTS);
             for (let i = nextCount - 1; i >= 1; i--) {
@@ -348,8 +361,14 @@ export function createAirlinerContrailRig(env: Env): AirlinerContrailRig {
             }
             counts[e] = nextCount;
           }
-          // Pin head knot (index 0) live to current engine emitter for silky-smooth frame pacing
+          // Pin head knot (index 0) live to current engine emitter with continuous distM (no 28 m UV jump)
           const head = ring[0];
+          const livePrev = ring[1];
+          const liveMoved = Math.hypot(
+            (emitWx - livePrev.wx) * safeSx,
+            emitWy - livePrev.wy,
+            (emitWz - livePrev.wz) * safeSy,
+          );
           head.wx = emitWx;
           head.wy = emitWy;
           head.wz = emitWz;
@@ -361,14 +380,24 @@ export function createAirlinerContrailRig(env: Env): AirlinerContrailRig {
           head.uz = vUp.z;
           head.age = 0;
           head.strength = strength;
-          head.distM = totalDistM[e];
+          head.distM = livePrev.distM + liveMoved;
         }
+        wasEmitting[e] = true;
+      } else {
+        wasEmitting[e] = false;
       }
 
       if (counts[e] >= 2) anyAlive = true;
 
-      // Populate both orthogonal crossed ribbon planes (horizontal + vertical) for this engine
+      // Populate both orthogonal crossed ribbon planes (horizontal + vertical) for this engine.
+      // CRITICAL: inactive tail vertices (i >= activeN) MUST collapse onto the LAST VALID KNOT position
+      // (never to aircraft center 0,0,0), otherwise quad (activeN-1 -> activeN) slices back through the fuselage!
       const activeN = counts[e];
+      const tailKnot = activeN > 0 ? ring[activeN - 1] : null;
+      const tailLx = tailKnot ? (tailKnot.wx - craftWx) * safeSx : 0;
+      const tailLy = tailKnot ? tailKnot.wy - craftY : 0;
+      const tailLz = tailKnot ? (tailKnot.wz - craftWz) * safeSy : 0;
+
       for (let p = 0; p < PLANES_PER_ENGINE; p++) {
         const stripIdx = e * PLANES_PER_ENGINE + p;
         const vBase = stripIdx * VERTS_PER_STRIP;
@@ -376,17 +405,20 @@ export function createAirlinerContrailRig(env: Env): AirlinerContrailRig {
           const kIdx = activeN > 0 ? Math.min(i, activeN - 1) : 0;
           const k = ring[kIdx];
           const valid = i < activeN && k.strength > 0.005 && k.age < AIRLINER_CONTRAIL_LIFETIME_SEC;
+          const slotT = i / (AIRLINER_CONTRAIL_KNOTS - 1);
           const ageSec = valid ? k.age : AIRLINER_CONTRAIL_LIFETIME_SEC;
-          const ageT = Math.min(1, ageSec / AIRLINER_CONTRAIL_LIFETIME_SEC);
+          // Combine time-based ageT with slot index taper so fast cruise/warp never cuts off abruptly at knot 47
+          const ageT = valid ? Math.max(Math.min(1, ageSec / AIRLINER_CONTRAIL_LIFETIME_SEC), slotT) : 1;
+          const slotFade = i >= AIRLINER_CONTRAIL_KNOTS - 1 ? 0 : slotT >= 0.8 ? Math.max(0, 1 - (slotT - 0.8) / 0.2) : 1;
           // Half-width grows naturally from 0.75 m near engine to ~18 m soft cirrus tail
           const halfW = valid ? 0.75 + ageSec * 0.82 + ageSec * ageSec * 0.032 : 0;
-          const lx = valid ? (k.wx - craftWx) * safeSx : 0;
-          const ly = valid ? k.wy - craftY : 0;
-          const lz = valid ? (k.wz - craftWz) * safeSy : 0;
+          const lx = valid ? (k.wx - craftWx) * safeSx : tailLx;
+          const ly = valid ? k.wy - craftY : tailLy;
+          const lz = valid ? (k.wz - craftWz) * safeSy : tailLz;
           const ax = p === 0 ? k.rx : k.ux;
           const ay = p === 0 ? k.ry : k.uy;
           const az = p === 0 ? k.rz : k.uz;
-          const w = valid ? k.strength : 0;
+          const w = valid ? k.strength * slotFade : 0;
 
           const v0 = (vBase + i * 2) * 3;
           const v1 = v0 + 3;
