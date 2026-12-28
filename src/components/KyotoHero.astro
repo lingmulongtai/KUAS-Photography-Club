@@ -559,7 +559,32 @@ const kuasGalleryHref =
     </div>
     <div class="flight-td-actions" data-td-actions hidden>
       <button type="button" class="flight-hud-btn is-primary" data-flight-takeoff>{en ? 'Take off' : '離陸する'}</button>
+      <button type="button" class="flight-hud-btn" data-airliner-replay-open title={en ? 'Watch & photograph last 30s landing replay (R)' : '直前30秒の着陸リプレイを再生・撮影 (R)'}>{en ? 'Replay' : 'リプレイ撮影'}</button>
+      <button type="button" class="flight-hud-btn" data-airliner-retry30 title={en ? 'Rewind 30 seconds onto your approach' : '30秒前のアプローチからやり直す'}>{en ? '-30s Retry' : '30秒前から'}</button>
       <button type="button" class="flight-hud-btn" data-itami-retry>{en ? 'Retry ITM' : 'もう一度ITMに着陸'}</button>
+    </div>
+  </aside>
+
+  <aside class="flight-replay-bar" data-flight-replay-bar aria-label={en ? '30-second flight replay controls' : '30秒フライトリプレイ操作'} hidden>
+    <div class="flight-replay-row">
+      <span class="flight-replay-tag" data-replay-tag>{en ? 'REPLAY' : 'リプレイ'}</span>
+      <button type="button" class="flight-hud-btn is-primary" data-replay-play aria-pressed="true" title={en ? 'Play / Pause (Space)' : '再生 / 一時停止 (Space)'}>{en ? 'Pause' : '一時停止'}</button>
+      <button type="button" class="flight-hud-btn num" data-replay-speed title={en ? 'Cycle playback speed (0.25× / 0.5× / 1×)' : '再生速度切替 (0.25× / 0.5× / 1×)'}>1.0×</button>
+      <input class="bird-speed-range flight-replay-scrub" type="range" min="0" max="1000" step="1" value="0" data-replay-scrub aria-label={en ? 'Replay timeline' : 'リプレイ再生位置'} />
+      <span class="flight-replay-time num" data-replay-time>-10.0s</span>
+    </div>
+    <div class="flight-replay-row flight-replay-row--cams">
+      <div class="flight-replay-cams" role="group" aria-label={en ? 'Replay camera angle' : 'リプレイ視点'}>
+        <button type="button" class="flight-hud-btn" data-replay-cam="spotter" aria-pressed="false">{en ? 'Spotter' : 'スポッター'}</button>
+        <button type="button" class="flight-hud-btn" data-replay-cam="flyby" aria-pressed="false">{en ? 'Flyby' : 'フライバイ'}</button>
+        <button type="button" class="flight-hud-btn" data-replay-cam="wing" aria-pressed="false">{en ? 'Wing' : '機窓'}</button>
+        <button type="button" class="flight-hud-btn" data-replay-cam="chase" aria-pressed="false">{en ? 'Chase' : '追尾'}</button>
+      </div>
+      <div class="flight-replay-actions">
+        <button type="button" class="flight-hud-btn is-primary" data-replay-photo title={en ? 'Open Pro Viewfinder on this frame (PNG + EXIF)' : 'この瞬間をファインダーで撮影（PNG・EXIF枠）'}>{en ? 'Shoot Photo' : 'ファインダー撮影'}</button>
+        <button type="button" class="flight-hud-btn" data-replay-retry30 title={en ? 'Resume live flight from 30 seconds ago' : '30秒前から操縦を再開'}>{en ? '-30s' : '30秒前から'}</button>
+        <button type="button" class="bird-exit" data-replay-exit>{en ? 'Back' : '戻る'}</button>
+      </div>
     </div>
   </aside>
 
@@ -638,9 +663,10 @@ const kuasGalleryHref =
         <button type="button" class="flight-hud-btn num" data-airliner-flaps title={en ? 'Cycle flaps (F)' : 'フラップ切替 (F)'}>F0</button>
         <button type="button" class="flight-hud-btn" data-airliner-gear aria-pressed="false" title={en ? 'Toggle landing gear (G)' : '着陸脚 (G)'}>{en ? 'Gear' : '脚'}</button>
         <button type="button" class="flight-hud-btn" data-airliner-assist aria-pressed="false" title={en ? 'Bank limit (±35°) & gentle landing assist (OFF for 360° rolls & vertical loops)' : '傾き制限(±35°)＋着陸アシスト（OFFで360°ロール・縦ループ自由）'}>{en ? 'Assist' : 'アシスト'}</button>
+        <button type="button" class="flight-hud-btn" data-airliner-replay-btn aria-pressed="false" title={en ? '30-second flight replay & photo capture (R)' : '直前30秒のリプレイ再生・写真撮影 (R)'} hidden>{en ? 'Replay' : 'リプレイ'}</button>
       </div>
     </div>
-    <button type="button" class="flight-hud-btn flight-cam-btn" data-airliner-cam aria-pressed="false" title={en ? 'Toggle chase / first-person view (V)' : '追尾 / 一人称視点切替 (V)'}>{en ? 'Chase' : '追尾'}</button>
+    <button type="button" class="flight-hud-btn flight-cam-btn" data-airliner-cam aria-pressed="false" title={en ? 'Cycle view: Chase / Cockpit / Wing / Flyby / Spotter (C/V · 1-5 · right-drag 360°)' : '視点切替: 追尾/コクピット/機窓/フライバイ/スポッター (C/V · 1-5 · 右ドラッグ360°)'}>{en ? 'Chase' : '追尾'}</button>
     <button type="button" class="bird-exit" data-bird-exit>{en ? 'Exit' : '降りる'}</button>
   </aside>
   <button type="button" class="bird-boost-btn" data-bird-boost aria-label={en ? 'Hold to boost' : '押している間は加速'} hidden>{en ? 'Boost' : '加速'}</button>
@@ -4469,8 +4495,93 @@ const kuasGalleryHref =
   }
   .flight-td-grade { font: 700 13.5px/1.2 var(--body); color: var(--sketch-accent); }
   .flight-td-meta { font: 600 11.5px/1.2 var(--body); color: var(--sketch-muted); }
-  .flight-td-actions { display: flex; align-items: center; gap: 8px; }
+  .flight-td-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 7px; }
   .flight-td-actions[hidden] { display: none; }
+
+  .flight-replay-bar {
+    position: absolute;
+    z-index: 8;
+    left: 50%;
+    bottom: var(--flight-hud-bottom, max(44px, env(safe-area-inset-bottom, 0px) + 40px));
+    transform: translateX(-50%) rotate(var(--sketch-tilt));
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    max-width: calc(100vw - 24px);
+    padding: 9px 14px;
+    border: 1.8px solid var(--sketch-stroke);
+    border-radius: var(--sketch-radius-card);
+    background: var(--sketch-fill);
+    color: var(--sketch-ink);
+    box-shadow: var(--sketch-shadow);
+  }
+  .flight-replay-bar[hidden] { display: none; }
+  .flight-replay-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+  }
+  .flight-replay-row--cams {
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .flight-replay-cams,
+  .flight-replay-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .flight-replay-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border: 1.4px solid var(--sketch-accent);
+    border-radius: var(--sketch-radius-chip);
+    background: var(--sketch-active-bg);
+    color: var(--sketch-accent);
+    font: 700 10.5px/1 var(--body);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .flight-replay-scrub {
+    width: clamp(110px, 24vw, 220px);
+  }
+  .flight-replay-time {
+    min-width: 48px;
+    text-align: right;
+    font: 700 11.5px/1 var(--body);
+    color: var(--sketch-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .hero.is-replay .bird-hud,
+  .hero.is-replay .bird-boost-btn,
+  .hero.is-replay .bird-brake-btn,
+  .hero.is-replay .flight-touchdown-card,
+  .hero.is-replay .sky-toggle,
+  .hero.is-replay .spot-works-cta {
+    display: none !important;
+  }
+  @media (max-width: 900px), (max-height: 500px) {
+    .flight-replay-bar {
+      bottom: max(10px, env(safe-area-inset-bottom, 0px) + 6px);
+      padding: 7px 10px;
+      gap: 5px;
+    }
+    .flight-replay-row--cams {
+      justify-content: center;
+      gap: 6px;
+    }
+  }
+  @media (max-width: 480px) {
+    .flight-airliner-row--sys {
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+  }
   .bird-speed {
     display: inline-flex;
     align-items: center;
@@ -5575,7 +5686,8 @@ const kuasGalleryHref =
   .hero.is-camera .flight-approach-hud,
   .hero.is-camera .flight-pfd-hud,
   .hero.is-camera .flight-eagle-badge,
-  .hero.is-camera .flight-touchdown-card {
+  .hero.is-camera .flight-touchdown-card,
+  .hero.is-camera .flight-replay-bar {
     opacity: 0 !important;
     pointer-events: none !important;
     visibility: hidden !important;

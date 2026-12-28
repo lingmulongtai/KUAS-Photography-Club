@@ -887,6 +887,21 @@ export async function startHome(driver?: SceneDriver) {
   const airlinerGearBtn = hero.querySelector<HTMLButtonElement>('[data-airliner-gear]');
   const airlinerCamBtn = hero.querySelector<HTMLButtonElement>('[data-airliner-cam]');
   const airlinerAssistBtn = hero.querySelector<HTMLButtonElement>('[data-airliner-assist]');
+  const airlinerReplayBtn = hero.querySelector<HTMLButtonElement>('[data-airliner-replay-btn]');
+  const airlinerReplayOpenBtn = hero.querySelector<HTMLButtonElement>('[data-airliner-replay-open]');
+  const airlinerRetry30Btn = hero.querySelector<HTMLButtonElement>('[data-airliner-retry30]');
+  const flightReplayBar = hero.querySelector<HTMLElement>('[data-flight-replay-bar]');
+  const replayTagEl = hero.querySelector<HTMLElement>('[data-replay-tag]');
+  const replayPlayBtn = hero.querySelector<HTMLButtonElement>('[data-replay-play]');
+  const replaySpeedBtn = hero.querySelector<HTMLButtonElement>('[data-replay-speed]');
+  const replayScrubInput = hero.querySelector<HTMLInputElement>('[data-replay-scrub]');
+  const replayTimeEl = hero.querySelector<HTMLElement>('[data-replay-time]');
+  const replayCamBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-replay-cam]'));
+  const replayPhotoBtn = hero.querySelector<HTMLButtonElement>('[data-replay-photo]');
+  const replayRetry30Btn = hero.querySelector<HTMLButtonElement>('[data-replay-retry30]');
+  const replayExitBtn = hero.querySelector<HTMLButtonElement>('[data-replay-exit]');
+  let replayScrubbing = false;
+  const REPLAY_SPEED_CYCLE = [1, 0.5, 0.25] as const;
   const flightApproachHud = hero.querySelector<HTMLElement>('[data-flight-approach]');
   const flightIlsRow = hero.querySelector<HTMLElement>('[data-flight-ils]');
   const flightNavRow = hero.querySelector<HTMLElement>('[data-flight-nav]');
@@ -1042,21 +1057,29 @@ export async function startHome(driver?: SceneDriver) {
   };
   const syncCameraViewButton = (vehicle: FlightVehicle, camMode: FlightCameraModeExt) => {
     if (!airlinerCamBtn) return;
+    if (vehicle === 'airliner') {
+      const labelMap: Record<string, string> = en
+        ? { chase: 'Chase', cockpit: 'Cockpit', wing: 'Wing', flyby: 'Flyby', spotter: 'Spotter' }
+        : { chase: '追尾', cockpit: 'コクピット', wing: '機窓', flyby: 'フライバイ', spotter: 'スポッター' };
+      setText(airlinerCamBtn, labelMap[camMode] ?? (en ? 'Chase' : '追尾'));
+      setAttr(airlinerCamBtn, 'aria-pressed', String(camMode !== 'chase'));
+      const tip = en
+        ? 'Cycle view: Chase / Cockpit / Wing / Flyby / Spotter (C/V · 1-5 · right-drag 360°)'
+        : '視点切替: 追尾/コクピット/機窓/フライバイ/スポッター (C/V · 1-5 · 右ドラッグ360°)';
+      if (airlinerCamBtn.title !== tip) airlinerCamBtn.title = tip;
+      return;
+    }
     const isFirstPerson = camMode === 'cockpit' || camMode === 'first-person';
     setText(
       airlinerCamBtn,
-      vehicle === 'airliner'
-        ? (en ? (isFirstPerson ? 'Cockpit' : 'Chase') : (isFirstPerson ? 'コクピット' : '追尾'))
-        : vehicle === 'cat'
-          ? (en ? (isFirstPerson ? 'Cat Eye' : 'Chase') : (isFirstPerson ? '猫目線' : '追尾'))
-          : (en ? (isFirstPerson ? 'Eagle Eye' : 'Chase') : (isFirstPerson ? 'ワシ目線' : '追尾')),
+      vehicle === 'cat'
+        ? (en ? (isFirstPerson ? 'Cat Eye' : 'Chase') : (isFirstPerson ? '猫目線' : '追尾'))
+        : (en ? (isFirstPerson ? 'Eagle Eye' : 'Chase') : (isFirstPerson ? 'ワシ目線' : '追尾')),
     );
     setAttr(airlinerCamBtn, 'aria-pressed', String(isFirstPerson));
-    const tip = vehicle === 'airliner'
-      ? (en ? 'Toggle Chase / Cockpit view (V)' : '追尾 / コクピット視点切替 (V)')
-      : vehicle === 'cat'
-        ? (en ? 'Toggle Chase / Cat Eye (34 cm) view (V)' : '追尾 / 猫目線(34cm)切替 (V)')
-        : (en ? 'Toggle Chase / Eagle Eye view (V)' : '追尾 / ワシ目線切替 (V)');
+    const tip = vehicle === 'cat'
+      ? (en ? 'Toggle Chase / Cat Eye (34 cm) view (V)' : '追尾 / 猫目線(34cm)切替 (V)')
+      : (en ? 'Toggle Chase / Eagle Eye view (V)' : '追尾 / ワシ目線切替 (V)');
     if (airlinerCamBtn.title !== tip) airlinerCamBtn.title = tip;
   };
   const renderFlightHud = (snap: FlightHudSnapshot | null) => {
@@ -1081,6 +1104,9 @@ export async function startHome(driver?: SceneDriver) {
     syncCameraViewButton(nextVehicle, active ? camMode : 'chase');
 
     if (!active || !snap || !ext) {
+      setClass(hero, 'is-replay', false);
+      setHidden(flightReplayBar, true);
+      setHidden(airlinerReplayBtn, true);
       setHidden(flightPfdHud, true);
       setHidden(instMach, true);
       setHidden(instGload, true);
@@ -1104,6 +1130,9 @@ export async function startHome(driver?: SceneDriver) {
     }
 
     if (!isAirliner) {
+      setClass(hero, 'is-replay', false);
+      setHidden(flightReplayBar, true);
+      setHidden(airlinerReplayBtn, true);
       setHidden(flightPfdHud, true);
       setHidden(instMach, true);
       setHidden(instGload, true);
@@ -1236,11 +1265,21 @@ export async function startHome(driver?: SceneDriver) {
     const hdgText = `${String(hdgDeg).padStart(3, '0')}°`;
     setText(instHdg, hdgText);
     const fl = snap.flightLevel ?? snap.flightPlan?.flightLevel ?? null;
-    setText(instAltLbl, en ? 'ALT' : '高度');
-    if (fl != null) {
-      setText(instAlt, `FL${String(Math.round(fl)).padStart(3, '0')}`);
+    const showContextualAgl = Boolean(
+      snap.gearDown &&
+      snap.altitudeAglM < 260 &&
+      (snap.approach?.inApproachCone || snap.approach?.overRunway || snap.airlinerPhase === 'rollout'),
+    );
+    if (showContextualAgl) {
+      setText(instAltLbl, en ? 'AGL' : '対地');
+      setText(instAlt, `${Math.max(0, Math.round(snap.altitudeAglM))} m`);
     } else {
-      setText(instAlt, `${Math.round(snap.altitudeAslM)} m`);
+      setText(instAltLbl, en ? 'ALT' : '高度');
+      if (fl != null) {
+        setText(instAlt, `FL${String(Math.round(fl)).padStart(3, '0')}`);
+      } else {
+        setText(instAlt, `${Math.round(snap.altitudeAslM)} m`);
+      }
     }
     const fpmRounded = Math.round(snap.verticalSpeedFpm / 10) * 10;
     const fpmSign = fpmRounded >= 0 ? '+' : '';
@@ -1506,7 +1545,38 @@ export async function startHome(driver?: SceneDriver) {
         const rwyShort = td.runwayLabel || retryMeta.runway.label;
         setText(itamiRetryBtn, en ? `Retry ${rwyShort}` : `もう一度${rwyShort}に着陸`);
       }
+      const replayInfo = snap.replay ?? null;
+      setHidden(airlinerReplayOpenBtn, !replayInfo?.canReplay);
+      setHidden(airlinerRetry30Btn, !replayInfo?.canRetry30s);
       setHidden(tdActionsEl, snap.airlinerPhase !== 'stopped' && snap.speedMps > 20 && td.gearWasDown);
+    }
+
+    // 30-second Replay Dock (Photography Club sketch aesthetic)
+    const rp = snap.replay ?? null;
+    const rpActive = Boolean(rp && rp.active);
+    setClass(hero, 'is-replay', rpActive);
+    setHidden(airlinerReplayBtn, !rp?.canReplay || rpActive);
+    setHidden(flightReplayBar, !rpActive);
+    if (rpActive && rp) {
+      if (replayPlayBtn) {
+        setText(replayPlayBtn, rp.paused ? (en ? 'Play' : '再生') : (en ? 'Pause' : '一時停止'));
+        setAttr(replayPlayBtn, 'aria-pressed', String(!rp.paused));
+      }
+      if (replaySpeedBtn) {
+        setText(replaySpeedBtn, `${rp.speedMult.toFixed(rp.speedMult < 0.5 ? 2 : 1)}×`);
+      }
+      if (replayScrubInput && !replayScrubbing && rp.durationSec > 0.01) {
+        const val = Math.round((rp.currentSec / rp.durationSec) * 1000);
+        replayScrubInput.value = String(Math.max(0, Math.min(1000, val)));
+      }
+      if (replayTimeEl) {
+        const remain = Math.max(0, rp.durationSec - rp.currentSec);
+        setText(replayTimeEl, remain < 0.05 ? '0.0s' : `-${remain.toFixed(1)}s`);
+      }
+      replayCamBtns.forEach((btn) => {
+        setAttr(btn, 'aria-pressed', String(btn.dataset.replayCam === camMode));
+      });
+      setHidden(replayRetry30Btn, !rp.canRetry30s);
     }
   };
   const syncBirdLabels = () => {
@@ -1577,6 +1647,20 @@ export async function startHome(driver?: SceneDriver) {
     if (itamiApproachBtn) itamiApproachBtn.textContent = en ? 'Land' : '着陸';
     if (airlinerThrottleLabel) airlinerThrottleLabel.textContent = en ? 'THR' : '推力';
     if (airlinerAssistBtn) airlinerAssistBtn.textContent = en ? 'Assist' : 'アシスト';
+    if (airlinerReplayBtn) airlinerReplayBtn.textContent = en ? 'Replay' : 'リプレイ';
+    if (airlinerReplayOpenBtn) airlinerReplayOpenBtn.textContent = en ? 'Replay' : 'リプレイ撮影';
+    if (airlinerRetry30Btn) airlinerRetry30Btn.textContent = en ? '-30s Retry' : '30秒前から';
+    if (replayTagEl) replayTagEl.textContent = en ? 'REPLAY' : 'リプレイ';
+    if (replayPhotoBtn) replayPhotoBtn.textContent = en ? 'Shoot Photo' : 'ファインダー撮影';
+    if (replayRetry30Btn) replayRetry30Btn.textContent = en ? '-30s' : '30秒前から';
+    if (replayExitBtn) replayExitBtn.textContent = en ? 'Back' : '戻る';
+    replayCamBtns.forEach((btn) => {
+      const m = btn.dataset.replayCam;
+      if (m === 'spotter') btn.textContent = en ? 'Spotter' : 'スポッター';
+      else if (m === 'flyby') btn.textContent = en ? 'Flyby' : 'フライバイ';
+      else if (m === 'wing') btn.textContent = en ? 'Wing' : '機窓';
+      else if (m === 'chase') btn.textContent = en ? 'Chase' : '追尾';
+    });
     if (instSpdLbl) instSpdLbl.textContent = en ? 'SPD' : '速度';
     if (instHdgLbl) instHdgLbl.textContent = en ? 'HDG' : '方位';
     if (instAltLbl) instAltLbl.textContent = en ? 'ALT' : '高度';
@@ -2654,6 +2738,7 @@ export async function startHome(driver?: SceneDriver) {
               birdBrakeBtn?.hidden ? null : rectOf(birdBrakeBtn),
               flightApproachHud?.hidden ? null : rectOf(flightApproachHud),
               flightTouchdownCard?.hidden ? null : rectOf(flightTouchdownCard),
+              flightReplayBar?.hidden ? null : rectOf(flightReplayBar),
               eagleBadge?.hidden ? null : rectOf(eagleBadge),
               card.hidden ? null : rectOf(card),
               spotCard.hidden ? null : rectOf(spotCard),
@@ -3383,6 +3468,10 @@ export async function startHome(driver?: SceneDriver) {
         setSkyOpen(false);
         return;
       }
+      if (lastFlightSnap?.replay?.active) {
+        demo?.stopAirlinerReplay();
+        return;
+      }
       demo?.setBirdFlight(false, true);
       return;
     }
@@ -3651,6 +3740,70 @@ export async function startHome(driver?: SceneDriver) {
     const next = !(lastFlightSnap?.assistEnabled ?? false);
     demo?.setAirlinerAssist(next);
     if (e.detail > 0) airlinerAssistBtn.blur();
+  });
+  airlinerReplayBtn?.addEventListener('click', (e) => {
+    demo?.startAirlinerReplay();
+    if (e.detail > 0) airlinerReplayBtn.blur();
+  });
+  airlinerReplayOpenBtn?.addEventListener('click', (e) => {
+    demo?.startAirlinerReplay({ cameraMode: 'spotter', startBeforeTouchdownSec: 10 });
+    if (e.detail > 0) airlinerReplayOpenBtn.blur();
+  });
+  airlinerRetry30Btn?.addEventListener('click', (e) => {
+    demo?.retryAirlinerSecondsAgo(30);
+    if (e.detail > 0) airlinerRetry30Btn.blur();
+  });
+  replayPlayBtn?.addEventListener('click', (e) => {
+    const paused = Boolean(lastFlightSnap?.replay?.paused);
+    demo?.setAirlinerReplayPaused(!paused);
+    if (e.detail > 0) replayPlayBtn.blur();
+  });
+  replaySpeedBtn?.addEventListener('click', (e) => {
+    const cur = lastFlightSnap?.replay?.speedMult ?? 1;
+    const idx = REPLAY_SPEED_CYCLE.findIndex((s) => Math.abs(s - cur) < 0.05);
+    const next = REPLAY_SPEED_CYCLE[(idx + 1) % REPLAY_SPEED_CYCLE.length];
+    demo?.setAirlinerReplaySpeed(next);
+    if (e.detail > 0) replaySpeedBtn.blur();
+  });
+  const endReplayScrub = () => {
+    if (!replayScrubbing) return;
+    replayScrubbing = false;
+    replayScrubInput?.blur();
+  };
+  replayScrubInput?.addEventListener('pointerdown', () => { replayScrubbing = true; });
+  replayScrubInput?.addEventListener('input', () => {
+    const dur = lastFlightSnap?.replay?.durationSec ?? 0;
+    if (dur <= 0) return;
+    const ratio = Number(replayScrubInput.value) / 1000;
+    demo?.setAirlinerReplayPaused(true);
+    demo?.seekAirlinerReplay(ratio * dur);
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur', 'change']) {
+    replayScrubInput?.addEventListener(ev, endReplayScrub);
+  }
+  window.addEventListener('pointerup', endReplayScrub);
+  window.addEventListener('pointercancel', endReplayScrub);
+  replayCamBtns.forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      const m = btn.dataset.replayCam;
+      if (m === 'chase' || m === 'cockpit' || m === 'wing' || m === 'flyby' || m === 'spotter') {
+        demo?.setAirlinerCameraMode(m);
+      }
+      if (e.detail > 0) btn.blur();
+    });
+  });
+  replayPhotoBtn?.addEventListener('click', (e) => {
+    demo?.setAirlinerReplayPaused(true);
+    setCameraMode(true);
+    if (e.detail > 0) replayPhotoBtn.blur();
+  });
+  replayRetry30Btn?.addEventListener('click', (e) => {
+    demo?.retryAirlinerSecondsAgo(30);
+    if (e.detail > 0) replayRetry30Btn.blur();
+  });
+  replayExitBtn?.addEventListener('click', (e) => {
+    demo?.stopAirlinerReplay();
+    if (e.detail > 0) replayExitBtn.blur();
   });
   if (birdBoostBtn) {
     const releaseBoost = (e?: Event) => {
@@ -4855,7 +5008,8 @@ export async function startHome(driver?: SceneDriver) {
       const needHeroRect = isMobile || Boolean(creditEl) || approachVisible;
       const heroRect = needHeroRect ? hero.getBoundingClientRect() : null;
       const creditRect = creditEl && !isMobile ? creditEl.getBoundingClientRect() : null;
-      const birdHudRect = birdHud && !birdHud.hidden ? birdHud.getBoundingClientRect() : null;
+      const activeBottomHud = flightReplayBar && !flightReplayBar.hidden ? flightReplayBar : birdHud && !birdHud.hidden ? birdHud : null;
+      const birdHudRect = activeBottomHud ? activeBottomHud.getBoundingClientRect() : null;
       const birdHudH = birdHudRect ? Math.ceil(birdHudRect.height) : 0;
       const viewsRect = !isMobile && approachVisible && viewsEl ? viewsEl.getBoundingClientRect() : null;
       const spotNavRect = (isMobile || approachVisible) && spotNavEl ? spotNavEl.getBoundingClientRect() : null;
