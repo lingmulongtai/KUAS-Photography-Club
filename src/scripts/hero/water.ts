@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CLOUD_SHADOW_GLSL, ENV_GLSL, type Env } from './env';
+import { WATER_WAKE_GLSL } from './water-wake.ts';
 import type { Heightfield } from './heightfield';
 import { LINE, type LineFeature } from './lines-data';
 import { ROAD_GLSL } from './roads';
@@ -252,6 +253,7 @@ export function waterMaterial(
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${CLOUD_SHADOW_GLSL}
+      ${WATER_WAKE_GLSL}
       #ifdef WATER_ROAD_CUT
       ${ROAD_GLSL}
       uniform float uRoadCut;
@@ -467,6 +469,8 @@ export function waterMaterial(
           vec2 slope = river
             ? (axis * (localGrad.x * .58) + crosswind * (localGrad.y * 1.45)) * ripple
             : localGrad * ripple;
+          vec3 wake = evalWaterWake(q, uTime);
+          slope += wake.yz;
           vec3 n = normalize(vec3(slope.x, 1., slope.y));
 
           vec3 view = normalize(vWorld - cameraPosition);
@@ -489,7 +493,7 @@ export function waterMaterial(
           envRefl = blendPlanarReflection(envRefl, slope, distToCam, !lake && !river, planeY);
           col = mix(deep * ambient, envRefl, fres);
 
-          // Dual-lobe solar & lunar specular sparkle with unresolved wave roughness at range.
+          // Dual-lobe solar & lunar specular sparkle + golden sunrise/sunset water glitter path
           float sunDot = max(dot(rn, uSunDir), 0.);
           float moonDot = max(dot(rn, uMoonDir), 0.);
           float baseTight = lake ? 180. : river ? 120. : 240.;
@@ -498,8 +502,14 @@ export function waterMaterial(
           float broadGloss = mix(baseBroad, baseBroad * .65, unresolved);
           float tightGain = mix(1., .38, unresolved);
           float broadGain = mix(1., 1.25, unresolved);
-          col += uSunLight * sunSpark * (pow(sunDot, tight) * (1.15 * tightGain) + pow(sunDot, broadGloss) * (.095 * broadGain));
+          float lowSun = smoothstep(.34, .03, uSunDir.y) * smoothstep(-.03, .015, uSunDir.y);
+          float glitterPath = pow(sunDot, mix(250., 88., unresolved)) * (1.35 * lowSun * tightGain);
+          col += uSunLight * sunSpark * (pow(sunDot, tight) * (1.15 * tightGain) + pow(sunDot, broadGloss) * (.095 * broadGain) + glitterPath);
           col += uMoonLight * (pow(moonDot, tight) * (2.8 * tightGain) + pow(moonDot, broadGloss) * (.28 * broadGain));
+          if (wake.x > .005) {
+            vec3 wakeLit = vec3(.86, .91, .95) * (skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * directVis + uMoonLight * .65);
+            col = mix(col, wakeLit, wake.x * .86);
+          }
         }
         #ifdef WATER_TIDAL_SEA
         // Single seaSurface call site prevents FXC from inlining two full copies of the sea shader.

@@ -54,6 +54,7 @@ import {
 } from './nationwide-tile-budget.ts';
 import { createFacadeSignageTexture } from './facade-signage.ts';
 import { STREET_LAMPS_GLSL } from './street-lamps-glsl.ts';
+import { WATER_WAKE_GLSL } from './water-wake.ts';
 import {
   HORIZON_CITY_COV_HALF_SPAN_M,
   buildHorizonCityInstances,
@@ -1602,6 +1603,7 @@ function createNationwideWaterMaterial(
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${WATER_WAKE_GLSL}
       uniform vec2 uOriginMod;
       uniform sampler2D uPlanarTex;
       uniform float uPlanarMix;
@@ -1637,6 +1639,8 @@ function createNationwideWaterMaterial(
           ? (1.0 - smoothstep(uPlanarTol * 0.3, uPlanarTol, abs(vWorld.y - uPlanarPlaneY)))
           : 0.0;
         vec2 slope = riverWaveGrad(q, drift, med, broad) * mix(0.10, 0.032, nearPlanar) * gust;
+        vec3 wake = evalWaterWake(vWorld.xz, uTime);
+        slope += wake.yz;
         vec3 n = normalize(vec3(slope.x, 1.0, slope.y));
         vec3 view = normalize(vWorld - cameraPosition);
         vec3 r = reflect(view, n);
@@ -1699,6 +1703,10 @@ function createNationwideWaterMaterial(
         float broadExp = mix(24.0, 16.0, unresolved);
         col += uSunLight * csh * (pow(sunDot, tight) * mix(0.55, 0.24, unresolved) + pow(sunDot, broadExp) * 0.065);
         col += uMoonLight * (pow(moonDot, tight) * mix(2.6, 1.1, unresolved) + pow(moonDot, broadExp) * 0.26);
+        if (wake.x > 0.005) {
+          vec3 wakeLit = vec3(0.86, 0.91, 0.95) * (ambient + uMoonLight * 0.65);
+          col = mix(col, wakeLit, wake.x * 0.86);
+        }
 
         gl_FragColor = vec4(applyHaze(col, vec3(0.0), vWorld), 1.0);
       }

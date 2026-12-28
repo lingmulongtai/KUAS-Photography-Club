@@ -36,6 +36,7 @@ import {
 } from './nationwide-tile-budget.ts';
 import { SHADOW_LAYER } from './shadow.ts';
 import { STREET_LAMPS_GLSL } from './street-lamps-glsl.ts';
+import { WATER_WAKE_GLSL } from './water-wake.ts';
 
 export type SceneEnv = Env;
 
@@ -414,6 +415,7 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
   ${ENV_GLSL}
   ${SHADOW_GLSL}
   ${STREET_LAMPS_GLSL}
+  ${WATER_WAKE_GLSL}
 
   // Exact periodic 2D hash / value noise / rotated analytical derivative noise so every procedural
   // detail on mod(vGridXZ, 2048.0) is C1-continuous across tile borders and 16,384 m origin rebases.
@@ -494,6 +496,8 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     float gustN = vnoiseP(q * (3.0 / 2048.0) + vec2(uTime * 0.014, -uTime * 0.01), 3.0);
     float gust = mix(0.58 + 0.68 * gustN, 0.48 + 0.42 * gustN, isInland);
     vec2 slope = seaWaveGrad(q, drift, fine, med, broad) * mix(0.11, 0.062, isInland) * gust;
+    vec3 wake = evalWaterWake(wp.xz, uTime);
+    slope += wake.yz;
     vec3 n = normalize(vec3(slope.x, 1.0, slope.y));
     vec3 view = normalize(wp - cameraPosition);
     vec3 r = reflect(view, n);
@@ -567,8 +571,15 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     float seaBroad = mix(mix(24.0, 28.0, isInland), 16.0, seaUnresolved);
     float seaTightGain = mix(1.0, 0.42, seaUnresolved);
     float seaBroadGain = mix(1.0, 1.2, seaUnresolved);
-    col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (1.15 * seaTightGain) + pow(sunDot, seaBroad) * (0.095 * seaBroadGain));
+    // Low-sun sunrise/sunset & moonlit glitter column across ocean/bay swells
+    float lowSun = smoothstep(0.36, 0.03, uSunDir.y) * smoothstep(-0.04, 0.015, uSunDir.y);
+    float glitterCol = pow(sunDot, mix(260.0, 86.0, seaUnresolved)) * (1.45 * lowSun * seaTightGain);
+    col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (1.15 * seaTightGain) + pow(sunDot, seaBroad) * (0.095 * seaBroadGain) + glitterCol);
     col += uMoonLight * (pow(moonDot, seaTight) * (2.8 * seaTightGain) + pow(moonDot, seaBroad) * (0.28 * seaBroadGain));
+    if (wake.x > 0.005) {
+      vec3 wakeLit = vec3(0.86, 0.91, 0.96) * (ambient + uMoonLight * 0.65);
+      col = mix(col, wakeLit, wake.x * 0.88);
+    }
     return col;
   }
 
