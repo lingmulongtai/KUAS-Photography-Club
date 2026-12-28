@@ -4,6 +4,7 @@ import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { HASH } from '../gl/shaders';
+import { RAINBOW_OPTICS_GLSL } from './sky-optics-glsl.ts';
 import { isLiveScene } from './task-yield';
 import {
   collectWarmupEntries,
@@ -468,6 +469,12 @@ const FinishShader = {
     uHasSunRays: { value: 0 },
     uRayRes: { value: new THREE.Vector2(1, 1) },
     uDepthJitterUv: { value: new THREE.Vector2(0, 0) },
+
+    uRainbow: { value: 0 },
+    uRainbowCloudGain: { value: 0.45 },
+    uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+    uSunLight: { value: new THREE.Color(1, 1, 1) },
+    uCameraRot: { value: new THREE.Matrix3() },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -478,6 +485,7 @@ const FinishShader = {
   `,
   fragmentShader: /* glsl */ `
     ${HASH}
+    ${RAINBOW_OPTICS_GLSL}
     uniform sampler2D tScene;
     uniform sampler2D tOverlay;
     uniform sampler2D tVolAtmo;
@@ -516,6 +524,12 @@ const FinishShader = {
     uniform float uHasSunRays;
     uniform vec2 uRayRes;
     uniform vec2 uDepthJitterUv;
+
+    uniform float uRainbow;
+    uniform float uRainbowCloudGain;
+    uniform vec3 uSunDir;
+    uniform vec3 uSunLight;
+    uniform mat3 uCameraRot;
     varying vec2 vUv;
 
     vec3 sanitizeHDR(vec3 v) {
@@ -749,11 +763,11 @@ const FinishShader = {
         : 1.0;
       vec3 hdr = c * casGain;
 
-      // 2. Linearize scene depth ONCE when volumetric atmosphere or sun rays need it
+      // 2. Linearize scene depth ONCE when volumetric atmosphere, sun rays, or depth-aware rainbow need it
       float rawDepth = 1.0;
       float centerDist = 1e9;
       float centerRayDepth = 1.0;
-      if (uHasSunRays > 0.5 || uHasVolAtmo > 0.5) {
+      if (uHasSunRays > 0.5 || uHasVolAtmo > 0.5 || uRainbow > 0.004) {
         rawDepth = textureLod(uSceneDepth, clamp(vUv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
         if (rawDepth < 0.99999) {
           centerDist = linearDistFromRaw(vUv, rawDepth);
@@ -777,6 +791,24 @@ const FinishShader = {
       // 4. Composite premultiplied cloud + bird overlay
       if (uHasOverlay > 0.5) {
         hdr = ov.rgb + hdr * (1.0 - ov.a);
+      }
+
+      // 4b. Depth-aware foreground rain-curtain rainbow (descends softly in front of distant misty hills
+      //     & dark rain clouds; zero cost when uRainbow <= 0.004 and zero double-draw on clear sky)
+      if (uRainbow > 0.004 && uSunDir.y > 0.015) {
+        float fgMask = rawDepth < 0.99999
+          ? smoothstep(1100.0, 5800.0, centerDist) * (1.0 - ov.a * 0.35)
+          : ov.a * uRainbowCloudGain;
+        if (fgMask > 0.005) {
+          vec4 vpR = uViewFromClip * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
+          vec3 vRay = vpR.xyz / max(abs(vpR.w), 1e-6);
+          vec3 wDir = uCameraRot * vRay;
+          float wLen2 = dot(wDir, wDir);
+          if (wLen2 > 1e-8) {
+            wDir *= inversesqrt(wLen2);
+            hdr = applyPhysicalRainbow(hdr, wDir, uSunDir, uSunLight, uRainbow, uTime, fgMask, 0.0);
+          }
+        }
       }
 
       // 5. Add half-res bloom directly (replaces full-res blendMaterial pass)
@@ -1628,6 +1660,8 @@ export function createPost(
     u.tScene.value = activeSceneTexture();
     u.uSceneDepth.value = sceneTarget.depthTexture ?? dummyDepthTex;
     (u.uViewFromClip.value as THREE.Matrix4).copy(camera.projectionMatrixInverse);
+    (u.uCameraRot.value as THREE.Matrix3).setFromMatrix4(camera.matrixWorld);
+    u.uRainbowCloudGain.value = birdOverlayPass.hasVisibleGroup() ? 0.0 : 0.45;
     u.uExposure.value = Number.isFinite(r.toneMappingExposure) ? r.toneMappingExposure : 1.0;
 
     u.tOverlay.value = hasOverlay && overlayTarget ? overlayTarget.texture : dummyZeroTex;
@@ -1695,6 +1729,7 @@ export function createPost(
       Boolean(starburst) ||
       Boolean(volAtmo && volAtmo.enabled) ||
       birdOverlayPass.hasVisibleGroup() ||
+      fusedFinalPass.uniforms.uRainbow.value > 0.004 ||
       bright.uniforms.uWhole.value < 1;
     sceneTarget.resolveDepthBuffer = needsDepth;
     sceneTarget.storeMultisampledDepthBuffer = false;
@@ -2148,6 +2183,9 @@ export function createPost(
     windStreaks: fusedFinalPass.uniforms.uWindStreaks,
     cloudVeil: fusedFinalPass.uniforms.uCloudVeil,
     filmLook: fusedFinalPass.uniforms.uFilmLook,
+    rainbow: fusedFinalPass.uniforms.uRainbow,
+    sunDir: fusedFinalPass.uniforms.uSunDir,
+    sunLight: fusedFinalPass.uniforms.uSunLight,
     setSize(w: number, h: number, dpr: number) {
       const targetW = Math.max(1, Math.floor(w * dpr));
       const targetH = Math.max(1, Math.floor(h * dpr));

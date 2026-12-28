@@ -4857,6 +4857,9 @@ export function createHero(
     env.uGlow.value.copy(look.glow).multiplyScalar(look.glowAmt * glowDim);
     const directSun = look.sunAmt * THREE.MathUtils.smoothstep(alt, -1.2, 1.2) * (1 + .18 * summerDay) * currentAtmo.sunDim;
     env.uSunLight.value.copy(look.sun).multiplyScalar(directSun);
+    post.rainbow.value = wetnessState.rainbow;
+    post.sunDir.value.copy(env.uSunDir.value);
+    post.sunLight.value.copy(env.uSunLight.value);
     landmarkLights.sun.updateMatrixWorld();
     lastDirectSun = directSun;
     env.uCloudShadowOn.value = directSun > 0 ? 1 : 0;
