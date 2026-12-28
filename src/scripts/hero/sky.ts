@@ -60,10 +60,10 @@ export function buildSkyDome(env: Env) {
       varying vec3 vDir;
       void main(){
         vec3 dir = normalize(vDir);
-        // Compute curved 10.5 km tropopause shell coords & screen-space footprint in uniform control flow
-        float rDot = ${SKY_EARTH_RADIUS_M.toFixed(1)} * max(dir.y, 0.01);
-        float tShell = sqrt(rDot * rDot + ${(2 * SKY_EARTH_RADIUS_M * SKY_CONTRAIL_ALT_M + SKY_CONTRAIL_ALT_M * SKY_CONTRAIL_ALT_M).toFixed(1)}) - rDot;
-        vec2 skyKm = (dir.xz * tShell) * 0.001;
+        // Compute curved 10.5 km tropopause shell coords in km via rationalized identity (zero FP32 cancellation / FP16 overflow)
+        float rDotKm = ${(SKY_EARTH_RADIUS_M * 0.001).toFixed(1)} * max(dir.y, 0.01);
+        float tShellKm = ${((2 * SKY_EARTH_RADIUS_M * SKY_CONTRAIL_ALT_M + SKY_CONTRAIL_ALT_M * SKY_CONTRAIL_ALT_M) * 1e-6).toFixed(2)} / (sqrt(rDotKm * rDotKm + ${((2 * SKY_EARTH_RADIUS_M * SKY_CONTRAIL_ALT_M + SKY_CONTRAIL_ALT_M * SKY_CONTRAIL_ALT_M) * 1e-6).toFixed(2)}) + rDotKm);
+        vec2 skyKm = dir.xz * tShellKm;
         float shellPx = max(length(dFdx(skyKm)), length(dFdy(skyKm)));
 
         vec3 c = skyBackground(dir);

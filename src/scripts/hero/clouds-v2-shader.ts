@@ -277,6 +277,9 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           bool tower = isStyle(3.) || isStyle(4.);
           float qualityScale = ${detail > 1 ? '1.0' : '1.45'};
           float nearStep = isStyle(4.) ? 16. : isStyle(3.) ? 13. : isStyle(5.) ? 9.0 : 9.5;
+          // Tighten near marching step slightly while passing directly through the cloud slab (before firstStep)
+          float inSlab = smoothstep(uBase - 45., uBase + 25., ro.y) * (1. - smoothstep(uTop - 25., uTop + 45., ro.y));
+          nearStep *= mix(1.0, .82, inSlab);
           float farStep = isStyle(4.) ? 68. : isStyle(3.) ? 62. : isStyle(5.) ? 48. : 58.;
           float minEmptyStep = (t1 - t0) / (tower ? 78. : 96.);
           float verticalCap = layerDepth / (float(uMarchSteps) * max(abs(rd.y), .14));
@@ -300,8 +303,9 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           float viewBack = clamp(-mu * .5 + .5, 0., 1.);
           // Hoist all ray-constant phase lobes, twilight tint weights & storm scalars outside the march loop
           // (saves 6 sqrt/div hg() evaluations on every occupied cloud sample -> strictly faster GPU shading!).
-          float ph0 = min(hg(mu, .84) * .34 + hg(mu, .52) * .44 + hg(mu, -.26) * .22, 3.6);
-          float ph1 = min(hg(mu, .36) * .68 + hg(mu, -.12) * .32, 2.4);
+          // Cap ph0 at 2.35 so backlit sunset rims stay luminous without tripping post-process starburst flares.
+          float ph0 = min(hg(mu, .84) * .32 + hg(mu, .52) * .46 + hg(mu, -.26) * .22, 2.35);
+          float ph1 = min(hg(mu, .36) * .68 + hg(mu, -.12) * .32, 2.2);
           float ph2 = min(hg(mu, .17) * .68 + hg(mu, -.06) * .32, 1.8);
           float storm = clamp(uStormDark, 0., 1.);
           float towerBoost = (isStyle(4.) ? 1.06 : isStyle(3.) ? .98 : isStyle(5.) ? .48 : .92) * mix(1., .30, storm);
@@ -309,24 +313,22 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           vec3 skyTintLo = mix(uHorizon, uZenith, .54);
           vec3 skyTintHi = mix(uHorizon, uZenith, .76);
           // Cloud Atlas 2.0 twilight coral/lavender + Neural Clouds daytime warm-crest / cool-hollow split
-          // (all hoisted once per pixel outside the raymarch loop -> zero per-step GPU cost)
+          // (all hoisted once per pixel outside the raymarch loop -> zero per-step GPU cost; luminance-balanced)
           float dayAiry = smoothstep(.10, .30, uSunDir.y) * (1. - storm * .85);
           float goldenAmt = smoothstep(-.03, .04, uSunDir.y) * (1. - smoothstep(.11, .26, uSunDir.y)) * (1. - storm * .75);
           float duskRoseAmt = smoothstep(-.06, .005, uSunDir.y) * (1. - smoothstep(.02, .11, uSunDir.y)) * (1. - storm * .75);
-          vec3 crestSunsetTint = mix(vec3(1.0), vec3(1.035, 1.015, .978), dayAiry);
-          crestSunsetTint = mix(crestSunsetTint, vec3(1.13, .91, .79), goldenAmt * .55);
-          crestSunsetTint = mix(crestSunsetTint, vec3(1.16, .74, .76), duskRoseAmt * .62);
+          vec3 crestSunsetTint = mix(vec3(1.0), vec3(1.03, 1.01, .978), dayAiry);
+          crestSunsetTint = mix(crestSunsetTint, vec3(1.05, .89, .78), goldenAmt * .58);
+          crestSunsetTint = mix(crestSunsetTint, vec3(1.06, .73, .76), duskRoseAmt * .64);
           vec3 shadowSunsetTint = mix(vec3(1.0), vec3(.93, .96, 1.045), dayAiry);
           shadowSunsetTint = mix(shadowSunsetTint, vec3(.84, .82, 1.08), max(goldenAmt * .45, duskRoseAmt * .72));
           // Cloud Lab frontal relief shoulder keeps cauliflower billow contrast crisp even with sun behind camera
           float frontRel = smoothstep(.05, .90, -mu);
-          // Above-cloud-sea detection: camera flying over the deck looking down onto sunlit cloud tops
+          // Above-cloud-sea detection: camera flying over the deck looking down onto sunlit cloud tops.
+          // Anchor aboveTroughCol to true scene zenith (day-only blue lift) so night cloud hollows never glow bright blue.
           float aboveSea = smoothstep(uBase + .45 * layerDepth, uTop + 80., ro.y) * (1. - smoothstep(-.10, .06, rd.y));
           float silverPhase = pow(clamp(mu * .5 + .5, 0., 1.), 3.0);
-          vec3 aboveTroughCol = mix(uZenith * .80 + vec3(.05, .10, .20), vec3(.12, .15, .24), uCity);
-          // Tighten near marching step slightly while passing directly through the cloud slab for smooth immersion
-          float inSlab = smoothstep(uBase - 45., uBase + 25., ro.y) * (1. - smoothstep(uTop - 25., uTop + 45., ro.y));
-          nearStep *= mix(1.0, .82, inSlab);
+          vec3 aboveTroughCol = uZenith * .72 + vec3(.03, .06, .12) * dayAiry;
 
           float emptyStride = useCeilings ? 2.6 : 3.2;
           #if DETAIL > 1

@@ -1586,12 +1586,12 @@ function createNationwideRibbonMaterial(
             float spacing = halfW >= 5.2 ? 28.0 : 26.0;
             float cellIdx = floor(along / spacing);
             float dAlong = (fract(along / spacing) - .5) * spacing;
-            float sideSign = fract(cellIdx * .5) < .25 ? 1.0 : -1.0;
+            float sideSign = mod(cellIdx, 2.0) < 0.5 ? 1.0 : -1.0;
             float dAcross = halfW >= 5.2 ? (abs(across) - lampX) : (across - sideSign * lampX);
 
             float rHeadX = max(.32, fwRib.x * .85);
             float rHeadY = max(.32, fwRib.y * .85);
-            float headGain = clamp((.32 * .32) / (rHeadX * rHeadY), .18, 1.0);
+            float headGain = clamp((.32 * .32) / (rHeadX * rHeadY), .02, 1.0);
             float nxH = dAcross / rHeadX;
             float nyH = dAlong / rHeadY;
             float lampHead = exp(-1.25 * (nxH * nxH + nyH * nyH)) * headGain;
@@ -1608,7 +1608,7 @@ function createNationwideRibbonMaterial(
               mix(vec3(1.0, .64, .24), vec3(1.0, .76, .38), poleVar * .5),
               arterialBias
             );
-            curbLamps = poleCol * (lampHead * .54 + lampPool * .065) * poleOn * curbLampFade;
+            curbLamps = poleCol * (lampHead * .46 + lampPool * .082) * poleOn * curbLampFade;
           }
 
           float wash = mix(0.004, 0.011, arterialBias);

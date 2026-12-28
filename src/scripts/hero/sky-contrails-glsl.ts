@@ -18,9 +18,12 @@ export const SKY_EARTH_RADIUS_M = 6_371_000;
 
 export const SKY_CONTRAILS_CIRRUS_GLSL = /* glsl */ `
   uniform float uCloudShadowCover;
+  uniform float uCloudShadowClear;
 
   /**
    * Evaluate one high-altitude cruising jet contrail corridor on the 10.5 km tropopause shell.
+   * Uses periodic along-track modulo with spanKm >= 440 km so contrails glide seamlessly edge-to-edge
+   * beyond the 295 km horizon with zero mid-sky wrap pop.
    * Returns vec2(contrailAlpha, jetSpecGlint).
    */
   vec2 evalContrailCorridor(
@@ -30,7 +33,6 @@ export const SKY_CONTRAILS_CIRRUS_GLSL = /* glsl */ `
     vec2 dir2,
     float speedKmS,
     float spanKm,
-    float startOffsetKm,
     float phaseKm,
     float trailLenKm,
     float seed
@@ -40,8 +42,7 @@ export const SKY_CONTRAILS_CIRRUS_GLSL = /* glsl */ `
     float along = dot(rel, dir2);
     float perp = dot(rel, right2);
 
-    float headS = mod(uTime * speedKmS + phaseKm, spanKm) + startOffsetKm;
-    float ageKm = headS - along;
+    float ageKm = mod(uTime * speedKmS + phaseKm - along + 0.35, spanKm) - 0.35;
 
     // Fast bounding early-out: skips ~97% of sky pixels with zero noise evaluations
     if (ageKm < -0.35 || ageKm > trailLenKm) return vec2(0.0);
@@ -105,90 +106,99 @@ export const SKY_CONTRAILS_CIRRUS_GLSL = /* glsl */ `
     // Immediate zero-ALU early-out below horizon or in deep moonless night
     float sunY = uSunDir.y;
     float moonY = uMoonDir.y;
-    if (dir.y <= 0.014 || (sunY < -0.078 && moonY < 0.12)) return baseSky;
+    if (dir.y <= 0.014 || (sunY < -0.092 && moonY < 0.12)) return baseSky;
 
     float rKm = length(skyKm);
     float horizonMask = smoothstep(0.014, 0.072, dir.y) * (1.0 - smoothstep(135.0, 295.0, rKm));
     if (horizonMask <= 0.002) return baseSky;
 
-    // Fade high-altitude streaks cleanly during heavy overcast / storm weather
-    float weatherClear = 1.0 - smoothstep(0.62, 0.90, clamp(uCloudShadowCover, 0.0, 1.0));
-    if (weatherClear <= 0.01) return baseSky;
+    // Fade high-altitude contrails & cirrus smoothly in rain / snow / storm / heavy overcast:
+    // cloud-weather.ts clamps cover <= 0.64 and drops clear to 0.04..0.18 in precipitation/storms.
+    float coverOpen = 1.0 - smoothstep(0.45, 0.59, clamp(uCloudShadowCover, 0.0, 1.0));
+    float clearOpen = smoothstep(0.10, 0.38, clamp(uCloudShadowClear, 0.0, 1.0));
+    float weatherClear = coverOpen * clearOpen;
+    if (weatherClear <= 0.005) return baseSky;
 
-    // 1. Tropopause fibrous cirrus & subtle undulatus wave bands (3 cheap vnoise taps)
-    vec2 cUv = mat2(0.88, -0.47, 0.47, 0.88) * (skyKm * 0.0115) + vec2(uTime * 0.00014, -uTime * 0.00007);
-    float cWarp = vnoise(cUv * 1.25 + vec2(3.1, 7.4)) - 0.5;
-    float cEnv = smoothstep(0.48, 0.82, vnoise(cUv * 0.56 + cWarp * 0.34 + vec2(11.3, 4.7)));
+    // 1. Delicate tropopause fibrous cirrus streaks (3 cheap vnoise taps; gentle wind feathering, no regular braid)
+    vec2 cUv = mat2(0.88, -0.47, 0.47, 0.88) * (skyKm * 0.0105) + vec2(uTime * 0.00014, -uTime * 0.00007);
+    float cWarp = vnoise(cUv * 1.15 + vec2(3.1, 7.4)) - 0.5;
+    float cEnv = smoothstep(0.50, 0.84, vnoise(cUv * 0.52 + cWarp * 0.38 + vec2(11.3, 4.7)));
     float cirrusA = 0.0;
     if (cEnv > 0.01) {
-      float fib = vnoise(vec2(cUv.x * 2.1 + cWarp * 0.85, cUv.y * 8.2 + cWarp * 1.45));
-      float undul = 0.5 + 0.5 * sin(cUv.y * 19.5 + cWarp * 4.8 + cUv.x * 1.6);
-      float streak = smoothstep(0.36, 0.84, fib * 0.72 + undul * 0.28);
+      float fib = vnoise(vec2(cUv.x * 1.85 + cWarp * 0.95, cUv.y * 7.6 + cWarp * 1.65));
+      float undul = 0.5 + 0.5 * sin(cUv.y * 9.5 + cWarp * 5.2 + cUv.x * 1.4);
+      float streak = smoothstep(0.42, 0.86, fib * 0.88 + undul * 0.12);
       // Damp sub-pixel cirrus ripples near horizon so there is zero shimmer
       float aaCirrus = 1.0 - smoothstep(0.32, 1.15, shellPx);
-      cirrusA = streak * cEnv * (0.20 * aaCirrus + 0.06) * horizonMask * weatherClear;
+      cirrusA = streak * cEnv * (0.15 * aaCirrus + 0.035) * horizonMask * weatherClear;
     }
 
-    // 2. Three staggered Japanese high-altitude jet contrail corridors (early-out skips ~97% of sky)
+    // 2. Three staggered Japanese high-altitude jet contrail corridors (early-out skips ~97% of sky; span >= 440 km)
+    // Corridor 1 frames the western Kyoto / Shogunzuka sky gracefully at ~12..22 deg elevation
     vec2 tr1 = evalContrailCorridor(
       skyKm, shellPx,
-      vec2(-34.0, -4.0), normalize(vec2(0.38, 0.925)),
-      0.24, 270.0, -95.0, 108.0, 122.0, 1.3
+      vec2(-46.0, -10.0), normalize(vec2(0.42, 0.907)),
+      0.23, 460.0, 56.0, 128.0, 1.3
     );
     vec2 tr2 = evalContrailCorridor(
       skyKm, shellPx,
       vec2(28.0, 14.0), normalize(vec2(-0.45, 0.893)),
-      0.21, 300.0, -110.0, 132.0, 128.0, 4.7
+      0.21, 480.0, 26.0, 132.0, 4.7
     );
     vec2 tr3 = evalContrailCorridor(
       skyKm, shellPx,
-      vec2(-4.0, -36.0), normalize(vec2(0.92, 0.39)),
-      0.22, 320.0, -120.0, 138.0, 125.0, 8.1
+      vec2(-6.0, -40.0), normalize(vec2(0.92, 0.39)),
+      0.22, 500.0, 34.0, 125.0, 8.1
     );
 
-    float contrailA = clamp(max(tr1.x, max(tr2.x * 0.88, tr3.x * 0.78)) * horizonMask * (0.28 + 0.72 * weatherClear), 0.0, 0.82);
+    float contrailA = clamp(max(tr1.x, max(tr2.x * 0.88, tr3.x * 0.78)) * horizonMask * weatherClear, 0.0, 0.82);
     float jetGlint = max(tr1.y, max(tr2.y, tr3.y)) * horizonMask * weatherClear;
 
     if (cirrusA <= 0.002 && contrailA <= 0.002 && jetGlint <= 0.002) return baseSky;
 
-    // 3. Physical 10.5 km ice-crystal solar lighting: crisp white day, radiant gold-coral-rose afterglow
+    // 3. Physical 10.5 km ice-crystal solar lighting: crisp white day, luminous rose-coral afterglow, zero dark stripes
     float mu = clamp(dot(dir, uSunDir), -1.0, 1.0);
     float oneMinusMu = max(0.0, 1.0 - mu);
-    float mieForward = exp(-oneMinusMu * 14.0) * 0.58 + exp(-oneMinusMu * 3.0) * 0.18;
+    float mieForward = exp(-oneMinusMu * 14.0) * 0.52 + exp(-oneMinusMu * 3.0) * 0.16;
 
-    float highSunVis = smoothstep(-0.072, 0.020, sunY);
-    float golden = smoothstep(-0.045, 0.025, sunY) * (1.0 - smoothstep(0.09, 0.26, sunY));
-    float roseAfterglow = smoothstep(-0.072, -0.015, sunY) * (1.0 - smoothstep(0.00, 0.075, sunY));
+    float highSunVis = smoothstep(-0.090, 0.015, sunY);
+    float golden = smoothstep(-0.055, 0.025, sunY) * (1.0 - smoothstep(0.09, 0.26, sunY));
+    float roseAfterglow = smoothstep(-0.090, -0.018, sunY) * (1.0 - smoothstep(0.005, 0.080, sunY));
+    float cloudSunLum = clamp(dot(uCloudLight, vec3(0.28, 0.52, 0.20)), 0.14, 1.22);
 
-    vec3 dayIce = vec3(0.95, 0.98, 1.02) * (0.82 + 0.24 * smoothstep(0.05, 0.45, sunY));
-    vec3 goldIce = vec3(1.16, 0.76, 0.44);
-    vec3 roseIce = vec3(1.02, 0.46, 0.50);
+    vec3 dayIce = vec3(0.95, 0.98, 1.02) * (0.82 + 0.22 * smoothstep(0.05, 0.45, sunY)) * cloudSunLum;
+    vec3 goldIce = vec3(1.16, 0.78, 0.48) * max(cloudSunLum, 0.46);
+    vec3 roseIce = vec3(1.12, 0.54, 0.52) * max(cloudSunLum, 0.42);
     vec3 sunIceCol = mix(dayIce, goldIce, golden * 0.78);
-    sunIceCol = mix(sunIceCol, roseIce, roseAfterglow * 0.82);
+    sunIceCol = mix(sunIceCol, roseIce, roseAfterglow * 0.84);
 
-    vec3 skyFill = mix(uHorizon, uZenith, 0.52) * 0.52;
-    vec3 directLit = sunIceCol * (0.76 + mieForward) * highSunVis;
-    // Gentle moonlight visibility on clear moonlit nights (stays dark on moonless starry nights)
-    float moonVis = smoothstep(0.10, 0.35, moonY) * smoothstep(0.15, 0.85, uCity) * (1.0 - highSunVis);
+    vec3 skyFill = mix(uHorizon, uZenith, 0.52) * 0.54;
+    vec3 directLit = sunIceCol * (0.78 + mieForward) * highSunVis;
+    // Gentle moonlight visibility on clear moonlit nights (matches moonY < 0.12 early-out with zero snap)
+    float moonVis = smoothstep(0.12, 0.35, moonY) * smoothstep(0.15, 0.85, uCity) * (1.0 - highSunVis);
     vec3 moonLit = uMoonLight * (0.45 + 0.35 * exp(-max(0.0, 1.0 - dot(dir, uMoonDir)) * 8.0)) * moonVis;
 
-    vec3 iceCol = directLit + skyFill * (0.28 + 0.45 * highSunVis) + moonLit;
+    // Smoothly extinguish opacity when neither high-altitude sun nor moon illuminates the 10.5 km shell
+    float litMask = smoothstep(0.0, 0.10, max(highSunVis, moonVis));
+    if (litMask <= 0.002) return baseSky;
+
+    // Optically thin sunlit ice crystals scatter light bright above the sky background — never paint dark stripes
+    vec3 iceCol = max(directLit + skyFill * (0.34 + 0.45 * highSunVis) + moonLit, baseSky * 1.02);
     // Subtle atmospheric horizon perspective blend so distant ends melt softly into haze
     float farMix = smoothstep(70.0, 260.0, rKm) * 0.52;
     iceCol = mix(iceCol, baseSky, farMix);
 
     vec3 outCol = baseSky;
     if (cirrusA > 0.002) {
-      // Cirrus catches warm rose/apricot slightly softer than fresh contrail cores
-      vec3 cirCol = mix(iceCol, iceCol * vec3(1.04, 0.94, 0.90), (golden + roseAfterglow) * 0.45);
-      outCol = mix(outCol, cirCol, cirrusA * mix(0.26, 0.95, max(highSunVis, moonVis * 0.55)));
+      vec3 cirCol = max(mix(iceCol, iceCol * vec3(1.04, 0.94, 0.90), (golden + roseAfterglow) * 0.45), baseSky * 1.01);
+      outCol = mix(outCol, cirCol, cirrusA * litMask * mix(0.35, 0.94, max(highSunVis, moonVis * 0.55)));
     }
     if (contrailA > 0.002) {
-      vec3 trailCol = iceCol * (1.04 + 0.14 * mieForward * highSunVis);
-      outCol = mix(outCol, trailCol, contrailA * mix(0.18, 0.96, max(highSunVis, moonVis * 0.45)));
+      vec3 trailCol = max(iceCol * (1.04 + 0.12 * mieForward * highSunVis), baseSky * 1.03);
+      outCol = mix(outCol, trailCol, contrailA * litMask * mix(0.28, 0.95, max(highSunVis, moonVis * 0.45)));
     }
     if (jetGlint > 0.005 && highSunVis > 0.05) {
-      outCol += sunIceCol * (jetGlint * 1.45 * highSunVis);
+      outCol += sunIceCol * (jetGlint * 1.35 * highSunVis);
     }
     return outCol;
   }
