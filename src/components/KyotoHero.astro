@@ -4560,8 +4560,27 @@ const kuasGalleryHref =
   .hero.is-replay .bird-hud,
   .hero.is-replay .bird-boost-btn,
   .hero.is-replay .bird-brake-btn,
-  .hero.is-replay .flight-touchdown-card {
+  .hero.is-replay .flight-touchdown-card,
+  .hero.is-replay .sky-toggle,
+  .hero.is-replay .spot-works-cta {
     display: none !important;
+  }
+  @media (max-width: 900px), (max-height: 500px) {
+    .flight-replay-bar {
+      bottom: max(10px, env(safe-area-inset-bottom, 0px) + 6px);
+      padding: 7px 10px;
+      gap: 5px;
+    }
+    .flight-replay-row--cams {
+      justify-content: center;
+      gap: 6px;
+    }
+  }
+  @media (max-width: 480px) {
+    .flight-airliner-row--sys {
+      flex-wrap: wrap;
+      justify-content: center;
+    }
   }
   .bird-speed {
     display: inline-flex;

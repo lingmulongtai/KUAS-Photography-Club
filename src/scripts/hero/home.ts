@@ -2738,6 +2738,7 @@ export async function startHome(driver?: SceneDriver) {
               birdBrakeBtn?.hidden ? null : rectOf(birdBrakeBtn),
               flightApproachHud?.hidden ? null : rectOf(flightApproachHud),
               flightTouchdownCard?.hidden ? null : rectOf(flightTouchdownCard),
+              flightReplayBar?.hidden ? null : rectOf(flightReplayBar),
               eagleBadge?.hidden ? null : rectOf(eagleBadge),
               card.hidden ? null : rectOf(card),
               spotCard.hidden ? null : rectOf(spotCard),
@@ -3467,6 +3468,10 @@ export async function startHome(driver?: SceneDriver) {
         setSkyOpen(false);
         return;
       }
+      if (lastFlightSnap?.replay?.active) {
+        demo?.stopAirlinerReplay();
+        return;
+      }
       demo?.setBirdFlight(false, true);
       return;
     }
@@ -3760,6 +3765,11 @@ export async function startHome(driver?: SceneDriver) {
     demo?.setAirlinerReplaySpeed(next);
     if (e.detail > 0) replaySpeedBtn.blur();
   });
+  const endReplayScrub = () => {
+    if (!replayScrubbing) return;
+    replayScrubbing = false;
+    replayScrubInput?.blur();
+  };
   replayScrubInput?.addEventListener('pointerdown', () => { replayScrubbing = true; });
   replayScrubInput?.addEventListener('input', () => {
     const dur = lastFlightSnap?.replay?.durationSec ?? 0;
@@ -3768,8 +3778,11 @@ export async function startHome(driver?: SceneDriver) {
     demo?.setAirlinerReplayPaused(true);
     demo?.seekAirlinerReplay(ratio * dur);
   });
-  replayScrubInput?.addEventListener('pointerup', () => { replayScrubbing = false; replayScrubInput.blur(); });
-  replayScrubInput?.addEventListener('change', () => { replayScrubbing = false; replayScrubInput.blur(); });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur', 'change']) {
+    replayScrubInput?.addEventListener(ev, endReplayScrub);
+  }
+  window.addEventListener('pointerup', endReplayScrub);
+  window.addEventListener('pointercancel', endReplayScrub);
   replayCamBtns.forEach((btn) => {
     btn.addEventListener('click', (e) => {
       const m = btn.dataset.replayCam;
@@ -4995,7 +5008,8 @@ export async function startHome(driver?: SceneDriver) {
       const needHeroRect = isMobile || Boolean(creditEl) || approachVisible;
       const heroRect = needHeroRect ? hero.getBoundingClientRect() : null;
       const creditRect = creditEl && !isMobile ? creditEl.getBoundingClientRect() : null;
-      const birdHudRect = birdHud && !birdHud.hidden ? birdHud.getBoundingClientRect() : null;
+      const activeBottomHud = flightReplayBar && !flightReplayBar.hidden ? flightReplayBar : birdHud && !birdHud.hidden ? birdHud : null;
+      const birdHudRect = activeBottomHud ? activeBottomHud.getBoundingClientRect() : null;
       const birdHudH = birdHudRect ? Math.ceil(birdHudRect.height) : 0;
       const viewsRect = !isMobile && approachVisible && viewsEl ? viewsEl.getBoundingClientRect() : null;
       const spotNavRect = (isMobile || approachVisible) && spotNavEl ? spotNavEl.getBoundingClientRect() : null;

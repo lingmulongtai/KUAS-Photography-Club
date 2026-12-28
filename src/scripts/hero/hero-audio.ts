@@ -3416,22 +3416,26 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
         planePanner?.pan.setTargetAtTime(ap.pan, now, 0.08);
 
         // Rhythmic concrete runway expansion-joint bogie thumps during takeoff roll & rollout
-        if (ap.runwayJointGain > 0.002 && ap.runwayJointIntervalSec > 0 && now >= nextRunwayJointAt) {
-          nextRunwayJointAt = now + ap.runwayJointIntervalSec;
-          if (canScheduleOneShot() && masterGain) {
-            playNoiseBurst({
-              pink: true,
-              dur: 0.048,
-              gain: ap.runwayJointGain,
-              filterType: 'lowpass',
-              startFreq: 118,
-              endFreq: 46,
-              q: 1.15,
-              attack: 0.004,
-              dest: planePanner ?? masterGain,
-              priority: 'sfx',
-            });
+        if (ap.runwayJointGain > 0.002 && ap.runwayJointIntervalSec > 0) {
+          if (now >= nextRunwayJointAt) {
+            nextRunwayJointAt = now + ap.runwayJointIntervalSec;
+            if (canScheduleOneShot() && masterGain) {
+              playNoiseBurst({
+                pink: true,
+                dur: 0.048,
+                gain: ap.runwayJointGain,
+                filterType: 'lowpass',
+                startFreq: 118,
+                endFreq: 46,
+                q: 1.15,
+                attack: 0.004,
+                dest: planePanner ?? masterGain,
+                priority: 'sfx',
+              });
+            }
           }
+        } else {
+          nextRunwayJointAt = 0;
         }
       }
 

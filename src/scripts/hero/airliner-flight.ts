@@ -2441,6 +2441,9 @@ export function stepAirlinerFlight(
       // Go-around cushion ONLY when landing gear is retracted: never clip fuselage into runway
       state.y = landDeckY + AIRLINER_GEAR_HEIGHT + 4.5;
       state.pitchDeg = Math.max(state.pitchDeg, 8);
+      state.flightPathPitchDeg = Math.max(state.flightPathPitchDeg ?? 0, 4.5);
+      state.pitchRateDeg = Math.max(0, state.pitchRateDeg ?? 0);
+      state.quat = quatFromYawPitchBank(state.yawDeg, state.pitchDeg, state.bankDeg);
       state.throttle = Math.max(state.throttle, 0.9);
       state.gearDown = true;
       vy = Math.max(3.5, Math.abs(vy) * 0.4);
@@ -2509,14 +2512,21 @@ export function stepAirlinerFlight(
                 const targetYaw = wrapAngle360(Math.atan2(escapeX, -escapeZ) / RAD);
                 const yawErr = wrapAngle180(targetYaw - state.yawDeg);
                 state.yawDeg = wrapAngle360(state.yawDeg + yawErr * (1 - Math.exp(-(6 + 12 * inward) * dt)));
+                state.flightPathYawDeg = state.yawDeg;
                 state.speed = Math.max(AIRLINER_STALL_CLEAN + 2, state.speed * clamp(1 - inward * 0.16, 0.82, 0.98));
                 state.pitchDeg = Math.max(state.pitchDeg, 4.5);
+                state.flightPathPitchDeg = Math.max(state.flightPathPitchDeg ?? 0, 2.5);
+                state.pitchRateDeg = Math.max(0, state.pitchRateDeg ?? 0);
+                state.quat = quatFromYawPitchBank(state.yawDeg, state.pitchDeg, state.bankDeg);
                 state.collisionBump = Math.max(state.collisionBump ?? 0, clamp(inward, 0.2, 1));
               }
             }
           }
           if (colRes.hitTop) {
             state.pitchDeg = Math.max(state.pitchDeg, 5.5);
+            state.flightPathPitchDeg = Math.max(state.flightPathPitchDeg ?? 0, 3.0);
+            state.pitchRateDeg = Math.max(0, state.pitchRateDeg ?? 0);
+            state.quat = quatFromYawPitchBank(state.yawDeg, state.pitchDeg, state.bankDeg);
             vy = Math.max(0, vy);
             state.collisionBump = Math.max(state.collisionBump ?? 0, 0.25);
           }
@@ -2547,6 +2557,8 @@ export function stepAirlinerFlight(
         if (state.pitchDeg < 4 || (isValidQuat(state.quat) && airlinerBasisFromQuat(state.quat).up.y < 0)) {
           state.pitchDeg = Math.max(4, state.pitchDeg);
           state.bankDeg = clamp(state.bankDeg, -25, 25);
+          state.flightPathPitchDeg = Math.max(state.flightPathPitchDeg ?? 0, 2.5);
+          state.pitchRateDeg = Math.max(0, state.pitchRateDeg ?? 0);
           state.quat = quatFromYawPitchBank(state.yawDeg, state.pitchDeg, state.bankDeg);
         }
         vy = Math.max(0, vy);
@@ -2571,14 +2583,21 @@ export function stepAirlinerFlight(
   return { state, guidance: gAfter };
 }
 
-/** Adjust free 360° orbit offset around the airliner (works in `chase` and subtly looks around in `wing`). */
+/** Adjust free 360° orbit offset around the airliner (full 360° in `chase`, clamped window look in `wing`). */
 export function orbitAirlinerChaseCamera(
   cam: AirlinerChaseCameraState,
   dYawDeg: number,
   dPitchDeg: number,
+  cameraMode: AirlinerCameraMode = 'chase',
 ): void {
   if (!Number.isFinite(dYawDeg) || !Number.isFinite(dPitchDeg)) return;
+  if (cameraMode !== 'chase' && cameraMode !== 'wing') return;
   cam.orbitReturning = false;
+  if (cameraMode === 'wing') {
+    cam.orbitYawDeg = clamp((cam.orbitYawDeg ?? 0) + dYawDeg, -36, 36);
+    cam.orbitPitchDeg = clamp((cam.orbitPitchDeg ?? 0) + dPitchDeg, -22, 22);
+    return;
+  }
   cam.orbitYawDeg = wrapAngle180((cam.orbitYawDeg ?? 0) + dYawDeg);
   cam.orbitPitchDeg = clamp((cam.orbitPitchDeg ?? 0) + dPitchDeg, -38, 68);
 }
@@ -2725,53 +2744,59 @@ export function computeAirlinerCameraTarget(
   }
 
   const effDist = chaseDist * clamp(orbitDistScale, 0.55, 2.2);
-  const freeOrbiting = Math.abs(orbitYawDeg) > 0.05 || Math.abs(orbitPitchDeg) > 0.05;
-  if (freeOrbiting) {
-    const azRad = wrapAngle360(camYawDeg + orbitYawDeg) * RAD;
-    const elRad = clamp(11 + orbitPitchDeg, -32, 72) * RAD;
-    const cosEl = Math.cos(elRad);
-    // Offset behind azimuth (so orbitYawDeg = 0 sits behind tail, ±180 sits ahead looking back at nose)
-    const offX = -Math.sin(azRad) * cosEl * effDist;
-    const offZ = Math.cos(azRad) * cosEl * effDist;
-    const offY = Math.sin(elRad) * effDist;
-    const rawX = plane.x + offX / sx;
-    const rawZ = plane.z + offZ / sy;
-    const floorCam = surfaceHeight(rawX, rawZ);
-    const rawY = Math.max(floorCam + 5.5, plane.y + 1.4 + offY);
-    return {
-      posX: rawX,
-      posY: rawY,
-      posZ: rawZ,
-      lookX: plane.x,
-      lookY: plane.y + 1.2,
-      lookZ: plane.z,
-      rollDeg: 0,
-    };
-  }
-
   const fwd = viewForward(camYawDeg, camPitchDeg);
   // Raise chase camera slightly during approach/rollout so the tailfin never blocks the runway ahead
   const approachLift =
     plane.phase === 'rollout' || plane.phase === 'stopped' || plane.phase === 'takeoff'
       ? 3.8
       : plane.gearDeploy * 3.0;
-  const rawX = plane.x - (fwd.x * effDist) / sx;
-  const rawZ = plane.z - (fwd.z * effDist) / sy;
-  const floorCam = surfaceHeight(rawX, rawZ);
-  const rawY = Math.max(floorCam + 6, plane.y - fwd.y * effDist + AIRLINER_CHASE_HEIGHT + approachLift);
-
+  const basePosX = plane.x - (fwd.x * effDist) / sx;
+  const basePosZ = plane.z - (fwd.z * effDist) / sy;
+  const basePosY = Math.max(surfaceHeight(basePosX, basePosZ) + 6, plane.y - fwd.y * effDist + AIRLINER_CHASE_HEIGHT + approachLift);
   const lookYaw = wrapAngle360(camYawDeg + wrapAngle180(plane.yawDeg - camYawDeg) * 0.72);
   const lookPitch = clamp(camPitchDeg + (plane.pitchDeg - camPitchDeg) * 0.45 - 1.2, -22, 10);
   const lookFwd = viewForward(lookYaw, lookPitch);
+  const baseLookX = plane.x + (lookFwd.x * AIRLINER_CHASE_LOOK_AHEAD) / sx;
+  const baseLookY = plane.y + lookFwd.y * AIRLINER_CHASE_LOOK_AHEAD + 1.5;
+  const baseLookZ = plane.z + (lookFwd.z * AIRLINER_CHASE_LOOK_AHEAD) / sy;
+  const baseRoll = Math.sin(plane.bankDeg * RAD) * (plane.assistEnabled ? 5.5 : 15);
+
+  const orbitMag = Math.hypot(orbitYawDeg, orbitPitchDeg);
+  if (orbitMag > 0.05) {
+    // Smoothly blend between tail-chase framing and centered 360° spherical orbit so starting/ending orbit never snaps
+    const obBlend = smooth01(orbitMag, 0, 12);
+    const azRad = wrapAngle360(camYawDeg + orbitYawDeg) * RAD;
+    const elRad = clamp(11 + orbitPitchDeg, -32, 72) * RAD;
+    const cosEl = Math.cos(elRad);
+    const offX = -Math.sin(azRad) * cosEl * effDist;
+    const offZ = Math.cos(azRad) * cosEl * effDist;
+    const offY = Math.sin(elRad) * effDist;
+    const orbX = plane.x + offX / sx;
+    const orbZ = plane.z + offZ / sy;
+    const orbY = Math.max(surfaceHeight(orbX, orbZ) + 5.5, plane.y + 1.4 + offY);
+    const posX = basePosX + (orbX - basePosX) * obBlend;
+    const posZ = basePosZ + (orbZ - basePosZ) * obBlend;
+    const posY = Math.max(surfaceHeight(posX, posZ) + 5.5, basePosY + (orbY - basePosY) * obBlend);
+    return {
+      posX,
+      posY,
+      posZ,
+      lookX: baseLookX + (plane.x - baseLookX) * obBlend,
+      lookY: baseLookY + (plane.y + 1.2 - baseLookY) * obBlend,
+      lookZ: baseLookZ + (plane.z - baseLookZ) * obBlend,
+      rollDeg: baseRoll * (1 - obBlend),
+    };
+  }
+
   return {
-    posX: rawX,
-    posY: rawY,
-    posZ: rawZ,
-    lookX: plane.x + (lookFwd.x * AIRLINER_CHASE_LOOK_AHEAD) / sx,
-    lookY: plane.y + lookFwd.y * AIRLINER_CHASE_LOOK_AHEAD + 1.5,
-    lookZ: plane.z + (lookFwd.z * AIRLINER_CHASE_LOOK_AHEAD) / sy,
+    posX: basePosX,
+    posY: basePosY,
+    posZ: basePosZ,
+    lookX: baseLookX,
+    lookY: baseLookY,
+    lookZ: baseLookZ,
     // Smooth sin(bank) horizon tilt in chase view: zero discontinuity when airliner rolls 360° past ±180°!
-    rollDeg: Math.sin(plane.bankDeg * RAD) * (plane.assistEnabled ? 5.5 : 15),
+    rollDeg: baseRoll,
   };
 }
 
@@ -2997,6 +3022,16 @@ export function stepAirlinerChaseCamera(
   };
   let externalTeleFov = 0;
   const isExternalFixedCam = plane.cameraMode === 'flyby' || plane.cameraMode === 'spotter';
+  const cameraModeChanged = cam.fixedCamMode !== undefined && cam.fixedCamMode !== plane.cameraMode;
+  const safeExternalFloor = (fx: number, fz: number) => Math.max(floorFn(fx, fz), surfaceHeight(fx, fz));
+  const resolveExternalAnchor = (fx: number, fy: number, fz: number) => {
+    const p = { x: fx, y: Math.max(safeExternalFloor(fx, fz) + 5.5, fy), z: fz };
+    if (collider) {
+      collider.resolveSphere(p, 2.4, { verticalRadius: 2.0 });
+      p.y = Math.max(safeExternalFloor(p.x, p.z) + 5.5, p.y);
+    }
+    return p;
+  };
 
   if (isExternalFixedCam) {
     const { sx, sy } = metricScaleAtZ(plane.z);
@@ -3034,10 +3069,10 @@ export function stepAirlinerChaseCamera(
           const fx = rwy.startX + (rwy.ux * spotAlong + rwy.rx * spotAcross) / rwy.sx;
           const fz = rwy.startZ + (rwy.uz * spotAlong + rwy.rz * spotAcross) / rwy.sy;
           const deckRef = guidance ? guidance.deckY : rwy.elevationM + rwy.deckOffset;
-          const fy = Math.max(deckRef + (alongM > 900 ? 9.0 : 7.5), floorFn(fx, fz) + 5.5);
-          cam.fixedCamX = fx;
-          cam.fixedCamY = fy;
-          cam.fixedCamZ = fz;
+          const anchored = resolveExternalAnchor(fx, deckRef + (alongM > 900 ? 9.0 : 7.5), fz);
+          cam.fixedCamX = anchored.x;
+          cam.fixedCamY = anchored.y;
+          cam.fixedCamZ = anchored.z;
           cam.fixedCamRunwayId = rwy.runwayId;
         }
       } else {
@@ -3058,10 +3093,10 @@ export function stepAirlinerChaseCamera(
           const sideM = 72 * side;
           const fx = plane.x + (fwdX * aheadM + rightX * sideM) / sx;
           const fz = plane.z + (fwdZ * aheadM + rightZ * sideM) / sy;
-          const fy = Math.max(floorFn(fx, fz) + 18, plane.y + 18);
-          cam.fixedCamX = fx;
-          cam.fixedCamY = fy;
-          cam.fixedCamZ = fz;
+          const anchored = resolveExternalAnchor(fx, Math.max(safeExternalFloor(fx, fz) + 18, plane.y + 18), fz);
+          cam.fixedCamX = anchored.x;
+          cam.fixedCamY = anchored.y;
+          cam.fixedCamZ = anchored.z;
           cam.fixedCamRunwayId = null;
         }
       }
@@ -3086,10 +3121,10 @@ export function stepAirlinerChaseCamera(
         const fx = plane.x + (fwdX * aheadM + rightX * sideM) / sx;
         const fz = plane.z + (fwdZ * aheadM + rightZ * sideM) / sy;
         const predY = plane.y + clamp(plane.vy * 1.4, -32, 32) + 10;
-        const fy = Math.max(floorFn(fx, fz) + 14, predY);
-        cam.fixedCamX = fx;
-        cam.fixedCamY = fy;
-        cam.fixedCamZ = fz;
+        const anchored = resolveExternalAnchor(fx, Math.max(safeExternalFloor(fx, fz) + 14, predY), fz);
+        cam.fixedCamX = anchored.x;
+        cam.fixedCamY = anchored.y;
+        cam.fixedCamZ = anchored.z;
         cam.fixedCamRunwayId = null;
       }
     }
@@ -3403,9 +3438,16 @@ export function stepAirlinerChaseCamera(
   cam.lookY = target.lookY + cam.entryLookOy + shakeLookY;
   cam.lookZ = target.lookZ + cam.entryLookOz + shakeLookZ;
 
-  cam.vx = (cam.x - prevX) / dt;
-  cam.vy = (cam.y - prevY) / dt;
-  cam.vz = (cam.z - prevZ) / dt;
+  // Stationary external cameras (flyby/spotter) have zero observer velocity even on anchor/leap frames so Doppler never inverts
+  if (isExternalFixedCam || cameraModeChanged) {
+    cam.vx = 0;
+    cam.vy = 0;
+    cam.vz = 0;
+  } else {
+    cam.vx = (cam.x - prevX) / dt;
+    cam.vy = (cam.y - prevY) / dt;
+    cam.vz = (cam.z - prevZ) / dt;
+  }
 
   const targetFov = reducedMotion || isCabinAttached
     ? 0

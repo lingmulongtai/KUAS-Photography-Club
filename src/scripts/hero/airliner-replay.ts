@@ -386,6 +386,8 @@ export function createAirlinerReplayRecorder(
       out.stallWarning = false;
       out.gearWarning = false;
       out.gpwsCalloutM = null;
+      out.cameraShake = 0;
+      out.collisionBump = 0;
 
       let crossedTouchdown = false;
       let crossedNoseTouchdown = false;

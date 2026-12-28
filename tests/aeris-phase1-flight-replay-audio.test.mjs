@@ -115,12 +115,18 @@ test('Phase 1-A: all 5 camera modes (chase/cockpit/wing/flyby/spotter) and 360-d
   assert.ok(spotAcross > 35 && spotAcross < 75, `spotter should sit cleanly off runway shoulder, across=${spotAcross.toFixed(1)}m`);
   assert.ok(cam.y >= flatGround() + 5, `spotter must stay safely above ground, y=${cam.y}`);
 
-  // 4. Flyby anchors ahead & abeam, stays stationary while plane flies past, and yields approaching -> receding Doppler
+  // 4. Flyby from chase transition: stationary observer has cam.v = 0 so approaching jet yields clean negative radialVel (zero teleport inversion!)
+  plane.cameraMode = 'chase';
+  stepAirlinerChaseCamera(cam, plane, 1 / 60, flatGround, false, flatGround, undefined, guidance);
   plane.cameraMode = 'flyby';
   stepAirlinerChaseCamera(cam, plane, 1 / 60, flatGround, false, flatGround, undefined, guidance);
+  assert.equal(cam.vx, 0, 'stationary flyby observer must zero cam.vx even on anchor/leap frame');
   const obsApproach = computeAirlinerAudioObserver(plane, cam);
   assert.ok(obsApproach.observerDistM > 80 && obsApproach.observerDistM < 320, `flyby dist=${obsApproach.observerDistM.toFixed(1)}m`);
-  assert.ok(obsApproach.radialVelMps < -20, `flyby must start ahead so jet is approaching, radialVel=${obsApproach.radialVelMps.toFixed(1)}`);
+  assert.ok(
+    obsApproach.radialVelMps < -20 && obsApproach.radialVelMps > -150,
+    `chase->flyby must yield realistic approaching Doppler radialVel, got ${obsApproach.radialVelMps.toFixed(1)}`,
+  );
 });
 
 test('Phase 1-B: 30s replay ring buffer prunes window, preserves touchdown event, Slerps slow-mo, and restores -30s retry', () => {
@@ -145,6 +151,8 @@ test('Phase 1-B: 30s replay ring buffer prunes window, preserves touchdown event
   // Playback across touchdown at 0.25x slow-motion detects crossing once and smoothly interpolates position/quat
   const out = createItamiApproachState(flatGround, 'itm-32L', 1800, true);
   out.cameraMode = 'spotter';
+  out.cameraShake = 0.85;
+  out.collisionBump = 0.9;
   let crossedCount = 0;
   const tStart = Math.max(range.startTime, range.latestTouchdownTime - 1.5);
   const tEnd = Math.min(range.endTime, range.latestTouchdownTime + 1.5);
@@ -153,6 +161,8 @@ test('Phase 1-B: 30s replay ring buffer prunes window, preserves touchdown event
     const res = rec.sampleAt(t, out, prevT);
     if (res.crossedTouchdown) crossedCount++;
     assert.equal(out.cameraMode, 'spotter', 'replay sampling must preserve user-chosen replay camera');
+    assert.equal(out.cameraShake, 0, 'replay sampling must clear cameraShake so paused viewfinder never shakes');
+    assert.equal(out.collisionBump, 0, 'replay sampling must clear collisionBump');
     const qLen = Math.hypot(...(out.quat ?? [0, 0, 0, 1]));
     assert.ok(Math.abs(qLen - 1) < 1e-3, 'Slerped quaternion must remain unit length');
     prevT = t;
