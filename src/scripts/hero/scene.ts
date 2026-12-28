@@ -66,6 +66,7 @@ import { inYogoLake } from './yogo-shoreline';
 import { inAirportClearing, AIRPORT_RUNWAYS, AIRPORTS_CATALOG, isKansaiAirport, metricScaleAtLat, resolveAirportLedgerElevation, resolveAirportMeta } from './airports-data';
 import { clampBudgetForMobile, clampEffectsForMobile, clampNationwideBudgetForMobile, createAdaptiveQuality, effectiveCarsHz, effectiveHorizonFar, nationwideBudgetForTier, shouldReloadAfterContextLoss, writeSustainedTier0, type QualityPreset, type QualityTier } from './adaptive-quality';
 import { createRenderOrigin, JAPAN_BOUNDS, renderToWorldX, renderToWorldZ, updateRenderOrigin, worldToRenderX, worldToRenderZ, type RenderOriginState } from './render-origin';
+import { createWaterWakeTracker } from './water-wake.ts';
 import { EXPLORE_CEILING } from './free-explore';
 import {
   FILM_LOOK_INDEX,
@@ -3840,6 +3841,8 @@ export function createHero(
     const retainedWarmupMaterials: THREE.Material[] = [];
     if (!coarse && renderer.extensions.has('KHR_parallel_shader_compile')) {
       schedulePostOpenUpgrade(async () => {
+        // Avoid competing for ANGLE/FXC shader compiler threads while navigating directly to a nationwide destination.
+        if (waitingForGround || !renderOrigin.inKansai || Boolean(nationwideLoad)) return;
         const [{ createRegionalGroundWarmupMesh }, { createRegionalCityWarmupMesh }] = await Promise.all([
           import('./regional-ground'),
           import('./regional-city'),
@@ -4935,6 +4938,18 @@ export function createHero(
   let birdFovResidual = 0;
   let birdCloudVeil = 0;
   let birdWindStreaks = 0;
+  const waterWake = createWaterWakeTracker(env);
+  const stepWaterWake = (wx: number, wz: number, y: number, speedMps: number, dtSec: number, enabled: boolean) => {
+    if (!enabled) {
+      waterWake.update(wx, wz, y + 100, 0, 0, false, dtSec);
+      return;
+    }
+    const overWater = renderOrigin.inKansai
+      ? Boolean(audioWaterTester?.(wx, wz))
+      : (nationwide?.ground.sampleWater(wx, wz) ?? 0) > 0.30;
+    const surfY = birdSurfaceAt(wx, wz);
+    waterWake.update(wx, wz, y, surfY, speedMps, overWater, dtSec);
+  };
   let airlinerMod: typeof import('./airliner-flight') | null = null;
   let airlinerState: AirlinerFlightState | null = null;
   let airlinerChase: AirlinerChaseCameraState | null = null;
@@ -7110,6 +7125,9 @@ export function createHero(
       post.cloudVeil.value = birdCloudVeil;
       mustPaint = true;
     }
+    if (!birdFlying && env.uWaterWakeActive.value > 0) {
+      waterWake.reset();
+    }
     if (rideCtrl?.active && rideSession) {
       orbitLift = null;
       nwEyeReseating = false;
@@ -7232,6 +7250,14 @@ export function createHero(
       // Drive live ICAO PAPI lights on the runways from exact airliner world position
       env.uPapiActive.value = 1;
       env.uPapiEye.value.set(airlinerState.x, airlinerState.y, airlinerState.z);
+      stepWaterWake(
+        airlinerState.x,
+        airlinerState.z,
+        airlinerState.y,
+        airlinerState.speed,
+        inputDt,
+        !reduced && adaptiveQuality.tier > 0 && airlinerState.phase !== 'stopped',
+      );
 
       birdWindStreaks *= Math.exp(-6 * inputDt);
       if (birdWindStreaks < 0.004) birdWindStreaks = 0;
@@ -7300,6 +7326,7 @@ export function createHero(
       orbitLift = null;
       nwEyeReseating = false;
       env.uPapiActive.value = 0;
+      if (env.uWaterWakeActive.value > 0) waterWake.reset();
       const pressed = (...codes: string[]) => (codes.some((code) => keys.has(code)) ? 1 : 0);
       const isTouchDrag = birdPointerSteer?.pointerType === 'touch' || birdPointerSteer?.pointerType === 'pen';
       const kbForward = pressed('KeyW', 'ArrowUp') - pressed('KeyS', 'ArrowDown');
@@ -7462,6 +7489,14 @@ export function createHero(
       lastTarget.set(birdChase.lookX, birdChase.lookY, birdChase.lookZ);
       const effectsAllowed = !reduced && adaptiveQuality.tier > 0;
       birdRig?.update(birdState, inputDt, birdSurfaceAt, reduced, camera.position, effectsAllowed ? 1 : 0, renderOrigin.sx, renderOrigin.sy);
+      stepWaterWake(
+        birdState.x,
+        birdState.z,
+        birdState.y,
+        birdState.speed,
+        inputDt,
+        effectsAllowed && birdState.phase !== 'landed',
+      );
 
       const targetStreaks = effectsAllowed && birdState.phase !== 'landed' && bf
         ? bf.computeWindStreakIntensity({
@@ -8259,6 +8294,7 @@ export function createHero(
     airlinerRig?.setVisible(false);
     catRig?.setVisible(false);
     env.uPapiActive.value = 0;
+    waterWake.reset();
     setNearPlane(handoverToExplore ? DEFAULT_NEAR : cityNearForView(VIEW, renderOrigin.inKansai));
     camera.up.set(0, 1, 0);
     freeRoll = 0;
@@ -9286,6 +9322,7 @@ export function createHero(
           mode = 'city';
           orbitLift = null;
           env.uHighlight.value = 1;
+          waterWake.reset();
           updateRenderOrigin(renderOrigin, wx, wz);
           syncRenderOriginGroups();
           adaptiveQuality.holdSettle(3.0);
@@ -10094,6 +10131,7 @@ export function createHero(
           cachedGroundStats.residentTiles > 0 ||
           cachedCityStats.residentCityTiles > 0 ||
           cachedCityStats.skylineTowers > 0 ||
+          (cachedCityStats.horizonInstances ?? 0) > 0 ||
           nationwide!.landmarks.getMountedIds().length > 0 ||
           nationwide!.airports.getMountedIds().length > 0 ||
           nationwide!.living.getStats().activeDrawCalls > 0;
@@ -10167,7 +10205,7 @@ export function createHero(
             nwFlightSpeedMps,
           );
           if (!nwZoneActive && renderOrigin.inKansai) {
-            if (cachedCityStats.residentCityTiles > 0 || cachedCityStats.skylineTowers > 0 || cachedCityStats.activeColliderSources > 0 || cachedCityStats.pendingRequests > 0) {
+            if (cachedCityStats.residentCityTiles > 0 || cachedCityStats.skylineTowers > 0 || (cachedCityStats.horizonInstances ?? 0) > 0 || cachedCityStats.activeColliderSources > 0 || cachedCityStats.pendingRequests > 0) {
               nationwide.city.drainForKansai();
             }
           } else {
@@ -10331,6 +10369,8 @@ export function createHero(
         catRig.group.position.set(0, 0, 0);
         catRig.group.updateMatrixWorld(true);
       }
+      // Project active water-skimming wake knots into final floating-origin GPU render space AFTER updateRenderOrigin()
+      waterWake.syncRenderOrigin(renderOrigin);
       try {
       clouds.prepareField(renderer,camera.position,!heroOpened);
       if (clouds.noiseRevision !== lastCloudNoiseRevision) {

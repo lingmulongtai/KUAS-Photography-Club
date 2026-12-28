@@ -1536,17 +1536,21 @@ ${allowDiscard ? `
           ao *= mix(.92, .74, awningMask);
           if (shopGlass > .001) {
             float shopOn = step(.22, fract(seed * 17.7 + bayId.x * .13));
-            vec3 glassCol = C_WIN_DAY + mix(uHorizon, uMid, .45) * (.04 * skyHint);
-            glassSpecMask = shopGlass * .95;
+            float lobbyDepth = clamp((f.y - .14) / .66, 0., 1.);
+            // Warm recessed 1F storefront interior (subtle ceiling light & lower counter depth)
+            vec3 interiorShop = mix(vec3(.078, .062, .048), C_WIN_DAY * .88, smoothstep(.25, .82, lobbyDepth));
+            vec3 glassCol = interiorShop + mix(uHorizon, uMid, .45) * (.052 * skyHint);
+            glassSpecMask = shopGlass * 1.05;
             if (uCity > .02 && shopOn > .5 && (shopGlass > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
-              glassCol = mix(glassCol, C_WIN_WARM, smoothstep(.05, .40, uCity));
-              signedEmit = shopOn * shopGlass * 1.10 * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
+              float shopCeil = mix(.78, 1.18, smoothstep(.42, .92, lobbyDepth));
+              glassCol = mix(glassCol, C_WIN_WARM * shopCeil, smoothstep(.05, .40, uCity));
+              signedEmit = shopOn * shopGlass * 1.12 * mix(.86, 1.12, lobbyDepth) * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
             }
             albedo = mix(albedo, glassCol, shopGlass);
             ao *= mix(1., f.y > .64 ? .48 : .60, shopGlass);
           }
         } else {
-          // Three shaft types: glazed grid, continuous ribbon and punched masonry.
+          // Three shaft types: glazed curtain-wall grid, continuous ribbon and punched masonry.
           float inset = .18 - .145 * curtain - .105 * ribbon;
           float sill = .30 - .15 * curtain - .04 * ribbon;
           float head = .84 + .11 * curtain;
@@ -1555,7 +1559,8 @@ ${allowDiscard ? `
           float valid = step(.45, vy) * (1. - crown) * (1. - recess);
           float winMask = mix(wx, 1. - 2. * inset, tinyX) * mix(wy, head - sill, tinyY);
           float mullion = (1. - smoothstep(.009, .023 + fwB.x, abs(f.x - .5))) * (1. - tinyX) * curtain;
-          winMask *= 1. - .84 * mullion;
+          float cwTransom = (1. - smoothstep(.018, .036 + fwB.y, abs(f.y - (sill + .02)))) * (1. - tinyY) * curtain;
+          winMask *= 1. - .84 * clamp(max(mullion, cwTransom * .85), 0., 1.);
           float midMask = smoothstep(.30, .95, max(tinyX, tinyY));
           if (midMask > 0.) {
             vec2 macro = macroFacade(g, fwB, curtain);
@@ -1565,8 +1570,25 @@ ${allowDiscard ? `
           winMask *= valid;
 
           if (winMask > .001) {
-            float paneJitter = 1. + (.24 * hash12(bayId + seed * 19.3) - .12) * (1. - midMask);
-            vec3 dayGlass = mix(C_WIN_DAY, baseWall * .56, curtain) * paneJitter + mix(uHorizon, uMid, .45) * (.045 * skyHint);
+            float roomHash = hash12(bayId + seed * 19.3);
+            float paneJitter = 1. + (.26 * roomHash - .13) * (1. - midMask);
+            float winNormY = clamp((f.y - sill) / max(head - sill, .01), 0., 1.);
+
+            // Fast analytic interior room depth: subtle parallax floor/ceiling slab + per-room venetian blinds
+            // (resolved only while individual panes are legible; zero extra draw calls, zero moire).
+            float roomDetail = (1. - midMask) * (1. - max(tinyX, tinyY));
+            float viewSlopeY = clamp((vWorld.y - cameraPosition.y) / max(length(vWorld.xz - cameraPosition.xz), 8.0), -.55, .55);
+            float roomY = clamp(winNormY + viewSlopeY * .20, 0., 1.);
+            float blindDrop = step(.48, fract(roomHash * 7.13)) * mix(.22, .68, fract(roomHash * 13.9));
+            float inBlind = smoothstep(1. - blindDrop - .04, 1. - blindDrop + .02, winNormY) * step(.01, blindDrop) * roomDetail;
+            float ceilBand = smoothstep(.76, .95, roomY) * roomDetail;
+            float floorShade = (1. - smoothstep(.05, .26, roomY)) * roomDetail;
+
+            vec3 dayGlass = mix(C_WIN_DAY, baseWall * .50, curtain) * paneJitter + mix(uHorizon, uMid, .45) * (.052 * skyHint);
+            // Daytime room interior: pale drawn blinds & subtle recessed ceiling/floor contrast inside glass panes
+            vec3 blindTone = mix(vec3(.24, .25, .26), vec3(.34, .32, .29), fract(roomHash * 11.7));
+            dayGlass = mix(dayGlass, blindTone, inBlind * mix(.42, .30, curtain));
+            dayGlass *= 1. - .18 * floorShade + .08 * ceilBand;
 
             float awake = step(.16, fract(seed * 5.31));
             float urbanTall = smoothstep(14., 38., H);
@@ -1576,12 +1598,14 @@ ${allowDiscard ? `
             vec2 k0 = vec2(exp2(floor(lod)), 1.);
             float litRoom = step(hash12(floor(bayId / k0) * vec2(1.7, 3.1) + seed * 31.3), rate);
             float coolOffice = ((abs(use - 4.) < .5 || urbanTall > .5) && hash12(bayId + seed * 4.7) > .52) ? 1. : 0.;
-            vec3 glowCol = mix(C_WIN_WARM, vec3(.95, .86, .74), coolOffice * .68);
+            vec3 glowCol = mix(C_WIN_WARM, vec3(.93, .90, .82), coolOffice * .72);
+            // Lit room interior parallax gradient: brighter ceiling troffer light bar, warm mid-room, shaded blinds
+            float roomLum = mix(1.0, (.78 + .42 * ceilBand - .18 * floorShade) * (1. - .38 * inBlind), roomDetail);
             vec3 glassCol = dayGlass;
-            glassSpecMask = winMask * mix(.92, 1.28, urbanTall) * (1. + .45 * curtain);
+            glassSpecMask = winMask * mix(.95, 1.38, urbanTall) * (1. + .52 * curtain) * (1. - .35 * inBlind);
             if (uCity > .02 && litRoom > .5 && (winMask > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
-              glassCol = mix(dayGlass, glowCol, smoothstep(.05, .40, uCity));
-              signedEmit = litRoom * winMask * 1.05 * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
+              glassCol = mix(dayGlass, glowCol * roomLum, smoothstep(.05, .40, uCity));
+              signedEmit = litRoom * winMask * 1.06 * roomLum * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
             }
             albedo = mix(albedo, glassCol, winMask);
             ao *= mix(1., mix(mix(f.y > .68 ? .46 : .58, .55, tinyY), .86, curtain), winMask);
@@ -1610,20 +1634,33 @@ ${allowDiscard ? `
     }
 
     vec3 col = shadeVoxelSurface(albedo, vWorld, shadeNormalW, shadeNormalL, shadeUv, ao, signedEmit, sh, shadeFw, shadeFwv);
-    if (glassSpecMask > .001 && uCity < .99) {
+    if (glassSpecMask > .001) {
       vec3 viewW = normalize(vWorld - cameraPosition);
       float ndotv = clamp(dot(-viewW, n), 0., 1.);
       float omv = 1. - ndotv;
       float omv2 = omv * omv;
-      float fres = .08 + .62 * (omv2 * omv2 * omv) + .12 * curtain;
+      float fres = .10 + .68 * (omv2 * omv2 * omv) + .14 * curtain;
       vec3 reflDir = reflect(viewW, n);
+      float reflElev = reflDir.y;
       reflDir.y = clamp(reflDir.y + .06, .01, 1.);
       vec3 rNorm = normalize(reflDir);
       vec3 skyRefl = skyColor(rNorm);
-      float sunGlint = pow(clamp(dot(rNorm, uSunDir), 0., 1.), mix(64., 46., curtain))
-                     * (.55 + .38 * curtain) * sh;
+      float dayKeep = 1. - uCity;
+      // Fast 1-octave reflected cloud band (skipped at full night to keep mobile ALU lean) & lower horizon bounce
+      if (dayKeep > .05 && uCloudShadowCover > .01) {
+        float cMask = smoothstep(.46, .78, vnoise(rNorm.xz / max(rNorm.y + .22, .22) * 1.9 + vec2(uTime * .002, 0.)))
+                    * smoothstep(.04, .30, rNorm.y);
+        skyRefl = mix(skyRefl, mix(uCloudLight * .92 + uHorizon * .24, uHorizon * .42, uCity), cMask * mix(.18, .42, clamp(uCloudShadowCover, 0., 1.)));
+      }
+      skyRefl = mix(skyRefl, uHorizon * .44 + vec3(.028, .034, .044), (1. - smoothstep(-.06, .05, reflElev)) * .52);
+      float sunGlint = dayKeep > .01
+                     ? pow(clamp(dot(rNorm, uSunDir), 0., 1.), mix(60., 40., curtain)) * (.58 + .44 * curtain) * sh * dayKeep
+                     : 0.;
+      float moonGlint = uCity > .01
+                      ? pow(clamp(dot(rNorm, uMoonDir), 0., 1.), 56.) * (.90 + .70 * curtain) * uCity
+                      : 0.;
       float tr = hazeTransmittance(vWorld);
-      col += (skyRefl * fres * .46 + uSunLight * sunGlint) * glassSpecMask * (1. - uCity) * tr;
+      col += (skyRefl * fres * mix(.22, .56, dayKeep) + uSunLight * sunGlint + uMoonLight * moonGlint) * glassSpecMask * tr;
     }
     gl_FragColor = vec4(col, 1.);
   }

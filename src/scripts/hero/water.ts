@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CLOUD_SHADOW_GLSL, ENV_GLSL, type Env } from './env';
+import { WATER_WAKE_GLSL } from './water-wake.ts';
 import type { Heightfield } from './heightfield';
 import { LINE, type LineFeature } from './lines-data';
 import { ROAD_GLSL } from './roads';
@@ -252,6 +253,7 @@ export function waterMaterial(
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${CLOUD_SHADOW_GLSL}
+      ${WATER_WAKE_GLSL}
       #ifdef WATER_ROAD_CUT
       ${ROAD_GLSL}
       uniform float uRoadCut;
@@ -355,7 +357,7 @@ export function waterMaterial(
       #ifdef WATER_TIDAL_SEA
       // Open-sea surface. Matches regional-ground.ts renderSea() bit-for-bit so Osaka Bay harbours,
       // the open sea and the tidal river reaches join with no visible seam.
-      vec3 seaSurface(vec2 q, float footprint, float planeY){
+      vec3 seaSurface(vec2 q, float footprint, float planeY, vec3 wake){
         const mat2 R1 = mat2(.80, -.60, .60, .80);
         const mat2 R2 = mat2(.54, .84, -.84, .54);
         float broad = 1. - smoothstep(2., 16., footprint);
@@ -372,7 +374,7 @@ export function waterMaterial(
           g += (vnoiseD(R1 * (q0 * .19) + drift * .78 + 24.1).yz * R1) * (.19 * .38 * med);
         }
         float gust = .58 + .68 * vnoise(q * .0012 + vec2(uTime * .014, -uTime * .01));
-        vec2 slope = g * .11 * gust;
+        vec2 slope = g * .11 * gust + wake.yz;
         vec3 n = normalize(vec3(slope.x, 1., slope.y));
         vec3 view = normalize(vWorld - cameraPosition);
         vec3 r = reflect(view, n);
@@ -413,8 +415,14 @@ export function waterMaterial(
         float seaBroad = mix(24., 16., seaUnresolved);
         float seaTightGain = mix(1., .42, seaUnresolved);
         float seaBroadGain = mix(1., 1.2, seaUnresolved);
-        col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (1.15 * seaTightGain) + pow(sunDot, seaBroad) * (.095 * seaBroadGain));
+        float lowSun = (1. - smoothstep(.03, .34, uSunDir.y)) * smoothstep(-.03, .015, uSunDir.y);
+        float glitterPath = pow(sunDot, mix(250., 88., seaUnresolved)) * (1.35 * lowSun * seaTightGain);
+        col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (1.15 * seaTightGain) + pow(sunDot, seaBroad) * (.095 * seaBroadGain) + glitterPath);
         col += uMoonLight * (pow(moonDot, seaTight) * (2.8 * seaTightGain) + pow(moonDot, seaBroad) * (.28 * seaBroadGain));
+        if (wake.x > .005) {
+          vec3 wakeLit = vec3(.86, .91, .95) * (ambient + uMoonLight * .65);
+          col = mix(col, wakeLit, wake.x * .86);
+        }
         return col;
       }
       #endif
@@ -435,6 +443,8 @@ export function waterMaterial(
         #endif
         bool lake = vWater.x > 1.5 && !baySea;
         bool river = vWater.x > .5 && !lake && !baySea;
+        // Single evalWaterWake call site avoids FXC duplicating the wake loop across river/lake and sea branches.
+        vec3 wake = evalWaterWake(q, uTime);
         vec3 col = vec3(0.);
         if (!baySea) {
           vec2 axis=normalize(vWater.yz),crosswind=vec2(-axis.y,axis.x);
@@ -467,6 +477,7 @@ export function waterMaterial(
           vec2 slope = river
             ? (axis * (localGrad.x * .58) + crosswind * (localGrad.y * 1.45)) * ripple
             : localGrad * ripple;
+          slope += wake.yz;
           vec3 n = normalize(vec3(slope.x, 1., slope.y));
 
           vec3 view = normalize(vWorld - cameraPosition);
@@ -489,7 +500,7 @@ export function waterMaterial(
           envRefl = blendPlanarReflection(envRefl, slope, distToCam, !lake && !river, planeY);
           col = mix(deep * ambient, envRefl, fres);
 
-          // Dual-lobe solar & lunar specular sparkle with unresolved wave roughness at range.
+          // Dual-lobe solar & lunar specular sparkle + golden sunrise/sunset water glitter path
           float sunDot = max(dot(rn, uSunDir), 0.);
           float moonDot = max(dot(rn, uMoonDir), 0.);
           float baseTight = lake ? 180. : river ? 120. : 240.;
@@ -498,13 +509,19 @@ export function waterMaterial(
           float broadGloss = mix(baseBroad, baseBroad * .65, unresolved);
           float tightGain = mix(1., .38, unresolved);
           float broadGain = mix(1., 1.25, unresolved);
-          col += uSunLight * sunSpark * (pow(sunDot, tight) * (1.15 * tightGain) + pow(sunDot, broadGloss) * (.095 * broadGain));
+          float lowSun = (1. - smoothstep(.03, .34, uSunDir.y)) * smoothstep(-.03, .015, uSunDir.y);
+          float glitterPath = pow(sunDot, mix(250., 88., unresolved)) * (1.35 * lowSun * tightGain);
+          col += uSunLight * sunSpark * (pow(sunDot, tight) * (1.15 * tightGain) + pow(sunDot, broadGloss) * (.095 * broadGain) + glitterPath);
           col += uMoonLight * (pow(moonDot, tight) * (2.8 * tightGain) + pow(moonDot, broadGloss) * (.28 * broadGain));
+          if (wake.x > .005) {
+            vec3 wakeLit = vec3(.86, .91, .95) * (skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * directVis + uMoonLight * .65);
+            col = mix(col, wakeLit, wake.x * .86);
+          }
         }
         #ifdef WATER_TIDAL_SEA
         // Single seaSurface call site prevents FXC from inlining two full copies of the sea shader.
         if (baySea || vTidal > .001) {
-          vec3 sea = seaSurface(q, footprint, planeY);
+          vec3 sea = seaSurface(q, footprint, planeY, wake);
           col = baySea ? sea : mix(col, sea, vTidal);
         }
         #endif

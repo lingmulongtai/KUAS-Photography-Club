@@ -52,23 +52,29 @@ const fragmentShader = /* glsl */ `
     float detail = billows(vPuff.xy * 6.2);
     float puff = billows(vPuff.xy * 15.0 + vec2(4.2, -7.1));
     float fine = cloudNoise(vPuff.xy * 32.0 - vec2(1.8, 5.4));
-    float heightField = vPuff.z * .38 + detail * .34 + puff * .20 + fine * .08;
-    float crest = smoothstep(.30, .72, heightField);
-    float ridge = smoothstep(.56, .84, heightField);
+    // Sculpted billowing cauliflower domes over recessed troughs (breaks flat wavy mist into puffy cloud tops)
+    float ridgePuff = 1. - abs(2. * puff - 1.);
+    float heightField = vPuff.z * .34 + detail * .32 + mix(puff, ridgePuff, .42) * .24 + fine * .10;
+    float crest = smoothstep(.28, .74, heightField);
+    float ridge = smoothstep(.54, .84, heightField);
+    float hollow = (1. - smoothstep(.18, .56, heightField));
     vec2 sun = uSunDir.xz / max(.1, length(uSunDir.xz));
-    float slopeLit = max(0., detail - billows(vPuff.xy * 6.2 - sun * .30));
-    float rim = max(0., puff - cloudNoise(vPuff.xy * 15.0 - sun * .46));
+    float slopeLit = max(0., detail - billows(vPuff.xy * 6.2 - sun * .34));
+    float rim = max(0., puff - cloudNoise(vPuff.xy * 15.0 - sun * .48));
     float day = smoothstep(-.13, .08, uSunDir.y);
-    float dawn = smoothstep(-.085, .015, uSunDir.y) * (1. - smoothstep(.08, .28, uSunDir.y));
-    vec3 shade = mix(vec3(.018,.026,.075), vec3(.34,.47,.66), day) + uSkyTop * .08;
-    vec3 light = mix(vec3(.10,.135,.26), vec3(.99,.97,.94), day) + uSunLight * .10;
-    shade = mix(shade, vec3(.42,.23,.29), dawn);
-    light = mix(light, vec3(1.0,.86,.60), dawn);
+    // Catch early pre-dawn alpenglow & golden sunrise/sunset warmth across billowing cloud tops
+    float dawn = smoothstep(-.125, .005, uSunDir.y) * (1. - smoothstep(.10, .30, uSunDir.y));
+    vec3 shade = mix(vec3(.024, .036, .095), vec3(.30, .44, .66), day) + uSkyTop * .10;
+    vec3 light = mix(vec3(.18, .20, .32), vec3(1.0, .98, .95), day) + uSunLight * .14;
+    shade = mix(shade, vec3(.36, .24, .34), dawn);
+    light = mix(light, vec3(1.0, .84, .58), dawn);
     vec3 color = mix(shade, light, crest);
-    color = mix(color, vec3(1.0,.95,.82), ridge * (.22 * day + .42 * dawn));
-    color += (slopeLit * 1.15 + rim * .65) * light * (.55 + 1.05 * dawn);
+    color = mix(color, shade * .72, hollow * (.26 + .18 * day));
+    color = mix(color, vec3(1.0, .95, .84), ridge * (.28 * day + .48 * dawn));
+    // Warm sunlit slope highlight + crisp backlit silver-gold cloud crest rim
+    color += (slopeLit * 1.38 + rim * .88) * light * (.62 + 1.18 * dawn);
     color = mix(color, uHorizon, .06 + .20 * (1. - edge));
-    float alpha = mix(.88, smoothstep(.20,.64, heightField), uLayer);
+    float alpha = mix(.90, smoothstep(.18, .62, heightField), uLayer);
     gl_FragColor = vec4(color, clamp(edge * alpha * uIntensity, 0., .99));
   }
 `;

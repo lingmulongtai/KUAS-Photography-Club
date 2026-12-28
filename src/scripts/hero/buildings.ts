@@ -614,10 +614,22 @@ export const BUILDING_FS = /* glsl */ `
         wall *= mix(1., macro.y, midMask * valid);
       }
 
-      // Per-pane & per-floor glass tint variation (distinct blue-teal, slate-grey, bronze-tinted towers).
-      float paneVar = mix(.85 + .30 * hash12(id + seed * 19.3), .92 + .16 * hash12(floor(id * vec2(.25, .5)) + seed * 13.7), tiny);
-      vec3 glassTint = mix(vec3(.022, .028, .036), wall * .46, curtain);
+      // Per-pane & per-floor glass tint variation + subtle recessed room depth & venetian blinds on close-up walls.
+      float roomHash = hash12(id + seed * 19.3);
+      float paneVar = mix(.85 + .30 * roomHash, .92 + .16 * hash12(floor(id * vec2(.25, .5)) + seed * 13.7), tiny);
+      float roomDetail = (1. - midMask) * (1. - max(tinyX, tinyY));
+      float blindDrop = step(.48, fract(roomHash * 7.13)) * mix(.22, .68, fract(roomHash * 13.9));
+      float winNormY = clamp((f.y - .20) / .72, 0., 1.);
+      float inBlind = smoothstep(1. - blindDrop - .04, 1. - blindDrop + .02, winNormY) * step(.01, blindDrop) * roomDetail * (wooden ? 0. : 1.);
+      float roomY = clamp(winNormY + clamp(v.y, -.45, .45) * .20, 0., 1.);
+      float ceilBand = smoothstep(.76, .95, roomY) * roomDetail;
+      float floorShade = (1. - smoothstep(.05, .26, roomY)) * roomDetail;
+
+      vec3 glassTint = mix(vec3(.022, .028, .036), wall * .44, curtain);
       vec3 glass = glassTint * paneVar;
+      vec3 blindTone = mix(vec3(.22, .23, .24), vec3(.32, .30, .27), fract(roomHash * 11.7));
+      glass = mix(glass, blindTone, inBlind * mix(.40, .28, curtain));
+      glass *= 1. - .18 * floorShade + .08 * ceilBand;
       glass *= 1. - .52 * head * (1. - curtain * .65);
       glass = mix(glass, wall * .52, mullion * (1. - curtain * .55));
       float paneCoverage = pane * mix(.68 - .16 * tiny, .88 - .10 * tiny, modernGlass);
@@ -650,9 +662,9 @@ export const BUILDING_FS = /* glsl */ `
         }
         // Direct specular reflection added after diffuse shading so curtain-wall & mid-rise windows genuinely mirror the sky & sun.
         float skyscraperBoost = 1. + .38 * smoothstep(46., 110., H) * modernGlass;
-        float reflAmt = mix(.06 + .24 * fresnel, .18 + .64 * fresnel, modernGlass) * paneCoverage * (1. - mullion * .7) * skyscraperBoost;
-        float sunGlint = pow(max(dot(rNorm, uSunDir), 0.), mix(90., 42., modernGlass)) * (.16 + .58 * modernGlass) * skyscraperBoost;
-        float moonGlint = pow(max(dot(rNorm, uMoonDir), 0.), 60.) * (1.1 + 1.8 * modernGlass);
+        float reflAmt = mix(.06 + .24 * fresnel, .20 + .66 * fresnel, modernGlass) * paneCoverage * (1. - mullion * .7) * (1. - .32 * inBlind) * skyscraperBoost;
+        float sunGlint = uCity < .99 ? pow(max(dot(rNorm, uSunDir), 0.), mix(86., 38., modernGlass)) * (.18 + .60 * modernGlass) * skyscraperBoost * (1. - uCity) : 0.;
+        float moonGlint = uCity > .01 ? pow(max(dot(rNorm, uMoonDir), 0.), 60.) * (1.1 + 1.8 * modernGlass) * uCity : 0.;
         specRefl = skyRefl * reflAmt * paneVar * mix(1., .86, tiny)
                  + (uSunLight * sunGlint + uMoonLight * moonGlint) * paneCoverage * (1. - mullion * .7) * sh;
       }
@@ -678,7 +690,8 @@ export const BUILDING_FS = /* glsl */ `
         float coolMix = ((use == 4. || urbanTall > .45) ? .68 : .18) * mix(step(.38, hash12(id + seed)), .58, tiny);
         float litPane = mix(pane, max(pane, .64 * valid), smoothstep(.18, .55, cells));
         float farBoost = 1. + .16 * smoothstep(.25, 1.2, cells) * (wooden ? .2 : .75);
-        emit += cityWindowRadiance(coolMix, wooden) * lit * litPane * (1. - mullion) * farBoost * .58;
+        float roomLum = mix(1.0, (.80 + .40 * ceilBand - .18 * floorShade) * (1. - .36 * inBlind), roomDetail);
+        emit += cityWindowRadiance(coolMix, wooden) * lit * litPane * (1. - mullion) * farBoost * roomLum * .58;
         // Street-level commercial shopfronts & hotel/office lobbies glow warmly along urban blocks.
         float groundFloor = 1. - smoothstep(floorH * 1.1 - fwWall.y, floorH * 1.1 + fwWall.y, vWall.y - .4);
         if (commercialFront) {

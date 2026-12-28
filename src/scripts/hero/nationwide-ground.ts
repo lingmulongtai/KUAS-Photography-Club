@@ -35,6 +35,8 @@ import {
   type TileFailureCounts,
 } from './nationwide-tile-budget.ts';
 import { SHADOW_LAYER } from './shadow.ts';
+import { STREET_LAMPS_GLSL } from './street-lamps-glsl.ts';
+import { WATER_WAKE_GLSL } from './water-wake.ts';
 
 export type SceneEnv = Env;
 
@@ -412,6 +414,8 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
 
   ${ENV_GLSL}
   ${SHADOW_GLSL}
+  ${STREET_LAMPS_GLSL}
+  ${WATER_WAKE_GLSL}
 
   // Exact periodic 2D hash / value noise / rotated analytical derivative noise so every procedural
   // detail on mod(vGridXZ, 2048.0) is C1-continuous across tile borders and 16,384 m origin rebases.
@@ -492,6 +496,8 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     float gustN = vnoiseP(q * (3.0 / 2048.0) + vec2(uTime * 0.014, -uTime * 0.01), 3.0);
     float gust = mix(0.58 + 0.68 * gustN, 0.48 + 0.42 * gustN, isInland);
     vec2 slope = seaWaveGrad(q, drift, fine, med, broad) * mix(0.11, 0.062, isInland) * gust;
+    vec3 wake = evalWaterWake(wp.xz, uTime);
+    slope += wake.yz;
     vec3 n = normalize(vec3(slope.x, 1.0, slope.y));
     vec3 view = normalize(wp - cameraPosition);
     vec3 r = reflect(view, n);
@@ -565,8 +571,15 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     float seaBroad = mix(mix(24.0, 28.0, isInland), 16.0, seaUnresolved);
     float seaTightGain = mix(1.0, 0.42, seaUnresolved);
     float seaBroadGain = mix(1.0, 1.2, seaUnresolved);
-    col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (1.15 * seaTightGain) + pow(sunDot, seaBroad) * (0.095 * seaBroadGain));
+    // Low-sun sunrise/sunset & moonlit glitter column across ocean/bay swells
+    float lowSun = (1.0 - smoothstep(0.03, 0.36, uSunDir.y)) * smoothstep(-0.04, 0.015, uSunDir.y);
+    float glitterCol = pow(sunDot, mix(260.0, 86.0, seaUnresolved)) * (1.45 * lowSun * seaTightGain);
+    col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (1.15 * seaTightGain) + pow(sunDot, seaBroad) * (0.095 * seaBroadGain) + glitterCol);
     col += uMoonLight * (pow(moonDot, seaTight) * (2.8 * seaTightGain) + pow(moonDot, seaBroad) * (0.28 * seaBroadGain));
+    if (wake.x > 0.005) {
+      vec3 wakeLit = vec3(0.86, 0.91, 0.96) * (ambient + uMoonLight * 0.65);
+      col = mix(col, wakeLit, wake.x * 0.88);
+    }
     return col;
   }
 
@@ -575,6 +588,7 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     vec3 geomN = normalize(vNormal);
     vec3 n = geomN;
     float sh = sunShadow(vWorld, geomN);
+    vec2 gridDx = dFdx(vGridXZ), gridDy = dFdy(vGridXZ);
     float groundFp = max(length(dFdx(vWorld.xz)), length(dFdy(vWorld.xz)));
     float fwy = fwidth(vElev);
     vec4 photoSample = texture2D(uBasePhoto, vUv);
@@ -930,19 +944,16 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
           float photoContrast = smoothstep(0.032, 0.17, abs(luma - loLuma)) * neutral * (1.0 - green);
           float brightCore = smoothstep(0.22, 0.50, luma) * neutral * (1.0 - green);
 
-          // Crisp jittered 16 m pinpoint streetlamps (16 divides 2048 exactly -> 128 cells, zero 2,048 m seam).
-          vec2 lampCell = q / 16.0;
-          vec2 lampId = mod(floor(lampCell), 128.0);
-          float lampSeed = hash12(lampId);
-          vec2 lampJitter = (hash22(lampId + 19.7) - 0.5) * 0.56;
-          vec2 lampAt = fract(lampCell) - 0.5 - lampJitter;
-          float sigma = max(0.055, groundFp / 22.0);
-          float lampDensity = mix(0.38, 0.60, clamp(brightCore + metro * 0.35, 0.0, 1.0));
-          float lampGlow = exp(-0.5 * dot(lampAt, lampAt) / (sigma * sigma)) * step(lampSeed, lampDensity);
-          float lampPeak = min(lampGlow * (0.018 / (sigma * sigma)), 2.8);
-          // Converge to the Gaussian's integrated cell energy once individual lamps are unresolved.
-          float lamps = mix(lampPeak, 0.1131 * lampDensity, smoothstep(0.11, 0.26, sigma));
-          lamps *= mix(photoContrast * 0.12, 1.0, smoothstep(300.0, 1400.0, dist));
+          // Single-pass Jacobian-filtered 2-octave pinpoint streetlamps + soft 7.5 m ground light pools
+          // evaluated on periodic mod(vGridXZ, 2048.0) with 16..256 m exact divisor octaves (zero seam, full float32 precision).
+          vec3 jacLamps = evalStreetLampsPeriodic(
+            q,
+            gridDx,
+            gridDy,
+            2048.0,
+            urban,
+            clamp(photoContrast * 0.72 + brightCore * 0.45 + metro * 0.30, 0.0, 1.0)
+          );
 
           // Organic domain-warped periodic Voronoi boulevards (winding urban arteries, zero orthogonal grid).
           vec2 pB = q * (6.0 / 2048.0);
@@ -955,18 +966,18 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
           float boulevard = exp(-pow(edgeDist / 0.068, 2.0)) * districtMask * (0.42 + 0.58 * photoUrban);
           float hub = smoothstep(0.42, 0.82, vnoiseP(q * (2.0 / 2048.0) + 2.1, 2.0));
 
-          float metroBoost = 1.0 + 0.30 * min(metro, 1.2);
-          float coolMix = clamp(step(0.68, lampSeed) * 0.48 + boulevard * 0.24 + brightCore * 0.28 + metro * 0.12, 0.0, 1.0);
+          float metroBoost = 1.0 + 0.34 * min(metro, 1.2);
+          float coolMix = clamp(boulevard * 0.30 + brightCore * 0.32 + metro * 0.16, 0.0, 1.0);
           vec3 warmCol = mix(vec3(1.0, 0.58, 0.24), vec3(1.0, 0.84, 0.62), coolMix);
-          float gain = mix(0.026, 0.062, smoothstep(500.0, 4200.0, dist));
-          float organicStructure = 0.22 * lamps * gain
-            + boulevard * 0.022
+          float gain = mix(0.088, 0.16, smoothstep(450.0, 4200.0, dist));
+          float organicStructure = boulevard * 0.024
             + photoContrast * 0.020
             + brightCore * 0.008
             + hub * 0.006
-            + metro * 0.005;
+            + metro * 0.006;
           float energy = (1.0 - exp(-organicStructure * urban * metroBoost * 2.4)) / 2.4;
-          emit = warmCol * energy * uCity * cityRamp * cityLightShimmer(vWorld);
+          vec3 lampEmit = jacLamps * (gain * (0.72 + 0.55 * boulevard) * metroBoost);
+          emit = (warmCol * energy + lampEmit) * uCity * cityRamp * cityLightShimmer(vWorld);
         }
       }
     }

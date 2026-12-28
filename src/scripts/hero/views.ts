@@ -589,7 +589,7 @@ const SPOT_SEARCH_ALIASES: Partial<Record<string, string>> = {
   fujiBenifuji: '本栖湖 紅富士 逆さ富士 千円札 1000円 Motosuko Benifuji reflection Fuji',
   fujiShinkansen: '新幹線 N700S 東海道 コスモス 静岡 Shinkansen bullet train cosmos Fuji',
   fujiUnkai: '雲海 朝焼け 御坂 甘利山 富士山 Unkai dawn sunrise Misaka Amari Fuji',
-  shibuya: '109 Scramble Hachiko ハチ公 渋谷 Tokyo 東京',
+  shibuya: '渋谷駅 109 Scramble Hachiko ハチ公 渋谷 Tokyo 東京 Shibuya Station',
   tokyoStation: '東京駅 丸の内 赤レンガ 行幸通り Marunouchi Red Brick Tokyo Station',
   shinjukuTocho: '新宿 東京都庁 都庁 西新宿 超高層ビル 丹下健三 Shinjuku Tokyo Metropolitan Government Tocho Skyscrapers',
   asakusa: '浅草 浅草寺 雷門 仲見世 五重塔 Sensoji Kaminarimon Nakamise Tokyo 東京',

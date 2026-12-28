@@ -1243,13 +1243,20 @@ function createWingtipTrailMaterial(env: Env, sceneDepth: BirdSceneDepthUniforms
       void main() {
         if (vAlpha < 0.005 || occludedBySceneDepth()) discard;
         float across = sin(clamp(vAcross, 0.0, 1.0) * 3.14159265);
-        float a = across * across * vAlpha * 0.30;
+        // Luminous ice-white aerodynamic vortex core framed by soft sky-cyan vapour edges
+        float acrossD = (vAcross - 0.5) * 4.4;
+        float core = exp(-(acrossD * acrossD));
+        float soft = across * across;
+        float a = (soft * 0.24 + core * 0.22) * vAlpha;
         if (a < 0.005) discard;
         float dayMix = smoothstep(-0.05, 0.12, uSunDir.y);
-        vec3 dayCol = mix(uHorizon, vec3(0.97, 0.98, 1.0), 0.72) * (0.95 + 0.35 * length(uSunLight));
-        vec3 nightCol = skyLight(vec3(0.0, 1.0, 0.0)) * 1.6 + vec3(0.95, 0.80, 0.60) * (0.22 * uCity);
+        float golden = smoothstep(-0.04, 0.04, uSunDir.y) * (1.0 - smoothstep(0.10, 0.28, uSunDir.y));
+        vec3 outerTint = mix(vec3(0.76, 0.90, 1.0), vec3(1.0, 0.88, 0.74), golden * 0.75);
+        vec3 coreTint = mix(vec3(0.96, 0.99, 1.0), vec3(1.0, 0.96, 0.90), golden * 0.5);
+        vec3 dayCol = mix(mix(uHorizon, outerTint, 0.68), coreTint, core * 0.72) * (0.98 + 0.34 * length(uSunLight));
+        vec3 nightCol = mix(skyLight(vec3(0.0, 1.0, 0.0)) * 1.65 + vec3(0.70, 0.86, 1.0) * 0.22, vec3(0.95, 0.82, 0.64) * (0.30 * uCity) + vec3(0.42, 0.56, 0.72), core * 0.55);
         vec3 col = clamp(mix(nightCol, dayCol, dayMix), 0.0, 3.0);
-        float outA = clamp(a, 0.0, 0.36);
+        float outA = clamp(a, 0.0, 0.44);
         gl_FragColor = vec4(col * outA, outA);
       }
     `,

@@ -116,7 +116,8 @@ test('nationwide ground shader hoists masks to VS, avoids Voronoi loops, uses Ga
     // 1 definition + 1 single call in main() = 2 occurrences
     assert.equal(horizonCalls, 2, `${label} fragment shader should define & call fadeHorizon() once (got ${horizonCalls})`);
     assert.match(fsSrc, /float\s+cityRamp\s*=\s*smoothstep\(/, `${label} must gate ground lights during dawn/twilight`);
-    assert.match(fsSrc, /float\s+sigma\s*=\s*max\(/, `${label} must use Gaussian pinpoint streetlamps`);
+    assert.match(fsSrc, /vec3\s+evalStreetLampsPeriodic\s*\(/, `${label} must include Jacobian-filtered periodic streetlamps`);
+    assert.match(fsSrc, /evalStreetLampsPeriodic\s*\(\s*q\s*,/, `${label} must evaluate periodic 2-octave streetlamps`);
   }
 });
 
