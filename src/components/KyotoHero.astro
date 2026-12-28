@@ -327,14 +327,25 @@ const kuasGalleryHref =
       <span class="camera-rule camera-rule--h2"></span>
       <span class="camera-reticle"></span>
     </div>
-    <div class="camera-readout num" data-camera-readout>35mm · f/2.8 · STD</div>
+    <div class="camera-readout num" data-camera-readout>35mm · f/8 · ±0.0 EV · STD</div>
     <p class="camera-toast" data-camera-toast role="status" aria-live="polite" hidden></p>
     <aside class="camera-dock" aria-label={en ? 'Camera viewfinder controls' : 'カメラ撮影コントロール'}>
       <div class="camera-group" role="group" aria-label={en ? 'Focal length' : '焦点距離'}>
-        <button type="button" class="camera-pill num" data-camera-focal="24" aria-pressed="false">24mm</button>
-        <button type="button" class="camera-pill num" data-camera-focal="35" aria-pressed="true">35mm</button>
-        <button type="button" class="camera-pill num" data-camera-focal="50" aria-pressed="false">50mm</button>
-        <button type="button" class="camera-pill num" data-camera-focal="85" aria-pressed="false">85mm</button>
+        <button type="button" class="camera-pill num" data-camera-focal="24" aria-pressed="false">24</button>
+        <button type="button" class="camera-pill num" data-camera-focal="35" aria-pressed="true">35</button>
+        <button type="button" class="camera-pill num" data-camera-focal="50" aria-pressed="false">50</button>
+        <button type="button" class="camera-pill num" data-camera-focal="85" aria-pressed="false">85</button>
+        <button type="button" class="camera-pill num" data-camera-focal="135" aria-pressed="false">135</button>
+        <button type="button" class="camera-pill num" data-camera-focal="200" aria-pressed="false">200mm</button>
+      </div>
+      <div class="camera-group camera-group--optics" role="group" aria-label={en ? 'Aperture, exposure and print frame' : '絞り・露出補正・EXIF枠'}>
+        <button type="button" class="camera-pill camera-pill--subtle num" data-camera-aperture title={en ? 'Aperture (controls starburst spikes)' : '絞り（光芒の強さを切替）'}>f/8</button>
+        <span class="camera-ev-step" role="group" aria-label={en ? 'Exposure compensation' : '露出補正'}>
+          <button type="button" class="camera-ev-btn num" data-camera-ev-down aria-label={en ? 'Decrease exposure' : '露出を下げる'}>−</button>
+          <button type="button" class="camera-ev-val num" data-camera-ev-reset title={en ? 'Reset EV to 0' : '露出補正を0に戻す'}>±0.0</button>
+          <button type="button" class="camera-ev-btn num" data-camera-ev-up aria-label={en ? 'Increase exposure' : '露出を上げる'}>+</button>
+        </span>
+        <button type="button" class="camera-pill camera-pill--subtle num" data-camera-frame aria-pressed="false" title={en ? 'Add EXIF gallery print border' : 'EXIFギャラリー枠付きで保存'}>EXIF</button>
       </div>
       <div class="camera-group" role="group" aria-label={en ? 'Film look' : 'フィルム表現'}>
         <button type="button" class="camera-pill" data-film-look="natural" aria-pressed="true">{en ? 'Std' : '標準'}</button>
@@ -5658,10 +5669,15 @@ const kuasGalleryHref =
   .camera-group {
     display: flex;
     align-items: center;
-    gap: 3px;
+    gap: 2px;
+  }
+  .camera-group--optics {
+    gap: 5px;
+    padding-left: 7px;
+    border-left: 1px solid rgba(255, 255, 255, 0.16);
   }
   .camera-pill {
-    padding: 5px 9px;
+    padding: 5px 8px;
     border-radius: 999px;
     border: 1px solid transparent;
     background: transparent;
@@ -5669,12 +5685,51 @@ const kuasGalleryHref =
     font: 600 11.5px/1 var(--body);
     cursor: pointer;
     white-space: nowrap;
-    transition: background 140ms ease, color 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
   }
-  .camera-pill:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+  .camera-pill--subtle {
+    border-color: rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.06);
+    color: rgba(248, 250, 252, 0.92);
+  }
+  .camera-pill:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
   .camera-pill[aria-pressed='true'] {
     background: rgba(255, 255, 255, 0.94);
+    border-color: transparent;
     color: #111827;
+  }
+  .camera-ev-step {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.06);
+    overflow: hidden;
+  }
+  .camera-ev-btn,
+  .camera-ev-val {
+    border: 0;
+    background: transparent;
+    color: rgba(248, 250, 252, 0.9);
+    font: 600 11px/1 var(--body);
+    cursor: pointer;
+    padding: 5px 6px;
+    white-space: nowrap;
+    transition: background 120ms ease, color 120ms ease;
+  }
+  .camera-ev-val {
+    min-width: 34px;
+    text-align: center;
+    padding: 5px 3px;
+  }
+  .camera-ev-btn:hover,
+  .camera-ev-val:hover {
+    background: rgba(255, 255, 255, 0.14);
+    color: #fff;
+  }
+  .camera-ev-btn:disabled {
+    opacity: 0.36;
+    cursor: default;
   }
   .camera-actions {
     display: flex;
@@ -5714,7 +5769,7 @@ const kuasGalleryHref =
   }
   .camera-close:hover { background: rgba(255, 255, 255, 0.2); }
 
-  @media (max-width: 680px) {
+  @media (max-width: 820px) {
     .camera-dock {
       flex-wrap: wrap;
       justify-content: center;
@@ -5722,12 +5777,13 @@ const kuasGalleryHref =
       padding: 8px 10px;
       gap: 6px;
     }
+    .camera-group--optics,
     .camera-actions {
       border-left: 0;
       padding-left: 0;
     }
     .camera-toast {
-      bottom: calc(max(18px, env(safe-area-inset-bottom, 0px) + 12px) + 104px);
+      bottom: calc(max(18px, env(safe-area-inset-bottom, 0px) + 12px) + 128px);
     }
   }
 </style>

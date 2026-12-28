@@ -130,6 +130,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
   let srcVolAtmoMode = 0;
   let fusedComposite = false;
   let enabled = true;
+  let apertureScale = 1.0;
 
   let extractTarget: THREE.WebGLRenderTarget | null = null;
   let histA: THREE.WebGLRenderTarget | null = null;
@@ -727,6 +728,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       uAspect: { value: 1.6 },
       uSunRot: { value: 0.28 },
       uSunActive: { value: 0 },
+      uSunIntensity: { value: 1.0 },
       uCityGain: { value: 1.0 },
     },
     vertexShader: FULLSCREEN_VS,
@@ -740,6 +742,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       uniform float uAspect;
       uniform float uSunRot;
       uniform float uSunActive;
+      uniform float uSunIntensity;
       uniform float uCityGain;
       varying vec2 vUv;
 
@@ -797,7 +800,7 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
                 vec3(1.0, 0.80, 0.52),
                 golden * 0.45
               );
-              float intensity = vis * mix(1.08, 1.42, golden);
+              float intensity = vis * mix(1.08, 1.42, golden) * uSunIntensity;
               vec3 sunStar = baseHue * (rayEnergy * prismTint + core) * intensity;
               outRgb += clamp(sunStar, 0.0, 14.0);
             }
@@ -1160,7 +1163,8 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
 
         // Crisp photographic night starbursts on steady point lights, subtle specular glint by day
         const nightFactor = THREE.MathUtils.smoothstep(env.uCity.value, 0.06, 0.55);
-        compositeMat.uniforms.uCityGain.value = THREE.MathUtils.lerp(0.22, 1.25, nightFactor);
+        compositeMat.uniforms.uCityGain.value = THREE.MathUtils.lerp(0.22, 1.25, nightFactor) * apertureScale;
+        compositeMat.uniforms.uSunIntensity.value = apertureScale;
       } finally {
         renderer.autoClear = prevAutoClear;
         renderer.setRenderTarget(prevTarget);
@@ -1263,9 +1267,17 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
       fusedOutputs.sunDirY = env.uSunDir.value.y;
       fusedOutputs.sunColor = env.uSunLight.value;
       fusedOutputs.sunRadius = 0.78;
-      fusedOutputs.sunIntensity = 1;
+      fusedOutputs.sunIntensity = apertureScale;
       fusedOutputs.aspect = compositeMat.uniforms.uAspect.value;
       return fusedOutputs;
+    },
+    setApertureScale(scale: number) {
+      apertureScale = Number.isFinite(scale) ? THREE.MathUtils.clamp(scale, 0.35, 2.2) : 1.0;
+      compositeMat.uniforms.uSunIntensity.value = apertureScale;
+      if (enabled) {
+        const nightFactor = THREE.MathUtils.smoothstep(env.uCity.value, 0.06, 0.55);
+        compositeMat.uniforms.uCityGain.value = THREE.MathUtils.lerp(0.22, 1.25, nightFactor) * apertureScale;
+      }
     },
     setDepthTexture(depth: THREE.DepthTexture | null) {
       depthTexture = depth;

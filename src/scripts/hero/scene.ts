@@ -72,7 +72,11 @@ import { createWaterWakeTracker } from './water-wake.ts';
 import { EXPLORE_CEILING } from './free-explore';
 import {
   FILM_LOOK_INDEX,
+  apertureToStarburstScale,
+  clampEvComp,
+  evCompToExposureScale,
   focalLengthToVerticalFovDeg,
+  type ApertureStop,
   type FilmLookId,
 } from './film-look';
 import { createStaticGroupCuller, freezeStaticObject, updateDynamicSceneMatrices } from './static-scene';
@@ -359,6 +363,8 @@ export function createHero(
   setSoundMode(mode: SoundMode, preview?: boolean): void;
   setFilmLook(look: FilmLookId): void;
   setCameraFocalLength(mm: number | null): void;
+  setCameraAperture(fStop: ApertureStop | null): void;
+  setCameraEvComp(ev: number): void;
   capturePhoto(): Promise<Blob | null>;
   setLiveWeather(weather: LiveKyotoWeather | null): void;
   setWeatherPreset(choice: WeatherChoice, liveData?: LiveKyotoWeather | null, immediate?: boolean): void;
@@ -4733,6 +4739,8 @@ export function createHero(
 
   const WARM_GROUND_BOUNCE = new THREE.Color(0.55, 0.45, 0.32);
   let lastDirectSun = 0;
+  let lastBaseExposure = 1.0;
+  let cameraEvComp = 0;
   function applyTime(date: Date, t: number, dt = 0) {
     const astroGeo = renderOrigin.inKansai ? KYOTO : fromLocal(camWorldPos.x, camWorldPos.z);
     const astroLat = astroGeo.lat;
@@ -4923,7 +4931,8 @@ export function createHero(
     celestial.setLatitude(astroLat);
     celestial.setSidereal(localSiderealAngle(date, astroLon));
 
-    renderer.toneMappingExposure = look.exposure * (1 + .05 * summerDay + .18 * starlightNight);
+    lastBaseExposure = look.exposure * (1 + .05 * summerDay + .18 * starlightNight);
+    renderer.toneMappingExposure = lastBaseExposure * evCompToExposureScale(cameraEvComp);
     // after dusk the threshold drops below the lamps and windows, so every light (the far towns
     // included) glows by its own brightness; by day and at sunset only the brightest highlights pass
     const night = THREE.MathUtils.smoothstep(look.city, .55, 1);
@@ -8746,6 +8755,15 @@ export function createHero(
     setCameraFocalLength(mm) {
       cameraFocalMm = mm !== null && Number.isFinite(mm) && mm > 0 ? mm : null;
       updateZoom();
+      mustPaint = true;
+    },
+    setCameraAperture(fStop) {
+      starburst.setApertureScale(fStop !== null ? apertureToStarburstScale(fStop) : 1.0);
+      mustPaint = true;
+    },
+    setCameraEvComp(ev) {
+      cameraEvComp = clampEvComp(ev);
+      renderer.toneMappingExposure = lastBaseExposure * evCompToExposureScale(cameraEvComp);
       mustPaint = true;
     },
     capturePhoto() {
