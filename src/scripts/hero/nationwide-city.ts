@@ -1570,14 +1570,52 @@ function createNationwideRibbonMaterial(
         }
 
         vec3 emit = vec3(0.);
-        // ONLY road top decks (vKind < 0.5 && upward normal) receive rebase-invariant periodic Jacobian streetlamps;
+        // ONLY road top decks (vKind < 0.5 && upward normal) receive night streetlamps;
         // railway tracks (vKind ~ 1.0) and viaduct concrete sides/piers (vKind ~ 2.0) stay clean!
         if (uCity > .01 && vKind < .5 && n.y > .5) {
           float arterialBias = smoothstep(3.0, 7.5, halfW);
           vec3 jacLamps = evalStreetLampsPeriodic(lampQ, gridDx, gridDy, 2048.0, 0.92, arterialBias);
-          float wash = mix(0.004, 0.012, arterialBias);
+
+          // HKD3D-style curb-aligned avenue streetlights (zero extra draw calls, Nyquist AA via fwRib):
+          // arterial avenues get paired sodium-amber lamps along both curbs; secondary streets get staggered warm LEDs.
+          vec3 curbLamps = vec3(0.);
+          float curbLampFade = (1. - smoothstep(950., 2100., camDist)) * (1. - smoothstep(4.5, 11.0, fwRib.y));
+          if (halfW >= 2.6 && curbLampFade > .005) {
+            float curbSw = halfW >= 6.5 ? 1.50 : (halfW >= 3.8 ? 1.00 : .45);
+            float lampX = max(halfW - curbSw - .12, halfW * .72);
+            float spacing = halfW >= 5.2 ? 28.0 : 26.0;
+            float cellIdx = floor(along / spacing);
+            float dAlong = (fract(along / spacing) - .5) * spacing;
+            float sideSign = mod(cellIdx, 2.0) < 0.5 ? 1.0 : -1.0;
+            float dAcross = halfW >= 5.2 ? (abs(across) - lampX) : (across - sideSign * lampX);
+
+            float rHeadX = max(.32, fwRib.x * .85);
+            float rHeadY = max(.32, fwRib.y * .85);
+            float headGain = clamp((.32 * .32) / (rHeadX * rHeadY), .02, 1.0);
+            float nxH = dAcross / rHeadX;
+            float nyH = dAlong / rHeadY;
+            float lampHead = exp(-1.25 * (nxH * nxH + nyH * nyH)) * headGain;
+
+            float poolW = mix(2.8, 4.4, arterialBias);
+            float poolL = mix(4.6, 6.8, arterialBias);
+            float poolD = (dAcross * dAcross) / (poolW * poolW) + (dAlong * dAlong) / (poolL * poolL);
+            float lampPool = exp(-1.15 * poolD);
+
+            float poleVar = vnoise(vec2(cellIdx * 1.37 + halfW * .71, halfW * 2.13));
+            float poleOn = smoothstep(.04, .09, poleVar);
+            vec3 poleCol = mix(
+              mix(vec3(1.0, .87, .70), vec3(.94, .96, 1.0), poleVar * .35),
+              mix(vec3(1.0, .64, .24), vec3(1.0, .76, .38), poleVar * .5),
+              arterialBias
+            );
+            curbLamps = poleCol * (lampHead * .46 + lampPool * .082) * poleOn * curbLampFade;
+          }
+
+          float wash = mix(0.004, 0.011, arterialBias);
           vec3 washCol = mix(vec3(1., .68, .36), vec3(1., .86, .64), arterialBias * 0.65);
-          emit = (washCol * wash + jacLamps * mix(0.048, 0.095, arterialBias)) * uCity * cityLightShimmer(vWorld);
+          float jacWeight = mix(1.0, 0.42, curbLampFade * step(2.6, halfW));
+          emit = (washCol * wash + jacLamps * mix(0.048, 0.095, arterialBias) * jacWeight + curbLamps)
+               * uCity * cityLightShimmer(vWorld);
         }
         gl_FragColor = vec4(applyHaze(col, emit, vWorld), 1.);
       }
@@ -1585,7 +1623,7 @@ function createNationwideRibbonMaterial(
     side: THREE.FrontSide,
     transparent: false,
   });
-  mat.customProgramCacheKey = () => 'nationwide-ribbon-v2';
+  mat.customProgramCacheKey = () => 'nationwide-ribbon-v3';
   return mat;
 }
 

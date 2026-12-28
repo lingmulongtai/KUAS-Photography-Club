@@ -3,6 +3,7 @@ import { ENV_GLSL, NOISE_GLSL, type Env } from './env';
 import { KYOTO } from './astro';
 import { rng } from './util';
 import type { StarCatalogBuffers } from './stars-data';
+import { SKY_CONTRAILS_CIRRUS_GLSL, SKY_CONTRAIL_ALT_M, SKY_EARTH_RADIUS_M } from './sky-contrails-glsl.ts';
 
 /** Radius of the sky dome in metres: inside the camera's far plane, beyond the farthest mountains. */
 export const RADIUS = 240000;
@@ -52,13 +53,23 @@ export function buildSkyDome(env: Env) {
     `,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
+      ${SKY_CONTRAILS_CIRRUS_GLSL}
       uniform float uMoonVis;
       uniform float uMoonIllum;
       uniform vec3 uMoonTint;
       varying vec3 vDir;
       void main(){
         vec3 dir = normalize(vDir);
+        // Compute curved 10.5 km tropopause shell coords in km via rationalized identity (zero FP32 cancellation / FP16 overflow)
+        float rDotKm = ${(SKY_EARTH_RADIUS_M * 0.001).toFixed(1)} * max(dir.y, 0.01);
+        float tShellKm = ${((2 * SKY_EARTH_RADIUS_M * SKY_CONTRAIL_ALT_M + SKY_CONTRAIL_ALT_M * SKY_CONTRAIL_ALT_M) * 1e-6).toFixed(2)} / (sqrt(rDotKm * rDotKm + ${((2 * SKY_EARTH_RADIUS_M * SKY_CONTRAIL_ALT_M + SKY_CONTRAIL_ALT_M * SKY_CONTRAIL_ALT_M) * 1e-6).toFixed(2)}) + rDotKm);
+        vec2 skyKm = dir.xz * tShellKm;
+        float shellPx = max(length(dFdx(skyKm)), length(dFdy(skyKm)));
+
         vec3 c = skyBackground(dir);
+
+        // High-altitude cruising jet contrails (飛行機雲) & tropopause fibrous cirrus streaks (0 extra draw calls)
+        c = addHighSkyContrailsAndCirrus(c, dir, skyKm, shellPx);
 
         // Reflected Hokkaido northern aurora glow ONLY during planar water reflection passes
         // (the main sky pass renders the 0.4x volumetric aurora mesh separately).
