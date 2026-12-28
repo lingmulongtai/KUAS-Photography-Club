@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
+import { buildSync } from 'esbuild';
 import * as THREE from 'three';
 
 import {
@@ -12,6 +14,25 @@ import {
   resolveTaaConfig,
   restoreProjectionJitter,
 } from '../src/scripts/hero/taa.ts';
+
+function loadPostModule() {
+  const compiled = buildSync({
+    entryPoints: [path.resolve('src/scripts/hero/post.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    external: ['three', 'three/*'],
+    write: false,
+  }).outputFiles[0].text;
+  const mod = { exports: {} };
+  const require = createRequire(import.meta.url);
+  new Function('require', 'module', 'exports', compiled)(
+    (id) => (id === 'three' ? THREE : require(id)),
+    mod,
+    mod.exports,
+  );
+  return mod.exports;
+}
 
 test('parseTaaMode & resolveTaaConfig pick TAA 1.0x on desktop Tier 2-4, TSR-lite on mobile/Tier 1, and off on Tier 0 / reducedMotion', () => {
   assert.equal(parseTaaMode(null), 'auto');
@@ -144,50 +165,183 @@ test('createTaaPass computes exact camera-relative uReprojMatrix for stationary/
   assert.ok(Math.abs(outX - prevNdc.x) < 1e-5, `reprojected X mismatch: ${outX} vs ${prevNdc.x}`);
   assert.ok(Math.abs(outY - prevNdc.y) < 1e-5, `reprojected Y mismatch: ${outY} vs ${prevNdc.y}`);
 
-  // Frame 3 (camera teleport > 250 m): auto-resets cleanly with zero jitter
+  // Frame 3 (camera teleport > 2000 m): auto-resets cleanly with zero jitter
   cam.position.set(0, 220, 0);
   cam.updateMatrixWorld(true);
   const saved3 = taa.beginSceneJitter(cam, 1024, 576);
   assert.equal(saved3.applied, false, 'teleport auto-resets without jitter');
+  assert.equal(taa.depthJitterUv.x, 0);
+  assert.equal(taa.depthJitterUv.y, 0);
   taa.endSceneJitter(cam, saved3);
   taa.resolve(fakeRenderer, fakeSceneRt, 0);
   assert.equal(taa.material.uniforms.uReset.value, 1);
+
+  // Frame 3b (normal smooth Kansai 600 m/frame Bezier flyTo motion <= 2000 m): does NOT auto-reset
+  cam.position.set(600, 260, 0);
+  cam.updateMatrixWorld(true);
+  const saved3b = taa.beginSceneJitter(cam, 1024, 576);
+  assert.equal(saved3b.applied, true, 'smooth 600m Bezier flyTo stays temporally locked');
+  assert.ok(Math.abs(taa.depthJitterUv.x - HALTON_2_3_8[0][0] / 1024) < 1e-9);
+  assert.ok(Math.abs(taa.depthJitterUv.y - HALTON_2_3_8[0][1] / 576) < 1e-9);
+  taa.endSceneJitter(cam, saved3b);
+  taa.resolve(fakeRenderer, fakeSceneRt, 0.85);
+  assert.equal(taa.material.uniforms.uReset.value, 0);
+
+  // Verify full 8-sample Halton cycle wraps cleanly across frames 1..9 without skipping index 7
+  const seenOffsets = [
+    `${taa.depthJitterUv.x.toFixed(8)},${taa.depthJitterUv.y.toFixed(8)}`,
+  ];
+  for (let step = 0; step < 8; step++) {
+    const s = taa.beginSceneJitter(cam, 1024, 576);
+    assert.equal(s.applied, true);
+    seenOffsets.push(`${taa.depthJitterUv.x.toFixed(8)},${taa.depthJitterUv.y.toFixed(8)}`);
+    taa.endSceneJitter(cam, s);
+    taa.resolve(fakeRenderer, fakeSceneRt, 0);
+  }
+  assert.equal(new Set(seenOffsets.slice(0, 8)).size, 8, 'all 8 Halton samples visited without skipping index 7');
+  assert.equal(seenOffsets[8], seenOffsets[0], '9th jittered frame wraps cleanly back to Halton index 0');
 
   // Frame 4 (FOV switch 45 -> 20 deg): auto-resets cleanly
   cam.fov = 20;
   cam.updateProjectionMatrix();
   const saved4 = taa.beginSceneJitter(cam, 1024, 576);
   assert.equal(saved4.applied, false, 'FOV change auto-resets cleanly');
+  assert.equal(taa.depthJitterUv.x, 0);
+  assert.equal(taa.depthJitterUv.y, 0);
   taa.endSceneJitter(cam, saved4);
   taa.resolve(fakeRenderer, fakeSceneRt, 0);
   assert.equal(taa.material.uniforms.uReset.value, 1);
 
-  // Disabling TAA immediately disposes both history targets (0 B VRAM)
+  // Disabling TAA immediately disposes both history targets (0 B VRAM) and zeroes depthJitterUv
   taa.setConfig({ enabled: false, renderScale: 1.0, sharpness: 0.18 });
   assert.equal(taa.getRenderTargetBytes(), 0);
   assert.equal(taa.outputTexture, null);
+  assert.equal(taa.depthJitterUv.x, 0);
+  assert.equal(taa.depthJitterUv.y, 0);
 
   fakeSceneRt.dispose();
   taa.dispose();
   dummyTex.dispose();
 });
 
-test('taa.ts & post.ts shader hygiene and display-resolution uDepthRes contract hold cleanly', () => {
+test('max-channel Karis compression + YCoCg round-trip stays strictly bounded (< 1) even on extreme saturated HDR', () => {
+  const karisCompress = (r, g, b) => {
+    const sr = Math.max(r, 0), sg = Math.max(g, 0), sb = Math.max(b, 0);
+    const m = Math.max(sr, sg, sb);
+    return [sr / (1 + m), sg / (1 + m), sb / (1 + m)];
+  };
+  const karisExpand = (r, g, b) => {
+    const sr = Math.max(r, 0), sg = Math.max(g, 0), sb = Math.max(b, 0);
+    const m = Math.min(Math.max(sr, sg, sb), 0.9995);
+    const denom = Math.max(1 - m, 5e-4);
+    return [sr / denom, sg / denom, sb / denom];
+  };
+  for (const hdr of [
+    [0, 0, 2000],
+    [1500, 0, 0],
+    [0, 800, 1200],
+    [12.5, 4.2, 0.05],
+    [0.1, 0.2, 0.3],
+  ]) {
+    const comp = karisCompress(...hdr);
+    assert.ok(Math.max(...comp) < 1.0, `compressed peak must be < 1.0 for ${hdr}`);
+    const back = karisExpand(...comp);
+    for (let i = 0; i < 3; i++) {
+      assert.ok(Number.isFinite(back[i]) && back[i] <= 2000.1, `expanded HDR stayed bounded: ${back}`);
+      if (hdr[i] <= 1999) {
+        assert.ok(Math.abs(back[i] - hdr[i]) / Math.max(1, hdr[i]) < 1e-4, `round-trip exact for ${hdr[i]}`);
+      }
+    }
+  }
+});
+
+test('taa.ts, post.ts & unjittered depth consumers maintain shader hygiene, atomic setQuality and uDepthJitterUv alignment', () => {
   const taaSrc = fs.readFileSync(path.resolve('src/scripts/hero/taa.ts'), 'utf8');
   const shaderStart = taaSrc.indexOf('fragmentShader:');
   const shaderBody = taaSrc.slice(shaderStart).replace(/\/\/[^\n]*/g, '');
+  assert.match(shaderBody, /float max3\(/);
   assert.match(shaderBody, /vec3 karisCompress\(/);
   assert.match(shaderBody, /vec3 clipAabb\(/);
-  assert.match(shaderBody, /vec3 sampleHistoryCatmullRom\(/);
+  assert.match(shaderBody, /vec3 sampleHistoryCatmullRomComp\(/);
+  assert.match(shaderBody, /clamp\(res \/ max\(weightSum, 1e-4\), envMin, envMax\)/);
   assert.match(shaderBody, /unjitteredDepthUv = \(vec2\(bestTc\) \+ 0\.5 - uCurrJitterPx\)/);
   assert.doesNotMatch(shaderBody, /\bdFd[xy]\s*\(/);
   assert.doesNotMatch(shaderBody, /\bdiscard\b/);
   assert.doesNotMatch(shaderBody, /\bpow\s*\(/);
 
-  // post.ts keeps width/height pinned to displayW/displayH so clouds & bird uDepthRes normalize gl_FragCoord accurately under TSR-lite
+  // post.ts keeps width/height pinned to displayW/displayH, clamps CAS strictly to [pMin, pMax],
+  // exposes depthJitterUv, uses dynamic hdr-scene-sN warmup tag, and updates samples+taa atomically in setQuality
   const postSrc = fs.readFileSync(path.resolve('src/scripts/hero/post.ts'), 'utf8');
   assert.match(postSrc, /get width\(\) \{ return displayW; \}/);
   assert.match(postSrc, /get height\(\) \{ return displayH; \}/);
+  assert.match(postSrc, /get depthJitterUv\(\) \{ return taa\.depthJitterUv; \}/);
+  assert.match(postSrc, /clamp\(pC \+ \(pC - pAvg\) \* sharpAmt, pMin, pMax\)/);
+  assert.match(postSrc, /return `hdr-scene-s\$\{effectiveSceneSamples\(\)\}`/);
+  assert.match(postSrc, /if \(options\.taa\)/);
   assert.match(postSrc, /pushOffscreen\(taa\.mesh\);/);
   assert.match(postSrc, /taa\.endSceneJitter\(camera, savedJitter\);/);
+
+  // Every unjittered depth consumer offsets sceneTarget.depthTexture lookups by +uDepthJitterUv
+  for (const rel of [
+    'src/scripts/hero/starburst.ts',
+    'src/scripts/hero/sun-rays.ts',
+    'src/scripts/hero/volumetric-atmosphere.ts',
+    'src/scripts/hero/clouds-v2-shader.ts',
+    'src/scripts/hero/cloud-blur.ts',
+    'src/scripts/hero/cloud-history.ts',
+    'src/scripts/hero/bird-model.ts',
+  ]) {
+    const src = fs.readFileSync(path.resolve(rel), 'utf8');
+    assert.match(src, /uDepthJitterUv/, `${rel} must apply uDepthJitterUv when sampling jittered scene depth`);
+  }
+});
+
+test('createPost.setQuality applies samples + taa atomically with zero transient 4x MSAA sceneTarget allocation', () => {
+  const { createPost } = loadPostModule();
+  const fakeRenderer = {
+    toneMapping: THREE.NoToneMapping,
+    toneMappingExposure: 1,
+    autoClear: true,
+    capabilities: { maxSamples: 4, isWebGL2: true },
+    extensions: { has: () => true },
+    domElement: { addEventListener() {}, removeEventListener() {} },
+    getContext: () => ({}),
+    getPixelRatio: () => 1,
+    getSize: (v) => v.set(1280, 720),
+    getDrawingBufferSize: (v) => v.set(1280, 720),
+    getRenderTarget: () => null,
+    setRenderTarget() {},
+    getClearColor: (c) => c.set(0),
+    getClearAlpha: () => 0,
+    setClearColor() {},
+    clear() {},
+    render() {},
+  };
+  const scene = new THREE.Scene();
+  const cam = new THREE.PerspectiveCamera(45, 16 / 9, 20, 100000);
+  const post = createPost(fakeRenderer, scene, cam, 0);
+  post.setSize(1280, 720, 1);
+
+  let depthRebuilds = 0;
+  // Jumping Lowest (samples=0, taa=off) -> Ultra (samples=4, taa=1.0x) must keep effective samples=0
+  // and allocate zero transient 4x MSAA sceneTarget!
+  post.setQuality({
+    samples: 4,
+    taa: { enabled: true, renderScale: 1.0, sharpness: 0.26 },
+    onDepthTextureChange: () => { depthRebuilds++; },
+  });
+  assert.equal(post.samples, 0, 'effective scene samples stay 0 when TAA is enabled');
+  assert.equal(post.taaEnabled, true);
+  assert.equal(depthRebuilds, 0, 'zero transient 4x MSAA sceneTarget rebuild when switching 0 -> 4 with TAA on');
+
+  // Switching TAA off while samples=4 rebuilds once to 4x MSAA
+  post.setQuality({
+    samples: 4,
+    taa: { enabled: false, renderScale: 1.0, sharpness: 0.18 },
+    onDepthTextureChange: () => { depthRebuilds++; },
+  });
+  assert.equal(post.samples, 4);
+  assert.equal(depthRebuilds, 1);
+
+  post.dispose();
 });

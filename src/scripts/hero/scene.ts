@@ -603,6 +603,12 @@ export function createHero(
   sunRays.setDepthTexture(post.depthTexture);
   starburst.setDepthTexture(post.depthTexture);
   volAtmo.setSceneDepth(post.depthTexture);
+  sunRays.setDepthJitterUv(post.depthJitterUv);
+  starburst.setDepthJitterUv(post.depthJitterUv);
+  volAtmo.setDepthJitterUv?.(post.depthJitterUv);
+  clouds.setDepthJitterUv(post.depthJitterUv);
+  cloudBlur.setDepthJitterUv(post.depthJitterUv);
+  cloudHistory.setDepthJitterUv(post.depthJitterUv);
   clouds.uniforms.uSceneDepth.value = post.depthTexture;
   const frameQueue = createFrameQueue(renderer.getContext());
   const gpuTimer = createGpuFrameTimer(gl);
@@ -751,8 +757,24 @@ export function createHero(
     clouds.uniforms.uSceneDepth.value = tex;
     birdRig?.setSceneDepth?.(tex, post.width, post.height);
   };
+  let pxPerM = 1000;
+  /** Pixels per metre at 1 m distance, scaling gl_PointSize sprites cleanly when TSR-lite renders at < 1.0x. */
+  const updatePointScale = (dpr = pixelRatio) => {
+    const k = (height * dpr) / (2 * Math.tan((camera.fov * RAD) / 2));
+    const sceneScale = post.taaEnabled ? post.taaScale : 1;
+    const kScene = k * sceneScale;
+    const dScene = dpr * sceneScale;
+    for (const u of pointLayers) { u.uScale.value = kScene; u.uDpr.value = dScene; }
+    pxPerM = k;
+    snow.uniforms.uSnowScale.value = kScene;
+    celestial.starUniforms.uDpr.value = dScene;
+    meteors.spriteUniforms.uDpr.value = dScene;
+  };
   let activeTaaMode: TaaMode = parseTaaMode(opts.taaMode);
   let lastTaaReducedMotion = Boolean(opts.reducedMotion);
+  let lastTaaOriginOx = renderOrigin.ox;
+  let lastTaaOriginOz = renderOrigin.oz;
+  let lastTaaOriginInKansai = renderOrigin.inKansai;
   const applyQualityTier = (immediate = false) => {
     const eff = getEffectBudget();
     el.dataset.qualityTier = String(adaptiveQuality.tier);
@@ -772,16 +794,17 @@ export function createHero(
       eff.waterReflection && adaptiveQuality.preset !== 'auto',
     );
     shadow.setSize(eff.shadowSize);
+    lastTaaReducedMotion = Boolean(opts.reducedMotion);
+    const taaCfg = resolveTaaConfig(activeTaaMode, adaptiveQuality.tier, coarse, lastTaaReducedMotion);
     post.setQuality({
       samples: eff.msaaSamples,
       bloomMaxWidth: eff.bloomMaxWidth,
       bloomMips: eff.bloomMips,
+      taa: taaCfg,
       onDepthTextureChange: syncDepthConsumers,
     });
-    lastTaaReducedMotion = Boolean(opts.reducedMotion);
-    const taaCfg = resolveTaaConfig(activeTaaMode, adaptiveQuality.tier, coarse, lastTaaReducedMotion);
-    post.setTaa(taaCfg, syncDepthConsumers);
     el.dataset.taa = taaCfg.enabled ? (taaCfg.renderScale < 0.995 ? 'tsr' : 'taa') : 'off';
+    updatePointScale();
     const mobileSafeNow = coarse && adaptiveQuality.preset !== 'ultra';
     setTerrainCacheLimit?.(eff.terrainCacheLimit);
     setCarsFraction?.(eff.carsFraction);
@@ -807,14 +830,6 @@ export function createHero(
   let labels: ReturnType<typeof createLabels> | null = null;
   let campusModel: THREE.Mesh | null = null;
   let ensureCampusModel: (()=>void) | undefined;
-  /** Pixels per metre at 1 m distance, so point lights can size themselves. */
-  const updatePointScale = () => {
-    const k = (height * pixelRatio) / (2 * Math.tan((camera.fov * RAD) / 2));
-    for (const u of pointLayers) { u.uScale.value = k; u.uDpr.value = pixelRatio; }
-    pxPerM = k;
-    snow.uniforms.uSnowScale.value=k;
-  };
-  let pxPerM = 1000;
   let lastT = 0;
   const campus = new THREE.Vector3(CAMPUS_CENTER.x, 40, CAMPUS_CENTER.z);
   let view: HeroView = 'shogunzuka';
@@ -4998,6 +5013,7 @@ export function createHero(
         .then((rig) => {
           birdRig = rig;
           rig.setSceneDepth?.(post.depthTexture, post.width, post.height);
+          rig.setDepthJitterUv?.(post.depthJitterUv);
           // Temporarily make the root and every child mesh (including hidden wingtip trails) visible
           // while detached so post.prepare() compiles all 3 bird programs before Bird Flight starts.
           const hiddenChildren: THREE.Object3D[] = [];
@@ -5971,6 +5987,7 @@ export function createHero(
           mustPaint = true;
         } else if (e.code === 'KeyV') {
           birdState.cameraMode = birdState.cameraMode === 'first-person' ? 'chase' : 'first-person';
+          post.invalidateTaa();
           heroAudio.playCameraClick();
           emitFlightHud(true);
           mustPaint = true;
@@ -5998,6 +6015,7 @@ export function createHero(
           emitFlightHud(true);
         } else if (e.code === 'KeyV') {
           airlinerState.cameraMode = airlinerState.cameraMode === 'chase' ? 'cockpit' : 'chase';
+          post.invalidateTaa();
           heroAudio.playCameraClick();
           emitFlightHud(true);
           mustPaint = true;
@@ -6006,6 +6024,7 @@ export function createHero(
       if (!e.repeat && flightVehicle === 'cat' && catState) {
         if (e.code === 'KeyV') {
           catState.cameraMode = catState.cameraMode === 'first-person' ? 'chase' : 'first-person';
+          post.invalidateTaa();
           heroAudio.playCameraClick();
           emitFlightHud(true);
           mustPaint = true;
@@ -6405,6 +6424,7 @@ export function createHero(
     ensureCityRegion?.(camera.position, pose.headingDeg);
     ensureNearbyRegionalPhotos?.(camera.position);
     shadow.setRegion(shadowRegion(VIEW, camera.position, true));
+    post.invalidateTaa();
     env.uHighlight.value = 0;
     emitRideState(snapshot, true);
     labels?.invalidateLayout();
@@ -6595,6 +6615,7 @@ export function createHero(
       shadow.invalidate(true);
       cloudHistory.invalidate();
       cloudBlur.invalidate();
+      post.invalidateTaa();
       mustPaint = true;
       opts.onMode?.('city', false);
       opts.onMode?.('city', true);
@@ -6798,11 +6819,13 @@ export function createHero(
         shadow.invalidate(true);
         cloudHistory.invalidate();
         cloudBlur.invalidate();
+        post.invalidateTaa();
       }
       flight = null;
       mode = to;
       pendingShareLook = null;
       pendingShareFlightId = 0;
+      post.invalidateTaa();
       mustPaint = true;
       env.uHighlight.value = to === 'campus' ? 1 : 0;
       opts.onMode?.(to, false);
@@ -7047,6 +7070,7 @@ export function createHero(
     shadow.invalidate();
     cloudHistory.invalidate();
     cloudBlur.invalidate();
+    post.invalidateTaa();
     waterReflection.invalidate();
     labels?.filter(to === 'campus' ? ['kuas', 'arashiyama', 'atago', 'nijo', 'tower', 'kinkaku'] : null);
     mustPaint = true;
@@ -8061,9 +8085,7 @@ export function createHero(
       appliedCssH = height;
       appliedDpr = d;
     }
-    celestial.starUniforms.uDpr.value = d;
-    meteors.spriteUniforms.uDpr.value = d;
-    updatePointScale();
+    updatePointScale(d);
   }
 
   const applyExploreShare = (share: ViewShareState) => {
@@ -8084,6 +8106,7 @@ export function createHero(
       zoom.set(share.z);
       updateZoom();
     }
+    post.invalidateTaa();
     terrainRecenter?.(freePosition, true);
     ensureCityRegion?.(freePosition, freeBearing);
     ensureNearbyRegionalPhotos?.(freePosition);
@@ -8262,6 +8285,7 @@ export function createHero(
       opts.onBirdFlight?.(true);
       emitFlightHud(true);
       labels?.invalidateLayout();
+      post.invalidateTaa();
       mustPaint = true;
       opts.onBuilt?.();
       return;
@@ -8352,6 +8376,7 @@ export function createHero(
       if (!exploring) el.removeAttribute('tabindex');
     }
     labels?.invalidateLayout();
+    post.invalidateTaa();
     mustPaint = true;
   };
 
@@ -8421,6 +8446,7 @@ export function createHero(
     shadow.invalidate(true);
     cloudHistory.invalidate();
     cloudBlur.invalidate();
+    post.invalidateTaa();
     mustPaint = true;
     opts.onMode?.('city', true);
     labels?.invalidateLayout();
@@ -8596,6 +8622,7 @@ export function createHero(
         freePosition.copy(targetPos);
         freePitch = targetPitch;
         freeEase = null;
+        post.invalidateTaa();
       } else {
         freeEase = {
           t: 0,
@@ -8615,6 +8642,7 @@ export function createHero(
       rotation.state.pitch = targetPitch;
       rotation.state.vy = 0;
       freeEase = null;
+      post.invalidateTaa();
     } else {
       freeEase = {
         t: 0,
@@ -8825,6 +8853,7 @@ export function createHero(
           rig.group.updateMatrixWorld(true);
         }
         setNearPlane(BIRD_NEAR);
+        post.invalidateTaa();
         heroAudio.playModeChime('eagle');
         emitFlightHud(true);
         mustPaint = true;
@@ -8882,6 +8911,7 @@ export function createHero(
         camera.up.set(0, 1, 0);
         setNearPlane(0.28);
         updateZoom();
+        post.invalidateTaa();
         heroAudio.playModeChime('eagle');
         emitFlightHud(true);
         mustPaint = true;
@@ -8925,6 +8955,7 @@ export function createHero(
         worldToRenderZ(renderOrigin, airlinerState.z),
       );
       setNearPlane(BIRD_NEAR);
+      post.invalidateTaa();
       heroAudio.playModeChime('airliner');
       emitFlightHud(true);
       mustPaint = true;
@@ -9159,6 +9190,9 @@ export function createHero(
         }
         shadow.setRegion(shadowRegion(VIEW, freeCenter, true));
         shadow.invalidate(true);
+        cloudHistory.invalidate();
+        cloudBlur.invalidate();
+        post.invalidateTaa();
         nextAreaCheck = performance.now() + 200;
         el.focus({ preventScroll: true });
         heroAudio.playModeChime('itami');
@@ -9212,6 +9246,7 @@ export function createHero(
     toggleAirlinerCamera() {
       if (!airlinerState) return;
       airlinerState.cameraMode = airlinerState.cameraMode === 'chase' ? 'cockpit' : 'chase';
+      post.invalidateTaa();
       heroAudio.playCameraClick();
       emitFlightHud(true);
       mustPaint = true;
@@ -9219,16 +9254,19 @@ export function createHero(
     toggleFlightCamera() {
       if (flightVehicle === 'airliner' && airlinerState) {
         airlinerState.cameraMode = airlinerState.cameraMode === 'chase' ? 'cockpit' : 'chase';
+        post.invalidateTaa();
         heroAudio.playCameraClick();
         emitFlightHud(true);
         mustPaint = true;
       } else if (flightVehicle === 'cat' && catState) {
         catState.cameraMode = catState.cameraMode === 'first-person' ? 'chase' : 'first-person';
+        post.invalidateTaa();
         heroAudio.playCameraClick();
         emitFlightHud(true);
         mustPaint = true;
       } else if (flightVehicle === 'eagle' && birdState) {
         birdState.cameraMode = birdState.cameraMode === 'first-person' ? 'chase' : 'first-person';
+        post.invalidateTaa();
         heroAudio.playCameraClick();
         emitFlightHud(true);
         mustPaint = true;
@@ -9475,6 +9513,7 @@ export function createHero(
           shadow.invalidate(true);
           cloudHistory.invalidate();
           cloudBlur.invalidate();
+          post.invalidateTaa();
           el.focus({ preventScroll: true });
           emitFlightHud(true);
           labels?.invalidateLayout();
@@ -9573,6 +9612,7 @@ export function createHero(
         shadow.invalidate(true);
         cloudHistory.invalidate();
         cloudBlur.invalidate();
+        post.invalidateTaa();
         labels?.invalidateLayout();
         mustPaint = true;
         opts.onMode?.('city', true);
@@ -9775,6 +9815,7 @@ export function createHero(
         shadow.invalidate(true);
         cloudHistory.invalidate();
         cloudBlur.invalidate();
+        post.invalidateTaa();
         nextAreaCheck = performance.now() + 200;
         el.focus({ preventScroll: true });
         heroAudio.playModeChime('airliner');
@@ -9862,6 +9903,7 @@ export function createHero(
         rideRecenterAt.copy(camera.position);
         terrainRecenter?.(camera.position, true);
         shadow.setRegion(shadowRegion(VIEW, camera.position, true));
+        post.invalidateTaa();
         emitRideState(snapshot, true);
         labels?.invalidateLayout();
         mustPaint = true;
@@ -9880,6 +9922,7 @@ export function createHero(
           groundAt ?? (() => 40),
           Boolean(opts.reducedMotion),
         );
+        post.invalidateTaa();
         emitRideState(snapshot, true);
         mustPaint = true;
       }
@@ -9896,6 +9939,7 @@ export function createHero(
           groundAt ?? (() => 40),
           Boolean(opts.reducedMotion),
         );
+        post.invalidateTaa();
         emitRideState(snapshot, true);
         mustPaint = true;
       }
@@ -10429,16 +10473,18 @@ export function createHero(
         const taaCfg = resolveTaaConfig(activeTaaMode, adaptiveQuality.tier, coarse, lastTaaReducedMotion);
         post.setTaa(taaCfg, syncDepthConsumers);
         el.dataset.taa = taaCfg.enabled ? (taaCfg.renderScale < 0.995 ? 'tsr' : 'taa') : 'off';
+        updatePointScale();
       }
-      const taaMotionBoost =
-        birdFlying || flight || rideCtrl?.active || heldPointers.size > 0 ||
-        Math.abs(lookDrag.vx) > 0.25 || Math.abs(lookDrag.vy) > 0.25 ||
-        Math.abs(panVel.vx) > 0.25 || Math.abs(panVel.vz) > 0.25
-          ? 0.85
-          : 0.0;
-      const drawScene = () => renderOrigin.inKansai
-        ? staticCuller.withFrustumCulling(camera, () => { post.renderScene(taaMotionBoost); })
-        : post.renderScene(taaMotionBoost);
+      if (
+        renderOrigin.ox !== lastTaaOriginOx ||
+        renderOrigin.oz !== lastTaaOriginOz ||
+        renderOrigin.inKansai !== lastTaaOriginInKansai
+      ) {
+        lastTaaOriginOx = renderOrigin.ox;
+        lastTaaOriginOz = renderOrigin.oz;
+        lastTaaOriginInKansai = renderOrigin.inKansai;
+        post.invalidateTaa();
+      }
       // Render opaque scene + resolve depth first so clouds raymarch & composite against live scene depth without feedback loops.
       const liveFlightSpeed = birdFlying
         ? (flightVehicle === 'airliner'
@@ -10447,6 +10493,25 @@ export function createHero(
               ? (catState ? Math.hypot(catState.vx, catState.vz) : 0)
               : (birdState?.speed ?? 0))
         : 0;
+      const vehicleMoving = Boolean(
+        birdFlying && (
+          flightVehicle === 'cat'
+            ? liveFlightSpeed > 0.08
+            : liveFlightSpeed > 0.25
+        ),
+      );
+      const exploreMoving = Boolean(
+        keys.size > 0 ||
+        touchMove.forward || touchMove.side || touchMove.up ||
+        autoOrbitActive || freeEase || navlibMoving ||
+        heldPointers.size > 0 ||
+        Math.abs(lookDrag.vx) > 0.25 || Math.abs(lookDrag.vy) > 0.25 ||
+        Math.abs(panVel.vx) > 0.25 || Math.abs(panVel.vz) > 0.25,
+      );
+      const taaMotionBoost = vehicleMoving || flight || rideCtrl?.active || exploreMoving ? 0.85 : 0.0;
+      const drawScene = () => renderOrigin.inKansai
+        ? staticCuller.withFrustumCulling(camera, () => { post.renderScene(taaMotionBoost); })
+        : post.renderScene(taaMotionBoost);
       const liveFastFlight = Boolean(
         birdFlying && (
           (flightVehicle === 'airliner' && (airlinerState?.cruiseWarp || liveFlightSpeed > 95 || camAglNow > 240)) ||
@@ -10492,6 +10557,7 @@ export function createHero(
         clouds.uniforms.uDepthRes.value.set(post.width, post.height);
         clouds.uniforms.uUseDepth.value = true;
         birdRig?.setSceneDepth?.(post.depthTexture, post.width, post.height);
+        sunRays.setDepthTexture(post.depthTexture);
         starburst.setDepthTexture(post.depthTexture);
         volAtmo.setSceneDepth(post.depthTexture);
         const compose = () => post.compose(t);
