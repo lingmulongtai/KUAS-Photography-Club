@@ -2030,6 +2030,8 @@ export function createNationwideCity(
   let horizonMesh: THREE.Mesh | null = null;
   let horizonInstanceCount = 0;
   let horizonCovDirty = false;
+  let horizonRefreshCountdown = -1;
+  let horizonRefreshedForAnchor = false;
   let skylineTowerCount = 0;
   let skylineNeedsRebuild = false;
   let skylineDeferredFrames = 0;
@@ -2405,6 +2407,10 @@ export function createNationwideCity(
         skylineGroup.add(hMesh);
         updateHorizonCoverageTexture(horizonCovTex, anchorWx, anchorWz, resident.values());
         horizonCovDirty = false;
+        // Schedule one deferred refresh ~90 frames after initial regional arrival so far coastal DEM/water masks settle cleanly
+        if (!horizonRefreshedForAnchor && horizonRefreshCountdown < 0) {
+          horizonRefreshCountdown = 90;
+        }
       }
     }
 
@@ -3317,6 +3323,8 @@ export function createNationwideCity(
       loadedRoadPaths.length = 0;
       tileReseatIter = null;
       clearSkylineMeshes();
+      horizonRefreshCountdown = -1;
+      horizonRefreshedForAnchor = false;
       skylineAnchorWx = NaN;
       skylineAnchorWz = NaN;
       skylineNeedsRebuild = false;
@@ -3493,6 +3501,16 @@ export function createNationwideCity(
             skylineNeedsRebuild = true;
           }
           skylineBuiltWithFallbackGround = false;
+        }
+        if (movedFar) {
+          horizonRefreshCountdown = -1;
+          horizonRefreshedForAnchor = false;
+        } else if (horizonRefreshCountdown > 0) {
+          horizonRefreshCountdown--;
+          if (horizonRefreshCountdown === 0) {
+            horizonRefreshedForAnchor = true;
+            skylineNeedsRebuild = true;
+          }
         }
         const wantsSkylineRebuild = skylineNeedsRebuild || skylineBuiltWithFallbackGround || movedFar;
         if (wantsSkylineRebuild) {

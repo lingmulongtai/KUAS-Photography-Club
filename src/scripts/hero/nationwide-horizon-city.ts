@@ -211,21 +211,33 @@ export function buildHorizonCityInstances(
       const keepProb = clamp((urban - 0.11) * 1.75, 0.18, 0.96);
       if (h2 > keepProb) continue;
 
-      // Strict 5-point water rejection so NO distant block ever spawns inside bays, canals, or lakes
+      // Strict 5-point water & shoreline elevation rejection so NO distant block ever spawns over bays, rivers, or tidal flats
       if (sampleWater) {
         if (
-          sampleWater(wx, wz) >= 0.25 ||
-          sampleWater(wx + 24, wz) >= 0.35 ||
-          sampleWater(wx - 24, wz) >= 0.35 ||
-          sampleWater(wx, wz + 24) >= 0.35 ||
-          sampleWater(wx, wz - 24) >= 0.35
+          sampleWater(wx, wz) >= 0.15 ||
+          sampleWater(wx + 36, wz) >= 0.20 ||
+          sampleWater(wx - 36, wz) >= 0.20 ||
+          sampleWater(wx, wz + 36) >= 0.20 ||
+          sampleWater(wx, wz - 36) >= 0.20
         ) {
           continue;
         }
       }
 
       const gy = groundAt(wx, wz);
-      if (!Number.isFinite(gy) || gy < 0.25) continue;
+      if (!Number.isFinite(gy) || gy < 1.8) continue;
+      const gE = groundAt(wx + 36, wz);
+      const gW = groundAt(wx - 36, wz);
+      const gN = groundAt(wx, wz - 36);
+      const gS = groundAt(wx, wz + 36);
+      if (
+        !Number.isFinite(gE) || gE < 1.0 ||
+        !Number.isFinite(gW) || gW < 1.0 ||
+        !Number.isFinite(gN) || gN < 1.0 ||
+        !Number.isFinite(gS) || gS < 1.0
+      ) {
+        continue;
+      }
       // Reject steep forested hillsides high above the metro basin floor
       if (gy - domGroundY > 115) continue;
 
@@ -473,19 +485,20 @@ export function createHorizonCityMaterial(
           albedo *= 1.0 - (isGlassTower ? 0.44 : 0.28) * band;
           glassMask = band * (isGlassTower ? 0.95 : 0.35);
 
-          // Crisp metropolitan night window clusters matching our nationwide skyline tone
+          // Subtle, fine-grained metropolitan night windows harmonized with hero skyline towers (no bright boxy glare)
           if (uCity > 0.03) {
-            float nightOn = smoothstep(0.05, 0.32, uCity);
-            float awake = step(0.18, fract(seed * 7.31));
-            float winBand = clamp(0.52 - 0.38 * floorWave, 0.14, 0.90);
-            float clusterX = floor(vMeta.x / 6.5);
-            float clusterY = floor(vy / (floorH * 2.0));
+            float nightOn = smoothstep(0.06, 0.35, uCity);
+            float awake = step(0.24, fract(seed * 7.31));
+            float winBand = clamp(0.42 - 0.32 * floorWave, 0.06, 0.78);
+            float clusterX = floor(vMeta.x / 3.8);
+            float clusterY = floor(vy / floorH);
             float hRoom = hash12(vec2(clusterX, clusterY) + seed * 37.1);
-            float rate = mix(0.24, 0.52, clamp(uLit, 0.0, 1.0)) * awake * (H > 32.0 ? 1.15 : 0.85);
+            float rate = mix(0.16, 0.36, clamp(uLit, 0.0, 1.0)) * awake * (H > 32.0 ? 1.08 : 0.78);
             float litRoom = step(hRoom, rate);
-            float coolMix = step(0.48, fract(hRoom * 17.3)) * (H > 30.0 ? 0.68 : 0.25);
-            vec3 glowCol = mix(vec3(1.0, 0.58, 0.24), vec3(0.92, 0.90, 0.84), coolMix);
-            float distFade = mix(0.55, 0.28, smoothstep(2500.0, 10500.0, length(vWorld - cameraPosition)));
+            float coolMix = step(0.46, fract(hRoom * 17.3)) * (H > 30.0 ? 0.65 : 0.22);
+            vec3 glowCol = mix(vec3(1.0, 0.56, 0.22), vec3(0.92, 0.89, 0.82), coolMix);
+            float camD = length(vWorld - cameraPosition);
+            float distFade = mix(0.24, 0.11, smoothstep(2200.0, 10200.0, camD));
             emit = glowCol * (litRoom * winBand * distFade * nightOn * cityLightShimmer(vWorld));
           }
         }
