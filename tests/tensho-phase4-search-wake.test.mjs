@@ -21,11 +21,14 @@ test('parseCoordinateQuery parses plain coords, full-width separators, and Googl
   assert.ok(Math.abs(c1.lon - 139.7671) < 1e-4);
   assert.ok(Number.isFinite(c1.wx) && Number.isFinite(c1.wz));
 
-  // Full-width Japanese comma & N/E labels
+  // Full-width Japanese comma & N/E labels + trailing N/E without degree symbol
   const c2 = parseCoordinateQuery('N35.0116、E135.7681');
   const expectedKyoto = toLocal(35.0116, 135.7681);
   assert.ok(c2);
   assert.ok(Math.abs(c2.wx - expectedKyoto.x) < 1e-3 && Math.abs(c2.wz - expectedKyoto.z) < 1e-3, 'Kyoto coords should match toLocal');
+  const c2b = parseCoordinateQuery('35.6812N 139.7671E');
+  assert.ok(c2b);
+  assert.ok(Math.abs(c2b.lat - 35.6812) < 1e-4 && Math.abs(c2b.lon - 139.7671) < 1e-4);
 
   // Google Maps @lat,lon URL
   const c3 = parseCoordinateQuery('https://www.google.com/maps/@35.6586,139.7454,16z');
@@ -53,8 +56,10 @@ test('parseCoordinateQuery parses plain coords, full-width separators, and Googl
 test('parseGsiAddressResults filters invalid/out-of-Japan entries and deduplicates near-overlapping hits', () => {
   const sample = [
     { geometry: { coordinates: [139.7016, 35.6580] }, properties: { title: '東京都渋谷区道玄坂一丁目' } },
-    // Duplicate within 120 m -> should be deduplicated
+    // Same stem within 120 m -> should be deduplicated
     { geometry: { coordinates: [139.7017, 35.6581] }, properties: { title: '東京都渋谷区道玄坂付近' } },
+    // Distinct nearby POI within 120 m -> must be preserved!
+    { geometry: { coordinates: [139.70165, 35.65805] }, properties: { title: '渋谷スクランブル交差点' } },
     // Exact duplicate title -> skipped
     { geometry: { coordinates: [139.7500, 35.6900] }, properties: { title: '東京都渋谷区道玄坂一丁目' } },
     // Out of Japan -> rejected
@@ -63,9 +68,10 @@ test('parseGsiAddressResults filters invalid/out-of-Japan entries and deduplicat
     { geometry: { coordinates: [135.7155, 35.0124] }, properties: { title: '京都府京都市右京区山ノ内五反田町' } },
   ];
   const parsed = parseGsiAddressResults(sample, 8);
-  assert.equal(parsed.length, 2);
+  assert.equal(parsed.length, 3);
   assert.equal(parsed[0].label, '東京都渋谷区道玄坂一丁目');
-  assert.equal(parsed[1].label, '京都府京都市右京区山ノ内五反田町');
+  assert.equal(parsed[1].label, '渋谷スクランブル交差点');
+  assert.equal(parsed[2].label, '京都府京都市右京区山ノ内五反田町');
 });
 
 test('searchJapanPlaces uses GSI fetch, caches repeated queries, and fails gracefully offline', async () => {
@@ -108,7 +114,10 @@ test('Atlas UI wires free place search and bird-model upgrades wingtip aerodynam
 
   assert.match(astroSrc, /data-atlas-place-input/);
   assert.match(astroSrc, /data-atlas-place-results/);
+  assert.doesNotMatch(astroSrc, /--sketch-border/, 'must use defined --sketch-stroke token, never undefined --sketch-border');
   assert.match(homeSrc, /import\('\.\/place-search'\)/);
   assert.match(homeSrc, /demo\.flyToWorldPoint\(res\.wx, res\.wz/);
-  assert.match(birdSrc, /float core = exp\(-pow\(\(vAcross - 0\.5\) \* 4\.4, 2\.0\)\);/);
+  assert.match(homeSrc, /if \(e\.isComposing \|\| e\.key === 'Process'/, 'must guard Japanese IME Enter composition');
+  assert.match(birdSrc, /float acrossD = \(vAcross - 0\.5\) \* 4\.4;\s*float core = exp\(-\(acrossD \* acrossD\)\);/);
+  assert.doesNotMatch(birdSrc, /pow\(\(vAcross - 0\.5\)/, 'must not pass negative base to GLSL pow()');
 });

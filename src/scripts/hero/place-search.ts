@@ -83,10 +83,10 @@ export function parseCoordinateQuery(raw: string): PlaceSearchResult | null {
     }
   }
 
-  // 4. Plain `lat, lon` / `lat lon` / `N35.6812 E139.7671` (also accepts full-width comma/space)
+  // 4. Plain `lat, lon` / `lat lon` / `N35.6812 E139.7671` / `35.6812N 139.7671E` (also accepts full-width comma/space)
   if (!Number.isFinite(lat)) {
     const normalized = s.replace(/[、，]/g, ',').replace(/\u3000/g, ' ');
-    const plain = /^(?:N\s*)?(-?\d+(?:\.\d+)?)\s*(?:°\s*N?)?\s*[,\s]\s*(?:E\s*)?(-?\d+(?:\.\d+)?)\s*(?:°\s*E?)?$/i.exec(
+    const plain = /^(?:N\s*)?(-?\d+(?:\.\d+)?)\s*(?:°\s*N?|N)?\s*[,\s]\s*(?:E\s*)?(-?\d+(?:\.\d+)?)\s*(?:°\s*E?|E)?$/i.exec(
       normalized,
     );
     if (plain) {
@@ -134,12 +134,17 @@ export function parseGsiAddressResults(payload: unknown, limit = 8): PlaceSearch
     if (seenTitles.has(title)) continue;
 
     const local = toLocal(lat, lon);
-    // Deduplicate near-identical overlapping hits within 120 m with same prefix
+    // Deduplicate near-identical overlapping hits within 120 m ONLY when titles share a common stem
+    // so distinct nearby POIs/stations are preserved.
+    const stem = title.replace(/\s+/g, '').slice(0, 4);
     let duplicate = false;
     for (let j = 0; j < out.length; j++) {
       if (Math.hypot(out[j].wx - local.x, out[j].wz - local.z) < 120) {
-        duplicate = true;
-        break;
+        const otherStem = out[j].label.replace(/\s+/g, '').slice(0, 4);
+        if (stem && otherStem && (stem === otherStem || title.startsWith(out[j].label) || out[j].label.startsWith(title))) {
+          duplicate = true;
+          break;
+        }
       }
     }
     if (duplicate) continue;

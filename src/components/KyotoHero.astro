@@ -4831,7 +4831,7 @@ const kuasGalleryHref =
     gap: 6px;
     width: 100%;
   }
-  @media (max-width: 640px) {
+  @media (max-width: 900px) {
     .atlas-spot-row {
       grid-template-columns: minmax(0, 1fr);
     }
@@ -4845,21 +4845,26 @@ const kuasGalleryHref =
     min-height: 36px;
     padding: 5px 12px;
     border-radius: 999px;
-    border: 1.25px solid var(--sketch-border);
+    border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 52%, transparent);
     background: var(--sketch-fill-hover);
-    color: var(--ink);
+    color: var(--sketch-ink);
     font: inherit;
     font-size: 12.5px;
     line-height: 1.3;
     outline: none;
     transition: border-color .16s ease, box-shadow .16s ease;
   }
+  @media (pointer: coarse) {
+    .atlas-place-input {
+      font-size: 16px;
+    }
+  }
   .atlas-place-input:focus {
-    border-color: var(--accent, #2e9aa8);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #2e9aa8) 24%, transparent);
+    border-color: var(--sketch-accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--sketch-accent) 24%, transparent);
   }
   .atlas-place-input::placeholder {
-    color: color-mix(in srgb, var(--ink) 56%, transparent);
+    color: var(--sketch-muted);
   }
   .atlas-place-results {
     position: absolute;
@@ -4872,8 +4877,9 @@ const kuasGalleryHref =
     list-style: none;
     max-height: min(260px, 40dvh);
     overflow-y: auto;
+    overscroll-behavior: contain;
     border-radius: 14px;
-    border: 1.25px solid var(--sketch-border);
+    border: 1.5px solid var(--sketch-stroke);
     background: var(--sketch-fill);
     box-shadow: 0 12px 30px rgba(10, 18, 28, .22);
     backdrop-filter: blur(12px);
@@ -4888,14 +4894,15 @@ const kuasGalleryHref =
     border: 0;
     border-radius: 10px;
     background: transparent;
-    color: var(--ink);
+    color: var(--sketch-ink);
     text-align: left;
     font: inherit;
+    touch-action: manipulation;
     cursor: pointer;
   }
   .atlas-place-results :global(.atlas-place-item:hover),
   .atlas-place-results :global(.atlas-place-item.is-active) {
-    background: color-mix(in srgb, var(--accent, #2e9aa8) 16%, transparent);
+    background: var(--sketch-active-bg);
   }
   .atlas-place-results :global(.atlas-place-name) {
     font-size: 12.5px;
@@ -4904,12 +4911,12 @@ const kuasGalleryHref =
   }
   .atlas-place-results :global(.atlas-place-sub) {
     font-size: 10.5px;
-    opacity: .68;
+    color: var(--sketch-muted);
   }
   .atlas-place-results :global(.atlas-place-empty) {
     padding: 8px 10px;
     font-size: 12px;
-    opacity: .72;
+    color: var(--sketch-muted);
   }
   .atlas-spot-row :global(.cs-wrap.cs-spot),
   .atlas-spot-row .spot-select {

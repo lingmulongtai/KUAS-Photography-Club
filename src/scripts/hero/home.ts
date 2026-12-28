@@ -3340,7 +3340,8 @@ export async function startHome(driver?: SceneDriver) {
       return;
     }
     if (e.key === 'Escape' && isAtlasOpen()) {
-      if (hero.querySelector('.cs-wrap.is-open')) return;
+      const placeList = minimapEl?.querySelector<HTMLElement>('[data-atlas-place-results]');
+      if (hero.querySelector('.cs-wrap.is-open') || (placeList && !placeList.hidden)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       setAtlasOpen(false, true);
@@ -4477,12 +4478,14 @@ export async function startHome(driver?: SceneDriver) {
     atlasBackdrop?.addEventListener('click', () => setAtlasOpen(false, true));
 
     // Nationwide free place / station / address / coordinate search inside the expanded Japan Atlas
+    let onDocClickPlace: ((e: MouseEvent) => void) | null = null;
     if (atlasPlaceInput && atlasPlaceResults) {
       let placeSearchModPromise: Promise<typeof import('./place-search')> | null = null;
       let placeSearchAbort: AbortController | null = null;
       let placeSearchDebounce = 0;
       let placeResultsList: import('./place-search').PlaceSearchResult[] = [];
       let placeActiveIndex = -1;
+      let lastSearchedQuery = '';
 
       const closePlaceResults = () => {
         placeSearchAbort?.abort();
@@ -4493,6 +4496,7 @@ export async function startHome(driver?: SceneDriver) {
         }
         placeResultsList = [];
         placeActiveIndex = -1;
+        lastSearchedQuery = '';
         atlasPlaceResults.hidden = true;
         atlasPlaceResults.textContent = '';
         atlasPlaceInput.setAttribute('aria-expanded', 'false');
@@ -4571,44 +4575,71 @@ export async function startHome(driver?: SceneDriver) {
       };
 
       const runPlaceQuery = (raw: string) => {
+        if (placeSearchDebounce) {
+          window.clearTimeout(placeSearchDebounce);
+          placeSearchDebounce = 0;
+        }
         const q = raw.trim();
         if (!q) {
           closePlaceResults();
           return;
         }
+        lastSearchedQuery = q;
         placeSearchAbort?.abort();
         const ctrl = new AbortController();
         placeSearchAbort = ctrl;
         placeSearchModPromise ??= import('./place-search');
-        void placeSearchModPromise.then(async (mod) => {
-          if (ctrl.signal.aborted) return;
-          const coordHit = mod.parseCoordinateQuery(q);
-          if (coordHit) {
-            renderPlaceResults([coordHit]);
-            return;
-          }
-          if (q.length < 2) {
-            atlasPlaceResults.hidden = true;
-            atlasPlaceInput.setAttribute('aria-expanded', 'false');
-            return;
-          }
-          renderPlaceResults([], en ? 'Searching Japan…' : '全国を検索中…');
-          const items = await mod.searchJapanPlaces(q, { signal: ctrl.signal, limit: 7 });
-          if (ctrl.signal.aborted) return;
-          if (items.length === 0) {
-            renderPlaceResults([], en ? 'No matching places in Japan.' : '一致する地点が見つかりませんでした。');
-          } else {
-            renderPlaceResults(items);
-          }
-        });
+        void placeSearchModPromise
+          .then(async (mod) => {
+            if (ctrl.signal.aborted) return;
+            const coordHit = mod.parseCoordinateQuery(q);
+            if (coordHit) {
+              renderPlaceResults([coordHit]);
+              return;
+            }
+            if (q.length < 2) {
+              atlasPlaceResults.hidden = true;
+              atlasPlaceInput.setAttribute('aria-expanded', 'false');
+              return;
+            }
+            renderPlaceResults([], en ? 'Searching Japan…' : '全国を検索中…');
+            const items = await mod.searchJapanPlaces(q, { signal: ctrl.signal, limit: 7 });
+            if (ctrl.signal.aborted) return;
+            if (items.length === 0) {
+              renderPlaceResults([], en ? 'No matching places in Japan.' : '一致する地点が見つかりませんでした。');
+            } else {
+              renderPlaceResults(items);
+            }
+          })
+          .catch(() => {
+            // Reset poisoned module promise so retrying after transient offline recovery works cleanly.
+            placeSearchModPromise = null;
+            if (!ctrl.signal.aborted) {
+              renderPlaceResults([], en ? 'Place search unavailable offline.' : 'オフラインのため検索できませんでした。');
+            }
+          });
       };
 
+      atlasPlaceInput.addEventListener('focus', () => {
+        spotCustom.close();
+      });
+
       atlasPlaceInput.addEventListener('input', () => {
-        if (placeSearchDebounce) window.clearTimeout(placeSearchDebounce);
+        spotCustom.close();
+        if (placeSearchDebounce) {
+          window.clearTimeout(placeSearchDebounce);
+          placeSearchDebounce = 0;
+        }
         const val = atlasPlaceInput.value;
-        if (!val.trim()) {
+        const trimmed = val.trim();
+        if (!trimmed) {
           closePlaceResults();
           return;
+        }
+        // Invalidate stale results immediately so pressing Enter during debounce runs the new query
+        if (trimmed !== lastSearchedQuery) {
+          placeResultsList = [];
+          placeActiveIndex = -1;
         }
         placeSearchDebounce = window.setTimeout(() => {
           placeSearchDebounce = 0;
@@ -4617,14 +4648,20 @@ export async function startHome(driver?: SceneDriver) {
       });
 
       atlasPlaceInput.addEventListener('keydown', (e) => {
-        e.stopPropagation();
+        // Never intercept Japanese/CJK IME composition confirmation Enter/Escape/Arrow keys
+        if (e.isComposing || e.key === 'Process' || Number((e as { keyCode?: number }).keyCode) === 229) {
+          e.stopPropagation();
+          return;
+        }
         if (e.key === 'Escape') {
           if (!atlasPlaceResults.hidden) {
             e.preventDefault();
+            e.stopPropagation();
             closePlaceResults();
           }
           return;
         }
+        e.stopPropagation();
         if (e.key === 'ArrowDown' && placeResultsList.length > 0) {
           e.preventDefault();
           placeActiveIndex = (placeActiveIndex + 1) % placeResultsList.length;
@@ -4639,19 +4676,21 @@ export async function startHome(driver?: SceneDriver) {
         }
         if (e.key === 'Enter') {
           e.preventDefault();
-          if (placeResultsList.length > 0) {
+          const trimmed = atlasPlaceInput.value.trim();
+          if (placeResultsList.length > 0 && trimmed === lastSearchedQuery) {
             pickPlaceResult(placeResultsList[Math.max(0, placeActiveIndex)]);
-          } else if (atlasPlaceInput.value.trim()) {
-            runPlaceQuery(atlasPlaceInput.value);
+          } else if (trimmed) {
+            runPlaceQuery(trimmed);
           }
         }
       });
 
-      document.addEventListener('click', (e) => {
+      onDocClickPlace = (e: MouseEvent) => {
         if (!atlasPlaceResults.hidden && !atlasPlaceInput.parentElement?.contains(e.target as Node)) {
           closePlaceResults();
         }
-      });
+      };
+      document.addEventListener('click', onDocClickPlace);
     }
     minimapEl.addEventListener('pointerdown', (e) => {
       if (atlasOpen) e.stopPropagation();
@@ -4919,6 +4958,11 @@ export async function startHome(driver?: SceneDriver) {
       if (minimapAtlasToolbar) minimapAtlasToolbar.hidden = true;
       if (atlasZoomStack) atlasZoomStack.hidden = true;
       window.removeEventListener('resize', scheduleLayoutSync);
+      closeAtlasPlaceSearch?.();
+      if (onDocClickPlace) {
+        document.removeEventListener('click', onDocClickPlace);
+        onDocClickPlace = null;
+      }
       if (minimapTimer) {
         window.clearInterval(minimapTimer);
         minimapTimer = 0;
