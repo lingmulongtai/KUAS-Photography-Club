@@ -16,6 +16,14 @@ import { mountGlassRefraction } from './glisse-refraction';
 import { enhanceSelect } from './custom-select';
 import { refreshCustomScrollbars } from '../custom-scrollbar';
 import { BIRD_SPEED_DEFAULT, SCENIC_FLIGHT_PLANS, clampBirdSpeed, projectCockpitHgs } from './flight-prefs';
+import {
+  AIRLINER_CAMERA_SPECS,
+  deriveExposureMeter,
+  deriveFlightPhaseChip,
+  findAirlinerCameraSpec,
+  formatTouchdownCard,
+  getAirlinerCameraHint,
+} from './flight-hud-viewfinder';
 import { parseWeatherChoice, WEATHER_STORAGE_KEY, type WeatherChoice } from './cloud-weather';
 import { parseSoundMode, SOUND_STORAGE_KEY, type SoundMode } from './sound-prefs';
 import type { TourRect } from './map-tour';
@@ -885,7 +893,21 @@ export async function startHome(driver?: SceneDriver) {
   const airlinerThrottleVal = hero.querySelector<HTMLElement>('[data-throttle-val]');
   const airlinerFlapsBtn = hero.querySelector<HTMLButtonElement>('[data-airliner-flaps]');
   const airlinerGearBtn = hero.querySelector<HTMLButtonElement>('[data-airliner-gear]');
+  const flightCamWrap = hero.querySelector<HTMLElement>('[data-flight-cam-wrap]');
   const airlinerCamBtn = hero.querySelector<HTMLButtonElement>('[data-airliner-cam]');
+  const flightCamMenuBtn = hero.querySelector<HTMLButtonElement>('[data-flight-cam-menu-btn]');
+  const flightCamPopover = hero.querySelector<HTMLElement>('[data-flight-cam-popover]');
+  const flightCamPopHead = hero.querySelector<HTMLElement>('[data-flight-cam-pop-head]');
+  const flightCamPickBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-flight-cam-pick]'));
+  const flightShootBtn = hero.querySelector<HTMLButtonElement>('[data-flight-shoot]');
+  const flightCamHintEl = hero.querySelector<HTMLElement>('[data-flight-cam-hint]');
+  let flightCamMenuOpen = false;
+  let flightCamHintFadeTimer: number | null = null;
+  let flightCamHintHideTimer: number | null = null;
+  let lastAirlinerHintCam: string | null = null;
+  let lastEvPipLeft = '';
+  let lastEvFillLeft = '';
+  let lastEvFillWidth = '';
   const airlinerAssistBtn = hero.querySelector<HTMLButtonElement>('[data-airliner-assist]');
   const airlinerReplayBtn = hero.querySelector<HTMLButtonElement>('[data-airliner-replay-btn]');
   const airlinerReplayOpenBtn = hero.querySelector<HTMLButtonElement>('[data-airliner-replay-open]');
@@ -903,6 +925,14 @@ export async function startHome(driver?: SceneDriver) {
   let replayScrubbing = false;
   const REPLAY_SPEED_CYCLE = [1, 0.5, 0.25] as const;
   const flightApproachHud = hero.querySelector<HTMLElement>('[data-flight-approach]');
+  const flightPhaseChip = hero.querySelector<HTMLElement>('[data-flight-phase-chip]');
+  const flightCamTag = hero.querySelector<HTMLElement>('[data-flight-cam-tag]');
+  const flightEvMeter = hero.querySelector<HTMLElement>('[data-flight-ev-meter]');
+  const evLabelEl = hero.querySelector<HTMLElement>('[data-ev-label]');
+  const evFillEl = hero.querySelector<HTMLElement>('[data-ev-fill]');
+  const evPipEl = hero.querySelector<HTMLElement>('[data-ev-pip]');
+  const evValEl = hero.querySelector<HTMLElement>('[data-ev-val]');
+  const flightStatusRow = hero.querySelector<HTMLElement>('[data-flight-status-row]');
   const flightIlsRow = hero.querySelector<HTMLElement>('[data-flight-ils]');
   const flightNavRow = hero.querySelector<HTMLElement>('[data-flight-nav]');
   const instSpdLbl = hero.querySelector<HTMLElement>('[data-inst-spd-lbl]');
@@ -961,8 +991,17 @@ export async function startHome(driver?: SceneDriver) {
   const navTod = hero.querySelector<HTMLElement>('[data-nav-tod]');
   const navTodAlert = hero.querySelector<HTMLElement>('[data-nav-tod-alert]');
   const flightTouchdownCard = hero.querySelector<HTMLElement>('[data-flight-touchdown]');
+  const tdRwyEl = hero.querySelector<HTMLElement>('[data-td-rwy]');
   const tdGradeEl = hero.querySelector<HTMLElement>('[data-td-grade]');
+  const tdStateEl = hero.querySelector<HTMLElement>('[data-td-state]');
   const tdMetaEl = hero.querySelector<HTMLElement>('[data-td-meta]');
+  const tdSinkLblEl = hero.querySelector<HTMLElement>('[data-td-sink-lbl]');
+  const tdSinkEl = hero.querySelector<HTMLElement>('[data-td-sink]');
+  const tdSinkSubEl = hero.querySelector<HTMLElement>('[data-td-sink-sub]');
+  const tdClLblEl = hero.querySelector<HTMLElement>('[data-td-cl-lbl]');
+  const tdClEl = hero.querySelector<HTMLElement>('[data-td-cl]');
+  const tdTdzLblEl = hero.querySelector<HTMLElement>('[data-td-tdz-lbl]');
+  const tdTdzEl = hero.querySelector<HTMLElement>('[data-td-tdz]');
   const tdActionsEl = hero.querySelector<HTMLElement>('[data-td-actions]');
   const flightTakeoffBtn = hero.querySelector<HTMLButtonElement>('[data-flight-takeoff]');
   const itamiRetryBtn = hero.querySelector<HTMLButtonElement>('[data-itami-retry]');
@@ -1033,6 +1072,58 @@ export async function startHome(driver?: SceneDriver) {
   const setTransform = (el: HTMLElement | SVGElement | null | undefined, value: string) => {
     if (el && el.style.transform !== value) el.style.transform = value;
   };
+  const setFlightCamMenuOpen = (open: boolean, restoreFocus = false, focusOption: 'checked' | 'first' | 'last' | null = null) => {
+    if (flightCamMenuOpen === open && !focusOption) return;
+    flightCamMenuOpen = open;
+    if (open && skyOpen) setSkyOpen(false);
+    setHidden(flightCamPopover, !open);
+    setClass(flightCamWrap, 'is-open', open);
+    setAttr(flightCamMenuBtn, 'aria-expanded', String(open));
+    if (open && focusOption && flightCamPickBtns.length > 0) {
+      const target =
+        focusOption === 'first'
+          ? flightCamPickBtns[0]
+          : focusOption === 'last'
+            ? flightCamPickBtns[flightCamPickBtns.length - 1]
+            : flightCamPickBtns.find((b) => b.getAttribute('aria-checked') === 'true') ?? flightCamPickBtns[0];
+      target?.focus({ preventScroll: true });
+    } else if (!open && restoreFocus) {
+      flightCamMenuBtn?.focus({ preventScroll: true });
+    }
+  };
+  const clearFlightCamHintTimers = () => {
+    if (flightCamHintFadeTimer !== null) {
+      window.clearTimeout(flightCamHintFadeTimer);
+      flightCamHintFadeTimer = null;
+    }
+    if (flightCamHintHideTimer !== null) {
+      window.clearTimeout(flightCamHintHideTimer);
+      flightCamHintHideTimer = null;
+    }
+  };
+  const hideFlightCamHint = () => {
+    if (!flightCamHintEl) return;
+    if (flightCamHintEl.hidden && flightCamHintFadeTimer === null && flightCamHintHideTimer === null) return;
+    clearFlightCamHintTimers();
+    flightCamHintEl.classList.remove('is-fading');
+    setHidden(flightCamHintEl, true);
+  };
+  const showFlightCamHint = (camMode: string) => {
+    if (!flightCamHintEl || cameraActive || lastFlightSnap?.replay?.active) return;
+    clearFlightCamHintTimers();
+    setText(flightCamHintEl, getAirlinerCameraHint(camMode, en));
+    flightCamHintEl.classList.remove('is-fading');
+    setHidden(flightCamHintEl, false);
+    flightCamHintFadeTimer = window.setTimeout(() => {
+      flightCamHintEl.classList.add('is-fading');
+      flightCamHintFadeTimer = null;
+    }, 3900);
+    flightCamHintHideTimer = window.setTimeout(() => {
+      flightCamHintEl.classList.remove('is-fading');
+      setHidden(flightCamHintEl, true);
+      flightCamHintHideTimer = null;
+    }, 4250);
+  };
   type FlightCameraModeExt = FlightHudSnapshot['cameraMode'] | 'first-person';
   type FlightHudSnapshotExt = Omit<FlightHudSnapshot, 'cameraMode'> & {
     cameraMode?: FlightCameraModeExt;
@@ -1101,6 +1192,12 @@ export async function startHome(driver?: SceneDriver) {
     setHidden(eagleCtrls, isAirliner);
     setHidden(airlinerCtrls, !isAirliner);
     setHidden(flightApproachHud, !isAirliner);
+    setHidden(flightCamMenuBtn, !isAirliner);
+    if (!isAirliner && flightCamMenuOpen) setFlightCamMenuOpen(false);
+    if (!isAirliner) {
+      lastAirlinerHintCam = null;
+      hideFlightCamHint();
+    }
     syncCameraViewButton(nextVehicle, active ? camMode : 'chase');
 
     if (!active || !snap || !ext) {
@@ -1197,6 +1294,39 @@ export async function startHome(driver?: SceneDriver) {
     // Airliner HUD updates
     setHidden(eagleBadge, true);
     eagleBadge?.classList.remove('is-thermal');
+    flightCamPickBtns.forEach((btn) => {
+      setAttr(btn, 'aria-checked', String(btn.dataset.flightCamPick === camMode));
+    });
+    const phaseChip = deriveFlightPhaseChip(ext, en);
+    setText(flightPhaseChip, phaseChip.label);
+    setClass(flightPhaseChip, 'is-accent', phaseChip.tone === 'accent');
+    setClass(flightPhaseChip, 'is-amber', phaseChip.tone === 'amber');
+    const camSpec = findAirlinerCameraSpec(camMode);
+    setText(flightCamTag, `B787-8 · ${en ? camSpec.labelEn : camSpec.labelJa}`);
+    const ev = deriveExposureMeter(ext, en);
+    setText(evLabelEl, ev.label);
+    setText(evValEl, ev.readText);
+    setClass(flightEvMeter, 'is-captured', ev.captured);
+    setClass(flightEvMeter, 'is-caution', ev.caution);
+    if (evPipEl) {
+      const pipLeft = `${(50 + ev.norm * 46).toFixed(1)}%`;
+      if (pipLeft !== lastEvPipLeft) {
+        lastEvPipLeft = pipLeft;
+        evPipEl.style.left = pipLeft;
+      }
+    }
+    if (evFillEl) {
+      const fillLeft = ev.norm >= 0 ? '50%' : `${(50 + ev.norm * 46).toFixed(1)}%`;
+      const fillWidth = `${(Math.abs(ev.norm) * 46).toFixed(1)}%`;
+      if (fillLeft !== lastEvFillLeft) {
+        lastEvFillLeft = fillLeft;
+        evFillEl.style.left = fillLeft;
+      }
+      if (fillWidth !== lastEvFillWidth) {
+        lastEvFillWidth = fillWidth;
+        evFillEl.style.width = fillWidth;
+      }
+    }
     syncMinimapFlightPlan(snap);
     const thrPct = Math.round(snap.throttle * 100);
     const thrStr = String(thrPct);
@@ -1330,6 +1460,15 @@ export async function startHome(driver?: SceneDriver) {
       );
     }
     setHidden(instLoading, !snap.loadingItami);
+    const hasStatusBadges =
+      showMach ||
+      showGload ||
+      showSpoilers ||
+      showReverser ||
+      Boolean(snap.stallWarning) ||
+      Boolean(snap.gearWarning) ||
+      Boolean(snap.loadingItami);
+    setHidden(flightStatusRow, !hasStatusBadges);
 
     const app = snap.approach;
     const showIls = Boolean(app && (app.inApproachCone || app.overRunway));
@@ -1506,54 +1645,46 @@ export async function startHome(driver?: SceneDriver) {
       setText(navTodAlert, en ? 'TOD' : '降下開始');
     }
 
-    // Touchdown & rollout scorecard
+    // Touchdown & rollout contact-sheet scorecard
     const td = snap.touchdown;
     const showTd = Boolean(td && (snap.airlinerPhase === 'rollout' || snap.airlinerPhase === 'stopped' || !td.gearWasDown));
     setHidden(flightTouchdownCard, !showTd);
     if (showTd && td) {
-      const gradeMap = {
-        butter: en ? 'Butter Landing!' : 'ソフトランディング！',
-        good: en ? 'Smooth Landing' : 'グッドランディング',
-        hard: en ? 'Hard Landing' : 'ハードランディング',
-        rough: !td.gearWasDown
-          ? (en ? 'Gear Up — Go Around!' : '脚未展開 — やり直し')
-          : (en ? 'Firm Touchdown' : 'ハード着陸（強め）'),
-      } as const;
-      setText(tdGradeEl, gradeMap[td.grade]);
-      if (tdMetaEl) {
-        const sinkStr = `-${td.sinkMps.toFixed(1)} m/s (-${Math.round(td.sinkFpm)} fpm)`;
-        const errStr = en ? `CL ±${td.centerlineErrM.toFixed(1)} m` : `中心誤差 ${td.centerlineErrM.toFixed(1)} m`;
-        const tdzM =
-          typeof ext.touchdownZoneM === 'number' && Number.isFinite(ext.touchdownZoneM)
-            ? ext.touchdownZoneM
-            : typeof td.alongM === 'number' && Number.isFinite(td.alongM)
-              ? td.alongM
-              : null;
-        const tdzStr =
-          tdzM !== null
-            ? (en ? ` · TDZ ${Math.round(tdzM)}m` : ` · 接地位置 ${Math.round(tdzM)}m`)
-            : '';
-        const rollStr = snap.airlinerPhase === 'rollout'
-          ? (en ? ` · Braking ${Math.round(snap.speedKt)} kt` : ` · 減速中 ${Math.round(snap.speedKt)} kt`)
-          : snap.airlinerPhase === 'stopped'
-            ? (en ? ' · Stopped' : ' · 停止完了')
-            : '';
-        setText(tdMetaEl, `${td.runwayLabel} · ${sinkStr} · ${errStr}${tdzStr}${rollStr}`);
+      hideFlightCamHint();
+      const tdView = formatTouchdownCard(ext, en);
+      if (tdView) {
+        setAttr(flightTouchdownCard, 'data-grade', tdView.gradeTone);
+        setText(tdRwyEl, tdView.runwayTag);
+        setText(tdGradeEl, tdView.gradeTitle);
+        setText(tdStateEl, tdView.stateText);
+        setText(tdSinkEl, tdView.sinkMain);
+        setText(tdSinkSubEl, tdView.sinkSub);
+        setText(tdClEl, tdView.clText);
+        setText(tdTdzEl, tdView.tdzText);
+        setText(tdMetaEl, tdView.summaryMeta);
+        if (itamiRetryBtn) {
+          const retryMeta = findRunwayMeta(snap.lastTouchdownRunwayId ?? snap.approachRunwayId ?? (airportApproachSelect?.value || 'itm-32L'));
+          const rwyShort = td.runwayLabel || retryMeta.runway.label;
+          setText(itamiRetryBtn, en ? `Retry ${rwyShort}` : `もう一度${rwyShort}に着陸`);
+        }
+        const replayInfo = snap.replay ?? null;
+        setHidden(airlinerReplayOpenBtn, !replayInfo?.canReplay);
+        setHidden(airlinerRetry30Btn, !replayInfo?.canRetry30s);
+        setHidden(tdActionsEl, !tdView.showActions);
       }
-      if (itamiRetryBtn) {
-        const retryMeta = findRunwayMeta(snap.lastTouchdownRunwayId ?? snap.approachRunwayId ?? (airportApproachSelect?.value || 'itm-32L'));
-        const rwyShort = td.runwayLabel || retryMeta.runway.label;
-        setText(itamiRetryBtn, en ? `Retry ${rwyShort}` : `もう一度${rwyShort}に着陸`);
-      }
-      const replayInfo = snap.replay ?? null;
-      setHidden(airlinerReplayOpenBtn, !replayInfo?.canReplay);
-      setHidden(airlinerRetry30Btn, !replayInfo?.canRetry30s);
-      setHidden(tdActionsEl, snap.airlinerPhase !== 'stopped' && snap.speedMps > 20 && td.gearWasDown);
+    } else if (camMode !== lastAirlinerHintCam && !(snap.replay?.active)) {
+      if (flightCamMenuOpen) setFlightCamMenuOpen(false);
+      lastAirlinerHintCam = camMode;
+      showFlightCamHint(camMode);
     }
 
     // 30-second Replay Dock (Photography Club sketch aesthetic)
     const rp = snap.replay ?? null;
     const rpActive = Boolean(rp && rp.active);
+    if (rpActive) {
+      if (flightCamMenuOpen) setFlightCamMenuOpen(false);
+      hideFlightCamHint();
+    }
     setClass(hero, 'is-replay', rpActive);
     setHidden(airlinerReplayBtn, !rp?.canReplay || rpActive);
     setHidden(flightReplayBar, !rpActive);
@@ -1679,6 +1810,40 @@ export async function startHome(driver?: SceneDriver) {
     if (flightTakeoffBtn) flightTakeoffBtn.textContent = en ? 'Take off' : '離陸する';
     if (itamiRetryBtn) {
       itamiRetryBtn.textContent = en ? `Retry ${activeMeta.runway.label}` : `もう一度${activeMeta.runway.label}に着陸`;
+    }
+    if (flightApproachHud) {
+      flightApproachHud.setAttribute('aria-label', en ? 'Airliner instruments and approach guidance' : '旅客機計器・着陸誘導');
+    }
+    if (flightTouchdownCard) {
+      flightTouchdownCard.setAttribute('aria-label', en ? 'Landing scorecard' : '着陸スコアカード');
+    }
+    if (tdSinkLblEl) tdSinkLblEl.textContent = en ? 'SINK RATE' : '沈下率';
+    if (tdClLblEl) tdClLblEl.textContent = en ? 'CENTERLINE' : '中心誤差';
+    if (tdTdzLblEl) tdTdzLblEl.textContent = en ? 'TDZ' : '接地位置';
+    if (flightCamMenuBtn) {
+      flightCamMenuBtn.setAttribute('aria-label', en ? 'Choose camera angle (1–5)' : 'カメラ視点一覧を開く (1–5)');
+      flightCamMenuBtn.title = en ? 'Choose camera angle (1–5)' : '5つのカメラ視点から選ぶ (1–5)';
+    }
+    if (flightCamPopover) {
+      flightCamPopover.setAttribute('aria-label', en ? 'Airliner camera angles' : '旅客機カメラ視点');
+    }
+    if (flightCamPopHead) {
+      flightCamPopHead.textContent = en ? 'VIEWFINDER ANGLES · 1–5' : 'カメラ視点 · キー 1–5';
+    }
+    flightCamPickBtns.forEach((btn) => {
+      const spec = AIRLINER_CAMERA_SPECS.find((s) => s.id === btn.dataset.flightCamPick);
+      if (!spec) return;
+      const lbl = btn.querySelector<HTMLElement>('[data-cam-opt-label]');
+      const desc = btn.querySelector<HTMLElement>('[data-cam-opt-desc]');
+      if (lbl) lbl.textContent = en ? spec.labelEn : spec.labelJa;
+      if (desc) desc.textContent = en ? spec.descEn : spec.descJa;
+    });
+    if (flightShootBtn) {
+      flightShootBtn.setAttribute('aria-label', en ? 'Open optical camera viewfinder to shoot photo' : 'ファインダー撮影モードを開く');
+      flightShootBtn.title = en ? 'Open Pro Viewfinder (24–200mm · EXIF)' : '光学ファインダーで撮影（24–200mm・EXIF枠）';
+    }
+    if (flightCamHintEl && !flightCamHintEl.hidden && lastAirlinerHintCam) {
+      setText(flightCamHintEl, getAirlinerCameraHint(lastAirlinerHintCam, en));
     }
     renderFlightHud(lastFlightSnap);
   };
@@ -3464,6 +3629,10 @@ export async function startHome(driver?: SceneDriver) {
       if (hero.querySelector('.cs-wrap.is-open')) return;
       e.preventDefault();
       e.stopImmediatePropagation();
+      if (flightCamMenuOpen && !lastFlightSnap?.replay?.active) {
+        setFlightCamMenuOpen(false, true);
+        return;
+      }
       if (skyOpen) {
         setSkyOpen(false);
         return;
@@ -3731,10 +3900,83 @@ export async function startHome(driver?: SceneDriver) {
     if (e.detail > 0) airlinerGearBtn.blur();
   });
   airlinerCamBtn?.addEventListener('click', (e) => {
+    setFlightCamMenuOpen(false);
     const demoAny = demo as (typeof demo & { toggleFlightCamera?: () => void }) | null;
     if (demoAny?.toggleFlightCamera) demoAny.toggleFlightCamera();
     else demo?.toggleAirlinerCamera();
     if (e.detail > 0) airlinerCamBtn.blur();
+  });
+  flightCamMenuBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const viaKeyboard = e.detail === 0;
+    setFlightCamMenuOpen(!flightCamMenuOpen, false, !flightCamMenuOpen && viaKeyboard ? 'checked' : null);
+    if (e.detail > 0) flightCamMenuBtn.blur();
+  });
+  flightCamMenuBtn?.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      setFlightCamMenuOpen(true, false, e.key === 'ArrowUp' ? 'last' : 'first');
+    }
+  });
+  flightCamPopover?.addEventListener('keydown', (e) => {
+    if (!flightCamMenuOpen || flightCamPickBtns.length === 0) return;
+    const idx = flightCamPickBtns.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      e.stopPropagation();
+      const nextIdx =
+        e.key === 'Home'
+          ? 0
+          : e.key === 'End'
+            ? flightCamPickBtns.length - 1
+            : e.key === 'ArrowDown'
+              ? (idx < 0 ? 0 : (idx + 1) % flightCamPickBtns.length)
+              : (idx <= 0 ? flightCamPickBtns.length - 1 : idx - 1);
+      flightCamPickBtns[nextIdx]?.focus({ preventScroll: true });
+      return;
+    }
+    if (e.key === 'Tab') {
+      setFlightCamMenuOpen(false);
+      return;
+    }
+    if (e.key >= '1' && e.key <= '5') {
+      e.preventDefault();
+      e.stopPropagation();
+      const spec = AIRLINER_CAMERA_SPECS[Number(e.key) - 1];
+      if (spec) demo?.setAirlinerCameraMode(spec.id);
+      setFlightCamMenuOpen(false, true);
+    }
+  });
+  flightCamPickBtns.forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      const m = btn.dataset.flightCamPick;
+      if (m === 'chase' || m === 'cockpit' || m === 'wing' || m === 'flyby' || m === 'spotter') {
+        demo?.setAirlinerCameraMode(m);
+      }
+      setFlightCamMenuOpen(false, e.detail === 0);
+      if (e.detail > 0) btn.blur();
+    });
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (flightCamMenuOpen && flightCamWrap && !flightCamWrap.contains(e.target as Node)) {
+      setFlightCamMenuOpen(false);
+    }
+  }, { capture: true });
+  window.addEventListener('pagehide', () => {
+    setFlightCamMenuOpen(false);
+    hideFlightCamHint();
+  });
+  stage.addEventListener('pointerdown', (e) => {
+    if (e.button === 2 && lastFlightSnap?.vehicle === 'airliner') {
+      hideFlightCamHint();
+    }
+  });
+  flightShootBtn?.addEventListener('click', (e) => {
+    setFlightCamMenuOpen(false);
+    hideFlightCamHint();
+    setCameraMode(true);
+    if (e.detail > 0) flightShootBtn.blur();
   });
   airlinerAssistBtn?.addEventListener('click', (e) => {
     const next = !(lastFlightSnap?.assistEnabled ?? false);
@@ -4004,6 +4246,8 @@ export async function startHome(driver?: SceneDriver) {
     if (cameraViewfinder) cameraViewfinder.hidden = !enabled;
     if (enabled) {
       closeTour(false);
+      setFlightCamMenuOpen(false);
+      hideFlightCamHint();
       if (isAtlasOpen()) setAtlasOpen(false);
       if (skyOpen) setSkyOpen(false);
       setSpaceMousePanelOpen(false);
@@ -4018,7 +4262,12 @@ export async function startHome(driver?: SceneDriver) {
     }
     demo.invalidateLabels();
     invalidateStage?.();
-    if (restoreFocus) (minimalActive ? dockCameraBtn : cameraToggle)?.focus({ preventScroll: true });
+    if (restoreFocus) {
+      const target = birdActive
+        ? (lastFlightSnap?.replay?.active ? replayPhotoBtn : flightShootBtn)
+        : (minimalActive ? dockCameraBtn : cameraToggle);
+      target?.focus({ preventScroll: true });
+    }
     else if (enabled) cameraShutterBtn?.focus({ preventScroll: true });
   };
 

@@ -19,6 +19,7 @@ import { completeSpotPreviews } from '../data/spot-samples';
 import { HERO_SPOT_GROUPS, PANORAMA_VIEWS, VIEWS } from '../scripts/hero/views';
 import { AIRPORTS_CATALOG, getAirportApproachRunways } from '../scripts/hero/airports-data';
 import { SCENIC_FLIGHT_PLANS } from '../scripts/hero/airliner-flight';
+import { AIRLINER_CAMERA_SPECS } from '../scripts/hero/flight-hud-viewfinder';
 import { MAP_DATA_VERSION } from '../scripts/hero/asset-cache';
 import { RIDE_ROUTES } from '../scripts/hero/ride-mode';
 const pinTrips = completeSpotPreviews(pinTripsFrom(await getTrips()));
@@ -364,11 +365,28 @@ const kuasGalleryHref =
 
   <!-- bird flight controls -->
   <aside class="flight-approach-hud" data-flight-approach aria-label={en ? 'Airliner instruments and approach guidance' : '旅客機計器・着陸誘導'} hidden>
+    <div class="flight-phase-bar">
+      <span class="flight-phase-chip" data-flight-phase-chip>{en ? 'CRUISE' : '巡航'}</span>
+      <span class="flight-cam-tag num" data-flight-cam-tag>{en ? 'B787-8 · Chase' : 'B787-8 · 追尾'}</span>
+    </div>
     <div class="flight-inst-row">
       <span class="flight-inst-item"><small data-inst-spd-lbl>{en ? 'SPD' : '速度'}</small><strong class="num" data-inst-spd>140 kt</strong></span>
       <span class="flight-inst-item"><small data-inst-hdg-lbl>{en ? 'HDG' : '方位'}</small><strong class="num" data-inst-hdg>320°</strong></span>
       <span class="flight-inst-item"><small data-inst-alt-lbl>{en ? 'ALT' : '高度'}</small><strong class="num" data-inst-alt>185 m</strong></span>
       <span class="flight-inst-item"><small data-inst-vsi-lbl>{en ? 'V/S' : '昇降'}</small><strong class="num" data-inst-vsi>-700 fpm</strong></span>
+    </div>
+    <div class="flight-ev-meter" data-flight-ev-meter aria-hidden="true">
+      <span class="flight-ev-label" data-ev-label>{en ? 'V/S' : '昇降'}</span>
+      <span class="flight-ev-scale">
+        <span class="flight-ev-ticks">
+          <i class="is-major"></i><i></i><i class="is-mid"></i><i></i><i class="is-zero"></i><i></i><i class="is-mid"></i><i></i><i class="is-major"></i>
+        </span>
+        <span class="flight-ev-fill" data-ev-fill></span>
+        <b class="flight-ev-pip" data-ev-pip></b>
+      </span>
+      <span class="flight-ev-val num" data-ev-val>{en ? 'LEVEL' : '水平'}</span>
+    </div>
+    <div class="flight-status-row" data-flight-status-row hidden>
       <span class="flight-status-pill is-mach num" data-inst-mach hidden>M0.78</span>
       <span class="flight-status-pill is-gload num" data-inst-gload hidden>1.0G</span>
       <span class="flight-status-pill is-spoilers" data-inst-spoilers title={en ? 'Speedbrakes deployed' : 'スピードブレーキ展開中'} hidden>SPD BRK</span>
@@ -551,11 +569,29 @@ const kuasGalleryHref =
   </aside>
 
   <div class="flight-eagle-badge" data-eagle-badge role="status" aria-live="polite" hidden></div>
+  <div class="flight-cam-hint" data-flight-cam-hint role="status" aria-live="polite" hidden></div>
 
-  <aside class="flight-touchdown-card" data-flight-touchdown role="status" aria-live="polite" hidden>
+  <aside class="flight-touchdown-card" data-flight-touchdown data-grade="good" aria-label={en ? 'Landing scorecard' : '着陸スコアカード'} hidden>
     <div class="flight-td-head">
-      <strong class="flight-td-grade" data-td-grade></strong>
-      <span class="flight-td-meta num" data-td-meta></span>
+      <span class="flight-td-rwy num" data-td-rwy>ITM 32L</span>
+      <strong class="flight-td-grade" data-td-grade role="status" aria-live="polite"></strong>
+      <span class="flight-td-state num" data-td-state></span>
+      <span class="flight-td-meta visually-hidden num" data-td-meta aria-hidden="true"></span>
+    </div>
+    <div class="flight-td-grid">
+      <div class="flight-td-cell">
+        <small data-td-sink-lbl>{en ? 'SINK RATE' : '沈下率'}</small>
+        <strong class="num" data-td-sink>-1.0 m/s</strong>
+        <span class="flight-td-sub num" data-td-sink-sub>-197 fpm</span>
+      </div>
+      <div class="flight-td-cell">
+        <small data-td-cl-lbl>{en ? 'CENTERLINE' : '中心誤差'}</small>
+        <strong class="num" data-td-cl>±1.2 m</strong>
+      </div>
+      <div class="flight-td-cell">
+        <small data-td-tdz-lbl>{en ? 'TDZ' : '接地位置'}</small>
+        <strong class="num" data-td-tdz>360 m</strong>
+      </div>
     </div>
     <div class="flight-td-actions" data-td-actions hidden>
       <button type="button" class="flight-hud-btn is-primary" data-flight-takeoff>{en ? 'Take off' : '離陸する'}</button>
@@ -666,7 +702,34 @@ const kuasGalleryHref =
         <button type="button" class="flight-hud-btn" data-airliner-replay-btn aria-pressed="false" title={en ? '30-second flight replay & photo capture (R)' : '直前30秒のリプレイ再生・写真撮影 (R)'} hidden>{en ? 'Replay' : 'リプレイ'}</button>
       </div>
     </div>
-    <button type="button" class="flight-hud-btn flight-cam-btn" data-airliner-cam aria-pressed="false" title={en ? 'Cycle view: Chase / Cockpit / Wing / Flyby / Spotter (C/V · 1-5 · right-drag 360°)' : '視点切替: 追尾/コクピット/機窓/フライバイ/スポッター (C/V · 1-5 · 右ドラッグ360°)'}>{en ? 'Chase' : '追尾'}</button>
+    <div class="flight-cam-wrap" data-flight-cam-wrap>
+      <button type="button" class="flight-hud-btn flight-cam-btn" data-airliner-cam aria-pressed="false" title={en ? 'Cycle view: Chase / Cockpit / Wing / Flyby / Spotter (C/V · 1-5 · right-drag 360°)' : '視点切替: 追尾/コクピット/機窓/フライバイ/スポッター (C/V · 1-5 · 右ドラッグ360°)'}>{en ? 'Chase' : '追尾'}</button>
+      <button type="button" class="flight-hud-btn flight-cam-menu-btn" data-flight-cam-menu-btn aria-haspopup="menu" aria-expanded="false" aria-controls="flight-cam-popover" aria-label={en ? 'Choose camera angle (1–5)' : 'カメラ視点一覧を開く (1–5)'} title={en ? 'Choose camera angle (1–5)' : '5つのカメラ視点から選ぶ (1–5)'} hidden>▾</button>
+      <div id="flight-cam-popover" class="flight-cam-popover" data-flight-cam-popover role="menu" aria-label={en ? 'Airliner camera angles' : '旅客機カメラ視点'} hidden>
+        <div class="flight-cam-pop-head" data-flight-cam-pop-head role="presentation" aria-hidden="true">{en ? 'VIEWFINDER ANGLES · 1–5' : 'カメラ視点 · キー 1–5'}</div>
+        {AIRLINER_CAMERA_SPECS.map((spec) => (
+          <button
+            type="button"
+            class="flight-cam-opt"
+            role="menuitemradio"
+            aria-checked={spec.id === 'chase' ? 'true' : 'false'}
+            data-flight-cam-pick={spec.id}
+          >
+            <kbd class="flight-cam-key num">{spec.key}</kbd>
+            <span class="flight-cam-opt-copy">
+              <strong data-cam-opt-label>{en ? spec.labelEn : spec.labelJa}</strong>
+              <small data-cam-opt-desc>{en ? spec.descEn : spec.descJa}</small>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+    <button type="button" class="flight-hud-btn flight-shoot-btn" data-flight-shoot aria-label={en ? 'Open optical camera viewfinder to shoot photo' : 'ファインダー撮影モードを開く'} title={en ? 'Open Pro Viewfinder (24–200mm · EXIF)' : '光学ファインダーで撮影（24–200mm・EXIF枠）'}>
+      <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 6.8A1.8 1.8 0 0 1 4.8 5h1.6l1.1-1.8h5L13.6 5h1.6A1.8 1.8 0 0 1 17 6.8v8.4A1.8 1.8 0 0 1 15.2 17H4.8A1.8 1.8 0 0 1 3 15.2Z" />
+        <circle cx="10" cy="10.8" r="3" />
+      </svg>
+    </button>
     <button type="button" class="bird-exit" data-bird-exit>{en ? 'Exit' : '降りる'}</button>
   </aside>
   <button type="button" class="bird-boost-btn" data-bird-boost aria-label={en ? 'Hold to boost' : '押している間は加速'} hidden>{en ? 'Boost' : '加速'}</button>
@@ -3980,7 +4043,7 @@ const kuasGalleryHref =
   .bird-toggle:hover:not(:disabled) { background: var(--sketch-fill-hover); border-color: var(--sketch-accent); color: var(--sketch-accent); transform: translateY(-1px) rotate(-0.45deg); }
   .bird-toggle:disabled { opacity: 0.55; cursor: default; transform: none; }
   .bird-toggle:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
-  .no-3d .bird-toggle, .no-3d .bird-hud, .no-3d .bird-boost-btn, .no-3d .bird-brake-btn, .no-3d .flight-approach-hud, .no-3d .flight-pfd-hud, .no-3d .flight-eagle-badge, .no-3d .flight-touchdown-card { display: none; }
+  .no-3d .bird-toggle, .no-3d .bird-hud, .no-3d .bird-boost-btn, .no-3d .bird-brake-btn, .no-3d .flight-approach-hud, .no-3d .flight-pfd-hud, .no-3d .flight-eagle-badge, .no-3d .flight-cam-hint, .no-3d .flight-touchdown-card { display: none; }
 
   .bird-hud {
     position: absolute;
@@ -4002,7 +4065,128 @@ const kuasGalleryHref =
     transform: rotate(var(--sketch-tilt));
   }
   .bird-hud[hidden] { display: none; }
-  .bird-hud:has(:global(.cs-wrap.is-open)) { z-index: 8; }
+  .bird-hud:has(:global(.cs-wrap.is-open)),
+  .bird-hud:has(.flight-cam-wrap.is-open) { z-index: 12; }
+  .flight-cam-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+  .flight-cam-wrap:has(.flight-cam-menu-btn:not([hidden])) .flight-cam-btn {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+    border-right-width: 0;
+    padding-right: 7px;
+  }
+  .flight-cam-menu-btn {
+    padding: 0 7px;
+    min-width: 24px;
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+    border-left: 1px dashed var(--sketch-line);
+    font-size: 11px;
+    line-height: 1;
+  }
+  .flight-cam-menu-btn[aria-expanded='true'] {
+    border-color: var(--sketch-accent);
+    background: var(--sketch-active-bg);
+    color: var(--sketch-accent);
+  }
+  .flight-cam-menu-btn[hidden] { display: none; }
+  .flight-cam-popover {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 9px);
+    z-index: 14;
+    width: min(268px, calc(100vw - 24px));
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 8px;
+    border: 1.8px solid var(--sketch-stroke);
+    border-radius: var(--sketch-radius-card);
+    background: var(--sketch-fill);
+    color: var(--sketch-ink);
+    box-shadow: var(--sketch-shadow);
+  }
+  .flight-cam-popover[hidden] { display: none; }
+  .flight-cam-pop-head {
+    padding: 1px 4px 5px;
+    margin-bottom: 2px;
+    border-bottom: 1px dashed var(--sketch-line);
+    font: 700 9.5px/1.2 var(--body);
+    letter-spacing: 0.08em;
+    color: var(--sketch-muted);
+    text-transform: uppercase;
+  }
+  .flight-cam-opt {
+    appearance: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 7px;
+    border: 1.2px solid transparent;
+    border-radius: var(--sketch-radius-chip);
+    background: transparent;
+    color: var(--sketch-ink);
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.14s, border-color 0.14s, color 0.14s;
+  }
+  .flight-cam-opt:hover {
+    background: var(--sketch-fill-hover);
+    border-color: color-mix(in srgb, var(--sketch-stroke) 45%, transparent);
+  }
+  .flight-cam-opt[aria-checked='true'] {
+    background: var(--sketch-active-bg);
+    border-color: var(--sketch-accent);
+  }
+  .flight-cam-opt[aria-checked='true'] .flight-cam-key {
+    background: var(--sketch-accent);
+    border-color: var(--sketch-accent);
+    color: var(--sketch-fill);
+  }
+  .flight-cam-opt[aria-checked='true'] strong {
+    color: var(--sketch-accent);
+  }
+  .flight-cam-opt:focus-visible { outline: 2px solid var(--sketch-accent); outline-offset: 1px; }
+  .flight-cam-key {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border: 1.3px solid var(--sketch-stroke);
+    border-radius: 5px;
+    background: var(--sketch-fill-hover);
+    color: var(--sketch-ink);
+    font: 700 10.5px/1 var(--body);
+  }
+  .flight-cam-opt-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5px;
+    min-width: 0;
+  }
+  .flight-cam-opt-copy strong {
+    font: 700 11.5px/1.15 var(--body);
+  }
+  .flight-cam-opt-copy small {
+    font: 600 10px/1.2 var(--body);
+    color: var(--sketch-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .flight-shoot-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 30px;
+    padding: 0 7px;
+  }
   .flight-vehicle-seg {
     display: inline-flex;
     align-items: center;
@@ -4100,16 +4284,43 @@ const kuasGalleryHref =
     transform: rotate(var(--sketch-tilt));
     display: flex;
     flex-direction: column;
-    align-items: center;
+    align-items: stretch;
     gap: 5px;
-    padding: 7px 13px;
-    max-width: min(358px, calc(100vw - 24px));
-    border: 1.6px solid var(--sketch-stroke);
+    padding: 8px 12px 7px;
+    min-width: 280px;
+    max-width: min(366px, calc(100vw - 24px));
+    border: 1.7px solid var(--sketch-stroke);
     border-radius: var(--sketch-radius-card);
     background: var(--sketch-fill);
     color: var(--sketch-ink);
     box-shadow: var(--sketch-shadow-sm);
     pointer-events: none;
+  }
+  /* Subtle optical rangefinder corner-bracket accents matching Photography Club viewfinder */
+  .flight-approach-hud::before,
+  .flight-approach-hud::after {
+    content: '';
+    position: absolute;
+    width: 8px;
+    height: 8px;
+    border-color: color-mix(in srgb, var(--sketch-accent) 72%, var(--sketch-stroke));
+    border-style: solid;
+    border-width: 0;
+    pointer-events: none;
+  }
+  .flight-approach-hud::before {
+    top: 7px;
+    left: 7px;
+    border-top-width: 1.6px;
+    border-left-width: 1.6px;
+    border-top-left-radius: 2px;
+  }
+  .flight-approach-hud::after {
+    right: 7px;
+    bottom: 7px;
+    border-right-width: 1.6px;
+    border-bottom-width: 1.6px;
+    border-bottom-right-radius: 2px;
   }
   @media (max-width: 1320px) and (min-width: 901px) {
     .flight-approach-hud {
@@ -4117,7 +4328,63 @@ const kuasGalleryHref =
     }
   }
   .flight-approach-hud[hidden] { display: none; }
-  .flight-inst-row,
+  .flight-phase-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 4px;
+    border-bottom: 1px dashed var(--sketch-line);
+  }
+  .flight-phase-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1.5px 6px;
+    border: 1.2px solid color-mix(in srgb, var(--sketch-stroke) 55%, transparent);
+    border-radius: var(--sketch-radius-chip);
+    background: var(--sketch-fill-hover);
+    color: var(--sketch-ink);
+    font: 700 9.5px/1.2 var(--body);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .flight-phase-chip.is-accent {
+    border-color: var(--sketch-accent);
+    background: var(--sketch-active-bg);
+    color: var(--sketch-accent);
+  }
+  .flight-phase-chip.is-amber {
+    border-color: #d97706;
+    background: color-mix(in srgb, #f59e0b 16%, var(--sketch-fill));
+    color: #92400e;
+  }
+  :global(:root[data-theme='dark']) .flight-phase-chip.is-amber,
+  :global(:root[data-theme='black']) .flight-phase-chip.is-amber {
+    border-color: #fbbf24;
+    color: #fde68a;
+  }
+  .flight-cam-tag {
+    font: 700 10px/1.1 var(--body);
+    color: var(--sketch-muted);
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+  }
+  .flight-inst-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: center;
+    gap: 2px;
+    font: 700 11.5px/1.1 var(--body);
+  }
+  .flight-status-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 5px 6px;
+  }
+  .flight-status-row[hidden] { display: none; }
   .flight-ils-row,
   .flight-nav-row {
     display: flex;
@@ -4151,15 +4418,125 @@ const kuasGalleryHref =
     opacity: 0.7;
   }
   .flight-inst-item {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 4px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 0 5px;
+    border-right: 1px dashed color-mix(in srgb, var(--sketch-line) 75%, transparent);
+    text-align: center;
+  }
+  .flight-inst-item:last-child {
+    border-right: 0;
+  }
+  .flight-inst-item strong {
+    font-size: 12px;
+    line-height: 1.1;
+    white-space: nowrap;
   }
   .flight-inst-item small,
   .flight-ils-gauge small {
-    font: 700 10px/1 var(--body);
+    font: 700 9.5px/1 var(--body);
     color: var(--sketch-muted);
-    letter-spacing: 0.03em;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+  /* Camera viewfinder EV-meter style vertical-speed / glideslope / thrust rail */
+  .flight-ev-meter {
+    display: grid;
+    grid-template-columns: auto minmax(90px, 1fr) auto;
+    align-items: center;
+    gap: 7px;
+    padding: 3px 2px 1px;
+    border-top: 1px dotted color-mix(in srgb, var(--sketch-line) 70%, transparent);
+  }
+  .flight-ev-label {
+    font: 700 9.5px/1 var(--body);
+    letter-spacing: 0.05em;
+    color: var(--sketch-muted);
+    text-transform: uppercase;
+    min-width: 30px;
+  }
+  .flight-ev-scale {
+    position: relative;
+    display: block;
+    height: 12px;
+  }
+  .flight-ev-ticks {
+    position: absolute;
+    inset: 0 2px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .flight-ev-ticks > i {
+    width: 1.2px;
+    height: 4px;
+    border-radius: 1px;
+    background: color-mix(in srgb, var(--sketch-stroke) 42%, transparent);
+  }
+  .flight-ev-ticks > i.is-mid {
+    height: 6px;
+    background: color-mix(in srgb, var(--sketch-stroke) 60%, transparent);
+  }
+  .flight-ev-ticks > i.is-major {
+    height: 7px;
+    background: color-mix(in srgb, var(--sketch-stroke) 72%, transparent);
+  }
+  .flight-ev-ticks > i.is-zero {
+    width: 1.8px;
+    height: 10px;
+    background: var(--sketch-stroke);
+  }
+  .flight-ev-fill {
+    position: absolute;
+    top: 4.5px;
+    left: 50%;
+    width: 0%;
+    height: 3px;
+    border-radius: 2px;
+    background: var(--sketch-accent);
+    opacity: 0.55;
+    transition: left 0.09s linear, width 0.09s linear, background-color 0.14s;
+  }
+  .flight-ev-pip {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 7px;
+    height: 7px;
+    border-radius: 1.5px;
+    background: var(--sketch-accent);
+    border: 1.4px solid var(--sketch-fill);
+    transform: translate(-50%, -50%) rotate(45deg);
+    transition: left 0.09s linear, background-color 0.14s;
+  }
+  .flight-ev-val {
+    font: 700 10px/1 var(--body);
+    color: var(--sketch-ink);
+    min-width: 48px;
+    text-align: right;
+    white-space: nowrap;
+  }
+  .flight-ev-meter.is-captured .flight-ev-val {
+    color: var(--sketch-accent);
+  }
+  .flight-ev-meter.is-caution .flight-ev-fill,
+  .flight-ev-meter.is-caution .flight-ev-pip {
+    background: #d97706;
+  }
+  .flight-ev-meter.is-caution .flight-ev-val {
+    color: #b45309;
+  }
+  :global(:root[data-theme='dark']) .flight-ev-meter.is-caution .flight-ev-fill,
+  :global(:root[data-theme='black']) .flight-ev-meter.is-caution .flight-ev-fill,
+  :global(:root[data-theme='dark']) .flight-ev-meter.is-caution .flight-ev-pip,
+  :global(:root[data-theme='black']) .flight-ev-meter.is-caution .flight-ev-pip {
+    background: #fbbf24;
+  }
+  :global(:root[data-theme='dark']) .flight-ev-meter.is-caution .flight-ev-val,
+  :global(:root[data-theme='black']) .flight-ev-meter.is-caution .flight-ev-val {
+    color: #fde68a;
   }
   .flight-rwy-tag {
     color: var(--sketch-accent);
@@ -4432,6 +4809,10 @@ const kuasGalleryHref =
   @media (prefers-reduced-motion: reduce) {
     .flight-needle,
     .flight-dot-track--vertical .flight-needle,
+    .flight-ev-fill,
+    .flight-ev-pip,
+    .flight-cam-hint,
+    .flight-cam-opt,
     .flight-pfd-svg .pfd-horizon-group,
     .flight-pfd-svg .pfd-bank-pointer,
     .flight-pfd-svg .pfd-fpv,
@@ -4439,6 +4820,29 @@ const kuasGalleryHref =
       transition: none;
     }
   }
+
+  .flight-cam-hint {
+    position: absolute;
+    z-index: 5;
+    left: 50%;
+    bottom: calc(var(--flight-hud-bottom, max(44px, env(safe-area-inset-bottom, 0px) + 40px)) + var(--flight-hud-h, 48px) + 12px);
+    transform: translateX(-50%) rotate(var(--sketch-tilt));
+    max-width: min(460px, calc(100vw - 32px));
+    padding: 5px 12px;
+    border: 1.4px solid color-mix(in srgb, var(--sketch-stroke) 78%, transparent);
+    border-radius: var(--sketch-radius-pill);
+    background: color-mix(in srgb, var(--sketch-fill) 92%, transparent);
+    color: var(--sketch-ink);
+    font: 700 11px/1.25 var(--body);
+    text-align: center;
+    box-shadow: var(--sketch-shadow-sm);
+    pointer-events: none;
+    opacity: 1;
+    transition: opacity 0.28s ease;
+  }
+  .flight-cam-hint[hidden] { display: none; }
+  .flight-cam-hint.is-fading { opacity: 0; }
+  .hero.is-replay .flight-cam-hint { display: none !important; }
 
   .flight-eagle-badge {
     position: absolute;
@@ -4476,9 +4880,11 @@ const kuasGalleryHref =
     transform: translateX(-50%) rotate(var(--sketch-tilt));
     display: flex;
     flex-direction: column;
-    align-items: center;
-    gap: 7px;
-    padding: 10px 16px;
+    align-items: stretch;
+    gap: 8px;
+    min-width: min(336px, calc(100vw - 24px));
+    max-width: min(440px, calc(100vw - 24px));
+    padding: 11px 15px;
     border: 1.8px solid var(--sketch-stroke);
     border-radius: var(--sketch-radius-card);
     background: var(--sketch-fill);
@@ -4489,11 +4895,74 @@ const kuasGalleryHref =
   .flight-td-head {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: center;
-    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+    padding-bottom: 6px;
+    border-bottom: 1px dashed var(--sketch-line);
   }
-  .flight-td-grade { font: 700 13.5px/1.2 var(--body); color: var(--sketch-accent); }
+  .flight-td-rwy {
+    padding: 2px 7px;
+    border: 1.3px solid var(--sketch-accent);
+    border-radius: var(--sketch-radius-chip);
+    background: var(--sketch-active-bg);
+    color: var(--sketch-accent);
+    font: 700 10.5px/1.15 var(--body);
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+  }
+  .flight-td-grade {
+    font: 700 14px/1.15 var(--body);
+    color: var(--sketch-accent);
+    flex: 1 1 auto;
+    text-align: center;
+  }
+  .flight-touchdown-card[data-grade='butter'] .flight-td-grade { color: #0f766e; }
+  .flight-touchdown-card[data-grade='hard'] .flight-td-grade { color: #b45309; }
+  .flight-touchdown-card[data-grade='rough'] .flight-td-grade { color: #b91c1c; }
+  :global(:root[data-theme='dark']) .flight-touchdown-card[data-grade='butter'] .flight-td-grade,
+  :global(:root[data-theme='black']) .flight-touchdown-card[data-grade='butter'] .flight-td-grade { color: #5eead4; }
+  :global(:root[data-theme='dark']) .flight-touchdown-card[data-grade='hard'] .flight-td-grade,
+  :global(:root[data-theme='black']) .flight-touchdown-card[data-grade='hard'] .flight-td-grade { color: #fde68a; }
+  :global(:root[data-theme='dark']) .flight-touchdown-card[data-grade='rough'] .flight-td-grade,
+  :global(:root[data-theme='black']) .flight-touchdown-card[data-grade='rough'] .flight-td-grade { color: #fca5a5; }
+  .flight-td-state {
+    font: 700 10.5px/1.15 var(--body);
+    color: var(--sketch-muted);
+    white-space: nowrap;
+  }
+  .flight-td-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .flight-td-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 5px 6px;
+    border: 1.2px solid color-mix(in srgb, var(--sketch-line) 75%, transparent);
+    border-radius: var(--sketch-radius-chip);
+    background: var(--sketch-fill-hover);
+    text-align: center;
+  }
+  .flight-td-cell small {
+    font: 700 9px/1 var(--body);
+    color: var(--sketch-muted);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+  .flight-td-cell strong {
+    font: 700 12.5px/1.15 var(--body);
+    color: var(--sketch-ink);
+    white-space: nowrap;
+  }
+  .flight-td-sub {
+    font: 600 10px/1 var(--body);
+    color: var(--sketch-muted);
+    white-space: nowrap;
+  }
   .flight-td-meta { font: 600 11.5px/1.2 var(--body); color: var(--sketch-muted); }
   .flight-td-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 7px; }
   .flight-td-actions[hidden] { display: none; }
@@ -4758,28 +5227,56 @@ const kuasGalleryHref =
     }
     .hero.is-flying.is-airliner .bird-hud {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) auto auto;
+      grid-template-columns: minmax(0, 1fr) auto auto auto;
       align-items: center;
-      gap: 4px 6px;
-      width: min(360px, calc(100vw - 88px));
+      gap: 4px 4px;
+      width: min(370px, calc(100vw - 84px));
       padding: 6px 7px;
       transform: none;
     }
     .hero.is-flying.is-airliner .flight-vehicle-seg {
       grid-column: 1;
       grid-row: 1;
+      gap: 2px;
       padding-right: 0;
       border-right: 0;
+      min-width: 0;
     }
-    .hero.is-flying.is-airliner .flight-cam-btn {
+    .hero.is-flying.is-airliner .flight-seg-btn {
+      padding: 0 4.5px;
+      font-size: 10px;
+    }
+    .hero.is-flying.is-airliner .flight-cam-wrap {
+      position: static;
       grid-column: 2;
       grid-row: 1;
       justify-self: end;
     }
-    .hero.is-flying.is-airliner .bird-exit {
+    .hero.is-flying.is-airliner .flight-cam-btn {
+      max-width: 58px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      padding: 0 5px;
+      font-size: 10px;
+    }
+    .hero.is-flying.is-airliner .flight-shoot-btn {
       grid-column: 3;
       grid-row: 1;
       justify-self: end;
+      min-width: 26px;
+      min-height: 27px;
+      padding: 0 4.5px;
+    }
+    .hero.is-flying.is-airliner .bird-exit {
+      grid-column: 4;
+      grid-row: 1;
+      justify-self: end;
+      padding: 0 6px;
+      font-size: 10px;
+    }
+    .hero.is-flying .flight-cam-menu-btn {
+      min-width: 19px;
+      padding: 0 3.5px;
     }
     .hero.is-flying.is-airliner .flight-airliner-ctrls {
       grid-column: 1 / -1;
@@ -4799,37 +5296,42 @@ const kuasGalleryHref =
     }
     .hero.is-flying.is-airliner .flight-airliner-row--nav :global(.cs-flight-rwy) {
       flex: 1 1 0;
-      min-width: 66px;
+      min-width: 52px;
     }
     .hero.is-flying.is-airliner .flight-airliner-row--nav :global(.cs-flight-plan) {
-      flex: 1.05 1 0;
-      min-width: 68px;
+      flex: 1 1 0;
+      min-width: 52px;
     }
     .hero.is-flying.is-airliner .flight-airliner-row--nav :global(.cs-trigger) {
       width: 100%;
       min-width: 0;
       max-width: none;
       min-height: 27px;
-      padding: 0 6px;
-      font-size: 10.5px;
+      padding: 0 5px;
+      font-size: 10px;
+    }
+    .hero.is-flying.is-airliner .flight-airliner-row--nav .flight-hud-btn {
+      flex-shrink: 1;
+      padding: 0 5px;
+      font-size: 10px;
     }
     .hero.is-flying.is-airliner .flight-airliner-row--sys {
       justify-content: space-between;
     }
     .hero.is-flying.is-airliner .flight-throttle {
-      flex: 1 1 auto;
-      min-width: 0;
-      gap: 4px;
+      flex: 1 1 70px;
+      min-width: 62px;
+      gap: 3px;
     }
     .hero.is-flying.is-airliner .flight-throttle .bird-speed-range {
-      flex: 1 1 42px;
+      flex: 1 1 32px;
       width: auto;
-      min-width: 36px;
-      max-width: 66px;
+      min-width: 28px;
+      max-width: 56px;
     }
     .hero.is-flying.is-airliner .flight-throttle .bird-speed-val {
-      min-width: 28px;
-      font-size: 10.5px;
+      min-width: 26px;
+      font-size: 10px;
     }
     .hero.is-flying .flight-eagle-ctrls {
       gap: 5px;
@@ -4839,10 +5341,15 @@ const kuasGalleryHref =
       right: auto;
       top: var(--flight-approach-top, calc(env(safe-area-inset-top, 0px) + 104px));
       transform: translateX(-50%) rotate(var(--sketch-tilt));
-      padding: 5px 9px;
+      padding: 6px 9px 5px;
       gap: 3px;
+      min-width: 0;
+      width: min(344px, calc(100vw - 20px));
       max-width: calc(100vw - 20px);
     }
+    .hero.is-flying .flight-inst-item { padding: 0 3px; }
+    .hero.is-flying .flight-inst-item strong { font-size: 11px; }
+    .hero.is-flying .flight-ev-meter { gap: 5px; }
     .hero.is-flying .flight-inst-row,
     .hero.is-flying .flight-ils-row,
     .hero.is-flying .flight-nav-row { gap: 5px 7px; font-size: 10.5px; }
@@ -4853,14 +5360,18 @@ const kuasGalleryHref =
       width: min(390px, calc(100vw - 24px), calc((100dvh - 280px) * 1.4375));
     }
     .hero.is-flying .bird-speed-range { width: 52px; }
-    .hero.is-flying .bird-exit { min-height: 27px; padding: 0 8px; font-size: 10.5px; }
+    .hero.is-flying .bird-exit { min-height: 27px; padding: 0 7px; font-size: 10.5px; }
     .hero.is-flying .flight-seg-btn,
-    .hero.is-flying .flight-hud-btn { min-height: 27px; padding: 0 6px; font-size: 10.5px; }
+    .hero.is-flying .flight-hud-btn { min-height: 27px; padding: 0 5.5px; font-size: 10.5px; }
     .hero.is-flying .flight-touchdown-card {
       bottom: calc(max(12px, env(safe-area-inset-bottom, 0px) + 8px) + var(--flight-hud-h, 52px) + 56px);
+      min-width: 0;
+      width: min(360px, calc(100vw - 24px));
       max-width: calc(100vw - 24px);
-      padding: 8px 12px;
+      padding: 8px 10px;
     }
+    .hero.is-flying .flight-td-cell strong { font-size: 11.5px; }
+    .hero.is-flying .flight-cam-hint,
     .hero.is-flying .flight-eagle-badge {
       bottom: calc(max(12px, env(safe-area-inset-bottom, 0px) + 8px) + var(--flight-hud-h, 52px) + 56px);
     }
@@ -4873,9 +5384,19 @@ const kuasGalleryHref =
     .hero.is-flying .flight-pfd-annunciators { gap: 4px; }
     .hero.is-flying .pfd-ann { padding: 1.5px 5px; font-size: 9.5px; }
   }
+  @media (max-width: 520px) {
+    .hero.is-flying.is-airliner .flight-airliner-row--sys {
+      flex-wrap: wrap;
+      justify-content: flex-start;
+      gap: 3px 4px;
+    }
+  }
   @media (max-width: 440px) {
     .hero.is-flying .bird-speed-label { display: none; }
     .hero.is-flying .bird-speed-range { width: 54px; }
+    .hero.is-flying.is-airliner .flight-seg-btn { padding: 0 3.5px; font-size: 9.5px; }
+    .hero.is-flying.is-airliner .flight-cam-btn { max-width: 48px; padding: 0 4px; font-size: 9.5px; }
+    .hero.is-flying.is-airliner .bird-exit { padding: 0 5px; font-size: 9.5px; }
   }
 
   /* ── Interactive Minimap & Expandable Japan Atlas ─────────────────────── */
@@ -5686,6 +6207,8 @@ const kuasGalleryHref =
   .hero.is-camera .flight-approach-hud,
   .hero.is-camera .flight-pfd-hud,
   .hero.is-camera .flight-eagle-badge,
+  .hero.is-camera .flight-cam-hint,
+  .hero.is-camera .flight-cam-popover,
   .hero.is-camera .flight-touchdown-card,
   .hero.is-camera .flight-replay-bar {
     opacity: 0 !important;
