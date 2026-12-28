@@ -3654,8 +3654,26 @@ const kuasGalleryHref =
 
     .views-bar-icon,
     .view-options,
-    .views .minimal-toggle {
+    .views .minimal-toggle:not(.camera-toggle) {
       display: none;
+    }
+
+    .hero:not(.is-minimal) .camera-toggle {
+      order: 4;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 40px;
+      width: 40px;
+      height: 40px;
+      min-width: 40px;
+      min-height: 40px;
+      padding: 0;
+      border-radius: var(--sketch-radius-chip);
+      background: var(--sketch-surface);
+      border: var(--sketch-border);
+      box-shadow: var(--sketch-shadow-sm);
+      color: var(--sketch-ink);
     }
 
     /* Row 1: view select + unified Japan Atlas + compact explore button */
@@ -3728,23 +3746,24 @@ const kuasGalleryHref =
       text-overflow: ellipsis;
     }
 
-    /* Row 2: bird flight + cinema + guide */
+    /* Row 2: bird flight + cinema + guide + camera viewfinder */
     .hero:not(.is-minimal) .bird-toggle {
-      flex: 1.35 1 38%;
+      flex: 1.25 1 32%;
       min-width: 0;
     }
 
     .hero:not(.is-minimal) .cinema-toggle {
-      flex: 1 1 26%;
+      flex: 0.95 1 22%;
       min-width: 0;
     }
 
     .hero:not(.is-minimal) .explore-help {
-      flex: 0.9 1 22%;
+      flex: 0.85 1 20%;
       min-width: 0;
     }
 
     .hero:not(.is-minimal) .explore-guide:not([hidden]) {
+      order: 5;
       flex: 1 0 100%;
     }
 
