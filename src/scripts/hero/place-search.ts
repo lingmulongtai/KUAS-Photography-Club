@@ -1,13 +1,18 @@
-import { toLocal } from './geo.ts';
+import { fromLocal, PLACES, toLocal } from './geo.ts';
+import { HERO_SPOT_GROUPS, VIEWS, spotDestination, type HeroDestination, type ViewDef } from './views.ts';
+import { SPOTS, type SpotId } from '../../data/spots.ts';
 
 /**
  * Nationwide Japan free place / address / station / coordinate / Google Maps URL search.
  *
  * - Instant zero-network parsing for raw coordinates (`35.6812, 139.7671`), full-width
  *   separators, and Google Maps URLs (`@lat,lon,16z`, `?q=lat,lon`, `!3dlat!4dlon`).
+ * - Instant local matching against curated KUAS Japan viewpoints/stations/airports so famous
+ *   queries like "渋谷駅" or "東京駅" jump straight to their hand-crafted composition.
  * - Official free CORS-enabled GSI `AddressSearch` API
  *   (`https://msearch.gsi.go.jp/address-search/AddressSearch?q=...`) with strict Japan bounds
- *   filtering, proximity deduplication, in-memory LRU cache, and graceful offline fallback.
+ *   filtering, metro/relevance ranking (never burying Tokyo behind prefecture-code order 07<13),
+ *   title-aware proximity deduplication, in-memory LRU cache, and graceful offline fallback.
  */
 
 export const GSI_ADDRESS_SEARCH_URL = 'https://msearch.gsi.go.jp/address-search/AddressSearch';
@@ -20,7 +25,7 @@ export const JAPAN_SEARCH_BOUNDS = {
   maxLon: 154.0,
 } as const;
 
-export type PlaceSearchSource = 'coord' | 'gsi';
+export type PlaceSearchSource = 'spot' | 'coord' | 'gsi';
 
 export interface PlaceSearchResult {
   readonly label: string;
@@ -30,6 +35,7 @@ export interface PlaceSearchResult {
   readonly wx: number;
   readonly wz: number;
   readonly source: PlaceSearchSource;
+  readonly viewKey?: HeroDestination;
 }
 
 export function isInJapanSearchBounds(lat: number, lon: number): boolean {
@@ -114,15 +120,111 @@ interface GsiFeatureLike {
   properties?: { title?: unknown; addressCode?: unknown };
 }
 
-/**
- * Parse and deduplicate official GSI `AddressSearch` GeoJSON feature arrays into hero results.
- */
-export function parseGsiAddressResults(payload: unknown, limit = 8): PlaceSearchResult[] {
-  if (!Array.isArray(payload) || limit <= 0) return [];
-  const out: PlaceSearchResult[] = [];
-  const seenTitles = new Set<string>();
+const MAJOR_METRO_SCORE: readonly [string, number][] = [
+  ['東京都', 28],
+  ['大阪府', 22],
+  ['京都府', 22],
+  ['神奈川県', 22],
+  ['愛知県', 22],
+  ['北海道札幌市', 18],
+  ['福岡県福岡市', 18],
+  ['兵庫県神戸市', 18],
+  ['宮城県仙台市', 18],
+  ['広島県広島市', 18],
+  ['沖縄県那覇市', 18],
+];
 
-  for (let i = 0; i < payload.length && out.length < limit; i++) {
+function scoreGsiTitle(title: string, query?: string): number {
+  let score = 0;
+  for (let i = 0; i < MAJOR_METRO_SCORE.length; i++) {
+    if (title.startsWith(MAJOR_METRO_SCORE[i][0])) {
+      score += MAJOR_METRO_SCORE[i][1];
+      break;
+    }
+  }
+  if (title.includes('区')) score += 10;
+  else if (title.includes('市')) score += 5;
+
+  const q = query?.trim();
+  if (q) {
+    if (title === q) score += 60;
+    else if (title.includes(q)) score += 26;
+    const stem = q.replace(/駅$/, '');
+    if (stem.length >= 2) {
+      if (title.endsWith(stem) || title.endsWith(`${stem}区`) || title.endsWith(`${stem}市`)) score += 24;
+      else if (title.includes(`${stem}区`) || title.includes(`${stem}市`)) score += 18;
+    }
+  }
+  score += Math.max(0, 14 - title.length);
+  return score;
+}
+
+const SPOT_ID_SET = new Set<string>(SPOTS.map((s) => s.id));
+
+/**
+ * Search KUAS Photography Club's curated Kansai & Nationwide viewpoints/stations/airports locally (zero network).
+ */
+export function searchCuratedSpots(query: string, limit = 4): PlaceSearchResult[] {
+  const q = query.trim().toLowerCase();
+  if (q.length < 2 || limit <= 0) return [];
+  const qNoStation = q.endsWith('駅') && q.length >= 3 ? q.slice(0, -1) : '';
+  const scored: { score: number; res: PlaceSearchResult }[] = [];
+  const seenViews = new Set<string>();
+
+  for (const group of HERO_SPOT_GROUPS) {
+    for (const opt of group.options) {
+      const viewKey: HeroDestination | null = Object.prototype.hasOwnProperty.call(VIEWS, opt.value)
+        ? (opt.value as HeroDestination)
+        : SPOT_ID_SET.has(opt.value)
+          ? spotDestination(opt.value as SpotId)
+          : null;
+      if (!viewKey || seenViews.has(viewKey)) continue;
+
+      const jaLow = opt.ja.toLowerCase();
+      const enLow = opt.en.toLowerCase();
+      const hayLow = opt.search.toLowerCase();
+      let score = 0;
+      if (jaLow === q || enLow === q) score = 120;
+      else if (jaLow.startsWith(q) || enLow.startsWith(q)) score = 90;
+      else if (jaLow.includes(q) || enLow.includes(q)) score = 75;
+      else if (hayLow.includes(q)) score = 60;
+      else if (qNoStation && (jaLow.startsWith(qNoStation) || jaLow.includes(qNoStation))) score = 50;
+      else if (qNoStation && hayLow.includes(qNoStation)) score = 35;
+
+      if (score <= 0) continue;
+      const pt = viewKey === 'campus'
+        ? PLACES.kuas
+        : ((VIEWS[viewKey] as ViewDef).orbit?.center ?? (VIEWS[viewKey] as ViewDef).ref);
+      const geo = fromLocal(pt.x, pt.z);
+      seenViews.add(viewKey);
+      scored.push({
+        score,
+        res: {
+          label: opt.ja,
+          detail: `${group.ja} · ${opt.en}`,
+          lat: geo.lat,
+          lon: geo.lon,
+          wx: pt.x,
+          wz: pt.z,
+          source: 'spot',
+          viewKey,
+        },
+      });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit).map((s) => s.res);
+}
+
+/**
+ * Parse, relevance-rank, and deduplicate official GSI `AddressSearch` GeoJSON features into hero results.
+ */
+export function parseGsiAddressResults(payload: unknown, limit = 8, query?: string): PlaceSearchResult[] {
+  if (!Array.isArray(payload) || limit <= 0) return [];
+  const candidates: { title: string; lat: number; lon: number; score: number; idx: number }[] = [];
+
+  for (let i = 0; i < payload.length; i++) {
     const feat = payload[i] as GsiFeatureLike | null;
     const coords = feat?.geometry?.coordinates;
     const titleRaw = feat?.properties?.title;
@@ -131,6 +233,18 @@ export function parseGsiAddressResults(payload: unknown, limit = 8): PlaceSearch
     const lat = Number(coords[1]);
     const title = titleRaw.trim();
     if (!title || !isInJapanSearchBounds(lat, lon)) continue;
+    candidates.push({ title, lat, lon, score: scoreGsiTitle(title, query), idx: i });
+  }
+
+  if (query && candidates.length > 1) {
+    candidates.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  }
+
+  const out: PlaceSearchResult[] = [];
+  const seenTitles = new Set<string>();
+
+  for (let i = 0; i < candidates.length && out.length < limit; i++) {
+    const { title, lat, lon } = candidates[i];
     if (seenTitles.has(title)) continue;
 
     const local = toLocal(lat, lon);
@@ -217,14 +331,15 @@ export async function searchJapanPlaces(
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
+  const curated = searchCuratedSpots(trimmed, Math.min(3, limit));
   const fetchFn = opts.fetchImpl ?? (typeof fetch === 'function' ? fetch : null);
-  if (!fetchFn) return [];
+  if (!fetchFn) return curated;
 
   const timeoutMs = Math.max(500, opts.timeoutMs ?? 5000);
   const controller = new AbortController();
   const onParentAbort = () => controller.abort();
   if (opts.signal) {
-    if (opts.signal.aborted) return [];
+    if (opts.signal.aborted) return curated;
     opts.signal.addEventListener('abort', onParentAbort, { once: true });
   }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -232,13 +347,19 @@ export async function searchJapanPlaces(
   try {
     const url = `${GSI_ADDRESS_SEARCH_URL}?q=${encodeURIComponent(trimmed)}`;
     const res = await fetchFn(url, { signal: controller.signal });
-    if (!res.ok) return [];
+    if (!res.ok) return curated;
     const json: unknown = await res.json();
-    const results = parseGsiAddressResults(json, limit);
-    cacheSet(cacheKey, results);
-    return results;
+    const gsi = parseGsiAddressResults(json, limit, trimmed);
+    const merged: PlaceSearchResult[] = [...curated];
+    for (const g of gsi) {
+      if (merged.length >= limit) break;
+      if (merged.some((m) => m.label === g.label)) continue;
+      merged.push(g);
+    }
+    cacheSet(cacheKey, merged);
+    return merged;
   } catch {
-    return [];
+    return curated;
   } finally {
     clearTimeout(timer);
     if (opts.signal) opts.signal.removeEventListener('abort', onParentAbort);

@@ -8,6 +8,7 @@ import {
   isInJapanSearchBounds,
   parseCoordinateQuery,
   parseGsiAddressResults,
+  searchCuratedSpots,
   searchJapanPlaces,
 } from '../src/scripts/hero/place-search.ts';
 import { toLocal } from '../src/scripts/hero/geo.ts';
@@ -92,15 +93,31 @@ test('searchJapanPlaces uses GSI fetch, caches repeated queries, and fails grace
   assert.equal(coordRes.length, 1);
   assert.equal(calls, 0);
 
-  // First text query calls GSI once; second identical query hits cache
-  const r1 = await searchJapanPlaces('渋谷', { fetchImpl: mockFetch });
-  const r2 = await searchJapanPlaces('渋谷', { fetchImpl: mockFetch });
-  assert.equal(r1.length, 1);
-  assert.equal(r2.length, 1);
+  // First text query calls GSI once; second identical query hits cache; curated Shibuya spot ranks #1
+  const r1 = await searchJapanPlaces('渋谷駅', { fetchImpl: mockFetch });
+  const r2 = await searchJapanPlaces('渋谷駅', { fetchImpl: mockFetch });
+  assert.ok(r1.length >= 2);
+  assert.equal(r1[0].source, 'spot');
+  assert.equal(r1[0].viewKey, 'shibuya');
+  assert.equal(r2.length, r1.length);
   assert.equal(calls, 1);
 
-  // Offline / failing fetch returns [] cleanly without throwing
-  const offlineRes = await searchJapanPlaces('函館山', {
+  // Metro/relevance ranking places 東京都渋谷区 ahead of 福島県猪苗代町渋谷 even when GSI lists Fukushima first
+  const ranked = parseGsiAddressResults(
+    [
+      { geometry: { coordinates: [140.1261, 37.5951] }, properties: { title: '福島県猪苗代町渋谷' } },
+      { geometry: { coordinates: [139.6977, 35.6637] }, properties: { title: '東京都渋谷区' } },
+      { geometry: { coordinates: [139.7043, 35.6618] }, properties: { title: '東京都渋谷区渋谷' } },
+    ],
+    5,
+    '渋谷駅',
+  );
+  assert.equal(ranked[0].label, '東京都渋谷区');
+  assert.equal(ranked[1].label, '東京都渋谷区渋谷');
+  assert.ok(searchCuratedSpots('東京駅', 3).some((s) => s.viewKey === 'tokyoStation'));
+
+  // Offline / failing fetch returns [] cleanly for non-curated rural queries without throwing
+  const offlineRes = await searchJapanPlaces('網走市能取岬', {
     fetchImpl: async () => { throw new Error('offline'); },
   });
   assert.deepEqual(offlineRes, []);

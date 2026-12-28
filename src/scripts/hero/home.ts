@@ -4510,6 +4510,15 @@ export async function startHome(driver?: SceneDriver) {
         const wasAtlas = atlasOpen;
         if (wasAtlas) setAtlasOpen(false);
         enteredViaAtlas = wasAtlas;
+        if (res.viewKey) {
+          clearAtlasWorldJump();
+          spotSelect.value = res.viewKey;
+          spotCustom.sync();
+          syncSpotBackLabels();
+          placeStatus.textContent = en ? `Moving to ${res.label}.` : `${res.label}へ移動しています。`;
+          void demo.flyTo(res.viewKey);
+          return;
+        }
         if (birdActive) {
           enteredViaAtlas = false;
           clearAtlasWorldJump();
