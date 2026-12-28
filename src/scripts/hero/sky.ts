@@ -4,6 +4,7 @@ import { KYOTO } from './astro';
 import { rng } from './util';
 import type { StarCatalogBuffers } from './stars-data';
 import { SKY_CONTRAILS_CIRRUS_GLSL, SKY_CONTRAIL_ALT_M, SKY_EARTH_RADIUS_M } from './sky-contrails-glsl.ts';
+import { SKY_OPTICS_GLSL } from './sky-optics-glsl.ts';
 
 /** Radius of the sky dome in metres: inside the camera's far plane, beyond the farthest mountains. */
 export const RADIUS = 240000;
@@ -54,6 +55,7 @@ export function buildSkyDome(env: Env) {
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SKY_CONTRAILS_CIRRUS_GLSL}
+      ${SKY_OPTICS_GLSL}
       uniform float uMoonVis;
       uniform float uMoonIllum;
       uniform vec3 uMoonTint;
@@ -70,6 +72,9 @@ export function buildSkyDome(env: Env) {
 
         // High-altitude cruising jet contrails (飛行機雲) & tropopause fibrous cirrus streaks (0 extra draw calls)
         c = addHighSkyContrailsAndCirrus(c, dir, skyKm, shellPx);
+
+        // 22-deg cirrus ice halo & sundogs, post-rain double rainbow, and distant rain-shaft virga (0 extra draw calls)
+        c = addSkyAtmosphericOptics(c, dir, skyKm, uCloudShadowCover, uCloudShadowClear);
 
         // Reflected Hokkaido northern aurora glow ONLY during planar water reflection passes
         // (the main sky pass renders the 0.4x volumetric aurora mesh separately).
