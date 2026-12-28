@@ -3982,6 +3982,8 @@ export async function startHome(driver?: SceneDriver) {
     const atlasResetBtn = minimapEl.querySelector<HTMLButtonElement>('[data-atlas-reset]');
     const atlasCategoryBtns = Array.from(minimapEl.querySelectorAll<HTMLButtonElement>('[data-atlas-category]'));
     const atlasPresetBtns = Array.from(minimapEl.querySelectorAll<HTMLButtonElement>('[data-atlas-preset]'));
+    const atlasPlaceInput = minimapEl.querySelector<HTMLInputElement>('[data-atlas-place-input]');
+    const atlasPlaceResults = minimapEl.querySelector<HTMLUListElement>('[data-atlas-place-results]');
     const atlasBackdrop = hero.querySelector<HTMLElement>('[data-atlas-backdrop]');
 
     let atlasOpen = false;
@@ -4054,6 +4056,11 @@ export async function startHome(driver?: SceneDriver) {
         const groups = minimapAtlasToolbar.querySelectorAll<HTMLElement>('.atlas-pill-row');
         if (groups[0]) groups[0].setAttribute('aria-label', en ? 'Spot categories' : 'スポット種別');
         if (groups[1]) groups[1].setAttribute('aria-label', en ? 'Quick jump region' : 'エリア切替');
+      }
+      if (atlasPlaceInput) {
+        atlasPlaceInput.placeholder = en
+          ? 'Any address, station, or lat, lon…'
+          : '全国の住所・駅名・座標 (例: 渋谷駅)…';
       }
       for (const btn of atlasCategoryBtns) {
         const cat = (btn.dataset.atlasCategory ?? 'all') as MinimapMarkerCategory | 'all';
@@ -4356,6 +4363,7 @@ export async function startHome(driver?: SceneDriver) {
         (hero.classList.contains('is-exploring') || hero.classList.contains('is-flying')),
       );
 
+    let closeAtlasPlaceSearch = () => {};
     isAtlasOpen = () => atlasOpen;
     setAtlasOpen = (open: boolean, restoreFocus = false, openOpts?: { preserveFrame?: boolean }) => {
       if (open && (!demo || !sceneReady || hero.classList.contains('no-3d'))) return;
@@ -4386,6 +4394,7 @@ export async function startHome(driver?: SceneDriver) {
       } else {
         if (minimapTooltip) minimapTooltip.hidden = true;
         spotCustom.close();
+        closeAtlasPlaceSearch();
         minimapEl.classList.remove('is-atlas-open');
         if (atlasBackdrop) atlasBackdrop.hidden = true;
         if (minimapAtlasHead) minimapAtlasHead.hidden = true;
@@ -4466,6 +4475,184 @@ export async function startHome(driver?: SceneDriver) {
       });
     }
     atlasBackdrop?.addEventListener('click', () => setAtlasOpen(false, true));
+
+    // Nationwide free place / station / address / coordinate search inside the expanded Japan Atlas
+    if (atlasPlaceInput && atlasPlaceResults) {
+      let placeSearchModPromise: Promise<typeof import('./place-search')> | null = null;
+      let placeSearchAbort: AbortController | null = null;
+      let placeSearchDebounce = 0;
+      let placeResultsList: import('./place-search').PlaceSearchResult[] = [];
+      let placeActiveIndex = -1;
+
+      const closePlaceResults = () => {
+        placeSearchAbort?.abort();
+        placeSearchAbort = null;
+        if (placeSearchDebounce) {
+          window.clearTimeout(placeSearchDebounce);
+          placeSearchDebounce = 0;
+        }
+        placeResultsList = [];
+        placeActiveIndex = -1;
+        atlasPlaceResults.hidden = true;
+        atlasPlaceResults.textContent = '';
+        atlasPlaceInput.setAttribute('aria-expanded', 'false');
+      };
+      closeAtlasPlaceSearch = closePlaceResults;
+
+      const pickPlaceResult = (res: import('./place-search').PlaceSearchResult) => {
+        if (!demo || !sceneReady) return;
+        closePlaceResults();
+        atlasPlaceInput.value = '';
+        const wasAtlas = atlasOpen;
+        if (wasAtlas) setAtlasOpen(false);
+        enteredViaAtlas = wasAtlas;
+        if (birdActive) {
+          enteredViaAtlas = false;
+          clearAtlasWorldJump();
+        } else {
+          atlasWorldJumpActive = true;
+          atlasWorldLabel = { ja: res.label, en: res.label };
+        }
+        spotSelect.value = '';
+        spotCustom.sync();
+        syncSpotBackLabels();
+        spotReturn.hidden = birdActive;
+        spotRecords.hidden = true;
+        placeStatus.textContent = en ? `Moving to ${res.label}.` : `${res.label}へ移動しています。`;
+        void demo.flyToWorldPoint(res.wx, res.wz, { label: res.label });
+      };
+
+      const renderPlaceResults = (items: import('./place-search').PlaceSearchResult[], emptyMsg?: string) => {
+        placeResultsList = items;
+        placeActiveIndex = items.length > 0 ? 0 : -1;
+        atlasPlaceResults.textContent = '';
+        if (items.length === 0) {
+          if (emptyMsg) {
+            const li = document.createElement('li');
+            li.className = 'atlas-place-empty';
+            li.textContent = emptyMsg;
+            atlasPlaceResults.appendChild(li);
+            atlasPlaceResults.hidden = false;
+            atlasPlaceInput.setAttribute('aria-expanded', 'true');
+          } else {
+            atlasPlaceResults.hidden = true;
+            atlasPlaceInput.setAttribute('aria-expanded', 'false');
+          }
+          return;
+        }
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          const li = document.createElement('li');
+          li.setAttribute('role', 'option');
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = i === 0 ? 'atlas-place-item is-active' : 'atlas-place-item';
+          const nameEl = document.createElement('span');
+          nameEl.className = 'atlas-place-name';
+          nameEl.textContent = item.label;
+          const subEl = document.createElement('span');
+          subEl.className = 'atlas-place-sub';
+          subEl.textContent = item.detail;
+          btn.append(nameEl, subEl);
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            pickPlaceResult(item);
+          });
+          li.appendChild(btn);
+          atlasPlaceResults.appendChild(li);
+        }
+        atlasPlaceResults.hidden = false;
+        atlasPlaceInput.setAttribute('aria-expanded', 'true');
+      };
+
+      const syncActiveHighlight = () => {
+        const btns = atlasPlaceResults.querySelectorAll<HTMLButtonElement>('.atlas-place-item');
+        btns.forEach((b, idx) => b.classList.toggle('is-active', idx === placeActiveIndex));
+      };
+
+      const runPlaceQuery = (raw: string) => {
+        const q = raw.trim();
+        if (!q) {
+          closePlaceResults();
+          return;
+        }
+        placeSearchAbort?.abort();
+        const ctrl = new AbortController();
+        placeSearchAbort = ctrl;
+        placeSearchModPromise ??= import('./place-search');
+        void placeSearchModPromise.then(async (mod) => {
+          if (ctrl.signal.aborted) return;
+          const coordHit = mod.parseCoordinateQuery(q);
+          if (coordHit) {
+            renderPlaceResults([coordHit]);
+            return;
+          }
+          if (q.length < 2) {
+            atlasPlaceResults.hidden = true;
+            atlasPlaceInput.setAttribute('aria-expanded', 'false');
+            return;
+          }
+          renderPlaceResults([], en ? 'Searching Japan…' : '全国を検索中…');
+          const items = await mod.searchJapanPlaces(q, { signal: ctrl.signal, limit: 7 });
+          if (ctrl.signal.aborted) return;
+          if (items.length === 0) {
+            renderPlaceResults([], en ? 'No matching places in Japan.' : '一致する地点が見つかりませんでした。');
+          } else {
+            renderPlaceResults(items);
+          }
+        });
+      };
+
+      atlasPlaceInput.addEventListener('input', () => {
+        if (placeSearchDebounce) window.clearTimeout(placeSearchDebounce);
+        const val = atlasPlaceInput.value;
+        if (!val.trim()) {
+          closePlaceResults();
+          return;
+        }
+        placeSearchDebounce = window.setTimeout(() => {
+          placeSearchDebounce = 0;
+          runPlaceQuery(val);
+        }, 240);
+      });
+
+      atlasPlaceInput.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape') {
+          if (!atlasPlaceResults.hidden) {
+            e.preventDefault();
+            closePlaceResults();
+          }
+          return;
+        }
+        if (e.key === 'ArrowDown' && placeResultsList.length > 0) {
+          e.preventDefault();
+          placeActiveIndex = (placeActiveIndex + 1) % placeResultsList.length;
+          syncActiveHighlight();
+          return;
+        }
+        if (e.key === 'ArrowUp' && placeResultsList.length > 0) {
+          e.preventDefault();
+          placeActiveIndex = (placeActiveIndex - 1 + placeResultsList.length) % placeResultsList.length;
+          syncActiveHighlight();
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (placeResultsList.length > 0) {
+            pickPlaceResult(placeResultsList[Math.max(0, placeActiveIndex)]);
+          } else if (atlasPlaceInput.value.trim()) {
+            runPlaceQuery(atlasPlaceInput.value);
+          }
+        }
+      });
+
+      document.addEventListener('click', (e) => {
+        if (!atlasPlaceResults.hidden && !atlasPlaceInput.parentElement?.contains(e.target as Node)) {
+          closePlaceResults();
+        }
+      });
+    }
     minimapEl.addEventListener('pointerdown', (e) => {
       if (atlasOpen) e.stopPropagation();
     });
