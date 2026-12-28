@@ -25,6 +25,7 @@ import { applySouthernNightLights } from './southern-night-lights';
 import { buildCelestial, buildSkyDome, moonTint, RADIUS as SKY_RADIUS, starlightNightFactor } from './sky';
 import { parseStarCatalog } from './stars-data';
 import { createPost } from './post';
+import { parseTaaMode, resolveTaaConfig, type TaaMode } from './taa.ts';
 import { createSunRays } from './sun-rays';
 import { createStarburst } from './starburst';
 import { createVolumetricAtmosphere } from './volumetric-atmosphere';
@@ -299,6 +300,7 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   cloudTravelMinutes?:()=>number;
   quality: number;
   qualityPreset?: QualityPreset;
+  taaMode?: TaaMode;
   soundMode?: SoundMode;
   trips?: HeroTrip[];
   onStatus?: (s: HeroStatus) => void;
@@ -742,6 +744,15 @@ export function createHero(
   };
   const defaultCloudSteps = clouds.uniforms.uMarchSteps.value;
   const maxCloudSteps = cloudsV2 ? (opts.quality > 0.75 ? 56 : 36) : defaultCloudSteps;
+  const syncDepthConsumers = (tex: THREE.DepthTexture | null) => {
+    sunRays.setDepthTexture(tex);
+    starburst.setDepthTexture(tex);
+    volAtmo.setSceneDepth(tex);
+    clouds.uniforms.uSceneDepth.value = tex;
+    birdRig?.setSceneDepth?.(tex, post.width, post.height);
+  };
+  let activeTaaMode: TaaMode = parseTaaMode(opts.taaMode);
+  let lastTaaReducedMotion = Boolean(opts.reducedMotion);
   const applyQualityTier = (immediate = false) => {
     const eff = getEffectBudget();
     el.dataset.qualityTier = String(adaptiveQuality.tier);
@@ -765,14 +776,12 @@ export function createHero(
       samples: eff.msaaSamples,
       bloomMaxWidth: eff.bloomMaxWidth,
       bloomMips: eff.bloomMips,
-      onDepthTextureChange: (tex) => {
-        sunRays.setDepthTexture(tex);
-        starburst.setDepthTexture(tex);
-        volAtmo.setSceneDepth(tex);
-        clouds.uniforms.uSceneDepth.value = tex;
-        birdRig?.setSceneDepth?.(tex, post.width, post.height);
-      },
+      onDepthTextureChange: syncDepthConsumers,
     });
+    lastTaaReducedMotion = Boolean(opts.reducedMotion);
+    const taaCfg = resolveTaaConfig(activeTaaMode, adaptiveQuality.tier, coarse, lastTaaReducedMotion);
+    post.setTaa(taaCfg, syncDepthConsumers);
+    el.dataset.taa = taaCfg.enabled ? (taaCfg.renderScale < 0.995 ? 'tsr' : 'taa') : 'off';
     const mobileSafeNow = coarse && adaptiveQuality.preset !== 'ultra';
     setTerrainCacheLimit?.(eff.terrainCacheLimit);
     setCarsFraction?.(eff.carsFraction);
@@ -10068,6 +10077,7 @@ export function createHero(
         shadow.invalidate(true);
         cloudHistory.invalidate();
         cloudBlur.invalidate();
+        post.invalidateTaa();
       }
       if (heroOpened && (birdFlying || exploring)) {
         const distFromKyoto = Math.hypot(camWorldPos.x, camWorldPos.z);
@@ -10414,9 +10424,21 @@ export function createHero(
       const az = Math.atan2(forward.x, -forward.z);
       const top = Math.asin(THREE.MathUtils.clamp(forward.y, -1, 1)) + camera.fov * RAD / 2;
       meteors.update(t, dt, camera.position, { az, half, top }, Math.min(1, env.uStars.value), pxPerM);
+      if (Boolean(opts.reducedMotion) !== lastTaaReducedMotion) {
+        lastTaaReducedMotion = Boolean(opts.reducedMotion);
+        const taaCfg = resolveTaaConfig(activeTaaMode, adaptiveQuality.tier, coarse, lastTaaReducedMotion);
+        post.setTaa(taaCfg, syncDepthConsumers);
+        el.dataset.taa = taaCfg.enabled ? (taaCfg.renderScale < 0.995 ? 'tsr' : 'taa') : 'off';
+      }
+      const taaMotionBoost =
+        birdFlying || flight || rideCtrl?.active || heldPointers.size > 0 ||
+        Math.abs(lookDrag.vx) > 0.25 || Math.abs(lookDrag.vy) > 0.25 ||
+        Math.abs(panVel.vx) > 0.25 || Math.abs(panVel.vz) > 0.25
+          ? 0.85
+          : 0.0;
       const drawScene = () => renderOrigin.inKansai
-        ? staticCuller.withFrustumCulling(camera, () => { post.renderScene(); })
-        : post.renderScene();
+        ? staticCuller.withFrustumCulling(camera, () => { post.renderScene(taaMotionBoost); })
+        : post.renderScene(taaMotionBoost);
       // Render opaque scene + resolve depth first so clouds raymarch & composite against live scene depth without feedback loops.
       const liveFlightSpeed = birdFlying
         ? (flightVehicle === 'airliner'
