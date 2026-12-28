@@ -13,7 +13,7 @@ import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
  *   night streetlamp firefly pulsing and crushes moving-vehicle/aircraft ghosting.
  * - Jitter-aware Blackman-Harris 3×3 spatial filter reconstructs crisp 1.0× output detail even
  *   when `sceneTarget` renders at 0.78–0.85× internal scale (TSR-lite).
- * - Auto-invalidates cleanly on resize, teleport (> 250 m), FOV shift, rebase, or context loss.
+ * - Auto-invalidates cleanly on resize, teleport (> 2000 m), FOV shift, rebase, or context loss.
  */
 
 export type TaaMode = 'auto' | 'taa' | 'tsr' | 'off';
@@ -69,10 +69,10 @@ export function resolveTaaConfig(
     return { enabled: false, renderScale: 1.0, sharpness: 0.18 };
   }
   if (mode === 'taa') {
-    return { enabled: true, renderScale: 1.0, sharpness: 0.28 };
+    return { enabled: true, renderScale: 1.0, sharpness: 0.26 };
   }
   if (mode === 'tsr') {
-    return { enabled: true, renderScale: coarse ? 0.78 : 0.80, sharpness: 0.34 };
+    return { enabled: true, renderScale: coarse ? 0.78 : 0.80, sharpness: 0.30 };
   }
   // mode === 'auto'
   if (tier <= 0) {
@@ -80,12 +80,12 @@ export function resolveTaaConfig(
   }
   if (coarse) {
     // Phones & tablets benefit strongly from 0.80× internal shading -> 1.0× temporal reconstruction
-    return { enabled: true, renderScale: tier >= 4 ? 0.85 : 0.80, sharpness: 0.34 };
+    return { enabled: true, renderScale: tier >= 4 ? 0.85 : 0.80, sharpness: 0.30 };
   }
   if (tier <= 1) {
-    return { enabled: true, renderScale: 0.82, sharpness: 0.32 };
+    return { enabled: true, renderScale: 0.82, sharpness: 0.29 };
   }
-  return { enabled: true, renderScale: 1.0, sharpness: 0.28 };
+  return { enabled: true, renderScale: 1.0, sharpness: 0.26 };
 }
 
 /**
@@ -161,18 +161,20 @@ const TaaResolveShader = {
       return clamp(c, 0.0, 2000.0);
     }
 
-    float hdrLuma(vec3 c) {
-      return max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+    float max3(vec3 c) {
+      return max(c.r, max(c.g, c.b));
     }
 
-    // Karis (2014) luma-weighted Reinhard compression prevents bright night streetlamps
-    // and specular peaks from exploding the 3x3 variance box or pulsing temporally.
+    // Max-channel Reinhard compression strictly maps every non-negative HDR RGB into [0, 1)
+    // so saturated neon/blue/red emissives can never exceed 1.0 or explode karisExpand().
     vec3 karisCompress(vec3 c) {
-      return c / (1.0 + hdrLuma(c));
+      vec3 safe = max(c, vec3(0.0));
+      return safe / (1.0 + max3(safe));
     }
 
     vec3 karisExpand(vec3 c) {
-      return c / max(1.0 - hdrLuma(c), 1e-4);
+      vec3 safe = max(c, vec3(0.0));
+      return safe / max(1.0 - min(max3(safe), 0.9995), 5e-4);
     }
 
     vec3 rgbToYCoCg(vec3 c) {
@@ -201,8 +203,9 @@ const TaaResolveShader = {
       return hist;
     }
 
-    // Jimenez 5-tap Catmull-Rom bicubic history lookup (eliminates classic bilinear TAA blur)
-    vec3 sampleHistoryCatmullRom(vec2 uv) {
+    // Jimenez 5-tap Catmull-Rom bicubic history lookup in Karis-compressed space with 5-tap
+    // envelope clamping so negative bicubic lobes never create dark/cyan ringing around bright night lamps.
+    vec3 sampleHistoryCatmullRomComp(vec2 uv) {
       vec2 samplePos = uv * uOutRes;
       vec2 texPos1 = floor(samplePos - 0.5) + 0.5;
       vec2 f = samplePos - texPos1;
@@ -220,15 +223,23 @@ const TaaResolveShader = {
       vec2 tc3  = clamp((texPos1 + 2.0) * invRes, vec2(0.5) * invRes, 1.0 - vec2(0.5) * invRes);
       vec2 tc12 = clamp((texPos1 + offset12) * invRes, vec2(0.5) * invRes, 1.0 - vec2(0.5) * invRes);
 
+      vec3 s0 = karisCompress(sanitizeHDR(textureLod(tHistory, vec2(tc12.x, tc0.y),  0.0).rgb));
+      vec3 s1 = karisCompress(sanitizeHDR(textureLod(tHistory, vec2(tc0.x,  tc12.y), 0.0).rgb));
+      vec3 s2 = karisCompress(sanitizeHDR(textureLod(tHistory, vec2(tc12.x, tc12.y), 0.0).rgb));
+      vec3 s3 = karisCompress(sanitizeHDR(textureLod(tHistory, vec2(tc3.x,  tc12.y), 0.0).rgb));
+      vec3 s4 = karisCompress(sanitizeHDR(textureLod(tHistory, vec2(tc12.x, tc3.y),  0.0).rgb));
+
       vec3 res =
-        sanitizeHDR(textureLod(tHistory, vec2(tc12.x, tc0.y),  0.0).rgb) * (w12.x * w0.y) +
-        sanitizeHDR(textureLod(tHistory, vec2(tc0.x,  tc12.y), 0.0).rgb) * (w0.x  * w12.y) +
-        sanitizeHDR(textureLod(tHistory, vec2(tc12.x, tc12.y), 0.0).rgb) * (w12.x * w12.y) +
-        sanitizeHDR(textureLod(tHistory, vec2(tc3.x,  tc12.y), 0.0).rgb) * (w3.x  * w12.y) +
-        sanitizeHDR(textureLod(tHistory, vec2(tc12.x, tc3.y),  0.0).rgb) * (w12.x * w3.y);
+        s0 * (w12.x * w0.y) +
+        s1 * (w0.x  * w12.y) +
+        s2 * (w12.x * w12.y) +
+        s3 * (w3.x  * w12.y) +
+        s4 * (w12.x * w3.y);
 
       float weightSum = (w12.x * w0.y) + (w0.x * w12.y) + (w12.x * w12.y) + (w3.x * w12.y) + (w12.x * w3.y);
-      return max(res / max(weightSum, 1e-4), vec3(0.0));
+      vec3 envMin = min(s2, min(min(s0, s1), min(s3, s4)));
+      vec3 envMax = max(s2, max(max(s0, s1), max(s3, s4)));
+      return clamp(res / max(weightSum, 1e-4), envMin, envMax);
     }
 
     void main() {
@@ -240,10 +251,13 @@ const TaaResolveShader = {
       ivec2 centerTc = clamp(ivec2(floor(sampleCoord)), ivec2(0), maxInTc);
 
       // Single 3x3 pass over tCurr computes BOTH:
-      // 1) Karis-compressed YCoCg mean & std-dev for Salvi variance clipping
+      // 1) Karis-compressed YCoCg mean, std-dev & min/max envelope for bounded Salvi variance clipping
       // 2) Jitter-aware Blackman-Harris spatial sample for TSR-lite upscaling (0 extra texture taps)
       vec3 m1 = vec3(0.0);
       vec3 m2 = vec3(0.0);
+      vec3 ycocgMin = vec3(1e9);
+      vec3 ycocgMax = vec3(-1e9);
+      float maxCompPeak = 0.0;
       vec3 currWeighted = vec3(0.0);
       float currWeightSum = 0.0;
       vec3 currCenter = vec3(0.0);
@@ -256,9 +270,12 @@ const TaaResolveShader = {
           if (i == 0 && j == 0) currCenter = raw;
 
           vec3 comp = karisCompress(raw);
+          maxCompPeak = max(maxCompPeak, max3(comp));
           vec3 ycocg = rgbToYCoCg(comp);
           m1 += ycocg;
           m2 += ycocg * ycocg;
+          ycocgMin = min(ycocgMin, ycocg);
+          ycocgMax = max(ycocgMax, ycocg);
 
           if (uUpscale > 0.5) {
             vec2 d = (vec2(tc) + 0.5) - sampleCoord;
@@ -272,10 +289,15 @@ const TaaResolveShader = {
         }
       }
 
+      if (uReset > 0.5 && uUpscale <= 0.5) {
+        gl_FragColor = vec4(clamp(currCenter, 0.0, 2000.0), 1.0);
+        return;
+      }
+
       vec3 currComp = uUpscale > 0.5
         ? (currWeighted / max(currWeightSum, 1e-4))
         : karisCompress(currCenter);
-      vec3 currRgb = karisExpand(currComp);
+      vec3 currRgb = uUpscale > 0.5 ? karisExpand(currComp) : currCenter;
 
       if (uReset > 0.5) {
         gl_FragColor = vec4(clamp(currRgb, 0.0, 2000.0), 1.0);
@@ -318,9 +340,8 @@ const TaaResolveShader = {
         return;
       }
 
-      // Sample history with crisp 5-tap Catmull-Rom, then clip in Karis-compressed YCoCg space
-      vec3 histRgb = sampleHistoryCatmullRom(prevUv);
-      vec3 histComp = karisCompress(histRgb);
+      // Sample history in Karis-compressed space with anti-ringing 5-tap Catmull-Rom, then clip in YCoCg space
+      vec3 histComp = sampleHistoryCatmullRomComp(prevUv);
       vec3 histYCoCg = rgbToYCoCg(histComp);
 
       vec3 mu = m1 * (1.0 / 9.0);
@@ -329,15 +350,25 @@ const TaaResolveShader = {
       float velNorm = smoothstep(0.4, 12.0, screenVelPx);
       float motion = max(uMotionBoost, velNorm);
 
-      // Tight variance box during fast flight/motion crushes ghosting; relaxed slightly during calm orbit
-      // for rock-solid shimmer elimination on fine voxel roofs, crosswalks, and distant windows.
-      float gamma = mix(1.22, 0.92, motion);
-      vec3 aabbMin = mu - sigma * gamma;
-      vec3 aabbMax = mu + sigma * gamma;
+      // Tight variance box during fast flight/motion crushes ghosting; intersected with real [ycocgMin, ycocgMax]
+      // so the clip box can never invent unphysical HDR energy. Calm sky preserves isolated 1-px stars cleanly.
+      float gamma = mix(1.42, 0.92, motion);
+      vec3 varMin = max(ycocgMin, mu - sigma * gamma);
+      vec3 varMax = min(ycocgMax, mu + sigma * gamma);
+      bool isSky = minDepth >= 0.99999;
+      vec3 aabbMin = isSky ? mix(ycocgMin, varMin, motion) : varMin;
+      vec3 aabbMax = isSky ? mix(ycocgMax, varMax, motion) : varMax;
       vec3 clippedYCoCg = clipAabb(aabbMin, aabbMax, histYCoCg, mu);
       vec3 clippedComp = yCoCgToRgb(clippedYCoCg);
 
-      // Adaptive blend factor: calm 1.0x retains ~89% history (~8x SSAA); fast motion drops to ~72%.
+      // Enforce strict max-channel bound from the 3x3 neighborhood so YCoCg corners can never exceed 0.9995
+      float peakCap = min(maxCompPeak, 0.9995);
+      float clippedPeak = max3(clippedComp);
+      if (clippedPeak > peakCap && clippedPeak > 1e-6) {
+        clippedComp *= peakCap / clippedPeak;
+      }
+
+      // Adaptive blend factor: calm 1.0x retains ~89% history (~8x SSAA); fast motion drops to ~74%.
       // Under TSR-lite, samples landing directly on an output pixel center deposit slightly stronger weight.
       float baseAlpha = mix(0.11, 0.26, motion);
       if (uUpscale > 0.5) {
@@ -359,6 +390,8 @@ export interface TaaPassHandle {
   readonly enabled: boolean;
   readonly renderScale: number;
   readonly sharpness: number;
+  /** Live UV offset `(+jx / inW, +jy / inH)` for unjittered passes sampling jittered `sceneTarget.depthTexture`. */
+  readonly depthJitterUv: THREE.Vector2;
   /** Configure TAA/TSR-lite enablement & internal scale; disposes history buffers immediately when disabled. */
   setConfig(config: TaaQualityConfig): void;
   /** Resize output history targets to match full display backing resolution (outW × outH). */
@@ -432,6 +465,7 @@ export function createTaaPass(dummyZeroTex: THREE.Texture, dummyDepthTex: THREE.
   let currJitterPxX = 0;
   let currJitterPxY = 0;
   let frameNeedsReset = true;
+  const depthJitterUv = new THREE.Vector2(0, 0);
 
   const createHistoryTarget = (w: number, h: number, label: string) => {
     const rt = new THREE.WebGLRenderTarget(w, h, {
@@ -474,6 +508,7 @@ export function createTaaPass(dummyZeroTex: THREE.Texture, dummyDepthTex: THREE.
     frameIndex = 0;
     prevCamPos.set(NaN, NaN, NaN);
     prevFov = NaN;
+    depthJitterUv.set(0, 0);
     uniforms.tCurr.value = dummyZeroTex;
     uniforms.tDepth.value = dummyDepthTex;
     uniforms.tHistory.value = dummyZeroTex;
@@ -484,6 +519,7 @@ export function createTaaPass(dummyZeroTex: THREE.Texture, dummyDepthTex: THREE.
     frameIndex = 0;
     prevCamPos.set(NaN, NaN, NaN);
     prevFov = NaN;
+    depthJitterUv.set(0, 0);
   };
 
   const setConfig = (config: TaaQualityConfig) => {
@@ -524,17 +560,19 @@ export function createTaaPass(dummyZeroTex: THREE.Texture, dummyDepthTex: THREE.
     if (!enabled) {
       currJitterPxX = 0;
       currJitterPxY = 0;
+      depthJitterUv.set(0, 0);
       frameNeedsReset = true;
       return { m20: 0, m21: 0, applied: false };
     }
 
-    // Detect camera teleport (> 250 m in one frame) or FOV jump (> 0.5 deg) automatically
+    // Fallback detector for large camera teleports (> 2000 m in one frame) or FOV jumps (> 0.5 deg);
+    // explicit camera cuts and floating-origin rebases also call invalidate() directly.
     camera.getWorldPosition(currCamPos);
     currFov = (camera as THREE.PerspectiveCamera).fov ?? 45;
     const jumped =
       !historyValid ||
       !Number.isFinite(prevCamPos.x) ||
-      currCamPos.distanceToSquared(prevCamPos) > 250 * 250 ||
+      currCamPos.distanceToSquared(prevCamPos) > 2000 * 2000 ||
       !Number.isFinite(prevFov) ||
       Math.abs(currFov - prevFov) > 0.5;
 
@@ -554,6 +592,7 @@ export function createTaaPass(dummyZeroTex: THREE.Texture, dummyDepthTex: THREE.
       reprojMatrix.identity();
       currJitterPxX = 0;
       currJitterPxY = 0;
+      depthJitterUv.set(0, 0);
       return { m20: 0, m21: 0, applied: false };
     }
 
@@ -574,6 +613,7 @@ export function createTaaPass(dummyZeroTex: THREE.Texture, dummyDepthTex: THREE.
     const [jx, jy] = HALTON_2_3_8[(frameIndex - 1) % HALTON_2_3_8.length];
     currJitterPxX = jx;
     currJitterPxY = jy;
+    depthJitterUv.set(jx / Math.max(1, inW), jy / Math.max(1, inH));
     const [m20, m21] = applyProjectionJitter(camera.projectionMatrix, jx, jy, inW, inH);
     return { m20, m21, applied: true };
   };
@@ -605,7 +645,8 @@ export function createTaaPass(dummyZeroTex: THREE.Texture, dummyDepthTex: THREE.
     (uniforms.uInRes.value as THREE.Vector2).set(Math.max(1, sceneTarget.width), Math.max(1, sceneTarget.height));
     (uniforms.uOutRes.value as THREE.Vector2).set(Math.max(1, writeTarget.width), Math.max(1, writeTarget.height));
     (uniforms.uCurrJitterPx.value as THREE.Vector2).set(currJitterPxX, currJitterPxY);
-    uniforms.uUpscale.value = renderScale < 0.995 ? 1.0 : 0.0;
+    uniforms.uUpscale.value =
+      sceneTarget.width !== writeTarget.width || sceneTarget.height !== writeTarget.height ? 1.0 : 0.0;
     uniforms.uReset.value = frameNeedsReset ? 1.0 : 0.0;
     uniforms.uMotionBoost.value = Math.max(0, Math.min(1, motionBoost));
 
@@ -620,15 +661,14 @@ export function createTaaPass(dummyZeroTex: THREE.Texture, dummyDepthTex: THREE.
       renderer.autoClear = prevAutoClear;
     }
 
-    // Advance temporal state strictly after a successful resolve
+    // Advance temporal state strictly after a successful resolve (full 8-sample Halton cycle 0..7)
     prevProj.copy(currProj);
     prevViewRot.copy(currViewRot);
     prevCamPos.copy(currCamPos);
     prevFov = currFov;
     readIdx = writeIdx;
     historyValid = true;
-    frameIndex = (frameIndex + 1) % 1024;
-    if (frameIndex === 0) frameIndex = 1;
+    frameIndex = (frameIndex % HALTON_2_3_8.length) + 1;
     return writeTarget.texture;
   };
 
@@ -649,6 +689,7 @@ export function createTaaPass(dummyZeroTex: THREE.Texture, dummyDepthTex: THREE.
     get sharpness() {
       return sharpness;
     },
+    depthJitterUv,
     setConfig,
     setSize,
     invalidate,
