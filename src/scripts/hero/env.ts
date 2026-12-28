@@ -102,6 +102,12 @@ export function createEnv() {
     uSunbreak: { value: 0 },
     /** Hokkaido winter low-latitude aurora intensity, 0..1. */
     uAurora: { value: 0 },
+    /** Ground rain-wetness (0..1, fast wet-up, slow post-rain dry-out) for glossy road & puddle reflections. */
+    uWetness: { value: 0 },
+    /** Active raindrop intensity (0..1) driving close-range concentric puddle ripples & distant virga shafts. */
+    uRainIntensity: { value: 0 },
+    /** Anti-solar post-rain / sunshower double-rainbow optical intensity (0..1). */
+    uRainbow: { value: 0 },
     /** 1 during planar water reflection pass, 0 otherwise. */
     uReflectPass: { value: 0 },
     uWaterSunVis: { value: 1 },

@@ -3,6 +3,7 @@ import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { capDprForPixels, type Demo } from '../gl/stage';
 export { MAX_RENDER_PIXELS, capDprForPixels } from '../gl/stage';
 import { computeSnowLatitudeParams, createEnv } from './env';
+import { createWetnessState, stepWetnessAndRainbow } from './wet-road-glsl';
 import { KYOTO, directionFrom, jstMinutes, jstParts, localSiderealAngle, moonPosition, sunPosition } from './astro';
 import { createLook, kelvin, lookAt, phaseName, windowsLit } from './palette';
 import { fromLocal, toLocal, type Box } from './geo';
@@ -4625,6 +4626,9 @@ export function createHero(
   };
   let stepStormFlashFn: typeof StepStormFlashFn | null = null;
   let currentStormFlash = 0;
+  const wetnessState = createWetnessState();
+  let wetnessSnapPending = true;
+  let wetnessTransitioning = false;
   const OVERCAST_GREY = new THREE.Color();
   const SUMMER_ZENITH=new THREE.Color('#0a44b8');
   const SUMMER_MID=new THREE.Color('#3288e0');
@@ -4689,7 +4693,10 @@ export function createHero(
     fromAtmo = { ...currentAtmo };
     targetAtmo = atmosphereForWeather(nextCat, nextChoice === 'live' ? liveData?.snowIntensity : undefined);
     atmoElapsed = snap ? ATMO_TRANSITION_SEC : 0;
-    if (snap) currentAtmo = { ...targetAtmo };
+    if (snap) {
+      currentAtmo = { ...targetAtmo };
+      wetnessSnapPending = true;
+    }
     if (targetAtmo.rainIntensity > 0.001 || targetAtmo.snowIntensity > 0.001) {
       ensurePrecipitation();
     }
@@ -4796,6 +4803,29 @@ export function createHero(
     const summerDay=weights.summer*THREE.MathUtils.smoothstep(alt,4,20);
     const summerDusk=weights.summer*THREE.MathUtils.smoothstep(alt,-4,3)*(1-THREE.MathUtils.smoothstep(alt,6,18));
     env.uSunDir.value.set(...directionFrom(sun));
+    const prevWet = wetnessState.wetness;
+    const prevRain = wetnessState.rainIntensity;
+    const prevBow = wetnessState.rainbow;
+    const snapWet = wetnessSnapPending || Boolean(opts.reducedMotion);
+    wetnessSnapPending = false;
+    stepWetnessAndRainbow(
+      wetnessState,
+      currentAtmo.rainIntensity,
+      currentAtmo.fogDensity,
+      env.uSunDir.value.y,
+      clouds.weather.cover,
+      currentAtmo.stormIntensity,
+      dt,
+      snapWet,
+    );
+    env.uWetness.value = wetnessState.wetness;
+    env.uRainIntensity.value = wetnessState.rainIntensity;
+    env.uRainbow.value = wetnessState.rainbow;
+    wetnessTransitioning =
+      !snapWet &&
+      (Math.abs(wetnessState.wetness - prevWet) > 1e-4 ||
+        Math.abs(wetnessState.rainIntensity - prevRain) > 1e-4 ||
+        Math.abs(wetnessState.rainbow - prevBow) > 1e-4);
     env.uZenith.value.copy(look.zenith);
     env.uMid.value.copy(look.mid);
     env.uHorizon.value.copy(look.horizon);
@@ -10069,7 +10099,7 @@ export function createHero(
         heldPointers.size || keys.size || touchMove.forward || touchMove.side || touchMove.up ||
         flight || birdFlying || rideCtrl?.active || cinemaActive || autoOrbitActive || freeEase ||
         clouds.transitioning || atmoElapsed < ATMO_TRANSITION_SEC ||
-        precipActive || currentStormFlash > 0.002 ||
+        precipActive || currentStormFlash > 0.002 || wetnessTransitioning ||
         Math.abs(travel) > 1e-4 || Math.abs(lookDrag.vx) > 0.05 || Math.abs(lookDrag.vy) > 0.05 ||
         Math.abs(panVel.vx) > 0.05 || Math.abs(panVel.vz) > 0.05 || pendingPixelRatio !== null
       );

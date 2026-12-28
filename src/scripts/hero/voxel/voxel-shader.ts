@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
+import { WET_ROAD_GLSL } from '../wet-road-glsl.ts';
 import type { LinearRGB } from './voxel-types.ts';
 
 /** Maximum nearest active local nocturnal pseudo-GI bounce lights per frame. */
@@ -230,6 +231,7 @@ export class VoxelLightRig {
  * - Per-voxel crisp upward snow cap + `applySnowShading`
  */
 export const VOXEL_SHADE_GLSL = /* glsl */ `
+${WET_ROAD_GLSL}
 uniform vec4 uVLPos[${MAX_VOXEL_LIGHTS}];
 uniform vec4 uVLCol[${MAX_VOXEL_LIGHTS}];
 uniform int uVLN;
@@ -343,9 +345,9 @@ vec3 shadeVoxelSurface(
   lit += albedo * vec3(.020, .026, .040) * uCity * aoFactor * faceK;
 
   // Dynamic warm/cool nocturnal pseudo-GI bounce from up to 12 nearby lanterns/vending/streetlamps.
+  vec3 localBounce = vec3(0.);
   vec3 vlDelta = worldPos - uVLBounds.xyz;
   if (uCity > .01 && uVLN > 0 && dot(vlDelta, vlDelta) < uVLBounds.w) {
-    vec3 bounce = vec3(0.);
     for (int i = 0; i < ${MAX_VOXEL_LIGHTS}; i++) {
       if (i >= uVLN) break;
       vec3 L = uVLPos[i].xyz - worldPos;
@@ -355,9 +357,14 @@ vec3 shadeVoxelSurface(
       float wrap = clamp((dot(n, L * inversesqrt(max(d2, 1e-4))) + .42) / 1.42, 0., 1.);
       float win = 1. - d2 / (R * R);
       float r0 = uVLCol[i].w;
-      bounce += uVLCol[i].rgb * wrap / (1. + d2 / (r0 * r0)) * (win * win);
+      localBounce += uVLCol[i].rgb * wrap / (1. + d2 / (r0 * r0)) * (win * win);
     }
-    lit += albedo * bounce * aoFactor * uCity;
+    lit += albedo * localBounce * aoFactor * uCity;
+  }
+
+  // Rain-wet reflective 3D Kyoto voxel street decks & crosswalk puddles (0 ALU on dry days or non-roads)
+  if (uVoxelStripeFade > .5 && uWetness > .004 && n.y > .70 && nonEmit > .5) {
+    lit = applyWetRoadShading(lit, albedo, n, worldPos, worldPos.xz, sh, fw, 1.0, .25, localBounce * .85);
   }
 
   // Gently compress diffuse non-emissive peak highlights for AgX (knee 0.92, asymptote 1.18)

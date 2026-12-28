@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
+import { WET_ROAD_GLSL } from '../wet-road-glsl.ts';
 import { BUILT_GLSL } from '../building-occlusion.ts';
 import { RAIL_BALLAST } from '../rail-ballast.ts';
 import { BAY_HANDOFF, type Box } from '../geo.ts';
@@ -410,6 +411,7 @@ function buildMosaicFragmentShader(
   return /* glsl */ `
     ${ENV_GLSL}
     ${SHADOW_GLSL}
+    ${WET_ROAD_GLSL}
     uniform vec4 uVLPos[${MAX_VOXEL_LIGHTS}];
     uniform vec4 uVLCol[${MAX_VOXEL_LIGHTS}];
     uniform int uVLN;
@@ -927,6 +929,11 @@ function buildMosaicFragmentShader(
             }
           }
         }
+      }
+
+      if (uWetness > .004 && (onRoad > .01 || walk > .01)) {
+        float wetCurb = clamp(1. - smoothstep(0., 2.2, abs(rd.avenue)), 0., 1.) * onRoad;
+        col = applyWetRoadShading(col, albedo, n, vWorld, p, sh, fwWorld, clamp(onRoad + walk * .68, 0., 1.), wetCurb, emit);
       }
 
       vec3 ground = applyHaze(col, emit, vWorld);
