@@ -754,6 +754,7 @@ test('Pillar 4 (Collimated HGS Math, GLSL Hygiene & Integration): exact camera p
   // 3. UI & scene.ts contracts
   const astroSrc = readFileSync(new URL('../src/components/KyotoHero.astro', import.meta.url), 'utf8');
   const homeSrc = readFileSync(new URL('../src/scripts/hero/home.ts', import.meta.url), 'utf8');
+  const hudViewSrc = readFileSync(new URL('../src/scripts/hero/flight-hud-viewfinder.ts', import.meta.url), 'utf8');
   const sceneSrc = readFileSync(new URL('../src/scripts/hero/scene.ts', import.meta.url), 'utf8');
 
   assert.match(astroSrc, /data-flight-pfd/, 'KyotoHero.astro must define collimated HGS/PFD overlay');
@@ -764,7 +765,7 @@ test('Pillar 4 (Collimated HGS Math, GLSL Hygiene & Integration): exact camera p
   assert.match(homeSrc, /--flight-approach-top/, 'home.ts must dynamically update --flight-approach-top to avoid UI overlaps');
   assert.match(homeSrc, /projectCockpitHgs\(/, 'home.ts must project HGS horizon & FPV from real camera pose');
   assert.match(homeSrc, /GEAR TR/, 'home.ts must distinguish in-transit gear from locked-down GEAR DN');
-  assert.match(homeSrc, /TDZ|接地位置/, 'landing scorecard must display touchdown zone distance');
+  assert.match(homeSrc + '\n' + hudViewSrc, /TDZ|接地位置/, 'landing scorecard must display touchdown zone distance');
   assert.match(homeSrc, /toggleFlightCamera/, 'home.ts camera toggle button must invoke toggleFlightCamera');
 
   assert.match(sceneSrc, /airlinerRigReady/, 'scene.ts ensureAirliner must guard concurrent calls until warmup completes');
