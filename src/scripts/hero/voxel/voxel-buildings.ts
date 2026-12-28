@@ -1597,15 +1597,20 @@ ${allowDiscard ? `
             float lod = clamp(log2(max(fw * .45, 1.)), 0., 3.);
             vec2 k0 = vec2(exp2(floor(lod)), 1.);
             float litRoom = step(hash12(floor(bayId / k0) * vec2(1.7, 3.1) + seed * 31.3), rate);
-            float coolOffice = ((abs(use - 4.) < .5 || urbanTall > .5) && hash12(bayId + seed * 4.7) > .52) ? 1. : 0.;
-            vec3 glowCol = mix(C_WIN_WARM, vec3(.93, .90, .82), coolOffice * .72);
+            float coolOffice = ((abs(use - 4.) < .5 || urbanTall > .5) && hash12(bayId + seed * 4.7) > .48) ? 1. : 0.;
+            float tempVar = fract(roomHash * 3.71);
+            vec3 warmSpec = mix(vec3(.96, .42, .12), mix(C_WIN_WARM, vec3(.92, .70, .42), smoothstep(.40, .92, tempVar)), smoothstep(.08, .42, tempVar));
+            vec3 coolSpec = mix(vec3(.80, .80, .74), vec3(.74, .82, .90), smoothstep(.45, .92, tempVar));
+            vec3 glowCol = mix(warmSpec, coolSpec, coolOffice * .82);
             // Lit room interior parallax gradient: brighter ceiling troffer light bar, warm mid-room, shaded blinds
+            // Keep per-room brightness linear (applied only to signedEmit) so night bloom stays crisp with zero blowout.
+            float roomBright = .84 + .28 * fract(roomHash * 9.37);
             float roomLum = mix(1.0, (.78 + .42 * ceilBand - .18 * floorShade) * (1. - .38 * inBlind), roomDetail);
             vec3 glassCol = dayGlass;
             glassSpecMask = winMask * mix(.95, 1.38, urbanTall) * (1. + .52 * curtain) * (1. - .35 * inBlind);
             if (uCity > .02 && litRoom > .5 && (winMask > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
               glassCol = mix(dayGlass, glowCol * roomLum, smoothstep(.05, .40, uCity));
-              signedEmit = litRoom * winMask * 1.06 * roomLum * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
+              signedEmit = litRoom * winMask * 1.06 * roomLum * roomBright * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
             }
             albedo = mix(albedo, glassCol, winMask);
             ao *= mix(1., mix(mix(f.y > .68 ? .46 : .58, .55, tinyY), .86, curtain), winMask);

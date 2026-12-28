@@ -327,14 +327,29 @@ const fragmentShader = `
     float seaUnresolved=clamp((1.-med)*.48+(1.-broad)*.52,0.,1.);
     float seaFres=fres*mix(1.,.88,seaUnresolved);
     vec3 col=mix(vec3(.008,.035,.056)*ambient,envRefl,seaFres);
+    float seaSss=pow(max(dot(view,uSunDir),0.),4.)*(1.-facing)*smoothstep(.02,.35,uSunDir.y)*directVis*(1.-seaUnresolved*.55);
+    col+=vec3(.018,.105,.102)*uSunLight*seaSss*.42;
     float sunDot=max(dot(rn,uSunDir),0.);
     float moonDot=max(dot(rn,uMoonDir),0.);
     float seaTight=mix(170.,56.,seaUnresolved),seaBroad=mix(24.,16.,seaUnresolved);
     float seaTightGain=mix(1.,.42,seaUnresolved),seaBroadGain=mix(1.,1.2,seaUnresolved);
     float lowSun=(1.-smoothstep(.03,.34,uSunDir.y))*smoothstep(-.03,.015,uSunDir.y);
-    float glitterPath=pow(sunDot,mix(250.,88.,seaUnresolved))*(1.35*lowSun*seaTightGain);
-    col+=uSunLight*sunSpark*(pow(sunDot,seaTight)*(1.15*seaTightGain)+pow(sunDot,seaBroad)*(.095*seaBroadGain)+glitterPath);
-    col+=uMoonLight*(pow(moonDot,seaTight)*(2.8*seaTightGain)+pow(moonDot,seaBroad)*(.28*seaBroadGain));
+    vec3 hSunRaw=uSunDir-view;
+    float hSunLen=length(hSunRaw);
+    vec3 hSun=hSunLen>1e-4?(hSunRaw/hSunLen):vec3(0.);
+    vec2 dSlopeS=hSun.xz/max(hSun.y,.06)-slope;
+    float sigma2S=mix(.0018,.0115,seaUnresolved)*(.62+.56*gust);
+    float sunGlitMask=smoothstep(-.02,.03,uSunDir.y)*smoothstep(.04,.14,hSun.y);
+    float brunetonSun=sunGlitMask*exp(-.5*dot(dSlopeS,dSlopeS)/max(sigma2S,1e-4))*min(1.55,.0024/max(sigma2S,1e-4));
+    float glitterPath=brunetonSun*(.92+1.18*lowSun);
+    col+=uSunLight*sunSpark*(pow(sunDot,seaTight)*(.34*seaTightGain)+pow(sunDot,seaBroad)*(.095*seaBroadGain)+glitterPath);
+    vec3 hMoonRaw=uMoonDir-view;
+    float hMoonLen=length(hMoonRaw);
+    vec3 hMoon=hMoonLen>1e-4?(hMoonRaw/hMoonLen):vec3(0.);
+    vec2 dSlopeM=hMoon.xz/max(hMoon.y,.06)-slope;
+    float moonGlitMask=smoothstep(-.02,.03,uMoonDir.y)*smoothstep(.04,.14,hMoon.y);
+    float brunetonMoon=moonGlitMask*exp(-.5*dot(dSlopeM,dSlopeM)/max(sigma2S,1e-4))*min(1.55,.0024/max(sigma2S,1e-4));
+    col+=uMoonLight*(pow(moonDot,seaTight)*(.95*seaTightGain)+pow(moonDot,seaBroad)*(.28*seaBroadGain)+brunetonMoon*2.15);
     if(wake.x>.005){
       vec3 wakeLit=vec3(.86,.91,.95)*(ambient+uMoonLight*.65);
       col=mix(col,wakeLit,wake.x*.86);
@@ -430,6 +445,34 @@ const fragmentShader = `
       float m2=mix(.5,vnoise(vGeo*.014+11.7),1.-smoothstep(18.,65.,groundFp));
       vec3 canopyAlb=mix(decAlb,conAlb,evgF)*(.84+.32*(m1*.55+m2*.45));
       albedo=mix(albedo,canopyAlb,farForest*mix(.45,.78,smoothstep(2600.,11000.,distCam)));
+    }
+    // Multiscale triplanar rock strata & steep-slope micro-normal relief on Kansai mountain cliffs
+    // (Rokko, Hiei, Arashiyama outer gorge, Ikoma, Biwa mountain rim — zero extra draw calls).
+    float cliffSlope=(onKobeIsland||onKix1||onKix2)?0.:(1.-smoothstep(.46,.80,n.y))*(1.-smoothstep(10000.,24000.,distCam));
+    if(cliffSlope>.005){
+      float triW=smoothstep(.35,.65,abs(n.x)/max(abs(n.x)+abs(n.z),1e-4));
+      float strataBroad=mix(vnoise(vec2(vGeo.x*.024,vWorld.y*.044)),vnoise(vec2(vGeo.y*.024,vWorld.y*.044)),triW);
+      float fineFade=1.-smoothstep(5.,26.,groundFp);
+      float strataFine=mix(.5,mix(
+        vnoise(vec2(vGeo.x*.088+7.3,vWorld.y*.135+strataBroad*1.4)),
+        vnoise(vec2(vGeo.y*.088+7.3,vWorld.y*.135+strataBroad*1.4)),
+        triW),fineFade);
+      float crack=mix(.5,vnoise(vec2((vGeo.x+vGeo.y)*.055+3.7,vWorld.y*.026)),fineFade);
+      float highAlt=smoothstep(1150.,2100.,vWorld.y);
+      vec3 graniteCol=mix(vec3(.138,.134,.125),vec3(.232,.222,.206),strataBroad*.58+strataFine*.42);
+      vec3 basaltCol=mix(vec3(.086,.078,.074),vec3(.168,.146,.132),strataBroad*.55+strataFine*.45);
+      vec3 cliffCol=mix(graniteCol,basaltCol,highAlt)*(.74+.44*strataFine)*mix(.76,1.06,smoothstep(.20,.56,crack));
+      float photoGreen=smoothstep(.005,.034,photo.g-max(photo.r,photo.b*.92));
+      float vegKeep=max(photoGreen,mappedForest)*smoothstep(.54,.78,n.y);
+      float rockAmt=cliffSlope*(1.-vegKeep*.72)*.76;
+      albedo=mix(albedo,cliffCol,rockAmt);
+      vec3 tanRaw=cross(n,abs(n.y)<.95?vec3(0.,1.,0.):vec3(1.,0.,0.));
+      float tanLen=length(tanRaw);
+      if(tanLen>1e-4){
+        vec3 tanDir=tanRaw/tanLen;
+        vec3 bitanDir=cross(tanDir,n);
+        n=normalize(n+(bitanDir*((strataFine-.5)*.46)+tanDir*((crack-.5)*.30))*(rockAmt*fineFade*.34));
+      }
     }
     float snowCover=0.;
     float snowSheenCover=0.;

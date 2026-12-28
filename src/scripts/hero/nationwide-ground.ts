@@ -562,6 +562,10 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     float calmLakeFres = mix(fres, 0.24 + 0.72 * pow(1.0 - facing, 3.0), isInland * planarBlend);
     float seaFres = calmLakeFres * mix(1.0, 0.87, seaUnresolved * (1.0 - isInland * planarBlend * 0.65)) * mix(1.0, 0.74, tropical * shallowMix);
     vec3 col = mix(waterBase * ambient, envRefl, seaFres);
+    // Match Kansai regional-ground / water.ts ocean unresolved ratio on open sea so coastal boundaries stay seamless
+    float seaGlitUnresolved = mix(clamp((1.0 - med) * 0.48 + (1.0 - broad) * 0.52, 0.0, 1.0), seaUnresolved, isInland);
+    float seaSss = pow(max(dot(view, uSunDir), 0.0), 4.0) * (1.0 - facing) * smoothstep(0.02, 0.35, uSunDir.y) * directVis * (1.0 - seaGlitUnresolved * 0.55);
+    col += mix(vec3(0.018, 0.105, 0.102), vec3(0.032, 0.175, 0.168), tropical) * uSunLight * seaSss * 0.42;
     if (uAurora > 0.001) {
       col += auroraReflectionGlow(rn, uTime) * fres * (1.0 - planarBlend) * (1.0 - sill * 0.55);
     }
@@ -571,11 +575,24 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     float seaBroad = mix(mix(24.0, 28.0, isInland), 16.0, seaUnresolved);
     float seaTightGain = mix(1.0, 0.42, seaUnresolved);
     float seaBroadGain = mix(1.0, 1.2, seaUnresolved);
-    // Low-sun sunrise/sunset & moonlit glitter column across ocean/bay swells
-    float lowSun = (1.0 - smoothstep(0.03, 0.36, uSunDir.y)) * smoothstep(-0.04, 0.015, uSunDir.y);
-    float glitterCol = pow(sunDot, mix(260.0, 86.0, seaUnresolved)) * (1.45 * lowSun * seaTightGain);
-    col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (1.15 * seaTightGain) + pow(sunDot, seaBroad) * (0.095 * seaBroadGain) + glitterCol);
-    col += uMoonLight * (pow(moonDot, seaTight) * (2.8 * seaTightGain) + pow(moonDot, seaBroad) * (0.28 * seaBroadGain));
+    // Bruneton-inspired subpixel slope-variance anisotropic solar & lunar glitter path (matched to water.ts & regional-ground.ts)
+    float lowSun = (1.0 - smoothstep(0.03, 0.34, uSunDir.y)) * smoothstep(-0.03, 0.015, uSunDir.y);
+    vec3 hSunRaw = uSunDir - view;
+    float hSunLen = length(hSunRaw);
+    vec3 hSun = hSunLen > 1e-4 ? (hSunRaw / hSunLen) : vec3(0.0);
+    vec2 dSlopeS = hSun.xz / max(hSun.y, 0.06) - slope;
+    float sigma2S = mix(mix(0.0018, 0.0014, isInland), 0.0115, seaGlitUnresolved) * (0.62 + 0.56 * gust);
+    float sunGlitMask = smoothstep(-0.02, 0.03, uSunDir.y) * smoothstep(0.04, 0.14, hSun.y);
+    float brunetonSun = sunGlitMask * exp(-0.5 * dot(dSlopeS, dSlopeS) / max(sigma2S, 1e-4)) * min(1.55, 0.0024 / max(sigma2S, 1e-4));
+    float glitterCol = brunetonSun * (0.92 + 1.18 * lowSun);
+    col += uSunLight * sunSpark * (pow(sunDot, seaTight) * (0.34 * seaTightGain) + pow(sunDot, seaBroad) * (0.095 * seaBroadGain) + glitterCol);
+    vec3 hMoonRaw = uMoonDir - view;
+    float hMoonLen = length(hMoonRaw);
+    vec3 hMoon = hMoonLen > 1e-4 ? (hMoonRaw / hMoonLen) : vec3(0.0);
+    vec2 dSlopeM = hMoon.xz / max(hMoon.y, 0.06) - slope;
+    float moonGlitMask = smoothstep(-0.02, 0.03, uMoonDir.y) * smoothstep(0.04, 0.14, hMoon.y);
+    float brunetonMoon = moonGlitMask * exp(-0.5 * dot(dSlopeM, dSlopeM) / max(sigma2S, 1e-4)) * min(1.55, 0.0024 / max(sigma2S, 1e-4));
+    col += uMoonLight * (pow(moonDot, seaTight) * (0.95 * seaTightGain) + pow(moonDot, seaBroad) * (0.28 * seaBroadGain) + brunetonMoon * 2.15);
     if (wake.x > 0.005) {
       vec3 wakeLit = vec3(0.86, 0.91, 0.96) * (ambient + uMoonLight * 0.65);
       col = mix(col, wakeLit, wake.x * 0.88);
