@@ -116,7 +116,9 @@ test('Wave 1 GLSL shaders obey strict WebGL2 ES 3.00 hygiene, periodic tiling, s
   assert.match(skyOpticsCode, /uniform float uCirrus;/);
   assert.doesNotMatch(skyOpticsCode, /\batan\s*\(/, 'SKY_OPTICS_GLSL must avoid atan() due-North branch-cut seam');
   assert.match(skyOpticsCode, /if \(cosSun > 0\.870 && cosSun < 0\.954\)/);
-  assert.match(skyOpticsCode, /if \(cosAnti <= 0\.535\) return baseCol;/, 'rainbow outer cutoff must have no hard inner circular cutoff');
+  assert.match(skyOpticsCode, /if \(cosAnti <= 0\.500\) return baseCol;/, 'rainbow outer cutoff cleanly encloses 58 deg secondary feather with no inner cutoff');
+  assert.match(skyOpticsCode, /float secOuterFeather = 1\.0 - smoothstep\(0\.945, 1\.010, phi\);/, 'secondary rainbow feathers smoothly to exact 0 before branch cutoff');
+  assert.match(skyOpticsCode, /dir\.y \* 1\.35 \+ tSec \* 0\.006/, 'rain curtain streaks fall downward (+tSec along +dir.y)');
   assert.match(skyOpticsCode, /float rainbowAiryLobe\(/);
   assert.match(skyOpticsCode, /rainbowAiryLobe\(0\.7374 - phi,/);
   assert.match(skyOpticsCode, /rainbowAiryLobe\(phi - 0\.8775,/);
@@ -130,6 +132,7 @@ test('Wave 1 shaders are wired cleanly without shimmer on moving traffic or doub
   const nwSrc = fs.readFileSync(path.join(ROOT, 'src/scripts/hero/nationwide-city.ts'), 'utf8');
   const skySrc = fs.readFileSync(path.join(ROOT, 'src/scripts/hero/sky.ts'), 'utf8');
   const postSrc = fs.readFileSync(path.join(ROOT, 'src/scripts/hero/post.ts'), 'utf8');
+  const waterReflSrc = fs.readFileSync(path.join(ROOT, 'src/scripts/hero/water-reflection.ts'), 'utf8');
   const sceneSrc = fs.readFileSync(path.join(ROOT, 'src/scripts/hero/scene.ts'), 'utf8');
 
   assert.match(terrainSrc, /vec3 roadLampEmit = emit;/);
@@ -139,8 +142,11 @@ test('Wave 1 shaders are wired cleanly without shimmer on moving traffic or doub
   assert.match(nwSrc, /emit = staticLamps \+ trafficLamps \* uCity;/, 'moving car lights must not be multiplied by static cityLightShimmer');
   assert.match(nwSrc, /applyWetRoadShading\(col, n, vWorld, lampQ, sh, fp, 1\.0, wetCurb, emit\)/, 'nationwide wet roads must use unscaled canonical lampQ');
   assert.match(skySrc, /addSkyAtmosphericOptics\(c, dir, skyKm, uCloudShadowCover, uCloudShadowClear\)/);
+  assert.match(postSrc, /float fgMask = mix\(fgDistMask, uRainbowCloudGain, ov\.a\);/, 'opaque clouds & flying eagle use unified continuous mask over sky and mountains');
+  assert.match(postSrc, /uViewFromClip \* vec4\(vUv \* 2\.0 - 1\.0, -1\.0, 1\.0\)/, 'near-plane unprojection avoids far-plane FP32 cancellation');
   assert.match(postSrc, /applyPhysicalRainbow\(hdr, wDir, uSunDir, uSunLight, uRainbow, uTime, fgMask, 0\.0\)/);
   assert.match(postSrc, /birdOverlayPass\.hasVisibleGroup\(\) \? 0\.0 : 0\.45/);
+  assert.match(waterReflSrc, /reflRainbowChanged/, 'planar water reflections refresh as post-rain rainbows bloom or fade');
   assert.match(sceneSrc, /env\.uCirrus\.value = clouds\.weather\.cirrus;/);
   assert.match(sceneSrc, /post\.rainbow\.value = wetnessState\.rainbow;/);
   assert.match(sceneSrc, /wetnessState\.transitioning/);

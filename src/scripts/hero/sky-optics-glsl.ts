@@ -66,16 +66,17 @@ vec3 applyPhysicalRainbow(
   float strength = clamp(bowAmt, 0.0, 1.0) * clamp(depthMask, 0.0, 1.0);
   if (strength <= 0.004 || sunDir.y <= 0.015) return baseCol;
 
-  // Horizon grounding: sky bow fades gently at the horizon; mountain-front legs can descend slightly below eye level
-  float horizMask = skyMode > 0.5
-    ? smoothstep(-0.005, 0.040, dir.y)
-    : smoothstep(-0.11, 0.025, dir.y);
+  // Shared smooth horizon curve for every visible ridge above mathematical horizon (dir.y >= 0.005),
+  // preventing any brightness step between sky pixels and low mountain silhouettes while still letting
+  // mountain-front rainbow legs descend softly into distant valleys (dir.y down to -0.095).
+  float horizMask = smoothstep(-0.095, 0.015, dir.y)
+                  * (skyMode > 0.5 ? smoothstep(-0.020, 0.005, dir.y) : 1.0);
   if (horizMask <= 0.004) return baseCol;
 
   float cosAnti = clamp(dot(dir, -sunDir), -1.0, 1.0);
-  // Outer bounding check (~57.6 deg from anti-solar point) skips >75% of pixels; NO inner cutoff so
-  // the full zero-order interior scattering fills smoothly all the way to the anti-solar axis!
-  if (cosAnti <= 0.535) return baseCol;
+  // Outer bounding check (60.0 deg from anti-solar point) cleanly encloses secondary bow outer feather (<=57.9 deg);
+  // NO inner cutoff so full zero-order interior scattering fills smoothly all the way to the anti-solar axis.
+  if (cosAnti <= 0.500) return baseCol;
 
   float phi = acos(cosAnti);
   vec3 col = baseCol;
@@ -84,20 +85,21 @@ vec3 applyPhysicalRainbow(
   float hLen2 = dot(dir.xz, dir.xz);
   vec2 hDir = hLen2 > 1e-6 ? dir.xz * inversesqrt(hLen2) : vec2(1.0, 0.0);
 
-  // Vertically elongated falling rain-curtain streaks + drifting shower density patches
-  float shaft0 = rainbowNoise(hDir * 9.5 + vec2(dir.y * 1.35 - tSec * 0.006, 2.3));
-  float shaft1 = rainbowNoise(hDir * 21.0 + vec2(dir.y * 2.8 - tSec * 0.011, -4.1));
-  float patchM = rainbowNoise(hDir * 3.4 + vec2(dir.y * 2.2, 6.7));
+  // Vertically elongated falling rain-curtain streaks (+tSec moves constant phase downward along -dir.y)
+  float shaft0 = rainbowNoise(hDir * 9.5 + vec2(dir.y * 1.35 + tSec * 0.006, 2.3));
+  float shaft1 = rainbowNoise(hDir * 21.0 + vec2(dir.y * 2.8 + tSec * 0.011, -4.1));
+  float patchM = rainbowNoise(hDir * 3.4 + vec2(dir.y * 2.2 + tSec * 0.004, 6.7));
   float rainCurtain = mix(0.40, 1.22, smoothstep(0.16, 0.84, shaft0 * 0.52 + shaft1 * 0.24 + patchM * 0.24));
 
   // Raindrop column path length is thickest near the misty lower legs and gossamer-thin at the high arch crown
   float legWeight = mix(1.16, 0.56, smoothstep(0.05, 0.44, max(dir.y, 0.0)));
   float env = strength * horizMask * rainCurtain * legWeight;
 
-  // True solar spectrum chromaticity (golden hour naturally warms reds/golds and softens blue/violet!)
+  // True solar spectrum chromaticity; smoothstep on sunL ensures rainbow dims cleanly to 0 in sudden dark storms
   float sunL = max(dot(sunLight, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
   vec3 sunChrom = clamp(sunLight / sunL, vec3(0.32), vec3(1.85));
-  vec3 bowIlluminant = mix(vec3(1.0, 0.98, 0.95), sunChrom, 0.72) * clamp(0.48 + 0.52 * sunL, 0.36, 1.22);
+  float sunScale = smoothstep(0.0, 0.30, sunL) * clamp(0.42 + 0.58 * sunL, 0.0, 1.22);
+  vec3 bowIlluminant = mix(vec3(1.0, 0.98, 0.95), sunChrom, 0.72) * sunScale;
 
   // 1. Primary Rainbow (~42.2 deg red outer -> ~40.1 deg violet inner) via real Descartes angles
   float pR = rainbowAiryLobe(0.7374 - phi, 0.0072, 0.0205); // 42.25 deg
@@ -111,22 +113,22 @@ vec3 applyPhysicalRainbow(
   float pLuma = dot(primaryRaw, vec3(0.2126, 0.7152, 0.0722));
   vec3 primaryCol = mix(vec3(pLuma), primaryRaw, 0.68);
 
-  // 2. Supernumerary Interference Fringes (過剰虹): 1-2 faint pastel green/rose ripples just inside violet edge
+  // 2. Supernumerary Interference Fringes (過剰虹): 1-2 faint pastel green/rose ripples feathered cleanly to 0
   vec3 superCol = vec3(0.0);
   if (phi > 0.650 && phi < 0.708) {
     float uSup = max(0.0, 0.7045 - phi);
-    float supEnv = smoothstep(0.0, 0.0055, uSup) * exp(-uSup / 0.0175);
+    float supEnv = smoothstep(0.0, 0.0055, uSup) * exp(-uSup / 0.0175) * smoothstep(0.652, 0.668, phi);
     float fringeR = 0.5 + 0.5 * cos(uSup * 320.0 - 0.5);
     float fringeG = 0.5 + 0.5 * cos(uSup * 358.0 + 0.6);
     float fringeB = 0.5 + 0.5 * cos(uSup * 395.0 + 1.5);
     vec3 supRaw = vec3(fringeR * 0.85, fringeG * 0.95, fringeB * 0.78);
     float supL = dot(supRaw, vec3(0.2126, 0.7152, 0.0722));
-    superCol = mix(vec3(supL), supRaw, 0.56) * supEnv * 0.036;
+    superCol = mix(vec3(supL), supRaw, 0.56) * supEnv * 0.19;
   }
 
-  // 3. Secondary Rainbow (~50.3 deg red inner -> ~53.1 deg violet outer — reversed & wider!)
+  // 3. Secondary Rainbow (~50.3 deg red inner -> ~53.1 deg violet outer — reversed, feathered to exact 0 before cutoff)
   vec3 secondaryCol = vec3(0.0);
-  if (phi > 0.845 && phi < 0.965) {
+  if (phi > 0.840 && phi < 1.015) {
     float sR = rainbowAiryLobe(phi - 0.8775, 0.0115, 0.0320); // 50.28 deg
     float sG = rainbowAiryLobe(phi - 0.8975, 0.0125, 0.0340); // 51.42 deg
     float sB = rainbowAiryLobe(phi - 0.9195, 0.0135, 0.0360); // 52.68 deg
@@ -134,13 +136,14 @@ vec3 applyPhysicalRainbow(
     float sV = exp(-(dSV * dSV)) * 0.34;
     vec3 secRaw = vec3(sR + sV * 0.32, sG, sB + sV * 0.62);
     float sLuma = dot(secRaw, vec3(0.2126, 0.7152, 0.0722));
-    secondaryCol = mix(vec3(sLuma), secRaw, 0.62) * 0.34;
+    float secOuterFeather = 1.0 - smoothstep(0.945, 1.010, phi);
+    secondaryCol = mix(vec3(sLuma), secRaw, 0.62) * (0.34 * secOuterFeather);
   }
 
   // 4. Full Zero-Order Interior Brightening (< 40.8 deg) vs Alexander's Dark Band (42.5..50.0 deg)
   if (skyMode > 0.5) {
     float darkBand = smoothstep(0.739, 0.768, phi) * (1.0 - smoothstep(0.856, 0.890, phi));
-    col *= 1.0 - 0.125 * darkBand * strength * horizMask * mix(0.65, 1.0, rainCurtain);
+    col *= 1.0 - 0.125 * darkBand * strength * horizMask * mix(0.65, 1.0, rainCurtain) * smoothstep(0.0, 0.25, sunL);
 
     // Smooth zero-order scattered sunlight filling the entire arch interior (zero cutoff!)
     float interior = 1.0 - smoothstep(0.692, 0.736, phi);
@@ -152,7 +155,7 @@ vec3 applyPhysicalRainbow(
   }
 
   float bowGain = skyMode > 0.5 ? 0.185 : 0.148;
-  vec3 bowSpectral = (primaryCol * bowGain + superCol + secondaryCol * bowGain) * bowIlluminant * env;
+  vec3 bowSpectral = (primaryCol + superCol + secondaryCol) * (bowGain * env) * bowIlluminant;
   col += bowSpectral;
   return col;
 }

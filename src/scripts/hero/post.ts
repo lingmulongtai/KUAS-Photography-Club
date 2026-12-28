@@ -794,13 +794,32 @@ const FinishShader = {
       }
 
       // 4b. Depth-aware foreground rain-curtain rainbow (descends softly in front of distant misty hills
-      //     & dark rain clouds; zero cost when uRainbow <= 0.004 and zero double-draw on clear sky)
+      //     & dark rain clouds; 5-tap depth coverage prevents TAA/MSAA ridge silhouette flicker;
+      //     continuous across opaque clouds & strictly 0.0 on eagle pixels during BirdOverlayPass)
       if (uRainbow > 0.004 && uSunDir.y > 0.015) {
-        float fgMask = rawDepth < 0.99999
-          ? smoothstep(1100.0, 5800.0, centerDist) * (1.0 - ov.a * 0.35)
-          : ov.a * uRainbowCloudGain;
+        vec2 dUv = clamp(vUv + uDepthJitterUv, vec2(0.0001), vec2(0.9999));
+        float dN = textureLod(uSceneDepth, clamp(dUv + vec2(0.0, px.y), vec2(0.0001), vec2(0.9999)), 0.0).r;
+        float dS = textureLod(uSceneDepth, clamp(dUv - vec2(0.0, px.y), vec2(0.0001), vec2(0.9999)), 0.0).r;
+        float dE = textureLod(uSceneDepth, clamp(dUv + vec2(px.x, 0.0), vec2(0.0001), vec2(0.9999)), 0.0).r;
+        float dW = textureLod(uSceneDepth, clamp(dUv - vec2(px.x, 0.0), vec2(0.0001), vec2(0.9999)), 0.0).r;
+        float terrainCov = 0.2 * (
+          step(rawDepth, 0.99998) +
+          step(dN, 0.99998) + step(dS, 0.99998) +
+          step(dE, 0.99998) + step(dW, 0.99998)
+        );
+        float fgDistMask = 0.0;
+        if (terrainCov > 0.01) {
+          float effDist = centerDist;
+          if (rawDepth >= 0.99999) {
+            float minD = min(min(dN, dS), min(dE, dW));
+            effDist = linearDistFromRaw(vUv, minD);
+          }
+          fgDistMask = smoothstep(1100.0, 5800.0, effDist) * terrainCov;
+        }
+        float fgMask = mix(fgDistMask, uRainbowCloudGain, ov.a);
         if (fgMask > 0.005) {
-          vec4 vpR = uViewFromClip * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
+          // Near-plane (z = -1.0) unprojection stays O(1) with full FP32 precision (zero far-plane cancellation)
+          vec4 vpR = uViewFromClip * vec4(vUv * 2.0 - 1.0, -1.0, 1.0);
           vec3 vRay = vpR.xyz / max(abs(vpR.w), 1e-6);
           vec3 wDir = uCameraRot * vRay;
           float wLen2 = dot(wDir, wDir);
