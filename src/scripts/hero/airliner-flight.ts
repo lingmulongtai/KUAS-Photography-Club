@@ -3045,31 +3045,34 @@ export function stepAirlinerChaseCamera(
     const rightZ = Math.sin(yawRad);
 
     if (plane.cameraMode === 'spotter') {
-      // Runway / Senrigawa Embankment Spotter camera when near an airport, else elevated air-to-air telephoto perch
+      // Runway / Senrigawa Embankment Spotter camera once aircraft is within clear visual range of the runway
+      // (< 1.4 km before threshold through rollout/takeoff); while farther out on long final (> 1.4 km),
+      // use an unobstructed elevated air-to-air telephoto spotting perch so urban buildings never block the jet.
       const rwy = guidance?.runway ?? (plane.activeRunwayId ? getRunwayFrame(plane.activeRunwayId) : null);
-      let nearRunway = false;
+      let nearRunwayVisual = false;
+      let alongM = -9999;
       if (rwy) {
-        const dRwyM = Math.hypot((plane.x - rwy.midX) * rwy.sx, (plane.z - rwy.midZ) * rwy.sy);
-        nearRunway = dRwyM < 7500;
-      }
-      if (nearRunway && rwy) {
         const dxR = (plane.x - rwy.startX) * rwy.sx;
         const dzR = (plane.z - rwy.startZ) * rwy.sy;
-        const alongM = dxR * rwy.ux + dzR * rwy.uz;
+        alongM = dxR * rwy.ux + dzR * rwy.uz;
+        const acrossAbs = Math.abs(dxR * rwy.rx + dzR * rwy.rz);
+        nearRunwayVisual = alongM >= -1400 && alongM <= rwy.length + 1200 && acrossAbs < 1600;
+      }
+      if (nearRunwayVisual && rwy) {
         const needsReanchor =
           modeChanged ||
           !hasFixed ||
           cam.fixedCamRunwayId !== rwy.runwayId ||
-          Math.hypot(((cam.fixedCamX as number) - plane.x) * sx, ((cam.fixedCamZ as number) - plane.z) * sy) > 7800;
+          Math.hypot(((cam.fixedCamX as number) - plane.x) * sx, ((cam.fixedCamZ as number) - plane.z) * sy) > 2200;
         if (needsReanchor) {
-          // Senrigawa embankment angle (~115 m before threshold, 54 m starboard, +7.5 m deck) for approaches,
-          // or mid-runway sideline panning perch when already rolling out / taking off far down the strip
-          const spotAlong = alongM > 900 ? clamp(alongM + 260, 260, Math.max(260, rwy.length - 220)) : -115;
-          const spotAcross = alongM > 900 ? 68 : 54;
+          // Cleared approach-corridor embankment angle (~75 m before threshold, 42 m starboard, +11 m above deck)
+          // or mid-runway sideline panning perch during rollout / takeoff (unobstructed by neighboring buildings)
+          const spotAlong = alongM > 900 ? clamp(alongM + 260, 260, Math.max(260, rwy.length - 220)) : -75;
+          const spotAcross = alongM > 900 ? 64 : 42;
           const fx = rwy.startX + (rwy.ux * spotAlong + rwy.rx * spotAcross) / rwy.sx;
           const fz = rwy.startZ + (rwy.uz * spotAlong + rwy.rz * spotAcross) / rwy.sy;
           const deckRef = guidance ? guidance.deckY : rwy.elevationM + rwy.deckOffset;
-          const anchored = resolveExternalAnchor(fx, deckRef + (alongM > 900 ? 9.0 : 7.5), fz);
+          const anchored = resolveExternalAnchor(fx, deckRef + (alongM > 900 ? 11.5 : 11.0), fz);
           cam.fixedCamX = anchored.x;
           cam.fixedCamY = anchored.y;
           cam.fixedCamZ = anchored.z;
@@ -3086,14 +3089,14 @@ export function stepAirlinerChaseCamera(
         const pastDot = hasFixed
           ? ((plane.x - (cam.fixedCamX as number)) * sx * fwdX + (plane.z - (cam.fixedCamZ as number)) * sy * fwdZ)
           : Infinity;
-        if (modeChanged || !hasFixed || cam.fixedCamRunwayId !== null || distNow > 520 || pastDot > 260) {
+        if (modeChanged || !hasFixed || cam.fixedCamRunwayId !== null || distNow > 460 || pastDot > 240) {
           const side = cam.flybySideSign === -1 ? -1 : 1;
           cam.flybySideSign = -side;
-          const aheadM = clamp(plane.speed * 2.4, 150, 260);
-          const sideM = 72 * side;
+          const aheadM = clamp(plane.speed * 1.9, 125, 220);
+          const sideM = 62 * side;
           const fx = plane.x + (fwdX * aheadM + rightX * sideM) / sx;
           const fz = plane.z + (fwdZ * aheadM + rightZ * sideM) / sy;
-          const anchored = resolveExternalAnchor(fx, Math.max(safeExternalFloor(fx, fz) + 18, plane.y + 18), fz);
+          const anchored = resolveExternalAnchor(fx, Math.max(safeExternalFloor(fx, fz) + 18, plane.y + 14), fz);
           cam.fixedCamX = anchored.x;
           cam.fixedCamY = anchored.y;
           cam.fixedCamZ = anchored.z;

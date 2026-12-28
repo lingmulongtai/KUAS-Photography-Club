@@ -106,14 +106,24 @@ test('Phase 1-A: all 5 camera modes (chase/cockpit/wing/flyby/spotter) and 360-d
   const wingDist = Math.hypot((cam.x - plane.x) * rwy.sx, cam.y - plane.y, (cam.z - plane.z) * rwy.sy);
   assert.ok(wingDist > 11 && wingDist < 13.5, `wing eye should sit at Row 12K outside skin, dist=${wingDist.toFixed(2)}m`);
 
-  // 3. Spotter near Itami 32L anchors at Senrigawa embankment threshold perch (~115 m before threshold)
-  plane.cameraMode = 'spotter';
-  stepAirlinerChaseCamera(cam, plane, 1 / 60, flatGround, false, flatGround, undefined, guidance);
+  // 3. Spotter near Itami 32L (< 1.4 km final) anchors at unobstructed threshold embankment perch (~75 m before threshold)
+  const shortFinal = createItamiApproachState(flatGround, 'itm-32L', 950, true);
+  const shortGuidance = evaluateRunwayGuidance(shortFinal, rwy, flatGround);
+  shortFinal.cameraMode = 'spotter';
+  stepAirlinerChaseCamera(cam, shortFinal, 1 / 60, flatGround, false, flatGround, undefined, shortGuidance);
   const spotAlong = (cam.x - rwy.startX) * rwy.sx * rwy.ux + (cam.z - rwy.startZ) * rwy.sy * rwy.uz;
   const spotAcross = (cam.x - rwy.startX) * rwy.sx * rwy.rx + (cam.z - rwy.startZ) * rwy.sy * rwy.rz;
-  assert.ok(spotAlong < -80 && spotAlong > -150, `spotter should anchor near threshold embankment, along=${spotAlong.toFixed(1)}m`);
-  assert.ok(spotAcross > 35 && spotAcross < 75, `spotter should sit cleanly off runway shoulder, across=${spotAcross.toFixed(1)}m`);
+  assert.ok(spotAlong < -50 && spotAlong > -110, `spotter should anchor near threshold embankment, along=${spotAlong.toFixed(1)}m`);
+  assert.ok(spotAcross > 30 && spotAcross < 65, `spotter should sit cleanly off runway shoulder, across=${spotAcross.toFixed(1)}m`);
   assert.ok(cam.y >= flatGround() + 5, `spotter must stay safely above ground, y=${cam.y}`);
+
+  // On long final (3.2 km out), spotter uses unobstructed elevated air-to-air telephoto perch close to the jet
+  const longFinal = createItamiApproachState(flatGround, 'itm-32L', 3200, true);
+  const longGuidance = evaluateRunwayGuidance(longFinal, rwy, flatGround);
+  longFinal.cameraMode = 'spotter';
+  stepAirlinerChaseCamera(cam, longFinal, 1 / 60, flatGround, false, flatGround, undefined, longGuidance);
+  const longSpotDist = Math.hypot((cam.x - longFinal.x) * rwy.sx, cam.y - longFinal.y, (cam.z - longFinal.z) * rwy.sy);
+  assert.ok(longSpotDist < 320, `long-final spotter must frame jet closely without distant building occlusion, dist=${longSpotDist.toFixed(1)}m`);
 
   // 4. Flyby from chase transition: stationary observer has cam.v = 0 so approaching jet yields clean negative radialVel (zero teleport inversion!)
   plane.cameraMode = 'chase';
