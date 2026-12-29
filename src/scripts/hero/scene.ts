@@ -181,7 +181,7 @@ import type {
   TouchdownReport,
 } from './airliner-flight';
 import type { AirlinerReplayHudState, AirlinerReplayRecorder } from './airliner-replay';
-import type { AirlinerGroundShadowRig, PlayerAirlinerRig } from './airliner-model';
+import type { AirlinerGroundShadowRig, CockpitPanelId, PlayerAirlinerRig } from './airliner-model';
 import type { CatChaseCamera, CatRig, CatWalkState } from './cat-walker';
 import type { createHeroAudio } from './hero-audio';
 import type { SoundMode } from './sound-prefs';
@@ -5042,6 +5042,7 @@ export function createHero(
   let airlinerCruiseWarp = false;
   let airlinerApproachRunwayId = 'itm-32L';
   let airlinerLastGuidance: ApproachGuidance | null = null;
+  let airlinerEfbNightOverride: boolean | null = null;
   const airlinerCockpitCtx: {
     runwayLabel: string;
     distKm: number | null;
@@ -5049,7 +5050,8 @@ export function createHero(
     gsDots: number | null;
     windDirDeg: number;
     windKt: number;
-  } = { runwayLabel: 'FREE FLT', distKm: null, locDots: null, gsDots: null, windDirDeg: 295, windKt: 7 };
+    nightOverride: boolean | null;
+  } = { runwayLabel: 'FREE FLT', distKm: null, locDots: null, gsDots: null, windDirDeg: 295, windKt: 7, nightOverride: null };
   const resolveAirlinerCockpitCtx = (state: AirlinerFlightState) => {
     if (state.cameraMode !== 'cockpit') return null;
     airlinerCockpitCtx.runwayLabel =
@@ -5067,6 +5069,7 @@ export function createHero(
     airlinerCockpitCtx.gsDots = airlinerLastGuidance?.inApproachCone ? airlinerLastGuidance.glideSlopeDots : null;
     airlinerCockpitCtx.windDirDeg = Number.isFinite(state.windDirDeg) ? (state.windDirDeg as number) : 295;
     airlinerCockpitCtx.windKt = Number.isFinite(state.windSpeedKt) ? (state.windSpeedKt as number) : 7;
+    airlinerCockpitCtx.nightOverride = airlinerEfbNightOverride;
     return airlinerCockpitCtx;
   };
   const syncAirlinerGroundShadow = (state: AirlinerFlightState | null) => {
@@ -5107,6 +5110,10 @@ export function createHero(
   let flightPinching = false;
   let lastFlightUpperTap: FlightTouchTap | null = null;
   let lastFlightTouchEndMs = -10000;
+  let cockpitHoverPointer = false;
+  const pickSavedCamPos = new THREE.Vector3();
+  const pickSavedCamQuat = new THREE.Quaternion();
+  const pickRenderTarget = new THREE.Vector3();
   let birdPointerSteer: {
     id: number;
     pointerType: string;
@@ -5114,6 +5121,7 @@ export function createHero(
     originY: number;
     steerX: number;
     steerY: number;
+    moved: boolean;
   } | null = null;
   const birdPosVec = new THREE.Vector3();
   const birdSurfaceAt = (x: number, z: number) => {
@@ -5258,6 +5266,12 @@ export function createHero(
     return raw === 'flyby' || raw === 'spotter' ? 'chase' : raw;
   };
 
+  const setCockpitHoverCursor = (active: boolean) => {
+    if (cockpitHoverPointer === active) return;
+    cockpitHoverPointer = active;
+    el.style.cursor = active ? 'pointer' : '';
+  };
+
   const clearFlightPointerState = (resetOpticalZoom = false) => {
     birdPointerSteer = null;
     flightOrbitDrag = null;
@@ -5265,6 +5279,7 @@ export function createHero(
     flightPinching = false;
     lastFlightUpperTap = null;
     el.classList.remove('is-dragging');
+    setCockpitHoverCursor(false);
     if (resetOpticalZoom && cameraFocalMm === null && zoom.scale !== 1) {
       zoom.reset();
       updateZoom();
@@ -6559,6 +6574,36 @@ export function createHero(
   heroControls.addEventListener('contextmenu', (e) => {
     if (birdFlying) e.preventDefault();
   });
+  const hitTestCockpitPanelInRenderSpace = (ndcX: number, ndcY: number): CockpitPanelId | null => {
+    if (!birdFlying || flightVehicle !== 'airliner' || !airlinerState || !airlinerRig || airlinerReplayActive) return null;
+    if (airlinerState.cameraMode !== 'cockpit' || !airlinerRig.hitTestCockpitPanel) return null;
+    if (renderOrigin.inKansai) {
+      return airlinerRig.hitTestCockpitPanel(ndcX, ndcY, camera);
+    }
+    // Outside Kansai, render() restores camera to Kyoto world space in finally, while airlinerRig sits in
+    // floating render-origin space. Temporarily project camera into render space (0 allocations) for exact hits!
+    pickSavedCamPos.copy(camera.position);
+    pickSavedCamQuat.copy(camera.quaternion);
+    try {
+      camera.position.set(
+        worldToRenderX(renderOrigin, camWorldPos.x),
+        camWorldPos.y,
+        worldToRenderZ(renderOrigin, camWorldPos.z),
+      );
+      pickRenderTarget.set(
+        worldToRenderX(renderOrigin, camWorldTarget.x),
+        camWorldTarget.y,
+        worldToRenderZ(renderOrigin, camWorldTarget.z),
+      );
+      camera.lookAt(pickRenderTarget);
+      camera.updateMatrixWorld(true);
+      return airlinerRig.hitTestCockpitPanel(ndcX, ndcY, camera);
+    } finally {
+      camera.position.copy(pickSavedCamPos);
+      camera.quaternion.copy(pickSavedCamQuat);
+      camera.updateMatrixWorld(true);
+    }
+  };
   heroControls.addEventListener('dblclick', (e) => {
     if (!birdFlying) return;
     // Touch resets are exclusively handled by the upper-zone double-tap detector in endBirdPointer;
@@ -6567,6 +6612,10 @@ export function createHero(
     const target = e.target as Element | null;
     if (!target || !el.contains(target)) return;
     if (target.closest('.bird-hud, .flight-replay-bar, .flight-touchdown-card, .flight-approach-hud, .camera-dock, .sky-chip, .sky-toggle, button, a, input, select')) return;
+    if (flightVehicle === 'airliner' && airlinerState?.cameraMode === 'cockpit') {
+      const { ndcX, ndcY } = ndcOf(e.clientX, e.clientY);
+      if (hitTestCockpitPanelInRenderSpace(ndcX, ndcY)) return;
+    }
     resetActiveFlightCameraOrbit();
   });
   heroControls.addEventListener('pointerdown', (e) => {
@@ -6575,6 +6624,7 @@ export function createHero(
     if (!target || !el.contains(target)) return;
     if (target.closest('.bird-hud, .flight-replay-bar, .bird-boost-btn, .bird-brake-btn, .flight-approach-hud, .flight-touchdown-card, .camera-dock, .views, .spot-nav, .sky-chip, .sky-toggle, .atlas-backdrop, .frame-panel, [role="dialog"], a, input, select, textarea')) return;
     if (target.closest('button') && !target.closest('.pin-trigger')) return;
+    setCockpitHoverCursor(false);
     const isTouch = e.pointerType === 'touch' || e.pointerType === 'pen';
     if (isTouch) {
       const existingPt = flightTouches.get(e.pointerId);
@@ -6611,7 +6661,7 @@ export function createHero(
         return;
       }
       if (birdPointerSteer && e.pointerId !== birdPointerSteer.id) return;
-      birdPointerSteer = { id: e.pointerId, pointerType: e.pointerType, originX: e.clientX, originY: e.clientY, steerX: 0, steerY: 0 };
+      birdPointerSteer = { id: e.pointerId, pointerType: e.pointerType, originX: e.clientX, originY: e.clientY, steerX: 0, steerY: 0, moved: false };
       el.classList.add('is-dragging');
       return;
     }
@@ -6636,9 +6686,53 @@ export function createHero(
     if (airlinerReplayActive) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (birdPointerSteer && e.pointerId !== birdPointerSteer.id) return;
-    birdPointerSteer = { id: e.pointerId, pointerType: e.pointerType, originX: e.clientX, originY: e.clientY, steerX: 0, steerY: 0 };
+    birdPointerSteer = { id: e.pointerId, pointerType: e.pointerType, originX: e.clientX, originY: e.clientY, steerX: 0, steerY: 0, moved: false };
     el.classList.add('is-dragging');
   });
+  const tryActivateCockpitPanelAt = (clientX: number, clientY: number): CockpitPanelId | null => {
+    if (!birdFlying || flightVehicle !== 'airliner' || !airlinerState || !airlinerRig || airlinerReplayActive) return null;
+    if (airlinerState.cameraMode !== 'cockpit') return null;
+    const { ndcX, ndcY } = ndcOf(clientX, clientY);
+    const hit = hitTestCockpitPanelInRenderSpace(ndcX, ndcY);
+    if (!hit) return null;
+    if (hit === 'mcp') {
+      airlinerAssist = !airlinerAssist;
+      airlinerState.assistEnabled = airlinerAssist;
+      heroAudio.playCameraClick();
+    } else if (hit === 'nd-eicas') {
+      if (airlinerState.phase === 'flying') {
+        airlinerState.gearDown = !airlinerState.gearDown;
+        heroAudio.playGearToggle(airlinerState.gearDown);
+      } else {
+        heroAudio.playCameraClick();
+      }
+    } else if (hit === 'pfd') {
+      airlinerState.flaps = airlinerState.flaps === 0 ? 15 : airlinerState.flaps === 15 ? 30 : 0;
+      heroAudio.playFlapChange(airlinerState.flaps);
+    } else if (hit === 'efb') {
+      const currentNight = airlinerEfbNightOverride ?? (env.uCity.value > 0.35);
+      airlinerEfbNightOverride = !currentNight;
+      heroAudio.playCameraClick();
+    }
+    airlinerRig.update(
+      airlinerState,
+      0,
+      Boolean(opts.reducedMotion),
+      renderOrigin.sx,
+      renderOrigin.sy,
+      airlinerChase?.rollDeg,
+      resolveAirlinerCockpitCtx(airlinerState),
+    );
+    airlinerRig.group.position.set(
+      worldToRenderX(renderOrigin, airlinerState.x),
+      airlinerState.y,
+      worldToRenderZ(renderOrigin, airlinerState.z),
+    );
+    airlinerRig.group.updateMatrixWorld(true);
+    emitFlightHud(true);
+    mustPaint = true;
+    return hit;
+  };
   window.addEventListener('pointermove', (e) => {
     const trackedTouch = flightTouches.get(e.pointerId);
     if (trackedTouch) {
@@ -6668,12 +6762,39 @@ export function createHero(
       }
       return;
     }
-    if (!birdFlying || !birdPointerSteer || e.pointerId !== birdPointerSteer.id) return;
-    const radius = Math.min(140, Math.max(70, Math.min(width, height) * 0.22));
-    const dx = birdDeadzone(e.clientX - birdPointerSteer.originX, 8);
-    const dy = birdDeadzone(e.clientY - birdPointerSteer.originY, 8);
-    birdPointerSteer.steerX = THREE.MathUtils.clamp(dx / radius, -1, 1);
-    birdPointerSteer.steerY = THREE.MathUtils.clamp(-dy / radius, -1, 1);
+    if (birdFlying && birdPointerSteer && e.pointerId === birdPointerSteer.id) {
+      const rawDx = e.clientX - birdPointerSteer.originX;
+      const rawDy = e.clientY - birdPointerSteer.originY;
+      if (!birdPointerSteer.moved && Math.hypot(rawDx, rawDy) >= 6) {
+        birdPointerSteer.moved = true;
+      }
+      const radius = Math.min(140, Math.max(70, Math.min(width, height) * 0.22));
+      const dx = birdDeadzone(rawDx, 8);
+      const dy = birdDeadzone(rawDy, 8);
+      birdPointerSteer.steerX = THREE.MathUtils.clamp(dx / radius, -1, 1);
+      birdPointerSteer.steerY = THREE.MathUtils.clamp(-dy / radius, -1, 1);
+      return;
+    }
+    if (
+      e.pointerType === 'mouse' &&
+      birdFlying &&
+      flightVehicle === 'airliner' &&
+      airlinerState?.cameraMode === 'cockpit' &&
+      airlinerRig &&
+      !airlinerReplayActive &&
+      !birdPointerSteer &&
+      !flightOrbitDrag
+    ) {
+      const target = e.target as Element | null;
+      if (target && el.contains(target)) {
+        const { ndcX, ndcY } = ndcOf(e.clientX, e.clientY);
+        setCockpitHoverCursor(Boolean(hitTestCockpitPanelInRenderSpace(ndcX, ndcY)));
+      } else {
+        setCockpitHoverCursor(false);
+      }
+    } else if (cockpitHoverPointer) {
+      setCockpitHoverCursor(false);
+    }
   });
   const endBirdPointer = (e: PointerEvent) => {
     if (e.pointerType === 'touch' || e.pointerType === 'pen') {
@@ -6693,24 +6814,39 @@ export function createHero(
       if (
         e.type === 'pointerup' &&
         prevOrbit.pointerType !== 'mouse' &&
-        prevOrbit.fromUpperZone &&
         !prevOrbit.moved &&
         birdFlying
       ) {
-        const nowMs = performance.now();
-        if (isFlightDoubleTap(lastFlightUpperTap, e.clientX, e.clientY, nowMs)) {
+        // Short tap on an interactive 3D cockpit screen (e.g. left-pillar EFB) activates it instead of resetting orbit
+        if (tryActivateCockpitPanelAt(e.clientX, e.clientY)) {
           lastFlightUpperTap = null;
-          resetActiveFlightCameraOrbit();
-        } else {
-          lastFlightUpperTap = { x: e.clientX, y: e.clientY, atMs: nowMs };
+          return;
+        }
+        if (prevOrbit.fromUpperZone) {
+          const nowMs = performance.now();
+          if (isFlightDoubleTap(lastFlightUpperTap, e.clientX, e.clientY, nowMs)) {
+            lastFlightUpperTap = null;
+            resetActiveFlightCameraOrbit();
+          } else {
+            lastFlightUpperTap = { x: e.clientX, y: e.clientY, atMs: nowMs };
+          }
         }
       } else if (prevOrbit.moved) {
         lastFlightUpperTap = null;
       }
     }
     if (!birdPointerSteer || e.pointerId !== birdPointerSteer.id) return;
+    const prevSteer = birdPointerSteer;
     birdPointerSteer = null;
     el.classList.remove('is-dragging');
+    if (
+      e.type === 'pointerup' &&
+      birdFlying &&
+      !prevSteer.moved &&
+      Math.hypot(e.clientX - prevSteer.originX, e.clientY - prevSteer.originY) < 6
+    ) {
+      tryActivateCockpitPanelAt(e.clientX, e.clientY);
+    }
   };
   window.addEventListener('pointerup', endBirdPointer);
   window.addEventListener('pointercancel', endBirdPointer);
